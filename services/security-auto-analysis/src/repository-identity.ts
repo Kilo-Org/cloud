@@ -1,5 +1,6 @@
 import type { WorkerDb } from '@kilocode/db/client';
 import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
+import { isGitHubRateLimitPhrase } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { gitHubEgressFetchForOrganization } from './github-egress';
 import { gitTokenReadAuth } from './git-token-rpc-auth';
@@ -34,7 +35,7 @@ async function isRateLimited(response: Response): Promise<boolean> {
   ) {
     return true;
   }
-  return /secondary rate limit/i.test(await response.clone().text());
+  return isGitHubRateLimitPhrase(await response.clone().text());
 }
 
 /**
@@ -81,6 +82,7 @@ export async function resolveFindingRepository(params: {
         'X-GitHub-Api-Version': '2022-11-28',
         'User-Agent': 'cloudflare-security-auto-analysis',
       },
+      redirect: 'manual',
     }
   );
   if (await isRateLimited(response)) throw new RetryableGitHubRepositoryError(response.status);

@@ -1,7 +1,23 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { LOCAL_STS_ISSUER, STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
+import {
+  AUDIT_QUEUES,
+  CREDENTIAL_ISSUANCE_QUEUE_PREFIX,
+  CREDENTIAL_ISSUANCE_QUEUES,
+  LOCAL_STS_ISSUER,
+  STS_ISSUERS,
+  STS_SCOPE_WORKLOADS,
+  STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION,
+  auditDeadLetterQueue,
+  isAuditDeadLetterQueue,
+  isAuditQueueName,
+  isInternalReadProxyAuditQueueName,
+  managerLoginAudience,
+  normalizeManagerBaseUrl,
+  normalizeManagerIdentityId,
+  type StsEnvironment,
+} from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import { EnvVarsSchema } from '../../src/env';
 import type { Policy } from '../../src/policy/schema';
@@ -31,61 +47,63 @@ type Grant = readonly [worker: string, resource: string];
  * the queue a batch arrives on to name its producer, so no producer shares a queue with another.
  */
 export const AUDIT_QUEUE_PRODUCERS: readonly Grant[] = [
-  ['sts', 'kilo-audit'],
-  ['sts-local', 'kilo-audit-local'],
+  ['sts', AUDIT_QUEUES.sts.production],
+  ['sts-local', AUDIT_QUEUES.sts.development],
   // services/sts/wrangler.test.jsonc, which only the Workers test pool runs.
-  ['sts-test', 'kilo-audit-local'],
-  ['uts', 'kilo-audit-uts'],
-  ['uts-local', 'kilo-audit-uts-local'],
+  ['sts-test', AUDIT_QUEUES.sts.development],
+  ['uts', AUDIT_QUEUES.uts.production],
+  ['uts-local', AUDIT_QUEUES.uts.development],
   // services/uts/wrangler.test.jsonc, which only the Workers test pool runs.
-  ['uts-test', 'kilo-audit-uts-local'],
-  ['internal-read-proxy', 'kilo-audit-internal-read-proxy'],
-  ['internal-read-proxy-local', 'kilo-audit-internal-read-proxy-local'],
-  ['internal-read-proxy-test', 'kilo-audit-internal-read-proxy-local'],
+  ['uts-test', AUDIT_QUEUES.uts.development],
+  ['internal-read-proxy', AUDIT_QUEUES['internal-read-proxy'].production],
+  ['internal-read-proxy-local', AUDIT_QUEUES['internal-read-proxy'].development],
+  ['internal-read-proxy-test', AUDIT_QUEUES['internal-read-proxy'].development],
+];
+
+const relayEnvironment = (worker: string): 'production' | 'development' =>
+  worker.endsWith('-local') ? 'development' : 'production';
+
+const relayQueueEnvironments = [
+  AUDIT_QUEUES.sts,
+  AUDIT_QUEUES.uts,
+  AUDIT_QUEUES['internal-read-proxy'],
 ];
 
 /**
  * Each relay deployment consumes its own environment's audit queues and dead-letter queues. Nothing
  * produces to a dead-letter queue: only the relay's own consumer moves messages there.
  */
-export const AUDIT_QUEUE_CONSUMERS: readonly Grant[] = [
-  ['audit-relay', 'kilo-audit'],
-  ['audit-relay', 'kilo-audit-dlq'],
-  ['audit-relay', 'kilo-audit-uts'],
-  ['audit-relay', 'kilo-audit-uts-dlq'],
-  ['audit-relay', 'kilo-audit-internal-read-proxy'],
-  ['audit-relay', 'kilo-audit-internal-read-proxy-dlq'],
-  ['audit-relay-local', 'kilo-audit-local'],
-  ['audit-relay-local', 'kilo-audit-local-dlq'],
-  ['audit-relay-local', 'kilo-audit-uts-local'],
-  ['audit-relay-local', 'kilo-audit-uts-local-dlq'],
-  ['audit-relay-local', 'kilo-audit-internal-read-proxy-local'],
-  ['audit-relay-local', 'kilo-audit-internal-read-proxy-local-dlq'],
-];
+export const AUDIT_QUEUE_CONSUMERS: readonly Grant[] = AUDIT_RELAY_DEPLOYMENTS.flatMap(worker => {
+  const environment = relayEnvironment(worker);
+  return relayQueueEnvironments.flatMap(queues => [
+    [worker, queues[environment]] as const,
+    [worker, auditDeadLetterQueue(queues[environment])] as const,
+  ]);
+});
 
-export const AUDIT_QUEUE_DEAD_LETTERS: readonly Grant[] = [
-  ['audit-relay', 'kilo-audit-dlq'],
-  ['audit-relay', 'kilo-audit-uts-dlq'],
-  ['audit-relay', 'kilo-audit-internal-read-proxy-dlq'],
-  ['audit-relay-local', 'kilo-audit-local-dlq'],
-  ['audit-relay-local', 'kilo-audit-uts-local-dlq'],
-  ['audit-relay-local', 'kilo-audit-internal-read-proxy-local-dlq'],
-];
+export const AUDIT_QUEUE_DEAD_LETTERS: readonly Grant[] = AUDIT_RELAY_DEPLOYMENTS.flatMap(
+  worker => {
+    const environment = relayEnvironment(worker);
+    return relayQueueEnvironments.map(
+      queues => [worker, auditDeadLetterQueue(queues[environment])] as const
+    );
+  }
+);
 
 // No UTS sender is enrolled yet. The only producer binding is the authenticated relay's Web ingress.
-const C4_PREFIX = 'kilo-audit-credential-issuance-';
+const C4_PREFIX = CREDENTIAL_ISSUANCE_QUEUE_PREFIX;
 const C4_WEB_BINDING = 'CREDENTIAL_ISSUANCE_WEB_QUEUE';
 const C4_WEB_PRODUCERS: readonly Grant[] = AUDIT_RELAY_DEPLOYMENTS.map(worker => [
   worker,
-  `${C4_PREFIX}web${worker.slice('audit-relay'.length)}`,
+  CREDENTIAL_ISSUANCE_QUEUES[relayEnvironment(worker)].web,
 ]);
-const C4_PRIMARY_CONSUMERS: readonly Grant[] = C4_WEB_PRODUCERS.flatMap(([worker, web]) => [
-  [worker, web],
-  [worker, `${C4_PREFIX}uts${worker.slice('audit-relay'.length)}`],
-]);
+const C4_PRIMARY_CONSUMERS: readonly Grant[] = AUDIT_RELAY_DEPLOYMENTS.flatMap(worker => {
+  const queues = CREDENTIAL_ISSUANCE_QUEUES[relayEnvironment(worker)];
+  return [[worker, queues.web] as const, [worker, queues.uts] as const];
+});
 const C4_DEAD_LETTERS: readonly Grant[] = C4_PRIMARY_CONSUMERS.map(([worker, queue]) => [
   worker,
-  `${queue}-dlq`,
+  auditDeadLetterQueue(queue),
 ]);
 const C4_CONSUMERS = [...C4_PRIMARY_CONSUMERS, ...C4_DEAD_LETTERS];
 
@@ -187,7 +205,6 @@ const isInternalName = (name: string) =>
 const RESERVED_HYPERDRIVE_IDS: Readonly<Record<string, string>> = {
   '001d353b5f8241fa888b66056e674db1': 'internal-read-proxy',
 };
-const isAuditQueue = (queue: string) => queue === 'kilo-audit' || queue.startsWith('kilo-audit-');
 const isArchiveBucket = (bucket: string) =>
   bucket === 'kilo-audit-archive' || bucket.startsWith('kilo-audit-archive-');
 
@@ -220,7 +237,6 @@ export const INERT_ENVIRONMENT_KEYS: readonly string[] = [
   'containers',
   'd1_databases',
   'define',
-  'federated_credentials',
   'find_additional_modules',
   'first_party_worker',
   'flagship',
@@ -238,7 +254,7 @@ export const INERT_ENVIRONMENT_KEYS: readonly string[] = [
   'minify',
   'mtls_certificates',
   'no_bundle',
-  'oidc_tokens',
+  'otlp',
   'pipelines',
   'placement',
   'preserve_file_names',
@@ -396,6 +412,50 @@ const HyperdriveBindingSchema = z.strictObject({
   remote: z.boolean().optional(),
 });
 
+/** A federated credential: the Worker's own Cloudflare identity exchanged for a provider role. */
+const FederatedCredentialSchema = z.discriminatedUnion('provider', [
+  z.strictObject({
+    binding: z.string(),
+    provider: z.literal('aws'),
+    role_arn: z.string(),
+    region: z.string(),
+    audience: z.string().optional(),
+  }),
+  z.strictObject({
+    binding: z.string(),
+    provider: z.literal('gcp'),
+    workload_identity_provider: z.string(),
+    service_account: z.string().optional(),
+    scopes: z.array(z.string()).optional(),
+    subject: z.string().optional(),
+    target_url: z.string().optional(),
+    audience: z.string().optional(),
+  }),
+  z.strictObject({
+    binding: z.string(),
+    provider: z.literal('anthropic'),
+    federation_rule_id: z.string(),
+    organization_id: z.string(),
+    service_account_id: z.string().optional(),
+    workspace_id: z.string().optional(),
+    audience: z.string().optional(),
+  }),
+  z.strictObject({
+    binding: z.string(),
+    provider: z.literal('openai'),
+    identity_provider_id: z.string(),
+    service_account_id: z.string(),
+    audience: z.string().optional(),
+  }),
+]);
+
+/** An OIDC token binding: the Worker mints ID tokens for its own identity. */
+const OidcTokenSchema = z.strictObject({
+  binding: z.string(),
+  audience: z.string(),
+  alg: z.string().optional(),
+});
+
 const RouteObjectSchema = z.strictObject({
   pattern: z.string(),
   zone_id: z.string().optional(),
@@ -439,6 +499,8 @@ const BINDING_SHAPE = {
   observability: ObservabilitySchema.optional(),
   secrets_store_secrets: z.array(SecretsStoreSecretSchema).optional(),
   hyperdrive: z.array(HyperdriveBindingSchema).optional(),
+  federated_credentials: z.array(FederatedCredentialSchema).optional(),
+  oidc_tokens: z.array(OidcTokenSchema).optional(),
 };
 
 const ENVIRONMENT_SHAPE = {
@@ -490,6 +552,10 @@ export const CLASSIFIED_KEYS: Readonly<Record<string, readonly string[]>> = {
   'exports.*': EXPORT_KEYS,
   'secrets_store_secrets[]': Object.keys(SecretsStoreSecretSchema.shape),
   'hyperdrive[]': Object.keys(HyperdriveBindingSchema.shape),
+  'federated_credentials[]': [
+    ...new Set(FederatedCredentialSchema.options.flatMap(option => Object.keys(option.shape))),
+  ],
+  'oidc_tokens[]': Object.keys(OidcTokenSchema.shape),
 };
 
 export type WorkerConfig = { path: string; config: z.infer<typeof WorkerConfigSchema> };
@@ -598,10 +664,6 @@ export function deployedWorkerConfigPaths(root: string): string[] {
 /** Deploy configs whose top level may leave Logpush off, by exact path, with date and item. */
 export const LOGPUSH_EXCEPTIONS: ReadonlyMap<string, string> = new Map([
   [
-    'services/pages/wrangler.jsonc',
-    '2026-11-28, M309: Pages Kilo handoff code/state POST-body hold',
-  ],
-  [
     'services/uts/wrangler.jsonc',
     '2026-12-11, B4-43: Workers Trace Events Logpush ignores redact_query_string and exports raw OAuth callback codes',
   ],
@@ -705,9 +767,12 @@ function blocksOf({ path, config }: WorkerConfig): Block[] {
 
 type BindingCallersByEntrypoint = Readonly<Record<string, readonly string[]>>;
 
+const WEBHOOK_RUNTIME_ADMISSION_WORKLOADS =
+  STS_SCOPE_WORKLOADS[STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION.scope];
+
 const BINDING_PROP_RECEIVERS: Readonly<Record<string, BindingCallersByEntrypoint>> = {
   'cloudflare-webhook-agent-ingest': {
-    WebhookRuntimeAdmission: ['cloud-agent-next', 'uts'],
+    WebhookRuntimeAdmission: WEBHOOK_RUNTIME_ADMISSION_WORKLOADS,
   },
   'security-auto-analysis': { '': ['cloud-agent-next'] },
   'session-ingest': { SessionIngestRPC: ['cloud-agent-next'] },
@@ -725,20 +790,13 @@ type BindingEdge = {
 };
 
 const BINDING_EDGES: readonly BindingEdge[] = [
-  {
-    caller: 'cloud-agent-next',
+  ...WEBHOOK_RUNTIME_ADMISSION_WORKLOADS.map((caller): BindingEdge => ({
+    caller,
     binding: 'WEBHOOK_RUNTIME_ADMISSION',
     service: 'cloudflare-webhook-agent-ingest',
     entrypoint: 'WebhookRuntimeAdmission',
     envs: [null],
-  },
-  {
-    caller: 'uts',
-    binding: 'WEBHOOK_RUNTIME_ADMISSION',
-    service: 'cloudflare-webhook-agent-ingest',
-    entrypoint: 'WebhookRuntimeAdmission',
-    envs: [null],
-  },
+  })),
   {
     caller: 'cloud-agent-next',
     binding: 'SECURITY_AUTO_ANALYSIS',
@@ -988,7 +1046,7 @@ function auditQueueProblems(block: Block): string[] {
       problems.push(...grantProblem(C4_WEB_PRODUCERS, worker, queue, what));
       continue;
     }
-    if (!isAuditQueue(queue)) continue;
+    if (!isAuditQueueName(queue)) continue;
     problems.push(
       ...grantProblem(
         AUDIT_QUEUE_PRODUCERS,
@@ -1003,18 +1061,18 @@ function auditQueueProblems(block: Block): string[] {
       problems.push(
         ...grantProblem(C4_CONSUMERS, worker, queue, `${block.where} consumes ${queue}`)
       );
-      const expected = queue.endsWith('-dlq') ? undefined : `${queue}-dlq`;
+      const expected = isAuditDeadLetterQueue(queue) ? undefined : auditDeadLetterQueue(queue);
       if (deadLetter !== expected || !queue.startsWith(C4_PREFIX)) {
         problems.push(`${block.where}: ${queue} must use only its own C4 dead-letter queue`);
       }
       continue;
     }
-    if (isAuditQueue(queue)) {
+    if (isAuditQueueName(queue)) {
       problems.push(
         ...grantProblem(AUDIT_QUEUE_CONSUMERS, worker, queue, `${block.where} consumes ${queue}`)
       );
     }
-    if (deadLetter !== undefined && isAuditQueue(deadLetter)) {
+    if (deadLetter !== undefined && isAuditQueueName(deadLetter)) {
       problems.push(
         ...grantProblem(
           AUDIT_QUEUE_DEAD_LETTERS,
@@ -1025,11 +1083,11 @@ function auditQueueProblems(block: Block): string[] {
       );
     }
     if (
-      queue.startsWith('kilo-audit-internal-read-proxy') ||
-      deadLetter?.startsWith('kilo-audit-internal-read-proxy')
+      isInternalReadProxyAuditQueueName(queue) ||
+      (deadLetter !== undefined && isInternalReadProxyAuditQueueName(deadLetter))
     ) {
-      const expectedDlq = queue.endsWith('-dlq') ? undefined : `${queue}-dlq`;
-      if (!queue.startsWith('kilo-audit-internal-read-proxy') || deadLetter !== expectedDlq) {
+      const expectedDlq = isAuditDeadLetterQueue(queue) ? undefined : auditDeadLetterQueue(queue);
+      if (!isInternalReadProxyAuditQueueName(queue) || deadLetter !== expectedDlq) {
         problems.push(
           `${block.where}: ${queue} must use only its own internal-read-proxy dead-letter queue`
         );
@@ -1153,6 +1211,30 @@ function routeProblems(block: Block, owner: string | undefined): string[] {
   return problems;
 }
 
+/**
+ * Federated credentials and OIDC tokens carry the Worker's production identity, and Wrangler
+ * inherits neither into a named environment. Only the top level of a deployed config may bind them:
+ * a preview runs unreviewed code, and a named env, dev, test or fixture config is not production.
+ */
+function identityBindingProblems(path: string, block: Block): string[] {
+  const production =
+    !block.preview &&
+    block.env === null &&
+    isDeployedWorkerConfig({ path, directory: false }) &&
+    !/(^|\/)test\//.test(path);
+  if (production) return [];
+  return [
+    ...(block.bindings.federated_credentials ?? []).map(
+      credential =>
+        `${block.where}: federated credential ${credential.binding} binds a Worker identity outside the top level of a deployed wrangler.jsonc`
+    ),
+    ...(block.bindings.oidc_tokens ?? []).map(
+      token =>
+        `${block.where}: OIDC token ${token.binding} binds a Worker identity outside the top level of a deployed wrangler.jsonc`
+    ),
+  ];
+}
+
 /** A preview binds no STS, so only the deployed blocks count. */
 function bindsStsAnywhere(blocks: readonly Block[]): boolean {
   return blocks.some(
@@ -1221,6 +1303,7 @@ export function workerConfigProblems(
       problems.push(...internalReferenceProblems(block));
       problems.push(...auditQueueProblems(block));
       problems.push(...archiveBucketProblems(block));
+      problems.push(...identityBindingProblems(worker.path, block));
       if (!worker.path.startsWith('services/sts/')) {
         for (const object of block.bindings.durable_objects?.bindings ?? []) {
           if (STS_CLASS_NAMES.includes(object.class_name)) {
@@ -1339,6 +1422,53 @@ export function stsVarProblems(configs: readonly WorkerConfig[]): string[] {
 }
 
 /**
+ * Problems with the audit relay's production OIDC token audience: Wrangler requires `audience` to
+ * be a literal, so it repeats `INFISICAL_AUDIT_URL` and `INFISICAL_AUDIT_IDENTITY_ID` instead of
+ * deriving them at deploy time. They must stay equal to the audience the runtime exchanges the
+ * token for, normalized the same way the runtime reads them.
+ */
+export function auditRelayOidcProblems(configs: readonly WorkerConfig[]): string[] {
+  const problems: string[] = [];
+  for (const worker of configs.filter(({ config }) => config.name === 'audit-relay')) {
+    for (const block of blocksOf(worker).filter(
+      candidate => !candidate.preview && candidate.env === null
+    )) {
+      const rawUrl = block.bindings.vars?.INFISICAL_AUDIT_URL;
+      const rawIdentity = block.bindings.vars?.INFISICAL_AUDIT_IDENTITY_ID;
+      let normalizedUrl: string | null = null;
+      let normalizedIdentity: string | null = null;
+      if (typeof rawUrl === 'string' && rawUrl.trim() !== '') {
+        normalizedUrl = normalizeManagerBaseUrl(rawUrl);
+      } else {
+        problems.push(`${block.where}: INFISICAL_AUDIT_URL must be a non-empty string`);
+      }
+      if (typeof rawIdentity === 'string' && rawIdentity.trim() !== '') {
+        normalizedIdentity = normalizeManagerIdentityId(rawIdentity);
+      } else {
+        problems.push(`${block.where}: INFISICAL_AUDIT_IDENTITY_ID must be a non-empty string`);
+      }
+      const tokens = (block.bindings.oidc_tokens ?? []).filter(
+        token => token.binding === 'INFISICAL_AUDIT_OIDC'
+      );
+      if (tokens.length !== 1) {
+        problems.push(
+          `${block.where}: expected exactly one oidc_tokens entry with binding INFISICAL_AUDIT_OIDC, found ${tokens.length}`
+        );
+        continue;
+      }
+      if (normalizedUrl === null || normalizedIdentity === null) continue;
+      const expected = managerLoginAudience(normalizedUrl, normalizedIdentity);
+      if (tokens[0].audience !== expected) {
+        problems.push(
+          `${block.where}: INFISICAL_AUDIT_OIDC audience is ${tokens[0].audience}, expected ${expected}`
+        );
+      }
+    }
+  }
+  return problems;
+}
+
+/**
  * Problems with the worker-binding policies: each one's workload is a config here that binds STS
  * under that top-level name, or is listed in EXTERNAL_WORKLOADS, so a policy whose Worker lives in
  * another repository is always one the deploy-name rule above protects. Every listed external
@@ -1354,6 +1484,8 @@ export function workerBindingPolicyProblems(
     .map(policy => policy.workload);
   for (const workload of workloads) {
     if (EXTERNAL_WORKLOADS.has(workload)) continue;
+    // STS mints its own service tokens in-process without a service binding to itself.
+    if (workload === 'sts' && configs.some(worker => worker.config.name === 'sts')) continue;
     const bindsHere = configs.some(worker =>
       blocksOf(worker).some(
         block =>

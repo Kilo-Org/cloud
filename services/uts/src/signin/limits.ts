@@ -1,5 +1,5 @@
 import { jsonResponse } from '../responses';
-import { type Window, windowRetryAfter } from '../windows';
+import { releaseWindow, type Window, windowRetryAfter } from '../windows';
 import { anonymousWriter } from './network';
 
 /**
@@ -49,6 +49,7 @@ const ALLOWANCES = {
   signup_ja4_bind: 20,
   signup_create: 30,
   client_metadata: 2,
+  client_registration: 10,
   token_revoke: 60,
   token_introspect: 60,
   email_code_entry: 10,
@@ -61,6 +62,11 @@ const ALLOWANCES = {
   // Refused token exchanges only: a successful exchange or an in-flight device poll never
   // spends one. 120 a minute per writer bounds unauthenticated grant-probing load.
   token_exchange: 120,
+  // Refused confidential-client assertions of /revoke only: an authenticated call releases its
+  // slot, so the web app's own revocations never spend one.
+  client_assertion: 120,
+  // Refused /userinfo calls only: a call that serves claims releases its slot.
+  userinfo: 120,
   // Secret-CRUD confirmation page reads and starts, per writer: 60 a minute, apart from the
   // session passkey verify window the finish shares with generic step-up verifications.
   secret_crud_confirm: 60,
@@ -68,7 +74,35 @@ const ALLOWANCES = {
   // store, in a window of their own like the secret-CRUD confirmation page's.
   passkey_step_up_page: 60,
 } as const;
-const windows = new Map<string, Window>();
+type AllowanceBucket = keyof typeof ALLOWANCES;
+const windows: Readonly<Record<AllowanceBucket, Map<string, Window>>> = {
+  shared: new Map(),
+  sso: new Map(),
+  sso_idp: new Map(),
+  sso_lookup: new Map(),
+  sso_connection_lookup: new Map(),
+  sso_connection_confirm: new Map(),
+  passkey: new Map(),
+  passkey_autofill: new Map(),
+  signup_ja4_bind: new Map(),
+  signup_create: new Map(),
+  client_metadata: new Map(),
+  client_registration: new Map(),
+  token_revoke: new Map(),
+  token_introspect: new Map(),
+  email_code_entry: new Map(),
+  passkey_sign_in_verify: new Map(),
+  passkey_session_challenge: new Map(),
+  passkey_session_verify: new Map(),
+  native_token: new Map(),
+  secret_crud_lookup: new Map(),
+  signup_card_read: new Map(),
+  token_exchange: new Map(),
+  client_assertion: new Map(),
+  userinfo: new Map(),
+  secret_crud_confirm: new Map(),
+  passkey_step_up_page: new Map(),
+};
 
 export type AnonymousWrite =
   | 'passkey_sign_in_challenge'
@@ -84,6 +118,7 @@ export type AnonymousWrite =
   | 'signup_ja4_bind'
   | 'signup_create'
   | 'client_metadata_fetch'
+  | 'client_registration'
   | 'token_revoke'
   | 'token_introspect'
   | 'email_code_entry'
@@ -94,6 +129,8 @@ export type AnonymousWrite =
   | 'secret_crud_lookup'
   | 'signup_card_read'
   | 'token_exchange'
+  | 'client_assertion'
+  | 'userinfo'
   | 'secret_crud_confirm'
   | 'passkey_step_up_page';
 
@@ -111,6 +148,7 @@ const WINDOW_OF: Readonly<Record<AnonymousWrite, keyof typeof ALLOWANCES>> = {
   signup_ja4_bind: 'signup_ja4_bind',
   signup_create: 'signup_create',
   client_metadata_fetch: 'client_metadata',
+  client_registration: 'client_registration',
   token_revoke: 'token_revoke',
   token_introspect: 'token_introspect',
   email_code_entry: 'email_code_entry',
@@ -121,72 +159,76 @@ const WINDOW_OF: Readonly<Record<AnonymousWrite, keyof typeof ALLOWANCES>> = {
   secret_crud_lookup: 'secret_crud_lookup',
   signup_card_read: 'signup_card_read',
   token_exchange: 'token_exchange',
+  client_assertion: 'client_assertion',
+  userinfo: 'userinfo',
   secret_crud_confirm: 'secret_crud_confirm',
   passkey_step_up_page: 'passkey_step_up_page',
 };
 
-/** The token-exchange refusal window of one writer; a null address shares the `unknown` bucket. */
-function tokenExchangeWindowKey(address: string | null): string {
-  return `token_exchange:${anonymousWriter(address) ?? 'unknown'}`;
+/** The window key of one writer within an allowance; a null address shares the `unknown` bucket. */
+function anonymousWriteWindowKey(address: string | null, action: AnonymousWrite): string {
+  const writer =
+    (action === 'client_metadata_fetch' || action === 'client_registration') &&
+    address !== null &&
+    !address.includes(':')
+      ? `${address.slice(0, address.lastIndexOf('.'))}.0/24`
+      : anonymousWriter(address);
+  return writer ?? 'unknown';
 }
 
-/** One writer's reserved slot, bound to the exact window object it was charged to. */
-export type TokenExchangeRefusalReservation = {
+/** One writer's reserved slot, bound to its bucket and the exact window object it was charged to. */
+export type RefusalReservation = {
+  bucket: AllowanceBucket;
   key: string;
   window: Window;
   released: boolean;
 };
 
-export type TokenExchangeReservation =
-  | { allowed: true; reservation: TokenExchangeRefusalReservation }
+export type RefusalAdmission =
+  | { allowed: true; reservation: RefusalReservation }
   | { allowed: false; retryAfterSeconds: number };
 
+/** The actions whose window counts refusals alone: each reserves at entry and releases otherwise. */
+type RefusalAction = 'token_exchange' | 'client_assertion' | 'userinfo';
+
 /**
- * Reserves one slot of this writer's token-exchange refusal window at request entry, before any
- * awaited grant work: an allowed reservation holding the exact window it charged, else the
+ * Reserves one slot of this writer's refusal window for `action` at request entry, before any
+ * awaited work: an allowed reservation holding the exact window it charged, else the
  * seconds until its window ends. The reservation is synchronous, so concurrent requests from
  * one writer cannot all pass a read-only pre-check before any refusal is charged: the 121st
  * concurrent entry is refused here. A null address takes the shared `unknown` bucket, exactly
- * like every other anonymous limit. A successful exchange (or any outcome that is not a
- * refusal) releases its reservation with `releaseTokenExchangeRefusal`; a refusal keeps it.
+ * like every other anonymous limit. A success (or any outcome that is not a refusal) releases
+ * its reservation with `releaseRefusal`; a refusal keeps it.
  */
-export function reserveTokenExchangeRefusal(
+export function reserveRefusal(
   address: string | null,
+  action: RefusalAction,
   now = Date.now()
-): TokenExchangeReservation {
-  const retryAfter = anonymousWriteRetryAfter(address, 'token_exchange', now);
+): RefusalAdmission {
+  const bucket = WINDOW_OF[action];
+  const retryAfter = anonymousWriteRetryAfter(address, action, now);
   if (retryAfter !== null) return { allowed: false, retryAfterSeconds: retryAfter };
-  const key = tokenExchangeWindowKey(address);
-  const window = windows.get(key);
+  const key = anonymousWriteWindowKey(address, action);
+  const window = windows[bucket].get(key);
   // The synchronous charge above just created or incremented this window, so it stands.
-  if (window === undefined) throw new Error('token-exchange window missing after reservation');
-  return { allowed: true, reservation: { key, window, released: false } };
+  if (window === undefined) throw new Error('refusal window missing after reservation');
+  return { allowed: true, reservation: { bucket, key, window, released: false } };
 }
 
 /**
- * Releases one entry reservation a successful (or non-refusal) exchange took, unspending it.
+ * Releases one entry reservation a successful (or non-refusal) request took, unspending it.
  * Only the reservation's own window is decremented: a release that lands after that window
  * rolled over must not uncharge the writer's current window, and a second release is a no-op.
  */
-export function releaseTokenExchangeRefusal(reservation: TokenExchangeRefusalReservation): void {
+export function releaseRefusal(reservation: RefusalReservation): void {
   if (reservation.released) return;
   reservation.released = true;
-  if (windows.get(reservation.key) !== reservation.window) return;
-  if (reservation.window.count > 0) reservation.window.count -= 1;
-  if (reservation.window.count === 0) windows.delete(reservation.key);
-}
-
-/**
- * The seconds until this writer's token-exchange refusal window ends, without counting this
- * request; null while the writer may still exchange. A refusal window of 120 refused exchanges
- * a minute per writer refuses the next exchange before any grant statement runs.
- */
-export function tokenExchangeRetryAfter(address: string | null, now = Date.now()): number | null {
-  const key = tokenExchangeWindowKey(address);
-  const current = windows.get(key);
-  if (current === undefined || now - current.startedAt >= 60_000) return null;
-  if (current.count < ALLOWANCES.token_exchange) return null;
-  return Math.min(60, Math.max(1, Math.ceil((current.startedAt + 60_000 - now) / 1000)));
+  releaseWindow(
+    windows[reservation.bucket],
+    ALLOWANCES[reservation.bucket],
+    reservation.key,
+    reservation.window
+  );
 }
 
 /**
@@ -199,13 +241,9 @@ export function anonymousWriteRetryAfter(
   action: AnonymousWrite,
   now = Date.now()
 ): number | null {
-  const allowance = WINDOW_OF[action];
-  const writer =
-    action === 'client_metadata_fetch' && address !== null && !address.includes(':')
-      ? `${address.slice(0, address.lastIndexOf('.'))}.0/24`
-      : (anonymousWriter(address) ?? 'unknown');
-  const key = `${allowance}:${writer}`;
-  const retryAfter = windowRetryAfter(windows, ALLOWANCES[allowance], key, now);
+  const bucket = WINDOW_OF[action];
+  const key = anonymousWriteWindowKey(address, action);
+  const retryAfter = windowRetryAfter(windows[bucket], ALLOWANCES[bucket], key, now);
   if (retryAfter === null) return null;
   console.log(
     JSON.stringify({ event: 'auth_action', action, outcome: 'rate_limited', stored: false })

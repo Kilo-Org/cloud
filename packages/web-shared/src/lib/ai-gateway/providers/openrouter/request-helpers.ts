@@ -1,7 +1,6 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import type OpenAI from 'openai';
 import { ReasoningDetailType } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/reasoning-details';
-import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import { removeUnsupportedFields } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
 import type {
   GatewayRequest,
@@ -10,6 +9,8 @@ import type {
   OpenCodeSpecificProperties,
   OpenRouterChatCompletionRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+
+export { getReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/reasoning-effort';
 
 export function getMaxTokens(request: GatewayRequest) {
   switch (request.kind) {
@@ -26,21 +27,6 @@ export function getMaxTokens(request: GatewayRequest) {
   }
 }
 
-export function getReasoningEffort(request: GatewayRequest) {
-  switch (request.kind) {
-    case 'messages':
-      return request.body.output_config?.effort ?? null;
-    case 'responses':
-      return request.body.reasoning?.effort ?? null;
-    case 'generate_content': {
-      const level: unknown = request.body.generationConfig?.thinkingConfig?.thinkingLevel;
-      return typeof level === 'string' ? level.toLowerCase() : null;
-    }
-    case 'chat_completions':
-      return request.body.reasoning?.effort ?? request.body.reasoning_effort ?? null;
-  }
-}
-
 export function getReasoningEffortTimeoutSuggestion(effort: string | null): string {
   return effort === 'xhigh' || effort === 'max'
     ? ` Try lowering the reasoning effort from "${effort}" to "high" or lower to reduce the chance of timeouts.`
@@ -53,7 +39,7 @@ function findEnvironmentDetailsCacheTargetIndex(
   const environmentDetailsIndex = content.findIndex(
     (item, index) =>
       index > 0 &&
-      (item.type === 'text' || item.type === 'input_text') &&
+      (item?.type === 'text' || item?.type === 'input_text') &&
       item.text?.startsWith('<environment_details>')
   );
   return environmentDetailsIndex > 0 ? environmentDetailsIndex - 1 : undefined;
@@ -222,7 +208,7 @@ export function isCacheableMessagesContentBlock(
   Anthropic.ContentBlockParam,
   Anthropic.ThinkingBlockParam | Anthropic.RedactedThinkingBlockParam
 > {
-  return !isThinkingContentBlock(item);
+  return !!item && !isThinkingContentBlock(item);
 }
 
 function hasCacheableMessagesContent(message: Anthropic.MessageParam) {
@@ -235,32 +221,48 @@ function hasCacheableMessagesContent(message: Anthropic.MessageParam) {
 export const CACHE_CONTROL_NODE_BUDGET = 100_000;
 
 function containsCacheControl(value: unknown): boolean {
-  const pending: unknown[] = [value];
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const pending: object[] = [value];
   let visited = 0;
-  while (pending.length > 0) {
-    const current = pending.pop();
+  for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
     visited += 1;
-    let children: readonly unknown[];
     if (Array.isArray(current)) {
-      children = current;
-    } else if (isRecord(current)) {
+      const items = current as readonly unknown[];
+      // Bounds the queued frontier and, through it, the total visited work. An over-budget
+      // payload returns `true` so the caller skips the transformation.
+      if (visited + pending.length + items.length > CACHE_CONTROL_NODE_BUDGET) {
+        return true;
+      }
+      for (const child of items) {
+        if (typeof child === 'object' && child !== null) {
+          pending.push(child);
+        } else {
+          visited += 1;
+        }
+      }
+    } else {
+      const record = current as Record<string, unknown>;
       if (
-        Object.hasOwn(current, 'cache_control') ||
-        Object.hasOwn(current, 'prompt_cache_breakpoint')
+        Object.hasOwn(record, 'cache_control') ||
+        Object.hasOwn(record, 'prompt_cache_breakpoint')
       ) {
         return true;
       }
-      children = Object.values(current);
-    } else {
-      continue;
-    }
-    // Bounds the queued frontier and, through it, the total visited work. An over-budget payload
-    // returns `true` so the caller skips the transformation.
-    if (visited + pending.length + children.length > CACHE_CONTROL_NODE_BUDGET) {
-      return true;
-    }
-    for (const child of children) {
-      pending.push(child);
+      // Single-pass enumeration bounds per-object work as well as the queued frontier.
+      for (const key in record) {
+        if (!Object.hasOwn(record, key)) continue;
+        if (visited + pending.length >= CACHE_CONTROL_NODE_BUDGET) {
+          return true;
+        }
+        const child = record[key];
+        if (typeof child === 'object' && child !== null) {
+          pending.push(child);
+        } else {
+          visited += 1;
+        }
+      }
     }
   }
   return false;
@@ -305,22 +307,24 @@ export function addCacheBreakpoints(request: GatewayRequest) {
       breakpoints.push(`responses.last.${lastMessage.type}`);
       setPromptCacheBreakpointOnResponsesMessage(lastMessage);
     }
-  } else if (
-    request.kind === 'messages' &&
-    !containsCacheControl(request.body.system) &&
-    !containsCacheControl(request.body.messages)
-  ) {
-    // Vercel AI Gateway does not honor top-level cache_control on Messages API requests.
+  } else if (request.kind === 'messages') {
+    // Vercel AI Gateway does not honor top-level cache_control on Messages API requests, so
+    // never forward it, even when nested breakpoints are already present.
     const cacheControl = request.body.cache_control ?? { type: 'ephemeral' };
     delete request.body.cache_control;
-    if (request.body.system) {
-      breakpoints.push('messages.system');
-      request.body.system = setCacheControlOnMessagesSystem(request.body.system, cacheControl);
-    }
-    const lastMessage = request.body.messages.findLast(hasCacheableMessagesContent);
-    if (lastMessage) {
-      breakpoints.push('messages.last');
-      setCacheControlOnMessagesMessage(lastMessage, cacheControl);
+    if (
+      !containsCacheControl(request.body.system) &&
+      !containsCacheControl(request.body.messages)
+    ) {
+      if (request.body.system) {
+        breakpoints.push('messages.system');
+        request.body.system = setCacheControlOnMessagesSystem(request.body.system, cacheControl);
+      }
+      const lastMessage = request.body.messages.findLast(hasCacheableMessagesContent);
+      if (lastMessage) {
+        breakpoints.push('messages.last');
+        setCacheControlOnMessagesMessage(lastMessage, cacheControl);
+      }
     }
   }
 

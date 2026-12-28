@@ -7,7 +7,7 @@ import {
   kilocode_users,
   type User,
 } from '@kilocode/db/schema';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 
 const START_DATE = '2035-01-10T00:00:00.000Z';
 const END_DATE = '2035-01-11T00:00:00.000Z';
@@ -47,6 +47,64 @@ const matchingError = {
   responsibility: matchingRun.failure_responsibility,
   reason: matchingRun.failure_reason,
 } as const;
+
+type CompiledQuery = { sql: string; params: unknown[] };
+
+type SelectBuilder = {
+  from: (...fromArgs: unknown[]) => {
+    then?: (...thenArgs: unknown[]) => unknown;
+    toSQL?: () => CompiledQuery;
+  };
+};
+
+function recordingSelect(
+  actualSelect: (...args: unknown[]) => SelectBuilder,
+  queries: CompiledQuery[]
+) {
+  return (...args: unknown[]) => {
+    const builder = actualSelect(...args);
+    const originalFrom = builder.from.bind(builder);
+    builder.from = (...fromArgs: unknown[]) => {
+      const query = originalFrom(...fromArgs);
+      const originalThen = query.then?.bind(query);
+      if (originalThen) {
+        query.then = (...thenArgs: unknown[]) => {
+          if (typeof query.toSQL === 'function') {
+            queries.push(query.toSQL());
+          }
+          return originalThen(...thenArgs);
+        };
+      }
+      return query;
+    };
+    return builder;
+  };
+}
+
+async function captureSelectQueries<T>(
+  run: () => Promise<T>
+): Promise<{ result: T; queries: CompiledQuery[] }> {
+  const queries: CompiledQuery[] = [];
+  const actualSelect = db.select.bind(db) as unknown as (...args: unknown[]) => SelectBuilder;
+  const actualSelectDistinctOn = db.selectDistinctOn.bind(db) as unknown as (
+    ...args: unknown[]
+  ) => SelectBuilder;
+  const select = jest
+    .spyOn(db, 'select')
+    .mockImplementation(recordingSelect(actualSelect, queries) as unknown as typeof db.select);
+  const selectDistinctOn = jest
+    .spyOn(db, 'selectDistinctOn')
+    .mockImplementation(
+      recordingSelect(actualSelectDistinctOn, queries) as unknown as typeof db.selectDistinctOn
+    );
+  try {
+    const result = await run();
+    return { result, queries };
+  } finally {
+    select.mockRestore();
+    selectDistinctOn.mockRestore();
+  }
+}
 
 describe('adminCloudAgentNextRouter', () => {
   let adminUser: User;
@@ -275,6 +333,97 @@ describe('adminCloudAgentNextRouter', () => {
     );
     expect(JSON.stringify(health.topErrors)).not.toContain('user_interrupt');
     expect(JSON.stringify(health.topErrors)).not.toContain('wrapper_start_failed');
+  });
+
+  it('normalizes unrecognized non-null failure responsibilities to unknown', async () => {
+    await db
+      .update(cloud_agent_sessions)
+      .set({ failure_responsibility: sql`'legacy_setup_responsibility'::text` })
+      .where(eq(cloud_agent_sessions.cloud_agent_session_id, ids.setupFailedLater));
+    await db.insert(cloud_agent_session_runs).values({
+      ...matchingRun,
+      cloud_agent_session_id: ids.mapped,
+      message_id: 'msg_admin_unrecognized_responsibility',
+      terminal_at: at(9),
+      failure_stage: 'agent_activity',
+      failure_code: 'assistant_error',
+      failure_responsibility: sql`'legacy_run_responsibility'::text`,
+      failure_reason: 'provider_unavailable',
+      error_message_redacted: 'Legacy classification diagnostic',
+      error_expires_at: DIAGNOSTIC_EXPIRES_AT,
+    });
+    const caller = await createSessionCallerForUser(adminUser.id);
+    const health = await caller.admin.cloudAgentNext.getHealthOverview(interval());
+    const unknownHealth = await caller.admin.cloudAgentNext.getHealthOverview({
+      ...interval(),
+      responsibility: 'unknown',
+    });
+    const runSessions = await caller.admin.cloudAgentNext.listHealthErrorSessions({
+      ...interval(),
+      source: 'run',
+      stage: 'agent_activity',
+      code: 'assistant_error',
+      responsibility: 'unknown',
+      reason: 'provider_unavailable',
+    });
+    const setupSessions = await caller.admin.cloudAgentNext.listHealthErrorSessions({
+      ...interval(),
+      source: 'setup',
+      stage: 'initial_admission',
+      code: 'invalid_initial_intent',
+      responsibility: 'unknown',
+      reason: 'initial_request_invalid',
+    });
+
+    expect(health.summary).toMatchObject({
+      failedRuns: 3,
+      userFailures: 1,
+      unknownFailures: 3,
+    });
+    const unrecognizedRunError = {
+      source: 'run',
+      stage: 'agent_activity',
+      code: 'assistant_error',
+      responsibility: 'unknown',
+      reason: 'provider_unavailable',
+    } as const;
+    const unrecognizedSetupError = {
+      source: 'setup',
+      stage: 'initial_admission',
+      code: 'invalid_initial_intent',
+      responsibility: 'unknown',
+      reason: 'initial_request_invalid',
+    } as const;
+    expect(health.topErrors).toContainEqual({
+      ...unrecognizedRunError,
+      count: 1,
+      affectedSessions: 1,
+      knownSandboxes: 1,
+      sessionsWithoutSandbox: 0,
+      latestDiagnostic: 'Legacy classification diagnostic',
+    });
+    expect(health.topErrors).toContainEqual({
+      ...unrecognizedSetupError,
+      count: 1,
+      affectedSessions: 1,
+      knownSandboxes: 0,
+      sessionsWithoutSandbox: 1,
+      latestDiagnostic: null,
+    });
+    expect(unknownHealth.topErrors).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining(unrecognizedRunError),
+        expect.objectContaining(unrecognizedSetupError),
+      ])
+    );
+    expect(runSessions).toMatchObject({
+      totalSessions: 1,
+      rows: [expect.objectContaining({ cloudAgentSessionId: ids.mapped, matchingEvents: 1 })],
+    });
+    expect(setupSessions).toMatchObject({
+      totalSessions: 1,
+      rows: [expect.objectContaining({ cloudAgentSessionId: ids.setupFailedLater })],
+    });
   });
 
   it('counts provider failures and filters to provider groups without changing the global summary', async () => {
@@ -688,10 +837,12 @@ describe('adminCloudAgentNextRouter', () => {
         },
       ]);
       const caller = await createSessionCallerForUser(adminUser.id);
-      const sessions = await caller.admin.cloudAgentNext.listHealthErrorSessions({
-        ...interval(),
-        ...matchingError,
-      });
+      const { result: sessions, queries } = await captureSelectQueries(() =>
+        caller.admin.cloudAgentNext.listHealthErrorSessions({
+          ...interval(),
+          ...matchingError,
+        })
+      );
 
       expect(sessions.totalSessions).toBe(102);
       expect(sessions.limit).toBe(100);
@@ -703,6 +854,16 @@ describe('adminCloudAgentNextRouter', () => {
         lastSeen: at(9),
         matchingEvents: 2,
       });
+      expect(queries).toHaveLength(3);
+      const hydrationQuery = queries.find(query => /distinct on/i.test(query.sql));
+      expect(hydrationQuery).toBeDefined();
+      expect(hydrationQuery!.sql).toMatch(/\bin \(/i);
+      const hydratedSessionIds = hydrationQuery!.params.filter(
+        param => typeof param === 'string' && param.startsWith('agent_admin_outcomes_limit_')
+      );
+      expect(hydratedSessionIds).toHaveLength(100);
+      expect(hydratedSessionIds).toContain(sessionIds[100]);
+      expect(hydratedSessionIds).not.toContain(sessionIds[0]);
     } finally {
       await db
         .delete(cloud_agent_sessions)
@@ -1185,10 +1346,51 @@ describe('adminCloudAgentNextRouter', () => {
         ...matchingError,
       });
       expect(sessions.totalSessions).toBe(1);
-      // The distinct-session total rides along with the listing query.
-      expect(drilldownSelect).toHaveBeenCalledTimes(1);
+      // Bounded page query, distinct-session count subquery, and separate count query.
+      expect(drilldownSelect).toHaveBeenCalledTimes(3);
     } finally {
       drilldownSelect.mockRestore();
     }
+  });
+
+  it('aggregates only narrow page keys and skips hydration when no sessions match', async () => {
+    const caller = await createSessionCallerForUser(adminUser.id);
+    const { result: sessions, queries } = await captureSelectQueries(() =>
+      caller.admin.cloudAgentNext.listHealthErrorSessions({
+        ...interval(),
+        ...matchingError,
+      })
+    );
+
+    expect(sessions.totalSessions).toBe(1);
+    expect(queries).toHaveLength(3);
+    expect(queries.map(query => query.sql).join('\n')).not.toMatch(/COUNT\(\*\) OVER/i);
+
+    const pageQuery = queries.find(
+      query => /group by/i.test(query.sql) && /\blimit\b/i.test(query.sql)
+    );
+    expect(pageQuery).toBeDefined();
+    expect(pageQuery!.sql).not.toContain('error_message_redacted');
+    expect(pageQuery!.sql).not.toContain('kilo_session_id');
+    expect(pageQuery!.sql).not.toContain('sandbox_id');
+    expect(pageQuery!.sql).not.toContain('message_id');
+    expect(pageQuery!.sql).not.toContain('wrapper_run_id');
+
+    const hydrationQuery = queries.find(query => /distinct on/i.test(query.sql));
+    expect(hydrationQuery).toBeDefined();
+    expect(hydrationQuery!.sql).toMatch(/\bin \(/i);
+    expect(hydrationQuery!.params).toContain(ids.mapped);
+
+    const empty = await captureSelectQueries(() =>
+      caller.admin.cloudAgentNext.listHealthErrorSessions({
+        startDate: '2035-01-12T00:00:00.000Z',
+        endDate: '2035-01-13T00:00:00.000Z',
+        ...matchingError,
+      })
+    );
+
+    expect(empty.result).toEqual({ totalSessions: 0, limit: 100, rows: [] });
+    expect(empty.queries).toHaveLength(2);
+    expect(empty.queries.some(query => /distinct on/i.test(query.sql))).toBe(false);
   });
 });

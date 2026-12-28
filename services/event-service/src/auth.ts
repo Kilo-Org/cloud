@@ -1,19 +1,16 @@
 import { EVENT_SERVICE_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
   findKiloUserPepper,
+  findKiloUserPepperWithDeviceSession,
   type GetKiloUserPepper,
   type GetActiveDeviceSession,
   type KiloBearerRefusal,
   type KiloUserPepperResult,
   verifyKiloBearerAgainstCurrentPepper,
 } from '@kilocode/worker-utils/kilo-token-auth';
-import {
-  createUtsUserGate,
-  stsFeedAuthFromEnv,
-  type UtsFeedBinding,
-  type UtsUserGate,
-} from '@kilocode/worker-uts-auth';
+import { type UtsFeedBinding, type UtsUserGate } from '@kilocode/worker-uts-auth';
 import { findActiveDeviceSession } from '@kilocode/worker-utils/device-session-auth';
+import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   logSecretUnavailable,
@@ -24,10 +21,62 @@ import {
   type GuardRoute,
   type SecretRefusal,
 } from './secrets';
+import { eventServiceFeedEnv, eventServiceUserGate, type UtsSession } from './uts-session';
+
+export { eventServiceUserGate };
 
 export class DeviceSessionCheckError extends Error {}
 
-export type AuthResult = { userId: string; deviceSessionId?: string };
+export type AccountLookupTimeoutReason = 'account_query_timeout' | 'account_connect_timeout';
+
+export class AccountLookupTimeoutError extends Error {
+  readonly reason: AccountLookupTimeoutReason;
+
+  constructor(reason: AccountLookupTimeoutReason) {
+    super('Account lookup timed out');
+    this.name = 'AccountLookupTimeoutError';
+    this.reason = reason;
+  }
+}
+
+const ACCOUNT_TIMEOUT_REASON_BY_MESSAGE = new Map<string, AccountLookupTimeoutReason>([
+  ['Query read timeout', 'account_query_timeout'],
+  ['Connection terminated due to connection timeout', 'account_connect_timeout'],
+  ['timeout exceeded when trying to connect', 'account_connect_timeout'],
+  ['timeout expired', 'account_connect_timeout'],
+]);
+
+function accountLookupTimeoutReason(error: unknown): AccountLookupTimeoutReason | null {
+  const seen = new Set<object>();
+  let current: unknown = error;
+  for (let depth = 0; depth < 8; depth += 1) {
+    if (typeof current !== 'object' || current === null || seen.has(current)) return null;
+    seen.add(current);
+    if (current instanceof AccountLookupTimeoutError) return current.reason;
+    if ('code' in current && current.code === 'ETIMEDOUT') return 'account_connect_timeout';
+    const message =
+      'message' in current && typeof current.message === 'string' ? current.message : '';
+    const reason = ACCOUNT_TIMEOUT_REASON_BY_MESSAGE.get(message);
+    if (reason !== undefined) return reason;
+    current = 'cause' in current ? current.cause : undefined;
+  }
+  return null;
+}
+
+async function findKiloUserPepperWithTimeoutClassification(
+  connectionString: string,
+  userId: string
+): Promise<KiloUserPepperResult | null | undefined> {
+  try {
+    return await findKiloUserPepper(connectionString, userId);
+  } catch (error) {
+    const reason = accountLookupTimeoutReason(error);
+    if (reason !== null) throw new AccountLookupTimeoutError(reason);
+    throw error;
+  }
+}
+
+export type AuthResult = { userId: string; deviceSessionId?: string; utsSession?: UtsSession };
 export type AuthEnv = Pick<Env, 'WORKER_ENV'> &
   EventServiceSecretsEnv & {
     HYPERDRIVE: Pick<Env['HYPERDRIVE'], 'connectionString'>;
@@ -42,23 +91,31 @@ export type AuthenticateTokenOptions = {
 /** Seconds a client waits before it retries while the account check cannot answer. */
 const ACCOUNT_CHECK_RETRY_AFTER_SECONDS = 5;
 
-/**
- * The UTS contract of `POST /connect-ticket`: the ticket opens the caller's own event stream, so a
- * token bound to an organization or acting for someone else is refused.
- */
-export const eventServiceUserGate = createUtsUserGate({
-  audience: EVENT_SERVICE_AUDIENCE,
-  routes: {
-    connectTicket: {
-      scope: 'event-service:events.subscribe',
-      requiresSession: true,
-      org: 'forbidden',
-    },
-  },
-});
-
 /** The fixed route label: `POST /connect-ticket` is this check's one caller. */
 const ROUTE: GuardRoute = 'connect_ticket';
+
+function logDeviceSessionCheckFailed(): void {
+  console.error(
+    JSON.stringify({
+      event: 'device_session_check_failed',
+      receiver: 'event-service',
+      stage: 'legacy_auth',
+    })
+  );
+}
+
+function logAccountCheckFailed(error: unknown): void {
+  const reason = accountLookupTimeoutReason(error);
+  console.error(
+    JSON.stringify({
+      event: 'account_check_failed',
+      receiver: 'event-service',
+      stage: 'uts_account',
+      errorClass: error instanceof Error ? error.name : typeof error,
+      ...(reason !== null ? { reason } : {}),
+    })
+  );
+}
 
 function logSignerUnavailable(env: AuthEnv, reason: SecretRefusal): void {
   logSecretUnavailable({
@@ -97,27 +154,41 @@ export async function authenticateToken(
     logSignerUnavailable(env, 'empty');
     throw new Error('NEXTAUTH_SECRET is not configured');
   }
-  return verifyKiloBearerAgainstCurrentPepper({
+  const customLookup =
+    options.getUserPepper !== undefined || options.getActiveDeviceSession !== undefined;
+  const auth = await verifyKiloBearerAgainstCurrentPepper({
     token,
     nextAuthSecret: secret,
     workerEnv: env.WORKER_ENV,
     connectionString: env.HYPERDRIVE.connectionString,
     resourceAudience: { audience: EVENT_SERVICE_AUDIENCE, mode: 'allow-legacy' },
-    ...(options.getUserPepper ? { getUserPepper: options.getUserPepper } : {}),
-    getActiveDeviceSession: async (...args) => {
-      try {
-        return await (options.getActiveDeviceSession ?? findActiveDeviceSession)(...args);
-      } catch {
-        console.error(
-          JSON.stringify({
-            event: 'device_session_check_failed',
-            receiver: 'event-service',
-            stage: 'legacy_auth',
-          })
-        );
-        throw new DeviceSessionCheckError('Device session check failed');
-      }
-    },
+    ...(customLookup
+      ? {
+          ...(options.getUserPepper ? { getUserPepper: options.getUserPepper } : {}),
+          getActiveDeviceSession: async (...args) => {
+            try {
+              return await (options.getActiveDeviceSession ?? findActiveDeviceSession)(...args);
+            } catch {
+              logDeviceSessionCheckFailed();
+              throw new DeviceSessionCheckError('Device session check failed');
+            }
+          },
+        }
+      : {
+          getUserPepper: findKiloUserPepperWithTimeoutClassification,
+          getUserAuthWithDeviceSession: async (connectionString, userId, deviceSessionId) => {
+            try {
+              return await findKiloUserPepperWithDeviceSession(
+                connectionString,
+                userId,
+                deviceSessionId
+              );
+            } catch {
+              logDeviceSessionCheckFailed();
+              throw new DeviceSessionCheckError('Device session check failed');
+            }
+          },
+        }),
     onRefusal: (reason: KiloBearerRefusal) => {
       if (reason === 'device_session_revoked') {
         console.warn(
@@ -126,6 +197,8 @@ export async function authenticateToken(
       }
     },
   });
+  if (auth) observeUserAuth('event-service', 'events.subscribe', 'legacy');
+  return auth;
 }
 
 export type BearerAuthEnv = AuthEnv & {
@@ -156,15 +229,8 @@ export async function authenticateBearer(
   const gate = options.gate ?? eventServiceUserGate;
   const { ctx } = options;
   options.onStage?.('bearer_gate');
-  const decision = await gate.decide(
-    token,
-    {
-      environment: env.WORKER_ENV,
-      feed: env.UTS_FEED,
-      feedAuth: stsFeedAuthFromEnv(env, env.WORKER_ENV, 'event-service'),
-    },
-    'connectTicket',
-    promise => ctx?.waitUntil(promise)
+  const decision = await gate.decide(token, eventServiceFeedEnv(env), 'connectTicket', promise =>
+    ctx?.waitUntil(promise)
   );
   if (decision.kind === 'refused') return { outcome: 'refused', response: decision.response };
   if (decision.kind === 'legacy') {
@@ -187,7 +253,8 @@ export async function authenticateBearer(
       env.HYPERDRIVE.connectionString,
       userId
     );
-  } catch {
+  } catch (error) {
+    logAccountCheckFailed(error);
     return {
       outcome: 'refused',
       response: Response.json(
@@ -202,5 +269,19 @@ export async function authenticateBearer(
       ),
     };
   }
-  return account && !account.blocked ? { outcome: 'user', userId } : { outcome: 'unauthorized' };
+  if (!account || account.blocked || decision.claims.exp * 1000 <= Date.now()) {
+    return { outcome: 'unauthorized' };
+  }
+  observeUserAuth('event-service', 'events.subscribe', 'uts');
+  return {
+    outcome: 'user',
+    userId,
+    utsSession: {
+      sub: userId,
+      sid: decision.caller.sessionId,
+      issuedAt: decision.claims.iat,
+      expiresAt: decision.claims.exp,
+      ...(decision.kid !== undefined ? { kid: decision.kid } : {}),
+    },
+  };
 }

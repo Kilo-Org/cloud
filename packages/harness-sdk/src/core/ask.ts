@@ -1,7 +1,7 @@
 import { Clock, Data, Deferred, Duration, Effect, Fiber, Option, Ref, Stream } from 'effect';
 import { compactIfFull } from './compact.js';
 import { exchangeFor, remember, rollback } from './exchange.js';
-import { type Answer, roundsFrom } from './loop.js';
+import { type Answer, defaultMaxRounds, roundsFrom } from './loop.js';
 import type { ModelError, ModelEvent } from './model.js';
 import type { StoreError } from './storage.js';
 import type { PartDraft } from './turn.js';
@@ -26,6 +26,12 @@ interface AskOptions {
   readonly maxTokens?: number;
 }
 
+/** One question's options and whether it continues the turn under way. */
+interface AskRequest {
+  readonly options: AskOptions | undefined;
+  readonly continuing?: boolean;
+}
+
 /**
  * Adds the question, then builds the stream of everything that answers it.
  *
@@ -37,7 +43,7 @@ interface AskOptions {
 const answerOf = (
   wiring: Wiring,
   input: string | readonly PartDraft[],
-  options: AskOptions | undefined
+  { options, continuing = false }: AskRequest
 ): Effect.Effect<Answer, ModelError | StoreError> =>
   Effect.gen(function* () {
     /* Before anything else. A session that has filled the window would be
@@ -46,7 +52,14 @@ const answerOf = (
     yield* compactIfFull(wiring);
     const exchange = yield* exchangeFor(wiring, input);
     yield* remember(wiring, exchange.question);
-    const rounds = roundsFrom({ wiring, exchange, options }, wiring.tools.length > 0);
+    /* A background tool result continues the turn that started the call; any
+       other question starts a fresh budget. */
+    if (!continuing) {
+      yield* Ref.set(wiring.rounds, 0);
+    }
+    const completed = yield* Ref.get(wiring.rounds);
+    const offer = wiring.tools.length > 0 && completed < (wiring.maxRounds ?? defaultMaxRounds);
+    const rounds = roundsFrom({ wiring, exchange, options }, offer, completed);
     return Stream.ensuring(rounds, rollback(wiring, exchange));
   });
 
@@ -63,9 +76,10 @@ const askHeld =
   (wiring: Wiring) =>
   (
     input: string | readonly PartDraft[],
-    options?: AskOptions
+    options?: AskOptions,
+    continuing = false
   ): Stream.Stream<ModelEvent, ModelError | StoreError> =>
-    Stream.unwrap(answerOf(wiring, input, options));
+    Stream.unwrap(answerOf(wiring, input, { options, continuing }));
 
 /** What waiting needs from a session: its name and the holder in flight. */
 type SessionLock = Pick<Wiring, 'id' | 'busy'> & {
@@ -223,7 +237,7 @@ const askWith =
           Option.match(held, {
             onNone: () => Effect.fail(new SessionBusyError({ sessionId: wiring.id })),
             onSome: release =>
-              answerOf(wiring, input, options).pipe(
+              answerOf(wiring, input, { options }).pipe(
                 Effect.map(answer => Stream.ensuring(answer, releaseHeld(wiring, release))),
                 Effect.onError(() => releaseHeld(wiring, release))
               ),

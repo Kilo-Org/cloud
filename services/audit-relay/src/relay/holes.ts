@@ -28,6 +28,11 @@ export type HoleScanState = {
    */
   forwardScanUnfinished?: boolean;
   recheck?: HoleRecheck;
+  /**
+   * A legacy-floor listing was cut short by its page budget. The next check must resume listing
+   * from `legacyFloor` before completing or paging, so completeness stays false meanwhile.
+   */
+  legacyFloorUnfinished?: boolean;
   next: 'forward' | 'recheck';
 };
 

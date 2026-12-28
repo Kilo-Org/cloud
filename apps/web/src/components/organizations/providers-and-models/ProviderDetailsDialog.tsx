@@ -18,22 +18,22 @@ import {
 } from '@/components/ui/table';
 import {
   BYOK_ONLY_DESCRIPTION,
-  ByokOnlyPriceCell,
-  ByokOnlyTag,
-  OpenRouterRequiredTag,
-  PolicyPill,
-  PromptRetentionLegend,
-  ProviderPolicyTag,
+  OfferingPriceCells,
+  OfferingSummary,
+  RouteRequirements,
+  DataPrivacyCells,
+  DataPrivacyLegend,
+  ProviderPolicyTags,
 } from '@/components/organizations/providers-and-models/PolicyPills';
-import {
-  KILO_BYOK_ONLY_OFFERING_DESCRIPTION,
-  type IsKiloByokOnlyOffering,
-} from '@/components/organizations/providers-and-models/kilo-byok-only-offerings';
+import { KILO_BYOK_ONLY_OFFERING_DESCRIPTION } from '@/components/organizations/providers-and-models/kilo-byok-only-offerings';
 import type {
   ProviderModelRow,
   ProviderRow,
 } from '@/components/organizations/providers-and-models/providersAndModels.types';
-import { getCountryDisplayName } from '@/components/models/util';
+import type { ReactNode } from 'react';
+import { ProviderCountry } from './ProviderCountry';
+import { getProviderDescription } from './providerDescriptions';
+import { ProviderLogo } from './ProviderLogo';
 import { InferenceRegionFlags } from './InferenceRegionFlags';
 
 export function ProviderDetailsDialog({
@@ -45,11 +45,11 @@ export function ProviderDetailsDialog({
   infoProviderModels,
   allowedModelIds,
   pendingAutoEnable,
-  isKiloByokOnlyOffering,
   onToggleProviderEnabled,
   onToggleModelAllowed,
   onSetModelsAllowed,
   onClose,
+  footer,
 }: {
   open: boolean;
   showGatewayAvailability: boolean;
@@ -59,15 +59,16 @@ export function ProviderDetailsDialog({
   infoProviderModels: ReadonlyArray<ProviderModelRow>;
   allowedModelIds: ReadonlySet<string>;
   pendingAutoEnable?: ReadonlySet<string>;
-  isKiloByokOnlyOffering: IsKiloByokOnlyOffering;
   onToggleProviderEnabled: (providerSlug: string, nextEnabled: boolean) => void;
   onToggleModelAllowed: (modelId: string, nextAllowed: boolean) => void;
   onSetModelsAllowed: (modelIds: ReadonlyArray<string>, nextAllowed: boolean) => void;
   onClose: () => void;
+  footer?: ReactNode;
 }) {
   const isProviderEnabled = infoProvider
     ? enabledProviderSlugs.has(infoProvider.providerSlug)
     : false;
+  const description = infoProvider && getProviderDescription(infoProvider.providerSlug);
   const providerModelIds = infoProviderModels.map(model => model.modelId);
   const hasModels = providerModelIds.length > 0;
   const allModelsAllowed = providerModelIds.every(modelId => allowedModelIds.has(modelId));
@@ -77,19 +78,10 @@ export function ProviderDetailsDialog({
 
   return (
     <Dialog open={open} onOpenChange={nextOpen => (nextOpen ? null : onClose())}>
-      <DialogContent
-        className={`flex max-h-[85vh] flex-col ${showGatewayAvailability ? 'max-w-4xl' : 'max-w-3xl'}`}
-      >
-        <DialogHeader>
-          <div className="flex items-center gap-3">
-            {infoProvider?.providerIconUrl ? (
-              <img
-                src={infoProvider.providerIconUrl}
-                alt=""
-                referrerPolicy="no-referrer"
-                className="h-6 w-6 shrink-0 object-contain"
-              />
-            ) : null}
+      <DialogContent className="flex max-h-[85vh] max-w-4xl flex-col max-lg:p-4">
+        <DialogHeader className="text-left wrap-anywhere">
+          <div className="flex items-center gap-3 max-sm:flex-wrap max-sm:pr-9">
+            {infoProvider && <ProviderLogo provider={infoProvider} className="size-6" />}
             <DialogTitle className="leading-none">
               {infoProvider ? infoProvider.providerDisplayName : 'Provider details'}
             </DialogTitle>
@@ -112,16 +104,14 @@ export function ProviderDetailsDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto">
+        <div className="-mx-6 min-h-0 flex-1 space-y-4 overflow-y-auto px-6 max-lg:-mx-4 max-lg:px-4">
           {infoProvider ? (
             <div className="space-y-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <ByokOnlyTag value={infoProvider.byokOnly} />
-                {infoProvider.trains || infoProvider.retainsPrompts ? (
-                  <span className="text-muted-foreground text-xs">Provider default:</span>
-                ) : null}
-                <ProviderPolicyTag value={infoProvider.trains} variant="trains" />
-                <ProviderPolicyTag value={infoProvider.retainsPrompts} variant="retainsPrompts" />
+              {description ? <p className="text-sm">{description}</p> : null}
+
+              <div className="flex min-h-5 flex-wrap items-center gap-2">
+                <RouteRequirements byok={infoProvider.byokOnly} />
+                <ProviderPolicyTags provider={infoProvider} showScope />
               </div>
 
               {infoProvider.byokOnly ? (
@@ -132,16 +122,7 @@ export function ProviderDetailsDialog({
                 <div className="text-muted-foreground text-xs">
                   Headquarters:{' '}
                   <span className="text-foreground">
-                    {getCountryDisplayName(infoProvider.headquarters)}
-                  </span>
-                </div>
-              ) : null}
-
-              {infoProvider.datacenters && infoProvider.datacenters.length > 0 ? (
-                <div className="text-muted-foreground text-xs">
-                  Datacenters:{' '}
-                  <span className="text-foreground">
-                    {infoProvider.datacenters.map(getCountryDisplayName).join(', ')}
+                    <ProviderCountry code={infoProvider.headquarters} />
                   </span>
                 </div>
               ) : null}
@@ -150,7 +131,8 @@ export function ProviderDetailsDialog({
 
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-muted-foreground text-xs">
-              Changes apply to these models across all providers and take effect after you save.
+              Enabling or disabling a model here applies to every provider that offers it. Save to
+              apply.
             </p>
             <div className="flex items-center gap-2">
               <Button
@@ -174,31 +156,32 @@ export function ProviderDetailsDialog({
             </div>
           </div>
 
-          <PromptRetentionLegend />
+          <DataPrivacyLegend />
 
           <div className="relative overflow-x-auto">
-            <Table>
+            <Table className="[&_td]:px-1.5 [&_td]:py-2 [&_th]:h-10 [&_th]:px-1.5 [&_tr]:h-10">
               <TableHeader>
                 <TableRow>
-                  <TableHead>Enabled</TableHead>
-                  <TableHead>Model</TableHead>
-                  <TableHead>In</TableHead>
-                  <TableHead>Out</TableHead>
-                  <TableHead>Trains</TableHead>
-                  <TableHead>Retains</TableHead>
-                  {showGatewayAvailability ? <TableHead>Regions</TableHead> : null}
+                  <TableHead className="max-md:w-px">Enabled</TableHead>
+                  <TableHead className="w-full">Model</TableHead>
+                  <TableHead className="w-px text-right max-md:hidden">In</TableHead>
+                  <TableHead className="w-px text-right max-md:hidden">Out</TableHead>
+                  <TableHead className="text-center whitespace-nowrap max-md:hidden">
+                    No training
+                  </TableHead>
+                  <TableHead className="text-center max-md:hidden">ZDR</TableHead>
+                  {showGatewayAvailability ? (
+                    <TableHead className="text-center max-md:hidden">Regions</TableHead>
+                  ) : null}
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {infoProviderModels.map(model => {
                   const isAllowed = allowedModelIds.has(model.modelId);
-                  const kiloByokOnly =
-                    !!infoProvider &&
-                    !infoProvider.byokOnly &&
-                    isKiloByokOnlyOffering(model.modelId, infoProvider.providerSlug);
+                  const kiloByokOnly = !infoProvider?.byokOnly && model.kiloByokOnly;
                   const byokOnly = infoProvider?.byokOnly || kiloByokOnly;
                   return (
-                    <TableRow key={model.modelId}>
+                    <TableRow key={model.variantId}>
                       <TableCell>
                         <Checkbox
                           checked={isAllowed}
@@ -211,15 +194,22 @@ export function ProviderDetailsDialog({
                       <TableCell>
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                           <span className="font-medium">{model.modelName}</span>
-                          {showGatewayAvailability && model.openRouterRequired && !byokOnly ? (
-                            <OpenRouterRequiredTag />
-                          ) : null}
-                          <ByokOnlyTag
-                            value={kiloByokOnly}
-                            description={KILO_BYOK_ONLY_OFFERING_DESCRIPTION}
+                          <RouteRequirements
+                            openRouter={showGatewayAvailability && model.openRouterRequired}
+                            byok={byokOnly}
+                            byokDescription={
+                              kiloByokOnly ? KILO_BYOK_ONLY_OFFERING_DESCRIPTION : undefined
+                            }
                           />
                         </div>
-                        <div className="text-muted-foreground mt-0.5 text-xs">{model.modelId}</div>
+                        <div className="text-muted-foreground mt-0.5 text-xs wrap-anywhere">
+                          {model.variantId}
+                        </div>
+                        <OfferingSummary
+                          offering={model}
+                          byok={byokOnly}
+                          showRegions={showGatewayAvailability}
+                        />
                         {pendingAutoEnable?.has(model.modelId) && (
                           <PendingModelNotice
                             onKeepDisabled={
@@ -228,28 +218,14 @@ export function ProviderDetailsDialog({
                           />
                         )}
                       </TableCell>
-                      {byokOnly ? (
-                        <TableCell colSpan={2}>
-                          <ByokOnlyPriceCell />
-                        </TableCell>
-                      ) : (
-                        <>
-                          <TableCell>{model.promptPrice}</TableCell>
-                          <TableCell>{model.completionPrice}</TableCell>
-                        </>
-                      )}
-                      <TableCell>
-                        <PolicyPill value={model.trains} variant="trains" />
-                      </TableCell>
-                      <TableCell>
-                        <PolicyPill
-                          value={model.retainsPrompts}
-                          variant="retainsPrompts"
-                          safetyRetention={model.safetyRetention}
-                        />
-                      </TableCell>
+                      <OfferingPriceCells
+                        pricing={model}
+                        byok={byokOnly}
+                        className="max-md:hidden"
+                      />
+                      <DataPrivacyCells policy={model} className="max-md:hidden" />
                       {showGatewayAvailability ? (
-                        <TableCell>
+                        <TableCell className="text-center max-md:hidden">
                           <InferenceRegionFlags regions={model.inferenceRegions} />
                         </TableCell>
                       ) : null}
@@ -260,6 +236,7 @@ export function ProviderDetailsDialog({
             </Table>
           </div>
         </div>
+        {footer}
       </DialogContent>
     </Dialog>
   );

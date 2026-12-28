@@ -1,3 +1,6 @@
+# Protected-main Desktop Preview track shares the same app bundle ID, Apple Team ID, and Sentry
+# project as Stable, so signing, notarization, and Sentry credentials intentionally resolve from
+# canonical /shared rows.
 workload: ci-kilo-desktop-release-preview
 environments: [production]
 identity:
@@ -7,6 +10,7 @@ identity:
   repositoryOwnerId: '201822503'
   environment: preview
   refs: [refs/heads/main]
+  requireRefProtected: true
   repoContextRef:
     callerWorkflowRef: Kilo-Org/kilo-desktop/.github/workflows/release.yml@refs/heads/main
   jobWorkflowRefs:

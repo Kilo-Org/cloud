@@ -192,20 +192,10 @@ export function createUtsAccountOperator({
 
   async function checkPrimary(path: string, data: object) {
     const deadline = AbortSignal.timeout(2_000);
-    const timeout = Promise.withResolvers<null>();
-    const onAbort = () => timeout.resolve(null);
-    deadline.addEventListener('abort', onAbort, { once: true });
-    try {
-      const response = await Promise.race([
-        send(path, UTS_ACCOUNT_CHECK_SCOPE, data, deadline),
-        timeout.promise,
-      ]);
-      return response?.kind === 'response' && response.status === 200
-        ? (AccountCheckAnswerSchema.safeParse(response.body).data?.exists ?? null)
-        : null;
-    } finally {
-      deadline.removeEventListener('abort', onAbort);
-    }
+    const response = await send(path, UTS_ACCOUNT_CHECK_SCOPE, data, deadline);
+    return response.kind === 'response' && response.status === 200
+      ? (AccountCheckAnswerSchema.safeParse(response.body).data?.exists ?? null)
+      : null;
   }
 
   return {

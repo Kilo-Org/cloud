@@ -1,7 +1,16 @@
 import type { Octokit } from '@octokit/rest';
 import { createAppAuth } from '@octokit/auth-app';
 import { z } from 'zod';
+import {
+  normalizeGitHubReviewDecision,
+  type ReviewDecision,
+} from '@kilocode/app-shared/cloud-agent';
+import { REVIEW_SUMMARY_MARKER } from '@kilocode/app-shared/code-review';
 import { GitHubEgressError, type GitHubEgressFetch } from '@kilocode/github-egress-client';
+import {
+  buildGitHubOAuthAccessTokenUrl,
+  GitHubOAuthAccessTokenResponseSchema,
+} from '@kilocode/db/github-identity';
 import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 import crypto from 'crypto';
@@ -10,6 +19,7 @@ import { MAX_INLINE_COMMENT_BODY_CHARS } from '@/lib/code-reviews/core/constants
 import {
   type GitHubAppType,
   getGitHubAppCredentials,
+  getGitHubAppPreviousWebhookSecret,
   getGitHubAppWebhookSecret,
 } from './app-selector';
 import { isGitHubOwnerName, isGitHubRepositoryName } from './repository-coordinates';
@@ -35,6 +45,7 @@ import {
   GITHUB_CHECK_RUN_UPDATE_DEADLINE_REASON,
   GitHubCheckRunUpdateError,
 } from './check-run-update-error';
+import { normalizeStackMetadata, type StackMetadataInput } from './pr-stack-cache';
 
 export type { GitHubAppType } from './app-selector';
 
@@ -49,6 +60,74 @@ async function installationOctokit(installationId: string, token: string): Promi
     auth: token,
     egress: await gitHubEgressFetchForInstallation(installationId),
   });
+}
+
+export type GitHubInstallationClientScope = {
+  get(
+    installationId: string,
+    appType: GitHubAppType,
+    expectedIntegrationId?: string,
+    purpose?: GitHubRuntimePurpose
+  ): Promise<Octokit>;
+};
+
+/**
+ * One request-local cache of authorized installation clients. The in-flight
+ * promise is memoized per installation and app type, so authorization and token
+ * minting happen once per request. Authorization denials stay cached for the
+ * request, while transient non-authorization rejections are evicted so later
+ * effects can retry.
+ */
+export function createGitHubInstallationClientScope(): GitHubInstallationClientScope {
+  const clients = new Map<string, Promise<Octokit>>();
+  return {
+    get(installationId, appType, expectedIntegrationId, purpose = 'workflow') {
+      const normalizedAppType: GitHubAppType = appType === 'lite' ? 'lite' : 'standard';
+      const normalizedIntegrationId = expectedIntegrationId || undefined;
+      const key = `${installationId}:${normalizedAppType}:${normalizedIntegrationId ?? ''}:${purpose}`;
+      const existing = clients.get(key);
+      if (existing) return existing;
+      const client = (async () => {
+        const tokenData = await generateGitHubInstallationToken(
+          installationId,
+          normalizedAppType,
+          normalizedIntegrationId,
+          purpose
+        );
+        return await installationOctokit(installationId, tokenData.token);
+      })();
+      const trackedClient = client.catch(error => {
+        if (
+          !(error instanceof GitHubRuntimeAuthorizationError) &&
+          clients.get(key) === trackedClient
+        ) {
+          clients.delete(key);
+        }
+        throw error;
+      });
+      clients.set(key, trackedClient);
+      return trackedClient;
+    },
+  };
+}
+
+async function resolveInstallationClient(
+  installationId: string,
+  appType: GitHubAppType,
+  expectedIntegrationId?: string,
+  purpose: GitHubRuntimePurpose = 'workflow',
+  clientScope?: GitHubInstallationClientScope
+): Promise<Octokit> {
+  if (clientScope) {
+    return await clientScope.get(installationId, appType, expectedIntegrationId, purpose);
+  }
+  const tokenData = await generateGitHubInstallationToken(
+    installationId,
+    appType,
+    expectedIntegrationId,
+    purpose
+  );
+  return await installationOctokit(installationId, tokenData.token);
 }
 
 export type GitHubInstallationRequest = {
@@ -113,6 +192,9 @@ export async function fetchGitHubInstallationRequests(
  * `unconfigured` means the app's webhook secret is absent, so no delivery can be
  * authenticated on this deployment: an HMAC computed with an empty key is not a
  * credential, and accepting it would let any caller forge a delivery.
+ *
+ * During a secret rotation, a delivery signed with the optional previous secret is
+ * also `valid`; the previous secret never makes an unconfigured app acceptable.
  */
 export type GitHubWebhookSignatureStatus = 'valid' | 'invalid' | 'unconfigured';
 
@@ -126,16 +208,20 @@ export async function verifyGitHubWebhookSignature(
     return 'unconfigured';
   }
 
-  const hmac = crypto.createHmac('sha256', webhookSecret);
-  const digest = 'sha256=' + hmac.update(payload).digest('hex');
+  if (signatureMatches(payload, signature, webhookSecret)) return 'valid';
 
-  try {
-    return crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(digest))
-      ? 'valid'
-      : 'invalid';
-  } catch {
-    return 'invalid';
-  }
+  const previousSecret = await getGitHubAppPreviousWebhookSecret(appType);
+  return previousSecret && signatureMatches(payload, signature, previousSecret)
+    ? 'valid'
+    : 'invalid';
+}
+
+function signatureMatches(payload: string, signature: string, secret: string): boolean {
+  const expected = Buffer.from(
+    'sha256=' + crypto.createHmac('sha256', secret).update(payload).digest('hex')
+  );
+  const actual = Buffer.from(signature);
+  return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
 }
 
 export async function generateGitHubInstallationToken(
@@ -164,9 +250,17 @@ export async function generateGitHubInstallationToken(
 export async function generateGitHubRepositoryInstallationToken(
   installationId: string,
   repositoryId: number,
-  appType: GitHubAppType = 'standard'
+  appType: GitHubAppType = 'standard',
+  expectedIntegrationId?: string,
+  purpose: GitHubRuntimePurpose = 'workflow'
 ): Promise<InstallationToken> {
-  await assertGitHubInstallationRuntimeAuthorized(installationId, appType, undefined, 'workflow');
+  await assertGitHubInstallationRuntimeAuthorized(
+    installationId,
+    appType,
+    expectedIntegrationId,
+    purpose,
+    repositoryId
+  );
   return await generateGitHubInstallationTokenForMaintenance(installationId, appType, undefined, [
     repositoryId,
   ]);
@@ -339,21 +433,26 @@ type GitHubBranch = {
  * Both callers mint their own token, so this takes the authenticated client and
  * keeps the archived filter, the projection and the stop condition in one place.
  */
-async function listInstallationRepositories(octokit: Octokit): Promise<GitHubRepository[]> {
+async function listInstallationRepositories(
+  octokit: Octokit,
+  signal?: AbortSignal
+): Promise<GitHubRepository[]> {
   const perPage = 100;
   const context = 'repository listing';
   const budget = new GitHubListingBudget(context);
+  const requestSignal = signal ? AbortSignal.any([budget.signal, signal]) : budget.signal;
 
   try {
     const repositories: GitHubRepository[] = [];
     let page = 1;
 
     while (true) {
+      signal?.throwIfAborted();
       const { data } = await withListingDeadline(budget, () =>
         octokit.apps.listReposAccessibleToInstallation({
           per_page: perPage,
           page,
-          request: { signal: budget.signal },
+          request: { signal: requestSignal },
         })
       );
       budget.retain(Buffer.byteLength(JSON.stringify(data.repositories)));
@@ -403,10 +502,18 @@ export async function fetchGitHubRepositories(
 
 export async function fetchGitHubRepositoriesForMaintenance(
   installationId: string,
-  appType: GitHubAppType
+  appType: GitHubAppType,
+  signal?: AbortSignal
 ): Promise<GitHubRepository[]> {
-  const tokenData = await generateGitHubInstallationTokenForMaintenance(installationId, appType);
-  return listInstallationRepositories(await installationOctokit(installationId, tokenData.token));
+  signal?.throwIfAborted();
+  const tokenData = await generateGitHubInstallationTokenForMaintenance(
+    installationId,
+    appType,
+    signal
+  );
+  signal?.throwIfAborted();
+  const octokit = await installationOctokit(installationId, tokenData.token);
+  return listInstallationRepositories(octokit, signal);
 }
 
 function repositoryMovedOrRenamedError(repositoryFullName: string): Error {
@@ -541,6 +648,45 @@ export async function fetchGitHubInstallationDetails(
   };
 }
 
+const GitHubRepositoryByIdSchema = z.object({
+  id: z.number(),
+  name: z.string().min(1),
+  full_name: z.string().min(1),
+  private: z.boolean(),
+});
+
+/**
+ * Fetches a single repository's authoritative live metadata by immutable numeric GitHub ID so
+ * out-of-order `repository.renamed` webhook deliveries cannot regress newer cached names.
+ * Returns null when the repository no longer exists or is no longer accessible to the installation.
+ */
+export async function fetchGitHubRepositoryById(
+  installationId: string,
+  repositoryId: number,
+  appType: GitHubAppType = 'standard'
+): Promise<{
+  id: number;
+  name: string;
+  full_name: string;
+  private: boolean;
+} | null> {
+  // Webhook routing already verified the signature and installation routability/sharing; use the
+  // maintenance token path so agent_only and multi-workflow shared installations work too.
+  const tokenData = await generateGitHubInstallationTokenForMaintenance(installationId, appType);
+  const octokit = await installationOctokit(installationId, tokenData.token);
+  try {
+    const response = await octokit.request('GET /repositories/{repository_id}', {
+      repository_id: repositoryId,
+    });
+    return GitHubRepositoryByIdSchema.parse(response.data);
+  } catch (error) {
+    if (isHttpError(error) && error.status === 404) {
+      return null;
+    }
+    throw error;
+  }
+}
+
 /**
  * Used to show that Kilo is reviewing a PR (e.g., 👀 eyes reaction).
  */
@@ -550,10 +696,18 @@ export async function addReactionToPR(
   repo: string,
   prNumber: number,
   reaction: 'eyes' | '+1' | '-1' | 'laugh' | 'confused' | 'heart' | 'hooray' | 'rocket',
-  appType: GitHubAppType = 'standard'
+  appType: GitHubAppType = 'standard',
+  expectedIntegrationId?: string,
+  purpose: GitHubRuntimePurpose = 'workflow',
+  clientScope?: GitHubInstallationClientScope
 ): Promise<void> {
-  const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = await installationOctokit(installationId, tokenData.token);
+  const octokit = await resolveInstallationClient(
+    installationId,
+    appType,
+    expectedIntegrationId,
+    purpose,
+    clientScope
+  );
 
   await octokit.reactions.createForIssue({
     owner,
@@ -572,10 +726,18 @@ export async function createPRComment(
   repo: string,
   prNumber: number,
   body: string,
-  appType: GitHubAppType = 'standard'
+  appType: GitHubAppType = 'standard',
+  expectedIntegrationId?: string,
+  purpose: GitHubRuntimePurpose = 'workflow',
+  clientScope?: GitHubInstallationClientScope
 ): Promise<void> {
-  const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = await installationOctokit(installationId, tokenData.token);
+  const octokit = await resolveInstallationClient(
+    installationId,
+    appType,
+    expectedIntegrationId,
+    purpose,
+    clientScope
+  );
 
   await octokit.issues.createComment({
     owner,
@@ -598,10 +760,18 @@ export async function hasPRCommentWithMarker(
   repo: string,
   prNumber: number,
   marker: string,
-  appType: GitHubAppType = 'standard'
+  appType: GitHubAppType = 'standard',
+  expectedIntegrationId?: string,
+  purpose: GitHubRuntimePurpose = 'workflow',
+  clientScope?: GitHubInstallationClientScope
 ): Promise<boolean> {
-  const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = await installationOctokit(installationId, tokenData.token);
+  const octokit = await resolveInstallationClient(
+    installationId,
+    appType,
+    expectedIntegrationId,
+    purpose,
+    clientScope
+  );
   const appId = String((await getGitHubAppCredentials(appType)).appId);
 
   const { comments, reachedScanLimit } = await scanPRIssueComments(octokit, owner, repo, prNumber);
@@ -762,9 +932,6 @@ export async function replyToReviewComment(
 const GitHubOAuthErrorResponseSchema = z.object({
   error: z.string().min(1),
 });
-const GitHubOAuthTokenResponseSchema = z.object({
-  access_token: z.string().min(1),
-});
 
 /**
  * Used during installation request flow to identify the GitHub user.
@@ -786,7 +953,8 @@ const GitHubOAuthTokenResponseSchema = z.object({
 export async function exchangeGitHubOAuthCode(
   code: string,
   appType: GitHubAppType = 'standard',
-  codeVerifier?: string
+  codeVerifier?: string,
+  redirectUri?: string
 ): Promise<{
   id: string;
   login: string;
@@ -800,7 +968,7 @@ export async function exchangeGitHubOAuthCode(
 
   let response: Response;
   try {
-    response = await fetch('https://github.com/login/oauth/access_token', {
+    response = await fetch(buildGitHubOAuthAccessTokenUrl(), {
       method: 'POST',
       signal: AbortSignal.timeout(10_000),
       redirect: 'error',
@@ -809,6 +977,8 @@ export async function exchangeGitHubOAuthCode(
         client_id: credentials.clientId,
         client_secret: credentials.clientSecret,
         code,
+        grant_type: 'authorization_code',
+        ...(redirectUri ? { redirect_uri: redirectUri } : {}),
         ...(codeVerifier ? { code_verifier: codeVerifier } : {}),
       }),
     });
@@ -836,7 +1006,7 @@ export async function exchangeGitHubOAuthCode(
   if (errorBody.success) {
     throw new Error('GitHub OAuth code exchange failed');
   }
-  const parsedToken = GitHubOAuthTokenResponseSchema.safeParse(responseBody);
+  const parsedToken = GitHubOAuthAccessTokenResponseSchema.safeParse(responseBody);
   if (!parsedToken.success) {
     throw new Error('GitHub OAuth code exchange returned an invalid token response');
   }
@@ -955,17 +1125,25 @@ async function scanPRIssueComments(
 }
 
 /**
- * Looks for the <!-- kilo-review --> marker in issue comments.
+ * Looks for the canonical Kilo review summary marker in issue comments.
  */
 export async function findKiloReviewComment(
   installationId: string,
   owner: string,
   repo: string,
   prNumber: number,
-  appType: GitHubAppType = 'standard'
+  appType: GitHubAppType = 'standard',
+  expectedIntegrationId?: string,
+  purpose: GitHubRuntimePurpose = 'workflow',
+  clientScope?: GitHubInstallationClientScope
 ): Promise<{ commentId: number; body: string } | null> {
-  const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = await installationOctokit(installationId, tokenData.token);
+  const octokit = await resolveInstallationClient(
+    installationId,
+    appType,
+    expectedIntegrationId,
+    purpose,
+    clientScope
+  );
   const appId = String((await getGitHubAppCredentials(appType)).appId);
 
   const { comments, reachedScanLimit } = await scanPRIssueComments(octokit, owner, repo, prNumber);
@@ -978,7 +1156,7 @@ export async function findKiloReviewComment(
   });
 
   const markedComments = comments.filter(
-    c => c.body?.includes('<!-- kilo-review -->') && isAuthoredByApp(c, appId)
+    c => c.body?.includes(REVIEW_SUMMARY_MARKER) && isAuthoredByApp(c, appId)
   );
 
   if (markedComments.length > 0) {
@@ -1010,16 +1188,96 @@ export async function findKiloReviewComment(
   return null;
 }
 
+type PRIssueCommentDetail = {
+  id: number;
+  body?: string | null;
+  issue_url?: string | null;
+  performed_via_github_app?: { id?: number | string | null } | null;
+};
+
+function isKiloReviewCommentOnPullRequest(
+  comment: PRIssueCommentDetail,
+  owner: string,
+  repo: string,
+  prNumber: number,
+  appId: string
+): boolean {
+  if (!isAuthoredByApp(comment, appId)) return false;
+  if (!comment.body?.includes(REVIEW_SUMMARY_MARKER)) return false;
+  if (typeof comment.issue_url !== 'string') return false;
+  try {
+    const parts = new URL(comment.issue_url).pathname.split('/').filter(Boolean);
+    return (
+      parts.length === 5 &&
+      parts[0] === 'repos' &&
+      parts[1]?.toLowerCase() === owner.toLowerCase() &&
+      parts[2]?.toLowerCase() === repo.toLowerCase() &&
+      parts[3] === 'issues' &&
+      parts[4] === String(prNumber)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Reads one issue comment by id and returns its body only when it is still the
+ * Kilo review summary comment for this pull request. A missing comment (404) or
+ * one that fails authorship, marker, or PR-association validation is `null`.
+ */
+export async function readKiloReviewCommentIfFresh(
+  installationId: string,
+  owner: string,
+  repo: string,
+  prNumber: number,
+  commentId: number,
+  appType: GitHubAppType = 'standard',
+  expectedIntegrationId?: string,
+  purpose: GitHubRuntimePurpose = 'workflow',
+  clientScope?: GitHubInstallationClientScope
+): Promise<{ commentId: number; body: string } | null> {
+  const octokit = await resolveInstallationClient(
+    installationId,
+    appType,
+    expectedIntegrationId,
+    purpose,
+    clientScope
+  );
+  const appId = String((await getGitHubAppCredentials(appType)).appId);
+
+  try {
+    const { data } = await octokit.rest.issues.getComment({
+      owner,
+      repo,
+      comment_id: commentId,
+    });
+    if (data.id !== commentId) return null;
+    if (!isKiloReviewCommentOnPullRequest(data, owner, repo, prNumber, appId)) return null;
+    return { commentId: data.id, body: data.body ?? '' };
+  } catch (error) {
+    if (isHttpError(error) && error.status === 404) return null;
+    throw error;
+  }
+}
+
 export async function updateKiloReviewComment(
   installationId: string,
   owner: string,
   repo: string,
   commentId: number,
   body: string,
-  appType: GitHubAppType = 'standard'
+  appType: GitHubAppType = 'standard',
+  expectedIntegrationId?: string,
+  purpose: GitHubRuntimePurpose = 'workflow',
+  clientScope?: GitHubInstallationClientScope
 ): Promise<void> {
-  const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = await installationOctokit(installationId, tokenData.token);
+  const octokit = await resolveInstallationClient(
+    installationId,
+    appType,
+    expectedIntegrationId,
+    purpose,
+    clientScope
+  );
 
   await octokit.issues.updateComment({
     owner,
@@ -1745,6 +2003,8 @@ export async function fetchPullRequestByNumber(params: {
    * behaviour.
    */
   signal?: AbortSignal;
+  expectedIntegrationId?: string;
+  purpose?: GitHubRuntimePurpose;
 }): Promise<AssociatedPullRequest | null> {
   const {
     installationId,
@@ -1755,14 +2015,16 @@ export async function fetchPullRequestByNumber(params: {
     includeCommits = false,
     expectedHeadSha = null,
     signal,
+    expectedIntegrationId,
+    purpose = 'workflow',
   } = params;
 
   const requestOptions = signal ? { request: { signal } } : {};
   const tokenData = await generateGitHubInstallationToken(
     String(installationId),
     appType,
-    undefined,
-    'workflow',
+    expectedIntegrationId,
+    purpose,
     signal
   ).catch((error: unknown) => {
     throw toGitHubRateLimitError(error) ?? error;
@@ -1813,11 +2075,14 @@ export async function fetchPullRequestByNumber(params: {
       }
     }
 
-    const stack = (
-      pr as typeof pr & {
-        stack?: { number?: number | null; position?: number | null; size?: number | null } | null;
-      }
-    ).stack;
+    const stack = normalizeStackMetadata(
+      (
+        pr as typeof pr & {
+          stack?: StackMetadataInput;
+        }
+      ).stack,
+      pr.number
+    );
     return {
       number: pr.number,
       htmlUrl: pr.html_url,
@@ -1833,9 +2098,9 @@ export async function fetchPullRequestByNumber(params: {
       baseRef: pr.base.ref,
       mergeable: pr.mergeable,
       mergeableState: pr.mergeable_state,
-      stackNumber: stack?.number ?? null,
-      stackPosition: stack?.position ?? null,
-      stackSize: stack?.size ?? null,
+      stackNumber: stack.number,
+      stackPosition: stack.position,
+      stackSize: stack.size,
       ...(commitShas ? { commitShas } : {}),
     };
   } catch (error) {
@@ -2035,7 +2300,7 @@ export async function fetchOpenPullRequestByNumber(params: {
   }
 }
 
-export type ReviewDecision = 'approved' | 'changes_requested' | 'review_required';
+export type { ReviewDecision };
 
 export type BatchedPrInput = {
   alias: string;
@@ -2043,19 +2308,6 @@ export type BatchedPrInput = {
   repo: string;
   number: number;
 };
-
-function normalizeReviewDecision(decision: string | null | undefined): ReviewDecision | null {
-  switch (decision) {
-    case 'APPROVED':
-      return 'approved';
-    case 'CHANGES_REQUESTED':
-      return 'changes_requested';
-    case 'REVIEW_REQUIRED':
-      return 'review_required';
-    default:
-      return null;
-  }
-}
 
 const reviewDecisionEntrySchema = z
   .object({
@@ -2184,7 +2436,10 @@ export async function fetchBatchedReviewDecisions(args: {
           'GitHub returned an invalid GraphQL response for review decisions'
         );
       }
-      result.set(callerAlias, normalizeReviewDecision(entry.data?.pullRequest?.reviewDecision));
+      result.set(
+        callerAlias,
+        normalizeGitHubReviewDecision(entry.data?.pullRequest?.reviewDecision)
+      );
     }
     return result;
   } catch (error) {
@@ -2363,21 +2618,33 @@ export async function checkExistingFork(
 // How many merges a head may stack before its branch content is treated as unknown.
 const mergeHeadWalkLimit = 10;
 
+const mergeCommitTreeSchema = z.object({
+  tree: z.object({
+    sha: z.string().min(1),
+  }),
+});
+
 export type MergeHeadContent =
   | Readonly<{ kind: 'not_merge' }>
   // The heads a review of the merge head can cover: every merge head on its first-parent chain, then
-  // the branch commit the chain ends on, which all of them carry.
+  // the branch commit the chain ends on, all sharing an identical git tree.
   | Readonly<{ kind: 'review_content'; shas: readonly string[] }>
-  // A merge that takes code from outside the base branch, or a chain that cannot be read.
+  // A merge that changes the tree relative to its first parent, advances the merge-base beyond its
+  // first parent (e.g. `git merge -s ours`), takes code from outside the base branch, has an
+  // unexpected parent count, or has a chain that cannot be read.
   | Readonly<{ kind: 'unreviewed_content' }>;
 
 /**
- * Resolves what a synchronize head carries. A head that stacks merges of the
- * base branch carries the branch commit its first-parent chain ends on, and each
- * merge head on that chain carries the same content, so the chain names the
- * heads a review of any of them covers. A merge whose second parent is not base
- * content brings in code no branch review covers, and an unreadable chain is
- * treated the same way, so both fall through to a review instead of a skip.
+ * Resolves what a synchronize head carries. A head that stacks two-parent merges of
+ * base commits already reachable from its first parent without changing its tree
+ * carries the exact tree and merge-base of the branch commit its first-parent chain
+ * ends on, so the chain names the heads a review of any of them covers. Any merge
+ * whose tree differs from its first parent (including an evil merge or a merge
+ * bringing new changes from base), whose second parent is not already an ancestor
+ * of its first parent (preventing `git merge -s ours` from silently reverting base
+ * commits), whose tree SHA is missing, whose parent count is not 2, or whose second
+ * parent is not base content returns `unreviewed_content` so it falls through to a
+ * review instead of a skip.
  */
 export async function resolveMergeHeadContent(args: {
   appType: GitHubAppType;
@@ -2392,6 +2659,7 @@ export async function resolveMergeHeadContent(args: {
     const octokit = await installationOctokit(args.installationId, tokenData.token);
     const shas: string[] = [];
     let current = args.headSha;
+    let expectedTreeSha: string | null = null;
 
     for (let depth = 0; depth <= mergeHeadWalkLimit; depth += 1) {
       // oxlint-disable-next-line no-await-in-loop -- Each parent names the next commit to read.
@@ -2401,23 +2669,62 @@ export async function resolveMergeHeadContent(args: {
         commit_sha: current,
       });
       const [firstParent, secondParent] = data.parents;
-      if (data.parents.length < 2) {
-        if (depth === 0) {
-          return { kind: 'not_merge' };
-        }
-        return { kind: 'review_content', shas: shas.concat(current) };
+      if (data.parents.length < 2 && depth === 0) {
+        return { kind: 'not_merge' };
       }
-      if (firstParent === undefined || secondParent === undefined) {
+
+      const parsedTree = mergeCommitTreeSchema.safeParse(data);
+      if (!parsedTree.success) {
+        logExceptInTest('[resolveMergeHeadContent] Commit response is missing tree SHA', {
+          owner: args.owner,
+          repo: args.repo,
+          sha: current.substring(0, 8),
+        });
         return { kind: 'unreviewed_content' };
       }
-      // oxlint-disable-next-line no-await-in-loop -- The comparison decides whether this merge is base content.
-      const comparison = await octokit.repos.compareCommits({
-        owner: args.owner,
-        repo: args.repo,
-        base: args.baseSha,
-        head: secondParent.sha,
-      });
-      if (comparison.data.status !== 'behind' && comparison.data.status !== 'identical') {
+      const commitTreeSha = parsedTree.data.tree.sha;
+      if (expectedTreeSha === null) {
+        expectedTreeSha = commitTreeSha;
+      } else if (commitTreeSha !== expectedTreeSha) {
+        logExceptInTest('[resolveMergeHeadContent] Merge commit tree differs from first parent', {
+          owner: args.owner,
+          repo: args.repo,
+          headSha: args.headSha.substring(0, 8),
+          sha: current.substring(0, 8),
+          expectedTreeSha: expectedTreeSha.substring(0, 8),
+          actualTreeSha: commitTreeSha.substring(0, 8),
+        });
+        return { kind: 'unreviewed_content' };
+      }
+
+      if (data.parents.length < 2) {
+        return { kind: 'review_content', shas: shas.concat(current) };
+      }
+      if (data.parents.length !== 2 || !firstParent?.sha || !secondParent?.sha) {
+        logExceptInTest('[resolveMergeHeadContent] Merge commit has unexpected parent count', {
+          owner: args.owner,
+          repo: args.repo,
+          sha: current.substring(0, 8),
+          parentCount: data.parents.length,
+        });
+        return { kind: 'unreviewed_content' };
+      }
+      // oxlint-disable-next-line no-await-in-loop -- Both comparisons decide whether this merge is a no-op base merge.
+      const [baseComparison, parentComparison] = await Promise.all([
+        octokit.repos.compareCommits({
+          owner: args.owner,
+          repo: args.repo,
+          base: args.baseSha,
+          head: secondParent.sha,
+        }),
+        octokit.repos.compareCommits({
+          owner: args.owner,
+          repo: args.repo,
+          base: firstParent.sha,
+          head: secondParent.sha,
+        }),
+      ]);
+      if (baseComparison.data.status !== 'behind' && baseComparison.data.status !== 'identical') {
         logExceptInTest(
           '[resolveMergeHeadContent] Merge takes content from outside the base branch',
           {
@@ -2425,7 +2732,24 @@ export async function resolveMergeHeadContent(args: {
             repo: args.repo,
             sha: current.substring(0, 8),
             secondParent: secondParent.sha.substring(0, 8),
-            status: comparison.data.status,
+            status: baseComparison.data.status,
+          }
+        );
+        return { kind: 'unreviewed_content' };
+      }
+      if (
+        parentComparison.data.status !== 'behind' &&
+        parentComparison.data.status !== 'identical'
+      ) {
+        logExceptInTest(
+          '[resolveMergeHeadContent] Merge advances merge-base beyond first parent without tree changes',
+          {
+            owner: args.owner,
+            repo: args.repo,
+            sha: current.substring(0, 8),
+            firstParent: firstParent.sha.substring(0, 8),
+            secondParent: secondParent.sha.substring(0, 8),
+            status: parentComparison.data.status,
           }
         );
         return { kind: 'unreviewed_content' };
@@ -2498,10 +2822,18 @@ export async function createCheckRun(
     // finished review covered: the run is created completed with that conclusion.
     conclusion?: CheckRunConclusion;
   } = {},
-  appType: GitHubAppType = 'standard'
+  appType: GitHubAppType = 'standard',
+  expectedIntegrationId?: string,
+  purpose: GitHubRuntimePurpose = 'workflow',
+  clientScope?: GitHubInstallationClientScope
 ): Promise<number> {
-  const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = await installationOctokit(installationId, tokenData.token);
+  const octokit = await resolveInstallationClient(
+    installationId,
+    appType,
+    expectedIntegrationId,
+    purpose,
+    clientScope
+  );
   const completed = options.conclusion !== undefined;
 
   const { data } = await octokit.checks.create({
@@ -2627,10 +2959,18 @@ export async function updateCheckRun(
     detailsUrl?: string;
     output?: CheckRunOutput;
   },
-  appType: GitHubAppType = 'standard'
+  appType: GitHubAppType = 'standard',
+  expectedIntegrationId?: string,
+  purpose: GitHubRuntimePurpose = 'workflow',
+  clientScope?: GitHubInstallationClientScope
 ): Promise<void> {
-  const tokenData = await generateGitHubInstallationToken(installationId, appType);
-  const octokit = await installationOctokit(installationId, tokenData.token);
+  const octokit = await resolveInstallationClient(
+    installationId,
+    appType,
+    expectedIntegrationId,
+    purpose,
+    clientScope
+  );
 
   const deadline = Date.now() + GITHUB_CHECK_RUN_UPDATE_DEADLINE_MS;
   const abortController = new AbortController();

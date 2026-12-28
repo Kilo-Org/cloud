@@ -2,13 +2,19 @@ import { randomUUID } from 'node:crypto';
 import { createServer, type Socket } from 'node:net';
 import pg from 'pg';
 import { scramVerifier } from '@kilocode/worker-utils';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type * as WorkerUtils from '@kilocode/worker-utils';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   alterLoginPassword,
   type DirectTarget,
   directClientConfig,
 } from '../../src/rotation/postgres';
 import { adminUrl, withAdmin } from './connection';
+
+vi.mock('@kilocode/worker-utils', async () => {
+  const actual = await vi.importActual<typeof WorkerUtils>('@kilocode/worker-utils');
+  return { ...actual, scramVerifier: vi.fn(actual.scramVerifier) };
+});
 
 /**
  * A throwaway login of this file only, so no other suite's UTS login password changes. It defaults
@@ -49,6 +55,19 @@ describe('the direct ALTER of the login rotation', () => {
   it('stores a SCRAM verifier that PostgreSQL accepts for the password', async () => {
     expect(await logsIn(first)).toBe(true);
     expect(await logsIn('another')).toBe(false);
+  });
+
+  it('closes the current-password client when verifier generation fails', async () => {
+    const end = vi.spyOn(pg.Client.prototype, 'end');
+    vi.mocked(scramVerifier).mockRejectedValueOnce(new Error('verifier failed'));
+    try {
+      await expect(alterLoginPassword(target, LOGIN, first, 'pending-password')).rejects.toThrow(
+        'verifier failed'
+      );
+      expect(end).toHaveBeenCalledTimes(2);
+    } finally {
+      end.mockRestore();
+    }
   });
 
   it('changes the password as the login itself, then finds it applied on a second run', async () => {

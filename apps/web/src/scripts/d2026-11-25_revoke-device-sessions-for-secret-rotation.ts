@@ -33,7 +33,8 @@
  *                                     sessions remain.
  *
  * Idempotent: a rerun revokes only sessions that are still live, and leaves
- * sessions revoked earlier, for any reason, unchanged. Deletes no rows.
+ * sessions revoked earlier, for any reason, unchanged. Clears legacy delivery
+ * rows for the affected accounts.
  * Rerun with --retry-realtime-closes --require-realtime-close to retry and
  * gate the realtime closes after the database revocation has committed.
  *
@@ -154,9 +155,13 @@ async function main(): Promise<void> {
     console.log('Nothing to revoke.');
   } else {
     if (!args.yes) {
-      await cliConfirm(
-        `Revoke ${before.total} live device sessions on ${primaryDatabaseHost()}? This signs out every affected device.`
-      );
+      if (
+        !(await cliConfirm(
+          `Revoke ${before.total} live device sessions on ${primaryDatabaseHost()}? This signs out every affected device.`
+        ))
+      ) {
+        return;
+      }
     }
 
     const result = await revokeAllLiveDeviceSessions({
@@ -175,9 +180,13 @@ async function main(): Promise<void> {
   let closeSummary: SecretRotationRealtimeCloseSummary | null = null;
   if (authoritativeClose) {
     if (before.total === 0 && !args.yes) {
-      await cliConfirm(
-        `Retry realtime closes for already-revoked device sessions on ${primaryDatabaseHost()}?`
-      );
+      if (
+        !(await cliConfirm(
+          `Retry realtime closes for already-revoked device sessions on ${primaryDatabaseHost()}?`
+        ))
+      ) {
+        return;
+      }
     }
     const retry = await closeSecretRotationRevokedDeviceSessions({
       createdBefore: args.createdBefore,

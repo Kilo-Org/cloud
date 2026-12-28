@@ -1,5 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { INLINED_MIGRATIONS_PATH, MIGRATIONS_DIR } from './migration-paths';
 
 /**
  * Fails when the checked-in migrations do not match the schema.
@@ -15,35 +17,47 @@ import { join } from 'node:path';
  * price of inlining, and it is why inlining is allowed.
  */
 
-const root = join(import.meta.dirname, '..');
-const watched = ['migrations', 'src/plugins/store/migrations.ts'];
+export const watchedMigrationPaths: readonly string[] = [MIGRATIONS_DIR, INLINED_MIGRATIONS_PATH];
 
-const git = (...args: readonly string[]): string =>
-  execFileSync('git', args, { cwd: root, encoding: 'utf8' });
+export const checkMigrations = (
+  root: string,
+  regenerate: () => void = () => {
+    execFileSync('pnpm', ['migrations'], { cwd: root, stdio: 'inherit' });
+  }
+): { readonly ok: boolean; readonly message: string } => {
+  const git = (...args: readonly string[]): string =>
+    execFileSync('git', args, { cwd: root, encoding: 'utf8' });
 
-/* A dirty tree before the run would be reported as drift afterwards, which
-   would be a lie about what caused it. */
-const dirtyBefore = git('status', '--porcelain', '--', ...watched).trim();
-if (dirtyBefore !== '') {
-  process.stdout.write(
-    `the migrations are already modified, so drift cannot be told from your own edits:\n${dirtyBefore}\n`
-  );
-  process.exit(1);
+  /* A dirty tree before the run would be reported as drift afterwards, which
+     would be a lie about what caused it. */
+  const dirtyBefore = git('status', '--porcelain', '--', ...watchedMigrationPaths).trim();
+  if (dirtyBefore !== '') {
+    return {
+      ok: false,
+      message: `the migrations are already modified, so drift cannot be told from your own edits:\n${dirtyBefore}\n`,
+    };
+  }
+
+  regenerate();
+
+  const drift = git('status', '--porcelain', '--', ...watchedMigrationPaths).trim();
+  if (drift === '') {
+    return { ok: true, message: 'the migrations match the schema\n' };
+  }
+
+  /* What it generated is left where it is: on a real drift that is the answer,
+     and the message says how to throw it away when it is not. */
+  return {
+    ok: false,
+    message:
+      `the migrations do not match the schema. Run \`pnpm migrations\` and commit what it writes,\n` +
+      `or \`git checkout -- ${watchedMigrationPaths.join(' ')}\` and clean up \`${MIGRATIONS_DIR}/\` to undo this run:\n${drift}\n\n` +
+      git('diff', '--', ...watchedMigrationPaths),
+  };
+};
+
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const result = checkMigrations(join(import.meta.dirname, '..'));
+  process.stdout.write(result.message);
+  process.exit(result.ok ? 0 : 1);
 }
-
-execFileSync('pnpm', ['migrations'], { cwd: root, stdio: 'inherit' });
-
-const drift = git('status', '--porcelain', '--', ...watched).trim();
-if (drift === '') {
-  process.stdout.write('the migrations match the schema\n');
-  process.exit(0);
-}
-
-/* What it generated is left where it is: on a real drift that is the answer,
-   and the message says how to throw it away when it is not. */
-process.stdout.write(
-  `the migrations do not match the schema. Run \`pnpm migrations\` and commit what it writes,\n` +
-    `or \`git checkout -- ${watched.join(' ')}\` and clean up \`migrations/\` to undo this run:\n${drift}\n\n` +
-    git('diff', '--', ...watched)
-);
-process.exit(1);

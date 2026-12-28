@@ -7,8 +7,11 @@ type ToolSchemaVisit = (name: string, schema: unknown, strict: boolean | null | 
 
 /** Every function declaration of a `generateContent` request, which has no `strict` flag. */
 function* generateContentFunctionDeclarations(body: GatewayGenerateContentRequest) {
-  for (const tool of body.tools ?? []) {
-    for (const declaration of tool.functionDeclarations ?? []) {
+  if (!Array.isArray(body.tools)) return;
+  for (const tool of body.tools) {
+    if (!tool || typeof tool !== 'object' || !Array.isArray(tool.functionDeclarations)) continue;
+    for (const declaration of tool.functionDeclarations) {
+      if (!declaration || typeof declaration !== 'object') continue;
       yield { declaration, schema: declaration.parametersJsonSchema ?? declaration.parameters };
     }
   }
@@ -21,20 +24,29 @@ function* generateContentFunctionDeclarations(body: GatewayGenerateContentReques
 export function forEachToolSchema(request: GatewayRequest, visit: ToolSchemaVisit): void {
   switch (request.kind) {
     case 'chat_completions':
-      for (const tool of request.body.tools ?? []) {
-        if (tool.type === 'function') {
-          visit(tool.function.name, tool.function.parameters, tool.function.strict);
+      if (Array.isArray(request.body.tools)) {
+        for (const tool of request.body.tools) {
+          if (!tool || typeof tool !== 'object' || tool.type !== 'function') continue;
+          const fn = tool.function;
+          if (!fn || typeof fn !== 'object') continue;
+          visit(fn.name, fn.parameters, fn.strict);
         }
       }
       break;
     case 'responses':
-      for (const tool of request.body.tools ?? []) {
-        if (tool.type === 'function') visit(tool.name, tool.parameters, tool.strict);
+      if (Array.isArray(request.body.tools)) {
+        for (const tool of request.body.tools) {
+          if (!tool || typeof tool !== 'object' || tool.type !== 'function') continue;
+          visit(tool.name, tool.parameters, tool.strict);
+        }
       }
       break;
     case 'messages':
-      for (const tool of request.body.tools ?? []) {
-        if ('input_schema' in tool) visit(tool.name, tool.input_schema, tool.strict);
+      if (Array.isArray(request.body.tools)) {
+        for (const tool of request.body.tools) {
+          if (!tool || typeof tool !== 'object' || !('input_schema' in tool)) continue;
+          visit(tool.name, tool.input_schema, tool.strict);
+        }
       }
       break;
     case 'generate_content':
@@ -62,25 +74,32 @@ export function appendToolSchemaConstraints(
 
   switch (request.kind) {
     case 'chat_completions':
-      for (const tool of request.body.tools ?? []) {
-        if (tool.type !== 'function') continue;
-        const fn = tool.function;
-        const text = constraints(fn.name, fn.parameters, fn.strict);
-        if (text) fn.description = append(fn.description, text);
+      if (Array.isArray(request.body.tools)) {
+        for (const tool of request.body.tools) {
+          if (!tool || typeof tool !== 'object' || tool.type !== 'function') continue;
+          const fn = tool.function;
+          if (!fn || typeof fn !== 'object') continue;
+          const text = constraints(fn.name, fn.parameters, fn.strict);
+          if (text) fn.description = append(fn.description, text);
+        }
       }
       break;
     case 'responses':
-      for (const tool of request.body.tools ?? []) {
-        if (tool.type !== 'function') continue;
-        const text = constraints(tool.name, tool.parameters, tool.strict);
-        if (text) tool.description = append(tool.description, text);
+      if (Array.isArray(request.body.tools)) {
+        for (const tool of request.body.tools) {
+          if (!tool || typeof tool !== 'object' || tool.type !== 'function') continue;
+          const text = constraints(tool.name, tool.parameters, tool.strict);
+          if (text) tool.description = append(tool.description, text);
+        }
       }
       break;
     case 'messages':
-      for (const tool of request.body.tools ?? []) {
-        if (!('input_schema' in tool)) continue;
-        const text = constraints(tool.name, tool.input_schema, tool.strict);
-        if (text) tool.description = append(tool.description, text);
+      if (Array.isArray(request.body.tools)) {
+        for (const tool of request.body.tools) {
+          if (!tool || typeof tool !== 'object' || !('input_schema' in tool)) continue;
+          const text = constraints(tool.name, tool.input_schema, tool.strict);
+          if (text) tool.description = append(tool.description, text);
+        }
       }
       break;
     case 'generate_content':
@@ -109,23 +128,32 @@ export function clearRewrittenToolSchemaStrict(
 ): void {
   switch (request.kind) {
     case 'chat_completions':
-      for (const tool of request.body.tools ?? []) {
-        if (tool.type !== 'function') continue;
-        const fn = tool.function;
-        if (rewritten(fn.name, fn.parameters, fn.strict) && fn.strict) delete fn.strict;
+      if (Array.isArray(request.body.tools)) {
+        for (const tool of request.body.tools) {
+          if (!tool || typeof tool !== 'object' || tool.type !== 'function') continue;
+          const fn = tool.function;
+          if (!fn || typeof fn !== 'object') continue;
+          if (rewritten(fn.name, fn.parameters, fn.strict) && fn.strict) delete fn.strict;
+        }
       }
       break;
     case 'responses':
-      for (const tool of request.body.tools ?? []) {
-        if (tool.type !== 'function') continue;
-        if (rewritten(tool.name, tool.parameters, tool.strict) && tool.strict) tool.strict = false;
+      if (Array.isArray(request.body.tools)) {
+        for (const tool of request.body.tools) {
+          if (!tool || typeof tool !== 'object' || tool.type !== 'function') continue;
+          if (rewritten(tool.name, tool.parameters, tool.strict) && tool.strict) {
+            tool.strict = false;
+          }
+        }
       }
       break;
     case 'messages':
-      for (const tool of request.body.tools ?? []) {
-        if (!('input_schema' in tool)) continue;
-        if (rewritten(tool.name, tool.input_schema, tool.strict) && tool.strict) {
-          delete tool.strict;
+      if (Array.isArray(request.body.tools)) {
+        for (const tool of request.body.tools) {
+          if (!tool || typeof tool !== 'object' || !('input_schema' in tool)) continue;
+          if (rewritten(tool.name, tool.input_schema, tool.strict) && tool.strict) {
+            delete tool.strict;
+          }
         }
       }
       break;

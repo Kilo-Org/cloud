@@ -40,7 +40,7 @@ vi.mock('@kilocode/worker-utils/kilo-token-policy', async importOriginal => {
 });
 
 getWorkerDb.mockImplementation(() => ({
-  select: () => ({
+  select: (fields: Record<string, unknown> = {}) => ({
     from: () => {
       const membershipChain = {
         leftJoin: () => membershipChain,
@@ -71,6 +71,9 @@ getWorkerDb.mockImplementation(() => ({
                 api_token_pepper: row.pepper,
                 blocked_at: row.blockedAt ?? null,
                 blocked_reason: row.blockedReason ?? null,
+                ...('device_session_active' in fields
+                  ? { device_session_active: true, checked_at: new Date() }
+                  : {}),
               },
             ];
           },
@@ -244,8 +247,39 @@ describe('validateKiloToken', () => {
         success: true,
         userId: 'user-1',
         token,
+        tokenSource,
       });
     }
+  });
+
+  it('forwards credential purpose and service markers for classification', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
+    organizationMembership.accessible = true;
+    const token = signResourceToken({
+      apiTokenPepper: 'pepper-current',
+      aud: 'cloud-agent-next',
+      organizationId,
+      tokenPurpose: 'internal-service',
+      credentialExchange: false,
+      internalApiUse: true,
+      tokenSource: 'webhook',
+      runtimeAdmission: {
+        source: 'automation',
+        authorizationUserId: 'user-1',
+        authorizationPepper: 'pepper-current',
+      },
+    });
+
+    await expect(validateKiloToken(`Bearer ${token}`, validParams)).resolves.toMatchObject({
+      success: true,
+      userId: 'user-1',
+      organizationId,
+      tokenPurpose: 'internal-service',
+      internalApiUse: true,
+      tokenSource: 'webhook',
+      runtimeAdmissionSource: 'automation',
+    });
   });
 
   it('accepts matching cloud-agent-next audiences as a string or an array', async () => {
@@ -533,6 +567,69 @@ describe('validateKiloToken', () => {
     expect(resourceVerifications.count).toBe(1);
   });
 
+  it('surfaces verified ssoOrganizationId only on non-exchangeable cloud-agent-next human-api control tokens', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
+    organizationMembership.accessible = true;
+
+    const validToken = signResourceToken({
+      apiTokenPepper: 'pepper-current',
+      aud: 'cloud-agent-next',
+      tokenPurpose: 'human-api',
+      credentialExchange: false,
+      tokenSource: 'cloud-agent',
+      organizationId,
+      ssoOrganizationId: 'org_workos_synthetic_1',
+      runtimeAdmission: {
+        source: 'user',
+        authorizationUserId: 'user-1',
+        authorizationPepper: 'pepper-current',
+      },
+    });
+    await expect(validateKiloToken(`Bearer ${validToken}`, validParams)).resolves.toEqual({
+      success: true,
+      userId: 'user-1',
+      token: validToken,
+      organizationId,
+      tokenPurpose: 'human-api',
+      tokenSource: 'cloud-agent',
+      runtimeAdmissionSource: 'user',
+      ssoOrganizationId: 'org_workos_synthetic_1',
+    });
+
+    const audienceLessToken = signResourceToken({
+      apiTokenPepper: 'pepper-current',
+      tokenPurpose: 'human-api',
+      credentialExchange: false,
+      ssoOrganizationId: 'org_workos_synthetic_1',
+    });
+    const audienceLessResult = await validateKiloToken(`Bearer ${audienceLessToken}`, validParams);
+    expect(audienceLessResult).toMatchObject({ success: true });
+    expect(audienceLessResult).not.toHaveProperty('ssoOrganizationId');
+
+    const deviceAccessToken = signResourceToken({
+      apiTokenPepper: 'pepper-current',
+      aud: 'cloud-agent-next',
+      tokenPurpose: 'device-access',
+      credentialExchange: false,
+      ssoOrganizationId: 'org_workos_synthetic_1',
+    });
+    const deviceAccessResult = await validateKiloToken(`Bearer ${deviceAccessToken}`, validParams);
+    expect(deviceAccessResult).toMatchObject({ success: true });
+    expect(deviceAccessResult).not.toHaveProperty('ssoOrganizationId');
+
+    const exchangeableToken = signResourceToken({
+      apiTokenPepper: 'pepper-current',
+      aud: 'cloud-agent-next',
+      tokenPurpose: 'human-api',
+      credentialExchange: true,
+      ssoOrganizationId: 'org_workos_synthetic_1',
+    });
+    const exchangeableResult = await validateKiloToken(`Bearer ${exchangeableToken}`, validParams);
+    expect(exchangeableResult).toMatchObject({ success: true });
+    expect(exchangeableResult).not.toHaveProperty('ssoOrganizationId');
+  });
+
   it('returns a retryable result and omits SQL parameters from logs on organization lookup failure', async () => {
     const organizationId = '11111111-1111-4111-8111-111111111111';
     userRowByUserId.set('user-1', { pepper: 'pepper-current', blockedReason: null });
@@ -587,11 +684,6 @@ it('returns a retryable result and omits SQL parameters from logs on device look
   const deviceSessionId = crypto.randomUUID();
   const userId = 'user-1';
   const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-  getWorkerDb.mockImplementationOnce(() => ({
-    select: () => ({
-      from: () => ({ where: () => ({ limit: async () => [{ api_token_pepper: 'pepper-1' }] }) }),
-    }),
-  }));
   getWorkerDb.mockImplementationOnce(() => ({
     select: () => ({
       from: () => ({

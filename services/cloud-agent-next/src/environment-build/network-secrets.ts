@@ -1,6 +1,6 @@
 import { NETWORK_SECRET_LIMITS, type NetworkSecrets } from '@kilocode/worker-utils/network-secrets';
 import type { EnvironmentBuildInput as ProfileBuildInput } from '@kilocode/cloud-agent-profile';
-import { decryptWithPrivateKey } from '@kilocode/encryption';
+import { cloudAgentEnvelopeKeys, openStoredEnvelope } from '../kms-envelope.js';
 import {
   mintNetworkSecretGrants,
   networkSecretEnvironment,
@@ -10,13 +10,14 @@ import {
 import { builderCredentialScope } from '../network-secrets/builder-scope.js';
 import { matchNetworkSecret, type NetworkSecretAuthority } from '../network-secrets/admission.js';
 import type { Env } from '../types.js';
-import { readCloudAgentNextSecret } from '../secrets.js';
-import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   resolvedNetworkSecretSchema,
   type NetworkSecretResolution,
 } from '../network-secrets/contract.js';
 import { parseControlPlaneCredential } from '../shared/control-plane-credential.js';
+import type { CheckBuildAuthority } from './build-authority.js';
+import type { BuilderRefusal } from './builder-errors.js';
+import type { EnvironmentScope } from './reference.js';
 import type { EnvironmentBuildTarget } from './target.js';
 import { parseBuildInput, type BuildRow, type BuildStore } from './store.js';
 
@@ -72,6 +73,7 @@ const NETWORK_SECRET_CACHE_MAX_SECRETS = NETWORK_SECRET_LIMITS.MAX_SECRETS;
 type CachedBuildNetworkSecrets = {
   signature: string;
   grants: ReturnType<typeof readBuildNetworkSecretGrants>;
+  reference: EnvironmentScope;
   expiresAt: number;
 };
 
@@ -145,6 +147,7 @@ function readLiveBuilderBuild(input: {
   const live: CachedBuildNetworkSecrets = {
     signature,
     grants,
+    reference: record.reference,
     expiresAt: Math.min(build.deadline_at, input.now + NETWORK_SECRET_CACHE_TTL_MS),
   };
   cache.build = live;
@@ -157,7 +160,10 @@ type EnvelopeSecret = Extract<
 >;
 
 function envelopeCacheKey(secret: EnvelopeSecret): string {
-  return `${secret.key}\0${secret.envelope.encryptedData}\0${secret.envelope.encryptedDEK}`;
+  const { envelope } = secret;
+  return 'scheme' in envelope
+    ? `${secret.key}\0${envelope.wrappedDek}\0${envelope.ciphertext}\0${envelope.aad}`
+    : `${secret.key}\0${envelope.encryptedData}\0${envelope.encryptedDEK}`;
 }
 
 function readCachedSecret(
@@ -203,12 +209,12 @@ function resolvedNetworkSecret(secret: EnvelopeSecret, value: string): NetworkSe
 
 export async function resolveBuilderNetworkSecret(input: {
   env: Env;
-  /** The invocation's context, for a secret read's bundle revalidation. */
-  ctx?: SecretsExecutionContext;
   store: Pick<BuildStore, 'environment' | 'activeBuild'>;
   environmentId: string;
   physicalSandboxId: string;
   request: { credential: string; outboundContainerId: string; url: string; method: string };
+  authority: CheckBuildAuthority;
+  refuse(buildId: string, reason: BuilderRefusal): Promise<void>;
   now?: () => number;
 }): Promise<NetworkSecretResolution | null> {
   const alias = parseControlPlaneCredential(input.request.credential);
@@ -243,28 +249,52 @@ export async function resolveBuilderNetworkSecret(input: {
   );
   if (match === null || 'type' in match) return match;
   const { secret } = match;
+  if (live.build.allocation_id === null) return null;
+  const verdict = await input.authority({
+    buildId: live.build.id,
+    allocationId: live.build.allocation_id,
+    revision: live.build.revision,
+    deadlineAt: live.build.deadline_at,
+    trigger: live.build.trigger,
+    actorUserId: live.build.actor_user_id,
+    environmentId: live.reference.environmentId,
+    owner: live.reference.owner,
+    reference: live.reference,
+  });
+  if (!verdict.ok) {
+    invalidateBuilderNetworkSecretCache(input.store);
+    await input.refuse(live.build.id, verdict.reason);
+    return null;
+  }
   if (!('envelope' in secret)) return null;
 
+  const stillLive = (at: number) => {
+    const current = readLiveBuilderBuild({
+      store: input.store,
+      environmentId: input.environmentId,
+      now: at,
+    });
+    return current && current.signature === live.signature ? current : null;
+  };
   const cache = cacheFor(input.store);
   const cacheKey = envelopeCacheKey(secret);
-  const cached = readCachedSecret(cache, cacheKey, now);
-  if (cached !== undefined) return resolvedNetworkSecret(secret, cached);
+  const cachedAt = (input.now ?? Date.now)();
+  const cached = readCachedSecret(cache, cacheKey, cachedAt);
+  if (cached !== undefined) {
+    if (!stillLive(cachedAt)) return null;
+    return resolvedNetworkSecret(secret, cached);
+  }
 
-  // A missing key stays optional until a matched envelope actually needs decryption.
-  const privateKey = await readCloudAgentNextSecret(
-    input.env,
-    'AGENT_ENV_VARS_PRIVATE_KEY',
-    input.ctx
-  ).catch(() => undefined);
+  const keys = cloudAgentEnvelopeKeys(input.env, 'cloud-agent-env');
+  // A missing legacy key stays optional until a matched legacy envelope needs it. The key read is
+  // awaited first, so the check below also covers the build changing during that read.
+  if (keys.legacyPrivateKey && !('scheme' in secret.envelope)) await keys.legacyPrivateKey();
+  // A cancelled, stopped or replaced build makes no Cloud KMS call.
+  if (!stillLive((input.now ?? Date.now)())) return null;
+  const value = await openStoredEnvelope(secret.envelope, keys);
   const afterNow = (input.now ?? Date.now)();
-  const current = readLiveBuilderBuild({
-    store: input.store,
-    environmentId: input.environmentId,
-    now: afterNow,
-  });
-  if (!current || current.signature !== live.signature) return null;
-  if (!privateKey) throw new Error('Network secret encryption key unavailable');
-  const value = decryptWithPrivateKey(secret.envelope, privateKey);
+  const current = stillLive(afterNow);
+  if (!current) return null;
   const result = resolvedNetworkSecret(secret, value);
   const expiresAt = Math.min(current.build.deadline_at, afterNow + NETWORK_SECRET_CACHE_TTL_MS);
   if (expiresAt > afterNow) writeCachedSecret(cache, cacheKey, value, expiresAt);

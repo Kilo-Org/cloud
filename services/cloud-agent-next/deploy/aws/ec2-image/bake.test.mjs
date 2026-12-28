@@ -1,13 +1,36 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const bake = fileURLToPath(new URL('./bake.sh', import.meta.url));
+
+function tagContract() {
+  const entries = {};
+  for (const line of readFileSync(new URL('./image-tags.env', import.meta.url), 'utf8').split(
+    '\n'
+  )) {
+    const match = /^([A-Z0-9_]+)='([^']*)'$/.exec(line);
+    if (match) entries[match[1]] = match[2];
+  }
+  for (const name of [
+    'KILO_IMAGE_TAG_PURPOSE',
+    'KILO_IMAGE_TAG_PURPOSE_VALUE',
+    'KILO_IMAGE_TAG_LAYER',
+    'KILO_IMAGE_TAG_LAYER_BASE',
+    'KILO_IMAGE_TAG_LAYER_RELEASE',
+    'KILO_IMAGE_TAG_BAKE_RUN',
+    'KILO_IMAGE_TAG_TOOLSET_SHA256',
+    'KILO_IMAGE_TAG_BUNDLE_SHA256',
+  ]) {
+    assert.equal(typeof entries[name], 'string', `contract defines ${name}`);
+  }
+  return entries;
+}
 
 /**
  * A fake `aws` that records each call and answers like a bake that succeeds. With `notListedFirst`,
@@ -66,6 +89,7 @@ function run(root, args, env = {}) {
 }
 
 test('a base bake launches a tagged builder in the bake network and prints the image last', () => {
+  const contract = tagContract();
   const root = mkdtempSync(join(tmpdir(), 'bake-test-'));
   try {
     const log = fakeAws(root, { notListedFirst: true });
@@ -77,19 +101,21 @@ test('a base bake launches a tagged builder in the bake network and prints the i
     assert.match(launch, /--image-id ami-0debian/);
     assert.match(launch, /SubnetId=subnet-0123,Groups=sg-0123,AssociatePublicIpAddress=true/);
     assert.match(launch, /--client-token kilo-bake-1234-1-base/);
-    assert.match(
-      launch,
-      /ResourceType=instance,Tags=\[[^\]]*\{Key=kilo:purpose,Value=image-bake\},\{Key=kilo:bake-run,Value=1234-1\}\]/
+    assert.ok(
+      launch.includes(
+        `ResourceType=instance,Tags=[{Key=Name,Value=kilo-image-bake-base},{Key=${contract.KILO_IMAGE_TAG_PURPOSE},Value=${contract.KILO_IMAGE_TAG_PURPOSE_VALUE}},{Key=${contract.KILO_IMAGE_TAG_BAKE_RUN},Value=1234-1}]`
+      )
     );
-    assert.match(
-      launch,
-      /ResourceType=volume,Tags=\[\{Key=kilo:purpose,Value=image-bake\},\{Key=kilo:bake-run,Value=1234-1\}\]/
+    assert.ok(
+      launch.includes(
+        `ResourceType=volume,Tags=[{Key=${contract.KILO_IMAGE_TAG_PURPOSE},Value=${contract.KILO_IMAGE_TAG_PURPOSE_VALUE}},{Key=${contract.KILO_IMAGE_TAG_BAKE_RUN},Value=1234-1}]`
+      )
     );
     assert.doesNotMatch(launch, /Encrypted=true/);
     assert.doesNotMatch(launch, /--iam-instance-profile/);
     assert.match(
       readFileSync(join(root, 'user-data'), 'utf8'),
-      /runcmd:\n  - \[\/bin\/sh, \/run\/kilo-bake\.sh\]\n$/
+      /runcmd:\n {2}- \[\/bin\/sh, \/run\/kilo-bake\.sh\]\n$/
     );
     const image = calls.split('\n').find(line => line.includes('create-image'));
     const digest = createHash('sha256')
@@ -97,12 +123,13 @@ test('a base bake launches a tagged builder in the bake network and prints the i
       .digest('hex');
     assert.ok(
       image.includes(
-        `ResourceType=image,Tags=[{Key=kilo:image-layer,Value=base},{Key=kilo:purpose,Value=image-bake},{Key=kilo:toolset-sha256,Value=${digest}}]`
+        `ResourceType=image,Tags=[{Key=${contract.KILO_IMAGE_TAG_LAYER},Value=${contract.KILO_IMAGE_TAG_LAYER_BASE}},{Key=${contract.KILO_IMAGE_TAG_PURPOSE},Value=${contract.KILO_IMAGE_TAG_PURPOSE_VALUE}},{Key=${contract.KILO_IMAGE_TAG_TOOLSET_SHA256},Value=${digest}}]`
       )
     );
-    assert.match(
-      image,
-      /ResourceType=snapshot,Tags=\[\{Key=kilo:image-layer,Value=base\},\{Key=kilo:purpose,Value=image-bake\}\]/
+    assert.ok(
+      image.includes(
+        `ResourceType=snapshot,Tags=[{Key=${contract.KILO_IMAGE_TAG_LAYER},Value=${contract.KILO_IMAGE_TAG_LAYER_BASE}},{Key=${contract.KILO_IMAGE_TAG_PURPOSE},Value=${contract.KILO_IMAGE_TAG_PURPOSE_VALUE}}]`
+      )
     );
     assert.match(calls, /terminate-instances --instance-ids i-0123456789abcdef0/);
   } finally {
@@ -111,6 +138,7 @@ test('a base bake launches a tagged builder in the bake network and prints the i
 });
 
 test('a release bake stages the bundle and passes the builder instance profile', () => {
+  const contract = tagContract();
   const root = mkdtempSync(join(tmpdir(), 'bake-test-'));
   try {
     const log = fakeAws(root);
@@ -131,8 +159,87 @@ test('a release bake stages the bundle and passes the builder instance profile',
     const image = calls.split('\n').find(line => line.includes('create-image'));
     const digest = createHash('sha256').update('bundle').digest('hex');
     assert.ok(
-      image.includes(`{Key=kilo:bake-run,Value=1234-2},{Key=kilo:bundle-sha256,Value=${digest}}`)
+      image.includes(
+        `ResourceType=image,Tags=[{Key=${contract.KILO_IMAGE_TAG_LAYER},Value=${contract.KILO_IMAGE_TAG_LAYER_RELEASE}},{Key=${contract.KILO_IMAGE_TAG_PURPOSE},Value=${contract.KILO_IMAGE_TAG_PURPOSE_VALUE}},{Key=${contract.KILO_IMAGE_TAG_BAKE_RUN},Value=1234-2},{Key=${contract.KILO_IMAGE_TAG_BUNDLE_SHA256},Value=${digest}}]`
+      )
     );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a release bake verifies the bundled manifest and enables only its enable subset', () => {
+  const root = mkdtempSync(join(tmpdir(), 'bake-test-'));
+  try {
+    fakeAws(root);
+    const bundle = join(root, 'bundle.tar.gz');
+    writeFileSync(bundle, 'bundle');
+    const result = run(root, ['release', 'ami-0base', bundle], {
+      KILO_BAKE_BUCKET: 'release-bucket',
+      KILO_BAKE_INSTANCE_PROFILE: 'builder-profile',
+      KILO_BAKE_RUN_TAG: '1234-3',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const script = readFileSync(join(root, 'user-data'), 'utf8')
+      .split('\n')
+      .filter(line => line.startsWith('      '))
+      .map(line => line.slice(6))
+      .join('\n');
+    const lines = script.split('\n');
+    const start = lines.indexOf('enabled_units=""');
+    const end = lines.findIndex(
+      (line, index) => index > start && line.startsWith('test -f /etc/sysctl.d/90-kilo-proxy.conf')
+    );
+    assert.ok(start >= 0 && end > start, 'bake emits manifest-driven unit verification');
+    const verification = lines.slice(start, end).join('\n');
+    const manifest = readFileSync(new URL('./systemd-units.manifest', import.meta.url), 'utf8');
+    const units = manifest
+      .trim()
+      .split('\n')
+      .map(line => {
+        const [unit, mode] = line.split(/\s+/);
+        return { unit, mode };
+      });
+
+    const unpack = join(root, 'unpack');
+    const systemd = join(root, 'systemd');
+    const bin = join(root, 'bin');
+    mkdirSync(unpack);
+    mkdirSync(systemd);
+    mkdirSync(bin);
+    writeFileSync(join(unpack, 'systemd-units.manifest'), manifest);
+    const log = join(root, 'systemctl.log');
+    const disabled = join(root, 'disabled');
+    const systemctl = join(bin, 'systemctl');
+    writeFileSync(
+      systemctl,
+      `#!/bin/sh
+printf '%s\\n' "$*" >> '${log}'
+if [ "$1" = is-enabled ]; then
+  [ "$#" = 2 ] || exit 1
+  if [ -f '${disabled}' ] && grep -qxF "$2" '${disabled}'; then exit 1; fi
+fi
+exit 0
+`
+    );
+    chmodSync(systemctl, 0o755);
+    for (const { unit } of units) writeFileSync(join(systemd, unit), '');
+    const check = [
+      `PATH='${bin}':"$PATH"`,
+      `unpack='${unpack}'`,
+      verification.replaceAll('/etc/systemd/system/', `${systemd}/`),
+    ].join('\n');
+
+    execFileSync('sh', ['-eu', '-c', check]);
+    assert.deepEqual(
+      readFileSync(log, 'utf8').trim().split('\n'),
+      units.filter(({ mode }) => mode === 'enable').map(({ unit }) => `is-enabled ${unit}`)
+    );
+    writeFileSync(disabled, 'kilo-role.service\n');
+    assert.throws(() => execFileSync('sh', ['-eu', '-c', check]));
+    rmSync(disabled);
+    rmSync(join(systemd, 'kilo-role.service'));
+    assert.throws(() => execFileSync('sh', ['-eu', '-c', check]));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -180,6 +287,121 @@ test('a terminated builder fails the bake at once, and a failed termination is r
   }
 });
 
+test('the publish role creates templates only with If-None-Match: *', () => {
+  const template = JSON.parse(
+    readFileSync(new URL('../template.release-account.json', import.meta.url), 'utf8')
+  );
+  const uploads = template.Resources.PublishRole.Properties.Policies.flatMap(
+    policy => policy.PolicyDocument.Statement
+  ).filter(statement => [statement.Action].flat().includes('s3:PutObject'));
+  // A mere presence check would admit an ETag precondition that overwrites a published template.
+  assert.deepEqual(
+    uploads.map(statement => statement.Condition),
+    [{ StringEquals: { 's3:if-none-match': '*' } }]
+  );
+});
+
+test('the image tag contract matches the release-account IAM policy and resource tags', () => {
+  const contract = tagContract();
+  const template = JSON.parse(
+    readFileSync(new URL('../template.release-account.json', import.meta.url), 'utf8')
+  );
+  const resources = template.Resources;
+  for (const name of [
+    'BakeVpc',
+    'BakeInternetGateway',
+    'BakeSubnet',
+    'BakeRouteTable',
+    'BakeSecurityGroup',
+    'BuilderRole',
+  ]) {
+    const tags = resources[name].Properties.Tags;
+    const purpose = tags.find(tag => tag.Key === contract.KILO_IMAGE_TAG_PURPOSE);
+    assert.equal(
+      purpose?.Value,
+      contract.KILO_IMAGE_TAG_PURPOSE_VALUE,
+      `${name} carries the bake purpose tag`
+    );
+  }
+  const statement = (role, sid) =>
+    resources[role].Properties.Policies.flatMap(policy => policy.PolicyDocument.Statement).find(
+      item => item.Sid === sid
+    );
+  const requestPurpose = `aws:RequestTag/${contract.KILO_IMAGE_TAG_PURPOSE}`;
+  const resourcePurpose = `aws:ResourceTag/${contract.KILO_IMAGE_TAG_PURPOSE}`;
+  const resourceLayer = `aws:ResourceTag/${contract.KILO_IMAGE_TAG_LAYER}`;
+  assert.equal(
+    statement('BakeRole', 'LaunchTaggedBuilder').Condition.StringEquals[requestPurpose],
+    contract.KILO_IMAGE_TAG_PURPOSE_VALUE
+  );
+  assert.equal(
+    statement('BakeRole', 'ManageTaggedBuilders').Condition.StringEquals[resourcePurpose],
+    contract.KILO_IMAGE_TAG_PURPOSE_VALUE
+  );
+  const publish = statement('PublishRole', 'PublishBakedImages').Condition.StringEquals;
+  assert.equal(publish[resourcePurpose], contract.KILO_IMAGE_TAG_PURPOSE_VALUE);
+  assert.equal(publish[resourceLayer], contract.KILO_IMAGE_TAG_LAYER_RELEASE);
+});
+
+test('the release workflow tag filters, queries, and layer checks match the image tag contract', () => {
+  const contract = tagContract();
+  const workflow = readFileSync(
+    new URL('../../../../../.github/workflows/byoc-image-release.yml', import.meta.url),
+    'utf8'
+  );
+  const tagKeys = new Set(Object.values(contract).filter(value => value.startsWith('kilo:')));
+  const workflowKeys = new Set([...workflow.matchAll(/kilo:[a-z0-9-]+/g)].map(match => match[0]));
+  for (const key of workflowKeys) {
+    assert.ok(tagKeys.has(key), `workflow tag key ${key} is part of the shared contract`);
+  }
+  for (const name of [
+    'KILO_IMAGE_TAG_LAYER',
+    'KILO_IMAGE_TAG_TOOLSET_SHA256',
+    'KILO_IMAGE_TAG_BAKE_RUN',
+    'KILO_IMAGE_TAG_BUNDLE_SHA256',
+  ]) {
+    assert.ok(workflowKeys.has(contract[name]), `workflow uses contract tag key ${contract[name]}`);
+  }
+  assert.ok(
+    workflow.includes(`[ "$layer" = ${contract.KILO_IMAGE_TAG_LAYER_BASE} ]`),
+    'workflow checks the contract base layer value'
+  );
+  assert.ok(
+    workflow.includes(`[ "$layer" = ${contract.KILO_IMAGE_TAG_LAYER_RELEASE} ]`),
+    'workflow checks the contract release layer value'
+  );
+  assert.ok(
+    !workflow.includes(contract.KILO_IMAGE_TAG_PURPOSE),
+    'workflow does not depend on the image-bake purpose tag'
+  );
+});
+
+test('bake.sh sources the image tag contract instead of duplicate literals', () => {
+  const contract = tagContract();
+  const bakeSource = readFileSync(bake, 'utf8');
+  const bakeCode = bakeSource
+    .split('\n')
+    .filter(line => !line.trimStart().startsWith('#'))
+    .join('\n');
+  assert.match(
+    bakeSource,
+    /^\. "\$here\/image-tags\.env"$/m,
+    'bake.sh sources the shared image-tags.env contract'
+  );
+  for (const name of Object.keys(contract)) {
+    assert.match(bakeSource, new RegExp(`\\$${name}\\b`), `bake.sh consumes ${name}`);
+  }
+  for (const name of [
+    'KILO_IMAGE_TAG_PURPOSE',
+    'KILO_IMAGE_TAG_LAYER',
+    'KILO_IMAGE_TAG_BAKE_RUN',
+    'KILO_IMAGE_TAG_TOOLSET_SHA256',
+    'KILO_IMAGE_TAG_BUNDLE_SHA256',
+  ]) {
+    assert.ok(!bakeCode.includes(contract[name]), `bake.sh does not hardcode ${contract[name]}`);
+  }
+});
+
 test('a bake refuses a run tag that EC2 tags or client tokens cannot carry', () => {
   const root = mkdtempSync(join(tmpdir(), 'bake-test-'));
   try {
@@ -193,4 +415,15 @@ test('a bake refuses a run tag that EC2 tags or client tokens cannot carry', () 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('the EC2 image sysctl config and release bake explicitly pin ip_unprivileged_port_start = 1024', () => {
+  const sysctl = readFileSync(new URL('./sysctl-kilo-proxy.conf', import.meta.url), 'utf8');
+  assert.match(sysctl, /^net\.ipv4\.ip_unprivileged_port_start = 1024$/m);
+
+  const bakeCode = readFileSync(bake, 'utf8');
+  assert.match(
+    bakeCode,
+    /grep -qxF 'net\.ipv4\.ip_unprivileged_port_start = 1024' \/etc\/sysctl\.d\/90-kilo-proxy\.conf/
+  );
 });

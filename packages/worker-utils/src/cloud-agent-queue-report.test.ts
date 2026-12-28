@@ -1,6 +1,8 @@
+import { RUNTIME_HARNESSES, runtimeHarnessSchema } from '@kilocode/session-ingest-contracts';
 import { describe, expect, it } from 'vitest';
 import {
   CloudAgentQueueReportSchema,
+  CloudAgentRunContainerSchema,
   CloudAgentRunFailureClassifications,
   CloudAgentRunStatuses,
 } from './cloud-agent-queue-report.js';
@@ -380,6 +382,26 @@ describe('CloudAgentQueueReportSchema', () => {
         session: { cloudAgentSessionId: 'agent_reporting_session' },
       }).success
     ).toBe(true);
+  });
+
+  it('accepts every canonical runtime harness and rejects values outside the contract', () => {
+    expect(runtimeHarnessSchema.options).toEqual([...RUNTIME_HARNESSES]);
+    for (const runtimeHarness of RUNTIME_HARNESSES) {
+      expect(
+        CloudAgentRunContainerSchema.safeParse({
+          provider: 'vercel',
+          sandboxId: 'sb_123',
+          runtimeHarness,
+        }).success
+      ).toBe(true);
+    }
+    expect(
+      CloudAgentRunContainerSchema.safeParse({
+        provider: 'vercel',
+        sandboxId: 'sb_123',
+        runtimeHarness: 'unknown',
+      }).success
+    ).toBe(false);
   });
 
   it('rejects a partial reporting anchor', () => {

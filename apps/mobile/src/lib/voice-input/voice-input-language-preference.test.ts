@@ -22,7 +22,7 @@ vi.mock('expo-secure-store', () => ({
   }),
 }));
 vi.mock('@sentry/react-native', () => ({ captureException }));
-vi.mock('sonner-native', () => ({ toast: { error: toastError } }));
+vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: { error: toastError } }));
 
 const LANGUAGE_KEY = 'voice-input-language';
 

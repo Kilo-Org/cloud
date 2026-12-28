@@ -5,11 +5,13 @@
  * preview or the apply payload.
  */
 import { describe, expect, test } from '@jest/globals';
+import { parseLocalConfigArchive } from '@kilocode/cloud-agent-profile/import';
 import { buildRepresentativeImportArchive } from '@kilocode/cloud-agent-profile/import/testing';
 import {
   createSelectionGuard,
-  decodeArchiveLocally,
+  decodedBase64ByteLength,
   encodeArchiveBody,
+  encodeArchiveFile,
 } from '@/components/cloud-agent/profile-editor/config-import';
 
 function decodeServerSide(encoded: string): Uint8Array {
@@ -33,7 +35,7 @@ describe('config import archive transport', () => {
 
   test('parses the transported archive into every supported category', () => {
     const archive = buildRepresentativeImportArchive();
-    const preview = decodeArchiveLocally(decodeServerSide(encodeArchiveBody(archive)));
+    const preview = parseLocalConfigArchive(decodeServerSide(encodeArchiveBody(archive)));
 
     expect(preview.hasErrors).toBe(false);
     expect(preview.config.agents.map(agent => agent.slug).sort()).toEqual([
@@ -59,6 +61,81 @@ describe('config import archive transport', () => {
       bytes[index] = (index * 31 + 7) % 256;
     }
     expect(encodeArchiveBody(bytes)).toBe(Buffer.from(bytes).toString('base64'));
+  });
+
+  test('encodeArchiveFile uses FileReader and extracts the base64 payload', async () => {
+    const archive = buildRepresentativeImportArchive();
+    const expected = Buffer.from(archive).toString('base64');
+    let readCalls = 0;
+    class MockFileReader {
+      result: string | ArrayBuffer | null = null;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      error: Error | null = null;
+
+      readAsDataURL(blob: Blob) {
+        readCalls += 1;
+        void blob.arrayBuffer().then(buffer => {
+          this.result = `data:application/zip;base64,${Buffer.from(buffer).toString('base64')}`;
+          this.onload?.();
+        });
+      }
+    }
+
+    const original = globalThis.FileReader;
+    try {
+      Object.defineProperty(globalThis, 'FileReader', {
+        value: MockFileReader,
+        configurable: true,
+        writable: true,
+      });
+      const encoded = await encodeArchiveFile(archive);
+      expect(readCalls).toBe(1);
+      expect(encoded).toBe(expected);
+      expect(Buffer.from(decodeServerSide(encoded))).toEqual(Buffer.from(archive));
+    } finally {
+      if (original === undefined) {
+        delete (globalThis as { FileReader?: unknown }).FileReader;
+      } else {
+        Object.defineProperty(globalThis, 'FileReader', {
+          value: original,
+          configurable: true,
+          writable: true,
+        });
+      }
+    }
+  });
+
+  test('encodeArchiveFile falls back to synchronous encoding without FileReader', async () => {
+    const archive = buildRepresentativeImportArchive();
+    const original = globalThis.FileReader;
+    try {
+      Object.defineProperty(globalThis, 'FileReader', {
+        value: undefined,
+        configurable: true,
+        writable: true,
+      });
+      expect(await encodeArchiveFile(archive)).toBe(Buffer.from(archive).toString('base64'));
+    } finally {
+      if (original === undefined) {
+        delete (globalThis as { FileReader?: unknown }).FileReader;
+      } else {
+        Object.defineProperty(globalThis, 'FileReader', {
+          value: original,
+          configurable: true,
+          writable: true,
+        });
+      }
+    }
+  });
+
+  test('decodedBase64ByteLength accounts for padding and empty input', () => {
+    expect(decodedBase64ByteLength('')).toBe(0);
+    expect(decodedBase64ByteLength('YWJj')).toBe(3);
+    expect(decodedBase64ByteLength('YWI=')).toBe(2);
+    expect(decodedBase64ByteLength('YQ==')).toBe(1);
+    const archive = buildRepresentativeImportArchive();
+    expect(decodedBase64ByteLength(Buffer.from(archive).toString('base64'))).toBe(archive.length);
   });
 });
 

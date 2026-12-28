@@ -1,8 +1,10 @@
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
 import {
   appendWorktreeSessionManifestEntry,
   readWorktreeSessionManifest,
   removeWorktreeSessionManifestSessions,
+  sessionManifestContainsSession,
 } from './worktree-session-manifest';
 
 const first = {
@@ -38,6 +40,28 @@ describe('worktree session manifest', () => {
     });
     expect(two).toEqual([first, second]);
     expect(replay).toEqual([first, second]);
+  });
+
+  it('encodes arbitrary ids into a bound JSONB containment probe', () => {
+    const dialect = new PgDialect();
+    for (const field of ['sessionId', 'cloudAgentSessionId'] as const) {
+      const value = `ses_${field}'"\\}]`;
+      const query = dialect.sqlToQuery(sessionManifestContainsSession(field, value));
+      expect(query.sql).toContain('@>');
+      expect(query.sql).toContain('::jsonb');
+      expect(query.sql).not.toContain('jsonb_array_elements');
+      expect(query.sql).not.toContain(value);
+      expect(query.params).toEqual([JSON.stringify([{ [field]: value }])]);
+    }
+  });
+
+  it('treats lone surrogates and NUL as matches-nothing rather than a failing jsonb cast', () => {
+    const dialect = new PgDialect();
+    for (const value of ['ses_\ud800', 'ses_\udc00', 'ses_\0']) {
+      const query = dialect.sqlToQuery(sessionManifestContainsSession('sessionId', value));
+      expect(query.sql).not.toContain('::jsonb');
+      expect(query.params).toEqual([]);
+    }
   });
 
   it('removes only the named sessions and keeps the remaining order', () => {

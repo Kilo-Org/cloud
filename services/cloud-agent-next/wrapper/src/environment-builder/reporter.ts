@@ -2,16 +2,17 @@ import {
   ENVIRONMENT_BUILD_LOG_BATCH_MAX_BYTES,
   ENVIRONMENT_BUILD_LOG_BATCH_MAX_LINES,
   ENVIRONMENT_BUILD_LOG_LINE_MAX_CHARS,
+  type EnvironmentBuildEvents,
   type EnvironmentBuildRunnerStep,
 } from '../../../src/shared/environment-build-protocol.js';
-import type { BuilderClient } from './client.js';
+import { BuilderRefusedError, type BuilderClient } from './client.js';
 
 /**
  * Batches redacted build output and reports liveness. One flush per interval
  * sends the current step, the buffered lines and an implicit heartbeat. A failed
- * flush keeps its lines for the next one; the buffer is bounded and drops the
- * oldest lines with one marker, so a slow endpoint cannot grow the builder's
- * memory. A `cancel` reply aborts the build.
+ * flush retains its exact batch for an idempotent replay; the buffer is bounded
+ * and drops the oldest lines with one marker, so a slow endpoint cannot grow
+ * the builder's memory. A `cancel` reply or refusal aborts the build.
  */
 
 /** Unsent output retained while the endpoint is unreachable. */
@@ -41,8 +42,13 @@ export function createBuildReporter(deps: {
   let pendingHead = 0;
   let pendingBytes = 0;
   let dropped = false;
-  let timer: ReturnType<typeof setInterval> | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let running = false;
+  let refused = false;
+  let canceled = false;
   let inFlight: Promise<void> | undefined;
+  let followUp: Promise<void> | undefined;
+  let unconfirmed: EnvironmentBuildEvents | undefined;
 
   function compact(): void {
     if (pendingHead === 0) return;
@@ -79,54 +85,110 @@ export function createBuildReporter(deps: {
     return batch;
   }
 
+  function stopTimer(): void {
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+  }
+
+  function cancel(): void {
+    if (canceled) return;
+    canceled = true;
+    deps.onCancel();
+  }
+
+  function enterRefused(error: BuilderRefusedError): void {
+    refused = true;
+    running = false;
+    stopTimer();
+    pending = [];
+    pendingHead = 0;
+    pendingBytes = 0;
+    dropped = false;
+    unconfirmed = undefined;
+    deps.log(`environment builder events failed: ${error.message}`);
+    cancel();
+  }
+
   async function send(): Promise<void> {
-    const logs = take();
-    const batchStep = stepSent ? undefined : step;
-    stepSent = true;
-    try {
-      const reply = await deps.client.events({
-        sequence: sequence++,
+    let batch: EnvironmentBuildEvents;
+    if (unconfirmed === undefined) {
+      const logs = take();
+      const batchStep = stepSent ? undefined : step;
+      stepSent = true;
+      batch = {
+        sequence,
         ...(batchStep === undefined ? {} : { step: batchStep }),
         ...(logs.length === 0 ? {} : { logs }),
-      });
-      if (reply.action === 'cancel') deps.onCancel();
+      };
+      // Keep the exact batch until the coordinator confirms it. Replaying it
+      // under its original sequence lets coordinator deduplication drop a
+      // duplicate after a timeout or lost response without losing newer lines.
+      unconfirmed = batch;
+    } else {
+      batch = unconfirmed;
+    }
+
+    let reply: Awaited<ReturnType<BuilderClient['events']>>;
+    try {
+      reply = await deps.client.events(batch);
     } catch (error) {
-      // Retain what was not delivered; the next flush sends it again under a new
-      // sequence, which the coordinator applies once.
-      const retained = logs.filter(line => line !== DROPPED_MARKER);
-      if (retained.length > 0) {
-        if (pendingHead >= retained.length) {
-          const start = pendingHead - retained.length;
-          for (let i = 0; i < retained.length; i++) pending[start + i] = retained[i];
-          pendingHead = start;
-        } else {
-          pending = [...retained, ...pending.slice(pendingHead)];
-          pendingHead = 0;
-        }
-        for (const line of retained) pendingBytes += Buffer.byteLength(line, 'utf8');
+      if (error instanceof BuilderRefusedError) {
+        enterRefused(error);
+        return;
       }
-      if (batchStep !== undefined) stepSent = false;
       deps.log(
         `environment builder events failed: ${error instanceof Error ? error.message : 'unknown'}`
       );
+      return;
     }
+
+    sequence += 1;
+    unconfirmed = undefined;
+    if (reply.action === 'cancel') cancel();
+  }
+
+  function scheduleNext(): void {
+    if (!running || refused || timer !== undefined) return;
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (!running || refused) return;
+      if (inFlight !== undefined) {
+        // Never queue a periodic tick behind an in-flight send; wait for it to
+        // settle and then resume the interval.
+        void inFlight.then(scheduleNext);
+        return;
+      }
+      void flush().then(scheduleNext);
+    }, deps.intervalMs);
   }
 
   function flush(): Promise<void> {
-    const previous = inFlight ?? Promise.resolve();
-    const next = previous.then(send);
-    inFlight = next.finally(() => {
-      if (inFlight === next) inFlight = undefined;
-    });
-    return next;
+    if (refused) return Promise.resolve();
+    if (inFlight === undefined) {
+      const tracked = send().finally(() => {
+        inFlight = undefined;
+      });
+      inFlight = tracked;
+      return tracked;
+    }
+    if (followUp === undefined) {
+      const queued = inFlight.then(() => {
+        if (followUp === queued) followUp = undefined;
+        return flush();
+      });
+      followUp = queued;
+    }
+    return followUp;
   }
 
   return {
     setStep(next) {
+      if (refused) return;
       step = next;
       stepSent = false;
     },
     line(text) {
+      if (refused) return;
       const bounded =
         text.length > ENVIRONMENT_BUILD_LOG_LINE_MAX_CHARS
           ? `${text.slice(0, ENVIRONMENT_BUILD_LOG_LINE_MAX_CHARS - 1)}…`
@@ -144,12 +206,13 @@ export function createBuildReporter(deps: {
     },
     flush,
     start() {
-      if (timer !== undefined) return;
-      timer = setInterval(() => void flush(), deps.intervalMs);
+      if (refused || running) return;
+      running = true;
+      scheduleNext();
     },
     stop() {
-      if (timer !== undefined) clearInterval(timer);
-      timer = undefined;
+      running = false;
+      stopTimer();
     },
   };
 }

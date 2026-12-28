@@ -117,6 +117,27 @@ const REDIRECT_URI = 'http://localhost:3000/api/auth/uts/callback';
 const SWITCH_VARIABLES = ['UTS_KILO_WEB_CLIENT_KEY'] as const;
 const READ_PATH = '/account/browser-sessions/read';
 const DAY_SECONDS = 24 * 60 * 60;
+const DEPLOYMENT_ENV_VARIABLES = ['VERCEL', 'VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
+type DeploymentEnvironment = Record<(typeof DEPLOYMENT_ENV_VARIABLES)[number], string | undefined>;
+
+function captureDeploymentEnvironment(): DeploymentEnvironment {
+  return {
+    VERCEL: process.env.VERCEL,
+    VERCEL_ENV: process.env.VERCEL_ENV,
+    VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
+  };
+}
+
+function restoreDeploymentEnvironment(saved: DeploymentEnvironment): void {
+  if (saved.VERCEL === '1') process.env.VERCEL = '1';
+  else delete process.env.VERCEL;
+  if (saved.VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
+  else process.env.VERCEL_ENV = saved.VERCEL_ENV;
+  if (saved.VERCEL_TARGET_ENV === undefined) delete process.env.VERCEL_TARGET_ENV;
+  else process.env.VERCEL_TARGET_ENV = saved.VERCEL_TARGET_ENV;
+}
+
+const initialDeploymentEnvironment = captureDeploymentEnvironment();
 
 let uts: FakeUts;
 let fetchSpy: jest.SpyInstance;
@@ -133,9 +154,9 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  for (const name of SWITCH_VARIABLES) delete process.env[name];
-  delete process.env.VERCEL_TARGET_ENV;
   jest.restoreAllMocks();
+  for (const name of SWITCH_VARIABLES) delete process.env[name];
+  restoreDeploymentEnvironment(initialDeploymentEnvironment);
 });
 
 /** A real callback through the fake UTS and the app's own admission. */
@@ -865,6 +886,32 @@ describe('staff authority', () => {
 
     await expect(caller.ping()).resolves.toBe('ok');
     expect(issuerReads()).toBe(1);
+  });
+
+  test('a warm cached context recovers a UTS passkey step-up and still refuses an ended session for both staff paths', async () => {
+    for (const path of ['adminProcedure', 'requireStaffAuthority'] as const) {
+      setStepUpEnabled(true);
+      const admin = await insertTestUser({ is_admin: true });
+      const cookie = await signInThroughUts(admin);
+      requestWith(cookie);
+      // The context read predates the passkey step-up; its cached session has no
+      // passkey timestamp, while the issuer now holds a fresh one.
+      const caller = await staffRequest(cookie);
+      for (const session of uts.sessions.values()) {
+        if (session.subject !== admin.id) continue;
+        session.amr = [...session.amr, 'passkey'];
+        session.auth_time = Math.floor(Date.now() / 1000);
+      }
+      const response =
+        path === 'adminProcedure' ? await caller.ping() : await caller.organization();
+      expect(response).toBe(path === 'adminProcedure' ? 'ok' : admin.id);
+
+      setStepUpEnabled(false);
+      endSessions();
+      const ended = await staffRequest(cookie);
+      const call = path === 'adminProcedure' ? ended.ping() : ended.organization();
+      await expect(call).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    }
   });
 
   test('a direct admin step-up refusal reads the issuer once', async () => {

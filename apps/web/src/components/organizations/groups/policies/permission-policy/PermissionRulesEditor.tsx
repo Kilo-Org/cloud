@@ -1,4 +1,8 @@
 import { useId, useRef, useState, type ReactNode } from 'react';
+import {
+  MAX_PERMISSION_POLICY_RULES,
+  MAX_PERMISSION_POLICY_TOOLS,
+} from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.schema';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import {
@@ -140,9 +144,12 @@ export function PermissionRulesEditor({
   const exceedsToolLimit = (tools: V2PermissionSet['tools'], keys: string[]) => {
     const current = tools ?? {};
     return (
-      Object.keys(current).length + keys.filter(key => !Object.hasOwn(current, key)).length > 100
+      Object.keys(current).length + keys.filter(key => !Object.hasOwn(current, key)).length >
+      MAX_PERMISSION_POLICY_TOOLS
     );
   };
+  const overRuleLimit = (rules: V2ShellRule[], incoming = 0) =>
+    rules.length + incoming > MAX_PERMISSION_POLICY_RULES;
 
   function updateToolDefault(scope: PermissionScope, keys: string[], fallback: Action | undefined) {
     const permissionSet = getV2PermissionScope(document, scope);
@@ -161,7 +168,7 @@ export function PermissionRulesEditor({
 
   function updateToolRules(scope: PermissionScope, key: string, rules: V2ShellRule[]) {
     const permissionSet = getV2PermissionScope(document, scope);
-    if (rules.length > 100 || (rules.length && exceedsToolLimit(permissionSet.tools, [key]))) {
+    if (overRuleLimit(rules) || (rules.length && exceedsToolLimit(permissionSet.tools, [key]))) {
       setMoveError(`This would exceed the permissions limit for ${permissionScopeLabels[scope]}.`);
       return;
     }
@@ -186,7 +193,7 @@ export function PermissionRulesEditor({
       return;
     }
     const destinationRules = [...toolRules(destinationEntry)];
-    if (destinationRules.length >= 100 || exceedsToolLimit(destinationSet.tools, [key])) {
+    if (overRuleLimit(destinationRules, 1) || exceedsToolLimit(destinationSet.tools, [key])) {
       setMoveError(
         `Moving this rule would exceed the permissions limit for ${permissionScopeLabels[destination]}.`
       );

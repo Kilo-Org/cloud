@@ -16,6 +16,14 @@ describe('isTerminalAccessError', () => {
     expect(isTerminalAccessError(trpcLikeError(data))).toBe(true);
   });
 
+  it.each([
+    { data: {}, shape: { code: 'FORBIDDEN' } },
+    { data: {}, shape: { data: { code: 'NOT_FOUND' } } },
+    { shape: { data: { httpStatus: 404 } } },
+  ])('treats shape-envelope %j as a permanent denial', error => {
+    expect(isTerminalAccessError(error)).toBe(true);
+  });
+
   it.each([null, undefined, 'boom', new Error('network'), { data: { httpStatus: 500 } }])(
     'does not treat %j as a permanent denial',
     error => {
@@ -34,6 +42,9 @@ describe('shouldRetryFailureQuery', () => {
     expect(
       shouldRetryFailureQuery(0, trpcLikeError({ code: 'BAD_REQUEST', httpStatus: 400 }))
     ).toBe(false);
+    expect(shouldRetryFailureQuery(0, { data: {}, shape: { data: { httpStatus: 400 } } })).toBe(
+      false
+    );
   });
 
   it('retries transport failures and 5xx answers within the bound', () => {

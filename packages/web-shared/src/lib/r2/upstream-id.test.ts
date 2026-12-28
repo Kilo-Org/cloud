@@ -350,8 +350,23 @@ describe('archivedKiloFacts', () => {
       upstream_id: 'gen-routing',
       vercel_request_id: 'fra1::a',
       vercel_region: 'fra1',
+      routing_candidates: [
+        {
+          model: 'example/model',
+          variant: null,
+          accuracy: 0.9,
+          avgCostUsd: 0.01,
+          estimatedRequestCostUsd: null,
+        },
+      ],
     };
     expect(archivedKiloFacts(JSON.stringify({ ...routing, kilo }))).toEqual(kilo);
+  });
+
+  test('keeps the upstream id and region when the Auto ranking is malformed', () => {
+    const kilo = { upstream_id: 'gen-routing', vercel_region: 'sfo1', routing_candidates: [{}] };
+    const facts = archivedKiloFacts(JSON.stringify({ ...routing, kilo }));
+    expect(facts).toEqual({ upstream_id: 'gen-routing', vercel_region: 'sfo1' });
   });
 
   test('reads the facts of a standalone record', () => {

@@ -1,5 +1,6 @@
 import { parseTree, type Node, type ParseError } from 'jsonc-parser';
-import * as z from 'zod';
+import { agentPermissionActionSchema } from '@kilocode/app-shared/cloud-agent';
+import { MAX_PERMISSION_POLICY_RULES } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.schema';
 import {
   NAMED_POLICY_EXECUTION_OSES,
   NamedPolicyV2DocumentSchema,
@@ -66,8 +67,13 @@ export function setV2PermissionScope(
   scope: PermissionScope,
   value: V2PermissionSet
 ): AgentPermissionsV2Document {
-  if (scope !== 'all') return { ...document, by_os: { ...document.by_os, [scope]: value } };
-  return document.by_os ? { ...value, by_os: document.by_os } : value;
+  if (scope === 'all') return document.by_os ? { ...value, by_os: document.by_os } : value;
+  const byOs = { ...document.by_os };
+  if (Object.keys(value).length > 0) byOs[scope] = value;
+  else delete byOs[scope];
+  if (Object.keys(byOs).length > 0) return { ...document, by_os: byOs };
+  const { by_os: _byOs, ...withoutByOs } = document;
+  return withoutByOs;
 }
 
 export function setV2Shell(
@@ -80,15 +86,7 @@ export function setV2Shell(
   const next = { ...current };
   if (shell) next.shell = shell;
   else delete next.shell;
-  if (scope === 'all' || Object.keys(next).length > 0) {
-    return setV2PermissionScope(document, scope, next);
-  }
-
-  const byOs = { ...document.by_os };
-  delete byOs[scope];
-  if (Object.keys(byOs).length > 0) return { ...document, by_os: byOs };
-  const { by_os: _byOs, ...withoutByOs } = document;
-  return withoutByOs;
+  return setV2PermissionScope(document, scope, next);
 }
 
 export function moveV2ShellRule(
@@ -106,7 +104,7 @@ export function moveV2ShellRule(
   }
 
   const destination = getDisplayedV2Shell(document, to);
-  if (destination.rules.length >= 100) {
+  if (destination.rules.length >= MAX_PERMISSION_POLICY_RULES) {
     return {
       ok: false,
       error: `Moving this rule would exceed the permissions limit for ${permissionScopeLabels[to]}.`,
@@ -202,7 +200,7 @@ export function parseAgentPermissionsV2(text: string): Result<AgentPermissionsV2
   return { ok: true, value: parsed.data.document };
 }
 
-const kiloAction = z.enum(['allow', 'ask', 'deny']);
+const kiloAction = agentPermissionActionSchema;
 
 export function parseKiloPermissions(text: string): Result<V2PermissionSet> {
   let parsed: ReturnType<typeof parseObject>;

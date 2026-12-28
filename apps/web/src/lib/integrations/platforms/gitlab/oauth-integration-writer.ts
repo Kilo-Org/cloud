@@ -4,6 +4,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
+import { isValidGitLabProjectPath, isValidGitLabUsername } from '@/lib/integrations/core/schemas';
 import type { Owner, PlatformRepository } from '@/lib/integrations/core/types';
 import {
   platform_access_token_credentials,
@@ -78,6 +79,15 @@ function readOptionalMetadataString(
   return value;
 }
 
+function gitLabOAuthMetadataFields(input: StoreGitLabOAuthIntegrationInput) {
+  const defaultInstance = isDefaultGitLabInstanceUrl(input.providerBaseUrl);
+  const clientId = input.oauthClientSecret && input.oauthClientId ? input.oauthClientId : undefined;
+  const set: Record<string, string> = {};
+  if (!defaultInstance) set.gitlab_instance_url = input.providerBaseUrl;
+  if (clientId) set.client_id = clientId;
+  return { set, delete: ['gitlab_instance_url', 'client_id'].filter(key => !(key in set)) };
+}
+
 /**
  * Stores an OAuth connection, replacing the previous credential of the same
  * owner.
@@ -93,6 +103,18 @@ function readOptionalMetadataString(
 export async function storeGitLabOAuthIntegration(
   input: StoreGitLabOAuthIntegrationInput
 ): Promise<StoreGitLabOAuthIntegrationResult> {
+  if (!isValidGitLabUsername(input.providerUser.login)) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: 'Invalid GitLab account login',
+    });
+  }
+  const repositories =
+    input.repositories === null
+      ? null
+      : input.repositories.filter(
+          repo => Number.isSafeInteger(repo.id) && isValidGitLabProjectPath(repo.full_name)
+        );
   const [existing] = await db
     .select({
       id: platform_integrations.id,
@@ -111,7 +133,7 @@ export async function storeGitLabOAuthIntegration(
   // current snapshot. A null list means the fetch did not complete, which must
   // stay unsynced so the next repository read retries it.
   const repositoriesSyncedAt = input.repositories === null ? null : new Date().toISOString();
-  const encrypted = encryptGitLabOAuthCredentials({
+  const encrypted = await encryptGitLabOAuthCredentials({
     credentialId,
     integrationId,
     providerBaseUrl: input.providerBaseUrl,
@@ -213,18 +235,15 @@ export async function storeGitLabOAuthIntegration(
       }
 
       const retirement = retireGitLabForgeGrantMetadata(currentMetadata);
+      const oauthMetadata = gitLabOAuthMetadataFields(input);
       await mutateGitLabMetadataInTransaction(tx, integrationId, {
         set: {
-          webhook_secret: changedInstance
-            ? generateWebhookSecret()
-            : (currentWebhookSecret ?? generateWebhookSecret()),
+          webhook_secret:
+            changedInstance || changedAccount
+              ? generateWebhookSecret()
+              : (currentWebhookSecret ?? generateWebhookSecret()),
           auth_type: 'oauth',
-          ...(isDefaultGitLabInstanceUrl(input.providerBaseUrl)
-            ? {}
-            : { gitlab_instance_url: input.providerBaseUrl }),
-          ...(input.oauthClientId && input.oauthClientSecret
-            ? { client_id: input.oauthClientId }
-            : {}),
+          ...oauthMetadata.set,
           ...(retirement.set ?? {}),
         },
         delete: [
@@ -233,9 +252,9 @@ export async function storeGitLabOAuthIntegration(
           'token_expires_at',
           'client_secret',
           ...retirement.delete,
-          ...(isDefaultGitLabInstanceUrl(input.providerBaseUrl) ? ['gitlab_instance_url'] : []),
-          ...(input.oauthClientId && input.oauthClientSecret ? [] : ['client_id']),
-          ...(changedInstance ? ['configured_webhooks', 'project_tokens'] : []),
+          ...oauthMetadata.delete,
+          ...(changedInstance || changedAccount ? ['configured_webhooks'] : []),
+          ...(changedInstance ? ['project_tokens'] : []),
         ],
       });
 
@@ -257,7 +276,7 @@ export async function storeGitLabOAuthIntegration(
           suspended_at: null,
           suspended_by: null,
           repositories:
-            input.repositories ??
+            repositories ??
             (changedInstance || changedAccount ? null : (currentIntegration?.repositories ?? null)),
           repositories_synced_at: repositoriesSyncedAt,
           updated_at: new Date().toISOString(),
@@ -269,14 +288,12 @@ export async function storeGitLabOAuthIntegration(
         await fenceInstallationWorkGrants(
           tx,
           [integrationId],
-          removedWorkGrantRepositories(
-            currentIntegration?.repositories ?? null,
-            input.repositories
-          ).map(projectId =>
-            buildGitLabPlatformRepositoryId({
-              instanceUrl: input.providerBaseUrl,
-              projectId: Number(projectId),
-            })
+          removedWorkGrantRepositories(currentIntegration?.repositories ?? null, repositories).map(
+            projectId =>
+              buildGitLabPlatformRepositoryId({
+                instanceUrl: input.providerBaseUrl,
+                projectId: Number(projectId),
+              })
           )
         );
       }
@@ -352,13 +369,8 @@ export async function storeGitLabOAuthIntegration(
   const metadata: Record<string, unknown> = {
     webhook_secret: generateWebhookSecret(),
     auth_type: 'oauth',
+    ...gitLabOAuthMetadataFields(input).set,
   };
-  if (!isDefaultGitLabInstanceUrl(input.providerBaseUrl)) {
-    metadata.gitlab_instance_url = input.providerBaseUrl;
-  }
-  if (input.oauthClientId && input.oauthClientSecret) {
-    metadata.client_id = input.oauthClientId;
-  }
 
   await db.transaction(async tx => {
     await tx.insert(platform_integrations).values({
@@ -374,7 +386,7 @@ export async function storeGitLabOAuthIntegration(
       scopes: input.scopes,
       repository_access: 'all',
       integration_status: INTEGRATION_STATUS.ACTIVE,
-      repositories: input.repositories,
+      repositories,
       repositories_synced_at: repositoriesSyncedAt,
       metadata,
       installed_at: new Date().toISOString(),

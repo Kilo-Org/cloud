@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { useSecurityAgentCapability, useSecurityAnalysisCapacity } from './use-security-agent';
+import {
+  useSecurityAgentCapability,
+  useSecurityAgentRepositoryCount,
+  useSecurityAnalysisCapacity,
+} from './use-security-agent';
 import { SECURITY_ANALYSIS_CAPACITY_POLL_MS } from '@/lib/security-analysis-capacity';
 
 // use-security-agent.ts re-exports the mutation hooks from
@@ -16,7 +20,11 @@ vi.mock('@/lib/hooks/use-security-agent-mutations', () => ({
 type OrgListEntry = { organizationId: string; role: string };
 
 /** The `listFindings` counters the analysis-capacity hook reads. */
-type CapacityCounts = { runningCount?: number; concurrencyLimit?: number };
+type CapacityCounts = {
+  runningCount?: number;
+  concurrencyLimit?: number;
+  canStartAnalysis?: boolean;
+};
 
 const queryState = vi.hoisted(() => ({
   data: undefined as OrgListEntry[] | CapacityCounts | undefined,
@@ -26,18 +34,16 @@ const queryState = vi.hoisted(() => ({
   isPending: false,
   fetchStatus: 'idle' as 'idle' | 'fetching' | 'paused',
   error: undefined as unknown,
+  dataUpdatedAt: 0,
+  errorUpdatedAt: 0,
   refetch: vi.fn(),
-  options: [] as {
-    refetchInterval?: unknown;
-    networkMode?: unknown;
-    enabled?: unknown;
-  }[],
+  options: [] as Record<string, unknown>[],
 }));
 
 vi.mock('@tanstack/react-query', () => ({
-  useQuery: (options: { refetchInterval?: unknown }) => {
+  useQuery: (options: Record<string, unknown>) => {
     queryState.options.push(options);
-    return queryState;
+    return options.procedure ? options : queryState;
   },
 }));
 
@@ -45,9 +51,17 @@ vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     organizations: {
       list: { queryOptions: () => ({}) },
-      securityAgent: { listFindings: { queryOptions: () => ({}) } },
+      securityAgent: {
+        listFindings: { queryOptions: () => ({}) },
+        getRepositoryCount: {
+          queryOptions: (input: { organizationId: string }) => ({ procedure: 'orgCount', input }),
+        },
+      },
     },
-    securityAgent: { listFindings: { queryOptions: () => ({}) } },
+    securityAgent: {
+      listFindings: { queryOptions: () => ({}) },
+      getRepositoryCount: { queryOptions: () => ({ procedure: 'personalCount' }) },
+    },
   }),
 }));
 
@@ -71,12 +85,37 @@ beforeEach(() => {
   queryState.isPending = false;
   queryState.fetchStatus = 'idle';
   queryState.error = undefined;
+  queryState.dataUpdatedAt = 0;
+  queryState.errorUpdatedAt = 0;
   queryState.refetch.mockReset();
   queryState.options.length = 0;
 });
 
 afterEach(() => {
   vi.clearAllMocks();
+});
+
+describe('useSecurityAgentRepositoryCount', () => {
+  it('enables and returns only the personal count query in personal scope', () => {
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- mocked hooks have no React state
+    const result = useSecurityAgentRepositoryCount('personal');
+    const personal = { procedure: 'personalCount', enabled: true };
+    const org = { procedure: 'orgCount', enabled: false, input: { organizationId: 'personal' } };
+    expect(queryState.options).toEqual([personal, org]);
+    expect(result).toEqual(personal);
+  });
+
+  it.each(['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002'])(
+    'enables and returns the organization count query for %s',
+    organizationId => {
+      // eslint-disable-next-line react-hooks/rules-of-hooks -- mocked hooks have no React state
+      const result = useSecurityAgentRepositoryCount(organizationId);
+      const personal = { procedure: 'personalCount', enabled: false };
+      const org = { procedure: 'orgCount', enabled: true, input: { organizationId } };
+      expect(queryState.options).toEqual([personal, org]);
+      expect(result).toEqual(org);
+    }
+  );
 });
 
 describe('useSecurityAgentCapability status derivation', () => {
@@ -221,22 +260,21 @@ describe('useSecurityAgentCapability status derivation', () => {
 });
 
 describe('useSecurityAnalysisCapacity', () => {
-  function capacityFor(scope: string) {
+  function capacityFor(scope: string, referenceUpdatedAt?: number) {
     // eslint-disable-next-line react-hooks/rules-of-hooks -- the mocked hooks have no React state; this mirrors capabilityFor above
-    return useSecurityAnalysisCapacity(scope);
+    return useSecurityAnalysisCapacity(scope, true, referenceUpdatedAt);
   }
 
   function pollFor(runningCount: number, concurrencyLimit: number, failed = false) {
+    return pollForData({ runningCount, concurrencyLimit }, failed);
+  }
+
+  function pollForData(data: CapacityCounts, failed = false) {
     const options = queryState.options.at(-1) as {
-      refetchInterval: (query: {
-        state: {
-          data?: { runningCount?: number; concurrencyLimit?: number };
-          error?: unknown;
-        };
-      }) => unknown;
+      refetchInterval: (query: { state: { data?: CapacityCounts; error?: unknown } }) => unknown;
     };
     return options.refetchInterval({
-      state: { data: { runningCount, concurrencyLimit }, error: failed ? new Error('read') : null },
+      state: { data, error: failed ? new Error('read') : null },
     });
   }
 
@@ -265,5 +303,67 @@ describe('useSecurityAnalysisCapacity', () => {
     // A failed read keeps the last counts; the notice's retry owns recovery, so
     // the silent poll must stop rather than re-read every few seconds.
     expect(pollFor(3, 3, true)).toBe(false);
+  });
+
+  it('uses the server canStartAnalysis decision without requiring both counters', () => {
+    queryState.data = { canStartAnalysis: true };
+    const available = capacityFor('personal');
+    expect(available.state).toBe('available');
+    expect(available.canStartAnalysis).toBe(true);
+    expect(pollForData({ canStartAnalysis: true })).toBe(false);
+
+    queryState.data = { canStartAnalysis: false };
+    const full = capacityFor('personal');
+    expect(full.state).toBe('full');
+    expect(pollForData({ canStartAnalysis: false })).toBe(SECURITY_ANALYSIS_CAPACITY_POLL_MS);
+
+    // Server decision wins over disagreeing counters.
+    queryState.data = { canStartAnalysis: false, runningCount: 0, concurrencyLimit: 3 };
+    expect(capacityFor('personal').state).toBe('full');
+    expect(pollForData({ canStartAnalysis: false, runningCount: 0, concurrencyLimit: 3 })).toBe(
+      SECURITY_ANALYSIS_CAPACITY_POLL_MS
+    );
+  });
+
+  it('re-reads a cached probe answer superseded by a newer delivered page', () => {
+    queryState.data = { runningCount: 1, concurrencyLimit: 3 };
+    queryState.dataUpdatedAt = 10;
+    const capacity = capacityFor('personal', 20);
+    const options = queryState.options.at(-1) as {
+      refetchInterval: (query: {
+        state: {
+          data?: { runningCount?: number; concurrencyLimit?: number };
+          error?: unknown;
+          dataUpdatedAt?: number;
+          errorUpdatedAt?: number;
+        };
+      }) => unknown;
+    };
+    const freshProbe = { dataUpdatedAt: 30, errorUpdatedAt: 0, error: null };
+    expect(
+      options.refetchInterval({
+        state: { ...freshProbe, data: { runningCount: 1, concurrencyLimit: 3 } },
+      })
+    ).toBe(false);
+    expect(
+      options.refetchInterval({
+        state: {
+          data: { runningCount: 1, concurrencyLimit: 3 },
+          error: null,
+          dataUpdatedAt: 10,
+          errorUpdatedAt: 0,
+        },
+      })
+    ).toBe(SECURITY_ANALYSIS_CAPACITY_POLL_MS);
+    expect(capacity.dataUpdatedAt).toBe(10);
+    expect(capacity.errorUpdatedAt).toBe(0);
+  });
+
+  it('exposes whether the probe timestamps are available', () => {
+    queryState.dataUpdatedAt = 42;
+    queryState.errorUpdatedAt = 7;
+    const capacity = capacityFor('personal');
+    expect(capacity.dataUpdatedAt).toBe(42);
+    expect(capacity.errorUpdatedAt).toBe(7);
   });
 });

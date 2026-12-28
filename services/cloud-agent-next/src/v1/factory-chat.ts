@@ -9,6 +9,12 @@ import { conflict, notFound, unauthorized, unavailable } from './errors.js';
 import { assertFactoryRequestLive, type FactoryGrant } from './factory-workflow.js';
 import { json } from './http.js';
 import { requestHash } from './idempotency.js';
+import {
+  factoryQuestionAcceptedSchema,
+  rejectInteractionResponseSchema,
+  replyInteractionResponseSchema,
+  sendMessageResponseSchema,
+} from './schemas.js';
 
 type FactoryAuth = V1Auth & { factory: FactoryGrant };
 
@@ -55,7 +61,7 @@ export async function sendFactoryMessage(
     await sendMessage(env, auth, chat, { ...input, messageId: claim.messageId }, ctx);
   }
   return json(
-    { messageId: claim.messageId, delivery: 'queued' },
+    sendMessageResponseSchema.parse({ messageId: claim.messageId, delivery: 'queued' }),
     200,
     claim.admitted ? { 'idempotent-replayed': 'true' } : {}
   );
@@ -77,16 +83,32 @@ export async function answerFactoryInteraction(
 
   switch (result) {
     case 'accepted':
-      return json({ interactionId: reply.questionId, status: 'accepted' }, 202, {
-        'retry-after': '1',
-        location: `/v1/chats/${chat.cloudAgentSessionId}/interactions`,
-      });
-    case 'settled':
-      return json({
-        interactionId: reply.questionId,
-        status: 'settled',
-        ...(reply.action === 'answer' ? { replied: true } : { rejected: true }),
-      });
+      return json(
+        factoryQuestionAcceptedSchema.parse({
+          interactionId: reply.questionId,
+          status: 'accepted',
+        }),
+        202,
+        {
+          'retry-after': '1',
+          location: `/v1/chats/${chat.cloudAgentSessionId}/interactions`,
+        }
+      );
+    case 'settled': {
+      const settled =
+        reply.action === 'answer'
+          ? replyInteractionResponseSchema.parse({
+              interactionId: reply.questionId,
+              status: 'settled',
+              replied: true,
+            })
+          : rejectInteractionResponseSchema.parse({
+              interactionId: reply.questionId,
+              status: 'settled',
+              rejected: true,
+            });
+      return json(settled);
+    }
     case 'conflict':
       throw reusedKey();
     case 'not_found':

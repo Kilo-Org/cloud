@@ -3,10 +3,13 @@ import type { AccountBlockedRefusalReason } from '@kilocode/app-shared/auth';
 import {
   validateAuthorizationHeader,
   isRejectedCredentialReason,
+  presentedBearerToken,
   readKiloBearerSecret,
+  warnIfNotBearerScheme,
 } from '@kilocode/web-shared/lib/tokens';
 import {
   CloudAgentNextRuntimeAuthorizationClaimSchema,
+  RUNTIME_PROXY_ATTESTATION_HEADER,
   RuntimeProxyAttestationAudienceSchema,
   verifyRuntimeProxyAttestation,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
@@ -15,8 +18,6 @@ import { NextResponse } from 'next/server';
 import { headers } from 'next/headers';
 
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
-import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
-import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import type { SsoDomainAuthority } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
@@ -24,8 +25,13 @@ import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { redirect } from 'next/navigation';
 import type { Organization, User } from '@kilocode/db/schema';
-import { kilocode_users } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
+import {
+  kilocode_users,
+  organization_memberships,
+  organization_service_accounts,
+  organizations,
+} from '@kilocode/db/schema';
+import { and, eq, isNull } from 'drizzle-orm';
 import { isDeviceSessionActive } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { liveDeviceSessionCondition } from '@kilocode/db/device-session-condition';
 import { requestOrganizationId } from '@kilocode/worker-utils/account-access';
@@ -34,7 +40,6 @@ import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organizat
 import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
-import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import jwt from 'jsonwebtoken';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
@@ -49,6 +54,7 @@ import {
 import {
   deriveCredentialKind,
   isBrowserSessionCredential,
+  type AdminRequestSurface,
   type PrivilegedActionClass,
   type PrivilegedCredentialKind,
   type PrivilegedTarget,
@@ -82,6 +88,7 @@ import {
   cookieValues,
   hasNextAuthSessionCookie,
   isBrowserSessionBindingCurrent,
+  isSecureBrowserAuthority,
   SessionCheckUnavailableError,
   throwIfSessionCheckUnavailable,
   utsBrowserSessionEnvironment,
@@ -102,11 +109,13 @@ import {
 import { findUserWithSsoAuthority } from '@kilocode/web-shared/lib/uts-bff/user-sso-authority';
 import type * as BrowserSessionModuleNamespace from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
+  KILO_API_AUDIENCE,
   KILO_API_AUTO_ROUTING_READ_SCOPE,
   KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_READ_SCOPE,
   UTS_TOKEN_EXCHANGE_ACTOR,
   isInteractiveUserUtsGrant,
+  isServiceAccountUserId,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { isBenchmarkBotGrant } from '@kilocode/web-shared/lib/user/benchmark-bot-grant';
@@ -116,15 +125,18 @@ import {
   isCloudAgentAuthorityHttpPathAllowed,
   type CloudAgentAuthority,
 } from '@kilocode/worker-utils/cloud-agent-authority';
-import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
   KILO_EXCHANGE_SAFE_CLAIM_NAMES,
   isKiloCredentialExchangeEligible,
+  readVerifiedControlTokenSsoOrganizationId,
   verifyKiloTokenForPolicy,
   type KiloCredentialExchangeEligibilityPolicy,
+  type KiloResourceAudiencePolicy,
   type KiloTokenPolicyClaims,
+  type VerifiedKiloBearerContext,
 } from '@kilocode/worker-utils/kilo-token-policy';
 import { waitUntil } from '@vercel/functions';
+import { NO_STORE_HEADERS, bearerChallengeHeader } from '@kilocode/sts-contracts/service-names';
 import {
   KILO_API_RESOURCE_METADATA_PATH,
   type KiloApiUtsPolicy,
@@ -219,7 +231,12 @@ function browserSignedOut(
  * own status and flags, and is never cached. Its logs name no account. Only a session the app
  * authorized for an unblocked account moves its idle clock.
  */
-type UtsBrowserSessionReadOptions = { freshIssuerRead?: boolean; touch?: false };
+type UtsBrowserSessionReadOptions = {
+  freshIssuerRead?: boolean;
+  touch?: false;
+  /** Reuse an authority snapshot the caller already read for this exact cookie header. */
+  authorityRead?: BrowserAuthorityRead;
+};
 
 async function resolveUtsBrowserSession(
   opts: RequiredPermissions,
@@ -249,7 +266,7 @@ async function resolveUtsBrowserSession(
     return null;
   }
   const utsRefusal = (auth: BrowserAuthFailure): BrowserAuthFailure => {
-    auth.authFailedResponse.headers.set('cache-control', 'no-store');
+    auth.authFailedResponse.headers.set('cache-control', NO_STORE_HEADERS['cache-control']);
     return { ...auth, utsBrowserRefusal: true };
   };
   const ended = (retirement: 'none' | 'pending') =>
@@ -301,6 +318,7 @@ async function resolveUtsBrowserSession(
     if (sso.decision === 'refuse') {
       const auth = authError(403, `Access denied (${sso.reason})`, '?', {
         authorizationRefused: true,
+        refusedAccount: { id: user.id, email: user.google_user_email ?? null },
       });
       return browserAdmissionFailure(
         utsRefusal(
@@ -468,7 +486,10 @@ const SAFE_DRIVER_CODE = /^[A-Z0-9_]{1,32}$/;
  * statement and its parameters (the subject id among them) never reach a log, Sentry or the
  * response.
  */
-function reportAccountCheckFailure(path: 'bearer' | 'browser_session', failure: Error): void {
+function reportAccountCheckFailure(
+  path: 'bearer' | 'browser_session' | 'legacy_bearer',
+  failure: Error
+): void {
   const cause: unknown = failure.cause;
   const code =
     typeof cause === 'object' && cause !== null && 'code' in cause ? cause.code : undefined;
@@ -485,19 +506,21 @@ async function resolveScopedBrowserSession(
   options: UtsBrowserSessionReadOptions = {}
 ): Promise<BrowserSessionResolution | null> {
   if (!acceptsBrowserSessions()) return null;
-  const secure = NEXTAUTH_URL.startsWith('https://') || process.env.VERCEL !== undefined;
+  const secure = isSecureBrowserAuthority();
   const tagged = hasScopedBrowserAuthority(cookieHeader);
   if (!tagged && !hasBrowserBinding(cookieHeader)) {
     return null;
   }
   const canReusePreloadedUser =
+    options.authorityRead === undefined &&
     !options.freshIssuerRead &&
     hasWarmScopedUtsSessionReadFn !== null &&
     hasWarmScopedUtsSessionReadFn(cookieHeader);
   const preloaded = canReusePreloadedUser
     ? await readBrowserAuthorityWithUser(cookieHeader, secure)
     : undefined;
-  const authority = preloaded ?? (await readBrowserAuthority(cookieHeader, secure));
+  const authority =
+    options.authorityRead ?? preloaded ?? (await readBrowserAuthority(cookieHeader, secure));
   if (authority.kind === 'initial' || authority.kind === 'unbound' || authority.kind === 'stale') {
     // An unused binding alone must not outrank a switch-off legacy session.
     return tagged ? { ...browserSignedOut(), authorityRead: authority } : null;
@@ -600,8 +623,17 @@ export type BrowserSessionState =
   | (ActiveBrowserSession<string> & { isNewUser: boolean })
   | BrowserSessionFailure;
 
-export async function getBrowserSessionState(): Promise<BrowserSessionState> {
-  return (await getBrowserSessionStateWithAuthority()).state;
+export type BrowserSessionStateReadOptions = {
+  /** Reuse a browser-authority snapshot already read for the same request. */
+  authorityRead?: BrowserAuthorityRead;
+  /** Request headers captured before async I/O, so the caller's cookie header is read once. */
+  requestHeaders?: Headers;
+};
+
+export async function getBrowserSessionState(
+  options?: BrowserSessionStateReadOptions
+): Promise<BrowserSessionState> {
+  return (await getBrowserSessionStateWithAuthority(options)).state;
 }
 
 /**
@@ -610,14 +642,17 @@ export async function getBrowserSessionState(): Promise<BrowserSessionState> {
  * route) reuses the row instead of reading it a second time; every downstream lock and CAS
  * still decides. Undefined on the unscoped UTS and legacy paths, which read no authority row.
  */
-export async function getBrowserSessionStateWithAuthority(): Promise<{
+export async function getBrowserSessionStateWithAuthority(
+  options: BrowserSessionStateReadOptions = {}
+): Promise<{
   state: BrowserSessionState;
   authorityRead?: BrowserAuthorityRead;
 }> {
-  const requestHeaders = await headers();
+  const requestHeaders = options.requestHeaders ?? (await headers());
   const result = await resolveBrowserSession({ adminOnly: false }, requestHeaders.get('cookie'), {
     includeVerifiedExpiry: true,
     requestHeaders,
+    authorityRead: options.authorityRead,
   });
   if (result === null) return { state: { status: 'signed_out' } };
   const { status, authorityRead } = result;
@@ -688,7 +723,7 @@ export type RequiredPermissions = {
   requestMethod?: string;
   requestHeaders?: Headers;
   /** How this admin read arrived; server components are not REST routes. */
-  stepUpSurface?: 'rest' | 'server-component';
+  stepUpSurface?: AdminRequestSurface;
   /**
    * The exact record an admin request acts on, for its operation proof. It runs
    * only for an admin browser session that passed the current role, network,
@@ -702,6 +737,18 @@ export type RequiredPermissions = {
   requestTarget?: (currentUser: User) => Promise<PrivilegedTarget>;
   /** Server-selected Kilo API bearer policy. Absent on non-opted-in routes. */
   uts?: KiloApiUtsPolicy;
+  /**
+   * Defer the route's effective-membership read to the route (`'route'`). Validation keeps the
+   * organization-id format and managed service-account checks; the route reads membership in the
+   * same query as the data it serves.
+   */
+  organizationMembership?: 'route';
+  /**
+   * Verify a legacy HS256 credential once with `verifyKiloTokenForPolicy`, read its account row
+   * once from the primary, and check a bound device session on the primary. The verified context
+   * is returned for a credential exchange that would otherwise repeat the verification.
+   */
+  verifyBearerForPolicy?: true;
 };
 
 export type GetAuthResponse =
@@ -738,6 +785,12 @@ export type GetAuthResponse =
        * option, not this value.
        */
       refusalReason?: AccountBlockedRefusalReason;
+      /**
+       * The authenticated account that authorization refused (for example R0 domain blacklist, R1
+       * blocked account, or legacy SSO policy refusal). Never grants access (`user` stays `null`);
+       * lets auth routes attribute refusal audit entries to the known subject.
+       */
+      refusedAccount?: { id: string; email: string | null };
       rejectionReason?: 'empty_organization_context';
       /** Set when the admin network allowlist refused an admin. */
       adminNetworkDenial?: AdminNetworkDenialReason;
@@ -755,6 +808,7 @@ export type GetAuthResponse =
       botId?: string;
       tokenSource?: string;
       deviceSessionId?: string;
+      verifiedBearer?: undefined;
       cloudAgentAuthority?: CloudAgentAuthority;
       cloudAgentRuntimeProxied?: undefined;
       credential?: undefined;
@@ -764,8 +818,9 @@ export type GetAuthResponse =
       authTimeFromStepUp?: undefined;
       ssoSourceOrganizationId?: undefined;
       /**
-       * Set when the request's browser session could not be checked: the request is neither
-       * signed in nor signed out, and the answer is a retryable 503.
+       * Set when the request's presented credential could not be checked (a browser session, a
+       * legacy or account bearer, or a credential exchange): the request is neither signed in nor
+       * signed out, and the answer is a retryable 503.
        */
       sessionCheckUnavailable?: { retryAfterSeconds: number | null };
       browserSessionFamily?: undefined;
@@ -795,6 +850,7 @@ export type GetAuthResponse =
       /** Never set on a refusal: both are facts of a verified credential. */
       utsInteractiveSso?: undefined;
       signedOrganizationId?: undefined;
+      controlTokenSsoOrganizationId?: undefined;
       utsPersonalScopeOnly?: undefined;
       orgPendingInteractionsGrant?: undefined;
       userBearerSid?: undefined;
@@ -807,6 +863,7 @@ export type GetAuthResponse =
       credentialsRejected?: undefined;
       authorizationRefused?: undefined;
       refusalReason?: undefined;
+      refusedAccount?: undefined;
       rejectionReason?: undefined;
       adminNetworkDenial?: undefined;
       stepUp?: undefined;
@@ -816,6 +873,8 @@ export type GetAuthResponse =
       botId?: string;
       tokenSource?: string;
       deviceSessionId?: string;
+      /** Verified once under the legacy token policy when `verifyBearerForPolicy` was requested. */
+      verifiedBearer?: VerifiedKiloBearerContext;
       cloudAgentAuthority?: CloudAgentAuthority;
       /** True only for a token whose runtime claim the Cloud Agent runtime proxy attested. */
       cloudAgentRuntimeProxied?: boolean;
@@ -866,6 +925,11 @@ export type GetAuthResponse =
       utsInteractiveSso?: { amr: readonly string[] | undefined; ssoOrganizationId?: string };
       /** The organization the credential itself signs, in canonical spelling. */
       signedOrganizationId?: string;
+      /**
+       * Verified WorkOS organization provenance on a non-exchangeable control token bound to
+       * `opts.expectedAudience`. Absent on legacy bearers, API keys, and device tokens.
+       */
+      controlTokenSsoOrganizationId?: string;
       /**
        * Set only for a delegated MCP call token (`kilo-api:mcp.call`) whose signed tenant is
        * personal (`org: null`): the grant consented to the caller's personal namespace only, so
@@ -1018,6 +1082,8 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
 type SessionReadOptions = {
   includeVerifiedExpiry?: true;
   requestHeaders?: Headers;
+  /** Reuse an authority snapshot already read for this request instead of querying it again. */
+  authorityRead?: BrowserAuthorityRead;
   /**
    * Ask UTS for the session instead of reusing this instance's read. Credential issuance and staff
    * step-up need the issuer's current answer, or a session the issuer ended elsewhere could act for
@@ -1253,7 +1319,7 @@ export async function requireStaffAuthorityForRequest(
     actionClass: PrivilegedActionClass;
     target: PrivilegedTarget;
     authorize?: StaffAuthorization;
-    surface?: 'rest' | 'server-component';
+    surface?: AdminRequestSurface;
     requestHeaders?: Headers;
     requestMethod?: string;
   }
@@ -1412,19 +1478,58 @@ export async function getBrowserSignInOrRedirect(
   };
 }
 
-async function verifyKiloApiBearer(requestHeaders: Headers) {
+async function verifyKiloApiBearer(
+  requestHeaders: Headers,
+  policy: KiloResourceAudiencePolicy = { audience: KILO_API_AUDIENCE, mode: 'allow-legacy' }
+) {
   const token = extractBearerToken(requestHeaders.get('authorization'));
   if (!token) return null;
   const secret = await readKiloBearerSecret(token);
   if (!secret) return null;
   try {
-    return await verifyKiloTokenForPolicy(token, secret, {
-      audience: KILO_API_AUDIENCE,
-      mode: 'allow-legacy',
-    });
+    return await verifyKiloTokenForPolicy(token, secret, policy);
   } catch {
     return null;
   }
+}
+
+export async function getUserFromInstanceSetupBearer(requestHeaders: Headers, audience: string) {
+  const auth = await verifyKiloApiBearer(requestHeaders, { audience, mode: 'required' });
+  if (!auth) return null;
+  const { userId, claims } = auth;
+  const { instanceId, organizationId, deviceSessionId } = claims;
+  if (
+    claims.aud !== audience ||
+    claims.tokenPurpose !== 'delegated-workload' ||
+    claims.credentialExchange !== false ||
+    claims.env !== process.env.NODE_ENV ||
+    instanceId === undefined
+  ) {
+    return null;
+  }
+  const user = await findUserById(userId, db);
+  if (!user || user.is_bot || !isKiloUserCredentialPepperCurrent(claims, user.api_token_pepper)) {
+    return null;
+  }
+  const result = await validateUserAuthorization({
+    kiloUserId: userId,
+    user,
+    opts: { adminOnly: false },
+  });
+  if (!result.user) return { authFailedResponse: result.authFailedResponse };
+  if (deviceSessionId !== undefined) {
+    const session = await checkDeviceSession(deviceSessionId, userId, {
+      read: 'primary',
+      refusal: 'plain',
+    });
+    if (!session.accepted) return null;
+  }
+  return {
+    authFailedResponse: null,
+    user,
+    instanceId: instanceId.toLowerCase(),
+    organizationId: organizationId?.toLowerCase() ?? null,
+  };
 }
 
 export async function getUserFromBearerForCredentialExchange(
@@ -1432,46 +1537,50 @@ export async function getUserFromBearerForCredentialExchange(
   policy: KiloCredentialExchangeEligibilityPolicy
 ): Promise<GetAuthResponse> {
   const auth = await verifyKiloApiBearer(requestHeaders).catch(() => 'unavailable' as const);
-  if (auth === 'unavailable') return authError(503, 'Token verification unavailable', '?');
+  if (auth === 'unavailable') return credentialCheckUnavailable('Token verification unavailable');
   if (!auth) return authError(401, 'Unauthorized', '?');
 
   if (auth.claims.env !== process.env.NODE_ENV) {
     return authError(401, 'Unauthorized', auth.userId);
   }
 
-  const user = await findUserById(auth.userId, db);
-  if (!user || !isKiloUserCredentialPepperCurrent(auth.claims, user.api_token_pepper)) {
-    return authError(401, 'Unauthorized', auth.userId);
-  }
-
-  const result = await validateUserAuthorization({
-    kiloUserId: auth.userId,
-    user,
-    opts: { adminOnly: false },
-    isNewUser: false,
-  });
-  if (!result.user) return result;
-  if (!isKiloCredentialExchangeEligible(auth, policy)) {
-    return authError(401, 'Unauthorized', auth.userId);
-  }
-  // A credential exchange mints a fresh credential, so its device-session
-  // check reads the primary like `getUserFromAccountBearer`: a session
-  // revoked on another instance must not exchange inside the per-instance
-  // cache window and extend the revoked access by the new credential's life.
-  const { deviceSessionId } = auth.claims;
-  if (deviceSessionId !== undefined) {
-    const session = await checkDeviceSession(deviceSessionId, auth.userId, {
-      read: 'primary',
-      refusal: 'rejected-credential',
-    });
-    if (!session.accepted) {
-      return authError(401, DEVICE_SESSION_INACTIVE_MESSAGE, auth.userId, {
-        credentialsRejected: session.credentialsRejected,
-      });
+  return withLegacyAccountCheck(async () => {
+    const user = await findUserById(auth.userId, db);
+    if (!user || !isKiloUserCredentialPepperCurrent(auth.claims, user.api_token_pepper)) {
+      return authError(401, 'Unauthorized', auth.userId);
     }
-    return { ...result, deviceSessionId };
-  }
-  return result;
+
+    const result = await validateUserAuthorization({
+      kiloUserId: auth.userId,
+      user,
+      opts: { adminOnly: false },
+      isNewUser: false,
+    });
+    if (!result.user) return result;
+    const refusedAccount = { id: user.id, email: user.google_user_email ?? null };
+    if (!isKiloCredentialExchangeEligible(auth, policy)) {
+      return authError(401, 'Unauthorized', auth.userId, { refusedAccount });
+    }
+    // A credential exchange mints a fresh credential, so its device-session
+    // check reads the primary like `getUserFromAccountBearer`: a session
+    // revoked on another instance must not exchange inside the per-instance
+    // cache window and extend the revoked access by the new credential's life.
+    const { deviceSessionId } = auth.claims;
+    if (deviceSessionId !== undefined) {
+      const session = await checkDeviceSession(deviceSessionId, auth.userId, {
+        read: 'primary',
+        refusal: 'rejected-credential',
+      });
+      if (!session.accepted) {
+        return authError(401, DEVICE_SESSION_INACTIVE_MESSAGE, auth.userId, {
+          credentialsRejected: session.credentialsRejected,
+          refusedAccount,
+        });
+      }
+      return { ...result, deviceSessionId };
+    }
+    return result;
+  });
 }
 
 // Spreading the shared `ReadonlySet<string>` widens the literal array to `string[]`, so the
@@ -1492,7 +1601,7 @@ export async function getUserFromAccountBearer(
   options?: { organizationHeader?: string | null }
 ): Promise<GetAuthResponse> {
   const auth = await verifyKiloApiBearer(requestHeaders).catch(() => 'unavailable' as const);
-  if (auth === 'unavailable') return authError(503, 'Token verification unavailable', '?');
+  if (auth === 'unavailable') return credentialCheckUnavailable('Token verification unavailable');
   if (!auth) return authError(401, 'Unauthorized', '?');
 
   const { userId, claims, claimNames } = auth;
@@ -1509,46 +1618,48 @@ export async function getUserFromAccountBearer(
   ) {
     return authError(401, 'Unauthorized', userId);
   }
-  const user = await findUserById(userId, db);
-  if (!user || user.is_bot || !isKiloUserCredentialPepperCurrent(claims, user.api_token_pepper)) {
-    return authError(401, 'Unauthorized', userId);
-  }
-  const organizationHeader = options?.organizationHeader;
-  const organizationId =
-    organizationHeader === undefined
-      ? claims.organizationId
-      : requestOrganizationId(claims.organizationId, organizationHeader);
-  const result = await validateUserAuthorization({
-    kiloUserId: userId,
-    user,
-    opts: { adminOnly: false },
-    organizationId: organizationHeader === undefined ? undefined : organizationId,
-  });
-  if (!result.user) return result;
-
-  if (deviceSessionId !== undefined) {
-    // This path answers immediately, so it reads the primary instead of the
-    // cached answer: a session created moments ago must authenticate its first
-    // request, and a revocation must not wait out the cache window. Its refusal
-    // is plain — the rejected-credential flag is deliberately not set here —
-    // because this path reports only that the account binding no longer works.
-    const session = await checkDeviceSession(deviceSessionId, userId, {
-      read: 'primary',
-      refusal: 'plain',
-    });
-    if (!session.accepted) {
-      return authError(401, DEVICE_SESSION_INACTIVE_MESSAGE, userId);
+  return withLegacyAccountCheck(async () => {
+    const user = await findUserById(userId, db);
+    if (!user || user.is_bot || !isKiloUserCredentialPepperCurrent(claims, user.api_token_pepper)) {
+      return authError(401, 'Unauthorized', userId);
     }
-  }
+    const organizationHeader = options?.organizationHeader;
+    const organizationId =
+      organizationHeader === undefined
+        ? claims.organizationId
+        : requestOrganizationId(claims.organizationId, organizationHeader);
+    const result = await validateUserAuthorization({
+      kiloUserId: userId,
+      user,
+      opts: { adminOnly: false },
+      organizationId: organizationHeader === undefined ? undefined : organizationId,
+    });
+    if (!result.user) return result;
 
-  // Without a profile scope the caller authorizes the route against the signed binding.
-  return {
-    ...result,
-    organizationId,
-    ...(claims.organizationId !== undefined && {
-      signedOrganizationId: claims.organizationId.toLowerCase(),
-    }),
-  };
+    if (deviceSessionId !== undefined) {
+      // This path answers immediately, so it reads the primary instead of the
+      // cached answer: a session created moments ago must authenticate its first
+      // request, and a revocation must not wait out the cache window. Its refusal
+      // is plain — the rejected-credential flag is deliberately not set here —
+      // because this path reports only that the account binding no longer works.
+      const session = await checkDeviceSession(deviceSessionId, userId, {
+        read: 'primary',
+        refusal: 'plain',
+      });
+      if (!session.accepted) {
+        return authError(401, DEVICE_SESSION_INACTIVE_MESSAGE, userId);
+      }
+    }
+
+    // Without a profile scope the caller authorizes the route against the signed binding.
+    return {
+      ...result,
+      organizationId,
+      ...(claims.organizationId !== undefined && {
+        signedOrganizationId: claims.organizationId.toLowerCase(),
+      }),
+    };
+  });
 }
 
 export async function getUserFromAccountBearerOrUts(
@@ -1594,6 +1705,95 @@ const KILO_API_UTS_ACCOUNT_PERMISSIONS: RequiredPermissions = { adminOnly: false
 const UTS_RETRY_AFTER_SECONDS = 60;
 
 /**
+ * A presented credential that could not be checked (its verifier or the account read is
+ * unavailable): a retryable 503 that never downgrades to anonymous, never rejects the credential,
+ * and carries no sign-out hint.
+ */
+function credentialCheckUnavailable(error: string): BrowserAuthFailure {
+  return authError(503, error, '?', {
+    authorizationRefused: true,
+    sessionCheckUnavailable: { retryAfterSeconds: UTS_RETRY_AFTER_SECONDS },
+  });
+}
+
+async function withLegacyAccountCheck(
+  read: () => Promise<GetAuthResponse>
+): Promise<GetAuthResponse> {
+  try {
+    return await read();
+  } catch (error) {
+    const failure = findDatabaseQueryError(error);
+    if (failure === null) throw error;
+    reportAccountCheckFailure('legacy_bearer', failure);
+    return credentialCheckUnavailable('Account check unavailable');
+  }
+}
+
+/** How a route's deferred organization read was authenticated; selects its refusal shape. */
+export type DeferredOrganizationMembershipCredential =
+  | 'legacy_bearer'
+  | 'browser_session'
+  | 'uts_bearer'
+  | 'uts_browser_session';
+
+function deferredCredentialLogIdentity(
+  credential: DeferredOrganizationMembershipCredential,
+  kiloUserId: string
+): string {
+  return credential === 'uts_bearer' || credential === 'uts_browser_session' ? '?' : kiloUserId;
+}
+
+/**
+ * The refusal for a failed database read a route deferred out of the auth gate with
+ * `organizationMembership: 'route'`. Returns null when `error` is not a failed database
+ * statement, so the route keeps propagating programming errors.
+ */
+export function deferredOrganizationMembershipErrorResponse(
+  error: unknown,
+  credential: DeferredOrganizationMembershipCredential
+): NextResponse<{ success: false; error: string }> | null {
+  const failure = findDatabaseQueryError(error);
+  if (failure === null) return null;
+  if (credential === 'uts_bearer') {
+    reportAccountCheckFailure('bearer', failure);
+    return bearerGateRefusal(
+      503,
+      'account_check_unavailable',
+      { error: 'temporarily_unavailable' },
+      { 'retry-after': String(UTS_RETRY_AFTER_SECONDS) }
+    ).authFailedResponse;
+  }
+  if (credential === 'browser_session' || credential === 'uts_browser_session') {
+    reportAccountCheckFailure('browser_session', failure);
+    const refusal = browserSessionCheckUnavailable(UTS_RETRY_AFTER_SECONDS);
+    refusal.authFailedResponse.headers.set('cache-control', NO_STORE_HEADERS['cache-control']);
+    return refusal.authFailedResponse;
+  }
+  reportAccountCheckFailure('legacy_bearer', failure);
+  const refusal = credentialCheckUnavailable('Account check unavailable');
+  refusal.authFailedResponse.headers.set('cache-control', NO_STORE_HEADERS['cache-control']);
+  return refusal.authFailedResponse;
+}
+
+/**
+ * The refusal for a non-member whose organization membership a route deferred out of the auth
+ * gate, logged and marked uncached like the gate's own membership refusal.
+ */
+export function organizationMembershipRefusalResponse(
+  kiloUserId: string,
+  credential: DeferredOrganizationMembershipCredential
+): NextResponse<{ success: false; error: string }> {
+  const refusal = authError(
+    403,
+    'Access denied (not a member of the organization)',
+    deferredCredentialLogIdentity(credential, kiloUserId),
+    { authorizationRefused: true }
+  );
+  refusal.authFailedResponse.headers.set('cache-control', NO_STORE_HEADERS['cache-control']);
+  return refusal.authFailedResponse;
+}
+
+/**
  * An answer of the `kilo-api` bearer gate. `utsRefusal` types it: routes and the tRPC context send
  * it unchanged, with its status, challenge and `Retry-After`, and never read it as a missing
  * session, so no client signs out or gets a re-sign-in notice for it. `body.error` is a code, never
@@ -1606,13 +1806,13 @@ function bearerGateRefusal(
   reason: string,
   body: { error: string; scope?: string },
   headers: Record<string, string>
-): GetAuthResponse {
+): BrowserAuthFailure {
   console.warn(`AUTH-FAIL ${status} (?): uts ${reason}`);
   return {
     user: null,
     authFailedResponse: NextResponse.json(
       { ...failureResult(body.error), ...(body.scope !== undefined && { scope: body.scope }) },
-      { status, headers: { ...headers, 'cache-control': 'no-store' } }
+      { status, headers: { ...headers, ...NO_STORE_HEADERS } }
     ),
     credentialsRejected: true,
     authorizationRefused: false,
@@ -1620,18 +1820,24 @@ function bearerGateRefusal(
   };
 }
 
-function resourceMetadataParameter(resource: string): string {
-  return `resource_metadata="${resource}${KILO_API_RESOURCE_METADATA_PATH}"`;
+function resourceMetadataUrl(resource: string | null): string | null {
+  return resource === null ? null : `${resource}${KILO_API_RESOURCE_METADATA_PATH}`;
 }
 
 /**
  * A Bearer challenge (RFC 6750, RFC 9728). It names the resource metadata only when this instance
  * serves it, that is while it accepts UTS tokens and its verifier is configured.
  */
-function bearerChallenge(params: string, resource: string | null): string {
-  return resource === null
-    ? `Bearer ${params}`
-    : `Bearer ${params}, ${resourceMetadataParameter(resource)}`;
+function bearerChallenge(
+  error: 'invalid_token' | 'insufficient_scope',
+  resource: string | null,
+  scope?: string
+): string {
+  return bearerChallengeHeader({
+    error,
+    ...(scope === undefined ? {} : { scope }),
+    resourceMetadataUrl: resourceMetadataUrl(resource),
+  });
 }
 
 /** 403 `insufficient_scope`, naming the required scope when there is one. */
@@ -1640,12 +1846,17 @@ function utsInsufficientScope(
   resource: string,
   requiredScope: string | null
 ): GetAuthResponse {
-  const scope = requiredScope === null ? '' : `, scope="${requiredScope}"`;
   return bearerGateRefusal(
     403,
     reason,
     { error: 'insufficient_scope', ...(requiredScope !== null && { scope: requiredScope }) },
-    { 'www-authenticate': bearerChallenge(`error="insufficient_scope"${scope}`, resource) }
+    {
+      'www-authenticate': bearerChallenge(
+        'insufficient_scope',
+        resource,
+        requiredScope ?? undefined
+      ),
+    }
   );
 }
 
@@ -1721,7 +1932,7 @@ async function resolveKiloApiBearer(
       401,
       'caller_kind',
       { error: 'invalid_token' },
-      { 'www-authenticate': bearerChallenge('error="invalid_token"', verifierState.resource) }
+      { 'www-authenticate': bearerChallenge('invalid_token', verifierState.resource) }
     );
   }
   if (uts.refuseVerified === true) {
@@ -1735,7 +1946,7 @@ async function resolveKiloApiBearer(
       401,
       'expired',
       { error: 'invalid_token' },
-      { 'www-authenticate': bearerChallenge('error="invalid_token"', verifierState.resource) }
+      { 'www-authenticate': bearerChallenge('invalid_token', verifierState.resource) }
     );
   }
   const mcpCall = uts.scope === KILO_API_MCP_CALL_SCOPE;
@@ -1829,15 +2040,28 @@ async function resolveKiloApiBearer(
     if ((uts.benchmarkBotOnly || benchmarkGrant) && user && !user.is_bot) {
       return bearerGateRefusal(403, 'benchmark_account', { error: 'access_denied' }, {});
     }
+    const explicitRouteMembership = organizationMembership === 'route';
+    const routeDeferredMembership =
+      !explicitRouteMembership && opts.organizationMembership === 'route';
+    // An interactive UTS bearer answers to the organization's live SSO policy right below, so
+    // its membership must still be checked first: a non-member must be refused before any SSO
+    // policy read can distinguish a required organization from an open one.
+    const interactiveUtsSso = actor === null && isInteractiveUserUtsGrant(claims);
     result = await validateUserAuthorization({
       kiloUserId: subject,
       user,
-      opts: KILO_API_UTS_ACCOUNT_PERMISSIONS,
+      opts:
+        routeDeferredMembership && !interactiveUtsSso
+          ? { ...KILO_API_UTS_ACCOUNT_PERMISSIONS, organizationMembership: 'route' }
+          : KILO_API_UTS_ACCOUNT_PERMISSIONS,
       isNewUser: false,
       organizationId:
-        mcpDelegation || organizationMembership === 'replica'
+        mcpDelegation ||
+        organizationMembership === 'replica' ||
+        opts.organizationMembership === 'route'
           ? (organizationId ?? undefined)
           : undefined,
+      serviceAccountOrganizationId: organizationId ?? undefined,
       fromDb: accountDb,
       anonymousTelemetry: true,
     });
@@ -1874,11 +2098,11 @@ async function resolveKiloApiBearer(
     // route sends it unchanged rather than as a missing session. Its body keeps the account
     // refusal's own message; the code a tRPC client reads is the standard one for its status.
     const status = result.authFailedResponse.status;
-    result.authFailedResponse.headers.set('cache-control', 'no-store');
+    result.authFailedResponse.headers.set('cache-control', NO_STORE_HEADERS['cache-control']);
     if (status === 401) {
       result.authFailedResponse.headers.set(
         'www-authenticate',
-        bearerChallenge('error="invalid_token"', verifierState.resource)
+        bearerChallenge('invalid_token', verifierState.resource)
       );
     }
     const error =
@@ -1897,6 +2121,7 @@ async function resolveKiloApiBearer(
       can_manage_credits: false,
       can_export_api_request_logs: false,
       can_use_internal_read_proxy: false,
+      can_access_factory: false,
     },
     userBearerFamily: 'uts',
     ...(actor === null &&
@@ -1944,9 +2169,9 @@ async function withUtsDiscoveryChallenge(
   if (state.status !== 'ready') return unauthorized;
   unauthorized.authFailedResponse.headers.set(
     'www-authenticate',
-    `Bearer ${resourceMetadataParameter(state.resource)}`
+    bearerChallengeHeader({ resourceMetadataUrl: resourceMetadataUrl(state.resource) })
   );
-  unauthorized.authFailedResponse.headers.set('cache-control', 'no-store');
+  unauthorized.authFailedResponse.headers.set('cache-control', NO_STORE_HEADERS['cache-control']);
   return { ...unauthorized, utsDiscoveryChallenge: true };
 }
 
@@ -1998,6 +2223,143 @@ export async function refreshUtsPasskeyVerifiedAt(
     : null;
 }
 
+async function resolveUserFromVerifiedBearerPolicy(
+  opts: RequiredPermissions,
+  headersList: Headers,
+  rawAuthorization: string | null
+): Promise<GetAuthResponse> {
+  const credential = extractBearerToken(rawAuthorization);
+  if (credential === null || credential === 'anonymous') {
+    return authError(401, 'Unauthorized - authentication required', '?', {
+      credentialsRejected: false,
+    });
+  }
+  let signingSecret: string;
+  try {
+    signingSecret = await readKiloBearerSecret(credential);
+  } catch {
+    return credentialCheckUnavailable('Token verification unavailable');
+  }
+  let verified: VerifiedKiloBearerContext;
+  try {
+    verified = await verifyKiloTokenForPolicy(credential, signingSecret, {
+      audience: opts.expectedAudience ?? KILO_API_AUDIENCE,
+      mode: 'allow-legacy',
+    });
+  } catch {
+    return authError(401, 'Invalid API token', '?', { credentialsRejected: true });
+  }
+
+  const claims = verified.claims;
+  const scope = claims.cloudAgentAuthority;
+  if (
+    scope &&
+    (claims.env !== process.env.NODE_ENV ||
+      !isCloudAgentAuthorityHttpPathAllowed(scope, opts.requestPathname))
+  ) {
+    return authError(401, 'Invalid scoped API token', claims.kiloUserId, {
+      credentialsRejected: true,
+      cloudAgentAuthority: scope,
+    });
+  }
+  let cloudAgentRuntimeProxied = false;
+  if (claims.runtimeAuthorization !== undefined) {
+    const attestationAudience = RuntimeProxyAttestationAudienceSchema.safeParse(
+      opts.expectedAudience ?? KILO_API_AUDIENCE
+    );
+    const attested =
+      attestationAudience.success &&
+      (await verifyRuntimeProxyAttestation({
+        value: headersList.get(RUNTIME_PROXY_ATTESTATION_HEADER),
+        secret: signingSecret,
+        audience: attestationAudience.data,
+        userId: verified.userId,
+        authorizationId: claims.runtimeAuthorization.id,
+        resourceId: claims.runtimeAuthorization.resourceId,
+        bearer: credential,
+      }));
+    if (!attested) {
+      return authError(401, 'Invalid API token', '?', { credentialsRejected: true });
+    }
+    cloudAgentRuntimeProxied = true;
+  }
+  if (scope && opts.adminOnly) {
+    return authError(403, 'Scoped credentials cannot access admin APIs', scope.ownerId, {
+      credentialsRejected: true,
+      internalApiUse: claims.internalApiUse,
+      tokenSource: claims.tokenSource,
+      cloudAgentAuthority: scope,
+    });
+  }
+
+  const kiloUserId = verified.userId;
+  const deviceSessionId = claims.deviceSessionId;
+  return withLegacyAccountCheck(async () => {
+    const user = await findUserById(kiloUserId, db);
+    if (!user) {
+      return authError(401, 'User not found', kiloUserId);
+    }
+    if (!isKiloUserCredentialPepperCurrent(claims, user.api_token_pepper)) {
+      return authError(401, 'Invalid API token', kiloUserId, {
+        credentialsRejected: true,
+        internalApiUse: claims.internalApiUse,
+        tokenSource: claims.tokenSource,
+        cloudAgentAuthority: scope,
+      });
+    }
+    const headerOrganizationId = headersList.get(ORGANIZATION_ID_HEADER);
+    if (scope && headerOrganizationId !== null && headerOrganizationId !== scope.organizationId) {
+      return authError(403, 'Scoped organization mismatch', scope.ownerId, {
+        credentialsRejected: true,
+        internalApiUse: claims.internalApiUse,
+        tokenSource: claims.tokenSource,
+        cloudAgentAuthority: scope,
+      });
+    }
+    const organizationId = scope
+      ? (scope.organizationId ?? undefined)
+      : requestOrganizationId(claims.organizationId, headerOrganizationId);
+    const signedOrganizationId = (
+      scope ? scope.organizationId : claims.organizationId
+    )?.toLowerCase();
+    const result = await validateUserAuthorization({
+      kiloUserId,
+      user,
+      opts,
+      isNewUser: false,
+      organizationId,
+      internalApiUse: claims.internalApiUse,
+      fromDb: db,
+      blacklistDb: db,
+      botId: claims.botId,
+      tokenSource: claims.tokenSource,
+      deviceSessionId,
+      deviceSessionCheck: 'primary',
+      cloudAgentAuthority: scope,
+      cloudAgentRuntimeProxied,
+    });
+    if (scope && !isCloudAgentAuthorityHttpPathAllowed(scope, opts.requestPathname)) {
+      return authError(401, 'Cloud Agent authority has expired', scope.ownerId, {
+        credentialsRejected: true,
+        internalApiUse: claims.internalApiUse,
+        tokenSource: claims.tokenSource,
+        cloudAgentAuthority: scope,
+      });
+    }
+    if (!result.user) return result;
+    const controlTokenSsoOrganizationId =
+      opts.expectedAudience !== undefined
+        ? readVerifiedControlTokenSsoOrganizationId(claims, opts.expectedAudience)
+        : undefined;
+    return {
+      ...result,
+      ...(signedOrganizationId === undefined ? {} : { signedOrganizationId }),
+      ...(controlTokenSsoOrganizationId === undefined ? {} : { controlTokenSsoOrganizationId }),
+      verifiedBearer: verified,
+    };
+  });
+}
+
 async function resolveUserFromAuth(
   opts: RequiredPermissions,
   headersList: Headers
@@ -2010,12 +2372,26 @@ async function resolveUserFromAuth(
       const resolved = await resolveKiloApiBearer(opts, opts.uts, headersList, rawAuthorization);
       if (typeof resolved !== 'string') return resolved;
     }
+    if (opts.verifyBearerForPolicy === true) {
+      return await resolveUserFromVerifiedBearerPolicy(opts, headersList, rawAuthorization);
+    }
     if (opts.accountPolicyCredential) {
       return getUserFromAccountBearer(headersList, {
         organizationHeader: headersList.get(ORGANIZATION_ID_HEADER),
       });
     }
     const bearer = extractBearerToken(rawAuthorization);
+    // A header that presents no credential has nothing to decode or verify: answer it as
+    // `validateAuthorizationHeader` would, without the decode and the secret read.
+    if (
+      (bearer === null || bearer === 'anonymous') &&
+      presentedBearerToken(rawAuthorization) === null
+    ) {
+      warnIfNotBearerScheme(rawAuthorization);
+      return authError(401, 'Unauthorized - authentication required', '?', {
+        credentialsRejected: false,
+      });
+    }
     let decoded: ReturnType<typeof jwt.decode>;
     try {
       decoded = bearer ? jwt.decode(bearer) : null;
@@ -2026,7 +2402,7 @@ async function resolveUserFromAuth(
     try {
       signingSecret = await readKiloBearerSecret(bearer);
     } catch {
-      return authError(503, 'Token verification unavailable', '?', { authorizationRefused: true });
+      return credentialCheckUnavailable('Token verification unavailable');
     }
     const decodedPayload = decoded !== null && typeof decoded !== 'string' ? decoded : null;
     const decodedRuntimeAuthorization: unknown = decodedPayload?.runtimeAuthorization;
@@ -2042,7 +2418,7 @@ async function resolveUserFromAuth(
       attestationAudience.success &&
       typeof decodedPayload?.kiloUserId === 'string'
         ? await verifyRuntimeProxyAttestation({
-            value: headersList.get('X-Kilo-Runtime-Proxy-Attestation'),
+            value: headersList.get(RUNTIME_PROXY_ATTESTATION_HEADER),
             secret: signingSecret,
             audience: attestationAudience.data,
             userId: decodedPayload.kiloUserId,
@@ -2074,108 +2450,118 @@ async function resolveUserFromAuth(
         cloudAgentAuthority: scope,
       });
     }
-    const fromDb = scope ? db : readDb;
-    const replicaUser = await findUserById(authorizationValidationResult.kiloUserId, fromDb);
-    // Admission (the token pepper, the account block and the role flags) is decided on a
-    // narrow primary read, so a pepper rotation, block or role change committed on the
-    // primary refuses at once instead of waiting out replica lag; the
-    // profile and organization reads keep the replica row. The AI gateway
-    // (`KILO_BROWSER_SESSIONS=disabled`) keeps the replica admission: its
-    // inference hot path must not spend a cross-region primary read per
-    // request, and its revocation bound is the replica lag there.
-    const primaryAdmission =
-      scope || replicaUser === undefined || !acceptsBrowserSessions()
-        ? undefined
-        : ((await db.query.kilocode_users.findFirst({
-            where: eq(kilocode_users.id, replicaUser.id),
-            columns: {
-              id: true,
-              api_token_pepper: true,
-              blocked_at: true,
-              blocked_reason: true,
-              is_admin: true,
-              is_super_admin: true,
-              can_view_sessions: true,
-              can_manage_credits: true,
-              can_export_api_request_logs: true,
-              can_use_internal_read_proxy: true,
-            },
-          })) ?? null);
-    const user =
-      replicaUser !== undefined && primaryAdmission !== undefined && primaryAdmission !== null
-        ? {
-            ...replicaUser,
-            api_token_pepper: primaryAdmission.api_token_pepper,
-            blocked_at: primaryAdmission.blocked_at,
-            blocked_reason: primaryAdmission.blocked_reason,
-            is_admin: primaryAdmission.is_admin,
-            is_super_admin: primaryAdmission.is_super_admin,
-            can_view_sessions: primaryAdmission.can_view_sessions,
-            can_manage_credits: primaryAdmission.can_manage_credits,
-            can_export_api_request_logs: primaryAdmission.can_export_api_request_logs,
-            can_use_internal_read_proxy: primaryAdmission.can_use_internal_read_proxy,
-          }
-        : replicaUser;
+    const { kiloUserId, cloudAgentRuntimeProxied } = authorizationValidationResult;
+    const webAdmission = !scope && acceptsBrowserSessions();
+    // These routes read the profile and admission in one primary snapshot.
+    // Other web routes keep the replica profile; the AI gateway keeps replica admission too.
+    const primaryProfile =
+      webAdmission &&
+      !opts.adminOnly &&
+      !cloudAgentRuntimeProxied &&
+      (opts.requestPathname === '/api/user' ||
+        opts.requestPathname === '/api/upload-cli-session-blob-v2');
+    return withLegacyAccountCheck(async () => {
+      let user = await findUserById(kiloUserId, scope || primaryProfile ? db : readDb);
+      let deletedOnPrimary = false;
+      if (primaryProfile && !user) {
+        // A replica-only account rejects the credential; an unknown account is "User not found".
+        const replica = await readDb.query.kilocode_users.findFirst({
+          where: eq(kilocode_users.id, kiloUserId),
+          columns: { id: true },
+        });
+        deletedOnPrimary = replica !== undefined;
+      } else if (webAdmission && !primaryProfile && user) {
+        const admission = await db.query.kilocode_users.findFirst({
+          where: eq(kilocode_users.id, user.id),
+          columns: {
+            id: true,
+            api_token_pepper: true,
+            blocked_at: true,
+            blocked_reason: true,
+            is_admin: true,
+            is_super_admin: true,
+            can_view_sessions: true,
+            can_manage_credits: true,
+            can_export_api_request_logs: true,
+            can_use_internal_read_proxy: true,
+            can_access_factory: true,
+          },
+        });
+        if (admission) user = { ...user, ...admission };
+        else deletedOnPrimary = true;
+      }
 
-    if (
-      user &&
-      (primaryAdmission === null ||
-        !isKiloUserCredentialPepperCurrent(authorizationValidationResult, user.api_token_pepper))
-    ) {
-      return authError(401, 'Invalid API token', user.id, {
-        credentialsRejected: true,
-        internalApiUse,
-        tokenSource,
-        cloudAgentAuthority: scope,
-      });
-    }
-    // A token-bound organization is signed; the request header is mutable.
-    // Legacy and personal tokens intentionally continue to use the header.
-    const headerOrganizationId = headersList.get(ORGANIZATION_ID_HEADER);
-    if (scope && headerOrganizationId !== null && headerOrganizationId !== scope.organizationId) {
-      return authError(403, 'Scoped organization mismatch', scope.ownerId, {
-        credentialsRejected: true,
-        internalApiUse,
-        tokenSource,
-        cloudAgentAuthority: scope,
-      });
-    }
-    const organizationId = scope
-      ? (scope.organizationId ?? undefined)
-      : requestOrganizationId(authorizationValidationResult.organizationId, headerOrganizationId);
-    // The token's own organization is signed, unlike the request header: it is what a procedure
-    // naming another organization must be refused against.
-    const signedOrganizationId = (
-      scope ? scope.organizationId : authorizationValidationResult.organizationId
-    )?.toLowerCase();
-    const botId = authorizationValidationResult.botId;
-    const deviceSessionId = authorizationValidationResult.deviceSessionId;
+      if (
+        deletedOnPrimary ||
+        (user &&
+          !isKiloUserCredentialPepperCurrent(authorizationValidationResult, user.api_token_pepper))
+      ) {
+        return authError(401, 'Invalid API token', kiloUserId, {
+          credentialsRejected: true,
+          internalApiUse,
+          tokenSource,
+          cloudAgentAuthority: scope,
+        });
+      }
+      // A token-bound organization is signed; the request header is mutable.
+      // Legacy and personal tokens intentionally continue to use the header.
+      const headerOrganizationId = headersList.get(ORGANIZATION_ID_HEADER);
+      if (scope && headerOrganizationId !== null && headerOrganizationId !== scope.organizationId) {
+        return authError(403, 'Scoped organization mismatch', scope.ownerId, {
+          credentialsRejected: true,
+          internalApiUse,
+          tokenSource,
+          cloudAgentAuthority: scope,
+        });
+      }
+      const organizationId = scope
+        ? (scope.organizationId ?? undefined)
+        : requestOrganizationId(authorizationValidationResult.organizationId, headerOrganizationId);
+      // The token's own organization is signed, unlike the request header: it is what a procedure
+      // naming another organization must be refused against.
+      const signedOrganizationId = (
+        scope ? scope.organizationId : authorizationValidationResult.organizationId
+      )?.toLowerCase();
+      const botId = authorizationValidationResult.botId;
+      const deviceSessionId = authorizationValidationResult.deviceSessionId;
 
-    const result = await validateUserAuthorization({
-      kiloUserId: authorizationValidationResult.kiloUserId,
-      user,
-      opts,
-      isNewUser: false,
-      organizationId,
-      internalApiUse,
-      fromDb,
-      ...(primaryAdmission !== undefined && { blacklistDb: db }),
-      botId,
-      tokenSource,
-      deviceSessionId,
-      cloudAgentAuthority: scope,
-      cloudAgentRuntimeProxied: authorizationValidationResult.cloudAgentRuntimeProxied,
+      const result = await validateUserAuthorization({
+        kiloUserId,
+        user,
+        opts,
+        isNewUser: false,
+        organizationId,
+        internalApiUse,
+        fromDb: scope ? db : readDb,
+        blacklistDb: webAdmission ? db : undefined,
+        botId,
+        tokenSource,
+        deviceSessionId,
+        cloudAgentAuthority: scope,
+        cloudAgentRuntimeProxied,
+      });
+      if (scope && !isCloudAgentAuthorityHttpPathAllowed(scope, opts.requestPathname)) {
+        return authError(401, 'Cloud Agent authority has expired', scope.ownerId, {
+          credentialsRejected: true,
+          internalApiUse,
+          tokenSource,
+          cloudAgentAuthority: scope,
+        });
+      }
+      if (!result.user) return result;
+      const controlTokenSsoOrganizationId =
+        opts.expectedAudience !== undefined && decodedPayload !== null
+          ? readVerifiedControlTokenSsoOrganizationId(decodedPayload, opts.expectedAudience)
+          : undefined;
+      if (signedOrganizationId === undefined && controlTokenSsoOrganizationId === undefined) {
+        return result;
+      }
+      return {
+        ...result,
+        ...(signedOrganizationId === undefined ? {} : { signedOrganizationId }),
+        ...(controlTokenSsoOrganizationId === undefined ? {} : { controlTokenSsoOrganizationId }),
+      };
     });
-    if (scope && !isCloudAgentAuthorityHttpPathAllowed(scope, opts.requestPathname)) {
-      return authError(401, 'Cloud Agent authority has expired', scope.ownerId, {
-        credentialsRejected: true,
-        internalApiUse,
-        tokenSource,
-        cloudAgentAuthority: scope,
-      });
-    }
-    if (signedOrganizationId === undefined || !result.user) return result;
-    return { ...result, signedOrganizationId };
   }
 
   // Administrative requests start on primary; verified sessions may retry only their account read.
@@ -2302,11 +2688,12 @@ async function resolveUserFromSession(
 async function resolveBrowserSession(
   opts: RequiredPermissions,
   cookieHeader: string | null,
-  { requestHeaders, freshIssuerRead }: CapturedSessionReadOptions
+  { requestHeaders, freshIssuerRead, authorityRead }: CapturedSessionReadOptions
 ): Promise<BrowserSessionResolution | null> {
   try {
     const scoped = await resolveScopedBrowserSession(opts, cookieHeader, false, {
       freshIssuerRead,
+      authorityRead,
     });
     if (scoped !== null) return scoped;
     const uts = await resolveUtsBrowserSession(opts, cookieHeader, undefined, { freshIssuerRead });
@@ -2406,6 +2793,7 @@ function authError(
     credentialsRejected?: boolean;
     authorizationRefused?: boolean;
     refusalReason?: AccountBlockedRefusalReason;
+    refusedAccount?: { id: string; email: string | null };
     rejectionReason?: 'empty_organization_context';
     internalApiUse?: boolean;
     tokenSource?: string;
@@ -2431,6 +2819,7 @@ function authError(
     credentialsRejected: options?.credentialsRejected ?? false,
     authorizationRefused: options?.authorizationRefused ?? false,
     refusalReason: options?.refusalReason,
+    ...(options?.refusedAccount && { refusedAccount: options.refusedAccount }),
     internalApiUse: options?.internalApiUse,
     tokenSource: options?.tokenSource,
     cloudAgentAuthority: options?.cloudAgentAuthority,
@@ -2449,6 +2838,12 @@ type UserAuthorizationRequest = {
   opts: RequiredPermissions;
   isNewUser?: boolean;
   organizationId?: Organization['id'];
+  /**
+   * Verified organization context when `organizationId` is omitted to defer the route's membership
+   * read (`organizationMembership === 'route'`). Managed service accounts still validate active
+   * status against it.
+   */
+  serviceAccountOrganizationId?: Organization['id'];
   internalApiUse?: boolean;
   fromDb?: typeof db;
   /** The admission read for the domain blacklist; the legacy bearer path pins it to the primary. */
@@ -2456,6 +2851,7 @@ type UserAuthorizationRequest = {
   botId?: string;
   tokenSource?: string;
   deviceSessionId?: string;
+  deviceSessionCheck?: 'cached' | 'primary';
   cloudAgentAuthority?: CloudAgentAuthority;
   /** True only for a token whose runtime claim the Cloud Agent runtime proxy attested. */
   cloudAgentRuntimeProxied?: boolean;
@@ -2467,10 +2863,41 @@ type UserAuthorizationRequest = {
     authenticatedAt?: number;
     authTimeFromStepUp?: boolean;
     ssoSourceOrganizationId?: string;
-    /** A legacy NextAuth credential (scoped bridge or bare cookie), not a UTS browser session. */
-    legacy?: boolean;
   };
 };
+
+async function readServiceAccountOrganizationAccess(
+  fromDb: typeof db,
+  { kiloUserId, organizationId }: { kiloUserId: string; organizationId: string }
+) {
+  const [row] = await fromDb
+    .select({
+      membershipId: organization_memberships.id,
+      status: organization_service_accounts.status,
+    })
+    .from(organizations)
+    .leftJoin(
+      organization_memberships,
+      and(
+        eq(organization_memberships.organization_id, organizations.id),
+        eq(organization_memberships.kilo_user_id, kiloUserId)
+      )
+    )
+    .leftJoin(
+      organization_service_accounts,
+      and(
+        eq(organization_service_accounts.organization_id, organizations.id),
+        eq(organization_service_accounts.kilo_user_id, kiloUserId),
+        isNull(organization_service_accounts.deleted_at)
+      )
+    )
+    .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
+    .limit(1);
+  return {
+    membershipId: row?.membershipId ?? null,
+    status: row?.status ?? null,
+  };
+}
 
 async function validateUserAuthorization({
   kiloUserId,
@@ -2478,12 +2905,14 @@ async function validateUserAuthorization({
   opts,
   isNewUser,
   organizationId,
+  serviceAccountOrganizationId,
   internalApiUse,
   fromDb = db,
   blacklistDb,
   botId,
   tokenSource,
   deviceSessionId,
+  deviceSessionCheck,
   cloudAgentAuthority,
   cloudAgentRuntimeProxied,
   webSession,
@@ -2497,6 +2926,7 @@ async function validateUserAuthorization({
       cloudAgentAuthority,
     });
   }
+  const refusedAccount = { id: user.id, email: user.google_user_email ?? null };
 
   // The self-cleanup admission covers only the account refusals below, so every
   // other gate — including `adminOnly` — still runs for a cleanup request.
@@ -2510,6 +2940,7 @@ async function validateUserAuthorization({
       return authError(403, 'Access denied (R0)', loggedUserId, {
         authorizationRefused: true,
         refusalReason: 'email_domain_blocked',
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -2520,6 +2951,7 @@ async function validateUserAuthorization({
       return authError(403, 'Access denied (R1)', loggedUserId, {
         authorizationRefused: true,
         refusalReason: 'account_blocked',
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -2527,45 +2959,10 @@ async function validateUserAuthorization({
     }
   }
 
-  // Legacy NextAuth sessions (scoped bridge and bare cookie) answer to the
-  // account domain's live SSO authority: a session minted before SSO was
-  // required, or through another authority, does not survive the policy
-  // change. Non-SSO domains admit every legacy session, and Gmail stays
-  // exempt as at sign-in. UTS browser sessions already pass this decision at
-  // admission and do not set `legacy`.
-  if (webSession?.legacy === true) {
-    const domain = getLowerDomainFromEmail(user.google_user_email);
-    if (domain && domain !== 'gmail.com') {
-      let authority: SsoDomainAuthority;
-      try {
-        authority = await resolveSsoAuthorityForDomain(domain);
-      } catch {
-        return authError(503, 'Access denied (sso_policy_unavailable)', loggedUserId, {
-          authorizationRefused: true,
-          sessionCheckUnavailable: { retryAfterSeconds: null },
-          internalApiUse,
-          tokenSource,
-          cloudAgentAuthority,
-        });
-      }
-      if (
-        authority.status !== 'not_required' &&
-        (authority.status !== 'required' ||
-          webSession.ssoSourceOrganizationId !== authority.sourceOrganizationId)
-      ) {
-        return authError(403, 'Access denied (sso_required)', loggedUserId, {
-          authorizationRefused: true,
-          internalApiUse,
-          tokenSource,
-          cloudAgentAuthority,
-        });
-      }
-    }
-  }
-
   if (opts.adminOnly && !user.is_admin) {
     return authError(403, 'Access denied (nonadmin)', loggedUserId, {
       authorizationRefused: true,
+      refusedAccount,
       internalApiUse,
       tokenSource,
       cloudAgentAuthority,
@@ -2582,12 +2979,13 @@ async function validateUserAuthorization({
   // anonymous request.
   if (deviceSessionId !== undefined) {
     const session = await checkDeviceSession(deviceSessionId, kiloUserId, {
-      read: 'cached',
+      read: deviceSessionCheck ?? 'cached',
       refusal: 'rejected-credential',
     });
     if (!session.accepted) {
       return authError(401, DEVICE_SESSION_INACTIVE_MESSAGE, loggedUserId, {
         credentialsRejected: session.credentialsRejected,
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -2595,10 +2993,63 @@ async function validateUserAuthorization({
     }
   }
 
-  if (organizationId !== undefined) {
+  if (isServiceAccountUserId(kiloUserId)) {
+    if (!user.is_bot) {
+      return authError(403, 'Access denied (service_account_suspended)', loggedUserId, {
+        authorizationRefused: true,
+        refusedAccount,
+        internalApiUse,
+        tokenSource,
+        cloudAgentAuthority,
+      });
+    }
+    const targetOrganizationId = organizationId ?? serviceAccountOrganizationId;
+    if (targetOrganizationId === undefined) {
+      return authError(403, 'Access denied (service_account_org_required)', loggedUserId, {
+        authorizationRefused: true,
+        refusedAccount,
+        internalApiUse,
+        tokenSource,
+        cloudAgentAuthority,
+      });
+    }
+    const uuidResult = uuid.safeParse(targetOrganizationId);
+    if (!uuidResult.success) {
+      return authError(400, 'Invalid organization ID format', loggedUserId, {
+        refusedAccount,
+        internalApiUse,
+        tokenSource,
+        cloudAgentAuthority,
+        ...(targetOrganizationId === '' && { rejectionReason: 'empty_organization_context' }),
+      });
+    }
+    const saAccess = await readServiceAccountOrganizationAccess(fromDb, {
+      kiloUserId,
+      organizationId: targetOrganizationId,
+    });
+    if (saAccess.membershipId === null) {
+      return authError(403, 'Access denied (not a member of the organization)', loggedUserId, {
+        authorizationRefused: true,
+        refusedAccount,
+        internalApiUse,
+        tokenSource,
+        cloudAgentAuthority,
+      });
+    }
+    if (saAccess.status !== 'active') {
+      return authError(403, 'Access denied (service_account_suspended)', loggedUserId, {
+        authorizationRefused: true,
+        refusedAccount,
+        internalApiUse,
+        tokenSource,
+        cloudAgentAuthority,
+      });
+    }
+  } else if (organizationId !== undefined) {
     const uuidResult = uuid.safeParse(organizationId);
     if (!uuidResult.success) {
       return authError(400, 'Invalid organization ID format', loggedUserId, {
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -2609,14 +3060,15 @@ async function validateUserAuthorization({
     // the caller holds a direct membership in the live organization, or a
     // permitted role (owner, admin, billing_manager) on its live parent
     // organization. The balance and member-allowance rules are separate and do
-    // not follow inheritance.
-    const hasAccess = await hasEffectiveOrganizationAccess(fromDb, {
-      kiloUserId,
-      organizationId,
-    });
-    if (!hasAccess) {
+    // not follow inheritance. A route that opts into `organizationMembership:
+    // 'route'` reads membership itself in the query that serves its data.
+    if (
+      opts.organizationMembership !== 'route' &&
+      !(await hasEffectiveOrganizationAccess(fromDb, { kiloUserId, organizationId }))
+    ) {
       return authError(403, 'Access denied (not a member of the organization)', loggedUserId, {
         authorizationRefused: true,
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,

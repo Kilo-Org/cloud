@@ -76,9 +76,10 @@ async function assertModelFromStoredContext(
   metadata: CloudAgentSessionState,
   submittedModel: string | undefined
 ): Promise<void> {
-  // The stored UTS delegation permits inference only. Its gateway checks model policy on every
-  // inference; it must never be presented to the model-catalog authorization path.
-  if (metadata.auth.runtimeCredentialKind === 'uts-inference') return;
+  // A stored UTS delegation or bot runtime lease permits inference only. The gateway checks
+  // model policy on every inference; neither may be presented to the model-catalog path.
+  if (metadata.auth.runtimeCredentialKind === 'uts-inference' || metadata.auth.botRuntime === true)
+    return;
   let token = metadata.auth.kilocodeToken;
   if (metadata.auth.factoryGrantId !== undefined || hasModernRuntimeAuthorization(metadata)) {
     // The owning DO renews short-lived backing tokens within the existing delegation.
@@ -93,9 +94,7 @@ async function assertModelFromStoredContext(
             cause: error,
           });
         }
-        const isOpaquePlatformError =
-          error instanceof Error && /^internal error; reference = \S+$/.test(error.message);
-        if (!isOpaquePlatformError && !isTransientDurableObjectFailure(error)) throw error;
+        if (!isTransientDurableObjectFailure(error)) throw error;
         throw new TRPCError({
           code: 'SERVICE_UNAVAILABLE',
           message: 'Could not check model availability for this session',

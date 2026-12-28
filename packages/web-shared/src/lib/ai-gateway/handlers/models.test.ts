@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, test } from '@jest/globals';
+import { ENKRYPT_STALE_AFTER_MS } from '@kilocode/db/schema-types';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import type * as Enkrypt from '@kilocode/web-shared/lib/model-stats/enkrypt';
 import type * as Drizzle from '@kilocode/web-shared/lib/drizzle';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { invalidateCatalogResponseCache } from './catalog-cache-headers';
 import { handleModelsRequest } from './models';
 
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
@@ -31,9 +33,11 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => ({
   getUserByokProviderIds: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing', () => ({
+  prepareOpenAiChatGptByokEligibility: jest.fn(),
   tagOpenAiChatGptByokModels: jest.fn((_userId: string, models: unknown[]) => models),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-models', () => ({
+  prepareClaudeBillingByokEligibility: jest.fn(),
   tagClaudeBillingByokModels: jest.fn((_owner: unknown, models: unknown[]) => models),
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-models', () => ({
@@ -49,6 +53,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ readDb: {} }));
 jest.mock('@kilocode/web-shared/lib/model-stats/enkrypt', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/model-stats/enkrypt'),
   getEnkryptBenchmarks: jest.fn(async () => null),
+  publishEnkryptModels: jest.fn(),
 }));
 
 const { getUserFromAuth } = jest.requireMock('@kilocode/web-shared/lib/user/server');
@@ -63,10 +68,10 @@ const {
 } = jest.requireMock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok');
 const { addUserByokAvailability, getEnabledByokProviders, getUserByokProviderIds } =
   jest.requireMock('@kilocode/web-shared/lib/ai-gateway/byok');
-const { tagOpenAiChatGptByokModels } = jest.requireMock(
+const { prepareOpenAiChatGptByokEligibility, tagOpenAiChatGptByokModels } = jest.requireMock(
   '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing'
 );
-const { tagClaudeBillingByokModels } = jest.requireMock(
+const { prepareClaudeBillingByokEligibility, tagClaudeBillingByokModels } = jest.requireMock(
   '@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-models'
 );
 const { getAvailableModelsForOrganization } = jest.requireMock(
@@ -81,7 +86,7 @@ const { getAutoFreeCandidates } = jest.requireMock(
 const { listUsableCustomRouters } = jest.requireMock(
   '@kilocode/web-shared/lib/ai-gateway/custom-routers'
 );
-const { getEnkryptBenchmarks } = jest.requireMock<typeof Enkrypt>(
+const { getEnkryptBenchmarks, publishEnkryptModels } = jest.requireMock<typeof Enkrypt>(
   '@kilocode/web-shared/lib/model-stats/enkrypt'
 );
 const { readDb } = jest.requireMock<typeof Drizzle>('@kilocode/web-shared/lib/drizzle');
@@ -96,8 +101,11 @@ const mockedGetDirectByokCatalogServingForKeys = jest.mocked(getDirectByokCatalo
 const mockedAddUserByokAvailability = jest.mocked(addUserByokAvailability);
 const mockedGetEnabledByokProviders = jest.mocked(getEnabledByokProviders);
 const mockedGetUserByokProviderIds = jest.mocked(getUserByokProviderIds);
+const mockedPrepareOpenAiChatGptByokEligibility = jest.mocked(prepareOpenAiChatGptByokEligibility);
 const mockedTagOpenAiChatGptByokModels = jest.mocked(tagOpenAiChatGptByokModels);
+const mockedPrepareClaudeBillingByokEligibility = jest.mocked(prepareClaudeBillingByokEligibility);
 const mockedTagClaudeBillingByokModels = jest.mocked(tagClaudeBillingByokModels);
+const mockedPublishEnkryptModels = jest.mocked(publishEnkryptModels);
 const mockedGetAvailableModelsForOrganization = jest.mocked(getAvailableModelsForOrganization);
 const mockedGetCachedRoutingTable = jest.mocked(getCachedRoutingTable);
 const mockedGetAutoFreeCandidates = jest.mocked(getAutoFreeCandidates);
@@ -108,6 +116,9 @@ const PUBLIC_CACHE_CONTROL = 'public, max-age=0, s-maxage=60, stale-while-revali
 function request(headers?: Record<string, string>, method = 'GET') {
   return new Request('https://example.test/api/v1/models', { method, headers });
 }
+
+/** A browser session: a request without any credential is never checked for an account. */
+const SESSION = { cookie: 'session=fixture' };
 
 function makeModel(id: string): OpenRouterCatalogModel {
   return {
@@ -123,6 +134,32 @@ function makeModel(id: string): OpenRouterCatalogModel {
     top_provider: { is_moderated: false },
     pricing: { prompt: '0', completion: '0' },
     context_length: 0,
+  };
+}
+
+function makeEnkryptSnapshot(observedAt: number, ingestedAt: string) {
+  return {
+    entries: [
+      {
+        stat: {
+          openrouterId: 'public/model',
+          isActive: true,
+          isStealth: false,
+          benchmarks: {
+            enkrypt: {
+              model_name: 'public/model',
+              provider: 'Test Provider',
+              source: 'Enkrypt AI',
+              ingestedAt,
+              evaluatedAt: null,
+            },
+          },
+        },
+      },
+    ],
+    observedAt,
+    generation: 0,
+    customLlmIds: new Set<string>(),
   };
 }
 
@@ -152,6 +189,21 @@ describe('GET /api/openrouter/models', () => {
     mockedTagClaudeBillingByokModels.mockImplementation(
       (_owner: unknown, models: OpenRouterCatalogModel[]) => models
     );
+    mockedPrepareOpenAiChatGptByokEligibility.mockImplementation(async (owner: never) => ({
+      kind: 'active' as const,
+      servedModelIds: async () => new Set<string>(),
+      tagModels: async (models: OpenRouterCatalogModel[]) =>
+        mockedTagOpenAiChatGptByokModels(owner, models),
+    }));
+    mockedPrepareClaudeBillingByokEligibility.mockImplementation(async (owner: never) => ({
+      kind: 'active' as const,
+      tagModels: async (models: OpenRouterCatalogModel[]) =>
+        mockedTagClaudeBillingByokModels(owner, models),
+    }));
+    mockedPublishEnkryptModels.mockImplementation(
+      jest.requireActual<typeof Enkrypt>('@kilocode/web-shared/lib/model-stats/enkrypt')
+        .publishEnkryptModels
+    );
     mockedGetAvailableModelsForOrganization.mockResolvedValue({ data: [] });
     mockedGetCachedRoutingTable.mockResolvedValue(null);
     mockedGetAutoFreeCandidates.mockResolvedValue([]);
@@ -177,13 +229,13 @@ describe('GET /api/openrouter/models', () => {
     } as never);
     mockedGetAvailableModelsForOrganization.mockResolvedValue({ data: [] } as never);
 
-    await handleModelsRequest(request({ 'x-vercel-ip-country': 'CU' }));
+    await handleModelsRequest(request({ ...SESSION, 'x-vercel-ip-country': 'CU' }));
 
     expect(mockedGetAvailableModelsForOrganization).toHaveBeenCalledWith(
       'org-1',
       { type: 'member', kiloUserId: 'user-id' },
       'member',
-      { fromDb: {}, countryCode: 'CU', organizationBot: false }
+      { fromDb: {}, countryCode: 'CU', organizationBot: false, includeEnkrypt: false }
     );
   });
 
@@ -208,7 +260,7 @@ describe('GET /api/openrouter/models', () => {
     await expect(response.json()).resolves.toEqual({ error: 'upstream error' });
   });
 
-  test('leaves BYOK availability undefined for unauthenticated requests', async () => {
+  test('serves unauthenticated requests without BYOK availability or an account check', async () => {
     const response = await handleModelsRequest(request());
 
     expect(response.status).toBe(200);
@@ -221,10 +273,7 @@ describe('GET /api/openrouter/models', () => {
     expect(mockedAddUserByokAvailability).not.toHaveBeenCalled();
     expect(mockedGetCachedRoutingTable).not.toHaveBeenCalled();
     expect(mockedGetAutoFreeCandidates).not.toHaveBeenCalled();
-    expect(mockedGetUserFromAuth).toHaveBeenCalledWith({
-      adminOnly: false,
-      expectedAudience: KILO_GATEWAY_AUDIENCE,
-    });
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
   });
 
   test('returns BYOK availability for regular and direct authenticated models', async () => {
@@ -253,7 +302,12 @@ describe('GET /api/openrouter/models', () => {
       { ...publicModel, hasUserByokAvailable: true },
     ]);
 
-    const response = await handleModelsRequest(request());
+    const response = await handleModelsRequest(request(SESSION));
+
+    expect(mockedGetUserFromAuth).toHaveBeenCalledWith({
+      adminOnly: false,
+      expectedAudience: KILO_GATEWAY_AUDIENCE,
+    });
 
     expect(response.status).toBe(200);
     expect(response.headers.get('Cache-Control')).toBe('private, no-store');
@@ -283,7 +337,7 @@ describe('GET /api/openrouter/models', () => {
     mockedGetEnabledByokProviders.mockResolvedValue(enabledKeys);
     mockedAddUserByokAvailability.mockResolvedValue([model]);
 
-    const response = await handleModelsRequest(request());
+    const response = await handleModelsRequest(request(SESSION));
 
     expect(response.status).toBe(200);
     expect(mockedGetEnabledByokProviders).toHaveBeenCalledTimes(1);
@@ -309,7 +363,7 @@ describe('GET /api/openrouter/models', () => {
         )
     );
 
-    const response = await handleModelsRequest(request());
+    const response = await handleModelsRequest(request(SESSION));
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({
@@ -330,7 +384,7 @@ describe('GET /api/openrouter/models', () => {
     mockedGetEnhancedOpenRouterModels.mockResolvedValue({ data: [claudeModel] });
     mockedAddUserByokAvailability.mockResolvedValue([claudeModel]);
 
-    await handleModelsRequest(request());
+    await handleModelsRequest(request(SESSION));
 
     expect(mockedTagClaudeBillingByokModels).toHaveBeenCalledWith(
       { kind: 'personal', kiloUserId: 'user-id' },
@@ -412,7 +466,7 @@ describe('GET /api/openrouter/models', () => {
       },
     } as never);
 
-    const response = await handleModelsRequest(request());
+    const response = await handleModelsRequest(request(SESSION));
 
     expect(response.status).toBe(200);
     expect(response.headers.get('Cache-Control')).toBe('private, no-store');
@@ -454,7 +508,7 @@ describe('GET /api/openrouter/models', () => {
       },
     ]);
 
-    const response = await handleModelsRequest(request());
+    const response = await handleModelsRequest(request(SESSION));
 
     expect(response.status).toBe(200);
     expect(mockedListUsableCustomRouters).toHaveBeenCalledWith({
@@ -483,7 +537,7 @@ describe('GET /api/openrouter/models', () => {
     mockedAddUserByokAvailability.mockResolvedValue([publicModel]);
     mockedListUsableCustomRouters.mockRejectedValue(new Error('database unavailable'));
 
-    const response = await handleModelsRequest(request());
+    const response = await handleModelsRequest(request(SESSION));
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ data: [publicModel] });
@@ -499,10 +553,118 @@ describe('GET /api/openrouter/models', () => {
     mockedGetAvailableModelsForOrganization.mockResolvedValue({ data: [allowedModel] } as never);
     mockedListUsableCustomRouters.mockRejectedValue(new Error('database unavailable'));
 
-    const response = await handleModelsRequest(request());
+    const response = await handleModelsRequest(request(SESSION));
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ data: [allowedModel] });
+  });
+
+  test('reuses the serialized public catalog for repeated requests with the same snapshot', async () => {
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+
+    const first = await handleModelsRequest(request());
+    const second = await handleModelsRequest(request());
+
+    expect(second.headers.get('ETag')).toBe(first.headers.get('ETag'));
+    expect(stringifySpy).toHaveBeenCalledTimes(1);
+    stringifySpy.mockRestore();
+  });
+
+  test('misses the serialized cache when the catalog snapshot changes with the same Enkrypt snapshot', async () => {
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+    const snapshot = { 'public/model': { score: 1 } };
+    mockedGetEnkryptBenchmarks.mockResolvedValue(snapshot as never);
+    mockedGetEnhancedOpenRouterModels.mockResolvedValue({ data: [makeModel('public/model')] });
+    const first = await handleModelsRequest(request());
+
+    mockedGetEnhancedOpenRouterModels.mockResolvedValue({ data: [makeModel('public/new-model')] });
+    const second = await handleModelsRequest(request());
+
+    expect(second.headers.get('ETag')).not.toBe(first.headers.get('ETag'));
+    await expect(second.json()).resolves.toEqual({ data: [makeModel('public/new-model')] });
+    expect(stringifySpy).toHaveBeenCalledTimes(2);
+    stringifySpy.mockRestore();
+  });
+
+  test('misses the serialized cache when auto-routing state changes with the same catalog snapshot', async () => {
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+    const autoModel = makeModel('kilo-auto/efficient');
+    const firstTarget = makeModel('google/gemini-2.5-flash');
+    const secondTarget = makeModel('openai/gpt-5.4-mini');
+    mockedGetEnhancedOpenRouterModels.mockResolvedValue({
+      data: [autoModel, firstTarget, secondTarget],
+    });
+    mockedGetCachedRoutingTable.mockResolvedValue({
+      routes: { 'implementation/code_generation': [{ model: firstTarget.id }] },
+    } as never);
+    const first = await handleModelsRequest(request());
+
+    mockedGetCachedRoutingTable.mockResolvedValue({
+      routes: { 'implementation/code_generation': [{ model: secondTarget.id }] },
+    } as never);
+    const second = await handleModelsRequest(request());
+
+    expect(second.headers.get('ETag')).not.toBe(first.headers.get('ETag'));
+    await expect(second.json()).resolves.toEqual({
+      data: [
+        { ...autoModel, autoRouting: { models: [secondTarget.id] } },
+        firstTarget,
+        secondTarget,
+      ],
+    });
+    expect(stringifySpy).toHaveBeenCalledTimes(2);
+    stringifySpy.mockRestore();
+  });
+
+  test('re-serializes when Enkrypt freshness crosses a boundary for the same snapshot', async () => {
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+    let now = Date.parse('2026-08-27T00:00:00.000Z');
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const ingestedAt = new Date(now - ENKRYPT_STALE_AFTER_MS + 10_000).toISOString();
+    mockedGetEnkryptBenchmarks.mockResolvedValue(makeEnkryptSnapshot(now, ingestedAt) as never);
+
+    const fresh = await handleModelsRequest(request());
+    expect((await fresh.json()).data[0]?.enkrypt?.freshness).toBe('fresh');
+    // The first parse compiles the benchmark schema, which also uses
+    // JSON.stringify; count only the catalog serializations after warm-up.
+    stringifySpy.mockClear();
+
+    now += 10_000;
+    const stale = await handleModelsRequest(request());
+    expect(stale.headers.get('ETag')).not.toBe(fresh.headers.get('ETag'));
+    expect((await stale.json()).data[0]?.enkrypt?.freshness).toBe('stale');
+    expect(stringifySpy).toHaveBeenCalledTimes(1);
+    stringifySpy.mockClear();
+
+    now += 1_000;
+    const stillStale = await handleModelsRequest(request());
+    expect(stillStale.headers.get('ETag')).toBe(stale.headers.get('ETag'));
+    expect(stringifySpy).not.toHaveBeenCalled();
+    nowSpy.mockRestore();
+    stringifySpy.mockRestore();
+  });
+
+  test('withholds cached Enkrypt annotations when the snapshot expires', async () => {
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+    let now = Date.parse('2026-08-27T00:00:00.000Z');
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    mockedGetEnkryptBenchmarks.mockResolvedValue(
+      makeEnkryptSnapshot(now, new Date(now).toISOString()) as never
+    );
+
+    now += 290_000;
+    const annotated = await handleModelsRequest(request());
+    expect((await annotated.json()).data[0]?.enkrypt).toBeDefined();
+    // Ignore the benchmark schema's one-time compilation serialization.
+    stringifySpy.mockClear();
+
+    now += 10_000;
+    const expired = await handleModelsRequest(request());
+    expect(expired.headers.get('ETag')).not.toBe(annotated.headers.get('ETag'));
+    expect((await expired.json()).data[0]?.enkrypt).toBeUndefined();
+    expect(stringifySpy).toHaveBeenCalledTimes(1);
+    nowSpy.mockRestore();
+    stringifySpy.mockRestore();
   });
 
   test('returns 304 for a matching If-None-Match and keeps the public headers', async () => {
@@ -540,5 +702,230 @@ describe('GET /api/openrouter/models', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('Cache-Control')).toBe('private, no-store');
     expect(response.headers.get('Vary')).toBeNull();
+  });
+
+  test('starts every personal catalog read in one parallel pass', async () => {
+    const auth = {
+      user: { id: 'user-id' },
+      organizationId: null,
+      authFailedResponse: null,
+    };
+    mockedGetUserFromAuth.mockResolvedValue(auth as never);
+    const catalog = Promise.withResolvers<{ data: OpenRouterCatalogModel[] }>();
+    mockedGetEnhancedOpenRouterModels.mockImplementationOnce(() => catalog.promise);
+    mockedAddUserByokAvailability.mockImplementation(async (models: OpenRouterCatalogModel[]) =>
+      models.map(model => ({ ...model, hasUserByokAvailable: false as const }))
+    );
+    const pending = handleModelsRequest(request(SESSION));
+
+    for (
+      let i = 0;
+      i < 20 && mockedPrepareClaudeBillingByokEligibility.mock.calls.length === 0;
+      i++
+    ) {
+      await Promise.resolve();
+    }
+    expect(mockedGetEnhancedOpenRouterModels).toHaveBeenCalledTimes(1);
+    expect(mockedGetEnabledByokProviders).toHaveBeenCalledTimes(1);
+    expect(mockedListUsableCustomRouters).toHaveBeenCalledTimes(1);
+    expect(mockedPrepareOpenAiChatGptByokEligibility).toHaveBeenCalledTimes(1);
+    expect(mockedPrepareClaudeBillingByokEligibility).toHaveBeenCalledTimes(1);
+
+    catalog.resolve({ data: [makeModel('public/model')] });
+    await expect(pending).resolves.toMatchObject({ status: 200 });
+  });
+
+  test('starts the personal direct BYOK helpers as soon as keys settle, without waiting on custom routers', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: 'user-id' },
+      organizationId: null,
+      authFailedResponse: null,
+    } as never);
+    mockedGetEnhancedOpenRouterModels.mockResolvedValue({ data: [makeModel('public/model')] });
+    mockedGetEnabledByokProviders.mockResolvedValue([
+      { providerId: 'anthropic', serveCatalogModels: false },
+    ]);
+    mockedAddUserByokAvailability.mockImplementation(async (models: OpenRouterCatalogModel[]) =>
+      models.map(model => ({ ...model, hasUserByokAvailable: false as const }))
+    );
+    const routers = Promise.withResolvers<never[]>();
+    mockedListUsableCustomRouters.mockImplementationOnce(() => routers.promise);
+
+    const pending = handleModelsRequest(request(SESSION));
+
+    for (let i = 0; i < 20 && mockedGetDirectByokModels.mock.calls.length === 0; i++) {
+      await Promise.resolve();
+    }
+    expect(mockedGetDirectByokModels).toHaveBeenCalledWith([
+      { providerId: 'anthropic', serveCatalogModels: false },
+    ]);
+    expect(mockedGetDirectByokCatalogServingForKeys).toHaveBeenCalledTimes(1);
+
+    routers.resolve([]);
+    await expect(pending).resolves.toMatchObject({ status: 200 });
+  });
+
+  test('caches the unpersonalized signed-in baseline body privately and skips Enkrypt publication on hits', async () => {
+    invalidateCatalogResponseCache();
+    const model = makeModel('public/model');
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: 'user-id' },
+      organizationId: null,
+      authFailedResponse: null,
+    } as never);
+    mockedGetEnhancedOpenRouterModels.mockResolvedValue({ data: [model] });
+    mockedAddUserByokAvailability.mockImplementation(async (models: OpenRouterCatalogModel[]) =>
+      models.map(entry => ({ ...entry, hasUserByokAvailable: false as const }))
+    );
+    mockedPrepareOpenAiChatGptByokEligibility.mockResolvedValue({ kind: 'inactive' });
+    mockedPrepareClaudeBillingByokEligibility.mockResolvedValue({ kind: 'inactive' });
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+
+    const first = await handleModelsRequest(request(SESSION));
+    expect(first.status).toBe(200);
+    expect(first.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(first.headers.get('Vary')).toBeNull();
+    expect(first.headers.get('ETag')).toBeNull();
+    await expect(first.json()).resolves.toEqual({
+      data: [{ ...model, hasUserByokAvailable: false }],
+    });
+    const length = first.headers.get('Content-Length');
+    expect(length).toBeTruthy();
+    expect(mockedPublishEnkryptModels).toHaveBeenCalledTimes(1);
+    expect(stringifySpy).toHaveBeenCalledTimes(1);
+
+    mockedPublishEnkryptModels.mockClear();
+    stringifySpy.mockClear();
+    const second = await handleModelsRequest(request(SESSION));
+    expect(second.status).toBe(200);
+    expect(second.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(second.headers.get('Vary')).toBeNull();
+    expect(second.headers.get('ETag')).toBeNull();
+    expect(second.headers.get('Content-Length')).toBe(length);
+    await expect(second.json()).resolves.toEqual({
+      data: [{ ...model, hasUserByokAvailable: false }],
+    });
+    expect(mockedPublishEnkryptModels).not.toHaveBeenCalled();
+    expect(stringifySpy).not.toHaveBeenCalled();
+
+    const conditional = await handleModelsRequest(request({ ...SESSION, 'If-None-Match': '*' }));
+    expect(conditional.status).toBe(200);
+    expect(mockedPublishEnkryptModels).not.toHaveBeenCalled();
+    expect(stringifySpy).not.toHaveBeenCalled();
+
+    const head = await handleModelsRequest(request(SESSION, 'HEAD'));
+    expect(head.status).toBe(200);
+    expect(await head.text()).toBe('');
+    expect(head.headers.get('Content-Length')).toBe(length);
+    expect(head.headers.get('Content-Type')).toBe('application/json');
+    expect(mockedPublishEnkryptModels).not.toHaveBeenCalled();
+    expect(stringifySpy).not.toHaveBeenCalled();
+
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: null,
+      organizationId: null,
+      authFailedResponse: null,
+    } as never);
+    mockedPublishEnkryptModels.mockClear();
+    stringifySpy.mockClear();
+    const anonymous = await handleModelsRequest(request());
+    expect(anonymous.status).toBe(200);
+    await expect(anonymous.json()).resolves.toEqual({ data: [model] });
+    expect(stringifySpy).toHaveBeenCalledTimes(1);
+
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: 'user-id' },
+      organizationId: null,
+      authFailedResponse: null,
+    } as never);
+    mockedPublishEnkryptModels.mockClear();
+    stringifySpy.mockClear();
+    const stillCached = await handleModelsRequest(request(SESSION));
+    await expect(stillCached.json()).resolves.toEqual({
+      data: [{ ...model, hasUserByokAvailable: false }],
+    });
+    expect(mockedPublishEnkryptModels).not.toHaveBeenCalled();
+    expect(stringifySpy).not.toHaveBeenCalled();
+    stringifySpy.mockRestore();
+  });
+
+  test('keeps personalized signed-in responses uncacheable', async () => {
+    const model = makeModel('public/model');
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: 'user-id' },
+      organizationId: null,
+      authFailedResponse: null,
+    } as never);
+    mockedGetEnhancedOpenRouterModels.mockResolvedValue({ data: [model] });
+    mockedGetEnabledByokProviders.mockResolvedValue([
+      { providerId: 'anthropic', serveCatalogModels: false },
+    ]);
+    mockedAddUserByokAvailability.mockImplementation(async (models: OpenRouterCatalogModel[]) =>
+      models.map(entry => ({ ...entry, hasUserByokAvailable: false as const }))
+    );
+    mockedPrepareOpenAiChatGptByokEligibility.mockResolvedValue({ kind: 'inactive' });
+    mockedPrepareClaudeBillingByokEligibility.mockResolvedValue({ kind: 'inactive' });
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+
+    await handleModelsRequest(request(SESSION));
+    const second = await handleModelsRequest(request(SESSION));
+
+    expect(second.status).toBe(200);
+    expect(second.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(second.headers.get('ETag')).toBeNull();
+    expect(stringifySpy).toHaveBeenCalledTimes(2);
+    expect(mockedPublishEnkryptModels).toHaveBeenCalledTimes(2);
+    stringifySpy.mockRestore();
+  });
+
+  test('bypasses private baseline cache when custom router lookup fails', async () => {
+    const model = makeModel('public/model');
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: 'user-id' },
+      organizationId: null,
+      authFailedResponse: null,
+    } as never);
+    mockedGetEnhancedOpenRouterModels.mockResolvedValue({ data: [model] });
+    mockedGetEnabledByokProviders.mockResolvedValue([]);
+    mockedAddUserByokAvailability.mockImplementation(async (models: OpenRouterCatalogModel[]) =>
+      models.map(entry => ({ ...entry, hasUserByokAvailable: false as const }))
+    );
+    mockedPrepareOpenAiChatGptByokEligibility.mockResolvedValue({ kind: 'inactive' });
+    mockedPrepareClaudeBillingByokEligibility.mockResolvedValue({ kind: 'inactive' });
+    mockedListUsableCustomRouters.mockRejectedValue(new Error('router db unavailable'));
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+
+    const first = await handleModelsRequest(request(SESSION));
+    const second = await handleModelsRequest(request(SESSION));
+
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect(second.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(second.headers.get('ETag')).toBeNull();
+    await expect(second.json()).resolves.toEqual({
+      data: [{ ...model, hasUserByokAvailable: false }],
+    });
+    expect(stringifySpy).toHaveBeenCalledTimes(2);
+    expect(mockedPublishEnkryptModels).toHaveBeenCalledTimes(2);
+    stringifySpy.mockRestore();
+  });
+
+  test('returns passthrough catalog immediately without failing on rejected auxiliary personal reads', async () => {
+    const passthrough = { data: { unexpected: true } };
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: 'user-id' },
+      organizationId: null,
+      authFailedResponse: null,
+    } as never);
+    mockedGetEnhancedOpenRouterModels.mockResolvedValue(passthrough as never);
+    mockedGetEnabledByokProviders.mockRejectedValue(new Error('byok db down'));
+    mockedPrepareOpenAiChatGptByokEligibility.mockReturnValue(new Promise(() => undefined));
+    mockedPrepareClaudeBillingByokEligibility.mockReturnValue(new Promise(() => undefined));
+
+    const res = await handleModelsRequest(request(SESSION));
+
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual(passthrough);
+    expect(mockedPublishEnkryptModels).not.toHaveBeenCalled();
   });
 });

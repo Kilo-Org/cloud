@@ -9,7 +9,30 @@ import { LANDING_URL } from '@kilocode/web-shared/lib/constants';
  */
 
 /**
- * Whether the request's `Origin` names the host it addressed.
+ * Resolve the origin a request addressed from proxy forwarding headers.
+ *
+ * Prefers `x-forwarded-host` over `host`, uses the first `x-forwarded-proto`
+ * value (falling back to the request URL scheme), and returns `null` for
+ * malformed hosts or non-http(s) schemes. `fallbackOrigin` applies only when
+ * no host header is present, for callers that allow a configured origin.
+ */
+export function addressedOrigin(request: Request, fallbackOrigin?: string): string | null {
+  const host = request.headers.get('x-forwarded-host') ?? request.headers.get('host');
+  if (!host) return fallbackOrigin ?? null;
+
+  try {
+    const proto =
+      request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim() ||
+      new URL(request.url).protocol.replace(/:$/, '');
+    if (proto !== 'http' && proto !== 'https') return null;
+    return new URL(`${proto}://${host}`).origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether the request's `Origin` names the origin it addressed.
  *
  * Answers `undefined` when the request carries no `Origin`, so the caller falls
  * back to Fetch Metadata.
@@ -18,11 +41,11 @@ function originMatchesAddressedHost(request: Request): boolean | undefined {
   const origin = request.headers.get('origin');
   if (!origin) return undefined;
 
-  const host = request.headers.get('x-forwarded-host') ?? request.headers.get('host');
-  if (!host) return false;
+  const expected = addressedOrigin(request);
+  if (!expected) return false;
 
   try {
-    return new URL(origin).host === host;
+    return new URL(origin).origin === expected;
   } catch {
     return false;
   }
@@ -45,6 +68,28 @@ export function isSameOriginSubmission(request: Request): boolean {
   }
 
   return fetchSite === 'same-origin';
+}
+
+/**
+ * Whether a state-changing request could be a cross-site forgery of the browser
+ * session. For a route that admits both a session cookie and a bearer: a request
+ * without an `Authorization` header can only authenticate by cookie, so it must
+ * come from the app origin. A bearer client (CLI, extension, mobile) sends no
+ * browser signals and is exempt; a cross-site page cannot attach that header
+ * without a CORS preflight these routes never grant.
+ */
+export function isForgeableCookieSubmission(request: Request): boolean {
+  return !request.headers.has('authorization') && !isSameOriginSubmission(request);
+}
+
+/**
+ * Whether a browser states that this submission comes from another origin. For
+ * an anonymous route native clients call: a request that carries neither
+ * `Origin` nor `Sec-Fetch-Site` is not a browser submission and is not refused.
+ */
+export function isDeclaredCrossOriginSubmission(request: Request): boolean {
+  const declaresOrigin = request.headers.has('origin') || request.headers.has('sec-fetch-site');
+  return declaresOrigin && !isSameOriginSubmission(request);
 }
 
 /**

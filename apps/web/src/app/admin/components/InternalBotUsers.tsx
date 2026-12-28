@@ -29,6 +29,7 @@ import {
   INTERNAL_BOT_USER_ID_PREFIX,
 } from '@/lib/bot-users/types';
 import { useStepUpActive } from '@/components/admin/step-up/StepUpProvider';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 
 const FIXED_BOT_SLUGS = FixedInternalBotInputSchema.shape.bot.options;
 
@@ -60,9 +61,7 @@ export function InternalBotUsers() {
   const [dirtyLimits, setDirtyLimits] = useState<ReadonlySet<string>>(new Set());
   const [overwriteLimits, setOverwriteLimits] = useState(false);
   const [showBlocked, setShowBlocked] = useState(false);
-  const blockedCount = new Set(
-    (bots ?? []).filter(bot => Boolean(bot.blockedAt || bot.blockedReason)).map(bot => bot.id)
-  ).size;
+  const blockedCount = new Set((bots ?? []).filter(isBlockedAccount).map(bot => bot.id)).size;
   const membershipCountByBotId = new Map<string, number>();
   for (const row of bots ?? []) {
     if (row.organizationId !== null) {
@@ -71,7 +70,7 @@ export function InternalBotUsers() {
   }
   const visibleBots = showBlocked
     ? (bots ?? [])
-    : (bots?.filter(bot => !bot.blockedAt && !bot.blockedReason) ?? []);
+    : (bots?.filter(bot => !isBlockedAccount(bot)) ?? []);
 
   const createMutation = useMutation(
     trpc.admin.internalBotUsers.create.mutationOptions({
@@ -338,7 +337,7 @@ export function InternalBotUsers() {
               <TableBody>
                 {visibleBots.length > 0 ? (
                   visibleBots.map(bot => {
-                    const isBlocked = Boolean(bot.blockedAt || bot.blockedReason);
+                    const isBlocked = isBlockedAccount(bot);
                     const isRetired = isRetiredInternalBotBlockedReason(bot.blockedReason);
                     const isRemovable =
                       !isEnsurableInternalBotAccount(bot.id) &&

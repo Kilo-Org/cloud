@@ -129,7 +129,7 @@ test('a config without Secrets Store bindings stays as it is and calls nothing',
   const source = config({ staging: true });
   const result = await run(source, 'production', { list: LIST, bindings: MATCHING });
   assert.equal(result.code, 0, result.stdout);
-  assert.match(result.stdout, /no Secrets Store bindings for production; unchanged/);
+  assert.match(result.stdout, /no inherited bindings for production; unchanged/);
   assert.equal(result.written, source);
   assert.deepEqual(result.requests, []);
 });
@@ -162,7 +162,7 @@ for (const [name, bindings, detail] of [
     assert.equal(result.code, 1);
     assert.match(
       result.stdout,
-      /^::error::.*deploy this change with a token that may write the Secrets Store/
+      /^::error::.*deploy this change with a token that may write those bindings/
     );
     assert.ok(result.stdout.includes(detail), result.stdout);
     assert.equal(result.written, source);
@@ -222,4 +222,72 @@ test('refuses an environment other than production', async () => {
     assert.equal(result.code, 1);
     assert.match(result.stdout, /usage:/);
   }
+});
+
+test('rewrites matching Pipelines bindings into inherited ones', async () => {
+  const source = `{
+  "name": "o11y",
+  "account_id": "${ACCOUNT}",
+  "pipelines": [
+    { "binding": "API_METRICS_STREAM", "stream": "70379355c2d741fc8b4527e69b501f52" },
+    { "binding": "SESSION_METRICS_STREAM", "stream": "82c1fc4073bb4830a6670e920b9823c2" }
+  ]
+}`;
+  const result = await run(
+    source,
+    'production',
+    {
+      list: LIST,
+      bindings: [
+        {
+          type: 'pipelines',
+          name: 'API_METRICS_STREAM',
+          pipeline: '70379355c2d741fc8b4527e69b501f52',
+        },
+        {
+          type: 'pipelines',
+          name: 'SESSION_METRICS_STREAM',
+          pipeline: '82c1fc4073bb4830a6670e920b9823c2',
+        },
+      ],
+    },
+    { worker: 'o11y' }
+  );
+  assert.equal(result.code, 0, result.stdout);
+  const written = JSON.parse(result.written);
+  assert.equal(written.pipelines, undefined);
+  assert.deepEqual(written.unsafe, {
+    bindings: [
+      { name: 'API_METRICS_STREAM', type: 'inherit' },
+      { name: 'SESSION_METRICS_STREAM', type: 'inherit' },
+    ],
+  });
+});
+
+test('refuses when a Pipelines stream id differs from the latest uploaded version', async () => {
+  const source = `{
+  "name": "o11y",
+  "account_id": "${ACCOUNT}",
+  "pipelines": [
+    { "binding": "API_METRICS_STREAM", "stream": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+  ]
+}`;
+  const result = await run(
+    source,
+    'production',
+    {
+      list: LIST,
+      bindings: [
+        {
+          type: 'pipelines',
+          name: 'API_METRICS_STREAM',
+          pipeline: '70379355c2d741fc8b4527e69b501f52',
+        },
+      ],
+    },
+    { worker: 'o11y' }
+  );
+  assert.equal(result.code, 1);
+  assert.match(result.stdout, /API_METRICS_STREAM: pipeline differs/);
+  assert.equal(result.written, source);
 });

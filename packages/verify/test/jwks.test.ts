@@ -1,3 +1,11 @@
+import {
+  UTS_FEED_KID_PREFIX as CanonicalUtsFeedKidPrefix,
+  UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
+  UTS_JWKS_OLDEST_AGE_HEADER,
+  UTS_JWKS_OLDEST_READ_AT_HEADER,
+  UTS_TOKEN_KID_PREFIX as CanonicalUtsTokenKidPrefix,
+} from '@kilocode/sts-contracts';
+import { exportJWK, generateKeyPair } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   JWKS_FETCH_TIMEOUT_MS,
@@ -10,13 +18,15 @@ import {
   KEY_SET_OLDEST_AGE_HEADER,
   KEY_SET_OLDEST_READ_AT_HEADER,
   UNKNOWN_KID_REFRESH_INTERVAL_MS,
+  UTS_FEED_KID_PREFIX,
+  UTS_TOKEN_KID_PREFIX,
   createVerifier,
   httpJwksSource,
   type Verifier,
   type VerifyResult,
 } from '../src/index';
 import { newCallScope } from '../src/flight';
-import { createKeySetCache, importKeySet } from '../src/jwks';
+import { KEY_SET_INCOMPLETE_SIGNERS_HEADER, createKeySetCache, importKeySet } from '../src/jwks';
 import {
   AUDIENCE,
   RESOURCE_METADATA,
@@ -68,6 +78,235 @@ async function verifyWith(issuer: Issuer): Promise<VerifyResult> {
 }
 
 const verify = () => verifyWith(h.sts);
+
+it('verifies EdDSA from a mixed set when the runtime cannot import ML-DSA-87', async () => {
+  const modern = await createIssuer(STS_ISSUER, '', 'ML-DSA-87');
+  h.stsJwks.keys.unshift(modern.jwk);
+  const imports = vi.spyOn(crypto.subtle, 'importKey');
+  try {
+    imports.mockRejectedValueOnce(new DOMException('unsupported algorithm', 'NotSupportedError'));
+    expect(await verify()).toMatchObject({ ok: true });
+    expect(imports.mock.calls[0]?.[2]).toBe('ML-DSA-87');
+    expect(await verifyWith(modern)).toMatchObject({
+      ok: false,
+      status: 503,
+      error: 'temporarily_unavailable',
+      reason: 'jwks_unavailable',
+    });
+    expect(await verify()).toMatchObject({ ok: true });
+  } finally {
+    imports.mockRestore();
+  }
+});
+
+it('treats a wholly unsupported STS key set as unavailable for every kid', async () => {
+  const modern = await createIssuer(STS_ISSUER, '', 'ML-DSA-87');
+  h.stsJwks.keys = [modern.jwk];
+  const imports = vi.spyOn(crypto.subtle, 'importKey');
+  try {
+    imports.mockRejectedValueOnce(new DOMException('unsupported algorithm', 'NotSupportedError'));
+    const unavailable = { ok: false, status: 503, reason: 'jwks_unavailable' };
+    expect(await verifyWith(modern)).toMatchObject(unavailable);
+    expect(await verify()).toMatchObject(unavailable);
+  } finally {
+    imports.mockRestore();
+  }
+});
+
+it('propagates malformed AKP and unsupported Ed25519 import errors', async () => {
+  const modern = await createIssuer(STS_ISSUER, '', 'ML-DSA-87');
+  const imports = vi.spyOn(crypto.subtle, 'importKey');
+  try {
+    const malformed = new DOMException('invalid key', 'DataError');
+    imports.mockRejectedValueOnce(malformed);
+    await expect(importKeySet({ keys: [modern.jwk] }, 'sts')).rejects.toBe(malformed);
+    const unsupported = new DOMException('unsupported algorithm', 'NotSupportedError');
+    imports.mockRejectedValueOnce(unsupported);
+    await expect(importKeySet({ keys: [h.sts.jwk] }, 'sts')).rejects.toBe(unsupported);
+  } finally {
+    imports.mockRestore();
+  }
+});
+
+it('skips mismatched algorithm metadata and private AKP material', async () => {
+  const modern = await generateKeyPair('ML-DSA-87', { extractable: true });
+  const classical = await generateKeyPair('EdDSA', { extractable: true });
+  const akp = await exportJWK(modern.publicKey);
+  const okp = await exportJWK(classical.publicKey);
+  const keys = [
+    { ...akp, kid: 'wrong-akp', alg: 'EdDSA' },
+    { ...okp, kid: 'wrong-okp', alg: 'ML-DSA-87' },
+    { ...akp, kid: 'unspecified', alg: undefined },
+    { ...(await exportJWK(modern.privateKey)), kid: 'private' },
+    { ...akp, kid: 'valid', alg: 'ML-DSA-87' },
+  ];
+  const imported = await importKeySet({ keys }, 'sts');
+  expect([...imported.tokenKeys.keys()]).toEqual(['valid']);
+});
+
+it('accepts extra metadata on AKP keys and skips non-signature AKP keys', async () => {
+  const modern = await createIssuer(STS_ISSUER, '', 'ML-DSA-87');
+  const keys = [
+    {
+      ...modern.jwk,
+      kid: 'extra-sig',
+      use: 'sig',
+      key_ops: ['verify'],
+      x5t: 'thumbprint',
+      custom: 'metadata',
+    },
+    {
+      ...modern.jwk,
+      kid: 'extra-no-use',
+      use: undefined,
+      key_ops: ['verify'],
+      custom: { nested: true },
+    },
+    { ...modern.jwk, kid: 'enc', use: 'enc' },
+  ];
+  const imported = await importKeySet({ keys }, 'sts');
+  expect([...imported.tokenKeys.keys()]).toEqual(['extra-sig', 'extra-no-use']);
+  for (const kid of ['extra-sig', 'extra-no-use']) {
+    const key = imported.tokenKeys.get(kid);
+    expect(key).toBeInstanceOf(CryptoKey);
+    expect(key?.type).toBe('public');
+    expect(key?.algorithm.name).toBe('ML-DSA-87');
+    expect(key?.usages).toEqual(['verify']);
+  }
+  expect(imported.tokenKeys.has('enc')).toBe(false);
+});
+
+describe('AKP key reuse and rotation', () => {
+  it('reuses unchanged AKP token and feed keys without importing', async () => {
+    const token = await createIssuer(UTS_ISSUER, UTS_TOKEN_KID, 'ML-DSA-87');
+    const feed = await createIssuer(UTS_ISSUER, UTS_FEED_KID, 'ML-DSA-87');
+    const body = { keys: [token.jwk, feed.jwk] };
+    const first = await importKeySet(body, 'uts');
+    const imports = vi.spyOn(crypto.subtle, 'importKey');
+    try {
+      const second = await importKeySet(body, 'uts', first.reuse);
+      expect(imports).not.toHaveBeenCalled();
+      expect(second.tokenKeys.get(token.kid)).toBe(first.tokenKeys.get(token.kid));
+      expect(second.feedKeys.get(feed.kid)).toBe(first.feedKeys.get(feed.kid));
+      expect(second.reuse.get(`token:${token.kid}`)?.key).toBe(first.tokenKeys.get(token.kid));
+      expect(second.reuse.get(`feed:${feed.kid}`)?.key).toBe(first.feedKeys.get(feed.kid));
+    } finally {
+      imports.mockRestore();
+    }
+  });
+
+  it('re-imports a rotated AKP key under the same kid and keeps other keys reused', async () => {
+    const token = await createIssuer(UTS_ISSUER, UTS_TOKEN_KID, 'ML-DSA-87');
+    const feed = await createIssuer(UTS_ISSUER, UTS_FEED_KID, 'ML-DSA-87');
+    const first = await importKeySet({ keys: [token.jwk, feed.jwk] }, 'uts');
+    const rotated = await createIssuer(UTS_ISSUER, UTS_TOKEN_KID, 'ML-DSA-87');
+    const rotatedJwk = { ...rotated.jwk, kid: token.kid };
+    const imports = vi.spyOn(crypto.subtle, 'importKey');
+    try {
+      const second = await importKeySet({ keys: [rotatedJwk, feed.jwk] }, 'uts', first.reuse);
+      expect(imports).toHaveBeenCalledTimes(1);
+      expect(second.tokenKeys.get(token.kid)).not.toBe(first.tokenKeys.get(token.kid));
+      expect(second.feedKeys.get(feed.kid)).toBe(first.feedKeys.get(feed.kid));
+      expect(second.reuse.get(`token:${token.kid}`)).toEqual({
+        material: rotated.jwk.pub,
+        key: second.tokenKeys.get(token.kid),
+      });
+    } finally {
+      imports.mockRestore();
+    }
+  });
+
+  it('re-imports a kid that rotates between OKP and AKP in either direction', async () => {
+    const classical = await createIssuer(STS_ISSUER, '', 'EdDSA');
+    const modern = await createIssuer(STS_ISSUER, '', 'ML-DSA-87');
+    const modernJwk = { ...modern.jwk, kid: classical.kid };
+    const first = await importKeySet({ keys: [classical.jwk] }, 'sts');
+    const imports = vi.spyOn(crypto.subtle, 'importKey');
+    try {
+      const second = await importKeySet({ keys: [modernJwk] }, 'sts', first.reuse);
+      expect(imports).toHaveBeenCalledTimes(1);
+      expect(second.tokenKeys.get(classical.kid)).not.toBe(first.tokenKeys.get(classical.kid));
+      expect(second.reuse.get(`token:${classical.kid}`)?.material).toBe(modern.jwk.pub);
+
+      const third = await importKeySet({ keys: [classical.jwk] }, 'sts', second.reuse);
+      expect(imports).toHaveBeenCalledTimes(2);
+      expect(third.tokenKeys.get(classical.kid)).not.toBe(second.tokenKeys.get(classical.kid));
+      expect(third.reuse.get(`token:${classical.kid}`)?.material).toBe(classical.jwk['x']);
+    } finally {
+      imports.mockRestore();
+    }
+  });
+
+  it('reuses an AKP key across a JWKS refresh and keeps a positive verification cached', async () => {
+    const modern = await createIssuer(STS_ISSUER, '', 'ML-DSA-87');
+    h.stsJwks.keys = [modern.jwk];
+    const token = await sign(modern, stsClaims());
+    const verifyToken = () =>
+      h.verifier.verify(bearer(token), { issuer: 'sts', scope: SCOPE }, h.ctx);
+    const imports = vi.spyOn(crypto.subtle, 'importKey');
+    const verifies = vi.spyOn(crypto.subtle, 'verify');
+    try {
+      expect(await verifyToken()).toMatchObject({ ok: true });
+      expect(imports).toHaveBeenCalledTimes(1);
+      expect(verifies).toHaveBeenCalledTimes(1);
+      imports.mockClear();
+      verifies.mockClear();
+
+      advance(JWKS_REFRESH_AFTER_MS);
+      expect(await verifyToken()).toMatchObject({ ok: true });
+      await drain(h.background);
+      expect(h.stsJwks.calls).toBe(2);
+      expect(imports).not.toHaveBeenCalled();
+
+      expect(await verifyToken()).toMatchObject({ ok: true });
+      expect(verifies).not.toHaveBeenCalled();
+    } finally {
+      imports.mockRestore();
+      verifies.mockRestore();
+    }
+  });
+
+  it('invalidates an AKP key and cached verification when its pub material rotates under the same kid', async () => {
+    const original = await createIssuer(STS_ISSUER, '', 'ML-DSA-87');
+    const { privateKey, publicKey } = await generateKeyPair('ML-DSA-87', { extractable: true });
+    const exported = await exportJWK(publicKey);
+    const rotated: Issuer = {
+      issuer: STS_ISSUER,
+      kid: original.kid,
+      jwk: { ...exported, kid: original.kid, alg: 'ML-DSA-87', use: 'sig' },
+      privateKey,
+    };
+    h.stsJwks.keys = [original.jwk];
+    const oldToken = await sign(original, stsClaims());
+    const newToken = await sign(rotated, stsClaims());
+    const verifyToken = (token: string) =>
+      h.verifier.verify(bearer(token), { issuer: 'sts', scope: SCOPE }, h.ctx);
+    const imports = vi.spyOn(crypto.subtle, 'importKey');
+    try {
+      expect(await verifyToken(oldToken)).toMatchObject({ ok: true });
+      expect(imports).toHaveBeenCalledTimes(1);
+      imports.mockClear();
+
+      h.stsJwks.keys = [rotated.jwk];
+      advance(JWKS_REFRESH_AFTER_MS);
+      // Revalidates the cached old token while starting the due key-set refresh.
+      expect(await verifyToken(oldToken)).toMatchObject({ ok: true });
+      await drain(h.background);
+      expect(h.stsJwks.calls).toBe(2);
+      expect(imports).toHaveBeenCalledTimes(1);
+
+      expect(await verifyToken(oldToken)).toMatchObject({
+        ok: false,
+        status: 401,
+        reason: 'signature',
+      });
+      expect(await verifyToken(newToken)).toMatchObject({ ok: true });
+      expect(imports).toHaveBeenCalledTimes(1);
+    } finally {
+      imports.mockRestore();
+    }
+  });
+});
 
 describe('foreign STS issuer key set', () => {
   it('refuses a foreign-iss token without fetching another key set', async () => {
@@ -175,29 +414,35 @@ describe('the last good set while the issuer is unreachable', () => {
 
   it('does not retry the issuer on every request during the backoff', async () => {
     await verifyUts();
+    await drain(h.background);
     h.utsJwks.mode = 'fail';
     advance(JWKS_TTL_MS);
     await verifyUts();
     await verifyUts();
+    await drain(h.background);
     expect(h.utsJwks.calls).toBe(2);
     advance(JWKS_RETRY_MS);
     await verifyUts();
+    await drain(h.background);
     expect(h.utsJwks.calls).toBe(3);
   });
 
   it('doubles the retry wait per failure while the last good set serves, up to 60 s', async () => {
     await verifyUts();
+    await drain(h.background);
     h.utsJwks.mode = 'fail';
     advance(JWKS_TTL_MS);
     const waits: number[] = [];
     for (let failures = 1; failures <= 6; failures++) {
       const calls = h.utsJwks.calls;
       expect(await verifyUts()).toMatchObject({ ok: true });
+      await drain(h.background);
       expect(h.utsJwks.calls).toBe(calls + 1);
       // The wait: no fetch one millisecond before it, the next fetch at it.
       const wait = Math.min(JWKS_MAX_RETRY_MS, JWKS_RETRY_MS * 2 ** (failures - 1));
       advance(wait - 1);
       await verifyUts();
+      await drain(h.background);
       expect(h.utsJwks.calls).toBe(calls + 1);
       advance(1);
       waits.push(wait);
@@ -671,6 +916,29 @@ describe('key-set validation', () => {
     expect([...keys.feedKeys.keys()]).toEqual([feed.kid]);
   });
 
+  it('never takes an ES384 key for an access-token or feed key, under any kid', async () => {
+    const token = await createIssuer(UTS_ISSUER, UTS_TOKEN_KID);
+    const feed = await createIssuer(UTS_ISSUER, UTS_FEED_KID);
+    const oidc = await exportJWK((await generateKeyPair('ES384')).publicKey);
+    const es384 = (kid: string) => ({ ...oidc, kid, alg: 'ES384', use: 'sig' });
+    const thumbprint = 'A'.repeat(43);
+    const keys = await importKeySet(
+      {
+        keys: [
+          token.jwk,
+          feed.jwk,
+          es384(`uts-oidc-00-${thumbprint}`),
+          es384(`uts-token-00-${thumbprint}`),
+          es384(`uts-feed-0-${thumbprint}`),
+        ],
+      },
+      'uts'
+    );
+    expect([...keys.tokenKeys.keys()]).toEqual([token.kid]);
+    expect([...keys.feedKeys.keys()]).toEqual([feed.kid]);
+    expect([...keys.unsupportedKids]).toEqual([]);
+  });
+
   it.each([
     ['a duplicate kid', (k: Record<string, unknown>) => ({ keys: [k, k] })],
     ['a body without keys', () => ({})],
@@ -798,6 +1066,43 @@ describe('the default key-set source shared per isolate', () => {
     });
     expect(before).toHaveBeenCalledOnce();
     expect(after).toHaveBeenCalledOnce();
+  });
+});
+
+describe('canonical key-set headers and kid prefixes', () => {
+  it('derives the lowercase receiver headers from the canonical sts-contracts headers', () => {
+    expect(KEY_SET_OLDEST_AGE_HEADER).toBe(UTS_JWKS_OLDEST_AGE_HEADER.toLowerCase());
+    expect(KEY_SET_OLDEST_READ_AT_HEADER).toBe(UTS_JWKS_OLDEST_READ_AT_HEADER.toLowerCase());
+    expect(KEY_SET_INCOMPLETE_SIGNERS_HEADER).toBe(
+      UTS_JWKS_INCOMPLETE_SIGNERS_HEADER.toLowerCase()
+    );
+  });
+
+  it('re-exports the canonical key-id prefixes', () => {
+    expect(UTS_TOKEN_KID_PREFIX).toBe(CanonicalUtsTokenKidPrefix);
+    expect(UTS_FEED_KID_PREFIX).toBe(CanonicalUtsFeedKidPrefix);
+  });
+
+  it('parses incomplete-signers headers and refuses malformed values', async () => {
+    const source = (incomplete: string) =>
+      httpJwksSource('https://uts.test', async () =>
+        Response.json(
+          { keys: [] },
+          {
+            headers: {
+              age: '0',
+              [KEY_SET_OLDEST_AGE_HEADER]: '0',
+              [KEY_SET_INCOMPLETE_SIGNERS_HEADER]: incomplete,
+            },
+          }
+        )
+      );
+    expect(await source('7, 3, 7')(AbortSignal.timeout(1000))).toMatchObject({
+      incompleteSigners: [3, 7],
+    });
+    await expect(source('16')(AbortSignal.timeout(1000))).rejects.toThrow(
+      'malformed kilo-key-set-incomplete-signers header'
+    );
   });
 });
 

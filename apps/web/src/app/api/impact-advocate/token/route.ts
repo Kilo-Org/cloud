@@ -1,10 +1,10 @@
-import { headers } from 'next/headers';
 import { type NextRequest, NextResponse } from 'next/server';
 
 import { referral_codes } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import {
+  IMPACT_ADVOCATE_VERIFIED_ACCESS_TOKEN_TTL_SECONDS,
   getImpactAdvocateProgramKeyForProduct,
   getImpactAdvocateWidgetId,
   issueImpactAdvocateVerifiedAccessToken,
@@ -40,7 +40,9 @@ function parseRequestedProduct(request: NextRequest): ImpactReferralProduct | nu
 }
 
 export async function GET(request: NextRequest) {
-  const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
+  const { user, authFailedResponse } = await getUserFromSessionForCredentialIssuance({
+    requestHeaders: request.headers,
+  });
   if (authFailedResponse) {
     return authFailedResponse;
   }
@@ -49,32 +51,41 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
+  if (user.is_bot) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+  }
+
   const product = parseRequestedProduct(request);
   if (!product) {
     return NextResponse.json({ error: 'Unsupported Impact Advocate product' }, { status: 400 });
   }
   const programKey = getImpactAdvocateProgramKeyForProduct(product);
 
-  const token = await issueImpactAdvocateVerifiedAccessToken(user, new Date(), { programKey });
+  const now = new Date();
+  const token = await issueImpactAdvocateVerifiedAccessToken(user, now, { programKey });
   if (!token) {
     return NextResponse.json({ error: 'Impact Advocate is not configured' }, { status: 503 });
   }
 
-  try {
-    await ensureInternalReferralCode(user.id);
+  const expiresIn = IMPACT_ADVOCATE_VERIFIED_ACCESS_TOKEN_TTL_SECONDS;
+  const expiresAt = new Date((Math.floor(now.getTime() / 1000) + expiresIn) * 1000).toISOString();
 
-    // Mirror the user into SaaSquatch as an advocate so they become
-    // discoverable when their referees convert. The dispatcher reads the
-    // SaaSquatch-issued code out of the response and persists it as
+  try {
+    // Both writes touch disjoint tables and have no data dependency, so run
+    // them concurrently. Mirror the user into SaaSquatch as an advocate so
+    // they become discoverable when their referees convert. The dispatcher
+    // reads the SaaSquatch-issued code out of the response and persists it as
     // `participants.opaque_referral_identifier`. Idempotent across repeat
     // page loads via dedupe key.
-    const requestHeaders = await headers();
-    await queueImpactAdvocateSelfRegistration({
-      programKey,
-      user,
-      locale: localeFromHeaders(requestHeaders),
-      countryCode: countryCodeFromHeaders(requestHeaders),
-    });
+    await Promise.all([
+      ensureInternalReferralCode(user.id),
+      queueImpactAdvocateSelfRegistration({
+        programKey,
+        user,
+        locale: localeFromHeaders(request.headers),
+        countryCode: countryCodeFromHeaders(request.headers),
+      }),
+    ]);
   } catch (error) {
     console.error('[impact-advocate-token] failed to prepare referral sharing identity', {
       userId: user.id,
@@ -86,8 +97,13 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  return NextResponse.json({
-    token,
-    widgetId: getImpactAdvocateWidgetId({ programKey }),
-  });
+  return NextResponse.json(
+    {
+      token,
+      widgetId: getImpactAdvocateWidgetId({ programKey }),
+      expiresAt,
+      expiresIn,
+    },
+    { headers: { 'Cache-Control': 'no-store' } }
+  );
 }

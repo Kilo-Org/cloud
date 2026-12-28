@@ -2,12 +2,14 @@ import 'server-only';
 import { createHmac, hkdfSync } from 'node:crypto';
 import { isIP } from 'node:net';
 import { eq, sql, type SQL } from 'drizzle-orm';
+import { ipv4MappedAddress, parseIPv6 } from '@kilocode/worker-utils/client-geo';
 import * as z from 'zod';
 import { kilocode_users } from '@kilocode/db/schema';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { callerAddressOrNull } from '@/lib/auth/caller-address';
 import { getPostgresErrorCode } from '@/lib/db-errors';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 
 /**
  * Sign-in context detection: has this user signed in from this device, or
@@ -98,78 +100,27 @@ export function nativeSignInDevice(admission: {
     : { kind: 'no_install_key' };
 }
 
-function ipv6Hextets(address: string): string[] {
-  const [head = '', tail] = address.split('::');
-  const leading = head === '' ? [] : head.split(':');
-  // Without `::` the address spells every group; with it, the groups after the
-  // leading ones up to the tail are zero, so a short head is padded with zeros.
-  if (tail === undefined || leading.length >= 2) return leading;
-  return [...leading, '0', '0'].slice(0, 2);
-}
-
 /**
  * The provider-sized network of a client address: the IPv4 /16 or the IPv6
  * /32. No ASN source exists, and these prefixes approximate a provider's
  * allocation. Null for a missing or unparseable address.
  */
-/**
- * The IPv4 address inside an IPv4-mapped IPv6 spelling, in any valid form:
- * `::ffff:a.b.c.d`, the fully expanded `0:0:0:0:0:ffff:a.b.c.d`, or the hex
- * form `::ffff:102:304`. Canonicalizing every spelling to the same IPv4
- * network keeps alternate mapped spellings from collapsing into a shared
- * IPv6 prefix unrelated to the real network.
- */
-function mappedIpv4Address(address: string): string | null {
-  if (!address.includes(':')) return null;
-  const [head = '', tail] = address.split('::');
-  const leading = tail === undefined ? address.split(':') : head === '' ? [] : head.split(':');
-  const trailing = tail === undefined || tail === '' ? [] : tail.split(':');
-  // A dotted quad at the end is consumed as the last two hextets.
-  const end = tail === undefined ? leading : trailing;
-  const last = end[end.length - 1] ?? '';
-  let endHextets = end;
-  if (last.includes('.')) {
-    if (isIP(last) !== 4) return null;
-    const [a = 0, b = 0, c = 0, d = 0] = last.split('.').map(Number);
-    endHextets = [...end.slice(0, -1), ((a << 8) | b).toString(16), ((c << 8) | d).toString(16)];
-  }
-  if (tail === undefined) {
-    if (endHextets.length !== 8) return null;
-  } else if (leading.length + endHextets.length > 8) {
-    return null;
-  }
-  const hextets = (
-    tail === undefined
-      ? endHextets
-      : [
-          ...leading,
-          ...Array.from({ length: 8 - leading.length - endHextets.length }, () => '0'),
-          ...endHextets,
-        ]
-  ).map(part => part.toLowerCase());
-  if (hextets.length !== 8) return null;
-  const values = hextets.map(part => (/^[0-9a-f]{1,4}$/.test(part) ? parseInt(part, 16) : -1));
-  if (values.some(value => value < 0)) return null;
-  if (!values.slice(0, 5).every(value => value === 0) || values[5] !== 0xffff) return null;
-  const hi = values[6] ?? 0;
-  const lo = values[7] ?? 0;
-  return `${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`;
-}
-
 export function networkPrefix(address: string | null): string | null {
   if (!address) return null;
   const withoutZone = address.split('%')[0] ?? '';
-  const candidate = mappedIpv4Address(withoutZone) ?? withoutZone;
-  const version = isIP(candidate);
-  if (version === 4) {
-    const [a, b] = candidate.split('.');
+  if (!withoutZone.includes(':')) {
+    if (isIP(withoutZone) !== 4) return null;
+    const [a, b] = withoutZone.split('.');
     return `${Number(a)}.${Number(b)}.0.0/16`;
   }
-  if (version === 6) {
-    const [a = '0', b = '0'] = ipv6Hextets(candidate.toLowerCase());
-    return `${parseInt(a, 16).toString(16)}:${parseInt(b, 16).toString(16)}::/32`;
+  const hextets = parseIPv6(withoutZone);
+  if (hextets === null) return null;
+  const mapped = ipv4MappedAddress(hextets);
+  if (mapped !== null) {
+    const [a, b] = mapped.split('.');
+    return `${Number(a)}.${Number(b)}.0.0/16`;
   }
-  return null;
+  return `${hextets[0].toString(16)}:${hextets[1].toString(16)}::/32`;
 }
 
 const countrySchema = z.string().regex(/^[A-Z]{2}$/);
@@ -306,12 +257,15 @@ export async function recordSignInContext(params: {
       await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
       await tx.execute(sql`SET LOCAL statement_timeout = '5s'`);
       const [account] = await tx
-        .select({ blocked_reason: kilocode_users.blocked_reason })
+        .select({
+          blocked_at: kilocode_users.blocked_at,
+          blocked_reason: kilocode_users.blocked_reason,
+        })
         .from(kilocode_users)
         .where(eq(kilocode_users.id, userId))
         .for('no key update');
       // A soft-deleted account keeps its row with a soft-delete blocked reason.
-      if (!account || account.blocked_reason !== null) return { kind: 'account_inactive' };
+      if (!account || isBlockedAccount(account)) return { kind: 'account_inactive' };
 
       const { rows } = await tx.execute(sql`
         WITH recent AS (

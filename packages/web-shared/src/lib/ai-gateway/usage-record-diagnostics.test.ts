@@ -12,10 +12,16 @@ import {
   SWITCH_REASON_CODES,
 } from '@kilocode/usage-contracts';
 import type { RoutingUsageMetadata } from '@kilocode/usage-contracts';
+import {
+  KILO_AUTO_BALANCED_MODEL,
+  KILO_AUTO_EFFICIENT_MODEL,
+  KILO_AUTO_FRONTIER_MODEL,
+} from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 
 import {
   createPhaseTimer,
   describeDatabaseError,
+  isDependencyUnavailableError,
   isUsageRowConflict,
   observeUsageRecordCompletion,
   readPoolGauges,
@@ -91,9 +97,9 @@ describe('shared usage completion observations', () => {
   } satisfies Partial<RoutingUsageMetadata>;
 
   test.each([
-    ['kilo-auto/efficient', 'efficient', 'gateway', 'unknown'],
-    ['kilo-auto/balanced', 'efficient', 'writer_endpoint', 'region_handoff'],
-    ['kilo-auto/frontier', 'frontier', 'writer_endpoint', 'queue'],
+    [KILO_AUTO_EFFICIENT_MODEL.id, 'efficient', 'gateway', 'unknown'],
+    [KILO_AUTO_BALANCED_MODEL.id, 'efficient', 'writer_endpoint', 'region_handoff'],
+    [KILO_AUTO_FRONTIER_MODEL.id, 'frontier', 'writer_endpoint', 'queue'],
   ] as const)(
     'reports expected fields on a first pick for %s',
     async (alias, tier, entrypoint, writer_caller) => {
@@ -234,7 +240,7 @@ describe('shared usage completion observations', () => {
       expect(unavailable).not.toHaveProperty('routing_fields_expected');
       expect(unavailable).not.toHaveProperty('routing_fields_missing');
       expect(fallback).toMatchObject({
-        auto_routing_tier: alias === 'kilo-auto/frontier' ? 'frontier' : 'efficient',
+        auto_routing_tier: alias === KILO_AUTO_FRONTIER_MODEL.id ? 'frontier' : 'efficient',
         routing_fields_missing: [],
       });
       expect(fallback.routing_fields_expected).toEqual(
@@ -699,6 +705,26 @@ describe('describeDatabaseError', () => {
   });
 });
 
+describe('isDependencyUnavailableError', () => {
+  test('ignores Drizzle wrapper message text so prompt params cannot trigger a 503', () => {
+    const error = new Error(
+      'Failed query: insert ... params: please explain timeout exceeded when trying to connect'
+    );
+    error.name = 'DrizzleQueryError';
+    Object.assign(error, {
+      cause: Object.assign(new Error('duplicate key'), { code: '23505' }),
+    });
+    expect(isDependencyUnavailableError(error)).toBe(false);
+  });
+
+  test('still matches the driver cause message under a Failed query wrapper', () => {
+    const error = new Error('Failed query: insert ... params: harmless');
+    error.name = 'DrizzleQueryError';
+    Object.assign(error, { cause: new Error('timeout exceeded when trying to connect') });
+    expect(isDependencyUnavailableError(error)).toBe(true);
+  });
+});
+
 describe('stackFramesUnderHeader', () => {
   // The regression this exists to prevent: `error.stack` opens with
   // `name: message`, so copying it verbatim onto a redacted error puts the
@@ -799,6 +825,17 @@ describe('isUsageRowConflict', () => {
     ).toBe(true);
   });
 
+  test.each([
+    ['microdollar_usage_v2', 'microdollar_usage_v2_id_created_at_pk'],
+    ['microdollar_usage_v2_2026_12', 'microdollar_usage_v2_2026_12_pkey'],
+  ])(
+    'recognizes the fixed delivery key on %s with or without table details',
+    (table, constraint) => {
+      expect(isUsageRowConflict(drizzleError({ code: '23505', table }))).toBe(true);
+      expect(isUsageRowConflict(drizzleError({ code: '23505', constraint }))).toBe(true);
+    }
+  );
+
   // These MUST stay retryable: two concurrent writes can both pass the
   // `WHERE NOT EXISTS` guard for a new value, and the retry then skips the insert.
   test.each([
@@ -808,6 +845,8 @@ describe('isUsageRowConflict', () => {
     'ja4_digest',
     'vercel_ip_city',
     'finish_reason',
+    'usage_machine',
+    'usage_session',
   ])('is false for the deduplicated lookup table %s', table => {
     expect(isUsageRowConflict(drizzleError({ code: '23505', table }))).toBe(false);
   });

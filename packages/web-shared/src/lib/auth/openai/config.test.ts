@@ -2,6 +2,8 @@ import { describe, expect, jest, test } from '@jest/globals';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
+import { UTS_OPENAI_WEB_CONNECT_CALLBACK_PATH } from '@kilocode/uts-contracts';
+import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import {
   OPENAI_DISCOVERY_URL,
   OPENAI_IDENTITY_SCOPE,
@@ -34,8 +36,21 @@ const scannerFiles = [
 
 describe('OpenAI OAuth config', () => {
   test('uses the registered callback path and derives the redirect URI from the app origin', () => {
-    expect(OPENAI_REDIRECT_PATH).toBe('/auth/openai/callback');
-    expect(OPENAI_REDIRECT_URI.endsWith(OPENAI_REDIRECT_PATH)).toBe(true);
+    expect(OPENAI_REDIRECT_PATH).toBe(UTS_OPENAI_WEB_CONNECT_CALLBACK_PATH);
+    expect(OPENAI_REDIRECT_URI).toBe(`${APP_URL}${UTS_OPENAI_WEB_CONNECT_CALLBACK_PATH}`);
+  });
+
+  test('derives the callback path and redirect URI from the shared contract constant', async () => {
+    const contractPath = '/__canonical_contract_probe__/callback';
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock('@kilocode/uts-contracts', () => {
+        const actual = jest.requireActual<Record<string, unknown>>('@kilocode/uts-contracts');
+        return { ...actual, UTS_OPENAI_WEB_CONNECT_CALLBACK_PATH: contractPath };
+      });
+      const config = await import('./config');
+      expect(config.OPENAI_REDIRECT_PATH).toBe(contractPath);
+      expect(config.OPENAI_REDIRECT_URI).toBe(`${APP_URL}${contractPath}`);
+    });
   });
 
   test('keeps endpoints discovery-driven and pinned to the OpenAI issuer', () => {
@@ -84,6 +99,21 @@ describe('OpenAI OAuth config', () => {
     expect(isOpenAiTokenSharingGrant({ scope: OPENAI_IDENTITY_SCOPE, refresh_token: null })).toBe(
       false
     );
+  });
+
+  test('requires every delegated scope advertised by the token-sharing request', () => {
+    const identityScopes = new Set(OPENAI_IDENTITY_SCOPE.split(' '));
+    const delegatedScopes = OPENAI_TOKEN_SHARING_SCOPE.split(' ').filter(
+      scope => !identityScopes.has(scope)
+    );
+    expect(delegatedScopes.length).toBeGreaterThan(0);
+    for (const scope of delegatedScopes) {
+      const grantedWithoutScope = [
+        OPENAI_IDENTITY_SCOPE,
+        ...delegatedScopes.filter(other => other !== scope),
+      ].join(' ');
+      expect(isOpenAiTokenSharingGrant({ scope: grantedWithoutScope })).toBe(false);
+    }
   });
 
   test('reads OPENAI_CLIENT_ID from the environment at module load', () => {

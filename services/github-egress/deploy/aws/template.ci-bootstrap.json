@@ -84,6 +84,16 @@
       "Type": "AWS::EC2::AvailabilityZone::Name",
       "Default": "us-east-1a",
       "Description": "Availability Zone for the isolated AMI bake subnet."
+    },
+    "EgressLogGroupName": {
+      "Type": "String",
+      "Default": "/kilo/github-egress",
+      "Description": "CloudWatch log group that receives the egress service journald logs."
+    },
+    "FlowLogGroupName": {
+      "Type": "String",
+      "Default": "/kilo/github-egress-flow-logs",
+      "Description": "CloudWatch log group that receives VPC flow logs."
     }
   },
   "Resources": {
@@ -717,7 +727,7 @@
                     "logs:FilterLogEvents"
                   ],
                   "Resource": {
-                    "Fn::Sub": "arn:${AWS::Partition}:logs:us-east-1:${AWS::AccountId}:log-group:/kilo/github-egress:*"
+                    "Fn::Sub": "arn:${AWS::Partition}:logs:us-east-1:${AWS::AccountId}:log-group:${EgressLogGroupName}:*"
                   }
                 },
                 {
@@ -726,10 +736,10 @@
                   "Action": ["logs:ListTagsForResource"],
                   "Resource": [
                     {
-                      "Fn::Sub": "arn:${AWS::Partition}:logs:us-east-1:${AWS::AccountId}:log-group:/kilo/github-egress"
+                      "Fn::Sub": "arn:${AWS::Partition}:logs:us-east-1:${AWS::AccountId}:log-group:${EgressLogGroupName}"
                     },
                     {
-                      "Fn::Sub": "arn:${AWS::Partition}:logs:us-east-1:${AWS::AccountId}:log-group:/kilo/github-egress-flow-logs"
+                      "Fn::Sub": "arn:${AWS::Partition}:logs:us-east-1:${AWS::AccountId}:log-group:${FlowLogGroupName}"
                     }
                   ]
                 },

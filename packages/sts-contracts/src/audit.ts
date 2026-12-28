@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { StsEnvironment } from './bundle';
 
 /**
  * Audit events use a CloudEvents 1.0 envelope with an OCSF payload (design section 8.2).
@@ -60,6 +61,114 @@ export const AUDIT_BATCH_MAX_COMPRESSED_BYTES = 60_000;
 /** A consumer stops inflating a message past this size, so a gzip bomb cannot exhaust its memory. */
 export const AUDIT_BATCH_MAX_DECOMPRESSED_BYTES = 1024 * 1024;
 
+/** The common prefix of every audit queue name. */
+export const AUDIT_QUEUE_PREFIX = 'kilo-audit';
+
+/** The suffix appended to an audit queue name to name its dead-letter queue. */
+export const AUDIT_QUEUE_DLQ_SUFFIX = '-dlq';
+
+/** The internal-read-proxy audit queue prefix. */
+export const INTERNAL_READ_PROXY_AUDIT_QUEUE_PREFIX = `${AUDIT_QUEUE_PREFIX}-internal-read-proxy`;
+
+/**
+ * The audit queue of each producer per environment. A queue message carries no producer identity,
+ * so the audit relay takes the producer from the queue a batch arrives on; these names must match
+ * the deployed Worker queue bindings.
+ */
+export const AUDIT_QUEUES = {
+  sts: {
+    production: AUDIT_QUEUE_PREFIX,
+    development: `${AUDIT_QUEUE_PREFIX}-local`,
+  },
+  uts: {
+    production: `${AUDIT_QUEUE_PREFIX}-uts`,
+    development: `${AUDIT_QUEUE_PREFIX}-uts-local`,
+  },
+  'internal-read-proxy': {
+    production: INTERNAL_READ_PROXY_AUDIT_QUEUE_PREFIX,
+    development: `${INTERNAL_READ_PROXY_AUDIT_QUEUE_PREFIX}-local`,
+  },
+} as const;
+
+/** The number of UTS audit shards; each shard is one `uts:<environment>:<shard>` stream. */
+export const AUDIT_SHARD_COUNT = 8;
+
+/** A UTS audit shard index, shared by the relay's objects and stream names. */
+export const UtsAuditShardSchema = z
+  .number()
+  .int()
+  .min(0)
+  .max(AUDIT_SHARD_COUNT - 1);
+
+const UTS_AUDIT_SHARD_NAMES: ReadonlySet<string> = new Set(
+  Array.from({ length: AUDIT_SHARD_COUNT }, (_, shard) => String(shard))
+);
+
+/** Whether a stream's shard segment names one of the UTS audit shards exactly. */
+export function isValidUtsAuditShardName(name: string): boolean {
+  return UTS_AUDIT_SHARD_NAMES.has(name);
+}
+
+/** The `source` of one audit producer in an environment, for example `kilo:sts:production`. */
+export function auditProducerSource(producer: 'sts' | 'uts', environment: string): string {
+  return `kilo:${producer}:${environment}`;
+}
+
+/** The STS audit source for one environment. */
+export function stsSource(environment: StsEnvironment): string {
+  return auditProducerSource('sts', environment);
+}
+
+/** The UTS audit source for one environment. */
+export function utsSource(environment: string): string {
+  return auditProducerSource('uts', environment);
+}
+
+/** Every UTS audit event source accepted by `AuditEventSchema`. */
+export const UTS_AUDIT_EVENT_SOURCES = [utsSource('development'), utsSource('production')] as const;
+export const UtsAuditEventSourceSchema = z.enum(UTS_AUDIT_EVENT_SOURCES);
+
+/** The `ai.kilo.<producer>.` prefix every STS/UTS event type carries. */
+export function auditProducerEventTypePrefix(producer: 'sts' | 'uts'): string {
+  return `ai.kilo.${producer}.`;
+}
+
+/** The `<producer>:<environment>:` prefix of an STS or UTS audit stream. */
+export function auditProducerStreamPrefix(producer: 'sts' | 'uts', environment: string): string {
+  return `${producer}:${environment}:`;
+}
+
+/** The exact stream name of a UTS audit shard. */
+export function auditStreamName(environment: StsEnvironment, shard: number): string {
+  return `${auditProducerStreamPrefix('uts', environment)}${shard}`;
+}
+
+export function auditDeadLetterQueue(queue: string): string {
+  return `${queue}${AUDIT_QUEUE_DLQ_SUFFIX}`;
+}
+
+export function isAuditDeadLetterQueue(queue: string): boolean {
+  return queue.endsWith(AUDIT_QUEUE_DLQ_SUFFIX);
+}
+
+export function stripAuditDeadLetterSuffix(queue: string): string {
+  return isAuditDeadLetterQueue(queue) ? queue.slice(0, -AUDIT_QUEUE_DLQ_SUFFIX.length) : queue;
+}
+
+export function isAuditQueueName(queue: string): boolean {
+  return queue === AUDIT_QUEUE_PREFIX || queue.startsWith(`${AUDIT_QUEUE_PREFIX}-`);
+}
+
+export function isInternalReadProxyAuditQueueName(queue: string): boolean {
+  return (
+    queue === INTERNAL_READ_PROXY_AUDIT_QUEUE_PREFIX ||
+    queue.startsWith(`${INTERNAL_READ_PROXY_AUDIT_QUEUE_PREFIX}-`)
+  );
+}
+
+/** The stream name a batch carries; validated for prevalidated batches built from stored rows. */
+export const AuditStreamSchema = z.string().regex(/^[a-z0-9][a-z0-9:._-]{0,190}$/);
+
 /**
  * One relay batch from one audit stream. A stream is one ordered producer log, for example one
  * Durable Object. Sequence numbers are contiguous per stream and start at 1.
@@ -67,7 +176,7 @@ export const AUDIT_BATCH_MAX_DECOMPRESSED_BYTES = 1024 * 1024;
 export const AuditBatchSchema = z
   .strictObject({
     schemaVersion: z.literal(1),
-    stream: z.string().regex(/^[a-z0-9][a-z0-9:._-]{0,190}$/),
+    stream: AuditStreamSchema,
     fromSeq: z.number().int().positive(),
     toSeq: z.number().int().positive(),
     events: z.array(AuditEventSchema).min(1).max(AUDIT_BATCH_MAX_EVENTS),
@@ -77,11 +186,18 @@ export const AuditBatchSchema = z
   });
 export type AuditBatch = z.infer<typeof AuditBatchSchema>;
 
+/** A legacy audit archive object: one strict batch envelope with its hash-chain link. */
+const AuditHashSchema = z.string().regex(/^[0-9a-f]{64}$/);
+
+export const ArchivedBatchSchema = z.strictObject({
+  batch: AuditBatchSchema,
+  prevHash: AuditHashSchema,
+  hash: AuditHashSchema,
+});
+export type ArchivedBatch = z.infer<typeof ArchivedBatchSchema>;
+
 const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder();
-
-/** The stream name a batch carries; validated for prevalidated batches built from stored rows. */
-export const AuditStreamSchema = z.string().regex(/^[a-z0-9][a-z0-9:._-]{0,190}$/);
 
 /** The producer splits a batch that throws this: it is above the compressed or the decompressed limit. */
 export class AuditBatchTooLargeError extends Error {

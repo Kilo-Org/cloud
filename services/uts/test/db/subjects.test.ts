@@ -1,11 +1,15 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import type {
-  AccountImportRequest,
-  CredentialRemovalRequest,
-  MembershipRemovedRequest,
-  SubjectOperation,
-  UtsSsoResolveRequest,
-  UtsSsoResolveResponse,
+import {
+  KILO_API_PROFILE_READ_SCOPE,
+  KILO_API_UTS_SCOPES,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  orgMembershipRevocationKey,
+  type AccountImportRequest,
+  type CredentialRemovalRequest,
+  type MembershipRemovedRequest,
+  type SubjectOperation,
+  type UtsSsoResolveRequest,
+  type UtsSsoResolveResponse,
 } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -22,7 +26,7 @@ import {
   type SubjectDeps,
   runSubjectOperation,
 } from '../../src/subjects/operations';
-import type { FeedEntry } from '../../src/revocation/entries';
+import { type FeedEntry, serializeList } from '../../src/revocation/entries';
 import { type SignInStore, identityStoreSignIn } from '../../src/signin/store';
 import { applySubjectOperation } from '../../src/subjects/revoke-store';
 import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
@@ -286,7 +290,7 @@ describe('credential removal authority', () => {
       provider: credential.provider,
       provider_subject: credential.provider_subject,
       legacy_provider_subject,
-      verified_email: null,
+      verified_email: credential.provider === 'email' ? credential.provider_subject : null,
       workos_connection_id: null,
       linked_at: '2025-01-02T03:04:05Z',
     };
@@ -792,7 +796,9 @@ describe('credential removal authority', () => {
       workosOrganizationId: workosOrg,
     });
     const google = identity('google');
-    const email = `${randomBytes(5).toString('hex')}@example.com`;
+    const domain = `inactive-${randomUUID()}.example.com`;
+    authorityFixture.domain(org, domain);
+    const email = `person@${domain}`;
     const request = importRequest({
       primary_email: email,
       source_version: 9,
@@ -1089,7 +1095,7 @@ describe('credential removal authority', () => {
       const connection = `conn_${randomUUID()}`;
       const workosOrg = `org_${randomUUID()}`;
       const domain = `required-${randomUUID()}.example.com`;
-      await syncSso(org, workosOrg, [connection], 1);
+      await syncSso(org, workosOrg, [connection], 1, qualifies ? [domain] : []);
       const prior = passkey();
       const replacement = passkey();
       const request = importRequest({
@@ -1325,7 +1331,7 @@ describe('credential removal authority', () => {
     expect((await deviceExchange(oauthCode)).outcome).toBe('issued');
     expect((await refresh(rotated, randomBytes(32))).outcome).toBe('invalid_grant');
     expect(await removal(subject, email, 1)).toMatchObject({ outcome: 'already_applied' });
-    expect(await accountRow(subject)).toMatchObject({ status: 'active' });
+    expect(await accountRow(subject)).toMatchObject({ status: 'active', revoked_before: null });
   });
 
   it.each([true, false])(
@@ -1546,9 +1552,11 @@ describe('uts.import_account', () => {
     const orgId = randomUUID();
     const workosOrg = `org_${randomUUID()}`;
     const connection = `conn_${randomUUID()}`;
-    expect((await syncSso(orgId, workosOrg, [connection], 1)).outcome).toBe('applied');
+    const domain = `member-${randomUUID()}.example.com`;
+    expect((await syncSso(orgId, workosOrg, [connection], 1, [domain])).outcome).toBe('applied');
     const handle = randomBytes(32).toString('base64url');
     const request = importRequest({
+      primary_email: `member@${domain}`,
       verified_identities: [
         {
           provider: 'github',
@@ -1560,7 +1568,7 @@ describe('uts.import_account', () => {
         {
           provider: 'workos',
           provider_subject: `prof_${randomUUID()}`,
-          verified_email: 'member@example.com',
+          verified_email: `member@${domain}`,
           workos_connection_id: connection,
           linked_at: '2025-05-06T07:08:09Z',
         },
@@ -2040,6 +2048,292 @@ describe('uts.apply_subject_operation', () => {
     expect(await accountRow(accountId)).toBeNull();
   });
 
+  it('erases retained and live children on account deletion', async () => {
+    const accountId = await insertAccount(owner);
+    const browserSessionId = await insertBrowserSession(owner, accountId);
+    await owner.query(
+      `INSERT INTO uts.known_devices (account_id, device_key, first_seen_at, last_seen_at)
+       VALUES ($1, $2, now(), now())`,
+      [accountId, randomBytes(32)]
+    );
+    await owner.query(
+      `INSERT INTO uts.known_networks (account_id, network_key, first_seen_at, last_seen_at)
+       VALUES ($1, 'as64512', now(), now())`,
+      [accountId]
+    );
+    const notice = await owner.query<{ id: string }>(
+      `INSERT INTO uts.notices (account_id, kind)
+       VALUES ($1, 'sessions_revoked')
+       RETURNING id`,
+      [accountId]
+    );
+    const signIn = await owner.query<{ id: string }>(
+      `INSERT INTO uts.sign_ins (account_id, session_kind, amr, new_device, new_network)
+       VALUES ($1, 'browser', '{oauth}', false, false)
+       RETURNING id`,
+      [accountId]
+    );
+    const emailCode = await owner.query<{ id: string }>(
+      `INSERT INTO uts.email_codes (purpose, email_hash, account_id, code_hash, expires_at, address)
+       VALUES ('tier_a', $2, $1, $3, now() + interval '5 minutes', 'new')
+       RETURNING id`,
+      [accountId, randomBytes(32), randomBytes(32)]
+    );
+    const confirmation = await owner.query<{ id: string }>(
+      `INSERT INTO uts.secret_crud_confirmations
+         (account_id, browser_session_id, action, request_id, nonce, target, challenge_hash, expires_at)
+       VALUES ($1, $2, 'secret_crud_approve', $3, 'nonce-erasure', 'folder/key', $4,
+         now() + interval '4 minutes')
+       RETURNING id`,
+      [accountId, browserSessionId, randomUUID(), randomBytes(32)]
+    );
+    const rootId = randomUUID();
+    const runId = randomUUID();
+    const scope = 'cloud-agent-next:discord.session.launch';
+    await owner.query(
+      `INSERT INTO uts.workflow_grants
+         (id, account_id, purpose, requesting_workload, client_id, allowed_scopes)
+       VALUES ($1, $2, 'discord-bot', 'web', 'kilo-web', ARRAY[$3::text])`,
+      [rootId, accountId, scope]
+    );
+    await owner.query(
+      `INSERT INTO uts.work_sources (grant_id, environment, kind, audience, target, principal)
+       VALUES ($1, 'development', 'installation', 'discord', 'fixture-installation', 'session')`,
+      [rootId]
+    );
+    await owner.query(
+      `INSERT INTO uts.bot_runtime_delegations (id, environment, work_grant_id, launch_scope,
+         launch_issued_at, launch_kid, deadline, pepper_generation, pepper_tag)
+       VALUES ($1, 'development', $2, $3, now(), 'fixture-kid', now() + interval '30 seconds', 1, $4)`,
+      [runId, rootId, scope, randomBytes(32)]
+    );
+    await owner.query(
+      `INSERT INTO uts.discord_run_streams (run_id, kilo_session_id, payer_id)
+       VALUES ($1, 'fixture-session', $2)`,
+      [runId, accountId]
+    );
+    const ticketHash = randomBytes(32);
+    await owner.query(
+      `INSERT INTO uts.discord_run_stream_tickets (ticket_hash, run_id, expires_at)
+       VALUES ($1, $2, now() + interval '30 seconds')`,
+      [ticketHash, runId]
+    );
+
+    const consumedCodeHash = randomBytes(32);
+    await owner.query(
+      `INSERT INTO uts.authorization_codes
+         (code_hash, client_id, client_kind, account_id, browser_session_id, redirect_uri,
+           scopes, code_challenge, dpop_jkt, auth_time, amr, expires_at, status, consumed_at,
+           grant_id)
+       VALUES ($1, 'kilo-cli', 'first_party', $2, $3, 'https://example.test/callback',
+         '{gateway:models.read}', $4, $5, now(), '{passkey}', now() + interval '60 seconds',
+         'consumed', now(), $6)`,
+      [
+        consumedCodeHash,
+        accountId,
+        browserSessionId,
+        randomBytes(32).toString('base64url'),
+        randomBytes(32),
+        randomUUID(),
+      ]
+    );
+    const flowState = randomBytes(32);
+    await owner.query(
+      `INSERT INTO uts.sign_in_flows
+         (state_hash, provider, binder_hash, intent, link_session_id, gate_pass_id, return_to,
+           expires_at)
+       VALUES ($1, 'google', $2, 'link', $3, $4, '/', now() + interval '5 minutes')`,
+      [
+        flowState,
+        randomBytes(32),
+        browserSessionId,
+        await insertGatePass(owner, accountId, 'pat_create', browserSessionId),
+      ]
+    );
+    const thirdPartyClientId = `https://example.test/${randomUUID()}`;
+    await owner.query(
+      `INSERT INTO uts.third_party_clients (client_id, client_name, redirect_uris, document,
+         fetched_at, cache_expires_at)
+       VALUES ($1, 'Test client', '{https://example.test/callback}', '{}', now(),
+         now() + interval '1 day')`,
+      [thirdPartyClientId]
+    );
+    const consent = await owner.query<{ id: string }>(
+      `INSERT INTO uts.third_party_consents (account_id, client_id, scopes, gate_pass_id)
+       VALUES ($1, $2, '{uts:probe.read}', $3) RETURNING id`,
+      [
+        accountId,
+        thirdPartyClientId,
+        await insertGatePass(owner, accountId, 'third_party_approve', browserSessionId),
+      ]
+    );
+    const family = await owner.query<{ id: string }>(
+      `INSERT INTO uts.third_party_grant_families (account_id, client_id, consent_id, scopes,
+         auth_time, amr, expires_at)
+       VALUES ($1, $2, $3, '{uts:probe.read}', now(), '{oauth}', now() + interval '90 days')
+       RETURNING id`,
+      [accountId, thirdPartyClientId, consent.rows[0].id]
+    );
+    const refreshTokenHash = randomBytes(32);
+    await owner.query(
+      `INSERT INTO uts.third_party_refresh_tokens (family_id, token_hash, idle_expires_at)
+       VALUES ($1, $2, now() + interval '1 day')`,
+      [family.rows[0].id, refreshTokenHash]
+    );
+    const sidebarGrantId = randomUUID();
+    const sidebarAuthorizationId = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.workspace_sidebar_grants
+         (id, authorization_id, account_id, browser_session_id, subject_issued_at, subject_kid,
+           parent_binding, expires_at)
+       VALUES ($1, $2, $3, $4, now(), 'fixture-kid', $5, now() + interval '10 minutes')`,
+      [
+        sidebarGrantId,
+        sidebarAuthorizationId,
+        accountId,
+        browserSessionId,
+        {
+          grantId: sidebarGrantId,
+          authorizationId: sidebarAuthorizationId,
+          workspaceSessionId: `workspace_${randomUUID()}`,
+          worktreeId: `worktree_${randomUUID()}`,
+          ownerId: accountId,
+          organizationId: null,
+          deadline: Math.floor(Date.now() / 1000) + 600,
+        },
+      ]
+    );
+    const worktreeGrantId = randomUUID();
+    const worktreeDestination = {
+      grantId: worktreeGrantId,
+      destinationSessionId: `workspace_${randomUUID()}`,
+      destinationKiloSessionId: 'ses_destination',
+      ownerId: accountId,
+      organizationId: null,
+    };
+    await owner.query(
+      `INSERT INTO uts.worktree_runtime_grants
+         (id, account_id, browser_session_id, subject_issued_at, subject_kid, destination,
+           binding, issued_at, deadline)
+       VALUES ($1, $2, $3, now(), 'fixture-kid', $4, $5, now() - interval '25 hours',
+         now() + interval '10 minutes')`,
+      [
+        worktreeGrantId,
+        accountId,
+        browserSessionId,
+        worktreeDestination,
+        {
+          ...worktreeDestination,
+          sourceSessionId: `workspace_${randomUUID()}`,
+          sourceKiloSessionId: 'ses_source',
+          worktreeId: `worktree_${randomUUID()}`,
+          operationKey: randomUUID(),
+          allocationId: 'allocation',
+          payer: { type: 'personal', userId: accountId },
+        },
+      ]
+    );
+
+    const directDeletes: [string, unknown[]][] = [
+      ['DELETE FROM uts.known_devices WHERE account_id = $1', [accountId]],
+      ['DELETE FROM uts.known_networks WHERE account_id = $1', [accountId]],
+      ['DELETE FROM uts.notices WHERE id = $1', [notice.rows[0].id]],
+      ['DELETE FROM uts.sign_ins WHERE id = $1', [signIn.rows[0].id]],
+      ['DELETE FROM uts.email_codes WHERE id = $1', [emailCode.rows[0].id]],
+      ['DELETE FROM uts.secret_crud_confirmations WHERE id = $1', [confirmation.rows[0].id]],
+      ['DELETE FROM uts.bot_runtime_delegations WHERE id = $1', [runId]],
+      ['DELETE FROM uts.discord_run_stream_tickets WHERE ticket_hash = $1', [ticketHash]],
+      ['DELETE FROM uts.authorization_codes WHERE code_hash = $1', [consumedCodeHash]],
+      ['DELETE FROM uts.sign_in_flows WHERE state_hash = $1', [flowState]],
+      ['DELETE FROM uts.third_party_refresh_tokens WHERE token_hash = $1', [refreshTokenHash]],
+      ['DELETE FROM uts.workspace_sidebar_grants WHERE id = $1', [sidebarGrantId]],
+      ['DELETE FROM uts.worktree_runtime_grants WHERE id = $1', [worktreeGrantId]],
+    ];
+    for (const [statement, params] of directDeletes) {
+      expect(await sqlStateOf(() => app.query(statement, params))).toBe('23514');
+    }
+
+    // Deleting dependent rows from a trigger running as the app login exercises the depth>0
+    // path that keeps nested deletes from being mistaken for direct app deletes.
+    await owner.query(`
+      CREATE FUNCTION uts.test_erase_account_children() RETURNS trigger
+      LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+      BEGIN
+        DELETE FROM uts.discord_run_stream_tickets
+        WHERE run_id IN (
+          SELECT id FROM uts.bot_runtime_delegations
+          WHERE work_grant_id IN (
+            SELECT id FROM uts.workflow_grants WHERE account_id = OLD.id
+          )
+        );
+        DELETE FROM uts.bot_runtime_delegations
+        WHERE work_grant_id IN (
+          SELECT id FROM uts.workflow_grants WHERE account_id = OLD.id
+        );
+        DELETE FROM uts.authorization_codes WHERE account_id = OLD.id;
+        DELETE FROM uts.sign_in_flows
+        WHERE link_session_id IN (
+          SELECT id FROM uts.browser_sessions WHERE account_id = OLD.id
+        );
+        DELETE FROM uts.workspace_sidebar_grants WHERE account_id = OLD.id;
+        DELETE FROM uts.worktree_runtime_grants WHERE account_id = OLD.id;
+        DELETE FROM uts.secret_crud_confirmations WHERE account_id = OLD.id;
+        DELETE FROM uts.email_codes WHERE account_id = OLD.id;
+        DELETE FROM uts.sign_ins WHERE account_id = OLD.id;
+        DELETE FROM uts.notices WHERE account_id = OLD.id;
+        DELETE FROM uts.known_networks WHERE account_id = OLD.id;
+        DELETE FROM uts.known_devices WHERE account_id = OLD.id;
+        RETURN OLD;
+      END
+      $$
+    `);
+    await owner.query(`
+      CREATE TRIGGER test_erase_account_children
+      BEFORE DELETE ON uts.accounts FOR EACH ROW
+      EXECUTE FUNCTION uts.test_erase_account_children()
+    `);
+    let deleted;
+    try {
+      deleted = await operation('revoke', accountId, 'account_deleted', 1);
+    } finally {
+      await owner.query('DROP TRIGGER test_erase_account_children ON uts.accounts');
+      await owner.query('DROP FUNCTION uts.test_erase_account_children()');
+    }
+    if (deleted.outcome !== 'applied') throw new Error(`deletion answered ${deleted.outcome}`);
+    expect(await accountRow(accountId)).toBeNull();
+    expect(
+      (
+        await owner.query(
+          'SELECT operation, reason FROM uts.subject_tombstones WHERE subject = $1',
+          [accountId]
+        )
+      ).rows
+    ).toEqual([{ operation: 'revoke', reason: 'account_deleted' }]);
+    for (const kind of ['subject', 'blocked_account'] as const) {
+      const entry = deleted.feedEntries.find(item => item.kind === kind && item.id === accountId);
+      expect(entry?.expiresAt).toBe((entry?.revokedAt ?? 0) + 24 * 3_600_000);
+    }
+
+    const remaining: [string, unknown[]][] = [
+      ['SELECT 1 FROM uts.known_devices WHERE account_id = $1', [accountId]],
+      ['SELECT 1 FROM uts.known_networks WHERE account_id = $1', [accountId]],
+      ['SELECT 1 FROM uts.notices WHERE account_id = $1', [accountId]],
+      ['SELECT 1 FROM uts.sign_ins WHERE account_id = $1', [accountId]],
+      ['SELECT 1 FROM uts.email_codes WHERE account_id = $1', [accountId]],
+      ['SELECT 1 FROM uts.secret_crud_confirmations WHERE account_id = $1', [accountId]],
+      ['SELECT 1 FROM uts.bot_runtime_delegations WHERE id = $1', [runId]],
+      ['SELECT 1 FROM uts.discord_run_stream_tickets WHERE ticket_hash = $1', [ticketHash]],
+      ['SELECT 1 FROM uts.authorization_codes WHERE code_hash = $1', [consumedCodeHash]],
+      ['SELECT 1 FROM uts.sign_in_flows WHERE state_hash = $1', [flowState]],
+      ['SELECT 1 FROM uts.third_party_refresh_tokens WHERE token_hash = $1', [refreshTokenHash]],
+      ['SELECT 1 FROM uts.workspace_sidebar_grants WHERE id = $1', [sidebarGrantId]],
+      ['SELECT 1 FROM uts.worktree_runtime_grants WHERE id = $1', [worktreeGrantId]],
+    ];
+    for (const [statement, params] of remaining) {
+      expect((await owner.query(statement, params)).rowCount).toBe(0);
+    }
+  });
+
   it('only publishes live third-party credentials on account deletion', async () => {
     const accountId = await insertAccount(owner);
     const { browser, family: live } = await credentials(accountId);
@@ -2332,12 +2626,14 @@ describe('membership removal authority', () => {
 
     const removed = await membership(member, orgX, 'removed', notify, operationId);
     if (removed.outcome !== 'applied') throw new Error(`removal answered ${removed.outcome}`);
+    const orgXKey = await orgMembershipRevocationKey(member, orgX);
     expect(removed.feedEntries.map(entry => `${entry.kind}:${entry.id}`).sort()).toEqual(
       [
         `grant:${x.grant}`,
         `pat:${x.pat}`,
         `runtime_lease:${x.lease}`,
         `sandbox_grant:${x.sandbox}`,
+        `subject:${orgXKey}`,
         `workflow_grant:${x.workflow}`,
       ].sort()
     );
@@ -2376,10 +2672,416 @@ describe('membership removal authority', () => {
       sqlState: '22023',
     });
     expect(await orgStatuses(member)).toEqual(after);
-    // A new removal of the same organization finds nothing left to end.
+    // A new removal of the same organization finds no remaining org-bound credentials,
+    // and advances only the `(member, orgX)` cutoff while active personal sessions remain.
     expect(await membership(member, orgX, 'removed', notify)).toEqual({
-      outcome: 'already_applied',
-      feedEntries: [],
+      outcome: 'applied',
+      feedEntries: [expect.objectContaining({ kind: 'subject', id: orgXKey })],
+    });
+  });
+
+  it('revokes org-scoped tokens minted from a personal kilo-cli grant without revoking the personal grant or other orgs', async () => {
+    const member = await insertAccount(owner);
+    const orgO = randomUUID();
+    const orgP = randomUUID();
+    authorityFixture
+      .organization(orgO)
+      .policy(orgO, 'off')
+      .member(member, orgO, 'member')
+      .organization(orgP)
+      .policy(orgP, 'off')
+      .member(member, orgP, 'member');
+
+    const device = await owner.query<{ id: string }>(
+      `INSERT INTO uts.device_sessions (account_id, client_class, device_label, platform, auth_time, amr)
+       VALUES ($1, 'desktop', 'cli', 'darwin', now(), '{passkey}') RETURNING id`,
+      [member]
+    );
+    const personalGrantId = randomUUID();
+    const tokenHash = randomBytes(32);
+    const jkt = randomBytes(32);
+    await owner.query(
+      `INSERT INTO uts.refresh_grants (id, account_id, device_session_id, client_id, client_class,
+         token_hash, dpop_jkt, allowed_scopes, org_id, idle_expires_at, expires_at)
+       VALUES ($1, $2, $3, 'kilo-cli', 'desktop', $4, $5, $6::text[], NULL,
+         now() + interval '30 days', now() + interval '180 days')`,
+      [
+        personalGrantId,
+        member,
+        device.rows[0].id,
+        tokenHash,
+        jkt,
+        [KILO_API_PROFILE_READ_SCOPE, KILO_GATEWAY_INFERENCE_SCOPE],
+      ]
+    );
+
+    // Mint org-O, org-P, and personal tokens from the same personal refresh grant.
+    const orgOMint = await grants.refreshFirstParty({
+      environment,
+      tokenHash,
+      grantId: personalGrantId,
+      clientId: 'kilo-cli',
+      proof: proofOf(jkt),
+      requestedOrgId: orgO,
+      scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+      resources: ['kilo-api'],
+    });
+    if (orgOMint.outcome !== 'issued') throw new Error(`expected issued, got ${orgOMint.outcome}`);
+    expect(orgOMint.orgId).toBe(orgO);
+    expect(orgOMint.mintTime).toBeInstanceOf(Date);
+
+    const orgPMint = await grants.refreshFirstParty({
+      environment,
+      tokenHash,
+      grantId: personalGrantId,
+      clientId: 'kilo-cli',
+      proof: proofOf(jkt),
+      requestedOrgId: orgP,
+      scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+      resources: ['kilo-api'],
+    });
+    expect(orgPMint).toMatchObject({ outcome: 'issued', orgId: orgP });
+
+    // Remove member from org O.
+    authorityFixture.removeMember(member, orgO);
+    const removed = await membership(member, orgO, 'removed');
+    if (removed.outcome !== 'applied') throw new Error(`expected applied, got ${removed.outcome}`);
+
+    const orgOKey = await orgMembershipRevocationKey(member, orgO);
+    const orgPKey = await orgMembershipRevocationKey(member, orgP);
+    const orgOEntry = removed.feedEntries.find(
+      entry => entry.kind === 'subject' && entry.id === orgOKey
+    );
+    expect(orgOEntry).toBeDefined();
+    if (!orgOEntry || orgOEntry.kind !== 'subject') throw new Error('expected subject cutoff');
+    if (orgOMint.mintTime === undefined) throw new Error('expected mintTime on silent org mint');
+    const mintIatSeconds = Math.floor(orgOMint.mintTime.getTime() / 1000);
+    const wire = JSON.parse(serializeList(removed.feedEntries).text) as {
+      revoked_before: Record<string, number>;
+      revoked_sids: string[];
+    };
+    expect(wire.revoked_before[orgOKey]).toBeGreaterThanOrEqual(mintIatSeconds);
+    expect(wire.revoked_before[member]).toBeUndefined();
+    expect(wire.revoked_before[orgPKey]).toBeUndefined();
+    expect(wire.revoked_sids).not.toContain(personalGrantId);
+
+    // Personal grant stays active; personal and org-P refreshes keep working while org-O is denied.
+    expect(await orgStatuses(member)).toEqual({ [personalGrantId]: 'active' });
+    expect(
+      await grants.refreshFirstParty({
+        environment,
+        tokenHash,
+        grantId: personalGrantId,
+        clientId: 'kilo-cli',
+        proof: proofOf(jkt),
+        scopes: [KILO_API_PROFILE_READ_SCOPE],
+        resources: ['kilo-api'],
+      })
+    ).toMatchObject({ outcome: 'issued', orgId: null });
+    expect(
+      await grants.refreshFirstParty({
+        environment,
+        tokenHash,
+        grantId: personalGrantId,
+        clientId: 'kilo-cli',
+        proof: proofOf(jkt),
+        requestedOrgId: orgP,
+        scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+        resources: ['kilo-api'],
+      })
+    ).toMatchObject({ outcome: 'issued', orgId: orgP });
+    expect(
+      await grants.refreshFirstParty({
+        environment,
+        tokenHash,
+        grantId: personalGrantId,
+        clientId: 'kilo-cli',
+        proof: proofOf(jkt),
+        requestedOrgId: orgO,
+        scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+        resources: ['kilo-api'],
+      })
+    ).toEqual({ outcome: 'org_denied' });
+
+    // A subsequent removal after re-add cleanly advances the existing `(member, orgO)` cutoff row.
+    const secondRemoval = await membership(member, orgO, 'removed');
+    expect(secondRemoval.outcome).toBe('applied');
+    if (secondRemoval.outcome !== 'applied') throw new Error('expected applied');
+    const secondEntry = secondRemoval.feedEntries.find(
+      entry => entry.kind === 'subject' && entry.id === orgOKey
+    );
+    expect(secondEntry).toBeDefined();
+    if (!secondEntry || secondEntry.kind !== 'subject') throw new Error('expected subject cutoff');
+    expect(secondEntry.revokedBefore).toBeGreaterThanOrEqual(orgOEntry.revokedBefore);
+  });
+
+  it('revokes org-scoped tokens minted from a personal kilo-mobile grant without revoking the personal grant or other orgs', async () => {
+    const member = await insertAccount(owner);
+    const orgO = randomUUID();
+    const orgP = randomUUID();
+    authorityFixture
+      .organization(orgO)
+      .policy(orgO, 'off')
+      .member(member, orgO, 'member')
+      .organization(orgP)
+      .policy(orgP, 'off')
+      .member(member, orgP, 'member');
+
+    // No browser session and no kilo-cli grant: only a live personal kilo-mobile refresh grant.
+    const device = await owner.query<{ id: string }>(
+      `INSERT INTO uts.device_sessions (account_id, client_class, device_label, platform, auth_time, amr)
+       VALUES ($1, 'mobile', 'phone', 'ios', now(), '{passkey}') RETURNING id`,
+      [member]
+    );
+    const personalGrantId = randomUUID();
+    const tokenHash = randomBytes(32);
+    const jkt = randomBytes(32);
+    const scopes = [
+      KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      KILO_API_UTS_SCOPES.codeReviewsWrite,
+      KILO_API_PROFILE_READ_SCOPE,
+    ].sort();
+    await owner.query(
+      `INSERT INTO uts.refresh_grants (id, account_id, device_session_id, client_id, client_class,
+         token_hash, dpop_jkt, allowed_scopes, org_id, idle_expires_at, expires_at)
+       VALUES ($1, $2, $3, 'kilo-mobile', 'mobile', $4, $5, $6::text[], NULL,
+         now() + interval '60 days', now() + interval '365 days')`,
+      [personalGrantId, member, device.rows[0].id, tokenHash, jkt, scopes]
+    );
+
+    const orgOMint = await grants.refreshFirstParty({
+      environment,
+      tokenHash,
+      grantId: personalGrantId,
+      clientId: 'kilo-mobile',
+      proof: proofOf(jkt),
+      requestedOrgId: orgO,
+      scopes: [KILO_API_UTS_SCOPES.codeReviewsWrite],
+      resources: ['kilo-api'],
+    });
+    if (orgOMint.outcome !== 'issued') throw new Error(`expected issued, got ${orgOMint.outcome}`);
+    expect(orgOMint.orgId).toBe(orgO);
+    expect(orgOMint.mintTime).toBeInstanceOf(Date);
+
+    const orgPMint = await grants.refreshFirstParty({
+      environment,
+      tokenHash,
+      grantId: personalGrantId,
+      clientId: 'kilo-mobile',
+      proof: proofOf(jkt),
+      requestedOrgId: orgP,
+      scopes: [KILO_API_UTS_SCOPES.cloudAgentSessionsRead],
+      resources: ['kilo-api'],
+    });
+    expect(orgPMint).toMatchObject({ outcome: 'issued', orgId: orgP });
+
+    authorityFixture.removeMember(member, orgO);
+    const removed = await membership(member, orgO, 'removed');
+    if (removed.outcome !== 'applied') throw new Error(`expected applied, got ${removed.outcome}`);
+
+    const orgOKey = await orgMembershipRevocationKey(member, orgO);
+    const orgPKey = await orgMembershipRevocationKey(member, orgP);
+    const orgOEntry = removed.feedEntries.find(
+      entry => entry.kind === 'subject' && entry.id === orgOKey
+    );
+    expect(orgOEntry).toBeDefined();
+    if (!orgOEntry || orgOEntry.kind !== 'subject') throw new Error('expected subject cutoff');
+    if (orgOMint.mintTime === undefined) throw new Error('expected mintTime on silent org mint');
+    const mintIatSeconds = Math.floor(orgOMint.mintTime.getTime() / 1000);
+    const wire = JSON.parse(serializeList(removed.feedEntries).text) as {
+      revoked_before: Record<string, number>;
+      revoked_sids: string[];
+    };
+    expect(wire.revoked_before[orgOKey]).toBeGreaterThanOrEqual(mintIatSeconds);
+    expect(wire.revoked_before[member]).toBeUndefined();
+    expect(wire.revoked_before[orgPKey]).toBeUndefined();
+    expect(wire.revoked_sids).not.toContain(personalGrantId);
+
+    // Personal grant stays active; personal and org-P refreshes keep working while org-O is denied.
+    expect(await orgStatuses(member)).toEqual({ [personalGrantId]: 'active' });
+    expect(
+      await grants.refreshFirstParty({
+        environment,
+        tokenHash,
+        grantId: personalGrantId,
+        clientId: 'kilo-mobile',
+        proof: proofOf(jkt),
+        scopes: [KILO_API_PROFILE_READ_SCOPE],
+        resources: ['kilo-api'],
+      })
+    ).toMatchObject({ outcome: 'issued', orgId: null });
+    expect(
+      await grants.refreshFirstParty({
+        environment,
+        tokenHash,
+        grantId: personalGrantId,
+        clientId: 'kilo-mobile',
+        proof: proofOf(jkt),
+        requestedOrgId: orgP,
+        scopes: [KILO_API_UTS_SCOPES.cloudAgentSessionsRead],
+        resources: ['kilo-api'],
+      })
+    ).toMatchObject({ outcome: 'issued', orgId: orgP });
+    expect(
+      await grants.refreshFirstParty({
+        environment,
+        tokenHash,
+        grantId: personalGrantId,
+        clientId: 'kilo-mobile',
+        proof: proofOf(jkt),
+        requestedOrgId: orgO,
+        scopes: [KILO_API_UTS_SCOPES.codeReviewsWrite],
+        resources: ['kilo-api'],
+      })
+    ).toEqual({ outcome: 'org_denied' });
+  });
+
+  async function oidcPolicy(createdBy: string, orgId: string, name: string) {
+    const botUserId = `bot-sa-${randomUUID()}`;
+    const { rows } = await owner.query<{ id: string }>(
+      `INSERT INTO uts.oidc_trust_policies
+         (org_id, bot_user_id, name, issuer, subject_pattern, created_by)
+       VALUES ($1, $2, $3, 'https://idp.example.com', 'repo:acme/app', $4) RETURNING id`,
+      [orgId, botUserId, name, createdBy]
+    );
+    return { id: rows[0].id, botUserId };
+  }
+
+  async function offboardedPolicies(accountId: string) {
+    const { rows } = await owner.query<{ attributes: Record<string, unknown> }>(
+      `SELECT event #> '{data,attributes}' AS attributes FROM uts.audit_events
+       WHERE account_id = $1 AND event_type = 'ai.kilo.uts.oidc_policy.creator_offboarded'`,
+      [accountId]
+    );
+    return rows.map(row => row.attributes);
+  }
+
+  async function policyStatus(policyId: string) {
+    const { rows } = await owner.query<{ status: string }>(
+      'SELECT status FROM uts.oidc_trust_policies WHERE id = $1',
+      [policyId]
+    );
+    return rows[0]?.status;
+  }
+
+  it.each([
+    ['removed', 'member_removed'],
+    ['demoted', 'member_demoted'],
+  ] as const)(
+    'shows the remaining admins the OIDC trust policies of a %s admin and keeps them active',
+    async (change, reason) => {
+      const member = await insertAccount(owner);
+      const admin = await insertAccount(owner);
+      const orgX = randomUUID();
+      const policy = await oidcPolicy(member, orgX, 'deploy');
+      // Neither another organization's policy nor another admin's is the member's to review here.
+      await oidcPolicy(member, randomUUID(), 'other org');
+      await oidcPolicy(admin, orgX, 'other creator');
+
+      await membership(member, orgX, change, [admin, member]);
+
+      expect(await offboardedPolicies(member)).toEqual([
+        {
+          policyId: policy.id,
+          org: orgX,
+          name: 'deploy',
+          issuer: 'https://idp.example.com',
+          botUserId: policy.botUserId,
+          createdBy: member,
+          reason,
+        },
+      ]);
+      expect(await flagNotices(admin)).toEqual([
+        { org: orgX, oidcPolicies: 1, oidcPolicyIds: [policy.id] },
+      ]);
+      expect(await flagNotices(member)).toEqual([]);
+      expect(await policyStatus(policy.id)).toBe('active');
+    }
+  );
+
+  it('audits the OIDC trust policies of a blocked account', async () => {
+    const accountId = await insertAccount(owner);
+    const policy = await oidcPolicy(accountId, randomUUID(), 'deploy');
+    expect((await operation('revoke', accountId, 'access_block', 4)).outcome).toBe('applied');
+    expect(await offboardedPolicies(accountId)).toEqual([
+      expect.objectContaining({ policyId: policy.id, reason: 'access_block' }),
+    ]);
+    expect(await policyStatus(policy.id)).toBe('active');
+  });
+
+  it('audits the OIDC trust policies of a deleted account, and its later removal notifies the admins', async () => {
+    const accountId = await insertAccount(owner);
+    const admin = await insertAccount(owner);
+    const orgId = randomUUID();
+    const policy = await oidcPolicy(accountId, orgId, 'deploy');
+    expect((await operation('revoke', accountId, 'account_deleted', 4)).outcome).toBe('applied');
+    expect(await offboardedPolicies(accountId)).toEqual([
+      expect.objectContaining({ policyId: policy.id, reason: 'account_deleted' }),
+    ]);
+
+    expect((await membership(accountId, orgId, 'removed', [admin])).outcome).toBe('no_subject');
+    expect(await flagNotices(admin)).toEqual([
+      { org: orgId, oidcPolicies: 1, oidcPolicyIds: [policy.id] },
+    ]);
+    expect(await policyStatus(policy.id)).toBe('active');
+  });
+
+  it('counts the bot keys a deletion flagged when the removal arrives after it', async () => {
+    const accountId = await insertAccount(owner);
+    const admin = await insertAccount(owner);
+    const orgId = randomUUID();
+    const botKey = async (org: string, flaggedDaysAgo: number | null) => {
+      const { rows } = await owner.query<{ stops_at: string | null }>(
+        `INSERT INTO uts.org_bot_keys (org_id, created_by, name, token_hash, last_four, audience,
+           scope, gate_pass_id, created_at, expires_at, status, flagged_at)
+         VALUES ($1, $2, 'bot', $3, 'wxyz', 'uts', 'uts:probe.read', $4, now() - interval '20 days',
+           now() + interval '30 days',
+           CASE WHEN $5::integer IS NULL THEN 'active' ELSE 'flagged' END::uts.bot_key_status,
+           now() - make_interval(days => $5::integer))
+         RETURNING to_char((flagged_at + interval '168 hours') AT TIME ZONE 'UTC',
+           'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS stops_at`,
+        [
+          org,
+          accountId,
+          randomBytes(32),
+          await insertGatePass(owner, accountId, 'bot_key_create'),
+          flaggedDaysAgo,
+        ]
+      );
+      return rows[0].stops_at;
+    };
+    // The deletion flags the active key. Another was flagged before, and a third already stopped.
+    await botKey(orgId, null);
+    const firstStop = await botKey(orgId, 2);
+    await botKey(orgId, 8);
+    // A key of another organization stays out of this organization's notice.
+    await botKey(randomUUID(), null);
+    expect((await operation('revoke', accountId, 'account_deleted', 4)).outcome).toBe('applied');
+
+    expect((await membership(accountId, orgId, 'removed', [admin])).outcome).toBe('no_subject');
+
+    expect(await flagNotices(admin)).toEqual([{ org: orgId, flaggedKeys: 2, stopsAt: firstStop }]);
+  });
+
+  it('ends a grant whose scope a demoted member no longer holds', async () => {
+    const member = await insertAccount(owner);
+    const org = randomUUID();
+    const x = await orgCredentials(member, org);
+    await owner.query('UPDATE uts.refresh_grants SET allowed_scopes = $2 WHERE id = $1', [
+      x.grant,
+      ['git-token-service:bitbucket.code-review.pull-request'],
+    ]);
+    const answer = await membership(member, org, 'demoted');
+    expect(answer).toMatchObject({
+      outcome: 'applied',
+      feedEntries: expect.arrayContaining([
+        expect.objectContaining({ kind: 'grant', id: x.grant }),
+      ]),
+    });
+    expect(await orgStatuses(member)).toMatchObject({
+      [x.grant]: 'revoked:member_removed',
+      [x.pat]: 'active',
+      [x.workflow]: 'active',
     });
   });
 
@@ -2544,8 +3246,11 @@ describe('round-1 review fixes', () => {
     const [own, foreign, retired] = [randomUUID(), randomUUID(), randomUUID()].map(
       id => `conn_${id}`
     );
-    await syncSso(orgId, workosOrg, [own, retired], 1);
-    await syncSso(orgId, workosOrg, [own], 2);
+    const domain = `tie-${randomUUID()}.example.com`;
+    const tiedRequest = (overrides: Partial<AccountImportRequest>) =>
+      importRequest({ primary_email: `${randomUUID()}@${domain}`, ...overrides });
+    await syncSso(orgId, workosOrg, [own, retired], 1, [domain]);
+    await syncSso(orgId, workosOrg, [own], 2, [domain]);
     await syncSso(otherOrg, `org_${randomUUID()}`, [foreign], 1);
     const workos = (connection: string) => ({
       provider: 'workos' as const,
@@ -2561,23 +3266,29 @@ describe('round-1 review fixes', () => {
       role: 'member' as const,
     });
     const refused = { outcome: 'refused', error: 'sso_authority_mismatch' };
-    expect(await importAccount(importRequest({ verified_identities: [workos(own)] }))).toEqual(
+    expect(await importAccount(tiedRequest({ verified_identities: [workos(own)] }))).toEqual(
       refused
     );
     expect(
       await importAccount(
-        importRequest({ verified_identities: [workos(foreign)], sso_authority: tie(own) })
+        tiedRequest({ verified_identities: [workos(foreign)], sso_authority: tie(own) })
       )
     ).toEqual(refused);
     expect(
       await importAccount(
-        importRequest({ verified_identities: [workos(retired)], sso_authority: tie(own) })
+        tiedRequest({ verified_identities: [workos(retired)], sso_authority: tie(own) })
       )
     ).toEqual(refused);
-    expect(await importAccount(importRequest({ sso_authority: tie(retired) }))).toEqual(refused);
+    expect(await importAccount(tiedRequest({ sso_authority: tie(retired) }))).toEqual(refused);
+    // The organization did not verify this address's domain.
     expect(
       await importAccount(
         importRequest({ verified_identities: [workos(own)], sso_authority: tie(own) })
+      )
+    ).toEqual(refused);
+    expect(
+      await importAccount(
+        tiedRequest({ verified_identities: [workos(own)], sso_authority: tie(own) })
       )
     ).toEqual({ outcome: 'imported' });
   });
@@ -3426,16 +4137,15 @@ function planNodes(node: PlanNode): PlanNode[] {
 }
 
 describe('browser-session feed entry plan', () => {
-  it('probes browser_sessions_pkey and refresh_grants_pkey through the guarded UUID cast', async () => {
+  it('probes the partial account indexes and joins revocations_kind_subject_key', async () => {
     const { sql: text, params } = liveBrowserSessionFeedEntriesQuery(
       createUtsDb(app),
       randomUUID()
     ).toSQL();
     await app.query('BEGIN');
     try {
-      // With sequential scans off the planner must reach both rows through their primary keys;
-      // the earlier `id::text = subject_id` predicate had no index to use and still planned a
-      // sequential scan.
+      // With sequential scans off the planner must start from the subject's revoked rows through
+      // the partial account indexes and probe revocations through its kind/subject unique index.
       await app.query('SET LOCAL enable_seqscan = off');
       const plan = await app.query<{ 'QUERY PLAN': [{ Plan: PlanNode }] }>(
         `EXPLAIN (FORMAT JSON) ${text}`,
@@ -3444,12 +4154,20 @@ describe('browser-session feed entry plan', () => {
       const nodes = planNodes(plan.rows[0]['QUERY PLAN'][0].Plan);
       const browser = nodes.filter(node => node['Relation Name'] === 'browser_sessions');
       const grants = nodes.filter(node => node['Relation Name'] === 'refresh_grants');
-      expect(browser.map(node => [node['Node Type'], node['Index Name']])).toEqual([
-        ['Index Scan', 'browser_sessions_pkey'],
-      ]);
-      expect(grants.map(node => [node['Node Type'], node['Index Name']])).toEqual([
-        ['Index Scan', 'refresh_grants_pkey'],
-      ]);
+      const revocations = nodes.filter(node => node['Relation Name'] === 'revocations');
+      expect(browser.length).toBeGreaterThan(0);
+      expect(
+        browser.every(node => node['Index Name'] === 'browser_sessions_account_revoked_idx')
+      ).toBe(true);
+      expect(grants.length).toBeGreaterThan(0);
+      expect(
+        grants.every(node => node['Index Name'] === 'refresh_grants_account_revoked_status_idx')
+      ).toBe(true);
+      expect(revocations.length).toBeGreaterThan(0);
+      expect(revocations.every(node => node['Index Name'] === 'revocations_kind_subject_key')).toBe(
+        true
+      );
+      expect(nodes.some(node => node['Node Type'] === 'Seq Scan')).toBe(false);
     } finally {
       await app.query('ROLLBACK');
     }
@@ -3502,12 +4220,11 @@ describe('pending credentials a revocation must also end', () => {
   });
 
   it('consumes sign-in codes when the reset runs under uts_import', async () => {
-    const accountId = await insertAccount(owner);
-    const {
-      rows: [{ primary_email: email }],
-    } = await owner.query<{ primary_email: string }>(
-      'SELECT primary_email FROM uts.accounts WHERE id = $1',
-      [accountId]
+    const accountId = randomUUID();
+    const email = `${accountId}@example.com`;
+    await owner.query(
+      'INSERT INTO uts.accounts (id, primary_email, imported_at) VALUES ($1, $2, now())',
+      [accountId, email]
     );
     const { rows } = await owner.query<{ id: string }>(
       `INSERT INTO uts.email_codes (purpose, email_hash, email, link_hash, code_hash, binder_hash,
@@ -3540,5 +4257,241 @@ describe('pending credentials a revocation must also end', () => {
       [rows[0].id]
     );
     expect(after).toEqual([{ status: 'consumed' }]);
+  });
+});
+
+describe('browser-session feed entries under uts_import', () => {
+  it('replays end-browser-sessions under uts_import without reading privileged columns', async () => {
+    const accountId = randomUUID();
+    await owner.query(
+      'INSERT INTO uts.accounts (id, primary_email, imported_at) VALUES ($1, $2, now())',
+      [accountId, `${accountId}@example.com`]
+    );
+    const { rows: sessions } = await owner.query<{ id: string }>(
+      `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
+       VALUES ($1, $2, now(), '{oauth}', now() + interval '14 days', now() + interval '30 days')
+       RETURNING id`,
+      [accountId, randomBytes(32)]
+    );
+    const sessionId = sessions[0]!.id;
+    // Mirror reconciliation runs `applySubjectOperation` directly under `uts_import`.
+    const importerStore = new IdentityStore(await db.connect('uts_import'));
+    const result = await importerStore.transaction(tx =>
+      applySubjectOperation(tx, {
+        environment,
+        workload,
+        operation: 'end-browser-sessions',
+        operationId: randomUUID(),
+        subject: accountId,
+        reason: 'sign_out',
+        actor,
+        sourceVersion: 0,
+      })
+    );
+    if (result.outcome !== 'applied') throw new Error(`expected applied, got ${result.outcome}`);
+    expect(
+      result.feedEntries.some(entry => entry.kind === 'session' && entry.id === sessionId)
+    ).toBe(true);
+    const fresh = await importerStore.transaction(tx =>
+      applySubjectOperation(tx, {
+        environment,
+        workload,
+        operation: 'end-browser-sessions',
+        operationId: randomUUID(),
+        subject: accountId,
+        reason: 'sign_out',
+        actor,
+        sourceVersion: 0,
+      })
+    );
+    if (fresh.outcome !== 'already_applied') {
+      throw new Error(`expected already_applied, got ${fresh.outcome}`);
+    }
+    expect(
+      fresh.feedEntries.some(entry => entry.kind === 'session' && entry.id === sessionId)
+    ).toBe(true);
+  });
+});
+
+describe('managed service account lifecycle without a uts.accounts row', () => {
+  async function seedServiceAccountCredentials(orgId: string, serviceAccountId: string) {
+    const adminId = await insertAccount(owner);
+    const botKeyId = (
+      await owner.query<{ id: string }>(
+        `INSERT INTO uts.org_bot_keys
+           (org_id, created_by, name, token_hash, last_four, audience, scope, gate_pass_id, expires_at, bot_user_id)
+         VALUES ($1, $2, 'sa-key', $3, 'abcd', 'kilo-gateway', 'kilo-gateway:inference', $4, now() + interval '30 days', $5)
+         RETURNING id`,
+        [
+          orgId,
+          adminId,
+          randomBytes(32),
+          await insertGatePass(owner, adminId, 'bot_key_create'),
+          serviceAccountId,
+        ]
+      )
+    ).rows[0].id;
+    const policyId = (
+      await owner.query<{ id: string }>(
+        `INSERT INTO uts.oidc_trust_policies
+           (org_id, bot_user_id, name, issuer, subject_pattern, created_by, gate_pass_id)
+         VALUES ($1, $2, 'sa-oidc', 'https://idp.example.com', 'repo:acme/app', $3, $4)
+         RETURNING id`,
+        [
+          orgId,
+          serviceAccountId,
+          adminId,
+          await insertGatePass(owner, adminId, 'oidc_policy_create'),
+        ]
+      )
+    ).rows[0].id;
+    const clientId = `https://sa-client-${randomUUID().slice(0, 8)}.example.com/client.json`;
+    await owner.query(
+      `INSERT INTO uts.third_party_clients
+         (client_id, client_name, redirect_uris, document, fetched_at, cache_expires_at)
+       VALUES ($1, 'SA Client', '{https://client.example.com/cb}', '{}', now(), now() + interval '1 hour')`,
+      [clientId]
+    );
+    const consentId = (
+      await owner.query<{ id: string }>(
+        `INSERT INTO uts.third_party_consents
+           (account_id, client_id, org_id, scopes, gate_pass_id, service_account_id)
+         VALUES ($1, $2, $3, '{kilo-gateway:inference}', $4, $5)
+         RETURNING id`,
+        [
+          adminId,
+          clientId,
+          orgId,
+          await insertGatePass(owner, adminId, 'third_party_approve'),
+          serviceAccountId,
+        ]
+      )
+    ).rows[0].id;
+    const familyId = (
+      await owner.query<{ id: string }>(
+        `INSERT INTO uts.third_party_grant_families
+           (account_id, client_id, consent_id, org_id, scopes, auth_time, amr, expires_at, service_account_id)
+         VALUES ($1, $2, $3, $4, '{kilo-gateway:inference}', now(), '{oauth}', now() + interval '30 days', $5)
+         RETURNING id`,
+        [adminId, clientId, consentId, orgId, serviceAccountId]
+      )
+    ).rows[0].id;
+    await owner.query(
+      `INSERT INTO uts.third_party_refresh_tokens (family_id, token_hash, idle_expires_at)
+       VALUES ($1, $2, now() + interval '1 day')`,
+      [familyId, randomBytes(32)]
+    );
+    return { adminId, botKeyId, policyId, consentId, familyId };
+  }
+
+  it('revokes SA bot keys, OIDC policies, delegated families and consents on membership removal', async () => {
+    const orgId = randomUUID();
+    const serviceAccountId = `bot-sa-${randomUUID()}`;
+    const creds = await seedServiceAccountCredentials(orgId, serviceAccountId);
+
+    const res = await subjects.syncMembershipRemoval({
+      environment,
+      workload,
+      request: {
+        operation_id: randomUUID(),
+        subject: serviceAccountId,
+        actor: 'system:service-account-deletion',
+        source_version: 5,
+        org_id: orgId,
+        change: 'removed',
+        notify: [],
+      },
+    });
+    expect(res.outcome).toBe('applied');
+    if (res.outcome !== 'applied') throw new Error(`expected applied, got ${res.outcome}`);
+    expect(res.feedEntries).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'bot_key', id: creds.botKeyId }),
+        expect.objectContaining({ kind: 'grant', id: creds.policyId }),
+        expect.objectContaining({ kind: 'third_party_family', id: creds.familyId }),
+      ])
+    );
+    expect(
+      (
+        await owner.query('SELECT status::text FROM uts.org_bot_keys WHERE id = $1', [
+          creds.botKeyId,
+        ])
+      ).rows
+    ).toEqual([{ status: 'revoked' }]);
+    expect(
+      (
+        await owner.query('SELECT status::text FROM uts.oidc_trust_policies WHERE id = $1', [
+          creds.policyId,
+        ])
+      ).rows
+    ).toEqual([{ status: 'revoked' }]);
+    expect(
+      (
+        await owner.query('SELECT status::text FROM uts.third_party_grant_families WHERE id = $1', [
+          creds.familyId,
+        ])
+      ).rows
+    ).toEqual([{ status: 'revoked' }]);
+    expect(
+      (
+        await owner.query('SELECT status::text FROM uts.third_party_consents WHERE id = $1', [
+          creds.consentId,
+        ])
+      ).rows
+    ).toEqual([{ status: 'revoked' }]);
+  });
+
+  it('revokes SA credentials with subject cutoff, supports unblock without lingering blocked_account, and fences stale access_block versions', async () => {
+    const orgId = randomUUID();
+    const serviceAccountId = `bot-sa-${randomUUID()}`;
+    const creds = await seedServiceAccountCredentials(orgId, serviceAccountId);
+
+    const blocked = await operation('revoke', serviceAccountId, 'access_block', 10);
+    expect(blocked.outcome).toBe('applied');
+    if (blocked.outcome !== 'applied') throw new Error(`expected applied, got ${blocked.outcome}`);
+    expect(blocked.feedEntries).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'bot_key', id: creds.botKeyId }),
+        expect.objectContaining({ kind: 'grant', id: creds.policyId }),
+        expect.objectContaining({ kind: 'third_party_family', id: creds.familyId }),
+        expect.objectContaining({ kind: 'subject', id: serviceAccountId }),
+      ])
+    );
+    expect(blocked.feedEntries.some(entry => entry.kind === 'blocked_account')).toBe(false);
+    expect(
+      (
+        await owner.query('SELECT status::text FROM uts.org_bot_keys WHERE id = $1', [
+          creds.botKeyId,
+        ])
+      ).rows
+    ).toEqual([{ status: 'revoked' }]);
+    expect(
+      (
+        await owner.query('SELECT status::text FROM uts.oidc_trust_policies WHERE id = $1', [
+          creds.policyId,
+        ])
+      ).rows
+    ).toEqual([{ status: 'revoked' }]);
+    expect((await operation('unblock', serviceAccountId, 'access_unblock', 11)).outcome).toBe(
+      'applied'
+    );
+
+    const postUnblock = await seedServiceAccountCredentials(orgId, serviceAccountId);
+    const staleBlock = await operation('revoke', serviceAccountId, 'access_block', 10);
+    expect(staleBlock).toEqual({ outcome: 'already_applied', feedEntries: [] });
+    expect(
+      (
+        await owner.query('SELECT status::text FROM uts.org_bot_keys WHERE id = $1', [
+          postUnblock.botKeyId,
+        ])
+      ).rows
+    ).toEqual([{ status: 'active' }]);
+    expect(
+      (
+        await owner.query('SELECT status::text FROM uts.oidc_trust_policies WHERE id = $1', [
+          postUnblock.policyId,
+        ])
+      ).rows
+    ).toEqual([{ status: 'active' }]);
   });
 });

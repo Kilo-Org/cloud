@@ -45,6 +45,29 @@ function publicPath(path: string, kiloSessionId: string): string {
   );
 }
 
+/** Canonical structured path-bearing keys shared by public projections. */
+export const PUBLIC_STRUCTURED_PATH_KEYS: ReadonlySet<string> = new Set([
+  'path',
+  'cwd',
+  'workdir',
+  'root',
+  'directory',
+  'worktree',
+  'filepath',
+  'file_path',
+  'filePath',
+  'absolutePath',
+  'movePath',
+  'file',
+  'files',
+  'visibleFiles',
+  'openTabs',
+  'activeFile',
+  'pattern',
+  'patterns',
+  'always',
+]);
+
 export function projectPublicStructuredPaths<T extends object>(value: T, kiloSessionId: string): T {
   const directory = publicCloudAgentDirectory(kiloSessionId);
   const metadata: Record<string, unknown>[] = [];
@@ -109,27 +132,7 @@ export function projectPublicStructuredPaths<T extends object>(value: T, kiloSes
       })
       .join('\n');
   }
-  const pathKeys = new Set([
-    'path',
-    'cwd',
-    'workdir',
-    'root',
-    'directory',
-    'worktree',
-    'filepath',
-    'file_path',
-    'filePath',
-    'absolutePath',
-    'movePath',
-    'file',
-    'files',
-    'visibleFiles',
-    'openTabs',
-    'activeFile',
-    'pattern',
-    'patterns',
-    'always',
-  ]);
+  const pathKeys = PUBLIC_STRUCTURED_PATH_KEYS;
   function project(target: object): void {
     const entries: [string, unknown][] = Object.entries(target);
     for (const [key, item] of entries) {

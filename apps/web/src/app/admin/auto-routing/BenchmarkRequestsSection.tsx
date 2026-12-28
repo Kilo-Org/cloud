@@ -3,6 +3,8 @@
 import { adminFetch } from '@/lib/admin/admin-fetch';
 import {
   BenchmarkRunCancelResponseSchema,
+  PAID_BENCHMARK_ACTIVE_REQUEST_STATUSES,
+  isPaidBenchmarkActiveRequestStatus,
   PaidBenchmarkAdminListResponseSchema,
   PaidBenchmarkAdminProgressResponseSchema,
   PaidBenchmarkAdminPauseResponseSchema,
@@ -43,26 +45,9 @@ import { cn } from '@/lib/utils';
 import { adminRetryDelay, parseAdminResponse } from './admin-fetch';
 import { AdminTimeLabel } from './AdminTimeLabel';
 import { formatRunProgress, formatTotalUsd, RoutingTableView } from './benchmark-formatting';
+import { CASE_STATUS_LABELS, CASE_STATUS_ORDER } from '@/components/auto-routing/benchmark-display';
 
 const REQUESTS_POLL_INTERVAL_MS = 30_000;
-
-const CASE_STATUS_ORDER: readonly PaidBenchmarkCaseStatus[] = [
-  'running',
-  'queued',
-  'done',
-  'reused',
-  'failed',
-  'paused',
-];
-
-const CASE_STATUS_LABELS: Record<PaidBenchmarkCaseStatus, string> = {
-  running: 'running',
-  queued: 'queued',
-  done: 'done',
-  reused: 'reused',
-  failed: 'failed',
-  paused: 'paused',
-};
 
 const STATUS_BADGE_VARIANT: Record<
   PaidBenchmarkAdminRequestStatus,
@@ -83,7 +68,7 @@ export const REQUESTS_FILTER_STATUSES: Record<
   readonly PaidBenchmarkAdminRequestStatus[] | null
 > = {
   all: null,
-  in_progress: ['preparing', 'active'],
+  in_progress: PAID_BENCHMARK_ACTIVE_REQUEST_STATUSES,
   paused: ['paused'],
   failed: ['failed'],
   completed: ['completed'],
@@ -149,7 +134,7 @@ export function requestCaseLine(request: Pick<PaidBenchmarkAdminRequest, 'counts
   if (progress.total === 0) return 'No cases planned';
   const parts = progress.counts
     .filter(entry => entry.count > 0)
-    .map(entry => `${entry.count} ${CASE_STATUS_LABELS[entry.status]}`);
+    .map(entry => `${entry.count} ${CASE_STATUS_LABELS[entry.status].toLowerCase()}`);
   return `${progress.settled} / ${progress.total} cases settled · ${parts.join(' · ')}`;
 }
 
@@ -279,9 +264,7 @@ export function BenchmarkRequestsSection({
       const data = query.state.data;
       if (!data || data.pages.length !== 1) return false;
       const page = data.pages[0];
-      return page.requests.some(
-        request => request.status === 'active' || request.status === 'preparing'
-      )
+      return page.requests.some(request => isPaidBenchmarkActiveRequestStatus(request.status))
         ? REQUESTS_POLL_INTERVAL_MS
         : false;
     },
@@ -811,7 +794,7 @@ function PauseButton({
   onPause: () => void;
   className?: string;
 }) {
-  const canPause = request.status === 'preparing' || request.status === 'active';
+  const canPause = isPaidBenchmarkActiveRequestStatus(request.status);
   if (!canPause) return null;
   return (
     <Button

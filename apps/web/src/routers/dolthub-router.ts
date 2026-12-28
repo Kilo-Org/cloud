@@ -13,7 +13,7 @@ import {
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { INTEGRATION_STATUS } from '@/lib/integrations/core/constants';
 import * as dolthubService from '@/lib/integrations/dolthub-service';
 
@@ -76,7 +76,7 @@ export const dolthubRouter = createTRPCRouter({
         await ensureMemberOrganizationAccess(
           ctx.user,
           input.organizationId,
-          ORGANIZATION_BILLING_ROLES
+          ORGANIZATION_MANAGE_ROLES
         );
       }
       const owner = resolveOwner(ctx, input?.organizationId);

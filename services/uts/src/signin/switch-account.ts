@@ -1,5 +1,9 @@
 import { UTS_SIGNIN_CHOICE_PARAM } from '@kilocode/uts-contracts';
-import { classifyFailure } from '../oauth/errors';
+import { RETRY_AFTER_SECONDS, classifyFailure } from '../oauth/errors';
+import {
+  type BackchannelLogoutKickDeps,
+  kickBackchannelLogouts,
+} from '../oauth/backchannel-logout-outbox';
 import { readForm } from '../oauth/params';
 import type { FeedPublish } from '../revocation/publish';
 import { jsonResponse } from '../responses';
@@ -38,7 +42,7 @@ function switchAccountRetryPage(switchAccount: SwitchAccount): Response {
 ${switchAccountForm(switchAccount, 'Try again')}`,
     503
   );
-  response.headers.set('Retry-After', '2');
+  response.headers.set('Retry-After', String(RETRY_AFTER_SECONDS));
   return response;
 }
 
@@ -49,7 +53,8 @@ ${switchAccountForm(switchAccount, 'Try again')}`,
 export async function handleSwitchAccount(
   request: Request,
   deps: SignInDeps,
-  publish: FeedPublish
+  publish: FeedPublish,
+  backchannel?: BackchannelLogoutKickDeps
 ): Promise<Response> {
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
@@ -76,8 +81,12 @@ export async function handleSwitchAccount(
     const switchAccount = { returnTo: target, approvalSession: binding.value };
     try {
       const hash = await sha256(cookie);
-      const entries = await deps.signIn(store => store.endSession(deps.config.environment, hash));
-      if ((await publish(entries)) === 'unpublished') return switchAccountRetryPage(switchAccount);
+      const { feedEntries, targets } = await deps.signIn(store =>
+        store.endSession(deps.config.environment, hash)
+      );
+      await kickBackchannelLogouts(deps.config, targets, backchannel);
+      if ((await publish(feedEntries)) === 'unpublished')
+        return switchAccountRetryPage(switchAccount);
     } catch (error) {
       if (classifyFailure(error, 'switch_account') === 'retryable') {
         return switchAccountRetryPage(switchAccount);

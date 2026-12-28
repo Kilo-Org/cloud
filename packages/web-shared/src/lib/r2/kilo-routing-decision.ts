@@ -1,3 +1,4 @@
+import type { RoutingCandidate } from '@kilocode/usage-contracts';
 import type { EnkryptGuardrailReport } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
 import type {
   RouteFailoverAttempt,
@@ -35,7 +36,8 @@ export type AiProviderMetadataCapture = UpstreamIdCapture & {
 export function createAiProviderMetadataCapture(
   usageId: string,
   vercelRequestId: string | null,
-  maxTokens?: unknown
+  maxTokens?: unknown,
+  routingCandidates?: RoutingCandidate[] | null
 ): AiProviderMetadataCapture | undefined {
   const bucket = aiProviderMetadataBucketName(LOG_SOURCE);
   if (!bucket) return undefined;
@@ -77,7 +79,7 @@ export function createAiProviderMetadataCapture(
             const fallbackId = await upstreamIdFallback.read();
             upstreamId ??= fallbackId;
           }
-          const kilo = kiloRequestFacts(upstreamId, vercelRequestId, maxTokens);
+          const kilo = kiloRequestFacts(upstreamId, vercelRequestId, maxTokens, routingCandidates);
           const metadata = vercel.snapshot();
           const [enkrypt, failoverAttempts] = await Promise.all([
             readReport('Enkrypt report', enkryptReport),

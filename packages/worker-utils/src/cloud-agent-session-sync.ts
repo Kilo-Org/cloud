@@ -1,9 +1,15 @@
-import { decodeJwt } from 'jose';
+import { SESSION_SYNC_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
+import { decodeJwt, SignJWT } from 'jose';
 import { z } from 'zod';
+import { base64urlToBytes, bytesToBase64url } from './base64url';
 import { RUNTIME_CREDENTIAL_PROXY_AUDIENCE } from './internal-service-token-audiences';
+import {
+  resolveRuntimeEnvironment,
+  type RuntimeEnvironment,
+} from './runtime-authorization-contract';
 import { sha256Hex } from './sha256';
 
-export const CLOUD_AGENT_SESSION_SYNC_ORIGIN = 'https://session-sync.kiloapps.io';
+export const CLOUD_AGENT_SESSION_SYNC_ORIGIN = SESSION_SYNC_PRODUCTION_ORIGIN;
 export const SESSION_TRANSCRIPT_TOKEN_SCHEME = 'SessionTranscript';
 export const SESSION_TRANSCRIPT_TOKEN_AUDIENCE = 'session-sync:transcript';
 export const SESSION_TRANSCRIPT_TOKEN_ISSUER = 'kilo-web';
@@ -31,21 +37,66 @@ export type SessionTranscriptClaims = {
   exp: number;
 };
 
+export type SessionTranscriptIdentity = {
+  userId: string;
+  sessionId: string;
+  organizationId: string | null;
+};
+
+/**
+ * The environment claim Session Sync compares with its deployed ENVIRONMENT. Only an explicit
+ * development value selects development; every other deployment target is production.
+ */
+export function normalizeSessionTranscriptEnvironment(
+  value: string | undefined
+): RuntimeEnvironment {
+  return resolveRuntimeEnvironment(value);
+}
+
+/** The single claim shape shared by the legacy JWT and the STS claims header. */
+export function createSessionTranscriptClaims(
+  identity: SessionTranscriptIdentity & { environment: string | undefined; now: number }
+): SessionTranscriptClaims {
+  return {
+    sub: identity.userId,
+    sessionID: identity.sessionId,
+    ...(identity.organizationId !== null ? { organizationID: identity.organizationId } : {}),
+    env: normalizeSessionTranscriptEnvironment(identity.environment),
+    iat: identity.now,
+    exp: identity.now + SESSION_TRANSCRIPT_TOKEN_TTL_SECONDS,
+  };
+}
+
+/** Sign the legacy HS256 credential from claims built by `createSessionTranscriptClaims`. */
+export async function signSessionTranscriptToken(
+  claims: SessionTranscriptClaims,
+  secret: string | Uint8Array
+): Promise<string> {
+  const key = typeof secret === 'string' ? new TextEncoder().encode(secret) : secret;
+  return new SignJWT({
+    sessionID: claims.sessionID,
+    ...(claims.organizationID !== undefined ? { organizationID: claims.organizationID } : {}),
+    env: claims.env,
+  })
+    .setProtectedHeader({ alg: 'HS256' })
+    .setIssuer(SESSION_TRANSCRIPT_TOKEN_ISSUER)
+    .setAudience(SESSION_TRANSCRIPT_TOKEN_AUDIENCE)
+    .setSubject(claims.sub)
+    .setIssuedAt(claims.iat)
+    .setExpirationTime(claims.exp)
+    .sign(key);
+}
+
 /** The claims header value for one transcript read; the receiver re-validates every field. */
 export function encodeSessionTranscriptClaims(claims: SessionTranscriptClaims): string {
-  const bytes = new TextEncoder().encode(JSON.stringify(claims));
-  let binary = '';
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+  return bytesToBase64url(new TextEncoder().encode(JSON.stringify(claims)));
 }
 
 /** The untrusted claims header value as unknown JSON, or null when it is not base64url JSON. */
 export function decodeSessionTranscriptClaims(value: string): unknown {
   if (value.length === 0 || value.length > 4096) return null;
   try {
-    const base64 = value.replaceAll('-', '+').replaceAll('_', '/');
-    const binary = atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '='));
-    const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
+    const bytes = base64urlToBytes(value);
     return JSON.parse(
       new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes)
     ) as unknown;
@@ -57,9 +108,17 @@ export const RUNTIME_PROXY_ORIGIN_HEADER = 'x-kilo-runtime-proxy-origin';
 
 export const SESSION_SYNC_LIVE_AUDIENCE = 'session-sync-live';
 export const SESSION_SYNC_LIVE_PURPOSE = 'stream';
-export const SESSION_SYNC_NOTIFICATION_RESOURCE = 'notifications:viewer';
 export const sessionSyncLiveRoleSchema = z.enum(['runner', 'viewer', 'controller']);
 export type SessionSyncLiveRole = z.infer<typeof sessionSyncLiveRoleSchema>;
+/** The single audience/role contract for notification tickets and sockets. */
+export const NOTIFICATION_SOCKET_CONTRACT = {
+  audience: 'session-notifications',
+  role: 'viewer',
+} as const satisfies {
+  audience: string;
+  role: SessionSyncLiveRole;
+};
+export const SESSION_SYNC_NOTIFICATION_RESOURCE = `notifications:${NOTIFICATION_SOCKET_CONTRACT.role}`;
 
 export function sessionSyncPresenceResource(role: SessionSyncLiveRole): string {
   return `presence:${role}`;

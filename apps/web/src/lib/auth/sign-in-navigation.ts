@@ -1,18 +1,6 @@
-import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
+import { isValidCallbackPath, PRESERVED_SIGN_IN_QUERY_PARAMS } from '@/lib/getSignInCallbackUrl';
 
-export const PRESERVED_SIGN_IN_QUERY_PARAMS = [
-  'source',
-  'im_ref',
-  '_saasquatch',
-  'rsCode',
-  'rsShareMedium',
-  'rsEngagementMedium',
-  'utm_source',
-  'utm_medium',
-  'utm_campaign',
-  'utm_term',
-  'utm_content',
-] as const;
+export { PRESERVED_SIGN_IN_QUERY_PARAMS };
 
 function buildSignInHref(searchParams: Record<string, string>): URLSearchParams {
   const params = new URLSearchParams();

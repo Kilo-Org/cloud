@@ -25,9 +25,7 @@ vi.mock('@/components/ui/text', async () => {
     TextClassContext: createContext<string | undefined>(undefined),
   };
 });
-vi.mock('../bubble-text-selection-context', () => ({
-  useTranscriptTextSelectable: () => true,
-}));
+vi.mock('../bubble-text-selection-context', () => ({ useTranscriptTextSelectable: () => true }));
 vi.mock('../mono-scroll-block', () => ({ MonoScrollBlock: 'MonoScrollBlock' }));
 vi.mock('../fixed-part-row', () => ({ FixedPartRow: 'FixedPartRow' }));
 vi.mock('../tool-diff-preview', () => ({ ToolDiffPreview: 'ToolDiffPreview' }));
@@ -43,9 +41,7 @@ vi.mock('react', async importOriginal => {
   };
 });
 
-const { buildToolDiffModel } = vi.hoisted(() => ({
-  buildToolDiffModel: vi.fn(),
-}));
+const { buildToolDiffModel } = vi.hoisted(() => ({ buildToolDiffModel: vi.fn() }));
 vi.mock('../tool-diff-model', () => ({ buildToolDiffModel }));
 
 const { getToolDisplay, toolPartHasDetails, openSpy } = vi.hoisted(() => ({
@@ -56,43 +52,6 @@ const { getToolDisplay, toolPartHasDetails, openSpy } = vi.hoisted(() => ({
 vi.mock('../tool-card-display', () => ({ getToolDisplay, toolPartHasDetails }));
 vi.mock('../open-part-detail-context', () => ({ useOpenPartDetail: () => openSpy }));
 
-function makeCompletedState(overrides: {
-  filePath: string;
-  oldString: string;
-  newString: string;
-}): Extract<ToolPart['state'], { status: 'completed' }> {
-  return {
-    status: 'completed',
-    input: {
-      filePath: overrides.filePath,
-      oldString: overrides.oldString,
-      newString: overrides.newString,
-    },
-    output: '',
-    title: 'edit',
-    metadata: {},
-    time: { start: 0, end: 1 },
-  };
-}
-
-function makeErrorState(overrides: {
-  filePath: string;
-  oldString: string;
-  newString: string;
-  error: string;
-}): Extract<ToolPart['state'], { status: 'error' }> {
-  return {
-    status: 'error',
-    input: {
-      filePath: overrides.filePath,
-      oldString: overrides.oldString,
-      newString: overrides.newString,
-    },
-    error: overrides.error,
-    time: { start: 0, end: 1 },
-  };
-}
-
 function makeEditPart(overrides: {
   oldString?: string;
   newString?: string;
@@ -100,20 +59,27 @@ function makeEditPart(overrides: {
   status?: string;
   error?: string;
 }): ToolPart {
-  const filePath = overrides.filePath ?? 'src/app.tsx';
-  const oldString = overrides.oldString ?? 'old';
-  const newString = overrides.newString ?? 'new';
-
+  const input = {
+    filePath: overrides.filePath ?? 'src/app.tsx',
+    oldString: overrides.oldString ?? 'old',
+    newString: overrides.newString ?? 'new',
+  };
   const state: ToolPart['state'] =
     overrides.status === 'error'
-      ? makeErrorState({
-          filePath,
-          oldString,
-          newString,
+      ? {
+          status: 'error',
+          input,
           error: overrides.error ?? 'failed',
-        })
-      : makeCompletedState({ filePath, oldString, newString });
-
+          time: { start: 0, end: 1 },
+        }
+      : {
+          status: 'completed',
+          input,
+          output: '',
+          title: 'edit',
+          metadata: {},
+          time: { start: 0, end: 1 },
+        };
   return {
     id: 'edit-1',
     sessionID: 'session-1',
@@ -170,9 +136,8 @@ function findAll(
   return matches;
 }
 
-function findByType(root: React.ReactElement, type: string): React.ReactElement[] {
-  return findAll(root, el => el.type === type);
-}
+const findByType = (root: React.ReactElement, type: string): React.ReactElement[] =>
+  findAll(root, el => el.type === type);
 
 describe('EditToolCard — fixed row', () => {
   beforeEach(() => {
@@ -330,5 +295,27 @@ describe('EditToolCardBody — diff preview routing', () => {
       el => el.type === 'TextInput' && (el.props as { value?: string }).value === 'edit failed'
     );
     expect(texts).toHaveLength(1);
+  });
+});
+
+describe('EditToolCardBody — tolerant input projection', () => {
+  beforeEach(() => {
+    buildToolDiffModel.mockReset();
+    buildToolDiffModel.mockReturnValue(null);
+  });
+
+  it('renders the valid fallback string when the sibling field has the wrong type', () => {
+    const base = makeEditPart({ oldString: 'old', newString: 'new' });
+    const part: ToolPart = {
+      ...base,
+      state: {
+        ...base.state,
+        input: { filePath: 'src/app.tsx', oldString: 42, newString: 'new' },
+      },
+    };
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = EditToolCardBody({ part }) as unknown as React.ReactElement;
+    const blocks = findByType(root, 'MonoScrollBlock');
+    expect(blocks.map(block => (block.props as { content?: string }).content)).toEqual(['new']);
   });
 });

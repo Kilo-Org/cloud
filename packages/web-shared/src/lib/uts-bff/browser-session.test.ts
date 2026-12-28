@@ -1,8 +1,21 @@
+import type * as UtsContracts from '@kilocode/uts-contracts';
+
+jest.mock('@kilocode/uts-contracts', () => {
+  const actual = jest.requireActual<typeof UtsContracts>('@kilocode/uts-contracts');
+  return {
+    ...actual,
+    get UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS() {
+      return mockEmailChallengeLifetime.seconds ?? actual.UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS;
+    },
+  };
+});
+
 import { createHash } from 'node:crypto';
-import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import {
   audienceOfScope,
   UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER,
+  UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS,
 } from '@kilocode/uts-contracts';
 import { jwtVerify, SignJWT } from 'jose';
 import {
@@ -38,6 +51,7 @@ import {
   type MintFromRequestSessionInput,
 } from './browser-session';
 
+const mockEmailChallengeLifetime: { seconds: number | undefined } = { seconds: undefined };
 const REDIRECT_URI = 'http://localhost:3000/api/auth/uts/callback';
 const SUBJECT = 'user-1';
 
@@ -55,15 +69,13 @@ beforeEach(async () => {
   jest.spyOn(Date, 'now').mockImplementation(() => clock);
   key = await generateKiloWebTestKey();
   uts = createFakeUts(key);
-  const configured = browserSessionSetup(
-    { UTS_BROWSER_SESSIONS: 'on', UTS_KILO_WEB_CLIENT_KEY: key.privateJwk },
-    uts.fetch
-  );
+  const configured = browserSessionSetup({ UTS_KILO_WEB_CLIENT_KEY: key.privateJwk }, uts.fetch);
   if (configured === null) throw new Error('expected a development setup');
   setup = configured;
 });
 
 afterEach(() => {
+  mockEmailChallengeLifetime.seconds = undefined;
   jest.restoreAllMocks();
 });
 
@@ -128,17 +140,13 @@ function gatedSetup() {
     await gate;
     return response;
   }) as typeof fetch;
-  const configured = browserSessionSetup(
-    { UTS_BROWSER_SESSIONS: 'on', UTS_KILO_WEB_CLIENT_KEY: key.privateJwk },
-    waitForGate
-  );
+  const configured = browserSessionSetup({ UTS_KILO_WEB_CLIENT_KEY: key.privateJwk }, waitForGate);
   if (configured === null) throw new Error('expected a development setup');
   return { setup: configured, reached, release };
 }
 
 function productionSetup(): BrowserSessionSetup {
   const configured = browserSessionSetup({
-    UTS_BROWSER_SESSIONS: 'on',
     VERCEL_ENV: 'production',
     VERCEL_TARGET_ENV: 'production',
   });
@@ -174,7 +182,7 @@ async function signIn(subject = SUBJECT, cookieHeader = '') {
 }
 
 describe('setup', () => {
-  test('uses the registered callback and the issuer of each environment, nothing when off', () => {
+  test('uses the registered callback and the issuer of each environment, nothing unregistered', () => {
     expect(setup).toMatchObject({
       environment: 'development',
       issuer: 'http://localhost:8800',
@@ -182,7 +190,6 @@ describe('setup', () => {
       appOrigin: 'http://localhost:3000',
     });
     const production = browserSessionSetup({
-      UTS_BROWSER_SESSIONS: 'on',
       VERCEL_ENV: 'production',
       VERCEL_TARGET_ENV: 'production',
     });
@@ -193,26 +200,23 @@ describe('setup', () => {
     });
     expect(
       browserSessionSetup({
-        UTS_BROWSER_SESSIONS: 'on',
         VERCEL_ENV: 'preview',
         VERCEL_TARGET_ENV: 'staging',
       })
     ).toBeNull();
-    expect(browserSessionSetup({})).toBeNull();
     expect(
       browserSessionSetup({
-        UTS_BROWSER_SESSIONS: 'on',
+        VERCEL: '1',
         VERCEL_ENV: 'preview',
         VERCEL_TARGET_ENV: 'preview',
       })
     ).toBeNull();
-    expect(
-      browserSessionSetup({ UTS_BROWSER_SESSIONS: 'on', VERCEL: '1', VERCEL_ENV: 'production' })
-    ).toBeNull();
+    expect(browserSessionSetup({ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' })).toBeNull();
+    expect(browserSessionSetup({ VERCEL: '1', VERCEL_ENV: 'production' })).toBeNull();
   });
 
   test('development accepts a loopback APP_URL_OVERRIDE on localhost or 127.0.0.1 only', () => {
-    const runtime = { UTS_BROWSER_SESSIONS: 'on', UTS_KILO_WEB_CLIENT_KEY: key.privateJwk };
+    const runtime = { UTS_KILO_WEB_CLIENT_KEY: key.privateJwk };
     for (const origin of ['http://localhost:3123', 'http://127.0.0.1:3123']) {
       expect(
         browserSessionSetup({ ...runtime, APP_URL_OVERRIDE: origin }, uts.fetch)
@@ -295,22 +299,50 @@ describe('startBrowserSignIn', () => {
   });
 
   test('the transaction cookie is HTTP-only, Lax, 10 minutes; __Host- and Secure when deployed', () => {
+    clock = 1_700_000_000_000;
+    const startedAtSeconds = Math.floor(clock / 1000);
+    const transactionExp = (value: string) =>
+      (JSON.parse(Buffer.from(value, 'base64url').toString('utf8')) as { exp: number }).exp;
     const { setCookie, location } = startBrowserSignIn(setup, '/profile');
-    expect(parseSetCookie(setCookie)).toMatchObject({
+    const parsed = parseSetCookie(setCookie);
+    expect(parsed).toMatchObject({
       name: `kilo-web-tx-${new URL(location).searchParams.get('state')}`,
-      attributes: ['Path=/', 'Max-Age=600', 'HttpOnly', 'SameSite=Lax'],
+      attributes: [
+        'Path=/',
+        `Max-Age=${UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS}`,
+        'HttpOnly',
+        'SameSite=Lax',
+      ],
     });
+    expect(transactionExp(parsed.value)).toBe(
+      startedAtSeconds + UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS
+    );
     const production = browserSessionSetup({
-      UTS_BROWSER_SESSIONS: 'on',
       VERCEL_ENV: 'production',
       VERCEL_TARGET_ENV: 'production',
     });
     if (production === null) throw new Error('expected a production setup');
     const deployed = startBrowserSignIn(production, null);
-    expect(parseSetCookie(deployed.setCookie)).toMatchObject({
+    const deployedParsed = parseSetCookie(deployed.setCookie);
+    expect(deployedParsed).toMatchObject({
       name: `__Host-kilo-web-tx-${new URL(deployed.location).searchParams.get('state')}`,
-      attributes: ['Path=/', 'Max-Age=600', 'HttpOnly', 'Secure', 'SameSite=Lax'],
+      attributes: [
+        'Path=/',
+        `Max-Age=${UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS}`,
+        'HttpOnly',
+        'Secure',
+        'SameSite=Lax',
+      ],
     });
+    expect(transactionExp(deployedParsed.value)).toBe(
+      startedAtSeconds + UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS
+    );
+
+    mockEmailChallengeLifetime.seconds = 1234;
+    const overridden = startBrowserSignIn(setup, '/profile');
+    const overriddenParsed = parseSetCookie(overridden.setCookie);
+    expect(overriddenParsed.attributes).toContain('Max-Age=1234');
+    expect(transactionExp(overriddenParsed.value)).toBe(startedAtSeconds + 1234);
   });
 
   test('an unsafe return path returns to /', async () => {
@@ -782,10 +814,7 @@ describe('completeBrowserSignIn', () => {
     ).toMatchObject({ kind: 'failed', reason: 'exchange_failed', code: 'malformed_response' });
 
     const other = createFakeUts(await generateKiloWebTestKey());
-    const wrongKey = browserSessionSetup(
-      { UTS_BROWSER_SESSIONS: 'on', UTS_KILO_WEB_CLIENT_KEY: key.privateJwk },
-      other.fetch
-    );
+    const wrongKey = browserSessionSetup({ UTS_KILO_WEB_CLIENT_KEY: key.privateJwk }, other.fetch);
     if (wrongKey === null) throw new Error('expected a setup');
     const pendingOther = start();
     const challenge = createHash('sha256').update(pendingOther.verifier).digest('base64url');
@@ -1017,7 +1046,7 @@ describe('readBrowserSession, touch and end', () => {
     const { sessionCookie } = await signIn();
     let attempts = 0;
     const configured = browserSessionSetup(
-      { UTS_BROWSER_SESSIONS: 'on', UTS_KILO_WEB_CLIENT_KEY: key.privateJwk },
+      { UTS_KILO_WEB_CLIENT_KEY: key.privateJwk },
       async (input, init) => {
         const response = await uts.fetch(input, init);
         if (input !== `${uts.issuer}/account/browser-sessions/end-all`) return response;
@@ -1668,10 +1697,24 @@ describe('browser session token coalescing', () => {
       .spyOn(setup.client, 'mintAccountTokenWithDeadline')
       .mockImplementation(async (_handle, target) => {
         const exp = Math.floor(Date.now() / 1000) + 600;
-        const token = await signToken(target.scope, exp, target.org, target.cloudSession);
+        const token = await signToken(
+          target.scope,
+          exp,
+          target.org,
+          target.cloudSession,
+          target.revokeKid,
+          target.recoveryClear
+        );
         return { kind: 'ok', value: { token, sessionDeadline: session.expires_at } };
       });
-    async function signToken(scope: string, exp: number, org?: string, cloudSession?: string) {
+    async function signToken(
+      scope: string,
+      exp: number,
+      org?: string,
+      cloudSession?: string,
+      revokeKid?: string,
+      recoveryClear?: { subject: string; operation_id: string }
+    ) {
       return new SignJWT({
         ...fixtureBrowserMintClaims({
           scope,
@@ -1690,7 +1733,21 @@ describe('browser session token coalescing', () => {
                 nonce: '0'.repeat(32),
               },
             }
-          : {}),
+          : scope === 'uts:keys.revoke-kid' && revokeKid !== undefined
+            ? {
+                decision_binding: {
+                  action: 'revoke_kid',
+                  kid: revokeKid,
+                },
+              }
+            : scope === 'uts:recovery.clear' && recoveryClear !== undefined
+              ? {
+                  decision_binding: {
+                    action: 'recovery_clear',
+                    ...recoveryClear,
+                  },
+                }
+              : {}),
       })
         .setProtectedHeader({ alg: 'HS256' })
         .sign(new Uint8Array(32));
@@ -1829,7 +1886,19 @@ describe('browser session token coalescing', () => {
     'internal-read-proxy:staff.manage',
   ])('does not coalesce or reuse sensitive scope %s', async scope => {
     const { input, mint } = await mintFixture();
-    const invoke = () => mintFromRequestSession({ ...input, target: { scope } });
+    const target =
+      scope === 'uts:keys.revoke-kid'
+        ? { scope, revokeKid: `uts-token-07-${'A'.repeat(43)}` }
+        : scope === 'uts:recovery.clear'
+          ? {
+              scope,
+              recoveryClear: {
+                subject: 'oauth/quarantined-1',
+                operation_id: '6f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e',
+              },
+            }
+          : { scope };
+    const invoke = () => mintFromRequestSession({ ...input, target });
     const [first, second] = await Promise.all([invoke(), invoke()]);
     expect(first.kind).toBe('issued');
     expect(second.kind).toBe('issued');

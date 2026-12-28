@@ -7,6 +7,7 @@ import { z } from 'zod';
 import type { AgentBoardState } from './agent-board';
 import type { BackgroundActivityState } from './background-activity';
 import type { SessionSnapshotFailure } from './snapshot-page';
+import type { AutoCommitPushStatus } from '@kilocode/app-shared/cloud-agent';
 import type { Part, QuestionInfo, Message } from '@kilocode/app-shared/opencode';
 import type {
   SessionInfo,
@@ -225,7 +226,7 @@ export type ServiceEvent =
       commitMessage?: string | undefined;
       userMessageId?: string | undefined;
       committedAt?: string | undefined;
-      pushStatus?: 'pushed' | 'failed' | 'not_attempted' | 'unknown' | undefined;
+      pushStatus?: AutoCommitPushStatus | undefined;
       commitMessageTruncated?: boolean | undefined;
       timestamp?: string | undefined;
     }
@@ -752,7 +753,7 @@ function normalizeInnerEvent(eventType: string, data: unknown): NormalizedEvent 
         messageId,
         executionId,
         ...(r.data.delivery !== undefined && { delivery: r.data.delivery }),
-        ...(typeof r.data['accepted'] === 'boolean' && { accepted: r.data['accepted'] }),
+        ...(r.data.accepted !== undefined && { accepted: r.data.accepted }),
         error,
         reason,
         attempts,

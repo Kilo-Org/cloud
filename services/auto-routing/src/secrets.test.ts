@@ -9,6 +9,7 @@ const NAMES: AutoRoutingSecretName[] = [
   'O11Y_CF_AE_API_TOKEN',
   'NEXTAUTH_SECRET',
   'AUTO_ROUTING_DECISION_SECRET',
+  'AI_GATEWAY_PROVIDER_API_KEY',
 ];
 const ETAG = '"0123456789abcdef"';
 
@@ -54,6 +55,18 @@ describe('readAutoRoutingSecret', () => {
         'OPENROUTER_API_KEY'
       )
     ).rejects.toBeInstanceOf(SecretUnavailableError);
+  });
+
+  it('still serves the other secrets while the regional classifier key is missing', async () => {
+    const sts = stsBinding(
+      okBundle({ OPENROUTER_API_KEY: 'sk-or' }, ['AI_GATEWAY_PROVIDER_API_KEY'])
+    );
+    await expect(
+      readAutoRoutingSecret(
+        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding },
+        'OPENROUTER_API_KEY'
+      )
+    ).resolves.toBe('sk-or');
   });
 
   it('fails closed without the STS binding', async () => {

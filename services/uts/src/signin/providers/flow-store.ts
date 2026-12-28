@@ -1,3 +1,4 @@
+import { UTS_SIGN_IN_FLOW_LIFETIME_SECONDS } from '@kilocode/uts-contracts';
 import { and, eq, gt, inArray, lt, sql } from 'drizzle-orm';
 import type { UtsDb } from '../../db/client';
 import { accounts, browserSessions, gatePasses, signInFlows, signInMethods } from '../../db/schema';
@@ -27,9 +28,11 @@ import {
   signInWithMethod,
   ssoDomain,
 } from '../identity-settlement';
+import { lockReplacedSession } from '../../bff/session-end';
 import { auditSessionGateRefusal, liveBrowserSession } from '../passkey/store';
 import { claimAccountDeniedAudit } from '../rate-store';
 import { writeSignInAudit } from '../store-effects';
+import { loggedOutUpstream } from './backchannel-logout-markers';
 import type {
   ClaimWebLinkInput,
   ClaimWebLinkResult,
@@ -123,15 +126,14 @@ export type SsoConnectionCard = {
 };
 
 /**
- * The card of an IdP-initiated sign-in's connection: a live connection whose organization's
- * policy the authority serves, with a WorkOS organization and at least one verified domain.
- * Undefined for a connection this issuer must not offer.
+ * The card of an IdP-initiated sign-in's connection from an authority already read: a live
+ * connection whose organization's policy the authority serves, with a WorkOS organization and at
+ * least one verified domain. Undefined for a connection this issuer must not offer.
  */
-export async function ssoConnectionCard(
-  sso: SsoAuthority,
-  connectionId: string
-): Promise<SsoConnectionCard | undefined> {
-  const authority = await ssoAuthorityForConnection(sso, connectionId);
+export function ssoConnectionCardOf(
+  connectionId: string,
+  authority: OrgAuthority
+): SsoConnectionCard | undefined {
   if (
     authority.kind !== 'ok' ||
     authority.verifiedDomains.length === 0 ||
@@ -144,6 +146,17 @@ export async function ssoConnectionCard(
     domains: [...authority.verifiedDomains].sort(),
     appOrganizationId: authority.appOrganizationId,
   };
+}
+
+/**
+ * The card of an IdP-initiated sign-in's connection, read live from the authority. Undefined for a
+ * connection this issuer must not offer.
+ */
+export async function ssoConnectionCard(
+  sso: SsoAuthority,
+  connectionId: string
+): Promise<SsoConnectionCard | undefined> {
+  return ssoConnectionCardOf(connectionId, await ssoAuthorityForConnection(sso, connectionId));
 }
 
 /**
@@ -314,7 +327,7 @@ export async function startFlow(
     values (${bytes(input.stateHash)}, ${input.provider}, ${bytes(input.binderHash)}, ${input.intent.kind === 'sign_in' ? 'sign_in' : 'link'},
       ${sessionId}, ${gatePassId}, ${connection?.workosConnectionId ?? null},
       ${connection?.workosOrganizationId ?? null}, ${connection?.appOrganizationId ?? null},
-      ${null}, ${input.returnTo}, now() + interval '10 minutes')
+      ${null}, ${input.returnTo}, now() + make_interval(secs => ${UTS_SIGN_IN_FLOW_LIFETIME_SECONDS}))
   `);
   return { outcome: 'started', workosConnectionId: connection?.workosConnectionId ?? null };
 }
@@ -373,10 +386,12 @@ export async function readFlow(
       connection: f.workosConnectionId,
       organization: f.workosOrganizationId,
       appOrganizationId: f.appOrganizationId,
+      createdAt: f.createdAt,
     })
     .from(f)
     .where(liveFlow(state, binder, provider));
-  return flow ?? null;
+  if (flow === undefined) return null;
+  return { ...flow, startedAt: new Date(flow.createdAt) };
 }
 
 /**
@@ -509,8 +524,37 @@ export async function completeFlow(
       linkSessionId: f.linkSessionId,
       gatePassId: f.gatePassId,
       activation: f.selectedSsoActivation,
+      createdAt: f.createdAt,
     });
   if (!flow) return { outcome: 'invalid_state' };
+  // Before any account lock, as `applyBackchannelLogout` takes these locks first too. A logout that
+  // waits for them reads the session this transaction commits; one that already ran refuses it. A
+  // link opens no session, so a logout does not concern it.
+  if (
+    provider === 'openai' &&
+    flow.intent === 'sign_in' &&
+    identity.issuer !== undefined &&
+    identity.profile !== undefined &&
+    (await loggedOutUpstream(tx, {
+      issuer: identity.issuer,
+      clientId: identity.profile.clientId,
+      subject: identity.subject,
+      sid: identity.sid ?? null,
+      startedAt: flow.createdAt,
+    }))
+  )
+    return { outcome: 'invalid_state' };
+
+  // After `loggedOutUpstream` and before any account or session lock: matches
+  // `applyBackchannelLogout`'s `(bcl-sid, bcl-sub) -> subject -> accounts` lock order so a
+  // concurrent OpenAI logout cannot deadlock against a re-authenticating browser session.
+  if (flow.intent !== 'link') {
+    await lockReplacedSession(
+      tx,
+      input.replacedSessionTokenHash,
+      input.sso ?? { checkedAccountId: null }
+    );
+  }
 
   // An automatic device renewal is bound in its own stored return path, so no browser cookie
   // can drop the binding. The initiating session must still be the request's live one, and the
@@ -534,7 +578,8 @@ export async function completeFlow(
           eq(browserSessions.tokenHash, bytes(input.currentSessionTokenHash)),
           eq(browserSessions.status, 'active'),
           gt(browserSessions.idleExpiresAt, now),
-          gt(browserSessions.expiresAt, now)
+          gt(browserSessions.expiresAt, now),
+          subjectNotRevoked(tx, browserSessions.accountId, browserSessions.createdAt)
         )
       )
       .for('update');
@@ -587,38 +632,16 @@ export async function completeFlow(
   if (flow.intent === 'link') {
     if (flow.linkSessionId === null || flow.gatePassId === null)
       throw new Error('a link flow has no session or pass');
-    const b = browserSessions;
     const [candidate] = await tx
-      .select({ accountId: b.accountId })
-      .from(b)
-      .where(eq(b.id, flow.linkSessionId));
+      .select({ accountId: browserSessions.accountId })
+      .from(browserSessions)
+      .where(eq(browserSessions.id, flow.linkSessionId));
     if (!candidate) return { outcome: 'no_session', returnTo };
     // Lock the account, then re-read the linking session FOR SHARE under the lock with the
     // subject-revocation predicate: a sign-out or revocation between the flow's start and
     // this completion must not let the linked method land afterward.
     if (!(await lockAccount(tx, candidate.accountId))) return { outcome: 'no_session', returnTo };
-    const [live] = await tx
-      .select({
-        id: b.id,
-        accountId: b.accountId,
-        importedAt: accounts.importedAt,
-        ssoConnectionId: b.ssoConnectionId,
-        ssoOrganizationId: b.ssoOrganizationId,
-      })
-      .from(b)
-      .innerJoin(accounts, eq(accounts.id, b.accountId))
-      .where(
-        and(
-          eq(b.id, flow.linkSessionId),
-          eq(b.accountId, candidate.accountId),
-          eq(b.status, 'active'),
-          gt(b.idleExpiresAt, now),
-          gt(b.expiresAt, now),
-          eq(accounts.status, 'active'),
-          subjectNotRevoked(tx, b.accountId, b.createdAt)
-        )
-      )
-      .for('share');
+    const live = await liveLinkSession(tx, flow.linkSessionId, candidate.accountId);
     if (!live) return { outcome: 'no_session', returnTo };
     const sessionSso = input.sessionSso;
     if (sessionSso !== undefined && live.ssoConnectionId !== null) {

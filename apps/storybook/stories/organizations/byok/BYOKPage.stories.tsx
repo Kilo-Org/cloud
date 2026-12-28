@@ -1,14 +1,14 @@
 import { useState, type ReactNode } from 'react';
 import { useQueryClient, type DataTag } from '@tanstack/react-query';
 import type { Meta, StoryObj } from '@storybook/nextjs';
-import { fn } from 'storybook/test';
+import { fn, screen, userEvent, within } from 'storybook/test';
 import { useRouter, useSearchParams } from '@storybook/nextjs/navigation.mock';
 import { useTRPC } from '@/lib/trpc/utils';
 import { ConfirmProvider } from '@/components/ui/confirm';
 import { RoleTestingProvider } from '@/contexts/RoleTestingContext';
 import { PageTitleProvider, usePageTitle } from '@/contexts/PageTitleContext';
 import { BYOKContent } from '@/components/organizations/BYOKContent';
-import PersonalBYOKPage from '@/app/(app)/byok/page';
+import { PersonalBYOKPageClient } from '@/app/(app)/byok/PersonalBYOKPageClient';
 import { mockOrganization } from '../../../src/mockData/organizations';
 
 type Trpc = ReturnType<typeof useTRPC>;
@@ -16,7 +16,7 @@ type QueryData<Key> = Key extends DataTag<unknown, infer Data, unknown> ? Data :
 type Outputs = {
   byok: {
     list: QueryData<ReturnType<Trpc['byok']['list']['queryKey']>>;
-    listSupportedModels: QueryData<ReturnType<Trpc['byok']['listSupportedModels']['queryKey']>>;
+    listModelDetails: QueryData<ReturnType<Trpc['byok']['listModelDetails']['queryKey']>>;
   };
   models: { selectorList: QueryData<ReturnType<Trpc['models']['selectorList']['queryKey']>> };
   claudeBilling: { status: QueryData<ReturnType<Trpc['claudeBilling']['status']['queryKey']>> };
@@ -64,9 +64,45 @@ const keys: Outputs['byok']['list'] = [
   },
 ];
 
-const supportedModels: Outputs['byok']['listSupportedModels'] = {
-  anthropic: ['anthropic/claude-sonnet-5.5', 'anthropic/claude-haiku-5.5'],
-  openai: ['openai/gpt-6.1-terra', 'openai/gpt-6-luna'],
+function testableModel(
+  id: string,
+  name: string,
+  keyTest: 'default' | 'supported' = 'supported'
+): Outputs['byok']['listModelDetails'][string][number] {
+  return { id, name, costTracking: true, keyTest };
+}
+
+const supportedModels: Outputs['byok']['listModelDetails'] = {
+  anthropic: [
+    testableModel('anthropic/claude-sonnet-5.5', 'Claude Sonnet 5.5'),
+    testableModel('anthropic/claude-haiku-5.5', 'Claude Haiku 5.5', 'default'),
+  ],
+  bedrock: [
+    { id: 'amazon/nova-embed', name: 'Nova Embed, embeddings', costTracking: true },
+    testableModel('amazon/nova-micro-v1', 'Amazon: Nova Micro 1.0', 'default'),
+    testableModel('anthropic/claude-haiku-5.5', 'Anthropic: Claude Haiku 5.5'),
+    testableModel('anthropic/claude-sonnet-5.5', 'Anthropic: Claude Sonnet 5.5'),
+  ],
+  openai: [
+    testableModel('openai/gpt-6-luna', 'GPT-6 Luna', 'default'),
+    testableModel('openai/gpt-6.1-terra', 'GPT-6.1 Terra'),
+  ],
+};
+
+const prefixedModels: Outputs['byok']['listModelDetails'] = {
+  ...supportedModels,
+  'opencode-go': [
+    testableModel('opencode-go/claude-haiku-5-5', 'Claude Haiku 5.5', 'default'),
+    testableModel('opencode-go/deepseek-v4-pro', 'DeepSeek V4 Pro'),
+    testableModel('opencode-go/glm-5.2', 'GLM-5.2'),
+  ].map(model => ({ ...model, costTracking: false })),
+};
+
+const catalogModeModels: Outputs['byok']['listModelDetails'] = {
+  'opencode-go': [
+    testableModel('anthropic/claude-haiku-5.5', 'Claude Haiku 5.5', 'default'),
+    testableModel('z-ai/glm-5.2', 'GLM-5.2'),
+  ].map(model => ({ ...model, costTracking: false })),
 };
 
 function modelEntry(id: string, name: string): Outputs['models']['selectorList']['data'][number] {
@@ -126,8 +162,27 @@ function SeededQueries({
   useState(() => {
     const scope = { organizationId };
     queryClient.setQueryData(trpc.byok.list.queryKey(organizationId ? scope : {}), keys);
-    queryClient.setQueryData(trpc.byok.listSupportedModels.queryKey(), supportedModels);
-    queryClient.setQueryData(trpc.byok.listCatalogModeSupportedModels.queryKey(), supportedModels);
+    queryClient.setQueryData(
+      trpc.byok.listModelDetails.queryKey({ catalogMode: false }),
+      prefixedModels
+    );
+    queryClient.setQueryData(
+      trpc.byok.listModelDetails.queryKey({ catalogMode: true }),
+      catalogModeModels
+    );
+    queryClient.setQueryData(
+      trpc.byok.listConnectionModels.queryKey({ connection: 'claude' }),
+      supportedModels.anthropic.map(model => ({ ...model, costTracking: false }))
+    );
+    queryClient.setQueryData(trpc.byok.listConnectionModels.queryKey({ connection: 'chatgpt' }), [
+      ...supportedModels.openai.map(model => ({ ...model, costTracking: false, available: true })),
+      {
+        id: 'openai/gpt-5.6-luna-pro',
+        name: 'GPT-5.6 Luna Pro',
+        costTracking: false,
+        available: false,
+      },
+    ]);
     queryClient.setQueryData(
       trpc.byok.privateProvidersEnabled.queryKey(organizationId ? scope : {}),
       false
@@ -213,8 +268,55 @@ export const Personal: Story = {
   render: () => (
     <PageShell>
       <SeededQueries fallbackEnabled>
-        <PersonalBYOKPage />
+        <PersonalBYOKPageClient />
       </SeededQueries>
     </PageShell>
   ),
+};
+
+async function openAddKeyDialog(canvasElement: HTMLElement, provider = 'OpenCode Go') {
+  const page = within(canvasElement.ownerDocument.body);
+  await userEvent.click(await page.findByRole('button', { name: 'Add Key' }));
+  await userEvent.click(await page.findByRole('combobox', { name: 'Provider' }));
+  await userEvent.click(await page.findByRole('option', { name: provider }));
+  return page;
+}
+
+export const AddKeyCatalogModelIds: Story = {
+  ...OrganizationOwner,
+  play: async ({ canvasElement }) => {
+    await openAddKeyDialog(canvasElement);
+  },
+};
+
+export const AddKeyProviderModelIds: Story = {
+  ...OrganizationOwner,
+  play: async ({ canvasElement }) => {
+    const page = await openAddKeyDialog(canvasElement);
+    await userEvent.click(await page.findByRole('switch', { name: 'Use Kilo catalog model IDs' }));
+  },
+};
+
+export const AddKeyTestModel: Story = {
+  ...OrganizationOwner,
+  play: async ({ canvasElement }) => {
+    const page = await openAddKeyDialog(canvasElement, 'AWS Bedrock');
+    await userEvent.click(await page.findByRole('combobox', { name: /^Test model/ }));
+  },
+};
+
+export const AddKeyWithoutModels: Story = {
+  ...OrganizationOwner,
+  play: async ({ canvasElement }) => {
+    await openAddKeyDialog(canvasElement, 'Cohere');
+  },
+};
+
+export const TestStoredKey: Story = {
+  ...OrganizationOwner,
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    await userEvent.click(await page.findByRole('button', { name: 'Test Anthropic API key' }));
+    await screen.findByRole('dialog');
+  },
 };

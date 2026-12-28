@@ -1,3 +1,4 @@
+import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { useQuery } from '@tanstack/react-query';
 
 import { useAuth } from '@/lib/auth/auth-context';
@@ -7,12 +8,11 @@ import { useTRPC } from '@/lib/trpc';
 
 import { deriveGateSettled } from './agent-push-preference';
 
-/**
- * The same cache keys the Notifications settings screen reads, so both surfaces
- * share one permission read and one device-token read.
- */
-const permissionQueryKey = ['notificationPermission'] as const;
+/** The single cache key every surface reads and invalidates for OS permission. */
+export const NOTIFICATION_PERMISSION_QUERY_KEY = ['notificationPermission'] as const;
 const deviceTokenQueryKey = ['devicePushToken'] as const;
+
+export type PushTokenEntry = inferRouterOutputs<MobileRouter>['user']['getMyPushTokens'][number];
 
 export type NotificationMasterGate = Readonly<{
   /** No answer yet: do not render an enabled/disabled claim. */
@@ -29,6 +29,19 @@ export type NotificationMasterGate = Readonly<{
   permissionGranted: boolean;
   /** OS permission granted and this device's token is registered on the account. */
   pushEnabled: boolean;
+  /** The OS permission read's pending state, for the settings retry and skeleton. */
+  permissionLoading: boolean;
+  /** The OS permission read failed, keeping the settled-off presentation with retry. */
+  permissionError: boolean;
+  refetchPermission: () => Promise<void>;
+  /** This device's current push token, or null before one is minted. */
+  deviceToken: string | null;
+  deviceTokenError: boolean;
+  refetchDeviceToken: () => Promise<void>;
+  pushTokensError: boolean;
+  refetchPushTokens: () => Promise<void>;
+  /** The push-token cache key mutations invalidate and optimistically update. */
+  pushTokensQueryKey: readonly unknown[];
 }>;
 
 /**
@@ -36,6 +49,11 @@ export type NotificationMasterGate = Readonly<{
  * account holds. The settings screen's master switch is the same pair, so a
  * screen that says "push is off" and the switch that turns it back on cannot
  * disagree.
+ *
+ * This hook is the single source of truth for the gate's queries, cache keys,
+ * offline-settling policy, and derived registration state. Every read settles
+ * while offline so neither the settings screen nor notification history stays
+ * on its skeleton when the online manager disagrees with reachability.
  *
  * A permission read that fails counts as not granted, which is what
  * `deriveGateSettled` short-circuits on: the token queries are irrelevant to a
@@ -46,8 +64,9 @@ export function useNotificationMasterGate(): NotificationMasterGate {
   const { hasSession } = useAuth();
 
   const permission = useQuery({
-    queryKey: permissionQueryKey,
+    queryKey: NOTIFICATION_PERMISSION_QUERY_KEY,
     queryFn: async () => (await getNotificationPermissionStatus()) === 'granted',
+    ...SETTLE_WHILE_OFFLINE,
   });
   const permissionGranted = permission.data === true;
 
@@ -55,9 +74,11 @@ export function useNotificationMasterGate(): NotificationMasterGate {
     queryKey: deviceTokenQueryKey,
     queryFn: getDevicePushToken,
     enabled: permissionGranted,
+    ...SETTLE_WHILE_OFFLINE,
   });
+  const pushTokenOptions = trpc.user.getMyPushTokens.queryOptions();
   const pushTokens = useQuery({
-    ...trpc.user.getMyPushTokens.queryOptions(),
+    ...pushTokenOptions,
     enabled: hasSession,
     // The history screen waits for this gate, so a paused read would hold its
     // content behind a gate that never answers.
@@ -83,5 +104,20 @@ export function useNotificationMasterGate(): NotificationMasterGate {
       (!permissionGranted || (pushTokens.isSuccess && deviceToken.isSuccess)),
     permissionGranted,
     pushEnabled: permissionGranted && serverRegistered,
+    permissionLoading: permission.isLoading,
+    permissionError: permission.isError,
+    refetchPermission: async () => {
+      await permission.refetch();
+    },
+    deviceToken: registeredToken,
+    deviceTokenError: deviceToken.isError,
+    refetchDeviceToken: async () => {
+      await deviceToken.refetch();
+    },
+    pushTokensError: pushTokens.isError,
+    refetchPushTokens: async () => {
+      await pushTokens.refetch();
+    },
+    pushTokensQueryKey: pushTokenOptions.queryKey,
   };
 }

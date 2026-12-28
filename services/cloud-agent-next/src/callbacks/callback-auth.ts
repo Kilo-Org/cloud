@@ -11,6 +11,16 @@ import {
   STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBACK,
 } from '@kilocode/sts-contracts';
 import { readStsToken, type StsTokenUnavailableReason } from '@kilocode/worker-utils/sts-sender';
+import {
+  CALLBACK_CAPABILITY_EXPIRY_HEADER,
+  CALLBACK_CAPABILITY_HEADER,
+  CALLBACK_CAPABILITY_PATTERN,
+} from '@kilocode/worker-utils';
+import {
+  SECURITY_ANALYSIS_ATTEMPT_PROOF_HEADER_LOWER,
+  SECURITY_ANALYSIS_WEB_CALLBACK_PATH_PATTERN,
+  SECURITY_CALLBACK_TOKEN_HEADER_LOWER,
+} from '@kilocode/worker-utils/security-callback-binding';
 import type { CallbackJob, CallbackTarget } from './types.js';
 
 export type CallbackSenderAuthEnv = StsBrokerEnv & {
@@ -18,10 +28,6 @@ export type CallbackSenderAuthEnv = StsBrokerEnv & {
   STS?: MintBinding;
   SECURITY_AUTO_ANALYSIS?: Pick<Fetcher, 'fetch'>;
 };
-
-const WEBHOOK_CAPABILITY_HEADER = 'x-webhook-callback-capability';
-const WEBHOOK_CAPABILITY_EXPIRY = 'x-webhook-callback-capability-expires-at';
-const WEBHOOK_CAPABILITY_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
 /**
  * A Kilo service route that receives this Worker's execution callbacks. `legacyHeaders` name the
@@ -60,9 +66,9 @@ export const CALLBACK_ROUTES: readonly CallbackRoute[] = [
   {
     ...STS_WEB_SECURITY_ANALYSIS_CALLBACK,
     origin: 'https://app.kilo.ai',
-    path: /^\/api\/internal\/security-analysis-callback\/[^/]+$/,
-    legacyHeaders: ['x-callback-token'],
-    webProofHeader: 'x-security-analysis-attempt-proof',
+    path: SECURITY_ANALYSIS_WEB_CALLBACK_PATH_PATTERN,
+    legacyHeaders: [SECURITY_CALLBACK_TOKEN_HEADER_LOWER],
+    webProofHeader: SECURITY_ANALYSIS_ATTEMPT_PROOF_HEADER_LOWER,
   },
   {
     ...STS_WEB_CODE_REVIEW_AGENT_CALLBACK,
@@ -126,16 +132,16 @@ export function selectWebhookCallbackAuth(
   let expiresAt = 0;
   for (const [name, value] of Object.entries(target.headers ?? {})) {
     switch (name.toLowerCase()) {
-      case WEBHOOK_CAPABILITY_HEADER:
+      case CALLBACK_CAPABILITY_HEADER:
         capability = value;
         break;
-      case WEBHOOK_CAPABILITY_EXPIRY:
+      case CALLBACK_CAPABILITY_EXPIRY_HEADER:
         expiresAt = Number(value);
         break;
     }
   }
   return capability !== undefined &&
-    WEBHOOK_CAPABILITY_PATTERN.test(capability) &&
+    CALLBACK_CAPABILITY_PATTERN.test(capability) &&
     Number.isSafeInteger(expiresAt) &&
     expiresAt > Date.now()
     ? 'sts'
@@ -165,7 +171,7 @@ export async function callbackAuth(
   const webhookAuth = isWebhook ? pinnedWebhookAuth : undefined;
   if (isWebhook) {
     for (const name in stored) {
-      if (name.toLowerCase() === WEBHOOK_CAPABILITY_EXPIRY) delete stored[name];
+      if (name.toLowerCase() === CALLBACK_CAPABILITY_EXPIRY_HEADER) delete stored[name];
     }
   }
   if (isWebhook && production && webhookAuth !== 'sts') {
@@ -179,7 +185,7 @@ export async function callbackAuth(
     let hasLegacyToken = false;
     for (const name in stored) {
       const lower = name.toLowerCase();
-      if (lower === 'authorization' || lower === WEBHOOK_CAPABILITY_HEADER) delete stored[name];
+      if (lower === 'authorization' || lower === CALLBACK_CAPABILITY_HEADER) delete stored[name];
       else if (route.legacyHeaders.includes(lower) && stored[name]) hasLegacyToken = true;
     }
     return hasLegacyToken

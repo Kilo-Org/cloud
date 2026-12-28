@@ -1,8 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { buildItems } from '@/lib/pr-review/diff/pr-diff-list-builder';
 import { type BuildItemsArgs, type ListItem } from '@/lib/pr-review/diff/pr-diff-list-items';
 import { type PrReviewFile } from '@/lib/pr-review/diff/pr-review-file-types';
+
+const work = vi.hoisted(() => ({ language: 0 }));
+vi.mock('@/lib/pr-review/diff/highlight', () => ({
+  languageForPath: () => {
+    work.language += 1;
+    return 'typescript';
+  },
+}));
 
 type FilePatchMissingItem = Extract<ListItem, { kind: 'file-patch-missing' }>;
 
@@ -41,7 +49,6 @@ function baseArgs(overrides: Partial<BuildItemsArgs> = {}): BuildItemsArgs {
     files: [],
     expanded: {},
     expandedContext: {},
-    viewed: () => false,
     headSha: 'abc',
     owner: 'owner',
     repo: 'repo',
@@ -293,6 +300,28 @@ describe('buildItems trailing gap totalLines', () => {
     expect(separatorFor(items, 1)).toMatchObject({
       state: 'partial',
       context: { startLine: 9, endLine: 9 },
+    });
+  });
+});
+
+describe('buildItems per-file slice caching', () => {
+  it('rebuilds only the changed file slice on single-file state updates', () => {
+    const a = makeFile(singleHunkPatch, 'a.ts');
+    const b = makeFile(singleHunkPatch, 'b.ts');
+    work.language = 0;
+    const first = buildItems(baseArgs({ files: [a, b], expanded: { 'a.ts': true, 'b.ts': true } }));
+    expect(work.language).toBe(2);
+    const aHeader = first.find(i => i.kind === 'file-header' && i.file === a);
+    const aLine = first.find(i => i.kind === 'diff-line' && i.filePath === 'a.ts');
+    work.language = 0;
+    const second = buildItems(
+      baseArgs({ files: [a, b], expanded: { 'a.ts': true, 'b.ts': false } })
+    );
+    expect(work.language).toBe(0);
+    expect(second.find(i => i.kind === 'file-header' && i.file === a)).toBe(aHeader);
+    expect(second.find(i => i.kind === 'diff-line' && i.filePath === 'a.ts')).toBe(aLine);
+    expect(second.find(i => i.kind === 'file-header' && i.file === b)).toMatchObject({
+      expanded: false,
     });
   });
 });

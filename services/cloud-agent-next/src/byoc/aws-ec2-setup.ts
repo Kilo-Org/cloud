@@ -1,6 +1,16 @@
-import { decryptKeyedEnvelope, decryptWithPrivateKey } from '@kilocode/encryption';
+import {
+  assertEncryptedEnvelope,
+  decryptKeyedEnvelope,
+  decryptWithPrivateKey,
+  EncryptionConfigurationError,
+  GcpKmsAuthError,
+  GcpKmsConfigurationError,
+  GcpKmsTransientError,
+  type AnyEncryptedEnvelope,
+} from '@kilocode/encryption';
 import {
   awsEc2ConfigurationEnvelope,
+  awsEc2PutSecretAad,
   awsEc2SetupEnvelope,
   awsEc2SetupIntentSchema,
   type AwsEc2SetupIntent,
@@ -15,10 +25,10 @@ import {
   type AwsEc2ByocConfiguration,
 } from '@kilocode/worker-utils/aws-ec2';
 import { createAwsEc2Client, type AwsEc2Address } from '@kilocode/worker-utils/aws-ec2-client';
+import { awsRoleArnAccountId } from '@kilocode/worker-utils/aws-byoc';
 import type { AwsStack } from '@kilocode/worker-utils/aws-cloudformation';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { logger } from '../logger.js';
-import { readCloudAgentNextSecret } from '../secrets.js';
 import type {
   AwsProxyStatus,
   AwsSetupValidation,
@@ -29,13 +39,21 @@ import {
   networkSecretInputSchema,
   type AwsNetworkSecretRef,
 } from '@kilocode/worker-utils/network-secrets';
+import { doCapabilityArgs } from '../do-capability.js';
 import type { Env } from '../types.js';
 import { generateSandboxCredential } from '../sandbox-control/credential.js';
 import {
+  AWS_EC2_STACK_OUTPUTS,
+  AWS_EC2_STACK_PARAMETERS,
+  AWS_EC2_STACK_PARAMETER_METADATA,
   assertAwsEc2Stack,
   awsEc2TierSupport,
   isApprovedAwsEc2Image,
+  isAwsEc2StackReady,
+  parseAwsEc2StackConfiguration,
   validateAwsEc2Stack,
+  type AwsEc2QuickCreateParameter,
+  type AwsEc2StackParameter,
   type AwsEc2TierSupport,
 } from './aws-ec2-stack.js';
 import { createAwsSetupService } from './aws-setup-service.js';
@@ -44,6 +62,7 @@ import { readAwsBootstrapConfiguration, readAwsKiloRoleArn } from './aws-account
 import { AwsSetupError, ByocAwsProviderError } from './aws-errors.js';
 import { createAwsNetworkSecretWriter } from './aws-network-secret-writer.js';
 import { enrolledByocOwner } from './owner.js';
+import { cloudAgentEnvelopeKeys, openByocEnvelope, type EnvelopeKeys } from '../kms-envelope.js';
 
 function requireAwsSetupEnrollment(env: Env, owner: AwsSetupOwner): void {
   if (
@@ -108,11 +127,11 @@ export async function awsEc2SetupEnrollment(
   }
   try {
     await readAwsEc2Release(env, ctx);
-    const [configuration, privateKey] = await Promise.all([
-      readAwsBootstrapConfiguration(env, ctx).catch(() => undefined),
-      readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY', ctx),
-    ]);
-    return { enrolled: true, available: Boolean(configuration && privateKey) };
+    const configuration = await readAwsBootstrapConfiguration(env, ctx);
+    return {
+      enrolled: true,
+      available: Boolean(configuration && (env.KMS_GCP || env.AGENT_ENV_VARS_PRIVATE_KEY)),
+    };
   } catch {
     return { enrolled: true, available: false };
   }
@@ -162,16 +181,22 @@ function kiloOrigin(env: Env): string {
 function parameters(env: Env, intent: AwsEc2SetupIntent) {
   // Template v2+ bakes per-region AMIs in Mappings so future updates use UsePreviousValue=true.
   const useMappings = intent.release.templateVersion >= 2;
-  return {
-    KiloRoleArn: intent.kiloRoleArn,
-    ExternalId: intent.externalId,
-    InstallationId: intent.installation,
-    HostAmiId: useMappings ? '' : intent.release.imageId,
-    ...(useMappings ? { ProxyAmiId: '' } : {}),
-    KiloOrigin: kiloOrigin(env),
+  const values: Record<AwsEc2QuickCreateParameter, string> = {
+    [AWS_EC2_STACK_PARAMETERS.KiloRoleArn]: intent.kiloRoleArn,
+    [AWS_EC2_STACK_PARAMETERS.ExternalId]: intent.externalId,
+    [AWS_EC2_STACK_PARAMETERS.InstallationId]: intent.installation,
+    [AWS_EC2_STACK_PARAMETERS.HostAmiId]: useMappings ? '' : intent.release.imageId,
+    [AWS_EC2_STACK_PARAMETERS.ProxyAmiId]: '',
+    [AWS_EC2_STACK_PARAMETERS.KiloOrigin]: kiloOrigin(env),
     // Empty creates a new Elastic IP. A customer can pass an existing allocation in the console.
-    EgressAllocationId: '',
+    [AWS_EC2_STACK_PARAMETERS.EgressAllocationId]: '',
   };
+  return Object.fromEntries(
+    Object.entries(values).filter(([name]) => {
+      const metadata = AWS_EC2_STACK_PARAMETER_METADATA[name as AwsEc2StackParameter];
+      return metadata.quickCreate === 'always' || (metadata.quickCreate === 'v2' && useMappings);
+    })
+  ) as Record<AwsEc2QuickCreateParameter, string>;
 }
 
 /**
@@ -184,20 +209,18 @@ export function buildAwsEc2ChangeSetCommand(input: {
   templateUrl: string;
   preservePermissionsBoundary?: boolean;
 }): string {
-  const paramArgs: string[] = [
-    'ParameterKey=KiloRoleArn,UsePreviousValue=true',
-    'ParameterKey=ExternalId,UsePreviousValue=true',
-    'ParameterKey=InstallationId,UsePreviousValue=true',
-    'ParameterKey=KiloOrigin,UsePreviousValue=true',
-    'ParameterKey=EgressAllocationId,UsePreviousValue=true',
-    'ParameterKey=HostAmiId,UsePreviousValue=true',
-    'ParameterKey=ProxyAmiId,UsePreviousValue=true',
-    'ParameterKey=ProxyRelease,UsePreviousValue=true',
-    'ParameterKey=ProxyInstanceType,UsePreviousValue=true',
-    ...(input.preservePermissionsBoundary
-      ? ['ParameterKey=PermissionsBoundaryArn,UsePreviousValue=true']
-      : []),
-  ];
+  const liveParameters = new Set<AwsEc2StackParameter>(
+    input.preservePermissionsBoundary ? [AWS_EC2_STACK_PARAMETERS.PermissionsBoundaryArn] : []
+  );
+  const paramArgs = (Object.keys(AWS_EC2_STACK_PARAMETER_METADATA) as AwsEc2StackParameter[])
+    .filter(name => {
+      const metadata = AWS_EC2_STACK_PARAMETER_METADATA[name];
+      return (
+        metadata.preserveOnUpdate === 'always' ||
+        (metadata.preserveOnUpdate === 'when-set' && liveParameters.has(name))
+      );
+    })
+    .map(name => `ParameterKey=${name},UsePreviousValue=true`);
   return [
     'aws cloudformation create-change-set',
     `--region ${input.region}`,
@@ -227,9 +250,9 @@ export function awsEc2UpdateAvailable(input: {
   if (current.templateVersion < latest.templateVersion) return true;
   if (tierSupport === 'update_required') return true;
   if (latest.templateVersion < 2) return current.imageId !== latest.imageId;
-  const hostOverride = (stack.parameters.HostAmiId ?? '') !== '';
+  const hostOverride = (stack.parameters[AWS_EC2_STACK_PARAMETERS.HostAmiId] ?? '') !== '';
   if (!hostOverride && current.imageId !== latest.imageId) return true;
-  const proxyOverride = (stack.parameters.ProxyAmiId ?? '') !== '';
+  const proxyOverride = (stack.parameters[AWS_EC2_STACK_PARAMETERS.ProxyAmiId] ?? '') !== '';
   return (
     !proxyOverride && currentProxyAmiId !== undefined && currentProxyAmiId !== latest.proxyImageId
   );
@@ -242,7 +265,6 @@ export function awsEc2ControllerRoleArn(
   return `arn:aws:iam::${intent.accountId}:role/kilo-controller-${intent.installation}`;
 }
 
-const COMPLETE_STACK_STATUSES = ['CREATE_COMPLETE', 'UPDATE_COMPLETE', 'UPDATE_ROLLBACK_COMPLETE'];
 /** Statuses that still end in a complete status. Every other status needs the user to act. */
 const ACTIVE_STACK_STATUSES = [
   'REVIEW_IN_PROGRESS',
@@ -253,7 +275,7 @@ const ACTIVE_STACK_STATUSES = [
   'UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS',
 ];
 export function awsSetupStackProgress(status: string): 'complete' | 'in_progress' | 'failed' {
-  if (COMPLETE_STACK_STATUSES.includes(status)) return 'complete';
+  if (isAwsEc2StackReady({ status })) return 'complete';
   return ACTIVE_STACK_STATUSES.includes(status) ? 'in_progress' : 'failed';
 }
 
@@ -267,52 +289,47 @@ export function awsEc2ResourcesFromSetupStack(
   if (progress === 'failed') throw new AwsSetupError('byoc_aws_stack_failed');
   if (progress === 'in_progress') throw new AwsSetupError('byoc_aws_stack_not_ready');
   const pinned = parameters(env, intent);
+  const parsed = parseAwsEc2StackConfiguration({
+    stack,
+    base: {
+      region: 'us-east-1',
+      roleArn,
+      externalId: intent.externalId,
+      stackId: stack.stackId,
+      installation: pinned.InstallationId,
+    },
+    expectedTemplateVersion: intent.release.templateVersion,
+    pins: { imageId: intent.release.imageId },
+  });
+  const hostAmiParameter = stack.parameters[AWS_EC2_STACK_PARAMETERS.HostAmiId];
   const hostAmiParamOk =
     intent.release.templateVersion >= 2
-      ? stack.parameters.HostAmiId === undefined ||
-        stack.parameters.HostAmiId === '' ||
-        stack.parameters.HostAmiId === intent.release.imageId
-      : stack.parameters.HostAmiId === intent.release.imageId;
+      ? hostAmiParameter === undefined ||
+        hostAmiParameter === '' ||
+        hostAmiParameter === intent.release.imageId
+      : hostAmiParameter === intent.release.imageId;
+  const proxyAmiOutput = stack.outputs[AWS_EC2_STACK_OUTPUTS.ProxyAmiId];
   const proxyAmiOk =
     !intent.release.proxyImageId ||
-    stack.outputs.ProxyAmiId === undefined ||
-    stack.outputs.ProxyAmiId === intent.release.proxyImageId;
+    proxyAmiOutput === undefined ||
+    proxyAmiOutput === intent.release.proxyImageId;
   if (
     stack.stackName !== intent.stackName ||
     stack.stackId.split(':')[4] !== intent.accountId ||
-    stack.parameters.KiloRoleArn !== pinned.KiloRoleArn ||
+    stack.parameters[AWS_EC2_STACK_PARAMETERS.KiloRoleArn] !== pinned.KiloRoleArn ||
     !hostAmiParamOk ||
     !proxyAmiOk ||
-    stack.parameters.InstallationId !== pinned.InstallationId ||
-    stack.parameters.KiloOrigin !== pinned.KiloOrigin ||
-    stack.outputs.Provider !== 'aws-ec2' ||
-    stack.outputs.ControllerRoleArn !== roleArn ||
-    stack.outputs.InstallationId !== pinned.InstallationId ||
-    stack.outputs.HostAmiId !== intent.release.imageId
+    stack.parameters[AWS_EC2_STACK_PARAMETERS.InstallationId] !== pinned.InstallationId ||
+    stack.parameters[AWS_EC2_STACK_PARAMETERS.KiloOrigin] !== pinned.KiloOrigin ||
+    (!parsed.ok &&
+      (parsed.failures.includes('provider_mismatch') ||
+        parsed.failures.includes('pinned_output_mismatch')))
   )
     throw new AwsSetupError('byoc_aws_stack_mismatch');
-  if (stack.outputs.TemplateVersion !== String(intent.release.templateVersion))
+  if (!parsed.ok && parsed.failures.includes('template_version_exact_mismatch'))
     throw new AwsSetupError('byoc_aws_stack_outdated');
-  const result = awsEc2ByocConfigurationSchema.safeParse({
-    region: 'us-east-1',
-    roleArn,
-    externalId: intent.externalId,
-    stackId: stack.stackId,
-    bucket: stack.outputs.ArtifactBucket,
-    templateVersion: intent.release.templateVersion,
-    subnetId: stack.outputs.PrivateSubnetId,
-    securityGroupId: stack.outputs.HostSecurityGroupId,
-    imageId: intent.release.imageId,
-    launchTemplateId: stack.outputs.LaunchTemplateId,
-    launchTemplateVersion: Number(stack.outputs.LaunchTemplateVersion),
-    installation: pinned.InstallationId,
-    ...(stack.outputs.EgressAllocationId
-      ? { egressAllocationId: stack.outputs.EgressAllocationId }
-      : {}),
-    ...(stack.outputs.KmsKeyArn ? { kmsKeyArn: stack.outputs.KmsKeyArn } : {}),
-  });
-  if (!result.success) throw new AwsSetupError('byoc_aws_stack_mismatch');
-  return result.data;
+  if (!parsed.ok) throw new AwsSetupError('byoc_aws_stack_mismatch');
+  return parsed.configuration;
 }
 
 /**
@@ -367,24 +384,49 @@ export async function awsEc2SetupValidation<Credentials>(steps: {
   return { state: 'connected', ...(await steps.complete(stack, credentials)) };
 }
 
+/**
+ * Opens one `put_secret` value. A KMS value opens under the request's owner and previous
+ * parameter, so it cannot move to another owner or secret. Only local readers accept legacy
+ * values through the no-AAD RSA path.
+ */
+export async function openAwsEc2PutSecretValue(input: {
+  keys: EnvelopeKeys;
+  owner: AwsSetupOwner;
+  previous: AwsNetworkSecretRef | undefined;
+  sealed: AnyEncryptedEnvelope;
+}): Promise<string> {
+  return networkSecretInputSchema.shape.value.parse(
+    await openByocEnvelope(
+      input.sealed,
+      input.keys,
+      awsEc2PutSecretAad(input.owner, input.previous),
+      (sealed, privateKey) => {
+        assertEncryptedEnvelope(sealed);
+        return decryptWithPrivateKey(sealed, privateKey);
+      }
+    )
+  );
+}
+
 export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext) {
   const transport = createAwsSetupService(env, { ctx });
+  const keys = cloudAgentEnvelopeKeys(env, 'byoc-credentials');
+  /**
+   * A persisted setup or configuration envelope: a KMS envelope opens under the purpose AAD it
+   * was written with, a legacy keyed envelope with the RSA key and the same AAD.
+   */
   async function read(
     envelope: unknown,
     purpose: ReturnType<typeof awsEc2SetupEnvelope>
   ): Promise<unknown> {
-    const key = await readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY', ctx).catch(
-      () => undefined
-    );
-    if (!key) throw new AwsSetupError('byoc_aws_setup_unavailable');
     return JSON.parse(
-      decryptKeyedEnvelope(
-        JSON.stringify(envelope),
-        purpose.scheme,
-        {
-          active: { keyId: purpose.keyId, privateKeyPem: key },
-        },
-        purpose.aad
+      await openByocEnvelope(envelope, keys, purpose.aad, (value, privateKeyPem) =>
+        decryptKeyedEnvelope(
+          JSON.stringify(value),
+          purpose.scheme,
+          { active: { keyId: purpose.keyId, privateKeyPem } },
+          purpose.aad
+        )
       )
     );
   }
@@ -415,7 +457,9 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
   }
   async function readProxyStatus(installation: string): Promise<AwsProxyStatus> {
     try {
-      return await env.AWS_STACK_PROXY.getByName(installation).status();
+      return await env.AWS_STACK_PROXY.getByName(installation).status(
+        ...doCapabilityArgs(env, 'AwsStackProxy', 'status', installation)
+      );
     } catch (error) {
       // A failed status read is not evidence that the proxy disconnected.
       logger
@@ -439,11 +483,16 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
     region: AwsEc2ByocConfiguration['region'],
     accountId: string
   ) {
-    const authorized = await env.AWS_STACK_PROXY.getByName(installation).configure({
-      region,
-      accountId,
-    });
+    const authorized = await env.AWS_STACK_PROXY.getByName(installation).configure(
+      { region, accountId },
+      ...doCapabilityArgs(env, 'AwsStackProxy', 'configure', installation)
+    );
     if (!authorized) throw new AwsSetupError('byoc_aws_setup_changed');
+  }
+  async function disconnectProxy(installation: string) {
+    await env.AWS_STACK_PROXY.getByName(installation).disconnect(
+      ...doCapabilityArgs(env, 'AwsStackProxy', 'disconnect', installation)
+    );
   }
   async function configureDraftProxy(intent: AwsEc2SetupIntent) {
     await configureProxy(intent.installation, 'us-east-1', intent.accountId);
@@ -465,7 +514,7 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
     // The stack assertion maps a pinned allocation drift to a generic stack mismatch. Compare the
     // pin first so the customer gets the actionable egress message.
     const liveAllocation = awsEc2EgressAllocationIdSchema.safeParse(
-      stack.outputs.EgressAllocationId
+      stack.outputs[AWS_EC2_STACK_OUTPUTS.EgressAllocationId]
     );
     if (
       config.egressAllocationId &&
@@ -489,7 +538,8 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
       throw new AwsSetupError('byoc_aws_egress_changed');
     if (
       !address.associationId ||
-      (stack.outputs.ProxyInstanceId && address.instanceId !== stack.outputs.ProxyInstanceId)
+      (stack.outputs[AWS_EC2_STACK_OUTPUTS.ProxyInstanceId] &&
+        address.instanceId !== stack.outputs[AWS_EC2_STACK_OUTPUTS.ProxyInstanceId])
     )
       throw new AwsSetupError('byoc_aws_stack_mismatch');
     return { resolved, allocationId, address };
@@ -522,7 +572,9 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
         ).config,
     });
     if (!proxyConfigured) {
-      await configureProxy(resolved.installation, resolved.region, resolved.roleArn.split(':')[4]);
+      const accountId = awsRoleArnAccountId(resolved.roleArn);
+      if (!accountId) throw new AwsSetupError('byoc_aws_stack_mismatch');
+      await configureProxy(resolved.installation, resolved.region, accountId);
     }
     const pinnedConfig = awsEc2ByocConfigurationSchema.parse({
       ...resolved,
@@ -580,7 +632,7 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
       } catch (error) {
         if (error instanceof AwsSetupError && error.code === 'byoc_aws_stack_failed') {
           try {
-            await env.AWS_STACK_PROXY.getByName(intent.installation).disconnect();
+            await disconnectProxy(intent.installation);
           } catch (cleanupError) {
             // The stack failure stays the user-visible outcome, but its cleanup must be visible.
             logger
@@ -641,7 +693,9 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
         resolve: async () => assertAwsEc2Stack(stack, config),
       });
       const tierSupport = awsEc2TierSupport(stack);
-      const currentProxyAmiId = awsEc2ImageIdSchema.safeParse(stack.outputs.ProxyAmiId).data;
+      const currentProxyAmiId = awsEc2ImageIdSchema.safeParse(
+        stack.outputs[AWS_EC2_STACK_OUTPUTS.ProxyAmiId]
+      ).data;
       const updateAvailable = awsEc2UpdateAvailable({
         stack,
         current: resolved,
@@ -658,11 +712,13 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
       // replacement v2 ProxyInstance to signal before deleting the old instance and ENI. Gate it
       // on a staged migration that releases the old primary ENI while keeping the retained EIP.
       const requiresStagedMigration = resolved.templateVersion < 2 && latest.templateVersion >= 2;
+      const accountId = awsRoleArnAccountId(resolved.roleArn);
+      if (!accountId) throw new AwsSetupError('byoc_aws_stack_mismatch');
       return {
         stackName: stack.stackName,
         stackId: stack.stackId,
         region: resolved.region,
-        accountId: resolved.roleArn.split(':')[4],
+        accountId,
         stackStatus: stack.status,
         ...(stack.lastUpdatedTime ? { lastUpdatedTime: stack.lastUpdatedTime } : {}),
         rolledBack: stack.status === 'UPDATE_ROLLBACK_COMPLETE',
@@ -685,7 +741,9 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
                 region: resolved.region,
                 stackName: stack.stackName,
                 templateUrl,
-                preservePermissionsBoundary: Boolean(stack.parameters.PermissionsBoundaryArn),
+                preservePermissionsBoundary: Boolean(
+                  stack.parameters[AWS_EC2_STACK_PARAMETERS.PermissionsBoundaryArn]
+                ),
               }),
             }
           : {}),
@@ -694,7 +752,7 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
     },
     async disconnect(binding: AwsSetupBinding, envelope: unknown, roleArn: string) {
       const config = await readConfig(binding, envelope, roleArn);
-      await env.AWS_STACK_PROXY.getByName(config.installation).disconnect();
+      await disconnectProxy(config.installation);
       return { disconnected: true as const };
     },
     async putSecret(
@@ -702,16 +760,27 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
       envelope: unknown,
       roleArn: string,
       previous: AwsNetworkSecretRef | undefined,
-      sealed: Parameters<typeof decryptWithPrivateKey>[0]
+      sealed: AnyEncryptedEnvelope
     ): Promise<AwsNetworkSecretRef> {
-      const key = await readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY', ctx).catch(
-        () => undefined
-      );
-      if (!key) throw new AwsSetupError('byoc_aws_setup_unavailable');
       let value: string;
       try {
-        value = networkSecretInputSchema.shape.value.parse(decryptWithPrivateKey(sealed, key));
-      } catch {
+        value = await openAwsEc2PutSecretValue({
+          keys,
+          owner: binding.owner,
+          previous,
+          sealed,
+        });
+      } catch (error) {
+        if (error instanceof AwsSetupError) throw error;
+        // Cloud KMS outages, auth refusals, and missing bindings are ours, not the customer's AWS stack.
+        if (
+          error instanceof GcpKmsTransientError ||
+          error instanceof GcpKmsConfigurationError ||
+          error instanceof EncryptionConfigurationError ||
+          error instanceof GcpKmsAuthError
+        ) {
+          throw new AwsSetupError('byoc_aws_setup_unavailable');
+        }
         throw new AwsSetupError('byoc_aws_secret_unavailable');
       }
       const signal = AbortSignal.timeout(30_000);

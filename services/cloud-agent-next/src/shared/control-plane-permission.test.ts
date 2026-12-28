@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { isInteractiveSessionOrigin } from './control-plane-permission.js';
+import {
+  INTERACTIVE_SESSION_ORIGINS,
+  SANDBOX_INTERACTION_POLICIES,
+  isInteractiveSessionOrigin,
+} from './control-plane-permission.js';
 
 describe('isInteractiveSessionOrigin', () => {
   it('treats the web and desktop clients as interactive', () => {
@@ -16,5 +20,16 @@ describe('isInteractiveSessionOrigin', () => {
     for (const origin of ['code-review', 'security-remediation', 'slack', 'api', undefined]) {
       expect(isInteractiveSessionOrigin(origin)).toBe(false);
     }
+  });
+
+  it('treats every canonical interactive origin as interactive', () => {
+    expect(INTERACTIVE_SESSION_ORIGINS).toEqual(['cloud-agent-web', 'desktop', 'agent-manager']);
+    for (const origin of INTERACTIVE_SESSION_ORIGINS) {
+      expect(isInteractiveSessionOrigin(origin)).toBe(true);
+    }
+  });
+
+  it('keeps the canonical interaction policy vocabulary tagged', () => {
+    expect(SANDBOX_INTERACTION_POLICIES).toEqual(['unattended', 'interactive']);
   });
 });

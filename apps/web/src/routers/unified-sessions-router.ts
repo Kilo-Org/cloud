@@ -3,29 +3,31 @@ import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/i
 import * as z from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { sql, type SQL } from 'drizzle-orm';
-import { TRPCError } from '@trpc/server';
 import { cliSessions, cli_sessions_v2 } from '@kilocode/db/schema';
-import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
 import {
-  admitsSsoPolicy,
-  browserSsoProof,
-  interactiveSsoProof,
-  NO_SSO_PROOF,
-  type EffectiveOrganizationSsoPolicy,
-  type SsoProof,
-} from '@kilocode/app-shared/organizations/sso-policy';
-import { resolveEffectiveOrganizationSsoPolicies } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import {
-  callerRoleFields,
-  selectCallerRoleRows,
-} from '@kilocode/web-shared/lib/organizations/effective-membership';
+  DEFAULT_SESSION_SORT,
+  timestampSessionSortBySchema,
+} from '@kilocode/session-ingest-contracts';
 import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
-
-const PAGE_SIZE = 10;
-const RECENT_DAYS_LIMIT = 200;
+import {
+  resolveAccessibleOrganizationIds,
+  tenantCondition,
+  type AccessibleOrganizationsContext,
+} from './accessible-organizations';
+import {
+  RECENT_DAYS_LIMIT,
+  createdOnPlatformCondition,
+  createdOnPlatformFilter,
+  gitUrlCondition,
+  gitUrlFilter,
+  sessionListLimitSchema,
+  sessionSearchLimitSchema,
+  sessionSearchOffsetSchema,
+  sessionSearchStringSchema,
+} from './session-filters';
 
 type UnifiedSession = {
   session_id: string;
@@ -46,31 +48,25 @@ type UnifiedSession = {
   source: 'v1' | 'v2';
 };
 
-const createdOnPlatformField = z.string().min(1).max(100);
-
 const ListSessionsInputSchema = z.object({
   cursor: z.iso.datetime().optional(),
-  limit: z.number().min(1).max(50).optional().default(PAGE_SIZE),
-  createdOnPlatform: z
-    .union([createdOnPlatformField, z.array(createdOnPlatformField).min(1)])
-    .optional(),
-  orderBy: z.enum(['created_at', 'updated_at']).optional().default('updated_at'),
+  limit: sessionListLimitSchema,
+  createdOnPlatform: createdOnPlatformFilter.optional(),
+  orderBy: timestampSessionSortBySchema.optional().default(DEFAULT_SESSION_SORT),
   organizationId: z.uuid().nullable().optional(),
   includeSubSessions: z.boolean().optional().default(false),
-  gitUrl: z.union([z.string(), z.array(z.string()).min(1)]).optional(),
+  gitUrl: gitUrlFilter.optional(),
   updatedSince: z.iso.datetime().optional(),
 });
 
 const SearchInputSchema = z.object({
-  search_string: z.string().min(1),
-  limit: z.number().min(1).max(50).optional().default(PAGE_SIZE),
-  offset: z.number().min(0).optional().default(0),
-  createdOnPlatform: z
-    .union([createdOnPlatformField, z.array(createdOnPlatformField).min(1)])
-    .optional(),
+  search_string: sessionSearchStringSchema,
+  limit: sessionSearchLimitSchema,
+  offset: sessionSearchOffsetSchema,
+  createdOnPlatform: createdOnPlatformFilter.optional(),
   organizationId: z.uuid().nullable().optional(),
   includeSubSessions: z.boolean().optional().default(false),
-  gitUrl: z.union([z.string(), z.array(z.string()).min(1)]).optional(),
+  gitUrl: gitUrlFilter.optional(),
 });
 
 /**
@@ -92,85 +88,28 @@ function buildScopeFragments(
 
   const fragments: SQL[] = [sql`${table.kilo_user_id} = ${opts.userId}`];
 
-  if (opts.createdOnPlatform) {
-    const platforms = Array.isArray(opts.createdOnPlatform)
-      ? opts.createdOnPlatform
-      : [opts.createdOnPlatform];
-
-    const hasOther = platforms.includes('other');
-    const concrete = platforms.filter(p => p !== 'other');
-
-    if (hasOther && concrete.length > 0) {
-      // 'other' is a pseudo-filter (NOT IN known platforms); OR it with
-      // any concrete platform selections so both sets of sessions appear.
-      fragments.push(
-        sql`(${table.created_on_platform} IN (${sql.join(
-          concrete.map(p => sql`${p}`),
-          sql`, `
-        )}) OR ${table.created_on_platform} NOT IN (${sql.join(
-          KNOWN_PLATFORMS.map(p => sql`${p}`),
-          sql`, `
-        )}))`
-      );
-    } else if (hasOther) {
-      fragments.push(
-        sql`${table.created_on_platform} NOT IN (${sql.join(
-          KNOWN_PLATFORMS.map(p => sql`${p}`),
-          sql`, `
-        )})`
-      );
-    } else if (concrete.length === 1) {
-      fragments.push(sql`${table.created_on_platform} = ${concrete[0]}`);
-    } else {
-      fragments.push(
-        sql`${table.created_on_platform} IN (${sql.join(
-          concrete.map(p => sql`${p}`),
-          sql`, `
-        )})`
-      );
-    }
-  }
+  const platformCondition = createdOnPlatformCondition(
+    table.created_on_platform,
+    opts.createdOnPlatform
+  );
+  if (platformCondition) fragments.push(platformCondition);
 
   if (opts.organizationId !== undefined) {
-    if (opts.organizationId === null) {
-      fragments.push(sql`${table.organization_id} IS NULL`);
-    } else {
-      fragments.push(sql`${table.organization_id} = ${opts.organizationId}`);
-    }
+    fragments.push(tenantCondition(table.organization_id, [opts.organizationId]));
   } else {
     // Unfiltered lists span personal rows and only the live organizations whose
     // SSO policy admits this credential's provenance. Callers resolve that set
     // from live direct/inherited memberships before building the scope.
     const organizationIds = opts.accessibleOrganizationIds ?? [];
-    if (organizationIds.length === 0) {
-      fragments.push(sql`${table.organization_id} IS NULL`);
-    } else {
-      fragments.push(
-        sql`(${table.organization_id} IS NULL OR ${table.organization_id} IN (${sql.join(
-          organizationIds.map(id => sql`${id}`),
-          sql`, `
-        )}))`
-      );
-    }
+    fragments.push(tenantCondition(table.organization_id, [null, ...organizationIds]));
   }
 
   if (!opts.includeSubSessions) {
     fragments.push(sql`${table.parent_session_id} IS NULL`);
   }
 
-  if (opts.gitUrl) {
-    const urls = Array.isArray(opts.gitUrl) ? opts.gitUrl : [opts.gitUrl];
-    if (urls.length === 1) {
-      fragments.push(sql`${table.git_url} = ${urls[0]}`);
-    } else {
-      fragments.push(
-        sql`${table.git_url} IN (${sql.join(
-          urls.map(u => sql`${u}`),
-          sql`, `
-        )})`
-      );
-    }
-  }
+  const gitUrlFilterCondition = gitUrlCondition(table.git_url, opts.gitUrl);
+  if (gitUrlFilterCondition) fragments.push(gitUrlFilterCondition);
 
   return fragments;
 }
@@ -221,57 +160,6 @@ function v2Columns(): SQL {
     'v2' AS source`;
 }
 
-type UnifiedScopeContext = Parameters<typeof ensureOrganizationAccess>[0] & {
-  signedOrganizationId?: string;
-  utsPersonalScopeOnly?: true;
-};
-
-function ssoProofFromContext(ctx: UnifiedScopeContext): SsoProof {
-  if (ctx.userBearerFamily === 'uts' && ctx.utsInteractiveSso !== undefined) {
-    return interactiveSsoProof({
-      amr: ctx.utsInteractiveSso.amr,
-      tokenOrganizationId: ctx.signedOrganizationId,
-      workosOrganizationId: ctx.utsInteractiveSso.ssoOrganizationId,
-    });
-  }
-  if (ctx.browserSso !== undefined) {
-    return browserSsoProof({
-      kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
-      workosOrganizationId: ctx.browserSso.workosOrganizationId,
-    });
-  }
-  return NO_SSO_PROOF;
-}
-
-/**
- * Live organizations an unfiltered query may read beyond personal rows: the
- * caller's direct and inherited memberships whose effective SSO policy admits
- * the credential's verified provenance. Fails closed when policy lookup fails.
- */
-async function resolveAccessibleOrganizationIds(ctx: UnifiedScopeContext): Promise<string[]> {
-  const rows = await selectCallerRoleRows(ctx.user.id, () => sql`true`, callerRoleFields);
-  const candidateIds = [...new Set(rows.map(row => row.organizationId.toLowerCase()))];
-  if (candidateIds.length === 0) {
-    return [];
-  }
-
-  let policies: Map<string, EffectiveOrganizationSsoPolicy>;
-  try {
-    policies = await resolveEffectiveOrganizationSsoPolicies(candidateIds);
-  } catch {
-    throw new TRPCError({
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'Organization SSO policy is unavailable',
-    });
-  }
-
-  const proof = ssoProofFromContext(ctx);
-  return candidateIds.filter(organizationId => {
-    const policy = policies.get(organizationId);
-    return policy !== undefined && admitsSsoPolicy(policy, proof);
-  });
-}
-
 /**
  * The tenant a unified list may read: a personal-only delegated grant sees
  * personal rows only, a signed organization credential sees its organization,
@@ -279,7 +167,7 @@ async function resolveAccessibleOrganizationIds(ctx: UnifiedScopeContext): Promi
  * the SSO-filtered union in `buildScopeFragments`.
  */
 async function resolveUnifiedScope(
-  ctx: UnifiedScopeContext,
+  ctx: AccessibleOrganizationsContext,
   organizationId: string | null | undefined
 ): Promise<string | null | undefined> {
   if (ctx.utsPersonalScopeOnly === true) {
@@ -300,27 +188,48 @@ async function resolveUnifiedScope(
   return ctx.signedOrganizationId;
 }
 
+async function resolveScopeFragments(
+  ctx: AccessibleOrganizationsContext,
+  opts: {
+    userId: string;
+    organizationId: string | null | undefined;
+    createdOnPlatform?: string | string[];
+    includeSubSessions?: boolean;
+    gitUrl?: string | string[];
+  }
+): Promise<{ v1Where: SQL[]; v2Where: SQL[] }> {
+  const { userId, organizationId: requestedOrganizationId, ...scopeFilters } = opts;
+  const organizationId = await resolveUnifiedScope(ctx, requestedOrganizationId);
+  const accessibleOrganizationIds =
+    organizationId === undefined ? await resolveAccessibleOrganizationIds(ctx) : undefined;
+
+  const scopeOpts = {
+    userId,
+    ...scopeFilters,
+    organizationId,
+    ...(accessibleOrganizationIds !== undefined && { accessibleOrganizationIds }),
+  };
+
+  return {
+    v1Where: buildScopeFragments('cli_sessions', scopeOpts),
+    v2Where: buildScopeFragments('cli_sessions_v2', scopeOpts),
+  };
+}
+
 export const unifiedSessionsRouter = createTRPCRouter({
   list: baseProcedure.input(ListSessionsInputSchema).query(async ({ ctx, input }) => {
     const { cursor, limit, createdOnPlatform, orderBy, includeSubSessions, gitUrl, updatedSince } =
       input;
-    const organizationId = await resolveUnifiedScope(ctx, input.organizationId);
-    const accessibleOrganizationIds =
-      organizationId === undefined ? await resolveAccessibleOrganizationIds(ctx) : undefined;
-
-    const scopeOpts = {
-      userId: ctx.user.id,
-      createdOnPlatform,
-      organizationId,
-      ...(accessibleOrganizationIds !== undefined && { accessibleOrganizationIds }),
-      includeSubSessions,
-      gitUrl,
-    };
 
     const orderColumn = sql.raw(orderBy === 'updated_at' ? 'updated_at' : 'created_at');
 
-    const v1Where = buildScopeFragments('cli_sessions', scopeOpts);
-    const v2Where = buildScopeFragments('cli_sessions_v2', scopeOpts);
+    const { v1Where, v2Where } = await resolveScopeFragments(ctx, {
+      userId: ctx.user.id,
+      createdOnPlatform,
+      organizationId: input.organizationId,
+      includeSubSessions,
+      gitUrl,
+    });
 
     if (cursor) {
       const cursorCondition = (table: typeof cliSessions | typeof cli_sessions_v2) =>
@@ -338,21 +247,30 @@ export const unifiedSessionsRouter = createTRPCRouter({
     }
 
     const effectiveLimit = updatedSince ? RECENT_DAYS_LIMIT : limit;
+    const branchLimit = effectiveLimit + 1;
+    const v1OrderColumn =
+      orderBy === 'updated_at' ? cliSessions.updated_at : cliSessions.created_at;
+    const v2OrderColumn =
+      orderBy === 'updated_at' ? cli_sessions_v2.updated_at : cli_sessions_v2.created_at;
 
     const query = sql`
         SELECT * FROM (
-          SELECT ${v1Columns()}
+          (SELECT ${v1Columns()}
           FROM ${cliSessions}
           WHERE ${joinWithAnd(v1Where)}
+          ORDER BY ${v1OrderColumn} DESC
+          LIMIT ${branchLimit})
 
           UNION ALL
 
-          SELECT ${v2Columns()}
+          (SELECT ${v2Columns()}
           FROM ${cli_sessions_v2}
           WHERE ${joinWithAnd(v2Where)}
+          ORDER BY ${v2OrderColumn} DESC
+          LIMIT ${branchLimit})
         ) unified
         ORDER BY ${orderColumn} DESC
-        LIMIT ${effectiveLimit + 1}`;
+        LIMIT ${branchLimit}`;
 
     const { rows } = await db.execute<UnifiedSession>(query);
 
@@ -381,19 +299,12 @@ export const unifiedSessionsRouter = createTRPCRouter({
     )
     .query(async ({ ctx, input }) => {
       const { updatedSince } = input;
-      const organizationId = await resolveUnifiedScope(ctx, input.organizationId);
-      const accessibleOrganizationIds =
-        organizationId === undefined ? await resolveAccessibleOrganizationIds(ctx) : undefined;
 
-      const scopeOpts = {
+      const { v1Where, v2Where } = await resolveScopeFragments(ctx, {
         userId: ctx.user.id,
-        organizationId,
-        ...(accessibleOrganizationIds !== undefined && { accessibleOrganizationIds }),
+        organizationId: input.organizationId,
         includeSubSessions: false,
-      };
-
-      const v1Where = buildScopeFragments('cli_sessions', scopeOpts);
-      const v2Where = buildScopeFragments('cli_sessions_v2', scopeOpts);
+      });
 
       v1Where.push(sql`${cliSessions.git_url} IS NOT NULL`);
       v1Where.push(sql`${cliSessions.updated_at} >= ${updatedSince}`);
@@ -431,21 +342,14 @@ export const unifiedSessionsRouter = createTRPCRouter({
 
   search: baseProcedure.input(SearchInputSchema).query(async ({ ctx, input }) => {
     const { search_string, limit, offset, createdOnPlatform, includeSubSessions, gitUrl } = input;
-    const organizationId = await resolveUnifiedScope(ctx, input.organizationId);
-    const accessibleOrganizationIds =
-      organizationId === undefined ? await resolveAccessibleOrganizationIds(ctx) : undefined;
 
-    const scopeOpts = {
+    const { v1Where, v2Where } = await resolveScopeFragments(ctx, {
       userId: ctx.user.id,
       createdOnPlatform,
-      organizationId,
-      ...(accessibleOrganizationIds !== undefined && { accessibleOrganizationIds }),
+      organizationId: input.organizationId,
       includeSubSessions,
       gitUrl,
-    };
-
-    const v1Where = buildScopeFragments('cli_sessions', scopeOpts);
-    const v2Where = buildScopeFragments('cli_sessions_v2', scopeOpts);
+    });
 
     // Use position() for a case-insensitive substring match. This avoids LIKE
     // wildcard semantics entirely, so %, _, and \ in user input are matched
@@ -475,20 +379,26 @@ export const unifiedSessionsRouter = createTRPCRouter({
         FROM ${cli_sessions_v2}
         WHERE ${joinWithAnd(v2Where)}`;
 
-    const [{ rows }, countResult] = await Promise.all([
-      db.execute<UnifiedSession>(sql`
-          SELECT * FROM (${unionQuery}) unified
+    const { rows } = await db.execute<UnifiedSession & { total_count: string }>(sql`
+        WITH matched AS MATERIALIZED (${unionQuery}),
+        page AS (
+          SELECT * FROM matched
           ORDER BY updated_at DESC
           LIMIT ${limit}
-          OFFSET ${offset}`),
-      db.execute<{ count: string }>(sql`
-          SELECT COUNT(*) AS count FROM (${unionQuery}) unified`),
-    ]);
+          OFFSET ${offset}
+        )
+        SELECT totals.total_count, page.*
+        FROM (SELECT COUNT(*) AS total_count FROM matched) totals
+        LEFT JOIN page ON true
+        ORDER BY page.updated_at DESC`);
 
-    const total = countResult.rows.length > 0 ? Number(countResult.rows[0].count) : 0;
+    const total = rows.length > 0 ? Number(rows[0].total_count) : 0;
+    const results = rows
+      .filter(row => row.session_id !== null)
+      .map(({ total_count: _totalCount, ...session }) => session);
 
     return {
-      results: rows,
+      results,
       total,
       limit,
       offset,

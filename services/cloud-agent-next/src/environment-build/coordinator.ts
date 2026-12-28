@@ -12,7 +12,9 @@ import type {
   EnvironmentReferenceRepository,
 } from '@kilocode/cloud-agent-profile';
 import { normalizeRepoFullName } from '@kilocode/cloud-agent-profile';
+import { CLOUDFLARE_CONTAINERS_INSTANCES } from '@kilocode/worker-utils/sandbox-allocation';
 import type { SandboxBillingInput } from '../container-usage-context.js';
+import type { SandboxId } from '../types.js';
 import type { FreshBillingAdmission, LiveBuildAdmission } from '../v1/admission.js';
 import type { ProviderBillingAdmission } from '../sandbox-control/provider.js';
 import { getContainerCapacityFailureReason } from '../container-concurrency.js';
@@ -50,8 +52,7 @@ import {
   type BuilderLifecycleState,
   type BuilderProvider,
 } from './builder-provider.js';
-import type { EnvironmentBuildTarget } from './target.js';
-import type { BuildTargetResolution } from './target.js';
+import { type BuildTargetResolution, type EnvironmentBuildTarget } from './target.js';
 import {
   BUILDER_FIRST_REPORT_MS,
   BUILDER_REPORT_LOSS_MS,
@@ -92,6 +93,8 @@ import {
 
 export type CoordinatorEnvironment = {
   reference(environmentId: string): Promise<EnvironmentReference | null>;
+  /** Whether PostgreSQL still has the row; unlike `reference`, an unpublished draft counts. */
+  exists(environmentId: string): Promise<boolean>;
   buildInput(environmentId: string): Promise<ProfileBuildInput | null>;
   actorAccess(
     owner: EnvironmentReference['owner'],
@@ -125,12 +128,14 @@ export type CoordinatorDeps = {
   provider: BuilderProvider;
   preparation: BuilderPreparation;
   /**
-   * Recheck the live `/v1` entitlement of a `sandbox_v1` build before it launches and at each
-   * lease renewal. Legacy builds are never passed here. `recordedAdmission` is true when the
-   * build already has an admitted billing generation and this is a running-builder recheck.
+   * Check the live `/v1` entitlement of a `sandbox_v1` build when a session admits it, before it
+   * launches and at each lease renewal. Legacy builds are never passed here. `recordedAdmission`
+   * is true when the build already has an admitted billing generation and this is a
+   * running-builder recheck.
    */
   sandboxV1Admission?(input: {
-    build: BuildRow;
+    owner: EnvironmentReference['owner'];
+    actorUserId: string;
     target: EnvironmentBuildTarget;
     recordedAdmission: boolean;
   }): Promise<LiveBuildAdmission>;
@@ -150,11 +155,11 @@ export type CoordinatorDeps = {
   billingInput(input: {
     owner: EnvironmentReference['owner'];
     actorUserId: string;
-    sandboxId: string;
+    sandboxId: SandboxId;
     buildId: string;
   }): SandboxBillingInput;
   /** The builder container DO name of this environment (`builderSandboxId`). */
-  builderSandboxId: string;
+  builderSandboxId: SandboxId;
   /** Null when snapshot builds can run for this owner; otherwise why not. */
   unsupportedReason(owner: EnvironmentReference['owner']): string | null;
   log(message: string, fields: Record<string, string | number | boolean | null | undefined>): void;
@@ -234,6 +239,13 @@ type V1Check =
   | { kind: 'allowed'; admission?: FreshBillingAdmission; freshAdmission: boolean }
   | { kind: 'denied'; reason: string }
   | { kind: 'unavailable'; reason: string };
+
+type AdmitResult =
+  | { kind: 'admitted'; buildId: string }
+  | { kind: 'existing'; buildId: string }
+  | { kind: 'pruned' }
+  | { kind: 'environment_deleted' }
+  | { kind: 'conflict'; reason: 'cleanup_pending' | 'build_in_progress'; buildId: string };
 
 export class EnvironmentBuildCoordinator {
   private lastLeaseRenewalAt = 0;
@@ -325,9 +337,9 @@ export class EnvironmentBuildCoordinator {
     }
     const networkRejection = networkSecretBuildRejection(input.networkSecrets, target.target);
     if (networkRejection) return { status: 'rejected', reason: networkRejection };
-    let buildId: string | null;
+    let admitted: AdmitResult;
     try {
-      buildId = await this.admit(
+      admitted = await this.admit(
         input,
         target.target,
         request.requestId,
@@ -340,18 +352,17 @@ export class EnvironmentBuildCoordinator {
         return { status: 'rejected', reason: 'network_secret_configuration_invalid' };
       throw error;
     }
-    if (buildId === null) {
-      // Another request admitted a build between the read and the insert.
-      const raced = store.activeBuild();
-      if (raced !== null && raced.revision === request.expectedRevision) {
-        if (request.admission === 'sandbox_v1') {
-          store.insertRequestReceipt(request.requestId, raced.id, this.deps.now());
-        }
-        return { status: 'accepted', buildId: raced.id, created: false };
-      }
-      return { status: 'conflict', reason: 'build_in_progress', buildId: raced?.id ?? null };
+    switch (admitted.kind) {
+      case 'admitted':
+        return { status: 'accepted', buildId: admitted.buildId, created: true };
+      case 'existing':
+        return { status: 'accepted', buildId: admitted.buildId, created: false };
+      case 'pruned':
+      case 'environment_deleted':
+        return { status: 'rejected', reason: 'not_found' };
+      case 'conflict':
+        return { status: 'conflict', reason: admitted.reason, buildId: admitted.buildId };
     }
-    return { status: 'accepted', buildId, created: true };
   }
 
   /**
@@ -384,7 +395,8 @@ export class EnvironmentBuildCoordinator {
     if (build.admission !== 'sandbox_v1' || this.deps.sandboxV1Admission === undefined) {
       return { kind: 'allowed', freshAdmission: false };
     }
-    const target = this.targetOf(build, parseBuildInput(build));
+    const input = parseBuildInput(build);
+    const target = this.targetOf(build, input);
     const recorded = parseBuildBillingAdmission(build.billing_admission);
     let recordedAdmission =
       options?.fresh !== true &&
@@ -401,7 +413,12 @@ export class EnvironmentBuildCoordinator {
         recordedAdmission = false;
       }
     }
-    const result = await this.deps.sandboxV1Admission({ build, target, recordedAdmission });
+    const result = await this.deps.sandboxV1Admission({
+      owner: input.reference.owner,
+      actorUserId: build.actor_user_id,
+      target,
+      recordedAdmission,
+    });
     if (result.ok) {
       return {
         kind: 'allowed',
@@ -464,7 +481,9 @@ export class EnvironmentBuildCoordinator {
   /**
    * Persist a queued build and its alarm before acknowledging (plan: "The build
    * coordinator commits the queued record and its next alarm before
-   * acknowledging the request"). Returns null when another build became active.
+   * acknowledging the request"). Admission is re-checked inside the transaction
+   * after the provider reads, because deletion, duplicate requests, and another
+   * admission can interleave while those awaits are pending.
    */
   private async admit(
     input: ProfileBuildInput,
@@ -473,7 +492,7 @@ export class EnvironmentBuildCoordinator {
     trigger: BuildTrigger,
     actorUserId: string,
     admission?: BuildAdmission
-  ): Promise<string | null> {
+  ): Promise<AdmitResult> {
     const now = this.deps.now();
     const buildId = this.deps.uuid();
     const networkSecretGrants = buildNetworkSecretGrants(this.environmentId, input, target, () =>
@@ -481,8 +500,30 @@ export class EnvironmentBuildCoordinator {
     );
     const record: BuildInputRecord = buildInputRecordOf(input, target);
     const runtimeRelease = await this.deps.provider.runtimeReleaseId();
-    const admitted = this.deps.transaction(() => {
-      if (this.deps.store.activeBuild() !== null) return false;
+    const result = this.deps.transaction((): AdmitResult => {
+      if (this.deps.store.environment()?.deletedAt != null) {
+        return { kind: 'environment_deleted' };
+      }
+      const receipt = this.deps.store.requestReceipt(requestId);
+      if (receipt !== null) {
+        const existing = this.deps.store.build(receipt.build_id);
+        return existing === null ? { kind: 'pruned' } : { kind: 'existing', buildId: existing.id };
+      }
+      const replay = this.deps.store.buildByRequest(requestId);
+      if (replay !== null) return { kind: 'existing', buildId: replay.id };
+      const active = this.deps.store.activeBuild();
+      if (active !== null) {
+        if (active.state === 'stopping') {
+          return { kind: 'conflict', reason: 'cleanup_pending', buildId: active.id };
+        }
+        if (active.revision === input.reference.configurationRevision) {
+          if (admission === 'sandbox_v1') {
+            this.deps.store.insertRequestReceipt(requestId, active.id, now);
+          }
+          return { kind: 'existing', buildId: active.id };
+        }
+        return { kind: 'conflict', reason: 'build_in_progress', buildId: active.id };
+      }
       this.deps.store.insertBuild({
         id: buildId,
         request_id: requestId,
@@ -510,9 +551,9 @@ export class EnvironmentBuildCoordinator {
       if (trigger === 'session') {
         this.deps.store.recordAutoAdmitted(input.reference.configurationRevision, now);
       }
-      return true;
+      return { kind: 'admitted', buildId };
     });
-    if (!admitted) return null;
+    if (result.kind !== 'admitted') return result;
     await this.deps.armAlarm(now);
     this.deps.log('Environment build admitted', {
       environmentId: this.environmentId,
@@ -520,7 +561,7 @@ export class EnvironmentBuildCoordinator {
       revision: input.reference.configurationRevision,
       trigger,
     });
-    return buildId;
+    return result;
   }
 
   /**
@@ -528,12 +569,14 @@ export class EnvironmentBuildCoordinator {
    * may admit one background build; it never waits for build execution.
    * `provider` is the session's pinned provider. Builds always use the
    * environment's saved target, so a session on another provider can never be
-   * served by a rebuild and gets `provider_mismatch` instead.
+   * served by a rebuild and gets `provider_mismatch` instead. `admission` is
+   * `sandbox_v1` for a `/v1` workspace, whose build needs a live entitlement.
    */
   async resolveSnapshot(request: {
     reference: EnvironmentScope;
     actorUserId: string;
     provider: PublishedSnapshot['provider'];
+    admission?: BuildAdmission;
   }): Promise<SnapshotResolution> {
     if (this.deps.unsupportedReason(request.reference.owner) !== null) {
       return {
@@ -604,8 +647,15 @@ export class EnvironmentBuildCoordinator {
       now,
       current
     )
-      ? await this.admitAutomatic(request.reference, request.actorUserId)
+      ? await this.admitAutomatic(request.reference, request.actorUserId, request.admission)
       : ({ status: 'not_needed' } as const);
+    if (admission.status === 'skipped' && admission.reason === 'environment_deleted') {
+      return {
+        snapshot: null,
+        reason: 'deleted',
+        admission,
+      };
+    }
     const buildRow = store.activeBuild() ?? store.latestTerminal();
     return {
       snapshot,
@@ -626,24 +676,13 @@ export class EnvironmentBuildCoordinator {
 
   private async admitAutomatic(
     reference: EnvironmentScope,
-    actorUserId: string
+    actorUserId: string,
+    admission: BuildAdmission | undefined
   ): Promise<SnapshotAdmission> {
     const { store } = this.deps;
     if (this.deps.unsupportedReason(reference.owner) !== null) {
       return { status: 'skipped', reason: 'unsupported' };
     }
-    const active = store.activeBuild();
-    if (active !== null) {
-      if (active.state === 'stopping') return { status: 'skipped', reason: 'cleanup_pending' };
-      return active.revision === reference.configurationRevision
-        ? { status: 'active', buildId: active.id }
-        : { status: 'skipped', reason: 'build_in_progress' };
-    }
-    const backoff = automaticAdmission(
-      store.autoAttempt(reference.configurationRevision),
-      this.deps.now()
-    );
-    if (!backoff.admit) return { status: 'skipped', reason: 'backoff', retryAt: backoff.retryAt };
     const current = await this.currentReference();
     if (current === null) {
       store.markDeleted(this.deps.now());
@@ -656,6 +695,21 @@ export class EnvironmentBuildCoordinator {
     ) {
       return { status: 'skipped', reason: 'revision_superseded' };
     }
+    const active = store.activeBuild();
+    if (active !== null) {
+      if (active.state === 'stopping') return { status: 'skipped', reason: 'cleanup_pending' };
+      if (active.revision === reference.configurationRevision) {
+        return sameEnvironmentScope(parseBuildInput(active).reference, reference)
+          ? { status: 'active', buildId: active.id }
+          : { status: 'skipped', reason: 'revision_superseded' };
+      }
+      return { status: 'skipped', reason: 'build_in_progress' };
+    }
+    const backoff = automaticAdmission(
+      store.autoAttempt(reference.configurationRevision),
+      this.deps.now()
+    );
+    if (!backoff.admit) return { status: 'skipped', reason: 'backoff', retryAt: backoff.retryAt };
     const input = await this.deps.environment.buildInput(this.environmentId);
     if (
       input === null ||
@@ -673,27 +727,49 @@ export class EnvironmentBuildCoordinator {
     if (!target.ok) return { status: 'skipped', reason: 'unsupported' };
     if (networkSecretBuildRejection(input.networkSecrets, target.target))
       return { status: 'skipped', reason: 'unsupported' };
-    let buildId: string | null;
+    if (admission === 'sandbox_v1' && this.deps.sandboxV1Admission !== undefined) {
+      const entitled = await this.deps.sandboxV1Admission({
+        owner: input.reference.owner,
+        actorUserId,
+        target: target.target,
+        recordedAdmission: false,
+      });
+      if (!entitled.ok) {
+        this.deps.log('Automatic environment build is not entitled', {
+          environmentId: this.environmentId,
+          reason: entitled.reason,
+          retryable: entitled.retryable,
+        });
+        return { status: 'skipped', reason: entitled.retryable ? 'unavailable' : 'unsupported' };
+      }
+    }
+    let admitted: AdmitResult;
     try {
-      buildId = await this.admit(
+      admitted = await this.admit(
         input,
         target.target,
         `session:${reference.configurationRevision}:${this.deps.uuid()}`,
         'session',
-        actorUserId
+        actorUserId,
+        admission
       );
     } catch (error) {
       if (error instanceof NetworkSecretConfigurationError)
         return { status: 'skipped', reason: 'network_secret_configuration_invalid' };
       throw error;
     }
-    if (buildId === null) {
-      const raced = store.activeBuild();
-      return raced !== null && raced.revision === reference.configurationRevision
-        ? { status: 'active', buildId: raced.id }
-        : { status: 'skipped', reason: 'build_in_progress' };
+    switch (admitted.kind) {
+      case 'admitted':
+        return { status: 'admitted', buildId: admitted.buildId };
+      case 'existing':
+        return { status: 'active', buildId: admitted.buildId };
+      case 'pruned':
+        return { status: 'skipped', reason: 'unavailable' };
+      case 'environment_deleted':
+        return { status: 'skipped', reason: 'environment_deleted' };
+      case 'conflict':
+        return { status: 'skipped', reason: admitted.reason };
     }
-    return { status: 'admitted', buildId };
   }
 
   // --- reads -----------------------------------------------------------------
@@ -834,12 +910,12 @@ export class EnvironmentBuildCoordinator {
   /**
    * Environment deletion: stop admission at once and stop an active build. Only
    * PostgreSQL decides that the environment is gone; a notice for an existing
-   * environment changes nothing.
+   * environment, a draft included, changes nothing.
    */
   async environmentDeleted(): Promise<void> {
     const { store } = this.deps;
+    if (await this.deps.environment.exists(this.environmentId)) return;
     store.bindEnvironment(this.environmentId);
-    if ((await this.currentReference()) !== null) return;
     store.markDeleted(this.deps.now());
     if (store.published()) await this.deps.armAlarm(this.deps.now());
     const active = store.activeBuild();
@@ -868,11 +944,14 @@ export class EnvironmentBuildCoordinator {
     states: readonly BuildState[]
   ): Promise<BuildRow | RunnerRefusal> {
     if (auth.environmentId !== this.environmentId) return { refused: 'unauthorized' };
-    const build = this.deps.store.build(auth.buildId);
-    if (build === null || build.allocation_id !== auth.allocationId) {
+    // Verify the async credential first, then read the build synchronously so this
+    // callback observes logs, sequence counters, cancellations, and terminal states
+    // written while the credential check was pending.
+    if (!(await this.deps.runnerCredentialMatches(auth, auth.credential))) {
       return { refused: 'unauthorized' };
     }
-    if (!(await this.deps.runnerCredentialMatches(auth, auth.credential))) {
+    const build = this.deps.store.build(auth.buildId);
+    if (build === null || build.allocation_id !== auth.allocationId) {
       return { refused: 'unauthorized' };
     }
     if (!states.includes(build.state)) return { refused: 'gone' };
@@ -928,12 +1007,22 @@ export class EnvironmentBuildCoordinator {
     auth: RunnerAuth,
     events: EnvironmentBuildEvents
   ): Promise<EnvironmentBuildEventsReply | RunnerRefusal> {
-    const build = await this.authorizeRunner(auth, ['preparing', 'stopping']);
-    if ('refused' in build) return build;
-    if (build.state === 'stopping') return { action: 'cancel' };
+    const authorized = await this.authorizeRunner(auth, ['preparing', 'stopping']);
+    if ('refused' in authorized) return authorized;
+    if (authorized.state === 'stopping') return { action: 'cancel' };
     const now = this.deps.now();
-    const fresh = build.last_event_sequence === null || events.sequence > build.last_event_sequence;
-    this.deps.transaction(() => {
+    const outcome = this.deps.transaction((): EnvironmentBuildEventsReply | RunnerRefusal => {
+      // Re-read inside the write transaction. Concurrent events can resolve
+      // their credential checks together, so the snapshot authorizeRunner
+      // returned may predate another callback's log and sequence writes.
+      const build = this.deps.store.build(authorized.id);
+      if (build === null || build.allocation_id !== auth.allocationId) {
+        return { refused: 'unauthorized' };
+      }
+      if (build.state === 'stopping') return { action: 'cancel' };
+      if (build.state !== 'preparing') return { refused: 'gone' };
+      const fresh =
+        build.last_event_sequence === null || events.sequence > build.last_event_sequence;
       if (fresh && events.logs !== undefined && events.logs.length > 0) {
         this.deps.store.appendLogs(build, events.logs);
       }
@@ -942,9 +1031,22 @@ export class EnvironmentBuildCoordinator {
         ...(fresh ? { last_event_sequence: events.sequence } : {}),
         ...(fresh && events.step !== undefined ? { runner_step: events.step } : {}),
       });
+      return { action: 'continue' };
     });
+    if ('refused' in outcome || outcome.action !== 'continue') return outcome;
+    const build = this.deps.store.build(authorized.id) ?? authorized;
     if (now - this.lastLeaseRenewalAt >= LEASE_RENEW_INTERVAL_MS) {
       this.lastLeaseRenewalAt = now;
+      const reference = await this.currentReference();
+      if (reference === null) {
+        this.deps.store.markDeleted(now);
+        const stopping = this.beginStopping(build.id, [build.state], 'obsolete', {
+          reason: 'environment_deleted',
+        });
+        if (stopping !== null) await this.deps.armAlarm(this.deps.now());
+        return { action: 'cancel' };
+      }
+      if (!(await this.checkActorAccess(build, reference))) return { action: 'cancel' };
       const check = await this.recheckV1(build);
       if (check.kind === 'denied') return { action: 'cancel' };
       if (check.kind === 'allowed') {
@@ -1008,16 +1110,75 @@ export class EnvironmentBuildCoordinator {
   async alarm(): Promise<void> {
     const { store } = this.deps;
     const now = this.deps.now();
-    const active = store.activeBuild();
-    if (active !== null) await this.advance(active);
-    for (const stopping of store.dueCleanups(this.deps.now())) {
-      if (stopping.id !== active?.id) await this.advanceStopping(stopping);
+    let needsBoundedRetry = false;
+    let snapshotCleanupAt: number | null = null;
+    let snapshotCleanupFailed = false;
+    try {
+      const active = store.activeBuild();
+      if (active !== null) {
+        try {
+          await this.advance(active);
+        } catch (error) {
+          needsBoundedRetry = true;
+          this.logAlarmFailure('advance', error, active.id);
+        }
+      }
+      let cleanups: BuildRow[] = [];
+      try {
+        cleanups = store.dueCleanups(this.deps.now());
+      } catch (error) {
+        needsBoundedRetry = true;
+        this.logAlarmFailure('due_cleanups', error);
+      }
+      for (const stopping of cleanups) {
+        if (stopping.id === active?.id) continue;
+        try {
+          await this.advanceStopping(stopping);
+        } catch (error) {
+          needsBoundedRetry = true;
+          this.logAlarmFailure('advance_stopping', error, stopping.id);
+        }
+      }
+      try {
+        snapshotCleanupAt = await this.reconcileSnapshotCleanup();
+      } catch (error) {
+        snapshotCleanupFailed = true;
+        this.logAlarmFailure('snapshot_cleanup', error);
+      }
+      try {
+        store.prune(now);
+      } catch (error) {
+        this.logAlarmFailure('prune', error);
+      }
+    } finally {
+      let nextAlarmFailed = false;
+      let next: number | null = null;
+      try {
+        next = this.nextAlarm();
+      } catch (error) {
+        nextAlarmFailed = true;
+        this.logAlarmFailure('next_alarm', error);
+      }
+      if (nextAlarmFailed) {
+        next = this.deps.now() + PREPARING_TICK_MS;
+      } else if (needsBoundedRetry && next !== null && next <= this.deps.now()) {
+        next = this.deps.now() + PREPARING_TICK_MS;
+      }
+      if (next !== null) await this.deps.armAlarm(next);
+      if (snapshotCleanupFailed && snapshotCleanupAt === null) {
+        snapshotCleanupAt = this.deps.now() + PREPARING_TICK_MS;
+      }
+      if (snapshotCleanupAt !== null) await this.deps.armAlarm(snapshotCleanupAt);
     }
-    const snapshotCleanupAt = await this.reconcileSnapshotCleanup();
-    store.prune(now);
-    const next = this.nextAlarm();
-    if (next !== null) await this.deps.armAlarm(next);
-    if (snapshotCleanupAt !== null) await this.deps.armAlarm(snapshotCleanupAt);
+  }
+
+  private logAlarmFailure(step: string, error: unknown, buildId?: string): void {
+    this.deps.log('Environment build alarm step failed; retrying', {
+      environmentId: this.environmentId,
+      ...(buildId === undefined ? {} : { buildId }),
+      step,
+      error: error instanceof Error ? error.name : 'unknown',
+    });
   }
 
   private async reconcileSnapshotCleanup(): Promise<number | null> {
@@ -1071,7 +1232,7 @@ export class EnvironmentBuildCoordinator {
       case 'queued':
         return Math.min(now + PREPARING_TICK_MS, active.deadline_at);
       case 'publishing':
-        return now;
+        return Math.min(now + PREPARING_TICK_MS, active.deadline_at);
       case 'preparing':
         return Math.min(now + PREPARING_TICK_MS, active.deadline_at);
       case 'capturing':
@@ -1309,11 +1470,6 @@ export class EnvironmentBuildCoordinator {
       this.beginStopping(build.id, ['preparing'], 'obsolete', { reason: 'environment_deleted' });
       return;
     }
-    if (build.launched_at === null) {
-      // A restart interrupted the start; the builder launch is idempotent per allocation.
-      await this.launch(build);
-      return;
-    }
     const reference = await this.currentReference();
     if (reference === null) {
       this.deps.store.markDeleted(now);
@@ -1322,6 +1478,12 @@ export class EnvironmentBuildCoordinator {
     }
     if (reference.configurationRevision !== build.revision) {
       this.beginStopping(build.id, ['preparing'], 'obsolete', { reason: 'configuration_changed' });
+      return;
+    }
+    if (!(await this.checkActorAccess(build, reference))) return;
+    if (build.launched_at === null) {
+      // A restart interrupted the start; the builder launch is idempotent per allocation.
+      await this.launch(build);
       return;
     }
     const lastReport = build.last_heartbeat_at;
@@ -1353,6 +1515,13 @@ export class EnvironmentBuildCoordinator {
       this.beginStopping(build.id, ['capturing'], 'failed', { reason: 'capture_failed' });
       return;
     }
+    const reference = await this.currentReference();
+    if (reference === null) {
+      this.deps.store.markDeleted(this.deps.now());
+      this.beginStopping(build.id, ['capturing'], 'obsolete', { reason: 'environment_deleted' });
+      return;
+    }
+    if (!(await this.checkActorAccess(build, reference))) return;
     const provider = this.deps.provider.bind(this.allocationOf(build));
     const check = await this.recheckV1(build);
     if (check.kind === 'denied') return;
@@ -1398,7 +1567,8 @@ export class EnvironmentBuildCoordinator {
     if (build.state === 'queued') {
       this.terminalWithoutAllocation(build, 'failed', reason);
     } else {
-      this.beginStopping(build.id, ['publishing'], 'failed', { reason });
+      const stopping = this.beginStopping(build.id, [build.state], 'failed', { reason });
+      if (stopping !== null) await this.deps.armAlarm(this.deps.now());
     }
     return false;
   }
@@ -1571,9 +1741,8 @@ export class EnvironmentBuildCoordinator {
   private targetOf(build: BuildRow, input: BuildInputRecord): EnvironmentBuildTarget {
     if (input.target !== undefined) return input.target;
     const instance =
-      build.instance === 'standard-3' || build.instance === 'standard-4'
-        ? build.instance
-        : builderInstance(input.commands);
+      CLOUDFLARE_CONTAINERS_INSTANCES.find(size => size === build.instance) ??
+      builderInstance(input.commands);
     return { provider: 'cloudflare-containers', instance };
   }
 

@@ -5,6 +5,7 @@ import {
   redactSensitiveBase64Body,
   redactSensitiveBody,
   redactSensitiveHeaders,
+  redactSensitiveUrl,
   renderResponseBody,
 } from './browser-tool-redaction';
 
@@ -22,6 +23,69 @@ const parseJsonObject = (text: string): Record<string, unknown> => {
 
   throw new Error('expected a JSON object');
 };
+
+describe('url redaction', () => {
+  it.each([
+    ['https://a.example/x?p=2&api_key=SYN#top', 'https://a.example/x?p=2&api_key=[REDACTED]#top'],
+    ['https://a.example/cb?code=SYN&state=1', 'https://a.example/cb?code=[REDACTED]&state=1'],
+    ['https://a.example/#access_token=SYN&v=1', 'https://a.example/#access_token=[REDACTED]&v=1'],
+    ['https://a.example/#/reset?token=SYN', 'https://a.example/#/reset?token=[REDACTED]'],
+    ['https://a.example/?access%5Ftoken=SYN', 'https://a.example/?access%5Ftoken=[REDACTED]'],
+    ['https://a.example/p;jsessionid=SYN?q=1', 'https://a.example/p;jsessionid=[REDACTED]?q=1'],
+    ['https://a.example/f?X-Amz-Signature=SYN', 'https://a.example/f?X-Amz-Signature=[REDACTED]'],
+    ['https://a.example/search?q=a%20b&country=RS', 'https://a.example/search?q=a%20b&country=RS'],
+  ])('prints %s without its credential', (url, printed) => {
+    expect(redactSensitiveUrl(url)).toBe(printed);
+  });
+
+  it('follows the URL another URL carries, plain or encoded', () => {
+    const userinfo = ['SYN_USER', 'SYN_SECRET'].join(':');
+    const nested = 'https://b.test/cb?token=SYN_SECRET';
+
+    expect(redactSensitiveUrl('https://a.test/?next=/cb?token=SYN_SECRET&p=1')).toBe(
+      'https://a.test/?next=/cb?token=[REDACTED]&p=1'
+    );
+    expect(redactSensitiveUrl(`https://a.test/?next=https://${userinfo}@b.test/`)).toBe(
+      'https://a.test/?next=https://[REDACTED]@b.test/'
+    );
+
+    for (const encoded of [
+      encodeURIComponent(nested),
+      encodeURIComponent(encodeURIComponent(nested)),
+      encodeURIComponent(`https://c.test/?to=${encodeURIComponent(nested)}`),
+      encodeURIComponent(`https://${userinfo}@b.test/`),
+    ]) {
+      expect(redactSensitiveUrl(`https://a.test/?next=${encoded}&p=1`)).toBe(
+        'https://a.test/?next=[REDACTED]&p=1'
+      );
+    }
+
+    // A question mark inside a sensitive value does not end it.
+    expect(redactSensitiveUrl('https://a.test/?token=SYN?SECRET')).toBe(
+      'https://a.test/?token=[REDACTED]'
+    );
+    expect(redactSensitiveUrl(`https://a.test/${'?a='.repeat(50_000)}SYN?b`)).not.toContain('SYN');
+  });
+
+  it('reads the valid escapes around a malformed one', () => {
+    const nested = encodeURIComponent('https://b.test/?token=SYN_SECRET#');
+
+    expect(redactSensitiveUrl(`https://a.test/?next=${nested}%ZZ`)).toBe(
+      'https://a.test/?next=[REDACTED]'
+    );
+    expect(redactSensitiveUrl('https://a.test/?q=100%ZZ%20off')).toBe(
+      'https://a.test/?q=100%ZZ%20off'
+    );
+  });
+
+  it('drops the user and password a url carries', () => {
+    const userinfo = ['SYN_USER', 'SYN_SECRET'].join(':');
+
+    expect(redactSensitiveUrl(`https://${userinfo}@a.example/x`)).toBe(
+      'https://[REDACTED]@a.example/x'
+    );
+  });
+});
 
 describe('header redaction', () => {
   it('replaces the values of listed header names', () => {
@@ -187,6 +251,79 @@ describe('body redaction', () => {
     }
 
     expect(redactSensitiveBody(body)).toBeUndefined();
+  });
+
+  it('replaces listed keys in a JSON body nested beyond the walk', () => {
+    const depth = 200_000;
+    const body = `${'{"a":'.repeat(depth)}{"password":"SYN\\"VALUE","ok":1}${'}'.repeat(depth)}`;
+
+    expect(redactSensitiveBody(body)).toBe(
+      `${'{"a":'.repeat(depth)}{"password":"[REDACTED]","ok":1}${'}'.repeat(depth)}`
+    );
+  });
+
+  it('reads malformed JSON once, however its quotes are arranged', () => {
+    const size = 100_000;
+    const startedAt = performance.now();
+
+    expect(redactSensitiveBody(`{"${String.raw`\"`.repeat(size)}`)).toBeUndefined();
+    expect(redactSensitiveBody(`{${'"'.repeat(size * 2)}`)).toBeUndefined();
+    expect(redactSensitiveBody(`{${'" '.repeat(size)}`)).toBeUndefined();
+    // Quadratic work on these takes many seconds.
+    expect(performance.now() - startedAt).toBeLessThan(1500);
+    // A stray quote before a key does not hide it.
+    expect(redactSensitiveBody('{"a":"b"c","token":"SYN_A"')).toBe(
+      '{"a":"b"c","token":"[REDACTED]"'
+    );
+  });
+
+  it.each([
+    [String.raw`{\"password":"SYN_A","n":1}`, String.raw`{\"password":"[REDACTED]","n":1}`],
+    [String.raw`{\"password\":\"SYN_A\",\"n\":1}`, String.raw`{\"password\":"[REDACTED]",\"n\":1}`],
+    [String.raw`{"token\"x":"SYN_A","n":1,}`, String.raw`{"token\"x":"[REDACTED]","n":1,}`],
+    ['{"password"\f:\u00A0"SYN_A"}', '{"password"\f:\u00A0"[REDACTED]"}'],
+    // Two backslashes do not escape the opening quote, so the escaped quote inside does not end the value.
+    [String.raw`{"password":\\"SYN\"SECRET"}`, '{"password":"[REDACTED]"}'],
+    // A backslash hides a delimiter from the end of a bare value.
+    [String.raw`{"password":SYN\,SECRET}`, '{"password":"[REDACTED]"}'],
+    [String.raw`{"password":\,SECRET}`, '{"password":"[REDACTED]"}'],
+    // A bare value that runs into a key takes the rest with it, so the key's own value is not printed.
+    [String.raw`{"password":\,"token" : "SECRET"}`, '{"password":"[REDACTED]"'],
+    [String.raw`{"password":\,"token x" : "SECRET"}`, '{"password":"[REDACTED]"'],
+    [String.raw`{\"password\":\,\"token\" : \"SECRET\"}`, String.raw`{\"password\":"[REDACTED]"`],
+    ['{"password":SYN"VALUE","n":1}', '{"password":"[REDACTED]","n":1}'],
+    // A key or value that ends with a backslash of its own still ends at its quote.
+    [
+      String.raw`{\"password\":\,\"token\\\\\" : \"SECRET\"}`,
+      String.raw`{\"password\":"[REDACTED]"`,
+    ],
+    [
+      String.raw`{\"password\":\"SYN\\\\\",\"token\":\"SECRET\"}`,
+      String.raw`{\"password\":"[REDACTED]",\"token\":"[REDACTED]"}`,
+    ],
+    // One layer deeper, the quote inside the value does not end it.
+    [
+      String.raw`{\"password\":\"SYN\\\"SECRET\",\"n\":1}`,
+      String.raw`{\"password\":"[REDACTED]",\"n\":1}`,
+    ],
+    // A quote inside a key that was escaped once more does not cut the key.
+    [String.raw`{\"token\\\"x\":\"SYN_A\"}`, String.raw`{\"token\\\"x\":"[REDACTED]"}`],
+    [String.raw`{"token\"x\\":"SYN_A",}`, String.raw`{"token\"x\\":"[REDACTED]",}`],
+    // The escaped letter of such a key was escaped once more too.
+    [String.raw`{\"to\\u006ben\":\"SYN_A\"}`, String.raw`{\"to\\u006ben\":"[REDACTED]"}`],
+  ])('finds the sensitive key of malformed %s', (body, printed) => {
+    expect(redactSensitiveBody(body)).toBe(printed);
+  });
+
+  it('replaces listed keys in JSON text that does not parse', () => {
+    expect(redactSensitiveBody('{"token":"SYN_A","n":1}\n{"token":"SYN_B"}')).toBe(
+      '{"token":"[REDACTED]","n":1}\n{"token":"[REDACTED]"}'
+    );
+    expect(redactSensitiveBody(String.raw`{"to\u006ben": "SYN_CUT`)).toBe(
+      String.raw`{"to\u006ben": "[REDACTED]"`
+    );
+    // Where a listed key holds a container, nothing after it is trusted.
+    expect(redactSensitiveBody('{"session":{"id":"SYN_ID"},')).toBe('{"session":"[REDACTED]"');
   });
 
   it('replaces urlencoded listed-key values only', () => {
@@ -655,6 +792,14 @@ describe('response body rendering', () => {
     const block = '-----BEGIN EC PRIVATE KEY-----MIIEfixtureBody-----END EC PRIVATE KEY-----';
 
     expect(renderResponseBody(encode(block), true)).toBe('(base64, decoded) [REDACTED]');
+  });
+
+  it('leaves out a base64 body too long to check', () => {
+    const body = encode(JSON.stringify({ pad: 'x'.repeat(100_000), password: 'SYN_VALUE' }));
+    const rendered = renderResponseBody(body, true);
+
+    expect(rendered).toContain('too long to check for credentials');
+    expect(rendered).not.toContain(body.slice(-40));
   });
 
   it('marks a decoded body', () => {

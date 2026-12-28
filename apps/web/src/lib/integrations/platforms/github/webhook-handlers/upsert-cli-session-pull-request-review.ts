@@ -1,15 +1,14 @@
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { github_branch_pull_requests } from '@kilocode/db/schema';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { parseRepoReference } from '@/lib/integrations/platforms/github/pr-link-identity';
 import type { PullRequestReviewPayload } from '@/lib/integrations/platforms/github/webhook-schemas';
 import {
-  hasCloudAgentWorkspaceOnBranch,
-  markSessionsVerifyingPullRequest,
-  type WebhookInstallationOwner,
+  isPullRequestEligibleForCache,
+  resolveSameRepoPullRequest,
 } from './upsert-cli-session-pull-requests';
+import { tenantCachePredicate, type WebhookInstallationOwner } from './tenant-predicates';
 
 /**
  * Side-effect: when a pull_request_review webhook arrives and at least one
@@ -44,16 +43,15 @@ export async function upsertCliSessionPullRequestReviewFromWebhook(
 
   // Only a PR whose base and head repositories are the same repository can be
   // a session's own PR.
-  const baseRepoRef = parseRepoReference(repository.full_name);
-  const headRepoRef = parseRepoReference(headRepo.clone_url);
-  if (!baseRepoRef || !headRepoRef || baseRepoRef.key !== headRepoRef.key) {
+  const sameRepo = resolveSameRepoPullRequest(repository.full_name, headRepo.clone_url);
+  if (!sameRepo) {
     return 0;
   }
 
-  const gitUrl = baseRepoRef.url;
+  const gitUrl = sameRepo.gitUrl;
 
   try {
-    const gateResult = await markSessionsVerifyingPullRequest(
+    const eligible = await isPullRequestEligibleForCache(
       {
         gitUrl,
         prNumber: pull_request.number,
@@ -63,10 +61,7 @@ export async function upsertCliSessionPullRequestReviewFromWebhook(
       owner
     );
 
-    if (
-      gateResult.kind === 'no_session' &&
-      !(await hasCloudAgentWorkspaceOnBranch({ gitUrl, headRef: branch }, owner))
-    ) {
+    if (!eligible) {
       logExceptInTest('pull_request_review upsert: no verifying session or workspace, skipping', {
         pr_number: pull_request.number,
         repo: repository.full_name,
@@ -76,21 +71,12 @@ export async function upsertCliSessionPullRequestReviewFromWebhook(
       return 0;
     }
 
-    const tenantPredicate =
-      owner.kind === 'organization'
-        ? and(
-            eq(github_branch_pull_requests.owned_by_organization_id, owner.organizationId),
-            isNull(github_branch_pull_requests.owned_by_user_id)
-          )
-        : and(
-            isNull(github_branch_pull_requests.owned_by_organization_id),
-            eq(github_branch_pull_requests.owned_by_user_id, owner.userId)
-          );
-
     const result = await db
       .update(github_branch_pull_requests)
       .set({
         review_decision_pending: true,
+        // Releases a running batch's claim: its read can predate this review.
+        review_decision_fetching_at: null,
         pr_last_synced_at: sql`now()`,
         updated_at: sql`now()`,
       })
@@ -98,7 +84,7 @@ export async function upsertCliSessionPullRequestReviewFromWebhook(
         and(
           eq(github_branch_pull_requests.git_url, gitUrl),
           eq(github_branch_pull_requests.pr_number, pull_request.number),
-          tenantPredicate
+          tenantCachePredicate(owner)
         )
       )
       .returning({ git_url: github_branch_pull_requests.git_url });

@@ -82,7 +82,7 @@ jest.mock('@/components/ui/button', () => ({
   Button: ({
     children,
     asChild = false,
-    variant: _variant,
+    variant,
     size: _size,
     ...props
   }: MockElementProps & { asChild?: boolean }) => {
@@ -90,11 +90,16 @@ jest.mock('@/components/ui/button', () => ({
       const child = children as React.ReactElement<{ className?: string }>;
       const mergedProps = {
         ...props,
+        'data-variant': variant ?? 'default',
         className: [props.className, child.props.className].filter(Boolean).join(' '),
       };
       return React.cloneElement(child, mergedProps as React.HTMLAttributes<HTMLElement>);
     }
-    return mockElement('button', { type: 'button', ...props }, children);
+    return mockElement(
+      'button',
+      { type: 'button', ...props, 'data-variant': variant ?? 'default' },
+      children
+    );
   },
 }));
 jest.mock('@/components/ui/alert', () => ({
@@ -107,8 +112,18 @@ jest.mock('@/components/ui/alert', () => ({
 jest.mock('@/components/auth/GitHubLogo', () => ({ GitHubLogo: () => null }));
 jest.mock('@/components/auth/GitLabLogo', () => ({ GitLabLogo: () => null }));
 jest.mock('@/components/code-reviews/ReviewConfigForm', () => ({
-  ReviewConfigForm: ({ platform }: { platform: string }) =>
-    createElement('div', { 'data-testid': 'review-config', 'data-platform': platform }),
+  ReviewConfigForm: ({
+    platform,
+    integrationConnected,
+  }: {
+    platform: string;
+    integrationConnected?: boolean;
+  }) =>
+    createElement('div', {
+      'data-testid': 'review-config',
+      'data-platform': platform,
+      'data-integration-connected': String(integrationConnected),
+    }),
 }));
 jest.mock('@/components/code-reviews/CodeReviewActionRequiredAlert', () => ({
   CodeReviewActionRequiredAlert: () => null,
@@ -221,11 +236,15 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
     };
   });
 
-  afterEach(() => {
+  function resetClient() {
     if (root) act(() => root?.unmount());
     root = undefined;
     cleanup?.();
     cleanup = undefined;
+  }
+
+  afterEach(() => {
+    resetClient();
   });
 
   async function flush(rounds = 3) {
@@ -263,7 +282,33 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
     );
   }
 
-  it('renders setup CTAs as single links with 44px mobile and 36px desktop targets', async () => {
+  function preInstallTrigger(): HTMLButtonElement | null {
+    return (
+      Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(element =>
+        element.textContent?.includes('Pre-install review settings')
+      ) ?? null
+    );
+  }
+
+  async function setPreInstallExpanded(expanded: boolean) {
+    const trigger = preInstallTrigger();
+    expect(trigger).not.toBeNull();
+    if (trigger?.getAttribute('aria-expanded') === String(expanded)) return;
+    await act(async () => {
+      trigger?.click();
+    });
+    await flush();
+  }
+
+  async function expandPreInstallSettings() {
+    await setPreInstallExpanded(true);
+  }
+
+  async function collapsePreInstallSettings() {
+    await setPreInstallExpanded(false);
+  }
+
+  it('focuses the disconnected GitHub screen on setup without operational tabs or settings form', async () => {
     await renderClient();
 
     const setupCta = container.querySelector<HTMLAnchorElement>('a[href="/integrations/github"]');
@@ -275,23 +320,72 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
     expect(setupCta?.className).toContain('min-h-11');
     expect(setupCta?.className).toContain('sm:min-h-9');
     expect(setupCta?.className).toContain('focus-visible:ring');
+    expect(setupCta?.getAttribute('data-variant')).toBe('default');
+
+    // The setup card replaces the operational dashboard until the integration is connected,
+    // while the pre-install settings stay visible so current coverage is never hidden.
+    expect(container.textContent).toContain('Connect GitHub to start reviewing pull requests');
+    expect(container.querySelector('[data-testid="jobs-panel"]')).toBeNull();
+    expect(container.querySelector('[data-testid="memory-panel"]')).toBeNull();
+
+    // Setup steps sit directly on the parent card surface instead of nested sub-cards.
+    const setupSteps = Array.from(container.querySelectorAll<HTMLElement>('ol > li'));
+    expect(setupSteps).toHaveLength(3);
+    for (const step of setupSteps) {
+      expect(step.className).not.toMatch(/\brounded-/);
+      expect(step.className).not.toContain('bg-surface');
+    }
 
     const tabLists = Array.from(container.querySelectorAll<HTMLElement>('[role="tablist"]'));
-    expect(tabLists.length).toBeGreaterThanOrEqual(2);
+    expect(tabLists).toHaveLength(1);
     for (const tabList of tabLists) {
       expect(tabList.className).toContain('h-auto');
     }
-
     const tabs = Array.from(container.querySelectorAll<HTMLElement>('[role="tab"]'));
-    expect(tabs.length).toBeGreaterThanOrEqual(5);
+    expect(tabs).toHaveLength(2);
     for (const tab of tabs) {
+      expect(tab.textContent).not.toContain('Jobs');
+      expect(tab.textContent).not.toContain('Memory');
+      expect(tab.hasAttribute('disabled')).toBe(false);
       expect(tab.className).toContain('min-h-11');
       expect(tab.className).toContain('sm:min-h-9');
       expect(tab.className).toContain('focus-visible:ring');
     }
+
+    // Pre-install settings are expanded by default so the coverage status and scope controls are
+    // immediately observable, and remain collapsible for users who want to focus on setup.
+    const trigger = preInstallTrigger();
+    expect(trigger).not.toBeNull();
+    expect(trigger?.getAttribute('aria-expanded')).toBe('true');
+    expect(trigger?.className).toContain('min-h-11');
+    expect(trigger?.className).toContain('sm:min-h-9');
+    expect(trigger?.className).toContain('focus-visible:ring');
+    const config = container.querySelector<HTMLElement>('[data-testid="review-config"]');
+    expect(config).not.toBeNull();
+    expect(config?.getAttribute('data-platform')).toBe('github');
+    expect(config?.getAttribute('data-integration-connected')).toBe('false');
   });
 
-  it('renders the GitLab setup CTA as a single link at ?platform=gitlab', async () => {
+  it('keeps pre-install settings collapsible and restores them with a secondary Save action', async () => {
+    await renderClient();
+
+    await collapsePreInstallSettings();
+    expect(preInstallTrigger()?.getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('[data-testid="review-config"]')).toBeNull();
+
+    await expandPreInstallSettings();
+
+    const trigger = preInstallTrigger();
+    expect(trigger?.getAttribute('aria-expanded')).toBe('true');
+    const setupCta = container.querySelector<HTMLAnchorElement>('a[href="/integrations/github"]');
+    expect(setupCta?.getAttribute('data-variant')).toBe('default');
+    const config = container.querySelector<HTMLElement>('[data-testid="review-config"]');
+    expect(config).not.toBeNull();
+    expect(config?.getAttribute('data-platform')).toBe('github');
+    expect(config?.getAttribute('data-integration-connected')).toBe('false');
+  });
+
+  it('focuses the disconnected GitLab screen on setup at ?platform=gitlab', async () => {
     await renderClient({ initialPlatform: 'gitlab' });
 
     const setupCta = container.querySelector<HTMLAnchorElement>('a[href="/integrations/gitlab"]');
@@ -301,21 +395,20 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
     expect(setupCta?.querySelector('button')).toBeNull();
     expect(setupCta?.className).toContain('min-h-11');
     expect(setupCta?.className).toContain('sm:min-h-9');
+    expect(setupCta?.getAttribute('data-variant')).toBe('default');
+    expect(container.textContent).toContain('Connect GitLab to start reviewing merge requests');
+    expect(preInstallTrigger()).not.toBeNull();
 
-    const dashboardTabs = Array.from(
-      container.querySelectorAll<HTMLElement>('[role="tablist"]')
-    ).filter(list => list.textContent?.includes('Jobs'));
-    expect(dashboardTabs.length).toBeGreaterThan(0);
-    for (const list of dashboardTabs) {
-      expect(list.className).toContain('h-auto');
-    }
-    for (const tab of Array.from(container.querySelectorAll<HTMLElement>('[role="tab"]'))) {
-      expect(tab.className).toContain('min-h-11');
-      expect(tab.className).toContain('sm:min-h-9');
-    }
+    await collapsePreInstallSettings();
+    expect(container.querySelector('[data-testid="review-config"]')).toBeNull();
+    await expandPreInstallSettings();
+
+    const config = container.querySelector<HTMLElement>('[data-testid="review-config"]');
+    expect(config?.getAttribute('data-platform')).toBe('gitlab');
+    expect(config?.getAttribute('data-integration-connected')).toBe('false');
   });
 
-  it('renders the connected happy state with semantic Connected badges', async () => {
+  it('renders the connected happy state with operational tabs and semantic Connected badges', async () => {
     mockQueryStates.githubStatus = {
       data: { connected: true },
       isLoading: false,
@@ -332,6 +425,7 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
     await renderClient();
 
     expect(container.querySelector('a[href="/integrations/github"]')).toBeNull();
+    expect(container.textContent).not.toContain('Connect GitHub to start reviewing pull requests');
     const connectedBadges = Array.from(container.querySelectorAll<HTMLElement>('span')).filter(
       element => element.textContent?.trim() === 'Connected'
     );
@@ -342,6 +436,168 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
       expect(badge.className).toContain('border-status-success-border');
     }
     expect(container.querySelector('[data-testid="review-config"]')).not.toBeNull();
+    expect(
+      container
+        .querySelector<HTMLElement>('[data-testid="review-config"]')
+        ?.getAttribute('data-integration-connected')
+    ).toBe('true');
+
+    const dashboardTabList = Array.from(
+      container.querySelectorAll<HTMLElement>('[role="tablist"]')
+    ).find(list => list.textContent?.includes('Jobs'));
+    expect(dashboardTabList).toBeDefined();
+    expect(dashboardTabList?.className).toContain('h-auto');
+    const dashboardTabs = Array.from(
+      dashboardTabList?.querySelectorAll<HTMLElement>('[role="tab"]') ?? []
+    );
+    expect(dashboardTabs.map(tab => tab.textContent?.trim())).toEqual(['Config', 'Jobs', 'Memory']);
+    for (const tab of dashboardTabs) {
+      expect(tab.className).toContain('min-h-11');
+      expect(tab.className).toContain('sm:min-h-9');
+      expect(tab.className).toContain('focus-visible:ring');
+    }
+  });
+
+  it('visually separates the repository provider switcher from dashboard section tabs', async () => {
+    await renderClient();
+
+    const providerTabList = container.querySelector<HTMLElement>(
+      '[role="tablist"][aria-label="Repository provider"]'
+    );
+    expect(providerTabList).not.toBeNull();
+    expect(providerTabList?.className).toContain('bg-surface-raised');
+    expect(providerTabList?.className).toContain('border-border');
+    expect(providerTabList?.className).toContain('grid-cols-2');
+    expect(providerTabList?.className).toContain('sm:inline-grid');
+    expect(providerTabList?.className).not.toContain('rounded-none');
+
+    const providerTabs = Array.from(
+      providerTabList?.querySelectorAll<HTMLElement>('[role="tab"]') ?? []
+    );
+    expect(providerTabs).toHaveLength(2);
+    for (const tab of providerTabs) {
+      expect(tab.className).toContain('data-[state=active]:bg-surface-selected');
+      expect(tab.className).toContain('data-[state=active]:border-[color:var(--border-strong)]');
+      expect(tab.className).toContain('hover:bg-surface-hover');
+      expect(tab.className).toContain('min-h-11');
+      expect(tab.className).toContain('sm:min-h-9');
+      expect(tab.className).toContain('focus-visible:ring-[3px]');
+      expect(tab.className).toContain('motion-reduce:transition-none');
+    }
+
+    resetClient();
+
+    mockQueryStates.githubStatus = {
+      data: { connected: true },
+      isLoading: false,
+      isError: false,
+      error: null,
+    };
+    await renderClient();
+
+    const connectedProviderTabList = container.querySelector<HTMLElement>(
+      '[role="tablist"][aria-label="Repository provider"]'
+    );
+    const dashboardTabList = container.querySelector<HTMLElement>(
+      '[role="tablist"][aria-label="Code Reviewer sections"]'
+    );
+    expect(connectedProviderTabList).not.toBeNull();
+    expect(dashboardTabList).not.toBeNull();
+    expect(connectedProviderTabList).not.toBe(dashboardTabList);
+    expect(connectedProviderTabList?.className).toContain('bg-surface-raised');
+    expect(connectedProviderTabList?.className).not.toContain('rounded-none');
+    expect(dashboardTabList?.className).toContain('rounded-none');
+    expect(dashboardTabList?.className).toContain('border-b');
+    expect(dashboardTabList?.className).toContain('bg-transparent');
+    expect(dashboardTabList?.className).toContain('p-0');
+    expect(dashboardTabList?.className).toContain('gap-6');
+    expect(dashboardTabList?.className).not.toContain('bg-surface-raised');
+
+    const dashboardTabs = Array.from(
+      dashboardTabList?.querySelectorAll<HTMLElement>('[role="tab"]') ?? []
+    );
+    expect(dashboardTabs).toHaveLength(3);
+    for (const tab of dashboardTabs) {
+      expect(tab.className).toContain('rounded-none');
+      expect(tab.className).toContain('border-b-2');
+      expect(tab.className).toContain('data-[state=active]:border-foreground');
+      expect(tab.className).toContain('data-[state=active]:bg-transparent');
+      expect(tab.className).toContain('data-[state=active]:shadow-none');
+      expect(tab.className).not.toContain('data-[state=active]:bg-surface-selected');
+      expect(tab.className).not.toContain(
+        'data-[state=active]:border-[color:var(--border-strong)]'
+      );
+      expect(tab.className).toContain('min-h-11');
+      expect(tab.className).toContain('sm:min-h-9');
+      expect(tab.className).toContain('focus-visible:ring-[3px]');
+      expect(tab.className).toContain('motion-reduce:transition-none');
+    }
+
+    resetClient();
+
+    mockQueryStates.gitlabStatus = {
+      data: { connected: true },
+      isLoading: false,
+      isError: false,
+      error: null,
+    };
+    await renderClient({ initialPlatform: 'gitlab' });
+
+    const gitlabTabList = container.querySelector<HTMLElement>(
+      '[role="tablist"][aria-label="Code Reviewer sections"]'
+    );
+    expect(gitlabTabList?.className).toContain('rounded-none');
+    expect(gitlabTabList?.className).toContain('border-b');
+    expect(gitlabTabList?.className).toContain('bg-transparent');
+    const gitlabTabs = Array.from(
+      gitlabTabList?.querySelectorAll<HTMLElement>('[role="tab"]') ?? []
+    );
+    expect(gitlabTabs.map(tab => tab.textContent?.trim())).toEqual(['Config', 'Jobs']);
+    for (const tab of gitlabTabs) {
+      expect(tab.className).toContain('data-[state=active]:border-foreground');
+      expect(tab.className).toContain('data-[state=active]:bg-transparent');
+      expect(tab.className).not.toContain('data-[state=active]:bg-surface-selected');
+    }
+  });
+
+  it('reports integration connected to the form only once the integration is connected', async () => {
+    await renderClient();
+
+    expect(
+      container
+        .querySelector<HTMLElement>('[data-testid="review-config"]')
+        ?.getAttribute('data-integration-connected')
+    ).toBe('false');
+
+    resetClient();
+
+    mockQueryStates.githubStatus = {
+      data: { connected: true },
+      isLoading: false,
+      isError: false,
+      error: null,
+    };
+    await renderClient();
+
+    expect(container.querySelector('a[href="/integrations/github"]')).toBeNull();
+    expect(container.querySelector('[data-testid="review-config"]')).not.toBeNull();
+    expect(
+      container
+        .querySelector<HTMLElement>('[data-testid="review-config"]')
+        ?.getAttribute('data-integration-connected')
+    ).toBe('true');
+  });
+
+  it('keeps Save Configuration primary in local development mode without an installed app', async () => {
+    await renderClient({ localCodeReviewDevelopmentEnabled: true });
+
+    expect(container.querySelector('a[href="/integrations/github"]')).toBeNull();
+    expect(container.querySelector('[data-testid="review-config"]')).not.toBeNull();
+    expect(
+      container
+        .querySelector<HTMLElement>('[data-testid="review-config"]')
+        ?.getAttribute('data-integration-connected')
+    ).toBe('true');
   });
 
   it('shows a loading state while the connection status is pending', async () => {
@@ -358,6 +614,10 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
     expect(status?.textContent).toContain('Checking GitHub connection');
     expect(status?.textContent).toContain('Loading your GitHub App installation status');
     expect(container.querySelector('a[href="/integrations/github"]')).toBeNull();
+    expect(container.querySelector('[data-testid="review-config"]')).toBeNull();
+    expect(container.querySelector('[data-testid="jobs-panel"]')).toBeNull();
+    expect(preInstallTrigger()).toBeNull();
+    expect(container.querySelectorAll('[role="tab"]')).toHaveLength(2);
   });
 
   it('shows the connection loading state when the status query is pending without a fetch', async () => {
@@ -373,6 +633,7 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
     const status = container.querySelector<HTMLElement>('[role="status"]');
     expect(status?.textContent).toContain('Checking GitHub connection');
     expect(container.querySelector('a[href="/integrations/github"]')).toBeNull();
+    expect(container.querySelector('[data-testid="review-config"]')).toBeNull();
   });
 
   it('keeps cached connection status when a background status refetch fails', async () => {
@@ -391,10 +652,7 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
     expect(container.querySelector('a[href="/integrations/github"]')).toBeNull();
     expect(container.querySelector('[data-testid="review-config"]')).not.toBeNull();
 
-    if (root) act(() => root?.unmount());
-    root = undefined;
-    cleanup?.();
-    cleanup = undefined;
+    resetClient();
 
     mockQueryStates.gitlabStatus = {
       data: { connected: true },
@@ -408,6 +666,7 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
 
     expect(container.textContent).not.toContain('Could not check GitLab connection');
     expect(container.querySelector('a[href="/integrations/gitlab"]')).toBeNull();
+    expect(container.querySelector('[data-testid="review-config"]')).not.toBeNull();
   });
 
   it('disables the retry control while a status retry is in flight', async () => {
@@ -427,6 +686,8 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
     expect(retrying).not.toBeNull();
     expect(retrying?.hasAttribute('disabled')).toBe(true);
     expect(buttonByText('Try again')).toBeNull();
+    expect(container.querySelector('a[href="/integrations/github"]')).toBeNull();
+    expect(container.querySelector('[data-testid="review-config"]')).toBeNull();
   });
 
   it('offers retry for a retryable status error', async () => {
@@ -470,6 +731,7 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
     expect(container.textContent).toContain('You do not have access to this information');
     expect(buttonByText('Try again')).toBeNull();
     expect(container.querySelector('a[href="/integrations/github"]')).toBeNull();
+    expect(container.querySelector('[data-testid="review-config"]')).toBeNull();
   });
 
   it('replaces the config form with a retryable config error state', async () => {
@@ -499,5 +761,27 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
     await flush();
 
     expect(mockRefetchByRoute.config).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the config error inside pre-install settings for disconnected users', async () => {
+    mockQueryStates.config = {
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      error: Object.assign(new Error('Forbidden'), { data: { code: 'FORBIDDEN' } }),
+    };
+
+    await renderClient();
+
+    expect(container.querySelector('a[href="/integrations/github"]')).not.toBeNull();
+    expect(container.textContent).toContain('Could not load review settings');
+    expect(buttonByText('Try again')).toBeNull();
+    expect(container.querySelector('a[href="/integrations/github"]')).not.toBeNull();
+
+    await collapsePreInstallSettings();
+    expect(container.textContent).not.toContain('Could not load review settings');
+
+    await expandPreInstallSettings();
+    expect(container.textContent).toContain('Could not load review settings');
   });
 });

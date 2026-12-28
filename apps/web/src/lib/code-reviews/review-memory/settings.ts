@@ -4,6 +4,8 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { agent_configs } from '@kilocode/db/schema';
 import type { ReviewMemoryPlatform } from '@kilocode/db/schema-types';
 import type { ReviewMemoryOwner } from './db';
+import { createDefaultCodeReviewConfig } from '@/lib/code-reviews/core/default-config';
+import { withPlatformRepositoryMode } from '@/lib/code-reviews/core/repository-mode';
 import {
   agentConfigConflictTarget,
   agentConfigOwnerValues,
@@ -42,6 +44,10 @@ export async function setReviewMemoryEnabled(input: {
   createdBy: string;
 }): Promise<boolean> {
   const now = new Date().toISOString();
+  const config = withPlatformRepositoryMode(input.platform, {
+    ...createDefaultCodeReviewConfig(),
+    review_memory_enabled: input.enabled,
+  });
 
   await db.transaction(async tx => {
     await assertAgentConfigCanBeEnabled({
@@ -59,7 +65,7 @@ export async function setReviewMemoryEnabled(input: {
         ...agentConfigOwnerValues(input.owner),
         agent_type: 'code_review',
         platform: input.platform,
-        config: { review_memory_enabled: input.enabled },
+        config,
         is_enabled: false,
         created_by: input.createdBy,
       })

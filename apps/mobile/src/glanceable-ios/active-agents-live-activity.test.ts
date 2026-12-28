@@ -1,22 +1,26 @@
-/* eslint-disable eslint-plugin-import/no-nodejs-modules, eslint-plugin-unicorn/prefer-module -- the press handler loads native modules, so its target literal is read from disk */
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import {
+  collect,
+  element,
+  mockComponent,
+  mockModifier,
+  type Rendered,
+  texts,
+} from './swift-ui-test-utils';
 
 import { buildGlanceableSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { describe, expect, it, vi } from 'vitest';
 
 import { type LiveActivityEnvironment } from 'expo-widgets';
 
-import { activeAgentsLiveActivityLayout } from './active-agents-live-activity';
+import { activeAgentsLiveActivityLayout, LIVE_ACTIVITY_NAME } from './active-agents-live-activity';
+import { GLANCEABLE_APPROVE_TARGET } from './approve-target';
 import { buildGlanceableLiveActivityContentState } from './view-props';
 
-function mockComponent(kind: string) {
-  return Object.assign((props: Record<string, unknown>) => ({ kind, props }), { kind });
-}
-
-function mockModifier(name: string) {
-  return (args?: unknown) => ({ $type: name, args });
-}
+describe('Live Activity registration', () => {
+  it('uses the shared Active Agents Live Activity name', () => {
+    expect(LIVE_ACTIVITY_NAME).toBe('ActiveAgentsLiveActivity');
+  });
+});
 
 vi.mock('expo-widgets', () => ({ createLiveActivity: () => ({}), widgetsDirectory: '' }));
 vi.mock('@expo/ui/swift-ui', () => ({
@@ -51,38 +55,8 @@ vi.mock('@expo/ui/swift-ui/modifiers', () => ({
 }));
 vi.mock('@/i18n', () => ({ i18n: { on: vi.fn(), t: (key: string) => key } }));
 
-type Rendered = { kind: string; props: Record<string, unknown> };
 type State = Parameters<typeof activeAgentsLiveActivityLayout>[0];
 
-function element(node: unknown): Rendered | null {
-  // eslint-disable-next-line anti-slop/no-runtime-typeof -- walks the untyped JSX element tree
-  if (node === null || typeof node !== 'object' || !('type' in node) || !('props' in node)) {
-    return null;
-  }
-  const { type, props } = node;
-  // eslint-disable-next-line anti-slop/no-runtime-typeof -- walks the untyped JSX element tree
-  if (typeof type !== 'function' || !('kind' in type) || typeof type.kind !== 'string') {
-    return null;
-  }
-  // A JSX element's props object; every reader below narrows the field it uses.
-  const record = props as Record<string, unknown>;
-  return { kind: type.kind, props: record };
-}
-
-function collect(node: unknown): Rendered[] {
-  const root = element(node);
-  if (root === null) {
-    return Array.isArray(node) ? node.flatMap(item => collect(item)) : [];
-  }
-  const raw = root.props.children;
-  const kids = Array.isArray(raw) ? raw.flat(Infinity) : [raw];
-  return [root, ...kids.flatMap(child => collect(child))];
-}
-
-const texts = (node: unknown) =>
-  collect(node)
-    .filter(item => item.kind === 'Text' && typeof item.props.children === 'string')
-    .map(item => item.props.children as string);
 const buttons = (node: unknown) => collect(node).filter(item => item.kind === 'Button');
 
 const UPDATED_AT = new Date().toISOString();
@@ -90,6 +64,27 @@ const ENVIRONMENT: LiveActivityEnvironment = { colorScheme: 'light' };
 
 function render(state: State, environment: LiveActivityEnvironment = ENVIRONMENT) {
   return activeAgentsLiveActivityLayout(state, environment);
+}
+
+/**
+ * Render with baked copy. No widget transform runs under vitest, so the copy
+ * placeholder stays a literal and the layout parses the empty fallback; this
+ * hands the layout `copy` for that one parse instead.
+ */
+function renderWithCopy(copy: Record<string, string>) {
+  return (state: State) => {
+    const parse = JSON.parse.bind(JSON);
+    const spy = vi
+      .spyOn(JSON, 'parse')
+      .mockImplementation((text: string, reviver?: Parameters<typeof JSON.parse>[1]) =>
+        text === '{}' ? { ...copy } : parse(text, reviver)
+      );
+    try {
+      return activeAgentsLiveActivityLayout(state, ENVIRONMENT);
+    } finally {
+      spy.mockRestore();
+    }
+  };
 }
 
 const PERMISSION: State = {
@@ -166,6 +161,44 @@ describe('Live Activity Lock Screen card (round 7)', () => {
     );
     const legacy = render({ ...PERMISSION, updatedAt: undefined }).banner;
     expect(texts(legacy)).not.toContain('Checked');
+  });
+
+  it('parses PostgreSQL and date-only timestamps and omits invalid date-only values', () => {
+    const postgres = render({
+      status: 'happy',
+      scheduled: 1,
+      updatedAt: '2026-10-12 10:00:00.000+00',
+      scheduledAt: '2026-10-12 11:00:00.000+00',
+    }).banner;
+    expect(texts(postgres)).toContain('Checked');
+    expect(texts(postgres)).toContain('Next run');
+    const dateOnly = render({
+      status: 'happy',
+      scheduled: 1,
+      updatedAt: '2026-10-12',
+      scheduledAt: '2026-10-13',
+    }).banner;
+    expect(texts(dateOnly)).toContain('Checked');
+    expect(texts(dateOnly)).toContain('Next run');
+    const invalid = render({
+      status: 'happy',
+      scheduled: 1,
+      updatedAt: '2026-02-30',
+      scheduledAt: '2026-02-30',
+    }).banner;
+    expect(texts(invalid)).not.toContain('Checked');
+    expect(texts(invalid)).not.toContain('Next run');
+  });
+
+  it('omits malformed non-string timestamps instead of throwing', () => {
+    const malformed = render({
+      status: 'happy',
+      scheduled: 1,
+      updatedAt: 1_750_000_000_000 as unknown as string,
+      scheduledAt: { bad: true } as unknown as string,
+    }).banner;
+    expect(texts(malformed)).not.toContain('Checked');
+    expect(texts(malformed)).not.toContain('Next run');
   });
 
   it('keeps the spoken count block apart from the Approve control', () => {
@@ -255,15 +288,22 @@ describe('Live Activity Dynamic Island (round 7)', () => {
 });
 
 describe('Live Activity press target', () => {
-  it('declares only the target interaction.ts routes', () => {
-    const declared = /export const GLANCEABLE_APPROVE_TARGET = '([^']+)'/.exec(
-      readFileSync(join(__dirname, 'interaction.ts'), 'utf8')
-    )?.[1];
+  it('renders the baked approve target on every Approve button', () => {
+    const approveTarget = 'approve-from-copy';
+    const layout = renderWithCopy({ approveTarget })(PERMISSION);
+    for (const surface of [layout.banner, layout.bannerSmall, layout.expandedBottom]) {
+      const targets = buttons(surface).map(button => button.props.target);
+      expect(targets).toEqual([approveTarget]);
+    }
+  });
+
+  it('falls back to the shared approve target when no copy is baked', () => {
     const layout = render(PERMISSION);
-    const targets = Object.values(layout).flatMap(surface =>
-      buttons(surface).map(button => button.props.target)
-    );
-    expect(new Set(targets)).toEqual(new Set([declared]));
+    for (const surface of [layout.banner, layout.bannerSmall, layout.expandedBottom]) {
+      expect(buttons(surface).map(button => button.props.target)).toEqual([
+        GLANCEABLE_APPROVE_TARGET,
+      ]);
+    }
   });
 });
 

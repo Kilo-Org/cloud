@@ -12,6 +12,7 @@ import {
 import { withIdentityStore } from '../db/client';
 import { readConfig, type Env, type UtsConfig } from '../env';
 import { identityStoreBinding } from '../grants/binding';
+import { isStalePastAlarm } from './alarm';
 import { auditShardOfObjectId } from './stubs';
 
 /**
@@ -107,11 +108,11 @@ export class UtsAuditRelayDO extends DurableObject<Env> {
       if (this.#alarmAt !== null && this.#alarmAt > Date.now()) return true;
       // While the handler is running, getAlarm() returns null until it stores the next time.
       if (!this.#alarmRunning) {
+        const now = Date.now();
         const alarmAt = await this.ctx.storage.getAlarm();
-        if (alarmAt === null) {
-          const at = Date.now();
-          await this.ctx.storage.setAlarm(at);
-          this.#alarmAt = at;
+        if (alarmAt === null || isStalePastAlarm(alarmAt, now)) {
+          await this.ctx.storage.setAlarm(now);
+          this.#alarmAt = now;
         } else {
           this.#alarmAt = alarmAt;
         }
@@ -189,17 +190,12 @@ export class UtsAuditRelayDO extends DurableObject<Env> {
         shard: phase.shard,
         stream: phase.stream,
         send: async batch => {
-          // The outbox read validated every event envelope once at the DB boundary, so the
-          // relay encodes the prevalidated events without a second Zod pass over the batch.
-          await queue.send(
-            await encodePrevalidatedAuditBatchJson({
-              stream: batch.stream,
-              fromSeq: batch.fromSeq,
-              toSeq: batch.toSeq,
-              rawEventJsons: batch.events.map(event => JSON.stringify(event)),
-            }),
-            { contentType: 'bytes' }
-          );
+          // The outbox read returns event JSON text already validated by the table constraints
+          // and its row schema, so the relay encodes the prevalidated batch without parsing or
+          // re-serializing events.
+          await queue.send(await encodePrevalidatedAuditBatchJson(batch), {
+            contentType: 'bytes',
+          });
         },
       })
     );

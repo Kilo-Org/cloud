@@ -88,12 +88,7 @@ describe('useSessionModels', () => {
       expect(renderToStaticMarkup(createElement(Picker))).toBe(
         `<output>${availability}:${savedModel.id}:${displayedId}</output>`
       );
-      expect(useOrganizationModels).toHaveBeenCalledWith(
-        'org-owning',
-        true,
-        savedModel.id,
-        'session-1'
-      );
+      expect(useOrganizationModels).toHaveBeenCalledWith('org-owning', true, savedModel.id);
     }
   );
 
@@ -176,12 +171,7 @@ describe('useSessionModels', () => {
     expect(renderToStaticMarkup(createElement(Picker))).toBe(
       '<output>Claude Sonnet 4:none,high:200000</output>'
     );
-    expect(useOrganizationModels).toHaveBeenCalledWith(
-      'org-owning',
-      true,
-      gatewayModels[0].id,
-      'session-2'
-    );
+    expect(useOrganizationModels).toHaveBeenCalledWith('org-owning', true, gatewayModels[0].id);
   });
 
   it('honors a cached empty catalog instead of restoring a model removed by policy', () => {
@@ -242,12 +232,7 @@ describe('useSessionModels', () => {
       return createElement('output', null, models.modelOptions.length);
     }
     expect(renderToStaticMarkup(createElement(Picker))).toBe('<output>0</output>');
-    expect(useOrganizationModels).toHaveBeenCalledWith(
-      undefined,
-      false,
-      undefined,
-      'session-unresolved'
-    );
+    expect(useOrganizationModels).toHaveBeenCalledWith(undefined, false, undefined);
   });
 });
 
@@ -763,6 +748,57 @@ describe('buildSessionModels', () => {
     });
     expect(result.selectedValue).toBe(cliOption?.id);
     expect(result.selectedVariant).toBe('high');
+  });
+
+  it.each([
+    { catalogName: 'empty providers', providers: [] },
+    {
+      catalogName: 'a provider with no models',
+      providers: [{ id: 'anthropic', name: 'Anthropic', models: [] }],
+    },
+  ])('disables the picker for a v1 catalog with $catalogName', ({ providers }) => {
+    const result = buildSessionModels({
+      activeSessionType: 'remote',
+      remoteModelState: {
+        ownerConnectionId: 'cli-owner',
+        protocol: 'v1',
+        refresh: 'idle',
+        catalog: { protocolVersion: 1, truncated: false, providers },
+      },
+      observedModel: null,
+      remoteModelOverride: null,
+      gatewayModels,
+      gatewayModelsLoading: false,
+      gatewayOrganizationId: 'org-persisted',
+    });
+
+    expect(result.source).toBe('remote-unavailable');
+    expect(result.modelPickerDisabled).toBe(true);
+    expect(result.isLoadingModels).toBe(false);
+    expect(result.modelOptions).toHaveLength(1);
+    expect(result.modelOptions[0]).toMatchObject({ unavailable: true });
+    expect(result.selectedValue).toBe(result.modelOptions[0]?.id);
+  });
+
+  it('reports loading while an empty v1 catalog refreshes', () => {
+    const result = buildSessionModels({
+      activeSessionType: 'remote',
+      remoteModelState: {
+        ownerConnectionId: 'cli-owner',
+        protocol: 'v1',
+        refresh: 'loading',
+        catalog: { protocolVersion: 1, truncated: false, providers: [] },
+      },
+      observedModel: null,
+      remoteModelOverride: null,
+      gatewayModels,
+      gatewayModelsLoading: false,
+      gatewayOrganizationId: 'org-persisted',
+    });
+
+    expect(result.source).toBe('remote-unavailable');
+    expect(result.modelPickerDisabled).toBe(true);
+    expect(result.isLoadingModels).toBe(true);
   });
 });
 

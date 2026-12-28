@@ -1,17 +1,60 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import type * as ZodModule from 'zod';
+import { captureLogs, expectNoLeak } from '../test-fixtures/console-capture';
+import {
+  KNOWN_SESSION_PLATFORMS,
+  MAX_SESSION_MODEL_ID_LENGTH,
+  SessionMetricsParamsSchema,
+  type SessionMetricsParams,
+  type TerminationReasons,
+} from '@kilocode/worker-utils';
 import {
   adjustRunningAssistantCostUsd,
   assistantMessageCostUsd,
   clampAssistantCostUsd,
   computeSessionMetrics,
   decideLivePersist,
+  missingActivityReason,
   MAX_ASSISTANT_COST_USD,
   runningAssistantCostMicrodollars,
   storedAssistantMessageCostUsd,
   storedMessageCostUsd,
   terminationReasonForClose,
   type DecideLivePersistArgs,
+  type SessionMetrics,
+  type TerminationReason,
 } from '../dos/session-metrics';
+
+const zodSafeParseCalls = vi.hoisted(() => ({ count: 0 }));
+
+vi.mock('zod', async importOriginal => {
+  const actual = await importOriginal<typeof ZodModule>();
+
+  function wrapObjectSchema<T extends object>(schema: T): T {
+    return new Proxy(schema, {
+      get(target, prop, receiver) {
+        if (prop === 'safeParse') {
+          return (...args: unknown[]) => {
+            zodSafeParseCalls.count++;
+            const parse = Reflect.get(target, prop, receiver) as (
+              ...parseArgs: unknown[]
+            ) => unknown;
+            return parse.apply(target, args);
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+  }
+
+  const object = new Proxy(actual.z.object, {
+    apply(target, thisArg, argArray) {
+      return wrapObjectSchema(Reflect.apply(target, thisArg, argArray) as object);
+    },
+  }) as typeof actual.z.object;
+
+  return { ...actual, z: { ...actual.z, object } };
+});
 
 function makeItem(item_type: string, data: Record<string, unknown>) {
   return { item_type, item_data: JSON.stringify(data) };
@@ -234,11 +277,125 @@ describe('computeSessionMetrics', () => {
     expect(result.totalTurns).toBe(1);
   });
 
-  it('extracts platform from kilo_meta', () => {
+  it('extracts platform from kilo_meta and ignores client-supplied orgId', () => {
     const items = [makeItem('kilo_meta', { platform: 'vscode', orgId: 'org-123' })];
     const result = computeSessionMetrics(items, 'completed');
     expect(result.platform).toBe('vscode');
-    expect(result.organizationId).toBe('org-123');
+    expect('organizationId' in result).toBe(false);
+  });
+
+  it('normalizes whitespace and case for known platforms', () => {
+    const result = computeSessionMetrics(
+      [makeItem('kilo_meta', { platform: '  VSCODE  ' })],
+      'completed'
+    );
+    expect(result.platform).toBe('vscode');
+  });
+
+  it('collapses arbitrary, empty, whitespace-only, oversized, and prototype-key platforms', () => {
+    const platforms = [
+      '',
+      '   ',
+      'not-a-real-platform',
+      '__proto__',
+      'constructor',
+      'x'.repeat(256),
+    ];
+    for (const platform of platforms) {
+      const result = computeSessionMetrics([makeItem('kilo_meta', { platform })], 'completed');
+      expect(result.platform).toBe('unknown');
+    }
+  });
+
+  it('bounds emitted platform cardinality to known platforms plus unknown', () => {
+    const seen = new Set<string>();
+    for (const platform of KNOWN_SESSION_PLATFORMS) {
+      seen.add(computeSessionMetrics([makeItem('kilo_meta', { platform })], 'completed').platform);
+    }
+    for (let i = 0; i < 25; i++) {
+      seen.add(
+        computeSessionMetrics(
+          [makeItem('kilo_meta', { platform: `client-${i}-${'y'.repeat(64)}` })],
+          'completed'
+        ).platform
+      );
+    }
+    for (const platform of seen) {
+      expect(
+        (KNOWN_SESSION_PLATFORMS as readonly string[]).includes(platform) || platform === 'unknown'
+      ).toBe(true);
+    }
+    expect(seen.size).toBeLessThanOrEqual(KNOWN_SESSION_PLATFORMS.length + 1);
+  });
+
+  it('emits normalized, bounded platform to the telemetry sink and Analytics Engine label', async () => {
+    // Computed at runtime so this package's typecheck does not pull the sibling service's Env types.
+    const analyticsModulePath = '../../../o11y/src/session-metrics-analytics';
+    const { writeSessionMetricsDataPoint } = await vi.importActual<{
+      writeSessionMetricsDataPoint: (
+        params: SessionMetricsParams,
+        env: unknown,
+        waitUntil: (promise: Promise<unknown>) => void
+      ) => void;
+    }>(analyticsModulePath);
+
+    function emitCaptured(platform: string) {
+      const metrics = computeSessionMetrics([makeItem('kilo_meta', { platform })], 'completed');
+      const params = SessionMetricsParamsSchema.parse({
+        kiloUserId: 'user-1',
+        sessionId: 'session-1',
+        ingestVersion: 1,
+        ...metrics,
+      });
+      const aePoints: Array<{ indexes?: string[]; blobs?: string[] }> = [];
+      const streamRecords: Array<{ platform?: string }> = [];
+      const pending: Promise<unknown>[] = [];
+      const env = {
+        O11Y_SESSION_METRICS: {
+          writeDataPoint: (point: { indexes?: string[]; blobs?: string[] }) => {
+            aePoints.push(point);
+          },
+        },
+        SESSION_METRICS_STREAM: {
+          send: (records: Array<{ platform?: string }>) => {
+            streamRecords.push(...records);
+            return Promise.resolve();
+          },
+        },
+      };
+      writeSessionMetricsDataPoint(params, env, promise => pending.push(promise));
+      return { aePoints, streamRecords, pending };
+    }
+
+    const cases: Array<{ platform: string; expected: string }> = [
+      { platform: 'cli', expected: 'cli' },
+      { platform: '  VSCODE  ', expected: 'vscode' },
+      ...['not-a-real-platform', '__proto__', 'constructor', 'x'.repeat(256), '', '   '].map(
+        platform => ({ platform, expected: 'unknown' })
+      ),
+      ...Array.from({ length: 25 }, (_, i) => ({
+        platform: `client-${i}-${'y'.repeat(64)}`,
+        expected: 'unknown',
+      })),
+    ];
+    const aeIndexes = new Set<string>();
+    const streamPlatforms = new Set<string>();
+    for (const { platform, expected } of cases) {
+      const { aePoints, streamRecords, pending } = emitCaptured(platform);
+      await Promise.all(pending);
+      expect(aePoints).toHaveLength(1);
+      expect(streamRecords).toHaveLength(1);
+      const [point] = aePoints;
+      const [record] = streamRecords;
+      expect(point?.indexes).toEqual([expected]);
+      expect(point?.blobs?.[1]).toBe(expected);
+      expect(record?.platform).toBe(expected);
+      aeIndexes.add(point?.indexes?.[0] ?? '');
+      streamPlatforms.add(record?.platform ?? '');
+    }
+    expect(aeIndexes).toEqual(new Set(['cli', 'vscode', 'unknown']));
+    expect(streamPlatforms).toEqual(new Set(['cli', 'vscode', 'unknown']));
+    expect(aeIndexes.size).toBeLessThanOrEqual(KNOWN_SESSION_PLATFORMS.length + 1);
   });
 
   it('tracks errors by type from assistant messages', () => {
@@ -257,10 +414,46 @@ describe('computeSessionMetrics', () => {
         cost: 0,
         error: { name: 'MessageOutputLengthError', data: {} },
       }),
+      makeItem('message', { role: 'assistant', error: { name: 'UnknownError' } }),
     ];
     const result = computeSessionMetrics(items, 'completed');
-    expect(result.totalErrors).toBe(2);
-    expect(result.errorsByType).toEqual({ APIError: 1, MessageOutputLengthError: 1 });
+    expect(result.totalErrors).toBe(3);
+    expect(result.errorsByType).toEqual({
+      APIError: 1,
+      MessageOutputLengthError: 1,
+      UnknownError: 1,
+    });
+  });
+
+  it('reads independently present assistant message fields', () => {
+    const items = [
+      makeItem('message', { role: 'assistant', cost: 0.25 }),
+      makeItem('message', { role: 'assistant', tokens: { input: 5 } }),
+      makeItem('message', { role: 'assistant', time: { created: 2000 } }),
+    ];
+    const result = computeSessionMetrics(items, 'completed');
+    expect(result.totalCost).toBeCloseTo(0.25);
+    expect(result.totalTokens.input).toBe(5);
+    expect(result.timeToFirstResponseMs).toBeUndefined();
+  });
+
+  it('counts tool parts with omitted input', () => {
+    const items = [
+      makeItem('part', {
+        type: 'tool',
+        tool: 'bash',
+        state: { status: 'completed' },
+      }),
+      makeItem('part', {
+        type: 'tool',
+        tool: 'bash',
+        state: { status: 'error' },
+      }),
+    ];
+    const result = computeSessionMetrics(items, 'completed');
+    expect(result.toolCallsByType).toEqual({ bash: 2 });
+    expect(result.toolErrorsByType).toEqual({ bash: 1 });
+    expect(result.totalErrors).toBe(1);
   });
 
   describe('termination reason', () => {
@@ -300,6 +493,189 @@ describe('computeSessionMetrics', () => {
     expect(result.totalTurns).toBe(1);
   });
 
+  it('reports malformed and schema-invalid rows once with bounded sanitized counts', () => {
+    const logs = captureLogs();
+    try {
+      const items = [
+        { item_type: 'message', item_data: 'not json secret-json-token' },
+        { item_type: 'message', item_data: '{broken secret-json-token-2' },
+        makeItem('kilo_meta', { platform: 123, orgId: 'secret-kilo-org' }),
+        makeItem('session', { time: { created: 'bad', secret: 'secret-session' } }),
+        makeItem('message', {
+          role: 'user',
+          time: { created: 'bad' },
+          secret: 'secret-user-message',
+        }),
+        makeItem('message', {
+          role: 'assistant',
+          cost: 'bad',
+          secret: 'secret-assistant-message',
+        }),
+        { item_type: 'message', item_data: 'null' },
+        { item_type: 'message', item_data: '["secret-message-array"]' },
+        makeItem('part', {
+          type: 'tool',
+          tool: 'read_file',
+          state: { status: 'unknown', secret: 'secret-tool-part' },
+        }),
+        makeItem('part', { type: 'compaction', auto: 'yes', secret: 'secret-compaction-part' }),
+        { item_type: 'part', item_data: 'null' },
+        { item_type: 'part', item_data: '"secret-part-string"' },
+        // Supported-but-unmeasured and unknown discriminants stay intentionally ignored.
+        makeItem('message', { role: 'system', secret: 'ignored-role' }),
+        makeItem('part', { type: 'text', text: 'ignored-text' }),
+        makeItem('part', { type: 'unknown_part', secret: 'ignored-type' }),
+        // Valid rows keep contributing exactly as before.
+        makeItem('kilo_meta', { platform: 'cli' }),
+        makeItem('session', { time: { created: 1000, updated: 3000 } }),
+        makeItem('message', { role: 'user', time: { created: 1000 } }),
+        makeItem('message', {
+          role: 'assistant',
+          time: { created: 2000 },
+          tokens: { input: 5, output: 2, reasoning: 1, cache: { read: 1, write: 1 } },
+          cost: 0.25,
+        }),
+        makeItem('part', {
+          type: 'tool',
+          tool: 'bash',
+          state: { status: 'completed', input: {} },
+        }),
+        makeItem('part', { type: 'compaction', auto: true }),
+        makeItem('part', { type: 'step-finish', tokens: { input: 1, output: 1 } }),
+      ];
+
+      const result = computeSessionMetrics(items, 'completed');
+
+      expect(logs.calls).toEqual([
+        [
+          'computeSessionMetrics skipped invalid session metric rows',
+          {
+            skippedRows: 12,
+            skippedByCategory: {
+              malformed_json: 2,
+              invalid_kilo_meta: 1,
+              invalid_session: 1,
+              invalid_user_message: 1,
+              invalid_assistant_message: 1,
+              invalid_message: 2,
+              invalid_tool_part: 1,
+              invalid_compaction_part: 1,
+              invalid_part: 2,
+            },
+          },
+        ],
+      ]);
+      expectNoLeak(logs.calls, [
+        'secret-json-token',
+        'secret-json-token-2',
+        'secret-kilo-org',
+        'secret-session',
+        'secret-user-message',
+        'secret-assistant-message',
+        'secret-message-array',
+        'secret-tool-part',
+        'secret-compaction-part',
+        'secret-part-string',
+        'ignored-role',
+        'ignored-type',
+      ]);
+
+      expect(result.platform).toBe('cli');
+      expect(result.sessionDurationMs).toBe(2000);
+      expect(result.timeToFirstResponseMs).toBe(1000);
+      expect(result.totalTurns).toBe(1);
+      expect(result.totalSteps).toBe(1);
+      expect(result.totalTokens).toEqual({
+        input: 5,
+        output: 2,
+        reasoning: 1,
+        cacheRead: 1,
+        cacheWrite: 1,
+      });
+      expect(result.totalCost).toBeCloseTo(0.25);
+      expect(result.totalErrors).toBe(0);
+      expect(result.toolCallsByType).toEqual({ bash: 1 });
+      expect(result.compactionCount).toBe(1);
+      expect(result.autoCompactionCount).toBe(1);
+    } finally {
+      logs.restore();
+    }
+  });
+
+  it('emits no skip warning for clean supported input', () => {
+    const logs = captureLogs();
+    try {
+      const items = [
+        makeItem('kilo_meta', { platform: 'vscode' }),
+        makeItem('session', { time: { created: 1000, updated: 2000 } }),
+        makeItem('message', { role: 'user', time: { created: 1000 } }),
+        makeItem('message', { role: 'assistant', time: { created: 1500 }, cost: 0.1 }),
+        makeItem('message', { role: 'system' }),
+        makeItem('part', { type: 'step-finish' }),
+        makeItem('part', { type: 'text', text: 'hello' }),
+      ];
+      const result = computeSessionMetrics(items, 'completed');
+
+      expect(logs.calls).toHaveLength(0);
+      expect(result.totalTurns).toBe(1);
+      expect(result.totalSteps).toBe(1);
+      expect(result.platform).toBe('vscode');
+    } finally {
+      logs.restore();
+    }
+  });
+
+  it('ignores non-object and unknown-discriminant messages and parts', () => {
+    const items = [
+      { item_type: 'message', item_data: 'null' },
+      { item_type: 'message', item_data: '[1,2]' },
+      { item_type: 'message', item_data: '42' },
+      makeItem('message', { role: 'system', time: { created: 1000 } }),
+      { item_type: 'part', item_data: 'null' },
+      { item_type: 'part', item_data: '[]' },
+      makeItem('part', { type: 'text', text: 'ignored' }),
+    ];
+    const result = computeSessionMetrics(items, 'completed');
+    expect(result.totalTurns).toBe(0);
+    expect(result.totalSteps).toBe(0);
+    expect(result.totalErrors).toBe(0);
+    expect(result.toolCallsByType).toEqual({});
+    expect(result.compactionCount).toBe(0);
+  });
+
+  it('dispatches on role and type without speculative Zod parses', () => {
+    zodSafeParseCalls.count = 0;
+    const items = [
+      { item_type: 'message', item_data: 'null' },
+      { item_type: 'message', item_data: '[1,2]' },
+      makeItem('message', { role: 'system', time: { created: 1000 } }),
+      makeItem('message', { role: 'user', time: { created: 1000 } }),
+      makeItem('message', {
+        role: 'assistant',
+        time: { created: 1500 },
+        tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+        cost: 0.1,
+      }),
+      { item_type: 'part', item_data: 'null' },
+      makeItem('part', { type: 'step-finish', tokens: { input: 1, output: 1 } }),
+      makeItem('part', { type: 'text', text: 'ignored' }),
+      makeItem('part', {
+        type: 'tool',
+        tool: 'read_file',
+        state: { status: 'completed', input: {} },
+      }),
+      makeItem('part', { type: 'compaction', auto: true }),
+    ];
+
+    const result = computeSessionMetrics(items, 'completed');
+    expect(result.totalTurns).toBe(1);
+    expect(result.totalSteps).toBe(1);
+    expect(result.compactionCount).toBe(1);
+    expect(result.toolCallsByType).toEqual({ read_file: 1 });
+    // Only user, assistant, tool part, and compaction part are parsed.
+    expect(zodSafeParseCalls.count).toBe(4);
+  });
+
   it('clamps negative session duration to 0', () => {
     const items = [makeItem('session', { time: { created: 61000, updated: 1000 } })];
     const result = computeSessionMetrics(items, 'completed');
@@ -328,14 +704,14 @@ describe('computeSessionMetrics', () => {
     expect(result.timeToFirstResponseMs).toBeUndefined();
   });
 
-  it('uses last kilo_meta for platform and orgId', () => {
+  it('uses last kilo_meta for platform without trusting client orgId', () => {
     const items = [
       makeItem('kilo_meta', { platform: 'vscode', orgId: 'org-1' }),
       makeItem('kilo_meta', { platform: 'cli', orgId: 'org-2' }),
     ];
     const result = computeSessionMetrics(items, 'completed');
     expect(result.platform).toBe('cli');
-    expect(result.organizationId).toBe('org-2');
+    expect('organizationId' in result).toBe(false);
   });
 
   it('uses last session item for duration timestamps', () => {
@@ -517,6 +893,15 @@ describe('assistantMessageCostUsd', () => {
     expect(assistantMessageCostUsd({ role: 'user', time: { created: 1000 } })).toBe(0);
     expect(assistantMessageCostUsd(undefined)).toBe(0);
   });
+
+  it('returns zero without parsing non-assistant payloads', () => {
+    zodSafeParseCalls.count = 0;
+    expect(assistantMessageCostUsd(null)).toBe(0);
+    expect(assistantMessageCostUsd([])).toBe(0);
+    expect(assistantMessageCostUsd('assistant')).toBe(0);
+    expect(assistantMessageCostUsd({ role: 'user', time: { created: 1000 } })).toBe(0);
+    expect(zodSafeParseCalls.count).toBe(0);
+  });
 });
 
 describe('storedMessageCostUsd', () => {
@@ -613,6 +998,97 @@ function baseDecideArgs(overrides: Partial<DecideLivePersistArgs> = {}): DecideL
     ...overrides,
   };
 }
+
+describe('missingActivityReason', () => {
+  const base = {
+    decision: { persistActivity: false, persistCost: false },
+    currentCostMicrodollars: null,
+    lastActivityPersistedValueMs: null,
+    activityPersistInFlight: false,
+    isClonedSession: false,
+    hasStoredActivityItem: true,
+    idleTransition: false,
+    hadPriorStatus: false,
+  };
+
+  it('reports cost recorded with no activity ever written', () => {
+    expect(
+      missingActivityReason({
+        ...base,
+        decision: { persistActivity: false, persistCost: true },
+        currentCostMicrodollars: 500,
+      })
+    ).toBe('cost_without_activity');
+  });
+
+  it('reports a completed turn with stored messages and no activity ever written', () => {
+    expect(missingActivityReason({ ...base, idleTransition: true, hadPriorStatus: true })).toBe(
+      'turn_without_activity'
+    );
+  });
+
+  it('stays silent when activity is written now, already persisted, or in flight', () => {
+    expect(
+      missingActivityReason({
+        ...base,
+        decision: { persistActivity: true, persistCost: true },
+        currentCostMicrodollars: 500,
+        idleTransition: true,
+        hadPriorStatus: true,
+      })
+    ).toBeNull();
+    expect(
+      missingActivityReason({
+        ...base,
+        decision: { persistActivity: false, persistCost: true },
+        currentCostMicrodollars: 500,
+        lastActivityPersistedValueMs: 90_000,
+        idleTransition: true,
+        hadPriorStatus: true,
+      })
+    ).toBeNull();
+    expect(
+      missingActivityReason({
+        ...base,
+        decision: { persistActivity: false, persistCost: true },
+        currentCostMicrodollars: 500,
+        activityPersistInFlight: true,
+        idleTransition: true,
+        hadPriorStatus: true,
+      })
+    ).toBeNull();
+  });
+
+  it('stays silent for empty busy->idle turns, cloned sessions, fresh sessions, and zero cost', () => {
+    expect(
+      missingActivityReason({
+        ...base,
+        idleTransition: true,
+        hadPriorStatus: true,
+        hasStoredActivityItem: false,
+      })
+    ).toBeNull();
+    expect(
+      missingActivityReason({
+        ...base,
+        decision: { persistActivity: false, persistCost: true },
+        currentCostMicrodollars: 500,
+        isClonedSession: true,
+        idleTransition: true,
+        hadPriorStatus: true,
+      })
+    ).toBeNull();
+    expect(missingActivityReason({ ...base, idleTransition: true })).toBeNull();
+    expect(
+      missingActivityReason({
+        ...base,
+        decision: { persistActivity: false, persistCost: true },
+        currentCostMicrodollars: 0,
+      })
+    ).toBeNull();
+    expect(missingActivityReason(base)).toBeNull();
+  });
+});
 
 describe('decideLivePersist', () => {
   it('no-ops when nothing was written and cost was not computed', () => {
@@ -807,5 +1283,63 @@ describe('terminationReasonForClose', () => {
 
   it('counts a superseded handoff as a completed turn', () => {
     expect(terminationReasonForClose('superseded')).toBe('completed');
+  });
+});
+
+type AssertEqual<A, B> =
+  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : never;
+
+describe('session metrics schema contract', () => {
+  it('derives TerminationReason from the shared schema enum', () => {
+    const canonical: AssertEqual<TerminationReason, (typeof TerminationReasons)[number]> = true;
+    expect(canonical).toBe(true);
+  });
+
+  it('types every emitted field from SessionMetricsParams', () => {
+    const canonical: AssertEqual<
+      SessionMetrics,
+      Omit<
+        SessionMetricsParams,
+        'kiloUserId' | 'sessionId' | 'organizationId' | 'model' | 'ingestVersion'
+      >
+    > = true;
+    expect(canonical).toBe(true);
+  });
+
+  it('emits payloads accepted by SessionMetricsParamsSchema', () => {
+    const parsed = SessionMetricsParamsSchema.safeParse({
+      kiloUserId: 'user_123',
+      sessionId: 'session_123',
+      model: 'test-model',
+      ingestVersion: 0,
+      ...computeSessionMetrics([], 'completed'),
+    });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.organizationId).toBe('');
+      expect(parsed.data.metricsBounded).toBe(false);
+      expect(parsed.data.terminationReason).toBe('completed');
+    }
+  });
+
+  it('rejects oversized model ids in SessionMetricsParamsSchema', () => {
+    const base = {
+      kiloUserId: 'user_123',
+      sessionId: 'session_123',
+      ingestVersion: 0,
+      ...computeSessionMetrics([], 'completed'),
+    };
+    expect(
+      SessionMetricsParamsSchema.safeParse({
+        ...base,
+        model: 'm'.repeat(MAX_SESSION_MODEL_ID_LENGTH),
+      }).success
+    ).toBe(true);
+    expect(
+      SessionMetricsParamsSchema.safeParse({
+        ...base,
+        model: 'm'.repeat(MAX_SESSION_MODEL_ID_LENGTH + 1),
+      }).success
+    ).toBe(false);
   });
 });

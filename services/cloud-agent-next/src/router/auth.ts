@@ -8,7 +8,7 @@ import {
 import type { TRPCContext } from '../types.js';
 import { projectTrpcErrorData } from '../trpc-error.js';
 import { validateScopedWorkerPreparation } from '../cloud-agent-authority.js';
-import { PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURES } from '../environment-build/personal-read.js';
+import { PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURES } from '../shared/personal-environment-build-read.js';
 import { assertCloudAgentManagementRequest } from '../cloud-agent-child-management.js';
 import {
   INTERNAL_API_KEY_HEADER,
@@ -19,6 +19,7 @@ import {
   serviceTokenRefusalCause,
   verifyServiceToken,
 } from '../internal-service-auth.js';
+import { SECURITY_AGENT_PLATFORM } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { botGrantDenied } from '../bot-work-grant.js';
 import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
 import { validatePersonalRuntimeControl } from '../personal-runtime-control.js';
@@ -86,7 +87,8 @@ function customerProcedure(utsPath?: UtsCustomerPath) {
       return next({ ctx: { ...ctx, validatedSessionAccess } });
     }
     if (
-      (path === 'getAnalysisCreditAdmission' && ctx.botWorkGrant?.platform === 'security-agent') ||
+      (path === 'getAnalysisCreditAdmission' &&
+        ctx.botWorkGrant?.platform === SECURITY_AGENT_PLATFORM) ||
       (path === 'getSessionHealth' && ctx.botWorkGrant?.platform === 'code-review')
     )
       return next({ ctx });
@@ -99,7 +101,9 @@ function customerProcedure(utsPath?: UtsCustomerPath) {
     const scopedUserId =
       utsPath === 'environment-build'
         ? PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURES[path] === true
-          ? ctx.utsEnvironmentBuildReadUserId
+          ? path === 'getEnvironmentBuildStatus'
+            ? (ctx.utsEnvironmentBuildReadUserId ?? ctx.utsSessionReaderUserId)
+            : ctx.utsEnvironmentBuildReadUserId
           : undefined
         : utsPath !== undefined && path === utsPath
           ? ctx[utsCustomerIdentities[utsPath]]
@@ -136,7 +140,12 @@ export const cloudAgentPreviewOptionsReadProcedure = customerProcedure('getPrevi
  * the handler runs.
  */
 function managedProcedure(
-  utsPath?: 'getSession' | 'getPendingInteractions' | 'getMessageResult' | 'getSessionMessagesPage'
+  utsPath?:
+    | 'getSession'
+    | 'getPendingInteractions'
+    | 'getMessageResult'
+    | 'getSessionMessagesPage'
+    | 'getSessionToolPartDetail'
 ) {
   return t.procedure.use(async ({ ctx, next, path, getRawInput }) => {
     if (effectiveHostedTenant(ctx) !== undefined) assertHostedTenantInput(ctx, await getRawInput());
@@ -189,6 +198,7 @@ export const cloudAgentMessageResultReadProcedure = managedProcedure('getMessage
 export const cloudAgentPendingInteractionsReadProcedure =
   managedProcedure('getPendingInteractions');
 export const cloudAgentSessionHistoryHydrateProcedure = managedProcedure('getSessionMessagesPage');
+export const cloudAgentToolDetailHydrateProcedure = managedProcedure('getSessionToolPartDetail');
 
 export const cloudAgentAuthorityProcedure = t.procedure.use(
   async ({ ctx, next, path, getRawInput }) => {
@@ -281,7 +291,7 @@ export const internalApiProtectedProcedure = t.procedure.use(
       const { binding, platform } = ctx.botWorkGrant;
       if ('scope' in binding) {
         const workload =
-          platform === 'security-agent'
+          platform === SECURITY_AGENT_PLATFORM
             ? 'security-auto-analysis'
             : platform === 'webhook'
               ? 'cloudflare-webhook-agent-ingest'

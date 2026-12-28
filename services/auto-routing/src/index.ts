@@ -1,12 +1,24 @@
-import { Hono } from 'hono';
+import { Hono, type Handler } from 'hono';
 import {
+  AUTO_ROUTING_ADMIN_CLASSIFIER_ANALYTICS_PATH,
+  AUTO_ROUTING_ADMIN_CLASSIFIER_MODEL_PATH,
+  AUTO_ROUTING_ADMIN_ROUTING_MODE_PATH,
+  AUTO_ROUTING_CLASSIFY_PATH,
+  AUTO_ROUTING_DECIDE_PATH,
+  AUTO_ROUTING_PREVIEW_PATH,
   CUSTOM_ROUTER_DECIDE_PATH,
   CUSTOM_ROUTER_EVAL_CASE_PATH,
   CUSTOM_ROUTER_EVAL_PLAN_PATH,
   CUSTOM_ROUTER_EVAL_RESULT_PATH,
 } from '@kilocode/auto-routing-contracts';
 import { createErrorHandler, createNotFoundHandler } from '@kilocode/worker-utils';
-import { RESOURCE_METADATA_PATH, authMiddleware, protectedResourceMetadata } from './auth';
+import {
+  GOVERNED_ROUTES,
+  RESOURCE_METADATA_PATH,
+  authMiddleware,
+  protectedResourceMetadata,
+  type GovernedRouteKey,
+} from './auth';
 import { classifierAnalyticsHandler } from './admin-classifier-analytics';
 import { getClassifierModelHandler, putClassifierModelHandler } from './admin-classifier-model';
 import { getRoutingModeHandler, putRoutingModeHandler } from './admin-routing-mode';
@@ -42,15 +54,21 @@ app.get('/health', c => c.json({ status: 'ok', service: 'auto-routing' }));
 // The guard governs the internal routes only; `/health` and the custom-router paths are public.
 app.use('*', authMiddleware);
 
-app.get('/admin/classifier-model', getClassifierModelHandler);
-app.put('/admin/classifier-model', putClassifierModelHandler);
-app.get('/admin/routing-mode', getRoutingModeHandler);
-app.put('/admin/routing-mode', putRoutingModeHandler);
-app.get('/admin/classifier-analytics', classifierAnalyticsHandler);
+const INTERNAL_ROUTE_HANDLERS: Record<GovernedRouteKey, Handler<HonoEnv>> = {
+  [`GET ${AUTO_ROUTING_ADMIN_CLASSIFIER_MODEL_PATH}`]: getClassifierModelHandler,
+  [`PUT ${AUTO_ROUTING_ADMIN_CLASSIFIER_MODEL_PATH}`]: putClassifierModelHandler,
+  [`GET ${AUTO_ROUTING_ADMIN_ROUTING_MODE_PATH}`]: getRoutingModeHandler,
+  [`PUT ${AUTO_ROUTING_ADMIN_ROUTING_MODE_PATH}`]: putRoutingModeHandler,
+  [`GET ${AUTO_ROUTING_ADMIN_CLASSIFIER_ANALYTICS_PATH}`]: classifierAnalyticsHandler,
+  [`POST ${AUTO_ROUTING_DECIDE_PATH}`]: decideHandler,
+  [`POST ${AUTO_ROUTING_PREVIEW_PATH}`]: draftPreviewHandler,
+  [`POST ${AUTO_ROUTING_CLASSIFY_PATH}`]: classifyOnlyHandler,
+};
 
-app.post('/decide', decideHandler);
-app.post('/classify', classifyOnlyHandler);
-app.post('/preview', draftPreviewHandler);
+for (const route of GOVERNED_ROUTES) {
+  const key = `${route.method} ${route.path}` as GovernedRouteKey;
+  app.on(route.method, route.path, INTERNAL_ROUTE_HANDLERS[key]);
+}
 
 app.post(CUSTOM_ROUTER_DECIDE_PATH, publicDecideHandler);
 app.post(CUSTOM_ROUTER_EVAL_PLAN_PATH, evalPlanHandler);

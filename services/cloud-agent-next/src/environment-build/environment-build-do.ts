@@ -6,14 +6,19 @@ import {
   type AwsEnvironmentBuildServices,
 } from './aws-build.js';
 import { createNativeBuildScm, type NativeBuildScm } from './native-build-scm.js';
+import { createBuildAuthority, type BuildAuthorityChecker } from './build-authority.js';
+import type { BuilderRefusal } from './builder-errors.js';
 import type { AwsEgressProof } from '../egress/aws-scoped-admission.js';
 import type { StartupFailureCode } from '../sandbox-control/startup-failure.js';
 import { assertContainerAccountAvailable } from '../container-account-admission.js';
 import { DurableObject } from 'cloudflare:workers';
 import { markRetryable } from '../utils/retryable-registry.js';
+import { eq, sql } from 'drizzle-orm';
+import { cloud_agent_environments } from '@kilocode/db/schema';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { timingSafeEqual } from '@kilocode/encryption';
+import { shouldReplaceAlarm } from '@kilocode/worker-utils';
 import {
   loadEnvironmentBuildInput,
   readEnvironmentReference,
@@ -22,8 +27,8 @@ import {
 import { readCloudAgentNextSecret } from '../secrets.js';
 import { getPgDb } from '../db/pg.js';
 import { logger } from '../logger.js';
-import { mergeEnvVarsWithSecrets, type EncryptedSecrets } from '../utils/encryption.js';
-import type { Env } from '../types.js';
+import { cloudAgentEnvelopeKeys, openStoredSecrets } from '../kms-envelope.js';
+import type { Env, SandboxId } from '../types.js';
 import type {
   EnvironmentBuildEvents,
   EnvironmentBuildEventsReply,
@@ -37,7 +42,11 @@ import type {
   EnvironmentBuildRequestResult,
   EnvironmentBuildStatus,
 } from '../shared/environment-build-status.js';
-import { environmentActorAccess, resolveBuilderGitSource } from './access.js';
+import {
+  environmentActorAccess,
+  resolveBuilderGitSource,
+  type EnvironmentActorAccess,
+} from './access.js';
 import { builderSandboxId, createBuilderProvider } from './builder-provider.js';
 import {
   resolveEnvironmentBuildTarget,
@@ -55,7 +64,7 @@ import { mintRunnerCredential } from './runner-credential.js';
 import type { PublishedSnapshot } from './policy.js';
 import type { EnvironmentScope } from './reference.js';
 import type { BuildAdmission, BuildTrigger } from './sqlite-schema.js';
-import { BuildStore, parseBuildInput } from './store.js';
+import { BuildStore } from './store.js';
 import { admitLiveEnvironmentBuildTarget, sandboxV1Enabled } from '../v1/admission.js';
 import migrations from './drizzle/migrations';
 import { ENVIRONMENT_SECRET_READ_TTL_MS } from '../environment-secret-reads.js';
@@ -109,6 +118,7 @@ export class EnvironmentBuild extends DurableObject<Env> {
   private coordinator: EnvironmentBuildCoordinator | undefined;
   private aws: AwsEnvironmentBuildServices | undefined;
   private nativeScm: NativeBuildScm | undefined;
+  private buildAuthority: BuildAuthorityChecker | undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -136,6 +146,35 @@ export class EnvironmentBuild extends DurableObject<Env> {
     return this.coordinator;
   }
 
+  private async actorAccess(
+    owner: EnvironmentReference['owner'],
+    userId: string
+  ): Promise<EnvironmentActorAccess> {
+    const access = await environmentActorAccess(getPgDb(this.env), owner, userId);
+    if (access !== 'none') {
+      await assertContainerAccountAvailable(this.env, {
+        subject: billingSubject(owner),
+        actor: { type: 'user', id: userId },
+      });
+    }
+    return access;
+  }
+
+  private authorityFor(): BuildAuthorityChecker {
+    return (this.buildAuthority ??= createBuildAuthority({
+      reference: id => readEnvironmentReference(getPgDb(this.env), id),
+      actorAccess: (owner, userId) => this.actorAccess(owner, userId),
+    }));
+  }
+
+  private async refuseBuild(
+    environmentId: string,
+    buildId: string,
+    reason: BuilderRefusal
+  ): Promise<void> {
+    await (await this.coordinatorFor(environmentId)).refuseBuild(buildId, reason);
+  }
+
   /** Repository aliases of this environment's Cloudflare builders; needs no coordinator. */
   private async nativeScmFor(environmentId: string): Promise<NativeBuildScm> {
     await this.initialized;
@@ -147,6 +186,8 @@ export class EnvironmentBuild extends DurableObject<Env> {
       transaction: write => this.ctx.storage.transactionSync(write),
       environmentId,
       physicalSandboxId,
+      authority: (subject, options) => this.authorityFor().authority(subject, options),
+      refuse: (buildId, reason) => this.refuseBuild(environmentId, buildId, reason),
     });
     return this.nativeScm;
   }
@@ -154,10 +195,10 @@ export class EnvironmentBuild extends DurableObject<Env> {
   /** One alarm slot: an earlier reminder wins, and a later one never replaces it. */
   private async armAlarm(at: number): Promise<void> {
     const current = await this.ctx.storage.getAlarm();
-    if (current === null || at < current) await this.ctx.storage.setAlarm(at);
+    if (shouldReplaceAlarm(current, at)) await this.ctx.storage.setAlarm(at);
   }
 
-  private createDeps(sandboxId: string, nativeScm: NativeBuildScm): CoordinatorDeps {
+  private createDeps(sandboxId: SandboxId, nativeScm: NativeBuildScm): CoordinatorDeps {
     const env = this.env;
     const storage = this.ctx.storage;
     const signingSecret = async (): Promise<string> => {
@@ -173,7 +214,7 @@ export class EnvironmentBuild extends DurableObject<Env> {
         store: this.store,
         transaction: write => storage.transactionSync(write),
         reference: id => readEnvironmentReference(getPgDb(env), id),
-        actorAccess: (owner, userId) => environmentActorAccess(getPgDb(env), owner, userId),
+        actorAccess: (owner, userId) => this.actorAccess(owner, userId),
         refuse: async (buildId, reason) => {
           if (!this.coordinator) throw new Error('Environment build coordinator is unavailable');
           await this.coordinator.refuseBuild(buildId, reason);
@@ -191,16 +232,17 @@ export class EnvironmentBuild extends DurableObject<Env> {
       armAlarm: at => this.armAlarm(at),
       environment: {
         reference: id => readEnvironmentReference(getPgDb(env), id),
-        buildInput: id => loadEnvironmentBuildInput(getPgDb(env), id),
-        actorAccess: async (owner, userId) => {
-          const access = await environmentActorAccess(getPgDb(env), owner, userId);
-          if (access !== 'none')
-            await assertContainerAccountAvailable(env, {
-              subject: billingSubject(owner),
-              actor: { type: 'user', id: userId },
-            });
-          return access;
+        exists: async id => {
+          // NOW() keeps Hyperdrive from answering with a miss cached before the row existed.
+          const rows = await getPgDb(env)
+            .select({ id: cloud_agent_environments.id, readAt: sql<string>`NOW()` })
+            .from(cloud_agent_environments)
+            .where(eq(cloud_agent_environments.id, id))
+            .limit(1);
+          return rows.length > 0;
         },
+        buildInput: id => loadEnvironmentBuildInput(getPgDb(env), id),
+        actorAccess: (owner, userId) => this.actorAccess(owner, userId),
         gitSource: input => resolveBuilderGitSource(env, input),
         buildTarget: input =>
           resolveEnvironmentBuildTarget({
@@ -235,12 +277,10 @@ export class EnvironmentBuild extends DurableObject<Env> {
         const secret = await signingSecret();
         return timingSafeEqual(await deriveRunnerCredential(secret, claims), credential);
       },
-      sandboxV1Admission: async ({ build, target, recordedAdmission }) => {
-        const reference = parseBuildInput(build).reference;
-        const owner = reference.owner;
+      sandboxV1Admission: async ({ owner, actorUserId, target, recordedAdmission }) => {
         const principal =
           owner.type === 'organization'
-            ? { userId: build.actor_user_id, orgId: owner.id }
+            ? { userId: actorUserId, orgId: owner.id }
             : { userId: owner.id, orgId: null };
         if (!sandboxV1Enabled(env, principal)) {
           return { ok: false as const, reason: 'sandbox_v1_not_enabled', retryable: false };
@@ -251,18 +291,12 @@ export class EnvironmentBuild extends DurableObject<Env> {
       },
       preparation: createBuilderPreparation({
         scm: { 'aws-ec2': aws, 'cloudflare-containers': nativeScm },
-        decryptSecrets: async encrypted =>
-          mergeEnvVarsWithSecrets(
-            {},
-            encrypted as EncryptedSecrets,
-            await readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY', this.ctx).catch(
-              () => undefined
-            )
-          ),
+        decryptSecrets: encrypted =>
+          openStoredSecrets(encrypted, cloudAgentEnvelopeKeys(env, 'cloud-agent-env')),
       }),
       billingInput: ({ owner, actorUserId, sandboxId: billingSandboxId, buildId }) => {
         return {
-          sandboxId: billingSandboxId as never,
+          sandboxId: billingSandboxId,
           sandboxKind: 'isolated',
           subject: billingSubject(owner),
           actor: { type: 'user', id: actorUserId },
@@ -386,6 +420,7 @@ export class EnvironmentBuild extends DurableObject<Env> {
     reference: EnvironmentScope;
     actorUserId: string;
     provider: PublishedSnapshot['provider'];
+    admission?: BuildAdmission;
   }): Promise<SnapshotResolution> {
     return (await this.coordinatorFor(input.reference.environmentId)).resolveSnapshot(input);
   }
@@ -438,17 +473,26 @@ export class EnvironmentBuild extends DurableObject<Env> {
     // A builder holds no Kilo credential; repository aliases resolve to SCM capabilities.
     if (alias.purpose === 'kilo') return null;
     if (alias.purpose !== 'secret') {
-      const scm = await this.nativeScmFor(environmentId);
-      return scm.resolveCredential(input).catch(() => null);
+      try {
+        return await (await this.nativeScmFor(environmentId)).resolveCredential(input);
+      } catch (error) {
+        if (error instanceof Error && Reflect.get(error, 'retryable') === true) {
+          throw Object.assign(new Error('Repository credential resolution unavailable'), {
+            retryable: true,
+          });
+        }
+        return null;
+      }
     }
     try {
       return await resolveBuilderNetworkSecret({
         env: this.env,
-        ctx: this.ctx,
         store: this.store,
         environmentId,
         physicalSandboxId: await builderSandboxId(environmentId),
         request: input,
+        authority: (subject, options) => this.authorityFor().authority(subject, options),
+        refuse: (buildId, reason) => this.refuseBuild(environmentId, buildId, reason),
       });
     } catch (error) {
       throw Object.assign(new Error('Network secret resolution unavailable'), {

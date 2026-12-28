@@ -4,7 +4,7 @@ import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server'
 
 export const metadata = {
   title: 'Security Agent | Kilo Code',
-  description: 'Monitor and manage Security Findings synced from Dependabot',
+  description: 'Monitor and manage security findings synced from Dependabot',
 };
 
 export default async function SecurityAgentRootLayout({ children }: { children: React.ReactNode }) {

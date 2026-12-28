@@ -11,24 +11,21 @@
 // AND the sheet shows inline.
 
 import * as Haptics from 'expo-haptics';
-import { notificationHaptic, selectionHaptic } from '@/lib/haptics';
+import { notificationHaptic } from '@/lib/haptics';
 import { type Href, useRouter } from 'expo-router';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Keyboard,
   Platform,
-  Pressable,
   ScrollView,
   type ScrollViewInstance,
   type TextInput,
   View,
 } from 'react-native';
 
-import { RadioGroup, radioItemA11y } from '@/components/ui/radio-group';
 import { useFeedbackPromptRequest } from '@/components/use-feedback-prompt';
 import { useLatestRef } from '@/components/agents/use-latest-ref';
-import { cn } from '@/lib/utils';
 
 import {
   PrFormSheetFooter,
@@ -51,6 +48,7 @@ import {
   ReviewSummaryField,
 } from '@/components/pr-review/pr-review-pending-comment-row';
 import {
+  buildProviderSubmitInput,
   buildSubmitReviewInput,
   type ReviewEvent,
   reviewSubmitBlockReason,
@@ -65,11 +63,8 @@ import {
   mutationErrorDisplay,
   type MutationErrorDisplayKind,
 } from '@/lib/pr-review/mutation-error-display';
-import {
-  buildProviderSubmitInput,
-  type ProviderReviewEventOption,
-  useSubmitReviewMutation,
-} from '@/lib/pr-review/use-pr-review-mutations';
+import { type ProviderReviewEvent } from '@kilocode/app-shared/provider-review';
+import { useSubmitReviewMutation } from '@/lib/pr-review/use-pr-review-mutations';
 import { type PendingReviewItem, usePendingReview } from '@/lib/pr-review/pending-review-provider';
 import { partitionPendingItems } from '@/lib/pr-review/partition-pending-items';
 import { providerPrSheetHref } from '@/components/pr-review/pr-review-provider-sheet-href';
@@ -80,85 +75,11 @@ import { maybeAskAfterSuccessfulOutcome } from '@/lib/feedback';
 import { buildReviewFooter } from '@/lib/pr-review/review-footer';
 import {
   selectPartialSubmitMessage,
+  selectProviderReviewEvent,
   selectSubmitCtaLabel,
 } from '@/components/pr-review/pr-review-submit-view';
 
 const COMMENT_COMPOSER_PATH = '/(app)/pr-review/[owner]/[repo]/[number]/comment-composer' as const;
-
-/** The review event a provider `submitReview` input accepts, per chip event. */
-const EVENT_TO_PROVIDER = {
-  APPROVE: 'approve',
-  REQUEST_CHANGES: 'request_changes',
-  COMMENT: 'comment',
-} satisfies Record<ReviewEvent, ProviderReviewEventOption>;
-
-/** The chip label for one capability review event. */
-const PROVIDER_EVENT_LABEL_KEYS = {
-  approve: 'common.approve',
-  request_changes: 'prReview.eventChips.requestChanges',
-  comment: 'prReview.eventChips.comment',
-} satisfies Record<ProviderReviewEventOption, string>;
-
-/**
- * Event chips driven by the server capability list (s6). The shared
- * `ReviewEventChips` renders GitHub's three fixed options; on provider arms
- * the capability list decides what is offered — a GitLab MR never offers
- * request changes — so this renders only the events the provider accepts.
- */
-function CapabilityReviewEventChips(props: {
-  events: readonly ProviderReviewEventOption[];
-  value: ReviewEvent;
-  disabled: boolean;
-  onChange: (next: ReviewEvent) => void;
-}) {
-  const { t } = useTranslation();
-  return (
-    <View className="gap-1.5">
-      <Text variant="eyebrow">{t('prReview.eventChips.label')}</Text>
-      <RadioGroup label={t('prReview.eventChips.label')} className="flex-row flex-wrap gap-2">
-        {props.events.map(providerEvent => {
-          const event = (Object.keys(EVENT_TO_PROVIDER) as ReviewEvent[]).find(
-            candidate => EVENT_TO_PROVIDER[candidate] === providerEvent
-          );
-          if (!event) {
-            return null;
-          }
-          const active = props.value === event;
-          return (
-            <Pressable
-              key={providerEvent}
-              disabled={props.disabled}
-              onPress={() => {
-                selectionHaptic();
-                props.onChange(event);
-              }}
-              {...radioItemA11y({
-                label: t(PROVIDER_EVENT_LABEL_KEYS[providerEvent]),
-                checked: active,
-                disabled: props.disabled,
-              })}
-              className={cn(
-                'min-h-11 items-center justify-center rounded-full border px-4 py-2 active:opacity-70',
-                active ? 'border-primary bg-primary' : 'bg-secondary',
-                !active && (props.disabled ? 'border-hair-soft' : 'border-border')
-              )}
-            >
-              <Text
-                className={cn(
-                  'text-sm font-medium',
-                  active ? 'text-primary-foreground' : 'text-foreground',
-                  !active && props.disabled && 'text-muted-foreground'
-                )}
-              >
-                {t(PROVIDER_EVENT_LABEL_KEYS[providerEvent])}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </RadioGroup>
-    </View>
-  );
-}
 
 type PrReviewSubmitProps = Readonly<{
   owner: string;
@@ -181,7 +102,7 @@ type PrReviewSubmitProps = Readonly<{
    * or comment only on the viewer's own GitHub pull request. Absent on any
    * other GitHub pull request, which keeps the fixed three-option chip row.
    */
-  reviewEvents?: readonly ProviderReviewEventOption[];
+  reviewEvents?: readonly ProviderReviewEvent[];
   onDismiss: () => void;
 }>;
 
@@ -257,7 +178,7 @@ export function PrReviewSubmit(props: PrReviewSubmitProps) {
       const classification = classifyPrReviewMutationError(submitReview.error);
       if (classification.kind === 'terms-required') {
         void (async () => {
-          const outcome = await ensureTermsAcceptedOutcome();
+          const outcome = await ensureTermsAcceptedOutcome({ userId, forceRefresh: true });
           if (outcome.kind === 'accepted') {
             setInlineError(null);
             setInlineErrorKind(null);
@@ -285,7 +206,7 @@ export function PrReviewSubmit(props: PrReviewSubmitProps) {
       setInlineError(display.message);
       setInlineErrorKind(display.kind);
     }
-  }, [submitReview.error, providerPlatform]);
+  }, [submitReview.error, providerPlatform, userId]);
 
   useEffect(() => {
     const sub = Keyboard.addListener('keyboardDidShow', () => {
@@ -321,7 +242,7 @@ export function PrReviewSubmit(props: PrReviewSubmitProps) {
     setInlineError(null);
     setInlineErrorKind(null);
     setPartialResult(null);
-    const outcome = await ensureTermsAcceptedOutcome();
+    const outcome = await ensureTermsAcceptedOutcome({ userId });
     if (outcome.kind === 'outdated') {
       setInlineError(i18n.t('prReview.discussion.termsOutdatedCopy'));
       setInlineErrorKind('bad-request');
@@ -340,7 +261,7 @@ export function PrReviewSubmit(props: PrReviewSubmitProps) {
       await submitReview.mutateAsync(
         prRef
           ? {
-              event: EVENT_TO_PROVIDER[event],
+              event: selectProviderReviewEvent(event),
               ...(provider.body.length > 0 ? { body: provider.body } : {}),
               ...(provider.comments.length > 0 ? { comments: provider.comments } : {}),
             }
@@ -472,26 +393,15 @@ export function PrReviewSubmit(props: PrReviewSubmitProps) {
         keyboardDismissMode="interactive"
       >
         <View className={SCREEN_BODY_CLASS}>
-          {reviewEvents ? (
-            <CapabilityReviewEventChips
-              events={reviewEvents}
-              value={event}
-              disabled={isSubmitting}
-              onChange={next => {
-                setEvent(next);
-                clearRecoverableError();
-              }}
-            />
-          ) : (
-            <ReviewEventChips
-              value={event}
-              disabled={isSubmitting}
-              onChange={next => {
-                setEvent(next);
-                clearRecoverableError();
-              }}
-            />
-          )}
+          <ReviewEventChips
+            events={reviewEvents}
+            value={event}
+            disabled={isSubmitting}
+            onChange={next => {
+              setEvent(next);
+              clearRecoverableError();
+            }}
+          />
           <View className="gap-1.5">
             <Text className="text-sm font-medium text-foreground">
               {t('prReview.submit.summaryOptional')}

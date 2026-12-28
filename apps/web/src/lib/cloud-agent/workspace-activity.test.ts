@@ -1,7 +1,29 @@
+import { ATTENTION_STATUS_KINDS } from '@kilocode/app-shared/cloud-agent';
+import {
+  classifyLatestRunFailureKind,
+  isLatestRunFailureStatus,
+  latestRunFailureKindSqlCase,
+} from '@kilocode/session-ingest-contracts';
 import {
   aggregateWorkspaceActivity,
+  isActiveWorkspaceSessionStatus,
+  isWorkspaceAttentionStatus,
+  isWorkspaceOpenRunStatus,
+  isWorkspaceRunningStatus,
+  isWorkspaceStatusStale,
+  isWorkspaceTimestampFresh,
   selectVisibleWorkspaceGroups,
   workspaceDestination,
+  workspaceStaleStatusCutoffIso,
+  workspaceSessionStatus,
+  workspaceStatusInSql,
+  workspaceStatusKind,
+  resolveStoredSessionStatus,
+  workspaceStatusPriority,
+  WORKSPACE_ACTIVE_STATUSES,
+  WORKSPACE_ATTENTION_STATUSES,
+  WORKSPACE_OPEN_RUN_STATUSES,
+  WORKSPACE_RUNNING_STATUSES,
   WORKSPACE_STALE_STATUS_MS,
   type WorkspaceSessionActivity,
 } from './workspace-activity';
@@ -71,6 +93,46 @@ it('hides failure after a newer status, including idle', () => {
   ).toBe('idle');
 });
 
+it('resolves stored failure precedence from one canonical helper', () => {
+  const olderFailure = {
+    sessionStatus: 'idle',
+    sessionStatusUpdatedAt: '2026-11-16 11:00:00+00',
+    latestRunFailureKind: 'failed' as const,
+    latestRunTerminalAt: '2026-11-16T10:30:00Z',
+  };
+  expect(resolveStoredSessionStatus(olderFailure)).toBe('idle');
+  expect(workspaceSessionStatus(chat('chat', olderFailure), now)).toBe('idle');
+  expect(resolveStoredSessionStatus({ ...olderFailure, latestRunTerminalAt: null })).toBe('idle');
+  expect(resolveStoredSessionStatus({ ...olderFailure, sessionStatusUpdatedAt: null })).toBe(
+    'failed'
+  );
+  expect(resolveStoredSessionStatus({ ...olderFailure, sessionStatusUpdatedAt: 'invalid' })).toBe(
+    'failed'
+  );
+  for (const sessionStatus of ['busy', 'retry', 'question', 'permission']) {
+    expect(
+      resolveStoredSessionStatus({
+        ...olderFailure,
+        sessionStatus,
+        sessionStatusUpdatedAt: null,
+      })
+    ).toBe(sessionStatus);
+    expect(
+      resolveStoredSessionStatus({
+        ...olderFailure,
+        sessionStatus,
+        sessionStatusUpdatedAt: 'invalid',
+      })
+    ).toBe(sessionStatus);
+  }
+  expect(
+    resolveStoredSessionStatus({
+      ...olderFailure,
+      latestRunTerminalAt: '2026-11-16 11:00:00+00',
+    })
+  ).toBe('failed');
+});
+
 it.each(['busy', 'retry'])('expires %s at three hours, not twenty minutes', sessionStatus => {
   expect(aggregateWorkspaceActivity([chat('chat', { sessionStatus })], now).kind).toBe('running');
   expect(
@@ -110,9 +172,26 @@ it.each(['busy', 'retry'])(
   }
 );
 
-it.each(['queued', 'accepted'])('does not turn a %s run into activity', latestRunStatus => {
-  const session = { ...chat('chat'), latestRunStatus };
-  expect(aggregateWorkspaceActivity([session], now).kind).toBe('idle');
+it('keeps shared latest-run failure classification, SQL, and status predicate aligned', () => {
+  const cases = [
+    ['failed', 'assistant_error', 'failed'],
+    ['failed', null, 'failed'],
+    ['interrupted', 'system_interrupt', 'system_interrupted'],
+    ['interrupted', 'container_shutdown', 'system_interrupted'],
+    ['interrupted', 'user_interrupt', null],
+    ['interrupted', null, null],
+    ['completed', null, null],
+  ] as const;
+  for (const [status, failureCode, expected] of cases) {
+    expect(classifyLatestRunFailureKind(status, failureCode)).toBe(expected);
+  }
+  const sqlCase = latestRunFailureKindSqlCase('run.status', 'run.failure_code');
+  for (const code of ['system_interrupt', 'container_shutdown']) {
+    expect(sqlCase).toContain(`'${code}'`);
+  }
+  expect(isLatestRunFailureStatus('failed')).toBe(true);
+  expect(isLatestRunFailureStatus('system_interrupted')).toBe(true);
+  expect(isLatestRunFailureStatus('busy')).toBe(false);
 });
 
 it('uses the root folder and gives Needs you precedence', () => {
@@ -129,6 +208,45 @@ it('uses the root folder and gives Needs you precedence', () => {
     kind: 'manual',
     folderId: 'manual',
   });
+});
+
+it('classifies statuses and expiry from one canonical source', () => {
+  expect(WORKSPACE_ATTENTION_STATUSES).toBe(ATTENTION_STATUS_KINDS);
+  expect(WORKSPACE_ATTENTION_STATUSES).toEqual(['question', 'permission']);
+  expect(WORKSPACE_RUNNING_STATUSES).toEqual(['busy', 'retry']);
+  expect(WORKSPACE_ACTIVE_STATUSES).toEqual(['question', 'permission', 'busy', 'retry']);
+  expect(WORKSPACE_OPEN_RUN_STATUSES).toEqual(['queued', 'accepted']);
+  expect(workspaceStatusInSql(WORKSPACE_RUNNING_STATUSES)).toBe("'busy', 'retry'");
+
+  expect(isWorkspaceAttentionStatus('permission')).toBe(true);
+  expect(isWorkspaceRunningStatus('retry')).toBe(true);
+  expect(isWorkspaceOpenRunStatus('accepted')).toBe(true);
+  expect(isWorkspaceRunningStatus('idle')).toBe(false);
+  expect(workspaceStatusKind('busy')).toBe('running');
+  expect(workspaceStatusKind('system_interrupted')).toBe('failed');
+  expect(workspaceStatusPriority('question')).toBe(3);
+  expect(workspaceStatusPriority('retry')).toBe(2);
+  expect(workspaceStatusPriority('failed')).toBe(1);
+  expect(workspaceStatusPriority('idle')).toBe(0);
+
+  const cutoff = new Date(now - WORKSPACE_STALE_STATUS_MS).toISOString();
+  expect(workspaceStaleStatusCutoffIso(now)).toBe(cutoff);
+  expect(isWorkspaceTimestampFresh(cutoff, now)).toBe(false);
+  expect(
+    isWorkspaceTimestampFresh(new Date(now - WORKSPACE_STALE_STATUS_MS + 1).toISOString(), now)
+  ).toBe(true);
+  expect(isWorkspaceTimestampFresh(null, now)).toBe(false);
+
+  // Attention never expires, while running rows honor statusUpdatedAt before the fallback.
+  const freshUpdatedAt = new Date(now).toISOString();
+  expect(isWorkspaceStatusStale('question', cutoff, freshUpdatedAt, now)).toBe(false);
+  expect(isWorkspaceStatusStale('busy', cutoff, freshUpdatedAt, now)).toBe(true);
+  expect(isWorkspaceStatusStale('busy', freshUpdatedAt, cutoff, now)).toBe(false);
+  expect(isWorkspaceStatusStale('busy', null, cutoff, now)).toBe(true);
+  expect(isActiveWorkspaceSessionStatus('question', cutoff, cutoff, now)).toBe(true);
+  expect(isActiveWorkspaceSessionStatus('retry', cutoff, freshUpdatedAt, now)).toBe(false);
+  expect(isActiveWorkspaceSessionStatus('retry', freshUpdatedAt, cutoff, now)).toBe(true);
+  expect(isActiveWorkspaceSessionStatus('queued', freshUpdatedAt, freshUpdatedAt, now)).toBe(false);
 });
 
 it('selects the last fifty stacks by any layer activity and reports folder totals', () => {

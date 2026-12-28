@@ -1065,6 +1065,38 @@ describe('providerReviewRouter inline anchors', () => {
     );
   });
 
+  it('submitReview folds the reviewed head into the write and the fingerprint', async () => {
+    gitlabWrite.submitReview.mockResolvedValueOnce({ done: true, replayed: false });
+    const expectedHeadSha = 'a'.repeat(40);
+
+    await caller.submitReview({
+      ...gitlabBase,
+      event: 'approve',
+      expectedHeadSha,
+      operationKey: 'key-1',
+    });
+
+    expect(gitlabWrite.submitReview).toHaveBeenCalledWith(
+      expect.objectContaining({ expectedHeadSha })
+    );
+    const expectedKey = providerLedgerResourceKey(
+      'submit_review',
+      { platform: 'gitlab', projectPath: 'group/sub/repo', mrIid: 7 },
+      {
+        platform: 'gitlab',
+        projectPath: 'group/sub/repo',
+        instanceHint: undefined,
+        number: 7,
+        event: 'approve',
+        expectedHeadSha,
+      }
+    );
+    expect(mockAdmitOperation).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({ resourceKey: expectedKey })
+    );
+  });
+
   it('Bitbucket submitReview carries the batch through the same path', async () => {
     bitbucketWrite.submitReview.mockResolvedValueOnce({
       done: true,

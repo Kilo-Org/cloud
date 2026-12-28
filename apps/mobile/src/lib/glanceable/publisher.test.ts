@@ -10,13 +10,19 @@ import {
   type GlanceableAgentsSnapshot,
   isStartableGlanceableWork,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { emptyHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
+
+import { _signOutActiveListenerCountForTests, setSignOutActive } from '@/lib/auth/sign-out-state';
 
 import { getTerminalBlankEpoch, writeSignedOutSnapshotAndEnd } from './cleanup';
+import { holdGlanceableFixture, releaseGlanceableFixtureHold } from './fixture-hold';
 import { setFollowedSessionsSource } from './followed-sessions';
 import {
   _resetHomeWidgetDataForTests,
+  clearHomeWidgetData,
   getHomeWidgetDataForSnapshot,
   rememberHomeWidgetData,
+  setHomeWidgetDetails,
 } from './home-widget-data';
 import {
   GLANCEABLE_RENEW_MARGIN_MS,
@@ -89,6 +95,7 @@ function withTitle(snapshot: GlanceableAgentsSnapshot, newestSessionTitle: strin
 
 afterEach(() => {
   vi.useRealTimers();
+  setSignOutActive(false);
   setSurfaceExtras({ newestSessionTitle: null, actionFeedback: null });
 });
 
@@ -875,6 +882,31 @@ describe('hasSameGlanceableContent', () => {
       previousRevision: 1,
     });
     expect(hasSameGlanceableContent(withTitle(first), withTitle(moreRunning))).toBe(false);
+
+    // The ongoing notification and Live Activity draw the newest result kind and
+    // timestamp, so changing only those still differs even when every count matches.
+    expect(
+      hasSameGlanceableContent(
+        withTitle(first),
+        withTitle({
+          ...first,
+          newestResultKind: 'needsInput',
+          newestResultAt: '2026-01-01T00:00:00.000Z',
+        })
+      )
+    ).toBe(false);
+    expect(
+      hasSameGlanceableContent(
+        withTitle(first),
+        withTitle({ ...first, newestResultKind: 'needsInput' })
+      )
+    ).toBe(false);
+    expect(
+      hasSameGlanceableContent(
+        withTitle(first),
+        withTitle({ ...first, newestResultAt: '2026-01-01T00:00:00.000Z' })
+      )
+    ).toBe(false);
   });
 
   it('compares the approval count, the wait anchor, and the status', () => {
@@ -1036,6 +1068,84 @@ describe('GlanceablePublisher waiting ask', () => {
     publisher.dispose();
   });
 
+  it('replays a cache update held by the sign-out fence when the fence clears', () => {
+    const { sink, calls } = makeSink();
+    const asks: (WaitingAsk | null)[] = [];
+    const publisher = new GlanceablePublisher({
+      sinks: [sink],
+      now: () => NOW,
+      onWaitingAskChange: ask => {
+        asks.push(ask);
+      },
+    });
+    setSignOutActive(true);
+    publisher.handleSessions([{ id: 'held', status: 'permission' }], PUB_CTX);
+    expect(asks.at(-1)).toBeNull();
+    expect(calls).toHaveLength(0);
+
+    setSignOutActive(false);
+    expect(asks.at(-1)).toMatchObject({ kiloSessionId: 'held', status: 'permission' });
+    expect(count(calls, 'startOrUpdate')).toBe(1);
+    publisher.dispose();
+  });
+
+  it('replays a fetch error held by the sign-out fence when the fence clears', () => {
+    const { sink, calls } = makeSink();
+    const asks: (WaitingAsk | null)[] = [];
+    const publisher = new GlanceablePublisher({
+      sinks: [sink],
+      now: () => NOW,
+      onWaitingAskChange: ask => {
+        asks.push(ask);
+      },
+    });
+    publisher.handleSessions([{ id: 'waiting', status: 'permission' }], PUB_CTX);
+    setSignOutActive(true);
+    publisher.handleFetchError(PUB_CTX);
+    expect(asks.at(-1)).toBeNull();
+    const writesBeforeReplay = calls.length;
+
+    setSignOutActive(false);
+    expect(asks.at(-1)).toBeNull();
+    expect(calls.length).toBeGreaterThan(writesBeforeReplay);
+    expect(lastSnapshot(calls, 'startOrUpdate').status).toBe('stale');
+    publisher.dispose();
+  });
+
+  it('does not subscribe to sign-out clearing when the caller is one-shot', () => {
+    const { sink, calls } = makeSink();
+    const asks: (WaitingAsk | null)[] = [];
+    const before = _signOutActiveListenerCountForTests();
+    const publisher = new GlanceablePublisher({
+      sinks: [sink],
+      now: () => NOW,
+      replayOnSignOutCleared: false,
+      onWaitingAskChange: ask => {
+        asks.push(ask);
+      },
+    });
+    expect(_signOutActiveListenerCountForTests()).toBe(before);
+    setSignOutActive(true);
+    publisher.handleSessions([{ id: 'held', status: 'permission' }], PUB_CTX);
+    expect(calls).toHaveLength(0);
+    expect(asks).toEqual([null]);
+
+    setSignOutActive(false);
+    expect(calls).toHaveLength(0);
+    expect(asks).toEqual([null]);
+    publisher.dispose();
+  });
+
+  it('does not replay an update held before a terminal blank settles the fence', () => {
+    const { publisher, asks } = makePublisher({ terminalBlankEpoch: getTerminalBlankEpoch });
+    setSignOutActive(true);
+    publisher.handleSessions([{ id: 'held', status: 'permission' }], PUB_CTX);
+    writeSignedOutSnapshotAndEnd();
+    setSignOutActive(false);
+    expect(asks).toEqual([null]);
+    publisher.dispose();
+  });
+
   it('keeps working without an ask consumer', () => {
     const { sink, calls } = makeSink();
     const publisher = new GlanceablePublisher({ sinks: [sink], now: () => NOW });
@@ -1127,6 +1237,45 @@ describe('Home widget approval key retention', () => {
     publisher.dispose();
   });
 
+  it('keeps a cloud-minted key when a newer cloud permission outranks an older non-cloud one', () => {
+    const { sink, calls } = makeSink();
+    const publisher = new GlanceablePublisher({ sinks: [sink], now: () => NOW });
+    rememberHomeWidgetData({
+      snapshot: snapshotFor([{ status: 'permission' }, { status: 'permission' }], NOW - 1000),
+      details: {
+        primaryTitle: 'New cloud approval',
+        waitingAgents: [
+          { title: 'New cloud approval', kind: 'permission' },
+          { title: 'Old CLI approval', kind: 'permission' },
+        ],
+        scheduledAgents: [],
+        approvalKey: KEY,
+      },
+    });
+    publisher.handleSessions(
+      [
+        {
+          id: 'ses_old_cli',
+          status: 'permission',
+          title: 'Old CLI approval',
+          connectionId: 'cli-1',
+          statusUpdatedAt: '2026-10-09T07:00:00.000Z',
+        },
+        {
+          id: 'ses_new_cloud',
+          status: 'permission',
+          title: 'New cloud approval',
+          connectionId: 'cloud-agent',
+          statusUpdatedAt: '2026-10-09T08:00:00.000Z',
+        },
+      ],
+      PUB_CTX
+    );
+    const published = lastSnapshot(calls, 'startOrUpdate');
+    expect(getHomeWidgetDataForSnapshot(published).details.approvalKey).toBe(KEY);
+    publisher.dispose();
+  });
+
   it('drops the key when a different ask becomes the visible one', () => {
     const { sink, calls } = makeSink();
     const publisher = new GlanceablePublisher({ sinks: [sink], now: () => NOW });
@@ -1198,6 +1347,70 @@ describe('Home widget approval key retention', () => {
     publisher.handleSessions([{ status: 'busy', title: 'Migrate billing' }], PUB_CTX);
     const published = lastSnapshot(calls, 'startOrUpdate');
     expect(getHomeWidgetDataForSnapshot(published).details.approvalKey).toBeNull();
+    publisher.dispose();
+  });
+
+  it('drops a retained key after shared details are cleared while the publisher is held', () => {
+    vi.useFakeTimers();
+    const { sink, calls } = makeSink();
+    const publisher = new GlanceablePublisher({ sinks: [sink], now: () => NOW });
+    setHomeWidgetDetails({
+      primaryTitle: 'Migrate billing',
+      waitingAgents: [{ title: 'Migrate billing', kind: 'permission' }],
+      scheduledAgents: [],
+      approvalKey: KEY,
+    });
+    const ask = { status: 'permission', title: 'Migrate billing' };
+    publisher.handleSessions([ask], PUB_CTX);
+    const initial = lastSnapshot(calls, 'startOrUpdate');
+    expect(getHomeWidgetDataForSnapshot(initial).details.approvalKey).toBe(KEY);
+
+    holdGlanceableFixture();
+    try {
+      clearHomeWidgetData();
+      publisher.handleSessions([ask], PUB_CTX);
+    } finally {
+      releaseGlanceableFixtureHold();
+    }
+    publisher.handleSessions([ask], PUB_CTX);
+    vi.advanceTimersByTime(GLANCEABLE_COALESCE_MS);
+
+    expect(count(calls, 'startOrUpdate')).toBe(2);
+    const published = lastSnapshot(calls, 'startOrUpdate');
+    expect(getHomeWidgetDataForSnapshot(published).details.approvalKey).toBeNull();
+    publisher.dispose();
+  });
+
+  it('emits a corrective frame after shared details are replaced while held', () => {
+    vi.useFakeTimers();
+    const { sink, calls } = makeSink();
+    const publisher = new GlanceablePublisher({ sinks: [sink], now: () => NOW });
+    setHomeWidgetDetails({
+      primaryTitle: 'Migrate billing',
+      waitingAgents: [{ title: 'Migrate billing', kind: 'permission' }],
+      scheduledAgents: [],
+      approvalKey: KEY,
+    });
+    const ask = { status: 'permission', title: 'Migrate billing' };
+    publisher.handleSessions([ask], PUB_CTX);
+    expect(count(calls, 'startOrUpdate')).toBe(1);
+
+    holdGlanceableFixture();
+    try {
+      setHomeWidgetDetails(emptyHomeWidgetDetails());
+      publisher.handleSessions([ask], PUB_CTX);
+    } finally {
+      releaseGlanceableFixtureHold();
+    }
+    publisher.handleSessions([ask], PUB_CTX);
+    vi.advanceTimersByTime(GLANCEABLE_COALESCE_MS);
+
+    expect(count(calls, 'startOrUpdate')).toBe(2);
+    const published = lastSnapshot(calls, 'startOrUpdate');
+    expect(getHomeWidgetDataForSnapshot(published).details).toMatchObject({
+      primaryTitle: 'Migrate billing',
+      approvalKey: null,
+    });
     publisher.dispose();
   });
 });

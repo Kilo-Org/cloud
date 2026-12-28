@@ -2,13 +2,22 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { calculateJwkThumbprint, decodeJwt, exportJWK, generateKeyPair, SignJWT } from 'jose';
+import {
+  EVENT_SERVICE_SUBSCRIBE_SCOPE,
+  KILO_CLI_CLIENT_ID,
+  UTS_ACCOUNT_AUDIENCE,
+  UTS_ACCOUNT_CHECK_PATH,
+  UTS_ACCOUNT_CHECK_SCOPE,
+} from '@kilocode/uts-contracts';
+import { decodeJwt, generateKeyPair, SignJWT } from 'jose';
 import { z } from 'zod';
 import { authDir, stsOrigin, utsOrigin } from '../../../dev/local/auth/paths';
+import { DEV_ACCOUNT_ID, DEV_SIGN_PATH } from '../src/dev-paths';
+import { dpopKey } from './dpop';
 
-const account = { id: 'dev:uts-local', email: 'local-developer@example.test' };
+const account = { id: DEV_ACCOUNT_ID, email: 'local-developer@example.test' };
 const eventService = 'http://localhost:8809';
-const scope = 'event-service:events.subscribe';
+const scope = EVENT_SERVICE_SUBSCRIBE_SCOPE;
 const localKey = (name: string) =>
   z
     .string()
@@ -41,7 +50,7 @@ assert(
 console.log('local STS bundle: 200, only Web workload grant');
 
 const mint = await post(`${stsOrigin}/v1/token`, web, {
-  tokens: [{ audience: 'uts', scope: 'uts:accounts.read' }],
+  tokens: [{ audience: UTS_ACCOUNT_AUDIENCE, scope: UTS_ACCOUNT_CHECK_SCOPE }],
 });
 assert.equal(mint.status, 200);
 const serviceToken = z
@@ -49,7 +58,7 @@ const serviceToken = z
     tokens: z.array(z.object({ status: z.literal('issued'), token: z.string() })).length(1),
   })
   .parse(await mint.json()).tokens[0].token;
-const check = `${utsOrigin}/internal/accounts/check`;
+const check = `${utsOrigin}${UTS_ACCOUNT_CHECK_PATH}`;
 const input = { app_user_id: account.id };
 const allowed = await post(check, serviceToken, input);
 assert.equal(allowed.status, 200);
@@ -68,20 +77,19 @@ const hosted = await new SignJWT(decodeJwt(serviceToken))
 assert.equal((await post(check, hosted, input)).status, 401);
 console.log('synthetic hosted STS issuer: 401');
 
-const device = await generateKeyPair('EdDSA', { extractable: true });
-const jwk = await exportJWK(device.publicKey);
+const device = await dpopKey({ issuer: utsOrigin });
 const verifier = randomBytes(32).toString('base64url');
 const callback = 'http://127.0.0.1:4100/callback';
 const authorize = new URL('/authorize', utsOrigin);
 authorize.search = new URLSearchParams({
   response_type: 'code',
-  client_id: 'kilo-cli',
+  client_id: KILO_CLI_CLIENT_ID,
   redirect_uri: callback,
   scope,
   state: randomUUID(),
   code_challenge_method: 'S256',
   code_challenge: createHash('sha256').update(verifier).digest('base64url'),
-  dpop_jkt: await calculateJwkThumbprint(jwk),
+  dpop_jkt: device.jkt,
 }).toString();
 const approved = await fetch(authorize, {
   redirect: 'manual',
@@ -95,10 +103,7 @@ assert.equal(approved.status, 302);
 const redirect = new URL(z.string().parse(approved.headers.get('location')));
 assert.equal(`${redirect.origin}${redirect.pathname}`, callback);
 const code = z.string().min(1).parse(redirect.searchParams.get('code'));
-const proof = await new SignJWT({ jti: randomUUID(), htm: 'POST', htu: `${utsOrigin}/token` })
-  .setIssuedAt()
-  .setProtectedHeader({ alg: 'EdDSA', typ: 'dpop+jwt', jwk })
-  .sign(device.privateKey);
+const proof = await device.proof();
 const exchanged = await fetch(`${utsOrigin}/token`, {
   method: 'POST',
   redirect: 'error',
@@ -106,7 +111,7 @@ const exchanged = await fetch(`${utsOrigin}/token`, {
   body: new URLSearchParams({
     grant_type: 'authorization_code',
     code,
-    client_id: 'kilo-cli',
+    client_id: KILO_CLI_CLIENT_ID,
     redirect_uri: callback,
     code_verifier: verifier,
   }),
@@ -127,5 +132,5 @@ assert.equal(
   (await post(`${eventService}/connect-ticket`, 'not-a-uts-access-token', {})).status,
   401
 );
-assert.equal((await post(`${utsOrigin}/__dev/sign`, web, {})).status, 404);
+assert.equal((await post(`${utsOrigin}${DEV_SIGN_PATH}`, web, {})).status, 404);
 console.log('legacy user bearer: 401; raw signing route: 404');

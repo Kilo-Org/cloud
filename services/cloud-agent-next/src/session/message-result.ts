@@ -1,5 +1,6 @@
+import type { CloudAgentMessageResultStatus } from '@kilocode/session-ingest-contracts';
+import type { SessionMessageCompletionSource } from '../shared/session-message-state.js';
 import type {
-  SessionMessageCompletionSource,
   SessionMessageFailureCode,
   SessionMessageFailureStage,
 } from './session-message-state.js';
@@ -19,7 +20,7 @@ export type SafeMessageResultPreparation = {
 
 export type SafeMessageResult = {
   messageId: string;
-  status: 'queued' | 'running' | 'completed' | 'failed' | 'interrupted';
+  status: CloudAgentMessageResultStatus;
   createdAt: number;
   queuedAt?: number;
   acceptedAt?: number;

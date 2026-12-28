@@ -1,12 +1,4 @@
-export type SlashCommandInfo = {
-  name: string;
-  description?: string;
-  agent?: string;
-  model?: string;
-  source?: 'command' | 'mcp' | 'skill';
-  hints: string[];
-  subtask?: boolean;
-};
+import type { SlashCommandInfo } from '@kilocode/app-shared/cloud-agent';
 
 /**
  * Source Kilo version / ref used to generate this catalog.

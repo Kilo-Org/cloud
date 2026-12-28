@@ -6,7 +6,11 @@ import {
 } from '@kilocode/worker-utils/aws-ec2';
 import type { AwsEc2Image } from '@kilocode/worker-utils/aws-ec2-client';
 import type { SnapshotRestoreRequest } from '../sandbox-control/snapshots.js';
-import { createByocAwsEc2ProviderAdapter, awsEc2FilesystemBase } from './aws-ec2-provider.js';
+import {
+  createByocAwsEc2ProviderAdapter,
+  awsEc2FilesystemBase,
+  parseAwsEc2FilesystemBase,
+} from './aws-ec2-provider.js';
 import type { Env } from '../types.js';
 import { EC2_TEST_CONFIG } from '../../test/fixtures/aws-ec2.js';
 
@@ -120,6 +124,28 @@ function intent(snapshot?: SnapshotRestoreRequest) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+});
+
+describe('AWS EC2 filesystem base', () => {
+  it('round-trips through parseAwsEc2FilesystemBase', () => {
+    const base = awsEc2FilesystemBase(SOURCE.credentialId, EC2_TEST_CONFIG);
+    expect(parseAwsEc2FilesystemBase(base)).toEqual({
+      connectionId: SOURCE.credentialId,
+      installation: EC2_TEST_CONFIG.installation,
+      imageId: EC2_TEST_CONFIG.imageId,
+    });
+  });
+
+  it.each([
+    `aws-ec2-image:v2:${SOURCE.credentialId}/${EC2_TEST_CONFIG.installation}/${SNAPSHOT_ID}`,
+    `aws-ec2-image:v1:${SOURCE.credentialId}/${EC2_TEST_CONFIG.installation}/${SNAPSHOT_ID}/extra`,
+    `aws-ec2-image:v1:not-a-uuid/${EC2_TEST_CONFIG.installation}/${SNAPSHOT_ID}`,
+    `aws-ec2-image:v1:${SOURCE.credentialId}/not-a-uuid/${SNAPSHOT_ID}`,
+    `aws-ec2-image:v1:${SOURCE.credentialId}/${EC2_TEST_CONFIG.installation}/not-an-ami`,
+    `not-a-base-image`,
+  ])('rejects malformed base image %s', base => {
+    expect(parseAwsEc2FilesystemBase(base)).toBeUndefined();
+  });
 });
 
 describe('AWS EC2 runtime description', () => {

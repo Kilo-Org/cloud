@@ -2,12 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as wait } from 'node:timers/promises';
 import { AWS_EGRESS_CONTROL_TIMEOUT_MS } from '@kilocode/worker-utils/aws-egress';
 import {
-  AWS_STACK_PROXY_FRESHNESS_MS,
   AWS_STACK_PROXY_HEARTBEAT_MS,
   AWS_STACK_PROXY_MAX_GIT_SIGN_COMMIT_BYTES,
   AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BYTES,
   AWS_STACK_PROXY_PROTOCOL_VERSION,
   AWS_STACK_PROXY_SCM_CREDENTIAL_HEADERS,
+  AWS_STACK_PROXY_SCM_METHOD_OVERRIDE_HEADERS,
   awsStackProxyInstallationIdSchema,
   awsStackProxyMessageSchema,
   awsStackProxyWorkerMessageSchema,
@@ -41,14 +41,82 @@ export type LinkSocket = {
 const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
 const PROTOCOL_ERROR = 4400;
 const SOCKET_OPEN = 1;
+/** One sandbox cannot take every shared RPC slot and starve the rest of the stack proxy. */
+export const MAX_PENDING_REQUESTS_PER_SANDBOX = 32;
 /** Keep the last ten unsent intervals while the Worker link is disconnected. */
 export const MAX_PENDING_EGRESS_DIAGNOSTICS = 10;
+/** Why a stack proxy link failed; a closed set so failure logs stay low-cardinality. */
+type LinkFailureReason =
+  | 'session_error'
+  | 'proof_error'
+  | 'socket_error'
+  | 'protocol_error'
+  | 'stale_link'
+  | 'socket_closed'
+  | 'handshake_timeout';
+const FAILURE_LOG_COOLDOWN_MS = 60_000;
+const FAILURE_DETAIL_MAX_CHARS = 200;
+
+/** Collapses an error into one line, strips token-like values, and caps its length. */
+function sanitizeFailureDetail(value: unknown): string | undefined {
+  let text: string;
+  if (typeof value === 'string') text = value;
+  else if (typeof value === 'number') text = String(value);
+  else if (value instanceof Error)
+    text = value.message ? `${value.name}: ${value.message}` : value.name;
+  else return undefined;
+  text = text
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]')
+    .replace(/[A-Za-z0-9_-]{32,}/g, '[redacted]');
+  if (!text) return undefined;
+  return text.length > FAILURE_DETAIL_MAX_CHARS
+    ? `${text.slice(0, FAILURE_DETAIL_MAX_CHARS - 1)}…`
+    : text;
+}
+
+/** Reads the useful, non-payload detail from a socket error or close event. */
+function socketEventDetail(event: unknown): unknown {
+  if (typeof event !== 'object' || event === null) return undefined;
+  const record = event as { error?: unknown; message?: unknown; reason?: unknown; code?: unknown };
+  if (record.error !== undefined) return record.error;
+  if (typeof record.message === 'string' && record.message) return record.message;
+  if (typeof record.reason === 'string' && record.reason) return record.reason;
+  if (typeof record.code === 'number') return record.code;
+  return undefined;
+}
+
+/** Reads the close code and reason from a close event without touching payload data. */
+function closeEventDetail(event: unknown): string | undefined {
+  if (typeof event !== 'object' || event === null) return undefined;
+  const record = event as { code?: unknown; reason?: unknown };
+  const parts: string[] = [];
+  if (typeof record.code === 'number') parts.push(`code=${record.code}`);
+  if (typeof record.reason === 'string' && record.reason) parts.push(record.reason);
+  return parts.length > 0 ? parts.join(' ') : undefined;
+}
 
 type Reply = Extract<
   AwsStackProxyWorkerMessage,
   { type: 'audit_result' | 'scm_result' | 'secret_result' | 'git_sign_result' }
 >;
 type EgressDiagnosticsMessage = Extract<AwsStackProxyMessage, { type: 'egress_diagnostics' }>;
+
+/** One link's lifecycle; readiness, proof timing and diagnostics all read this one state. */
+type StackLinkState =
+  | { kind: 'idle' }
+  | { kind: 'connecting'; socket: LinkSocket }
+  | { kind: 'challenge'; socket: LinkSocket }
+  | { kind: 'proving'; socket: LinkSocket; controller: AbortController }
+  | { kind: 'snapshot'; socket: LinkSocket; proofSentAt: number }
+  | {
+      kind: 'ready';
+      socket: LinkSocket;
+      closeStale: () => void;
+      heartbeat: ReturnType<typeof setInterval>;
+    };
 
 /** A request the link contract cannot carry. It fails alone; the link and other grants stay up. */
 class UnsendableRequest extends Error {}
@@ -132,7 +200,8 @@ export type GitSignRefusalReason =
   | 'bearer_missing'
   | 'declared_too_large'
   | 'body_too_large'
-  | 'body_unreadable';
+  | 'body_unreadable'
+  | 'rate_limit';
 
 /** One body-free event per refused signing request, so operators can count these separately. */
 export function logGitSignRefusal(reason: GitSignRefusalReason): void {
@@ -231,6 +300,68 @@ async function discardUnreadBody(request: Request): Promise<void> {
   if (body !== null && !body.locked) await body.cancel().catch(() => {});
 }
 
+type TrackedBodyStream = {
+  stream: ReadableStream<Uint8Array>;
+  isInFlight: (request: Request) => boolean;
+  abort: () => void;
+};
+
+/**
+ * Streams a buffered decision body upstream in bounded chunks and notifies `onDone` only when the
+ * upstream consumer finishes reading or cancels the upload, so the body-decision slot stays held
+ * even if `input.upstream` resolves early on response headers while the upload is still in flight.
+ */
+function trackedBodyStream(bytes: Uint8Array<ArrayBuffer>, onDone: () => void): TrackedBodyStream {
+  let remaining: Uint8Array<ArrayBuffer> | undefined = bytes;
+  let offset = 0;
+  let started = false;
+  let finished = false;
+  let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    remaining = undefined;
+    onDone();
+  };
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      start(controller) {
+        streamController = controller;
+      },
+      pull(controller) {
+        started = true;
+        if (!remaining || offset >= remaining.byteLength) {
+          controller.close();
+          finish();
+          return;
+        }
+        const end = Math.min(offset + INITIAL_BODY_BUFFER_BYTES, remaining.byteLength);
+        controller.enqueue(remaining.slice(offset, end));
+        offset = end;
+      },
+      cancel() {
+        finish();
+      },
+    },
+    // Pull strictly on consumer demand so unconsumed test requests never mark the stream started
+    // and the final chunk stays in flight until the consumer pulls EOF or cancels.
+    { highWaterMark: 0 }
+  );
+  return {
+    stream,
+    isInFlight: request => (started || request.body?.locked === true) && !finished,
+    abort() {
+      if (finished) return;
+      finish();
+      try {
+        streamController?.close();
+      } catch {
+        // Stream may already be closed or errored.
+      }
+    },
+  };
+}
+
 /**
  * Reads the JSON body of a managed GitHub GraphQL POST so the Worker can apply the capability's
  * repository-binding policy. A declared body over the cap stays on the stream: the Worker decides
@@ -286,22 +417,60 @@ export function createStackLink(input: {
   connect?: (url: string) => LinkSocket;
   now?: () => number;
   maxPendingRequests?: number;
+  maxPendingRequestsPerSandbox?: number;
   reconnectDelayMs?: (attempt: number) => number;
+  /** Bounds the pre-snapshot WebSocket handshake. Defaults to AWS_EGRESS_CONTROL_TIMEOUT_MS. */
+  handshakeTimeoutMs?: number;
+  log?: (line: string) => void;
 }) {
   const origin = workerOrigin(input.origin);
   const installationId = awsStackProxyInstallationIdSchema.parse(input.installationId);
   const linkUrl = new URL(`/aws-stack-proxy/${installationId}/link`, origin);
   linkUrl.protocol = 'wss:';
   const now = input.now ?? Date.now;
+  const log = input.log ?? ((line: string) => console.warn(line));
+  const failureWindows = new Map<LinkFailureReason, { at: number; suppressed: number }>();
+  /** Logs at most one failure per reason per cooldown window, tallying repeats. */
+  function logLinkFailure(reason: LinkFailureReason, detail?: unknown) {
+    const at = now();
+    const previous = failureWindows.get(reason);
+    if (previous && at - previous.at < FAILURE_LOG_COOLDOWN_MS) {
+      previous.suppressed += 1;
+      return;
+    }
+    const suppressed = previous?.suppressed ?? 0;
+    failureWindows.set(reason, { at, suppressed: 0 });
+    const cleaned = sanitizeFailureDetail(detail);
+    log(
+      JSON.stringify({
+        event: 'aws_stack_proxy_link_failure',
+        reason,
+        ...(cleaned ? { detail: cleaned } : {}),
+        suppressed,
+      })
+    );
+  }
   const connect = input.connect ?? ((url: string) => new WebSocket(url) as LinkSocket);
   const maxPending = input.maxPendingRequests ?? 256;
+  const maxPendingRequestsPerSandbox =
+    input.maxPendingRequestsPerSandbox ?? MAX_PENDING_REQUESTS_PER_SANDBOX;
+  const handshakeTimeoutMs = input.handshakeTimeoutMs ?? AWS_EGRESS_CONTROL_TIMEOUT_MS;
   const reconnectDelay =
     input.reconnectDelayMs ??
     ((attempt: number) => Math.min(30_000, 500 * 2 ** attempt) * (0.5 + Math.random() / 2));
   const pending = new Map<string, Pending>();
+  const pendingBySandbox = new Map<string, number>();
   const pendingEgressDiagnostics: EgressDiagnosticsMessage[] = [];
-  let ready: LinkSocket | undefined;
-  const grants = createGrantRegistry({ audit, forwardScm, resolveSecret, now });
+  let linkState: StackLinkState = { kind: 'idle' };
+  const grants = createGrantRegistry({
+    audit,
+    forwardScm,
+    resolveSecret,
+    now,
+    onExpired: () => {
+      if (linkState.kind === 'ready') linkState.closeStale();
+    },
+  });
   /** The proxy runs one link, so these counters are the process-wide in-flight count. */
   let bodyDecisions = 0;
   const bodyDecisionsBySandbox = new Map<string, number>();
@@ -344,50 +513,85 @@ export function createStackLink(input: {
   async function session(signal: AbortSignal): Promise<boolean> {
     const socket = connect(linkUrl.href);
     const closed = Promise.withResolvers<boolean>();
-    let state: 'challenge' | 'proving' | 'ready' = 'challenge';
-    let renewedAt = now();
-    let heartbeat: ReturnType<typeof setInterval> | undefined;
-    const proving = new AbortController();
-    const fail = () => socket.close(PROTOCOL_ERROR, 'protocol error');
-    const abort = () => socket.close(1000, 'proxy stopping');
+    linkState =
+      socket.readyState === SOCKET_OPEN
+        ? { kind: 'challenge', socket }
+        : { kind: 'connecting', socket };
+    const pendingHeartbeats: number[] = [];
+    let terminalFailure = false;
+    let finished = false;
+    const reportFailure = (reason: LinkFailureReason, detail?: unknown) => {
+      if (signal.aborted || terminalFailure) return;
+      terminalFailure = true;
+      logLinkFailure(reason, detail);
+    };
+    const fail = (detail?: string) => {
+      reportFailure('protocol_error', detail);
+      closeAndFinish(PROTOCOL_ERROR, 'protocol error');
+    };
+    const abort = () => {
+      if (!finished) closeAndFinish(1000, 'proxy stopping');
+    };
     signal.addEventListener('abort', abort, { once: true });
 
     function handle(message: AwsStackProxyWorkerMessage) {
       if (message.type === 'challenge') {
-        if (state !== 'challenge') return fail();
-        state = 'proving';
+        if (linkState.kind !== 'challenge' || linkState.socket !== socket)
+          return fail('unexpected_message');
+        const controller = new AbortController();
+        linkState = { kind: 'proving', socket, controller };
         input
-          .prove(message.nonce, proving.signal)
-          .then(proof =>
+          .prove(message.nonce, controller.signal)
+          .then(proof => {
+            if (finished || controller.signal.aborted) return;
+            if (linkState.kind !== 'proving' || linkState.controller !== controller) return;
+            linkState = { kind: 'snapshot', socket, proofSentAt: now() };
             send(socket, {
               type: 'proof',
               protocolVersion: AWS_STACK_PROXY_PROTOCOL_VERSION,
               proof,
               ...(input.proxyVersion ? { proxyVersion: input.proxyVersion } : {}),
               ...(input.generation ? { generation: input.generation } : {}),
-            })
-          )
-          .catch(fail);
+            });
+          })
+          .catch(error => {
+            if (finished) return;
+            if (!controller.signal.aborted) reportFailure('proof_error', error);
+            closeAndFinish(PROTOCOL_ERROR, 'protocol error');
+          });
         return;
       }
       if (message.type === 'snapshot') {
-        if (state !== 'proving') return fail();
-        grants.replace(message.grants, message.freshForMs);
-        renewedAt = now();
-        state = 'ready';
-        ready = socket;
+        if (linkState.kind !== 'snapshot' || linkState.socket !== socket)
+          return fail('unexpected_message');
+        const { proofSentAt } = linkState;
+        clearTimeout(handshakeTimeout);
+        if (!grants.replace(message.grants, message.freshForMs, proofSentAt)) return closeStale();
+        const heartbeat = setInterval(() => {
+          if (finished) return;
+          if (linkState.kind !== 'ready' || linkState.socket !== socket) return;
+          // The grant registry is the single source of truth for link freshness.
+          if (!grants.fresh()) return closeStale();
+          try {
+            send(socket, { type: 'heartbeat' });
+          } catch (error) {
+            reportFailure('socket_error', error);
+            closeAndFinish();
+            return;
+          }
+          pendingHeartbeats.push(now());
+        }, AWS_STACK_PROXY_HEARTBEAT_MS);
+        linkState = { kind: 'ready', socket, closeStale, heartbeat };
+        failureWindows.clear();
         flushPendingEgressDiagnostics(socket);
         input.onReady?.();
-        heartbeat = setInterval(() => {
-          // A socket without renewals is dead even if it has not closed; the grants have expired.
-          if (now() - renewedAt > AWS_STACK_PROXY_FRESHNESS_MS) socket.close(4408, 'stale link');
-          else send(socket, { type: 'heartbeat' });
-        }, AWS_STACK_PROXY_HEARTBEAT_MS);
         return;
       }
-      if (state !== 'ready') return fail();
+      if (linkState.kind !== 'ready' || linkState.socket !== socket)
+        return fail('unexpected_message');
       switch (message.type) {
         case 'grant':
+          if (!grants.fresh()) return closeStale();
           grants.put(message.grant);
           return;
         case 'revoke':
@@ -398,10 +602,12 @@ export function createStackLink(input: {
             allocationId: message.allocationId,
           });
           return;
-        case 'renew':
-          grants.renew(message.freshForMs);
-          renewedAt = now();
+        case 'renew': {
+          const sentAt = pendingHeartbeats.shift();
+          if (sentAt === undefined || !grants.renew(message.freshForMs, sentAt))
+            return closeStale();
           return;
+        }
         case 'audit_result':
         case 'scm_result':
         case 'secret_result':
@@ -414,27 +620,80 @@ export function createStackLink(input: {
     }
 
     socket.addEventListener('message', event => {
+      if (finished) return;
       try {
-        if (typeof event.data !== 'string' || event.data.length > MAX_MESSAGE_BYTES) return fail();
-        const parsed = awsStackProxyWorkerMessageSchema.safeParse(JSON.parse(event.data));
-        if (!parsed.success) return fail();
+        if (typeof event.data !== 'string') return fail('invalid_message');
+        if (event.data.length > MAX_MESSAGE_BYTES) return fail('message_too_large');
+        let raw: unknown;
+        try {
+          raw = JSON.parse(event.data);
+        } catch {
+          return fail('parse_error');
+        }
+        const parsed = awsStackProxyWorkerMessageSchema.safeParse(raw);
+        if (!parsed.success) return fail('invalid_message');
         handle(parsed.data);
       } catch {
-        fail();
+        fail('message_handler_error');
       }
     });
-    const finish = () => {
-      const reachedReady = state === 'ready';
-      clearInterval(heartbeat);
-      proving.abort();
+    const finish = (event?: unknown) => {
+      if (finished) return;
+      finished = true;
+      const current = linkState;
+      const reachedReady = current.kind === 'ready' && current.socket === socket;
+      clearTimeout(handshakeTimeout);
+      if (current.kind !== 'idle' && current.socket === socket) {
+        if (current.kind === 'ready') clearInterval(current.heartbeat);
+        if (current.kind === 'proving') current.controller.abort();
+        linkState = { kind: 'idle' };
+      }
       signal.removeEventListener('abort', abort);
-      if (ready === socket) ready = undefined;
+      if (!signal.aborted && !terminalFailure) {
+        terminalFailure = true;
+        logLinkFailure('socket_closed', closeEventDetail(event));
+      }
       if (reachedReady) input.onDisconnected?.();
       for (const entry of pending.values()) entry.reject(new ControlPlaneUnavailable());
       closed.resolve(reachedReady);
     };
+    /** Closes the socket best-effort, then always tears down the session even on a half-open link. */
+    function closeAndFinish(code?: number, reason?: string) {
+      try {
+        if (code === undefined) socket.close();
+        else socket.close(code, reason);
+      } catch {
+        // A half-open socket may refuse close; finish still releases the session below.
+      }
+      finish();
+    }
+    const closeStale = () => {
+      if (finished) return;
+      if (linkState.kind === 'idle' || linkState.socket !== socket) return;
+      if (linkState.kind === 'connecting' || linkState.kind === 'challenge') return;
+      reportFailure('stale_link');
+      closeAndFinish(4408, 'stale link');
+    };
+    const onSocketError = (event?: unknown) => {
+      if (finished) return;
+      reportFailure('socket_error', socketEventDetail(event));
+      closeAndFinish();
+    };
+    socket.addEventListener('open', () => {
+      if (finished) return;
+      if (linkState.kind !== 'connecting' || linkState.socket !== socket) return;
+      linkState = { kind: 'challenge', socket };
+    });
     socket.addEventListener('close', finish);
-    socket.addEventListener('error', () => socket.close());
+    socket.addEventListener('error', onSocketError);
+    const handshakeTimeout = setTimeout(() => {
+      if (finished) return;
+      const current = linkState;
+      if (current.kind === 'idle' || current.socket !== socket || current.kind === 'ready') return;
+      reportFailure('handshake_timeout', current.kind);
+      if (current.kind === 'proving') current.controller.abort();
+      closeAndFinish(4408, 'handshake timeout');
+    }, handshakeTimeoutMs);
     return closed.promise;
   }
 
@@ -444,7 +703,10 @@ export function createStackLink(input: {
       let attempt = 0;
       while (!signal.aborted) {
         // Only an abort ends the loop: without a link every grant expires and the stack has no egress.
-        const reachedReady = await session(signal).catch(() => false);
+        const reachedReady = await session(signal).catch(error => {
+          if (!signal.aborted) logLinkFailure('session_error', error);
+          return false;
+        });
         attempt = reachedReady ? 0 : attempt + 1;
         await wait(reconnectDelay(attempt), undefined, { signal }).catch(() => {});
       }
@@ -455,7 +717,7 @@ export function createStackLink(input: {
     publishEgressDiagnostics(diagnostics: AwsStackProxyEgressDiagnostics): boolean {
       const message: EgressDiagnosticsMessage = { type: 'egress_diagnostics', diagnostics };
       if (!awsStackProxyMessageSchema.safeParse(message).success) return false;
-      const socket = ready;
+      const socket = linkState.kind === 'ready' ? linkState.socket : undefined;
       if (socket && socket.readyState === SOCKET_OPEN && pendingEgressDiagnostics.length === 0) {
         try {
           send(socket, message);
@@ -474,27 +736,40 @@ export function createStackLink(input: {
   /** One request and its reply on the current link, bounded in count and time. */
   async function ask<T extends Reply['type']>(
     kind: T,
+    sandboxId: string,
     message: (id: string) => AwsStackProxyMessage,
     signal: AbortSignal
   ): Promise<Extract<Reply, { type: T }>> {
-    const socket = ready;
-    if (!socket || pending.size >= maxPending) throw new ControlPlaneUnavailable();
+    if (signal.aborted) throw new ControlPlaneUnavailable();
+    const socket = linkState.kind === 'ready' ? linkState.socket : undefined;
+    if (!socket || socket.readyState !== SOCKET_OPEN || pending.size >= maxPending)
+      throw new ControlPlaneUnavailable();
+    const sandboxPending = pendingBySandbox.get(sandboxId) ?? 0;
+    if (sandboxPending >= maxPendingRequestsPerSandbox) throw new ControlPlaneUnavailable();
     const id = randomUUID();
     // The Worker closes the link on a malformed message, which would drop every grant on the stack.
     const outgoing = awsStackProxyMessageSchema.safeParse(message(id));
     if (!outgoing.success) throw new UnsendableRequest();
     const reply = Promise.withResolvers<Reply>();
     pending.set(id, { kind, ...reply });
+    pendingBySandbox.set(sandboxId, sandboxPending + 1);
     const abort = () => reply.reject(new ControlPlaneUnavailable());
     const timeout = setTimeout(abort, AWS_EGRESS_CONTROL_TIMEOUT_MS);
     signal.addEventListener('abort', abort, { once: true });
     try {
-      send(socket, outgoing.data);
+      try {
+        send(socket, outgoing.data);
+      } catch {
+        throw new ControlPlaneUnavailable();
+      }
       return (await reply.promise) as Extract<Reply, { type: T }>;
     } finally {
       clearTimeout(timeout);
       signal.removeEventListener('abort', abort);
       pending.delete(id);
+      const remaining = (pendingBySandbox.get(sandboxId) ?? 1) - 1;
+      if (remaining <= 0) pendingBySandbox.delete(sandboxId);
+      else pendingBySandbox.set(sandboxId, remaining);
     }
   }
 
@@ -502,6 +777,7 @@ export function createStackLink(input: {
     const request = EgressAuditRequestSchema.parse(row);
     const reply = await ask(
       'audit_result',
+      grant.sandboxId,
       id => ({
         type: 'audit',
         id,
@@ -542,10 +818,21 @@ export function createStackLink(input: {
       await discardUnreadBody(request);
       return new Response(null, { status: 502 });
     }
-    let reply: Extract<AwsStackProxyWorkerMessage, { type: 'scm_result' }> | undefined;
+    let upstreamSettled = false;
+    let bodyDone = false;
+    let abortCleanup: (() => void) | undefined;
+    let tracked: TrackedBodyStream | undefined;
+    let upstreamRequest: Request | undefined;
+    const releaseIfReady = () => {
+      if (!upstreamSettled || !bodyDone) return;
+      abortCleanup?.();
+      abortCleanup = undefined;
+      release?.();
+    };
     try {
-      reply = await ask(
+      const reply = await ask(
         'scm_result',
+        grant.sandboxId,
         id => ({
           type: 'scm',
           id,
@@ -572,26 +859,60 @@ export function createStackLink(input: {
         if (error instanceof UnsendableRequest) return undefined;
         throw error;
       });
+      const result = reply?.result ?? { kind: 'deny', status: 400 };
+      if (result.kind === 'deny') {
+        await discardUnreadBody(request);
+        return new Response(null, { status: result.status });
+      }
+      const headers = cleanEgressHeaders(request.headers);
+      for (const name of AWS_STACK_PROXY_SCM_CREDENTIAL_HEADERS) headers.delete(name);
+      for (const [name, value] of result.headers) {
+        if (value === '') headers.delete(name);
+        else headers.set(name, value);
+      }
+      for (const name of AWS_STACK_PROXY_SCM_METHOD_OVERRIDE_HEADERS) headers.delete(name);
+      let forwardBody: ReadableStream<Uint8Array> | null = request.body;
+      if (body.kind === 'body') {
+        headers.set('content-length', String(body.bytes.byteLength));
+        tracked = trackedBodyStream(body.bytes, () => {
+          bodyDone = true;
+          releaseIfReady();
+        });
+        forwardBody = tracked.stream;
+      }
+      const options: RequestInit & { duplex: 'half' } = {
+        method: request.method,
+        headers,
+        body: forwardBody,
+        duplex: 'half',
+        redirect: 'manual',
+        signal,
+      };
+      upstreamRequest = new Request(target, options);
+      const response = await input.upstream(upstreamRequest);
+      if (response.status >= 400) tracked?.abort();
+      return response;
+    } catch (error) {
+      tracked?.abort();
+      throw error;
     } finally {
-      release?.();
+      upstreamSettled = true;
+      if (!tracked || !upstreamRequest || !tracked.isInFlight(upstreamRequest)) {
+        bodyDone = true;
+        releaseIfReady();
+      } else {
+        const onAbort = () => {
+          bodyDone = true;
+          releaseIfReady();
+        };
+        if (signal.aborted) {
+          onAbort();
+        } else {
+          signal.addEventListener('abort', onAbort, { once: true });
+          abortCleanup = () => signal.removeEventListener('abort', onAbort);
+        }
+      }
     }
-    const result = reply?.result ?? { kind: 'deny', status: 400 };
-    if (result.kind === 'deny') {
-      await discardUnreadBody(request);
-      return new Response(null, { status: result.status });
-    }
-    const headers = cleanEgressHeaders(request.headers);
-    for (const name of AWS_STACK_PROXY_SCM_CREDENTIAL_HEADERS) headers.delete(name);
-    for (const [name, value] of result.headers) headers.set(name, value);
-    const options: RequestInit & { duplex: 'half' } = {
-      method: request.method,
-      headers,
-      body: body.kind === 'body' ? body.bytes : request.body,
-      duplex: 'half',
-      redirect: 'manual',
-      signal,
-    };
-    return input.upstream(new Request(target, options));
   }
 
   /**
@@ -618,6 +939,7 @@ export function createStackLink(input: {
     try {
       const reply = await ask(
         'git_sign_result',
+        grant.sandboxId,
         id => ({
           type: 'git_sign',
           id,
@@ -660,6 +982,7 @@ export function createStackLink(input: {
   ): Promise<unknown> {
     const reply = await ask(
       'secret_result',
+      grant.sandboxId,
       id => ({
         type: 'secret',
         id,

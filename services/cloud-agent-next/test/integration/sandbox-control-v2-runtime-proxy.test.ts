@@ -48,7 +48,7 @@ import {
   installFakeSandboxEnv,
 } from './helpers/fake-credentials.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
-import { waitFor } from './wait-for.js';
+import { INTEGRATION_WAIT_TIMEOUT_MS, waitFor } from './wait-for.js';
 import { encryptWithPublicKey } from '../../src/utils/encryption.js';
 import {
   allocation as allocationTable,
@@ -485,7 +485,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       capability: string;
       outboundContainerId: string;
       commitBytes: Uint8Array;
-    }) => Promise<{ success: true; signature: string }>;
+    }) => Promise<{ success: true; signature: string } | { success: false; reason: string }>;
   };
 
   /** Signs nothing: the armor carries the digest of the exact bytes received. */
@@ -632,6 +632,21 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       await Promise.all(responses.map(response => response.text()));
       expect(signer.calls).toHaveLength(1);
       expect(await readQuota(sandbox)).toEqual({ utcDay, count: 1_000 });
+    } finally {
+      wrapper.close();
+    }
+  });
+
+  it('answers 429 when the signer refuses its own per-user quota', async () => {
+    const { origin, handle, wrapper } = await prepareSigningProxy();
+    const signer: FakeSigner = {
+      calls: [],
+      signGitCommit: async () => ({ success: false, reason: 'quota_exceeded' }),
+    };
+    try {
+      const response = await requestGitSign(handle, origin, signingCommit('limited'), signer);
+      expect(response.status).toBe(429);
+      expect(await response.text()).toBe('Signing quota exceeded');
     } finally {
       wrapper.close();
     }
@@ -1041,39 +1056,52 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
   ] as const)('returns a bounded 503 when the gate %s read %s', async (operation, failure) => {
     const { creator, sharedHandle, wrapper, origin } = await prepareProxy();
     await revokeProxyAuthorization(creator);
+    // The bound is deliberately far above scheduling jitter so the injected read is reached before
+    // it fires, while still being far below the test budget that a leaked timeout would exhaust.
+    const resolutionTimeoutMs = 2_000;
     await runInDurableObject(creator, instance => {
       const timers = instance['sessionTimers']();
-      instance['sessionTimers'] = () => ({ ...timers, scopeResolutionMs: 50 });
+      instance['sessionTimers'] = () => ({ ...timers, scopeResolutionMs: resolutionTimeoutMs });
     });
-    const stallMs = 400;
+    let releaseStall: (() => void) | undefined;
+    const stalled = new Promise<void>(resolve => {
+      releaseStall = resolve;
+    });
     let settled = false;
     const delayOrFail = async () => {
-      if (failure === 'stalls') await new Promise<void>(resolve => setTimeout(resolve, stallMs));
+      if (failure === 'stalls') await stalled;
       settled = true;
       if (failure === 'faults') throw new Error('gate read unavailable');
     };
     const readStatus = SandboxControlV2.prototype.status;
     const readAllocation = SandboxControlV2.prototype.getAllocationState;
+    let readFinished: Promise<void> = Promise.resolve();
+    const trackRead = <T>(next: () => Promise<T>): Promise<T> => {
+      const result = delayOrFail().then(next);
+      readFinished = result.then(
+        () => undefined,
+        () => undefined
+      );
+      return result;
+    };
     const read =
       operation === 'status'
         ? vi.spyOn(SandboxControlV2.prototype, 'status').mockImplementationOnce(async function (
             this: SandboxControlV2,
             input
           ) {
-            await delayOrFail();
-            return readStatus.call(this, input);
+            return trackRead(() => readStatus.call(this, input));
           })
         : vi
             .spyOn(SandboxControlV2.prototype, 'getAllocationState')
             .mockImplementationOnce(async function (this: SandboxControlV2) {
-              await delayOrFail();
-              return readAllocation.call(this);
+              return trackRead(() => readAllocation.call(this));
             });
     const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response());
     try {
       const response = await withTimeout(
         requestProxyProfile(sharedHandle, origin),
-        2_000,
+        10_000,
         'proxy request stayed pending'
       );
       expect(response.status).toBe(503);
@@ -1081,9 +1109,8 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       expect(read).toHaveBeenCalledOnce();
       expect(upstream).not.toHaveBeenCalled();
     } finally {
-      if (failure === 'stalls' && read.mock.calls.length > 0) {
-        await new Promise<void>(resolve => setTimeout(resolve, stallMs));
-      }
+      releaseStall?.();
+      await readFinished;
       wrapper.close();
     }
   });
@@ -2153,6 +2180,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       });
       const fields = vi.spyOn(logger, 'withFields').mockReturnValue(logger);
       const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+      let mintCalls = 0;
       await runInDurableObject(sandbox, instance => {
         const peerFor = instance.sessionPeerFor.bind(instance);
         instance.sessionPeerFor = (ownerId, id) => {
@@ -2162,11 +2190,16 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
             onRoute: update => peer.onRoute(update),
             onEvents: notification => peer.onEvents(notification),
             onOutcome: outcome => peer.onOutcome(outcome),
-            issueRuntimeCredentialProxyGrant: fence => peer.issueRuntimeCredentialProxyGrant(fence),
+            issueRuntimeCredentialProxyGrant: async fence => {
+              mintCalls += 1;
+              // The optional MCP bound must not also bound the mandatory handle mint.
+              if (mintCalls >= 2) await new Promise(resolve => setTimeout(resolve, 150));
+              return peer.issueRuntimeCredentialProxyGrant(fence);
+            },
           };
         };
         instance.cloudAgentMcpGrantFor = issueMcpGrant;
-        setTimers(instance, { grantIssueMs: 100 });
+        setTimers(instance, { mcpGrantIssueMs: 100 });
       });
       const session = await createSession({
         sessionId,
@@ -2179,7 +2212,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       const { credential, allocationId } = launchIdentity(provider);
       const wrapper = await FakeWrapper.connect({ sandboxId, credential });
       await wrapper.hello({ wrapperId: 'wr_optional_mcp', allocationId });
-      const frame = await wrapper.next();
+      const frame = await wrapper.next(INTEGRATION_WAIT_TIMEOUT_MS);
       if (frame?.type !== 'session.prepare' || frame.credentials === undefined)
         throw new Error('expected session.prepare credentials');
       expect(frame.credentials.cloudAgentMcp).toBeUndefined();
@@ -2206,7 +2239,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       failIssuance = false;
       const reconnected = await FakeWrapper.connect({ sandboxId, credential });
       await reconnected.hello({ wrapperId: 'wr_optional_mcp', allocationId });
-      const recovered = await reconnected.next();
+      const recovered = await reconnected.next(INTEGRATION_WAIT_TIMEOUT_MS);
       if (recovered?.type !== 'session.prepare' || recovered.credentials === undefined)
         throw new Error('expected recovered session.prepare credentials');
       expect(recovered.credentials.cloudAgentMcp).toEqual(mcpGrant);

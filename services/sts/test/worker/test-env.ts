@@ -5,7 +5,11 @@ import {
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import { readConfig, type Env, type StsConfig } from '../../src/env';
-import { policyIdentityDigest, type PolicyIndex } from '../../src/policy/load';
+import {
+  mintPolicyIdentityDigest,
+  policyIdentityDigest,
+  type PolicyIndex,
+} from '../../src/policy/load';
 
 /** Test-side binding of the runtime env to this worker's hand-written Env (same pattern as session-sync). */
 export const env = runtimeEnv as Env;
@@ -31,6 +35,16 @@ export function fixtureBrokerProof(method: BrokerMethod, caller: string): Promis
 export const workerBindingDigest = 'dPSU8TqrsXLGF9PaN3Fm9K1zg2lvv6KItREa0srv78o';
 
 export function fixtureIdentityDigest(
+  index: PolicyIndex,
+  environment: StsEnvironment,
+  workload: string
+): Promise<string> {
+  const policy = index.get(environment, workload);
+  if (policy === null) throw new Error(`No fixture policy for ${environment}/${workload}`);
+  return mintPolicyIdentityDigest(policy);
+}
+
+export function fixtureSweepIdentityDigest(
   index: PolicyIndex,
   environment: StsEnvironment,
   workload: string

@@ -20,7 +20,6 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { type DeviceBudget, deviceFit, estimatedMemoryBytes } from '@/lib/chat/device-fit';
-import { useGgufModels } from '@/lib/chat/gguf-models';
 import { type HfModelDetail, hfModelName, type HfQuant, isHfRepoId } from '@/lib/chat/hf-catalog';
 import { useModelCatalogBack, useModelCatalogHardwareBack } from '@/lib/chat/model-catalog-back';
 import { isHfGone, isHfRestricted } from '@/lib/chat/hf-request';
@@ -131,7 +130,6 @@ function QuantRow({
   budget,
 }: Readonly<{ quant: HfQuant; gated: boolean; budget: DeviceBudget }>) {
   const { t, i18n } = useTranslation();
-  const snapshot = useGgufModels();
   const download = useCatalogDownload();
   const bytes = quant.model.sizeBytes + (quant.model.projector?.sizeBytes ?? 0);
   const fit = deviceFit(bytes, budget);
@@ -161,7 +159,6 @@ function QuantRow({
       <GgufDownloadControls
         fileId={quant.model.fileId}
         name={quant.model.name}
-        snapshot={snapshot}
         onDownload={
           blocked
             ? undefined

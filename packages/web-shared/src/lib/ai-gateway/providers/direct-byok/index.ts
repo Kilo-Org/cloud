@@ -15,7 +15,9 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { DIRECT_BYOK_PROVIDERS_META } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/direct-byok-meta';
+import { isLikelySubscription } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-type-predicates';
 import { directByokProviderList } from './direct-byok-definitions';
+import { preloadDirectByokModelLists } from './model-list';
 import { formatModelId, modelIdPrefixOf } from './model-id';
 import {
   getEnabledByokProviders,
@@ -27,13 +29,16 @@ import {
 import { getPrimaryCatalogModels } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/catalog-models';
 import {
   getOpenRouterModelsMetadataFromDatabase,
+  getVercelLanguageModelIdsFromDatabase,
   resolveOpenRouterModelAlias,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import { getVercelModelIdOverrides } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
+import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
+import { isLocalFakeLlmEnabled } from '@kilocode/web-shared/lib/ai-gateway/local-fake-llm';
 import { isByokServableCatalogModelId } from '@kilocode/web-shared/lib/ai-gateway/byok/servable-catalog-model';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { getAiSdkProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/model-settings';
-import { getFallbackReasoningOptions } from '@kilocode/web-shared/lib/ai-gateway/providers/reasoning-options';
 import { withLegacyVariants } from '@kilocode/web-shared/lib/ai-gateway/providers/legacy-variants';
 import { signBedrockRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/aws-bedrock-signing';
 import { isByokPrivateProviderId } from '@kilocode/db/schema-types';
@@ -141,6 +146,15 @@ function getDirectByokAiSdkProvider(
   return choice ? choice.aiSdkProvider : getAiSdkProvider(id);
 }
 
+/** Subscription list prices are not per-request estimates. Actual upstream quotes still apply. */
+export function directByokEstimatePricing(
+  providerId: string,
+  model: DirectByokModel,
+  managedCodingPlan = false
+) {
+  return isLikelySubscription(providerId, managedCodingPlan) ? undefined : model.pricing;
+}
+
 const FALLBACK_PRICING = {
   prompt: '0.0000000',
   completion: '0.0000000',
@@ -157,6 +171,7 @@ function convertModel(
 ): DirectByokModelListing {
   const id = formatDirectByokModelId(provider, model);
   const name = getDirectByokProviderName(provider) + ': ' + model.name;
+  const pricing = directByokEstimatePricing(provider.id, model);
   const hasVision = model.flags?.includes('vision') ?? false;
   const hasReasoning = model.flags?.includes('reasoning') ?? false;
   return {
@@ -174,7 +189,7 @@ function convertModel(
       tokenizer: 'Other',
       instruct_type: null,
     },
-    pricing: model.pricing ? applyPricingTiers(FALLBACK_PRICING, model.pricing) : FALLBACK_PRICING,
+    pricing: pricing ? applyPricingTiers(FALLBACK_PRICING, pricing) : FALLBACK_PRICING,
     top_provider: {
       context_length: model.context_length,
       max_completion_tokens: model.max_completion_tokens,
@@ -189,8 +204,7 @@ function convertModel(
     isFree: false,
     opencode: withLegacyVariants({
       ai_sdk_provider: getDirectByokAiSdkProvider(provider, model, id),
-      reasoning_options:
-        model.reasoning_options ?? (hasReasoning ? getFallbackReasoningOptions(id) : undefined),
+      reasoning_options: model.reasoning_options,
     }),
   };
 }
@@ -290,14 +304,82 @@ export function supportsCatalogMode(provider: DirectByokProvider): boolean {
 
 export type DirectByokCatalogEntry = { catalogModelId: string; model: DirectByokModel };
 
+type CatalogValidationSnapshots = {
+  openRouterModels: Awaited<ReturnType<typeof getOpenRouterModelsMetadataFromDatabase>>;
+  vercelLanguageModelIds: Awaited<ReturnType<typeof getVercelLanguageModelIdsFromDatabase>>;
+  vercelModelIdOverrides: Awaited<ReturnType<typeof getVercelModelIdOverrides>>;
+  customPricingConfig: Awaited<ReturnType<typeof getCustomPricingConfig>>;
+  localFakeLlmEnabled: boolean;
+};
+
+type ServableCatalogModelsEntry = CatalogValidationSnapshots & {
+  entries: Promise<DirectByokCatalogEntry[]>;
+};
+
+// Provider model lists are cached arrays. Keep one servable entry per live model-list snapshot,
+// recomputing when the catalog or pricing snapshots it was validated against change.
+const servableCatalogModelsByList = new WeakMap<
+  ReadonlyArray<DirectByokModel>,
+  ServableCatalogModelsEntry
+>();
+
 /** The servable catalog models of a provider, each with the model that serves it. */
-async function* servableCatalogModels(
+async function getServableCatalogModels(
   provider: DirectByokProvider
-): AsyncGenerator<DirectByokCatalogEntry> {
-  const models = getPrimaryCatalogModels(await provider.models());
-  for (const [catalogModelId, model] of models) {
-    if (await isByokServableCatalogModelId(catalogModelId)) yield { catalogModelId, model };
+): Promise<DirectByokCatalogEntry[]> {
+  const [
+    models,
+    openRouterModels,
+    vercelLanguageModelIds,
+    vercelModelIdOverrides,
+    customPricingConfig,
+  ] = await Promise.all([
+    provider.models(),
+    getOpenRouterModelsMetadataFromDatabase(),
+    getVercelLanguageModelIdsFromDatabase(),
+    getVercelModelIdOverrides(),
+    getCustomPricingConfig(),
+  ]);
+  const localFakeLlmEnabled = isLocalFakeLlmEnabled();
+  const cached = servableCatalogModelsByList.get(models);
+  if (
+    cached &&
+    cached.openRouterModels === openRouterModels &&
+    cached.vercelLanguageModelIds === vercelLanguageModelIds &&
+    cached.vercelModelIdOverrides === vercelModelIdOverrides &&
+    cached.customPricingConfig === customPricingConfig &&
+    cached.localFakeLlmEnabled === localFakeLlmEnabled
+  ) {
+    return cached.entries;
   }
+
+  const primaries = [...getPrimaryCatalogModels(models)];
+  const entries = Promise.all(
+    primaries.map(async ([catalogModelId, model]) => ({
+      catalogModelId,
+      model,
+      servable: await isByokServableCatalogModelId(catalogModelId),
+    }))
+  ).then(results =>
+    results
+      .filter(result => result.servable)
+      .map(({ catalogModelId, model }) => ({ catalogModelId, model }))
+  );
+  const entry: ServableCatalogModelsEntry = {
+    openRouterModels,
+    vercelLanguageModelIds,
+    vercelModelIdOverrides,
+    customPricingConfig,
+    localFakeLlmEnabled,
+    entries,
+  };
+  servableCatalogModelsByList.set(models, entry);
+  void entries.catch(() => {
+    if (servableCatalogModelsByList.get(models) === entry) {
+      servableCatalogModelsByList.delete(models);
+    }
+  });
+  return entries;
 }
 
 /** The catalog ids a key of this provider serves in catalog mode, with the model serving each. */
@@ -305,9 +387,7 @@ export async function listCatalogModelsOfProvider(
   provider: DirectByokProvider
 ): Promise<DirectByokCatalogEntry[]> {
   if (!hasCatalogData(provider)) return [];
-  const entries: DirectByokCatalogEntry[] = [];
-  for await (const entry of servableCatalogModels(provider)) entries.push(entry);
-  return entries;
+  return [...(await getServableCatalogModels(provider))];
 }
 
 /** The catalog ids a key of this provider serves in catalog mode, with the model serving each. */
@@ -324,8 +404,7 @@ export async function listDirectByokCatalogModels(
  */
 export async function offersCatalogMode(provider: DirectByokProvider): Promise<boolean> {
   if (!hasCatalogData(provider)) return false;
-  for await (const _ of servableCatalogModels(provider)) return true;
-  return false;
+  return (await getServableCatalogModels(provider)).length > 0;
 }
 
 type CatalogModeKey = Pick<EnabledByokProvider, 'serveCatalogModels'>;
@@ -426,13 +505,19 @@ export type DirectByokCatalogModel = { provider: DirectByokProvider; model: Dire
  * The catalog id that serves `catalogModelId`: a latest alias's current target, or the id itself.
  * Null when the id, or the target its alias points at, is no longer a servable catalog id.
  */
-async function resolveServedCatalogModelId(catalogModelId: string): Promise<string | null> {
-  const targetModelId = await resolveOpenRouterModelAlias(catalogModelId);
-  if (!(await isByokServableCatalogModelId(catalogModelId))) return null;
-  if (targetModelId !== catalogModelId && !(await isByokServableCatalogModelId(targetModelId))) {
-    return null;
-  }
-  return targetModelId;
+async function resolveServedCatalogModelId(
+  catalogModelId: string,
+  resolvedTargetModelId?: string
+): Promise<string | null> {
+  const targetModelId =
+    resolvedTargetModelId ?? (await resolveOpenRouterModelAlias(catalogModelId));
+  const [aliasServable, targetServable] = await Promise.all([
+    isByokServableCatalogModelId(catalogModelId),
+    targetModelId === catalogModelId
+      ? Promise.resolve(true)
+      : isByokServableCatalogModelId(targetModelId),
+  ]);
+  return aliasServable && targetServable ? targetModelId : null;
 }
 
 /**
@@ -445,9 +530,10 @@ export async function findDirectByokCatalogModels(
 ): Promise<DirectByokCatalogModel[]> {
   const servedModelId = await resolveServedCatalogModelId(catalogModelId);
   if (servedModelId === null) return [];
+  const catalogProviders = providers.filter(hasCatalogData);
+  await preloadDirectByokModelLists(catalogProviders);
   const candidates = await Promise.all(
-    providers.map(async provider => {
-      if (!hasCatalogData(provider)) return [];
+    catalogProviders.map(async provider => {
       const model = getPrimaryCatalogModels(await provider.models()).get(servedModelId);
       return model ? [{ provider, model }] : [];
     })
@@ -461,19 +547,35 @@ type CatalogModeModels = Map<string, DirectByokCatalogModel[]>;
 async function addLatestAliasModelIds(modelsByModelId: CatalogModeModels): Promise<void> {
   if (modelsByModelId.size === 0) return;
   const storedModels = await getOpenRouterModelsMetadataFromDatabase();
-  for (const modelId of Object.keys(storedModels)) {
-    if (!modelId.startsWith('~')) continue;
-    const servedModelId = await resolveServedCatalogModelId(modelId);
-    const targetModels = servedModelId ? modelsByModelId.get(servedModelId) : undefined;
-    if (targetModels) modelsByModelId.set(modelId, targetModels);
+  const aliasIds = Object.keys(storedModels).filter(modelId => modelId.startsWith('~'));
+  const aliases = await Promise.all(
+    aliasIds.map(async modelId => {
+      const targetModelId = await resolveOpenRouterModelAlias(modelId);
+      // A target no catalog-mode key serves has no models to attach the alias to.
+      if (!modelsByModelId.has(targetModelId)) return null;
+      const servedModelId = await resolveServedCatalogModelId(modelId, targetModelId);
+      const targetModels = servedModelId ? modelsByModelId.get(servedModelId) : undefined;
+      return targetModels ? ([modelId, targetModels] as const) : null;
+    })
+  );
+  for (const alias of aliases) {
+    if (alias) modelsByModelId.set(alias[0], alias[1]);
   }
 }
 
 /** Whether a catalog-mode key with policy target `target` may serve `catalogModelId`. */
-export type DirectByokCatalogServingCheck = (
+export type DirectByokCatalogServingCheck = ((
   catalogModelId: string,
   target: DirectByokPolicyTarget
-) => Promise<boolean>;
+) => Promise<boolean>) & {
+  /**
+   * Prepares the check for all `catalogModelIds` of a catalog pass, returning the check to use
+   * for them. Lets a caller batch lookups across the whole pass.
+   */
+  forCatalogModels?: (
+    catalogModelIds: readonly string[]
+  ) => DirectByokCatalogServingCheck | Promise<DirectByokCatalogServingCheck>;
+};
 
 const allowEveryCatalogProvider: DirectByokCatalogServingCheck = async () => true;
 
@@ -489,30 +591,68 @@ function servingKey(
   };
 }
 
+function policyTargetKey(target: DirectByokPolicyTarget): string {
+  return target.kind === 'provider' ? `provider:${target.providerSlug}` : 'private-provider';
+}
+
 async function getCatalogModeServing(
   keys: readonly EnabledByokProvider[],
   isServingAllowed: DirectByokCatalogServingCheck
 ): Promise<DirectByokCatalogServing> {
+  const providers = providersOfKeys(keys, { catalogMode: true });
+  const providerIds = new Set(providers.map(provider => provider.id));
+  const baseProviders = directByokProvidersForKeys(keys).filter(provider =>
+    providerIds.has(provider.id)
+  );
+  await preloadDirectByokModelLists([...providers, ...baseProviders]);
   const modelsByModelId: CatalogModeModels = new Map();
-  for (const provider of providersOfKeys(keys, { catalogMode: true })) {
-    for (const { catalogModelId, model } of await listCatalogModelsOfProvider(provider)) {
-      modelsByModelId.set(catalogModelId, [
-        ...(modelsByModelId.get(catalogModelId) ?? []),
-        { provider, model },
-      ]);
+  const providerModels = await Promise.all(
+    providers.map(provider => listCatalogModelsOfProvider(provider))
+  );
+  providers.forEach((provider, index) => {
+    for (const { catalogModelId, model } of providerModels[index] ?? []) {
+      const catalogModel = { provider, model };
+      const existing = modelsByModelId.get(catalogModelId);
+      if (existing) existing.push(catalogModel);
+      else modelsByModelId.set(catalogModelId, [catalogModel]);
     }
-  }
+  });
   await addLatestAliasModelIds(modelsByModelId);
-  const serving = new Map<string, DirectByokCatalogServingKey[]>();
-  for (const [modelId, catalogModels] of modelsByModelId) {
-    const allowed: DirectByokCatalogServingKey[] = [];
-    for (const catalogModel of catalogModels) {
-      const target = getDirectByokPolicyTarget(catalogModel.provider);
-      if (await isServingAllowed(modelId, target)) {
-        allowed.push(servingKey(catalogModel, target));
+  const check = isServingAllowed.forCatalogModels
+    ? await isServingAllowed.forCatalogModels([...modelsByModelId.keys()])
+    : isServingAllowed;
+  const evaluated = await Promise.all(
+    [...modelsByModelId].map(async ([modelId, catalogModels]) => {
+      if (check === allowEveryCatalogProvider) {
+        return [
+          modelId,
+          catalogModels.map(catalogModel =>
+            servingKey(catalogModel, getDirectByokPolicyTarget(catalogModel.provider))
+          ),
+        ] as const;
       }
-    }
-    if (allowed.length > 0) serving.set(modelId, allowed);
+      const allowedByTarget = new Map<string, Promise<boolean>>();
+      const results = await Promise.all(
+        catalogModels.map(async catalogModel => {
+          const target = getDirectByokPolicyTarget(catalogModel.provider);
+          const targetKey = policyTargetKey(target);
+          let allowed = allowedByTarget.get(targetKey);
+          if (!allowed) {
+            allowed = check(modelId, target);
+            allowedByTarget.set(targetKey, allowed);
+          }
+          return (await allowed) ? servingKey(catalogModel, target) : null;
+        })
+      );
+      const allowed = results.filter(
+        (serving): serving is DirectByokCatalogServingKey => serving !== null
+      );
+      return allowed.length > 0 ? ([modelId, allowed] as const) : null;
+    })
+  );
+  const serving = new Map<string, DirectByokCatalogServingKey[]>();
+  for (const entry of evaluated) {
+    if (entry) serving.set(entry[0], entry[1]);
   }
   return serving;
 }
@@ -567,18 +707,72 @@ export function createDirectByokReferenceResolver(
   };
 }
 
+const listingsByProvider = new WeakMap<
+  DirectByokProvider,
+  WeakMap<ReadonlyArray<DirectByokModel>, DirectByokModelListing[]>
+>();
+
+function convertProviderModels(
+  provider: DirectByokProvider,
+  models: ReadonlyArray<DirectByokModel>
+): DirectByokModelListing[] {
+  let byModels = listingsByProvider.get(provider);
+  if (!byModels) {
+    byModels = new WeakMap();
+    listingsByProvider.set(provider, byModels);
+  }
+  let listings = byModels.get(models);
+  if (!listings) {
+    listings = models.map(model => convertModel(provider, model));
+    byModels.set(models, listings);
+  }
+  return listings;
+}
+
 /** Models the enabled keys among `keys` serve under their bespoke ids. */
 export async function getDirectByokModels(
   keys: ReadonlyArray<EnabledByokProvider>
 ): Promise<DirectByokModelListing[]> {
   // A catalog-mode key serves only catalog ids, so its bespoke models are not listed.
   const enabledProviders = providersOfKeys(keys, { catalogMode: false });
+  const providerIds = new Set(enabledProviders.map(provider => provider.id));
+  const baseProviders = directByokProvidersForKeys(keys).filter(provider =>
+    providerIds.has(provider.id)
+  );
+  await preloadDirectByokModelLists([...enabledProviders, ...baseProviders]);
   const modelsByProvider = await Promise.all(
     enabledProviders.map(async provider => ({ provider, models: await provider.models() }))
   );
   return modelsByProvider.flatMap(({ provider, models }) =>
-    models.map(model => convertModel(provider, model))
+    convertProviderModels(provider, models)
   );
+}
+
+const modelsByCanonicalId = new WeakMap<
+  DirectByokProvider,
+  WeakMap<ReadonlyArray<DirectByokModel>, ReadonlyMap<string, DirectByokModel>>
+>();
+
+function getModelsByCanonicalId(
+  provider: DirectByokProvider,
+  models: ReadonlyArray<DirectByokModel>
+): ReadonlyMap<string, DirectByokModel> {
+  let byModels = modelsByCanonicalId.get(provider);
+  if (!byModels) {
+    byModels = new WeakMap();
+    modelsByCanonicalId.set(provider, byModels);
+  }
+  let index = byModels.get(models);
+  if (!index) {
+    const built = new Map<string, DirectByokModel>();
+    for (const model of models) {
+      const id = formatDirectByokModelId(provider, model);
+      if (!built.has(id)) built.set(id, model);
+    }
+    index = built;
+    byModels.set(models, index);
+  }
+  return index;
 }
 
 /**
@@ -594,15 +788,27 @@ export async function getDirectByokModel(
     canonicalModelId.startsWith(modelIdPrefixOf(provider.id))
   );
   if (!provider) return null;
-  const model = (await provider.models()).find(
-    model => formatDirectByokModelId(provider, model) === canonicalModelId
-  );
+  const model = getModelsByCanonicalId(provider, await provider.models()).get(canonicalModelId);
   return model ? { provider, model } : null;
+}
+
+/** The owner's enabled keys and the bespoke models they serve. */
+export type DirectByokOwnerSnapshot = {
+  enabledKeys: EnabledByokProvider[];
+  models: DirectByokModelListing[];
+};
+
+/** Reads the owner's enabled keys once and lists the bespoke models they serve. */
+export async function getDirectByokOwnerSnapshot(
+  owner: ByokOwner
+): Promise<DirectByokOwnerSnapshot> {
+  const enabledKeys = await getEnabledByokProviders(readDb, owner);
+  return { enabledKeys, models: await getDirectByokModels(enabledKeys) };
 }
 
 /** Models the owner's enabled keys serve. */
 export async function getDirectByokModelsForOwner(owner: ByokOwner) {
-  return getDirectByokModels(await getEnabledByokProviders(readDb, owner));
+  return (await getDirectByokOwnerSnapshot(owner)).models;
 }
 
 export async function getDirectByokModelsForOrganization(organizationId: string) {
@@ -654,7 +860,12 @@ export async function createAiSdkProvider(
       const headers = new Headers(init?.headers);
       headers.set('user-agent', COMPATIBLE_USER_AGENT);
       if (!awsBedrock || typeof init?.body !== 'string') {
-        return fetch(requestUrl, init ? { ...init, headers } : { headers });
+        return fetch(
+          requestUrl,
+          init
+            ? { ...init, headers, redirect: init.redirect === 'manual' ? 'manual' : 'error' }
+            : { headers, redirect: 'error' }
+        );
       }
       const signedHeaders = await signBedrockRequest({
         url: requestUrl,
@@ -663,7 +874,11 @@ export async function createAiSdkProvider(
         body: init.body,
         credentials: awsBedrock,
       });
-      return fetch(requestUrl, { ...init, headers: signedHeaders });
+      return fetch(requestUrl, {
+        ...init,
+        headers: signedHeaders,
+        redirect: init.redirect === 'manual' ? 'manual' : 'error',
+      });
     },
   });
 }

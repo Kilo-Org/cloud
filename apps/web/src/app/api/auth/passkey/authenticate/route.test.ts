@@ -8,24 +8,11 @@ import type * as BrowserSessionConfig from '@kilocode/web-shared/lib/uts-bff/bro
 // only mock the ceremony functions.
 jest.mock('@/lib/auth/passkey', () => {
   const actual = jest.requireActual<typeof Passkey>('@/lib/auth/passkey');
-  const verifyAuthenticationOwner = jest.fn<
-    ReturnType<typeof actual.verifyAuthenticationOwner>,
-    Parameters<typeof actual.verifyAuthenticationOwner>
-  >();
   return {
     ...actual,
     createAuthenticationOptions: jest.fn(),
     verifyAuthentication: jest.fn(),
-    verifyAuthenticationOwner,
-    verifyAuthenticationOwnerCredential: jest.fn(
-      async (...args: Parameters<typeof actual.verifyAuthenticationOwnerCredential>) => {
-        if (verifyAuthenticationOwner.getMockImplementation() !== undefined) {
-          const userId = await verifyAuthenticationOwner(...args);
-          return { userId, credentialId: 'test-passkey-credential-id' };
-        }
-        return await actual.verifyAuthenticationOwnerCredential(...args);
-      }
-    ),
+    verifyAuthenticationOwner: jest.fn(),
   };
 });
 jest.mock('@vercel/firewall');
@@ -64,6 +51,7 @@ import {
   verifyAuthenticationOwner,
   PasskeyVerificationError,
 } from '@/lib/auth/passkey';
+import { PASSKEY_STEP_UP_ERROR_CODES } from '@kilocode/web-shared/lib/auth/passkey-step-up-error-codes';
 import { checkRateLimit } from '@vercel/firewall';
 import { captureMessage } from '@sentry/nextjs';
 import { randomUUID } from 'node:crypto';
@@ -289,11 +277,11 @@ describe('POST /api/auth/passkey/authenticate', () => {
     const bodies = [
       // Only the inner response object: no credential id or type.
       { action: 'verify', challengeId, response: assertion.response },
-      // A credential id but no raw id to compare it with.
+      // An empty raw id is not a credential id.
       {
         action: 'verify',
         challengeId,
-        response: { ...assertion, rawId: undefined },
+        response: { ...assertion, rawId: '' },
       },
       // Anything other than a public-key credential is not an assertion.
       { action: 'verify', challengeId, response: { ...assertion, type: 'password' } },
@@ -447,8 +435,18 @@ describe('Web passkey browser-session check', () => {
     expect(response.headers.get('location')).toBeNull();
   }
 
-  it('an unmarked request keeps the native ticket contract, but an opted-in browser does not', async () => {
-    const native = await POST(createRequest(verifyBody, { origin, cookie }));
+  it.each<Record<string, string>>([{ origin }, { 'sec-fetch-site': 'same-origin' }])(
+    'refuses a browser without the confirmation header (%j)',
+    async headers => {
+      const response = await POST(createRequest(verifyBody, headers));
+      await checkReply(response, 403, 'browser_session_refused');
+      expect(mockVerifyAuthentication).not.toHaveBeenCalled();
+      expect(mockVerifyAuthenticationOwner).not.toHaveBeenCalled();
+    }
+  );
+
+  it('keeps native management tickets separate from browser confirmation', async () => {
+    const native = await POST(createRequest(verifyBody));
     expect(native.status).toBe(200);
     expect(await native.json()).toEqual({ ticket: 'one-time-ticket' });
     const browser = await POST(createRequest(verifyBody, { origin, ...optIn, cookie }));
@@ -482,7 +480,7 @@ describe('Web passkey browser-session check', () => {
     const { issuer, cookie } = await installIssuer();
     mockVerifyAuthenticationOwner.mockImplementationOnce(async (_id, _answer, _origin, onOwner) => {
       onOwner?.('reported-owner');
-      throw new PasskeyVerificationError('VERIFICATION_FAILED');
+      throw new PasskeyVerificationError(PASSKEY_STEP_UP_ERROR_CODES.verificationFailed);
     });
     const response = await POST(createRequest(verifyBody, { ...optIn, cookie, origin }));
     await checkReply(response, 401, 'VERIFICATION_FAILED');
@@ -499,7 +497,7 @@ describe('Web passkey browser-session check', () => {
         outcome: 'failure',
         failureReason: 'verification_failed',
         userId: null,
-        ip: null,
+        ipHash: null,
       }),
     ]);
     expect(JSON.stringify(selectedEvents)).not.toContain('reported-owner');
@@ -525,7 +523,7 @@ describe('Web passkey browser-session check', () => {
       expect.objectContaining({
         failureReason: 'different_browser_account',
         userId: null,
-        ip: null,
+        ipHash: null,
       }),
     ]);
     const serialized = JSON.stringify(selectedEvents);
@@ -713,7 +711,7 @@ describe('POST /api/auth/passkey/authenticate audit', () => {
     const userId = owner.id;
     mockVerifyAuthentication.mockImplementation(async (_challengeId, _response, onOwner) => {
       onOwner?.(userId);
-      throw new PasskeyVerificationError('VERIFICATION_FAILED');
+      throw new PasskeyVerificationError(PASSKEY_STEP_UP_ERROR_CODES.verificationFailed);
     });
 
     expect((await verify()).status).toBe(401);
@@ -740,7 +738,7 @@ describe('POST /api/auth/passkey/authenticate audit', () => {
     mockFindUserById.mockRejectedValueOnce(new Error('database unavailable'));
     mockVerifyAuthentication.mockImplementation(async (_challengeId, _response, onOwner) => {
       onOwner?.(userId);
-      throw new PasskeyVerificationError('VERIFICATION_FAILED');
+      throw new PasskeyVerificationError(PASSKEY_STEP_UP_ERROR_CODES.verificationFailed);
     });
 
     const response = await verify();

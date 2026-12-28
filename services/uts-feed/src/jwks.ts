@@ -42,16 +42,28 @@ export const KEY_SET_READ_GUARD_MS = 10 * 1000;
  * yet. Each isolate reads on its own; requests inside one isolate share its read through `read`.
  */
 const WAIT_STEP_MS = 5;
-/** At most this many public requests may wait on one origin fill; excess answers retryable. */
+/** At most this many requests may wait on one origin fill in each waiter pool; excess answers retryable. */
 export const KEY_SET_MAX_WAITERS = 64;
+
+/** Trust-boundary pools for requests waiting on a key-set read. */
+export type KeySetPool = 'public' | 'https' | 'rpc';
+
+type WaiterMap = Map<symbol, number>;
+
+function waiterPools(): Record<KeySetPool, WaiterMap> {
+  return { public: new Map(), https: new Map(), rpc: new Map() };
+}
 
 export type KeySetFailure =
   /** The read failed or timed out, or every signer failed; a later read can succeed. */
   | { status: 'unavailable' }
   /**
    * A deploy error: the mint Worker does not answer this caller (`refused`), its key-set shard
-   * refused to load (`shard_refused`), a signer object refused to load and no other signer has
-   * keys (`signer_refused`), or the answer is not a valid signer-keys answer (`invalid_answer`).
+   * refused to load (`shard_refused`), or the answer is not a valid signer-keys answer
+   * (`invalid_answer`). `signer_refused` covers either key group when the set cannot be served and
+   * the group has no live keys and at least one object in that group refused to load. A set
+   * lacking every live signer key or every live feed-object key is also not servable and fails
+   * the read here.
    */
   | {
       status: 'misconfigured';
@@ -107,14 +119,15 @@ type FeedIsolate = {
   environment: UtsEnvironment;
   signers: ReadonlyArray<HeldSigner | null>;
   feeds: ReadonlyArray<HeldSigner | null>;
+  evictedOidcKids: Map<string, number>;
   /** The signers the latest read carried no fresh keys for, plus those whose hold has ended. */
   incomplete: ReadonlySet<number>;
   /** `startedAt` of the newest read that wrote `incomplete`, so a late older read never clobbers it. */
   incompleteStartedAt: number;
   served: ServedSet | null;
   read: ReadState;
-  /** Requests currently waiting on another request's fill. */
-  waiters: number;
+  /** Requests currently waiting on another request's fill, with their slot deadlines, per pool. */
+  waiters: Record<KeySetPool, WaiterMap>;
 };
 
 let isolate: FeedIsolate | null = null;
@@ -127,14 +140,15 @@ type MintRead =
  * Reads every signer's and both feed objects' keys from the mint Worker's `SignerKeys`
  * entrypoint over the service binding. A call that has not answered after the read guard is a
  * failed read; its result, if it still lands while this context lives, is disposed. Feed keys
- * carry `uts-feed-` kids and token keys `uts-token-` kids in the same `keys` array.
+ * carry `uts-feed-` kids, token keys `uts-token-` kids, and the `ES384` keys of relying parties that
+ * opted in `uts-oidc-` kids, in the same `keys` array.
  */
 async function readFromMint(mint: SignerKeysBinding, config: FeedConfig): Promise<MintRead> {
   if (config.feedRpcKey.status === 'misconfigured') return { status: 'unavailable' };
   const timed = await timedRpcCall(
     () =>
       callWithFeedRpcProof(config, { entrypoint: 'SignerKeys', method: 'jwks' }, (...auth) =>
-        mint.signerKeys({ feeds: true }, ...auth)
+        mint.signerKeys({ feeds: true, oidcAlgs: true }, ...auth)
       ),
     SignerKeysReadSchema,
     KEY_SET_READ_GUARD_MS,
@@ -232,6 +246,19 @@ function merge<Entry extends SignerKeysEntry | FeedKeysEntry>(
   return held;
 }
 
+/** `held` without the evicted kids; every entry keeps its token keys and its read time. */
+function withoutEvicted(
+  held: ReadonlyArray<HeldSigner | null>,
+  evicted: ReadonlyMap<string, number>
+): ReadonlyArray<HeldSigner | null> {
+  if (evicted.size === 0) return held;
+  return held.map(entry =>
+    entry?.keys.some(key => evicted.has(key.kid)) === true
+      ? { ...entry, keys: entry.keys.filter(key => !evicted.has(key.kid)) }
+      : entry
+  );
+}
+
 /**
  * Runs one read and records its outcome. Keys newer than those held replace them signer by
  * signer, so a read that finishes late changes nothing a newer read brought. A cold isolate holds
@@ -248,7 +275,18 @@ async function runRead(
   const result = await readFromMint(mint, config);
   let outcome: ReadState;
   if (result.status === 'answered') {
-    state.signers = merge(state.signers, result.answer.signers, e => e.signer, result.receivedAt);
+    // An overlapping read or a shard that has not confirmed eviction can still list the key.
+    const { evictedOidcKids } = state;
+    for (const [kid, until] of evictedOidcKids) {
+      if (until <= result.receivedAt) evictedOidcKids.delete(kid);
+    }
+    for (const kid of result.answer.evictedOidcKids ?? []) {
+      evictedOidcKids.set(kid, result.receivedAt + UTS_SIGNER_KEYS_HOLD_MS);
+    }
+    state.signers = withoutEvicted(
+      merge(state.signers, result.answer.signers, e => e.signer, result.receivedAt),
+      evictedOidcKids
+    );
     state.feeds = merge(state.feeds, result.answer.feeds ?? [], e => e.feed, result.receivedAt);
     // Every signer whose keys this answer does not carry from its own read: the answer's own
     // `incompleteSigners`, the signers whose keys it held from an earlier read, and every signer
@@ -334,14 +372,52 @@ function isolateFor(environment: UtsEnvironment): FeedIsolate {
       environment,
       signers: Array.from({ length: UTS_SIGNER_COUNT }, () => null),
       feeds: Array.from({ length: UTS_FEED_COUNT }, () => null),
+      evictedOidcKids: new Map(),
       incomplete: new Set(),
       incompleteStartedAt: -1,
       served: null,
       read: { status: 'idle' },
-      waiters: 0,
+      waiters: waiterPools(),
     };
   }
   return isolate;
+}
+
+/**
+ * Takes one waiter slot in `pool`, sweeping slots whose deadline has passed when the pool is at
+ * capacity: a cancelled request on workerd may never run its `finally`.
+ */
+function acquireWaiterSlot(state: FeedIsolate, pool: KeySetPool, now: number): symbol | null {
+  const waiters = state.waiters[pool];
+  if (waiters.size >= KEY_SET_MAX_WAITERS) {
+    for (const [token, expiresAt] of waiters) {
+      if (expiresAt <= now) waiters.delete(token);
+    }
+  }
+  if (waiters.size >= KEY_SET_MAX_WAITERS) return null;
+  const token = Symbol();
+  waiters.set(token, now + KEY_SET_READ_GUARD_MS);
+  return token;
+}
+
+/**
+ * Runs `wait` while holding a waiter slot in `pool`, deleting the slot in `finally`; returns false
+ * without waiting when the pool is full.
+ */
+async function withWaiterSlot(
+  state: FeedIsolate,
+  pool: KeySetPool,
+  now: number,
+  wait: () => Promise<void>
+): Promise<boolean> {
+  const slot = acquireWaiterSlot(state, pool, now);
+  if (slot === null) return false;
+  try {
+    await wait();
+  } finally {
+    state.waiters[pool].delete(slot);
+  }
+  return true;
 }
 
 function okRead(set: ServedSet, now: number): KeySetRead {
@@ -366,7 +442,8 @@ function okRead(set: ServedSet, now: number): KeySetRead {
 export async function serveKeySet(
   mint: SignerKeysBinding,
   config: FeedConfig,
-  ctx: ExecutionContext
+  ctx: ExecutionContext,
+  pool: KeySetPool = 'public'
 ): Promise<KeySetRead> {
   if (config.feedRpcKey.status === 'misconfigured') return { status: 'unavailable' };
   const state = isolateFor(config.environment);
@@ -379,20 +456,13 @@ export async function serveKeySet(
     const pending = runRead(state, mint, config, now);
     ctx.waitUntil(pending);
     if (copy !== null && age < KEY_SET_MAX_SERVED_AGE_MS) return okRead(copy, now);
-    if (state.waiters >= KEY_SET_MAX_WAITERS) return { status: 'unavailable' };
-    state.waiters += 1;
-    try {
-      await pending;
-    } finally {
-      state.waiters -= 1;
+    if (!(await withWaiterSlot(state, pool, now, () => pending))) {
+      return { status: 'unavailable' };
     }
   } else if (state.read.status === 'reading' && age >= KEY_SET_MAX_SERVED_AGE_MS) {
-    if (state.waiters >= KEY_SET_MAX_WAITERS) return { status: 'unavailable' };
-    state.waiters += 1;
-    try {
-      await waitForReads(state, now + KEY_SET_READ_GUARD_MS);
-    } finally {
-      state.waiters -= 1;
+    const deadline = now + KEY_SET_READ_GUARD_MS;
+    if (!(await withWaiterSlot(state, pool, now, () => waitForReads(state, deadline)))) {
+      return { status: 'unavailable' };
     }
   }
   const at = Date.now();

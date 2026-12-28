@@ -260,30 +260,35 @@ export function OrganizationAdminHierarchyManagement({
                     key={childOrganization.id}
                     className="border-border bg-surface-raised flex items-center justify-between gap-3 rounded-md border px-3 py-2"
                   >
-                    <Link
-                      href={`/admin/organizations/${encodeURIComponent(childOrganization.id)}`}
-                      className="text-link hover:text-link-hover min-w-0 truncate text-sm font-medium underline-offset-4 hover:underline"
-                    >
-                      {childOrganization.name}
-                    </Link>
-                    <div className="flex items-center gap-2">
+                    <div className="min-w-0 flex-1">
+                      <Link
+                        href={`/admin/organizations/${encodeURIComponent(childOrganization.id)}`}
+                        className="text-link hover:text-link-hover block truncate text-sm font-medium underline-offset-4 hover:underline"
+                      >
+                        {childOrganization.name}
+                      </Link>
+                      {directoryManaged && childOrganization.directory_group_id ? (
+                        <span
+                          className="text-muted-foreground block truncate font-mono text-xs"
+                          title={childOrganization.directory_group_id}
+                        >
+                          Group {childOrganization.directory_group_id}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
                       {directoryManaged ? (
                         childOrganization.directory_group_id ? (
-                          <>
-                            <span className="text-muted-foreground max-w-48 truncate font-mono text-xs">
-                              Group {childOrganization.directory_group_id}
-                            </span>
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              onClick={() => handleUnbindDirectoryGroup(childOrganization)}
-                              disabled={unbindDirectoryGroup.isPending}
-                            >
-                              <Unlink className="mr-2 size-4" />
-                              Unbind group
-                            </Button>
-                          </>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => handleUnbindDirectoryGroup(childOrganization)}
+                            disabled={unbindDirectoryGroup.isPending}
+                          >
+                            <Unlink className="mr-2 size-4" />
+                            Unbind group
+                          </Button>
                         ) : (
                           <Button
                             type="button"

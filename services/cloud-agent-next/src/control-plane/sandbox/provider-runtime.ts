@@ -7,7 +7,10 @@ import {
   type CredentialContainmentRequirements,
 } from '../../sandbox-control/credential-containment.js';
 import { leaseAtLeastMs } from '../../sandbox-control/deadlines.js';
-import { diagnosticCause, logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
+import {
+  logControlDiagnostic,
+  sanitizeDiagnosticToken,
+} from '../../sandbox-control/diagnostics.js';
 import type { ProviderAdapter, ProviderAllocationIntent } from '../../sandbox-control/provider.js';
 import {
   RUNTIME_HARNESSES,
@@ -17,13 +20,24 @@ import type { WorkspaceBillingProjection } from '../../shared/workspace-runtime-
 import type { AgentSandboxProvider } from '../../types.js';
 import type { AllocationState, SandboxTimers } from './allocation.js';
 import { writeProviderPin } from './allocation-store.js';
+import { factoryProviderCallUnsettled } from './factory-allocation-evidence.js';
 import type { Platform } from './platform.js';
 import type { StoredProviderPin } from './provider-adapters.js';
 import { defaultPin, readProviderPin } from './provider-pin.js';
-import { isSandboxV1Workspace, readWorkspaceSpec } from './workspace-spec.js';
+import {
+  readWorkspaceSpec,
+  requiresExactWorkspaceStop,
+  WORKSPACE_HARNESS_KILO2,
+} from './workspace-spec.js';
 import type { WorkspaceStopState } from './workspace-stop.js';
 
 const RUNTIME_HARNESS_KEY = 'runtime_harness';
+export const BILLING_PROJECTION_TIMEOUT_MS = 3_000;
+
+function absorbLateRejection<T>(promise: Promise<T>): Promise<T> {
+  void promise.catch(() => {});
+  return promise;
+}
 
 type ProviderRuntimeDatabase = ReturnType<typeof drizzle>;
 
@@ -45,29 +59,49 @@ export function createProviderRuntime(
     idleTimeoutMs(): number;
   }
 ) {
-  let pin: StoredProviderPin | null = null;
-  let adapter: ProviderAdapter | null = null;
-  const served = (): ProviderAdapter =>
-    (adapter ??= deps.build(defaultPin(sandboxId, 'cloudflare-containers')));
-  /** Writes the pin column. The column belongs to the allocation row: write it once the row exists. */
-  const store = (next: StoredProviderPin) => writeProviderPin(db, next);
+  // The pin and its adapter are one state: they change together or not at all.
+  let state:
+    | { kind: 'unpinned'; defaultAdapter?: ProviderAdapter }
+    | { kind: 'pinned'; pin: StoredProviderPin; adapter: ProviderAdapter } = {
+    kind: 'unpinned',
+  };
+  const served = (): ProviderAdapter => {
+    if (state.kind === 'pinned') return state.adapter;
+    state.defaultAdapter ??= deps.build(defaultPin(sandboxId, 'cloudflare-containers'));
+    return state.defaultAdapter;
+  };
   /** Serves the sandbox from `next` and its adapter, built from the pin when none is given. */
   const use = (next: StoredProviderPin, built?: ProviderAdapter): void => {
-    pin = next;
-    adapter = built ?? deps.build(next);
+    const nextAdapter = built ?? deps.build(next);
+    state = { kind: 'pinned', pin: next, adapter: nextAdapter };
   };
-  const allocationName = () => pin?.allocationName ?? sandboxId;
+  const pin = () => (state.kind === 'pinned' ? state.pin : null);
+  const allocationName = () => pin()?.allocationName ?? sandboxId;
+  const cleanupStop = (ref: string | null, allocationId: string | null, deletion: boolean) => {
+    const current = pin();
+    const provider = served();
+    const intent: ProviderAllocationIntent = {
+      intentId: allocationId ?? '',
+      createdAt: Date.now(),
+      allocationName: current?.allocationName ?? sandboxId,
+      ...(current?.containment == null ? {} : { containment: current.containment }),
+    };
+    if (current?.isolatedReadOnlyRepository !== undefined) {
+      return provider.fenceAndStop?.(ref, intent) ?? Promise.resolve('retryable' as const);
+    }
+    return provider.stop(ref, deletion ? intent : null);
+  };
   return {
     adapter: served,
-    pin: () => pin,
-    kind: (): AgentSandboxProvider => pin?.provider ?? 'cloudflare-containers',
+    pin,
+    kind: (): AgentSandboxProvider => pin()?.provider ?? 'cloudflare-containers',
     /**
      * The one resolved containment requirement for this sandbox: the Worker-selected
      * per-requirement value, else the environment default. Every consumer (grants and the provider
      * create intent) reads this, so the physical container class and the grant can never disagree.
      */
     containment: (): CredentialContainmentRequirements =>
-      pin?.containment ?? getWorktreeCredentialContainment(),
+      pin()?.containment ?? getWorktreeCredentialContainment(),
     /** The physical name of the sandbox's allocation. */
     allocationName,
     /** Whether the workspace disk outlives the compute that runs it. */
@@ -75,12 +109,12 @@ export function createProviderRuntime(
       served().workspaceSnapshots !== undefined || served().retainedWorkspace !== undefined,
     /** Builds the adapter for `next` without serving it, so a failure changes nothing. */
     build: (next: StoredProviderPin) => deps.build(next),
-    store,
     use,
     /** Stores `next` and serves the sandbox from it, through `built` when given. */
     async bind(next: StoredProviderPin, built?: ProviderAdapter): Promise<void> {
-      await store(next);
-      use(next, built);
+      const nextAdapter = built ?? deps.build(next);
+      await writeProviderPin(db, next);
+      state = { kind: 'pinned', pin: next, adapter: nextAdapter };
     },
     /**
      * Serves the stored pin. A row without one is served as the retired cloudflare provider, which
@@ -92,8 +126,14 @@ export function createProviderRuntime(
       use(stored);
       return stored;
     },
-    /** The runtime harness the sandbox's first allocation fixed, if one did. */
+    /**
+     * The runtime harness the sandbox's workspace fixes, else the one its first allocation fixed.
+     * The workspace spec wins because a sandbox_v1 workspace must never fall back to Kilo v1.
+     */
     async harness(): Promise<RuntimeHarness | undefined> {
+      if (readWorkspaceSpec(db)?.harness === WORKSPACE_HARNESS_KILO2) {
+        return WORKSPACE_HARNESS_KILO2;
+      }
       return z
         .enum(RUNTIME_HARNESSES)
         .optional()
@@ -113,13 +153,13 @@ export function createProviderRuntime(
     ): Promise<{ confirmed: boolean; errorName: string; cause: string }> {
       let failure: { errorName: string; cause: string } | undefined;
       const result = await withTimeout(
-        served().stop(ref, null),
+        cleanupStop(ref, allocationId, false),
         deps.timers().providerStopAttemptMs,
         'Sandbox cleanup stop timed out'
       ).catch(error => {
         failure = {
-          errorName: error instanceof Error ? diagnosticCause(error.name) : 'unknown',
-          cause: error instanceof Error ? diagnosticCause(error.message) : 'unknown',
+          errorName: error instanceof Error ? sanitizeDiagnosticToken(error.name) : 'unknown',
+          cause: error instanceof Error ? sanitizeDiagnosticToken(error.message) : 'unknown',
         };
         return 'retryable' as const;
       });
@@ -141,15 +181,10 @@ export function createProviderRuntime(
      * provider confirmed a terminal stop. Runs outside the serial queue.
      */
     async stopConfirmed(providerRef: string | null, allocationId: string | null): Promise<boolean> {
-      const intent: ProviderAllocationIntent = {
-        intentId: allocationId ?? '',
-        createdAt: Date.now(),
-        allocationName: allocationName(),
-      };
       try {
         return (
           (await withTimeout(
-            served().stop(providerRef, intent),
+            cleanupStop(providerRef, allocationId, true),
             deps.timers().providerStopAttemptMs,
             'Worktree deletion stop timed out'
           )) === 'terminal'
@@ -160,20 +195,31 @@ export function createProviderRuntime(
     },
     /** Who pays for the workspace and whether billing blocks it, from the pin and the provider. */
     async billingProjection(): Promise<WorkspaceBillingProjection | null> {
-      const current = pin;
+      const current = pin();
       if (current === null) return null;
       let projection: Awaited<ReturnType<NonNullable<ProviderAdapter['getBillingProjection']>>>;
       try {
-        projection = await served().getBillingProjection?.();
+        const call = served().getBillingProjection?.();
+        projection =
+          call === undefined
+            ? undefined
+            : await withTimeout(
+                absorbLateRejection(call),
+                BILLING_PROJECTION_TIMEOUT_MS,
+                'Billing projection timed out'
+              );
       } catch {
         projection = undefined;
       }
       const context = projection?.context;
+      const subject = context?.subject ?? current.billing?.subject;
+      const actor = context?.actor ?? current.billing?.actor;
+      const onBehalfOf = context?.onBehalfOf ?? current.billing?.onBehalfOf;
       const enforcementRequested = current.billing !== null;
       return {
-        payer: context?.subject ?? current.billing?.subject ?? null,
-        actor: context?.actor ?? current.billing?.actor ?? null,
-        onBehalfOf: context?.onBehalfOf ?? current.billing?.onBehalfOf ?? null,
+        payer: subject ? { type: subject.type, id: subject.id } : null,
+        actor: actor ? { type: actor.type, id: actor.id } : null,
+        onBehalfOf: onBehalfOf ? { type: onBehalfOf.type, id: onBehalfOf.id } : null,
         sku: projection === undefined ? null : SANDBOX_USAGE_SKUS[projection.sandboxClassName],
         blocked: projection?.blocked ?? (enforcementRequested ? null : false),
         enforcementRequested,
@@ -205,6 +251,7 @@ export type ProviderLeaseOwners = {
  */
 export async function runProviderStop(
   platform: Platform,
+  storage: DurableObjectStorage,
   db: ProviderRuntimeDatabase,
   owners: ProviderRuntimeOwners & { launch: { busy(): boolean } },
   allocationId: string | null,
@@ -225,6 +272,7 @@ export async function runProviderStop(
     containment: owners.provider.containment(),
   };
   let confirmed = false;
+  let providerFenced = false;
   let verifiedStopEpoch: number | undefined;
   try {
     const stop = await owners.stop.read();
@@ -238,19 +286,29 @@ export async function runProviderStop(
       verifiedDisk.allocationId === state.allocationId &&
       (factoryStop?.forceAt == null || Date.now() < factoryStop.forceAt);
     if (verified) verifiedStopEpoch = stop.epoch;
-    const workspace = owners.launch.busy() ? readWorkspaceSpec(db) : null;
+    const workspace = readWorkspaceSpec(db);
+    const exactStop = requiresExactWorkspaceStop(workspace);
+    const adapter = owners.provider.adapter();
+    const fenceAndStop = exactStop ? adapter.fenceAndStop : undefined;
+    if (workspace?.spec.repositoryPolicy === 'isolated-read-only' && fenceAndStop === undefined) {
+      throw new Error('An isolated repository allocation requires a provider stop fence');
+    }
+    providerFenced = fenceAndStop !== undefined;
     const launching =
-      isSandboxV1Workspace(workspace) && workspace?.spec.factoryGrantId !== undefined;
+      (exactStop && owners.launch.busy()) ||
+      (allocationId !== null && factoryProviderCallUnsettled(storage.kv, allocationId));
     const result = await withTimeout(
-      verified
-        ? (retained?.stopVerified?.(verifiedDisk.providerRef) ??
+      fenceAndStop
+        ? fenceAndStop(state.providerRef, intent)
+        : verified
+          ? (retained?.stopVerified?.(verifiedDisk.providerRef) ??
             Promise.resolve('retryable' as const))
-        : owners.provider.adapter().stop(state.providerRef, intent),
+          : adapter.stop(state.providerRef, intent),
       platform.timers().providerStopAttemptMs,
       'Sandbox stop timed out'
     );
     // A launch already in flight can reach the provider after a terminal stop reply.
-    confirmed = result === 'terminal' && !launching;
+    confirmed = result === 'terminal' && (providerFenced || !launching);
   } catch {
     confirmed = false;
   }
@@ -270,6 +328,7 @@ export async function runProviderStop(
       allocationId: state.allocationId,
       stopAttempt,
       confirmed,
+      ...(providerFenced && { providerFenced: true }),
     });
   });
 }
@@ -304,8 +363,8 @@ export async function renewProviderLease(
       {
         allocationName: owners.provider.allocationName(),
         allocationId,
-        errorName: error instanceof Error ? diagnosticCause(error.name) : 'unknown',
-        cause: error instanceof Error ? diagnosticCause(error.message) : 'unknown',
+        errorName: error instanceof Error ? sanitizeDiagnosticToken(error.name) : 'unknown',
+        cause: error instanceof Error ? sanitizeDiagnosticToken(error.message) : 'unknown',
       },
       'warn'
     );

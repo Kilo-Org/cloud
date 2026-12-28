@@ -1,5 +1,4 @@
 import {
-  encodeBase64Url,
   FeedListHashesSchema,
   UTS_BOOTSTRAP_PATH,
   UTS_FEED_HEAD_AGE_HEADER,
@@ -23,6 +22,7 @@ import { KEY_SET_READ_GUARD_MS, serveKeySet } from './jwks';
 import {
   FEED_LIST_CACHE_SECONDS,
   FEED_RETRY_AFTER_SECONDS,
+  encodedListForHash,
   serveHead,
   serveList,
   serveLists,
@@ -71,7 +71,7 @@ function keySetHeaders(
 
 async function keySet(env: Env, ctx: ExecutionContext): Promise<Response> {
   const config = readConfig(env);
-  const read = await serveKeySet(env.UTS_MINT, config, ctx);
+  const read = await serveKeySet(env.UTS_MINT, config, ctx, 'public');
   switch (read.status) {
     case 'ok':
       return new Response(read.body, {
@@ -147,6 +147,28 @@ const HTTPS_FEED_RETRY_HEADERS = { 'Retry-After': '10' };
 const UTF8_DECODER = new TextDecoder();
 
 /**
+ * Applies the production HTTPS feed rate limiter for `key`, failing closed when the limiter is
+ * missing or fails, and returns the rejection response or null when the request may proceed.
+ */
+async function enforceHttpsFeedLimit(
+  env: Env,
+  key: string,
+  unavailableEvent: string
+): Promise<Response | null> {
+  try {
+    const limiter = env.HTTPS_FEED_LIMITER;
+    if (limiter === undefined) throw new Error('missing HTTPS feed limiter');
+    if (!(await limiter.limit({ key })).success) {
+      return jsonError('rate_limited', 429, HTTPS_FEED_RETRY_HEADERS);
+    }
+  } catch {
+    console.error(JSON.stringify({ event: unavailableEvent }));
+    return jsonError('temporarily_unavailable', 503, HTTPS_FEED_RETRY_HEADERS);
+  }
+  return null;
+}
+
+/**
  * Whether `If-None-Match` names `etag`, by the weak comparison RFC 9110 section 13.1.2 prescribes
  * for it: `W/` is ignored on both sides, and `*` matches any current representation.
  */
@@ -220,13 +242,13 @@ async function revocationFeed(
       });
     }
     case 'bootstrap': {
-      const read = await serveBootstrap(env, config, ctx, https);
+      const read = await serveBootstrap(env, config, ctx, https, undefined, 'https');
       if (read.status !== 'ok') return feedFailure(read);
       const body: UtsBootstrapWire = {
         jwks: read.jwks,
         key_ages: read.keyAges,
         head: read.head,
-        list: read.listEncoded ?? encodeBase64Url(read.list),
+        list: encodedListForHash(read.listHash, read.list),
       };
       // The body keeps exactly the shape every reader release accepts; the incomplete signers
       // travel only in the header, as on the key-set response.
@@ -296,30 +318,22 @@ export async function handleRequest(
   // per-workload quota below still applies to admitted callers.
   if (config.environment === 'production') {
     const ingress = request.headers.get('cf-connecting-ip') ?? 'unknown';
-    try {
-      const limiter = env.HTTPS_FEED_LIMITER;
-      if (limiter === undefined) throw new Error('missing HTTPS feed limiter');
-      if (!(await limiter.limit({ key: `preauth:${ingress}` })).success) {
-        return jsonError('rate_limited', 429, HTTPS_FEED_RETRY_HEADERS);
-      }
-    } catch {
-      console.error(JSON.stringify({ event: 'uts_feed.https.preauth_limiter_unavailable' }));
-      return jsonError('temporarily_unavailable', 503, HTTPS_FEED_RETRY_HEADERS);
-    }
+    const rejection = await enforceHttpsFeedLimit(
+      env,
+      `preauth:${ingress}`,
+      'uts_feed.https.preauth_limiter_unavailable'
+    );
+    if (rejection !== null) return rejection;
   }
   const admission = await admitFeedRequest(request, config, ctx);
   if (admission.status !== 'admitted') return admission.response;
   if (config.environment === 'production') {
-    try {
-      const limiter = env.HTTPS_FEED_LIMITER;
-      if (limiter === undefined) throw new Error('missing HTTPS feed limiter');
-      if (!(await limiter.limit({ key: admission.workload })).success) {
-        return jsonError('rate_limited', 429, HTTPS_FEED_RETRY_HEADERS);
-      }
-    } catch {
-      console.error(JSON.stringify({ event: 'uts_feed.https.limiter_unavailable' }));
-      return jsonError('temporarily_unavailable', 503, HTTPS_FEED_RETRY_HEADERS);
-    }
+    const rejection = await enforceHttpsFeedLimit(
+      env,
+      admission.workload,
+      'uts_feed.https.limiter_unavailable'
+    );
+    if (rejection !== null) return rejection;
   }
   return await revocationFeed(route, request, env, config, ctx, admission.workload);
 }

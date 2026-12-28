@@ -151,6 +151,7 @@ environmentGrants:
       - cloud-agent-next:byoc.aws-setup
       - cloud-agent-next:streams.close
       - cloud-agent-next:widget-approval-key.read
+      - cloud-agent-next:org-pending-interactions.forward
       - uts:accounts.import
       - uts:accounts.read
       - uts:ci-bot-account.provision
@@ -162,7 +163,12 @@ environmentGrants:
       - uts:token-exchange
       - uts:work-grant.revoke
       - uts:grants.live.read
+      - uts:selected-organization-grants.current
       - uts:workflow-token.mint
+      # The flag-gated server-side git-forge backfill (`POST /internal/workflow-grants/migrate-git-forge`
+      # and `/revoke`): mints and retires migration grants for pre-cutover forge connections in
+      # production only.
+      - uts:workflow-grant.migrate-git-forge
       # The emergency signing-key removal (`POST /internal/keys/revoke-kid`): a staff action, minted
       # only after the admin console's passkey step-up, and admitted by UTS for this workload in
       # production alone.
@@ -256,18 +262,17 @@ environmentGrants:
       - GITHUB_APP_CLIENT_SECRET
       - GITHUB_APP_PRIVATE_KEY
       - GITHUB_APP_WEBHOOK_SECRET
+      - GITHUB_APP_WEBHOOK_SECRET_PREVIOUS
       - GITHUB_CLIENT_SECRET
-      - GITHUB_COMMIT_SIGNING_KMS_KEY_ADMIN_CREDENTIALS
-      - GITHUB_COMMIT_SIGNING_KMS_KEY_ADMIN_ROLE_ARN
       - GITHUB_LITE_APP_CLIENT_SECRET
       - GITHUB_LITE_APP_PRIVATE_KEY
       - GITHUB_LITE_APP_WEBHOOK_SECRET
+      - GITHUB_LITE_APP_WEBHOOK_SECRET_PREVIOUS
       - GITLAB_CLIENT_SECRET
       - GITLAB_PROJECT_WEBHOOK_SIGNING_KEY
       - GITLAB_PROJECT_WEBHOOK_PREVIOUS_SIGNING_KEY
       - GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY
       - GOOGLE_CLIENT_SECRET
-      - GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET
       - GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY
       - IMPACT_ACCOUNT_SID
       - IMPACT_ADVOCATE_ACCOUNT_SID
@@ -297,9 +302,9 @@ environmentGrants:
       - R2_WEBHOOK_EVENTS_ACCESS_KEY_ID
       - R2_WEBHOOK_EVENTS_SECRET_ACCESS_KEY
       - REDIS_URL
+      # IMP-19 moved Slack OAuth credentials to Cloud KMS (slack-oauth); no RSA keyset is granted.
       - SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL
       - SLACK_CLIENT_SECRET
-      - SLACK_CREDENTIAL_KEYSET_JSON
       - SLACK_ENCRYPTION_KEY
       - SLACK_SIGNING_SECRET
       - SLACK_USER_FEEDBACK_WEBHOOK_URL
@@ -317,4 +322,5 @@ environmentGrants:
       - WORKOS_API_KEY
     aliases:
       CALLBACK_TOKEN_SECRET: CODE_REVIEW_CALLBACK_TOKEN_SECRET
+      IMPACT_ADVOCATE_ACCOUNT_SID: IMPACT_ACCOUNT_SID
       IMPACT_ADVOCATE_AUTH_TOKEN: IMPACT_AUTH_TOKEN

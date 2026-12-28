@@ -1,32 +1,26 @@
+import { isSecuritySeverity, type SecuritySeverity } from '@kilocode/app-shared/security-agent';
+
 import { translatePush } from './i18n';
 import en from './locales/en.json';
 import { SECURITY_FINDING_PUSH_TITLE_KEYS, type PushCatalogKey } from './push-i18n-keys';
 
-/** The severity values a security finding carries, as the finding enum spells them. */
-type SecurityFindingSeverity = keyof typeof en.internal.securityFindingSeverity;
-
 /**
  * The catalog entry that translates each security-finding severity. Every value
  * is a literal so the catalog audit sees it, and the map is total over the
- * severity values `en.json` names, so a level added there fails typecheck here
- * until its entry exists.
+ * canonical severity enum, so a level added there fails typecheck here until
+ * its entry exists.
  */
 export const SECURITY_FINDING_SEVERITY_KEYS = {
   critical: 'internal.securityFindingSeverity.critical',
   high: 'internal.securityFindingSeverity.high',
   medium: 'internal.securityFindingSeverity.medium',
   low: 'internal.securityFindingSeverity.low',
-} as const satisfies Record<SecurityFindingSeverity, PushCatalogKey>;
+} as const satisfies Record<SecuritySeverity, PushCatalogKey>;
 
 /** The push kinds whose title interpolates a finding's severity. */
 const SECURITY_FINDING_PUSH_TITLE_KEY_SET: ReadonlySet<string> = new Set(
   Object.values(SECURITY_FINDING_PUSH_TITLE_KEYS)
 );
-
-/** Runtime membership in the severity set, which is also `SECURITY_FINDING_SEVERITY_KEYS`' key set. */
-function isSecurityFindingSeverity(value: string | undefined): value is SecurityFindingSeverity {
-  return value !== undefined && Object.hasOwn(SECURITY_FINDING_SEVERITY_KEYS, value);
-}
 
 /**
  * The catalog word for one security-finding severity in `locale`.
@@ -45,7 +39,7 @@ export function securityFindingSeverityLabel(
   locale: string | null | undefined,
   severity: string
 ): string {
-  if (!isSecurityFindingSeverity(severity)) {
+  if (!isSecuritySeverity(severity)) {
     return severity;
   }
   return translatePush(
@@ -76,7 +70,11 @@ export function localizedPushParams(
     return params;
   }
   const { severity } = params;
-  if (!SECURITY_FINDING_PUSH_TITLE_KEY_SET.has(i18nKey) || !isSecurityFindingSeverity(severity)) {
+  if (
+    !SECURITY_FINDING_PUSH_TITLE_KEY_SET.has(i18nKey) ||
+    severity === undefined ||
+    !isSecuritySeverity(severity)
+  ) {
     return params;
   }
   return { ...params, severity: securityFindingSeverityLabel(locale, severity) };

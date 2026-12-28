@@ -1,16 +1,18 @@
 import { relative } from 'node:path';
 
+import {
+  bitbucketReviewInputPath,
+  bitbucketReviewScratchDirectory,
+} from '../shared/bitbucket-review-target.js';
+import {
+  GH_API_GLOBAL_FLAG_TOKENS,
+  GH_API_INPUT_FLAG_TOKENS,
+} from '../shared/github-review-bash-rules.js';
 import { matchesKiloPermissionPattern } from '../shared/profile-permission-policy.js';
 
 const DEFAULT_DENIED_COMMAND_PATTERNS = ['rm -rf', 'sudo rm', 'mkfs', 'dd if='];
 
-export function bitbucketReviewScratchDirectory(reviewId: string): string {
-  return `/tmp/bb-${reviewId}`;
-}
-
-export function bitbucketReviewInputPath(reviewId: string): string {
-  return `${bitbucketReviewScratchDirectory(reviewId)}/input.json`;
-}
+export { bitbucketReviewInputPath, bitbucketReviewScratchDirectory };
 
 // Keep in sync with: cloudflare-code-review-infra/src/code-review-orchestrator.ts
 // mkdir and touch are intentionally allowed for agent scratch space during analysis
@@ -126,7 +128,351 @@ const BITBUCKET_CODE_REVIEW_DIFF_NAME_ONLY_DENIED_COMMANDS = [
   'bb pr diff * --name-only ?*',
 ];
 
+// Generates every proper prefix of each option (starting at length 2 for `-x...`
+// and length 3 for `--x...`, up to `option.length - 1`) paired with `'`, `"`,
+// `/`, `$`, and `{`, so no split position inside a denied option can be missed.
+function optionSplitPrefixes(options: readonly string[]): string[] {
+  const prefixes = new Set<string>();
+  for (const option of options) {
+    const start = option.startsWith('--') ? 3 : 2;
+    for (let length = start; length < option.length; length += 1) {
+      prefixes.add(option.slice(0, length));
+    }
+  }
+  return [...prefixes].flatMap(prefix => [
+    `${prefix}'*`,
+    `${prefix}"*`,
+    `${prefix}/*`,
+    `${prefix}$*`,
+    `${prefix}{*`,
+  ]);
+}
+
+// Blocks shell brace expansion (`{a..b}` anywhere, plus comma-list brace
+// prefixes attached to flags or empty quotes) without matching quoted regex
+// quantifiers or code literals like `rg -n 'a{1,3}' src` or
+// `rg -n 'import { a, b }' src`.
+function braceExpansionFlagDenies(commandHead: string): string[] {
+  return [
+    `${commandHead}*{*..*}*`,
+    ...[' ', '\t'].flatMap(sep => [
+      `${commandHead}*${sep}-{*,*}*`,
+      `${commandHead}*${sep}-?{*,*}*`,
+      `${commandHead}*${sep}--{*,*}*`,
+      `${commandHead}*${sep}--?{*,*}*`,
+      `${commandHead}*${sep}--??{*,*}*`,
+      `${commandHead}*${sep}{*-*,*}*`,
+      `${commandHead}*${sep}{*,*-*}*`,
+      `${commandHead}*${sep}{*$*,*}*`,
+      `${commandHead}*${sep}{*,*$*}*`,
+      `${commandHead}*${sep}{*,*}-*`,
+      `${commandHead}*${sep}{*,*}'-*`,
+      `${commandHead}*${sep}{*,*}"-*`,
+      `${commandHead}*${sep}{*,*}/-*`,
+      `${commandHead}*${sep}{*,*}''*`,
+      `${commandHead}*${sep}{*,*}""*`,
+      `${commandHead}*${sep}{*,*}"$*`,
+      `${commandHead}*${sep}{*,*}$*`,
+    ]),
+    `${commandHead}*''{*,*}*`,
+    `${commandHead}*""{*,*}*`,
+  ];
+}
+
+// Blocks embedded shell expansions (`$(...)`, `${...}`, `$IFS`, backticks) and
+// ANSI-C quoting (`$'...'`) after `-`, `=`, quotes, escapes, or immediately
+// followed by an escaped character (`/` after normalization), without rejecting
+// a trailing single-quoted regex anchor like `'foo$' src/app.ts`.
+function embeddedExpansionDenies(commandHead: string): string[] {
+  return [
+    `${commandHead}*$(*`,
+    `${commandHead}*\${*`,
+    `${commandHead}*-$'*`,
+    `${commandHead}*=$'*`,
+    `${commandHead}*''$'*`,
+    `${commandHead}*""$'*`,
+    `${commandHead}*$'/*`,
+    `${commandHead}* $'*`,
+    `${commandHead}*\t$'*`,
+    `${commandHead}*$IFS*`,
+    `${commandHead}*\`*`,
+    ...braceExpansionFlagDenies(commandHead),
+  ];
+}
+
+// Shared whitespace-delimited obfuscated option prefixes (backslash-escaped,
+// quote-split, doubled-quote, and bare `$`-expanded tokens) denied on utilities
+// with dangerous options (`sort`, `find`, and `git` read subcommands).
+const OBFUSCATED_FLAG_PREFIXES = [
+  '/-*',
+  '-/*',
+  '--/*',
+  "-'*",
+  '-"*',
+  "--'*",
+  '--"*',
+  "'-'*",
+  '\'-"*',
+  "'-/*",
+  '"-\'*',
+  '"-"*',
+  '"-/*',
+  "'--*",
+  '"--*',
+  "''-*",
+  '""-*',
+  "''\"*",
+  '""\'*',
+  "''/*",
+  '""/*',
+  "''$*",
+  '""$*',
+  "'''*",
+  '"""*',
+  '"$*',
+  '"-*$*',
+  '/-*$*',
+  '-$*',
+  '--$*',
+] as const;
+
+// Shared split and obfuscated option denials for git read subcommands, covering
+// backslash-escaped, quote-split, and shell-expanded spellings of each option.
+function gitObfuscatedFlagDeniedPatterns(options: readonly string[]): string[] {
+  return [
+    ...embeddedExpansionDenies('git'),
+    ...[' ', '\t'].flatMap(sep => [
+      ...OBFUSCATED_FLAG_PREFIXES.map(prefix => `git*${sep}${prefix}`),
+      ...optionSplitPrefixes(options).map(prefix => `git*${sep}${prefix}`),
+    ]),
+  ];
+}
+
+// `rg --pre` executes an arbitrary preprocessor command for every searched file.
+// Ripgrep requires the exact `--pre` / `--pre-glob` spelling (no prefix
+// abbreviation), so `--pretty`, `--prefix`, regex `$` anchors (`rg --pcre2
+// 'foo$' src`), and quoted search patterns (`rg -e '-n --pretty' src`,
+// `rg "---" docs`, `rg "-1" src`, `rg -F "--method" src`, `rg '\d+' src`) stay
+// allowed while every plain, `=`, tab, quote-split, backslash-split (normalized
+// to `/`), `$`/backtick-expanded, and line-continued form of `--pre` is refused.
+const RG_PRE_FLAG_TOKENS = [
+  '--pre',
+  '--pre\t*',
+  '--pre=*',
+  '--pre-glob*',
+  "'--pre'*",
+  "'--pre=*",
+  "'--pre-glob*",
+  "'--'p*",
+  "'--'\"*",
+  "'--'/*",
+  "'--'$*",
+  "'--'_*",
+  "'--''*",
+  "'--'{*",
+  '\'--"*',
+  "'--/*",
+  "'--p'*",
+  '\'--p"*',
+  "'--p/*",
+  "'--p$*",
+  "'--pr'*",
+  '\'--pr"*',
+  "'--pr/*",
+  "'--pr$*",
+  '"--pre"*',
+  '"--pre=*',
+  '"--pre-glob*',
+  '"--""*',
+  '"--"\'*',
+  '"--"/*',
+  '"--"$*',
+  '"--"p*',
+  '"--"_*',
+  '"--"{*',
+  '"--\'*',
+  '"--/*',
+  '"--$*',
+  '"--p\'*',
+  '"--p"*',
+  '"--p/*',
+  '"--p$*',
+  '"--pr\'*',
+  '"--pr"*',
+  '"--pr/*',
+  '"--pr$*',
+  '"--pre$*',
+  '/--pre',
+  '/--pre\t*',
+  '/--pre=*',
+  '/--pre-glob*',
+  "/--'*",
+  '/--"*',
+  '/--/*',
+  '/--$*',
+  '/--{*',
+  '/--p*',
+  "'-'-*",
+  "'-'\"*",
+  "'-'/*",
+  "'-'$*",
+  "'-'p*",
+  "'-''*",
+  "'-'{*",
+  '\'-"*',
+  "'-/*",
+  '"-""*',
+  '"-"-*',
+  '"-"\'*',
+  '"-"/*',
+  '"-"$*',
+  '"-"p*',
+  '"-"{*',
+  '"-\'*',
+  '"-/*',
+  '"-$*',
+  '/-/-*',
+  "/-'*",
+  '/-"*',
+  '/-/*',
+  '/-$*',
+  '/-{*',
+  "-'*",
+  '-"*',
+  '-/*',
+  '-$*',
+  "--'*",
+  '--"*',
+  '--/*',
+  '--$*',
+  ...optionSplitPrefixes(['--pre']),
+  "--pre'*",
+  '--pre"*',
+  '--pre/*',
+  '--pre$*',
+  '--pre{*',
+  "''\"*",
+  '""\'*',
+  "'''*",
+  '"""*',
+  "''-*",
+  '""-*',
+  "''/*",
+  '""/*',
+  "''$*",
+  '""$*',
+  '"$*',
+  '$*',
+];
+
+const RG_PRE_DENIED_PATTERNS = [
+  ...RG_PRE_FLAG_TOKENS.flatMap(token => [`rg* ${token}`, `rg*\t${token}`]),
+  ...embeddedExpansionDenies('rg'),
+  'rg*/\n*',
+];
+
+const CODE_REVIEW_GH_API_LEGACY_DENIED_PATTERNS = [
+  ...[
+    'gh api repos/*/pulls/*/reviews',
+    'gh api repos/*/pulls/*/comments',
+    'gh api repos/*/issues/*/comments',
+  ].flatMap(endpoint =>
+    ['--method', '-X', '-f', '-F', '--field', '--raw-field'].map(flag => `${endpoint} ${flag}*`)
+  ),
+  'gh api repos/*/pulls/*/comments --input*',
+];
+
+// Installed in `denied` BEFORE the exact `CODE_REVIEW_HEREDOC_PUBLICATION_ALLOWED_COMMANDS`
+// re-allows, so mutating flags anywhere on `gh api *` (including before the
+// endpoint path suffix, or across multi-quote / multi-backslash / tab / bundle
+// spellings) are refused without causing false positives on review heredoc
+// bodies mentioning prose like `rm -f`, `--force`, or `--mode`. The flag tokens
+// live with the review publisher rules so both maps share one definition.
+
+const CODE_REVIEW_GH_API_WRITE_FLAG_DENIED_PATTERNS = [
+  ...CODE_REVIEW_GH_API_LEGACY_DENIED_PATTERNS,
+  ...GH_API_GLOBAL_FLAG_TOKENS.flatMap(token => [`gh api * ${token}`, `gh api *\t${token}`]),
+  // Shell expansions (`$'-X'`, `${a}-X`, `$(...)`, backticks) never appear in
+  // legitimate `gh api` read commands; heredoc publications are re-allowed
+  // afterward so review bodies containing `$` or backticks keep working.
+  'gh api *$*',
+  'gh api *`*',
+  'gh api *<(*',
+  'gh api *>(*',
+  'glab api *$*',
+  'glab api *`*',
+  'glab api *<(*',
+  'glab api *>(*',
+  ...braceExpansionFlagDenies('gh api'),
+  // `pulls/*/comments` never accepts `--input`.
+  ...GH_API_INPUT_FLAG_TOKENS.flatMap(token => [
+    `gh api repos/*/pulls/*/comments* ${token}`,
+    `gh api repos/*/pulls/*/comments*\t${token}`,
+  ]),
+  // Prevent spaces or tabs inside the repository/PR/comment path segments of a
+  // non-heredoc `gh api` command without matching `/` inside `--jq` or `-H`.
+  'gh api repos/* */pulls/*/reviews*',
+  'gh api repos/*\t*/pulls/*/reviews*',
+  'gh api repos/*/pulls/* */reviews*',
+  'gh api repos/*/pulls/*\t*/reviews*',
+  'gh api repos/* */pulls/*/comments*',
+  'gh api repos/*\t*/pulls/*/comments*',
+  'gh api repos/*/pulls/* */comments*',
+  'gh api repos/*/pulls/*\t*/comments*',
+  'gh api repos/* */issues/*/comments*',
+  'gh api repos/*\t*/issues/*/comments*',
+  'gh api repos/*/issues/* */comments*',
+  'gh api repos/*/issues/*\t*/comments*',
+  'gh api repos/* */issues/comments/*',
+  'gh api repos/*\t*/issues/comments/*',
+  'gh api */\n*',
+];
+
+// Installed AFTER `allowedAfterDenied` so even a heredoc publication command
+// cannot smuggle flags or another endpoint before `/pulls/*/reviews`,
+// `/issues/*/comments`, or `/issues/comments/* -X PATCH`, while ordinary
+// heredoc body references like `/pulls/42` stay allowed.
+const CODE_REVIEW_GH_API_HEREDOC_PATH_INJECTION_DENIED_PATTERNS = [
+  'gh api repos/* */pulls/*/reviews --input -*<<*',
+  'gh api repos/*\t*/pulls/*/reviews --input -*<<*',
+  'gh api repos/*/pulls/* */reviews --input -*<<*',
+  'gh api repos/*/pulls/*\t*/reviews --input -*<<*',
+  'gh api repos/* */issues/*/comments --input -*<<*',
+  'gh api repos/*\t*/issues/*/comments --input -*<<*',
+  'gh api repos/*/issues/* */comments --input -*<<*',
+  'gh api repos/*/issues/*\t*/comments --input -*<<*',
+  'gh api repos/* */issues/comments/* -X PATCH*',
+  'gh api repos/*\t*/issues/comments/* -X PATCH*',
+  'gh api repos/*/issues/comments/* * -X PATCH*',
+  'gh api repos/*/issues/comments/*\t* -X PATCH*',
+];
+
+// Boolean short options of `sort` that can precede `-o<file>` in a single
+// short-option bundle (e.g. `sort -ro.git/config`, `sort -nro/tmp/pwn`).
+// Long `--*` flags start with `--` (not `-<letter>`) so safe options like
+// `--random-sort` and `--version-sort` stay allowed.
+const CODE_REVIEW_SORT_SHORT_BUNDLE_PREFIXES = [
+  'b',
+  'd',
+  'f',
+  'g',
+  'h',
+  'i',
+  'M',
+  'n',
+  'R',
+  'r',
+  'u',
+  'V',
+  'z',
+  'c',
+  'C',
+  'm',
+  's',
+] as const;
+
 const CODE_REVIEW_DENIED_COMMAND_PATTERNS = [
+  ...RG_PRE_DENIED_PATTERNS,
   'bash',
   'sh',
   'zsh',
@@ -138,39 +484,78 @@ const CODE_REVIEW_DENIED_COMMAND_PATTERNS = [
   // prompt, and a code-review session rejects every prompt, so a utility whose
   // only permitted forms cannot be written as a rule keeps no allow rule.
   // `sort` writes the file named by its output option, so that option is refused
-  // at each position it can take. The option is named with its separator, because
-  // a bare `-o` inside a file name is not an option.
-  'sort -o *',
-  'sort * -o *',
-  'sort -o\t*',
-  'sort * -o\t*',
-  // The option may take its file attached, as `-oconfig` and `-o\tconfig`.
-  'sort -o?*',
-  'sort * -o?*',
-  'sort --output*',
-  'sort * --output*',
+  // at each position it can take, with either separator. The option may take
+  // its file attached or separated, as `-oconfig`, `-o file`, and `-o\tconfig`.
+  // A rule ending in `*` already matches every attached and separated spelling.
+  'sort -o*',
+  'sort * -o*',
+  'sort -*o',
+  'sort * -*o',
+  'sort*\t-o*',
   // The only long option of `sort` that starts with `o` is `--output`, so the
   // abbreviation has exactly one meaning and a prefix is refused here.
-  'sort --o*',
-  'sort * --o*',
+  'sort* --o*',
+  'sort*\t--o*',
   'find *-exec*',
   'find *-ok*',
   'find *-delete*',
   'find *-fprint*',
   'find *-fls*',
-  'sort -o',
-  'sort -o*',
-  'sort -*o',
-  'sort --output',
-  'sort --output*',
-  'sort * -o',
-  'sort * -o*',
-  'sort * -*o',
-  'sort * --output',
-  'sort * --output*',
+  ...CODE_REVIEW_SORT_SHORT_BUNDLE_PREFIXES.map(flag => `sort*${flag}$'*`),
   'sort *--compress-program*',
   'sort *--co*',
+  // A `--co`-prefixed option (`--compress-program` and its abbreviations) is
+  // refused after either separator, including a separator run after `sort`.
+  'sort* --co*',
+  'sort*\t--co*',
+  ...[' ', '\t'].flatMap(sep => [
+    ...OBFUSCATED_FLAG_PREFIXES.map(prefix => `sort*${sep}${prefix}`),
+    ...CODE_REVIEW_SORT_SHORT_BUNDLE_PREFIXES.flatMap(flag => [
+      `sort*${sep}-${flag}o*`,
+      `sort*${sep}-${flag}$*`,
+      `sort*${sep}-${flag}'*`,
+      `sort*${sep}-${flag}"*`,
+      `sort*${sep}-${flag}/*`,
+      `sort*${sep}-${flag}{*`,
+      ...CODE_REVIEW_SORT_SHORT_BUNDLE_PREFIXES.map(second => `sort*${sep}-${flag}${second}*`),
+    ]),
+    `sort*${sep}'-o*`,
+    `sort*${sep}"-o*`,
+    `sort*${sep}-o'*`,
+    `sort*${sep}-o"*`,
+    `sort*${sep}-o/*`,
+    `sort*${sep}-o$*`,
+    `sort*${sep}-*''*`,
+    `sort*${sep}-*""*`,
+    `sort*${sep}$*`,
+    ...["'", '"', '/', '$', '{'].map(suffix => `sort*${sep}--c${suffix}*`),
+    ...OBFUSCATED_FLAG_PREFIXES.map(prefix => `find*${sep}${prefix}`),
+    ...["'-e*", '"-e*', "'-o*", '"-o*', "'-d*", '"-d*', "'-f*", '"-f*'].map(
+      prefix => `find*${sep}${prefix}`
+    ),
+    `find*${sep}-*''*`,
+    `find*${sep}-*""*`,
+    `find*${sep}$*`,
+    ...optionSplitPrefixes([
+      '-exec',
+      '-execdir',
+      '-ok',
+      '-okdir',
+      '-delete',
+      '-fprint',
+      '-fprint0',
+      '-fprintf',
+      '-fls',
+    ]).map(prefix => `find*${sep}${prefix}`),
+  ]),
+  ...embeddedExpansionDenies('find'),
+  ...embeddedExpansionDenies('sort'),
+  'find*/\n*',
+  'sort*/\n*',
   'uniq * *',
+  'uniq *\t*',
+  'uniq*\t* *',
+  'uniq*\t*\t*',
   'python',
   'python3',
   'node',
@@ -202,25 +587,6 @@ const CODE_REVIEW_DENIED_COMMAND_PATTERNS = [
   'gh issue',
   'gh repo create',
   'gh repo fork',
-  'gh api repos/*/pulls/*/reviews --method*',
-  'gh api repos/*/pulls/*/reviews -X*',
-  'gh api repos/*/pulls/*/reviews -f*',
-  'gh api repos/*/pulls/*/reviews -F*',
-  'gh api repos/*/pulls/*/reviews --field*',
-  'gh api repos/*/pulls/*/reviews --raw-field*',
-  'gh api repos/*/pulls/*/comments --method*',
-  'gh api repos/*/pulls/*/comments -X*',
-  'gh api repos/*/pulls/*/comments -f*',
-  'gh api repos/*/pulls/*/comments -F*',
-  'gh api repos/*/pulls/*/comments --field*',
-  'gh api repos/*/pulls/*/comments --raw-field*',
-  'gh api repos/*/pulls/*/comments --input*',
-  'gh api repos/*/issues/*/comments --method*',
-  'gh api repos/*/issues/*/comments -X*',
-  'gh api repos/*/issues/*/comments -f*',
-  'gh api repos/*/issues/*/comments -F*',
-  'gh api repos/*/issues/*/comments --field*',
-  'gh api repos/*/issues/*/comments --raw-field*',
   'glab auth',
   'glab mr approve',
   'glab mr close',
@@ -265,70 +631,237 @@ const CODE_REVIEW_GIT_READ_SUBCOMMANDS = [
 // `ext::` remote helper runs the command carried in its URL locally, and that
 // URL carries no option, so each read subcommand that takes a remote denies it.
 const CODE_REVIEW_GIT_READ_DENIED_OPTION_PATTERNS = [
-  'git fetch *--upl*',
-  'git pull *--upl*',
-  'git fetch *ext::*',
-  'git pull *ext::*',
-  'git diff *--output*',
-  'git log *--output*',
-  'git show *--output*',
-  'git diff *--ext-diff*',
-  'git log *--ext-diff*',
-  'git show *--ext-diff*',
-  'git diff *--text*',
-  'git log *--text*',
-  'git show *--text*',
+  // Every read subcommand shares the shell-expansion, brace-expansion,
+  // obfuscated-flag, and split-option denials. The `git` head already denies
+  // any command outside these read subcommands, so naming the shared forms
+  // once covers each read subcommand without duplicating them per subcommand.
+  ...gitObfuscatedFlagDeniedPatterns(['--ext-diff', '--output', '--text', '--upload-pack']),
+  ...['fetch', 'pull'].flatMap(subcommand => [
+    `git ${subcommand} *--upl*`,
+    `git ${subcommand} *ext::*`,
+    `git ${subcommand} *::*`,
+    `git ${subcommand} *:/:*`,
+    `git ${subcommand} *:*'*:*`,
+    `git ${subcommand} *:*"*:*`,
+    `git ${subcommand} *ext:*/*:*`,
+    `git ${subcommand} *:{*,*}*`,
+    `git ${subcommand} *{*,*}:*`,
+    `git ${subcommand} *{*:*,*}*`,
+    `git ${subcommand} *{*,*:*}*`,
+    `git ${subcommand} *$*`,
+  ]),
+  ...['diff', 'log', 'show'].flatMap(subcommand => [
+    `git ${subcommand} *--output*`,
+    `git ${subcommand} *--ext-diff*`,
+    `git ${subcommand} *--text*`,
+    ...[' ', '\t'].flatMap(sep => [`git ${subcommand}*${sep}$*`]),
+  ]),
+  ...CODE_REVIEW_GIT_READ_SUBCOMMANDS.map(subcommand => `git ${subcommand}*/\n*`),
 ];
 
 // Kilo v2 includes a heredoc body in the classified command text, and the forge
 // publication commands send their JSON payload as a heredoc whose body often
-// carries `>`. A redirect rule for these commands would refuse every summary,
-// update and inline comment. The bare `reviews` and `issues/*/comments` forms
-// are listed too, because their redirect rule also matches the `--input` form.
-// Remove this exemption once the CLI hides heredoc bodies from the matched text.
+// carries `>`. Output redirects are denied on every allowed command first, and
+// only the exact `--input - << 'EOF'\n` (and `<<-` / `"EOF"` / `EOF`) heredoc
+// publication forms with an immediate newline after the delimiter are
+// re-allowed afterward. Requiring `\n` immediately after the delimiter rejects
+// any redirect (any FD, operator, or custom delimiter) placed after `<<` on the
+// command line, while the `*>*--input -*<<*` denial below rejects any redirect
+// placed before `--input - <<` (including body-spoofed headers). Remove this
+// heredoc exemption once the CLI hides heredoc bodies from the matched text.
 //
-// Until then, a redirect on these commands is refused only in the two forms
-// below, which ordinary comment text does not contain; a body that names
-// ` --jq`, ` --template` or `> .git/` is refused too. A `>` alone cannot be
-// refused: every review body carries one. Known gaps: a redirect to any other
-// target, including an absolute, quoted or glob spelling of `.git` and the
-// user's git configuration; the short `-q` and `-t` options, a tab before an
-// option and a quote inside one; `--hostname`; a `?` in the endpoint; endpoint
-// pinning for the glab forms; and `rg --pre`.
-const CODE_REVIEW_PUBLICATION_COMMANDS = new Set([
-  'gh api repos/*/pulls/*/reviews',
-  'gh api repos/*/pulls/*/reviews --input*',
-  'gh api repos/*/issues/*/comments',
-  'gh api repos/*/issues/*/comments --input*',
-  'gh api repos/*/issues/comments/* -X PATCH*',
-  'glab api --method POST *merge_requests/*/notes*',
-  'glab api --method PUT *merge_requests/*/notes/*',
-  'glab api --method POST *merge_requests/*/discussions*',
-]);
+// Known remaining gaps: a `?` in the endpoint and endpoint pinning for the glab
+// forms.
+const CODE_REVIEW_GLAB_HEADER_SUFFIXES = [
+  ' -H "Content-Type: application/json"',
+  ' /\n  -H "Content-Type: application/json"',
+];
 
-// `--jq` and `--template` let gh choose the bytes it writes. The review reads
-// them without a redirect, so they are refused only together with a `>`.
-const CODE_REVIEW_PUBLICATION_SHAPED_REDIRECT_DENIED_PATTERNS = ['--jq', '--template'].flatMap(
-  option => [`gh api * ${option}*>*`, `gh api *>* ${option}*`]
+const CODE_REVIEW_HEREDOC_PUBLICATION_PREFIXES = [
+  'gh api repos/*/pulls/*/reviews',
+  'gh api repos/*/issues/*/comments',
+  'gh api repos/*/issues/comments/* -X PATCH',
+  'glab api --method POST projects/*/merge_requests/*/notes',
+  'glab api --method POST "projects/*/merge_requests/*/notes"',
+  ...CODE_REVIEW_GLAB_HEADER_SUFFIXES.map(
+    suffix => `glab api --method POST "projects/*/merge_requests/*/notes"${suffix}`
+  ),
+  'glab api --method PUT projects/*/merge_requests/*/notes/*',
+  ...CODE_REVIEW_GLAB_HEADER_SUFFIXES.map(
+    suffix => `glab api --method PUT "projects/*/merge_requests/*/notes/*"${suffix}`
+  ),
+  'glab api --method POST projects/*/merge_requests/*/discussions',
+  'glab api --method POST "projects/*/merge_requests/*/discussions"',
+  ...CODE_REVIEW_GLAB_HEADER_SUFFIXES.map(
+    suffix => `glab api --method POST "projects/*/merge_requests/*/discussions"${suffix}`
+  ),
+];
+
+const CODE_REVIEW_HEREDOC_PUBLICATION_ALLOWED_COMMANDS = [
+  // Exact non-heredoc PATCH publication form (re-allowed after `gh api * -X*`).
+  'gh api repos/*/issues/comments/* -X PATCH --input -',
+  ...CODE_REVIEW_HEREDOC_PUBLICATION_PREFIXES.flatMap(prefix =>
+    ['<<', '<<-'].flatMap(operator =>
+      [' ', ''].flatMap(space =>
+        ["'EOF'", '"EOF"'].map(
+          delimiter => `${prefix} --input - ${operator}${space}${delimiter}\n*`
+        )
+      )
+    )
+  ),
+];
+
+// `--jq`, `-q`, `--template`, and `-t` let gh choose the bytes it writes. The
+// review reads them without a redirect, so they are refused together with a `>`
+// across spaces, tabs, quotes, and backslash escapes.
+const CODE_REVIEW_PUBLICATION_SHAPED_REDIRECT_DENIED_PATTERNS = [
+  '--jq',
+  '--template',
+  '-q',
+  '-t',
+].flatMap(option =>
+  [' ', '\t'].flatMap(sep => [
+    `gh api *${sep}${option}*>*`,
+    `gh api *>*${sep}${option}*`,
+    `gh api *${sep}'${option}*>*`,
+    `gh api *${sep}"${option}*>*`,
+    `gh api *${sep}/${option}*>*`,
+    `gh api *>*${sep}'${option}*`,
+    `gh api *>*${sep}"${option}*`,
+    `gh api *>*${sep}/${option}*`,
+  ])
 );
 
-// A redirect into the repository's git directory, where a configuration line can
-// make an allowed git read run a program.
-const CODE_REVIEW_GIT_DIR_REDIRECT_DENIED_PATTERNS = [
-  '*>.git/*',
-  '*> .git/*',
-  '*>./.git/*',
-  '*> ./.git/*',
+// Reject any `>` appearing before `--input - ... <<`, closing redirects placed
+// before `--input -` on `glab api` commands as well as attempts to spoof an
+// allowed `--input - << 'EOF'\n` header inside a heredoc body after a command-
+// line redirect.
+const CODE_REVIEW_PUBLICATION_INLINE_REDIRECT_DENIED_PATTERNS = [
+  '*>*--input -*<<*',
+  'gh api *>* -X PATCH --input -',
+  ...['$', '`', '<(', '>(', '<<'].flatMap(token => [
+    `gh api *${token}*--input -*<<*`,
+    `gh api *${token}* -X PATCH --input -`,
+    `glab api *${token}*--input -*<<*`,
+  ]),
+  // Prevent wrapping `--input - << 'EOF'\n` inside a quoted multiline argument
+  // before a real unquoted `<<EOF` heredoc or redirect.
+  ...["'", '"', '\n'].flatMap(token => [
+    `gh api *${token}*--input -*<<*`,
+    `gh api *${token}* -X PATCH --input -`,
+  ]),
+  "glab api *'*--input -*<<*",
+  'glab api */"*--input -*<<*',
+  'glab api * projects/*"*--input -*<<*',
+  'glab api *projects/*"*/merge_requests/*--input -*<<*',
+  'glab api */merge_requests/*"*/notes*--input -*<<*',
+  'glab api */merge_requests/*"*/discussions*--input -*<<*',
+  'glab api */notes/*"*"* -H *--input -*<<*',
+  'glab api */notes/*"*"* /\n*--input -*<<*',
+  'glab api *"*"*"*"*"*--input -*<<*',
 ];
 
 // The policy denies the edit tool, so a review session writes no file. An output
 // redirect on an allow-listed command is the one write form a pattern can name,
-// and it is refused for every command the policy allows, except the publication
-// commands above.
+// and it is refused for every command the policy allows (including no-space
+// redirects attached to wildcard-ending `gh api` / `glab api` entries). Heredoc
+// publication commands are re-allowed afterward only with an immediate newline
+// after the `EOF` delimiter.
 const CODE_REVIEW_WRITE_REDIRECT_DENIED_PATTERNS = [
-  ...CODE_REVIEW_ALLOWED_COMMANDS.filter(command => !CODE_REVIEW_PUBLICATION_COMMANDS.has(command)),
-  ...CODE_REVIEW_GIT_READ_SUBCOMMANDS.map(subcommand => `git ${subcommand}`),
-].map(command => `${command} *>*`);
+  ...CODE_REVIEW_ALLOWED_COMMANDS.map(command => `${command} *>*`),
+  'gh api *>*',
+  'glab api *>*',
+];
+
+const CODE_REVIEW_GIT_READ_WRITE_REDIRECT_DENIED_PATTERNS = CODE_REVIEW_GIT_READ_SUBCOMMANDS.map(
+  subcommand => `git ${subcommand} *>*`
+);
+
+const SECURITY_AGENT_ALLOWED_COMMANDS = [
+  'ls',
+  'pwd',
+  'cd',
+  'echo',
+  'git status',
+  'git log',
+  'git diff',
+  'git show',
+  'git ls-files',
+];
+
+// Commands that open arbitrary file contents are left out of the allowlist,
+// because the matcher cannot distinguish a literal glob character from
+// arbitrary text, so a shell glob can expand an allowed argument to a hidden
+// or `.env` file before the command runs. The remaining commands inspect
+// repository metadata, list paths, or read files only through git objects.
+// The matcher sees the command text before the shell expands globs or removes
+// backslashes, and it normalizes every backslash to a slash, so path protection
+// is stated over the normalized text. Deny every argument that starts with a
+// dot or contains a hidden path component: this covers literal names, relative
+// dot paths (`src/.env`), and escaped leading dots (`.\env.txt` normalizes to
+// `./env.txt`), all of which can resolve to a hidden file. Also deny absolute,
+// home-relative, and `=`-attached option paths, which keeps reads inside the
+// repository and away from paths such as `/proc/self/environ`.
+const SECURITY_AGENT_PATH_DENIED_PATTERNS = [
+  '* .*',
+  '*\t.*',
+  '* ./*',
+  '*\t./*',
+  '*/.*',
+  '*:.*',
+  '* /*',
+  '*\t/*',
+  '* ~*',
+  '*\t~*',
+  '*=/*',
+  '*=.*',
+  '*=~*',
+];
+
+// The read tool refuses `.env` paths. Allowed shell commands name the same
+// files directly, and the matcher normalizes a backslash to a slash, so deny
+// the plain name and every split spelling anywhere in the command text,
+// including suffixes a glob can expand to a secret file name.
+const SECURITY_AGENT_ENV_FILE_DENIED_PATTERNS = (() => {
+  const name = '.env';
+  const spellings = new Set<string>([name]);
+  for (let mask = 1; mask < 1 << (name.length - 1); mask += 1) {
+    let spelling = '';
+    for (let index = 0; index < name.length; index += 1) {
+      spelling += name.charAt(index);
+      if (index < name.length - 1 && (mask & (1 << index)) !== 0) spelling += '/';
+    }
+    spellings.add(spelling);
+  }
+  return [...spellings].map(spelling => `*${spelling}*`);
+})();
+
+const SECURITY_AGENT_DENIED_COMMAND_PATTERNS = [
+  'git*--output*',
+  'git*--ext-diff*',
+  'git*--text*',
+  'git*--no-index*',
+  ...gitObfuscatedFlagDeniedPatterns(['--ext-diff', '--no-index', '--output', '--text']),
+  ...SECURITY_AGENT_PATH_DENIED_PATTERNS,
+  ...SECURITY_AGENT_ENV_FILE_DENIED_PATTERNS,
+];
+
+const SECURITY_AGENT_SHELL_SYNTAX_DENIES = [
+  '*$*',
+  '*`*',
+  '*;*',
+  '*|*',
+  '*&*',
+  '*&&*',
+  '*||*',
+  '*>*',
+  '*<*',
+  '*\n*',
+  "*'*",
+  '*"*',
+  '*{*..*}*',
+  '*{*,*}*',
+];
 
 const SECURITY_REMEDIATION_ALLOWED_COMMANDS = [
   'ls',
@@ -724,6 +1257,7 @@ const SECURITY_REMEDIATION_GIT_INLINE_DENIED_AFTER_ALLOWED = [
 ];
 
 const SECURITY_REMEDIATION_DENIED_COMMAND_PATTERNS = [
+  ...RG_PRE_DENIED_PATTERNS,
   'git reset --hard',
   'git clean',
   ...SECURITY_REMEDIATION_PUSH_DENIED_PATTERNS,
@@ -767,6 +1301,16 @@ export function getCommandGuardPolicy(
   bitbucketReviewId?: string,
   githubPullRequest?: GitHubPullRequestReadTarget
 ): CommandGuardPolicy | null {
+  if (createdOnPlatform === 'security-agent') {
+    return {
+      policyName: 'security-agent-read-only',
+      allowed: SECURITY_AGENT_ALLOWED_COMMANDS,
+      denied: [...DEFAULT_DENIED_COMMAND_PATTERNS, ...SECURITY_AGENT_DENIED_COMMAND_PATTERNS],
+      terminalDenied: SECURITY_AGENT_SHELL_SYNTAX_DENIES,
+      defaultDeny: true,
+    };
+  }
+
   if (createdOnPlatform === 'security-remediation') {
     return {
       policyName: 'security-remediation-pr',
@@ -778,7 +1322,7 @@ export function getCommandGuardPolicy(
       // text a rule reads is not the text git runs, and it joins quoted pieces
       // before the command runs. Installed last, so these rules decide every
       // command that carries one of these characters.
-      terminalDenied: ['*$*', '*`*', "*'*", '*"*'],
+      terminalDenied: ['*$*', '*`*', "*'*", '*"*', '*{*..*}*', '*{*,*}*'],
     };
   }
 
@@ -810,18 +1354,32 @@ export function getCommandGuardPolicy(
       policyName: 'code-review-read-only',
       allowed: CODE_REVIEW_ALLOWED_COMMANDS,
       exactAllowed: pullRequestRead === undefined ? [] : [pullRequestRead],
-      denied: [...DEFAULT_DENIED_COMMAND_PATTERNS, ...CODE_REVIEW_DENIED_COMMAND_PATTERNS, 'git'],
-      // The read set is installed after the git denial, and the last matching
-      // rule wins. The denied read options are installed after them.
-      allowedAfterDenied: CODE_REVIEW_GIT_READ_SUBCOMMANDS.flatMap(subcommand => [
-        `git ${subcommand}`,
-        `git ${subcommand} *`,
-      ]),
+      denied: [
+        ...DEFAULT_DENIED_COMMAND_PATTERNS,
+        ...CODE_REVIEW_DENIED_COMMAND_PATTERNS,
+        ...CODE_REVIEW_GH_API_WRITE_FLAG_DENIED_PATTERNS,
+        ...CODE_REVIEW_PUBLICATION_SHAPED_REDIRECT_DENIED_PATTERNS,
+        ...CODE_REVIEW_WRITE_REDIRECT_DENIED_PATTERNS,
+        'git',
+      ],
+      // The read set and exact heredoc publication forms are installed after
+      // the git, write-flag, and redirect denials, so legitimate review heredoc
+      // bodies mentioning prose like `rm -f`, `--force`, `.get(`, or `.git/`
+      // stay allowed. All read-option, git-redirect, heredoc path-injection,
+      // and inline-redirect denials are installed after them so they always
+      // win.
+      allowedAfterDenied: [
+        ...CODE_REVIEW_GIT_READ_SUBCOMMANDS.flatMap(subcommand => [
+          `git ${subcommand}`,
+          `git ${subcommand} *`,
+        ]),
+        ...CODE_REVIEW_HEREDOC_PUBLICATION_ALLOWED_COMMANDS,
+      ],
       deniedAfterAllowedOverrides: [
         ...CODE_REVIEW_GIT_READ_DENIED_OPTION_PATTERNS,
-        ...CODE_REVIEW_WRITE_REDIRECT_DENIED_PATTERNS,
-        ...CODE_REVIEW_PUBLICATION_SHAPED_REDIRECT_DENIED_PATTERNS,
-        ...CODE_REVIEW_GIT_DIR_REDIRECT_DENIED_PATTERNS,
+        ...CODE_REVIEW_GIT_READ_WRITE_REDIRECT_DENIED_PATTERNS,
+        ...CODE_REVIEW_GH_API_HEREDOC_PATH_INJECTION_DENIED_PATTERNS,
+        ...CODE_REVIEW_PUBLICATION_INLINE_REDIRECT_DENIED_PATTERNS,
       ],
     };
   }
@@ -838,28 +1396,25 @@ export function buildCommandGuardBashPermissions(
   if (commandGuardPolicy.defaultDeny) {
     bashPermissions['*'] = 'deny';
   }
-  for (const cmd of commandGuardPolicy.allowed) {
-    bashPermissions[cmd] = 'allow';
-    bashPermissions[`${cmd} *`] = 'allow';
-  }
+  // A rule ending in `*` already matches every command its optional-argument
+  // ` *` variant matches: the matcher compiles a trailing ` *` as `( .*)?`,
+  // which a trailing `*` already absorbs. Skipping the redundant entry halves
+  // the serialized map and keeps it below Linux's per-argument MAX_ARG_STRLEN
+  // limit when the permission JSON is passed through KILO_CONFIG_CONTENT.
+  const applyRule = (cmd: string, action: 'allow' | 'deny') => {
+    bashPermissions[cmd] = action;
+    if (!cmd.endsWith('*')) bashPermissions[`${cmd} *`] = action;
+  };
+  for (const cmd of commandGuardPolicy.allowed) applyRule(cmd, 'allow');
   for (const cmd of commandGuardPolicy.exactAllowed ?? []) {
     bashPermissions[cmd] = 'allow';
   }
-  for (const cmd of commandGuardPolicy.denied) {
-    bashPermissions[cmd] = 'deny';
-    bashPermissions[`${cmd} *`] = 'deny';
-  }
+  for (const cmd of commandGuardPolicy.denied) applyRule(cmd, 'deny');
   for (const cmd of commandGuardPolicy.allowedAfterDenied ?? []) {
     bashPermissions[cmd] = 'allow';
   }
-  for (const cmd of commandGuardPolicy.deniedAfterAllowedOverrides ?? []) {
-    bashPermissions[cmd] = 'deny';
-    bashPermissions[`${cmd} *`] = 'deny';
-  }
-  for (const cmd of commandGuardPolicy.terminalDenied ?? []) {
-    bashPermissions[cmd] = 'deny';
-    bashPermissions[`${cmd} *`] = 'deny';
-  }
+  for (const cmd of commandGuardPolicy.deniedAfterAllowedOverrides ?? []) applyRule(cmd, 'deny');
+  for (const cmd of commandGuardPolicy.terminalDenied ?? []) applyRule(cmd, 'deny');
   return bashPermissions;
 }
 
@@ -872,6 +1427,7 @@ export function getCommandGuardPermissions(
 ): Record<string, CommandGuardPermission> {
   const bitbucketReviewPolicy = policy.policyName === 'bitbucket-code-review-read-only';
   const securityRemediationPolicy = policy.policyName === 'security-remediation-pr';
+  const securityAgentPolicy = policy.policyName === 'security-agent-read-only';
   return {
     edit: securityRemediationPolicy
       ? // The edit tool writes any path without a shell command, and git reads
@@ -911,6 +1467,7 @@ export function getCommandGuardPermissions(
         : 'deny',
     bash: buildCommandGuardBashPermissions(policy),
     ...(bitbucketReviewPolicy ? { task: 'deny', lsp: 'deny' } : {}),
+    ...(securityAgentPolicy ? { read: { '*': 'allow', '*.env': 'deny', '*.env.*': 'deny' } } : {}),
     webfetch: 'deny',
     websearch: 'deny',
     codesearch: 'deny',

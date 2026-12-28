@@ -21,8 +21,8 @@
 --   Stage 2 (`-v apply_runtime_strip=true -v runtime_ddl_relocated=true`): grants each runtime login
 --   direct privileges in `public`, `web_uts_import`, `web_uts_authority` and `web_desktop_auth`,
 --   including the owner-owned `public.microdollar_usage_view` the admin heuristic-analysis routes
---   read, removes `SET role = owner`, revokes its owner membership, and removes any `CREATE` on
---   schema `public` and the database.
+--   read, removes `SET role = owner`, revokes its owner membership, and removes `CREATE` on
+--   non-system schemas and the database.
 --
 -- STAGE 2 IS BLOCKED UNTIL EVERY OWNERSHIP-DEPENDENT JOB MOVES OUT OF `apps/web`. These production
 -- paths run as the runtime login and need the owner role; each must move to a migration or to an
@@ -41,8 +41,8 @@
 --      filters on `pg_has_role(c.relowner, 'USAGE')`: after the strip it silently skips every
 --      parent instead of analyzing it. PostgreSQL 15 has no MAINTAIN privilege, so this job needs
 --      owner credentials or a migration-time ANALYZE.
---   5. No other production caller exists. `packages/db/src/migrations/**` is the migration path,
---      and `apps/web/src/db/empty-database.ts` is the local `db:empty-database` script.
+-- No other production caller exists. `packages/db/src/migrations/**` is the migration path,
+-- and `apps/web/src/db/empty-database.ts` is the local `db:empty-database` script.
 -- Pass `-v runtime_ddl_relocated=true` only after those paths stop running as the runtime login. The
 -- script fails closed otherwise and never claims a strip it did not make.
 --
@@ -576,10 +576,13 @@ ORDER BY r.rolname;
     IF v_count <> 0 THEN
       RAISE EXCEPTION 'reporting role % holds % role membership(s); revoke them first', v_readonly, v_count;
     END IF;
-    SELECT (SELECT count(*) FROM pg_catalog.pg_class WHERE relowner = v_oid)
-         + (SELECT count(*) FROM pg_catalog.pg_namespace WHERE nspowner = v_oid)
-         + (SELECT count(*) FROM pg_catalog.pg_proc WHERE proowner = v_oid)
-      INTO v_count;
+    -- `pg_shdepend` (`deptype = 'o'`) covers every owned object: types and domains, extensions and
+    -- large objects as well as relations, schemas and routines.
+    SELECT count(*) INTO v_count
+    FROM pg_catalog.pg_shdepend s
+    WHERE s.refclassid = 'pg_catalog.pg_authid'::regclass
+      AND s.refobjid = v_oid
+      AND s.deptype = 'o';
     IF v_count <> 0 THEN
       RAISE EXCEPTION 'reporting role % owns % object(s); reassign them first', v_readonly, v_count;
     END IF;
@@ -908,7 +911,7 @@ ORDER BY r.rolname;
           FOR v_schema IN
             SELECT n.nspname
             FROM pg_catalog.pg_namespace n
-            WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
+            WHERE n.nspname NOT LIKE E'pg\\_%' ESCAPE E'\\' AND n.nspname <> 'information_schema'
           LOOP
             IF pg_catalog.has_schema_privilege(v_runtime_oid, v_schema, 'CREATE') THEN
               BEGIN
@@ -1046,7 +1049,7 @@ ORDER BY r.rolname;
           FOR v_schema IN
             SELECT n.nspname
             FROM pg_catalog.pg_namespace n
-            WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
+            WHERE n.nspname NOT LIKE E'pg\\_%' ESCAPE E'\\' AND n.nspname <> 'information_schema'
           LOOP
             IF pg_catalog.has_schema_privilege(v_runtime_oid, v_schema, 'CREATE') THEN
               RAISE EXCEPTION 'role % still holds CREATE on schema %', v_runtime, v_schema;
@@ -1055,10 +1058,14 @@ ORDER BY r.rolname;
           IF pg_catalog.has_database_privilege(v_runtime_oid, current_database(), 'CREATE') THEN
             RAISE EXCEPTION 'role % still holds CREATE on the database', v_runtime;
           END IF;
-          IF EXISTS (SELECT 1 FROM pg_catalog.pg_class WHERE relowner = v_runtime_oid)
-            OR EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspowner = v_runtime_oid)
-            OR EXISTS (SELECT 1 FROM pg_catalog.pg_proc WHERE proowner = v_runtime_oid) THEN
-            RAISE EXCEPTION 'role % still owns database objects', v_runtime;
+          SELECT count(*) INTO v_missing
+          FROM pg_catalog.pg_shdepend s
+          WHERE s.refclassid = 'pg_catalog.pg_authid'::regclass
+            AND s.refobjid = v_runtime_oid
+            AND s.deptype = 'o';
+          IF v_missing <> 0 THEN
+            RAISE EXCEPTION 'role % still owns % database object(s) recorded in pg_shdepend; reassign them first',
+              v_runtime, v_missing;
           END IF;
         END LOOP;
       END $$;

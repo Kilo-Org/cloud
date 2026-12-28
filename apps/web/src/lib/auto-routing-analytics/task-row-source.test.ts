@@ -2,6 +2,12 @@ import { describe, expect, test } from '@jest/globals';
 import { sql } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
+import {
+  AUTO_ROUTING_TASK_DIMENSIONS,
+  USAGE_ROLLUP_GENERAL_ONLY_DIMENSIONS,
+  USAGE_ROLLUP_LIVE_TEXT_COLUMNS,
+  USAGE_SOURCE_COLUMNS,
+} from '@kilocode/db';
 import { SUBTASK_TYPE_CODES, TASK_TYPE_CODES } from '@kilocode/usage-contracts';
 import type { UsageReadMode, UsageRows } from '@/lib/usage-analytics/query';
 import { AutoRoutingBreakdownDimensionSchema } from '@/routers/auto-routing-analytics-schemas';
@@ -63,6 +69,31 @@ describe('taskRowSource', () => {
         conditions
       )
     ).toThrow('Task labels are read from usage_hourly only');
+  });
+});
+
+describe('taskRowSource column projections', () => {
+  test('projects the canonical usage columns and task labels in every branch', () => {
+    const { sql: text } = dialect.sqlToQuery(taskRowSource()(rows, conditions).from);
+    const generalOnly: readonly string[] = USAGE_ROLLUP_GENERAL_ONLY_DIMENSIONS;
+    const liveText: readonly string[] = USAGE_ROLLUP_LIVE_TEXT_COLUMNS;
+    const generalProjection = [
+      ...USAGE_SOURCE_COLUMNS.map(column => `u.${column}`),
+      ...AUTO_ROUTING_TASK_DIMENSIONS.map(column => `NULL::smallint AS ${column}`),
+    ].join(', ');
+    const routingProjection = [
+      ...USAGE_SOURCE_COLUMNS.map(column => {
+        if (generalOnly.includes(column)) return `NULL::boolean AS ${column}`;
+        if (liveText.includes(column)) return `NULL::text AS ${column}`;
+        return `r.${column}`;
+      }),
+      ...AUTO_ROUTING_TASK_DIMENSIONS.map(column => `r.${column}`),
+    ].join(', ');
+
+    expect(occurrences(text, generalProjection)).toBe(3);
+    expect(
+      occurrences(text, `SELECT ${routingProjection} FROM "auto_routing_usage_hourly" r`)
+    ).toBe(2);
   });
 });
 

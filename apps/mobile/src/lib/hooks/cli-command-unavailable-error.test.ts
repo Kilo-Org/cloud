@@ -1,9 +1,19 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  COMMAND_TIMED_OUT_ERROR,
   CommandDeliveredError,
+  CONNECTION_DISCONNECTED_ERROR,
+  CONNECTION_LOST_DURING_RECONNECT_ERROR,
   UserWebCommandError,
+  WEBSOCKET_NOT_CONNECTED_ERROR,
 } from '@kilocode/cloud-agent-sdk/user-web-connection';
+import {
+  CLI_DISCONNECTED_ERROR,
+  RELAY_ERROR_CODES,
+  RELAY_ERROR_MESSAGES,
+  SESSION_OWNER_NOT_FOUND_ERROR,
+} from '@kilocode/session-ingest-contracts';
 
 import { cliCommandUnavailableError } from '@/lib/hooks/cli-command-unavailable-error';
 import { reportAppError } from '@/lib/telemetry/app-error-reporting';
@@ -31,29 +41,49 @@ describe('cliCommandUnavailableError reporting', () => {
   it.each([
     [
       'session owner changed',
-      new UserWebCommandError({ code: 'SESSION_OWNER_CHANGED', message: 'Session owner changed' }),
+      new UserWebCommandError({
+        code: RELAY_ERROR_CODES.SESSION_OWNER_CHANGED,
+        message: RELAY_ERROR_MESSAGES.SESSION_OWNER_CHANGED,
+      }),
     ],
     [
       'command expired (relay code)',
-      new UserWebCommandError({ code: 'COMMAND_EXPIRED', message: 'Command expired' }),
+      new UserWebCommandError({
+        code: RELAY_ERROR_CODES.COMMAND_EXPIRED,
+        message: RELAY_ERROR_MESSAGES.COMMAND_EXPIRED,
+      }),
     ],
     [
       'catalog request pending (relay code)',
       new UserWebCommandError({
-        code: 'CATALOG_REQUEST_PENDING',
-        message: 'Model catalog request already pending',
+        code: RELAY_ERROR_CODES.CATALOG_REQUEST_PENDING,
+        message: RELAY_ERROR_MESSAGES.CATALOG_REQUEST_PENDING,
       }),
     ],
-    ['session owner not found', new CommandDeliveredError('Session owner not found')],
-    ['connection lost during reconnect', new Error('Connection lost during reconnect')],
-    ['command timed out', new Error('Command timed out')],
-    ['websocket not connected', new Error('WebSocket is not connected')],
-    ['connection disconnected', new Error('Connection disconnected')],
-    ['CLI disconnected (delivered)', new CommandDeliveredError('CLI disconnected')],
-    ['command expired (delivered)', new CommandDeliveredError('Command expired')],
+    [
+      'pending command limit (relay code)',
+      new UserWebCommandError({
+        code: RELAY_ERROR_CODES.PENDING_COMMAND_LIMIT,
+        message: RELAY_ERROR_MESSAGES.PENDING_COMMAND_LIMIT,
+      }),
+    ],
+    ['session owner not found', new CommandDeliveredError(SESSION_OWNER_NOT_FOUND_ERROR)],
+    ['connection lost during reconnect', new Error(CONNECTION_LOST_DURING_RECONNECT_ERROR)],
+    ['command timed out', new Error(COMMAND_TIMED_OUT_ERROR)],
+    ['websocket not connected', new Error(WEBSOCKET_NOT_CONNECTED_ERROR)],
+    ['connection disconnected', new Error(CONNECTION_DISCONNECTED_ERROR)],
+    ['CLI disconnected (delivered)', new CommandDeliveredError(CLI_DISCONNECTED_ERROR)],
+    [
+      'command expired (delivered)',
+      new CommandDeliveredError(RELAY_ERROR_MESSAGES.COMMAND_EXPIRED),
+    ],
     [
       'model catalog already pending (delivered)',
-      new CommandDeliveredError('Model catalog request already pending'),
+      new CommandDeliveredError(RELAY_ERROR_MESSAGES.CATALOG_REQUEST_PENDING),
+    ],
+    [
+      'pending command limit (delivered)',
+      new CommandDeliveredError(RELAY_ERROR_MESSAGES.PENDING_COMMAND_LIMIT),
     ],
   ])('sends no event for %s, only a breadcrumb', (_label, cause) => {
     const { events, breadcrumbs } = installSinks();

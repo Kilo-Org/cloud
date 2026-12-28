@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  assertWebhookSecretStrength,
   compareWebhookSecret,
   hashWebhookSecret,
+  MIN_WEBHOOK_SECRET_LENGTH,
   normalizeAuthHeader,
   sanitizeWebhookAuth,
   type StoredWebhookAuth,
@@ -27,6 +29,16 @@ describe('webhook-auth helpers', () => {
     const hash = await hashWebhookSecret('shared-secret');
     await expect(compareWebhookSecret(hash, 'shared-secret')).resolves.toBe(true);
     await expect(compareWebhookSecret(hash, 'wrong-secret')).resolves.toBe(false);
+  });
+
+  it('requires a secret of at least the shared minimum after trimming', () => {
+    expect(MIN_WEBHOOK_SECRET_LENGTH).toBe(16);
+    expect(() => assertWebhookSecretStrength(`  ${'a'.repeat(15)}  `)).toThrow(
+      'Webhook auth secret must be at least 16 characters'
+    );
+    expect(() => assertWebhookSecretStrength('a'.repeat(16))).not.toThrow();
+    expect(() => assertWebhookSecretStrength(undefined)).not.toThrow();
+    expect(() => assertWebhookSecretStrength(null)).not.toThrow();
   });
 
   it('sanitizes stored auth metadata for responses', () => {

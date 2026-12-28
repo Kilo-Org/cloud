@@ -1,40 +1,39 @@
 // Horizontal event chips for the review-submit sheet. A vertical PillGroup
 // is too tall for the half-detent, so these render as a wrapping row.
 
+import { type ProviderReviewEvent } from '@kilocode/app-shared/provider-review';
 import { selectionHaptic } from '@/lib/haptics';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 
 import { RadioGroup, radioItemA11y } from '@/components/ui/radio-group';
 import { Text } from '@/components/ui/text';
+import { COMPACT_H11_HIT_SLOP_DP } from '@/lib/a11y/tap-target';
 import { type ReviewEvent } from '@/lib/pr-review/build-submit-review-input';
 import { cn } from '@/lib/utils';
-
-const EVENT_OPTIONS = [
-  { value: 'COMMENT', labelKey: 'prReview.eventChips.comment' },
-  { value: 'REQUEST_CHANGES', labelKey: 'prReview.eventChips.requestChanges' },
-  { value: 'APPROVE', labelKey: 'common.approve' },
-] as const satisfies readonly { value: ReviewEvent; labelKey: string }[];
+import { selectReviewEventOptions } from '@/components/pr-review/pr-review-submit-view';
 
 export function ReviewEventChips(props: {
   value: ReviewEvent;
   disabled: boolean;
   onChange: (next: ReviewEvent) => void;
+  events?: readonly ProviderReviewEvent[];
 }) {
   const { t } = useTranslation();
   return (
     <View className="gap-1.5">
       <Text variant="eyebrow">{t('prReview.eventChips.label')}</Text>
       <RadioGroup label={t('prReview.eventChips.label')} className="flex-row flex-wrap gap-2">
-        {EVENT_OPTIONS.map(option => {
-          const active = props.value === option.value;
+        {selectReviewEventOptions(props.events).map(option => {
+          const active = props.value === option.event;
           return (
             <Pressable
-              key={option.value}
+              key={option.event}
               disabled={props.disabled}
+              hitSlop={COMPACT_H11_HIT_SLOP_DP}
               onPress={() => {
                 selectionHaptic();
-                props.onChange(option.value);
+                props.onChange(option.event);
               }}
               {...radioItemA11y({
                 label: t(option.labelKey),

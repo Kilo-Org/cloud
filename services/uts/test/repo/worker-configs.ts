@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { AUDIT_QUEUES, STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   FEED_DEPLOYMENTS,
   UTS_ENDPOINTS,
@@ -14,7 +14,13 @@ import {
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import { IMPORT_HYPERDRIVE_CONFIG_IDS } from '../../src/rotation/config';
+import {
+  CLOUDFLARE_ACCOUNT_ID,
+  HYPERDRIVE_CONFIG_IDS,
+  IMPORT_HYPERDRIVE_CONFIG_IDS,
+  OPERATOR_HYPERDRIVE_CONFIG_IDS,
+} from '../../src/rotation/config';
+import { compatibilityOf, sameCompatibilityFlags } from '../../scripts/wrangler-compat';
 
 export const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
 
@@ -27,6 +33,7 @@ export const MINT_DEV_CONFIG = 'services/uts/wrangler.dev.jsonc';
 export const MINT_TEST_CONFIG = 'services/uts/wrangler.test.jsonc';
 export const FEED_CONFIG = 'services/uts-feed/wrangler.jsonc';
 export const FEED_TEST_CONFIG = 'services/uts-feed/wrangler.test.jsonc';
+export const FEED_E2E_CONFIG = 'services/uts-feed/test/fixtures/e2e/wrangler.jsonc';
 const SESSION_SYNC_CONFIG = 'services/session-sync/wrangler.jsonc';
 const UTS_CONFIGS = new Set([
   MINT_CONFIG,
@@ -114,8 +121,8 @@ const WRANGLER_ENVIRONMENTS: ReadonlyMap<string | null, UtsEnvironment> = new Ma
 
 /** The UTS audit queue of each environment; only the mint Worker of that environment sends to it. */
 const UTS_AUDIT_QUEUES: Readonly<Record<UtsEnvironment, string>> = {
-  production: 'kilo-audit-uts',
-  development: 'kilo-audit-uts-local',
+  production: AUDIT_QUEUES.uts.production,
+  development: AUDIT_QUEUES.uts.development,
 };
 
 /**
@@ -126,11 +133,11 @@ export const IDENTITY_STORE_HYPERDRIVE: Readonly<
   Record<'production', Readonly<Record<string, string>>>
 > = {
   production: {
-    IDENTITY_STORE: '314ea5eee7314e09b59728ff5453e9d9',
-    IDENTITY_STORE_PAT: 'f041609cd77043d7b81bdd9265f46cec',
+    IDENTITY_STORE: HYPERDRIVE_CONFIG_IDS.production.app,
+    IDENTITY_STORE_PAT: HYPERDRIVE_CONFIG_IDS.production.pat,
     IDENTITY_STORE_IMPORT: IMPORT_HYPERDRIVE_CONFIG_IDS.production,
-    IDENTITY_STORE_REPLICA: '4194e3ece2b442e381ec6d82f9bc0dcf',
-    IDENTITY_STORE_OPERATOR: '124aebc4100a4237a10ecdb44ff70264',
+    IDENTITY_STORE_REPLICA: HYPERDRIVE_CONFIG_IDS.production.reader,
+    IDENTITY_STORE_OPERATOR: OPERATOR_HYPERDRIVE_CONFIG_IDS.production,
   },
 };
 
@@ -220,6 +227,7 @@ const BindingsShape = {
 const EnvironmentSchema = z.looseObject({
   ...BindingsShape,
   name: z.string().optional(),
+  account_id: z.string().optional(),
   main: z.string().optional(),
   compatibility_date: z.string().optional(),
   compatibility_flags: z.array(z.string()).optional(),
@@ -717,6 +725,25 @@ function devConfigProblems(dev: WorkerConfig): string[] {
     problems.push(`${MINT_DEV_CONFIG}: the development config has no routes`);
   }
   problems.push(...auditQueueProblems(MINT_DEV_CONFIG, config, 'development'));
+  const expectedHyperdrive = {
+    IDENTITY_STORE: HYPERDRIVE_CONFIG_IDS.development.app,
+    IDENTITY_STORE_PAT: HYPERDRIVE_CONFIG_IDS.development.pat,
+    IDENTITY_STORE_IMPORT: IMPORT_HYPERDRIVE_CONFIG_IDS.development,
+    IDENTITY_STORE_REPLICA: HYPERDRIVE_CONFIG_IDS.development.reader,
+  };
+  const boundHyperdrive = (config.hyperdrive ?? [])
+    .map(({ binding, id }) => `${binding}=${id}`)
+    .sort()
+    .join(', ');
+  const expectedBoundHyperdrive = Object.entries(expectedHyperdrive)
+    .map(([binding, id]) => `${binding}=${id}`)
+    .sort()
+    .join(', ');
+  if (boundHyperdrive !== expectedBoundHyperdrive) {
+    problems.push(
+      `${MINT_DEV_CONFIG}: binds Hyperdrive ${boundHyperdrive || 'nothing'}; expected ${expectedBoundHyperdrive}`
+    );
+  }
   return problems;
 }
 
@@ -787,13 +814,11 @@ export const JOSE_UNHANDLED_REJECTION_FLAG = 'unhandled_rejection_after_microtas
  * behaves the same whether or not the date carries it: before `JOSE_UNHANDLED_REJECTION_DATE` the
  * flag is what keeps a caught verification failure from surfacing as an unhandled rejection, and
  * from that date on the flag is the default, listed or not, and workerd refuses an explicit listing.
- * Dates and flags are inherited from the top level, as Wrangler inherits them into an env block.
  */
 function joseCompatibilityProblems({ path, config }: WorkerConfig): string[] {
   const problems: string[] = [];
   for (const block of blocksOf({ path, config })) {
-    const date = block.block?.compatibility_date ?? config.compatibility_date;
-    const flags = block.block?.compatibility_flags ?? config.compatibility_flags ?? [];
+    const { date, flags } = compatibilityOf(config, block.block);
     const listed = flags.includes(JOSE_UNHANDLED_REJECTION_FLAG);
     if (date === undefined) {
       problems.push(
@@ -809,6 +834,48 @@ function joseCompatibilityProblems({ path, config }: WorkerConfig): string[] {
       problems.push(
         `${block.where}: compatibility_date ${date} is ${JOSE_UNHANDLED_REJECTION_DATE} or later, where ${JOSE_UNHANDLED_REJECTION_FLAG} is the default and workerd refuses the listing; drop it (panva/jose#892)`
       );
+    }
+  }
+  return problems;
+}
+
+/**
+ * Problems with the feed Worker's runtime compatibility settings across its configs. Wrangler JSONC
+ * configs inherit only within a file, so the production config's top level is the canonical source
+ * of truth, and every non-preview block of the production, test, and end-to-end fixture configs
+ * resolves the same `compatibility_date` and `compatibility_flags` multiset as that top level. An
+ * env block that omits either inherits its own file's top level, as Wrangler does.
+ */
+export function feedCompatibilityParityProblems(configs: readonly WorkerConfig[]): string[] {
+  const byPath = new Map(configs.map(worker => [worker.path, worker]));
+  const feed = byPath.get(FEED_CONFIG);
+  if (feed === undefined) return [`${FEED_CONFIG} is missing`];
+  const baseline = compatibilityOf(feed.config, null);
+  const problems: string[] = [];
+  if (baseline.date === undefined) {
+    problems.push(
+      `${FEED_CONFIG} (top level): compatibility_date resolves to undefined; set one, so it can be the feed Worker's canonical compatibility date`
+    );
+  }
+  for (const path of [FEED_CONFIG, FEED_TEST_CONFIG, FEED_E2E_CONFIG]) {
+    const worker = byPath.get(path);
+    if (worker === undefined) {
+      if (path !== FEED_CONFIG) problems.push(`${path} is missing`);
+      continue;
+    }
+    for (const block of blocksOf(worker)) {
+      if (block.preview) continue;
+      const { date, flags } = compatibilityOf(worker.config, block.block);
+      if (baseline.date !== undefined && date !== baseline.date) {
+        problems.push(
+          `${block.where}: compatibility_date resolves to ${String(date)}; expected ${baseline.date} from ${FEED_CONFIG} (top level)`
+        );
+      }
+      if (!sameCompatibilityFlags(flags, baseline.flags)) {
+        problems.push(
+          `${block.where}: compatibility_flags resolves to ${JSON.stringify(flags)}; expected ${JSON.stringify(baseline.flags)} from ${FEED_CONFIG} (top level)`
+        );
+      }
     }
   }
   return problems;
@@ -867,6 +934,14 @@ export function utsConfigProblems(configs: readonly WorkerConfig[]): string[] {
       problems.push(`${MINT_CONFIG} deploys ${deployments(mint)}; expected ${expected}`);
     for (const block of blocksOf(mint)) {
       const environment = WRANGLER_ENVIRONMENTS.get(block.env);
+      if (!block.preview) {
+        const accountId = block.block?.account_id ?? mint.config.account_id;
+        if (accountId !== CLOUDFLARE_ACCOUNT_ID) {
+          problems.push(
+            `${block.where}: account_id resolves to ${String(accountId)}; expected ${CLOUDFLARE_ACCOUNT_ID}`
+          );
+        }
+      }
       // Each block produces only to its own environment's UTS audit queue, the one queue whose
       // batches the audit relay reads as UTS streams (services/audit-relay/src/relay).
       if (environment !== undefined && !block.preview) {

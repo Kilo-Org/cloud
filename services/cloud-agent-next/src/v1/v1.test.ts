@@ -1,3 +1,4 @@
+import { ENVIRONMENT_LIMITS } from '@kilocode/cloud-agent-profile';
 import { describe, expect, it } from 'vitest';
 import { Hono } from 'hono';
 import { readSandboxV1Allowlist, sandboxV1AllowlistAdmits } from '@kilocode/uts-contracts';
@@ -6,10 +7,21 @@ import {
   assertWorkspaceEntitled,
   managedComputeService,
 } from './admission.js';
-import { PROVIDER_SIZES, sizeOf } from './admission.js';
+import {
+  PROVIDER_SIZES,
+  PUBLIC_SANDBOX_PROVIDERS,
+  SANDBOX_SIZES,
+  STORED_SANDBOX_PROVIDERS,
+  placementOfAllocation,
+  sizeOf,
+} from '../sandbox-v1-catalog.js';
 import { V1Failure, v1Error } from './errors.js';
 import { canonicalJson, readIdempotencyKey, requestHash } from './idempotency.js';
-import { createSandboxSchema } from './schemas.js';
+import { createSandboxSchema, sandboxProviderSchema, sandboxSizeSchema } from './schemas.js';
+import {
+  SANDBOX_IDLE_TIMEOUT_MAX_SECONDS,
+  SANDBOX_IDLE_TIMEOUT_MIN_SECONDS,
+} from '../shared/sandbox-idle-timeout.js';
 import { authenticateV1 } from './auth.js';
 import { registerV1Routes } from './routes.js';
 import { createPatString } from '@kilocode/verify';
@@ -93,10 +105,23 @@ describe('the /v1 size projection', () => {
     for (const [provider, bySize] of Object.entries(PROVIDER_SIZES)) {
       for (const [size, allocation] of Object.entries(bySize)) {
         expect(sizeOf(allocation), `${provider} ${size}`).toBe(size);
+        expect(placementOfAllocation(allocation), `${provider} ${size}`).toEqual({
+          provider,
+          size,
+        });
       }
     }
     expect(sizeOf('unknown')).toBeNull();
     expect(sizeOf(null)).toBeNull();
+  });
+
+  it('derives the public and stored vocabularies from the catalog', () => {
+    expect(PUBLIC_SANDBOX_PROVIDERS).toEqual(['aws-ec2', 'kilo-managed']);
+    expect(STORED_SANDBOX_PROVIDERS).toEqual(['aws-ec2', 'vercel', 'kilo-managed']);
+    expect(SANDBOX_SIZES).toEqual(['small', 'medium', 'large']);
+    expect(sandboxProviderSchema.options).toEqual([...PUBLIC_SANDBOX_PROVIDERS]);
+    expect(sandboxSizeSchema.options).toEqual([...SANDBOX_SIZES]);
+    expect(sandboxProviderSchema.safeParse('vercel').success).toBe(false);
   });
 });
 
@@ -129,6 +154,42 @@ describe('the /v1 error envelope', () => {
     expect(response.headers.get('retry-after')).toBe('2');
     expect(response.headers.get('cache-control')).toBe('no-store');
   });
+
+  it('challenges every 401 and 403 insufficient_scope response with WWW-Authenticate', () => {
+    expect(
+      v1Error(401, 'unauthorized', 'Authentication is required').headers.get('www-authenticate')
+    ).toBe('Bearer');
+    expect(
+      v1Error(403, 'insufficient_scope', 'The credential does not permit this route').headers.get(
+        'www-authenticate'
+      )
+    ).toBe('Bearer error="insufficient_scope"');
+    expect(v1Error(403, 'forbidden', 'Forbidden').headers.get('www-authenticate')).toBeNull();
+  });
+
+  it('challenges non-unauthorized 401 codes with the default Bearer challenge', () => {
+    const response = v1Error(401, 'invalid_token', 'The access token is invalid');
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe('Bearer');
+    expect(response.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('preserves an explicit challenge on a non-unauthorized 401', () => {
+    const challenge = 'Bearer error="invalid_token", error_description="The token expired"';
+    const response = v1Error(401, 'invalid_token', 'The access token is invalid', {
+      wwwAuthenticate: challenge,
+    });
+    expect(response.headers.get('www-authenticate')).toBe(challenge);
+  });
+
+  it('preserves the auth gate challenge verbatim when supplied', () => {
+    const challenge =
+      'Bearer error="insufficient_scope", scope="cloud-agent-next:sandboxes.v1.use", resource_metadata="https://example.test/.well-known/oauth-protected-resource"';
+    const response = v1Error(403, 'insufficient_scope', 'Denied', {
+      wwwAuthenticate: challenge,
+    });
+    expect(response.headers.get('www-authenticate')).toBe(challenge);
+  });
 });
 
 describe('the /v1 idempotency contract', () => {
@@ -155,6 +216,26 @@ describe('the /v1 idempotency contract', () => {
 describe('the /v1 repository path contract', () => {
   const environmentId = '11111111-1111-4111-8111-111111111111';
 
+  it('bounds repository lists at the environment repository limit', () => {
+    const repositories = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        platform: 'github' as const,
+        fullName: `acme/repo-${index}`,
+      }));
+    expect(
+      createSandboxSchema.safeParse({
+        environmentId,
+        repositories: repositories(ENVIRONMENT_LIMITS.MAX_REPOSITORIES),
+      }).success
+    ).toBe(true);
+    expect(
+      createSandboxSchema.safeParse({
+        environmentId,
+        repositories: repositories(ENVIRONMENT_LIMITS.MAX_REPOSITORIES + 1),
+      }).success
+    ).toBe(false);
+  });
+
   it('accepts a nested GitLab project path as a branch override', () => {
     expect(
       createSandboxSchema.parse({
@@ -164,6 +245,22 @@ describe('the /v1 repository path contract', () => {
         ],
       }).repositories
     ).toEqual([{ platform: 'gitlab', fullName: 'group/subgroup/project', branch: 'release' }]);
+  });
+
+  it('accepts idle timeouts only within the canonical bounded contract', () => {
+    expect(SANDBOX_IDLE_TIMEOUT_MIN_SECONDS).toBe(60);
+    expect(SANDBOX_IDLE_TIMEOUT_MAX_SECONDS).toBe(1800);
+    for (const value of [SANDBOX_IDLE_TIMEOUT_MIN_SECONDS, SANDBOX_IDLE_TIMEOUT_MAX_SECONDS]) {
+      expect(createSandboxSchema.parse({ idleTimeoutSeconds: value }).idleTimeoutSeconds).toBe(
+        value
+      );
+    }
+    for (const value of [
+      SANDBOX_IDLE_TIMEOUT_MIN_SECONDS - 1,
+      SANDBOX_IDLE_TIMEOUT_MAX_SECONDS + 1,
+    ]) {
+      expect(() => createSandboxSchema.parse({ idleTimeoutSeconds: value })).toThrow();
+    }
   });
 
   it('refuses an empty path segment, a dot segment or a leading slash', () => {
@@ -198,7 +295,9 @@ describe('the /v1 authentication refusals before any credential check', () => {
     app.request('https://example.test/v1/me', { headers }, env({}));
 
   it('refuses a missing credential', async () => {
-    expect((await request()).status).toBe(401);
+    const response = await request();
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe('Bearer error="invalid_token"');
   });
 
   it('refuses an organization bot key explicitly', async () => {

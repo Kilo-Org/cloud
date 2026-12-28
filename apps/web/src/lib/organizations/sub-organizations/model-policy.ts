@@ -11,6 +11,7 @@ import { computeModelAllowList, getCatalogModelIds } from '@/lib/organizations/m
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import {
   getEnforcedModelAllowList,
+  hasEnforcedModelRestrictions,
   readModelAllowList,
 } from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
 import {
@@ -22,6 +23,7 @@ import {
   type OrganizationGroupPolicies,
 } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies';
 import {
+  DEFAULT_ORGANIZATION_GROUP_POLICIES as DEFAULT_GROUP_POLICIES,
   parseGroupPolicies,
   parseOrganizationGroupPolicies,
 } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies.server';
@@ -174,10 +176,6 @@ type CatalogIndex = {
   providersByModelId: Map<string, Set<string>>;
 };
 
-const LEGACY_DEFAULT_POLICIES = [
-  { type: 'model_access', data: { mode: 'all' } },
-] satisfies OrganizationGroupPolicies;
-
 function summarizePolicy(policies: OrganizationGroupPolicies) {
   const policy = findOrganizationGroupPolicy(policies, 'model_access');
   if (!policy) return null;
@@ -281,9 +279,9 @@ async function calculateOrganizationCeilingAccess(
   organization: Organization,
   catalog: CatalogIndex
 ): Promise<CatalogAccess> {
-  const access = await calculateCatalogAccess(organization, LEGACY_DEFAULT_POLICIES, catalog);
+  const access = await calculateCatalogAccess(organization, DEFAULT_GROUP_POLICIES, catalog);
   const settings = OrganizationSettingsSchema.parse(organization.settings);
-  if (organization.plan !== 'enterprise' || settings.provider_allow_list === undefined) {
+  if (!hasEnforcedModelRestrictions(organization) || settings.provider_allow_list === undefined) {
     return { models: access.models, providers: new Set(catalog.providerSlugs) };
   }
   const providerCeiling = new Set(normalizeInferenceProviderIds(settings.provider_allow_list));
@@ -312,7 +310,7 @@ function summarizeOrganization(params: {
   }>;
 }): OrganizationModelPolicySummary {
   const settings = OrganizationSettingsSchema.parse(params.organization.settings);
-  const enforced = params.organization.plan === 'enterprise';
+  const enforced = hasEnforcedModelRestrictions(params.organization);
   const stored = readModelAllowList(settings);
   const allowed = stored ? new Set(stored.map(normalizeModelId)) : null;
   const configuredIds = allowed ? [...allowed].sort() : null;
@@ -385,11 +383,9 @@ function summarizeOrganization(params: {
       : null,
     defaultPolicy: {
       configured: configuredDefaultPolicy,
-      effectiveGrant: effectiveDefaultPolicy ?? {
-        mode: 'all',
-        selectedModelCount: 0,
-        selectedProviderCount: 0,
-      },
+      effectiveGrant: ModelAccessPolicySummarySchema.parse(
+        effectiveDefaultPolicy ?? summarizePolicy(DEFAULT_GROUP_POLICIES)
+      ),
     },
     groupPolicies: {
       enforcement: enforced ? 'enforced' : 'inactive_plan',
@@ -451,7 +447,7 @@ export async function summarizeSubOrganizationModelPolicies(
   const organizationData = new Map(
     organizations.map(organization => {
       const defaultRow = defaultRows.get(organization.id);
-      const defaultPolicies = defaultRow?.policies ?? LEGACY_DEFAULT_POLICIES;
+      const defaultPolicies = defaultRow?.policies ?? DEFAULT_GROUP_POLICIES;
       return [
         organization.id,
         {

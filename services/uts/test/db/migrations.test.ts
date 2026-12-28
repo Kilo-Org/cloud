@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -120,6 +121,186 @@ describe('identity-store migrations', () => {
       expect(await applyMigrations(admin, pending)).toMatchObject({ applied: [name] });
       const app = await empty.connect('uts_app_a');
       expect((await app.query(factoryBindingCatalog)).rows).toEqual(expectedFactoryBinding);
+    } finally {
+      await empty.drop();
+    }
+  }, 60_000);
+
+  it('acquires the trigger tables exclusively with NOWAIT before patching account erasure guards', async () => {
+    const index = migrations.findIndex(migration =>
+      migration.name.endsWith('_allow_account_erasure_cascade_deletes.sql')
+    );
+    expect(index).toBeGreaterThan(0);
+    const empty = await TestDatabase.create('empty');
+    try {
+      const admin = await empty.connect();
+      await applyMigrations(admin, migrations.slice(0, index));
+      const blocker = await empty.connectAsOwner();
+      await blocker.query('BEGIN; LOCK TABLE uts.sign_in_flows IN ACCESS SHARE MODE');
+      const pending = migrations.slice(0, index + 1);
+      const blocked = applyMigrations(admin, pending).then(
+        result => ({ result }),
+        error => ({ error })
+      );
+      try {
+        expect(await blocked).toMatchObject({ error: { code: '55P03' } });
+        expect(
+          (
+            await admin.query('SELECT name FROM uts_migrations.applied WHERE name = $1', [
+              migrations[index].name,
+            ])
+          ).rows
+        ).toEqual([]);
+      } finally {
+        await blocker.query('ROLLBACK');
+        await blocked;
+      }
+      expect(await applyMigrations(admin, pending)).toMatchObject({
+        applied: [migrations[index].name],
+      });
+    } finally {
+      await empty.drop();
+    }
+  }, 60_000);
+
+  it('adds the hold recovery flag without blocking live holds and validates its check later', async () => {
+    const addIndex = migrations.findIndex(migration =>
+      migration.name.endsWith('_authority_hold_recovery_required.sql')
+    );
+    const validateIndex = migrations.findIndex(migration =>
+      migration.name.endsWith('_validate_authority_hold_recovery_required.sql')
+    );
+    expect(addIndex).toBeGreaterThan(0);
+    expect(validateIndex).toBe(addIndex + 1);
+    const empty = await TestDatabase.create('empty');
+    try {
+      const admin = await empty.connect();
+      await applyMigrations(admin, migrations.slice(0, addIndex));
+      const blocker = await empty.connectAsOwner();
+      const reader = await empty.connect();
+      await reader.query("SET lock_timeout = '250ms'");
+      const {
+        rows: [migrator],
+      } = await admin.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      await blocker.query('BEGIN; LOCK TABLE uts.authority_holds IN ACCESS SHARE MODE');
+      const pending = migrations.slice(0, addIndex + 1);
+      const blocked = applyMigrations(admin, pending).then(
+        result => ({ result }),
+        error => ({ error })
+      );
+      try {
+        await vi.waitFor(async () => {
+          const { rows } = await reader.query<{ wait_event: string }>(
+            'SELECT wait_event FROM pg_stat_activity WHERE pid = $1',
+            [migrator.pid]
+          );
+          expect(['PgSleep', 'relation']).toContain(rows[0]?.wait_event);
+        });
+        await reader.query('SET ROLE uts_owner');
+        expect((await reader.query('SELECT count(*)::int FROM uts.authority_holds')).rows).toEqual([
+          { count: 0 },
+        ]);
+        expect(await blocked).toMatchObject({ error: { code: '55P03' } });
+        expect(
+          (
+            await admin.query('SELECT name FROM uts_migrations.applied WHERE name = $1', [
+              migrations[addIndex].name,
+            ])
+          ).rows
+        ).toEqual([]);
+        expect(
+          await sqlStateOf(() => reader.query('SELECT recovery_required FROM uts.authority_holds'))
+        ).toBe('42703');
+      } finally {
+        await blocker.query('ROLLBACK');
+        await blocked;
+      }
+      expect(await applyMigrations(admin, pending)).toMatchObject({
+        applied: [migrations[addIndex].name],
+      });
+      const owner = await empty.connectAsOwner();
+      const checkCatalog = `SELECT convalidated FROM pg_constraint
+        WHERE conrelid = 'uts.authority_holds'::regclass
+          AND conname = 'authority_holds_recovery_required_check'`;
+      expect((await owner.query<{ convalidated: boolean }>(checkCatalog)).rows).toEqual([
+        { convalidated: false },
+      ]);
+      await owner.query('BEGIN; SELECT count(*) FROM uts.authority_holds');
+      try {
+        expect(await applyMigrations(admin, migrations.slice(0, validateIndex + 1))).toMatchObject({
+          applied: [migrations[validateIndex].name],
+        });
+      } finally {
+        await owner.query('ROLLBACK');
+      }
+      expect((await owner.query<{ convalidated: boolean }>(checkCatalog)).rows).toEqual([
+        { convalidated: true },
+      ]);
+      const account = await insertAccount(owner);
+      expect(
+        await sqlStateOf(() =>
+          owner.query(
+            `INSERT INTO uts.authority_holds (intent_id, subject, predecessor_version, last_version,
+               batch_digest, state, recovery_required)
+             VALUES ($1, $2, 0, 1, decode(repeat('02', 32), 'hex'), 'prepared', true)`,
+            [randomUUID(), account]
+          )
+        )
+      ).toBe('23514');
+      const holdId = randomUUID();
+      await owner.query(
+        `INSERT INTO uts.authority_holds (intent_id, subject, predecessor_version, last_version,
+           batch_digest, state)
+         VALUES ($1, $2, 0, 1, decode(repeat('02', 32), 'hex'), 'prepared')`,
+        [holdId, account]
+      );
+      expect(
+        (
+          await owner.query(
+            'SELECT recovery_required FROM uts.authority_holds WHERE intent_id = $1',
+            [holdId]
+          )
+        ).rows
+      ).toEqual([{ recovery_required: false }]);
+    } finally {
+      await empty.drop();
+    }
+  }, 60_000);
+
+  it('clamps cache_seconds during the third-party client backfill, even past integer range dates', async () => {
+    const index = migrations.findIndex(migration =>
+      migration.name.endsWith('_third_party_client_cache_seconds.sql')
+    );
+    expect(index).toBeGreaterThan(0);
+    const empty = await TestDatabase.create('empty');
+    try {
+      const admin = await empty.connect();
+      await applyMigrations(admin, migrations.slice(0, index));
+      const owner = await empty.connectAsOwner();
+      await owner.query(
+        `INSERT INTO uts.third_party_clients
+            (client_id, client_name, redirect_uris, document, fetched_at, cache_expires_at)
+           VALUES
+            ('https://client.example.test/long/client.json', 'Long', ARRAY['https://client.example.test/cb'],
+             '{}'::jsonb, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'::timestamptz + interval '100 years'),
+            ('https://client.example.test/short/client.json', 'Short', ARRAY['https://client.example.test/cb'],
+             '{}'::jsonb, '2026-01-01T00:00:00Z', '2026-01-01T00:10:00Z'),
+            ('https://client.example.test/forever/client.json', 'Forever', ARRAY['https://client.example.test/cb'],
+             '{}'::jsonb, '2026-01-01T00:00:00Z', 'infinity'::timestamptz)`
+      );
+      expect(await applyMigrations(admin, migrations.slice(0, index + 1))).toMatchObject({
+        applied: [migrations[index].name],
+      });
+      const rows = await owner.query<{ client_id: string; cache_seconds: number }>(
+        `SELECT client_id, cache_seconds FROM uts.third_party_clients
+         WHERE client_id LIKE 'https://client.example.test/%'
+         ORDER BY client_id`
+      );
+      expect(rows.rows).toEqual([
+        { client_id: 'https://client.example.test/forever/client.json', cache_seconds: 3600 },
+        { client_id: 'https://client.example.test/long/client.json', cache_seconds: 86400 },
+        { client_id: 'https://client.example.test/short/client.json', cache_seconds: 600 },
+      ]);
     } finally {
       await empty.drop();
     }

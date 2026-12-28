@@ -1,7 +1,7 @@
 import { CONTROL_PLANE_DEADLINE_MS, RequestDeadlineError } from '@kilocode/event-service';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { setSignOutTeardownActive } from './auth/auth-transition-state';
+import { setSignOutActive } from './auth/sign-out-state';
 import { MobileUtsError } from './auth/uts-error';
 import { fetchPersonalSessionDiff, SessionDiffRetryableError } from './session-ingest-diff';
 import { SessionDiffReauthorizationRequiredError } from './session-ingest-diff-errors';
@@ -24,7 +24,7 @@ afterEach(() => {
   deps.fetch.mockReset();
   deps.credential.mockReset();
   vi.useRealTimers();
-  setSignOutTeardownActive(false);
+  setSignOutActive(false);
 });
 
 describe('the personal session diff read', () => {
@@ -166,7 +166,7 @@ describe('the personal session diff read', () => {
     const pending = fetchPersonalSessionDiff(SESSION_ID);
     const outcome = expect(pending).rejects.toMatchObject({ code: 'superseded' });
     await entered.promise;
-    setSignOutTeardownActive(true);
+    setSignOutActive(true);
     credential.resolve({ origin: ORIGIN, token: 'diff-token' });
     await outcome;
     expect(deps.fetch).not.toHaveBeenCalled();

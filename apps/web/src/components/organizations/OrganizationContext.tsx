@@ -1,6 +1,7 @@
 'use client';
 
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
+import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
 import { createContext, useContext } from 'react';
 
 type OrganizationContextType = {
@@ -23,4 +24,11 @@ export const useUserOrganizationRole = (): OrganizationRole => {
 export const useIsKiloAdmin = (): boolean => {
   const context = useContext(OrganizationContext);
   return context?.isKiloAdmin || false; // Fallback to false if context is not available
+};
+
+export const useCanManageOrganizationBilling = (): boolean => {
+  const context = useContext(OrganizationContext);
+  return canManageOrganizationBilling(context?.userRole || 'member', {
+    isKiloAdmin: context?.isKiloAdmin || false,
+  });
 };

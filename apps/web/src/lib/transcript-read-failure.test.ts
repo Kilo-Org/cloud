@@ -82,12 +82,15 @@ it.each([
   ['TIMEOUT', 'the Cloud Agent session is temporarily unavailable'],
   [undefined, 'the Cloud Agent session read failed'],
 ])('maps a Cloud Agent client code %s', (code, expected) => {
-  const error = new Error(`${sentinel}`);
-  error.name = 'TRPCClientError';
-  if (code !== undefined) Object.assign(error, { data: { code } });
+  const envelopes = code === undefined ? [{}] : [{ data: { code } }, { shape: { data: { code } } }];
+  for (const envelope of envelopes) {
+    const error = new Error(`${sentinel}`);
+    error.name = 'TRPCClientError';
+    Object.assign(error, envelope);
 
-  const reason = describeTranscriptFailure(error);
+    const reason = describeTranscriptFailure(error);
 
-  expect(reason).toBe(expected);
-  expect(reason).not.toContain(sentinel);
+    expect(reason).toBe(expected);
+    expect(reason).not.toContain(sentinel);
+  }
 });

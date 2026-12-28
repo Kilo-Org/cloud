@@ -326,4 +326,53 @@ describe('paid run per-pair settlement (production migrations)', () => {
         .get(runId, 'vendor/x')
     ).toEqual({ n: 0 });
   });
+
+  it('never grades a spawned cancelled callback carrying a trusted stop', async () => {
+    seedRun();
+    const token = 'claim-token-2';
+    sqlite
+      .prepare(
+        `INSERT INTO scheduler_executions
+          (run_id, model, variant, rep, case_id, token, started_at, prompt_revision)
+        VALUES (?, 'vendor/x', '', 0, ?, ?, ?, ?)`
+      )
+      .run(runId, cases[0]!.id, token, 1_700_000_000_000, ACTIVE_MEASUREMENT_REVISION);
+
+    const accepted = await acceptContainerCaseResult(env, {
+      execution: {
+        runId,
+        model: 'vendor/x',
+        variant: '',
+        rep: 0,
+        caseId: cases[0]!.id,
+        token,
+        attemptStartedAt: 1_700_000_000_000,
+      },
+      outcome: {
+        kind: 'cancelled',
+        spawned: true,
+        response: {
+          exitCode: -1,
+          durationMs: 12,
+          stdoutLines: [
+            '{"type":"text","part":{"text":"should never be graded","time":{"end":1}}}',
+          ],
+          stderrTail: '',
+          stop: { reason: 'infra_unavailable', status: 503 },
+        },
+      },
+    });
+
+    expect(accepted).toBe(true);
+    expect(
+      sqlite
+        .prepare('SELECT COUNT(*) AS n FROM pending_decider_outputs WHERE run_id = ?')
+        .get(runId)
+    ).toEqual({ n: 0 });
+    expect(
+      sqlite
+        .prepare('SELECT COUNT(*) AS n FROM case_results WHERE run_id = ? AND model = ?')
+        .get(runId, 'vendor/x')
+    ).toEqual({ n: 0 });
+  });
 });

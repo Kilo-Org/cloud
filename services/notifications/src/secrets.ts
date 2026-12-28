@@ -1,18 +1,21 @@
 import {
-  brokerProofFromEnv,
   SecretUnavailableError,
-  workerSecretsFor,
+  createStsSourceReadMarker,
+  createWorkerBrokerProof,
+  createWorkerSecretReader,
+  secretRefusalLabel,
+  secretsSource as selectSecretsSource,
   type BundleBinding,
-  type SecretsExecutionContext,
   type SecretUnavailableReason,
+  type SecretsSource,
 } from '@kilocode/secrets-client';
 
 export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; WORKER_ENV?: string };
 
-export function stsBrokerProof(env: StsBrokerEnv) {
-  const environment = env.WORKER_ENV === 'development' ? 'development' : 'production';
-  return brokerProofFromEnv(env, 'notifications', environment);
-}
+export const stsBrokerProof = createWorkerBrokerProof<StsBrokerEnv>(
+  'notifications',
+  env => env.WORKER_ENV
+);
 
 /**
  * Every secret Notifications reads, by its manager and STS bundle name (design 4.7), mapped to the
@@ -62,27 +65,25 @@ export type NotificationsSecretsEnv = StsBrokerEnv &
     STS?: BundleBinding;
   };
 
-export type NotificationsSecretsSource = 'secrets-store' | 'sts';
+export type NotificationsSecretsSource = SecretsSource;
 
 /** The source as a fixed log label: an unsupported environment is `invalid`, never its text. */
 export type SecretsSourceLabel = NotificationsSecretsSource | 'invalid';
 
-/** The source `WORKER_ENV` fixes, or `undefined` for an environment this Worker does not run in. */
+/**
+ * The source `WORKER_ENV` fixes, or `undefined` for an environment this Worker does not run in.
+ * Delegates to the shared selector once `WORKER_ENV` is present so a Worker without an
+ * environment selector still refuses even when `SECRETS_SOURCE` is set.
+ */
 export function secretsSource(
   env: Pick<NotificationsSecretsEnv, 'WORKER_ENV' | 'SECRETS_SOURCE'>
 ): NotificationsSecretsSource | undefined {
-  switch (env.WORKER_ENV) {
-    case 'production':
-      return 'sts';
-    case 'development':
-      return env.SECRETS_SOURCE === 'sts' ? 'sts' : 'secrets-store';
-    default:
-      return undefined;
-  }
+  if (env.WORKER_ENV === undefined) return undefined;
+  return selectSecretsSource(env);
 }
 
 export function secretsSourceLabel(
-  env: Pick<NotificationsSecretsEnv, 'WORKER_ENV'>
+  env: Pick<NotificationsSecretsEnv, 'WORKER_ENV' | 'SECRETS_SOURCE'>
 ): SecretsSourceLabel {
   return secretsSource(env) ?? 'invalid';
 }
@@ -90,13 +91,9 @@ export function secretsSourceLabel(
 /** The fixed event the first non-empty value production serves in an isolate logs, once. */
 export const STS_SOURCE_READ_EVENT = 'notifications_secret_source_read';
 
-let stsReadLogged = false;
-
-function logStsReadOnce(value: string): void {
-  if (stsReadLogged || value === '') return;
-  stsReadLogged = true;
-  console.log(STS_SOURCE_READ_EVENT, { source: 'sts' });
-}
+const stsReadMarker = createStsSourceReadMarker(() =>
+  console.log(STS_SOURCE_READ_EVENT, { source: 'sts' })
+);
 
 /**
  * Reads one secret from the source `WORKER_ENV` fixes and returns it as stored, empty included, so
@@ -105,36 +102,28 @@ function logStsReadOnce(value: string): void {
  * that invocation's `waitUntil`. The legacy internal secret is a Secrets Store value only: outside
  * production it reads its binding, and in production the read refuses because no policy grants it.
  */
-export async function readNotificationsSecret(
-  env: NotificationsSecretsEnv,
-  name: NotificationsSecretName,
-  ctx: SecretsExecutionContext
-): Promise<string> {
-  const source = secretsSource(env);
-  if (source === undefined) {
-    throw new Error('WORKER_ENV must be "production" or "development"');
-  }
-  if (source === 'secrets-store') return readSecretsStoreSecret(env, name);
-  if (name === LEGACY_INTERNAL_API_SECRET) {
-    throw new SecretUnavailableError('not_granted', { secretName: name });
-  }
-  const secrets = workerSecretsFor(env.STS, { brokerProof: stsBrokerProof(env) });
-  const value = await secrets.get(name, ctx);
-  logStsReadOnce(value);
-  return value;
-}
-
-async function readSecretsStoreSecret(
-  env: SecretsStoreBindings,
-  name: NotificationsSecretName
-): Promise<string> {
-  const bindingName = storeBindingOf(name);
-  const binding = env[bindingName];
-  if (binding === undefined) {
-    throw new Error(`${bindingName} Secrets Store binding is missing`);
-  }
-  return binding.get();
-}
+export const readNotificationsSecret = createWorkerSecretReader<
+  NotificationsSecretsEnv,
+  NotificationsSecretName
+>({
+  source: secretsSource,
+  unsupportedSourceMessage: 'WORKER_ENV must be "production" or "development"',
+  bindingName: storeBindingOf,
+  brokerProof: stsBrokerProof,
+  readLegacy: async (env, bindingName) => {
+    const binding = env[bindingName as SecretsStoreBindingName];
+    if (binding === undefined) {
+      throw new Error(`${bindingName} Secrets Store binding is missing`);
+    }
+    return binding.get();
+  },
+  refuseSts: name => {
+    if (name === LEGACY_INTERNAL_API_SECRET) {
+      throw new SecretUnavailableError('not_granted', { secretName: name });
+    }
+  },
+  onStsValue: value => stsReadMarker.record(value),
+});
 
 /** The inbound credential checks, as fixed log labels. `v1_other` is any other `/v1/*` path. */
 export type GuardRoute =
@@ -152,13 +141,6 @@ export type SecretRefusal =
   | 'empty'
   | 'read_failed';
 
-const CLIENT_REASONS: Record<SecretUnavailableReason, SecretRefusal> = {
-  missing: 'missing',
-  not_granted: 'not_granted',
-  denied: 'denied',
-  unavailable: 'unavailable',
-};
-
 /** The fixed reason a `readNotificationsSecret` call for `name` under `env` failed with `error`. */
 export function secretRefusal(
   env: NotificationsSecretsEnv,
@@ -166,12 +148,9 @@ export function secretRefusal(
   error: unknown
 ): SecretRefusal {
   const source = secretsSource(env);
-  if (source === undefined) return 'unsupported_environment';
-  const binding = source === 'sts' ? env.STS : env[storeBindingOf(name)];
-  if (binding === undefined) return 'binding_missing';
-  return error instanceof SecretUnavailableError && Object.hasOwn(CLIENT_REASONS, error.reason)
-    ? CLIENT_REASONS[error.reason]
-    : 'read_failed';
+  const binding =
+    source === undefined ? undefined : source === 'sts' ? env.STS : env[storeBindingOf(name)];
+  return secretRefusalLabel(source, binding !== undefined, error);
 }
 
 type GuardLabels = {

@@ -449,6 +449,28 @@ describe('AgentPermissionsEditor', () => {
     expect(builtin?.getAttribute('data-state')).toBe('inactive');
   });
 
+  it('keeps restrict-only and All OS guidance visible across the visual policy tabs', async () => {
+    const { container } = await mountEditor({ schemaVersion: 2, view: 'rules', document });
+    const guidance = () =>
+      container.querySelector('[aria-label="How organization permissions combine"]');
+
+    expect(guidance()?.textContent).toContain(
+      'Allow only means the organization does not restrict the action. It does not force execution: local, MDM, sandbox, hard-agent or another managed layer may still ask or deny.'
+    );
+    expect(guidance()?.textContent).toContain(
+      'All OS is the baseline. Matching Linux, macOS or Windows rules are added to it. An OS-specific Allow cannot relax an All OS Ask or Deny.'
+    );
+
+    click(button(container, 'MCP & Custom'));
+    expect(guidance()?.textContent).toContain('All OS is the baseline.');
+
+    click(button(container, 'JSON'));
+    expect(guidance()).toBeNull();
+
+    click(button(container, 'Built-in & Shell'));
+    expect(guidance()?.textContent).toContain('It does not force execution');
+  });
+
   it('restores an unfinished visual draft from unchanged JSON but validates edits', async () => {
     const unfinished = {
       mcp_tools: {

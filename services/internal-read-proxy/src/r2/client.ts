@@ -4,6 +4,7 @@ import { withTimeoutSignal } from '@kilocode/worker-utils';
 import {
   INTERNAL_READ_PROXY_R2_BUCKETS,
   INTERNAL_READ_PROXY_R2_DEFAULT_GET_LENGTH,
+  INTERNAL_READ_PROXY_R2_DEFAULT_LIST_LIMIT,
   isInternalReadProxyR2RestrictedBucket,
   type InternalReadProxyR2Bucket,
   type InternalReadProxyR2GetRequest,
@@ -16,7 +17,7 @@ import {
   type InternalReadProxyServiceError,
 } from '@kilocode/sts-contracts';
 import { AwsClient } from 'aws4fetch';
-import type { Env } from '../env';
+import { CF_ACCOUNT_ID, type Env } from '../env';
 import type { RouteConnectionRefusal } from '../routes';
 import {
   UPSTREAM_UNAVAILABLE,
@@ -27,12 +28,11 @@ import {
 import { parseR2ListXml } from './list-xml';
 
 const ORIGINS = {
-  default: 'https://e115e769bcdd4c3d66af59d3332cb394.r2.cloudflarestorage.com',
-  eu: 'https://e115e769bcdd4c3d66af59d3332cb394.eu.r2.cloudflarestorage.com',
+  default: `https://${CF_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+  eu: `https://${CF_ACCOUNT_ID}.eu.r2.cloudflarestorage.com`,
 };
 const MAX_UPSTREAM_TIMEOUT_MS = 15_000;
 export const MAX_R2_LIST_BYTES = 2 * 1024 * 1024;
-export const DEFAULT_R2_LIST_LIMIT = 1000;
 const DEFAULT_CONTENT_TYPE = 'application/octet-stream';
 const RANGE_NOT_SATISFIABLE = {
   status: 'invalid_request',
@@ -199,7 +199,7 @@ export class R2Client {
     }
     const start = Date.now();
     const url = new URL(this.bucketUrl);
-    const limit = body.limit ?? DEFAULT_R2_LIST_LIMIT;
+    const limit = body.limit ?? INTERNAL_READ_PROXY_R2_DEFAULT_LIST_LIMIT;
     url.searchParams.set('list-type', '2');
     url.searchParams.set('max-keys', String(limit));
     if (body.prefix !== undefined) url.searchParams.set('prefix', body.prefix);

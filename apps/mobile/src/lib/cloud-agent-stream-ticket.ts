@@ -1,20 +1,16 @@
-import { z } from 'zod';
+import {
+  buildStreamTicketRequestBody,
+  CLOUD_AGENT_STREAM_TICKET_PATH,
+  parseStreamTicketResponse,
+  readStreamTicketRefusalMessage,
+  StreamTicketResponseSchema,
+} from '@kilocode/cloud-agent-sdk';
 
 import { kiloApiAccessToken } from '@/lib/auth/uts-api';
 import { CLOUD_AGENT_SESSIONS_READ_SCOPE } from '@/lib/auth/uts-config';
 import { API_BASE_URL } from '@/lib/config';
 
-/**
- * Wire contract for the cloud-agent stream-ticket endpoint. `expiresAt` is the
- * Unix-epoch number `signStreamTicket` returns. All fields are optional here;
- * the required-field check in `fetchCloudAgentStreamTicket` rejects an
- * otherwise-valid object missing `ticket` or `expiresAt`.
- */
-export const StreamTicketResponseSchema = z.object({
-  ticket: z.string().optional(),
-  expiresAt: z.number().optional(),
-  error: z.string().optional(),
-});
+export { StreamTicketResponseSchema };
 
 /**
  * The stream-ticket route refused the request with an HTTP status.
@@ -38,26 +34,8 @@ export class StreamTicketHttpError extends Error {
 export type FetchStreamTicketOptions = { signal?: AbortSignal };
 
 /**
- * The `error` field of a refused response, when its body happens to be the
- * documented object.
- *
- * The status is what a caller classifies on, so the body never decides whether
- * the status reaches it: a proxy's HTML page, an empty body, or any other
- * non-object JSON only costs the specific message, never the status.
- */
-async function readRefusalMessage(response: Response): Promise<string | undefined> {
-  try {
-    const parsed = StreamTicketResponseSchema.safeParse(await response.json());
-    return parsed.success ? parsed.data.error : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * POST the cloud-agent stream ticket. The single source of truth for the
- * route, headers, body, and response contract, shared by the session manager
- * (`getTicket`) and the review spectator stream.
+ * POST the cloud-agent stream ticket. The route, headers, body, and response
+ * contract come from the shared SDK; mobile adds its UTS bearer header.
  */
 export async function fetchCloudAgentStreamTicket(
   sessionId: string,
@@ -72,31 +50,28 @@ export async function fetchCloudAgentStreamTicket(
   } catch {
     token = null;
   }
-  const body = {
-    cloudAgentSessionId: sessionId,
-    ...(organizationId ? { organizationId } : {}),
-  };
-  const response = await fetch(`${API_BASE_URL}/api/cloud-agent-next/sessions/stream-ticket`, {
+  const response = await fetch(`${API_BASE_URL}${CLOUD_AGENT_STREAM_TICKET_PATH}`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       ...(token === null ? {} : { Authorization: `Bearer ${token}` }),
     },
-    body: JSON.stringify(body),
+    body: JSON.stringify(buildStreamTicketRequestBody(sessionId, organizationId)),
     ...(options?.signal ? { signal: options.signal } : {}),
   });
   if (!response.ok) {
     throw new StreamTicketHttpError(
       response.status,
-      (await readRefusalMessage(response)) ?? 'Failed to get stream ticket'
+      (await readStreamTicketRefusalMessage(response)) ?? 'Failed to get stream ticket'
     );
   }
-  const data = StreamTicketResponseSchema.parse(await response.json());
-  if (!data.ticket) {
-    throw new Error('Missing ticket in stream-ticket response');
+  const parsed = parseStreamTicketResponse(await response.json());
+  if (!parsed.ok) {
+    throw new Error(
+      parsed.reason === 'ticket'
+        ? 'Missing ticket in stream-ticket response'
+        : 'Missing expiresAt in stream-ticket response'
+    );
   }
-  if (data.expiresAt === undefined) {
-    throw new Error('Missing expiresAt in stream-ticket response');
-  }
-  return { ticket: data.ticket, expiresAt: data.expiresAt };
+  return { ticket: parsed.ticket, expiresAt: parsed.expiresAt };
 }

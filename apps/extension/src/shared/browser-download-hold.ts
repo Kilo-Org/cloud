@@ -20,41 +20,68 @@
  * - `byExtensionId` set: another extension's download, or this extension's own
  *   `chrome.downloads.download` call. Never an agent click: pass.
  * - No agent tab registered: nothing the agent could have started. Pass.
- * - A CDP announcement (`Browser.downloadWillBegin`) already names the file on
- *   an agent tab: owned by that tab, whichever way the referrer points.
+ * - A CDP announcement (`Browser.downloadWillBegin`) names the file on an agent
+ *   tab, whether it arrives before or after its item: owned by that tab,
+ *   whichever way the referrer points. A late announcement naming a download
+ *   the tab already settled is that download's own event and is swallowed.
  * - A referrer naming an agent tab's page, or an agent tab's origin (a
  *   cross-origin attachment's referrer is origin-only): owned, fail closed.
- * - An empty referrer, which any page that sets `no-referrer` produces: wait
- *   {@link ATTRIBUTION_WAIT_MS} for an announcement, then pass if none came.
+ * - An empty referrer with a live navigation expectation on an agent tab
+ *   (`tabByNavigation`) matching the item's page, or the newest live
+ *   expectation when no url matches: owned, fail closed.
+ * - An empty referrer without a live expectation, which any page that sets
+ *   `no-referrer` produces: wait {@link ATTRIBUTION_WAIT_MS} for an announcement,
+ *   then pass if none came.
  * - A referrer naming no agent tab: another page's download. Pass.
  */
+import { z } from 'zod';
 
-/** The step a download belongs to: the exact binding a step token is issued against. */
-export interface DownloadStep {
-  readonly argumentHash: string;
-  /** How a report names the step: `click on 'Download report'`, `navigation to https://…`. */
-  readonly description: string;
-  /** The element the gate classified this step on, when it classified one: an approval for its file binds it too. */
-  readonly element?: string | undefined;
-  /** The noun a report tells the model to repeat: `click`, `navigation`. */
-  readonly noun: string;
-  /**
-   * The origin a refusal names for this step: the origin of the call that ran it, which is what the
-   * model's next call is judged against.
-   */
-  readonly origin: string;
+/** A schema's optional key that the runtime type always carries, as `Value | undefined`. */
+type RequiredUndefined<Shape, Key extends keyof Shape> = Shape extends unknown
+  ? Omit<Shape, Key> & {
+      readonly [Prop in Key]-?: Exclude<Shape[Prop], undefined> | undefined;
+    }
+  : never;
+
+/**
+ * The step a download belongs to: the exact binding a step token is issued against.
+ *
+ * This schema is the single source of truth for both the runtime step and its `storage.session` record.
+ */
+export const downloadStepSchema = z.object({
+  /** SHA-256 digest of the step's canonical arguments, which its step token binds. */
+  argumentHash: z.string(),
   /**
    * The origin the gate bound this step's approval under: the sensitive element's or focused field's
    * own frame origin when the gate classified one. A file approval issued for this step binds it, so
    * the retry carries the binding the gate recomputes.
    */
-  readonly boundOrigin?: string | undefined;
-  readonly session: string;
-  readonly tabId: number;
-  readonly toolName: string;
-}
+  boundOrigin: z.string().optional(),
+  /** How a report names the step: `click on 'Download report'`, `navigation to https://…`. */
+  description: z.string(),
+  /** The element the gate classified this step on, when it classified one: an approval for its file binds it too. */
+  element: z.string().optional(),
+  /** The noun a report tells the model to repeat: `click`, `navigation`. */
+  noun: z.string(),
+  /**
+   * The origin a refusal names for this step: the origin of the call that ran it, which is what the
+   * model's next call is judged against.
+   */
+  origin: z.string(),
+  session: z.string(),
+  tabId: z.number(),
+  toolName: z.string(),
+  /** CLI-compatible FNV-1a wire hash for `step.argumentsHash` correlation on late refusals. */
+  wireArgumentHash: z.string().optional(),
+});
 
-/** The browser announced a download on an agent tab, before its item existed. */
+export type DownloadStep = Readonly<z.infer<typeof downloadStepSchema>>;
+
+/**
+ * The browser announced a download on an agent tab. It may arrive before or after
+ * its item; a late announcement naming a download the tab already settled is
+ * recognized as that download's own event and swallowed.
+ */
 export interface DownloadHoldAnnouncement {
   /** Chrome's own identity for the download, when the announcement carries one. */
   readonly guid?: string;
@@ -79,18 +106,22 @@ export interface DownloadHoldItem {
   readonly url?: string;
 }
 
-/** One download a session still owes the model an answer for. */
-export interface DownloadHoldReport {
-  readonly filename: string;
+/** One download a session still owes the model an answer for: the runtime shape and its record schema. */
+export const downloadHoldReportSchema = z.object({
+  filename: z.string(),
   /** The browser may have saved it: a refusal must never read as "nothing was written". */
-  readonly kept: boolean;
+  kept: z.boolean(),
   /** When the hold decided it, so a call can tell its own refusal from an earlier call's. */
-  readonly since: number;
-  readonly step: DownloadStep | undefined;
-  readonly tabId: number;
+  since: z.number(),
+  step: downloadStepSchema.optional(),
+  tabId: z.number(),
   /** The url the browser named it by, so the approval the report asks for names the same file. */
-  readonly url: string | undefined;
-}
+  url: z.string().optional(),
+});
+
+export type DownloadHoldReport = Readonly<
+  RequiredUndefined<z.infer<typeof downloadHoldReportSchema>, 'step' | 'url'>
+>;
 
 /**
  * What an approval buys. The approval covers one file alone, so a second
@@ -101,39 +132,41 @@ export interface DownloadHoldReport {
  * human approved. Every other scheme (`blob:`, `data:`) gets a fresh url per
  * click, so it is identified by its scheme and file name.
  */
-export type DownloadTarget =
-  | {
-      readonly kind: 'scheme';
-      readonly name?: string | undefined;
-      readonly scheme: string;
-    }
-  | { readonly kind: 'url'; readonly page?: string | undefined; readonly url: string }
+export const downloadTargetSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('scheme'), name: z.string().optional(), scheme: z.string() }),
+  z.object({ kind: z.literal('url'), page: z.string().optional(), url: z.string() }),
   /** One url alone, never its page: a refusal whose own file is unknown arms only the file the browser named. */
-  | { readonly kind: 'exact'; readonly url: string };
+  z.object({ kind: z.literal('exact'), url: z.string() }),
+]);
+
+export type DownloadTarget = Readonly<z.infer<typeof downloadTargetSchema>>;
 
 /**
  * A session's approval. `armed` while its token lives — a human may take a
  * minute to answer — and `spent` once the one file it bought has landed, which
  * is what refuses a second file from the same gesture.
  */
-export type ApprovalNeed =
-  | {
-      readonly expiresAt: number;
-      readonly kind: 'armed';
-      readonly session: string;
-      readonly step: DownloadStep | undefined;
-      readonly tabId: number;
-      readonly target: DownloadTarget;
-    }
-  | {
-      readonly filename: string;
-      readonly itemId: number;
-      readonly kind: 'spent';
-      readonly session: string;
-      readonly step: DownloadStep | undefined;
-      readonly tabId: number;
-      readonly target: DownloadTarget;
-    };
+export const approvalNeedSchema = z.discriminatedUnion('kind', [
+  z.object({
+    expiresAt: z.number(),
+    kind: z.literal('armed'),
+    session: z.string(),
+    step: downloadStepSchema.optional(),
+    tabId: z.number(),
+    target: downloadTargetSchema,
+  }),
+  z.object({
+    filename: z.string(),
+    itemId: z.number(),
+    kind: z.literal('spent'),
+    session: z.string(),
+    step: downloadStepSchema.optional(),
+    tabId: z.number(),
+    target: downloadTargetSchema,
+  }),
+]);
+
+export type ApprovalNeed = Readonly<RequiredUndefined<z.infer<typeof approvalNeedSchema>, 'step'>>;
 
 /** Why the hold cannot prove a file is gone: the report then says it may have been saved. */
 export type EscapedReason = 'cancel-failed' | 'complete' | 'unobserved';
@@ -198,15 +231,19 @@ export type TrackedDownload =
 /** What the listener answers Chrome: `suggest` exactly once, and whether the answer is deferred. */
 export type SuggestFilename = (override?: { readonly filename?: string }) => void;
 
-/** One agent tab the hold may attribute a download to. */
-export interface DownloadHoldTab {
+/** One agent tab the hold may attribute a download to: the runtime shape and its record schema. */
+export const downloadHoldTabSchema = z.object({
   /** The page it is on, for the referrer comparison. */
-  readonly page: string;
-  readonly session: string;
+  page: z.string(),
+  session: z.string(),
   /** The download-capable step that last ran on it: what a refusal names and its token binds. */
-  readonly step: DownloadStep | undefined;
-  readonly tabId: number;
-}
+  step: downloadStepSchema.optional(),
+  tabId: z.number(),
+});
+
+export type DownloadHoldTab = Readonly<
+  RequiredUndefined<z.infer<typeof downloadHoldTabSchema>, 'step'>
+>;
 
 /**
  * What a call has seen of a download, as one state rather than a pair of flags.
@@ -240,13 +277,15 @@ export interface SettleWindow {
 }
 
 export interface DownloadHold {
-  /** The browser announced a download on an agent tab, before its item existed. */
+  /** The browser announced a download on an agent tab; it may arrive before or after its item. */
   readonly announce: (download: DownloadHoldAnnouncement) => void;
   /** Arms the need a redeemed step token carries, replacing the session's earlier one. */
   readonly arm: (need: ApprovalNeed) => void;
   readonly closeSession: (session: string) => void;
   /** The reports this session owes, drained: a refused file is named once, on the session's next call. */
   readonly drain: (session: string) => readonly DownloadHoldReport[];
+  /** Waits for hydration and every mirror write queued so far to settle, when the hold persists one. */
+  readonly flush?: () => Promise<void>;
   /** The permanent `onDeterminingFilename` listener, as Chrome calls it. */
   readonly handle: (item: DownloadHoldItem, suggest: SuggestFilename) => boolean;
   /** The session's live approval: `armed` until a download spends it, `spent` for good. */
@@ -257,7 +296,11 @@ export interface DownloadHold {
    * no sign answers after the short grace; a signed one waits for its item.
    */
   readonly settle: (session: string, window: SettleWindow) => Promise<DownloadSettle>;
-  /** Registers an agent tab, or refreshes its page and step; `undefined` forgets it. */
+  /**
+   * Registers an agent tab, or refreshes its page and step. `{ detach: tabId }`
+   * forgets the tab and clears its announcements, settled files, and navigation
+   * expectation.
+   */
   readonly tab: (input: DownloadHoldTab | { readonly detach: number }) => void;
   /**
    * Records the navigation a call is about to send on its tab, before it is sent:
@@ -284,8 +327,8 @@ export const TRIPWIRE_MS = 1500;
 export const SETTLE_QUIET_MS = 400;
 
 /**
- * How long a settle that entered with no sign keeps listening for one: measured on real Chrome, a click's
- * `downloadWillBegin` landed at most 25 ms after the tool answered, so a grace measured from the call start misses it.
+ * Retained for callers that import it; settle grace is configured through
+ * `SettleWindow.graceMs` rather than this constant.
  */
 export const DOWNLOAD_SIGN_GRACE_MS = 30;
 
@@ -328,6 +371,9 @@ const isOriginOnly = (url: string | undefined): boolean => {
   }
 };
 
+/** What separates a downloaded file's path from its name: Windows reports backslashes, and a path is never shown. */
+export const DOWNLOAD_PATH_SEPARATOR = /[/\\]/u;
+
 /** The file name a url asks for: its path's last non-empty segment, decoded. */
 const requestedName = (url: string | undefined): string | undefined => {
   try {
@@ -362,7 +408,7 @@ const nameOfItem = (
   const fromItem =
     item.filename === undefined || item.filename === ''
       ? undefined
-      : item.filename.split('/').findLast(segment => segment !== '');
+      : item.filename.split(DOWNLOAD_PATH_SEPARATOR).findLast(segment => segment !== '');
   const candidate =
     announcement?.suggestedFilename ??
     fromItem ??
@@ -408,7 +454,15 @@ type Attribution =
   | { readonly kind: 'wait' };
 
 /** One announcement waiting for the item that claims it: `claimed` flips once an item takes it. */
-type OpenAnnouncement = DownloadHoldAnnouncement & { claimed: boolean };
+type OpenAnnouncement = DownloadHoldAnnouncement & {
+  claimed: boolean;
+  readonly startedAt: number;
+  /**
+   * A file the tab settled already took this announcement as its own late event. It can be a repeat's instead, and
+   * a repeat that hides its referrer has no other tie to the tab, so for a moment the repeat's item can claim it.
+   */
+  readonly swallowed: boolean;
+};
 
 /**
  * A file this hold already decided on a tab, remembered by the download it was. Chrome raises
@@ -419,6 +473,8 @@ type OpenAnnouncement = DownloadHoldAnnouncement & { claimed: boolean };
  * click, and a page that regenerates its link (`?click=2`) is a second download of a file the hold has not decided.
  */
 interface SettledFile {
+  /** Chrome's identity for the download, once an announcement named it: another guid is another download. */
+  readonly guid?: string | undefined;
   /** The url the browser named for the item, exactly: the one identity an announcement and an item share. */
   readonly url: string;
   /** When the hold decided it, so only an announcement that arrives afterwards can be that late arrival. */
@@ -504,7 +560,7 @@ export const createDownloadHold = ({
       ? `${String(download.tabId)}|${download.url ?? ''}`
       : `guid:${download.guid}`;
 
-  /** Queues one report, once: the same file is never named twice. */
+  /** Queues one report, once: the same file is never named twice, but one that may be saved is never read as stopped. */
   const report = (state: TrackedDownload): void => {
     const { session } = state.need;
     const existing = owed.get(session) ?? [];
@@ -517,11 +573,15 @@ export const createDownloadHold = ({
       url: state.url,
     };
 
-    if (existing.some(entry => entry.filename === next.filename && entry.tabId === next.tabId)) {
+    const queued = existing.find(
+      entry => entry.filename === next.filename && entry.tabId === next.tabId
+    );
+
+    if (queued !== undefined && (queued.kept || !next.kept)) {
       return;
     }
 
-    owed.set(session, [...existing, next]);
+    owed.set(session, [...existing.filter(entry => entry !== queued), next]);
     onReport?.(next, session);
   };
 
@@ -531,29 +591,55 @@ export const createDownloadHold = ({
    * name is not enough — a page that downloads `report.txt` twice has two files — and the page is not either, since
    * a page that regenerates its link downloads a different file the hold has not decided.
    */
-  const noteSettled = (tabId: number, url: string | undefined, since: number): void => {
-    if (url === undefined || url === '') {
+  const noteSettled = (tabId: number, file: SettledFile): void => {
+    if (file.url === '') {
       return;
     }
 
     const live = (settledFiles.get(tabId) ?? []).filter(
-      entry => entry.since + ANNOUNCEMENT_TTL_MS >= since
+      entry => entry.since + ANNOUNCEMENT_TTL_MS >= file.since
     );
 
-    settledFiles.set(tabId, [...live, { since, url }]);
+    settledFiles.set(tabId, [...live, file]);
   };
 
   /**
    * Whether this announcement names a download the tab settled already. The ordering says nothing: the browser
    * raises `downloadWillBegin` before the item while the response is in flight and after it when the response only
-   * becomes a file later, and either way the announcement is that settled download's own event.
+   * becomes a file later, and either way the announcement is that settled download's own event. A file settled before
+   * its announcement has no guid yet, so the first announcement of its url claims it; any other guid is a repeat
+   * download of the same url, which is a new file to decide.
    */
-  const isSettled = (tabId: number, url: string | undefined, at: number): boolean =>
-    url !== undefined &&
-    url !== '' &&
-    (settledFiles.get(tabId) ?? []).some(
-      entry => entry.url === url && Math.abs(at - entry.since) <= ANNOUNCEMENT_TTL_MS
+  const isSettled = (
+    download: DownloadHoldAnnouncement & { readonly startedAt: number }
+  ): boolean => {
+    const { startedAt, tabId } = download;
+    const guid = download.guid === '' ? undefined : download.guid;
+    const files = settledFiles.get(tabId) ?? [];
+    const near = files.filter(
+      entry =>
+        entry.url === download.url && Math.abs(startedAt - entry.since) <= ANNOUNCEMENT_TTL_MS
     );
+
+    if (guid === undefined || near.some(entry => entry.guid === guid)) {
+      return near.length > 0;
+    }
+
+    const unnamed = near.find(entry => entry.guid === undefined);
+
+    if (unnamed === undefined) {
+      return false;
+    }
+
+    const named: SettledFile = { guid, since: unnamed.since, url: unnamed.url };
+
+    settledFiles.set(
+      tabId,
+      files.map(entry => (entry === unnamed ? named : entry))
+    );
+
+    return true;
+  };
 
   /** The session's approval, dropped once its token's own lifetime is over. */
   const needOf = (session: string): ApprovalNeed | undefined => {
@@ -576,7 +662,7 @@ export const createDownloadHold = ({
   /** Forgets announcements past their window: an item that lands later opens a fresh decision. */
   const pruneAnnouncements = (at: number): void => {
     for (const [tabId, list] of announcements) {
-      const live = list.filter(entry => (entry.startedAt ?? 0) + ANNOUNCEMENT_TTL_MS >= at);
+      const live = list.filter(entry => entry.startedAt + ANNOUNCEMENT_TTL_MS >= at);
 
       if (live.length === 0) {
         announcements.delete(tabId);
@@ -586,17 +672,34 @@ export const createDownloadHold = ({
     }
   };
 
-  const announcementMatches = (entry: DownloadHoldAnnouncement, url: string | undefined): boolean =>
-    url === undefined ||
-    entry.url === undefined ||
-    entry.url === url ||
-    pageOf(entry.url) === pageOf(url);
+  /**
+   * Whether an item of this url can claim the announcement. A swallowed one waits for its exact url, and only as long
+   * as an announcement waits for its item. No tripwire follows it: with no item in that time it was the settled
+   * file's own event, and that file is reported already.
+   */
+  const claimable = (entry: OpenAnnouncement, url: string | undefined): boolean => {
+    if (entry.claimed) {
+      return false;
+    }
+
+    if (entry.swallowed) {
+      return url !== undefined && entry.url === url && now() - entry.startedAt <= TRIPWIRE_MS;
+    }
+
+    return (
+      url === undefined ||
+      entry.url === undefined ||
+      entry.url === url ||
+      pageOf(entry.url) === pageOf(url)
+    );
+  };
 
   /** The announcement this item claims, marked claimed: the strongest attribution there is. */
-  const claim = (item: DownloadHoldItem, tabId: number): DownloadHoldAnnouncement | undefined => {
-    const list = announcements.get(tabId);
+  const claim = (item: DownloadHoldItem, tabId: number): OpenAnnouncement | undefined => {
     const url = item.url === undefined || item.url === '' ? undefined : item.url;
-    const found = list?.findLast(entry => !entry.claimed && announcementMatches(entry, url));
+    const open = (announcements.get(tabId) ?? []).filter(entry => claimable(entry, url));
+    // The tripwire watches an announcement of its own, so that one goes before a swallowed one.
+    const found = open.findLast(entry => !entry.swallowed) ?? open.at(-1);
 
     if (found !== undefined) {
       found.claimed = true;
@@ -673,10 +776,32 @@ export const createDownloadHold = ({
     return pageOf(item.referrer) === undefined ? newest?.[0] : undefined;
   };
 
+  /** The tab of an announcement that matches. A swallowed one can be another file's own event, so any tab's live one goes first. */
+  const tabAnnouncing = (
+    matches: (entry: OpenAnnouncement, tabId: number) => boolean
+  ): number | undefined => {
+    let swallowedBy: number | undefined = undefined;
+
+    for (const [tabId, list] of announcements) {
+      for (const entry of list) {
+        if (matches(entry, tabId)) {
+          if (!entry.swallowed) {
+            return tabId;
+          }
+
+          swallowedBy ??= tabId;
+        }
+      }
+    }
+
+    return swallowedBy;
+  };
+
   /**
    * The agent tab whose unclaimed announcement already named this item's url. Only a url the announcement carries
    * counts: an announcement with none would otherwise claim the next item on any tab, and a user's own file would be
-   * cancelled and reported as the agent's.
+   * cancelled and reported as the agent's. A swallowed one can be a settled file's own event, so it only ties an item
+   * that has no referrer to name its page.
    */
   const tabByAnnouncement = (item: DownloadHoldItem): number | undefined => {
     const url = item.url === undefined || item.url === '' ? undefined : item.url;
@@ -685,13 +810,15 @@ export const createDownloadHold = ({
       return undefined;
     }
 
-    for (const [tabId, list] of announcements) {
-      if (tabs.has(tabId) && list.some(entry => !entry.claimed && entry.url === url)) {
-        return tabId;
-      }
-    }
+    const referred = pageOf(item.referrer) !== undefined;
 
-    return undefined;
+    return tabAnnouncing(
+      (entry, tabId) =>
+        tabs.has(tabId) &&
+        entry.url === url &&
+        claimable(entry, url) &&
+        !(referred && entry.swallowed)
+    );
   };
 
   const classify = (item: DownloadHoldItem): Attribution => {
@@ -717,10 +844,10 @@ export const createDownloadHold = ({
       // announcement, which Chrome sends a millisecond before the item, is the only tie left —
       // And a navigation this runtime itself sent is the other: the browser reports neither a
       // referrer nor an announcement for it, so the call's own expectation is the only record.
-      const navigating = tabByNavigation(item, now());
+      const owner = tabByNavigation(item, now());
 
-      if (navigating !== undefined) {
-        return { kind: 'owned', tabId: navigating };
+      if (owner !== undefined) {
+        return { kind: 'owned', tabId: owner };
       }
 
       return { kind: 'wait' };
@@ -895,10 +1022,10 @@ export const createDownloadHold = ({
     const until = now() + ATTRIBUTION_WAIT_MS;
 
     for (;;) {
-      for (const [tabId, list] of announcements) {
-        if (list.some(entry => !entry.claimed && announcementMatches(entry, url))) {
-          return tabId;
-        }
+      const tabId = tabAnnouncing(entry => claimable(entry, url));
+
+      if (tabId !== undefined) {
+        return tabId;
       }
 
       const remaining = until - now();
@@ -947,7 +1074,17 @@ export const createDownloadHold = ({
 
     // Remember the file as decided before the async cancel below: the browser can announce the very same
     // download while the cancel is still in flight, and that announcement is this item's own event.
-    noteSettled(state.tabId, state.url, state.since);
+    if (state.url !== undefined) {
+      noteSettled(state.tabId, {
+        // A swallowed announcement already names another settled file, so this one still takes its own.
+        guid:
+          announcement?.swallowed === true || announcement?.guid === ''
+            ? undefined
+            : announcement?.guid,
+        since: state.since,
+        url: state.url,
+      });
+    }
     tracked.set(item.id, state);
     wakeWaiters(settleWaiters);
 
@@ -1028,7 +1165,7 @@ export const createDownloadHold = ({
       const session = tabs.get(download.tabId)?.session;
       const open = announcements
         .get(download.tabId)
-        ?.some(entry => !entry.claimed && announcementKey(entry) === key);
+        ?.some(entry => !entry.claimed && !entry.swallowed && announcementKey(entry) === key);
 
       if (session === undefined || open !== true) {
         return;
@@ -1064,15 +1201,13 @@ export const createDownloadHold = ({
       const list = announcements.get(download.tabId);
       // A browser that names no time still named the file now: without a stamp the pruner
       // Would take it for an ancient announcement and drop it before its item could claim it.
-      const entry = { ...download, claimed: false, startedAt: download.startedAt ?? now() };
-
+      const startedAt = download.startedAt ?? now();
       // Chrome names an attachment's download before its item while the response is in flight, and after it when the
       // Response only becomes a file later. An announcement that names a download this tab already settled is that
       // download's own event: it is nothing to watch, and the tripwire must not report a file the hold already
       // answered for. The url decides it exactly; a page that downloads the same name again is a new download.
-      if (isSettled(download.tabId, download.url, entry.startedAt)) {
-        return;
-      }
+      const swallowed = isSettled({ ...download, startedAt });
+      const entry: OpenAnnouncement = { ...download, claimed: false, startedAt, swallowed };
 
       // An announcement only says where a click's file is going: the item is the only
       // thing decided, so an announcement never spends a need by itself.
@@ -1083,8 +1218,11 @@ export const createDownloadHold = ({
       }
 
       wakeWaiters(announcementWaiters);
-      wakeWaiters(settleWaiters);
-      watch(entry);
+
+      if (!swallowed) {
+        wakeWaiters(settleWaiters);
+        watch(entry);
+      }
     },
     arm: need => {
       needs.set(need.session, need);

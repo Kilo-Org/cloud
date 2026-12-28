@@ -65,6 +65,16 @@ it('rejects personal attribution issuance because the reader requires organizati
 });
 
 describe('UTS issuer', () => {
+  it('rejects oversized JSON without checking the session or minting a token', async () => {
+    const response = await POST(
+      request(' '.repeat(1024) + '{"scope":"kilo-api:notifications.read"}')
+    );
+
+    expect(response.status).toBe(413);
+    expect(mockGetUserFromAuth).not.toHaveBeenCalled();
+    expect(mintFromRequestSession).not.toHaveBeenCalled();
+  });
+
   it.each(['kilo-api:notifications.read', 'kilo-api:auto-routing.write', 'kilo-gateway:inference'])(
     'mints exactly %s with no organization and no legacy signer',
     async scope => {
@@ -72,6 +82,7 @@ describe('UTS issuer', () => {
         request(JSON.stringify({ scope }), { cookie: 'kilo-web-authority=abc' })
       );
       expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('no-store');
       expect(await response.json()).toEqual({ token: 'uts-token', expiresAt: 'expiry', scope });
       expect(mintFromRequestSession).toHaveBeenCalledWith({
         session: utsBrowserSession,

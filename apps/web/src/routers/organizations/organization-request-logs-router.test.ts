@@ -3,7 +3,8 @@ import { provisionEnkryptUsagePartitions } from '@/lib/usage-partitions';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
+import { readRequestLogMetadata } from '@/lib/request-logs/request-log-queries';
 import {
   type Organization,
   type User,
@@ -45,6 +46,16 @@ import {
 import { eq, inArray } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { REQUEST_LOGS_LIMIT } from '@/lib/request-logs/filters';
+
+jest.mock('@/lib/request-logs/request-log-queries', () => {
+  const actual = jest.requireActual<{
+    readRequestLogMetadata: typeof readRequestLogMetadata;
+  }>('@/lib/request-logs/request-log-queries');
+  return {
+    ...actual,
+    readRequestLogMetadata: jest.fn((usageId: string) => actual.readRequestLogMetadata(usageId)),
+  };
+});
 
 type UsageInsert = typeof microdollar_usage.$inferInsert;
 type MetadataInsert = typeof microdollar_usage_metadata.$inferInsert;
@@ -1466,13 +1477,29 @@ describe('organizations.requestLogs trpc router', () => {
       await db.insert(microdollar_usage).values(usage);
 
       const caller = await createCallerForUser(owner.id);
-      for (const requestId of [otherOrgCall.microdollar_usage_id, usage.id]) {
-        await expect(
-          caller.organizations.requestLogs.getEnkryptRequestDetails({
-            organizationId: organization.id,
-            requestId,
-          })
-        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      const originalSelect = readDb.select.bind(readDb);
+      const isInferenceUsageSelect = (fields: unknown): boolean =>
+        fields !== null && typeof fields === 'object' && 'inference_provider' in fields;
+      let inferenceUsageSelects = 0;
+      const selectSpy = jest.spyOn(readDb, 'select').mockImplementation((fields?: unknown) => {
+        if (isInferenceUsageSelect(fields)) inferenceUsageSelects++;
+        return Reflect.apply(originalSelect, readDb, fields === undefined ? [] : [fields]);
+      });
+      const metadataMock = jest.mocked(readRequestLogMetadata);
+      metadataMock.mockClear();
+      try {
+        for (const requestId of [otherOrgCall.microdollar_usage_id, usage.id]) {
+          await expect(
+            caller.organizations.requestLogs.getEnkryptRequestDetails({
+              organizationId: organization.id,
+              requestId,
+            })
+          ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+        }
+        expect(inferenceUsageSelects).toBe(0);
+        expect(metadataMock).not.toHaveBeenCalled();
+      } finally {
+        selectSpy.mockRestore();
       }
     });
 

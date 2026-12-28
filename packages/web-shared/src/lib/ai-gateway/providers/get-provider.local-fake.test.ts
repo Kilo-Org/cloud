@@ -912,9 +912,10 @@ describe('getProvider gateway BYOK routing', () => {
 });
 
 const TEST_PROVIDER_LISTING: DirectByokProviderListing = {
+  headquarters: 'US',
   dataPolicy: {
-    training: false,
-    retainsPrompts: false,
+    noTraining: true,
+    zdr: true,
     canPublish: false,
     termsOfServiceURL: 'https://provider.example/terms',
     privacyPolicyURL: 'https://provider.example/privacy',

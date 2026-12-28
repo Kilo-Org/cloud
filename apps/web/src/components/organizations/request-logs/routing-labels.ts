@@ -1,7 +1,15 @@
+import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/app-shared/byok-credentials';
 import { apiKindLabel } from '@/lib/api-kind-labels';
 import { byokKeyLabel, getByokProviderDisplayName } from '@/lib/byok/provider-names';
 import { isByokPrivateProviderId } from '@kilocode/db/schema-types';
 import { ChatGptSharingLimitCodeSchema } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
+import type {
+  ByokCandidateSkipReason,
+  PartnerSkipReason,
+  ProviderRoutingDecision,
+  RoutingDecisionStep,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/routing-decision';
+import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { normalizePublicInferenceProvider } from '@/lib/public-inference-provider';
 import type {
   RequestLogRouteFailoverAttempt,
@@ -14,7 +22,10 @@ import type {
 export type StepTone = 'selected' | 'skipped' | 'rejected' | 'deferred' | 'info';
 
 export function upstreamErrorLabel(provider: string | undefined, code: string): string {
-  if (provider === 'openai-chatgpt' && ChatGptSharingLimitCodeSchema.safeParse(code).success) {
+  if (
+    provider === OPENAI_CHATGPT_PROVIDER_ID &&
+    ChatGptSharingLimitCodeSchema.safeParse(code).success
+  ) {
     return 'ChatGPT usage limit reached';
   }
   return 'Provider error';
@@ -36,12 +47,31 @@ type DescribedUnsentResult = {
   detail: string | null;
 };
 
-const GATEWAY_NAMES: Record<string, string> = {
+type RoutingDecisionByokCandidate = ProviderRoutingDecision['byok_candidates'][number];
+type RoutingDecisionResult = ProviderRoutingDecision['result'];
+type Payer = NonNullable<Extract<RoutingDecisionResult, { kind: 'provider' }>['payer']>;
+type RoutingGateway = Extract<RoutingDecisionStep, { step: 'kilo' }>['gateway'];
+type ChatGptSkipOnlyReason = Extract<ChatGptSkipReason, 'disabled'>;
+type ChatGptSkipReason = Extract<
+  RoutingDecisionStep,
+  { step: 'chatgpt'; outcome: 'skipped' }
+>['reason'];
+type PromotionalModelRejectionReason = Extract<
+  RoutingDecisionStep,
+  { step: 'custom-llm'; outcome: 'rejected' }
+>['reason'];
+type PrivateProviderRejectionReason = Exclude<
+  Extract<RoutingDecisionStep, { step: 'direct-byok-model'; outcome: 'rejected' }>['reason'],
+  'catalog-only'
+>;
+type RejectedResultKind = Exclude<RoutingDecisionResult['kind'], 'provider'>;
+
+const GATEWAY_NAMES: Record<RoutingGateway, string> = {
   openrouter: 'OpenRouter',
   vercel: 'Vercel AI Gateway',
 };
 
-const BYOK_SKIP_REASON_LABELS: Record<string, string> = {
+const BYOK_SKIP_REASON_LABELS: Record<ByokCandidateSkipReason, string> = {
   'unsupported-api-kind': 'Does not support this API',
   disabled: 'Key disabled',
   'not-catalog-mode': 'Key uses provider model IDs',
@@ -52,19 +82,22 @@ const BYOK_SKIP_REASON_LABELS: Record<string, string> = {
   'unreadable-credential': 'Credential could not be decrypted',
 };
 
-const PRIVATE_PROVIDER_SKIP_REASON_LABELS: Record<string, string> = {
+const PRIVATE_PROVIDER_SKIP_REASON_LABELS: Partial<Record<ByokCandidateSkipReason, string>> = {
   disabled: 'Private provider disabled',
   'not-catalog-mode': 'Private provider serves this model under its own model ID',
 };
 
-const BYOK_OUTCOME_LABELS: Record<string, string> = {
+const BYOK_OUTCOME_LABELS: Record<RoutingDecisionByokCandidate['outcome'] | 'failed', string> = {
   selected: 'Selected',
   skipped: 'Skipped',
   unreached: 'Not reached',
   failed: 'Failed',
 };
 
-const PAYER_LABELS: Record<string, string> = {
+const PAYER_LABELS: Record<
+  Exclude<Payer, 'kilo' | 'custom-llm-credential' | 'owner-byok-key'>,
+  string
+> = {
   none: 'Nobody',
   'chatgpt-subscription': 'ChatGPT account',
   'customer-claude-organization': 'Claude organization',
@@ -72,19 +105,23 @@ const PAYER_LABELS: Record<string, string> = {
 
 const PROMOTIONAL_MODEL_PROVIDER = "the promotional model's provider";
 
-const SENT_TO_LABELS: Record<string, string> = {
+const SENT_TO_LABELS: Record<
+  // Stored routing decisions can still name a removed route: Inception, and Mistral (autocomplete).
+  Exclude<ProviderType, 'direct-byok' | 'partner'> | 'inception' | 'mistral',
+  string
+> = {
   openrouter: 'OpenRouter',
   vercel: 'Vercel AI Gateway',
   inception: 'Inception',
   mistral: 'Mistral',
-  'openai-chatgpt': 'OpenAI (ChatGPT)',
+  [OPENAI_CHATGPT_PROVIDER_ID]: 'OpenAI (ChatGPT)',
   'claude-billing': 'Anthropic (Claude organization)',
   custom: PROMOTIONAL_MODEL_PROVIDER,
   'custom-public': PROMOTIONAL_MODEL_PROVIDER,
   'dev-tools': 'Development tools',
 };
 
-const REJECTED_RESULT_LABELS: Record<string, string> = {
+const REJECTED_RESULT_LABELS: Record<RejectedResultKind, string> = {
   'chatgpt-reconnect': 'Rejected: the ChatGPT connection must be reconnected',
   'chatgpt-connection-unreadable': 'Rejected: the ChatGPT connection could not be decrypted',
   'byok-key-unreadable': 'Rejected: the BYOK key could not be decrypted',
@@ -106,7 +143,7 @@ const NOT_SENT_LABELS: Record<RequestLogNotSentReason, string> = {
   'rejected-before-guardrail': 'Not sent: rejected before the Enkrypt input guardrail verdict',
 };
 
-const PROMOTIONAL_MODEL_REJECTION_LABELS: Record<string, string> = {
+const PROMOTIONAL_MODEL_REJECTION_LABELS: Record<PromotionalModelRejectionReason, string> = {
   'country-denied': 'This promotional model is not available in the country the request came from.',
   'not-eligible': 'This promotional model is not available to this user.',
   'invalid-credentials': 'This promotional model is temporarily unavailable.',
@@ -119,7 +156,7 @@ function lookup(labels: Record<string, string>, value: string): string {
 
 /** Only OpenRouter and Vercel AI Gateway are gateways; other providers are called directly. */
 export function gatewayName(provider: string): string | null {
-  return Object.hasOwn(GATEWAY_NAMES, provider) ? GATEWAY_NAMES[provider] : null;
+  return Object.hasOwn(GATEWAY_NAMES, provider) ? GATEWAY_NAMES[provider as RoutingGateway] : null;
 }
 
 /** A private provider is named by its provider id alone; every other BYOK provider is a key. */
@@ -140,7 +177,10 @@ export function byokSkipReasonLabel(reason: string, providerId: string): string 
     isByokPrivateProviderId(providerId) &&
     Object.hasOwn(PRIVATE_PROVIDER_SKIP_REASON_LABELS, reason)
   ) {
-    return PRIVATE_PROVIDER_SKIP_REASON_LABELS[reason];
+    return (
+      PRIVATE_PROVIDER_SKIP_REASON_LABELS[reason as ByokCandidateSkipReason] ??
+      lookup(BYOK_SKIP_REASON_LABELS, reason)
+    );
   }
   return lookup(BYOK_SKIP_REASON_LABELS, reason);
 }
@@ -246,7 +286,10 @@ function describePromotionalModel(step: RequestLogRoutingStep): string {
 }
 
 /** Why an organization private provider could not serve its own model id, which no other route serves. */
-const PRIVATE_PROVIDER_REJECTION_LABELS: Record<string, (privateProvider: string) => string> = {
+const PRIVATE_PROVIDER_REJECTION_LABELS: Record<
+  PrivateProviderRejectionReason,
+  (privateProvider: string) => string
+> = {
   'no-organization': () => 'Private providers are only available to organizations.',
   'no-key': privateProvider => `This organization has no ${privateProvider}.`,
   disabled: privateProvider => `The ${privateProvider} is disabled.`,
@@ -266,7 +309,7 @@ function describeProviderModelId(step: RequestLogRoutingStep): string {
   if (step.outcome === 'selected') return `Served with the ${key}.`;
   if (step.outcome === 'rejected') {
     if (step.reason && Object.hasOwn(PRIVATE_PROVIDER_REJECTION_LABELS, step.reason)) {
-      return PRIVATE_PROVIDER_REJECTION_LABELS[step.reason](key);
+      return PRIVATE_PROVIDER_REJECTION_LABELS[step.reason as PrivateProviderRejectionReason](key);
     }
     return step.catalog_model_id
       ? `The ${key} only serves Kilo catalog model IDs; request ${step.catalog_model_id} instead.`
@@ -281,11 +324,14 @@ function describeProviderModelId(step: RequestLogRoutingStep): string {
 }
 
 /** `disabled` is a skip reason only: a turned-off connection is never a fallback reason. */
-const CHATGPT_SKIP_ONLY_REASON_LABELS: Record<string, string> = {
+const CHATGPT_SKIP_ONLY_REASON_LABELS: Record<ChatGptSkipOnlyReason, string> = {
   disabled: 'The ChatGPT connection is turned off or must be reconnected',
 };
 
-const CHATGPT_SKIP_REASON_LABELS: Record<string, string> = {
+const CHATGPT_SKIP_REASON_LABELS: Record<
+  Exclude<ChatGptSkipReason, ChatGptSkipOnlyReason | 'unavailable'>,
+  string
+> = {
   reconnect: 'The ChatGPT connection must be reconnected',
   'not-connected': 'The ChatGPT connection is not connected',
   'refresh-failed': 'The ChatGPT connection could not be refreshed',
@@ -294,7 +340,10 @@ const CHATGPT_SKIP_REASON_LABELS: Record<string, string> = {
   'unsupported-api-kind': 'ChatGPT connections require the Responses API',
 };
 
-const CHATGPT_SKIP_LABELS = { ...CHATGPT_SKIP_ONLY_REASON_LABELS, ...CHATGPT_SKIP_REASON_LABELS };
+const CHATGPT_SKIP_LABELS: Partial<Record<ChatGptSkipReason, string>> = {
+  ...CHATGPT_SKIP_ONLY_REASON_LABELS,
+  ...CHATGPT_SKIP_REASON_LABELS,
+};
 
 function describeChatGpt(
   step: RequestLogRoutingStep,
@@ -302,7 +351,7 @@ function describeChatGpt(
 ): string {
   switch (step.outcome) {
     case 'selected':
-      return failure?.providerType === 'openai-chatgpt'
+      return failure?.providerType === OPENAI_CHATGPT_PROVIDER_ID
         ? failedFirstRouteDetail('ChatGPT connection', failure.next)
         : 'Served by the ChatGPT connection.';
     case 'rejected':
@@ -313,7 +362,7 @@ function describeChatGpt(
       return 'A higher-ranked BYOK key serves this model, so the connection was not checked.';
     default:
       return step.reason && Object.hasOwn(CHATGPT_SKIP_LABELS, step.reason)
-        ? `${CHATGPT_SKIP_LABELS[step.reason]}.`
+        ? `${CHATGPT_SKIP_LABELS[step.reason as ChatGptSkipReason]}.`
         : 'No ChatGPT connection is available.';
   }
 }
@@ -337,13 +386,14 @@ function describeByokKey(step: RequestLogRoutingStep, failedOver: FailedOver): s
     : 'No BYOK key can serve this model.';
 }
 
-const PARTNER_SKIP_REASON_LABELS: Record<string, string> = {
+const PARTNER_SKIP_REASON_LABELS: Record<PartnerSkipReason, string> = {
   'unsupported-api-kind': 'This API is not supported.',
   'server-features': 'The request uses plugins or server tools, which only the gateway runs.',
   'bounded-spending': 'The request carries a spend ceiling.',
   'openrouter-disabled': 'Excluded by the organization gateway settings.',
   'provider-settings': 'Excluded by provider settings.',
   'unsupported-reasoning-effort': 'The requested reasoning effort is not supported.',
+  'invalid-credentials': "The direct provider's stored credentials could not be used.",
   'recent-upstream-error':
     'Kept session affinity with the fallback after an earlier error in this session.',
 };
@@ -390,7 +440,9 @@ function describeUnservableReason(reason: RequestLogKiloCreditsFallbackReason): 
           return 'The ChatGPT connection could not be decrypted';
         default:
           if (Object.hasOwn(CHATGPT_SKIP_REASON_LABELS, reason.reason)) {
-            return CHATGPT_SKIP_REASON_LABELS[reason.reason];
+            return CHATGPT_SKIP_REASON_LABELS[
+              reason.reason as Exclude<ChatGptSkipReason, ChatGptSkipOnlyReason | 'unavailable'>
+            ];
           }
       }
       break;
@@ -444,7 +496,7 @@ export function attemptRouteNoun(attempt: Pick<RequestLogRouteFailoverAttempt, '
   plural: string;
 } {
   switch (attempt.provider_type) {
-    case 'openai-chatgpt':
+    case OPENAI_CHATGPT_PROVIDER_ID:
       return { singular: 'ChatGPT connection', plural: 'ChatGPT connections' };
     case 'claude-billing':
       return { singular: 'Claude organization link', plural: 'Claude organization links' };
@@ -520,7 +572,7 @@ export function resultOfFinalAttempt(
   const leftSubscription =
     (result.payer === 'chatgpt-subscription' || result.payer === 'customer-claude-organization') &&
     finalAttempt.byok_provider_ids.length > 0 &&
-    finalAttempt.provider_type !== 'openai-chatgpt' &&
+    finalAttempt.provider_type !== OPENAI_CHATGPT_PROVIDER_ID &&
     finalAttempt.provider_type !== 'claude-billing';
   return leftSubscription ? { ...served, payer: 'owner-byok-key' } : served;
 }
@@ -543,7 +595,10 @@ export function firstRouteFailureOf(
 ): FirstRouteFailure | null {
   const [first, next] = attempts;
   if (!first || first.outcome === 'served') return null;
-  if (first.provider_type !== 'openai-chatgpt' && first.provider_type !== 'claude-billing') {
+  if (
+    first.provider_type !== OPENAI_CHATGPT_PROVIDER_ID &&
+    first.provider_type !== 'claude-billing'
+  ) {
     return null;
   }
   let after: NextRouteAfterFailure = 'none';

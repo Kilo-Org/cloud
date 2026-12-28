@@ -164,6 +164,18 @@ export function shouldAnnounceContentReady(input: {
   );
 }
 
+/**
+ * Whether the bootstrap gate has settled into the app shell.
+ *
+ * Derived from the canonical routing decision so shell-readiness consumers
+ * cannot drift from the auth effect: only the `settle-app` tag means none of
+ * the earlier language, loading, update, restore, auth, user, or consent
+ * branches apply.
+ */
+export function isBootstrapShellReady(input: BootstrapDecisionInput): boolean {
+  return resolveBootstrapTag(input) === 'settle-app';
+}
+
 export function resolveBootstrapDecision(input: BootstrapDecisionInput): BootstrapDecision {
   const hasUserBootstrapError = input.hasToken && input.userIdError;
   const hasConsentBootstrapError = input.hasToken && input.consentCheckError;

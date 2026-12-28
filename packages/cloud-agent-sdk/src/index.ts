@@ -11,6 +11,22 @@ export type {
   NativeSocket,
   NativeSocketConstructor,
 } from './native-sync';
+export {
+  NATIVE_COMMANDS,
+  isNativeCommand,
+  nativeCommandOutcomeSchema,
+  nativeCreateSessionResultSchema,
+  commandResult,
+  createdSession,
+  transcriptText,
+  sendNativePrompt,
+} from './native-command';
+export type {
+  NativeCommand,
+  NativeCommandOutcome,
+  NativeCreateSessionResult,
+  NativeCommandErrorMessages,
+} from './native-command';
 export { listNativeModels } from './native-sync-discovery';
 export type { NativeDiscoveredModel } from './native-sync-discovery';
 export { projectNativeSnapshot } from './native-sync-snapshot';
@@ -85,10 +101,11 @@ export { cloudMessageInfoSchema, cloudMessagePartSchema } from './cloud-conversa
 export { normalize, normalizeCliEvent, isChatEvent, projectSessionGoal } from './normalizer';
 export type { NormalizedEvent, ChatEvent, ChatEventVersion, ServiceEvent } from './normalizer';
 
-export { reduce } from './reducer';
-
 export { createChatProcessor } from './chat-processor';
 export type { ChatProcessor, ChatProcessorOptions } from './chat-processor';
+
+export { TOOL_ACTIVITY_KEYS, classifyToolActivity } from './tool-activity';
+export type { ToolActivityKey } from './tool-activity';
 
 export { configureCloudAgentSdkRuntime } from './runtime';
 export type { CloudAgentSdkRuntimeOverrides } from './runtime';
@@ -96,7 +113,7 @@ export type { CloudAgentSdkRuntimeOverrides } from './runtime';
 export { createServiceState } from './service-state';
 export type { ServiceState, ServiceStateConfig } from './service-state';
 
-export { createCloudAgentTransport } from './cloud-agent-transport';
+export { createCloudAgentTransport, normalizeCloudAgentPayload } from './cloud-agent-transport';
 export type { CloudAgentTransportConfig } from './cloud-agent-transport';
 
 export { createBaseConnection, createBrowserLifecycleHooks } from './base-connection';
@@ -156,6 +173,24 @@ export type {
   RemoteModelState,
 } from './remote-model-catalog';
 
+export {
+  buildSessionModelCatalogRows,
+  classifySessionModelSource,
+  createRemoteModelOverride,
+  mapLegacyGatewayModelOptions,
+  projectSessionModelSelection,
+  resolveRemoteModelSelection,
+  revalidateLegacyGatewayOverride,
+  validateRemoteModelOverride,
+} from './session-model-options';
+export type {
+  SessionModelCatalogRow,
+  SessionModelOverrideOption,
+  SessionModelSelectionOption,
+  SessionModelSelectionProjection,
+  SessionModelSource,
+} from './session-model-options';
+
 export type {
   CloudAgentApi,
   CloudAgentStreamTicket,
@@ -176,19 +211,51 @@ export type { Connection, ConnectionConfig } from './cloud-agent-connection';
 export { createMemoryStorage } from './storage/memory';
 export { createJotaiStorage } from './storage/jotai';
 export type { JotaiSessionStorage, JotaiStore } from './storage/jotai';
-export type { SessionStorage, SessionSubscriptionKey, StorageMutation } from './storage/types';
+export type { SessionStorage, SessionSubscriptionKey } from './storage/types';
 
-export { stripPartContentIfFile, getStepFinishRoutedModel } from './part-utils';
+export {
+  isSnapshotProgressPart,
+  shouldEmitToolAttachment,
+  stripPartContentIfFile,
+  getStepFinishRoutedModel,
+} from './part-utils';
 export type { RoutedModelRef } from './part-utils';
 export { splitByContiguousPrefix } from './array-utils';
 
+export {
+  selectOlderMessagesHeaderState,
+  shouldAnnounceOlderMessagesArrival,
+  shouldTriggerOlderMessagesLoad,
+} from './older-messages';
+export type { OlderMessagesHeaderState, OlderMessagesHeaderStateInputs } from './older-messages';
+
 export { calculateContextUsagePercentage } from './context-usage';
 export type { ContextUsage } from './context-usage';
+export {
+  buildContextLengthByModelId,
+  buildContextLengthByProviderAndModel,
+  resolveContextWindow,
+} from './model-context-lengths';
+export type { ContextLengthByProviderAndModel } from './model-context-lengths';
 
 export {
+  PREPARATION_CANCELLED_CODE,
+  PREPARATION_CANCELLED_MESSAGE,
   isNoOpCompletedPreparationAttempt,
   isPreparationCancellation,
 } from './preparation-attempts';
+export {
+  NON_FATAL_COMMAND_PHASE_KINDS,
+  PREPARATION_STEP_KEYS,
+  PREPARING_STEPS,
+  isNonFatalCommandPhaseKey,
+  nonFatalCommandPhaseKind,
+} from './preparation-steps';
+export type {
+  NonFatalCommandPhaseKind,
+  PreparationStepKey,
+  PreparingStep,
+} from './preparation-steps';
 
 export type {
   KiloSdkMessageHistory,
@@ -257,3 +324,13 @@ export { isDefaultSessionTitle } from '@kilocode/session-ingest-contracts';
 export { createConversationSourceReader } from './conversation-source';
 export type { ConversationSource } from './conversation-source';
 export type { CloudSessionMessagesWirePage } from './schemas';
+
+export {
+  buildStreamTicketRequestBody,
+  CLOUD_AGENT_STREAM_TICKET_PATH,
+  parseStreamTicketResponse,
+  readStreamTicketRefusalMessage,
+  streamTicketRequestSchema,
+  StreamTicketResponseSchema,
+} from './stream-ticket';
+export type { StreamTicketParseResult } from './stream-ticket';

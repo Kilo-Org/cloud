@@ -68,19 +68,29 @@ export function PersonalSubscriptions() {
     getSubscriptionTabServerSnapshot
   );
   const trpc = useTRPC();
-  const kiloPassQuery = useQuery(trpc.kiloPass.getState.queryOptions());
-  const kiloClawQuery = useQuery(trpc.kiloclaw.listPersonalSubscriptions.queryOptions());
-  const codingPlansQuery = useQuery(trpc.codingPlans.listSubscriptions.queryOptions());
+  const kiloPassQuery = useQuery({
+    ...trpc.kiloPass.getState.queryOptions(),
+    enabled: selectedTab === 'kilo-pass',
+  });
+  const kiloClawQuery = useQuery({
+    ...trpc.kiloclaw.listPersonalSubscriptions.queryOptions(),
+    enabled: selectedTab === 'kiloclaw',
+  });
+  const codingPlansQuery = useQuery({
+    ...trpc.codingPlans.listSubscriptions.queryOptions(),
+    enabled: selectedTab === 'coding-plans',
+  });
 
   const hasTerminalSubscriptions =
-    (kiloPassQuery.data?.subscription != null &&
-      isKiloPassTerminal(kiloPassQuery.data.subscription.status)) ||
-    (kiloClawQuery.data?.subscriptions.some(subscription =>
-      isKiloclawTerminal(subscription.status)
-    ) ??
-      false) ||
-    (codingPlansQuery.data?.some(subscription => isCodingPlanTerminal(subscription.status)) ??
-      false);
+    selectedTab === 'kilo-pass'
+      ? kiloPassQuery.data?.subscription != null &&
+        isKiloPassTerminal(kiloPassQuery.data.subscription.status)
+      : selectedTab === 'kiloclaw'
+        ? (kiloClawQuery.data?.subscriptions.some(subscription =>
+            isKiloclawTerminal(subscription.status)
+          ) ?? false)
+        : (codingPlansQuery.data?.some(subscription => isCodingPlanTerminal(subscription.status)) ??
+          false);
 
   return (
     <PageLayout

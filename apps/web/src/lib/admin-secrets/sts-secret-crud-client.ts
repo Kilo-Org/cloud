@@ -9,7 +9,11 @@ import {
   type SecretCrudPath,
   type SecretCrudResult,
 } from '@kilocode/sts-contracts';
-import { UTS_ENDPOINTS, UTS_SECRET_CRUD_CONFIRM_PATH } from '@kilocode/uts-contracts';
+import {
+  UTS_ENDPOINTS,
+  UTS_SECRET_CRUD_CONFIRM_PATH,
+  type BrowserSecretCrudWriteTarget,
+} from '@kilocode/uts-contracts';
 import {
   localStsIssuer,
   stsServiceToken,
@@ -20,6 +24,11 @@ import {
   type StaffBrowserContext,
   type StaffCredentials,
 } from '@/lib/admin/staff-credentials';
+import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
+import {
+  APPROVAL_CONFIRMATION_EXPIRED_ERROR,
+  STEP_UP_REQUIRED_ERROR,
+} from '@/lib/admin/admin-error-codes';
 
 /**
  * The UTS-origin confirmation URL for one approval decision: the operator's browser
@@ -57,14 +66,14 @@ export class StsSecretCrudError extends Error {
 
 /**
  * The staff browser session cannot currently mint a UTS token (no handle, an ended
- * session, or a session UTS refuses). The router maps this to `uts_step_up_required` so
+ * session, or a session UTS refuses). The router maps this to the step-up wire code so
  * the admin UI sends the staff member through UTS re-authentication (the admin layout's
  * step-up interstitial / a fresh sign-in) instead of surfacing an unrecoverable conflict;
  * retrying after re-auth mints a fresh token and the flow continues.
  */
 export class StsStaffStepUpRequiredError extends Error {
   constructor() {
-    super('uts_step_up_required');
+    super(STEP_UP_REQUIRED_ERROR);
   }
 }
 
@@ -75,7 +84,7 @@ export class StsStaffStepUpRequiredError extends Error {
  */
 export class StsConfirmationExpiredError extends Error {
   constructor() {
-    super('approval_confirmation_expired');
+    super(APPROVAL_CONFIRMATION_EXPIRED_ERROR);
   }
 }
 
@@ -88,13 +97,20 @@ export type SecretCrudOkResult = Extract<SecretCrudResult, { status: 'ok' }>;
 
 export function resolveSecretCrudCredentials(
   ctx: StaffBrowserContext | undefined,
-  options: { approval?: boolean; confirmationCode?: string } = {}
+  options: {
+    approval?: boolean;
+    confirmationCode?: string;
+    secretCrudWrite?: BrowserSecretCrudWriteTarget;
+  } = {}
 ): Promise<StaffCredentials> {
   return mintStaffCredentials(
     ctx,
     {
       scope: options.approval ? STS_SECRET_CRUD_APPROVE.scope : STS_SECRET_CRUD.scope,
       confirmationCode: options.confirmationCode,
+      ...(options.secretCrudWrite === undefined
+        ? {}
+        : { secretCrudWrite: options.secretCrudWrite }),
     },
     {
       mintWorkload: async () => {
@@ -126,33 +142,9 @@ const SECRET_CRUD_MAX_RESPONSE_BYTES = 256 * 1024;
 
 async function readBoundedCrudJson(response: Response): Promise<unknown> {
   if (response.body === null) throw new SyntaxError('empty body');
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value.byteLength === 0) continue;
-      size += value.byteLength;
-      if (size > SECRET_CRUD_MAX_RESPONSE_BYTES) {
-        throw new Error('secret-CRUD response over bound');
-      }
-      chunks.push(value);
-    }
-  } catch (error) {
-    await reader.cancel().catch(() => {});
-    throw error;
-  } finally {
-    reader.releaseLock();
-  }
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+  const result = await readBoundedStream(response.body, SECRET_CRUD_MAX_RESPONSE_BYTES);
+  if (!result.ok) throw new Error('secret-CRUD response over bound');
+  return JSON.parse(new TextDecoder().decode(result.bytes)) as unknown;
 }
 
 export async function callStsSecretCrud(
@@ -165,6 +157,8 @@ export async function callStsSecretCrud(
     credentials?: StaffCredentials;
     approval?: boolean;
     confirmationCode?: string;
+    /** Binds the minted staff token to one blind write: its request and value digest. */
+    secretCrudWrite?: BrowserSecretCrudWriteTarget;
     timeoutMs?: number;
   } = {}
 ): Promise<SecretCrudOkResult> {
@@ -173,6 +167,9 @@ export async function callStsSecretCrud(
     (await resolveSecretCrudCredentials(options.ctx, {
       approval: options.approval,
       confirmationCode: options.confirmationCode,
+      ...(options.secretCrudWrite === undefined
+        ? {}
+        : { secretCrudWrite: options.secretCrudWrite }),
     }));
   const issuer = localStsIssuer() ?? STS_ISSUERS.production;
 

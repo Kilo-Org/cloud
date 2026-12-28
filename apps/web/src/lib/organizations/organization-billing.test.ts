@@ -18,8 +18,9 @@ import {
   organization_audit_logs,
   transactional_email_log,
 } from '@kilocode/db/schema';
-import { and, eq } from 'drizzle-orm';
+import { and, count, eq } from 'drizzle-orm';
 import type { User, Organization } from '@kilocode/db/schema';
+import type { OrganizationPayerFamily } from '@kilocode/worker-utils/account-access';
 import type Stripe from 'stripe';
 import { SYSTEM_AUTO_TOP_UP_USER_ID } from '@kilocode/web-shared/lib/autoTopUpConstants';
 
@@ -114,6 +115,110 @@ describe('getOrCreateStripeCustomerIdForOrganization', () => {
     );
 
     expect(result).toBe('cus_test_123');
+  });
+
+  test('uses the preloaded organization and payer family without refetching them', async () => {
+    const payerFamily: OrganizationPayerFamily = {
+      payerRootOrganizationId: '00000000-0000-0000-0000-000000000000',
+      payerRootCreatedAt: '2024-01-01T00:00:00.000Z',
+      payerRootFreeTrialEndAt: null,
+      payerRootSsoDomain: null,
+      payerMicrodollarsUsed: 42,
+      payerTotalMicrodollarsAcquired: 100,
+      payerTrustedOrganization: true,
+    };
+    const preloadedOrganization = {
+      ...testOrganization,
+      name: 'Preloaded Organization',
+      stripe_customer_id: null,
+    };
+    const createdParams: Array<{
+      name: string;
+      metadata: { organizationId: string; rootOrganizationId?: string };
+    }> = [];
+    const mockCreateStripeCustomer = async (params: {
+      name: string;
+      metadata: { organizationId: string; rootOrganizationId?: string };
+    }): Promise<Stripe.Customer> => {
+      createdParams.push(params);
+      return {
+        id: 'cus_preloaded_123',
+        object: 'customer',
+        created: Math.floor(Date.now() / 1000),
+        email: null,
+        livemode: false,
+        balance: 0,
+        default_source: null,
+        description: null,
+        invoice_settings: {
+          custom_fields: null,
+          default_payment_method: null,
+          footer: null,
+          rendering_options: null,
+        },
+        metadata: {},
+        shipping: null,
+      };
+    };
+
+    const result = await getOrCreateStripeCustomerIdForOrganization(
+      testOrganization.id,
+      mockCreateStripeCustomer,
+      { organization: preloadedOrganization, payerFamily }
+    );
+
+    expect(result).toBe('cus_preloaded_123');
+    expect(createdParams).toEqual([
+      {
+        name: 'Preloaded Organization',
+        metadata: {
+          organizationId: testOrganization.id,
+          rootOrganizationId: payerFamily.payerRootOrganizationId,
+        },
+      },
+    ]);
+  });
+
+  test('treats a preloaded null payer family as canonical for a sub-organization', async () => {
+    const parent = await createOrganization('Parent Organization', testUser.id);
+    const child = await createOrganization('Child Organization', testUser.id);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, child.id));
+    const preloadedOrganization = {
+      ...child,
+      name: 'Preloaded Child',
+      stripe_customer_id: null,
+    };
+    const createdParams: Array<{
+      name: string;
+      metadata: { organizationId: string; rootOrganizationId?: string };
+    }> = [];
+    const mockCreateStripeCustomer = async (params: {
+      name: string;
+      metadata: { organizationId: string; rootOrganizationId?: string };
+    }): Promise<Stripe.Customer> => {
+      createdParams.push(params);
+      return { id: 'cus_child_preloaded_123' } as Stripe.Customer;
+    };
+
+    const result = await getOrCreateStripeCustomerIdForOrganization(
+      child.id,
+      mockCreateStripeCustomer,
+      { organization: preloadedOrganization, payerFamily: null }
+    );
+
+    expect(result).toBe('cus_child_preloaded_123');
+    expect(createdParams).toEqual([
+      {
+        name: 'Preloaded Child',
+        metadata: {
+          organizationId: child.id,
+          rootOrganizationId: child.id,
+        },
+      },
+    ]);
   });
 
   test('should return existing organization if stripe_customer_id already exists', async () => {
@@ -839,7 +944,7 @@ describe('processTopupForOrganization', () => {
           type: 'stripe',
           stripe_payment_id: stripePaymentId,
         })
-      ).resolves.toBeUndefined();
+      ).resolves.toBe(true);
     } finally {
       selectMock.mockRestore();
     }
@@ -873,7 +978,7 @@ describe('processTopupForOrganization', () => {
         type: 'stripe',
         stripe_payment_id: stripePaymentId,
       })
-    ).resolves.toBeUndefined();
+    ).resolves.toBe(true);
 
     const updatedOrg = await db.query.organizations.findFirst({
       where: eq(organizations.id, testOrganization.id),
@@ -1167,6 +1272,80 @@ describe('processTopupForOrganization', () => {
 
     expect(creditTransaction).toBeTruthy();
     expect(creditTransaction?.amount_microdollars).toBe(0);
+  });
+
+  test('returns whether a new ledger row was inserted, locks before dedup, and runs onCreditTransactionInserted only then', async () => {
+    const stripePaymentId = `pi_org_callback_once_${crypto.randomUUID()}`;
+    const config = { type: 'stripe' as const, stripe_payment_id: stripePaymentId };
+    const onCreditTransactionInserted = jest.fn(async () => {});
+    const order: string[] = [];
+
+    await expect(
+      processTopupForOrganization(testUser.id, testOrganization.id, 1200, config, {
+        beforeCreditTransaction: async () => {
+          order.push('before-first');
+        },
+        onCreditTransactionInserted: async () => {
+          order.push('inserted-first');
+          await onCreditTransactionInserted();
+        },
+      })
+    ).resolves.toBe(true);
+    await expect(
+      processTopupForOrganization(testUser.id, testOrganization.id, 1200, config, {
+        beforeCreditTransaction: async () => {
+          order.push('before-replay');
+        },
+        onCreditTransactionInserted: async () => {
+          order.push('inserted-replay');
+          await onCreditTransactionInserted();
+        },
+      })
+    ).resolves.toBe(false);
+
+    expect(order).toEqual(['before-first', 'inserted-first', 'before-replay']);
+    expect(onCreditTransactionInserted).toHaveBeenCalledTimes(1);
+    const transactions = await db
+      .select({ count: count() })
+      .from(credit_transactions)
+      .where(eq(credit_transactions.stripe_payment_id, stripePaymentId));
+    expect(transactions[0]?.count).toBe(1);
+  });
+
+  test('rolls back credit, balance, and audit log when onCreditTransactionInserted throws', async () => {
+    const stripePaymentId = `pi_org_callback_rollback_${crypto.randomUUID()}`;
+    const config = { type: 'stripe' as const, stripe_payment_id: stripePaymentId };
+
+    await expect(
+      processTopupForOrganization(testUser.id, testOrganization.id, 1200, config, {
+        onCreditTransactionInserted: async () => {
+          throw new Error('organization setup persistence failed');
+        },
+      })
+    ).rejects.toThrow('organization setup persistence failed');
+
+    const updatedOrganization = await db.query.organizations.findFirst({
+      where: eq(organizations.id, testOrganization.id),
+    });
+    expect(updatedOrganization?.total_microdollars_acquired).toBe(
+      testOrganization.total_microdollars_acquired
+    );
+    expect(updatedOrganization?.microdollars_balance).toBe(testOrganization.microdollars_balance);
+    const transactions = await db
+      .select({ count: count() })
+      .from(credit_transactions)
+      .where(eq(credit_transactions.stripe_payment_id, stripePaymentId));
+    expect(transactions[0]?.count).toBe(0);
+    const auditLogs = await db
+      .select({ count: count() })
+      .from(organization_audit_logs)
+      .where(
+        and(
+          eq(organization_audit_logs.organization_id, testOrganization.id),
+          eq(organization_audit_logs.action, 'organization.purchase_credits')
+        )
+      );
+    expect(auditLogs[0]?.count).toBe(0);
   });
 
   test('should preserve other organization fields when updating balance', async () => {

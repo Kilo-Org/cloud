@@ -21,6 +21,7 @@ import {
 } from './db/query';
 import { analyzeSingleStatementSql, type AnalyzedSql } from './db/sql-sanitize';
 import type { Env } from './env';
+import { perfProfileRoutes } from './perf-profile/routes';
 import { posthogRoutes } from './posthog/routes';
 import { r2Routes } from './r2/routes';
 import { pylonRoutes } from './pylon/routes';
@@ -95,6 +96,22 @@ export function encodeRouteOutput<Result extends RouteResult>(
   return compactRouteOutput(result, encodedBody);
 }
 
+/**
+ * Encodes a projected route result once, refusing with `response_too_large` when the wire body
+ * exceeds `maxBytes`. `rowCount` is carried in the result metadata only, never in the wire body.
+ */
+export function encodeProjectedRouteOutput<Result extends RouteOkResult>(
+  result: Result,
+  rowCount: number | undefined,
+  maxBytes: number
+): RouteExecutionOutput {
+  const encodedBody = ENCODER.encode(JSON.stringify(result));
+  if (encodedBody.byteLength > maxBytes) {
+    return encodeRouteOutput({ status: 'response_too_large' });
+  }
+  return compactRouteOutput({ status: 'ok', durationMs: result.durationMs, rowCount }, encodedBody);
+}
+
 /** Runs the admitted request; `hardDeadlineMs` is the absolute epoch deadline it must finish by. */
 export type RouteExecutor = (options: { hardDeadlineMs: number }) => Promise<RouteExecutionOutput>;
 
@@ -124,6 +141,8 @@ export type ProxyRouteDefinition<S extends InternalReadProxyKnownService, Body> 
   operation: InternalReadProxyOperation<S>;
   bodySchema: z.ZodType<Body>;
   invalidBodyMessage: string;
+  /** Optional specific reason for a refused body, for the 400 message only; never echoes input. */
+  describeInvalidBody?: (value: unknown) => string | undefined;
   buildAuditMetadata(body: Body): Promise<RouteAuditMetadata>;
   /**
    * Resolves the backend closure (binding or isolate-cached STS secret) before atomic ledger
@@ -154,6 +173,7 @@ export type ProxyRoute = {
   service: InternalReadProxyKnownService;
   operation: string;
   invalidBodyMessage: string;
+  describeInvalidBody?: (value: unknown) => string | undefined;
   /** `null` when the body fails the route's schema. */
   parse(value: unknown): RouteRequest | null;
 };
@@ -165,6 +185,9 @@ function defineRoute<S extends InternalReadProxyKnownService, Body>(
     service: route.service,
     operation: route.operation,
     invalidBodyMessage: route.invalidBodyMessage,
+    ...(route.describeInvalidBody === undefined
+      ? {}
+      : { describeInvalidBody: route.describeInvalidBody }),
     parse(value) {
       const parsed = route.bodySchema.safeParse(value);
       if (!parsed.success) return null;
@@ -272,6 +295,7 @@ const ROUTES: ReadonlyMap<string, ProxyRoute> = new Map<string, ProxyRoute>([
   ...billingRoutes(defineRoute),
   ...posthogRoutes(defineRoute),
   ...pylonRoutes(defineRoute),
+  ...perfProfileRoutes(defineRoute),
 ]);
 
 /** The data-plane route registered at exactly `pathname`. */

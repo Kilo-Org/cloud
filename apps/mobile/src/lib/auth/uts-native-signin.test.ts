@@ -1,7 +1,16 @@
 import { KILO_MOBILE_CLIENT_ID } from '@kilocode/uts-contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { passkeyResponseSchema, startNativeEmailSignIn } from './uts-native-signin';
+import { randomOAuthValue, sha256Base64url } from './uts-dpop';
+import { MobileUtsError } from './uts-error';
+import { createWidgetSigner } from './uts-login';
+import {
+  completeNativeSignIn,
+  passkeyResponseSchema,
+  requestNativeChallenge,
+  startNativeEmailSignIn,
+} from './uts-native-signin';
+import { deleteUtsWidgetKey } from './uts-widget-key';
 
 const native = vi.hoisted(() => ({
   attestation: vi.fn(),
@@ -25,7 +34,7 @@ vi.mock('./uts-attestation', () => ({
 }));
 vi.mock('./uts-protocol', () => ({
   readScopedTokens: vi.fn(),
-  refreshGrantSchema: { parse: vi.fn() },
+  refreshGrantSchema: { safeParse: (value: string) => ({ success: true, data: value }) },
   requestUtsTokens: vi.fn(),
   revokeMobileGrant: vi.fn(),
   tokenSelection: vi.fn(),
@@ -94,6 +103,37 @@ describe('native passkey assertion', () => {
       response: { ...assertion, userHandle: '' },
     });
     expect(parsed.response).toStrictEqual(assertion);
+  });
+
+  it('rejects an assertion that is not a public-key credential', () => {
+    expect(
+      passkeyResponseSchema.safeParse({
+        id: 'credential-1',
+        type: 'password',
+        response: assertion,
+      }).success
+    ).toBe(false);
+  });
+
+  it('rejects an unknown authenticator attachment', () => {
+    expect(
+      passkeyResponseSchema.safeParse({
+        id: 'credential-1',
+        type: 'public-key',
+        authenticatorAttachment: 'roaming',
+        response: assertion,
+      }).success
+    ).toBe(false);
+  });
+
+  it.each(['clientDataJSON', 'authenticatorData', 'signature'])('rejects an empty %s', field => {
+    expect(
+      passkeyResponseSchema.safeParse({
+        id: 'credential-1',
+        type: 'public-key',
+        response: { ...assertion, [field]: '' },
+      }).success
+    ).toBe(false);
   });
 });
 
@@ -204,5 +244,85 @@ describe('native email start', () => {
       code: 'attestation_required',
     });
     expect(native.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects a malformed email start response with an invalid_response error', async () => {
+    native.attestation.mockResolvedValue(null);
+    native.fetch
+      .mockResolvedValueOnce(jsonResponse(emailChallenge('A'.repeat(43), 'B'.repeat(43))))
+      .mockResolvedValueOnce(jsonResponse({ sent: true, with_code: 'yes' }));
+    const request = startNativeEmailSignIn(EMAIL);
+
+    await expect(request).rejects.toBeInstanceOf(MobileUtsError);
+    await expect(request).rejects.toMatchObject({ code: 'invalid_response' });
+  });
+});
+
+describe('native challenge', () => {
+  it('rejects a malformed challenge response with an invalid_response error', async () => {
+    native.fetch.mockResolvedValueOnce(jsonResponse({ method: 'apple' }));
+    const request = requestNativeChallenge('apple');
+
+    await expect(request).rejects.toBeInstanceOf(MobileUtsError);
+    await expect(request).rejects.toMatchObject({ code: 'invalid_response' });
+  });
+});
+
+describe('native sign-in completion', () => {
+  const signal = new AbortController().signal;
+
+  beforeEach(() => {
+    vi.mocked(createWidgetSigner).mockReset();
+    vi.mocked(createWidgetSigner).mockResolvedValue({
+      key: 'widget-key',
+      thumbprint: 'thumbprint',
+    });
+    vi.mocked(deleteUtsWidgetKey).mockReset();
+    vi.mocked(deleteUtsWidgetKey).mockResolvedValue(undefined);
+    vi.mocked(randomOAuthValue).mockReset();
+    vi.mocked(randomOAuthValue).mockResolvedValue('random-value');
+    vi.mocked(sha256Base64url).mockReset();
+    vi.mocked(sha256Base64url).mockResolvedValue('challenge');
+  });
+
+  it('discards the widget signing key when sign-in preparation fails', async () => {
+    vi.mocked(randomOAuthValue).mockRejectedValueOnce(new Error('random source unavailable'));
+
+    await expect(
+      completeNativeSignIn({ method: 'apple', idToken: 'id-token' }, undefined, signal)
+    ).rejects.toThrow('random source unavailable');
+
+    expect(deleteUtsWidgetKey).toHaveBeenCalledExactlyOnceWith('widget-key');
+  });
+
+  it('discards the widget signing key when the passkey proof is malformed', async () => {
+    await expect(
+      completeNativeSignIn({ method: 'passkey', response: { id: '' } }, undefined, signal)
+    ).rejects.toMatchObject({ code: 'invalid_response' });
+
+    expect(deleteUtsWidgetKey).toHaveBeenCalledExactlyOnceWith('widget-key');
+  });
+
+  it('discards the widget signing key when the platform challenge is missing', async () => {
+    await expect(
+      completeNativeSignIn({ method: 'apple', idToken: 'id-token' }, undefined, signal)
+    ).rejects.toMatchObject({ code: 'invalid_request' });
+
+    expect(deleteUtsWidgetKey).toHaveBeenCalledExactlyOnceWith('widget-key');
+  });
+
+  it('rejects a malformed token response and discards the widget signing key', async () => {
+    native.fetch.mockResolvedValueOnce(jsonResponse({ code: 'short' }));
+    const request = completeNativeSignIn(
+      { method: 'email_otp', email: EMAIL, code: '123456' },
+      undefined,
+      signal
+    );
+
+    await expect(request).rejects.toBeInstanceOf(MobileUtsError);
+    await expect(request).rejects.toMatchObject({ code: 'invalid_response' });
+
+    expect(native.fetch).toHaveBeenCalledTimes(1);
+    expect(deleteUtsWidgetKey).toHaveBeenCalledExactlyOnceWith('widget-key');
   });
 });

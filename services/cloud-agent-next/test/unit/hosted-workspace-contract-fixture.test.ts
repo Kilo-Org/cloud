@@ -34,6 +34,10 @@ import {
   listHostedWorkspaceRepositoriesOutput,
 } from '../../src/router/handlers/hosted-workspace-repositories.js';
 import {
+  listHostedWorkspaceEnvironmentsInput,
+  listHostedWorkspaceEnvironmentsOutput,
+} from '../../src/router/handlers/hosted-workspace-environments.js';
+import {
   refreshHostedWorkspacePullRequestInput,
   refreshHostedWorkspacePullRequestOutput,
 } from '../../src/router/handlers/hosted-workspace-pull-request-refresh.js';
@@ -87,6 +91,10 @@ const sessionRegistrationSource = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   '../../src/session/session-registration.ts'
 );
+const sessionConflictSource = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../../src/session/session-conflict.ts'
+);
 const contractSource = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   '../../../../packages/session-ingest-contracts/src/rpc-contract.ts'
@@ -138,6 +146,11 @@ const deletionIdentityFixtureSchema = repositorySelectionFixtureSchema
   .extend({ contractVersion: z.literal(6), baseContractVersion: z.literal(5) })
   .strict();
 
+const environmentSelectionFixtureSchema = repositorySelectionFixtureSchema
+  .omit({ contractVersion: true, baseContractVersion: true })
+  .extend({ contractVersion: z.literal(7), baseContractVersion: z.literal(6) })
+  .strict();
+
 type SchemaLike = {
   parse(value: unknown): unknown;
 };
@@ -145,6 +158,7 @@ type SchemaLike = {
 const requestSchemas: Record<string, unknown> = {
   listHostedWorkspaces: listHostedWorkspacesInput,
   listHostedWorkspaceRepositories: listHostedWorkspaceRepositoriesInput,
+  listHostedWorkspaceEnvironments: listHostedWorkspaceEnvironmentsInput,
   getHostedWorkspace: getHostedWorkspaceInput,
   getHostedWorkspaceStatus: getHostedWorkspaceStatusInput,
   createHostedWorkspace: CreateHostedWorkspaceInput,
@@ -166,6 +180,7 @@ const requestSchemas: Record<string, unknown> = {
 const responseSchemas: Record<string, unknown> = {
   listHostedWorkspaces: listHostedWorkspacesOutput,
   listHostedWorkspaceRepositories: listHostedWorkspaceRepositoriesOutput,
+  listHostedWorkspaceEnvironments: listHostedWorkspaceEnvironmentsOutput,
   getHostedWorkspace: getHostedWorkspaceOutput,
   getHostedWorkspaceStatus: getHostedWorkspaceStatusOutput,
   createHostedWorkspace: CreateHostedWorkspaceOutput,
@@ -220,12 +235,14 @@ async function loadFixture(
     readFile(path.join(handlerDir, 'hosted-workspace-status.ts'), 'utf8'),
     readFile(path.join(handlerDir, 'hosted-workspace-list.ts'), 'utf8'),
     readFile(path.join(handlerDir, 'hosted-workspace-repositories.ts'), 'utf8'),
+    readFile(path.join(handlerDir, 'hosted-workspace-environments.ts'), 'utf8'),
     readFile(path.join(handlerDir, 'session-worktree.ts'), 'utf8'),
     readFile(path.join(handlerDir, 'worktree-deletion.ts'), 'utf8'),
     readFile(path.join(handlerDir, 'hosted-workspace-changes.ts'), 'utf8'),
     readFile(path.join(handlerDir, 'hosted-workspace-pull-request.ts'), 'utf8'),
     readFile(path.join(handlerDir, 'hosted-workspace-pull-request-refresh.ts'), 'utf8'),
     readFile(sessionRegistrationSource, 'utf8'),
+    readFile(sessionConflictSource, 'utf8'),
     readFile(contractSource, 'utf8'),
   ]);
   return { fixture: fixtureSchema.parse(JSON.parse(raw)), source: sources.join('\n') };
@@ -258,25 +275,30 @@ describe('hosted workspace contract fixture', () => {
   }
 
   it('covers every registered workspace procedure exactly once in the latest contract', async () => {
-    const selection = await loadRepositorySelectionFixture();
-    const { fixture } = await loadFixture(selection.baseContractVersion);
-    const procedures = { ...fixture.procedures, ...selection.procedures };
+    const [selection, deletionSource, environmentSource] = await Promise.all([
+      loadRepositorySelectionFixture(),
+      readFile(path.join(fixtureDir, 'v6.json'), 'utf8'),
+      readFile(path.join(fixtureDir, 'v7.json'), 'utf8'),
+    ]);
+    const deletion = deletionIdentityFixtureSchema.parse(JSON.parse(deletionSource));
+    const environment = environmentSelectionFixtureSchema.parse(JSON.parse(environmentSource));
+    const { fixture } = await loadFixture(4);
+    let procedures = { ...fixture.procedures, ...selection.procedures };
+    let requests = applyFixtureEntries(fixture.requests, selection.requests);
+    let responses = applyFixtureEntries(fixture.responses, selection.responses);
+    for (const delta of [deletion, environment]) {
+      procedures = { ...procedures, ...delta.procedures };
+      requests = applyFixtureEntries(requests, delta.requests);
+      responses = applyFixtureEntries(responses, delta.responses);
+    }
     const expected = Object.keys(procedures).sort();
     const registered = Object.entries(appRouter._def.procedures)
       .filter(([name]) => name.includes('HostedWorkspace') || name === 'deleteWorktree')
       .map(([name]) => name)
       .sort();
     expect(registered).toEqual(expected);
-    expect(
-      applyFixtureEntries(fixture.requests, selection.requests)
-        .map(entry => entry.procedure)
-        .sort()
-    ).toEqual(expected);
-    expect(
-      applyFixtureEntries(fixture.responses, selection.responses)
-        .map(entry => entry.procedure)
-        .sort()
-    ).toEqual(expected);
+    expect(requests.map(entry => entry.procedure).sort()).toEqual(expected);
+    expect(responses.map(entry => entry.procedure).sort()).toEqual(expected);
     for (const name of expected) {
       const procedure = appRouter._def.procedures[name];
       expect(procedure, `${name} must be registered`).toBeDefined();
@@ -300,7 +322,10 @@ describe('hosted workspace contract fixture', () => {
       expect(fixture.contractVersion).toBe(version);
       expectFieldLists(fixture.requests, {
         ...requestSchemas,
-        createHostedWorkspace: CreateHostedWorkspaceInput.omit({ additionalRepositoryIds: true }),
+        createHostedWorkspace: CreateHostedWorkspaceInput.omit({
+          additionalRepositoryIds: true,
+          environment: true,
+        }),
         deleteHostedWorkspaceSession: DeleteHostedWorkspaceSessionInput.omit({
           kiloSessionId: true,
         }),
@@ -350,7 +375,7 @@ describe('hosted workspace contract fixture', () => {
     );
   });
 
-  it('keeps every documented error code in handler or contract source', async () => {
+  it('keeps every documented error code in handler, session conflict or contract source', async () => {
     const { fixture, source } = await loadFixture(4);
     for (const code of fixture.errorCodes) {
       expect(source.includes(code), `${code} must remain a literal contract code`).toBe(true);
@@ -360,9 +385,24 @@ describe('hosted workspace contract fixture', () => {
   it('validates the v5 catalog capability, promptless create example and typed error identifiers', async () => {
     const selection = await loadRepositorySelectionFixture();
     const { source } = await loadFixture(selection.baseContractVersion);
-    expectFieldLists(selection.requests, requestSchemas);
+    expectFieldLists(selection.requests, {
+      ...requestSchemas,
+      createHostedWorkspace: CreateHostedWorkspaceInput.omit({ environment: true }),
+    });
     expectFieldLists(selection.responses, responseSchemas);
     for (const { code, message } of selection.errors) {
+      expect(source, `${code}: ${message}`).toContain(message);
+    }
+  });
+
+  it('validates the v7 environment catalog, explicit create selector and typed error identifiers', async () => {
+    const environment = environmentSelectionFixtureSchema.parse(
+      JSON.parse(await readFile(path.join(fixtureDir, 'v7.json'), 'utf8'))
+    );
+    const { source } = await loadFixture(4);
+    expectFieldLists(environment.requests, requestSchemas);
+    expectFieldLists(environment.responses, responseSchemas);
+    for (const { code, message } of environment.errors) {
       expect(source, `${code}: ${message}`).toContain(message);
     }
   });

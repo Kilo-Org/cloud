@@ -4,6 +4,7 @@ import { rotateRefreshToken } from '@/lib/auth/device-sessions';
 import { isNativeTokenAddressRateLimited } from '@/lib/auth/native-token-rate-limit';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { legacyCredentialIssuanceRefusal } from '@/lib/auth/legacy-credential-issuance';
+import { AUTH_REFUSAL_CODES } from '@/lib/auth/refusal-codes';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import {
   isSecretUnavailableError,
@@ -44,7 +45,7 @@ async function refresh(request: Request): Promise<Response> {
   // count, before the body is read or any token row is touched: a stolen
   // refresh token gets no unbounded rotation attempts from one address.
   if (await isNativeTokenAddressRateLimited(request)) {
-    return NextResponse.json({ error: 'RATE_LIMITED' }, { status: 429 });
+    return NextResponse.json({ error: AUTH_REFUSAL_CODES.rateLimited }, { status: 429 });
   }
 
   let body: unknown;

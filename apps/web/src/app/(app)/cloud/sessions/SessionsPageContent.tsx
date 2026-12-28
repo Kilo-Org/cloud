@@ -11,17 +11,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import {
-  Search,
-  Cloud,
-  Terminal,
-  Puzzle,
-  Bot,
-  Monitor,
-  Workflow,
-  Loader2,
-  Trash2,
-} from 'lucide-react';
+import { Search, Cloud, Loader2, Trash2, type LucideIcon } from 'lucide-react';
 import { SetPageTitle } from '@/components/SetPageTitle';
 import type { SessionsListItem } from '@/components/cloud-agent/SessionsList';
 import { SessionsList } from '@/components/cloud-agent/SessionsList';
@@ -36,6 +26,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { OpenInEditorButton } from '@/app/share/[shareId]/open-in-editor-button';
 import { CopyableCommand } from '@/components/CopyableCommand';
+import { CloudForkCliHint } from '@/components/cloud-agent-next/CloudForkCliHint';
 import { usePathname } from 'next/navigation';
 import Link from 'next/link';
 import { PageContainer } from '@/components/layouts/PageContainer';
@@ -44,34 +35,36 @@ import { useConfirm } from '@/components/ui/confirm';
 import { useCloudSessionFork } from '@/components/cloud-agent-next/use-cloud-session-fork';
 import { ShareSessionDialog } from '@/components/cloud-agent-next/ShareSessionDialog';
 import { useSessionDeletion } from '@/components/cloud-agent-next/hooks/useSessionDeletion';
+import {
+  expandPlatformFilter,
+  PLATFORM_FILTER_METADATA_BY_FILTER,
+  PLATFORM_FILTERS,
+  type PlatformFilter,
+} from '@kilocode/app-shared/platforms';
+import { PLATFORM_ICONS } from '@/components/shared/PlatformBadge';
 import type { SessionDeletionEvent } from '@/components/cloud-agent-next/session-deletion';
 
-/** Platform filter options matching the badge logic in SessionsList */
+type PlatformFilterValue = 'all' | PlatformFilter;
+
+/** Platform filter options derived from the shared platform catalog. */
 const PLATFORM_OPTIONS: readonly {
-  value: string;
+  value: PlatformFilterValue;
   label: string;
-  icon?: React.ComponentType<{ className?: string }>;
+  icon?: LucideIcon;
 }[] = [
   { value: 'all', label: 'All Platforms' },
-  { value: 'cloud-agent', label: 'Cloud', icon: Cloud },
-  { value: 'cli', label: 'CLI', icon: Terminal },
-  { value: 'agent-manager', label: 'Agent Manager', icon: Bot },
-  { value: 'desktop', label: 'Desktop', icon: Monitor },
-  { value: 'gastown', label: 'Gastown', icon: Workflow },
-  { value: 'other', label: 'Other', icon: Puzzle },
+  ...PLATFORM_FILTERS.map(filter => ({
+    value: filter,
+    label: PLATFORM_FILTER_METADATA_BY_FILTER[filter].label,
+    icon: PLATFORM_ICONS[PLATFORM_FILTER_METADATA_BY_FILTER[filter].icon],
+  })),
 ];
 
-type PlatformFilterValue =
-  | 'all'
-  | 'cloud-agent'
-  | 'cli'
-  | 'agent-manager'
-  | 'desktop'
-  | 'gastown'
-  | 'other';
 type SessionFilterValue = 'all' | 'shared';
 
-export function SessionsPageContent() {
+export function SessionsPageContent({
+  organizationId: organizationIdProp,
+}: { organizationId?: string } = {}) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const confirm = useConfirm();
@@ -98,8 +91,9 @@ export function SessionsPageContent() {
     return () => clearTimeout(timer);
   }, [searchQuery]);
 
-  // Determine if we're in an organization context
-  const organizationId = pathname.match(/^\/organizations\/([^/]+)/)?.[1];
+  // Determine if we're in an organization context; the server-passed prop wins so
+  // the client query key matches the prefetched `organization.id`.
+  const organizationId = organizationIdProp ?? pathname.match(/^\/organizations\/([^/]+)/)?.[1];
 
   const handleSessionsDeleted = useCallback(
     (event: SessionDeletionEvent) => {
@@ -128,11 +122,7 @@ export function SessionsPageContent() {
   const isSearching = debouncedSearchQuery.trim().length > 0;
   const sharedOnly = sessionFilter === 'shared';
   const createdOnPlatform =
-    platformFilter === 'all'
-      ? undefined
-      : platformFilter === 'cloud-agent'
-        ? ['cloud-agent', 'cloud-agent-web']
-        : platformFilter;
+    platformFilter === 'all' ? undefined : expandPlatformFilter([platformFilter]);
 
   const { data: listData, isLoading: isListLoading } = useQuery(
     trpc.cliSessionsV2.list.queryOptions({
@@ -479,6 +469,7 @@ export function SessionsPageContent() {
                     command={`kilo --session ${selectedSession.sessionId} --cloud-fork`}
                     className="bg-muted rounded-md px-3 py-2 text-sm"
                   />
+                  <CloudForkCliHint organizationId={organizationId} />
                 </div>
               </div>
             </div>

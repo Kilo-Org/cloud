@@ -9,6 +9,7 @@ import {
   usage_model,
 } from '@kilocode/db/schema';
 import { cleanupDbForTest, db, type DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
+import { LEADERBOARD_WINDOW_USAGE_REDIS_KEY } from '@kilocode/web-shared/lib/redis-keys';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { insertUsageHourly } from '@/tests/helpers/usage-hourly.helper';
 import {
@@ -23,7 +24,49 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/utils.server'),
   errorExceptInTest: jest.fn(),
   logExceptInTest: jest.fn(),
+  warnExceptInTest: jest.fn(),
 }));
+
+type RollupRedisMock = {
+  store: Map<string, string>;
+  deleted: string[];
+};
+
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const globalState = globalThis as typeof globalThis & {
+    __usageDailyRollupRedisMock?: RollupRedisMock;
+  };
+  const state = (globalState.__usageDailyRollupRedisMock ??= {
+    store: new Map<string, string>(),
+    deleted: [],
+  });
+  return {
+    getRedisClient: async () => ({
+      get: async (key: string) => state.store.get(key) ?? null,
+      set: async (key: string, value: string) => {
+        state.store.set(key, value);
+        return 'OK';
+      },
+      del: async (key: string) => {
+        state.deleted.push(key);
+        state.store.delete(key);
+        return 1;
+      },
+    }),
+  };
+});
+
+function getMockRollupRedis(): RollupRedisMock {
+  const state = (
+    globalThis as typeof globalThis & {
+      __usageDailyRollupRedisMock?: RollupRedisMock;
+    }
+  ).__usageDailyRollupRedisMock;
+  if (!state) throw new Error('Redis test double was not initialized');
+  return state;
+}
+
+const mockRollupRedis = getMockRollupRedis();
 
 const BUILT_AT = '2026-11-12T00:00:00.000Z';
 const LATER_BUILT_AT = '2026-11-12T01:00:00.000Z';
@@ -91,6 +134,8 @@ function jumpClockForward(ms: number) {
 
 describe('usage daily rollup', () => {
   beforeEach(async () => {
+    mockRollupRedis.store.clear();
+    mockRollupRedis.deleted.length = 0;
     await cleanupDbForTest();
   });
 
@@ -550,6 +595,29 @@ describe('usage daily rollup', () => {
 
     expect(await dailyRows()).toEqual(built);
     expect(await recordedDays()).toEqual([{ day, rows: 2, hoursBuiltAt: BUILT_AT }]);
+  });
+
+  test('invalidates the shared leaderboard window cache when it builds days', async () => {
+    const day = '2026-11-10';
+    await recordDay(day);
+    await insertUsageHourly({ hour: hourOf(day, 3), userNumericId: 1, inputTokens: 5 });
+    mockRollupRedis.store.set(LEADERBOARD_WINDOW_USAGE_REDIS_KEY, 'stale');
+
+    const summary = await buildUsageDailyDays({ db, deadline: Date.now() + 60_000 });
+
+    expect(summary.built.map(build => build.day)).toEqual([day]);
+    expect(mockRollupRedis.deleted).toEqual([LEADERBOARD_WINDOW_USAGE_REDIS_KEY]);
+    expect(mockRollupRedis.store.has(LEADERBOARD_WINDOW_USAGE_REDIS_KEY)).toBe(false);
+  });
+
+  test('does not invalidate the shared leaderboard window cache when no days are built', async () => {
+    mockRollupRedis.store.set(LEADERBOARD_WINDOW_USAGE_REDIS_KEY, 'kept');
+
+    const summary = await buildUsageDailyDays({ db, deadline: Date.now() + 60_000 });
+
+    expect(summary.built).toEqual([]);
+    expect(mockRollupRedis.deleted).toEqual([]);
+    expect(mockRollupRedis.store.get(LEADERBOARD_WINDOW_USAGE_REDIS_KEY)).toBe('kept');
   });
 
   test('concurrent rebuilds of the same day leave one copy of its rows', async () => {

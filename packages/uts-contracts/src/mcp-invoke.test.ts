@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ADMIN_ONLY_TRPC_PROCEDURES,
+  isMcpDelegatedReadPath,
   isGuardedMcpTarget,
   mcpInvokeRequiredOrganizationMatches,
+  mcpInvokeTenantForCatalogTarget,
   mcpInvokeTenantForTarget,
   mcpInvokeTenantMatches,
+  MCP_DELEGATED_READ_PATHS,
+  ORG_PENDING_INTERACTIONS_PROCEDURE,
 } from './mcp-invoke';
 
 const org = 'abcdefab-0000-4000-8000-000000000001';
@@ -63,6 +68,62 @@ describe('MCP invoke tenant binding', () => {
       expect(mcpInvokeTenantMatches(org, { reviewId: 'review-id' }, tenant)).toBe(false);
     }
   );
+
+  it('keeps the delegated model reads and pending-interactions path canonical', () => {
+    expect(Object.keys(MCP_DELEGATED_READ_PATHS)).toEqual([
+      'models.preferred',
+      'models.providerNames',
+    ]);
+    for (const path of ['models.preferred', 'models.providerNames']) {
+      expect(isMcpDelegatedReadPath(path)).toBe(true);
+      const resource = mcpInvokeTenantForTarget(path, []);
+      expect(resource).toEqual({ kind: 'resource' });
+      expect(mcpInvokeTenantMatches(org, undefined, resource)).toBe(true);
+    }
+    expect(isMcpDelegatedReadPath('models.list')).toBe(false);
+    expect(ORG_PENDING_INTERACTIONS_PROCEDURE).toBe(
+      'organizations.cloudAgentNext.getPendingInteractions'
+    );
+  });
+
+  it.each(['models.list', 'models.preferred', 'models.providerNames'])(
+    'classifies inputless model read %s with an empty schema as resource-scoped',
+    path => {
+      const tenant = mcpInvokeTenantForCatalogTarget(path, {});
+      expect(tenant).toEqual({ kind: 'resource' });
+      expect(mcpInvokeTenantMatches(org, undefined, tenant)).toBe(true);
+      expect(mcpInvokeTenantMatches(null, undefined, tenant)).toBe(true);
+    }
+  );
+
+  it('keeps non-model targets with an empty schema personal', () => {
+    expect(mcpInvokeTenantForCatalogTarget('user.getMe', {})).toEqual({ kind: 'personal' });
+  });
+
+  it.each([
+    'publicReports.getLeaderboardModelProviderUsage',
+    'publicReports.getLeaderboardModelUsage',
+    'publicReports.getLeaderboardProviderRace',
+    'publicReports.listOssSponsors',
+    'marketplace.listAgents',
+    'marketplace.listMcps',
+    'marketplace.listModes',
+    'marketplace.listPlugins',
+    'marketplace.listSkills',
+  ])('binds a signed organization to the global public report %s', path => {
+    const resource = mcpInvokeTenantForTarget(path, [
+      { type: 'object', properties: { limit: { type: 'integer' } } },
+    ]);
+
+    expect(resource).toEqual({ kind: 'resource' });
+    expect(mcpInvokeTenantMatches(null, undefined, resource)).toBe(true);
+    expect(mcpInvokeTenantMatches(org, {}, resource)).toBe(true);
+    expect(mcpInvokeTenantMatches(org, { organizationId: otherOrg }, resource)).toBe(false);
+
+    const inputless = mcpInvokeTenantForTarget(path, []);
+    expect(inputless).toEqual({ kind: 'resource' });
+    expect(mcpInvokeTenantMatches(org, undefined, inputless)).toBe(true);
+  });
 
   describe('guarded MCP targets', () => {
     it.each([
@@ -126,6 +187,8 @@ describe('MCP invoke tenant binding', () => {
       'user.registerPushToken',
       'user.unregisterPushToken',
       'moderation.acceptTerms',
+      'organizations.securityAuditLog.export',
+      'securityAuditLog.export',
       'userExports.request',
       'userExports.requestOrganization',
       'userExports.createDownload',
@@ -160,8 +223,40 @@ describe('MCP invoke tenant binding', () => {
       expect(isGuardedMcpTarget(path)).toBe(true);
     });
 
-    it.each(['user.getMe', 'codeReviews.get'])('leaves %s unguarded', path => {
+    it.each([
+      'user.getMe',
+      'codeReviews.get',
+      'organizations.securityAuditLog.list',
+      'organizations.securityAuditLog.getSummary',
+      'organizations.securityAuditLog.getActionTypes',
+      'securityAuditLog.list',
+      'organizations.auditLogs.list',
+    ])('leaves %s unguarded', path => {
       expect(isGuardedMcpTarget(path)).toBe(false);
+    });
+
+    it.each(ADMIN_ONLY_TRPC_PROCEDURES)('guards canonical admin-only procedure %s', path => {
+      expect(isGuardedMcpTarget(path)).toBe(true);
+    });
+
+    it('keeps the canonical admin-only procedure registry complete', () => {
+      expect(ADMIN_ONLY_TRPC_PROCEDURES).toEqual([
+        'organizations.reviewAgent.triggerBitbucketCodeReview',
+        'organizations.seatPurchases',
+        'organizations.sso.addSsoDomain',
+        'organizations.sso.createConfig',
+        'organizations.sso.deleteConfig',
+        'organizations.sso.generateAdminPortalLink',
+        'organizations.sso.removeSsoDomain',
+        'organizations.updatePlan',
+        'organizations.updateSeatsRequired',
+        'test.adminHello',
+      ]);
+    });
+
+    it('guards step-up status without listing it as an admin-only procedure', () => {
+      expect(isGuardedMcpTarget('stepUp.getStatus')).toBe(true);
+      expect(ADMIN_ONLY_TRPC_PROCEDURES).not.toContain('stepUp.getStatus');
     });
 
     it('binds targetOrganizationId to the signed tenant', () => {

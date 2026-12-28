@@ -101,6 +101,32 @@ const publishBrowserAuthorityActual = jest.requireActual<{
   publishBrowserAuthority: typeof publishBrowserAuthority;
 }>('@kilocode/web-shared/lib/uts-bff/web-browser-authority').publishBrowserAuthority;
 const REDIRECT_URI = `${APP}/api/auth/uts/callback`;
+const DEPLOYMENT_ENV_VARIABLES = ['VERCEL', 'VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
+type DeploymentEnvironment = Record<(typeof DEPLOYMENT_ENV_VARIABLES)[number], string | undefined>;
+const UNSERVED_DEPLOYMENT = {
+  VERCEL: '1',
+  VERCEL_ENV: 'preview',
+  VERCEL_TARGET_ENV: 'preview',
+} as const;
+
+function captureDeploymentEnvironment(): DeploymentEnvironment {
+  return {
+    VERCEL: process.env.VERCEL,
+    VERCEL_ENV: process.env.VERCEL_ENV,
+    VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
+  };
+}
+
+function restoreDeploymentEnvironment(saved: DeploymentEnvironment): void {
+  if (saved.VERCEL === '1') process.env.VERCEL = '1';
+  else delete process.env.VERCEL;
+  if (saved.VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
+  else process.env.VERCEL_ENV = saved.VERCEL_ENV;
+  if (saved.VERCEL_TARGET_ENV === undefined) delete process.env.VERCEL_TARGET_ENV;
+  else process.env.VERCEL_TARGET_ENV = saved.VERCEL_TARGET_ENV;
+}
+
+const initialDeploymentEnvironment = captureDeploymentEnvironment();
 
 let uts: FakeUts;
 
@@ -114,9 +140,9 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  delete process.env.UTS_KILO_WEB_CLIENT_KEY;
-  delete process.env.VERCEL_TARGET_ENV;
   jest.restoreAllMocks();
+  delete process.env.UTS_KILO_WEB_CLIENT_KEY;
+  restoreDeploymentEnvironment(initialDeploymentEnvironment);
 });
 
 const firstPair = (setCookie: string) => setCookie.split(';')[0];
@@ -296,6 +322,21 @@ describe('UTS browser session routes', () => {
     expect((await end(new Request(`${APP}/api/auth/uts/end`, { method: 'POST' }))).status).toBe(
       404
     );
+  });
+
+  test('start is absent outside a serving deployment', async () => {
+    const prior = captureDeploymentEnvironment();
+    Object.assign(process.env, UNSERVED_DEPLOYMENT);
+    try {
+      const response = await start(navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`));
+      expect(response.status).toBe(404);
+      expect(response.headers.get('location')).toBeNull();
+      expect(response.headers.getSetCookie()).toEqual([]);
+      expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8');
+      expect(await response.text()).toContain('Sign-in is not available');
+    } finally {
+      restoreDeploymentEnvironment(prior);
+    }
   });
 
   test('start begins a fresh UTS sign-in with no prior Web session', async () => {
@@ -994,6 +1035,36 @@ describe('UTS browser session routes', () => {
     const restartUrl = new URL(restarted.headers.get('location') ?? '');
     expect(restartUrl.origin).toBe(uts.issuer);
     expect(restartUrl.searchParams.get('state')).not.toBe(firstUrl.searchParams.get('state'));
+  });
+
+  test('an unregistered deployment leaves the pending flow intact', async () => {
+    const owner = await insertTestUser();
+    const flow = await pendingBrowserFlow(owner.id);
+    const cookie = `${flow.binding}; ${flow.transaction}`;
+    const before = await readBrowserAuthority(cookie, false);
+    if (before.kind !== 'initial') throw new Error('Expected a pending initial authority');
+    const callsBefore = uts.calls.length;
+    const prior = captureDeploymentEnvironment();
+    Object.assign(process.env, UNSERVED_DEPLOYMENT);
+    try {
+      const replayed = await flow.request();
+      expect(replayed.status).toBe(404);
+      expect(replayed.headers.getSetCookie()).toEqual([]);
+      expect(uts.calls.length).toBe(callsBefore);
+      expect(await readBrowserAuthority(cookie, false)).toEqual(before);
+      // The disabled 404 consumed nothing: the same original flow now publishes.
+      restoreDeploymentEnvironment(prior);
+      const published = await flow.request();
+      expect(published.status).toBe(303);
+      expect(
+        published.headers
+          .getSetCookie()
+          .some(value => firstPair(value).startsWith('kilo-web-authority-'))
+      ).toBe(true);
+      expect(uts.calls.some(call => call.path === '/token')).toBe(true);
+    } finally {
+      restoreDeploymentEnvironment(prior);
+    }
   });
 
   test('a start with an orphan authority cookie expires it and binds the browser', async () => {

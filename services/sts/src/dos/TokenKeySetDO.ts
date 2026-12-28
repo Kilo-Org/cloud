@@ -1,5 +1,5 @@
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
-import { ACCESS_TOKEN_ALGORITHM } from '@kilocode/sts-contracts';
+import { ACCESS_TOKEN_ALGORITHM, TOKEN_SIGNER_DEADLINE_MS } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
 import { CompactSign, compactVerify, importJWK, importPKCS8 } from 'jose';
 import { z } from 'zod';
@@ -9,7 +9,6 @@ import {
   TOKEN_JWKS_CACHE_MS,
   TOKEN_KEY_SET_REFRESH_AHEAD_MS,
   TOKEN_KEY_SET_RETRY_MS,
-  TOKEN_SIGNER_DEADLINE_MS,
   TOKEN_SIGNER_SHARDS,
 } from '../constants';
 import {
@@ -19,10 +18,16 @@ import {
   type Env,
   type StsConfig,
 } from '../env';
-import { signJwksSnapshot } from '../jwks-snapshot';
+import {
+  importJwksSnapshotPin,
+  parseJwksSnapshotPins,
+  signJwksSnapshot,
+  snapshotAlgorithmOf,
+} from '../jwks-snapshot';
 import { callWithDeadline, deadlineFailureReason } from '../rpc';
-import type { TokenJwk } from '../tokens/key-ring';
+import { PublicTokenJwkSchema, type TokenJwk } from '../tokens/key-ring';
 import { doCapabilityRefused, mintDoCapability } from './capability-auth';
+import { AlarmRuns } from './common';
 import { getTokenKeySetId, getTokenSignerStub, tokenSignerObjectName } from './stubs';
 import type { TokenJwks } from './TokenSignerDO';
 
@@ -57,16 +62,6 @@ type PersistedJwksSnapshot = z.infer<typeof PersistedJwksSnapshotSchema>;
  * for a while, and each keeps its own document instead of rebuilding on every alternating read.
  */
 const KEPT_LISTS = 2;
-
-/** Exactly the public fields of one published key; a stored key with any other field fails. */
-const PublicTokenJwkSchema = z.strictObject({
-  kty: z.literal('OKP'),
-  crv: z.literal('Ed25519'),
-  x: z.string().min(1),
-  kid: z.string().min(1),
-  alg: z.literal(ACCESS_TOKEN_ALGORITHM),
-  use: z.literal('sig'),
-});
 
 const KeySetDocumentSchema = z.strictObject({
   keys: z.array(PublicTokenJwkSchema).max(TOKEN_SIGNER_SHARDS * 16),
@@ -238,7 +233,8 @@ export class TokenKeySetDO extends DurableObject<Env> {
   }
 
   async #read(revokedKidsInput: readonly string[]): Promise<TokenKeySetRead> {
-    const revokedKids = RevokedKidsSchema.parse(revokedKidsInput).join(',');
+    const callerRevokedKids = RevokedKidsSchema.parse(revokedKidsInput);
+    const revokedKids = callerRevokedKids.join(',');
     let document = this.#documents.get(revokedKids);
     const now = Date.now();
     if (!this.#serves(document, now, false)) {
@@ -271,9 +267,20 @@ export class TokenKeySetDO extends DurableObject<Env> {
       }
       await this.#alarm.scheduleAt(this.#nextRefresh(document));
     }
+    // An older isolate can ask for its old list during rollout; never return a key this object
+    // already knows is revoked, even when reusing the persisted document for that caller list.
+    const keys: TokenJwk[] = [];
+    for (const key of document.keys) {
+      if (
+        !callerRevokedKids.includes(key.kid) &&
+        !this.#config.revokedTokenKids.includes(key.kid)
+      ) {
+        keys.push({ ...key });
+      }
+    }
     return {
       status: 'ok',
-      keys: document.keys.map(key => ({ ...key })),
+      keys,
       builtAt: document.builtAt,
       // The live copy, and never `false` for a read that overlapped an invalidation, however the
       // store it waited on raced it.
@@ -432,34 +439,80 @@ export class TokenKeySetDO extends DurableObject<Env> {
    * public key, so a replacement key would sign a snapshot no verifier accepts. A restarted
    * object therefore signs from storage, and the bootstrap secret only seeds a fresh object.
    */
+  async #importSnapshotPrivateKey(raw: string): Promise<CryptoKey | null> {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('{')) {
+      const parsed = z
+        .discriminatedUnion('kty', [
+          z.object({
+            kty: z.literal('AKP'),
+            alg: z.literal('ML-DSA-87'),
+            pub: z.string().min(1),
+            priv: z.string().min(1),
+          }),
+          z.object({
+            kty: z.literal('OKP'),
+            crv: z.literal('Ed25519'),
+            alg: z.literal('EdDSA').optional(),
+            x: z.string().min(1),
+            d: z.string().min(1),
+          }),
+        ])
+        .safeParse(JSON.parse(trimmed));
+      if (!parsed.success) return null;
+      const alg = parsed.data.kty === 'AKP' ? 'ML-DSA-87' : ACCESS_TOKEN_ALGORITHM;
+      const imported = await importJWK(parsed.data, alg, { extractable: false });
+      return imported instanceof CryptoKey ? imported : null;
+    }
+    // PEM PKCS#8 for Ed25519 (ML-DSA-87 uses seed-only AKP JWK, 3,549 bytes < 5,120-byte limit).
+    const imported = await importPKCS8(trimmed, ACCESS_TOKEN_ALGORITHM);
+    return imported instanceof CryptoKey ? imported : null;
+  }
+
   async #loadSnapshotKey(version: string): Promise<CryptoKey | null> {
     if (this.#snapshotKey?.version === version) return this.#snapshotKey.key;
     const name = `${SNAPSHOT_KEY_PREFIX}${version}`;
     const stored = this.ctx.storage.kv.get<string>(name);
-    const pkcs8 =
+    const material =
       stored ??
       (version === this.#config.jwksSnapshotKeyVersion
         ? this.env.JWKS_SNAPSHOT_SIGNING_KEY_PKCS8
         : undefined);
-    if (!pkcs8) return null;
+    if (!material) return null;
     let key: CryptoKey;
     try {
-      const imported = await importPKCS8(pkcs8, ACCESS_TOKEN_ALGORITHM);
-      if (!(imported instanceof CryptoKey)) return null;
+      const imported = await this.#importSnapshotPrivateKey(material);
+      if (imported === null) return null;
+      const alg = snapshotAlgorithmOf(imported);
+      if (alg === null) return null;
       key = imported;
       if (stored === undefined) {
-        const x = this.#config.jwksSnapshotPublicKey;
-        if (x === undefined) return null;
-        const pin = await importJWK({ kty: 'OKP', crv: 'Ed25519', x }, ACCESS_TOKEN_ALGORITHM);
+        const rawPins = this.#config.jwksSnapshotPublicKey;
+        if (rawPins === undefined) return null;
+        const pins = parseJwksSnapshotPins(rawPins, this.#config.jwksSnapshotPublicKeyNext);
+        if (pins === null) return null;
+        const matchingPins = pins.filter(pin => pin.alg === alg);
+        if (matchingPins.length === 0) return null;
         const proof = await new CompactSign(new TextEncoder().encode(version))
-          .setProtectedHeader({ alg: ACCESS_TOKEN_ALGORITHM })
+          .setProtectedHeader({ alg })
           .sign(key);
-        await compactVerify(proof, pin, { algorithms: [ACCESS_TOKEN_ALGORITHM] });
+        let verified = false;
+        for (const pin of matchingPins) {
+          try {
+            const publicKey = await importJwksSnapshotPin(pin);
+            await compactVerify(proof, publicKey, { algorithms: [alg] });
+            verified = true;
+            break;
+          } catch {
+            continue;
+          }
+        }
+        if (!verified) return null;
       }
     } catch {
       return null;
     }
-    if (stored === undefined) this.ctx.storage.kv.put(name, pkcs8);
+    if (stored === undefined) this.ctx.storage.kv.put(name, material);
     this.#snapshotKey = { version, key };
     return key;
   }
@@ -503,9 +556,27 @@ export class TokenKeySetDO extends DurableObject<Env> {
     return { ok: true };
   }
 
-  async alarm(): Promise<void> {
-    this.#alarm.clear();
-    for (const document of [...this.#documents.values()]) await this.#refresh(document);
+  readonly #alarmRuns = new AlarmRuns();
+  /** Alarm calls, including those that joined an active run. */
+  #wakeups = 0;
+
+  alarm(): Promise<void> {
+    this.#wakeups += 1;
+    return this.#alarmRuns.run(() => this.#runAlarm());
+  }
+
+  /**
+   * One pass over the documents, and another while an alarm joined during the last one: its
+   * wake-up is spent, and it can be for a document that pass skipped (an `invalidate` replaced
+   * it) or already left for a retry.
+   */
+  async #runAlarm(): Promise<void> {
+    let handled: number;
+    do {
+      handled = this.#wakeups;
+      this.#alarm.clear();
+      for (const document of [...this.#documents.values()]) await this.#refresh(document);
+    } while (this.#wakeups !== handled);
   }
 
   /** The alarm's work for one document: refresh ahead, rebuild a stale one, retry for a while. */
@@ -622,14 +693,11 @@ export class TokenKeySetDO extends DurableObject<Env> {
       // Only the public fields are copied, each checked by the closed schema; a malformed key
       // fails the build like a shard that did not answer.
       for (const key of outcome.value.keys) {
-        const parsed = PublicTokenJwkSchema.safeParse({
-          kty: key.kty,
-          crv: key.crv,
-          x: key.x,
-          kid: key.kid,
-          alg: key.alg,
-          use: key.use,
-        });
+        const parsed = PublicTokenJwkSchema.safeParse(
+          key.kty === 'AKP'
+            ? { kty: key.kty, pub: key.pub, kid: key.kid, alg: key.alg, use: key.use }
+            : { kty: key.kty, crv: key.crv, x: key.x, kid: key.kid, alg: key.alg, use: key.use }
+        );
         if (!parsed.success) {
           console.warn('sts: token key set could not be built', { outcome: 'malformed_key' });
           return null;

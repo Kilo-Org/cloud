@@ -90,7 +90,7 @@ vi.mock('@/lib/voice-input/native-voice-input', () => ({
 const voiceLanguageGateMock = vi.hoisted(() => ({
   resolveVoiceInputSessionLanguageTag:
     vi.fn<
-      (storedTag: string | null, mode: 'device' | 'gateway', appLanguage: string) => Promise<string>
+      (storedTag: string | null, engine: 'os' | 'gateway', appLanguage: string) => Promise<string>
     >(),
   isVoiceInputLanguageInstalledOnDevice: vi.fn<() => Promise<boolean>>(),
   useVoiceInputLanguage: vi.fn(() => null as string | null),
@@ -396,7 +396,7 @@ describe('Voice transcription section', () => {
     // The gate resolved the same session tag the mic would use.
     expect(voiceLanguageGateMock.resolveVoiceInputSessionLanguageTag).toHaveBeenCalledWith(
       null,
-      'device',
+      'os',
       'en'
     );
     expect(voiceLanguageGateMock.isVoiceInputLanguageInstalledOnDevice).toHaveBeenCalledWith(
@@ -445,6 +445,46 @@ describe('Voice transcription section', () => {
     expect(voiceLanguageGateMock.isVoiceInputLanguageInstalledOnDevice).toHaveBeenCalledWith(
       'de-DE'
     );
+  });
+
+  it('does not reuse a previous probe result while a restored probe key is re-resolving', async () => {
+    // Regression: a probe result cached for one key was matched again when
+    // that key became current after an intermediate skip (e.g. gateway
+    // toggled on and off), claiming the old mode while the fresh probe ran.
+    voiceInputControllerMock.supportsOnDevice.mockReturnValue(true);
+    gatewayTranscriptionPreferenceMock.gatewayTranscriptionEnabled = false;
+    const renderer = mountVoiceControl();
+    await TestRenderer.act(flush);
+    expect(findTextStrings(renderer.root)).toContain('On device');
+
+    gatewayTranscriptionPreferenceMock.gatewayTranscriptionEnabled = true;
+    await TestRenderer.act(async () => {
+      renderer.update(createElement(VoiceTranscriptionControl));
+      await flush();
+    });
+    expect(findTextStrings(renderer.root)).toContain('Via the Kilo gateway');
+
+    let resolveProbe: (installed: boolean) => void = () => undefined;
+    voiceLanguageGateMock.isVoiceInputLanguageInstalledOnDevice.mockReturnValue(
+      new Promise<boolean>(resolve => {
+        resolveProbe = resolve;
+      })
+    );
+    gatewayTranscriptionPreferenceMock.gatewayTranscriptionEnabled = false;
+    await TestRenderer.act(async () => {
+      renderer.update(createElement(VoiceTranscriptionControl));
+      await flush();
+    });
+
+    const pending = findTextStrings(renderer.root);
+    expect(pending).toContain('Loading…');
+    expect(pending).not.toContain('On device');
+
+    await TestRenderer.act(async () => {
+      resolveProbe(false);
+      await flush();
+    });
+    expect(findTextStrings(renderer.root)).toContain('Online, not allowed');
   });
 
   it('shows the loading placeholder while the per-language gate is pending', () => {
@@ -569,6 +609,136 @@ describe('Voice transcription section', () => {
     expect(findTextStrings(renderer.root)).toContain('Online, not allowed');
     expect(toast.error).toHaveBeenCalledWith('Could not save your choice. Please try again.');
     expect(voiceNetworkConsentMock.writeVoiceNetworkConsent).toHaveBeenCalledWith('u1', 'granted');
+  });
+
+  it('does not show the previous account consent while the next account read is pending', async () => {
+    voiceInputControllerMock.supportsOnDevice.mockReturnValue(false);
+    voiceNetworkConsentMock.readVoiceNetworkConsent.mockResolvedValueOnce('granted');
+    const renderer = mountVoiceControl();
+    await TestRenderer.act(flush);
+    expect(findTextStrings(renderer.root)).toContain('Online, allowed');
+
+    let resolveRead: (value: 'granted' | 'declined' | 'unset') => void = () => undefined;
+    voiceNetworkConsentMock.readVoiceNetworkConsent.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveRead = resolve;
+        })
+    );
+    useCurrentUserIdMock.useCurrentUserId.mockReturnValue({
+      userId: 'u2',
+      email: 'user@example.com',
+      isLoading: false,
+      isError: false,
+      isFetchError: false,
+      refetch: vi.fn(),
+    });
+    await TestRenderer.act(async () => {
+      renderer.update(createElement(VoiceTranscriptionControl));
+      await flush();
+    });
+
+    expect(findTextStrings(renderer.root)).toContain('Online, not allowed');
+    expect(findTextStrings(renderer.root)).not.toContain('Online, allowed');
+    const pendingSwitch = findSwitches(renderer.root)[0];
+    if (!pendingSwitch) {
+      throw new Error('expected a Switch');
+    }
+    expect((pendingSwitch.props as { value?: boolean }).value).toBe(false);
+    expect(voiceNetworkConsentMock.readVoiceNetworkConsent).toHaveBeenCalledWith('u2');
+
+    await TestRenderer.act(async () => {
+      resolveRead('granted');
+      await flush();
+    });
+    expect(findTextStrings(renderer.root)).toContain('Online, allowed');
+  });
+
+  it('ignores a consent read that resolves after the user toggles the switch', async () => {
+    voiceInputControllerMock.supportsOnDevice.mockReturnValue(false);
+    let resolveRead: (value: 'granted' | 'declined' | 'unset') => void = () => undefined;
+    voiceNetworkConsentMock.readVoiceNetworkConsent.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveRead = resolve;
+        })
+    );
+    voiceNetworkConsentMock.writeVoiceNetworkConsent.mockResolvedValue(true);
+    const renderer = mountVoiceControl();
+    await TestRenderer.act(flush);
+
+    const sw = findSwitches(renderer.root)[0];
+    if (!sw) {
+      throw new Error('expected a Switch');
+    }
+    await TestRenderer.act(async () => {
+      (sw.props.onValueChange as (v: boolean) => void)(true);
+      await flush();
+    });
+    expect(findTextStrings(renderer.root)).toContain('Online, allowed');
+    expect(voiceNetworkConsentMock.writeVoiceNetworkConsent).toHaveBeenCalledWith('u1', 'granted');
+
+    await TestRenderer.act(async () => {
+      resolveRead('declined');
+      await flush();
+    });
+
+    expect(findTextStrings(renderer.root)).toContain('Online, allowed');
+    const swAfter = findSwitches(renderer.root)[0];
+    if (!swAfter) {
+      throw new Error('expected a Switch after stale read');
+    }
+    expect((swAfter.props as { value?: boolean }).value).toBe(true);
+  });
+
+  it('does not roll back or toast a stale failed write after a newer toggle', async () => {
+    voiceInputControllerMock.supportsOnDevice.mockReturnValue(false);
+    voiceNetworkConsentMock.readVoiceNetworkConsent.mockResolvedValue('unset');
+    let resolveFirstWrite: (stored: boolean) => void = () => undefined;
+    voiceNetworkConsentMock.writeVoiceNetworkConsent
+      .mockImplementationOnce(
+        () =>
+          new Promise<boolean>(resolve => {
+            resolveFirstWrite = resolve;
+          })
+      )
+      .mockResolvedValueOnce(true);
+    const renderer = mountVoiceControl();
+    await TestRenderer.act(flush);
+
+    const firstSwitch = findSwitches(renderer.root)[0];
+    if (!firstSwitch) {
+      throw new Error('expected a Switch');
+    }
+    await TestRenderer.act(async () => {
+      (firstSwitch.props.onValueChange as (v: boolean) => void)(true);
+      await flush();
+    });
+    const secondSwitch = findSwitches(renderer.root)[0];
+    if (!secondSwitch) {
+      throw new Error('expected a Switch after first toggle');
+    }
+    await TestRenderer.act(async () => {
+      (secondSwitch.props.onValueChange as (v: boolean) => void)(false);
+      await flush();
+    });
+
+    await TestRenderer.act(async () => {
+      resolveFirstWrite(false);
+      await flush();
+    });
+
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(findTextStrings(renderer.root)).toContain('Online, not allowed');
+    const finalSwitch = findSwitches(renderer.root)[0];
+    if (!finalSwitch) {
+      throw new Error('expected a Switch after stale write failure');
+    }
+    expect((finalSwitch.props as { value?: boolean }).value).toBe(false);
+    expect(voiceNetworkConsentMock.writeVoiceNetworkConsent).toHaveBeenLastCalledWith(
+      'u1',
+      'declined'
+    );
   });
 
   it('shows a sign-in message and no switch when there is no user', async () => {

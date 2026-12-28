@@ -1,6 +1,10 @@
-import { providerSubjectKeys } from '@kilocode/uts-contracts';
+import { randomUUID } from 'node:crypto';
+import {
+  UTS_AUTHORITY_KIND_CREDENTIAL_REMOVAL,
+  providerSubjectKeys,
+} from '@kilocode/uts-contracts';
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
-import { writeAuditEvent } from '../audit/write';
+import { writeAuditEvents } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import {
   accounts,
@@ -13,7 +17,6 @@ import {
 } from '../db/schema';
 import type { FeedMode } from '../grants/end';
 import { feedEntriesOfTransaction } from '../revocation/store';
-import { lockSubject } from './authority-locks';
 import {
   containCredentialRecovery,
   identityRef,
@@ -23,23 +26,111 @@ import {
   passkeyRef,
   remainingAuthorityUnavailable,
   remainingMethods,
+  workosConnectionQualifies,
   type SsoRequirement,
   type UnmirroredWorkos,
 } from './credential-authority';
-import {
-  beginAuthorityEffect,
-  rejectAuthorityEffect,
-  restoreHeldAccount,
-  settleAuthorityEffect,
-} from './held-effects';
-import { recordOperation, repeatedOperation } from './operation-receipts';
+import { rejectAuthorityEffect, restoreHeldAccount } from './held-effects';
+import { recordOperation } from './operation-receipts';
+import { SUBJECT_REVOCATION_RETENTION_MINUTES } from './revocation-cutoff';
+import { beginCredentialOperation, settleCredentialResult } from './sync-operation';
 import { revokeEverything } from './revoke-store';
 import type { CredentialRemovalInput, SyncRow } from './store';
 
 const operation = 'credential_removal_sync';
-const effectKind = 'credential-removal';
-const recoveryError = 'credential_recovery_required';
-
+const effectKind = UTS_AUTHORITY_KIND_CREDENTIAL_REMOVAL;
+type FenceRow = { ref: Buffer; effectiveRef: Buffer | null; legacyClass: string | null };
+const nextEffectiveRef = (current: Buffer | null, removedRef: Buffer, targetRef: Buffer) =>
+  current === null || !removedRef.equals(targetRef) ? removedRef : current;
+const evaluateRemovalOutcome = (
+  recoveryBefore: boolean,
+  method: string,
+  { ssoRequired, sso, usable }: { ssoRequired: boolean; sso: boolean; usable: boolean }
+) => ({
+  quarantined: !recoveryBefore && !usable,
+  strongestClassLost:
+    !recoveryBefore && method === 'workos' && ssoRequired && !sso ? ('sso' as const) : null,
+});
+async function upsertCredentialRemovalFences(
+  tx: UtsDb,
+  subject: string,
+  rows: readonly FenceRow[],
+  sourceVersion: number
+) {
+  const byRef = new Map<string, FenceRow>();
+  for (const row of rows) {
+    const key = row.ref.toString('hex');
+    const existing = byRef.get(key);
+    if (existing) existing.effectiveRef ??= row.effectiveRef;
+    else byRef.set(key, { ...row });
+  }
+  if (byRef.size === 0) return;
+  const f = credentialRemovalFences;
+  await tx.execute(sql`
+    INSERT INTO ${f} (subject, target_ref, effective_ref, source_version, legacy_class) VALUES ${sql.join(
+      [...byRef.values()].map(
+        row =>
+          sql`(${subject}, ${row.ref}, ${row.effectiveRef}, ${sourceVersion}, ${row.legacyClass})`
+      ),
+      sql`, `
+    )}
+    ON CONFLICT (subject, target_ref) DO UPDATE SET
+      source_version = greatest(${f.sourceVersion}, excluded.source_version), effective_ref = coalesce(${f.effectiveRef}, excluded.effective_ref), legacy_class = coalesce(${f.legacyClass}, excluded.legacy_class)
+  `);
+}
+async function writeRemovalAuditsAndNotices(
+  tx: UtsDb,
+  environment: string,
+  subject: string,
+  workload: string,
+  actor: string,
+  sourceVersion: number,
+  entries: readonly {
+    operationId: string;
+    method: string;
+    removed: boolean;
+    quarantined: boolean;
+    strongestClassLost: 'sso' | null;
+  }[]
+) {
+  if (entries.length === 0) return;
+  const eventIds = await writeAuditEvents(
+    tx,
+    entries.map(e => ({
+      environment,
+      accountId: subject,
+      type: 'ai.kilo.uts.credential_removal.synced' as const,
+      actor: { kind: 'workload' as const, id: workload },
+      outcome: 'success' as const,
+      classUid: 3001,
+      activityId: 99,
+      attributes: {
+        operationId: e.operationId,
+        requestedBy: actor,
+        sourceVersion,
+        method: e.method,
+        removed: e.removed,
+        recoveryRequired: e.quarantined,
+        strongestClassLost: e.strongestClassLost,
+        downgradeAssurance: 'not_attested',
+      },
+    }))
+  );
+  const removedNotices = entries.flatMap((e, index) => {
+    const auditEventId = eventIds[index];
+    if (!e.removed || auditEventId === undefined) return [];
+    return [{ details: JSON.stringify({ method: e.method, change: 'removed' }), auditEventId }];
+  });
+  if (removedNotices.length === 0) return;
+  await tx.execute(sql`
+    INSERT INTO ${notices} (account_id, kind, details, audit_event_id) VALUES ${sql.join(
+      removedNotices.map(
+        n => sql`(${subject}, 'sign_in_method_changed', ${n.details}::jsonb, ${n.auditEventId})`
+      ),
+      sql`, `
+    )}
+  `);
+}
 /**
  * `required` is the live policy of the account's mailbox domain the caller resolved before its
  * transaction (null: that read failed). `checkedEmail` is the address it was resolved for (null:
@@ -69,13 +160,15 @@ export async function syncCredentialRemoval(
     ref = mirroredLegacyRef ?? identityRef(credential.provider, credential.provider_subject);
   }
   const method = credential.kind === 'identity' ? credential.provider : 'passkey';
-  await lockSubject(tx, subject);
-  const effect = await beginAuthorityEffect(tx, {
+  const { effect, replay } = await beginCredentialOperation(tx, {
     subject,
     operationId,
     workload,
     kind: effectKind,
     mirrorReconciliation: input.mirrorReconciliation,
+    operation,
+    sourceVersion: version,
+    ref,
     body: {
       operation_id: operationId,
       subject,
@@ -85,10 +178,7 @@ export async function syncCredentialRemoval(
       assurance: request.assurance,
     },
   });
-  if (effect.kind === 'replay')
-    return effect.outcome === 'refused'
-      ? { outcome: 'refused', error: recoveryError, feedEntries: effect.feedEntries }
-      : { outcome: effect.outcome, feedEntries: effect.feedEntries };
+  if (replay !== null) return replay;
   const a = accounts;
   const [account] = await tx
     .select({
@@ -100,28 +190,6 @@ export async function syncCredentialRemoval(
     })
     .from(a)
     .where(eq(a.id, subject));
-  const ops = subjectOperations;
-  const repeated = await repeatedOperation(tx, operationId, operation, subject, version);
-  if (repeated !== null) {
-    const [receipt] = await tx
-      .select({
-        ref: ops.credentialTargetRef,
-        recovery: ops.credentialRecoveryRequired,
-      })
-      .from(ops)
-      .where(eq(ops.operationId, operationId));
-    if (!receipt.ref?.equals(ref)) rejectAuthorityEffect('22023');
-    const feedEntries =
-      account?.status === 'active'
-        ? repeated.filter(entry => entry.kind !== 'blocked_account')
-        : repeated;
-    const result = receipt.recovery
-      ? ({ outcome: 'refused', error: recoveryError, feedEntries } as const)
-      : ({ outcome: 'already_applied', feedEntries } as const);
-    if (effect.kind === 'held')
-      await settleAuthorityEffect(tx, { subject, operationId, effectKind, hold: effect, result });
-    return result;
-  }
   if (account) {
     await lockCredentialMailbox(tx, account.email);
     // The pre-lock read may predate a concurrent settle, so the quarantine decision reads the
@@ -175,8 +243,11 @@ export async function syncCredentialRemoval(
           )
           .returning({ provider: m.provider, subject: m.providerSubject });
         for (const identity of identities) {
-          const removedRef = identityRef(identity.provider, identity.subject);
-          if (effectiveRef === null || !removedRef.equals(ref)) effectiveRef = removedRef;
+          effectiveRef = nextEffectiveRef(
+            effectiveRef,
+            identityRef(identity.provider, identity.subject),
+            ref
+          );
           removed = true;
         }
       }
@@ -197,12 +268,14 @@ export async function syncCredentialRemoval(
       const methods = await remainingMethods(tx, subject, account.email, required, unmirrored);
       // Only a domain that requires SSO makes SSO a strength the account can lose; any other
       // removal, in any order, needs recovery only when no usable sign-in method remains.
-      if (method === 'workos' && methods.ssoRequired && !methods.sso) strongestClassLost = 'sso';
-      quarantine = !methods.usable;
+      ({ quarantined: quarantine, strongestClassLost } = evaluateRemovalOutcome(
+        account.recovery,
+        method,
+        methods
+      ));
     }
   }
   if (!deleted) {
-    const f = credentialRemovalFences;
     const legacyClass = account
       ? null
       : method === 'passkey'
@@ -210,14 +283,7 @@ export async function syncCredentialRemoval(
         : method === 'workos'
           ? 'sso'
           : null;
-    await tx.execute(sql`
-      INSERT INTO ${f} (subject, target_ref, effective_ref, source_version, legacy_class)
-      VALUES (${subject}, ${ref}, ${effectiveRef}, ${version}, ${legacyClass})
-      ON CONFLICT (subject, target_ref) DO UPDATE SET
-        source_version = greatest(${f.sourceVersion}, excluded.source_version),
-        effective_ref = coalesce(${f.effectiveRef}, excluded.effective_ref),
-        legacy_class = coalesce(${f.legacyClass}, excluded.legacy_class)
-    `);
+    await upsertCredentialRemovalFences(tx, subject, [{ ref, effectiveRef, legacyClass }], version);
   }
   if (quarantine)
     await containCredentialRecovery(tx, subject, 'credential_change', environment, feedMode);
@@ -226,35 +292,14 @@ export async function syncCredentialRemoval(
       tx,
       subject,
       'credential_change',
-      70,
+      SUBJECT_REVOCATION_RETENTION_MINUTES,
       { environment, auditPats: true },
       feedMode
     );
   if (!deleted && (removed || quarantine || !account)) {
-    const eventId = await writeAuditEvent(tx, {
-      environment,
-      accountId: subject,
-      type: 'ai.kilo.uts.credential_removal.synced',
-      actor: { kind: 'workload', id: workload },
-      outcome: 'success',
-      classUid: 3001,
-      activityId: 99,
-      attributes: {
-        operationId,
-        requestedBy: actor,
-        sourceVersion: version,
-        method,
-        removed,
-        recoveryRequired: quarantine,
-        strongestClassLost,
-        downgradeAssurance: 'not_attested',
-      },
-    });
-    if (removed)
-      await tx.execute(sql`
-      INSERT INTO ${notices} (account_id, kind, details, audit_event_id)
-      VALUES (${subject}, 'sign_in_method_changed', ${JSON.stringify({ method, change: 'removed' })}::jsonb, ${eventId})
-    `);
+    await writeRemovalAuditsAndNotices(tx, environment, subject, workload, actor, version, [
+      { operationId, method, removed, quarantined: quarantine, strongestClassLost },
+    ]);
   }
   const recoveryRequired = account?.recovery === true || quarantine;
   const feedEntries = await feedEntriesOfTransaction(tx);
@@ -262,13 +307,265 @@ export async function syncCredentialRemoval(
     ref,
     recoveryRequired,
   });
-  const result = recoveryRequired
-    ? ({ outcome: 'refused', error: recoveryError, feedEntries } as const)
-    : ({
-        outcome: account ? (removed ? 'applied' : 'already_applied') : 'no_subject',
-        feedEntries,
-      } as const);
-  if (effect.kind === 'held')
-    await settleAuthorityEffect(tx, { subject, operationId, effectKind, hold: effect, result });
-  return result;
+  return settleCredentialResult(
+    tx,
+    { subject, operationId, effectKind, effect },
+    {
+      recoveryRequired,
+      outcome: account ? (removed ? 'applied' : 'already_applied') : 'no_subject',
+      feedEntries,
+    }
+  );
+}
+
+/**
+ * Applies every credential removal a mirror snapshot implies in one batched pass. The caller
+ * (`reconcileWebAccount`) already holds the subject, domain, mailbox and account locks and has
+ * advanced the account's credential import version, so the shared reads, sweeps and receipts
+ * are performed once for the whole removal set rather than once per credential.
+ * Returns whether the account now requires credential recovery.
+ */
+export async function removeMirroredCredentials(
+  tx: UtsDb,
+  input: {
+    environment: string;
+    subject: string;
+    actor: string;
+    email: string;
+    sourceVersion: number;
+    required: SsoRequirement;
+    unmirrored: UnmirroredWorkos;
+    feedMode: FeedMode;
+    methods: readonly {
+      provider: typeof signInMethods.$inferSelect.provider;
+      providerSubject: string;
+      legacyCredentialRef: Buffer;
+    }[];
+    keys: readonly { credentialId: Buffer }[];
+  }
+): Promise<boolean> {
+  const { environment, subject, actor, email, sourceVersion, required, unmirrored, feedMode } =
+    input;
+  if (input.methods.length === 0 && input.keys.length === 0) return false;
+  const m = signInMethods;
+  const k = passkeyCredentials;
+
+  type DeletedMethod = {
+    provider: string;
+    providerSubject: string;
+    legacyRef: Buffer | null;
+    workosConnectionId: string | null;
+    verifiedEmail: string | null;
+  };
+  let deletedMethods: DeletedMethod[] = [];
+  if (input.methods.length !== 0) {
+    const refs = input.methods.map(method => method.legacyCredentialRef);
+    const aliases = input.methods.flatMap(method =>
+      providerSubjectKeys(method.provider, method.providerSubject).map(subject_ => ({
+        provider: method.provider as string,
+        providerSubject: subject_,
+      }))
+    );
+    const providers = aliases.map(alias => alias.provider);
+    const subjects = aliases.map(alias => alias.providerSubject);
+    const { rows } = await tx.execute<DeletedMethod>(sql`
+      DELETE FROM ${m} AS method
+      WHERE method.account_id = ${subject}
+        AND (
+          method.legacy_credential_ref = ANY(${sql.param(refs)}::bytea[])
+          OR (
+            method.legacy_credential_ref IS NULL
+            AND EXISTS (
+              SELECT 1
+              FROM unnest(
+                ${sql.param(providers)}::text[],
+                ${sql.param(subjects)}::text[]
+              ) AS alias(provider, provider_subject)
+              WHERE method.provider::text = alias.provider
+                AND method.provider_subject = alias.provider_subject
+            )
+          )
+        )
+      RETURNING method.provider::text AS provider,
+        method.provider_subject AS "providerSubject",
+        method.legacy_credential_ref::bytea AS "legacyRef",
+        method.workos_connection_id AS "workosConnectionId",
+        method.verified_email::text AS "verifiedEmail"
+    `);
+    deletedMethods = rows;
+  }
+
+  let deletedPasskeyIds = new Set<string>();
+  if (input.keys.length !== 0) {
+    const keyIds = input.keys.map(key => key.credentialId);
+    const { rows } = await tx.execute<{ credentialId: Buffer }>(sql`
+      DELETE FROM ${k} AS key
+      WHERE key.account_id = ${subject}
+        AND key.credential_id = ANY(${sql.param(keyIds)}::bytea[])
+      RETURNING key.credential_id::bytea AS "credentialId"
+    `);
+    deletedPasskeyIds = new Set(rows.map(row => Buffer.from(row.credentialId).toString('hex')));
+  }
+
+  // Recompute each removed identity's effective alias from the deleted rows in the same order
+  // and with the same assignment rule as syncCredentialRemoval, without a statement per key.
+  const unclaimed = deletedMethods.map(row => ({ ...row, claimed: false }));
+  const identityRemovals = input.methods.map(method => {
+    const aliases = new Set(providerSubjectKeys(method.provider, method.providerSubject));
+    let removed = false;
+    let effectiveRef: Buffer | null = null;
+    const matched: DeletedMethod[] = [];
+    for (const row of unclaimed) {
+      if (row.claimed) continue;
+      const matches =
+        row.legacyRef !== null
+          ? row.legacyRef.equals(method.legacyCredentialRef)
+          : row.provider === method.provider && aliases.has(row.providerSubject);
+      if (!matches) continue;
+      row.claimed = true;
+      removed = true;
+      matched.push(row);
+      effectiveRef = nextEffectiveRef(
+        effectiveRef,
+        identityRef(row.provider, row.providerSubject),
+        method.legacyCredentialRef
+      );
+    }
+    return {
+      kind: 'identity' as const,
+      provider: method.provider,
+      method: method.provider as string,
+      providerSubject: method.providerSubject,
+      ref: method.legacyCredentialRef,
+      effectiveRef,
+      removed,
+      matched,
+    };
+  });
+  const claimedPasskeys = new Set<string>();
+  const passkeyRemovals = input.keys.map(key => {
+    const id = key.credentialId.toString('hex');
+    const removed = deletedPasskeyIds.has(id) && !claimedPasskeys.has(id);
+    if (removed) claimedPasskeys.add(id);
+    return {
+      kind: 'passkey' as const,
+      provider: null,
+      method: 'passkey',
+      providerSubject: null,
+      ref: passkeyRef(key.credentialId),
+      effectiveRef: null as Buffer | null,
+      removed,
+      matched: [] as DeletedMethod[],
+    };
+  });
+  const removals = [...identityRemovals, ...passkeyRemovals];
+  const remaining = await remainingMethods(tx, subject, email, required, unmirrored);
+  const recoveryRequired = !remaining.usable;
+
+  await upsertCredentialRemovalFences(
+    tx,
+    subject,
+    removals.map(({ ref, effectiveRef }) => ({ ref, effectiveRef, legacyClass: null })),
+    sourceVersion
+  );
+
+  const anyRemoved = removals.some(removal => removal.removed);
+  if (recoveryRequired)
+    await containCredentialRecovery(tx, subject, 'credential_change', environment, feedMode);
+  else if (anyRemoved)
+    await revokeEverything(
+      tx,
+      subject,
+      'credential_change',
+      SUBJECT_REVOCATION_RETENTION_MINUTES,
+      { environment, auditPats: true },
+      feedMode
+    );
+
+  // The per-removal audit and receipt state the replaced syncCredentialRemoval loop recorded is
+  // reconstructed from the post-batch snapshot plus the rows each removal deleted: sources still
+  // present after a removal are the post-batch rows plus those a later removal will delete.
+  const workosSso = (row: DeletedMethod) =>
+    row.provider === 'workos' &&
+    row.workosConnectionId !== null &&
+    workosConnectionQualifies(
+      unmirrored.get(row.workosConnectionId),
+      row.verifiedEmail ?? email,
+      required
+    );
+  const remainingAfter = (counts: readonly number[]) => {
+    const after = new Array<number>(counts.length).fill(0);
+    let running = 0;
+    for (let index = counts.length - 1; index >= 0; index -= 1) {
+      after[index] = running;
+      running += counts[index] ?? 0;
+    }
+    return after;
+  };
+  const passkeysAfter = remainingAfter(
+    removals.map(removal => (removal.kind === 'passkey' && removal.removed ? 1 : 0))
+  );
+  const localMethodsAfter = remainingAfter(
+    removals.map(removal => removal.matched.filter(row => row.provider !== 'workos').length)
+  );
+  const ssoMethodsAfter = remainingAfter(
+    removals.map(removal => removal.matched.filter(workosSso).length)
+  );
+  let recoveryStarted = false;
+  const operations = removals.map((removal, index) => {
+    const passkeyAfter = remaining.passkey || (passkeysAfter[index] ?? 0) > 0;
+    const localMethodAfter = remaining.method || (localMethodsAfter[index] ?? 0) > 0;
+    const ssoAfter = remaining.sso || (ssoMethodsAfter[index] ?? 0) > 0;
+    const usableAfter = ssoAfter || (!remaining.ssoRequired && (passkeyAfter || localMethodAfter));
+    const recoveryBefore = recoveryStarted;
+    const { quarantined, strongestClassLost } = evaluateRemovalOutcome(
+      recoveryBefore,
+      removal.method,
+      { ssoRequired: remaining.ssoRequired, sso: ssoAfter, usable: usableAfter }
+    );
+    if (quarantined) recoveryStarted = true;
+    return {
+      removal,
+      method: removal.method,
+      removed: removal.removed,
+      operationId: randomUUID(),
+      quarantined,
+      recoveryRequired: recoveryStarted,
+      strongestClassLost,
+    };
+  });
+  const audited = operations.filter(entry => entry.removed || entry.quarantined);
+  await writeRemovalAuditsAndNotices(
+    tx,
+    environment,
+    subject,
+    'web',
+    actor,
+    sourceVersion,
+    audited
+  );
+
+  const feedEntries = await feedEntriesOfTransaction(tx);
+  const storedEntries = feedEntries.map(entry => ({
+    kind: entry.kind,
+    id: entry.id,
+    revoked_before: entry.revokedBefore,
+    revoked_at: entry.revokedAt,
+    expires_at: entry.expiresAt,
+  }));
+  const version = sourceVersion;
+  await tx.execute(sql`
+    INSERT INTO ${subjectOperations} (operation_id, operation, target, source_version, feed_entries,
+      expires_at, credential_target_ref, credential_recovery_required)
+    VALUES ${sql.join(
+      operations.map(
+        ({ removal, operationId, recoveryRequired: operationRecoveryRequired }) =>
+          sql`(${operationId}, ${sql.raw(`'${operation}'`)}, ${subject}, ${version},
+          ${JSON.stringify(storedEntries)}::jsonb, now() + interval '7 days',
+          ${removal.ref}, ${operationRecoveryRequired})`
+      ),
+      sql`, `
+    )}
+  `);
+  return recoveryRequired;
 }

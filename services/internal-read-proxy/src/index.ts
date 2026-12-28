@@ -12,12 +12,16 @@ import {
   STS_INTERNAL_READ_PROXY_AXIOM_READ,
   STS_INTERNAL_READ_PROXY_BILLING_READ,
   STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
+  STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ,
   STS_INTERNAL_READ_PROXY_POSTHOG_READ,
   STS_INTERNAL_READ_PROXY_PYLON_READ,
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
   UTS_STAFF_AUTHORIZATION_HEADER,
+  hashInternalReadProxyMintParams,
   isInternalReadProxyServiceEnabled,
+  isInternalReadProxyWorkloadOnlyService,
+  type AuditEvent,
   type InternalReadProxyKnownService,
   type InternalReadProxyManageResult,
   type InternalReadProxyTokenSummary,
@@ -77,7 +81,7 @@ const LEDGER_UNAVAILABLE: InternalReadProxyManageResult = {
 };
 
 type WorkloadDataRoute = Readonly<{
-  service: 'axiom' | 'billing' | 'db' | 'posthog' | 'pylon' | 'sentry';
+  service: 'axiom' | 'billing' | 'db' | 'perf-profile' | 'posthog' | 'pylon' | 'sentry';
   scope: string;
   workloads: readonly string[];
 }>;
@@ -157,6 +161,7 @@ const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
   ...(
     [
       INTERNAL_READ_PROXY_PATHS.pylonIssuesSearch,
+      INTERNAL_READ_PROXY_PATHS.pylonIssuesGet,
       INTERNAL_READ_PROXY_PATHS.pylonIssuesMessages,
     ] as const
   ).map((path): readonly [string, WorkloadDataRoute] => [
@@ -164,6 +169,16 @@ const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
     {
       service: 'pylon',
       scope: STS_INTERNAL_READ_PROXY_PYLON_READ.scope,
+      workloads: KWF_SCANNER_ONLY,
+    },
+  ]),
+  ...(
+    [INTERNAL_READ_PROXY_PATHS.cloudflarePprof, INTERNAL_READ_PROXY_PATHS.tracesWaterfall] as const
+  ).map((path): readonly [string, WorkloadDataRoute] => [
+    path,
+    {
+      service: 'perf-profile',
+      scope: STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ.scope,
       workloads: KWF_SCANNER_ONLY,
     },
   ]),
@@ -177,46 +192,102 @@ function ledgerAuth(
   return signDoRpcCall(env, 'TokenLedgerDO', method, stub.id.toString());
 }
 
-function auditAuth(env: Env, stub: DurableObjectStub<AuditDO>): Promise<string | undefined> {
-  return signDoRpcCall(env, 'AuditDO', 'record', stub.id.toString());
+async function recordQueryAuditShard(
+  env: Env,
+  config: ProxyConfig,
+  tokenId: string,
+  event: AuditEvent
+): Promise<boolean> {
+  let recorded: { ok: boolean } | undefined;
+  try {
+    const shard = queryAuditShard(tokenId);
+    const auditStub = auditShardStub(env, config, shard);
+    recorded = await auditStub.record(
+      shard,
+      event,
+      await signDoRpcCall(env, 'AuditDO', 'record', auditStub.id.toString())
+    );
+    return recorded.ok === true;
+  } catch {
+    return false;
+  } finally {
+    if (recorded !== undefined) disposeRpcResult(recorded);
+  }
 }
 
 // Bounded isolate cache of strictly immutable token metadata (tokenId, subject, service,
-// permissionGeneration, createdAt, allowedBuckets). NEVER caches authorization, liveness,
-// revocation, or eligibility: every request still verifies live UTS feed, live Web eligibility,
-// and live TokenLedgerDO state atomically before dispatch. Used solely to collapse Hop 1 + Hop 2
-// into a single `authenticateAdmitAndConfirm` DO RPC on warm isolates.
+// permissionGeneration, createdAt, allowedBuckets) and per-token rate-window deadlines. NEVER
+// caches authorization, liveness, revocation, or eligibility: every request still verifies live
+// UTS feed, live Web eligibility, and live TokenLedgerDO state atomically before dispatch. Used to
+// collapse Hop 1 + Hop 2 into a single `authenticateAdmitAndConfirm` DO RPC on warm isolates and to
+// short-circuit retries while a fixed per-minute rate window is still exhausted.
 const MAX_TOKEN_META_CACHE = 512;
+const MAX_RATE_LIMIT_CACHE_TTL_MS = 60_000;
 type CachedTokenMeta = {
-  token: AuthenticatedToken;
+  token?: AuthenticatedToken;
+  service: InternalReadProxyKnownService;
   rateLimitedUntilMs?: number;
 };
 const tokenMetaCache = new Map<string, CachedTokenMeta>();
 
-function rememberTokenMeta(tokenHash: string, token: AuthenticatedToken): void {
-  const existing = tokenMetaCache.get(tokenHash);
-  if (existing === undefined && tokenMetaCache.size >= MAX_TOKEN_META_CACHE) {
+function setCachedTokenMeta(tokenHash: string, entry: CachedTokenMeta): void {
+  if (!tokenMetaCache.has(tokenHash) && tokenMetaCache.size >= MAX_TOKEN_META_CACHE) {
     const oldestKey = tokenMetaCache.keys().next().value;
     if (oldestKey !== undefined) tokenMetaCache.delete(oldestKey);
   }
-  tokenMetaCache.set(tokenHash, {
+  tokenMetaCache.set(tokenHash, entry);
+}
+
+function rememberTokenMeta(tokenHash: string, token: AuthenticatedToken): void {
+  const existing = tokenMetaCache.get(tokenHash);
+  setCachedTokenMeta(tokenHash, {
     token,
+    service: token.service,
     ...(existing?.rateLimitedUntilMs === undefined
       ? {}
       : { rateLimitedUntilMs: existing.rateLimitedUntilMs }),
   });
 }
 
-function evictSubjectTokens(subject: string): void {
+function rememberRateLimited(
+  tokenHash: string,
+  service: InternalReadProxyKnownService,
+  rateLimitedUntilMs: number
+): void {
+  const existing = tokenMetaCache.get(tokenHash);
+  if (existing !== undefined) {
+    existing.rateLimitedUntilMs = rateLimitedUntilMs;
+    return;
+  }
+  setCachedTokenMeta(tokenHash, { service, rateLimitedUntilMs });
+}
+
+function evictColdRateLimits(): void {
   for (const [key, entry] of tokenMetaCache) {
-    if (entry.token.subject === subject) tokenMetaCache.delete(key);
+    if (entry.token === undefined) tokenMetaCache.delete(key);
+  }
+}
+
+function evictSubjectTokens(subject: string): void {
+  evictColdRateLimits();
+  for (const [key, entry] of tokenMetaCache) {
+    if (entry.token?.subject === subject) tokenMetaCache.delete(key);
+  }
+}
+
+function evictTokenIds(tokenIds: readonly string[]): void {
+  evictColdRateLimits();
+  if (tokenIds.length === 0) return;
+  const revokedIds = new Set(tokenIds);
+  for (const [key, entry] of tokenMetaCache) {
+    if (entry.token !== undefined && revokedIds.has(entry.token.tokenId)) {
+      tokenMetaCache.delete(key);
+    }
   }
 }
 
 function evictTokenId(tokenId: string): void {
-  for (const [key, entry] of tokenMetaCache) {
-    if (entry.token.tokenId === tokenId) tokenMetaCache.delete(key);
-  }
+  evictTokenIds([tokenId]);
 }
 
 /** The retryable 503 every ledger-admission failure answers; admission is never retried here. */
@@ -355,14 +426,19 @@ export async function handleRequest(
   if (authDeps === null) {
     return jsonResponse({ status: 'not_configured' }, 503, 30);
   }
-  // Apply per-IP rate limiting to all routes. Give `subjectsRevoke` its own bucket so query or
+  // Apply per-client rate limiting to all routes. Give `subjectsRevoke` its own bucket so query or
   // management traffic on a shared egress IP cannot starve offboarding revocations, and return
   // retryable 503 `unavailable` on management and revoke routes so callers retry safely.
   if (env.REQUEST_RATE_LIMITER !== undefined) {
-    const ip = request.headers.get('cf-connecting-ip')?.trim() || 'unknown';
+    // The edge sets `cf` and overwrites `cf-connecting-ip` on internet requests. A service-binding
+    // request carries no `cf` and a caller-chosen header, so those callers share one bucket.
+    const client =
+      request.cf === undefined
+        ? 'internal'
+        : request.headers.get('cf-connecting-ip')?.trim() || 'unknown';
     const isManageRoute = MANAGE_PATHS.has(url.pathname);
     const isRevokeRoute = url.pathname === INTERNAL_READ_PROXY_PATHS.subjectsRevoke;
-    const limitKey = isRevokeRoute ? `irp:revoke:${ip}` : `irp:${ip}`;
+    const limitKey = isRevokeRoute ? `irp:revoke:${client}` : `irp:${client}`;
     let allowed = false;
     try {
       const limit = await env.REQUEST_RATE_LIMITER.limit({ key: limitKey });
@@ -409,6 +485,28 @@ export async function handleRequest(
       const parsed = InternalReadProxyMintRequestSchema.safeParse(bodyRead.value);
       if (!parsed.success) {
         return invalidRequest('invalid mint request');
+      }
+      const binding = auth.staff.decisionBinding;
+      const expectedParamsHash = await hashInternalReadProxyMintParams(parsed.data);
+      if (
+        binding === undefined ||
+        binding.action !== 'read_proxy_mint' ||
+        binding.service !== parsed.data.service ||
+        binding.ttl_days !== parsed.data.ttlDays ||
+        binding.params_hash !== expectedParamsHash
+      ) {
+        console.warn(
+          JSON.stringify({
+            event: 'internal_read_proxy.mint.decision_binding_mismatch',
+            staffSessionId: auth.staff.sid,
+            requestedService: parsed.data.service,
+            requestedTtlDays: parsed.data.ttlDays,
+            boundService: binding?.service ?? null,
+            boundTtlDays: binding?.ttl_days ?? null,
+            missingBinding: binding === undefined,
+          })
+        );
+        return manageResponse({ status: 'forbidden', reason: 'decision_binding_mismatch' });
       }
       if (!isInternalReadProxyServiceEnabled(parsed.data.service)) {
         return manageResponse({ status: 'forbidden', reason: 'service_not_enabled' });
@@ -470,6 +568,17 @@ export async function handleRequest(
       }
     }
     if (url.pathname === INTERNAL_READ_PROXY_PATHS.tokensList) {
+      if (auth.staff.decisionBinding !== undefined) {
+        console.warn(
+          JSON.stringify({
+            event: 'internal_read_proxy.manage.decision_binding_mismatch',
+            path: url.pathname,
+            staffSessionId: auth.staff.sid,
+            boundAction: auth.staff.decisionBinding.action,
+          })
+        );
+        return manageResponse({ status: 'forbidden', reason: 'decision_binding_mismatch' });
+      }
       const parsed = InternalReadProxyListRequestSchema.safeParse(bodyRead.value);
       if (!parsed.success) {
         return invalidRequest('invalid list request');
@@ -511,6 +620,17 @@ export async function handleRequest(
       });
     }
     if (url.pathname === INTERNAL_READ_PROXY_PATHS.tokensRevoke) {
+      if (auth.staff.decisionBinding !== undefined) {
+        console.warn(
+          JSON.stringify({
+            event: 'internal_read_proxy.manage.decision_binding_mismatch',
+            path: url.pathname,
+            staffSessionId: auth.staff.sid,
+            boundAction: auth.staff.decisionBinding.action,
+          })
+        );
+        return manageResponse({ status: 'forbidden', reason: 'decision_binding_mismatch' });
+      }
       const parsed = InternalReadProxyRevokeRequestSchema.safeParse(bodyRead.value);
       if (!parsed.success) {
         return invalidRequest('invalid revoke request');
@@ -600,7 +720,11 @@ export async function handleRequest(
 
   // --- Data-plane routes (`Bearer kilo_irp_<service>_...`, or STS workload JWT on admitted routes) ---
   const route = findRoute(url.pathname);
-  if (route !== undefined && isInternalReadProxyServiceEnabled(route.service)) {
+  if (
+    route !== undefined &&
+    (isInternalReadProxyServiceEnabled(route.service) ||
+      isInternalReadProxyWorkloadOnlyService(route.service))
+  ) {
     const { service, operation } = route;
     const rawToken = extractBearer(request, 'authorization');
     // STS workload branch: a non-`kilo_irp_` bearer reaches workload verification ONLY on routes
@@ -618,7 +742,9 @@ export async function handleRequest(
       }
       const workloadRouteRequest = route.parse(workloadBodyRead.value);
       if (workloadRouteRequest === null) {
-        return invalidRequest(route.invalidBodyMessage);
+        return invalidRequest(
+          route.describeInvalidBody?.(workloadBodyRead.value) ?? route.invalidBodyMessage
+        );
       }
       const workloadAuth = await verifyQueryWorkloadToken(
         request,
@@ -713,12 +839,7 @@ export async function handleRequest(
         ).catch(() => undefined);
         deniedRecorded = rec?.ok === true;
         if (!deniedRecorded) {
-          const shard = queryAuditShard(workloadTokenId);
-          const auditStub = auditShardStub(env, config, shard);
-          const fallback = await plainRpcResult(
-            auditStub.record(shard, deniedEvent, await auditAuth(env, auditStub))
-          ).catch(() => undefined);
-          deniedRecorded = fallback?.ok === true;
+          deniedRecorded = await recordQueryAuditShard(env, config, workloadTokenId, deniedEvent);
         }
         if (!deniedRecorded) {
           return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
@@ -758,12 +879,7 @@ export async function handleRequest(
         ).catch(() => undefined);
         let deniedRecorded = released?.outcomeRecorded === true;
         if (!deniedRecorded) {
-          const shard = queryAuditShard(workloadTokenId);
-          const auditStub = auditShardStub(env, config, shard);
-          const fallback = await plainRpcResult(
-            auditStub.record(shard, deniedEvent, await auditAuth(env, auditStub))
-          ).catch(() => undefined);
-          deniedRecorded = fallback?.ok === true;
+          deniedRecorded = await recordQueryAuditShard(env, config, workloadTokenId, deniedEvent);
           if (deniedRecorded) {
             workloadLedger = tokenLedgerStub(env, config, workloadService);
             await plainRpcResult(
@@ -792,12 +908,9 @@ export async function handleRequest(
         lease: fencedLease,
         dispatch,
         recordAudit: async event => {
-          const shard = queryAuditShard(workloadTokenId);
-          const auditStub = auditShardStub(env, config, shard);
-          const recorded = await auditStub.record(shard, event, await auditAuth(env, auditStub));
-          const ok = recorded.ok;
-          disposeRpcResult(recorded);
-          if (!ok) throw new Error('audit_record_refused');
+          if (!(await recordQueryAuditShard(env, config, workloadTokenId, event))) {
+            throw new Error('audit_record_refused');
+          }
         },
         releaseLease: async outcomeEvent => {
           try {
@@ -820,6 +933,9 @@ export async function handleRequest(
         },
       });
     }
+    if (isInternalReadProxyWorkloadOnlyService(service)) {
+      return jsonResponse({ status: 'unauthorized' }, 401);
+    }
     if (
       rawToken === null ||
       !INTERNAL_READ_PROXY_TOKEN_PATTERN.test(rawToken) ||
@@ -836,7 +952,9 @@ export async function handleRequest(
     }
     const routeRequest = route.parse(bodyRead.value);
     if (routeRequest === null) {
-      return invalidRequest(route.invalidBodyMessage);
+      return invalidRequest(
+        route.describeInvalidBody?.(bodyRead.value) ?? route.invalidBodyMessage
+      );
     }
 
     const tokenHash = await sha256Hex(rawToken);
@@ -911,12 +1029,7 @@ export async function handleRequest(
         deniedRecorded = rec?.ok === true;
       }
       if (!deniedRecorded) {
-        const shard = queryAuditShard(token.tokenId);
-        const auditStub = auditShardStub(env, config, shard);
-        const fallback = await plainRpcResult(
-          auditStub.record(shard, deniedEvent, await auditAuth(env, auditStub))
-        ).catch(() => undefined);
-        deniedRecorded = fallback?.ok === true;
+        deniedRecorded = await recordQueryAuditShard(env, config, token.tokenId, deniedEvent);
       }
       if (!deniedRecorded) {
         return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
@@ -927,6 +1040,18 @@ export async function handleRequest(
           : { status: 'unauthorized' };
       return jsonResponse(body, authority.kind === 'forbidden' ? 403 : 401);
     };
+
+    const checkAuthority = (token: AuthenticatedToken): Promise<QueryAuthorityResult> =>
+      verifyQueryAuthority(
+        {
+          subject: token.subject,
+          tokenId: token.tokenId,
+          permissionGeneration: token.permissionGeneration,
+          createdAtMs: token.createdAt,
+        },
+        authDeps,
+        waitUntil
+      );
 
     const runAdminQuery = async (
       authToken: AuthenticatedToken,
@@ -942,12 +1067,9 @@ export async function handleRequest(
         lease,
         dispatch,
         recordAudit: async event => {
-          const shard = queryAuditShard(authToken.tokenId);
-          const auditStub = auditShardStub(env, config, shard);
-          const recorded = await auditStub.record(shard, event, await auditAuth(env, auditStub));
-          const ok = recorded.ok;
-          disposeRpcResult(recorded);
-          if (!ok) throw new Error('audit_record_refused');
+          if (!(await recordQueryAuditShard(env, config, authToken.tokenId, event))) {
+            throw new Error('audit_record_refused');
+          }
         },
         releaseLease: async outcomeEvent => {
           try {
@@ -970,6 +1092,12 @@ export async function handleRequest(
             throw error;
           }
         },
+        reverifyAuthority: async () => {
+          const authority = await checkAuthority(authToken);
+          return authority.ok
+            ? { ok: true }
+            : { ok: false, refuse: () => handleAuthorityDenied(authToken, authority) };
+        },
       });
 
     type QueryPreparation =
@@ -981,16 +1109,7 @@ export async function handleRequest(
         };
 
     const prepareQuery = async (token: AuthenticatedToken): Promise<QueryPreparation> => {
-      const authorityPromise = verifyQueryAuthority(
-        {
-          subject: token.subject,
-          tokenId: token.tokenId,
-          permissionGeneration: token.permissionGeneration,
-          createdAtMs: token.createdAt,
-        },
-        authDeps,
-        waitUntil
-      );
+      const authorityPromise = checkAuthority(token);
       const connectPromise = routeRequest
         .connect(env, deps, waitUntil, { kind: 'admin-token', token })
         .catch(() => undefined);
@@ -1021,45 +1140,69 @@ export async function handleRequest(
 
     const buildAdmittedEvent = (
       token: AuthenticatedToken,
-      dispatch: Extract<PreparedDispatch, { kind: 'ready' }>
-    ) =>
-      buildQueryAuditEvent(
-        config,
-        'ai.kilo.internal_read_proxy.query.admitted',
-        'success',
-        { kind: 'user', id: token.subject },
-        { service, tokenId: token.tokenId, operation, ...dispatch.requestAttributes }
-      );
+      dispatch: PreparedDispatch
+    ): AuditEvent | undefined =>
+      dispatch.kind === 'ready'
+        ? buildQueryAuditEvent(
+            config,
+            'ai.kilo.internal_read_proxy.query.admitted',
+            'success',
+            { kind: 'user', id: token.subject },
+            { service, tokenId: token.tokenId, operation, ...dispatch.requestAttributes }
+          )
+        : undefined;
 
     let liveCachedMeta = tokenMetaCache.get(tokenHash);
-    if (liveCachedMeta !== undefined && effectiveNowMs >= liveCachedMeta.token.expiresAt) {
-      tokenMetaCache.delete(tokenHash);
-      liveCachedMeta = undefined;
-    }
-    const rateLimited = (outcome: { status: 'rate_limited'; retryAfterSeconds: number }) => {
-      const entry = tokenMetaCache.get(tokenHash);
-      if (entry !== undefined) {
-        entry.rateLimitedUntilMs = effectiveNowMs + outcome.retryAfterSeconds * 1000;
+    if (liveCachedMeta !== undefined) {
+      if (liveCachedMeta.token !== undefined && effectiveNowMs >= liveCachedMeta.token.expiresAt) {
+        tokenMetaCache.delete(tokenHash);
+        liveCachedMeta = undefined;
+      } else if (
+        liveCachedMeta.token === undefined &&
+        liveCachedMeta.rateLimitedUntilMs !== undefined &&
+        effectiveNowMs >= liveCachedMeta.rateLimitedUntilMs
+      ) {
+        tokenMetaCache.delete(tokenHash);
+        liveCachedMeta = undefined;
       }
-      return jsonResponse(outcome, 429, outcome.retryAfterSeconds);
+    }
+    const rateLimitedResponse = (retryAfterSeconds: number) =>
+      jsonResponse({ status: 'rate_limited', retryAfterSeconds }, 429, retryAfterSeconds);
+    const cacheRateLimit = (retryAfterSeconds: number, untilMs?: number) => {
+      const rawUntilMs = untilMs ?? effectiveNowMs + retryAfterSeconds * 1000;
+      const rateLimitedUntilMs = Math.min(rawUntilMs, effectiveNowMs + MAX_RATE_LIMIT_CACHE_TTL_MS);
+      if (rateLimitedUntilMs > effectiveNowMs) {
+        rememberRateLimited(tokenHash, service, rateLimitedUntilMs);
+      }
+      return rateLimitedResponse(retryAfterSeconds);
     };
     const unauthorized = () => {
       tokenMetaCache.delete(tokenHash);
       return jsonResponse({ status: 'unauthorized' }, 401);
     };
 
-    // Warm path: only immutable token metadata is cached. Authority and ledger admission are live.
-    let preparation: QueryPreparation | undefined;
+    // A future fixed per-minute rate-window deadline answers locally without prepareQuery or
+    // ledger RPCs. Concurrency-lease refusals never install a deadline.
     if (
       liveCachedMeta !== undefined &&
-      liveCachedMeta.token.service === service &&
-      (liveCachedMeta.rateLimitedUntilMs === undefined ||
-        effectiveNowMs >= liveCachedMeta.rateLimitedUntilMs)
+      liveCachedMeta.service === service &&
+      liveCachedMeta.rateLimitedUntilMs !== undefined &&
+      effectiveNowMs < liveCachedMeta.rateLimitedUntilMs
     ) {
+      return rateLimitedResponse(
+        Math.max(1, Math.ceil((liveCachedMeta.rateLimitedUntilMs - effectiveNowMs) / 1000))
+      );
+    }
+
+    // Warm path: only immutable token metadata is cached. Authority and ledger admission are live.
+    let preparation: QueryPreparation | undefined;
+    let deniedWarmAuthority = false;
+    if (liveCachedMeta?.token !== undefined && liveCachedMeta.service === service) {
       const hint = liveCachedMeta.token;
       preparation = await prepareQuery(hint);
-      if (preparation.kind === 'authorized' && preparation.dispatch.kind === 'ready') {
+      if (preparation.kind === 'authorized') {
         const { authority, dispatch } = preparation;
+        const admittedEvent = buildAdmittedEvent(hint, dispatch);
         // Protocol floor: production ledgers have run >= efe4492645 (`authenticateAdmitAndConfirm`
         // + `admitExecution.admittedEvent`) since workflow run 48990092086, so any RPC throw here
         // fails closed with 503 rather than falling back to a legacy multi-RPC protocol.
@@ -1073,7 +1216,7 @@ export async function handleRequest(
                 expectedSubject: hint.subject,
                 expectedPermissionGeneration: hint.permissionGeneration,
                 verifiedPermissionGeneration: authority.permissionGeneration,
-                admittedEvent: buildAdmittedEvent(hint, dispatch),
+                ...(admittedEvent === undefined ? {} : { admittedEvent }),
                 ...(authority.feedHeadAt === undefined
                   ? {}
                   : { verifiedAtMs: authority.feedHeadAt }),
@@ -1084,10 +1227,15 @@ export async function handleRequest(
         } catch {
           return unavailable503();
         }
-        if (combined.status === 'rate_limited') return rateLimited(combined);
+        if (combined.status === 'rate_limited') {
+          return combined.windowResetAtMs === undefined
+            ? rateLimitedResponse(combined.retryAfterSeconds)
+            : cacheRateLimit(combined.retryAfterSeconds, combined.windowResetAtMs);
+        }
         if (combined.status !== 'acquired') return unauthorized();
         return await runAdminQuery(combined.token, combined, dispatch);
       }
+      deniedWarmAuthority = true;
     }
 
     // Cold token, rate-limited hint, or a refused warm preparation: validate token liveness
@@ -1106,9 +1254,9 @@ export async function handleRequest(
       return unavailable503();
     }
     if (authToken.status === 'unauthorized') return unauthorized();
-    if (authToken.status === 'rate_limited') return rateLimited(authToken);
+    if (authToken.status === 'rate_limited') return cacheRateLimit(authToken.retryAfterSeconds);
 
-    prefetchWebEligibilityToken(env, waitUntil);
+    if (!deniedWarmAuthority) prefetchWebEligibilityToken(env, waitUntil);
     if (preparation === undefined) {
       rememberTokenMeta(tokenHash, authToken);
       preparation = await prepareQuery(authToken);
@@ -1118,6 +1266,7 @@ export async function handleRequest(
     }
     const { authority, dispatch } = preparation;
 
+    const admittedEvent = buildAdmittedEvent(authToken, dispatch);
     let admission: AdmitExecutionOutcome;
     try {
       admission = await plainRpcResult(
@@ -1127,9 +1276,7 @@ export async function handleRequest(
             subject: authToken.subject,
             service,
             verifiedPermissionGeneration: authority.permissionGeneration,
-            ...(dispatch.kind === 'ready'
-              ? { admittedEvent: buildAdmittedEvent(authToken, dispatch) }
-              : {}),
+            ...(admittedEvent === undefined ? {} : { admittedEvent }),
             ...(authority.feedHeadAt === undefined ? {} : { verifiedAtMs: authority.feedHeadAt }),
             ...clock,
           },
@@ -1139,7 +1286,9 @@ export async function handleRequest(
     } catch {
       return unavailable503();
     }
-    if (admission.status === 'rate_limited') return rateLimited(admission);
+    if (admission.status === 'rate_limited') {
+      return rateLimitedResponse(admission.retryAfterSeconds);
+    }
     if (admission.status !== 'acquired') return unauthorized();
     return await runAdminQuery(authToken, admission, dispatch);
   }
@@ -1292,17 +1441,24 @@ export async function sweepActiveTokensAgainstUtsFeed(
       let ledger = ledgerByService.get(service);
       if (ledger === undefined) return;
       for (let start = 0; start < checks.length; start += SWEEP_BATCH_WRITE_SIZE) {
+        const batch = checks.slice(start, start + SWEEP_BATCH_WRITE_SIZE);
         try {
           const res = await plainRpcResult(
             ledger.applyFeedSweepBatch(
               {
                 service,
-                checks: checks.slice(start, start + SWEEP_BATCH_WRITE_SIZE),
+                checks: batch,
                 ...(nowMs === undefined ? {} : { nowMs }),
               },
               await ledgerAuth(env, ledger, 'applyFeedSweepBatch')
             )
           );
+          // Only a batch that changed ledger state can have invalidated cached token metadata.
+          // Purging cold rate-limit deadlines once per revoking batch avoids flushing the cache
+          // on every routine sweep.
+          if (res.revoked > 0) {
+            evictTokenIds(batch.map(check => check.tokenId));
+          }
           if (res.authFailure !== undefined) {
             ledger = tokenLedgerStub(env, config, service);
             console.warn(

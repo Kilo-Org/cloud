@@ -83,7 +83,11 @@ describe('install-state', () => {
         expires_at: new Date(Date.now() + 60_000).toISOString(),
       });
 
-      await expect(checkInstallState(token, testUserId)).resolves.toEqual({ status: 'valid' });
+      await expect(checkInstallState(token, testUserId)).resolves.toEqual({
+        status: 'valid',
+        ownerType: 'org',
+        ownerId: 'test-organization',
+      });
       const result = await consumeInstallState(token, testUserId);
       expect(result.status).toBe('success');
       if (result.status !== 'success') throw new Error('Expected legacy state to be consumed');
@@ -128,8 +132,16 @@ describe('install-state', () => {
   describe('checkInstallState', () => {
     test('checks a matching user without consuming or returning the stored row', async () => {
       const token = await mintState();
-      await expect(checkInstallState(token, testUserId)).resolves.toEqual({ status: 'valid' });
-      await expect(checkInstallState(token, testUserId)).resolves.toEqual({ status: 'valid' });
+      await expect(checkInstallState(token, testUserId)).resolves.toEqual({
+        status: 'valid',
+        ownerType: 'org',
+        ownerId: 'test-organization',
+      });
+      await expect(checkInstallState(token, testUserId)).resolves.toEqual({
+        status: 'valid',
+        ownerType: 'org',
+        ownerId: 'test-organization',
+      });
       expect((await readState(token)).consumed_at).toBeNull();
     });
 
@@ -180,7 +192,11 @@ describe('install-state', () => {
 
     test('a session change after valid preflight does not authorize consumption', async () => {
       const token = await mintState();
-      await expect(checkInstallState(token, testUserId)).resolves.toEqual({ status: 'valid' });
+      await expect(checkInstallState(token, testUserId)).resolves.toEqual({
+        status: 'valid',
+        ownerType: 'org',
+        ownerId: 'test-organization',
+      });
       await expect(consumeInstallState(token, otherUserId)).resolves.toMatchObject({
         status: 'user_mismatch',
       });

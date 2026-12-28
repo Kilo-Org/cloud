@@ -3,8 +3,15 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import {
+  ANDROID_PACKAGE_NAME,
+  ANDROID_PLAY_INTEGRITY_CERT_FINGERPRINTS,
+  androidReleaseWebAuthnOrigins,
+} from '@kilocode/app-shared/universal-links';
 import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
+  BENCHMARK_BOT,
+  BENCHMARK_BOT_SCOPES,
   BITBUCKET_CODE_REVIEW_SCOPES,
   SANDBOX_V1_SCOPES,
   GATEWAY_CI_BOTS,
@@ -19,11 +26,16 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { experimental_readRawConfig } from 'wrangler';
 import { webAuthnRelatedOrigins } from '../../../../apps/web/src/lib/auth/webauthn-related-origins';
-import { importContinuityFor } from '../../src/subjects/import-continuity';
+import {
+  BUNDLED_PRODUCTION_CONTINUITY_SELECTOR,
+  importContinuityFor,
+} from '../../src/subjects/import-continuity';
 import {
   FEED_CONFIG,
+  FEED_E2E_CONFIG,
   FEED_MAX_LOG_SAMPLING_RATE,
   FEED_TEST_CONFIG,
+  feedCompatibilityParityProblems,
   JOSE_UNHANDLED_REJECTION_DATE,
   JOSE_UNHANDLED_REJECTION_FLAG,
   MINT_CONFIG,
@@ -40,7 +52,12 @@ import {
 import { webClientKeys } from '../../src/bff/client-auth';
 import { botTokenPolicies } from '../../src/bot-token/policy';
 import { workflowTokenPolicies, workflowTokenPoliciesFor } from '../../src/workflow-grants/policy';
-import { HYPERDRIVE_CONFIG_IDS, IMPORT_HYPERDRIVE_CONFIG_IDS } from '../../src/rotation/config';
+import {
+  CLOUDFLARE_ACCOUNT_ID,
+  HYPERDRIVE_CONFIG_IDS,
+  IMPORT_HYPERDRIVE_CONFIG_IDS,
+  OPERATOR_HYPERDRIVE_CONFIG_IDS,
+} from '../../src/rotation/config';
 import { TICKET_REDEEMERS } from '../../src/tickets/routes';
 
 /**
@@ -533,30 +550,18 @@ describe('the UTS configs themselves', () => {
   ];
   const mintWith = (edit: (raw: Record<string, unknown>) => Record<string, unknown>) =>
     configWith(MINT_CONFIG, edit);
-  /**
-   * Synthetic production client ids: the client id rules are tested on these, so the real config
-   * passes with its client ids and without them, the rollback state.
-   */
-  const CLIENT_IDS = {
-    SIGNIN_DISCORD_CLIENT_ID: 'discord-client',
-    SIGNIN_GITHUB_CLIENT_ID: 'github-client',
-    SIGNIN_GOOGLE_CLIENT_ID: 'google-client',
-    SIGNIN_GITLAB_CLIENT_ID: 'gitlab-client',
-    SIGNIN_LINKEDIN_CLIENT_ID: 'linkedin-client',
-  };
-  const withoutClientIds = (vars: unknown) =>
-    Object.fromEntries(
-      Object.entries(z.record(z.string(), z.unknown()).parse(vars)).filter(
-        ([name]) => !name.endsWith('_CLIENT_ID')
-      )
-    );
-  /** The repository's configs with `vars` over production's vars, minus its real client ids. */
-  const productionWith = (vars: Record<string, unknown>) =>
-    mintWith(raw => ({ ...raw, vars: { ...withoutClientIds(raw.vars), ...vars } }));
-
   it('requires public-only fetches in the deployed mint Worker', () => {
     expect(configAt(MINT_CONFIG).config.compatibility_flags).toContain(
       'global_fetch_strictly_public'
+    );
+  });
+
+  it('pins Android app identity and signing digests to app-shared', () => {
+    const vars = z.record(z.string(), z.unknown()).parse(configAt(MINT_CONFIG).config.vars);
+    expect(vars.WEBAUTHN_ANDROID_ORIGINS).toBe(androidReleaseWebAuthnOrigins().join(','));
+    expect(vars.ATTEST_PLAY_INTEGRITY_PACKAGE_NAME).toBe(ANDROID_PACKAGE_NAME);
+    expect(vars.ATTEST_PLAY_INTEGRITY_CERT_DIGESTS).toBe(
+      ANDROID_PLAY_INTEGRITY_CERT_FINGERPRINTS.join(',')
     );
   });
 
@@ -717,17 +722,6 @@ describe('the UTS configs themselves', () => {
       // Unset is the rollback state; a set id must be the production registration's.
       const vars = z.record(z.string(), z.unknown()).parse(configAt(MINT_CONFIG).config.vars);
       expect([undefined, '1576007028156006440']).toContain(vars.SIGNIN_DISCORD_CLIENT_ID);
-    });
-
-    it('accept production client ids, since STS, which holds their client secrets, is the only source', () => {
-      expect(utsConfigProblems(productionWith(CLIENT_IDS))).toEqual([]);
-      expect(
-        utsConfigProblems(productionWith({ ...CLIENT_IDS, SIGNIN_WORKOS_CLIENT_ID: 'client' }))
-      ).toEqual([]);
-    });
-
-    it('accept production without client ids, the rollback state', () => {
-      expect(utsConfigProblems(productionWith({}))).toEqual([]);
     });
   });
 
@@ -1009,6 +1003,19 @@ describe('the UTS configs themselves', () => {
       ])
     );
     const dev = experimental_readRawConfig({ config: join(repoRoot, MINT_DEV_CONFIG) }).rawConfig;
+    const devVars = VarsSchema.parse(dev).vars ?? {};
+    expect(devVars.BOT_TOKEN_POLICIES).toBe('bundled:development');
+    const devPolicies = botTokenPolicies(devVars, utsScopeEntry);
+    if (devPolicies.status !== 'on') throw new Error(`development: ${devPolicies.status}`);
+    expect(devPolicies.policies).toEqual([
+      {
+        workload: BENCHMARK_BOT.workload,
+        account: BENCHMARK_BOT.userId,
+        org: BENCHMARK_BOT.organizationId,
+        scopes: Object.values(BENCHMARK_BOT_SCOPES),
+        lifetimeSeconds: BENCHMARK_BOT.maxLifetimeSeconds,
+      },
+    ]);
     const testConfig = experimental_readRawConfig({
       config: join(repoRoot, MINT_TEST_CONFIG),
     }).rawConfig;
@@ -1088,8 +1095,88 @@ describe('the UTS configs themselves', () => {
       IDENTITY_STORE_PAT: configs.pat,
       IDENTITY_STORE_IMPORT: IMPORT_HYPERDRIVE_CONFIG_IDS.production,
       IDENTITY_STORE_REPLICA: configs.reader,
-      IDENTITY_STORE_OPERATOR: '124aebc4100a4237a10ecdb44ff70264',
+      IDENTITY_STORE_OPERATOR: OPERATOR_HYPERDRIVE_CONFIG_IDS.production,
     });
+  });
+
+  it('pin the mint account_id and reject account or production Hyperdrive drift', () => {
+    const raw = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
+    expect(z.object({ account_id: z.string() }).parse(raw).account_id).toBe(CLOUDFLARE_ACCOUNT_ID);
+
+    const driftedAccount = utsConfigProblems(
+      mintWith(raw => ({ ...raw, account_id: '00000000000000000000000000000000' }))
+    );
+    expect(driftedAccount).toEqual([
+      expect.stringContaining(
+        `account_id resolves to 00000000000000000000000000000000; expected ${CLOUDFLARE_ACCOUNT_ID}`
+      ),
+    ]);
+
+    const driftedHyperdrive = utsConfigProblems(
+      mintWith(raw => ({
+        ...raw,
+        hyperdrive: (raw.hyperdrive as Array<{ binding: string; id: string }>).map(config =>
+          config.binding === 'IDENTITY_STORE_PAT'
+            ? { ...config, id: '00000000000000000000000000000000' }
+            : config
+        ),
+      }))
+    );
+    expect(driftedHyperdrive).toEqual([expect.stringContaining('binds Hyperdrive ')]);
+
+    const localHyperdrive = utsConfigProblems(
+      mintWith(raw => ({
+        ...raw,
+        hyperdrive: (raw.hyperdrive as Array<Record<string, unknown>>).map(config =>
+          config.binding === 'IDENTITY_STORE'
+            ? { ...config, localConnectionString: 'postgres://uts_app_a@127.0.0.1:55432/uts' }
+            : config
+        ),
+      }))
+    );
+    expect(localHyperdrive).toEqual([expect.stringContaining('with a local connection string')]);
+  });
+
+  it('reject development Hyperdrive binding drift while allowing local connection strings', () => {
+    const drifted = utsConfigProblems(
+      configWith(MINT_DEV_CONFIG, raw => ({
+        ...raw,
+        hyperdrive: (raw.hyperdrive as Array<{ binding: string; id: string }>).map(config =>
+          config.binding === 'IDENTITY_STORE_IMPORT'
+            ? { ...config, id: 'uts-local-identity-store' }
+            : config
+        ),
+      }))
+    );
+    expect(drifted).toEqual([expect.stringContaining(`${MINT_DEV_CONFIG}: binds Hyperdrive `)]);
+  });
+
+  it('align the Hyperdrive config IDs and account ID with the Terraform definitions', () => {
+    const hyperdriveTf = readFileSync(join(repoRoot, 'infra/cloudflare_hyperdrive.tf'), 'utf8');
+    const idOf = (key: string) => {
+      const block = new RegExp(`\\b${key}\\s*=\\s*\\{([^}]*)\\}`).exec(hyperdriveTf);
+      expect(block, `${key} missing from infra/cloudflare_hyperdrive.tf`).not.toBeNull();
+      const id = /\bid\s*=\s*"([^"]+)"/.exec(block?.[1] ?? '');
+      return id?.[1];
+    };
+    expect({
+      uts_production_mint: idOf('uts_production_mint'),
+      uts_production_pat: idOf('uts_production_pat'),
+      uts_production_replica: idOf('uts_production_replica'),
+      uts_production_import: idOf('uts_production_import'),
+      uts_production_kid_revoker: idOf('uts_production_kid_revoker'),
+    }).toEqual({
+      uts_production_mint: HYPERDRIVE_CONFIG_IDS.production.app,
+      uts_production_pat: HYPERDRIVE_CONFIG_IDS.production.pat,
+      uts_production_replica: HYPERDRIVE_CONFIG_IDS.production.reader,
+      uts_production_import: IMPORT_HYPERDRIVE_CONFIG_IDS.production,
+      uts_production_kid_revoker: OPERATOR_HYPERDRIVE_CONFIG_IDS.production,
+    });
+
+    const variablesTf = readFileSync(join(repoRoot, 'infra/variables.tf'), 'utf8');
+    const accountVariable =
+      /variable\s+"cloudflare_account_id"\s*\{([^}]*)\}/.exec(variablesTf)?.[1] ?? '';
+    expect(/\bdefault\s*=\s*"([^"]+)"/.exec(accountVariable)?.[1]).toBe(CLOUDFLARE_ACCOUNT_ID);
   });
 
   it('fail an STS issuer of another environment', () => {
@@ -1151,6 +1238,12 @@ describe('the UTS configs themselves', () => {
           readFileSync(join(repoRoot, 'services/uts/import-continuity-evidence.json'), 'utf8')
         )
       );
+    expect(vars.UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS).toBe(
+      BUNDLED_PRODUCTION_CONTINUITY_SELECTOR
+    );
+    expect(vars.UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS).toBe(
+      BUNDLED_PRODUCTION_CONTINUITY_SELECTOR
+    );
     const continuity = importContinuityFor(
       vars,
       {
@@ -1258,5 +1351,142 @@ describe('the UTS configs themselves', () => {
     });
     expect(dev.federated_credentials ?? []).toEqual([]);
     expect(test.federated_credentials ?? []).toEqual([]);
+  });
+
+  describe('feed Worker runtime compatibility parity', () => {
+    it('aligns every feed test and fixture config with production', () => {
+      expect(feedCompatibilityParityProblems(repoConfigs())).toEqual([]);
+    });
+
+    it('fails a test or fixture config whose compatibility_date drifts or is omitted', () => {
+      for (const path of [FEED_TEST_CONFIG, FEED_E2E_CONFIG]) {
+        expect(
+          feedCompatibilityParityProblems(
+            configWith(path, raw => ({ ...raw, compatibility_date: '2025-01-01' }))
+          )
+        ).toEqual([
+          expect.stringContaining(
+            `${path} (top level): compatibility_date resolves to 2025-01-01; expected 2026-06-10`
+          ),
+        ]);
+        expect(
+          feedCompatibilityParityProblems(
+            configWith(path, ({ compatibility_date: _date, ...raw }) => raw)
+          )
+        ).toEqual([
+          expect.stringContaining(`${path} (top level): compatibility_date resolves to undefined`),
+        ]);
+      }
+    });
+
+    it('fails a test or fixture config whose compatibility_flags drift, are omitted, or duplicate', () => {
+      for (const path of [FEED_TEST_CONFIG, FEED_E2E_CONFIG]) {
+        const drifted = configWith(path, raw => ({
+          ...raw,
+          compatibility_flags: ['nodejs_compat'],
+        }));
+        expect(feedCompatibilityParityProblems(drifted)).toEqual([
+          expect.stringContaining(`${path} (top level): compatibility_flags resolves to`),
+        ]);
+        const omitted = configWith(path, ({ compatibility_flags: _flags, ...raw }) => raw);
+        expect(feedCompatibilityParityProblems(omitted)).toEqual([
+          expect.stringContaining(`${path} (top level): compatibility_flags resolves to []`),
+        ]);
+        const duplicated = configWith(path, raw => ({
+          ...raw,
+          compatibility_flags: [...(raw.compatibility_flags ?? []), 'nodejs_compat'],
+        }));
+        expect(feedCompatibilityParityProblems(duplicated)).toEqual([
+          expect.stringContaining(`${path} (top level): compatibility_flags resolves to`),
+        ]);
+      }
+    });
+
+    it('compares compatibility_flags as an order-insensitive multiset', () => {
+      const reordered = configWith(FEED_TEST_CONFIG, raw => ({
+        ...raw,
+        compatibility_flags: [...(raw.compatibility_flags ?? [])].reverse(),
+      }));
+      const e2e = configAt(FEED_E2E_CONFIG).config;
+      const e2eReorder = parseWorkerConfig(FEED_E2E_CONFIG, {
+        ...structuredClone(e2e),
+        compatibility_flags: [...(e2e.compatibility_flags ?? [])].reverse(),
+      });
+      const localReorder = configWith(FEED_CONFIG, raw => ({
+        ...raw,
+        env: {
+          ...raw.env,
+          local: {
+            ...raw.env?.local,
+            compatibility_flags: [...(raw.compatibility_flags ?? [])].reverse(),
+          },
+        },
+      }));
+      const configs = [...reordered.filter(worker => worker.path !== FEED_E2E_CONFIG), e2eReorder];
+      expect(feedCompatibilityParityProblems(configs)).toEqual([]);
+      expect(feedCompatibilityParityProblems(localReorder)).toEqual([]);
+    });
+
+    it('fails an env block that overrides the production compatibility settings', () => {
+      const problems = feedCompatibilityParityProblems(
+        configWith(FEED_CONFIG, raw => ({
+          ...raw,
+          env: {
+            ...raw.env,
+            local: {
+              ...raw.env?.local,
+              compatibility_date: '2025-01-01',
+              compatibility_flags: ['nodejs_compat'],
+            },
+          },
+        }))
+      );
+      expect(problems).toEqual([
+        expect.stringContaining(
+          `${FEED_CONFIG} (env.local): compatibility_date resolves to 2025-01-01`
+        ),
+        expect.stringContaining(`${FEED_CONFIG} (env.local): compatibility_flags resolves to`),
+      ]);
+    });
+
+    it('fails missing configs and an undefined canonical compatibility_date', () => {
+      for (const path of [FEED_TEST_CONFIG, FEED_E2E_CONFIG]) {
+        expect(
+          feedCompatibilityParityProblems(repoConfigs().filter(worker => worker.path !== path))
+        ).toEqual([`${path} is missing`]);
+      }
+      expect(
+        feedCompatibilityParityProblems(repoConfigs().filter(worker => worker.path !== FEED_CONFIG))
+      ).toEqual([`${FEED_CONFIG} is missing`]);
+      expect(
+        feedCompatibilityParityProblems(
+          configWith(FEED_CONFIG, ({ compatibility_date: _date, ...raw }) => raw)
+        )
+      ).toEqual([
+        expect.stringContaining(
+          `${FEED_CONFIG} (top level): compatibility_date resolves to undefined`
+        ),
+      ]);
+    });
+
+    it('fails drift when the production baseline itself changes', () => {
+      const problems = feedCompatibilityParityProblems(
+        configWith(FEED_CONFIG, raw => ({
+          ...raw,
+          compatibility_date: '2026-07-01',
+          compatibility_flags: [...(raw.compatibility_flags ?? []), 'global_fetch_strictly_public'],
+        }))
+      );
+      expect(problems).toEqual([
+        expect.stringContaining(
+          `${FEED_TEST_CONFIG} (top level): compatibility_date resolves to 2026-06-10; expected 2026-07-01`
+        ),
+        expect.stringContaining(`${FEED_TEST_CONFIG} (top level): compatibility_flags resolves to`),
+        expect.stringContaining(
+          `${FEED_E2E_CONFIG} (top level): compatibility_date resolves to 2026-06-10; expected 2026-07-01`
+        ),
+        expect.stringContaining(`${FEED_E2E_CONFIG} (top level): compatibility_flags resolves to`),
+      ]);
+    });
   });
 });

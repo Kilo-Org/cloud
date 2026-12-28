@@ -4,6 +4,7 @@ import {
   byokOnlyProviderRulesFor,
   byokOnlyProvidersForModel,
   EMPTY_BYOK_ONLY_PROVIDERS_CONFIG,
+  matchesByokOnlyModel,
   resolveByokOnlyProviders,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
 import { TEST_BYOK_ONLY_PROVIDERS_CONFIG } from '@kilocode/web-shared/tests/helpers/byok-only-providers.helper';
@@ -75,6 +76,19 @@ describe('resolveByokOnlyProviders', () => {
     expect(
       resolveByokOnlyProviders(EMPTY_BYOK_ONLY_PROVIDERS_CONFIG, 'openai/gpt-5.5', false)
     ).toEqual([]);
+  });
+});
+
+describe('matchesByokOnlyModel', () => {
+  it('matches include substrings and skips matching excludes', () => {
+    expect(matchesByokOnlyModel({ includes: ['claude'] }, 'anthropic/claude-opus-5')).toBe(true);
+    expect(matchesByokOnlyModel({ includes: ['gpt'] }, 'anthropic/claude-opus-5')).toBe(false);
+    expect(
+      matchesByokOnlyModel(
+        { includes: ['claude'], excludes: ['haiku'] },
+        'anthropic/claude-haiku-5'
+      )
+    ).toBe(false);
   });
 });
 

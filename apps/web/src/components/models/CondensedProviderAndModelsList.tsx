@@ -1,18 +1,17 @@
 'use client';
 
-import { useMemo } from 'react';
-import { useOpenRouterModelsAndProviders } from '@/lib/hooks/use-openrouter-models';
 import { Badge } from '@/components/ui/badge';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { Settings, Lock } from 'lucide-react';
 import { providerDisplayNames } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/provider-display-names';
-import type { ProviderSelection } from './util';
+import type { ProviderSummary } from '@/lib/organizations/providers-and-models-summary';
 
 interface CondensedProviderAndModelsListProps {
-  selections: ProviderSelection[];
+  providers: ProviderSummary[];
   defaultModel?: string;
   onDefaultModelClick: () => void;
   readonly?: boolean;
+  isLoading?: boolean;
 }
 
 /**
@@ -27,29 +26,14 @@ export function displayNamesBySlug(
 }
 
 export function CondensedProviderAndModelsList({
-  selections,
+  providers,
   defaultModel,
   onDefaultModelClick,
   readonly = false,
+  isLoading = false,
 }: CondensedProviderAndModelsListProps) {
-  const { providers, isLoading } = useOpenRouterModelsAndProviders();
-
-  const providerNamesBySlug = useMemo(() => displayNamesBySlug(providers), [providers]);
-
-  // Filter selections to only include providers with selected models
-  const providersWithSelections = useMemo(() => {
-    return selections
-      .filter(selection => selection.models.length > 0)
-      .map(selection => ({
-        slug: selection.slug,
-        displayName: providerNamesBySlug.get(selection.slug) || selection.slug,
-        modelCount: selection.models.length,
-      }))
-      .sort((a, b) => a.displayName.localeCompare(b.displayName));
-  }, [selections, providerNamesBySlug]);
-
-  const visibleProviders = providersWithSelections.slice(0, 4);
-  const remainingCount = providersWithSelections.length - visibleProviders.length;
+  const visibleProviders = providers.slice(0, 4);
+  const remainingCount = providers.length - visibleProviders.length;
 
   if (isLoading) {
     return <div className="text-muted-foreground text-sm">Loading providers...</div>;

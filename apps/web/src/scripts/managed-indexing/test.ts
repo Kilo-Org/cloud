@@ -7,25 +7,12 @@ import { decodeJwt } from 'jose';
 import { KILO_API_INDEXING_SCOPES, UtsAccessTokenClaimsSchema } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { streamIndexedChunks } from '../../lib/managed-index-chunking';
-
-type ManifestResponse = {
-  organizationId: string | null;
-  projectId: string;
-  gitBranch: string;
-  files: Record<string, string>; // Map of fileHash to filePath
-  totalFiles: number;
-  lastUpdated: string;
-};
-
-const SearchResultSchema = z.object({
-  filePath: z.string(),
-  startLine: z.number(),
-  endLine: z.number(),
-  score: z.number(),
-  gitBranch: z.string(),
-});
-
-type SearchResult = z.infer<typeof SearchResultSchema>;
+import {
+  CodebaseIndexingManifestResponseSchema,
+  CodebaseIndexingSearchResponseSchema,
+  type ManifestResult,
+  type SearchResult,
+} from '../../lib/code-indexing/types';
 
 type UploadResult =
   | { success: true; chunksProcessed?: number; fileHash: string; probe: string | null }
@@ -216,11 +203,6 @@ function findTypeScriptFiles(dir: string): string[] {
   return files;
 }
 
-function computeFileHash(filePath: string): string {
-  const content = readFileSync(filePath);
-  return createHash('sha256').update(content).digest('hex');
-}
-
 async function uploadFile(
   filePath: string,
   organizationId: string | null,
@@ -344,7 +326,7 @@ async function fetchManifest(
   gitBranch: string,
   baseUrl: string,
   authToken: string
-): Promise<ManifestResponse> {
+): Promise<ManifestResult> {
   const url = new URL(`${baseUrl}/api/code-indexing/manifest`);
   if (organizationId) url.searchParams.set('organizationId', organizationId);
   url.searchParams.set('projectId', projectId);
@@ -363,16 +345,7 @@ async function fetchManifest(
     throw new Error(errorData.error || errorData.message || `HTTP ${response.status}`);
   }
 
-  const parsed = z
-    .object({
-      organizationId: z.string().nullable(),
-      projectId: z.string(),
-      gitBranch: z.string(),
-      files: z.record(z.string(), z.string()),
-      totalFiles: z.number(),
-      lastUpdated: z.string(),
-    })
-    .safeParse(await response.json());
+  const parsed = CodebaseIndexingManifestResponseSchema.safeParse(await response.json());
   if (!parsed.success) throw new Error('Manifest returned an unexpected body');
   return parsed.data;
 }
@@ -405,24 +378,20 @@ async function performSearch(
 
   if (!response.ok) {
     let errorMessage = `HTTP ${response.status} ${response.statusText}`;
-    try {
-      const errorData = await response.json();
-      errorMessage = errorData.error || errorData.message || JSON.stringify(errorData);
-    } catch {
-      // If response is not JSON, try to get text
+    const errorText = await response.text().catch(() => '');
+    if (errorText) {
       try {
-        const errorText = await response.text();
-        if (errorText) {
-          errorMessage = errorText;
-        }
+        const errorData = JSON.parse(errorText);
+        errorMessage =
+          (errorData && (errorData.error || errorData.message)) || JSON.stringify(errorData);
       } catch {
-        // Keep the HTTP status message
+        errorMessage = errorText;
       }
     }
     throw new Error(errorMessage);
   }
 
-  const parsed = z.array(SearchResultSchema).safeParse(await response.json());
+  const parsed = CodebaseIndexingSearchResponseSchema.safeParse(await response.json());
   if (!parsed.success) throw new Error('Search returned an unexpected body');
   return parsed.data;
 }
@@ -484,49 +453,8 @@ async function indexFiles(
   console.log(`   Found ${Object.keys(existingManifest.files).length} files in existing manifest`);
   console.log('');
 
-  // Create a map of file paths to their file hash signatures
-  // Note: manifest is fileHash -> filePath, but we need filePath -> fileHash
-  // If a file appears multiple times with different hashes, we keep the most recent (last one)
-  const manifestMap = new Map<string, string>();
-  for (const [fileHash, filePath] of Object.entries(existingManifest.files)) {
-    manifestMap.set(filePath, fileHash);
-  }
-
-  console.log('🔍 Checking which files need indexing...');
-  const filesToUpload = allFiles.filter(file => {
-    const relPath = relative(process.cwd(), file);
-    const manifestHash = manifestMap.get(relPath);
-
-    // one in 100 files should randomly be re-uploaded to test the file deletion path
-    if (Math.random() < 0.01) {
-      console.log(`   ⚠️  Randomly re-uploading ${relPath} for testing`);
-      return true;
-    }
-
-    if (!manifestHash) {
-      return true;
-    }
-
-    const currentHash = computeFileHash(file);
-    if (currentHash !== manifestHash) {
-      return true;
-    }
-
-    return false;
-  });
-
-  const skippedCount = allFiles.length - filesToUpload.length;
-  console.log(`   📦 ${filesToUpload.length} files need indexing`);
-  console.log(`   ⏭️  ${skippedCount} files already indexed (skipped)`);
-  console.log('');
-
   // Every uploaded path stays recorded for cleanup; the manifest is later checked per hash.
   const uploaded: Array<{ fileHash: string; filePath: string }> = [];
-  if (filesToUpload.length === 0) {
-    console.log('✅ All files are already indexed!');
-    console.log('');
-    return { uploadedPaths: [], probe: null };
-  }
 
   console.log('📤 Indexing files (up to 10 concurrent requests)...');
   let totalChunks = 0;
@@ -534,13 +462,13 @@ async function indexFiles(
 
   const limit = pLimit(10);
 
-  const uploadPromises = filesToUpload.map(file => {
+  const uploadPromises = allFiles.map(file => {
     return limit(async () => {
       const relPath = relative(process.cwd(), file);
       const fileSize = statSync(file).size;
 
       process.stdout.write(
-        `   [${completedCount + 1}/${filesToUpload.length}] ${relPath} (${fileSize} bytes)... `
+        `   [${completedCount + 1}/${allFiles.length}] ${relPath} (${fileSize} bytes)... `
       );
 
       const result = await uploadFile(
@@ -592,7 +520,6 @@ async function indexFiles(
   console.log('');
   console.log(`📊 Indexing complete:`);
   console.log(`   ✅ Success: ${uploaded.length} files`);
-  console.log(`   ⏭️  Skipped: ${skippedCount} files`);
   console.log(`   📦 Total chunks: ${totalChunks}`);
   console.log('');
 

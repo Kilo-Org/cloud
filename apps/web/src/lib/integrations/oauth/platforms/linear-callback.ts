@@ -7,7 +7,7 @@ import {
   assertSignedOrganizationScope,
   ensureMemberOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { safeCallbackContext } from '@/lib/integrations/oauth/callback-safety';
 import {
@@ -21,6 +21,10 @@ import {
   revokeLinearToken,
   upsertLinearInstallation,
 } from '@/lib/integrations/linear-service';
+import {
+  deleteLinearAdapterInstallation,
+  isLinearInstallationCleanupPending,
+} from '@/lib/integrations/linear-installation-cleanup';
 import { verifyOAuthState } from '@/lib/integrations/oauth-state';
 import {
   assertOAuthOrganizationSso,
@@ -55,6 +59,7 @@ import { withWorkspaceInstallationLock } from '@/lib/integrations/oauth/workspac
 import { restoreProviderInstallation } from '@/lib/integrations/oauth/provider-installation-restore';
 import { getDefaultAllowedModel } from '@/lib/slack-bot/model-allow-list';
 import { DEFAULT_BOT_MODEL } from '@/lib/bot/constants';
+import type { User } from '@kilocode/db';
 
 function htmlPage(title: string, message: string, status = 200): Response {
   return new Response(
@@ -81,7 +86,7 @@ function htmlPage(title: string, message: string, status = 200): Response {
  */
 async function handleLinearBotLinkCallback(
   request: NextRequest,
-  user: { id: string },
+  user: Pick<User, 'id' | 'web_session_pepper' | 'api_token_pepper'>,
   auth: Extract<GetAuthResponse, { authFailedResponse: null }>,
   state: VerifiedLinearBotLinkState
 ): Promise<Response> {
@@ -191,6 +196,7 @@ async function handleLinearBotLinkCallback(
 
     const bot = await getBot(PLATFORM.LINEAR);
     await bot.initialize();
+    const browserSso = buildInteractiveOrganizationSsoContext(auth).browserSso ?? {};
     await linkKiloUser(
       bot.getState(),
       {
@@ -198,7 +204,14 @@ async function handleLinearBotLinkCallback(
         teamId: identity.organizationId,
         userId: identity.viewerId,
       },
-      user.id
+      user.id,
+      {
+        integrationId: integration.id,
+        organizationId: identity.organizationId,
+        webSessionPepper: user.web_session_pepper ?? auth.webSessionPepper ?? null,
+        apiTokenPepper: user.api_token_pepper ?? null,
+        browserSso,
+      }
     );
 
     return htmlPage(
@@ -370,7 +383,7 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
     // completing an install can move the connection to another workspace, so this
     // completion requires the organization role that governs the integration.
     if (owner.type === 'org') {
-      await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_BILLING_ROLES);
+      await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_MANAGE_ROLES);
       await assertOAuthOrganizationSso(ssoContext, owner.id);
     } else if (user.id !== owner.id) {
       return NextResponse.redirect(
@@ -433,6 +446,12 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
           return { response: conflictRedirect, previousWorkspace: null };
         }
 
+        // A retired workspace's installation removal can outlive its database
+        // lock after timing out; do not write a replacement while it is in flight.
+        if (await isLinearInstallationCleanupPending(bot.getState(), organizationId)) {
+          throw new Error('Linear workspace cleanup is still in progress');
+        }
+
         const previousInstallation = await linearAdapter.getInstallation(organizationId);
 
         await linearAdapter.setInstallation(organizationId, {
@@ -493,9 +512,13 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
     // write has committed, giving the two writes one outcome.
     if (install.previousWorkspace) {
       await retirePreviousLinearWorkspace(install.previousWorkspace, {
-        deleteChatSdkInstallation: id => linearAdapter.deleteInstallation(id),
-        deleteChatSdkIdentityCache: async id => {
-          await unlinkTeamKiloUsers(bot.getState(), PLATFORM.LINEAR, id);
+        deleteChatSdkInstallation: (id, context) =>
+          deleteLinearAdapterInstallation(id, linearAdapter, {
+            state: bot.getState(),
+            context,
+          }),
+        deleteChatSdkIdentityCache: async (id, context) => {
+          await unlinkTeamKiloUsers(bot.getState(), PLATFORM.LINEAR, id, context);
         },
       });
     }

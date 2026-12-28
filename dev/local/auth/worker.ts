@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { parseArgs, parseEnv } from 'node:util';
 import { z } from 'zod';
+import { resolveAiGatewayOrigin } from '../../../apps/web/ai-gateway-rewrites.mjs';
 import { parseJsonc } from '../env-sync/parse';
 import { getWranglerRegistryPath } from '../wrangler-registry';
 import { localBrokerCallerKey, localDirectBrokerCallers } from './broker-keys';
@@ -12,9 +13,10 @@ import { identityDbPort, stsOrigin, utsOrigin } from './paths';
 import {
   localFactoryIdentityVars,
   localGitAssertionJwks,
+  localGitEnvelopePrivateVars,
   localGitEnvelopeVars,
   localGitHubAppIdentityVars,
-  localIdentityFiles,
+  localIdentityProofs,
   localSharedAppSecret,
   localWebJwk,
   privateFile,
@@ -73,6 +75,7 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     profile: 'dev',
     vars: { GIT_TOKEN_DEV_SECRET_BINDINGS: 'false' },
   },
+  'gmail-push': { caller: 'cloudflare-gmail-push' },
   'kilo-chat': {
     caller: 'kilo-chat-local',
     profile: 'local',
@@ -85,7 +88,9 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     feed: true,
     vars: { KILO_MCP_AUTHORIZATION_SERVER: 'uts' },
   },
+  kiloclaw: { caller: 'kiloclaw', useDevVars: true },
   'kiloclaw-billing': { caller: 'kiloclaw-billing' },
+  'kiloclaw-inbound-email': { caller: 'kiloclaw-inbound-email' },
   'security-auto-analysis': { caller: 'security-auto-analysis', profile: 'dev' },
   'model-eval-ingest': { profile: 'dev' },
   'security-sync': { caller: 'cloudflare-security-sync', profile: 'dev' },
@@ -188,7 +193,7 @@ export function renderLocalWorker(
     return `http://localhost:${candidate.dev.port + portOffset}`;
   };
   const web = `http://localhost:${3000 + portOffset}`;
-  const gateway = `http://localhost:${3010 + portOffset}`;
+  const gateway = resolveAiGatewayOrigin({ KILO_PORT_OFFSET: String(portOffset) });
   const vars = { ...config.vars, ...local.vars };
   for (const [key, value] of Object.entries(vars)) {
     if (key.endsWith('_AUTH') && value === 'legacy') delete vars[key];
@@ -208,7 +213,11 @@ export function renderLocalWorker(
       vars[key] = servicePort('git-token-service');
     else delete vars[key];
   }
+  if (service === 'gmail-push' && typeof config.vars?.OIDC_AUDIENCE_BASE === 'string') {
+    vars.OIDC_AUDIENCE_BASE = config.vars.OIDC_AUDIENCE_BASE;
+  }
   if (service === 'kilo-mcp') vars.WEB_BASE_URL = web;
+  if (service === 'kiloclaw') vars.BACKEND_API_URL = web;
   if (service === 'security-sync') vars.BACKEND_API_URL = web;
   if (service === 'notifications') vars.KILO_WEB_API_BASE_URL = web;
   if (service === 'container-usage-meter') vars.KILOCODE_BACKEND_BASE_URL = web;
@@ -360,9 +369,13 @@ async function main() {
   const varsPath = devVars ?? privateFile(`${service}.dev.vars`, () => '');
   const factory = service === 'git-token-service' ? localFactoryIdentityVars() : undefined;
   if (factory) {
+    const gitDevVars = {
+      ...factory,
+      ...localGitEnvelopePrivateVars(),
+    };
     writeFileSync(
       varsPath,
-      Object.entries(factory)
+      Object.entries(gitDevVars)
         .map(([key, value]) => `${key}=${JSON.stringify(value)}\n`)
         .join('')
     );
@@ -393,13 +406,7 @@ async function main() {
     );
   }
   if (service === 'sts') {
-    const identities = Object.fromEntries(
-      Object.entries(localIdentityFiles()).map(([caller, file]) => [
-        caller,
-        readFileSync(file, 'utf8'),
-      ])
-    );
-    writeFileSync(varsPath, `LOCAL_STS_IDENTITIES='${JSON.stringify(identities)}'\n`);
+    writeFileSync(varsPath, `LOCAL_STS_IDENTITIES='${JSON.stringify(localIdentityProofs())}'\n`);
   } else if (service === 'uts') {
     const handoff = readFileSync(
       privateFile('uts.fixture-handoff', () => randomBytes(32).toString('base64url')),
@@ -463,4 +470,9 @@ async function main() {
   for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => child.kill(signal));
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) await main();
+if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
+  void main().catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}

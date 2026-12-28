@@ -9,6 +9,7 @@ import type { AwsEc2BuilderAllocation } from './aws-ec2-build-target.js';
 import { builderSandboxIdForBuild } from './builder-identity.js';
 import type { AwsEnvironmentBuildServices } from './aws-build.js';
 import type { ProviderBillingAdmission } from '../sandbox-control/provider.js';
+import type { SandboxId } from '../types.js';
 
 export type BuilderBillingGeneration =
   | { kind: 'generation'; generation: string }
@@ -41,7 +42,7 @@ import { BuilderRetryableError } from './builder-errors.js';
 export type NativeBuilderAllocation = {
   provider: 'cloudflare-containers';
   /** The container DO name and the billing sandbox key (`sbx-` placed key, isolated kind). */
-  sandboxId: string;
+  sandboxId: SandboxId;
   allocationId: string;
   instance: CloudflareContainersInstance;
 };
@@ -49,7 +50,7 @@ export type NativeBuilderAllocation = {
 /** A build admitted on the retired Vercel BYOC compute. It starts and captures nothing. */
 export type RetiredVercelBuilderAllocation = {
   provider: 'vercel';
-  sandboxId: string;
+  sandboxId: `ses-${string}`;
   allocationId: string;
 };
 
@@ -271,7 +272,7 @@ export function builderAllocation(input: {
   allocationId: string;
   owner: EnvironmentReference['owner'];
   actorUserId: string;
-  nativeSandboxId: string;
+  nativeSandboxId: SandboxId;
 }): BuilderAllocation {
   const { target, allocationId, owner } = input;
   if (target.provider === 'aws-ec2')

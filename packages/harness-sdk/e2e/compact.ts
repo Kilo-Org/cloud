@@ -15,7 +15,8 @@ import { Effect, Stream } from 'effect';
 import { openSession } from '../src/core/run.js';
 import type { Turn } from '../src/core/turn.js';
 import type { SessionHandle } from '../src/core/handle.js';
-import { everyShape, kilo, models, room } from './setup.js';
+import { apiKinds } from '../src/core/catalog.js';
+import { kilo, models, room } from './setup.js';
 import { fail, passed, under, wrongIf } from './report.js';
 
 /** Small enough that a few turns of chat fill it. */
@@ -56,7 +57,7 @@ const say = (session: SessionHandle, text: string) =>
         : held;
     }
   );
-const layers = kilo({ apiKinds: everyShape, contextWindow });
+const layers = kilo({ apiKinds, contextWindow });
 
 const program = (model: string) =>
   Effect.gen(function* () {

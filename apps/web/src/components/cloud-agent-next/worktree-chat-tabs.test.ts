@@ -10,9 +10,7 @@ import {
   getOpenWorktreeChatSessionIds,
   getWorkspaceControlSession,
   isRestoredDocumentNavigation,
-  legacyWorkspaceTabImport,
   legacyWorkspaceTabImportBatches,
-  parseWorktreeChatTabs,
   reduceWorktreeChatTabs,
   requestChatNavigation,
   visibleChatTabIds,
@@ -20,6 +18,11 @@ import {
   type WorktreeChatTabsAction,
   type WorktreeChatTabsState,
 } from './worktree-chat-tabs';
+import {
+  workspaceTabImportLimits,
+  workspaceTabImportPayloadSchema,
+  workspaceTabSessionIdMaxLength,
+} from '@/lib/cloud-agent/workspace-tab-contract';
 import type { StoredSession } from './types';
 
 describe('getWorkspaceControlSession', () => {
@@ -106,32 +109,85 @@ describe('workspace summary tab projection', () => {
       sessionOrderByWorktree: { [worktreeId]: ['a', 'b'] },
     });
   });
+
+  it('reverses frozen newest-first closures without relying on toReversed', () => {
+    const closedChats = Object.freeze([chat('newly-closed'), chat('older-closed')]);
+    const frozenWorkspace = Object.freeze({
+      worktreeId,
+      openChats: Object.freeze([chat('a')]),
+      closedChats,
+      latestOpenSessionId: 'a',
+    });
+
+    withToReversedUnavailable(() => {
+      expect(workspaceChatTabsState([frozenWorkspace])).toEqual({
+        closedSessionIds: ['older-closed', 'newly-closed'],
+        sessionOrderByWorktree: { [worktreeId]: ['a'] },
+      });
+    });
+
+    expect(closedChats.map(chat => chat.sessionId)).toEqual(['newly-closed', 'older-closed']);
+  });
 });
+
+function withToReversedUnavailable(run: () => void): void {
+  const descriptor = Object.getOwnPropertyDescriptor(Array.prototype, 'toReversed');
+  Object.defineProperty(Array.prototype, 'toReversed', {
+    value: undefined,
+    configurable: true,
+    writable: true,
+  });
+  try {
+    run();
+  } finally {
+    if (descriptor) {
+      Object.defineProperty(Array.prototype, 'toReversed', descriptor);
+    } else {
+      delete (Array.prototype as { toReversed?: unknown }).toReversed;
+    }
+  }
+}
 
 describe('legacy workspace tab import', () => {
   const validWorktree = 'worktree_11111111-1111-4111-8111-111111111111';
 
   it('drops invalid IDs and worktree keys without rejecting valid preferences', () => {
     expect(
-      legacyWorkspaceTabImport(
+      legacyWorkspaceTabImportBatches(
         JSON.stringify({
           closedSessionIds: ['', 'a', 'x'.repeat(201), 'b'],
           sessionOrderByWorktree: { invalid: ['a'], [validWorktree]: ['', 'b', 'a'] },
         })
       )
-    ).toEqual({
-      closedSessionIds: ['a', 'b'],
-      sessionOrderByWorktree: { [validWorktree]: ['b', 'a'] },
-    });
+    ).toEqual([
+      {
+        closedSessionIds: ['a', 'b'],
+        sessionOrderByWorktree: { [validWorktree]: ['b', 'a'] },
+      },
+    ]);
   });
 
   it('keeps the newest closed preferences and bounds each imported order', () => {
     const ids = Array.from({ length: 10_010 }, (_, index) => `session-${index}`);
-    const tabs = legacyWorkspaceTabImport(
+    const batches = legacyWorkspaceTabImportBatches(
       JSON.stringify({ closedSessionIds: ids, sessionOrderByWorktree: { [validWorktree]: ids } })
     );
-    expect(tabs.closedSessionIds).toEqual(ids.slice(-10_000));
-    expect(tabs.sessionOrderByWorktree[validWorktree]).toHaveLength(2_000);
+    expect(batches[0]?.closedSessionIds).toEqual(ids.slice(-10_000));
+    expect(batches[1]?.closedSessionIds).toEqual(ids.slice(0, 10));
+    const orderBatches = batches.filter(
+      batch => Object.keys(batch.sessionOrderByWorktree).length > 0
+    );
+    expect(
+      orderBatches.every(
+        batch =>
+          batch.sessionOrderByWorktree[validWorktree]!.length <=
+          workspaceTabImportLimits.maxOrderSessionIdsPerWorktree
+      )
+    ).toBe(true);
+    const restoredOrder = orderBatches.flatMap(
+      batch => batch.sessionOrderByWorktree[validWorktree] ?? []
+    );
+    expect(restoredOrder).toEqual(ids);
   });
 
   it('chunks oversized legacy imports without dropping closed tabs or workspace orders', () => {
@@ -150,6 +206,54 @@ describe('legacy workspace tab import', () => {
     expect(batches[1]?.closedSessionIds).toEqual(closed.slice(0, 5));
     expect(Object.keys(batches[2]?.sessionOrderByWorktree ?? {})).toHaveLength(500);
     expect(Object.keys(batches[3]?.sessionOrderByWorktree ?? {})).toHaveLength(2);
+  });
+
+  it('uses the shared import and session-id bounds without splitting boundary input', () => {
+    const closed = Array.from(
+      { length: workspaceTabImportLimits.maxClosedSessionIds },
+      (_, index) => `closed-${index}`
+    );
+    const batches = legacyWorkspaceTabImportBatches(
+      JSON.stringify({ closedSessionIds: closed, sessionOrderByWorktree: {} })
+    );
+    expect(batches).toHaveLength(1);
+    expect(batches[0]?.closedSessionIds).toEqual(closed);
+    const overLimit = legacyWorkspaceTabImportBatches(
+      JSON.stringify({
+        closedSessionIds: [...closed, 'overflow'],
+        sessionOrderByWorktree: {},
+      })
+    );
+    expect(overLimit).toHaveLength(2);
+    expect(overLimit[0]?.closedSessionIds).toHaveLength(
+      workspaceTabImportLimits.maxClosedSessionIds
+    );
+    expect(overLimit[1]?.closedSessionIds).toEqual([closed[0]]);
+
+    const maxId = 's'.repeat(workspaceTabSessionIdMaxLength);
+    expect(
+      legacyWorkspaceTabImportBatches(
+        JSON.stringify({ closedSessionIds: [maxId, `${maxId}s`], sessionOrderByWorktree: {} })
+      )
+    ).toEqual([{ closedSessionIds: [maxId], sessionOrderByWorktree: {} }]);
+  });
+
+  it('drops non-bindable session IDs so emitted batches satisfy the shared payload schema', () => {
+    const invalidIds = ['bad\u0000id', 'lone\ud800surrogate'];
+    const rawValue = JSON.stringify({
+      closedSessionIds: [...invalidIds, 'valid-closed'],
+      sessionOrderByWorktree: { [validWorktree]: [...invalidIds, 'valid-open'] },
+    });
+    const batches = legacyWorkspaceTabImportBatches(rawValue);
+    expect(batches).toEqual([
+      {
+        closedSessionIds: ['valid-closed'],
+        sessionOrderByWorktree: { [validWorktree]: ['valid-open'] },
+      },
+    ]);
+    for (const batch of batches) {
+      expect(workspaceTabImportPayloadSchema.safeParse(batch).success).toBe(true);
+    }
   });
 
   it('handles compact summaries without openChats or closedChats during rolling deploys', () => {
@@ -244,10 +348,8 @@ describe('worktree chat tabs', () => {
 
   it('preserves the replacement order across refresh', () => {
     const replaced = reduceWorktreeChatTabs(createState(['other-session']), replaceAction);
-    const restored = parseWorktreeChatTabs(JSON.stringify(replaced));
 
-    expect(restored).toEqual(replaced);
-    expect(visibleSessionIds(restored, [...openSessionIds, 'new-session'])).toEqual([
+    expect(visibleSessionIds(replaced, [...openSessionIds, 'new-session'])).toEqual([
       'session-a',
       'new-session',
       'session-c',
@@ -433,12 +535,25 @@ describe('getClosedWorktreeChatSessionIds', () => {
       sessionId: 'session-b',
     });
     const reclosed = reduceWorktreeChatTabs(reopened, { type: 'close', sessionId: 'session-b' });
-    const restored = parseWorktreeChatTabs(JSON.stringify(reclosed));
 
-    expect(getClosedWorktreeChatSessionIds(openSessionIds, restored.closedSessionIds)).toEqual([
+    expect(getClosedWorktreeChatSessionIds(openSessionIds, reclosed.closedSessionIds)).toEqual([
       'session-b',
       'session-c',
     ]);
+  });
+
+  it('reverses and filters frozen closed ids without relying on toReversed', () => {
+    const closedSessionIds = Object.freeze(['session-c', 'foreign-session', 'session-a']);
+    const sessionIds = Object.freeze([...openSessionIds]);
+
+    withToReversedUnavailable(() => {
+      expect(getClosedWorktreeChatSessionIds(sessionIds, closedSessionIds)).toEqual([
+        'session-a',
+        'session-c',
+      ]);
+    });
+
+    expect(closedSessionIds).toEqual(['session-c', 'foreign-session', 'session-a']);
   });
 });
 
@@ -584,53 +699,6 @@ describe('pending chat navigation', () => {
 
   it('uses the shown chat when nothing is pending', () => {
     expect(getActiveChatSessionId(null, 'session-a')).toBe('session-a');
-  });
-});
-
-describe('parseWorktreeChatTabs', () => {
-  it('migrates existing closed-tab preferences without reopening sessions', () => {
-    expect(parseWorktreeChatTabs('["session-b","session-a","session-b","session-a"]')).toEqual(
-      createState(['session-b', 'session-a'])
-    );
-  });
-
-  it('validates and deduplicates closed ids and worktree orders', () => {
-    expect(
-      parseWorktreeChatTabs(
-        JSON.stringify({
-          closedSessionIds: ['session-a', 'session-a'],
-          sessionOrderByWorktree: { 'worktree-a': ['session-c', 'session-b', 'session-c'] },
-        })
-      )
-    ).toEqual({
-      closedSessionIds: ['session-a'],
-      sessionOrderByWorktree: { 'worktree-a': ['session-c', 'session-b'] },
-    });
-  });
-
-  it.each([
-    null,
-    '',
-    '[]',
-    'not json',
-    '[',
-    'null',
-    'true',
-    '42',
-    '"session-a"',
-    '{}',
-    '{"closedSessionIds":["session-a"]}',
-    '["session-a",42]',
-    '["session-a",null]',
-    '["session-a",false]',
-    '["session-a",{}]',
-    '["session-a",["session-b"]]',
-    '{"closedSessionIds":[42],"sessionOrderByWorktree":{}}',
-    '{"closedSessionIds":[],"sessionOrderByWorktree":[]}',
-    '{"closedSessionIds":[],"sessionOrderByWorktree":{"worktree-a":[42]}}',
-    '{"closedSessionIds":[],"sessionOrderByWorktree":{"worktree-a":"session-a"}}',
-  ])('returns empty preferences for missing, empty, or invalid persisted data: %s', raw => {
-    expect(parseWorktreeChatTabs(raw)).toEqual(createState());
   });
 });
 

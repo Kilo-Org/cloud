@@ -1,4 +1,4 @@
-import { useCallback, useSyncExternalStore } from 'react';
+import { createSessionBooleanStore, useSessionBoolean } from './session-boolean-store';
 
 /**
  * Session-scoped goal disclosure state.
@@ -10,15 +10,11 @@ import { useCallback, useSyncExternalStore } from 'react';
  * unchanged and only sessions the user collapsed hold an entry.
  */
 
-/** Session ids whose goal row is collapsed. Absence means expanded. */
-const collapsedBySession = new Map<string, true>();
-
-/** Per-session listener sets. A session gets an entry only while subscribed. */
-const listenersBySession = new Map<string, Set<() => void>>();
+const collapsedStore = createSessionBooleanStore();
 
 /** True when this session's goal row is collapsed. Unknown sessions are expanded. */
 export function isSessionGoalCollapsed(sessionId: string): boolean {
-  return collapsedBySession.has(sessionId);
+  return collapsedStore.get(sessionId);
 }
 
 /**
@@ -26,15 +22,7 @@ export function isSessionGoalCollapsed(sessionId: string): boolean {
  * subscribers, so a re-set of the current value does not re-render.
  */
 export function setSessionGoalCollapsed(sessionId: string, collapsed: boolean): void {
-  if (collapsedBySession.has(sessionId) === collapsed) {
-    return;
-  }
-  if (collapsed) {
-    collapsedBySession.set(sessionId, true);
-  } else {
-    collapsedBySession.delete(sessionId);
-  }
-  notifySession(sessionId);
+  collapsedStore.set(sessionId, collapsed);
 }
 
 /** Flip one session's goal row between collapsed and expanded. */
@@ -50,47 +38,10 @@ export function toggleSessionGoalCollapsed(sessionId: string): void {
  * session-scoped clears in `@/lib/auth/session-scoped-state`.
  */
 export function clearSessionGoalCollapseState(): void {
-  if (collapsedBySession.size === 0) {
-    return;
-  }
-  const sessionIds = [...collapsedBySession.keys()];
-  collapsedBySession.clear();
-  for (const sessionId of sessionIds) {
-    notifySession(sessionId);
-  }
+  collapsedStore.clear();
 }
 
 /** React binding for the goal row: subscribes to one session's disclosure value. */
 export function useSessionGoalCollapsed(sessionId: string): boolean {
-  const subscribe = useCallback(
-    (listener: () => void) => subscribeSession(sessionId, listener),
-    [sessionId]
-  );
-  const getSnapshot = useCallback(() => isSessionGoalCollapsed(sessionId), [sessionId]);
-  return useSyncExternalStore(subscribe, getSnapshot);
-}
-
-function notifySession(sessionId: string): void {
-  const listeners = listenersBySession.get(sessionId);
-  if (listeners === undefined) {
-    return;
-  }
-  for (const listener of listeners) {
-    listener();
-  }
-}
-
-function subscribeSession(sessionId: string, listener: () => void): () => void {
-  let listeners = listenersBySession.get(sessionId);
-  if (listeners === undefined) {
-    listeners = new Set();
-    listenersBySession.set(sessionId, listeners);
-  }
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-    if (listeners.size === 0) {
-      listenersBySession.delete(sessionId);
-    }
-  };
+  return useSessionBoolean(collapsedStore, sessionId);
 }

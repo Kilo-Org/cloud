@@ -1,6 +1,8 @@
 import {
+  canStartSecurityAnalysis,
   isActiveSecurityCommand,
   isPersonalSecurityScope,
+  SECURITY_COMMAND_STATUS_BATCH_LIMIT,
 } from '@kilocode/app-shared/security-agent';
 import {
   type inferRouterInputs,
@@ -29,6 +31,8 @@ export type SecurityFinding = RouterOutputs['securityAgent']['getFinding'];
 export type SecurityAnalysis = RouterOutputs['securityAgent']['getAnalysis'];
 export type SecurityCommand = NonNullable<RouterOutputs['securityAgent']['getCommandStatus']>;
 export type SecurityCommandBatch = RouterOutputs['securityAgent']['getCommandStatuses'];
+export type OrganizationSecurityCommandStatusesInput =
+  RouterInputs['organizations']['securityAgent']['getCommandStatuses'];
 
 export function getSecurityAgentPath(scope: string, suffix = ''): Href {
   const path = `/(app)/security-agent/${scope}`;
@@ -62,30 +66,21 @@ export function parseSecurityScope(rawScope: string | string[] | undefined): str
 // The server batch procedure is bounded to 100 ids. The recovery source is
 // limited server-side, but the tracked-id merge unions in-session mutation ids
 // on top, so the total can exceed this cap.
-export const BATCH_COMMAND_LIMIT = 100;
-
-// The tRPC procedure-missing signature: a NOT_FOUND whose message matches
-// `No "query"-procedure`. A bare NOT_FOUND is the per-command purge path and
-// must never engage the old-server fallback.
-export function isMissingBatchProcedureError(error: unknown): boolean {
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- the tRPC client error is an untyped boundary value; decode its shape before branching
-  if (typeof error !== 'object' || error === null) {
-    return false;
-  }
-  const err = error as { message?: unknown; data?: { code?: unknown } };
-  return (
-    err.data?.code === 'NOT_FOUND' &&
-    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- decode the message field before matching the signature
-    typeof err.message === 'string' &&
-    err.message.includes('No "query"-procedure')
-  );
-}
+export const BATCH_COMMAND_LIMIT = SECURITY_COMMAND_STATUS_BATCH_LIMIT;
 
 export function splitTrackedCommandIds(trackedIds: readonly string[]) {
   return {
     batchIds: trackedIds.slice(0, BATCH_COMMAND_LIMIT),
     overflowIds: trackedIds.slice(BATCH_COMMAND_LIMIT),
   };
+}
+
+export function chunkCommandIds(ids: readonly string[], limit = BATCH_COMMAND_LIMIT): string[][] {
+  const chunks: string[][] = [];
+  for (let start = 0; start < ids.length; start += limit) {
+    chunks.push(ids.slice(start, start + limit));
+  }
+  return chunks;
 }
 
 export type CommandStatusQueryResult = {
@@ -96,35 +91,54 @@ export type CommandStatusQueryResult = {
 /** One per-command result travelling with the id its query was made for. */
 export type PerCommandStatusResult = { id: string; result: CommandStatusQueryResult };
 
+export type CommandStatusBatchChunk = {
+  ids: readonly string[];
+  commands: SecurityCommandBatch | undefined;
+  settled: boolean;
+};
+
 export type CommandStatusReconciliation = {
   terminalCommands: SecurityCommand[];
   unavailableIds: string[];
 };
 
-// Builds a Map<id, command> from the batch array plus per-command results,
+// Builds a Map<id, command> from every batch chunk plus per-command results,
 // then splits the tracked ids into terminal commands (present and inactive)
-// and unavailable ids (absent once the source settled, or NOT_FOUND). Each
-// per-command result travels with its id, so the purge decision never depends
-// on array position.
+// and unavailable ids (absent once the chunk that owns them settled, or
+// NOT_FOUND). Each per-command result travels with its id and each batch id
+// maps to its own chunk's settlement, so neither purge decision depends on
+// array position or another chunk's loading state.
 export function reconcileCommandStatuses(args: {
   trackedIds: readonly string[];
-  batchIds: readonly string[];
-  batchCommands: SecurityCommandBatch | undefined;
-  batchSettled: boolean;
+  batchChunks?: readonly CommandStatusBatchChunk[];
+  batchIds?: readonly string[];
+  batchCommands?: SecurityCommandBatch;
+  batchSettled?: boolean;
   perCommandResults: readonly PerCommandStatusResult[];
   processedTerminalIds: ReadonlySet<string>;
 }): CommandStatusReconciliation {
-  const {
-    trackedIds,
-    batchIds,
-    batchCommands,
-    batchSettled,
-    perCommandResults,
-    processedTerminalIds,
-  } = args;
+  const { trackedIds, perCommandResults, processedTerminalIds } = args;
+  const batchChunks =
+    args.batchChunks ??
+    (args.batchIds
+      ? [
+          {
+            ids: args.batchIds,
+            commands: args.batchCommands,
+            settled: args.batchSettled ?? false,
+          },
+        ]
+      : []);
+
   const commandsById = new Map<string, SecurityCommand>();
-  for (const command of batchCommands ?? []) {
-    commandsById.set(command.id, command);
+  const batchSettledById = new Map<string, boolean>();
+  for (const chunk of batchChunks) {
+    for (const id of chunk.ids) {
+      batchSettledById.set(id, chunk.settled);
+    }
+    for (const command of chunk.commands ?? []) {
+      commandsById.set(command.id, command);
+    }
   }
   const perCommandResultById = new Map(perCommandResults.map(entry => [entry.id, entry.result]));
   for (const result of perCommandResults) {
@@ -144,8 +158,9 @@ export function reconcileCommandStatuses(args: {
     if (commandsById.has(id) || processedTerminalIds.has(id)) {
       return [];
     }
-    if (batchIds.includes(id)) {
-      // The batch omits unknown ids; purge only once it settled without them.
+    const batchSettled = batchSettledById.get(id);
+    if (batchSettled !== undefined) {
+      // A batch chunk omits unknown ids; purge only once its own chunk settled.
       return batchSettled ? [id] : [];
     }
     return perCommandResultById.get(id)?.error?.data?.code === 'NOT_FOUND' ? [id] : [];
@@ -161,11 +176,5 @@ export function reconcileCommandStatuses(args: {
  * can run right now is the separate capacity state.
  */
 export function isSecurityFindingAnalyzable(finding: SecurityFinding): boolean {
-  const remediationPrUrl =
-    finding.remediationSummary?.status === 'pr_opened' ? finding.remediationSummary.prUrl : null;
-  return (
-    !remediationPrUrl &&
-    finding.status === 'open' &&
-    (!finding.analysis_status || finding.analysis_status === 'failed')
-  );
+  return canStartSecurityAnalysis(finding);
 }

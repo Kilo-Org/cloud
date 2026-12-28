@@ -1,4 +1,9 @@
 import { createR2Client } from '@kilocode/worker-utils';
+import {
+  CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME,
+  CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME,
+  getPromptMimeForFilename,
+} from '@kilocode/worker-utils/cloud-agent-attachments';
 import { logger } from '../logger.js';
 import type { Attachments } from '../router/schemas.js';
 import {
@@ -27,48 +32,12 @@ type R2AttachmentDownloadConfig = {
 };
 
 /**
- * Canonical extension → MIME table (no leading dot). The stored extension is
- * the single source of truth for the prompt MIME. Mirrors the web-side
- * `CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME` constant; the wrapper
- * `getPromptMime` resolves this exact table for the same filename suffix.
+ * Aliases for the shared canonical extension → MIME table so the worker
+ * prompt assembly and web download presigning cannot drift.
  */
-export const PROMPT_MIME_BY_EXTENSION: Record<string, string> = {
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  webp: 'image/webp',
-  gif: 'image/gif',
-  pdf: 'application/pdf',
-  txt: 'text/plain',
-  md: 'text/plain',
-  csv: 'text/plain',
-  log: 'text/plain',
-  json: 'text/plain',
-  xml: 'text/plain',
-  yaml: 'text/plain',
-  yml: 'text/plain',
-  toml: 'text/plain',
-  ini: 'text/plain',
-  html: 'text/plain',
-  css: 'text/plain',
-  js: 'text/plain',
-  jsx: 'text/plain',
-  ts: 'text/plain',
-  tsx: 'text/plain',
-  py: 'text/plain',
-  rb: 'text/plain',
-  go: 'text/plain',
-  rs: 'text/plain',
-  java: 'text/plain',
-  c: 'text/plain',
-  h: 'text/plain',
-  cpp: 'text/plain',
-  hpp: 'text/plain',
-  sh: 'text/plain',
-  sql: 'text/plain',
-};
+export const PROMPT_MIME_BY_EXTENSION = CLOUD_AGENT_ATTACHMENT_EXTENSION_TO_MIME;
 
-export const PROMPT_MIME_FALLBACK = 'application/octet-stream';
+export const PROMPT_MIME_FALLBACK = CLOUD_AGENT_ATTACHMENT_FALLBACK_MIME;
 
 export function assertR2AttachmentDownloadConfigured<T extends R2AttachmentDownloadConfig>(
   config: T
@@ -139,15 +108,6 @@ export async function buildSignedPromptAttachments({
 
   return presignedAttachments.map(attachment => ({
     ...attachment,
-    mime: getPromptMime(attachment.filename),
+    mime: getPromptMimeForFilename(attachment.filename),
   }));
-}
-
-function getPromptMime(filename: string): string {
-  const dotIndex = filename.lastIndexOf('.');
-  const extension = dotIndex >= 0 ? filename.slice(dotIndex + 1).toLowerCase() : '';
-  // No MIME-based extension inference anywhere: an unknown / missing /
-  // invalid extension (including the legacy `bin` no-extension fallback) is
-  // always treated as `application/octet-stream`.
-  return PROMPT_MIME_BY_EXTENSION[extension] ?? PROMPT_MIME_FALLBACK;
 }

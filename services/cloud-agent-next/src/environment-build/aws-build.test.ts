@@ -14,6 +14,10 @@ import {
 import { createAwsBuildContexts } from './aws-build-context.js';
 import { builderSandboxIdForBuild } from './builder-identity.js';
 import {
+  ContainerAccountBlockedError,
+  ContainerCapacityUnavailableError,
+} from '../container-concurrency.js';
+import {
   BuildInactiveError,
   BuilderRetryableError,
   type BuilderRefusal,
@@ -373,6 +377,36 @@ function activeServices(
 }
 
 describe('AWS build admission authority', () => {
+  it('refuses a blocked account and stops the build', async () => {
+    const actorAccess = vi.fn(async (): Promise<EnvironmentActorAccess> => {
+      throw new ContainerAccountBlockedError();
+    });
+    const refuse = vi.fn(async () => {});
+    const services = activeServices({ actorAccess, refuse });
+
+    await expect(services.admitScm(buildId, activeProof, publicDownload)).resolves.toEqual({
+      ok: false,
+      status: 403,
+      code: 'allocation_unavailable',
+    });
+    expect(refuse).toHaveBeenCalledExactlyOnceWith(buildId, 'account_blocked');
+  });
+
+  it('fails closed when account admission is unavailable without stopping the build', async () => {
+    const actorAccess = vi.fn(async (): Promise<EnvironmentActorAccess> => {
+      throw new ContainerCapacityUnavailableError();
+    });
+    const refuse = vi.fn(async () => {});
+    const services = activeServices({ actorAccess, refuse });
+
+    await expect(services.admitScm(buildId, activeProof, publicDownload)).resolves.toEqual({
+      ok: false,
+      status: 503,
+      code: 'egress_unavailable',
+    });
+    expect(refuse).not.toHaveBeenCalled();
+  });
+
   it('checks PostgreSQL authority concurrently once per admission', async () => {
     let releaseReference = () => {};
     const referenceGate = new Promise<void>(resolve => {

@@ -8,6 +8,7 @@ import {
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { catalogForVersion } from '@/lib/user/deletion-queue/deletion-catalog';
 import { enqueueUserDeletionTargets } from '@/lib/user/deletion-queue/deletion-enqueue';
+import { selectEligibleDeletionRequest } from '@/lib/user/deletion-queue/deletion-request-selector';
 import { selectNextTaskForRequest } from '@/lib/user/deletion-queue/deletion-task-selector';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
@@ -83,6 +84,38 @@ describe('deletion task selector catalog compatibility', () => {
 
     const contact = await selectNextTaskForRequest({ requestId, remainingMs: 60_000 });
     expect(contact?.step.step_key).toBe(UserDeletionStepKey.PylonContact);
+  });
+
+  it('does not select a request whose only runnable step has an active lease', async () => {
+    const requestId = await createV2Request();
+    await markAllTasksSucceeded(requestId, [UserDeletionStepKey.PylonContact]);
+    await db
+      .update(user_deletion_steps)
+      .set({
+        status: UserDeletionStepStatus.Running,
+        claim_token: crypto.randomUUID(),
+        claimed_until: new Date(Date.now() + 60_000).toISOString(),
+      })
+      .where(
+        and(
+          eq(user_deletion_steps.request_id, requestId),
+          eq(user_deletion_steps.step_key, UserDeletionStepKey.PylonContact)
+        )
+      );
+
+    await expect(selectEligibleDeletionRequest({ excludeRequestIds: [] })).resolves.toBeNull();
+
+    await db
+      .update(user_deletion_steps)
+      .set({ claimed_until: new Date(Date.now() - 60_000).toISOString() })
+      .where(
+        and(
+          eq(user_deletion_steps.request_id, requestId),
+          eq(user_deletion_steps.step_key, UserDeletionStepKey.PylonContact)
+        )
+      );
+    const selected = await selectEligibleDeletionRequest({ excludeRequestIds: [] });
+    expect(selected?.id).toBe(requestId);
   });
 
   it('does not select dependent work when a required finalization task is missing', async () => {

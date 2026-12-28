@@ -1,46 +1,32 @@
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import { eq } from 'drizzle-orm';
-import { after } from 'next/server';
 import { organization_seats_purchases, organizations } from '@kilocode/db/schema';
-import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
-import type { RedisClient } from '@kilocode/web-shared/lib/redis';
-import { nonTrialEnterpriseRedisKey } from '@kilocode/web-shared/lib/redis-keys';
+import { cleanupDbForTest, db, readDb } from '@kilocode/web-shared/lib/drizzle';
+
+jest.mock('@kilocode/web-shared/lib/drizzle', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/drizzle');
+  const readDb = new Proxy(
+    {},
+    {
+      get(target, prop, receiver) {
+        if (Reflect.has(target, prop)) return Reflect.get(target, prop, receiver);
+        const value = Reflect.get(actual.readDb, prop, actual.readDb);
+        return typeof value === 'function' ? value.bind(actual.readDb) : value;
+      },
+    }
+  );
+  return { ...actual, readDb };
+});
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import {
+  clearOrganizationEntitlementCache,
+  invalidateOrganizationEntitlementCache,
+} from './organization-entitlement-cache';
 import { isNonTrialEnterpriseOrganization } from './non-trial-enterprise';
 
-jest.mock('@kilocode/web-shared/lib/redis', () => {
-  const redisClient = { get: jest.fn(), set: jest.fn() };
-  const deferredRedisClient = { set: jest.fn() };
-  return {
-    redisClient,
-    deferredRedisClient,
-    getRedisClient: async () => redisClient,
-    getDeferredRedisClient: async () => deferredRedisClient,
-  };
-});
-jest.mock('next/server', () => ({ after: jest.fn() }));
-
-const { redisClient, deferredRedisClient } = jest.requireMock<{
-  redisClient: RedisClient;
-  deferredRedisClient: RedisClient;
-}>('@kilocode/web-shared/lib/redis');
-const mockedRedisGet = jest.mocked(redisClient.get);
-const mockedRedisSet = jest.mocked(redisClient.set);
-const mockedDeferredRedisSet = jest.mocked(deferredRedisClient.set);
-const mockedAfter = jest.mocked(after);
-let afterTasks: Array<Promise<unknown>> = [];
-
-async function runAfterTasks() {
-  const tasks = afterTasks;
-  afterTasks = [];
-  await Promise.all(tasks);
-}
-
 async function check(organizationId: string) {
-  const result = await isNonTrialEnterpriseOrganization(organizationId);
-  await runAfterTasks();
-  return result;
+  return isNonTrialEnterpriseOrganization(organizationId);
 }
 
 async function createOrganization(values: Partial<typeof organizations.$inferInsert>) {
@@ -73,91 +59,11 @@ async function insertSeatPurchase(
 describe('isNonTrialEnterpriseOrganization', () => {
   beforeEach(async () => {
     await cleanupDbForTest();
-    const cache = new Map<string, string>();
-    mockedRedisGet.mockReset();
-    mockedRedisGet.mockImplementation((async (key: string) => cache.get(key) ?? null) as never);
-    mockedRedisSet.mockReset();
-    mockedDeferredRedisSet.mockReset();
-    mockedDeferredRedisSet.mockImplementation((async (key: string, value: string) => {
-      cache.set(key, value);
-      return 'OK';
-    }) as never);
-    afterTasks = [];
-    mockedAfter.mockReset();
-    mockedAfter.mockImplementation(task => {
-      afterTasks.push(task as Promise<unknown>);
-    });
+    clearOrganizationEntitlementCache();
   });
 
-  it('answers without waiting for the cache write, which after() keeps alive', async () => {
-    const organizationId = await createOrganization({ require_seats: false });
-    let finishWrite: () => void = () => undefined;
-    mockedDeferredRedisSet.mockImplementation(
-      (() => new Promise<'OK'>(resolve => (finishWrite = () => resolve('OK')))) as never
-    );
-
-    expect(await isNonTrialEnterpriseOrganization(organizationId)).toBe(true);
-    expect(mockedDeferredRedisSet).toHaveBeenCalledTimes(1);
-    expect(mockedRedisSet).not.toHaveBeenCalled();
-    expect(afterTasks).toHaveLength(1);
-
-    finishWrite();
-    await runAfterTasks();
-  });
-
-  it('still answers and writes the cache outside a request scope', async () => {
-    const organizationId = await createOrganization({ require_seats: false });
-    mockedAfter.mockImplementation(() => {
-      throw new Error('after was called outside a request scope');
-    });
-
-    expect(await isNonTrialEnterpriseOrganization(organizationId)).toBe(true);
-    expect(mockedDeferredRedisSet).toHaveBeenCalledTimes(1);
-  });
-
-  it('caches the result in Redis for an hour', async () => {
-    const organizationId = await createOrganization({ require_seats: false });
-
-    expect(await check(organizationId)).toBe(true);
-    expect(mockedDeferredRedisSet).toHaveBeenCalledWith(
-      nonTrialEnterpriseRedisKey(organizationId),
-      'true',
-      { ex: 3600 }
-    );
-
-    await db
-      .update(organizations)
-      .set({ require_seats: true })
-      .where(eq(organizations.id, organizationId));
-
-    expect(await check(organizationId)).toBe(true);
-    expect(mockedDeferredRedisSet).toHaveBeenCalledTimes(1);
-  });
-
-  it('caches a negative result', async () => {
-    const organizationId = await createOrganization({});
-
-    expect(await check(organizationId)).toBe(false);
-    expect(mockedDeferredRedisSet).toHaveBeenCalledWith(
-      nonTrialEnterpriseRedisKey(organizationId),
-      'false',
-      { ex: 3600 }
-    );
-
-    await insertSeatPurchase(organizationId, 'active');
-
-    expect(await check(organizationId)).toBe(false);
-  });
-
-  it('falls back to the database when Redis fails', async () => {
-    const organizationId = await createOrganization({ require_seats: false });
-    mockedRedisGet.mockRejectedValue(new Error('redis timeout'));
-    mockedDeferredRedisSet.mockRejectedValue(new Error('redis timeout'));
-    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
-
-    expect(await check(organizationId)).toBe(true);
-    expect(warn).toHaveBeenCalledTimes(2);
-    warn.mockRestore();
+  it('is false for a missing organization', async () => {
+    expect(await check(crypto.randomUUID())).toBe(false);
   });
 
   it('is false for an enterprise organization in its trial', async () => {
@@ -218,5 +124,89 @@ describe('isNonTrialEnterpriseOrganization', () => {
     });
 
     expect(await check(organizationId)).toBe(false);
+  });
+
+  it('is false for a deleted billing parent', async () => {
+    const parentId = await createOrganization({ require_seats: false });
+    const childId = await createOrganization({
+      plan: 'teams',
+      parent_organization_id: parentId,
+      require_seats: false,
+    });
+    await db
+      .update(organizations)
+      .set({ deleted_at: new Date().toISOString() })
+      .where(eq(organizations.id, parentId));
+
+    expect(await check(childId)).toBe(false);
+  });
+
+  it('reflects seat-purchase and plan changes after canonical invalidation', async () => {
+    const organizationId = await createOrganization({});
+
+    expect(await check(organizationId)).toBe(false);
+
+    await insertSeatPurchase(organizationId, 'active');
+    expect(await check(organizationId)).toBe(false);
+
+    invalidateOrganizationEntitlementCache(organizationId);
+    expect(await check(organizationId)).toBe(true);
+
+    await db
+      .update(organizations)
+      .set({ plan: 'teams' })
+      .where(eq(organizations.id, organizationId));
+    invalidateOrganizationEntitlementCache(organizationId);
+    expect(await check(organizationId)).toBe(false);
+  });
+
+  it('reflects parent plan changes after canonical parent invalidation evicts the child', async () => {
+    const parentId = await createOrganization({ require_seats: false });
+    const childId = await createOrganization({
+      plan: 'teams',
+      parent_organization_id: parentId,
+      require_seats: false,
+    });
+
+    expect(await check(childId)).toBe(true);
+
+    await db.update(organizations).set({ plan: 'teams' }).where(eq(organizations.id, parentId));
+    expect(await check(childId)).toBe(true);
+
+    invalidateOrganizationEntitlementCache(parentId);
+    expect(await check(childId)).toBe(false);
+  });
+
+  it('serves repeated results from the canonical entitlement cache', async () => {
+    const organizationId = await createOrganization({ require_seats: false });
+    const selectSpy = jest.spyOn(db, 'select');
+    try {
+      expect(await check(organizationId)).toBe(true);
+      expect(await check(organizationId)).toBe(true);
+      expect(selectSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      selectSpy.mockRestore();
+    }
+  });
+
+  it('caches reads through the shared read replica connection without seeding the primary cache', async () => {
+    const organizationId = await createOrganization({ require_seats: false });
+    const originalReplicaSelect = readDb.select.bind(readDb);
+    const replicaSelectSpy = jest.spyOn(readDb, 'select').mockImplementation(originalReplicaSelect);
+    const primarySelectSpy = jest.spyOn(db, 'select');
+    try {
+      expect(await isNonTrialEnterpriseOrganization(organizationId, readDb)).toBe(true);
+      expect(await isNonTrialEnterpriseOrganization(organizationId, readDb)).toBe(true);
+      expect(replicaSelectSpy).toHaveBeenCalledTimes(1);
+      expect(primarySelectSpy).not.toHaveBeenCalled();
+
+      expect(await isNonTrialEnterpriseOrganization(organizationId)).toBe(true);
+      expect(await isNonTrialEnterpriseOrganization(organizationId)).toBe(true);
+      expect(primarySelectSpy).toHaveBeenCalledTimes(1);
+      expect(replicaSelectSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      primarySelectSpy.mockRestore();
+      replicaSelectSpy.mockRestore();
+    }
   });
 });

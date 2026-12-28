@@ -149,8 +149,8 @@ async function call(req: Request, accountDeps: AccountDeps): Promise<Response> {
 
 const created = { id: crypto.randomUUID(), createdAt: new Date(), expiresAt: new Date() };
 
-/** The feed entry a PAT or bot key revoke returns (a 15-minute entry). */
-function credentialEntry(kind: 'pat' | 'bot_key', id: string): FeedEntry {
+/** The feed entry a credential revoke returns (a 15-minute entry). */
+function credentialEntry(kind: 'pat' | 'bot_key' | 'grant', id: string): FeedEntry {
   const now = Date.now();
   return { kind, id, revokedBefore: null, revokedAt: now, expiresAt: now + 15 * 60_000 };
 }
@@ -196,8 +196,8 @@ describe('account API authentication', () => {
     ).toBe(401);
   });
 
-  it('refuses a token under a kid the key set lacks, and a token of another issuer', async () => {
-    const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
+  it.each(['EdDSA', 'ML-DSA-87'] as const)('checks %s account bearer signatures', async alg => {
+    const { publicKey, privateKey } = await generateKeyPair(alg, { extractable: true });
     const jwk = await exportJWK(publicKey);
     const kid = `uts-token-03-${await calculateJwkThumbprint(jwk, 'sha256')}`;
     const now = Math.floor(Date.now() / 1000);
@@ -211,7 +211,7 @@ describe('account API authentication', () => {
         sid: GRANT,
         env: 'development',
       })
-        .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
+        .setProtectedHeader({ alg, typ: 'at+jwt', kid })
         .setIssuer(issuer)
         .setIssuedAt(now)
         .setExpirationTime(now + 600)
@@ -226,7 +226,7 @@ describe('account API authentication', () => {
     expect(unknownKid.status).toBe(401);
 
     // With the key known, the right issuer passes and another issuer is refused.
-    const key = UtsPublicJwkSchema.parse({ ...jwk, kid, alg: 'EdDSA', use: 'sig' });
+    const key = UtsPublicJwkSchema.parse({ ...jwk, kid, alg, use: 'sig' });
     const keys: AccessTokenKeys = async wanted =>
       wanted === kid ? { status: 'found', key } : { status: 'unknown' };
     const listing = fakeAccount({ listPats: async () => ({ outcome: 'listed', pats: [] }) });
@@ -235,6 +235,30 @@ describe('account API authentication', () => {
       deps(listing.access, { keys })
     );
     expect(known.status).toBe(200);
+    const token = await sign(config.endpoints.issuer);
+    const tampered = token.replace(/\.([^.]+)\./, (_, payload: string) => {
+      const json = Buffer.from(payload, 'base64url').toString();
+      return `.${Buffer.from(`${json} `).toString('base64url')}.`;
+    });
+    const denied = await call(
+      request('/account/pats', { token: tampered }),
+      deps(unused.access, { keys })
+    );
+    expect(denied.status).toBe(401);
+    for (const otherAlg of ['EdDSA', 'ML-DSA-87']) {
+      const other = await generateKeyPair(otherAlg, { extractable: true });
+      const wrong = UtsPublicJwkSchema.parse({
+        ...(await exportJWK(other.publicKey)),
+        kid,
+        alg: otherAlg,
+        use: 'sig',
+      });
+      const response = await call(
+        request('/account/pats', { token }),
+        deps(unused.access, { keys: async () => ({ status: 'found', key: wrong }) })
+      );
+      expect(response.status).toBe(401);
+    }
     const otherIssuer = await call(
       request('/account/pats', { token: await sign('https://uts.kiloapps.io') }),
       deps(unused.access, { keys })
@@ -1135,6 +1159,76 @@ describe('PAT routes', () => {
   });
 
   it.each([
+    ['uppercase request org', '00000000-0000-4000-8000-000000000ABC', false],
+    ['mixed-case request org', '00000000-0000-4000-8000-000000000aBc', false],
+    [
+      'lowercase request org against uppercase token org',
+      '00000000-0000-4000-8000-000000000abc',
+      true,
+    ],
+  ])(
+    'accepts %s matching the token org and canonicalizes',
+    async (_label, orgInBody, upperToken) => {
+      const tokenOrg = upperToken
+        ? '00000000-0000-4000-8000-000000000ABC'
+        : '00000000-0000-4000-8000-000000000abc';
+      const fake = fakeAccount({ createPat: async () => ({ outcome: 'created', ...created }) });
+      const response = await call(
+        request('/account/pats', {
+          method: 'POST',
+          token: await accessToken({ org: tokenOrg }),
+          json: { name: 'ci', scope: KILO_GATEWAY_INFERENCE_SCOPE, org: orgInBody },
+        }),
+        deps(fake.access)
+      );
+      expect(response.status).toBe(201);
+      const body = CreatedPatSchema.parse(await response.json());
+      expect(body.org).toBe('00000000-0000-4000-8000-000000000abc');
+      expect(fake.calls[0].input).toMatchObject({
+        orgId: '00000000-0000-4000-8000-000000000abc',
+      });
+    }
+  );
+
+  it('refuses an uppercase distinct org UUID before any statement', async () => {
+    const fake = fakeAccount({});
+    const response = await call(
+      request('/account/pats', {
+        method: 'POST',
+        token: await accessToken({ org: '00000000-0000-4000-8000-000000000abc' }),
+        json: {
+          name: 'ci',
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+          org: '00000000-0000-4000-8000-000000000DEF',
+        },
+      }),
+      deps(fake.access)
+    );
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: 'org_mismatch' });
+    expect(fake.calls).toEqual([]);
+  });
+
+  it('refuses an uppercase org UUID with a personal token before any statement', async () => {
+    const fake = fakeAccount({});
+    const response = await call(
+      request('/account/pats', {
+        method: 'POST',
+        token: await accessToken(),
+        json: {
+          name: 'ci',
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+          org: '00000000-0000-4000-8000-000000000ABC',
+        },
+      }),
+      deps(fake.access)
+    );
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: 'org_mismatch' });
+    expect(fake.calls).toEqual([]);
+  });
+
+  it.each([
     ['invalid_session', 401],
     ['org_denied', 403],
     ['org_sso_required', 403],
@@ -1313,6 +1407,142 @@ describe('org bot key routes', () => {
     expect(await response.json()).toMatchObject({ error: 'bot_user_not_found' });
   });
 
+  it('answers 401 insufficient_user_authentication for an OIDC policy without a fresh gate', async () => {
+    const fake = fakeAccount({ createOidcPolicy: async () => ({ outcome: 'gate_required' }) });
+    const response = await call(
+      request(`/account/orgs/${ORG}/oidc-policies`, {
+        method: 'POST',
+        token: await botToken(),
+        json: {
+          name: 'ci',
+          bot_user_id: `bot-sa-${crypto.randomUUID()}`,
+          issuer: 'https://idp.example.com',
+          subject_pattern: 'repo:acme/app',
+        },
+      }),
+      deps(fake.access)
+    );
+    expect(response.status).toBe(401);
+    expect(response.headers.get('WWW-Authenticate')).toContain('insufficient_user_authentication');
+    expect(await response.json()).toMatchObject({ error: 'insufficient_user_authentication' });
+    expect(fake.calls[0]?.input).toMatchObject({
+      environment: config.environment,
+      orgId: ORG,
+      accountId: ACCOUNT,
+    });
+  });
+
+  it('delivers the credential notice after creating an OIDC policy', async () => {
+    const policy = {
+      id: crypto.randomUUID(),
+      orgId: ORG,
+      botUserId: `bot-sa-${crypto.randomUUID()}`,
+      name: 'ci',
+      issuer: 'https://idp.example.com',
+      audience: null,
+      subjectPattern: 'repo:acme/app',
+      extraClaims: {},
+      maxTtlSeconds: 600,
+      status: 'active' as const,
+      createdBy: ACCOUNT,
+      createdAt: new Date().toISOString(),
+      lastUsedAt: null,
+      revokedAt: null,
+    };
+    const fake = fakeAccount({ createOidcPolicy: async () => ({ outcome: 'created', policy }) });
+    const notices: CredentialNotice[] = [];
+    const accountDeps = deps(fake.access, {
+      notices: async notice => {
+        notices.push(notice);
+      },
+    });
+    const response = await call(
+      request(`/account/orgs/${ORG}/oidc-policies`, {
+        method: 'POST',
+        token: await botToken(),
+        json: {
+          name: 'ci',
+          bot_user_id: policy.botUserId,
+          issuer: policy.issuer,
+          subject_pattern: policy.subjectPattern,
+        },
+      }),
+      accountDeps
+    );
+    expect(response.status).toBe(201);
+    await Promise.all(accountDeps.waited);
+    expect(notices).toEqual([
+      { kind: 'oidc_policy_created', accountId: ACCOUNT, credentialId: policy.id },
+    ]);
+  });
+
+  it('answers 429 once the organization got 20 OIDC policies in the hour', async () => {
+    const fake = fakeAccount({ createOidcPolicy: async () => ({ outcome: 'rate_limited' }) });
+    const response = await call(
+      request(`/account/orgs/${ORG}/oidc-policies`, {
+        method: 'POST',
+        token: await botToken(),
+        json: {
+          name: 'ci',
+          bot_user_id: `bot-sa-${crypto.randomUUID()}`,
+          issuer: 'https://idp.example.com',
+          subject_pattern: 'repo:acme/app',
+        },
+      }),
+      deps(fake.access)
+    );
+    expect(response.status).toBe(429);
+    expect(response.headers.get('Retry-After')).toBe('3600');
+    expect(await response.json()).toMatchObject({ error: 'too_many_requests' });
+  });
+
+  it('answers 503 until a feed object takes an OIDC policy revoke, and the retry republishes the committed entry', async () => {
+    const policyId = crypto.randomUUID();
+    const entry = credentialEntry('grant', policyId);
+    let revoked = false;
+    const fake = fakeAccount({
+      revokeOidcPolicy: async () => {
+        const outcome = revoked ? 'already_revoked' : 'revoked';
+        revoked = true;
+        return { outcome, feedEntries: [entry] };
+      },
+    });
+    const revoke = async (publish: AccountDeps['publish']) =>
+      await call(
+        request(`/account/orgs/${ORG}/oidc-policies/${policyId}`, {
+          method: 'DELETE',
+          token: await botToken(),
+        }),
+        deps(fake.access, { publish })
+      );
+
+    const down = recordingPublisher('unpublished');
+    const unconfirmed = await revoke(down.publish);
+    expect(unconfirmed.status).toBe(503);
+    expect(unconfirmed.headers.get('Retry-After')).toBe('2');
+    expect(down.batches).toEqual([[entry]]);
+
+    const up = recordingPublisher();
+    expect((await revoke(up.publish)).status).toBe(204);
+    expect(up.batches).toEqual([[entry]]);
+  });
+
+  it('answers 404 for an OIDC policy the organization does not hold, publishing nothing', async () => {
+    const fake = fakeAccount({
+      revokeOidcPolicy: async () => ({ outcome: 'not_found', feedEntries: [] }),
+    });
+    const feed = recordingPublisher();
+    const response = await call(
+      request(`/account/orgs/${ORG}/oidc-policies/${crypto.randomUUID()}`, {
+        method: 'DELETE',
+        token: await botToken(),
+      }),
+      deps(fake.access, { publish: feed.publish })
+    );
+    expect(response.status).toBe(404);
+    expect(feed.batches).toEqual([]);
+  });
+
   it('always refuses a sandbox capability bot key, even for an allowlisted organization admin', async () => {
     const fake = fakeAccount({});
     const response = await call(
@@ -1481,5 +1711,38 @@ describe('org bot key routes', () => {
     );
     expect(response.status).toBe(204);
     expect(feed.batches).toEqual([[entry]]);
+  });
+
+  it('revokes an OIDC policy via revokeResponse: returns 503 on unpublished and 204 on already_revoked retry', async () => {
+    const policyId = crypto.randomUUID();
+    const entry = credentialEntry('grant', policyId);
+    const first = fakeAccount({
+      revokeOidcPolicy: async () => ({ outcome: 'revoked', feedEntries: [entry] }),
+    });
+    const unpublished = recordingPublisher('unpublished');
+    const failedPublish = await call(
+      request(`/account/orgs/${ORG}/oidc-policies/${policyId}`, {
+        method: 'DELETE',
+        token: await botToken(),
+      }),
+      deps(first.access, { publish: unpublished.publish })
+    );
+    expect(failedPublish.status).toBe(503);
+    expect(failedPublish.headers.get('Retry-After')).toBe('2');
+    expect(unpublished.batches).toEqual([[entry]]);
+
+    const retry = fakeAccount({
+      revokeOidcPolicy: async () => ({ outcome: 'already_revoked', feedEntries: [entry] }),
+    });
+    const published = recordingPublisher();
+    const succeeded = await call(
+      request(`/account/orgs/${ORG}/oidc-policies/${policyId}`, {
+        method: 'DELETE',
+        token: await botToken(),
+      }),
+      deps(retry.access, { publish: published.publish })
+    );
+    expect(succeeded.status).toBe(204);
+    expect(published.batches).toEqual([[entry]]);
   });
 });

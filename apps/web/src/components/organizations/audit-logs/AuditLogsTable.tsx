@@ -180,6 +180,7 @@ export function AuditLogsTable({
                           onClick={e => handleAddActionFilter(log.action, e)}
                           className="text-muted-foreground hover:text-foreground hover:bg-muted rounded p-1 opacity-0 transition-opacity group-hover:opacity-100"
                           title={`Filter by action: ${actionDisplay}`}
+                          aria-label={`Filter by action: ${actionDisplay}`}
                         >
                           <Plus className="h-3 w-3" />
                         </button>
@@ -202,6 +203,7 @@ export function AuditLogsTable({
                           onClick={e => handleAddActorEmailFilter(actor.email as string, e)}
                           className="text-muted-foreground hover:text-foreground hover:bg-muted rounded p-1 opacity-0 transition-opacity group-hover:opacity-100"
                           title={`Filter by actor: ${actor.email}`}
+                          aria-label={`Filter by actor: ${actor.email}`}
                         >
                           <Plus className="h-3 w-3" />
                         </button>

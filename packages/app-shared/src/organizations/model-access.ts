@@ -1,3 +1,16 @@
+export {
+  CUSTOM_ROUTER_MODEL_PREFIX,
+  KILO_AUTO_MODEL_NAMESPACE_PREFIX,
+  KILO_AUTO_MODEL_TIERS,
+  KILO_AUTO_MODEL_PREFIX,
+  KILOCODE_KILO_PROVIDER_PREFIX,
+  KILOCLAW_KILO_PROVIDER_PREFIX,
+  LATEST_ALIAS_PREFIX,
+  ORG_CUSTOM_ROUTER_MODEL_PREFIX,
+  RESERVED_CUSTOM_LLM_PUBLIC_ID_PREFIXES,
+  RESERVED_USER_CUSTOM_ROUTER_SLUG,
+} from '../model-namespaces';
+
 /** Model policy applies to the bare ID, including for variants like `:free` and `:exacto`. */
 export function normalizeModelId(modelId: string): string {
   const colonIndex = modelId.indexOf(':');
@@ -14,12 +27,12 @@ export type ModelSelection = {
   pendingAutoEnable?: readonly string[];
 };
 
-/** Without individual denials there is no record of which models were disabled. Keep all off. */
-export function hasExplicitDenyAll(settings: {
-  model_allow_list?: readonly string[];
-  model_deny_list?: readonly string[];
-}): boolean {
-  return settings.model_allow_list?.length === 0 && !settings.model_deny_list?.length;
+/**
+ * An empty stored list keeps every model off until an administrator enables one. Turning
+ * every model off also records individual denials, so they do not weaken it.
+ */
+export function hasExplicitDenyAll(settings: { model_allow_list?: readonly string[] }): boolean {
+  return settings.model_allow_list?.length === 0;
 }
 
 /** Preserve hidden selections. An omitted list inherits the catalog minus any legacy denials. */

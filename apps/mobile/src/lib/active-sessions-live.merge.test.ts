@@ -1,3 +1,4 @@
+/* oxlint-disable max-lines -- heartbeat, snapshot, and connection merge cases share one contract suite */
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -211,6 +212,130 @@ describe('mergeHeartbeatForActiveSessions', () => {
     const result = mergeHeartbeatForActiveSessions(current, payload);
     expect(result).toHaveLength(1);
     expect(result[0]).toMatchObject({ id: 'a', connectionId: 'c2' });
+    expect(result).not.toBe(current);
+    expect(result[0]).not.toBe(current[0]);
+  });
+
+  it('returns the same array and row references for an unchanged heartbeat', () => {
+    const payload = {
+      connectionId: 'c1',
+      sessions: [
+        { id: 'a', status: 'running', title: 'A' },
+        { id: 'b', status: 'idle', title: 'B' },
+      ],
+    };
+    const current = mergeHeartbeatForActiveSessions([], payload);
+
+    const result = mergeHeartbeatForActiveSessions(current, payload);
+
+    expect(result).toBe(current);
+    expect(result[0]).toBe(current[0]);
+    expect(result[1]).toBe(current[1]);
+  });
+
+  it('preserves unchanged row references when another row changes', () => {
+    const initialPayload = {
+      connectionId: 'c1',
+      sessions: [
+        { id: 'a', status: 'running', title: 'A' },
+        { id: 'b', status: 'running', title: 'B' },
+      ],
+    };
+    const current: CachedActiveSession[] = [
+      ...mergeHeartbeatForActiveSessions([], initialPayload),
+      makeCached({ id: 'x', connectionId: 'c2' }),
+    ];
+
+    const result = mergeHeartbeatForActiveSessions(current, {
+      connectionId: 'c1',
+      sessions: [
+        { id: 'a', status: 'running', title: 'A' },
+        { id: 'b', status: 'running', title: 'B2' },
+      ],
+    });
+
+    expect(result).not.toBe(current);
+    expect(result[0]).toBe(current[0]);
+    expect(result[1]).not.toBe(current[1]);
+    expect(result[1]?.title).toBe('B2');
+    expect(result[2]).toBe(current[2]);
+  });
+
+  it('returns a new array with the same row references when only ordering changes', () => {
+    const initialPayload = {
+      connectionId: 'c1',
+      sessions: [
+        { id: 'a', status: 'running', title: 'A' },
+        { id: 'b', status: 'running', title: 'B' },
+      ],
+    };
+    const current = mergeHeartbeatForActiveSessions([], initialPayload);
+
+    const result = mergeHeartbeatForActiveSessions(current, {
+      connectionId: 'c1',
+      sessions: [
+        { id: 'b', status: 'running', title: 'B' },
+        { id: 'a', status: 'running', title: 'A' },
+      ],
+    });
+
+    expect(result).not.toBe(current);
+    expect(result.map(row => row.id)).toEqual(['b', 'a']);
+    expect(result[0]).toBe(current[1]);
+    expect(result[1]).toBe(current[0]);
+  });
+
+  it('preserves unchanged row references across additions and removals', () => {
+    const initialPayload = {
+      connectionId: 'c1',
+      sessions: [
+        { id: 'a', status: 'running', title: 'A' },
+        { id: 'b', status: 'running', title: 'B' },
+      ],
+    };
+    const current = mergeHeartbeatForActiveSessions([], initialPayload);
+
+    const result = mergeHeartbeatForActiveSessions(current, {
+      connectionId: 'c1',
+      sessions: [
+        { id: 'a', status: 'running', title: 'A' },
+        { id: 'c', status: 'running', title: 'C' },
+      ],
+    });
+
+    expect(result).not.toBe(current);
+    expect(result.map(row => row.id)).toEqual(['a', 'c']);
+    expect(result[0]).toBe(current[0]);
+    expect(result[1]).not.toBe(current[1]);
+    expect(result[1]?.title).toBe('C');
+  });
+
+  it('keeps scheduledAt identity when unchanged and omits it when the wire drops it', () => {
+    const payload = {
+      connectionId: 'c1',
+      sessions: [
+        {
+          id: 'a',
+          status: 'scheduled',
+          title: 'A',
+          scheduledAt: '2026-09-24T08:00:00.000Z',
+        },
+      ],
+    };
+    const current = mergeHeartbeatForActiveSessions([], payload);
+
+    const unchanged = mergeHeartbeatForActiveSessions(current, payload);
+    expect(unchanged).toBe(current);
+    expect(unchanged[0]).toBe(current[0]);
+
+    const omitted = mergeHeartbeatForActiveSessions(current, {
+      connectionId: 'c1',
+      sessions: [{ id: 'a', status: 'scheduled', title: 'A' }],
+    });
+    expect(omitted).not.toBe(current);
+    expect(omitted[0]).not.toBe(current[0]);
+    expect(omitted[0]?.scheduledAt).toBeUndefined();
+    expect(Object.hasOwn(omitted[0] ?? {}, 'scheduledAt')).toBe(false);
   });
 
   it('does not duplicate when both connections stay live with the same session id', () => {

@@ -3,11 +3,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import * as z from 'zod';
 import {
+  isActiveSecretChangeRequestStatus,
   SECRET_CHANGE_REASON_CODES,
   SecretFolderSchema,
   SecretKeySchema,
   type SecretChangeRequestView,
 } from '@kilocode/sts-contracts';
+import { ADMIN_SECRETS_PATH, ADMIN_SECRETS_PRODUCTION_PATH } from '@kilocode/uts-contracts';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import AdminPage from '@/app/admin/components/AdminPage';
@@ -16,7 +18,17 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 import { MAX_DEV_EXPORT_FOLDERS, buildDotenvExport } from '@/lib/admin-secrets/dotenv';
-import { formatSecretCrudRefusal, isPublicBrowserKey } from '@/lib/admin-secrets/creation-guidance';
+import {
+  formatSecretCrudRefusal,
+  isKeepActiveDeleteRefusal,
+  isNonRetryableValidateRefusal,
+  isPreClaimBlindWriteRefusal,
+  isPublicBrowserKey,
+} from '@/lib/admin-secrets/creation-guidance';
+import {
+  APPROVAL_CONFIRMATION_EXPIRED_ERROR,
+  STEP_UP_REQUIRED_ERROR,
+} from '@/lib/admin/admin-error-codes';
 import {
   hasEdgeWhitespace,
   isWhitespaceOnlySecret,
@@ -29,6 +41,8 @@ import {
 } from '@/lib/admin-secrets/request-actors';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
 import {
+  allSecretCreationAttestationsConfirmed,
+  emptySecretCreationAttestation,
   SecretCreationAdvisory,
   SecretCreationAttestations,
   SecretKeyHints,
@@ -42,20 +56,12 @@ import { useBrowserViewer, useUtsBrowserStatus } from '@/components/auth/UtsSess
 import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
 type EnvTab = 'dev' | 'production';
 
-const VALIDATE_NON_RETRYABLE_CODES = [
-  'undeclared_in_production_policy',
-  'folder_not_canonical_owner',
-  'minting_folder_blocked',
-] as const;
-
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Request failed';
 }
 
-const STEP_UP_REQUIRED = 'uts_step_up_required';
-
 function isStepUpRequired(error: unknown): boolean {
-  return errorMessage(error) === STEP_UP_REQUIRED;
+  return errorMessage(error) === STEP_UP_REQUIRED_ERROR;
 }
 
 /**
@@ -91,8 +97,8 @@ const LIST_REQUESTS_INFINITE_QUERY_KEY = ['admin', 'secrets', 'listRequests', 'i
  * STS sees the nonce, so the nonce can still redeem this tab's genuine confirmation.
  */
 const NONCE_KEEPING_ERRORS: ReadonlySet<string> = new Set([
-  'approval_confirmation_expired',
-  STEP_UP_REQUIRED,
+  APPROVAL_CONFIRMATION_EXPIRED_ERROR,
+  STEP_UP_REQUIRED_ERROR,
 ]);
 
 /** The tab named by `?tab=production`; every other value (or its absence) means DEV. */
@@ -107,6 +113,17 @@ export default function AdminSecretsPage() {
   const isNonSuperadmin = !(permissions.isPermissionResolved && permissions.isSuperadmin);
   const showAttestation = isNonSuperadmin && !permissions.isLoading;
   const canApprove = permissions.isPermissionResolved && permissions.isSuperadmin;
+  // Losing a permission remounts the open tab, which drops every revealed secret,
+  // draft, and pending read. A refetch that keeps or adds permissions changes nothing.
+  const permissionLevel = !permissions.isPermissionResolved ? 0 : permissions.isSuperadmin ? 2 : 1;
+  const previousPermissionLevelRef = useRef(permissionLevel);
+  const [permissionLossCount, setPermissionLossCount] = useState(0);
+  useLayoutEffect(() => {
+    if (permissionLevel < previousPermissionLevelRef.current) {
+      setPermissionLossCount(lossCount => lossCount + 1);
+    }
+    previousPermissionLevelRef.current = permissionLevel;
+  }, [permissionLevel]);
   // Start on DEV on both the server and the first client render so hydration
   // matches. No tab mounts until the mount effect resolves the initial tab, so
   // a production deep link never mounts DEV or fires its inventory read.
@@ -133,7 +150,7 @@ export default function AdminSecretsPage() {
       },
       onError: error => {
         const message = errorMessage(error);
-        if (message === 'approval_confirmation_expired') {
+        if (message === APPROVAL_CONFIRMATION_EXPIRED_ERROR) {
           toast.error('Approval confirmation expired or already used. Start the approval again.');
           return;
         }
@@ -150,7 +167,7 @@ export default function AdminSecretsPage() {
       },
       onError: error => {
         const message = errorMessage(error);
-        if (message === 'approval_confirmation_expired') {
+        if (message === APPROVAL_CONFIRMATION_EXPIRED_ERROR) {
           toast.error('Rejection confirmation expired or already used. Start the rejection again.');
           return;
         }
@@ -297,7 +314,7 @@ export default function AdminSecretsPage() {
               forceSignInAgain={reauthFromReturn}
               verifyHint="Or verify with your passkey directly without signing out:"
               callbackPath={
-                tab === 'production' ? '/admin/secrets?tab=production' : '/admin/secrets'
+                tab === 'production' ? ADMIN_SECRETS_PRODUCTION_PATH : ADMIN_SECRETS_PATH
               }
             />
           </div>
@@ -321,9 +338,14 @@ export default function AdminSecretsPage() {
         {!initialTabResolved ? (
           <p>Loading secrets…</p>
         ) : tab === 'dev' ? (
-          <DevTab onChanged={invalidateAll} onReauthRequired={() => setReauthRequired(true)} />
+          <DevTab
+            key={permissionLossCount}
+            onChanged={invalidateAll}
+            onReauthRequired={() => setReauthRequired(true)}
+          />
         ) : (
           <ProdTab
+            key={permissionLossCount}
             onChanged={invalidateAll}
             onRequestsChanged={invalidateRequests}
             onReauthRequired={() => setReauthRequired(true)}
@@ -827,11 +849,7 @@ function ProdTab({
   const [blindValue, setBlindValue] = useState('');
   const [keepExactWhitespace, setKeepExactWhitespace] = useState(false);
   const [ackDuplicate, setAckDuplicate] = useState(false);
-  const [attestation, setAttestation] = useState<[boolean, boolean, boolean]>([
-    false,
-    false,
-    false,
-  ]);
+  const [attestation, setAttestation] = useState(emptySecretCreationAttestation);
 
   // The draft belongs to one request: selecting a different request starts empty.
   useEffect(() => {
@@ -892,7 +910,7 @@ function ProdTab({
           draftTargetRef.current.folder === variables.folder &&
           draftTargetRef.current.key === variables.key
         ) {
-          setAttestation([false, false, false]);
+          setAttestation(emptySecretCreationAttestation());
         }
       },
       onError: (error, variables) => {
@@ -905,7 +923,7 @@ function ProdTab({
   // typing a folder or key must not wipe them. Reset only on operation change
   // (and unconditionally on a successful submit, above).
   useEffect(() => {
-    if (operation !== 'create') setAttestation([false, false, false]);
+    if (operation !== 'create') setAttestation(emptySecretCreationAttestation());
   }, [operation]);
   const [debouncedTarget, setDebouncedTarget] = useState<{
     folder: string;
@@ -942,10 +960,17 @@ function ProdTab({
   const approvalChallenge = useMutation(
     trpc.admin.secrets.approvalChallenge.mutationOptions({
       onSuccess: (data, variables) => {
-        sessionStorage.setItem(
-          pendingConfirmationKey(variables.requestId),
-          JSON.stringify({ nonce: data.approvalNonce, decision: variables.decision })
-        );
+        try {
+          sessionStorage.setItem(
+            pendingConfirmationKey(variables.requestId),
+            JSON.stringify({ nonce: data.approvalNonce, decision: variables.decision })
+          );
+        } catch {
+          toast.error(
+            'Could not store the approval nonce in this browser tab; allow site storage and start the approval again'
+          );
+          return;
+        }
         window.location.assign(data.confirmUrl);
       },
       onError: (error, variables) => {
@@ -962,18 +987,7 @@ function ProdTab({
       onError: (error, variables) => {
         const message = errorMessage(error);
         if (isStepUpRequired(error)) onReauthRequired();
-        const keepsActive =
-          message === 'uts_step_up_required' ||
-          message === 'not_requester' ||
-          message === 'identity_rejected' ||
-          message === 'invalid_request' ||
-          message === 'approver_revoked' ||
-          message === 'operation_mismatch' ||
-          message === 'incomplete_visibility' ||
-          message === 'axiom_unavailable' ||
-          message === 'historical_index_warming_up' ||
-          message === 'still_referenced_in_policy' ||
-          message === 'imported_by_folder';
+        const keepsActive = isKeepActiveDeleteRefusal(message);
         const targetFolder =
           allRequests.find(request => request.id === variables.requestId)?.folder ?? '';
         const guidance = formatSecretCrudRefusal(message, targetFolder, 'delete');
@@ -996,15 +1010,7 @@ function ProdTab({
         // Pre-claim refusals and `not_requester` leave the approval row unchanged, so keep the
         // form open (and preserve the typed draft) for retry or re-authentication.
         if (isStepUpRequired(error)) onReauthRequired();
-        const keepsForm =
-          message === 'reference_not_allowed' ||
-          message === 'slot_invalid' ||
-          message === 'uts_step_up_required' ||
-          message === 'not_requester' ||
-          message === 'identity_rejected' ||
-          message === 'invalid_request' ||
-          message === 'approver_revoked' ||
-          message === 'operation_mismatch';
+        const keepsForm = isPreClaimBlindWriteRefusal(message);
         onChanged();
         if (!keepsForm) {
           // A late error from an older form must not close the form another request opened.
@@ -1032,7 +1038,7 @@ function ProdTab({
       setKeepExactWhitespace(false);
       setAckDuplicate(false);
       setSelectedRequestId(null);
-      setAttestation([false, false, false]);
+      setAttestation(emptySecretCreationAttestation());
       resetExecuteWrite();
       resetExecuteDelete();
     };
@@ -1065,18 +1071,8 @@ function ProdTab({
       ),
     [requests.data]
   );
-  const pending = allRequests.filter(
-    r =>
-      r.status === 'pending_approvals' ||
-      r.status === 'approved_awaiting_write' ||
-      r.status === 'executing'
-  );
-  const history = allRequests.filter(
-    r =>
-      r.status !== 'pending_approvals' &&
-      r.status !== 'approved_awaiting_write' &&
-      r.status !== 'executing'
-  );
+  const pending = allRequests.filter(r => isActiveSecretChangeRequestStatus(r.status));
+  const history = allRequests.filter(r => !isActiveSecretChangeRequestStatus(r.status));
   // STS accepts a blind write only from the request's requester, so the page offers the form to
   // that staff member alone. An unknown viewer (the list has not loaded) offers nothing.
   const viewerSub = requests.data?.pages[0]?.viewerSub ?? null;
@@ -1152,7 +1148,8 @@ function ProdTab({
               key === '' ||
               ticketRef === '' ||
               (operation === 'create' &&
-                (isPublicBrowserKey(key) || (isNonSuperadmin && !attestation.every(Boolean))))
+                (isPublicBrowserKey(key) ||
+                  (isNonSuperadmin && !allSecretCreationAttestationsConfirmed(attestation))))
             }
           >
             Submit for super-admin approval
@@ -1163,13 +1160,11 @@ function ProdTab({
           <SecretCreationAttestations
             attestation={attestation}
             onAttestationChange={(index, checked) =>
-              setAttestation(previous => {
-                const next: [boolean, boolean, boolean] = [previous[0], previous[1], previous[2]];
-                if (index === 0) next[0] = checked;
-                else if (index === 1) next[1] = checked;
-                else if (index === 2) next[2] = checked;
-                return next;
-              })
+              setAttestation(previous =>
+                previous.map((confirmed, currentIndex) =>
+                  currentIndex === index ? checked : confirmed
+                )
+              )
             }
           />
         ) : null}
@@ -1177,14 +1172,12 @@ function ProdTab({
           validate.isLoading || validate.isFetching ? (
             <p>Checking production policy…</p>
           ) : validate.isError ? (
-            errorMessage(validate.error) === 'uts_step_up_required' ? (
+            errorMessage(validate.error) === STEP_UP_REQUIRED_ERROR ? (
               <p role="alert" className="text-amber-900">
                 Policy check needs a fresh Kilo sign-in — use the sign-in prompt at the top of this
                 page, then retry the check.
               </p>
-            ) : VALIDATE_NON_RETRYABLE_CODES.some(code =>
-                errorMessage(validate.error).includes(code)
-              ) ? (
+            ) : isNonRetryableValidateRefusal(errorMessage(validate.error)) ? (
               <p role="alert" className="text-red-700">
                 {formatSecretCrudRefusal(errorMessage(validate.error), folder)}
               </p>

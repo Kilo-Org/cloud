@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server';
-import { cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
+import { organization_sso_domains } from '@kilocode/db/schema';
+import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -74,6 +75,23 @@ describe('POST /api/claw/openclaw-export for an organization', () => {
 
     expect(response.status).toBe(200);
     await expect(response.text()).resolves.toBe('archive');
+  });
+
+  it('refuses a member whose session does not satisfy the organization SSO policy', async () => {
+    const owner = await insertTestUser();
+    const member = await insertTestUser();
+    const organization = await createTestOrganization('Export org', owner.id, 0);
+    await addUserToOrganization(organization.id, member.id, 'member');
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: `sso-${crypto.randomUUID()}.example.test`,
+    });
+    mockedGetUserFromAuth.mockResolvedValue({ user: member, authFailedResponse: null });
+
+    const response = await postExport(organization.id);
+
+    expect(response.status).toBe(403);
+    expect(mockExport).not.toHaveBeenCalled();
   });
 
   it('refuses a non-member with the existing message', async () => {

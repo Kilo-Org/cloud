@@ -29,11 +29,12 @@ async function resetObject(
 export async function resetBundleObject(stub: DurableObjectStub): Promise<void> {
   await resetObject(
     stub,
-    ['bundle', 'delivery_counter', 'bundle_delivered_key'],
+    ['bundle', 'bundle_delivered_key'],
     [
       'bundle-keys',
       'bundle-fill-id',
       'bundle-generation',
+      'retained_since',
       'producer_last_event_at',
       'bundle-delivered-key-index-v1-through-seq',
       'audit-relay-next-at',
@@ -68,12 +69,17 @@ export async function resetDenialObject(stub: DurableObjectStub): Promise<void> 
 
 /** The approval ledger clears whole, so the per-requester active cap starts every test empty. */
 export async function resetSecretCrudObject(stub: DurableObjectStub): Promise<void> {
-  await resetObject(stub, ['secret_change_requests', 'approval_challenges', 'used_staff_jtis']);
+  await resetObject(stub, [
+    'secret_change_requests',
+    'approval_challenges',
+    'used_staff_jtis',
+    'secret_crud_audit_keys',
+  ]);
 }
 
 /** The key ring goes too, so each test starts from a signer that has never generated a key. */
 export async function resetTokenSignerObject(stub: DurableObjectStub): Promise<void> {
-  await resetObject(stub, [], ['token-key-ring']);
+  await resetObject(stub, [], ['token-key-ring', 'audit-relay-next-at']);
 }
 
 /** The key-set object has no tables: its documents and alarm go, then the instance. */
@@ -101,24 +107,37 @@ export async function resetGithubAppTokenObject(stub: DurableObjectStub): Promis
     }
     state.storage.kv.delete('github-token-seal-key');
     state.storage.kv.delete('github-token-revoke-cursor');
+    state.storage.kv.delete('github-token-revoke-backoff');
   });
   await resetObject(stub, ['github_app_token']);
 }
 
 /** The aborted instance also forgets cached direct-mode issuer passwords and manager tokens. */
 export async function resetDbMigrationLeaseObject(stub: DurableObjectStub): Promise<void> {
+  await runInDurableObject(stub, async (_instance, state) => {
+    const keys = [...state.storage.kv.list({ prefix: 'db-migration-lease:' })].map(([key]) => key);
+    if (keys.length > 0) await state.storage.delete(keys);
+  });
   await resetObject(stub, ['db_migration_lease']);
 }
 
 /** The aborted instance also forgets its minting credential and manager access token. */
 export async function resetDeployTokenObject(stub: DurableObjectStub): Promise<void> {
   await runInDurableObject(stub, (_instance, state) => {
-    for (const [key] of state.storage.kv.list({ prefix: 'slot_routes_by_script:' })) {
-      state.storage.kv.delete(key);
+    for (const prefix of [
+      'slot_routes_by_script:',
+      'slot_grant_fingerprint:',
+      'slot_identity_digest:',
+    ]) {
+      for (const [key] of state.storage.kv.list({ prefix })) {
+        state.storage.kv.delete(key);
+      }
     }
     state.storage.kv.delete('window_check_script_baseline');
     state.storage.kv.delete('window_check_custom_domains');
+    state.storage.kv.delete('window_check_script_evidence_cursor');
     state.storage.kv.delete('window_check_route_evidence_cursor');
+    state.storage.kv.delete('window_check_domain_evidence_cursor');
   });
   await resetObject(stub, [
     'deploy_token',

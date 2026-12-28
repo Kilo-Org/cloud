@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AuditEventSchema, type AuditEvent } from './audit';
+import { AUDIT_QUEUE_PREFIX, AuditEventSchema, type AuditEvent } from './audit';
 
 /**
  * The C4 completion receipt (`docs/token-issuance-policy.md`, "C4 completed issuance evidence"):
@@ -12,8 +12,50 @@ export const CREDENTIAL_ISSUANCE_TYPE = 'ai.kilo.user_credential.issued';
 export const CREDENTIAL_ISSUANCE_SOURCE = 'kilo:credential-issuance:';
 export const CREDENTIAL_ISSUANCE_STREAM = 'credential-issuance:';
 
+/** The credential-issuance audit queue prefix; each producer and environment has its own queue. */
+export const CREDENTIAL_ISSUANCE_QUEUE_PREFIX = `${AUDIT_QUEUE_PREFIX}-credential-issuance-`;
+
+export const CREDENTIAL_ISSUANCE_QUEUES = {
+  production: {
+    web: `${CREDENTIAL_ISSUANCE_QUEUE_PREFIX}web`,
+    uts: `${CREDENTIAL_ISSUANCE_QUEUE_PREFIX}uts`,
+  },
+  development: {
+    web: `${CREDENTIAL_ISSUANCE_QUEUE_PREFIX}web-local`,
+    uts: `${CREDENTIAL_ISSUANCE_QUEUE_PREFIX}uts-local`,
+  },
+} as const;
+
 export const CREDENTIAL_ISSUANCE_ENVIRONMENTS = ['production', 'development'] as const;
 export type CredentialIssuanceEnvironment = (typeof CREDENTIAL_ISSUANCE_ENVIRONMENTS)[number];
+
+/** The retry dimension of a UTS authorization-code issuance receipt. */
+export const CREDENTIAL_ISSUANCE_RETRIES = ['initial', 'code_retry'] as const;
+export const CredentialIssuanceRetrySchema = z.enum(CREDENTIAL_ISSUANCE_RETRIES);
+export type CredentialIssuanceRetry = z.infer<typeof CredentialIssuanceRetrySchema>;
+
+/** A creation is OCSF API Activity `create` (1); a validity extension is `update` (3). */
+export const CREDENTIAL_ISSUANCE_CHANGE_ACTIVITY_IDS = {
+  created: 1,
+  validity_extended: 3,
+} as const;
+
+export function credentialIssuanceActivityId(change: 'created' | 'validity_extended'): 1 | 3 {
+  return CREDENTIAL_ISSUANCE_CHANGE_ACTIVITY_IDS[change];
+}
+
+/** The receipt `source` for one deployment environment. */
+export function credentialIssuanceSource(environment: CredentialIssuanceEnvironment): string {
+  return `${CREDENTIAL_ISSUANCE_SOURCE}${environment}`;
+}
+
+/** The exact stream of one producer's credential-issuance receipts. */
+export function credentialIssuanceStream(
+  environment: CredentialIssuanceEnvironment,
+  producer: 'web' | 'uts'
+): string {
+  return `${CREDENTIAL_ISSUANCE_STREAM}${environment}:${producer}`;
+}
 
 /** The deployment id of the serving Vercel build, the only version a Web receipt may name. */
 const WebVersion = z.string().regex(/^dpl_[a-zA-Z0-9]{16,48}$/);
@@ -131,21 +173,140 @@ export const WebCredentialIssuanceLabelsSchema = z.union([
 ]);
 export type WebCredentialIssuanceLabels = z.infer<typeof WebCredentialIssuanceLabelsSchema>;
 
-const WebCredentialIssuanceReceiptSchema = AuditEventSchema.extend({
-  type: z.literal(CREDENTIAL_ISSUANCE_TYPE),
-  data: z.strictObject({
-    classUid: z.literal(6003),
-    activityId: z.union([z.literal(1), z.literal(3)]),
-    outcome: z.literal('success'),
-    actor: z.strictObject({ kind: z.literal('system'), id: z.literal('web') }),
-    attributes: WebCredentialIssuanceLabelsSchema,
-  }),
-}).refine(
-  receipt => receipt.data.activityId === (receipt.data.attributes.change === 'created' ? 1 : 3),
-  {
-    message: 'a creation is activity 1 and a validity extension is activity 3',
-  }
-);
+/**
+ * Every UTS C4 producer. Scope membership is supplied by the caller's registry: the deployed
+ * issuer validates against its scope registry and the development fixture against its fixture
+ * scopes, while the labels, route/flow, retry and change invariants stay shared.
+ */
+export function utsCredentialIssuanceLabelsSchema(isKnownScope: (scope: string) => boolean) {
+  return z
+    .strictObject({
+      producer: z.literal('uts'),
+      route: z.enum(['oauth_token', 'device_token']),
+      version: z.uuid(),
+      family: z.literal('uts'),
+      kind: Kind,
+      flow: z.enum(['authorization_code', 'refresh_token', 'device_code']),
+      change: Change,
+      scope: z.string().refine(isKnownScope).optional(),
+      retry: CredentialIssuanceRetrySchema.optional(),
+    })
+    .refine(
+      labels =>
+        (labels.scope !== undefined) === (labels.kind === 'access') &&
+        (labels.route === 'device_token') === (labels.flow === 'device_code') &&
+        (labels.retry !== undefined) === (labels.flow === 'authorization_code') &&
+        labels.change ===
+          (labels.flow === 'refresh_token' && labels.kind === 'access'
+            ? 'validity_extended'
+            : 'created'),
+      { message: 'a UTS label must agree with its kind, route, flow, retry and change' }
+    );
+}
+export type UtsCredentialIssuanceLabels = z.infer<
+  ReturnType<typeof utsCredentialIssuanceLabelsSchema>
+>;
+
+function receiptSourceSchema(environment: CredentialIssuanceEnvironment | undefined) {
+  return environment === undefined
+    ? AuditEventSchema.shape.source
+    : z.literal(credentialIssuanceSource(environment));
+}
+
+function credentialIssuanceReceiptFields<A extends z.ZodType, I extends z.ZodType>(input: {
+  environment: CredentialIssuanceEnvironment | undefined;
+  actorId: I;
+  attributes: A;
+}) {
+  return {
+    source: receiptSourceSchema(input.environment),
+    type: z.literal(CREDENTIAL_ISSUANCE_TYPE),
+    data: z.strictObject({
+      classUid: z.literal(6003),
+      activityId: z.union([z.literal(1), z.literal(3)]),
+      outcome: z.literal('success'),
+      actor: z.strictObject({ kind: z.literal('system'), id: input.actorId }),
+      attributes: input.attributes,
+    }),
+  };
+}
+
+function credentialIssuanceReceiptSchemaFor<
+  A extends z.ZodType<{ change: 'created' | 'validity_extended' }>,
+  I extends z.ZodType,
+>(input: { environment: CredentialIssuanceEnvironment | undefined; actorId: I; attributes: A }) {
+  return AuditEventSchema.extend(credentialIssuanceReceiptFields(input)).refine(
+    receipt => {
+      const data = receipt.data as {
+        activityId: number;
+        attributes: { change: 'created' | 'validity_extended' };
+      };
+      return data.activityId === credentialIssuanceActivityId(data.attributes.change);
+    },
+    { message: 'a creation is activity 1 and a validity extension is activity 3' }
+  );
+}
+
+const WebCredentialIssuanceReceiptSchema = credentialIssuanceReceiptSchemaFor({
+  environment: undefined,
+  actorId: z.literal('web'),
+  attributes: WebCredentialIssuanceLabelsSchema,
+});
+
+/** Builds and validates one UTS receipt against the shared labels and envelope contract. */
+export function utsCredentialIssuanceReceiptSchema(input: {
+  isKnownScope: (scope: string) => boolean;
+  environment?: CredentialIssuanceEnvironment;
+}) {
+  return credentialIssuanceReceiptSchemaFor({
+    environment: input.environment,
+    actorId: z.literal('uts'),
+    attributes: utsCredentialIssuanceLabelsSchema(input.isKnownScope),
+  });
+}
+
+/** Validates either Web or UTS credential-issuance receipts for the audit relay. */
+export function credentialIssuanceReceiptSchema(input: {
+  isKnownScope: (scope: string) => boolean;
+  environment?: CredentialIssuanceEnvironment;
+}) {
+  return AuditEventSchema.extend(
+    credentialIssuanceReceiptFields({
+      environment: input.environment,
+      actorId: z.enum(['web', 'uts']),
+      attributes: z.union([
+        WebCredentialIssuanceLabelsSchema,
+        utsCredentialIssuanceLabelsSchema(input.isKnownScope),
+      ]),
+    })
+  ).refine(
+    ({ data }) =>
+      data.actor.id === data.attributes.producer &&
+      data.activityId === credentialIssuanceActivityId(data.attributes.change),
+    { message: 'a receipt must name its producer and activity for its change' }
+  );
+}
+
+function buildCredentialIssuanceReceipt(
+  input: { environment: CredentialIssuanceEnvironment; time: string; id: string },
+  labels: { producer: 'web' | 'uts'; change: 'created' | 'validity_extended' }
+) {
+  return {
+    specversion: '1.0',
+    id: input.id,
+    source: credentialIssuanceSource(input.environment),
+    type: CREDENTIAL_ISSUANCE_TYPE,
+    time: input.time,
+    datacontenttype: 'application/json',
+    data: {
+      classUid: 6003,
+      activityId: credentialIssuanceActivityId(labels.change),
+      outcome: 'success',
+      actor: { kind: 'system', id: labels.producer },
+      attributes: labels,
+    },
+  };
+}
 
 /**
  * Builds one validated Web receipt. The caller supplies the server-owned labels and the response
@@ -159,19 +320,35 @@ export function webCredentialIssuanceReceipt(input: {
   id: string;
 }): AuditEvent {
   const labels = WebCredentialIssuanceLabelsSchema.parse(input.labels);
-  return WebCredentialIssuanceReceiptSchema.parse({
-    specversion: '1.0',
-    id: input.id,
-    source: `${CREDENTIAL_ISSUANCE_SOURCE}${input.environment}`,
-    type: CREDENTIAL_ISSUANCE_TYPE,
-    time: input.time,
-    datacontenttype: 'application/json',
+  return WebCredentialIssuanceReceiptSchema.parse(buildCredentialIssuanceReceipt(input, labels));
+}
+
+/**
+ * Builds one validated UTS receipt. The caller supplies the server-owned labels, the scope
+ * registry and the response preparation time.
+ */
+export function utsCredentialIssuanceReceipt(input: {
+  environment: CredentialIssuanceEnvironment;
+  labels: unknown;
+  time: string;
+  id: string;
+  isKnownScope: (scope: string) => boolean;
+}): AuditEvent {
+  const labels = utsCredentialIssuanceLabelsSchema(input.isKnownScope).parse(input.labels);
+  const receipt = utsCredentialIssuanceReceiptSchema({
+    isKnownScope: input.isKnownScope,
+    environment: input.environment,
+  }).parse(buildCredentialIssuanceReceipt(input, labels));
+  const attributes: Record<string, string> = Object.fromEntries(
+    Object.entries(receipt.data.attributes).filter(
+      (entry): entry is [string, string] => entry[1] !== undefined
+    )
+  );
+  return {
+    ...receipt,
     data: {
-      classUid: 6003,
-      activityId: labels.change === 'created' ? 1 : 3,
-      outcome: 'success',
-      actor: { kind: 'system', id: 'web' },
-      attributes: labels,
+      ...receipt.data,
+      attributes,
     },
-  });
+  };
 }

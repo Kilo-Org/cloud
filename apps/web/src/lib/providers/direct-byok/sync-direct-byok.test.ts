@@ -4,12 +4,34 @@ import { ai_gateway_sync_providers_state, direct_byok_model_lists } from '@kiloc
 import { eq, inArray } from 'drizzle-orm';
 import type { DirectByokModel } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
 import {
+  directByokMetadataSources,
   indexCatalogModelIdsByCanonicalId,
   parseModelsDevProviderModels,
   parseOpenAICompatibleProviderModels,
   syncAndStoreDirectByokProviders,
   syncDirectByokModels,
 } from './sync-direct-byok';
+
+describe('directByokMetadataSources', () => {
+  test('lists every synced provider model URL and the models.dev catalogs', () => {
+    expect(directByokMetadataSources.map(source => source.url).sort()).toEqual(
+      [
+        'https://models.dev/api.json',
+        'https://models.dev/experimental/v2.0/api.json',
+        'https://api.neuralwatt.com/v1/models',
+        'https://integrate.api.nvidia.com/v1/models',
+        'https://llm.chutes.ai/v1/models',
+        'https://api.orcarouter.ai/v1/models',
+        'https://api.inceptron.io/v1/models',
+        'https://api.synthetic.new/v1/models',
+        'https://www.morphllm.com/api/models/json',
+        'https://api.edenai.run/v3/models',
+        'https://ollama.com/v1/models',
+        'https://opencode.ai/zen/go/v1/models',
+      ].sort()
+    );
+  });
+});
 
 describe('parseOpenAICompatibleProviderModels', () => {
   test('parses Morph OpenAI-compatible model metadata', () => {
@@ -221,25 +243,36 @@ describe('parseModelsDevProviderModels', () => {
     ]);
   });
 
-  test('ignores reasoning option types that are not supported locally', () => {
+  test('ignores unsupported options but keeps the ones listed next to them', () => {
+    const budget = { type: 'budget_tokens', min: 0, max: 32_000 };
+    const efforts = { type: 'effort', values: ['low', 'high'] };
     const models = parseModelsDevProviderModels({
       models: {
-        futureControl: {
-          id: 'future-control',
+        budgetOnly: { id: 'budget-only', reasoning: true, reasoning_options: [budget] },
+        toggle: { id: 'toggle', reasoning: true, reasoning_options: [{ type: 'toggle' }, budget] },
+        effort: { id: 'effort', reasoning: true, reasoning_options: [efforts, budget] },
+        future: {
+          id: 'future',
           reasoning: true,
-          reasoning_options: [{ type: 'budget_tokens', min: 0, max: 32_000 }],
+          reasoning_options: [
+            { type: 'toggle' },
+            { type: 'future' },
+            { type: 'effort', values: ['future'] },
+          ],
         },
       },
     });
 
-    expect(models[0]).toMatchObject({
-      id: 'future-control',
-      flags: ['reasoning'],
-    });
-    expect(models[0].reasoning_options).toBeUndefined();
+    expect(models.map(model => model.reasoning_options)).toEqual([
+      undefined,
+      [{ type: 'toggle' }],
+      [efforts],
+      [{ type: 'toggle' }],
+    ]);
+    expect(models.every(model => model.flags?.includes('reasoning'))).toBe(true);
   });
 
-  test('leaves reasoning options without sendable controls to the model-name fallback', () => {
+  test('drops reasoning options without sendable controls', () => {
     const models = parseModelsDevProviderModels({
       models: {
         alwaysOn: { id: 'always-on', reasoning: true, reasoning_options: [] },
@@ -355,10 +388,55 @@ describe('indexCatalogModelIdsByCanonicalId', () => {
     });
   });
 
+  test('breaks equal-length ties lexicographically independent of catalog order', () => {
+    const catalog = (ids: string[]) => ({
+      openrouter: {
+        models: Object.fromEntries(
+          ids.map(id => [id, { id, canonical_model_id: 'zhipuai/glm-5.2' }])
+        ),
+      },
+    });
+
+    expect(
+      Object.fromEntries(
+        indexCatalogModelIdsByCanonicalId(catalog(['z-ai/glm-5.2-b', 'z-ai/glm-5.2-a']))
+      )
+    ).toEqual({ 'zhipuai/glm-5.2': 'z-ai/glm-5.2-a' });
+    expect(
+      Object.fromEntries(
+        indexCatalogModelIdsByCanonicalId(catalog(['z-ai/glm-5.2-a', 'z-ai/glm-5.2-b']))
+      )
+    ).toEqual({ 'zhipuai/glm-5.2': 'z-ai/glm-5.2-a' });
+  });
+
   test('returns an empty index when models.dev lacks the openrouter provider', () => {
     jest.spyOn(console, 'warn').mockImplementation(() => {});
     expect(indexCatalogModelIdsByCanonicalId({}).size).toBe(0);
     jest.restoreAllMocks();
+  });
+
+  test('reads only model ids and ignores other model fields', () => {
+    const ignoredField = () => {
+      throw new Error('canonical ID indexing must not read pricing or reasoning options');
+    };
+    const index = indexCatalogModelIdsByCanonicalId({
+      openrouter: {
+        models: {
+          'z-ai/glm-5.2': {
+            id: 'z-ai/glm-5.2',
+            canonical_model_id: 'zhipuai/glm-5.2',
+            get cost() {
+              return ignoredField();
+            },
+            get reasoning_options() {
+              return ignoredField();
+            },
+          },
+        },
+      },
+    });
+
+    expect(Object.fromEntries(index)).toEqual({ 'zhipuai/glm-5.2': 'z-ai/glm-5.2' });
   });
 });
 
@@ -501,6 +579,31 @@ describe('syncDirectByokModels database snapshots', () => {
       .from(direct_byok_model_lists)
       .where(eq(direct_byok_model_lists.provider_id, 'chutes-byok'));
     expect(row.models.map(model => model.pricing?.[0].input)).toEqual([2, undefined]);
+  });
+
+  test("adds models.dev reasoning options to models from a provider's own list", async () => {
+    chutesModels = [{ id: 'effort' }, { id: 'budget' }, { id: 'always-on' }, { id: 'unmatched' }];
+    chutesModelsDevModels = {
+      effort: { id: 'effort', reasoning_options: [{ type: 'effort', values: ['low', 'high'] }] },
+      budget: {
+        id: 'budget',
+        reasoning_options: [{ type: 'toggle' }, { type: 'budget_tokens' }],
+      },
+      alwaysOn: { id: 'always-on', reasoning_options: [] },
+    };
+    await syncDirectByokModels();
+    const [row] = await db
+      .select()
+      .from(direct_byok_model_lists)
+      .where(eq(direct_byok_model_lists.provider_id, 'chutes-byok'));
+    expect(
+      Object.fromEntries(row.models.map(model => [model.id, model.reasoning_options]))
+    ).toStrictEqual({
+      effort: [{ type: 'effort', values: ['low', 'high'] }],
+      budget: [{ type: 'toggle' }],
+      'always-on': undefined,
+      unmatched: undefined,
+    });
   });
 
   test('persists the OpenRouter catalog model ID that models.dev identifies', async () => {

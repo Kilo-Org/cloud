@@ -130,7 +130,7 @@ test('every download is HTTPS-only, writes to an explicit file, and cannot downg
     for (const line of downloads) {
       assert.match(line, /--proto '=https'/, `${label}: ${line}`);
       assert.match(line, /--proto-redir '=https'/, `${label}: ${line}`);
-      assert.match(line, /--tlsv1\.2/, `${label}: ${line}`);
+      assert.match(line, /--tlsv1\.3/, `${label}: ${line}`);
       assert.match(
         line,
         /\s-o \S+/,

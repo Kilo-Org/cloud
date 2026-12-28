@@ -1,9 +1,13 @@
 import {
+  AUTO_ROUTING_ADMIN_CLASSIFIER_ANALYTICS_PATH,
+  AUTO_ROUTING_ADMIN_CLASSIFIER_MODEL_PATH,
+  AUTO_ROUTING_ADMIN_ROUTING_MODE_PATH,
   AutoRoutingClassifierAnalyticsResponseSchema,
   AutoRoutingClassifierModelResponseSchema,
   AutoRoutingModeResponseSchema,
   type AutoRoutingModeOwnerQuery,
   type UpdateAutoRoutingModeRequest,
+  type UpdateClassifierModelRequest,
   type AutoRoutingAnalyticsPeriod,
 } from '@kilocode/auto-routing-contracts';
 import { AUTO_ROUTING_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
@@ -21,7 +25,7 @@ const fetchAutoRoutingAdmin = createWorkerAdminFetch({
 export function getAutoRoutingClassifierModel() {
   return fetchAutoRoutingAdmin(
     'adminRead',
-    '/admin/classifier-model',
+    AUTO_ROUTING_ADMIN_CLASSIFIER_MODEL_PATH,
     {
       method: 'GET',
     },
@@ -29,14 +33,14 @@ export function getAutoRoutingClassifierModel() {
   );
 }
 
-export function updateAutoRoutingClassifierModel(model: string | null) {
+export function updateAutoRoutingClassifierModel(update: UpdateClassifierModelRequest) {
   return fetchAutoRoutingAdmin(
     'adminWrite',
-    '/admin/classifier-model',
+    AUTO_ROUTING_ADMIN_CLASSIFIER_MODEL_PATH,
     {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ model }),
+      body: JSON.stringify(update),
     },
     AutoRoutingClassifierModelResponseSchema
   );
@@ -45,7 +49,7 @@ export function updateAutoRoutingClassifierModel(model: string | null) {
 export function getAutoRoutingClassifierAnalytics(period: AutoRoutingAnalyticsPeriod) {
   return fetchAutoRoutingAdmin(
     'adminRead',
-    `/admin/classifier-analytics?period=${period}`,
+    `${AUTO_ROUTING_ADMIN_CLASSIFIER_ANALYTICS_PATH}?period=${period}`,
     {
       method: 'GET',
     },
@@ -57,7 +61,7 @@ export function getAutoRoutingMode(owner: AutoRoutingModeOwnerQuery) {
   const searchParams = new URLSearchParams(owner);
   return fetchAutoRoutingAdmin(
     'adminRead',
-    `/admin/routing-mode?${searchParams}`,
+    `${AUTO_ROUTING_ADMIN_ROUTING_MODE_PATH}?${searchParams}`,
     {
       method: 'GET',
     },
@@ -68,7 +72,7 @@ export function getAutoRoutingMode(owner: AutoRoutingModeOwnerQuery) {
 export function updateAutoRoutingMode(owner: UpdateAutoRoutingModeRequest) {
   return fetchAutoRoutingAdmin(
     'adminWrite',
-    '/admin/routing-mode',
+    AUTO_ROUTING_ADMIN_ROUTING_MODE_PATH,
     {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },

@@ -26,12 +26,21 @@ export type GatewayTranscriptionModelSelectionStatus =
   | 'unavailable'
   | 'ready';
 
-/** The effective model: the stored choice, else the catalogue's first entry, else none. */
+/**
+ * The effective model: the stored choice resolved against the live catalogue,
+ * else the catalogue's first entry, else none. A matching live entry supplies
+ * the current display name, while the stored copy remains the fallback when the
+ * catalogue omits the id (offline or retired models).
+ */
 export function selectTranscriptionModel(
   models: ModelOption[],
   stored: GatewayTranscriptionModel | null
 ): GatewayTranscriptionModel | null {
-  return stored ?? firstModel(models);
+  if (stored !== null) {
+    const live = models.find(model => model.id === stored.id);
+    return live ? { id: live.id, name: live.name } : stored;
+  }
+  return firstModel(models);
 }
 
 function firstModel(models: ModelOption[]): GatewayTranscriptionModel | null {

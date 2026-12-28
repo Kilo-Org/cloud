@@ -1,10 +1,11 @@
 import { z } from 'zod';
 import {
   feedOfFeedKid,
-  signerOfTokenKid,
+  signerOfPublicJwk,
   UTS_FEED_COUNT,
   UTS_SIGNER_COUNT,
   UtsFeedIndexSchema,
+  UtsOidcKidSchema,
   UtsPublicJwkSchema,
   UtsSignerIndexSchema,
   type UtsPublicJwk,
@@ -29,7 +30,15 @@ export const UTS_SIGNER_KEYS_ENTRYPOINT = 'SignerKeys';
  */
 export const UTS_SIGNER_KEYS_HOLD_MS = 24 * 60 * 60 * 1000;
 
-/** The public keys one signer object publishes: its current key, its next key, retired keys. */
+/** Key-set shard copy freshness and verifier unknown-`kid` recheck interval (design 3, 5.7). */
+export const UTS_KEY_SET_COPY_MS = 5 * 1000;
+/** Deadline of every `SignerKeys` entrypoint-to-shard call, retries included, and read lease. */
+export const UTS_KEY_SET_SHARD_DEADLINE_MS = 8 * 1000;
+
+/**
+ * The public keys one signer object publishes: its current key, its next key and retired keys,
+ * then the same of its `ES384` OIDC keys.
+ */
 export type SignerPublicKeys = { signer: number; keys: UtsPublicJwk[] };
 
 /** The public keys one feed object publishes for its signed heads, in the same order. */
@@ -52,9 +61,10 @@ export const SignerKeysEntrySchema = z.discriminatedUnion('status', [
       readAt: z.number().int().positive(),
     })
     .refine(
-      entry => entry.keys.every(key => signerOfTokenKid(key.kid) === entry.signer),
-      'every kid must be a token kid of this signer'
-    ),
+      entry => entry.keys.every(key => signerOfPublicJwk(key) === entry.signer),
+      'every kid must be a token or OIDC kid of this signer'
+    )
+    .refine(entry => entry.keys.some(key => key.kty !== 'EC'), 'at least one token key'),
   z.strictObject({ signer: UtsSignerIndexSchema, status: z.literal('misconfigured') }),
   z.strictObject({ signer: UtsSignerIndexSchema, status: z.literal('unavailable') }),
 ]);
@@ -113,6 +123,12 @@ export const SignerKeysAnswerSchema = z
      * Worker of an earlier release omits it and a reader of an earlier release drops it.
      */
     incompleteSigners: z.array(UtsSignerIndexSchema).optional(),
+    /**
+     * The `ES384` OIDC kids an emergency removal took out in the last 24 hours, the longest a
+     * reader holds keys. A reader drops them from the keys it holds, also when this answer's keys
+     * for that signer are older than its own. Present only for a request with `oidcAlgs`.
+     */
+    evictedOidcKids: z.array(UtsOidcKidSchema).optional(),
     // Present only when the request asks for it (`SignerKeysRequest`): a feed Worker of the
     // release before feed objects parses the answer strictly and would refuse it. An answer
     // without it holds no feed keys; the feed Worker keeps any it holds.
@@ -148,8 +164,13 @@ export type SignerKeysRead = z.infer<typeof SignerKeysReadSchema>;
  * A feed Worker of the release before feed objects sends no request and parses the answer as an
  * object of `signers` alone, so the mint Worker leaves `feeds` out for it. A mint Worker of that
  * release ignores the request and answers without `feeds`, which the schema accepts.
+ * `oidcAlgs: true` adds each signer's `ES384` OIDC keys: a feed Worker of the release before them
+ * refuses a whole answer that lists one, so the mint Worker leaves them out unless asked.
  */
-export const SignerKeysRequestSchema = z.object({ feeds: z.literal(true).optional() });
+export const SignerKeysRequestSchema = z.object({
+  feeds: z.literal(true).optional(),
+  oidcAlgs: z.boolean().optional(),
+});
 export type SignerKeysRequest = z.infer<typeof SignerKeysRequestSchema>;
 
 /**
@@ -158,6 +179,19 @@ export type SignerKeysRequest = z.infer<typeof SignerKeysRequestSchema>;
  * `SignerKeysReadSchema`). workerd gives the object an RPC call returns a disposer, and the call
  * stays open until it runs, so the caller disposes the result once it holds the validated copy.
  * https://developers.cloudflare.com/workers/runtime-apis/rpc/lifecycle/
+ *
+ * `auth` is the feed RPC HMAC proof minted with `mintFeedRpcProof` for the target
+ * `{ entrypoint: 'SignerKeys', method: 'jwks', environment, caller }`, where `caller` is the
+ * feed deployment expected for the mint Worker's environment. It is required whenever
+ * `UTS_FEED_RPC_HMAC_KEY` or `UTS_FEED_RPC_HMAC_KEY_PREVIOUS` is configured and unconditionally
+ * in production; a missing or invalid proof, or a binding whose `props.caller` is not that feed
+ * deployment, gets `{ status: 'refused' }` before any key-set shard call.
+ *
+ * Failure to configure a key fails closed as an answer, not a refusal: when the HMAC key is
+ * misconfigured (for example explicitly blank or malformed) in any environment, or absent in
+ * production, the result is `{ status: 'answered' }` with every signer marked
+ * `status: 'unavailable'`, and every requested feed object likewise unavailable, never `refused`
+ * or `misconfigured`. Outside production, an absent HMAC key admits the call without a proof.
  */
 export type SignerKeysBinding = {
   signerKeys(request?: SignerKeysRequest, auth?: string): Promise<unknown>;

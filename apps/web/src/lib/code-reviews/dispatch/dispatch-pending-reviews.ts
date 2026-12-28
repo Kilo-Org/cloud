@@ -9,6 +9,11 @@
  * 2. Review completion (status update API) to dispatch next in queue
  */
 
+import {
+  CODE_REVIEW_CANCELLATION_MESSAGES,
+  CODE_REVIEW_DISPATCH_SERVICE_UNAVAILABLE_MESSAGE,
+  REVIEW_SUMMARY_MARKER,
+} from '@kilocode/app-shared/code-review';
 import { gitLabPublicationMarker } from '../summary/gitlab-publication-marker';
 
 import crypto from 'crypto';
@@ -31,10 +36,11 @@ import {
   reviewIsStillQueued,
   reviewIsStillReserved,
   reviewIsSuperseded,
+  updateCodeReviewAttemptAndStatusIfNonTerminal,
   updateCodeReviewAttemptForCallback,
-  updateCodeReviewStatusIfNonTerminal,
 } from '../db/code-reviews';
 import { captureException } from '@sentry/nextjs';
+import { isSecretUnavailableError } from '@kilocode/web-shared/lib/server-secret';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   codeReviewWorkerClient,
@@ -45,7 +51,7 @@ import { CodeReviewPlatformSchema, type CodeReviewPlatform } from '../core/schem
 import { DEFAULT_CODE_REVIEW_MODEL } from '../core/constants';
 import { resolveEffectiveModel } from '../core/model-selection';
 import { enabledSpecialists, isCouncilActive } from '@kilocode/worker-utils/code-review-council';
-import type { CodeReviewAgentConfig } from '@kilocode/db/schema-types';
+import { isLocalKiloManualCodeReview, type CodeReviewAgentConfig } from '@kilocode/db/schema-types';
 import { appendCodeReviewAnalyticsPromptAppendix } from '../analytics/contracts';
 import { getReviewAnalyticsEnabledFromConfig } from '../analytics/settings';
 import { getIntegrationById } from '@/lib/integrations/db/platform-integrations';
@@ -362,6 +368,8 @@ async function getMaxConcurrentReviewsForOwner(
     .select({
       totalMicrodollarsAcquired: kilocode_users.total_microdollars_acquired,
       microdollarsUsed: kilocode_users.microdollars_used,
+      // The stored balance still counts credits whose due expiration is unprocessed.
+      hasCurrentBalance: sql<boolean>`COALESCE(${kilocode_users.next_credit_expiration_at} > now(), true)`,
     })
     .from(kilocode_users)
     .where(eq(kilocode_users.id, owner.id))
@@ -373,7 +381,8 @@ async function getMaxConcurrentReviewsForOwner(
   }
 
   const balanceMicrodollars = user.totalMicrodollarsAcquired - user.microdollarsUsed;
-  return balanceMicrodollars > FUNDED_CODE_REVIEW_BALANCE_THRESHOLD_MICRODOLLARS
+  return user.hasCurrentBalance &&
+    balanceMicrodollars > FUNDED_CODE_REVIEW_BALANCE_THRESHOLD_MICRODOLLARS
     ? MAX_CONCURRENT_CODE_REVIEWS_PER_FUNDED_USER
     : MAX_CONCURRENT_CODE_REVIEWS_PER_DEFAULT_USER;
 }
@@ -531,6 +540,36 @@ export async function tryDispatchPendingReviews(
           result.reason instanceof CodeReviewWorkerRefusalPersistenceError ? result.reason : null;
         const error = persistenceFailure ? persistenceFailure.cause : result.reason;
         const errorMessage = getErrorMessage(error);
+
+        // A failed server-secret read is transient: return the review to pending so a later
+        // dispatch can retry once the secret is readable again, instead of failing it terminally.
+        if (isSecretUnavailableError(error)) {
+          logExceptInTest(
+            '[tryDispatchPendingReviews] Releasing review after temporary secret read failure',
+            { reviewId: reservation.review.id, owner }
+          );
+          try {
+            const released = await releaseQueuedReviewClaim(
+              reservation.review.id,
+              reservation.dispatchReservationId
+            );
+            logExceptInTest(
+              '[tryDispatchPendingReviews] Released review reservation after temporary secret read failure',
+              { reviewId: reservation.review.id, released }
+            );
+          } catch (releaseError) {
+            errorExceptInTest(
+              '[tryDispatchPendingReviews] Failed to release secret-unavailable review reservation',
+              { reviewId: reservation.review.id, releaseError }
+            );
+            captureException(releaseError, {
+              tags: { operation: 'release-secret-unavailable-review-reservation' },
+              extra: { reviewId: reservation.review.id, owner },
+            });
+          }
+          continue;
+        }
+
         // One classification per rejected attempt feeds both the countable
         // outcome and the existing action-required handling below.
         const actionRequiredReason = getActionRequiredReasonFromError(error);
@@ -581,6 +620,7 @@ export async function tryDispatchPendingReviews(
                 owner,
                 platform: parseCodeReviewPlatform(reservation.review.platform),
                 reviewId: reservation.review.id,
+                platformProjectId: reservation.review.platform_project_id,
                 reason: actionRequiredReason,
                 errorMessage,
               });
@@ -737,7 +777,8 @@ async function failReviewForBillingRefusal(
       review.id,
       dispatchReservationId,
       refusal.message,
-      'billing'
+      'billing',
+      { createAttemptIfMissing: true }
     );
   } catch (error) {
     errorExceptInTest(`[dispatchReview] Failed to mark review failed for ${refusal.reason}`, {
@@ -768,27 +809,6 @@ async function failReviewForBillingRefusal(
       reviewId: review.id,
     });
     return;
-  }
-
-  try {
-    const attempt = await ensureCurrentCodeReviewAttemptFromReview(review);
-    await updateCodeReviewAttemptForCallback({
-      codeReviewId: review.id,
-      attemptId: attempt.id,
-      status: 'failed',
-      errorMessage: refusal.message,
-      terminalReason: 'billing',
-      completedAt: new Date(),
-    });
-  } catch (error) {
-    errorExceptInTest(`[dispatchReview] Failed to record ${refusal.reason} attempt`, {
-      reviewId: review.id,
-      error,
-    });
-    captureException(error, {
-      tags: { operation: `dispatch-review-${refusal.reason}-attempt` },
-      extra: { reviewId: review.id },
-    });
   }
 
   try {
@@ -929,12 +949,14 @@ async function dispatchReservedReview(reservation: ReservedReview, owner: Owner)
     platform,
   });
   const analyticsPrompt =
-    owner.type === 'org' && manualConfig?.outputMode !== 'kilo' && platform !== PLATFORM.BITBUCKET
+    owner.type === 'org' &&
+    !isLocalKiloManualCodeReview(manualConfig) &&
+    platform !== PLATFORM.BITBUCKET
       ? appendCodeReviewAnalyticsPromptAppendix(payload.sessionInput.prompt)
       : null;
   const shouldEnrollAnalytics =
     owner.type === 'org' &&
-    manualConfig?.outputMode !== 'kilo' &&
+    !isLocalKiloManualCodeReview(manualConfig) &&
     platform !== PLATFORM.BITBUCKET &&
     getReviewAnalyticsEnabledFromConfig(agentConfig.config) &&
     analyticsPrompt !== null;
@@ -987,12 +1009,12 @@ async function dispatchReservedReview(reservation: ReservedReview, owner: Owner)
     };
   }
 
-  if (platform === PLATFORM.GITLAB && manualConfig?.outputMode !== 'kilo') {
+  if (platform === PLATFORM.GITLAB && !isLocalKiloManualCodeReview(manualConfig)) {
     dispatchPayload = {
       ...dispatchPayload,
       sessionInput: {
         ...dispatchPayload.sessionInput,
-        prompt: `${dispatchPayload.sessionInput.prompt}\n\nFor the GitLab summary note, put this exact HTML comment on the line immediately after \`<!-- kilo-review -->\`. Replace any previous \`kilo-review-write\` comment. Include it even when the visible summary did not change.\n\n${gitLabPublicationMarker(attempt.id)}`,
+        prompt: `${dispatchPayload.sessionInput.prompt}\n\nFor the GitLab summary note, put this exact HTML comment on the line immediately after \`${REVIEW_SUMMARY_MARKER}\`. Replace any previous \`kilo-review-write\` comment. Include it even when the visible summary did not change.\n\n${gitLabPublicationMarker(attempt.id)}`,
       },
     };
   }
@@ -1004,7 +1026,9 @@ async function dispatchReservedReview(reservation: ReservedReview, owner: Owner)
         codeReviewId: review.id,
         attemptId: attempt.id,
         status: 'cancelled',
-        errorMessage: superseded ? 'Superseded by new push' : 'Review cancelled before dispatch',
+        errorMessage: superseded
+          ? CODE_REVIEW_CANCELLATION_MESSAGES.supersededByNewPush
+          : CODE_REVIEW_CANCELLATION_MESSAGES.cancelledBeforeDispatch,
         terminalReason: superseded ? 'superseded' : undefined,
         completedAt: new Date(),
       });
@@ -1179,18 +1203,8 @@ async function handleWorkerStatusRequestFailure(
       outcome: 'failed',
       reason: CODE_REVIEW_DISPATCH_REASONS.ConnectionRefused,
     });
-    const errorMessage =
-      'Dispatch failed: could not reach the code review service. ' +
-      'It may be offline — retry the review once it is running.';
+    const errorMessage = CODE_REVIEW_DISPATCH_SERVICE_UNAVAILABLE_MESSAGE;
     try {
-      await updateCodeReviewAttemptForCallback({
-        codeReviewId: review.id,
-        attemptId,
-        status: 'failed',
-        errorMessage,
-        terminalReason: 'upstream_error',
-        completedAt: new Date(),
-      });
       await failReservedQueuedReview(
         review.id,
         dispatchReservationId,
@@ -1292,6 +1306,7 @@ async function reconcileProbedDispatch(
         owner,
         platform: parseCodeReviewPlatform(review.platform),
         reviewId: review.id,
+        platformProjectId: review.platform_project_id,
         reason: actionRequiredReason,
         errorMessage: workerStatus.errorMessage ?? actionRequiredReason,
       });
@@ -1309,23 +1324,11 @@ async function reconcileProbedDispatch(
     }
   }
 
-  await updateCodeReviewAttemptForCallback(
-    {
-      codeReviewId: review.id,
-      attemptId,
-      status: workerStatus.status,
-      sessionId: workerStatus.sessionId,
-      cliSessionId: workerStatus.cliSessionId,
-      errorMessage: workerStatus.errorMessage,
-      terminalReason,
-      completedAt,
-    },
-    PROBE_RECONCILE_OPERATION
-  );
-  const parentUpdated = await updateCodeReviewStatusIfNonTerminal(
-    review.id,
-    workerStatus.status,
-    {
+  const parentUpdated = await updateCodeReviewAttemptAndStatusIfNonTerminal({
+    codeReviewId: review.id,
+    attemptId,
+    status: workerStatus.status,
+    updates: {
       sessionId: workerStatus.sessionId,
       cliSessionId: workerStatus.cliSessionId,
       errorMessage: workerStatus.errorMessage,
@@ -1333,8 +1336,8 @@ async function reconcileProbedDispatch(
       completedAt,
     },
     dispatchReservationId,
-    PROBE_RECONCILE_OPERATION
-  );
+    captureOperation: PROBE_RECONCILE_OPERATION,
+  });
 
   logExceptInTest('[dispatchReview] Worker returned terminal status for fresh dispatch', {
     reviewId: review.id,

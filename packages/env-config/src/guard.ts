@@ -22,8 +22,8 @@ export type SecretGuardViolation = {
 };
 
 /**
- * Key suffixes that ALWAYS signify a secret and can never appear in the non-secret manifest,
- * even when combined with a public prefix such as `NEXT_PUBLIC_`.
+ * Key suffixes reserved for secrets, even with a public prefix such as `NEXT_PUBLIC_`.
+ * The legacy BYOC signing variable is accepted only with an annotated KMS key ARN.
  */
 const HARD_SECRET_KEY_SUFFIXES = [
   '_SECRET',
@@ -49,6 +49,9 @@ const HARD_SECRET_KEY_SUFFIXES = [
 
 /** Key suffixes that are often secrets, unless explicitly public (`NEXT_PUBLIC_*`, `allowPublicName`, etc.). */
 const AMBIGUOUS_KEY_SUFFIXES = ['_API_KEY', '_TOKEN', '_CREDENTIAL', '_CREDENTIALS'] as const;
+
+const PROXY_KMS_KEY_ARN =
+  /^arn:aws:kms:us-east-1:\d{12}:key\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
 const KNOWN_PUBLIC_KEY_PREFIXES = ['NEXT_PUBLIC_', 'EXPO_PUBLIC_', 'VITE_'] as const;
 
@@ -266,6 +269,33 @@ function hasForbiddenDatabaseCredentialUri(value: string, allowDevLoopback: bool
   return false;
 }
 
+/**
+ * Refuses a key or target ID that is itself a credential. The violation names no identifier,
+ * because violations are printed, so the caller must run no other check on the same item.
+ */
+function checkIdentifiers(
+  identifiers: readonly string[],
+  env: EnvName | 'catalog',
+  sourceFile: string,
+  violations: SecretGuardViolation[]
+): boolean {
+  const isCredential = identifiers.some(
+    identifier =>
+      SECRET_VALUE_PATTERNS.some(pattern => pattern.regex.test(identifier)) ||
+      hasForbiddenDatabaseCredentialUri(identifier, false)
+  );
+  if (!isCredential) return true;
+  violations.push({
+    kind: 'secret_value_pattern',
+    target: '[redacted identifier]',
+    env,
+    key: '[redacted identifier]',
+    sourceFile,
+    message: 'A variable key or target ID matches a forbidden secret pattern',
+  });
+  return false;
+}
+
 function checkValueContent(
   targetId: string,
   env: EnvName | 'catalog',
@@ -306,6 +336,7 @@ function checkKeyName(
   namesToCheck: readonly string[],
   sourceFile: string,
   allowPublicName: string | undefined,
+  productionValue: string | undefined,
   visibility: RepoVisibility,
   stsSecretNames: ReadonlySet<string>,
   violations: SecretGuardViolation[]
@@ -335,8 +366,13 @@ function checkKeyName(
       return;
     }
 
-    // Hard secret suffixes are ALWAYS checked BEFORE public prefixes (e.g. NEXT_PUBLIC_FOO_SECRET is refused).
-    if (!KNOWN_PUBLIC_KEY_SUFFIXES.some(suffix => name.endsWith(suffix))) {
+    const isProxySigningKeyArn =
+      name === 'PROXY_SIGNING_KEY' &&
+      allowPublicName !== undefined &&
+      productionValue !== undefined &&
+      PROXY_KMS_KEY_ARN.test(productionValue);
+    // Check hard secret suffixes before public prefixes (e.g. NEXT_PUBLIC_FOO_SECRET is refused).
+    if (!isProxySigningKeyArn && !KNOWN_PUBLIC_KEY_SUFFIXES.some(suffix => name.endsWith(suffix))) {
       const hardMatch = HARD_SECRET_KEY_SUFFIXES.find(suffix => name.endsWith(suffix));
       if (hardMatch !== undefined) {
         violations.push({
@@ -418,6 +454,7 @@ function checkResolvedVar(
   violations: SecretGuardViolation[]
 ): void {
   const keysToCheck = item.key === item.canonicalKey ? [item.key] : [item.key, item.canonicalKey];
+  if (!checkIdentifiers([targetId, ...keysToCheck], env, item.sourceFile, violations)) return;
   checkKeyName(
     targetId,
     env,
@@ -425,6 +462,7 @@ function checkResolvedVar(
     keysToCheck,
     item.sourceFile,
     item.allowPublicName,
+    env === 'production' && !item.json ? item.value : undefined,
     visibility,
     stsSecretNames,
     violations
@@ -457,6 +495,12 @@ function checkCatalogEntry(
   stsSecretNames: ReadonlySet<string>,
   violations: SecretGuardViolation[]
 ): void {
+  const allKeys = new Set<string>([entry.canonicalKey]);
+  for (const binding of entry.bindings) {
+    allKeys.add(binding.key);
+  }
+  if (!checkIdentifiers([...allKeys], 'catalog', entry.sourceFile, violations)) return;
+
   // Screen the human-readable description too because docs.ts renders it.
   checkValueContent(
     'catalog',
@@ -468,10 +512,6 @@ function checkCatalogEntry(
     violations
   );
 
-  const allKeys = new Set<string>([entry.canonicalKey]);
-  for (const binding of entry.bindings) {
-    allKeys.add(binding.key);
-  }
   checkKeyName(
     'catalog',
     'catalog',
@@ -479,6 +519,7 @@ function checkCatalogEntry(
     [...allKeys],
     entry.sourceFile,
     entry.allowPublicName,
+    entry.dev === undefined && !entry.json ? entry.production : undefined,
     visibility,
     stsSecretNames,
     violations

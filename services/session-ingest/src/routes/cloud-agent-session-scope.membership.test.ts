@@ -38,6 +38,7 @@ import {
   cloudAgentSessionScopeHeaders,
   cloudAgentSessionScopeV2Headers,
 } from '@kilocode/session-ingest-contracts';
+import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
 import { handleDirectIngestRequest } from '../ingest/direct-ingest';
 import { getSessionExport } from '../services/session-export';
 import { applyReportedSessionTitle } from '../services/session-title';
@@ -113,6 +114,10 @@ describe('Cloud Agent session scope membership on the v2 route', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     workerUtils.hasOrganizationAccess.mockResolvedValue(true);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getScopedChildAccessWithEpoch: vi.fn(async () => ({ access: null, epoch: 0 })),
+      putScopedChildValidated: vi.fn(async () => undefined),
+    } as never);
   });
 
   it.each([

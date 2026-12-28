@@ -1,6 +1,20 @@
-import { SecretUnavailableError } from '@kilocode/secrets-client';
+import {
+  legacyBindingNotConfiguredMessage,
+  SecretUnavailableError,
+  WORKER_SECRETS_CONFIG_ERROR_MESSAGES,
+  WorkerSecretsConfigError,
+} from '@kilocode/secrets-client';
+import {
+  BROKER_PROOF_CONFIG_ERROR_MESSAGES,
+  BrokerProofConfigError,
+  type BrokerProofConfigErrorCode,
+} from '@kilocode/sts-contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { transitionAnalysisCallbackLifecycle } from './analysis-start-lifecycle.js';
+import {
+  persistSandboxAnalysisForAttempt,
+  transitionAnalysisCallbackLifecycle,
+} from './analysis-start-lifecycle.js';
+import { hashToken } from './callback-attempt.js';
 import {
   AnalysisCallbackFailureError,
   classifyAnalysisCallback,
@@ -9,13 +23,16 @@ import {
   finalizeCompletedAnalysisCallback,
   finalizeFailedAnalysisCallback,
   mapAnalysisCallbackFailure,
+  resolveAnalysisCallbackPrelude,
   resolveCompletedCallbackMarkdown,
   SecurityAnalysisCallbackPayloadSchema,
   type SecurityAnalysisCallbackPayload,
 } from './callbacks.js';
+import { classifyAnalysisFailureMessage } from './failure-classification.js';
 import { logger } from './logger.js';
 import { dispatchSecurityLifecycleEventForFinding } from './remediation.js';
 import { SessionIngestHttpError, UpstreamResponseValidationError } from './session-result.js';
+import { SECURITY_AUTO_ANALYSIS_SECRET_CONFIG_ERROR_MESSAGES } from './secrets.js';
 
 const failedPayload = {
   sessionId: 'session-123',
@@ -27,6 +44,7 @@ const failedPayload = {
 const ATTEMPT_TOKEN = 'attempt-token-123';
 
 vi.mock('./analysis-start-lifecycle.js', () => ({
+  persistSandboxAnalysisForAttempt: vi.fn(),
   transitionAnalysisCallbackLifecycle: vi.fn(),
 }));
 
@@ -42,6 +60,8 @@ vi.mock('./remediation.js', () => ({
 beforeEach(() => {
   vi.mocked(transitionAnalysisCallbackLifecycle).mockReset();
   vi.mocked(transitionAnalysisCallbackLifecycle).mockResolvedValue({ status: 'completed' });
+  vi.mocked(persistSandboxAnalysisForAttempt).mockReset();
+  vi.mocked(persistSandboxAnalysisForAttempt).mockResolvedValue({ status: 'persisted' });
   vi.mocked(dispatchSecurityLifecycleEventForFinding).mockReset();
   vi.mocked(dispatchSecurityLifecycleEventForFinding).mockResolvedValue(undefined);
 });
@@ -144,6 +164,43 @@ describe('resolveCompletedCallbackMarkdown', () => {
 });
 
 describe('finalizeCompletedAnalysisCallback', () => {
+  it('falls back to finding and attempt lookups when preloaded state is omitted', async () => {
+    const selections: unknown[] = [];
+    const db = {
+      select: (fields: unknown) => {
+        selections.push(fields);
+        return {
+          from: () => ({
+            where: () => ({
+              limit: async () => [
+                {
+                  id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+                  session_id: 'agent-123',
+                  cli_session_id: 'ses-123',
+                  ignored_reason: null,
+                  analysis_status: 'running',
+                  claimToken: ATTEMPT_TOKEN,
+                  owned_by_organization_id: null,
+                  owned_by_user_id: 'user-1',
+                  analysis: { triggeredByUserId: 'user-1' },
+                },
+              ],
+            }),
+          }),
+        };
+      },
+    };
+
+    await expect(
+      finalizeFailedAnalysisCallback({
+        db: db as never,
+        findingId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        attemptToken: ATTEMPT_TOKEN,
+        payload: failedPayload,
+      })
+    ).resolves.toEqual({ status: 'failed-finalized' });
+    expect(selections).toHaveLength(2);
+  });
   it('persists extracted sandbox analysis and terminal queue status for completed callbacks', async () => {
     const updates: unknown[] = [];
     const executes: unknown[] = [];
@@ -241,7 +298,7 @@ describe('finalizeCompletedAnalysisCallback', () => {
     expect(analyticsCalls).toHaveLength(1);
   });
 
-  it('delegates already-terminal completed callback retries for queue healing', async () => {
+  it('treats already-terminal completed callback retries as read-only no-ops', async () => {
     const db = {
       select: () => ({
         from: () => ({
@@ -278,16 +335,7 @@ describe('finalizeCompletedAnalysisCallback', () => {
     ).resolves.toEqual({ status: 'already-terminal' });
 
     expect(extractSandboxAnalysis).not.toHaveBeenCalled();
-    expect(transitionAnalysisCallbackLifecycle).toHaveBeenCalledWith(db, {
-      findingId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
-      attemptToken: ATTEMPT_TOKEN,
-      outcome: {
-        type: 'already-terminal',
-        findingStatus: 'completed',
-        failureCode: null,
-        errorMessage: null,
-      },
-    });
+    expect(transitionAnalysisCallbackLifecycle).not.toHaveBeenCalled();
   });
 
   it('delegates superseded completed callbacks to lifecycle settlement', async () => {
@@ -496,6 +544,251 @@ describe('finalizeCompletedAnalysisCallback', () => {
   });
 });
 
+describe('sandbox extraction attempt checkpoints', () => {
+  const findingId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const completedPayload = {
+    sessionId: 'session-123',
+    cloudAgentSessionId: 'agent-123',
+    executionId: 'exec-123',
+    kiloSessionId: 'ses-123',
+    status: 'completed' as const,
+    lastAssistantMessageText: '# Completed analysis',
+  };
+  const succeededExtraction = (rawMarkdown: string) => ({
+    isExploitable: false,
+    extractionStatus: 'succeeded' as const,
+    exploitabilityReasoning: 'No reachable usage',
+    usageLocations: [],
+    suggestedFix: 'Upgrade package',
+    suggestedAction: 'dismiss' as const,
+    summary: 'Not exploitable.',
+    rawMarkdown,
+    analysisAt: '2026-05-18T08:05:00.000Z',
+  });
+  const preloadedFinding = (analysis: unknown) =>
+    ({
+      finding: {
+        id: findingId,
+        session_id: 'agent-123',
+        cli_session_id: 'ses-123',
+        ignored_reason: null,
+        analysis_status: 'running',
+        analysis,
+      },
+      activeAttemptToken: ATTEMPT_TOKEN,
+    }) as never;
+
+  it('reuses a checkpointed extraction for the same attempt and raw markdown', async () => {
+    const extraction = succeededExtraction('# Completed analysis');
+    const extractSandboxAnalysis = vi.fn(async () => extraction);
+
+    await expect(
+      finalizeCompletedAnalysisCallback({
+        db: {} as never,
+        findingId,
+        attemptToken: ATTEMPT_TOKEN,
+        payload: completedPayload,
+        preloaded: preloadedFinding({
+          extractionAttempt: await hashToken(ATTEMPT_TOKEN),
+          sandboxAnalysis: extraction,
+          rawMarkdown: '# Completed analysis',
+        }),
+        extractSandboxAnalysis,
+      })
+    ).resolves.toEqual({ status: 'completed-finalized' });
+
+    expect(extractSandboxAnalysis).not.toHaveBeenCalled();
+    expect(persistSandboxAnalysisForAttempt).not.toHaveBeenCalled();
+    const outcome = vi.mocked(transitionAnalysisCallbackLifecycle).mock.calls[0]?.[1].outcome;
+    expect(outcome).toMatchObject({
+      type: 'completed',
+      analysis: { sandboxAnalysis: extraction, rawMarkdown: '# Completed analysis' },
+    });
+    expect(outcome?.type === 'completed' ? outcome.analysis : undefined).not.toHaveProperty(
+      'extractionAttempt'
+    );
+  });
+
+  it('checkpoints a successful extraction with the hashed attempt token', async () => {
+    const extraction = succeededExtraction('# Completed analysis');
+
+    await expect(
+      finalizeCompletedAnalysisCallback({
+        db: {} as never,
+        findingId,
+        attemptToken: ATTEMPT_TOKEN,
+        payload: completedPayload,
+        preloaded: preloadedFinding({}),
+        extractSandboxAnalysis: vi.fn(async () => extraction),
+      })
+    ).resolves.toEqual({ status: 'completed-finalized' });
+
+    expect(persistSandboxAnalysisForAttempt).toHaveBeenCalledWith(
+      {},
+      {
+        findingId,
+        attemptToken: ATTEMPT_TOKEN,
+        extractionAttempt: await hashToken(ATTEMPT_TOKEN),
+        sandboxAnalysis: extraction,
+        rawMarkdown: '# Completed analysis',
+      }
+    );
+  });
+
+  it.each([
+    ['attempt hash', { extractionAttempt: 'not-the-current-attempt' }],
+    ['raw markdown', { extractionAttempt: 'current-attempt' }],
+  ])('re-extracts when the cached %s does not match', async (caseName, override) => {
+    const extraction = succeededExtraction('# Completed analysis');
+    const extractSandboxAnalysis = vi.fn(async () => extraction);
+    const cached = succeededExtraction(
+      caseName === 'raw markdown' ? '# Previous analysis' : '# Completed analysis'
+    );
+    const extractionAttempt =
+      override.extractionAttempt === 'current-attempt'
+        ? await hashToken(ATTEMPT_TOKEN)
+        : override.extractionAttempt;
+
+    await expect(
+      finalizeCompletedAnalysisCallback({
+        db: {} as never,
+        findingId,
+        attemptToken: ATTEMPT_TOKEN,
+        payload: completedPayload,
+        preloaded: preloadedFinding({
+          extractionAttempt,
+          sandboxAnalysis: cached,
+          rawMarkdown: '# Completed analysis',
+        }),
+        extractSandboxAnalysis,
+      })
+    ).resolves.toEqual({ status: 'completed-finalized' });
+
+    expect(extractSandboxAnalysis).toHaveBeenCalledTimes(1);
+    expect(persistSandboxAnalysisForAttempt).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not persist or reuse failed extractions', async () => {
+    const failedExtraction = {
+      ...succeededExtraction('# Completed analysis'),
+      extractionStatus: 'failed' as const,
+    };
+
+    await expect(
+      finalizeCompletedAnalysisCallback({
+        db: {} as never,
+        findingId,
+        attemptToken: ATTEMPT_TOKEN,
+        payload: completedPayload,
+        preloaded: preloadedFinding({}),
+        extractSandboxAnalysis: vi.fn(async () => failedExtraction),
+      })
+    ).resolves.toEqual({ status: 'completed-finalized' });
+
+    expect(persistSandboxAnalysisForAttempt).not.toHaveBeenCalled();
+    expect(transitionAnalysisCallbackLifecycle).toHaveBeenCalledTimes(1);
+  });
+
+  it('finalizes immediately when checkpoint persistence fails and logs redacted diagnostics', async () => {
+    const secretMarkdown = '# Private analysis with sensitive source details';
+    const persistenceError = Object.assign(
+      new Error(`Failed query: params: ${ATTEMPT_TOKEN}, ${secretMarkdown}`),
+      { name: 'DrizzleQueryError', code: '23505' }
+    );
+    vi.mocked(persistSandboxAnalysisForAttempt).mockRejectedValueOnce(persistenceError);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let loggedCalls: unknown[][] = [];
+    try {
+      await expect(
+        finalizeCompletedAnalysisCallback({
+          db: {} as never,
+          findingId,
+          attemptToken: ATTEMPT_TOKEN,
+          payload: completedPayload,
+          preloaded: preloadedFinding({}),
+          extractSandboxAnalysis: vi.fn(async () => succeededExtraction(secretMarkdown)),
+        })
+      ).resolves.toEqual({ status: 'completed-finalized' });
+    } finally {
+      loggedCalls = errorSpy.mock.calls.map(call => [...call]);
+      errorSpy.mockRestore();
+    }
+
+    const logged = JSON.stringify(loggedCalls);
+    expect(logged).not.toContain(ATTEMPT_TOKEN);
+    expect(logged).not.toContain('Private analysis');
+    expect(loggedCalls).toEqual([
+      [
+        'Security analysis callback sandbox extraction checkpoint failed',
+        { findingId, exceptionName: 'DrizzleQueryError', errorCode: '23505' },
+      ],
+    ]);
+    expect(persistSandboxAnalysisForAttempt).toHaveBeenCalledTimes(1);
+    expect(transitionAnalysisCallbackLifecycle).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('preloaded analysis callback state', () => {
+  const findingId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const finding = {
+    id: findingId,
+    session_id: 'agent-123',
+    cli_session_id: 'ses-123',
+    ignored_reason: null,
+    analysis_status: 'running',
+    owned_by_organization_id: null,
+    owned_by_user_id: 'user-1',
+    analysis: { triggeredByUserId: 'user-1' },
+  } as never;
+  const preloaded = { finding, activeAttemptToken: ATTEMPT_TOKEN };
+
+  it('reuses preloaded finding and attempt state when finalizing a completed callback', async () => {
+    const select = vi.fn();
+    await expect(
+      finalizeCompletedAnalysisCallback({
+        db: { select } as never,
+        findingId,
+        attemptToken: ATTEMPT_TOKEN,
+        payload: {
+          sessionId: 'session-123',
+          cloudAgentSessionId: 'agent-123',
+          executionId: 'exec-123',
+          kiloSessionId: 'ses-123',
+          status: 'completed',
+          lastAssistantMessageText: '# Completed analysis',
+        },
+        preloaded,
+        extractSandboxAnalysis: async ({ rawMarkdown }) => ({
+          isExploitable: false,
+          extractionStatus: 'succeeded',
+          exploitabilityReasoning: 'No reachable usage',
+          usageLocations: [],
+          suggestedFix: 'Upgrade package',
+          suggestedAction: 'dismiss',
+          summary: 'Not exploitable.',
+          rawMarkdown,
+          analysisAt: '2026-05-18T08:05:00.000Z',
+        }),
+      })
+    ).resolves.toEqual({ status: 'completed-finalized' });
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it('reuses preloaded finding and attempt state when finalizing a failed callback', async () => {
+    const select = vi.fn();
+    await expect(
+      finalizeFailedAnalysisCallback({
+        db: { select } as never,
+        findingId,
+        attemptToken: ATTEMPT_TOKEN,
+        payload: failedPayload,
+        preloaded,
+      })
+    ).resolves.toEqual({ status: 'failed-finalized' });
+    expect(select).not.toHaveBeenCalled();
+  });
+});
+
 describe('consumeAnalysisCallbackBatch', () => {
   const callbackBody = {
     findingId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
@@ -512,6 +805,70 @@ describe('consumeAnalysisCallbackBatch', () => {
     HYPERDRIVE: { connectionString: 'unused-database' },
   } as unknown as CloudflareEnv;
 
+  function createCompletedCallbackDb() {
+    return {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => [
+              {
+                id: callbackBody.findingId,
+                session_id: 'agent-123',
+                cli_session_id: 'ses-123',
+                ignored_reason: null,
+                analysis_status: 'running',
+                claimToken: ATTEMPT_TOKEN,
+                owned_by_organization_id: null,
+                owned_by_user_id: 'user-1',
+                analysis: { triggeredByUserId: 'user-1' },
+              },
+            ],
+          }),
+        }),
+      }),
+    };
+  }
+
+  function completedCallbackFinalizer(
+    db: unknown,
+    overrides: Partial<Parameters<typeof finalizeCompletedAnalysisCallback>[0]> = {}
+  ) {
+    return (params: {
+      findingId: string;
+      attemptToken?: string;
+      payload: SecurityAnalysisCallbackPayload;
+      ctx?: ExecutionContext;
+    }) =>
+      finalizeCompletedAnalysisCallback({
+        db: db as never,
+        findingId: params.findingId,
+        attemptToken: params.attemptToken,
+        payload: params.payload,
+        ctx: params.ctx,
+        extractSandboxAnalysis: async ({ rawMarkdown }) => ({
+          isExploitable: false,
+          extractionStatus: 'succeeded',
+          exploitabilityReasoning: 'No reachable usage',
+          usageLocations: [],
+          suggestedFix: 'Upgrade package',
+          suggestedAction: 'dismiss',
+          summary: 'Not exploitable.',
+          rawMarkdown,
+          analysisAt: '2026-05-18T08:05:00.000Z',
+        }),
+        ...overrides,
+      });
+  }
+
+  const completedPayload = {
+    sessionId: 'session-123',
+    cloudAgentSessionId: 'agent-123',
+    executionId: 'exec-123',
+    kiloSessionId: 'ses-123',
+    status: 'completed' as const,
+    lastAssistantMessageText: '# Completed analysis',
+  };
+
   it('acknowledges callback messages after durable finalization succeeds', async () => {
     const ack = vi.fn();
     const retry = vi.fn();
@@ -526,6 +883,156 @@ describe('consumeAnalysisCallbackBatch', () => {
     expect(finalizeCallback).toHaveBeenCalledTimes(1);
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
+  });
+
+  it('acknowledges callback messages while deferred follow-ups are still pending', async () => {
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const waitUntil = vi.fn();
+    const ctx = { waitUntil } as unknown as ExecutionContext;
+    let released = false;
+    let ackObservedPendingFollowUp = false;
+    let releaseFollowUp!: () => void;
+    const pendingFollowUp = new Promise<void>(resolve => {
+      releaseFollowUp = resolve;
+    });
+    ack.mockImplementation(() => {
+      ackObservedPendingFollowUp = !released;
+    });
+    const release = () => {
+      released = true;
+      releaseFollowUp();
+    };
+    const maybeAutoRemediate = vi.fn(async () => {});
+    const finalizeCallback = completedCallbackFinalizer(createCompletedCallbackDb(), {
+      maybeAutoDismissAnalysis: async () => {
+        await pendingFollowUp;
+      },
+      maybeAutoRemediateAnalysis: maybeAutoRemediate,
+      trackCompletedAnalysis: async () => {},
+    });
+
+    await consumeAnalysisCallbackBatch(
+      {
+        messages: [
+          {
+            body: callbackBody,
+            ack,
+            retry,
+          },
+        ],
+      } as never,
+      {} as CloudflareEnv,
+      finalizeCallback,
+      ctx
+    );
+
+    expect(ack).toHaveBeenCalledTimes(1);
+    expect(ackObservedPendingFollowUp).toBe(true);
+    expect(retry).not.toHaveBeenCalled();
+    expect(waitUntil).toHaveBeenCalled();
+    expect(maybeAutoRemediate).not.toHaveBeenCalled();
+
+    release();
+    await pendingFollowUp;
+    await Promise.all(waitUntil.mock.calls.map(([task]) => task));
+    expect(maybeAutoRemediate).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs auto-dismiss before auto-remediate while tracking completion concurrently', async () => {
+    const waitUntil = vi.fn();
+    const ctx = { waitUntil } as unknown as ExecutionContext;
+    const order: string[] = [];
+    let releaseAutoDismiss!: () => void;
+    const autoDismissGate = new Promise<void>(resolve => {
+      releaseAutoDismiss = resolve;
+    });
+    const finalizePromise = finalizeCompletedAnalysisCallback({
+      db: createCompletedCallbackDb() as never,
+      findingId: callbackBody.findingId,
+      attemptToken: ATTEMPT_TOKEN,
+      payload: completedPayload,
+      ctx,
+      extractSandboxAnalysis: async ({ rawMarkdown }) => ({
+        isExploitable: false,
+        extractionStatus: 'succeeded',
+        exploitabilityReasoning: 'No reachable usage',
+        usageLocations: [],
+        suggestedFix: 'Upgrade package',
+        suggestedAction: 'dismiss',
+        summary: 'Not exploitable.',
+        rawMarkdown,
+        analysisAt: '2026-05-18T08:05:00.000Z',
+      }),
+      maybeAutoDismissAnalysis: async () => {
+        order.push('dismiss:start');
+        await autoDismissGate;
+        order.push('dismiss:end');
+      },
+      maybeAutoRemediateAnalysis: async () => {
+        order.push('remediate');
+      },
+      trackCompletedAnalysis: async () => {
+        order.push('track');
+      },
+    });
+    await expect(finalizePromise).resolves.toEqual({ status: 'completed-finalized' });
+
+    expect(order).toContain('track');
+    expect(order).not.toContain('remediate');
+    expect(waitUntil).toHaveBeenCalledTimes(3);
+
+    releaseAutoDismiss();
+    await Promise.all(waitUntil.mock.calls.map(([task]) => task));
+    expect(order.indexOf('dismiss:end')).toBeLessThan(order.indexOf('remediate'));
+  });
+
+  it('catches deferred follow-up failures inside waitUntil tasks', async () => {
+    const waitUntil = vi.fn();
+    const ctx = { waitUntil } as unknown as ExecutionContext;
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let tasks: Promise<void>[] = [];
+    let errorCount = 0;
+
+    try {
+      await expect(
+        finalizeCompletedAnalysisCallback({
+          db: createCompletedCallbackDb() as never,
+          findingId: callbackBody.findingId,
+          attemptToken: ATTEMPT_TOKEN,
+          payload: completedPayload,
+          ctx,
+          extractSandboxAnalysis: async ({ rawMarkdown }) => ({
+            isExploitable: false,
+            extractionStatus: 'succeeded',
+            exploitabilityReasoning: 'No reachable usage',
+            usageLocations: [],
+            suggestedFix: 'Upgrade package',
+            suggestedAction: 'dismiss',
+            summary: 'Not exploitable.',
+            rawMarkdown,
+            analysisAt: '2026-05-18T08:05:00.000Z',
+          }),
+          maybeAutoDismissAnalysis: async () => {
+            throw new Error('auto-dismiss failed');
+          },
+          maybeAutoRemediateAnalysis: async () => {
+            throw new Error('auto-remediate failed');
+          },
+          trackCompletedAnalysis: async () => {
+            throw new Error('tracking failed');
+          },
+        })
+      ).resolves.toEqual({ status: 'completed-finalized' });
+      tasks = waitUntil.mock.calls.map(([task]) => task);
+      await expect(Promise.all(tasks)).resolves.toEqual([undefined, undefined, undefined]);
+      errorCount = errorSpy.mock.calls.length;
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    expect(tasks).toHaveLength(3);
+    expect(errorCount).toBe(3);
   });
 
   it('accepts legacy callback messages without an attempt token', async () => {
@@ -610,7 +1117,8 @@ describe('consumeAnalysisCallbackBatch', () => {
     const retry = vi.fn();
     const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
     const rawMessage = `analysis actor unavailable ${ATTEMPT_TOKEN}`;
-    const ctx = { waitUntil: vi.fn() } as unknown as ExecutionContext;
+    const waitUntil = vi.fn();
+    const ctx = { waitUntil } as unknown as ExecutionContext;
     vi.mocked(transitionAnalysisCallbackLifecycle).mockResolvedValueOnce({ status: 'failed' });
     const finalizeCallback = vi
       .fn()
@@ -1025,10 +1533,65 @@ describe('classifyAnalysisCallbackError', () => {
       retryable: false,
     });
   });
+
+  it('classifies every owner-provided configuration message as non-retryable', () => {
+    const messages = [
+      ...Object.values(BROKER_PROOF_CONFIG_ERROR_MESSAGES),
+      ...Object.values(WORKER_SECRETS_CONFIG_ERROR_MESSAGES),
+      ...Object.values(SECURITY_AUTO_ANALYSIS_SECRET_CONFIG_ERROR_MESSAGES),
+      legacyBindingNotConfiguredMessage('NEXTAUTH_SECRET'),
+      legacyBindingNotConfiguredMessage('CALLBACK_TOKEN_SECRET'),
+      legacyBindingNotConfiguredMessage('INTERNAL_API_SECRET'),
+      'database_not_configured',
+    ];
+    for (const message of messages) {
+      expect(classifyAnalysisCallbackError(new Error(message), 'callback_finalization')).toEqual({
+        stage: 'callback_finalization',
+        reason: 'configuration_error',
+        retryable: false,
+        exceptionName: 'Error',
+      });
+    }
+  });
+
+  it('classifies structured broker proof errors with their bounded codes', () => {
+    const codes: BrokerProofConfigErrorCode[] = [
+      'BROKER_PROOF_KEY_MISSING',
+      'BROKER_PROOF_KEY_MALFORMED',
+      'BROKER_PROOF_CALLER_INVALID',
+      'BROKER_PROOF_ENVIRONMENT_INVALID',
+    ];
+    for (const code of codes) {
+      expect(
+        classifyAnalysisCallbackError(new BrokerProofConfigError(code), 'callback_finalization')
+      ).toEqual({
+        stage: 'callback_finalization',
+        reason: 'configuration_error',
+        retryable: false,
+        exceptionName: 'BrokerProofConfigError',
+        errorCode: code,
+      });
+    }
+  });
+
+  it('classifies structured worker secrets config errors with their bounded codes', () => {
+    const codes = ['STS_BINDING_MISSING', 'BROKER_PROOF_MISMATCH'] as const;
+    for (const code of codes) {
+      expect(
+        classifyAnalysisCallbackError(new WorkerSecretsConfigError(code), 'callback_finalization')
+      ).toEqual({
+        stage: 'callback_finalization',
+        reason: 'configuration_error',
+        retryable: false,
+        exceptionName: 'WorkerSecretsConfigError',
+        errorCode: code,
+      });
+    }
+  });
 });
 
 describe('finalizeFailedAnalysisCallback', () => {
-  it('delegates already-terminal failed callback retries for queue healing', async () => {
+  it('treats already-terminal failed callback retries as read-only no-ops', async () => {
     const db = {
       select: () => ({
         from: () => ({
@@ -1056,16 +1619,7 @@ describe('finalizeFailedAnalysisCallback', () => {
       })
     ).resolves.toEqual({ status: 'already-terminal' });
 
-    expect(transitionAnalysisCallbackLifecycle).toHaveBeenCalledWith(db, {
-      findingId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
-      attemptToken: ATTEMPT_TOKEN,
-      outcome: {
-        type: 'already-terminal',
-        findingStatus: 'failed',
-        failureCode: 'UPSTREAM_5XX',
-        errorMessage: 'upstream 503',
-      },
-    });
+    expect(transitionAnalysisCallbackLifecycle).not.toHaveBeenCalled();
   });
 
   it('delegates superseded failed callbacks to lifecycle settlement', async () => {
@@ -1323,5 +1877,172 @@ describe('mapAnalysisCallbackFailure', () => {
       errorMessage: 'upstream 503',
       failureCode: 'UPSTREAM_5XX',
     });
+  });
+
+  it.each([
+    ['upstream 503 timed out', 'NETWORK_TIMEOUT'],
+    ['Upstream 5XX TIMEOUT', 'NETWORK_TIMEOUT'],
+    ['request timeout', 'NETWORK_TIMEOUT'],
+    ['request timed out', 'NETWORK_TIMEOUT'],
+    ['request failed with 502', 'UPSTREAM_5XX'],
+    ['request failed with 503', 'UPSTREAM_5XX'],
+    ['request failed with 504', 'UPSTREAM_5XX'],
+    ['request failed with 5xx', 'UPSTREAM_5XX'],
+    ['upstream failure', 'UPSTREAM_5XX'],
+  ] as const)('classifies callback message %s as %s', (errorMessage, failureCode) => {
+    expect(mapAnalysisCallbackFailure({ status: 'failed', errorMessage }).failureCode).toBe(
+      failureCode
+    );
+  });
+
+  it.each([
+    [undefined, undefined],
+    ['', undefined],
+    ['operation timeout', 'NETWORK_TIMEOUT'],
+    ['request timed out', 'NETWORK_TIMEOUT'],
+    ['upstream 503 timed out', 'NETWORK_TIMEOUT'],
+    ['HTTP 502', 'UPSTREAM_5XX'],
+    ['HTTP 503', 'UPSTREAM_5XX'],
+    ['HTTP 504', 'UPSTREAM_5XX'],
+    ['Upstream 5XX error', 'UPSTREAM_5XX'],
+    ['upstream failure', 'UPSTREAM_5XX'],
+    ['permission denied', undefined],
+  ] as const)('shared classifier maps %s to %s', (message, failureCode) => {
+    expect(classifyAnalysisFailureMessage(message)).toBe(failureCode);
+  });
+});
+
+describe('resolveAnalysisCallbackPrelude', () => {
+  const findingId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const baseFinding = {
+    id: findingId,
+    session_id: 'agent-123',
+    cli_session_id: 'ses-123',
+    ignored_reason: null,
+    analysis_status: 'running',
+    owned_by_organization_id: null,
+    owned_by_user_id: 'user-1',
+    analysis: { triggeredByUserId: 'user-1' },
+  };
+  it('returns missing when the finding cannot be loaded', async () => {
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => [],
+          }),
+        }),
+      }),
+    };
+
+    await expect(
+      resolveAnalysisCallbackPrelude({
+        db: db as never,
+        findingId,
+        payload: failedPayload,
+      })
+    ).resolves.toEqual({ status: 'missing' });
+    expect(transitionAnalysisCallbackLifecycle).not.toHaveBeenCalled();
+  });
+
+  it('reuses preloaded finding and attempt state without querying the database', async () => {
+    const select = vi.fn();
+    const result = await resolveAnalysisCallbackPrelude({
+      db: { select } as never,
+      findingId,
+      attemptToken: ATTEMPT_TOKEN,
+      payload: failedPayload,
+      preloaded: {
+        finding: baseFinding as never,
+        activeAttemptToken: ATTEMPT_TOKEN,
+      },
+    });
+
+    expect(select).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      status: 'process',
+      finding: baseFinding,
+      attemptToken: ATTEMPT_TOKEN,
+    });
+  });
+
+  it('returns stale-attempt when an active finding has no attempt token', async () => {
+    await expect(
+      resolveAnalysisCallbackPrelude({
+        db: { select: vi.fn() } as never,
+        findingId,
+        payload: failedPayload,
+        preloaded: {
+          finding: baseFinding as never,
+          activeAttemptToken: null,
+        },
+      })
+    ).resolves.toEqual({ status: 'stale-attempt' });
+    expect(transitionAnalysisCallbackLifecycle).not.toHaveBeenCalled();
+  });
+
+  it('treats already-terminal callbacks as read-only and settles superseded dispositions only with an attempt token', async () => {
+    await expect(
+      resolveAnalysisCallbackPrelude({
+        db: { select: vi.fn() } as never,
+        findingId,
+        attemptToken: ATTEMPT_TOKEN,
+        payload: failedPayload,
+        preloaded: {
+          finding: { ...baseFinding, analysis_status: 'failed' } as never,
+          activeAttemptToken: ATTEMPT_TOKEN,
+        },
+      })
+    ).resolves.toEqual({ status: 'already-terminal' });
+    expect(transitionAnalysisCallbackLifecycle).not.toHaveBeenCalled();
+
+    await expect(
+      resolveAnalysisCallbackPrelude({
+        db: { select: vi.fn() } as never,
+        findingId,
+        payload: failedPayload,
+        preloaded: {
+          finding: { ...baseFinding, analysis_status: 'completed' } as never,
+          activeAttemptToken: null,
+        },
+      })
+    ).resolves.toEqual({ status: 'already-terminal' });
+    expect(transitionAnalysisCallbackLifecycle).not.toHaveBeenCalled();
+
+    await expect(
+      resolveAnalysisCallbackPrelude({
+        db: { select: vi.fn() } as never,
+        findingId,
+        attemptToken: ATTEMPT_TOKEN,
+        payload: failedPayload,
+        preloaded: {
+          finding: { ...baseFinding, ignored_reason: 'superseded:commit' } as never,
+          activeAttemptToken: ATTEMPT_TOKEN,
+        },
+      })
+    ).resolves.toEqual({ status: 'superseded' });
+    expect(transitionAnalysisCallbackLifecycle).toHaveBeenCalledWith(expect.anything(), {
+      findingId,
+      attemptToken: ATTEMPT_TOKEN,
+      outcome: { type: 'superseded' },
+    });
+
+    vi.mocked(transitionAnalysisCallbackLifecycle).mockClear();
+    await expect(
+      resolveAnalysisCallbackPrelude({
+        db: { select: vi.fn() } as never,
+        findingId,
+        payload: failedPayload,
+        preloaded: {
+          finding: {
+            ...baseFinding,
+            analysis_status: 'completed',
+            ignored_reason: 'superseded:commit',
+          } as never,
+          activeAttemptToken: null,
+        },
+      })
+    ).resolves.toEqual({ status: 'superseded' });
+    expect(transitionAnalysisCallbackLifecycle).not.toHaveBeenCalled();
   });
 });

@@ -7,17 +7,17 @@ import {
 } from './native-bridge';
 
 /**
- * Fire the App Intents catalog clear without awaiting, so the caller stays
- * synchronous and never throws, and report a rejection instead of swallowing
- * it.
+ * Clear the App Intents catalog. The call starts at once and never rejects: a
+ * rejection is reported instead of swallowed, so the account boundary can await
+ * the clear before it publishes the next account.
  *
  * The clear is idempotent — it drops the whole stored list — so the two
  * boundaries that call it (the privacy lock and the account boundary) never
  * have to coordinate, and a failed clear is retried by the next boundary or by
  * the next sync, which re-publishes the current account's titles.
  */
-export function clearSessionCatalogBestEffort(): void {
-  reportBestEffort('clear', async () => {
+export async function clearSessionCatalogBestEffort(): Promise<void> {
+  await reportBestEffort('clear', async () => {
     await clearNativeSessionCatalog();
   });
 }
@@ -32,7 +32,7 @@ export function clearSessionCatalogBestEffort(): void {
  * lock's own switch.
  */
 export function setSessionCatalogLockBestEffort(enabled: boolean, intervalMs: number): void {
-  reportBestEffort('lock', () => {
+  void reportBestEffort('lock', () => {
     setNativeSessionCatalogLock(enabled, intervalMs);
   });
 }
@@ -45,25 +45,23 @@ export function setSessionCatalogLockBestEffort(enabled: boolean, intervalMs: nu
  * only withhold, never expose: the next status change repeats it.
  */
 export function setSessionCatalogVisibleBestEffort(visible: boolean): void {
-  reportBestEffort('visibility', () => {
+  void reportBestEffort('visibility', () => {
     setNativeSessionCatalogVisible(visible);
   });
 }
 
 /** Runs one catalog call, reporting a rejection under the catalog's subsystem. */
-function reportBestEffort(
+async function reportBestEffort(
   operation: 'clear' | 'lock' | 'visibility',
   run: () => void | Promise<void>
-): void {
-  void (async () => {
-    try {
-      await run();
-    } catch (error) {
-      captureTelemetry({
-        error,
-        level: 'warning',
-        tags: { 'error.subsystem': 'app-intent-catalog', 'error.operation': operation },
-      });
-    }
-  })();
+): Promise<void> {
+  try {
+    await run();
+  } catch (error) {
+    captureTelemetry({
+      error,
+      level: 'warning',
+      tags: { 'error.subsystem': 'app-intent-catalog', 'error.operation': operation },
+    });
+  }
 }

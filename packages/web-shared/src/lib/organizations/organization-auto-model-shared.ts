@@ -1,3 +1,4 @@
+import { KILO_AUTO_MODEL_NAMESPACE_PREFIX } from '@kilocode/app-shared/organizations/model-access';
 import {
   parseCustomRouterModelId,
   type CustomRouterReference,
@@ -28,6 +29,18 @@ export function getOrganizationAutoRoute(
 
 export function isOrganizationAutoTargetModel(modelId: string): boolean {
   return ORGANIZATION_AUTO_TARGET_MODELS.includes(modelId);
+}
+
+export function isOrganizationAutoRouteEligible(
+  model: { id: string; isCustomLlm?: boolean | null },
+  hasActiveModelPolicy: boolean
+): boolean {
+  if (model.isCustomLlm) return false;
+  if (isOrganizationCustomRouterTarget(model.id)) return true;
+  if (model.id.startsWith(KILO_AUTO_MODEL_NAMESPACE_PREFIX)) {
+    return !hasActiveModelPolicy && isOrganizationAutoTargetModel(model.id);
+  }
+  return true;
 }
 
 /** The org-scoped custom router reference an Organization Auto target names, or null (ADR 0005). */

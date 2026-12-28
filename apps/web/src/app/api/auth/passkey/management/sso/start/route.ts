@@ -1,24 +1,29 @@
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
 
+import { passkeyManagementOperationSchema } from '@kilocode/app-shared/auth';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
-import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
-import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import {
   persistVerifiedNativeAdmission,
   verifyNativeAdmissionOrRefuse,
 } from '@/lib/auth/native-admission-gate';
+import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
+import { passkeyManagementRateLimitRefusal } from '@/lib/auth/passkey-management-rate-limit';
 import {
   admitPasskeyManagementCaller,
   createPasskeyManagementSsoRequest,
+  resolvePasskeyManagementSsoAuthority,
 } from '@/lib/auth/passkey-management';
+import { buildPasskeyApprovalUrl } from '@/lib/auth/passkey-management-approval';
 
 const START_PATH = '/api/auth/passkey/management/sso/start';
+const MAX_START_BODY_BYTES = 64 * 1024;
 
 const requestSchema = z.object({
-  operation: z.enum(['enroll', 'rename', 'remove']),
+  operation: passkeyManagementOperationSchema,
   admission: z.unknown().optional(),
 });
 
@@ -39,22 +44,34 @@ export const POST = withRestTiming(START_PATH, async (request: Request) => {
   if (!caller.ok) return caller.response;
   const { user, binding } = caller;
 
-  const parsed = requestSchema.safeParse(await request.json().catch(() => undefined));
+  let rawBody: unknown;
+  try {
+    rawBody = await readBoundedJson(request, MAX_START_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof BoundedJsonTooLargeError) {
+      return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+    }
+    throw error;
+  }
+  const parsed = requestSchema.safeParse(rawBody);
   if (!parsed.success) {
     return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 });
   }
 
-  const admission = await verifyNativeAdmissionOrRefuse(parsed.data, { recovery: true });
+  const limitRefusal = await passkeyManagementRateLimitRefusal(user.id);
+  if (limitRefusal) return limitRefusal;
+
+  const admission = await verifyNativeAdmissionOrRefuse(parsed.data, {
+    recovery: true,
+    callerAddress: callerAddressFromHeaders(request.headers),
+  });
   if (!admission.ok) return admission.response;
   const persisted = await persistVerifiedNativeAdmission(user.id, admission.verification);
   if (!persisted.ok) return persisted.response;
 
   // SSO is a proof only for accounts that must sign in through it. Everyone
   // else proves this change with the email code or a passkey assertion.
-  const domain = getLowerDomainFromEmail(user.google_user_email);
-  const authority = domain
-    ? await resolveSsoAuthorityForDomain(domain)
-    : ({ status: 'not_required' } as const);
+  const authority = await resolvePasskeyManagementSsoAuthority(user.google_user_email);
   if (authority.status === 'misconfigured') {
     return NextResponse.json({ error: 'SSO_ERROR' }, { status: 503 });
   }
@@ -69,13 +86,12 @@ export const POST = withRestTiming(START_PATH, async (request: Request) => {
     ssoOrganizationId: authority.sourceOrganizationId,
   });
 
-  const approvalUrl = new URL('/passkey-approval', NEXTAUTH_URL);
-  approvalUrl.searchParams.set('request', pending.requestId);
+  const approvalUrl = buildPasskeyApprovalUrl(NEXTAUTH_URL, pending.requestId);
 
   return NextResponse.json(
     {
       requestId: pending.requestId,
-      approvalUrl: approvalUrl.toString(),
+      approvalUrl,
       expiresIn: pending.expiresIn,
     },
     { headers: { 'Cache-Control': 'no-store' } }

@@ -8,11 +8,20 @@
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import type { PaidCaseKey, PaidCaseRunRow, PaidCreditOwner } from './paid-case-store';
-import { completePaidCaseStatements } from './db';
 import {
+  completePaidCaseStatements,
+  deferPaidCancellation,
+  listPendingPaidCancellations,
+  markPaidCancellationDelivered,
+  queuePaidCancellationIntentStatements,
+} from './db';
+import { PARKED_REQUESTED_AT } from './db-schema';
+import {
+  CASE_INFERENCE_MAX_REQUESTS,
+  CASE_INFERENCE_MAX_SPEND_MICRODOLLARS,
   PAID_CASE_UNUSABLE_REASON,
   acceptPaidAttemptUsageStatements,
   activatePaidBenchmarkRequestStatements,
@@ -20,17 +29,17 @@ import {
   admitPaidModelRequestStatements,
   cancelPaidCaseStatements,
   claimPaidBillingOutbox,
-  claimPaidCaseCancellations,
   claimPaidCaseStatements,
   completePaidBenchmarkRequestStatements,
   createPaidBenchmarkQuote,
+  deleteExpiredPaidBenchmarkQuotes,
   drainPaidDisplayBackfill,
   enqueuePaidCaseBatchStatements,
   enqueuePaidCaseStatements,
   enqueuePaidPoolPinsStatement,
   failPaidBillingOutbox,
+  failUnreconciledServingPairStatements,
   markPaidBillingOutboxDelivered,
-  markPaidCaseCancellationDelivered,
   markPaidCasesReusedBatchStatements,
   paidCaseClaimOutcome,
   paidCaseEnqueueOutcome,
@@ -41,6 +50,8 @@ import {
   PAID_CASE_BATCH_LIMIT,
   pausePaidBenchmarkRequestStatements,
   platformCoverageStatements,
+  readActiveRequestLiveness,
+  readActiveRequestLivenessBatch,
   readPaidBenchmarkProgress,
   readPaidBenchmarkRequest,
   readPaidCasePayers,
@@ -52,6 +63,7 @@ import {
   selectPaidModelRequestPayerStatements,
   startPaidBenchmarkRequestStatements,
   syncPaidRequestCaseDisplayStatements,
+  terminalizeCaseGenerationStatements,
 } from './paid-case-store';
 
 const ENGINE = 'engine-test';
@@ -81,6 +93,60 @@ function key(overrides: Partial<PaidCaseKey> = {}): PaidCaseKey {
     caseId: CASE,
     ...overrides,
   };
+}
+
+function seedExecutedModelRequest(
+  sqlite: DatabaseSync,
+  input: { id?: string; generation: number; state?: string; caseKey?: PaidCaseKey }
+): string {
+  const id = input.id ?? crypto.randomUUID();
+  const caseKey = input.caseKey ?? key();
+  sqlite
+    .prepare(
+      `INSERT INTO paid_model_requests
+        (id, engine_identity, model, variant, rep, case_id, generation, state, created_at,
+          updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`
+    )
+    .run(
+      id,
+      caseKey.engineIdentity,
+      caseKey.model,
+      caseKey.variant,
+      caseKey.rep,
+      caseKey.caseId,
+      input.generation,
+      input.state ?? 'admitted'
+    );
+  return id;
+}
+
+function seedModelRequestUsage(
+  sqlite: DatabaseSync,
+  modelRequestId: string,
+  microdollars: number,
+  input: { generation: number; caseKey?: PaidCaseKey }
+): void {
+  const caseKey = input.caseKey ?? key();
+  sqlite
+    .prepare(
+      `INSERT INTO paid_attempt_usage
+        (usage_id, model_request_id, request_id, engine_identity, model, variant, rep, case_id,
+          generation, owner_type, owner_id, microdollars, platform_covered, created_at)
+      VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, 'user', 'alice', ?, 0,
+        '2026-01-01T00:00:00.000Z')`
+    )
+    .run(
+      crypto.randomUUID(),
+      modelRequestId,
+      caseKey.engineIdentity,
+      caseKey.model,
+      caseKey.variant,
+      caseKey.rep,
+      caseKey.caseId,
+      input.generation,
+      microdollars
+    );
 }
 
 type BatchResult = { results: Record<string, unknown>[]; meta: { changes: number } };
@@ -289,6 +355,12 @@ async function acceptUsage(
       },
     })
   );
+}
+
+async function progressSpend(db: D1Database, requestId: string): Promise<number> {
+  const progress = await readPaidBenchmarkProgress(db, { requestId });
+  if (progress.status === 'empty') throw new Error('expected progress');
+  return progress.chargedMicrodollars;
 }
 
 /** Select and admit one model request; returns its stored assignment identity. */
@@ -688,7 +760,7 @@ describe('per-model request payer selection', () => {
       assignment_id: ASSIGNMENT_2,
       platform_covered: 1,
     });
-    expect((await readPaidBenchmarkRequest(db, 'request-a'))?.charged_microdollars).toBe(10);
+    expect(await progressSpend(db, 'request-a')).toBe(10);
   });
 
   it('never selects a platform-covered call without the paying organization', async () => {
@@ -968,6 +1040,130 @@ describe('per-model request payer selection', () => {
       project_id: secondProject,
     });
   });
+
+  it('refuses pool selection once the generation exhausted its request cap', async () => {
+    const run = await caseRun(db);
+    for (let index = 0; index < CASE_INFERENCE_MAX_REQUESTS; index += 1)
+      seedExecutedModelRequest(sqlite, { generation: run.generation });
+    const selected = await selectModelRequest(db, {
+      generation: run.generation,
+      modelRequestId: UUID_1,
+    });
+    expect(selected).toMatchObject({
+      state: 'refused',
+      reason: 'case_request_limit_exceeded',
+    });
+    expect(selected?.pool_request_id).toBeNull();
+  });
+
+  it('refuses platform selection once the generation exhausted its spend cap', async () => {
+    const run = await caseRun(db);
+    await db.batch(platformCoverageStatements(db, { key: key() }));
+    const prior = seedExecutedModelRequest(sqlite, { generation: run.generation });
+    seedModelRequestUsage(sqlite, prior, CASE_INFERENCE_MAX_SPEND_MICRODOLLARS, {
+      generation: run.generation,
+    });
+    const selected = await selectModelRequest(db, {
+      generation: run.generation,
+      modelRequestId: UUID_1,
+      platformOrganizationId: 'org-benchmark',
+    });
+    expect(selected).toMatchObject({
+      state: 'refused',
+      reason: 'case_spend_limit_exceeded',
+      owner_type: null,
+      owner_id: null,
+      pool_request_id: null,
+      platform_covered: 0,
+      platform_organization_id: null,
+      project_id: null,
+    });
+  });
+
+  it('reserves estimated spend for admitted-but-unbooked requests', async () => {
+    const run = await caseRun(db);
+    await db.batch(platformCoverageStatements(db, { key: key() }));
+    const spent = seedExecutedModelRequest(sqlite, { generation: run.generation });
+    seedModelRequestUsage(sqlite, spent, CASE_INFERENCE_MAX_SPEND_MICRODOLLARS - 3_000_000, {
+      generation: run.generation,
+    });
+    const first = await selectModelRequest(db, {
+      generation: run.generation,
+      modelRequestId: UUID_1,
+      platformOrganizationId: 'org-benchmark',
+    });
+    expect(first).toMatchObject({ state: 'selecting', platform_covered: 1 });
+    expect(
+      await admitModelRequest(db, {
+        generation: run.generation,
+        modelRequestId: UUID_1,
+        assignmentId: ASSIGNMENT_1,
+      })
+    ).toMatchObject({ state: 'admitted' });
+
+    const second = await selectModelRequest(db, {
+      generation: run.generation,
+      modelRequestId: UUID_2,
+      assignmentId: ASSIGNMENT_2,
+      usageId: USAGE_2,
+      platformOrganizationId: 'org-benchmark',
+    });
+    expect(second).toMatchObject({ state: 'refused', reason: 'case_spend_limit_exceeded' });
+    expect(second.platform_covered).toBe(0);
+  });
+
+  it('refuses pool admission at the request cap after selection', async () => {
+    const run = await caseRun(db);
+    const verified = await selectModelRequest(db, {
+      generation: run.generation,
+      modelRequestId: UUID_1,
+    });
+    expect(verified?.state).toBe('selecting');
+    for (let index = 0; index < CASE_INFERENCE_MAX_REQUESTS; index += 1)
+      seedExecutedModelRequest(sqlite, { generation: run.generation });
+    const results = await db.batch(
+      admitPaidModelRequestStatements(db, {
+        key: key(),
+        generation: run.generation,
+        runId: 'run-1',
+        modelRequestId: UUID_1,
+        assignmentId: ASSIGNMENT_1,
+        verified,
+      })
+    );
+    expect(paidModelRequestAdmission(results)).toEqual({ changed: false, row: null });
+    expect(await readPaidModelRequest(db, UUID_1)).toMatchObject({ state: 'selecting' });
+  });
+
+  it('refuses platform admission at the spend cap after selection', async () => {
+    const run = await caseRun(db);
+    await db.batch(platformCoverageStatements(db, { key: key() }));
+    const verified = await selectModelRequest(db, {
+      generation: run.generation,
+      modelRequestId: UUID_1,
+      platformOrganizationId: 'org-benchmark',
+    });
+    expect(verified).toMatchObject({ state: 'selecting', platform_covered: 1 });
+    const prior = seedExecutedModelRequest(sqlite, { generation: run.generation });
+    seedModelRequestUsage(sqlite, prior, CASE_INFERENCE_MAX_SPEND_MICRODOLLARS, {
+      generation: run.generation,
+    });
+    const results = await db.batch(
+      admitPaidModelRequestStatements(db, {
+        key: key(),
+        generation: run.generation,
+        runId: 'run-1',
+        modelRequestId: UUID_1,
+        assignmentId: ASSIGNMENT_1,
+        verified,
+      })
+    );
+    expect(paidModelRequestAdmission(results)).toEqual({ changed: false, row: null });
+    expect(await readPaidModelRequest(db, UUID_1)).toMatchObject({
+      state: 'selecting',
+      platform_covered: 1,
+    });
+  });
 });
 
 describe('usage receipts', () => {
@@ -985,7 +1181,7 @@ describe('usage receipts', () => {
     await claim(db, { runId: 'run-1', token: 'token-1' });
   });
 
-  it('records usage once per stored native usage id and totals it by recomputation', async () => {
+  it('records usage once per stored native usage id and totals it by delta', async () => {
     const run = await caseRun(db);
     const paid = await payModelRequest(db, {
       generation: run.generation,
@@ -1007,8 +1203,68 @@ describe('usage receipts', () => {
       generation: run.generation,
     });
     expect(usageOf(sqlite)).toHaveLength(1);
-    expect((await readPaidBenchmarkRequest(db, 'request-a'))?.charged_microdollars).toBe(40);
+    expect(await progressSpend(db, 'request-a')).toBe(40);
     expect(outbox(sqlite)).toHaveLength(0);
+  });
+
+  it('charges a used request receipt once without changing its lifecycle state', async () => {
+    const run = await caseRun(db);
+    const paid = await payModelRequest(db, {
+      generation: run.generation,
+      modelRequestId: UUID_1,
+    });
+    sqlite.prepare(`UPDATE paid_model_requests SET state = 'used' WHERE id = ?`).run(UUID_1);
+    await acceptUsage(db, {
+      assignmentId: paid.assignmentId,
+      usageId: USAGE_1,
+      owner: alice,
+      microdollars: 40,
+      generation: run.generation,
+    });
+    // The newly inserted receipt is charged once, while the lifecycle state transition
+    // keeps its original admitted -> completed semantics.
+    expect((await readPaidModelRequest(db, UUID_1))?.state).toBe('used');
+    expect(await progressSpend(db, 'request-a')).toBe(40);
+
+    await acceptUsage(db, {
+      assignmentId: paid.assignmentId,
+      usageId: USAGE_1,
+      owner: alice,
+      microdollars: 40,
+      generation: run.generation,
+    });
+    expect(await progressSpend(db, 'request-a')).toBe(40);
+  });
+
+  it('does not re-charge a historical used receipt that was already applied', async () => {
+    const run = await caseRun(db);
+    const paid = await payModelRequest(db, {
+      generation: run.generation,
+      modelRequestId: UUID_1,
+    });
+    sqlite.prepare(`UPDATE paid_model_requests SET state = 'used' WHERE id = ?`).run(UUID_1);
+    sqlite
+      .prepare(
+        `INSERT INTO paid_attempt_usage (
+          usage_id, model_request_id, request_id, engine_identity, model, variant, rep,
+          case_id, generation, owner_type, owner_id, microdollars, platform_covered, created_at
+        ) VALUES (?, ?, 'request-a', ?, ?, '', 0, ?, ?, 'user', 'alice', 40, 0,
+          '2026-11-20T00:00:00.000Z')`
+      )
+      .run(USAGE_1, UUID_1, ENGINE, MODEL, CASE, run.generation);
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_requests SET charged_microdollars = 40 WHERE id = 'request-a'`
+      )
+      .run();
+    await acceptUsage(db, {
+      assignmentId: paid.assignmentId,
+      usageId: USAGE_1,
+      owner: alice,
+      microdollars: 40,
+      generation: run.generation,
+    });
+    expect(await progressSpend(db, 'request-a')).toBe(40);
   });
 
   it('ignores a receipt whose native identity does not match the admission', async () => {
@@ -1042,7 +1298,7 @@ describe('usage receipts', () => {
       generation: run.generation,
     });
     expect(usageOf(sqlite)).toHaveLength(1);
-    expect((await readPaidBenchmarkRequest(db, 'request-a'))?.charged_microdollars).toBe(20);
+    expect(await progressSpend(db, 'request-a')).toBe(20);
   });
 
   it('counts a late receipt after the pool request paused', async () => {
@@ -1062,7 +1318,7 @@ describe('usage receipts', () => {
       generation: run.generation,
     });
     expect(usageOf(sqlite)).toHaveLength(1);
-    expect((await readPaidBenchmarkRequest(db, 'request-a'))?.charged_microdollars).toBe(30);
+    expect(await progressSpend(db, 'request-a')).toBe(30);
   });
 
   it('rejects a receipt for an assignment that was never admitted', async () => {
@@ -1510,7 +1766,7 @@ describe('payer rotation stress', () => {
         `INSERT INTO benchmark_profiles (
           router, model, variant, engine_identity, repetitions, status,
           requested_at, updated_at, platform_requested, user_requested
-        ) VALUES ('efficient', ?, '', ?, 1, 'unavailable',
+        ) VALUES ('efficient', ?, '', ?, 2, 'unavailable',
           '2026-11-20T00:00:00.000Z', '2026-11-20T00:00:00.000Z', 0, 1)`
       )
       .run(MODEL, ENGINE);
@@ -2188,7 +2444,7 @@ describe('settlement and cancellation', () => {
     // it writes no outbox row and never fabricates a charge.
     expect(await caseRun(db)).toMatchObject({ status: 'settled', result_usable: 1 });
     expect(usageOf(sqlite)).toHaveLength(1);
-    expect((await readPaidBenchmarkRequest(db, 'request-a'))?.charged_microdollars).toBe(75);
+    expect(await progressSpend(db, 'request-a')).toBe(75);
     expect(outbox(sqlite)).toHaveLength(0);
   });
 
@@ -2225,12 +2481,14 @@ describe('settlement and cancellation', () => {
     await enqueue(db, 'request-a');
     await claim(db, { runId: 'run-1', token: 'token-1' });
     const run = await caseRun(db);
+    const now = Date.parse('2026-11-20T12:00:00.000Z');
     await db.batch(
       cancelPaidCaseStatements(db, {
         key: key(),
         generation: { runId: 'run-1', token: 'token-1', generation: run.generation },
         reason: 'provider_error',
         transitionId: 'fail-1',
+        now,
       })
     );
     const cancellation = (
@@ -2243,8 +2501,170 @@ describe('settlement and cancellation', () => {
       executor_token: 'token-1',
       generation: run.generation,
       status: 'pending',
+      available_at: now,
+      created_at: now,
+      updated_at: now,
+      delivered_at: null,
     });
-    expect(await claimPaidCaseCancellations(db, { limit: 10 })).toHaveLength(1);
+    const pending = await listPendingPaidCancellations(db, now, 10);
+    expect(pending).toHaveLength(1);
+    expect(pending[0]).toMatchObject({
+      case_id: CASE,
+      executor_run_id: 'run-1',
+      executor_token: 'token-1',
+      attempts: 0,
+    });
+  });
+
+  it('queues cancellation intents with integer epoch-millisecond timestamps', async () => {
+    await seedRequest(db, 'request-a', alice);
+    await enqueue(db, 'request-a');
+    await claim(db, { runId: 'run-1', token: 'token-1' });
+    const run = await caseRun(db);
+    sqlite
+      .prepare(`UPDATE benchmark_case_runs SET status = 'cancelled' WHERE case_id = ?`)
+      .run(CASE);
+    const now = Date.parse('2026-11-20T12:00:00.000Z');
+    await db.batch(
+      queuePaidCancellationIntentStatements(
+        db,
+        [
+          {
+            key: key(),
+            generation: { runId: 'run-1', token: 'token-1', generation: run.generation },
+          },
+        ],
+        now
+      )
+    );
+    const row = sqlite.prepare(`SELECT * FROM paid_benchmark_cancellations`).get() as Record<
+      string,
+      unknown
+    >;
+    expect(row).toMatchObject({
+      status: 'pending',
+      attempts: 0,
+      available_at: now,
+      created_at: now,
+      updated_at: now,
+      delivered_at: null,
+    });
+    expect(Number.isInteger(row.available_at)).toBe(true);
+    expect(Number.isInteger(row.created_at)).toBe(true);
+    expect(Number.isInteger(row.updated_at)).toBe(true);
+  });
+
+  it('delivers only pending cancellation intents and records the outcome', async () => {
+    await seedRequest(db, 'request-a', alice);
+    await enqueue(db, 'request-a');
+    await claim(db, { runId: 'run-1', token: 'token-1' });
+    const run = await caseRun(db);
+    const queuedAt = Date.parse('2026-11-20T12:00:00.000Z');
+    await db.batch(
+      cancelPaidCaseStatements(db, {
+        key: key(),
+        generation: { runId: 'run-1', token: 'token-1', generation: run.generation },
+        reason: 'provider_error',
+        transitionId: 'fail-1',
+        now: queuedAt,
+      })
+    );
+    const [intent] = await listPendingPaidCancellations(db, queuedAt, 10);
+    if (!intent) throw new Error('expected a pending cancellation intent');
+
+    const deliveredAt = queuedAt + 5_000;
+    await markPaidCancellationDelivered(db, intent, 'nothing_live', deliveredAt);
+    const delivered = sqlite.prepare(`SELECT * FROM paid_benchmark_cancellations`).get() as Record<
+      string,
+      unknown
+    >;
+    expect(delivered).toMatchObject({
+      status: 'delivered',
+      delivered_at: deliveredAt,
+      updated_at: deliveredAt,
+      last_error: 'nothing_live',
+    });
+    expect(Number.isInteger(delivered.delivered_at)).toBe(true);
+    expect(Number.isInteger(delivered.updated_at)).toBe(true);
+    expect(await listPendingPaidCancellations(db, deliveredAt + 10_000, 10)).toEqual([]);
+
+    // A delivery retirement only applies to pending rows; a delivered row keeps its outcome.
+    await markPaidCancellationDelivered(db, intent, 'abandoned: late', deliveredAt + 1_000);
+    const unchanged = sqlite.prepare(`SELECT * FROM paid_benchmark_cancellations`).get() as Record<
+      string,
+      unknown
+    >;
+    expect(unchanged).toMatchObject({
+      status: 'delivered',
+      delivered_at: deliveredAt,
+      updated_at: deliveredAt,
+      last_error: 'nothing_live',
+    });
+  });
+
+  it('defers pending cancellations with bounded exponential backoff', async () => {
+    await seedRequest(db, 'request-a', alice);
+    await enqueue(db, 'request-a');
+    await claim(db, { runId: 'run-1', token: 'token-1' });
+    const run = await caseRun(db);
+    const queuedAt = Date.parse('2026-11-20T12:00:00.000Z');
+    await db.batch(
+      cancelPaidCaseStatements(db, {
+        key: key(),
+        generation: { runId: 'run-1', token: 'token-1', generation: run.generation },
+        reason: 'provider_error',
+        transitionId: 'fail-1',
+        now: queuedAt,
+      })
+    );
+    const [intent] = await listPendingPaidCancellations(db, queuedAt, 10);
+    if (!intent) throw new Error('expected a pending cancellation intent');
+
+    const firstAt = queuedAt + 1_000;
+    await deferPaidCancellation(db, intent, 'container unreachable', firstAt);
+    let row = sqlite.prepare(`SELECT * FROM paid_benchmark_cancellations`).get() as Record<
+      string,
+      unknown
+    >;
+    expect(row).toMatchObject({
+      status: 'pending',
+      attempts: 1,
+      available_at: firstAt + 15_000,
+      updated_at: firstAt,
+      last_error: 'container unreachable',
+    });
+    expect(Number.isInteger(row.available_at)).toBe(true);
+    expect(Number.isInteger(row.updated_at)).toBe(true);
+    expect(await listPendingPaidCancellations(db, firstAt + 14_999, 10)).toEqual([]);
+    const retry = await listPendingPaidCancellations(db, firstAt + 15_000, 10);
+    expect(retry).toHaveLength(1);
+    expect(retry[0]?.attempts).toBe(1);
+
+    sqlite.prepare(`UPDATE paid_benchmark_cancellations SET attempts = 4`).run();
+    const fifthAt = firstAt + 100_000;
+    await deferPaidCancellation(db, { ...intent, attempts: 4 }, 'still unreachable', fifthAt);
+    row = sqlite.prepare(`SELECT * FROM paid_benchmark_cancellations`).get() as Record<
+      string,
+      unknown
+    >;
+    expect(row).toMatchObject({
+      attempts: 5,
+      available_at: fifthAt + 240_000,
+      updated_at: fifthAt,
+    });
+
+    sqlite.prepare(`UPDATE paid_benchmark_cancellations SET attempts = 5`).run();
+    const sixthAt = fifthAt + 300_000;
+    await deferPaidCancellation(db, { ...intent, attempts: 5 }, 'capped', sixthAt);
+    row = sqlite.prepare(`SELECT * FROM paid_benchmark_cancellations`).get() as Record<
+      string,
+      unknown
+    >;
+    expect(row).toMatchObject({
+      attempts: 6,
+      available_at: sixthAt + 240_000,
+      updated_at: sixthAt,
+    });
   });
 
   it('cancels a case only when its last voluntary payer leaves', async () => {
@@ -2389,6 +2809,93 @@ describe('staging reuse and paused reopen', () => {
       .prepare(`SELECT status FROM paid_benchmark_request_cases WHERE request_id = 'request-a'`)
       .get() as Record<string, unknown>;
     expect(row).toEqual({ status: 'queued' });
+  });
+
+  it('reuses a draw invalidated only for another repetition count', async () => {
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_runs (
+          id, kind, status, started_at, min_accuracy, switch_cost_factor,
+          max_concurrency, engine_identity, repetitions, purpose, measurement_revision
+        ) VALUES ('source-run', 'decider', 'completed', '2026-01-01T00:00:00.000Z', 0.7, 0.5, 4,
+          ?, 1, 'platform', 3)`
+      )
+      .run(ENGINE);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_case_runs (
+          engine_identity, model, variant, rep, case_id, status, generation,
+          platform_covered, result_usable, created_at, updated_at, settled_at
+        ) VALUES (?, ?, '', 0, 'case-1', 'settled', 1, 0, 1, 'x', 'x', 'x')`
+      )
+      .run(ENGINE, MODEL);
+    sqlite
+      .prepare(
+        `INSERT INTO case_results (
+          run_id, model, variant, case_id, score, latency_ms, exit_code, rep,
+          prompt_revision, error, timed_out
+        ) VALUES ('source-run', ?, '', 'case-1', 1, 10, 0, 0, 3, NULL, 0)`
+      )
+      .run(MODEL);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles (
+          router, model, variant, engine_identity, repetitions, status,
+          requested_at, updated_at, invalidated_at, platform_requested, user_requested
+        ) VALUES ('efficient', ?, '', ?, 2, 'pending', '2026-11-20T00:00:00.000Z',
+          '2026-11-20T00:00:00.000Z', '2026-06-01T00:00:00.000Z', 1, 0)`
+      )
+      .run(MODEL, ENGINE);
+    await seedRequest(db, 'request-a', alice);
+    await db.batch(
+      enqueuePaidCaseBatchStatements(db, {
+        requestId: 'request-a',
+        cases: [stageKey(CASE)],
+        eligibility: {
+          router: 'efficient',
+          engineIdentity: ENGINE,
+          minimumRevisions: { [CASE]: 1 },
+        },
+      })
+    );
+    const row = sqlite
+      .prepare(`SELECT status FROM paid_benchmark_request_cases WHERE request_id = 'request-a'`)
+      .get() as Record<string, unknown>;
+    expect(row).toEqual({ status: 'reused' });
+  });
+
+  it('reuses a usable stored draw when eligibility is omitted', async () => {
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_runs (
+          id, kind, status, started_at, min_accuracy, switch_cost_factor,
+          max_concurrency, engine_identity, repetitions, purpose, measurement_revision
+        ) VALUES ('source-run', 'decider', 'completed', '2026-01-01T00:00:00.000Z', 0.7, 0.5, 4,
+          ?, 1, 'platform', 3)`
+      )
+      .run(ENGINE);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_case_runs (
+          engine_identity, model, variant, rep, case_id, status, generation,
+          platform_covered, result_usable, created_at, updated_at, settled_at
+        ) VALUES (?, ?, '', 0, 'case-1', 'settled', 1, 0, 1, 'x', 'x', 'x')`
+      )
+      .run(ENGINE, MODEL);
+    sqlite
+      .prepare(
+        `INSERT INTO case_results (
+          run_id, model, variant, case_id, score, latency_ms, exit_code, rep,
+          prompt_revision, error, timed_out
+        ) VALUES ('source-run', ?, '', 'case-1', 1, 10, 0, 0, 3, NULL, 0)`
+      )
+      .run(MODEL);
+    await seedRequest(db, 'request-a', alice);
+    await db.batch(enqueuePaidCaseStatements(db, { key: stageKey(CASE), requestId: 'request-a' }));
+    const row = sqlite
+      .prepare(`SELECT status FROM paid_benchmark_request_cases WHERE request_id = 'request-a'`)
+      .get() as Record<string, unknown>;
+    expect(row).toEqual({ status: 'reused' });
   });
 
   it('still reuses an older compatible draw above the revision floor', async () => {
@@ -2699,7 +3206,7 @@ describe('platform coverage', () => {
       state: 'completed',
     });
     // The latch applies to future requests of the pair, not to this accepted row.
-    expect((await readPaidBenchmarkRequest(db, 'request-a'))?.charged_microdollars).toBe(20);
+    expect(await progressSpend(db, 'request-a')).toBe(20);
   });
 
   it('cannot cover a case that already settled', async () => {
@@ -2836,18 +3343,35 @@ describe('platform membership latch ordering', () => {
   let sqlite: DatabaseSync;
   let db: D1Database;
 
-  function seedProfile(platformRequested: number, repetitions = 1) {
+  function seedProfile(
+    platformRequested: number,
+    repetitions = 1,
+    options: { status?: string; requestedAt?: string; runId?: string | null } = {}
+  ) {
+    const status = options.status ?? 'pending';
+    const runId =
+      options.runId !== undefined ? options.runId : status === 'ready' ? 'run-measured' : null;
     sqlite
       .prepare(
         `INSERT INTO benchmark_profiles (
-          router, model, variant, engine_identity, repetitions, status,
+          router, model, variant, engine_identity, repetitions, status, run_id,
           requested_at, updated_at, platform_requested, user_requested
-        ) VALUES ('efficient', ?, '', ?, ?, 'pending',
-          '2026-11-20T00:00:00.000Z', '2026-11-20T00:00:00.000Z', ?, 0)
+        ) VALUES ('efficient', ?, '', ?, ?, ?, ?,
+          ?, '2026-11-20T00:00:00.000Z', ?, 0)
         ON CONFLICT (router, model, variant, engine_identity, repetitions)
-        DO UPDATE SET platform_requested = excluded.platform_requested`
+        DO UPDATE SET platform_requested = excluded.platform_requested,
+          status = excluded.status, run_id = excluded.run_id,
+          requested_at = excluded.requested_at`
       )
-      .run(MODEL, ENGINE, repetitions, platformRequested);
+      .run(
+        MODEL,
+        ENGINE,
+        repetitions,
+        status,
+        runId,
+        options.requestedAt ?? '2026-11-20T00:00:00.000Z',
+        platformRequested
+      );
   }
 
   beforeEach(async () => {
@@ -2913,6 +3437,44 @@ describe('platform membership latch ordering', () => {
     seedProfile(1);
     await db.batch(latch(db));
     seedProfile(0);
+    await db.batch(latch(db));
+    expect(await caseRun(db)).toMatchObject({ platform_covered: 1 });
+  });
+
+  it('does not latch a parked or pre-cutover non-ready platform row', async () => {
+    sqlite
+      .prepare(
+        "INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, '2026-11-01T00:00:00.000Z')"
+      )
+      .run();
+    seedProfile(1, 1, { requestedAt: PARKED_REQUESTED_AT });
+    await db.batch(latch(db));
+    expect(await caseRun(db)).toMatchObject({ platform_covered: 0 });
+
+    seedProfile(1, 1, { status: 'ready', requestedAt: PARKED_REQUESTED_AT });
+    await db.batch(latch(db));
+    expect(await caseRun(db)).toMatchObject({ platform_covered: 0 });
+
+    seedProfile(1, 1, { status: 'ready', requestedAt: '2026-10-15T00:00:00.000Z', runId: null });
+    await db.batch(latch(db));
+    expect(await caseRun(db)).toMatchObject({ platform_covered: 0 });
+
+    seedProfile(1, 1, { requestedAt: '2026-10-15T00:00:00.000Z' });
+    await db.batch(latch(db));
+    expect(await caseRun(db)).toMatchObject({ platform_covered: 0 });
+
+    seedProfile(1, 1, { requestedAt: '2026-11-15T00:00:00.000Z' });
+    await db.batch(latch(db));
+    expect(await caseRun(db)).toMatchObject({ platform_covered: 1 });
+  });
+
+  it('latches a ready platform row requested before the cutover', async () => {
+    sqlite
+      .prepare(
+        "INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, '2026-11-01T00:00:00.000Z')"
+      )
+      .run();
+    seedProfile(1, 1, { status: 'ready', requestedAt: '2026-10-15T00:00:00.000Z' });
     await db.batch(latch(db));
     expect(await caseRun(db)).toMatchObject({ platform_covered: 1 });
   });
@@ -3000,6 +3562,34 @@ describe('request lifecycle', () => {
     if (progress.status !== 'paused') throw new Error('expected paused progress');
     expect(progress.cases).toHaveLength(1);
     expect(progress.pausedModels).toEqual([MODEL, 'zzz/later-model']);
+  });
+
+  it('reads paused models in the same snapshot round trip without leaking another request', async () => {
+    await seedRequest(db, 'request-b', bob);
+    await db.batch(
+      enqueuePaidCaseStatements(db, {
+        key: { ...key(), model: 'only/other-request' },
+        requestId: 'request-b',
+      })
+    );
+    await db.batch(activatePaidBenchmarkRequestStatements(db, { requestId: 'request-b' }));
+    await db.batch(
+      pausePaidBenchmarkRequestStatements(db, { requestId: 'request-b', reason: 'owner' })
+    );
+    await seedRequest(db, 'request-a', alice);
+    await enqueue(db, 'request-a');
+    await db.batch(
+      pausePaidBenchmarkRequestStatements(db, { requestId: 'request-a', reason: 'no_funds' })
+    );
+
+    let roundTrips = 0;
+    const counted = sqliteD1(sqlite, () => {
+      roundTrips++;
+    });
+    const progress = await readPaidBenchmarkProgress(counted, { requestId: 'request-a' });
+    if (progress.status !== 'paused') throw new Error('expected paused progress');
+    expect(progress.pausedModels).toEqual([MODEL]);
+    expect(roundTrips).toBe(1);
   });
 
   it("does not leak another request's paused models", async () => {
@@ -3123,6 +3713,144 @@ describe('request lifecycle', () => {
       })
     );
     expect(await readPaidBenchmarkRequest(db, 'request-again')).toBeNull();
+  });
+
+  it('bounds unstarted quotes per pool and per owner', async () => {
+    const at = Date.now();
+    const addQuote = (id: string, routerId: string, now: number) =>
+      createPaidBenchmarkQuote(db, {
+        id,
+        owner: alice,
+        router: 'efficient',
+        routerId,
+        poolVersion: 'v1',
+        engineIdentity: ENGINE,
+        context: '{}',
+        plan: '{}',
+        estimateMicrodollars: 100,
+        maximumMicrodollars: 100,
+        planCases: 0,
+        expiresAt: new Date(now + 600_000).toISOString(),
+        now,
+      });
+
+    // Same-pool quotes share one timestamp: the new quote is still preserved and only the
+    // newest other unstarted quote survives.
+    for (const id of ['pool-z0', 'pool-z1', 'pool-z2', 'pool-z3'])
+      await addQuote(id, 'router-pool', at);
+    await addQuote('pool-a-new', 'router-pool', at);
+    const poolIds = (
+      sqlite.prepare('SELECT id FROM paid_benchmark_quotes ORDER BY id').all() as { id: string }[]
+    ).map(row => row.id);
+    expect(poolIds).toEqual(['pool-a-new', 'pool-z3']);
+
+    // Across distinct pools, one owner retains only its ten newest unstarted quotes.
+    for (let index = 0; index < 12; index += 1)
+      await addQuote(
+        `owner-${String(index).padStart(2, '0')}`,
+        `router-${index}`,
+        at + 1_000 + index * 1_000
+      );
+    const ownerIds = (
+      sqlite.prepare('SELECT id FROM paid_benchmark_quotes ORDER BY id').all() as { id: string }[]
+    ).map(row => row.id);
+    expect(ownerIds).toEqual(
+      Array.from({ length: 10 }, (_, index) => `owner-${String(index + 2).padStart(2, '0')}`)
+    );
+  });
+
+  it('preserves started quotes while pruning or reaping expired unstarted quotes', async () => {
+    const now = Date.now();
+    const addQuote = (id: string, owner: PaidCreditOwner, routerId: string, at: number) =>
+      createPaidBenchmarkQuote(db, {
+        id,
+        owner,
+        router: 'efficient',
+        routerId,
+        poolVersion: 'v1',
+        engineIdentity: ENGINE,
+        context: '{}',
+        plan: '{}',
+        estimateMicrodollars: 100,
+        maximumMicrodollars: 100,
+        planCases: 0,
+        expiresAt: new Date(at + 600_000).toISOString(),
+        now: at,
+      });
+
+    await addQuote('quote-started', alice, 'router-pool', now);
+    await db.batch(
+      startPaidBenchmarkRequestStatements(db, {
+        quoteId: 'quote-started',
+        requestId: 'request-started',
+        actorUserId: 'actor-1',
+        now,
+      })
+    );
+    await addQuote('quote-expired-alice', alice, 'router-expired', now);
+    await addQuote('quote-live-alice', alice, 'router-live', now);
+    await addQuote('quote-expired-bob', bob, 'router-bob', now);
+    const expired = new Date(now - 1_000).toISOString();
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_quotes SET expires_at = ?
+        WHERE id IN ('quote-started', 'quote-expired-alice', 'quote-expired-bob')`
+      )
+      .run(expired);
+
+    for (let index = 0; index < 4; index += 1)
+      await addQuote(`quote-new-${index}`, alice, 'router-pool', now + 1_000 + index);
+
+    const ids = (
+      sqlite.prepare('SELECT id FROM paid_benchmark_quotes ORDER BY id').all() as { id: string }[]
+    ).map(row => row.id);
+    expect(ids).toEqual([
+      'quote-expired-bob',
+      'quote-live-alice',
+      'quote-new-2',
+      'quote-new-3',
+      'quote-started',
+    ]);
+    expect(
+      sqlite
+        .prepare('SELECT started_request_id FROM paid_benchmark_quotes WHERE id = ?')
+        .get('quote-started')
+    ).toEqual({ started_request_id: 'request-started' });
+  });
+
+  it('reaps expired unstarted quotes via the partial expiry index', async () => {
+    const now = Date.now();
+    const expired = new Date(now - 60_000).toISOString();
+    const live = new Date(now + 600_000).toISOString();
+    const insert = sqlite.prepare(
+      `INSERT INTO paid_benchmark_quotes (
+        id, owner_type, owner_id, organization_id, router, router_id, pool_version,
+        engine_identity, context, plan, estimate_microdollars, maximum_microdollars,
+        plan_cases, expires_at, started_request_id, created_at, updated_at
+      ) VALUES (?, 'user', ?, NULL, 'efficient', ?, 'v1', ?, '{}', '{}', 100, 100, 0, ?, ?, ?, ?)`
+    );
+    insert.run('quote-expired', 'user-1', 'router-1', ENGINE, expired, null, expired, expired);
+    insert.run('quote-live', 'user-1', 'router-2', ENGINE, live, null, live, live);
+
+    const plan = sqlite
+      .prepare(
+        `EXPLAIN QUERY PLAN
+        SELECT id FROM paid_benchmark_quotes
+        WHERE expires_at <= ? AND started_request_id IS NULL LIMIT ?`
+      )
+      .all(expired, 500) as { detail: string }[];
+    expect(
+      plan.some(row => row.detail.includes('IX_paid_benchmark_quotes_expires_unstarted'))
+    ).toBe(true);
+
+    expect(await deleteExpiredPaidBenchmarkQuotes(db, { before: now, limit: 500 })).toBe(1);
+    expect(
+      (
+        sqlite.prepare('SELECT id FROM paid_benchmark_quotes ORDER BY id').all() as {
+          id: string;
+        }[]
+      ).map(row => row.id)
+    ).toEqual(['quote-live']);
   });
 });
 
@@ -3264,7 +3992,19 @@ describe('coverage generation participation', () => {
         transitionId: `stop-${requestId}`,
       })
     );
-    await markPaidCaseCancellationDelivered(db, { key: key(), generation });
+    await markPaidCancellationDelivered(db, {
+      engine_identity: ENGINE,
+      model: MODEL,
+      variant: '',
+      rep: 0,
+      case_id: CASE,
+      generation,
+      executor_run_id: 'run-1',
+      executor_token: 'token-1',
+      attempts: 0,
+      slot: 1,
+      attempt_started_at: null,
+    });
   }
 
   it("never reports a reclaimed generation's Kilo cover on the old paused request", async () => {
@@ -3713,5 +4453,593 @@ describe('pins outbox retry', () => {
 
     await markPaidBillingOutboxDelivered(db, { ids: [pins.id] });
     expect(await claimPaidBillingOutbox(db, { limit: 10 })).toEqual([]);
+  });
+});
+
+describe('unreconciled serving-pair refusal', () => {
+  let sqlite: DatabaseSync;
+  let db: D1Database;
+
+  beforeEach(() => {
+    sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    db = sqliteD1(sqlite);
+  });
+
+  it('uses the shared guarded failure and keeps a preparing sibling request alive', async () => {
+    await seedRequest(db, 'request-a', alice);
+    await seedRequest(db, 'request-b', bob);
+    const at = '2026-01-01T00:00:00.000Z';
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_requests
+        SET status = 'active', pause_reason = 'funding', failure_retryable = 0
+        WHERE id = 'request-a'`
+      )
+      .run();
+    sqlite
+      .prepare(`UPDATE paid_benchmark_requests SET status = 'preparing' WHERE id = 'request-b'`)
+      .run();
+    for (const requestId of ['request-a', 'request-b'])
+      sqlite
+        .prepare(
+          `INSERT INTO paid_benchmark_request_cases (
+            request_id, engine_identity, model, variant, rep, case_id, status, updated_at
+          ) VALUES (?, ?, ?, '', 0, ?, 'queued', ?)`
+        )
+        .run(requestId, ENGINE, MODEL, CASE, at);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_case_runs (
+          engine_identity, model, variant, rep, case_id, status, generation,
+          executor_run_id, executor_token, platform_covered, created_at, updated_at
+        ) VALUES (?, ?, '', 0, ?, 'running', 1, 'run-1', 'token-1', 0, ?, ?)`
+      )
+      .run(ENGINE, MODEL, CASE, at, at);
+
+    await db.batch(
+      failUnreconciledServingPairStatements(db, {
+        requestId: 'request-a',
+        pairs: [{ model: MODEL, variant: '' }],
+        router: 'efficient',
+        engineIdentity: ENGINE,
+        repetitions: 1,
+        now: Date.parse(at),
+      })
+    );
+
+    expect(
+      sqlite
+        .prepare(
+          'SELECT status, pause_reason, failure_retryable FROM paid_benchmark_requests WHERE id = ?'
+        )
+        .get('request-a')
+    ).toEqual({ status: 'failed', pause_reason: null, failure_retryable: 1 });
+    expect(
+      sqlite
+        .prepare(
+          `SELECT status FROM benchmark_case_runs
+          WHERE engine_identity = ? AND model = ? AND variant = '' AND rep = 0 AND case_id = ?`
+        )
+        .get(ENGINE, MODEL, CASE)
+    ).toEqual({ status: 'running' });
+    expect(
+      sqlite
+        .prepare(
+          `SELECT status FROM paid_benchmark_request_cases
+          WHERE request_id = 'request-a' AND engine_identity = ? AND model = ? AND case_id = ?`
+        )
+        .get(ENGINE, MODEL, CASE)
+    ).toEqual({ status: 'failed' });
+  });
+});
+
+describe('canonical spend and live case status', () => {
+  let sqlite: DatabaseSync;
+  let db: D1Database;
+
+  beforeEach(async () => {
+    sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    db = sqliteD1(sqlite);
+    seedRun(sqlite, 'run-1');
+    seedChunk(sqlite, { chunkId: 'chunk-1', runId: 'run-1', token: 'token-1', slot: 1 });
+    await seedRequest(db, 'request-a', alice);
+    await enqueue(db, 'request-a');
+    await claim(db, { runId: 'run-1', token: 'token-1' });
+  });
+
+  it('derives progress spend from canonical receipts despite drifted mirrors', async () => {
+    const run = await caseRun(db);
+    const paid = await payModelRequest(db, {
+      generation: run.generation,
+      modelRequestId: UUID_1,
+    });
+    await acceptUsage(db, {
+      assignmentId: paid.assignmentId,
+      usageId: USAGE_1,
+      owner: alice,
+      microdollars: 40,
+      generation: run.generation,
+    });
+    // Drift both denormalized spend mirrors: neither may influence any reader.
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_requests SET charged_microdollars = 999 WHERE id = 'request-a'`
+      )
+      .run();
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_request_cases SET charged_microdollars = 777
+        WHERE request_id = 'request-a'`
+      )
+      .run();
+
+    const progress = await readPaidBenchmarkProgress(db, { requestId: 'request-a' });
+    if (progress.status === 'empty') throw new Error('expected progress');
+    expect(progress.chargedMicrodollars).toBe(40);
+    expect(progress.cases[0]?.chargedMicrodollars).toBe(40);
+  });
+
+  it('derives live running and terminal status from canonical runs while preserving closed rows', async () => {
+    const run = await caseRun(db);
+    // Claiming the canonical run never rewrote the display row: it is still queued.
+    expect(
+      sqlite
+        .prepare(`SELECT status FROM paid_benchmark_request_cases WHERE request_id = 'request-a'`)
+        .get()
+    ).toEqual({ status: 'queued' });
+
+    const running = await readPaidBenchmarkProgress(db, { requestId: 'request-a' });
+    if (running.status === 'empty') throw new Error('expected progress');
+    expect(running.status).toBe('active');
+    expect(running.counts.running).toBe(1);
+    expect(running.counts.queued).toBe(0);
+    expect(running.cases[0]?.status).toBe('running');
+
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs SET status = 'failed', failure_reason = 'provider down'
+        WHERE generation = ?`
+      )
+      .run(run.generation);
+    const failed = await readPaidBenchmarkProgress(db, { requestId: 'request-a' });
+    if (failed.status === 'empty') throw new Error('expected progress');
+    expect(failed.counts.failed).toBe(1);
+    expect(failed.counts.running).toBe(0);
+    expect(failed.cases[0]).toMatchObject({ status: 'failed', reason: 'provider down' });
+
+    // A closed request keeps its recorded queued row even while the canonical run is live.
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs SET status = 'running', failure_reason = NULL
+        WHERE generation = ?`
+      )
+      .run(run.generation);
+    sqlite
+      .prepare(`UPDATE paid_benchmark_requests SET status = 'completed' WHERE id = 'request-a'`)
+      .run();
+    const closed = await readPaidBenchmarkProgress(db, { requestId: 'request-a' });
+    if (closed.status === 'empty') throw new Error('expected progress');
+    expect(closed.status).toBe('completed');
+    expect(closed.counts.queued).toBe(1);
+    expect(closed.counts.running).toBe(0);
+    expect(closed.cases[0]?.status).toBe('queued');
+  });
+
+  it('derives active-request liveness from canonical runs despite stale mirrored rows', async () => {
+    const run = await caseRun(db);
+    expect(await readActiveRequestLiveness(db, 'request-a')).toEqual({
+      live: true,
+      usable: false,
+      backfillQueued: false,
+    });
+
+    // The mirror is still queued while its canonical run settled with a usable result, and no
+    // migration backfill row exists to repair it: raw status would report live=true/usable=false.
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs SET status = 'settled', result_usable = 1
+        WHERE generation = ?`
+      )
+      .run(run.generation);
+    expect(await readActiveRequestLiveness(db, 'request-a')).toEqual({
+      live: false,
+      usable: true,
+      backfillQueued: false,
+    });
+    const batch = await readActiveRequestLivenessBatch(db, ['request-a', 'request-missing']);
+    expect(batch.get('request-a')).toEqual({
+      live: false,
+      usable: true,
+      backfillQueued: false,
+    });
+    expect(batch.get('request-missing')).toEqual({
+      live: false,
+      usable: false,
+      backfillQueued: false,
+    });
+
+    // A recorded failed row is usable when its canonical run proves a usable result.
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_request_cases SET status = 'failed'
+        WHERE request_id = 'request-a'`
+      )
+      .run();
+    expect(await readActiveRequestLiveness(db, 'request-a')).toMatchObject({
+      live: false,
+      usable: true,
+    });
+    // A recorded failed row whose canonical run is unusable is neither live nor usable.
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs SET status = 'failed', result_usable = 0
+        WHERE generation = ?`
+      )
+      .run(run.generation);
+    expect(await readActiveRequestLiveness(db, 'request-a')).toMatchObject({
+      live: false,
+      usable: false,
+    });
+
+    // A queued mirror whose canonical run failed is no longer live even without backfill.
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_request_cases SET status = 'queued'
+        WHERE request_id = 'request-a'`
+      )
+      .run();
+    expect(await readActiveRequestLiveness(db, 'request-a')).toEqual({
+      live: false,
+      usable: false,
+      backfillQueued: false,
+    });
+  });
+
+  it('keeps active-request liveness scoped to canonical generations and recorded rows', async () => {
+    const run = await caseRun(db);
+
+    // A newer-generation mirror row never adopts an older run's settled status.
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_request_cases SET generation = ?
+        WHERE request_id = 'request-a'`
+      )
+      .run(run.generation + 1);
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs SET status = 'settled', result_usable = 1
+        WHERE generation = ?`
+      )
+      .run(run.generation);
+    expect(await readActiveRequestLiveness(db, 'request-a')).toEqual({
+      live: true,
+      usable: false,
+      backfillQueued: false,
+    });
+
+    // A missing canonical run leaves a queued mirror live and still allows the legacy queue.
+    sqlite.prepare(`DELETE FROM benchmark_case_runs WHERE generation = ?`).run(run.generation);
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_request_cases SET generation = ?
+        WHERE request_id = 'request-a'`
+      )
+      .run(run.generation);
+    sqlite
+      .prepare(`INSERT INTO paid_benchmark_display_backfill (request_id) VALUES ('request-a')`)
+      .run();
+    expect(await readActiveRequestLiveness(db, 'request-a')).toEqual({
+      live: true,
+      usable: false,
+      backfillQueued: true,
+    });
+
+    // A recorded done/reused row stays usable without a matching canonical run; a recorded
+    // paused row stays neither live nor usable.
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_request_cases SET status = 'done'
+        WHERE request_id = 'request-a'`
+      )
+      .run();
+    expect(await readActiveRequestLiveness(db, 'request-a')).toMatchObject({
+      live: false,
+      usable: true,
+    });
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_request_cases SET status = 'paused'
+        WHERE request_id = 'request-a'`
+      )
+      .run();
+    expect(await readActiveRequestLiveness(db, 'request-a')).toMatchObject({
+      live: false,
+      usable: false,
+    });
+  });
+
+  it('treats a late usable terminal run as done with no reason', async () => {
+    const run = await caseRun(db);
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs
+        SET status = 'failed', result_usable = 1, failure_reason = 'provider down'
+        WHERE generation = ?`
+      )
+      .run(run.generation);
+    const queued = await readPaidBenchmarkProgress(db, { requestId: 'request-a' });
+    if (queued.status === 'empty') throw new Error('expected progress');
+    expect(queued.counts).toMatchObject({ done: 1, failed: 0 });
+    expect(queued.cases[0]).toMatchObject({ status: 'done', reason: null });
+
+    // A recorded failed row is likewise promoted when the terminal run proves usable.
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_request_cases SET status = 'failed', reason = 'stale'
+        WHERE request_id = 'request-a'`
+      )
+      .run();
+    const promoted = await readPaidBenchmarkProgress(db, { requestId: 'request-a' });
+    if (promoted.status === 'empty') throw new Error('expected progress');
+    expect(promoted.counts).toMatchObject({ done: 1, failed: 0 });
+    expect(promoted.cases[0]).toMatchObject({ status: 'done', reason: null });
+  });
+
+  it('uses the fixed unusable reason when a settled run recorded no failure reason', async () => {
+    const run = await caseRun(db);
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs
+        SET status = 'settled', result_usable = 0, failure_reason = NULL
+        WHERE generation = ?`
+      )
+      .run(run.generation);
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_request_cases SET status = 'queued', reason = 'stale reason'
+        WHERE request_id = 'request-a'`
+      )
+      .run();
+    const failed = await readPaidBenchmarkProgress(db, { requestId: 'request-a' });
+    if (failed.status === 'empty') throw new Error('expected progress');
+    expect(failed.counts).toMatchObject({ done: 0, failed: 1 });
+    expect(failed.cases[0]).toMatchObject({
+      status: 'failed',
+      reason: PAID_CASE_UNUSABLE_REASON,
+    });
+  });
+
+  it('preserves a failed display row under a cancelled canonical run', async () => {
+    const run = await caseRun(db);
+    await db.batch(
+      terminalizeCaseGenerationStatements(db, {
+        key: key(),
+        generation: { runId: 'run-1', token: 'token-1', generation: run.generation },
+        reason: 'This case reached its per-generation inference limit.',
+        transitionId: 'limit-1',
+      })
+    );
+    const progress = await readPaidBenchmarkProgress(db, { requestId: 'request-a' });
+    if (progress.status === 'empty') throw new Error('expected progress');
+    expect(progress.counts).toMatchObject({ failed: 1, paused: 0 });
+    expect(progress.cases[0]).toMatchObject({
+      status: 'failed',
+      reason: 'This case reached its per-generation inference limit.',
+    });
+  });
+
+  it('keeps a cancelled run paused for a recorded paused display row', async () => {
+    const run = await caseRun(db);
+    await db.batch(
+      cancelPaidCaseStatements(db, {
+        key: key(),
+        generation: { runId: 'run-1', token: 'token-1', generation: run.generation },
+        reason: 'Platform run cancelled by an operator.',
+        transitionId: 'cancel-1',
+      })
+    );
+    const progress = await readPaidBenchmarkProgress(db, { requestId: 'request-a' });
+    if (progress.status === 'empty') throw new Error('expected progress');
+    expect(progress.counts).toMatchObject({ failed: 0, paused: 1 });
+    expect(progress.cases[0]).toMatchObject({
+      status: 'paused',
+      reason: 'Platform run cancelled by an operator.',
+    });
+  });
+
+  it('aligns paused-request and legacy-generation rows with canonical terminal runs', async () => {
+    const run = await caseRun(db);
+    sqlite
+      .prepare(`UPDATE paid_benchmark_requests SET status = 'paused' WHERE id = 'request-a'`)
+      .run();
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs
+        SET status = 'settled', result_usable = 0, failure_reason = NULL
+        WHERE generation = ?`
+      )
+      .run(run.generation);
+    const paused = await readPaidBenchmarkProgress(db, { requestId: 'request-a' });
+    if (paused.status === 'empty') throw new Error('expected progress');
+    expect(paused.counts).toMatchObject({ failed: 1, queued: 0, paused: 0 });
+    expect(paused.cases[0]).toMatchObject({
+      status: 'failed',
+      reason: PAID_CASE_UNUSABLE_REASON,
+    });
+
+    // A legacy null generation follows the canonical slot, as do older generations.
+    sqlite
+      .prepare(`UPDATE paid_benchmark_requests SET status = 'active' WHERE id = 'request-a'`)
+      .run();
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs SET status = 'failed', failure_reason = 'legacy failure'
+        WHERE generation = ?`
+      )
+      .run(run.generation);
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_request_cases SET generation = NULL
+        WHERE request_id = 'request-a'`
+      )
+      .run();
+    const legacy = await readPaidBenchmarkProgress(db, { requestId: 'request-a' });
+    if (legacy.status === 'empty') throw new Error('expected progress');
+    expect(legacy.cases[0]).toMatchObject({ status: 'failed', reason: 'legacy failure' });
+
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_request_cases SET generation = ?
+        WHERE request_id = 'request-a'`
+      )
+      .run(run.generation - 1);
+    sqlite
+      .prepare(
+        `UPDATE benchmark_case_runs SET failure_reason = 'older generation'
+        WHERE generation = ?`
+      )
+      .run(run.generation);
+    const older = await readPaidBenchmarkProgress(db, { requestId: 'request-a' });
+    if (older.status === 'empty') throw new Error('expected progress');
+    expect(older.cases[0]).toMatchObject({ status: 'failed', reason: 'older generation' });
+
+    // A row from a newer generation stays untouched.
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_request_cases SET generation = ?
+        WHERE request_id = 'request-a'`
+      )
+      .run(run.generation + 1);
+    const newer = await readPaidBenchmarkProgress(db, { requestId: 'request-a' });
+    if (newer.status === 'empty') throw new Error('expected progress');
+    expect(newer.counts).toMatchObject({ queued: 1, failed: 0 });
+    expect(newer.cases[0]?.status).toBe('queued');
+  });
+});
+
+describe('guarded request-case display transitions', () => {
+  let sqlite: DatabaseSync;
+  let db: D1Database;
+  const at = '2026-12-01T00:00:00.000Z';
+
+  beforeEach(() => {
+    sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    db = sqliteD1(sqlite);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_case_runs (engine_identity, model, variant, rep, case_id, status,
+          generation, executor_run_id, executor_token, platform_covered, result_usable,
+          created_at, updated_at)
+        VALUES (?, ?, '', 0, ?, 'running', 2, 'run-1', 'token-1', 0, 0, ?, ?)`
+      )
+      .run(ENGINE, MODEL, CASE, at, at);
+    const rows: Array<{
+      id: string;
+      requestStatus: string;
+      rowStatus: string;
+      generation: number | null;
+    }> = [
+      { id: 'req-recorded-done', requestStatus: 'active', rowStatus: 'done', generation: 1 },
+      { id: 'req-recorded-reused', requestStatus: 'active', rowStatus: 'reused', generation: 1 },
+      { id: 'req-newer', requestStatus: 'paused', rowStatus: 'queued', generation: 5 },
+      { id: 'req-frozen', requestStatus: 'completed', rowStatus: 'queued', generation: 1 },
+      { id: 'req-live', requestStatus: 'active', rowStatus: 'running', generation: 1 },
+      { id: 'req-legacy', requestStatus: 'paused', rowStatus: 'queued', generation: null },
+    ];
+    for (const row of rows) {
+      sqlite
+        .prepare(
+          `INSERT INTO paid_benchmark_requests (id, owner_type, owner_id, router, router_id,
+            pool_version, engine_identity, status, quote_id, estimate_microdollars,
+            maximum_microdollars, actor_user_id, context, created_at, updated_at)
+          VALUES (?, 'user', 'u', 'efficient', ?, 'v', ?, ?, 'q', 0, 0, 'u', '{}', ?, ?)`
+        )
+        .run(row.id, `router-${row.id}`, ENGINE, row.requestStatus, at, at);
+      sqlite
+        .prepare(
+          `INSERT INTO paid_benchmark_request_cases (request_id, engine_identity, model, variant,
+            rep, case_id, status, generation, covered_by_kilo, charged_microdollars, updated_at)
+          VALUES (?, ?, ?, '', 0, ?, ?, ?, 0, 0, ?)`
+        )
+        .run(row.id, ENGINE, MODEL, CASE, row.rowStatus, row.generation, at);
+    }
+  });
+
+  afterEach(() => sqlite.close());
+
+  function statuses() {
+    return Object.fromEntries(
+      (
+        sqlite
+          .prepare(
+            `SELECT request_id, status, reason FROM paid_benchmark_request_cases
+            ORDER BY request_id`
+          )
+          .all() as Array<{ request_id: string; status: string; reason: string | null }>
+      ).map(row => [row.request_id, row] as const)
+    );
+  }
+
+  it('cancel moves only live rows of live requests at or below the canonical generation', async () => {
+    await db.batch(
+      cancelPaidCaseStatements(db, {
+        key: key(),
+        generation: { runId: 'run-1', token: 'token-1', generation: 2 },
+        reason: 'cancelled',
+        transitionId: 'transition-cancel',
+        now: Date.parse(at),
+      })
+    );
+    expect(statuses()).toMatchObject({
+      'req-recorded-done': { status: 'done' },
+      'req-recorded-reused': { status: 'reused' },
+      'req-newer': { status: 'queued' },
+      'req-frozen': { status: 'queued' },
+      'req-live': { status: 'paused', reason: 'cancelled' },
+      'req-legacy': { status: 'paused', reason: 'cancelled' },
+    });
+  });
+
+  it('terminalize moves only live rows of live requests at or below the canonical generation', async () => {
+    await db.batch(
+      terminalizeCaseGenerationStatements(db, {
+        key: key(),
+        generation: { runId: 'run-1', token: 'token-1', generation: 2 },
+        reason: 'limit reached',
+        transitionId: 'transition-limit',
+        now: Date.parse(at),
+      })
+    );
+    expect(statuses()).toMatchObject({
+      'req-recorded-done': { status: 'done' },
+      'req-recorded-reused': { status: 'reused' },
+      'req-newer': { status: 'queued' },
+      'req-frozen': { status: 'queued' },
+      'req-live': { status: 'failed', reason: 'limit reached' },
+      'req-legacy': { status: 'failed', reason: 'limit reached' },
+    });
+  });
+
+  it('unfunded pause moves only live rows of live requests at or below the canonical generation', async () => {
+    await db.batch(
+      pausePaidUnfundedCaseStatements(db, {
+        key: key(),
+        generation: { runId: 'run-1', token: 'token-1', generation: 2 },
+        funderRequestId: 'req-live',
+        transitionId: 'transition-no-funds',
+        now: Date.parse(at),
+      })
+    );
+    expect(statuses()).toMatchObject({
+      'req-recorded-done': { status: 'done' },
+      'req-recorded-reused': { status: 'reused' },
+      'req-newer': { status: 'queued' },
+      'req-frozen': { status: 'queued' },
+      'req-live': { status: 'paused', reason: 'no_funds' },
+      'req-legacy': { status: 'paused', reason: 'no_funds' },
+    });
   });
 });

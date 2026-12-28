@@ -20,7 +20,7 @@ import {
 import { ErrorCard } from '@/components/ErrorCard';
 import { LoadingCard } from '@/components/LoadingCard';
 import { AnimatedDollars } from './AnimatedDollars';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import {
   Edit,
   Check,
@@ -33,8 +33,8 @@ import {
   Clock,
 } from 'lucide-react';
 import {
+  useCanManageOrganizationBilling,
   useIsKiloAdmin,
-  useUserOrganizationRole,
 } from '@/components/organizations/OrganizationContext';
 import BuyOrganizationCreditsDialog from '@/components/payment/BuyOrganizationCreditsDialog';
 import { SeatsRequirementDialog } from '@/app/admin/components/OrganizationAdmin/SeatsRequirementDialog';
@@ -44,7 +44,6 @@ import { TrialEndDateDialog } from '@/app/admin/components/OrganizationAdmin/Tri
 import { OssSponsorshipDialog } from '@/app/admin/components/OrganizationAdmin/OssSponsorshipDialog';
 import { Badge } from '@/components/ui/badge';
 import Link from 'next/link';
-import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { hasVisibleText } from '@kilocode/app-shared/text';
 import { formatDollars, formatIsoDateTime_IsoOrderNoSeconds } from '@/lib/utils';
@@ -53,6 +52,8 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { useExpiringCredits } from './useExpiringCredits';
 import { useAdminOrganizationHierarchy } from '@/app/admin/api/organizations/hooks';
 import { OrganizationSalesDemoResetButton } from './OrganizationSalesDemoResetButton';
+import { isSalesDemoOrganizationSettings } from '@/lib/organizations/sales-demo-sort';
+import { OSS_TIER_CONFIG, isOssTier } from '@/lib/oss-sponsorship/constants';
 
 const formatDate = (dateString: string) => {
   return new Date(dateString).toLocaleDateString('en-US', {
@@ -63,19 +64,6 @@ const formatDate = (dateString: string) => {
     minute: '2-digit',
   });
 };
-
-// OSS Tier names: 1 = Premier, 2 = Growth, 3 = Seed
-const OSS_TIER_NAMES: Record<number, string> = {
-  1: 'Premier',
-  2: 'Growth',
-  3: 'Seed',
-};
-
-function useCanManageBilling() {
-  const isKiloAdmin = useIsKiloAdmin();
-  const orgRole = useUserOrganizationRole();
-  return isKiloAdmin || canManageOrganizationBilling(orgRole);
-}
 
 type InnerProps = {
   info: OrganizationWithMembersResponse;
@@ -122,40 +110,6 @@ function OrganizationHierarchySection({ parent }: OrganizationHierarchySectionPr
   );
 }
 
-export function ChildOrganizationsCard({ organizationId }: { organizationId: string }) {
-  const hierarchyQuery = useAdminOrganizationHierarchy(organizationId, true);
-  const childOrganizations = hierarchyQuery.data?.children ?? [];
-
-  if (childOrganizations.length === 0) {
-    return null;
-  }
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Child Organizations</CardTitle>
-        <CardDescription>
-          This organization is the parent of {childOrganizations.length} child organization
-          {childOrganizations.length === 1 ? '' : 's'}:
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        <div className="space-y-1.5">
-          {childOrganizations.map(childOrganization => (
-            <Link
-              key={childOrganization.id}
-              href={`/admin/organizations/${encodeURIComponent(childOrganization.id)}`}
-              className="hover:bg-surface-hover flex items-center justify-between gap-3 rounded-md py-1.5 text-sm transition-colors"
-            >
-              <span className="truncate font-medium">{childOrganization.name}</span>
-            </Link>
-          ))}
-        </div>
-      </CardContent>
-    </Card>
-  );
-}
-
 function Inner(props: InnerProps) {
   const { info, className, showAdminControls } = props;
   const {
@@ -169,6 +123,8 @@ function Inner(props: InnerProps) {
     auto_top_up_enabled,
   } = info;
 
+  const nameInputId = useId();
+  const domainInputId = useId();
   const [isEditing, setIsEditing] = useState(false);
   const [editedName, setEditedName] = useState(name);
   const [isEditingDomain, setIsEditingDomain] = useState(false);
@@ -187,7 +143,9 @@ function Inner(props: InnerProps) {
   const updateGitHubEgressEnabled = useUpdateGitHubEgressEnabled();
   const updateAllowNonSsoSignInMethods = useUpdateAllowNonSsoSignInMethods();
 
-  const expiringCreditGroups = useExpiringCredits(id);
+  const isKiloAdmin = useIsKiloAdmin();
+  const canManageBilling = useCanManageOrganizationBilling();
+  const expiringCreditGroups = useExpiringCredits(id, { enabled: canManageBilling });
 
   const handleSave = async () => {
     // The button is disabled for a name without visible characters, but the
@@ -211,6 +169,11 @@ function Inner(props: InnerProps) {
       // Reset to original name on error
       setEditedName(name);
     }
+  };
+
+  const handleStartEdit = () => {
+    setEditedName(name);
+    setIsEditing(true);
   };
 
   const handleCancel = () => {
@@ -254,6 +217,12 @@ function Inner(props: InnerProps) {
     }
   };
 
+  const handleStartDomainEdit = () => {
+    setEditedDomain(info.company_domain ?? '');
+    setDomainError(null);
+    setIsEditingDomain(true);
+  };
+
   const handleDomainCancel = () => {
     setEditedDomain(info.company_domain ?? '');
     setDomainError(null);
@@ -268,9 +237,7 @@ function Inner(props: InnerProps) {
     }
   };
 
-  const isKiloAdmin = useIsKiloAdmin();
   const isInAdminDashboard = isKiloAdmin && showAdminControls;
-  const canManageBilling = useCanManageBilling();
   const hierarchyQuery = useAdminOrganizationHierarchy(id, isInAdminDashboard);
 
   const handleSeatsRequirementEdit = () => {
@@ -341,7 +308,7 @@ function Inner(props: InnerProps) {
           {!showAdminControls && (
             <OrganizationSalesDemoResetButton
               organizationId={id}
-              isSalesDemo={info.settings.is_sales_demo === true}
+              isSalesDemo={isSalesDemoOrganizationSettings(info.settings)}
             />
           )}
         </div>
@@ -351,10 +318,16 @@ function Inner(props: InnerProps) {
           <OrganizationHierarchySection parent={hierarchyQuery.data.parent} />
         ) : null}
         <div>
-          <label className="text-muted-foreground text-sm font-medium">Name</label>
+          <label
+            htmlFor={isEditing ? nameInputId : undefined}
+            className="text-muted-foreground text-sm font-medium"
+          >
+            Name
+          </label>
           {isEditing ? (
             <div className="mt-1 flex items-center gap-2">
               <Input
+                id={nameInputId}
                 value={editedName}
                 onChange={e => setEditedName(e.target.value)}
                 onKeyDown={handleKeyDown}
@@ -368,6 +341,7 @@ function Inner(props: InnerProps) {
                 onClick={handleSave}
                 disabled={updateOrganizationName.isPending || !hasVisibleText(editedName)}
                 className="h-8 w-8 p-0"
+                aria-label="Save organization name"
               >
                 <Check className="h-4 w-4 text-green-400" />
               </Button>
@@ -377,6 +351,7 @@ function Inner(props: InnerProps) {
                 onClick={handleCancel}
                 disabled={updateOrganizationName.isPending}
                 className="h-8 w-8 p-0"
+                aria-label="Cancel organization name edit"
               >
                 <X className="h-4 w-4 text-red-400" />
               </Button>
@@ -386,9 +361,10 @@ function Inner(props: InnerProps) {
               <p className="text-lg font-semibold">{name}</p>
               {canManageBilling && (
                 <button
-                  onClick={() => setIsEditing(true)}
+                  onClick={handleStartEdit}
                   className="hover:bg-muted inline-flex cursor-pointer items-center gap-1 rounded p-1 transition-all duration-200 focus:outline-none"
                   title="Edit organization name"
+                  aria-label="Edit organization name"
                 >
                   <Edit className="text-muted-foreground hover:text-foreground h-4 w-4" />
                 </button>
@@ -397,11 +373,17 @@ function Inner(props: InnerProps) {
           )}
         </div>
         <div>
-          <label className="text-muted-foreground text-sm font-medium">Company Domain</label>
+          <label
+            htmlFor={isEditingDomain ? domainInputId : undefined}
+            className="text-muted-foreground text-sm font-medium"
+          >
+            Company Domain
+          </label>
           {isEditingDomain ? (
             <div className="mt-1">
               <div className="flex items-center gap-2">
                 <Input
+                  id={domainInputId}
                   value={editedDomain}
                   onChange={e => {
                     setEditedDomain(e.target.value);
@@ -419,6 +401,7 @@ function Inner(props: InnerProps) {
                   onClick={handleDomainSave}
                   disabled={updateCompanyDomain.isPending}
                   className="h-8 w-8 p-0"
+                  aria-label="Save company domain"
                 >
                   <Check className="h-4 w-4 text-green-400" />
                 </Button>
@@ -428,6 +411,7 @@ function Inner(props: InnerProps) {
                   onClick={handleDomainCancel}
                   disabled={updateCompanyDomain.isPending}
                   className="h-8 w-8 p-0"
+                  aria-label="Cancel company domain edit"
                 >
                   <X className="h-4 w-4 text-red-400" />
                 </Button>
@@ -443,9 +427,10 @@ function Inner(props: InnerProps) {
               </p>
               {canManageBilling && (
                 <button
-                  onClick={() => setIsEditingDomain(true)}
+                  onClick={handleStartDomainEdit}
                   className="hover:bg-muted inline-flex cursor-pointer items-center gap-1 rounded p-1 transition-all duration-200 focus:outline-none"
                   title="Edit company domain"
+                  aria-label="Edit company domain"
                 >
                   <Edit className="text-muted-foreground hover:text-foreground h-4 w-4" />
                 </button>
@@ -470,6 +455,7 @@ function Inner(props: InnerProps) {
                     <button
                       onClick={() => setIsSpendingAlertsModalOpen(true)}
                       className="hover:bg-muted inline-flex cursor-pointer items-center gap-1 rounded p-1 transition-all duration-200 focus:outline-none"
+                      aria-label="Configure Low Balance Alert"
                     >
                       <Bell className="text-muted-foreground hover:text-foreground h-4 w-4" />
                     </button>
@@ -531,6 +517,7 @@ function Inner(props: InnerProps) {
                   onClick={handleSeatsRequirementEdit}
                   className="hover:bg-muted inline-flex cursor-pointer items-center gap-1 rounded p-1 transition-all duration-200 focus:outline-none"
                   title="Edit seats requirement"
+                  aria-label="Edit seats requirement"
                 >
                   <Edit className="text-muted-foreground hover:text-foreground h-4 w-4" />
                 </button>
@@ -550,6 +537,7 @@ function Inner(props: InnerProps) {
                   onClick={handlePlanEdit}
                   className="hover:bg-muted inline-flex cursor-pointer items-center gap-1 rounded p-1 transition-all duration-200 focus:outline-none"
                   title="Edit plan"
+                  aria-label="Edit plan"
                 >
                   <Edit className="text-muted-foreground hover:text-foreground h-4 w-4" />
                 </button>
@@ -568,6 +556,7 @@ function Inner(props: InnerProps) {
                   disabled={updateSuppressTrialMessaging.isPending}
                   className="hover:bg-muted inline-flex cursor-pointer items-center gap-1 rounded p-1 transition-all duration-200 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
                   title="Toggle trial messaging suppression"
+                  aria-label="Toggle trial messaging suppression"
                 >
                   <Edit className="text-muted-foreground hover:text-foreground h-4 w-4" />
                 </button>
@@ -634,8 +623,9 @@ function Inner(props: InnerProps) {
                 {info.settings?.oss_sponsorship_tier ? (
                   <>
                     <Badge className="bg-green-500/20 text-green-400">
-                      {OSS_TIER_NAMES[info.settings.oss_sponsorship_tier] ||
-                        `Tier ${info.settings.oss_sponsorship_tier}`}
+                      {isOssTier(info.settings.oss_sponsorship_tier)
+                        ? OSS_TIER_CONFIG[info.settings.oss_sponsorship_tier].name
+                        : `Tier ${info.settings.oss_sponsorship_tier}`}
                     </Badge>
                     {info.settings.oss_monthly_credit_amount_microdollars !== null &&
                       info.settings.oss_monthly_credit_amount_microdollars !== undefined &&
@@ -656,6 +646,7 @@ function Inner(props: InnerProps) {
                       onClick={() => setOssSponsorshipDialogOpen(true)}
                       className="hover:bg-muted inline-flex cursor-pointer items-center gap-1 rounded p-1 transition-all duration-200 focus:outline-none"
                       title="Enable OSS sponsorship"
+                      aria-label="Enable OSS sponsorship"
                     >
                       <Plus className="text-muted-foreground hover:text-foreground h-4 w-4" />
                     </button>
@@ -681,6 +672,7 @@ function Inner(props: InnerProps) {
                   onClick={handleTrialEndDateEdit}
                   className="hover:bg-muted inline-flex cursor-pointer items-center gap-1 rounded p-1 transition-all duration-200 focus:outline-none"
                   title="Edit trial end date"
+                  aria-label="Edit trial end date"
                 >
                   <Edit className="text-muted-foreground hover:text-foreground h-4 w-4" />
                 </button>

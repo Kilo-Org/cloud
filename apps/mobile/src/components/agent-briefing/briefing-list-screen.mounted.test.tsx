@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { environmentManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createElement, type ElementType, type ReactElement } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 
@@ -13,7 +13,11 @@ const requests = vi.hoisted(() => ({
 const filters = vi.hoisted(() => ({ history: false }));
 const preferences = vi.hoisted(() => ({ enabled: false }));
 const network = vi.hoisted(() => ({ offline: false }));
+const routeFocus = vi.hoisted(() => ({ focused: true }));
 const queryKey = ['briefing-list'];
+// Mounted tests run without a DOM, so TanStack Query treats this project as a
+// server and never schedules refetch intervals unless a suite opts out.
+const isServerAtImport = environmentManager.isServer();
 
 vi.mock('@shopify/flash-list', () => ({
   FlashList: ({
@@ -76,6 +80,9 @@ vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
 vi.mock('@/lib/hooks/use-organizations-list', () => ({
   useOrganizationsList: () => ({ data: [] }),
 }));
+vi.mock('@/lib/navigation/route-focus', () => ({
+  useRouteFocused: () => routeFocus.focused,
+}));
 vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: { error: vi.fn() } }));
 // The pull's hook now announces under reduced motion through this adapter, whose
 // real module reaches `react-native`'s `AccessibilityInfo`; this suite stubs
@@ -85,6 +92,7 @@ vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     agentBriefing: {
       list: {
+        pathFilter: () => ({ queryKey }),
         infiniteQueryOptions: () => ({
           queryKey: ['briefing-list'],
           queryFn: requests.list,
@@ -121,19 +129,30 @@ function pressSettings(root: ReactTestInstance): void {
   });
 }
 
-function mountBriefings(reports: readonly unknown[]): TestRenderer.ReactTestRenderer {
+function createClient(): QueryClient {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
   client = queryClient;
+  return queryClient;
+}
+
+function screenElement(queryClient: QueryClient): ReactElement {
+  return createElement(
+    QueryClientProvider,
+    { client: queryClient },
+    createElement(BriefingListScreen)
+  );
+}
+
+function mountBriefings(reports: readonly unknown[]): TestRenderer.ReactTestRenderer {
+  const queryClient = createClient();
   queryClient.setQueryData(queryKey, {
     pages: [{ reports, nextCursor: null }],
     pageParams: [undefined],
   });
   act(() => {
-    renderer = TestRenderer.create(
-      createElement(QueryClientProvider, { client: queryClient }, createElement(BriefingListScreen))
-    );
+    renderer = TestRenderer.create(screenElement(queryClient));
   });
   const mounted = renderer;
   if (!mounted) {
@@ -147,14 +166,9 @@ function mountBriefings(reports: readonly unknown[]): TestRenderer.ReactTestRend
  * the read stays pending or fails.
  */
 function mountBriefingsLive(): TestRenderer.ReactTestRenderer {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
-  });
-  client = queryClient;
+  const queryClient = createClient();
   act(() => {
-    renderer = TestRenderer.create(
-      createElement(QueryClientProvider, { client: queryClient }, createElement(BriefingListScreen))
-    );
+    renderer = TestRenderer.create(screenElement(queryClient));
   });
   const mounted = renderer;
   if (!mounted) {
@@ -173,7 +187,50 @@ afterEach(() => {
   filters.history = false;
   preferences.enabled = false;
   network.offline = false;
+  routeFocus.focused = true;
+  if (vi.isFakeTimers()) {
+    vi.clearAllTimers();
+  }
   vi.useRealTimers();
+  environmentManager.setIsServer(() => isServerAtImport);
+});
+
+it('does not poll stale multi-page briefings and refreshes only page one on focus regain', async () => {
+  const queryClient = createClient();
+  queryClient.setQueryData(queryKey, {
+    pages: [
+      { reports: [report], nextCursor: 'cursor-2' },
+      { reports: [{ ...report, id: 'report-2' }], nextCursor: 'cursor-3' },
+      { reports: [{ ...report, id: 'report-3' }], nextCursor: null },
+    ],
+    pageParams: ['cursor-1', 'cursor-2', 'cursor-3'],
+  });
+  requests.list.mockResolvedValue({ reports: [report], nextCursor: null });
+  environmentManager.setIsServer(() => false);
+  vi.useFakeTimers();
+  act(() => {
+    renderer = TestRenderer.create(screenElement(queryClient));
+  });
+  // Covers polling and the initial focused mount, which must not fetch again.
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(120_000);
+  });
+  expect(requests.list).not.toHaveBeenCalled();
+
+  vi.clearAllTimers();
+  vi.useRealTimers();
+  environmentManager.setIsServer(() => isServerAtImport);
+  routeFocus.focused = false;
+  act(() => {
+    renderer?.update(screenElement(queryClient));
+  });
+  routeFocus.focused = true;
+  act(() => {
+    renderer?.update(screenElement(queryClient));
+  });
+  await vi.waitFor(() => {
+    expect(requests.list).toHaveBeenCalledTimes(1);
+  });
 });
 
 it('keeps background updates silent and shows progress only for a pull until it finishes', async () => {

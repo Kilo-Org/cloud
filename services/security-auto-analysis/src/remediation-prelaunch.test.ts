@@ -715,7 +715,10 @@ describe('remediation prelaunch claim recovery', () => {
 
       await expect(
         processRemediationAttempt({
-          env: { ...processEnv(cloudFetch), STS: { getBundle: vi.fn(), mintTokens } },
+          env: {
+            ...processEnv(cloudFetch),
+            STS: { getBundle: vi.fn(), mintTokens } as unknown as CloudflareEnv['STS'],
+          },
           attemptId: ATTEMPT_ID,
           dispatchId: 'dispatch-1',
         })
@@ -933,6 +936,37 @@ describe('remediation prelaunch claim recovery', () => {
       last_error_redacted: message,
     });
     expect(state.remediation()).toMatchObject({ status: 'failed', failure_code: failureCode });
+  });
+
+  it('launches when the initiate response omits status', async () => {
+    const state = createRecordingDb({
+      attempts: [launchAttemptRow()],
+      remediations: [{ id: REMEDIATION_ID, status: 'queued' }],
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(state.db as never);
+    vi.mocked(getSecurityFindingById).mockResolvedValue(eligibleFinding() as never);
+    const cloudFetch = vi.fn(async (request: Request) => {
+      if (request.url.endsWith('/prepareSession')) return prepareResponse();
+      if (request.url.endsWith('/initiateFromKilocodeSessionV2')) {
+        return Response.json({ result: { data: { executionId: 'execution-1' } } });
+      }
+      throw new Error(`unexpected Cloud Agent request: ${request.url}`);
+    });
+
+    await expect(
+      processRemediationAttempt({
+        env: processEnv(cloudFetch),
+        attemptId: ATTEMPT_ID,
+        dispatchId: 'dispatch-1',
+      })
+    ).resolves.toBe('launched');
+
+    expect(state.attempt()).toMatchObject({
+      status: 'running',
+      cloud_agent_session_id: 'prepared-session',
+      kilo_session_id: 'kilo-session',
+      execution_id: 'execution-1',
+    });
   });
 
   it('can requeue an owned running attempt after initiation fails', async () => {

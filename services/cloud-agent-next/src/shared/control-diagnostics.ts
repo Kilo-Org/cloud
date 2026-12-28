@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isSafeSandboxId } from './control-plane-credential.js';
 import {
   controlPlaneFailureReasonSchema,
   controlPlanePreparationStepSchema,
@@ -9,6 +10,7 @@ import {
   controlErrorCodes,
   worktreeDeletePayloadSchema,
 } from './sandbox-control-protocol.js';
+import { toolExecutionStatusSchema } from './tool-execution-status.js';
 
 export const OWNED_PROCESS_CLEANUP_UNREAPED = 'Owned process cleanup unreaped';
 export const CONTROL_LOG_MAX_BATCH_BYTES = 256 * 1024;
@@ -100,12 +102,112 @@ export type ControlDiagnosticReporter = (event: string, fields: ControlDiagnosti
 /** The four read outcomes of the quiet-drain background inventory record. */
 export const quietDrainInventoryStatuses = ['ok', 'timeout', 'error', 'unavailable'] as const;
 
-export const controlLogSandboxIdSchema = z.string().regex(/^[A-Za-z0-9._:-]{1,256}$/);
+/**
+ * The one workload phase/failure vocabulary. The diagnostic schema and the
+ * wrapper types derive from these lists so a value cannot be added to one and
+ * silently dropped by the other.
+ */
+export const workloadPhases = [
+  'probe',
+  'applied',
+  'protection',
+  'migration',
+  'oom',
+  'stats',
+  'rollback',
+  'failed',
+] as const;
+export type WorkloadPhase = (typeof workloadPhases)[number];
+
+export const workloadFailures = [
+  'flag_off',
+  'no_finite_limit',
+  'below_minimum',
+  'not_delegated',
+  'occupied',
+  'controller_unavailable',
+  'readback_mismatch',
+  'write_failed',
+  'oom_score_write_failed',
+  'unavailable',
+  'pid_changed',
+  'membership_unconfirmed',
+] as const;
+export type WorkloadFailure = (typeof workloadFailures)[number];
+
+/**
+ * The one workload limit-source vocabulary. The diagnostic schema and the
+ * wrapper budget logic derive from this list so a new source cannot be emitted
+ * by one and silently dropped by the other.
+ */
+export const workloadLimitSources = ['cgroup', 'explicit', 'meminfo'] as const;
+export type WorkloadLimitSource = (typeof workloadLimitSources)[number];
+
+/**
+ * The terminal `session.execution` phases. Both terminal retention/accounting
+ * and native stderr projection consult this list.
+ */
+export const terminalExecutionPhases = [
+  'deadline_expired',
+  'execution_failed',
+  'outcome_sending',
+  'outcome_sent',
+  'outcome_failed',
+  'abort_completed',
+  'abort_failed',
+] as const;
+
+export const controlLogSandboxIdSchema = z
+  .string()
+  .refine(isSafeSandboxId, { message: 'Invalid sandbox id' });
 export const controlLogAllocationIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 export const controlLogWrapperIdSchema = z.string().uuid();
 const identifier = z.string().regex(/^[A-Za-z0-9_:-]{1,128}$/);
 const count = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const milliseconds = z.number().min(0).max(Number.MAX_SAFE_INTEGER);
+/**
+ * The one workload statistics field set. The strict diagnostic schema spreads
+ * this fragment and the wrapper stats mapper types its input against it, so a
+ * renamed or added counter cannot be emitted by one side and stripped by the
+ * other.
+ */
+export const workloadStatsFieldsSchema = z.object({
+  oomKills: count.optional(),
+  oomGroupKills: count.optional(),
+  toolOomKills: count.optional(),
+  serverOomKills: count.optional(),
+  currentBytes: count.optional(),
+  peakBytes: count.optional(),
+  anonBytes: count.optional(),
+  fileBytes: count.optional(),
+  shmemBytes: count.optional(),
+  pressureSomeTotal: count.optional(),
+  pressureFullTotal: count.optional(),
+  pressureAvailable: z.boolean().optional(),
+  memoryMaxEvents: count.optional(),
+  memoryOomEvents: count.optional(),
+  cpuUsageUsec: count.optional(),
+  cpuThrottledUsec: count.optional(),
+  cpuThrottleCount: count.optional(),
+  ioReadBytes: count.optional(),
+  ioWriteBytes: count.optional(),
+  toolCurrentBytes: count.optional(),
+  toolPeakBytes: count.optional(),
+  toolAnonBytes: count.optional(),
+  toolFileBytes: count.optional(),
+  toolShmemBytes: count.optional(),
+  toolCpuUsageUsec: count.optional(),
+  toolIoReadBytes: count.optional(),
+  toolIoWriteBytes: count.optional(),
+  serverCurrentBytes: count.optional(),
+  serverPeakBytes: count.optional(),
+  serverAnonBytes: count.optional(),
+  serverFileBytes: count.optional(),
+  serverShmemBytes: count.optional(),
+  serverCpuUsageUsec: count.optional(),
+});
+export type WorkloadStatsFields = z.infer<typeof workloadStatsFieldsSchema>;
+
 const syncStatusSchema = z.enum(['idle', 'busy', 'retry', 'finalizing', 'other']);
 const sessionStatusSchema = z.enum(['completed', 'failed', 'cancelled']);
 const statusSchema = z.union([sessionStatusSchema, z.enum(quietDrainInventoryStatuses)]);
@@ -364,7 +466,7 @@ export const controlDiagnosticFieldsSchema = z
     messageId: identifier.optional(),
     attemptId: z.string().uuid().optional(),
     partId: identifier.optional(),
-    toolStatus: z.enum(['pending', 'running', 'completed', 'error']).optional(),
+    toolStatus: toolExecutionStatusSchema.optional(),
     probeStatus: z.enum(['found', 'missing', 'unavailable']).optional(),
     probeStage: z.enum(['pre_deadline', 'deadline']).optional(),
     outputBytes: count.optional(),
@@ -452,25 +554,8 @@ export const controlDiagnosticFieldsSchema = z
     statusQueryPending: z.boolean().optional(),
     questionQueryPending: z.boolean().optional(),
     permissionQueryPending: z.boolean().optional(),
-    workloadPhase: z
-      .enum(['probe', 'applied', 'protection', 'migration', 'oom', 'stats', 'rollback', 'failed'])
-      .optional(),
-    workloadFailure: z
-      .enum([
-        'flag_off',
-        'no_finite_limit',
-        'below_minimum',
-        'not_delegated',
-        'occupied',
-        'controller_unavailable',
-        'readback_mismatch',
-        'write_failed',
-        'oom_score_write_failed',
-        'unavailable',
-        'pid_changed',
-        'membership_unconfirmed',
-      ])
-      .optional(),
+    workloadPhase: z.enum(workloadPhases).optional(),
+    workloadFailure: z.enum(workloadFailures).optional(),
     containerLimitBytes: count.optional(),
     aggregateMaxBytes: count.optional(),
     toolsMaxBytes: count.optional(),
@@ -478,45 +563,13 @@ export const controlDiagnosticFieldsSchema = z
     appliedMaxBytes: count.optional(),
     readbackMaxBytes: count.optional(),
     serverMinBytes: count.optional(),
-    currentBytes: count.optional(),
-    peakBytes: count.optional(),
-    anonBytes: count.optional(),
-    fileBytes: count.optional(),
-    shmemBytes: count.optional(),
-    toolCurrentBytes: count.optional(),
-    toolPeakBytes: count.optional(),
-    serverCurrentBytes: count.optional(),
-    serverPeakBytes: count.optional(),
-    oomKills: count.optional(),
-    oomGroupKills: count.optional(),
-    toolOomKills: count.optional(),
-    serverOomKills: count.optional(),
+    ...workloadStatsFieldsSchema.shape,
     migratedCount: count.optional(),
     toolCount: count.optional(),
     serverCount: count.optional(),
-    pressureSomeTotal: count.optional(),
-    pressureFullTotal: count.optional(),
-    pressureAvailable: z.boolean().optional(),
-    memoryMaxEvents: count.optional(),
-    memoryOomEvents: count.optional(),
-    cpuUsageUsec: count.optional(),
-    cpuThrottledUsec: count.optional(),
-    cpuThrottleCount: count.optional(),
-    ioReadBytes: count.optional(),
-    ioWriteBytes: count.optional(),
-    toolCpuUsageUsec: count.optional(),
-    serverCpuUsageUsec: count.optional(),
-    toolIoReadBytes: count.optional(),
-    toolIoWriteBytes: count.optional(),
-    toolAnonBytes: count.optional(),
-    toolFileBytes: count.optional(),
-    toolShmemBytes: count.optional(),
-    serverAnonBytes: count.optional(),
-    serverFileBytes: count.optional(),
-    serverShmemBytes: count.optional(),
     cpuController: z.boolean().optional(),
     siblingProtection: z.boolean().optional(),
-    workloadLimitSource: z.enum(['cgroup', 'explicit', 'meminfo']).optional(),
+    workloadLimitSource: z.enum(workloadLimitSources).optional(),
   })
   .strict();
 
@@ -554,6 +607,12 @@ export type ControlDiagnosticRecord = z.infer<typeof controlDiagnosticRecordSche
 
 const NON_PROJECTABLE_PHASES = new Set(['keepalive_sent', 'keepalive_failed', 'retry_scheduled']);
 const PROJECTABLE_SOCKET_PHASES = new Set(['closed', 'connect_attempt', 'hello_rejected']);
+const TERMINAL_SOCKET_PHASES = new Set([
+  'hello_rejected',
+  'reconnect_exhausted',
+  'explicitly_closed',
+]);
+const terminalExecutionPhaseSet = new Set<string>(terminalExecutionPhases);
 const PROJECTABLE_LIFECYCLE_PHASES = new Set([
   'starting',
   'ready',
@@ -597,12 +656,7 @@ export function isProjectableControlDiagnostic(
     case 'session.execution':
       return (
         fields.status !== undefined ||
-        phase === 'execution_failed' ||
-        phase === 'outcome_sending' ||
-        phase === 'outcome_sent' ||
-        phase === 'outcome_failed' ||
-        phase === 'abort_completed' ||
-        phase === 'abort_failed'
+        (typeof phase === 'string' && terminalExecutionPhaseSet.has(phase))
       );
     case 'control.upload':
       return phase === 'failed';
@@ -627,6 +681,33 @@ export function isProjectableControlDiagnostic(
     default:
       return false;
   }
+}
+
+/**
+ * Terminal diagnostic classification shared by wrapper retention and
+ * `droppedTerminalRecords` accounting. It reuses the same terminal phase lists
+ * as the native projection allowlist.
+ */
+export function isTerminalControlDiagnostic(record: ControlDiagnosticRecord): boolean {
+  const { event, fields } = record;
+  if (event === 'wrapper.lifecycle')
+    return (
+      fields.phase === 'stopping' || fields.phase === 'start_failed' || fields.phase === 'failed'
+    );
+  if (event === 'session.task') {
+    return (
+      fields.phase === 'finished' ||
+      fields.phase === 'failed' ||
+      fields.phase === 'deadline_expired'
+    );
+  }
+  if (event === 'control.socket')
+    return fields.phase !== undefined && TERMINAL_SOCKET_PHASES.has(fields.phase);
+  return (
+    event === 'session.execution' &&
+    (fields.status !== undefined ||
+      (typeof fields.phase === 'string' && terminalExecutionPhaseSet.has(fields.phase)))
+  );
 }
 
 export function diagnosticDetail(value: string): string | undefined {

@@ -1,5 +1,9 @@
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import {
+  EMAIL_VERIFICATION_CODE_LENGTH,
+  EMAIL_VERIFICATION_CODE_PATTERN,
+} from '@kilocode/app-shared/auth';
 
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -200,7 +204,7 @@ function CodeEntry({
         label={t('profile.confirmationCode')}
         placeholder={t('profile.confirmationCodePlaceholder')}
         keyboardType="number-pad"
-        maxLength={6}
+        maxLength={EMAIL_VERIFICATION_CODE_LENGTH}
         // Android only: keep the IME docked to the number pad instead of its
         // full-screen extract editor, which would cover the controls below.
         disableFullscreenUI
@@ -222,7 +226,7 @@ function CodeEntry({
           // keyboard in another script types the same code in its own digits.
           const digits = foldDecimalDigits(value);
           codeRef.current = digits;
-          setCanSubmit(/^\d{6}$/.test(digits));
+          setCanSubmit(EMAIL_VERIFICATION_CODE_PATTERN.test(digits));
         }}
       />
       <Button

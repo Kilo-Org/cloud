@@ -18,6 +18,7 @@ function runSwiftPayloadChecks([command, ...compilerArgs]: SwiftToolchain): void
       ...compilerArgs,
       '-parse-as-library',
       fileURLToPath(new URL('ios/KiloLauncherSurfacesPayload.swift', import.meta.url)),
+      fileURLToPath(new URL('ios/KiloLauncherSurfacesStore.swift', import.meta.url)),
       fileURLToPath(new URL('tests/LauncherSurfacesPayloadTests.swift', import.meta.url)),
       '-o',
       binary,

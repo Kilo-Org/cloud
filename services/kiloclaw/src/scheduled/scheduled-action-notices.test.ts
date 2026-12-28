@@ -1,5 +1,10 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import {
+  LOCAL_STS_ISSUER,
+  WORKER_ENV_ERROR_MESSAGE,
+  verifyBrokerCallerProof,
+} from '@kilocode/sts-contracts';
+import {
   dispatchOne,
   runSweepWithIO,
   type DispatchResult,
@@ -439,23 +444,29 @@ describe('dispatchOne email web internal auth', () => {
   });
 
   function mintStub() {
-    return vi.fn(async (request: { tokens: { audience: string; scope: string }[] }) => ({
-      status: 'ok' as const,
-      tokens: request.tokens.map(({ audience, scope }) => ({
-        status: 'issued' as const,
-        audience,
-        scope,
-        token: 'fixture-sts-token',
-        jti: 'fixture-jti',
-        expiresAt: Math.floor(Date.now() / 1000) + 300,
-      })),
-    }));
+    return vi.fn(
+      async (
+        request: { tokens: { audience: string; scope: string }[] },
+        _brokerProof?: string
+      ) => ({
+        status: 'ok' as const,
+        tokens: request.tokens.map(({ audience, scope }) => ({
+          status: 'issued' as const,
+          audience,
+          scope,
+          token: 'fixture-sts-token',
+          jti: 'fixture-jti',
+          expiresAt: Math.floor(Date.now() / 1000) + 300,
+        })),
+      })
+    );
   }
 
   it('sends an STS bearer and no internal secret to production web', async () => {
     const mintTokens = mintStub();
     const env = {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      WORKER_ENV: 'production',
       BACKEND_API_URL: 'https://app.kilo.ai',
       STS: { mintTokens },
     } as unknown as KiloClawEnv;
@@ -482,12 +493,22 @@ describe('dispatchOne email web internal auth', () => {
       }),
       expect.any(String)
     );
+    await expect(
+      verifyBrokerCallerProof(
+        'synthetic-sts-worker-test-broker-key',
+        'mintTokens',
+        'production',
+        'kiloclaw',
+        mintTokens.mock.calls[0]?.[1]
+      )
+    ).resolves.toBe(true);
   });
 
   it('defers without fetching or falling back to the secret when STS is unavailable', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const env = {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      WORKER_ENV: 'production',
       BACKEND_API_URL: 'https://app.kilo.ai',
       INTERNAL_API_SECRET: 'internal-secret',
       STS: {
@@ -510,6 +531,7 @@ describe('dispatchOne email web internal auth', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const env = {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      WORKER_ENV: 'production',
       BACKEND_API_URL: 'https://app.kilo.ai',
       INTERNAL_API_SECRET: 'internal-secret',
       STS: {
@@ -541,6 +563,7 @@ describe('dispatchOne email web internal auth', () => {
   it('defers in sts mode without an STS binding', async () => {
     const env = {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      WORKER_ENV: 'production',
       BACKEND_API_URL: 'https://app.kilo.ai',
       INTERNAL_API_SECRET: 'internal-secret',
     } as unknown as KiloClawEnv;
@@ -576,34 +599,106 @@ describe('dispatchOne email web internal auth', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it.each(['http://localhost:3000', 'https://dev-tunnel.example.test'])(
-    'sends the development secret to %s even with an STS binding',
-    async backend => {
-      const mintTokens = mintStub();
-      const env = {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        WORKER_ENV: 'development',
-        BACKEND_API_URL: backend,
-        INTERNAL_API_SECRET: 'internal-secret',
-        STS: { mintTokens },
-      } as unknown as KiloClawEnv;
-      const fetchSpy = vi
-        .spyOn(globalThis, 'fetch')
-        .mockResolvedValue(new Response(null, { status: 200 }));
+  it('ignores STS_ISSUER in production and defers with origin_mismatch for loopback web', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const mintTokens = mintStub();
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      WORKER_ENV: 'production',
+      STS_ISSUER: LOCAL_STS_ISSUER,
+      BACKEND_API_URL: 'http://localhost:3000',
+      INTERNAL_API_SECRET: 'internal-secret',
+      STS: { mintTokens },
+    } as unknown as KiloClawEnv;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
 
-      const result = await dispatchOne(env, makeRow());
+    const result = await dispatchOne(env, makeRow());
 
-      expect(result).toEqual({ ok: true });
-      const [url, init] = fetchSpy.mock.calls[0] as unknown as [
-        string,
-        { headers: Record<string, string> },
-      ];
-      expect(url).toBe(`${backend}/api/internal/kiloclaw/scheduled-action-side-effects`);
-      expect(init.headers).toEqual({
-        'Content-Type': 'application/json',
-        'X-Internal-Secret': 'internal-secret',
-      });
-      expect(mintTokens).not.toHaveBeenCalled();
-    }
-  );
+    expect(result).toEqual({
+      ok: false,
+      defer: true,
+      error: 'web internal credential unavailable: origin_mismatch',
+    });
+    expect(mintTokens).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('sends a development STS bearer and no internal secret to local loopback web', async () => {
+    const mintTokens = mintStub();
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      WORKER_ENV: 'development',
+      STS_ISSUER: LOCAL_STS_ISSUER,
+      BACKEND_API_URL: 'http://localhost:3000',
+      INTERNAL_API_SECRET: 'internal-secret',
+      STS: { mintTokens },
+    } as unknown as KiloClawEnv;
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(null, { status: 200 }));
+
+    const result = await dispatchOne(env, makeRow());
+
+    expect(result).toEqual({ ok: true });
+    const [url, init] = fetchSpy.mock.calls[0] as unknown as [
+      string,
+      { headers: Record<string, string> },
+    ];
+    expect(url).toBe('http://localhost:3000/api/internal/kiloclaw/scheduled-action-side-effects');
+    expect(init.headers).toEqual({
+      'Content-Type': 'application/json',
+      authorization: 'Bearer fixture-sts-token',
+    });
+    expect(mintTokens).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tokens: [{ audience: 'web', scope: 'web:kiloclaw.scheduled-actions.write' }],
+      }),
+      expect.any(String)
+    );
+    await expect(
+      verifyBrokerCallerProof(
+        'synthetic-sts-worker-test-broker-key',
+        'mintTokens',
+        'development',
+        'kiloclaw',
+        mintTokens.mock.calls[0]?.[1]
+      )
+    ).resolves.toBe(true);
+  });
+
+  it('defers with origin_mismatch in development for non-loopback web without falling back to the secret', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const mintTokens = mintStub();
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      WORKER_ENV: 'development',
+      STS_ISSUER: LOCAL_STS_ISSUER,
+      BACKEND_API_URL: 'https://dev-tunnel.example.test',
+      INTERNAL_API_SECRET: 'internal-secret',
+      STS: { mintTokens },
+    } as unknown as KiloClawEnv;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    const result = await dispatchOne(env, makeRow());
+
+    expect(result).toEqual({
+      ok: false,
+      defer: true,
+      error: 'web internal credential unavailable: origin_mismatch',
+    });
+    expect(mintTokens).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, 'staging'])('throws when WORKER_ENV is %s', async workerEnv => {
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      WORKER_ENV: workerEnv,
+      BACKEND_API_URL: 'https://app.kilo.ai',
+      STS: { mintTokens: mintStub() },
+    } as unknown as KiloClawEnv;
+
+    expect(() => hasWebInternalCredential(env)).toThrow(WORKER_ENV_ERROR_MESSAGE);
+    await expect(dispatchOne(env, makeRow())).rejects.toThrow(WORKER_ENV_ERROR_MESSAGE);
+  });
 });

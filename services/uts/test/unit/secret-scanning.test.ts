@@ -1,13 +1,17 @@
 import { Buffer } from 'node:buffer';
-import { createBotKeyString, createPatString, hashSecret } from '@kilocode/verify';
+import { createBotKeyString, createPatString, hashSecret, secretReference } from '@kilocode/verify';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { FeedEntry } from '../../src/revocation/entries';
 import {
   FAILURE_BACKOFF_MS,
   GITHUB_SECRET_SCANNING_KEYS_URL,
   KEYS_FETCH_TIMEOUT_MS,
+  KEYS_MAX_STALE_MS,
   KEYS_TTL_MS,
+  MAX_KEY_IDENTIFIER_LENGTH,
+  MAX_SIGNATURE_LENGTH,
   UNKNOWN_REFRESH_INTERVAL_MS,
+  type KeyLookup,
   derToP1363,
   githubKeyCache,
   githubPublicKey,
@@ -290,6 +294,71 @@ describe('the GitHub partner key set', () => {
     expect(await verifyGithubSignature(keyPair.publicKey, 'not base64!', bytes)).toBe(false);
     expect(derToP1363(new Uint8Array([0x30, 0x02, 0x02, 0x00]))).toBeNull();
   });
+
+  it('rejects non-minimal and negative DER INTEGER encodings', () => {
+    const der = (...r: number[]) => {
+      const s = [0x02, 0x01, 0x01];
+      return new Uint8Array([0x30, r.length + s.length, ...r, ...s]);
+    };
+    const derWithS = (...s: number[]) => {
+      const r = [0x02, 0x01, 0x01];
+      return new Uint8Array([0x30, r.length + s.length, ...r, ...s]);
+    };
+
+    // Redundant leading zeros before a non-negative value or zero.
+    for (const r of [
+      [0x02, 0x02, 0x00, 0x00],
+      [0x02, 0x02, 0x00, 0x01],
+      [0x02, 0x02, 0x00, 0x7f],
+      [0x02, 0x03, 0x00, 0x00, 0x80],
+    ]) {
+      expect(derToP1363(der(...r))).toBeNull();
+      expect(derToP1363(derWithS(...r))).toBeNull();
+    }
+
+    // Negative two's-complement INTEGERs (sign bit set on the first content byte).
+    for (const value of [
+      [0x02, 0x01, 0x80],
+      [0x02, 0x01, 0xff],
+    ]) {
+      expect(derToP1363(der(...value))).toBeNull();
+      expect(derToP1363(derWithS(...value))).toBeNull();
+    }
+  });
+
+  it('round-trips minimal non-negative DER INTEGER boundary encodings', () => {
+    const encode = (bytes: number[]) => {
+      const r = [0x02, bytes.length, ...bytes];
+      const s = [0x02, 0x01, 0x00];
+      return new Uint8Array([0x30, r.length + s.length, ...r, ...s]);
+    };
+
+    expect(derToP1363(encode([0x00]))).toEqual(new Uint8Array(64));
+    expect(derToP1363(encode([0x7f]))?.[31]).toBe(0x7f);
+
+    const p1363 = new Uint8Array(64);
+    p1363[30] = 0x00;
+    p1363[31] = 0x80;
+    expect(derToP1363(encode([0x00, 0x80]))).toEqual(p1363);
+
+    const highBit = new Uint8Array(32).fill(0xab);
+    const expected = new Uint8Array(64);
+    expected.set(highBit, 0);
+    expect(derToP1363(encode([0x00, ...highBit]))).toEqual(expected);
+  });
+
+  it('accepts a 256-character key identifier from GitHub keys and rejects 257', async () => {
+    const maxId = 'k'.repeat(256);
+    const fetcher = vi.fn(async () => keysResponse([{ key_identifier: maxId, key: pem }]));
+    expect((await githubPublicKey(maxId, githubKeyCache(), fetcher, 0)).status).toBe('key');
+
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const overId = 'k'.repeat(257);
+    const overFetcher = vi.fn(async () => keysResponse([{ key_identifier: overId, key: pem }]));
+    expect(await githubPublicKey(overId, githubKeyCache(), overFetcher, 0)).toEqual({
+      status: 'unavailable',
+    });
+  });
 });
 
 type Harness = {
@@ -395,6 +464,26 @@ function breakChecksum(token: string): string {
 }
 
 describe('POST /webhooks/github/secret-scanning', () => {
+  it('computes exactly one SHA-256 digest per alert', async () => {
+    const pat = createPatString();
+    const tokenHash = await hashSecret(pat);
+    const { deps } = harness();
+    const digest = vi.spyOn(crypto.subtle, 'digest');
+    const response = await handleGithubSecretScanning(
+      await signedRequest(JSON.stringify([alert(pat)])),
+      deps
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual([
+      {
+        token_hash: tokenHash,
+        token_type: 'kilo_personal_access_token',
+        label: 'true_positive',
+      },
+    ]);
+    expect(digest).toHaveBeenCalledTimes(1);
+  });
+
   it('revokes leaked PATs and bot keys, publishes their feed entries, and labels them true_positive', async () => {
     const pat = createPatString();
     const bot = createBotKeyString();
@@ -414,6 +503,7 @@ describe('POST /webhooks/github/secret-scanning', () => {
     expect(revoked).toHaveLength(1);
     expect(revoked[0]?.map(leak => leak.kind)).toEqual(['pat', 'bot_key']);
     expect(Buffer.from(revoked[0]?.[0]?.hash ?? []).toString('hex')).toBe(await hashSecret(pat));
+    expect(revoked[0]?.[0]?.reference).toBe(await secretReference(pat));
     expect(revoked[0]?.[0]?.source).toBe('content');
     expect(published).toHaveLength(1);
     expect(published[0]?.map(entry => entry.kind)).toEqual(['pat', 'bot_key']);
@@ -537,6 +627,36 @@ describe('POST /webhooks/github/secret-scanning', () => {
     });
     expect((await handleGithubSecretScanning(tampered, deps)).status).toBe(401);
     expect(revoked).toEqual([]);
+  });
+
+  it('pre-validates the GitHub headers at the shared key-identifier and signature bounds', async () => {
+    expect(MAX_KEY_IDENTIFIER_LENGTH).toBe(256);
+    expect(MAX_SIGNATURE_LENGTH).toBe(256);
+    const body = JSON.stringify([alert(createPatString())]);
+    const maxId = 'k'.repeat(MAX_KEY_IDENTIFIER_LENGTH);
+    const oversizedSignature = 'A'.repeat(MAX_SIGNATURE_LENGTH + 1);
+    expect(
+      await verifyGithubSignature(keyPair.publicKey, oversizedSignature, new Uint8Array())
+    ).toBe(false);
+    const { deps } = harness();
+    const publicKey = vi.fn(async (identifier: string): Promise<KeyLookup> => {
+      if (identifier !== maxId) return { status: 'unknown' };
+      return { status: 'key', key: keyPair.publicKey };
+    });
+    deps.publicKey = publicKey;
+    expect(
+      (await handleGithubSecretScanning(await signedRequest(body, { keyId: maxId }), deps)).status
+    ).toBe(200);
+    expect(publicKey).toHaveBeenCalledWith(maxId);
+
+    publicKey.mockClear();
+    for (const request of [
+      await signedRequest(body, { keyId: 'k'.repeat(MAX_KEY_IDENTIFIER_LENGTH + 1) }),
+      await signedRequest(body, { signature: oversizedSignature }),
+    ]) {
+      expect((await handleGithubSecretScanning(request, deps)).status).toBe(401);
+    }
+    expect(publicKey).not.toHaveBeenCalled();
   });
 
   it('refuses missing signature headers and unknown key identifiers with 401', async () => {
@@ -666,5 +786,32 @@ describe('POST /webhooks/github/secret-scanning', () => {
       // Nor the body without its prefix, which would still be the secret.
       expect(seen).not.toContain(token.slice(9));
     }
+  });
+
+  it('refuses stale cached GitHub keys past KEYS_MAX_STALE_MS when refreshes keep failing', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const cache = githubKeyCache();
+    let calls = 0;
+    const fetcher = async () => {
+      calls += 1;
+      if (calls === 1) {
+        return new Response(
+          JSON.stringify({ public_keys: [{ key_identifier: KEY_ID, key: pem }] }),
+          { status: 200, headers: { etag: '"v1"' } }
+        );
+      }
+      return new Response('unavailable', { status: 503 });
+    };
+    const t0 = 1_700_000_000_000;
+    expect((await githubPublicKey(KEY_ID, cache, fetcher, t0)).status).toBe('key');
+    // Within KEYS_MAX_STALE_MS after TTL expiry, stale cache still bridges transient outages.
+    expect((await githubPublicKey(KEY_ID, cache, fetcher, t0 + KEYS_TTL_MS + 1_000)).status).toBe(
+      'key'
+    );
+    // Past KEYS_MAX_STALE_MS, stale keys are no longer trusted when refresh fails.
+    expect(
+      (await githubPublicKey(KEY_ID, cache, fetcher, t0 + KEYS_MAX_STALE_MS + FAILURE_BACKOFF_MS))
+        .status
+    ).toBe('unavailable');
   });
 });

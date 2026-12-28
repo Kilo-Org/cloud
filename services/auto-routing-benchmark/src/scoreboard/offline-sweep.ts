@@ -1,51 +1,31 @@
-import { createHash } from 'node:crypto';
-import { readFile, rename, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import * as z from 'zod';
-import { BenchmarkPairSchema, benchmarkPairKey } from '@kilocode/auto-routing-contracts';
+import {
+  AutoRouterSchema,
+  BENCHMARK_CONTROL_TOKEN_HEADER,
+  BenchmarkPairSchema,
+  benchmarkPairKey,
+  taxonomyRouteKey,
+} from '@kilocode/auto-routing-contracts';
+import { createSystemOneClient } from '@kilocode/auto-routing-contracts/classifier';
 import type { DeciderCase } from '../datasets/decider-cases';
 import { materializeLongContext } from '../datasets/long-context';
+import { ContainerRunResponseSchema, containerRunBody } from '../cli-runner';
 import { parseKiloRunEvents } from '../kilo-events';
 import { createDeciderJudge } from '../decider-judge';
 import { gradeDeciderOutput } from '../grading';
-import { OPENROUTER_APP_TITLE, OPENROUTER_HTTP_REFERER } from '../openrouter';
+import { BenchmarkModelCatalogSchema, fetchBenchmarkModelCatalog } from '../platform-models';
 import { OfflineSweepSchema, type OfflineSweep } from './schema';
+import { createScreenCheckpoint } from './screen-runtime';
 import {
+  SWEEP_ERRORS,
+  caseSplitForId,
   containerTtftMs,
   requestDirectSweepCompletion,
   selectSweepCases,
   summarizeSweep,
 } from './sweep';
-
-const catalogSchema = z.object({
-  data: z.array(
-    z.object({
-      id: z.string().min(1),
-      opencode: z
-        .object({
-          variants: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
-          reasoning_options: z.array(z.unknown()).nullable().catch(null).optional(),
-          ai_sdk_provider: z.string().nullable().catch(null).optional(),
-        })
-        .optional(),
-    })
-  ),
-});
-const containerResponseSchema = z.object({
-  exitCode: z.number().int(),
-  durationMs: z.number().nonnegative(),
-  stdoutLines: z.array(z.string()),
-  timedOut: z.boolean().optional(),
-});
-
-const FINAL_ANSWER_SUFFIX =
-  '\n\nIMPORTANT: Your final message must contain ONLY the answer in the exact requested format - no explanations, no preamble, no extra words.';
-
-type SweepResult = OfflineSweep['pairs'][number]['results'][number];
-
-function caseSplit(caseId: string): SweepResult['split'] {
-  return createHash('sha256').update(caseId).digest().readUInt8(0) % 2 === 0 ? 'train' : 'heldOut';
-}
 
 export type OfflineSweepRun = {
   sweep: OfflineSweep;
@@ -82,9 +62,10 @@ export async function runOfflineSweep(
       );
     }
     const sweep = OfflineSweepSchema.parse(JSON.parse(await readFile(values.resume, 'utf8')));
-    sweep.summaries = summarizeSweep(sweep.pairs);
-    await writeFile(`${values.out}.partial`, `${JSON.stringify(sweep, null, 2)}\n`);
-    await rename(`${values.out}.partial`, values.out);
+    await createScreenCheckpoint(values.out, () => {
+      sweep.summaries = summarizeSweep(sweep.pairs);
+      return sweep;
+    })();
     return { sweep, out: values.out, mode: 'summarize' };
   }
   if (!values.pairs || !values.out || values['max-usd'] === undefined) {
@@ -94,7 +75,7 @@ export async function runOfflineSweep(
   }
   const reps = z.coerce.number().int().positive().parse(values.reps);
   const concurrency = z.coerce.number().int().positive().parse(values.concurrency);
-  const suite = z.enum(['efficient', 'frontier']).parse(values.suite);
+  const suite = AutoRouterSchema.parse(values.suite);
   const agenticConcurrency = z.coerce
     .number()
     .int()
@@ -106,10 +87,11 @@ export async function runOfflineSweep(
   const containerUrl = values['container-url'] ? new URL(values['container-url']) : null;
   const cliApiUrl = values['cli-api-url'] ?? env.KILO_CLI_API_URL;
   const kiloToken = env.KILO_TOKEN;
+  const controlToken = env.KILO_BENCHMARK_CONTROL_TOKEN;
   if (cases.some(benchCase => benchCase.taskType === 'agentic_execution')) {
-    if (!containerUrl || !cliApiUrl || !kiloToken) {
+    if (!containerUrl || !cliApiUrl || !kiloToken || !controlToken) {
       throw new Error(
-        'Agentic cases require --container-url, --cli-api-url (or KILO_CLI_API_URL), and KILO_TOKEN'
+        'Agentic cases require --container-url, --cli-api-url (or KILO_CLI_API_URL), KILO_TOKEN, and KILO_BENCHMARK_CONTROL_TOKEN'
       );
     }
     z.url().parse(cliApiUrl);
@@ -117,10 +99,7 @@ export async function runOfflineSweep(
   const maxUsd = z.coerce.number().nonnegative().parse(values['max-usd']);
   const apiKey = env.OPENROUTER_API_KEY;
   if (!apiKey) throw new Error('OPENROUTER_API_KEY is required');
-  const attributionHeaders = {
-    'HTTP-Referer': OPENROUTER_HTTP_REFERER,
-    'X-Title': OPENROUTER_APP_TITLE,
-  };
+  const openRouterClient = createSystemOneClient(apiKey);
   const pairs = z
     .array(BenchmarkPairSchema)
     .min(1)
@@ -128,15 +107,13 @@ export async function runOfflineSweep(
   const pairKeys = new Set(pairs.map(benchmarkPairKey));
   if (pairKeys.size !== pairs.length) throw new Error('Pairs must be unique');
   const catalogPath = values.catalog ?? 'live';
-  let catalog: z.infer<typeof catalogSchema>;
+  let catalog: z.infer<typeof BenchmarkModelCatalogSchema>;
   if (catalogPath === 'live') {
-    const response = await fetch('https://app.kilo.ai/api/openrouter/models', {
-      signal: AbortSignal.timeout(30_000),
+    catalog = await fetchBenchmarkModelCatalog({
+      KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
     });
-    if (!response.ok) throw new Error(`Catalog request failed: HTTP ${response.status}`);
-    catalog = catalogSchema.parse(await response.json());
   } else {
-    catalog = catalogSchema.parse(JSON.parse(await readFile(catalogPath, 'utf8')));
+    catalog = BenchmarkModelCatalogSchema.parse(JSON.parse(await readFile(catalogPath, 'utf8')));
   }
   const catalogModels = new Map(catalog.data.map(model => [model.id, model]));
   const fragments = pairs.map(pair => {
@@ -183,8 +160,7 @@ export async function runOfflineSweep(
       if (
         !benchCase ||
         result.rep >= reps ||
-        result.routeKey !== `${benchCase.taskType}/${benchCase.subtaskType}` ||
-        result.split !== caseSplit(result.caseId) ||
+        result.routeKey !== taxonomyRouteKey(benchCase) ||
         done.has(key)
       ) {
         throw new Error('Resume sweep has incompatible or duplicate case results');
@@ -205,24 +181,18 @@ export async function runOfflineSweep(
     sweep.truncated = true;
     return false;
   };
-  const baseJudge = createDeciderJudge({ apiKey, attributionHeaders });
+  const baseJudge = createDeciderJudge(openRouterClient);
   const judge: typeof baseJudge = async input => {
     if (!budgetAvailable()) throw new Error('Sweep budget exhausted before grading');
     const result = await baseJudge(input);
     sweep.graderCostUsd += result.costUsd;
     return result;
   };
-  let writes = Promise.resolve();
   const out = values.out;
-  const checkpoint = () => {
+  const checkpoint = createScreenCheckpoint(out, () => {
     sweep.summaries = summarizeSweep(sweep.pairs);
-    const snapshot = `${JSON.stringify(sweep, null, 2)}\n`;
-    writes = writes.then(async () => {
-      await writeFile(`${out}.partial`, snapshot);
-      await rename(`${out}.partial`, out);
-    });
-    return writes;
-  };
+    return sweep;
+  });
   await checkpoint();
   let completed = 0;
   let stopping = false;
@@ -242,17 +212,9 @@ export async function runOfflineSweep(
       let output: string | null = null;
       const prompts = benchCase.longContext ? materializeLongContext(benchCase) : benchCase;
       const agentic = benchCase.taskType === 'agentic_execution';
-      const body = agentic
-        ? JSON.stringify({
-            model: pair.model,
-            prompt: `${prompts.systemPrompt}\n\n${prompts.userPrompt}${FINAL_ANSWER_SUFFIX}`,
-            kiloToken,
-            kiloApiUrl: cliApiUrl,
-            orgId: env.KILO_ORG_ID ?? null,
-            timeoutMs: 180_000,
-            variant: pair.variant,
-          })
-        : null;
+      const promptCase = benchCase.longContext
+        ? { ...benchCase, ...prompts, longContext: undefined }
+        : benchCase;
       const started = performance.now();
       const startedWall = Date.now();
       if (!agentic) {
@@ -262,7 +224,7 @@ export async function runOfflineSweep(
           systemPrompt: prompts.systemPrompt,
           userPrompt: prompts.userPrompt,
           apiKey,
-          attributionHeaders,
+          attributionHeaders: openRouterClient.attributionHeaders,
           budgetAvailable,
         });
         modelCostUsd = result.costUsd;
@@ -278,21 +240,39 @@ export async function runOfflineSweep(
       }
       if (agentic) {
         if (!budgetAvailable()) {
-          error = 'Sweep budget exhausted before request';
+          error = SWEEP_ERRORS.budgetExhaustedBeforeRequest;
         } else {
           try {
-            if (!containerUrl) throw new Error('Agentic cases require a container URL');
+            if (!containerUrl || !controlToken || !cliApiUrl || !kiloToken) {
+              throw new Error(
+                'Agentic cases require a container URL, KILO_CLI_API_URL, KILO_TOKEN, and KILO_BENCHMARK_CONTROL_TOKEN'
+              );
+            }
+            const body = JSON.stringify(
+              containerRunBody({
+                model: pair.model,
+                benchCase: promptCase,
+                kiloToken,
+                kiloApiUrl: cliApiUrl,
+                orgId: env.KILO_ORG_ID ?? null,
+                variant: pair.variant,
+              })
+            );
             const response = await fetch(new URL('/run', containerUrl), {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: {
+                'Content-Type': 'application/json',
+                [BENCHMARK_CONTROL_TOKEN_HEADER]: controlToken,
+              },
               body,
+              redirect: 'manual',
               signal: AbortSignal.timeout(195_000 * agenticConcurrency),
             });
             if (!response.ok) {
               await response.body?.cancel();
               error = `Container returned HTTP ${response.status}`;
             } else {
-              const result = containerResponseSchema.parse(await response.json());
+              const result = ContainerRunResponseSchema.parse(await response.json());
               const parsed = parseKiloRunEvents(result.stdoutLines);
               modelCostUsd = parsed.costUsd;
               ttftMs = containerTtftMs(result.stdoutLines, startedWall);
@@ -303,20 +283,20 @@ export async function runOfflineSweep(
                   : `Container CLI exited ${result.exitCode}`;
               } else {
                 output = parsed.text;
-                error = modelCostUsd === null ? 'usage_missing' : null;
+                error = modelCostUsd === null ? SWEEP_ERRORS.usageMissing : null;
                 if (output.length === 0) {
                   score = 0;
-                  error = 'Container response is missing answer content';
+                  error = SWEEP_ERRORS.containerMissingAnswer;
                   output = null;
                 }
               }
             }
           } catch {
-            error = 'Container transport or body read failed';
+            error = SWEEP_ERRORS.containerTransportFailed;
           }
         }
       }
-      if (error === 'Sweep budget exhausted before request') {
+      if (error === SWEEP_ERRORS.budgetExhaustedBeforeRequest) {
         sweep.truncated = true;
         return;
       }
@@ -333,13 +313,13 @@ export async function runOfflineSweep(
         });
         score = grade.score;
         graderCostUsd = grade.costUsd;
-        error = grade.score === null ? 'grader_failed' : (grade.graderError ?? error);
+        error = grade.score === null ? SWEEP_ERRORS.graderFailed : (grade.graderError ?? error);
       }
       pair.results.push({
         caseId: benchCase.id,
         rep,
-        routeKey: `${benchCase.taskType}/${benchCase.subtaskType}`,
-        split: caseSplit(benchCase.id),
+        routeKey: taxonomyRouteKey(benchCase),
+        split: caseSplitForId(benchCase.id),
         score,
         costUsd: modelCostUsd,
         graderCostUsd,

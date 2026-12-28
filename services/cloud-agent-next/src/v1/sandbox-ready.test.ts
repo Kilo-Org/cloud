@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../types.js';
 import type { V1Auth } from './auth.js';
-import { requireReady } from './sandbox-ready.js';
+import { controlError, requireReady } from './sandbox-ready.js';
 import { refreshSandbox, type SandboxHandle } from './workspaces.js';
 import type * as WorkspacePeer from './workspace-peer.js';
 import type * as AdmissionModule from './admission.js';
@@ -9,6 +9,7 @@ import { getPgDb } from '../db/pg.js';
 import { hashToSandboxId } from '../sandbox-id.js';
 import { getV1WorkspaceControl } from './workspace-peer.js';
 import { V1Failure } from './errors.js';
+import { CONTROL_REFUSAL_STATUS, controlRefusalStatus } from '../shared/control-refusal-status.js';
 import {
   assertWorkspaceEntitled,
   loadWorkspaceDeletionForOwner,
@@ -123,9 +124,10 @@ function makeHandle(
   };
 }
 
-function request(waitSeconds?: number): Request {
+function request(waitSeconds?: number, signal?: AbortSignal): Request {
   return new Request('https://example.test/v1/sandboxes', {
     headers: waitSeconds === undefined ? {} : { prefer: `wait=${waitSeconds}` },
+    ...(signal === undefined ? {} : { signal }),
   });
 }
 
@@ -134,6 +136,42 @@ function settle<T>(promise: Promise<T>) {
     value => ({ ok: true as const, value }),
     error => ({ ok: false as const, error })
   );
+}
+
+async function flushMicrotasks(turns = 32): Promise<void> {
+  for (let index = 0; index < turns; index += 1) await Promise.resolve();
+}
+
+function expectRequestAborted(
+  result: { ok: true; value: SandboxHandle } | { ok: false; error: unknown }
+): void {
+  expect(result.ok).toBe(false);
+  if (!result.ok) {
+    expect(result.error).toBeInstanceOf(V1Failure);
+    expect(result.error).toMatchObject({
+      status: 499,
+      code: 'request_aborted',
+      options: { retryable: false, details: { dispatched: false } },
+    });
+  }
+}
+
+function expectSandboxStarting(
+  result: { ok: true; value: SandboxHandle } | { ok: false; error: unknown }
+): void {
+  expect(result.ok).toBe(false);
+  if (!result.ok) {
+    expect(result.error).toBeInstanceOf(V1Failure);
+    expect(result.error).toMatchObject({
+      status: 503,
+      code: 'sandbox_starting',
+      options: {
+        retryable: true,
+        retryAfterSeconds: 2,
+        details: { dispatched: false },
+      },
+    });
+  }
 }
 
 beforeEach(() => {
@@ -308,6 +346,316 @@ describe('reading readiness without re-resolving ownership', () => {
   });
 });
 
+describe('request abort propagation and bounded readiness refresh', () => {
+  it('rejects a pre-aborted request before entitlement, wake, or refresh even when running', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const control = makeControl(summary('active'));
+    const running = makeHandle('running', control, summary('active'));
+    const runningResult = await settle(
+      requireReady(env, auth, running, request(undefined, controller.signal))
+    );
+    expectRequestAborted(runningResult);
+    expect(assertWorkspaceEntitled).not.toHaveBeenCalled();
+    expect(control.getV1WorkspaceSummary).not.toHaveBeenCalled();
+
+    const stopped = makeHandle('stopped', control, summary('sleeping'));
+    const stoppedResult = await settle(
+      requireReady(env, auth, stopped, request(undefined, controller.signal))
+    );
+    expectRequestAborted(stoppedResult);
+    expect(control.wakeWorkspaceSandbox).not.toHaveBeenCalled();
+    expect(loadWorkspaceDeletionForOwner).not.toHaveBeenCalled();
+  });
+
+  it('aborts during the first backoff sleep without polling or leaving timers active', async () => {
+    vi.useFakeTimers();
+    const control = makeControl(summary('starting'));
+    const handle = makeHandle('starting', control, summary('starting'));
+    const controller = new AbortController();
+    const outcome = settle(requireReady(env, auth, handle, request(5, controller.signal)));
+
+    await vi.advanceTimersByTimeAsync(200);
+    controller.abort();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(5_000);
+    const result = await outcome;
+
+    expectRequestAborted(result);
+    expect(control.getV1WorkspaceSummary).not.toHaveBeenCalled();
+  });
+
+  it('aborts while entitlement is pending and ignores the late resolution', async () => {
+    vi.useFakeTimers();
+    let resolveEntitlement!: () => void;
+    vi.mocked(assertWorkspaceEntitled).mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          resolveEntitlement = resolve;
+        })
+    );
+    const control = makeControl(summary('active'));
+    const handle = makeHandle('running', control, summary('active'));
+    const controller = new AbortController();
+    const outcome = settle(requireReady(env, auth, handle, request(undefined, controller.signal)));
+
+    await flushMicrotasks();
+    expect(assertWorkspaceEntitled).toHaveBeenCalledOnce();
+    controller.abort();
+    const result = await outcome;
+
+    expectRequestAborted(result);
+    resolveEntitlement();
+    await flushMicrotasks();
+    expect(control.getV1WorkspaceSummary).not.toHaveBeenCalled();
+  });
+
+  it('aborts while wake is pending and ignores the late wake resolution', async () => {
+    vi.useFakeTimers();
+    let resolveWake!: (value: { preparing: boolean }) => void;
+    const control = makeControl(summary('active'));
+    control.wakeWorkspaceSandbox.mockImplementationOnce(
+      () =>
+        new Promise<{ preparing: boolean }>(resolve => {
+          resolveWake = resolve;
+        })
+    );
+    const handle = makeHandle('stopped', control, summary('sleeping'));
+    const controller = new AbortController();
+    const outcome = settle(requireReady(env, auth, handle, request(5, controller.signal)));
+
+    await flushMicrotasks();
+    expect(control.wakeWorkspaceSandbox).toHaveBeenCalledOnce();
+    controller.abort();
+    const result = await outcome;
+
+    expectRequestAborted(result);
+    resolveWake({ preparing: false });
+    await flushMicrotasks();
+    expect(control.getV1WorkspaceSummary).not.toHaveBeenCalled();
+  });
+
+  it('aborts mid-refresh and ignores the late readiness response', async () => {
+    vi.useFakeTimers();
+    let resolveSummary!: (value: ReturnType<typeof summary>) => void;
+    const control = makeControl();
+    control.getV1WorkspaceSummary.mockImplementationOnce(
+      () =>
+        new Promise<ReturnType<typeof summary>>(resolve => {
+          resolveSummary = resolve;
+        })
+    );
+    const handle = makeHandle('starting', control, summary('starting'));
+    const controller = new AbortController();
+    const outcome = settle(requireReady(env, auth, handle, request(5, controller.signal)));
+
+    await vi.advanceTimersByTimeAsync(400);
+    expect(control.getV1WorkspaceSummary).toHaveBeenCalledOnce();
+    controller.abort();
+    resolveSummary(summary('active'));
+    const result = await outcome;
+
+    expectRequestAborted(result);
+  });
+
+  it('aborts during the deletion read before issuing the summary RPC', async () => {
+    vi.useFakeTimers();
+    let resolveDeletion!: (value: {
+      deletionStartedAt: string | null;
+      deletionCompletedAt: string | null;
+    }) => void;
+    vi.mocked(loadWorkspaceDeletionForOwner).mockImplementationOnce(
+      () =>
+        new Promise<{
+          deletionStartedAt: string | null;
+          deletionCompletedAt: string | null;
+        }>(resolve => {
+          resolveDeletion = resolve;
+        })
+    );
+    const control = makeControl(summary('active'));
+    const handle = makeHandle('starting', control, summary('starting'));
+    const controller = new AbortController();
+    const outcome = settle(requireReady(env, auth, handle, request(5, controller.signal)));
+
+    await vi.advanceTimersByTimeAsync(400);
+    expect(loadWorkspaceDeletionForOwner).toHaveBeenCalledOnce();
+    controller.abort();
+    resolveDeletion({ deletionStartedAt: null, deletionCompletedAt: null });
+    const result = await outcome;
+
+    expectRequestAborted(result);
+    expect(control.getV1WorkspaceSummary).not.toHaveBeenCalled();
+  });
+
+  it('bounds a stalled refresh to the remaining Prefer: wait deadline', async () => {
+    vi.useFakeTimers();
+    let resolveSummary!: (value: ReturnType<typeof summary>) => void;
+    const control = makeControl();
+    control.getV1WorkspaceSummary.mockImplementationOnce(
+      () =>
+        new Promise<ReturnType<typeof summary>>(resolve => {
+          resolveSummary = resolve;
+        })
+    );
+    const handle = makeHandle('starting', control, summary('starting'));
+    const outcome = settle(requireReady(env, auth, handle, request(1)));
+
+    await vi.advanceTimersByTimeAsync(400);
+    expect(control.getV1WorkspaceSummary).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(600);
+    resolveSummary(summary('active'));
+    const result = await outcome;
+
+    expectSandboxStarting(result);
+    expect(control.getV1WorkspaceSummary).toHaveBeenCalledOnce();
+  });
+
+  it('bounds a stalled final refresh clamped to the wait deadline', async () => {
+    vi.useFakeTimers();
+    let resolveFinal!: (value: ReturnType<typeof summary>) => void;
+    const control = makeControl();
+    control.getV1WorkspaceSummary.mockResolvedValueOnce(summary('starting')).mockImplementationOnce(
+      () =>
+        new Promise<ReturnType<typeof summary>>(resolve => {
+          resolveFinal = resolve;
+        })
+    );
+    const handle = makeHandle('starting', control, summary('starting'));
+    const outcome = settle(requireReady(env, auth, handle, request(1)));
+
+    await vi.advanceTimersByTimeAsync(400);
+    expect(control.getV1WorkspaceSummary).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(control.getV1WorkspaceSummary).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    resolveFinal(summary('active'));
+    const result = await outcome;
+
+    expectSandboxStarting(result);
+    expect(control.getV1WorkspaceSummary).toHaveBeenCalledTimes(2);
+  });
+
+  it('recovers on a later poll after a stalled refresh times out within a 20 second wait', async () => {
+    vi.useFakeTimers();
+    let resolveStalled!: (value: ReturnType<typeof summary>) => void;
+    const control = makeControl();
+    control.getV1WorkspaceSummary
+      .mockImplementationOnce(
+        () =>
+          new Promise<ReturnType<typeof summary>>(resolve => {
+            resolveStalled = resolve;
+          })
+      )
+      .mockResolvedValueOnce(summary('active'));
+    const handle = makeHandle('starting', control, summary('starting'));
+    const outcome = settle(requireReady(env, auth, handle, request(20)));
+
+    await vi.advanceTimersByTimeAsync(400);
+    expect(control.getV1WorkspaceSummary).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(control.getV1WorkspaceSummary).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(800);
+    expect(control.getV1WorkspaceSummary).toHaveBeenCalledTimes(2);
+    const result = await outcome;
+
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.value.status).toBe('running');
+    resolveStalled(summary('starting'));
+    await flushMicrotasks();
+  });
+
+  it('bounds a stalled post-wake refresh without Prefer: wait', async () => {
+    vi.useFakeTimers();
+    let resolveSummary!: (value: ReturnType<typeof summary>) => void;
+    const control = makeControl();
+    control.getV1WorkspaceSummary.mockImplementationOnce(
+      () =>
+        new Promise<ReturnType<typeof summary>>(resolve => {
+          resolveSummary = resolve;
+        })
+    );
+    const handle = makeHandle('stopped', control, summary('sleeping'));
+    let settled = false;
+    const outcome = requireReady(env, auth, handle, request()).then(
+      value => {
+        settled = true;
+        return { ok: true as const, value };
+      },
+      error => {
+        settled = true;
+        return { ok: false as const, error };
+      }
+    );
+
+    await flushMicrotasks();
+    expect(control.wakeWorkspaceSandbox).toHaveBeenCalledOnce();
+    expect(control.getV1WorkspaceSummary).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toBe(true);
+    resolveSummary(summary('active'));
+    const result = await outcome;
+
+    expectSandboxStarting(result);
+  });
+
+  it('clamps a stalled post-wake refresh to the Prefer: wait deadline', async () => {
+    vi.useFakeTimers();
+    let resolveSummary!: (value: ReturnType<typeof summary>) => void;
+    const control = makeControl();
+    control.getV1WorkspaceSummary.mockImplementationOnce(
+      () =>
+        new Promise<ReturnType<typeof summary>>(resolve => {
+          resolveSummary = resolve;
+        })
+    );
+    const handle = makeHandle('stopped', control, summary('sleeping'));
+    let settled = false;
+    const outcome = requireReady(env, auth, handle, request(1)).then(
+      value => {
+        settled = true;
+        return { ok: true as const, value };
+      },
+      error => {
+        settled = true;
+        return { ok: false as const, error };
+      }
+    );
+
+    await flushMicrotasks();
+    expect(control.wakeWorkspaceSandbox).toHaveBeenCalledOnce();
+    expect(control.getV1WorkspaceSummary).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toBe(true);
+    resolveSummary(summary('active'));
+    const result = await outcome;
+
+    expectSandboxStarting(result);
+  });
+
+  it('formats an aborted request failure with the ClientClosed 499 error kind', async () => {
+    const failure = new V1Failure(499, 'request_aborted', 'The request was aborted', {
+      retryable: false,
+      details: { dispatched: false },
+    });
+    const response = failure.response();
+    expect(response.status).toBe(499);
+    await expect(response.json()).resolves.toEqual({
+      error: {
+        kind: 'ClientClosed',
+        code: 'request_aborted',
+        message: 'The request was aborted',
+        retryable: false,
+        details: { dispatched: false },
+      },
+    });
+  });
+});
+
 describe('refreshSandbox identity and factory invariants', () => {
   it('rejects a summary whose workspace identity does not match the handle', async () => {
     const control = makeControl(
@@ -461,5 +809,61 @@ describe('deletion intent recorded outside the workspace DO', () => {
     await expect(
       refreshSandbox(env, { ...auth, factory } as unknown as V1Auth, handle)
     ).rejects.toMatchObject({ status: 409, code: 'workspace_deleting' });
+  });
+});
+
+describe('controlError refusal status mapping', () => {
+  it.each([
+    ['workspace_not_ready', 409, 'workspace_not_ready'],
+    ['capacity', 429, 'capacity'],
+    ['not_ready', 409, 'sandbox_not_running'],
+    ['sandbox_not_running', 409, 'sandbox_not_running'],
+    ['quota_exceeded', 403, 'quota_exceeded'],
+    ['container_limit_reached', 403, 'quota_exceeded'],
+    ['invalid_path', 400, 'invalid_path'],
+    ['payload_too_large', 413, 'payload_too_large'],
+    ['not_found', 404, 'not_found'],
+    ['idempotency_conflict', 409, 'idempotency_conflict'],
+    ['conflict', 409, 'conflict'],
+    ['idempotency_in_progress', 409, 'idempotency_in_progress'],
+  ] as const)('maps %s to HTTP %i as %s', (code, status, expectedCode) => {
+    const failure = controlError({ code, message: 'refused', retryable: false });
+    expect(failure).toMatchObject({ status, code: expectedCode });
+  });
+
+  it('uses the shared refusal status table for workspace_not_ready and capacity', () => {
+    for (const code of ['workspace_not_ready', 'capacity']) {
+      const failure = controlError({ code, message: 'refused', retryable: false });
+      expect(failure.status).toBe(CONTROL_REFUSAL_STATUS[code]);
+    }
+  });
+
+  it('does not resolve inherited Object.prototype keys as refusal statuses', () => {
+    for (const code of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+      expect(controlRefusalStatus(code)).toBeUndefined();
+      expect(controlError({ code, message: 'refused', retryable: false })).toMatchObject({
+        status: 400,
+        code,
+      });
+      expect(controlError({ code, message: 'later', retryable: true })).toMatchObject({
+        status: 503,
+        code,
+      });
+    }
+  });
+
+  it('preserves retryable on mapped refusals and falls back for unmapped codes', () => {
+    const capacity = controlError({ code: 'capacity', message: 'busy', retryable: true });
+    expect(capacity).toMatchObject({ status: 429, options: { retryable: true } });
+
+    const retryable = controlError({ code: 'unknown_failure', message: 'later', retryable: true });
+    expect(retryable).toMatchObject({
+      status: 503,
+      code: 'unknown_failure',
+      options: { retryable: true, retryAfterSeconds: 2 },
+    });
+
+    const terminal = controlError({ code: 'unknown_failure', message: 'never', retryable: false });
+    expect(terminal).toMatchObject({ status: 400, code: 'unknown_failure' });
   });
 });

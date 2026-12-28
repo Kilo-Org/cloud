@@ -26,6 +26,17 @@ export function invalidRequestResponse() {
   );
 }
 
+export function requestTooLargeResponse() {
+  return NextResponse.json(
+    {
+      error: 'Request too large',
+      error_type: ProxyErrorType.invalid_request,
+      message: 'The request body is too large. Send a smaller request.',
+    },
+    { status: 413 }
+  );
+}
+
 export function invalidGenerateContentBodyResponse() {
   const message =
     'A generateContent request needs `contents` as a list of Content objects, and its parts, system instruction, tools and generation config in the shapes Gemini declares.';
@@ -69,7 +80,8 @@ export function invalidTokenResponse() {
     {
       error: {
         code: INVALID_TOKEN_CODE,
-        message: 'Your authentication token is invalid. Please sign in again.',
+        message:
+          'Your authentication token is invalid. Please sign in again, or generate a new API key or CLI token if you are authenticating with one.',
       },
       error_type: ProxyErrorType.authentication_required,
     },

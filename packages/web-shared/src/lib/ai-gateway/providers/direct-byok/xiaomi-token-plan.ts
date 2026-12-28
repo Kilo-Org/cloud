@@ -18,6 +18,7 @@ const XIAOMI_TOKEN_PLAN_PROVIDER_IDS = {
 /** The token-plan provider of one region, under the id that names that region. */
 type XiaomiTokenPlanProvider<Region extends XiaomiTokenPlanRegion> = DirectByokProvider & {
   id: (typeof XIAOMI_TOKEN_PLAN_PROVIDER_IDS)[Region];
+  apiUrl: string;
 };
 
 /**
@@ -26,7 +27,9 @@ type XiaomiTokenPlanProvider<Region extends XiaomiTokenPlanRegion> = DirectByokP
  */
 export function xiaomiTokenPlan(region: 'ams'): XiaomiTokenPlanProvider<'ams'>;
 export function xiaomiTokenPlan(region: 'sgp'): XiaomiTokenPlanProvider<'sgp'>;
-export function xiaomiTokenPlan(region: XiaomiTokenPlanRegion): DirectByokProvider {
+export function xiaomiTokenPlan(
+  region: XiaomiTokenPlanRegion
+): DirectByokProvider & { apiUrl: string } {
   const id = XIAOMI_TOKEN_PLAN_PROVIDER_IDS[region];
   return {
     id,

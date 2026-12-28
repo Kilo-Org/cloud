@@ -1,4 +1,5 @@
 import {
+  canManageOrganization,
   canManageOrganizationBilling,
   type OrganizationRole,
 } from '@kilocode/app-shared/organizations';
@@ -59,6 +60,15 @@ export function providerKeyPermissions(
     return { canEdit: true };
   }
   return { canEdit: canManageOrganizationBilling(role) };
+}
+
+/**
+ * Whether this role may change an organization's fall-back-to-Kilo-credits
+ * setting. The server admits only `ORGANIZATION_MANAGE_ROLES`, so billing
+ * managers and members read the setting without being offered the switch.
+ */
+export function canEditKiloCreditsFallback(role: OrganizationRole | undefined): boolean {
+  return canManageOrganization(role);
 }
 
 /** The rows-and-definitions screen for this scope. */

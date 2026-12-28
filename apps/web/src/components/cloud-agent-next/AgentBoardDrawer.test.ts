@@ -7,6 +7,7 @@ import { toSafeHttpUrl } from '@/lib/safe-http-url';
 
 type MarkdownProps = {
   children: string;
+  remarkPlugins?: unknown;
   urlTransform?: unknown;
   components: {
     a: (props: { href?: string; children?: React.ReactNode }) => React.ReactNode;
@@ -56,7 +57,10 @@ jest.mock('@/components/ui/sheet', () => {
 
 import { AgentBoardDrawer } from './AgentBoardDrawer';
 
-function boardAt(revision: number): AgentBoardState {
+function boardAt(
+  revision: number,
+  options: { fromLabel?: string; extraMessages?: AgentBoard['messages'] } = {}
+): AgentBoardState {
   const board: AgentBoard = {
     ownerSessionID: 'ses_root',
     revision,
@@ -65,11 +69,12 @@ function boardAt(revision: number): AgentBoardState {
         id: 'board_1',
         timestamp: 1,
         from: 'ses_child',
-        fromLabel: 'Researcher',
+        fromLabel: options.fromLabel ?? 'Researcher',
         to: 'main',
         type: 'RESULT',
         body: 'Done ![pixel](https://example.invalid/pixel)',
       },
+      ...(options.extraMessages ?? []),
     ],
     hasMore: false,
   };
@@ -159,6 +164,48 @@ describe('AgentBoardDrawer', () => {
     });
     expect(container.querySelector('[data-slot="sheet-content"]')).toBeNull();
     expect(trigger()?.getAttribute('aria-label')).toBe('Board');
+  });
+
+  it('renders Markdown only for newly added rows on live updates and reuses remarkPlugins', () => {
+    const initialOnOpenChildSession = render(boardAt(1));
+    click(trigger());
+    expect(mockMarkdownProps).toHaveLength(1);
+    const updatedOnOpenChildSession = jest.fn();
+    render(
+      boardAt(2, {
+        extraMessages: [
+          {
+            id: 'board_2',
+            timestamp: 2,
+            from: 'main',
+            to: 'ses_child',
+            type: 'MESSAGE',
+            body: 'New instruction',
+          },
+        ],
+      }),
+      updatedOnOpenChildSession
+    );
+    expect(mockMarkdownProps).toHaveLength(2);
+    expect(mockMarkdownProps[1]?.children).toBe('New instruction');
+    expect(mockMarkdownProps[0]?.remarkPlugins).toBe(mockMarkdownProps[1]?.remarkPlugins);
+    click(container.querySelector('button[title="Open Researcher transcript"]'));
+    expect(initialOnOpenChildSession).not.toHaveBeenCalled();
+    expect(updatedOnOpenChildSession).toHaveBeenCalledWith({
+      sessionId: 'ses_child',
+      description: 'Researcher',
+    });
+    expect(container.querySelector('[data-slot="sheet-content"]')).toBeNull();
+    expect(trigger()?.getAttribute('aria-label')).toBe('Board');
+  });
+
+  it('re-renders a row when its participant metadata changes on a live update', () => {
+    render(boardAt(1));
+    click(trigger());
+    expect(mockMarkdownProps).toHaveLength(1);
+    render(boardAt(2, { fromLabel: 'Reviewer' }));
+    expect(mockMarkdownProps).toHaveLength(2);
+    expect(container.querySelector('button[title="Open Reviewer transcript"]')).not.toBeNull();
   });
 
   it('shows an agent image as its label and keeps an unsafe link as text', () => {

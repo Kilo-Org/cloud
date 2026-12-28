@@ -1,7 +1,13 @@
 import { formatGitUrlProject } from '@kilocode/app-shared/git-url-project';
 
 import { type AgentMode, normalizeAgentMode } from '@/components/agents/mode-normalize';
+import { NEW_SESSION_PATH } from '@/components/agents/session-list-routes';
 import { i18n } from '@/i18n';
+import {
+  parseRepositorySelectionKey,
+  toRepositoryLookupKey,
+  toRepositorySelectionKey,
+} from '@/lib/repo-key';
 
 export type NewSessionPrefillParams = {
   repo?: string;
@@ -147,7 +153,7 @@ export function buildContinueHref(input: {
   forkSourceIsCloudAgent?: boolean;
   prefill: NewSessionPrefillParams;
 }): string {
-  let href = '/(app)/agent-chat/new';
+  let href = NEW_SESSION_PATH;
   if (input.organizationId) {
     href = `${href}?organizationId=${encodeURIComponent(input.organizationId)}`;
   }
@@ -266,25 +272,6 @@ export function resolvePrefillModel(
 }
 
 /**
- * Resolve a prefill repository against the loaded repository list.
- * Match is **case-insensitive**; returns the **matched entry's
- * `fullName`** (GitHub's canonical casing). Returns `null` when
- * `prefill.repo` is absent or nothing matches.
- */
-export function resolvePrefillRepo(
-  repositories: { fullName: string }[],
-  prefill: NewSessionPrefill
-): string | null {
-  if (!prefill.repo) {
-    return null;
-  }
-
-  const lower = prefill.repo.toLowerCase();
-  const match = repositories.find(r => r.fullName.toLowerCase() === lower);
-  return match?.fullName ?? null;
-}
-
-/**
  * Whether a route prefill can still select a repository, so the new-session
  * form must not treat its repository region as final.
  *
@@ -368,8 +355,6 @@ export function shouldAbandonRepoSeed(input: {
  * `platform:fullName`. Continuation prefill is GitHub-only (see
  * `buildContinuePrefillParams` + `isGitHubUrl`), so only a GitHub row may
  * satisfy it: a same-named GitLab/Bitbucket row must never be selected.
- * Kept separate from `resolvePrefillRepo`, which returns the bare matched
- * `fullName` and is used where a bare fullName is needed.
  */
 export function resolvePrefillRepoSelection(
   repositories: { platform: string; fullName: string }[],
@@ -379,11 +364,12 @@ export function resolvePrefillRepoSelection(
     return null;
   }
 
-  const lower = prefill.repo.toLowerCase();
+  const targetKey = toRepositoryLookupKey({ platform: 'github', fullName: prefill.repo });
   const match = repositories.find(
-    repository => repository.platform === 'github' && repository.fullName.toLowerCase() === lower
+    repository =>
+      repository.platform === 'github' && toRepositoryLookupKey(repository) === targetKey
   );
-  return match ? `github:${match.fullName}` : null;
+  return match ? toRepositorySelectionKey({ platform: 'github', fullName: match.fullName }) : null;
 }
 
 /**
@@ -404,7 +390,8 @@ export function resolveStoredRepoSelection(input: {
   if (input.prefill.repo || input.selectedRepo || !input.storedRepo) {
     return null;
   }
-  return input.storedRepo;
+  const parsed = parseRepositorySelectionKey(input.storedRepo);
+  return parsed === null ? null : toRepositorySelectionKey(parsed);
 }
 
 /**

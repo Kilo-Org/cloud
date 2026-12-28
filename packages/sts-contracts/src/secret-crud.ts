@@ -1,13 +1,24 @@
 import { z } from 'zod';
+import { RetryAfterSchema } from './bundle';
 import {
+  APPROVER_STEP_UP_MAX_AGE_SECONDS,
+  SECRET_CRUD_APPROVAL_ACTIONS,
   SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH,
   SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH,
   SECRET_CRUD_DECISIONS,
+  SECRET_CRUD_EXECUTE_WRITE_ACTION,
+  SECRET_CRUD_VALUE_SHA256_PATTERN,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVE,
 } from './service-names';
 
-export { STS_SECRET_CRUD, STS_SECRET_CRUD_APPROVE };
+export {
+  APPROVER_STEP_UP_MAX_AGE_SECONDS,
+  SECRET_CRUD_EXECUTE_WRITE_ACTION,
+  SECRET_CRUD_VALUE_SHA256_PATTERN,
+  STS_SECRET_CRUD,
+  STS_SECRET_CRUD_APPROVE,
+};
 
 /**
  * Self-serve secret CRUD (Step 14 / IMP-18). Split custody:
@@ -27,7 +38,7 @@ export { STS_SECRET_CRUD, STS_SECRET_CRUD_APPROVE };
  */
 
 /** Header carrying the staff member's UTS access token (`Bearer <token>`). */
-export const UTS_STAFF_AUTHORIZATION_HEADER = 'x-uts-staff-authorization';
+export const UTS_STAFF_AUTHORIZATION_HEADER = 'X-Uts-Staff-Authorization';
 /** Opt-in header (`1`) asking STS to include `rejectedBySub` in secret-CRUD views; absent keeps legacy strict-object views. */
 export const STS_SECRET_CRUD_INCLUDE_REJECTED_BY_HEADER = 'x-sts-secret-crud-include-rejected-by';
 /**
@@ -82,8 +93,7 @@ export const SECRET_VALUE_MAX_BYTES = 32 * 1024;
 export const BLIND_WRITE_SLOT_TTL_MS = 8 * 60 * 60 * 1000;
 /** A single-use approval challenge binds one approver to one request for five minutes. */
 export const APPROVAL_CHALLENGE_TTL_MS = 5 * 60 * 1000;
-/** An approver's passkey step-up (`auth_time`) must be no older than this. */
-export const APPROVER_STEP_UP_MAX_AGE_SECONDS = 10 * 60;
+
 /** A request still awaiting approval 72 hours after creation expires, freeing its per-key lock. */
 export const PENDING_REQUEST_TTL_MS = 72 * 60 * 60 * 1000;
 /** Most active (pending/approved/executing) requests one requester may hold at once. */
@@ -142,6 +152,19 @@ export const SECRET_CHANGE_REQUEST_STATUSES = [
 ] as const;
 export const SecretChangeRequestStatusSchema = z.enum(SECRET_CHANGE_REQUEST_STATUSES);
 export type SecretChangeRequestStatus = z.infer<typeof SecretChangeRequestStatusSchema>;
+const ACTIVE_SECRET_CHANGE_REQUEST_STATUSES: ReadonlySet<SecretChangeRequestStatus> = new Set([
+  'pending_approvals',
+  'approved_awaiting_write',
+  'executing',
+]);
+/** Lifecycle statuses that still occupy the active queue and per-key/per-requester caps. */
+export const SECRET_CHANGE_REQUEST_ACTIVE_STATUSES = SECRET_CHANGE_REQUEST_STATUSES.filter(status =>
+  ACTIVE_SECRET_CHANGE_REQUEST_STATUSES.has(status)
+);
+/** Whether a request status is still active (pending, awaiting write, or executing). */
+export function isActiveSecretChangeRequestStatus(status: SecretChangeRequestStatus): boolean {
+  return ACTIVE_SECRET_CHANGE_REQUEST_STATUSES.has(status);
+}
 
 /** One production change request as the BFF may see it: subjects and metadata, never a value. */
 export const SecretChangeRequestViewSchema = z.strictObject({
@@ -219,6 +242,27 @@ export const SecretCrudRejectRequestSchema = z.strictObject({
     .min(SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH)
     .max(SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH),
 });
+
+/**
+ * Signed `decision_binding` claim binding a staff token to one secret-CRUD approval decision or
+ * one blind write. Shared by the UTS access-token profile and the STS staff verifier.
+ */
+export const SecretCrudDecisionBindingSchema = z.discriminatedUnion('action', [
+  z.strictObject({
+    action: z.enum(SECRET_CRUD_APPROVAL_ACTIONS),
+    request_id: z.uuid(),
+    nonce: z
+      .string()
+      .min(SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH)
+      .max(SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH),
+  }),
+  z.strictObject({
+    action: z.literal(SECRET_CRUD_EXECUTE_WRITE_ACTION),
+    request_id: z.uuid(),
+    value_sha256: z.string().regex(SECRET_CRUD_VALUE_SHA256_PATTERN),
+  }),
+]);
+export type SecretCrudDecisionBinding = z.infer<typeof SecretCrudDecisionBindingSchema>;
 export const SecretCrudOpenSlotRequestSchema = z.strictObject({ requestId: z.uuid() });
 export const SecretCrudExecuteWriteRequestSchema = z.strictObject({
   requestId: z.uuid(),
@@ -282,6 +326,7 @@ export const SECRET_CRUD_REFUSAL_REASONS = [
   'request_not_awaiting_write',
   'scope_mismatch',
   'approver_revoked',
+  'decision_binding_mismatch',
   'not_configured',
   'requester_limit_reached',
   'not_in_production',
@@ -317,7 +362,7 @@ export const SecretCrudResultSchema = z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('invalid_request') }),
   z.strictObject({
     status: z.literal('unavailable'),
-    retryAfterSeconds: z.number().int().positive(),
+    retryAfterSeconds: RetryAfterSchema,
   }),
 ]);
 export type SecretCrudResult = z.infer<typeof SecretCrudResultSchema>;
@@ -331,9 +376,14 @@ export function secretCrudResultHttpStatus(
     case 'refused':
       if (result.reason === 'requester_limit_reached') return 429;
       if (result.reason === 'not_configured') return 503;
-      // A wrong-scope token or a revoked approver is an authorization refusal, not a
-      // conflicting ledger state.
-      return result.reason === 'scope_mismatch' || result.reason === 'approver_revoked' ? 403 : 409;
+      if (result.reason === 'step_up_stale') return 401;
+      // A wrong-scope token, mismatched decision binding or revoked approver is an
+      // authorization refusal, not a conflicting ledger state.
+      return result.reason === 'scope_mismatch' ||
+        result.reason === 'approver_revoked' ||
+        result.reason === 'decision_binding_mismatch'
+        ? 403
+        : 409;
     case 'invalid_request':
       return 400;
     case 'identity_rejected':

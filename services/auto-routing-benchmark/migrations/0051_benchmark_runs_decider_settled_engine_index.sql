@@ -1,0 +1,1 @@
+CREATE INDEX `IX_benchmark_runs_decider_settled_engine_started` ON `benchmark_runs` (`router`,`engine_identity`,`started_at`,`id`,`kind`,`status`) WHERE "benchmark_runs"."kind" = 'decider' AND "benchmark_runs"."status" IN ('completed', 'failed');

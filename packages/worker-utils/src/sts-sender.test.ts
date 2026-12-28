@@ -83,12 +83,25 @@ describe('readStsToken', () => {
   });
 
   it('hands a renewal to the invocation it is given', async () => {
-    const waitUntil = vi.fn();
+    const minted = Promise.withResolvers<MintResult>();
+    const sts = { mintTokens: vi.fn(() => minted.promise) };
+    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
 
-    expect(await readStsToken(binding(issue), TARGET, { waitUntil }, PROOF)).toEqual({
-      kind: 'token',
-      token: MINTED,
+    const read = readStsToken(sts, TARGET, { waitUntil }, PROOF);
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    const [handed] = waitUntil.mock.calls[0]!;
+    let handedSettled = false;
+    const settled = handed.then(() => {
+      handedSettled = true;
     });
+
+    await Promise.resolve();
+    expect(handedSettled).toBe(false);
+
+    minted.resolve(issue({ tokens: [TARGET] }));
+    expect(await read).toEqual({ kind: 'token', token: MINTED });
+    await settled;
+    expect(handedSettled).toBe(true);
   });
 
   it('forwards read options to the token client, an aborted signal included', async () => {

@@ -1,5 +1,7 @@
 import { Hono, type Context } from 'hono';
+import { decodeJwt } from 'jose';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { orgMembershipRevocationKey } from '@kilocode/uts-contracts';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import type * as OrganizationMembership from '@kilocode/worker-utils/organization-membership';
 import type * as OrganizationSso from '@kilocode/worker-utils/organization-sso';
@@ -103,10 +105,12 @@ function concurrencyBarrier(parties: number) {
 
 async function harness(secretGet: () => Promise<string>) {
   const app = new Hono<HonoContext>();
+  let lastMintedToken: string | undefined;
   app.get('/trpc/*', async c => {
     const hosted = await hostedCliAuth(c, new URL(c.req.url));
     if (!hosted) return c.text('not found', 404);
     if (hosted instanceof Response) return hosted;
+    lastMintedToken = hosted.token;
     return Response.json({ userId: hosted.userId, tenant: hosted.tenant });
   });
   const env = {
@@ -126,7 +130,7 @@ async function harness(secretGet: () => Promise<string>) {
       },
       env
     );
-  return { call };
+  return { call, mintedToken: () => lastMintedToken };
 }
 
 async function openStream(
@@ -196,12 +200,12 @@ describe('hostedCliAuth', () => {
     hasEffectiveOrganizationAccess.mockReset().mockResolvedValue(true);
   });
 
-  it('dispatches the pepper, org SSO, and secret lookups concurrently', async () => {
+  it('dispatches the pepper, org access, and secret lookups concurrently', async () => {
     const barrier = concurrencyBarrier(3);
     vi.mocked(findKiloUserPepper).mockImplementation(() =>
       barrier({ pepper: null, blocked: false })
     );
-    admitsInteractiveOrganizationCredential.mockImplementation(() => barrier(true));
+    readInteractiveOrganizationAccess.mockImplementation(() => barrier('admitted'));
     const secretGet = vi.fn(() => barrier('synthetic-secret'));
     const { call } = await harness(secretGet);
 
@@ -214,7 +218,8 @@ describe('hostedCliAuth', () => {
     });
     expect(findKiloUserPepper).toHaveBeenCalledOnce();
     expect(getWorkerDb).toHaveBeenCalledOnce();
-    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledOnce();
+    expect(readInteractiveOrganizationAccess).toHaveBeenCalledOnce();
+    expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
     expect(secretGet).toHaveBeenCalledOnce();
   });
 
@@ -239,7 +244,7 @@ describe('hostedCliAuth', () => {
     expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
   });
 
-  it('maps a synchronous SSO database client failure to sso_policy_unavailable', async () => {
+  it('maps a synchronous organization database client failure to organization_access_unavailable', async () => {
     getWorkerDb.mockImplementationOnce(() => {
       throw new Error('database unavailable');
     });
@@ -254,18 +259,19 @@ describe('hostedCliAuth', () => {
     );
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(findKiloUserPepper).toHaveBeenCalledOnce();
+    expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
     expect(secretGet).toHaveBeenCalledOnce();
     expect(mockLogger.withFields).toHaveBeenCalledWith({
       event: 'cloud_agent_next_hosted_cli_auth_failed',
-      reason: 'sso_policy_unavailable',
+      reason: 'organization_access_unavailable',
     });
   });
 
-  it('keeps the account failure ahead of simultaneous SSO and secret rejections', async () => {
+  it('keeps the account failure ahead of simultaneous organization and secret rejections', async () => {
     vi.mocked(findKiloUserPepper).mockImplementation(() => {
       throw new Error('pepper lookup failed');
     });
-    admitsInteractiveOrganizationCredential.mockRejectedValue(new Error('sso lookup failed'));
+    readInteractiveOrganizationAccess.mockRejectedValue(new Error('organization lookup failed'));
     const secretGet = vi.fn(async () => {
       throw new Error('secret read failed');
     });
@@ -278,12 +284,91 @@ describe('hostedCliAuth', () => {
       'Hosted authentication is temporarily unavailable; retry the operation'
     );
     expect(findKiloUserPepper).toHaveBeenCalledOnce();
-    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledOnce();
+    expect(readInteractiveOrganizationAccess).toHaveBeenCalledOnce();
+    expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
     expect(secretGet).toHaveBeenCalledOnce();
     expect(mockLogger.withFields).toHaveBeenCalledWith({
       event: 'cloud_agent_next_hosted_cli_auth_failed',
       reason: 'credential_exchange_failed',
     });
+  });
+
+  it('refuses a non-stream interactive organization request whose membership or SSO is denied', async () => {
+    readInteractiveOrganizationAccess.mockResolvedValue('not_member');
+    const secretGet = vi.fn(async () => 'synthetic-secret');
+    const { call } = await harness(secretGet);
+
+    const response = await call(await mint({ org: organizationId }), organizationId);
+
+    expect(response.status).toBe(403);
+    expect(await response.text()).toBe('Credential does not permit this hosted operation');
+    expect(readInteractiveOrganizationAccess).toHaveBeenCalledWith(expect.anything(), {
+      kiloUserId: userId,
+      organizationId,
+      amr: undefined,
+      tokenOrganizationId: organizationId,
+    });
+    expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+    expect(hasEffectiveOrganizationAccess).not.toHaveBeenCalled();
+  });
+
+  it('preserves verified SSO organization provenance on the internal compatibility control token', async () => {
+    const secretGet = vi.fn(async () => 'synthetic-secret');
+    const { call, mintedToken } = await harness(secretGet);
+
+    const response = await call(
+      await mint({ org: organizationId, amr: ['sso'], sso_org: 'org_workos_hosted' }),
+      organizationId
+    );
+
+    expect(response.status).toBe(200);
+    const token = mintedToken();
+    if (token === undefined) throw new Error('Expected hosted CLI compatibility token');
+    expect(decodeJwt(token)).toMatchObject({
+      organizationId,
+      ssoOrganizationId: 'org_workos_hosted',
+      tokenPurpose: 'human-api',
+      credentialExchange: false,
+    });
+  });
+
+  it('omits untrimmed sso_org on the internal compatibility control token instead of failing token exchange', async () => {
+    const secretGet = vi.fn(async () => 'synthetic-secret');
+    const { call, mintedToken } = await harness(secretGet);
+
+    const response = await call(
+      await mint({ org: organizationId, amr: ['sso'], sso_org: ' org_workos_hosted ' }),
+      organizationId
+    );
+
+    expect(response.status).toBe(200);
+    const token = mintedToken();
+    if (token === undefined) throw new Error('Expected hosted CLI compatibility token');
+    expect(decodeJwt(token)).not.toHaveProperty('ssoOrganizationId');
+  });
+
+  it('enforces live organization access for non-stream non-interactive requests', async () => {
+    hasEffectiveOrganizationAccess.mockResolvedValue(false);
+    const secretGet = vi.fn(async () => 'synthetic-secret');
+    const { call } = await harness(secretGet);
+
+    const denied = await call(await mint({ org: organizationId, req: 'workload' }), organizationId);
+    expect(denied.status).toBe(403);
+    expect(await denied.text()).toBe('Credential does not permit this hosted operation');
+    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledWith(expect.anything(), {
+      kiloUserId: userId,
+      organizationId,
+    });
+    expect(readInteractiveOrganizationAccess).not.toHaveBeenCalled();
+    expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+
+    hasEffectiveOrganizationAccess.mockResolvedValue(true);
+    const admitted = await call(
+      await mint({ org: organizationId, req: 'workload' }),
+      organizationId
+    );
+    expect(admitted.status).toBe(200);
+    expect(secretGet).toHaveBeenCalledTimes(2);
   });
 
   it('rejects a token expired within clock-skew tolerance before any lookup', async () => {
@@ -565,6 +650,42 @@ describe('hostedCliAuth', () => {
     } finally {
       vi.useRealTimers();
       await reader.cancel();
+    }
+  });
+
+  it('closes an org-scoped stream when the (sub, org) membership cutoff is published', async () => {
+    const start = Date.now() + 60_000;
+    const issuedAt = Math.floor(start / 1000);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(start);
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    try {
+      const opened = await openStream({
+        path: '/kilo/event',
+        org: organizationId,
+        claims: { iat: issuedAt, exp: issuedAt + 600 },
+        frames: ['data: before-removal\n\n', 'data: after-removal\n\n'],
+      });
+      ({ reader } = opened);
+      expect(opened.response.status).toBe(200);
+      if (!reader) throw new Error('Expected a stream');
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe(
+        'data: before-removal\n\n'
+      );
+
+      await (
+        await fixture
+      ).setRevokedBefore({
+        [await orgMembershipRevocationKey(userId, organizationId)]: issuedAt,
+      });
+      vi.setSystemTime(start + 35_000);
+      expect(await reader.read()).toMatchObject({ done: true });
+      expect(opened.cancelled).toHaveBeenCalledOnce();
+      expect(checkTokenRecord).toHaveBeenCalledOnce();
+    } finally {
+      await (await fixture).setRevokedBefore({});
+      vi.useRealTimers();
+      await reader?.cancel();
     }
   });
 });

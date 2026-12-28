@@ -51,7 +51,7 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest
 jest.mock('next/server', () => ({ ...jest.requireActual('next/server'), after: jest.fn() }));
 
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
-import { after, NextResponse } from 'next/server';
+import { after } from 'next/server';
 import { setImmediate } from 'node:timers/promises';
 import { interactiveSsoProof, patSsoProof } from '@kilocode/app-shared/organizations/sso-policy';
 import {
@@ -292,6 +292,16 @@ describe('legacy gateway organization header policy', () => {
     expect(auth.authFailedResponse?.status).toBe(403);
   });
 
+  test('checks a signed organization when the request omits the organization header', async () => {
+    setPolicy('reject_sso_orgs');
+    ssoStatus.mockImplementation(async (_db, org) => (org === ORG ? 'required' : 'not_required'));
+
+    const auth = await getGatewayUserFromAuth(legacyHeaders());
+
+    expect(auth.user).toBeNull();
+    expect(auth.authFailedResponse?.status).toBe(403);
+  });
+
   test('reject_all refuses a non-SSO org on inference and public catalogs', async () => {
     setPolicy('reject_all');
     ssoStatus.mockResolvedValue('not_required');
@@ -342,18 +352,51 @@ describe('legacy gateway organization header policy', () => {
     }
   );
 
-  test('reject_all preserves public access without a bearer even with an organization header', async () => {
-    setPolicy('reject_all');
-    legacyAuth.mockResolvedValue({
-      user: null,
-      authFailedResponse: NextResponse.json(
-        { success: false, error: 'Unauthorized' },
-        { status: 401 }
-      ),
-    });
+  test.each<{ name: string; credential: Record<string, string> }>([
+    { name: 'no Authorization header', credential: {} },
+    { name: 'the anonymous bearer', credential: { authorization: 'Bearer anonymous' } },
+  ])(
+    'reject_all serves the public catalog for $name without a cookie or an account check',
+    async ({ credential }) => {
+      setPolicy('reject_all');
 
-    await expect(getGatewayCatalogAuth(organizationHeaders())).resolves.toBeNull();
-    expect(ssoStatus).not.toHaveBeenCalled();
+      for (const headers of [
+        new Headers(credential),
+        new Headers({ ...credential, [ORGANIZATION_ID_HEADER]: ORG }),
+      ]) {
+        await expect(getGatewayCatalogAuth(headers)).resolves.toBeNull();
+      }
+      expect(legacyAuth).not.toHaveBeenCalled();
+      expect(ssoStatus).not.toHaveBeenCalled();
+    }
+  );
+
+  test.each<{ authorization: string; bearer: GatewayBearer | undefined }>([
+    { authorization: 'Bearer  anonymous', bearer: undefined },
+    { authorization: 'Bearer  anonymous', bearer: { kind: 'legacy' } },
+    { authorization: 'Bearer   anonymous', bearer: undefined },
+  ])(
+    'checks a padded anonymous bearer $authorization for an account (bearer $bearer)',
+    async ({ authorization, bearer }) => {
+      legacyAuth.mockResolvedValue(personalAuth);
+
+      await expect(getGatewayCatalogAuth(new Headers({ authorization }), bearer)).resolves.toBe(
+        personalAuth
+      );
+      expect(legacyAuth).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  test('admits a browser session cookie on the public catalog', async () => {
+    legacyAuth.mockResolvedValue(personalAuth);
+
+    await expect(getGatewayCatalogAuth(new Headers({ cookie: 'session=fixture' }))).resolves.toBe(
+      personalAuth
+    );
+    expect(legacyAuth).toHaveBeenCalledWith({
+      adminOnly: false,
+      expectedAudience: KILO_GATEWAY_AUDIENCE,
+    });
   });
 
   test('an unavailable policy preserves access in allow mode and is retryable during SSO enforcement', async () => {
@@ -717,6 +760,12 @@ describe('gateway system-one route bearer policy', () => {
 
     const systemOne = await resolveGatewayBearer(headers, 'system-one');
     expect(systemOne).toMatchObject({
+      kind: 'refused',
+      auth: { authFailedResponse: expect.objectContaining({ status: 403 }) },
+    });
+
+    const catalog = await resolveGatewayBearer(headers, 'catalog');
+    expect(catalog).toMatchObject({
       kind: 'refused',
       auth: { authFailedResponse: expect.objectContaining({ status: 403 }) },
     });

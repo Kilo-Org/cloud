@@ -4,6 +4,7 @@ import type { EnvironmentReferenceRepository } from '@kilocode/cloud-agent-profi
 import type { Env } from '../types.js';
 import {
   awsBuildOutboundContainerId,
+  buildScmGrantMatchesIdentity,
   issueBuildScmGrant,
   resolveBuildScmCredential,
   buildScmGrantSchema,
@@ -250,6 +251,37 @@ describe('EC2 environment builder SCM issuance', () => {
       false
     );
   });
+
+  it('accepts the managed provider and refuses retired providers', async () => {
+    const grant = await issueBuildScmGrant(fixture().input);
+    expect(buildScmGrantSchema.safeParse(grant).success).toBe(true);
+    for (const provider of ['cloudflare', 'vercel']) {
+      const parsed = buildScmGrantSchema.safeParse({ ...grant, provider });
+      expect(parsed.success).toBe(false);
+      expect(parsed.error?.issues.some(issue => issue.path[0] === 'provider')).toBe(true);
+    }
+  });
+
+  it('requires every allocation, actor, owner and outbound field to match the grant', async () => {
+    const grant = await issueBuildScmGrant(fixture().input);
+    expect(buildScmGrantMatchesIdentity(grant, grant)).toBe(true);
+    const mismatches: Array<Partial<typeof grant>> = [
+      { provider: 'cloudflare-containers' },
+      { environmentId: '44444444-4444-4444-8444-444444444444' },
+      { buildId: '55555555-5555-4555-8555-555555555555' },
+      { allocationId: '66666666-6666-4666-8666-666666666666' },
+      { sandboxId: 'sbx-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' },
+      { userId: 'another-user' },
+      { orgId: 'another-org' },
+      { outboundContainerId: 'another-container' },
+    ];
+    for (const mismatch of mismatches) {
+      expect(
+        buildScmGrantMatchesIdentity(grant, { ...grant, ...mismatch }),
+        JSON.stringify(mismatch)
+      ).toBe(false);
+    }
+  });
 });
 
 describe('Cloudflare environment builder SCM issuance', () => {
@@ -266,6 +298,17 @@ describe('Cloudflare environment builder SCM issuance', () => {
       },
     };
   }
+
+  it('accepts the Cloudflare managed provider and refuses retired providers', async () => {
+    const grant = await issueBuildScmGrant(cloudflare().input);
+    expect(grant.provider).toBe('cloudflare-containers');
+    expect(buildScmGrantSchema.safeParse(grant).success).toBe(true);
+    for (const provider of ['cloudflare', 'vercel']) {
+      const parsed = buildScmGrantSchema.safeParse({ ...grant, provider });
+      expect(parsed.success).toBe(false);
+      expect(parsed.error?.issues.some(issue => issue.path[0] === 'provider')).toBe(true);
+    }
+  });
 
   it('scopes the aliases to the environment and binds them to the builder container', async () => {
     const f = cloudflare();

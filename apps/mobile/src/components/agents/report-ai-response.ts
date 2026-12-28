@@ -1,3 +1,8 @@
+import {
+  MODERATION_REASON,
+  MODERATION_SURFACE,
+  MODERATION_TARGET_KIND,
+} from '@kilocode/app-shared/moderation';
 import { type inferRouterInputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { type StoredMessage } from '@kilocode/cloud-agent-sdk';
 
@@ -30,12 +35,12 @@ export function buildReportAiResponseInput(message: StoredMessage): ReportAiResp
   }
   const modelId = resolveMessageDisplayModel(message)?.modelID ?? message.info.modelID;
   return {
-    surface: 'ai_output',
-    targetKind: 'message',
+    surface: MODERATION_SURFACE.ai_output,
+    targetKind: MODERATION_TARGET_KIND.message,
     targetId: message.info.id,
     modelId,
     sessionId: message.info.sessionID,
-    reason: 'other',
+    reason: MODERATION_REASON.other,
     context: { platform: REPORT_PLATFORM },
   };
 }

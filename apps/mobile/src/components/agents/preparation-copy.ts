@@ -3,6 +3,7 @@ import { isPreparationCancellation, type PreparationStepSnapshot } from '@kiloco
 
 import { i18n } from '@/i18n';
 import { formatNumber } from '@/lib/format';
+import { lookup } from '@/lib/utils';
 
 /**
  * Preparation rows carry the control plane's own vocabulary: phase keys
@@ -145,17 +146,6 @@ const THAI_BREAK_PATTERN = /^([\s\S]*?[\u0E00-\u0E7F])\s+([\s\S]+)$/u;
  * write one. A question or exclamation mark stays: it changes what the line says.
  */
 const HEADLINE_FULL_STOP_PATTERN = /[.।॥۔։።။។៕。．]$/u;
-
-/**
- * Looks up a possibly-unknown key in a literal dictionary without widening its
- * type. Only an own property resolves: the server text is untrusted input, and
- * `constructor` or `toString` must read as unknown, not as an inherited member.
- */
-function lookup<V>(dictionary: Readonly<Record<string, V>>, key: string): V | undefined {
-  return Object.hasOwn(dictionary, key)
-    ? (dictionary as Readonly<Record<string, V | undefined>>)[key]
-    : undefined;
-}
 
 function localizedNumber(value: string): string {
   return formatNumber(Number(value), i18n.language);

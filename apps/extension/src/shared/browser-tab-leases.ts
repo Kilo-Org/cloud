@@ -6,8 +6,8 @@ import type { BrowserCaller } from './browser-caller';
 /**
  * How long a caller that may not take a tab over — an agent or a workflow run —
  * waits for a tab someone else holds before `tab_busy`. A panel does not wait
- * out a tab held by an agent or owned by a live agent session: it returns
- * `needs_take_over` immediately and asks the user for confirmation. A panel
+ * out a free tab owned by a live agent session or a tab held by an agent: it
+ * returns `needs_take_over` immediately and asks the user for confirmation. A panel
  * queued behind another panel or a workflow run waits without a timeout until
  * the tab is released, closed, or the wait is aborted.
  */
@@ -36,7 +36,8 @@ export interface TabSessionOwner {
  *   the tab from, whose in-flight call the runtime ends with `tab_taken`.
  * - `busy`: the wait ran out (`tab_busy`). Non-panel callers (agents and
  *   workflow runs) time out after `AGENT_TAB_WAIT_MS`; a dropped queue slot
- *   for a disposed caller or an aborted wait also lands here.
+ *   for a disposed caller or an aborted wait also lands here, and so does a
+ *   workflow run on a tab that a live session owns, whoever holds it.
  * - `needs_take_over`: a panel asked for a tab an agent holds or a live
  *   session owns. The panel must show its confirmation and ask again with
  *   `takeOver`.
@@ -50,7 +51,9 @@ export type TabLeaseResult =
   | { readonly kind: 'taken' };
 
 export interface TabLeaseAcquireOptions {
-  /** The live agent session whose group holds the tab, if any. */
+  /** Reads the tab's live session owner after persisted leases load, and again only when a queued workflow run reaches the front of the queue: a session can get the tab meanwhile. */
+  readonly currentOwner?: (() => TabSessionOwner | undefined) | undefined;
+  /** The live agent session whose group holds the tab, if any. `currentOwner` replaces it when given. */
   readonly owner?: TabSessionOwner | undefined;
   readonly signal?: AbortSignal | undefined;
   /** A panel passes this only after its take-over confirmation. */
@@ -77,6 +80,8 @@ export interface TabLeaseRegistry {
   readonly release: (tabId: number, caller: BrowserCaller) => void;
   /** Releases every tab the caller holds and drops its queued waits; returns how many leases it freed. */
   readonly releaseCaller: (caller: BrowserCaller) => number;
+  /** Drops one session's hold and queued waits on one tab, including a stored lease not loaded yet. */
+  readonly releaseSessionTab: (sessionHandle: string, tabId: number) => void;
   /** Tab closed: the lease and its whole queue go away. */
   readonly releaseTab: (tabId: number) => void;
 }
@@ -97,6 +102,7 @@ export type PersistedTabLeases = z.infer<typeof persistedTabLeasesSchema>;
 
 interface QueuedWaiter {
   readonly caller: BrowserCaller;
+  readonly currentOwner: TabLeaseAcquireOptions['currentOwner'];
   readonly key: string;
   readonly title?: string;
   readonly resolve: (result: TabLeaseResult) => void;
@@ -139,6 +145,11 @@ export const createTabLeaseRegistry = ({
     sessions: new Set<string>(),
     tabs: new Set<number>(),
   };
+  /*
+   * Session tabs released before the stored leases were read: `noteReleased` only filters by caller key and tab,
+   * while a session release names no controller id, so the pair is remembered until the read finishes.
+   */
+  const releasedSessionTabsWhileLoading = new Map<string, Set<number>>();
   let leasesLoaded = false;
   // The newest snapshot not yet written; a burst of lease changes writes only the last one.
   let pendingSnapshot: PersistedTabLeases | undefined = undefined;
@@ -224,14 +235,23 @@ export const createTabLeaseRegistry = ({
       return;
     }
 
+    let droppedStored = false;
+
     for (const lease of stored.leases) {
+      const releasedSessionTab =
+        lease.caller.kind === 'agent' &&
+        releasedSessionTabsWhileLoading.get(lease.caller.sessionHandle)?.has(lease.tabId) === true;
       const releasedWhileReading =
         releasedWhileLoading.tabs.has(lease.tabId) ||
         releasedWhileLoading.callers.has(browserCallerKey(lease.caller));
 
+      if (releasedSessionTab) {
+        droppedStored = true;
+      }
+
       // A live waiter already claimed the tab in this service worker; the persisted copy is stale.
       // So is a lease a close or a dispose released while this read was in flight.
-      if (!holders.has(lease.tabId) && !releasedWhileReading) {
+      if (!holders.has(lease.tabId) && !releasedWhileReading && !releasedSessionTab) {
         holders.set(lease.tabId, {
           caller: lease.caller,
           key: browserCallerKey(lease.caller),
@@ -241,12 +261,25 @@ export const createTabLeaseRegistry = ({
     }
 
     for (const { sessionHandle, tabId } of stored.owedTaken) {
+      const releasedSessionTab =
+        releasedSessionTabsWhileLoading.get(sessionHandle)?.has(tabId) === true;
+
+      if (releasedSessionTab) {
+        droppedStored = true;
+      }
+
       if (
         !releasedWhileLoading.tabs.has(tabId) &&
-        !releasedWhileLoading.sessions.has(sessionHandle)
+        !releasedWhileLoading.sessions.has(sessionHandle) &&
+        !releasedSessionTab
       ) {
         takenBetweenCalls.set(tabId, sessionHandle);
       }
+    }
+
+    if (droppedStored) {
+      persist();
+      await writeChain;
     }
   };
 
@@ -264,6 +297,7 @@ export const createTabLeaseRegistry = ({
         releasedWhileLoading.callers.clear();
         releasedWhileLoading.sessions.clear();
         releasedWhileLoading.tabs.clear();
+        releasedSessionTabsWhileLoading.clear();
       }
     })();
 
@@ -321,16 +355,19 @@ export const createTabLeaseRegistry = ({
       return;
     }
 
-    const waiter = queue.shift();
+    for (let waiter = queue.shift(); waiter !== undefined; waiter = queue.shift()) {
+      settleWaiter(waiter);
 
-    if (waiter === undefined) {
-      queues.delete(tabId);
-      return;
+      if (waiter.caller.kind !== 'workflow' || waiter.currentOwner?.() === undefined) {
+        grant(tabId, waiter.caller, waiter.title);
+        waiter.resolve({ kind: 'granted' });
+        return;
+      }
+
+      waiter.resolve({ kind: 'busy' });
     }
 
-    settleWaiter(waiter);
-    grant(tabId, waiter.caller, waiter.title);
-    waiter.resolve({ kind: 'granted' });
+    queues.delete(tabId);
   };
 
   /** A session that holds the tab owes no `tab_taken` for it: whichever of its calls got the tab drives it from here. */
@@ -426,7 +463,7 @@ export const createTabLeaseRegistry = ({
     }
 
     const key = browserCallerKey(caller);
-    const owner = options?.owner;
+    const owner = options?.currentOwner === undefined ? options?.owner : options.currentOwner();
 
     // Only a call that names its own session as the owner is the session's next call; a step's inner acquire is not.
     if (
@@ -441,6 +478,16 @@ export const createTabLeaseRegistry = ({
 
     const holder = holders.get(tabId);
 
+    // The owner asking again keeps its lease; calls are serialized separately.
+    if (holder?.key === key) {
+      return { kind: 'granted' };
+    }
+
+    // A workflow run has nobody to ask for the take-over: only a panel that already holds the tab can hand it over.
+    if (caller.kind === 'workflow' && owner !== undefined) {
+      return { kind: 'busy' };
+    }
+
     if (holder === undefined) {
       if (caller.kind === 'panel' && owner !== undefined) {
         if (options?.takeOver !== true) {
@@ -453,11 +500,6 @@ export const createTabLeaseRegistry = ({
 
       grant(tabId, caller, options?.title);
       persist();
-      return { kind: 'granted' };
-    }
-
-    // The owner asking again keeps its lease; calls are serialized separately.
-    if (holder.key === key) {
       return { kind: 'granted' };
     }
 
@@ -484,6 +526,7 @@ export const createTabLeaseRegistry = ({
     const { promise, resolve } = Promise.withResolvers<TabLeaseResult>();
     const waiter: QueuedWaiter = {
       caller,
+      currentOwner: options?.currentOwner,
       key,
       resolve,
       ...(options?.title === undefined ? {} : { title: options.title }),
@@ -509,6 +552,39 @@ export const createTabLeaseRegistry = ({
     }
 
     return promise;
+  };
+
+  const releaseSessionTab = (sessionHandle: string, tabId: number): void => {
+    if (!leasesLoaded && persistence !== undefined) {
+      const tabs = releasedSessionTabsWhileLoading.get(sessionHandle) ?? new Set<number>();
+
+      tabs.add(tabId);
+      releasedSessionTabsWhileLoading.set(sessionHandle, tabs);
+      void ready();
+    }
+
+    removeQueued(
+      tabId,
+      waiter => waiter.caller.kind === 'agent' && waiter.caller.sessionHandle === sessionHandle
+    );
+
+    let changed = false;
+
+    if (takenBetweenCalls.get(tabId) === sessionHandle) {
+      takenBetweenCalls.delete(tabId);
+      changed = true;
+    }
+
+    const holder = holders.get(tabId);
+
+    if (holder?.caller.kind === 'agent' && holder.caller.sessionHandle === sessionHandle) {
+      release(tabId, holder.caller);
+      return;
+    }
+
+    if (changed) {
+      persist();
+    }
   };
 
   const releaseCaller = (caller: BrowserCaller): number => {
@@ -570,10 +646,14 @@ export const createTabLeaseRegistry = ({
 
   return {
     acquire,
-    flush: () => writeChain,
+    flush: async () => {
+      await loadPromise;
+      await writeChain;
+    },
     holder: tabId => holders.get(tabId),
     release,
     releaseCaller,
+    releaseSessionTab,
     releaseTab,
   };
 };

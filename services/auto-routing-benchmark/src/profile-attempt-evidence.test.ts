@@ -44,6 +44,7 @@ function result(runId: string, overrides: Partial<CaseResultRow> = {}): CaseResu
     rep: 0,
     timed_out: 0,
     prompt_revision: 2,
+    copied_from_prior: null,
     ...overrides,
   };
 }

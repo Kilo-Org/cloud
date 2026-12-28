@@ -8,6 +8,7 @@ import type {
 import crypto from 'crypto';
 import type Anthropic from '@anthropic-ai/sdk';
 import type OpenAI from 'openai';
+import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 
 const BINARY_DATA_REPLACEMENT =
   'Error: the file appears to be binary — it contains NUL bytes that cannot ' +
@@ -21,8 +22,10 @@ function normalizeToolCallId(toolCallId: string) {
 
 export function dropToolStrictProperties(requestToMutate: OpenRouterChatCompletionRequest) {
   let changedToolCount = 0;
-  for (const tool of requestToMutate.tools ?? []) {
-    if (tool.type === 'function' && Object.hasOwn(tool.function, 'strict')) {
+  if (!Array.isArray(requestToMutate.tools)) return;
+  for (const tool of requestToMutate.tools) {
+    if (!isRecord(tool) || tool.type !== 'function' || !isRecord(tool.function)) continue;
+    if (Object.hasOwn(tool.function, 'strict')) {
       delete tool.function.strict;
       changedToolCount++;
     }
@@ -73,7 +76,9 @@ function normalizeChatCompletionsToolCallIds(
 ) {
   for (const msg of body.messages) {
     if (msg.role === 'assistant') {
-      for (const toolCall of msg.tool_calls ?? []) {
+      if (!Array.isArray(msg.tool_calls)) continue;
+      for (const toolCall of msg.tool_calls) {
+        if (!isRecord(toolCall) || typeof toolCall.id !== 'string') continue;
         toolCall.id = normalize(toolCall.id);
       }
     }
@@ -89,6 +94,7 @@ function normalizeResponsesToolCallIds(
 ) {
   if (!Array.isArray(body.input)) return;
   for (const item of body.input) {
+    if (!isRecord(item)) continue;
     if ('call_id' in item && typeof item.call_id === 'string') {
       item.call_id = normalize(item.call_id);
     }
@@ -102,6 +108,7 @@ function normalizeMessagesToolCallIds(
   for (const msg of body.messages) {
     if (!Array.isArray(msg.content)) continue;
     for (const block of msg.content) {
+      if (!isRecord(block)) continue;
       if (block.type === 'tool_use' || block.type === 'server_tool_use') {
         block.id = normalize(block.id);
       }
@@ -140,10 +147,11 @@ function groupByAssistantMessage(messages: OpenAI.ChatCompletionMessageParam[]) 
 
 function deduplicateToolUses(assistantMessage: OpenAI.ChatCompletionAssistantMessageParam): number {
   const toolCalls = assistantMessage.tool_calls;
-  if (!toolCalls) return 0;
+  if (!Array.isArray(toolCalls)) return 0;
 
   const toolCallIds = new Set<string>();
   assistantMessage.tool_calls = toolCalls.filter(toolCall => {
+    if (!isRecord(toolCall) || typeof toolCall.id !== 'string') return true;
     if (toolCallIds.has(toolCall.id)) return false;
     toolCallIds.add(toolCall.id);
     return true;
@@ -196,7 +204,13 @@ export function repairChatCompletionsTools(requestToMutate: OpenRouterChatComple
 
     // Insert missing tool results
     const missingResults = new Array<OpenAI.ChatCompletionToolMessageParam>();
-    for (const toolCall of group.assistantMessage?.tool_calls ?? []) {
+    const assistantToolCalls = Array.isArray(group.assistantMessage?.tool_calls)
+      ? group.assistantMessage.tool_calls.filter(
+          (toolCall): toolCall is OpenAI.ChatCompletionMessageToolCall =>
+            isRecord(toolCall) && typeof toolCall.id === 'string'
+        )
+      : [];
+    for (const toolCall of assistantToolCalls) {
       toolCallIdsToVerify.add(toolCall.id);
       if (
         group.otherMessages.some(msg => msg.role === 'tool' && msg.tool_call_id === toolCall.id)
@@ -286,8 +300,15 @@ function sanitizeChatCompletionsToolResults(body: OpenRouterChatCompletionReques
   const toolNameById = new Map<string, string>();
   for (const msg of body.messages) {
     if (msg.role !== 'assistant') continue;
-    for (const call of msg.tool_calls ?? []) {
-      if (call.type === 'function' && call.function?.name) {
+    if (!Array.isArray(msg.tool_calls)) continue;
+    for (const call of msg.tool_calls) {
+      if (
+        isRecord(call) &&
+        call.type === 'function' &&
+        typeof call.id === 'string' &&
+        isRecord(call.function) &&
+        typeof call.function.name === 'string'
+      ) {
         toolNameById.set(call.id, call.function.name);
       }
     }
@@ -302,7 +323,7 @@ function sanitizeChatCompletionsToolResults(body: OpenRouterChatCompletionReques
         msg.content = BINARY_DATA_REPLACEMENT;
         replacedTextCount++;
       }
-    } else {
+    } else if (Array.isArray(msg.content)) {
       replacedTextCount += sanitizeTextParts(msg.content);
     }
   }
@@ -314,6 +335,7 @@ function sanitizeResponsesToolResults(body: GatewayResponsesRequest): number {
 
   const toolNameById = new Map<string, string>();
   for (const item of body.input) {
+    if (!isRecord(item)) continue;
     if (item.type === 'function_call' && typeof item.name === 'string') {
       toolNameById.set(item.call_id, item.name);
     }
@@ -321,6 +343,7 @@ function sanitizeResponsesToolResults(body: GatewayResponsesRequest): number {
 
   let replacedTextCount = 0;
   for (const item of body.input) {
+    if (!isRecord(item)) continue;
     if (item.type !== 'function_call_output') continue;
     if (toolNameById.get(item.call_id) !== SANITIZED_TOOL_NAME) continue;
     if (typeof item.output === 'string') {
@@ -467,7 +490,7 @@ function sanitizeMessagesToolResults(body: GatewayMessagesRequest): number {
   for (const msg of body.messages) {
     if (msg.role !== 'assistant' || !Array.isArray(msg.content)) continue;
     for (const block of msg.content) {
-      if (typeof block === 'object' && block.type === 'tool_use') {
+      if (isRecord(block) && block.type === 'tool_use') {
         toolNameById.set(block.id, block.name);
       }
     }
@@ -477,7 +500,7 @@ function sanitizeMessagesToolResults(body: GatewayMessagesRequest): number {
   for (const msg of body.messages) {
     if (msg.role !== 'user' || !Array.isArray(msg.content)) continue;
     for (const block of msg.content) {
-      if (typeof block !== 'object' || block.type !== 'tool_result') continue;
+      if (!isRecord(block) || block.type !== 'tool_result') continue;
       if (toolNameById.get(block.tool_use_id) !== SANITIZED_TOOL_NAME) continue;
       if (typeof block.content === 'string') {
         if (containsNul(block.content)) {

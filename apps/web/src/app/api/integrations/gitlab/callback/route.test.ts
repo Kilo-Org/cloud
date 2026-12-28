@@ -18,9 +18,6 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () =
     mockAssertOrganizationSso(context, organizationId),
 }));
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
-jest.mock('@/lib/integrations/gitlab-service', () => ({
-  instanceUrlChanged: jest.fn(),
-}));
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/routers/organizations/utils'),
   ensureMemberOrganizationAccess: jest.fn(),

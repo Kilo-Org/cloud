@@ -1,4 +1,5 @@
 import { defineConfig } from 'drizzle-kit';
+import { MIGRATIONS_DIR } from './scripts/migration-paths';
 
 /**
  * Authoring only. `pnpm migrations` runs drizzle-kit to write the SQL under
@@ -11,5 +12,5 @@ import { defineConfig } from 'drizzle-kit';
 export default defineConfig({
   dialect: 'sqlite',
   schema: './src/plugins/store/schema.ts',
-  out: './migrations',
+  out: `./${MIGRATIONS_DIR}`,
 });

@@ -42,26 +42,26 @@ import { createWidget, type WidgetEnvironment } from 'expo-widgets';
 
 import { i18n } from '@/i18n';
 
+import HOME_WIDGET_CONTRACT from '../../plugins/home-widget-contract.json';
 import { withGlanceableCopy } from './layout-copy';
 import {
   buildGalleryPreviewProps,
   buildWidgetPlaceholderProps,
-  type GlanceableWidgetAction,
   type GlanceableWidgetProps,
 } from './view-props';
 import { withWidgetLogo } from './widget-logo';
 
 export type WidgetProps = GlanceableWidgetProps;
+/**
+ * A press marker record keyed by the shared widget contract. When the press
+ * happened (ms since epoch) is stored alongside the action: the extension
+ * carries the marker across timeline rebuilds only while it is younger than the
+ * TTL, so a marker that outlives a rebuild keeps the time it was pressed with,
+ * and a fresh press always resets it.
+ */
 type WidgetPressPatch = {
-  pendingAction: GlanceableWidgetAction;
-  pendingApprovalKey?: string;
-  /**
-   * When the press happened (ms since epoch). The extension carries the marker
-   * across timeline rebuilds only while it is younger than the TTL, so the
-   * press records its own time: a marker that outlives a rebuild keeps the time
-   * it was pressed with, and a fresh press always resets it.
-   */
-  pendingActionAt: number;
+  pendingAction?: string;
+  [key: string]: string | number | undefined;
 };
 type WidgetButtonProps = Omit<ButtonProps, 'onPress'> & {
   onPress?: () => WidgetPressPatch;
@@ -86,6 +86,22 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
   // eslint-disable-next-line typescript-eslint/no-inferrable-types -- replaced source literal
   const copySource: string = '__KILO_GLANCEABLE_COPY__';
   const COPY = JSON.parse(copySource.startsWith('{') ? copySource : '{}') as Record<string, string>;
+  const pressMarker = {
+    actionKey: COPY.widgetPressActionKey ?? 'pendingAction',
+    approvalKey: COPY.widgetPressApprovalKey ?? 'pendingApprovalKey',
+    actionAtKey: COPY.widgetPressActionAtKey ?? 'pendingActionAt',
+    approve: COPY.widgetApproveAction ?? 'approve',
+    newAgent: COPY.widgetNewAgentAction ?? 'new-agent',
+  };
+  const approvePress = (approvalKey?: string | null) => ({
+    [pressMarker.actionKey]: pressMarker.approve,
+    [pressMarker.approvalKey]: approvalKey ?? undefined,
+    [pressMarker.actionAtKey]: Date.now(),
+  });
+  const createPress = () => ({
+    [pressMarker.actionKey]: pressMarker.newAgent,
+    [pressMarker.actionAtKey]: Date.now(),
+  });
   const digits = COPY.digits ?? '';
   const groupSeparator = COPY.group ?? ',';
   const count = (value: number) => {
@@ -135,13 +151,33 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
   const safeCount = (value: unknown): number =>
     // eslint-disable-next-line anti-slop/no-runtime-typeof -- the widget process reads raw app-group JSON, not the typed props vitest renders
     typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+  // Mirrors @kilocode/app-shared parseTimestamp: the stringified 'widget'
+  // layout cannot call imported helpers, so Hermes parsing semantics stay
+  // local. Backend timestamps may be PostgreSQL or date-only values.
+  // eslint-disable-next-line unicorn/consistent-function-scoping -- the stringified 'widget' layout cannot hoist helpers to module scope
+  const parseTimestamp = (value: unknown): Date => {
+    // eslint-disable-next-line anti-slop/no-runtime-typeof -- the widget process reads raw app-group JSON, not the typed props vitest renders
+    if (typeof value !== 'string' || value.length === 0) {
+      return new Date(Number.NaN);
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      const year = Number(value.slice(0, 4));
+      const month = Number(value.slice(5, 7));
+      const day = Number(value.slice(8, 10));
+      const date = new Date(0);
+      date.setFullYear(year, month - 1, day);
+      date.setHours(0, 0, 0, 0);
+      if (date.getMonth() !== month - 1 || date.getDate() !== day) {
+        return new Date(Number.NaN);
+      }
+      return date;
+    }
+    const iso = value.replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00');
+    return new Date(iso);
+  };
   // eslint-disable-next-line unicorn/consistent-function-scoping -- the stringified 'widget' layout cannot hoist helpers to module scope
   const validDate = (value: unknown): Date | null => {
-    // eslint-disable-next-line anti-slop/no-runtime-typeof -- the widget process reads raw app-group JSON, not the typed props vitest renders
-    if (typeof value !== 'string') {
-      return null;
-    }
-    const date = new Date(value);
+    const date = parseTimestamp(value);
     return Number.isFinite(date.getTime()) ? date : null;
   };
   // eslint-disable-next-line unicorn/consistent-function-scoping -- the stringified 'widget' layout cannot hoist helpers to module scope
@@ -151,7 +187,7 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
       (row): row is Record<string, unknown> => row !== null && typeof row === 'object'
     );
   const localeModifier = environment({ key: 'locale', value: COPY.locale ?? 'en' });
-  const bodyURL = widgetURL('kiloapp:///cloud/sessions');
+  const bodyURL = widgetURL(COPY.sessionUrlPrefix ?? '');
   const genericA11y = [
     localeModifier,
     accessibilityElement('combine'),
@@ -592,11 +628,7 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
   const approveButton = (child: React.JSX.Element) => (
     <WidgetButton
       modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
-      onPress={() => ({
-        pendingAction: 'approve',
-        pendingApprovalKey: approvalKey ?? undefined,
-        pendingActionAt: Date.now(),
-      })}
+      onPress={() => approvePress(approvalKey)}
     >
       {child}
     </WidgetButton>
@@ -618,7 +650,7 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
     <WidgetButton
       openAppWhenRun
       modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.newAgent ?? 'New agent')]}
-      onPress={() => ({ pendingAction: 'new-agent', pendingActionAt: Date.now() })}
+      onPress={createPress}
     >
       {child}
     </WidgetButton>
@@ -1250,7 +1282,7 @@ const layout = (props: WidgetProps, widgetEnvironment: WidgetEnvironment): React
   );
 };
 
-export const WIDGET_NAME = 'ActiveAgentsWidget';
+export const WIDGET_NAME = HOME_WIDGET_CONTRACT.widgetName;
 export const activeAgentsWidgetLayout = layout;
 const registerLayout = () =>
   createWidget<WidgetProps>(

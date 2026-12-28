@@ -171,6 +171,7 @@ describe('GET /api/cron/sync-enkrypt', () => {
 
   it.each([
     { ...counts, matchedCount: 0, updatedCount: 0 },
+    { ...counts, matchedCount: 0, updatedCount: 0, unmatchedCount: 4 },
     { ...counts, updatedCount: 3 },
     { ...counts, fetchedCount: 7 },
   ])('rejects inconsistent successful counters: %p', async invalidCounts => {

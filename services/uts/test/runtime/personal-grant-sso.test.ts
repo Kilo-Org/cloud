@@ -1,10 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  DEFAULT_PERSONAL_DOMAIN_SSO_MODE,
+  PersonalDomainSsoModeSchema,
+  resolvePersonalDomainSsoMode,
+} from '../../src/grants/personal-domain-sso-mode';
+import {
+  noPersonalGrantSso,
   personalGrantRefOf,
   personalGrantSsoAllows,
   personalOriginalConnectionAllows,
 } from '../../src/grants/personal-sso';
-import type { OrgAuthority } from '../../src/sso-authority/ports';
+import { requiresSsoAuthority, type OrgAuthority } from '../../src/sso-authority/ports';
 
 /**
  * The personal-grant SSO decision every grant statement shares. The statement-level wiring
@@ -34,6 +40,17 @@ const meta = {
 } as const;
 
 afterEach(() => vi.restoreAllMocks());
+
+describe('personal-domain SSO mode contract', () => {
+  it('validates only observe and enforce and resolves an absent mode to the shared default', () => {
+    expect(PersonalDomainSsoModeSchema.parse('observe')).toBe('observe');
+    expect(PersonalDomainSsoModeSchema.parse('enforce')).toBe('enforce');
+    expect(PersonalDomainSsoModeSchema.safeParse('off').success).toBe(false);
+    expect(DEFAULT_PERSONAL_DOMAIN_SSO_MODE).toBe('observe');
+    expect(resolvePersonalDomainSsoMode(undefined)).toBe(DEFAULT_PERSONAL_DOMAIN_SSO_MODE);
+    expect(noPersonalGrantSso.mode).toBe(DEFAULT_PERSONAL_DOMAIN_SSO_MODE);
+  });
+});
 
 describe('personalGrantSsoAllows original connection', () => {
   it('allows a proof whose original connection is still live', () => {
@@ -147,6 +164,19 @@ describe('personalGrantSsoAllows original connection', () => {
         meta
       )
     ).toBe(true);
+  });
+});
+
+describe('requiresSsoAuthority', () => {
+  it.each([
+    ['required', authority({ enforcement: 'required' }), true],
+    ['optional', authority({ enforcement: 'optional' }), false],
+    ['off', authority({ enforcement: 'off' }), false],
+    ['misconfigured', { kind: 'misconfigured', reason: 'organization_not_found' }, true],
+    ['unavailable', { kind: 'unavailable' }, false],
+    ['absent', { kind: 'absent' }, false],
+  ] as const)('treats %s as SSO-required=%s', (_kind, answer, expected) => {
+    expect(requiresSsoAuthority(answer as OrgAuthority)).toBe(expected);
   });
 });
 

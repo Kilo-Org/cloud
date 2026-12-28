@@ -1,16 +1,130 @@
 import { SecureProxyUpstreamUrlSchema } from '@kilocode/ai-gateway-secure-proxy-contracts';
 import {
+  CODE_REVIEW_ACTION_REQUIRED_REASONS,
   COUNCIL_AGGREGATION_STRATEGIES,
   COUNCIL_MAX_REQUIRED_LABELS,
+  COUNCIL_MAX_SPECIALISTS,
   COUNCIL_REQUIRED_LABEL_MAX_LENGTH,
   COUNCIL_SPECIALIST_ROLES,
   DEFAULT_COUNCIL_AGGREGATION_STRATEGY,
   GATE_THRESHOLDS,
   REVIEW_STYLES,
 } from '@kilocode/app-shared/code-review';
-import { RESERVED_AGENT_SLUGS } from '@kilocode/app-shared/agent-profile';
-import { AUDIT_REGION_TAGS } from '@kilocode/app-shared/organizations';
+import {
+  MAX_AGENT_DESCRIPTION_LENGTH,
+  RESERVED_AGENT_SLUGS,
+} from '@kilocode/app-shared/agent-profile';
+import {
+  agentPermissionActionSchema,
+  agentVisibilityModeSchema,
+  type AgentPermissionAction,
+} from '@kilocode/session-ingest-contracts';
+import {
+  DependabotAlertState,
+  SecurityAuditLogAction,
+  SecuritySeverity,
+} from '@kilocode/app-shared/security-agent';
+import {
+  BYOK_PRIVATE_PROVIDER_ID_PREFIX,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_CHARACTER_CLASS,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_LENGTH,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE,
+  isByokPrivateProviderId,
+  type ByokPrivateProviderId,
+} from '@kilocode/app-shared/organizations/model-access-providers';
+import {
+  AUDIT_REGION_TAGS,
+  ENKRYPT_DETECTOR_LIMITS,
+  ENKRYPT_PII_GROUPS,
+  ENKRYPT_POLICY_FORMATS,
+  ENKRYPT_REVISE_DETECTOR_ACTIONS,
+  ENKRYPT_RULE_APPLICABILITIES,
+  ENKRYPT_RULE_FRAMEWORKS,
+  ENKRYPT_RULE_RISK_CATEGORIES,
+  ENKRYPT_RULE_SEVERITIES,
+  ENKRYPT_SAVED_RULES_LIMIT,
+  EnkryptActionDetectorSchema,
+  EnkryptConfigurableInputDetectorActionSchema,
+  EnkryptKeywordDetectorSchema,
+  EnkryptPiiDetectorSchema,
+  EnkryptPiiGroupSchema,
+  EnkryptPolicyFields,
+  EnkryptPolicyRuleSchema,
+  EnkryptReviseDetectorActionSchema,
+  EnkryptToggleDetectorSchema,
+  EnkryptTopicsSchema,
+  MODE_SLUG_MAX_LENGTH,
+  MODE_SLUG_PATTERN,
+  MODE_TOOL_GROUPS,
+  ORGANIZATION_BROWSER_CONTROL_MODES,
+  ORGANIZATION_LOCAL_SESSION_SYNC_POLICIES,
+  ORGANIZATION_LOCAL_SESSION_SYNC_SETTING_KEY,
+  DEFAULT_ORGANIZATION_LOCAL_SESSION_SYNC_POLICY,
+  hasRequiredPiiGroups,
+  hasUniquePiiGroups,
+  isOrganizationLocalSessionSyncPolicy,
+  resolveOrganizationLocalSessionSyncPolicy,
+  type OrganizationLocalSessionSyncPolicy,
+} from '@kilocode/app-shared/organizations';
+import {
+  CUSTOM_ROUTER_MODEL_PREFIX,
+  KILO_AUTO_MODEL_TIERS,
+  LATEST_ALIAS_PREFIX,
+  ORG_CUSTOM_ROUTER_MODEL_PREFIX,
+  RESERVED_CUSTOM_LLM_PUBLIC_ID_PREFIXES,
+} from '@kilocode/app-shared/organizations/model-access';
+import { OpenCodePromptSchema, REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
+import {
+  KiloPassOrgAgreementState,
+  KiloPassOrgProcessingCondition,
+  type STRIPE_SUBSCRIPTION_STATUSES,
+} from '@kilocode/app-shared/commerce';
+import type { EnkryptDetectorId } from '@kilocode/usage-contracts';
 import * as z from 'zod';
+
+export { KiloPassOrgAgreementState, KiloPassOrgProcessingCondition };
+export { SecurityAuditLogAction };
+
+export {
+  ENVIRONMENT_SETUP_RUN_STATUSES,
+  ENVIRONMENT_SETUP_RUN_STATUS_METADATA,
+  OPEN_SETUP_RUN_STATUSES,
+  TERMINAL_SETUP_RUN_STATUSES,
+  ABANDONABLE_SETUP_RUN_STATUSES,
+  AGENT_WRITABLE_SETUP_RUN_STATUSES,
+  AGENT_ACTIVE_SETUP_RUN_STATUSES,
+  RESUMABLE_SETUP_RUN_STATUSES,
+  STALE_DRAFT_SETUP_RUN_STATUSES,
+  isOpenSetupRunStatus,
+  isTerminalSetupRunStatus,
+  isAgentWritableSetupRunStatus,
+  isAgentActiveSetupRunStatus,
+  isResumableSetupRunStatus,
+  isStaleDraftSetupRunStatus,
+  type EnvironmentSetupCheck,
+  type EnvironmentSetupNetworkRequest,
+  type EnvironmentSetupPendingVerification,
+  type EnvironmentSetupPreviousConfiguration,
+  type EnvironmentSetupRunData,
+  type EnvironmentSetupRunStatus,
+  type EnvironmentSetupRunStatusMetadata,
+  type EnvironmentSetupSecretRequest,
+  type EnvironmentSetupTargetSettings,
+  type EnvironmentSetupVerification,
+} from './environment-setup-run-data';
+
+export { ENKRYPT_DETECTOR_IDS } from '@kilocode/usage-contracts';
+export {
+  ENKRYPT_GUARDRAIL_DECISIONS,
+  ENKRYPT_GUARDRAIL_DIRECTIONS,
+} from '@kilocode/usage-contracts';
+export type {
+  EnkryptDetectorId,
+  EnkryptGuardrailDecision,
+  EnkryptGuardrailDirection,
+} from '@kilocode/usage-contracts';
+export { OpenCodePromptSchema };
+export type { OpenCodePrompt } from '@kilocode/app-shared/model-variants';
 
 export const watchPrPolicySchema = z
   .object({
@@ -49,16 +163,7 @@ export type WatchPrStatus = 'watching' | 'paused' | 'finished';
 
 // --- KiloPass enums ---
 
-export enum KiloPassTier {
-  Tier19 = 'tier_19',
-  Tier49 = 'tier_49',
-  Tier199 = 'tier_199',
-}
-
-export enum KiloPassCadence {
-  Monthly = 'monthly',
-  Yearly = 'yearly',
-}
+export { KiloPassCadence, KiloPassTier } from '@kilocode/app-shared/commerce';
 
 export enum KiloPassPaymentProvider {
   Stripe = 'stripe',
@@ -143,28 +248,6 @@ export enum KiloPassScheduledChangeStatus {
 
 // --- Kilo Pass for Organizations enums ---
 
-export const KiloPassOrgAgreementState = {
-  PendingPayment: 'pending_payment',
-  Active: 'active',
-  CancelAtPeriodEnd: 'cancel_at_period_end',
-  Ended: 'ended',
-} as const;
-
-export type KiloPassOrgAgreementState =
-  (typeof KiloPassOrgAgreementState)[keyof typeof KiloPassOrgAgreementState];
-
-export const KiloPassOrgProcessingCondition = {
-  Ready: 'ready',
-  Manual: 'manual',
-  Blocked: 'blocked',
-  Overallocated: 'overallocated',
-  Failed: 'failed',
-  SuspendedForReview: 'suspended_for_review',
-} as const;
-
-export type KiloPassOrgProcessingCondition =
-  (typeof KiloPassOrgProcessingCondition)[keyof typeof KiloPassOrgProcessingCondition];
-
 export const KiloPassOrgPurchaseChannel = {
   SelfServe: 'self_serve',
   Manual: 'manual',
@@ -226,18 +309,12 @@ export enum CliSessionSharedState {
   Organization = 'organization',
 }
 
-export const WorkspaceFolderColor = {
-  Default: 'default',
-  Red: 'red',
-  Orange: 'orange',
-  Yellow: 'yellow',
-  Green: 'green',
-  Teal: 'teal',
-  Blue: 'blue',
-  Purple: 'purple',
-} as const;
-
-export type WorkspaceFolderColor = (typeof WorkspaceFolderColor)[keyof typeof WorkspaceFolderColor];
+export {
+  WorkspaceFolderColor,
+  WorkspaceFolderKind,
+  SmartFolderPreset,
+  WorkspaceSortMode,
+} from './workspace-folder-constants';
 
 export const TodoItemSessionOrigin = {
   Started: 'started',
@@ -246,41 +323,6 @@ export const TodoItemSessionOrigin = {
 
 export type TodoItemSessionOrigin =
   (typeof TodoItemSessionOrigin)[keyof typeof TodoItemSessionOrigin];
-
-// --- SecurityAuditLogAction ---
-
-/**
- * Actions logged in the security_audit_log table.
- *
- * Follows a consistent 3-segment `security.entity.verb` pattern.
- */
-export enum SecurityAuditLogAction {
-  FindingCreated = 'security.finding.created',
-  FindingSeverityChanged = 'security.finding.severity_changed',
-  FindingStatusChange = 'security.finding.status_change',
-  FindingDismissed = 'security.finding.dismissed',
-  FindingAutoDismissed = 'security.finding.auto_dismissed',
-  FindingSuperseded = 'security.finding.superseded',
-  FindingAnalysisStarted = 'security.finding.analysis_started',
-  FindingAnalysisCompleted = 'security.finding.analysis_completed',
-  FindingAnalysisFailed = 'security.finding.analysis_failed',
-  RemediationQueued = 'security.remediation.queued',
-  RemediationStarted = 'security.remediation.started',
-  RemediationPrOpened = 'security.remediation.pr_opened',
-  RemediationFailed = 'security.remediation.failed',
-  RemediationBlocked = 'security.remediation.blocked',
-  RemediationNoChangesNeeded = 'security.remediation.no_changes_needed',
-  RemediationCancelled = 'security.remediation.cancelled',
-  RemediationRetried = 'security.remediation.retried',
-  FindingDeleted = 'security.finding.deleted',
-  ConfigEnabled = 'security.config.enabled',
-  ConfigDisabled = 'security.config.disabled',
-  ConfigUpdated = 'security.config.updated',
-  SyncTriggered = 'security.sync.triggered',
-  SyncCompleted = 'security.sync.completed',
-  AuditLogExported = 'security.audit_log.exported',
-  AuditReportGenerated = 'security.audit_report.generated',
-}
 
 export enum SecurityFindingAuditSourceContext {
   SecuritySync = 'security_sync',
@@ -576,6 +618,8 @@ export const UserDeletionStepKey = {
   Posthog: 'posthog',
   Substack: 'substack',
   Iterable: 'iterable',
+  ApiRequestLogs: 'api_request_logs',
+  KfactoryData: 'kfactory_data',
   Anonymize: 'anonymize',
   PylonReply: 'pylon_reply',
   PylonFinalize: 'pylon_finalize',
@@ -703,6 +747,68 @@ export const ImpactAdvocateProgramKey = {
 
 export type ImpactAdvocateProgramKey =
   (typeof ImpactAdvocateProgramKey)[keyof typeof ImpactAdvocateProgramKey];
+
+export type ImpactAdvocateScope = {
+  product?: ImpactReferralProduct | null;
+  programKey?: ImpactAdvocateProgramKey | null;
+};
+
+/**
+ * Exhaustive product-to-program translation. The Record annotation makes adding
+ * a new product without its program key a compile-time error.
+ */
+export const IMPACT_ADVOCATE_PROGRAM_KEY_BY_PRODUCT: Record<
+  ImpactReferralProduct,
+  ImpactAdvocateProgramKey
+> = {
+  [ImpactReferralProduct.KiloClaw]: ImpactAdvocateProgramKey.KiloClaw,
+  [ImpactReferralProduct.KiloPass]: ImpactAdvocateProgramKey.KiloPass,
+};
+
+/** Exhaustive program-key-to-product translation, the inverse of the map above. */
+export const IMPACT_REFERRAL_PRODUCT_BY_PROGRAM_KEY: Record<
+  ImpactAdvocateProgramKey,
+  ImpactReferralProduct
+> = {
+  [ImpactAdvocateProgramKey.KiloClaw]: ImpactReferralProduct.KiloClaw,
+  [ImpactAdvocateProgramKey.KiloPass]: ImpactReferralProduct.KiloPass,
+};
+
+export function getImpactAdvocateProgramKeyForProduct(
+  product: ImpactReferralProduct
+): ImpactAdvocateProgramKey {
+  return IMPACT_ADVOCATE_PROGRAM_KEY_BY_PRODUCT[product];
+}
+
+export function getImpactReferralProductForProgramKey(
+  programKey: ImpactAdvocateProgramKey
+): ImpactReferralProduct {
+  return IMPACT_REFERRAL_PRODUCT_BY_PROGRAM_KEY[programKey];
+}
+
+/**
+ * Resolves the advocate program for a scope: an explicit program key wins,
+ * then an explicit product's mapping, and Kilo Pass is the default because it
+ * is the only live Advocate program.
+ */
+export function resolveImpactAdvocateProgramKey(
+  scope?: ImpactAdvocateScope | null
+): ImpactAdvocateProgramKey {
+  if (scope?.programKey) return scope.programKey;
+  if (scope?.product) return getImpactAdvocateProgramKeyForProduct(scope.product);
+  return ImpactAdvocateProgramKey.KiloPass;
+}
+
+/**
+ * Resolves the referral product for a scope: an explicit product wins, then
+ * the product mapped from the resolved program key (defaulting to Kilo Pass).
+ */
+export function resolveImpactReferralProduct(
+  scope?: ImpactAdvocateScope | null
+): ImpactReferralProduct {
+  if (scope?.product) return scope.product;
+  return getImpactReferralProductForProgramKey(resolveImpactAdvocateProgramKey(scope));
+}
 
 export const ImpactAttributionTouchType = {
   Affiliate: 'affiliate',
@@ -1022,6 +1128,7 @@ export const AdminActionAuditAction = z.enum([
   'organization.cloud_agent_session.stream_ticket',
   'admin.platform_access.set',
   'admin.permissions.set',
+  'admin.kfactory_access.set',
   'admin.step_up.verified',
   'admin.passkey.enrolled',
   'admin.sign_in_method.link',
@@ -1075,6 +1182,7 @@ export const AdminActionAuditAction = z.enum([
   'user_deletion.request.create',
   'user_deletion.request.cancel',
   'user_deletion.task.retry',
+  'user_deletion.task.bulk_retry',
   'user_deletion.task.verify',
   'user_deletion.preflight.retry',
   'user_deletion.substack_credential.test',
@@ -1166,6 +1274,7 @@ export const AdminActionAuditAction = z.enum([
   'auto_free_config.set',
   'blacklist_domains.set',
   'chatgpt.reservation.release',
+  'claude_billing.connection.unlink',
   'cloud_billing_sku.create',
   'cloud_billing_sku.disable',
   'contributor_champion.sync',
@@ -1182,6 +1291,8 @@ export const AdminActionAuditAction = z.enum([
   'gateway_config.organization_features.set',
   'gateway_config.anthropic_user_profiles.set',
   'gateway_config.enkrypt_limits.set',
+  'usage_backfill.set_enabled',
+  'usage_backfill.set_pacing',
   'gateway_model_lists.set',
   'preferred_provider_order.set',
   'byok_only_providers.set',
@@ -1216,6 +1327,9 @@ export const AdminActionAuditAction = z.enum([
   'internal_read_proxy.token.minted',
   'internal_read_proxy.token.revoked',
   'internal_read_proxy.subject.revoked',
+  'bot_requests.list.view',
+  'bot_requests.detail.view',
+  'slack_bot.stats.view',
 ]);
 
 export type AdminActionAuditAction = z.infer<typeof AdminActionAuditAction>;
@@ -1380,24 +1494,21 @@ export type ContributorChampionTier =
 
 // --- Organization types ---
 
-export type OrganizationRole = 'owner' | 'admin' | 'member' | 'billing_manager';
+export { ORGANIZATION_ROLES, type OrganizationRole } from '@kilocode/app-shared/organizations';
 
 export const OrganizationPlanSchema = z.enum(['teams', 'enterprise']);
 
 export type OrganizationPlan = z.infer<typeof OrganizationPlanSchema>;
 
-export const ORGANIZATION_AUTO_MODEL_ID = 'kilo-auto/org';
+export const ORGANIZATION_AUTO_MODEL_ID = KILO_AUTO_MODEL_TIERS.organization.id;
 export const MAX_ORGANIZATION_AUTO_ROUTES = 100;
-// Custom router model ID prefixes from @kilocode/auto-routing-contracts (ADR 0005).
-const CUSTOM_ROUTER_MODEL_PREFIX = 'kilo-auto/custom/';
-const ORG_CUSTOM_ROUTER_MODEL_PREFIX = 'kilo-auto/custom/org/';
 
 const OrganizationAutoModelRouteSlugSchema = z
   .string()
   .min(1, 'Organization Auto route slug is required')
-  .max(50, 'Organization Auto route slug must be less than 50 characters')
+  .max(MODE_SLUG_MAX_LENGTH, 'Organization Auto route slug must be less than 50 characters')
   .regex(
-    /^[a-z0-9-]+$/,
+    MODE_SLUG_PATTERN,
     'Organization Auto route slug must contain only lowercase letters, numbers, and hyphens'
   );
 
@@ -1429,171 +1540,28 @@ export const OrganizationAutoModelSettingsSchema = z.object({
 
 export type OrganizationAutoModelSettings = z.infer<typeof OrganizationAutoModelSettingsSchema>;
 
-export const ENKRYPT_PII_GROUPS = [
-  'api_key',
-  'credentials',
-  'personal_info',
-  'contact_info',
-] as const;
-export const EnkryptPiiGroupSchema = z.enum(ENKRYPT_PII_GROUPS);
-export type EnkryptPiiGroup = z.infer<typeof EnkryptPiiGroupSchema>;
-
-/*
- * Policy violation detection is no longer supported: the gateway never sends it to Enkrypt and
- * admins cannot configure it. The policy constants and schemas below stay because saved detectors
- * and guardrail reports may hold policies, and support may be re-added in the future.
- */
-export const ENKRYPT_RULE_RISK_CATEGORIES = [
-  'security_fraud',
-  'safety_harm',
-  'privacy_data_protection',
-  'brand_reputation_trust',
-  'bias_fairness_ethical',
-  'legal_ip_liability',
-  'product_misuse_abuse',
-  'performance_reliability_quality',
-] as const;
-
-/** Only rules that apply to user input matter while the guardrail scans inputs alone. */
-export const ENKRYPT_RULE_APPLICABILITIES = ['user', 'user_assistant'] as const;
-
-export const ENKRYPT_RULE_SEVERITIES = ['critical', 'high', 'medium', 'low'] as const;
-
-export const ENKRYPT_RULE_FRAMEWORKS = [
-  'hipaa',
-  'finra',
-  'gdpr',
-  'ccpa',
-  'owasp_llm_2025',
-  'nist_ai_rmf',
-  'eu_ai_act',
-  'iso_42001',
-] as const;
-
-export const ENKRYPT_POLICY_FORMATS = ['policy_text', 'rules'] as const;
-
-/**
- * What a revise-type input detector or a configurable input detector does when it fires. The
- * gateway decides from Enkrypt's verdict whether a detection blocks, so the organization can choose
- * to only log any of them.
- */
-export const ENKRYPT_REVISE_DETECTOR_ACTIONS = ['log', 'block'] as const;
-
-export const ENKRYPT_DETECTOR_LIMITS = {
-  topics: 50,
-  topicLength: 100,
-  keywords: 200,
-  keywordLength: 100,
-  policyTextLength: 10_000,
-  rules: 5,
-  ruleIdLength: 64,
-  ruleDisplayTextLength: 120,
-  ruleTextLength: 1_000,
-  serializedLength: 64_000,
-} as const;
-
-const enkryptLimits = ENKRYPT_DETECTOR_LIMITS;
-
-/**
- * Policies saved before rules were capped at `ENKRYPT_DETECTOR_LIMITS.rules` can hold up to this
- * many. Saved detectors accept them so the gateway keeps enforcing those policies instead of
- * rejecting every request; only a save applies the lower cap.
- */
-const ENKRYPT_SAVED_RULES_LIMIT = 50;
-
-const EnkryptToggleDetectorSchema = z.strictObject({ enabled: z.boolean() });
-
-const EnkryptReviseDetectorActionSchema = z.enum(ENKRYPT_REVISE_DETECTOR_ACTIONS);
-
-/**
- * Prompt injection and policy violation detections always blocked before admins could choose Log
- * only, so detectors saved without an action keep blocking.
- */
-const EnkryptConfigurableInputDetectorActionSchema =
-  EnkryptReviseDetectorActionSchema.default('block');
-
-function enkryptListItemSchema(noun: string, maxLength: number) {
-  return z
-    .string()
-    .trim()
-    .min(1, `Remove empty ${noun}s.`)
-    .max(maxLength, `Each ${noun} can be up to ${maxLength} characters.`);
-}
-
-export const EnkryptPolicyRuleSchema = z.strictObject({
-  id: z
-    .string()
-    .trim()
-    .min(1, 'Enter a rule ID.')
-    .max(
-      enkryptLimits.ruleIdLength,
-      `Rule IDs can be up to ${enkryptLimits.ruleIdLength} characters.`
-    )
-    .regex(
-      /^[A-Za-z0-9._-]+$/,
-      'Rule IDs can only contain letters, numbers, dots, dashes, and underscores.'
-    ),
-  display_text: z
-    .string()
-    .trim()
-    .max(
-      enkryptLimits.ruleDisplayTextLength,
-      `Rule names can be up to ${enkryptLimits.ruleDisplayTextLength} characters.`
-    ),
-  text: z
-    .string()
-    .trim()
-    .min(1, 'Describe what the rule forbids or requires.')
-    .max(
-      enkryptLimits.ruleTextLength,
-      `Rules can be up to ${enkryptLimits.ruleTextLength} characters.`
-    ),
-  risk_category: z.enum(ENKRYPT_RULE_RISK_CATEGORIES),
-  applicability: z.enum(ENKRYPT_RULE_APPLICABILITIES),
-  severity: z.enum(ENKRYPT_RULE_SEVERITIES),
-  frameworks: z.array(z.enum(ENKRYPT_RULE_FRAMEWORKS)).max(ENKRYPT_RULE_FRAMEWORKS.length),
-});
-
-export type EnkryptPolicyRule = z.infer<typeof EnkryptPolicyRuleSchema>;
-
-const enkryptBannedKeywordsSchema = z
-  .array(enkryptListItemSchema('keyword', enkryptLimits.keywordLength))
-  .max(enkryptLimits.keywords, `Add up to ${enkryptLimits.keywords} keywords.`);
-
-const enkryptTopicsSchema = z
-  .array(enkryptListItemSchema('topic', enkryptLimits.topicLength))
-  .max(enkryptLimits.topics, `Add up to ${enkryptLimits.topics} topics.`);
-
-const enkryptPolicyFields = {
-  format: z.enum(ENKRYPT_POLICY_FORMATS),
-  policy_text: z
-    .string()
-    .trim()
-    .max(
-      enkryptLimits.policyTextLength,
-      `Policy text can be up to ${enkryptLimits.policyTextLength.toLocaleString('en-US')} characters.`
-    ),
-  rules: z
-    .array(EnkryptPolicyRuleSchema)
-    .max(ENKRYPT_SAVED_RULES_LIMIT, `Add up to ${enkryptLimits.rules} rules.`),
+export {
+  ENKRYPT_DETECTOR_LIMITS,
+  ENKRYPT_PII_GROUPS,
+  ENKRYPT_POLICY_FORMATS,
+  ENKRYPT_REVISE_DETECTOR_ACTIONS,
+  ENKRYPT_RULE_APPLICABILITIES,
+  ENKRYPT_RULE_FRAMEWORKS,
+  ENKRYPT_RULE_RISK_CATEGORIES,
+  ENKRYPT_RULE_SEVERITIES,
+  ENKRYPT_SAVED_RULES_LIMIT,
+  EnkryptActionDetectorSchema,
+  EnkryptConfigurableInputDetectorActionSchema,
+  EnkryptKeywordDetectorSchema,
+  EnkryptPiiDetectorSchema,
+  EnkryptPiiGroupSchema,
+  EnkryptPolicyRuleSchema,
+  EnkryptReviseDetectorActionSchema,
+  EnkryptToggleDetectorSchema,
+  EnkryptTopicsSchema,
 };
-
-const EnkryptPiiDetectorSchema = z.strictObject({
-  enabled: z.boolean(),
-  action: EnkryptReviseDetectorActionSchema,
-  groups: z.array(EnkryptPiiGroupSchema).max(ENKRYPT_PII_GROUPS.length),
-});
-
-const EnkryptKeywordDetectorSchema = z.strictObject({
-  enabled: z.boolean(),
-  action: EnkryptReviseDetectorActionSchema,
-  banned_keywords: enkryptBannedKeywordsSchema,
-});
-
-const EnkryptActionDetectorSchema = z.strictObject({
-  enabled: z.boolean(),
-  action: EnkryptReviseDetectorActionSchema,
-});
+export type EnkryptPiiGroup = z.infer<typeof EnkryptPiiGroupSchema>;
+export type EnkryptPolicyRule = z.infer<typeof EnkryptPolicyRuleSchema>;
 
 type EnkryptConfigurableDetectors = {
   pii: { enabled: boolean; groups: EnkryptPiiGroup[] };
@@ -1612,14 +1580,14 @@ function refineEnkryptDetectors(
   ctx: z.core.$RefinementCtx
 ) {
   const { pii, keyword_detector, topic_detector, policy_violation } = detectors;
-  if (pii.enabled && pii.groups.length === 0) {
+  if (!hasRequiredPiiGroups(pii)) {
     ctx.addIssue({
       code: 'custom',
       path: ['pii', 'groups'],
       message: 'Select at least one type of data to detect.',
     });
   }
-  if (new Set(pii.groups).size !== pii.groups.length) {
+  if (!hasUniquePiiGroups(pii.groups)) {
     ctx.addIssue({
       code: 'custom',
       path: ['pii', 'groups'],
@@ -1667,7 +1635,7 @@ function refineEnkryptDetectors(
     }
     seenRuleIds.add(rule.id);
   });
-  if (JSON.stringify(detectors).length > enkryptLimits.serializedLength) {
+  if (JSON.stringify(detectors).length > ENKRYPT_DETECTOR_LIMITS.serializedLength) {
     ctx.addIssue({
       code: 'custom',
       path: [],
@@ -1692,11 +1660,11 @@ export const EnkryptInputDetectorsSchema = z
     }),
     pii: EnkryptPiiDetectorSchema,
     keyword_detector: EnkryptKeywordDetectorSchema,
-    topic_detector: z.strictObject({ enabled: z.boolean(), topic: enkryptTopicsSchema }),
+    topic_detector: z.strictObject({ enabled: z.boolean(), topic: EnkryptTopicsSchema }),
     policy_violation: z.strictObject({
       enabled: z.boolean(),
       action: EnkryptConfigurableInputDetectorActionSchema,
-      ...enkryptPolicyFields,
+      ...EnkryptPolicyFields,
     }),
     toxicity: EnkryptToggleDetectorSchema,
     nsfw: EnkryptToggleDetectorSchema,
@@ -1707,19 +1675,13 @@ export const EnkryptInputDetectorsSchema = z
 
 export type EnkryptInputDetectors = z.infer<typeof EnkryptInputDetectorsSchema>;
 
-export type EnkryptDetectorId = keyof EnkryptInputDetectors;
-
-export const ENKRYPT_DETECTOR_IDS = [
-  'injection_attack',
-  'pii',
-  'keyword_detector',
-  'topic_detector',
-  'policy_violation',
-  'toxicity',
-  'nsfw',
-  'bias',
-  'sponge_attack',
-] as const satisfies readonly EnkryptDetectorId[];
+type EnkryptInputDetectorKeysMatch = [keyof EnkryptInputDetectors] extends [EnkryptDetectorId]
+  ? [EnkryptDetectorId] extends [keyof EnkryptInputDetectors]
+    ? true
+    : never
+  : never;
+const _enkryptInputDetectorKeysMatch: EnkryptInputDetectorKeysMatch = true;
+void _enkryptInputDetectorKeysMatch;
 
 /**
  * The Enkrypt output detectors once stored in `settings.enkrypt.output_guardrail.detectors`.
@@ -1734,12 +1696,12 @@ export const EnkryptOutputDetectorsSchema = z
     topic_detector: z.strictObject({
       enabled: z.boolean(),
       action: EnkryptReviseDetectorActionSchema,
-      topic: enkryptTopicsSchema,
+      topic: EnkryptTopicsSchema,
     }),
     policy_violation: z.strictObject({
       enabled: z.boolean(),
       action: EnkryptReviseDetectorActionSchema,
-      ...enkryptPolicyFields,
+      ...EnkryptPolicyFields,
     }),
     toxicity: EnkryptActionDetectorSchema,
     nsfw: EnkryptActionDetectorSchema,
@@ -1762,10 +1724,9 @@ export const ENKRYPT_OUTPUT_DETECTOR_IDS = [
 ] as const satisfies readonly (EnkryptOutputDetectorId & EnkryptDetectorId)[];
 
 /**
- * Enkrypt AI input scan of each gateway chat request. Requests flagged by a blocking detector are
- * blocked. Blocking scans fail closed while Enkrypt is unavailable; log-only scans do not gate
- * requests. Without `detectors` the gateway applies `createDefaultEnkryptInputDetectors`. The
- * gateway checks every input, including tool results.
+ * Opt-in input scans for gateway chat requests. Without `detectors` the gateway applies
+ * `createDefaultEnkryptInputDetectors`. For scope and outage behavior, see
+ * packages/web-shared/src/lib/ai-gateway/enkrypt-guardrail/AGENTS.md.
  * With `group_id`, only members of that organization group are scanned; without it, every member.
  *
  * `detectors` is validated with `EnkryptInputDetectorsSchema` where it is written and read, not
@@ -1828,18 +1789,28 @@ export const OrganizationGuardrailsSettingsSchema = z.object({
 
 export type OrganizationGuardrailsSettings = z.infer<typeof OrganizationGuardrailsSettingsSchema>;
 
+export const ORGANIZATION_MCP_PACKAGE_ECOSYSTEMS = ['npm', 'pypi'] as const;
+export type OrganizationMcpPackageEcosystem = (typeof ORGANIZATION_MCP_PACKAGE_ECOSYSTEMS)[number];
+
+export const OrganizationMcpConnectTargetSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('remote'), url: z.string().max(2048) }),
+  z.object({
+    kind: z.literal('package'),
+    ecosystem: z.enum(ORGANIZATION_MCP_PACKAGE_ECOSYSTEMS),
+    identifier: z.string().max(300),
+  }),
+]);
+export type OrganizationMcpConnectTarget = z.infer<typeof OrganizationMcpConnectTargetSchema>;
+
 export type OrganizationMcpGuardrailConfig =
-  | { kind: 'remote'; url: string }
-  | {
-      kind: 'package';
-      ecosystem: 'npm' | 'pypi';
-      identifier: string;
+  | Extract<OrganizationMcpConnectTarget, { kind: 'remote' }>
+  | (Extract<OrganizationMcpConnectTarget, { kind: 'package' }> & {
       version_spec: string | null;
       /** True when a stored range or legacy minimum cannot be parsed. */
       version_spec_invalid?: boolean;
       /** Transitional floor for clients deployed before version ranges. */
       min_version?: string | null;
-    };
+    });
 
 export type OrganizationGuardrailConfig = OrganizationMcpGuardrailConfig;
 
@@ -1851,23 +1822,28 @@ export type OrganizationGuardrailSource = {
 export const ORGANIZATION_MCP_CONNECT_DECISIONS = ['allowed', 'denied'] as const;
 export type OrganizationMcpConnectDecision = (typeof ORGANIZATION_MCP_CONNECT_DECISIONS)[number];
 
-export type OrganizationMcpConnectTarget =
-  | { kind: 'remote'; url: string }
-  | { kind: 'package'; ecosystem: 'npm' | 'pypi'; identifier: string };
-
 // The Vercel AI Gateway inference regions: https://vercel.com/docs/ai-gateway/security-and-compliance/regional-inference
 // The region list lives in @kilocode/app-shared/organizations so the audit-log
 // detail reader and this stored schema cannot drift.
 export const OrganizationDataRegionSchema = z.enum(AUDIT_REGION_TAGS);
 export type OrganizationDataRegion = z.infer<typeof OrganizationDataRegionSchema>;
 
-// How Kilo clients may drive a browser for this organization's members: anything the
-// member configured, the bundled Playwright browser only, or no browser tools at all.
-export const ORGANIZATION_BROWSER_CONTROL_MODES = ['allow', 'playwright_only', 'off'] as const;
+// How Kilo clients may drive a browser for this organization's members. The
+// canonical tuple lives in @kilocode/app-shared/organizations so the stored
+// schema and the audit-log detail validator cannot drift.
+export { ORGANIZATION_BROWSER_CONTROL_MODES };
 export const OrganizationBrowserControlSchema = z.enum(ORGANIZATION_BROWSER_CONTROL_MODES);
 export type OrganizationBrowserControl = z.infer<typeof OrganizationBrowserControlSchema>;
 
-export const OrganizationLocalSessionSyncSchema = z.enum(['allow', 'deny']);
+export {
+  ORGANIZATION_LOCAL_SESSION_SYNC_POLICIES,
+  ORGANIZATION_LOCAL_SESSION_SYNC_SETTING_KEY,
+  DEFAULT_ORGANIZATION_LOCAL_SESSION_SYNC_POLICY,
+  isOrganizationLocalSessionSyncPolicy,
+  resolveOrganizationLocalSessionSyncPolicy,
+  type OrganizationLocalSessionSyncPolicy,
+};
+export const OrganizationLocalSessionSyncSchema = z.enum(ORGANIZATION_LOCAL_SESSION_SYNC_POLICIES);
 export type OrganizationLocalSessionSync = z.infer<typeof OrganizationLocalSessionSyncSchema>;
 
 export const MAX_ORGANIZATION_BROWSER_ALLOWED_ORIGINS = 200;
@@ -2019,7 +1995,7 @@ export type OrganizationGroupModelAccessPolicy = {
     | { mode: 'selected'; model_allow_list: string[]; provider_allow_list: string[] };
 };
 
-type OrganizationPermissionAction = 'allow' | 'ask' | 'deny';
+type OrganizationPermissionAction = AgentPermissionAction;
 type OrganizationPermissionRule = { pattern: string; action: OrganizationPermissionAction };
 
 export type OrganizationGroupAgentPermissionsPolicy = {
@@ -2049,7 +2025,7 @@ export type OrganizationGroupPolicies = OrganizationGroupPolicy[];
 
 export type NamedOrganizationPolicyKind = 'agent_permissions' | 'client_configuration';
 
-const GroupNameSchema = z.enum(['read', 'edit', 'browser', 'command', 'mcp']);
+const GroupNameSchema = z.enum(MODE_TOOL_GROUPS);
 
 const EditGroupConfigSchema = z.object({
   fileRegex: z.string().min(1, 'File regex cannot be empty'),
@@ -2084,8 +2060,137 @@ export type EditGroupConfig = z.infer<typeof EditGroupConfigSchema>;
 // almost verbatim; no runtime migration is needed.
 
 /** Permission action — `null` is the CLI's "delete" sentinel. */
-const PermissionActionSchema = z.enum(['allow', 'ask', 'deny']);
+const PermissionActionSchema = agentPermissionActionSchema;
 const PermissionActionOrNullSchema = z.union([PermissionActionSchema, z.null()]);
+
+export const MAX_PERMISSION_TOOL_ENTRIES = 64;
+export const MAX_PERMISSION_PATTERN_ENTRIES = 128;
+export const MAX_PERMISSION_KEY_LENGTH = 256;
+export const MAX_PERMISSION_RULE_JSON_BYTES = 16 * 1024;
+export const MAX_PERMISSION_CONFIG_JSON_BYTES = 64 * 1024;
+
+export const MAX_AGENT_OPTIONS_TOP_LEVEL_KEYS = 64;
+export const MAX_AGENT_OPTIONS_TOTAL_NODES = 2048;
+export const MAX_AGENT_OPTIONS_KEY_LENGTH = 256;
+export const MAX_AGENT_OPTIONS_NESTING_DEPTH = 32;
+export const MAX_AGENT_OPTIONS_JSON_BYTES = 64 * 1024;
+
+const jsonByteEncoder = new TextEncoder();
+
+function serializedJsonByteLength(value: unknown): number {
+  return jsonByteEncoder.encode(JSON.stringify(value) ?? '').length;
+}
+
+function isPlainJsonObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const proto = Reflect.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+type AgentOptionStackEntry =
+  | { kind: 'value'; value: unknown; depth: number }
+  | { kind: 'leave'; value: object };
+
+/**
+ * Validate an agent `options` bag iteratively. Rejects non-JSON values,
+ * active reference cycles, excessive nesting, key/node counts, key lengths,
+ * and serialized byte size. Budgets are checked before children are queued
+ * and bytes are accumulated during traversal, so oversized payloads do not
+ * allocate a stack entry per item or trigger a full serialization.
+ */
+function validateAgentOptions(root: Record<string, unknown>): string | null {
+  const topLevelKeys = Object.keys(root);
+  if (topLevelKeys.length > MAX_AGENT_OPTIONS_TOP_LEVEL_KEYS) {
+    return `Agent options may contain at most ${MAX_AGENT_OPTIONS_TOP_LEVEL_KEYS} top-level keys`;
+  }
+
+  const active = new Set<object>();
+  let nodes = 0;
+  let queued = 1;
+  let bytes = 0;
+  const stack: AgentOptionStackEntry[] = [{ kind: 'value', value: root, depth: 0 }];
+
+  while (stack.length > 0) {
+    const entry = stack.pop();
+    if (entry === undefined) continue;
+    if (entry.kind === 'leave') {
+      active.delete(entry.value);
+      continue;
+    }
+    queued -= 1;
+    nodes += 1;
+    if (nodes > MAX_AGENT_OPTIONS_TOTAL_NODES) {
+      return `Agent options may contain at most ${MAX_AGENT_OPTIONS_TOTAL_NODES} values`;
+    }
+
+    const { value, depth } = entry;
+    if (value === null) {
+      bytes += 4;
+    } else if (typeof value === 'string') {
+      if (value.length + 2 > MAX_AGENT_OPTIONS_JSON_BYTES - bytes) {
+        return `Agent options must serialize to at most ${MAX_AGENT_OPTIONS_JSON_BYTES} bytes`;
+      }
+      bytes += serializedJsonByteLength(value);
+    } else if (typeof value === 'number') {
+      if (!Number.isFinite(value)) return 'Agent options must contain only JSON-compatible values';
+      bytes += String(value).length;
+    } else if (typeof value === 'boolean') {
+      bytes += value ? 4 : 5;
+    } else if (typeof value === 'object') {
+      if (active.has(value)) return 'Agent options must not contain cycles';
+      active.add(value);
+      stack.push({ kind: 'leave', value });
+      if (depth >= MAX_AGENT_OPTIONS_NESTING_DEPTH) {
+        return `Agent options may not nest deeper than ${MAX_AGENT_OPTIONS_NESTING_DEPTH} levels`;
+      }
+
+      if (Array.isArray(value)) {
+        if (nodes + queued + value.length > MAX_AGENT_OPTIONS_TOTAL_NODES) {
+          return `Agent options may contain at most ${MAX_AGENT_OPTIONS_TOTAL_NODES} values`;
+        }
+        bytes += 2 + Math.max(0, value.length - 1);
+        if (bytes + value.length > MAX_AGENT_OPTIONS_JSON_BYTES) {
+          return `Agent options must serialize to at most ${MAX_AGENT_OPTIONS_JSON_BYTES} bytes`;
+        }
+        const items: readonly unknown[] = value;
+        for (let index = items.length - 1; index >= 0; index -= 1) {
+          stack.push({ kind: 'value', value: items[index], depth: depth + 1 });
+        }
+        queued += value.length;
+      } else if (isPlainJsonObject(value)) {
+        const keys = Object.keys(value);
+        if (nodes + queued + keys.length > MAX_AGENT_OPTIONS_TOTAL_NODES) {
+          return `Agent options may contain at most ${MAX_AGENT_OPTIONS_TOTAL_NODES} values`;
+        }
+        bytes += 2 + Math.max(0, keys.length - 1);
+        if (bytes > MAX_AGENT_OPTIONS_JSON_BYTES) {
+          return `Agent options must serialize to at most ${MAX_AGENT_OPTIONS_JSON_BYTES} bytes`;
+        }
+        for (const key of keys.reverse()) {
+          if (key.length > MAX_AGENT_OPTIONS_KEY_LENGTH) {
+            return `Agent option keys may be at most ${MAX_AGENT_OPTIONS_KEY_LENGTH} characters`;
+          }
+          bytes += serializedJsonByteLength(key) + 1;
+          if (bytes > MAX_AGENT_OPTIONS_JSON_BYTES) {
+            return `Agent options must serialize to at most ${MAX_AGENT_OPTIONS_JSON_BYTES} bytes`;
+          }
+          stack.push({ kind: 'value', value: value[key], depth: depth + 1 });
+        }
+        queued += keys.length;
+      } else {
+        return 'Agent options must contain only JSON-compatible values';
+      }
+    } else {
+      return 'Agent options must contain only JSON-compatible values';
+    }
+
+    if (bytes > MAX_AGENT_OPTIONS_JSON_BYTES) {
+      return `Agent options must serialize to at most ${MAX_AGENT_OPTIONS_JSON_BYTES} bytes`;
+    }
+  }
+
+  return null;
+}
 
 /**
  * Permission rule: either a single action, or a per-pattern map of glob →
@@ -2094,7 +2199,17 @@ const PermissionActionOrNullSchema = z.union([PermissionActionSchema, z.null()])
  */
 const PermissionRuleSchema = z.union([
   PermissionActionOrNullSchema,
-  z.record(z.string(), PermissionActionOrNullSchema),
+  z
+    .record(z.string(), PermissionActionOrNullSchema)
+    .refine(rule => Object.keys(rule).length <= MAX_PERMISSION_PATTERN_ENTRIES, {
+      message: `Permission rules may contain at most ${MAX_PERMISSION_PATTERN_ENTRIES} patterns`,
+    })
+    .refine(rule => Object.keys(rule).every(key => key.length <= MAX_PERMISSION_KEY_LENGTH), {
+      message: `Permission keys may be at most ${MAX_PERMISSION_KEY_LENGTH} characters`,
+    })
+    .refine(rule => serializedJsonByteLength(rule) <= MAX_PERMISSION_RULE_JSON_BYTES, {
+      message: `Permission rules must serialize to at most ${MAX_PERMISSION_RULE_JSON_BYTES} bytes`,
+    }),
 ]);
 
 /**
@@ -2125,14 +2240,57 @@ export const PermissionConfigSchema = z.union([
       skill: PermissionRuleSchema.optional(),
       agent_manager: PermissionRuleSchema.optional(),
     })
-    .catchall(PermissionRuleSchema),
+    .catchall(PermissionRuleSchema)
+    .refine(permission => Object.keys(permission).length <= MAX_PERMISSION_TOOL_ENTRIES, {
+      message: `Permission config may contain at most ${MAX_PERMISSION_TOOL_ENTRIES} tools`,
+    })
+    .refine(
+      permission => Object.keys(permission).every(key => key.length <= MAX_PERMISSION_KEY_LENGTH),
+      { message: `Permission keys may be at most ${MAX_PERMISSION_KEY_LENGTH} characters` }
+    )
+    .refine(
+      permission => serializedJsonByteLength(permission) <= MAX_PERMISSION_CONFIG_JSON_BYTES,
+      {
+        message: `Permission config must serialize to at most ${MAX_PERMISSION_CONFIG_JSON_BYTES} bytes`,
+      }
+    ),
+]);
+
+const StoredPermissionRuleSchema = z.union([
+  PermissionActionOrNullSchema,
+  z.record(z.string(), PermissionActionOrNullSchema),
+]);
+
+const StoredPermissionConfigSchema = z.union([
+  PermissionActionSchema,
+  z
+    .object({
+      read: StoredPermissionRuleSchema.optional(),
+      edit: StoredPermissionRuleSchema.optional(),
+      glob: StoredPermissionRuleSchema.optional(),
+      grep: StoredPermissionRuleSchema.optional(),
+      list: StoredPermissionRuleSchema.optional(),
+      bash: StoredPermissionRuleSchema.optional(),
+      task: StoredPermissionRuleSchema.optional(),
+      external_directory: StoredPermissionRuleSchema.optional(),
+      todowrite: PermissionActionOrNullSchema.optional(),
+      question: PermissionActionOrNullSchema.optional(),
+      webfetch: PermissionActionOrNullSchema.optional(),
+      websearch: PermissionActionOrNullSchema.optional(),
+      codesearch: PermissionActionOrNullSchema.optional(),
+      doom_loop: PermissionActionOrNullSchema.optional(),
+      lsp: StoredPermissionRuleSchema.optional(),
+      skill: StoredPermissionRuleSchema.optional(),
+      agent_manager: StoredPermissionRuleSchema.optional(),
+    })
+    .catchall(StoredPermissionRuleSchema),
 ]);
 
 export type PermissionAction = z.infer<typeof PermissionActionSchema>;
 export type PermissionRule = z.infer<typeof PermissionRuleSchema>;
 export type PermissionConfig = z.infer<typeof PermissionConfigSchema>;
 
-const AgentVisibilitySchema = z.enum(['subagent', 'primary', 'all']);
+const AgentVisibilitySchema = agentVisibilityModeSchema;
 
 /** Hex `#RRGGBB` or one of the CLI's theme literals. */
 const AgentColorSchema = z.union([
@@ -2148,7 +2306,7 @@ const AgentColorSchema = z.union([
 export const AgentConfigSchema = z
   .object({
     prompt: z.string().max(50_000).optional(),
-    description: z.string().max(2_000).optional(),
+    description: z.string().max(MAX_AGENT_DESCRIPTION_LENGTH).optional(),
     mode: AgentVisibilitySchema.optional(),
     model: z.string().max(200).nullable().optional(),
     variant: z.string().max(50).optional(),
@@ -2160,11 +2318,45 @@ export const AgentConfigSchema = z
     color: AgentColorSchema.optional(),
     permission: PermissionConfigSchema.optional(),
     /** Freeform bag — CLI rolls unknown top-level keys into here. */
-    options: z.record(z.string(), z.unknown()).optional(),
+    options: z
+      .record(z.string(), z.unknown())
+      .superRefine((value, ctx) => {
+        const message = validateAgentOptions(value);
+        if (message !== null) {
+          ctx.addIssue({ code: 'custom', message });
+        }
+      })
+      .optional(),
   })
   // Variant keys are model-specific (each model defines its own
   // `opencode.variants` map), so a `variant` without a `model` has no
   // anchor — reject it instead of silently dropping it at runtime.
+  .refine(c => !c.variant || (typeof c.model === 'string' && c.model.length > 0), {
+    message: 'variant requires a model — variants are model-specific',
+    path: ['variant'],
+  });
+
+/**
+ * Read-path validator for already stored agent configs. Rows written before
+ * the map and options limits were added may exceed them, so reading keeps the
+ * prior structural checks without applying the new write-time caps.
+ */
+export const StoredAgentConfigSchema = z
+  .object({
+    prompt: z.string().max(50_000).optional(),
+    description: z.string().max(MAX_AGENT_DESCRIPTION_LENGTH).optional(),
+    mode: AgentVisibilitySchema.optional(),
+    model: z.string().max(200).nullable().optional(),
+    variant: z.string().max(50).optional(),
+    temperature: z.number().optional(),
+    top_p: z.number().optional(),
+    steps: z.number().int().positive().optional(),
+    hidden: z.boolean().optional(),
+    disable: z.boolean().optional(),
+    color: AgentColorSchema.optional(),
+    permission: StoredPermissionConfigSchema.optional(),
+    options: z.record(z.string(), z.unknown()).optional(),
+  })
   .refine(c => !c.variant || (typeof c.model === 'string' && c.model.length > 0), {
     message: 'variant requires a model — variants are model-specific',
     path: ['variant'],
@@ -2274,14 +2466,20 @@ export type CodingPlanInventoryCredentialEnvelope = BYOKApiKeyEnvelope;
  */
 export type OpenAiChatGptConnectionEnvelope = BYOKApiKeyEnvelope & {
   key_id: string;
+  /**
+   * Set by a terminal refresh failure: the key id of the credential whose refresh
+   * OpenAI rejected. A concurrent successful refresh of that same credential may
+   * supersede this failure, because the token was rotated rather than dead.
+   */
+  terminal_failure_for_key_id?: string;
 };
 
 /**
- * RSA + AES envelope stored for secrets that are encrypted by the web app
- * and decrypted by a Worker. Kept structural here so the schema package does
- * not need to depend on the runtime encryption implementation.
+ * Legacy keyed RSA + AES envelope stored for secrets that are encrypted by the
+ * web app and decrypted by a Worker. Kept structural here so the schema package
+ * does not need to depend on the runtime encryption implementation.
  */
-export type ByocCredentialEnvelope = {
+export type KeyedEncryptedEnvelope = {
   scheme: string;
   version: 1;
   keyId: string;
@@ -2293,29 +2491,48 @@ export type ByocCredentialEnvelope = {
   };
 };
 
-export type ByocSetupStatus = 'pending' | 'building' | 'ready' | 'failed';
+/** Structural `GcpKmsEnvelope` from `@kilocode/encryption`. */
+export type GcpKmsCredentialEnvelope = {
+  scheme: 'gcp-kms-aes-256-gcm';
+  version: 1;
+  kmsKeyVersionName: string;
+  wrappedDek: string;
+  iv: string;
+  tag: string;
+  ciphertext: string;
+};
+
+/**
+ * `byoc_connections.credentials_encrypted`: a legacy keyed RSA envelope or, once
+ * the Wave 2 writer lands, a GCP KMS envelope under the write-time BYOC AAD.
+ * Web forwards either shape unchanged; only the Worker decrypts it.
+ */
+export type ByocCredentialEnvelope = KeyedEncryptedEnvelope | GcpKmsCredentialEnvelope;
+
+export const BYOC_SETUP_STATUSES = ['pending', 'building', 'ready', 'failed'] as const;
+export type ByocSetupStatus = (typeof BYOC_SETUP_STATUSES)[number];
+export const ByocSetupStatusSchema = z.enum(BYOC_SETUP_STATUSES);
 export type ByocUpgradeStatus = 'pending' | 'building' | 'failed';
 
 // --- AuthProviderId ---
 
-export type AuthProviderId =
-  | 'apple'
-  | 'email'
-  | 'google'
-  | 'passkey'
-  | 'anaconda'
-  | 'github'
-  | 'gitlab'
-  | 'linkedin'
-  | 'discord'
-  | 'openai'
-  | 'claude'
-  | 'fake-login'
-  | 'workos';
+export type { AuthProviderId } from '@kilocode/app-shared/auth';
 
 // --- Integration types ---
 
 export type IntegrationPermissions = Record<string, string>;
+
+/** The provider-neutral persisted repository fields shared by every platform cache. */
+export const PlatformRepositoryFieldsSchema = z.object({
+  name: z.string(),
+  full_name: z.string(),
+  private: z.boolean(),
+  default_branch: z.string().optional(),
+});
+
+export const PlatformRepositorySchema = PlatformRepositoryFieldsSchema.extend({
+  id: z.number().int(),
+});
 
 export type PlatformRepository<TId extends number | string = number> = {
   id: TId;
@@ -2328,16 +2545,10 @@ export type PlatformRepository<TId extends number | string = number> = {
 export const REVIEW_MEMORY_PLATFORMS = ['github'] as const;
 export type ReviewMemoryPlatform = (typeof REVIEW_MEMORY_PLATFORMS)[number];
 
-export const REVIEW_MEMORY_PROPOSAL_STATUSES = [
-  'open',
-  'edited',
-  'rejected',
-  'opening_change_request',
-  'change_request_opened',
-  'change_request_failed',
-  'superseded',
-] as const;
-export type ReviewMemoryProposalStatus = (typeof REVIEW_MEMORY_PROPOSAL_STATUSES)[number];
+export {
+  REVIEW_MEMORY_PROPOSAL_STATUSES,
+  type ReviewMemoryProposalStatus,
+} from '@kilocode/app-shared/code-review';
 
 export type ReviewMemoryEvidenceItem = { excerpt: string; prNumber: number | null };
 
@@ -2509,6 +2720,7 @@ export type CodeReviewTriggerSource = z.infer<typeof CodeReviewTriggerSourceSche
 export {
   COUNCIL_AGGREGATION_STRATEGIES,
   COUNCIL_MAX_REQUIRED_LABELS,
+  COUNCIL_MAX_SPECIALISTS,
   COUNCIL_REQUIRED_LABEL_MAX_LENGTH,
   type CouncilAggregationStrategy,
   DEFAULT_COUNCIL_AGGREGATION_STRATEGY,
@@ -2599,7 +2811,7 @@ export const CodeReviewCouncilConfigSchema = z.object({
   // more than once, or vote aggregation could be skewed by a duplicate.
   specialists: z
     .array(CouncilSpecialistSchema)
-    .max(8)
+    .max(COUNCIL_MAX_SPECIALISTS)
     .superRefine((specialists, ctx) => {
       const seen = new Set<string>();
       for (const specialist of specialists) {
@@ -2670,7 +2882,7 @@ export const CodeReviewCouncilResultSchema = z.object({
   // there is no aggregate verdict, only the per-specialist votes/findings.
   decision: CouncilVoteSchema.nullable(),
   aggregationStrategy: CouncilAggregationStrategySchema,
-  specialists: z.array(CouncilResultSpecialistSchema).max(8),
+  specialists: z.array(CouncilResultSpecialistSchema).max(COUNCIL_MAX_SPECIALISTS),
 });
 export type CodeReviewCouncilResult = z.infer<typeof CodeReviewCouncilResultSchema>;
 
@@ -2895,44 +3107,58 @@ export type CodeReviewThreadResolutionBinding = {
   candidates: CodeReviewThreadResolutionCandidate[];
 };
 
+export const MANUAL_CODE_REVIEW_OUTPUT_MODE_FIELD = 'outputMode' as const;
+export const MANUAL_CODE_REVIEW_OUTPUT_MODE_PROVIDER = 'provider' as const;
+export const MANUAL_CODE_REVIEW_OUTPUT_MODE_KILO = 'kilo' as const;
+export const MANUAL_CODE_REVIEW_OUTPUT_MODES = [
+  MANUAL_CODE_REVIEW_OUTPUT_MODE_PROVIDER,
+  MANUAL_CODE_REVIEW_OUTPUT_MODE_KILO,
+] as const;
+
+export const ManualCodeReviewOutputModeSchema = z.enum(MANUAL_CODE_REVIEW_OUTPUT_MODES);
+
+export type ManualCodeReviewOutputMode = z.infer<typeof ManualCodeReviewOutputModeSchema>;
+
 export const ManualCodeReviewConfigSchema = z
   .object({
     agentConfig: CodeReviewAgentConfigSchema,
     instructions: z.string().max(4_000).nullable(),
-    outputMode: z.enum(['provider', 'kilo']),
+    [MANUAL_CODE_REVIEW_OUTPUT_MODE_FIELD]: ManualCodeReviewOutputModeSchema,
   })
   .strict();
 
 export type ManualCodeReviewConfig = z.infer<typeof ManualCodeReviewConfigSchema>;
 
+type ManualCodeReviewOutputModeConfig = Pick<ManualCodeReviewConfig, 'outputMode'>;
+
+/**
+ * Whether a stored manual review config publishes to the provider. An absent
+ * config is an automatic review, which publishes. This is the single in-memory
+ * source of truth for the decision; the SQL predicate and dispatch/retry
+ * branches reuse it or its constants.
+ */
+export function isProviderPublishingManualCodeReview(
+  config: ManualCodeReviewOutputModeConfig | null
+): boolean {
+  return config === null || config.outputMode === MANUAL_CODE_REVIEW_OUTPUT_MODE_PROVIDER;
+}
+
+/** Whether a stored manual review config is the local-only Kilo output mode. */
+export function isLocalKiloManualCodeReview(
+  config: ManualCodeReviewOutputModeConfig | null
+): boolean {
+  return config?.outputMode === MANUAL_CODE_REVIEW_OUTPUT_MODE_KILO;
+}
+
 // --- Security types ---
 
-export const DependabotAlertState = {
-  OPEN: 'open',
-  FIXED: 'fixed',
-  DISMISSED: 'dismissed',
-  AUTO_DISMISSED: 'auto_dismissed',
-} as const;
+export { DependabotAlertState, SecuritySeverity };
 
-export type DependabotAlertState = (typeof DependabotAlertState)[keyof typeof DependabotAlertState];
-
-export const SecuritySeverity = {
-  CRITICAL: 'critical',
-  HIGH: 'high',
-  MEDIUM: 'medium',
-  LOW: 'low',
-} as const;
-
-export type SecuritySeverity = (typeof SecuritySeverity)[keyof typeof SecuritySeverity];
-
-export const SecurityFindingNotificationKind = {
-  NewFinding: 'new_finding',
-  SlaWarning: 'sla_warning',
-  SlaBreach: 'sla_breach',
-} as const;
-
-export type SecurityFindingNotificationKind =
-  (typeof SecurityFindingNotificationKind)[keyof typeof SecurityFindingNotificationKind];
+export {
+  SECURITY_FINDING_NOTIFICATION_KINDS,
+  SecurityFindingNotificationKind,
+  securityFindingNotificationKindSchema,
+} from '@kilocode/app-shared/security-agent';
 
 export const SecurityFindingNotificationStatus = {
   Staged: 'staged',
@@ -2992,73 +3218,128 @@ export type DependabotAlertRaw = {
   url: string;
 };
 
-export type SecurityFindingTriage = {
-  needsSandboxAnalysis: boolean;
-  needsSandboxReasoning: string;
-  suggestedAction: 'dismiss' | 'analyze_codebase' | 'manual_review';
-  confidence: 'high' | 'medium' | 'low';
-  triageAt: string;
-};
+export const AUTO_ANALYSIS_FAILURE_CODES = [
+  'NETWORK_TIMEOUT',
+  'UPSTREAM_5XX',
+  'TEMP_TOKEN_FAILURE',
+  'START_CALL_AMBIGUOUS',
+  'REQUEUE_TEMPORARY_PRECONDITION',
+  'ACTOR_RESOLUTION_FAILED',
+  'GITHUB_TOKEN_UNAVAILABLE',
+  'INVALID_CONFIG',
+  'MISSING_OWNERSHIP',
+  'PERMISSION_DENIED_PERMANENT',
+  'UNSUPPORTED_SEVERITY',
+  'INSUFFICIENT_CREDITS',
+  'STATE_GUARD_REJECTED',
+  'SKIPPED_ALREADY_IN_PROGRESS',
+  'SKIPPED_NO_LONGER_ELIGIBLE',
+  'REOPEN_LOOP_GUARD',
+  'RUN_LOST',
+] as const;
+
+export type AutoAnalysisFailureCode = (typeof AUTO_ANALYSIS_FAILURE_CODES)[number];
+
+/** Canonical lifecycle states for security_analysis_queue.queue_status, in constraint order. */
+export const SECURITY_ANALYSIS_QUEUE_STATUSES = [
+  'queued',
+  'pending',
+  'running',
+  'failed',
+  'completed',
+] as const;
+
+export type SecurityAnalysisQueueStatus = (typeof SECURITY_ANALYSIS_QUEUE_STATUSES)[number];
+
+export const TRIAGE_SUGGESTED_ACTIONS = ['dismiss', 'analyze_codebase', 'manual_review'] as const;
+export const TriageSuggestedActionSchema = z.enum(TRIAGE_SUGGESTED_ACTIONS);
+export type TriageSuggestedAction = z.infer<typeof TriageSuggestedActionSchema>;
+
+export const TRIAGE_CONFIDENCE_LEVELS = ['high', 'medium', 'low'] as const;
+export const TriageConfidenceSchema = z.enum(TRIAGE_CONFIDENCE_LEVELS);
+export type TriageConfidence = z.infer<typeof TriageConfidenceSchema>;
+
+export const SecurityFindingTriageSchema = z.object({
+  needsSandboxAnalysis: z.boolean(),
+  needsSandboxReasoning: z.string(),
+  suggestedAction: TriageSuggestedActionSchema,
+  confidence: TriageConfidenceSchema,
+  triageAt: z.string(),
+});
+
+export type SecurityFindingTriage = z.infer<typeof SecurityFindingTriageSchema>;
+
+export const SANDBOX_SUGGESTED_ACTIONS = [
+  'dismiss',
+  'open_pr',
+  'manual_review',
+  'monitor',
+] as const;
+export const SandboxSuggestedActionSchema = z.enum(SANDBOX_SUGGESTED_ACTIONS);
+export type SandboxSuggestedAction = z.infer<typeof SandboxSuggestedActionSchema>;
 
 export const SandboxSuggestedAction = {
-  DISMISS: 'dismiss',
-  OPEN_PR: 'open_pr',
-  MANUAL_REVIEW: 'manual_review',
-  MONITOR: 'monitor',
+  DISMISS: SANDBOX_SUGGESTED_ACTIONS[0],
+  OPEN_PR: SANDBOX_SUGGESTED_ACTIONS[1],
+  MANUAL_REVIEW: SANDBOX_SUGGESTED_ACTIONS[2],
+  MONITOR: SANDBOX_SUGGESTED_ACTIONS[3],
 } as const;
 
-export type SandboxSuggestedAction =
-  (typeof SandboxSuggestedAction)[keyof typeof SandboxSuggestedAction];
+export const SecurityFindingSandboxAnalysisSchema = z.object({
+  isExploitable: z.union([z.boolean(), z.literal('unknown')]),
+  extractionStatus: z.enum(['succeeded', 'failed']).optional(),
+  exploitabilityReasoning: z.string(),
+  usageLocations: z.array(z.string()),
+  suggestedFix: z.string(),
+  suggestedAction: SandboxSuggestedActionSchema,
+  summary: z.string(),
+  rawMarkdown: z.string(),
+  analysisAt: z.string(),
+  modelUsed: z.string().optional(),
+});
 
-export type SecurityFindingSandboxAnalysis = {
-  isExploitable: boolean | 'unknown';
-  extractionStatus?: 'succeeded' | 'failed';
-  exploitabilityReasoning: string;
-  usageLocations: string[];
-  suggestedFix: string;
-  suggestedAction: SandboxSuggestedAction;
-  summary: string;
-  rawMarkdown: string;
-  analysisAt: string;
-  modelUsed?: string;
-};
+export type SecurityFindingSandboxAnalysis = z.infer<typeof SecurityFindingSandboxAnalysisSchema>;
 
-export type SecurityFindingAnalysisInput = {
-  schemaVersion: 1;
-  source: string;
-  sourceId: string;
-  sourceUpdatedAt: string | null;
-  repoFullName: string;
-  status: string;
-  severity: string | null;
-  packageName: string;
-  packageEcosystem: string;
-  dependencyScope: string | null;
-  cveId: string | null;
-  ghsaId: string | null;
-  cweIds: string[];
-  cvssScore: string | null;
-  title: string;
-  description: string | null;
-  vulnerableVersionRange: string | null;
-  patchedVersion: string | null;
-  manifestPath: string | null;
-};
+export const SecurityFindingAnalysisInputSchema = z.object({
+  schemaVersion: z.literal(1),
+  source: z.string(),
+  sourceId: z.string(),
+  sourceUpdatedAt: z.string().nullable(),
+  repoFullName: z.string(),
+  status: z.string(),
+  severity: z.string().nullable(),
+  packageName: z.string(),
+  packageEcosystem: z.string(),
+  dependencyScope: z.string().nullable(),
+  cveId: z.string().nullable(),
+  ghsaId: z.string().nullable(),
+  cweIds: z.array(z.string()),
+  cvssScore: z.string().nullable(),
+  title: z.string(),
+  description: z.string().nullable(),
+  vulnerableVersionRange: z.string().nullable(),
+  patchedVersion: z.string().nullable(),
+  manifestPath: z.string().nullable(),
+});
 
-export type SecurityFindingAnalysis = {
-  triage?: SecurityFindingTriage;
-  sandboxAnalysis?: SecurityFindingSandboxAnalysis;
-  findingDataSnapshot?: SecurityFindingAnalysisInput;
-  rawMarkdown?: string;
-  analyzedAt: string;
-  modelUsed?: string;
-  triageModel?: string;
-  analysisModel?: string;
-  triggeredByUserId?: string;
-  manualTriageCommandId?: string;
-  resultReadAuth?: 'sts';
-  correlationId?: string;
-};
+export type SecurityFindingAnalysisInput = z.infer<typeof SecurityFindingAnalysisInputSchema>;
+
+export const SecurityFindingAnalysisSchema = z.object({
+  triage: SecurityFindingTriageSchema.optional(),
+  sandboxAnalysis: SecurityFindingSandboxAnalysisSchema.optional(),
+  findingDataSnapshot: SecurityFindingAnalysisInputSchema.optional(),
+  rawMarkdown: z.string().optional(),
+  analyzedAt: z.string(),
+  modelUsed: z.string().optional(),
+  triageModel: z.string().optional(),
+  analysisModel: z.string().optional(),
+  triggeredByUserId: z.string().optional(),
+  manualTriageCommandId: z.string().optional(),
+  resultReadAuth: z.literal('sts').optional(),
+  correlationId: z.string().optional(),
+});
+
+export type SecurityFindingAnalysis = z.infer<typeof SecurityFindingAnalysisSchema>;
 
 // --- OpenRouter types ---
 
@@ -3091,18 +3372,17 @@ export const OpenRouterPricing = z.object({
   prompt: z.string(),
   completion: z.string(),
   discount: z.number().optional(),
-  // Provider cards use `prompt` for both token and duration rates. Keep the unit,
-  // not the duplicate (potentially discounted) prices in the display metadata.
+  // Provider cards list charges here that `prompt` and `completion` omit, such as per-image prices,
+  // and the unit of `prompt` when it is not a token. `price` includes `discount`.
   display_pricing: z
     .array(
-      z.discriminatedUnion('kind', [
-        z.object({ kind: z.literal('token') }),
-        z.object({
-          kind: z.literal('unit'),
-          unitLabel: z.enum(['/hour', '/second']),
-          displayMultiplier: z.literal(1),
-        }),
-      ])
+      z.object({
+        kind: z.string(),
+        sku_label: z.string().optional(),
+        unitLabel: z.string().optional(),
+        displayMultiplier: z.number().optional(),
+        price: z.string().optional(),
+      })
     )
     .optional()
     .catch(undefined),
@@ -3123,6 +3403,82 @@ export const OpenRouterBaseModel = z.object({
   updated_at: z.string().nullable(),
 });
 
+/**
+ * A data policy as OpenRouter sends it, where `true` is a risk. The stored `models_by_provider`
+ * snapshot and the public catalog endpoints keep these names: OpenRouter-compatible clients,
+ * separately deployed apps and open browser tabs read them. Parsing turns them into guarantees.
+ */
+type CatalogModelDataPolicy = z.infer<typeof CatalogModelDataPolicy>;
+const CatalogModelDataPolicy = z.object({
+  training: z.boolean().optional(),
+  retainsPrompts: z.boolean().optional(),
+  safetyRetention: z.boolean().optional(),
+});
+
+type CatalogProviderDataPolicy = z.infer<typeof CatalogProviderDataPolicy>;
+export const CatalogProviderDataPolicy = z.object({
+  training: z.boolean(),
+  retainsPrompts: z.boolean(),
+  canPublish: z.boolean(),
+  termsOfServiceURL: z.string().optional(),
+  privacyPolicyURL: z.string().optional(),
+});
+
+/** Guarantees of one model at one provider. Absent means unknown: the provider's policy applies. */
+type ModelDataPolicy = {
+  /** Does not store prompts for feedback or training; see the `data_collection` preference. */
+  noTraining?: boolean | undefined;
+  /**
+   * Does not routinely store prompts. This is what the provider offers, not the `provider.zdr`
+   * request preference.
+   */
+  zdr?: boolean | undefined;
+  /** Qualifies `zdr: true`: prompts may still be kept for abuse monitoring ("Safety only"). */
+  safetyRetention?: boolean | undefined;
+};
+
+type ProviderDataPolicy = Omit<CatalogProviderDataPolicy, 'training' | 'retainsPrompts'> & {
+  noTraining: boolean;
+  zdr: boolean;
+};
+
+function negate(flag: boolean | undefined): boolean | undefined {
+  return typeof flag === 'boolean' ? !flag : undefined;
+}
+
+export function fromCatalogModelDataPolicy({
+  training,
+  retainsPrompts,
+  ...rest
+}: CatalogModelDataPolicy): ModelDataPolicy {
+  return { ...rest, noTraining: negate(training), zdr: negate(retainsPrompts) };
+}
+
+export function toCatalogModelDataPolicy({
+  noTraining,
+  zdr,
+  ...rest
+}: ModelDataPolicy): CatalogModelDataPolicy {
+  return { ...rest, training: negate(noTraining), retainsPrompts: negate(zdr) };
+}
+
+/** Only an explicit `false` is a guarantee, also for stored data that was never parsed. */
+export function fromCatalogProviderDataPolicy({
+  training,
+  retainsPrompts,
+  ...rest
+}: CatalogProviderDataPolicy): ProviderDataPolicy {
+  return { ...rest, noTraining: training === false, zdr: retainsPrompts === false };
+}
+
+export function toCatalogProviderDataPolicy({
+  noTraining,
+  zdr,
+  ...rest
+}: ProviderDataPolicy): CatalogProviderDataPolicy {
+  return { ...rest, training: noTraining !== true, retainsPrompts: zdr !== true };
+}
+
 export type OpenRouterEndpoint = z.infer<typeof OpenRouterEndpoint>;
 export const OpenRouterEndpoint = z.object({
   provider_display_name: z.string(),
@@ -3131,20 +3487,15 @@ export const OpenRouterEndpoint = z.object({
   variant: z.string().nullish(),
   is_free: z.boolean(),
   pricing: OpenRouterPricing,
-  data_policy: z
-    .object({
-      training: z.boolean().optional(),
-      retainsPrompts: z.boolean().optional(),
-      safetyRetention: z.boolean().optional(),
-    })
-    .nullish(),
+  data_policy: CatalogModelDataPolicy.transform(fromCatalogModelDataPolicy).nullish(),
   /**
    * The inference regions Vercel AI Gateway can pin the model to at this provider, in a fixed
    * order. Absent when Vercel does not serve the model through the provider or has no regional
    * inference for it there.
    */
   vercel_inference_regions: z.array(OrganizationDataRegionSchema).optional().catch(undefined),
-  /** Only OpenRouter serves this model at this provider. Older snapshots omit the flag. */
+  /** Unavailable at this provider when an organization disables OpenRouter: only OpenRouter serves
+   * the model here, or a custom LLM whose `base_url` is on OpenRouter's domain does. Older snapshots omit the flag. */
   openrouter_required: z.literal(true).optional().catch(undefined),
 });
 
@@ -3165,19 +3516,17 @@ export const OpenRouterProvider = z.object({
   name: z.string(),
   displayName: z.string(),
   slug: z.string(),
-  dataPolicy: z.object({
-    training: z.boolean(),
-    retainsPrompts: z.boolean(),
-    canPublish: z.boolean(),
-    termsOfServiceURL: z.string().optional(),
-    privacyPolicyURL: z.string().optional(),
-  }),
+  dataPolicy: CatalogProviderDataPolicy.transform(fromCatalogProviderDataPolicy),
+  /** OpenRouter has not reviewed the provider, so its `dataPolicy` guarantees nothing. */
+  isProvisional: z.boolean().optional().catch(undefined),
   headquarters: z.string().optional(),
   datacenters: z.array(z.string()).optional(),
   icon: z
     .object({
       url: z.string(),
       className: z.string().optional(),
+      treatment: z.string().optional().catch(undefined),
+      darkUrl: z.string().optional().catch(undefined),
     })
     .optional(),
 });
@@ -3190,26 +3539,7 @@ export const OpenRouterProvidersResponse = z.union([
   z.array(OpenRouterProvider),
 ]);
 
-export type NormalizedProvider = z.infer<typeof NormalizedProvider>;
-export const NormalizedProvider = z.object({
-  name: z.string(),
-  displayName: z.string(),
-  slug: z.string(),
-  dataPolicy: z.object({
-    training: z.boolean(),
-    retainsPrompts: z.boolean(),
-    canPublish: z.boolean(),
-    termsOfServiceURL: z.string().optional(),
-    privacyPolicyURL: z.string().optional(),
-  }),
-  headquarters: z.string().optional(),
-  datacenters: z.array(z.string()).optional(),
-  icon: z
-    .object({
-      url: z.string(),
-      className: z.string().optional(),
-    })
-    .optional(),
+export const NormalizedProvider = OpenRouterProvider.extend({
   /**
    * Set on a direct BYOK provider that only serves an organization's own keys in catalog mode.
    * Provider allow-lists can name it, but Kilo's own routes never use it.
@@ -3217,6 +3547,8 @@ export const NormalizedProvider = z.object({
   byokOnly: z.literal(true).optional(),
   models: z.array(OpenRouterModel),
 });
+
+export type NormalizedProvider = z.infer<typeof NormalizedProvider>;
 
 export const OpenRouterTrainingRestrictions = z.array(
   z.object({
@@ -3232,10 +3564,28 @@ export const NormalizedOpenRouterResponse = z.object({
   providers: z.array(NormalizedProvider),
   /** Exact model variants whose OpenRouter listing depends on enforcing data_collection: deny. */
   openRouterDenyDataCollection: OpenRouterTrainingRestrictions.optional(),
+  /** Slugs OpenRouter requests must ignore when they deny data collection or require ZDR. */
+  openRouterProvisionalProviders: z.array(z.string()).optional(),
   total_providers: z.number(),
   total_models: z.number(),
   generated_at: z.string(),
 });
+
+export type StoredCatalogModel = Omit<OpenRouterModel, 'endpoint'> & {
+  endpoint:
+    | (Omit<OpenRouterEndpoint, 'data_policy'> & { data_policy?: CatalogModelDataPolicy | null })
+    | null;
+};
+
+export type StoredCatalogProvider = Omit<NormalizedProvider, 'dataPolicy' | 'models'> & {
+  dataPolicy: CatalogProviderDataPolicy;
+  models: StoredCatalogModel[];
+};
+
+/** `NormalizedOpenRouterResponse` before parsing, as stored in `models_by_provider`. */
+export type StoredModelsByProvider = Omit<NormalizedOpenRouterResponse, 'providers'> & {
+  providers: StoredCatalogProvider[];
+};
 
 export const EnkryptScoreSchema = z.object({
   model_name: z.string().min(1),
@@ -3281,11 +3631,6 @@ export type EnkryptGuardrailApiKind =
   | 'responses'
   | 'generate_content';
 
-export type EnkryptGuardrailDecision = 'allowed' | 'blocked' | 'error';
-
-/** Which guardrail made an Enkrypt call: the request scan or the response scan. */
-export type EnkryptGuardrailDirection = 'input' | 'output';
-
 export const ENKRYPT_STALE_AFTER_MS = 26 * 60 * 60 * 1000;
 
 export const EnkryptPublishedBenchmarkSchema = EnkryptBenchmarkSchema.extend({
@@ -3306,7 +3651,12 @@ export const EnkryptSyncCountsSchema = z.object({
 });
 
 export type EnkryptSyncCounts = z.infer<typeof EnkryptSyncCountsSchema>;
-
+/** Completed counters must match at least one benchmark and reconcile across all fetched ones. */
+export const areEnkryptSyncCountsConsistent = (counts: EnkryptSyncCounts): boolean =>
+  counts.matchedCount > 0 &&
+  counts.updatedCount <= counts.matchedCount &&
+  counts.fetchedCount ===
+    counts.rejectedCount + counts.matchedCount + counts.unmatchedCount + counts.ambiguousCount;
 export const EnkryptFailureCategorySchema = z.enum([
   'configuration',
   'authentication',
@@ -3322,19 +3672,24 @@ export const EnkryptFailureCategorySchema = z.enum([
 ]);
 
 export type EnkryptFailureCategory = z.infer<typeof EnkryptFailureCategorySchema>;
-
-export const OpenCodePromptSchema = z.enum([
-  'codex',
-  'gemini',
-  'beast',
-  'anthropic',
-  'trinity',
-  'anthropic_without_todo',
-  'ling',
-  'gpt55',
-]);
-
-export type OpenCodePrompt = z.infer<typeof OpenCodePromptSchema>;
+export const ENKRYPT_SYNC_OUTCOMES = ['running', 'succeeded', 'failed'] as const;
+export type EnkryptSyncOutcome = (typeof ENKRYPT_SYNC_OUTCOMES)[number];
+const EnkryptSyncTimestampSchema = z
+  .string()
+  .refine(value => Number.isFinite(Date.parse(value)))
+  .transform(value => new Date(value).toISOString())
+  .nullable();
+/** Persisted `enkrypt_sync_state` snapshot read by the sync health monitor. */
+export const EnkryptSyncStateSnapshotSchema = z.object({
+  last_attempt_at: EnkryptSyncTimestampSchema,
+  last_completed_at: EnkryptSyncTimestampSchema,
+  last_success_at: EnkryptSyncTimestampSchema,
+  last_outcome: z.enum(ENKRYPT_SYNC_OUTCOMES).nullable(),
+  last_failure_category: EnkryptFailureCategorySchema.nullable(),
+  last_counts: EnkryptSyncCountsSchema.nullable(),
+  last_success_counts: EnkryptSyncCountsSchema.nullable(),
+  baseline_matched_count: z.number().int().nonnegative().nullable(),
+});
 
 export const OpenCodeFamilySchema = z.enum(['claude', 'gpt', 'gemini', 'llama', 'mistral']);
 
@@ -3344,15 +3699,7 @@ export const VerbositySchema = z.enum(['low', 'medium', 'high', 'xhigh', 'max'])
 
 export type Verbosity = z.infer<typeof VerbositySchema>;
 
-export const ReasoningEffortSchema = z.enum([
-  'none',
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-]);
+export const ReasoningEffortSchema = z.enum(REASONING_EFFORTS);
 
 export type ReasoningEffort = z.infer<typeof ReasoningEffortSchema>;
 
@@ -3715,22 +4062,35 @@ export type CustomLlmCredentials = z.infer<typeof CustomLlmCredentialsSchema>;
  * An organization's own upstream private provider, stored as a BYOK key whose provider id is
  * `private-` plus a random suffix. Its models are listed as `<provider id>/<model id>`, or, in
  * catalog mode, serve the Kilo catalog ids they are named after.
+ *
+ * The canonical id helpers live in `@kilocode/app-shared/organizations/model-access-providers`;
+ * they are re-exported here for existing database consumers.
  */
-export const BYOK_PRIVATE_PROVIDER_ID_PREFIX = 'private-';
+export {
+  BYOK_PRIVATE_PROVIDER_ID_PREFIX,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_CHARACTER_CLASS,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_LENGTH,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE,
+  isByokPrivateProviderId,
+};
+export type { ByokPrivateProviderId };
 
-export type ByokPrivateProviderId = `${typeof BYOK_PRIVATE_PROVIDER_ID_PREFIX}${string}`;
+function expandCharacterClass(characterClass: string): string {
+  return characterClass.replace(/(.)-(.)/g, (_match, start: string, end: string) => {
+    let expanded = '';
+    for (let code = start.charCodeAt(0); code <= end.charCodeAt(0); code++) {
+      expanded += String.fromCharCode(code);
+    }
+    return expanded;
+  });
+}
 
-const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE = '[a-z0-9]{10}';
+export const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_ALPHABET = expandCharacterClass(
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_CHARACTER_CLASS
+);
 const BYOK_PRIVATE_PROVIDER_ID_SUFFIX_PATTERN = new RegExp(
   `^${BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE}$`
 );
-const BYOK_PRIVATE_PROVIDER_ID_PATTERN = new RegExp(
-  `^${BYOK_PRIVATE_PROVIDER_ID_PREFIX}${BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE}$`
-);
-
-export function isByokPrivateProviderId(value: unknown): value is ByokPrivateProviderId {
-  return typeof value === 'string' && BYOK_PRIVATE_PROVIDER_ID_PATTERN.test(value);
-}
 
 export const ByokPrivateProviderIdSchema = z.templateLiteral(
   [BYOK_PRIVATE_PROVIDER_ID_PREFIX, z.string().regex(BYOK_PRIVATE_PROVIDER_ID_SUFFIX_PATTERN)],
@@ -4041,7 +4401,7 @@ export const ByokPrivateModelBaseSchema = DirectByokModelSchema.pick({
   serve_catalog_models: z.boolean().optional(),
   /**
    * The reasoning options clients offer for the model, for models with the `reasoning` flag.
-   * Without them, they are guessed from the model id.
+   * Without them, clients offer no effort choice.
    */
   reasoning_options: z
     .array(ReasoningOptionSchema)
@@ -4310,9 +4670,6 @@ export const GatewayModelIdSchema = z
   .trim()
   .regex(/^[a-z0-9./:~-]+$/, 'Model IDs may only contain lowercase letters, digits, and . / : ~ -');
 
-/** Kilo-owned model namespaces; mirrors the prefixes in web-shared `model-utils.ts`. */
-const RESERVED_CUSTOM_LLM_PUBLIC_ID_PREFIXES = ['kilo/', 'kilo-auto/', 'kilocode/'];
-
 /** `:` selects a gateway variant and `~` an OpenRouter alias, so neither may appear. */
 export const CustomLlmPublicIdSchema = GatewayModelIdSchema.refine(
   id => !id.includes(':') && !id.includes('~'),
@@ -4323,7 +4680,8 @@ export const CustomLlmPublicIdSchema = GatewayModelIdSchema.refine(
 
 export const CustomLlmInferenceProviderSlugSchema = z
   .string()
-  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'must be a lowercase provider slug such as "acme-ai"');
+  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'must be a lowercase provider slug such as "acme-ai"')
+  .refine(slug => slug !== 'virtual', 'virtual is reserved for models without a provider');
 
 /**
  * Makes a custom LLM available to every user, including anonymous ones when it
@@ -4357,7 +4715,9 @@ export type CustomLlmPublic = z.infer<typeof CustomLlmPublicSchema>;
  * outside them, after `reasoning_effort_map` applies, skips the partner up front.
  */
 export const CustomLlmPartnerSchema = z.object({
-  /** The provider slug the partner serves the model as. Organization provider allow
+  /** The provider slug the partner serves the model as. When some provider already lists the
+   * model, the models-by-provider snapshot also lists it under this one, synthesizing the provider
+   * when it does not exist. Organization provider allow
    * lists and request provider settings decide whether the partner may serve. */
   inference_provider: CustomLlmInferenceProviderSlugSchema,
 });
@@ -4427,7 +4787,7 @@ export const CustomLlmDefinitionSchema = z
     /** Requires pricing, and excludes public, organization_ids, group_ids, and country_deny_list. */
     partner: CustomLlmPartnerSchema.optional(),
     /** Hidden from model lists and refused by the gateway for requests from these countries.
-     * A request without a known country is not restricted. */
+     * Inference also refuses a request without a known country; model lists do not. */
     country_deny_list: z.array(VercelCountryCodeSchema).optional(),
     /** What Kilo bills users in USD per million tokens. Must be unset when the
      * public id matches the free model id rules, and should be set otherwise. */
@@ -4592,7 +4952,7 @@ export const VercelModelIdOverridesConfigSchema = z.object({
 export type VercelModelIdOverridesConfig = z.infer<typeof VercelModelIdOverridesConfigSchema>;
 
 export const LatestAliasTargetSchema = z.object({
-  alias: z.string().startsWith('~'),
+  alias: z.string().startsWith(LATEST_ALIAS_PREFIX),
   target: z.string().min(1),
   /** A newer target the alias switches to once `effective_at` passes. */
   pending: z
@@ -4622,6 +4982,14 @@ export const LatestAliasTargetsConfigSchema = z.object({
 });
 
 export type LatestAliasTargetsConfig = z.infer<typeof LatestAliasTargetsConfigSchema>;
+
+/** Parses stored alias target config into an alias-to-target map, empty when absent or invalid. */
+export function parseLatestAliasTargetMap(config: unknown): Map<string, string> {
+  if (config === null || config === undefined) return new Map();
+  const parsed = LatestAliasTargetsConfigSchema.safeParse(config);
+  if (!parsed.success) return new Map();
+  return new Map(parsed.data.aliases.map(alias => [alias.alias, alias.target] as const));
+}
 
 export const PREFERRED_PROVIDER_ORDER_MAX_RULES = 200;
 export const PREFERRED_PROVIDER_ORDER_MAX_PROVIDERS = 20;
@@ -4752,7 +5120,7 @@ function customPricingModelListSchema(max: number, aliasClass: string) {
         if (seen.has(model)) {
           ctx.addIssue({ code: 'custom', message: `Duplicate model "${model}"`, path: [index] });
         }
-        if (model.startsWith('~')) {
+        if (model.startsWith(LATEST_ALIAS_PREFIX)) {
           ctx.addIssue({
             code: 'custom',
             message: `"${model}" is a latest alias. Use a concrete model ID in ${aliasClass}_models.`,
@@ -4897,25 +5265,39 @@ export const EndpointPricingSchema = z.object({
 });
 
 export const EndpointInferenceRegionSchema = z.object({
+  scope: z.string().optional().catch(undefined),
   geo_region: z.string().optional().catch(undefined),
+  provider_region: z.string().optional().catch(undefined),
 });
 
 export const EndpointSchema = z.object({
   tag: z.string().optional(),
   provider_name: z.string().optional(),
+  status: z.number().int().optional().catch(undefined),
+  supports_tools: z.boolean().optional(),
   context_length: z.number().optional(),
+  max_completion_tokens: z.number().int().positive().optional().catch(undefined),
   pricing: EndpointPricingSchema.optional(),
   // Vercel AI Gateway endpoint data policy flags; OpenRouter does not set them.
   has_zdr: z.boolean().optional().catch(undefined),
   has_no_training: z.boolean().optional().catch(undefined),
+  headquarters_country: VercelCountryCodeSchema.optional().catch(undefined),
   /** Vercel AI Gateway: the regions the endpoint can be pinned to; OpenRouter does not set it. */
   inference_regions: z.array(EndpointInferenceRegionSchema).optional().catch(undefined),
 });
 
 export type Endpoint = z.infer<typeof EndpointSchema>;
 
+// Keep the same compact capability flag as the stored endpoint projection.
+const UpstreamEndpointSchema = EndpointSchema.omit({ supports_tools: true })
+  .extend({ supported_parameters: z.array(z.unknown()).optional().catch(undefined) })
+  .transform(({ supported_parameters, ...endpoint }) => ({
+    ...endpoint,
+    ...(supported_parameters && { supports_tools: supported_parameters.includes('tools') }),
+  }));
+
 export const EndpointsSchema = z.object({
-  data: z.object({ endpoints: z.array(EndpointSchema) }),
+  data: z.object({ endpoints: z.array(UpstreamEndpointSchema) }),
 });
 
 // =============================================================================
@@ -4927,14 +5309,7 @@ export const EndpointsSchema = z.object({
 // provider can return a value a pinned SDK version does not list. The column
 // stores the provider's value unchanged, so the domain type mirrors that.
 export type StripeSubscriptionStatus =
-  | 'incomplete'
-  | 'incomplete_expired'
-  | 'trialing'
-  | 'active'
-  | 'past_due'
-  | 'canceled'
-  | 'unpaid'
-  | 'paused'
+  | (typeof STRIPE_SUBSCRIPTION_STATUSES)[number]
   | (string & {});
 
 // --- Code review terminal reasons ---
@@ -4960,12 +5335,7 @@ export const CODE_REVIEW_TERMINAL_REASONS = [
   // The Kilo account cannot use the session's organization, so the runtime
   // cannot load the organization's model catalog.
   'organization_unavailable',
-  'github_installation_required',
-  'github_ip_allow_list',
-  'gitlab_project_access_required',
-  'byok_invalid_key',
-  'selected_model_unavailable',
-  'repeated_repository_clone_timeout',
+  ...CODE_REVIEW_ACTION_REQUIRED_REASONS,
   'user_cancelled',
   // The pull request was closed unmerged before the review started. The same
   // commit can be reopened and reviewed later, so this is not supersession.
@@ -5105,3 +5475,20 @@ export const CODE_REVIEW_BENIGN_TERMINAL_REASONS = [
 ] as const satisfies readonly CodeReviewTerminalReason[];
 
 export type CodeReviewBenignTerminalReason = (typeof CODE_REVIEW_BENIGN_TERMINAL_REASONS)[number];
+
+export const CONTAINER_USAGE_SUBJECT_TYPES = ['user', 'org'] as const;
+export type ContainerUsageSubjectType = (typeof CONTAINER_USAGE_SUBJECT_TYPES)[number];
+export const CONTAINER_USAGE_INTERVAL_STATUSES = ['open', 'closed'] as const;
+export type ContainerUsageIntervalStatus = (typeof CONTAINER_USAGE_INTERVAL_STATUSES)[number];
+
+/** Terminal reasons for a closed container_usage_interval row. */
+export const CONTAINER_USAGE_CLOSE_REASONS = [
+  'exit',
+  'runtime_signal',
+  'activity_expired',
+  'reconciled',
+  'unconfirmed',
+  'superseded',
+] as const;
+
+export type ContainerUsageCloseReason = (typeof CONTAINER_USAGE_CLOSE_REASONS)[number];

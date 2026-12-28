@@ -1,10 +1,10 @@
-import path from 'node:path';
+import { mkdir } from 'node:fs/promises';
 import {
-  RESERVED_ENV_VARS,
   MULTI_MEMBER_GIT_CREDENTIAL_ENV,
-  RESERVED_ENV_VAR_PREFIXES,
   SYSTEM_GIT_CONFIG_ENV,
+  isReservedProfileEnvVar,
   isStrippedGitConfigEnvVar,
+  isStrippedInheritedEnvVar,
 } from '../../../src/shared/runtime-environment.js';
 import {
   CONTROL_PLANE_SETUP_EVENTS,
@@ -36,7 +36,7 @@ import {
   type RepositoryPreparation,
 } from '../control-plane/repository-preparation.js';
 import type { WorkspaceStamp } from '../control-plane/workspace-stamp.js';
-import { directoryHome } from '../control-plane/workspace-home.js';
+import { directoryHome, fixedHomeEnvironment } from '../control-plane/workspace-home.js';
 import type { CleanupInput } from './cleanup.js';
 import type { BuildReporter } from './reporter.js';
 
@@ -67,29 +67,27 @@ export function builderSetupEnvironment(input: {
 }): Record<string, string> {
   // The platform sets the control-runtime and session-identity names, and the
   // fixed home and XDG paths below; PWD stays the canonical workspace.
-  const reserved = new Set<string>(RESERVED_ENV_VARS);
-  const runtimeOwned = (name: string): boolean =>
-    reserved.has(name) ||
-    name === 'PWD' ||
-    name.startsWith('ENVIRONMENT_BUILD_') ||
-    RESERVED_ENV_VAR_PREFIXES.some(prefix => name.startsWith(prefix));
+  const builderOwned = (name: string): boolean =>
+    name === 'PWD' || name.startsWith('ENVIRONMENT_BUILD_');
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(input.inherited)) {
-    if (value !== undefined && !runtimeOwned(name) && !isStrippedGitConfigEnvVar(name)) {
+    if (
+      value !== undefined &&
+      !isStrippedInheritedEnvVar(name) &&
+      !builderOwned(name) &&
+      !isStrippedGitConfigEnvVar(name)
+    ) {
       env[name] = value;
     }
   }
   for (const [name, value] of Object.entries(input.vars)) {
-    if (!runtimeOwned(name) && !isStrippedGitConfigEnvVar(name)) env[name] = value;
+    if (!isReservedProfileEnvVar(name) && !builderOwned(name) && !isStrippedGitConfigEnvVar(name)) {
+      env[name] = value;
+    }
   }
   return {
     ...env,
-    PWD: input.directory,
-    HOME: input.home,
-    XDG_DATA_HOME: path.join(input.home, '.local', 'share'),
-    XDG_CONFIG_HOME: path.join(input.home, '.config'),
-    XDG_CACHE_HOME: path.join(input.home, '.cache'),
-    XDG_STATE_HOME: path.join(input.home, '.local', 'state'),
+    ...fixedHomeEnvironment(input.directory, input.home),
     ...SYSTEM_GIT_CONFIG_ENV,
     ...(input.isV2 ? MULTI_MEMBER_GIT_CREDENTIAL_ENV : {}),
     GIT_TERMINAL_PROMPT: '0',
@@ -337,6 +335,10 @@ export async function runEnvironmentBuild(deps: BuildRunDeps): Promise<Environme
 
     step = 'setup';
     reporter.setStep('setup');
+    const runtimeDirectory = env.XDG_RUNTIME_DIR;
+    if (runtimeDirectory !== undefined && runtimeDirectory.length > 0) {
+      await mkdir(runtimeDirectory, { recursive: true, mode: 0o700 });
+    }
     if (input.commands.length === 0) reporter.line('No setup commands');
     await repository.runSetupCommands({
       commands: input.commands,

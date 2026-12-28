@@ -1,10 +1,12 @@
 import { expect, it, vi } from 'vitest';
+import { isAppUnlocked } from '@/lib/app-lock-state';
 
 // The recovery fixtures share the mounted provider environment (mocks, state
 // hooks, transitions) with app-unlock-context.mounted.test.tsx, which sits at
 // its max-lines budget.
 import {
   action,
+  appState,
   expectState,
   finish,
   flush,
@@ -58,6 +60,68 @@ it('re-arms an exhausted-budget preference read on foreground recovery', async (
   expectState(true, 'unlocked');
 });
 
+it('locks when the wall clock is set back after the background timeout', async () => {
+  // The wall clock is moved back so its elapsed delta stays positive and
+  // below the timeout, while monotonic time still shows the full interval.
+  await mount('enabled');
+  native.authenticateAsync.mockResolvedValueOnce({ success: false, error: 'user_cancel' });
+  await transition('background');
+  await transition('active', 1_000, 300_000);
+  expectState(true, 'locked');
+  expect(native.authenticateAsync).toHaveBeenCalledTimes(2);
+});
+
+it('locks when the wall clock lands before the background start', async () => {
+  await mount('enabled');
+  native.authenticateAsync.mockResolvedValueOnce({ success: false, error: 'user_cancel' });
+  await transition('background');
+  await transition('active', -1_000, 1_000);
+  expectState(true, 'locked');
+  expect(native.authenticateAsync).toHaveBeenCalledTimes(2);
+});
+
+it('locks after deep sleep even when monotonic time barely advances', async () => {
+  await mount('enabled');
+  native.authenticateAsync.mockResolvedValueOnce({ success: false, error: 'user_cancel' });
+  await transition('background');
+  await transition('active', 300_000, 1_000);
+  expectState(true, 'locked');
+  expect(native.authenticateAsync).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  [Number.NaN, 0],
+  [0, Number.NaN],
+])('locks when a clock reading is not finite (%s, %s)', async (elapsed, monotonicElapsed) => {
+  await mount('enabled');
+  native.authenticateAsync.mockResolvedValueOnce({ success: false, error: 'user_cancel' });
+  await transition('background');
+  await transition('active', elapsed, monotonicElapsed);
+  expectState(true, 'locked');
+  expect(native.authenticateAsync).toHaveBeenCalledTimes(2);
+});
+
+it('does not retain a partial background interval if the monotonic clock read throws', async () => {
+  await mount('enabled');
+  await transition('background');
+  await transition('active', 1_000);
+  expectState(true, 'unlocked');
+
+  // If reading the monotonic clock throws while recording a new background
+  // interval, no interval record is committed with the prior interval's
+  // monotonic timestamp, so a subsequent background report records fresh
+  // timestamps for both clocks.
+  vi.spyOn(performance, 'now').mockImplementationOnce(() => {
+    throw new Error('monotonic clock unavailable');
+  });
+  await expect(transition('background', 1_000_000)).rejects.toThrow('monotonic clock unavailable');
+  native.authenticateAsync.mockResolvedValueOnce({ success: false, error: 'user_cancel' });
+  await transition('background');
+  await transition('active', 1_000);
+  expectState(true, 'unlocked');
+  expect(native.authenticateAsync).toHaveBeenCalledTimes(1);
+});
+
 it('does not re-read a deterministic invalid value on foreground recovery', async () => {
   // An invalid stored value cannot heal across foregrounds: a re-read would
   // return the same bytes, so the fail-open stands without spending reads.
@@ -97,4 +161,14 @@ it('clears a setting outcome but keeps a locked-scene outcome', async () => {
   });
   expect(state().purpose).toBe('unlock');
   expect(state().outcome).toEqual({ status: 'lockout' });
+});
+
+it('publishes the locked status synchronously when a background grace window expires', async () => {
+  await mount('enabled');
+  expect(isAppUnlocked()).toBe(true);
+  await transition('background');
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 300_000);
+  appState.currentState = 'active';
+  appState.listener?.('active');
+  expect(isAppUnlocked()).toBe(false);
 });

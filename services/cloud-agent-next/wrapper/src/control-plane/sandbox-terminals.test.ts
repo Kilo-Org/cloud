@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import type { Server, ServerWebSocket } from 'bun';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import fsSync, { existsSync, readFileSync, statSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -24,7 +24,10 @@ let server: Server<unknown>;
 let connections: Connection[];
 let terminals: SandboxTerminals;
 
-function startTerminals(limits: ConstructorParameters<typeof SandboxTerminals>[0]['limits'] = {}) {
+function startTerminals(
+  limits: ConstructorParameters<typeof SandboxTerminals>[0]['limits'] = {},
+  killGraceMs = 2_000
+) {
   terminals = new SandboxTerminals({
     workload: {
       uid: process.getuid?.() ?? 0,
@@ -37,9 +40,57 @@ function startTerminals(limits: ConstructorParameters<typeof SandboxTerminals>[0
     controlUrl: `ws://127.0.0.1:${server.port}/sandbox-control/sbx_1`,
     credential: LAUNCH_CREDENTIAL,
     limits,
-    killGraceMs: 200,
+    killGraceMs,
   });
   return terminals;
+}
+
+function withDeadline<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`timed out waiting for ${label}`)), timeoutMs);
+    promise.then(
+      value => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      error => {
+        clearTimeout(timer);
+        reject(error);
+      }
+    );
+  });
+}
+
+/**
+ * Deterministic, isolated fault injection for Linux `/proc/<pid>/stat` session discovery.
+ * With a finite budget, the first reads fail with EIO and later reads pass; Infinity keeps
+ * session discovery unavailable for the whole teardown. The seeded sequence is only used to
+ * label injected failures and never touches real processes or production systems.
+ */
+function injectSessionDiscoveryFault(seed: number, failures: number) {
+  const original = fsSync.readFileSync;
+  const fault: { failuresRemaining: number; restore: () => void } = {
+    failuresRemaining: failures,
+    restore: () => {},
+  };
+  let state = seed >>> 0;
+  const spy = spyOn(fsSync, 'readFileSync').mockImplementation(((...args: unknown[]) => {
+    const file = args[0];
+    if (
+      typeof file === 'string' &&
+      /^\/proc\/\d+\/stat$/.test(file) &&
+      (fault.failuresRemaining === Number.POSITIVE_INFINITY || fault.failuresRemaining > 0)
+    ) {
+      if (Number.isFinite(fault.failuresRemaining)) fault.failuresRemaining -= 1;
+      state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+      throw Object.assign(new Error(`injected /proc EIO (seed=${seed}, state=${state})`), {
+        code: 'EIO',
+      });
+    }
+    return Reflect.apply(original, fsSync, args);
+  }) as unknown as typeof fsSync.readFileSync);
+  fault.restore = () => spy.mockRestore();
+  return fault;
 }
 
 async function until(check: () => boolean, label: string, timeoutMs = 5_000): Promise<void> {
@@ -76,6 +127,11 @@ async function connect(id: string): Promise<Connection> {
 
 function type(connection: Connection, text: string): void {
   connection.socket.sendBinary(new TextEncoder().encode(text));
+}
+
+async function waitForShellReady(connection: Connection): Promise<void> {
+  type(connection, 'echo "REA""DY"\n');
+  await until(() => connection.output.includes('READY'), 'the shell to start');
 }
 
 function isRunning(pid: number): boolean {
@@ -243,6 +299,21 @@ describe('SandboxTerminals', () => {
     expect(terminals.live).toBe(1);
   });
 
+  it('keeps only the newest exited terminals for a detached client', async () => {
+    const running = startTerminals({ maxExited: 2 }, 100);
+    const ids = Array.from({ length: 3 }, () => crypto.randomUUID());
+    for (const id of ids) {
+      expect(create(id)).toEqual({ ok: true });
+      expect(running.close(id)).toEqual({ ok: true });
+      await until(() => running.live === 0, 'the terminal to exit');
+    }
+
+    const [oldest = '', ...kept] = ids;
+    // Closing an exited terminal reports whether the wrapper still holds it.
+    expect(running.close(oldest)).toMatchObject({ ok: false, code: 'not_found' });
+    for (const id of kept) expect(running.close(id)).toEqual({ ok: true });
+  });
+
   it('replaces an attached client with a newer connect', async () => {
     startTerminals();
     const id = crypto.randomUUID();
@@ -259,6 +330,7 @@ describe('SandboxTerminals', () => {
     const id = crypto.randomUUID();
     create(id);
     const connection = await connect(id);
+    await waitForShellReady(connection);
     expect(terminals.close(id)).toEqual({ ok: true });
     expect(await connection.closed).toBe(1000);
     const exit = sandboxTerminalExitMessageSchema.parse(JSON.parse(connection.texts[0] ?? '{}'));
@@ -285,6 +357,7 @@ describe('SandboxTerminals', () => {
     create(attachedId);
     create(crypto.randomUUID());
     const connection = await connect(attachedId);
+    await waitForShellReady(connection);
     expect(terminals.live).toBe(2);
     await terminals.closeAll();
     expect(terminals.live).toBe(0);
@@ -294,8 +367,35 @@ describe('SandboxTerminals', () => {
     expect(exit.signal).toBe('SIGHUP');
   });
 
+  it.skipIf(Bun.which('setsid') === null || !existsSync('/proc'))(
+    'delivers the hang-up before escalating when session discovery stays unavailable past the grace',
+    async () => {
+      startTerminals({}, 100);
+      const id = crypto.randomUUID();
+      create(id);
+      const connection = await connect(id);
+      type(connection, 'echo "REA""DY"\n');
+      await until(() => connection.output.includes('READY'), 'the shell to start');
+
+      // Session discovery stays unavailable for the whole retry budget, which is longer than
+      // the kill grace. The hang-up must still be delivered first; the escalation timer starts
+      // only after the fallback to the direct child, not before the hang-up was sent.
+      const fault = injectSessionDiscoveryFault(0x5eed, Number.POSITIVE_INFINITY);
+      try {
+        await withDeadline(terminals.closeAll(), 1_500, 'bounded hang-up teardown');
+      } finally {
+        fault.restore();
+      }
+
+      expect(await connection.closed).toBe(1000);
+      const exit = sandboxTerminalExitMessageSchema.parse(JSON.parse(connection.texts[0] ?? '{}'));
+      expect(exit.signal).toBe('SIGHUP');
+      expect(terminals.live).toBe(0);
+    }
+  );
+
   it('kills a SIGHUP-ignoring shell session on closeAll before resolving', async () => {
-    startTerminals();
+    startTerminals({}, 200);
     const { connection, marker, shellPid, jobPid } = await startHupIgnoringShell(
       crypto.randomUUID()
     );
@@ -306,8 +406,83 @@ describe('SandboxTerminals', () => {
     await expectSessionTerminated(marker, shellPid, jobPid);
   });
 
+  it.skipIf(Bun.which('setsid') === null || !existsSync('/proc'))(
+    'bounds session discovery retries and falls back to the child when /proc lookup faults',
+    async () => {
+      startTerminals({}, 2_000);
+      const id = crypto.randomUUID();
+      create(id);
+      const connection = await connect(id);
+      type(connection, 'echo "REA""DY"\n');
+      await until(() => connection.output.includes('READY'), 'the shell to start');
+
+      const fault = injectSessionDiscoveryFault(0x5eed, Number.POSITIVE_INFINITY);
+      try {
+        await withDeadline(terminals.closeAll(), 1_500, 'bounded terminal teardown');
+      } finally {
+        fault.restore();
+      }
+
+      expect(await connection.closed).toBe(1000);
+      const exit = sandboxTerminalExitMessageSchema.parse(JSON.parse(connection.texts[0] ?? '{}'));
+      expect(exit.signal).toBe('SIGHUP');
+      expect(terminals.live).toBe(0);
+    }
+  );
+
+  it.skipIf(Bun.which('setsid') === null || !existsSync('/proc'))(
+    'falls back to the child immediately when escalating to SIGKILL during a /proc fault',
+    async () => {
+      startTerminals({}, 50);
+      const id = crypto.randomUUID();
+      create(id);
+      const connection = await connect(id);
+      type(connection, `trap '' HUP; echo "KILO_HUP=$$"\n`);
+      await until(() => /KILO_HUP=\d+/.test(connection.output), 'the HUP-ignoring shell');
+      const shellPid = Number(/KILO_HUP=(\d+)/.exec(connection.output)?.[1]);
+
+      const fault = injectSessionDiscoveryFault(0x5eed, Number.POSITIVE_INFINITY);
+      try {
+        await withDeadline(terminals.closeAll(), 1_500, 'SIGKILL fallback teardown');
+      } finally {
+        fault.restore();
+      }
+
+      expect(await connection.closed).toBe(1000);
+      const exit = sandboxTerminalExitMessageSchema.parse(JSON.parse(connection.texts[0] ?? '{}'));
+      expect(exit).toEqual({ type: 'exit', exitCode: null, signal: 'SIGKILL' });
+      expect(terminals.live).toBe(0);
+      expect(isRunning(shellPid)).toBe(false);
+    }
+  );
+
+  it.skipIf(Bun.which('setsid') === null || !existsSync('/proc'))(
+    'signals the whole shell session when session discovery recovers within the retry budget',
+    async () => {
+      startTerminals({}, 400);
+      const { connection, marker, shellPid, jobPid } = await startHupIgnoringShell(
+        crypto.randomUUID()
+      );
+      const fault = injectSessionDiscoveryFault(0x5eed, 4);
+      try {
+        await withDeadline(
+          terminals.closeAll(),
+          2_000,
+          'teardown after transient session discovery fault'
+        );
+      } finally {
+        fault.restore();
+      }
+
+      expect(await connection.closed).toBe(1000);
+      const exit = sandboxTerminalExitMessageSchema.parse(JSON.parse(connection.texts[0] ?? '{}'));
+      expect(exit).toEqual({ type: 'exit', exitCode: null, signal: 'SIGKILL' });
+      await expectSessionTerminated(marker, shellPid, jobPid);
+    }
+  );
+
   it('kills a SIGHUP-ignoring shell session at the lifetime cap', async () => {
-    startTerminals({ maxLifetimeMs: 1500 });
+    startTerminals({ maxLifetimeMs: 1500 }, 200);
     const { connection, marker, shellPid, jobPid } = await startHupIgnoringShell(
       crypto.randomUUID()
     );
@@ -323,6 +498,7 @@ describe('SandboxTerminals', () => {
     const id = crypto.randomUUID();
     create(id);
     const connection = await connect(id);
+    await waitForShellReady(connection);
     await terminals.abortAll();
     expect(await connection.closed).toBe(1000);
     const exit = sandboxTerminalExitMessageSchema.parse(JSON.parse(connection.texts[0] ?? '{}'));

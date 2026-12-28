@@ -91,11 +91,56 @@ const LocalTargetSchema = z.strictObject({
   description: z.string().min(1).max(500).optional(),
 });
 
-export const TargetDefinitionSchema = z.discriminatedUnion('kind', [
+const RemoteTargetSchemas = [
   VercelTargetSchema,
   GithubRepoTargetSchema,
   GithubEnvTargetSchema,
   EasTargetSchema,
+] as const;
+
+export const RemoteTargetDefinitionSchema = z.discriminatedUnion('kind', RemoteTargetSchemas);
+
+export type RemoteTargetDefinition = z.infer<typeof RemoteTargetDefinitionSchema>;
+export type RemoteTargetKind = RemoteTargetDefinition['kind'];
+
+const REMOTE_TARGET_KIND_MAP: Record<RemoteTargetKind, true> = {
+  'github-repo': true,
+  'github-env': true,
+  vercel: true,
+  eas: true,
+};
+
+export const REMOTE_TARGET_KINDS: readonly RemoteTargetKind[] = Object.keys(
+  REMOTE_TARGET_KIND_MAP
+) as RemoteTargetKind[];
+
+const REMOTE_TARGET_KIND_SET: ReadonlySet<string> = new Set(REMOTE_TARGET_KINDS);
+
+export function isRemoteTargetKind(value: unknown): value is RemoteTargetKind {
+  return typeof value === 'string' && REMOTE_TARGET_KIND_SET.has(value);
+}
+
+export function isRemoteTargetDefinition(
+  target: TargetDefinition
+): target is RemoteTargetDefinition {
+  switch (target.kind) {
+    case 'github-repo':
+    case 'github-env':
+    case 'vercel':
+    case 'eas':
+      return true;
+    case 'worker':
+    case 'local':
+      return false;
+    default: {
+      const exhaustive: never = target;
+      return exhaustive;
+    }
+  }
+}
+
+export const TargetDefinitionSchema = z.discriminatedUnion('kind', [
+  ...RemoteTargetSchemas,
   WorkerTargetSchema,
   LocalTargetSchema,
 ]);

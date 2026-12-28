@@ -3,15 +3,18 @@
 // settles the attempt it captured. Real TanStack mutations over a faked
 // transport, because per-call callbacks would be replaced by a later call.
 
-import { type AssistantMessage, type Part, type StoredMessage } from '@kilocode/cloud-agent-sdk';
+import { type StoredMessage } from '@kilocode/cloud-agent-sdk';
 import { createElement } from 'react';
 import { type QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { SessionPageSheet } from '@/components/agents/session-page-sheet';
+import { SHEET_TOUCH_SETTLE_MS } from '@/lib/sheet-touch-guard';
 import { act, type TestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
 import { MessageDetailsSheet } from './message-details-sheet';
+import { assistantInfo, storedMessage, textPart } from './message-details-sheet.test-helpers';
 
 /** One report call the transport recorded, with the settle handles its test holds. */
 type ReportCall = { targetId: string; settle: (ok: boolean) => void };
@@ -96,37 +99,16 @@ vi.mock('@/lib/trpc', () => ({
   }),
 }));
 
-function assistantInfo(id: string): AssistantMessage {
-  return {
-    id,
-    sessionID: 'ses-1',
-    role: 'assistant',
-    time: { created: 1_700_000_000_000 },
-    parentID: 'msg-0',
-    modelID: 'claude-sonnet-4',
-    providerID: 'kilo',
-    mode: 'code',
-    agent: 'test',
-    path: { cwd: '/', root: '/' },
-    cost: 0,
-    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-  };
+function reportMessage(id: string, text: string): StoredMessage {
+  return storedMessage(assistantInfo({ id }), [textPart(text, `p-${id}`, id)]);
 }
 
-function textPart(messageId: string, text: string): Part {
-  return { id: `p-${messageId}`, sessionID: 'ses-1', messageID: messageId, type: 'text', text };
-}
+const MESSAGE_A = reportMessage('msg-a', 'first response');
+const MESSAGE_B = reportMessage('msg-b', 'second response');
 
-function storedMessage(id: string, text: string): StoredMessage {
-  return { info: assistantInfo(id), parts: [textPart(id, text)] };
-}
-
-const MESSAGE_A = storedMessage('msg-a', 'first response');
-const MESSAGE_B = storedMessage('msg-b', 'second response');
-
-function sheetElement(message: StoredMessage) {
+function sheetElement(message: StoredMessage, visible = true) {
   return createElement(MessageDetailsSheet, {
-    visible: true,
+    visible,
     message,
     modelOptions: [],
     onClose: vi.fn<() => void>(),
@@ -134,8 +116,33 @@ function sheetElement(message: StoredMessage) {
 }
 
 /** An update tree keeps the provider the renderer mounted with, or the sheet loses it. */
-function withinProviders(queryClient: QueryClient, message: StoredMessage) {
-  return createElement(QueryClientProvider, { client: queryClient }, sheetElement(message));
+function withinProviders(queryClient: QueryClient, message: StoredMessage, visible = true) {
+  return createElement(
+    QueryClientProvider,
+    { client: queryClient },
+    sheetElement(message, visible)
+  );
+}
+
+/** Closes the sheet and lets the deferred unmount pass its settle window. */
+async function closeSheet(
+  renderer: TestRenderer.ReactTestRenderer,
+  queryClient: QueryClient,
+  message: StoredMessage
+): Promise<void> {
+  await act(async () => {
+    renderer.update(withinProviders(queryClient, message, false));
+    await Promise.resolve();
+  });
+  await act(async () => {
+    const sheet = renderer.root.findAllByType(SessionPageSheet)[0];
+    (sheet?.props.onDismiss as (() => void) | undefined)?.();
+    await Promise.resolve();
+  });
+  await act(async () => {
+    vi.advanceTimersByTime(SHEET_TOUCH_SETTLE_MS + 1);
+    await Promise.resolve();
+  });
 }
 
 function reportButton(renderer: TestRenderer.ReactTestRenderer) {
@@ -232,5 +239,49 @@ describe('MessageDetailsSheet report phase', () => {
     // A completed report keeps its button hidden.
     expect(reportButton(mounted.renderer)).toBeUndefined();
     mounted.renderer.unmount();
+  });
+
+  it('keeps a report pending and then completed across closing and reopening the sheet', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const mounted = await renderWithProviders(sheetElement(MESSAGE_A));
+      await report(mounted.renderer);
+      expect(reportCalls.calls).toHaveLength(1);
+      expect(reportButton(mounted.renderer)).toBeUndefined();
+
+      // Closing the sheet unmounts its body while the report is still in flight.
+      await closeSheet(mounted.renderer, mounted.queryClient, MESSAGE_A);
+      expect(mounted.renderer.root.findAllByType(SessionPageSheet)).toHaveLength(0);
+
+      // Reopening the same message keeps the pending report's button hidden.
+      await act(async () => {
+        mounted.renderer.update(withinProviders(mounted.queryClient, MESSAGE_A));
+        await Promise.resolve();
+      });
+      expect(reportButton(mounted.renderer)).toBeUndefined();
+      expect(reportCalls.calls).toHaveLength(1);
+
+      // The attempt settles after the body was unmounted once already.
+      await closeSheet(mounted.renderer, mounted.queryClient, MESSAGE_A);
+      await act(async () => {
+        reportCalls.calls[0]?.settle(true);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // Reopening still sees the completed report, so no duplicate is offered.
+      await act(async () => {
+        mounted.renderer.update(withinProviders(mounted.queryClient, MESSAGE_A));
+        await Promise.resolve();
+      });
+      expect(reportButton(mounted.renderer)).toBeUndefined();
+      expect(reportCalls.calls).toHaveLength(1);
+
+      await act(() => {
+        mounted.renderer.unmount();
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

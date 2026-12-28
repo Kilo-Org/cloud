@@ -88,9 +88,11 @@ export const utsCredential = (
 });
 
 /*
- * The scope a tRPC Cloud Agent procedure needs. Read procedures are listed; every other Cloud
+ * The scope a tRPC Cloud Agent procedure needs: personal transcript pages that may hydrate stored
+ * history take the hydrate scope, the active/read procedures listed below take the read scope
+ * (organization-prefixed paths are matched by stripping `organizations.`), and every other Cloud
  * Agent procedure a client may call is a mutation and takes the write scope. The server enforces
- * the same split; a procedure outside both lists is refused there, never here.
+ * the same split; a procedure outside these sets is refused there, never here.
  */
 const CLOUD_AGENT_READ_PROCEDURES = {
   'activeSessions.list': true,
@@ -119,10 +121,15 @@ const MODEL_PREFERENCE_WRITE_PROCEDURES = {
 } as const;
 
 export function cloudAgentScopeFor(path: string): ExtensionUtsScope {
-  // The personal transcript page may import stored history, so its receiver asks for the
-  // Hydration scope; the organization transcript page is a passive member read.
+  // Both transcript pages may import stored history.
+  // Their receivers ask for the Hydration scopes.
+  // Personal hydration stays personal-only.
+  // Organization hydration names its grant's organization.
   if (path === 'cloudAgentNext.getSessionMessagesPage') {
     return EXTENSION_UTS_SCOPES.cloudAgentHistoryHydrate;
+  }
+  if (path === 'organizations.cloudAgentNext.getSessionMessagesPage') {
+    return EXTENSION_UTS_SCOPES.cloudAgentOrgHistoryHydrate;
   }
   return Object.hasOwn(CLOUD_AGENT_READ_PROCEDURES, path.replace(/^organizations\./, ''))
     ? EXTENSION_UTS_SCOPES.cloudAgentRead
@@ -133,8 +140,8 @@ export function cloudAgentScopeFor(path: string): ExtensionUtsScope {
 export function trpcScopeFor(path: string): ExtensionUtsScope {
   if (path.startsWith('modelPreferences.')) {
     return Object.hasOwn(MODEL_PREFERENCE_WRITE_PROCEDURES, path)
-      ? 'kilo-api:model-preferences.write'
-      : 'kilo-api:model-preferences.read';
+      ? EXTENSION_UTS_SCOPES.modelPreferencesWrite
+      : EXTENSION_UTS_SCOPES.modelPreferencesRead;
   }
   return cloudAgentScopeFor(path);
 }

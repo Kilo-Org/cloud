@@ -2,7 +2,9 @@ import { AUTHORITY_HOLD_CHUNK_SIZE, KILO_API_UTS_SCOPES } from '@kilocode/uts-co
 
 import {
   cleanupRemovedMemberInstances,
+  invalidateMemberSessionAccess,
   organizationMembershipRemoval,
+  OrganizationMembershipRemovalLimitError,
   removeUserFromOrganization,
   type RemovedMemberInstance,
 } from '@/lib/organizations/organization-member-removal';
@@ -16,22 +18,29 @@ import {
   runHeldWebAuthorityMutation,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { runAfterResponse } from '@/lib/after-response';
+import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import { cleanupRemovedClaudeProfilesForUser } from '@/lib/claude-billing/delete';
+import { InviteEmailSchema } from '@/lib/organizations/invite-email';
 import {
+  OrganizationRoleUpdateLimitError,
   updateUserRoleInOrganization,
   addUserToOrganization,
-  clearOrganizationMembershipRemoval,
+  clearOrganizationMembershipRemovals,
+  lockOrganizationMembershipMutation,
   getOrganizationById,
-  getOrganizationMembers,
+  getPublicOrganizationMembers,
   assertInviteeAddressIsAvailable,
   inviteUserToOrganization,
   getAcceptInviteUrl,
   hashOrganizationInviteToken,
-  lockOrganizationMembershipMutation,
+  lockOrganizationMembershipMutations,
   CHILD_ORGANIZATION_INVITE_REQUIRES_PARENT_MEMBER,
   ORGANIZATION_MISSING_MESSAGE,
 } from '@kilocode/web-shared/lib/organizations/organizations';
-import { lockOrganizationGroupPolicy } from '@kilocode/web-shared/lib/organizations/organization-groups';
+import {
+  bumpOrganizationGroupPolicyRevision,
+  lockOrganizationGroupPolicies,
+} from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { OrganizationSsoDomainMismatchError } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { updateOrganizationUserLimit } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import {
@@ -39,9 +48,8 @@ import {
   organization_invitations,
   kilocode_users,
   organizations,
-  external_side_effect_outbox,
 } from '@kilocode/db/schema';
-import { db, sql, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { db, readDb, sql, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
   findOrganizationMembers,
@@ -81,13 +89,17 @@ import {
 import {
   enqueueInviteEmail,
   resetInviteEmailForResend,
+  revokeInviteEmail,
 } from '@kilocode/db/external-side-effect-outbox';
 import { TRPCError } from '@trpc/server';
 import { and, eq, gt, inArray, isNull } from 'drizzle-orm';
 import pLimit from 'p-limit';
 import { randomUUID } from 'node:crypto';
 import * as z from 'zod';
-import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import {
+  createAuditLog,
+  createAuditLogs,
+} from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { invalidateOrganizationSessionAccess } from '@/lib/session-ingest-client';
@@ -96,8 +108,8 @@ import {
   PublicOrganizationMembersSchema,
 } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
-
-const MAX_DAILY_LIMIT_USD = 2000;
+import { enforceProcedureRateLimit } from '../procedure-rate-limit';
+import { MAX_DAILY_LIMIT_USD } from '@kilocode/web-shared/lib/organizations/constants';
 
 const UpdateMemberSchema = OrganizationIdInputSchema.extend({
   memberId: z.string(),
@@ -109,10 +121,8 @@ const RemoveMemberSchema = OrganizationIdInputSchema.extend({
   memberId: z.string(),
 });
 
-// 254 is the address maximum a mail system delivers (RFC 5321 path limit), so a
-// longer address can never receive the invitation this procedure creates.
 const InviteMemberSchema = OrganizationIdInputSchema.extend({
-  email: z.email('Invalid email address').max(254, 'Email address must be 254 characters or fewer'),
+  email: InviteEmailSchema,
   role: OrganizationRoleSchema,
 });
 
@@ -230,6 +240,26 @@ function ownerRoleDenied(): TRPCError {
   });
 }
 
+/** Invitations and resends share these limits, so revoking and inviting again resets nothing. */
+async function enforceInviteEmailLimits(
+  actorId: string,
+  organizationId: string,
+  email: string
+): Promise<void> {
+  await enforceProcedureRateLimit({
+    operation: 'organization-invite-actor',
+    subject: actorId,
+    limit: 200,
+    windowSeconds: 3600,
+  });
+  await enforceProcedureRateLimit({
+    operation: 'organization-invite-recipient',
+    subject: `${organizationId}:${normalizeEmail(email)}`,
+    limit: 10,
+    windowSeconds: 3600,
+  });
+}
+
 async function getDirectOrganizationRole(
   organizationId: string,
   userId: string
@@ -336,6 +366,46 @@ async function readOrgMemberRole(
   return member;
 }
 
+/**
+ * Writes the member's daily limit under the membership lock. The caller was cleared for
+ * `admittedRole` on an unlocked read, so a role that changed since then refuses the write.
+ */
+async function updateLockedMemberLimit(
+  organizationId: string,
+  memberId: string,
+  admittedRole: OrganizationRole,
+  dailyUsageLimitUsd: number | null
+): Promise<void> {
+  await db.transaction(async tx => {
+    await lockOrganizationMembershipMutation(tx, organizationId, memberId);
+    const [member] = await tx
+      .select({ role: organization_memberships.role })
+      .from(organization_memberships)
+      .where(
+        and(
+          eq(organization_memberships.organization_id, organizationId),
+          eq(organization_memberships.kilo_user_id, memberId)
+        )
+      )
+      .for('update');
+    if (!member) {
+      throw new TRPCError({
+        code: 'NOT_FOUND',
+        message: 'User is not a member of this organization',
+      });
+    }
+    if (member.role !== admittedRole) throw memberRoleChanged();
+    await updateOrganizationUserLimit(organizationId, memberId, dailyUsageLimitUsd, 'daily', tx);
+  });
+}
+
+function memberRoleChanged(): TRPCError {
+  return new TRPCError({
+    code: 'CONFLICT',
+    message: 'Member role changed; retry the operation',
+  });
+}
+
 /** The target membership plus the service-account flag used by the removal guard. */
 async function readOrgMemberWithBotFlag(
   organizationId: string,
@@ -359,10 +429,11 @@ async function readOrgMemberWithBotFlag(
 
 export const organizationsMembersRouter = createTRPCRouter({
   listPublic: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
     .input(OrganizationIdInputSchema)
     .output(PublicOrganizationMembersSchema)
     .query(async ({ input }) => {
-      return await getOrganizationMembers(input.organizationId);
+      return await getPublicOrganizationMembers(input.organizationId, readDb);
     }),
 
   /**
@@ -402,6 +473,14 @@ export const organizationsMembersRouter = createTRPCRouter({
         });
       }
 
+      // Prevent users from modifying or removing their own daily usage limit.
+      if (dailyUsageLimitUsd !== undefined && user.id === memberId) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'You cannot change your own daily usage limit',
+        });
+      }
+
       // Limit-only update.
       if (role === undefined) {
         if (dailyUsageLimitUsd !== undefined) {
@@ -413,7 +492,24 @@ export const organizationsMembersRouter = createTRPCRouter({
             });
           }
 
-          await updateOrganizationUserLimit(organizationId, memberId, dailyUsageLimitUsd);
+          // An owner's limit is part of the owner's membership, so only an owner may set it.
+          const authority = await requireOwnerAuthority(ctx, organizationId, {
+            currentRole: targetMember.role,
+          });
+          await withOwnerAuthorityAudit(
+            ctx,
+            organizationId,
+            'members.update',
+            authority,
+            { memberKiloUserId: memberId },
+            () =>
+              updateLockedMemberLimit(
+                organizationId,
+                memberId,
+                targetMember.role,
+                dailyUsageLimitUsd
+              )
+          );
         }
         return successResult({ updated: 'limit' });
       }
@@ -468,12 +564,7 @@ export const organizationsMembersRouter = createTRPCRouter({
               // target role aborts below, so this decision cannot miss a promotion.
               beforeLock: addsSeat ? tx => lockOrganizationInvites(tx, organizationId) : undefined,
               async check(lockedRole, actorRoles, tx) {
-                if (lockedRole !== targetMember.role) {
-                  throw new TRPCError({
-                    code: 'CONFLICT',
-                    message: 'Member role changed; retry the operation',
-                  });
-                }
+                if (lockedRole !== targetMember.role) throw memberRoleChanged();
                 const lockedAuthority = await requireOwnerAuthority(
                   ctx,
                   organizationId,
@@ -502,6 +593,16 @@ export const organizationsMembersRouter = createTRPCRouter({
               },
             },
             async afterUpdate(tx) {
+              // The limit shares the locked transaction, so no later promotion can precede it.
+              if (dailyUsageLimitUsd !== undefined) {
+                await updateOrganizationUserLimit(
+                  organizationId,
+                  memberId,
+                  dailyUsageLimitUsd,
+                  'daily',
+                  tx
+                );
+              }
               await createAuditLog({
                 action: 'organization.member.change_role',
                 actor_email: user.google_user_email,
@@ -518,13 +619,34 @@ export const organizationsMembersRouter = createTRPCRouter({
                 tx,
               });
             },
+          }).catch((error: unknown) => {
+            if (error instanceof OrganizationRoleUpdateLimitError) {
+              throw new TRPCError({ code: 'PRECONDITION_FAILED', message: error.message });
+            }
+            throw error;
           });
           if (!updateResult.success) {
             throw new TRPCError({ code: 'NOT_FOUND', message: 'Failed to update user role' });
           }
 
-          if (dailyUsageLimitUsd !== undefined) {
-            await updateOrganizationUserLimit(organizationId, memberId, dailyUsageLimitUsd);
+          const revokedChildOrganizationIds = updateResult.revokedChildOrganizationIds ?? [];
+          if (revokedChildOrganizationIds.length > 0) {
+            const limitPostCommitInvalidation = pLimit(POST_COMMIT_INVALIDATION_CONCURRENCY);
+            await Promise.all(
+              revokedChildOrganizationIds.map(childOrganizationId =>
+                limitPostCommitInvalidation(() =>
+                  invalidateMemberSessionAccess(childOrganizationId, memberId)
+                )
+              )
+            );
+            await cleanupRemovedMemberInstances(
+              memberId,
+              organizationId,
+              updateResult.destroyedInstances ?? []
+            );
+            await runAfterResponse(async () => {
+              await cleanupRemovedClaudeProfilesForUser(memberId).catch(() => undefined);
+            });
           }
 
           return successResult({ updated: 'role and limit' });
@@ -534,6 +656,7 @@ export const organizationsMembersRouter = createTRPCRouter({
   // Not on the billing builder: for staff without a billing role its guard
   // would spend the operation proof before this resolver validates the request.
   setChildMemberships: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsMembersWrite })
     .input(SetChildMembershipsSchema)
     .mutation(async ({ input, ctx }) => {
       const { user } = ctx;
@@ -572,11 +695,41 @@ export const organizationsMembersRouter = createTRPCRouter({
           metadata: { memberKiloUserId: memberId },
         },
         async () => {
+          // Acquire child invite locks in sorted organization-id order before any
+          // membership or organization row locks so concurrent seat checks never
+          // deadlock or oversubscribe a child organization.
+          const selectedChildIds = childIds.filter(childId =>
+            selectedChildOrganizationIds.has(childId)
+          );
+          const lockAddedChildInvites = async (tx: DrizzleTransaction) => {
+            for (const childOrganizationId of selectedChildIds) {
+              await lockOrganizationInvites(tx, childOrganizationId);
+            }
+          };
+          const assertChildSeatCapacities = async (
+            tx: DrizzleTransaction,
+            addedCandidates: readonly string[]
+          ) => {
+            for (const childOrganizationId of addedCandidates) {
+              try {
+                await assertInviteSeatCapacity(tx, childOrganizationId, 'member');
+              } catch (error) {
+                if (
+                  error instanceof Error &&
+                  error.message === ORGANIZATION_INVITE_SEAT_LIMIT_REACHED
+                ) {
+                  throw new TRPCError({
+                    code: 'PRECONDITION_FAILED',
+                    message: ORGANIZATION_INVITE_SEAT_LIMIT_REACHED,
+                  });
+                }
+                throw error;
+              }
+            }
+          };
           // Locks the member's child-organization memberships in id order; answers which exist.
           const lockChildMemberships = async (tx: DrizzleTransaction) => {
-            for (const childId of childIds) {
-              await lockOrganizationMembershipMutation(tx, childId, memberId);
-            }
+            await lockOrganizationMembershipMutations(tx, childIds, memberId);
 
             const existingMemberships =
               childIds.length > 0
@@ -593,29 +746,34 @@ export const organizationsMembersRouter = createTRPCRouter({
                 : [];
             return new Set(existingMemberships.map(membership => membership.organizationId));
           };
-          // Locks a membership this write removes. Only a plain member is removed from here.
-          const lockRemovableMembership = async (
+          // Locks every membership this write removes in one ordered query. Only plain
+          // members are removed from here, so any elevated row rejects the whole write.
+          const lockRemovableMemberships = async (
             tx: DrizzleTransaction,
-            childOrganizationId: string
+            removableChildIds: readonly string[]
           ) => {
-            await lockOrganizationGroupPolicy(tx, childOrganizationId);
-            const [lockedMembership] = await tx
-              .select({ role: organization_memberships.role })
+            if (removableChildIds.length === 0) return new Set<string>();
+            const lockedMemberships = await tx
+              .select({
+                organizationId: organization_memberships.organization_id,
+                role: organization_memberships.role,
+              })
               .from(organization_memberships)
               .where(
                 and(
-                  eq(organization_memberships.organization_id, childOrganizationId),
-                  eq(organization_memberships.kilo_user_id, memberId)
+                  eq(organization_memberships.kilo_user_id, memberId),
+                  inArray(organization_memberships.organization_id, [...removableChildIds])
                 )
               )
+              .orderBy(organization_memberships.organization_id)
               .for('update');
-            if (lockedMembership && lockedMembership.role !== 'member') {
+            if (lockedMemberships.some(membership => membership.role !== 'member')) {
               throw new TRPCError({
                 code: 'FORBIDDEN',
                 message: 'Elevated child team memberships must be managed in the child team',
               });
             }
-            return lockedMembership !== undefined;
+            return new Set(lockedMemberships.map(membership => membership.organizationId));
           };
           const write = async (tx: DrizzleTransaction, held: boolean) => {
             // The audit rows name the parent organization, so read its display name
@@ -627,30 +785,50 @@ export const organizationsMembersRouter = createTRPCRouter({
               .limit(1);
             const parentOrganizationName = parentOrganization?.name ?? organizationId;
 
+            await lockAddedChildInvites(tx);
             const existingMemberships = await lockChildMemberships(tx);
+            const addedCandidates = childIds.filter(
+              childId =>
+                selectedChildOrganizationIds.has(childId) && !existingMemberships.has(childId)
+            );
+            const removableCandidates = childIds.filter(
+              childId =>
+                !selectedChildOrganizationIds.has(childId) && existingMemberships.has(childId)
+            );
+            await assertChildSeatCapacities(tx, addedCandidates);
+            const removableMemberships = await lockRemovableMemberships(tx, removableCandidates);
 
             const added = new Set<string>();
+            for (const childOrganizationId of addedCandidates) {
+              const wasAdded = await addUserToOrganization(
+                childOrganizationId,
+                memberId,
+                'member',
+                tx,
+                { skipGroupPolicyRevision: true }
+              );
+              if (wasAdded) added.add(childOrganizationId);
+            }
+
+            // Acquire every affected policy lock in sorted order before bumping revisions
+            // or removing memberships, so overlapping replacements never invert lock order.
+            await lockOrganizationGroupPolicies(tx, [...addedCandidates, ...removableCandidates]);
+            for (const childOrganizationId of addedCandidates) {
+              if (!added.has(childOrganizationId)) continue;
+              await bumpOrganizationGroupPolicyRevision(tx, childOrganizationId, memberId);
+            }
+
             const removed: string[] = [];
             const removedInstances: Array<{
               organizationId: string;
               destroyedInstances: readonly RemovedMemberInstance[];
             }> = [];
             const effects: UserAuthorityEvent[] = [];
+            const auditEntries: Parameters<typeof createAuditLogs>[0] = [];
 
             for (const childOrganizationId of childIds) {
-              const existingMembership = existingMemberships.has(childOrganizationId);
-              if (selectedChildOrganizationIds.has(childOrganizationId)) {
-                if (existingMembership) continue;
-
-                const wasAdded = await addUserToOrganization(
-                  childOrganizationId,
-                  memberId,
-                  'member',
-                  tx
-                );
-                if (!wasAdded) continue;
-                await clearOrganizationMembershipRemoval(tx, childOrganizationId, memberId);
-                await createAuditLog({
+              if (added.has(childOrganizationId)) {
+                auditEntries.push({
                   action: 'organization.member.admin_add',
                   actor_email: user.google_user_email,
                   actor_id: user.id,
@@ -662,13 +840,11 @@ export const organizationsMembersRouter = createTRPCRouter({
                   },
                   message: `Added parent organization member ${parentMemberEmail} as a member from parent organization ${organizationId}`,
                   organization_id: childOrganizationId,
-                  tx,
                 });
-                added.add(childOrganizationId);
                 continue;
               }
-              if (!existingMembership) continue;
-              if (!(await lockRemovableMembership(tx, childOrganizationId))) continue;
+              if (selectedChildOrganizationIds.has(childOrganizationId)) continue;
+              if (!removableMemberships.has(childOrganizationId)) continue;
 
               const result = await removeUserFromOrganization(
                 childOrganizationId,
@@ -683,7 +859,7 @@ export const organizationsMembersRouter = createTRPCRouter({
                 organizationId: childOrganizationId,
                 destroyedInstances: result.destroyedInstances,
               });
-              await createAuditLog({
+              auditEntries.push({
                 action: 'organization.member.remove',
                 actor_email: user.google_user_email,
                 actor_id: user.id,
@@ -695,9 +871,15 @@ export const organizationsMembersRouter = createTRPCRouter({
                 },
                 message: `Removed parent organization member ${parentMemberEmail} from child organization via parent organization ${organizationId}`,
                 organization_id: childOrganizationId,
-                tx,
               });
               removed.push(childOrganizationId);
+            }
+
+            if (added.size > 0) {
+              await clearOrganizationMembershipRemovals(tx, [...added], memberId);
+            }
+            if (auditEntries.length > 0) {
+              await createAuditLogs(auditEntries, tx);
             }
 
             return {
@@ -715,25 +897,31 @@ export const organizationsMembersRouter = createTRPCRouter({
             ? await runHeldWebAuthorityMutation({
                 subject: memberId,
                 async plan(tx) {
+                  await lockAddedChildInvites(tx);
                   const existingMemberships = await lockChildMemberships(tx);
+                  const addedCandidates = childIds.filter(
+                    childId =>
+                      selectedChildOrganizationIds.has(childId) && !existingMemberships.has(childId)
+                  );
+                  const removableCandidates = childIds.filter(
+                    childId =>
+                      !selectedChildOrganizationIds.has(childId) && existingMemberships.has(childId)
+                  );
+                  await assertChildSeatCapacities(tx, addedCandidates);
+                  const removableMemberships = await lockRemovableMemberships(
+                    tx,
+                    removableCandidates
+                  );
+                  await lockOrganizationGroupPolicies(tx, [
+                    ...addedCandidates,
+                    ...removableCandidates,
+                  ]);
                   const removing: string[] = [];
                   const effects: UserAuthorityEvent[] = [];
                   for (const childOrganizationId of childIds) {
-                    const existingMembership = existingMemberships.has(childOrganizationId);
-                    if (selectedChildOrganizationIds.has(childOrganizationId)) {
-                      if (!existingMembership) {
-                        // Lock policy in sorted childIds order for adds too so the held apply
-                        // transaction never acquires policy(removed) before policy(added).
-                        await lockOrganizationGroupPolicy(tx, childOrganizationId);
-                      }
-                      continue;
-                    }
-                    if (
-                      !existingMembership ||
-                      !(await lockRemovableMembership(tx, childOrganizationId))
-                    ) {
-                      continue;
-                    }
+                    if (selectedChildOrganizationIds.has(childOrganizationId)) continue;
+                    if (!existingMemberships.has(childOrganizationId)) continue;
+                    if (!removableMemberships.has(childOrganizationId)) continue;
                     removing.push(childOrganizationId);
                     effects.push(
                       await membershipRemovedEvent(
@@ -780,6 +968,7 @@ export const organizationsMembersRouter = createTRPCRouter({
             )
           );
           if (removed.length > 0) {
+            invalidateOpenAiChatGptConnectorCache(memberId);
             await runAfterResponse(async () => {
               await cleanupRemovedClaudeProfilesForUser(memberId).catch(() => undefined);
             });
@@ -826,6 +1015,9 @@ export const organizationsMembersRouter = createTRPCRouter({
       // owners everywhere else.
       await requireOwnerAuthority(ctx, organizationId, { currentRole: targetMember.role });
 
+      // The decision above used an unlocked read; the removal repeats it on the locked role.
+      let lockedHeldRoles: OrganizationRole[] | undefined;
+
       return runElevatedOrganizationWrite(
         ctx,
         {
@@ -835,9 +1027,43 @@ export const organizationsMembersRouter = createTRPCRouter({
           message: 'Removed member',
 
           metadata: { memberKiloUserId: memberId, previousRole: targetMember.role },
+          lateHeldRoles: () => lockedHeldRoles,
         },
         async () => {
-          const result = await removeUserFromOrganization(organizationId, memberId, user.id);
+          const result = await removeUserFromOrganization(
+            organizationId,
+            memberId,
+            user.id,
+            undefined,
+            false,
+            {
+              authorization: {
+                actorId: user.id,
+                async check(lockedRole, actorRoles) {
+                  if (lockedRole !== targetMember.role) {
+                    throw new TRPCError({
+                      code: 'CONFLICT',
+                      message: 'Member role changed; retry the operation',
+                    });
+                  }
+                  const lockedAuthority = await requireOwnerAuthority(
+                    ctx,
+                    organizationId,
+                    { currentRole: lockedRole },
+                    actorRoles
+                  );
+                  if (lockedAuthority.staffAdmitted) {
+                    lockedHeldRoles = [...new Set(actorRoles.map(row => row.role))];
+                  }
+                },
+              },
+            }
+          ).catch((error: unknown) => {
+            if (error instanceof OrganizationMembershipRemovalLimitError) {
+              throw new TRPCError({ code: 'PRECONDITION_FAILED', message: error.message });
+            }
+            throw error;
+          });
           if (result.rowCount === 0) {
             throw new TRPCError({
               code: 'NOT_FOUND',
@@ -876,6 +1102,7 @@ export const organizationsMembersRouter = createTRPCRouter({
       if (role !== 'member') {
         await requireOwnerAuthority(ctx, organizationId, { nextRole: role });
       }
+      await enforceInviteEmailLimits(user.id, organizationId, email);
 
       // The invitee's address stays out of the audit log; inviting oneself
       // (turning elevation into lasting membership) is flagged explicitly.
@@ -1062,17 +1289,9 @@ export const organizationsMembersRouter = createTRPCRouter({
               .where(eq(organization_invitations.id, inviteId));
 
             // A revoked invitation must never produce a later invite email. Mark the
-            // outbox row terminal so the cron drain skips it; the invitation row
-            // stays expired.
-            await tx
-              .update(external_side_effect_outbox)
-              .set({
-                status: 'failed',
-                claimed_at: null,
-                next_attempt_at: null,
-                last_error: 'revoked',
-              })
-              .where(eq(external_side_effect_outbox.invitation_id, inviteId));
+            // outbox row terminal and drop its PII and invite URL so the cron drain
+            // skips it; the invitation row stays expired.
+            await revokeInviteEmail(tx, inviteId);
 
             await createAuditLog({
               action: 'organization.user.revoke_invite',
@@ -1138,6 +1357,18 @@ export const organizationsMembersRouter = createTRPCRouter({
       const ownerAuthority = await requireOwnerAuthority(ctx, organizationId, {
         currentRole: invitation.role,
       });
+      await enforceInviteEmailLimits(ctx.user.id, organizationId, invitation.email);
+
+      const [[organization], inviter] = await Promise.all([
+        db
+          .select({ name: organizations.name })
+          .from(organizations)
+          .where(eq(organizations.id, invitation.organization_id))
+          .limit(1),
+        findUserById(invitation.invited_by),
+      ]);
+      const organizationName = organization?.name ?? '';
+      const inviterName = inviter?.google_user_name ?? ctx.user.google_user_name;
 
       return withOwnerAuthorityAudit(
         ctx,
@@ -1174,9 +1405,14 @@ export const organizationsMembersRouter = createTRPCRouter({
             if (!rotated) throw conflict();
             // Throw inside the transaction: a null reset must roll back the
             // rotation so the previous invite link stays valid.
-            if (
-              (await resetInviteEmailForResend(tx, inviteId, getAcceptInviteUrl(token))) === null
-            ) {
+            const reset = await resetInviteEmailForResend(tx, inviteId, {
+              invitationId: inviteId,
+              to: invitation.email,
+              organizationName,
+              inviterName,
+              acceptInviteUrl: getAcceptInviteUrl(token),
+            });
+            if (reset === null) {
               throw conflict();
             }
           });

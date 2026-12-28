@@ -1,4 +1,9 @@
 import { describe, expect, it } from '@jest/globals';
+import { SECRET_CRUD_REFUSAL_REASONS } from '@kilocode/sts-contracts';
+import {
+  APPROVAL_CONFIRMATION_EXPIRED_ERROR,
+  STEP_UP_REQUIRED_ERROR,
+} from '@/lib/admin/admin-error-codes';
 import {
   ADDITIONAL_INFISICAL_AUTOMATED_ROTATION,
   ADDITIONAL_INFISICAL_DYNAMIC_SECRETS,
@@ -6,6 +11,9 @@ import {
   LIVE_TOKENLESS_PATHS,
   analyzeNewSecretKey,
   formatSecretCrudRefusal,
+  isKeepActiveDeleteRefusal,
+  isNonRetryableValidateRefusal,
+  isPreClaimBlindWriteRefusal,
   isPublicBrowserKey,
 } from './creation-guidance';
 
@@ -306,6 +314,14 @@ describe('formatSecretCrudRefusal', () => {
     expect(message.toLowerCase()).not.toContain('passkey');
   });
 
+  it('pins the shared admin wire codes that drive refusal guidance', () => {
+    expect(STEP_UP_REQUIRED_ERROR).toBe('uts_step_up_required');
+    expect(APPROVAL_CONFIRMATION_EXPIRED_ERROR).toBe('approval_confirmation_expired');
+    expect(formatSecretCrudRefusal(STEP_UP_REQUIRED_ERROR, '/workloads/web')).toContain(
+      'fresh Kilo sign-in'
+    );
+  });
+
   it('explains self-approval and settled-request refusals in plain English', () => {
     const selfApproval = formatSecretCrudRefusal('self_approval', '/workloads/web');
     expect(selfApproval).toContain('cannot approve their own production change');
@@ -336,5 +352,53 @@ describe('formatSecretCrudRefusal', () => {
     const notStaff = formatSecretCrudRefusal('not_staff', '/shared');
     expect(notStaff).toContain('Every Kilo admin can list, reveal, and export dev secrets');
     expect(notStaff).toContain('secret-CRUD staff allowlist');
+  });
+
+  it('treats decision_binding_mismatch as a pre-claim blind-write refusal that keeps the form open', () => {
+    expect(isPreClaimBlindWriteRefusal('decision_binding_mismatch')).toBe(true);
+    expect(isPreClaimBlindWriteRefusal('operation_mismatch')).toBe(true);
+    expect(isPreClaimBlindWriteRefusal('request_already_claimed')).toBe(false);
+  });
+
+  it('maps every canonical contract refusal reason to plain-English guidance', () => {
+    for (const reason of SECRET_CRUD_REFUSAL_REASONS) {
+      const guidance = formatSecretCrudRefusal(reason, '');
+      expect(guidance).not.toBe(reason);
+      expect(guidance.length).toBeGreaterThan(reason.length);
+    }
+  });
+
+  it('keeps unknown reasons and unavailable unchanged', () => {
+    expect(formatSecretCrudRefusal('some_new_failure', '/workloads/web')).toBe('some_new_failure');
+    expect(formatSecretCrudRefusal('unavailable', '/workloads/web')).toBe('unavailable');
+  });
+
+  it('keeps the delete approval active for the shared delete refusals', () => {
+    for (const reason of [
+      STEP_UP_REQUIRED_ERROR,
+      'not_requester',
+      'identity_rejected',
+      'invalid_request',
+      'approver_revoked',
+      'operation_mismatch',
+      'incomplete_visibility',
+      'axiom_unavailable',
+      'historical_index_warming_up',
+      'still_referenced_in_policy',
+      'imported_by_folder',
+    ]) {
+      expect(isKeepActiveDeleteRefusal(reason)).toBe(true);
+    }
+    expect(isKeepActiveDeleteRefusal('slot_expired')).toBe(false);
+    expect(isKeepActiveDeleteRefusal('request_already_claimed')).toBe(false);
+  });
+
+  it('matches non-retryable validate refusals by exact code or substring', () => {
+    expect(isNonRetryableValidateRefusal('undeclared_in_production_policy')).toBe(true);
+    expect(isNonRetryableValidateRefusal('folder_not_canonical_owner')).toBe(true);
+    expect(isNonRetryableValidateRefusal('minting_folder_blocked')).toBe(true);
+    expect(isNonRetryableValidateRefusal('STS: undeclared_in_production_policy')).toBe(true);
+    expect(isNonRetryableValidateRefusal('axiom_unavailable')).toBe(false);
+    expect(isNonRetryableValidateRefusal('some_new_failure')).toBe(false);
   });
 });

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { and, eq, inArray } from 'drizzle-orm';
 import {
+  blocked_openai_identities,
   blacklisted_domains,
   kilocode_users,
   organization_sso_domains,
@@ -10,6 +11,7 @@ import {
 import type { AccountImportDelivery, WebMirrorImportRequest } from '@kilocode/uts-contracts';
 import { CLAUDE_OIDC_ISSUER } from '@kilocode/web-shared/lib/auth/claude/config';
 import { OPENAI_ISSUER } from '@kilocode/web-shared/lib/auth/openai/config';
+import { prepareOpenAiIdentityHasher } from '@/lib/user/blocked-openai-identities';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -555,6 +557,31 @@ it('retries a provider-specific UTS registration outage', async () => {
     outcome: 'retry',
   });
   expect(mockSend).not.toHaveBeenCalled();
+});
+
+it('names a ChatGPT identity that belongs to another account instead of refusing generically', async () => {
+  continuityContext.mockReturnValue(productionContext());
+  admission.mockResolvedValue({ ok: true, deployment: production });
+  const subject = `chatgpt-${randomUUID()}`;
+  const hashIdentity = await prepareOpenAiIdentityHasher();
+  if (hashIdentity instanceof Error) throw hashIdentity;
+  const hmac = hashIdentity(`${OPENAI_ISSUER}#${subject}`);
+  await db.insert(blocked_openai_identities).values({ provider_account_hmac: hmac });
+  try {
+    expect(
+      await callJson(
+        oauthCreate(uniqueEmail('gmail.com'), {
+          provider: 'openai',
+          clientId: 'openai-web',
+          subject,
+        })
+      )
+    ).toEqual({ outcome: 'method_in_use' });
+  } finally {
+    await db
+      .delete(blocked_openai_identities)
+      .where(eq(blocked_openai_identities.provider_account_hmac, hmac));
+  }
 });
 
 it('retries when the continuity registration read is unavailable', async () => {

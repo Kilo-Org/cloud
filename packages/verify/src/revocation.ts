@@ -1,4 +1,13 @@
-import { ACCESS_TOKEN_ALGORITHM } from '@kilocode/sts-contracts';
+import {
+  ACCESS_TOKEN_ALGORITHMS,
+  FEED_HEAD_TYPE,
+  FEED_INLINE_LIST_MAX_BYTES,
+  FEED_MAX_FETCHED_HEAD_AGE_MS,
+  FEED_MAX_FUTURE_MS,
+  FeedHeadPayloadShape,
+  RevocationListWireShape,
+  UTS_FEED_KID_PREFIX,
+} from '@kilocode/sts-contracts';
 import { base64url } from 'jose';
 import { z } from 'zod';
 import {
@@ -13,27 +22,40 @@ import {
   type CallScope,
   type Liveness,
 } from './flight';
-import { UTS_FEED_KID_PREFIX } from './jwks';
-import { decodeJws, hasJwsExtension, verifyEd25519, type DecodedJws } from './jws';
+import { decodeJws, hasJwsExtension, verifySignature, type DecodedJws } from './jws';
 import { withTimeoutSignal } from './timeout';
+import type {
+  RevocationFeedHeadAnswer,
+  RevocationFeedSource,
+} from '@kilocode/sts-contracts/service-names';
+
+export type { RevocationFeedHeadAnswer, RevocationFeedSource };
+
+export {
+  FEED_HEAD_TYPE,
+  FEED_INLINE_LIST_MAX_BYTES,
+  FEED_MAX_FETCHED_HEAD_AGE_MS,
+  FEED_MAX_FUTURE_MS,
+  FEED_SHARD_COUNT,
+  orgMembershipRevocationKey,
+} from '@kilocode/sts-contracts';
 
 /** A request starts a background feed refresh this long after the last successful fetch. */
 export const FEED_REFRESH_AFTER_MS = 10_000;
-/** A request waits for a refresh once the held signed head is older than this. */
+/** A request waits for a refresh once the held signed head is at least this old. */
 export const FEED_WAIT_AFTER_MS = 30_000;
-/** A fetched head older than this counts as a failed fetch. */
-export const FEED_MAX_FETCHED_HEAD_AGE_MS = 30_000;
 /**
  * Head-age limit for every credential, short-lived or long-lived (PAT, 1-hour CI token, 1-hour
  * sandbox fallback): design invariant I1 is that a revoked credential stops working within the
  * 60-second wall clock, less the 5-second head skew.
  */
-export const FEED_MAX_HEAD_AGE_MS = 55_000;
+export const FEED_MAX_HEAD_AGE_MS = 60_000 - FEED_MAX_FUTURE_MS;
 /**
  * A feed refresh (the head, then the list when its hash changed) that has not answered by then
- * counts as a failure. It must outlast the feed Worker's own fail-over: a head gets 1.4 s per
- * object and hedges to the other after 0.3 s (1.7 s worst case, or up to 2.0 s when falling back
- * sequentially to a skipped object while keeping 0.5 s of response margin), while a list read waits 1 s per
+ * counts as a failure. It must outlast the feed Worker's own fail-over: a head hedges to the other
+ * after 0.3 s with 1.4 s per object and keeps a healthy primary eligible through the 1.7 s combined
+ * window (or up to 2.0 s when falling back sequentially to a skipped object while keeping 0.5 s of
+ * response margin), while a list read waits 1 s per
  * object sequentially inside the HTTPS read deadline of 2 x 1 s + 0.5 s, so a verifier that gave
  * up early would turn the Worker's normal failover into a 503. 2.5 s covers both objects and a
  * changed-list read under one bounded budget, still far inside the 30 s wait.
@@ -43,21 +65,6 @@ export const FEED_FETCH_TIMEOUT_MS = 2_500;
 export const FEED_RETRY_MS = 5_000;
 /** While the held copy still serves short tokens, each further failure doubles the wait, up to this. */
 export const FEED_MAX_RETRY_MS = 30_000;
-/** A head issued further than this in the future counts as a failed fetch: the design 5.6 clock skew. */
-export const FEED_MAX_FUTURE_MS = 5_000;
-
-/** JWS `typ` of a signed feed head. */
-export const FEED_HEAD_TYPE = 'kilo-feed-head+jwt';
-/** Receiver-side cap matching `FEED_INLINE_LIST_MAX_BYTES` in `@kilocode/uts-contracts`. */
-export const FEED_INLINE_LIST_MAX_BYTES = 512 * 1024;
-
-/**
- * The fixed number of shards the whole list is also served as, matching `FEED_SHARD_COUNT` in
- * `@kilocode/uts-contracts`: a head that carries `shards` names exactly this many shard list
- * hashes, in shard order, beside the whole list's `list_hash`.
- */
-export const FEED_SHARD_COUNT = 16;
-
 /**
  * Minimum time kept inside the attempt heartbeat for the whole-list fallback on a sharded
  * refresh, so a slow head plus timed-out shard waves (and any unverified/mismatched inline list)
@@ -66,34 +73,16 @@ export const FEED_SHARD_COUNT = 16;
 const FEED_WHOLE_LIST_FALLBACK_RESERVE_MS = 1_500;
 
 /**
- * The payload of a signed feed head (design 5.6): when a feed object signed it, as a JWT
- * NumericDate in seconds, and the base64url SHA-256 of the list bytes it covers. `shards`, when
- * the producer serves them, names the same list per shard; `list_hash` stays required, so a
- * head from a producer that signals no shards (or a rollback build) is read exactly as before.
+ * The payload of a signed feed head (design 5.6), derived from the canonical field shape shared
+ * with the producer. Loose so a reader tolerates keys a later producer adds.
  */
-export const FeedHeadPayloadSchema = z.looseObject({
-  iat: z.number().int().nonnegative(),
-  list_hash: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
-  rev: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
-  shards: z
-    .array(z.string().regex(/^[A-Za-z0-9_-]{43}$/))
-    .length(FEED_SHARD_COUNT)
-    .optional(),
-});
+export const FeedHeadPayloadSchema = z.looseObject(FeedHeadPayloadShape);
 
-/** The list as UTS serves it: UTF-8 JSON. Times are JWT NumericDates in seconds. */
-export const RevocationListWireSchema = z.looseObject({
-  /** Per subject: tokens issued at or before this time are revoked. */
-  revoked_before: z.record(z.string().min(1), z.number().int().nonnegative()),
-  /** Revoked grant and session ids, as carried in a token's `sid`. */
-  revoked_sids: z.array(z.string().min(1)),
-  /** Signing key ids removed in an emergency rotation. */
-  revoked_kids: z.array(z.string().min(1)),
-  /** Revoked PAT ids; an entry overrides every PAT cache layer. */
-  revoked_pat_ids: z.array(z.string().min(1)),
-  /** Blocked accounts, by subject. */
-  blocked_accounts: z.array(z.string().min(1)),
-});
+/**
+ * The list as UTS serves it: UTF-8 JSON, derived from the canonical field shape shared with the
+ * producer. Loose so a reader tolerates keys a later producer adds.
+ */
+export const RevocationListWireSchema = z.looseObject(RevocationListWireShape);
 export type RevocationListWire = z.infer<typeof RevocationListWireSchema>;
 
 /**
@@ -117,36 +106,6 @@ export type RevocationList = {
   blockedAccounts: ReadonlySet<string>;
 };
 
-/**
- * The UTS revocation feed (phase 3 implements the transport: a service binding on Workers, HTTPS
- * on Vercel and Fly). It returns raw bytes; the library verifies them. Any rejection is a failed
- * fetch.
- */
-export type RevocationFeedSource = {
-  /**
-   * The current head: a compact JWS, `typ` `FEED_HEAD_TYPE`, signed under a feed `kid`.
-   * `heldListHash`, when given, is the hash of the list already held verified: a source that
-   * already holds the changed list locally may answer `{ head, list }` with that list beside
-   * the head, and the library verifies it against the head's hash exactly as a fetched list.
-   * A source that cannot answers the head alone, as every earlier source does.
-   */
-  head(
-    signal: AbortSignal,
-    heldListHash?: string
-  ): Promise<string | { head: string; list?: Uint8Array<ArrayBuffer> }>;
-  /** The list bytes whose SHA-256 is `listHash` (cacheable by that hash). */
-  list(listHash: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>>;
-  /**
-   * The list bytes for every hash in `listHashes`, in the same order, from one batched read:
-   * a sharded refresh fetches all changed shard lists in one feed-object call. The library
-   * verifies every returned list against its hash exactly as a single `list` read.
-   */
-  lists(
-    listHashes: readonly string[],
-    signal: AbortSignal
-  ): Promise<readonly Uint8Array<ArrayBuffer>[]>;
-};
-
 /** Looks up a feed key of the UTS key set by `kid`; null when the set holds none under it. */
 export type FeedKeyLookup = (kid: string) => CryptoKey | null;
 
@@ -162,7 +121,7 @@ export type OpenedFeed = {
 };
 
 const FeedHeadHeaderSchema = z.looseObject({
-  alg: z.literal(ACCESS_TOKEN_ALGORITHM),
+  alg: z.enum(ACCESS_TOKEN_ALGORITHMS),
   typ: z.literal(FEED_HEAD_TYPE),
   kid: z.string().startsWith(UTS_FEED_KID_PREFIX),
 });
@@ -180,7 +139,7 @@ export async function verifyFeedHead(
   const header = FeedHeadHeaderSchema.parse(jws.header);
   const key = feedKey(header.kid);
   if (key === null) throw new Error('feed head signed under an unknown feed key');
-  if (!(await verifyEd25519(key, jws))) throw new Error('feed head signature does not verify');
+  if (!(await verifySignature(key, jws))) throw new Error('feed head signature does not verify');
   const payload = FeedHeadPayloadSchema.parse(jws.payload);
   return {
     issuedAt: payload.iat,
@@ -222,7 +181,9 @@ export async function parseRevocationList(
 ): Promise<RevocationList> {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   if (base64url.encode(digest) !== listHash) throw new Error('list does not match the head hash');
-  const wire = RevocationListWireSchema.parse(JSON.parse(new TextDecoder().decode(bytes)));
+  const wire = RevocationListWireSchema.parse(
+    JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes))
+  );
   return {
     revokedBefore: new Map(Object.entries(wire.revoked_before)),
     revokedSids: new Set(wire.revoked_sids),
@@ -240,7 +201,7 @@ export type RevocationFeed = {
   /**
    * The held list when its signed head is at most `FEED_MAX_HEAD_AGE_MS` old, after the
    * request-driven revalidation of design 7: a background refresh 10 s after the last fetch, a
-   * wait once the head is over 30 s old.
+   * wait once the head reaches 30 s old.
    */
   read(scope: CallScope, requireFresh?: boolean): Promise<FeedRead>;
   /** Reads the held verified list without starting or waiting for a refresh. */
@@ -482,8 +443,9 @@ export function createRevocationFeed(
           }
         }
         if (list === null) {
-          // The feed Worker's head stage hedges after 0.3 s with 1.4 s per object and its list
-          // stage fails over past a 1 s primary read; give the list stage up to 2.5 s once head
+          // The feed Worker's head stage hedges after 0.3 s and keeps a healthy primary eligible
+          // through the combined 1.7 s window with 1.4 s per object, and its list stage fails over
+          // past a 1 s primary read; give the list stage up to 2.5 s once head
           // succeeds, capped to the attempt heartbeat deadline so
           // a whole-list fallback after a slow shard stage never outlives the heartbeat.
           const remainingMs = heartbeatDeadlineAt - Date.now();
@@ -544,7 +506,7 @@ export function createRevocationFeed(
       const headAge = copy === null ? Number.POSITIVE_INFINITY : now - copy.headAt;
       const needsRefresh = requireFresh && copy === initialCopy;
 
-      if (needsRefresh || headAge > FEED_WAIT_AFTER_MS) {
+      if (needsRefresh || headAge >= FEED_WAIT_AFTER_MS) {
         if (attempt !== null) {
           if (attempt.owner !== scope.id && !waiters.acquire(scope, attempt.deadlineAt, now)) {
             return unavailable(now);

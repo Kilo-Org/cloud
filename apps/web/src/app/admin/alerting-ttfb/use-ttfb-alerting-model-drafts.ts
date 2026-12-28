@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import type { TtfbAlertingConfigInput } from '@kilocode/app-shared/observability';
 import type { TtfbAlertingDraft } from '@/app/admin/alerting-ttfb/types';
 import {
   DEFAULT_TTFB_THRESHOLD_MS,
@@ -8,16 +9,8 @@ import {
   DEFAULT_TTFB_SLO,
 } from '@/app/admin/alerting-ttfb/utils';
 
-type TtfbAlertingConfigItem = {
-  model: string;
-  enabled: boolean;
-  ttfbThresholdMs: number;
-  ttfbSlo: number;
-  minRequestsPerWindow: number;
-};
-
 type UseTtfbAlertingModelDraftsParams = {
-  configs: TtfbAlertingConfigItem[] | null | undefined;
+  configs: TtfbAlertingConfigInput[] | null | undefined;
 };
 
 export function useTtfbAlertingModelDrafts({ configs }: UseTtfbAlertingModelDraftsParams) {

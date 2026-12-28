@@ -2,17 +2,16 @@ import {
   normalizeMissingPartText,
   normalizeMissingPatchFiles,
   normalizeToolPartState,
+  shouldEmitToolAttachment,
   stripPartContentIfFile,
   toolPartAttachments,
 } from './part-utils';
 import type { ChatEvent } from './normalizer';
 import type { SessionStorage } from './storage/types';
 import {
-  MAX_REMOVAL_VERSIONS,
   storageVersions,
   createStorageVersions,
   setRowVersion,
-  evictOldestRemoval,
   messageVersionKey,
   rowVersionKey,
 } from './storage/versions';
@@ -105,15 +104,6 @@ function acceptVersion(sessionStorage: SessionStorage, event: ChatEvent): boolea
     sessionId,
   };
   setRowVersion(versions, key, row);
-  versions.removals.delete(key);
-  if (row.removed) {
-    versions.removals.set(key, row);
-    if (versions.removals.size > MAX_REMOVAL_VERSIONS) evictOldestRemoval(versions);
-  }
-  const latest = versions.messages.get(messageKey);
-  if (!latest || latest.sourceId !== version.sourceId || latest.cursor < version.cursor) {
-    versions.messages.set(messageKey, version);
-  }
   return true;
 }
 
@@ -158,6 +148,50 @@ function isSyntheticPart(part: unknown): boolean {
   );
 }
 
+/**
+ * The placeholder text-part id used by synthetic user messages. Optimistic
+ * send and queued synthesis share it so they produce the same part; the
+ * `synthetic: true` flag, not this id suffix, drives reconciliation when a
+ * non-synthetic part of the same type arrives.
+ */
+export function syntheticUserTextPartId(messageId: string): string {
+  return `${messageId}-text`;
+}
+
+/**
+ * Build the synthetic user message and placeholder text part shared by
+ * optimistic sends and queued-message synthesis. `time.created` prefers an
+ * explicit creation time, then `queuedAt`, then now; `queuedAt` is only
+ * included when known.
+ */
+export function createSyntheticUserMessage(input: {
+  messageId: string;
+  sessionId: string;
+  text: string;
+  createdAt?: number | undefined;
+  queuedAt?: number | undefined;
+}): { message: UserMessage; part: TextPart } {
+  const message: UserMessage = {
+    id: input.messageId,
+    sessionID: input.sessionId,
+    role: 'user',
+    time: { created: input.createdAt ?? input.queuedAt ?? Date.now() },
+    agent: '',
+    model: { providerID: '', modelID: '' },
+    synthetic: true,
+    ...(input.queuedAt === undefined ? {} : { queuedAt: input.queuedAt }),
+  };
+  const part: TextPart = {
+    id: syntheticUserTextPartId(input.messageId),
+    sessionID: input.sessionId,
+    messageID: input.messageId,
+    type: 'text',
+    text: input.text,
+    synthetic: true,
+  };
+  return { message, part };
+}
+
 function emitToolAttachmentsBeforeStrip(
   part: Part,
   onToolAttachment: NonNullable<ChatProcessorOptions['onToolAttachment']>
@@ -166,8 +200,7 @@ function emitToolAttachmentsBeforeStrip(
   // Reads the state defensively: an un-normalized part can carry no usable
   // `state` at all, and the emitter must not throw on one.
   for (const attachment of toolPartAttachments(part)) {
-    const isImage = attachment.mime.startsWith('image/');
-    if (!isImage && part.tool !== 'send_file') continue;
+    if (!shouldEmitToolAttachment(part.tool, attachment.mime)) continue;
     if (attachment.url === '') continue;
     try {
       onToolAttachment(part.id, {
@@ -293,25 +326,13 @@ function createChatProcessor(
       // synthetic flag) and its non-synthetic parts drop this placeholder part
       // (`upsertPartDroppingStaleSyntheticParts`), so a confirmed record wins
       // the role and the parts.
-      const syntheticMessage: UserMessage = {
-        id: messageId,
-        sessionID: sessionId,
-        role: 'user',
-        time: { created: createdAt ?? Date.now() },
-        agent: '',
-        model: { providerID: '', modelID: '' },
-        synthetic: true,
-        ...(createdAt === undefined ? {} : { queuedAt: createdAt }),
-      };
-
-      const syntheticPart: TextPart = {
-        id: `${messageId}-text`,
-        sessionID: sessionId,
-        messageID: messageId,
-        type: 'text',
+      const { message: syntheticMessage, part: syntheticPart } = createSyntheticUserMessage({
+        messageId,
+        sessionId,
         text: content,
-        synthetic: true,
-      };
+        createdAt,
+        queuedAt: createdAt,
+      });
       const synthesize = () => {
         sessionStorage.upsertMessage(syntheticMessage);
         sessionStorage.upsertPart(messageId, syntheticPart);

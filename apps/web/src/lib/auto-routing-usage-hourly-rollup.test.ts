@@ -60,6 +60,7 @@ import {
   RETRY_MAX_DELAY_MS,
   RETRY_MEMORY_MS,
   SCHEDULED_HISTORY_HOURS,
+  aggregateRoutingSlice,
   buildAutoRoutingUsageHours,
   buildScheduledAutoRoutingUsageHours,
   rebuildAutoRoutingUsageHour,
@@ -388,6 +389,188 @@ test('reconciles scoped routing spend and task labels with the generic rollup', 
     { task_type: null, subtask_type: SUBTASK_TYPE_CODES.bug_fixing, requests: 1, billed: 29 },
     { task_type: null, subtask_type: null, requests: 2, billed: 44 },
   ]);
+});
+
+test('merges unmapped users and excludes unmapped and sales demo organizations with routing measures', async () => {
+  const org = await createOrganization('Routing merge org');
+  const demo = await createOrganization('Routing merge demo');
+  await db
+    .update(organizations)
+    .set({ settings: demoOrganizationSettings(new Date()) })
+    .where(eq(organizations.id, demo.id));
+  const [auto] = await db
+    .insert(auto_model)
+    .values({ auto_model: 'kilo-auto/efficient' })
+    .returning();
+  const routingMetadata = {
+    auto_model_id: auto.auto_model_id,
+    routing_outcome: ROUTING_OUTCOME_CODES.auto,
+  };
+  const unknownOrg = randomUUID();
+  await insertUsage({
+    created_at: FIRST,
+    kilo_user_id: 'anon:198.51.100.1',
+    cost: 100,
+    input_tokens: 10,
+    output_tokens: 4,
+    cache_write_tokens: 1,
+    cache_hit_tokens: 2,
+    latency: 5.4,
+    generation_time: 2.6,
+    routingMetadata,
+  });
+  await insertUsage({
+    created_at: FIRST,
+    kilo_user_id: 'anon:198.51.100.2',
+    cost: 200,
+    input_tokens: 20,
+    output_tokens: 8,
+    cache_write_tokens: 3,
+    cache_hit_tokens: 4,
+    latency: 7.1,
+    generation_time: 3.2,
+    routingMetadata,
+  });
+  await insertUsage({
+    created_at: FIRST,
+    organization_id: org.id,
+    cost: 300,
+    routingMetadata,
+  });
+  for (const excludedOrg of [unknownOrg, demo.id]) {
+    await insertUsage({
+      created_at: FIRST,
+      organization_id: excludedOrg,
+      cost: 9_999,
+      routingMetadata,
+    });
+  }
+
+  await rebuildUsageHourlyHour(FIRST, { db });
+  expect(await rebuildAutoRoutingUsageHour(FIRST, { db })).toBe(2);
+
+  const { rows: anonymous } = await db.execute<{
+    rows: number;
+    requests: number;
+    input_tokens: string;
+    output_tokens: string;
+    cache_write_tokens: string;
+    cache_hit_tokens: string;
+    cost: string;
+    market_cost: string;
+    latency_ms_sum: string;
+    latency_count: number;
+    generation_time_ms_sum: string;
+    generation_time_count: number;
+    auto_answer_count: number;
+    auto_answer_cost: string;
+  }>(sql`
+    SELECT count(*)::int AS rows, sum(request_count)::int AS requests,
+      sum(input_tokens)::text AS input_tokens, sum(output_tokens)::text AS output_tokens,
+      sum(cache_write_tokens)::text AS cache_write_tokens,
+      sum(cache_hit_tokens)::text AS cache_hit_tokens,
+      sum(cost_microdollars)::text AS cost,
+      sum(market_cost_microdollars)::text AS market_cost,
+      sum(latency_ms_sum)::text AS latency_ms_sum, sum(latency_count)::int AS latency_count,
+      sum(generation_time_ms_sum)::text AS generation_time_ms_sum,
+      sum(generation_time_count)::int AS generation_time_count,
+      sum(auto_answer_count)::int AS auto_answer_count,
+      sum(auto_answer_cost_microdollars)::text AS auto_answer_cost
+    FROM auto_routing_usage_hourly
+    WHERE user_numeric_id IS NULL
+  `);
+  expect(anonymous[0]).toEqual({
+    rows: 1,
+    requests: 2,
+    input_tokens: '30',
+    output_tokens: '12',
+    cache_write_tokens: '4',
+    cache_hit_tokens: '6',
+    cost: '300',
+    market_cost: '0',
+    latency_ms_sum: '12',
+    latency_count: 2,
+    generation_time_ms_sum: '6',
+    generation_time_count: 2,
+    auto_answer_count: 2,
+    auto_answer_cost: '300',
+  });
+
+  const { rows: totals } = await db.execute<{
+    rows: number;
+    requests: number;
+    cost: string;
+  }>(sql`
+    SELECT count(*)::int AS rows, sum(request_count)::int AS requests,
+      sum(cost_microdollars)::text AS cost
+    FROM auto_routing_usage_hourly
+  `);
+  expect(totals[0]).toEqual({ rows: 2, requests: 3, cost: '600' });
+  const { rows: markers } = await db.execute<{ general_usage_matches: boolean }>(sql`
+    SELECT general_usage_matches FROM auto_routing_usage_hourly_hours WHERE hour = ${FIRST}
+  `);
+  expect(markers[0]).toEqual({ general_usage_matches: true });
+});
+
+type PlanNode = {
+  'Node Type'?: string;
+  'Relation Name'?: string;
+  'Actual Rows'?: number;
+  'Actual Loops'?: number;
+  Plans?: PlanNode[];
+};
+
+function collectPlanNodes(value: unknown, nodes: PlanNode[] = []): PlanNode[] {
+  if (Array.isArray(value)) {
+    for (const item of value) collectPlanNodes(item, nodes);
+    return nodes;
+  }
+  if (value === null || typeof value !== 'object') return nodes;
+  const record = value as Record<string, unknown>;
+  if (typeof record['Node Type'] === 'string') nodes.push(record as PlanNode);
+  for (const [key, child] of Object.entries(record)) {
+    if (key !== 'Node Type') collectPlanNodes(child, nodes);
+  }
+  return nodes;
+}
+
+test('pre-aggregates routing slices before joining user and organization lookups', async () => {
+  const org = await createOrganization('Routing plan org');
+  const [auto] = await db
+    .insert(auto_model)
+    .values({ auto_model: 'kilo-auto/efficient' })
+    .returning();
+  const rawRows = 25;
+  for (let index = 0; index < rawRows; index++) {
+    await insertUsage({
+      created_at: FIRST,
+      organization_id: org.id,
+      cost: 100 + index,
+      routingMetadata: { auto_model_id: auto.auto_model_id },
+    });
+  }
+
+  const query = aggregateRoutingSlice(FIRST, SECOND, { start: FIRST, end: SECOND });
+  const { rows } = await db.execute<{ 'QUERY PLAN': unknown }>(sql`
+    EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) ${query}
+  `);
+  const rawPlan = rows[0]?.['QUERY PLAN'];
+  const parsedPlan = typeof rawPlan === 'string' ? JSON.parse(rawPlan) : rawPlan;
+  const nodes = collectPlanNodes(parsedPlan);
+  const containsLookup = (node: PlanNode): boolean =>
+    node['Relation Name'] === 'kilocode_users' ||
+    node['Relation Name'] === 'organizations' ||
+    (node.Plans ?? []).some(containsLookup);
+  const lookupJoins = nodes.filter(
+    node =>
+      (node['Node Type']?.includes('Join') || node['Node Type'] === 'Nested Loop') &&
+      containsLookup(node)
+  );
+  expect(lookupJoins.length).toBeGreaterThan(0);
+  for (const join of lookupJoins) {
+    const joinWork = (join['Actual Rows'] ?? 0) * (join['Actual Loops'] ?? 1);
+    expect(joinWork).toBeLessThanOrEqual(1);
+  }
 });
 
 const largeOrgQa = process.env.AUTO_ROUTING_USAGE_LARGE_ORG_QA === '1' ? test : test.skip;

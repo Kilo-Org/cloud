@@ -65,6 +65,16 @@ describe('/api/discord/bot-consent', () => {
     mockedEnrollBotGrant.mockResolvedValue('linked');
   });
 
+  test('refuses an oversized form before reading the consent state', async () => {
+    const response = await POST(
+      postConsent({ origin: 'null', 'sec-fetch-site': 'same-origin' }, 'x'.repeat(17 * 1024))
+    );
+
+    expect(response.status).toBe(413);
+    expect(mockedReadDiscordBotConsent).not.toHaveBeenCalled();
+    expect(mockedEnrollBotGrant).not.toHaveBeenCalled();
+  });
+
   test('accepts the Origin: null POST produced by the no-referrer consent page', async () => {
     const consent = await GET(
       new Request(`http://localhost:3000${DISCORD_BOT_CONSENT_PATH}?state=consent-token`)

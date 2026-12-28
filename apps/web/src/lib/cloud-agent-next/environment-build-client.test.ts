@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { SignJWT } from 'jose';
 import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
 import type { User } from '@kilocode/db/schema';
+import { PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURES } from '@cloud-agent-shared/personal-environment-build-read';
 import { environmentBuildClientFor } from './environment-build-client';
 
 const mockMint = jest.fn();
@@ -137,6 +138,7 @@ it.each([
 ] as const)(
   'mints the one personal scope for %s without the customer token',
   async (_name, procedure, input) => {
+    expect(PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURES[procedure]).toBe(true);
     const token = await tokenWith();
     mockMint.mockResolvedValue({ kind: 'ok', value: { token, sessionDeadline: null } });
     const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {

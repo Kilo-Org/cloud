@@ -1,27 +1,12 @@
 import 'server-only';
 
 import { TRPCError } from '@trpc/server';
-import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
-import {
-  classifyBillingOrganization,
-  getBillingOrganization,
-} from '@kilocode/web-shared/lib/organizations/trial-middleware';
-import { isLocalCodeReviewDevelopmentEnabled } from '@kilocode/web-shared/lib/config.server';
 import type { CodeReviewType } from '@kilocode/db/schema-types';
+import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
+import { readCachedOrganizationEntitlementClassification } from '@kilocode/web-shared/lib/organizations/trial-middleware';
+import { isLocalCodeReviewDevelopmentEnabled } from '@kilocode/web-shared/lib/config.server';
 import type { Owner } from './schemas';
-
-/**
- * Which plan tier grants council. Council is enterprise-only.
- *
- * NOTE: this is only the tier label. `organizations.plan` stays `'enterprise'` even
- * after an enterprise subscription ends (it is not downgraded on cancellation), so plan
- * alone is NOT proof of active entitlement. Active-subscription/trial status is layered
- * on separately in `isCouncilEntitledForOrganization`. Staged rollout (which entitled
- * users see council yet) is a separate client-side PostHog concern handled elsewhere.
- */
-export function isCouncilEntitledPlan(plan: string | null | undefined): boolean {
-  return plan === 'enterprise';
-}
+import { isCouncilEntitledByClassification } from './council-entitlement-rule';
 
 /**
  * Council reviews are an enterprise-only paid feature. An organization is entitled only
@@ -32,16 +17,16 @@ export function isCouncilEntitledPlan(plan: string | null | undefined): boolean 
  * reviews. Personal owners are never entitled.
  */
 export async function isCouncilEntitledForOrganization(
-  organizationId: string | null | undefined
+  organizationId: string | null | undefined,
+  fromDb: DrizzleConnection = db
 ): Promise<boolean> {
   if (!organizationId) return false;
-  const organization = await getOrganizationById(organizationId);
-  if (!organization) return false;
 
-  const billingOrganization = await getBillingOrganization(organization);
-  if (!billingOrganization || !isCouncilEntitledPlan(billingOrganization.plan)) return false;
-
-  return (await classifyBillingOrganization(billingOrganization)).hasEntitlement;
+  const entitlement = await readCachedOrganizationEntitlementClassification(
+    organizationId,
+    fromDb === db ? undefined : fromDb
+  );
+  return isCouncilEntitledByClassification(entitlement);
 }
 
 export async function isCouncilEntitledForOwner(owner: Owner): Promise<boolean> {

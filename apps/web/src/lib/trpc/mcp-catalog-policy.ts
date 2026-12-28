@@ -14,6 +14,8 @@ const NATIVE_ONLY_PATHS: Record<string, true> = {
   'cloudEnvironments.setupRuns.resolveSecretRequests': true,
   'cloudEnvironments.setupRuns.publish': true,
   'cloudEnvironments.setupRuns.revert': true,
+  // Bulk status batching serves the native new-session form; MCP keeps the single-environment read.
+  'cloudEnvironments.buildStatuses': true,
   // AWS onboarding issues signed launch links and binds a customer role in the app only. Stack
   // update commands and disconnect work with the bound customer role behind in-app confirmation.
   'awsCompute.prepare': true,
@@ -31,6 +33,7 @@ const NATIVE_ONLY_PATHS: Record<string, true> = {
   // Org admins set MCP guardrail policy in the app only. Clients read the policy and report
   // connections through /api/organizations/[id]/guardrails, which is not part of the tRPC catalog.
   'organizations.mcpGuardrails.add': true,
+  'organizations.mcpGuardrails.addMany': true,
   'organizations.mcpGuardrails.update': true,
   'organizations.mcpGuardrails.setStatus': true,
   'organizations.mcpGuardrails.setEnforcement': true,
@@ -49,10 +52,22 @@ const NATIVE_ONLY_PATHS: Record<string, true> = {
   'organizations.settings.updateBrowserControl': true,
   // Only an org admin in the dashboard may re-enable uploads from members' devices.
   'organizations.settings.updateLocalSessionSync': true,
+  // The group member picker's typeahead is a mobile-only read; MCP callers already
+  // read groups and full rosters through organizations.groups.list/get and
+  // organizations.withMembers.
+  'organizations.groups.searchMembers': true,
+  // Profile variable writes store encrypted secrets. Single-variable setVar is already published
+  // for MCP callers; withhold the bulk form so a web-editor batching optimization does not widen
+  // the MCP secret-writing surface.
+  'agentProfiles.setVars': true,
   'activeSessions.widgetCredential': true,
   // Installed native builds still take the relay token and the app-shell hand-off here; both are
   // credential issuers a person's app calls, not MCP actions.
   'activeSessions.getToken': true,
+  // Scoped-roster reads and interrupts require an interactive UTS browser session and reject
+  // delegated MCP callers with PRECONDITION_FAILED.
+  'activeSessions.scopedRoster': true,
+  'activeSessions.interruptScopedSession': true,
   'appShell.mintHandoff': true,
   'agentBriefing.updateContextPreferences': true,
   // Starting a benchmark requires the pool owner's confirmation of the estimate in the app.
@@ -85,6 +100,15 @@ const NATIVE_ONLY_PATHS: Record<string, true> = {
   // Self-serve avatar upload/removal accepts binary image payloads and is an interactive profile UI action.
   'user.uploadAvatar': true,
   'user.removeAvatar': true,
+  // The consolidated usage dashboard fans out every shared widget in one
+  // authenticated request for the web dashboard. MCP callers use the
+  // individual published usageAnalytics read procedures instead.
+  'usageAnalytics.getDashboard': true,
+  // The web request table reads summaries and loads raw headers and body only for its in-app detail
+  // view. Both procedures are web-internal, and request details carry captured credentials, so
+  // withhold them from MCP callers.
+  'webhookTriggers.listRequestSummaries': true,
+  'webhookTriggers.getRequestDetails': true,
 };
 
 /**

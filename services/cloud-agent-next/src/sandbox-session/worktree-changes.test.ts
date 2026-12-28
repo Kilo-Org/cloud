@@ -6,6 +6,7 @@ import {
   type WorktreeRecovery,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import {
+  classifyWorktreeChangesEvent,
   createWorktreeChanges,
   WORKTREE_CHANGES_KEY,
   WORKTREE_FILE_PREFIX,
@@ -57,6 +58,12 @@ function fixture() {
   let invalidRecords = false;
   let omittedRecords = false;
   let recovery: WorktreeRecovery | undefined;
+  const waitUntilTasks: Promise<unknown>[] = [];
+  const flush = async () => {
+    while (waitUntilTasks.length > 0) {
+      await Promise.all(waitUntilTasks.splice(0));
+    }
+  };
   const manager = createWorktreeChanges({
     storage: {
       kv: {
@@ -98,11 +105,14 @@ function fixture() {
         ...(recovery === undefined ? {} : { recovery }),
       },
     }),
-    waitUntil: () => undefined,
+    waitUntil: promise => {
+      waitUntilTasks.push(promise);
+    },
   });
   return {
     manager,
     values,
+    flush,
     setRecovery: (next: WorktreeRecovery | undefined) => {
       recovery = next;
     },
@@ -292,6 +302,191 @@ describe('scoped worktree snapshot persistence', () => {
       manager.getFile({ path: scoped.path, scope: scoped.scope, expectedRevision: 1 })
     ).toMatchObject({ file: { content: { text: 'scoped' } } });
     expect(values.has(WORKTREE_CHANGES_KEY)).toBe(true);
+  });
+});
+
+function controlledFixture() {
+  const values = new Map<string, unknown>();
+  let calls = 0;
+  const failingCaptures = new Set<number>();
+  let markFirstCaptureStarted!: () => void;
+  const firstCaptureStarted = new Promise<void>(resolve => {
+    markFirstCaptureStarted = resolve;
+  });
+  let releaseFirstCapture!: () => void;
+  const firstCaptureReleased = new Promise<void>(resolve => {
+    releaseFirstCapture = resolve;
+  });
+  const manager = createWorktreeChanges({
+    storage: {
+      kv: {
+        get: key => values.get(key),
+        put: (key, value) => {
+          values.set(key, value);
+        },
+        delete: key => values.delete(key),
+        list: ({ prefix }) => [...values].filter(([key]) => key.startsWith(prefix)),
+      },
+      transactionSync: callback => callback(),
+    },
+    readContext: async () => context,
+    requestCapture: async (_context, { revision }) => {
+      const call = ++calls;
+      if (call === 1) {
+        markFirstCaptureStarted();
+        await firstCaptureReleased;
+      }
+      if (failingCaptures.has(call)) {
+        return { ok: false, code: 'failed', message: 'injected capture failure', retryable: true };
+      }
+      const files = [file('uncommitted')];
+      return {
+        ok: true,
+        result: {
+          summary: { revision, comparison, files, truncated: false },
+          files: files.map(summary => record(summary, revision, `revision ${revision}`)),
+        },
+      };
+    },
+    waitUntil: () => {},
+  });
+  return {
+    manager,
+    waitForFirstCapture: () => firstCaptureStarted,
+    releaseFirstCapture: () => releaseFirstCapture(),
+    calls: () => calls,
+    failCapture: (call: number) => {
+      failingCaptures.add(call);
+    },
+  };
+}
+
+describe('concurrent worktree change capture scheduling', () => {
+  it('runs a trailing capture when a refresh arrives during a failing in-flight capture', async () => {
+    const { manager, waitForFirstCapture, releaseFirstCapture, calls, failCapture } =
+      controlledFixture();
+    failCapture(1);
+    const first = manager.refresh();
+    await waitForFirstCapture();
+    const second = manager.refresh();
+    releaseFirstCapture();
+
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+    expect(calls()).toBe(2);
+    expect(firstResult.status).toBe('refreshed');
+    expect(secondResult.status).toBe('refreshed');
+    expect(secondResult.snapshot?.revision).toBe(2);
+  });
+
+  it('resolves a concurrent refresh with the fresh generation after preparation advances mid-flight', async () => {
+    const { manager, waitForFirstCapture, releaseFirstCapture, calls } = controlledFixture();
+    const first = manager.refresh();
+    await waitForFirstCapture();
+    const preparation = manager.beginPreparation();
+    manager.finishPreparation(preparation);
+    const second = manager.refresh();
+    releaseFirstCapture();
+
+    const result = await second;
+    const firstResult = await first;
+    expect(calls()).toBe(2);
+    expect(result.status).toBe('refreshed');
+    expect(result.snapshot?.revision).toBe(2);
+    expect(firstResult.status).toBe('refreshed');
+    expect(firstResult.snapshot?.revision).toBe(2);
+  });
+
+  it('coalesces a burst of refresh and scheduled triggers into one trailing capture', async () => {
+    const { manager, waitForFirstCapture, releaseFirstCapture, calls } = controlledFixture();
+    const first = manager.refresh();
+    await waitForFirstCapture();
+    const burst = [manager.refresh(), manager.refresh(), manager.refresh(), manager.refresh()];
+    manager.onEvent(context, 'kilo_test', 'session.worktree.changed', {});
+    manager.onEvent(context, 'kilo_test', 'session.idle', {});
+    releaseFirstCapture();
+
+    const results = await Promise.all([first, ...burst]);
+    expect(calls()).toBe(2);
+    for (const result of results) {
+      expect(result.status).toBe('refreshed');
+      expect(result.snapshot?.revision).toBe(2);
+    }
+  });
+
+  it('clears stale pending triggers when invalidated', async () => {
+    const { manager, waitForFirstCapture, releaseFirstCapture, calls } = controlledFixture();
+    const first = manager.refresh();
+    await waitForFirstCapture();
+    const second = manager.refresh();
+    manager.beginPreparation();
+    releaseFirstCapture();
+
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+    expect(calls()).toBe(1);
+    expect(firstResult.status).toBe('failed');
+    expect(secondResult.status).toBe('failed');
+  });
+});
+
+describe('worktree change event triggers', () => {
+  it('classifies each trigger kind in one canonical place', () => {
+    expect(classifyWorktreeChangesEvent('session.worktree.changed')).toBe('worktree-change');
+    expect(classifyWorktreeChangesEvent('session.turn.close')).toBe('terminal');
+    expect(classifyWorktreeChangesEvent('session.error')).toBe('terminal');
+    expect(classifyWorktreeChangesEvent('session.message.outcome')).toBe('terminal');
+    expect(classifyWorktreeChangesEvent('session.idle')).toBe('idle');
+    expect(classifyWorktreeChangesEvent('session.status')).toBe('status');
+    expect(classifyWorktreeChangesEvent('session.part.delta')).toBeNull();
+  });
+
+  it('does not consume a pending interruption on a worktree change', async () => {
+    const { manager, flush } = fixture();
+    manager.markInterrupted(context);
+
+    manager.onEvent(context, 'kilo_test', 'session.worktree.changed', {});
+    await flush();
+    expect(manager.saved()?.snapshot.revision).toBe(1);
+
+    manager.onEvent(context, 'kilo_test', 'session.idle', {});
+    await flush();
+    expect(manager.saved()?.snapshot.revision).toBe(2);
+
+    manager.onEvent(context, 'kilo_test', 'session.idle', {});
+    await flush();
+    expect(manager.saved()?.snapshot.revision).toBe(2);
+  });
+
+  it('requires a valid nested idle status and matching context to settle an interruption', async () => {
+    const { manager, flush } = fixture();
+    manager.markInterrupted(context);
+
+    manager.onEvent(context, 'kilo_test', 'session.status', { status: { type: 'busy' } });
+    manager.onEvent(context, 'kilo_test', 'session.status', {});
+    manager.onEvent(context, 'kilo_child', 'session.idle', {});
+    manager.onEvent(context, undefined, 'session.idle', {});
+    await flush();
+    expect(manager.saved()).toBeUndefined();
+
+    manager.onEvent(context, 'kilo_test', 'session.status', { status: { type: 'idle' } });
+    await flush();
+    expect(manager.saved()?.snapshot.revision).toBe(1);
+
+    manager.onEvent(context, 'kilo_test', 'session.status', { status: { type: 'idle' } });
+    await flush();
+    expect(manager.saved()?.snapshot.revision).toBe(1);
+  });
+
+  it('schedules terminal outcomes without an interruption and clears one', async () => {
+    const { manager, flush } = fixture();
+    manager.markInterrupted(context);
+
+    manager.onEvent(context, 'kilo_test', 'session.message.outcome', {});
+    await flush();
+    expect(manager.saved()?.snapshot.revision).toBe(1);
+
+    manager.onEvent(context, 'kilo_test', 'session.idle', {});
+    await flush();
+    expect(manager.saved()?.snapshot.revision).toBe(1);
   });
 });
 

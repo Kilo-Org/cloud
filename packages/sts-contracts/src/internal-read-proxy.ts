@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import type { AuditEvent } from './audit';
+import { RetryAfterSchema } from './bundle';
+import internalReadProxyCliContract from './internal-read-proxy-cli';
 import {
   InternalReadProxyR2AllowedBucketsSchema,
   InternalReadProxyR2AllowedGrantsSchema,
@@ -11,6 +13,8 @@ import {
   internalReadProxyR2GrantSpecsJsonBytes,
   requireInternalReadProxyR2BucketBinding,
   requireInternalReadProxyR2TokenBinding,
+  type InternalReadProxyR2Bucket,
+  type InternalReadProxyR2Grant,
 } from './internal-read-proxy-r2-buckets';
 
 /**
@@ -26,6 +30,7 @@ export {
   STS_INTERNAL_READ_PROXY_AXIOM_READ,
   STS_INTERNAL_READ_PROXY_BILLING_READ,
   STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
+  STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ,
   STS_INTERNAL_READ_PROXY_POSTHOG_READ,
   STS_INTERNAL_READ_PROXY_PYLON_READ,
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
@@ -38,16 +43,7 @@ export {
  * Every service the contracts, ledgers, audit streams, and token format know. Ledger, audit, and
  * revocation paths cover all of them, so disabling a service never strands its live tokens.
  */
-export const INTERNAL_READ_PROXY_KNOWN_SERVICES = [
-  'db',
-  'axiom',
-  'sentry',
-  'r2',
-  'analytics-engine',
-  'billing',
-  'posthog',
-  'pylon',
-] as const;
+export const INTERNAL_READ_PROXY_KNOWN_SERVICES = internalReadProxyCliContract.services;
 export type InternalReadProxyKnownService = (typeof INTERNAL_READ_PROXY_KNOWN_SERVICES)[number];
 export const InternalReadProxyKnownServiceSchema = z.enum(INTERNAL_READ_PROXY_KNOWN_SERVICES);
 
@@ -71,6 +67,22 @@ export function isInternalReadProxyServiceEnabled(
   return InternalReadProxyServiceSchema.safeParse(service).success;
 }
 
+/** Known services served only to authenticated STS workload tokens, never staff service tokens. */
+export const INTERNAL_READ_PROXY_WORKLOAD_ONLY_SERVICES = [
+  'perf-profile',
+] as const satisfies readonly InternalReadProxyKnownService[];
+export type InternalReadProxyWorkloadOnlyService =
+  (typeof INTERNAL_READ_PROXY_WORKLOAD_ONLY_SERVICES)[number];
+export const InternalReadProxyWorkloadOnlyServiceSchema = z.enum(
+  INTERNAL_READ_PROXY_WORKLOAD_ONLY_SERVICES
+);
+
+export function isInternalReadProxyWorkloadOnlyService(
+  service: InternalReadProxyKnownService
+): service is InternalReadProxyWorkloadOnlyService {
+  return InternalReadProxyWorkloadOnlyServiceSchema.safeParse(service).success;
+}
+
 export const INTERNAL_READ_PROXY_SERVICE_LABELS: Readonly<
   Record<InternalReadProxyKnownService, string>
 > = {
@@ -82,6 +94,7 @@ export const INTERNAL_READ_PROXY_SERVICE_LABELS: Readonly<
   billing: 'Cloud Billing & Usage',
   posthog: 'PostHog (Feature Flags)',
   pylon: 'Pylon (Support Issues)',
+  'perf-profile': 'Performance Profiles (pprof & Traces)',
 };
 
 /** The read-only operations each service exposes; audit events must name one of its own. */
@@ -107,7 +120,8 @@ export const INTERNAL_READ_PROXY_OPERATIONS = {
     'flags.dependents',
     'flags.scheduled_changes',
   ],
-  pylon: ['issues.search', 'issues.messages'],
+  pylon: ['issues.search', 'issues.get', 'issues.messages'],
+  'perf-profile': ['cloudflare.pprof', 'traces.waterfall'],
 } as const satisfies Record<InternalReadProxyKnownService, readonly string[]>;
 export type InternalReadProxyOperation<
   S extends InternalReadProxyKnownService = InternalReadProxyKnownService,
@@ -120,55 +134,37 @@ export const InternalReadProxyTtlDaysSchema = z.union([z.literal(1), z.literal(7
 
 export const INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE = 2;
 export const INTERNAL_READ_PROXY_RATE_LIMIT_PER_MINUTE = 60;
-export const INTERNAL_READ_PROXY_DB_MIN_TIMEOUT_MS = 1_000;
-export const INTERNAL_READ_PROXY_DB_DEFAULT_TIMEOUT_MS = 15_000;
-export const INTERNAL_READ_PROXY_DB_MAX_TIMEOUT_MS = 30_000;
+export const INTERNAL_READ_PROXY_DB_MIN_TIMEOUT_MS =
+  internalReadProxyCliContract.bounds.db.minTimeoutMs;
+export const INTERNAL_READ_PROXY_DB_DEFAULT_TIMEOUT_MS =
+  internalReadProxyCliContract.bounds.db.defaultTimeoutMs;
+export const INTERNAL_READ_PROXY_DB_MAX_TIMEOUT_MS =
+  internalReadProxyCliContract.bounds.db.maxTimeoutMs;
 export const INTERNAL_READ_PROXY_DB_LOCK_TIMEOUT_MS = 5_000;
-export const INTERNAL_READ_PROXY_DB_MAX_ROWS = 1_000;
+export const INTERNAL_READ_PROXY_DB_MAX_ROWS = internalReadProxyCliContract.bounds.db.maxMaxRows;
 export const INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES = 2_000_000;
-export const INTERNAL_READ_PROXY_MAX_REQUEST_BODY_BYTES = 64 * 1024;
-export const INTERNAL_READ_PROXY_SQL_MAX_BYTES = 32 * 1024;
+export const INTERNAL_READ_PROXY_MAX_REQUEST_BODY_BYTES =
+  internalReadProxyCliContract.bounds.db.maxRequestBodyBytes;
+export const INTERNAL_READ_PROXY_SQL_MAX_BYTES = internalReadProxyCliContract.bounds.db.maxSqlBytes;
 export const INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS = 512;
 export const INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS = 512;
-export const INTERNAL_READ_PROXY_MAX_RESULT_ROWS = 1_000;
+export const INTERNAL_READ_PROXY_MAX_RESULT_ROWS =
+  internalReadProxyCliContract.bounds.maxResultRows;
 
-export const INTERNAL_READ_PROXY_TOKEN_PREFIX = 'kilo_irp_';
+export {
+  INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN,
+  INTERNAL_READ_PROXY_TOKEN_PREFIX,
+  INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PATTERNS,
+  INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PREFIXES,
+} from './internal-read-proxy-secret-patterns';
 /** `kilo_irp_<service>_<43 base64url chars from 32 random bytes>`. */
 export const INTERNAL_READ_PROXY_TOKEN_PATTERN = new RegExp(
-  `^kilo_irp_(${INTERNAL_READ_PROXY_KNOWN_SERVICES.join('|')})_[A-Za-z0-9_-]{43}$`
+  internalReadProxyCliContract.tokenPattern
 );
 
-export const INTERNAL_READ_PROXY_PATHS = {
-  tokensMint: '/v1/internal/tokens/mint',
-  tokensList: '/v1/internal/tokens/list',
-  tokensRevoke: '/v1/internal/tokens/revoke',
-  subjectsRevoke: '/v1/internal/revoke-subject',
-  dbQuery: '/v1/db/query',
-  dbExplain: '/v1/db/explain',
-  axiomApl: '/v1/axiom/apl',
-  sentryProjectsList: '/v1/sentry/projects/list',
-  sentryIssuesList: '/v1/sentry/issues/list',
-  sentryIssuesGet: '/v1/sentry/issues/get',
-  sentryIssuesEvents: '/v1/sentry/issues/events',
-  sentryEventsGet: '/v1/sentry/events/get',
-  sentryReleasesGet: '/v1/sentry/releases/get',
-  sentryStatsGet: '/v1/sentry/stats/get',
-  r2List: '/v1/r2/list',
-  r2Head: '/v1/r2/head',
-  r2Get: '/v1/r2/get',
-  analyticsEngineSql: '/v1/analytics-engine/sql',
-  billingCloudflareUsage: '/v1/billing/cloudflare/usage',
-  billingVercelCharges: '/v1/billing/vercel/charges',
-  billingAwsCost: '/v1/billing/aws/cost',
-  billingAxiomIngest: '/v1/billing/axiom/ingest',
-  posthogFlagsList: '/v1/posthog/flags/list',
-  posthogFlagsGet: '/v1/posthog/flags/get',
-  posthogFlagsStatus: '/v1/posthog/flags/status',
-  posthogFlagsDependents: '/v1/posthog/flags/dependents',
-  posthogFlagsScheduledChanges: '/v1/posthog/flags/scheduled-changes',
-  pylonIssuesSearch: '/v1/pylon/issues/search',
-  pylonIssuesMessages: '/v1/pylon/issues/messages',
-} as const;
+export const INTERNAL_READ_PROXY_PATHS = internalReadProxyCliContract.paths as Readonly<
+  typeof internalReadProxyCliContract.paths
+>;
 
 export const WEB_INTERNAL_READ_PROXY_ELIGIBILITY_PATH = '/api/internal/read-access/eligibility';
 
@@ -196,6 +192,83 @@ export const InternalReadProxyMintRequestSchema = z
   .superRefine(requireInternalReadProxyR2BucketBinding);
 export type InternalReadProxyMintRequest = z.infer<typeof InternalReadProxyMintRequestSchema>;
 
+/** Lowercase-hex SHA-256 digest of the canonical read-proxy mint scope parameters. */
+export const InternalReadProxyMintParamsHashSchema = z.string().regex(/^[0-9a-f]{64}$/);
+
+/** Browser-mint target binding one `internal-read-proxy:staff.manage` mint to exact parameters. */
+export const InternalReadProxyMintBindingTargetSchema = z.strictObject({
+  service: InternalReadProxyKnownServiceSchema,
+  ttl_days: InternalReadProxyTtlDaysSchema,
+  params_hash: InternalReadProxyMintParamsHashSchema,
+});
+export type InternalReadProxyMintBindingTarget = z.infer<
+  typeof InternalReadProxyMintBindingTargetSchema
+>;
+
+/** Signed `decision_binding` claim for an `internal-read-proxy:staff.manage` mint token. */
+export const InternalReadProxyMintDecisionBindingSchema = z.strictObject({
+  action: z.literal('read_proxy_mint'),
+  service: InternalReadProxyKnownServiceSchema,
+  ttl_days: InternalReadProxyTtlDaysSchema,
+  params_hash: InternalReadProxyMintParamsHashSchema,
+});
+export type InternalReadProxyMintDecisionBinding = z.infer<
+  typeof InternalReadProxyMintDecisionBindingSchema
+>;
+
+export type InternalReadProxyMintBindingInput = {
+  service: InternalReadProxyKnownService;
+  ttlDays?: InternalReadProxyTtlDays | undefined;
+  allowedBuckets?: readonly InternalReadProxyR2Bucket[] | undefined;
+  allowedGrants?: readonly InternalReadProxyR2Grant[] | undefined;
+};
+
+const MINT_BINDING_ENCODER = new TextEncoder();
+
+/**
+ * Canonical SHA-256 lowercase-hex digest of the privilege-bearing parameters of one
+ * internal-read-proxy mint request (`service`, `ttlDays`, `allowedBuckets`, `allowedGrants`).
+ * Both Web (when requesting a bound staff token from UTS) and `internal-read-proxy` (when
+ * verifying the token against the parsed mint body) compute this digest so the JWT claim stays
+ * O(1) even for max-size R2 grant sets while binding every bucket and prefix exactly.
+ */
+export async function hashInternalReadProxyMintParams(
+  input: InternalReadProxyMintBindingInput
+): Promise<string> {
+  const canonical = JSON.stringify({
+    v: 1,
+    service: input.service,
+    ttlDays: input.ttlDays ?? INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS,
+    allowedBuckets:
+      input.allowedBuckets === undefined ? null : [...new Set(input.allowedBuckets)].sort(),
+    allowedGrants:
+      input.allowedGrants === undefined
+        ? null
+        : input.allowedGrants
+            .map(grant => ({
+              bucket: grant.bucket,
+              prefixes: [...new Set(grant.prefixes)].sort(),
+            }))
+            .sort((a, b) => (a.bucket < b.bucket ? -1 : a.bucket > b.bucket ? 1 : 0)),
+  });
+  const digest = new Uint8Array(
+    await crypto.subtle.digest('SHA-256', MINT_BINDING_ENCODER.encode(canonical))
+  );
+  return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/** Builds the exact `read_proxy_mint` binding target sent to UTS when minting a staff token. */
+export async function internalReadProxyMintBindingTarget(
+  input: InternalReadProxyMintBindingInput
+): Promise<InternalReadProxyMintBindingTarget> {
+  const ttl_days = input.ttlDays ?? INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS;
+  return {
+    service: input.service,
+    ttl_days,
+    params_hash: await hashInternalReadProxyMintParams({ ...input, ttlDays: ttl_days }),
+  };
+}
+
 /** Omitting `service` lists the caller's tokens across every known service. */
 export const INTERNAL_READ_PROXY_MAX_TOKEN_HISTORY = 200;
 export const InternalReadProxyListRequestSchema = z.strictObject({
@@ -212,11 +285,21 @@ export const InternalReadProxyRevokeRequestSchema = z.strictObject({
 });
 export type InternalReadProxyRevokeRequest = z.infer<typeof InternalReadProxyRevokeRequestSchema>;
 
+export const InternalReadProxyRevocationReasonSchema = z.enum([
+  'admin_demoted',
+  'permission_revoked',
+  'account_deleted',
+  'account_blocked',
+]);
+export type InternalReadProxyRevocationReason = z.infer<
+  typeof InternalReadProxyRevocationReasonSchema
+>;
+
 export const InternalReadProxyRevokeSubjectRequestSchema = z.strictObject({
   operationId: z.uuid(),
   subject: z.string().min(1).max(256),
   maxGeneration: InternalReadProxyGenerationSchema,
-  reason: z.enum(['admin_demoted', 'permission_revoked', 'account_deleted', 'account_blocked']),
+  reason: InternalReadProxyRevocationReasonSchema,
 });
 export type InternalReadProxyRevokeSubjectRequest = z.infer<
   typeof InternalReadProxyRevokeSubjectRequestSchema
@@ -237,8 +320,6 @@ export const InternalReadProxyTokenSummarySchema = z
   })
   .superRefine(requireInternalReadProxyR2TokenBinding);
 export type InternalReadProxyTokenSummary = z.infer<typeof InternalReadProxyTokenSummarySchema>;
-
-const RetryAfterSchema = z.number().int().positive().max(3600);
 
 export const InternalReadProxyManageResultSchema = z.discriminatedUnion('status', [
   z.strictObject({
@@ -286,7 +367,14 @@ export type InternalReadProxyEligibilityResponse = z.infer<
 const SqlParamValueSchema = z.union([z.string(), z.number().finite(), z.boolean(), z.null()]);
 
 export const InternalReadProxyDbQueryRequestSchema = z.strictObject({
-  sql: z.string().trim().min(1).max(INTERNAL_READ_PROXY_SQL_MAX_BYTES),
+  sql: z
+    .string()
+    .trim()
+    .min(1)
+    .max(INTERNAL_READ_PROXY_SQL_MAX_BYTES)
+    .refine(
+      value => new TextEncoder().encode(value).byteLength <= INTERNAL_READ_PROXY_SQL_MAX_BYTES
+    ),
   params: z.array(SqlParamValueSchema).max(64).optional(),
   timeoutMs: z
     .number()
@@ -299,7 +387,14 @@ export const InternalReadProxyDbQueryRequestSchema = z.strictObject({
 export type InternalReadProxyDbQueryRequest = z.infer<typeof InternalReadProxyDbQueryRequestSchema>;
 
 export const InternalReadProxyDbExplainRequestSchema = z.strictObject({
-  sql: z.string().trim().min(1).max(INTERNAL_READ_PROXY_SQL_MAX_BYTES),
+  sql: z
+    .string()
+    .trim()
+    .min(1)
+    .max(INTERNAL_READ_PROXY_SQL_MAX_BYTES)
+    .refine(
+      value => new TextEncoder().encode(value).byteLength <= INTERNAL_READ_PROXY_SQL_MAX_BYTES
+    ),
   params: z.array(SqlParamValueSchema).max(64).optional(),
   timeoutMs: z
     .number()
@@ -411,15 +506,23 @@ export function serviceResultHttpStatus(
   }
 }
 
+export const INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX = 'internal-read-proxy:';
+export const INTERNAL_READ_PROXY_AUDIT_SOURCE_PREFIX = 'kilo:internal-read-proxy:';
+export const INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX = 'ai.kilo.internal_read_proxy.';
+
+export function internalReadProxyAuditSource(environment: 'production' | 'development'): string {
+  return `${INTERNAL_READ_PROXY_AUDIT_SOURCE_PREFIX}${environment}`;
+}
+
 export const INTERNAL_READ_PROXY_AUDIT_EVENT_TYPES = [
-  'ai.kilo.internal_read_proxy.token.issued',
-  'ai.kilo.internal_read_proxy.token.revoked',
-  'ai.kilo.internal_read_proxy.token.denied',
-  'ai.kilo.internal_read_proxy.subject.revoked',
-  'ai.kilo.internal_read_proxy.query.admitted',
-  'ai.kilo.internal_read_proxy.query.executed',
-  'ai.kilo.internal_read_proxy.query.denied',
-  'ai.kilo.internal_read_proxy.query.failed',
+  `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}token.issued`,
+  `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}token.revoked`,
+  `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}token.denied`,
+  `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}subject.revoked`,
+  `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}query.admitted`,
+  `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}query.executed`,
+  `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}query.denied`,
+  `${INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}query.failed`,
 ] as const;
 export type InternalReadProxyAuditEventType =
   (typeof INTERNAL_READ_PROXY_AUDIT_EVENT_TYPES)[number];
@@ -428,18 +531,31 @@ const INTERNAL_READ_PROXY_AUDIT_TYPES: Record<string, true> = Object.fromEntries
   INTERNAL_READ_PROXY_AUDIT_EVENT_TYPES.map(type => [type, true] as const)
 );
 
+export const INTERNAL_READ_PROXY_QUERY_AUDIT_SHARDS = [0, 1, 2, 3] as const;
+export type InternalReadProxyQueryAuditShard =
+  (typeof INTERNAL_READ_PROXY_QUERY_AUDIT_SHARDS)[number];
+export const INTERNAL_READ_PROXY_QUERY_AUDIT_SHARD_COUNT =
+  INTERNAL_READ_PROXY_QUERY_AUDIT_SHARDS.length;
+
 export const INTERNAL_READ_PROXY_AUDIT_STREAMS = {
   ledger: (environment: 'production' | 'development', service: InternalReadProxyKnownService) =>
-    `internal-read-proxy:${environment}:ledger:${service}`,
-  query: (environment: 'production' | 'development', shard: 0 | 1 | 2 | 3) =>
-    `internal-read-proxy:${environment}:query:${shard}`,
+    `${INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX}${environment}:ledger:${service}`,
+  query: (environment: 'production' | 'development', shard: InternalReadProxyQueryAuditShard) =>
+    `${INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX}${environment}:query:${shard}`,
 } as const;
 
 const LEDGER_STREAM_RE = new RegExp(`^ledger:(${INTERNAL_READ_PROXY_KNOWN_SERVICES.join('|')})$`);
-const QUERY_STREAM_RE = /^query:[0-3]$/;
+const QUERY_AUDIT_STREAM_PREFIX = 'query:';
+const QUERY_AUDIT_SHARD_NAMES: ReadonlySet<string> = new Set(
+  INTERNAL_READ_PROXY_QUERY_AUDIT_SHARDS.map(String)
+);
 
 export function isValidInternalReadProxyStreamRest(rest: string): boolean {
-  return LEDGER_STREAM_RE.test(rest) || QUERY_STREAM_RE.test(rest);
+  return (
+    LEDGER_STREAM_RE.test(rest) ||
+    (rest.startsWith(QUERY_AUDIT_STREAM_PREFIX) &&
+      QUERY_AUDIT_SHARD_NAMES.has(rest.slice(QUERY_AUDIT_STREAM_PREFIX.length)))
+  );
 }
 
 const Sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/);
@@ -628,6 +744,11 @@ function upstreamServiceBranches<Shape extends z.ZodRawShape>(shape: Shape) {
       ...shape,
       service: z.literal('pylon'),
       operation: z.enum(INTERNAL_READ_PROXY_OPERATIONS.pylon),
+    }),
+    z.strictObject({
+      ...shape,
+      service: z.literal('perf-profile'),
+      operation: z.enum(INTERNAL_READ_PROXY_OPERATIONS['perf-profile']),
     }),
   ] as const;
 }

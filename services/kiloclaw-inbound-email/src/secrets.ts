@@ -8,6 +8,7 @@ import {
   type LegacySecretValue,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
+import { requireWorkerEnvironment } from '@kilocode/sts-contracts';
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
@@ -45,7 +46,7 @@ export function kiloclawInboundEmailBrokerProof(
   return brokerProofFromEnv(
     env,
     'kiloclaw-inbound-email',
-    env.WORKER_ENV === 'development' ? 'development' : 'production'
+    requireWorkerEnvironment(env.WORKER_ENV)
   );
 }
 

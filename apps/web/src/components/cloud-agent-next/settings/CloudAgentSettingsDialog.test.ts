@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import type { createRoot as createReactRoot, Root } from 'react-dom/client';
 import type { ProfileDetailPane } from '@/components/cloud-agent/profile-editor/ProfileDetailPane';
-import type { ProfileSummaryWithOwner } from '@/hooks/useCloudAgentProfiles';
+import type { ProfileMetadataWithOwner } from '@/hooks/useCloudAgentProfiles';
 import type { CloudAgentSettingsData } from '@/hooks/useCloudAgentSettings';
 import type { CloudAgentSettingsDialog as CloudAgentSettingsDialogComponent } from './CloudAgentSettingsDialog';
 
@@ -17,7 +17,10 @@ jest.mock('./AwsComputeSettings', () => ({
 }));
 const mockCombinedProfiles = jest.fn<
   () => {
-    data: { orgProfiles: ProfileSummaryWithOwner[]; personalProfiles: ProfileSummaryWithOwner[] };
+    data: {
+      orgProfiles: ProfileMetadataWithOwner[];
+      personalProfiles: ProfileMetadataWithOwner[];
+    };
   }
 >();
 const mockCreateProfile = jest.fn<() => Promise<{ id: string }>>();
@@ -72,6 +75,8 @@ jest.mock('@kilocode/cloud-agent-profile', () => ({
 }));
 
 jest.mock('@/hooks/useCloudAgentProfiles', () => ({
+  useCombinedProfileMetadata: () => mockCombinedProfiles(),
+  useProfileMetadata: () => ({ data: [] }),
   useCombinedProfiles: () => mockCombinedProfiles(),
   useProfiles: () => ({ data: [] }),
   useCombinedProfileMutations: () => ({
@@ -94,7 +99,9 @@ jest.mock('./RepositoryOverridesSection', () => ({
   RepositoryOverridesSection: () => createElement('div', null, 'Repository overrides'),
 }));
 
-jest.mock('./EnvironmentsSection', () => ({ EnvironmentsSection: () => null }));
+jest.mock('./EnvironmentsSection', () => ({
+  EnvironmentsSection: () => createElement('div', { 'data-section': 'environments' }),
+}));
 jest.mock('./WebSearchSection', () => ({
   WebSearchSection: () => createElement('div', null, 'Web search'),
 }));
@@ -386,7 +393,7 @@ describe('CloudAgentSettingsDialog scope grouping', () => {
   );
 
   it('does not reselect a deleted initial profile after switching tabs', async () => {
-    const profile: ProfileSummaryWithOwner = {
+    const profile: ProfileMetadataWithOwner = {
       id: 'initial-profile',
       name: 'Shared profile',
       ownerType: 'organization',
@@ -394,13 +401,6 @@ describe('CloudAgentSettingsDialog scope grouping', () => {
       isDefault: false,
       createdAt: '2026-01-01T00:00:00.000Z',
       updatedAt: '2026-01-01T00:00:00.000Z',
-      varCount: 0,
-      commandCount: 0,
-      mcpServerCount: 0,
-      skillCount: 0,
-      agentCount: 0,
-      kiloCommandCount: 0,
-      instructionCount: 0,
     };
     const remaining = { ...profile, id: 'remaining-profile', name: 'Remaining profile' };
     mockCombinedProfiles.mockReturnValue({
@@ -657,6 +657,97 @@ describe('CloudAgentSettingsDialog scope grouping', () => {
     act(() => toggle.click());
 
     expect(personalSwitch().getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('updates the active section and mounts unvisited sections from external URL changes', () => {
+    mockUseCloudAgentSettings.mockReturnValue(queryResult({ data: settings(true) }));
+    const onSectionChange = jest.fn();
+    const render = (initialSection: 'general' | 'environments' | 'preferences') =>
+      act(() => {
+        root.render(
+          createElement(CloudAgentSettingsDialog, {
+            organizationId: undefined,
+            open: true,
+            onOpenChange: () => undefined,
+            initialSection,
+            onSectionChange,
+          })
+        );
+      });
+
+    render('general');
+    expect(domDocument.querySelector('[data-section="environments"]')).toBeNull();
+
+    render('environments');
+    expect(domDocument.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe(
+      'Environments'
+    );
+    expect(domDocument.querySelector('[data-section="environments"]')).not.toBeNull();
+
+    render('preferences');
+    expect(domDocument.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe(
+      'Preferences'
+    );
+
+    render('environments');
+    expect(domDocument.querySelector('[data-section="environments"]')).not.toBeNull();
+    expect(onSectionChange).not.toHaveBeenCalled();
+  });
+
+  it('preserves visited profile drafts when external URL changes switch sections', () => {
+    mockUseCloudAgentSettings.mockReturnValue(queryResult({ data: settings(true) }));
+    const render = (initialSection: 'profiles' | 'personal-profiles') =>
+      act(() => {
+        root.render(
+          createElement(CloudAgentSettingsDialog, {
+            organizationId: 'org-1',
+            open: true,
+            onOpenChange: () => undefined,
+            initialSection,
+          })
+        );
+      });
+
+    render('profiles');
+    const organizationPanel = activePanel();
+    act(() => panelButton('New profile').click());
+    fillProfileName('Shared draft');
+
+    render('personal-profiles');
+    expect(organizationPanel.hidden).toBe(true);
+    const personalPanel = activePanel();
+    act(() => panelButton('New profile').click());
+    fillProfileName('Personal draft');
+
+    render('profiles');
+    expect(personalPanel.hidden).toBe(true);
+    expect(profileName(activePanel()).value).toBe('Shared draft');
+
+    render('personal-profiles');
+    expect(profileName(activePanel()).value).toBe('Personal draft');
+  });
+
+  it('resolves personal-profiles to profiles outside organization scope', () => {
+    mockUseCloudAgentSettings.mockReturnValue(queryResult({ data: settings(true) }));
+    act(() => {
+      root.render(
+        createElement(CloudAgentSettingsDialog, {
+          organizationId: undefined,
+          open: true,
+          onOpenChange: () => undefined,
+          initialSection: 'personal-profiles',
+        })
+      );
+    });
+
+    expect(domDocument.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe(
+      'Profiles'
+    );
+    expect(
+      Array.from(domDocument.querySelectorAll('[role="tab"]')).some(
+        tab => tab.textContent?.trim() === 'Personal profiles'
+      )
+    ).toBe(false);
   });
 
   it('reports section changes so callers can sync the URL', () => {

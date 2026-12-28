@@ -1,4 +1,3 @@
-import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { stsCallerToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { KiloClawInternalClient } from './kiloclaw-internal-client';
 
@@ -6,9 +5,6 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   get KILOCLAW_API_URL() {
     return process.env.KILOCLAW_API_URL;
   },
-}));
-jest.mock('@kilocode/web-shared/lib/internal-api-secret', () => ({
-  readInternalApiSecret: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/sts-service-tokens'),
@@ -18,7 +14,6 @@ jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
 const productionOrigin = 'https://claw.kilosessions.ai';
 const originalEnv = process.env;
 const mint = jest.mocked(stsCallerToken);
-const readLegacy = jest.mocked(readInternalApiSecret);
 
 beforeEach(() => {
   process.env = {
@@ -29,7 +24,6 @@ beforeEach(() => {
     KILOCLAW_API_URL: `${productionOrigin}/`,
   };
   mint.mockReset().mockResolvedValue('test-platform-token');
-  readLegacy.mockReset().mockResolvedValue('test-legacy-key');
 });
 
 afterEach(() => {
@@ -52,7 +46,6 @@ it('sends only the scoped bearer for production JSON and archive requests', asyn
     ['production', { audience: 'kiloclaw', scope: 'kiloclaw:platform.web.call' }],
     ['production', { audience: 'kiloclaw', scope: 'kiloclaw:platform.web.call' }],
   ]);
-  expect(readLegacy).not.toHaveBeenCalled();
   const options = {
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer test-platform-token' },
     redirect: 'error',
@@ -66,7 +59,7 @@ it('sends only the scoped bearer for production JSON and archive requests', asyn
   ]);
 });
 
-it('refuses to use the legacy key when the production STS credential is unavailable', async () => {
+it('refuses to send when the production STS credential is unavailable', async () => {
   mint.mockRejectedValue(new Error('missing STS credential'));
   jest.spyOn(console, 'error').mockImplementation(() => {});
   const fetchSpy = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
@@ -74,7 +67,6 @@ it('refuses to use the legacy key when the production STS credential is unavaila
   await expect(new KiloClawInternalClient().listVersions()).rejects.toMatchObject({
     name: 'ServiceSenderCredentialError',
   });
-  expect(readLegacy).not.toHaveBeenCalled();
   expect(fetchSpy).not.toHaveBeenCalled();
 });
 
@@ -87,28 +79,59 @@ it('rejects a noncanonical production destination before minting or sending', as
     failure: { kind: 'refused', reason: 'insecure_url' },
   });
   expect(mint).not.toHaveBeenCalled();
-  expect(readLegacy).not.toHaveBeenCalled();
   expect(fetchSpy).not.toHaveBeenCalled();
 });
 
-it('uses the legacy key locally even when a loopback STS issuer is configured', async () => {
+it('sends a development STS bearer to a local loopback KiloClaw worker', async () => {
   delete process.env.VERCEL;
   delete process.env.VERCEL_ENV;
   delete process.env.VERCEL_TARGET_ENV;
-  process.env.STS_URL = 'http://localhost:8825';
   process.env.KILOCLAW_API_URL = 'http://localhost:8795';
   const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(Response.json([]));
 
   await expect(new KiloClawInternalClient().listVersions()).resolves.toEqual([]);
 
-  expect(mint).not.toHaveBeenCalled();
+  expect(mint.mock.calls).toEqual([
+    ['development', { audience: 'kiloclaw', scope: 'kiloclaw:platform.web.call' }],
+  ]);
   expect(fetchSpy.mock.calls).toEqual([
     [
       'http://localhost:8795/api/platform/versions',
       {
-        headers: { 'Content-Type': 'application/json', 'x-internal-api-key': 'test-legacy-key' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer test-platform-token',
+        },
         redirect: 'error',
       },
     ],
   ]);
+});
+
+it('rejects a non-loopback local destination before minting or sending', async () => {
+  delete process.env.VERCEL;
+  delete process.env.VERCEL_ENV;
+  delete process.env.VERCEL_TARGET_ENV;
+  process.env.KILOCLAW_API_URL = 'https://claw.example.test';
+  jest.spyOn(console, 'error').mockImplementation(() => {});
+  const fetchSpy = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
+
+  await expect(new KiloClawInternalClient().listVersions()).rejects.toMatchObject({
+    failure: { kind: 'refused', reason: 'insecure_url' },
+  });
+  expect(mint).not.toHaveBeenCalled();
+  expect(fetchSpy).not.toHaveBeenCalled();
+});
+
+it('refuses preview deployments before minting or sending', async () => {
+  process.env.VERCEL_ENV = 'preview';
+  process.env.VERCEL_TARGET_ENV = 'preview';
+  jest.spyOn(console, 'error').mockImplementation(() => {});
+  const fetchSpy = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
+
+  await expect(new KiloClawInternalClient().listVersions()).rejects.toMatchObject({
+    failure: { kind: 'refused', reason: 'sts_production_only' },
+  });
+  expect(mint).not.toHaveBeenCalled();
+  expect(fetchSpy).not.toHaveBeenCalled();
 });

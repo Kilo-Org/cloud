@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { formatGitUrlProject } from './git-url-project';
+import { formatGitUrlProject, repositoryNameFromGitUrl } from './git-url-project';
 
 describe('formatGitUrlProject (percent-decoded segments)', () => {
   it('decodes an encoded CJK repository name in an https URL', () => {
@@ -102,5 +102,54 @@ describe('formatGitUrlProject (one project-path pipeline)', () => {
         formatGitUrlProject(`git@github.com:${path}`)
       );
     }
+  });
+
+  it('strips a case-insensitive `.git` suffix', () => {
+    expect(formatGitUrlProject('https://github.com/owner/repo.GIT')).toBe('owner/repo');
+    expect(formatGitUrlProject('git@github.com:owner/repo.Git')).toBe('owner/repo');
+  });
+});
+
+describe('repositoryNameFromGitUrl', () => {
+  it('extracts the final repository segment from protocol and scp-style URLs', () => {
+    expect(repositoryNameFromGitUrl('https://github.com/owner/repo.git')).toBe('repo');
+    expect(repositoryNameFromGitUrl('git@github.com:owner/repo.git')).toBe('repo');
+    expect(repositoryNameFromGitUrl('ssh://git@github.com/owner/repo.git')).toBe('repo');
+  });
+
+  it('ends the path at a GitLab dash resource segment', () => {
+    expect(repositoryNameFromGitUrl('https://gitlab.com/group/team/project/-/tree/main')).toBe(
+      'project'
+    );
+    expect(repositoryNameFromGitUrl('git@gitlab.com:group/project/-/issues')).toBe('project');
+  });
+
+  it('decodes segments once and keeps malformed escapes raw', () => {
+    expect(repositoryNameFromGitUrl('https://github.com/org/%E5%B1%B1%E7%94%B0-API.git')).toBe(
+      '山田-API'
+    );
+    expect(repositoryNameFromGitUrl('https://github.com/org/50%2525-off.git')).toBe('50%25-off');
+    expect(repositoryNameFromGitUrl('https://github.com/org/%ZZ-repo.git')).toBe('%ZZ-repo');
+  });
+
+  it('strips one case-insensitive `.git` suffix', () => {
+    expect(repositoryNameFromGitUrl('https://github.com/owner/repo.GIT')).toBe('repo');
+    expect(repositoryNameFromGitUrl('https://github.com/owner/repo.git.git')).toBe('repo.git');
+  });
+
+  it('ends the path at query strings and fragments', () => {
+    expect(repositoryNameFromGitUrl('https://github.com/owner/repo.git?ref=main')).toBe('repo');
+    expect(repositoryNameFromGitUrl('https://github.com/owner/repo#install')).toBe('repo');
+  });
+
+  it('returns non-URL values and malformed whitespace values unchanged', () => {
+    expect(repositoryNameFromGitUrl('owner/repo')).toBe('owner/repo');
+    expect(repositoryNameFromGitUrl('repo')).toBe('repo');
+    expect(repositoryNameFromGitUrl('https://github.com/owner/repo ')).toBe(
+      'https://github.com/owner/repo '
+    );
+    expect(repositoryNameFromGitUrl('git@github.com:owner/repo ')).toBe(
+      'git@github.com:owner/repo '
+    );
   });
 });

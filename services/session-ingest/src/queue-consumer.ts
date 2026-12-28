@@ -1,6 +1,7 @@
 import { and, eq, isNull } from 'drizzle-orm';
 import { getWorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
+import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils';
 
 import type { Env } from './env';
 import { SessionItemSchema, type SessionDataItem } from './types/session-sync';
@@ -25,10 +26,15 @@ import { getUserConnectionDO } from './dos/UserConnectionDO';
 import type { AttentionSignal } from './dos/session-ingest-attention';
 import {
   dispatchRemoteSessionAttentionSignal,
+  type ExcerptAttentionSignal,
   isEligibleForRemoteSessionAttention,
 } from './remote-session-notifications';
 import { resolveAccessibleKiloSession } from './services/session-access';
-import { decodeIngestQueueMessage, type IngestQueueMessage } from './ingest/queue-message';
+import {
+  decodeIngestQueueMessage,
+  isValidStagedIngestKey,
+  type IngestQueueMessage,
+} from './ingest/queue-message';
 import { stripScopedUploadMutations } from './ingest/scoped-upload';
 
 export const QUEUE_RETRY_DELAY_SECONDS = 5 * 60;
@@ -54,6 +60,10 @@ async function processMessage(
   msg: IngestQueueMessage,
   ctx: ExecutionContext
 ): Promise<void> {
+  if (!isValidStagedIngestKey(msg.kiloUserId, msg.sessionId, msg.r2Key)) {
+    console.error('Refusing staged ingest queue message with mismatched R2 key identity');
+    return;
+  }
   const object = await env.SESSION_INGEST_R2.get(msg.r2Key);
   if (!object) {
     // The source can expire before a retry lands. Retire the replayable copies it staged
@@ -107,12 +117,12 @@ async function processMessage(
     }
   } catch (err) {
     // An earlier chunk may have committed to the DO before a later chunk (or the
-    // JSON parse) failed. The DO reports a metadata change only when its stored
-    // value differs, so on retry those already-persisted values won't be
-    // re-emitted — Postgres would never catch up. Flush what we have now so the
-    // two stores stay in sync. Best-effort: never mask the original error.
+    // JSON parse) failed. The DO emits every extracted metadata value on every
+    // delivery and Postgres diffs it against the locked row, so replaying the
+    // already-committed values is idempotent. Flush what we have now so a partial
+    // batch converges promptly. Best-effort: never mask the original error.
     await flushPartialMetadataChanges(env, msg, mergedChanges, ctx);
-    // Same reasoning for attention signals: a committed status transition won't
+    // Attention signals are different: a committed local status transition won't
     // re-emit on retry, so dispatch what was collected before the failure.
     scheduleAttentionSignalDispatch(
       env,
@@ -166,6 +176,7 @@ type IngestSessionRow = {
   session_id: string;
   parent_session_id: string | null;
   created_on_platform: string | null;
+  organization_id: string | null;
 };
 
 /**
@@ -189,6 +200,7 @@ async function loadSession(env: Env, msg: IngestQueueMessage): Promise<IngestSes
       session_id: cli_sessions_v2.session_id,
       parent_session_id: cli_sessions_v2.parent_session_id,
       created_on_platform: cli_sessions_v2.created_on_platform,
+      organization_id: cli_sessions_v2.organization_id,
     })
     .from(cli_sessions_v2)
     .where(
@@ -204,7 +216,19 @@ async function loadSession(env: Env, msg: IngestQueueMessage): Promise<IngestSes
     )
     .limit(1);
 
-  return sessionRows[0] ?? null;
+  const sessionRow = sessionRows[0] ?? null;
+  if (!sessionRow) return null;
+  if (
+    expectedOrganizationId === undefined &&
+    typeof sessionRow.organization_id === 'string' &&
+    !(await hasEffectiveOrganizationAccess(db, {
+      kiloUserId,
+      organizationId: sessionRow.organization_id,
+    }))
+  ) {
+    return null;
+  }
+  return sessionRow;
 }
 
 async function ingestStagedSessionItems(
@@ -741,7 +765,9 @@ async function dispatchRemoteSessionAttentionSignals(
     (s): s is Extract<AttentionSignal, { kind: 'agent_notification' }> =>
       s.kind === 'agent_notification'
   );
-  const legacySignals = signals.filter(s => s.kind !== 'agent_notification');
+  const legacySignals = signals.filter(
+    (s): s is ExcerptAttentionSignal => s.kind !== 'agent_notification'
+  );
 
   // Dispatch legacy signals first, independently; per-signal errors are logged but do not
   // prevent remaining legacy signals or agent notifications from proceeding.
@@ -755,8 +781,6 @@ async function dispatchRemoteSessionAttentionSignals(
             return stub.hasActiveCliSession(sessionId);
           },
           sendPush: pushParams => env.NOTIFICATIONS.sendCloudAgentSessionNotification(pushParams),
-          sendAgentSessionNotification: pushParams =>
-            env.NOTIFICATIONS.sendAgentSessionNotification(pushParams),
         }
       );
     } catch (error) {
@@ -853,8 +877,8 @@ export async function queue(
   }
 }
 
-/** `max_retries` 3 means the fourth delivery is the last one before the dead-letter queue. */
-const QUEUE_DELIVERY_ATTEMPTS = 4;
+/** `max_retries` 10 means the eleventh delivery is the last one before the dead-letter queue. */
+const QUEUE_DELIVERY_ATTEMPTS = 11;
 
 async function abandonPendingDiffProof(env: Env, msg: IngestQueueMessage): Promise<void> {
   await getSessionIngestDO(env, {

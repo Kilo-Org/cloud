@@ -1,7 +1,22 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  chownSync,
+  closeSync,
+  constants,
+  existsSync,
+  fchmodSync,
+  fstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  rmSync,
+  rmdirSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { EXECUTION_RESERVED_ENV_VAR_PREFIXES } from '../../src/shared/runtime-environment.js';
 
 /**
  * One reachable `kilo serve` and the credential it requires. The URL and its
@@ -26,6 +41,7 @@ export const KILO_SERVER_AUTH_ENV_VARS = [
   'KILO_SERVER_PASSWORD',
   'OPENCODE_SERVER_USERNAME',
   'OPENCODE_SERVER_PASSWORD',
+  'KILO_CLOUD_WAKEUP_SECRET',
 ] as const;
 
 /** Explicit empty overrides for children whose environment cannot run a scrub script. */
@@ -36,7 +52,17 @@ export const KILO_SERVER_CHILD_ENV_SCRUB: Readonly<
   KILO_SERVER_PASSWORD: '',
   OPENCODE_SERVER_USERNAME: '',
   OPENCODE_SERVER_PASSWORD: '',
+  KILO_CLOUD_WAKEUP_SECRET: '',
 };
+
+/** A copy of an environment for workload tooling, without server credentials. */
+export function omitKiloServerAuthEnv(
+  env: Readonly<Record<string, string>>
+): Record<string, string> {
+  const result = { ...env };
+  for (const name of KILO_SERVER_AUTH_ENV_VARS) delete result[name];
+  return result;
+}
 
 export type PreparedKiloServerSpawnEnv = {
   readonly env: Record<string, string>;
@@ -46,9 +72,41 @@ export type PreparedKiloServerSpawnEnv = {
 export type PrepareKiloServerSpawnEnvDeps = {
   /** Removes the prepared script directory; returns whether removal succeeded. */
   removeDirectory?: (directory: string) => boolean;
+  /**
+   * Unprivileged identity that will run `kilo serve`. Places startup scripts in
+   * a wrapper-owned parent directory (never the workload-owned `XDG_RUNTIME_DIR`)
+   * and grants read-only group access when running as root.
+   */
+  owner?: { uid: number; gid: number };
+  /** Overrides the wrapper-owned parent directory when `owner` is set (tests). */
+  wrapperRuntimeRoot?: string;
 };
 
 const BUN_OPTIONS_PATH_WHITESPACE = /\s/;
+
+/**
+ * Loader and shell-hook variables stripped before launching the privileged
+ * `kilo serve` process. `BUN_OPTIONS` is replaced wholesale with the wrapper's
+ * own credential-scrubbing preload.
+ */
+const KILO_SERVER_STRIPPED_ENV_VARS: Readonly<Record<string, true>> = {
+  BUN_OPTIONS: true,
+  NODE_OPTIONS: true,
+  PROMPT_COMMAND: true,
+  IFS: true,
+  CDPATH: true,
+  SHELLOPTS: true,
+  BASHOPTS: true,
+  ZDOTDIR: true,
+  PYTHONSTARTUP: true,
+  PERL5OPT: true,
+  RUBYOPT: true,
+  GCONV_PATH: true,
+  SHINIT: true,
+  PS4: true,
+  FPATH: true,
+  GLOBIGNORE: true,
+};
 
 function shellSingleQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
@@ -226,10 +284,18 @@ function preloadScript(ownOption: string): string {
     '    },',
     '    set(target, name, value, receiver) {',
     '      if (hasCaptured(name)) {',
-    '        captured[name] = String(value);',
+    "        if (String(value) === '') delete captured[name];",
+    '        else captured[name] = String(value);',
     '        return true;',
     '      }',
     '      return Reflect.set(target, name, value, receiver);',
+    '    },',
+    '    deleteProperty(target, name) {',
+    '      if (hasCaptured(name)) {',
+    '        delete captured[name];',
+    '        return true;',
+    '      }',
+    '      return Reflect.deleteProperty(target, name);',
     '    },',
     '  });',
     '  Object.setPrototypeOf(process.env, hiddenEnv);',
@@ -293,6 +359,27 @@ function serverRuntimeDirectory(env: Readonly<Record<string, string>>): string {
   return usableRuntimeRoot(temporary) ?? '/tmp';
 }
 
+function wrapperServerRuntimeDirectory(override: string | undefined): string {
+  const candidate =
+    usableRuntimeRoot(override) ??
+    (process.platform === 'linux' && process.getuid?.() === 0 && existsSync('/run')
+      ? '/run/kilo-wrapper-env'
+      : join(usableRuntimeRoot(tmpdir()) ?? '/tmp', 'kilo-wrapper-env'));
+  mkdirSync(candidate, { recursive: true, mode: 0o755 });
+  const fd = openSync(candidate, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    const stat = fstatSync(fd);
+    const currentUid = process.getuid?.();
+    if (currentUid !== undefined && stat.uid !== currentUid) {
+      throw new Error(`Refusing untrusted wrapper runtime directory ${candidate}`);
+    }
+    fchmodSync(fd, 0o755);
+  } finally {
+    closeSync(fd);
+  }
+  return candidate;
+}
+
 function removeScriptDirectory(directory: string): boolean {
   try {
     rmSync(directory, { recursive: true, force: true });
@@ -324,9 +411,17 @@ export function prepareKiloServerSpawnEnv(
   deps: PrepareKiloServerSpawnEnvDeps = {}
 ): PreparedKiloServerSpawnEnv {
   const removeDirectory = deps.removeDirectory ?? removeScriptDirectory;
-  const runtimeRoot = serverRuntimeDirectory(env);
-  const rootExisted = existsSync(runtimeRoot);
-  mkdirSync(runtimeRoot, { recursive: true, mode: 0o700 });
+  const isolatedForWorkload = deps.owner !== undefined;
+  const runtimeRoot = isolatedForWorkload
+    ? wrapperServerRuntimeDirectory(deps.wrapperRuntimeRoot)
+    : serverRuntimeDirectory(env);
+  // Keep the shared wrapper-owned parent directory across concurrent server lifecycles.
+  const rootExisted = isolatedForWorkload ? true : existsSync(runtimeRoot);
+  if (!isolatedForWorkload) mkdirSync(runtimeRoot, { recursive: true, mode: 0o700 });
+  const workloadOwner =
+    deps.owner !== undefined && deps.owner.uid !== 0 && process.getuid?.() === 0
+      ? deps.owner
+      : undefined;
   let directory: string;
   try {
     directory = mkdtempSync(join(runtimeRoot, 'kilo-server-env-'));
@@ -338,12 +433,19 @@ export function prepareKiloServerSpawnEnv(
   const envPath = join(directory, 'env.sh');
   const preloadPath = join(directory, 'preload.cjs');
   const preloadOption = `--preload=${preloadPath}`;
-  const existingBunOptions = env.BUN_OPTIONS?.trim();
   try {
     const originals = { BASH_ENV: env.BASH_ENV ?? '', ENV: env.ENV ?? '' };
     writeFileSync(bashEnvPath, scrubScript('BASH_ENV', originals), { mode: 0o600 });
     writeFileSync(envPath, scrubScript('ENV', originals), { mode: 0o600 });
     writeFileSync(preloadPath, preloadScript(preloadOption), { mode: 0o600 });
+    if (workloadOwner !== undefined) {
+      chownSync(directory, 0, workloadOwner.gid);
+      chmodSync(directory, 0o750);
+      for (const scriptPath of [bashEnvPath, envPath, preloadPath]) {
+        chownSync(scriptPath, 0, workloadOwner.gid);
+        chmodSync(scriptPath, 0o640);
+      }
+    }
   } catch (error) {
     try {
       if (removeDirectory(directory)) removeRuntimeRootIfCreated(runtimeRoot, rootExisted);
@@ -353,15 +455,21 @@ export function prepareKiloServerSpawnEnv(
     throw error;
   }
   let cleaned = false;
+  const sanitizedEnv: Record<string, string> = {};
+  for (const [name, value] of Object.entries(env)) {
+    if (
+      !Object.hasOwn(KILO_SERVER_STRIPPED_ENV_VARS, name) &&
+      !EXECUTION_RESERVED_ENV_VAR_PREFIXES.some(prefix => name.startsWith(prefix))
+    ) {
+      sanitizedEnv[name] = value;
+    }
+  }
   return {
     env: {
-      ...env,
+      ...sanitizedEnv,
       BASH_ENV: bashEnvPath,
       ENV: envPath,
-      BUN_OPTIONS:
-        existingBunOptions === undefined || existingBunOptions.length === 0
-          ? preloadOption
-          : `${existingBunOptions} ${preloadOption}`,
+      BUN_OPTIONS: preloadOption,
     },
     cleanup() {
       if (cleaned) return;
@@ -432,5 +540,5 @@ export async function fetchKiloServer(
   for (const [name, value] of Object.entries(kiloServerHeaders(server))) {
     headers.set(name, value);
   }
-  return fetch(target, { ...init, headers });
+  return fetch(target, { ...init, headers, redirect: 'error' });
 }

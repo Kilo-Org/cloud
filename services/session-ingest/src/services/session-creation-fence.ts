@@ -82,7 +82,14 @@ export async function readCommittedSessionRetirement(
   }
 }
 
-async function isSessionRetired(
+/**
+ * Whether this ID was retired by a committed personal delete, read on the
+ * caller's own database handle. Passing an open transaction reads on that
+ * transaction's connection instead of opening a new one, so a caller that
+ * already holds the session row lock observes every retirement committed
+ * before the lock was granted.
+ */
+export async function isSessionRetired(
   db: Pick<WorkerDb, 'select'>,
   kiloUserId: string,
   sessionId: string

@@ -1,5 +1,9 @@
 import { getVercelOidcToken } from '@vercel/oidc';
 import {
+  VERCEL_EXCHANGE_MAX_BYTES,
+  VERCEL_EXCHANGE_URL,
+} from '@kilocode/service-token-client/vercel';
+import {
   createVercelWifAuthClient,
   GCP_VERCEL_WIF_AUDIENCE,
   invalidateVercelWifAccessToken,
@@ -18,7 +22,6 @@ const PLAY_INTEGRITY_SCOPE = 'https://www.googleapis.com/auth/playintegrity';
 const CLOUD_PLATFORM_SCOPE = 'https://www.googleapis.com/auth/cloud-platform';
 const PROVIDER_AUDIENCE =
   '//iam.googleapis.com/projects/1000529458754/locations/global/workloadIdentityPools/vercel-oidc/providers/kilocode';
-const VERCEL_EXCHANGE_URL = 'https://oidc.vercel.com/~token';
 const STS_URL = 'https://sts.googleapis.com/v1/token';
 const OPTIONS: VercelWifAuthOptions = {
   serviceAccountEmail: SERVICE_ACCOUNT,
@@ -32,7 +35,7 @@ const originalFetch = global.fetch;
 const mockFetch = jest.fn<Promise<unknown>, [string, RequestInit]>();
 
 function subjectTokenResponse(token = 'subject-fixture') {
-  return { ok: true, json: async () => ({ token }) };
+  return Response.json({ token });
 }
 
 function stsTokenResponse(accessToken = 'federated-fixture') {
@@ -237,20 +240,40 @@ it('reports a Vercel OIDC read failure without its message', async () => {
 });
 
 it('reports a refused Vercel exchange without a response body', async () => {
-  mockFetch.mockResolvedValueOnce({ ok: false, status: 429 });
+  mockFetch.mockResolvedValueOnce(new Response('slow down', { status: 429 }));
 
   const error = expectWifError(await rejectionOf(mintVercelWifAccessToken(OPTIONS)), 'oidc', 429);
   expect(error.message).not.toContain('oidc-fixture');
 });
 
+it('reports a non-429 Vercel exchange redirect status without following it', async () => {
+  mockFetch.mockResolvedValueOnce(
+    new Response('super-secret-exchange', {
+      status: 307,
+      headers: { location: 'https://elsewhere.test/' },
+    })
+  );
+
+  const error = expectWifError(await rejectionOf(mintVercelWifAccessToken(OPTIONS)), 'oidc', 307);
+  expect(error.message).not.toContain('super-secret-exchange');
+  expect(mockFetch).toHaveBeenCalledTimes(1);
+  expect(mockFetch.mock.calls[0]?.[1].redirect).toBe('manual');
+});
+
 it('reports a malformed Vercel exchange body without its contents', async () => {
-  mockFetch.mockResolvedValueOnce({
-    ok: true,
-    json: async () => ({ error: 'super-secret-exchange' }),
-  });
+  mockFetch.mockResolvedValueOnce(Response.json({ error: 'super-secret-exchange' }));
 
   const error = expectWifError(await rejectionOf(mintVercelWifAccessToken(OPTIONS)), 'oidc');
   expect(error.message).not.toContain('super-secret-exchange');
+});
+
+it('reports an oversized Vercel exchange body without its contents', async () => {
+  mockFetch.mockResolvedValueOnce(
+    Response.json({ token: 'x'.repeat(VERCEL_EXCHANGE_MAX_BYTES + 1) })
+  );
+
+  const error = expectWifError(await rejectionOf(mintVercelWifAccessToken(OPTIONS)), 'oidc');
+  expect(error.message).not.toContain('xxxx');
 });
 
 it('reports the STS status without a response body', async () => {

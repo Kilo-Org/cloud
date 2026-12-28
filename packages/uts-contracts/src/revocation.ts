@@ -1,11 +1,36 @@
+import { disposeRpcResult, type RpcResultSchema } from '@kilocode/sts-contracts';
 import {
+  FEED_INLINE_LIST_MAX_BYTES,
+  FEED_SHARD_COUNT,
+  FeedHeadPayloadShape,
+  FeedListHashSchema,
+  KeySetAgesSchema,
+  RevocationListWireShape,
+  parseIncompleteSignersHeader,
   STS_UTS_FEED_REVOCATION_READ,
   STS_UTS_FEED_WIDGET_READ,
+  type JwksSource,
+  type KeySetAges,
+  type RevocationFeedHeadAnswer,
+  type RevocationFeedSource,
+  type UtsBootstrapAnswer,
+  type UtsBootstrapSource,
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
-import { UTS_JWKS_INCOMPLETE_SIGNERS_HEADER, type UtsEnvironment } from './environment';
+import { type UtsEnvironment } from './environment';
 import { UtsSignerIndexSchema } from './jwks';
+import { LATENCY_INGEST_SERVICE_NAME } from './latency-ingest';
 import { readCapped } from './read-capped';
+
+export {
+  FEED_HEAD_TYPE,
+  FEED_INLINE_LIST_MAX_BYTES,
+  FEED_MAX_FETCHED_HEAD_AGE_MS,
+  FEED_MAX_FUTURE_MS,
+  FEED_SHARD_COUNT,
+  FeedListHashSchema,
+  orgMembershipRevocationKey,
+} from '@kilocode/sts-contracts/service-names';
 
 /**
  * The UTS revocation feed (design 5.6, 7): a signed head and the list it covers, served by the
@@ -14,51 +39,18 @@ import { readCapped } from './read-capped';
  * publishes and the transports that implement the library's ports.
  */
 
-/** JWS `typ` of a signed feed head. */
-export const FEED_HEAD_TYPE = 'kilo-feed-head+jwt';
-
-const Base64Url32Schema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
-
-/** The base64url SHA-256 of the list bytes, which names the list. */
-export const FeedListHashSchema = Base64Url32Schema;
-
 /**
- * The fixed number of shards the whole revocation list is also served as: each entry belongs to
- * one shard, a signed head names every shard's hash beside the whole list's, and a verifier that
- * understands shards fetches only the shards that changed. The count is part of the wire shape:
- * a head carrying any other number of shard hashes is refused.
+ * The payload UTS signs, derived from the canonical field shape shared with verifiers. Strict so
+ * the producer never emits a key a verifier does not know.
  */
-export const FEED_SHARD_COUNT = 16;
-
-/**
- * The payload UTS signs: when the feed object signed it, as a JWT NumericDate in seconds, and the
- * base64url SHA-256 of the list bytes it covers. `shards` names the same list per shard (exactly
- * `FEED_SHARD_COUNT` shard list hashes, in shard order) beside `list_hash`, which stays required
- * so a verifier that knows only the whole list keeps working unchanged.
- */
-export const FeedHeadPayloadSchema = z.strictObject({
-  iat: z.number().int().nonnegative(),
-  list_hash: FeedListHashSchema,
-  rev: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
-  shards: z.array(FeedListHashSchema).length(FEED_SHARD_COUNT).optional(),
-});
+export const FeedHeadPayloadSchema = z.strictObject(FeedHeadPayloadShape);
 export type FeedHeadPayload = z.infer<typeof FeedHeadPayloadSchema>;
 
 /**
- * The list as UTS serves it: UTF-8 JSON. Times are JWT NumericDates in seconds; a token issued at
- * or before its subject's `revoked_before` is revoked. Every array is sorted and every key of
- * `revoked_before` in ascending order, so equal contents give equal bytes and the same hash.
+ * The list as UTS serves it: UTF-8 JSON, derived from the canonical field shape shared with
+ * verifiers. Strict so the producer never emits a key a verifier does not know.
  */
-export const RevocationListWireSchema = z.strictObject({
-  revoked_before: z.record(z.string().min(1), z.number().int().nonnegative()),
-  /** Revoked grant, third-party family, device session and sandbox grant ids (`sid`). */
-  revoked_sids: z.array(z.string().min(1)),
-  /** Signing key ids removed in an emergency rotation. */
-  revoked_kids: z.array(z.string().min(1)),
-  /** Revoked PAT and org bot key ids. */
-  revoked_pat_ids: z.array(z.string().min(1)),
-  blocked_accounts: z.array(z.string().min(1)),
-});
+export const RevocationListWireSchema = z.strictObject(RevocationListWireShape);
 export type RevocationListWire = z.infer<typeof RevocationListWireSchema>;
 
 /** Paths on the feed Worker's origin (`UTS_ENDPOINTS[env].feedOrigin`). */
@@ -90,23 +82,75 @@ export const UTS_FEED_HTTPS_WORKLOADS: Readonly<Record<UtsEnvironment, readonly 
   development: ['web', 'ai-gateway'],
 };
 
+/** The STS workloads admitted to the FeedReader RPC entrypoint in production. */
+export const UTS_FEED_RPC_READERS = [
+  'auto-routing',
+  'cloud-agent-next',
+  'event-service',
+  'git-token-service',
+  'kilo-chat',
+  LATENCY_INGEST_SERVICE_NAME,
+  'kilo-mcp',
+  'notifications',
+  'session-ingest',
+  'session-sync',
+  'user-data-export',
+] as const;
+
+/** The verifier-only FeedReader callers restricted to `VERIFIER_ONLY_METHODS`. */
+export const UTS_FEED_RPC_VERIFIER_ONLY_CALLERS = [
+  'kilo-ai-attribution',
+  'sts',
+  'sts-local',
+  'internal-read-proxy',
+  'internal-read-proxy-local',
+] as const;
+
+/** The verifier-only FeedReader callers admitted in production. */
+export const UTS_FEED_RPC_PRODUCTION_VERIFIER_ONLY_CALLERS = [
+  'kilo-ai-attribution',
+  'sts',
+  'internal-read-proxy',
+] as const;
+
+/** The callers admitted to `widgetRevocations`; every call reads the primary identity store. */
+export const UTS_FEED_WIDGET_REVOCATION_CALLERS = ['notifications'] as const;
+
 /** Whole seconds since the served head's `iat`, on every HTTPS head and bootstrap answer. */
 export const UTS_FEED_HEAD_AGE_HEADER = 'Kilo-Feed-Head-Age';
 
 /**
+ * The oldest head the feed Worker serves, in milliseconds. A head's `iat` is the start of its
+ * object's last good backfill, which runs every 5 seconds and is given up after 10; the cache
+ * adds 5 seconds. A head an object answers older than this counts as that object failing, so a
+ * stalled object hands over to the other one, and a verifier (which refuses heads over 30
+ * seconds old) keeps 10 seconds of margin.
+ */
+export const UTS_FEED_HEAD_MAX_SERVED_AGE_MS = 20 * 1000;
+
+/** A feed object gets this long to answer a list read before the next one is read. */
+export const UTS_FEED_OBJECT_TIMEOUT_MS = 1_000;
+
+/** A feed object gets this long to answer a head read. */
+export const UTS_FEED_HEAD_TIMEOUT_MS = 1_400;
+
+/** Headroom kept below the feed Worker's object timeouts for call admission and minting. */
+export const UTS_FEED_CALL_DEADLINE_HEADROOM_MS = 50;
+
+/** How long a cold head read waits for the startup backfill before refusing. */
+export const UTS_FEED_HEAD_BACKFILL_WAIT_MS = 600;
+
+/** Deadline margin separating an outer feed call from its object call and startup wait. */
+export const UTS_FEED_CALL_DEADLINE_MARGIN_MS = 100;
+
+/**
  * The two ages of a UTS key set in whole seconds, measured at the feed Worker when it answers:
  * `newest` is its `Age` (since the newest signer keys were read), `oldest` its
- * `Kilo-Key-Set-Oldest-Age` (since the oldest held keys were read). A verifier counts the
- * 5-minute lifetime from `newest` and the 24-hour last-good limit from `oldest`, so a bootstrap
- * never restarts a held key's age (coordination with phases 2 and 4).
+ * `Kilo-Key-Set-Oldest-Age` (since the oldest held keys were read). Canonical schema lives in
+ * `@kilocode/sts-contracts/service-names`.
  */
-export const KeySetAgesSchema = z
-  .strictObject({
-    newest: z.number().int().nonnegative(),
-    oldest: z.number().int().nonnegative(),
-  })
-  .refine(ages => ages.newest <= ages.oldest, 'newest age above oldest age');
-export type KeySetAges = z.infer<typeof KeySetAgesSchema>;
+export { KeySetAgesSchema };
+export type { KeySetAges };
 
 /**
  * The HTTPS bootstrap body: the UTS key set as served at `jwks_uri`, its ages, the current head,
@@ -172,15 +216,6 @@ const BATCH_RPC_FRAMING_BYTES = 64 * 1024;
  * 32 MiB limit.
  */
 export const FEED_LISTS_MAX_TOTAL_BYTES = WORKERS_RPC_MESSAGE_LIMIT_BYTES - BATCH_RPC_FRAMING_BYTES;
-
-/**
- * The most list text one combined `head({ list: true })` answer carries inline: the same
- * 512 KiB bound the feed Worker's isolate holds a list under (`HTTPS_MAX_HELD_LIST_BYTES` in
- * `services/uts-feed`), applied to UTF-8 bytes. The wire schema keeps the larger
- * `FEED_READS_LIST_MAX_LENGTH` bound so accepting lists stays compatible; a feed object omits
- * `list` above this cap instead of sending a list the caller would only drop.
- */
-export const FEED_INLINE_LIST_MAX_BYTES = 512 * 1024;
 
 /**
  * What one feed object answers through `FeedReads`: its current head with the list hash it
@@ -418,87 +453,44 @@ export type FeedReaderBinding = {
   ): Promise<unknown>;
 };
 
-/**
- * `@kilocode/verify`'s `JwksSource` for a UTS set, declared here with the same shape: the key-set
- * body, `age` (the set's `Age`, `keyAges.newest`) and `oldestAge` (`Kilo-Key-Set-Oldest-Age`,
- * `keyAges.oldest`), whole seconds. The library allows null ages only for an STS set; this source
- * never answers them. Any rejection is a failed fetch.
- */
-export type JwksSourcePort = (signal: AbortSignal) => Promise<{
-  body: unknown;
+type JwksSourcePortAnswer = Omit<Awaited<ReturnType<JwksSource>>, 'age' | 'oldestAge'> & {
   age: number;
   oldestAge: number;
-  /** The signers this set carries no fresh answer for, per the response header. */
-  incompleteSigners?: readonly number[] | null;
-}>;
+};
 
 /**
- * `@kilocode/verify`'s `RevocationFeedSource`, declared here with the same shape so UTS can
- * implement it without depending on the library. Any rejection is a failed fetch.
- *
- * One `RevocationFeedSourcePort.head` answer: the compact JWS head alone, as every earlier
- * source answers, or the head with the list it covers beside it when the source holds that
- * list locally and the caller's held hash differs from the head's. The library verifies the
- * head first and the inline list against the head's hash exactly as a fetched list.
+ * `@kilocode/verify`'s `JwksSource` for a UTS set, shared from
+ * `@kilocode/sts-contracts/service-names` so producer and verifier contracts cannot drift. The
+ * shared contract allows null ages only for an STS set; this UTS source always answers both. Any
+ * rejection is a failed fetch.
  */
-export type RevocationFeedHeadAnswerPort =
-  | string
-  | { head: string; list?: Uint8Array<ArrayBuffer> };
+export type JwksSourcePort = (signal: AbortSignal) => Promise<JwksSourcePortAnswer>;
 
-export type RevocationFeedSourcePort = {
-  /** The head alone, as every earlier source answers it. */
+/**
+ * `@kilocode/verify`'s `RevocationFeedSource`, shared from `@kilocode/sts-contracts/service-names`.
+ * One `head` answer is the compact JWS head alone, or the head with the list it covers beside it
+ * when the source holds that list locally and the caller's held hash differs from the head's.
+ * Legacy callers with no held list keep receiving the head string alone.
+ */
+export type RevocationFeedHeadAnswerPort = RevocationFeedHeadAnswer;
+export type RevocationFeedSourcePort = Omit<RevocationFeedSource, 'head'> & {
   head(signal: AbortSignal): Promise<string>;
-  /** The head, with the changed list beside it when this source holds it locally. */
   head(signal: AbortSignal, heldListHash?: string): Promise<RevocationFeedHeadAnswerPort>;
-  list(listHash: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>>;
-  /** The list bytes for each hash in `listHashes`, in the same order, in one batched read. */
-  lists(
-    listHashes: readonly string[],
-    signal: AbortSignal
-  ): Promise<readonly Uint8Array<ArrayBuffer>[]>;
 };
 
 /**
- * `@kilocode/verify`'s `UtsBootstrapAnswer` and `UtsBootstrapSource`, with the same shapes. A
- * bootstrap without valid `keyAges` is refused (fail closed).
+ * `@kilocode/verify`'s `UtsBootstrapAnswer` and `UtsBootstrapSource`, shared from
+ * `@kilocode/sts-contracts/service-names`. A bootstrap without valid `keyAges` is refused.
  */
-export type UtsBootstrapAnswerPort = {
-  jwks: unknown;
-  keyAges: KeySetAges;
-  head: string;
-  list: Uint8Array<ArrayBuffer>;
-  /** The signers this set carries no fresh answer for; absent when every signer answered. */
-  incompleteSigners?: readonly number[] | null;
-};
-export type UtsBootstrapSourcePort = (signal: AbortSignal) => Promise<UtsBootstrapAnswerPort>;
+export type UtsBootstrapAnswerPort = UtsBootstrapAnswer;
+export type UtsBootstrapSourcePort = UtsBootstrapSource;
 
 export type UtsFeedSources = {
   feed: RevocationFeedSourcePort;
   bootstrap: UtsBootstrapSourcePort;
 };
 
-/**
- * `Symbol.dispose` where the runtime has one. ES2024 defines none, so a consumer built for it
- * reads it here rather than from its lib; workerd and current Node have it.
- */
-const runtimeDispose: unknown = Reflect.get(Symbol, 'dispose');
-const DISPOSE = typeof runtimeDispose === 'symbol' ? runtimeDispose : undefined;
-
-/**
- * Runs the RPC disposer of `result`, which workerd gives every object an RPC call returns. A
- * result that is not an object carries none, nor does any result where the runtime has no
- * `Symbol.dispose`.
- */
-export function disposeRpcResult(result: unknown): void {
-  if (DISPOSE === undefined || typeof result !== 'object' || result === null) return;
-  try {
-    const dispose: unknown = Reflect.get(result, DISPOSE);
-    if (typeof dispose !== 'function') return;
-    dispose.call(result);
-  } catch {
-    // Never mask a callback outcome or turn a late-result disposal into an unhandled rejection.
-  }
-}
+export { disposeRpcResult };
 
 /**
  * Runs a synchronous `use(result)` and disposes `result` in a `finally` block, whether `use`
@@ -531,9 +523,7 @@ export async function plainRpcResult<P extends PromiseLike<object | null | void>
  * satisfies it, and so does any hand-written `safeParse`, which lets a consumer with no `zod`
  * dependency of its own still race and validate its binding calls through this module.
  */
-export type SafeParseSchema<T> = {
-  safeParse(input: unknown): { success: true; data: T } | { success: false; error?: unknown };
-};
+export type SafeParseSchema<T> = RpcResultSchema<T>;
 
 /**
  * An RPC answer did not match the schema it was validated against. `cause` is the schema's own
@@ -602,20 +592,24 @@ export type RaceRpcResult<T> =
 
 /**
  * One RPC call raced against `timeoutMs` on an `AbortController` the caller cannot touch, so a
- * fake-timer test drives it with `setTimeout` alone. The answer is validated and disposed exactly
- * once on every outcome; a result that lands after the timeout is only disposed. A schema refusal
- * answers `invalid` (with the schema's failure beside it), a rejection answers `failed`, and the
- * timer answering first answers `timed_out`.
+ * fake-timer test drives it with `setTimeout` alone. The callback receives the race's
+ * `AbortSignal`, so work inside it aborts at the timeout too. The answer is validated and disposed
+ * exactly once on every outcome; a result that lands after the timeout is only disposed. A schema
+ * refusal answers `invalid` (with the schema's failure beside it), a rejection answers `failed`,
+ * and the timer answering first answers `timed_out`.
  */
 export async function raceRpcCall<T>(
-  call: () => Promise<unknown>,
+  call: (signal: AbortSignal) => Promise<unknown>,
   schema: SafeParseSchema<T>,
   timeoutMs: number
 ): Promise<RaceRpcResult<T>> {
   const controller = new AbortController();
   const handle = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return { status: 'ok', data: await rpcCallWithSchema(call, schema, controller.signal) };
+    return {
+      status: 'ok',
+      data: await rpcCallWithSchema(() => call(controller.signal), schema, controller.signal),
+    };
   } catch (error) {
     if (controller.signal.aborted) return { status: 'timed_out' };
     if (error instanceof RpcInvalidAnswerError) return { status: 'invalid', error: error.cause };
@@ -702,13 +696,6 @@ type FeedReaderBindingWithLists = FeedReaderBinding & {
 
 function supportsLists(binding: FeedReaderBinding): binding is FeedReaderBindingWithLists {
   return typeof binding.lists === 'function';
-}
-
-const feedUtf8Encoder = new TextEncoder();
-
-/** The UTF-8 bytes of `text` in a fresh `ArrayBuffer`-backed array. */
-function encodeFeedUtf8(text: string): Uint8Array<ArrayBuffer> {
-  return new Uint8Array(feedUtf8Encoder.encode(text));
 }
 
 /**
@@ -927,14 +914,7 @@ async function rejectNonOk(response: Response): Promise<never> {
  * as a malformed `Age` does, so a bad answer never replaces a good held set.
  */
 export function incompleteSignersHeader(headers: Headers): number[] | null {
-  const value = headers.get(UTS_JWKS_INCOMPLETE_SIGNERS_HEADER);
-  if (value === null) return null;
-  const parts = value.split(',').map(part => part.trim());
-  const parsed = UtsSignerIndexSchema.array().min(1).safeParse(parts.map(Number));
-  if (!parsed.success || parts.some(part => !/^[0-9]{1,2}$/.test(part))) {
-    throw new Error('key set answered a malformed incomplete-signers header');
-  }
-  return [...new Set(parsed.data)].sort((a, b) => a - b);
+  return parseIncompleteSignersHeader(headers);
 }
 
 async function okResponse(
@@ -997,19 +977,30 @@ export function httpsFeedSources(feedOrigin: string, fetcher: FeedFetch): UtsFee
     }
     if (response.status !== 200) return await rejectNonOk(response);
     const bytes = await readCapped(response, BATCH_RESPONSE_LIMIT);
-    const lines = new TextDecoder().decode(bytes).split('\n');
-    if (lines.length !== hashes.length) {
+    // Collect the newline-delimited slices in one scan, bounding the segment count so an
+    // excess answer fails before it is examined and a wrong count keeps precedence over
+    // per-line content errors.
+    const lists: Uint8Array<ArrayBuffer>[] = [];
+    let start = 0;
+    for (;;) {
+      if (lists.length >= hashes.length) {
+        throw new Error('feed lists answered the wrong number of lists');
+      }
+      const newline = bytes.indexOf(0x0a, start);
+      const end = newline === -1 ? bytes.byteLength : newline;
+      lists.push(bytes.subarray(start, end));
+      if (newline === -1) break;
+      start = newline + 1;
+    }
+    if (lists.length !== hashes.length) {
       throw new Error('feed lists answered the wrong number of lists');
     }
-    const lists: Uint8Array<ArrayBuffer>[] = [];
-    for (const line of lines) {
-      if (line === 'null') throw new Error('feed list not_found');
-      if (line.length === 0) throw new Error('feed lists answer is malformed');
-      const list = encodeFeedUtf8(line);
+    for (const list of lists) {
+      if (isNullLine(list)) throw new Error('feed list not_found');
+      if (list.byteLength === 0) throw new Error('feed lists answer is malformed');
       if (list.byteLength > UTS_FEED_LIST_BODY_LIMIT) {
         throw new Error('feed list exceeds the list body limit');
       }
-      lists.push(list);
     }
     return lists;
   }
@@ -1066,6 +1057,16 @@ export function httpsFeedSources(feedOrigin: string, fetcher: FeedFetch): UtsFee
       };
     },
   };
+}
+
+function isNullLine(bytes: Uint8Array): boolean {
+  return (
+    bytes.byteLength === 4 &&
+    bytes[0] === 0x6e &&
+    bytes[1] === 0x75 &&
+    bytes[2] === 0x6c &&
+    bytes[3] === 0x6c
+  );
 }
 
 const BASE64URL_TEXT_DECODER = new TextDecoder();

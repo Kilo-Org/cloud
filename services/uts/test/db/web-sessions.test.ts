@@ -1,6 +1,14 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AuditEventSchema } from '@kilocode/sts-contracts';
-import { PERSONAL_RUNTIME_CONTROL_SCOPES, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
+import {
+  INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+  PERSONAL_RUNTIME_CONTROL_SCOPES,
+  SECRET_CRUD_EXECUTE_WRITE_ACTION,
+  STS_SECRET_CRUD_SCOPE,
+  UTS_ENDPOINTS,
+  UTS_KEYS_REVOKE_KID_SCOPE,
+  UTS_RECOVERY_CLEAR_SCOPE,
+} from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -494,6 +502,7 @@ it('keeps invalid_session for a blocked account, even under a hold that began bl
     [randomUUID(), accountId]
   );
   expect((await sessions.read(handleInput(handle))).outcome).toBe('invalid_session');
+  expect(await sessions.listDevices(handleInput(handle))).toEqual({ outcome: 'invalid_session' });
 });
 
 async function firstPartyGrant(accountId: string, clientClass: 'desktop' | 'mobile') {
@@ -553,11 +562,11 @@ describe('kilo-web code exchange', () => {
     const freshAfter = new Date(Math.floor(Date.now() / 1000) * 1000 - 1_000 + 500);
     const after = new Date(freshAfter.getTime() + 1);
     const before = new Date(freshAfter.getTime() - 1);
-    const setSessionTime = (time: Date) =>
-      owner.query('UPDATE uts.browser_sessions SET auth_time = $1 WHERE id = $2', [
-        time,
-        prior.sessionId,
-      ]);
+    const setSessionTime = (time: Date, provenAuthTime: Date | null = time) =>
+      owner.query(
+        'UPDATE uts.browser_sessions SET auth_time = $1, proven_auth_time = $3 WHERE id = $2',
+        [time, prior.sessionId, provenAuthTime]
+      );
     await setSessionTime(after);
     const challenge = await browserRecoveryCodeChallenge('first-signed-request');
     const pending = await issueWebCode(prior.accountId, prior.sessionId, {
@@ -611,6 +620,13 @@ describe('kilo-web code exchange', () => {
     expect(Math.floor(before.getTime() / 1000)).toBe(Math.floor(freshAfter.getTime() / 1000));
     expect(await exchange(stale, replacement, { recovery })).toEqual({ outcome: 'invalid_grant' });
     await expectUnchanged(stale);
+    expect(await exchange(pending, replacement, { recovery })).toEqual({
+      outcome: 'invalid_grant',
+    });
+    await expectUnchanged(pending);
+
+    // A silent provider sign-in opens a newer session, but proves no new authentication.
+    await setSessionTime(after, null);
     expect(await exchange(pending, replacement, { recovery })).toEqual({
       outcome: 'invalid_grant',
     });
@@ -971,7 +987,7 @@ describe('kilo-web code exchange', () => {
     await owner.query(
       `UPDATE uts.browser_sessions SET
          handle_auth_time = (SELECT completed_at FROM uts.step_ups WHERE id = $2),
-         handle_amr = '{oauth,passkey}', handle_step_up_purpose = 'staff'
+         handle_amr = '{oauth,passkey}', handle_step_up_purpose = 'staff:uts:keys.revoke-kid'
        WHERE id = $1`,
       [sessionId, stepUpId]
     );
@@ -988,7 +1004,11 @@ describe('kilo-web code exchange', () => {
       [sessionId]
     );
     expect(after.rows).toEqual([
-      { auth_time: before.rows[0]?.auth_time, amr: '{oauth,passkey}', purpose: 'staff' },
+      {
+        auth_time: before.rows[0]?.auth_time,
+        amr: '{oauth,passkey}',
+        purpose: 'staff:uts:keys.revoke-kid',
+      },
     ]);
   });
 
@@ -996,7 +1016,7 @@ describe('kilo-web code exchange', () => {
     const { accountId, sessionId } = await webSession();
     await owner.query(
       `UPDATE uts.browser_sessions SET handle_auth_time = now() - interval '5 minutes',
-         handle_amr = '{oauth,passkey}', handle_step_up_purpose = 'staff'
+         handle_amr = '{oauth,passkey}', handle_step_up_purpose = 'staff:uts:keys.revoke-kid'
        WHERE id = $1`,
       [sessionId]
     );
@@ -1214,6 +1234,258 @@ describe('read and token', () => {
         .outcome
     ).toBe('step_up_required');
     expect((await auditRows(accountId)).length).toBe(before);
+  });
+
+  it('binds revoke_kid into decisionBinding after fresh staff step-up while keeping handle proof intact', async () => {
+    const kid = `uts-token-03-${'A'.repeat(43)}`;
+    const { accountId, sessionId, handle } = await webSession();
+    const {
+      rows: [{ auth_time: proofAuthTime }],
+    } = await owner.query<{ auth_time: Date }>(
+      `UPDATE uts.browser_sessions SET
+         handle_auth_time = now() - interval '30 seconds',
+         handle_amr = '{oauth,passkey}',
+         handle_step_up_purpose = 'staff:uts:keys.revoke-kid'
+       WHERE id = $1
+       RETURNING handle_auth_time AS auth_time`,
+      [sessionId]
+    );
+
+    const bound = await sessions.mint({
+      ...handleInput(handle),
+      scope: UTS_KEYS_REVOKE_KID_SCOPE,
+      stepUp: true,
+      orgId: null,
+      revokeKid: kid,
+      staff: { accountIds: new Set([accountId]) },
+    });
+    expect(bound).toMatchObject({
+      outcome: 'issued',
+      decisionBinding: { action: 'revoke_kid', kid },
+      authTime: proofAuthTime,
+      amr: ['oauth', 'passkey'],
+    });
+
+    const unbound = await sessions.mint({
+      ...handleInput(handle),
+      scope: UTS_KEYS_REVOKE_KID_SCOPE,
+      stepUp: true,
+      orgId: null,
+      staff: { accountIds: new Set([accountId]) },
+    });
+    expect(unbound).toEqual({ outcome: 'step_up_required' });
+
+    await owner.query(
+      `UPDATE uts.browser_sessions SET handle_step_up_purpose = 'staff:sts:secret-crud.manage'
+       WHERE id = $1`,
+      [sessionId]
+    );
+    const wrongPurpose = await sessions.mint({
+      ...handleInput(handle),
+      scope: UTS_KEYS_REVOKE_KID_SCOPE,
+      stepUp: true,
+      orgId: null,
+      revokeKid: kid,
+      staff: { accountIds: new Set([accountId]) },
+    });
+    expect(wrongPurpose).toEqual({ outcome: 'step_up_required' });
+  });
+
+  it('binds recovery_clear into decisionBinding and refuses unbound mints', async () => {
+    const recoveryClear = {
+      subject: 'oauth/quarantined-1',
+      operation_id: '6f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e',
+    };
+    const { accountId, sessionId, handle } = await webSession();
+    const {
+      rows: [{ auth_time: proofAuthTime }],
+    } = await owner.query<{ auth_time: Date }>(
+      `SELECT handle_auth_time AS auth_time FROM uts.browser_sessions WHERE id = $1`,
+      [sessionId]
+    );
+
+    const bound = await sessions.mint({
+      ...handleInput(handle),
+      scope: UTS_RECOVERY_CLEAR_SCOPE,
+      stepUp: false,
+      orgId: null,
+      recoveryClear,
+      staff: { accountIds: new Set([accountId]) },
+    });
+    expect(bound).toMatchObject({
+      outcome: 'issued',
+      decisionBinding: {
+        action: 'recovery_clear',
+        subject: recoveryClear.subject,
+        operation_id: recoveryClear.operation_id,
+      },
+      authTime: proofAuthTime,
+      amr: ['oauth'],
+    });
+
+    const unbound = await sessions.mint({
+      ...handleInput(handle),
+      scope: UTS_RECOVERY_CLEAR_SCOPE,
+      stepUp: false,
+      orgId: null,
+      staff: { accountIds: new Set([accountId]) },
+    });
+    expect(unbound).toEqual({ outcome: 'step_up_required' });
+
+    const nonStaff = await sessions.mint({
+      ...handleInput(handle),
+      scope: UTS_RECOVERY_CLEAR_SCOPE,
+      stepUp: false,
+      orgId: null,
+      recoveryClear,
+      staff: { accountIds: new Set(['someone-else']) },
+    });
+    expect(nonStaff).toEqual({ outcome: 'staff_required' });
+  });
+
+  it('binds secret_crud_write into decisionBinding after fresh secret-crud step-up while dual-accepting unbound mints', async () => {
+    const secretCrudWrite = {
+      request_id: '6f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e',
+      value_sha256: '0123456789abcdef'.repeat(4),
+    };
+    const { sessionId, handle } = await webSession();
+    const {
+      rows: [{ auth_time: proofAuthTime }],
+    } = await owner.query<{ auth_time: Date }>(
+      `UPDATE uts.browser_sessions SET
+         handle_auth_time = now() - interval '30 seconds',
+         handle_amr = '{oauth,passkey}',
+         handle_step_up_purpose = 'staff:sts:secret-crud.manage'
+       WHERE id = $1
+       RETURNING handle_auth_time AS auth_time`,
+      [sessionId]
+    );
+
+    const bound = await sessions.mint({
+      ...handleInput(handle),
+      scope: STS_SECRET_CRUD_SCOPE,
+      stepUp: true,
+      orgId: null,
+      secretCrudWrite,
+    });
+    expect(bound).toMatchObject({
+      outcome: 'issued',
+      decisionBinding: {
+        action: SECRET_CRUD_EXECUTE_WRITE_ACTION,
+        request_id: secretCrudWrite.request_id,
+        value_sha256: secretCrudWrite.value_sha256,
+      },
+      authTime: proofAuthTime,
+      amr: ['oauth', 'passkey'],
+    });
+
+    const unbound = await sessions.mint({
+      ...handleInput(handle),
+      scope: STS_SECRET_CRUD_SCOPE,
+      stepUp: true,
+      orgId: null,
+    });
+    expect(unbound).toMatchObject({
+      outcome: 'issued',
+      authTime: proofAuthTime,
+      amr: ['oauth', 'passkey'],
+    });
+    if (unbound.outcome === 'issued') {
+      expect(unbound.decisionBinding).toBeUndefined();
+    }
+
+    await owner.query(
+      `UPDATE uts.browser_sessions SET handle_step_up_purpose = 'staff:uts:keys.revoke-kid'
+       WHERE id = $1`,
+      [sessionId]
+    );
+    const wrongPurpose = await sessions.mint({
+      ...handleInput(handle),
+      scope: STS_SECRET_CRUD_SCOPE,
+      stepUp: true,
+      orgId: null,
+      secretCrudWrite,
+    });
+    expect(wrongPurpose).toEqual({ outcome: 'step_up_required' });
+  });
+
+  it('binds read_proxy_mint into decisionBinding after fresh read-proxy step-up while dual-accepting unbound mints', async () => {
+    const readProxyMint = {
+      service: 'r2' as const,
+      ttl_days: 7 as const,
+      params_hash: 'a'.repeat(64),
+    };
+    const { accountId, sessionId, handle } = await webSession();
+    const {
+      rows: [{ auth_time: proofAuthTime }],
+    } = await owner.query<{ auth_time: Date }>(
+      `UPDATE uts.browser_sessions SET
+         handle_auth_time = now() - interval '30 seconds',
+         handle_amr = '{oauth,passkey}',
+         handle_step_up_purpose = 'staff:internal-read-proxy:staff.manage'
+       WHERE id = $1
+       RETURNING handle_auth_time AS auth_time`,
+      [sessionId]
+    );
+
+    const bound = await sessions.mint({
+      ...handleInput(handle),
+      scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+      stepUp: true,
+      orgId: null,
+      readProxyMint,
+      staff: { accountIds: new Set([accountId]) },
+    });
+    expect(bound).toMatchObject({
+      outcome: 'issued',
+      decisionBinding: {
+        action: 'read_proxy_mint',
+        ...readProxyMint,
+      },
+      authTime: proofAuthTime,
+      amr: ['oauth', 'passkey'],
+    });
+
+    const unbound = await sessions.mint({
+      ...handleInput(handle),
+      scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+      stepUp: true,
+      orgId: null,
+      staff: { accountIds: new Set([accountId]) },
+    });
+    expect(unbound).toMatchObject({
+      outcome: 'issued',
+      authTime: proofAuthTime,
+      amr: ['oauth', 'passkey'],
+    });
+    if (unbound.outcome === 'issued') {
+      expect(unbound.decisionBinding).toBeUndefined();
+    }
+
+    const nonStaff = await sessions.mint({
+      ...handleInput(handle),
+      scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+      stepUp: true,
+      orgId: null,
+      readProxyMint,
+      staff: { accountIds: new Set(['someone-else']) },
+    });
+    expect(nonStaff).toEqual({ outcome: 'staff_required' });
+
+    await owner.query(
+      `UPDATE uts.browser_sessions SET handle_step_up_purpose = 'staff:uts:keys.revoke-kid'
+       WHERE id = $1`,
+      [sessionId]
+    );
+    const wrongPurpose = await sessions.mint({
+      ...handleInput(handle),
+      scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+      stepUp: true,
+      orgId: null,
+      readProxyMint,
+      staff: { accountIds: new Set([accountId]) },
+    });
+    expect(wrongPurpose).toEqual({ outcome: 'step_up_required' });
   });
 
   it('refuses an idle, expired or blocked session', async () => {
@@ -1486,21 +1758,22 @@ describe('an organization-bound token from the browser session', () => {
     expect(await scopedMint('admin')).toMatchObject({ outcome: 'issued', orgId, orgRole: 'owner' });
   });
 
-  it.each(['cloud-agent-next:allocation-offers.read', 'cloud-agent-next:org-message-result.read'])(
-    'issues %s to a target member only',
-    async scope => {
-      const { accountId, sessionId, handle } = await webSession();
-      const orgId = await joinOrg(accountId, 'member');
-      expect(await mint(handle, scope, orgId)).toMatchObject({
-        outcome: 'issued',
-        sessionId,
-        orgId,
-        orgRole: 'member',
-        scopes: [scope],
-      });
-      expect((await mint(handle, scope, randomUUID())).outcome).toBe('org_denied');
-    }
-  );
+  it.each([
+    'cloud-agent-next:allocation-offers.read',
+    'cloud-agent-next:org-message-result.read',
+    'cloud-agent-next:org-session-history.hydrate',
+  ])('issues %s to a target member only', async scope => {
+    const { accountId, sessionId, handle } = await webSession();
+    const orgId = await joinOrg(accountId, 'member');
+    expect(await mint(handle, scope, orgId)).toMatchObject({
+      outcome: 'issued',
+      sessionId,
+      orgId,
+      orgRole: 'member',
+      scopes: [scope],
+    });
+    expect((await mint(handle, scope, randomUUID())).outcome).toBe('org_denied');
+  });
 
   it('refuses a non-member, and a member of another account, and writes no audit row', async () => {
     const { accountId, handle } = await webSession();
@@ -2036,5 +2309,77 @@ describe('a handle replaced by a step-up', () => {
     expect(
       (await sessions.read({ handleHash: sha256(newHandle), assertion: assertion() })).outcome
     ).toBe('active');
+  });
+});
+
+describe('dead original WorkOS connection on destructive BFF operations', () => {
+  it('refuses endAll and revokeDevice while leaving sibling sessions and device grants untouched, yet keeps single-session end working', async () => {
+    const { accountId, sessionId: ssoSessionId, handle: ssoHandle } = await webSession();
+    const orgId = randomUUID();
+    const connection = `conn_${randomUUID()}`;
+    const workosOrg = `org_${randomUUID()}`;
+    authorityFixture.policy(orgId, 'optional');
+    const { selectedSsoActivation } = authorityFixture.connection(orgId, {
+      workosConnectionId: connection,
+      workosOrganizationId: workosOrg,
+    });
+    authorityFixture.domain(orgId, `${orgId.slice(0, 8)}.example.test`);
+    authorityFixture.member(accountId, orgId, 'member');
+    await owner.query(
+      `UPDATE uts.browser_sessions
+       SET amr = '{sso}', handle_amr = '{sso}', sso_connection_id = $2, sso_organization_id = $3,
+           selected_sso_activation = $4
+       WHERE id = $1`,
+      [ssoSessionId, connection, workosOrg, selectedSsoActivation]
+    );
+    expect((await sessions.listDevices(handleInput(ssoHandle))).outcome).toBe('listed');
+
+    const siblingSessionId = await insertBrowserSession(owner, accountId);
+    const siblingHandle = token();
+    expect(
+      (await exchange(await issueWebCode(accountId, siblingSessionId), siblingHandle)).outcome
+    ).toBe('issued');
+
+    const deviceSession = (
+      await owner.query<{ id: string }>(
+        `INSERT INTO uts.device_sessions (account_id, client_class, device_label, platform, auth_time, amr)
+         VALUES ($1, 'desktop', 'CLI', 'darwin', now(), '{passkey}') RETURNING id`,
+        [accountId]
+      )
+    ).rows[0].id;
+    const grantId = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.refresh_grants (id, account_id, device_session_id, client_id, client_class,
+         token_hash, dpop_jkt, allowed_scopes, idle_expires_at, expires_at)
+       VALUES ($1, $2, $3, 'kilo-cli', 'desktop', $4, $5, '{uts:pats.manage}',
+         now() + interval '1 day', now() + interval '7 days')`,
+      [grantId, accountId, deviceSession, randomBytes(32), randomBytes(32)]
+    );
+
+    authorityFixture.connectionStatus(connection, 'inactive');
+
+    expect(await sessions.endAll(handleInput(ssoHandle))).toEqual({ outcome: 'invalid_session' });
+    expect(await sessions.revokeDevice({ ...handleInput(ssoHandle), sid: grantId })).toEqual({
+      outcome: 'invalid_session',
+    });
+    expect(
+      (
+        await owner.query<{ status: string }>(
+          'SELECT status::text FROM uts.browser_sessions WHERE id = $1',
+          [siblingSessionId]
+        )
+      ).rows
+    ).toEqual([{ status: 'active' }]);
+    expect(
+      (
+        await owner.query<{ status: string }>(
+          'SELECT status::text FROM uts.refresh_grants WHERE id = $1',
+          [grantId]
+        )
+      ).rows
+    ).toEqual([{ status: 'active' }]);
+
+    // Single-session sign-out stays unconditional so the user can always sign out the dead browser.
+    expect((await sessions.end(handleInput(ssoHandle))).outcome).toBe('ended');
   });
 });

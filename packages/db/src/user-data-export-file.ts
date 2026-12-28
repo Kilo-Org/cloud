@@ -120,8 +120,91 @@
  *      than the account's own column names. The export no longer reads the primary at all,
  *      so every field in the file is as of the same snapshot.
  *
+ *  10  a new personal-export-only source:
+ *        `impact_advocate_participants`
+ *                                 the stored advocate program participant record: the
+ *                                 program key, advocate and account identifiers, opaque
+ *                                 referral identifier, contact email, locale, country code
+ *                                 and registration state. The source has no organization
+ *                                 reading
+ *
+ *      One entry, following the same rule as 5 and 8: 9 has shipped, so the shape change
+ *      gets its own version rather than extending a released one.
+ *  11  a new personal-export-only source:
+ *        `user_feedback`          free-form feedback a person submitted directly:
+ *                                 `feedback_text`, `feedback_for`, `feedback_batch`,
+ *                                 `source` and the arbitrary `context_json`. The source
+ *                                 has no organization reading. `created_at` is omitted,
+ *                                 as it is from every source in the file
+ *
+ *      One entry, following the same rule as 5, 8 and 10: 10 has shipped, so the shape
+ *      change gets its own version rather than extending a released one.
+ *  12  three new personal-export-only sources for the contributor program:
+ *        `contributor_champion_contributors`
+ *                                 contributor profile fields: GitHub login, profile URL
+ *                                 and user id, contribution dates and count, and manual
+ *                                 email. Scoped to the person by membership link or a
+ *                                 case-insensitive email match on the manual email or a
+ *                                 pull request author email
+ *        `contributor_champion_events`
+ *                                 pull request details (repository, number, URL, title,
+ *                                 author login and email, merge time) scoped to the person
+ *                                 by membership link or a case-insensitive pull request
+ *                                 author email match
+ *        `contributor_champion_memberships`
+ *                                 program memberships with selected and enrolled tiers,
+ *                                 enrollment and credit-window state, scoped to the
+ *                                 person by the linked Kilo user id or the same email
+ *                                 associations as contributor profiles. The link itself is
+ *                                 not returned
+ *
+ *      One entry for the three, because they ship in the same change. None has an
+ *      organization reading, so all are personal exports only.
+ *  13  a new source for retained API request logs:
+ *        `api_request_log_2`      request metadata (`created_at`, `generation_id`,
+ *                                 `session_id`, `requested_model`) and the request,
+ *                                 response, truncation flag, error and guardrail payload
+ *                                 read from R2 under `YYYY/MM/DD/<id>.json`. Both personal
+ *                                 and organization exports include their scoped rows; a
+ *                                 missing or unparseable R2 object leaves the payload
+ *                                 fields null rather than failing the export
+ *
+ *  14  two new sources and a transcript read for v2 sessions:
+ *        `cli_sessions_v2`        v2 session metadata and the session's stored transcript
+ *                                 from session-ingest. Both personal and organization
+ *                                 exports include their scoped rows. A missing or retired
+ *                                 transcript is null; a lookup failure records the source
+ *                                 as failed rather than omitting transcripts
+ *        `session_closed_turns`   the closed-turn records for each v2 session, scoped to
+ *                                 the exporting person or organization
+ *  15  a new personal-export-only source:
+ *        `app_reported_messages`  reported chat messages submitted from the app: the report
+ *                                 type, message and signature JSON, linked CLI session id,
+ *                                 mode and model. The source has no organization reading
+ *
+ *      One entry, following the same rule as 5, 8, 10, 11 and 12: 14 has shipped, so the
+ *      shape change gets its own version rather than extending a released one.
+ *
  * The column's database default stays at 1 deliberately. Every insert sets this value
  * explicitly, so bumping the format never needs a migration, and a row written without it
  * is visibly stale rather than quietly wrong.
  */
-export const EXPORT_FILE_SCHEMA_VERSION = 9;
+export const EXPORT_FILE_SCHEMA_VERSION = 15;
+
+/**
+ * Canonical export queue/download message contract, re-exported through this existing
+ * package entrypoint so the Worker, web app, and database share one definition without
+ * a separate package export.
+ */
+export {
+  EXPORT_MESSAGE_SCHEMA_VERSION,
+  EXPORT_MESSAGE_OPERATION,
+  ExportQueueMessageSchema,
+  AdmitExportSchema,
+  DownloadRequestSchema,
+  DownloadResponseSchema,
+  type ExportMessageOperation,
+  type ExportQueueMessage,
+  type DownloadRequest,
+  type DownloadResponse,
+} from './user-data-export-contract';

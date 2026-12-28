@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   controlLogBatchSchema,
+  controlLogIdentitySchema,
   controlUploadFailureStartsEpisode,
   createControlDiagnosticProjector,
   createControlDiagnosticRecord,
@@ -8,11 +9,133 @@ import {
   isAgentBoardStartupDiagnostic,
   isProjectableControlDiagnostic,
   isQuietDrainInventoryDiagnostic,
+  isTerminalControlDiagnostic,
   nativeConnectionPhases,
   quietDrainInventoryStatuses,
+  terminalExecutionPhases,
+  workloadFailures,
+  workloadLimitSources,
+  workloadPhases,
 } from './control-diagnostics.js';
 
 describe('control diagnostic schema compatibility', () => {
+  it('accepts every canonical workload phase and failure and rejects unknown values', () => {
+    for (const workloadPhase of workloadPhases) {
+      expect(
+        createControlDiagnosticRecord('control.workload', { phase: 'started', workloadPhase }, 1)
+      ).toBeDefined();
+    }
+    for (const workloadFailure of workloadFailures) {
+      expect(
+        createControlDiagnosticRecord(
+          'control.workload',
+          { phase: 'failed', workloadPhase: 'failed', workloadFailure },
+          1
+        )
+      ).toBeDefined();
+    }
+    expect(
+      createControlDiagnosticRecord(
+        'control.workload',
+        { phase: 'started', workloadPhase: 'unknown' },
+        1
+      )
+    ).toBeUndefined();
+    expect(
+      createControlDiagnosticRecord(
+        'control.workload',
+        { phase: 'failed', workloadPhase: 'failed', workloadFailure: 'unknown' },
+        1
+      )
+    ).toBeUndefined();
+  });
+
+  it('accepts every canonical workload limit source and rejects unknown values', () => {
+    for (const workloadLimitSource of workloadLimitSources) {
+      expect(
+        createControlDiagnosticRecord(
+          'control.workload',
+          { phase: 'started', workloadPhase: 'applied', workloadLimitSource },
+          1
+        )
+      ).toBeDefined();
+    }
+    expect(
+      createControlDiagnosticRecord(
+        'control.workload',
+        { phase: 'started', workloadPhase: 'applied', workloadLimitSource: 'unknown' },
+        1
+      )
+    ).toBeUndefined();
+  });
+
+  it('retains every shared workload statistics field through strict filtering', () => {
+    const stats = {
+      oomKills: 1,
+      oomGroupKills: 0,
+      toolOomKills: 1,
+      serverOomKills: 0,
+      currentBytes: 11,
+      peakBytes: 12,
+      anonBytes: 13,
+      fileBytes: 14,
+      shmemBytes: 15,
+      pressureSomeTotal: 16,
+      pressureFullTotal: 17,
+      pressureAvailable: true,
+      memoryMaxEvents: 18,
+      memoryOomEvents: 19,
+      cpuUsageUsec: 20,
+      cpuThrottledUsec: 21,
+      cpuThrottleCount: 22,
+      ioReadBytes: 23,
+      ioWriteBytes: 24,
+      toolCurrentBytes: 25,
+      toolPeakBytes: 26,
+      toolAnonBytes: 27,
+      toolFileBytes: 28,
+      toolShmemBytes: 29,
+      toolCpuUsageUsec: 30,
+      toolIoReadBytes: 31,
+      toolIoWriteBytes: 32,
+      serverCurrentBytes: 33,
+      serverPeakBytes: 34,
+      serverAnonBytes: 35,
+      serverFileBytes: 36,
+      serverShmemBytes: 37,
+      serverCpuUsageUsec: 38,
+    };
+    const record = createControlDiagnosticRecord(
+      'control.workload',
+      { phase: 'started', workloadPhase: 'stats', ...stats },
+      1
+    );
+    expect(record?.fields).toEqual({ phase: 'started', workloadPhase: 'stats', ...stats });
+  });
+
+  it('classifies and projects every terminal execution phase, including deadline_expired', () => {
+    const lines: string[] = [];
+    const projector = createControlDiagnosticProjector({
+      enabled: true,
+      write: line => lines.push(line),
+    });
+    for (const phase of terminalExecutionPhases) {
+      const record = createControlDiagnosticRecord('session.execution', { phase }, 1);
+      expect(record).toBeDefined();
+      expect(isTerminalControlDiagnostic(record!)).toBe(true);
+      expect(isProjectableControlDiagnostic('session.execution', { phase })).toBe(true);
+      projector('session.execution', { phase });
+    }
+    expect(lines).toHaveLength(terminalExecutionPhases.length);
+    expect(lines.some(line => line.includes('"phase":"deadline_expired"'))).toBe(true);
+    for (const phase of ['abort_started', 'prompt_started']) {
+      const record = createControlDiagnosticRecord('session.execution', { phase }, 1);
+      expect(record).toBeDefined();
+      expect(isTerminalControlDiagnostic(record!)).toBe(false);
+      expect(isProjectableControlDiagnostic('session.execution', { phase })).toBe(false);
+    }
+  });
+
   it('accepts only the closed board outcomes and does not change native stderr projection', () => {
     const outcomes = [
       ['initial_discriminator_aborted', 'failed'],
@@ -443,6 +566,17 @@ describe('control diagnostic schema compatibility', () => {
         ],
       }).success
     ).toBe(false);
+  });
+
+  it('validates control log identities through the canonical sandbox id rule', () => {
+    const identity = {
+      allocationId: 'allocation_test',
+      wrapperInstanceId: '0fce125c-54a3-4143-b503-b7775c4d2135',
+    };
+    for (const sandboxId of ['sandbox_test', 'sandbox-test:1.2', 'sbx.test'])
+      expect(controlLogIdentitySchema.safeParse({ ...identity, sandboxId }).success).toBe(true);
+    for (const sandboxId of ['.', '..', 'a b', ''])
+      expect(controlLogIdentitySchema.safeParse({ ...identity, sandboxId }).success).toBe(false);
   });
 
   it('drops free-text prompts and unknown secret fields from a diagnostic record', () => {

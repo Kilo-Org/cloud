@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
+import { AutoRoutingHandoffSection } from '@/components/organization/auto-routing-handoff-section';
 import { ModelAllowList, ProviderAllowList } from '@/components/organization/model-access-lists';
 import { GatewaySettingsSection } from '@/components/organization/providers-gateways-section';
 import { useMetadataLeaveGuard } from '@/components/profiles/use-metadata-leave-guard';
@@ -21,12 +22,13 @@ import { knownServerErrorMessage } from '@/lib/server-error-copy';
 import {
   type AvailableModel,
   type CatalogModel,
-  catalogProviderSlugs,
   draftsEqual,
+  hasCatalogProviders,
   initialDraft,
   type ModelAccessDraft,
   modelAccessSave,
   modelRows,
+  prepareUsableModels,
   providerRows,
 } from '@/lib/organization/model-access';
 import { type SettingsSaveFailure, settingsSaveStatus } from '@/lib/organization/settings-save';
@@ -41,7 +43,7 @@ import {
 import { orgModelAccessFormDraftKey } from '@/lib/persist/drafts';
 import { useFormDraft } from '@/lib/persist/use-form-draft';
 
-type Tab = 'models' | 'providers' | 'gateways';
+type Tab = 'models' | 'providers' | 'gateways' | 'auto-routing';
 
 /** The reason a save is refused, by the refusal `modelAccessSave` returned. */
 const BLOCKING_ISSUE_KEYS = {
@@ -63,6 +65,7 @@ export function ModelAccessForm({
   canManageBilling = false,
   models,
   catalog,
+  catalogIsPending,
   catalogUnavailable,
   catalogIsFetching,
   onRetryCatalog,
@@ -81,8 +84,13 @@ export function ModelAccessForm({
   /** Whether the reader may change the plan; it picks the refusal's sentence. */
   canManageBilling?: boolean;
   models: readonly AvailableModel[];
-  /** The gateway's whole catalog; empty while it is unavailable. */
+  /** The gateway's whole catalog; empty while it is pending or unavailable. */
   catalog: readonly CatalogModel[];
+  /**
+   * The catalog query has not settled yet, so an empty catalog is a pending
+   * load rather than missing provider data.
+   */
+  catalogIsPending: boolean;
   /**
    * The catalog's own query failed, so the form shows the saved lists and the
    * organization's models and offers a retry instead of a full-screen error.
@@ -138,6 +146,10 @@ export function ModelAccessForm({
     const modelIds = rows.filter(row => !row.exempt).map(row => row.id);
     const exemptModelIds = new Set(rows.filter(row => row.exempt).map(row => row.id));
     const serverDraft = initialDraft(settings, providers, modelIds);
+    const allModels = [...catalog, ...models];
+    // Normalize the catalog once per catalog/settings change, so every form
+    // render reuses the policy check work instead of rescanning it.
+    const preparedModels = prepareUsableModels(allModels, exemptModelIds);
     // A partial catalog can hide an edited id. Its classification can change
     // even when all visible switches stay the same.
     const syncedKey = JSON.stringify([
@@ -146,20 +158,36 @@ export function ModelAccessForm({
       modelDenyList ?? [],
       disableNewModels ?? false,
     ]);
-    return { syncedKey, settings, providers, modelIds, exemptModelIds, serverDraft, rows };
+    return {
+      syncedKey,
+      settings,
+      providers,
+      modelIds,
+      exemptModelIds,
+      serverDraft,
+      rows,
+      allModels,
+      preparedModels,
+    };
   }, [catalog, models, providerAllowList, modelAllowList, modelDenyList, disableNewModels]);
-  const { syncedKey: serverKey, providers, modelIds, serverDraft, rows } = source;
-  // The providers the gateway catalog itself names: the phone's only provider
-  // evidence, so a saved slug is a value to keep, never proof the rest arrived.
-  const catalogProviders = catalogProviderSlugs(catalog);
+  const {
+    syncedKey: serverKey,
+    providers,
+    modelIds,
+    exemptModelIds,
+    serverDraft,
+    rows,
+    allModels,
+    preparedModels,
+  } = source;
   // Rows come from the catalog plus the saved list: an empty set is missing data.
   const providersEmpty = providers.length === 0;
   // The rows stand for the whole provider universe only when the catalog names a
   // provider itself: a saved slug holds one row, not the ones a policy filter
   // dropped. So the draft's provider list stays provisional and rebases on
   // arrival, and no save writes the rows as the organization's whole list.
-  const catalogProvidersEmpty = catalogProviders.length === 0;
-  const providerRowsIncomplete = catalogUnavailable || catalogProvidersEmpty;
+  const catalogProvidersEmpty = useMemo(() => !hasCatalogProviders(catalog), [catalog]);
+  const providerRowsIncomplete = catalogIsPending || catalogUnavailable || catalogProvidersEmpty;
   const [form, setForm] = useState<FormState>(() => ({
     syncedKey: serverKey,
     baseline: serverDraft,
@@ -234,22 +262,50 @@ export function ModelAccessForm({
     // the next mount would restore exactly what they threw away.
     onDiscard: formDraft.clear,
   });
-  const savePayload = modelAccessSave({
-    savedAllowList: providerAllowList,
-    baseline,
-    draft,
-    // A provider list the rows cannot stand for is not a policy of no providers.
-    providerCatalogLoaded: !providerRowsIncomplete,
-    models: [...catalog, ...models],
-    exemptModelIds: source.exemptModelIds,
-  });
+  const savePayload = useMemo(
+    () =>
+      modelAccessSave({
+        savedAllowList: providerAllowList,
+        baseline,
+        draft,
+        // A provider list the rows cannot stand for is not a policy of no providers.
+        providerCatalogLoaded: !providerRowsIncomplete,
+        models: allModels,
+        exemptModelIds,
+        preparedModels,
+      }),
+    [
+      providerAllowList,
+      baseline,
+      draft,
+      providerRowsIncomplete,
+      allModels,
+      exemptModelIds,
+      preparedModels,
+    ]
+  );
   const blockingIssue =
     savePayload.kind === 'ready' ? null : t(BLOCKING_ISSUE_KEYS[savePayload.kind]);
   // A viewer who may not manage the organization cannot write, so Save is
   // disabled for the same reason the two lists are; the rest of the reading —
   // a clean draft, a save in flight, a refused payload — holds either way.
   const cannotSave = !canEdit || !dirty || saving || savePayload.kind !== 'ready';
-  const noticeFacts = { catalogUnavailable, catalogProvidersEmpty, providersEmpty };
+  // A failed catalog query holds no cached data, so TanStack Query flips it back
+  // to pending while its retry runs. Remember the failure for this mount so the
+  // notice and its loading Retry stay visible across that wait, while a first
+  // load remains notice-free.
+  const catalogFailedRef = useRef(false);
+  if (catalogUnavailable) {
+    catalogFailedRef.current = true;
+  } else if (!catalogIsPending) {
+    catalogFailedRef.current = false;
+  }
+  const noticeFacts = {
+    catalogUnavailable: catalogUnavailable || (catalogIsPending && catalogFailedRef.current),
+    catalogIsPending,
+    catalogProvidersEmpty,
+    providersEmpty,
+  };
   const noticeKey = providerDataNotice(noticeFacts);
   const notice = noticeKey === null ? null : t(noticeKey);
   const onDraftChange = (next: ModelAccessDraft) => {
@@ -323,7 +379,7 @@ export function ModelAccessForm({
         <View className="gap-3 px-4 pt-3">
           {/* The warning tile marks missing data; the message takes the body
             ink, because the muted neutral fails body-text contrast on it. */}
-          {notice === null ? null : (
+          {notice === null || tab === 'auto-routing' ? null : (
             <View className="flex-row items-center gap-3 rounded-xl border border-warn-tile-border bg-warn-tile-bg px-3 py-2">
               <Text className="flex-1 text-foreground">{notice}</Text>
               <Button
@@ -341,9 +397,18 @@ export function ModelAccessForm({
               { value: 'models' as const, label: t('organizationModelAccess.tabModels') },
               { value: 'providers' as const, label: t('organizationModelAccess.tabProviders') },
               { value: 'gateways' as const, label: t('organizationModelAccess.tabGateways') },
+              {
+                value: 'auto-routing' as const,
+                label: t('organizationModelAccess.autoRouting'),
+              },
             ]}
             value={tab}
             onChange={nextTab => {
+              // A save in flight owns the screen so its spinner and any failure
+              // stay visible on the tab that started it.
+              if (saving) {
+                return;
+              }
               // A tab change is the person looking elsewhere: a draft that lands
               // after it must not move the lists under the tab they chose. A
               // viewer has no edits of their own on the form, because the lists
@@ -356,39 +421,49 @@ export function ModelAccessForm({
               }
               setTab(nextTab);
             }}
+            disabled={saving}
             accessibilityLabel={t('organization.settingsOnWeb.providersAndModels')}
           />
-          {canEdit ? null : <Text variant="caption">{t('organizationModelAccess.readOnly')}</Text>}
+          {tab === 'auto-routing' || canEdit ? null : (
+            <Text variant="caption">{t('organizationModelAccess.readOnly')}</Text>
+          )}
           {/* The buttons keep their place while the draft is clean, so a save
             that settles never moves the list below them. */}
-          <View className="flex-row items-center gap-2">
-            <View className="min-h-5 flex-1 justify-center">
-              <AccessibleStatus
-                message={statusMessage}
-                tone={feedback.status === 'failed' ? 'error' : 'status'}
-                className="text-sm"
-              />
+          {tab === 'auto-routing' ? null : (
+            <View className="flex-row items-center gap-2">
+              <View className="min-h-5 flex-1 justify-center">
+                <AccessibleStatus
+                  message={statusMessage}
+                  tone={feedback.status === 'failed' ? 'error' : 'status'}
+                  className="text-sm"
+                />
+              </View>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!dirty || saving}
+                onPress={() => {
+                  clearWhere(() => true);
+                  // Cancel is a deliberate discard: the stored copy goes with the
+                  // screen's, or a language-direction reload would restore exactly
+                  // the edits the person just threw away.
+                  touchedRef.current = true;
+                  formDraft.clear();
+                  setForm(previous => ({ ...previous, draft: previous.baseline }));
+                }}
+              >
+                <Text>{t('common.cancel')}</Text>
+              </Button>
+              <Button
+                size="sm"
+                loading={saving}
+                disabled={cannotSave}
+                onPress={() => void onSave()}
+              >
+                <Text>{t('common.save')}</Text>
+              </Button>
             </View>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={!dirty || saving}
-              onPress={() => {
-                clearWhere(() => true);
-                // Cancel is a deliberate discard: the stored copy goes with the
-                // screen's, or a language-direction reload would restore exactly
-                // the edits the person just threw away.
-                touchedRef.current = true;
-                formDraft.clear();
-                setForm(previous => ({ ...previous, draft: previous.baseline }));
-              }}
-            >
-              <Text>{t('common.cancel')}</Text>
-            </Button>
-            <Button size="sm" loading={saving} disabled={cannotSave} onPress={() => void onSave()}>
-              <Text>{t('common.save')}</Text>
-            </Button>
-          </View>
+          )}
         </View>
       </View>
 
@@ -408,6 +483,7 @@ export function ModelAccessForm({
               failure owns that line: a failed save shows its own message, so the
               caption stays to keep the read-only explanation on screen. */}
           {providerRowsIncomplete &&
+          !catalogIsPending &&
           !(savePayload.kind === 'provider-catalog-unavailable' && feedback.status !== 'failed') ? (
             // The inset rides on this wrapper: an inline padding on the text
             // would replace the page gutter its class draws.
@@ -435,6 +511,12 @@ export function ModelAccessForm({
           isFetching={gatewayIsFetching}
           canEdit={canEdit}
           onRetry={onRetryGateway}
+        />
+      ) : null}
+      {tab === 'auto-routing' ? (
+        <AutoRoutingHandoffSection
+          organizationId={organizationId}
+          canEditBilling={canManageBilling}
         />
       ) : null}
       {guard.dialog}

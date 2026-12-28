@@ -186,6 +186,8 @@ export function connectBouncerSts(options: {
       // Every token is for audience `bouncer`, one per STS call, so a batch window only delays a
       // cold mint; reads of one synchronous run still share the attempt and its identity step.
       batchWindowMs: 0,
+      // Leave one signer deadline before short tokens stop serving.
+      minRenewalLeadMs: 5_000,
       // The HTTP client already parsed the answer: counting a mint must not clone and re-parse
       // the body. A skip asked for while this mint was already past its identity step ends with
       // the answer, as it did when the counting fetch settled.

@@ -1,6 +1,8 @@
 import type { IdentityTokenSource, MintRequest } from '@kilocode/sts-contracts';
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { DENIED_RECHECK_MS } from '../src/client';
+import type * as ServiceTokenClient from '../src/client';
 import { createHttpServiceTokens } from '../src/http';
 import type { ServiceTokens } from '../src/types';
 import {
@@ -14,6 +16,16 @@ import {
 
 const STS = 'https://sts.test';
 
+describe('@vercel/oidc workspace pin', () => {
+  it('pins the catalog to 6.0.0 for every consumer', () => {
+    const workspace = readFileSync(
+      new URL('../../../pnpm-workspace.yaml', import.meta.url),
+      'utf8'
+    );
+    expect(/^ {2}'@vercel\/oidc':\s*(\S+)\s*$/m.exec(workspace)?.[1]).toBe('6.0.0');
+  });
+});
+
 function unsignedJwt(claims: Record<string, unknown>): string {
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
   return `${encode({ alg: 'RS256', typ: 'JWT' })}.${encode(claims)}.signature`;
@@ -26,6 +38,7 @@ function nowSeconds(): number {
 const DEPLOYMENT = {
   owner: 'kilocode',
   iss: 'https://oidc.vercel.com/kilocode',
+  aud: 'https://vercel.com/kilocode',
   owner_id: 'team_T1',
   project_id: 'prj_P1',
   environment: 'production',
@@ -217,6 +230,239 @@ describe('vercelIdentity', () => {
   });
 });
 
+describe('Vercel runtime OIDC token source and deployment pinning', () => {
+  const REQ_CONTEXT_SYMBOL = Symbol.for('@vercel/request-context');
+
+  async function withRuntimeOidcState(
+    setup: {
+      envToken?: string;
+      tokenFile?: string;
+      requestHeaderToken?: string;
+    },
+    run: () => Promise<void>
+  ): Promise<void> {
+    const prevToken = process.env.VERCEL_OIDC_TOKEN;
+    const prevFile = process.env.VERCEL_OIDC_TOKEN_FILE;
+    const globalRecord = globalThis as typeof globalThis & {
+      [REQ_CONTEXT_SYMBOL]?: unknown;
+    };
+    const hadReqContext = REQ_CONTEXT_SYMBOL in globalRecord;
+    const prevReqContext = globalRecord[REQ_CONTEXT_SYMBOL];
+
+    if (setup.envToken === undefined) delete process.env.VERCEL_OIDC_TOKEN;
+    else process.env.VERCEL_OIDC_TOKEN = setup.envToken;
+
+    if (setup.tokenFile === undefined) delete process.env.VERCEL_OIDC_TOKEN_FILE;
+    else process.env.VERCEL_OIDC_TOKEN_FILE = setup.tokenFile;
+
+    if (setup.requestHeaderToken === undefined) {
+      delete globalRecord[REQ_CONTEXT_SYMBOL];
+    } else {
+      const headerToken = setup.requestHeaderToken;
+      globalRecord[REQ_CONTEXT_SYMBOL] = {
+        get: () => ({ headers: { 'x-vercel-oidc-token': headerToken } }),
+      };
+    }
+
+    try {
+      await run();
+    } finally {
+      if (prevToken === undefined) delete process.env.VERCEL_OIDC_TOKEN;
+      else process.env.VERCEL_OIDC_TOKEN = prevToken;
+
+      if (prevFile === undefined) delete process.env.VERCEL_OIDC_TOKEN_FILE;
+      else process.env.VERCEL_OIDC_TOKEN_FILE = prevFile;
+
+      if (hadReqContext) globalRecord[REQ_CONTEXT_SYMBOL] = prevReqContext;
+      else delete globalRecord[REQ_CONTEXT_SYMBOL];
+    }
+  }
+
+  it('uses getVercelOidcToken() from @vercel/request-context in Vercel Functions without VERCEL_OIDC_TOKEN env vars', async () => {
+    const exp = nowSeconds() + 7200;
+    const runtimeHeaderBase = unsignedJwt({
+      ...DEPLOYMENT,
+      deployment_id: 'dpl_OWN',
+      project_id: 'prj_P1',
+      environment: 'production',
+      iat: nowSeconds(),
+      exp,
+    });
+
+    await withRuntimeOidcState({ requestHeaderToken: runtimeHeaderBase }, async () => {
+      const { exchange, calls } = exchangeLikeVercel();
+      const identity = vercelIdentity({
+        stsAudience: STS,
+        cache: memoryCache(),
+        exchange,
+        runtime: {
+          VERCEL: '1',
+          VERCEL_DEPLOYMENT_ID: 'dpl_OWN',
+          VERCEL_PROJECT_ID: 'prj_P1',
+          VERCEL_TARGET_ENV: 'production',
+          VERCEL_ENV: 'production',
+        },
+        settings: { jitterMs: 1, settleMs: 1 },
+      });
+
+      const exchanged = await identity();
+      expect(calls).toEqual([STS]);
+      expect(
+        JSON.parse(Buffer.from(exchanged.split('.')[1] ?? '', 'base64url').toString('utf8'))
+      ).toMatchObject({
+        deployment_id: 'dpl_OWN',
+        project_id: 'prj_P1',
+        environment: 'production',
+        aud: STS,
+      });
+      expect(await identity.isExchangedTokenHeld()).toBe(true);
+    });
+  });
+
+  it('refuses a forged x-vercel-oidc-token header naming a victim deployment instead of returning the victim cached STS token', async () => {
+    const cache = memoryCache();
+    const exp = nowSeconds() + 7200;
+    const victimBase = unsignedJwt({
+      ...DEPLOYMENT,
+      deployment_id: 'dpl_VICTIM',
+      iat: nowSeconds(),
+      exp,
+    });
+    const ownBase = unsignedJwt({
+      ...DEPLOYMENT,
+      deployment_id: 'dpl_OWN',
+      iat: nowSeconds(),
+      exp,
+    });
+
+    // Seed the shared Runtime Cache with the victim deployment's exchanged STS token.
+    const victimIdentity = vercelIdentity({
+      stsAudience: STS,
+      cache,
+      getBaseToken: async () => victimBase,
+      exchange: exchangeLikeVercel().exchange,
+      runtime: {
+        VERCEL: '1',
+        VERCEL_DEPLOYMENT_ID: 'dpl_VICTIM',
+        VERCEL_PROJECT_ID: 'prj_P1',
+        VERCEL_TARGET_ENV: 'production',
+      },
+      settings: { jitterMs: 1, settleMs: 1 },
+    });
+    await victimIdentity();
+
+    const { exchange, calls } = exchangeLikeVercel();
+    const ownIdentity = vercelIdentity({
+      stsAudience: STS,
+      cache,
+      exchange,
+      runtime: {
+        VERCEL: '1',
+        VERCEL_DEPLOYMENT_ID: 'dpl_OWN',
+        VERCEL_PROJECT_ID: 'prj_P1',
+        VERCEL_TARGET_ENV: 'production',
+      },
+      settings: { jitterMs: 1, settleMs: 1 },
+    });
+
+    // Forged x-vercel-oidc-token header naming dpl_VICTIM must fail closed before cache lookup.
+    await withRuntimeOidcState({ requestHeaderToken: victimBase }, async () => {
+      expect(await ownIdentity.isExchangedTokenHeld()).toBe(false);
+      await expect(ownIdentity()).rejects.toThrow(
+        'the base token deployment_id does not match this Vercel deployment'
+      );
+      expect(calls).toEqual([]);
+    });
+
+    // A real base token for dpl_OWN (and a mid-wave renewal for dpl_OWN) exchanges once and reuses cache.
+    await withRuntimeOidcState({ requestHeaderToken: ownBase }, async () => {
+      const ownExchanged = await ownIdentity();
+      expect(calls).toEqual([STS]);
+      expect(
+        JSON.parse(Buffer.from(ownExchanged.split('.')[1] ?? '', 'base64url').toString('utf8'))
+      ).toMatchObject({ deployment_id: 'dpl_OWN', aud: STS });
+
+      const renewedOwn = unsignedJwt({
+        ...DEPLOYMENT,
+        deployment_id: 'dpl_OWN',
+        iat: nowSeconds() + 33,
+        exp: exp + 33,
+      });
+      await withRuntimeOidcState({ requestHeaderToken: renewedOwn }, async () => {
+        expect(await ownIdentity()).toBe(ownExchanged);
+        expect(calls).toEqual([STS]);
+      });
+    });
+  });
+
+  it('refuses mismatched project_id and environment claims against the Vercel runtime env', async () => {
+    const exp = nowSeconds() + 7200;
+    const wrongProject = unsignedJwt({
+      ...DEPLOYMENT,
+      deployment_id: 'dpl_OWN',
+      project_id: 'prj_VICTIM',
+      environment: 'preview',
+      iat: nowSeconds(),
+      exp,
+    });
+    const wrongEnv = unsignedJwt({
+      ...DEPLOYMENT,
+      deployment_id: 'dpl_OWN',
+      project_id: 'prj_OWN',
+      environment: 'production',
+      iat: nowSeconds(),
+      exp,
+    });
+
+    const { exchange, calls } = exchangeLikeVercel();
+    const previewIdentity = vercelIdentity({
+      stsAudience: STS,
+      cache: memoryCache(),
+      exchange,
+      runtime: {
+        VERCEL: '1',
+        VERCEL_DEPLOYMENT_ID: 'dpl_OWN',
+        VERCEL_PROJECT_ID: 'prj_OWN',
+        VERCEL_TARGET_ENV: 'preview',
+        VERCEL_ENV: 'preview',
+      },
+      settings: { jitterMs: 1, settleMs: 1 },
+    });
+
+    await withRuntimeOidcState({ requestHeaderToken: wrongProject }, async () => {
+      await expect(previewIdentity()).rejects.toThrow(
+        'the base token project_id does not match this Vercel project'
+      );
+    });
+    await withRuntimeOidcState({ requestHeaderToken: wrongEnv }, async () => {
+      await expect(previewIdentity()).rejects.toThrow(
+        'the base token environment does not match this Vercel environment'
+      );
+    });
+    expect(calls).toEqual([]);
+  });
+
+  it('fails closed on Vercel when VERCEL_DEPLOYMENT_ID is missing', async () => {
+    const base = unsignedJwt({ ...DEPLOYMENT, iat: nowSeconds(), exp: nowSeconds() + 7200 });
+    await withRuntimeOidcState({ requestHeaderToken: base }, async () => {
+      const { exchange, calls } = exchangeLikeVercel();
+      const identity = vercelIdentity({
+        stsAudience: STS,
+        cache: memoryCache(),
+        exchange,
+        runtime: { VERCEL: '1', VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' },
+        settings: { jitterMs: 1, settleMs: 1 },
+      });
+
+      await expect(identity()).rejects.toThrow(
+        'the Vercel runtime lacks VERCEL_DEPLOYMENT_ID to pin the OIDC base token'
+      );
+      expect(await identity.isExchangedTokenHeld()).toBe(false);
+      expect(calls).toEqual([]);
+    });
+  });
+});
+
 describe('a shared-cache identity STS refuses (identity_rejected)', () => {
   const INGEST = { audience: 'usage-ingest', scope: 'usage-ingest:sts.canary' };
 
@@ -328,9 +574,25 @@ describe('a shared-cache identity STS refuses (identity_rejected)', () => {
     }
   });
 
+  it('derives the refusal-marker lifetime from DENIED_RECHECK_MS', async () => {
+    vi.resetModules();
+    vi.doMock('../src/client', async importOriginal => {
+      const actual = await importOriginal<typeof ServiceTokenClient>();
+      return { ...actual, DENIED_RECHECK_MS: 75_000 };
+    });
+    try {
+      const shared = await import('../src/vercel/shared-token');
+      expect(shared.DEFAULT_SETTINGS.refusedTtlSeconds).toBe(75);
+    } finally {
+      vi.doUnmock('../src/client');
+      vi.resetModules();
+    }
+  });
+
   it('a deployment STS refuses outright exchanges at most once per DENIED_RECHECK_MS across its instances', async () => {
     expect(DEFAULT_SETTINGS.refusedTtlSeconds * 1000).toBe(DENIED_RECHECK_MS);
     const realSetImmediate = globalThis.setImmediate;
+    const realSetTimeout = globalThis.setTimeout;
     vi.useFakeTimers();
     let pendingAsync = 0;
     const track = (promise: Promise<unknown>): void => {
@@ -409,14 +671,22 @@ describe('a shared-cache identity STS refuses (identity_rejected)', () => {
       }
     } finally {
       try {
-        // Keep advancing fake time (and yielding real event-loop turns when waiting on
-        // off-thread WebCrypto digests) until every token read and identity acquisition settles.
+        // Keep advancing fake time (and yielding real event-loop turns, then short real wall-clock
+        // ticks when off-thread WebCrypto digests take >1ms on a busy runner) until every token
+        // read and identity acquisition settles.
+        let idleTurns = 0;
         for (let step = 0; step < 500 && pendingAsync > 0; step += 1) {
           if (vi.getTimerCount() > 0) {
+            idleTurns = 0;
             await vi.advanceTimersByTimeAsync(1_000);
           } else {
+            idleTurns += 1;
             const { promise, resolve } = Promise.withResolvers<void>();
-            realSetImmediate(resolve);
+            if (idleTurns <= 5) {
+              realSetImmediate(resolve);
+            } else {
+              realSetTimeout(resolve, 10);
+            }
             await promise;
           }
         }
@@ -464,7 +734,7 @@ describe('vercelExchange', () => {
       await vercelExchange(
         answering(new Response('{"error":"base.payload.sig"}', { status: 401 })).fetchFn
       )('b', STS, signal)
-    ).toEqual({ kind: 'failed', detail: 'the exchange answered 401' });
+    ).toEqual({ kind: 'failed', detail: 'the exchange answered 401', status: 401 });
     expect(await vercelExchange(answering(Response.json({})).fetchFn)('b', STS, signal)).toEqual({
       kind: 'failed',
       detail: 'the exchange answered no token',
@@ -483,6 +753,7 @@ describe('vercelExchange', () => {
     expect(await vercelExchange(fetchFn)('base', STS, signal)).toEqual({
       kind: 'failed',
       detail: 'the exchange answered 307',
+      status: 307,
     });
     expect(redirects).toEqual(['manual']);
   });

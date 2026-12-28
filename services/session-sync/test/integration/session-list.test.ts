@@ -18,23 +18,38 @@ async function listing(api: Client, query = '') {
 }
 
 describe('creator session list', () => {
-  it('pages only my sessions newest first across personal and organization tenants', async () => {
+  it('pages only sessions in the authenticated tenant newest first and hides other tenants', async () => {
     const userID = `usr-${crypto.randomUUID()}`;
     const mine = client(personal(userID));
     const org = crypto.randomUUID();
     const organization = client(member(userID, org));
+    const otherOrg = crypto.randomUUID();
+    const otherOrganization = client(member(userID, otherOrg));
     const stranger = client(member(`usr-${crypto.randomUUID()}`, org));
-    const ids = [newSessionID(), newSessionID(), newSessionID()];
-    for (const [index, api] of [mine, organization, stranger].entries()) {
-      expect((await api.register(ids[index], crypto.randomUUID())).status).toBe(201);
+    const personalA = newSessionID();
+    const personalB = newSessionID();
+    const orgSession = newSessionID();
+    const otherOrgSession = newSessionID();
+    const strangerSession = newSessionID();
+    for (const [api, id] of [
+      [mine, personalA],
+      [mine, personalB],
+      [organization, orgSession],
+      [otherOrganization, otherOrgSession],
+      [stranger, strangerSession],
+    ] as const) {
+      expect((await api.register(id, crypto.randomUUID())).status).toBe(201);
     }
+
+    // A personal grant lists only personal sessions; organization sessions (including former orgs)
+    // are never enumerated through a personal grant.
     const all = await listing(mine);
-    expect(new Set(all.items.map(item => item.sessionID))).toEqual(new Set(ids.slice(0, 2)));
+    expect(new Set(all.items.map(item => item.sessionID))).toEqual(new Set([personalA, personalB]));
+    expect(all.items.every(item => item.tenant.type === 'user' && item.tenant.id === userID)).toBe(
+      true
+    );
     expect(all.items[0].createdAt).toBeGreaterThanOrEqual(all.items[1].createdAt);
-    expect(all.items.find(item => item.sessionID === ids[1])).toMatchObject({
-      tenant: { type: 'organization', id: org },
-      live: false,
-    });
+
     const first = await listing(mine, '?limit=1');
     expect(first.items).toHaveLength(1);
     expect(first.items).toEqual(all.items.slice(0, 1));
@@ -42,10 +57,21 @@ describe('creator session list', () => {
     const second = await listing(mine, `?limit=1&cursor=${encodeURIComponent(first.cursor ?? '')}`);
     expect(second.items).toEqual(all.items.slice(1));
     expect(second.cursor).toBeNull();
-    expect((await listing(stranger)).items.map(item => item.sessionID)).toEqual([ids[2]]);
-    expect((await listing(organization)).items).toEqual(all.items);
-    expect((await mine.remove(ids[0])).status).toBe(200);
-    expect((await listing(mine)).items.map(item => item.sessionID)).toEqual([ids[1]]);
+
+    // Organization grants are scoped strictly to their own organization tenant.
+    const orgList = await listing(organization);
+    expect(orgList.items.map(item => item.sessionID)).toEqual([orgSession]);
+    expect(orgList.items[0]).toMatchObject({
+      tenant: { type: 'organization', id: org },
+      live: false,
+    });
+    expect((await listing(otherOrganization)).items.map(item => item.sessionID)).toEqual([
+      otherOrgSession,
+    ]);
+    expect((await listing(stranger)).items.map(item => item.sessionID)).toEqual([strangerSession]);
+
+    expect((await mine.remove(personalA)).status).toBe(200);
+    expect((await listing(mine)).items.map(item => item.sessionID)).toEqual([personalB]);
   });
 
   it.each(['?limit=0', '?limit=101', '?cursor=bad', '?cursor=e30='])(

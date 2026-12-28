@@ -7,6 +7,19 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import {
+  MANAGED_PERSONAL_SESSION_DELETE_INTENT,
+  OPERATION_NON_TERMINAL_STATUSES,
+  OPERATION_STATUS_ADMITTED,
+  OPERATION_STATUS_COMPLETED,
+  OPERATION_STATUS_RECONCILE_PENDING,
+  SESSION_DELETE_CANONICAL_KEYS,
+  canonicalResultKeySql,
+  ledgerRetentionExpiresAtSql,
+  mergeHostedDeleteCanonicalResult,
+  sessionDeleteLeaseExpiresAtSql,
+  type HostedDeleteBinding,
+} from '@kilocode/db/operation-ledger';
+import {
   runSessionDeleteTransaction,
   SessionDeleteRaceError,
   type SessionDeleteTransaction,
@@ -19,6 +32,7 @@ import {
   removeDeletedSessionsFromManifests,
 } from './worktree-session-manifest';
 import { canCreateCliSessionForUser } from './user-session-admission';
+import { readHostedBindings } from './hosted-delete-ledger';
 
 function readPersonalSessionTree(
   tx: SessionDeleteTransaction,
@@ -57,7 +71,7 @@ export async function loadPersonalSessionTree(
   await lockSessionRetirement(tx, kiloUserId, ids);
   if (
     (expectedCloudSessionId === undefined || phase === 'reserve') &&
-    !(await canCreateCliSessionForUser(tx, kiloUserId, 'share'))
+    !(await canCreateCliSessionForUser(tx, kiloUserId))
   )
     return { kind: 'not_found' };
   const rows = await tx
@@ -154,13 +168,16 @@ export async function prepareManagedPersonalSessionDelete(
         .values({
           kilo_user_id: kiloUserId,
           domain: 'session',
-          intent: 'delete_managed_personal_session',
+          intent: MANAGED_PERSONAL_SESSION_DELETE_INTENT,
           operation_key: sessionId,
           resource_key: cloudAgentSessionId,
           taxonomy: 'safe-retry',
-          canonical_result: { kiloSessionId: sessionId, generation },
-          lease_expires_at: sql`now() + interval '2 minutes'`,
-          expires_at: sql`now() + interval '30 days'`,
+          canonical_result: {
+            [SESSION_DELETE_CANONICAL_KEYS.kiloSessionId]: sessionId,
+            [SESSION_DELETE_CANONICAL_KEYS.generation]: generation,
+          },
+          lease_expires_at: sessionDeleteLeaseExpiresAtSql(),
+          expires_at: ledgerRetentionExpiresAtSql(),
         })
         .onConflictDoNothing();
       const saved = await findManagedDelete(tx, identity);
@@ -174,12 +191,13 @@ function pinnedManagedGeneration(
   row: { canonical_result: Record<string, unknown> | null; status: string } | undefined,
   offered: string | null
 ) {
-  const pinned = row?.canonical_result?.generation;
-  if (
-    !row ||
-    (pinned !== null && pinned !== offered) ||
-    !['admitted', 'reconcile_pending', 'completed'].includes(row.status)
-  ) {
+  const pinned = row?.canonical_result?.[SESSION_DELETE_CANONICAL_KEYS.generation];
+  const replayableStatuses: readonly string[] = [
+    OPERATION_STATUS_ADMITTED,
+    OPERATION_STATUS_RECONCILE_PENDING,
+    OPERATION_STATUS_COMPLETED,
+  ];
+  if (!row || (pinned !== null && pinned !== offered) || !replayableStatuses.includes(row.status)) {
     throw new Error(WORKSPACE_IDENTITY_CONFLICT);
   }
   return { generation: pinned === null ? null : offered };
@@ -197,7 +215,7 @@ async function findManagedDelete(
       and(
         eq(ledger.kilo_user_id, identity.kiloUserId),
         eq(ledger.domain, 'session'),
-        eq(ledger.intent, 'delete_managed_personal_session'),
+        eq(ledger.intent, MANAGED_PERSONAL_SESSION_DELETE_INTENT),
         isNull(ledger.organization_id),
         eq(ledger.operation_key, identity.sessionId),
         eq(ledger.resource_key, identity.cloudAgentSessionId)
@@ -215,18 +233,24 @@ export async function confirmManagedPersonalSessionTeardown(
   const acknowledged = await db
     .update(ledger)
     .set({
-      canonical_result: sql`${ledger.canonical_result} || '{"runtimeAcknowledged":true}'::jsonb`,
+      canonical_result: sql`${ledger.canonical_result} || ${JSON.stringify({
+        [SESSION_DELETE_CANONICAL_KEYS.runtimeAcknowledged]: true,
+      })}::jsonb`,
     })
     .where(
       and(
         eq(ledger.kilo_user_id, identity.kiloUserId),
         eq(ledger.domain, 'session'),
-        eq(ledger.intent, 'delete_managed_personal_session'),
+        eq(ledger.intent, MANAGED_PERSONAL_SESSION_DELETE_INTENT),
         isNull(ledger.organization_id),
         eq(ledger.operation_key, identity.sessionId),
         eq(ledger.resource_key, identity.cloudAgentSessionId),
-        sql`${ledger.canonical_result}->'generation' = ${JSON.stringify(identity.generation)}::jsonb`,
-        inArray(ledger.status, ['admitted', 'reconcile_pending', 'completed'])
+        sql`${ledger.canonical_result}->${canonicalResultKeySql(SESSION_DELETE_CANONICAL_KEYS.generation)} = ${JSON.stringify(identity.generation)}::jsonb`,
+        inArray(ledger.status, [
+          OPERATION_STATUS_ADMITTED,
+          OPERATION_STATUS_RECONCILE_PENDING,
+          OPERATION_STATUS_COMPLETED,
+        ])
       )
     )
     .returning({ id: ledger.id });
@@ -244,13 +268,6 @@ type DeletedSessionRow = Pick<
   | 'git_branch'
   | 'created_on_platform'
 >;
-/** One hosted session a committed managed delete still has to tombstone. */
-export type HostedDeleteBinding = {
-  kiloSessionId: string;
-  organizationId: string | null;
-  cloudAgentSessionId: string;
-};
-
 export type PersonalSessionEraseOutcome =
   | { kind: 'not_found' }
   | { kind: 'workspace_conflict' }
@@ -261,23 +278,6 @@ export type PersonalSessionEraseOutcome =
       /** The bindings the committed delete recorded; a retry reads them from the ledger. */
       bindings: HostedDeleteBinding[];
     };
-
-function readHostedBindings(canonical: Record<string, unknown> | null): HostedDeleteBinding[] {
-  const raw = canonical?.hostedBindings;
-  if (!Array.isArray(raw)) return [];
-  return raw.flatMap(value => {
-    if (typeof value !== 'object' || value === null) return [];
-    const { kiloSessionId, organizationId, cloudAgentSessionId } = value as Record<string, unknown>;
-    if (
-      typeof kiloSessionId !== 'string' ||
-      typeof cloudAgentSessionId !== 'string' ||
-      !(organizationId === null || typeof organizationId === 'string')
-    ) {
-      return [];
-    }
-    return [{ kiloSessionId, organizationId: organizationId ?? null, cloudAgentSessionId }];
-  });
-}
 
 export function commitPersonalSessionErase(
   db: WorkerDb,
@@ -301,10 +301,11 @@ export function commitPersonalSessionErase(
       });
       managedIntent = intent;
       if (tree.kind === 'not_found') {
-        if (intent === undefined || intent.status === 'completed') return tree;
+        if (intent === undefined || intent.status === OPERATION_STATUS_COMPLETED) return tree;
         if (
-          intent.canonical_result?.runtimeAcknowledged !== true ||
-          (intent.status !== 'admitted' && intent.status !== 'reconcile_pending')
+          intent.canonical_result?.[SESSION_DELETE_CANONICAL_KEYS.runtimeAcknowledged] !== true ||
+          (intent.status !== OPERATION_STATUS_ADMITTED &&
+            intent.status !== OPERATION_STATUS_RECONCILE_PENDING)
         ) {
           return { kind: 'workspace_conflict' } as const;
         }
@@ -325,9 +326,7 @@ export function commitPersonalSessionErase(
         await tx
           .update(operation_ledgers)
           .set({
-            canonical_result: sql`coalesce(${operation_ledgers.canonical_result}, '{}'::jsonb) || ${JSON.stringify(
-              { eraseCommitted: true, hostedBindings: bindings }
-            )}::jsonb`,
+            canonical_result: mergeHostedDeleteCanonicalResult(intent.canonical_result, bindings),
           })
           .where(eq(operation_ledgers.id, intent.id));
         // Arm the local cleanup worklist; it no longer gates the hosted retry.
@@ -339,8 +338,9 @@ export function commitPersonalSessionErase(
         return { kind: 'deleted', ids: [], rows: [], bindings };
       }
       if (
-        intent?.canonical_result?.runtimeAcknowledged !== true ||
-        (intent.status !== 'admitted' && intent.status !== 'reconcile_pending')
+        intent?.canonical_result?.[SESSION_DELETE_CANONICAL_KEYS.runtimeAcknowledged] !== true ||
+        (intent.status !== OPERATION_STATUS_ADMITTED &&
+          intent.status !== OPERATION_STATUS_RECONCILE_PENDING)
       ) {
         return { kind: 'workspace_conflict' } as const;
       }
@@ -413,12 +413,10 @@ export function commitPersonalSessionErase(
       await tx
         .update(operation_ledgers)
         .set({
-          canonical_result: sql`coalesce(${operation_ledgers.canonical_result}, '{}'::jsonb) || ${JSON.stringify(
-            {
-              eraseCommitted: true,
-              hostedBindings: bindings,
-            }
-          )}::jsonb`,
+          canonical_result: mergeHostedDeleteCanonicalResult(
+            managedIntent.canonical_result,
+            bindings
+          ),
         })
         .where(eq(operation_ledgers.id, managedIntent.id));
     }
@@ -443,19 +441,19 @@ export async function settleManagedPersonalSessionErase(
   const owned = and(
     eq(ledger.kilo_user_id, identity.kiloUserId),
     eq(ledger.domain, 'session'),
-    eq(ledger.intent, 'delete_managed_personal_session'),
+    eq(ledger.intent, MANAGED_PERSONAL_SESSION_DELETE_INTENT),
     isNull(ledger.organization_id),
     eq(ledger.operation_key, identity.sessionId),
     eq(ledger.resource_key, identity.cloudAgentSessionId)
   );
   const completed = await db
     .update(ledger)
-    .set({ status: 'completed', outcome_code: 'ok', settled_at: sql`now()` })
-    .where(and(owned, inArray(ledger.status, ['admitted', 'reconcile_pending'])))
+    .set({ status: OPERATION_STATUS_COMPLETED, outcome_code: 'ok', settled_at: sql`now()` })
+    .where(and(owned, inArray(ledger.status, OPERATION_NON_TERMINAL_STATUSES)))
     .returning({ id: ledger.id });
   if (completed.length > 0) return;
   // A repeated authorized erase after the first settle is a no-op, not a race.
   const [existing] = await db.select({ status: ledger.status }).from(ledger).where(owned).limit(1);
-  if (existing?.status === 'completed') return;
+  if (existing?.status === OPERATION_STATUS_COMPLETED) return;
   throw new SessionDeleteRaceError();
 }

@@ -1,12 +1,15 @@
 import { z } from 'zod';
-import { sessionIdSchema as kiloSessionIdSchema } from '@kilocode/session-ingest-contracts';
+import {
+  runtimeHarnessSchema,
+  sessionIdSchema as kiloSessionIdSchema,
+} from '@kilocode/session-ingest-contracts';
 import {
   CloudAgentFailureCodeSchema,
   CloudAgentFailureReasonSchema,
   CloudAgentFailureResponsibilitySchema,
   CloudAgentFailureStageSchema,
   WorkspaceFailureSubtypeSchema,
-} from './cloud-agent-failure.js';
+} from './cloud-agent-failure';
 
 export const CloudAgentRunStatuses = [
   'queued',
@@ -68,7 +71,7 @@ export const CloudAgentRunContainerSchema = z
     snapshotId: OperationalIdentifierSchema.optional(),
     runtimeBuildId: OperationalIdentifierSchema.optional(),
     startSource: z.enum(['image', 'snapshot']).optional(),
-    runtimeHarness: z.enum(['kilo', 'kilo2']).optional(),
+    runtimeHarness: runtimeHarnessSchema.optional(),
   })
   .strict();
 
@@ -104,7 +107,7 @@ const CloudAgentQueueSessionIdentitySchema = z
     }
   });
 
-const CloudAgentFailedRunDiagnosticSchema = z
+export const CloudAgentFailedRunDiagnosticSchema = z
   .object({
     errorMessageRedacted: z.string().min(1).max(MAX_DIAGNOSTIC_MESSAGE_LENGTH),
     errorExpiresAt: IsoTimestampSchema,

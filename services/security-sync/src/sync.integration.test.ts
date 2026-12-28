@@ -382,7 +382,7 @@ describe('security sync owner lease in PostgreSQL', () => {
         await cleanupRelink(repository, [integration]);
         await client.db
           .update(agent_configs)
-          .set({ config: {}, config_revision: 1, is_enabled: false })
+          .set({ config: {}, config_revision: 1, is_enabled: true })
           .where(scope);
       }
     }
@@ -1073,18 +1073,35 @@ describe('security sync owner lease in PostgreSQL', () => {
     function stubProvider(params: {
       grants: Record<string, number[]>;
       alertsById: Record<number, unknown[]>;
+      alertStatusById?: Record<string, number>;
     }) {
       const fetchStub = vi.fn(async (input: unknown, init?: RequestInit) => {
-        const match = /^https:\/\/api\.github\.com\/repositories\/(\d+)\/dependabot\/alerts\?/.exec(
-          String(input)
-        );
+        const url = String(input);
         const token = new Headers(init?.headers).get('authorization')?.replace('Bearer ', '');
-        const repositoryId = Number(match?.[1]);
         const installationId = token?.replace('token-', '') ?? '';
-        if (!match || !params.grants[installationId]?.includes(repositoryId)) {
-          return new Response('Not Found', { status: 404 });
+        const listMatch =
+          /^https:\/\/api\.github\.com\/repositories\/(\d+)\/dependabot\/alerts\?/.exec(url);
+        if (listMatch) {
+          const repositoryId = Number(listMatch[1]);
+          if (!params.grants[installationId]?.includes(repositoryId)) {
+            return new Response('Not Found', { status: 404 });
+          }
+          return new Response(JSON.stringify(params.alertsById[repositoryId] ?? []), {
+            status: 200,
+          });
         }
-        return new Response(JSON.stringify(params.alertsById[repositoryId] ?? []), { status: 200 });
+        const singleMatch =
+          /^https:\/\/api\.github\.com\/repositories\/(\d+)\/dependabot\/alerts\/(\d+)$/.exec(url);
+        if (singleMatch) {
+          const repositoryId = Number(singleMatch[1]);
+          const alertNumber = singleMatch[2];
+          if (!params.grants[installationId]?.includes(repositoryId)) {
+            return new Response('Not Found', { status: 404 });
+          }
+          const status = params.alertStatusById?.[`${repositoryId}:${alertNumber}`] ?? 404;
+          return new Response(null, { status });
+        }
+        return new Response('Not Found', { status: 404 });
       });
       vi.stubGlobal('fetch', fetchStub);
       return fetchStub;
@@ -1720,6 +1737,139 @@ describe('security sync owner lease in PostgreSQL', () => {
 
         expect(result).toMatchObject({ errors: 0, synced: 0, skipped: 1 });
         expect(await findingsFor(repo)).toEqual([before]);
+      } finally {
+        await cleanupRelink(repo, [integrationId]);
+      }
+    });
+
+    it('renames all non-conflicting findings for a repository ID even when alerts are no longer returned', async () => {
+      const oldName = `acme/provenance-bulk-old-${randomUUID()}`;
+      const newName = `acme/provenance-bulk-new-${randomUUID()}`;
+      const integrationId = await insertSyncIntegration(oldName);
+      try {
+        const installationId = await installationOf(integrationId);
+        await setInstallationRepos(integrationId, [{ id: 1801, full_name: oldName }]);
+        stubProvider({
+          grants: { [installationId]: [1801] },
+          alertsById: {
+            1801: [
+              { ...relinkAlert, number: 1, state: 'fixed', fixed_at: '2026-02-15T00:00:00Z' },
+              { ...relinkAlert, number: 2, state: 'open' },
+            ],
+          },
+        });
+        await syncOwner({ ...syncDeps(), runId: 'provenance-bulk-1' });
+
+        await setInstallationRepos(integrationId, [{ id: 1801, full_name: newName }]);
+        stubProvider({
+          grants: { [installationId]: [1801] },
+          alertsById: {
+            1801: [{ ...relinkAlert, number: 2, state: 'open' }],
+          },
+        });
+        const result = await syncOwner({ ...syncDeps(), runId: 'provenance-bulk-2' });
+
+        expect(result.errors).toBe(0);
+        expect(await findingsFor(oldName)).toHaveLength(0);
+        const renamed = await findingsFor(newName);
+        expect(renamed.map(r => r.source_id).sort()).toEqual(['1', '2']);
+        expect(renamed.find(r => r.source_id === '1')?.dependabot_html_url).toBe(
+          `https://github.com/${newName}/security/dependabot/1`
+        );
+      } finally {
+        await cleanupRelink(oldName, [integrationId]);
+        await cleanupRelink(newName, []);
+      }
+    });
+
+    it('closes missing open findings only when GitHub explicitly returns 410 and leaves 404 and NULL-ID rows open', async () => {
+      const repo = `acme/provenance-withdrawn-${randomUUID()}`;
+      const integrationId = await insertSyncIntegration(repo);
+      try {
+        const installationId = await installationOf(integrationId);
+        await setInstallationRepos(integrationId, [{ id: 1901, full_name: repo }]);
+        stubProvider({
+          grants: { [installationId]: [1901] },
+          alertsById: {
+            1901: [
+              {
+                ...relinkAlert,
+                number: 10,
+                state: 'open',
+                security_advisory: {
+                  ...relinkAlert.security_advisory,
+                  ghsa_id: 'GHSA-1010-1010-1010',
+                },
+              },
+              {
+                ...relinkAlert,
+                number: 11,
+                state: 'open',
+                security_advisory: {
+                  ...relinkAlert.security_advisory,
+                  ghsa_id: 'GHSA-1111-1111-1111',
+                },
+              },
+              {
+                ...relinkAlert,
+                number: 12,
+                state: 'open',
+                security_advisory: {
+                  ...relinkAlert.security_advisory,
+                  ghsa_id: 'GHSA-1212-1212-1212',
+                },
+              },
+            ],
+          },
+        });
+        await syncOwner({ ...syncDeps(), runId: 'provenance-withdrawn-1' });
+
+        // Strip provider_repository_id from alert #12 to simulate an unadopted legacy row.
+        await client.db
+          .update(security_findings)
+          .set({ provider_repository_id: null })
+          .where(
+            and(
+              eq(security_findings.repo_full_name, repo),
+              eq(security_findings.owned_by_user_id, testUserId),
+              eq(security_findings.source_id, '12')
+            )
+          );
+
+        // Next sync omits all three from the list; #10 returns 410, #11 returns 404, #12 has NULL repo ID.
+        const fetchStub = stubProvider({
+          grants: { [installationId]: [1901] },
+          alertsById: { 1901: [] },
+          alertStatusById: { '1901:10': 410, '1901:11': 404, '1901:12': 410 },
+        });
+        const result = await syncOwner({ ...syncDeps(), runId: 'provenance-withdrawn-2' });
+
+        expect(result.errors).toBe(0);
+        const rows = await findingsFor(repo);
+        const bySourceId = new Map(rows.map(r => [r.source_id, r]));
+        expect(bySourceId.get('10')).toMatchObject({
+          status: 'ignored',
+          ignored_reason: 'withdrawn',
+          ignored_by: 'dependabot:withdrawn',
+        });
+        expect(bySourceId.get('11')).toMatchObject({
+          status: 'open',
+          ignored_reason: null,
+        });
+        expect(bySourceId.get('12')).toMatchObject({
+          status: 'open',
+          provider_repository_id: null,
+        });
+        const probedUrls = fetchStub.mock.calls.map(([url]) => String(url));
+        expect(probedUrls).toContain(
+          'https://api.github.com/repositories/1901/dependabot/alerts/10'
+        );
+        expect(probedUrls).toContain(
+          'https://api.github.com/repositories/1901/dependabot/alerts/11'
+        );
+        expect(probedUrls).not.toContain(
+          'https://api.github.com/repositories/1901/dependabot/alerts/12'
+        );
       } finally {
         await cleanupRelink(repo, [integrationId]);
       }

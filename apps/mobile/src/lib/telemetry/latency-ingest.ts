@@ -1,15 +1,8 @@
+import { LATENCY_INGEST_PATH } from '@kilocode/app-shared/observability';
 import { latencyIngestAccessToken } from '@/lib/auth/uts-api';
 import { LATENCY_INGEST_URL } from '@/lib/config';
 import { buildClientMetadataHeaders } from '@/lib/client-metadata';
 import { type LatencyBatch } from '@/lib/telemetry/request-latency';
-
-/**
- * Path the latency-ingest worker answers on. The worker 404s every other
- * pathname, so this must match `services/latency-ingest/src/ingest.ts:67`
- * (`url.pathname !== '/v1/latency'`). The configured value stays the service
- * base URL.
- */
-const LATENCY_INGEST_PATH = '/v1/latency';
 
 /**
  * Resolve the ingest worker URL from the configured service base URL. A base

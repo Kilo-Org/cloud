@@ -212,6 +212,61 @@ describe('classifyCodeReviewPublication', () => {
   });
 });
 
+describe('council verdict block stripping', () => {
+  it('strips council verdict blocks in linear time with many unclosed start markers', () => {
+    const body = [
+      KILO_REVIEW_MARKER,
+      '## Code Review Summary',
+      '',
+      COUNCIL_VERDICT_BLOCK_START.repeat(20_000),
+      'trailing summary',
+    ].join('\n');
+
+    const startedAt = performance.now();
+    const status = classifyCodeReviewPublication({
+      kind: 'summary',
+      summaryBody: body,
+      previousSummaryBody: '<!-- kilo-review -->\n## Code Review Summary\n\nOther',
+      previousSummaryObserved: true,
+    });
+    const elapsedMs = performance.now() - startedAt;
+
+    expect(status).toBe('published');
+    expect(elapsedMs).toBeLessThan(1000);
+  });
+
+  it('preserves unmatched start markers instead of stripping them', () => {
+    const baseSummary = `${KILO_REVIEW_MARKER}\n## Code Review Summary`;
+    expect(
+      classifyCodeReviewPublication({
+        kind: 'summary',
+        summaryBody: `${baseSummary}\n${COUNCIL_VERDICT_BLOCK_START}`,
+        previousSummaryBody: baseSummary,
+        previousSummaryObserved: true,
+      })
+    ).toBe('published');
+  });
+
+  it('removes complete pairs even when multiple start markers precede one end', () => {
+    const baseSummary = `${KILO_REVIEW_MARKER}\n## Code Review Summary`;
+    expect(
+      classifyCodeReviewPublication({
+        kind: 'summary',
+        summaryBody: [
+          baseSummary,
+          COUNCIL_VERDICT_BLOCK_START,
+          'first',
+          COUNCIL_VERDICT_BLOCK_START,
+          'second',
+          COUNCIL_VERDICT_BLOCK_END,
+        ].join('\n'),
+        previousSummaryBody: baseSummary,
+        previousSummaryObserved: true,
+      })
+    ).toBe('unchanged');
+  });
+});
+
 describe('verifyGitLabReviewSummaryPublication', () => {
   const failureNotice = [
     KILO_REVIEW_MARKER,

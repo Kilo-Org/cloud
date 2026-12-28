@@ -20,6 +20,8 @@ export const sandboxTerminalIdSchema = z.uuid();
 export const SANDBOX_TERMINAL_LIMITS = {
   /** Live terminals one sandbox runs at once. */
   maxLive: 4,
+  /** Exited terminals kept so a detached client can still read the exit; the oldest goes first. */
+  maxExited: 16,
   /** A terminal is closed this long after it starts, attached or not. */
   maxLifetimeMs: 24 * 60 * 60_000,
   /** A terminal with no client attached is closed after this long. */
@@ -37,7 +39,13 @@ export const SANDBOX_TERMINAL_LIMITS = {
 /** Terminal I/O within this window counts as sandbox activity for the idle timeout. */
 export const SANDBOX_TERMINAL_ACTIVITY_WINDOW_MS = 30_000;
 
-/** Close codes a terminal client acts on. Any close without an `exit` message may reconnect. */
+/**
+ * Close codes a terminal client acts on. Any close without an `exit` message may
+ * reconnect. This mirrors the canonical `TERMINAL_CLOSE_CODES` in
+ * `@kilocode/app-shared/control-plane`; the isolated wrapper build cannot
+ * resolve workspace packages, so `terminal-contract.parity.test.ts` holds the
+ * two definitions equal.
+ */
 export const SANDBOX_TERMINAL_CLOSE = {
   /** The shell exited; an `exit` message came first. Do not reconnect. */
   exited: 1000,

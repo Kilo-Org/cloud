@@ -1,5 +1,4 @@
 import { Hono, type Context } from 'hono';
-import { z } from 'zod';
 import type { HonoContext } from '../index';
 import { logger } from '../util/logger';
 import { resError, resSuccess, verifyCallbackToken } from '@kilocode/worker-utils';
@@ -8,10 +7,14 @@ import {
   callerLabel,
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
-import { CloudAgentCallbackFailureSchema } from '@kilocode/worker-utils/cloud-agent-failure';
+import {
+  ExecutionCallbackPayloadSchema,
+  type ExecutionCallbackPayload,
+} from '@kilocode/worker-utils/cloud-agent-failure';
 import { expectedSecret, secretsSource, secretUnavailableResponse } from '../secrets';
 import { executionCallbackStsCheck } from '../util/callback-sts';
 import { CALLBACK_CAPABILITY_HEADER, presentedCapabilityHash } from '../util/callback-capability';
+import { getTriggerDOStubForTrigger } from '../util/trigger-do';
 
 const CALLBACK_TOKEN_HEADER = 'X-Callback-Token';
 
@@ -69,9 +72,7 @@ async function capabilityCheck(
   resource: CallbackResource
 ): Promise<Response | null> {
   const presentedHash = await presentedCapabilityHash(c.req.header(CALLBACK_CAPABILITY_HEADER));
-  const stub = c.env.TRIGGER_DO.get(
-    c.env.TRIGGER_DO.idFromName(`${resource.namespace}/${resource.triggerId}`)
-  );
+  const stub = getTriggerDOStubForTrigger(c.env, resource.namespace, resource.triggerId);
   const live =
     presentedHash !== null &&
     (await stub.hasLiveCallbackCapability(resource.requestId, presentedHash));
@@ -124,17 +125,6 @@ async function authenticate(
 
 const callbacks = new Hono<HonoContext>();
 
-const ExecutionCallbackPayloadSchema = z.object({
-  sessionId: z.string(),
-  cloudAgentSessionId: z.string(),
-  executionId: z.string(),
-  status: z.enum(['completed', 'failed', 'interrupted']),
-  errorMessage: z.string().optional(),
-  failure: CloudAgentCallbackFailureSchema,
-  lastSeenBranch: z.string().optional(),
-  kiloSessionId: z.string().optional(),
-});
-
 callbacks.post('/execution', async c => {
   const namespace = c.req.header('x-webhook-namespace');
   const triggerId = c.req.header('x-webhook-trigger-id');
@@ -152,7 +142,7 @@ callbacks.post('/execution', async c => {
   const auth = await authenticate(c, { namespace, triggerId, requestId });
   if (auth !== null && auth !== 'sts') return auth;
 
-  let payload: z.infer<typeof ExecutionCallbackPayloadSchema>;
+  let payload: ExecutionCallbackPayload;
   try {
     payload = ExecutionCallbackPayloadSchema.parse(await c.req.json());
   } catch (error) {
@@ -160,9 +150,7 @@ callbacks.post('/execution', async c => {
     return c.json(resError('Invalid callback payload'), 400);
   }
 
-  const doKey = `${namespace}/${triggerId}`;
-  const doId = c.env.TRIGGER_DO.idFromName(doKey);
-  const stub = c.env.TRIGGER_DO.get(doId);
+  const stub = getTriggerDOStubForTrigger(c.env, namespace, triggerId);
 
   const outcome = await stub.settleExecutionCallback(
     requestId,

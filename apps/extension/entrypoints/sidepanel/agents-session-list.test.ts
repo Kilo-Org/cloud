@@ -237,13 +237,16 @@ describe('isTerminalAuthError()', () => {
 });
 
 describe('activeSessionsRefetchInterval()', () => {
-  it('polls only while active', () => {
+  it('polls only while active and stops while connected and healthy', () => {
     expect(activeSessionsRefetchInterval({ connected: true, error: null, isActive: false })).toBe(
       false
     );
     expect(activeSessionsRefetchInterval({ connected: true, error: null, isActive: true })).toBe(
-      30_000
+      false
     );
+    expect(
+      activeSessionsRefetchInterval({ connected: true, error: undefined, isActive: true })
+    ).toBe(false);
     expect(activeSessionsRefetchInterval({ connected: false, error: null, isActive: true })).toBe(
       10_000
     );

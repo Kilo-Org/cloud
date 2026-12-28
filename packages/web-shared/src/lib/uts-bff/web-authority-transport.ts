@@ -24,7 +24,10 @@ export async function readBoundedAuthorityJson(
   maxBytes = MAX_AUTHORITY_RESPONSE_BYTES
 ): Promise<unknown> {
   const declared = Number(response.headers?.get?.('content-length') ?? '');
-  if (Number.isFinite(declared) && declared > maxBytes) return null;
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    void response.body?.cancel().catch(() => undefined);
+    return null;
+  }
   const reader = response.body?.getReader?.();
   if (!reader) return response.json().catch(() => null);
   const chunks: Uint8Array[] = [];

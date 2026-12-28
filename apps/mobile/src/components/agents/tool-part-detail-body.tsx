@@ -22,9 +22,12 @@ import {
   WebSearchToolCardBody,
   WriteToolCardBody,
 } from './tool-cards';
+import { type ResultRowsModel } from './tool-list-model';
+import { resolveToolPresentationKind } from './tool-presentation';
 
-function renderToolBody(part: ToolPart): React.ReactNode {
-  switch (part.tool) {
+function renderToolBody(part: ToolPart, resultModel?: ResultRowsModel): React.ReactNode {
+  const kind = resolveToolPresentationKind(part.tool);
+  switch (kind) {
     case 'read': {
       return <ReadToolCardBody part={part} />;
     }
@@ -38,25 +41,21 @@ function renderToolBody(part: ToolPart): React.ReactNode {
       return <BashToolCardBody part={part} />;
     }
     case 'glob': {
-      return <GlobToolCardBody part={part} />;
+      return <GlobToolCardBody part={part} resultModel={resultModel} />;
     }
     case 'grep': {
-      return <GrepToolCardBody part={part} />;
+      return <GrepToolCardBody part={part} resultModel={resultModel} />;
     }
-    case 'websearch':
-    case 'codesearch':
-    case 'webfetch': {
+    case 'websearch': {
       return <WebSearchToolCardBody part={part} />;
     }
     case 'list': {
-      return <ListToolCardBody part={part} />;
+      return <ListToolCardBody part={part} resultModel={resultModel} />;
     }
-    case 'patch':
-    case 'apply_patch': {
+    case 'patch': {
       return <PatchToolCardBody part={part} />;
     }
-    case 'todoread':
-    case 'todowrite': {
+    case 'todo': {
       return <TodoToolCardBody part={part} />;
     }
     case 'task': {
@@ -65,7 +64,12 @@ function renderToolBody(part: ToolPart): React.ReactNode {
     case 'suggest': {
       return <SuggestToolCardBody part={part} />;
     }
+    case 'generic': {
+      return <GenericToolCardBody part={part} />;
+    }
     default: {
+      const exhaustive: never = kind;
+      void exhaustive;
       return <GenericToolCardBody part={part} />;
     }
   }
@@ -73,9 +77,15 @@ function renderToolBody(part: ToolPart): React.ReactNode {
 
 export function ToolPartDetailBody({
   part,
+  resultModel,
   imageFailed,
   onImageError,
-}: Readonly<{ part: ToolPart; imageFailed?: boolean; onImageError?: (uri: string) => void }>) {
+}: Readonly<{
+  part: ToolPart;
+  resultModel?: ResultRowsModel;
+  imageFailed?: boolean;
+  onImageError?: (uri: string) => void;
+}>) {
   const { t } = useTranslation();
   const status = part.state.status;
 
@@ -95,7 +105,7 @@ export function ToolPartDetailBody({
         />
       ) : null}
       {getToolFileAttachments(part).length > 0 ? <ToolCardFileAttachments part={part} /> : null}
-      {renderToolBody(part)}
+      {renderToolBody(part, resultModel)}
     </View>
   );
 }

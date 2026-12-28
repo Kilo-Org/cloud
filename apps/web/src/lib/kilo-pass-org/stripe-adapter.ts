@@ -10,7 +10,11 @@ import {
   KiloPassOrgProcessingCondition,
   KiloPassOrgPurchaseChannel,
 } from '@kilocode/db/schema-types';
-import type { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import type {
+  KiloPassCadence,
+  KiloPassTier,
+  KiloPassTierValue,
+} from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import {
@@ -27,6 +31,7 @@ import {
   type KiloPassInvoiceCreatedStripe,
 } from '@/lib/service-fees/invoice-created';
 import { createServiceFeeStores } from '@kilocode/web-shared/lib/service-fees/drizzle-store';
+import { SERVICE_FEE_FAILURE_INVOICE_NOT_DRAFT } from '@kilocode/web-shared/lib/service-fees/constants';
 import { getEffectiveOrganizationServiceFeeExemption } from '@kilocode/web-shared/lib/service-fees/organization-exemptions';
 import {
   reportChargeAttempted,
@@ -78,9 +83,16 @@ import {
   createParentSupplement,
   createPendingAgreement,
   endAgreementAfterPassItemRemoved,
+  scheduleOrganizationPassCapacity,
   suspendAgreementForPaymentReview,
 } from './service';
-import { getActiveKiloPassSeatSubscription } from './seat-subscription';
+import {
+  findPaidSeatItem,
+  getActiveKiloPassSeatSubscription,
+  paidSeatItem,
+  periodForItem,
+  seatPurchaseSnapshot,
+} from './seat-subscription';
 import {
   activeAndFuturePhases,
   classifyCancellationSchedule,
@@ -104,30 +116,15 @@ import {
   ORGANIZATION_KILO_PASS_METADATA_TYPE,
 } from '@kilocode/web-shared/lib/kilo-pass-org/stripe-metadata';
 import { monthlyWindowContaining, type IssuanceWindow } from './calculations';
+import { failureCodeFromUnknown } from '@kilocode/web-shared/lib/service-fees/values';
 
 export {
   getOrganizationKiloPassMetadata,
   ORGANIZATION_KILO_PASS_METADATA_TYPE,
 } from '@kilocode/web-shared/lib/kilo-pass-org/stripe-metadata';
 
-function intervalToCadence(
-  interval: Stripe.Price.Recurring.Interval | undefined
-): 'monthly' | 'yearly' {
-  if (interval === 'year') return 'yearly';
-  return 'monthly';
-}
-
 function subscriptionMetadata(subscription: Stripe.Subscription) {
   return getOrganizationKiloPassMetadata(subscription.metadata);
-}
-
-function periodForItem(item: Stripe.SubscriptionItem) {
-  if (!item.current_period_start || !item.current_period_end)
-    throw new Error(`Organization Kilo Pass item ${item.id} has no billing period`);
-  return {
-    start: new Date(item.current_period_start * 1000),
-    end: new Date(item.current_period_end * 1000),
-  };
 }
 
 function isPendingProviderItemId(itemId: string | null | undefined): boolean {
@@ -156,6 +153,8 @@ function isCandidateOrganizationPassItem(item: Stripe.SubscriptionItem): boolean
  * Order: persisted provider item id, known Kilo Pass Price id, then metadata.
  * Seat and service-fee items are never candidates. The fee must not change
  * which item, period, quantity, or capacity this returns.
+ * Subscription metadata outlives a removed pass item, so it picks the sole
+ * remaining add-on only while no concrete item was ever bound.
  */
 export function resolveOrganizationKiloPassSubscriptionItem(input: {
   subscription: Stripe.Subscription;
@@ -163,7 +162,8 @@ export function resolveOrganizationKiloPassSubscriptionItem(input: {
 }): Stripe.SubscriptionItem | undefined {
   const items = input.subscription.items.data;
   const boundId = input.boundProviderItemId;
-  if (boundId && !isPendingProviderItemId(boundId)) {
+  const hasConcreteBinding = Boolean(boundId) && !isPendingProviderItemId(boundId);
+  if (hasConcreteBinding) {
     const bound = items.find(item => item.id === boundId && isCandidateOrganizationPassItem(item));
     if (bound) return bound;
   }
@@ -180,6 +180,7 @@ export function resolveOrganizationKiloPassSubscriptionItem(input: {
       getOrganizationKiloPassMetadata(item.metadata) !== null
   );
   if (byItemMetadata) return byItemMetadata;
+  if (hasConcreteBinding) return undefined;
 
   if (!getOrganizationKiloPassMetadata(input.subscription.metadata)) return undefined;
   const metadataCandidates = items.filter(isCandidateOrganizationPassItem);
@@ -196,12 +197,6 @@ function organizationPassItem(
     boundProviderItemId,
   });
   if (!item) throw new Error(`Subscription ${subscription.id} has no Kilo Pass organization item`);
-  return item;
-}
-
-function paidSeatItem(subscription: Stripe.Subscription) {
-  const item = subscription.items.data.find(isSeatLineItem);
-  if (!item) throw new Error(`Subscription ${subscription.id} has no seat item`);
   return item;
 }
 
@@ -279,8 +274,6 @@ export async function attachOrganizationKiloPassServiceFeeToDraftInvoice(
   });
 }
 
-const SERVICE_FEE_FAILURE_INVOICE_NOT_DRAFT = 'invoice_not_draft' as const;
-
 export type OrganizationKiloPassSeatCapacityStripe = InvoiceLineItemListClient & {
   invoices: InvoiceLineItemListClient['invoices'] & {
     createPreview(
@@ -349,6 +342,198 @@ function emptyPreparedSeatCapacityFee(
   };
 }
 
+type OrganizationKiloPassServiceFeePreviewItem =
+  | { id: string; quantity: number }
+  | { price: string; quantity: number };
+
+async function prepareOrganizationKiloPassServiceFee(input: {
+  subscription: Stripe.Subscription;
+  assessmentKey: string;
+  organizationId: string;
+  kiloUserId: string;
+  previewItems: OrganizationKiloPassServiceFeePreviewItem[];
+  prorationDate?: number;
+  now: Date;
+  base: Pick<
+    PreparedOrganizationKiloPassSeatCapacityFee,
+    'prorationDate' | 'organizationPassItemId'
+  >;
+  stripe?: OrganizationKiloPassSeatCapacityStripe;
+  store?: ServiceFeeAssessmentStore;
+  deps?: OrganizationKiloPassSeatCapacityFeeDependencies;
+  unavailableStoreMessage: string;
+  existingIncludesCommercialMetadata: boolean;
+  errorIncludesAssessmentMetadata: boolean;
+}): Promise<PreparedOrganizationKiloPassSeatCapacityFee> {
+  const deps = input.deps ?? {};
+  const stripeClient = input.stripe ?? (await defaultSeatCapacityStripe());
+  const createdStores = input.store === undefined ? createServiceFeeStores() : undefined;
+  const store = input.store ?? createdStores?.assessments;
+  if (store === undefined) {
+    throw new Error(input.unavailableStoreMessage);
+  }
+
+  const { assessmentKey, organizationId, kiloUserId, subscription, now, base } = input;
+  const customer = customerIdFromReference(subscription.customer);
+  const stripeIds: ServiceFeeStripeIds = { stripeCustomerId: customer };
+  const commercialMetadata = buildServiceFeeCommercialMetadata({
+    assessmentKey,
+    flow: 'organization_kilo_pass',
+    organizationId,
+  });
+  const withoutAttachment = (
+    assessment: ServiceFeeAssessmentRecord | null,
+    expectedFeeMinor: number
+  ): PreparedOrganizationKiloPassSeatCapacityFee => ({
+    ...base,
+    shouldAttach: false,
+    assessmentKey,
+    assessment,
+    feeInvoiceItem: null,
+    expectedFeeMinor,
+    commercialMetadata,
+  });
+
+  try {
+    const existing = await store.findByAssessmentKey(assessmentKey);
+    if (existing && (existing.outcome === 'charged' || existing.outcome === 'missed')) {
+      return {
+        ...withoutAttachment(existing, existing.expectedFeeMinor),
+        commercialMetadata: input.existingIncludesCommercialMetadata ? commercialMetadata : null,
+      };
+    }
+
+    const preview = await stripeClient.invoices.createPreview({
+      customer: customer ?? undefined,
+      subscription: subscription.id,
+      subscription_details: {
+        items: input.previewItems,
+        proration_behavior: 'always_invoice',
+        ...(input.prorationDate !== undefined ? { proration_date: input.prorationDate } : {}),
+      },
+      expand: ['lines.data'],
+    });
+    const lines =
+      preview.lines?.has_more && preview.id
+        ? await listAllInvoiceLineItems({
+            invoice: { id: preview.id, lines: preview.lines },
+            stripe: stripeClient,
+          })
+        : (preview.lines?.data ?? []);
+    const eligibleSubtotalMinor = sumEligibleKiloPassSubtotalMinor({
+      lines,
+      currency: preview.currency || SERVICE_FEE_SUPPORTED_CURRENCY,
+      subscription,
+    });
+    const findEffectiveExemption =
+      deps.findEffectiveExemption ??
+      (createdStores
+        ? async (organizationId, at) =>
+            getEffectiveOrganizationServiceFeeExemption({
+              store: createdStores.exemptions,
+              organizationId,
+              at,
+            })
+        : undefined);
+    const decision = await prepareServiceFeeAssessmentDecision(
+      {
+        assessmentKey,
+        flow: 'organization_kilo_pass',
+        currency: preview.currency || SERVICE_FEE_SUPPORTED_CURRENCY,
+        eligibilityCreatedAt: now,
+        eligibleSubtotalMinor,
+        kiloUserId,
+        organizationId,
+        stripeCustomerId: customer ?? undefined,
+      },
+      { findEffectiveExemption }
+    );
+    const record = await upsertServiceFeeAssessment({
+      store,
+      decision,
+      stripeIds,
+      now,
+    });
+    if (record.outcome !== 'pending') {
+      return withoutAttachment(record, record.expectedFeeMinor);
+    }
+
+    const resolveTax = deps.resolveTaxInput ?? resolveServiceFeeTaxInput;
+    let taxInput: ServiceFeeTaxInput;
+    try {
+      taxInput = await resolveTax({
+        principal: taxPrincipalFromLines(lines, subscription),
+        stripe: stripeClient.prices ? { prices: stripeClient.prices } : undefined,
+      });
+    } catch {
+      const missed = await persistSeatCapacityMissed({
+        store,
+        assessmentKey,
+        stripeIds,
+        livemode: subscription.livemode,
+        failureCode: SERVICE_FEE_FAILURE_APPLICATION,
+        record,
+        deps,
+        now,
+      });
+      return withoutAttachment(missed.assessment, record.expectedFeeMinor);
+    }
+    if (!customer) {
+      const missed = await persistSeatCapacityMissed({
+        store,
+        assessmentKey,
+        stripeIds,
+        livemode: subscription.livemode,
+        failureCode: SERVICE_FEE_FAILURE_APPLICATION,
+        record,
+        deps,
+        now,
+      });
+      return withoutAttachment(missed.assessment, record.expectedFeeMinor);
+    }
+
+    const feeInvoiceItem = buildAutoTopUpServiceFeeInvoiceItem({
+      assessmentKey,
+      invoiceId: 'pending',
+      customerId: customer,
+      feeMinor: decision.expectedFeeMinor,
+      taxInput,
+    });
+    const { invoice: _pendingInvoice, ...feeInvoiceItemWithoutInvoice } = feeInvoiceItem;
+    return {
+      ...base,
+      shouldAttach: true,
+      assessmentKey,
+      assessment: record,
+      feeInvoiceItem: feeInvoiceItemWithoutInvoice,
+      expectedFeeMinor: decision.expectedFeeMinor,
+      commercialMetadata,
+    };
+  } catch (error) {
+    await alertSeatCapacitySafely({
+      assessmentKey,
+      flow: 'organization_kilo_pass',
+      kiloUserId,
+      organizationId,
+      livemode: subscription.livemode,
+      eligibleSubtotalMinor: 0,
+      expectedFeeMinor: 0,
+      failureCode: failureCodeFromUnknown(error, SERVICE_FEE_FAILURE_APPLICATION),
+      deps,
+      now,
+    });
+    return {
+      ...base,
+      shouldAttach: false,
+      assessmentKey: input.errorIncludesAssessmentMetadata ? assessmentKey : null,
+      assessment: null,
+      feeInvoiceItem: null,
+      expectedFeeMinor: 0,
+      commercialMetadata: input.errorIncludesAssessmentMetadata ? commercialMetadata : null,
+    };
+  }
+}
+
 /**
  * Preview a seat+pass quantity increase and persist the fee decision before
  * `handleUpdateSeatCount` takes the advisory lock. Seat-only, decreases,
@@ -388,190 +573,30 @@ export async function prepareOrganizationKiloPassSeatCapacityFee(input: {
     return empty;
   }
 
-  const stripeClient = input.stripe ?? (await defaultSeatCapacityStripe());
-  const createdStores = input.store === undefined ? createServiceFeeStores() : undefined;
-  const store = input.store ?? createdStores?.assessments;
-  if (store === undefined) {
-    throw new Error('organization Kilo Pass seat-capacity service-fee store is unavailable');
-  }
-
-  const assessmentKey = createSeatCapacityServiceFeeAssessmentKey({
-    subscriptionId: input.subscription.id,
-    prorationDate: input.prorationDate,
-    paidSeatQuantity: input.paidSeatQuantity,
-  });
-  const customer = customerIdFromReference(input.subscription.customer);
-  const stripeIds: ServiceFeeStripeIds = { stripeCustomerId: customer };
-
-  try {
-    const existing = await store.findByAssessmentKey(assessmentKey);
-    if (existing && (existing.outcome === 'charged' || existing.outcome === 'missed')) {
-      return {
-        ...empty,
-        assessmentKey,
-        assessment: existing,
-        expectedFeeMinor: existing.expectedFeeMinor,
-      };
-    }
-
-    const preview = await stripeClient.invoices.createPreview({
-      customer: customer ?? undefined,
-      subscription: input.subscription.id,
-      subscription_details: {
-        items: [
-          { id: input.paidSeatItemId, quantity: input.paidSeatQuantity },
-          { id: organizationPassItem.id, quantity: input.paidSeatQuantity },
-        ],
-        proration_behavior: 'always_invoice',
-        proration_date: input.prorationDate,
-      },
-      expand: ['lines.data'],
-    });
-    const lines =
-      preview.lines?.has_more && preview.id
-        ? await listAllInvoiceLineItems({
-            invoice: { id: preview.id, lines: preview.lines },
-            stripe: stripeClient,
-          })
-        : (preview.lines?.data ?? []);
-    const eligibleSubtotalMinor = sumEligibleKiloPassSubtotalMinor({
-      lines,
-      currency: preview.currency || SERVICE_FEE_SUPPORTED_CURRENCY,
-      subscription: input.subscription,
-    });
-    const findEffectiveExemption =
-      deps.findEffectiveExemption ??
-      (createdStores
-        ? async (organizationId, at) =>
-            getEffectiveOrganizationServiceFeeExemption({
-              store: createdStores.exemptions,
-              organizationId,
-              at,
-            })
-        : undefined);
-    const decision = await prepareServiceFeeAssessmentDecision(
-      {
-        assessmentKey,
-        flow: 'organization_kilo_pass',
-        currency: preview.currency || SERVICE_FEE_SUPPORTED_CURRENCY,
-        eligibilityCreatedAt: now,
-        eligibleSubtotalMinor,
-        kiloUserId: metadata.kiloUserId,
-        organizationId: metadata.organizationId,
-        stripeCustomerId: customer ?? undefined,
-      },
-      { findEffectiveExemption }
-    );
-    const commercialMetadata = buildServiceFeeCommercialMetadata({
-      assessmentKey,
-      flow: decision.flow,
-      organizationId: metadata.organizationId,
-    });
-
-    const record = await upsertServiceFeeAssessment({
-      store,
-      decision,
-      stripeIds,
-      now,
-    });
-    if (record.outcome !== 'pending') {
-      return {
-        prorationDate: input.prorationDate,
-        organizationPassItemId: organizationPassItem.id,
-        shouldAttach: false,
-        assessmentKey,
-        assessment: record,
-        feeInvoiceItem: null,
-        expectedFeeMinor: record.expectedFeeMinor,
-        commercialMetadata,
-      };
-    }
-
-    const resolveTax = deps.resolveTaxInput ?? resolveServiceFeeTaxInput;
-    let taxInput: ServiceFeeTaxInput;
-    try {
-      taxInput = await resolveTax({
-        principal: taxPrincipalFromLines(lines, input.subscription),
-        stripe: stripeClient.prices ? { prices: stripeClient.prices } : undefined,
-      });
-    } catch {
-      const missed = await persistSeatCapacityMissed({
-        store,
-        assessmentKey,
-        stripeIds,
-        livemode: input.subscription.livemode,
-        failureCode: SERVICE_FEE_FAILURE_APPLICATION,
-        record,
-        deps,
-        now,
-      });
-      return {
-        prorationDate: input.prorationDate,
-        organizationPassItemId: organizationPassItem.id,
-        shouldAttach: false,
-        assessmentKey,
-        assessment: missed.assessment,
-        feeInvoiceItem: null,
-        expectedFeeMinor: record.expectedFeeMinor,
-        commercialMetadata,
-      };
-    }
-    if (!customer) {
-      const missed = await persistSeatCapacityMissed({
-        store,
-        assessmentKey,
-        stripeIds,
-        livemode: input.subscription.livemode,
-        failureCode: SERVICE_FEE_FAILURE_APPLICATION,
-        record,
-        deps,
-        now,
-      });
-      return {
-        prorationDate: input.prorationDate,
-        organizationPassItemId: organizationPassItem.id,
-        shouldAttach: false,
-        assessmentKey,
-        assessment: missed.assessment,
-        feeInvoiceItem: null,
-        expectedFeeMinor: record.expectedFeeMinor,
-        commercialMetadata,
-      };
-    }
-
-    const feeInvoiceItem = buildAutoTopUpServiceFeeInvoiceItem({
-      assessmentKey,
-      invoiceId: 'pending',
-      customerId: customer,
-      feeMinor: decision.expectedFeeMinor,
-      taxInput,
-    });
-    const { invoice: _pendingInvoice, ...feeInvoiceItemWithoutInvoice } = feeInvoiceItem;
-    return {
+  return prepareOrganizationKiloPassServiceFee({
+    subscription: input.subscription,
+    assessmentKey: createSeatCapacityServiceFeeAssessmentKey({
+      subscriptionId: input.subscription.id,
       prorationDate: input.prorationDate,
-      organizationPassItemId: organizationPassItem.id,
-      shouldAttach: true,
-      assessmentKey,
-      assessment: record,
-      feeInvoiceItem: feeInvoiceItemWithoutInvoice,
-      expectedFeeMinor: decision.expectedFeeMinor,
-      commercialMetadata,
-    };
-  } catch (error) {
-    await alertSeatCapacitySafely({
-      assessmentKey,
-      flow: 'organization_kilo_pass',
-      kiloUserId: metadata.kiloUserId,
-      organizationId: metadata.organizationId,
-      livemode: input.subscription.livemode,
-      eligibleSubtotalMinor: 0,
-      expectedFeeMinor: 0,
-      failureCode: failureCodeFromUnknown(error, SERVICE_FEE_FAILURE_APPLICATION),
-      deps,
-      now,
-    });
-    return empty;
-  }
+      paidSeatQuantity: input.paidSeatQuantity,
+    }),
+    organizationId: metadata.organizationId,
+    kiloUserId: metadata.kiloUserId,
+    previewItems: [
+      { id: input.paidSeatItemId, quantity: input.paidSeatQuantity },
+      { id: organizationPassItem.id, quantity: input.paidSeatQuantity },
+    ],
+    prorationDate: input.prorationDate,
+    now,
+    base: empty,
+    stripe: input.stripe,
+    store: input.store,
+    deps: input.deps,
+    unavailableStoreMessage:
+      'organization Kilo Pass seat-capacity service-fee store is unavailable',
+    existingIncludesCommercialMetadata: false,
+    errorIncludesAssessmentMetadata: false,
+  });
 }
 
 /**
@@ -873,13 +898,6 @@ async function alertSeatCapacitySafely(params: {
   }
 }
 
-function failureCodeFromUnknown(error: unknown, fallback: string): string {
-  if (error instanceof Error && /^[a-z][a-z0-9_]{0,99}$/.test(error.message)) {
-    return error.message;
-  }
-  return fallback;
-}
-
 function hasCreatePreview(
   stripeClient: KiloPassInvoiceCreatedStripe | undefined
 ): stripeClient is OrganizationKiloPassSeatCapacityStripe {
@@ -906,190 +924,27 @@ export async function prepareOrganizationKiloPassCheckoutFee(input: {
   const empty = emptyPreparedSeatCapacityFee(Math.floor(Date.now() / 1000));
   const deps = input.deps ?? {};
   const now = deps.now ?? new Date();
-  const stripeClient = input.stripe ?? (await defaultSeatCapacityStripe());
-  const createdStores = input.store === undefined ? createServiceFeeStores() : undefined;
-  const store = input.store ?? createdStores?.assessments;
-  if (store === undefined) {
-    throw new Error('organization Kilo Pass checkout service-fee store is unavailable');
-  }
-
-  const customer = customerIdFromReference(input.subscription.customer);
-  const stripeIds: ServiceFeeStripeIds = { stripeCustomerId: customer };
-  const commercialMetadata = buildServiceFeeCommercialMetadata({
+  return prepareOrganizationKiloPassServiceFee({
+    subscription: input.subscription,
     assessmentKey: input.assessmentKey,
-    flow: 'organization_kilo_pass',
     organizationId: input.organizationId,
+    kiloUserId: input.kiloUserId,
+    previewItems: [
+      ...input.subscription.items.data.map(item => ({
+        id: item.id,
+        quantity: item.quantity ?? 1,
+      })),
+      { price: input.priceId, quantity: input.quantity },
+    ],
+    now,
+    base: empty,
+    stripe: input.stripe,
+    store: input.store,
+    deps: input.deps,
+    unavailableStoreMessage: 'organization Kilo Pass checkout service-fee store is unavailable',
+    existingIncludesCommercialMetadata: true,
+    errorIncludesAssessmentMetadata: true,
   });
-
-  try {
-    const existing = await store.findByAssessmentKey(input.assessmentKey);
-    if (existing && (existing.outcome === 'charged' || existing.outcome === 'missed')) {
-      return {
-        ...empty,
-        assessmentKey: input.assessmentKey,
-        assessment: existing,
-        expectedFeeMinor: existing.expectedFeeMinor,
-        commercialMetadata,
-      };
-    }
-
-    const preview = await stripeClient.invoices.createPreview({
-      customer: customer ?? undefined,
-      subscription: input.subscription.id,
-      subscription_details: {
-        items: [
-          ...input.subscription.items.data.map(item => ({
-            id: item.id,
-            quantity: item.quantity ?? 1,
-          })),
-          { price: input.priceId, quantity: input.quantity },
-        ],
-        proration_behavior: 'always_invoice',
-      },
-      expand: ['lines.data'],
-    });
-    const lines =
-      preview.lines?.has_more && preview.id
-        ? await listAllInvoiceLineItems({
-            invoice: { id: preview.id, lines: preview.lines },
-            stripe: stripeClient,
-          })
-        : (preview.lines?.data ?? []);
-    const eligibleSubtotalMinor = sumEligibleKiloPassSubtotalMinor({
-      lines,
-      currency: preview.currency || SERVICE_FEE_SUPPORTED_CURRENCY,
-      subscription: input.subscription,
-    });
-    const findEffectiveExemption =
-      deps.findEffectiveExemption ??
-      (createdStores
-        ? async (organizationId, at) =>
-            getEffectiveOrganizationServiceFeeExemption({
-              store: createdStores.exemptions,
-              organizationId,
-              at,
-            })
-        : undefined);
-    const decision = await prepareServiceFeeAssessmentDecision(
-      {
-        assessmentKey: input.assessmentKey,
-        flow: 'organization_kilo_pass',
-        currency: preview.currency || SERVICE_FEE_SUPPORTED_CURRENCY,
-        eligibilityCreatedAt: now,
-        eligibleSubtotalMinor,
-        kiloUserId: input.kiloUserId,
-        organizationId: input.organizationId,
-        stripeCustomerId: customer ?? undefined,
-      },
-      { findEffectiveExemption }
-    );
-    const record = await upsertServiceFeeAssessment({
-      store,
-      decision,
-      stripeIds,
-      now,
-    });
-    if (record.outcome !== 'pending') {
-      return {
-        prorationDate: empty.prorationDate,
-        organizationPassItemId: null,
-        shouldAttach: false,
-        assessmentKey: input.assessmentKey,
-        assessment: record,
-        feeInvoiceItem: null,
-        expectedFeeMinor: record.expectedFeeMinor,
-        commercialMetadata,
-      };
-    }
-
-    const resolveTax = deps.resolveTaxInput ?? resolveServiceFeeTaxInput;
-    let taxInput: ServiceFeeTaxInput;
-    try {
-      taxInput = await resolveTax({
-        principal: taxPrincipalFromLines(lines, input.subscription),
-        stripe: stripeClient.prices ? { prices: stripeClient.prices } : undefined,
-      });
-    } catch {
-      const missed = await persistSeatCapacityMissed({
-        store,
-        assessmentKey: input.assessmentKey,
-        stripeIds,
-        livemode: input.subscription.livemode,
-        failureCode: SERVICE_FEE_FAILURE_APPLICATION,
-        record,
-        deps,
-        now,
-      });
-      return {
-        prorationDate: empty.prorationDate,
-        organizationPassItemId: null,
-        shouldAttach: false,
-        assessmentKey: input.assessmentKey,
-        assessment: missed.assessment,
-        feeInvoiceItem: null,
-        expectedFeeMinor: record.expectedFeeMinor,
-        commercialMetadata,
-      };
-    }
-    if (!customer) {
-      const missed = await persistSeatCapacityMissed({
-        store,
-        assessmentKey: input.assessmentKey,
-        stripeIds,
-        livemode: input.subscription.livemode,
-        failureCode: SERVICE_FEE_FAILURE_APPLICATION,
-        record,
-        deps,
-        now,
-      });
-      return {
-        prorationDate: empty.prorationDate,
-        organizationPassItemId: null,
-        shouldAttach: false,
-        assessmentKey: input.assessmentKey,
-        assessment: missed.assessment,
-        feeInvoiceItem: null,
-        expectedFeeMinor: record.expectedFeeMinor,
-        commercialMetadata,
-      };
-    }
-
-    const feeInvoiceItem = buildAutoTopUpServiceFeeInvoiceItem({
-      assessmentKey: input.assessmentKey,
-      invoiceId: 'pending',
-      customerId: customer,
-      feeMinor: decision.expectedFeeMinor,
-      taxInput,
-    });
-    const { invoice: _pendingInvoice, ...feeInvoiceItemWithoutInvoice } = feeInvoiceItem;
-    return {
-      prorationDate: empty.prorationDate,
-      organizationPassItemId: null,
-      shouldAttach: true,
-      assessmentKey: input.assessmentKey,
-      assessment: record,
-      feeInvoiceItem: feeInvoiceItemWithoutInvoice,
-      expectedFeeMinor: decision.expectedFeeMinor,
-      commercialMetadata,
-    };
-  } catch (error) {
-    await alertSeatCapacitySafely({
-      assessmentKey: input.assessmentKey,
-      flow: 'organization_kilo_pass',
-      kiloUserId: input.kiloUserId,
-      organizationId: input.organizationId,
-      eligibleSubtotalMinor: 0,
-      expectedFeeMinor: 0,
-      failureCode: failureCodeFromUnknown(error, SERVICE_FEE_FAILURE_APPLICATION),
-      deps,
-      now,
-    });
-    return {
-      ...empty,
-      assessmentKey: input.assessmentKey,
-      commercialMetadata,
-    };
-  }
 }
 
 /**
@@ -1147,7 +1002,7 @@ async function releaseCheckoutSchedule(input: {
 export async function createOrganizationKiloPassCheckout(input: {
   organizationId: string;
   actorUserId: string;
-  tier: 'tier_19' | 'tier_49' | 'tier_199';
+  tier: KiloPassTierValue;
   allocations: { childOrganizationId: string; passCount: number }[];
   serviceFee?: Omit<OrganizationKiloPassServiceFeeAttachment, 'invoice' | 'subscription'>;
   /** Bouncer context; omitted by callers that do not report a `charge.attempted`. */
@@ -1155,16 +1010,15 @@ export async function createOrganizationKiloPassCheckout(input: {
 }): Promise<
   { kind: 'payment_action'; clientSecret: string } | { kind: 'completed' } | { kind: 'pending' }
 > {
-  const activeSeats = await getActiveKiloPassSeatSubscription(input.organizationId);
+  const activeSeats = await getActiveKiloPassSeatSubscription(input.organizationId, {
+    bypassCache: true,
+  });
   if (!activeSeats) throw new Error('An active organization seat subscription is required');
   const { stripe, subscription } = activeSeats;
   const existingPassItem = resolveOrganizationKiloPassSubscriptionItem({ subscription });
   if (existingPassItem) throw new Error('KILO_PASS_ORG_ALREADY_EXISTS');
   await releaseCheckoutSchedule({ subscription, organizationId: input.organizationId });
-  const seatItem = paidSeatItem(subscription);
-  const cadence = intervalToCadence(seatItem.price.recurring?.interval);
-  const paidSeats = seatItem.quantity ?? 0;
-  const period = periodForItem(seatItem);
+  const { cadence, paidSeatCount: paidSeats, period } = seatPurchaseSnapshot(subscription);
   // Read before any durable side effect: a failed read must not leave a staged fee item or an
   // agreement that blocks the retry.
   const trustMetadata = await getOrganizationPaymentTrustMetadata(input.organizationId);
@@ -1246,6 +1100,35 @@ export async function createOrganizationKiloPassCheckout(input: {
         stripe: input.serviceFee?.stripe,
       });
     }
+    // A timeout can arrive after Stripe committed the add-on. For definite 4xx
+    // Stripe rejections, the update did not commit; otherwise confirm the live
+    // provider state before ending the pending agreement.
+    const stripeErrorType =
+      typeof error === 'object' && error !== null && 'type' in error ? error.type : undefined;
+    const definiteNonCommit =
+      stripeErrorType === 'StripeInvalidRequestError' || stripeErrorType === 'StripeCardError';
+    let passItemMissing = definiteNonCommit;
+    if (!passItemMissing) {
+      try {
+        const fresh = await stripe.subscriptions.retrieve(subscription.id);
+        passItemMissing =
+          resolveOrganizationKiloPassSubscriptionItem({ subscription: fresh }) === undefined;
+      } catch {
+        passItemMissing = false;
+      }
+    }
+    if (passItemMissing) {
+      await db
+        .update(kilo_pass_org_agreements)
+        .set({ state: KiloPassOrgAgreementState.Ended })
+        .where(
+          and(
+            eq(kilo_pass_org_agreements.id, pending.agreementId),
+            eq(kilo_pass_org_agreements.state, KiloPassOrgAgreementState.PendingPayment),
+            eq(kilo_pass_org_agreements.provider_seat_add_on_item_id, `pending:${subscription.id}`)
+          )
+        );
+    }
     throw error;
   }
   const passItem = organizationPassItem(updated);
@@ -1285,6 +1168,7 @@ export async function createOrganizationKiloPassCheckout(input: {
   ) {
     await handleOrganizationKiloPassInvoicePaid({
       invoice,
+      subscription: updated,
       serviceFee: {
         store: input.serviceFee?.store,
         stripe: input.serviceFee?.stripe,
@@ -1412,6 +1296,7 @@ async function settleOrganizationKiloPassInvoiceServiceFeeBeforeActivation(param
 export async function handleOrganizationKiloPassInvoicePaid(params: {
   invoice: Stripe.Invoice;
   paidSeatCount?: number;
+  subscription?: Stripe.Subscription;
   serviceFee?: {
     store?: ServiceFeeAssessmentStore;
     stripe?: KiloPassServiceFeeSettlementStripe;
@@ -1423,7 +1308,8 @@ export async function handleOrganizationKiloPassInvoicePaid(params: {
   const reference = params.invoice.parent?.subscription_details?.subscription;
   const subscriptionId = typeof reference === 'string' ? reference : reference?.id;
   if (!subscriptionId) return false;
-  const subscription = await (await getStripeClient()).subscriptions.retrieve(subscriptionId);
+  const subscription =
+    params.subscription ?? (await (await getStripeClient()).subscriptions.retrieve(subscriptionId));
   const metadata = subscriptionMetadata(subscription);
   if (!metadata) return false;
   const [agreement] = await db
@@ -1477,6 +1363,14 @@ export async function handleOrganizationKiloPassInvoicePaid(params: {
   const paidIncreaseSupersedesPendingCapacity =
     agreement.next_purchased_pass_capacity !== null &&
     seats > agreement.next_purchased_pass_capacity;
+  const expandsPaidCapacity =
+    (agreement.state === KiloPassOrgAgreementState.Active ||
+      agreement.state === KiloPassOrgAgreementState.CancelAtPeriodEnd) &&
+    (seats > previousSeats || paidIncreaseSupersedesPendingCapacity);
+  if (expandsPaidCapacity && params.invoice.amount_paid <= 0) {
+    // $0 proration invoices must not expand capacity or issue supplement credits.
+    return false;
+  }
   await settleOrganizationKiloPassInvoiceServiceFeeBeforeActivation({
     invoice: params.invoice,
     subscription,
@@ -1505,7 +1399,7 @@ export async function handleOrganizationKiloPassInvoicePaid(params: {
     agreement.state === KiloPassOrgAgreementState.Active &&
     agreement.processing_condition !== KiloPassOrgProcessingCondition.Manual &&
     agreement.processing_condition !== KiloPassOrgProcessingCondition.SuspendedForReview &&
-    (seats > previousSeats || paidIncreaseSupersedesPendingCapacity)
+    expandsPaidCapacity
   ) {
     await createParentSupplement({
       agreementId: agreement.id,
@@ -1546,7 +1440,7 @@ export async function reconcileOrganizationKiloPassPayment(organizationId: strin
   });
   const invoice = subscription.latest_invoice;
   if (invoice && typeof invoice !== 'string' && invoice.status === 'paid') {
-    const activated = await handleOrganizationKiloPassInvoicePaid({ invoice });
+    const activated = await handleOrganizationKiloPassInvoicePaid({ invoice, subscription });
     if (activated) return true;
   }
   if (subscription.status !== 'canceled' && !subscription.ended_at) return false;
@@ -1828,6 +1722,57 @@ export async function handleOrganizationKiloPassSubscriptionEvent(
     agreement.state !== KiloPassOrgAgreementState.CancelAtPeriodEnd
   ) {
     return true;
+  }
+  const seatItem = findPaidSeatItem(subscription);
+  if (
+    typeof seatItem?.quantity === 'number' &&
+    typeof item.quantity === 'number' &&
+    seatItem.quantity !== item.quantity &&
+    seatItem.quantity > 0
+  ) {
+    const stripe = await getStripeClient();
+    const fresh = await stripe.subscriptions.retrieve(subscription.id);
+    const freshSeatItem = findPaidSeatItem(fresh);
+    const freshPassItem = resolveOrganizationKiloPassSubscriptionItem({
+      subscription: fresh,
+      boundProviderItemId: agreement.provider_seat_add_on_item_id,
+    });
+    const freshSeatQty = freshSeatItem?.quantity;
+    const freshPassQty = freshPassItem?.quantity;
+    // Never mutate Stripe from a stale event snapshot, never bypass an attached
+    // cancellation schedule, and only shrink the pass add-on on external
+    // decreases without proration.
+    if (
+      !fresh.schedule &&
+      freshPassItem &&
+      typeof freshSeatQty === 'number' &&
+      typeof freshPassQty === 'number' &&
+      freshSeatQty < freshPassQty &&
+      freshSeatQty > 0
+    ) {
+      await stripe.subscriptions.update(
+        subscription.id,
+        {
+          proration_behavior: 'none',
+          items: [{ id: freshPassItem.id, quantity: freshSeatQty }],
+        },
+        {
+          idempotencyKey: `kpo-sync-pass-qty:${subscription.id}:${freshPassItem.id}:${freshSeatQty}`,
+        }
+      );
+    }
+    if (
+      !fresh.schedule &&
+      freshPassItem &&
+      typeof freshSeatQty === 'number' &&
+      freshSeatQty > 0 &&
+      freshSeatQty < agreement.purchased_pass_capacity
+    ) {
+      await scheduleOrganizationPassCapacity({
+        organizationId: agreement.parent_organization_id,
+        paidSeatCount: freshSeatQty,
+      });
+    }
   }
   if (subscription.cancel_at_period_end) {
     await db

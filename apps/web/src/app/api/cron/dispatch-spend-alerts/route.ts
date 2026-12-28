@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createSpendAlertSweepStore, runSpendAlertSweep } from '@/lib/spend-alerts/sweep';
-import { cronAuthorizationRefusal } from '@/lib/cron-auth';
+import { cronAuthorizationRefusal, logCronAuthorizationRefusal } from '@/lib/cron-auth';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
 export const maxDuration = 300;
@@ -15,18 +15,9 @@ export const maxDuration = 300;
  * killed sweep cannot stop the outbox from draining that tick.
  */
 export async function GET(request: Request) {
-  const authHeader = request.headers.get('authorization');
   const refusal = await cronAuthorizationRefusal(request);
   if (refusal) {
-    if (refusal.status === 401) {
-      sentryLogger(
-        'cron',
-        'warning'
-      )(
-        'SECURITY: Invalid dispatch-spend-alerts CRON authorization attempt: ' +
-          (authHeader ? 'Invalid authorization header' : 'Missing authorization header')
-      );
-    }
+    logCronAuthorizationRefusal(request, refusal, 'dispatch-spend-alerts');
     return refusal;
   }
 

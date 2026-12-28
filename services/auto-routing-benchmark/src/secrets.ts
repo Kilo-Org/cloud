@@ -1,17 +1,17 @@
 import {
-  brokerProofFromEnv,
   SecretUnavailableError,
-  workerSecretsFor,
+  createWorkerBrokerProof,
+  createWorkerSecretReader,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 import { honoExecutionCtx, type StsBinding } from '@kilocode/worker-utils/sts-sender';
 
 export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; STS_ENVIRONMENT?: string };
 
-export function stsBrokerProof(env: StsBrokerEnv) {
-  const environment = env.STS_ENVIRONMENT === 'development' ? 'development' : 'production';
-  return brokerProofFromEnv(env, 'auto-routing-benchmark', environment);
-}
+export const stsBrokerProof = createWorkerBrokerProof<StsBrokerEnv>(
+  'auto-routing-benchmark',
+  env => env.STS_ENVIRONMENT
+);
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
@@ -53,17 +53,16 @@ export { honoExecutionCtx as requestContext };
  * queue batch or container Durable Object): a bundle revalidation it starts runs under that
  * invocation's `waitUntil`.
  */
-export async function readAutoRoutingBenchmarkSecret(
-  env: AutoRoutingBenchmarkSecretsEnv,
-  name: AutoRoutingBenchmarkSecretName,
-  ctx?: SecretsExecutionContext
-): Promise<string> {
-  const binding = env.STS;
-  if (binding === undefined) {
-    throw new Error('the STS service binding is missing');
-  }
-  return workerSecretsFor(binding, { brokerProof: stsBrokerProof(env) }).get(name, ctx);
-}
+export const readAutoRoutingBenchmarkSecret = createWorkerSecretReader<
+  AutoRoutingBenchmarkSecretsEnv,
+  AutoRoutingBenchmarkSecretName
+>({
+  source: () => 'sts',
+  unsupportedSourceMessage: 'the STS service binding is missing',
+  bindingName: name => name,
+  brokerProof: stsBrokerProof,
+  missingStsBindingMessage: 'the STS service binding is missing',
+});
 
 /**
  * Reads a secret a deployment may not serve yet, as during a split's rolling cutover. A name

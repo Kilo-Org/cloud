@@ -105,6 +105,7 @@ describe('memories settings view selection', () => {
           deleteAriaLabel: 'Delete memory "Newer"',
           domain: 'example.com',
           id: 'new',
+          pageTitle: 'Example',
           preview: 'Newer',
         },
         {
@@ -112,6 +113,7 @@ describe('memories settings view selection', () => {
           deleteAriaLabel: 'Delete memory "Older"',
           domain: 'example.com',
           id: 'old',
+          pageTitle: 'Example',
           preview: 'Older',
         },
       ],
@@ -129,6 +131,24 @@ describe('memories settings view selection', () => {
         query: '',
       })
     ).toStrictEqual({ kind: 'loadError' });
+  });
+
+  it('exposes a sanitized page title on each list item and excludes it from filtering', () => {
+    const injected = memory({
+      id: 'injected',
+      pageTitle: '  Poison\u202E\u0007\nKeyword  ',
+      text: 'Ordinary stored text',
+    });
+
+    expect(toMemorySettingsListItem(injected).pageTitle).toBe('Poison Keyword');
+    expect(
+      deriveMemoriesSettingsView({
+        isLoaded: true,
+        loadError: false,
+        memories: [injected],
+        query: 'Poison',
+      })
+    ).toStrictEqual({ kind: 'noMatches' });
   });
 
   it('filters the list by token with case-insensitive prefixes', () => {

@@ -49,6 +49,7 @@ export function webInternalSender(env: WebInternalAuthEnv, production: boolean):
 // The web-app sender scopes live in `@kilocode/sts-contracts`; re-exported here for the senders
 // that import them beside the credential helper.
 export {
+  LOCAL_STS_ISSUER,
   STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE,
   STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ,
   STS_WEB_COMPUTE_BALANCE_ALERT,

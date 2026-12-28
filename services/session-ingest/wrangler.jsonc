@@ -8,7 +8,7 @@
   // workerd no longer reports a caught verification failure as an unhandled rejection and refuses
   // `unhandled_rejection_after_microtask_checkpoint` (panva/jose#892), so this date carries the fix
   // without the flag.
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
   "triggers": { "crons": ["* * * * *"] },
   "dev": {
     "port": 8821,
@@ -39,6 +39,9 @@
     "traces": { "enabled": false },
   },
   "logpush": true,
+  // Preview URLs would expose live and older versions bound to production resources
+  // outside the ingest.kilosessions.ai custom domain's WAF and Access controls.
+  "preview_urls": false,
   "routes": [
     {
       "pattern": "ingest.kilosessions.ai",
@@ -117,7 +120,7 @@
     "consumers": [
       {
         "queue": "session-ingest-processing",
-        "max_retries": 3,
+        "max_retries": 10,
         "dead_letter_queue": "session-ingest-dlq",
       },
     ],
@@ -126,6 +129,7 @@
     {
       "binding": "O11Y",
       "service": "o11y",
+      "props": { "caller": "session-ingest" },
     },
     {
       "binding": "NOTIFICATIONS",

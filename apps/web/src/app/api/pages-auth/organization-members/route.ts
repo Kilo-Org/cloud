@@ -3,6 +3,10 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
+import {
+  WEB_FIREWALL_RATE_LIMIT_WINDOWS_SECONDS,
+  type WebFirewallRateLimitId,
+} from '@kilocode/web-shared/lib/firewall-rate-limit-manifest';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
@@ -17,11 +21,10 @@ import {
 } from '@/lib/auth/firewall-rate-limit';
 import {
   findOrganizationMembers,
-  isDirectOrganizationMember,
   OrganizationMemberSearchEmailSchema,
   OrganizationMemberSearchQuerySchema,
 } from '@/lib/organizations/organization-member-search';
-import { PAGES_AUTH_MEMBERS_GRANT, pagesAuthCaller } from '@/lib/pages-auth/pages-auth-caller';
+import { PAGES_AUTH_MEMBERS_SCOPE, pagesAuthCaller } from '@/lib/pages-auth/pages-auth-caller';
 import { isPagesMemberSearchEnabled } from '@/lib/pages-auth/pages-directory';
 import { verifyPagesMemberSearchProof } from '@/lib/pages-auth/pages-member-search-proof';
 
@@ -34,16 +37,8 @@ import { verifyPagesMemberSearchProof } from '@/lib/pages-auth/pages-member-sear
  * the deployment's shared budget. One person looping searches is cut off alone
  * instead of locking every owner on the deployment out of search and grants.
  */
-const SEARCHER_RATE_LIMIT_ID = 'pages-member-search-searcher';
-const DEPLOYMENT_RATE_LIMIT_ID = 'pages-member-search-deployment';
-
-/**
- * The window both firewall rules count over; keep it equal to theirs. The
- * firewall answers only "limited", with no reset time, so a 429's
- * `Retry-After` is this whole window: never too early, at most one window
- * late. Pages reads it as whole seconds, at most an hour.
- */
-const RATE_LIMIT_WINDOW_SECONDS = 60;
+const SEARCHER_RATE_LIMIT_ID = 'pages-member-search-searcher' satisfies WebFirewallRateLimitId;
+const DEPLOYMENT_RATE_LIMIT_ID = 'pages-member-search-deployment' satisfies WebFirewallRateLimitId;
 
 const UserIdSchema = z.string().min(1).max(500);
 
@@ -68,8 +63,8 @@ function refuse(status: number, error: string) {
  * Searches one organization's members, or confirms one member, for a person
  * signed in to a Pages deployment.
  *
- * A Pages deployment calls this from its server with a scoped STS token for the `pages-dev`
- * workload as a bearer credential, and one of:
+ * A Pages deployment calls this from its server with a scoped STS token for that deployment's
+ * workload (`pages` or `pages-dev`) as a bearer credential, and one of:
  *
  *     POST /api/pages-auth/organization-members
  *     { audience, searcher_id, organization_id, proof, query }
@@ -114,7 +109,7 @@ export const POST = withRestTiming(
     const input = parsed.data;
     const { audience, searcher_id: searcherId } = input;
 
-    const caller = await pagesAuthCaller(request, audience, PAGES_AUTH_MEMBERS_GRANT);
+    const caller = await pagesAuthCaller(request, audience, PAGES_AUTH_MEMBERS_SCOPE);
     if ('refusal' in caller) return caller.refusal;
 
     const verifiedProof = await verifyPagesMemberSearchProof(input.proof, {
@@ -136,7 +131,7 @@ export const POST = withRestTiming(
         unavailableOnThrow: true,
         unavailableOnBlocked: true,
       }),
-      { retryAfterSeconds: RATE_LIMIT_WINDOW_SECONDS }
+      { retryAfterSeconds: WEB_FIREWALL_RATE_LIMIT_WINDOWS_SECONDS[SEARCHER_RATE_LIMIT_ID] }
     );
     if (searcherRefusal) return searcherRefusal;
 
@@ -148,20 +143,13 @@ export const POST = withRestTiming(
         unavailableOnThrow: true,
         unavailableOnBlocked: true,
       }),
-      { retryAfterSeconds: RATE_LIMIT_WINDOW_SECONDS }
+      {
+        retryAfterSeconds: WEB_FIREWALL_RATE_LIMIT_WINDOWS_SECONDS[DEPLOYMENT_RATE_LIMIT_ID],
+      }
     );
     if (deploymentRefusal) return deploymentRefusal;
 
-    const searcher = await findUserById(searcherId);
-    if (!searcher || isBlockedAccount(searcher) || (await isUserBlacklistedByDomain(searcher))) {
-      return refuse(403, 'account_unavailable');
-    }
-
     const organizationId = input.organization_id.toLowerCase();
-    if (!(await isDirectOrganizationMember(searcherId, organizationId))) {
-      return refuse(403, 'not_a_member');
-    }
-
     const browserSso = verifiedProof.browserSso;
     const ssoContext: InteractiveOrganizationSsoContext =
       browserSso.amr === undefined
@@ -175,18 +163,13 @@ export const POST = withRestTiming(
                 : { ssoOrganizationId: browserSso.workosOrganizationId }),
             },
           };
-    try {
-      await assertOrganizationSso(ssoContext, organizationId);
-    } catch (error) {
-      if (!(error instanceof TRPCError)) throw error;
-      if (error.code === 'FORBIDDEN') return refuse(403, 'sso_required');
-      if (error.code === 'SERVICE_UNAVAILABLE') {
-        return refuse(503, 'temporarily_unavailable');
-      }
-      throw error;
-    }
 
-    const members = await findOrganizationMembers(
+    const searcherUnavailable = (async () => {
+      const searcher = await findUserById(searcherId);
+      if (!searcher || isBlockedAccount(searcher)) return true;
+      return isUserBlacklistedByDomain(searcher);
+    })();
+    const memberLookup = findOrganizationMembers(
       searcherId,
       organizationId,
       'query' in input
@@ -195,8 +178,33 @@ export const POST = withRestTiming(
           ? { email: input.email }
           : { memberId: input.member_id }
     );
-    if (!members) return refuse(403, 'not_a_member');
+    const ssoLookup = assertOrganizationSso(ssoContext, organizationId);
 
-    return NextResponse.json({ members }, { headers: { 'Cache-Control': 'no-store' } });
+    const [searcherResult, membersResult, ssoResult] = await Promise.allSettled([
+      searcherUnavailable,
+      memberLookup,
+      ssoLookup,
+    ]);
+
+    if (searcherResult.status === 'rejected') throw searcherResult.reason;
+    if (searcherResult.value) return refuse(403, 'account_unavailable');
+
+    if (membersResult.status === 'rejected') throw membersResult.reason;
+    if (membersResult.value === null) return refuse(403, 'not_a_member');
+
+    if (ssoResult.status === 'rejected') {
+      const error = ssoResult.reason;
+      if (!(error instanceof TRPCError)) throw error;
+      if (error.code === 'FORBIDDEN') return refuse(403, 'sso_required');
+      if (error.code === 'SERVICE_UNAVAILABLE') {
+        return refuse(503, 'temporarily_unavailable');
+      }
+      throw error;
+    }
+
+    return NextResponse.json(
+      { members: membersResult.value },
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
   }
 );

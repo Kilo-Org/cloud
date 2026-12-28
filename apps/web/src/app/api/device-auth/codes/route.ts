@@ -181,14 +181,17 @@ async function createPairing(
       app: getDeviceAuthAppModeFromRequestUrl(request.url),
     });
 
-    return NextResponse.json({
-      code,
-      user_code: userCode,
-      device_code: deviceCode,
-      verificationUrl,
-      expiresIn: Math.floor((expiresAt.getTime() - Date.now()) / 1000),
-      requestingClient: storedRequestingClient,
-    });
+    return NextResponse.json(
+      {
+        code,
+        user_code: userCode,
+        device_code: deviceCode,
+        verificationUrl,
+        expiresIn: Math.floor((expiresAt.getTime() - Date.now()) / 1000),
+        requestingClient: storedRequestingClient,
+      },
+      { status: 200, headers: { 'Cache-Control': 'no-store' } }
+    );
   } catch (error) {
     if (error instanceof DeviceAuthPendingLimitError) {
       return NextResponse.json(

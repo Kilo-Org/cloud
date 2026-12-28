@@ -639,7 +639,6 @@ describe('egress failure diagnostics at the transparent listeners', () => {
       diagnostics: c.diagnostics,
     });
     const failingPort = await listen(failing.server);
-    const failedClient = silentTlsSocket(failingPort, 'api.example.com');
     const accepted = Promise.withResolvers<void>();
     const hanging = createTcpServer(socket => {
       socket.on('error', () => {});
@@ -654,8 +653,12 @@ describe('egress failure diagnostics at the transparent listeners', () => {
       diagnostics: c.diagnostics,
     });
     const cancellingPort = await listen(cancelling.server);
+    let failedClient: Socket | undefined;
     let cancelledClient: Socket | undefined;
     try {
+      // Start the client only after the other servers are listening: its TLS
+      // handshake can otherwise complete before `once` subscribes to it.
+      failedClient = silentTlsSocket(failingPort, 'api.example.com');
       await once(failedClient, 'secureConnect');
       failedClient.write(websocketRequest('api.example.com'));
       await expectDiagnostic(c, {
@@ -672,7 +675,7 @@ describe('egress failure diagnostics at the transparent listeners', () => {
       await new Promise(resolve => setTimeout(resolve, 100));
       expect(c.diagnostics.flush()).toBeUndefined();
     } finally {
-      failedClient.destroy();
+      failedClient?.destroy();
       cancelledClient?.destroy();
       failing.close();
       cancelling.close();

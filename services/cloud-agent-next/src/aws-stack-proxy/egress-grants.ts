@@ -1,6 +1,8 @@
+import { awsRoleArnAccountId } from '@kilocode/worker-utils/aws-byoc';
 import { STANDARD_SCM_HOSTS } from '@kilocode/worker-utils/scm-capability-contract';
 import { awsEc2Ref, type AwsEc2Egress } from '../sandbox-control/aws-ec2-lifecycle.js';
 import { buildNativeEgressAllowlist } from '../sandbox-control/egress-policy.js';
+import { doCapabilityArgs } from '../do-capability.js';
 import type { Env } from '../types.js';
 
 /** What the allocation may reach. A build grant routes its audit and SCM requests to the build. */
@@ -12,6 +14,13 @@ export type AwsStackProxyEgressPolicy = {
   build?: { environmentId: string; buildId: string };
 };
 
+/** Resolves a valid AWS IAM role ARN to its 12-digit account ID, failing closed otherwise. */
+export function awsStackProxyRoleAccountId(roleArn: string): string {
+  const accountId = awsRoleArnAccountId(roleArn);
+  if (!accountId) throw new Error('Invalid AWS role ARN');
+  return accountId;
+}
+
 /**
  * Grants and revokes one allocation's egress at its stack's proxy. The proxy intercepts every
  * standard SCM host and asks the grant's owner per request, so the grant never changes mid-allocation.
@@ -19,6 +28,8 @@ export type AwsStackProxyEgressPolicy = {
 export function awsStackProxyEgress(env: Env, policy: AwsStackProxyEgressPolicy): AwsEc2Egress {
   return {
     async grant(workspace) {
+      // Fail closed before compiling an allowlist or calling the stack proxy DO.
+      const accountId = awsStackProxyRoleAccountId(workspace.config.roleArn);
       const allowlist =
         policy.allowlist === undefined
           ? undefined
@@ -28,8 +39,10 @@ export function awsStackProxyEgress(env: Env, policy: AwsStackProxyEgressPolicy)
               networkSecretHosts: policy.networkSecretHosts,
               providerRoutingTargets: [],
             });
-      await env.AWS_STACK_PROXY.getByName(workspace.config.installation).grant(
-        { region: workspace.config.region, accountId: workspace.config.roleArn.split(':')[4] },
+      const { installation } = workspace.config;
+      const capability = doCapabilityArgs(env, 'AwsStackProxy', 'grant', installation);
+      await env.AWS_STACK_PROXY.getByName(installation).grant(
+        { region: workspace.config.region, accountId },
         {
           address: workspace.privateIp,
           instanceId: workspace.instanceId,
@@ -43,13 +56,17 @@ export function awsStackProxyEgress(env: Env, policy: AwsStackProxyEgressPolicy)
             ? { networkSecretHosts: [...policy.networkSecretHosts] }
             : {}),
           ...(policy.build ? { build: policy.build } : {}),
-        }
+        },
+        ...capability
       );
     },
-    revoke: workspace =>
-      env.AWS_STACK_PROXY.getByName(workspace.config.installation).revoke(
+    async revoke(workspace) {
+      const { installation } = workspace.config;
+      return env.AWS_STACK_PROXY.getByName(installation).revoke(
         workspace.privateIp,
-        workspace.allocation.id
-      ),
+        workspace.allocation.id,
+        ...doCapabilityArgs(env, 'AwsStackProxy', 'revoke', installation)
+      );
+    },
   };
 }

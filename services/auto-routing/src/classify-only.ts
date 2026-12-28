@@ -5,12 +5,9 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import type { Handler } from 'hono';
 import type { HonoEnv } from './hono-env';
-import {
-  getClassifierModel,
-  getManualSampleRate,
-  MANUAL_LABELING_ENABLED,
-} from './classifier-config';
-import { classifyNormalizedInput, ClassifierRunError } from './model-classifier';
+import { getManualSampleRate, MANUAL_LABELING_ENABLED } from './classifier-config';
+import { classifyUnderPolicy, getClassifierModelUnderPolicy } from './classifier-policy';
+import { ClassifierRunError } from './model-classifier';
 import { classifierErrorStatus, writeClassifierMetricsDataPoint } from './classifier-analytics';
 
 // A classify-only request labels one manual turn, without a routing decision,
@@ -44,10 +41,25 @@ export const classifyOnlyHandler: Handler<HonoEnv> = async c => {
   }
 
   const ctx = c.executionCtx;
-  const classifierModel = await getClassifierModel(c.env, ctx);
+  const classifierModel = await getClassifierModelUnderPolicy(c.env, payload, ctx);
   const startedAt = performance.now();
   try {
-    const classifier = await classifyNormalizedInput(c.env, payload.input, classifierModel, ctx);
+    const classifier = await classifyUnderPolicy(
+      c.env,
+      payload.input,
+      classifierModel,
+      ctx,
+      payload
+    );
+    if (!classifier) {
+      writeClassifierMetricsDataPoint(c.env, {
+        source: 'classify_only',
+        status: 'policy_denied',
+        classifierModel,
+        requestedModel: payload.input.requestedModel,
+      });
+      return c.json(ClassifyOnlyResponseSchema.parse({ sampled: true, classification: null }));
+    }
     writeClassifierMetricsDataPoint(c.env, {
       source: 'classify_only',
       status: 'classified',

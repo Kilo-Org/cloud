@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { clearDiffSelection, getDiffSelection, setDiffSelection } from './diff-selection-bridge';
+import {
+  clearDiffSelection,
+  getDiffSelection,
+  setDiffSelection,
+  subscribeDiffSelection,
+} from './diff-selection-bridge';
 import {
   type FileNavigatorRequest,
   requestScrollToFile,
@@ -104,6 +109,19 @@ describe('diff-selection-bridge', () => {
 
     expect(getDiffSelection({ ...PR_A, ref: GITLAB_REF_A })?.path).toBe('saas.ts');
     expect(getDiffSelection({ ...PR_A, ref: GITLAB_REF_A_OTHER_INSTANCE })?.path).toBe('self.ts');
+  });
+
+  it('notifies subscribers for selection writes and clears', () => {
+    const listener = vi.fn<() => void>();
+    const unsubscribe = subscribeDiffSelection(listener);
+
+    setDiffSelection({ ...PR_A, path: 'a.ts', side: 'RIGHT', line: 3, selectedText: 'x' });
+    clearDiffSelection(PR_A);
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    unsubscribe();
+    setDiffSelection({ ...PR_A, path: 'a.ts', side: 'RIGHT', line: 3, selectedText: 'x' });
+    expect(listener).toHaveBeenCalledTimes(2);
   });
 
   it('clears the provider-scoped slot without touching the GitHub slot', () => {

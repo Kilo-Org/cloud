@@ -3,11 +3,12 @@ import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
 import { withTimeout } from '@kilocode/worker-utils';
 import {
+  getMessageItemIdentity,
   kiloSdkSessionSnapshotOutcomeSchema,
   persistedKiloSdkMessageHistorySchema,
 } from '@kilocode/session-ingest-contracts';
 import type { SessionIngestBinding } from '../../session-ingest-binding.js';
-import { SESSION_INGEST_SERVICE_AUTHORIZATION_HEADER } from '../../session-ingest-auth.js';
+import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { MAX_INGEST_EVENT_BYTES, slimPersistedKilocodeEvent } from '../../shared/ingest-frame.js';
 import type { StoredEvent } from '../../websocket/types.js';
 import type { SessionEventQueries } from './event-queries.js';
@@ -43,12 +44,19 @@ export function readHistoryHydration(storage: DurableObjectStorage, kiloSessionI
   return parsed.success ? parsed.data : undefined;
 }
 
-async function readHistoryExport(
+/** The most one child import reads from an export; the rest is reported as omitted. */
+const CHILD_EXPORT_LIMITS = { bytes: 64 * 1024 * 1024, items: 20_000 };
+
+/** Reads one export to its end, or to its limits: true when an item or bytes were left unread. */
+export async function readHistoryExport(
   body: ReadableStream<unknown>,
   item: (kind: 'info' | 'message', value: unknown, oversized: boolean) => void,
-  checkCurrent: () => void
-): Promise<void> {
+  checkCurrent: () => void,
+  limits = CHILD_EXPORT_LIMITS
+): Promise<boolean> {
   const reader = body.getReader();
+  let bytes = 0;
+  let items = 0;
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
   let depth = 0;
   let quoted = false;
@@ -62,11 +70,13 @@ async function readHistoryExport(
   let messages = false;
   let started = false;
   let complete = false;
+  let truncated = false;
   let messagePhase: 'first' | 'value' | 'after' = 'first';
   let rootComma = false;
   let primitive = '';
   const consume = (chunk: string) => {
     for (const character of chunk) {
+      if (truncated) return;
       if (complete) {
         if (!/\s/.test(character)) throw new Error('Invalid session history archive');
         continue;
@@ -132,6 +142,10 @@ async function readHistoryExport(
           messagePhase = 'first';
         } else if (key === 'info') {
           if (character !== '{') throw new Error('Invalid session history info');
+          if (items >= limits.items) {
+            truncated = true;
+            return;
+          }
           capture = { kind: 'info', depth: 1, value: '', oversized: false };
         } else if (character !== '{' && character !== '[' && character !== '"') {
           if (character === ',' || character === '}') {
@@ -161,6 +175,10 @@ async function readHistoryExport(
         }
         if (character !== ']') {
           if (character !== '{') throw new Error('Invalid session history message');
+          if (items >= limits.items) {
+            truncated = true;
+            return;
+          }
           capture = { kind: 'message', depth: 2, value: '', oversized: false };
         }
       }
@@ -182,6 +200,7 @@ async function readHistoryExport(
       if (capture !== undefined && !quoted && depth === capture.depth) {
         const oversized =
           capture.oversized || encoder.encode(capture.value).byteLength > MAX_INGEST_EVENT_BYTES;
+        items += 1;
         item(capture.kind, oversized ? undefined : JSON.parse(capture.value), oversized);
         if (capture.kind === 'message') messagePhase = 'after';
         capture = undefined;
@@ -199,11 +218,15 @@ async function readHistoryExport(
       if (next.done) break;
       if (!(next.value instanceof Uint8Array))
         throw new Error('Invalid session history archive chunk');
+      bytes += next.value.byteLength;
+      if (bytes > limits.bytes) return true;
       consume(decoder.decode(next.value, { stream: true }));
+      if (truncated) return true;
     }
     consume(decoder.decode());
     if (!complete || quoted || capture !== undefined || keyText !== undefined)
       throw new Error('Incomplete session history archive');
+    return false;
   } finally {
     await reader.cancel();
     reader.releaseLock();
@@ -294,7 +317,7 @@ export async function hydrateSessionHistory(input: {
     for (const part of parsed.parts)
       if (part.messageID !== parsed.info.id) throw new Error('Hydrated part identity mismatch');
     stage(
-      `message/${parsed.info.id}`,
+      getMessageItemIdentity(parsed.info.id),
       'message.updated',
       { info: parsed.info },
       parsed.info.time.created
@@ -320,7 +343,7 @@ export async function hydrateSessionHistory(input: {
             ...input.ingestCredential,
             ...(exportToken === undefined
               ? {}
-              : { [SESSION_INGEST_SERVICE_AUTHORIZATION_HEADER]: `Bearer ${exportToken}` }),
+              : { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: `Bearer ${exportToken}` }),
             'X-Kilo-User-Id': input.userId,
           },
           signal: AbortSignal.timeout(CHILD_EXPORT_MS),
@@ -336,7 +359,7 @@ export async function hydrateSessionHistory(input: {
     if (!response.ok || response.body === null)
       throw new Error('Session history export is unavailable');
     let foundInfo = false;
-    await readHistoryExport(
+    const truncated = await readHistoryExport(
       response.body,
       (kind, value, oversized) => {
         checkCurrent();
@@ -365,7 +388,10 @@ export async function hydrateSessionHistory(input: {
       },
       checkCurrent
     );
+    // A cut export must still have named this session before its rows are applied.
     if (!foundInfo) throw new Error('Session history export identity mismatch');
+    // The unread rest has no known size, so it counts as one omitted item.
+    if (truncated) state.omittedItemCount += 1;
     state = { ...state, phase: 'applying' };
     input.storage.kv.put(key, state);
   }
@@ -529,6 +555,7 @@ export async function hydrateSessionHistory(input: {
           },
           queries: input.queries,
           partText: input.partText,
+          rootKiloSessionId: input.rootKiloSessionId ?? input.kiloSessionId,
           seed: true,
         });
         if (stored !== null) input.broadcast(stored);

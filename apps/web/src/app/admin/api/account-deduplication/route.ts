@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import { kilocode_users } from '@kilocode/db';
+import { kilocode_users, unblockedAccountSql } from '@kilocode/db';
 import { sql, isNotNull } from 'drizzle-orm';
 import * as z from 'zod';
 import { MAX_PAGE_NUMBER } from '@kilocode/web-shared/types/pagination';
@@ -34,6 +34,7 @@ type DuplicateUser = {
   google_user_image_url: string;
   created_at: string;
   blocked_reason: string | null;
+  blocked_at: string | null;
   microdollars_used: number;
   total_microdollars_acquired: number;
 };
@@ -54,6 +55,7 @@ type DeduplicationRow = {
   google_user_image_url: string | null;
   created_at: string | Date | null;
   blocked_reason: string | null;
+  blocked_at: string | Date | null;
   microdollars_used: string | number | null;
   total_microdollars_acquired: string | number | null;
 };
@@ -89,7 +91,7 @@ export async function GET(
   const havingClauses = [sql`count(*) >= ${minAccounts}`];
   if (hideAllBlocked) {
     // Exclude groups where every user is blocked
-    havingClauses.push(sql`count(*) FILTER (WHERE ${kilocode_users.blocked_reason} IS NULL) > 0`);
+    havingClauses.push(sql`count(*) FILTER (WHERE ${unblockedAccountSql()}) > 0`);
   }
   const havingClause = sql.join(havingClauses, sql` AND `);
   const offset = (page - 1) * limit;
@@ -126,6 +128,7 @@ export async function GET(
       accounts.google_user_image_url,
       accounts.created_at,
       accounts.blocked_reason,
+      accounts.blocked_at,
       accounts.microdollars_used,
       accounts.total_microdollars_acquired
     FROM total_count
@@ -138,6 +141,7 @@ export async function GET(
         u.google_user_image_url,
         u.created_at,
         u.blocked_reason,
+        u.blocked_at,
         u.microdollars_used,
         u.total_microdollars_acquired
       FROM ${kilocode_users} u
@@ -173,6 +177,7 @@ export async function GET(
       created_at:
         row.created_at instanceof Date ? row.created_at.toISOString() : (row.created_at ?? ''),
       blocked_reason: row.blocked_reason,
+      blocked_at: row.blocked_at === null ? null : new Date(row.blocked_at).toISOString(),
       microdollars_used: Number(row.microdollars_used ?? 0),
       total_microdollars_acquired: Number(row.total_microdollars_acquired ?? 0),
     });

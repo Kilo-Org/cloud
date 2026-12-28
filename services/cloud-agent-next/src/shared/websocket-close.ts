@@ -1,3 +1,9 @@
+/**
+ * Runtime-neutral close normalization shared by the Worker and the Bun wrapper
+ * bundle. The isolated wrapper build cannot resolve `@kilocode/worker-utils`
+ * values, so the canonical helper lives in worker-utils and
+ * `websocket-close.parity.test.ts` holds this copy equal.
+ */
 const CLOSE_REASON_MAX_BYTES = 123;
 
 /**

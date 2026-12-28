@@ -11,7 +11,11 @@ import {
   getConversationScrollKey,
   groupConversationEvents,
 } from './agent-conversation';
-import type { AgentConversationEvent, GroupedConversationItem } from './agent-conversation';
+import type {
+  AgentConversationEvent,
+  ConversationItemList,
+  GroupedConversationItem,
+} from './agent-conversation';
 
 const expectToolExchange = (
   item: GroupedConversationItem | undefined
@@ -405,6 +409,26 @@ describe('agent conversation events', () => {
     expect(expectEventItem(standaloneItem).event).toBe(earlyResult);
     expect(expectToolExchange(pairedItem).toolCall).toBe(toolCall);
     expect(expectToolExchange(pairedItem).result).toBe(earlyResult);
+  });
+
+  it('computes scroll keys through the indexed ConversationItemList interface', () => {
+    const items: GroupedConversationItem[] = [
+      {
+        event: { id: 'm1', role: 'assistant', text: 'first', type: 'message' },
+        type: 'event',
+      },
+      {
+        event: { id: 'm2', role: 'assistant', text: 'second', type: 'message' },
+        type: 'event',
+      },
+    ];
+    const indexedItems: ConversationItemList = {
+      at: (index: number): GroupedConversationItem | undefined => items.at(index),
+      length: items.length,
+    };
+
+    expect(getConversationScrollKey(indexedItems)).toBe(getConversationScrollKey(items));
+    expect(getConversationScrollKey(indexedItems)).toBe('2|m2:6');
   });
 
   it('returns no items for an empty event list', () => {

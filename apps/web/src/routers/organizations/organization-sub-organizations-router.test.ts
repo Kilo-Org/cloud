@@ -9,7 +9,7 @@ import {
   organization_user_limits,
   organizations,
 } from '@kilocode/db/schema';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
@@ -19,8 +19,22 @@ import {
   addUserToOrganization,
   createOrganization,
 } from '@kilocode/web-shared/lib/organizations/organizations';
-import { createCallerForUser } from '@/routers/test-utils';
+import type { createCallerForUser as CreateCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+
+let createCallerForUser: typeof CreateCallerForUser;
+
+const mockAuthorizeAndPlan = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockQueryUsage = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+
+jest.mock('@/lib/usage-analytics/read', () => {
+  const actual = jest.requireActual<Record<string, unknown>>('@/lib/usage-analytics/read');
+  return {
+    ...actual,
+    authorizeAndPlan: (...args: unknown[]) => mockAuthorizeAndPlan(...args),
+    queryUsage: (...args: unknown[]) => mockQueryUsage(...args),
+  };
+});
 
 function observeSelectedRows() {
   let rowCount = 0;
@@ -89,6 +103,7 @@ describe('organization sub-organizations router', () => {
   let unrelatedOrganization: Organization;
 
   beforeAll(async () => {
+    ({ createCallerForUser } = await import('@/routers/test-utils'));
     const suffix = crypto.randomUUID();
     [
       owner,
@@ -566,6 +581,124 @@ describe('organization sub-organizations router', () => {
         })
         .where(eq(organizations.id, childA.id));
     }
+  });
+
+  it('aggregates every child in one usage scan and zeros children without usage', async () => {
+    const hourMs = 60 * 60 * 1000;
+    const endMs = Math.ceil((Date.now() + 1) / hourMs) * hourMs;
+    const startDate = new Date(endMs - 2 * hourMs).toISOString();
+    const endDate = new Date(endMs).toISOString();
+
+    const dialect = new PgDialect();
+    const statements: string[] = [];
+    mockAuthorizeAndPlan.mockReset();
+    mockQueryUsage.mockReset();
+    mockAuthorizeAndPlan.mockResolvedValue({
+      mode: 'rollup',
+      window: { start: startDate, end: endDate },
+      builtEnd: endDate,
+    });
+    mockQueryUsage.mockImplementation(async (...args: unknown[]) => {
+      const statement = args[1] as (source: { from: SQL; mode: 'rollup' }) => SQL;
+      const query = statement({ from: sql`SELECT 1`, mode: 'rollup' });
+      statements.push(dialect.sqlToQuery(query).sql);
+      return [
+        {
+          dim_organization: childA.id,
+          cost: 1_500_000,
+          requests: 3,
+          tokens: 450,
+        },
+      ];
+    });
+
+    try {
+      const caller = await createCallerForUser(owner.id);
+      const result = await caller.organizations.subOrganizations.usage({
+        organizationId: parent.id,
+        startDate,
+        endDate,
+        granularity: 'hour',
+      });
+
+      expect(result.children).toEqual([
+        {
+          id: childA.id,
+          name: 'Alpha child',
+          costMicrodollars: 1_500_000,
+          requests: 3,
+          tokens: 450,
+        },
+        {
+          id: childB.id,
+          name: 'Beta child',
+          costMicrodollars: 0,
+          requests: 0,
+          tokens: 0,
+        },
+      ]);
+      expect(mockAuthorizeAndPlan).toHaveBeenCalledTimes(1);
+      expect(mockAuthorizeAndPlan).toHaveBeenCalledWith(
+        expect.objectContaining({ user: expect.objectContaining({ id: owner.id }) }),
+        expect.objectContaining({
+          startDate,
+          endDate,
+          granularity: 'hour',
+          organizationIds: [childA.id, childB.id],
+        }),
+        'organizations.subOrganizations.usage'
+      );
+      expect(mockQueryUsage).toHaveBeenCalledTimes(1);
+      expect(statements).toHaveLength(1);
+      expect(statements[0]).toContain('dim_organization');
+      expect(statements[0]).toContain('AS cost');
+      expect(statements[0]).toContain('AS requests');
+      expect(statements[0]).toContain('AS tokens');
+    } finally {
+      mockAuthorizeAndPlan.mockReset();
+      mockQueryUsage.mockReset();
+    }
+  });
+
+  it('excludes soft-deleted children from usage', async () => {
+    mockAuthorizeAndPlan.mockResolvedValue(null);
+    await db
+      .update(organizations)
+      .set({ deleted_at: new Date().toISOString() })
+      .where(eq(organizations.id, childB.id));
+
+    try {
+      const caller = await createCallerForUser(owner.id);
+      const result = await caller.organizations.subOrganizations.usage({
+        organizationId: parent.id,
+        startDate: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+        endDate: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+        granularity: 'hour',
+      });
+
+      expect(result.children.map(child => child.id)).toEqual([childA.id]);
+    } finally {
+      await db
+        .update(organizations)
+        .set({ deleted_at: null })
+        .where(eq(organizations.id, childB.id));
+    }
+  });
+
+  it.each([
+    ['parent member', () => member],
+    ['child owner', () => childOwner],
+  ])('rejects a %s from usage', async (_role, getUser) => {
+    const caller = await createCallerForUser(getUser().id);
+
+    await expect(
+      caller.organizations.subOrganizations.usage({
+        organizationId: parent.id,
+        startDate: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+        endDate: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+        granularity: 'hour',
+      })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
   });
 
   it('returns a pending Kilo Pass child allocation', async () => {

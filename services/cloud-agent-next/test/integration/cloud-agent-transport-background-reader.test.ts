@@ -12,11 +12,11 @@
  * readers itself: before the fix it only enabled them, so a session whose
  * initial read failed never polled the inventory at all.
  */
-import { env, reset, runInDurableObject, SELF } from 'cloudflare:test';
+import { env, reset, runInDurableObject } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ContainerUsageRpcMethods } from '@kilocode/container-usage';
+
 import { createCloudAgentTransport } from '../../../../packages/cloud-agent-sdk/src/cloud-agent-transport.js';
 import type { ServiceEvent } from '../../../../packages/cloud-agent-sdk/src/normalizer.js';
 import type {
@@ -24,7 +24,6 @@ import type {
   KiloSessionId,
   SessionSnapshotPage,
 } from '../../../../packages/cloud-agent-sdk/src/types.js';
-import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
 import { createSessionEventQueries } from '../../src/control-plane/session/event-queries.js';
 import { persistSessionEvent } from '../../src/control-plane/session/native-events.js';
 import { createPartTextBuffer } from '../../src/control-plane/session/part-text-buffer.js';
@@ -42,33 +41,19 @@ import {
   type ControlPlaneWrapperFrame,
 } from '../../src/shared/control-plane-protocol.js';
 import type { Env } from '../../src/types.js';
-import type {
-  ProviderAdapter,
-  ProviderCreateIntent,
-  StopResult,
-} from '../../src/sandbox-control/provider.js';
-import {
-  createFakeCredentialBroker,
-  FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN,
-  FAKE_SANDBOX_CONTAINERS_NAMESPACE,
-  installFakeSandboxEnv,
-} from './helpers/fake-credentials.js';
-import { installFakeRuntimeProxyPeer } from './helpers/fake-session-peer.js';
+import { FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN } from './helpers/fake-credentials.js';
+import { createFakeProvider } from './helpers/fake-provider.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
+import { installSandbox, startWrapperPump } from './helpers/sandbox-fixture.js';
+import { installSocketShim } from './helpers/stream-socket-shim.js';
 import { waitFor } from './wait-for.js';
-import { installFakeProvider } from './helpers/sandbox-seams.js';
+import { createRecordingMeter } from './helpers/recording-meter.js';
 
-type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
 
 // `cloudflare:test` types the binding namespaces loosely; the workers pool
 // provides the same DO namespaces the Worker binds.
-const durableObjects = env as unknown as {
-  SANDBOX_CONTROL: SandboxControlNamespace;
-  SANDBOX_SESSION: SessionNamespace;
-};
-const sandboxes = durableObjects.SANDBOX_CONTROL;
-const sessions = durableObjects.SANDBOX_SESSION;
+const sessions = (env as unknown as { SANDBOX_SESSION: SessionNamespace }).SANDBOX_SESSION;
 
 const USER_ID = 'user_background_reader';
 const ORG_ID = 'org_background_reader';
@@ -89,27 +74,6 @@ vi.mock(import('../../src/session-access.js'), async importOriginal => {
   };
 });
 
-type RecordingMeter = ContainerUsageRpcMethods & {
-  recordStartInputs: unknown[];
-};
-
-function createRecordingMeter(): RecordingMeter {
-  const meter: RecordingMeter = {
-    recordStartInputs: [],
-    async recordStart(input) {
-      meter.recordStartInputs.push(input);
-      return { success: true, ack: { accepted: true } } as never;
-    },
-    async recordHeartbeat() {
-      return { verdict: 'continue' } as never;
-    },
-    async recordStop() {
-      return { accepted: true } as never;
-    },
-  };
-  return meter;
-}
-
 function metadata(input: { sessionId: string; kiloSessionId: string; sandboxId: string }) {
   return parseSessionMetadata({
     metadataSchemaVersion: 2,
@@ -129,85 +93,6 @@ function metadata(input: { sessionId: string; kiloSessionId: string; sandboxId: 
     },
     lifecycle: { version: 1, timestamp: 1 },
   });
-}
-
-type FakeProvider = {
-  adapter: ProviderAdapter;
-  createCalls: number;
-  launchEnvs: Record<string, string>[];
-};
-
-function createFakeProvider(): FakeProvider {
-  const provider: FakeProvider = {
-    adapter: null as unknown as ProviderAdapter,
-    createCalls: 0,
-    launchEnvs: [],
-  };
-  provider.adapter = {
-    async ensureBillingAdmission() {},
-    async create(intent: ProviderCreateIntent) {
-      provider.createCalls += 1;
-      return { providerRef: `mem_${intent.intentId}` };
-    },
-    async launch(_ref, { env: launchEnv }) {
-      provider.launchEnvs.push({ ...launchEnv });
-      return { startSource: 'image' as const };
-    },
-    async observe(ref) {
-      return { status: 'active', ...(ref === null ? {} : { providerRef: ref }) };
-    },
-    async stop(): Promise<StopResult> {
-      return 'terminal';
-    },
-    async ensureLeaseAtLeast() {},
-    async logs() {
-      return '';
-    },
-  };
-  return provider;
-}
-
-async function installSandbox(
-  sandboxId: string,
-  provider: ProviderAdapter,
-  meter: RecordingMeter
-): Promise<DurableObjectStub<SandboxControlV2>> {
-  const sandboxStub = sandboxes.getByName(sandboxId);
-  const broker = createFakeCredentialBroker();
-  await runInDurableObject(sandboxStub, async instance => {
-    await instance.getAllocationState();
-    installFakeSandboxEnv(instance, broker, {
-      SANDBOX_CONTAINERS: FAKE_SANDBOX_CONTAINERS_NAMESPACE,
-      WORKER_URL: 'https://control.test',
-      KILOCODE_BACKEND_BASE_URL: 'https://control.test',
-      KILO_OPENROUTER_BASE: 'https://control.test',
-      KILO_SESSION_INGEST_URL: 'https://control.test',
-      CONTAINER_USAGE_METER: meter,
-    });
-    installFakeProvider(instance, provider);
-    installFakeRuntimeProxyPeer(instance);
-  });
-  return sandboxStub;
-}
-
-function startWrapperPump(wrapper: FakeWrapper): () => void {
-  let stopped = false;
-  void (async () => {
-    while (!stopped) {
-      const frame = await wrapper.next(250);
-      if (frame === null) continue;
-      try {
-        if (frame.type === 'session.prepare') {
-          wrapper.send({ type: 'session.ready', sessionId: frame.spec.sessionId });
-        }
-      } catch {
-        return;
-      }
-    }
-  })();
-  return () => {
-    stopped = true;
-  };
 }
 
 function promptPayload(prompt: string, messageId = createMessageId()): ControlPlanePromptPayload {
@@ -244,7 +129,7 @@ async function openLiveSession(): Promise<LiveSession> {
   const sandboxId = await generateSandboxId(cloudAgentSessionId);
   const provider = createFakeProvider();
   const meter = createRecordingMeter();
-  await installSandbox(sandboxId, provider.adapter, meter);
+  await installSandbox(sandboxId, provider, { meter });
   const stub = sessions.getByName(sessionDoName(USER_ID, cloudAgentSessionId));
 
   await stub.createSessionWithInitialAdmission({
@@ -347,107 +232,6 @@ function seedNativeHistory(stub: DurableObjectStub<SandboxSessionV2>): Promise<v
   });
 }
 
-type ShimSocket = {
-  url: string;
-  messageCount: number;
-  closed: boolean;
-};
-
-/**
- * The transport builds its socket from the global `WebSocket` and speaks the
- * browser property API (`onopen`/`onmessage`/`onclose`). The workers pool has
- * no client transport back to the test Worker, so this shim forwards each
- * socket to the session's real `/stream` route through `SELF.fetch` and adapts
- * the upgraded half back to that property API. Only the ticket is dropped: the
- * test worker route does not read it.
- */
-function installSocketShim(options: { sessionId: string }) {
-  const sockets: ShimSocket[] = [];
-  const real = globalThis.WebSocket;
-
-  class ShimWebSocket {
-    static readonly CONNECTING = 0;
-    static readonly OPEN = 1;
-    static readonly CLOSING = 2;
-    static readonly CLOSED = 3;
-
-    onopen: ((event: Event) => void) | null = null;
-    onmessage: ((event: MessageEvent) => void) | null = null;
-    onclose: ((event: CloseEvent) => void) | null = null;
-    onerror: ((event: Event) => void) | null = null;
-    readyState = 0;
-    readonly url: string;
-    readonly record: ShimSocket;
-    private wire: { close: () => void; accept: () => void } | null = null;
-    private closed = false;
-
-    constructor(url: string | URL) {
-      this.url = String(url);
-      this.record = { url: this.url, messageCount: 0, closed: false };
-      sockets.push(this.record);
-      void this.open();
-    }
-
-    private async open(): Promise<void> {
-      const requested = new URL(this.url);
-      const target = new URL('http://worker.test/stream');
-      target.searchParams.set('sessionId', options.sessionId);
-      target.searchParams.set('userId', USER_ID);
-      for (const [key, value] of requested.searchParams)
-        if (key !== 'ticket') target.searchParams.append(key, value);
-      try {
-        const response = await SELF.fetch(target.toString(), {
-          headers: { Upgrade: 'websocket' },
-        });
-        if (response.status !== 101 || !response.webSocket)
-          throw new Error(`Unexpected stream upgrade: ${response.status}`);
-        const wire = response.webSocket;
-        if (this.closed) {
-          wire.accept();
-          wire.close();
-          return;
-        }
-        wire.addEventListener('message', event => {
-          this.record.messageCount += 1;
-          this.onmessage?.({ data: event.data } as MessageEvent);
-        });
-        wire.accept();
-        this.wire = wire;
-        this.readyState = ShimWebSocket.OPEN;
-        this.onopen?.(new Event('open'));
-      } catch (error) {
-        // A socket that never opened must surface as an unexpected close, so a
-        // broken route fails the wait instead of hanging the transport.
-        this.record.closed = true;
-        this.closed = true;
-        this.onerror?.({ error } as unknown as Event);
-        this.onclose?.({ code: 1006, reason: '', wasClean: false } as CloseEvent);
-      }
-    }
-
-    close(): void {
-      if (this.closed) return;
-      this.closed = true;
-      this.readyState = ShimWebSocket.CLOSED;
-      this.record.closed = true;
-      this.wire?.close();
-      this.wire = null;
-    }
-  }
-
-  Object.assign(globalThis, { WebSocket: ShimWebSocket });
-  if (globalThis.WebSocket !== (ShimWebSocket as unknown)) {
-    Object.assign(globalThis, { WebSocket: real });
-    throw new Error('The test runtime did not accept the WebSocket shim');
-  }
-  return {
-    sockets,
-    restore(): void {
-      Object.assign(globalThis, { WebSocket: real });
-    },
-  };
-}
-
 afterEach(async () => {
   await reset();
 });
@@ -458,7 +242,7 @@ describe(
   () => {
     it('starts the background reader for a v2 page that lands after the socket connected', async () => {
       const live = await openLiveSession();
-      const shim = installSocketShim({ sessionId: cloudAgentSessionId });
+      const shim = installSocketShim({ sessionId: cloudAgentSessionId, userId: USER_ID });
       let backgroundReads = 0;
       live.wrapper.onFrame(frame => {
         if (frame.type !== 'kilo.request' || frame.operation.name !== 'session.background') return;

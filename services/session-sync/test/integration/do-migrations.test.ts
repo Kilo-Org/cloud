@@ -3,10 +3,14 @@ import { sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
+import { getTableConfig, SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it } from 'vitest';
 
 import sessionMigrations from '../../drizzle/migrations';
+import relayMigrations from '../../drizzle-relay/migrations';
 import tenantMigrations from '../../drizzle-tenant/migrations';
+import { ACTIVE_SESSION_STATUSES, createdSessions } from '../../src/db/tenant-sqlite-schema';
+import { getRelayStub } from '../../src/dos/SessionRelayDO';
 import { getSessionSyncDOStub } from '../../src/dos/SessionSyncDO';
 import { migrationsCurrent } from '../../src/dos/migrations';
 import { getTenantStub } from '../../src/dos/SessionSyncTenantDO';
@@ -100,6 +104,121 @@ describe('SessionSyncDO migration', () => {
   });
 });
 
+describe('SessionRelayDO migration', () => {
+  it('orders journal timestamps so existing relay objects still apply later migrations', () => {
+    const timestamps = relayMigrations.journal.entries.map(entry => entry.when);
+    for (let index = 1; index < timestamps.length; index += 1)
+      expect(timestamps[index]).toBeGreaterThan(timestamps[index - 1]);
+    expect(timestamps.at(-1)).toBeLessThanOrEqual(Date.now());
+  });
+
+  it('adds active mailbox and receipt indexes over existing relay commands', async () => {
+    const principal = personal(`migrate-relay-${crypto.randomUUID()}`);
+    const stub = getRelayStub(testEnv, principal.tenant, newSessionID());
+
+    const result = await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage);
+      for (const table of [
+        'relay_commands',
+        'relay_rates',
+        'relay_watches',
+        'relay_state',
+        '__drizzle_migrations',
+      ]) {
+        db.run(sql.raw(`DROP TABLE IF EXISTS ${table}`));
+      }
+
+      await migrate(
+        db,
+        migrationsBefore(relayMigrations.journal, relayMigrations, '0001_relay_command_indexes')
+      );
+      db.run(sql`
+        INSERT INTO relay_commands (
+          command_id, "from", type, payload, bytes, live_only, created_at, expires_at,
+          delivered_at, status, finished_at
+        ) VALUES
+          ('active', 'runner', 'send_message', '{"prompt":"hi"}', 16, 0, 100, 1000, NULL, 'queued', NULL),
+          ('receipt', 'runner', 'send_message', NULL, 0, 0, 100, 200, 150, 'delivered', 150)
+      `);
+
+      await migrate(db, relayMigrations);
+
+      const indexes = db
+        .all<{ name: string }>(
+          sql`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'relay_commands'`
+        )
+        .map(index => index.name);
+      expect(indexes).toEqual(
+        expect.arrayContaining([
+          'relay_commands_active_idx',
+          'relay_commands_finished_idx',
+          'relay_commands_receipt_idx',
+          'relay_commands_live_only_idx',
+          'relay_commands_mailbox_idx',
+        ])
+      );
+
+      const rows = db.all<{
+        command_id: string;
+        payload: string | null;
+        finished_at: number | null;
+      }>(sql`SELECT command_id, payload, finished_at FROM relay_commands ORDER BY command_id`);
+      expect(rows).toEqual([
+        { command_id: 'active', payload: '{"prompt":"hi"}', finished_at: null },
+        { command_id: 'receipt', payload: null, finished_at: 150 },
+      ]);
+
+      const plan = (query: string) =>
+        db
+          .all<{ detail: string }>(sql.raw(`EXPLAIN QUERY PLAN ${query}`))
+          .map(row => row.detail)
+          .join('\n');
+
+      const activeExpiry = plan(
+        'SELECT expires_at FROM relay_commands WHERE payload IS NOT NULL ORDER BY expires_at ASC LIMIT 1'
+      );
+      expect(activeExpiry).toContain('relay_commands_active_idx');
+      expect(activeExpiry).not.toMatch(/TEMP B-TREE/i);
+
+      const activeTotals = plan(
+        'SELECT count(*), sum(bytes) FROM relay_commands WHERE payload IS NOT NULL AND expires_at >= 0'
+      );
+      expect(activeTotals).toContain('relay_commands_active_idx');
+
+      const receiptExpiry = plan(
+        'SELECT finished_at FROM relay_commands WHERE finished_at IS NOT NULL ORDER BY finished_at ASC LIMIT 1'
+      );
+      expect(receiptExpiry).toContain('relay_commands_finished_idx');
+      expect(receiptExpiry).not.toMatch(/TEMP B-TREE/i);
+
+      const receiptRoom = plan(
+        'SELECT ordinal FROM relay_commands WHERE payload IS NULL ORDER BY finished_at ASC LIMIT 1'
+      );
+      expect(receiptRoom).toContain('relay_commands_receipt_idx');
+      expect(receiptRoom).not.toMatch(/TEMP B-TREE/i);
+
+      const receiptPrune = plan(
+        'DELETE FROM relay_commands WHERE payload IS NULL AND finished_at <= 150'
+      );
+      expect(receiptPrune).toContain('relay_commands_receipt_idx');
+
+      const liveOnly = plan(
+        'SELECT ordinal FROM relay_commands WHERE live_only = 1 AND payload IS NOT NULL LIMIT 1'
+      );
+      expect(liveOnly).toContain('relay_commands_live_only_idx');
+      expect(liveOnly).not.toMatch(/TEMP B-TREE/i);
+
+      const mailbox = plan(
+        'SELECT * FROM relay_commands WHERE payload IS NOT NULL ORDER BY ordinal ASC'
+      );
+      expect(mailbox).toContain('relay_commands_mailbox_idx');
+      expect(mailbox).not.toMatch(/TEMP B-TREE/i);
+      return true;
+    });
+    expect(result).toBe(true);
+  });
+});
+
 describe('SessionSyncTenantDO migration', () => {
   it('adds the summary columns and indexes over an existing creator index', async () => {
     const principal = personal(`migrate-tenant-${crypto.randomUUID()}`);
@@ -157,6 +276,24 @@ describe('SessionSyncTenantDO migration', () => {
       return true;
     });
     expect(result).toBe(true);
+  });
+
+  it('keeps the created_sessions_active index predicate aligned with ACTIVE_SESSION_STATUSES and migration 0003', () => {
+    const index = getTableConfig(createdSessions).indexes.find(
+      candidate => candidate.config.name === 'created_sessions_active'
+    );
+    expect(index).toBeDefined();
+    const where = index?.config.where;
+    expect(where).toBeDefined();
+    if (where === undefined) throw new Error('Missing created_sessions_active predicate');
+
+    const expectedWhere = `"created_sessions"."status" IN (${ACTIVE_SESSION_STATUSES.map(status => `'${status}'`).join(', ')})`;
+    const serialized = new SQLiteSyncDialect().sqlToQuery(where);
+    expect(serialized.params).toEqual([]);
+    expect(serialized.sql).toBe(expectedWhere);
+    expect(tenantMigrations.migrations.m0003).toContain(
+      `CREATE INDEX \`created_sessions_active\` ON \`created_sessions\` (\`tenant_type\`,\`tenant_id\`,\`status\`) WHERE ${expectedWhere};`
+    );
   });
 });
 

@@ -39,6 +39,24 @@ if [[ ! -f "$TEMPLATE_PATH" ]]; then
   die "template not found at ${TEMPLATE_PATH}"
 fi
 
+# The egress event prefix lives in the template metadata so deploy verification cannot drift from
+# the service's structured log names. Legacy templates without the metadata keep the old prefix.
+EVENT_PREFIX="$(jq -r '.Metadata.KiloEventPrefix // ""' "$TEMPLATE_PATH")"
+if [[ -z "$EVENT_PREFIX" ]]; then
+  EVENT_PREFIX="github_egress_"
+fi
+
+# The published AMI Purpose tag lives in the template metadata so pruning cannot drift from
+# baking and the CI bootstrap IAM condition. Legacy templates without the metadata keep the old
+# value.
+IMAGE_PURPOSE="$(jq -r '.Metadata.KiloImagePurpose // ""' "$TEMPLATE_PATH")"
+if [[ -z "$IMAGE_PURPOSE" ]]; then
+  IMAGE_PURPOSE="github-egress"
+fi
+if [[ ! "$IMAGE_PURPOSE" =~ ^[A-Za-z0-9._-]+$ ]]; then
+  die "invalid Metadata.KiloImagePurpose in ${TEMPLATE_PATH}: ${IMAGE_PURPOSE}"
+fi
+
 if [[ ! -f "$STACK_POLICY_PATH" ]]; then
   die "stack policy not found at ${STACK_POLICY_PATH}"
 fi
@@ -396,7 +414,7 @@ verify_live_stack() {
     sleep "$POLL_INTERVAL_SECONDS"
   done
 
-  # Confirm CloudWatch Logs received fresh github_egress_* journald events from every newly
+  # Confirm CloudWatch Logs received fresh ${EVENT_PREFIX}* journald events from every newly
   # replaced instance (skipping unchanged instances so metadata-only ASG updates on an idle fleet
   # do not trigger false rollbacks).
   if [[ "$check_logs" == "true" ]]; then
@@ -418,7 +436,7 @@ verify_live_stack() {
               --log-group-name "$LOG_GROUP_NAME" \
               --log-stream-names "$inst_id" \
               --start-time "$deploy_start_ms" \
-              --filter-pattern '{ $.body.MESSAGE = "*github_egress_*" }' \
+              --filter-pattern "{ \$.body.MESSAGE = \"*${EVENT_PREFIX}*\" }" \
               --limit 1 \
               --query 'length(events)' \
               --output text 2>/dev/null || echo "0"
@@ -431,7 +449,7 @@ verify_live_stack() {
           break
         fi
         if (( $(date +%s) >= log_deadline )); then
-          log "verification failed: missing github_egress_* events in ${LOG_GROUP_NAME} for replaced instances ${replaced_ids[*]}"
+          log "verification failed: missing ${EVENT_PREFIX}* events in ${LOG_GROUP_NAME} for replaced instances ${replaced_ids[*]}"
           return 1
         fi
         sleep "$POLL_INTERVAL_SECONDS"
@@ -441,6 +459,30 @@ verify_live_stack() {
 
   log "live verification passed: instances=${instance_ids[*]} ami=${expected_ami} eips=${eip_a_after},${eip_b_after}"
   return 0
+}
+
+# The waiter names only the final stack status, so print why resources failed since this deploy began.
+wait_for_stack_update() {
+  local since
+  if aws cloudformation wait stack-update-complete \
+    --region "$AWS_REGION" \
+    --stack-name "$STACK_NAME"; then
+    return 0
+  fi
+  since="$(jq -nr --argjson ms "$DEPLOY_START_MS" '$ms / 1000 | floor | todate | rtrimstr("Z")')"
+  log "stack update failed; failure and rollback events since ${since}Z:"
+  aws cloudformation describe-stack-events \
+    --region "$AWS_REGION" \
+    --stack-name "$STACK_NAME" \
+    --max-items 100 \
+    --output json \
+    | jq -r --arg since "$since" '
+        .StackEvents[]
+        | select(.Timestamp >= $since and (.ResourceStatus | test("_FAILED$|ROLLBACK_IN_PROGRESS$")))
+        | "\(.LogicalResourceId) \(.ResourceStatus): \(.ResourceStatusReason // "no reason given")"
+      ' >&2 \
+    || log "could not read the stack events"
+  return 1
 }
 
 prune_old_amis() {
@@ -462,7 +504,7 @@ prune_old_amis() {
     aws ec2 describe-images \
       --region "$AWS_REGION" \
       --owners self \
-      --filters "Name=tag:Purpose,Values=github-egress" \
+      --filters "Name=tag:Purpose,Values=${IMAGE_PURPOSE}" \
       --query 'Images' \
       --output json
   )"
@@ -532,9 +574,7 @@ aws cloudformation execute-change-set \
   --change-set-name "$CS_NAME"
 APPLIED_CHANGE=1
 
-aws cloudformation wait stack-update-complete \
-  --region "$AWS_REGION" \
-  --stack-name "$STACK_NAME"
+wait_for_stack_update || die "stack update of ${STACK_NAME} failed"
 log "stack update complete for ${STACK_NAME}"
 
 if ! verify_live_stack "$AMI_ID" "$DEPLOY_START_MS" "true" "$BEFORE_INSTANCE_IDS"; then
@@ -547,9 +587,7 @@ if ! verify_live_stack "$AMI_ID" "$DEPLOY_START_MS" "true" "$BEFORE_INSTANCE_IDS
         --region "$AWS_REGION" \
         --stack-name "$STACK_NAME" \
         --change-set-name "$RB_CS_NAME"
-      aws cloudformation wait stack-update-complete \
-        --region "$AWS_REGION" \
-        --stack-name "$STACK_NAME"
+      wait_for_stack_update || die "rollback of ${STACK_NAME} failed"
       log "rollback to ${PREV_AMI_ID} completed"
     else
       log "rollback change set reported no changes"

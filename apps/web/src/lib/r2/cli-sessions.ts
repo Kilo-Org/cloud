@@ -165,6 +165,64 @@ export async function deleteBlobs(
   );
 }
 
+const DELETE_OBJECTS_MAX_KEYS = 1000;
+
+function isMissingDeleteError(code: string | undefined): boolean {
+  return code === 'NoSuchKey' || code === 'NotFound';
+}
+
+function isMissingObjectError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const { name, code, Code, $metadata } = error as {
+    name?: string;
+    code?: string;
+    Code?: string;
+    $metadata?: { httpStatusCode?: number };
+  };
+
+  if (isMissingDeleteError(name) || isMissingDeleteError(code) || isMissingDeleteError(Code)) {
+    return true;
+  }
+
+  if ($metadata?.httpStatusCode !== 404) return false;
+
+  // Some S3-compatible responses report a bare 404 for missing objects. Only
+  // treat that as missing when the error carries no specific identity, so
+  // non-object 404s such as NoSuchBucket still surface as failures.
+  const identities = [name, code, Code].filter(
+    (value): value is string => typeof value === 'string' && value.length > 0
+  );
+  return identities.every(identity => identity === 'Error');
+}
+
+export async function deleteBlobsBatch(keys: string[], options?: { signal?: AbortSignal }) {
+  if (keys.length === 0) return;
+  const r2Client = await getR2Client();
+
+  for (let start = 0; start < keys.length; start += DELETE_OBJECTS_MAX_KEYS) {
+    const chunk = keys.slice(start, start + DELETE_OBJECTS_MAX_KEYS);
+    const response = await r2Client.send(
+      new DeleteObjectsCommand({
+        Bucket: r2CliSessionsBucketName,
+        Delete: {
+          Objects: chunk.map(Key => ({ Key })),
+          Quiet: true,
+        },
+      }),
+      options?.signal ? { abortSignal: options.signal } : undefined
+    );
+
+    const failure = response.Errors?.find(error => !isMissingDeleteError(error.Code));
+    if (failure) {
+      const error = new Error(
+        `Failed to delete object ${failure.Key ?? '(unknown)'}: ${failure.Code ?? 'UnknownError'}`
+      );
+      error.name = failure.Code ?? 'DeleteObjectsError';
+      throw error;
+    }
+  }
+}
+
 export async function getBlobContent(blobKey: string): Promise<unknown> {
   const response = await (
     await getR2Client()
@@ -209,8 +267,9 @@ export async function copyBlobs(
         );
 
         return { blobName, sourceKey, contentLength: Number(head.ContentLength ?? 0) };
-      } catch {
-        return null;
+      } catch (error) {
+        if (isMissingObjectError(error)) return null;
+        throw error;
       }
     })
   );

@@ -13,7 +13,8 @@ import {
 } from '../../../auto-routing/src/secrets';
 import { stsBinding as routingSts } from '../../../auto-routing/src/test-support/sts-bundle';
 import { readCodeReviewInfraSecret } from '../../../code-review-infra/src/secrets';
-import { readScimSyncSecret } from '../../../scim-sync/src/secrets';
+import { readScimSyncSecret, stsBrokerProof } from '../../../scim-sync/src/secrets';
+import { SCIM_SYNC_WORKLOAD } from '../../../scim-sync/src/util/constants';
 import { readSessionSyncSecret } from '../../../session-sync/src/secrets';
 import {
   BINDINGS as exportBindings,
@@ -21,7 +22,12 @@ import {
 } from '../../../user-data-export/src/secrets';
 import { testSts as exportSts } from '../../../user-data-export/src/sts-test-fixture';
 import { PolicySchema, type Policy } from '../../src/policy/schema';
-import { repoRoot, SHARED_SECRET_NAMES, shippedPolicyDocuments } from './repo';
+import {
+  repoRoot,
+  SHARED_SECRET_NAMES,
+  shippedPolicyDocuments,
+  shippedPolicySources,
+} from './repo';
 import { parseWorkerConfig } from './worker-configs';
 
 /** No policy secret may carry an environment suffix (src/policy/schema.ts): the folder picks it. */
@@ -73,6 +79,7 @@ const PUBLISHED_PATHS: Record<string, string> = {
   'auto-routing|O11Y_CF_AE_API_TOKEN': '/shared/O11Y_CF_AE_API_TOKEN',
   'auto-routing|NEXTAUTH_SECRET': '/shared/NEXTAUTH_SECRET',
   'auto-routing|AUTO_ROUTING_DECISION_SECRET': '/shared/AUTO_ROUTING_DECISION_SECRET',
+  'auto-routing|AI_GATEWAY_PROVIDER_API_KEY': '/shared/AI_GATEWAY_PROVIDER_API_KEY',
   'auto-routing-benchmark|OPENROUTER_API_KEY': '/shared/OPENROUTER_API_KEY',
   'auto-routing-benchmark|BENCHMARK_CASE_CAPABILITY_SECRET':
     '/workloads/auto-routing-benchmark/BENCHMARK_CASE_CAPABILITY_SECRET',
@@ -220,6 +227,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
           'O11Y_CF_AE_API_TOKEN',
           'NEXTAUTH_SECRET',
           'AUTO_ROUTING_DECISION_SECRET',
+          'AI_GATEWAY_PROVIDER_API_KEY',
         ],
         // The production reader serves only the STS bundle. The manifest binding each name maps
         // to is the declared `BINDINGS` row, so the probe answers exactly one candidate.
@@ -267,7 +275,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
     expect(rows.map(row => `${row.workload}|${row.oldBinding}`)).toEqual([
       ...new Set(rows.map(row => `${row.workload}|${row.oldBinding}`)),
     ]);
-    expect(rows).toHaveLength(3 + 5 + 1 + 1 + 4 + 2 + 1);
+    expect(rows).toHaveLength(3 + 5 + 1 + 1 + 5 + 2 + 1);
     for (const row of rows) {
       expect(policies.get(row.workload)?.secrets, row.workload).toContain(row.policyEntry);
     }
@@ -277,5 +285,17 @@ describe('the secrets copier table for the Workers that read STS', () => {
     expect(
       Object.fromEntries(rows.map(row => [`${row.workload}|${row.policyEntry}`, row.stsLookup]))
     ).toEqual(PUBLISHED_PATHS);
+  });
+
+  it('binds the SCIM sync Worker, broker proof, and STS policy to one workload identity', () => {
+    const { config } = readWorkerConfig('services/scim-sync/wrangler.jsonc');
+    const stsBinding = config.services?.find(service => service.binding === 'STS');
+    expect(config.name).toBe(SCIM_SYNC_WORKLOAD);
+    expect(stsBinding?.props?.caller).toBe(SCIM_SYNC_WORKLOAD);
+    expect(
+      stsBrokerProof({ STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key' }).caller
+    ).toBe(SCIM_SYNC_WORKLOAD);
+    expect(shippedPolicySources()).toHaveProperty([`${SCIM_SYNC_WORKLOAD}.yaml`]);
+    expect(shippedPolicies().get(SCIM_SYNC_WORKLOAD)?.workload).toBe(SCIM_SYNC_WORKLOAD);
   });
 });

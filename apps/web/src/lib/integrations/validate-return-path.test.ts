@@ -1,4 +1,4 @@
-import { validateReturnPath } from './validate-return-path';
+import { STRICT_OAUTH_RETURN_PATH_OPTIONS, validateReturnPath } from './validate-return-path';
 
 describe('validateReturnPath', () => {
   it('accepts a simple internal path', () => {
@@ -73,5 +73,56 @@ describe('validateReturnPath', () => {
 
   it('rejects triple-slash paths', () => {
     expect(validateReturnPath('///foo')).toBeNull();
+  });
+
+  describe('strict OAuth return-path profile', () => {
+    const strict = (value: string) => validateReturnPath(value, STRICT_OAUTH_RETURN_PATH_OPTIONS);
+
+    it('accepts a valid relative path with query params', () => {
+      expect(strict('/integrations/google?step=connect')).toBe('/integrations/google?step=connect');
+    });
+
+    it('rejects fragments including a bare trailing hash', () => {
+      expect(strict('/integrations/google#section')).toBeNull();
+      expect(strict('/integrations/google#')).toBeNull();
+    });
+
+    it('rejects raw path traversal segments', () => {
+      expect(strict('/foo/../admin')).toBeNull();
+      expect(strict('/foo/./admin')).toBeNull();
+    });
+
+    it('rejects percent-encoded path traversal segments', () => {
+      expect(strict('/foo/%2e%2e/admin')).toBeNull();
+      expect(strict('/foo/%2E./admin')).toBeNull();
+    });
+
+    it('rejects malformed percent-encoding', () => {
+      expect(strict('/foo?q=%')).toBeNull();
+    });
+
+    it('rejects protocol-relative paths targeting the validation origin', () => {
+      expect(strict('//return-path.invalid/foo')).toBeNull();
+      expect(strict('///return-path.invalid/foo')).toBeNull();
+      expect(strict('//RETURN-PATH.INVALID/foo')).toBeNull();
+    });
+
+    it('rejects dot segments hidden behind percent-encoded query delimiters', () => {
+      expect(strict('/foo%3F/../admin')).toBeNull();
+      expect(strict('/foo%23/../admin')).toBeNull();
+      expect(strict('/foo%3F/./admin')).toBeNull();
+    });
+
+    it('rejects values longer than 2048 characters', () => {
+      expect(strict(`/${'a'.repeat(2048)}`)).toBeNull();
+      expect(strict(`/${'a'.repeat(2047)}`)).toBe(`/${'a'.repeat(2047)}`);
+    });
+
+    it('still rejects unsafe origins and control characters', () => {
+      expect(strict('//evil.com')).toBeNull();
+      expect(strict('https://evil.com')).toBeNull();
+      expect(strict('/\\evil.com')).toBeNull();
+      expect(strict('/foo\nbar')).toBeNull();
+    });
   });
 });

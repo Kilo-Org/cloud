@@ -1,3 +1,4 @@
+import { parseCanonicalSecureProxyOrigin } from '@kilocode/ai-gateway-secure-proxy-contracts';
 import {
   LOCAL_STS_ISSUER,
   STS_ISSUERS,
@@ -51,13 +52,6 @@ const LOCAL_ORIGIN = 'http://localhost:3020';
 /** The protected-resource metadata path (RFC 9728 section 3), served by its own route. */
 export const PROTECTED_RESOURCE_PATH = '/.well-known/oauth-protected-resource';
 
-/** `value` when it is exactly its own `https:` origin, so nothing but scheme, host and port. */
-function canonicalOrigin(value: string): string | null {
-  if (!URL.canParse(value)) return null;
-  const url = new URL(value);
-  return url.protocol === 'https:' && url.origin === value ? value : null;
-}
-
 /**
  * Only Vercel production has an STS environment, and both deployment labels must be `production`.
  */
@@ -84,7 +78,7 @@ export function stsDeployment(): StsDeployment | null {
   const onVercel =
     env.VERCEL !== undefined || env.VERCEL_ENV !== undefined || env.VERCEL_TARGET_ENV !== undefined;
   const configured = env[ORIGIN_ENV];
-  const origin = configured === undefined ? null : canonicalOrigin(configured);
+  const origin = parseCanonicalSecureProxyOrigin(configured);
   if (env[LOCAL_STS_FIXTURE_ENV] !== undefined) {
     if (onVercel || env[LOCAL_STS_FIXTURE_ENV] !== '1') return null;
     const local = {

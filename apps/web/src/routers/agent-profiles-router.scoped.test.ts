@@ -16,6 +16,7 @@ const profileId = '11111111-1111-4111-8111-111111111111';
 
 const cases: ProcedureCase[] = [
   { name: 'list', input: () => ({}) },
+  { name: 'listMetadata', input: () => ({}) },
   { name: 'get', input: () => ({ profileId }) },
   { name: 'overview', input: () => ({ profileId }) },
   { name: 'agents', input: () => ({ profileId }) },
@@ -25,6 +26,8 @@ const cases: ProcedureCase[] = [
   { name: 'skills', input: () => ({ profileId }) },
   { name: 'kiloCommands', input: () => ({ profileId }) },
   { name: 'instructions', input: () => ({ profileId }) },
+  { name: 'instructionsMetadata', input: () => ({ profileId }) },
+  { name: 'instruction', input: ({ id }) => ({ profileId, instructionId: id }) },
   { name: 'listRepoBindings', input: () => ({}) },
   { name: 'previewConfigImport', input: () => ({ profileId, archive: 'not-a-zip' }) },
   { name: 'create', input: () => ({ name: 'Scoped profile' }) },
@@ -33,6 +36,10 @@ const cases: ProcedureCase[] = [
   { name: 'setAsDefault', input: () => ({ profileId }) },
   { name: 'clearDefault', input: () => ({ profileId }) },
   { name: 'setVar', input: () => ({ profileId, key: 'KEY', value: 'value', isSecret: false }) },
+  {
+    name: 'setVars',
+    input: () => ({ profileId, vars: [{ key: 'KEY', value: 'value', isSecret: false }] }),
+  },
   { name: 'deleteVar', input: () => ({ profileId, key: 'KEY' }) },
   { name: 'setCommands', input: () => ({ profileId, commands: [] }) },
   {
@@ -128,7 +135,11 @@ beforeEach(cleanupDbForTest);
 
 describe('agentProfilesRouter signed organization scope', () => {
   test('covers every optional-organizationId procedure', () => {
-    const expected = [...cases.map(entry => entry.name), 'listCombined'].sort();
+    const expected = [
+      ...cases.map(entry => entry.name),
+      'listCombined',
+      'listCombinedMetadata',
+    ].sort();
     expect(Object.keys(agentProfilesRouter._def.procedures).sort()).toEqual(expected);
   });
 

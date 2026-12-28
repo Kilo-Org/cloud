@@ -52,7 +52,7 @@ const mockedRecordAdminAction = jest.mocked(recordAdminAction);
 const TEST_USER_ID = 'api-request-log-download-test-user';
 const TEST_MODEL = 'poolside/laguna-s-2.1:free';
 const ORGANIZATION_ID = 'e6ac973c-5536-466a-b6d2-a966e1ce7521';
-const BATCH_SIZE = 25;
+const BATCH_SIZE = 100;
 const BUCKET = 'test-api-request-log';
 
 function createRequest(
@@ -223,7 +223,7 @@ describe('GET /admin/api/api-request-log/download', () => {
     expect(mockedRecordAdminAction).not.toHaveBeenCalled();
   });
 
-  it('does not audit an export when the initial row count fails', async () => {
+  it('does not audit an export when the initial batch fetch fails', async () => {
     const error = new Error('Database unavailable');
     jest.spyOn(db, 'select').mockImplementationOnce(() => {
       throw error;
@@ -290,7 +290,6 @@ describe('GET /admin/api/api-request-log/download', () => {
           hasOrganizationFilter: true,
           hasModelPrefixFilter: true,
           hasSessionFilter: true,
-          matchingRows: 1,
         },
       }
     );
@@ -409,6 +408,21 @@ describe('GET /admin/api/api-request-log/download', () => {
     });
   });
 
+  it('exports capture truncation separately from the response and errors', async () => {
+    const id = randomUUID();
+    const response = 'data: {"choices":[';
+    await insertLog(
+      { id, created_at: '2026-08-01T23:59:59.999Z' },
+      JSON.stringify({ version: 2, request: {}, response, response_truncated: true, error: null })
+    );
+    const entries = await downloadEntries();
+    expect(readEntry(entries, `_${id}_response.txt`)).toBe(response);
+    expect(JSON.parse(readEntry(entries, `_${id}_capture.json`))).toEqual({
+      response_truncated: true,
+    });
+    expect(Object.keys(entries).some(name => name.endsWith('_error.json'))).toBe(false);
+  });
+
   it('derives the key from the UTC date of a PostgreSQL timestamp', () => {
     const id = randomUUID();
 
@@ -510,7 +524,7 @@ describe('GET /admin/api/api-request-log/download', () => {
     });
   });
 
-  it('returns the upload error instead of throwing', async () => {
+  it('returns sanitized upload diagnostics instead of throwing', async () => {
     jest.spyOn(fakeR2, 'send').mockRejectedValue(new Error('R2 unavailable'));
 
     await expect(
@@ -519,7 +533,7 @@ describe('GET /admin/api/api-request-log/download', () => {
         response: null,
         error: null,
       })
-    ).resolves.toBe('Error: R2 unavailable');
+    ).resolves.toEqual({ errorType: 'Error' });
   });
 
   it('omits the response, Enkrypt and error files when the blob has none', async () => {
@@ -655,6 +669,85 @@ describe('GET /admin/api/api-request-log/download', () => {
       output: BATCH_SIZE,
       payload,
     });
+  });
+
+  it('fetches 100-row keyset batches without a pre-stream count query', async () => {
+    const rows = [];
+    for (let index = 0; index < BATCH_SIZE + 1; index++) {
+      rows.push(
+        await insertLog({ created_at: new Date(Date.UTC(2026, 7, 1, 12, 0, index)).toISOString() })
+      );
+    }
+    const select = jest.spyOn(db, 'select');
+
+    // Omit the user filter so parsing the request does not run a separate user
+    // lookup; the spy then counts only queries made by the export itself.
+    const entries = await downloadEntries({ userId: '' });
+
+    expect(exportedIds(entries)).toEqual(rows.map(row => row.id).sort());
+    // Two pages plus one empty-batch fetch, with no COUNT(*) before streaming.
+    expect(select).toHaveBeenCalledTimes(3);
+  });
+
+  it('caps concurrent R2 blob reads per batch', async () => {
+    for (let index = 0; index < 5; index++) {
+      await insertLog({ created_at: `2026-08-01T12:00:0${index}.000Z` });
+    }
+    const send = fakeR2.send.bind(fakeR2);
+    let active = 0;
+    let maxActive = 0;
+    jest.spyOn(fakeR2, 'send').mockImplementation(async command => {
+      if (!(command instanceof GetObjectCommand)) return send(command);
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      try {
+        await new Promise(resolve => setTimeout(resolve, 5));
+        return await send(command);
+      } finally {
+        active -= 1;
+      }
+    });
+
+    await downloadEntries();
+
+    expect(maxActive).toBe(2);
+  });
+
+  it('passes structured blob fields directly to formatting without extra JSON passes', async () => {
+    const envelope = JSON.stringify({
+      version: 2,
+      request: { __marker: 'request', value: 1 },
+      response: null,
+      error: { __marker: 'error', value: 2 },
+    });
+    const row = await insertLog({}, envelope);
+    const stringify = jest.spyOn(JSON, 'stringify');
+    const parse = jest.spyOn(JSON, 'parse');
+    try {
+      const entries = await downloadEntries();
+
+      const serializedRequest = stringify.mock.calls.filter(
+        ([value]) =>
+          value !== null &&
+          typeof value === 'object' &&
+          '__marker' in value &&
+          value.__marker === 'request'
+      );
+      expect(serializedRequest).toHaveLength(1);
+      expect(serializedRequest[0]).toEqual([{ __marker: 'request', value: 1 }, null, 2]);
+      // The initial envelope parse is expected; structured fields must not be
+      // serialized and parsed again on the way to formatExportPayload.
+      const reparsed = parse.mock.calls.filter(
+        ([value]) => typeof value === 'string' && value !== envelope && value.includes('__marker')
+      );
+      expect(reparsed).toEqual([]);
+      expect(readEntry(entries, `_${row.id}_request.json`)).toBe(
+        JSON.stringify({ __marker: 'request', value: 1 }, null, 2)
+      );
+    } finally {
+      stringify.mockRestore();
+      parse.mockRestore();
+    }
   });
 
   it('downloads only the requested log ID without requiring other filters', async () => {
@@ -972,14 +1065,15 @@ describe('GET /admin/api/api-request-log/download', () => {
   });
 
   describe('when the export reaches its time budget', () => {
-    const ROUTE_BATCH_SIZE = 10;
     const INCOMPLETE_NOTICE_NAME = 'INCOMPLETE_EXPORT_README.txt';
 
     async function insertRows(length: number) {
       const rows = [];
       for (let index = 0; index < length; index++) {
         rows.push(
-          await insertLog({ created_at: `2026-08-01T12:00:${String(index).padStart(2, '0')}.000Z` })
+          await insertLog({
+            created_at: new Date(Date.UTC(2026, 7, 1, 12, 0, index)).toISOString(),
+          })
         );
       }
       return rows;
@@ -999,27 +1093,27 @@ describe('GET /admin/api/api-request-log/download', () => {
     }
 
     it('stops after the current batch and explains that the ZIP is incomplete', async () => {
-      const rows = await insertRows(ROUTE_BATCH_SIZE + 5);
+      const rows = await insertRows(BATCH_SIZE + 5);
       exceedBudgetDuringFirstBatch(rows[0].key);
 
       const entries = await downloadEntries();
 
       expect(exportedIds(entries)).toEqual(
         rows
-          .slice(0, ROUTE_BATCH_SIZE)
+          .slice(0, BATCH_SIZE)
           .map(row => row.id)
           .sort()
       );
       const notice = strFromU8(entries[INCOMPLETE_NOTICE_NAME]);
       expect(notice).toContain('This export is incomplete.');
       expect(notice).toContain(
-        `It contains ${ROUTE_BATCH_SIZE} matching records. 5 more matching records were not exported.`
+        `It contains ${BATCH_SIZE} matching records. 5 more matching records were not exported.`
       );
-      expect(notice).toContain(`The last exported record has id ${rows[ROUTE_BATCH_SIZE - 1].id}`);
+      expect(notice).toContain(`The last exported record has id ${rows[BATCH_SIZE - 1].id}`);
     });
 
     it('omits the notice when no matching records remain', async () => {
-      const rows = await insertRows(ROUTE_BATCH_SIZE);
+      const rows = await insertRows(BATCH_SIZE);
       exceedBudgetDuringFirstBatch(rows[0].key);
 
       const entries = await downloadEntries();

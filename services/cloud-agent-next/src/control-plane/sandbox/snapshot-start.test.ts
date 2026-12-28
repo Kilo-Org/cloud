@@ -1,9 +1,23 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { logger } from '../../logger.js';
-import type { ProviderAdapter } from '../../sandbox-control/provider.js';
+import { ProviderCreationError, type ProviderAdapter } from '../../sandbox-control/provider.js';
 import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
 import type { AllocationState } from './allocation.js';
-import { launchWithSnapshotRetry, type SnapshotLaunchDeps } from './snapshot-start.js';
+import type { Platform } from './platform.js';
+import type * as RoutesModule from './routes.js';
+import {
+  failEnvironmentSnapshotRequired,
+  launchWithSnapshotRetry,
+  type SnapshotLaunchDeps,
+  type SnapshotStartOwners,
+} from './snapshot-start.js';
+
+const { notifyPreparingRoutes } = vi.hoisted(() => ({ notifyPreparingRoutes: vi.fn() }));
+
+vi.mock('./routes.js', async importOriginal => ({
+  ...(await importOriginal<typeof RoutesModule>()),
+  notifyPreparingRoutes,
+}));
 
 const ALLOCATION_ID = 'allocation-test';
 const { providerStopAttemptMs, snapshotRetryStopMs } = CONTROL_PLANE_TIMERS.sandbox;
@@ -18,12 +32,21 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it('ends the stop wait within the retry stop bound when no stop is confirmed', async () => {
+it.each([
+  [
+    'bounds stop recovery after a transient launch failure',
+    new TypeError('provider rejected start'),
+  ],
+  [
+    'does not retry an environment snapshot after a permanent cleanup refusal',
+    new ProviderCreationError('cleanup_required'),
+  ],
+] as const)('%s', async (_, launchError) => {
   vi.useFakeTimers();
   vi.setSystemTime(10_000);
   const fields = vi.spyOn(logger, 'withFields');
   const launch = vi.fn(async () => {
-    throw new TypeError('provider rejected start');
+    throw launchError;
   });
   // Each stop uses its whole attempt bound and is not confirmed.
   const stopRef = vi.fn(async () => {
@@ -76,6 +99,13 @@ it('ends the stop wait within the retry stop bound when no stop is confirmed', a
       },
     },
   }).catch(error => error);
+  if (launchError instanceof ProviderCreationError) {
+    expect(await failed).toBe(launchError);
+    expect(launch).toHaveBeenCalledOnce();
+    expect(stopRef).not.toHaveBeenCalled();
+    expect(startSnapshotRetry).not.toHaveBeenCalled();
+    return;
+  }
   await vi.advanceTimersByTimeAsync(snapshotRetryStopMs);
 
   expect(await failed).toMatchObject({ reason: 'transient' });
@@ -89,4 +119,43 @@ it('ends the stop wait within the retry stop bound when no stop is confirmed', a
   expect(stopRef).toHaveBeenCalledTimes(UNCONFIRMED_STOP_ATTEMPTS);
   expect(startSnapshotRetry).not.toHaveBeenCalled();
   expect(launch).toHaveBeenCalledTimes(1);
+});
+
+it('fails a blocked environment snapshot start in one queue turn', async () => {
+  notifyPreparingRoutes.mockClear();
+  const state = { kind: 'creating', allocationId: ALLOCATION_ID } as AllocationState;
+  const enqueue = vi.fn((task: () => Promise<unknown>) => task());
+  const failCreation = vi.fn(async () => {});
+  const failCreationNow = vi.fn(async () => {});
+  const platform = { sandboxId: 'sandbox-test', enqueue } as unknown as Platform;
+  const owners = {
+    allocation: { read: async () => state },
+    routes: {
+      context: (value: AllocationState) => ({ state: value }) as never,
+      failCreation,
+      failCreationNow,
+    },
+  } as unknown as SnapshotStartOwners;
+  const detail = 'Rebuild the environment to retry.';
+
+  await failEnvironmentSnapshotRequired(platform, owners, ALLOCATION_ID, {
+    reason: 'environment_snapshot_unavailable',
+    detail,
+    environmentId: 'env-test',
+    buildId: 'build-test',
+  });
+
+  expect(enqueue).toHaveBeenCalledTimes(1);
+  expect(notifyPreparingRoutes).toHaveBeenCalledTimes(1);
+  expect(notifyPreparingRoutes).toHaveBeenCalledWith(expect.anything(), {
+    step: 'environment_snapshot',
+    detail,
+  });
+  expect(failCreation).not.toHaveBeenCalled();
+  expect(failCreationNow).toHaveBeenCalledWith(
+    ALLOCATION_ID,
+    false,
+    'workspace_setup_failed',
+    'environment_snapshot_required'
+  );
 });

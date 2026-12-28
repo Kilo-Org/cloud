@@ -1,3 +1,4 @@
+import { ENVIRONMENT_LIMITS } from '@kilocode/cloud-agent-profile';
 import { z } from 'zod';
 import { FACTORY_WORKFLOW_ROUTES, V1_ROUTES, type V1RouteId } from './scopes.js';
 import {
@@ -18,6 +19,7 @@ import {
   interactionsResponse,
   meSchema,
   optionsSchema,
+  sandboxPreflightSchema,
   patchSandboxSchema,
   previewSchema,
   processCreateSchema,
@@ -26,8 +28,12 @@ import {
   processOutputSchema,
   processStartSchema,
   rejectInteractionSchema,
+  rejectInteractionResponseSchema,
   repositorySchema,
   replyInteractionSchema,
+  replyInteractionResponseSchema,
+  sendMessageResponseSchema,
+  factoryQuestionAcceptedSchema,
   sandboxInfoSchema,
   sandboxListQuerySchema,
   sandboxListResponseSchema,
@@ -63,6 +69,7 @@ import {
   updateProfileBodySchema,
 } from './config-schemas.js';
 import {
+  environmentBuildAcceptedSchema,
   environmentBuildCancelResultSchema,
   environmentBuildLogsSchema,
   environmentBuildStatusSchema,
@@ -106,13 +113,9 @@ const ACCEPTED = {
 };
 const FACTORY_QUESTION_ACCEPTED = {
   status: 202,
-  schema: z.strictObject({ interactionId: z.string(), status: z.literal('accepted') }),
+  schema: factoryQuestionAcceptedSchema,
   operationHeaders: true,
 };
-const factoryQuestionSettled = z.strictObject({
-  interactionId: z.string(),
-  status: z.literal('settled'),
-});
 const BINARY = { status: 200, binary: true };
 const LOOSE_OBJECT_SCHEMA = z.object({}).loose();
 
@@ -151,13 +154,27 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
       'The providers and sizes this caller may create. Each provider lists only the sizes that select a distinct allocation',
     success: { status: 200, schema: optionsSchema },
   },
+  'POST /v1/sandboxes/preflight': {
+    summary:
+      'Check isolated read-only repository controls and placement without allocating compute',
+    input: createSandboxSchema.extend({
+      provider: z.literal('kilo-managed').optional(),
+      repositoryPolicy: z.literal('isolated-read-only'),
+      repositories: z.tuple([
+        repositorySchema.required({ branch: true }).extend({ platform: z.literal('github') }),
+      ]),
+      environmentId: z.never().optional(),
+      profileId: z.never().optional(),
+    }),
+    success: { status: 200, schema: sandboxPreflightSchema },
+  },
   'POST /v1/sandboxes': {
     summary:
       'Create a blank, repository-backed, environment-backed or profile-backed sandbox. environmentId launches the saved environment (its repositories, branches, variables, secrets and network policy); profileId adds the saved profile on top; without either, repositories names one repository or the sandbox is blank. A size the provider does not list in options is refused with 400 unsupported_size',
     input: createSandboxSchema.extend({
       repositories: z
         .array(repositorySchema.extend({ platform: z.enum(['github', 'gitlab']) }))
-        .max(100)
+        .max(ENVIRONMENT_LIMITS.MAX_REPOSITORIES)
         .optional(),
     }),
     success: CREATED_SANDBOX,
@@ -178,7 +195,7 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
   'POST /v1/sandboxes/:id/start': { summary: 'Start a stopped sandbox', success: ACCEPTED },
   'POST /v1/sandboxes/:id/stop': {
     summary:
-      'Stop a running sandbox. For Factory clients, a stop key targets only its original allocation (or confirmed absence). A stopped operation does not mean a replacement allocation is stopped. Read the sandbox for current state and use a new key to stop a replacement',
+      'Stop a running sandbox. For a workflow grant or isolated repository policy, an Idempotency-Key is required and targets only its original allocation (or confirmed absence). Read the sandbox for current state and use a new key to stop a replacement',
     success: {
       status: 200,
       schema: z.strictObject({ operationId: z.uuid(), status: z.literal('stopped') }),
@@ -318,10 +335,7 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
   'POST /v1/chats/:id/messages': {
     summary: 'Queue one user turn on the existing chat. Queued delivery is not execution',
     input: sendMessageSchema,
-    success: {
-      status: 200,
-      schema: z.strictObject({ messageId: z.string().nullable(), delivery: z.string() }),
-    },
+    success: { status: 200, schema: sendMessageResponseSchema },
     idempotent: true,
   },
   'GET /v1/chats/:id/turns/:messageId': {
@@ -352,26 +366,14 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
     summary:
       'Answer a pending interaction. For Factory, the question is settled only after the runtime confirms the answer',
     input: replyInteractionSchema,
-    success: {
-      status: 200,
-      schema: z.union([
-        z.strictObject({ replied: z.literal(true) }),
-        factoryQuestionSettled.extend({ replied: z.literal(true) }),
-      ]),
-    },
+    success: { status: 200, schema: replyInteractionResponseSchema },
     accepted: FACTORY_QUESTION_ACCEPTED,
   },
   'POST /v1/chats/:id/interactions/:iid/reject': {
     summary:
       'Reject a pending interaction without stopping the chat. Factory may reject pending questions only',
     input: rejectInteractionSchema,
-    success: {
-      status: 200,
-      schema: z.union([
-        z.strictObject({ rejected: z.literal(true) }),
-        factoryQuestionSettled.extend({ rejected: z.literal(true) }),
-      ]),
-    },
+    success: { status: 200, schema: rejectInteractionResponseSchema },
     accepted: FACTORY_QUESTION_ACCEPTED,
   },
   'POST /v1/chats/:id/interrupt': { summary: 'Interrupt the executing turn only' },
@@ -406,15 +408,7 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
     summary:
       'Build the environment snapshot at an expected configuration revision. Requires a ready BYOC connection or paid managed compute, the $1 balance minimum, and an Idempotency-Key. A conflict answers 409 build_in_progress, build_revision_changed or build_cleanup_pending',
     input: requestEnvironmentBuildBodySchema,
-    success: {
-      status: 202,
-      schema: z.strictObject({
-        status: z.literal('accepted'),
-        buildId: z.uuid(),
-        created: z.boolean(),
-      }),
-      locationHeader: true,
-    },
+    success: { status: 202, schema: environmentBuildAcceptedSchema, locationHeader: true },
     idempotent: true,
     idempotencyRequired: true,
   },
@@ -548,7 +542,8 @@ function buildV1OpenApiDocument(): Record<string, unknown> {
   for (const route of V1_ROUTES) {
     const operation = OPERATIONS[route.id];
     const factory = FACTORY_WORKFLOW_ROUTES.has(route.id);
-    const factoryMutation = factory && route.method !== 'GET';
+    const factoryMutation =
+      factory && route.method !== 'GET' && route.id !== 'POST /v1/sandboxes/preflight';
     const path = route.path.replace(/:([^/]+)/g, '{$1}');
     const parameters: Array<Record<string, unknown>> = [];
     for (const segment of route.path.split('/')) {

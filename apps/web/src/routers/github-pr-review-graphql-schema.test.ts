@@ -8,7 +8,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { buildClientSchema, parse, validate } from 'graphql';
+import { buildClientSchema, parse, validate, type GraphQLObjectType } from 'graphql';
 
 import { describe, test, expect } from '@jest/globals';
 
@@ -28,7 +28,11 @@ import { PR_REVIEW_GRAPHQL_DOCUMENTS } from '@/routers/github-pr-review-router';
 // fails and the test errors loudly.
 const introspectionPath = join(__dirname, '../../node_modules/@octokit/graphql-schema/schema.json');
 const introspection = JSON.parse(readFileSync(introspectionPath, 'utf8'));
-const githubSchema = buildClientSchema(introspection);
+// GitHub's published introspection schema currently deprecates some interface
+// implementation fields without deprecating the corresponding interface field.
+// GraphQL 17 rejects such a schema during validate()'s schema-validity check.
+// Mark the schema trusted so document validation still runs its own rules.
+const githubSchema = buildClientSchema(introspection, { assumeValid: true });
 
 describe('github-pr-review-router GraphQL documents', () => {
   test('exports exactly 12 documents (sanity guard for the export record)', () => {
@@ -43,6 +47,14 @@ describe('github-pr-review-router GraphQL documents', () => {
       expect(errors).toEqual([]);
     }
   );
+
+  test('bundled schema includes PR stack fields from @octokit/graphql-schema 16', () => {
+    const pullRequest = githubSchema.getType('PullRequest');
+    expect(pullRequest).toBeDefined();
+    const fields = (pullRequest as GraphQLObjectType).getFields();
+    expect(fields.stack).toBeDefined();
+    expect(fields.stackEntry).toBeDefined();
+  });
 
   test('validate() flags a deliberately broken document (teeth guard)', () => {
     // Reference a field that does not exist on the GitHub `Repository` type

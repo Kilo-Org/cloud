@@ -4,6 +4,7 @@ import { TAXONOMY_ROUTE_KEYS, type AutoRouter } from '@kilocode/auto-routing-con
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { getLatestRoutingTable, replaceConfig } from './db';
 import { computeEngineIdentity, publishPlatformRoutingTable } from './run';
+import { invalidateBenchmarkModelCatalogCache } from './platform-models';
 
 const ROUTE = TAXONOMY_ROUTE_KEYS[0];
 const ALIAS = '~vendor/astra-latest';
@@ -31,6 +32,7 @@ describe('publishPlatformRoutingTable — an alias move holds the live table, th
 
   beforeEach(() => {
     targets = { [ALIAS]: LIVE };
+    invalidateBenchmarkModelCatalogCache();
     catalogFetch.mockClear();
     sqlite = new DatabaseSync(':memory:');
     applyBenchmarkMigrations(sqlite);
@@ -205,6 +207,45 @@ describe('publishPlatformRoutingTable — an alias move holds the live table, th
       )
     ) as { entries: { servingPairs: { model: string }[] }[] };
     expect(snapshot.entries[0]?.servingPairs).toEqual([{ model: NEXT, variant: null }]);
+  });
+
+  it('classifies an empty-string resolution error as resolution_error when holding publish', async () => {
+    const liveVersion = await bootstrapLiveTable();
+    sqlite
+      .prepare(
+        "UPDATE benchmark_subscriptions SET snapshot = ?, revision = 'rev-2' WHERE router = ? AND owner_type = 'platform'"
+      )
+      .run(
+        JSON.stringify({
+          entries: [
+            {
+              model: ALIAS,
+              pairs: [{ model: NEXT, variant: null }],
+              servingPairs: [{ model: LIVE, variant: null }],
+              resolutionError: '',
+            },
+          ],
+          previousEntries: [],
+        }),
+        router
+      );
+
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const published = await publishPlatformRoutingTable(env, catalogFetch, router);
+    const held = log.mock.calls
+      .map(([message]) => JSON.parse(String(message)) as Record<string, unknown>)
+      .filter(entry => entry.event === 'routing_table_publish_skipped_serving_target_pending');
+    log.mockRestore();
+
+    expect(published).toBeNull();
+    expect(held).toHaveLength(1);
+    expect(held[0]).toMatchObject({
+      router,
+      held: [{ model: ALIAS, reason: 'resolution_error', error: '' }],
+    });
+    const live = await getLatestRoutingTable(env.BENCH_DB, router);
+    expect(live?.table.version).toBe(liveVersion);
+    expect((live?.table.routes[ROUTE] ?? []).map(candidate => candidate.model)).toEqual([LIVE]);
   });
 
   it('keeps the predecessor serving when the moved target fails to measure', async () => {

@@ -1,8 +1,8 @@
 /**
  * Platform Helpers for Code Review Prompt Generation
  *
- * Abstracts platform-specific differences between GitHub, GitLab, and Bitbucket
- * for CLI commands, API calls, and terminology.
+ * Abstracts platform-specific pull request terminology between GitHub, GitLab,
+ * and Bitbucket.
  */
 
 import type { CodeReviewPlatform } from '@/lib/code-reviews/core/schemas';
@@ -12,88 +12,29 @@ import { PLATFORM } from '@/lib/integrations/core/constants';
  * Platform-specific configuration for code review prompts
  */
 export type PlatformConfig = {
-  /** Platform name for display */
-  name: string;
-  /** CLI tool name (gh, glab, bb) */
-  cli: string;
   /** Term for pull request (PR, MR) */
   prTerm: string;
-  /** Term for pull request number placeholder */
-  prNumberPlaceholder: string;
-  /** API path for issues/MRs */
-  issuesPath: string;
-  /** API path for pull/merge requests */
-  pullsPath: string;
-  /** Diff command */
-  diffCommand: (prNumber: string | number) => string;
-  /** Create comment command template */
-  createCommentCommand: (repo: string, prNumber: string | number) => string;
-  /** Update comment command template */
-  updateCommentCommand: (repo: string, commentId: string | number) => string;
-  /** Inline comments API command template */
-  inlineCommentsCommand: (repo: string, prNumber: string | number) => string;
-  /** Suggestion block syntax */
-  suggestionSyntax: string;
 };
 
 /**
  * GitHub platform configuration
  */
 const githubConfig: PlatformConfig = {
-  name: 'GitHub',
-  cli: 'gh',
   prTerm: 'PR',
-  prNumberPlaceholder: '{PR_NUMBER}',
-  issuesPath: 'issues',
-  pullsPath: 'pulls',
-  diffCommand: prNumber => `gh pr diff ${prNumber}`,
-  createCommentCommand: (repo, prNumber) =>
-    `gh api repos/${repo}/issues/${prNumber}/comments --input - << 'EOF'\n{\n  "body": "<!-- kilo-review -->\\n## Code Review Summary\\n\\n..."\n}\nEOF`,
-  updateCommentCommand: (repo, commentId) =>
-    `gh api repos/${repo}/issues/comments/${commentId} -X PATCH --input - << 'EOF'\n{\n  "body": "<!-- kilo-review -->\\n## Code Review Summary\\n\\n..."\n}\nEOF`,
-  inlineCommentsCommand: (repo, prNumber) =>
-    `gh api repos/${repo}/pulls/${prNumber}/reviews --input - << 'EOF'\n{\n  "event": "COMMENT",\n  "body": "",\n  "comments": [\n    {"path": "src/file.ts", "line": 42, "side": "RIGHT", "body": "**CRITICAL:** Issue"}\n  ]\n}\nEOF`,
-  suggestionSyntax: '```suggestion\n{CORRECTED_LINE}\n```',
 };
 
 /**
  * GitLab platform configuration
  */
 const gitlabConfig: PlatformConfig = {
-  name: 'GitLab',
-  cli: 'glab',
   prTerm: 'MR',
-  prNumberPlaceholder: '{MR_IID}',
-  issuesPath: 'issues',
-  pullsPath: 'merge_requests',
-  diffCommand: mrIid => `glab mr diff ${mrIid}`,
-  createCommentCommand: (projectPath, mrIid) =>
-    `glab api projects/${encodeURIComponent(projectPath)}/merge_requests/${mrIid}/notes --input - << 'EOF'\n{\n  "body": "<!-- kilo-review -->\\n## Code Review Summary\\n\\n..."\n}\nEOF`,
-  updateCommentCommand: (projectPath, noteId) =>
-    `glab api projects/${encodeURIComponent(projectPath)}/merge_requests/{MR_IID}/notes/${noteId} -X PUT --input - << 'EOF'\n{\n  "body": "<!-- kilo-review -->\\n## Code Review Summary\\n\\n..."\n}\nEOF`,
-  inlineCommentsCommand: (projectPath, mrIid) =>
-    `glab api projects/${encodeURIComponent(projectPath)}/merge_requests/${mrIid}/discussions --input - << 'EOF'\n{\n  "body": "**CRITICAL:** Issue",\n  "position": {\n    "base_sha": "{BASE_SHA}",\n    "start_sha": "{START_SHA}",\n    "head_sha": "{HEAD_SHA}",\n    "position_type": "text",\n    "new_path": "src/file.ts",\n    "new_line": 42\n  }\n}\nEOF`,
-  suggestionSyntax: '```suggestion:-0+0\n{CORRECTED_LINE}\n```',
 };
 
 /**
  * Bitbucket platform configuration
  */
 const bitbucketConfig: PlatformConfig = {
-  name: 'Bitbucket',
-  cli: 'bb',
   prTerm: 'PR',
-  prNumberPlaceholder: '{PR_NUMBER}',
-  issuesPath: 'pullrequests',
-  pullsPath: 'pullrequests',
-  diffCommand: prNumber => `bb pr diff ${prNumber}`,
-  createCommentCommand: (_repo, prNumber) =>
-    `bb comments create ${prNumber} --input - < <SCRATCH_JSON_PATH>`,
-  updateCommentCommand: (_repo, commentId) =>
-    `bb comments update {PR_NUMBER} ${commentId} --input - < <SCRATCH_JSON_PATH>`,
-  inlineCommentsCommand: (_repo, prNumber) =>
-    `bb comments create-batch ${prNumber} --input - < <SCRATCH_JSON_PATH>`,
-  suggestionSyntax: '```text\n{CORRECTED_LINE}\n```',
 };
 
 /**

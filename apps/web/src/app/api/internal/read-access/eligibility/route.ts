@@ -7,6 +7,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { eq } from 'drizzle-orm';
 import { NextResponse, type NextRequest } from 'next/server';
 import { evaluateInternalReadProxyEligibility } from '@/lib/admin/admin-permissions';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { authorizeInternalStsOnlyRequest } from '@/lib/internal-api-auth';
 
 // This callback reads the Frankfurt primary DB so live demotions take effect immediately,
@@ -15,39 +16,6 @@ export const preferredRegion = 'fra1';
 
 const NO_STORE = { 'cache-control': 'no-store' };
 const MAX_BODY_BYTES = 4096;
-const decoder = new TextDecoder();
-
-async function readBoundedJson(request: NextRequest): Promise<unknown> {
-  if (request.body === null) return null;
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > MAX_BODY_BYTES) {
-        void reader.cancel().catch(() => undefined);
-        return null;
-      }
-      chunks.push(value);
-    }
-  } catch {
-    return null;
-  }
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  try {
-    return JSON.parse(decoder.decode(bytes)) as unknown;
-  } catch {
-    return null;
-  }
-}
 
 function jsonResponse(body: InternalReadProxyEligibilityResponse, status = 200): NextResponse {
   return NextResponse.json(body, { status, headers: NO_STORE });
@@ -66,7 +34,13 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   );
   if (auth instanceof Response) return auth;
 
-  const rawBody: unknown = await readBoundedJson(request);
+  let rawBody: unknown;
+  try {
+    rawBody = await readBoundedJson(request, MAX_BODY_BYTES);
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    rawBody = null;
+  }
   const parsed = InternalReadProxyEligibilityRequestSchema.safeParse(rawBody);
   if (!parsed.success) {
     return NextResponse.json({ error: 'Invalid body' }, { status: 400, headers: NO_STORE });

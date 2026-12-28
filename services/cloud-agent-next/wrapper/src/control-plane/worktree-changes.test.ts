@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it } from 'bun:test';
 import type { ControlPlaneWrapperFrame } from '../../../src/shared/control-plane-protocol.js';
 import type {
   SessionGitSummaryPayload,
@@ -10,6 +10,12 @@ import {
   type ControlPlaneWorktreeChangesDeps,
 } from './worktree-changes.js';
 import { WorktreeGitError } from '../control/worktree-git-operations.js';
+import {
+  fenceDirectoryOperations,
+  resetDirectoryOperationState,
+} from '../control/worktree-operations.js';
+
+afterEach(() => resetDirectoryOperationState());
 
 const session = {
   sessionId: 'workspace_x',
@@ -29,7 +35,13 @@ function harness(
   overrides: Partial<
     Pick<
       ControlPlaneWorktreeChangesDeps,
-      'captureSnapshot' | 'captureChanges' | 'isPrepared' | 'gitContext' | 'refreshRemotes'
+      | 'captureSnapshot'
+      | 'captureChanges'
+      | 'isPrepared'
+      | 'gitContext'
+      | 'refreshRemotes'
+      | 'roots'
+      | 'workload'
     >
   > = {}
 ) {
@@ -213,6 +225,55 @@ describe('control-plane wrapper worktree changes', () => {
     ]);
   });
 
+  it('fences a capture against worktree deletion with a non-retryable not_ready result', async () => {
+    await fenceDirectoryOperations(session.directory);
+    const { adapter, frames } = harness({ captureSnapshot: async () => SNAPSHOT });
+
+    await adapter.handle({
+      type: 'worktree.snapshot',
+      requestId: 'req-fenced',
+      session,
+      payload: { revision: 1 },
+    });
+
+    expect(frames).toEqual([
+      {
+        type: 'worktree.result',
+        requestId: 'req-fenced',
+        ok: false,
+        error: {
+          code: 'not_ready',
+          message: 'Session directory is not attached',
+          retryable: false,
+        },
+      },
+    ]);
+  });
+
+  it('treats an untyped worktree_deleting error as a retryable capture failure', async () => {
+    const { adapter, frames } = harness({
+      captureSnapshot: async () => {
+        throw new Error('worktree_deleting');
+      },
+    });
+
+    await adapter.handle({
+      type: 'worktree.snapshot',
+      requestId: 'req-untyped',
+      session,
+      payload: { revision: 1 },
+    });
+
+    expect(frames).toEqual([
+      {
+        type: 'worktree.result',
+        requestId: 'req-untyped',
+        ok: false,
+        error: { code: 'capture_failed', message: 'worktree_deleting', retryable: true },
+      },
+    ]);
+  });
+
   it('reports a retryable error instead of capturing when the refresh fetch fails', async () => {
     let captured = 0;
     const { adapter, frames } = harness({
@@ -242,5 +303,36 @@ describe('control-plane wrapper worktree changes', () => {
         error: { code: 'git_network_failed', message: 'fetch failed', retryable: true },
       },
     ]);
+  });
+
+  it('forwards workload identity into worktree capture environments', async () => {
+    const workload = {
+      uid: 10001,
+      gid: 10001,
+      user: 'kilo-workload',
+      home: '/home/kilo-workload',
+    };
+    const seenEnvironments: unknown[] = [];
+    const { adapter, frames } = harness({
+      workload,
+      gitContext: () => ({ directory: '/workspace/x', env: { HOME: '/home/x' } }),
+      refreshRemotes: async (_executor, request) => ({ request }),
+      captureSnapshot: async (_directory, _payload, environment) => {
+        seenEnvironments.push(environment);
+        return SNAPSHOT;
+      },
+    });
+
+    await adapter.handle({
+      type: 'worktree.snapshot',
+      requestId: 'req-workload',
+      session,
+      payload: { revision: 1 },
+    });
+
+    expect(frames).toMatchObject([
+      { type: 'worktree.result', requestId: 'req-workload', ok: true },
+    ]);
+    expect(seenEnvironments).toEqual([{ env: { HOME: '/home/x' }, workload }]);
   });
 });

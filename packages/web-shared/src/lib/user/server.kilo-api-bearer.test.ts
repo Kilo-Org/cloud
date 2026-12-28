@@ -7,6 +7,15 @@ const mockBrowserSessionSetup = jest.fn();
 /** Returns the error the next account read throws, or undefined to read the account. */
 const mockFindUserByIdFailure = jest.fn<unknown, []>();
 
+// Drift guard: a distinct mock value forces production authentication to read the imported
+// constant instead of a duplicated literal when admitting a runtime-authorization bearer.
+jest.mock('@kilocode/worker-utils/runtime-proxy-attestation', () => ({
+  ...jest.requireActual<Record<string, unknown>>(
+    '@kilocode/worker-utils/runtime-proxy-attestation'
+  ),
+  RUNTIME_PROXY_ATTESTATION_HEADER: 'X-Kilo-Runtime-Proxy-Attestation-Test-Drift',
+}));
+
 jest.mock('next/headers', () => ({
   headers: () => mockHeaders(),
   cookies: jest.fn(),
@@ -21,7 +30,7 @@ jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
   kiloApiUserVerifier: () => mockVerifierState(),
 }));
 
-// Reached only by the tests that set `UTS_BROWSER_SESSIONS` and send its cookie.
+// Reached only by the tests that serve UTS browser sessions and send their cookie.
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ...jest.requireActual<Record<string, unknown>>(
     '@kilocode/web-shared/lib/uts-bff/browser-session'
@@ -63,19 +72,39 @@ import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/
 import { DrizzleQueryError, eq } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import { createPatString } from '@kilocode/verify';
+import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify/limits';
 import {
   KILO_API_MCP_CALL_SCOPE,
   mcpInvokeTenantForTarget,
   mcpInvokeTenantMatches,
+  productBotUserId,
+  serviceAccountUserId,
 } from '@kilocode/uts-contracts';
-import { getUserFromAuth, type RequiredPermissions } from './server';
+import {
+  getUserFromAccountBearer,
+  getUserFromAccountBearerOrUts,
+  getUserFromAuth,
+  getUserFromBearerForCredentialExchange,
+  type GetAuthResponse,
+  type RequiredPermissions,
+} from './server';
+import { contextAuthRefusal } from '@kilocode/web-shared/lib/trpc/init';
+import { AuthContextError } from '@kilocode/web-shared/lib/trpc/transport';
+import { SessionCheckUnavailableError } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { resolveGatewayCaller } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { KILO_API_UTS_MIXED_SCOPES, KILO_API_UTS_SCOPES } from './kilo-api-bearer';
 import {
   createKiloApiUserVerifier,
   type KiloApiUserVerifier,
 } from '@kilocode/web-shared/lib/user/kilo-api-uts-transport';
 import type { User } from '@kilocode/db/schema';
-import { organization_sso_domains, organizations } from '@kilocode/db/schema';
+import {
+  organization_memberships,
+  organization_service_accounts,
+  organization_sso_domains,
+  organizations,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -95,6 +124,11 @@ import {
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { browserSessionCookieNames } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  issueRuntimeProxyAttestation,
+  RUNTIME_PROXY_ATTESTATION_HEADER,
+} from '@kilocode/worker-utils/runtime-proxy-attestation';
+import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 
 const UTS_ISSUER = UTS_FIXTURE_ISSUER;
 const APP_ORIGIN = UTS_FIXTURE_RESOURCE;
@@ -154,12 +188,34 @@ function legacyToken(user: Pick<User, 'id' | 'api_token_pepper'>): string {
   return signTestApiToken(user, undefined, { expiresIn: KILO_TOKEN_MAX_LIFETIME_SECONDS });
 }
 
-const originalBrowserSessions = process.env.UTS_BROWSER_SESSIONS;
+const originalDeployment = {
+  VERCEL: process.env.VERCEL,
+  VERCEL_ENV: process.env.VERCEL_ENV,
+  VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
+};
+const UNREGISTERED_DEPLOYMENT = {
+  VERCEL: '1',
+  VERCEL_ENV: 'preview',
+  VERCEL_TARGET_ENV: 'preview',
+} as const;
+const DEVELOPMENT_DEPLOYMENT = {
+  VERCEL: undefined,
+  VERCEL_ENV: undefined,
+  VERCEL_TARGET_ENV: undefined,
+} as const;
+function setVercelDeployment(env: Readonly<Record<string, string | undefined>>): void {
+  if (env.VERCEL === '1') process.env.VERCEL = '1';
+  else delete process.env.VERCEL;
+  if (env.VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
+  else process.env.VERCEL_ENV = env.VERCEL_ENV;
+  if (env.VERCEL_TARGET_ENV === undefined) delete process.env.VERCEL_TARGET_ENV;
+  else process.env.VERCEL_TARGET_ENV = env.VERCEL_TARGET_ENV;
+}
 
 beforeEach(() => {
-  // The NextAuth session cases here run where `UTS_BROWSER_SESSIONS` does not select UTS; a case
-  // that selects UTS sets the switch itself.
-  delete process.env.UTS_BROWSER_SESSIONS;
+  // The NextAuth session cases here run where the deployment serves no UTS browser sessions; a
+  // case that serves UTS sets the development deployment itself.
+  setVercelDeployment(UNREGISTERED_DEPLOYMENT);
   mockHeaders.mockReset();
   mockGetServerSession.mockReset();
   feed = { list: emptyRevocationList(), available: true };
@@ -173,8 +229,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  if (originalBrowserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-  else process.env.UTS_BROWSER_SESSIONS = originalBrowserSessions;
+  setVercelDeployment(originalDeployment);
 });
 
 describe('legacy bearer admission', () => {
@@ -248,6 +303,70 @@ describe('legacy bearer admission', () => {
       expect(refused.utsRefusal).toEqual({ error: 'invalid_token' });
       expect(mockGetServerSession).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe('runtime-proxy-attestation', () => {
+  const authorizationId = '11111111-1111-4111-8111-111111111111';
+  const resourceId = 'workspace_123';
+
+  async function runtimeBearer() {
+    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    const secret = getEnvVariable('NEXTAUTH_SECRET');
+    const token = jwt.sign(
+      {
+        env: process.env.NODE_ENV,
+        version: KILO_TOKEN_VERSION,
+        kiloUserId: user.id,
+        apiTokenPepper: user.api_token_pepper,
+        aud: KILO_API_AUDIENCE,
+        runtimeAuthorization: { id: authorizationId, resourceKind: 'cloud-agent-next', resourceId },
+      },
+      secret,
+      { algorithm: 'HS256', expiresIn: 60 * 60 }
+    );
+    const attestation = await issueRuntimeProxyAttestation({
+      secret,
+      audience: 'kilo-api',
+      userId: user.id,
+      authorizationId,
+      resourceId,
+      bearer: token,
+    });
+    return { user, token, attestation };
+  }
+
+  test('accepts a runtime-authorization bearer attested on the canonical header', async () => {
+    const { user, token, attestation } = await runtimeBearer();
+    bearer(token, { [RUNTIME_PROXY_ATTESTATION_HEADER]: attestation });
+
+    const result = await getUserFromAuth({ adminOnly: false });
+
+    expect(result.authFailedResponse).toBeNull();
+    expect(result.user?.id).toBe(user.id);
+    expect(result.cloudAgentRuntimeProxied).toBe(true);
+  });
+
+  test('refuses a runtime-authorization bearer without the canonical attestation', async () => {
+    const { token, attestation } = await runtimeBearer();
+    bearer(token);
+
+    const result = await getUserFromAuth({ adminOnly: false });
+
+    expect(result.user).toBeNull();
+    expect(result.authFailedResponse?.status).toBe(401);
+    expect(result.credentialsRejected).toBe(true);
+
+    mockHeaders.mockResolvedValue(
+      new Headers({
+        authorization: `Bearer ${token}`,
+        'X-Other-Attestation': attestation,
+      })
+    );
+    const wrongHeader = await getUserFromAuth({ adminOnly: false });
+    expect(wrongHeader.user).toBeNull();
+    expect(wrongHeader.authFailedResponse?.status).toBe(401);
+    expect(wrongHeader.credentialsRejected).toBe(true);
   });
 });
 
@@ -405,6 +524,7 @@ describe('UTS bearer admission', () => {
   test('a UTS caller carries no Kilo staff permission', async () => {
     const admin = await insertTestUser({
       is_admin: true,
+      can_access_factory: true,
       can_view_sessions: true,
       can_manage_credits: true,
     });
@@ -420,6 +540,7 @@ describe('UTS bearer admission', () => {
       can_manage_credits: false,
       can_export_api_request_logs: false,
       can_use_internal_read_proxy: false,
+      can_access_factory: false,
     });
   });
 
@@ -966,9 +1087,9 @@ describe('UTS bearer admission', () => {
     expect(result.utsRefusal).toEqual({ error: 'invalid_token' });
   });
 
-  test('an Authorization header over 8 KB gets 401', async () => {
+  test('an Authorization header over the verifier limit gets 401', async () => {
     const user = await insertTestUser();
-    bearer(await utsToken({ sub: user.id, padding: 'x'.repeat(9_000) }));
+    bearer(await utsToken({ sub: user.id, padding: 'x'.repeat(MAX_AUTHORIZATION_LENGTH) }));
 
     const result = await getUserFromAuth(ROUTE);
 
@@ -1251,7 +1372,6 @@ describe('a database failure while a UTS credential is admitted', () => {
 
   afterEach(() => {
     logs.restore();
-    delete process.env.UTS_BROWSER_SESSIONS;
   });
 
   /** What Drizzle throws for a failed statement: its message holds the SQL and the parameters. */
@@ -1299,7 +1419,7 @@ describe('a database failure while a UTS credential is admitted', () => {
   });
 
   test('a selected UTS browser session gets the retryable 503, and NextAuth never answers', async () => {
-    process.env.UTS_BROWSER_SESSIONS = 'on';
+    setVercelDeployment(DEVELOPMENT_DEPLOYMENT);
     const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
     mockFindUserByIdFailure.mockReturnValue(databaseFailure(user.id));
     mockReadBrowserSession.mockResolvedValue({
@@ -1341,6 +1461,142 @@ describe('a database failure while a UTS credential is admitted', () => {
     bearer(await utsToken({ sub: user.id }));
 
     await expect(getUserFromAuth(ROUTE)).rejects.toThrow('a programming error');
+  });
+});
+
+describe('a database failure while a legacy bearer is admitted', () => {
+  let logs: CapturedLogs;
+
+  beforeEach(() => {
+    logs = captureLogs();
+  });
+
+  afterEach(() => logs.restore());
+
+  function databaseFailure(subject: string, code = '57P01'): DrizzleQueryError {
+    return new DrizzleQueryError(
+      'select "id", "google_user_email" from "kilocode_users" where "id" = $1',
+      [subject],
+      Object.assign(new Error(`terminating connection for ${subject}`), { code })
+    );
+  }
+
+  function expectNoFailureDetail(text: string, subject: string): void {
+    expect(text).not.toContain(subject);
+    expect(text).not.toContain('kilocode_users');
+    expect(text).not.toContain('Failed query');
+    expect(text).not.toContain('terminating connection');
+  }
+
+  async function expectRetryable503(
+    result: GetAuthResponse,
+    subject: string,
+    code = '57P01'
+  ): Promise<void> {
+    expect(result.user).toBeNull();
+    expect(result.authFailedResponse?.status).toBe(503);
+    expect(result.authFailedResponse?.headers.get('retry-after')).toBe('60');
+    expect(result.sessionCheckUnavailable).toEqual({ retryAfterSeconds: 60 });
+    expect(result.authorizationRefused).toBe(true);
+    expect(result.credentialsRejected).toBe(false);
+    expectNoFailureDetail((await result.authFailedResponse?.text()) ?? '', subject);
+    expect(logs.text()).toMatch(
+      new RegExp(
+        `uts account_check_unavailable \\[legacy_bearer\\] \\([0-9a-f-]{36}\\): database ${code}`
+      )
+    );
+    expectNoFailureDetail(logs.text(), subject);
+    const refusal = contextAuthRefusal(result, null);
+    expect(refusal?.code).toBe('SERVICE_UNAVAILABLE');
+    expect(refusal?.message).toBe('The credential could not be checked; retry later');
+    expect(refusal?.cause).toBeInstanceOf(SessionCheckUnavailableError);
+    expect(refusal?.cause).not.toBeInstanceOf(AuthContextError);
+    expect(
+      resolveGatewayCaller(result, { allowAnonymous: true, ipAddress: '192.0.2.1' }).kind
+    ).toBe('rejected');
+  }
+
+  test.each<[string, RequiredPermissions]>([
+    ['an opted-in route', ROUTE],
+    ['a plain route', { adminOnly: false }],
+  ])('a legacy bearer on %s gets the retryable 503', async (_label, route) => {
+    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    mockFindUserByIdFailure.mockReturnValue(databaseFailure(user.id));
+    bearer(legacyToken(user));
+
+    await expectRetryable503(await getUserFromAuth(route), user.id);
+  });
+
+  test('an 08P01 failure gets the same retryable 503', async () => {
+    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    mockFindUserByIdFailure.mockReturnValue(databaseFailure(user.id, '08P01'));
+    bearer(legacyToken(user));
+
+    await expectRetryable503(await getUserFromAuth({ adminOnly: false }), user.id, '08P01');
+  });
+
+  test('any other failure is not taken for a database failure', async () => {
+    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    mockFindUserByIdFailure.mockReturnValue(new TypeError('a programming error'));
+    bearer(legacyToken(user));
+
+    await expect(getUserFromAuth({ adminOnly: false })).rejects.toThrow('a programming error');
+  });
+
+  test('an account bearer gets the retryable 503', async () => {
+    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    mockFindUserByIdFailure.mockReturnValue(databaseFailure(user.id));
+
+    const result = await getUserFromAccountBearer(
+      new Headers({ authorization: `Bearer ${legacyToken(user)}` })
+    );
+
+    await expectRetryable503(result, user.id);
+  });
+
+  test('a credential exchange gets the retryable 503', async () => {
+    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    mockFindUserByIdFailure.mockReturnValue(databaseFailure(user.id));
+
+    const result = await getUserFromBearerForCredentialExchange(
+      new Headers({ authorization: `Bearer ${legacyToken(user)}` }),
+      { legacy: 'deny' }
+    );
+
+    await expectRetryable503(result, user.id);
+  });
+
+  test.each<[string, (headers: Headers) => Promise<GetAuthResponse>]>([
+    ['an account bearer', headers => getUserFromAccountBearer(headers)],
+    [
+      'a credential exchange',
+      headers => getUserFromBearerForCredentialExchange(headers, { legacy: 'deny' }),
+    ],
+  ])('%s gets the retryable 503 while its verifier is unavailable', async (_label, run) => {
+    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    const read = jest
+      .fn<Promise<string>, [string, string]>()
+      .mockRejectedValue(new Error('STS denied'));
+    installServerSecretRead(read);
+    try {
+      const result = await run(new Headers({ authorization: `Bearer ${legacyToken(user)}` }));
+
+      expect(result.user).toBeNull();
+      expect(result.authFailedResponse?.status).toBe(503);
+      expect(result.authFailedResponse?.headers.get('retry-after')).toBe('60');
+      expect(result.sessionCheckUnavailable).toEqual({ retryAfterSeconds: 60 });
+      expect(result.authorizationRefused).toBe(true);
+      expect(result.credentialsRejected).toBeFalsy();
+      await expect(result.authFailedResponse?.json()).resolves.toEqual({
+        success: false,
+        error: 'Token verification unavailable',
+      });
+      expect(
+        resolveGatewayCaller(result, { allowAnonymous: true, ipAddress: '192.0.2.1' }).kind
+      ).toBe('rejected');
+    } finally {
+      globalThis.__kilocodeServerSecretRead = undefined;
+    }
   });
 });
 
@@ -1512,7 +1768,7 @@ describe('an opted-in request without any credential', () => {
   });
 
   test('a browser session that could not be checked keeps its retryable 503', async () => {
-    process.env.UTS_BROWSER_SESSIONS = 'on';
+    setVercelDeployment(DEVELOPMENT_DEPLOYMENT);
     mockReadBrowserSession.mockResolvedValue({
       status: 'unavailable',
       reason: 'fixture',
@@ -1531,7 +1787,7 @@ describe('an opted-in request without any credential', () => {
       expect(mockGetServerSession).not.toHaveBeenCalled();
       expect(mockVerifierState).not.toHaveBeenCalled();
     } finally {
-      delete process.env.UTS_BROWSER_SESSIONS;
+      setVercelDeployment(UNREGISTERED_DEPLOYMENT);
     }
   });
 });
@@ -1580,12 +1836,8 @@ describe('the discovery challenge needs a request that presented no session', ()
   });
 
   describe('a UTS session cookie this deployment did not read', () => {
-    afterEach(() => {
-      delete process.env.UTS_BROWSER_SESSIONS;
-    });
-
     test.each(['kilo-web-session=handle', '__Host-kilo-web-session=handle'])(
-      'with the switch off (%j) keeps the plain 401',
+      'with the deployment not serving UTS browser sessions (%j) keeps the plain 401',
       async cookie => {
         mockHeaders.mockResolvedValue(new Headers({ cookie }));
         mockGetServerSession.mockResolvedValue(null);
@@ -1606,7 +1858,7 @@ describe('the discovery challenge needs a request that presented no session', ()
     ])(
       'with its setup %s answers the retryable 503; a valid NextAuth session does not answer',
       async (_label, setup) => {
-        process.env.UTS_BROWSER_SESSIONS = 'on';
+        setVercelDeployment(DEVELOPMENT_DEPLOYMENT);
         mockBrowserSessionSetup.mockImplementation(setup);
         const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
         mockHeaders.mockResolvedValue(
@@ -1636,8 +1888,8 @@ describe('the discovery challenge needs a request that presented no session', ()
       }
     );
 
-    test('a request without one still gets the challenge with the switch on', async () => {
-      process.env.UTS_BROWSER_SESSIONS = 'on';
+    test('a request without one still gets the challenge where UTS browser sessions are served', async () => {
+      setVercelDeployment(DEVELOPMENT_DEPLOYMENT);
       mockHeaders.mockResolvedValue(new Headers({ cookie: 'theme=dark' }));
       mockGetServerSession.mockResolvedValue(null);
 
@@ -1661,4 +1913,333 @@ test('Web refuses PATs', async () => {
   expect(result.utsRefusal).toEqual({ error: 'invalid_token' });
   expect(result.authFailedResponse?.status).toBe(401);
   expect(mockPrewarm).not.toHaveBeenCalled();
+});
+
+describe('managed service account suspension', () => {
+  async function createServiceAccountFixture(options?: {
+    status?: 'active' | 'suspended';
+    deletedAt?: string | null;
+    withServiceAccountRow?: boolean;
+  }) {
+    const owner = await insertTestUser();
+    const organization = await createTestOrganization(`sa-${crypto.randomUUID()}`, owner.id, 0);
+    const serviceAccountId = crypto.randomUUID();
+    const kiloUserId = serviceAccountUserId(serviceAccountId);
+    const user = await insertTestUser({
+      id: kiloUserId,
+      is_bot: true,
+      blocked_at: null,
+      api_token_pepper: crypto.randomUUID(),
+    });
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: kiloUserId,
+      role: 'member',
+    });
+    if (options?.withServiceAccountRow !== false) {
+      await db.insert(organization_service_accounts).values({
+        id: serviceAccountId,
+        organization_id: organization.id,
+        kilo_user_id: kiloUserId,
+        name: 'Test Service Account',
+        status: options?.status ?? 'active',
+        deleted_at: options?.deletedAt ?? null,
+      });
+    }
+    return { organization, user, serviceAccountId };
+  }
+
+  test('refuses suspended service accounts on UTS organization bearer admission and admits active ones', async () => {
+    const { organization, user, serviceAccountId } = await createServiceAccountFixture({
+      status: 'active',
+    });
+    const route: RequiredPermissions = {
+      adminOnly: false,
+      uts: { scope: PROFILE_READ, organizationId: organization.id },
+    };
+    const token = await utsToken({
+      sub: user.id,
+      org: organization.id,
+      client_id: 'workload-oidc',
+      bot_user: true,
+    });
+
+    bearer(token);
+    const active = await getUserFromAuth(route);
+    expect(active.authFailedResponse).toBeNull();
+    expect(active.user?.id).toBe(user.id);
+    expect(active.organizationId).toBe(organization.id);
+
+    // Organization suspension updates only `organization_service_accounts.status`, leaving
+    // `kilocode_users.blocked_at` null and `organization_memberships` intact.
+    await db
+      .update(organization_service_accounts)
+      .set({ status: 'suspended' })
+      .where(eq(organization_service_accounts.id, serviceAccountId));
+
+    bearer(token);
+    const suspended = await getUserFromAuth(route);
+    expect(suspended.user).toBeNull();
+    expect(suspended.authorizationRefused).toBe(true);
+    expect(suspended.utsRefusal).toEqual({ error: 'access_denied' });
+    expect(suspended.authFailedResponse?.status).toBe(403);
+    expect(suspended.authFailedResponse?.headers.get('cache-control')).toBe('no-store');
+    await expect(suspended.authFailedResponse?.json()).resolves.toEqual({
+      success: false,
+      error: 'Access denied (service_account_suspended)',
+    });
+
+    // Reactivating restores admission.
+    await db
+      .update(organization_service_accounts)
+      .set({ status: 'active' })
+      .where(eq(organization_service_accounts.id, serviceAccountId));
+
+    bearer(token);
+    const reactivated = await getUserFromAuth(route);
+    expect(reactivated.authFailedResponse).toBeNull();
+    expect(reactivated.user?.id).toBe(user.id);
+  });
+
+  test('refuses suspended service accounts on route-checked UTS organization bearer admission', async () => {
+    const { organization, user, serviceAccountId } = await createServiceAccountFixture({
+      status: 'active',
+    });
+    const token = await utsToken({
+      sub: user.id,
+      org: organization.id,
+      client_id: 'workload-oidc',
+      bot_user: true,
+    });
+    const headers = new Headers({ authorization: `Bearer ${token}` });
+    const policy = { scope: PROFILE_READ, organizationId: organization.id };
+
+    const active = await getUserFromAccountBearerOrUts(headers, policy, 'route');
+    expect(active.authFailedResponse).toBeNull();
+    expect(active.user?.id).toBe(user.id);
+
+    await db
+      .update(organization_service_accounts)
+      .set({ status: 'suspended' })
+      .where(eq(organization_service_accounts.id, serviceAccountId));
+
+    const suspended = await getUserFromAccountBearerOrUts(headers, policy, 'route');
+    expect(suspended.user).toBeNull();
+    expect(suspended.authorizationRefused).toBe(true);
+    expect(suspended.utsRefusal).toEqual({ error: 'access_denied' });
+    expect(suspended.authFailedResponse?.status).toBe(403);
+  });
+
+  test('refuses suspended service accounts on MCP delegated organization bearer admission', async () => {
+    const { organization, user, serviceAccountId } = await createServiceAccountFixture({
+      status: 'active',
+    });
+    const target = 'organizations.usageStats';
+    const tenant = mcpInvokeTenantForTarget(target, [{ properties: { organizationId: {} } }]);
+    const policy: RequiredPermissions = {
+      adminOnly: false,
+      uts: {
+        scope: KILO_API_MCP_CALL_SCOPE,
+        requiresSession: true,
+        target,
+        acceptsOrganization: org =>
+          mcpInvokeTenantMatches(org, { organizationId: organization.id }, tenant),
+      },
+    };
+    const token = await utsToken({
+      sub: user.id,
+      client_id: 'workload-oidc',
+      sid: crypto.randomUUID(),
+      scope: KILO_API_MCP_CALL_SCOPE,
+      target,
+      org: organization.id,
+      act: { sub: 'kilo-mcp' },
+      req: 'kilo-mcp',
+      exp: Math.floor(Date.now() / 1000) + 300,
+    });
+
+    bearer(token);
+    const active = await getUserFromAuth(policy);
+    expect(active.authFailedResponse).toBeNull();
+    expect(active.user?.id).toBe(user.id);
+
+    await db
+      .update(organization_service_accounts)
+      .set({ status: 'suspended' })
+      .where(eq(organization_service_accounts.id, serviceAccountId));
+
+    bearer(token);
+    const suspended = await getUserFromAuth(policy);
+    expect(suspended.user).toBeNull();
+    expect(suspended.authorizationRefused).toBe(true);
+    expect(suspended.utsRefusal).toEqual({ error: 'access_denied' });
+    expect(suspended.authFailedResponse?.status).toBe(403);
+  });
+
+  test('refuses suspended service accounts on legacy organization bearer admission and admits active ones', async () => {
+    const { organization, user, serviceAccountId } = await createServiceAccountFixture({
+      status: 'active',
+    });
+    const token = signTestApiToken(
+      user,
+      { organizationId: organization.id },
+      { expiresIn: KILO_TOKEN_MAX_LIFETIME_SECONDS }
+    );
+
+    bearer(token, { [ORGANIZATION_ID_HEADER]: organization.id });
+    const active = await getUserFromAuth(ROUTE);
+    expect(active.authFailedResponse).toBeNull();
+    expect(active.user?.id).toBe(user.id);
+    expect(active.organizationId).toBe(organization.id);
+
+    await db
+      .update(organization_service_accounts)
+      .set({ status: 'suspended' })
+      .where(eq(organization_service_accounts.id, serviceAccountId));
+
+    bearer(token, { [ORGANIZATION_ID_HEADER]: organization.id });
+    const suspended = await getUserFromAuth(ROUTE);
+    expect(suspended.user).toBeNull();
+    expect(suspended.authorizationRefused).toBe(true);
+    expect(suspended.authFailedResponse?.status).toBe(403);
+    await expect(suspended.authFailedResponse?.json()).resolves.toEqual({
+      success: false,
+      error: 'Access denied (service_account_suspended)',
+    });
+  });
+
+  test('fails closed for deleted, unlinked, cross-organization, and personal-scope service account bearers', async () => {
+    const deleted = await createServiceAccountFixture({
+      status: 'active',
+      deletedAt: new Date().toISOString(),
+    });
+    bearer(
+      await utsToken({
+        sub: deleted.user.id,
+        org: deleted.organization.id,
+        client_id: 'workload-oidc',
+        bot_user: true,
+      })
+    );
+    const deletedResult = await getUserFromAuth({
+      adminOnly: false,
+      uts: { scope: PROFILE_READ, organizationId: deleted.organization.id },
+    });
+    expect(deletedResult.user).toBeNull();
+    expect(deletedResult.authFailedResponse?.status).toBe(403);
+    expect(deletedResult.utsRefusal).toEqual({ error: 'access_denied' });
+
+    const unlinked = await createServiceAccountFixture({ withServiceAccountRow: false });
+    bearer(
+      await utsToken({
+        sub: unlinked.user.id,
+        org: unlinked.organization.id,
+        client_id: 'workload-oidc',
+        bot_user: true,
+      })
+    );
+    const unlinkedResult = await getUserFromAuth({
+      adminOnly: false,
+      uts: { scope: PROFILE_READ, organizationId: unlinked.organization.id },
+    });
+    expect(unlinkedResult.user).toBeNull();
+    expect(unlinkedResult.authFailedResponse?.status).toBe(403);
+    expect(unlinkedResult.utsRefusal).toEqual({ error: 'access_denied' });
+
+    // Even an active service account cannot authenticate without an organization context or for
+    // another organization where it has no active service-account row.
+    const active = await createServiceAccountFixture({ status: 'active' });
+    bearer(
+      await utsToken({
+        sub: active.user.id,
+        client_id: 'workload-oidc',
+        bot_user: true,
+      })
+    );
+    const personalUts = await getUserFromAuth(ROUTE);
+    expect(personalUts.user).toBeNull();
+    expect(personalUts.authFailedResponse?.status).toBe(403);
+    await expect(personalUts.authFailedResponse?.json()).resolves.toEqual({
+      success: false,
+      error: 'Access denied (service_account_org_required)',
+    });
+
+    bearer(legacyToken(active.user));
+    const personalLegacy = await getUserFromAuth(ROUTE);
+    expect(personalLegacy.user).toBeNull();
+    expect(personalLegacy.authFailedResponse?.status).toBe(403);
+    await expect(personalLegacy.authFailedResponse?.json()).resolves.toEqual({
+      success: false,
+      error: 'Access denied (service_account_org_required)',
+    });
+
+    const otherOwner = await insertTestUser();
+    const otherOrg = await createTestOrganization(
+      `sa-other-${crypto.randomUUID()}`,
+      otherOwner.id,
+      0
+    );
+    await db.insert(organization_memberships).values({
+      organization_id: otherOrg.id,
+      kilo_user_id: active.user.id,
+      role: 'member',
+    });
+    bearer(
+      await utsToken({
+        sub: active.user.id,
+        org: otherOrg.id,
+        client_id: 'workload-oidc',
+        bot_user: true,
+      })
+    );
+    const crossOrg = await getUserFromAuth({
+      adminOnly: false,
+      uts: { scope: PROFILE_READ, organizationId: otherOrg.id },
+    });
+    expect(crossOrg.user).toBeNull();
+    expect(crossOrg.authFailedResponse?.status).toBe(403);
+    expect(crossOrg.utsRefusal).toEqual({ error: 'access_denied' });
+  });
+
+  test('still admits non-service-account organization bots that do not live in organization_service_accounts', async () => {
+    const owner = await insertTestUser();
+    const organization = await createTestOrganization(`bot-${crypto.randomUUID()}`, owner.id, 0);
+    const botUser = await insertTestUser({
+      id: productBotUserId(organization.id, 'code-review'),
+      is_bot: true,
+      blocked_at: null,
+      api_token_pepper: crypto.randomUUID(),
+    });
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: botUser.id,
+      role: 'member',
+    });
+
+    bearer(
+      await utsToken({
+        sub: botUser.id,
+        org: organization.id,
+        bot_user: true,
+      })
+    );
+    const utsResult = await getUserFromAuth({
+      adminOnly: false,
+      uts: { scope: PROFILE_READ, organizationId: organization.id },
+    });
+    expect(utsResult.authFailedResponse).toBeNull();
+    expect(utsResult.user?.id).toBe(botUser.id);
+
+    bearer(
+      signTestApiToken(
+        botUser,
+        { organizationId: organization.id },
+        { expiresIn: KILO_TOKEN_MAX_LIFETIME_SECONDS }
+      ),
+      { [ORGANIZATION_ID_HEADER]: organization.id }
+    );
+    const legacyResult = await getUserFromAuth(ROUTE);
+    expect(legacyResult.authFailedResponse).toBeNull();
+    expect(legacyResult.user?.id).toBe(botUser.id);
+  });
 });

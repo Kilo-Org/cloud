@@ -65,6 +65,8 @@ const HANG_RECOVERY_BUDGET_MS = 5 * 60_000;
 const HANG_PARK_BUDGET_MS = 60_000;
 const GATE_ENGAGE_BUDGET_MS = 60_000;
 const LATE_SETTLE_MS = 30_000;
+/** Bound for cleanup control calls, matching the other shared scenario files. */
+const CLEANUP_TIMEOUT_MS = 15_000;
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -253,7 +255,11 @@ async function runProcessKill(
   } catch (error) {
     result = fail(errorMessage(error));
   } finally {
-    await releaseGate(scenarioConfig.fakeLlmUrl, gateTag).catch(() => undefined);
+    await releaseGate(
+      scenarioConfig.fakeLlmUrl,
+      gateTag,
+      AbortSignal.timeout(CLEANUP_TIMEOUT_MS)
+    ).catch(() => undefined);
     for (const stream of streams) {
       try {
         stream.close();

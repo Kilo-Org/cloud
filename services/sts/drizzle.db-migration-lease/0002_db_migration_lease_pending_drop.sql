@@ -1,0 +1,1 @@
+ALTER TABLE db_migration_lease ADD COLUMN pending_drop text;

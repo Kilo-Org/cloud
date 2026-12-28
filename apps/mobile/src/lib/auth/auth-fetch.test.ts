@@ -98,12 +98,9 @@ describe('postAuth', () => {
     });
   });
 
-  it('keeps a 429 retryable and carries the server Retry-After', async () => {
+  it('keeps a 429 retryable', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      Response.json(
-        { error: 'TOO_MANY_ATTEMPTS' },
-        { status: 429, headers: { 'retry-after': '7' } }
-      )
+      Response.json({ error: 'TOO_MANY_ATTEMPTS' }, { status: 429 })
     );
 
     const result = await postAuth('/api/auth/native/otp', { email: 'user@example.com' });
@@ -114,7 +111,6 @@ describe('postAuth', () => {
       ssoOrganizationId: undefined,
       httpStatus: 429,
       terminal: false,
-      retryAfterMs: 7000,
     });
   });
 

@@ -2,6 +2,7 @@ import {
   activeSessionSchema,
   autocommitCompletedDataSchema,
   cloudAgentEventSchema,
+  cloudMessagePartSchema,
   cloudSessionMessagesPageSchema,
   cloudSessionMessagesPageWireSchema,
   cloudSessionMetadataSchema,
@@ -10,6 +11,7 @@ import {
   isStreamError,
   isValidCloudAgentEvent,
   parseCustomerBillingFailure,
+  permissionAskedDataSchema,
   remoteCommandCatalogV1Schema,
   sessionEventPayloadSchema,
   sessionEventV2RowSchema,
@@ -17,7 +19,35 @@ import {
   sessionStatusUpdatedPayloadSchema,
 } from './schemas';
 import { stubUserMessage } from './test-helpers';
-import type { AssociatedPrData, CloudSessionSnapshotPage, FetchedSessionData } from './types';
+import type {
+  AssociatedPrData,
+  CloudSessionSnapshotPage,
+  FetchedSessionData,
+  QueuedMessageSnapshot,
+} from './types';
+
+describe('permissionAskedDataSchema', () => {
+  const request = { id: 'per_1', permission: 'bash', patterns: ['ls'], metadata: {}, always: [] };
+
+  it('accepts a request that carries a large script and diff', () => {
+    const large = {
+      ...request,
+      patterns: ['x'.repeat(200_000)],
+      metadata: { diff: 'x'.repeat(2_000_000) },
+    };
+    expect(permissionAskedDataSchema.safeParse(large).success).toBe(true);
+  });
+
+  it.each([
+    ['permission name', { permission: 'x'.repeat(1_025) }],
+    ['pattern count', { patterns: Array.from({ length: 1_025 }, () => 'x') }],
+    ['pattern length', { patterns: ['x'.repeat(256 * 1024 + 1)] }],
+    ['always count', { always: Array.from({ length: 1_025 }, () => 'x') }],
+    ['metadata size', { metadata: { diff: 'x'.repeat(4 * 1024 * 1024) } }],
+  ])('rejects a request over the %s limit', (_name, override) => {
+    expect(permissionAskedDataSchema.safeParse({ ...request, ...override }).success).toBe(false);
+  });
+});
 
 describe('cloudSessionMetadataSchema', () => {
   it('preserves safe environment, PR, spend, and origin metadata without exposing unprojected fields', () => {
@@ -43,6 +73,42 @@ describe('cloudSessionMetadataSchema', () => {
     expect(cloudSessionMetadataSchema.parse({ ...metadata, unprojected: 'discarded' })).toEqual(
       metadata
     );
+  });
+
+  it('normalizes legacy pull request state and review decision values', () => {
+    const parsed = cloudSessionMetadataSchema.parse({
+      sessionId: 'workspace_root',
+      associatedPr: {
+        url: 'https://github.com/Kilo-Org/cloud/pull/42',
+        number: 42,
+        state: 'reopened',
+        title: null,
+        headSha: null,
+        lastSyncedAt: '2026-10-19T21:00:00.000Z',
+        reviewDecision: 'unexpected',
+        reviewDecisionPending: false,
+        platform: 'github',
+      },
+    });
+    expect(parsed.associatedPr).toMatchObject({ state: 'closed', reviewDecision: null });
+  });
+
+  it('preserves the pending-link unknown pull request state', () => {
+    const parsed = cloudSessionMetadataSchema.parse({
+      sessionId: 'workspace_root',
+      associatedPr: {
+        url: 'https://github.com/Kilo-Org/cloud/pull/42',
+        number: 42,
+        state: 'unknown',
+        title: null,
+        headSha: null,
+        lastSyncedAt: '2026-10-19T21:00:00.000Z',
+        reviewDecision: null,
+        reviewDecisionPending: true,
+        platform: 'github',
+      },
+    });
+    expect(parsed.associatedPr?.state).toBe('unknown');
   });
 
   it.each([-1, Infinity, NaN, '42'])('rejects invalid total spend %p', totalCostMicrodollars => {
@@ -169,6 +235,59 @@ describe('cloudSessionMessagesPageSchema', () => {
     expect(parsed?.messages[0]?.info).toMatchObject({ error: expected });
   });
 
+  it('keeps an assistant message whose error is ContentFilterError or an unlisted name', () => {
+    const infoFor = (error: unknown) => ({
+      id: 'msg_001',
+      sessionID: sessionId,
+      role: 'assistant',
+      parentID: 'msg_user',
+      time: { created: 1, completed: 2 },
+      modelID: 'fake-deterministic',
+      providerID: 'kilo',
+      mode: 'code',
+      agent: 'code',
+      path: { cwd: '/workspace/app', root: '/workspace/app' },
+      cost: 0,
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      error,
+    });
+    const cases = [
+      [
+        { name: 'ContentFilterError', data: { message: 'blocked by policy' } },
+        { name: 'ContentFilterError', data: { message: 'blocked by policy' } },
+      ],
+      [
+        { name: 'FutureQuotaError', data: { message: 'quota hit' } },
+        {
+          name: 'UnknownError',
+          data: { message: 'quota hit', originalName: 'FutureQuotaError' },
+        },
+      ],
+      [
+        { name: 'FutureQuotaError', data: null },
+        {
+          name: 'UnknownError',
+          data: { message: 'FutureQuotaError', originalName: 'FutureQuotaError' },
+        },
+      ],
+      [
+        JSON.stringify({ name: 'FutureQuotaError', data: { message: 'quota' } }),
+        {
+          name: 'UnknownError',
+          data: { message: 'quota', originalName: 'FutureQuotaError' },
+        },
+      ],
+    ] as const;
+    for (const [error, expected] of cases) {
+      const parsed = cloudSessionMessagesPageSchema.parse({
+        ...page,
+        messages: [{ info: infoFor(error), parts: [] }],
+      });
+      expect(parsed?.omittedItemCount).toBe(0);
+      expect(parsed?.messages[0]?.info).toMatchObject({ error: expected });
+    }
+  });
+
   it.each(['text', 'reasoning', 'patch'])(
     'normalizes a known incomplete native %s part instead of omitting it',
     type => {
@@ -251,6 +370,76 @@ describe('cloudSessionMessagesPageSchema', () => {
 
     expect(parsed?.preparationAttempts).toEqual([attempt]);
     expect(parsed?.queuedMessages).toEqual([queued]);
+  });
+
+  it('preserves every shared terminal-failure field on a queued turn', () => {
+    const terminalFailure = {
+      messageId: 'msg-queued',
+      executionId: 'exec-1',
+      status: 'failed',
+      delivery: 'queued' as const,
+      accepted: false,
+      completionSource: 'wrapper_failure',
+      reason: 'workspace_setup_failed',
+      attempts: 3,
+      error: 'Workspace setup failed',
+      failure: {
+        stage: 'workspace_setup',
+        code: 'workspace_setup_failed',
+        attempts: 3,
+        message: 'Workspace setup failed',
+      },
+      billingFailure: {
+        code: 'INSUFFICIENT_CREDITS',
+        payer: { type: 'org', id: 'org-1' },
+        retryable: true,
+        remainingMicrodollars: 4_000_000,
+        minimumRequiredMicrodollars: 5_000_000,
+      },
+      timestamp: 120,
+    };
+    const queued = {
+      messageId: 'msg-queued',
+      content: 'Fix the build',
+      timestamp: 100,
+      terminalFailure,
+    };
+
+    const parsed = cloudSessionMessagesPageSchema.parse({ ...page, queuedMessages: [queued] });
+    const queuedMessages: readonly QueuedMessageSnapshot[] | undefined = parsed?.queuedMessages;
+
+    expect(queuedMessages).toEqual([queued]);
+  });
+
+  it('drops malformed optional scalars on a queued terminal failure instead of failing the page', () => {
+    const queued = {
+      messageId: 'msg-queued',
+      content: 'Fix the build',
+      timestamp: 100,
+      terminalFailure: {
+        messageId: 'msg-queued',
+        executionId: 42,
+        completionSource: null,
+        attempts: 'three',
+        reason: 'workspace_setup_failed',
+        timestamp: 120,
+      },
+    };
+
+    const parsed = cloudSessionMessagesPageSchema.parse({ ...page, queuedMessages: [queued] });
+
+    expect(parsed?.queuedMessages).toEqual([
+      {
+        messageId: 'msg-queued',
+        content: 'Fix the build',
+        timestamp: 100,
+        terminalFailure: {
+          messageId: 'msg-queued',
+          reason: 'workspace_setup_failed',
+          timestamp: 120,
+        },
+      },
+    ]);
   });
 
   it('states the v1 page version explicitly instead of keeping the wire source', () => {
@@ -994,6 +1183,71 @@ describe('live session status values', () => {
       expect(sessionStatusDataSchema.safeParse({ sessionID, status }).success).toBe(false);
     }
   );
+});
+
+describe('cloudMessagePartSchema part repairs', () => {
+  function part(overrides: Record<string, unknown>): Record<string, unknown> {
+    return { id: 'prt_1', sessionID: 'ses_1', messageID: 'msg_1', ...overrides };
+  }
+
+  it.each([undefined, null, 42])('repairs text and reasoning text %p to ""', text => {
+    const textPart = text === undefined ? part({ type: 'text' }) : part({ type: 'text', text });
+    const reasoningPart =
+      text === undefined
+        ? part({ type: 'reasoning', time: { start: 1, end: 2 } })
+        : part({ type: 'reasoning', text, time: { start: 1, end: 2 } });
+
+    expect(cloudMessagePartSchema.parse(textPart)).toMatchObject({ text: '' });
+    expect(cloudMessagePartSchema.parse(reasoningPart)).toMatchObject({ text: '' });
+  });
+
+  it('leaves valid whitespace-only text and passthrough fields untouched', () => {
+    const input = part({ type: 'text', text: '   ', custom: 'keep' });
+
+    expect(cloudMessagePartSchema.parse(input)).toMatchObject({
+      text: '   ',
+      custom: 'keep',
+    });
+  });
+
+  it.each([undefined, null, 'nope'])('repairs patch files %p to []', files => {
+    const patchPart =
+      files === undefined
+        ? part({ type: 'patch', hash: 'abc' })
+        : part({ type: 'patch', hash: 'abc', files });
+
+    expect(cloudMessagePartSchema.parse(patchPart)).toMatchObject({ files: [] });
+  });
+
+  it.each([undefined, null, 'nope', []])('repairs completed tool metadata %p to {}', metadata => {
+    const state =
+      metadata === undefined
+        ? {
+            status: 'completed',
+            input: {},
+            output: 'ok',
+            title: 'bash',
+            time: { start: 1, end: 2 },
+          }
+        : {
+            status: 'completed',
+            input: {},
+            output: 'ok',
+            title: 'bash',
+            metadata,
+            time: { start: 1, end: 2 },
+          };
+    const toolPart = part({
+      type: 'tool',
+      callID: 'call_1',
+      tool: 'bash',
+      state,
+    });
+
+    expect(cloudMessagePartSchema.parse(toolPart)).toMatchObject({
+      state: { metadata: {} },
+    });
+  });
 });
 
 describe('remoteCommandCatalogV1Schema runtime-sourced commands', () => {

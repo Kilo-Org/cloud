@@ -149,4 +149,84 @@ describe('InviteSignOutButton', () => {
     });
     dom.cleanup();
   });
+
+  it('uses the requested button variant', () => {
+    const secondary = renderToStaticMarkup(
+      React.createElement(InviteSignOutButton, {
+        callbackPath: '/users/accept-invite/token-1',
+        requireSso: false,
+        variant: 'secondary',
+      })
+    );
+    expect(secondary).toContain('bg-secondary');
+    expect(secondary).not.toContain('bg-primary');
+
+    const primary = renderToStaticMarkup(
+      React.createElement(InviteSignOutButton, {
+        callbackPath: '/users/accept-invite/token-1',
+        requireSso: false,
+      })
+    );
+    expect(primary).toContain('bg-primary');
+  });
+
+  it('does not sign out while disabled by the surrounding view', async () => {
+    const dom = installLinkedomDom();
+    let root!: Root;
+    act(() => {
+      root = createRoot(dom.container);
+      root.render(
+        React.createElement(InviteSignOutButton, {
+          callbackPath: '/users/accept-invite/token-1',
+          requireSso: false,
+          disabled: true,
+        })
+      );
+    });
+
+    const button = dom.container.querySelector('button');
+    if (!button) throw new Error('sign-out action not found');
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => {
+      (button as HTMLElement).click();
+    });
+    expect(signOutBrowser).not.toHaveBeenCalled();
+
+    act(() => {
+      root.unmount();
+    });
+    dom.cleanup();
+  });
+
+  it('reports when a sign-out attempt is in progress and when it fails', async () => {
+    signOutBrowser.mockRejectedValueOnce(new Error('offline'));
+    const onBusyChange = jest.fn();
+    const dom = installLinkedomDom();
+    let root!: Root;
+    act(() => {
+      root = createRoot(dom.container);
+      root.render(
+        React.createElement(InviteSignOutButton, {
+          callbackPath: '/users/accept-invite/token-1',
+          requireSso: false,
+          onBusyChange,
+        })
+      );
+    });
+
+    const button = dom.container.querySelector('button');
+    if (!button) throw new Error('sign-out action not found');
+    await act(async () => {
+      (button as HTMLElement).click();
+    });
+
+    expect(onBusyChange).toHaveBeenNthCalledWith(1, true);
+    expect(onBusyChange).toHaveBeenLastCalledWith(false);
+    expect((button as HTMLButtonElement).disabled).toBe(false);
+
+    act(() => {
+      root.unmount();
+    });
+    dom.cleanup();
+  });
 });

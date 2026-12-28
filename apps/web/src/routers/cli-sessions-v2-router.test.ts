@@ -26,7 +26,10 @@ import {
 import { eq, and, inArray } from 'drizzle-orm';
 import type { User, Organization } from '@kilocode/db/schema';
 import type { KiloSdkStoredMessage } from '@kilocode/session-ingest-contracts';
-import { MAX_KILO_SDK_MESSAGES_CURSOR_LENGTH } from '@kilocode/session-ingest-contracts';
+import {
+  MAX_KILO_SDK_MESSAGES_CURSOR_LENGTH,
+  SESSION_TITLE_MAX_LENGTH,
+} from '@kilocode/session-ingest-contracts';
 import * as githubAdapter from '@/lib/integrations/platforms/github/adapter';
 import type * as GitHubAdapterModule from '@/lib/integrations/platforms/github/adapter';
 import {
@@ -47,8 +50,12 @@ import {
 import type {
   fetchSessionDiff as FetchSessionDiffType,
   fetchSessionMessagesPage as FetchSessionMessagesPageType,
+  fetchSharedSession as FetchSharedSessionType,
 } from '@/lib/session-ingest-client';
-import { SessionIngestUnavailableError } from '@/lib/session-ingest-client';
+import {
+  SessionIngestUnavailableError,
+  sessionIngestResponseHeaders,
+} from '@/lib/session-ingest-client';
 import { notifyCliSessionRenamed } from '@/lib/cloud-agent/session-events';
 import type * as ResourceDelegation from '@/lib/auth/resource-delegation';
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
@@ -182,6 +189,7 @@ jest.mock('@/lib/session-ingest-client', () => {
     ...actual,
     fetchSessionMessagesPage: jest.fn(),
     fetchSessionDiff: jest.fn(),
+    fetchSharedSession: jest.fn(),
   };
 });
 
@@ -597,6 +605,10 @@ describe('cli-sessions-v2-router', () => {
         `/cloud-agent/sessions/${sessionId}/src/app.ts`,
         `/cloud-agent/sessions/${sessionId}/src/app.ts`,
       ],
+      [
+        `/cloud-agent/sessions/${sessionId}/../../private/app.ts`,
+        `/cloud-agent/sessions/${sessionId}`,
+      ],
       [`/cloud-agent/sessions/${sessionId}-other/src/app.ts`, `/cloud-agent/sessions/${sessionId}`],
       ['/unrecognized/private/src/app.ts', `/cloud-agent/sessions/${sessionId}`],
       ['C:\\private\\src\\app.ts', `/cloud-agent/sessions/${sessionId}`],
@@ -961,6 +973,37 @@ describe('cli-sessions-v2-router', () => {
       ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
     });
 
+    it('answers a caller abort as CLIENT_CLOSED_REQUEST without logging an upstream failure', async () => {
+      const controller = new AbortController();
+      const abort = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+      const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+      const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+      fetchSessionMessagesPage.mockImplementationOnce(async () => {
+        controller.abort(abort);
+        throw abort;
+      });
+      try {
+        const caller = await createCallerForUser(regularUser.id, {
+          signal: controller.signal,
+        });
+
+        const rejection = await caller.cliSessionsV2
+          .getSessionMessagesPage({ session_id: sessionId, limit: 50 })
+          .catch(error => error);
+
+        expect(rejection).toBeInstanceOf(TRPCError);
+        expect(rejection).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
+        expect((rejection as TRPCError).cause).toBe(abort);
+        expect(errorLog).not.toHaveBeenCalled();
+        expect(
+          log.mock.calls.filter(([line]) => String(line).includes('session_ingest_timeout'))
+        ).toEqual([]);
+      } finally {
+        log.mockRestore();
+        errorLog.mockRestore();
+      }
+    });
+
     describe.each(['direct', 'prefetch'] as const)('%s transcript read', surface => {
       it.each(['credential', 'fetch_headers', 'response_body'] as const)(
         'recovers from a %s timeout without losing history',
@@ -1030,20 +1073,10 @@ describe('cli-sessions-v2-router', () => {
               expect(await Promise.race([stalled.promise, chat])).toBeUndefined();
               await jest.advanceTimersByTimeAsync(1_500);
               expect((await chat).props.state.queries).toEqual([]);
-              const callbacks = afterCallbacks.splice(afterCallbackStart);
-              expect(callbacks).toHaveLength(1);
-              const [completePrefetch] = callbacks;
-              let completed = false;
-              const postResponse = Promise.resolve(completePrefetch()).then(() => {
-                completed = true;
-              });
-              await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS - 1_501);
-              expect(completed).toBe(false);
-              expect(log).not.toHaveBeenCalledWith(
-                expect.stringContaining('session_ingest_timeout')
-              );
-              await jest.advanceTimersByTimeAsync(1);
-              await postResponse;
+              expect(afterCallbacks.length).toBe(afterCallbackStart);
+              expect(
+                log.mock.calls.filter(([line]) => String(line).includes('session_ingest_timeout'))
+              ).toEqual([]);
             } else {
               const pending = requestPage();
               expect(await Promise.race([stalled.promise, pending])).toBeUndefined();
@@ -1056,22 +1089,22 @@ describe('cli-sessions-v2-router', () => {
                   data: { code: 'SERVICE_UNAVAILABLE' },
                 },
               });
+              expect(
+                log.mock.calls.filter(([line]) => String(line).includes('session_ingest_timeout'))
+              ).toEqual([
+                [
+                  JSON.stringify({
+                    type: 'session_ingest_timeout',
+                    route: '/api/session/:sessionId/messages',
+                    stage,
+                    budget: 'control_plane_upstream',
+                    durationMs: CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+                    outcome: 'timeout',
+                  }),
+                ],
+              ]);
             }
 
-            expect(
-              log.mock.calls.filter(([line]) => String(line).includes('session_ingest_timeout'))
-            ).toEqual([
-              [
-                JSON.stringify({
-                  type: 'session_ingest_timeout',
-                  route: '/api/session/:sessionId/messages',
-                  stage,
-                  budget: 'control_plane_upstream',
-                  durationMs: CONTROL_PLANE_UPSTREAM_BUDGET_MS,
-                  outcome: 'timeout',
-                }),
-              ],
-            ]);
             expect(errorLog).not.toHaveBeenCalled();
             expect(captureException).not.toHaveBeenCalled();
 
@@ -2102,17 +2135,36 @@ describe('cli-sessions-v2-router', () => {
       );
     });
 
-    it('surfaces unreadable stored diffs as a retryable server error', async () => {
+    it('maps retryable and invalid stored diff outcomes to typed errors', async () => {
       fetchSessionDiff
         .mockResolvedValueOnce({ kind: 'retryable_failure' })
         .mockResolvedValueOnce({ kind: 'invalid_data' });
       const caller = await createCallerForUser(regularUser.id);
 
-      for (let attempt = 0; attempt < 2; attempt++) {
-        await expect(
-          caller.cliSessionsV2.getSessionDiff({ session_id: sessionId })
-        ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
-      }
+      await expect(
+        caller.cliSessionsV2.getSessionDiff({ session_id: sessionId })
+      ).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Session diff temporarily unavailable',
+      });
+      await expect(
+        caller.cliSessionsV2.getSessionDiff({ session_id: sessionId })
+      ).rejects.toMatchObject({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Session diff read failed: invalid_data',
+      });
+    });
+
+    it('rejects a permanently missing stored diff as NOT_FOUND', async () => {
+      fetchSessionDiff.mockResolvedValueOnce({ kind: 'missing' });
+      const caller = await createCallerForUser(regularUser.id);
+
+      await expect(
+        caller.cliSessionsV2.getSessionDiff({ session_id: sessionId })
+      ).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+        message: 'Session diff not found',
+      });
     });
 
     it('maps a budget expiry to the retryable SERVICE_UNAVAILABLE', async () => {
@@ -2983,6 +3035,26 @@ describe('cli-sessions-v2-router', () => {
       expect(persisted?.title).toBe('user renamed title');
     });
 
+    it('rename accepts the shared maximum title length and rejects one character more', async () => {
+      expect(SESSION_TITLE_MAX_LENGTH).toBe(200);
+
+      const caller = await createCallerForUser(regularUser.id);
+
+      await expect(
+        caller.cliSessionsV2.rename({
+          session_id: organizationSessionId,
+          title: 'x'.repeat(200),
+        })
+      ).resolves.toEqual({ title: 'x'.repeat(200) });
+
+      await expect(
+        caller.cliSessionsV2.rename({
+          session_id: organizationSessionId,
+          title: 'x'.repeat(201),
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
+
     it('rename rejects an organization session after its creator loses membership', async () => {
       const originalTitle = 'organization session title';
       await db
@@ -3195,6 +3267,9 @@ describe('cli-sessions-v2-router', () => {
     it('rejects URLs that do not resolve to owner/repo', () => {
       expect(parseGitHubOwnerRepo('https://github.com/kilo')).toBeNull();
       expect(parseGitHubOwnerRepo('https://github.com/kilo/repo/tree/main')).toBeNull();
+      expect(parseGitHubOwnerRepo('https://github.com/kilo/repo/.git')).toBeNull();
+      expect(parseGitHubOwnerRepo('https://github.com/kilo/..')).toBeNull();
+      expect(parseGitHubOwnerRepo('git@github.com:kilo/..')).toBeNull();
       expect(parseGitHubOwnerRepo('not-a-url')).toBeNull();
     });
     it('rejects owner and repo values outside GitHub name charset for every URL form', () => {
@@ -3450,7 +3525,10 @@ describe('cli-sessions-v2-router', () => {
       const caller = await createCallerForUser(otherUser.id);
       await expect(
         caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId })
-      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      ).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+        message: 'You do not have access to this session',
+      });
       expect(mockGetSession).not.toHaveBeenCalled();
     });
   });
@@ -3681,11 +3759,19 @@ describe('cli-sessions-v2-router', () => {
       }
     });
 
-    it('throws NOT_FOUND when the session is owned by another user', async () => {
+    it('distinguishes a session owned by another user from a missing one', async () => {
       const caller = await createCallerForUser(otherUser.id);
       await expect(
         caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionWithPr })
-      ).rejects.toThrow('Session not found');
+      ).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+        message: 'You do not have access to this session',
+      });
+      await expect(
+        caller.cliSessionsV2.getWithRuntimeState({
+          session_id: 'ses_never_ingested_unknown_id',
+        })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Session not found' });
     });
 
     it('rejects org-scoped reads for a user who is no longer an org member', async () => {
@@ -4740,7 +4826,10 @@ describe('cli-sessions-v2-router', () => {
         threadsComplete: true,
       });
       const [persisted] = await readCacheRows();
-      expect(persisted.pr_observations).toEqual(observations);
+      expect(persisted.pr_observations).toEqual({
+        ...observations,
+        stackObservedAt: '2026-01-01T00:00:00.000Z',
+      });
       expect(persisted.pr_head_sha).toBe(head);
     });
 
@@ -5531,6 +5620,49 @@ describe('cli-sessions-v2-router', () => {
       } finally {
         fetchSpy.mockRestore();
       }
+    });
+  });
+
+  describe('getSharedSession', () => {
+    let fetchSharedSession: jest.MockedFunction<typeof FetchSharedSessionType>;
+
+    beforeEach(() => {
+      const { fetchSharedSession: imported } = jest.requireMock('@/lib/session-ingest-client') as {
+        fetchSharedSession: jest.MockedFunction<typeof FetchSharedSessionType>;
+      };
+      fetchSharedSession = imported;
+      fetchSharedSession.mockReset();
+    });
+
+    it('maps retryable unavailability to SERVICE_UNAVAILABLE with its Retry-After', async () => {
+      fetchSharedSession.mockRejectedValueOnce(new SessionIngestUnavailableError(7));
+      const caller = await createCallerForUser(regularUser.id);
+
+      const rejection = await caller.cliSessionsV2
+        .getSharedSession({ share_token: 'share.jwt.token' })
+        .catch(caught => caught);
+
+      expect(rejection).toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Failed to fetch shared session',
+      });
+      expect(rejection.cause).toBeInstanceOf(SessionIngestUnavailableError);
+      expect(sessionIngestResponseHeaders([rejection])).toEqual({ 'Retry-After': '7' });
+    });
+
+    it('maps an upstream timeout to SERVICE_UNAVAILABLE', async () => {
+      fetchSharedSession.mockRejectedValueOnce(new ServiceFetchTimeoutError(8000));
+      const caller = await createCallerForUser(regularUser.id);
+
+      const rejection = await caller.cliSessionsV2
+        .getSharedSession({ share_token: 'share.jwt.token' })
+        .catch(caught => caught);
+
+      expect(rejection).toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Failed to fetch shared session',
+      });
+      expect(rejection.cause).toBeInstanceOf(ServiceFetchTimeoutError);
     });
   });
 

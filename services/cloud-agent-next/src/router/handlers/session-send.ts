@@ -102,6 +102,7 @@ const sendMessageHandler = protectedProcedure
         userId: ctx.userId,
         botId: ctx.botId,
         authToken: ctx.authToken,
+        signal,
       };
       try {
         return await preflightAndQueuePromptMessage(queuedMessage, admissionContext, 'send');

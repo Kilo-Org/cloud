@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import { TRPCError } from '@trpc/server';
-import { cloud_agent_worktrees } from '@kilocode/db/schema';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
 import { CLOUD_AGENT_STACK_TARGET_DENIED } from '@kilocode/worker-utils/cloud-agent-authority';
 import {
   resolveStackedWorkspacePreparation,
@@ -20,11 +21,13 @@ const worktreeId = 'worktree_11111111-1111-4111-8111-111111111111';
 function database(params: {
   parent?: Record<string, unknown> | null;
   root?: Record<string, unknown> | null;
+  onWhere?: (table: unknown, where: unknown) => void;
 }) {
   return {
     select: () => ({
       from: (table: unknown) => ({
-        where: () => {
+        where: (where: unknown) => {
+          params.onWhere?.(table, where);
           const rows = async () =>
             table === cloud_agent_worktrees ? [params.parent] : [params.root];
           return {
@@ -119,6 +122,25 @@ describe('resolveStackedWorkspaceSource', () => {
       source: { basePushed: false },
       headSha: null,
     });
+  });
+
+  it('scopes the root-session lookup to the verified owner', async () => {
+    const predicates: unknown[] = [];
+    const db = database({
+      parent,
+      root,
+      onWhere: (table, where) => {
+        if (table === cli_sessions_v2) predicates.push(where);
+      },
+    });
+
+    await resolveStackedWorkspaceSource(sourceParams({ db }));
+
+    expect(predicates).toHaveLength(1);
+    const query = new PgDialect().sqlToQuery(predicates[0] as never);
+    expect(query.sql).toContain('"cli_sessions_v2"."kilo_user_id" = $');
+    expect(query.params).toContain(userId);
+    expect(query.params).toContain(worktreeId);
   });
 
   it('does not reveal a parent outside the caller scope', async () => {

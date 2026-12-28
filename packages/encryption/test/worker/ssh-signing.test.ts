@@ -4,7 +4,10 @@ import {
   generateOpenSshEd25519KeyPair,
   parseOpenSshEd25519PrivateKey,
   signGitCommitSshSig,
+  signGitCommitSshSigWithP384Key,
+  sshP384PublicKeyFromSpkiDer,
   validateGitCommitForSigning,
+  verifyGitCommitSshSig,
 } from '../../src/ssh-signing';
 import {
   TEST_COMMIT_BYTES,
@@ -39,6 +42,26 @@ describe('SSH signing in workerd', () => {
     expect(parsed.publicKey).toBe(generated.publicKey);
     const signature = await signGitCommitSshSig(parsed, TEST_COMMIT_BYTES);
     expect(signature).toContain('-----BEGIN SSH SIGNATURE-----');
+  });
+
+  it('round-trips an ECDSA P-384 SSHSIG and rejects changed commit bytes', async () => {
+    const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-384' }, true, [
+      'sign',
+      'verify',
+    ]);
+    if (!('privateKey' in pair)) throw new Error('expected a key pair');
+    const spki = await crypto.subtle.exportKey('spki', pair.publicKey);
+    if (!(spki instanceof ArrayBuffer)) throw new Error('expected SPKI');
+    const publicKey = await sshP384PublicKeyFromSpkiDer(new Uint8Array(spki));
+    const armor = await signGitCommitSshSigWithP384Key(
+      publicKey,
+      TEST_COMMIT_BYTES,
+      pair.privateKey
+    );
+    expect(await verifyGitCommitSshSig(publicKey, TEST_COMMIT_BYTES, armor)).toBe(true);
+    expect(await verifyGitCommitSshSig(publicKey, TEST_COMMIT_BYTES.subarray(1), armor)).toBe(
+      false
+    );
   });
 
   it('rejects a tampered key', async () => {

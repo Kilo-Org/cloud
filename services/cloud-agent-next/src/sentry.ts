@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import * as Sentry from '@sentry/cloudflare';
-import type { ErrorEvent } from '@sentry/core';
+import { getAsyncContextStrategy, getMainCarrier, type ErrorEvent } from '@sentry/core';
 import { isNetworkConnectionLost } from '@kilocode/worker-utils';
 import {
   RuntimeAuthorizationExpiredError,
@@ -31,13 +31,14 @@ import {
   type SentryIdentitySource,
 } from './sentry-identity.js';
 import {
+  type DurableObjectSentryContext,
   currentDurableObjectSentryContext,
-  markBuiltInHandlers,
-  recordRpcMethodFailures,
+  prepareDurableObjectWaitUntilPromise,
   registerDurableObjectSentryContext,
   rpcMethodForError,
   runInDurableObjectSentryContext,
-  wrapDurableObjectMethodContext,
+  wrapDurableObjectBuiltInHandlers,
+  wrapDurableObjectPrototype,
 } from './sentry-rpc-method.js';
 
 export function shouldCaptureCloudAgentException(error: unknown, component = 'worker'): boolean {
@@ -327,55 +328,117 @@ export function instrumentCloudAgentWorker<
   };
 }
 
-const instrumentedDurableObjectClasses = new WeakMap<
-  object,
-  new (ctx: DurableObjectState, env: Env) => unknown
->();
+const GLOBAL_SENTRY_CLIENT_KEY = '__SENTRY_CLOUDFLARE_CLIENT__';
+
+function ensureDurableObjectSentryClient(env: Env): void {
+  // Both the isolate-wide client and the AsyncLocalStorage strategy must be
+  // created once. Replacing the strategy on a cold Durable Object start would
+  // drop the scope of every other call in flight in this isolate.
+  if (!getAsyncContextStrategy(getMainCarrier()).withActiveSpan) {
+    Sentry.setAsyncLocalStorageAsyncContextStrategy();
+  }
+  const cached = (globalThis as { [GLOBAL_SENTRY_CLIENT_KEY]?: unknown })[GLOBAL_SENTRY_CLIENT_KEY];
+  if (cached !== undefined && Sentry.getClient() === cached) return;
+  Sentry._INTERNAL_init({ ...durableObjectSentryOptions(env) });
+}
+
+function captureDurableObjectException(
+  error: unknown,
+  context: DurableObjectSentryContext,
+  rpcMethod: string | undefined
+): void {
+  try {
+    if (!shouldCaptureCloudAgentException(error, context.component)) return;
+    const client = Sentry.getClient();
+    if (client === undefined) return;
+    Sentry.withScope(scope => {
+      // A rejection without a value has no object to key a method on, so keep
+      // the method on this error-path scope only; later built-in handler errors
+      // must not inherit it.
+      if (rpcMethod !== undefined && rpcMethodForError(error) === undefined) {
+        scope.setTag('rpcMethod', rpcMethod);
+      }
+      scope.captureException(error, {
+        mechanism: { type: 'auto.faas.cloudflare.durable_object', handled: false },
+      });
+    });
+    context.waitUntil?.(Promise.resolve(client.flush(2000)).catch(() => false));
+  } catch {
+    // Error reporting must not change the original exception or retry policy.
+  }
+}
+
 const preparedDurableObjectPrototypes = new WeakSet<object>();
-const finishedDurableObjectPrototypes = new WeakSet<object>();
-const retryableByDurableObjectPrototype = new WeakMap<object, ReadonlySet<string>>();
+const instrumentedDurableObjectContexts = new WeakSet<object>();
+
+function instrumentDurableObjectContext(ctx: DurableObjectState): void {
+  if (instrumentedDurableObjectContexts.has(ctx)) return;
+  instrumentedDurableObjectContexts.add(ctx);
+  if (typeof ctx.waitUntil === 'function') {
+    const callWaitUntil = ctx.waitUntil.bind(ctx);
+    try {
+      Object.defineProperty(ctx, 'waitUntil', {
+        configurable: true,
+        writable: true,
+        value(promise: Promise<unknown>) {
+          const nativePromise = prepareDurableObjectWaitUntilPromise(
+            promise,
+            captureDurableObjectException
+          );
+          return callWaitUntil(nativePromise as Promise<unknown>);
+        },
+      });
+    } catch {
+      // A non-writable context method leaves waitUntil promises unmarked.
+    }
+  }
+  if (typeof ctx.blockConcurrencyWhile === 'function') {
+    const callBlockConcurrencyWhile = ctx.blockConcurrencyWhile.bind(ctx);
+    try {
+      Object.defineProperty(ctx, 'blockConcurrencyWhile', {
+        configurable: true,
+        writable: true,
+        value<T>(callback: () => Promise<T>): Promise<T> {
+          return callBlockConcurrencyWhile(() => {
+            const nativePromise = prepareDurableObjectWaitUntilPromise(
+              callback(),
+              captureDurableObjectException
+            );
+            return nativePromise as Promise<T>;
+          });
+        },
+      });
+    } catch {
+      // A non-writable context method leaves blockConcurrencyWhile promises unmarked.
+    }
+  }
+}
 
 function prepareDurableObjectPrototype(prototype: object): void {
   if (preparedDurableObjectPrototypes.has(prototype)) return;
   preparedDurableObjectPrototypes.add(prototype);
-  retryableByDurableObjectPrototype.set(prototype, retryableMethodNames(prototype));
-  // The SDK wraps the prototype methods itself, so the record of the failed
-  // method must sit below that wrapper. Its capture then reads the record.
-  recordRpcMethodFailures(prototype);
-}
-
-function finishDurableObjectPrototype(prototype: object): void {
-  if (finishedDurableObjectPrototypes.has(prototype)) return;
-  finishedDurableObjectPrototypes.add(prototype);
-  wrapDurableObjectMethodContext(prototype);
-  // The SDK replaced the prototype methods during construction, so the runtime
-  // dispatches to its wrapper. Re-apply the mark to the function it calls.
-  for (const methodName of retryableByDurableObjectPrototype.get(prototype) ?? []) {
-    const method: unknown = Reflect.get(prototype, methodName);
+  // Read the retryable declarations before wrapping replaces the functions.
+  const retryableNames = retryableMethodNames(prototype);
+  const wrappedByName = wrapDurableObjectPrototype(prototype, captureDurableObjectException);
+  if (wrappedByName === undefined) return;
+  for (const methodName of retryableNames) {
+    const method = wrappedByName.get(methodName);
     if (isRetryableFunction(method)) markRetryable(method);
   }
-}
-
-function instrumentDurableObjectClass<C extends object>(target: C): C {
-  const existing = instrumentedDurableObjectClasses.get(target);
-  if (existing !== undefined) return existing as unknown as C;
-  const instrumented = Sentry.instrumentDurableObjectWithSentry(
-    (env: Env) => durableObjectSentryOptions(env),
-    target as never
-  ) as unknown as new (ctx: DurableObjectState, env: Env) => unknown;
-  instrumentedDurableObjectClasses.set(target, instrumented);
-  return instrumented as unknown as C;
 }
 
 export function instrumentCloudAgentDurableObject<
   T extends DurableObject<Env> & SentryIdentitySource,
   C extends new (ctx: DurableObjectState, env: Env) => T,
 >(DurableObjectClass: C, component: string): C {
-  return new Proxy(DurableObjectClass, {
+  const instrumentedRef: { current: C } = { current: DurableObjectClass };
+  instrumentedRef.current = new Proxy(DurableObjectClass, {
     construct(target, args, newTarget) {
       const [ctx, env] = args as [DurableObjectState, Env];
       const config = getSentryConfig(env);
       if (!config) return Reflect.construct(target, args, newTarget) as T;
+      ensureDurableObjectSentryClient(env);
+      instrumentDurableObjectContext(ctx);
       const name = ctx.id.name;
       const identity =
         component === 'session' || component === 'legacy-session'
@@ -385,92 +448,42 @@ export function instrumentCloudAgentDurableObject<
             : {};
       const prototype = (newTarget as { prototype: object }).prototype;
       prepareDurableObjectPrototype(prototype);
-      const instrumented = instrumentDurableObjectClass(target);
-      // The SDK's Durable Object instrumentation also appends a trailing trace-metadata
-      // argument to RPC calls the instrumented `env` makes when RPC trace propagation is
-      // enabled for that binding. A callee that reads a trailing parameter reads that
-      // object as its value; the UTS feed reads it as an STS `auth` token and refuses the
-      // read as malformed auth, which closes every open chat stream it rechecks.
-      // The feed binding therefore reaches the Durable Object as the deployment bound it.
-      const platformEnv: Env =
-        env.UTS_FEED === undefined ? env : envWithPlainFeed(env, env.UTS_FEED);
       const instanceRef: { current?: T } = {};
-      const sentryContext = {
+      const sentryContext: DurableObjectSentryContext = {
         component,
         identity,
         readIdentity: () => instanceRef.current?.[readSentryIdentity]?.(),
         release: env.CF_VERSION_METADATA?.id,
         environment: config.environment,
+        waitUntil: promise => {
+          try {
+            ctx.waitUntil(promise);
+          } catch {
+            // A context without waitUntil still reports the captured error.
+          }
+        },
       };
-      const created = runInDurableObjectSentryContext(
-        sentryContext,
-        () => Reflect.construct(instrumented, [ctx, platformEnv], newTarget) as T
-      );
+      const created = runInDurableObjectSentryContext(sentryContext, () => {
+        try {
+          return Reflect.construct(target, [ctx, env], newTarget) as T;
+        } catch (error) {
+          captureDurableObjectException(error, sentryContext, undefined);
+          throw error;
+        }
+      });
       instanceRef.current = created;
       registerDurableObjectSentryContext(created, sentryContext);
-      finishDurableObjectPrototype(prototype);
-      // A method a built-in handler calls is not an RPC entry point, so the
-      // handler's invocation starts below the record.
-      markBuiltInHandlers(created);
+      wrapDurableObjectBuiltInHandlers(created, captureDurableObjectException);
+      if (newTarget !== (instrumentedRef.current as unknown)) {
+        // A subclass constructor runs after this trap returns, so its field
+        // initializers can replace own built-in handlers after the first pass.
+        // Wrap again once the outermost constructor has finished.
+        queueMicrotask(() => {
+          wrapDurableObjectBuiltInHandlers(created, captureDurableObjectException);
+        });
+      }
       return created;
     },
   });
-}
-
-/**
- * One plain forwarder per bound feed binding: `feedReaderSources` and every other
- * binding-keyed cache assume a Worker's service binding is stable for the isolate's lifetime,
- * so one binding keeps one forwarder identity here too.
- */
-const plainFeeds = new WeakMap<object, NonNullable<Env['UTS_FEED']>>();
-
-type WidgetRevocations = NonNullable<NonNullable<Env['UTS_FEED']>['widgetRevocations']>;
-
-/**
- * Whether the binding exposes its widget-grant read. An RPC binding answers every property access
- * with a stub method, so the contract's optional method reads as present on one and absent on a
- * plain test binding.
- */
-function hasWidgetRevocations(feed: NonNullable<Env['UTS_FEED']>): boolean {
-  const method: unknown = Reflect.get(feed, 'widgetRevocations');
-  return typeof method === 'function';
-}
-
-/** The feed binding's forwarder, created once per binding object. */
-function plainFeedFor(feed: NonNullable<Env['UTS_FEED']>): NonNullable<Env['UTS_FEED']> {
-  const held = plainFeeds.get(feed);
-  if (held !== undefined) return held;
-  const plain: NonNullable<Env['UTS_FEED']> = {
-    head: (...args) => feed.head(...args),
-    list: (...args) => feed.list(...args),
-    bootstrap: (...args) => feed.bootstrap(...args),
-    jwks: (...args) => feed.jwks(...args),
-    // An RPC method runs only when it is called on its stub, so this keeps the call on `feed`
-    // rather than invoking a function extracted from it.
-    ...(hasWidgetRevocations(feed)
-      ? {
-          widgetRevocations: (...args: Parameters<WidgetRevocations>) =>
-            (feed.widgetRevocations as WidgetRevocations)(...args),
-        }
-      : {}),
-  };
-  plainFeeds.set(feed, plain);
-  return plain;
-}
-
-/**
- * The Durable Object's `env` with its UTS feed binding behind a plain forwarder, which the SDK
- * does not recognize as an RPC binding and so does not wrap. Every feed read, including the
- * widget-grant read, reaches the real binding with exactly the arguments the caller supplied,
- * and every other binding keeps its instrumentation.
- */
-function envWithPlainFeed(env: Env, feed: NonNullable<Env['UTS_FEED']>): Env {
-  const plain = plainFeedFor(feed);
-  return new Proxy(env, {
-    get(target, property, receiver) {
-      if (property === 'UTS_FEED') return plain;
-      const value: unknown = Reflect.get(target, property, receiver);
-      return value;
-    },
-  });
+  return instrumentedRef.current;
 }

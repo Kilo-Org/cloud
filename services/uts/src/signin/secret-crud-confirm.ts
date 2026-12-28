@@ -6,38 +6,35 @@ import {
   type SecretCrudChallengeLookupResult,
 } from '@kilocode/sts-contracts';
 import {
+  SECRET_CRUD_APPROVAL_ACTIONS,
   SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH,
   SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH,
+  SECRET_CRUD_DECISIONS,
 } from '@kilocode/sts-contracts/service-names';
 import {
+  ADMIN_SECRETS_PATH,
+  ADMIN_SECRETS_PRODUCTION_PATH,
+  PRODUCTION_SECRETS_REAUTH_PATH,
   UTS_SECRET_CRUD_CONFIRM_PATH,
+  raceRpcCall,
   resourceOriginOf,
-  withRpcResult,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import { classifyFailure, failureResponse } from '../oauth/errors';
+import { RETRY_AFTER_SECONDS, classifyFailure, failureResponse } from '../oauth/errors';
 import { jsonResponse } from '../responses';
 import type { WebBrokerProof } from '../web-internal';
 import type { SignInDeps } from './deps';
 import { requestSession } from './handoff';
-import {
-  PRODUCTION_SECRETS_PATH,
-  PRODUCTION_SECRETS_REAUTH_PATH,
-  appProfileHref,
-  escapeHtml,
-  page,
-  secretCrudConfirmPage,
-  unavailablePage,
-} from './pages';
+import { PASSKEY_MARK } from './icons';
+import { appProfileHref, escapeHtml, page, secretCrudConfirmPage, unavailablePage } from './pages';
 import {
   AuthenticationResponseSchema,
   PASSKEY_CEREMONY_TIMEOUT_MS,
   challengeHashOf,
   newChallenge,
   sessionHashOf,
-  verifyAssertion,
+  verifyStepUpAssertion,
 } from './passkey/assertion';
-import { stepUpPasskeyFilter, stepUpRefusesPasskey } from './passkey/hardware';
 import { readSameOriginJson } from './requests';
 import { base64url, randomCredential, sha256 } from '../token/credentials';
 import { rateLimitedPage } from './flows';
@@ -60,6 +57,12 @@ import type { BrowserSession } from './store';
  * the consumed record, never from caller-supplied fields.
  */
 
+/**
+ * How long a secret-challenge lookup waits for the `STS` broker binding before the caller
+ * treats it as unavailable. A hung binding must not hold the confirmation page or start open.
+ */
+export const SECRET_CRUD_CHALLENGE_LOOKUP_TIMEOUT_MS = 5_000;
+
 /** The broker surface this page needs from the `STS` binding (caller `uts`). */
 export type SecretCrudChallengeBinding = {
   secretCrudChallenge(
@@ -75,29 +78,37 @@ export function secretCrudChallengeLookup(
   brokerProof: WebBrokerProof
 ): SignInDeps['secretCrudChallenge'] {
   return async request => {
-    if (binding === undefined || typeof binding.secretCrudChallenge !== 'function') return null;
+    if (binding === undefined) return null;
+    const lookup = binding.secretCrudChallenge;
+    if (typeof lookup !== 'function') return null;
     const proofOptions = validateBrokerProofOptions(
       typeof brokerProof === 'function' ? brokerProof() : brokerProof
     );
     // Opt in to the requester/reason/ticket context (`x-sts-challenge-context: 1` on the
     // HTTP form of this pattern): this consumer's schema accepts the extra fields, and an
     // older STS simply ignores the option and answers the legacy six-field view. The caller
-    // proof is a fresh trailing argument, minted per call.
-    const raw: unknown = await binding.secretCrudChallenge(
-      request,
-      { includeContext: true },
-      await mintBrokerProof(proofOptions, 'secretCrudChallenge')
+    // proof is a fresh trailing argument, minted per call. The deadline bounds a stalled
+    // service-binding call; a late answer is disposed by raceRpcCall without use.
+    const raced = await raceRpcCall(
+      async () =>
+        lookup.call(
+          binding,
+          request,
+          { includeContext: true },
+          await mintBrokerProof(proofOptions, 'secretCrudChallenge')
+        ),
+      SecretCrudChallengeLookupResultSchema,
+      SECRET_CRUD_CHALLENGE_LOOKUP_TIMEOUT_MS
     );
-    return withRpcResult(raw, () => {
-      const parsed = SecretCrudChallengeLookupResultSchema.safeParse(raw);
-      if (!parsed.success) throw new Error('Invalid secret challenge broker response');
-      return parsed.data;
-    });
+    if (raced.status === 'ok') return raced.data;
+    if (raced.status === 'invalid') throw new Error('Invalid secret challenge broker response');
+    if (raced.status === 'failed') throw raced.error;
+    throw new Error('Secret challenge broker lookup timed out');
   };
 }
 
 const MAX_BODY_BYTES = 16 * 1024;
-const WEB_SIGN_IN_PATH = `/users/sign_in?callbackPath=${encodeURIComponent(PRODUCTION_SECRETS_PATH)}`;
+const WEB_SIGN_IN_PATH = `/users/sign_in?callbackPath=${encodeURIComponent(ADMIN_SECRETS_PRODUCTION_PATH)}`;
 
 const ChallengeRefSchema = z.strictObject({
   requestId: z.uuid(),
@@ -160,19 +171,22 @@ function webReturnUrl(
   const base =
     resourceOriginOf(deps.config.environment, 'kilo-api') === null
       ? ''
-      : kiloApiHref(deps, '/admin/secrets');
+      : kiloApiHref(deps, ADMIN_SECRETS_PATH);
   // Fragment, never query: the browser strips it from every request, so the single-use
   // code reaches no server, proxy or platform log on the way back.
   const fragment = new URLSearchParams({
     confirm_code: code,
     request_id: confirmed.requestId,
-    decision: confirmed.action === 'secret_crud_approve' ? 'approve' : 'reject',
+    decision:
+      confirmed.action === SECRET_CRUD_APPROVAL_ACTIONS[0]
+        ? SECRET_CRUD_DECISIONS[0]
+        : SECRET_CRUD_DECISIONS[1],
   });
   return `${base}#${fragment.toString()}`;
 }
 
 function invalidLinkPage(deps: SignInDeps): Response {
-  const href = kiloApiHref(deps, PRODUCTION_SECRETS_PATH);
+  const href = kiloApiHref(deps, ADMIN_SECRETS_PRODUCTION_PATH);
   const signInHref = kiloApiHref(deps, WEB_SIGN_IN_PATH);
   return page(
     'Confirm secret change',
@@ -236,7 +250,7 @@ export async function handleSecretCrudConfirmPage(
       classifyFailure(error, 'secret_crud_confirm_page') === 'retryable',
       `${UTS_SECRET_CRUD_CONFIRM_PATH}?${retry.toString()}`,
       null,
-      kiloApiHref(deps, PRODUCTION_SECRETS_PATH),
+      kiloApiHref(deps, ADMIN_SECRETS_PRODUCTION_PATH),
       'Return to the admin secrets page'
     );
   }
@@ -269,22 +283,37 @@ export async function handleSecretCrudConfirmPage(
       ? null
       : `<dt>Ticket</dt><dd><code>${escapeHtml(canonical.ticketRef)}</code></dd>`,
   ].filter(row => row !== null);
+  const decisionTone =
+    canonical.decision === SECRET_CRUD_DECISIONS[0] ? 'pill-success' : 'pill-error';
+  const operationTone = canonical.operation === 'delete' ? 'pill-error' : 'pill-info';
+  const buttonClass = canonical.operation === 'delete' ? ' class="button-destructive"' : '';
   const body = `<p>You are confirming a production secret change decision.</p>
+<div class="details-panel">
+<div class="secret-hero">
+<div class="pill-row">
+<span class="pill ${decisionTone}"><span class="sr-only">Decision: </span>${escapeHtml(canonical.decision.toUpperCase())}</span>
+<span class="pill ${operationTone}"><span class="sr-only">Operation: </span>${escapeHtml(canonical.operation.toUpperCase())}</span>
+<span class="pill pill-warning"><span class="sr-only">Environment: </span>${escapeHtml(canonical.environment)}</span>
+</div>
+<div class="secret-target">
+<span class="secret-folder"><span class="sr-only">Folder: </span>${escapeHtml(canonical.folder)}</span>
+<span class="secret-key"><span class="sr-only">Key: </span>${escapeHtml(canonical.key)}</span>
+</div>
+</div>
+${detailRows.length === 0 ? '' : `<dl class="details">\n${detailRows.join('\n')}\n</dl>\n`}</div>
+<details class="disclosure">
+<summary>Technical identifiers (Request &amp; Nonce)</summary>
 <dl class="details">
-<dt>Decision</dt><dd><strong>${escapeHtml(canonical.decision.toUpperCase())}</strong></dd>
-<dt>Operation</dt><dd><strong>${escapeHtml(canonical.operation.toUpperCase())}</strong></dd>
-<dt>Environment</dt><dd><code>${escapeHtml(canonical.environment)}</code></dd>
-<dt>Folder</dt><dd><code>${escapeHtml(canonical.folder)}</code></dd>
-<dt>Key</dt><dd><code>${escapeHtml(canonical.key)}</code></dd>
-${detailRows.length === 0 ? '' : `${detailRows.join('\n')}\n`}<dt>Request</dt><dd><code>${escapeHtml(ref.requestId)}</code></dd>
+<dt>Request</dt><dd><code>${escapeHtml(ref.requestId)}</code></dd>
 <dt>Nonce</dt><dd><code>${escapeHtml(ref.nonce)}</code></dd>
 </dl>
+</details>
 <div id="secret-crud-confirm" data-request-id="${escapeHtml(ref.requestId)}" data-nonce="${escapeHtml(ref.nonce)}" hidden></div>
-<button type="button" id="secret-crud-confirm-button" data-passkey>Confirm with passkey</button>
+<button type="button" id="secret-crud-confirm-button"${buttonClass} data-passkey>${PASSKEY_MARK}<span>Confirm with passkey</span></button>
 <a class="button" id="secret-crud-account-settings" href="${escapeHtml(appProfileHref(deps.config.environment) ?? '/profile')}" hidden>Open account settings</a>
 <a class="button" id="secret-crud-sign-in" href="${escapeHtml(kiloApiHref(deps, WEB_SIGN_IN_PATH))}" hidden>Sign in to Kilo</a>
 <a class="button" id="secret-crud-admin-recovery" href="${escapeHtml(kiloApiHref(deps, PRODUCTION_SECRETS_REAUTH_PATH))}" hidden>Return to the admin secrets page and sign in again</a>
-<a class="button" id="secret-crud-admin-secrets" href="${escapeHtml(kiloApiHref(deps, PRODUCTION_SECRETS_PATH))}" hidden>Return to the admin secrets page</a>`;
+<a class="button" id="secret-crud-admin-secrets" href="${escapeHtml(kiloApiHref(deps, ADMIN_SECRETS_PRODUCTION_PATH))}" hidden>Return to the admin secrets page</a>`;
   return secretCrudConfirmPage(body, deps.config.relyingParty.rpId);
 }
 
@@ -316,7 +345,9 @@ export async function handleSecretCrudConfirmStart(
   if (limited !== null) return limited;
   const lookup = await canonicalOf(deps, body);
   if (lookup.status === 'unavailable') {
-    return jsonResponse({ error: 'temporarily_unavailable' }, 503, { 'Retry-After': '2' });
+    return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
+      'Retry-After': String(RETRY_AFTER_SECONDS),
+    });
   }
   const canonical = lookup.change;
   if (canonical === null) return jsonResponse({ error: 'unknown_challenge' }, 400);
@@ -326,30 +357,20 @@ export async function handleSecretCrudConfirmStart(
   const { rpId } = deps.config.relyingParty;
   const challenge = await newChallenge();
   try {
-    const created = await deps.signIn(async store => {
-      const confirmation = await store.createSecretCrudConfirmation({
+    const created = await deps.signIn(store =>
+      store.createSecretCrudConfirmation({
         sessionTokenHash,
-        action: canonical.decision === 'approve' ? 'secret_crud_approve' : 'secret_crud_reject',
+        action:
+          canonical.decision === SECRET_CRUD_DECISIONS[0]
+            ? SECRET_CRUD_APPROVAL_ACTIONS[0]
+            : SECRET_CRUD_APPROVAL_ACTIONS[1],
         requestId: body.requestId,
         nonce: body.nonce,
         target: `${canonical.folder}/${canonical.key}`,
         challengeHash: challenge.hash,
-      });
-      if (confirmation.outcome !== 'created') {
-        return { outcome: confirmation.outcome, passkeys: [] } as const;
-      }
-      const challengeResult = await store.createChallenge({
-        ceremony: 'step_up',
-        challengeHash: challenge.hash,
         rpId,
-        sessionTokenHash,
-        newUserHandle: null,
-        ...stepUpPasskeyFilter(deps.config),
-      });
-      return challengeResult.outcome === 'created'
-        ? ({ outcome: 'created', passkeys: challengeResult.passkeys } as const)
-        : ({ outcome: challengeResult.outcome, passkeys: [] } as const);
-    });
+      })
+    );
     if (created.outcome !== 'created') return jsonResponse({ error: created.outcome }, 400);
     const { generateAuthenticationOptions } = await import('@simplewebauthn/server');
     const options = await generateAuthenticationOptions({
@@ -400,40 +421,14 @@ export async function handleSecretCrudConfirmFinish(
         sessionTokenHash,
       });
       if (local.outcome !== 'ok') return local.outcome;
-      if (stepUpRefusesPasskey(deps.config, local)) {
-        await store.recordPasskeyFailure(
-          deps.config.environment,
-          local.passkeyId,
-          'step_up',
-          'hardware passkey required'
-        );
-        return 'hardware_passkey_required' as const;
-      }
-      const result = await verifyAssertion(
+      const asserted = await verifyStepUpAssertion(
         body.response,
         challenge.challenge,
         local,
         deps,
-        'step_up'
+        store
       );
-      if (result === null) {
-        await store.recordPasskeyFailure(
-          deps.config.environment,
-          local.passkeyId,
-          'step_up',
-          'assertion invalid'
-        );
-        return 'passkey_refused' as const;
-      }
-      if (stepUpRefusesPasskey(deps.config, result)) {
-        await store.recordPasskeyFailure(
-          deps.config.environment,
-          local.passkeyId,
-          'step_up',
-          'hardware passkey required'
-        );
-        return 'hardware_passkey_required' as const;
-      }
+      if (asserted.outcome !== 'verified') return asserted.outcome;
       // The confirmation spends its own assertion: no gate step-up and no handle freshness, so
       // this ceremony counts for this one decision alone.
       const code = randomCredential();
@@ -442,8 +437,8 @@ export async function handleSecretCrudConfirmFinish(
         challengeHash: challenge.hash,
         passkeyId: local.passkeyId,
         previousCount: local.signCount,
-        newCount: result.newCount,
-        backedUp: result.backedUp,
+        newCount: asserted.newCount,
+        backedUp: asserted.backedUp,
         codeHash: await sha256(code),
       });
       if (completed.outcome === 'confirmed') return { code, pending };

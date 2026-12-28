@@ -1,7 +1,7 @@
 /**
  * Shared mock usage generator.
  *
- * Inserts `microdollar_usage` + `microdollar_usage_metadata` records
+ * Inserts `microdollar_usage`, `microdollar_usage_metadata`, and `microdollar_usage_v2` records
  * (plus lookup-table rows for `feature`, `mode`, `editor_name`, `api_kind`,
  * `auto_model`) so the Usage Analytics page has data to display.
  *
@@ -11,13 +11,14 @@
  *   - Days 8-90: multiple records per day per user
  *   - Months 4-13: sparser — a few days per month per user
  *
- * Inserts into microdollar_usage only. Usage Analytics reads `usage_hourly`,
- * which the usage-hourly-rollup cron builds from it; only hours not yet recorded
+ * Usage Analytics reads `usage_hourly`, which the usage-hourly-rollup cron
+ * builds from `microdollar_usage`; only hours not yet recorded
  * in `usage_hourly_hours` get built.
  */
 import { randomUUID } from 'node:crypto';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { deleteUsageRows, mirrorInsertedUsage } from '@kilocode/db/microdollar-usage-v2';
 import {
   microdollar_usage,
   microdollar_usage_metadata,
@@ -121,42 +122,20 @@ export async function ensureLookupsSeeded(): Promise<MockLookupMaps> {
   };
 }
 
-/**
- * Delete all microdollar_usage + metadata rows attributed to an organization.
- * Metadata is deleted first via the subquery pattern from
- * `seed-fake-usage-for-org.ts` to avoid orphaning rows.
- */
+/** Delete all usage rows attributed to an organization. */
 export async function deleteOrgUsageFor(organizationId: string): Promise<{ deleted: number }> {
-  await db.execute(sql`
-    DELETE FROM microdollar_usage_metadata
-    WHERE id IN (
-      SELECT id FROM microdollar_usage WHERE organization_id = ${organizationId}
-    )
-  `);
-  const result = await db
-    .delete(microdollar_usage)
-    .where(eq(microdollar_usage.organization_id, organizationId));
-  return { deleted: result.rowCount ?? 0 };
+  return deleteUsageRows(db, eq(microdollar_usage.organization_id, organizationId));
 }
 
 /**
- * Delete personal-scope microdollar_usage + metadata for a single user
- * (organization_id IS NULL). Org-scoped rows the user also appears in are
- * left alone.
+ * Delete personal-scope usage for a single user (organization_id IS NULL).
+ * Org-scoped rows the user also appears in are left alone.
  */
 export async function deletePersonalUsageFor(kiloUserId: string): Promise<{ deleted: number }> {
-  await db.execute(sql`
-    DELETE FROM microdollar_usage_metadata
-    WHERE id IN (
-      SELECT id FROM microdollar_usage
-      WHERE kilo_user_id = ${kiloUserId} AND organization_id IS NULL
-    )
-  `);
-  const result = await db.execute(sql`
-    DELETE FROM microdollar_usage
-    WHERE kilo_user_id = ${kiloUserId} AND organization_id IS NULL
-  `);
-  return { deleted: result.rowCount ?? 0 };
+  return deleteUsageRows(
+    db,
+    sql`${microdollar_usage.kilo_user_id} = ${kiloUserId} AND ${microdollar_usage.organization_id} IS NULL`
+  );
 }
 
 /**
@@ -359,20 +338,6 @@ function pickActiveUsers(userIds: string[], fraction: number): string[] {
   return shuffled.slice(0, count);
 }
 
-async function insertCoreChunked(rows: CoreUsage[]): Promise<void> {
-  for (let i = 0; i < rows.length; i += INSERT_CHUNK_SIZE) {
-    await db.insert(microdollar_usage).values(rows.slice(i, i + INSERT_CHUNK_SIZE));
-  }
-}
-
-async function insertMetadataChunked(
-  rows: (typeof microdollar_usage_metadata.$inferInsert)[]
-): Promise<void> {
-  for (let i = 0; i < rows.length; i += INSERT_CHUNK_SIZE) {
-    await db.insert(microdollar_usage_metadata).values(rows.slice(i, i + INSERT_CHUNK_SIZE));
-  }
-}
-
 /**
  * Generate mock usage records spanning `monthsBack` months (default 13)
  * and insert them in batches. Returns the total record count and summed
@@ -400,8 +365,7 @@ export async function generateAndInsertMockUsage(
   const heavyCount = Math.max(1, Math.ceil(scope.kiloUserIds.length * 0.3));
   const heavyUserIds = new Set(scope.kiloUserIds.slice(0, heavyCount));
 
-  const coreRecords: CoreUsage[] = [];
-  const metadataRecords: (typeof microdollar_usage_metadata.$inferInsert)[] = [];
+  const records: RecordPair[] = [];
   let totalCost = 0;
   const nowMs = Date.now();
 
@@ -439,7 +403,7 @@ export async function generateAndInsertMockUsage(
         if (recordDate.getTime() > nowMs) continue;
 
         const projectPool = projectPools.get(userId) ?? [...MOCK_PROJECT_IDS];
-        const { core, metadata } = generateOneRecord(
+        const record = generateOneRecord(
           userId,
           scope.organizationId,
           recordDate,
@@ -447,22 +411,28 @@ export async function generateAndInsertMockUsage(
           lookups
         );
 
-        coreRecords.push(core);
-        metadataRecords.push(metadata);
-        totalCost += core.cost;
+        records.push(record);
+        totalCost += record.core.cost;
       }
     }
   }
 
   console.log(
-    `Generated ${coreRecords.length} records (total cost ${totalCost} microdollars = $${(totalCost / 1_000_000).toFixed(2)}).`
+    `Generated ${records.length} records (total cost ${totalCost} microdollars = $${(totalCost / 1_000_000).toFixed(2)}).`
   );
 
-  console.log('Inserting microdollar_usage rows...');
-  await insertCoreChunked(coreRecords);
+  console.log('Inserting usage and metadata rows...');
+  for (let i = 0; i < records.length; i += INSERT_CHUNK_SIZE) {
+    const batch = records.slice(i, i + INSERT_CHUNK_SIZE);
+    await db.transaction(async tx => {
+      await tx.insert(microdollar_usage).values(batch.map(record => record.core));
+      await tx.insert(microdollar_usage_metadata).values(batch.map(record => record.metadata));
+      await mirrorInsertedUsage(
+        tx,
+        batch.map(record => record.core.id)
+      );
+    });
+  }
 
-  console.log('Inserting microdollar_usage_metadata rows...');
-  await insertMetadataChunked(metadataRecords);
-
-  return { recordCount: coreRecords.length, totalCostMicrodollars: totalCost };
+  return { recordCount: records.length, totalCostMicrodollars: totalCost };
 }

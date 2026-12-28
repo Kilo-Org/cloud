@@ -1,28 +1,28 @@
 import {
   KILO_WEB_CLIENT_ID,
   UTS_AUTHORIZE_PATH,
-  UTS_SIGNUP_JA4_TRANSACTION_VALUE_RE,
-  firstPartyClient,
+  UTS_SIGNUP_JA4_BIND_WINDOW_SECONDS,
+  UTS_SIGNUP_JA4_LIFETIME_SECONDS,
+  kiloWebSignupJa4Callback,
+  signupJa4TransactionOf,
 } from '@kilocode/uts-contracts';
 import { and, eq, gt, isNull, sql } from 'drizzle-orm';
-import { type UtsDb, type WaitUntil, withIdentityStore } from '../../db/client';
+import {
+  type IdentityStore,
+  type IdentityStoreSession,
+  type UtsDb,
+  type WaitUntil,
+  withIdentityStore,
+} from '../../db/client';
 import { signInSignupJa4 } from '../../db/schema';
 import type { UtsConfig } from '../../env';
-import { paramsOf } from '../../oauth/params';
 import { randomCredential, sha256 } from '../../token/credentials';
 import { bytes, col } from '../identity-settlement';
 
 const signal = signInSignupJa4;
 const now = sql<string>`now()`;
-const webClient = firstPartyClient(KILO_WEB_CLIENT_ID);
 
 type SignupJa4Config = Pick<UtsConfig, 'endpoints' | 'environment'>;
-
-function registeredWebCallback(config: SignupJa4Config): string | undefined {
-  if (webClient?.kind !== 'confidential_web') return undefined;
-  const callbacks = webClient.redirectUris[config.environment];
-  return callbacks.length === 1 ? callbacks[0] : undefined;
-}
 
 function transactionHash(issuer: string, callback: string, state: string, challenge: string) {
   return sha256(
@@ -36,7 +36,7 @@ export function signupJa4Hash(
   state: string,
   challenge: string
 ): Promise<Uint8Array> | null {
-  const callback = registeredWebCallback(config);
+  const callback = kiloWebSignupJa4Callback(config.environment);
   return callback === undefined
     ? null
     : transactionHash(config.endpoints.issuer, callback, state, challenge);
@@ -48,29 +48,19 @@ export function signupJa4HashOfReturn(
   returnTo: string
 ): Promise<Uint8Array> | null {
   if (!returnTo.startsWith(`${UTS_AUTHORIZE_PATH}?`) || returnTo.includes('#')) return null;
-  const callback = registeredWebCallback(config);
+  const callback = kiloWebSignupJa4Callback(config.environment);
   if (callback === undefined) return null;
-  const params = paramsOf(new URLSearchParams(returnTo.slice(UTS_AUTHORIZE_PATH.length + 1)));
-  const client = params.one('client_id');
-  const redirect = params.one('redirect_uri');
-  const method = params.one('code_challenge_method');
-  const state = params.one('state');
-  const challenge = params.one('code_challenge');
-  if (
-    client.status !== 'present' ||
-    client.value !== KILO_WEB_CLIENT_ID ||
-    redirect.status !== 'present' ||
-    redirect.value !== callback ||
-    method.status !== 'present' ||
-    method.value !== 'S256' ||
-    state.status !== 'present' ||
-    !UTS_SIGNUP_JA4_TRANSACTION_VALUE_RE.test(state.value) ||
-    challenge.status !== 'present' ||
-    !UTS_SIGNUP_JA4_TRANSACTION_VALUE_RE.test(challenge.value)
-  ) {
-    return null;
-  }
-  return transactionHash(config.endpoints.issuer, callback, state.value, challenge.value);
+  const transaction = signupJa4TransactionOf(
+    new URLSearchParams(returnTo.slice(UTS_AUTHORIZE_PATH.length + 1)),
+    callback
+  );
+  if (transaction === null) return null;
+  return transactionHash(
+    config.endpoints.issuer,
+    callback,
+    transaction.state,
+    transaction.codeChallenge
+  );
 }
 
 export function signupJa4CookieName(txHash: Uint8Array): string {
@@ -81,7 +71,7 @@ export async function registerSignupJa4(db: UtsDb, txHash: Uint8Array, ja4: stri
   // Only name the three columns the app role can insert. The database supplies created_at.
   await db.execute(sql`
     insert into ${signal} (${col(signal.txHash)}, ${col(signal.ja4)}, ${col(signal.expiresAt)})
-    values (${bytes(txHash)}, ${ja4}, now() + interval '10 minutes')
+    values (${bytes(txHash)}, ${ja4}, now() + make_interval(secs => ${UTS_SIGNUP_JA4_LIFETIME_SECONDS}))
     on conflict do nothing
   `);
 }
@@ -101,7 +91,10 @@ export async function bindSignupJa4(
         eq(signal.txHash, bytes(txHash)),
         isNull(signal.binderHash),
         gt(signal.expiresAt, now),
-        gt(signal.createdAt, sql`now() - interval '60 seconds'`)
+        gt(
+          signal.createdAt,
+          sql`now() - make_interval(secs => ${UTS_SIGNUP_JA4_BIND_WINDOW_SECONDS})`
+        )
       )
     );
   return result.rowCount === 1;
@@ -132,8 +125,13 @@ export async function consumeSignupJa4(
   return row?.ja4;
 }
 
-const SIGNAL_DEADLINE_MS = 500;
+// Outer budget exceeds the inner connect (200ms) + operation (300ms) deadlines, leaving headroom
+// for hashing and setup so the inner deadline always fires before optionalSignal gives up.
+const SIGNAL_DEADLINE_MS = 700;
 const SIGNAL_CONNECT_TIMEOUT_MS = 200;
+const SIGNAL_CONNECT_DEADLINE_MS = 200;
+const SIGNAL_OPERATION_DEADLINE_MS = 300;
+const SIGNAL_STATEMENT_TIMEOUT_MS = 250;
 const MAX_IN_FLIGHT_REGISTRATIONS = 16;
 const MAX_IN_FLIGHT_BINDS = 8;
 const MAX_IN_FLIGHT_READS = 16;
@@ -156,21 +154,26 @@ export type SignupJa4BrowserAccess = {
   read(txHash: Uint8Array, binderHash: Uint8Array): Promise<string | undefined>;
 };
 
-export function signupJa4Access(connectionString: string, context: WaitUntil) {
+export function signupJa4Access(
+  connectionString: string,
+  context: WaitUntil,
+  session?: IdentityStoreSession
+) {
   // Keep connection acquisition (200ms) and Postgres statement execution (250ms) strictly inside
-  // the 500ms UI deadline so slow queries abort in Postgres rather than committing after the
+  // the 700ms UI deadline so slow queries abort in Postgres rather than committing after the
   // caller moves on, and never pin a primary Hyperdrive connection.
-  const run = <T>(work: (db: UtsDb) => Promise<T>) =>
-    withIdentityStore(
-      connectionString,
-      context,
-      store =>
-        store.transaction(async tx => {
-          await tx.execute(sql`SET LOCAL statement_timeout = '250ms'`);
-          return await work(tx);
-        }),
-      { connectionTimeoutMillis: SIGNAL_CONNECT_TIMEOUT_MS }
-    );
+  const options = {
+    connectionTimeoutMillis: SIGNAL_CONNECT_TIMEOUT_MS,
+    connectDeadlineMillis: SIGNAL_CONNECT_DEADLINE_MS,
+    operationDeadlineMillis: SIGNAL_OPERATION_DEADLINE_MS,
+  };
+  const run = <T>(work: (db: UtsDb) => Promise<T>) => {
+    const bound = (store: IdentityStore) =>
+      store.transaction(work, { statementTimeoutMillis: SIGNAL_STATEMENT_TIMEOUT_MS });
+    return session === undefined
+      ? withIdentityStore(connectionString, context, bound, options)
+      : session.access(bound, options);
+  };
   return {
     register: async (txHash: Uint8Array, ja4: string) => {
       if (inFlightRegistrations >= MAX_IN_FLIGHT_REGISTRATIONS) {
@@ -234,7 +237,7 @@ export async function bindSignupJa4Cookie(
     // Emit the cookie only after Postgres confirms the bind; an unconfirmed or timed-out attempt
     // must never emit Set-Cookie and risk overwriting a concurrent winner's binder.
     if (!(await store.bind(txHash, await sha256(binder)))) return undefined;
-    return `${cookieName}=${binder}; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=None`;
+    return `${cookieName}=${binder}; Path=/; Max-Age=${UTS_SIGNUP_JA4_LIFETIME_SECONDS}; Secure; HttpOnly; SameSite=None`;
   });
 }
 

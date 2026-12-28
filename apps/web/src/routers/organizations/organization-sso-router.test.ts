@@ -42,10 +42,17 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { normalizeSsoDomain } from '@kilocode/web-shared/lib/organizations/company-domain';
+import { UTS_SSO_MAX_VERIFIED_DOMAINS } from '@kilocode/uts-contracts';
 import {
   WorkOsOrganizationLinkError,
   linkWorkOsOrganization,
 } from '@/lib/organizations/workos-organization-link';
+import {
+  invalidateAllOrganizationSsoStatus,
+  readOrganizationSsoStatus,
+} from '@/lib/organizations/sso-status';
+import { invalidateAllSsoDiscoveryWorkosFallback } from '@/lib/auth/sso-discovery-workos-fallback';
 import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
@@ -76,6 +83,11 @@ describe('organization SSO router', () => {
   let sameDomainUser: User;
   let organization: Organization;
 
+  beforeEach(() => {
+    invalidateAllOrganizationSsoStatus();
+    invalidateAllSsoDiscoveryWorkosFallback();
+  });
+
   beforeAll(async () => {
     admin = await insertTestUser({
       google_user_email: 'sso-admin@admin.example.com',
@@ -94,6 +106,27 @@ describe('organization SSO router', () => {
   });
 
   const createdOrganizationIds: string[] = [];
+  const createdUserIds: string[] = [];
+
+  async function createEligibleDomainAdmin(domain: string) {
+    const user = await insertTestUser({
+      google_user_email: `sso-domain-owner-${crypto.randomUUID()}@${domain}`,
+      is_admin: true,
+    });
+    createdUserIds.push(user.id);
+    return user;
+  }
+
+  type SsoSessionCallerOptions = NonNullable<Parameters<typeof createSessionCallerForUser>[1]> & {
+    browserSso?: { ssoOrganizationId?: string };
+  };
+
+  async function createSsoSessionCaller(userId: string, ssoOrganizationId: string) {
+    const options: SsoSessionCallerOptions = {
+      browserSso: { ssoOrganizationId },
+    };
+    return createSessionCallerForUser(userId, options);
+  }
 
   async function createSsoOrganization(name: string, ssoDomain: string | null, addCreator = true) {
     const created = await createOrganization(name, admin.id, addCreator);
@@ -162,11 +195,23 @@ describe('organization SSO router', () => {
         .where(eq(admin_action_audit_logs.target_id, organizationId));
       await db.delete(organizations).where(eq(organizations.id, organizationId));
     }
+    if (createdUserIds.length > 0) {
+      await db
+        .delete(organization_memberships)
+        .where(inArray(organization_memberships.kilo_user_id, createdUserIds));
+      await db.delete(kilocode_users).where(inArray(kilocode_users.id, createdUserIds));
+    }
   });
 
   test('does not eagerly rotate same-domain credentials when SSO is enabled', async () => {
-    const caller = await createSessionCallerForUser(admin.id);
+    const owner = await createEligibleDomainAdmin('example.com');
     const target = await createSsoOrganization('Rotation Check Organization', null, false);
+    await db.insert(organization_memberships).values({
+      organization_id: target.id,
+      kilo_user_id: owner.id,
+      role: 'owner',
+    });
+    const caller = await createSessionCallerForUser(owner.id);
 
     await caller.organizations.sso.addSsoDomain({
       organizationId: target.id,
@@ -299,6 +344,20 @@ describe('organization SSO router', () => {
       });
     });
 
+    test('requests one connection and serves repeated reads from cache', async () => {
+      const caller = await createCallerWithRole('member');
+
+      await caller.organizations.sso.getConfig({ organizationId: organization.id });
+      await caller.organizations.sso.getConfig({ organizationId: organization.id });
+
+      expect(getOrganizationByExternalId).toHaveBeenCalledTimes(1);
+      expect(listConnections).toHaveBeenCalledTimes(1);
+      expect(listConnections).toHaveBeenCalledWith({
+        organizationId: 'workos_org_read',
+        limit: 1,
+      });
+    });
+
     test('denies a Kilo admin outside the organization without a support grant', async () => {
       const kiloAdmin = await insertTestUser({
         google_user_email: `sso-read-kilo-admin-${crypto.randomUUID()}@example.com`,
@@ -415,6 +474,7 @@ describe('organization SSO router', () => {
     beforeEach(() => {
       getOrganizationByExternalId.mockReset();
       createWorkOSOrganization.mockReset();
+      listConnections.mockReset();
       getOrganizationByExternalId.mockResolvedValue(null);
     });
 
@@ -463,9 +523,105 @@ describe('organization SSO router', () => {
       });
       expect(createWorkOSOrganization).not.toHaveBeenCalled();
     });
+
+    test('invalidates cached SSO status when creating the provider rejects locally', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const target = await createSsoOrganization('Created Provider Failure Organization', null);
+      getOrganizationByExternalId.mockResolvedValueOnce(null);
+      await expect(caller.organizations.sso.getConfig({ organizationId: target.id })).resolves.toBe(
+        false
+      );
+
+      deleteOrganization.mockReset();
+      createWorkOSOrganization.mockRejectedValue(new Error('provider request timed out'));
+
+      await expect(
+        caller.organizations.sso.createConfig({ organizationId: target.id })
+      ).rejects.toThrow('provider request timed out');
+      expect(deleteOrganization).not.toHaveBeenCalled();
+
+      getOrganizationByExternalId.mockResolvedValue({
+        id: 'workos_org_after_local_failure',
+        externalId: target.id,
+        name: 'WorkOS Organization After Local Failure',
+        domains: [],
+      });
+      listConnections.mockResolvedValue({ data: [] });
+      await expect(
+        caller.organizations.sso.getConfig({ organizationId: target.id })
+      ).resolves.toMatchObject({ hasConnection: false });
+    });
+
+    test('invalidates cached SSO status when link cleanup fails after creating the provider', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const target = await createSsoOrganization('Created Cleanup Failure Organization', null);
+      getOrganizationByExternalId.mockResolvedValueOnce(null);
+      await expect(caller.organizations.sso.getConfig({ organizationId: target.id })).resolves.toBe(
+        false
+      );
+
+      createWorkOSOrganization.mockResolvedValue({
+        id: 'workos-created-cleanup-failure',
+        name: 'Created Cleanup Failure Organization',
+        domains: [],
+        externalId: target.id,
+      });
+      deleteOrganization.mockReset();
+      deleteOrganization.mockRejectedValue(new Error('cleanup delete failed'));
+      listConnections.mockResolvedValue({ data: [{ id: 'connection_after_failure' }] });
+      const transaction = jest
+        .spyOn(db, 'transaction')
+        .mockRejectedValueOnce(new Error('database unavailable'));
+      try {
+        await expect(
+          caller.organizations.sso.createConfig({ organizationId: target.id })
+        ).rejects.toThrow('database unavailable');
+      } finally {
+        transaction.mockRestore();
+      }
+
+      expect(deleteOrganization).toHaveBeenCalledWith('workos-created-cleanup-failure');
+
+      getOrganizationByExternalId.mockResolvedValue({
+        id: 'workos_org_after_failure',
+        externalId: target.id,
+        name: 'WorkOS Organization After Failure',
+        domains: [],
+      });
+      await expect(
+        caller.organizations.sso.getConfig({ organizationId: target.id })
+      ).resolves.toMatchObject({ hasConnection: true });
+      expect(listConnections).toHaveBeenCalledWith({
+        organizationId: 'workos_org_after_failure',
+        limit: 1,
+      });
+    });
   });
 
   describe('linkWorkOsOrganization', () => {
+    beforeEach(() => {
+      getOrganizationByExternalId.mockReset();
+      listConnections.mockReset();
+    });
+
+    test('invalidates cached SSO status when it links the organization', async () => {
+      const target = await createSsoOrganization('Linked Cache Organization', null);
+      const workosOrgId = `workos_org_${crypto.randomUUID()}`;
+      getOrganizationByExternalId.mockResolvedValue({
+        id: workosOrgId,
+        externalId: target.id,
+        name: 'Linked Cache WorkOS Organization',
+        domains: [],
+      });
+      listConnections.mockResolvedValue({ data: [] });
+
+      await readOrganizationSsoStatus(target.id);
+      await linkWorkOsOrganization(target.id, workosOrgId);
+      await readOrganizationSsoStatus(target.id);
+
+      expect(getOrganizationByExternalId).toHaveBeenCalledTimes(2);
+    });
+
     test('refuses to replace a different WorkOS organization link', async () => {
       const target = await createSsoOrganization('Linked Elsewhere Organization', null);
       await db
@@ -535,6 +691,7 @@ describe('organization SSO router', () => {
       getOrganizationByExternalId.mockReset();
       getOrganization.mockReset();
       deleteOrganization.mockReset();
+      listConnections.mockReset();
       getOrganizationByExternalId.mockResolvedValue(null);
       getOrganization.mockRejectedValue(
         Object.assign(new Error('WorkOS organization not found'), { status: 404 })
@@ -615,10 +772,17 @@ describe('organization SSO router', () => {
         externalId: released.id,
         domains: [],
       });
+      const claimantOwner = await createEligibleDomainAdmin('released.test');
       const claimant = await createSsoOrganization('Claiming Organization', null, false);
+      await db.insert(organization_memberships).values({
+        organization_id: claimant.id,
+        kilo_user_id: claimantOwner.id,
+        role: 'owner',
+      });
+      const claimantCaller = await createSessionCallerForUser(claimantOwner.id);
 
       await caller.organizations.sso.deleteConfig({ organizationId: released.id });
-      await caller.organizations.sso.addSsoDomain({
+      await claimantCaller.organizations.sso.addSsoDomain({
         organizationId: claimant.id,
         domain: 'released.test',
       });
@@ -652,6 +816,34 @@ describe('organization SSO router', () => {
       await expect(readSsoDomains(target.id)).resolves.toEqual(['workos-failure.test']);
       await expect(readDomainAudits(target.id)).resolves.toEqual([]);
       await expect(readAdminActions(target.id)).resolves.toEqual([]);
+    });
+
+    test('invalidates cached SSO status when local cleanup fails after the remote delete', async () => {
+      const target = await createSsoOrganization('Delete Cache Invalidation Organization', null);
+      const caller = await createSessionCallerForUser(admin.id);
+      getOrganizationByExternalId.mockResolvedValue({
+        id: 'workos_org_cache_delete',
+        externalId: target.id,
+        domains: [],
+      });
+      listConnections.mockResolvedValue({ data: [] });
+      await caller.organizations.sso.getConfig({ organizationId: target.id });
+
+      const transaction = jest
+        .spyOn(db, 'transaction')
+        .mockRejectedValueOnce(new Error('database unavailable'));
+      try {
+        await expect(
+          caller.organizations.sso.deleteConfig({ organizationId: target.id })
+        ).rejects.toThrow('database unavailable');
+      } finally {
+        transaction.mockRestore();
+      }
+
+      getOrganizationByExternalId.mockResolvedValue(null);
+      await expect(caller.organizations.sso.getConfig({ organizationId: target.id })).resolves.toBe(
+        false
+      );
     });
 
     test('records the WorkOS deletion when a later step fails, and names it in the failure row', async () => {
@@ -830,25 +1022,140 @@ describe('organization SSO router', () => {
   });
 
   describe('addSsoDomain', () => {
-    test('lets a Kilo admin outside the organization add and remove a domain without a support grant', async () => {
-      const staff = await insertTestUser({
-        google_user_email: `sso-domain-staff-${crypto.randomUUID()}@admin.example.com`,
-        is_admin: true,
+    test('denies a Kilo admin outside the organization without a support grant on add and remove', async () => {
+      const staff = await createEligibleDomainAdmin('admin.example.com');
+      const existingDomain = `existing-${crypto.randomUUID()}.example.com`;
+      const addedDomain = `staff-${crypto.randomUUID()}.example.com`;
+      const target = await createSsoOrganization(
+        'Staff Denied Domain Organization',
+        existingDomain,
+        false
+      );
+      const caller = await createSessionCallerForUser(staff.id);
+
+      await expect(
+        caller.organizations.sso.addSsoDomain({ organizationId: target.id, domain: addedDomain })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        cause: expect.objectContaining({ supportAccessReason: 'support_access_not_allowlisted' }),
       });
-      const target = await createSsoOrganization('Staff Domain Organization', null, false);
-      const domain = `staff-${crypto.randomUUID()}.example.com`;
+      await expect(
+        caller.organizations.sso.removeSsoDomain({
+          organizationId: target.id,
+          domain: existingDomain,
+        })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        cause: expect.objectContaining({ supportAccessReason: 'support_access_not_allowlisted' }),
+      });
+      await expect(readSsoDomains(target.id)).resolves.toEqual([existingDomain]);
+    });
+
+    test('denies a Kilo admin outside the organization even with an active support_write grant', async () => {
+      const staff = await createEligibleDomainAdmin('admin.example.com');
+      const existingDomain = `never-existing-${crypto.randomUUID()}.example.com`;
+      const addedDomain = `never-add-${crypto.randomUUID()}.example.com`;
+      const target = await createSsoOrganization(
+        'Support Never Domain Organization',
+        existingDomain,
+        false
+      );
+      const now = new Date();
+      const [grant] = await db
+        .insert(support_access_grants)
+        .values({
+          actor_kilo_user_id: staff.id,
+          organization_id: target.id,
+          action_class: 'support_write',
+          status: 'active',
+          reason: 'attempting support write on never-list SSO domain mutation',
+          requested_duration_seconds: 900,
+          approved_by_kilo_user_id: admin.id,
+          decided_at: now.toISOString(),
+          issued_at: now.toISOString(),
+          expires_at: new Date(now.getTime() + 15 * 60 * 1000).toISOString(),
+        })
+        .returning({ id: support_access_grants.id });
       try {
         const caller = await createSessionCallerForUser(staff.id);
+
+        await expect(
+          caller.organizations.sso.addSsoDomain({ organizationId: target.id, domain: addedDomain })
+        ).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          cause: expect.objectContaining({ supportAccessReason: 'support_access_not_allowlisted' }),
+        });
+        await expect(
+          caller.organizations.sso.removeSsoDomain({
+            organizationId: target.id,
+            domain: existingDomain,
+          })
+        ).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          cause: expect.objectContaining({ supportAccessReason: 'support_access_not_allowlisted' }),
+        });
+        await expect(readSsoDomains(target.id)).resolves.toEqual([existingDomain]);
+      } finally {
+        await db.delete(support_access_grants).where(eq(support_access_grants.id, grant.id));
+      }
+    });
+
+    test.each(['member', 'billing_manager'] as const)(
+      'denies a Kilo admin holding only the %s role in the organization',
+      async role => {
+        const roleSlug = role.replaceAll('_', '-');
+        const existingDomain = `nm-${roleSlug}-${crypto.randomUUID().slice(0, 8)}.example.com`;
+        const addedDomain = `nm-add-${roleSlug}-${crypto.randomUUID().slice(0, 8)}.example.com`;
+        const staffMember = await createEligibleDomainAdmin(existingDomain);
+        const target = await createSsoOrganization(
+          `Non-Manage ${role} Domain Organization`,
+          existingDomain,
+          false
+        );
+        await db.insert(organization_memberships).values({
+          organization_id: target.id,
+          kilo_user_id: staffMember.id,
+          role,
+        });
+        const caller = await createSessionCallerForUser(staffMember.id);
+
+        await expect(
+          caller.organizations.sso.addSsoDomain({ organizationId: target.id, domain: addedDomain })
+        ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+        await expect(
+          caller.organizations.sso.removeSsoDomain({
+            organizationId: target.id,
+            domain: existingDomain,
+          })
+        ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+        await expect(readSsoDomains(target.id)).resolves.toEqual([existingDomain]);
+      }
+    );
+
+    test.each(['owner', 'admin'] as const)(
+      'allows an organization %s with Kilo admin authority to add and remove a domain',
+      async role => {
+        const domain = `manage-${role}-${crypto.randomUUID()}.example.com`;
+        const manager = await createEligibleDomainAdmin(domain);
+        const target = await createSsoOrganization(
+          `Manage ${role} Domain Organization`,
+          null,
+          false
+        );
+        await db.insert(organization_memberships).values({
+          organization_id: target.id,
+          kilo_user_id: manager.id,
+          role,
+        });
+        const caller = await createSessionCallerForUser(manager.id);
 
         await caller.organizations.sso.addSsoDomain({ organizationId: target.id, domain });
         await expect(readSsoDomains(target.id)).resolves.toEqual([domain]);
 
         await caller.organizations.sso.removeSsoDomain({ organizationId: target.id, domain });
         await expect(readSsoDomains(target.id)).resolves.toEqual([]);
-      } finally {
-        await db.delete(kilocode_users).where(eq(kilocode_users.id, staff.id));
       }
-    });
+    );
 
     test('refuses a domain on a child organization', async () => {
       const caller = await createSessionCallerForUser(admin.id);
@@ -871,11 +1178,85 @@ describe('organization SSO router', () => {
 
       await expect(readSsoDomains(child.id)).resolves.toEqual([]);
     });
+
+    test('canonicalizes an IDN claim on add and removes it by its Unicode spelling', async () => {
+      const rawDomain = `idn-${crypto.randomUUID()}-münchen.example`;
+      const canonicalDomain = normalizeSsoDomain(rawDomain);
+      if (canonicalDomain === null) throw new Error('expected canonical IDN domain');
+      const owner = await createEligibleDomainAdmin(rawDomain);
+      const target = await createSsoOrganization('IDN Domain Organization', null, false);
+      await db.insert(organization_memberships).values({
+        organization_id: target.id,
+        kilo_user_id: owner.id,
+        role: 'owner',
+      });
+      const caller = await createSsoSessionCaller(owner.id, target.id);
+
+      await caller.organizations.sso.addSsoDomain({
+        organizationId: target.id,
+        domain: rawDomain,
+      });
+      await expect(readSsoDomains(target.id)).resolves.toEqual([canonicalDomain]);
+
+      await caller.organizations.sso.removeSsoDomain({
+        organizationId: target.id,
+        domain: rawDomain,
+      });
+      await expect(readSsoDomains(target.id)).resolves.toEqual([]);
+    });
+
+    test('removes every stored spelling equivalent to the requested domain', async () => {
+      const suffix = crypto.randomUUID();
+      const rawDomain = `both-${suffix}-ｅｘａｍｐｌｅ.com`;
+      const canonicalDomain = `both-${suffix}-example.com`;
+      const owner = await createEligibleDomainAdmin(canonicalDomain);
+      const target = await createSsoOrganization(
+        'Equivalent Domain Organization',
+        rawDomain,
+        false
+      );
+      await db
+        .insert(organization_sso_domains)
+        .values({ organization_id: target.id, domain: canonicalDomain });
+      await db.insert(organization_memberships).values({
+        organization_id: target.id,
+        kilo_user_id: owner.id,
+        role: 'owner',
+      });
+      const caller = await createSsoSessionCaller(owner.id, target.id);
+
+      await caller.organizations.sso.removeSsoDomain({
+        organizationId: target.id,
+        domain: canonicalDomain,
+      });
+
+      await expect(readSsoDomains(target.id)).resolves.toEqual([]);
+    });
   });
 
   describe('addSsoDomain limits and ownership', () => {
+    test('does not add a duplicate canonical row when a legacy spelling already claims the domain', async () => {
+      const rawDomain = `legacy-${crypto.randomUUID()}-münchen.example`;
+      const canonicalDomain = normalizeSsoDomain(rawDomain);
+      if (canonicalDomain === null) throw new Error('expected canonical IDN domain');
+      const owner = await createEligibleDomainAdmin(canonicalDomain);
+      const target = await createSsoOrganization('Legacy IDN Claim Organization', rawDomain, false);
+      await db.insert(organization_memberships).values({
+        organization_id: target.id,
+        kilo_user_id: owner.id,
+        role: 'owner',
+      });
+      const caller = await createSsoSessionCaller(owner.id, target.id);
+
+      await caller.organizations.sso.addSsoDomain({
+        organizationId: target.id,
+        domain: canonicalDomain,
+      });
+
+      await expect(readSsoDomains(target.id)).resolves.toEqual([rawDomain]);
+    });
+
     test('refuses a domain whose only row belongs to a soft-deleted organization', async () => {
-      const caller = await createSessionCallerForUser(admin.id);
       const domain = `retired-${crypto.randomUUID()}.example.com`;
       const retired = await createSsoOrganization('Retired Domain Organization', domain);
       // A row from the deploy window, before soft delete removed it.
@@ -883,7 +1264,14 @@ describe('organization SSO router', () => {
         .update(organizations)
         .set({ deleted_at: new Date().toISOString() })
         .where(eq(organizations.id, retired.id));
+      const claimantOwner = await createEligibleDomainAdmin(domain);
       const claimant = await createSsoOrganization('Retired Domain Claimant', null, false);
+      await db.insert(organization_memberships).values({
+        organization_id: claimant.id,
+        kilo_user_id: claimantOwner.id,
+        role: 'owner',
+      });
+      const caller = await createSessionCallerForUser(claimantOwner.id);
 
       await expect(
         caller.organizations.sso.addSsoDomain({ organizationId: claimant.id, domain })
@@ -897,7 +1285,7 @@ describe('organization SSO router', () => {
       const target = await createSsoOrganization('Capped Domain Organization', null);
       const suffix = crypto.randomUUID();
       await db.insert(organization_sso_domains).values(
-        Array.from({ length: 100 }, (_, index) => ({
+        Array.from({ length: UTS_SSO_MAX_VERIFIED_DOMAINS }, (_, index) => ({
           organization_id: target.id,
           domain: `domain-${index}-${suffix}.example.com`,
         }))
@@ -906,15 +1294,24 @@ describe('organization SSO router', () => {
       await expect(
         caller.organizations.sso.addSsoDomain({
           organizationId: target.id,
-          domain: `domain-101-${suffix}.example.com`,
+          domain: `domain-${UTS_SSO_MAX_VERIFIED_DOMAINS}-${suffix}.example.com`,
         })
-      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: `An organization can claim at most ${UTS_SSO_MAX_VERIFIED_DOMAINS} SSO domains`,
+      });
     });
   });
 
   describe('addSsoDomain on a bound WorkOS organization', () => {
     async function bindWorkosDomain(domain: string, state: string) {
+      const owner = await createEligibleDomainAdmin(domain);
       const target = await createSsoOrganization('Bound Domain Organization', null, false);
+      await db.insert(organization_memberships).values({
+        organization_id: target.id,
+        kilo_user_id: owner.id,
+        role: 'owner',
+      });
       const workosOrganizationId = `workos_org_${crypto.randomUUID()}`;
       await db
         .update(organizations)
@@ -928,7 +1325,7 @@ describe('organization SSO router', () => {
         externalId: target.id,
       });
       listConnections.mockResolvedValue({ data: [], listMetadata: {} });
-      return target;
+      return { target, owner };
     }
 
     beforeEach(() => {
@@ -937,9 +1334,9 @@ describe('organization SSO router', () => {
     });
 
     test('refuses a domain WorkOS has not verified', async () => {
-      const caller = await createSessionCallerForUser(admin.id);
       const domain = `unverified-${crypto.randomUUID()}.example.com`;
-      const target = await bindWorkosDomain(domain, 'pending');
+      const { target, owner } = await bindWorkosDomain(domain, 'pending');
+      const caller = await createSessionCallerForUser(owner.id);
 
       await expect(
         caller.organizations.sso.addSsoDomain({ organizationId: target.id, domain })
@@ -977,20 +1374,41 @@ describe('organization SSO router', () => {
     });
 
     test('adds a domain WorkOS verified for the bound organization', async () => {
-      const caller = await createSessionCallerForUser(admin.id);
       const domain = `verified-${crypto.randomUUID()}.example.com`;
-      const target = await bindWorkosDomain(domain, 'verified');
+      const { target, owner } = await bindWorkosDomain(domain, 'verified');
+      const caller = await createSessionCallerForUser(owner.id);
 
       await caller.organizations.sso.addSsoDomain({ organizationId: target.id, domain });
 
       await expect(readSsoDomains(target.id)).resolves.toEqual([domain]);
     });
+
+    test('accepts a WorkOS verified domain in Unicode form for its canonical A-label', async () => {
+      const rawDomain = `idn-${crypto.randomUUID()}-münchen.example`;
+      const canonicalDomain = normalizeSsoDomain(rawDomain);
+      if (canonicalDomain === null) throw new Error('expected canonical IDN domain');
+      const { target, owner } = await bindWorkosDomain(rawDomain, 'verified');
+      const caller = await createSessionCallerForUser(owner.id);
+
+      await caller.organizations.sso.addSsoDomain({
+        organizationId: target.id,
+        domain: canonicalDomain,
+      });
+
+      await expect(readSsoDomains(target.id)).resolves.toEqual([canonicalDomain]);
+    });
   });
 
   describe('removeSsoDomain', () => {
     test('advances the organization authority version on a domain add and again on remove', async () => {
-      const caller = await createSessionCallerForUser(admin.id);
+      const owner = await createEligibleDomainAdmin('authority-bump.test');
       const target = await createSsoOrganization('Authority Version Organization', null, false);
+      await db.insert(organization_memberships).values({
+        organization_id: target.id,
+        kilo_user_id: owner.id,
+        role: 'owner',
+      });
+      const caller = await createSessionCallerForUser(owner.id);
       await expect(readOrganizationAuthorityVersion(target.id)).resolves.toBeNull();
 
       await caller.organizations.sso.addSsoDomain({

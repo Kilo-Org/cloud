@@ -123,6 +123,18 @@ describe('POST /api/internal/read-access/eligibility', () => {
     expect(mockFindFirst).not.toHaveBeenCalled();
   });
 
+  it('returns 400 when a declared Content-Length exceeds the body bound', async () => {
+    const declared = new NextRequest('https://app.kilo.ai/api/internal/read-access/eligibility', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'content-length': '5000' },
+      body: JSON.stringify({ subject: 'user-1' }),
+    });
+    const res = await POST(declared);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'Invalid body' });
+    expect(mockFindFirst).not.toHaveBeenCalled();
+  });
+
   it('returns 400 on malformed request body', async () => {
     const res = await POST(req({ subject: '' }));
     expect(res.status).toBe(400);

@@ -55,13 +55,15 @@ import {
 } from '@/lib/integrations/github/runtime-authorization';
 import { resolveReviewRoutingIntegration } from '@/lib/integrations/github/review-repository-assignments';
 import { PLATFORM, GITHUB_ACTION } from '@/lib/integrations/core/constants';
+import { isGitHubForkPullRequest } from '@/lib/integrations/platforms/github/webhook-handlers/pull-request-checkout-ref';
 import { getBotUserId } from '@/lib/bot-users/bot-user-service';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
-import { isCouncilEntitledForOwner } from '@/lib/code-reviews/core/council-entitlement';
 import {
   logAutomatedReviewAdmissionSkipped,
-  readAutomatedReviewAdmission,
+  readAutomatedReviewEntitlement,
+  type AutomatedReviewEntitlement,
 } from '@/lib/code-reviews/core/organization-admission';
+import type { CodeReviewPlatform } from '@/lib/code-reviews/core/schemas';
 import {
   automatedReviewBranchExclusion,
   type BranchExclusionScope,
@@ -183,7 +185,34 @@ type RecoveryRun = {
    * then failed. A reservation is released only when nothing started.
    */
   startsReserved: number;
+  /** One entitlement snapshot per organization for the whole run. */
+  entitlements: Map<string, Promise<AutomatedReviewEntitlement>>;
 };
+
+function readRunAutomatedReviewEntitlement(
+  run: RecoveryRun,
+  owner: Owner,
+  platform: CodeReviewPlatform
+): Promise<AutomatedReviewEntitlement> {
+  if (owner.type !== 'org') return readAutomatedReviewEntitlement(owner, platform);
+  const key = `${platform}:${owner.id.trim().toLowerCase()}`;
+  const existing = run.entitlements.get(key);
+  if (existing) return existing;
+  const pending = readAutomatedReviewEntitlement(owner, platform).then(
+    entitlement => {
+      if (entitlement.admission === 'check_failed') {
+        run.entitlements.delete(key);
+      }
+      return entitlement;
+    },
+    error => {
+      run.entitlements.delete(key);
+      throw error;
+    }
+  );
+  run.entitlements.set(key, pending);
+  return pending;
+}
 
 function summaryWith(counts: Partial<RecoverMissedReviewsSummary>): RecoverMissedReviewsSummary {
   return {
@@ -722,40 +751,52 @@ type RestartAdmission =
  * review is never widened to council by a restart, which would spend the
  * council budget without a trigger.
  */
+type StoredReviewTypeSelection = 'selected' | 'not_selected' | 'check_failed';
+
 async function isStoredReviewTypeStillSelected(params: {
-  owner: Owner;
   review: CloudAgentCodeReview;
   pull: OpenPullRequest;
   config: z.infer<typeof RestartConfigSchema>;
-}): Promise<boolean> {
-  const { owner, review, pull, config } = params;
-  if (review.review_type !== 'council') return true;
+  fallbackFullName: string;
+  readEntitlement: () => Promise<AutomatedReviewEntitlement>;
+}): Promise<StoredReviewTypeSelection> {
+  const { review, pull, config, fallbackFullName, readEntitlement } = params;
+  if (review.review_type !== 'council') return 'selected';
 
   const councilConfigActive = isCouncilActive(config.council);
-  if (!councilConfigActive) return true;
+  if (!councilConfigActive) return 'selected';
 
   const councilEnabledForRepo =
     Array.isArray(config.council_enabled_repository_ids) &&
     config.council_enabled_repository_ids.includes(pull.baseRepoId);
   // The entitlement lookup is a database read, so it runs only behind the two
-  // cheap checks the handler also uses first.
-  const councilEntitled = councilEnabledForRepo ? await isCouncilEntitledForOwner(owner) : false;
+  // cheap checks the handler also uses first. The same snapshot later answers
+  // admission.
+  let councilEntitled = false;
+  if (councilEnabledForRepo) {
+    const entitlement = await readEntitlement();
+    if (entitlement.admission === 'check_failed') return 'check_failed';
+    councilEntitled = entitlement.councilEntitled;
+  }
   const prFacts: AutomatedReviewPrFacts = {
     isDraft: pull.draft,
     isBot: pull.authorType === 'Bot',
-    isFork: pull.headRepoFullName !== pull.baseRepoFullName,
+    isFork: isGitHubForkPullRequest(
+      pull.headRepoFullName,
+      pull.baseRepoFullName || fallbackFullName
+    ),
     author: pull.authorLogin,
     labels: pull.labels,
   };
 
-  return (
-    determineAutomatedReviewType(prFacts, {
-      councilEntitled,
-      councilConfigActive,
-      councilEnabledForRepo,
-      selection: { requiredLabels: config.council?.required_labels },
-    }) === 'council'
-  );
+  return determineAutomatedReviewType(prFacts, {
+    councilEntitled,
+    councilConfigActive,
+    councilEnabledForRepo,
+    selection: { requiredLabels: config.council?.required_labels },
+  }) === 'council'
+    ? 'selected'
+    : 'not_selected';
 }
 
 /**
@@ -773,15 +814,23 @@ async function admitRestart(params: {
   owner: Owner;
   review: CloudAgentCodeReview;
   pull: OpenPullRequest;
+  fallbackFullName: string;
+  run: RecoveryRun;
 }): Promise<RestartAdmission> {
-  const manualConfig = getManualCodeReviewConfig(params.review);
+  const { owner, review, pull, fallbackFullName, run } = params;
+  let entitlementPromise: Promise<AutomatedReviewEntitlement> | undefined;
+  const readEntitlement = () => {
+    entitlementPromise ??= readRunAutomatedReviewEntitlement(run, owner, PLATFORM.GITHUB);
+    return entitlementPromise;
+  };
+  const manualConfig = getManualCodeReviewConfig(review);
   let agentConfig: ReviewerConfigRow | null = null;
 
   // A manual review keeps the request a person made, so the configuration
   // rules below do not apply to it. The entitlement gate still does: an
   // unattended restart must not spend a run on a session the Worker refuses.
   if (manualConfig === null) {
-    const storedConfig = await getAgentConfigForOwner(params.owner, 'code_review', PLATFORM.GITHUB);
+    const storedConfig = await getAgentConfigForOwner(owner, 'code_review', PLATFORM.GITHUB);
     const parsedConfig = RestartConfigSchema.safeParse(storedConfig?.config);
     if (!parsedConfig.success) return { admitted: false, reason: 'config_unreadable' };
     const config = parsedConfig.data;
@@ -789,32 +838,38 @@ async function admitRestart(params: {
     if (
       config.repository_selection_mode === 'selected' &&
       Array.isArray(config.selected_repository_ids) &&
-      !config.selected_repository_ids.includes(params.pull.baseRepoId)
+      !config.selected_repository_ids.includes(pull.baseRepoId)
     ) {
       return { admitted: false, reason: 'repository_not_selected' };
     }
 
     // Match the handler's precedence: an excluded branch takes priority over the bot rule.
     const branchExclusionScope = automatedReviewBranchExclusion(config, {
-      repositoryId: params.pull.baseRepoId,
-      headBranch: params.pull.headRef,
+      repositoryId: pull.baseRepoId,
+      headBranch: pull.headRef,
     });
     if (branchExclusionScope !== null) {
       return { admitted: false, reason: 'branch_excluded', exclusionScope: branchExclusionScope };
     }
 
     const skipBotPullRequests = config.skip_bot_pull_requests ?? true;
-    if (skipBotPullRequests && params.pull.authorType === 'Bot') {
+    if (skipBotPullRequests && pull.authorType === 'Bot') {
       return { admitted: false, reason: 'bot_pull_request' };
     }
 
-    const reviewTypeSelected = await isStoredReviewTypeStillSelected({
-      owner: params.owner,
-      review: params.review,
-      pull: params.pull,
+    const reviewTypeSelection = await isStoredReviewTypeStillSelected({
+      review,
+      pull,
       config,
+      fallbackFullName,
+      readEntitlement,
     });
-    if (!reviewTypeSelected) return { admitted: false, reason: 'review_type_not_selected' };
+    if (reviewTypeSelection === 'check_failed') {
+      return { admitted: false, reason: 'admission_check_failed' };
+    }
+    if (reviewTypeSelection === 'not_selected') {
+      return { admitted: false, reason: 'review_type_not_selected' };
+    }
 
     agentConfig = storedConfig ?? null;
   }
@@ -824,12 +879,12 @@ async function admitRestart(params: {
   // configuration refusal above, so the skip event counts only restarts that
   // would otherwise start. The next sweep re-reads the plan, so renewal needs
   // no stored state.
-  const admission = await readAutomatedReviewAdmission(params.owner, PLATFORM.GITHUB);
-  if (admission === 'access_blocked') {
+  const entitlement = await readEntitlement();
+  if (entitlement.admission === 'access_blocked') {
     logAutomatedReviewAdmissionSkipped(PLATFORM.GITHUB);
     return { admitted: false, reason: 'organization_access_blocked' };
   }
-  if (admission === 'check_failed') {
+  if (entitlement.admission === 'check_failed') {
     return { admitted: false, reason: 'admission_check_failed' };
   }
 
@@ -906,6 +961,59 @@ function recordReviewTargetSkip(
 }
 
 /**
+ * Failure causes that end an attempt before its agent sends a model request, so
+ * a session without billing rows spent nothing.
+ */
+const NO_AGENT_RUN_TERMINAL_REASONS: ReadonlySet<string> = new Set([
+  'workspace_capacity',
+  'workspace_setup_failed',
+  'runtime_startup_failed',
+  'repository_clone_failed',
+  'sandbox_connection',
+  'session_import_failed',
+  'delivery_failed',
+  'model_catalog_unavailable',
+  'organization_unavailable',
+]);
+
+/**
+ * Whether the failed session's measured spend admits one unattended restart.
+ * Counts and logs a refusal.
+ */
+async function isRetrySpendWithinBound(params: {
+  reviewId: string;
+  reviewCreatedAt: string;
+  failedCliSessionId: string | null;
+  /** The failure proves the agent never ran, so a missing measurement is no spend. */
+  neverRan: boolean;
+  summary: RecoverMissedReviewsSummary;
+}): Promise<boolean> {
+  const { reviewId, reviewCreatedAt, failedCliSessionId, neverRan, summary } = params;
+  const usage = failedCliSessionId
+    ? await getSessionUsageFromBilling(failedCliSessionId, reviewCreatedAt)
+    : null;
+  if (usage === null) {
+    if (neverRan) return true;
+    summary.skippedRetrySpend += 1;
+    logExceptInTest('[recoverMissedReviews] Failed review has no measurable retry spend', {
+      reviewId,
+      reason: 'usage_unavailable',
+    });
+    return false;
+  }
+  if (canRetryFailedSessionUsage(usage)) return true;
+  summary.skippedRetrySpend += 1;
+  logExceptInTest('[recoverMissedReviews] Failed review retry spend exceeds the bound', {
+    reviewId,
+    reason: 'expensive_session',
+    totalTokensIn: usage.totalTokensIn,
+    totalTokensOut: usage.totalTokensOut,
+    totalCostMusd: usage.totalCostMusd,
+  });
+  return false;
+}
+
+/**
  * Restarts one failed review at the pull request head, under the shared
  * per-run start budget and the automatic attempt cap. Both the repository
  * slice and the targeted failed-review pass reach the restart sequence through
@@ -916,9 +1024,12 @@ async function restartFailedReview(params: {
   pull: OpenPullRequest;
   owner: Owner;
   scope: ReviewScope;
+  fallbackFullName: string;
   run: RecoveryRun;
+  /** The caller already admitted this failed session's spend. */
+  spendAdmitted: boolean;
 }): Promise<void> {
-  const { review, pull, owner, scope, run } = params;
+  const { review, pull, owner, scope, fallbackFullName, run, spendAdmitted } = params;
   const { summary } = run;
 
   // A review row at this head used to end the sweep's interest in it. A row
@@ -944,6 +1055,20 @@ async function restartFailedReview(params: {
     });
     return;
   }
+  const latestAttempt = attempts[attempts.length - 1];
+  if (!spendAdmitted) {
+    const failedCliSessionId = latestAttempt?.cli_session_id || review.cli_session_id || null;
+    const admitted = await isRetrySpendWithinBound({
+      reviewId: review.id,
+      reviewCreatedAt: review.created_at,
+      failedCliSessionId,
+      neverRan:
+        failedCliSessionId === null ||
+        NO_AGENT_RUN_TERMINAL_REASONS.has(review.terminal_reason ?? ''),
+      summary,
+    });
+    if (!admitted) return;
+  }
   // A new review and a restart each cost one agent run, so both draw on the
   // same per-run start budget.
   if (run.startsReserved >= RECOVER_MISSED_REVIEWS_START_LIMIT) {
@@ -959,7 +1084,7 @@ async function restartFailedReview(params: {
   let retried = false;
   let attemptCreated = false;
   try {
-    const admission = await admitRestart({ owner, review, pull });
+    const admission = await admitRestart({ owner, review, pull, fallbackFullName, run });
     if (!admission.admitted) {
       // No run was spent and nothing is left to count as a provider failure.
       summary.skippedRetryRefused += 1;
@@ -975,7 +1100,6 @@ async function restartFailedReview(params: {
       }
       return;
     }
-    const latestAttempt = attempts[attempts.length - 1];
     const retry = await retryFailedCodeReview({
       review,
       owner,
@@ -1041,37 +1165,14 @@ async function recoverFailedReviewCandidate(params: {
   const entry = failedReviewRepository(candidate, workflowIntegration);
   if (entry === null) return;
 
-  if (candidate.failedCliSessionId === null || candidate.failedCliSessionId === '') {
-    summary.skippedRetrySpend += 1;
-    logExceptInTest('[recoverMissedReviews] Failed review has no measurable retry spend', {
-      reviewId: candidate.reviewId,
-      reason: 'usage_unavailable',
-    });
-    return;
-  }
-  const usage = await getSessionUsageFromBilling(
-    candidate.failedCliSessionId,
-    candidate.reviewCreatedAt
-  );
-  if (usage === null) {
-    summary.skippedRetrySpend += 1;
-    logExceptInTest('[recoverMissedReviews] Failed review has no measurable retry spend', {
-      reviewId: candidate.reviewId,
-      reason: 'usage_unavailable',
-    });
-    return;
-  }
-  if (!canRetryFailedSessionUsage(usage)) {
-    summary.skippedRetrySpend += 1;
-    logExceptInTest('[recoverMissedReviews] Failed review retry spend exceeds the bound', {
-      reviewId: candidate.reviewId,
-      reason: 'expensive_session',
-      totalTokensIn: usage.totalTokensIn,
-      totalTokensOut: usage.totalTokensOut,
-      totalCostMusd: usage.totalCostMusd,
-    });
-    return;
-  }
+  const spendAdmitted = await isRetrySpendWithinBound({
+    reviewId: candidate.reviewId,
+    reviewCreatedAt: candidate.reviewCreatedAt,
+    failedCliSessionId: candidate.failedCliSessionId,
+    neverRan: false,
+    summary,
+  });
+  if (!spendAdmitted) return;
 
   const readiness = await readIntegrationReadiness(workflowIntegration);
   if (readiness.status === 'without_owner') {
@@ -1172,7 +1273,9 @@ async function recoverFailedReviewCandidate(params: {
     pull,
     owner: target.reviewOwner,
     scope: target.scope,
+    fallbackFullName: entry.fullName,
     run,
+    spendAdmitted: true,
   });
 }
 
@@ -1215,7 +1318,9 @@ async function recoverPullRequest(params: {
       pull,
       owner: reviewOwner,
       scope,
+      fallbackFullName: entry.fullName,
       run,
+      spendAdmitted: false,
     });
     return;
   }
@@ -1328,6 +1433,7 @@ export async function recoverMissedReviews(
     cutoffMs: now.getTime() - RECOVER_MISSED_REVIEWS_LOOKBACK_HOURS * 60 * 60 * 1000,
     summary,
     startsReserved: 0,
+    entitlements: new Map(),
   };
   const limit = pLimit(RECOVER_CONCURRENCY);
 

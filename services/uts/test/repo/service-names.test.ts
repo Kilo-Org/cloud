@@ -20,6 +20,7 @@ import {
   UTS_AUTOMATION_RUNTIME_ADMISSION_SCOPE,
   UTS_BOT_LINK_SCOPE,
   UTS_BOT_RUNTIME_ISSUE_SCOPE,
+  UTS_BOT_TOKEN_MINT,
   UTS_BOT_TOKEN_MINT_SCOPE,
   UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
   UTS_FEED_AUDIENCE,
@@ -31,6 +32,7 @@ import {
   UTS_PREVIEW_SESSION_ISSUE_SCOPE,
   UTS_PREVIEW_SESSION_VERIFY_SCOPE,
   UTS_RECOVERY_CLEAR_SCOPE,
+  UTS_RUNTIME_DELEGATION_ACTOR,
   UTS_RUNTIME_DELEGATION_STS_SCOPE,
   UTS_RUNTIME_HANDLE_ISSUE_SCOPE,
   UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
@@ -115,6 +117,9 @@ describe('shared service names', () => {
       expect(pair.scope).toBe(utsScope);
       expect(isRegisteredStsScope(pair.audience, pair.scope)).toBe(true);
     }
+    expect(UTS_RUNTIME_DELEGATION_ACTOR).toBe(leaf.UTS_RUNTIME_DELEGATION_ACTOR);
+    expect(UTS_RUNTIME_DELEGATION_ACTOR).toBe('cloud-agent-next');
+    expect(UTS_BOT_TOKEN_MINT).toBe(leaf.STS_UTS_BOT_TOKEN_MINT);
     expect(UTS_FEED_AUDIENCE).toBe(leaf.STS_UTS_FEED_REVOCATION_READ.audience);
     expect(UTS_FEED_READ_SCOPE).toBe(leaf.STS_UTS_FEED_REVOCATION_READ.scope);
     expect(UTS_FEED_WIDGET_SCOPE).toBe(leaf.STS_UTS_FEED_WIDGET_READ.scope);
@@ -132,6 +137,7 @@ describe('shared service names', () => {
       leaf.STS_INTERNAL_READ_PROXY_AXIOM_READ,
       leaf.STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
       leaf.STS_INTERNAL_READ_PROXY_POSTHOG_READ,
+      leaf.STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ,
       leaf.STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
 
       ...leaf.STS_GITHUB_EGRESS_REST_SCOPES,
@@ -148,10 +154,20 @@ describe('shared service names', () => {
   });
 
   it('shares the secret-CRUD approval boundaries and preserves header casings', () => {
-    expect(UTS_SCOPE_REGISTRY[leaf.STS_SECRET_CRUD.scope]).toBeDefined();
-    expect(UTS_SCOPE_REGISTRY[leaf.STS_SECRET_CRUD_APPROVE.scope]?.stepUp).toBe(true);
+    expect(UTS_SCOPE_REGISTRY[leaf.STS_SECRET_CRUD.scope]).toMatchObject({
+      stepUp: true,
+      privileged: true,
+      accountOnly: true,
+      requiresSession: true,
+    });
+    expect(UTS_SCOPE_REGISTRY[leaf.STS_SECRET_CRUD_APPROVE.scope]).toMatchObject({
+      stepUp: true,
+      privileged: true,
+      accountOnly: true,
+      requiresSession: true,
+    });
     expect(STS_SECRET_CRUD_APPROVE_SCOPE).toBe(leaf.STS_SECRET_CRUD_APPROVE.scope);
-    expect(UTS_STAFF_AUTHORIZATION_HEADER.toLowerCase()).toBe(STS_STAFF_AUTHORIZATION_HEADER);
+    expect(UTS_STAFF_AUTHORIZATION_HEADER).toBe(STS_STAFF_AUTHORIZATION_HEADER);
     expect(UTS_STAFF_AUTHORIZATION_HEADER).toBe('X-Uts-Staff-Authorization');
 
     const requestId = '123e4567-e89b-42d3-a456-426614174000';

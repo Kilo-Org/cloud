@@ -1,6 +1,9 @@
 import 'server-only';
 import { TRPC_ERROR_CODES_BY_KEY, type TRPC_ERROR_CODE_KEY } from '@trpc/server/rpc';
-import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE,
+  readCloudAgentErrorFields,
+} from '@kilocode/app-shared/cloud-agent-error';
 
 /**
  * The one worker status/code table and error-code reader for this directory:
@@ -11,22 +14,11 @@ import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-erro
  * in the table must read as absent, and a numeric `Record` lookup types as
  * present for every key.
  */
-export const HTTP_STATUS_TO_TRPC_CODE: ReadonlyMap<number, TRPC_ERROR_CODE_KEY> = new Map([
-  [400, 'BAD_REQUEST'],
-  [401, 'UNAUTHORIZED'],
-  [402, 'PAYMENT_REQUIRED'],
-  [403, 'FORBIDDEN'],
-  [404, 'NOT_FOUND'],
-  [408, 'TIMEOUT'],
-  [409, 'CONFLICT'],
-  [412, 'PRECONDITION_FAILED'],
-  [422, 'UNPROCESSABLE_CONTENT'],
-  [429, 'TOO_MANY_REQUESTS'],
-  [500, 'INTERNAL_SERVER_ERROR'],
-  [502, 'BAD_GATEWAY'],
-  [503, 'SERVICE_UNAVAILABLE'],
-  [504, 'GATEWAY_TIMEOUT'],
-]);
+export const HTTP_STATUS_TO_TRPC_CODE: ReadonlyMap<number, TRPC_ERROR_CODE_KEY> = new Map(
+  Object.entries(CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE).map(
+    ([status, code]): [number, TRPC_ERROR_CODE_KEY] => [Number(status), code]
+  )
+);
 
 export function isTRPCErrorCode(code: string): code is TRPC_ERROR_CODE_KEY {
   return Object.hasOwn(TRPC_ERROR_CODES_BY_KEY, code);

@@ -38,7 +38,7 @@ export const rememberToolImage = (
 
 export const getToolImage = (partId: string): string | undefined => toolImages.get(partId);
 
-/** Test-only reset. */
+/** Clears remembered images and bumps the revision so cached renders refresh. */
 export const clearToolImages = (): void => {
   toolImages.clear();
   toolImagesRevision += 1;

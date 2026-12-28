@@ -5,14 +5,13 @@ import {
   type InternalReadProxyBillingAwsCostResult,
   type InternalReadProxyBillingAwsGroupBy,
 } from '@kilocode/sts-contracts';
-import { withTimeoutSignal } from '@kilocode/worker-utils';
 import { AwsClient } from 'aws4fetch';
 import { z } from 'zod';
 import { encodeRouteOutput, type RouteExecutionOutput } from '../routes';
 import {
   UPSTREAM_UNAVAILABLE,
-  mapUpstreamStatus,
-  readBoundedResponse,
+  fetchBoundedUpstream,
+  fetchBoundedUpstreamWithTimeout,
   redactSensitive,
 } from '../upstream';
 
@@ -156,10 +155,6 @@ export async function executeAwsCostExplorer(args: {
     awsCeResultCache.delete(cacheKey);
     awsCeCacheBytes = Math.max(0, awsCeCacheBytes - cached.byteLength);
   }
-  const timeoutMs = Math.min(TIMEOUT_MS, args.hardDeadlineMs - startedAtMs - 1);
-  if (timeoutMs <= 0) return encodeRouteOutput({ status: 'timeout' }, MAX_RESPONSE_BYTES);
-  const deadlineMs = startedAtMs + timeoutMs;
-
   const payload = JSON.stringify({
     TimePeriod: {
       Start: args.body.startDate,
@@ -171,102 +166,85 @@ export async function executeAwsCostExplorer(args: {
   });
 
   const signer = awsCeSigner(args.accessKeyId, args.secretAccessKey);
-  return await withTimeoutSignal(timeoutMs, async signal => {
-    let signed: Request;
-    try {
-      signed = await signer.sign(AWS_CE_URL, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-amz-json-1.1',
-          'X-Amz-Target': 'AWSInsightsIndexService.GetCostAndUsage',
-          'User-Agent': 'kilo-internal-read-proxy/1.0',
-        },
-        body: payload,
-      });
-    } catch {
-      return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
-    }
-
-    // Call unbound: workerd's global fetch throws "Illegal invocation" when `this` is `args`.
-    const { fetchImpl } = args;
-    let response: Response;
-    try {
-      response = await fetchImpl(signed.url, {
-        method: signed.method,
-        headers: signed.headers,
-        body: payload,
-        redirect: 'manual',
-        signal,
-      });
-    } catch {
-      return encodeRouteOutput(
-        signal.aborted ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE,
-        MAX_RESPONSE_BYTES
-      );
-    }
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => undefined);
-      return encodeRouteOutput(
-        mapUpstreamStatus(response.status, response.headers.get('Retry-After')),
-        MAX_RESPONSE_BYTES
-      );
-    }
-    const read = await readBoundedResponse(response, MAX_UPSTREAM_BYTES, deadlineMs);
-    if (!read.ok) {
-      return encodeRouteOutput(
-        read.kind === 'unavailable' && signal.aborted
-          ? { status: 'timeout' }
-          : read.kind === 'unavailable'
-            ? UPSTREAM_UNAVAILABLE
-            : { status: read.kind },
-        MAX_RESPONSE_BYTES
-      );
-    }
-    let parsedJson: unknown;
-    try {
-      parsedJson = JSON.parse(DECODER.decode(read.bytes));
-    } catch {
-      return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
-    }
-    const parsed = CeResponseSchema.safeParse(parsedJson);
-    if (!parsed.success) {
-      return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
-    }
-    const allRows: BillingAwsCostRow[] = [];
-    for (const period of parsed.data.ResultsByTime ?? []) {
-      for (const group of period.Groups ?? []) {
-        const unblended = group.Metrics?.UnblendedCost;
-        const usage = group.Metrics?.UsageQuantity;
-        const cost = parseNumber(unblended?.Amount);
-        const usageQty = parseNumber(usage?.Amount);
-        if (cost === 0 && usageQty === 0) continue;
-        allRows.push({
-          periodStart: period.TimePeriod.Start,
-          periodEnd: period.TimePeriod.End,
-          service: redactSensitive(group.Keys[0] ?? 'unknown'),
-          dimension: redactSensitive(group.Keys[1] ?? 'all'),
-          unblendedCost: cost,
-          currency: redactSensitive(unblended?.Unit ?? 'USD'),
-          usageQuantity: usageQty,
+  return await fetchBoundedUpstreamWithTimeout({
+    timeoutMs: TIMEOUT_MS,
+    hardDeadlineMs: args.hardDeadlineMs,
+    timeoutValue: () => encodeRouteOutput({ status: 'timeout' }, MAX_RESPONSE_BYTES),
+    run: async ({ signal, deadlineMs }) => {
+      let signed: Request;
+      try {
+        signed = await signer.sign(AWS_CE_URL, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-amz-json-1.1',
+            'X-Amz-Target': 'AWSInsightsIndexService.GetCostAndUsage',
+            'User-Agent': 'kilo-internal-read-proxy/1.0',
+          },
+          body: payload,
         });
+      } catch {
+        return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
       }
-    }
-    allRows.sort((left, right) => right.unblendedCost - left.unblendedCost);
-    const hasNextPage =
-      typeof parsed.data.NextPageToken === 'string' && parsed.data.NextPageToken.length > 0;
-    const truncated = hasNextPage || allRows.length > INTERNAL_READ_PROXY_BILLING_MAX_ROWS;
-    const rows = allRows.slice(0, INTERNAL_READ_PROXY_BILLING_MAX_ROWS);
-    const result: InternalReadProxyBillingAwsCostResult = {
-      status: 'ok',
-      rows,
-      rowCount: rows.length,
-      truncated,
-      durationMs: Math.max(0, Date.now() - startedAtMs),
-    };
-    const output = encodeRouteOutput(result, MAX_RESPONSE_BYTES);
-    if (output.status === 'ok') {
-      storeAwsCeCache(cacheKey, output, Date.now());
-    }
-    return output;
+
+      const fetched = await fetchBoundedUpstream({
+        fetchImpl: args.fetchImpl,
+        url: signed.url,
+        init: {
+          method: signed.method,
+          headers: signed.headers,
+          body: payload,
+        },
+        signal,
+        maxBytes: MAX_UPSTREAM_BYTES,
+        deadlineMs,
+      });
+      if (!fetched.ok) return encodeRouteOutput(fetched.error, MAX_RESPONSE_BYTES);
+      let parsedJson: unknown;
+      try {
+        parsedJson = JSON.parse(DECODER.decode(fetched.bytes));
+      } catch {
+        return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
+      }
+      const parsed = CeResponseSchema.safeParse(parsedJson);
+      if (!parsed.success) {
+        return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
+      }
+      const allRows: BillingAwsCostRow[] = [];
+      for (const period of parsed.data.ResultsByTime ?? []) {
+        for (const group of period.Groups ?? []) {
+          const unblended = group.Metrics?.UnblendedCost;
+          const usage = group.Metrics?.UsageQuantity;
+          const cost = parseNumber(unblended?.Amount);
+          const usageQty = parseNumber(usage?.Amount);
+          if (cost === 0 && usageQty === 0) continue;
+          allRows.push({
+            periodStart: period.TimePeriod.Start,
+            periodEnd: period.TimePeriod.End,
+            service: redactSensitive(group.Keys[0] ?? 'unknown'),
+            dimension: redactSensitive(group.Keys[1] ?? 'all'),
+            unblendedCost: cost,
+            currency: redactSensitive(unblended?.Unit ?? 'USD'),
+            usageQuantity: usageQty,
+          });
+        }
+      }
+      allRows.sort((left, right) => right.unblendedCost - left.unblendedCost);
+      const hasNextPage =
+        typeof parsed.data.NextPageToken === 'string' && parsed.data.NextPageToken.length > 0;
+      const truncated = hasNextPage || allRows.length > INTERNAL_READ_PROXY_BILLING_MAX_ROWS;
+      const rows = allRows.slice(0, INTERNAL_READ_PROXY_BILLING_MAX_ROWS);
+      const result: InternalReadProxyBillingAwsCostResult = {
+        status: 'ok',
+        rows,
+        rowCount: rows.length,
+        truncated,
+        durationMs: Math.max(0, Date.now() - startedAtMs),
+      };
+      const output = encodeRouteOutput(result, MAX_RESPONSE_BYTES);
+      if (output.status === 'ok') {
+        storeAwsCeCache(cacheKey, output, Date.now());
+      }
+      return output;
+    },
   });
 }

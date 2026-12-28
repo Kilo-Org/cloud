@@ -1,5 +1,6 @@
 import 'server-only';
 
+import type { SecretUnavailableReason } from '@kilocode/secrets-client';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { reportStsSecretReadFailure } from '@kilocode/web-shared/lib/sts-secret-read-failure';
 
@@ -82,18 +83,67 @@ export async function readServerSecrets(names: readonly string[]): Promise<strin
   return values;
 }
 
+const MAX_SECRET_ERROR_CAUSE_DEPTH = 8;
+const SECRET_UNAVAILABLE_REASONS: readonly SecretUnavailableReason[] = [
+  'missing',
+  'not_granted',
+  'denied',
+  'unavailable',
+];
+const NON_RETRYABLE_SECRET_REASONS: ReadonlySet<SecretUnavailableReason> = new Set([
+  'missing',
+  'not_granted',
+  'denied',
+]);
+
+function isSecretUnavailableReason(value: unknown): value is SecretUnavailableReason {
+  return (
+    typeof value === 'string' && (SECRET_UNAVAILABLE_REASONS as readonly string[]).includes(value)
+  );
+}
+
 /**
- * Whether `error` is a failed secret read, or wraps one as its `cause` (a Drizzle query error
- * whose connection could not read the database URL). Read structurally, so the secrets client
- * stays out of every bundle that only checks.
+ * Walks `error` and its `cause` chain (bounded, in case a chain has a cycle) to find the
+ * failed secret read. Structural, so the secrets client stays out of every bundle that only
+ * checks.
  */
-export function isSecretUnavailableError(error: unknown): boolean {
+function findSecretUnavailableError(error: unknown): Error | undefined {
   let current: unknown = error;
-  for (let depth = 0; depth < 8 && current instanceof Error; depth++) {
-    if (current.name === 'SecretUnavailableError') return true;
+  for (let depth = 0; depth < MAX_SECRET_ERROR_CAUSE_DEPTH && current instanceof Error; depth++) {
+    if (current.name === 'SecretUnavailableError') return current;
     current = current.cause;
   }
-  return false;
+  return undefined;
+}
+
+/**
+ * Whether `error` is a failed secret read, or wraps one as its `cause` (a Drizzle query error
+ * whose connection could not read the database URL).
+ */
+export function isSecretUnavailableError(error: unknown): boolean {
+  return findSecretUnavailableError(error) !== undefined;
+}
+
+/** The canonical reason of the failed secret read `error` carries or wraps, if any. */
+export function getSecretUnavailableReason(error: unknown): SecretUnavailableReason | undefined {
+  const secret = findSecretUnavailableError(error);
+  if (secret === undefined) return undefined;
+  const reason = (secret as { reason?: unknown }).reason;
+  return isSecretUnavailableReason(reason) ? reason : undefined;
+}
+
+/**
+ * Whether a failed secret read may succeed on a later attempt: transient outages only, never a
+ * missing secret, missing grant, or policy denial (even when a producer marked it retryable).
+ */
+export function isRetryableSecretUnavailableError(error: unknown): boolean {
+  const secret = findSecretUnavailableError(error);
+  if (secret === undefined) return false;
+  const { retryable, reason } = secret as { retryable?: unknown; reason?: unknown };
+  if (retryable === false) return false;
+  if (isSecretUnavailableReason(reason) && NON_RETRYABLE_SECRET_REASONS.has(reason)) return false;
+  if (retryable === true) return true;
+  return reason === 'unavailable';
 }
 
 /** How long a caller waits after a failed secret read before it tries again, in seconds. */

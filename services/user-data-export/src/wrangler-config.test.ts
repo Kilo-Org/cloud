@@ -47,4 +47,29 @@ describe('wrangler config', () => {
     expect(localConnection).toBeDefined();
     expect(localConnection).toMatch(/\/data_export$/);
   });
+
+  it('binds session-ingest for v2 session transcript reads', () => {
+    expect(config).toMatch(/"binding":\s*"SESSION_INGEST"/);
+    expect(config).toMatch(/"service":\s*"session-ingest"/);
+  });
+
+  it('declares every configured binding and var in the generated env types', () => {
+    const declarations = fs.readFileSync(
+      path.join(__dirname, '..', 'worker-configuration.d.ts'),
+      'utf-8'
+    );
+    const bindings = [...config.matchAll(/"binding":\s*"([^"]+)"/g)].map(match => match[1]);
+    const varsStart = config.indexOf('"vars": {');
+    const vars = [
+      ...config
+        .slice(varsStart, config.indexOf('\n  },', varsStart))
+        .matchAll(/^\s*"([A-Z0-9_]+)":/gm),
+    ].map(match => match[1]);
+
+    expect(bindings.length).toBeGreaterThan(0);
+    expect(vars.length).toBeGreaterThan(0);
+    for (const key of [...bindings, ...vars]) {
+      expect(declarations).toMatch(new RegExp(`\\b${key}:`));
+    }
+  });
 });

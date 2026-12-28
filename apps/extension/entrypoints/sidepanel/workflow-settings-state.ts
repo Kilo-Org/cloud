@@ -29,6 +29,8 @@ export interface WorkflowRunDisabledReason {
 export interface WorkflowRunRequest {
   workflowId: string;
   input?: Record<string, string> | undefined;
+  /** Conversation that was active when Run was clicked, so a deferred run stays bound to it. */
+  conversationId?: string | undefined;
 }
 
 export const workflowRunRequestAtom = atom<WorkflowRunRequest | undefined>();

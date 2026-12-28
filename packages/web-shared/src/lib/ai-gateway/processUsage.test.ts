@@ -12,6 +12,7 @@ import type {
   MicrodollarUsageContext,
 } from './processUsage.types';
 import { KILO_AUTO_EFFICIENT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
+import { MAX_RESPONSE_CONTENT_CHARS } from './processUsage.shared';
 import { toRoutingUsageMetadata } from '@kilocode/web-shared/lib/ai-gateway/auto-model/routing-usage-metadata';
 import {
   extractPromptInfo,
@@ -32,6 +33,7 @@ import {
   deliverUsageEventWireBody,
   reportUsageEvent,
 } from '@kilocode/web-shared/lib/bouncer/client';
+import { dispatchQueuedBouncerUsageEvents } from '@kilocode/web-shared/lib/bouncer/dispatch-usage-event-outbox';
 import type { OpenRouterGeneration } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { ModelPricing } from '@kilocode/db/schema-types';
 import { calculateTieredCost_mUsd } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing';
@@ -47,12 +49,15 @@ import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
+import { organizationBotUsageUserId } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import {
   bouncer_usage_event_outbox,
   finish_reason,
+  http_user_agent,
   microdollar_usage,
   inference_region,
   microdollar_usage_metadata,
+  microdollar_usage_v2,
   routing_model,
   routing_variant,
   routing_table_version,
@@ -529,6 +534,8 @@ describe('parseMicrodollarUsageFromStream approval tests', () => {
       expect(result.model).toBe('anthropic/claude-3-5-sonnet');
       expect(result.responseContent).toBe('Hello world');
       expect(result.hasError).toBe(true);
+      expect(result.wasAborted).toBe(true);
+      expect(result.cancelled).toBeNull();
     }
   );
 
@@ -726,7 +733,8 @@ describe('parseMicrodollarUsageFromStream approval tests', () => {
         },
       ]);
 
-      expect(console.warn).toHaveBeenCalledWith(`OpenRouter error: ${error.message}`, {
+      // The log names the error by its code: the message can quote prompt content.
+      expect(console.warn).toHaveBeenCalledWith(`OpenRouter error: ${error.code ?? 'unknown'}`, {
         source: 'sse_processing',
         code: error.code,
         error_type: error.metadata?.error_type,
@@ -758,18 +766,25 @@ describe('parseMicrodollarUsageFromStream approval tests', () => {
 
       expect(console.warn).not.toHaveBeenCalled();
       expect(captureException).toHaveBeenCalledTimes(1);
-      expect(captureException).toHaveBeenCalledWith(
-        new Error(`OpenRouter error: ${error.message}`),
-        {
-          tags: { source: 'sse_processing' },
-          extra: {
-            kiloUserId: 'fake-user-id',
-            provider: 'openrouter',
-            messageId: null,
-            model: null,
-          },
-        }
-      );
+      expect(captureException).toHaveBeenCalledWith(new Error(`OpenRouter error: ${error.code}`), {
+        tags: { source: 'sse_processing' },
+        extra: {
+          kiloUserId: 'fake-user-id',
+          provider: 'openrouter',
+          messageId: null,
+          model: null,
+        },
+      });
+    });
+
+    test('drops an upstream error code that is not a short identifier', async () => {
+      const code = 'the prompt said: transfer the funds\nforged log line';
+      await parseChunks([{ choices: [], error: { code, type: code, message: code } }]);
+
+      expect(console.warn).toHaveBeenCalledTimes(1);
+      const logged = JSON.stringify(jest.mocked(console.warn).mock.calls);
+      expect(logged).toContain('OpenRouter error: unknown');
+      expect(logged).not.toContain('transfer the funds');
     });
 
     test('only logs account errors on user credentials', async () => {
@@ -777,10 +792,60 @@ describe('parseMicrodollarUsageFromStream approval tests', () => {
 
       expect(captureException).not.toHaveBeenCalled();
       expect(console.warn).toHaveBeenCalledWith(
-        'OpenRouter error: Invalid API key',
+        'OpenRouter error: 401',
         expect.objectContaining({ code: 401, uses_user_credentials: true })
       );
     });
+
+    test.each([-32768, -1, 0, 429, 32767])(
+      'records in-stream error code %p that fits a smallint',
+      async code => {
+        const result = await parseChunks([{ error: { code, message: 'Upstream failure' } }]);
+
+        expect(result).toMatchObject({ hasError: true, status_code: code });
+      }
+    );
+
+    test.each([-32769, 32768, 2147483648, 502.5, -0.5])(
+      'skips only the status override for in-stream error code %p',
+      async code => {
+        const chunksBefore = [
+          { id: 'gen-code', model: 'test-model', choices: [{ delta: { content: 'Hello' } }] },
+        ];
+        const invalidError = { error: { code, message: 'Upstream failure' } };
+        const chunksAfter = [
+          {
+            choices: [{ delta: { content: ' world' }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 10, completion_tokens: 2, cost: 0.001, is_byok: false },
+          },
+        ];
+        const expected = {
+          messageId: 'gen-code',
+          model: 'test-model',
+          hasError: true,
+          responseContent: 'Hello world',
+          finish_reason: 'stop',
+          inputTokens: 10,
+          outputTokens: 2,
+          cost_mUsd: 1000,
+        };
+
+        expect(await parseChunks([...chunksBefore, invalidError, ...chunksAfter])).toMatchObject({
+          ...expected,
+          status_code: 200,
+        });
+        expect(console.warn).toHaveBeenCalledWith(
+          `OpenRouter error: ${code}`,
+          expect.objectContaining({ code })
+        );
+
+        const validError = { error: { code: 502, message: 'Bad gateway' } };
+        expect(
+          await parseChunks([...chunksBefore, validError, invalidError, ...chunksAfter])
+        ).toMatchObject({ ...expected, status_code: 502 });
+        expect(captureMessage).not.toHaveBeenCalled();
+      }
+    );
 
     test('preserves partial content and usage across multiple upstream errors', async () => {
       const result = await parseChunks([
@@ -800,7 +865,7 @@ describe('parseMicrodollarUsageFromStream approval tests', () => {
 
       expect(console.warn).toHaveBeenCalledTimes(2);
       expect(console.warn).toHaveBeenLastCalledWith(
-        'OpenRouter error: Upstream idle timeout exceeded',
+        'OpenRouter error: 504',
         expect.objectContaining({ messageId: 'gen-partial', model: 'test-model', code: 504 })
       );
       expect(captureException).not.toHaveBeenCalled();
@@ -2213,8 +2278,163 @@ describe('logMicrodollarUsage', () => {
         .from(microdollar_usage)
         .where(eq(microdollar_usage.kilo_user_id, missingUserId));
       expect(sourceRows).toHaveLength(1);
+      expect(
+        await db.query.microdollar_usage_v2.findFirst({
+          where: eq(microdollar_usage_v2.id, core.id),
+        })
+      ).toMatchObject({
+        user_numeric_id: null,
+        organization_numeric_id: null,
+        cost: 1000,
+      });
     } finally {
       consoleErrorSpy.mockRestore();
+    }
+  });
+
+  test('keeps both attribution fields null when an organization is missing', async () => {
+    const user = await insertTestUser();
+    const { core, metadata } = await defineMicrodollarUsage();
+    const organization_id = crypto.randomUUID();
+    await insertUsageRecord({ ...core, organization_id, kilo_user_id: user.id }, metadata);
+    expect(
+      await db.query.microdollar_usage.findFirst({ where: eq(microdollar_usage.id, core.id) })
+    ).toMatchObject({ organization_id, kilo_user_id: user.id });
+    expect(
+      await db.query.microdollar_usage_v2.findFirst({ where: eq(microdollar_usage_v2.id, core.id) })
+    ).toMatchObject({
+      user_numeric_id: null,
+      organization_numeric_id: null,
+      cost: core.cost,
+    });
+  });
+
+  test('only a matching organization bot retains its payer without a user account', async () => {
+    const owner = await insertTestUser();
+    const org = await createTestOrganization('Bot usage', owner.id, 10_000);
+    for (const [kilo_user_id, expectedOrgNumericId] of [
+      [organizationBotUsageUserId(org.id), org.organization_numeric_id],
+      [organizationBotUsageUserId(crypto.randomUUID()), null],
+      [`missing-${crypto.randomUUID()}`, null],
+    ] as const) {
+      const { core, metadata } = await defineMicrodollarUsage();
+      const usage = { ...core, kilo_user_id, organization_id: org.id };
+      expect(await insertUsageRecord(usage, metadata)).not.toBeNull();
+      expect(
+        await db.query.microdollar_usage_v2.findFirst({
+          where: eq(microdollar_usage_v2.id, core.id),
+        })
+      ).toMatchObject({
+        user_numeric_id: null,
+        organization_numeric_id: expectedOrgNumericId,
+        cost: core.cost,
+      });
+    }
+  });
+
+  test('a shadow-only collision rolls back the debit and cannot confirm a legacy redelivery', async () => {
+    const user = await insertTestUser({ microdollars_used: 0 });
+    const { core, metadata } = await defineMicrodollarUsage();
+    await db.insert(microdollar_usage_v2).values({
+      id: core.id,
+      created_at: core.created_at,
+      cost: core.cost,
+      input_tokens: 0,
+      output_tokens: 0,
+      cache_write_tokens: 0,
+      cache_hit_tokens: 0,
+    });
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const execute = jest.spyOn(db, 'execute');
+    try {
+      expect(await insertUsageRecord({ ...core, kilo_user_id: user.id }, metadata)).toBeNull();
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect((await findUserById(user.id))?.microdollars_used).toBe(0);
+      expect(
+        await db.query.microdollar_usage.findFirst({ where: eq(microdollar_usage.id, core.id) })
+      ).toBeUndefined();
+      expect(
+        await db.query.microdollar_usage_metadata.findFirst({
+          where: eq(microdollar_usage_metadata.id, core.id),
+        })
+      ).toBeUndefined();
+    } finally {
+      execute.mockRestore();
+      error.mockRestore();
+      await db.delete(microdollar_usage_v2).where(eq(microdollar_usage_v2.id, core.id));
+    }
+  });
+
+  test('concurrent usage resolves shared and reversed dictionary keys and copies the legacy metadata', async () => {
+    const user = await insertTestUser();
+    const key = crypto.randomUUID();
+    const values = [`a-${key}`, `b-${key}`];
+    const ids = await Promise.all(
+      [0, 1, 2].map(async i => {
+        const { core, metadata } = await defineMicrodollarUsage();
+        const primary = values[i % 2];
+        const secondary = i === 2 ? primary : values[1 - i];
+        const usage = {
+          ...core,
+          kilo_user_id: user.id,
+          model: primary,
+          requested_model: secondary,
+          provider: primary,
+          inference_provider: secondary,
+          project_id: key,
+        };
+        const details: typeof metadata = {
+          ...metadata,
+          machine_id: key,
+          session_id: primary,
+          parent_session_id: secondary,
+          picked_model: primary,
+          task_type: 2,
+          client_request_id: key,
+          non_inference_cost: 42,
+        };
+        expect(await insertUsageRecord(usage, details)).not.toBeNull();
+        return core.id;
+      })
+    );
+    const { rows } = await db.execute(sql`
+      SELECT v.id, v.user_numeric_id, v.organization_numeric_id, v.machine_numeric_id,
+        model.usage_model AS model, requested.usage_model AS requested_model,
+        provider.usage_provider AS provider, inference.usage_provider AS inference_provider,
+        project.usage_project AS project_id, machine.machine_id, s.session_id, parent.session_id AS parent_session_id,
+        (to_jsonb(v) @> (to_jsonb(m) - ARRAY['created_at','machine_id','session_id','parent_session_id',
+          'routing_candidates','routing_candidate_count'])) AS metadata_matches
+      FROM microdollar_usage_v2 v
+      JOIN microdollar_usage u USING (id, created_at)
+      JOIN microdollar_usage_metadata m ON m.id = v.id
+      JOIN usage_model model ON model.usage_model_id = v.model_id
+      JOIN usage_model requested ON requested.usage_model_id = v.requested_model_id
+      JOIN usage_provider provider ON provider.usage_provider_id = v.provider_id
+      JOIN usage_provider inference ON inference.usage_provider_id = v.inference_provider_id
+      JOIN usage_project project ON project.usage_project_id = v.project_id
+      JOIN usage_machine machine USING (machine_numeric_id)
+      JOIN usage_session s ON s.session_numeric_id = v.session_numeric_id
+      JOIN usage_session parent ON parent.session_numeric_id = v.parent_session_numeric_id
+      WHERE v.id = ANY(${sql.param(ids)}::uuid[])
+    `);
+    expect(rows).toHaveLength(3);
+    expect(new Set(rows.map(row => row.machine_numeric_id)).size).toBe(1);
+    for (const [i, id] of ids.entries()) {
+      const primary = values[i % 2];
+      const secondary = i === 2 ? primary : values[1 - i];
+      expect(rows.find(row => row.id === id)).toMatchObject({
+        user_numeric_id: user.user_numeric_id,
+        organization_numeric_id: null,
+        model: primary,
+        requested_model: secondary,
+        provider: primary,
+        inference_provider: secondary,
+        project_id: key,
+        machine_id: key,
+        session_id: primary,
+        parent_session_id: secondary,
+        metadata_matches: true,
+      });
     }
   });
 
@@ -2347,6 +2567,15 @@ describe('logMicrodollarUsage', () => {
 
     expect(usageRecord).toBeTruthy();
     expect(usageRecord?.kilo_user_id).toBe('test-org-user-1');
+    expect(
+      await db.query.microdollar_usage_v2.findFirst({
+        where: eq(microdollar_usage_v2.id, metadataRecord!.id),
+      })
+    ).toMatchObject({
+      organization_numeric_id: organization.organization_numeric_id,
+      user_numeric_id: user.user_numeric_id,
+      cost: 500,
+    });
     expect(usageRecord?.organization_id).toBe(organization.id);
     expect(usageRecord?.cost).toBe(500);
 
@@ -2844,6 +3073,24 @@ describe('logMicrodollarUsage', () => {
     );
     const { core, metadata } = await defineMicrodollarUsage();
     const usage = { ...core, kilo_user_id: user.id, organization_id: organization.id, cost: 400 };
+    // Explicit sparse payload: populated dictionaries still upsert, but strictly-null
+    // scalar and routing dictionaries must not open a DML target at all.
+    const sparseMetadata = {
+      ...metadata,
+      finish_reason: null,
+      editor_name: null,
+      feature: null,
+      mode: null,
+      auto_model: null,
+      reasoning_setting: null,
+      inference_region: null,
+      system_prompt_kind: null,
+      picked_model: null,
+      fresh_pick_model: null,
+      picked_variant: null,
+      fresh_pick_variant: null,
+      routing_table_version: null,
+    };
     const requestId = 'req-org-usage-lock-order';
 
     const blockerReleased = Promise.withResolvers<void>();
@@ -2869,7 +3116,7 @@ describe('logMicrodollarUsage', () => {
     let write: ReturnType<typeof insertUsageRecord> | undefined;
     try {
       const pid = await Promise.race([blockerPid.promise, blockerFinished]);
-      write = insertUsageRecord(usage, metadata, {
+      write = insertUsageRecord(usage, sparseMetadata, {
         request_id: requestId,
         payload: { requestId, accountId: `user:${user.id}`, costMicrodollars: usage.cost },
       });
@@ -2900,7 +3147,29 @@ describe('logMicrodollarUsage', () => {
       expect(held.map(row => row.relation)).toEqual(
         expect.arrayContaining(['microdollar_usage', 'bouncer_usage_event_outbox', 'organizations'])
       );
-      expect(waiting.query).toContain('INSERT INTO "organization_user_usage"');
+      const heldRelations = held.map(row => row.relation);
+      // Populated dictionaries keep their write locks; empty dictionaries take none.
+      expect(heldRelations).toEqual(expect.arrayContaining(['http_user_agent', 'api_kind']));
+      for (const emptyDictionary of [
+        'finish_reason',
+        'editor_name',
+        'feature',
+        'mode',
+        'auto_model',
+        'reasoning_setting',
+        'inference_region',
+        'system_prompt_kind',
+        'routing_model',
+        'routing_variant',
+        'routing_table_version',
+      ]) {
+        expect(heldRelations).not.toContain(emptyDictionary);
+      }
+      // The folded organization-consumption statement puts member_usage past
+      // pg_stat_activity's truncated query text; its leading CTEs identify the
+      // statement that is waiting on the held member row.
+      expect(waiting.query).toContain('WITH agreement_probe AS');
+      expect(waiting.query).toContain('consumption_credit AS');
       // The organization row stays unlocked until the member row is acquired.
       await db.transaction(tx =>
         tx.execute(
@@ -2948,6 +3217,119 @@ describe('logMicrodollarUsage', () => {
       .from(bouncer_usage_event_outbox)
       .where(eq(bouncer_usage_event_outbox.request_id, requestId));
     expect(outbox).toHaveLength(1);
+    const sparseStored = await readRoutingMetadata(usage.id);
+    expect(sparseStored).toMatchObject({
+      finish_reason_id: null,
+      editor_name_id: null,
+      feature_id: null,
+      mode_id: null,
+      auto_model_id: null,
+      reasoning_setting_id: null,
+      inference_region_id: null,
+      system_prompt_kind_id: null,
+      picked_model_id: null,
+      fresh_pick_model_id: null,
+      picked_variant_id: null,
+      fresh_pick_variant_id: null,
+      routing_table_version_id: null,
+      picked_model: null,
+      picked_variant: null,
+      routing_table_version: null,
+    });
+    expect(sparseStored?.http_user_agent_id).not.toBeNull();
+    expect(sparseStored?.api_kind_id).not.toBeNull();
+  });
+
+  test('empty routing dictionary between populated model and version takes no write lock', async () => {
+    const user = await insertTestUser({
+      id: 'test-empty-routing-variant-user',
+      microdollars_used: 0,
+      google_user_email: 'empty-routing-variant@example.com',
+    });
+    const organization = await createTestOrganization(
+      'Empty variant organization',
+      user.id,
+      10_000
+    );
+    const { core: seedCore, metadata: seedMetadata } = await defineMicrodollarUsage();
+    await insertUsageRecord(
+      { ...seedCore, kilo_user_id: user.id, organization_id: organization.id, cost: 100 },
+      seedMetadata
+    );
+    const { core, metadata } = await defineMicrodollarUsage();
+    const usage = { ...core, kilo_user_id: user.id, organization_id: organization.id, cost: 400 };
+    const routingValues = {
+      picked_model: 'empty-variant/model',
+      fresh_pick_model: 'empty-variant/model',
+      picked_variant: null,
+      fresh_pick_variant: null,
+      routing_table_version: 'empty-variant/version',
+    };
+    const routingMetadata = { ...metadata, ...routingValues };
+
+    const blockerReleased = Promise.withResolvers<void>();
+    const blockerPid = Promise.withResolvers<number>();
+    const blocker = db.transaction(async tx => {
+      const { rows } = await tx.execute<{ pid: number }>(sql`
+        SELECT pg_backend_pid() AS pid
+        FROM organization_user_usage
+        WHERE organization_id = ${organization.id} AND kilo_user_id = ${user.id}
+        FOR UPDATE
+      `);
+      assert.ok(rows[0]);
+      blockerPid.resolve(rows[0].pid);
+      await blockerReleased.promise;
+    });
+    const blockerFinished = blocker.then(() => {
+      throw new Error('the blocker transaction finished before the empty-dictionary check');
+    });
+    let stopPolling = false;
+    let polling: Promise<{ pid: number }> | undefined;
+    let write: ReturnType<typeof insertUsageRecord> | undefined;
+    try {
+      const pid = await Promise.race([blockerPid.promise, blockerFinished]);
+      write = insertUsageRecord(usage, routingMetadata);
+      const writerFinished = write.then(result => {
+        assert.ok(result, 'the usage write failed before the empty-dictionary check');
+        throw new Error('the usage write finished without waiting on the held member row');
+      });
+      polling = (async () => {
+        const deadline = performance.now() + 2_000;
+        while (!stopPolling && performance.now() < deadline) {
+          const { rows } = await db.execute<{ pid: number }>(sql`
+            SELECT pid FROM pg_stat_activity WHERE ${pid} = ANY(pg_blocking_pids(pid))
+          `);
+          if (rows[0]) return rows[0];
+          if (!stopPolling) await new Promise(resolve => setTimeout(resolve, 25));
+        }
+        throw new Error('the usage write never waited on the held organization_user_usage row');
+      })();
+      const waiting = await Promise.race([polling, blockerFinished, writerFinished]);
+      const { rows: held } = await db.execute<{ relation: string }>(sql`
+        SELECT relation::regclass::text AS relation
+        FROM pg_locks
+        WHERE pid = ${waiting.pid} AND locktype = 'relation' AND mode = 'RowExclusiveLock' AND granted
+      `);
+      const heldRelations = held.map(row => row.relation);
+      expect(heldRelations).toEqual(
+        expect.arrayContaining(['routing_model', 'routing_table_version'])
+      );
+      expect(heldRelations).not.toContain('routing_variant');
+    } finally {
+      stopPolling = true;
+      blockerReleased.resolve();
+      await Promise.allSettled([blocker, write, polling]);
+    }
+    await expect(write).resolves.toMatchObject({ usageId: usage.id, wasRedelivery: false });
+    expect(await readRoutingMetadata(usage.id)).toMatchObject(routingValues);
+    await expect(insertUsageRecord(usage, routingMetadata)).resolves.toMatchObject({
+      usageId: usage.id,
+    });
+    const [organizationRow] = await db
+      .select({ microdollarsUsed: organizations.microdollars_used })
+      .from(organizations)
+      .where(eq(organizations.id, organization.id));
+    expect(organizationRow?.microdollarsUsed).toBe(500);
   });
 
   // A redelivery of the same usage id can reach the write while, or after, the
@@ -2970,6 +3352,9 @@ describe('logMicrodollarUsage', () => {
 
     const redelivery = await insertUsageRecord(usage, metadata);
     expect(redelivery).toMatchObject({ usageId: usage.id, createdAt: usage.created_at });
+    expect(
+      await db.query.microdollar_usage_v2.findMany({ where: eq(microdollar_usage_v2.id, usage.id) })
+    ).toHaveLength(1);
 
     const rows = await db
       .select({ id: microdollar_usage.id })
@@ -2981,9 +3366,8 @@ describe('logMicrodollarUsage', () => {
 
   // The same redelivery can also arrive while the first write is still open: the
   // client's attempt timeout fires long before the database gives up. One
-  // transaction then loses on the primary key (or is picked as a deadlock victim
-  // and retried into that collision), and the surviving caller must still learn
-  // the identity of the single billed row.
+  // transaction then no-ops on the primary key, and the surviving caller must
+  // still learn the identity of the single billed row.
   test('insertUsageRecord bills a concurrent redelivery once and reports the identity', async () => {
     const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
     try {
@@ -3016,6 +3400,249 @@ describe('logMicrodollarUsage', () => {
       expect((await findUserById(user.id))?.microdollars_used).toBe(900);
     } finally {
       consoleErrorSpy.mockRestore();
+    }
+  });
+
+  test('a duplicate single-record insert is a clean no-op that bills once', async () => {
+    const user = await insertTestUser({
+      id: 'test-single-record-duplicate-user',
+      microdollars_used: 0,
+      google_user_email: 'single-record-duplicate@example.com',
+    });
+    const { core, metadata } = await defineMicrodollarUsage();
+    const usage = { ...core, kilo_user_id: user.id, cost: 700 };
+    const first = await insertUsageRecord(usage, metadata);
+    expect(first).toMatchObject({
+      usageId: usage.id,
+      wasRedelivery: false,
+      newMicrodollarsUsed: 700,
+    });
+
+    const duplicateAgent = `duplicate-agent-${crypto.randomUUID()}`;
+    const execute = jest.spyOn(db, 'execute');
+    const onCommit = jest.fn();
+    try {
+      const duplicate = await insertUsageRecord(
+        usage,
+        { ...metadata, http_user_agent: duplicateAgent },
+        null,
+        null,
+        { onCommit }
+      );
+      expect(duplicate).toEqual({
+        usageId: usage.id,
+        createdAt: usage.created_at,
+        newMicrodollarsUsed: null,
+        wasRedelivery: true,
+        isFirstUsage: false,
+      });
+      const executions = await Promise.allSettled(
+        execute.mock.results.map(result => result.value as Promise<unknown>)
+      );
+      expect(executions.map(execution => execution.status)).toEqual(['fulfilled']);
+    } finally {
+      execute.mockRestore();
+    }
+    expect(onCommit).not.toHaveBeenCalled();
+    expect((await findUserById(user.id))?.microdollars_used).toBe(700);
+    const [usageRows, metadataRows, v2Rows, duplicateAgents] = await Promise.all([
+      db.select().from(microdollar_usage).where(eq(microdollar_usage.id, usage.id)),
+      db
+        .select()
+        .from(microdollar_usage_metadata)
+        .where(eq(microdollar_usage_metadata.id, usage.id)),
+      db.select().from(microdollar_usage_v2).where(eq(microdollar_usage_v2.id, usage.id)),
+      db.select().from(http_user_agent).where(eq(http_user_agent.http_user_agent, duplicateAgent)),
+    ]);
+    expect(usageRows).toHaveLength(1);
+    expect(metadataRows).toHaveLength(1);
+    expect(v2Rows).toHaveLength(1);
+    expect(duplicateAgents).toHaveLength(0);
+  });
+
+  test('a duplicate organization usage with a Bouncer event records once', async () => {
+    const user = await insertTestUser({
+      id: 'test-org-duplicate-bouncer-user',
+      microdollars_used: 0,
+      google_user_email: 'org-duplicate-bouncer@example.com',
+    });
+    const organization = await createTestOrganization(
+      'Duplicate organization usage',
+      user.id,
+      10_000
+    );
+    const { core, metadata } = await defineMicrodollarUsage();
+    const usage = { ...core, kilo_user_id: user.id, organization_id: organization.id, cost: 400 };
+    const requestId = `req-org-duplicate-${crypto.randomUUID()}`;
+    const duplicateRequestId = `${requestId}-duplicate`;
+    const first = await insertUsageRecord(usage, metadata, {
+      request_id: requestId,
+      payload: {
+        requestId,
+        accountId: `user:${user.id}`,
+        costMicrodollars: usage.cost,
+      },
+    });
+    expect(first).toMatchObject({
+      usageId: usage.id,
+      wasRedelivery: false,
+      newMicrodollarsUsed: null,
+    });
+
+    const transaction = jest.spyOn(db, 'transaction');
+    const onCommit = jest.fn();
+    try {
+      const duplicate = await insertUsageRecord(
+        usage,
+        metadata,
+        {
+          request_id: duplicateRequestId,
+          payload: {
+            requestId: duplicateRequestId,
+            accountId: `user:${user.id}`,
+            costMicrodollars: usage.cost,
+          },
+        },
+        null,
+        { onCommit }
+      );
+      expect(duplicate).toEqual({
+        usageId: usage.id,
+        createdAt: usage.created_at,
+        newMicrodollarsUsed: null,
+        wasRedelivery: true,
+        isFirstUsage: false,
+      });
+      const transactions = await Promise.allSettled(
+        transaction.mock.results.map(result => result.value as Promise<unknown>)
+      );
+      expect(transactions.map(result => result.status)).toEqual(['fulfilled']);
+      expect(transaction).toHaveBeenCalledTimes(1);
+    } finally {
+      transaction.mockRestore();
+    }
+    expect(onCommit).not.toHaveBeenCalled();
+    expect((await findUserById(user.id))?.microdollars_used).toBe(0);
+    const [organizationRow] = await db
+      .select({ microdollarsUsed: organizations.microdollars_used })
+      .from(organizations)
+      .where(eq(organizations.id, organization.id));
+    expect(organizationRow?.microdollarsUsed).toBe(400);
+    const memberRows = await db
+      .select()
+      .from(organization_user_usage)
+      .where(eq(organization_user_usage.organization_id, organization.id));
+    expect(memberRows).toHaveLength(1);
+    expect(memberRows[0]?.microdollar_usage).toBe(400);
+    const [usageRows, metadataRows, v2Rows, outboxFirst, outboxDuplicate] = await Promise.all([
+      db.select().from(microdollar_usage).where(eq(microdollar_usage.id, usage.id)),
+      db
+        .select()
+        .from(microdollar_usage_metadata)
+        .where(eq(microdollar_usage_metadata.id, usage.id)),
+      db.select().from(microdollar_usage_v2).where(eq(microdollar_usage_v2.id, usage.id)),
+      db
+        .select()
+        .from(bouncer_usage_event_outbox)
+        .where(eq(bouncer_usage_event_outbox.request_id, requestId)),
+      db
+        .select()
+        .from(bouncer_usage_event_outbox)
+        .where(eq(bouncer_usage_event_outbox.request_id, duplicateRequestId)),
+    ]);
+    expect(usageRows).toHaveLength(1);
+    expect(metadataRows).toHaveLength(1);
+    expect(v2Rows).toHaveLength(1);
+    expect(outboxFirst).toHaveLength(1);
+    expect(outboxDuplicate).toHaveLength(0);
+  });
+
+  test('a duplicate usage id owned by another user reports and returns null', async () => {
+    const owner = await insertTestUser({
+      id: 'test-duplicate-owner-user',
+      google_user_email: 'duplicate-owner@example.com',
+    });
+    const other = await insertTestUser({
+      id: 'test-duplicate-other-user',
+      microdollars_used: 0,
+      google_user_email: 'duplicate-other@example.com',
+    });
+    const { core, metadata } = await defineMicrodollarUsage();
+    const usage = { ...core, kilo_user_id: owner.id, cost: 300 };
+    expect(await insertUsageRecord(usage, metadata)).toMatchObject({ wasRedelivery: false });
+
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.mocked(captureException).mockClear();
+    try {
+      const outcome = await insertUsageRecord({ ...usage, kilo_user_id: other.id }, metadata);
+      expect(outcome).toBeNull();
+      expect(consoleError).toHaveBeenCalledWith('insertUsageRecord failed', {
+        usageId: usage.id,
+        error: expect.objectContaining({
+          code: '23505',
+          constraint: 'PK_a71b90d910e7882358c3defe8e2',
+        }),
+      });
+      expect(captureException).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message:
+            'insertUsageRecord failed (code=23505 constraint=PK_a71b90d910e7882358c3defe8e2)',
+        }),
+        expect.objectContaining({
+          tags: expect.objectContaining({
+            source: 'insertUsageRecord',
+            databaseErrorCode: '23505',
+          }),
+          extra: expect.objectContaining({ sourceRecordId: usage.id }),
+        })
+      );
+    } finally {
+      consoleError.mockRestore();
+    }
+    expect((await findUserById(other.id))?.microdollars_used).toBe(0);
+    const [row] = await db
+      .select({ kiloUserId: microdollar_usage.kilo_user_id })
+      .from(microdollar_usage)
+      .where(eq(microdollar_usage.id, usage.id));
+    expect(row?.kiloUserId).toBe(owner.id);
+  });
+
+  test('rethrows dependency-unavailable lookup failure on duplicate redelivery when throwOnDependencyUnavailable is true', async () => {
+    const owner = await insertTestUser({
+      id: 'test-duplicate-57p01-user',
+      google_user_email: 'duplicate-57p01@example.com',
+    });
+    const { core, metadata } = await defineMicrodollarUsage();
+    const usage = { ...core, kilo_user_id: owner.id, cost: 300 };
+    expect(await insertUsageRecord(usage, metadata)).toMatchObject({ wasRedelivery: false });
+
+    const unavailable = Object.assign(
+      new Error('terminating connection due to administrator command'),
+      { code: '57P01' }
+    );
+    const selectSpy = jest.spyOn(db, 'select').mockImplementationOnce(
+      () =>
+        ({
+          from: () => ({
+            where: () => ({
+              limit: () => Promise.reject(unavailable),
+            }),
+          }),
+        }) as never
+    );
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.mocked(captureException).mockClear();
+    try {
+      await expect(
+        insertUsageRecord(usage, metadata, null, null, { throwOnDependencyUnavailable: true })
+      ).rejects.toBe(unavailable);
+      expect(consoleError).toHaveBeenCalledWith('insertUsageRecord failed', {
+        usageId: usage.id,
+        error: expect.objectContaining({ code: '57P01' }),
+      });
+    } finally {
+      selectSpy.mockRestore();
+      consoleError.mockRestore();
     }
   });
 
@@ -3678,7 +4305,7 @@ describe('logMicrodollarUsage', () => {
           undefined
         ).usagePromise;
 
-        const authError = new Error('Responses API error: Incorrect API key provided');
+        const authError = new Error('Responses API error: invalid_api_key');
         const authErrorContext = expect.objectContaining({
           tags: { source: 'responses_sse_processing' },
         });
@@ -3687,7 +4314,7 @@ describe('logMicrodollarUsage', () => {
         } else {
           expect(captureException).not.toHaveBeenCalledWith(authError, authErrorContext);
           expect(warn).toHaveBeenCalledWith(
-            'Responses API error: Incorrect API key provided',
+            'Responses API error: invalid_api_key',
             expect.objectContaining({ uses_user_credentials: true })
           );
         }
@@ -3696,6 +4323,60 @@ describe('logMicrodollarUsage', () => {
       }
     }
   );
+
+  test('bills terminal usage beyond 64 MiB even while the client branch is paused', async () => {
+    const user = await insertTestUser({ id: 'test-large-stream', microdollars_used: 0 });
+    const context = createBaseUsageContext(user);
+    const encoder = new TextEncoder();
+    const largeEvent = encoder.encode(`data: ${' '.repeat(16 * 1024 * 1024)}{"choices":[]}\n\n`);
+    const sample = 'x'.repeat(MAX_RESPONSE_CONTENT_CHARS);
+    const terminal = {
+      id: 'gen-large-stream',
+      model: context.requested_model,
+      provider: 'Anthropic',
+      choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }],
+      usage: {
+        prompt_tokens: 10,
+        completion_tokens: 2,
+        total_tokens: 12,
+        cost: 0.001,
+        is_byok: false,
+      },
+    };
+    const response = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (let i = 0; i < 4; i++) controller.enqueue(largeEvent);
+          controller.enqueue(
+            encoder.encode(
+              `data: {"choices":[{"index":0,"delta":{"content":"${sample}extra"}}]}\n\n`
+            )
+          );
+          // A final empty line delimited by bare CR is a valid SSE event boundary.
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(terminal)}\r`));
+          controller.enqueue(encoder.encode('\r'));
+          controller.close();
+        },
+      }),
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const accounting = countAndStoreUsage(response.clone(), context, undefined);
+    const result = await accounting.usagePromise;
+    const stats = await accounting.statsPromise;
+    expect(stats?.responseContent === sample).toBe(true);
+    await response.body?.cancel();
+    assert(result);
+    const record = await db.query.microdollar_usage.findFirst({
+      where: eq(microdollar_usage.id, result.usageId),
+    });
+    expect(record).toMatchObject({
+      cost: 1000,
+      input_tokens: 10,
+      output_tokens: 2,
+      has_error: false,
+    });
+    expect((await findUserById(user.id))?.microdollars_used).toBe(1000);
+  }, 20_000);
 
   test('stores latency and generation_time measured from the response body', async () => {
     const user = await insertTestUser({
@@ -3920,7 +4601,7 @@ describe('logMicrodollarUsage', () => {
       mockedDeliverUsageEventWireBody.mockClear();
     });
 
-    test('enqueues a spend-watched usage event with the billing row and delivers it', async () => {
+    test('enqueues a spend-watched usage event with the billing row and leaves delivery to the cron drainer without a request lifetime', async () => {
       const user = await insertTestUser({
         id: 'test-bouncer-outbox-watched-user',
         microdollars_used: 0,
@@ -3941,14 +4622,29 @@ describe('logMicrodollarUsage', () => {
         .where(eq(bouncer_usage_event_outbox.request_id, requestId));
       expect(rows).toHaveLength(1);
       expect(rows[0]?.user_id).toBe(user.id);
-      expect(rows[0]?.status).toBe('delivered');
+      expect(rows[0]?.status).toBe('pending');
       expect(rows[0]?.payload).toMatchObject({
         requestId,
         accountId: `user:${user.id}`,
         costMicrodollars: BASE_USAGE_STATS.cost_mUsd,
       });
-      expect(mockedDeliverUsageEventWireBody).toHaveBeenCalledTimes(1);
+      expect(mockedDeliverUsageEventWireBody).not.toHaveBeenCalled();
       expect(mockedReportUsageEvent).not.toHaveBeenCalled();
+
+      const summary = await dispatchQueuedBouncerUsageEvents({ limit: 10 });
+      expect(summary.delivered).toBeGreaterThanOrEqual(1);
+      const delivered = await db
+        .select()
+        .from(bouncer_usage_event_outbox)
+        .where(eq(bouncer_usage_event_outbox.request_id, requestId));
+      expect(delivered[0]?.status).toBe('delivered');
+      expect(mockedDeliverUsageEventWireBody).toHaveBeenCalledWith(
+        expect.objectContaining({
+          requestId,
+          accountId: `user:${user.id}`,
+          costMicrodollars: BASE_USAGE_STATS.cost_mUsd,
+        })
+      );
     });
 
     test('keeps the best-effort send and enqueues nothing without spendWatch', async () => {
@@ -4423,5 +5119,38 @@ describe('toInsertableDbUsageRecord header-derived metadata bounds', () => {
     expect(metadata.finish_reason).toBe(OVERSIZED_METADATA_VALUE);
     expect(await insertUsageRecord(core, metadata)).not.toBeNull();
     expect((await findUserById(user.id))?.microdollars_used).toBe(500);
+  });
+});
+
+describe('organization usage module initialization', () => {
+  test('resolves the live organization predicate lazily and caches it', async () => {
+    const liveOrganizationCondition = jest.fn(() => sql`"organizations"."deleted_at" IS NULL`);
+    const directOrganizationMembershipCondition = jest.fn(() => sql`true`);
+
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock('@kilocode/worker-utils/organization-membership', () => ({
+        directOrganizationMembershipCondition,
+        liveOrganizationCondition,
+      }));
+      const organizationUsage = await import('@kilocode/worker-utils/organization-usage');
+
+      expect(liveOrganizationCondition).not.toHaveBeenCalled();
+      expect(directOrganizationMembershipCondition).not.toHaveBeenCalled();
+
+      const usage = {
+        kilo_user_id: '22222222-2222-4222-8222-222222222222',
+        organization_id: '11111111-1111-4111-8111-111111111111',
+        cost: 100,
+        created_at: '2027-07-15T12:00:00.000Z',
+      };
+      organizationUsage.organizationUsageMemberCte(usage);
+      expect(liveOrganizationCondition).toHaveBeenCalledTimes(1);
+      expect(directOrganizationMembershipCondition).toHaveBeenCalledTimes(1);
+
+      organizationUsage.organizationUsageMemberCte(usage);
+      expect(liveOrganizationCondition).toHaveBeenCalledTimes(1);
+      expect(directOrganizationMembershipCondition).toHaveBeenCalledTimes(2);
+    });
+    jest.dontMock('@kilocode/worker-utils/organization-membership');
   });
 });

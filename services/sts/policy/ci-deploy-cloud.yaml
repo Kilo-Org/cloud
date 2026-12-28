@@ -27,23 +27,22 @@ dynamic:
   - grant: cloudflare-deploy
     permissionSet: cloud-workers-deploy
     permissionGroups:
-      - { id: e086da7e2179491d91ee5f35b3ca210a, name: Workers Scripts Write, scope: account }
-      - { id: bdbcd690c763475a985e8641dddc09f7, name: Workers Containers Write, scope: account }
-      - { id: 28f4b596e7d643029c524985477ae49a, name: Workers Routes Write, scope: zone }
-      - { id: c8fed203ed3043cba015a93ad1616f1f, name: Zone Read, scope: zone }
-      - { id: 366f57075ffc42689627bcf8242a1b6d, name: Queues Write, scope: account }
-      - { id: 09b2857d1c31407795e75e3fed8617a1, name: D1 Write, scope: account }
-      - { id: bf7481a1826f439697cb59a20b22293e, name: Workers R2 Storage Write, scope: account }
+      - workersScriptsWrite
+      - workersContainersWrite
+      - workersRoutesWrite
+      - zoneRead
+      - queuesWrite
+      - d1Write
+      - workersR2StorageWrite
     # Only the zones of the committed production route and custom-domain configs.
     zones:
-      - '9f7103cbcadbe93a052c120f231e8507' # kiloapps.io
-      - '3edc43fcb932d0f7678af035a2dc1faf' # kiloclaw.ai
-      - '947a49e543b03ac79e48ac4d37159165' # kilosessions.ai
-      - 'c37507f74abf24160449831e998a03cc' # kilousercontent.com
+      - kiloapps.io
+      - kiloclaw.ai
+      - kilosessions.ai
+      - kilousercontent.com
     # Every production Worker deploy-workers.yml deploys through this policy: the parallel matrix,
-    # the manual single-Worker dispatch, and the pinned-version path. o11y deploys through its own
-    # workflow and policy (ci-deploy-o11y.yaml) because its Pipelines bindings need the
-    # account-wide Workers Scripts Write group; sts, uts, uts-feed, audit-relay,
+    # the manual single-Worker dispatch, and the pinned-version path (o11y inherits its Pipelines
+    # bindings via scripts/ci/inherit-secret-bindings.mjs). sts, uts, uts-feed, audit-relay,
     # internal-read-proxy and cloud-agent-next deploy through their own workflows and policies (ci-deploy-sts.yaml,
     # ci-deploy-uts.yaml, ci-deploy-uts-feed.yaml, ci-deploy-audit-relay.yaml,
     # ci-deploy-internal-read-proxy.yaml, ci-deploy-cloud-agent-next.yaml) so
@@ -66,7 +65,6 @@ dynamic:
       - kilo-chat
       - kilo-code-review-worker
       - kilo-mcp
-      - kilo-ops
       - kiloclaw # Manual-only; the Worker deploy does not publish instance images.
       - kiloclaw-billing
       - kiloclaw-inbound-email
@@ -76,6 +74,8 @@ dynamic:
       - web-health-check
       - notifications
       - nteract-pages-outputs
+      - o11y
+      - pages
       - pages-dev
       - security-auto-analysis
       - session-ingest
@@ -102,7 +102,6 @@ dynamic:
       kilo-chat: 'e221ac48a3d84fe9a03a6ea432f3a0d3'
       kilo-code-review-worker: 'b7585ace2e1145db97e2f411241dc4ea'
       kilo-mcp: 'd29b6d8ba9dd4798b935305683b55e25'
-      kilo-ops: '250e65a6c58340a4b6cbae806cc9b31d'
       kiloclaw: '9889c4fa567048e3801f182a4f0f8972'
       kiloclaw-billing: '1d33a6700dce437da1d2babe7d53f739'
       kiloclaw-inbound-email: '5d290745bebf41d387336b573956aa97'
@@ -111,6 +110,8 @@ dynamic:
       models-health-check: '4154bc6c9b014dbca6d75be9df574849'
       notifications: 'fa80d7059fe04d2cba772ef978f4fd4a'
       nteract-pages-outputs: '6047c7e689be4dd189485ea30e53a8a4'
+      o11y: 'fa9a63ef34fa44b0b1864607e03bcb56'
+      pages: '92b431229e964e6e9bd61f069f83b43d'
       pages-dev: '7ea4c926712940f7b876f0696958075e'
       security-auto-analysis: '526d83d6de6f4c3399040eb22cae456f'
       session-ingest: '091660b37a55478bb50d404ae783bdee'
@@ -118,13 +119,164 @@ dynamic:
       usage-ingest: 'd55976fa42504a22ae2342b35136dff2'
       user-data-export: '1e0c3d78e3504347a8b9a493c6598266'
       web-health-check: 'e4bb9d4283c04cc081136dda49232229'
+    # Each script keeps only the groups and zones its production wrangler.jsonc needs.
+    permissionGroupsByScript:
+      auto-routing:
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+      auto-routing-benchmark:
+        - workersScriptsWrite
+        - workersContainersWrite
+        - workersRoutesWrite
+        - zoneRead
+        - queuesWrite
+        - d1Write
+      cloudflare-gmail-push:
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+        - queuesWrite
+      cloudflare-scim-sync: [workersScriptsWrite]
+      cloudflare-security-sync:
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+        - queuesWrite
+      cloudflare-webhook-agent-ingest:
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+        - queuesWrite
+      container-usage-meter: [workersScriptsWrite]
+      event-service:
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+      git-token-service:
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+      kilo-ai-attribution:
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+      kilo-chat:
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+        - workersR2StorageWrite
+      kilo-code-review-worker:
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+      kilo-mcp:
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+      kiloclaw:
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+        - queuesWrite
+      kiloclaw-billing:
+        - workersScriptsWrite
+        - queuesWrite
+      kiloclaw-inbound-email:
+        - workersScriptsWrite
+        - queuesWrite
+      latency-ingest:
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+      model-eval-ingest:
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+      models-health-check: [workersScriptsWrite]
+      notifications:
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+        - queuesWrite
+      nteract-pages-outputs:
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+      o11y:
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+      pages:
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+        - d1Write
+        - workersR2StorageWrite
+      pages-dev:
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+        - d1Write
+        - workersR2StorageWrite
+      security-auto-analysis:
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+        - queuesWrite
+      session-ingest:
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+        - queuesWrite
+        - workersR2StorageWrite
+      session-sync:
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+        - workersR2StorageWrite
+      usage-ingest:
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+        - queuesWrite
+      user-data-export:
+        - workersScriptsWrite
+        - workersRoutesWrite
+        - zoneRead
+        - queuesWrite
+        - workersR2StorageWrite
+      web-health-check: [workersScriptsWrite]
+    zonesByScript:
+      auto-routing: [kiloapps.io]
+      auto-routing-benchmark: [kiloapps.io]
+      cloudflare-gmail-push: [kiloapps.io]
+      cloudflare-security-sync: [kilosessions.ai]
+      cloudflare-webhook-agent-ingest: [kilosessions.ai]
+      event-service: [kiloapps.io]
+      git-token-service: [kilosessions.ai]
+      kilo-ai-attribution: [kiloapps.io]
+      kilo-chat: [kiloapps.io]
+      kilo-code-review-worker: [kiloapps.io]
+      kilo-mcp: [kiloapps.io]
+      kiloclaw: [kiloclaw.ai, kilosessions.ai]
+      latency-ingest: [kiloapps.io]
+      model-eval-ingest: [kiloapps.io]
+      notifications: [kiloapps.io]
+      nteract-pages-outputs: [kilousercontent.com]
+      o11y: [kiloapps.io]
+      pages: [kiloapps.io]
+      pages-dev: [kiloapps.io]
+      security-auto-analysis: [kilosessions.ai]
+      session-ingest: [kilosessions.ai]
+      session-sync: [kiloapps.io]
+      usage-ingest: [kiloapps.io]
+      user-data-export: [kilosessions.ai]
     intendedRoutes:
       - 'ai-attribution.kiloapps.io/*'
-      - 'ops.kiloapps.io/*'
       - '*.kiloclaw.ai/*'
     intendedRoutesByScript:
       kilo-ai-attribution: ['ai-attribution.kiloapps.io/*']
-      kilo-ops: ['ops.kiloapps.io/*']
       kiloclaw: ['*.kiloclaw.ai/*']
     # 1 hour: the mint sites revoke in an `if: always()` step, normally 2-30 s after the mint,
     # but auto-routing-benchmark legitimately holds this token longer: it drains up to 20 minutes

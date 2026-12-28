@@ -1,5 +1,25 @@
 import { describe, test, expect } from '@jest/globals';
+import { associatedPrSchema } from '@kilocode/app-shared/cloud-agent';
 import { normalizePrBadgeState, prAccentColor, truncatePrTitle } from './github-pr-link';
+
+function parseWirePrState(state: string): string {
+  return associatedPrSchema.parse({
+    url: 'https://github.com/Kilo-Org/cloud/pull/1',
+    number: 1,
+    state,
+    title: null,
+    headSha: null,
+    observations: null,
+    lastSyncedAt: '2026-10-19T21:00:00.000Z',
+    reviewDecision: null,
+    reviewDecisionPending: false,
+    platform: 'github',
+    baseRef: null,
+    stackNumber: null,
+    stackPosition: null,
+    stackSize: null,
+  }).state;
+}
 
 describe('normalizePrBadgeState', () => {
   test('merged stays merged', () => {
@@ -19,6 +39,15 @@ describe('normalizePrBadgeState', () => {
   });
   test('unrecognized state collapses to closed', () => {
     expect(normalizePrBadgeState('weird-state')).toBe('closed');
+  });
+  test('legacy unrecognized state collapses to closed', () => {
+    expect(normalizePrBadgeState('reopened')).toBe('closed');
+  });
+  test('wire-normalized legacy state renders closed, not a pending open link', () => {
+    expect(normalizePrBadgeState(parseWirePrState('reopened'))).toBe('closed');
+  });
+  test('wire-parsed pending-link unknown state renders open', () => {
+    expect(normalizePrBadgeState(parseWirePrState('unknown'))).toBe('open');
   });
 });
 

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Input } from '@/components/ui/input';
 import { Search, X, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -36,27 +36,56 @@ export function UserSearchInput({
   // label's text as the accessible name.
   const resolvedAriaLabel = ariaLabel ?? (id ? undefined : placeholder);
   const [localValue, setLocalValue] = useState(value);
+  // Values already emitted via onChange whose prop echo hasn't arrived yet.
+  // While an emit is in flight (e.g. async router.push), prop updates echoing an
+  // earlier emit must not overwrite newer local keystrokes.
+  const pendingEmissionsRef = useRef<string[]>([]);
 
-  // Update local value when prop value changes
+  const emitChange = useCallback(
+    (nextValue: string) => {
+      // The prop already reflects this value, so the parent may skip the
+      // navigation (e.g. during an in-flight push) and never echo it back.
+      // Recording it as pending would leave local and prop values diverged.
+      if (nextValue === value) return;
+      const pending = pendingEmissionsRef.current;
+      if (!pending.includes(nextValue)) {
+        pending.push(nextValue);
+        if (pending.length > 16) pending.shift();
+      }
+      onChange(nextValue);
+    },
+    [onChange, value]
+  );
+
+  // Update local value when the prop changes externally. Prop updates that
+  // match a value we emitted are echoes of our own edits and are ignored so
+  // in-flight keystrokes aren't discarded.
   useEffect(() => {
+    const pending = pendingEmissionsRef.current;
+    const echoIndex = pending.indexOf(value);
+    if (echoIndex !== -1) {
+      pending.splice(0, echoIndex + 1);
+      return;
+    }
+    pending.length = 0;
     setLocalValue(value);
   }, [value]);
 
   // Debounced onChange handler
   useEffect(() => {
+    if (localValue === value) return;
+    if (pendingEmissionsRef.current.includes(localValue)) return;
     const timer = setTimeout(() => {
-      if (localValue !== value) {
-        onChange(localValue);
-      }
+      emitChange(localValue);
     }, 500);
 
     return () => clearTimeout(timer);
-  }, [localValue, value, onChange]);
+  }, [localValue, value, emitChange]);
 
   const handleClear = useCallback(() => {
     setLocalValue('');
-    onChange('');
-  }, [onChange]);
+    emitChange('');
+  }, [emitChange]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {

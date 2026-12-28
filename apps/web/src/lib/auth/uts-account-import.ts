@@ -7,7 +7,16 @@ type OAuthAccountLike = {
 };
 import { randomUUID } from 'node:crypto';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
-import type { UtsEnvironment } from '@kilocode/uts-contracts';
+import {
+  UTS_ANACONDA_ISSUER,
+  UTS_APPLE_ISSUER,
+  UTS_DISCORD_ISSUER,
+  UTS_GITHUB_ISSUER,
+  UTS_GITLAB_ISSUER,
+  UTS_GOOGLE_ISSUER,
+  UTS_LINKEDIN_ISSUER,
+  type UtsEnvironment,
+} from '@kilocode/uts-contracts';
 import { and, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import {
   kilocode_users,
@@ -64,15 +73,15 @@ import { z } from 'zod';
 type Method = { provider: AuthProviderId; provider_account_id: string };
 
 const registrations = {
-  google: { issuer: 'https://accounts.google.com', clientId: GOOGLE_CLIENT_ID },
-  github: { issuer: 'https://github.com/login/oauth', clientId: GITHUB_CLIENT_ID },
-  gitlab: { issuer: 'https://gitlab.com', clientId: GITLAB_CLIENT_ID },
-  discord: { issuer: 'https://discord.com', clientId: DISCORD_OAUTH_CLIENT_ID },
-  apple: { issuer: 'https://appleid.apple.com', clientId: APPLE_CLIENT_ID },
+  google: { issuer: UTS_GOOGLE_ISSUER, clientId: GOOGLE_CLIENT_ID },
+  github: { issuer: UTS_GITHUB_ISSUER, clientId: GITHUB_CLIENT_ID },
+  gitlab: { issuer: UTS_GITLAB_ISSUER, clientId: GITLAB_CLIENT_ID },
+  discord: { issuer: UTS_DISCORD_ISSUER, clientId: DISCORD_OAUTH_CLIENT_ID },
+  apple: { issuer: UTS_APPLE_ISSUER, clientId: APPLE_CLIENT_ID },
   openai: { issuer: OPENAI_ISSUER, clientId: OPENAI_CLIENT_ID },
   claude: { issuer: CLAUDE_OIDC_ISSUER, clientId: CLAUDE_SIGN_IN_CLIENT_ID },
-  anaconda: { issuer: 'https://auth.anaconda.com/api/auth', clientId: ANACONDA_CLIENT_ID },
-  linkedin: { issuer: 'https://www.linkedin.com/oauth', clientId: LINKEDIN_CLIENT_ID },
+  anaconda: { issuer: UTS_ANACONDA_ISSUER, clientId: ANACONDA_CLIENT_ID },
+  linkedin: { issuer: UTS_LINKEDIN_ISSUER, clientId: LINKEDIN_CLIENT_ID },
   workos: { issuer: WORKOS_PROOF_ISSUER, clientId: WORKOS_CLIENT_ID },
 } satisfies Partial<Record<AuthProviderId, { issuer: string; clientId: string | undefined }>>;
 
@@ -199,7 +208,9 @@ export async function observeUtsAuthMethod(
   account: OAuthAccountLike,
   profile: unknown,
   githubEmails: () => Promise<unknown>,
-  receipt: Receipt
+  receipt: Receipt,
+  /** The client that authenticated the callback, when it can differ from the env registration. */
+  clientIdOverride?: string
 ): Promise<UtsAuthMethodObservation | undefined> {
   const provider = method.provider;
   if (
@@ -210,7 +221,10 @@ export async function observeUtsAuthMethod(
   )
     return undefined;
 
-  const registration = registrations[provider];
+  const registration = {
+    ...registrations[provider],
+    ...(clientIdOverride === undefined ? {} : { clientId: clientIdOverride }),
+  };
   const claims = authenticatedClaimSchema.safeParse(profile).data;
   if (account.provider !== provider || !registration.clientId || !claims) return receipt;
   if (

@@ -41,6 +41,33 @@ const STAGE_WORKFLOWS = [
   '.github/workflows/install-vercel-cli.yml',
 ];
 
+// Global paths that only affect CI checks and cache setup, never the inputs a
+// Vercel app builds from. A diff made solely of these files does not need to
+// stage either app even though the workspace detector widens to every workspace.
+// Anything else, including mixed diffs, fails closed and stages.
+const CI_ONLY_GLOBAL_PATHS = [
+  '.github/workflows/ci.yml',
+  '.github/actions/pnpm-store/',
+  '.github/actions/ttsc-plugin-cache/',
+  'scripts/affected-workspaces.mjs',
+  'scripts/changed-dependencies.mjs',
+  'scripts/build-key-inputs.mjs',
+  'scripts/ttsc-plugin-key.mjs',
+];
+
+const isCiOnlyGlobalPath = path =>
+  CI_ONLY_GLOBAL_PATHS.some(allowed =>
+    allowed.endsWith('/') ? path.startsWith(allowed) : path === allowed
+  );
+
+/** Whether every path in the diff is an allowed CI-only global path. */
+function ciOnlyGlobalDiff(cwd, live, target) {
+  const paths = git(cwd, 'diff', '--no-renames', '--name-only', live, target)
+    .split('\n')
+    .filter(Boolean);
+  return paths.length > 0 && paths.every(isCiOnlyGlobalPath);
+}
+
 const ROLES = {
   app: {
     workspace: 'apps/web',
@@ -204,6 +231,13 @@ export function decide({ role, live, target, cwd = process.cwd() }) {
     return stage('workspace detector could not read the serving commit');
   }
   if (selection.full !== false) {
+    try {
+      if (ciOnlyGlobalDiff(cwd, live, target)) {
+        return skip(`only CI-only global paths changed since ${live}`);
+      }
+    } catch (error) {
+      return stage(`CI-only path diff failed (${error?.message ?? error})`);
+    }
     return stage(
       `workspace detector widened (${(selection.reasons ?? []).slice(0, 3).join('; ') || 'no attribution'})`
     );

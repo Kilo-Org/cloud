@@ -2,13 +2,36 @@ import 'server-only';
 
 import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
-import { sessionReadUnavailableMessage } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  readCloudAgentErrorFields,
+  sessionReadUnavailableMessage,
+  WRAPPER_SOCKET_LOSS_ERROR_CODE,
+} from '@kilocode/app-shared/cloud-agent-error';
 import {
   SessionReadUnavailableError,
   isSessionReadUnavailableError,
 } from '@kilocode/web-shared/lib/trpc/session-read-unavailable';
 
 const MAPPED_READ_UNAVAILABLE = Symbol.for('kilocode.session-read-unavailable.mapped');
+
+/**
+ * The tRPC answer for a resolver whose caller already closed the request.
+ *
+ * A caller that gave up is not a defect in this control plane. tRPC wraps a
+ * non-TRPCError throw as INTERNAL_SERVER_ERROR, and the server Sentry
+ * `beforeSend` only drops 4xx codes, so a raw AbortError would file a defect
+ * on every cancelled read. `CLIENT_CLOSED_REQUEST` is the 4xx code for a
+ * closed caller, so there it stays filtered while the abort remains attached
+ * as the cause for local diagnostics.
+ */
+export function throwIfCallerAborted(signal: AbortSignal | undefined, cause?: unknown): void {
+  if (signal?.aborted !== true) return;
+  throw new TRPCError({
+    code: 'CLIENT_CLOSED_REQUEST',
+    message: 'Request cancelled by the caller',
+    cause: cause ?? signal.reason,
+  });
+}
 
 export function sessionReadUnavailableError(error: unknown): TRPCError | undefined {
   if (!(error instanceof TRPCClientError)) return undefined;
@@ -28,25 +51,44 @@ export function sessionReadUnavailableError(error: unknown): TRPCError | undefin
 type SessionTrpcErrorData = {
   code?: string;
   httpStatus?: number;
-  clientError?: { retryable?: unknown };
+  clientError?: { code?: unknown; retryable?: unknown };
 };
+
+function readProperty(source: unknown, key: string): unknown {
+  if (typeof source !== 'object' || source === null) return undefined;
+  return (source as Record<string, unknown>)[key];
+}
+
+function readClientErrorField(source: unknown): SessionTrpcErrorData['clientError'] {
+  const clientError = readProperty(source, 'clientError');
+  if (typeof clientError !== 'object' || clientError === null) return undefined;
+  const result: NonNullable<SessionTrpcErrorData['clientError']> = {};
+  const code = readProperty(clientError, 'code');
+  const retryable = readProperty(clientError, 'retryable');
+  if (code !== undefined) result.code = code;
+  if (retryable !== undefined) result.retryable = retryable;
+  return result;
+}
 
 /** The worker error envelope, from `data` or the shape a serialized error keeps. */
 function sessionTrpcErrorData(err: unknown): SessionTrpcErrorData | undefined {
   if (!(err instanceof TRPCClientError)) return undefined;
-  const data = err.data as SessionTrpcErrorData | undefined;
-  const shapeData = (err.shape as { data?: SessionTrpcErrorData } | undefined)?.data;
+  const data = readProperty(err, 'data');
+  const shape = readProperty(err, 'shape');
+  const shapeData = readProperty(shape, 'data');
   if (data === undefined && shapeData === undefined) return undefined;
+  const fields = readCloudAgentErrorFields(err);
   return {
-    code: data?.code ?? shapeData?.code,
-    httpStatus: data?.httpStatus ?? shapeData?.httpStatus,
-    clientError: data?.clientError ?? shapeData?.clientError,
+    code: fields.code,
+    httpStatus: fields.httpStatus,
+    clientError: readClientErrorField(data) ?? readClientErrorField(shapeData),
   };
 }
 
 /**
- * Check if an error indicates the session was not found in the cloud-agent DO.
- * This is expected for legacy sessions created before the new DO-based system.
+ * Check if an error carries a worker NOT_FOUND code or HTTP 404 status.
+ * Callers decide what the absence means: the session is missing from the
+ * cloud-agent DO (as with legacy sessions) or a requested item is gone.
  */
 export function isSessionNotFoundError(err: unknown): boolean {
   const errorData = sessionTrpcErrorData(err);
@@ -83,14 +125,16 @@ function isTransportFailure(cause: unknown, depth = 0): boolean {
   if (typeof cause !== 'object' || cause === null || depth > 3) return false;
   const name = 'name' in cause ? cause.name : undefined;
   const message = 'message' in cause ? cause.message : undefined;
+  const code = 'code' in cause ? cause.code : undefined;
   if (typeof name === 'string' && TRANSPORT_ERROR_NAMES.has(name)) return true;
+  if (typeof code === 'string' && TRANSIENT_NETWORK_CODES.has(code)) return true;
   if (cause instanceof TypeError && message === 'fetch failed') return true;
   return isTransportFailure('cause' in cause ? cause.cause : undefined, depth + 1);
 }
 
 /** Worker outages, timeouts, and network failures that a later retry may resolve. */
 export function isTransientRuntimeError(err: unknown): boolean {
-  if (!(err instanceof TRPCClientError)) return false;
+  if (!(err instanceof TRPCClientError)) return isTransportFailure(err);
   const errorData = sessionTrpcErrorData(err);
   if (errorData === undefined) return isTransportFailure(err.cause);
   if (errorData.code && TRANSIENT_TRPC_CODES.has(errorData.code)) return true;
@@ -214,6 +258,57 @@ export type SessionReadErrorMessages = {
   unavailable: string;
 };
 
+function isUnmarkedWorkerServiceUnavailable(error: unknown): boolean {
+  const errorData = sessionTrpcErrorData(error);
+  if (errorData?.code !== 'SERVICE_UNAVAILABLE') return false;
+  const clientError = errorData.clientError;
+  const clientCode =
+    typeof clientError === 'object' && clientError !== null && 'code' in clientError
+      ? clientError.code
+      : undefined;
+  return clientCode !== WRAPPER_SOCKET_LOSS_ERROR_CODE;
+}
+
+/**
+ * The retryable answer for a Worker PRECONDITION_FAILED session read.
+ * Every mapped read failure is counted once, and stays a plain TRPCError so
+ * non-noise precondition failures (`invalid_data`, `native_failed`, etc.)
+ * remain reportable in Sentry.
+ */
+export function sessionReadPreconditionTrpcError(
+  error: unknown,
+  message: string,
+  record?: SessionReadFailureRecord
+): TRPCError | undefined {
+  if (sessionTrpcErrorCode(error) !== 'PRECONDITION_FAILED') return undefined;
+  countSessionReadFailure(record, 'worker_unavailable');
+  return new TRPCError({ code: 'SERVICE_UNAVAILABLE', message, cause: error });
+}
+
+/**
+ * The retryable answer for a passive Session Durable Object read.
+ *
+ * A marked wrapper socket loss is expected retryable noise and becomes a
+ * {@link SessionReadUnavailableError}, which the server Sentry `beforeSend`
+ * drops. An unmarked Worker SERVICE_UNAVAILABLE (thrown Session DO RPC
+ * failure), an unexpected transport error, and Worker PRECONDITION_FAILED all
+ * answer HTTP 503 as plain TRPCErrors so Sentry keeps reporting them.
+ */
+export function passiveSessionReadTrpcError(
+  error: unknown,
+  messages: SessionReadErrorMessages,
+  record?: SessionReadFailureRecord
+): TRPCError | undefined {
+  const mapped = sessionReadTrpcError(error, messages, record);
+  if (mapped === undefined) {
+    return sessionReadPreconditionTrpcError(error, messages.unavailable, record);
+  }
+  if (mapped.code === 'SERVICE_UNAVAILABLE' && isUnmarkedWorkerServiceUnavailable(error)) {
+    return new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: mapped.message, cause: error });
+  }
+  return mapped;
+}
+
 /**
  * The tRPC error one cloud-agent worker failure on a session read becomes, or
  * undefined when the failure is unclassified and must surface unchanged.
@@ -225,9 +320,10 @@ export type SessionReadErrorMessages = {
  * A failure a later retry may resolve maps to {@link SessionReadUnavailableError},
  * which the server Sentry `beforeSend` drops. A transport failure that is not
  * known to be transient answers the same retryable copy as a plain error, so
- * its report stays visible. Every mapped answer writes one counted line when the
- * caller passes the read's path and start time. Unclassified failures keep
- * their own error, so a defect still reaches Sentry.
+ * its report stays visible. A retryable mapped answer is counted once when the
+ * caller passes the read's record; an already-wrapped answer and the permanent
+ * NOT_FOUND answer return without counting. Unclassified failures keep their
+ * own error, so a defect still reaches Sentry.
  */
 export function sessionReadTrpcError(
   error: unknown,

@@ -3,6 +3,8 @@ import {
   toNonNullish,
   parseResultJsonWithZodSchema,
   formatIsoDateString_UsaDateOnlyFormat,
+  formatIsoHourString_UsaHourFormat,
+  formatIsoDateTime_UsaDateHourFormat,
   formatIsoDateTime_IsoOrderNoSeconds,
   formatDate,
   formatLargeNumber,
@@ -251,6 +253,47 @@ describe('formatIsoDateString_UsaDateOnlyFormat', () => {
 
   it('returns em-dash for an Invalid Date object', () => {
     expect(formatIsoDateString_UsaDateOnlyFormat(new Date('invalid'))).toBe('—');
+  });
+});
+
+describe('formatIsoHourString_UsaHourFormat and formatIsoDateTime_UsaDateHourFormat', () => {
+  it('formats a local datetime as a US hour', () => {
+    const date = new Date(2026, 3, 24, 10, 0);
+    expect(formatIsoHourString_UsaHourFormat(date)).toBe('10 AM');
+  });
+
+  it('formats a local datetime as "MMM d, h a"', () => {
+    const date = new Date(2026, 3, 24, 10, 0);
+    expect(formatIsoDateTime_UsaDateHourFormat(date)).toBe('Apr 24, 10 AM');
+  });
+
+  it('returns em-dash for null and malformed input', () => {
+    expect(formatIsoHourString_UsaHourFormat(null)).toBe('—');
+    expect(formatIsoHourString_UsaHourFormat('not-a-date')).toBe('—');
+    expect(formatIsoDateTime_UsaDateHourFormat(null)).toBe('—');
+    expect(formatIsoDateTime_UsaDateHourFormat('not-a-date')).toBe('—');
+  });
+});
+
+describe('date formatter reuse', () => {
+  it('does not construct Date locale formatters per call', () => {
+    // Regression: these helpers previously delegated to toLocaleDateString /
+    // toLocaleTimeString, rebuilding an Intl.DateTimeFormat on every call.
+    const localDateSpy = jest.spyOn(Date.prototype, 'toLocaleDateString');
+    const localTimeSpy = jest.spyOn(Date.prototype, 'toLocaleTimeString');
+    try {
+      const date = new Date(2026, 3, 24, 10, 0);
+      formatDate(date.getTime() / 1000);
+      formatIsoDateString_UsaDateOnlyFormat('2026-04-21');
+      formatIsoDateString_UsaDateOnlyFormat('2026-04-21T13:00:00.000Z');
+      formatIsoHourString_UsaHourFormat(date);
+      formatIsoDateTime_UsaDateHourFormat(date);
+      expect(localDateSpy).not.toHaveBeenCalled();
+      expect(localTimeSpy).not.toHaveBeenCalled();
+    } finally {
+      localDateSpy.mockRestore();
+      localTimeSpy.mockRestore();
+    }
   });
 });
 

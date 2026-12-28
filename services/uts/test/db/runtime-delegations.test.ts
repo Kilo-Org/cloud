@@ -58,7 +58,7 @@ import {
   type BotRuntime,
 } from '../../src/exchange/bot-runtime';
 import { liveBotRuntimeLease } from '../../src/exchange/bot-runtime-authority';
-import { selectedOrgCurrent } from '../../src/exchange/personal-runtime-authority';
+import { leaseAuthority, selectedOrgCurrent } from '../../src/exchange/personal-runtime-authority';
 import { maintainRows } from '../../src/audit/outbox';
 import { runMaintenance } from '../../src/audit/maintenance';
 import { withIdentityStore } from '../../src/db/client';
@@ -345,6 +345,30 @@ async function issue(orgId?: string, subjectKid = kid, bundle = cachedBundle) {
   const issued = TokenExchangeResponseSchema.parse(await response.json());
   if (issued.delegation_id === undefined) throw new Error('missing delegation id');
   return { accountId, grantId, id: issued.delegation_id, issued };
+}
+
+async function subjectIssuedAt(id: string) {
+  const { rows } = await owner.query<{ subject_issued_at: Date }>(
+    'SELECT subject_issued_at FROM uts.runtime_delegations WHERE id = $1',
+    [id]
+  );
+  if (rows.length !== 1) throw new Error(`missing delegation ${id}`);
+  return rows[0].subject_issued_at;
+}
+
+async function fenceSubject(accountId: string, revokedBefore: Date, source: 'feed' | 'account') {
+  if (source === 'feed') {
+    await owner.query(
+      `INSERT INTO uts.revocations (kind, subject_id, revoked_before, feed_expires_at)
+       VALUES ('subject', $1, $2::timestamptz, now() + interval '20 minutes')`,
+      [accountId, revokedBefore]
+    );
+  } else {
+    await owner.query('UPDATE uts.accounts SET revoked_before = $2::timestamptz WHERE id = $1', [
+      accountId,
+      revokedBefore,
+    ]);
+  }
 }
 
 async function act(
@@ -1022,10 +1046,33 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
   ]);
   await invalidGrant(await act(botOnlyId, { botRuntime }));
 
+  // An id an earlier revocation names never registers: its own would leave no new feed entry.
+  // This one has left the feed; the stamp trigger would make any inserted row live again.
+  const reusedId = randomUUID();
+  await owner.query('ALTER TABLE uts.revocations DISABLE TRIGGER revocations_stamp');
+  try {
+    await owner.query(
+      `INSERT INTO uts.revocations (kind, subject_id, revoked_at, feed_expires_at)
+       VALUES ('workflow_grant', $1, now() - interval '30 minutes', now() - interval '10 minutes')`,
+      [reusedId]
+    );
+  } finally {
+    await owner.query('ALTER TABLE uts.revocations ENABLE TRIGGER revocations_stamp');
+  }
+  await invalidGrant(await register({ jti: reusedId, sessionId: `workspace_${reusedId}` }));
+
   const stoppedId = randomUUID();
   publish.mockClear();
   const ordinary = await issue();
   expect((await act(ordinary.id, { operation: 'revoke', botRuntime })).status).toBe(204);
+  expect(
+    (
+      await owner.query('SELECT 1 FROM uts.bot_runtime_stops WHERE environment = $1 AND id = $2', [
+        environment,
+        ordinary.id,
+      ])
+    ).rowCount
+  ).toBe(0);
   expect((await act(grant, { operation: 'revoke', botRuntime })).status).toBe(204);
   const otherEnvId = randomUUID();
   expect(await botRuntime.store.revoke({ environment: 'production', id: otherEnvId })).toEqual({
@@ -1928,6 +1975,62 @@ describe('Cloud Agent runtime delegation', () => {
     await invalidGrant(await act(id));
   });
 
+  it.each([
+    { source: 'feed', relation: 'equal', expected: false },
+    { source: 'feed', relation: 'before', expected: true },
+    { source: 'account', relation: 'equal', expected: false },
+    { source: 'account', relation: 'before', expected: true },
+  ] as const)(
+    'fences lease authority for a $source revocation cutoff $relation to issuance',
+    async ({ source, relation, expected }) => {
+      const accountId = await insertAccount(owner);
+      const issuedAt = new Date(Date.now() - 60_000);
+      const cutoff = relation === 'equal' ? issuedAt : new Date(issuedAt.getTime() - 1000);
+      await fenceSubject(accountId, cutoff, source);
+      if (source === 'feed') {
+        const account = await owner.query('SELECT revoked_before FROM uts.accounts WHERE id = $1', [
+          accountId,
+        ]);
+        expect(account.rows).toEqual([{ revoked_before: null }]);
+      }
+      const allowed = await withIdentityStore(db.url('uts_app_a'), context, store =>
+        store.transaction(tx =>
+          leaseAuthority(
+            tx,
+            accountId,
+            issuedAt.toISOString(),
+            kid,
+            new Date(Date.now() + 60_000).toISOString()
+          )
+        )
+      );
+      expect(allowed).toBe(expected);
+    }
+  );
+
+  it.each(['feed', 'account'] as const)(
+    'allows renewal when the %s subject revocation cutoff is strictly before issuance',
+    async source => {
+      const { accountId, id } = await issue();
+      const issuedAt = await subjectIssuedAt(id);
+      await fenceSubject(accountId, new Date(issuedAt.getTime() - 1000), source);
+      const mismatched = await act(id, { bundle: rotatedBundle });
+      expect(mismatched.status).toBe(503);
+      expect((await act(id)).status).toBe(200);
+    }
+  );
+
+  it.each(['feed', 'account'] as const)(
+    'refuses renewal when the %s subject revocation cutoff equals issuance',
+    async source => {
+      const { accountId, id } = await issue();
+      const issuedAt = await subjectIssuedAt(id);
+      await fenceSubject(accountId, issuedAt, source);
+      await invalidGrant(await act(id));
+      await invalidGrant(await act(id, { bundle: rotatedBundle }));
+    }
+  );
+
   it('maintains expired delegations', async () => {
     const { id } = await issue();
     await owner.query(
@@ -1990,6 +2093,7 @@ describe('Cloud Agent runtime delegation', () => {
       create: vi.fn(store.create),
       renew: vi.fn(store.renew),
       revoke: vi.fn(store.revoke),
+      discard: vi.fn(store.discard),
     };
     for (const operation of ['renew', 'revoke'] as const) {
       const response = await act(id, { operation, store: spied, disabled: true });

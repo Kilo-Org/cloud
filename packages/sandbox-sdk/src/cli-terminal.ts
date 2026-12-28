@@ -15,8 +15,11 @@ export type TerminalTarget = {
 export async function openTerminal(client: Client, target: TerminalTarget): Promise<Terminal> {
   const sandbox = await client.sandboxes.get(target.sandboxId);
   if (target.terminalId !== undefined) return sandbox.terminals.get(target.terminalId);
-  if (sandbox.info.status !== 'running') target.onStarting();
-  await sandbox.waitReady({ timeoutMs: 10 * 60_000 });
+  const ready = sandbox.info.status === 'running' && sandbox.info.deletionState === 'active';
+  if (!ready) {
+    if (sandbox.info.status !== 'running') target.onStarting();
+    await sandbox.waitReady({ timeoutMs: 10 * 60_000 });
+  }
   return sandbox.terminals.create({
     cols: target.cols,
     rows: target.rows,

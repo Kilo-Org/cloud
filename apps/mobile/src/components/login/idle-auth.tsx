@@ -1,9 +1,9 @@
 /* eslint-disable max-lines -- the idle login screen owns every provider control, the SSO recovery block, the pending-link switch, and the email/OTP switch in one surface */
 import { isAvailableAsync as isAppleAuthAvailableAsync } from 'expo-apple-authentication';
 import { useRouter } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Platform, Pressable, View } from 'react-native';
+import { type LayoutChangeEvent, Platform, Pressable, View } from 'react-native';
 import { toast } from 'sonner-native';
 
 import { EmailOtpForm } from '@/components/login/email-otp-form';
@@ -12,6 +12,7 @@ import { ProviderButtons } from '@/components/login/provider-buttons';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { FormField } from '@/components/ui/form-field';
+import { RowChevron } from '@/components/ui/row-chevron';
 import { Text } from '@/components/ui/text';
 import { LEGAL_LINK_BOX_CLASS, LEGAL_LINK_ROW_CLASS } from '@/lib/a11y/tap-target';
 import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
@@ -42,6 +43,7 @@ export function IdleAuth({
   initialEmail = '',
   initialSsoRecovery = null,
   compact = false,
+  header,
   onBusyChange,
   onSignInStart,
   pendingLink = null,
@@ -55,6 +57,8 @@ export function IdleAuth({
   initialSsoRecovery?: SsoRecoveryDraft | null;
   /** Tightens the vertical rhythm on short viewports so the legal footer stays in view. */
   compact?: boolean;
+  /** The brand lockup (and any shell notice) shown above the sign-in step. */
+  header?: ReactNode;
   onBusyChange?: (busy: boolean) => void;
   /** Fires as a user-initiated sign-in attempt begins, before any request, so
    *  the shell can dismiss a stale error from the previous attempt. */
@@ -104,17 +108,6 @@ export function IdleAuth({
   const openLegalDocument = (document: LegalDocument) => {
     router.push({ pathname: '/(auth)/legal/[document]', params: { document } });
   };
-  // The consent caption: the translated parts joined the way the sentence
-  // reads, so the catalog owns every space. `termsPrefix` ends with whatever
-  // separator the locale puts before the terms phrase — a space where words are
-  // space-separated, nothing in Chinese — `termsConnector` carries the
-  // conjunction with its own spacing, and the suffix is the sentence's final
-  // punctuation. The caption keeps the locale's consent form
-  // (`termsInSentence`), while the Terms control below names the document's own
-  // title (`common.termsOfService`).
-  const legalSentence =
-    `${t('login.termsPrefix')}${t('login.termsInSentence')}${t('login.termsConnector')}` +
-    `${t('common.privacyPolicy')}${t('login.termsSuffix')}`;
   const [view, setView] = useState<'main' | 'otp'>('main');
   /**
    * The code step's last verify refusal. A refusal without the dead-end tag is retryable, so
@@ -134,6 +127,54 @@ export function IdleAuth({
   // whether it holds non-whitespace text without owning its value.
   const [hasEmail, setHasEmail] = useState(/\S/.test(initialEmail));
   const browserAuthStartingRef = useRef(false);
+
+  // The tall layout centers the brand lockup and step content between the
+  // language pill and the legal footer. Once a measured height change alters
+  // their size, freeze the previous centered top offset instead of
+  // re-centering: the brand header and field stay anchored while the extra
+  // content grows or shrinks downward in the column. Measuring the group
+  // catches every height change — async provider availability, header
+  // notices, inline errors, recovery cards, pending-link panels, and step
+  // swaps — rather than enumerating the state behind them.
+  const [tallAnchorTop, setTallAnchorTop] = useState<number | null>(null);
+  const lastGroupLayoutRef = useRef<{ y: number; height: number } | null>(null);
+  const rebaseNextLayoutRef = useRef(false);
+
+  useEffect(() => {
+    if (compact) {
+      lastGroupLayoutRef.current = null;
+      rebaseNextLayoutRef.current = false;
+      setTallAnchorTop(null);
+    }
+  }, [compact]);
+
+  const handleGroupLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      if (compact || tallAnchorTop !== null) {
+        return;
+      }
+      const { y, height } = event.nativeEvent.layout;
+      const previous = lastGroupLayoutRef.current;
+      if (previous === null) {
+        lastGroupLayoutRef.current = { y, height };
+        if (ssoRecovery) {
+          rebaseNextLayoutRef.current = false;
+        }
+        return;
+      }
+      if (Math.abs(height - previous.height) <= 0.5) {
+        lastGroupLayoutRef.current = { y, height };
+        return;
+      }
+      if (rebaseNextLayoutRef.current) {
+        rebaseNextLayoutRef.current = false;
+        lastGroupLayoutRef.current = { y, height };
+        return;
+      }
+      setTallAnchorTop(Math.max(0, previous.y));
+    },
+    [compact, ssoRecovery, tallAnchorTop]
+  );
 
   const reportBelowFieldHeight = useCallback(
     (height: number) => {
@@ -214,6 +255,7 @@ export function IdleAuth({
   // Restore an SSO-recovery banner that survived an RTL language reload.
   useEffect(() => {
     if (initialSsoRecovery) {
+      rebaseNextLayoutRef.current = true;
       handleSsoError(initialSsoRecovery.email, initialSsoRecovery.ssoOrganizationId);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- one-shot restore on mount
@@ -297,8 +339,45 @@ export function IdleAuth({
     }
   };
 
-  if (view === 'otp') {
+  // One shell for every step so the header stays mounted in the same wrapper
+  // across step and state changes. On tall viewports the group grows to fill
+  // the band and centres the brand lockup and step content between the top
+  // language pill and the pinned legal footer until a measured height change
+  // pins the previous centered top offset, so later height changes grow or
+  // shrink downward instead of re-centering and moving the header and field.
+  // `grow` keeps a content-sized basis, so a taller step (keyboard open, large
+  // type, long copy) expands the scrolling content instead of clipping above
+  // the top edge. Compact viewports keep the top-down scrolling flow.
+  const renderStep = (content: ReactNode, footer?: ReactNode) => {
+    const group = (
+      <View
+        className={compact ? 'gap-3' : 'gap-6'}
+        onLayout={compact ? undefined : handleGroupLayout}
+      >
+        {header}
+        {content}
+      </View>
+    );
     return (
+      <View className={compact ? 'gap-3' : 'grow gap-6'}>
+        {compact ? (
+          group
+        ) : (
+          <View
+            className={tallAnchorTop === null ? 'grow justify-center' : 'grow'}
+            // eslint-disable-next-line react-native/no-inline-styles -- the measured centered top stays fixed once state changes can grow the group
+            style={tallAnchorTop === null ? undefined : { paddingTop: tallAnchorTop }}
+          >
+            {group}
+          </View>
+        )}
+        {footer}
+      </View>
+    );
+  };
+
+  if (view === 'otp') {
+    const form = (
       <EmailOtpForm
         email={otpEmail.trim().toLowerCase()}
         busy={busy}
@@ -361,6 +440,7 @@ export function IdleAuth({
         onBelowFieldHeightChange={onBelowFieldHeightChange}
       />
     );
+    return header ? renderStep(form) : form;
   }
 
   const ssoBlock = ssoRecovery && (
@@ -404,7 +484,7 @@ export function IdleAuth({
   };
 
   if (pendingLink) {
-    return (
+    const pendingLinkContent = (
       <View className="gap-3">
         {ssoBlock}
         <PendingLinkAuth
@@ -430,36 +510,43 @@ export function IdleAuth({
         />
       </View>
     );
+    return header ? renderStep(pendingLinkContent) : pendingLinkContent;
   }
 
-  return (
-    <View className={cn('grow justify-between', compact ? 'gap-3' : 'gap-6')}>
-      <View className={cn('gap-3', compact ? 'gap-2' : undefined)}>
-        {ssoBlock}
+  return renderStep(
+    // The controls split into a tight provider section and a roomier email
+    // form, with the 'or' divider between them, so the provider actions and
+    // the field read as distinct steps instead of one flat stack.
+    <View className={compact ? 'gap-3' : 'gap-4'}>
+      {ssoBlock}
 
-        <ProviderButtons
-          showApple={showApple}
-          showGoogle={googleConfigured}
-          showPasskey={showPasskey}
-          busy={busy}
-          disabled={authBusy}
-          {...providerHandlers}
-        />
+      {showDivider && (
+        <View className={compact ? 'gap-2' : 'gap-2.5'}>
+          <ProviderButtons
+            showApple={showApple}
+            showGoogle={googleConfigured}
+            showPasskey={showPasskey}
+            busy={busy}
+            disabled={authBusy}
+            {...providerHandlers}
+          />
+        </View>
+      )}
 
-        {showDivider && (
-          // The border token is 7% white in dark, a hairline that all but
-          // vanishes on the near-black background; the outline button carries
-          // neutral-700 for the same reason, so the rule keeps the weight it has
-          // in the light scheme.
-          <View className="flex-row items-center gap-3">
-            <View className="h-px flex-1 bg-border dark:bg-neutral-700" />
-            <Text variant="muted" className="text-xs">
-              {t('login.or')}
-            </Text>
-            <View className="h-px flex-1 bg-border dark:bg-neutral-700" />
-          </View>
-        )}
+      {showDivider && (
+        // The default border token vanishes into the warm light canvas and
+        // the near-black dark surface, so the rule takes a concrete neutral
+        // hairline that keeps the same readable weight in both schemes.
+        <View className="flex-row items-center gap-3">
+          <View className="h-px flex-1 bg-neutral-300 dark:bg-neutral-700" />
+          <Text variant="muted" className="text-xs">
+            {t('login.or')}
+          </Text>
+          <View className="h-px flex-1 bg-neutral-300 dark:bg-neutral-700" />
+        </View>
+      )}
 
+      <View className={compact ? 'gap-2' : 'gap-3'}>
         <FormField
           label={t('login.emailAddress')}
           // The hook stores a catalog key, not a message: translating here keeps
@@ -502,6 +589,7 @@ export function IdleAuth({
             const { height, y } = event.nativeEvent.layout;
             setEmailInputBottom(y + height);
           }}
+          className="bg-card dark:bg-card"
         />
         {/* The action's own box, so what the keyboard can cover below the input is
             the message (the field block past the input) plus this action. The
@@ -513,76 +601,108 @@ export function IdleAuth({
           }}
         >
           <Button
-            // While the field is empty the provider controls above are the
-            // immediately usable actions, so Continue stays neutral until an
-            // address is entered (or a send is already in flight) and then
-            // promotes in place without changing its size.
-            variant={hasEmail || busy === 'otp-send' ? 'default' : 'secondary'}
+            // Continue keeps its primary Button role in every state. While
+            // the field is empty it recedes onto the shared muted neutral
+            // pair (bg-muted with muted-foreground ink), matching Button's
+            // built-in disabled primary treatment so active provider rows
+            // lead. Entering an address or starting an OTP send promotes it
+            // to the full Focus primary fill (bg-primary with
+            // primary-foreground ink).
+            variant="default"
             size="lg"
+            className={hasEmail || busy === 'otp-send' ? undefined : 'bg-muted shadow-none'}
             disabled={authBusy}
             loading={busy === 'otp-send'}
             onPress={() => void handleSendCode(emailRef.current)}
             accessibilityLabel={t('login.continueWithEmail')}
           >
-            <Text>{t('common.continue')}</Text>
+            <Text
+              // The empty-field state pairs its muted neutral fill with the
+              // muted foreground ink so the label stays legible in both light
+              // and dark schemes without competing with the active sign-in
+              // controls.
+              className={hasEmail || busy === 'otp-send' ? undefined : 'text-muted-foreground'}
+            >
+              {t('common.continue')}
+            </Text>
           </Button>
         </View>
         <Button
-          // A text action that opens the browser sign-in options. It wears the
-          // same muted underlined link treatment as the legal links below, so
-          // it reads as tappable rather than as plain bold text with no
-          // affordance, while staying secondary to the primary Continue action.
-          variant="link"
-          className="active:opacity-60"
+          // A secondary disclosure that opens the browser sign-in options.
+          // A quiet borderless surface and direction-aware chevron give it
+          // a tappable affordance without an underline that clips RTL
+          // diacritics, while its secondary ink keeps it quieter than the
+          // muted empty-state Continue fill and visually distinct from the
+          // bordered provider rows. Button's default size carries the 44px
+          // minimum touch target.
+          variant="ghost"
+          className={cn(
+            // The extra top margin separates the secondary disclosure from
+            // the Continue action, so it no longer shares the tight
+            // field-to-submit rhythm.
+            'bg-transparent active:opacity-80',
+            compact ? 'mt-1' : 'mt-2'
+          )}
           disabled={authBusy}
           onPress={() => {
             void startBrowserAuth();
           }}
           accessibilityLabel={t('login.moreSignInOptions')}
         >
-          <Text className="text-ink2 underline">{t('login.moreSignInOptions')}</Text>
+          <Text className="text-ink2">{t('login.moreSignInOptions')}</Text>
+          <RowChevron />
         </Button>
       </View>
-      {/* The legal notice is its own trailing group anchored at the bottom of
-          the scroll viewport on tall screens and scrolling clear of the form on
-          compact screens and when the keyboard is open. */}
-      <View className="gap-1">
-        {/* The consent sentence is one naturally wrapping paragraph: a single
-            `Text` lets the platform lay out LTR, RTL, and unspaced scripts in
-            one flow, with the catalog carrying every space and punctuation. */}
-        <Text variant="muted" className="text-center">
-          {legalSentence}
+    </View>,
+    // The legal notice is its own trailing group below a hairline divider
+    // that separates it from the sign-in controls, scrolling clear of the
+    // form on compact screens and when the keyboard is open. On tall
+    // viewports `mt-auto` grounds it at the bottom safe area while the step
+    // content above stays grouped with the header.
+    <View className={cn('gap-1 border-t-[0.5px] border-hair-soft pt-3', !compact && 'mt-auto')}>
+      {/* A concise consent lead-in sits above the two standalone legal links,
+          so the document names appear once, on the controls that open them.
+          One `Text` lets the platform lay out LTR, RTL, and unspaced scripts
+          in one flow, with the catalog owning the whole line. */}
+      <Text variant="muted" className="text-center">
+        {t('login.termsLeadIn')}
+      </Text>
+      {/* The two legal documents are controls of their own below the caption,
+          never words split across a flex row. Each link carries the shared
+          48dp legal-link box on its own accessibility node in the flow, with
+          no hitSlop or negative margin to overlap neighbouring buttons, and
+          each Pressable is directly focusable in reading order. The row sizes
+          to its content and centres itself: a full-width row centring its
+          children would leave the link labels off the form's start-aligned
+          content column on wide screens, where that block is centred. */}
+      <View className={cn(LEGAL_LINK_ROW_CLASS, 'justify-center self-center')}>
+        <Pressable
+          accessibilityRole="link"
+          accessibilityLabel={t('common.termsOfService')}
+          className={cn(LEGAL_LINK_BOX_CLASS, 'active:opacity-70')}
+          onPress={() => {
+            openLegalDocument('terms');
+          }}
+        >
+          <Text className="text-sm text-ink2 underline">{t('common.termsOfService')}</Text>
+        </Pressable>
+        <Text
+          accessible={false}
+          importantForAccessibility="no"
+          className="text-sm text-muted-foreground"
+        >
+          ·
         </Text>
-        {/* The two legal documents are controls of their own below the caption,
-            never words split across a flex row. Each link carries the shared
-            48dp legal-link box on its own accessibility node in the flow, with
-            no hitSlop or negative margin to overlap neighbouring buttons, and
-            each Pressable is directly focusable in reading order. The row sizes
-            to its content and centres itself: a full-width row centring its
-            children would leave the link labels off the form's start-aligned
-            content column on wide screens, where that block is centred. */}
-        <View className={cn(LEGAL_LINK_ROW_CLASS, 'justify-center self-center')}>
-          <Pressable
-            accessibilityRole="link"
-            accessibilityLabel={t('common.termsOfService')}
-            className={cn(LEGAL_LINK_BOX_CLASS, 'active:opacity-70')}
-            onPress={() => {
-              openLegalDocument('terms');
-            }}
-          >
-            <Text className="text-sm text-ink2 underline">{t('common.termsOfService')}</Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="link"
-            accessibilityLabel={t('common.privacyPolicy')}
-            className={cn(LEGAL_LINK_BOX_CLASS, 'active:opacity-70')}
-            onPress={() => {
-              openLegalDocument('privacy');
-            }}
-          >
-            <Text className="text-sm text-ink2 underline">{t('common.privacyPolicy')}</Text>
-          </Pressable>
-        </View>
+        <Pressable
+          accessibilityRole="link"
+          accessibilityLabel={t('common.privacyPolicy')}
+          className={cn(LEGAL_LINK_BOX_CLASS, 'active:opacity-70')}
+          onPress={() => {
+            openLegalDocument('privacy');
+          }}
+        >
+          <Text className="text-sm text-ink2 underline">{t('common.privacyPolicy')}</Text>
+        </Pressable>
       </View>
     </View>
   );

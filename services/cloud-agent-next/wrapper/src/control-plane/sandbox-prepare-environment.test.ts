@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { ExecResult, ProcessOptions } from '../utils.js';
-import { createRepositoryPreparation } from './repository-preparation.js';
+import { createRepositoryPreparation, withGitLfsDisabledEnv } from './repository-preparation.js';
 import { sandboxPreparationEnvironments } from './sandbox-prepare-environment.js';
 
 const PATH = process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin';
@@ -119,11 +119,22 @@ describe('sandboxPreparationEnvironments cloneEnv', () => {
       GIT_CONFIG_KEY_5: 'filter.lfs.required',
       GIT_CONFIG_VALUE_5: 'false',
     });
+    expect(withGitLfsDisabledEnv(cloneEnv)).toEqual(cloneEnv);
     expect(typeof cloneEnv.GIT_CONFIG_VALUE_0).toBe('string');
     expect(cloneEnv.GIT_CONFIG_VALUE_0.length).toBeGreaterThan(0);
     expect(cloneEnv.GIT_CONFIG_VALUE_1).toBe('false');
     expect(setupEnv.GIT_CONFIG_NOSYSTEM).toBe('1');
     expect(setupEnv).not.toHaveProperty('GIT_LFS_SKIP_SMUDGE');
+    expect(setupEnv).toMatchObject({
+      PWD: '/workspace/repo',
+      HOME: '/workload-home',
+      XDG_DATA_HOME: '/workload-home/.local/share',
+      XDG_CONFIG_HOME: '/workload-home/.config',
+      XDG_CACHE_HOME: '/workload-home/.cache',
+      XDG_STATE_HOME: '/workload-home/.local/state',
+      XDG_RUNTIME_DIR: '/workload-home/.run',
+      KILO_PLATFORM: 'cloud-agent',
+    });
   });
 
   it('clones an untrusted LFS repository without running system or local filters', async () => {

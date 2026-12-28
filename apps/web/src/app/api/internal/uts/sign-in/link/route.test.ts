@@ -64,7 +64,7 @@ beforeEach(() => {
     deployment: { environment: 'production' },
   });
   mockFindUserById.mockResolvedValue(USER);
-  mockAuthorizeSignInMethodChange.mockResolvedValue(null);
+  mockAuthorizeSignInMethodChange.mockResolvedValue({ refusal: null, ssoAuthority: null });
   mockIsEmailBlacklisted.mockResolvedValue(false);
   mockLinkAccountToExistingUser.mockResolvedValue({ success: true, user: USER });
   mockSettleMirror.mockResolvedValue({ outcome: 'ready', accountId: USER.id });
@@ -173,6 +173,7 @@ describe('POST /api/internal/uts/sign-in/link', () => {
           provider: 'github',
           providerAccountId: '998877',
           subject: '998877',
+          issuer: 'https://github.com/login/oauth',
           clientId: 'github-client-1',
           verifiedEmail: 'octo@example.com',
           sourceEnvironment: 'production',
@@ -356,7 +357,10 @@ describe('POST /api/internal/uts/sign-in/link', () => {
   });
 
   it('returns sso_required when organization SSO policy forbids linking the provider', async () => {
-    mockAuthorizeSignInMethodChange.mockResolvedValue('ssoLinkNotAllowed');
+    mockAuthorizeSignInMethodChange.mockResolvedValue({
+      refusal: 'ssoLinkNotAllowed',
+      ssoAuthority: null,
+    });
     const res = await POST(
       makeRequest({
         accountId: USER.id,
@@ -425,6 +429,107 @@ describe('POST /api/internal/uts/sign-in/link', () => {
 
     mockSettleMirror.mockRejectedValueOnce(new Error('network blip'));
     expect(await (await POST(makeRequest(base))).json()).toEqual({ outcome: 'retry' });
+    expect(mockCaptureException).toHaveBeenCalledTimes(2);
+    expect(mockCaptureException).toHaveBeenLastCalledWith(
+      expect.objectContaining({ message: 'UTS sign-in link mirror settlement failed' }),
+      {
+        tags: { operation: 'uts_sign_in_link', provider: 'github', stage: 'settle_mirror' },
+        extra: { error: { name: 'Error' } },
+      }
+    );
+  });
+
+  it('reports sanitized settleMirror exceptions without leaking sensitive details', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const base = {
+      accountId: USER.id,
+      provider: 'github',
+      subject: '998877',
+      email: 'octo@example.com',
+      emailVerified: true,
+      clientId: 'github-client-1',
+      observedAt: recentObservedAt(),
+    };
+
+    const sensitiveError = Object.assign(new Error('token=secret-account-token'), {
+      name: 'Bad Name!',
+      status: 503,
+      cause: { code: 'UPSTREAM_TIMEOUT' },
+    });
+    mockSettleMirror.mockRejectedValueOnce(sensitiveError);
+    let res = await POST(makeRequest(base));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
+    expect(await res.json()).toEqual({ outcome: 'retry' });
+    expect(mockCaptureException).toHaveBeenLastCalledWith(
+      expect.objectContaining({ message: 'UTS sign-in link mirror settlement failed' }),
+      {
+        tags: { operation: 'uts_sign_in_link', provider: 'github', stage: 'settle_mirror' },
+        extra: { error: { name: 'Error', status: 503, code: 'UPSTREAM_TIMEOUT' } },
+      }
+    );
+
+    const subclassError = Object.assign(new Error('secret-message'), {
+      name: 'TimeoutError',
+      code: 'unsafe code!',
+    });
+    mockSettleMirror.mockRejectedValueOnce(subclassError);
+    res = await POST(makeRequest(base));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
+    expect(await res.json()).toEqual({ outcome: 'retry' });
+    expect(mockCaptureException).toHaveBeenLastCalledWith(
+      expect.objectContaining({ message: 'UTS sign-in link mirror settlement failed' }),
+      {
+        tags: { operation: 'uts_sign_in_link', provider: 'github', stage: 'settle_mirror' },
+        extra: { error: { name: 'TimeoutError' } },
+      }
+    );
+
+    mockSettleMirror.mockRejectedValueOnce('secret raw string rejection');
+    res = await POST(makeRequest(base));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
+    expect(await res.json()).toEqual({ outcome: 'retry' });
+    expect(mockCaptureException).toHaveBeenLastCalledWith(
+      expect.objectContaining({ message: 'UTS sign-in link mirror settlement failed' }),
+      {
+        tags: { operation: 'uts_sign_in_link', provider: 'github', stage: 'settle_mirror' },
+        extra: { error: { name: 'string' } },
+      }
+    );
+
+    expect(mockCaptureException).toHaveBeenCalledTimes(3);
+    const serializedCalls = JSON.stringify(mockCaptureException.mock.calls);
+    expect(serializedCalls).not.toContain('secret-account-token');
+    expect(serializedCalls).not.toContain('secret-message');
+    expect(serializedCalls).not.toContain('secret raw string rejection');
+    expect(serializedCalls).not.toContain('unsafe code!');
+    expect(serializedCalls).not.toContain(USER.id);
+    expect(serializedCalls).not.toContain('octo@example.com');
+    expect(serializedCalls).not.toContain('998877');
+
+    expect(warn).toHaveBeenCalledTimes(3);
+    const logged = warn.mock.calls.map(([line]) => JSON.parse(String(line)));
+    expect(logged).toEqual([
+      {
+        event: 'uts.sign_in_link.settle_error',
+        provider: 'github',
+        error: { name: 'Error', status: 503, code: 'UPSTREAM_TIMEOUT' },
+      },
+      {
+        event: 'uts.sign_in_link.settle_error',
+        provider: 'github',
+        error: { name: 'TimeoutError' },
+      },
+      {
+        event: 'uts.sign_in_link.settle_error',
+        provider: 'github',
+        error: { name: 'string' },
+      },
+    ]);
+    expect(JSON.stringify(logged)).not.toContain('secret');
+    warn.mockRestore();
   });
 
   it('refuses blocked or missing accounts without writing', async () => {
@@ -508,5 +613,14 @@ describe('POST /api/internal/uts/sign-in/link', () => {
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({ outcome: 'retry' });
     expect(mockCaptureException).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns 413 when the POST body exceeds the byte bound', async () => {
+    const res = await POST(makeRequest({ pad: 'x'.repeat(33 * 1024) }));
+
+    expect(res.status).toBe(413);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(await res.json()).toEqual({ error: 'payload_too_large' });
+    expect(mockFindUserById).not.toHaveBeenCalled();
   });
 });

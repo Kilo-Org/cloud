@@ -85,3 +85,16 @@ export const removeAccountScopedAgentsQueries = (
   queryClient.removeQueries({ queryKey: [AGENTS_QUERY_ROOT] });
   queryClient.removeQueries({ queryKey: [AGENTS_NEW_SESSION_QUERY_ROOT] });
 };
+
+/**
+ * Clears every account-scoped cache namespace while preserving runtime-owned
+ * queries such as the extension tab list.
+ */
+export const removeAccountScopedSidePanelQueries = (
+  queryClient: Pick<QueryClient, 'removeQueries'>
+): void => {
+  removeAccountScopedAgentsQueries(queryClient);
+  queryClient.removeQueries({
+    predicate: query => query.queryKey[0] === 'side-panel' && query.queryKey[1] !== 'tabs',
+  });
+};

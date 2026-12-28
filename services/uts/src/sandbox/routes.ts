@@ -23,7 +23,7 @@ import {
   type ServiceTokenVerifier,
 } from '../subjects/service-tokens';
 import type { SignerAccess } from '../token/mint';
-import type { SandboxGrantAccess } from './store';
+import { isSandboxGrantDenial, isSandboxTokenDenial, type SandboxGrantAccess } from './store';
 
 /**
  * The sandbox grant routes (design 5.10; contract C5): the issue route the Cloud Agent launch
@@ -113,8 +113,15 @@ async function answerIssue(request: Request, deps: SandboxRouteDeps): Promise<Re
     return jsonResponse(answer, 200, { Pragma: 'no-cache' });
   }
   if (stored.outcome === 'scope_denied') return oauthError('invalid_scope', 400);
-  refused('uts.sandbox_grant.refused', stored.outcome, caller.workload);
-  return oauthError('access_denied', 403, stored.outcome);
+  const outcome = stored.outcome;
+  if (!isSandboxGrantDenial(outcome)) {
+    return failureResponse(
+      new Error('Sandbox grant returned an unexpected outcome'),
+      'sandbox_grant'
+    );
+  }
+  refused('uts.sandbox_grant.refused', outcome, caller.workload);
+  return oauthError('access_denied', 403, outcome);
 }
 
 async function answerMint(request: Request, deps: SandboxRouteDeps): Promise<Response> {
@@ -145,8 +152,15 @@ async function answerMint(request: Request, deps: SandboxRouteDeps): Promise<Res
   }
   if (stored.outcome !== 'issued') {
     if (stored.outcome === 'reset_pending') return temporarilyUnavailable();
-    refused('uts.sandbox_token.refused', stored.outcome, caller.workload);
-    return oauthError('access_denied', 403, stored.outcome);
+    const outcome = stored.outcome;
+    if (!isSandboxTokenDenial(outcome)) {
+      return failureResponse(
+        new Error('Sandbox mint returned an unexpected outcome'),
+        'sandbox_token'
+      );
+    }
+    refused('uts.sandbox_token.refused', outcome, caller.workload);
+    return oauthError('access_denied', 403, outcome);
   }
 
   // The grant can expire between the statement and the answer: a token past its absolute expiry is

@@ -101,29 +101,33 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
     rationale: 'Native client minimum-version bootstrap metadata check.',
   },
   '/api/auto-routing/custom-routers': {
-    status: 'pending',
-    resourceGroup: 'auto-routing-custom-routers',
-    note: 'Expose custom router list/create via tRPC sharing @/lib/auto-routing-custom-routers.',
+    status: 'covered',
+    procedures: ['autoRouting.listCustomRouters', 'autoRouting.createCustomRouter'],
+    note: 'Shared core under @/lib/auto-routing-custom-routers backs both REST and tRPC.',
   },
   '/api/auto-routing/custom-routers/[scope]/[slug]': {
-    status: 'pending',
-    resourceGroup: 'auto-routing-custom-routers',
-    note: 'Expose custom router get/update/delete via tRPC sharing @/lib/auto-routing-custom-routers.',
+    status: 'covered',
+    procedures: [
+      'autoRouting.getCustomRouter',
+      'autoRouting.updateCustomRouter',
+      'autoRouting.deleteCustomRouter',
+    ],
+    note: 'Shared core under @/lib/auto-routing-custom-routers backs both REST and tRPC.',
   },
   '/api/auto-routing/custom-routers/[scope]/[slug]/client-entries': {
-    status: 'pending',
-    resourceGroup: 'auto-routing-custom-routers',
-    note: 'Expose custom router client-entry add/remove via tRPC sharing @/lib/auto-routing-custom-routers.',
+    status: 'covered',
+    procedures: ['autoRouting.registerClientEntry', 'autoRouting.removeClientEntry'],
+    note: 'Shared core under @/lib/auto-routing-custom-routers backs both REST and tRPC.',
   },
   '/api/auto-routing/mode': {
-    status: 'pending',
-    resourceGroup: 'auto-routing-custom-routers',
-    note: 'Expose auto-routing mode get/set via tRPC sharing auto-routing-admin-client.',
+    status: 'covered',
+    procedures: ['autoRouting.getMode', 'autoRouting.setMode'],
+    note: 'Thin tRPC proxy shares the auto-routing-admin-client and contracts with REST.',
   },
   '/api/auto-routing/platform-measurements': {
-    status: 'pending',
-    resourceGroup: 'auto-routing-custom-routers',
-    note: 'Expose auto-routing platform measurements read via tRPC.',
+    status: 'covered',
+    procedures: ['autoRouting.getPlatformMeasurements'],
+    note: 'Shared platform measurements read over @/lib/auto-routing-custom-routers.',
   },
   '/api/avatars/[id]': {
     status: 'excluded',
@@ -255,31 +259,163 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
     reason: 'metered_proxy',
     rationale: 'Metered, billable first-party user/org HTTP proxy to upstream Exa search API.',
   },
-  '/api/factory-auth/access': {
+  '/api/foreign-rsc': {
     status: 'excluded',
     reason: 'internal_or_infra',
     rationale:
-      'Loopback-only Factory server call that rechecks a local login and organization access.',
+      'Next.js beforeFiles rewrite target returning 204 for cross-origin foreign RSC requests.',
   },
-  '/api/factory-auth/exchange': {
-    status: 'excluded',
-    reason: 'sensitive_native_only',
-    rationale: 'Loopback-only exchange of a one-time browser handoff for a local Factory login.',
-  },
-  '/api/factory-auth/ready': {
+  '/api/kfactory-auth/access': {
     status: 'excluded',
     reason: 'internal_or_infra',
-    rationale: 'Authenticated loopback-only readiness probe for local Factory sign-in.',
+    rationale:
+      'Loopback-only KFactory server call that rechecks a local login and organization access.',
   },
-  '/api/factory/instructions/[versionId]': {
+  '/api/kfactory-auth/exchange': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale: 'Loopback-only exchange of a one-time browser handoff for a local KFactory login.',
+  },
+  '/api/kfactory-auth/ready': {
+    status: 'excluded',
+    reason: 'internal_or_infra',
+    rationale: 'Authenticated loopback-only readiness probe for local KFactory sign-in.',
+  },
+  '/api/kfactory/content/[versionId]': {
     status: 'excluded',
     reason: 'binary_or_stream',
-    rationale: 'Binary download endpoint for factory instruction artifacts.',
+    rationale:
+      'Owner-scoped private content download in the personal KFactory API; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/configurations': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory configuration API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/configurations/[configurationId]': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory configuration read and edit API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/configurations/[configurationId]/journal': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory configuration journal API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/configurations/[configurationId]/profile': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory profile binding API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/configurations/[configurationId]/publish': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory profile publication API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/configurations/[configurationId]/revisions/[revisionId]': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped immutable KFactory configuration revision read authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory task create and list API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory task read and edit API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/journal': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory task journal API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/preview': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory task preview API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/revisions/[revisionId]': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped immutable KFactory task revision read authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/documents': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory document create and list API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/documents/[documentId]': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory document read and edit API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/documents/[documentId]/retire': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory document retirement API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/documents/[documentId]/revisions/[revisionId]': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped immutable KFactory document revision read authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/documents/[documentId]/revisions/[revisionId]/download': {
+    status: 'excluded',
+    reason: 'binary_or_stream',
+    rationale:
+      'Owner-scoped personal KFactory document revision download authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/instructions/[versionId]': {
+    status: 'excluded',
+    reason: 'binary_or_stream',
+    rationale: 'Binary download endpoint for KFactory instruction artifacts.',
   },
   '/api/impact-advocate/token': {
     status: 'excluded',
     reason: 'sensitive_native_only',
     rationale: 'Mints signed Impact Advocate referral widget token for browser UI.',
+  },
+  '/api/kfactory/tasks/[taskId]/messages': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory task message create and list API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/messages/[messageId]': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory task message read API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/assertions': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory task and unit assertion API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/transitions': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory task and unit transition and readiness API authenticated by personal credentials; not a tRPC/MCP capability.',
   },
   '/api/integrations/[platform]/callback': {
     status: 'excluded',
@@ -321,6 +457,90 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
     reason: 'oauth_redirect',
     rationale: 'Browser redirect flow disconnecting Google OAuth integration.',
   },
+  '/api/kfactory/tasks/[taskId]/artifacts': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory artifact publication and list API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/artifacts/[publicationId]': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory artifact publication read API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/artifacts/[publicationId]/accept': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory artifact acceptance API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/artifacts/[publicationId]/withdraw': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory artifact acceptance withdrawal API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/artifacts/[publicationId]/consumers': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory artifact consumer drift and consumption receipt API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/consumptions': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory artifact consumption receipt list API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/consumptions/[consumptionId]': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory artifact consumption receipt read API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/consumptions/[consumptionId]/acknowledge': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory artifact drift acknowledgment API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/context-links': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory non-scheduling context link create and list API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/context-links/[linkId]': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory non-scheduling context link read API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/handoffs': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory unit handoff publish, supersede and list API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/handoffs/[handoffId]': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory unit handoff revision read API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/handoffs/[handoffId]/revisions/[revisionId]': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory unit handoff exact revision read API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
+  '/api/kfactory/tasks/[taskId]/units/[unitId]/discovery': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Owner-scoped personal KFactory unit result, dependency and revision discovery API authenticated by personal credentials; not a tRPC/MCP capability.',
+  },
   '/api/kilo-chat/event-token': {
     status: 'excluded',
     reason: 'sensitive_native_only',
@@ -347,6 +567,12 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
     reason: 'sensitive_native_only',
     rationale: 'Mints short-lived interactive pairing access codes.',
   },
+  '/api/kiloclaw/google-credentials': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Dedicated KiloClaw setup CLI endpoint for uploading and sealing Google credentials.',
+  },
   '/api/kiloclaw/status': {
     status: 'covered',
     procedures: ['kiloclaw.getStatus', 'organizations.kiloclaw.getStatus'],
@@ -367,29 +593,24 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
     rationale: 'Serves Impact browser tracking JavaScript snippet.',
   },
   '/api/marketplace/agents': {
-    status: 'pending',
-    resourceGroup: 'marketplace-catalog',
-    note: 'Expose public marketplace agents catalog read via tRPC with shared fetcher.',
+    status: 'covered',
+    procedures: ['marketplace.listAgents'],
   },
   '/api/marketplace/mcps': {
-    status: 'pending',
-    resourceGroup: 'marketplace-catalog',
-    note: 'Expose public marketplace MCP catalog read via tRPC with shared fetcher.',
+    status: 'covered',
+    procedures: ['marketplace.listMcps'],
   },
   '/api/marketplace/modes': {
-    status: 'pending',
-    resourceGroup: 'marketplace-catalog',
-    note: 'Expose public marketplace modes catalog read via tRPC with shared fetcher.',
+    status: 'covered',
+    procedures: ['marketplace.listModes'],
   },
   '/api/marketplace/plugins': {
-    status: 'pending',
-    resourceGroup: 'marketplace-catalog',
-    note: 'Expose public marketplace plugins catalog read via tRPC with shared fetcher.',
+    status: 'covered',
+    procedures: ['marketplace.listPlugins'],
   },
   '/api/marketplace/skills': {
-    status: 'pending',
-    resourceGroup: 'marketplace-catalog',
-    note: 'Expose public marketplace skills catalog read via tRPC with shared fetcher.',
+    status: 'covered',
+    procedures: ['marketplace.listSkills'],
   },
   '/api/mobile/widgets': {
     status: 'excluded',
@@ -451,19 +672,16 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
     rationale: 'Rotates and revokes organization service account keys via browser-session auth.',
   },
   '/api/organizations/[id]/browser-policy': {
-    status: 'pending',
-    resourceGroup: 'organization-effective-policies',
-    note: 'Expose member-readable effective organization browser policy via organizations tRPC router.',
+    status: 'covered',
+    procedures: ['organizations.effectivePolicies.getBrowserPolicy'],
   },
   '/api/organizations/[id]/defaults': {
-    status: 'pending',
-    resourceGroup: 'organization-effective-policies',
-    note: 'Expose effective organization default model resolution via organizations tRPC router.',
+    status: 'covered',
+    procedures: ['organizations.effectivePolicies.getDefaults'],
   },
   '/api/organizations/[id]/guardrails': {
-    status: 'pending',
-    resourceGroup: 'organization-effective-policies',
-    note: 'Expose member-readable effective organization guardrails policy via organizations tRPC router.',
+    status: 'covered',
+    procedures: ['organizations.effectivePolicies.getGuardrails'],
   },
   '/api/organizations/[id]/guardrails/mcp-connections': {
     status: 'excluded',
@@ -485,9 +703,8 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
     rationale: 'Deletes organization workload OIDC trust policies; authz/credential surface.',
   },
   '/api/organizations/[id]/policy/permission': {
-    status: 'pending',
-    resourceGroup: 'organization-effective-policies',
-    note: 'Expose effective member permission policy snapshot via organizations tRPC router.',
+    status: 'covered',
+    procedures: ['organizations.effectivePolicies.getPermissionPolicy'],
   },
   '/api/organizations/[id]/user-tokens': {
     status: 'excluded',
@@ -529,24 +746,20 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
     note: 'Expose profile usage query via user/usageAnalytics tRPC router sharing readProfileUsage.',
   },
   '/api/public/leaderboard-model-provider-usage': {
-    status: 'pending',
-    resourceGroup: 'public-leaderboards',
-    note: 'Expose public model-provider usage leaderboard read via tRPC sharing leaderboard helpers.',
+    status: 'covered',
+    procedures: ['publicReports.getLeaderboardModelProviderUsage'],
   },
   '/api/public/leaderboard-model-usage': {
-    status: 'pending',
-    resourceGroup: 'public-leaderboards',
-    note: 'Expose public model usage leaderboard read via tRPC sharing leaderboard helpers.',
+    status: 'covered',
+    procedures: ['publicReports.getLeaderboardModelUsage'],
   },
   '/api/public/leaderboard-provider-race': {
-    status: 'pending',
-    resourceGroup: 'public-leaderboards',
-    note: 'Expose public provider race leaderboard read via tRPC sharing leaderboard helpers.',
+    status: 'covered',
+    procedures: ['publicReports.getLeaderboardProviderRace'],
   },
   '/api/public/oss-sponsors': {
-    status: 'pending',
-    resourceGroup: 'public-leaderboards',
-    note: 'Expose public OSS sponsors list via tRPC.',
+    status: 'covered',
+    procedures: ['publicReports.listOssSponsors'],
   },
   '/api/pylon/identity': {
     status: 'excluded',
@@ -627,11 +840,18 @@ export const WORKER_API_TRPC_PARITY: Readonly<Record<string, WorkerApiParityEntr
   },
   'auto-routing/cli-eval': {
     service: 'auto-routing',
-    routes: ['POST /v1/decide', 'POST /v1/eval/plan', 'POST /v1/eval/case', 'POST /v1/eval/result'],
-    status: 'pending',
-    resourceGroup: 'auto-routing-cli-eval',
-    bridgeStrategy: 'thin_trpc_proxy',
-    note: 'Expose user-authenticated custom-router CLI decide/eval endpoints via thin apps/web tRPC proxy.',
+    routes: ['POST /v1/eval/plan', 'POST /v1/eval/case'],
+    status: 'covered',
+    procedures: ['autoRouting.customRouterEvalPlan', 'autoRouting.customRouterEvalCase'],
+    note: 'Thin apps/web tRPC proxy mints a short-lived user token and forwards the canonical organization header to the Worker custom-router CLI eval routes.',
+  },
+  'auto-routing/cli-eval-paid': {
+    service: 'auto-routing',
+    routes: ['POST /v1/decide', 'POST /v1/eval/result'],
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Decide and eval-result charge the caller through classifier or judge usage, so autoRouting.customRouterDecide and autoRouting.customRouterEvalResult are withheld from the MCP catalog pending an in-app cost confirmation path.',
   },
   'cloud-agent-next/hosted-workspaces': {
     service: 'cloud-agent-next',
@@ -649,10 +869,32 @@ export const WORKER_API_TRPC_PARITY: Readonly<Record<string, WorkerApiParityEntr
       'trpc:listHostedSessions',
       'trpc:getHostedTurnResult',
     ],
-    status: 'pending',
-    resourceGroup: 'cloud-agent-next-hosted-workspaces',
-    bridgeStrategy: 'thin_trpc_proxy',
-    note: 'Expose missing agent-safe hosted workspace and turn procedures from cloud-agent-next router via apps/web cloudAgentNext router.',
+    status: 'covered',
+    procedures: [
+      'cloudAgentNext.listHostedWorkspaces',
+      'cloudAgentNext.getHostedWorkspace',
+      'cloudAgentNext.getHostedWorkspaceStatus',
+      'cloudAgentNext.getHostedWorkspaceChanges',
+      'cloudAgentNext.refreshHostedWorkspaceChanges',
+      'cloudAgentNext.getHostedWorkspaceChangeFile',
+      'cloudAgentNext.getHostedWorkspacePullRequest',
+      'cloudAgentNext.refreshHostedWorkspacePullRequest',
+      'cloudAgentNext.getHostedWorkspacePullRequestFile',
+      'cloudAgentNext.listHostedSessions',
+      'cloudAgentNext.getHostedTurnResult',
+      'organizations.cloudAgentNext.listHostedWorkspaces',
+      'organizations.cloudAgentNext.listHostedWorkspaceRepositories',
+      'organizations.cloudAgentNext.getHostedWorkspace',
+      'organizations.cloudAgentNext.getHostedWorkspaceStatus',
+      'organizations.cloudAgentNext.getHostedWorkspaceChanges',
+      'organizations.cloudAgentNext.refreshHostedWorkspaceChanges',
+      'organizations.cloudAgentNext.getHostedWorkspaceChangeFile',
+      'organizations.cloudAgentNext.getHostedWorkspacePullRequest',
+      'organizations.cloudAgentNext.refreshHostedWorkspacePullRequest',
+      'organizations.cloudAgentNext.getHostedWorkspacePullRequestFile',
+      'organizations.cloudAgentNext.listHostedSessions',
+    ],
+    note: 'Thin schema-validated tRPC proxies over cloud-agent-next hosted workspace and turn procedures; organizations.cloudAgentNext requires organizationId and listHostedWorkspaceRepositories is organization-only while getHostedTurnResult is personal-only.',
   },
   'cloud-agent-next/sessions-and-environments': {
     service: 'cloud-agent-next',
@@ -713,13 +955,6 @@ export const WORKER_API_TRPC_PARITY: Readonly<Record<string, WorkerApiParityEntr
     reason: 'internal_or_infra',
     rationale: 'The Kilo MCP server gateway itself.',
   },
-  'kilo-ops/grafana': {
-    service: 'kilo-ops',
-    routes: ['ALL /*'],
-    status: 'excluded',
-    reason: 'internal_or_infra',
-    rationale: 'Staff-only Grafana operational dashboard proxy.',
-  },
   'kiloclaw/control-api': {
     service: 'kiloclaw',
     routes: ['GET /api/kiloclaw/status', 'GET /api/kiloclaw/config'],
@@ -762,6 +997,14 @@ export const WORKER_API_TRPC_PARITY: Readonly<Record<string, WorkerApiParityEntr
     reason: 'internal_or_infra',
     rationale:
       'Standalone stateful Pages application exposing its own dedicated MCP server (POST /mcp), tool endpoint, and browser sign-in.',
+  },
+  'pages-prod/app-and-mcp': {
+    service: 'pages-prod',
+    routes: ['POST /mcp', 'POST /api/tools', 'GET /*'],
+    status: 'excluded',
+    reason: 'internal_or_infra',
+    rationale:
+      'Production deployment of the standalone stateful Pages application exposing its own dedicated MCP server (POST /mcp), tool endpoint, and browser sign-in.',
   },
   'session-ingest/sessions': {
     service: 'session-ingest',
@@ -815,10 +1058,16 @@ export const WORKER_API_TRPC_PARITY: Readonly<Record<string, WorkerApiParityEntr
       'PUT /v1/sessions/:id/status',
       'GET /v1/sessions/:id/entities',
     ],
-    status: 'pending',
-    resourceGroup: 'session-sync-sessions',
-    bridgeStrategy: 'thin_trpc_proxy',
-    note: 'Expose JSON session-sync read/write operations via apps/web tRPC proxy (binary /blobs/:hash stays excluded).',
+    status: 'covered',
+    procedures: [
+      'sessionSync.getState',
+      'sessionSync.register',
+      'sessionSync.delete',
+      'sessionSync.applyBatch',
+      'sessionSync.setStatus',
+      'sessionSync.getEntities',
+    ],
+    note: 'Thin tRPC proxy over JSON session-sync routes; binary /blobs/:hash remains excluded.',
   },
   'webhook-agent-ingest/triggers-read-invoke-delete': {
     service: 'webhook-agent-ingest',

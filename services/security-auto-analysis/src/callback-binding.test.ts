@@ -26,7 +26,7 @@ const payload = {
 };
 
 function bindingRequest(body: unknown): Request {
-  return new Request(`https://security-auto-analysis${SECURITY_CALLBACK_BINDING_PATH}`, {
+  return new Request(`https://example.test${SECURITY_CALLBACK_BINDING_PATH}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-kilo-caller': 'cloud-agent-next' },
     body: JSON.stringify(body),
@@ -47,7 +47,11 @@ function setup(environment = 'production') {
     REMEDIATION_CALLBACK_QUEUE: { sendBatch },
   } as unknown as CloudflareEnv;
   const send = async (props: unknown, request: Request) => {
-    const ctx = { props, waitUntil: vi.fn(), passThroughOnException: vi.fn() };
+    const ctx = {
+      props,
+      waitUntil: vi.fn(),
+      passThroughOnException: vi.fn(),
+    } as unknown as ExecutionContext;
     return (await worker.fetch(request, env, props === undefined ? undefined : ctx)).status;
   };
   return { env, limit, send, sendBatch };

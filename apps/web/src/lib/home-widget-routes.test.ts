@@ -132,6 +132,12 @@ describe('dedicated native widget routes', () => {
     expect((await POST(post({ token, enabled: true }))).status).toBe(409);
   });
 
+  it('canonicalizes uppercase hex APNs tokens to lowercase before locking and storage', async () => {
+    const response = await POST(post({ token: token.toUpperCase(), enabled: true }));
+    expect(response.status).toBe(200);
+    expect(values).toHaveBeenCalledWith(expect.objectContaining({ token }));
+  });
+
   it('unregisters idempotently without touching Live Activity registration', async () => {
     expect((await POST(post({ token, enabled: false }))).status).toBe(200);
     expect(mockDb.delete).toHaveBeenCalledTimes(1);
@@ -182,6 +188,8 @@ describe('dedicated native widget routes', () => {
       { token, enabled: true, organizationId: 'foreign' },
       { token, enabled: true, kind: 'ios_activity' },
       { token: 'not-an-apns-token', enabled: true },
+      { token: `../device/${token}`, enabled: true },
+      { token: `${token}?x=1`, enabled: true },
     ]) {
       expect((await POST(post(body))).status).toBe(400);
     }

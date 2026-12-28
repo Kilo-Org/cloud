@@ -1,6 +1,8 @@
 import { Buffer } from 'node:buffer';
 import { describe, expect, it, vi } from 'vitest';
 import type { AwsStackProxyGrant } from '@kilocode/worker-utils/aws-stack-proxy';
+import type { RedeemedScmHeaders } from '../scm-broker/managed-forwarding.js';
+import type { RuntimeProxyHandleClaims } from '../runtime-credential-proxy.js';
 import type { Env } from '../types.js';
 import { answerStackProxyRequest } from './stack-proxy-requests.js';
 
@@ -15,18 +17,25 @@ const redeemScmCapabilityHeadersMock = vi.hoisted(() =>
       _authority: unknown,
       _containerId: unknown,
       _auth: unknown
-    ) => undefined
+    ): Promise<RedeemedScmHeaders | undefined> => undefined
   )
 );
 const verifyRuntimeCredentialProxyHandleMock = vi.hoisted(() =>
-  vi.fn(async (_env: unknown, _handle: string, _ctx?: unknown) => null)
+  vi.fn(
+    async (
+      _env: unknown,
+      _handle: string,
+      _ctx?: unknown
+    ): Promise<RuntimeProxyHandleClaims | null> => null
+  )
 );
 
 vi.mock('../services/git-token-rpc-auth.js', () => ({ gitTokenRpcAuth: gitTokenRpcAuthMock }));
 vi.mock('../scm-broker/managed-forwarding.js', () => ({
   redeemScmCapabilityHeaders: redeemScmCapabilityHeadersMock,
 }));
-vi.mock('../runtime-credential-proxy.js', () => ({
+vi.mock(import('../runtime-credential-proxy.js'), async importOriginal => ({
+  ...(await importOriginal()),
   verifyRuntimeCredentialProxyHandle: verifyRuntimeCredentialProxyHandleMock,
 }));
 
@@ -116,6 +125,65 @@ describe('AWS stack proxy signing request', () => {
       result: { kind: 'deny', status: 401 },
     });
   });
+
+  it.each([
+    ['quota_exceeded', 429],
+    ['signing_unavailable', 503],
+    ['capability_invalid', 403],
+  ])('answers a signer refusal of %s with %i', async (reason, status) => {
+    verifyRuntimeCredentialProxyHandleMock.mockResolvedValueOnce({
+      userId: 'user-1',
+      sessionId: 'workspace_00000000-0000-4000-8000-000000000001',
+    } as unknown as RuntimeProxyHandleClaims);
+    const env = {
+      SANDBOX_SESSION: {
+        idFromName: (name: string) => name,
+        get: () => ({
+          authorizeAwsGitCommitSigning: async () => ({
+            type: 'authorized',
+            sandboxId: 'sbx_test',
+            provider: 'aws-ec2',
+            capability: 'capability',
+            outboundContainerId: 'container-1',
+          }),
+        }),
+      },
+      GIT_COMMIT_SIGNER: { signGitCommit: async () => ({ success: false, reason }) },
+    } as unknown as Env;
+    const id = crypto.randomUUID();
+    const reply = await answerStackProxyRequest(env, grant, {
+      type: 'git_sign',
+      id,
+      sandboxId: 'sbx_test',
+      allocationId: '11111111-1111-4111-8111-111111111111',
+      handle: 'handle-token',
+      commit: { base64: VALID_COMMIT_BASE64 },
+    });
+    expect(reply).toEqual({ type: 'git_sign_result', id, result: { kind: 'deny', status } });
+  });
+
+  it('denies when the deployment runtime handle issuer is invalid', async () => {
+    verifyRuntimeCredentialProxyHandleMock.mockClear();
+    const message = {
+      type: 'git_sign' as const,
+      id: crypto.randomUUID(),
+      sandboxId: 'sbx_test',
+      allocationId: '11111111-1111-4111-8111-111111111111',
+      handle: 'handle-token',
+      commit: { base64: VALID_COMMIT_BASE64 },
+    };
+    const reply = await answerStackProxyRequest(
+      { RUNTIME_HANDLE_ISSUER: 'invalid' } as Env,
+      grant,
+      message
+    );
+    expect(reply).toEqual({
+      type: 'git_sign_result',
+      id: message.id,
+      result: { kind: 'deny', status: 401 },
+    });
+    expect(verifyRuntimeCredentialProxyHandleMock).not.toHaveBeenCalled();
+  });
 });
 
 describe('AWS stack proxy SCM request', () => {
@@ -159,7 +227,7 @@ describe('AWS stack proxy SCM request', () => {
       return undefined;
     });
     const reply = await answerStackProxyRequest(env, grant, message, ctx);
-    expect(gitTokenRpcAuthMock).toHaveBeenCalledWith(env, 'cloud-agent', ctx);
+    expect(gitTokenRpcAuthMock).toHaveBeenCalledWith(env, 'redeemGitHubSessionCapability', ctx);
     expect(message.body.base64).toBe('');
     expect(redeemScmCapabilityHeadersMock).toHaveBeenCalledWith(
       {
@@ -316,6 +384,130 @@ describe('AWS stack proxy SCM request', () => {
       type: 'scm_result',
       id: message.id,
       result: { kind: 'deny', status: 502 },
+    });
+  });
+
+  it('clears method-override headers on an unmanaged grant-backed forward', async () => {
+    const env = {
+      SANDBOX_CONTROL: {
+        getByName: () => ({
+          admitAwsScm: async () => ({ ok: true, authority: { type: 'unmanaged' } }),
+        }),
+      },
+    } as unknown as Env;
+    const message = {
+      type: 'scm' as const,
+      id: crypto.randomUUID(),
+      sandboxId: 'sbx_test',
+      allocationId: '11111111-1111-4111-8111-111111111111',
+      method: 'GET',
+      url: 'https://github.com/o/r.git/info/refs',
+      headers: [['authorization', 'Bearer placeholder']] as ['authorization', string][],
+    };
+    expect(await answerStackProxyRequest(env, grant, message)).toEqual({
+      type: 'scm_result',
+      id: message.id,
+      result: {
+        kind: 'forward',
+        headers: [
+          ['authorization', 'Bearer placeholder'],
+          ['x-http-method-override', ''],
+          ['x-http-method', ''],
+          ['x-method-override', ''],
+        ],
+      },
+    });
+  });
+
+  it('clears method-override headers on a public SCM download forward', async () => {
+    const env = {
+      SANDBOX_CONTROL: {
+        getByName: () => ({
+          admitAwsScm: async () => ({
+            ok: true,
+            authority: { type: 'unmanaged', exception: 'public-scm-download' },
+          }),
+        }),
+      },
+    } as unknown as Env;
+    const message = {
+      type: 'scm' as const,
+      id: crypto.randomUUID(),
+      sandboxId: 'sbx_test',
+      allocationId: '11111111-1111-4111-8111-111111111111',
+      method: 'GET',
+      url: 'https://gitlab.com/gitlab-org/cli/-/releases/v1.124.0/downloads/glab.deb',
+      headers: [] as [],
+    };
+    expect(await answerStackProxyRequest(env, grant, message)).toEqual({
+      type: 'scm_result',
+      id: message.id,
+      result: {
+        kind: 'forward',
+        headers: [
+          ['cookie', ''],
+          ['job-token', ''],
+          ['deploy-token', ''],
+          ['x-gitlab-static-object-token', ''],
+          ['x-http-method-override', ''],
+          ['x-http-method', ''],
+          ['x-method-override', ''],
+        ],
+      },
+    });
+  });
+
+  it('clears method-override headers and drops non-empty override values on a managed forward', async () => {
+    gitTokenRpcAuthMock.mockClear();
+    redeemScmCapabilityHeadersMock.mockClear();
+    const env = {
+      SANDBOX_CONTROL: {
+        getByName: () => ({
+          admitAwsScm: async () => ({
+            ok: true,
+            authority: {
+              type: 'managed',
+              provider: 'github',
+              capability: 'repo:read',
+              outboundContainerId: 'container-1',
+            },
+          }),
+        }),
+      },
+      GIT_TOKEN_SERVICE: { fake: true },
+    } as unknown as Env;
+    redeemScmCapabilityHeadersMock.mockResolvedValueOnce({
+      headers: {
+        authorization: 'token real',
+        'x-http-method-override': 'DELETE',
+        'x-http-method': 'PATCH',
+        'x-method-override': 'PUT',
+        'x-custom': 'keep',
+      },
+      removePrivateToken: false,
+    });
+    const message = {
+      type: 'scm' as const,
+      id: crypto.randomUUID(),
+      sandboxId: 'sbx_test',
+      allocationId: '11111111-1111-4111-8111-111111111111',
+      method: 'GET',
+      url: 'https://github.com/o/r.git/info/refs',
+      headers: [] as [],
+    };
+    expect(await answerStackProxyRequest(env, grant, message)).toEqual({
+      type: 'scm_result',
+      id: message.id,
+      result: {
+        kind: 'forward',
+        headers: [
+          ['authorization', 'token real'],
+          ['x-custom', 'keep'],
+          ['x-http-method-override', ''],
+          ['x-http-method', ''],
+          ['x-method-override', ''],
+        ],
+      },
     });
   });
 

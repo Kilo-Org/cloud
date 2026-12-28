@@ -37,8 +37,10 @@ export const getSandboxSelectionOptions = cloudAgentAllocationOffersReadProcedur
     const scopedUserId = ctx.utsAllocationOffersUserId;
     // The scope names one organization; a request for another (or for none) is refused.
     if (
-      scopedUserId !== undefined &&
-      input.kilocodeOrganizationId?.toLowerCase() !== ctx.utsAllocationOffersOrganizationId
+      (scopedUserId !== undefined &&
+        (!ctx.utsAllocationOffersOrganizationId ||
+          input.kilocodeOrganizationId !== ctx.utsAllocationOffersOrganizationId)) ||
+      (ctx.utsReviewOffersOnly && input.capability !== 'review')
     ) {
       throw new TRPCError({
         code: 'FORBIDDEN',
@@ -62,7 +64,6 @@ export const getSandboxSelectionOptions = cloudAgentAllocationOffersReadProcedur
     const owner = { userId, orgId: organizationId };
     const capability = input.capability;
     const capabilitiesPromise = getSandboxSelectionCapabilities(ctx.env, owner, {
-      ...(input.repositoryType ? { repositoryType: input.repositoryType } : {}),
       ...(capability ? { capability } : {}),
       ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
     });
@@ -76,7 +77,6 @@ export const getSandboxSelectionOptions = cloudAgentAllocationOffersReadProcedur
       env: ctx.env,
       ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
       owner,
-      repositoryType,
       ...(repositoryFullName && (repositoryType === 'github' || repositoryType === 'gitlab')
         ? { target: { platform: repositoryType, fullName: repositoryFullName } }
         : {}),

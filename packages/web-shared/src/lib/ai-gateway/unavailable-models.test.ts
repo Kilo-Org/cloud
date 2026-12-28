@@ -40,7 +40,7 @@ describe('unavailable models', () => {
     expect(await isUnavailableModel('apodex/apodex-1.1-mini:free')).toBe(true);
     expect(await isUnavailableModel('apodex/apodex-1.1-mini')).toBe(false);
     expect(await isUnavailableModel(AUTO_SMALL_TARGET_MODELS.free)).toBe(true);
-    expect(await isUnavailableModel(AUTO_SMALL_TARGET_MODELS.paid)).toBe(false);
+    expect(await isUnavailableModel(AUTO_SMALL_TARGET_MODELS.paid[0])).toBe(false);
     expect(await isUnavailableModel('google/gemma-4-31b-it:free')).toBe(true);
     expect(await isUnavailableModel('google/gemma-4-31b-it')).toBe(false);
     expect(await isUnavailableModel('qwen/qwen3.8-27b:free')).toBe(true);
@@ -48,6 +48,15 @@ describe('unavailable models', () => {
     expect(await isUnavailableModel('example/region-restricted')).toBe(true);
     expect(await isUnavailableModel('openai/gpt-oss-20b:free')).toBe(false);
   });
+
+  test.each(['free', 'online', 'nitro', 'free:online'])(
+    'deliberately does not block the :%s variant of a bare unavailable entry',
+    async variant => {
+      const modelId = `example/region-restricted:${variant}`;
+      expect(await isUnavailableModel(modelId)).toBe(false);
+      expect(await isConfiguredUnavailableModel(modelId)).toBe(false);
+    }
+  );
 
   test("excludes Auto Small's internal free fallback from operator-configured unavailable models", async () => {
     expect([...(await getConfiguredUnavailableModelIdSet())]).toEqual([

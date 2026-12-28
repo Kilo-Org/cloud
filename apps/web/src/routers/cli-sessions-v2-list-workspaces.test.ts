@@ -187,8 +187,10 @@ beforeEach(async () => {
     .values({ kilo_user_id: USER_ID, organization_id: ORGANIZATION_ID, role: 'member' });
 });
 
-function sessionCaller(account = user) {
-  return createSessionCaller({ user: account });
+function sessionCaller(account = user, signal?: AbortSignal) {
+  return signal === undefined
+    ? createSessionCaller({ user: account })
+    : createSessionCaller({ user: account }, { signal });
 }
 function settingsCaller(account = user) {
   return createSettingsCaller({ user: account });
@@ -1280,6 +1282,49 @@ describe('cliSessionsV2 workspace read model', () => {
     ).toEqual(['ses_standalone_chat']);
   });
 
+  it('includes the requested session without altering workspace chat pages', async () => {
+    const worktree = worktreeId();
+    const open = makeSession('ses_tab_include_open', worktree);
+    const closed = makeSession('ses_tab_include_closed', worktree);
+    await insertWorkspace([open, closed], {
+      tab_order: [open.session_id],
+      closed_session_ids: [closed.session_id],
+    });
+    await db.insert(cli_sessions_v2).values(
+      makeSession('ses_tab_include_foreign', worktree, {
+        kilo_user_id: OTHER_USER_ID,
+        cloud_agent_session_id: `workspace_${crypto.randomUUID()}`,
+      })
+    );
+    const caller = sessionCaller();
+    const scope = { organizationId: null, worktreeId: worktree };
+    const plain = await caller.workspaceChats({ ...scope, tabState: 'open', limit: 10 });
+    const page = await caller.workspaceChats({
+      ...scope,
+      tabState: 'open',
+      limit: 10,
+      includeSessionId: closed.session_id,
+    });
+    expect(page.chats).toEqual(plain.chats);
+    expect(plain).not.toHaveProperty('includedChat');
+    expect(page.includedChat).toMatchObject({
+      sessionId: closed.session_id,
+      tabClosed: true,
+    });
+    const missing = await caller.workspaceChats({
+      ...scope,
+      tabState: 'open',
+      includeSessionId: 'ses_tab_include_missing',
+    });
+    expect(missing).toHaveProperty('includedChat', null);
+    const foreign = await caller.workspaceChats({
+      ...scope,
+      tabState: 'open',
+      includeSessionId: 'ses_tab_include_foreign',
+    });
+    expect(foreign).toHaveProperty('includedChat', null);
+  });
+
   it('bounds batched summaries and chat page inputs', async () => {
     await expect(
       sessionCaller().workspaceSummaries({
@@ -1313,5 +1358,122 @@ describe('cloudAgentSettings workspace order', () => {
     expect(await getBuiltinAgentSettings(db, USER_ID)).toEqual(overrides);
     await setBuiltinAgentSettings(db, USER_ID, {});
     expect(await settingsCaller().getWorkspaceOrder()).toEqual({ workspaceOrder: 'created' });
+  });
+});
+
+describe('cliSessionsV2 caller cancellation', () => {
+  it('answers an aborted list as CLIENT_CLOSED_REQUEST', async () => {
+    const controller = new AbortController();
+    const abort = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+    controller.abort(abort);
+    const rejection = await sessionCaller(user, controller.signal)
+      .list({ organizationId: null })
+      .catch(error => error);
+    expect(rejection).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
+    expect((rejection as { cause?: unknown }).cause).toBe(abort);
+  });
+
+  it('answers an aborted workspace list before reading workspaces or scheduling work', async () => {
+    const worktree = await insertWorkspace([makeSession('ses_aborted_list', worktreeId())]);
+    await insertPr(worktree, 'open');
+    await db
+      .update(github_branch_pull_requests)
+      .set({ review_decision_pending: true })
+      .where(eq(github_branch_pull_requests.git_url, GIT_URL));
+    const controller = new AbortController();
+    const abort = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+    controller.abort(abort);
+    const rejection = await sessionCaller(user, controller.signal)
+      .listWorkspaces({ organizationId: null })
+      .catch(error => error);
+    expect(rejection).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
+    expect((rejection as { cause?: unknown }).cause).toBe(abort);
+    expect(triggerBatchReviewDecisionFetchIfNeeded).not.toHaveBeenCalled();
+  });
+
+  it('stops an in-flight workspace list when the caller aborts and skips scheduled work', async () => {
+    const worktree = await insertWorkspace([
+      makeSession('ses_aborted_list_midflight', worktreeId()),
+    ]);
+    await insertPr(worktree, 'open');
+    await db
+      .update(github_branch_pull_requests)
+      .set({ review_decision_pending: true })
+      .where(eq(github_branch_pull_requests.git_url, GIT_URL));
+    const controller = new AbortController();
+    const abort = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+    const originalExecute = db.execute.bind(db);
+    const selectSpy = jest.spyOn(db, 'select');
+    let abortedDuringRead = false;
+    let selectsAtAbort = 0;
+    const executeSpy = jest.spyOn(db, 'execute').mockImplementation((async (
+      query: Parameters<typeof db.execute>[0]
+    ) => {
+      const result = await originalExecute(query);
+      if (!abortedDuringRead) {
+        abortedDuringRead = true;
+        selectsAtAbort = selectSpy.mock.calls.length;
+        controller.abort(abort);
+      }
+      return result;
+    }) as typeof db.execute);
+    try {
+      const rejection = await sessionCaller(user, controller.signal)
+        .listWorkspaces({ organizationId: null })
+        .catch(error => error);
+      expect(rejection).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
+      expect((rejection as { cause?: unknown }).cause).toBe(abort);
+      expect(abortedDuringRead).toBe(true);
+      expect(executeSpy).toHaveBeenCalledTimes(1);
+      expect(selectSpy.mock.calls.length).toBe(selectsAtAbort);
+      expect(triggerBatchReviewDecisionFetchIfNeeded).not.toHaveBeenCalled();
+    } finally {
+      selectSpy.mockRestore();
+      executeSpy.mockRestore();
+    }
+  });
+
+  it('stops an in-flight session list when the caller aborts and skips scheduled work', async () => {
+    const prUrl = `${GIT_URL}/pull/11`;
+    await db.insert(cli_sessions_v2).values([
+      makeSession('ses_aborted_session_list_midflight', null, {
+        platform: 'github',
+        pr_url: prUrl,
+        pr_number: 11,
+        pr_link_verified_at: RECENT,
+      }),
+    ]);
+    await db.insert(github_branch_pull_requests).values({
+      git_url: GIT_URL,
+      git_branch: 'feature/one',
+      owned_by_user_id: USER_ID,
+      pr_url: prUrl,
+      pr_number: 11,
+      pr_state: 'open',
+      pr_title: 'Pending list PR',
+      pr_head_sha: 'head-sha',
+      review_decision_pending: true,
+    });
+    const controller = new AbortController();
+    const abort = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+    const originalSelect = db.select.bind(db);
+    const selectSpy = jest.spyOn(db, 'select').mockImplementation(((...args: unknown[]) => {
+      const query = (originalSelect as (...input: unknown[]) => unknown)(...args);
+      queueMicrotask(() => {
+        if (!controller.signal.aborted) controller.abort(abort);
+      });
+      return query;
+    }) as unknown as typeof db.select);
+    try {
+      const rejection = await sessionCaller(user, controller.signal)
+        .list({ organizationId: null, fetchReviewDecision: true })
+        .catch(error => error);
+      expect(rejection).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
+      expect((rejection as { cause?: unknown }).cause).toBe(abort);
+      expect(selectSpy).toHaveBeenCalledTimes(1);
+      expect(triggerBatchReviewDecisionFetchIfNeeded).not.toHaveBeenCalled();
+    } finally {
+      selectSpy.mockRestore();
+    }
   });
 });

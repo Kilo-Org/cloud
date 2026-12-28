@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import type { getSecretUnavailableReason as GetSecretUnavailableReason } from '@kilocode/web-shared/lib/server-secret';
 import type {
   putWebhookEventObject as PutWebhookEventObject,
   webhookEventObjectKey as WebhookEventObjectKey,
@@ -28,9 +29,15 @@ jest.mock('@kilocode/web-shared/lib/r2/create-client-reader', () => ({
 const mockReadServerSecrets = jest.fn(async (names: readonly string[]) =>
   names.map(name => process.env[name] ?? '')
 );
-jest.mock('@kilocode/web-shared/lib/server-secret', () => ({
-  readServerSecrets: (names: readonly string[]) => mockReadServerSecrets(names),
-}));
+jest.mock('@kilocode/web-shared/lib/server-secret', () => {
+  const actual = jest.requireActual<{
+    getSecretUnavailableReason: typeof GetSecretUnavailableReason;
+  }>('@kilocode/web-shared/lib/server-secret');
+  return {
+    getSecretUnavailableReason: actual.getSecretUnavailableReason,
+    readServerSecrets: (names: readonly string[]) => mockReadServerSecrets(names),
+  };
+});
 
 /** Shaped like the secrets client's error, which this module reads structurally. */
 function secretUnavailable(reason: string) {
@@ -165,6 +172,29 @@ describe('webhook events R2 storage', () => {
       mockReadServerSecrets.mockRejectedValueOnce(outage);
 
       await expect(readCredentials()).rejects.toBe(outage);
+    });
+
+    it.each(['missing', 'not_granted'])(
+      'reports a cause-wrapped key STS answers %s for as not configured',
+      async reason => {
+        const wrapped = new Error('wrapped secret read failure', {
+          cause: secretUnavailable(reason),
+        });
+        mockReadServerSecrets.mockRejectedValueOnce(wrapped);
+
+        const result = readCredentials();
+        await expect(result).rejects.toBeInstanceOf(NotConfiguredError);
+        await expect(result).rejects.toMatchObject({ cause: wrapped });
+      }
+    );
+
+    it('rethrows a cause-wrapped STS outage unchanged', async () => {
+      const wrapped = new Error('wrapped secret read failure', {
+        cause: secretUnavailable('unavailable'),
+      });
+      mockReadServerSecrets.mockRejectedValueOnce(wrapped);
+
+      await expect(readCredentials()).rejects.toBe(wrapped);
     });
   });
 

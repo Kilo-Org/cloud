@@ -2,15 +2,25 @@ import 'server-only';
 
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { pool } from '@kilocode/web-shared/lib/drizzle';
+import { isSecretUnavailableError } from '@kilocode/web-shared/lib/server-secret';
 import { getVercelExecutionRegion } from '@kilocode/worker-utils/vercel-execution-region';
-import { CLASSIFICATION_SOURCE_CODES, ROUTING_OUTCOME_CODES } from '@kilocode/usage-contracts';
-import type { RoutingUsageMetadata } from '@kilocode/usage-contracts';
+import { AUTO_ROUTING_CLASSIFIER_MODEL } from '@kilocode/auto-routing-contracts';
+import {
+  CLASSIFICATION_SOURCE_CODES,
+  ROUTING_OUTCOME_CODES,
+  USAGE_WRITER_TELEMETRY,
+} from '@kilocode/usage-contracts';
+import type { RoutingUsageMetadata, UsageWriteSource } from '@kilocode/usage-contracts';
 import type { CoreUsage, UsageMetaData, UsageRecordWriteOutcome } from './processUsage.types';
+import { autoModelTier } from './auto-model';
 import { routingLookupFields } from './routing-usage-lookups';
 
+type UsageRecordEntrypoint =
+  (typeof USAGE_WRITER_TELEMETRY.entrypoints)[keyof typeof USAGE_WRITER_TELEMETRY.entrypoints];
+
 export type UsageRecordObservationContext = {
-  entrypoint: 'gateway' | 'writer_endpoint' | 'unknown';
-  writer_caller: 'queue' | 'region_handoff' | 'unknown';
+  entrypoint: UsageRecordEntrypoint;
+  writer_caller: UsageWriteSource | 'unknown';
 };
 
 function completionSuccessSampleRate(): number {
@@ -48,15 +58,10 @@ const rankingFields = [
 function routingFieldCoverage(model: CoreUsage['model'], metadata: RoutingCoverageMetadata) {
   const { auto_model, routing_outcome, classification_source, model_switched, switch_reason } =
     metadata;
-  const tier =
-    auto_model === 'kilo-auto/frontier'
-      ? 'frontier'
-      : auto_model === 'kilo-auto/efficient' || auto_model === 'kilo-auto/balanced'
-        ? 'efficient'
-        : null;
+  const tier = autoModelTier(auto_model);
   if (
     tier === null ||
-    model === 'auto-routing/classifier' ||
+    model === AUTO_ROUTING_CLASSIFIER_MODEL ||
     routing_outcome === ROUTING_OUTCOME_CODES.unavailable
   )
     return {};
@@ -140,31 +145,43 @@ function routingFieldCoverage(model: CoreUsage['model'], metadata: RoutingCovera
 export async function observeUsageRecordCompletion(
   usage: Pick<CoreUsage, 'id' | 'created_at' | 'model'>,
   write: () => Promise<UsageRecordWriteOutcome | null>,
-  context: UsageRecordObservationContext = { entrypoint: 'unknown', writer_caller: 'unknown' },
+  context: UsageRecordObservationContext = {
+    entrypoint: USAGE_WRITER_TELEMETRY.entrypoints.unknown,
+    writer_caller: 'unknown',
+  },
   metadata?: RoutingCoverageMetadata
 ): Promise<UsageRecordWriteOutcome | null> {
   const startedAt = performance.now();
-  let outcome: 'recorded' | 'duplicate' | 'not_recorded' | 'error' = 'error';
+  let outcome: 'recorded' | 'duplicate' | 'not_recorded' | 'error' =
+    USAGE_WRITER_TELEMETRY.outcomes.error;
   try {
     const result = await write();
-    outcome = result ? (result.wasRedelivery ? 'duplicate' : 'recorded') : 'not_recorded';
+    outcome = result
+      ? result.wasRedelivery
+        ? USAGE_WRITER_TELEMETRY.outcomes.duplicate
+        : USAGE_WRITER_TELEMETRY.outcomes.recorded
+      : USAGE_WRITER_TELEMETRY.outcomes.notRecorded;
     return result;
   } finally {
     // Observability must not turn a completed write into a retry or replace its exception.
     try {
-      const level = outcome === 'recorded' || outcome === 'duplicate' ? 'info' : 'warn';
+      const level =
+        outcome === USAGE_WRITER_TELEMETRY.outcomes.recorded ||
+        outcome === USAGE_WRITER_TELEMETRY.outcomes.duplicate
+          ? 'info'
+          : 'warn';
       const sampleRate = level === 'info' ? completionSuccessSampleRate() : 1;
       if (sampleRate === 1 || Math.random() < sampleRate) {
         const createdAt = Date.parse(usage.created_at);
         console[level](
           JSON.stringify({
             level,
-            event: 'usage_record_completion',
-            sample_rate: sampleRate,
+            [USAGE_WRITER_TELEMETRY.fields.event]: USAGE_WRITER_TELEMETRY.events.completion,
+            [USAGE_WRITER_TELEMETRY.fields.sampleRate]: sampleRate,
             usage_id: usage.id,
-            outcome,
-            entrypoint: context.entrypoint,
-            writer_caller: context.writer_caller,
+            [USAGE_WRITER_TELEMETRY.fields.outcome]: outcome,
+            [USAGE_WRITER_TELEMETRY.fields.entrypoint]: context.entrypoint,
+            [USAGE_WRITER_TELEMETRY.fields.writerCaller]: context.writer_caller,
             duration_ms: Math.round(performance.now() - startedAt),
             ...(Number.isFinite(createdAt)
               ? { event_age_ms: Math.max(0, Date.now() - createdAt) }
@@ -260,7 +277,7 @@ function eventLoopLagMs() {
 
 export type UsageRecordTiming = {
   usageId: string;
-  outcome: 'recorded' | 'duplicate' | 'not_recorded';
+  outcome: 'recorded' | 'duplicate' | 'not_recorded' | 'unavailable';
   totalMs: number;
   phases: UsageRecordPhase[];
   poolBefore: PoolGauges;
@@ -337,6 +354,60 @@ function stringOrNull(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
+const DATABASE_UNAVAILABLE_CODES: Record<string, true> = {
+  // PostgreSQL connection exception class (`08xxx`) is matched by prefix below.
+  // Server shutdown, cannot-connect-now, and connection-limit failures.
+  '57P01': true,
+  '57P02': true,
+  '57P03': true,
+  '57P04': true,
+  '57P05': true,
+  '57P06': true,
+  '53300': true,
+  '53400': true,
+  // Node network errors surfaced through `pg`.
+  ECONNREFUSED: true,
+  ECONNRESET: true,
+  ECONNABORTED: true,
+  EPIPE: true,
+  ETIMEDOUT: true,
+  ENOTFOUND: true,
+  EAI_AGAIN: true,
+  EHOSTUNREACH: true,
+  ENETUNREACH: true,
+};
+
+const DATABASE_UNAVAILABLE_MESSAGE =
+  /timeout exceeded when trying to connect|connection terminated unexpectedly|connection terminated due to connection timeout/i;
+
+/**
+ * Whether a usage write failed because a required dependency (STS for the database
+ * URL, or the PostgreSQL connection itself) is unavailable. Such a failure is not
+ * resolvable by an immediate in-handler retry; the HTTP writer reports it as a
+ * retryable 503 so the queue applies backoff instead of burning retry budget.
+ */
+export function isDependencyUnavailableError(error: unknown): boolean {
+  if (isSecretUnavailableError(error)) return true;
+  let current: unknown = error;
+  for (let depth = 0; depth < 8 && current instanceof Error; depth++) {
+    const candidate = current as Error & { code?: unknown };
+    if (
+      typeof candidate.code === 'string' &&
+      (candidate.code.startsWith('08') || DATABASE_UNAVAILABLE_CODES[candidate.code] === true)
+    ) {
+      return true;
+    }
+    // Drizzle wraps driver failures in `Failed query: <SQL>\nparams: <values>`, whose
+    // message includes user-controlled prompt and parameter text. Only the cause or
+    // another non-wrapper error may match on message.
+    const isDrizzleWrapper =
+      candidate.name === 'DrizzleQueryError' || candidate.message.startsWith('Failed query:');
+    if (!isDrizzleWrapper && DATABASE_UNAVAILABLE_MESSAGE.test(candidate.message)) return true;
+    current = candidate.cause;
+  }
+  return false;
+}
+
 export function describeDatabaseError(error: unknown): DatabaseErrorDescription {
   // drizzle wraps the driver error, so the fields we want sit on `cause`. Walk a
   // bounded chain rather than assuming a fixed depth.
@@ -401,10 +472,15 @@ export function stackFramesUnderHeader(error: unknown, header: string): string {
 const UNIQUE_VIOLATION = '23505';
 
 /**
- * Tables keyed by the per-delivery usage id. A collision on either means this
- * record is colliding with itself.
+ * Tables keyed by the per-delivery usage id. The v2 key also includes the fixed
+ * timestamp, and PostgreSQL usually reports the leaf that rejected the insert.
  */
-const USAGE_IDENTITY_TABLES = new Set(['microdollar_usage', 'microdollar_usage_metadata']);
+const USAGE_IDENTITY_TABLES = new Set([
+  'microdollar_usage',
+  'microdollar_usage_metadata',
+  'microdollar_usage_v2',
+]);
+const USAGE_V2_LEAF = /^microdollar_usage_v2_\d{4}_\d{2}$/;
 
 /**
  * `microdollar_usage`'s primary key predates the current naming convention, so it
@@ -415,24 +491,23 @@ const USAGE_IDENTITY_TABLES = new Set(['microdollar_usage', 'microdollar_usage_m
 const USAGE_PRIMARY_KEY_CONSTRAINTS = new Set([
   'PK_a71b90d910e7882358c3defe8e2',
   'microdollar_usage_metadata_pkey',
+  'microdollar_usage_v2_id_created_at_pk',
 ]);
 
 /**
- * True when the failure is this exact usage row colliding with itself.
- *
- * Retrying is futile: `id` is fixed for the delivery, so every attempt collides
- * again, and each one rebuilds and re-logs the same ~30KB statement. The caller
- * should stop and recover the committed row's identity instead.
- *
- * Deliberately narrower than "any unique violation". A collision on one of the
- * twelve deduplicated lookup tables IS worth retrying — two concurrent writes can
- * both pass the `WHERE NOT EXISTS` guard for a new value, and on the retry the
- * value exists and the insert is skipped. That is the race the retry loop was
- * built for, and it must keep working.
+ * Only an identity conflict warrants recovering an existing usage row. Retrying the
+ * same ID would collide again. A lookup-table conflict does not prove a prior debit.
  */
 export function isUsageRowConflict(error: unknown): boolean {
   const described = describeDatabaseError(error);
   if (described.code !== UNIQUE_VIOLATION) return false;
-  if (described.table !== null) return USAGE_IDENTITY_TABLES.has(described.table);
-  return described.constraint !== null && USAGE_PRIMARY_KEY_CONSTRAINTS.has(described.constraint);
+  if (described.table !== null) {
+    return USAGE_IDENTITY_TABLES.has(described.table) || USAGE_V2_LEAF.test(described.table);
+  }
+  const { constraint } = described;
+  return (
+    constraint !== null &&
+    (USAGE_PRIMARY_KEY_CONSTRAINTS.has(constraint) ||
+      (constraint.endsWith('_pkey') && USAGE_V2_LEAF.test(constraint.slice(0, -5))))
+  );
 }

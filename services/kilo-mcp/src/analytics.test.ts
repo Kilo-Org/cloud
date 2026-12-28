@@ -683,6 +683,139 @@ describe('createMcpAnalytics transport and gating', () => {
   });
 });
 
+describe('createMcpAnalytics delivery failure attribution', () => {
+  function failureLines(lines: string[]): string[] {
+    return lines.filter(line => line.startsWith('[kilo-mcp] analytics delivery_failed '));
+  }
+
+  function parseFailureLine(line: string): Record<string, unknown> {
+    return JSON.parse(line.slice('[kilo-mcp] analytics delivery_failed '.length)) as Record<
+      string,
+      unknown
+    >;
+  }
+
+  async function emitOnce(
+    fetchImpl: typeof fetch,
+    log: (line: string) => void
+  ): Promise<{ promises: Promise<unknown>[]; log: ReturnType<typeof vi.fn> }> {
+    const { ctx, promises } = makeCtx();
+    const logSpy = vi.fn(log);
+    const analytics = createMcpAnalytics({
+      env: { NEXT_PUBLIC_POSTHOG_KEY: API_KEY },
+      ctx,
+      fetchImpl,
+      log: logSpy,
+    });
+    analytics.toolCalled({
+      identity,
+      tool: 'search',
+      success: true,
+      errorClass: 'none',
+      latencyMs: 1,
+    });
+    await Promise.all(promises);
+    return { promises, log: logSpy };
+  }
+
+  it('logs a bounded http_error line with the status on non-2xx responses', async () => {
+    const rawBody = 'SENTINEL-RESPONSE-BODY-9f';
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValue(new Response(rawBody, { status: 503 })) as unknown as typeof fetch;
+    const { promises, log } = await emitOnce(fetchImpl, () => {});
+    expect(promises).toHaveLength(1);
+
+    const lines = log.mock.calls.map(call => String(call[0]));
+    const failures = failureLines(lines);
+    expect(failures).toHaveLength(1);
+    expect(parseFailureLine(failures[0] ?? '')).toEqual({
+      event: 'kilo_mcp_tool_called',
+      reason: 'http_error',
+      status: 503,
+    });
+    const failure = failures[0] ?? '';
+    expect(failure).not.toContain(API_KEY);
+    expect(failure).not.toContain(rawBody);
+    expect(failure).not.toContain(identity.kiloUserId);
+    expect(failure).not.toContain('SENTINEL');
+  });
+
+  it('logs a timeout reason for TimeoutError aborts without raw message text', async () => {
+    const rawMessage = 'SENTINEL-TIMEOUT-RAW-9f';
+    const fetchImpl = vi
+      .fn()
+      .mockRejectedValue(new DOMException(rawMessage, 'TimeoutError')) as unknown as typeof fetch;
+    const { log } = await emitOnce(fetchImpl, () => {});
+
+    const failures = failureLines(log.mock.calls.map(call => String(call[0])));
+    expect(failures).toHaveLength(1);
+    expect(parseFailureLine(failures[0] ?? '')).toEqual({
+      event: 'kilo_mcp_tool_called',
+      reason: 'timeout',
+    });
+    expect(failures[0]).not.toContain(rawMessage);
+    expect(failures[0]).not.toContain(API_KEY);
+  });
+
+  it('logs a network_error reason for transport rejections without raw message text', async () => {
+    const rawMessage = `SENTINEL-REJECTION-RAW-9f ${API_KEY}`;
+    const fetchImpl = vi.fn().mockRejectedValue(new Error(rawMessage)) as unknown as typeof fetch;
+    const { log } = await emitOnce(fetchImpl, () => {});
+
+    const failures = failureLines(log.mock.calls.map(call => String(call[0])));
+    expect(failures).toHaveLength(1);
+    expect(parseFailureLine(failures[0] ?? '')).toEqual({
+      event: 'kilo_mcp_tool_called',
+      reason: 'network_error',
+    });
+    expect(failures[0]).not.toContain('SENTINEL');
+    expect(failures[0]).not.toContain(API_KEY);
+  });
+
+  it('emits no delivery_failed line for a successful 2xx capture', async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValue(new Response('{}', { status: 200 })) as unknown as typeof fetch;
+    const { log } = await emitOnce(fetchImpl, () => {});
+
+    const lines = log.mock.calls.map(call => String(call[0]));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^\[kilo-mcp\] analytics kilo_mcp_tool_called /);
+    expect(failureLines(lines)).toEqual([]);
+  });
+
+  it('survives a throwing log sink on delivery failure and still resolves', async () => {
+    const { ctx, promises } = makeCtx();
+    const rejectingFetch = vi
+      .fn()
+      .mockRejectedValue(new Error('rejected')) as unknown as typeof fetch;
+    const log = vi.fn((line: string) => {
+      if (line.startsWith('[kilo-mcp] analytics delivery_failed ')) {
+        throw new Error('log sink failed');
+      }
+    });
+    const analytics = createMcpAnalytics({
+      env: { NEXT_PUBLIC_POSTHOG_KEY: API_KEY },
+      ctx,
+      fetchImpl: rejectingFetch,
+      log,
+    });
+
+    expect(() =>
+      analytics.toolCalled({
+        identity,
+        tool: 'search',
+        success: true,
+        errorClass: 'none',
+        latencyMs: 1,
+      })
+    ).not.toThrow();
+    expect(promises).toHaveLength(1);
+    await expect(promises[0]).resolves.toBeUndefined();
+  });
+});
+
 describe('diagnostic helpers: hashSessionId and extractSchemaLocationsFromError', () => {
   it('hashes non-empty session ids into a stable 16-hex string and drops blank inputs', async () => {
     expect(await hashSessionId(undefined)).toBeUndefined();

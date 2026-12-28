@@ -4,12 +4,16 @@ import { z } from 'zod';
 import { UTS_RECOVERY_CLEAR_SCOPE } from '@kilocode/uts-contracts';
 import {
   kilocode_users,
+  uts_web_authority_intents,
   uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { assertPrivilegedPermission } from '@/lib/admin/require-privileged-actor';
 import { mintOperatorBrowserToken, utsRefusalCode } from '@/lib/admin/operator-browser-token';
-import { UTS_RECOVERY_OPERATION_CONFLICT_MESSAGE } from '@/lib/admin/uts-recovery-messages';
+import {
+  UTS_RECOVERY_CLEAR_REASON_MAX,
+  UTS_RECOVERY_OPERATION_CONFLICT_MESSAGE,
+} from '@/lib/admin/uts-recovery-messages';
 import {
   addAdminAuditMetadata,
   inputFieldTarget,
@@ -71,11 +75,14 @@ function refusalError(error: string, httpStatus: number): TRPCError {
 
 /**
  * The Web-side preconditions of one clear and the authority version they authorize, read in one
- * repeatable-read snapshot: an account the Web blocks or is deleting, a mirror that is
- * hold-enrolled, deleted or holding an unconfirmed mailbox move, and an in-flight credential
- * removal each make the clear wrong — the removal, and an in-flight `email` write, would recreate
- * `credential_recovery_required` right after the cleanup. Reading the version in the same snapshot
- * guarantees `p_source_version` names the exact state that passed the checks.
+ * repeatable-read snapshot: an account the Web blocks or is deleting, a mirror that is deleted or
+ * holding an unconfirmed mailbox move, and an in-flight credential removal each make the clear
+ * wrong — the removal, and an in-flight `email` write, would recreate
+ * `credential_recovery_required` right after the cleanup. A hold-enrolled mirror is allowed when
+ * it has no intent row (a lost commit response or a held effect that quarantined and committed
+ * cleanly) or while its committed recovery-required intent is what the clear repairs. Reading the
+ * version in the same snapshot guarantees `p_source_version` names the exact state that passed
+ * the checks.
  */
 async function readRecoveryPreconditions(tx: DrizzleTransaction, userId: string): Promise<number> {
   const [user] = await tx
@@ -111,9 +118,23 @@ async function readRecoveryPreconditions(tx: DrizzleTransaction, userId: string)
         eq(uts_web_authority_versions.subject, userId)
       )
     );
+  const [holdIntent] =
+    authority?.holdRequired && !authority.deleted && !authority.mailboxUnconfirmed
+      ? await tx
+          .select({
+            phase: uts_web_authority_intents.phase,
+            recoveryRequired: uts_web_authority_intents.recovery_required,
+          })
+          .from(uts_web_authority_intents)
+          .where(eq(uts_web_authority_intents.subject, userId))
+      : [];
+  const committedRecoveryIntent =
+    holdIntent?.phase === 'committed' && holdIntent.recoveryRequired === true;
   if (
     authority !== undefined &&
-    (authority.holdRequired || authority.deleted || authority.mailboxUnconfirmed)
+    ((authority.holdRequired && holdIntent !== undefined && !committedRecoveryIntent) ||
+      authority.deleted ||
+      authority.mailboxUnconfirmed)
   ) {
     throw new TRPCError({
       code: 'PRECONDITION_FAILED',
@@ -173,7 +194,7 @@ export const adminUtsRecoveryRouter = createTRPCRouter({
     .input(
       z.strictObject({
         userId: z.string().min(1).max(200),
-        reason: z.string().trim().min(1).max(500),
+        reason: z.string().trim().min(1).max(UTS_RECOVERY_CLEAR_REASON_MAX),
         /** The receipt key: a caller retry passes the same id so UTS replays instead of clearing twice. */
         operationId: z.uuid(),
       })
@@ -187,6 +208,10 @@ export const adminUtsRecoveryRouter = createTRPCRouter({
       );
       const staffAccessToken = await mintOperatorBrowserToken(ctx, {
         scope: UTS_RECOVERY_CLEAR_SCOPE,
+        recoveryClear: {
+          subject: input.userId,
+          operation_id: input.operationId,
+        },
         unavailable: recoveryUnavailable,
       });
       const result = await utsCredentialRecoveryOperator.clearCredentialRecovery({

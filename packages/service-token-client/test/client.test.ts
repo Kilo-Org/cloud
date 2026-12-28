@@ -239,6 +239,38 @@ describe('first use', () => {
 });
 
 describe('renewal', () => {
+  it.each([
+    [90, 55_000],
+    [300, 240_000],
+    [36, 3_000],
+  ])('renews a %is token in the background at %ims', async (lifetime, due) => {
+    const { transport } = scripted(issueAll(lifetime));
+    const tokens = createServiceTokens(transport, {
+      attemptTimeoutMs: ATTEMPT_TIMEOUT_MS,
+      batchWindowMs: 0,
+      minRenewalLeadMs: 5_000,
+    });
+    const waitUntil = vi.fn();
+    expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#1');
+    vi.setSystemTime(START + due - 1);
+    expect(await tokens.get(WEB, { waitUntil })).toBe('web:sts.canary#1');
+    expect(waitUntil).not.toHaveBeenCalled();
+    vi.setSystemTime(START + due);
+    expect(await tokens.get(WEB, { waitUntil })).toBe('web:sts.canary#1');
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await tokens.get(WEB)).toBe('web:sts.canary#2');
+  });
+
+  it.each([-1, Infinity, NaN])('rejects invalid renewal lead %s', minRenewalLeadMs => {
+    expect(() =>
+      createServiceTokens(scripted(issueAll()).transport, {
+        attemptTimeoutMs: ATTEMPT_TIMEOUT_MS,
+        minRenewalLeadMs,
+      })
+    ).toThrow(RangeError);
+  });
+
   it('renews at 80 % of the lifetime in the background, serving the held token meanwhile', async () => {
     const { transport } = scripted(issueAll());
     const tokens = client(transport);

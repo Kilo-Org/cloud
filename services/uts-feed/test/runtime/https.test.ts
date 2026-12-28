@@ -4,6 +4,8 @@ import {
   encodeBase64Url,
   feedKid,
   feedListHash,
+  UTS_FEED_HEAD_AGE_HEADER,
+  UTS_FEED_HEAD_MAX_SERVED_AGE_MS,
   UTS_FEED_HTTPS_WORKLOADS,
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
   UtsBootstrapWireSchema,
@@ -15,8 +17,8 @@ import { handleRequest } from '../../src/http';
 import { FEED_HTTPS_OFF_RETRY_SECONDS, resetFeedVerifier } from '../../src/https-auth';
 import { resetIsolate } from '../../src/jwks';
 import { FeedReader } from '../../src/reader';
-import { FEED_HEAD_MAX_SERVED_AGE_MS, feedCacheKey, resetFeedFailures } from '../../src/revocation';
-import { TEST_STS_ISSUER, serveStsKeySet, stsToken } from './sts';
+import { feedCacheKey, resetFeedFailures } from '../../src/revocation';
+import { TEST_STS_ISSUER, newStsSigner, serveStsKeySet, stsToken } from './sts';
 
 /** The HTTPS feed's STS issuer, the caller check and the conditional answers. */
 
@@ -117,6 +119,48 @@ const bearer = async (options: Parameters<typeof stsToken>[0] = {}) => ({
 });
 const pathOf = (path: (typeof PATHS)[number]) =>
   path === '/revocation/list/' ? `${path}${listHash}` : path;
+
+/** Reads a Wrangler rate-limit binding from the test pool, failing if the config omits it. */
+function poolRateLimiter(name: 'HTTPS_FEED_LIMITER' | 'HTTPS_FEED_UPSTREAM_LIMITER'): RateLimit {
+  const binding = (poolEnv as Partial<Record<typeof name, RateLimit>>)[name];
+  if (binding === undefined) throw new Error(`missing ${name} rate-limit binding`);
+  return binding;
+}
+
+/**
+ * Models one allowance per key. The first call for each key still reaches `binding`, confirming
+ * the Wrangler binding accepts the keys the Worker produces; later calls use the local count so a
+ * request crossing the binding's wall-clock-aligned window boundary stays deterministic.
+ */
+function onePerKey(binding?: RateLimit) {
+  const charged = new Map<string, number>();
+  return vi.fn(async ({ key }: { key: string }) => {
+    const count = (charged.get(key) ?? 0) + 1;
+    charged.set(key, count);
+    if (count === 1 && binding !== undefined) return await binding.limit({ key });
+    return { success: count <= 1 };
+  });
+}
+
+/**
+ * Confirms a configured test binding admits one call for a fresh key and refuses the next within
+ * the same aligned period. A pair that straddles a period boundary retries with a fresh key, so
+ * the check does not depend on when the suite starts.
+ */
+async function expectBindingLimits(binding: RateLimit, prefix: string): Promise<void> {
+  const periodMs = 10_000;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const key = `${prefix}:probe:${attempt}`;
+    const before = Math.floor(Date.now() / periodMs);
+    const first = await binding.limit({ key });
+    const second = await binding.limit({ key });
+    if (Math.floor(Date.now() / periodMs) !== before) continue;
+    expect(first.success).toBe(true);
+    expect(second.success).toBe(false);
+    return;
+  }
+  throw new Error(`rate-limit period rolled over during ${prefix} probe`);
+}
 
 function makeHead(issuedAt: number, listHash: string): string {
   const encoder = new TextEncoder();
@@ -327,7 +371,7 @@ describe('the caller check', () => {
       const bootstrap = await get('/revocation/bootstrap', env, headers);
       expect(bootstrap.status).toBe(200);
       expect(bootstrap.headers.get('Cache-Control')).toBe('no-store');
-      expect(Number(bootstrap.headers.get('Kilo-Feed-Head-Age'))).toBeGreaterThanOrEqual(3);
+      expect(Number(bootstrap.headers.get(UTS_FEED_HEAD_AGE_HEADER))).toBeGreaterThanOrEqual(3);
       const body: unknown = await bootstrap.json();
       // The body keeps the strict shape every reader release parses; the incomplete signers
       // travel only in the response header.
@@ -364,6 +408,51 @@ describe('the caller check', () => {
     // Warm: the bootstrap head asked for no list, and the held list answered with no list call.
     expect(reads.headOptions).toEqual([undefined]);
     expect(reads.calls).toEqual(['list 0', 'head 0']);
+  });
+});
+
+describe('verifier cache isolation', () => {
+  it('keeps unknown-kid HTTPS traffic from blocking FeedReader RPC auth after an STS key rotation', async () => {
+    const sts = await serveStsKeySet();
+    const reads = feedReads();
+    const env = envOf({}, reads.binding);
+    const webHeaders = await bearer({ workload: 'web' });
+    expect((await get('/revocation/head', env, webHeaders)).status).toBe(200);
+
+    const readerCall = async (token: string) => {
+      const ctx = Object.assign(createExecutionContext(), { props: { caller: 'session-sync' } });
+      const reader = new FeedReader(ctx, env);
+      const result = await reader.head(undefined, token);
+      await waitOnExecutionContext(ctx);
+      return result;
+    };
+    const initialReaderToken = await stsToken({ workload: 'session-sync' });
+    expect(await readerCall(initialReaderToken)).toEqual({ status: 'ok', head });
+
+    // Unauthenticated HTTPS traffic with an unknown kid refreshes the STS set while STS is
+    // healthy, spending that surface's 5-minute unknown-kid cooldown.
+    const bogus = await newStsSigner();
+    const attack = await get('/revocation/head', env, {
+      Authorization: `Bearer ${await stsToken({ workload: 'web', signer: bogus })}`,
+    });
+    expect(attack.status).toBe(401);
+    const fetchedAfterAttack = sts.fetched.length;
+    expect(fetchedAfterAttack).toBeGreaterThanOrEqual(3);
+
+    // STS rotates keys while the HTTPS verifier is still in its unknown-kid cooldown: HTTPS
+    // traffic with the rotated key is refused without another STS fetch, while internal
+    // FeedReader RPC auth has its own cache and fetches the rotated set.
+    const rotated = await newStsSigner();
+    sts.setKeys([rotated.jwk]);
+    const blocked = await get('/revocation/head', env, {
+      Authorization: `Bearer ${await stsToken({ workload: 'web', signer: rotated })}`,
+    });
+    expect(blocked.status).toBe(401);
+    expect(sts.fetched).toHaveLength(fetchedAfterAttack);
+
+    const rotatedReaderToken = await stsToken({ workload: 'session-sync', signer: rotated });
+    expect(await readerCall(rotatedReaderToken)).toEqual({ status: 'ok', head });
+    expect(sts.fetched).toHaveLength(fetchedAfterAttack + 1);
   });
 });
 
@@ -431,6 +520,11 @@ describe('the production feed as deployed', () => {
     );
     const ctx = Object.assign(createExecutionContext(), { props: { caller: 'session-sync' } });
     const reader = new FeedReader(ctx, { ...env, UTS_FEED_READS: reads.binding });
+    const readerToken = await stsToken({
+      workload: 'session-sync',
+      issuer,
+      environment: 'production',
+    });
     try {
       await vi.waitFor(() => {
         // 64 pre-auth ingress checks + 64 post-auth per-workload checks.
@@ -438,7 +532,7 @@ describe('the production feed as deployed', () => {
         expect(limit.mock.calls.filter(([arg]) => arg.key === 'ai-gateway')).toHaveLength(64);
         expect(reads.calls).toContain('head 0');
       });
-      expect(await reader.head()).toEqual({ status: 'ok', head });
+      expect(await reader.head(undefined, readerToken)).toEqual({ status: 'ok', head });
       await waitOnExecutionContext(ctx);
       headGate.resolve();
       await vi.waitFor(() => expect(reads.calls).toContain('list 0'));
@@ -495,7 +589,7 @@ describe('the production feed as deployed', () => {
 
   it('refills a retained HTTPS head when it crosses the freshness limit', async () => {
     await serveStsKeySet();
-    const lastFreshMs = issuedAt * 1000 + FEED_HEAD_MAX_SERVED_AGE_MS;
+    const lastFreshMs = issuedAt * 1000 + UTS_FEED_HEAD_MAX_SERVED_AGE_MS;
     const clock = vi.spyOn(Date, 'now').mockReturnValue(lastFreshMs);
     const reads = feedReads();
     const env = envOf({}, reads.binding);
@@ -514,12 +608,16 @@ describe('the production feed as deployed', () => {
     expect(reads.calls).toEqual(['head 0', 'head 0']);
   });
 
+  it('enforces both configured rate-limit bindings on a second call for the same key', async () => {
+    await expectBindingLimits(poolRateLimiter('HTTPS_FEED_LIMITER'), 'feed');
+    await expectBindingLimits(poolRateLimiter('HTTPS_FEED_UPSTREAM_LIMITER'), 'upstream');
+  });
+
   it('shares one HTTPS allowance across routes without limiting the Session Sync RPC reader', async () => {
     const issuer = STS_ISSUERS.production;
     await serveStsKeySet({ issuer });
     const reads = feedReads();
-    const { HTTPS_FEED_LIMITER } = poolEnv as { HTTPS_FEED_LIMITER: RateLimit };
-    const limit = vi.fn((input: { key: string }) => HTTPS_FEED_LIMITER.limit(input));
+    const limit = onePerKey(poolRateLimiter('HTTPS_FEED_LIMITER'));
     const env = envOf(
       { UTS_ENVIRONMENT: 'production', STS_URL: issuer, HTTPS_FEED_LIMITER: { limit } },
       reads.binding
@@ -558,7 +656,8 @@ describe('the production feed as deployed', () => {
 
     const ctx = Object.assign(createExecutionContext(), { props: { caller: 'session-sync' } });
     const reader = new FeedReader(ctx, env);
-    expect(await reader.head()).toEqual({ status: 'ok', head });
+    const readerToken = await stsToken({ ...options, workload: 'session-sync' });
+    expect(await reader.head(undefined, readerToken)).toEqual({ status: 'ok', head });
     await waitOnExecutionContext(ctx);
     expect(reads.calls).toEqual(['list 0', 'list 1', 'head 0']);
     expect(limit.mock.calls.filter(([arg]) => !arg.key.startsWith('preauth:'))).toHaveLength(4);
@@ -568,8 +667,7 @@ describe('the production feed as deployed', () => {
     const issuer = STS_ISSUERS.production;
     await serveStsKeySet({ issuer });
     const reads = feedReads();
-    const { HTTPS_FEED_UPSTREAM_LIMITER } = poolEnv as { HTTPS_FEED_UPSTREAM_LIMITER: RateLimit };
-    const limit = vi.fn((input: { key: string }) => HTTPS_FEED_UPSTREAM_LIMITER.limit(input));
+    const limit = onePerKey(poolRateLimiter('HTTPS_FEED_UPSTREAM_LIMITER'));
     const env = envOf(
       {
         UTS_ENVIRONMENT: 'production',
@@ -597,7 +695,12 @@ describe('the production feed as deployed', () => {
     expect(reads.calls).toEqual(['head 0', 'list 0', 'list 1']);
 
     const ctx = Object.assign(createExecutionContext(), { props: { caller: 'session-sync' } });
-    expect(await new FeedReader(ctx, env).list(listHash)).toEqual({
+    const readerToken = await stsToken({
+      issuer,
+      environment: 'production',
+      workload: 'session-sync',
+    });
+    expect(await new FeedReader(ctx, env).list(listHash, readerToken)).toEqual({
       status: 'ok',
       list: new TextEncoder().encode(LIST),
     });
@@ -610,12 +713,9 @@ describe('the production feed as deployed', () => {
     const issuer = STS_ISSUERS.production;
     await serveStsKeySet({ issuer });
     const reads = feedReads();
-    // One fill per key, as the production limiter allows a burst per key.
-    const charged = new Map<string, number>();
-    const limit = vi.fn(async ({ key }: { key: string }) => {
-      charged.set(key, (charged.get(key) ?? 0) + 1);
-      return { success: (charged.get(key) ?? 0) <= 1 };
-    });
+    // Model one fill per key; production's 40-fill allowance is lowered to one here so a second
+    // miss in a bucket is refused.
+    const limit = onePerKey();
     const env = envOf(
       {
         UTS_ENVIRONMENT: 'production',
@@ -632,12 +732,12 @@ describe('the production feed as deployed', () => {
     }
     const gateway = await bearer({ ...options, workload: 'ai-gateway' });
     expect((await get('/revocation/head', env, gateway)).status).toBe(200);
-    expect(charged).toEqual(
-      new Map([
-        ['web:list', 3],
-        ['ai-gateway:head', 1],
-      ])
-    );
+    expect(limit.mock.calls).toEqual([
+      [{ key: 'web:list' }],
+      [{ key: 'web:list' }],
+      [{ key: 'web:list' }],
+      [{ key: 'ai-gateway:head' }],
+    ]);
   });
 
   it('fails closed on missing or failed production cache-fill admission', async () => {
@@ -715,7 +815,7 @@ describe('conditional answers', () => {
     expect(first.headers.get('ETag')).toBe(etag);
     expect(first.headers.get('Cache-Control')).toBe('private, no-cache');
     expect(first.headers.get('Content-Type')).toBe('application/jwt');
-    expect(Number(first.headers.get('Kilo-Feed-Head-Age'))).toBeGreaterThanOrEqual(3);
+    expect(Number(first.headers.get(UTS_FEED_HEAD_AGE_HEADER))).toBeGreaterThanOrEqual(3);
     for (const condition of [etag, `"${issuedAt}-${listHash}"`, `"other", ${etag}`, '*']) {
       const again = await get('/revocation/head', env, { ...headers, 'If-None-Match': condition });
       expect(again.status, condition).toBe(304);

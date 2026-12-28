@@ -161,11 +161,22 @@ function manualConfig(outputMode: 'provider' | 'kilo') {
 
 const githubIntegration = {
   id: 'int-1',
+  platform: 'github',
   platform_installation_id: 'inst-1',
   github_app_type: 'standard',
   metadata: null,
   owned_by_user_id: 'user-1',
   owned_by_organization_id: null,
+  integration_status: 'active',
+  suspended_at: null,
+  auth_invalid_at: null,
+  github_disconnected_at: null,
+};
+
+const gitlabIntegration = {
+  ...githubIntegration,
+  platform: 'gitlab',
+  platform_installation_id: null,
 };
 
 beforeEach(() => {
@@ -210,7 +221,9 @@ describe('reapStaleCodeReviews', () => {
       'repo',
       555,
       expect.objectContaining({ status: 'completed', conclusion: 'timed_out' }),
-      'standard'
+      'standard',
+      'int-1',
+      'workflow'
     );
     expect(summary).toMatchObject({ terminalized: 1, checksClosed: 1, providerFailures: 0 });
   });
@@ -227,6 +240,7 @@ describe('reapStaleCodeReviews', () => {
   });
 
   it('cancels the commit status for a GitLab review', async () => {
+    mockGetIntegrationById.mockResolvedValue(gitlabIntegration);
     mockSelectStale.mockResolvedValue([
       makeReview({
         platform: 'gitlab',
@@ -253,6 +267,7 @@ describe('reapStaleCodeReviews', () => {
   // provider cleanup, so the run must stop claiming while the remaining budget
   // can still finish every row it already claimed.
   it('stops claiming rows once the remaining budget cannot cover one more row', async () => {
+    mockGetIntegrationById.mockResolvedValue(gitlabIntegration);
     const review = (id: string) =>
       makeReview({
         id,
@@ -292,6 +307,7 @@ describe('reapStaleCodeReviews', () => {
   it.each([null, 'https://old.gitlab.example.com'])(
     'closes a stranded GitLab review locally without writing to a different instance (%s)',
     async gitlab_instance_url => {
+      mockGetIntegrationById.mockResolvedValue(gitlabIntegration);
       mockSelectStale.mockResolvedValue([
         makeReview({ platform: 'gitlab', platform_project_id: 42, gitlab_instance_url }),
       ]);

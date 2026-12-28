@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import type { Context } from 'hono';
 import { trpcServer } from '@hono/trpc-server';
 import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6,8 +7,13 @@ import { z } from 'zod';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { WORKTREE_CHAT_SCOPE } from '@kilocode/worker-utils/worktree-runtime-grant';
 import {
+  USER_AUTH_OBSERVATION_EVENT,
+  resetUserAuthObservation,
+} from '@kilocode/worker-utils/user-auth-observation';
+import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  PERSONAL_RUNTIME_CONTROL_SCOPES,
 } from '@kilocode/uts-contracts';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import { SecretUnavailableError } from '@kilocode/secrets-client';
@@ -40,9 +46,11 @@ vi.mock('../validate-kilo-token.js', async () => {
 vi.mock('@kilocode/worker-utils/kilo-token-auth', () => ({ findKiloUserPepper: vi.fn() }));
 
 const admitsInteractiveOrganizationCredential = vi.hoisted(() => vi.fn());
+const readInteractiveOrganizationAccess = vi.hoisted(() => vi.fn());
 vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
   ...(await importOriginal<typeof OrganizationSsoModule>()),
   admitsInteractiveOrganizationCredential,
+  readInteractiveOrganizationAccess,
 }));
 
 const verifyServiceToken = vi.hoisted(() => vi.fn(async () => ({ ok: true })));
@@ -85,7 +93,8 @@ vi.mock('../logger.js', () => {
 const { authMiddleware, sessionReaderResourceMetadata } = await import('./auth.js');
 const { appRouter } = await import('../router.js');
 const { createTrpcContext } = await import('../trpc-context.js');
-const { currentInteractiveSessionSso } = await import('../interactive-session-sso.js');
+const { currentInteractiveSessionSso, requireInteractiveSessionSso } =
+  await import('../interactive-session-sso.js');
 
 // One fixture for the whole file: the module-scope gates cache the verifier for an environment,
 // and a second fixture would sign with keys that verifier never learned.
@@ -96,6 +105,7 @@ const fixture = utsFixture;
 
 beforeEach(() => {
   admitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
+  readInteractiveOrganizationAccess.mockReset().mockResolvedValue('admitted');
 });
 
 describe('authMiddleware', () => {
@@ -496,9 +506,11 @@ describe('UTS session-reader admission', () => {
   it('refuses a hosted CLI organization token whose sso_org does not match, admits a match and legacy', async () => {
     const organization = '11111111-1111-4111-8111-111111111111';
     const headers = { 'x-kilocode-organizationid': organization };
-    admitsInteractiveOrganizationCredential.mockImplementation(
+    readInteractiveOrganizationAccess.mockImplementation(
       async (_db: unknown, params: { ssoOrganizationId?: string }) =>
         params.ssoOrganizationId === undefined || params.ssoOrganizationId === 'org_target'
+          ? 'admitted'
+          : 'sso_required'
     );
     const mintOrganization = (ssoOrg?: string) =>
       mint({
@@ -514,11 +526,12 @@ describe('UTS session-reader admission', () => {
     });
     expect(mismatched.response.status).toBe(403);
     expect(mismatched.internalToken).toBeUndefined();
-    expect(admitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(expect.anything(), {
+    expect(readInteractiveOrganizationAccess).toHaveBeenLastCalledWith(expect.anything(), {
       organizationId: organization,
       amr: ['sso'],
       tokenOrganizationId: organization,
       ssoOrganizationId: 'org_other',
+      kiloUserId: 'current-app-user',
     });
 
     const matching = await request(await mintOrganization('org_target'), {
@@ -526,11 +539,12 @@ describe('UTS session-reader admission', () => {
       headers,
     });
     expect(matching.response.status).toBe(200);
-    expect(admitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(expect.anything(), {
+    expect(readInteractiveOrganizationAccess).toHaveBeenLastCalledWith(expect.anything(), {
       organizationId: organization,
       amr: ['sso'],
       tokenOrganizationId: organization,
       ssoOrganizationId: 'org_target',
+      kiloUserId: 'current-app-user',
     });
 
     const legacy = await request(await mintOrganization(), {
@@ -538,10 +552,11 @@ describe('UTS session-reader admission', () => {
       headers,
     });
     expect(legacy.response.status).toBe(200);
-    expect(admitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(expect.anything(), {
+    expect(readInteractiveOrganizationAccess).toHaveBeenLastCalledWith(expect.anything(), {
       organizationId: organization,
       amr: ['sso'],
       tokenOrganizationId: organization,
+      kiloUserId: 'current-app-user',
     });
   });
 
@@ -873,6 +888,38 @@ describe('UTS session-reader admission', () => {
     });
   });
 
+  it('dispatches organization history hydration by the token tenant', async () => {
+    const path = '/trpc/getSessionMessagesPage';
+    const organization = '11111111-1111-4111-8111-111111111111';
+    const orgToken = await mint({
+      scope: 'cloud-agent-next:org-session-history.hydrate',
+      org: organization,
+    });
+    const allowed = await request(orgToken, { path });
+    expect(await allowed.response.json()).toEqual({
+      scoped: claims.sub,
+      organization,
+      userId: claims.sub,
+      hasToken: false,
+    });
+    // A personal scope never reaches the organization route, nor the reverse.
+    const wrongPersonal = await mint({
+      scope: 'cloud-agent-next:session-history.hydrate',
+      org: organization,
+    });
+    expect((await request(wrongPersonal, { path })).response.status).toBe(403);
+    const wrongOrg = await mint({ scope: 'cloud-agent-next:org-session-history.hydrate' });
+    expect((await request(wrongOrg, { path })).response.status).toBe(403);
+    // A request organization different from the credential organization is refused.
+    const headers = { 'x-kilocode-organizationid': '33333333-3333-4333-8333-333333333333' };
+    expect((await request(orgToken, { path, headers })).response.status).toBe(403);
+    expect((await request(orgToken, { path, method: 'POST' })).response.status).toBe(401);
+    expect((await request(orgToken, { path: `${path},getSession?batch=1` })).response.status).toBe(
+      401
+    );
+    expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
   it('admits only an exact preview-options GET with its own personal scope', async () => {
     const path = '/trpc/getPreviewOptions';
     const token = await mint({ scope: 'cloud-agent-next:preview-options.read' });
@@ -955,6 +1002,7 @@ describe('UTS session-reader admission', () => {
         'cloud-agent-next:allocation-offers.read',
         'cloud-agent-next:message-result.read',
         'cloud-agent-next:session-history.hydrate',
+        'cloud-agent-next:org-session-history.hydrate',
         WORKTREE_CHAT_SCOPE,
         'cloud-agent-next:sessions.interrupt',
         'cloud-agent-next:queue.cancel',
@@ -966,6 +1014,29 @@ describe('UTS session-reader admission', () => {
         'cloud-agent-next:hosted-workspace-sessions.delete-personal',
       ].sort()
     );
+  });
+
+  it('advertises the exact dispatched scopes from the single cloud-agent gate', async () => {
+    const { body } = await metadata();
+    expect(body.scopes_supported).toEqual([
+      'cloud-agent-next:sessions.read',
+      'cloud-agent-next:sessions.delete',
+      'cloud-agent-next:hosted-workspace-sessions.delete-personal',
+      'cloud-agent-next:environment-build.read',
+      ...Object.values(PERSONAL_RUNTIME_CONTROL_SCOPES),
+      'cloud-agent-next:pending-interactions.read',
+      'cloud-agent-next:preview-options.read',
+      'cloud-agent-next:message-result.read',
+      'cloud-agent-next:org-message-result.read',
+      'cloud-agent-next:allocation-offers.read',
+      'cloud-agent-next:session-history.hydrate',
+      'cloud-agent-next:org-session-history.hydrate',
+      'cloud-agent-next:worktrees.delete-sole-session',
+      WORKTREE_CHAT_SCOPE,
+    ]);
+    expect(body.scopes_supported).not.toContain('cloud-agent-next:sessions.write');
+    expect(body.scopes_supported).not.toContain('cloud-agent-next:sessions.terminal');
+    expect(body.scopes_supported).not.toContain('cloud-agent-next:sessions.preview');
   });
 
   it('takes the organization route for a named organization and carries it into the read', async () => {
@@ -1442,6 +1513,37 @@ describe('UTS kilo-api forwarded-grant admission', () => {
     expect((await request(hydrate, { path: '/trpc/getSessionMessagesPage' })).status).toBe(403);
   });
 
+  it('admits organization history hydration only under its own org-bound scope', async () => {
+    const path = '/trpc/getSessionMessagesPage';
+    const organization = '22222222-2222-4222-8222-222222222222';
+    const orgHydrate = await mint({
+      scope: 'kilo-api:cloud-agent.org-session-history.hydrate',
+      client_id: 'kilo-extension',
+      org: organization,
+    });
+    const allowed = await request(orgHydrate, { path });
+    expect(allowed.status).toBe(200);
+    expect(await allowed.json()).toEqual({
+      scoped: readClaims.sub,
+      userId: readClaims.sub,
+      organization,
+      hasToken: false,
+    });
+    // The passive read scope never selects organization hydration.
+    expect((await request(await mint({ org: organization }), { path })).status).toBe(403);
+    // A personal credential on the organization route is refused.
+    const personalOrgScope = await mint({
+      scope: 'kilo-api:cloud-agent.org-session-history.hydrate',
+      client_id: 'kilo-extension',
+    });
+    expect((await request(personalOrgScope, { path })).status).toBe(403);
+    // A request organization different from the credential organization is refused.
+    const wrongHeader = { 'x-kilocode-organizationid': '33333333-3333-4333-8333-333333333333' };
+    expect((await request(orgHydrate, { path, headers: wrongHeader })).status).toBe(403);
+    const matchingHeader = { 'x-kilocode-organizationid': organization.toUpperCase() };
+    expect((await request(orgHydrate, { path, headers: matchingHeader })).status).toBe(200);
+  });
+
   async function request(
     token: string,
     {
@@ -1507,6 +1609,9 @@ describe('UTS kilo-api forwarded-grant admission', () => {
       'answerPermission',
       'interruptSession',
       'rejectQuestion',
+      'createTerminal',
+      'resizeTerminal',
+      'closeTerminal',
     ]) {
       const options = { path: `/trpc/${path}`, method: 'POST' };
       const admitted = await request(write, options);
@@ -1657,6 +1762,145 @@ describe('UTS kilo-api forwarded-grant admission', () => {
   it('refuses a blocked account after the gate', async () => {
     vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: true });
     expect((await request(await mint())).status).toBe(401);
+  });
+});
+
+describe('UTS kilo-api environment build status admission', () => {
+  const fixture = utsFixture;
+  const claims = {
+    aud: 'kilo-api',
+    scope: 'kilo-api:cloud-agent.sessions.read',
+    sub: 'mobile-user',
+    client_id: 'kilo-mobile',
+  };
+  const mint = async (overrides: Partial<FixtureClaims> = {}) =>
+    (await fixture).mint({ ...claims, ...overrides });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(validateKiloToken).mockResolvedValue({ success: false, error: 'Invalid token' });
+    vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
+  });
+
+  async function request(
+    token: string,
+    {
+      path = '/trpc/getEnvironmentBuildStatus',
+      method = 'GET',
+      headers = {},
+    }: {
+      path?: string;
+      method?: string;
+      headers?: Record<string, string>;
+    } = {}
+  ) {
+    const app = new Hono<HonoContext>();
+    app.use('/trpc/*', authMiddleware);
+    app.all('/trpc/*', c =>
+      c.json({
+        environmentBuildRead: c.get('utsEnvironmentBuildReadUserId') ?? null,
+        sessionReader: c.get('utsSessionReaderUserId') ?? null,
+        userId: c.get('userId') ?? null,
+        organization: c.get('utsSessionReaderOrganizationId') ?? null,
+        hasToken: c.get('authToken') !== undefined,
+      })
+    );
+    const pending: Promise<unknown>[] = [];
+    const response = await app.request(
+      path,
+      { method, headers: { authorization: `Bearer ${token}`, ...headers } },
+      {
+        NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
+        HYPERDRIVE: { connectionString: 'fixture' },
+        ENVIRONMENT: 'development',
+        UTS_FEED: (await fixture).feed,
+      } as Env,
+      {
+        waitUntil: promise => void pending.push(promise),
+        props: {},
+        passThroughOnException() {},
+      }
+    );
+    await Promise.allSettled(pending);
+    return response;
+  }
+
+  it('admits forwarded sessions.read without the browser build-read identity', async () => {
+    const response = await request(await mint());
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      environmentBuildRead: null,
+      sessionReader: claims.sub,
+      userId: claims.sub,
+      organization: null,
+      hasToken: false,
+    });
+  });
+
+  it('answers the live SSO policy for the selected organization', async () => {
+    const organization = '22222222-2222-4222-8222-222222222222';
+    const headers = { 'x-kilocode-organizationid': organization };
+
+    const admitted = await request(await mint(), { headers });
+    expect(admitted.status).toBe(200);
+    expect(await admitted.json()).toEqual({
+      environmentBuildRead: null,
+      sessionReader: claims.sub,
+      userId: claims.sub,
+      organization,
+      hasToken: false,
+    });
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: undefined,
+    });
+
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const refused = await request(await mint(), { headers });
+    expect(refused.status).toBe(403);
+    expect(refused.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it.each<[string, Partial<FixtureClaims>, number]>([
+    ['wrong build-read scope', { scope: 'cloud-agent-next:environment-build.read' }, 403],
+    ['wrong write scope', { scope: 'kilo-api:cloud-agent.sessions.write' }, 403],
+    ['organization claim', { org: '11111111-1111-4111-8111-111111111111' }, 403],
+    ['disallowed client', { client_id: 'kilo-web' }, 403],
+    ['delegated actor', { act: { sub: 'workload' } }, 403],
+  ])(
+    'refuses a kilo-api build status token with %s before account lookup',
+    async (_name, overrides, status) => {
+      const response = await request(await mint(overrides));
+      expect(response.status).toBe(status);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(findKiloUserPepper).not.toHaveBeenCalled();
+    }
+  );
+
+  it('keeps cloud-agent-next sessions.read refused on build status', async () => {
+    const token = await mint({
+      aud: 'cloud-agent-next',
+      scope: 'cloud-agent-next:sessions.read',
+      client_id: 'kilo-web',
+    });
+    expect((await request(token)).status).toBe(403);
+    expect(findKiloUserPepper).not.toHaveBeenCalled();
+  });
+
+  it('keeps logs, mutations, POST and batched requests refused', async () => {
+    const token = await mint();
+    expect((await request(token, { path: '/trpc/getEnvironmentBuildLogs' })).status).toBe(403);
+    expect((await request(token, { path: '/trpc/buildEnvironment', method: 'POST' })).status).toBe(
+      401
+    );
+    expect((await request(token, { method: 'POST' })).status).toBe(401);
+    for (const path of [
+      '/trpc/getEnvironmentBuildStatus?batch=1',
+      '/trpc/getEnvironmentBuildStatus,getEnvironmentBuildLogs?batch=1',
+    ]) {
+      expect((await request(token, { path })).status).toBe(401);
+    }
+    expect(findKiloUserPepper).not.toHaveBeenCalled();
   });
 });
 
@@ -2229,6 +2473,388 @@ describe('interactive session SSO context', () => {
   });
 });
 
+describe('legacy Kilo token organization SSO enforcement', () => {
+  const organization = '11111111-1111-4111-8111-111111111111';
+  type LegacySuccess = Extract<Awaited<ReturnType<typeof validateKiloToken>>, { success: true }>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    admitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
+  });
+
+  async function requestLegacy(
+    result: LegacySuccess,
+    options: {
+      path?: string;
+      method?: string;
+      onCall?: (c: Context<HonoContext>) => void | Promise<void>;
+    } = {}
+  ) {
+    vi.mocked(validateKiloToken).mockResolvedValue(result);
+    const app = new Hono<HonoContext>();
+    let handlerCalled = false;
+    let observedSso = undefined as ReturnType<typeof currentInteractiveSessionSso>;
+    app.use('/trpc/*', authMiddleware);
+    app.all('/trpc/*', async c => {
+      handlerCalled = true;
+      observedSso = currentInteractiveSessionSso();
+      await options.onCall?.(c);
+      return c.json({ ok: true });
+    });
+    const response = await app.request(
+      options.path ?? '/trpc/getSession',
+      {
+        method: options.method ?? 'GET',
+        headers: { authorization: 'Bearer legacy-token' },
+      },
+      {
+        NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
+        HYPERDRIVE: { connectionString: 'postgres://fixture' },
+        ENVIRONMENT: 'development',
+      } as Env,
+      { waitUntil: () => {}, props: {}, passThroughOnException: () => {} }
+    );
+    return { response, handlerCalled, observedSso };
+  }
+
+  it('refuses an org-bound legacy token the live SSO policy denies', async () => {
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const { response, handlerCalled } = await requestLegacy({
+      success: true,
+      userId: 'legacy',
+      token: 'legacy',
+      organizationId: organization,
+    });
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(handlerCalled).toBe(false);
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: undefined,
+      tokenOrganizationId: organization,
+    });
+  });
+
+  it('fails closed with 503 when the legacy SSO policy read fails', async () => {
+    admitsInteractiveOrganizationCredential.mockRejectedValue(new Error('policy read failed'));
+    const { response, handlerCalled } = await requestLegacy({
+      success: true,
+      userId: 'legacy',
+      token: 'legacy',
+      organizationId: organization,
+    });
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(handlerCalled).toBe(false);
+  });
+
+  it('carries an admitted org-bound legacy token into the interactive SSO context', async () => {
+    const { response, observedSso } = await requestLegacy(
+      {
+        success: true,
+        userId: 'legacy',
+        token: 'legacy',
+        organizationId: organization,
+      },
+      {
+        onCall: async c => {
+          await requireInteractiveSessionSso(c.env, organization);
+        },
+      }
+    );
+
+    expect(response.status).toBe(200);
+    expect(observedSso).toBeDefined();
+    expect(observedSso?.amr).toBeUndefined();
+    expect(observedSso).toMatchObject({
+      tokenOrganizationId: organization,
+      admittedOrganizationId: organization,
+    });
+    // The middleware admission is reused for the same organization downstream.
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledTimes(1);
+  });
+
+  it('carries a personal legacy token into the interactive SSO context', async () => {
+    const { response, observedSso } = await requestLegacy({
+      success: true,
+      userId: 'legacy',
+      token: 'legacy',
+    });
+
+    expect(response.status).toBe(200);
+    expect(observedSso).toBeDefined();
+    expect(observedSso?.amr).toBeUndefined();
+    expect(observedSso).not.toHaveProperty('tokenOrganizationId');
+    expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+  });
+
+  it('refuses an unbound personal legacy token whose resolved organization requires SSO', async () => {
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    let refusal: unknown;
+    const { response } = await requestLegacy(
+      { success: true, userId: 'legacy', token: 'legacy' },
+      {
+        onCall: async c => {
+          await requireInteractiveSessionSso(c.env, organization).catch(error => {
+            refusal = error;
+          });
+        },
+      }
+    );
+
+    expect(response.status).toBe(200);
+    expect(refusal).toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'This organization requires SSO sign-in',
+    });
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: undefined,
+    });
+  });
+
+  it('fails closed when an unbound personal legacy token reaches an unavailable SSO policy', async () => {
+    admitsInteractiveOrganizationCredential.mockRejectedValue(new Error('policy read failed'));
+    let refusal: unknown;
+    const { response } = await requestLegacy(
+      { success: true, userId: 'legacy', token: 'legacy' },
+      {
+        onCall: async c => {
+          await requireInteractiveSessionSso(c.env, organization).catch(error => {
+            refusal = error;
+          });
+        },
+      }
+    );
+
+    expect(response.status).toBe(200);
+    expect(refusal).toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+  });
+
+  it('keeps bot legacy credentials exempt from interactive SSO policy checks', async () => {
+    const { response, observedSso } = await requestLegacy({
+      success: true,
+      userId: 'bot',
+      token: 'bot-token',
+      botId: 'bot-1',
+      organizationId: organization,
+    });
+
+    expect(response.status).toBe(200);
+    expect(observedSso).toBeUndefined();
+    expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+  });
+
+  type CredentialMarkers = Pick<
+    LegacySuccess,
+    'tokenPurpose' | 'internalApiUse' | 'tokenSource' | 'runtimeAdmissionSource'
+  >;
+  it.each<[string, CredentialMarkers]>([
+    [
+      'an internal-service automation token',
+      {
+        tokenPurpose: 'internal-service',
+        runtimeAdmissionSource: 'automation',
+        internalApiUse: true,
+      },
+    ],
+    ['an internal-service token without bot identity', { tokenPurpose: 'internal-service' }],
+    [
+      'an internal-service token marked as a user runtime admission',
+      { tokenPurpose: 'internal-service', runtimeAdmissionSource: 'user' },
+    ],
+    ['a delegated-workload token', { tokenPurpose: 'delegated-workload' }],
+    [
+      'a delegated-workload token marked as a user runtime admission',
+      { tokenPurpose: 'delegated-workload', runtimeAdmissionSource: 'user' },
+    ],
+    ['an internal API token', { internalApiUse: true }],
+    ['an automation runtime admission token', { runtimeAdmissionSource: 'automation' }],
+    ['a legacy service token source', { tokenSource: 'cloud-agent' }],
+    ['an automation workflow token source', { tokenSource: 'webhook-trigger' }],
+  ])('keeps %s exempt from interactive SSO policy checks', async (_name, credential) => {
+    const { response, observedSso } = await requestLegacy({
+      success: true,
+      userId: 'service',
+      token: 'service-token',
+      organizationId: organization,
+      ...credential,
+    });
+
+    expect(response.status).toBe(200);
+    expect(observedSso).toBeUndefined();
+    expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, CredentialMarkers]>([
+    [
+      'a legacy credential marked as a user runtime admission',
+      { tokenSource: 'cloud-agent', runtimeAdmissionSource: 'user' },
+    ],
+    ['a legacy credential with an unrecognized service token source', { tokenSource: 'unknown' }],
+  ])('enforces SSO for %s', async (_name, credential) => {
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const { response } = await requestLegacy({
+      success: true,
+      userId: 'user-1',
+      token: 'user-token',
+      organizationId: organization,
+      ...credential,
+    });
+
+    expect(response.status).toBe(403);
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: undefined,
+      tokenOrganizationId: organization,
+    });
+  });
+
+  it('enforces SSO for a human-api credential with a service token source', async () => {
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const { response } = await requestLegacy({
+      success: true,
+      userId: 'user-1',
+      token: 'human-token',
+      organizationId: organization,
+      tokenPurpose: 'human-api',
+      tokenSource: 'cloud-agent',
+    });
+
+    expect(response.status).toBe(403);
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: undefined,
+      tokenOrganizationId: organization,
+    });
+  });
+
+  it('passes verified browser SSO provenance on a human-api control token into middleware and downstream SSO checks', async () => {
+    const workosOrgId = 'org_workos_synthetic_1';
+    const { response, handlerCalled, observedSso } = await requestLegacy(
+      {
+        success: true,
+        userId: 'user-1',
+        token: 'browser-control-token',
+        organizationId: organization,
+        tokenPurpose: 'human-api',
+        tokenSource: 'cloud-agent',
+        runtimeAdmissionSource: 'user',
+        ssoOrganizationId: workosOrgId,
+      },
+      {
+        path: '/trpc/prepareSession',
+        method: 'POST',
+        onCall: async c => {
+          await requireInteractiveSessionSso(c.env, organization);
+        },
+      }
+    );
+
+    expect(response.status).toBe(200);
+    expect(handlerCalled).toBe(true);
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledTimes(1);
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: ['sso'],
+      ssoOrganizationId: workosOrgId,
+      tokenOrganizationId: organization,
+    });
+    expect(observedSso).toEqual({
+      amr: ['sso'],
+      ssoOrganizationId: workosOrgId,
+      tokenOrganizationId: organization,
+      admittedOrganizationId: organization,
+    });
+  });
+
+  it('refuses a human-api control token whose verified SSO provenance the live org policy rejects', async () => {
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const workosOrgId = 'org_workos_foreign';
+    const { response, handlerCalled } = await requestLegacy(
+      {
+        success: true,
+        userId: 'user-1',
+        token: 'browser-control-token',
+        organizationId: organization,
+        tokenPurpose: 'human-api',
+        tokenSource: 'cloud-agent',
+        runtimeAdmissionSource: 'user',
+        ssoOrganizationId: workosOrgId,
+      },
+      { path: '/trpc/prepareSession', method: 'POST' }
+    );
+
+    expect(response.status).toBe(403);
+    expect(handlerCalled).toBe(false);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: ['sso'],
+      ssoOrganizationId: workosOrgId,
+      tokenOrganizationId: organization,
+    });
+  });
+
+  it('propagates verified SSO provenance from an unbound human-api control token into downstream requireInteractiveSessionSso', async () => {
+    const workosOrgId = 'org_workos_synthetic_1';
+    const { response, observedSso } = await requestLegacy(
+      {
+        success: true,
+        userId: 'user-1',
+        token: 'personal-browser-control-token',
+        tokenPurpose: 'human-api',
+        tokenSource: 'cloud-agent',
+        runtimeAdmissionSource: 'user',
+        ssoOrganizationId: workosOrgId,
+      },
+      {
+        onCall: async c => {
+          await requireInteractiveSessionSso(c.env, organization);
+        },
+      }
+    );
+
+    expect(response.status).toBe(200);
+    expect(observedSso).toEqual({
+      amr: ['sso'],
+      ssoOrganizationId: workosOrgId,
+    });
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: ['sso'],
+      ssoOrganizationId: workosOrgId,
+    });
+  });
+
+  it('keeps Cloud Agent authority credentials exempt from SSO policy checks', async () => {
+    const cloudAgentAuthority = {
+      version: 1 as const,
+      ownerId: 'user-1',
+      parentSessionId: 'workspace_12345678-1234-4234-8234-123456789abc',
+      organizationId: organization,
+      authorizationId: '12345678-1234-4234-8234-123456789abc',
+      expiresAt: Math.floor(Date.now() / 1000) + 24 * 3600,
+    };
+    const { response, observedSso } = await requestLegacy(
+      {
+        success: true,
+        userId: 'user-1',
+        token: 'authority-token',
+        organizationId: organization,
+        cloudAgentAuthority,
+      },
+      { path: '/trpc/prepareSession', method: 'POST' }
+    );
+
+    expect(response.status).toBe(200);
+    expect(observedSso).toBeUndefined();
+    expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+  });
+});
+
 describe('UTS concurrent auth lookups', () => {
   const fixture = utsFixture;
   const organization = '11111111-1111-4111-8111-111111111111';
@@ -2548,5 +3174,85 @@ describe('UTS concurrent auth lookups', () => {
 
     expect(response.status).toBe(200);
     expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+  });
+
+  it('observes verified UTS and legacy user bearers and emits nothing for invalid legacy bearers', async () => {
+    resetUserAuthObservation();
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const observed = () =>
+      info.mock.calls
+        .map(call => {
+          if (typeof call[0] !== 'string') return null;
+          try {
+            return JSON.parse(call[0]) as Record<string, unknown>;
+          } catch {
+            return null;
+          }
+        })
+        .filter(line => line?.event === USER_AUTH_OBSERVATION_EVENT);
+    try {
+      vi.mocked(validateKiloToken).mockResolvedValueOnce({
+        success: false,
+        error: 'Invalid or expired token',
+      });
+      const invalidLegacy = await request('invalid-legacy-bearer', { path: '/trpc/getSession' });
+      expect(invalidLegacy.status).toBe(401);
+      expect(observed()).toEqual([]);
+
+      const utsToken = await mint({
+        aud: 'cloud-agent-next',
+        scope: 'cloud-agent-next:sessions.read',
+        sub: 'current-app-user',
+        client_id: 'kilo-web',
+      });
+      expect((await request(utsToken, { path: '/trpc/getSession' })).status).toBe(200);
+
+      vi.mocked(validateKiloToken).mockResolvedValueOnce({
+        success: true,
+        userId: 'internal-user',
+        token: 'internal-service-bearer',
+        tokenPurpose: 'internal-service',
+      });
+      expect((await request('internal-service-bearer', { path: '/trpc/getSession' })).status).toBe(
+        200
+      );
+
+      vi.mocked(validateKiloToken).mockResolvedValueOnce({
+        success: true,
+        userId: 'internal-api-user',
+        token: 'internal-api-bearer',
+        internalApiUse: true,
+      });
+      expect((await request('internal-api-bearer', { path: '/trpc/getSession' })).status).toBe(200);
+
+      vi.mocked(validateKiloToken).mockResolvedValueOnce({
+        success: true,
+        userId: 'legacy-user',
+        token: 'legacy-bearer',
+      });
+      expect((await request('legacy-bearer', { path: '/trpc/getSession' })).status).toBe(200);
+
+      expect(observed()).toEqual([
+        expect.objectContaining({
+          event: USER_AUTH_OBSERVATION_EVENT,
+          v: 1,
+          receiver: 'cloud-agent-next',
+          route: 'sessions.read',
+          kind: 'uts',
+          count: 1,
+        }),
+        expect.objectContaining({
+          event: USER_AUTH_OBSERVATION_EVENT,
+          v: 1,
+          receiver: 'cloud-agent-next',
+          route: 'sessions.read',
+          kind: 'legacy',
+          count: 1,
+        }),
+      ]);
+    } finally {
+      info.mockRestore();
+      resetUserAuthObservation();
+    }
   });
 });

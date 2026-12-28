@@ -2,6 +2,7 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import { parseModelValidationRequest } from './model-validation-request';
+import { modelValidationResponse, type ModelValidationResponse } from './model-validation-contract';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { getGatewayCatalogAuth, resolveGatewayBearer } from './gateway-bearer';
 import { getDirectByokModelsForUser } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
@@ -14,14 +15,6 @@ import { listUsableCustomRouters } from '@kilocode/web-shared/lib/ai-gateway/cus
 import { isUnreadableOrganizationError, organizationMemberCatalog } from './organization-catalog';
 import { tagPersonalByokAvailability } from './personal-catalog';
 import { withoutUnservableByokOnlyModels } from '@kilocode/web-shared/lib/ai-gateway/catalog-visibility';
-
-type ValidationResult = { valid: true } | { valid: false; reason: 'unavailable' };
-
-function validationResult(available: boolean) {
-  return NextResponse.json<ValidationResult>(
-    available ? { valid: true } : { valid: false, reason: 'unavailable' }
-  );
-}
 
 /**
  * Answers from the member-effective organization catalog, the same catalog the
@@ -142,7 +135,7 @@ export async function handleModelValidationRequest(request: NextRequest) {
           }
         : undefined,
     });
-    return validationResult(available);
+    return NextResponse.json<ModelValidationResponse>(modelValidationResponse(available));
   } catch (error) {
     captureException(error, {
       tags: { endpoint: 'openrouter/models/validate' },

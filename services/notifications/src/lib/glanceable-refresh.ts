@@ -1,5 +1,6 @@
 import { GLANCEABLE_SNAPSHOT_EXPIRY_MS } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
+  glanceableScopeSchema,
   type SessionLiveActivityContentState,
   sessionLiveActivityContentStateSchema,
 } from '@kilocode/notifications';
@@ -56,11 +57,6 @@ export function glanceableRetryDelayMs(attempts: number): number {
   return Math.min(delay, GLANCEABLE_REFRESH_RETRY_MAX_MS);
 }
 
-const scopeSchema = z.object({
-  userId: z.string().min(1),
-  organizationId: z.string().min(1).nullable(),
-});
-
 const refreshStateSchema = z.object({
   revision: z.number().int().positive(),
   updatedAt: z.string().datetime(),
@@ -86,9 +82,7 @@ const deliveryStateSchema = z.object({
 });
 
 /** A refresh deferred until the delivery window elapses. */
-const pendingRefreshSchema = z.object({
-  userId: z.string().min(1),
-  organizationId: z.string().min(1).nullable(),
+const pendingRefreshSchema = glanceableScopeSchema.extend({
   dueAt: z.number(),
   // When the deferral was written. A delivery can tell a record it superseded
   // from one that landed while it was in flight only by write time: both carry
@@ -216,7 +210,7 @@ export async function refreshGlanceableSnapshot(
     attempts?: number;
   } = {}
 ): Promise<void> {
-  const scope = scopeSchema.parse(params);
+  const scope = glanceableScopeSchema.parse(params);
   const key = `glanceable:${JSON.stringify([scope.userId, scope.organizationId])}`;
   const deliveryKey = deliveryStateKey(scope);
   // Rate-limit the device wake per scope. A change inside the interval is

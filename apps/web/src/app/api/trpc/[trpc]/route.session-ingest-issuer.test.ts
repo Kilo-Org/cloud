@@ -188,7 +188,8 @@ beforeEach(async () => {
   const client = createKiloWebClient({
     issuer,
     environment: 'development',
-    signingKey: () => Promise.resolve({ status: 'ready', key: { privateKey, kid: 'fixture' } }),
+    signingKey: () =>
+      Promise.resolve({ status: 'ready', key: { privateKey, kid: 'fixture', alg: 'EdDSA' } }),
     fetch: (input, init) => globalThis.fetch(input, init),
   });
   jest.mocked(browserSessionSetup).mockReturnValue({

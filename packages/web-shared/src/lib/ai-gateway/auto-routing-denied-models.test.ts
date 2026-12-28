@@ -4,6 +4,7 @@ import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
   getModelNonTrainingProviderSlugsIndex,
   getProviderSlugsForModel,
+  getProviderSlugsForModels,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import {
   resolveOrganizationDefaultModelPolicy,
@@ -66,10 +67,19 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache', () => 
 }));
 jest.mock(
   '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server',
-  () => ({
-    getModelNonTrainingProviderSlugsIndex: jest.fn(async () => new Map()),
-    getProviderSlugsForModel: jest.fn(),
-  })
+  () => {
+    const getProviderSlugsForModel = jest.fn(async (_modelId: string) => new Set<string>());
+    return {
+      getModelNonTrainingProviderSlugsIndex: jest.fn(async () => new Map()),
+      getProviderSlugsForModel,
+      getProviderSlugsForModels: jest.fn(async (ids: readonly string[]) => {
+        const entries = await Promise.all(
+          ids.map(async id => [id, await getProviderSlugsForModel(id)] as const)
+        );
+        return new Map(entries);
+      }),
+    };
+  }
 );
 jest.mock('@kilocode/web-shared/lib/ai-gateway/unavailable-models', () => ({
   getConfiguredUnavailableModelIdSet: jest.fn(async () => new Set()),
@@ -184,6 +194,10 @@ describe('collectDeniedAutoRoutingModelIds', () => {
       },
     } as never);
     jest
+      .mocked(getProviderSlugsForModels)
+      .mockClear()
+      .mockResolvedValueOnce(new Map([['openai/gpt-4o:free', new Set(['openai'])]]));
+    jest
       .mocked(getProviderSlugsForModel)
       .mockClear()
       .mockResolvedValue(new Set(['openai']));
@@ -211,8 +225,11 @@ describe('collectDeniedAutoRoutingModelIds', () => {
       'newer/model',
       'newer/model:free',
     ]);
-    expect(getProviderSlugsForModel).toHaveBeenCalledTimes(1);
-    expect(getProviderSlugsForModel).toHaveBeenCalledWith('openai/gpt-4o:free');
+    expect(getProviderSlugsForModels).toHaveBeenCalledTimes(1);
+    expect(getProviderSlugsForModels).toHaveBeenCalledWith(
+      expect.arrayContaining(['openai/gpt-4o:free'])
+    );
+    expect(getProviderSlugsForModel).not.toHaveBeenCalled();
   });
 
   it('prefilters the catalog for an empty pin without a cached table and still checks unknown picks', async () => {
@@ -869,6 +886,12 @@ describe('collectDataCollectionRequiredAutoRoutingModelIds', () => {
         requestProvider: { ignore: ['fireworks/turbo'] },
       })
     ).resolves.toEqual([]);
+    // An empty only list imposes no restriction.
+    await expect(
+      dataCollectionRequiredAutoRoutingCandidates(['vendor/mixed'], {
+        requestProvider: { only: [] },
+      })
+    ).resolves.toEqual([]);
   });
 
   it('matches Vercel provider spellings in request provider.only and provider.ignore against OpenRouter snapshot slugs', async () => {
@@ -1207,6 +1230,14 @@ describe('deniedAutoRoutingModelIdsForMember with organization gateway settings'
     });
   });
 
+  it('denies preview candidates outside the region for the previewed API', async () => {
+    const member = await setUp({ settings: { data_region: 'eu' } });
+    await expect(
+      deniedAutoRoutingModelIdsForMember({ ...member, modelIds, apiKind: 'chat_completions' })
+    ).resolves.toEqual(regionDenied);
+    expect(lastRouting()).toMatchObject({ region: 'eu', apiKind: 'chat_completions' });
+  });
+
   it('combines initialized model access with privacy and region denials', async () => {
     const member = await setUp({ settings: { data_region: 'eu', data_collection: 'deny' } });
     jest.mocked(resolveOrganizationMemberModelPolicy).mockResolvedValue(
@@ -1238,9 +1269,10 @@ describe('deniedAutoRoutingModelIdsForMember with organization gateway settings'
 
     await deniedAutoRoutingModelIdsForMember({ ...member, organizationBot: true, modelIds });
 
-    expect(resolveOrganizationDefaultModelPolicy).toHaveBeenCalledWith({
-      organizationId: member.organizationId,
-    });
+    const defaultPolicyParams = jest.mocked(resolveOrganizationDefaultModelPolicy).mock
+      .lastCall?.[0];
+    expect(defaultPolicyParams?.organizationId).toBe(member.organizationId);
+    expect(defaultPolicyParams?.fromDb).toBe(readDb);
     expect(lastRouting().caller).toEqual({
       userId: member.userId,
       organizationId: member.organizationId,

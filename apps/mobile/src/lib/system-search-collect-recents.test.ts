@@ -3,9 +3,11 @@ import { QueryClient } from '@tanstack/react-query';
 import * as SecureStore from 'expo-secure-store';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { upsertRecentPr } from '@/lib/pr-review/recent-prs';
 import { PR_REVIEW_RECENTS_KEY } from '@/lib/storage-keys';
 
-import { collectSystemSearchDocuments } from './system-search-collect';
+import { collectSystemSearchDocuments, RECENT_PRS_CACHE_TTL_MS } from './system-search-collect';
 import {
   planSystemSearchUpdate,
   recentPrSearchDocument,
@@ -83,5 +85,84 @@ describe('collectSystemSearchDocuments over the stored PR recents', () => {
     const plan = planSystemSearchUpdate({ indexed: [indexed], documents, observedSources });
 
     expect(plan.remove).toEqual([indexed.id]);
+  });
+
+  it('reads the stored recents once across repeated collections for one client', async () => {
+    store.set(PR_REVIEW_RECENTS_KEY, JSON.stringify([storedRecent]));
+    const client = new QueryClient();
+
+    const first = await collectSystemSearchDocuments(client);
+    const second = await collectSystemSearchDocuments(client);
+
+    expect(SecureStore.getItemAsync).toHaveBeenCalledTimes(1);
+    expect(second.documents.map(document => document.id)).toEqual(
+      first.documents.map(document => document.id)
+    );
+    expect(second.observedSources.has(RECENTS_SCOPE)).toBe(true);
+  });
+
+  it('re-reads the stored recents after a recents write', async () => {
+    store.set(PR_REVIEW_RECENTS_KEY, JSON.stringify([storedRecent]));
+    const client = new QueryClient();
+    await collectSystemSearchDocuments(client);
+
+    const written = {
+      owner: 'acme',
+      repo: 'api',
+      number: 7,
+      title: 'Newer PR',
+      lastOpenedAt: 2,
+    };
+    await upsertRecentPr(written);
+
+    const next = await collectSystemSearchDocuments(client);
+    expect(next.documents.map(document => document.id)).toContain(
+      recentPrSearchDocument(written).id
+    );
+  });
+
+  it('re-reads the stored recents after an auth epoch bump', async () => {
+    store.set(PR_REVIEW_RECENTS_KEY, JSON.stringify([storedRecent]));
+    const client = new QueryClient();
+    await collectSystemSearchDocuments(client);
+
+    bumpAuthEpoch();
+    store.set(PR_REVIEW_RECENTS_KEY, JSON.stringify([]));
+    const next = await collectSystemSearchDocuments(client);
+
+    expect(next.documents).toEqual([]);
+  });
+
+  it('re-reads the stored recents after the cache TTL expires', async () => {
+    const dateNow = vi.spyOn(Date, 'now');
+    try {
+      dateNow.mockReturnValue(1_000_000);
+      store.set(PR_REVIEW_RECENTS_KEY, JSON.stringify([storedRecent]));
+      const client = new QueryClient();
+      await collectSystemSearchDocuments(client);
+      await collectSystemSearchDocuments(client);
+      expect(SecureStore.getItemAsync).toHaveBeenCalledTimes(1);
+
+      dateNow.mockReturnValue(1_000_000 + RECENT_PRS_CACHE_TTL_MS);
+      await collectSystemSearchDocuments(client);
+      expect(SecureStore.getItemAsync).toHaveBeenCalledTimes(2);
+    } finally {
+      dateNow.mockRestore();
+    }
+  });
+
+  it('does not cache an unreadable recents read', async () => {
+    store.set(PR_REVIEW_RECENTS_KEY, JSON.stringify([storedRecent]));
+    const client = new QueryClient();
+
+    vi.mocked(SecureStore.getItemAsync).mockRejectedValueOnce(new Error('keychain locked'));
+    const failed = await collectSystemSearchDocuments(client);
+    expect(failed.observedSources.has(RECENTS_SCOPE)).toBe(false);
+
+    const retried = await collectSystemSearchDocuments(client);
+    expect(retried.observedSources.has(RECENTS_SCOPE)).toBe(true);
+    expect(retried.documents.map(document => document.id)).toEqual([
+      recentPrSearchDocument(storedRecent).id,
+    ]);
   });
 });

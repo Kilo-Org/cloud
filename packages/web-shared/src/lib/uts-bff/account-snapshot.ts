@@ -19,6 +19,7 @@ import {
 } from '@kilocode/db/user-soft-delete';
 import {
   AccountImportRequestSchema,
+  DEFAULT_PASSKEY_NAME,
   OrgRoleSchema,
   UTS_LEGACY_IMPORT_METHOD_LIMIT,
   UTS_LEGACY_IMPORT_PASSKEY_LIMIT,
@@ -37,7 +38,10 @@ import {
   type DrizzleConnection,
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
-import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+import {
+  hasNonAsciiCodePoint,
+  normalizeSsoDomain,
+} from '@kilocode/app-shared/organizations/sso-domain';
 import {
   getDeliveredEmailAddress,
   getLowerDomainFromEmail,
@@ -45,6 +49,7 @@ import {
 import {
   ASCII_SSO_DOMAIN,
   domainAuthorityFromClaims,
+  normalizedAuthorityClaimsForDomain,
   resolveSsoAuthoritiesForDomains,
   type SsoAuthorityRow,
   type SsoDomainAuthority,
@@ -61,6 +66,7 @@ import { webAuthorityEnabled, type UserAuthorityRecord } from './web-authority-o
 import { authorityVersionOrUserUpdatedAt } from './web-authority-events';
 import { ssoClaimsJsonAgg } from './user-sso-authority';
 import { getWebCopyRpId } from './account-import-config';
+import { isWebCopySubject } from './account-import-marker';
 import {
   isContinuityProvider,
   resolveContinuityIdentity,
@@ -71,6 +77,7 @@ import {
 import {
   continuityContextFromEnv,
   createUtsImportContinuityReader,
+  peekUtsImportContinuityRegistrations,
   type UtsImportContinuityReader,
 } from './account-import-provider-registration';
 import { MAILBOX_OBSERVATION_WINDOW_MS, utsAuthMethodProofSchema } from './auth-method-proof';
@@ -272,17 +279,6 @@ function identityFor(
   };
 }
 
-export function isUtsAccountCanary(
-  userId: string,
-  env: Readonly<Record<string, string | undefined>> = process.env
-): boolean {
-  return (
-    env.VERCEL_ENV === 'production' &&
-    env.VERCEL_TARGET_ENV === 'production' &&
-    env.UTS_ACCOUNT_IMPORT_CANARY_ID === userId
-  );
-}
-
 /** Read the account and its credentials together, without holding a Web DB transaction over HTTP. */
 export function loadUtsAccountSnapshot(
   userId: string,
@@ -332,6 +328,32 @@ function chunkIds(ids: readonly string[], size: number): string[][] {
   return chunks;
 }
 
+function initialContinuityContext(
+  uts: Extract<AccountImportContinuityRead, { status: 'read' }>['registrations'] | undefined
+): ContinuityContext {
+  return {
+    ...continuityContextFromEnv(process.env, {
+      openai: OPENAI_ISSUER,
+      claude: CLAUDE_OIDC_ISSUER,
+    }),
+    ...(uts === undefined ? {} : { uts }),
+  };
+}
+
+/** Translate a non-qualifying continuity readback into the refusal every snapshot read shares. */
+function continuityReadbackRefusal(
+  result: Exclude<AccountImportContinuityRead, { status: 'read' }>
+): AccountSnapshotRefusal | { outcome: 'budget_exhausted' } {
+  if (result.status === 'budget_exhausted') return { outcome: 'budget_exhausted' };
+  if (result.status === 'unavailable')
+    return {
+      outcome: 'temporarily_unavailable',
+      reason: 'uts_registration_unavailable',
+      retryAfterMs: result.retryAfterMs,
+    };
+  return { outcome: 'unsupported_snapshot', reason: 'uts_registration_evidence_invalid' };
+}
+
 /**
  * Read the Web mirror snapshot of many accounts with one query per source table per chunk, so a
  * drain wave costs a constant number of statements instead of one set per account.
@@ -355,13 +377,9 @@ export async function loadWebAccountMirrors(
   options?: WebAccountMirrorOptions
 ): Promise<WebMirrorAccountRead[]> {
   if (userIds.length === 0) return [];
-  const continuity: ContinuityContext = {
-    ...continuityContextFromEnv(process.env, {
-      openai: OPENAI_ISSUER,
-      claude: CLAUDE_OIDC_ISSUER,
-    }),
-    ...(continuityRegistrations === undefined ? {} : { uts: continuityRegistrations }),
-  };
+  const knownRegistrations =
+    continuityRegistrations ?? peekUtsImportContinuityRegistrations(readContinuity);
+  const continuity = initialContinuityContext(knownRegistrations);
   const unqualified: string[] = [];
   const results = new Map<string, WebMirrorAccountRead>();
   for (const chunk of chunkIds([...new Set(userIds)], MIRROR_READ_CHUNK)) {
@@ -382,22 +400,7 @@ export async function loadWebAccountMirrors(
       for (const userId of unqualified) results.set(userId, { outcome: 'read_failed', error });
     }
     if (registration !== null) {
-      if (registration.status === 'budget_exhausted') {
-        for (const userId of unqualified) results.set(userId, { outcome: 'budget_exhausted' });
-      } else if (registration.status === 'unavailable') {
-        for (const userId of unqualified)
-          results.set(userId, {
-            outcome: 'temporarily_unavailable',
-            reason: 'uts_registration_unavailable',
-            retryAfterMs: registration.retryAfterMs,
-          });
-      } else if (registration.status === 'invalid') {
-        for (const userId of unqualified)
-          results.set(userId, {
-            outcome: 'unsupported_snapshot',
-            reason: 'uts_registration_evidence_invalid',
-          });
-      } else {
+      if (registration.status === 'read') {
         const qualified = { ...continuity, uts: registration.registrations };
         for (const chunk of chunkIds(unqualified, MIRROR_READ_CHUNK)) {
           let reads: MirrorAccountRead[];
@@ -418,6 +421,9 @@ export async function loadWebAccountMirrors(
             results.set(chunk[index], read);
           }
         }
+      } else {
+        for (const userId of unqualified)
+          results.set(userId, continuityReadbackRefusal(registration));
       }
     }
   }
@@ -438,24 +444,11 @@ async function readQualifiedSnapshot(
   mode: 'manual' | 'bulk',
   readContinuity: UtsImportContinuityReader
 ): Promise<AccountSnapshotResult> {
-  const continuity = continuityContextFromEnv(process.env, {
-    openai: OPENAI_ISSUER,
-    claude: CLAUDE_OIDC_ISSUER,
-  });
+  const continuity = initialContinuityContext(peekUtsImportContinuityRegistrations(readContinuity));
   const first = await readSnapshot(userId, mode, continuity);
   if (first.outcome !== 'needs_registration') return first;
   const result = await readContinuity();
-  if (result.status === 'budget_exhausted') return { outcome: 'budget_exhausted' };
-  if (result.status === 'unavailable') {
-    return {
-      outcome: 'temporarily_unavailable',
-      reason: 'uts_registration_unavailable',
-      retryAfterMs: result.retryAfterMs,
-    };
-  }
-  if (result.status === 'invalid') {
-    return { outcome: 'unsupported_snapshot', reason: 'uts_registration_evidence_invalid' };
-  }
+  if (result.status !== 'read') return continuityReadbackRefusal(result);
   // Re-read primary authority after the remote wait; a new hold or withdrawal must still win.
   const qualified = await readSnapshot(userId, mode, { ...continuity, uts: result.registrations });
   if (qualified.outcome === 'needs_registration')
@@ -711,7 +704,10 @@ async function readSnapshotRows(
         FROM ${organization_sso_domains}
         INNER JOIN ${organizations}
           ON ${organizations.id} = ${organization_sso_domains.organization_id}
-        WHERE ${organization_sso_domains.domain} = (${domainSql})
+        WHERE (
+          ${organization_sso_domains.domain} = (${domainSql})
+          OR ${organization_sso_domains.domain} ~ '[^[:ascii:]]'
+        )
           AND (${domainSql}) ~ '^[a-z0-9.-]+$'
           AND ${organizations.deleted_at} IS NULL
       ) AS ssoClaims ON true
@@ -857,16 +853,19 @@ async function readSnapshotRows(
   const fallbackUserIds: string[] = [];
   for (const [userId, domain] of domainByUser) {
     const normalized = normalizeSsoDomain(domain);
+    const matchingClaims = normalizedAuthorityClaimsForDomain(
+      domain,
+      claimsByUser.get(userId) ?? []
+    );
     if (
       normalized !== null &&
       normalized === domain &&
       ASCII_SSO_DOMAIN.test(domain) &&
-      sqlDomainByUser.get(userId) === domain
+      !normalized.includes('xn--') &&
+      sqlDomainByUser.get(userId) === domain &&
+      !matchingClaims.some(claim => hasNonAsciiCodePoint(claim.domain))
     ) {
-      const authority = domainAuthorityFromClaims(
-        domain,
-        (claimsByUser.get(userId) ?? []).filter(claim => claim.matchedDomain === domain)
-      );
+      const authority = domainAuthorityFromClaims(domain, matchingClaims);
       const entry = rowsFor(rows, userId);
       entry.sso = authority;
       if (authority.status === 'required') {
@@ -977,11 +976,7 @@ function buildSnapshot(
   if (mirror && authority?.mailboxUnconfirmed)
     return { outcome: 'unsupported_snapshot', reason: 'mailbox_proof_correction_pending' };
   const user = rows.user;
-  if (
-    !user ||
-    (mirror &&
-      (user.is_bot || user.id.startsWith('uts_') || user.id.startsWith('sales-demo-member-')))
-  )
+  if (!user || (mirror && !isWebCopySubject(user)))
     return { outcome: 'no_available_account', reason: 'account_missing' };
   const version = authorityVersionOrUserUpdatedAt(authority?.version, user.updated_at);
   if (isSoftDeletedBlockedReason(user.blocked_reason)) {
@@ -1009,6 +1004,7 @@ function buildSnapshot(
   const primaryEmail = getDeliveredEmailAddress(user.google_user_email);
   const domain = getLowerDomainFromEmail(primaryEmail);
   if (domain === null) return { outcome: 'unsupported_snapshot', reason: 'invalid_primary_email' };
+  const normalizedDomain = normalizeSsoDomain(domain) ?? domain;
   const sso = rows.sso;
   if (sso === undefined) throw new Error('Missing SSO authority');
   if (sso.status !== 'not_required' && (!mirror || sso.status === 'misconfigured')) {
@@ -1038,6 +1034,9 @@ function buildSnapshot(
       continue;
     if (mirror && row.provider === 'workos' && sso.status === 'required') {
       const proof = utsAuthMethodProofSchema.safeParse(row.uts_import_proof).data;
+      const methodDomain = getLowerDomainFromEmail(row.email);
+      const normalizedMethodDomain =
+        methodDomain === null ? null : (normalizeSsoDomain(methodDomain) ?? methodDomain);
       if (
         proof?.provider !== 'workos' ||
         proof.providerAccountId !== row.provider_account_id ||
@@ -1046,7 +1045,7 @@ function buildSnapshot(
         !proof.workosOrganizationId ||
         (continuity.sourceEnvironment === 'production' &&
           proof.sourceEnvironment !== 'production') ||
-        getLowerDomainFromEmail(row.email) !== domain ||
+        normalizedMethodDomain !== normalizedDomain ||
         (company !== null &&
           (company.workos_connection_id !== proof.workosConnectionId ||
             company.workos_organization_id !== proof.workosOrganizationId))
@@ -1142,7 +1141,7 @@ function buildSnapshot(
       // Web stores this metadata as text. Only an RFC 9562 UUID travels until every UTS receiver
       // takes any canonical AAGUID (`rfc9562AaguidOrNull`).
       aaguid: rfc9562AaguidOrNull(credential.aaguid),
-      name: credential.name ?? 'Passkey',
+      name: credential.name ?? DEFAULT_PASSKEY_NAME,
       user_handle: userHandle,
       created_at: new Date(credential.created_at).toISOString(),
     });

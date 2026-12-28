@@ -1,6 +1,8 @@
 import { randomInt } from 'node:crypto';
 import {
   BYOK_PRIVATE_PROVIDER_ID_PREFIX,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_ALPHABET,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_LENGTH,
   ByokPrivateProviderCredentialsSchema,
   isByokPrivateProviderId,
   type ByokPrivateProviderCredentials,
@@ -10,13 +12,13 @@ import {
 export { isByokPrivateProviderId, type ByokPrivateProviderId };
 export { appendByokPrivateProviderApiPath } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/api-path';
 
-const PROVIDER_ID_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
-const PROVIDER_ID_SUFFIX_LENGTH = 10;
-
 export function generateByokPrivateProviderId(): ByokPrivateProviderId {
   let suffix = '';
-  for (let i = 0; i < PROVIDER_ID_SUFFIX_LENGTH; i++) {
-    suffix += PROVIDER_ID_ALPHABET[randomInt(PROVIDER_ID_ALPHABET.length)];
+  for (let i = 0; i < BYOK_PRIVATE_PROVIDER_ID_SUFFIX_LENGTH; i++) {
+    suffix +=
+      BYOK_PRIVATE_PROVIDER_ID_SUFFIX_ALPHABET[
+        randomInt(BYOK_PRIVATE_PROVIDER_ID_SUFFIX_ALPHABET.length)
+      ];
   }
   return `${BYOK_PRIVATE_PROVIDER_ID_PREFIX}${suffix}`;
 }

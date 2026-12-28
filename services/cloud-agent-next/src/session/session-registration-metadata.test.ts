@@ -177,7 +177,12 @@ describe('session registration repository metadata', () => {
       identity: { sessionId: 'agent_test', userId: 'user_test' },
       auth: {},
       agent: { mode: 'code', model: 'kilo/test-model' },
-      repository: { ...GITHUB_REPOSITORY, expectedHeadSha },
+      repository: {
+        ...GITHUB_REPOSITORY,
+        expectedHeadSha,
+        reviewBaseBranch: 'release/2.x',
+        branch: 'refs/pull/17/head',
+      },
     });
 
     expect(result.ok).toBe(true);
@@ -185,6 +190,8 @@ describe('session registration repository metadata', () => {
     expect(result.metadata.repository).toMatchObject({
       type: 'github',
       expectedHeadSha,
+      upstreamBranch: 'refs/pull/17/head',
+      reviewBaseBranch: 'release/2.x',
     });
   });
 
@@ -447,13 +454,19 @@ describe('session registration GitLab review identity', () => {
       repository: {
         type: 'gitlab',
         url: 'https://gitlab.example.com/acme/widgets.git',
-        branch: 'main',
+        branch: 'refs/merge-requests/7/head',
+        reviewBaseBranch: 'integration/next',
         mergeRequestIid: 7,
       },
     });
     if (!result.ok) throw new Error(result.error);
     const metadata = parseSessionMetadata(JSON.parse(JSON.stringify(result.metadata)));
-    expect(metadata.repository).toMatchObject({ type: 'gitlab', mergeRequestIid: 7 });
+    expect(metadata.repository).toMatchObject({
+      type: 'gitlab',
+      mergeRequestIid: 7,
+      upstreamBranch: 'refs/merge-requests/7/head',
+      reviewBaseBranch: 'integration/next',
+    });
   });
 
   it('omits the merge request IID for an ordinary GitLab session', async () => {

@@ -1,14 +1,5 @@
-import { type KiloSessionId } from '@kilocode/cloud-agent-sdk';
 import { describe, expect, it } from 'vitest';
 
-import { getSpawnedAgentSessionPath } from '@/components/agents/session-detail-routes';
-import {
-  remoteSpawnNonRetryableToast,
-  remoteSpawnRetryableToast,
-  resolveRemoteSubmitOutcome,
-} from '@/lib/remote-submit-outcome';
-
-import { resolveShareDestinationAdmission } from './share-cli-admission';
 import {
   selectShareCliSpawnRows,
   type ShareCliSpawnRow,
@@ -40,12 +31,6 @@ const ROWS: readonly ShareCliSpawnRow[] = [
     capabilities: { attachments: true, sessionClone: true },
   }),
 ];
-
-/** Mirrors the gate's appendShareId helper for href construction coverage. */
-function appendShareId(base: string, shareId: string): string {
-  const separator = base.includes('?') ? '&' : '?';
-  return `${base}${separator}shareId=${encodeURIComponent(shareId)}`;
-}
 
 describe('selectShareCliSpawnRows', () => {
   it('returns no rows when there are no instances', () => {
@@ -101,96 +86,6 @@ describe('selectShareCliSpawnRows', () => {
         gateShowsNewSession: false,
       })
     ).toEqual([]);
-  });
-});
-
-describe('share CLI spawn admission', () => {
-  it('refuses a file payload against an instance without attachments', () => {
-    expect(
-      resolveShareDestinationAdmission({
-        createdOnPlatform: 'cli',
-        live: true,
-        attachmentsCapable: instance({ connectionId: 'c' }).capabilities?.attachments === true,
-        hasFiles: true,
-      })
-    ).toEqual({
-      ok: false,
-      title: "This session can't receive files",
-      message:
-        "The Kilo CLI running this session can't receive files. Update the CLI on that machine, or share to a new session instead.",
-    });
-  });
-
-  it('admits a text-only payload against an instance without attachments', () => {
-    expect(
-      resolveShareDestinationAdmission({
-        createdOnPlatform: 'cli',
-        live: true,
-        attachmentsCapable: instance({ connectionId: 'c' }).capabilities?.attachments === true,
-        hasFiles: false,
-      })
-    ).toEqual({ ok: true });
-  });
-
-  it('admits a file payload when the instance advertises attachments', () => {
-    expect(
-      resolveShareDestinationAdmission({
-        createdOnPlatform: 'cli',
-        live: true,
-        attachmentsCapable:
-          instance({ connectionId: 'c', capabilities: { attachments: true } }).capabilities
-            ?.attachments === true,
-        hasFiles: true,
-      })
-    ).toEqual({ ok: true });
-  });
-});
-
-describe('spawn outcome → action mapping (resolveRemoteSubmitOutcome)', () => {
-  const SESSION_ID = 'ses_12345678901234567890123456' as KiloSessionId;
-  const CONNECTION_ID = 'conn-1';
-  const SHARE_ID = 'share-abc';
-
-  it('maps ready to navigate; gate builds spawned personal href with shareId', () => {
-    const action = resolveRemoteSubmitOutcome({
-      outcome: { status: 'ready', sessionID: SESSION_ID },
-      refetchedInstances: [],
-      selectedConnectionId: CONNECTION_ID,
-    });
-    expect(action).toEqual({ kind: 'navigate', sessionID: SESSION_ID });
-    if (action.kind !== 'navigate') {
-      return;
-    }
-    // Gate path: appendShareId(getSpawnedAgentSessionPath(...) as string, shareId)
-    // — no organizationId (personal CLI session).
-    const href = appendShareId(getSpawnedAgentSessionPath(action.sessionID) as string, SHARE_ID);
-    expect(href).toContain(`/agent-chat/${SESSION_ID}`);
-    expect(href).toContain('spawned=1');
-    expect(href).toContain(`shareId=${SHARE_ID}`);
-    expect(href).not.toContain('organizationId');
-  });
-
-  it('maps retryable to the retryable toast and refetch flag', () => {
-    const action = resolveRemoteSubmitOutcome({
-      outcome: { status: 'retryable', reason: 'timeout', cause: new Error('timeout') },
-      refetchedInstances: [],
-      selectedConnectionId: CONNECTION_ID,
-    });
-    expect(action).toMatchObject({
-      kind: 'retryable',
-      toast: remoteSpawnRetryableToast(),
-      shouldRefetchInstances: true,
-    });
-  });
-
-  it('maps nonRetryable to the non-retryable toast without refetch', () => {
-    expect(
-      resolveRemoteSubmitOutcome({
-        outcome: { status: 'nonRetryable', reason: 'upgrade', cause: new Error('upgrade') },
-        refetchedInstances: [],
-        selectedConnectionId: CONNECTION_ID,
-      })
-    ).toEqual({ kind: 'nonRetryable', toast: remoteSpawnNonRetryableToast() });
   });
 });
 

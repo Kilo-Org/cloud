@@ -8,9 +8,24 @@ import {
   SubjectOperationRequestSchema,
   SubjectOperationSchema,
   SubjectSchema,
+  UTS_AUTHORITY_KIND_CREDENTIAL_REMOVAL,
+  UTS_AUTHORITY_KIND_CREDENTIAL_RESET,
+  UTS_AUTHORITY_KIND_EMAIL,
+  UTS_AUTHORITY_KIND_MEMBERSHIP_REMOVED,
+  UTS_AUTHORITY_KIND_WORKOS_RELINK,
+  UTS_AUTHORITY_KINDS,
+  UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED,
+  UTS_SUBJECT_OPERATION_KINDS,
   WorkosRelinkRequestSchema,
   reasonAllowed,
 } from './subjects';
+
+/** Every kind a prepared authority hold can apply: subject operations and authority syncs. */
+export const UTS_AUTHORITY_HOLD_EFFECT_KINDS = [
+  ...UTS_SUBJECT_OPERATION_KINDS,
+  ...UTS_AUTHORITY_KINDS,
+] as const;
+export type AuthorityHoldEffectKind = (typeof UTS_AUTHORITY_HOLD_EFFECT_KINDS)[number];
 
 export const UTS_AUTHORITY_HOLD_PATH_PREFIX = '/internal/authority/hold/';
 export const AuthorityHoldActionSchema = z.enum(['prepare', 'status', 'commit', 'abort']);
@@ -24,11 +39,23 @@ const Effect = z.union([
   z
     .strictObject({ kind: SubjectOperationSchema, body: SubjectOperationRequestSchema })
     .refine(effect => reasonAllowed(effect.kind, effect.body.reason)),
-  z.strictObject({ kind: z.literal('email'), body: EmailSyncRequestSchema }),
-  z.strictObject({ kind: z.literal('credential-removal'), body: CredentialRemovalRequestSchema }),
-  z.strictObject({ kind: z.literal('credential-reset'), body: CredentialResetRequestSchema }),
-  z.strictObject({ kind: z.literal('workos-relink'), body: WorkosRelinkRequestSchema }),
-  z.strictObject({ kind: z.literal('membership-removed'), body: MembershipRemovedRequestSchema }),
+  z.strictObject({ kind: z.literal(UTS_AUTHORITY_KIND_EMAIL), body: EmailSyncRequestSchema }),
+  z.strictObject({
+    kind: z.literal(UTS_AUTHORITY_KIND_CREDENTIAL_REMOVAL),
+    body: CredentialRemovalRequestSchema,
+  }),
+  z.strictObject({
+    kind: z.literal(UTS_AUTHORITY_KIND_CREDENTIAL_RESET),
+    body: CredentialResetRequestSchema,
+  }),
+  z.strictObject({
+    kind: z.literal(UTS_AUTHORITY_KIND_WORKOS_RELINK),
+    body: WorkosRelinkRequestSchema,
+  }),
+  z.strictObject({
+    kind: z.literal(UTS_AUTHORITY_KIND_MEMBERSHIP_REMOVED),
+    body: MembershipRemovedRequestSchema,
+  }),
 ]);
 
 /** Ordered effects with the exact subjects and versions Web reserved before its mutation. */
@@ -78,7 +105,7 @@ export const AuthorityHoldRefusalSchema = z.strictObject({
     'effects_pending',
     'effects_started',
     'already_resolved',
-    'credential_recovery_required',
+    UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED,
   ]),
 });
 export const AuthorityHoldAnswerSchema = z.union([

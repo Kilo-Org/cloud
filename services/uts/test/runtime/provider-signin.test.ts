@@ -1,7 +1,13 @@
 import { createExecutionContext } from 'cloudflare:test';
-import { KILO_API_UTS_SCOPES, UTS_SIGNIN_CHOICE_PARAM } from '@kilocode/uts-contracts';
+import {
+  KILO_API_UTS_SCOPES,
+  UTS_OPENAI_WEB_CONNECT_STATE_PREFIX,
+  UTS_SIGNIN_CHOICE_PARAM,
+} from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { handleRequest } from '../../src/http';
+import { hkdfSync } from 'node:crypto';
 import {
   approvalSession,
   deviceRenewalReturnTo,
@@ -17,12 +23,18 @@ import {
   type SignInMethods,
   finishFlow,
   flowCookieName,
+  flowSecrets,
   lazyImportRefusal,
+  signInChoices,
 } from '../../src/signin/flows';
 import { signInHandoff } from '../../src/signin/handoff';
+import { requiresReauthentication } from '../../src/signin/reauthentication';
 import { anonymousWriteRetryAfter } from '../../src/signin/limits';
 import { signInPage, signUpStepUpPage } from '../../src/signin/pages';
 import type { PendingAuthorization } from '../../src/oauth/authorize';
+import { s256Challenge } from '../../src/oauth/pkce';
+import { handleOAuthRequest } from '../../src/oauth/routes';
+import type { ConsentStep } from '../../src/third-party/consent';
 import type { BrowserSession, CliOrgPreflight } from '../../src/signin/store';
 import { SESSION_COOKIE } from '../../src/signin/session';
 import type { CompleteFlowResult, EmailLinkInput } from '../../src/signin/providers/store';
@@ -36,9 +48,9 @@ import { handleProviderRequest } from '../../src/signin/providers/routes';
 import type { ProviderSignInStore } from '../../src/signin/providers/store';
 import { idpConfirmationBinding } from '../../src/signin/requests';
 import { handleSsoRequest, startSso } from '../../src/signin/sso/routes';
-import { sha256 } from '../../src/token/credentials';
+import { base64url, sha256 } from '../../src/token/credentials';
 import { deviceDeps, fakeSignIn } from './signin-support';
-import { storeFailure } from './oauth-support';
+import { fakeGrants, oauthDeps, storeFailure } from './oauth-support';
 import { config, env } from './test-env';
 
 /**
@@ -115,6 +127,16 @@ it('takes the same browser account through target WorkOS before binding CLI orga
         amr: ['oauth'] as const,
       },
     }),
+    ssoAuthorityOf: async () => ({
+      kind: 'ok',
+      appOrganizationId: orgId,
+      orgName: 'Example',
+      workosOrganizationId: 'org_target',
+      workosConnectionIds: ['conn_target'],
+      workosConnectionId: 'conn_target',
+      verifiedDomains: ['example.org'],
+      enforcement: 'required',
+    }),
   });
   const resolve = vi.fn();
   const handoff = signInHandoff({ ...signIn.deps, methods: { ...methods, resolve } }, null);
@@ -146,16 +168,19 @@ it('takes the same browser account through target WorkOS before binding CLI orga
     { ...methods, resolve },
     'workos',
     workos.searchParams.get('state'),
-    async () => ({
-      status: 'ok',
-      identity: {
-        subject: 'workos-subject',
-        workosConnectionId: 'conn_target',
-        workosOrganizationId: 'org_target',
-        email: 'work@example.org',
-        emailProven: false,
-      },
-    })
+    async ({ verifier }) => {
+      expect(base64url(await sha256(verifier))).toBe(workos.searchParams.get('code_challenge'));
+      return {
+        status: 'ok',
+        identity: {
+          subject: 'workos-subject',
+          workosConnectionId: 'conn_target',
+          workosOrganizationId: 'org_target',
+          email: 'work@example.org',
+          emailProven: false,
+        },
+      };
+    }
   );
   expect(finished.status).toBe(303);
   expect(resolve).not.toHaveBeenCalled();
@@ -394,6 +419,11 @@ function methodsWith(
     },
     completeSignUp: record('completeSignUp', implementation.completeSignUp),
   };
+  const ssoAuthorityOf =
+    implementation.ssoAuthorityOf ??
+    (implementation.ssoConnectionCard === undefined
+      ? async (): Promise<OrgAuthority | null> => ({ kind: 'absent' })
+      : undefined);
   const methods: SignInMethods = {
     config,
     settings: readSignInConfig(
@@ -414,9 +444,7 @@ function methodsWith(
     ...(implementation.ssoConnectionCard === undefined
       ? {}
       : { ssoConnectionCard: implementation.ssoConnectionCard }),
-    ssoAuthorityOf:
-      implementation.ssoAuthorityOf ??
-      (async (): Promise<OrgAuthority | null> => ({ kind: 'absent' })),
+    ...(ssoAuthorityOf === undefined ? {} : { ssoAuthorityOf }),
   };
   return { methods, calls };
 }
@@ -485,6 +513,8 @@ function cookiePair(setCookie: string): string {
 const CONTINUATION_COOKIE =
   /^__Host-uts_device_([0-9a-f]{32})=BCDFGHJK; Path=\/; Max-Age=600; Secure; HttpOnly; SameSite=Lax$/;
 
+const SEALED_DEVICE_RETURN = /^\/device\?continuation=[A-Za-z0-9_-]{50}$/;
+
 afterEach(() => vi.restoreAllMocks());
 
 describe('provider routes', () => {
@@ -522,6 +552,284 @@ describe('provider routes', () => {
         },
       },
     ]);
+  });
+
+  describe('a request for a new authentication', () => {
+    const REAUTH_RETURN = `/authorize?${new URLSearchParams({
+      client_id: 'https://client.example.com/oauth/client.json',
+      scope: 'openid',
+      prompt: 'login',
+    }).toString()}`;
+    const state = 'S'.repeat(43);
+    const signedIn = {
+      sessionId: crypto.randomUUID(),
+      accountId: 'a',
+      accountCreated: false,
+      methodLinked: false,
+      authTime: new Date(),
+      amr: ['oauth'] as const,
+    };
+    const flowOf = (returnTo: string, startedAt: Date) => ({
+      intent: 'sign_in' as const,
+      returnTo,
+      connection: null,
+      organization: null,
+      appOrganizationId: null,
+      startedAt,
+    });
+    const callback = async (cookies = '') =>
+      new Request(`${ISSUER}/signin/oauth/google/callback?code=c&state=${state}`, {
+        headers: {
+          Cookie: `${flowCookieName(await sha256(state))}=${'B'.repeat(43)}${cookies}`,
+        },
+      });
+    const identity = {
+      subject: 'g-1',
+      email: null,
+      emailProven: false,
+      workosConnectionId: null,
+      workosOrganizationId: null,
+    };
+
+    const reauthSettings = readSignInConfig(
+      signInInput({
+        SIGNIN_ANACONDA_CLIENT_ID: 'anaconda-client',
+        SIGNIN_ANACONDA_CLIENT_SECRET: 'anaconda-secret',
+        SIGNIN_GOOGLE_CLIENT_ID: 'google-client',
+        SIGNIN_GOOGLE_CLIENT_SECRET: 'google-secret',
+        SIGNIN_GITHUB_CLIENT_ID: 'github-client',
+        SIGNIN_GITHUB_CLIENT_SECRET: 'github-secret',
+      }),
+      config
+    );
+
+    it.each([
+      ['prompt=login', { prompt: 'login' }],
+      ['max_age=3600', { max_age: '3600' }],
+    ] as const)(
+      'still asks for one at %s after a silent sign-in that returned elsewhere',
+      async (_, fields) => {
+        const clientId = 'https://client.example.com/oauth/client.json';
+        const redirectUri = 'https://client.example.com/callback';
+        const url = `${ISSUER}/authorize?${new URLSearchParams({
+          client_id: clientId,
+          redirect_uri: redirectUri,
+          response_type: 'code',
+          code_challenge: await s256Challenge('V'.repeat(43)),
+          code_challenge_method: 'S256',
+          scope: 'openid',
+          ...fields,
+        }).toString()}`;
+        const browser: { session: BrowserSession | null } = { session: null };
+        const { methods, calls } = methodsWith({
+          readFlow: async () => flowOf('/signin/done', new Date()),
+          completeFlow: async input => {
+            // What the store writes: a new session, dated proven only as the callback states.
+            browser.session = {
+              sessionId: crypto.randomUUID(),
+              accountId: 'a',
+              amr: ['oauth'],
+              authTime: new Date(Date.now() + 1),
+              provenAuthTime: input.provenAuthTime ?? null,
+            };
+            return { outcome: 'signed_in', returnTo: '/signin/done', signedIn };
+          },
+        });
+        const signIn = {
+          ...fakeSignIn({ readSession: async () => browser.session }).deps,
+          methods: { ...methods, emailHashKey: new Uint8Array(32) },
+        };
+        const consent: ConsentStep = async (_request, _pending, session) => ({
+          status: 'approved',
+          approval: {
+            clientKind: 'third_party',
+            consentId: crypto.randomUUID(),
+            accountId: session.accountId,
+            browserSessionId: session.sessionId,
+            authTime: session.authTime,
+            provenAuthTime: session.provenAuthTime,
+            amr: session.amr,
+            orgId: null,
+          },
+        });
+        const grants = fakeGrants({
+          issueCode: async () => ({ outcome: 'issued', orgRole: null }),
+        });
+        const cookies: string[] = [];
+        const authorize = async () => {
+          const response = await handleOAuthRequest(
+            new Request(url, { headers: { Cookie: cookies.join('; ') } }),
+            '/authorize',
+            oauthDeps(grants.access, {
+              signIn,
+              handoff: signInHandoff(signIn, consent),
+              clients: async () => ({
+                kind: 'client',
+                client: {
+                  clientId,
+                  name: 'OIDC client',
+                  redirectUris: [redirectUri],
+                  authorizationCode: true,
+                  deviceGrant: false,
+                },
+              }),
+            })
+          );
+          if (response === null) throw new Error('/authorize is not served');
+          return response;
+        };
+
+        const first = await authorize();
+        expect(first.status).toBe(200);
+        const stamp = first.headers.get('Set-Cookie');
+        if (stamp !== null) cookies.push(cookiePair(stamp));
+
+        // In another tab, GitHub signs in from its own old session.
+        const finished = await finishFlow(await callback(), methods, 'github', state, async () => ({
+          status: 'ok',
+          identity,
+        }));
+        expect(finished.status).toBe(303);
+        expect(calls.at(-1)?.input).not.toHaveProperty('provenAuthTime');
+        cookies.push(`${SESSION_COOKIE}=${'D'.repeat(43)}`);
+
+        const reloaded = await authorize();
+        expect(reloaded.status).toBe(200);
+        expect(await reloaded.text()).toContain('Sign in or create an account');
+        expect(grants.calls).toEqual([]);
+
+        // The same session with a proven authentication completes the request.
+        const stored = browser.session;
+        if (stored === null) throw new Error('no session was stored');
+        browser.session = { ...stored, provenAuthTime: stored.authTime };
+        const approved = await authorize();
+        expect(approved.status).toBe(302);
+        expect(grants.calls.map(({ method }) => method)).toEqual(['issueCode']);
+      }
+    );
+
+    it('dates an SSO sign-in as proven only when its flow asked for a new one', async () => {
+      let returnTo = REAUTH_RETURN;
+      const { methods, calls } = methodsWith({
+        readFlow: async () => flowOf(returnTo, new Date()),
+        completeFlow: async () => ({ outcome: 'signed_in', returnTo, signedIn }),
+      });
+      const identityOf = async () => ({ status: 'ok' as const, identity });
+      const before = Date.now();
+      await finishFlow(await callback(), methods, 'workos', state, identityOf);
+      returnTo = '/signin/done';
+      await finishFlow(await callback(), methods, 'workos', state, identityOf);
+      const [forced, silent] = calls.filter(call => call.method === 'completeFlow');
+      const { provenAuthTime } = z.object({ provenAuthTime: z.date() }).parse(forced?.input);
+      expect(provenAuthTime.getTime()).toBeGreaterThanOrEqual(before);
+      expect(silent?.input).not.toHaveProperty('provenAuthTime');
+    });
+
+    it('reaches the provider and the SSO connection as prompt=login', async () => {
+      const { methods } = methodsWith({
+        startFlow: async input => ({
+          outcome: 'started',
+          workosConnectionId: input.provider === 'workos' ? 'conn_1' : null,
+        }),
+      });
+      const query = new URLSearchParams({ return_to: REAUTH_RETURN }).toString();
+      const anaconda = await handleProviderRequest(
+        new Request(`${ISSUER}/signin/oauth/anaconda/start?${query}`, {
+          headers: { 'CF-Connecting-IP': '198.51.100.201' },
+        }),
+        '/signin/oauth/anaconda/start',
+        { ...methods, settings: reauthSettings }
+      );
+      const params = new URL(anaconda?.headers.get('Location') ?? '').searchParams;
+      expect([params.get('prompt'), params.get('max_age')]).toEqual(['login', '0']);
+
+      const sso = await handleSsoRequest(
+        new Request(`${ISSUER}/signin/sso/start`, {
+          method: 'POST',
+          headers: {
+            Origin: ISSUER,
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'CF-Connecting-IP': '198.51.100.202',
+          },
+          body: new URLSearchParams({ email: 'person@corp.example', return_to: REAUTH_RETURN }),
+        }),
+        '/signin/sso/start',
+        methods
+      );
+      const html = (await sso?.text()) ?? '';
+      const target = /<meta http-equiv="refresh" content="0;url=([^"]+)">/.exec(html)?.[1] ?? '';
+      expect(new URL(target.replaceAll('&amp;', '&')).searchParams.get('prompt')).toBe('login');
+    });
+
+    it('neither offers nor starts a provider that cannot prove one', async () => {
+      const { methods, calls } = methodsWith({
+        startFlow: async () => ({ outcome: 'started', workosConnectionId: null }),
+      });
+      const withGitHub: SignInMethods = { ...methods, settings: reauthSettings };
+      const offered = (returnTo: string) =>
+        signInChoices(withGitHub, new Request(`${ISSUER}${returnTo}`), returnTo).providers;
+      expect(offered('/signin/done')).toHaveLength(3);
+      expect(offered(REAUTH_RETURN)).toEqual([expect.objectContaining({ provider: 'anaconda' })]);
+
+      const start = (returnTo: string) =>
+        handleProviderRequest(
+          new Request(
+            `${ISSUER}/signin/oauth/github/start?${new URLSearchParams({ return_to: returnTo }).toString()}`,
+            { headers: { 'CF-Connecting-IP': '198.51.100.203' } }
+          ),
+          '/signin/oauth/github/start',
+          withGitHub
+        );
+      const refused = await start(REAUTH_RETURN);
+      expect(refused?.status).toBe(403);
+      expect(await refused?.text()).toContain('This request needs a new sign-in');
+      expect(calls).toEqual([]);
+      expect((await start('/signin/done'))?.status).toBe(303);
+    });
+
+    it('asks for an authentication newer than the flow, and opens no session without one', async () => {
+      const startedAt = new Date(Date.now() - 30_000);
+      let returnTo = REAUTH_RETURN;
+      const { methods, calls } = methodsWith({
+        readFlow: async () => flowOf(returnTo, startedAt),
+        completeFlow: async () => ({ outcome: 'signed_in', returnTo, signedIn }),
+      });
+      const asked: (Date | undefined)[] = [];
+      const stale = await finishFlow(await callback(), methods, 'google', state, async secrets => {
+        asked.push(secrets.reauthenticatedSince);
+        return {
+          status: 'failed',
+          failure: { kind: 'stale', reason: 'id_token_auth_time_stale' },
+        };
+      });
+      expect(stale.status).toBe(403);
+      expect(await stale.text()).toContain('This request needs a new sign-in');
+      expect(stale.headers.get('Set-Cookie') ?? '').not.toMatch(/__Host-uts_session=[A-Za-z0-9]/);
+      expect(calls).toEqual([]);
+
+      returnTo = '/authorize?client_id=kilo-cli';
+      const plain = await finishFlow(await callback(), methods, 'google', state, async secrets => {
+        asked.push(secrets.reauthenticatedSince);
+        return { status: 'ok', identity };
+      });
+      expect(plain.status).toBe(303);
+      expect(asked).toEqual([startedAt, undefined]);
+    });
+
+    it('names the session the browser already holds, so the sign-in replaces it', async () => {
+      const { methods, calls } = methodsWith({
+        readFlow: async () => flowOf('/signin/done', new Date()),
+        completeFlow: async () => ({ outcome: 'signed_in', returnTo: '/signin/done', signedIn }),
+      });
+      const held = 'D'.repeat(43);
+      const identityOf = async () => ({ status: 'ok' as const, identity });
+      const request = await callback(`; ${SESSION_COOKIE}=${held}`);
+      await finishFlow(request, methods, 'google', state, identityOf);
+      await finishFlow(await callback(), methods, 'google', state, identityOf);
+      const [replacing, first] = calls.filter(call => call.method === 'completeFlow');
+      expect(replacing?.input).toMatchObject({ replacedSessionTokenHash: await sha256(held) });
+      expect(first?.input).not.toHaveProperty('replacedSessionTokenHash');
+    });
   });
 
   it('keeps a step-up device flow through the provider start and callback', async () => {
@@ -655,6 +963,141 @@ describe('provider routes', () => {
       `${flowCookieName(await sha256(state))}=; Path=/; Max-Age=0`
     );
     expect(readFlow).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('relays Web standalone OpenAI connect callbacks to Web /auth/openai/callback with allowlisted params only', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const { methods: base, calls } = methodsWith({});
+    const prodConfig = { ...config, environment: 'production' as const };
+    const methods: SignInMethods = {
+      ...base,
+      config: prodConfig,
+      settings: readSignInConfig(
+        signInInput({
+          SIGNIN_OPENAI_CLIENT_ID: 'oaiapp_test',
+          SIGNIN_OPENAI_CLIENT_SECRET: 'openai-secret',
+          SIGNIN_EMAIL_HASH_KEY: HASH_KEY,
+        }),
+        prodConfig
+      ),
+    };
+    const webState = `${UTS_OPENAI_WEB_CONNECT_STATE_PREFIX}${'A'.repeat(43)}`;
+
+    // 1. Happy path with code + iss + extra untrusted query param (stripped)
+    const relayed = await handleProviderRequest(
+      new Request(
+        `${ISSUER}/signin/oauth/openai/callback?code=auth-code-1&state=${webState}&iss=https%3A%2F%2Fauth.openai.com&evil=drop-me`
+      ),
+      '/signin/oauth/openai/callback',
+      methods
+    );
+    expect(relayed?.status).toBe(303);
+    expect(relayed?.headers.get('Cache-Control')).toBe('no-store');
+    expect(relayed?.headers.get('Referrer-Policy')).toBe('no-referrer');
+    const location = new URL(relayed?.headers.get('Location') ?? '');
+    expect(location.origin).toBe('https://app.kilo.ai');
+    expect(location.pathname).toBe('/auth/openai/callback');
+    expect(location.searchParams.get('code')).toBe('auth-code-1');
+    expect(location.searchParams.get('state')).toBe(webState);
+    expect(location.searchParams.get('iss')).toBe('https://auth.openai.com');
+    expect(location.searchParams.get('evil')).toBeNull();
+    expect(calls).toEqual([]);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // 2. Provider error callback relays error + error_description cleanly
+    const errorRelayed = await handleProviderRequest(
+      new Request(
+        `${ISSUER}/signin/oauth/openai/callback?error=access_denied&error_description=User+cancelled&state=${webState}`
+      ),
+      '/signin/oauth/openai/callback',
+      methods
+    );
+    expect(errorRelayed?.status).toBe(303);
+    const errLoc = new URL(errorRelayed?.headers.get('Location') ?? '');
+    expect(errLoc.origin).toBe('https://app.kilo.ai');
+    expect(errLoc.pathname).toBe('/auth/openai/callback');
+    expect(errLoc.searchParams.get('error')).toBe('access_denied');
+    expect(errLoc.searchParams.get('error_description')).toBe('User cancelled');
+    expect(errLoc.searchParams.get('state')).toBe(webState);
+
+    // 3. Relays even while UTS STS secrets are unavailable (Web exchanges the code itself)
+    const unavailableMethods: SignInMethods = {
+      ...methods,
+      settings: readSignInConfig(
+        { vars: { SIGNIN_OPENAI_CLIENT_ID: 'oaiapp_test' }, secrets: { status: 'unavailable' } },
+        prodConfig
+      ),
+    };
+    const duringStsOutage = await handleProviderRequest(
+      new Request(`${ISSUER}/signin/oauth/openai/callback?code=c2&state=${webState}`),
+      '/signin/oauth/openai/callback',
+      unavailableMethods
+    );
+    expect(duringStsOutage?.status).toBe(303);
+    expect(duringStsOutage?.headers.get('Location')).toBe(
+      `https://app.kilo.ai/auth/openai/callback?code=c2&state=${webState}`
+    );
+
+    // 3b. Relays even when UTS's own OpenAI sign-in provider is off, while regular UTS states stay 404 (null)
+    const offMethods: SignInMethods = {
+      ...methods,
+      settings: readSignInConfig(signInInput({}), prodConfig),
+    };
+    const whileProviderOff = await handleProviderRequest(
+      new Request(`${ISSUER}/signin/oauth/openai/callback?code=c3&state=${webState}`),
+      '/signin/oauth/openai/callback',
+      offMethods
+    );
+    expect(whileProviderOff?.status).toBe(303);
+    expect(whileProviderOff?.headers.get('Location')).toBe(
+      `https://app.kilo.ai/auth/openai/callback?code=c3&state=${webState}`
+    );
+    const utsStateWhileOff = await handleProviderRequest(
+      new Request(`${ISSUER}/signin/oauth/openai/callback?code=c3&state=${'S'.repeat(43)}`),
+      '/signin/oauth/openai/callback',
+      offMethods
+    );
+    expect(utsStateWhileOff).toBeNull();
+
+    // 4. Rejects non-GET, missing code+error, duplicate params, non-openai providers, and regular UTS states
+    const postAttempt = await handleProviderRequest(
+      new Request(`${ISSUER}/signin/oauth/openai/callback?code=c&state=${webState}`, {
+        method: 'POST',
+      }),
+      '/signin/oauth/openai/callback',
+      methods
+    );
+    expect(postAttempt?.status).toBe(405);
+
+    const bareProbe = await handleProviderRequest(
+      new Request(`${ISSUER}/signin/oauth/openai/callback?state=${webState}`),
+      '/signin/oauth/openai/callback',
+      methods
+    );
+    expect(bareProbe?.status).toBe(400);
+
+    const duplicateCode = await handleProviderRequest(
+      new Request(`${ISSUER}/signin/oauth/openai/callback?code=a&code=b&state=${webState}`),
+      '/signin/oauth/openai/callback',
+      methods
+    );
+    expect(duplicateCode?.status).toBe(400);
+
+    const googleRelayAttempt = await handleProviderRequest(
+      new Request(`${ISSUER}/signin/oauth/google/callback?code=c&state=${webState}`),
+      '/signin/oauth/google/callback',
+      base
+    );
+    expect(googleRelayAttempt?.status).toBe(400);
+
+    const normalUtsState = await handleProviderRequest(
+      new Request(`${ISSUER}/signin/oauth/openai/callback?code=c&state=${'S'.repeat(43)}`),
+      '/signin/oauth/openai/callback',
+      methods
+    );
+    expect(normalUtsState?.status).toBe(400);
+    expect(calls).toEqual([]);
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
@@ -820,6 +1263,19 @@ describe('provider routes', () => {
       const connection = provider === 'workos' ? 'conn_test' : null;
       const organization = provider === 'workos' ? 'org_test' : null;
       const appOrganizationId = provider === 'workos' ? crypto.randomUUID() : null;
+      const authority: OrgAuthority | null =
+        connection !== null && organization !== null && appOrganizationId !== null
+          ? {
+              kind: 'ok',
+              appOrganizationId,
+              orgName: 'Example',
+              workosOrganizationId: organization,
+              workosConnectionIds: [connection],
+              workosConnectionId: connection,
+              verifiedDomains: ['example.test'],
+              enforcement: 'required',
+            }
+          : null;
       const { methods, calls } = methodsWith({
         readFlow: async () => ({
           intent: 'sign_in',
@@ -828,6 +1284,7 @@ describe('provider routes', () => {
           organization,
           appOrganizationId,
         }),
+        ssoAuthorityOf: async () => authority,
         localSignInOwner: async () => undefined,
       });
       const resolve = vi.fn(async () => ({ outcome: 'email_in_use' as const }));
@@ -929,17 +1386,110 @@ describe('provider routes', () => {
     expect(calls).toEqual([]);
   });
 
-  it('settles a redeemed email code to the same account copied by Web, not a local account', async () => {
+  it('renders prefilled SSO continuation when a local Google method hits sso_required with SSO on', async () => {
+    const state = 'T'.repeat(43);
+    const flowCookie = flowCookieName(await sha256(state));
+    const { methods } = methodsWith({
+      readFlow: async () => ({
+        intent: 'sign_in',
+        returnTo: '/device',
+        connection: null,
+        organization: null,
+        appOrganizationId: null,
+      }),
+      localSignInOwner: async () => 'existing-account-id',
+      completeFlow: async () => ({
+        outcome: 'sso_required',
+        returnTo: '/device',
+      }),
+    });
+    const response = await finishFlow(
+      new Request(`${ISSUER}/signin/oauth/google/callback`, {
+        headers: { Cookie: `${flowCookie}=${'B'.repeat(43)}` },
+      }),
+      methods,
+      'google',
+      state,
+      async () => ({
+        status: 'ok',
+        identity: {
+          subject: 'google-subject',
+          email: 'member@sso.example.test',
+          emailProven: true,
+          workosConnectionId: null,
+          workosOrganizationId: null,
+        },
+      })
+    );
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toContain('action="/signin/sso/start"');
+    expect(html).toContain('value="member@sso.example.test"');
+    expect(html).toContain('href="/device"');
+  });
+
+  it('keeps 403 refusal when WorkOS callback itself returns sso_required', async () => {
+    const state = 'U'.repeat(43);
+    const flowCookie = flowCookieName(await sha256(state));
+    const appOrganizationId = crypto.randomUUID();
+    const { methods } = methodsWith({
+      readFlow: async () => ({
+        intent: 'sign_in',
+        returnTo: '/authorize?client_id=kilo-web',
+        connection: 'conn_expected',
+        organization: 'org_expected',
+        appOrganizationId,
+      }),
+      ssoAuthorityOf: async () => ({
+        kind: 'ok',
+        appOrganizationId,
+        orgName: 'Example',
+        workosOrganizationId: 'org_expected',
+        workosConnectionIds: ['conn_expected'],
+        workosConnectionId: 'conn_expected',
+        verifiedDomains: ['sso.example.test'],
+        enforcement: 'required',
+      }),
+      localSignInOwner: async () => 'existing-account-id',
+      completeFlow: async () => ({
+        outcome: 'sso_required',
+        returnTo: '/authorize?client_id=kilo-web',
+      }),
+    });
+    const response = await finishFlow(
+      new Request(`${ISSUER}/signin/sso/callback`, {
+        headers: { Cookie: `${flowCookie}=${'B'.repeat(43)}` },
+      }),
+      methods,
+      'workos',
+      state,
+      async () => ({
+        status: 'ok',
+        identity: {
+          subject: 'prof_wrong',
+          email: 'member@sso.example.test',
+          emailProven: true,
+          workosConnectionId: 'conn_expected',
+          workosOrganizationId: 'org_expected',
+        },
+      })
+    );
+    expect(response.status).toBe(403);
+    const html = await response.text();
+    expect(html).not.toContain('action="/signin/sso/start"');
+  });
+
+  it('resolves a missing local email owner only after finishResolvedEmail reports account_missing', async () => {
     const email = 'matched-user@example.test';
     const id = 'web-account-id';
     const returnTo = '/signin/done';
-    const { methods } = methodsWith({
+    const { methods, calls } = methodsWith({
       verifyEmailCode: async input => {
         expect(input.redeemOnly).toBe(true);
         return { outcome: 'redeemed_email', turnstilePassed: false, bound: true, returnTo, email };
       },
-      localSignInOwner: async () => undefined,
       finishResolvedEmail: async input => {
+        if (input.expectedAccount === undefined) return { outcome: 'account_missing', returnTo };
         expect(input.expectedAccount).toBe(id);
         return {
           outcome: 'signed_in',
@@ -969,6 +1519,62 @@ describe('provider routes', () => {
       { provider: 'email', subject: email },
       { oauthStepUp: true }
     );
+    expect(calls.map(call => call.method)).toEqual([
+      'verifyEmailCode',
+      'finishResolvedEmail',
+      'finishResolvedEmail',
+    ]);
+    expect(calls[1].input).not.toHaveProperty('expectedAccount');
+    expect(calls[2].input).toMatchObject({ expectedAccount: id });
+    expect(response?.headers.get('Location')).toBe(returnTo);
+    expect(response?.headers.get('Set-Cookie')).toBeTruthy();
+  });
+
+  it('settles an existing email account in one finishResolvedEmail store call without resolving', async () => {
+    const email = 'member@example.test';
+    const id = 'local-account';
+    const returnTo = '/signin/done';
+    const { methods, calls } = methodsWith({
+      verifyEmailCode: async () => ({
+        outcome: 'redeemed_email',
+        turnstilePassed: false,
+        bound: true,
+        returnTo,
+        email,
+      }),
+      finishResolvedEmail: async input => {
+        expect(input).not.toHaveProperty('expectedAccount');
+        return {
+          outcome: 'signed_in',
+          returnTo,
+          signedIn: {
+            sessionId: crypto.randomUUID(),
+            accountId: id,
+            accountCreated: false,
+            methodLinked: false,
+            authTime: new Date(),
+            amr: ['oauth'] as const,
+          },
+        };
+      },
+    });
+    const resolve = vi.fn(async () => ({ outcome: 'ready' as const, accountId: id }));
+    const response = await handleEmailRequest(
+      new Request(`${ISSUER}/signin/email/code`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Origin: ISSUER,
+          // Its own network, so the post spends no code-entry budget another test counts on.
+          'CF-Connecting-IP': '198.51.100.160',
+        },
+        body: new URLSearchParams({ email, code: '123456' }),
+      }),
+      '/signin/email/code',
+      { ...methods, resolve }
+    );
+    expect(calls.map(call => call.method)).toEqual(['verifyEmailCode', 'finishResolvedEmail']);
+    expect(resolve).not.toHaveBeenCalled();
     expect(response?.headers.get('Location')).toBe(returnTo);
     expect(response?.headers.get('Set-Cookie')).toBeTruthy();
   });
@@ -989,7 +1595,10 @@ describe('provider routes', () => {
           returnTo: '/signin/done',
           email,
         }),
-        localSignInOwner: async () => undefined,
+        finishResolvedEmail: async input => ({
+          outcome: 'account_missing',
+          returnTo: input.proof.returnTo,
+        }),
       });
       const response = await handleEmailRequest(
         new Request(`${ISSUER}/signin/email/code`, {
@@ -1007,7 +1616,8 @@ describe('provider routes', () => {
       );
       expect(response?.status).toBe(status);
       expect(await response?.text()).toContain(copy);
-      expect(calls.some(call => call.method === 'finishResolvedEmail')).toBe(false);
+      expect(calls.map(call => call.method)).toEqual(['verifyEmailCode', 'finishResolvedEmail']);
+      expect(calls[1].input).not.toHaveProperty('expectedAccount');
     }
   );
 
@@ -1126,6 +1736,293 @@ describe('provider routes', () => {
     expect(response.status).toBe(503);
     expect(response.headers.get('Set-Cookie')).toBeNull();
     expect(exchange).not.toHaveBeenCalled();
+  });
+
+  describe('WorkOS callback authority checks', () => {
+    const state = 'S'.repeat(43);
+    const binder = 'B'.repeat(43);
+    const okAuthority = (
+      appOrganizationId: string,
+      overrides: Partial<Extract<OrgAuthority, { kind: 'ok' }>> = {}
+    ): OrgAuthority => ({
+      kind: 'ok',
+      appOrganizationId,
+      orgName: 'Example',
+      workosOrganizationId: 'org_test',
+      workosConnectionIds: ['conn_test'],
+      workosConnectionId: 'conn_test',
+      verifiedDomains: ['example.test'],
+      enforcement: 'required',
+      ...overrides,
+    });
+    const flowOf = (
+      appOrganizationId: string,
+      overrides: { connection?: string | null; organization?: string | null } = {}
+    ) => ({
+      intent: 'sign_in' as const,
+      returnTo: webReturnTo(),
+      connection: 'conn_test',
+      organization: 'org_test',
+      appOrganizationId,
+      ...overrides,
+    });
+    const callback = async (cookie: string) =>
+      new Request(`${ISSUER}/signin/oauth/workos/callback?code=c&state=${state}`, {
+        headers: { Cookie: cookie },
+      });
+    const binderCookie = async () => `${flowCookieName(await sha256(state))}=${binder}`;
+    const identityOf = async () => ({
+      status: 'ok' as const,
+      identity: {
+        subject: 'workos-member',
+        email: 'member@example.test',
+        emailProven: true,
+        workosConnectionId: 'conn_test',
+        workosOrganizationId: 'org_test',
+      },
+    });
+
+    const refusedAuthorities: [string, (appOrganizationId: string) => OrgAuthority][] = [
+      ['is absent', () => ({ kind: 'absent' })],
+      [
+        'is misconfigured',
+        () => ({ kind: 'misconfigured', reason: 'workos_organization_missing' }),
+      ],
+      [
+        'names another app organization',
+        appOrganizationId =>
+          okAuthority(appOrganizationId, { appOrganizationId: crypto.randomUUID() }),
+      ],
+      [
+        'names another WorkOS organization',
+        appOrganizationId => okAuthority(appOrganizationId, { workosOrganizationId: 'org_other' }),
+      ],
+      [
+        'serves another connection id',
+        appOrganizationId =>
+          okAuthority(appOrganizationId, { workosConnectionIds: ['conn_other'] }),
+      ],
+    ];
+
+    it.each(refusedAuthorities)(
+      'refuses a WorkOS callback whose live authority %s before spending the code',
+      async (_label, authorityOf) => {
+        const appOrganizationId = crypto.randomUUID();
+        const reserveExchangeAttempt = vi.fn(async () => true);
+        const { methods } = methodsWith({
+          readFlow: async () => flowOf(appOrganizationId),
+          ssoAuthorityOf: async () => authorityOf(appOrganizationId),
+          reserveExchangeAttempt,
+          completeFlow: async () => {
+            throw new Error('completeFlow must not run');
+          },
+        });
+        const resolve = vi.fn(async () => ({ outcome: 'ready' as const, accountId: 'acct_1' }));
+        const exchange = vi.fn(identityOf);
+        const response = await finishFlow(
+          await callback(await binderCookie()),
+          { ...methods, resolve },
+          'workos',
+          state,
+          exchange
+        );
+        expect(response.status).toBe(403);
+        expect(await response.text()).toContain(
+          'Single sign-on is not set up for this email address.'
+        );
+        expect(response.headers.get('Set-Cookie')).toContain('Max-Age=0');
+        expect(response.headers.get('Set-Cookie')).toContain(
+          `${flowCookieName(await sha256(state))}=`
+        );
+        expect(reserveExchangeAttempt).not.toHaveBeenCalled();
+        expect(exchange).not.toHaveBeenCalled();
+        expect(resolve).not.toHaveBeenCalled();
+      }
+    );
+
+    it('refuses a CLI organization SSO callback with a refusal redirect and clears the binder', async () => {
+      const appOrganizationId = crypto.randomUUID();
+      const sessionToken = 'C'.repeat(43);
+      const sessionId = crypto.randomUUID();
+      const orgId = crypto.randomUUID();
+      const activation = crypto.randomUUID();
+      const cliBinder = `${binder}.${sessionId}.${orgId}.${activation}`;
+      const reserveExchangeAttempt = vi.fn(async () => true);
+      const { methods } = methodsWith({
+        readFlow: async () => ({
+          ...flowOf(appOrganizationId),
+          returnTo: CLI_RETURN_TO,
+        }),
+        ssoAuthorityOf: async () =>
+          okAuthority(appOrganizationId, { workosOrganizationId: 'org_other' }),
+        reserveExchangeAttempt,
+        completeFlow: async () => {
+          throw new Error('completeFlow must not run');
+        },
+      });
+      const resolve = vi.fn(async () => ({ outcome: 'ready' as const, accountId: 'acct_1' }));
+      const exchange = vi.fn(identityOf);
+      const response = await finishFlow(
+        await callback(
+          `${flowCookieName(await sha256(state))}=${cliBinder}; ${SESSION_COOKIE}=${sessionToken}`
+        ),
+        { ...methods, resolve },
+        'workos',
+        state,
+        exchange
+      );
+      expect(response.status).toBe(303);
+      expect(response.headers.get('Location')).toContain('uts_org_sso=refused.');
+      expect(response.headers.get('Set-Cookie')).toContain('Max-Age=0');
+      expect(reserveExchangeAttempt).not.toHaveBeenCalled();
+      expect(exchange).not.toHaveBeenCalled();
+      expect(resolve).not.toHaveBeenCalled();
+    });
+
+    it('refuses a WorkOS identity whose email domain is not verified before resolving', async () => {
+      const appOrganizationId = crypto.randomUUID();
+      const reserveExchangeAttempt = vi.fn(async () => true);
+      const completeFlow = vi.fn(async () => {
+        throw new Error('completeFlow must not run');
+      });
+      const { methods } = methodsWith({
+        readFlow: async () => flowOf(appOrganizationId),
+        ssoAuthorityOf: async () => okAuthority(appOrganizationId),
+        localSignInOwner: async () => undefined,
+        reserveExchangeAttempt,
+        completeFlow,
+      });
+      const resolve = vi.fn(async () => ({ outcome: 'ready' as const, accountId: 'acct_1' }));
+      const response = await finishFlow(
+        await callback(await binderCookie()),
+        { ...methods, resolve },
+        'workos',
+        state,
+        async () => ({
+          status: 'ok',
+          identity: {
+            subject: 'workos-member',
+            email: 'member@other.test',
+            emailProven: true,
+            workosConnectionId: 'conn_test',
+            workosOrganizationId: 'org_test',
+          },
+        })
+      );
+      expect(response.status).toBe(403);
+      expect(await response.text()).toContain(
+        'Single sign-on is not set up for this email address.'
+      );
+      expect(response.headers.get('Set-Cookie')).toContain('Max-Age=0');
+      expect(reserveExchangeAttempt).toHaveBeenCalledOnce();
+      expect(resolve).not.toHaveBeenCalled();
+      expect(completeFlow).not.toHaveBeenCalled();
+    });
+
+    it('refuses a WorkOS identity with no proved email before resolving', async () => {
+      const appOrganizationId = crypto.randomUUID();
+      const { methods } = methodsWith({
+        readFlow: async () => flowOf(appOrganizationId),
+        ssoAuthorityOf: async () => okAuthority(appOrganizationId),
+        localSignInOwner: async () => undefined,
+        completeFlow: async () => {
+          throw new Error('completeFlow must not run');
+        },
+      });
+      const resolve = vi.fn(async () => ({ outcome: 'ready' as const, accountId: 'acct_1' }));
+      const response = await finishFlow(
+        await callback(await binderCookie()),
+        { ...methods, resolve },
+        'workos',
+        state,
+        async () => ({
+          status: 'ok',
+          identity: {
+            subject: 'workos-member',
+            email: null,
+            emailProven: false,
+            workosConnectionId: 'conn_test',
+            workosOrganizationId: 'org_test',
+          },
+        })
+      );
+      expect(response.status).toBe(403);
+      expect(response.headers.get('Set-Cookie')).toContain('Max-Age=0');
+      expect(resolve).not.toHaveBeenCalled();
+    });
+
+    it('refuses a WorkOS callback whose flow names no connection before resolving', async () => {
+      const appOrganizationId = crypto.randomUUID();
+      const { methods } = methodsWith({
+        readFlow: async () => flowOf(appOrganizationId, { connection: null }),
+        ssoAuthorityOf: async () => okAuthority(appOrganizationId),
+        localSignInOwner: async () => undefined,
+        completeFlow: async () => {
+          throw new Error('completeFlow must not run');
+        },
+      });
+      const resolve = vi.fn(async () => ({ outcome: 'ready' as const, accountId: 'acct_1' }));
+      const response = await finishFlow(
+        await callback(await binderCookie()),
+        { ...methods, resolve },
+        'workos',
+        state,
+        identityOf
+      );
+      expect(response.status).toBe(403);
+      expect(response.headers.get('Set-Cookie')).toContain('Max-Age=0');
+      expect(resolve).not.toHaveBeenCalled();
+    });
+
+    it('lowercases a mixed-case WorkOS email domain and allows optional enforcement', async () => {
+      const appOrganizationId = crypto.randomUUID();
+      const { methods } = methodsWith({
+        readFlow: async () => flowOf(appOrganizationId),
+        ssoAuthorityOf: async () => okAuthority(appOrganizationId, { enforcement: 'optional' }),
+        localSignInOwner: async () => undefined,
+        completeFlow: async () => ({
+          outcome: 'signed_in',
+          returnTo: webReturnTo(),
+          signedIn: {
+            sessionId: crypto.randomUUID(),
+            accountId: 'acct_1',
+            accountCreated: false,
+            methodLinked: false,
+            authTime: new Date(),
+            amr: ['oauth'] as const,
+          },
+        }),
+      });
+      const resolve = vi.fn(async () => ({ outcome: 'ready' as const, accountId: 'acct_1' }));
+      const response = await finishFlow(
+        await callback(await binderCookie()),
+        { ...methods, resolve },
+        'workos',
+        state,
+        async () => ({
+          status: 'ok',
+          identity: {
+            subject: 'workos-member',
+            email: 'Member@Example.TEST',
+            emailProven: true,
+            workosConnectionId: 'conn_test',
+            workosOrganizationId: 'org_test',
+          },
+        })
+      );
+      expect(response.status).toBe(303);
+      expect(resolve).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          provider: 'workos',
+          subject: 'workos-member',
+          connection: 'conn_test',
+          organization: 'org_test',
+          domain: 'example.test',
+          email: 'Member@Example.TEST',
+          appOrganizationId,
+        })
+      );
+    });
   });
 
   describe('the exchange attempts of a flow (B3-31)', () => {
@@ -1294,13 +2191,24 @@ describe('provider routes', () => {
   it('ends the binder when the authority read fails after the provider code was spent', async () => {
     const state = 'S'.repeat(43);
     const flowCookie = flowCookieName(await sha256(state));
+    const appOrganizationId = crypto.randomUUID();
     const { methods } = methodsWith({
       readFlow: async () => ({
         intent: 'sign_in',
         returnTo: webReturnTo(),
         connection: 'conn_test',
         organization: 'org_test',
-        appOrganizationId: crypto.randomUUID(),
+        appOrganizationId,
+      }),
+      ssoAuthorityOf: async () => ({
+        kind: 'ok',
+        appOrganizationId,
+        orgName: 'Example',
+        workosOrganizationId: 'org_test',
+        workosConnectionIds: ['conn_test'],
+        workosConnectionId: 'conn_test',
+        verifiedDomains: ['example.test'],
+        enforcement: 'required',
       }),
       completeFlow: async () => ({ outcome: 'authority_unavailable' }),
     });
@@ -1408,7 +2316,7 @@ describe('provider routes', () => {
         returnTo: sealed,
         email,
       }),
-      localSignInOwner: async () => {
+      finishResolvedEmail: async () => {
         throw storeFailure('retryable');
       },
     });
@@ -1546,6 +2454,129 @@ describe('SSO routes', () => {
     ]);
   });
 
+  it('rejects malformed email addresses before starting a flow', async () => {
+    const { methods, calls } = methodsWith({
+      startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
+    });
+    for (const email of [
+      'person@corp',
+      'person@corp..example',
+      'person@-corp.example',
+      'person@corp-.example',
+      'person@corp.example.',
+      'person@corp.123',
+      'person@corp.e',
+      `person@${'a'.repeat(250)}.example`,
+      'person@corp.example/path',
+      'Person <person@corp.example>',
+      'person@corp.example,other@corp.example',
+    ]) {
+      const response = await handleSsoRequest(
+        new Request(`${ISSUER}/signin/sso/start`, {
+          method: 'POST',
+          headers: { Origin: ISSUER, 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ email, return_to: '/signin/done' }).toString(),
+        }),
+        '/signin/sso/start',
+        methods
+      );
+      expect(response?.status).toBe(400);
+      const html = (await response?.text()) ?? '';
+      expect(html).toContain('Enter your work email address.');
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it('starts SSO for a valid mixed-case punycode address after normalization', async () => {
+    const { methods, calls } = methodsWith({
+      startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
+    });
+    const response = await handleSsoRequest(
+      new Request(`${ISSUER}/signin/sso/start`, {
+        method: 'POST',
+        headers: { Origin: ISSUER, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'email=%20Person%2Btag%40Corp.Xn--P1ai%20&return_to=%2Fsignin%2Fdone',
+      }),
+      '/signin/sso/start',
+      methods
+    );
+    expect(response?.status).toBe(200);
+    expect(calls).toMatchObject([
+      { method: 'startFlow', input: { provider: 'workos', ssoDomain: 'corp.xn--p1ai' } },
+    ]);
+  });
+
+  it('sends WorkOS the PKCE verifier of the challenge its start carried', async () => {
+    const { methods, calls } = methodsWith({
+      startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
+      readFlow: async () => ({
+        intent: 'sign_in',
+        returnTo: '/signin/done',
+        connection: null,
+        organization: null,
+        appOrganizationId: null,
+      }),
+      completeFlow: async () => ({
+        outcome: 'signed_in',
+        returnTo: '/signin/done',
+        signedIn: {
+          sessionId: crypto.randomUUID(),
+          accountId: 'a',
+          accountCreated: false,
+          methodLinked: false,
+          authTime: new Date(),
+          amr: ['oauth'] as const,
+        },
+      }),
+    });
+    const start = await handleSsoRequest(
+      new Request(`${ISSUER}/signin/sso/start`, {
+        method: 'POST',
+        headers: { Origin: ISSUER, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'email=person%40corp.example&return_to=%2Fsignin%2Fdone',
+      }),
+      '/signin/sso/start',
+      methods
+    );
+    if (start === null) throw new Error('expected the SSO start');
+    const cookie = cookiePair(setCookies(start)[0]);
+    const target =
+      /<meta http-equiv="refresh" content="0;url=([^"]+)">/.exec(await start.text())?.[1] ?? '';
+    const authorize = new URL(target.replaceAll('&amp;', '&')).searchParams;
+    expect(authorize.get('code_challenge_method')).toBe('S256');
+
+    const exchanges: { url: string; body: URLSearchParams }[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (typeof init?.body !== 'string') throw new Error('expected a form body');
+      exchanges.push({
+        url: input instanceof Request ? input.url : String(input),
+        body: new URLSearchParams(init.body),
+      });
+      return Response.json({
+        profile: {
+          id: 'prof_1',
+          connection_id: 'conn_1',
+          organization_id: 'org_1',
+          email: 'person@corp.example',
+        },
+      });
+    });
+    const query = new URLSearchParams({ code: 'c', state: authorize.get('state') ?? '' });
+    const finished = await handleSsoRequest(
+      new Request(`${ISSUER}/signin/sso/callback?${query.toString()}`, {
+        headers: { Cookie: cookie },
+      }),
+      '/signin/sso/callback',
+      methods
+    );
+    expect(finished?.status).toBe(303);
+    expect(exchanges.map(exchange => exchange.url)).toEqual(['https://api.workos.com/sso/token']);
+    const verifier = exchanges[0].body.get('code_verifier') ?? '';
+    expect(verifier).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(base64url(await sha256(verifier))).toBe(authorize.get('code_challenge'));
+    expect(calls.map(call => call.method)).toContain('completeFlow');
+  });
+
   it('binds an automatic device SSO renewal in the stored return path, not a cookie', async () => {
     const appOrganizationId = crypto.randomUUID();
     const binding = { accountId: 'oauth/device-renewal', sessionId: crypto.randomUUID() };
@@ -1579,11 +2610,16 @@ describe('SSO routes', () => {
         amr: ['oauth'] as const,
       },
     };
+    let renewalReads = 0;
     const { methods, calls } = methodsWith({
       startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
       readFlow: async () => renewalFlow,
       ssoAuthorityOf: async () => authority,
       completeFlow: async () => completed,
+      readRenewalSession: async () => {
+        renewalReads += 1;
+        return null;
+      },
     });
     const sso = methods.settings.sso;
     if (sso.status !== 'on') throw new Error('expected SSO on');
@@ -1650,6 +2686,8 @@ describe('SSO routes', () => {
     expect(calls.find(call => call.method === 'completeFlow')?.input).toMatchObject({
       currentSessionTokenHash: await sha256(session),
     });
+    // A successful renewal needs no error page, so it never reads the renewal session.
+    expect(renewalReads).toBe(0);
   });
 
   it('offers the session-bound sign-out when a device renewal is refused or cancelled', async () => {
@@ -2169,7 +3207,11 @@ describe('IdP-initiated SSO', () => {
     const location = new URL(target.replaceAll('&amp;', '&'));
     expect(location.origin + location.pathname).toBe('https://api.workos.com/sso/authorize');
     expect(location.searchParams.get('connection')).toBe('conn_1');
-    expect(setCookies(result.response)[0]).toMatch(/^__Host-uts_flow_[0-9a-f]{16}=/);
+    const [flowCookie] = setCookies(result.response);
+    expect(flowCookie).toMatch(/^__Host-uts_flow_[0-9a-f]{16}=/);
+    const { challenge } = await flowSecrets(cookiePair(flowCookie).split('=')[1]);
+    expect(location.searchParams.get('code_challenge')).toBe(challenge);
+    expect(location.searchParams.get('code_challenge_method')).toBe('S256');
     expect(calls).toMatchObject([
       {
         method: 'startFlow',
@@ -2664,6 +3706,22 @@ describe('IdP-initiated SSO', () => {
     if (result.status !== 'interaction') throw new Error('expected the continue page');
     expect(result.response.status).toBe(200);
     expect(await result.response.text()).toContain('id="continue"');
+  });
+
+  it('requires fresh authentication on the ordinary fallback for a connection hint', async () => {
+    const { handoff } = handoffWith({ ssoConnectionCard: async () => undefined });
+    const target = new URL(authorizeUrl());
+    target.searchParams.set('scope', 'openid');
+    target.searchParams.set('prompt', 'consent login');
+    const result = await handoff(new Request(target), webPending());
+    if (result.status !== 'interaction') throw new Error('expected the sign-in page');
+    const html = await result.response.text();
+    const returnTo = /data-return-to="([^"]+)"/.exec(html)?.[1]?.replaceAll('&amp;', '&');
+    if (returnTo === undefined) throw new Error('the picker names no passkey return path');
+    const next = new URL(returnTo, ISSUER);
+    expect(next.searchParams.get('connection_id')).toBeNull();
+    expect(next.searchParams.get('prompt')).toBe('login');
+    expect(requiresReauthentication(returnTo)).toBe(true);
   });
 
   it('leaves the selector-free ordinary page when the confirmed start cannot begin', async () => {
@@ -3243,6 +4301,12 @@ describe('email routes', () => {
     return new Request(`${ISSUER}${path}`, { method: 'POST', headers, body });
   }
 
+  async function emailCookieNameFor(token: string) {
+    const linkHash = await sha256(token);
+    const hex = [...linkHash.slice(0, 8)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+    return `__Host-uts_email_${hex}`;
+  }
+
   it('stores the hashes first, then mails the link and the code', async () => {
     const mail: SignInEmail[] = [];
     const { methods, calls } = methodsWith(
@@ -3437,14 +4501,14 @@ describe('email routes', () => {
     expect(style).toMatch(/button, \.button \{[^}]*position: relative/);
     expect(style).toMatch(/button, \.button \{[^}]*overflow: visible/);
     expect(style).toMatch(/\.badge \{[^}]*position: absolute/);
-    expect(style).toMatch(/\.badge \{[^}]*inset-block-start: -0\.5625rem/);
+    expect(style).toMatch(/\.badge \{[^}]*inset-block-start: 50%/);
     expect(style).toMatch(/\.badge \{[^}]*inset-inline-end: 0\.625rem/);
-    expect(style).toMatch(/\.badge \{[^}]*border: 1px solid var\(--border\)/);
-    expect(style).toMatch(/\.badge \{[^}]*background: var\(--card\)/);
+    expect(style).toMatch(/\.badge \{[^}]*transform: translateY\(-50%\)/);
     expect(style).toMatch(/\.badge \{[^}]*pointer-events: none/);
-    // Stacked tiles keep a full gap, and no rule re-fills the badge for primary buttons.
-    expect(style).toMatch(/\.providers \{ gap: 0\.75rem/);
-    expect(style).not.toMatch(/button:not\(\.button-outline\) \.badge/);
+    // Primary buttons override the badge to a dark contrasting pill.
+    expect(style).toMatch(
+      /:is\(button, \.button\):not\([^)]*\) \.badge \{[^}]*color: var\(--primary-foreground\)/
+    );
   });
 
   it('answers a link with the token in the query as expired, without the token or a statement', async () => {
@@ -3489,6 +4553,181 @@ describe('email routes', () => {
     expect(calls.map(call => call.method)).toEqual(['readEmailLink']);
     // The link returns to no authorization request, so its form stays on the issuer.
     expect(response?.headers.get('Content-Security-Policy')).toBe(pagePolicy("'self'"));
+  });
+
+  it('completes a same-browser review in one completeEmailLink call', async () => {
+    const token = 'D'.repeat(43);
+    const binder = 'E'.repeat(43);
+    const cookieName = await emailCookieNameFor(token);
+    const expectedBinderHash = await sha256(binder);
+    const { methods, calls } = methodsWith({
+      readEmailLink: async () => {
+        throw new Error('same-browser review must not read the link first');
+      },
+      completeEmailLink: async input => {
+        expect(input.otherBrowser).toBe(false);
+        expect(input.binderHash).toEqual(expectedBinderHash);
+        return {
+          outcome: 'signed_in',
+          returnTo: '/signin/done',
+          signedIn: {
+            sessionId: crypto.randomUUID(),
+            accountId: 'a',
+            accountCreated: false,
+            methodLinked: false,
+            authTime: new Date(),
+            amr: ['oauth'] as const,
+          },
+        };
+      },
+    });
+    const request = post('/signin/email/link', `step=review&token=${token}`);
+    request.headers.set('Cookie', `${cookieName}=${binder}`);
+    const response = await handleEmailRequest(request, '/signin/email/link', methods);
+    expect(response?.status).toBe(200);
+    const html = (await response?.text()) ?? '';
+    expect(html).toContain('Signing you in.');
+    expect(html).toContain('url=/signin/done');
+    const cookies = setCookies(response ?? new Response());
+    expect(cookies[0]).toMatch(/^__Host-uts_session=/);
+    expect(cookies.some(cookie => cookie.startsWith('__Host-uts_last_method=email;'))).toBe(true);
+    expect(cookies).toContain(`${cookieName}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`);
+    expect(calls.map(call => call.method)).toEqual(['completeEmailLink']);
+  });
+
+  it('re-posts a same-browser review after a transient completeEmailLink failure', async () => {
+    const token = 'L'.repeat(43);
+    const binder = 'M'.repeat(43);
+    const cookieName = await emailCookieNameFor(token);
+    const { methods, calls } = methodsWith({
+      completeEmailLink: async () => {
+        throw storeFailure('retryable');
+      },
+    });
+    const request = post('/signin/email/link', `step=review&token=${token}`);
+    request.headers.set('Cookie', `${cookieName}=${binder}`);
+    const response = await handleEmailRequest(request, '/signin/email/link', methods);
+    expect(response?.status).toBe(503);
+    expect(response?.headers.get('Retry-After')).toBe('2');
+    const html = (await response?.text()) ?? '';
+    expect(html).toContain(
+      '<form method="post" action="/signin/email/link" id="email-link-retry-form">'
+    );
+    expect(html).toContain('<input type="hidden" name="step" value="review">');
+    expect(html).toContain(`<input type="hidden" name="token" value="${token}">`);
+    expect(html).toContain('>Try again</button>');
+    expect(calls.map(call => call.method)).toEqual(['completeEmailLink']);
+  });
+
+  it('completes a resolver-backed same-browser review through redeemOnly and settlement', async () => {
+    const token = 'N'.repeat(43);
+    const binder = 'O'.repeat(43);
+    const cookieName = await emailCookieNameFor(token);
+    const returnTo = '/signin/done';
+    const { methods, calls } = methodsWith({
+      completeEmailLink: async input => {
+        expect(input.redeemOnly).toBe(true);
+        expect(input.otherBrowser).toBe(false);
+        return {
+          outcome: 'redeemed_email',
+          email: 'person@example.com',
+          returnTo,
+          turnstilePassed: false,
+          bound: true,
+        };
+      },
+      finishResolvedEmail: async input => {
+        if (input.expectedAccount === undefined)
+          return { outcome: 'account_missing', returnTo: input.proof.returnTo };
+        return {
+          outcome: 'signed_in',
+          returnTo,
+          signedIn: {
+            sessionId: crypto.randomUUID(),
+            accountId: input.expectedAccount,
+            accountCreated: false,
+            methodLinked: false,
+            authTime: new Date(),
+            amr: ['oauth'] as const,
+          },
+        };
+      },
+    });
+    const resolve = vi.fn(async () => ({ outcome: 'ready' as const, accountId: 'web-account' }));
+    const request = post('/signin/email/link', `step=review&token=${token}`);
+    request.headers.set('Cookie', `${cookieName}=${binder}`);
+    const response = await handleEmailRequest(request, '/signin/email/link', {
+      ...methods,
+      resolve,
+    });
+    expect(response?.status).toBe(200);
+    expect((await response?.text()) ?? '').toContain('Signing you in.');
+    expect(calls.map(call => call.method)).toEqual([
+      'completeEmailLink',
+      'finishResolvedEmail',
+      'finishResolvedEmail',
+    ]);
+    expect(calls[0].input).toMatchObject({ redeemOnly: true, otherBrowser: false });
+    expect(calls[1].input).not.toHaveProperty('expectedAccount');
+    expect(calls[2].input).toMatchObject({
+      expectedAccount: 'web-account',
+      method: 'email_link',
+    });
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(
+      { provider: 'email', subject: 'person@example.com' },
+      { oauthStepUp: true }
+    );
+  });
+
+  it('renders the other-browser confirmation for a mismatched binder review without consuming', async () => {
+    const token = 'F'.repeat(43);
+    const binder = 'G'.repeat(43);
+    const cookieName = await emailCookieNameFor(token);
+    const { methods, calls } = methodsWith({
+      completeEmailLink: async input => {
+        expect(input.otherBrowser).toBe(false);
+        expect(input.binderHash).not.toBeNull();
+        return {
+          outcome: 'confirm_other_browser',
+          email: 'person@example.com',
+          returnTo: '/signin/done',
+        };
+      },
+    });
+    const request = post('/signin/email/link', `step=review&token=${token}`);
+    request.headers.set('Cookie', `${cookieName}=${binder}`);
+    const response = await handleEmailRequest(request, '/signin/email/link', methods);
+    expect(response?.status).toBe(200);
+    const html = (await response?.text()) ?? '';
+    expect(html).toContain('requested in another browser');
+    expect(html).toContain('p…@example.com');
+    expect(html).toContain('name="other_browser" value="confirmed"');
+    expect(calls.map(call => call.method)).toEqual(['completeEmailLink']);
+    expect(calls[0].input).toMatchObject({ otherBrowser: false });
+  });
+
+  it('restarts a recovery-link review whose binder does not match', async () => {
+    const token = 'I'.repeat(43);
+    const binder = 'J'.repeat(43);
+    const cookieName = await emailCookieNameFor(token);
+    const { methods, calls } = methodsWith({
+      readEmailLink: async () => ({
+        email: 'person@example.com',
+        binderHash: await sha256('K'.repeat(43)),
+        returnTo: '/signin/done',
+        recovery: true,
+      }),
+      completeEmailLink: async input => {
+        expect(input.otherBrowser).toBe(false);
+        return { outcome: 'invalid_link' };
+      },
+    });
+    const request = post('/signin/email/link', `step=review&token=${token}`);
+    request.headers.set('Cookie', `${cookieName}=${binder}`);
+    const response = await handleEmailRequest(request, '/signin/email/link', methods);
+    expect(response?.status).toBe(409);
+    expect(await response?.text()).toContain('Email recovery cannot finish here.');
+    expect(calls.map(call => call.method)).toEqual(['completeEmailLink', 'readEmailLink']);
   });
 
   it('refuses a link post without a known step, from another site, or for an unknown link', async () => {
@@ -3549,7 +4788,11 @@ describe('email routes', () => {
           }
           const sameBrowser = input.binderHash !== null && same(row.binderHash, input.binderHash);
           if (!sameBrowser && !input.otherBrowser) {
-            return { outcome: 'confirm_other_browser', returnTo: '/signin/done' };
+            return {
+              outcome: 'confirm_other_browser',
+              email: 'person@example.com',
+              returnTo: '/signin/done',
+            };
           }
           row.consumed = true;
           return {
@@ -3617,11 +4860,9 @@ describe('email routes', () => {
     expect(cookies).toContain(
       `${binder.split('=')[0]}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`
     );
-    expect(calls.map(call => call.method)).toEqual([
-      'startEmail',
-      'readEmailLink',
-      'completeEmailLink',
-    ]);
+    expect(calls.map(call => call.method)).toEqual(['startEmail', 'completeEmailLink']);
+    expect(calls[1].input).toMatchObject({ otherBrowser: false });
+    expect((calls[1].input as EmailLinkInput).binderHash).not.toBeNull();
 
     const reused = await handleEmailRequest(
       linkPost({ step: 'confirm', token }),
@@ -3631,7 +4872,6 @@ describe('email routes', () => {
     expect(reused?.status).toBe(400);
     expect(calls.map(call => call.method)).toEqual([
       'startEmail',
-      'readEmailLink',
       'completeEmailLink',
       'completeEmailLink',
     ]);
@@ -3728,6 +4968,7 @@ describe('email routes', () => {
       }),
       completeEmailLink: async () => ({
         outcome: 'confirm_other_browser',
+        email: 'person@example.com',
         returnTo: '/signin/done',
       }),
     });
@@ -3772,7 +5013,11 @@ describe('email routes', () => {
             ? { outcome: 'invalid_link' }
             : input.otherBrowser
               ? { outcome: 'signed_in', returnTo: row.returnTo, signedIn: signedIn() }
-              : { outcome: 'confirm_other_browser', returnTo: row.returnTo },
+              : {
+                  outcome: 'confirm_other_browser',
+                  email: 'person@example.com',
+                  returnTo: row.returnTo,
+                },
       },
       mail
     );
@@ -3793,7 +5038,7 @@ describe('email routes', () => {
     );
     // The email row holds the code sealed, never in clear.
     const stored = row.returnTo ?? '';
-    expect(stored).toMatch(/^\/device\?continuation=[A-Za-z0-9_-]{48}$/);
+    expect(stored).toMatch(SEALED_DEVICE_RETURN);
     expect(stored).not.toContain('BCDFGHJK');
     const token = new URLSearchParams(new URL(mail[0].link).hash.slice(1)).get('t') ?? '';
 
@@ -3874,7 +5119,11 @@ describe('email routes', () => {
             ? { outcome: 'invalid_link' }
             : input.otherBrowser
               ? { outcome: 'signed_in', returnTo: row.returnTo, signedIn: signedIn() }
-              : { outcome: 'confirm_other_browser', returnTo: row.returnTo },
+              : {
+                  outcome: 'confirm_other_browser',
+                  email: 'person@example.com',
+                  returnTo: row.returnTo,
+                },
       },
       mail
     );
@@ -3894,7 +5143,7 @@ describe('email routes', () => {
       '/signin/email/start',
       methods
     );
-    expect(row.returnTo).toMatch(/^\/device\?continuation=[A-Za-z0-9_-]{48}$/);
+    expect(row.returnTo).toMatch(SEALED_DEVICE_RETURN);
     expect(row.returnTo).not.toContain('BCDFGHJK');
 
     // Another browser opens the link and confirms the other-browser warning.
@@ -4061,7 +5310,7 @@ describe('email routes', () => {
       `__Host-uts_recovery_${selector}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`
     );
     const emailBinder = setCookies(started).find(value => !value.includes('Max-Age=0'));
-    expect(stored).toMatch(/^\/device\?continuation=[A-Za-z0-9_-]{48}$/);
+    expect(stored).toMatch(SEALED_DEVICE_RETURN);
     expect(stored).not.toMatch(/CCCC-?DDDD/i);
     const linkPath = '/signin/email/link';
     const link = new URL(mail[0].link);
@@ -4135,23 +5384,41 @@ describe('email routes', () => {
   });
 
   it('opens a sealed code only on a finished sign-in, and strips it from every page way back', async () => {
-    const sealed = await sealedReturnPath(new Uint8Array(32), 'BCDFGHJK');
-    const byCode = methodsWith({
-      verifyEmailCode: async () => ({
-        outcome: 'signed_in',
-        returnTo: sealed,
-        signedIn: signedIn(),
-      }),
-    });
-    const signedInByCode = await handleEmailRequest(
-      post('/signin/email/code', 'email=a%40example.com&code=123456'),
-      '/signin/email/code',
-      byCode.methods
+    const key = new Uint8Array(32);
+    const sealed = await sealedReturnPath(key, 'BCDFGHJK');
+    const v1Label = Buffer.from('kilo-uts-device-continuation');
+    const v1Key = await crypto.subtle.importKey(
+      'raw',
+      hkdfSync('sha256', key, '', v1Label, 32),
+      'AES-GCM',
+      false,
+      ['encrypt']
     );
-    expect(signedInByCode?.headers.get('Location')).toMatch(/^\/device\?flow=[0-9a-f]{32}$/);
-    const codeCookies = setCookies(signedInByCode ?? new Response());
-    expect(codeCookies[0]).toMatch(/^__Host-uts_session=/);
-    expect(codeCookies.some(cookie => CONTINUATION_COOKIE.test(cookie))).toBe(true);
+    const v1Iv = new Uint8Array(12);
+    const v1Ct = await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv: v1Iv, additionalData: v1Label },
+      v1Key,
+      Buffer.from('BCDFGHJK')
+    );
+    const legacyV1 = Buffer.concat([v1Iv, new Uint8Array(v1Ct)]).toString('base64url');
+    for (const returnTo of [sealed, `/device?continuation=${legacyV1}`]) {
+      const byCode = methodsWith({
+        verifyEmailCode: async () => ({
+          outcome: 'signed_in',
+          returnTo,
+          signedIn: signedIn(),
+        }),
+      });
+      const signedInByCode = await handleEmailRequest(
+        post('/signin/email/code', 'email=a%40example.com&code=123456'),
+        '/signin/email/code',
+        byCode.methods
+      );
+      expect(signedInByCode?.headers.get('Location')).toMatch(/^\/device\?flow=[0-9a-f]{32}$/);
+      const codeCookies = setCookies(signedInByCode ?? new Response());
+      expect(codeCookies[0]).toMatch(/^__Host-uts_session=/);
+      expect(codeCookies.some(cookie => CONTINUATION_COOKIE.test(cookie))).toBe(true);
+    }
 
     // A refusal's way back comes from the submitting form's validated return_to, never a sealed code.
     const locked = methodsWith({
@@ -4207,7 +5474,7 @@ describe('email routes', () => {
       ['/device', '', /^\/device$/],
       // A requested return path to the device page keeps no query: no code, no sealed value.
       ['/device?user_code=BCDF-GHJK', '', /^\/device$/],
-      ['/device?continuation=AAAA', 'BCDF-GHJK', /^\/device\?continuation=[A-Za-z0-9_-]{48}$/],
+      ['/device?continuation=AAAA', 'BCDF-GHJK', SEALED_DEVICE_RETURN],
     ] as const) {
       const { methods, calls } = methodsWith({
         startEmail: async () => ({
@@ -5011,7 +6278,10 @@ describe('existing-method step-up', () => {
         returnTo: '/signin/done',
         email,
       }),
-      localSignInOwner: async () => undefined,
+      finishResolvedEmail: async input => ({
+        outcome: 'account_missing',
+        returnTo: input.proof.returnTo,
+      }),
     });
     const response =
       (await handleEmailRequest(
@@ -5031,7 +6301,10 @@ describe('existing-method step-up', () => {
         returnTo: '/signin/done',
         email,
       }),
-      localSignInOwner: async () => undefined,
+      finishResolvedEmail: async input => ({
+        outcome: 'account_missing',
+        returnTo: input.proof.returnTo,
+      }),
     });
     const response =
       (await handleEmailRequest(
@@ -5060,7 +6333,10 @@ describe('existing-method step-up', () => {
         returnTo: sealed,
         email,
       }),
-      localSignInOwner: async () => undefined,
+      finishResolvedEmail: async input => ({
+        outcome: 'account_missing',
+        returnTo: input.proof.returnTo,
+      }),
     });
     const stepped =
       (await handleEmailRequest(
@@ -5120,7 +6396,10 @@ describe('existing-method step-up', () => {
         returnTo,
         email,
       }),
-      localSignInOwner: async () => undefined,
+      finishResolvedEmail: async input => ({
+        outcome: 'account_missing',
+        returnTo: input.proof.returnTo,
+      }),
     });
     const resolve = vi.fn<NonNullable<SignInMethods['resolve']>>(async () => ({
       outcome: 'mailbox_step_up',
@@ -5159,7 +6438,252 @@ describe('existing-method step-up', () => {
     expect(cookies[0]).toMatch(
       /^__Host-uts_mailbox_proof=[A-Za-z0-9_-]+; Path=\/; Max-Age=600; Secure; HttpOnly; SameSite=None$/
     );
-    expect(calls.map(call => call.method)).toEqual(['verifyEmailCode']);
+    expect(calls.map(call => call.method)).toEqual(['verifyEmailCode', 'finishResolvedEmail']);
+    expect(calls[1].input).not.toHaveProperty('expectedAccount');
+  });
+
+  it.each([original, 'another-account'])(
+    'carries the time of a mailbox proof for %s into ordinary sign-in only for its owner',
+    async accountId => {
+      const observedAt = Date.now() - 300_000;
+      const { methods, calls } = methodsOf({
+        ...flow,
+        completeFlow: async () => ({
+          outcome: 'signed_in',
+          returnTo,
+          signedIn: { ...session, accountId },
+        }),
+      });
+      const response = await callback(
+        methods,
+        async () => ({ outcome: 'ready', accountId }),
+        await proofCookie(original, observedAt)
+      );
+      expect(response.status).toBe(303);
+      const completed = calls.find(call => call.method === 'completeFlow')?.input;
+      expect(completed).toHaveProperty('expectedAccount', accountId);
+      if (accountId === original) {
+        expect(completed).toHaveProperty('provenAuthTime', new Date(observedAt));
+      } else {
+        expect(completed).not.toHaveProperty('provenAuthTime');
+      }
+    }
+  );
+
+  describe('for a request that needs a new authentication', () => {
+    const reauthReturn = `/authorize?${new URLSearchParams({
+      client_id: 'https://client.example.com/oauth/client.json',
+      scope: 'openid',
+      prompt: 'login',
+    }).toString()}`;
+    const reauthFlow: ProviderFixture = {
+      ...flow,
+      readFlow: async () => ({
+        intent: 'sign_in',
+        returnTo: reauthReturn,
+        connection: null,
+        organization: null,
+        appOrganizationId: null,
+        startedAt: new Date(),
+      }),
+      completeFlow: async () => ({
+        outcome: 'signed_in',
+        returnTo: reauthReturn,
+        signedIn: session,
+      }),
+    };
+
+    /** The proof cookie an email code redeemed for `reauthReturn` leaves in this browser. */
+    async function emailProof(): Promise<string> {
+      const { methods } = methodsOf({
+        verifyEmailCode: async () => ({
+          outcome: 'redeemed_email',
+          turnstilePassed: false,
+          bound: true,
+          returnTo: reauthReturn,
+          email,
+        }),
+        finishResolvedEmail: async input => ({
+          outcome: 'account_missing',
+          returnTo: input.proof.returnTo,
+        }),
+      });
+      const response =
+        (await handleEmailRequest(
+          emailPost('/signin/email/code', { email, code: '123456' }),
+          '/signin/email/code',
+          {
+            ...methods,
+            resolve: async () => ({
+              outcome: 'mailbox_step_up',
+              accountId: original,
+              providers: ['github'],
+            }),
+          }
+        )) ?? new Response();
+      expect(response.status).toBe(200);
+      expect(await response.text()).toContain('/signin/oauth/github/start');
+      const proof = setCookies(response).find(value =>
+        value.startsWith('__Host-uts_mailbox_proof=')
+      );
+      if (proof === undefined) throw new Error('no mailbox proof was set');
+      return cookiePair(proof);
+    }
+
+    const githubCallback = async (
+      methods: SignInMethods,
+      resolve: NonNullable<SignInMethods['resolve']>,
+      proof: string | null,
+      asked: (Date | undefined)[] = []
+    ) => {
+      const binder = `${flowCookieName(await sha256(state))}=${'B'.repeat(43)}`;
+      return await finishFlow(
+        new Request(`${ISSUER}/signin/oauth/github/callback`, {
+          headers: { Cookie: proof === null ? binder : `${binder}; ${proof}` },
+        }),
+        { ...methods, resolve },
+        'github',
+        state,
+        async secrets => {
+          asked.push(secrets.reauthenticatedSince);
+          return await google();
+        }
+      );
+    };
+
+    it('lets an account provider finish the email step-up as the email authentication', async () => {
+      const before = Date.now();
+      const proof = await emailProof();
+      const { methods, calls } = methodsOf({
+        ...reauthFlow,
+        startFlow: async () => ({ outcome: 'started', workosConnectionId: null }),
+      });
+      const query = new URLSearchParams({ return_to: reauthReturn }).toString();
+      const start = await handleProviderRequest(
+        new Request(`${ISSUER}/signin/oauth/github/start?${query}`, {
+          headers: { Cookie: proof, 'CF-Connecting-IP': '198.51.100.204' },
+        }),
+        '/signin/oauth/github/start',
+        methods
+      );
+      expect(start?.status).toBe(303);
+
+      const asked: (Date | undefined)[] = [];
+      const response = await githubCallback(
+        methods,
+        async () => ({ outcome: 'ready', accountId: original }),
+        proof,
+        asked
+      );
+      expect(response.status).toBe(303);
+      expect(asked).toEqual([undefined]);
+      expect(setCookies(response)).toContain(CLEARED_MAILBOX_PROOF);
+      const completed = z
+        .object({ expectedAccount: z.string(), provenAuthTime: z.date() })
+        .parse(calls.find(call => call.method === 'completeFlow')?.input);
+      expect(completed.expectedAccount).toBe(original);
+      expect(completed.provenAuthTime.getTime()).toBeGreaterThanOrEqual(before);
+    });
+
+    it.each([
+      ['completeFlow', { outcome: 'ready', accountId: original }],
+      ['finishResolvedEmail', { outcome: 'mailbox_unverified', accountId: original }],
+    ] as const)(
+      'dates the sign-in %s settles from the email proof, so a newer request still asks again',
+      async (settledBy, resolution) => {
+        const observedAt = new Date(Date.now() - 300_000);
+        const proof = await issueMailboxProof(new Uint8Array(32), {
+          accountId: original,
+          email,
+          method: 'email_code',
+          observedAt: observedAt.toISOString(),
+          returnTo: reauthReturn,
+        });
+        if (proof === null) throw new Error('fixture proof did not seal');
+        const { methods, calls } = methodsOf({
+          ...reauthFlow,
+          consumeFlow: async () => true,
+          finishResolvedEmail: async input => ({
+            outcome: 'signed_in',
+            returnTo: input.proof.returnTo,
+            signedIn: session,
+          }),
+        });
+        const resolve = vi
+          .fn<NonNullable<SignInMethods['resolve']>>()
+          .mockResolvedValueOnce(resolution)
+          .mockResolvedValueOnce({ outcome: 'ready', accountId: original, mailboxRecovery: true });
+        const response = await githubCallback(methods, resolve, cookiePair(proof));
+        expect(response.status).toBe(303);
+        const { provenAuthTime } = z
+          .object({ provenAuthTime: z.date() })
+          .parse(calls.find(call => call.method === settledBy)?.input);
+        expect(provenAuthTime).toEqual(observedAt);
+
+        // `prompt=login` was asked after the address was proved.
+        const signIn = fakeSignIn({
+          readSession: async () => ({
+            sessionId: session.sessionId,
+            accountId: original,
+            amr: ['oauth'],
+            authTime: new Date(),
+            provenAuthTime,
+          }),
+        });
+        const shown = await signInHandoff(signIn.deps, async () => ({ status: 'denied' }))(
+          new Request(`${ISSUER}${reauthReturn}`, {
+            headers: { Cookie: `${SESSION_COOKIE}=${'D'.repeat(43)}` },
+          }),
+          {
+            client: {
+              kind: 'third_party',
+              clientId: 'https://client.example.com/oauth/client.json',
+              name: 'Example',
+              redirectKind: 'https',
+            },
+            redirectUri: 'https://client.example.com/callback',
+            scopes: ['uts:openid'],
+            audiences: ['uts'],
+            orgHint: null,
+            oidc: { promptNone: false, nonce: null, freshAfterMs: observedAt.getTime() + 60_000 },
+          }
+        );
+        if (shown.status !== 'interaction') throw new Error('expected the sign-in page');
+        expect(await shown.response.text()).toContain('Sign in or create an account');
+      }
+    );
+
+    it('refuses the provider when it names another account than the proved address', async () => {
+      const { methods, calls } = methodsOf(reauthFlow);
+      const response = await githubCallback(
+        methods,
+        async () => ({ outcome: 'ready', accountId: 'another-account' }),
+        await emailProof()
+      );
+      expect(response.status).toBe(403);
+      expect(await response.text()).toContain('This request needs a new sign-in');
+      expect(setCookies(response)).toContain(CLEARED_MAILBOX_PROOF);
+      expect(calls).toEqual([]);
+    });
+
+    it('offers a colliding account only a provider that can finish the request', async () => {
+      const { methods } = methodsOf(reauthFlow);
+      const collides: NonNullable<SignInMethods['resolve']> = async () => ({
+        outcome: 'email_in_use',
+        accountId: original,
+        providers: ['github'],
+      });
+      // Without a proved address GitHub would end in a refusal, so the page steers to email.
+      const steered = await githubCallback(methods, collides, null);
+      expect(steered.status).toBe(403);
+      const html = await steered.text();
+      expect(html).toContain('your email address');
+      expect(html).not.toContain('/signin/oauth/');
+
+      const offered = await githubCallback(methods, collides, await emailProof());
+      expect(offered.status).toBe(409);
+      expect(await offered.text()).toContain('/signin/oauth/github/start');
+    });
   });
 
   it('offers specific recovery guidance when Web names no provider this server offers', async () => {
@@ -5171,7 +6695,10 @@ describe('existing-method step-up', () => {
         returnTo: '',
         email,
       }),
-      localSignInOwner: async () => undefined,
+      finishResolvedEmail: async input => ({
+        outcome: 'account_missing',
+        returnTo: input.proof.returnTo,
+      }),
     });
     const response =
       (await handleEmailRequest(
@@ -5212,7 +6739,10 @@ describe('existing-method step-up', () => {
         returnTo,
         email,
       }),
-      localSignInOwner: async () => undefined,
+      finishResolvedEmail: async input => ({
+        outcome: 'account_missing',
+        returnTo: input.proof.returnTo,
+      }),
     });
     const response =
       (await handleEmailRequest(

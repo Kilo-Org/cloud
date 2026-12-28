@@ -1,3 +1,5 @@
+import { plainRpcResult } from '@kilocode/uts-contracts';
+import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { errorFields, runMaintenance, step } from './audit/maintenance';
 import { AUDIT_SHARD_COUNT } from './audit/relay';
 import { type WaitUntil, withIdentityStore } from './db/client';
@@ -6,16 +8,32 @@ import { readConfig, type Env, type UtsConfig } from './env';
 import { identityStoreBinding } from './grants/binding';
 import { retainNotices, sweepNotices } from './notices/dispatch';
 import { type NoticesAccess, noticesAccess } from './notices/store';
+import {
+  type BackchannelLogoutOutboxAccess,
+  backchannelLogoutOutboxAccess,
+  sweepBackchannelLogouts,
+} from './oauth/backchannel-logout-outbox';
 import { readUtsSecrets } from './secrets';
+import { logoutTokenSignerAccess } from './token/mint';
 import { noticeEmailTransport, platformFetch } from './signin/email/delivery';
 import { type MailSettings, logMisconfigured, mailSettingsFor } from './signin/providers/config';
 import { KEY_SET_ACTIVE_SHARD_COUNT, readKeySetShard } from './signer-keys';
+
+/** Bounds each audit relay shard's startup RPC so one stalled shard cannot starve the cron. */
+export const AUDIT_RELAY_START_DEADLINE_MS = 5_000;
 
 /** Arms each shard's relay object; logs `uts.audit_relay.not_started` for one that failed or refused. */
 export async function startRelays(env: Env, config: UtsConfig): Promise<void> {
   const shards = Array.from({ length: AUDIT_SHARD_COUNT }, (_, shard) => shard);
   const results = await Promise.allSettled(
-    shards.map(shard => getAuditRelayStub(env, config, shard).ensureStarted())
+    shards.map(shard => {
+      const deadlineAt = Date.now() + AUDIT_RELAY_START_DEADLINE_MS;
+      return withCallScope({ deadlineAt }, () =>
+        getAuditRelayStub(env, config, shard, {
+          retry: stubRetryForDeadline(deadlineAt),
+        }).ensureStarted()
+      );
+    })
   );
   results.forEach((result, shard) => {
     if (result.status === 'rejected' || !result.value) {
@@ -56,13 +74,41 @@ export async function noticeStep(
 }
 
 /**
+ * The cron's OIDC OP Back-Channel Logout outbox step: claims due pending rows across all
+ * session/grant/consent/SSF revocations, signs and delivers `logout+jwt` tokens with backoff
+ * retries, and prunes aged completed rows.
+ */
+export async function backchannelLogoutStep(
+  env: Env,
+  config: UtsConfig,
+  outbox: BackchannelLogoutOutboxAccess,
+  fetcher: typeof fetch,
+  context: ExecutionContext
+): Promise<void> {
+  await sweepBackchannelLogouts({
+    outbox,
+    config,
+    signLogoutToken: logoutTokenSignerAccess(env, config, context),
+    fetchImpl: fetcher,
+    prune: true,
+  });
+}
+
+/** Bounds the login rotation RPC so a stalled rotation object cannot hang the scheduled invocation. */
+export const LOGIN_ROTATION_DEADLINE_MS = 30_000;
+
+/**
  * The cron's login rotation step (design 5.2): one call to the rotation object, which runs at most
  * one cycle's next transitions and returns. The object itself refuses a second run in parallel.
  * Nothing is called while `LOGIN_ROTATION` is not `on`.
  */
 export async function loginRotationStep(env: Env, config: UtsConfig): Promise<void> {
   if (config.loginRotation.status === 'off') return;
-  const result = await getLoginRotationStub(env, config).run();
+  const deadlineAt = Date.now() + LOGIN_ROTATION_DEADLINE_MS;
+  const retry = stubRetryForDeadline(deadlineAt);
+  const result = await withCallScope({ deadlineAt }, () =>
+    plainRpcResult(getLoginRotationStub(env, config, { retry }).run())
+  );
   const fields = { event: 'uts.login_rotation.run', ...result };
   if (result.status === 'misconfigured') console.error(JSON.stringify(fields));
   else console.log(JSON.stringify(fields));
@@ -141,6 +187,15 @@ export async function scheduled(
       await mailSettingsFor(env, () => readUtsSecrets(env, config, context), config),
       noticesAccess(binding.connectionString, context),
       platformFetch
+    )
+  );
+  await step('backchannel_logouts', () =>
+    backchannelLogoutStep(
+      env,
+      config,
+      backchannelLogoutOutboxAccess(binding.connectionString, context),
+      platformFetch,
+      context
     )
   );
   await step('login_rotation', () => loginRotationStep(env, config));

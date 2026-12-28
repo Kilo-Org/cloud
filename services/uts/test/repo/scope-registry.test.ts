@@ -1,8 +1,11 @@
 import {
+  AUTO_ROUTING_UTS_SCOPES,
   BFF_ATTRIBUTION_RESOURCE_SCOPES,
   BFF_ORG_RESOURCE_SCOPES,
   BFF_PERSONAL_RESOURCE_SCOPES,
   BITBUCKET_CODE_REVIEW_SCOPES,
+  BROWSER_SESSION_COALESCABLE_SCOPES,
+  BROWSER_SESSION_MINT_SCOPES,
   KILO_API_BENCHMARK_CATALOG_SCOPE,
   KILO_API_WATCH_CATALOG_SCOPE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
@@ -19,6 +22,7 @@ import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   OrgRoleSchema,
   PAGES_DEV_TOOLS_USE_SCOPE,
+  PAGES_TOOLS_USE_SCOPE,
   SANDBOX_V1_SCOPES,
   KILO_WEB_CALLBACK_PATH,
   UTS_ACCOUNT_AUDIENCE,
@@ -29,6 +33,7 @@ import {
   UTS_FIRST_PARTY_CLIENTS,
   UTS_KEYS_REVOKE_KID_SCOPE,
   UTS_KEYS_STAFF_LIST,
+  STS_SECRET_CRUD_APPROVE_SCOPE,
   UTS_OPENID_EMAIL_SCOPE,
   UTS_OPENID_SCOPE,
   UTS_ORG_ROLES,
@@ -60,11 +65,13 @@ import {
   accountOnlyRefusal,
   clientScopeRefusal,
   credentialScopeCheck,
+  needsPerSessionMint,
   orgScopeRefusal,
 } from '../../src/scopes/policy';
 import { importClosure } from './import-graph';
 import { firstPartyClientProblems, scopeRegistryProblems } from './scope-registry';
 import { ORGANIZATION_ROLES } from '@kilocode/app-shared/organizations';
+import { staffStepUpPurposeForScope } from '../../src/signin/passkey/step-up-purpose';
 
 /** The scope registry as code (design 5.3), checked against its rules. */
 
@@ -84,6 +91,11 @@ const base: UtsScopeEntry = {
   delegatesTo: [],
   consentText: null,
 };
+/** The registry metadata a browser-session-minting scope carries. */
+const browserSessionMetadata = (scope: string) => ({
+  ...(BROWSER_SESSION_MINT_SCOPES.has(scope) ? { browserSessionMint: true } : {}),
+  ...(BROWSER_SESSION_COALESCABLE_SCOPES.has(scope) ? { browserSessionCoalescable: true } : {}),
+});
 /** One entry for `scope`, its audience taken from the scope unless `overrides` names another. */
 const check = (scope: string, overrides: Partial<UtsScopeEntry>) =>
   scopeRegistryProblems({
@@ -95,9 +107,77 @@ describe('the UTS scope registry', () => {
     expect(scopeRegistryProblems(UTS_SCOPE_REGISTRY)).toEqual([]);
   });
 
+  it('rejects incoherent browser-session mint metadata', () => {
+    expect(
+      check('gateway:coalescable', {
+        allowedClients: ['kilo-web'],
+        browserSessionCoalescable: true,
+      })
+    ).toEqual([
+      'gateway:coalescable: is browser-session coalescable but not browser-session mintable',
+    ]);
+    expect(
+      check('gateway:not-grant', {
+        allowedClients: ['kilo-web'],
+        issuance: 'token_exchange',
+        delegable: true,
+        browserSessionMint: true,
+      })
+    ).toContain(
+      'gateway:not-grant: is browser-session mintable but not a grant scope allowed for kilo-web'
+    );
+    expect(check('gateway:no-web', { browserSessionMint: true })).toEqual([
+      'gateway:no-web: is browser-session mintable but not a grant scope allowed for kilo-web',
+    ]);
+  });
+
   it('uses the same organization roles as the authority contract', () => {
-    expect(UTS_ORG_ROLES).toEqual(OrgRoleSchema.options);
-    expect(ORGANIZATION_ROLES).toEqual(OrgRoleSchema.options);
+    expect(UTS_ORG_ROLES).toBe(ORGANIZATION_ROLES);
+    expect(OrgRoleSchema.options).toEqual([...ORGANIZATION_ROLES]);
+  });
+
+  it('requires a staff passkey step-up for secret CRUD and refuses unattended or org-bound grants', () => {
+    const entry = utsScopeEntry('sts:secret-crud');
+    expect(entry).toMatchObject({
+      audience: 'sts',
+      allowedClients: ['kilo-web'],
+      requiresSession: true,
+      accountOnly: true,
+      stepUp: true,
+      privileged: true,
+      subjects: { kind: 'any_user' },
+    });
+    expect(entry !== null && workflowScopeEligible('sts:secret-crud', entry)).toBe(false);
+    expect(needsPerSessionMint(['sts:secret-crud'], utsScopeEntry)).toBe(true);
+    expect(accountOnlyRefusal(['sts:secret-crud'], 'org_1', utsScopeEntry)).toBe('sts:secret-crud');
+    expect(accountOnlyRefusal(['sts:secret-crud.approve'], 'org_1', utsScopeEntry)).toBe(
+      'sts:secret-crud.approve'
+    );
+  });
+
+  it('maps every handle-gated step-up scope to an exact staff step-up purpose', () => {
+    const stepUpScopes = Object.entries(UTS_SCOPE_REGISTRY)
+      .filter(([, entry]) => entry.stepUp)
+      .map(([scope]) => scope);
+    expect(stepUpScopes).toEqual(
+      expect.arrayContaining([
+        'sts:secret-crud',
+        STS_SECRET_CRUD_APPROVE_SCOPE,
+        'internal-read-proxy:staff.manage',
+        UTS_KEYS_REVOKE_KID_SCOPE,
+      ])
+    );
+    for (const scope of stepUpScopes) {
+      if (scope === STS_SECRET_CRUD_APPROVE_SCOPE) {
+        expect(staffStepUpPurposeForScope(scope)).toBeNull();
+      } else {
+        expect(staffStepUpPurposeForScope(scope)).not.toBeNull();
+      }
+    }
+    const purposes = stepUpScopes
+      .filter(scope => scope !== STS_SECRET_CRUD_APPROVE_SCOPE)
+      .map(scope => staffStepUpPurposeForScope(scope));
+    expect(new Set(purposes).size).toBe(purposes.length);
   });
 
   it('keeps the UTS step-up on the key removal and leaves the recovery clear to the Web action', () => {
@@ -229,6 +309,7 @@ describe('the UTS scope registry', () => {
       issuance: 'grant',
       delegatesTo: [],
       consentText: null,
+      sandboxDestination: true,
     });
     expect(scopeRegistryProblems({ [KILO_API_PROFILE_READ_SCOPE]: entry ?? base })).toEqual([]);
     expect(credentialScopeCheck(KILO_API_PROFILE_READ_SCOPE, null)).toEqual({
@@ -250,6 +331,7 @@ describe('the UTS scope registry', () => {
       'kilo-api:exa.search',
       'kilo-api:cloud-agent.sessions.read',
       'kilo-api:cloud-agent.session-history.hydrate',
+      'kilo-api:cloud-agent.org-session-history.hydrate',
       'kilo-api:cloud-agent.sessions.write',
       'kilo-api:cloud-agent.repositories.read',
       'latency-ingest:telemetry.write',
@@ -281,6 +363,7 @@ describe('the UTS scope registry', () => {
     ['kilo-api:model-preferences.write', ['kilo-extension', 'kilo-mobile']],
     ['kilo-api:exa.search', ['kilo-extension', 'kilo-mobile']],
     ['kilo-api:cloud-agent.sessions.read', ['kilo-extension', 'kilo-mobile', 'kilo-cli']],
+    ['kilo-api:cloud-agent.org-session-history.hydrate', ['kilo-mobile', 'kilo-extension']],
     ['kilo-api:cloud-agent.sessions.write', ['kilo-extension', 'kilo-mobile']],
   ] as const)(
     'lists %s for %j with a session, 10 minutes, and no PAT carries it',
@@ -482,6 +565,7 @@ describe('the UTS scope registry', () => {
         issuance: 'grant',
         delegatesTo: [],
         consentText: null,
+        ...browserSessionMetadata(scope),
       });
       expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
     }
@@ -533,6 +617,7 @@ describe('the UTS scope registry', () => {
     ['kilo-api:home-widget.use', ['kilo-mobile'], null],
     ['cloud-agent-next:allocation-offers.read', ['kilo-web'], 'any'],
     ['cloud-agent-next:org-message-result.read', ['kilo-web'], 'any'],
+    ['cloud-agent-next:org-session-history.hydrate', ['kilo-web'], 'any'],
   ] as const)(
     'lists %s for %j with a session for 10 minutes, org roles %j, no PAT and no delegation',
     (scope, clients, roles) => {
@@ -551,6 +636,8 @@ describe('the UTS scope registry', () => {
         issuance: 'grant',
         delegatesTo: [],
         consentText: null,
+        ...(scope === 'ai-attribution:identity.read' ? { sandboxDestination: true } : {}),
+        ...browserSessionMetadata(scope),
       });
     }
   );
@@ -575,7 +662,9 @@ describe('the UTS scope registry', () => {
         allowedClients:
           scope === 'kilo-api:organizations.read'
             ? ['kilo-cli', 'kilo-mobile', 'kilo-extension', 'kilo-web']
-            : scope === 'kilo-api:organizations.write'
+            : scope === 'kilo-api:organizations.write' ||
+                scope === 'kilo-api:auto-routing.read' ||
+                scope === 'kilo-api:auto-routing.write'
               ? ['kilo-cli', 'kilo-web', 'kilo-mobile']
               : scope === 'kilo-api:permission-policy.read'
                 ? ['kilo-cli']
@@ -591,10 +680,20 @@ describe('the UTS scope registry', () => {
         issuance: 'grant',
         delegatesTo: [],
         consentText: null,
+        ...browserSessionMetadata(scope),
       });
       expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
     }
   );
+
+  it('admits mobile to kilo-api auto-routing but keeps the Worker scopes CLI-only', () => {
+    for (const scope of ['kilo-api:auto-routing.read', 'kilo-api:auto-routing.write'] as const) {
+      expect(utsScopeEntry(scope)?.allowedClients).toContain('kilo-mobile');
+    }
+    for (const scope of Object.values(AUTO_ROUTING_UTS_SCOPES)) {
+      expect(utsScopeEntry(scope)?.allowedClients).toEqual(['kilo-cli']);
+    }
+  });
 
   it('issues delivery management only to a live mobile grant', () => {
     const scope = 'kilo-api:delivery.manage';
@@ -735,24 +834,28 @@ describe('the UTS scope registry', () => {
     ).toBeNull();
   });
 
-  it('lists the pages-dev tool scope for the web app only, 5 minutes, with a session', () => {
-    expect(utsScopeEntry(PAGES_DEV_TOOLS_USE_SCOPE)).toEqual({
-      audience: 'pages-dev',
-      maxLifetimeSeconds: 300,
-      allowedClients: ['kilo-web'],
-      subjects: { kind: 'any_user' },
-      thirdPartySafe: false,
-      stepUp: false,
-      patEligible: false,
-      privileged: false,
-      requiresSession: true,
-      requiresOrgClaim: false,
-      delegable: false,
-      issuance: 'grant',
-      delegatesTo: [],
-      consentText: null,
-    });
-    expect(utsScopeEntry('pages:tools.use')).toBeNull();
+  it('lists the pages and pages-dev tool scopes for the web app only, 5 minutes, with a session', () => {
+    for (const [scope, audience] of [
+      [PAGES_TOOLS_USE_SCOPE, 'pages'],
+      [PAGES_DEV_TOOLS_USE_SCOPE, 'pages-dev'],
+    ] as const) {
+      expect(utsScopeEntry(scope)).toEqual({
+        audience,
+        maxLifetimeSeconds: 300,
+        allowedClients: ['kilo-web'],
+        subjects: { kind: 'any_user' },
+        thirdPartySafe: false,
+        stepUp: false,
+        patEligible: false,
+        privileged: false,
+        requiresSession: true,
+        requiresOrgClaim: false,
+        delegable: false,
+        issuance: 'grant',
+        delegatesTo: [],
+        consentText: null,
+      });
+    }
   });
 
   it('gives a consent line exactly to the scopes a third-party client can ask for', () => {
@@ -900,6 +1003,7 @@ describe('Wave 1 resource and grant closure', () => {
       'cloud-agent-next:hosted-workspace-sessions.delete-personal',
       'cloud-agent-next:message-result.read',
       'cloud-agent-next:org-message-result.read',
+      'cloud-agent-next:org-session-history.hydrate',
       'cloud-agent-next:pending-interactions.read',
       'cloud-agent-next:permissions.answer',
       'cloud-agent-next:preview-options.read',

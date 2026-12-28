@@ -59,6 +59,7 @@ export const HomeWidgetGrantResponseSchema = z
   .refine(
     response =>
       response.issued_tokens[0].access_token === response.access_token &&
+      response.issued_tokens[0].token_type === response.token_type &&
       response.issued_tokens[0].scope === response.scope,
     'the standard members describe the one issued token'
   );

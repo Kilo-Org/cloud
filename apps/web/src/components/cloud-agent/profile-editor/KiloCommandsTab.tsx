@@ -1,11 +1,9 @@
 /** Kilo commands tab for the profile editor. */
 'use client';
 
-import { findModelVariantKeys } from '@kilocode/app-shared/model-variants';
-import { useId, useState, useMemo } from 'react';
+import { useId, useState } from 'react';
 import { toast } from 'sonner';
 import { Loader2, Plus, Terminal, Pencil } from 'lucide-react';
-import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -14,15 +12,15 @@ import { Switch } from '@/components/ui/switch';
 import { InlineDeleteConfirmation } from '@/components/ui/inline-delete-confirmation';
 import { cn } from '@/lib/utils';
 import { useProfileMutations, type ProfileKiloCommand } from '@/hooks/useCloudAgentProfiles';
-import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
-import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
+import { ModelCombobox } from '@/components/shared/ModelCombobox';
+import { useProfileModelOptions } from './useProfileModelOptions';
 import {
+  BUILTIN_COMMAND_NAMES,
+  COMMAND_NAME_PATTERN,
   MAX_KILO_COMMAND_NAME_LENGTH,
   MAX_KILO_COMMAND_TEMPLATE_LENGTH,
   MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
-} from '@kilocode/cloud-agent-profile';
-
-const COMMAND_NAME_PATTERN = /^[a-z][a-z0-9-]*$/;
+} from '@kilocode/app-shared/agent-profile';
 
 type Props = {
   profileId: string;
@@ -200,19 +198,7 @@ function KiloCommandForm(props: KiloCommandFormProps) {
   const formId = useId();
   const { profileId, organizationId, onDone, mode } = props;
   const { createKiloCommand, updateKiloCommand } = useProfileMutations({ organizationId });
-  const { data: modelsData } = useModelSelectorList(organizationId);
-  const modelOptions = useMemo<ModelOption[]>(
-    () =>
-      (modelsData?.data ?? []).map(m => ({
-        id: m.id,
-        name: modelNameWithRetirement(m),
-        isFree: m.isFree,
-        mayTrainOnYourPrompts: m.mayTrainOnYourPrompts,
-        hasUserByokAvailable: m.hasUserByokAvailable,
-        variants: findModelVariantKeys(m.opencode, m.id),
-      })),
-    [modelsData]
-  );
+  const { modelsData, modelOptions } = useProfileModelOptions(organizationId);
   const [form, setForm] = useState<FormState>(() =>
     mode === 'edit'
       ? {
@@ -227,11 +213,15 @@ function KiloCommandForm(props: KiloCommandFormProps) {
   );
   const [saving, setSaving] = useState(false);
 
-  const nameValid = COMMAND_NAME_PATTERN.test(form.name);
+  const nameValid = COMMAND_NAME_PATTERN.test(form.name) && !BUILTIN_COMMAND_NAMES.has(form.name);
 
   const handleSave = async () => {
     if (!form.name.trim()) {
       toast.error('Command name is required');
+      return;
+    }
+    if (BUILTIN_COMMAND_NAMES.has(form.name)) {
+      toast.error('Name conflicts with a built-in command; choose a different name');
       return;
     }
     if (!nameValid) {

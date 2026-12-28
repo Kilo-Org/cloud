@@ -1,5 +1,6 @@
 import { stsBrokerProof } from './secrets.js';
 import { STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION } from '@kilocode/sts-contracts';
+import { CONTROL_PLANE_SESSION_PREFIX } from '@kilocode/session-ingest-contracts';
 import { TRPCError } from '@trpc/server';
 import { decodeJwt } from 'jose';
 import { z } from 'zod';
@@ -13,8 +14,15 @@ import {
   UTS_AUTOMATION_RUNTIME_ADMISSION_SCOPE,
   UTS_BOT_RUNTIME_ISSUE_PATH,
   UTS_BOT_RUNTIME_ISSUE_SCOPE,
+  BOT_WORK_GRANT_AUDIENCE,
+  BotRuntimeLinkSchema,
+  BotRuntimeSessionIdSchema,
+  isBotSessionScope,
+  parseBotSessionScope,
+  UtsInstallationTargetSchema,
   type AutomationRepository,
   type AutomationRuntimeSource,
+  type BotRuntimePlatform,
   DISCORD_RUN_STREAM_PATHS,
   discordStreamReference,
   discordStreamTarget,
@@ -24,10 +32,15 @@ import {
   KILO_GATEWAY_INFERENCE_SCOPE,
   TokenExchangeResponseSchema,
   UTS_ENDPOINTS,
+  UTS_REVIEW_SESSION_RESUME_SCOPE,
+  UTS_REVIEW_SESSION_START_SCOPE,
+  UTS_SECURITY_ANALYSIS_CONTROL_SCOPE,
 } from '@kilocode/uts-contracts';
 import { createVerifier, MAX_AUTHORIZATION_LENGTH, type Verifier } from '@kilocode/verify';
+import { withTimeout } from '@kilocode/worker-utils';
 import { runtimeAuthorizationMaximumLifetimeMs } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
+import { SECURITY_AGENT_PLATFORM } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { WEB_PRODUCTION_ORIGINS } from '@kilocode/worker-utils/web-internal-credential';
 import {
   runWithFeedAuthWaitUntil,
@@ -45,42 +58,28 @@ import {
   revokeRuntimeDelegation,
 } from './uts/runtime-delegation.js';
 
-const workerAudience = 'cloud-agent-next';
-const platformScopes = {
-  slack: { platform: 'slack', purpose: 'slack-bot' },
-  'github-bot': { platform: 'github', purpose: 'github-bot' },
-  discord: { platform: 'discord', purpose: 'discord-bot' },
-} as const;
-const scopePattern =
-  /^cloud-agent-next:(slack|github-bot|discord)\.(session\.launch|session\.continue)$/;
-const platformScope = z.enum(['slack', 'github-bot', 'discord']);
+const workerAudience = BOT_WORK_GRANT_AUDIENCE;
 const grantClaims = z.object({
   workflow_grant: z.literal(true),
   workflow_root: z.undefined().optional(),
   client_id: z.literal('kilo-web'),
-  target: z.templateLiteral(['installation:', z.uuid()]),
+  target: UtsInstallationTargetSchema,
   act: z.strictObject({ sub: z.literal('web') }),
   req: z.literal('web'),
   sid: z.uuid(),
   sub: z.string().min(1),
   org: z.uuid().optional(),
 });
-const grantBindingSchema = z.strictObject({
-  grantId: z.uuid(),
-  subject: z.string().min(1),
-  target: grantClaims.shape.target,
-  organizationId: z.uuid().nullable(),
-  purpose: z.enum(['slack-bot', 'github-bot', 'discord-bot']),
-});
+const grantBindingSchema = BotRuntimeLinkSchema;
 type InstallationGrantBinding = z.infer<typeof grantBindingSchema>;
 export type BotGrantBinding = InstallationGrantBinding | AutomationRuntimeSource;
 export type BotWorkGrant = {
   binding: BotGrantBinding;
-  platform: 'slack' | 'github' | 'discord' | 'security-agent' | 'code-review' | 'webhook';
+  platform: BotRuntimePlatform | typeof SECURITY_AGENT_PLATFORM | 'code-review' | 'webhook';
   token: string;
   launch?: { sessionId: z.infer<typeof BOT_SESSION_ID>; deadline: number };
 };
-export const BOT_SESSION_ID = z.templateLiteral(['workspace_', z.uuid()]);
+export const BOT_SESSION_ID = BotRuntimeSessionIdSchema;
 export const botReservationSchema = z.strictObject({
   binding: z.union([grantBindingSchema, AutomationRuntimeSourceSchema]),
   sessionId: BOT_SESSION_ID,
@@ -127,7 +126,7 @@ function verifierFor(env: Env, audience: string): Verifier<false> {
           aud === KILO_GATEWAY_AUDIENCE
             ? scope === KILO_GATEWAY_INFERENCE_SCOPE
             : aud === workerAudience &&
-              (scopePattern.test(scope) || automationExecutionScope(scope) !== null);
+              (isBotSessionScope(scope) || automationExecutionScope(scope) !== null);
         return known ? { requiresSession: true, patEligible: false } : null;
       },
     },
@@ -193,9 +192,8 @@ export async function verifyBotWorkGrant(
 ): Promise<BotWorkGrant> {
   // An unverified scope only selects the exact verifier policy.
   const scope = readScope(token);
-  const match = scopePattern.exec(scope);
-  const platformClaim = platformScope.safeParse(match?.[1]);
-  if (!platformClaim.success || match?.[2] !== operation) throw botGrantDenied();
+  const parsedScope = parseBotSessionScope(scope);
+  if (parsedScope === null || parsedScope.operation !== operation) throw botGrantDenied();
   const claims = await verifyLaunchClaims(env, token, scope, ctx);
   const launch =
     operation === 'session.launch'
@@ -205,11 +203,13 @@ export async function verifyBotWorkGrant(
   const parsed = grantClaims.safeParse(claims);
   if (!parsed.success) throw botGrantDenied();
   const { sub, sid, org, target } = parsed.data;
-  const { platform, purpose } = platformScopes[platformClaim.data];
+  const { platform, purpose } = parsedScope;
   return {
     ...(launch && {
       launch: {
-        sessionId: BOT_SESSION_ID.parse(`workspace_${launch.data.jti.toLowerCase()}`),
+        sessionId: BOT_SESSION_ID.parse(
+          `${CONTROL_PLANE_SESSION_PREFIX}${launch.data.jti.toLowerCase()}`
+        ),
         deadline: launch.data.iat + runtimeAuthorizationMaximumLifetimeMs(workerAudience) / 1000,
       },
     }),
@@ -233,21 +233,21 @@ export async function verifyAutomationWorkGrant(
   if (parsed === null) throw botGrantDenied();
   const { source: binding, issuedAt } = parsed;
   switch (binding.scope) {
-    case 'cloud-agent-next:security-analysis.control':
+    case UTS_SECURITY_ANALYSIS_CONTROL_SCOPE:
       if (phase === 'continue' || phase === 'health') throw botGrantDenied();
       break;
-    case 'cloud-agent-next:review-session.start':
+    case UTS_REVIEW_SESSION_START_SCOPE:
       if (phase !== 'prepare' && phase !== 'initiate' && phase !== 'stop') throw botGrantDenied();
       break;
-    case 'cloud-agent-next:review-session.resume':
+    case UTS_REVIEW_SESSION_RESUME_SCOPE:
       if (phase !== 'continue' && phase !== 'stop' && phase !== 'health') throw botGrantDenied();
       break;
     default:
       if (phase === 'credit' || phase === 'health' || phase === 'stop') throw botGrantDenied();
   }
   const platform =
-    binding.scope === 'cloud-agent-next:security-analysis.control'
-      ? 'security-agent'
+    binding.scope === UTS_SECURITY_ANALYSIS_CONTROL_SCOPE
+      ? SECURITY_AGENT_PLATFORM
       : 'requestId' in binding
         ? 'webhook'
         : 'code-review';
@@ -298,7 +298,10 @@ async function post(
   }).catch(() => {
     throw botDependencyUnavailable();
   });
-  if (response.status >= 300 && response.status < 400) throw botDependencyUnavailable();
+  if (response.status >= 300 && response.status < 400) {
+    void response.body?.cancel().catch(() => undefined);
+    throw botDependencyUnavailable();
+  }
   return response;
 }
 
@@ -375,8 +378,8 @@ export async function authorizeBotSession(input: {
     admissionAuth = read.token;
   }
   const webhook = (async () => {
-    const allowed = await binding
-      .authorizeDispatch(
+    const allowed = await withTimeout(
+      binding.authorizeDispatch(
         {
           source,
           cloudAgentSessionId: BOT_SESSION_ID.parse(input.sessionId),
@@ -384,10 +387,12 @@ export async function authorizeBotSession(input: {
           ...(input.repository === undefined ? {} : { repository: input.repository }),
         },
         admissionAuth
-      )
-      .catch(() => {
-        throw botDependencyUnavailable();
-      });
+      ),
+      4_000,
+      'Webhook runtime admission timed out'
+    ).catch(() => {
+      throw botDependencyUnavailable();
+    });
     if (!allowed) throw botGrantDenied();
   })();
   const web = authorizeWebSession(input);
@@ -418,7 +423,7 @@ const runtimeClaimsSchema = z.object({
 });
 
 function botDelegationId(sessionId: BotReservation['sessionId']): string {
-  return sessionId.slice('workspace_'.length);
+  return sessionId.slice(CONTROL_PLANE_SESSION_PREFIX.length);
 }
 
 export async function registerDiscordRunStream(env: Env, reservation: BotReservation) {

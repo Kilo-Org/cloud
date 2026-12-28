@@ -3,7 +3,14 @@ import { createHash } from 'node:crypto';
 import pg from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IdentityStoreError, type WaitUntil } from '../../src/db/client';
-import { tokenRefusalAccess } from '../../src/oauth/refusals';
+import {
+  REFUSAL_AUDIT_INTERVAL_MS,
+  REFUSAL_AUDIT_WINDOWS_MAX,
+  auditTokenRefusal,
+  tokenRefusalAccess,
+  type TokenRefusal,
+  type TokenRefusals,
+} from '../../src/oauth/refusals';
 
 type RecordedQuery = { text: string; values: readonly unknown[] };
 
@@ -38,7 +45,13 @@ function parsedObjects(queries: RecordedQuery[]): Record<string, unknown>[] {
   return objects;
 }
 
-function refusal(clientKind: 'first_party' | 'third_party', clientId: string) {
+function envelopeAttributes(queries: RecordedQuery[]): Record<string, unknown> | undefined {
+  const envelope = parsedObjects(queries).find(object => object.specversion === '1.0');
+  if (!envelope) return undefined;
+  return (envelope.data as Record<string, unknown>).attributes as Record<string, unknown>;
+}
+
+function refusal(clientKind: 'first_party' | 'confidential_web' | 'third_party', clientId: string) {
   return {
     grantType: 'refresh_token',
     clientKind,
@@ -63,6 +76,150 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function auditRecorder() {
+  const written: TokenRefusal[] = [];
+  const pending: Promise<unknown>[] = [];
+  let now = 1_000_000;
+  const refusals: TokenRefusals = {
+    write: async (_environment, refusal) => {
+      written.push(refusal);
+    },
+    background: work => {
+      pending.push(work);
+    },
+    windows: new Map<string, number>(),
+    now: () => now,
+  };
+  return {
+    refusals,
+    written,
+    settled: () => Promise.all(pending),
+    advance: (ms: number) => {
+      now += ms;
+    },
+  };
+}
+
+describe('auditTokenRefusal', () => {
+  it('shares one suppression window across distinct unverified third-party client URLs', async () => {
+    const recorder = auditRecorder();
+    for (const clientId of [
+      'https://one.example.com/metadata.json',
+      'https://two.example.com/metadata.json',
+      'https://three.example.com/metadata.json',
+    ]) {
+      auditTokenRefusal(recorder.refusals, 'development', refusal('third_party', clientId));
+    }
+    await recorder.settled();
+
+    expect(recorder.written.map(entry => entry.clientId)).toEqual([
+      'https://one.example.com/metadata.json',
+    ]);
+    expect(recorder.refusals.windows.size).toBe(1);
+  });
+
+  it('keeps independent windows across distinct confidential web clients', async () => {
+    const recorder = auditRecorder();
+    for (const clientId of ['web-one.example', 'web-two.example']) {
+      auditTokenRefusal(recorder.refusals, 'development', refusal('confidential_web', clientId));
+      auditTokenRefusal(recorder.refusals, 'development', refusal('confidential_web', clientId));
+    }
+    await recorder.settled();
+
+    expect(recorder.written.map(entry => entry.clientId)).toEqual([
+      'web-one.example',
+      'web-two.example',
+    ]);
+    expect(recorder.refusals.windows.size).toBe(2);
+  });
+
+  it('keeps independent windows across grant types, reasons, and first-party clients', async () => {
+    const recorder = auditRecorder();
+    const base = refusal('first_party', 'kilo-cli');
+    auditTokenRefusal(recorder.refusals, 'development', base);
+    auditTokenRefusal(recorder.refusals, 'development', base);
+    auditTokenRefusal(recorder.refusals, 'development', {
+      ...base,
+      clientId: 'kilo-extension',
+    });
+    auditTokenRefusal(recorder.refusals, 'development', {
+      ...base,
+      grantType: 'authorization_code',
+    });
+    auditTokenRefusal(recorder.refusals, 'development', {
+      ...base,
+      reason: 'invalid_client',
+    });
+    auditTokenRefusal(
+      recorder.refusals,
+      'development',
+      refusal('third_party', 'https://a.example')
+    );
+    auditTokenRefusal(recorder.refusals, 'development', {
+      ...refusal('third_party', 'https://b.example'),
+      grantType: 'authorization_code',
+    });
+    await recorder.settled();
+
+    expect(recorder.written).toHaveLength(6);
+    expect(recorder.written.map(entry => entry.clientId)).toEqual([
+      'kilo-cli',
+      'kilo-extension',
+      'kilo-cli',
+      'kilo-cli',
+      'https://a.example',
+      'https://b.example',
+    ]);
+  });
+
+  it('allows a new denied row after the interval and refreshes its window order', async () => {
+    const recorder = auditRecorder();
+    const refusalInput = refusal('third_party', 'https://client.example.com/app');
+    auditTokenRefusal(recorder.refusals, 'development', refusalInput);
+    await recorder.settled();
+    recorder.advance(REFUSAL_AUDIT_INTERVAL_MS - 1);
+    auditTokenRefusal(recorder.refusals, 'development', refusalInput);
+    expect(recorder.written).toHaveLength(1);
+
+    recorder.advance(1);
+    auditTokenRefusal(recorder.refusals, 'development', refusalInput);
+    await recorder.settled();
+    expect(recorder.written).toHaveLength(2);
+
+    const other = {
+      ...refusalInput,
+      grantType: 'authorization_code',
+    };
+    auditTokenRefusal(recorder.refusals, 'development', other);
+    await recorder.settled();
+    const keys = [...recorder.refusals.windows.keys()];
+    expect(keys).toHaveLength(2);
+    recorder.advance(REFUSAL_AUDIT_INTERVAL_MS);
+    auditTokenRefusal(recorder.refusals, 'development', refusalInput);
+    await recorder.settled();
+    expect([...recorder.refusals.windows.keys()]).toEqual([keys[1], keys[0]]);
+  });
+
+  it('does not let a third-party URL flood evict a live first-party window', async () => {
+    const recorder = auditRecorder();
+    const firstParty = refusal('first_party', 'kilo-cli');
+    auditTokenRefusal(recorder.refusals, 'development', firstParty);
+    for (let index = 0; index < REFUSAL_AUDIT_WINDOWS_MAX + 10; index++) {
+      auditTokenRefusal(
+        recorder.refusals,
+        'development',
+        refusal('third_party', `https://client-${index}.example.com/metadata.json`)
+      );
+    }
+    await recorder.settled();
+    auditTokenRefusal(recorder.refusals, 'development', firstParty);
+    await recorder.settled();
+
+    expect(recorder.written.filter(entry => entry.clientKind === 'first_party')).toHaveLength(1);
+    expect(recorder.refusals.windows.size).toBe(2);
+  });
+});
+
 describe('tokenRefusalAccess', () => {
   it('writes one INSERT without a transaction and preserves the event fields', async () => {
     const queries: RecordedQuery[] = [];
@@ -78,9 +235,8 @@ describe('tokenRefusalAccess', () => {
     expect(insert.text).toMatch(/insert\s+into\s+"uts"\."audit_events"/i);
     expect(insert.text).not.toMatch(/\b(begin|commit|rollback)\b/i);
 
-    const objects = parsedObjects(queries);
-    const envelope = objects.find(object => object.specversion === '1.0');
-    const attributes = objects.find(object => 'grantType' in object);
+    const envelope = parsedObjects(queries).find(object => object.specversion === '1.0');
+    const attributes = envelopeAttributes(queries);
     const digest = createHash('sha256').update(input.clientId).digest('base64url');
     expect(envelope).toMatchObject({
       type: 'ai.kilo.uts.token.denied',
@@ -111,14 +267,14 @@ describe('tokenRefusalAccess', () => {
     const raw = 'a'.repeat(512);
     await write('development', refusal('first_party', raw));
     await Promise.all(promises);
-    let attributes = parsedObjects(queries).find(object => 'grantType' in object);
+    let attributes = envelopeAttributes(queries);
     expect(attributes?.clientId).toBe(raw);
 
     queries.length = 0;
     const long = 'b'.repeat(513);
     await write('development', refusal('first_party', long));
     await Promise.all(promises);
-    attributes = parsedObjects(queries).find(object => 'grantType' in object);
+    attributes = envelopeAttributes(queries);
     const digest = createHash('sha256').update(long).digest('base64url');
     expect(attributes?.clientId).toBe(`sha256:${digest}`);
   });

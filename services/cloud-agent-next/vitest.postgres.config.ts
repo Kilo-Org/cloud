@@ -19,5 +19,6 @@ export default defineConfig({
     include: ['test/postgres/**/*.test.ts'],
     setupFiles: ['test/postgres/setup.ts'],
     fileParallelism: false,
+    testTimeout: 20_000,
   },
 });

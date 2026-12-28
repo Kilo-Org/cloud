@@ -5,7 +5,11 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 
 import { captureException } from '@sentry/nextjs';
-import type { InternalDispatchSpendAlertRequest } from '@kilocode/notifications/schemas';
+import {
+  NOTIFICATIONS_DISPATCH_PATH,
+  NOTIFICATIONS_GLANCEABLE_REFRESH_PATH,
+  type InternalDispatchSpendAlertRequest,
+} from '@kilocode/notifications/schemas';
 import {
   dispatchAgentBriefingPush,
   dispatchLowBalancePush,
@@ -46,6 +50,13 @@ const spendAlertInput: Omit<InternalDispatchSpendAlertRequest, 'kind'> = {
   thresholdUsd: 5,
   dedupeKey: 'org:org-1:threshold:push:2026-01-01T00:00:00.000Z:armed',
 };
+
+describe('shared notifications worker route paths', () => {
+  it('pins the shared constants to the internal v1 worker routes', () => {
+    expect(NOTIFICATIONS_DISPATCH_PATH).toBe('/internal/v1/dispatch');
+    expect(NOTIFICATIONS_GLANCEABLE_REFRESH_PATH).toBe('/internal/v1/glanceable-refresh');
+  });
+});
 
 describe('notifications-worker-client internal dispatch', () => {
   beforeEach(() => {

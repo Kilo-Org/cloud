@@ -2,15 +2,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
 import { EVENT_SERVICE_AUDIENCE, signKiloToken } from '@kilocode/worker-utils';
 import { type KiloUserPepperResult } from '@kilocode/worker-utils/kilo-token-auth';
+import {
+  USER_AUTH_OBSERVATION_EVENT,
+  resetUserAuthObservation,
+} from '@kilocode/worker-utils/user-auth-observation';
 import { createUtsUserGate } from '@kilocode/worker-uts-auth';
 import {
   FIXTURE_CLIENT,
   FIXTURE_REVOKED_SUBJECT,
+  FIXTURE_SESSION,
   createUtsFixture,
   fixtureScopeRegistry,
   type FixtureClaims,
 } from '@kilocode/worker-uts-auth/testing';
-import { type AuthEnv, authenticateBearer, authenticateToken } from '../auth';
+import {
+  AccountLookupTimeoutError,
+  type AuthEnv,
+  authenticateBearer,
+  authenticateToken,
+} from '../auth';
 import {
   resetStsReadMarkerForTest,
   SECRET_UNAVAILABLE_EVENT,
@@ -363,6 +373,10 @@ describe('authenticateBearer', () => {
     currentPepperByUserId.set('user-xyz-789', { pepper: 'pepper-current', blocked: false });
   });
 
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   async function authenticate(token: string | null, lookup: typeof getUserPepper = getUserPepper) {
     const { feed } = await fixture;
     const pending: Promise<unknown>[] = [];
@@ -383,11 +397,16 @@ describe('authenticateBearer', () => {
       ...claims,
     });
 
-  it('admits a UTS token for the subscribe scope', async () => {
-    await expect(authenticate(await mint())).resolves.toEqual({
-      outcome: 'user',
-      userId: 'user-uts-1',
+  it('admits a UTS token for the subscribe scope with its session metadata', async () => {
+    const result = await authenticate(await mint({ sid: FIXTURE_SESSION }));
+    expect(result).toMatchObject({ outcome: 'user', userId: 'user-uts-1' });
+    if (result.outcome !== 'user') throw new Error('expected a user result');
+    expect(result.utsSession).toMatchObject({
+      sub: 'user-uts-1',
+      sid: FIXTURE_SESSION,
     });
+    expect(result.utsSession?.expiresAt).toBeGreaterThan(result.utsSession?.issuedAt ?? 0);
+    expect(result.utsSession?.kid).toMatch(/^uts-token-/);
   });
 
   it('keeps the legacy token on the legacy path', async () => {
@@ -427,7 +446,10 @@ describe('authenticateBearer', () => {
   it('refuses a bad signature from a known key without reading the account', async () => {
     const lookup = vi.fn(getUserPepper);
     const valid = await mint();
-    await expect(authenticate(valid)).resolves.toEqual({ outcome: 'user', userId: 'user-uts-1' });
+    await expect(authenticate(valid)).resolves.toMatchObject({
+      outcome: 'user',
+      userId: 'user-uts-1',
+    });
     const signatureStart = valid.lastIndexOf('.') + 1;
     const replacement = valid[signatureStart] === 'A' ? 'B' : 'A';
     const token = valid.slice(0, signatureStart) + replacement + valid.slice(signatureStart + 1);
@@ -456,6 +478,115 @@ describe('authenticateBearer', () => {
     );
     expect(result.outcome === 'refused' && result.response.status).toBe(503);
     expect(result.outcome === 'refused' && result.response.headers.get('retry-after')).toBe('5');
+  });
+
+  it.each<[string, unknown, string, string | undefined]>([
+    [
+      'a generic database failure',
+      new Error('connection failed for user-uts-1'),
+      'Error',
+      undefined,
+    ],
+    [
+      'an account query timeout',
+      new AccountLookupTimeoutError('account_query_timeout'),
+      'AccountLookupTimeoutError',
+      'account_query_timeout',
+    ],
+    [
+      'an account connect timeout',
+      Object.assign(new Error('timeout exceeded when trying to connect'), { code: 'ETIMEDOUT' }),
+      'Error',
+      'account_connect_timeout',
+    ],
+  ])(
+    'logs bounded structured attribution for %s and keeps the 503 response',
+    async (_name, failure, errorClass, reason) => {
+      const token = await mint();
+      const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        const result = await authenticate(token, async () => Promise.reject(failure));
+        expect(result.outcome === 'refused' && result.response.status).toBe(503);
+        expect(result.outcome === 'refused' && result.response.headers.get('retry-after')).toBe(
+          '5'
+        );
+        expect(result.outcome === 'refused' && result.response.headers.get('cache-control')).toBe(
+          'no-store'
+        );
+        expect(errorLog.mock.calls).toHaveLength(1);
+        const line = JSON.parse(errorLog.mock.calls[0]![0] as string) as Record<string, unknown>;
+        expect(line).toEqual({
+          event: 'account_check_failed',
+          receiver: 'event-service',
+          stage: 'uts_account',
+          errorClass,
+          ...(reason !== undefined ? { reason } : {}),
+        });
+        expect(JSON.stringify(line)).not.toContain('connection failed');
+        expect(JSON.stringify(line)).not.toContain('user-uts-1');
+        expect(JSON.stringify(line)).not.toContain(token);
+      } finally {
+        errorLog.mockRestore();
+      }
+    }
+  );
+
+  it('observes verified UTS and legacy bearers and emits nothing for invalid legacy bearers', async () => {
+    resetUserAuthObservation();
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const observed = () =>
+      info.mock.calls
+        .map(call => {
+          if (typeof call[0] !== 'string') return null;
+          try {
+            return JSON.parse(call[0]) as Record<string, unknown>;
+          } catch {
+            return null;
+          }
+        })
+        .filter(line => line?.event === USER_AUTH_OBSERVATION_EVENT);
+    try {
+      const { token: stale } = await signEventServiceToken({
+        pepper: 'pepper-stale',
+        env: 'production',
+      });
+      await expect(authenticate(stale)).resolves.toEqual({ outcome: 'unauthorized' });
+      expect(observed()).toEqual([]);
+
+      await expect(authenticate(await mint({ sid: FIXTURE_SESSION }))).resolves.toMatchObject({
+        outcome: 'user',
+        userId: 'user-uts-1',
+      });
+      const { token: legacy } = await signEventServiceToken({
+        pepper: 'pepper-current',
+        env: 'production',
+      });
+      await expect(authenticate(legacy)).resolves.toEqual({
+        outcome: 'user',
+        userId: 'user-xyz-789',
+      });
+      expect(observed()).toEqual([
+        expect.objectContaining({
+          event: USER_AUTH_OBSERVATION_EVENT,
+          v: 1,
+          receiver: 'event-service',
+          route: 'events.subscribe',
+          kind: 'uts',
+          count: 1,
+        }),
+        expect.objectContaining({
+          event: USER_AUTH_OBSERVATION_EVENT,
+          v: 1,
+          receiver: 'event-service',
+          route: 'events.subscribe',
+          kind: 'legacy',
+          count: 1,
+        }),
+      ]);
+    } finally {
+      info.mockRestore();
+      resetUserAuthObservation();
+    }
   });
 });
 

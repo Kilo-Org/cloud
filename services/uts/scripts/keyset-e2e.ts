@@ -3,13 +3,13 @@
  * shards behind the feed Worker's `/.well-known/jwks.json`, both Workers under `wrangler dev`
  * over one persisted state directory and a fresh identity-store database.
  *
- * 1. A fresh set: 36 keys (two per signer, two per feed object), `Age` and
- *    `Kilo-Key-Set-Oldest-Age` under 17 seconds, cache windows that end with the 24-hour hold, no
- *    private key part, and RFC 8414 metadata that names the issuer and the feed key set.
+ * 1. A fresh set: 68 keys (two token and two `ES384` OIDC keys per signer, two per feed object),
+ *    `Age` and `Kilo-Key-Set-Oldest-Age` under 17 seconds, cache windows that end with the 24-hour
+ *    hold, no private key part, and RFC 8414 metadata that names the issuer and the feed key set.
  * 2. A token signed through `/__dev/sign` verifies against the published set with jose, and a
  *    tampered one does not. A claim set that outlives an hour, and an expired one, are refused.
  * 3. Between the two starts, a reader Worker in one `wrangler dev` with the mint Worker asks each
- *    of the 8 key-set shards by name; each answers the first set's token keys and stores them.
+ *    of the 8 key-set shards by name; each answers the first set's signer keys and stores them.
  * 4. A restart over the same state keeps the same kids and public keys, bootstraps no signer
  *    again, and the token signed before it still verifies. An internet request to the old
  *    `/internal/signer-keys` path is a 404.
@@ -37,9 +37,8 @@
  * run's logs under a new temporary directory, whose path it prints. It stops its Workers when it
  * ends, also on SIGINT (exit 130) or SIGTERM (exit 143).
  */
-import { type ChildProcess, spawn } from 'node:child_process';
+import { type ChildProcess } from 'node:child_process';
 import {
-  createWriteStream,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -54,17 +53,39 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { URL as NodeUrl, fileURLToPath } from 'node:url';
 import { serialize } from 'node:v8';
 import { DatabaseSync } from 'node:sqlite';
+import { ACCESS_TOKEN_ALGORITHMS, ACCESS_TOKEN_TYPE } from '@kilocode/sts-contracts';
 import {
+  type AuthorizationServerMetadata,
+  AuthorizationServerMetadataSchema,
   SignerKeysAnswerSchema,
+  UTS_AUTHORIZATION_SERVER_METADATA_PATH,
   UTS_ENDPOINTS,
   UTS_FEED_COUNT,
+  UTS_FEED_KID_PREFIX,
+  UTS_JWKS_MAX_AGE_SECONDS,
   UTS_JWKS_OLDEST_AGE_HEADER,
+  UTS_JWKS_PATH,
+  UTS_JWKS_STALE_IF_ERROR_SECONDS,
+  UTS_OIDC_KID_PREFIX,
   UTS_SIGNER_COUNT,
+  UTS_SIGNER_KEYS_HOLD_MS,
+  UTS_TOKEN_KID_PREFIX,
+  type UtsJwks,
+  UtsJwksSchema,
+  signerOfSignerKid,
+  signerOfTokenKid,
 } from '@kilocode/uts-contracts';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import type pg from 'pg';
 import { z } from 'zod';
-import { type E2eStore, openE2eStore } from './e2e-store';
+import { KEY_SET_SHARD_COUNT, keySetShardObjectName } from '../src/dos/stubs';
+import {
+  createSpawnGuard,
+  startWorker,
+  stopWorker,
+  waitForHttp as waitForHttpPoll,
+} from './e2e-worker';
+import { type E2eStore, e2eHyperdriveEnv, openE2eStore } from './e2e-store';
 
 const PORT = z.coerce
   .number()
@@ -74,26 +95,35 @@ const PORT = z.coerce
 const MINT = `http://127.0.0.1:${PORT}`;
 const FEED = `http://127.0.0.1:${PORT + 2}`;
 const READER = `http://127.0.0.1:${PORT + 6}`;
-const JWKS = `${FEED}/.well-known/jwks.json`;
-const METADATA = `${MINT}/.well-known/oauth-authorization-server`;
+const JWKS = `${FEED}${UTS_JWKS_PATH}`;
+const METADATA = `${MINT}${UTS_AUTHORIZATION_SERVER_METADATA_PATH}`;
 const { issuer, jwksUri } = UTS_ENDPOINTS.development;
-const KEYS = UTS_SIGNER_COUNT * 2 + UTS_FEED_COUNT * 2;
-/** The mint Worker's key-set shards (`KEY_SET_SHARD_COUNT` in src/dos/stubs.ts). */
-const KEY_SET_SHARDS = 8;
+/** The signers' keys: each has a current and a next token key, and the same of its OIDC keys. */
+const SIGNER_KEYS = UTS_SIGNER_COUNT * 4;
+const KEYS = SIGNER_KEYS + UTS_FEED_COUNT * 2;
+const SIGNER_KEYS_HOLD_SECONDS = Math.floor(UTS_SIGNER_KEYS_HOLD_MS / 1000);
 
 const UTS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const FEED_DIR = resolve(UTS_DIR, '../uts-feed');
-const WORK = mkdtempSync(join(tmpdir(), 'uts-keyset-e2e-'));
-const STATE = join(WORK, 'state');
-const INTRUDER_STATE = join(WORK, 'intruder-state');
-const LOGS = join(WORK, 'logs');
-mkdirSync(LOGS, { recursive: true });
+let WORK = '';
+let STATE = '';
+let INTRUDER_STATE = '';
+let LOGS = '';
 
-const JwksSchema = z.object({
-  keys: z.array(z.object({ kid: z.string() }).catchall(z.unknown())),
-});
-type Jwks = z.infer<typeof JwksSchema>;
-const MetadataSchema = z.object({ issuer: z.url(), jwks_uri: z.url() });
+function prepareRun(): void {
+  WORK = mkdtempSync(join(tmpdir(), 'uts-keyset-e2e-'));
+  STATE = join(WORK, 'state');
+  INTRUDER_STATE = join(WORK, 'intruder-state');
+  LOGS = join(WORK, 'logs');
+  mkdirSync(LOGS, { recursive: true });
+}
+
+export function parseJwks(body: unknown): UtsJwks {
+  return UtsJwksSchema.parse(body);
+}
+export function parseMetadata(body: unknown): AuthorizationServerMetadata {
+  return AuthorizationServerMetadataSchema.parse(body);
+}
 const SignResponseSchema = z.object({ signer: z.number(), kid: z.string(), token: z.string() });
 /** A key-set shard's `signerKeys()` result (`KeySetShardResult` in src/dos/UtsKeySetDO.ts). */
 const ShardAnswerSchema = z.discriminatedUnion('status', [
@@ -129,8 +159,7 @@ let admin: pg.Client | undefined;
 let cleaning: Promise<void> | undefined;
 
 /** Rejects when a Worker process cannot be spawned; the start-up waits race on it. */
-const { promise: spawnFailed, reject: failSpawn } = Promise.withResolvers<never>();
-spawnFailed.catch(() => undefined);
+const spawnFailed = createSpawnGuard();
 
 function start(
   label: string,
@@ -141,47 +170,21 @@ function start(
   if (cleaning !== undefined) throw new Error('the run is stopping');
   const lines: string[] = [];
   logs.set(label, lines);
-  const file = createWriteStream(join(LOGS, `${label}.log`), { flags: 'a' });
-  const child = spawn('./node_modules/.bin/wrangler', [...args], {
+  const child = startWorker({
+    label,
     cwd,
-    detached: true,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    env: {
-      ...process.env,
-      WRANGLER_REGISTRY_PATH: join(WORK, 'registry'),
-      XDG_CONFIG_HOME: join(WORK, 'xdg'),
-      WRANGLER_SEND_METRICS: 'false',
-      ...env,
-    },
+    args,
+    env,
+    workDir: WORK,
+    logFile: join(LOGS, `${label}.log`),
+    lines,
+    guard: spawnFailed,
   });
-  const collect = (chunk: Buffer) => {
-    lines.push(chunk.toString());
-    file.write(chunk);
-  };
-  child.stdout?.on('data', collect);
-  child.stderr?.on('data', collect);
-  child.once('exit', () => file.end());
-  child.once('error', error => failSpawn(new Error(`${label} did not start: ${error.message}`)));
   return { label, child };
 }
 
 function logText(label: string): string {
   return (logs.get(label) ?? []).join('');
-}
-
-function waitForExit(child: ChildProcess, ms: number): Promise<boolean> {
-  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
-  const { promise, resolve } = Promise.withResolvers<boolean>();
-  const onExit = () => {
-    clearTimeout(timer);
-    resolve(true);
-  };
-  const timer = setTimeout(() => {
-    child.off('exit', onExit);
-    resolve(false);
-  }, ms);
-  child.once('exit', onExit);
-  return promise;
 }
 
 /** The `code` of a library error (`jose` sets one), or its message. */
@@ -198,35 +201,11 @@ function errorCode(error: unknown): string {
 }
 
 async function stop(worker: Worker | undefined): Promise<void> {
-  const child = worker?.child;
-  if (child?.pid === undefined) return;
-  if (child.exitCode === null && child.signalCode === null) {
-    try {
-      process.kill(-child.pid, 'SIGTERM');
-    } catch {
-      // The Worker exited between the check and the signal.
-    }
-  }
-  if (!(await waitForExit(child, 5000))) {
-    try {
-      process.kill(-child.pid, 'SIGKILL');
-    } catch {
-      // The Worker exited between the check and the signal.
-    }
-    await waitForExit(child, 5000);
-  }
+  await stopWorker(worker?.child, 5000);
 }
 
 async function waitForHttp(url: string, name: string): Promise<void> {
-  for (let attempt = 0; attempt < 90; attempt += 1) {
-    const answered = await fetch(url).then(
-      () => true,
-      () => false
-    );
-    if (answered) return;
-    await Promise.race([sleep(1000), spawnFailed]);
-  }
-  throw new Error(`${name} did not answer at ${url}`);
+  await waitForHttpPoll(url, `${name} did not answer at ${url}`, spawnFailed);
 }
 
 async function waitForClosed(url: string): Promise<void> {
@@ -239,15 +218,6 @@ async function waitForClosed(url: string): Promise<void> {
     await sleep(500);
   }
   throw new Error(`${url} still answers after its Worker stopped`);
-}
-
-/** The mint Worker's three Hyperdrive logins, as `wrangler dev` takes them. */
-function mintEnv(urls: E2eStore['urls']): NodeJS.ProcessEnv {
-  return {
-    CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: urls.app,
-    CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: urls.pat,
-    CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA: urls.reader,
-  };
 }
 
 function startMint(label: string, urls: E2eStore['urls']): void {
@@ -265,7 +235,7 @@ function startMint(label: string, urls: E2eStore['urls']): void {
       '--persist-to',
       STATE,
     ],
-    mintEnv(urls)
+    e2eHyperdriveEnv(urls)
   );
 }
 
@@ -286,7 +256,7 @@ function startKeySetReader(urls: E2eStore['urls']): void {
   async fetch(request, env) {
     const name = new URL(request.url).searchParams.get('name');
     if (name === null) return new Response('ready');
-    const result = await env.UTS_KEY_SET_DO.getByName(name).signerKeys();
+    const result = await env.UTS_KEY_SET_DO.getByName(name).signerKeys({ oidcAlgs: true });
     const body = JSON.stringify(result);
     result[Symbol.dispose]?.();
     return new Response(body, { headers: { 'content-type': 'application/json' } });
@@ -328,7 +298,7 @@ function startKeySetReader(urls: E2eStore['urls']): void {
       '--persist-to',
       STATE,
     ],
-    mintEnv(urls)
+    e2eHyperdriveEnv(urls)
   );
 }
 
@@ -378,16 +348,18 @@ function cleanup(): Promise<void> {
 // `on`, not `once`: pnpm and tsx pass the signal on again, and tsx ends the process when a signal
 // finds no listener, before cleanup finishes. The first signal picks the exit code.
 let signalled = false;
-for (const [signal, code] of [
-  ['SIGINT', 130],
-  ['SIGTERM', 143],
-] as const) {
-  process.on(signal, () => {
-    if (signalled) return;
-    signalled = true;
-    console.log(`keyset e2e: ${signal}, stopping`);
-    void cleanup().finally(() => process.exit(code));
-  });
+function installSignalHandlers(): void {
+  for (const [signal, code] of [
+    ['SIGINT', 130],
+    ['SIGTERM', 143],
+  ] as const) {
+    process.on(signal, () => {
+      if (signalled) return;
+      signalled = true;
+      console.log(`keyset e2e: ${signal}, stopping`);
+      void cleanup().finally(() => process.exit(code));
+    });
+  }
 }
 
 function age(headers: Headers): number | null {
@@ -404,7 +376,7 @@ function oldestAge(headers: Headers): number | null {
  * A standard HTTP cache serves a response fresh for max-age minus Age, and stale on error for
  * stale-if-error more; both must end when the oldest keys' 24-hour hold ends, to the second.
  */
-function cacheWindow(headers: Headers, expectedMaxAge?: number): boolean {
+export function cacheWindow(headers: Headers, expectedMaxAge?: number): boolean {
   const control = headers.get('cache-control') ?? '';
   const maxAge = Number(/max-age=(\d+)/.exec(control)?.[1] ?? Number.NaN);
   const staleIfError = Number(/stale-if-error=(\d+)/.exec(control)?.[1] ?? Number.NaN);
@@ -413,35 +385,35 @@ function cacheWindow(headers: Headers, expectedMaxAge?: number): boolean {
   if (currentAge === null || oldest === null) return false;
   if (!Number.isFinite(maxAge) || !Number.isFinite(staleIfError)) return false;
   const window = maxAge - currentAge + staleIfError;
-  const holdLeft = 86_400 - oldest;
+  const holdLeft = SIGNER_KEYS_HOLD_SECONDS - oldest;
   console.log(
     `  cache-control max-age=${maxAge} stale-if-error=${staleIfError} age=${currentAge} oldest=${oldest}: windows end ${window} s after arrival, hold left ${holdLeft} s`
   );
   return (
-    maxAge <= 300 &&
-    staleIfError <= 86_400 &&
+    maxAge <= UTS_JWKS_MAX_AGE_SECONDS &&
+    staleIfError <= UTS_JWKS_STALE_IF_ERROR_SECONDS &&
     window <= holdLeft &&
     window >= holdLeft - 1 &&
     (expectedMaxAge === undefined || maxAge === expectedMaxAge)
   );
 }
 
-async function jwks(): Promise<{ status: number; headers: Headers; body: Jwks }> {
+async function jwks(): Promise<{ status: number; headers: Headers; body: UtsJwks }> {
   const response = await fetch(JWKS);
   return {
     status: response.status,
     headers: response.headers,
-    body: JwksSchema.parse(await response.json()),
+    body: parseJwks(await response.json()),
   };
 }
 
-function kids(body: Jwks): string[] {
+function kids(body: UtsJwks): string[] {
   return body.keys.map(key => key.kid).sort();
 }
 
-function tokenKids(body: Jwks, signer: number): string[] {
-  const prefix = `uts-token-${String(signer).padStart(2, '0')}-`;
-  return kids(body).filter(kid => kid.startsWith(prefix));
+/** The token and OIDC kids of one signer. */
+export function signerKids(body: UtsJwks, signer: number): string[] {
+  return kids(body).filter(kid => signerOfSignerKid(kid) === signer);
 }
 
 function shardOf(label: string): number | null {
@@ -487,7 +459,10 @@ function storagesWith(className: string, marker: string): string[] {
 
 /** The durable-object storage of one signer, found by a kid its state carries. */
 function signerStorage(signer: number): string {
-  const bases = storagesWith('UtsSignerDO', `uts-token-${String(signer).padStart(2, '0')}-`);
+  const bases = storagesWith(
+    'UtsSignerDO',
+    `${UTS_TOKEN_KID_PREFIX}${String(signer).padStart(2, '0')}-`
+  );
   const [base] = bases;
   if (base === undefined || bases.length > 1) {
     throw new Error(`signer ${signer}: found ${bases.length} storages, expected 1`);
@@ -546,20 +521,21 @@ async function verifiedKid(token: string): Promise<string> {
   const { protectedHeader } = await jwtVerify(token, remoteKeys(), {
     issuer,
     audience: 'gateway',
-    typ: 'at+jwt',
-    algorithms: ['EdDSA'],
+    typ: ACCESS_TOKEN_TYPE,
+    algorithms: [...ACCESS_TOKEN_ALGORITHMS],
   });
   return protectedHeader.kid ?? 'none';
 }
 
 async function refused(token: string): Promise<string> {
-  return await jwtVerify(token, remoteKeys(), { algorithms: ['EdDSA'] }).then(
+  return await jwtVerify(token, remoteKeys(), { algorithms: [...ACCESS_TOKEN_ALGORITHMS] }).then(
     () => 'accepted',
     error => errorCode(error)
   );
 }
 
 async function main(): Promise<void> {
+  prepareRun();
   const store = await openE2eStore('uts_keyset_e2e');
   admin = store.admin;
   try {
@@ -574,18 +550,21 @@ async function main(): Promise<void> {
     const first = await jwks();
     const keyCount = first.body.keys.length;
     const distinct = new Set(kids(first.body)).size;
-    const tokenKeys = first.body.keys.filter(key => key.kid.startsWith('uts-token-')).length;
+    const tokenKeys = first.body.keys.filter(key =>
+      key.kid.startsWith(UTS_TOKEN_KID_PREFIX)
+    ).length;
     const signers = new Set(
       first.body.keys
-        .filter(key => key.kid.startsWith('uts-token-'))
-        .map(key => key.kid.split('-')[2])
+        .filter(key => key.kid.startsWith(UTS_TOKEN_KID_PREFIX))
+        .map(key => signerOfTokenKid(key.kid))
     ).size;
-    const feedKeys = first.body.keys.filter(key => key.kid.startsWith('uts-feed-')).length;
+    const oidcKeys = first.body.keys.filter(key => key.kid.startsWith(UTS_OIDC_KID_PREFIX)).length;
+    const feedKeys = first.body.keys.filter(key => key.kid.startsWith(UTS_FEED_KID_PREFIX)).length;
     const firstAge = age(first.headers);
     const firstOldest = oldestAge(first.headers);
     log(
       'keys',
-      `${keyCount}  distinct kids: ${distinct}  token keys: ${tokenKeys} of ${signers} signers  feed keys: ${feedKeys}`
+      `${keyCount}  distinct kids: ${distinct}  token keys: ${tokenKeys} of ${signers} signers  OIDC keys: ${oidcKeys}  feed keys: ${feedKeys}`
     );
     log('first key', JSON.stringify(first.body.keys[0] ?? null));
     check(
@@ -593,8 +572,8 @@ async function main(): Promise<void> {
       'JWKS answers 200 with JSON'
     );
     check(
-      cacheWindow(first.headers, 300),
-      'JWKS carries max-age=300 and cache windows that end with the 24-hour hold'
+      cacheWindow(first.headers, UTS_JWKS_MAX_AGE_SECONDS),
+      `JWKS carries max-age=${UTS_JWKS_MAX_AGE_SECONDS} and cache windows that end with the 24-hour hold`
     );
     check(firstAge !== null && firstAge < 17, 'a fresh key set carries Age under 17 seconds');
     check(
@@ -606,17 +585,21 @@ async function main(): Promise<void> {
         distinct === KEYS &&
         tokenKeys === UTS_SIGNER_COUNT * 2 &&
         signers === UTS_SIGNER_COUNT &&
+        Array.from({ length: UTS_SIGNER_COUNT }, (_, signer) => signer).every(
+          signer => signerKids(first.body, signer).length === 4
+        ) &&
+        oidcKeys === UTS_SIGNER_COUNT * 2 &&
         feedKeys === UTS_FEED_COUNT * 2,
-      `${KEYS} keys: ${UTS_SIGNER_COUNT * 2} token keys of ${UTS_SIGNER_COUNT} signers and ${UTS_FEED_COUNT * 2} feed keys`
+      `${KEYS} keys: ${UTS_SIGNER_COUNT * 2} token and ${UTS_SIGNER_COUNT * 2} OIDC keys of ${UTS_SIGNER_COUNT} signers and ${UTS_FEED_COUNT * 2} feed keys`
     );
     check(
-      first.body.keys.every(key => !('d' in key)),
+      first.body.keys.every(key => !('d' in key) && !('priv' in key)),
       'no private key part in the key set'
     );
 
     console.log('== RFC 8414 metadata on the issuer');
     const metadataResponse = await fetch(METADATA);
-    const metadata = MetadataSchema.parse(await metadataResponse.json());
+    const metadata = parseMetadata(await metadataResponse.json());
     log('metadata', JSON.stringify(metadata));
     check(
       metadata.issuer === issuer && metadata.jwks_uri === jwksUri,
@@ -641,7 +624,7 @@ async function main(): Promise<void> {
     log('verified', header);
     log('tampered', tampered);
     check(
-      header.status === 'verified' && tampered !== 'accepted',
+      header.status === 'verified' && tampered === 'ERR_JWS_SIGNATURE_VERIFICATION_FAILED',
       'the signed token verifies against the JWKS and a tampered one does not'
     );
 
@@ -686,11 +669,10 @@ async function main(): Promise<void> {
     );
     startKeySetReader(store.urls);
     await waitForHttp(`${READER}/`, 'the key-set reader');
-    const firstTokenKids = kids(first.body).filter(kid => kid.startsWith('uts-token-'));
+    const firstSignerKids = kids(first.body).filter(kid => !kid.startsWith(UTS_FEED_KID_PREFIX));
     const seeded: number[] = [];
-    for (let shard = 0; shard < KEY_SET_SHARDS; shard += 1) {
-      // The object name that `keySetShardObjectName` gives the shard (src/dos/stubs.ts).
-      const name = `development:keyset:${shard}`;
+    for (let shard = 0; shard < KEY_SET_SHARD_COUNT; shard += 1) {
+      const name = keySetShardObjectName('development', shard);
       const response = await fetch(`${READER}/?name=${encodeURIComponent(name)}`);
       const read = ShardAnswerSchema.safeParse(await response.json().catch(() => null));
       if (!read.success) {
@@ -704,15 +686,15 @@ async function main(): Promise<void> {
       const shardKids = read.data.answer.signers
         .flatMap(entry => (entry.status === 'ok' ? entry.keys.map(key => key.kid) : []))
         .sort();
-      log(name, `${shardKids.length} token keys`);
-      if (JSON.stringify(shardKids) === JSON.stringify(firstTokenKids)) seeded.push(shard);
+      log(name, `${shardKids.length} signer keys`);
+      if (JSON.stringify(shardKids) === JSON.stringify(firstSignerKids)) seeded.push(shard);
     }
     await stop(reader);
     reader = undefined;
     await waitForClosed(READER);
     check(
-      seeded.length === KEY_SET_SHARDS,
-      `each of the ${KEY_SET_SHARDS} key-set shards answers the first set's ${UTS_SIGNER_COUNT * 2} token keys`
+      seeded.length === KEY_SET_SHARD_COUNT,
+      `each of the ${KEY_SET_SHARD_COUNT} key-set shards answers the first set's ${SIGNER_KEYS} signer keys`
     );
     check(
       !readLog('key-set-reader').includes('uts.signer.bootstrapped'),
@@ -778,7 +760,7 @@ async function main(): Promise<void> {
           name: 'uts-feed-intruder',
           main: join(FEED_DIR, 'src/index.ts'),
           compatibility_date: '2026-06-10',
-          compatibility_flags: ['nodejs_compat'],
+          compatibility_flags: ['nodejs_compat', 'webcrypto_modern_algorithms'],
           vars: { UTS_ENVIRONMENT: 'development' },
           version_metadata: { binding: 'CF_VERSION_METADATA' },
           services: [
@@ -812,7 +794,7 @@ async function main(): Promise<void> {
       INTRUDER_STATE,
     ]);
     await waitForHttp(`http://127.0.0.1:${PORT + 4}`, 'the intruder Worker');
-    const intruderUrl = `http://127.0.0.1:${PORT + 4}/.well-known/jwks.json`;
+    const intruderUrl = `http://127.0.0.1:${PORT + 4}${UTS_JWKS_PATH}`;
     const intruderResponse = await fetch(intruderUrl);
     const intruderBody = await intruderResponse.text();
     log('intruder', `${intruderBody} ${intruderResponse.status}`);
@@ -850,7 +832,10 @@ async function main(): Promise<void> {
       heldOldest !== null && heldAge !== null && heldOldest === heldAge,
       'with every signer read failing, the oldest age equals Age'
     );
-    check(cacheWindow(held.headers, 300), "the cache windows end with the oldest keys' hold");
+    check(
+      cacheWindow(held.headers, UTS_JWKS_MAX_AGE_SECONDS),
+      "the cache windows end with the oldest keys' hold"
+    );
 
     console.log("== signer 07's object fails to load while signer 03's keys change");
     const storage03 = signerStorage(3);
@@ -865,7 +850,9 @@ async function main(): Promise<void> {
 
     let partial = await jwks();
     for (let attempt = 0; attempt < 30; attempt += 1) {
-      if (JSON.stringify(tokenKids(partial.body, 3)) !== JSON.stringify(tokenKids(first.body, 3))) {
+      if (
+        JSON.stringify(signerKids(partial.body, 3)) !== JSON.stringify(signerKids(first.body, 3))
+      ) {
         break;
       }
       await sleep(2000);
@@ -873,23 +860,28 @@ async function main(): Promise<void> {
     }
     const partialAge = age(partial.headers);
     const partialOldest = oldestAge(partial.headers);
-    log('signer 03 kids before', tokenKids(first.body, 3));
-    log('signer 03 kids after', tokenKids(partial.body, 3));
+    log('signer 03 kids before', signerKids(first.body, 3));
+    log('signer 03 kids after', signerKids(partial.body, 3));
     await sleep(2000);
     check(
-      tokenKids(partial.body, 3).filter(kid => !tokenKids(first.body, 3).includes(kid)).length ===
-        2,
+      signerKids(partial.body, 3).filter(kid => !signerKids(first.body, 3).includes(kid)).length ===
+        4,
       "signer 03's new kids appear while signer 07 fails"
     );
     check(
-      tokenKids(partial.body, 3).filter(kid => tokenKids(first.body, 3).includes(kid)).length === 0,
+      signerKids(partial.body, 3).filter(kid => signerKids(first.body, 3).includes(kid)).length ===
+        0,
       "signer 03's old kids are gone"
     );
     check(
-      JSON.stringify(tokenKids(partial.body, 7)) === JSON.stringify(tokenKids(first.body, 7)),
+      JSON.stringify(signerKids(partial.body, 7)) === JSON.stringify(signerKids(first.body, 7)),
       "signer 07's held kids stay in the set"
     );
-    const others = (body: Jwks) => kids(body).filter(kid => !/^uts-token-0[37]-/.test(kid));
+    const others = (body: UtsJwks) =>
+      kids(body).filter(kid => {
+        const owner = signerOfSignerKid(kid);
+        return owner !== 3 && owner !== 7;
+      });
     check(
       JSON.stringify(others(partial.body)) === JSON.stringify(others(first.body)),
       "the other 14 signers' kids are unchanged"
@@ -903,7 +895,10 @@ async function main(): Promise<void> {
       partialOldest !== null && partialOldest >= 17,
       "the oldest age carries signer 07's held keys: at least 17 seconds"
     );
-    check(cacheWindow(partial.headers, 300), "the cache windows end with the oldest keys' hold");
+    check(
+      cacheWindow(partial.headers, UTS_JWKS_MAX_AGE_SECONDS),
+      "the cache windows end with the oldest keys' hold"
+    );
     check(
       readLog('mint-3').includes('"event":"uts.signer_keys.signer_failed","signer":7'),
       "the mint Worker logged signer 07's failed call"
@@ -936,20 +931,23 @@ async function main(): Promise<void> {
       'the oldest age grew by at least the 20 seconds waited'
     );
     check(
-      JSON.stringify(tokenKids(later.body, 7)) === JSON.stringify(tokenKids(first.body, 7)),
+      JSON.stringify(signerKids(later.body, 7)) === JSON.stringify(signerKids(first.body, 7)),
       "signer 07's held kids still serve"
     );
-    check(cacheWindow(later.headers, 300), "the cache windows end with the oldest keys' hold");
+    check(
+      cacheWindow(later.headers, UTS_JWKS_MAX_AGE_SECONDS),
+      "the cache windows end with the oldest keys' hold"
+    );
 
     console.log(
       '== cold start of both Workers while signer 07 still fails: new feed isolate, new key-set shards'
     );
     await stopAll();
-    const coldStored = storagesWith('UtsKeySetDO', 'uts-token-07-');
+    const coldStored = storagesWith('UtsKeySetDO', `${UTS_TOKEN_KID_PREFIX}07-`);
     log("key-set shard storages that hold signer 07's keys", coldStored.length);
     check(
-      coldStored.length === KEY_SET_SHARDS,
-      `all ${KEY_SET_SHARDS} key-set shards store signer 07's keys, so the cold mint Worker draws one that does`
+      coldStored.length === KEY_SET_SHARD_COUNT,
+      `all ${KEY_SET_SHARD_COUNT} key-set shards store signer 07's keys, so the cold mint Worker draws one that does`
     );
     startMint('mint-4', store.urls);
     startFeed('feed-3');
@@ -965,7 +963,7 @@ async function main(): Promise<void> {
       "the cold mint Worker drew a shard that stored signer 07's keys"
     );
     check(
-      JSON.stringify(tokenKids(cold.body, 7)) === JSON.stringify(tokenKids(first.body, 7)),
+      JSON.stringify(signerKids(cold.body, 7)) === JSON.stringify(signerKids(first.body, 7)),
       "a cold feed isolate over a restarted shard still serves signer 07's held kids"
     );
     check(cold.body.keys.length === KEYS, `the cold key set lists ${KEYS} keys`);
@@ -977,7 +975,10 @@ async function main(): Promise<void> {
       !readLog('mint-4').includes('uts.signer.bootstrapped'),
       'the cold restart created no keys'
     );
-    check(cacheWindow(cold.headers, 300), "the cache windows end with the oldest keys' hold");
+    check(
+      cacheWindow(cold.headers, UTS_JWKS_MAX_AGE_SECONDS),
+      "the cache windows end with the oldest keys' hold"
+    );
     check(
       !readLog('feed-3').includes('"event":"uts_feed.signer_keys.signers_failed"'),
       'the feed Worker got no failed signer in the cold answer'
@@ -987,12 +988,12 @@ async function main(): Promise<void> {
       "== no key-set shard holds stored keys: the warm feed isolate keeps signer 07's from its own copy"
     );
     await stopMint();
-    const shardStorages = storagesWith('UtsKeySetDO', 'uts-token-');
+    const shardStorages = storagesWith('UtsKeySetDO', UTS_TOKEN_KID_PREFIX);
     for (const base of shardStorages) {
       for (const suffix of ['', '-wal', '-shm']) rmSync(`${base}${suffix}`, { force: true });
     }
     log('key-set shard storages deleted', shardStorages.length);
-    check(shardStorages.length === KEY_SET_SHARDS, 'every key-set shard storage was deleted');
+    check(shardStorages.length === KEY_SET_SHARD_COUNT, 'every key-set shard storage was deleted');
     startMint('mint-5', store.urls);
     await waitForHttp(`${MINT}/`, 'the mint Worker');
     // The feed isolate reads again on a request once its newest keys are 10 seconds old: ask until
@@ -1004,7 +1005,7 @@ async function main(): Promise<void> {
     }
     await sleep(2000);
     const keyless = await jwks();
-    log('keyless', { keys: keyless.body.keys.length, signer07: tokenKids(keyless.body, 7) });
+    log('keyless', { keys: keyless.body.keys.length, signer07: signerKids(keyless.body, 7) });
     check(
       /"event":"uts\.signer_keys\.signer_failed","signer":7,.*"heldReadAt":null/.test(
         readLog('mint-5')
@@ -1018,7 +1019,7 @@ async function main(): Promise<void> {
       'the feed Worker logged signer 07 without keys in the answer'
     );
     check(
-      JSON.stringify(tokenKids(keyless.body, 7)) === JSON.stringify(tokenKids(first.body, 7)),
+      JSON.stringify(signerKids(keyless.body, 7)) === JSON.stringify(signerKids(first.body, 7)),
       "the warm feed isolate keeps serving signer 07's held kids from its own copy"
     );
     check(keyless.body.keys.length === KEYS, `the key set still lists ${KEYS} keys`);
@@ -1033,4 +1034,14 @@ async function main(): Promise<void> {
   }
 }
 
-await main();
+function isMainModule(): boolean {
+  return (
+    process.argv[1] !== undefined &&
+    resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))
+  );
+}
+
+if (isMainModule()) {
+  installSignalHandlers();
+  await main();
+}

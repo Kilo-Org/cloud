@@ -134,7 +134,8 @@ function setIdentity(
   })) as never;
 }
 
-async function renderCard() {
+async function renderCard(...args: [] | [isInstalled?: boolean]) {
+  const isInstalled = args.length === 0 ? true : args[0];
   const requireHere = createRequire(__filename);
   const requireNext = createRequire(requireHere.resolve('next/package.json'));
   const { parseHTML } = requireNext('linkedom') as {
@@ -163,7 +164,9 @@ async function renderCard() {
   if (!container) throw new Error('Missing root');
   const root = createRoot(container);
   await act(async () => {
-    root.render(createElement(GitHubIdentityCard, { isInstalled: true }));
+    root.render(
+      createElement(GitHubIdentityCard, isInstalled === undefined ? {} : { isInstalled })
+    );
   });
   return {
     container,
@@ -348,6 +351,26 @@ describe('GitHubIdentityCard commit signing', () => {
     }
   });
 
+  test('explains that another signing key operation is already in progress', async () => {
+    setIdentity({
+      ...IDENTITY,
+      signingKey: { publicKey: 'ssh-ed25519 AAAA', updatedAt: null },
+    });
+    const { container, cleanup } = await renderCard();
+    try {
+      await act(async () => {
+        mockMutationOptions.generate?.onError?.(new Error('generation_in_progress'));
+        await Promise.resolve();
+      });
+      expect(container.textContent).toContain(
+        'A signing key change is already in progress. Wait a moment and try again.'
+      );
+      expect(container.textContent).not.toContain('Your GitHub connection changed');
+    } finally {
+      await cleanup();
+    }
+  });
+
   test('excludes the stored key and committer address from session replay', async () => {
     setIdentity({
       ...IDENTITY,
@@ -373,6 +396,45 @@ describe('GitHubIdentityCard commit signing', () => {
       expect(container.textContent).not.toContain('Commit signing key');
     } finally {
       await cleanup();
+    }
+  });
+});
+
+describe('GitHubIdentityCard installation eligibility copy', () => {
+  test('omits installation-dependent helper copy until installation status is known', async () => {
+    setIdentity(IDENTITY);
+    const pending = await renderCard(undefined);
+    try {
+      expect(pending.container.textContent).not.toContain(
+        'Eligible sessions can use this identity.'
+      );
+      expect(pending.container.textContent).not.toContain(
+        'Cloud Agent also needs repository access through a personal or organization Kilo GitHub App installation.'
+      );
+    } finally {
+      await pending.cleanup();
+    }
+
+    const installed = await renderCard(true);
+    try {
+      expect(installed.container.textContent).toContain('Eligible sessions can use this identity.');
+      expect(installed.container.textContent).not.toContain(
+        'Cloud Agent also needs repository access through a personal or organization Kilo GitHub App installation.'
+      );
+    } finally {
+      await installed.cleanup();
+    }
+
+    const notInstalled = await renderCard(false);
+    try {
+      expect(notInstalled.container.textContent).not.toContain(
+        'Eligible sessions can use this identity.'
+      );
+      expect(notInstalled.container.textContent).toContain(
+        'Cloud Agent also needs repository access through a personal or organization Kilo GitHub App installation.'
+      );
+    } finally {
+      await notInstalled.cleanup();
     }
   });
 });

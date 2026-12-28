@@ -1,6 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { UTS_SIGN_IN_PROVIDERS } from '@kilocode/uts-contracts';
+import type * as UtsContracts from '@kilocode/uts-contracts';
 import { type SignInMethods, lazyImportRefusal, signInChoices } from '../../src/signin/flows';
 import { LAST_METHOD_COOKIE, lastMethodCookie, lastMethodOf } from '../../src/signin/last-method';
+import { EMAIL_CODE_DIGITS, newCode } from '../../src/signin/email/codes';
 import { codeEntryPage } from '../../src/signin/email/routes';
 import {
   cliOrgSsoPage,
@@ -11,6 +14,7 @@ import {
   deviceMessagePage,
   emailCheckPage,
   emailLinkLandingPage,
+  ipv6LoopbackRedirectPage,
   messagePage,
   passkeyStepUpPage,
   passkeysPage,
@@ -72,6 +76,17 @@ function choices(
 function signInPolicy(formAction: string): string {
   return `default-src 'none'; script-src 'self'; ${PASSKEY_CONNECT} img-src 'self'; style-src 'self'; form-action ${formAction}; base-uri 'none'; frame-ancestors 'none'`;
 }
+
+describe('email code format', () => {
+  it('derives code generation and the entry form from one digit length', async () => {
+    const digits = EMAIL_CODE_DIGITS;
+    expect(digits).toBe(6);
+    expect(newCode()).toMatch(new RegExp(`^\\d{${digits}}$`));
+    const html = await codeEntryPage('user@example.test', true, null, null).text();
+    expect(html).toContain(`pattern="[\\s\\-]*(?:[0-9][\\s\\-]*){${digits}}"`);
+    expect(html).toContain(`maxlength="${digits * 2}"`);
+  });
+});
 
 describe('sign-in page policy', () => {
   it('lets the passkey pages reach the relying party well-known URL, and nothing else on its host', () => {
@@ -874,10 +889,15 @@ describe('sign-in page tiles', () => {
     // The page's style-src 'self' would block an inline style; the marks use attributes only.
     expect(html).not.toMatch(/\sstyle=/);
     expect(html).toContain(
+      'd="M0,0v100h100V0H0ZM92.5925926,92.5925926H7.4074074V7.4074074h85.1851852v85.1851852ZM61.1111044'
+    );
+    expect(html).toContain('h-9.2592593v-7.4074074h11.6402116');
+    expect(html).not.toContain('h9.2592593v-7.4074074h11.6402116');
+    expect(html).toContain(
       '<input type="checkbox" id="other-providers-state" class="provider-views-state" aria-controls="provider-view-other">'
     );
     expect(html).toContain(
-      '<label for="other-providers-state" class="button button-outline provider-views-toggle" id="other-providers-toggle">'
+      '<label for="other-providers-state" class="button button-ghost provider-views-toggle" id="other-providers-toggle">'
     );
     expect(html).toContain('<span>Other sign-in options</span>');
     expect(html).toContain('<span>Back to main options</span>');
@@ -928,7 +948,11 @@ describe('last used badge', () => {
     const request = (cookie: string) =>
       new Request('https://uts.test/', { headers: { Cookie: cookie } });
     expect(lastMethodOf(request(`a=1; ${LAST_METHOD_COOKIE}=linkedin`))).toBe('linkedin');
-    expect(lastMethodOf(request(`${LAST_METHOD_COOKIE}=workos`))).toBe('workos');
+    // Every provider the shared sign-in contract admits, plus passkey, must round-trip the cookie:
+    // the parser cannot drift when the contract adds or moves a provider.
+    for (const method of [...UTS_SIGN_IN_PROVIDERS, 'passkey'] as const) {
+      expect(lastMethodOf(request(lastMethodCookie(method)))).toBe(method);
+    }
     expect(lastMethodOf(request(`${LAST_METHOD_COOKIE}=evil`))).toBeNull();
     expect(
       lastMethodOf(request(`${LAST_METHOD_COOKIE}=google; ${LAST_METHOD_COOKIE}=github`))
@@ -937,6 +961,27 @@ describe('last used badge', () => {
     expect(lastMethodCookie('passkey')).toBe(
       `${LAST_METHOD_COOKIE}=passkey; Path=/; Max-Age=31536000; Secure; HttpOnly; SameSite=Lax`
     );
+  });
+
+  it('derives the accepted methods from the shared sign-in provider contract', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/uts-contracts', async importOriginal => {
+      const actual = await importOriginal<typeof UtsContracts>();
+      return {
+        ...actual,
+        UTS_SIGN_IN_PROVIDERS: [...actual.UTS_SIGN_IN_PROVIDERS, 'synthetic-provider'],
+      };
+    });
+    try {
+      const lastMethod = await import('../../src/signin/last-method');
+      const request = new Request('https://uts.test/', {
+        headers: { Cookie: `${lastMethod.LAST_METHOD_COOKIE}=synthetic-provider` },
+      });
+      expect(lastMethod.lastMethodOf(request)).toBe('synthetic-provider');
+    } finally {
+      vi.doUnmock('@kilocode/uts-contracts');
+      vi.resetModules();
+    }
   });
 
   it('badges the last provider and starts on Other when the provider sits in it', async () => {
@@ -1425,10 +1470,10 @@ describe('consent permissions grouping', () => {
   it('styles the permission fieldset without browser borders or mobile overflow', async () => {
     const css = await signInStyle(new Request(`https://uts.test${SIGNIN_STYLE_URL}`)).text();
     expect(css).toContain(
-      '.consent-permissions {\n  display: grid;\n  gap: 0.75rem;\n  min-inline-size: 0;\n  margin: 0;\n  padding: 0;\n  border: 0;\n}'
+      '.consent-permissions {\n  display: grid;\n  gap: 0.5rem;\n  min-inline-size: 0;\n  margin: 0;\n  padding: 0;\n  border: 0;\n}'
     );
     expect(css).toContain(
-      '.consent-permissions legend { padding: 0; font-size: 0.75rem; font-weight: 500; line-height: 1.4; }'
+      '.consent-permissions legend { padding: 0; font-size: 0.8125rem; font-weight: 500; line-height: 1.4; color: var(--foreground); }'
     );
   });
 });
@@ -1496,6 +1541,12 @@ describe('create card', () => {
       notice: null,
       ...view,
     });
+
+  it('warns only a ChatGPT sign-up that the identity stays with this account', async () => {
+    const warning = "You can't use this ChatGPT account with a different Kilo account later";
+    expect(await card({ provider: 'openai' }).text()).toContain(warning);
+    expect(await card().text()).not.toContain(warning);
+  });
 
   it('runs the quiet create widget and names the client origin in form-action', async () => {
     const response = card();
@@ -1826,7 +1877,8 @@ describe('lazy import refusal', () => {
       const html = await passkeysPage(RP_ID).text();
       expect(html).toContain('<form method="post" id="passkey-register-form">');
       expect(html).toContain('id="passkey-name"');
-      expect(html).toContain('<button type="submit" id="passkey-register">Add a passkey</button>');
+      expect(html).toContain('<button type="submit" id="passkey-register">');
+      expect(html).toContain('<span>Add a passkey</span></button>');
     });
 
     it('renders plain-English scopes, org display name, collapsible redirect details, and Deny on confirmAppPage', async () => {
@@ -1946,11 +1998,21 @@ describe('device approval page cross-device safeguards (RFC 10027)', () => {
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     expect(response.headers.get('Referrer-Policy')).toBe('same-origin');
     const html = await response.text();
-    expect(html).toMatch(/<dd id="device-user-code"[^>]*>ABCD-EFGH<\/dd>/);
+    expect(html).toMatch(
+      /<span class="code-hero-value" id="device-user-code"[^>]*>ABCD-EFGH<\/span>/
+    );
+    expect(html).toContain('<div class="details-panel">');
     expect(html).toContain(
       '<button type="button" id="device-approve" data-passkey>Approve</button>'
     );
     expect(html).not.toMatch(/<form[^>]*action="\/device\/decision"/);
     expect(html).not.toContain('http-equiv="refresh"');
+  });
+
+  it('wraps ipv6LoopbackRedirectPage in the standard Kilo auth-shell and card', async () => {
+    const html = await ipv6LoopbackRedirectPage(new URL('http://[::1]:54321/cb?code=abc')).text();
+    expect(html).toContain('<main class="auth-shell">');
+    expect(html).toContain('<section class="card" aria-labelledby="page-title">');
+    expect(html).toContain('<span>Kilo</span>');
   });
 });

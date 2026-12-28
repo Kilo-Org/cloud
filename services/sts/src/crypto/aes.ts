@@ -5,7 +5,10 @@ const decoder = new TextDecoder();
 
 export type SealedPayload = { iv: string; ciphertext: string };
 
-/** Generates the key a Durable Object seals its own copy with. It never leaves that object. */
+/**
+ * Generates random base64url-encoded 256-bit key material suitable for AES-GCM import.
+ * Callers choose how the key is stored and exposed.
+ */
 export function createEncryptionKey(): string {
   return base64url.encode(crypto.getRandomValues(new Uint8Array(32)));
 }

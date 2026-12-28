@@ -14,6 +14,7 @@ import {
 import type * as StsContracts from '@kilocode/sts-contracts';
 import type * as WebConstants from '@kilocode/web-shared/lib/constants';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { internalBotUserEmail } from '@kilocode/uts-contracts';
 
 const originalEnv = process.env;
 jest.mock('@kilocode/web-shared/lib/config.server', () => {
@@ -104,6 +105,9 @@ function eligibleAccount(overrides: Record<string, unknown> = {}) {
     api_token_pepper: 'pepper',
     blocked_at: null,
     blocked_reason: null,
+    is_admin: false,
+    is_super_admin: false,
+    google_user_email: internalBotUserEmail('benchmark'),
     ...overrides,
   };
 }
@@ -340,6 +344,14 @@ describe('POST /api/internal/mcp-catalog/token', () => {
     ['blocked_reason is set', { blocked_reason: 'manual block' }, 'blocked'],
     ['the pepper is empty', { api_token_pepper: '  ' }, 'no API token pepper'],
     ['the pepper is null', { api_token_pepper: null }, 'no API token pepper'],
+    ['is_admin is true', { is_admin: true }, 'staff user'],
+    ['is_super_admin is true', { is_super_admin: true }, 'staff user'],
+    [
+      'the email is not canonical',
+      { google_user_email: 'someone@example.com' },
+      'not the canonical internal bot email',
+    ],
+    ['the id is malformed', { id: 'bot-internal-Not_Valid' }, 'not an internal bot user id'],
   ])('returns 403 when %s', async (_label, overrides, message) => {
     mockRows.push(eligibleAccount(overrides));
     mockMembershipRows.push({ role: 'owner' });
@@ -407,7 +419,12 @@ describe('POST /api/internal/mcp-catalog/token', () => {
         },
       },
     });
-    mockRows.push(eligibleAccount({ id: userId }));
+    mockRows.push(
+      eligibleAccount({
+        id: userId,
+        google_user_email: internalBotUserEmail('catalog'),
+      })
+    );
     mockMembershipRows.push({ role: 'member' });
 
     const res = await POST(createRequest({ authorization: 'Bearer catalog-secret' }));
@@ -417,7 +434,10 @@ describe('POST /api/internal/mcp-catalog/token', () => {
     expect(json.userId).toBe(userId);
     expect(json.organizationId).toBe(organizationId);
     expect(mockGenerateApiToken).toHaveBeenCalledWith(
-      eligibleAccount({ id: userId }),
+      eligibleAccount({
+        id: userId,
+        google_user_email: internalBotUserEmail('catalog'),
+      }),
       {
         tokenSource: 'mcp-catalog',
         organizationId,

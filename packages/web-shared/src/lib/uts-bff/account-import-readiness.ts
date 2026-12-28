@@ -1,15 +1,17 @@
 import 'server-only';
 import {
+  UTS_AUTHORITY_READINESS_CHECK_PATH,
+  UTS_AUTHORITY_READINESS_HEARTBEAT_PATH,
   UTS_AUTHORITY_SCOPE,
   UTS_INTERNAL_AUDIENCE,
   WebAuthorityHeartbeatAnswerSchema,
+  WebAuthorityReadinessCheckAnswerSchema,
+  WebAuthorityReadinessCheckRequestSchema,
   type WebAuthorityHeartbeatRequest,
 } from '@kilocode/uts-contracts';
-import { z } from 'zod';
 import { readBoundedAuthorityJson } from './web-authority-transport';
 
-const ready = z.strictObject({ outcome: z.literal('ready') });
-const READINESS_PATH = '/internal/authority/readiness/';
+const READINESS_CHECK_BODY = JSON.stringify(WebAuthorityReadinessCheckRequestSchema.parse({}));
 
 type Mint = (request: {
   audience: typeof UTS_INTERNAL_AUDIENCE;
@@ -17,18 +19,20 @@ type Mint = (request: {
 }) => Promise<string>;
 
 export function createUtsImportReadiness(issuer: string, mint: Mint, fetchImpl = fetch) {
-  const post = readinessRequest('check', issuer, mint, fetchImpl);
+  const post = readinessRequest(UTS_AUTHORITY_READINESS_CHECK_PATH, issuer, mint, fetchImpl);
   return async (signal: AbortSignal) =>
     (await post(
       signal,
-      '{}',
+      READINESS_CHECK_BODY,
       async response =>
-        response.status === 200 && ready.safeParse(await readBoundedAuthorityJson(response)).success
+        response.status === 200 &&
+        WebAuthorityReadinessCheckAnswerSchema.safeParse(await readBoundedAuthorityJson(response))
+          .success
     )) === true;
 }
 
 export function createUtsAuthorityHeartbeat(issuer: string, mint: Mint, fetchImpl = fetch) {
-  const post = readinessRequest('heartbeat', issuer, mint, fetchImpl);
+  const post = readinessRequest(UTS_AUTHORITY_READINESS_HEARTBEAT_PATH, issuer, mint, fetchImpl);
   return (signal: AbortSignal, request: WebAuthorityHeartbeatRequest) =>
     post(signal, JSON.stringify(request), async response => {
       if (response.status !== 200 && response.status !== 409) return undefined;
@@ -48,13 +52,8 @@ export function createUtsAuthorityHeartbeat(issuer: string, mint: Mint, fetchImp
     });
 }
 
-function readinessRequest(
-  action: 'check' | 'heartbeat',
-  issuer: string,
-  mint: Mint,
-  fetchImpl: typeof fetch
-) {
-  const url = new URL(READINESS_PATH + action, issuer);
+function readinessRequest(path: string, issuer: string, mint: Mint, fetchImpl: typeof fetch) {
+  const url = new URL(path, issuer);
   return async <T>(
     budget: AbortSignal,
     body: string,

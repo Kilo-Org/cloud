@@ -31,6 +31,63 @@ const graphql = (query: string, variables?: Record<string, unknown>) =>
 const read = { allowed: true, operation: 'read', checks: [] };
 const write = { allowed: true, operation: 'write', checks: [] };
 
+describe('numeric GitHub repository paths', () => {
+  const numeric = `https://api.github.com/repositories/${grant.repository.id}`;
+  it.each([numeric, `${numeric}/pulls`, `${numeric}/pulls?page=2&per_page=100`])(
+    'reads the granted repository by numeric ID: %s',
+    url => {
+      expect(authorize({ method: 'GET', url })).toEqual(read);
+    }
+  );
+  it.each([`${numeric}/tarball`, `${numeric}/zipball/main`, `${numeric}/tarball/v1.0.0`])(
+    'reads an archive of the granted repository by numeric ID: %s',
+    url => {
+      expect(authorize({ method: 'GET', url })).toEqual(read);
+    }
+  );
+  it.each([
+    'https://api.github.com/repositories/202/tarball',
+    'https://api.github.com/repositories/202/zipball/main',
+  ])('rejects an archive of another numeric repository ID: %s', url => {
+    expect(authorize({ method: 'GET', url })).toEqual({
+      allowed: false,
+      reason: 'repository_mismatch',
+    });
+  });
+  it('applies the repository write policy to the granted numeric ID', () => {
+    expect(authorize(json(`${numeric}/issues/42/comments`, { body: 'done' }))).toEqual(write);
+    expect(authorize(json(`${numeric}/hooks`, { name: 'web' }))).toEqual({
+      allowed: false,
+      reason: 'operation_not_allowed',
+    });
+  });
+  it.each([
+    'https://api.github.com/repositories/202/pulls',
+    'https://api.github.com/repositories/0/pulls',
+    'https://api.github.com/repositories/0101/pulls',
+    'https://api.github.com/repositories/abc/pulls',
+    'https://api.github.com/repositories/99999999999999999999/pulls',
+    'https://api.github.com/repositories/9007199254740993/pulls',
+  ])('rejects a numeric ID other than the granted repository: %s', url => {
+    expect(authorize({ method: 'GET', url })).toEqual({
+      allowed: false,
+      reason: 'repository_mismatch',
+    });
+    expect(authorize(json(url.replace(/pulls$/, 'issues'), { title: 'x' }))).toEqual({
+      allowed: false,
+      reason: 'repository_mismatch',
+    });
+  });
+  it.each([
+    `https://api.github.com/repositories/${grant.repository.id}/../202/pulls`,
+    `https://api.github.com/repositories/${grant.repository.id}/%2e%2e/202/pulls`,
+    'https://api.github.com/repositories/%31%30%31/pulls',
+    'https://api.github.com/repositories//pulls',
+  ])('rejects traversal and encoded IDs: %s', url => {
+    expect(authorize({ method: 'GET', url }).allowed).toBe(false);
+  });
+});
+
 describe('GitHub repository write boundary', () => {
   it('permits LFS pre-push lock verification without granting lock management', () => {
     expect(
@@ -170,6 +227,122 @@ describe('GitHub repository write boundary', () => {
     expect(graphql(query, { input: { repositoryId: 'R_personal', title: 'Issue' } }).allowed).toBe(
       false
     );
+  });
+
+  it('enforces the same field validation on REST and GraphQL task mutations', () => {
+    const createPullRequest =
+      'mutation($input:CreatePullRequestInput!){createPullRequest(input:$input){pullRequest{id}}}';
+    const input = {
+      repositoryId: grant.repository.nodeId,
+      headRefName: 'main',
+      baseRefName: 'main',
+      title: 'PR',
+    };
+    const invalid = { allowed: false, reason: 'invalid_upstream_request' };
+
+    expect(authorize(json(`${repository}/pulls`, { title: 'PR', head: '', base: 'main' }))).toEqual(
+      invalid
+    );
+    expect(graphql(createPullRequest, { input: { ...input, headRefName: '' } })).toEqual(invalid);
+    expect(graphql(createPullRequest, { input: { ...input, repositoryId: '' } })).toEqual(invalid);
+    expect(
+      authorize(json(`${repository}/pulls`, { title: '', head: 'main', base: 'main' }))
+    ).toEqual(invalid);
+    expect(graphql(createPullRequest, { input: { ...input, title: '' } })).toEqual(invalid);
+    expect(authorize(json(`${repository}/pulls`, { title: 'PR', head: 'main', base: '' }))).toEqual(
+      invalid
+    );
+    expect(graphql(createPullRequest, { input: { ...input, baseRefName: '' } })).toEqual(invalid);
+    expect(
+      authorize(
+        json(`${repository}/pulls/7/reviews`, {
+          event: 'INVALID',
+          commit_id: 'a'.repeat(40),
+        })
+      )
+    ).toEqual(invalid);
+    expect(
+      graphql(
+        'mutation($input:AddPullRequestReviewInput!){addPullRequestReview(input:$input){pullRequestReview{id}}}',
+        {
+          input: {
+            pullRequestId: 'PR_1',
+            event: 'INVALID',
+            commitOID: 'a'.repeat(40),
+          },
+        }
+      )
+    ).toEqual(invalid);
+  });
+});
+
+describe('GitHub branch reads', () => {
+  it.each(['/branches/main', '/branches/kilo/task', '/branches/kilo%2Ftask', '/branches/feat/a/b'])(
+    'allows branch read %s',
+    path => {
+      for (const method of ['GET', 'HEAD']) {
+        expect(authorize({ method, url: `${repository}${path}` })).toEqual(read);
+        expect(
+          authorize({
+            method,
+            url: `https://api.github.com/repositories/${grant.repository.id}${path}`,
+          })
+        ).toEqual(read);
+      }
+    }
+  );
+
+  it.each([
+    '/branches/main/protection',
+    '/branches/main%2Fprotection',
+    '/branches/KILO%2Ftask%2FPROTECTION',
+    '/branches/kilo/task/protection',
+    '/branches/main/protection/required_status_checks',
+  ])('denies branch protection read %s', path => {
+    for (const method of ['GET', 'HEAD']) {
+      expect(authorize({ method, url: `${repository}${path}` })).toEqual({
+        allowed: false,
+        reason: 'operation_not_allowed',
+      });
+      expect(
+        authorize({
+          method,
+          url: `https://api.github.com/repositories/${grant.repository.id}${path}`,
+        })
+      ).toEqual({
+        allowed: false,
+        reason: 'operation_not_allowed',
+      });
+    }
+  });
+
+  it.each(['/branches/', '/branches/kilo/', '/branches/kilo%2F'])(
+    'denies trailing-slash branch path %s',
+    path => {
+      expect(authorize({ method: 'GET', url: `${repository}${path}` })).toEqual({
+        allowed: false,
+        reason: 'operation_not_allowed',
+      });
+    }
+  );
+
+  it.each(['/branches/kilo//task', '/branches/kilo/%2e%2e/task'])(
+    'denies traversal or double-slash branch path %s',
+    path => {
+      expect(authorize({ method: 'GET', url: `${repository}${path}` })).toEqual({
+        allowed: false,
+        reason: 'invalid_upstream_url',
+      });
+    }
+  );
+
+  it.each(['/branches/kilo/task', '/branches/kilo%2Ftask'])('denies branch write %s', path => {
+    for (const method of ['POST', 'PATCH', 'PUT']) {
+      expect(authorize({ method, url: `${repository}${path}` })).toEqual({
+        allowed: false,
+        reason: 'operation_not_allowed',
+      });
+    }
   });
 });
 

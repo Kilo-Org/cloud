@@ -13,6 +13,7 @@ import { TASK_TYPE_CODES } from '@kilocode/usage-contracts';
 import { REQUEST_LOGS_LIMIT } from '@/lib/request-logs/filters';
 import { eq, inArray } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
+import { requestLogsRouter } from '@/routers/request-logs-router';
 
 type UsageInsert = typeof microdollar_usage.$inferInsert;
 type MetadataInsert = typeof microdollar_usage_metadata.$inferInsert;
@@ -333,6 +334,36 @@ describe('requestLogs trpc router', () => {
 
       await expect(caller.requestLogs.getDetails({ usageId: 'not-a-uuid' })).rejects.toMatchObject({
         code: 'BAD_REQUEST',
+      });
+    });
+  });
+
+  describe('organization-bound credentials', () => {
+    it('rejects personal list and getDetails for signed organization scopes', async () => {
+      const row = usageRow();
+      await db.insert(microdollar_usage).values(row);
+
+      for (const scope of [
+        { signedOrganizationId: organization.id },
+        { utsSignedOrganizationId: organization.id },
+      ]) {
+        const caller = requestLogsRouter.createCaller({ user, ...scope });
+
+        await expect(caller.list({})).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        await expect(caller.getDetails({ usageId: row.id })).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+        });
+      }
+    });
+
+    it('allows personal-only credentials to list and view personal requests', async () => {
+      const row = usageRow();
+      await db.insert(microdollar_usage).values(row);
+      const caller = requestLogsRouter.createCaller({ user, utsPersonalScopeOnly: true });
+
+      await expect(caller.list({})).resolves.toMatchObject([{ id: row.id }]);
+      await expect(caller.getDetails({ usageId: row.id })).resolves.toMatchObject({
+        request: { model: row.model },
       });
     });
   });

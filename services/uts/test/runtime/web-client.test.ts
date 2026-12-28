@@ -7,15 +7,29 @@ import {
   BrowserSessionReadSchema,
   BrowserSessionTicketSchema,
   BrowserSessionTokenSchema,
+  ClearCredentialRecoveryAnswerSchema,
   DeviceListSchema,
   DeviceRevokeSchema,
+  INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_WEB_RECOVERY_REQUEST_TYP,
+  RevokeKidAnswerSchema,
+  SECRET_CRUD_EXECUTE_WRITE_ACTION,
+  STS_SECRET_CRUD_APPROVE_SCOPE,
+  STS_SECRET_CRUD_SCOPE,
+  UTS_BROWSER_READ_PROXY_MINT_PARAM,
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
+  UTS_BROWSER_RECOVERY_CLEAR_PARAM,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
+  UTS_BROWSER_SECRET_CRUD_WRITE_PARAM,
   UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER,
   UTS_CLIENT_ASSERTION_TYPE,
+  UTS_KEYS_REVOKE_KID_SCOPE,
+  UTS_RECOVERY_CLEAR_PATH,
   UTS_RECOVERY_CLEAR_SCOPE,
+  UTS_STAFF_AUTHORIZATION_HEADER,
+  UTS_WORKFLOW_GRANTS_PATH,
+  audienceOfScope,
   resourceOriginOf,
   type UtsScopeEntry,
   PERSONAL_RUNTIME_CONTROL_SCOPES,
@@ -31,21 +45,31 @@ import {
   generateKeyPair,
 } from 'jose';
 import { describe, expect, it, vi } from 'vitest';
+import { checkAccountBearer, type AccessTokenKeys } from '../../src/account/bearer';
 import { browserRecoveryCodeChallenge, webClientKeys } from '../../src/bff/client-auth';
 import type { WebClientDeps } from '../../src/bff/deps';
 import type { WebSession, WebSessionAccess, WebSessionStore } from '../../src/bff/store';
+import { developmentServiceTokens } from '../../src/dev';
+import { getSignerStub } from '../../src/dos/stubs';
 import type { UtsConfig } from '../../src/env';
+import { handleRevokeKid } from '../../src/keys/revoke-kid';
+import { handleClearCredentialRecovery } from '../../src/recovery/clear';
 import type { PendingAuthorization } from '../../src/oauth/authorize';
 import { clientAttesters } from '../../src/attest/client-attestation';
 import { authorizationServerMetadata } from '../../src/metadata/authorization-server';
 import { handleRequest } from '../../src/http';
 import { deployedStsCallers } from '../../src/sts-callers';
-import { handleOAuthRequest } from '../../src/oauth/routes';
+import { handleOAuthRequest, oauthService } from '../../src/oauth/routes';
 import { s256Challenge } from '../../src/oauth/pkce';
 import { signInHandoff } from '../../src/signin/handoff';
 import { openLinkHandoff } from '../../src/signin/link-handoff';
 import { signupJa4HashOfReturn } from '../../src/signin/signup/ja4';
-import { browserSessionHandleOfExchange, randomCredential } from '../../src/token/credentials';
+import {
+  browserSessionHandleOfExchange,
+  randomCredential,
+  sha256,
+} from '../../src/token/credentials';
+import { CALLS_PER_MINUTE_PER_HANDLE, browserSessionWindows } from '../../src/bff/limits';
 import {
   errorOf,
   fakeGrants,
@@ -55,6 +79,7 @@ import {
   testScopes,
 } from './oauth-support';
 import { fakeSignIn } from './signin-support';
+import { claims as sampleClaims, fixtureRpcAuth, keySet, resetSigner } from './support';
 import { config, env } from './test-env';
 
 /**
@@ -69,27 +94,27 @@ const SESSION_ID = '4f1c3a52-8f0e-4d7e-9c4b-2a1e6b5d7c90';
 const SUBJECT = 'app-user-42';
 const REDIRECT = 'http://localhost:3000/api/auth/uts/callback';
 
-type WebKey = { privateKey: CryptoKey; kid: string; jwks: string; jwk: Record<string, string> };
-
-async function webKey(kidPrefix = 'kilo-web-'): Promise<WebKey> {
-  const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
-  const { x } = await exportJWK(publicKey);
-  if (x === undefined) throw new Error('no public key');
-  const kid = `${kidPrefix}${await calculateJwkThumbprint({ kty: 'OKP', crv: 'Ed25519', x })}`;
-  const jwk = { kty: 'OKP', crv: 'Ed25519', alg: 'EdDSA', use: 'sig', kid, x };
-  return { privateKey, kid, jwks: JSON.stringify({ keys: [jwk] }), jwk };
+async function webKey(alg: 'EdDSA' | 'ES384' | 'ES256') {
+  const { publicKey, privateKey } = await generateKeyPair(alg, { extractable: true });
+  const exported = await exportJWK(publicKey);
+  const thumbprint = await calculateJwkThumbprint(exported);
+  const kid = `kilo-web-${thumbprint}`;
+  const jwk = { ...exported, alg, use: 'sig', kid };
+  return { privateKey, kid, jwks: JSON.stringify({ keys: [jwk] }), jwk, thumbprint };
 }
 
-const KEY = await webKey();
-const OTHER_KEY = await webKey();
+const KEY = await webKey('EdDSA');
+const OTHER_KEY = await webKey('EdDSA');
+const EC_KEY = await webKey('ES384');
+const ROTATING_JWKS = JSON.stringify({ keys: [KEY.jwk, EC_KEY.jwk] });
 
 async function signed(
-  key: WebKey,
+  key: typeof KEY,
   claims: JWTPayload,
   header: { typ?: string; kid?: string } = {}
 ): Promise<string> {
   return await new SignJWT(claims)
-    .setProtectedHeader({ alg: 'EdDSA', kid: header.kid ?? key.kid, ...header })
+    .setProtectedHeader({ alg: key.jwk.alg, kid: header.kid ?? key.kid, ...header })
     .sign(key.privateKey);
 }
 
@@ -122,6 +147,28 @@ async function assertionFields(audience = ISSUER, claims: JWTPayload = {}, key =
     client_assertion_type: UTS_CLIENT_ASSERTION_TYPE,
     client_assertion: await clientAssertion(audience, claims, key),
   };
+}
+
+async function recoveryRequest(
+  key: typeof KEY,
+  { state, verifier, freshAfter }: { state: string; verifier: string; freshAfter: number },
+  header: { typ?: string; kid?: string } = { typ: KILO_WEB_RECOVERY_REQUEST_TYP }
+) {
+  const issuedAt = Math.floor(freshAfter / 1000);
+  return await signed(
+    key,
+    {
+      iss: 'kilo-web',
+      sub: 'kilo-web',
+      aud: `${ISSUER}/authorize`,
+      iat: issuedAt,
+      exp: issuedAt + UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
+      state,
+      fresh_after: freshAfter,
+      code_challenge: await s256Challenge(verifier),
+    },
+    header
+  );
 }
 
 function session(overrides: Partial<WebSession> = {}): WebSession {
@@ -175,6 +222,7 @@ function fakeSessions(implementation: Partial<WebSessionStore> = {}): FakeSessio
     read: recorded('read', implementation.read),
     issueTicket: recorded('issueTicket', implementation.issueTicket),
     openMethodAdd: recorded('openMethodAdd', implementation.openMethodAdd),
+    prepareMint: recorded('prepareMint', implementation.prepareMint),
     mint: recorded('mint', implementation.mint),
     end: recorded('end', implementation.end),
     endAll: recorded('endAll', implementation.endAll),
@@ -305,6 +353,141 @@ describe('kilo-web client authentication', () => {
         }),
       },
     ]);
+  });
+
+  it('accepts EdDSA and ES384 recovery requests across rotation and mixed-algorithm assertion pairs', async () => {
+    const state = randomCredential();
+    const verifier = randomCredential();
+    const freshAfter = Date.now() - 100;
+    const recovery = { state, subject: SUBJECT };
+    const sessions = fakeSessions({
+      exchangeCode: async () => ({ outcome: 'invalid_grant' }),
+    });
+    const web = webDeps(sessions, {
+      keys: () => webClientKeys({ KILO_WEB_CLIENT_JWKS: ROTATING_JWKS }),
+    });
+    const pairs = [
+      [KEY, KEY],
+      [KEY, EC_KEY],
+      [EC_KEY, KEY],
+      [EC_KEY, EC_KEY],
+    ] as const;
+    let index = 0;
+    for (const [requestKey, assertionKey] of pairs) {
+      const request = await recoveryRequest(requestKey, { state, verifier, freshAfter });
+      const response = await call(
+        formRequest('/token', {
+          grant_type: UTS_BROWSER_RECOVERY_GRANT_TYPE,
+          code: randomCredential(),
+          redirect_uri: REDIRECT,
+          code_verifier: verifier,
+          recovery_request: request,
+          ...(await assertionFields(ISSUER, { recovery }, assertionKey)),
+        }),
+        web
+      );
+      expect(await errorOf(response)).toBe('invalid_grant');
+      expect(sessions.calls).toHaveLength(++index);
+      expect(sessions.calls[index - 1]).toEqual({
+        method: 'exchangeCode',
+        input: expect.objectContaining({
+          codeChallenge: await browserRecoveryCodeChallenge(request),
+          recovery: { subject: SUBJECT, freshAfter: new Date(freshAfter) },
+        }),
+      });
+    }
+  });
+
+  it('refuses cross-algorithm recovery request kids, tampered ES384 signatures, and wrong typ before any statement', async () => {
+    const state = randomCredential();
+    const verifier = randomCredential();
+    const freshAfter = Date.now() - 100;
+    const recovery = { state, subject: SUBJECT };
+    const sessions = fakeSessions();
+    const web = webDeps(sessions, {
+      keys: () => webClientKeys({ KILO_WEB_CLIENT_JWKS: ROTATING_JWKS }),
+    });
+    const valid = await recoveryRequest(EC_KEY, { state, verifier, freshAfter });
+    const invalid = [
+      await recoveryRequest(
+        EC_KEY,
+        { state, verifier, freshAfter },
+        { typ: KILO_WEB_RECOVERY_REQUEST_TYP, kid: KEY.kid }
+      ),
+      await recoveryRequest(
+        KEY,
+        { state, verifier, freshAfter },
+        { typ: KILO_WEB_RECOVERY_REQUEST_TYP, kid: EC_KEY.kid }
+      ),
+      valid.slice(0, -1) + (valid.endsWith('A') ? 'B' : 'A'),
+      await recoveryRequest(
+        EC_KEY,
+        { state, verifier, freshAfter },
+        { typ: 'client-authentication+jwt' }
+      ),
+      await recoveryRequest(KEY, { state, verifier, freshAfter }, { typ: 'JWT' }),
+    ];
+    for (const request of invalid) {
+      const response = await call(
+        formRequest('/token', {
+          grant_type: UTS_BROWSER_RECOVERY_GRANT_TYPE,
+          code: randomCredential(),
+          redirect_uri: REDIRECT,
+          code_verifier: verifier,
+          recovery_request: request,
+          ...(await assertionFields(ISSUER, { recovery })),
+        }),
+        web
+      );
+      expect(await errorOf(response)).toBe('invalid_grant');
+    }
+    expect(sessions.calls).toEqual([]);
+  });
+
+  it('rejects an invalid rotation key even alongside a valid legacy key', async () => {
+    const p256 = await webKey('ES256');
+    const invalidPoint = { ...EC_KEY.jwk, x: 'A'.repeat(64), y: 'A'.repeat(64) };
+    for (const jwk of [
+      p256.jwk,
+      { ...p256.jwk, alg: 'ES384' },
+      { ...EC_KEY.jwk, alg: 'EdDSA' },
+      { ...OTHER_KEY.jwk, alg: 'ES384' },
+      { ...EC_KEY.jwk, d: (await exportJWK(EC_KEY.privateKey)).d },
+      { ...OTHER_KEY.jwk, d: (await exportJWK(OTHER_KEY.privateKey)).d },
+      { ...EC_KEY.jwk, x: 'A'.repeat(63) },
+      { ...EC_KEY.jwk, y: `${'A'.repeat(63)}=` },
+      { ...invalidPoint, kid: `kilo-web-${await calculateJwkThumbprint(invalidPoint)}` },
+    ]) {
+      const keys = await webClientKeys({
+        KILO_WEB_CLIENT_JWKS: JSON.stringify({ keys: [KEY.jwk, jwk] }),
+      });
+      expect(keys.status).toBe('misconfigured');
+    }
+  });
+
+  it('refuses cross-algorithm kids and tampered ES384 signatures before any statement', async () => {
+    const sessions = fakeSessions();
+    const web = webDeps(sessions, {
+      keys: () => webClientKeys({ KILO_WEB_CLIENT_JWKS: ROTATING_JWKS }),
+    });
+    const typ = 'client-authentication+jwt';
+    const valid = await clientAssertion(ISSUER, {}, EC_KEY);
+    for (const assertion of [
+      await clientAssertion(ISSUER, {}, EC_KEY, { typ, kid: KEY.kid }),
+      await clientAssertion(ISSUER, {}, KEY, { typ, kid: EC_KEY.kid }),
+      valid.slice(0, -1) + (valid.endsWith('A') ? 'B' : 'A'),
+    ]) {
+      const response = await call(
+        formRequest('/token', {
+          ...exchangeFields,
+          client_assertion_type: UTS_CLIENT_ASSERTION_TYPE,
+          client_assertion: assertion,
+        }),
+        web
+      );
+      expect(await errorOf(response)).toBe('invalid_client');
+    }
+    expect(sessions.calls).toEqual([]);
   });
 
   it('answers 503 with Retry-After while the key set is unset or invalid, before any statement', async () => {
@@ -580,10 +763,22 @@ describe('kilo-web client authentication', () => {
     expect(response.status).toBe(400);
     expect(await errorOf(response)).toBe('invalid_client');
   });
+
+  it('skips the kilo-web key set for a public client that sends no assertion', async () => {
+    const keys = vi.fn(() => webClientKeys({ KILO_WEB_CLIENT_JWKS: undefined }));
+    const response = await call(
+      formRequest('/token', { ...exchangeFields, client_id: 'kilo-web' }),
+      webDeps(fakeSessions(), { keys })
+    );
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe('invalid_client');
+    expect(keys).not.toHaveBeenCalled();
+  });
 });
 
 describe('kilo-web code exchange', () => {
-  it('answers the session and its handle, with tokens whose sid is the session id', async () => {
+  it('returns the same session and handle across an EdDSA to ES384 assertion rotation', async () => {
+    const keys = () => webClientKeys({ KILO_WEB_CLIENT_JWKS: ROTATING_JWKS });
     const code = randomCredential();
     const verifier = randomCredential();
     const issuedAt = now() * 1000;
@@ -602,7 +797,7 @@ describe('kilo-web code exchange', () => {
     };
     const first = await call(
       formRequest('/token', { ...fields, ...(await assertionFields(ISSUER)) }),
-      webDeps(sessions, { now: () => issuedAt + 1_200 })
+      webDeps(sessions, { keys, now: () => issuedAt + 1_200 })
     );
     expect(first.status).toBe(200);
     expect(first.headers.get('Cache-Control')).toBe('no-store');
@@ -629,10 +824,13 @@ describe('kilo-web code exchange', () => {
     const retry = BrowserSessionGrantSchema.parse(
       await (
         await call(
-          formRequest('/token', { ...fields, ...(await assertionFields(ISSUER)) }),
-          webDeps(sessions)
+          formRequest('/token', { ...fields, ...(await assertionFields(ISSUER, {}, EC_KEY)) }),
+          webDeps(sessions, { keys })
         )
       ).json()
+    );
+    expect(sessions.calls.map(call => call.input)).toMatchObject(
+      [KEY, EC_KEY].map(key => ({ assertion: { jkt: Buffer.from(key.thumbprint, 'base64url') } }))
     );
     expect(retry.session_handle).toBe(body.session_handle);
     expect(retry.access_token).not.toBe(body.access_token);
@@ -1220,6 +1418,64 @@ describe('browser-session API', () => {
     expect(sessions.calls).toEqual([]);
   });
 
+  it('lowercases an uppercase organization UUID on token and ticket mints', async () => {
+    const upperOrg = '6B1D2C3E-4F5A-4B6C-8D7E-9F0A1B2C3D4E';
+    const lowerOrg = upperOrg.toLowerCase();
+    const scope = 'git-token-service:bitbucket.repositories.read';
+    const resource = resourceOriginOf(config.environment, 'git-token-service') ?? ISSUER;
+    const mintedAt = Date.now();
+    const sessions = fakeSessions({
+      mint: async input => ({
+        outcome: 'issued',
+        sessionId: SESSION_ID,
+        mintTime: new Date(mintedAt),
+        sessionDeadline: new Date(mintedAt + 60_000),
+        subjectId: SUBJECT,
+        orgId: input.orgId,
+        orgRole: 'member',
+        authTime: new Date(mintedAt),
+        amr: ['oauth'],
+        tokenIds: [crypto.randomUUID()],
+        scopes: [input.scope],
+      }),
+      issueTicket: async () => ({ outcome: 'issued', expiresAt: new Date(mintedAt + 60_000) }),
+    });
+    const web = webDeps(sessions, { now: () => mintedAt });
+    const token = await call(
+      formRequest(
+        path('token'),
+        await fields('token', {
+          scope,
+          resource,
+          org: upperOrg,
+          include_session_deadline: 'true',
+        })
+      ),
+      web
+    );
+    expect(token.status).toBe(200);
+    const tokenBody = BrowserSessionTokenSchema.parse(await token.json());
+    expect(decodeJwt(tokenBody.access_token).org).toBe(lowerOrg);
+
+    const ticket = await call(
+      formRequest(
+        path('tickets'),
+        await fields('tickets', {
+          scope: 'cloud-agent-next:stream',
+          purpose: 'stream',
+          resource: 'cloud-agent-stream',
+          org: upperOrg,
+        })
+      ),
+      web
+    );
+    expect(ticket.status).toBe(200);
+    expect(sessions.calls).toMatchObject([
+      { method: 'mint', input: { orgId: lowerOrg } },
+      { method: 'issueTicket', input: { orgId: lowerOrg } },
+    ]);
+  });
+
   it('passes the organization and maps a ticket statement’s refusals', async () => {
     const org = '6b1d2c3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e';
     const sessions = fakeSessions({
@@ -1643,6 +1899,75 @@ describe('browser-session API', () => {
     ).toBe(200);
     expect(sessions.calls).toHaveLength(62);
   });
+
+  it('shares one per-handle window across browser-session, workflow-grant consent, and OAuth web deps', async () => {
+    const handle = randomCredential();
+    const handleKey = Buffer.from(await sha256(handle)).toString('base64url');
+    browserSessionWindows.set(handleKey, {
+      startedAt: Date.now(),
+      count: CALLS_PER_MINUTE_PER_HANDLE,
+    });
+    try {
+      const callers = deployedStsCallers(config, createExecutionContext());
+      const options = {
+        authorizationHandoff: null,
+        signer: async () => ({ status: 'unavailable' as const }),
+        scopes: utsScopeEntry,
+        recordingMailer: null,
+        serviceTokens: callers.serviceTokens,
+        botTokenCallers: callers.botTokenCallers,
+        runtimeDelegationCallers: callers.runtimeDelegationCallers,
+        metadataFetcher: async () => {
+          throw new Error('unexpected metadata fetch');
+        },
+        stsCallers: null,
+      };
+      const requestEnv = {
+        ...env,
+        KILO_WEB_CLIENT_JWKS: KEY.jwks,
+        WORKFLOW_TOKEN_POLICIES: JSON.stringify([
+          { workload: 'web', purpose: 'code-review', scopes: ['cloud-agent-next:sessions.read'] },
+        ]),
+      };
+      const browserSession = await handleRequest(
+        formRequest(path('read'), await fields('read', {}, handle)),
+        requestEnv,
+        createExecutionContext(),
+        options
+      );
+      expect(browserSession.status).toBe(429);
+      expect(await errorOf(browserSession)).toBe('slow_down');
+      const grant = await handleRequest(
+        formRequest(UTS_WORKFLOW_GRANTS_PATH, {
+          ...(await assertionFields(ISSUER)),
+          session_handle: handle,
+        }),
+        requestEnv,
+        createExecutionContext(),
+        options
+      );
+      expect(grant.status).toBe(429);
+      expect(await errorOf(grant)).toBe('slow_down');
+      const service = oauthService(
+        requestEnv,
+        createExecutionContext(),
+        config,
+        options,
+        async () => ({ status: 'read' as const, values: {} })
+      );
+      if (service.kind !== 'ready') throw new Error('expected ready oauth service');
+      const oauth = await handleOAuthRequest(
+        formRequest(path('read'), await fields('read', {}, handle)),
+        path('read'),
+        service.deps
+      );
+      if (oauth === null) throw new Error('expected a browser-session route');
+      expect(oauth.status).toBe(429);
+      expect(await errorOf(oauth)).toBe('slow_down');
+    } finally {
+      browserSessionWindows.delete(handleKey);
+    }
+  });
 });
 
 describe('authorize for kilo-web', () => {
@@ -1832,7 +2157,7 @@ describe('authorization-server metadata for kilo-web', () => {
 
     const ready = metadata({}, true);
     expect(ready.token_endpoint_auth_methods_supported).toEqual(['none', 'private_key_jwt']);
-    expect(ready).toMatchObject({ token_endpoint_auth_signing_alg_values_supported: ['EdDSA'] });
+    expect(ready.token_endpoint_auth_signing_alg_values_supported).toEqual(['EdDSA', 'ES384']);
     expect(ready.grant_types_supported).toContain(
       'urn:ietf:params:oauth:grant-type:token-exchange'
     );
@@ -2025,12 +2350,17 @@ describe('the credential-recovery clear scope, which only the per-session mint i
   });
 
   it('is still minted by the browser-session token call for its staff session', async () => {
+    const recoveryClear = {
+      subject: 'oauth/quarantined-1',
+      operation_id: '6f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e',
+    };
     const sessions = fakeSessions({
       mint: async () => ({
         outcome: 'issued',
         ...minted([UTS_RECOVERY_CLEAR_SCOPE]),
         sessionId: SESSION_ID,
         sessionDeadline: new Date(Date.now() + 300_000),
+        decisionBinding: { action: 'recovery_clear', ...recoveryClear },
       }),
     });
     const response = await call(
@@ -2039,6 +2369,7 @@ describe('the credential-recovery clear scope, which only the per-session mint i
         session_handle: randomCredential(),
         scope: UTS_RECOVERY_CLEAR_SCOPE,
         resource: ISSUER,
+        [UTS_BROWSER_RECOVERY_CLEAR_PARAM]: JSON.stringify(recoveryClear),
       }),
       webDeps(sessions)
     );
@@ -2046,6 +2377,7 @@ describe('the credential-recovery clear scope, which only the per-session mint i
     expect(sessions.calls[0].input).toMatchObject({
       scope: UTS_RECOVERY_CLEAR_SCOPE,
       stepUp: false,
+      recoveryClear,
       staff: { accountIds: expect.any(Set) },
     });
   });
@@ -2152,11 +2484,19 @@ describe('secret-crud approve mint', () => {
   async function mintApprove(fields: Record<string, string>) {
     if (!resource) throw new Error('test environment needs an STS resource');
     const sessions = fakeSessions({
-      mint: async () => ({
+      prepareMint: async () => ({
+        outcome: 'prepared',
+        ...minted([scope], { amr: ['passkey'] }),
+        sessionId: SESSION_ID,
+        sessionDeadline: new Date(Date.now() + 300_000),
+        decisionBinding: binding,
+      }),
+      mint: async input => ({
         outcome: 'issued',
         ...minted([scope], { amr: ['passkey'] }),
         sessionId: SESSION_ID,
         sessionDeadline: new Date(Date.now() + 300_000),
+        tokenIds: [input.tokenId ?? crypto.randomUUID()],
         decisionBinding: binding,
       }),
     });
@@ -2184,6 +2524,7 @@ describe('secret-crud approve mint', () => {
       aud: 'sts',
       decision_binding: binding,
     });
+    expect(calls.map(entry => entry.method)).toEqual(['prepareMint', 'mint']);
     const input = calls[0].input as { confirmationCodeHash?: Uint8Array };
     expect(input.confirmationCodeHash).toBeInstanceOf(Uint8Array);
     expect(input.confirmationCodeHash).not.toEqual(new TextEncoder().encode(code));
@@ -2200,6 +2541,701 @@ describe('secret-crud approve mint', () => {
       confirmation_code: randomCredential(),
       decision_binding: JSON.stringify(binding),
     });
+    expect(await errorOf(response)).toBe('invalid_request');
+    expect(calls).toEqual([]);
+  });
+});
+
+describe('revoke-kid staff mint', () => {
+  const path = '/account/browser-sessions/token';
+  const resource = resourceOriginOf(config.environment, 'uts');
+  const otherKid = `uts-token-07-${'B'.repeat(43)}`;
+
+  async function mintRevokeKid(
+    fields: Record<string, string | string[]>,
+    scope: string = UTS_KEYS_REVOKE_KID_SCOPE
+  ) {
+    if (!resource) throw new Error('test environment needs a UTS resource');
+    const sessions = fakeSessions({
+      mint: async input => ({
+        outcome: 'issued',
+        ...minted([input.scope], { amr: ['oauth', 'passkey'] }),
+        sessionId: SESSION_ID,
+        sessionDeadline: new Date(Date.now() + 300_000),
+        ...(input.scope === UTS_KEYS_REVOKE_KID_SCOPE && input.revokeKid !== undefined
+          ? { decisionBinding: { action: 'revoke_kid' as const, kid: input.revokeKid } }
+          : {}),
+      }),
+    });
+    const response = await call(
+      formRequest(path, {
+        ...(await assertionFields(ISSUER)),
+        session_handle: randomCredential(),
+        scope,
+        include_session_deadline: 'true',
+        resource,
+        ...fields,
+      }),
+      webDeps(sessions, {
+        config: { ...config, staffAccountIds: new Set([SUBJECT]) },
+        scopes: utsScopeEntry,
+      })
+    );
+    return { response, calls: sessions.calls };
+  }
+
+  it('mints a kid-bound decision_binding token that revoke-kid accepts only for that exact kid', async () => {
+    const signerIndex = 7;
+    await resetSigner(signerIndex);
+    const target = await getSignerStub(env, config, signerIndex).sign(
+      sampleClaims({ aud: 'kilo-gateway', scope: 'kilo-gateway:inference' }),
+      fixtureRpcAuth('signer', 'sign', signerIndex)
+    );
+    if (target.status !== 'signed') throw new Error(`signer answered ${target.status}`);
+
+    const { response, calls } = await mintRevokeKid({ revoke_kid: target.kid });
+    expect(response.status).toBe(200);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.input).toMatchObject({
+      scope: UTS_KEYS_REVOKE_KID_SCOPE,
+      revokeKid: target.kid,
+    });
+    const { access_token } = BrowserSessionTokenSchema.parse(await response.json());
+    expect(decodeJwt(access_token)).toMatchObject({
+      scope: UTS_KEYS_REVOKE_KID_SCOPE,
+      aud: 'uts',
+      decision_binding: { action: 'revoke_kid', kid: target.kid },
+    });
+
+    const jwks = await keySet();
+    const keys: AccessTokenKeys = async kid => {
+      const key = jwks.keys.find(entry => entry.kid === kid);
+      return key ? { status: 'found', key } : { status: 'unknown' };
+    };
+    const verified = await checkAccountBearer(
+      `Bearer ${access_token}`,
+      UTS_KEYS_REVOKE_KID_SCOPE,
+      config,
+      keys,
+      Math.floor(Date.now() / 1000)
+    );
+    expect(verified).toMatchObject({
+      status: 'ok',
+      caller: {
+        accountId: SUBJECT,
+        grantId: SESSION_ID,
+        decisionBinding: { action: 'revoke_kid', kid: target.kid },
+      },
+    });
+    if (verified.status !== 'ok') return;
+
+    const staff = async () => ({
+      status: 'ok' as const,
+      accountId: verified.caller.accountId,
+      sessionId: verified.caller.grantId,
+      ...(verified.caller.decisionBinding === undefined
+        ? {}
+        : { decisionBinding: verified.caller.decisionBinding }),
+    });
+    const revokeRequest = (kid: string) =>
+      new Request(`${ISSUER}/internal/keys/revoke-kid`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer uts-dev-sts:web:uts:keys.revoke-kid',
+          [UTS_STAFF_AUTHORIZATION_HEADER]: `Bearer ${access_token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ kid }),
+      });
+    const routeDeps = {
+      callers: developmentServiceTokens,
+      staff,
+      removeKid: (kid: string) =>
+        getSignerStub(env, config, signerIndex).removeKid(
+          kid,
+          fixtureRpcAuth('signer', 'removeKid', signerIndex)
+        ),
+      evictOidcKid: async () => {},
+      record: async () => [],
+      publish: async () => 'published' as const,
+    };
+
+    const mismatched = await handleRevokeKid(revokeRequest(otherKid), routeDeps);
+    expect(mismatched.status).toBe(403);
+    expect(await mismatched.json()).toEqual({ error: 'decision_binding_mismatch' });
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const revoked = await handleRevokeKid(revokeRequest(target.kid), routeDeps);
+      expect(revoked.status).toBe(200);
+      expect(RevokeKidAnswerSchema.parse(await revoked.json())).toMatchObject({
+        kid: target.kid,
+        signer: signerIndex,
+      });
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('accepts an OIDC signer kid (uts-oidc-*) in revoke_kid and binds decision_binding to it', async () => {
+    const oidcKid = `uts-oidc-07-${'D'.repeat(43)}`;
+    const { response, calls } = await mintRevokeKid({ revoke_kid: oidcKid });
+    expect(response.status).toBe(200);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.input).toMatchObject({ scope: UTS_KEYS_REVOKE_KID_SCOPE, revokeKid: oidcKid });
+    const { access_token } = BrowserSessionTokenSchema.parse(await response.json());
+    expect(decodeJwt(access_token).decision_binding).toEqual({
+      action: 'revoke_kid',
+      kid: oidcKid,
+    });
+  });
+
+  it('rejects missing revoke_kid on uts:keys.revoke-kid with invalid_request', async () => {
+    const { response, calls } = await mintRevokeKid({});
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe('invalid_request');
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
+    ['malformed string', 'not-a-kid'],
+    ['whitespace-padded kid', ` ${otherKid} `],
+    ['out-of-range signer index', `uts-token-99-${'A'.repeat(43)}`],
+    ['feed kid prefix', `uts-feed-0-${'A'.repeat(43)}`],
+    ['repeated revoke_kid', [otherKid, `uts-token-07-${'C'.repeat(43)}`]],
+  ] as const)('rejects invalid revoke_kid (%s) with invalid_request', async (_label, value) => {
+    const { response, calls } = await mintRevokeKid({
+      revoke_kid: typeof value === 'string' ? value : [...value],
+    });
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe('invalid_request');
+    expect(calls).toEqual([]);
+  });
+
+  it.each([UTS_RECOVERY_CLEAR_SCOPE, 'uts:pats.manage'] as const)(
+    'rejects revoke_kid on non-revoke scope %s with invalid_request',
+    async scope => {
+      const { response, calls } = await mintRevokeKid({ revoke_kid: otherKid }, scope);
+      expect(response.status).toBe(400);
+      expect(await errorOf(response)).toBe('invalid_request');
+      expect(calls).toEqual([]);
+    }
+  );
+
+  it('still rejects a caller-supplied decision_binding on uts:keys.revoke-kid', async () => {
+    const { response, calls } = await mintRevokeKid({
+      revoke_kid: otherKid,
+      decision_binding: JSON.stringify({ action: 'revoke_kid', kid: otherKid }),
+    });
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe('invalid_request');
+    expect(calls).toEqual([]);
+  });
+});
+
+describe('recovery-clear staff mint', () => {
+  const path = '/account/browser-sessions/token';
+  const resource = resourceOriginOf(config.environment, 'uts');
+  const targetSubject = 'oauth/quarantined-1';
+  const otherSubject = 'oauth/quarantined-2';
+  const operationId = '6f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e';
+  const otherOperationId = '7f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e';
+  const target = { subject: targetSubject, operation_id: operationId };
+
+  async function mintRecoveryClear(
+    fields: Record<string, string | string[]>,
+    scope: string = UTS_RECOVERY_CLEAR_SCOPE
+  ) {
+    if (!resource) throw new Error('test environment needs a UTS resource');
+    const sessions = fakeSessions({
+      mint: async input => ({
+        outcome: 'issued',
+        ...minted([input.scope], { amr: ['oauth'] }),
+        sessionId: SESSION_ID,
+        sessionDeadline: new Date(Date.now() + 300_000),
+        ...(input.scope === UTS_RECOVERY_CLEAR_SCOPE && input.recoveryClear !== undefined
+          ? {
+              decisionBinding: {
+                action: 'recovery_clear' as const,
+                subject: input.recoveryClear.subject,
+                operation_id: input.recoveryClear.operation_id,
+              },
+            }
+          : {}),
+      }),
+    });
+    const response = await call(
+      formRequest(path, {
+        ...(await assertionFields(ISSUER)),
+        session_handle: randomCredential(),
+        scope,
+        include_session_deadline: 'true',
+        resource,
+        ...fields,
+      }),
+      webDeps(sessions, {
+        config: { ...config, staffAccountIds: new Set([SUBJECT]) },
+        scopes: utsScopeEntry,
+      })
+    );
+    return { response, calls: sessions.calls };
+  }
+
+  it('mints a target-bound decision_binding token that recovery/clear accepts only for that exact subject and operation', async () => {
+    const { response, calls } = await mintRecoveryClear({
+      [UTS_BROWSER_RECOVERY_CLEAR_PARAM]: JSON.stringify(target),
+    });
+    expect(response.status).toBe(200);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.input).toMatchObject({
+      scope: UTS_RECOVERY_CLEAR_SCOPE,
+      recoveryClear: target,
+    });
+    const { access_token } = BrowserSessionTokenSchema.parse(await response.json());
+    expect(decodeJwt(access_token)).toMatchObject({
+      scope: UTS_RECOVERY_CLEAR_SCOPE,
+      aud: 'uts',
+      decision_binding: {
+        action: 'recovery_clear',
+        subject: targetSubject,
+        operation_id: operationId,
+      },
+    });
+
+    const jwks = await keySet();
+    const keys: AccessTokenKeys = async kid => {
+      const key = jwks.keys.find(entry => entry.kid === kid);
+      return key ? { status: 'found', key } : { status: 'unknown' };
+    };
+    const verified = await checkAccountBearer(
+      `Bearer ${access_token}`,
+      UTS_RECOVERY_CLEAR_SCOPE,
+      config,
+      keys,
+      Math.floor(Date.now() / 1000)
+    );
+    expect(verified).toMatchObject({
+      status: 'ok',
+      caller: {
+        accountId: SUBJECT,
+        grantId: SESSION_ID,
+        decisionBinding: {
+          action: 'recovery_clear',
+          subject: targetSubject,
+          operation_id: operationId,
+        },
+      },
+    });
+    if (verified.status !== 'ok') return;
+
+    const recorded: unknown[] = [];
+    const staff = async () => ({
+      status: 'ok' as const,
+      accountId: verified.caller.accountId,
+      sessionId: verified.caller.grantId,
+      ...(verified.caller.decisionBinding === undefined
+        ? {}
+        : { decisionBinding: verified.caller.decisionBinding }),
+    });
+    const clearRequest = (subject: string, opId: string) =>
+      new Request(`${ISSUER}${UTS_RECOVERY_CLEAR_PATH}`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer uts-dev-sts:web:uts:recovery.clear',
+          [UTS_STAFF_AUTHORIZATION_HEADER]: `Bearer ${access_token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ subject, source_version: 41, operation_id: opId }),
+      });
+    const routeDeps = {
+      callers: developmentServiceTokens,
+      staff,
+      record: async (input: unknown) => {
+        recorded.push(input);
+        return { status: 'cleared' as const, entries: [], replayed: false };
+      },
+      publish: async () => 'published' as const,
+    };
+
+    const wrongSubject = await handleClearCredentialRecovery(
+      clearRequest(otherSubject, operationId),
+      routeDeps
+    );
+    expect(wrongSubject.status).toBe(403);
+    expect(await wrongSubject.json()).toEqual({ error: 'decision_binding_mismatch' });
+
+    const wrongOp = await handleClearCredentialRecovery(
+      clearRequest(targetSubject, otherOperationId),
+      routeDeps
+    );
+    expect(wrongOp.status).toBe(403);
+    expect(await wrongOp.json()).toEqual({ error: 'decision_binding_mismatch' });
+    expect(recorded).toEqual([]);
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const cleared = await handleClearCredentialRecovery(
+        clearRequest(targetSubject, operationId),
+        routeDeps
+      );
+      expect(cleared.status).toBe(200);
+      expect(ClearCredentialRecoveryAnswerSchema.parse(await cleared.json())).toEqual({
+        subject: targetSubject,
+        replayed: false,
+      });
+      expect(recorded).toHaveLength(1);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('rejects missing recovery_clear on uts:recovery.clear with invalid_request', async () => {
+    const { response, calls } = await mintRecoveryClear({});
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe('invalid_request');
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
+    ['malformed JSON', '{not-json'],
+    ['missing subject', JSON.stringify({ operation_id: operationId })],
+    ['missing operation_id', JSON.stringify({ subject: targetSubject })],
+    ['empty subject', JSON.stringify({ subject: '', operation_id: operationId })],
+    [
+      'whitespace-padded subject',
+      JSON.stringify({ subject: ` ${targetSubject} `, operation_id: operationId }),
+    ],
+    ['non-UUID operation_id', JSON.stringify({ subject: targetSubject, operation_id: 'not-uuid' })],
+    [
+      'extra property',
+      JSON.stringify({ subject: targetSubject, operation_id: operationId, extra: true }),
+    ],
+    [
+      'repeated recovery_clear',
+      [
+        JSON.stringify(target),
+        JSON.stringify({ subject: otherSubject, operation_id: otherOperationId }),
+      ],
+    ],
+  ] as const)('rejects invalid recovery_clear (%s) with invalid_request', async (_label, value) => {
+    const { response, calls } = await mintRecoveryClear({
+      [UTS_BROWSER_RECOVERY_CLEAR_PARAM]: typeof value === 'string' ? value : [...value],
+    });
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe('invalid_request');
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
+    [UTS_KEYS_REVOKE_KID_SCOPE, { revoke_kid: `uts-token-07-${'C'.repeat(43)}` }],
+    ['uts:pats.manage', {}],
+  ] as const)(
+    'rejects recovery_clear on non-recovery scope %s with invalid_request',
+    async (scope, extraParams) => {
+      const { response, calls } = await mintRecoveryClear(
+        { ...extraParams, [UTS_BROWSER_RECOVERY_CLEAR_PARAM]: JSON.stringify(target) },
+        scope
+      );
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({
+        error: 'invalid_request',
+        error_description: 'recovery_clear names no other scope',
+      });
+      expect(calls).toEqual([]);
+    }
+  );
+
+  it('still rejects a caller-supplied decision_binding on uts:recovery.clear', async () => {
+    const { response, calls } = await mintRecoveryClear({
+      [UTS_BROWSER_RECOVERY_CLEAR_PARAM]: JSON.stringify(target),
+      decision_binding: JSON.stringify({
+        action: 'recovery_clear',
+        subject: targetSubject,
+        operation_id: operationId,
+      }),
+    });
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe('invalid_request');
+    expect(calls).toEqual([]);
+  });
+});
+
+describe('secret-crud blind-write staff mint', () => {
+  const path = '/account/browser-sessions/token';
+  const stsResource = resourceOriginOf(config.environment, 'sts');
+  const utsResource = resourceOriginOf(config.environment, 'uts');
+  const requestId = '6f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e';
+  const otherRequestId = '7f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e';
+  const valueSha256 = '0123456789abcdef'.repeat(4);
+  const otherValueSha256 = 'fedcba9876543210'.repeat(4);
+  const target = { request_id: requestId, value_sha256: valueSha256 };
+
+  async function mintSecretCrudWrite(
+    fields: Record<string, string | string[]>,
+    scope: string = STS_SECRET_CRUD_SCOPE
+  ) {
+    const resource = scope.startsWith('sts:') ? stsResource : utsResource;
+    if (!resource) throw new Error(`test environment needs a resource for ${scope}`);
+    const sessions = fakeSessions({
+      mint: async input => ({
+        outcome: 'issued',
+        ...minted([input.scope], { amr: ['oauth', 'passkey'] }),
+        sessionId: SESSION_ID,
+        sessionDeadline: new Date(Date.now() + 300_000),
+        ...(input.scope === STS_SECRET_CRUD_SCOPE && input.secretCrudWrite !== undefined
+          ? {
+              decisionBinding: {
+                action: SECRET_CRUD_EXECUTE_WRITE_ACTION,
+                request_id: input.secretCrudWrite.request_id,
+                value_sha256: input.secretCrudWrite.value_sha256,
+              },
+            }
+          : {}),
+      }),
+    });
+    const response = await call(
+      formRequest(path, {
+        ...(await assertionFields(ISSUER)),
+        session_handle: randomCredential(),
+        scope,
+        include_session_deadline: 'true',
+        resource,
+        ...fields,
+      }),
+      webDeps(sessions, {
+        config: { ...config, staffAccountIds: new Set([SUBJECT]) },
+        scopes: utsScopeEntry,
+      })
+    );
+    return { response, calls: sessions.calls };
+  }
+
+  it('mints a value-bound decision_binding token when secret_crud_write is provided', async () => {
+    const { response, calls } = await mintSecretCrudWrite({
+      [UTS_BROWSER_SECRET_CRUD_WRITE_PARAM]: JSON.stringify(target),
+    });
+    expect(response.status).toBe(200);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.input).toMatchObject({
+      scope: STS_SECRET_CRUD_SCOPE,
+      secretCrudWrite: target,
+    });
+    const { access_token } = BrowserSessionTokenSchema.parse(await response.json());
+    expect(decodeJwt(access_token)).toMatchObject({
+      scope: STS_SECRET_CRUD_SCOPE,
+      aud: 'sts',
+      decision_binding: {
+        action: SECRET_CRUD_EXECUTE_WRITE_ACTION,
+        request_id: requestId,
+        value_sha256: valueSha256,
+      },
+    });
+  });
+
+  it('keeps dual-accepting an unbound sts:secret-crud mint when secret_crud_write is omitted', async () => {
+    const { response, calls } = await mintSecretCrudWrite({});
+    expect(response.status).toBe(200);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.input).not.toHaveProperty('secretCrudWrite');
+    const { access_token } = BrowserSessionTokenSchema.parse(await response.json());
+    expect(decodeJwt(access_token).decision_binding).toBeUndefined();
+  });
+
+  it.each([
+    ['malformed JSON', '{not-json'],
+    ['missing request_id', JSON.stringify({ value_sha256: valueSha256 })],
+    ['missing value_sha256', JSON.stringify({ request_id: requestId })],
+    ['non-UUID request_id', JSON.stringify({ request_id: 'not-uuid', value_sha256: valueSha256 })],
+    [
+      'uppercase hex digest',
+      JSON.stringify({ request_id: requestId, value_sha256: 'A'.repeat(64) }),
+    ],
+    ['short hex digest', JSON.stringify({ request_id: requestId, value_sha256: 'a'.repeat(63) })],
+    ['extra property', JSON.stringify({ ...target, extra: true })],
+    [
+      'repeated secret_crud_write',
+      [
+        JSON.stringify(target),
+        JSON.stringify({ request_id: otherRequestId, value_sha256: otherValueSha256 }),
+      ],
+    ],
+  ] as const)(
+    'rejects invalid secret_crud_write (%s) with invalid_request',
+    async (_label, value) => {
+      const { response, calls } = await mintSecretCrudWrite({
+        [UTS_BROWSER_SECRET_CRUD_WRITE_PARAM]: typeof value === 'string' ? value : [...value],
+      });
+      expect(response.status).toBe(400);
+      expect(await errorOf(response)).toBe('invalid_request');
+      expect(calls).toEqual([]);
+    }
+  );
+
+  it.each([
+    [STS_SECRET_CRUD_APPROVE_SCOPE, { confirmation_code: 'code-1' }],
+    [UTS_KEYS_REVOKE_KID_SCOPE, { revoke_kid: `uts-token-07-${'C'.repeat(43)}` }],
+    ['uts:pats.manage', {}],
+  ] as const)(
+    'rejects secret_crud_write on non-secret-crud scope %s with invalid_request',
+    async (scope, extraParams) => {
+      const { response, calls } = await mintSecretCrudWrite(
+        { ...extraParams, [UTS_BROWSER_SECRET_CRUD_WRITE_PARAM]: JSON.stringify(target) },
+        scope
+      );
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({
+        error: 'invalid_request',
+        error_description: 'secret_crud_write names no other scope',
+      });
+      expect(calls).toEqual([]);
+    }
+  );
+
+  it('still rejects a caller-supplied decision_binding on sts:secret-crud', async () => {
+    const { response, calls } = await mintSecretCrudWrite({
+      [UTS_BROWSER_SECRET_CRUD_WRITE_PARAM]: JSON.stringify(target),
+      decision_binding: JSON.stringify({
+        action: SECRET_CRUD_EXECUTE_WRITE_ACTION,
+        request_id: requestId,
+        value_sha256: valueSha256,
+      }),
+    });
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe('invalid_request');
+    expect(calls).toEqual([]);
+  });
+});
+
+describe('read-proxy staff mint', () => {
+  const path = '/account/browser-sessions/token';
+  const target = {
+    service: 'r2' as const,
+    ttl_days: 7 as const,
+    params_hash: 'a'.repeat(64),
+  };
+
+  async function mintReadProxy(
+    fields: Record<string, string | string[]>,
+    scope: string = INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE
+  ) {
+    const resource = resourceOriginOf(config.environment, audienceOfScope(scope));
+    if (!resource) throw new Error(`test environment needs a resource for ${scope}`);
+    const sessions = fakeSessions({
+      mint: async input => ({
+        outcome: 'issued',
+        ...minted([input.scope], { amr: ['oauth', 'passkey'] }),
+        sessionId: SESSION_ID,
+        sessionDeadline: new Date(Date.now() + 300_000),
+        ...(input.scope === INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE &&
+        input.readProxyMint !== undefined
+          ? {
+              decisionBinding: {
+                action: 'read_proxy_mint' as const,
+                service: input.readProxyMint.service,
+                ttl_days: input.readProxyMint.ttl_days,
+                params_hash: input.readProxyMint.params_hash,
+              },
+            }
+          : {}),
+      }),
+    });
+    const response = await call(
+      formRequest(path, {
+        ...(await assertionFields(ISSUER)),
+        session_handle: randomCredential(),
+        scope,
+        include_session_deadline: 'true',
+        resource,
+        ...fields,
+      }),
+      webDeps(sessions, {
+        config: { ...config, staffAccountIds: new Set([SUBJECT]) },
+        scopes: utsScopeEntry,
+      })
+    );
+    return { response, calls: sessions.calls };
+  }
+
+  it('mints a parameter-bound read_proxy_mint decision_binding JWT when read_proxy_mint is provided', async () => {
+    const { response, calls } = await mintReadProxy({
+      [UTS_BROWSER_READ_PROXY_MINT_PARAM]: JSON.stringify(target),
+    });
+    expect(response.status).toBe(200);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.input).toMatchObject({
+      scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+      readProxyMint: target,
+    });
+    const { access_token } = BrowserSessionTokenSchema.parse(await response.json());
+    expect(decodeJwt(access_token)).toMatchObject({
+      scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+      aud: 'internal-read-proxy',
+      decision_binding: {
+        action: 'read_proxy_mint',
+        ...target,
+      },
+    });
+  });
+
+  it('keeps dual-accepting an unbound internal-read-proxy:staff.manage mint when read_proxy_mint is omitted', async () => {
+    const { response, calls } = await mintReadProxy({});
+    expect(response.status).toBe(200);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.input).not.toHaveProperty('readProxyMint');
+    const { access_token } = BrowserSessionTokenSchema.parse(await response.json());
+    expect(decodeJwt(access_token).decision_binding).toBeUndefined();
+  });
+
+  it.each([
+    ['malformed JSON', '{not-json'],
+    ['unknown service', JSON.stringify({ ...target, service: 'unknown' })],
+    ['invalid ttl_days', JSON.stringify({ ...target, ttl_days: 14 })],
+    ['uppercase params_hash', JSON.stringify({ ...target, params_hash: 'A'.repeat(64) })],
+    ['short params_hash', JSON.stringify({ ...target, params_hash: 'a'.repeat(63) })],
+    ['extra property', JSON.stringify({ ...target, extra: true })],
+    [
+      'repeated read_proxy_mint',
+      [JSON.stringify(target), JSON.stringify({ ...target, service: 'db' })],
+    ],
+  ] as const)(
+    'rejects invalid read_proxy_mint (%s) with invalid_request',
+    async (_label, value) => {
+      const { response, calls } = await mintReadProxy({
+        [UTS_BROWSER_READ_PROXY_MINT_PARAM]: typeof value === 'string' ? value : [...value],
+      });
+      expect(response.status).toBe(400);
+      expect(await errorOf(response)).toBe('invalid_request');
+      expect(calls).toEqual([]);
+    }
+  );
+
+  it.each([
+    [UTS_KEYS_REVOKE_KID_SCOPE, { revoke_kid: `uts-token-07-${'C'.repeat(43)}` }],
+    ['uts:pats.manage', {}],
+  ] as const)(
+    'rejects read_proxy_mint on non-read-proxy scope %s with invalid_request',
+    async (scope, extraParams) => {
+      const { response, calls } = await mintReadProxy(
+        { ...extraParams, [UTS_BROWSER_READ_PROXY_MINT_PARAM]: JSON.stringify(target) },
+        scope
+      );
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({
+        error: 'invalid_request',
+        error_description: 'read_proxy_mint names no other scope',
+      });
+      expect(calls).toEqual([]);
+    }
+  );
+
+  it('still rejects a caller-supplied decision_binding on internal-read-proxy:staff.manage', async () => {
+    const { response, calls } = await mintReadProxy({
+      [UTS_BROWSER_READ_PROXY_MINT_PARAM]: JSON.stringify(target),
+      decision_binding: JSON.stringify({ action: 'read_proxy_mint', ...target }),
+    });
+    expect(response.status).toBe(400);
     expect(await errorOf(response)).toBe('invalid_request');
     expect(calls).toEqual([]);
   });

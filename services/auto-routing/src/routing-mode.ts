@@ -7,8 +7,9 @@ import {
 import { formatError } from '@kilocode/worker-utils';
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
+import { assertDoCapability, doCapability, type DoCapabilityEnv } from './do-capability';
 
-export type AutoRoutingModeEnv = Pick<Env, 'AUTO_ROUTING_MODE_CONFIG'>;
+export type AutoRoutingModeEnv = Pick<Env, 'AUTO_ROUTING_MODE_CONFIG'> & DoCapabilityEnv;
 
 function modeKey(ownerType: OwnerType, ownerId: string): string {
   return `${ownerType}:${ownerId}`;
@@ -20,36 +21,45 @@ function parseStoredMode(raw: unknown): AutoRoutingMode | null {
 }
 
 const MODE_STORAGE_KEY = 'mode';
+const PERSISTED_KEY = 'persisted';
 
 export class AutoRoutingModeConfigDO extends DurableObject<Env> {
   static {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
-    // Pure read: one storage.get with no writes.
+    // Idempotent read: one multi-key get and at most one constant marker put.
     retryable(this.prototype.getMode);
     /* oxlint-enable typescript/unbound-method */
   }
 
-  async getMode(): Promise<AutoRoutingMode | null> {
-    return parseStoredMode(await this.ctx.storage.get(MODE_STORAGE_KEY));
+  async getMode(capability?: string): Promise<AutoRoutingMode | null> {
+    await assertDoCapability(this.env, 'AutoRoutingModeConfigDO', 'getMode', this.ctx, capability);
+    const entries = await this.ctx.storage.get([MODE_STORAGE_KEY, PERSISTED_KEY]);
+    const storedMode = entries.get(MODE_STORAGE_KEY);
+    if (storedMode === undefined && entries.get(PERSISTED_KEY) === undefined) {
+      await this.ctx.storage.put(PERSISTED_KEY, true);
+    }
+    return parseStoredMode(storedMode);
   }
 
-  async setMode(mode: AutoRoutingMode | null): Promise<void> {
+  async setMode(mode: AutoRoutingMode | null, capability?: string): Promise<void> {
+    await assertDoCapability(this.env, 'AutoRoutingModeConfigDO', 'setMode', this.ctx, capability);
     if (mode !== null) {
       await this.ctx.storage.put(MODE_STORAGE_KEY, mode);
       return;
     }
     await this.ctx.storage.delete(MODE_STORAGE_KEY);
-    // A cleared owner object holds only its key, so dropping every row stops its storage bill.
-    // An object that still holds the pre-v2 frozen pool snapshot keeps that snapshot for a
-    // rollback, so only its mode row goes.
-    const remaining = await this.ctx.storage.list({ limit: 1 });
-    if (remaining.size === 0) await this.ctx.storage.deleteAll();
+    await this.ctx.storage.put(PERSISTED_KEY, true);
   }
 }
 
-function modeStub(env: AutoRoutingModeEnv, ownerType: OwnerType, ownerId: string) {
+async function readStoredMode(
+  env: AutoRoutingModeEnv,
+  owner: { ownerType: OwnerType; ownerId: string }
+): Promise<AutoRoutingMode | null> {
   const namespace = env.AUTO_ROUTING_MODE_CONFIG;
-  return namespace.get(namespace.idFromName(modeKey(ownerType, ownerId)));
+  const id = namespace.idFromName(modeKey(owner.ownerType, owner.ownerId));
+  const capability = await doCapability(env, 'AutoRoutingModeConfigDO', 'getMode', id);
+  return namespace.get(id).getMode(...capability);
 }
 
 type ModeBinding = AutoRoutingModeEnv['AUTO_ROUTING_MODE_CONFIG'];
@@ -113,7 +123,28 @@ export async function readConfiguredAutoRoutingMode(
   env: AutoRoutingModeEnv,
   owner: { ownerType: OwnerType; ownerId: string }
 ): Promise<AutoRoutingMode | null> {
-  return modeStub(env, owner.ownerType, owner.ownerId).getMode();
+  return readStoredMode(env, owner);
+}
+
+function readCachedAutoRoutingMode(
+  cache: ModeCache,
+  key: string
+): { hit: boolean; mode: AutoRoutingMode | null } {
+  const cached = cache.reads.get(key);
+  if (cached === undefined) return { hit: false, mode: null };
+  if (cached.expiresAt > Date.now()) return { hit: true, mode: cached.mode };
+  cache.reads.delete(key);
+  return { hit: false, mode: null };
+}
+
+/** Synchronous cache peek so a warm organization mode can short-circuit before any DO RPC. */
+function readFreshCachedAutoRoutingMode(
+  env: AutoRoutingModeEnv,
+  owner: { ownerType: OwnerType; ownerId: string }
+): AutoRoutingMode | null {
+  const cache = modeCaches.get(env.AUTO_ROUTING_MODE_CONFIG);
+  if (cache === undefined) return null;
+  return readCachedAutoRoutingMode(cache, modeKey(owner.ownerType, owner.ownerId)).mode;
 }
 
 /** Hot-path read for /decide: a short isolate cache around the authoritative owner object. */
@@ -123,14 +154,11 @@ async function readHotAutoRoutingMode(
 ): Promise<AutoRoutingMode | null> {
   const key = modeKey(owner.ownerType, owner.ownerId);
   const cache = cacheFor(env);
-  const cached = cache.reads.get(key);
-  if (cached !== undefined) {
-    if (cached.expiresAt > Date.now()) return cached.mode;
-    cache.reads.delete(key);
-  }
+  const cached = readCachedAutoRoutingMode(cache, key);
+  if (cached.hit) return cached.mode;
   const epoch = cache.epoch;
   const expiresAt = Date.now() + AUTO_ROUTING_MODE_CACHE_TTL_MS;
-  const mode = await modeStub(env, owner.ownerType, owner.ownerId).getMode();
+  const mode = await readStoredMode(env, owner);
   // A save during the read bumped the epoch and invalidated the cache; storing now would
   // republish the value that save replaced. Also skip storing if the TTL elapsed in flight.
   if (cache.epoch === epoch && expiresAt > Date.now()) {
@@ -161,11 +189,22 @@ export async function resolveAutoRoutingMode(
   env: AutoRoutingModeEnv,
   owner: { userId: string; organizationId: string | null }
 ): Promise<{ mode: AutoRoutingMode; source: AutoRoutingModeSource }> {
+  const orgOwner = owner.organizationId
+    ? { ownerType: 'org' as const, ownerId: owner.organizationId }
+    : null;
+  if (orgOwner) {
+    const cachedOrgMode = readFreshCachedAutoRoutingMode(env, orgOwner);
+    if (cachedOrgMode) return { mode: cachedOrgMode, source: 'org' };
+  }
+  const userOwner = { ownerType: 'user' as const, ownerId: owner.userId };
+  if (orgOwner === null) {
+    const userMode = await getConfiguredAutoRoutingMode(env, userOwner);
+    if (userMode) return { mode: userMode, source: 'user' };
+    return { mode: DEFAULT_AUTO_ROUTING_MODE, source: 'default' };
+  }
   const [orgMode, userMode] = await Promise.all([
-    owner.organizationId
-      ? getConfiguredAutoRoutingMode(env, { ownerType: 'org', ownerId: owner.organizationId })
-      : null,
-    getConfiguredAutoRoutingMode(env, { ownerType: 'user', ownerId: owner.userId }),
+    getConfiguredAutoRoutingMode(env, orgOwner),
+    getConfiguredAutoRoutingMode(env, userOwner),
   ]);
   if (orgMode) return { mode: orgMode, source: 'org' };
   if (userMode) return { mode: userMode, source: 'user' };
@@ -185,7 +224,10 @@ export async function setAutoRoutingMode(
   mode: AutoRoutingMode | null
 ): Promise<void> {
   // The object is authoritative and single-threaded per owner; no second store can drift.
-  await modeStub(env, owner.ownerType, owner.ownerId).setMode(mode);
+  const namespace = env.AUTO_ROUTING_MODE_CONFIG;
+  const id = namespace.idFromName(modeKey(owner.ownerType, owner.ownerId));
+  const capability = await doCapability(env, 'AutoRoutingModeConfigDO', 'setMode', id);
+  await namespace.get(id).setMode(mode, ...capability);
   const cache = cacheFor(env);
   const key = modeKey(owner.ownerType, owner.ownerId);
   cache.reads.delete(key);

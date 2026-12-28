@@ -7,7 +7,10 @@
 // generic line, and a raw server sentence never reaches a screen.
 
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
-import { REVIEW_MEMORY_CHANGE_REQUEST_ERROR_COPY } from '@kilocode/app-shared/code-review';
+import {
+  REVIEW_MEMORY_CHANGE_REQUEST_ERROR_COPY,
+  SELECTED_MODEL_UNAVAILABLE_MESSAGE,
+} from '@kilocode/app-shared/code-review';
 import {
   SLACK_DISCONNECT_NEEDS_SUPPORT_MESSAGE,
   SLACK_DISCONNECT_UNCONFIRMED_MESSAGE,
@@ -15,14 +18,12 @@ import {
 import { ORGANIZATION_INVITE_SEAT_LIMIT_REACHED } from '@kilocode/app-shared/organizations';
 
 import { i18n } from '@/i18n';
+import { MobileUtsError } from '@/lib/auth/uts-error';
 import { type TrialRefusalBillingStep, trialRefusalCopyKey } from '@/lib/trial-refusal-copy';
 import { readTrpcErrorField } from '@/lib/trpc-error';
 
 /** The server's denial message for an organization the caller cannot use. */
 const ORGANIZATION_ACCESS_MESSAGE = 'You do not have access to this organization';
-
-/** The worker's unavailable-model rejection, mapped to the model picker copy. */
-const MODEL_UNAVAILABLE_MESSAGE = 'Selected model is not available for this cloud agent session';
 
 /**
  * The organization subscription gate (`requireActiveSubscriptionOrTrial` in
@@ -72,6 +73,13 @@ const CLONE_SOURCE_CHANGED_MESSAGE = 'source_digest_changed';
 const CLONE_STAGING_FAILED_MESSAGE = 'clone_setup_failed';
 
 /**
+ * `cloudAgentNext.createPreview` / `organizations.cloudAgentNext.createPreview`:
+ * the browser session cannot mint a preview ticket, so the person has to sign
+ * in again before opening a service.
+ */
+const PREVIEW_SIGN_IN_REQUIRED_MESSAGE = 'Sign in again to open this preview';
+
+/**
  * The i18n key for a server sentence the app explains, or `undefined` when it
  * has none. A `switch` keeps the mapping exhaustive and typo-free without an
  * open string dictionary.
@@ -91,7 +99,7 @@ function copyKeyFor(
     case ORGANIZATION_ACCESS_MESSAGE: {
       return 'agentChat.newSession.checkOrganizationAccess';
     }
-    case MODEL_UNAVAILABLE_MESSAGE: {
+    case SELECTED_MODEL_UNAVAILABLE_MESSAGE: {
       return 'agentChat.session.modelUnavailable';
     }
     case ORGANIZATION_TRIAL_EXPIRED_MESSAGE: {
@@ -132,6 +140,9 @@ function copyKeyFor(
       // The source session is still being written to, or the copy's staging
       // failed: the same clone can be started again once it settles.
       return 'agentChat.session.cloneFailedRetry';
+    }
+    case PREVIEW_SIGN_IN_REQUIRED_MESSAGE: {
+      return 'login.sessionEnded';
     }
     case SLACK_DISCONNECT_UNCONFIRMED_MESSAGE: {
       // Slack did not answer, so the row and its credential are kept: the same
@@ -175,6 +186,43 @@ function copyKeyFor(
   }
 }
 
+function mobileUtsErrorFrom(error: unknown): MobileUtsError | undefined {
+  if (error instanceof MobileUtsError) {
+    return error;
+  }
+  const cause = error instanceof Error ? error.cause : undefined;
+  return cause instanceof MobileUtsError ? cause : undefined;
+}
+
+/**
+ * Whether `error` (or its wrapped `TRPCClientError` cause) is a non-retryable organization
+ * token-mint refusal (`access_denied` for missing membership or `interaction_required` for
+ * unsatisfied organization SSO).
+ */
+function isTerminalOrgMintRefusal(error: unknown): boolean {
+  const uts = mobileUtsErrorFrom(error);
+  return uts?.code === 'access_denied' || uts?.code === 'interaction_required';
+}
+
+/**
+ * Whether `error` (or its wrapped `TRPCClientError` cause) is a deterministic UTS token-mint
+ * refusal that cannot succeed on retry (`access_denied`, `interaction_required`, `invalid_scope`,
+ * `invalid_request`, or `invalid_target`).
+ */
+export function isNonRetryableUtsRefusal(error: unknown): boolean {
+  const uts = mobileUtsErrorFrom(error);
+  if (uts === undefined) {
+    return false;
+  }
+  return (
+    uts.code === 'access_denied' ||
+    uts.code === 'interaction_required' ||
+    uts.code === 'invalid_scope' ||
+    uts.code === 'invalid_request' ||
+    uts.code === 'invalid_target'
+  );
+}
+
 /**
  * The catalog key for a server sentence the app explains, or `null` when it has
  * none. Surfaces that persist a failure (or re-translate it after a language
@@ -189,6 +237,9 @@ export function knownServerErrorCopyKey(
   canManageBilling = false,
   billingStep: TrialRefusalBillingStep = 'offered'
 ): string | null {
+  if (isTerminalOrgMintRefusal(error)) {
+    return 'agentChat.newSession.checkOrganizationAccess';
+  }
   const message = readTrpcErrorField(error, 'message');
   return message == null ? null : (copyKeyFor(message, canManageBilling, billingStep) ?? null);
 }

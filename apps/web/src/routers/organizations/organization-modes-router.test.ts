@@ -58,6 +58,18 @@ jest.mock(
     getProviderSlugsForModel: jest.fn(async (modelId: string) =>
       modelId === 'openai/gpt-4o' ? new Set(['openai']) : new Set()
     ),
+    getProviderSlugsForModels: jest.fn(async (modelIds: readonly string[]) => {
+      const entries = await Promise.all(
+        modelIds.map(
+          async modelId =>
+            [
+              modelId,
+              modelId === 'openai/gpt-4o' ? new Set(['openai']) : new Set<string>(),
+            ] as const
+        )
+      );
+      return new Map(entries);
+    }),
   })
 );
 

@@ -26,19 +26,42 @@ function spawnedRemoteInputs(overrides: Partial<Inputs> = {}): Inputs {
   };
 }
 
-/** What the hook hands the send path, and the picker's own setter. */
-type Probe = { current: AgentMode; setMode: (mode: AgentMode) => void };
+const gatewayModels: Inputs['modelOptions'] = [
+  {
+    id: 'gateway/first',
+    name: 'First Gateway Model',
+    displayId: 'gateway/first',
+    variants: ['high'],
+    isPreferred: true,
+    showGatewayMetadata: true,
+  },
+];
 
-/** Records the mode the hook hands the send path on every render. */
+/** What the hook hands the send path, and the picker's own setter. */
+type Probe = {
+  current: AgentMode;
+  setMode: (mode: AgentMode) => void;
+  model: string;
+  variant: string;
+};
+
+/** Records the mode, model, and variant the hook hands the send path. */
 function ModeProbe({ inputs, seen }: { inputs: Inputs; seen: Probe }) {
   const sync = useSessionConfigSync(inputs);
   seen.current = sync.currentMode;
   seen.setMode = sync.setCurrentMode;
+  seen.model = sync.currentModel;
+  seen.variant = sync.currentVariant;
   return null;
 }
 
 async function mountProbe(inputs: Inputs): Promise<{ renderer: R; seen: Probe }> {
-  const seen: Probe = { current: 'code', setMode: () => undefined };
+  const seen: Probe = {
+    current: 'code',
+    setMode: () => undefined,
+    model: '',
+    variant: '',
+  };
   const ref: { current: R | undefined } = { current: undefined };
   await act(async () => {
     await Promise.resolve();
@@ -122,6 +145,50 @@ describe('useSessionConfigSync mode seeding', () => {
     expect(seen.current).toBe('debug');
   });
 
+  it('does not let a stale fetched mode override the live sessionConfig mode', async () => {
+    const { seen } = await mountProbe(
+      spawnedRemoteInputs({
+        fetchedData: { mode: 'plan', model: null, variant: null },
+        sessionConfig: { mode: 'debug', model: null, variant: null },
+      })
+    );
+
+    expect(seen.current).toBe('debug');
+  });
+
+  it('does not let a stale fetched mode override a null live sessionConfig mode', async () => {
+    const { seen } = await mountProbe(
+      spawnedRemoteInputs({
+        fetchedData: { mode: 'plan', model: null, variant: null },
+        sessionConfig: { mode: null, model: null, variant: null },
+      })
+    );
+
+    expect(seen.current).toBe('code');
+  });
+
+  it('does not let a stale fetched mode override an empty live sessionConfig mode', async () => {
+    const { seen } = await mountProbe(
+      spawnedRemoteInputs({
+        fetchedData: { mode: 'plan', model: null, variant: null },
+        sessionConfig: { mode: '', model: null, variant: null },
+      })
+    );
+
+    expect(seen.current).toBe('code');
+  });
+
+  it('seeds the spawn-chosen mode when a live sessionConfig mode is empty', async () => {
+    const { seen } = await mountProbe(
+      spawnedRemoteInputs({
+        spawnedMode: 'reviewer',
+        sessionConfig: { mode: '', model: null, variant: null },
+      })
+    );
+
+    expect(seen.current).toBe('reviewer');
+  });
+
   it('does not carry a pick made in one session into another', async () => {
     const { renderer, seen } = await mountProbe(
       spawnedRemoteInputs({ fetchedData: null, sessionConfig: null })
@@ -142,5 +209,36 @@ describe('useSessionConfigSync mode seeding', () => {
     );
 
     expect(seen.current).toBe('plan');
+  });
+
+  it('does not carry one cloud-agent session model or variant into another', async () => {
+    const { renderer, seen } = await mountProbe({
+      activeSessionType: 'cloud-agent',
+      fetchedData: { model: 'stored/model-a', variant: 'low' },
+      sessionConfig: { model: 'stored/model-a', variant: 'low' },
+      modelOptions: gatewayModels,
+      selectedModel: '',
+      selectedVariant: '',
+      sessionId: 'k1',
+    });
+    expect(seen.model).toBe('stored/model-a');
+    expect(seen.variant).toBe('low');
+
+    await updateProbe(
+      renderer,
+      {
+        activeSessionType: 'cloud-agent',
+        fetchedData: {},
+        sessionConfig: null,
+        modelOptions: gatewayModels,
+        selectedModel: '',
+        selectedVariant: '',
+        sessionId: 'k2',
+      },
+      seen
+    );
+
+    expect(seen.model).toBe('gateway/first');
+    expect(seen.variant).toBe('high');
   });
 });

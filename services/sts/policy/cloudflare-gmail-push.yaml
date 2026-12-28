@@ -1,9 +1,6 @@
-# The cloudflare-gmail-push Worker (services/gmail-push/wrangler.jsonc). Production uses STS for
-# its KiloClaw platform calls (src/platform-auth.ts pins the sender on `WORKER_ENV=production`),
-# so it mints scoped tokens over its `STS` SecretsBroker binding and reads no bundle secrets.
-# Local development keeps the legacy `KILOCLAW_PLATFORM_AUTH` sender switch and reads
-# INTERNAL_API_SECRET from its Secrets Store binding. A rollback that re-admits the shared key in
-# production must restore this grant first, because production reads every secret over STS.
+# The cloudflare-gmail-push Worker (services/gmail-push/wrangler.jsonc). All KiloClaw platform
+# calls mint scoped STS tokens over the `STS` SecretsBroker binding (src/platform-auth.ts) and
+# read no bundle secrets.
 workload: cloudflare-gmail-push
 environments:
   - production

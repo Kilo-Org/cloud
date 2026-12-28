@@ -69,6 +69,52 @@ describe('transfer grant requests', () => {
     requests.disconnected();
   });
 
+  it('releases pending capacity when a request settles', async () => {
+    const { sent, requests, requestId } = setup();
+    for (let index = 0; index < 4; index += 1) void requests.requestGrant().catch(() => undefined);
+    expect(await rejection(requests.requestGrant())).toContain(
+      'Too many transfer grant renewals are waiting'
+    );
+    const firstFrame = sent[0];
+    if (firstFrame?.type !== 'transfer.grant') throw new Error('expected transfer.grant');
+    requests.handle({
+      type: 'transfer.grant.result',
+      requestId: firstFrame.requestId,
+      ok: true,
+      grant: 'first',
+      expiresAt: 1,
+    });
+    const accepted = requests.requestGrant();
+    expect(sent.at(-1)).toMatchObject({ type: 'transfer.grant', requestId: requestId() });
+    requests.handle({
+      type: 'transfer.grant.result',
+      requestId: requestId(),
+      ok: true,
+      grant: 'second',
+      expiresAt: 2,
+    });
+    expect(await accepted).toEqual({ grant: 'second', expiresAt: 2 });
+    requests.disconnected();
+  });
+
+  it('releases pending capacity when sending a request throws', async () => {
+    let sent = 0;
+    const requests = createTransferGrantRequests({
+      send() {
+        sent += 1;
+        if (sent === 1) throw new Error('send failed');
+      },
+    });
+    expect(await rejection(requests.requestGrant())).toContain('send failed');
+    for (let index = 0; index < 3; index += 1) void requests.requestGrant().catch(() => undefined);
+    void requests.requestGrant().catch(() => undefined);
+    expect(sent).toBe(5);
+    expect(await rejection(requests.requestGrant())).toContain(
+      'Too many transfer grant renewals are waiting'
+    );
+    requests.disconnected();
+  });
+
   it('stops waiting when the caller aborts', async () => {
     const { requests } = setup();
     const abort = new AbortController();

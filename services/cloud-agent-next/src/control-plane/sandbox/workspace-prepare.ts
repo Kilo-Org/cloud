@@ -1,4 +1,6 @@
+import { withTimeout } from '@kilocode/worker-utils';
 import { networkSecretProviderError } from '@kilocode/worker-utils/network-secrets';
+import { workspaceAnchorSessionId } from '@kilocode/session-ingest-contracts';
 import type { EnvironmentRepositoryIdentity } from '@kilocode/cloud-agent-profile';
 import {
   readWorkspaceSnapshot,
@@ -8,6 +10,7 @@ import {
 } from './workspace-snapshot.js';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { type ProviderAdapter, ProviderCreationError } from '../../sandbox-control/provider.js';
+import { hasLegacyRsaNetworkSecrets } from '../../kms-envelope.js';
 import {
   deleteWorkspaceNetworkSecretGrants,
   replaceWorkspaceNetworkSecretGrants,
@@ -232,7 +235,7 @@ export function prepareRefusal(facts: {
   v1: boolean;
 }): Refusal | null {
   const { spec, workspace, allocation } = facts;
-  if (spec.sessionId !== `workspace_${workspace.workspaceId.slice('worktree_'.length)}`)
+  if (workspaceAnchorSessionId(workspace.workspaceId) !== spec.sessionId)
     return { fault: 'The preparation session does not match the workspace' };
   if (workspace.workspaceId !== spec.workspaceId)
     return { fault: 'The workspace spec names another workspace' };
@@ -365,11 +368,20 @@ export function prepareCredentialRefusal(facts: {
   credentials: SandboxPrepareCredentials | undefined;
   sessionId: string;
   now: number;
+  kmsBound?: boolean;
 }): Refusal | null {
   const credentials = facts.credentials;
   const secretError = networkSecretProviderError(facts.provider, credentials?.networkSecrets);
   if (secretError !== null)
     return { error: { code: 'invalid_network_secrets', message: secretError, retryable: false } };
+  if (facts.kmsBound && hasLegacyRsaNetworkSecrets(credentials?.networkSecrets))
+    return {
+      error: {
+        code: 'invalid_network_secrets',
+        message: 'Legacy RSA credential envelopes are not accepted for new workspace grants',
+        retryable: false,
+      },
+    };
   if (credentials !== undefined && credentials.sessionId !== facts.sessionId)
     return { fault: 'The preparation credential names another workspace identity' };
   // The bound applies to the network-secret grant alone: a Git token the caller sends is dropped.
@@ -455,6 +467,21 @@ export async function startWorkspacePrepare(
   if (spec.workspaceSnapshot !== undefined || spec.retainedAllocationId !== undefined)
     throw new Error('The preparation spec must not carry disk provenance');
   const workspace = requireLiveWorkspace(readWorkspaceSpec(db));
+  if (
+    workspace.spec.repositoryPolicy === 'isolated-read-only' &&
+    (Object.keys(spec.env ?? {}).length > 0 ||
+      Object.keys(credentials?.networkSecrets ?? {}).length > 0 ||
+      (spec.setupCommands?.length ?? 0) > 0 ||
+      (spec.startCommands?.length ?? 0) > 0)
+  ) {
+    return {
+      error: {
+        code: 'invalid_configuration',
+        message: 'Fresh repository workspaces cannot receive environment or setup overrides',
+        retryable: false,
+      },
+    };
+  }
   const allocation = await owners.allocation.read();
   if (owners.stop.factoryGrantDenied()) return { error: FACTORY_GRANT_DENIED };
   const refused = prepareRefusal({
@@ -473,6 +500,7 @@ export async function startWorkspacePrepare(
     credentials: supplied,
     sessionId: spec.sessionId,
     now: Date.now(),
+    kmsBound: Boolean(platform.env().KMS_GCP),
   });
   if (credentialRefused !== null) return answerRefusal(platform, workspace, credentialRefused);
   // A repository the sandbox can never be issued a credential for fails before compute starts.
@@ -647,6 +675,7 @@ async function workspacePrepareSpecWithProvenance(
   spec: SandboxPrepareSpec,
   workspaceId: string
 ): Promise<SandboxPrepareSpec> {
+  if (readWorkspaceSpec(db)?.spec.repositoryPolicy === 'isolated-read-only') return spec;
   const grants = owners.workspace.networkSecretGrants() ?? [];
   const env =
     grants.length === 0 ? spec.env : { ...(spec.env ?? {}), ...networkSecretEnvironment(grants) };
@@ -711,7 +740,8 @@ async function runSandboxPrepare(
       });
     }
   };
-  const socket = await waitForWrapperSocket(owners, input.deadlineAt);
+  const freshOnly = readWorkspaceSpec(db)?.spec.repositoryPolicy === 'isolated-read-only';
+  const socket = await waitForWrapperSocket(owners, input.deadlineAt, freshOnly);
   if (socket === null) {
     await fail('sandbox_start_timeout');
     return;
@@ -720,6 +750,10 @@ async function runSandboxPrepare(
   const allocationId = attachment?.allocationId;
   if (attachment === null || allocationId === undefined) {
     await fail('connection_changed');
+    return;
+  }
+  if (freshOnly && attachment.freshAllocation !== true) {
+    await fail('wrapper_fresh_allocation_unsupported');
     return;
   }
   // The clone credential is issued for the allocation the wrapper runs on, and only now: an
@@ -862,11 +896,14 @@ async function runSandboxPrepare(
 
 async function waitForWrapperSocket(
   owners: PrepareOwners,
-  deadlineAt: number
+  deadlineAt: number,
+  freshOnly: boolean
 ): Promise<WebSocket | null> {
   for (;;) {
-    const socket = owners.wrapper.bound(await owners.allocation.read());
-    if (socket !== null) return socket;
+    const allocation = await owners.allocation.read();
+    const socket = owners.wrapper.bound(allocation);
+    if (socket !== null && (!freshOnly || !owners.launch.launching(allocation.allocationId)))
+      return socket;
     if (Date.now() >= deadlineAt) return null;
     await new Promise(resolve => setTimeout(resolve, 250));
   }
@@ -1006,6 +1043,7 @@ export async function workspaceDiskCanRestore(
   owners: PrepareOwners,
   workspace: WorkspaceSpecRecord
 ): Promise<boolean> {
+  if (workspace.spec.repositoryPolicy === 'isolated-read-only') return false;
   // A started release owns the disk. Do not ask the provider: its answer can advance the teardown
   // outside the alarm's retry backoff. The retryable pending state is not "no disk": callers
   // translate `stopping`.
@@ -1021,12 +1059,29 @@ export async function workspaceDiskCanRestore(
   )
     return true;
   const disk = readWorkspaceSnapshotAllocation(db);
-  return (
-    disk?.owner.workspaceId === workspace.workspaceId &&
-    disk.owner.directory === workspace.spec.directory &&
-    retainedWorkspaceRestore(disk, disk.owner, stop?.retainedDisk?.allocationId) !== undefined &&
-    (await owners.provider
-      .adapter()
-      .retainedWorkspace?.available(stop?.retainedDisk?.providerRef)) === true
-  );
+  if (
+    disk?.owner.workspaceId !== workspace.workspaceId ||
+    disk.owner.directory !== workspace.spec.directory ||
+    retainedWorkspaceRestore(disk, disk.owner, stop?.retainedDisk?.allocationId) === undefined
+  )
+    return false;
+  const retained = owners.provider.adapter().retainedWorkspace;
+  if (retained === undefined) return false;
+  let timedOut = false;
+  try {
+    const available = await withTimeout(
+      retained.available(stop?.retainedDisk?.providerRef),
+      platform.timers().providerStopAttemptMs,
+      'Retained workspace availability check timed out',
+      () => {
+        timedOut = true;
+      }
+    );
+    return available === true;
+  } catch (error) {
+    // An inconclusive provider disk check is a retryable disk state, not a
+    // fresh-disk answer that would overwrite the retained disk.
+    if (timedOut) throw new ProviderCreationError('stopping');
+    throw error;
+  }
 }

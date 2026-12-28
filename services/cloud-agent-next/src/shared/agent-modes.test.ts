@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { AgentModes } from '../agent-modes';
 import {
-  AgentModes,
+  allowsRepositoryAgentMode,
   isMappedAgentMode,
   needsRegisteredAgents,
   normalizeAgentMode,
@@ -62,5 +63,26 @@ describe('resolveRuntimeAgent', () => {
   ])('selects %s as %s regardless of the catalog', (mode, runtimeAgent) => {
     expect(resolveRuntimeAgent(mode, new Set(['code', 'plan', 'architect']))).toBe(runtimeAgent);
     expect(resolveRuntimeAgent(mode, new Set())).toBe(runtimeAgent);
+  });
+});
+
+describe('allowsRepositoryAgentMode', () => {
+  it.each(['webhook', 'scheduled'])(
+    'allows a matching Worker-owned %s origin',
+    createdOnPlatform => {
+      expect(
+        allowsRepositoryAgentMode({ createdOnPlatform, billingOrigin: createdOnPlatform })
+      ).toBe(true);
+    }
+  );
+
+  it.each([
+    { createdOnPlatform: 'webhook', billingOrigin: 'cloud-agent' },
+    { createdOnPlatform: 'scheduled', billingOrigin: 'cloud-agent' },
+    { createdOnPlatform: 'webhook', billingOrigin: undefined },
+    { createdOnPlatform: 'cloud-agent-web', billingOrigin: 'cloud-agent-web' },
+    { createdOnPlatform: undefined, billingOrigin: undefined },
+  ])('does not allow %j', identity => {
+    expect(allowsRepositoryAgentMode(identity)).toBe(false);
   });
 });

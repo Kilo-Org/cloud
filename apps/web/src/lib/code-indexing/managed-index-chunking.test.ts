@@ -1,4 +1,4 @@
-import { streamChunks, type ChunkMetadata } from '../managed-index-chunking';
+import { streamChunks, streamIndexedChunks, type ChunkMetadata } from '../managed-index-chunking';
 
 function createStreamFromString(content: string): ReadableStream<string> {
   return new ReadableStream({
@@ -20,6 +20,26 @@ async function collectChunks(
   }
   return chunks;
 }
+
+describe('streamIndexedChunks', () => {
+  it('counts the uploaded bytes, not the decoded characters', async () => {
+    // 400,000 characters, 1.2 MB of UTF-8.
+    const read = async () => {
+      const file = new Blob(['漢'.repeat(400_000)]);
+      for await (const _chunk of streamIndexedChunks(file.stream(), {
+        filePath: 'test.txt',
+        organizationId: 'org-123',
+        projectId: 'proj-456',
+        gitBranch: 'main',
+        isBaseBranch: true,
+      })) {
+        // Drain the stream.
+      }
+    };
+
+    await expect(read()).rejects.toThrow('File size exceeds maximum allowed size of 1MB');
+  });
+});
 
 describe('streamChunks', () => {
   const baseMetadata: ChunkMetadata = {

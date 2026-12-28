@@ -5,13 +5,23 @@ import {
   consumeSignInCode,
   commitSignInCode,
   deleteSignInCode,
+  findEmailCodeChallengePurpose,
   getMagicLinkUrl,
   releaseSignInCode,
   reserveSignInCode,
+  SIGN_IN_CODE_EXPIRY_MINUTES,
+  SIGN_IN_CODE_MAX_ATTEMPTS,
   verifyAndConsumeMagicLinkToken,
 } from './magic-link-tokens';
+import {
+  EMAIL_CODE_POLICY_DEFAULTS,
+  EMAIL_CODE_PURPOSES,
+  MAGIC_LINK_TOKEN_PURPOSES,
+  NORMALIZED_EMAIL_CODE_PURPOSES,
+} from './email-code-policy';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { sql, eq, and, isNull } from 'drizzle-orm';
 import { kilocode_users, magic_link_tokens } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -40,6 +50,39 @@ async function verifyAndConsumeSignInCode(
 }
 
 describe('Magic Link Tokens', () => {
+  it('derives shared purpose labels and policy thresholds from one canonical source', () => {
+    expect(MAGIC_LINK_TOKEN_PURPOSES).toEqual([
+      'magic_link',
+      'sign_in_code',
+      'data_export_download',
+      'sign_in_method_change',
+      'passkey_enrollment',
+      'account_deletion',
+      'account_link',
+      'passkey_management',
+    ]);
+    expect(EMAIL_CODE_PURPOSES).toEqual([
+      'sign_in_code',
+      'account_deletion',
+      'account_link',
+      'passkey_management',
+    ]);
+    expect(NORMALIZED_EMAIL_CODE_PURPOSES).toEqual([
+      'sign_in_method_change',
+      'data_export_download',
+    ]);
+    expect(SIGN_IN_CODE_EXPIRY_MINUTES).toBe(EMAIL_CODE_POLICY_DEFAULTS.expiryMinutes);
+    expect(SIGN_IN_CODE_MAX_ATTEMPTS).toBe(EMAIL_CODE_POLICY_DEFAULTS.maxFailedAttempts);
+    expect(EMAIL_CODE_POLICY_DEFAULTS).toEqual({
+      expiryMinutes: 10,
+      maxFailedAttempts: 5,
+      lockoutMinutes: 15,
+      resendCooldownSeconds: 60,
+      maxSendsPerHour: 5,
+      reservationMinutes: 2,
+    });
+  });
+
   const testEmail = 'test@example.com';
 
   beforeEach(async () => {
@@ -253,6 +296,7 @@ describe('Magic Link Tokens', () => {
         const created = await createMagicLinkToken(testEmail);
         const verified = await verifyAndConsumeMagicLinkToken(created.plaintext_token);
         expect(verified?.webSessionPepperAtConsume).toBe('pepper-at-consume');
+        expect(verified?.accountLockedAtConsume).toBe(true);
 
         // A later rotation (an account recovery) does not change the capture:
         // the issuer compares it against the current pepper and refuses.
@@ -266,10 +310,26 @@ describe('Magic Link Tokens', () => {
       }
     });
 
+    it('distinguishes a locked existing account with a null pepper from an absent account', async () => {
+      const user = await insertTestUser({
+        google_user_email: testEmail,
+        web_session_pepper: null,
+      });
+      try {
+        const created = await createMagicLinkToken(testEmail);
+        const verified = await verifyAndConsumeMagicLinkToken(created.plaintext_token);
+        expect(verified?.webSessionPepperAtConsume).toBeNull();
+        expect(verified?.accountLockedAtConsume).toBe(true);
+      } finally {
+        await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+      }
+    });
+
     it('captures null when no account row exists for the mailbox', async () => {
       const created = await createMagicLinkToken(testEmail);
       const verified = await verifyAndConsumeMagicLinkToken(created.plaintext_token);
       expect(verified?.webSessionPepperAtConsume).toBeNull();
+      expect(verified?.accountLockedAtConsume).toBe(false);
     });
 
     it('should not verify expired tokens', async () => {
@@ -419,6 +479,34 @@ describe('Magic Link Tokens', () => {
       ]);
       expect(results.toSorted()).toEqual(['invalid', 'ok']);
     });
+
+    it('uses a caller-provided challenge ID and participates in the caller transaction', async () => {
+      const challengeId = '00000000-0000-4000-8000-000000000001';
+      const { code, challengeId: returnedChallengeId } = await createSignInCode(testEmail, {
+        challengeId,
+      });
+
+      expect(returnedChallengeId).toBe(challengeId);
+      const row = await rowFor(testEmail);
+      expect(row?.challenge_id).toBe(challengeId);
+      expect(await verifyAndConsumeSignInCode(testEmail, code, challengeId)).toBe('ok');
+    });
+
+    it('rolls back issued rows when the caller transaction fails', async () => {
+      const challengeId = '00000000-0000-4000-8000-000000000002';
+      await expect(
+        db.transaction(async tx => {
+          await createSignInCode(testEmail, { tx, challengeId });
+          throw new Error('caller rolled back');
+        })
+      ).rejects.toThrow('caller rolled back');
+
+      const rows = await db
+        .select()
+        .from(magic_link_tokens)
+        .where(eq(magic_link_tokens.email, testEmail));
+      expect(rows).toEqual([]);
+    });
   });
 
   describe('verifyAndConsumeSignInCode', () => {
@@ -564,7 +652,9 @@ describe('Magic Link Tokens', () => {
       // sets a 10-minute expiry. created_at is backdated too, to satisfy the
       // check_expires_at_future constraint (expires_at > created_at).
       const code = '123456';
-      const token_hash = createHash('sha256').update(`${testEmail}:${code}`).digest('hex');
+      const token_hash = createHmac('sha256', await readNextAuthSecret())
+        .update(`${testEmail}:${code}`)
+        .digest('hex');
       await db.insert(magic_link_tokens).values({
         token_hash,
         email: testEmail,
@@ -1125,6 +1215,74 @@ describe('Magic Link Tokens', () => {
 
       expect(await verifyAndConsumeSignInCode(testEmail, code, challengeId)).toBe('invalid');
       expect(await verifyAndConsumeMagicLinkToken(magicLink.plaintext_token)).not.toBeNull();
+    });
+  });
+
+  describe('purpose isolation', () => {
+    it('rejects cross-purpose redemption and keeps live codes isolated per purpose', async () => {
+      const signIn = await createSignInCode(testEmail, { purpose: 'sign_in_code' });
+      const deletion = await createSignInCode(testEmail, { purpose: 'account_deletion' });
+      const link = await createSignInCode(testEmail, { purpose: 'account_link' });
+      const passkey = await createSignInCode(testEmail, { purpose: 'passkey_management' });
+
+      // Cross-purpose attempts must all fail.
+      expect(
+        await reserveSignInCode(testEmail, deletion.code, deletion.challengeId, 'sign_in_code')
+      ).toBe('invalid');
+      expect(await reserveSignInCode(testEmail, link.code, link.challengeId, 'sign_in_code')).toBe(
+        'invalid'
+      );
+      expect(
+        await reserveSignInCode(testEmail, passkey.code, passkey.challengeId, 'sign_in_code')
+      ).toBe('invalid');
+      expect(
+        await reserveSignInCode(testEmail, signIn.code, signIn.challengeId, 'account_deletion')
+      ).toBe('invalid');
+      expect(
+        await reserveSignInCode(testEmail, signIn.code, signIn.challengeId, 'account_link')
+      ).toBe('invalid');
+      expect(
+        await reserveSignInCode(testEmail, signIn.code, signIn.challengeId, 'passkey_management')
+      ).toBe('invalid');
+
+      // Each code remains usable strictly under its own purpose.
+      expect(
+        await findEmailCodeChallengePurpose(testEmail, passkey.challengeId, [
+          'passkey_management',
+          'sign_in_code',
+        ])
+      ).toBe('passkey_management');
+      expect(
+        await findEmailCodeChallengePurpose(testEmail, deletion.challengeId, [
+          'passkey_management',
+          'sign_in_code',
+        ])
+      ).toBeNull();
+
+      expect(
+        await reserveSignInCode(testEmail, deletion.code, deletion.challengeId, 'account_deletion')
+      ).toBe('ok');
+      expect(
+        await commitSignInCode(testEmail, deletion.code, deletion.challengeId, 'account_deletion')
+      ).toBe(true);
+      expect(await reserveSignInCode(testEmail, link.code, link.challengeId, 'account_link')).toBe(
+        'ok'
+      );
+      expect(await commitSignInCode(testEmail, link.code, link.challengeId, 'account_link')).toBe(
+        true
+      );
+      expect(
+        await reserveSignInCode(testEmail, passkey.code, passkey.challengeId, 'passkey_management')
+      ).toBe('ok');
+      expect(
+        await commitSignInCode(testEmail, passkey.code, passkey.challengeId, 'passkey_management')
+      ).toBe(true);
+      expect(
+        await reserveSignInCode(testEmail, signIn.code, signIn.challengeId, 'sign_in_code')
+      ).toBe('ok');
+      expect(
+        await commitSignInCode(testEmail, signIn.code, signIn.challengeId, 'sign_in_code')
+      ).toBe(true);
     });
   });
 });

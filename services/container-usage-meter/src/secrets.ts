@@ -2,7 +2,9 @@ import {
   SecretUnavailableError,
   brokerProofFromEnv,
   readLegacyBinding,
+  requireWorkerEnvironment,
   secretsSource as sharedSecretsSource,
+  WORKER_ENV_ERROR_MESSAGE,
   type BrokerProofEnv,
   type LegacySecretValue,
 } from '@kilocode/secrets-client';
@@ -24,11 +26,7 @@ export type SecretsSource = 'secrets-store' | 'sts';
 export function containerUsageMeterBrokerProof(
   env: Pick<ContainerUsageMeterSecretsEnv, 'STS_BROKER_CALLER_HMAC_KEY' | 'WORKER_ENV'>
 ) {
-  return brokerProofFromEnv(
-    env,
-    'container-usage-meter',
-    env.WORKER_ENV === 'development' ? 'development' : 'production'
-  );
+  return brokerProofFromEnv(env, 'container-usage-meter', requireWorkerEnvironment(env.WORKER_ENV));
 }
 
 /** The source `WORKER_ENV` fixes, or `undefined` for an environment this Worker does not run in. */
@@ -48,7 +46,7 @@ export async function readContainerUsageMeterSecret(
 ): Promise<string> {
   const source = secretsSource(env);
   if (source === undefined) {
-    throw new Error('WORKER_ENV must be either "production" or "development"');
+    throw new Error(WORKER_ENV_ERROR_MESSAGE);
   }
   if (source === 'sts') {
     throw new SecretUnavailableError('not_granted', { secretName: 'INTERNAL_API_SECRET' });

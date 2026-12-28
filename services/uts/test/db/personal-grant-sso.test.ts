@@ -2,9 +2,12 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { UTS_GRANT_TYPES, utsScopeEntry } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { identityStoreAccount } from '../../src/account/store';
 import { identityStoreAttestations } from '../../src/attest/store';
 import { IdentityStore } from '../../src/db/client';
 import { personalGrantRefOf } from '../../src/grants/personal-sso';
+import { lookupPatHash } from '../../src/pat/lookup';
+import { lookupPat } from '../../src/db/lookups';
 import {
   type DeviceContext,
   type ExchangeCodeInput,
@@ -84,21 +87,6 @@ function ssoDomain() {
       workosOrganizationId: `workos_${randomUUID()}`,
     });
   return { orgId, domain, proof };
-}
-
-/** A store whose first binding pre-read misses an approval that commits before the transaction. */
-function stalePreReadStore(real: IdentityStore): IdentityStore {
-  let preRead = true;
-  return new Proxy(real, {
-    get(target, property) {
-      if (property === 'drizzle' && preRead) {
-        preRead = false;
-        return async () => null;
-      }
-      const value = Reflect.get(target, property, target);
-      return typeof value === 'function' ? value.bind(target) : value;
-    },
-  });
 }
 
 type BrowserProof = { workosConnectionId: string; workosOrganizationId: string | null };
@@ -748,22 +736,66 @@ describe('personal code exchange domain SSO', () => {
     });
   });
 
-  it('does not stamp provenance that the live connection does not verify', async () => {
+  it('refuses to issue a personal code when the live connection does not verify the session proof', async () => {
     const { domain, proof } = ssoDomain();
     const accountId = await insertAccountWithEmail(`employee@${domain}`);
     const session = await browserSession(accountId, {
       ...proof,
       workosOrganizationId: `workos_${randomUUID()}`,
     });
-    const fixture = await issuePersonalCode(observeGrants, accountId, session);
+    const codeHash = sha256(token());
+    const challenge = sha256(token()).toString('base64url');
+    const outcome = await observeGrants.issueCode({
+      environment,
+      codeHash,
+      client: { kind: 'first_party', clientId: 'kilo-cli', dpopJkt: randomBytes(32) },
+      accountId,
+      browserSessionId: session.id,
+      redirectUri: 'http://127.0.0.1:4100/callback',
+      audiences: ['gateway'],
+      scopes: ['gateway:models.read'],
+      orgId: null,
+      codeChallenge: challenge,
+      authTime: session.authTime,
+      amr: session.amr,
+    });
+    expect(outcome).toEqual({ outcome: 'access_denied' });
     const stored = await owner.query(
       'SELECT selected_sso_connection FROM uts.authorization_codes WHERE code_hash = $1',
-      [fixture.exchange.codeHash]
+      [codeHash]
     );
-    expect(stored.rows).toEqual([{ selected_sso_connection: null }]);
-    expect(await enforceGrants.exchangeCode(fixture.exchange)).toMatchObject({
-      outcome: 'invalid_grant',
+    expect(stored.rows).toEqual([]);
+  });
+
+  it('refuses to issue a personal code when the SSO session has a connection but no organization', async () => {
+    const { domain, proof } = ssoDomain();
+    const accountId = await insertAccountWithEmail(`employee@${domain}`);
+    const session = await browserSession(accountId, {
+      workosConnectionId: proof.workosConnectionId,
+      workosOrganizationId: null,
     });
+    const codeHash = sha256(token());
+    const challenge = sha256(token()).toString('base64url');
+    const outcome = await observeGrants.issueCode({
+      environment,
+      codeHash,
+      client: { kind: 'first_party', clientId: 'kilo-cli', dpopJkt: randomBytes(32) },
+      accountId,
+      browserSessionId: session.id,
+      redirectUri: 'http://127.0.0.1:4100/callback',
+      audiences: ['gateway'],
+      scopes: ['gateway:models.read'],
+      orgId: null,
+      codeChallenge: challenge,
+      authTime: session.authTime,
+      amr: session.amr,
+    });
+    expect(outcome).toEqual({ outcome: 'access_denied' });
+    const stored = await owner.query(
+      'SELECT selected_sso_connection FROM uts.authorization_codes WHERE code_hash = $1',
+      [codeHash]
+    );
+    expect(stored.rows).toEqual([]);
   });
 });
 
@@ -891,20 +923,91 @@ describe('personal device-code exchange domain SSO', () => {
     expect(codeRows.rows).toEqual([{ status: 'approved' }]);
   });
 
-  it('re-reads the binding for a personal device code approved after pre-read', async () => {
+  it('reads the binding for a personal device code approved without a pre-read', async () => {
     const accountId = await insertAccountWithEmail(`user-${randomUUID()}@plain.example`);
     const { code } = await approvedPersonalDeviceCode(
       enforceSignIn,
       await browserSession(accountId)
     );
-    const racing = identityStoreSignIn(
-      stalePreReadStore(new IdentityStore(app)),
-      authorityFixture.sso,
-      { freshOrgs: authorityFixture.orgs, personalDomainSsoMode: 'enforce' }
-    );
+    const racing = identityStoreSignIn(new IdentityStore(app), authorityFixture.sso, {
+      freshOrgs: authorityFixture.orgs,
+      personalDomainSsoMode: 'enforce',
+    });
     const grantId = randomUUID();
     expect(await racing.exchangeDeviceCode(deviceExchangeInput(code, grantId))).toMatchObject({
       outcome: 'issued',
     });
+  });
+
+  it('stamps SSO provenance on personal PATs created from an SSO browser session and passes enforce lookup under uts_app', async () => {
+    const { domain, proof } = ssoDomain();
+    const accountId = await insertAccountWithEmail(`pat-sso@${domain}`);
+    const session = await browserSession(accountId, proof);
+    await owner.query(
+      `UPDATE uts.browser_sessions
+       SET handle_hash = $2, handle_issued_at = now(), handle_auth_time = now(),
+           handle_amr = ARRAY['sso']::uts.auth_method[], proven_auth_time = now()
+       WHERE id = $1`,
+      [session.id, sha256(token())]
+    );
+    const patClient = await db.connect('uts_pat_a');
+    try {
+      const accountStore = identityStoreAccount(
+        new IdentityStore(app),
+        authorityFixture.ports,
+        undefined,
+        { personalDomainSsoMode: 'enforce' }
+      );
+      const rawHash = sha256(token());
+      const created = await accountStore.createPat({
+        environment,
+        accountId,
+        grantId: session.id,
+        kid: 'test-kid',
+        orgId: null,
+        name: 'SSO Personal PAT',
+        tokenHash: rawHash,
+        lastFour: 'Ab12',
+        scope: 'gateway:models.read',
+        lifetimeDays: 30,
+      });
+      expect(created.outcome).toBe('created');
+      if (created.outcome === 'created') {
+        expect(created.ssoOrg).toBe(proof.workosOrganizationId);
+      }
+
+      const patDb = new IdentityStore(patClient);
+      const lookup = await lookupPatHash(
+        rawHash.toString('hex'),
+        async hash => {
+          const row = await lookupPat(patDb, hash);
+          if (row === null) return null;
+          return {
+            patId: row.pat_id,
+            accountId: row.account_id,
+            audience: row.audience,
+            scope: row.scope,
+            scopes: row.scopes,
+            orgId: row.org_id,
+            ssoOrg: row.sso_organization_id,
+            ssoConnectionId: row.sso_connection_id,
+            primaryEmail: row.primary_email,
+            expiresAt: row.expires_at,
+          };
+        },
+        10,
+        undefined,
+        Date.now(),
+        undefined,
+        authorityFixture.sso,
+        {
+          personalDomainSsoMode: 'enforce',
+          primaryEmailLookup: async () => `pat-sso@${domain}`,
+        }
+      );
+      expect(lookup.status).toBe('found');
+    } finally {
+      await patClient.end();
+    }
   });
 });

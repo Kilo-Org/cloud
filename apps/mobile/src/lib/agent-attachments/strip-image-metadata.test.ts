@@ -218,7 +218,7 @@ describe('stripImageMetadata', () => {
     expect(manipulator.captureException).not.toHaveBeenCalled();
   });
 
-  it('reports the caught cause and names the encoder failure in the fingerprint', async () => {
+  it('reports the failure identity and names the encoder failure in the fingerprint', async () => {
     const firstError = new Error('webp encode failed');
     const retryError = new Error('jpeg retry failed');
     const first = makeImage('file:///cache/unused.webp');
@@ -234,7 +234,7 @@ describe('stripImageMetadata', () => {
     const [reported] = manipulator.captureException.mock.calls[0] as [Error, CaptureOptions];
     expect(reported).toBeInstanceOf(Error);
     expect(reported.message).toBe('Attachment image metadata strip failed');
-    expect(reported.cause).toBe(retryError);
+    expect(reported.cause).toMatchObject({ name: 'Error', message: 'Error' });
     expect(captureOptions(0).extra).toEqual({ inputExtension: 'webp' });
     expect(captureOptions(0).fingerprint).toEqual([
       'agent-attachments-strip-image-metadata',
@@ -255,7 +255,7 @@ describe('stripImageMetadata', () => {
     expect(image.release).toHaveBeenCalledOnce();
     expect(result).toEqual({ ok: false });
     const [reported] = manipulator.captureException.mock.calls[0] as [Error];
-    expect(reported.cause).toMatchObject({ message: 'jpeg encode failed' });
+    expect(reported.cause).toBeInstanceOf(Error);
   });
 
   it('reports a load failure and releases nothing when the render cannot load the image', async () => {
@@ -278,6 +278,12 @@ describe('stripImageMetadata', () => {
       'ERR_IMAGE_MANIPULATOR_IMAGE_LOADING_FAILED',
     ]);
     expect(captureOptions(0).fingerprint.join(' ')).not.toContain('file://');
+    // The cause chain is serialized with the event, so it must not name the
+    // picked file either.
+    const [reported] = manipulator.captureException.mock.calls[0] as [Error];
+    const cause = reported.cause as Error;
+    expect(cause.message).toBe('Error (ERR_IMAGE_MANIPULATOR_IMAGE_LOADING_FAILED)');
+    expect(cause.stack).not.toContain('file:///cache/original.heic');
   });
 
   it('keeps two encoder error codes for one extension in separate issues without a file URI', async () => {

@@ -27,8 +27,11 @@ vi.mock('./workspace-spec.js', async importOriginal => ({
 }));
 vi.mock('./sandbox-processes.js', async importOriginal => ({
   ...(await importOriginal<typeof SandboxProcessesModule>()),
-  abandonSandboxProcesses: vi.fn(),
+  abandonSandboxProcesses: vi.fn(() => []),
+  countLiveSandboxProcesses: () => 0,
+  hasLiveSandboxProcesses: () => false,
   liveSandboxProcesses: () => [],
+  liveSandboxProcessPidsForAllocation: () => [],
 }));
 vi.mock('./workspace-snapshot.js', async importOriginal => ({
   ...(await importOriginal<typeof WorkspaceSnapshotModule>()),
@@ -331,16 +334,21 @@ describe('forceWorkspaceLeaseStop', () => {
     const setLease = vi.fn((stop: LeaseStop | null) => {
       leaseStop = stop ?? undefined;
     });
-    const dispatch = vi.fn(async () => options.state ?? disconnected);
+    const dispatch = vi.fn(async (_event: unknown, commit?: () => void) => {
+      commit?.();
+      return options.state ?? disconnected;
+    });
     const owners = {
       stop: {
         lease: vi.fn(() => leaseStop),
         setLease,
-        bumpEpoch: vi.fn(async (at: number) => ({ epoch: 1, at })),
+        setReconnectRetry: vi.fn(),
+        bumpEpochSync: vi.fn((at: number) => ({ epoch: 1, at })),
         join: vi.fn(() => Promise.resolve(false)),
       },
       allocation: { read: vi.fn(async () => options.state ?? disconnected) },
       snapshots: { abortCapture: vi.fn() },
+      processes: { settleProcesses: vi.fn() },
     };
     return {
       owners,
@@ -357,12 +365,15 @@ describe('forceWorkspaceLeaseStop', () => {
       forceWorkspaceLeaseStop(h.platform as never, {} as never, h.owners as never, disconnected)
     ).resolves.toEqual(disconnected);
     expect(h.owners.snapshots.abortCapture).toHaveBeenCalled();
-    expect(h.owners.stop.bumpEpoch).toHaveBeenCalled();
-    expect(h.dispatch).toHaveBeenCalledWith({
-      type: 'stop-requested',
-      at: expect.any(Number),
-      reason: 'sandbox_stopped',
-    });
+    expect(h.owners.stop.bumpEpochSync).toHaveBeenCalled();
+    expect(h.dispatch).toHaveBeenCalledWith(
+      {
+        type: 'stop-requested',
+        at: expect.any(Number),
+        reason: 'sandbox_stopped',
+      },
+      expect.any(Function)
+    );
   });
 
   it('waits until the forced-stop deadline passes', async () => {
@@ -515,7 +526,10 @@ describe('startWorkspaceStop reconnect verification', () => {
       lastFrameAt: NOW - RECONNECT_MS,
     };
     const abortCapture = vi.fn();
-    const dispatch = vi.fn(async () => state);
+    const dispatch = vi.fn(async (_event: unknown, commit?: () => void) => {
+      commit?.();
+      return state;
+    });
     const reschedule = vi.fn(async () => {});
     const reconnectMs = options.reconnectMs ?? RECONNECT_MS;
     const verify = options.verify ?? (async () => false);
@@ -543,6 +557,7 @@ describe('startWorkspaceStop reconnect verification', () => {
       },
       snapshots: { abortCapture },
       workspace: { idleTimeoutMs: () => options.idleTimeoutMs ?? 600_000 },
+      processes: { settleProcesses: vi.fn() },
     };
     const platform = {
       sandboxId: 'sbx-test',
@@ -706,11 +721,14 @@ describe('startWorkspaceStop reconnect verification', () => {
       ).resolves.toBe(false);
       expect(h.stop.reconnectRetry(h.state)).toBeUndefined();
       expect(h.abortCapture).toHaveBeenCalled();
-      expect(h.dispatch).toHaveBeenCalledWith({
-        type: 'stop-requested',
-        at: NOW,
-        reason: 'sandbox_stopped',
-      });
+      expect(h.dispatch).toHaveBeenCalledWith(
+        {
+          type: 'stop-requested',
+          at: NOW,
+          reason: 'sandbox_stopped',
+        },
+        expect.any(Function)
+      );
       await expect(h.storage.get('control_plane_workspace_stop')).resolves.toEqual({
         epoch: 1,
         at: NOW,
@@ -745,6 +763,40 @@ describe('startWorkspaceStop reconnect verification', () => {
         })
       ).resolves.toBe(false);
       expect(h.dispatch).toHaveBeenCalledTimes(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('clears the stop flight when enqueue rejects before the queued task runs', async () => {
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+    try {
+      const h = harness();
+      h.platform.enqueue
+        .mockImplementationOnce(async (task: () => Promise<unknown> | unknown) => await task())
+        .mockRejectedValueOnce(new Error('queue unavailable'));
+      await expect(
+        startWorkspaceStop(h.platform as never, {} as never, h.owners as never, {
+          kind: 'reconnect',
+          expired: h.state,
+        })
+      ).rejects.toThrow('queue unavailable');
+      expect(h.stop.inFlight()).toBe(false);
+      await expect(
+        startWorkspaceStop(h.platform as never, {} as never, h.owners as never, {
+          kind: 'reconnect',
+          expired: h.state,
+        })
+      ).resolves.toBe(false);
+      expect(h.platform.enqueue).toHaveBeenCalledTimes(4);
+      expect(h.stop.reconnectRetry(h.state)).toEqual({
+        allocationId: 'alloc-1',
+        providerRef: 'i-1',
+        connectionId: 'conn-1',
+        lastFrameAt: h.state.lastFrameAt,
+        retries: 1,
+        nextAt: NOW + RECONNECT_MS,
+      });
     } finally {
       nowSpy.mockRestore();
     }

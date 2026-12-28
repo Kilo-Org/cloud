@@ -1,22 +1,17 @@
 import {
-  AuditEventSchema,
   INTERNAL_READ_PROXY_PATHS as PATHS,
   InternalReadProxyPylonResultSchema,
   STS_INTERNAL_READ_PROXY_PYLON_READ,
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
   type BundleResult,
 } from '@kilocode/sts-contracts';
-import {
-  createExecutionContext,
-  env,
-  runInDurableObject,
-  waitOnExecutionContext,
-} from 'cloudflare:test';
+import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { describe, expect, it, vi, type Mock } from 'vitest';
 import type { AuthDeps } from '../../src/auth';
-import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
+import { readConfig, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
 import { htmlToText, projectPylonHtml, scrubPylonText } from '../../src/pylon/project';
+import { queryAuditEvents } from './audit-events';
 import { fakeAuthDeps } from './fake-auth';
 
 const CONFIG = readConfig(env);
@@ -143,29 +138,6 @@ async function setup(
   };
 }
 
-async function queryAudit(tokenId: string) {
-  const events = [];
-  const sources = [
-    tokenLedgerStub(env, CONFIG, 'pylon'),
-    ...([0, 1, 2, 3] as const).map(shard => auditShardStub(env, CONFIG, shard)),
-  ];
-  for (const source of sources) {
-    const rows = await runInDurableObject(source, (_instance, state) =>
-      state.storage.sql
-        .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
-        .toArray()
-    );
-    for (const row of rows) {
-      const event = AuditEventSchema.parse(JSON.parse(row.event));
-      if (event.data.attributes.tokenId === tokenId && event.type.includes('.query.')) {
-        events.push(event);
-      }
-    }
-  }
-  events.sort((a, b) => a.time.localeCompare(b.time));
-  return events;
-}
-
 function upstreamUrl(fetchUpstream: Mock<typeof fetch>, call = 0): URL {
   const input = fetchUpstream.mock.calls[call]?.[0];
   return new URL(
@@ -244,10 +216,40 @@ describe('Pylon HTML-to-text projection', () => {
 
   it('skips quoted `>` in attributes and drops comments', () => {
     expect(htmlToText('<div title="a > Secret">hello</div>')).toBe('hello');
+    expect(htmlToText('<div title = "a > b">ok</div>')).toBe('ok');
     expect(htmlToText("<span data-x='1 > 2'>ok</span>")).toBe('ok');
     expect(htmlToText('<!-- a > b Secret -->visible')).toBe('visible');
     expect(htmlToText('shown <!-- unclosed Secret')).toBe('shown');
     expect(htmlToText('<b>bold</b> < 3')).toBe('bold < 3');
+  });
+
+  it('keeps bare quotes in tags literal and closes declarations at the first `>`', () => {
+    expect(htmlToText("<img alt=Jane's>hello")).toBe('hello');
+    expect(htmlToText('<img alt=1"2>hello')).toBe('hello');
+    expect(htmlToText("<span 'data-x=1>hello")).toBe('hello');
+    expect(htmlToText('<a data-x="1" "title=2>hello')).toBe('hello');
+    expect(htmlToText('<!DOCTYPE html "a>kept')).toBe('kept');
+    expect(htmlToText('<!DOCTYPE html "a>b>kept')).toBe('b>kept');
+    expect(htmlToText('<![CDATA["unterminated>kept')).toBe('kept');
+    expect(htmlToText('<?php "unterminated>kept')).toBe('kept');
+    expect(htmlToText('</3 "unterminated>kept')).toBe('kept');
+  });
+
+  it('fails closed on unclosed tags and unclosed quoted attribute values', () => {
+    expect(htmlToText('before <span class=x')).toBe('before');
+    expect(htmlToText('before <img alt=Jane')).toBe('before');
+    expect(htmlToText('before <span title="Secret > still open')).toBe('before');
+    expect(htmlToText("before <span title='Secret > still open")).toBe('before');
+  });
+
+  it('strips tags with bare quotes and scrubs PII once the tag closes', () => {
+    expect(projectPylonHtml("<span title=Jane's>jane@customer.example.com</span>", 3_000)).toBe(
+      '[email]'
+    );
+    expect(projectPylonHtml('<b data-x=1"2>card 4111111111111111</b>', 3_000)).toBe('card [card]');
+    expect(projectPylonHtml('before <span title="Secret >jane@customer.example.com', 3_000)).toBe(
+      'before'
+    );
   });
 
   it('separates table cells so labels never glue to card numbers or IBANs', () => {
@@ -271,6 +273,225 @@ describe('Pylon HTML-to-text projection', () => {
     expect(text).toBe('[email]');
   });
 
+  it('keeps boundary tokens complete before truncating to the projection cap', () => {
+    const max = 300;
+    // Leave room for the scrubbed placeholder so redaction is actually observable in the prefix.
+    const prefix = 'z'.repeat(max - 60);
+    const tokens: { value: string; forbidden: string; placeholder?: string }[] = [
+      { value: 'jane.doe@customer.example.com', forbidden: 'jane.doe' },
+      { value: '4242 4242 4242 4242', forbidden: '4242' },
+      { value: 'DE89 3704 0044 0532 0130 00', forbidden: 'DE89' },
+      {
+        value: `api_key=${'a'.repeat(10)}.${'b'.repeat(10)}.${'c'.repeat(10)}`,
+        forbidden: 'a'.repeat(10),
+        placeholder: '[redacted-header]=[secret]',
+      },
+    ];
+    for (const token of tokens) {
+      const out = projectPylonHtml(`${prefix} ${token.value} ${'tail '.repeat(400)}`, max);
+      expect(out.length).toBeLessThanOrEqual(max);
+      expect(out).not.toContain(token.forbidden);
+      if (token.placeholder !== undefined) {
+        expect(out).toContain(token.placeholder);
+      }
+    }
+  });
+
+  it('skips heavy leading style, comment, and format-character prefixes without truncating visible text', () => {
+    const visible = 'Visible support reply stays intact';
+    const html = [
+      '<style>' + 'body{color:red}'.repeat(5_000) + '</style>',
+      '<!--' + 'hidden '.repeat(4_000) + '-->',
+      '&#8203;'.repeat(2_000),
+      '\u2060'.repeat(2_000),
+      `<p>${visible}</p>`,
+      '<p>' + 'tail '.repeat(12_000) + '</p>',
+    ].join('');
+    expect(projectPylonHtml(html, visible.length)).toBe(visible);
+    expect(projectPylonHtml(`<SCRIPT>alert(1)</SCRIPT>${visible}`, 100)).toBe(visible);
+  });
+
+  it('fills the projection after large redacted prefixes shrink below the cap', () => {
+    const secret = `api_key=${'A'.repeat(5_000)}`;
+    const visible = Array.from({ length: 120 }, (_, index) => `visible${index}`).join(' ');
+    const input = `${secret}\n${visible}`;
+    const expected = scrubPylonText(input).slice(0, 300);
+    let work: { scannedHtmlChars: number; scrubbedChars: number } | undefined;
+    const out = projectPylonHtml(input, 300, observed => {
+      work = observed;
+    });
+    expect(out).toBe(expected);
+    expect(out.length).toBe(300);
+    expect(out).toContain('visible0');
+    expect(out).not.toContain('A'.repeat(20));
+    // `scrubbedChars` reports the scrubber input, not the shrunken scrubber output.
+    expect(work?.scrubbedChars).toBe(input.length);
+  });
+
+  it('handles spaceless long inputs and zero or small projection caps', () => {
+    expect(projectPylonHtml('a'.repeat(20_000), 4_000)).toBe('a'.repeat(4_000));
+    expect(projectPylonHtml('hello world', 0)).toBe('');
+    expect(projectPylonHtml('hello world', 1)).toBe('h');
+    expect(projectPylonHtml('hello world', 5)).toBe('hello');
+    expect(projectPylonHtml('<div> </div><!-- hidden -->', 100)).toBe('');
+  });
+
+  it('bounds structural conversion and scrubbing work to the projection cap', () => {
+    const long = 'customer message with ordinary words and numbers 12345 '.repeat(2_000);
+    let work: { scannedHtmlChars: number; scrubbedChars: number } | undefined;
+    const out = projectPylonHtml(long, 300, observed => {
+      work = observed;
+    });
+    expect(out.length).toBe(300);
+    expect(work).toBeDefined();
+    expect(work?.scannedHtmlChars).toBeLessThan(300 + 2_048);
+    expect(work?.scrubbedChars).toBeLessThan(300 + 2_048);
+  });
+
+  it('measures continuation in emitted characters and reuses progress when widening', () => {
+    const max = 10;
+    const hidden = 'hidden '.repeat(500);
+    const tail = 'word '.repeat(2_000);
+    const html = `${'a'.repeat(600)}<!--${hidden}-->${'b'.repeat(10)} ${tail}`;
+    let work: { scannedHtmlChars: number; scrubbedChars: number } | undefined;
+    const out = projectPylonHtml(html, max, observed => {
+      work = observed;
+    });
+    expect(out).toBe('a'.repeat(max));
+    expect(work?.scrubbedChars).toBe(610);
+    expect(work?.scannedHtmlChars).toBeLessThan(6_000);
+  });
+
+  it('does not rescan a hidden prefix when redaction shrinkage widens the budget', () => {
+    const style = `<style>${'body{color:red}'.repeat(2_000)}</style>`;
+    const secret = `api_key=${'A'.repeat(5_000)}`;
+    const visible = Array.from({ length: 120 }, (_, index) => `visible${index}`).join(' ');
+    const html = `${style}${secret}\n${visible}`;
+    let work: { scannedHtmlChars: number; scrubbedChars: number } | undefined;
+    const out = projectPylonHtml(html, 300, observed => {
+      work = observed;
+    });
+    expect(out.length).toBe(300);
+    expect(out).toContain('visible0');
+    expect(work?.scannedHtmlChars).toBeLessThanOrEqual(html.length);
+  });
+
+  it('removes astral format characters split by zero-output markup or empty entities', () => {
+    for (const gap of ['<b></b>', '<!-- gap -->', '&shy;', '&#8203;']) {
+      const html = `john\uDB40${gap}\uDC01@customer.example.com`;
+      expect(htmlToText(html)).toBe('john@customer.example.com');
+      expect(projectPylonHtml(html, 3_000)).toBe('[email]');
+    }
+    // A buffered high surrogate at a budget stop or EOF must not swallow the pending space.
+    expect(htmlToText('hello \uDB40')).toBe('hello \uDB40');
+  });
+
+  it('retries raw-block stripping when a nested raw block breaks tag parsing', () => {
+    const html = `<div title="<script>" a='</script>" >kept`;
+    expect(htmlToText(html)).toBe('kept');
+    expect(projectPylonHtml(html, 100)).toBe('kept');
+  });
+
+  it('strips nested raw-block fallback input without rescanning the tail', () => {
+    const html = `<!--<script>x</script>-->${'<script>x</script>'.repeat(20_000)}kept`;
+    expect(htmlToText(html)).toBe('kept');
+  });
+
+  it('never returns a severed or incomplete scrub token at the raw cap', () => {
+    const max = 300;
+    const hugeToken = `jane.doe${'a'.repeat(70_000)}@customer.example.com`;
+    expect(projectPylonHtml(hugeToken, max)).toBe('');
+    expect(projectPylonHtml(`visible note ${hugeToken}`, max)).toBe('visible note');
+
+    const secretPrefix = `api_key=${'A'.repeat(64 * 1024 - 8 - 1 - 4)}`;
+    const spacedCard = `${secretPrefix}\n${'4242 '.repeat(20)}`;
+    const out = projectPylonHtml(spacedCard, max);
+    expect(out).not.toContain('4242');
+    expect(out).not.toContain('A'.repeat(20));
+  });
+
+  it('trims label-prefixed scrub tokens cut across the raw cap', () => {
+    const max = 300;
+    const cap = 64 * 1024;
+    // A long URL redacts to `[pylon-url]` without swallowing the following space-delimited
+    // tokens, so any kept scrub fragment would surface in the returned projection. Its long
+    // uppercase path must also survive the boundary trim while labeled fragments are dropped.
+    const prefix = 'https://usepylon.com/';
+    const cases = [
+      {
+        labeled: 'card:424242424242',
+        tail: '4242 '.repeat(20),
+        forbidden: ['card:', '4242'],
+      },
+      {
+        labeled: 'card:(424242424242)',
+        tail: '4242 '.repeat(20),
+        forbidden: ['card:', '4242'],
+      },
+      {
+        labeled: 'IBAN:DE89',
+        tail: '3704 0044 0532 0130 00 '.repeat(5),
+        forbidden: ['IBAN:', 'DE89'],
+      },
+      {
+        labeled: 'IBAN:DE893704ABCD',
+        tail: '0044 0532 0130 00 '.repeat(5),
+        forbidden: ['IBAN:', 'DE89', 'ABCD'],
+      },
+      {
+        labeled: `IBAN:${'X'.repeat(31)}DE893704ABCD`,
+        tail: '0044 0532 0130 00 '.repeat(5),
+        forbidden: ['IBAN:', 'DE893704ABCD'],
+      },
+      {
+        labeled: 'phone:+1415',
+        tail: '555 0100 '.repeat(20),
+        forbidden: ['phone:', '+1415'],
+      },
+    ];
+    for (const item of cases) {
+      // The raw cap lands inside the second spaced token after the labeled head, so the trim
+      // loop removes that run and must also drop the labeled head instead of returning it.
+      const prefixLength = cap - 8 - item.labeled.length;
+      const input = `${prefix}${'A'.repeat(prefixLength - prefix.length)} ${item.labeled} ${item.tail}`;
+      const out = projectPylonHtml(input, max);
+      expect(out.length).toBeLessThanOrEqual(max);
+      expect(out).toBe('[pylon-url]');
+      for (const fragment of item.forbidden) {
+        expect(out).not.toContain(fragment);
+      }
+    }
+  });
+
+  it('drops an unlabeled numeric run at the raw cap without leaving a leading fragment', () => {
+    const max = 300;
+    const cap = 64 * 1024;
+    const prefix = 'https://usepylon.com/';
+    const payload = `424242424242 ${'4242 '.repeat(4)}${'5555 '.repeat(3)}5555`;
+    const prefixLength = cap - payload.length;
+    const input = `${prefix}${'A'.repeat(prefixLength - prefix.length)} ${payload} 9999`;
+    const out = projectPylonHtml(input, max);
+    expect(out).toBe('[pylon-url]');
+  });
+
+  it('keeps ordinary tokens before a labeled scrub head at the raw cap', () => {
+    const max = 300;
+    const cap = 64 * 1024;
+    const prefix = 'https://usepylon.com/';
+    const payload = 'MY ID IS card:4242 4242 5555 5555';
+    const prefixLength = cap - payload.length;
+    const input = `${prefix}${'A'.repeat(prefixLength - prefix.length)} ${payload} 9999`;
+    const out = projectPylonHtml(input, max);
+    expect(out).toBe('[pylon-url] MY ID IS');
+  });
+
+  it('keeps the opening of ordinary uppercase messages at the raw cap', () => {
+    const out = projectPylonHtml('ERROR '.repeat(12_000), 300);
+    expect(out).toBe('ERROR '.repeat(50));
+    const shortGroups = projectPylonHtml('OK '.repeat(30_000), 300);
+    expect(shortGroups.startsWith('OK OK OK')).toBe(true);
+  });
+
   it('stays linear on adversarial tag and entity runs', () => {
     const started = Date.now();
     htmlToText('<'.repeat(200_000));
@@ -278,6 +499,9 @@ describe('Pylon HTML-to-text projection', () => {
     htmlToText('&#'.repeat(100_000));
     htmlToText('<style>x</style>'.repeat(30_000));
     htmlToText(`${'\u0130'.repeat(10_000)}${'<script>x</script>'.repeat(20_000)}`);
+    htmlToText(`<a ${"'".repeat(100_000)}`);
+    htmlToText(`<a title=${'"'.repeat(100_000)}`);
+    htmlToText(`<a b=${'x'.repeat(100_000)}`);
     scrubPylonText(`${'1-'.repeat(30_000)}${'usepylon.com '.repeat(5_000)}${'in_'.repeat(20_000)}`);
     expect(Date.now() - started).toBeLessThan(2_000);
   });
@@ -433,7 +657,7 @@ describe('Pylon read routes (kwf-scanner workload)', () => {
       { issuer: 'sts', scope: STS_INTERNAL_READ_PROXY_PYLON_READ.scope },
       expect.anything()
     );
-    const events = await queryAudit(proxy.jti);
+    const events = await queryAuditEvents(env, CONFIG, 'pylon', proxy.jti);
     expect(events.map(e => e.type)).toEqual([
       'ai.kilo.internal_read_proxy.query.admitted',
       'ai.kilo.internal_read_proxy.query.executed',
@@ -543,7 +767,7 @@ describe('Pylon read routes (kwf-scanner workload)', () => {
     const url = upstreamUrl(fetchUpstream);
     expect(url.href).toBe(`https://api.usepylon.com/issues/${ISSUE_UUID}/messages?limit=10`);
     expect(fetchUpstream.mock.calls[0]?.[1]?.method).toBe('GET');
-    const events = await queryAudit(proxy.jti);
+    const events = await queryAuditEvents(env, CONFIG, 'pylon', proxy.jti);
     expect(events.map(e => e.data.attributes.requestPreview)).toEqual([
       `issues.messages issueId=${ISSUE_UUID} limit=10`,
       `issues.messages issueId=${ISSUE_UUID} limit=10`,
@@ -572,6 +796,50 @@ describe('Pylon read routes (kwf-scanner workload)', () => {
     });
   });
 
+  it('fetches a single issue by number or UUID, projects it, and drops identifying fields', async () => {
+    const fetchUpstream = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        data: rawIssue({
+          id: ISSUE_UUID,
+          number: 29604,
+          title: 'Billing issue for jane@customer.example.com',
+          body_html: '<p>See https://app.usepylon.com/issues/29604 and cus_Nf0aBcD1234xyz</p>',
+        }),
+      })
+    );
+    const proxy = await setup(fetchUpstream);
+    const res = await proxy.post(PATHS.pylonIssuesGet, { issueId: '29604' });
+    expect(res.status).toBe(200);
+    expect(InternalReadProxyPylonResultSchema.safeParse(res.body).success).toBe(true);
+    expect(res.body.issue).toMatchObject({
+      id: ISSUE_UUID,
+      number: 29604,
+      title: 'Billing issue for [email]',
+      bodyText: 'See [pylon-url] and [stripe-id]',
+    });
+    for (const leaked of ['jane@', 'usepylon.com', 'cus_Nf0aBcD1234xyz', 'requester', 'account']) {
+      expect(res.text).not.toContain(leaked);
+    }
+    const url = upstreamUrl(fetchUpstream);
+    expect(url.href).toBe('https://api.usepylon.com/issues/29604');
+    expect(fetchUpstream.mock.calls[0]?.[1]?.method).toBe('GET');
+
+    const uuidRes = await proxy.post(PATHS.pylonIssuesGet, { issueId: ISSUE_UUID });
+    expect(uuidRes.status).toBe(200);
+    expect(InternalReadProxyPylonResultSchema.safeParse(uuidRes.body).success).toBe(true);
+    expect(upstreamUrl(fetchUpstream, 1).href).toBe(
+      `https://api.usepylon.com/issues/${ISSUE_UUID}`
+    );
+
+    const events = await queryAuditEvents(env, CONFIG, 'pylon', proxy.jti);
+    expect(events.map(e => e.data.attributes.requestPreview)).toEqual([
+      'issues.get issueId=29604',
+      'issues.get issueId=29604',
+      `issues.get issueId=${ISSUE_UUID}`,
+      `issues.get issueId=${ISSUE_UUID}`,
+    ]);
+  });
+
   it('pages messages: forwards the cursor and returns the next one', async () => {
     const fetchUpstream = vi.fn<typeof fetch>(async () =>
       Response.json({
@@ -592,7 +860,7 @@ describe('Pylon read routes (kwf-scanner workload)', () => {
     expect(url.pathname).toBe('/issues/4321/messages');
     expect(url.searchParams.get('limit')).toBe('5');
     expect(url.searchParams.get('cursor')).toBe('page~2.a%3D');
-    const events = await queryAudit(proxy.jti);
+    const events = await queryAuditEvents(env, CONFIG, 'pylon', proxy.jti);
     expect(events.map(e => e.data.attributes.requestPreview)).toEqual([
       'issues.messages issueId=4321 limit=5 cursor=?',
       'issues.messages issueId=4321 limit=5 cursor=?',
@@ -664,6 +932,8 @@ describe('Pylon read routes (kwf-scanner workload)', () => {
     [PATHS.pylonIssuesSearch, { ...SEARCH_BODY, limit: 201 }],
     [PATHS.pylonIssuesSearch, { ...SEARCH_BODY, cursor: 'not a cursor' }],
     [PATHS.pylonIssuesSearch, { ...SEARCH_BODY, filter: { field: 'requester' } }],
+    [PATHS.pylonIssuesGet, { issueId: '../accounts' }],
+    [PATHS.pylonIssuesGet, { issueId: '42', extra: true }],
     [PATHS.pylonIssuesMessages, { issueId: '../accounts' }],
     [PATHS.pylonIssuesMessages, { issueId: '42', limit: 101 }],
   ])('refuses an invalid body before any upstream call: %s %j', async (path, body) => {
@@ -701,6 +971,15 @@ describe('Pylon read routes (kwf-scanner workload)', () => {
     );
     const bad = await malformed.post(PATHS.pylonIssuesSearch, SEARCH_BODY);
     expect(bad.body).toMatchObject({ status: 'unavailable' });
+
+    const malformedGet = await setup(
+      vi.fn<typeof fetch>(async () => Response.json({ data: { id: 'x', title: 'no number' } }))
+    );
+    expect((await malformedGet.post(PATHS.pylonIssuesGet, { issueId: '4321' })).body).toMatchObject(
+      {
+        status: 'unavailable',
+      }
+    );
 
     const notJson = await setup(vi.fn<typeof fetch>(async () => new Response('<html>')));
     expect((await notJson.post(PATHS.pylonIssuesSearch, SEARCH_BODY)).body).toMatchObject({
@@ -747,6 +1026,7 @@ describe('Pylon read routes (kwf-scanner workload)', () => {
       const proxy = await setup(fetchUpstream, { verifier: stsVerifier(options) });
       for (const [path, body] of [
         [PATHS.pylonIssuesSearch, SEARCH_BODY],
+        [PATHS.pylonIssuesGet, { issueId: '4321' }],
         [PATHS.pylonIssuesMessages, { issueId: '4321' }],
       ] as const) {
         const res = await proxy.post(path, body);

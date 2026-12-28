@@ -4,6 +4,8 @@ import {
   findModelVariantKeys,
   getModelVariantKeys,
   getModelVariants,
+  isReasoningEffort,
+  REASONING_EFFORTS,
   reasoningOptionsToVariantKeys,
   reasoningOptionsToVariants,
 } from './model-variants';
@@ -296,5 +298,17 @@ describe('getModelVariants', () => {
     expect(getModelVariantKeys({})).toEqual([]);
     expect(findModelVariantKeys({})).toBeUndefined();
     expect(findModelVariantKeys({ variants: {} })).toEqual([]);
+  });
+});
+
+describe('isReasoningEffort', () => {
+  it('accepts every canonical effort and rejects anything else', () => {
+    expect(REASONING_EFFORTS).toEqual(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+    for (const effort of REASONING_EFFORTS) {
+      expect(isReasoningEffort(effort)).toBe(true);
+    }
+    expect(isReasoningEffort('ultra')).toBe(false);
+    expect(isReasoningEffort('')).toBe(false);
+    expect(isReasoningEffort(null)).toBe(false);
   });
 });

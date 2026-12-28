@@ -6,12 +6,15 @@ import {
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
   UTS_STAFF_AUTHORIZATION_HEADER,
+  internalReadProxyMintBindingTarget,
   type InternalReadProxyListRequest,
   type InternalReadProxyManageResult,
+  type InternalReadProxyMintBindingTarget,
   type InternalReadProxyMintRequest,
   type InternalReadProxyRevokeRequest,
   type InternalReadProxyRevokeSubjectRequest,
 } from '@kilocode/sts-contracts';
+import { isLoopbackHostname } from '@kilocode/web-shared/lib/loopback-host';
 import {
   StsTokenTimeoutError,
   localStsIssuer,
@@ -20,6 +23,7 @@ import {
   stsServiceTokenWithin,
 } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { mintStaffCredentials, type StaffBrowserContext } from '@/lib/admin/staff-credentials';
+import { STEP_UP_REQUIRED_ERROR } from '@/lib/admin/admin-error-codes';
 
 const DEFAULT_PRODUCTION_ORIGIN = 'https://internal-read-proxy.kiloapps.io';
 const DEFAULT_LOCAL_ORIGIN = 'http://localhost:8828';
@@ -69,7 +73,7 @@ async function readBoundedJson(response: Response): Promise<unknown> {
 
 export class InternalReadProxyStepUpRequiredError extends Error {
   constructor() {
-    super('uts_step_up_required');
+    super(STEP_UP_REQUIRED_ERROR);
   }
 }
 
@@ -89,11 +93,6 @@ export class InternalReadProxyClientError extends Error {
   }
 }
 
-function isLoopbackHost(hostname: string): boolean {
-  const lower = hostname.toLowerCase();
-  return lower === '127.0.0.1' || lower === 'localhost' || lower === '[::1]';
-}
-
 function proxyOrigin(): string {
   const configured = process.env.INTERNAL_READ_PROXY_URL?.trim();
   if (!configured) {
@@ -102,7 +101,8 @@ function proxyOrigin(): string {
   const url = URL.parse(configured);
   if (
     url === null ||
-    (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopbackHost(url.hostname))) ||
+    (url.protocol !== 'https:' &&
+      !(url.protocol === 'http:' && isLoopbackHostname(url.hostname))) ||
     url.username ||
     url.password ||
     url.search ||
@@ -189,12 +189,16 @@ async function postProxy(args: {
 async function postManage(
   ctx: StaffBrowserContext,
   path: string,
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  readProxyMint?: InternalReadProxyMintBindingTarget
 ): Promise<InternalReadProxyManageResult> {
   const origin = proxyOrigin();
   const { workloadToken, staffToken } = await mintStaffCredentials(
     ctx,
-    { scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE },
+    {
+      scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+      ...(readProxyMint === undefined ? {} : { readProxyMint }),
+    },
     {
       mintWorkload: () => mintStsToken(STS_INTERNAL_READ_PROXY_TOKENS_MANAGE),
       notConfigured: () =>
@@ -259,11 +263,12 @@ export function listInternalReadProxyTokens(
   return postManage(ctx, INTERNAL_READ_PROXY_PATHS.tokensList, input);
 }
 
-export function mintInternalReadProxyToken(
+export async function mintInternalReadProxyToken(
   ctx: StaffBrowserContext,
   input: InternalReadProxyMintRequest
 ): Promise<InternalReadProxyManageResult> {
-  return postManage(ctx, INTERNAL_READ_PROXY_PATHS.tokensMint, input);
+  const readProxyMint = await internalReadProxyMintBindingTarget(input);
+  return postManage(ctx, INTERNAL_READ_PROXY_PATHS.tokensMint, input, readProxyMint);
 }
 
 export function revokeInternalReadProxyToken(

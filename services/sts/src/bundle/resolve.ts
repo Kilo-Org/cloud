@@ -1,54 +1,45 @@
 import { SecretNameSchema } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import { RETAINED_LAST_GOOD_MAX_MS } from '../constants';
-import type { ManagerEntry } from '../infisical/client';
+import { ManagerEntrySchema, type ManagerEntry } from '../infisical/client';
+import { hasSecretReferenceSyntax, SECRET_REFERENCE_PREFIX } from '../infisical/reference';
 import { SHARED_FOLDER_PATH, type SecretAliases } from '../policy/schema';
-import type { BundleSecrets, RetainedSinceMap } from '../types';
+import type { BundleSecrets, RetainedSinceMap, SecretSource } from '../types';
 
-export type RefusedReference = { path: string; name: string; version: number };
-
-type ReferenceRow = RefusedReference & { target: string | null };
-type ServedEntry = ManagerEntry & { sharedTarget?: string };
-
-export type FolderCopy = {
-  entries: ServedEntry[];
-  refused: RefusedReference[];
-  /** Absent on older copies: re-read unconditionally, since they discarded reference syntax. */
-  references?: ReferenceRow[];
-};
-
-/** One served row of a folder copy, as sealed in a snapshot or its sidecar. */
-export const ServedEntrySchema = z.strictObject({
+export const RefusedReferenceSchema = z.strictObject({
   path: z.string(),
   name: z.string(),
-  id: z.string(),
   version: z.number().int().nonnegative(),
-  value: z.string(),
+});
+
+export type RefusedReference = z.infer<typeof RefusedReferenceSchema>;
+
+/** One served row of a folder copy, as sealed in a snapshot or its sidecar. */
+export const ServedEntrySchema = ManagerEntrySchema.extend({
   sharedTarget: SecretNameSchema.optional(),
 });
 
+export type ServedEntry = z.infer<typeof ServedEntrySchema>;
+
 /** One reference row of a folder copy, with the `/shared` target it names (null: none valid). */
-export const ReferenceRowSchema = z.strictObject({
-  path: z.string(),
-  name: z.string(),
-  version: z.number().int().nonnegative(),
+export const ReferenceRowSchema = RefusedReferenceSchema.extend({
   target: SecretNameSchema.nullable(),
 });
 
-export const FolderCopySchema: z.ZodType<FolderCopy> = z.strictObject({
+export type ReferenceRow = z.infer<typeof ReferenceRowSchema>;
+
+export const FolderCopySchema = z.strictObject({
   entries: z.array(ServedEntrySchema),
-  refused: z.array(
-    z.strictObject({ path: z.string(), name: z.string(), version: z.number().int().nonnegative() })
-  ),
+  refused: z.array(RefusedReferenceSchema),
+  /** Absent on older copies: re-read unconditionally, since they discarded reference syntax. */
   references: z.array(ReferenceRowSchema).optional(),
 });
 
-/** Only a whole-value reference into this environment's root `/shared` may resolve (design 4.2). */
-const REFERENCE_PREFIX = '${';
+export type FolderCopy = z.infer<typeof FolderCopySchema>;
 
 export type SecretEligibilityCandidate = {
   value: string;
-  source?: 'own' | 'shared' | 'group';
+  source?: SecretSource;
   sharedTarget?: string;
   aliasTarget?: string;
 };
@@ -68,7 +59,7 @@ export function isSecretEligible(
   candidate: SecretEligibilityCandidate,
   rule: SecretEligibilityRule
 ): boolean {
-  if (candidate.value.includes(REFERENCE_PREFIX)) return false;
+  if (hasSecretReferenceSyntax(candidate.value)) return false;
   const { localOnly = false, approvedAlias: approved, groupAllowed = false } = rule;
   if (localOnly && (candidate.source !== 'own' || candidate.sharedTarget !== approved)) {
     return false;
@@ -98,14 +89,14 @@ function referenceTarget(entry: ManagerEntry, prefix: string): string | null {
   return name.success ? name.data : null;
 }
 
-function entryKey(entry: { path: string; name: string }): string {
+export function entryKey(entry: { path: string; name: string }): string {
   return `${entry.path}\n${entry.name}`;
 }
 
 export function sharedReferenceTargets(shared: FolderCopy): Map<string, ManagerEntry> {
   const targets = new Map<string, ManagerEntry>();
   for (const entry of shared.entries) {
-    if (entry.path === '/shared' && !entry.value.includes(REFERENCE_PREFIX)) {
+    if (entry.path === '/shared' && !hasSecretReferenceSyntax(entry.value)) {
       targets.set(entry.name, entry);
     }
   }
@@ -144,9 +135,9 @@ export function acceptFolderRead(
     changed = true;
     entries = [];
     references = [];
-    const prefix = `${REFERENCE_PREFIX}${environmentSlug}.shared.`;
+    const prefix = `${SECRET_REFERENCE_PREFIX}${environmentSlug}.shared.`;
     for (const entry of read) {
-      if (entry.value.includes(REFERENCE_PREFIX)) {
+      if (hasSecretReferenceSyntax(entry.value)) {
         references.push({
           path: entry.path,
           name: entry.name,
@@ -186,7 +177,7 @@ export function acceptFolderRead(
     const lastGood =
       !denied &&
       prior !== undefined &&
-      !prior.value.includes(REFERENCE_PREFIX) &&
+      !hasSecretReferenceSyntax(prior.value) &&
       (prior.sharedTarget === undefined || prior.sharedTarget === approved)
         ? prior
         : undefined;
@@ -347,7 +338,7 @@ export function resolveWorkloadSecrets(
     // row serves from the group tier; an absent, refused or reference-derived group row leaves
     // `/shared` eligible.
     let entry: ServedEntry | null | undefined;
-    let source: 'own' | 'group' | 'shared' = 'own';
+    let source: SecretSource = 'own';
     if (local !== undefined) {
       entry = local;
       source = 'own';

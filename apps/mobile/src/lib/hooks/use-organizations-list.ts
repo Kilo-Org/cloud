@@ -6,7 +6,7 @@ import { useTRPC } from '@/lib/trpc';
 
 /**
  * The current user's memberships. `trpc.organizations.list` requires auth (not
- * an active org selection), so it's gated on the token rather than on
+ * an active org selection), so it's gated on the session rather than on
  * `organizationId` — mirrors profile-screen's `orgs` query.
  *
  * One cache entry serves every consumer: role resolution, the boundary and the
@@ -20,7 +20,7 @@ import { useTRPC } from '@/lib/trpc';
  * be a module cycle.
  *
  * A consumer that must stay off for its own scope passes `enabled: false`. The
- * token gate and the offline settle stay here, so every observer of the one
+ * session gate and the offline settle stay here, so every observer of the one
  * cache entry uses the same options — the query's own options are
  * last-writer-wins across observers.
  *
@@ -31,10 +31,10 @@ import { useTRPC } from '@/lib/trpc';
  */
 export function useOrganizationsList(options: { enabled?: boolean } = {}) {
   const trpc = useTRPC();
-  const { token, utsUserId } = useAuth();
+  const { hasSession } = useAuth();
   return useQuery({
     ...trpc.organizations.list.queryOptions(),
-    enabled: (token != null || utsUserId != null) && (options.enabled ?? true),
+    enabled: hasSession && (options.enabled ?? true),
     // The boundary waits on this first read; a paused one keeps it from
     // reaching its offline/error branch.
     ...SETTLE_WHILE_OFFLINE,

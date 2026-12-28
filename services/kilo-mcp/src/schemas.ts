@@ -4,10 +4,12 @@
  *
  * Trusted data is deliberately NOT re-validated here: apps/web tRPC responses
  * and the committed `catalog.json` are trusted artifacts. The catalog tool
- * `input` stays validated by AJV against the published JSON Schema
- * (`src/call.ts`); zod covers the transport/envelope and the tool arguments.
+ * `input` stays validated by `@cfworker/json-schema` against the published
+ * JSON Schema (`src/call.ts`); zod covers the transport/envelope and the tool
+ * arguments.
  */
 import { z } from 'zod';
+import { parseTotpCode } from './otp/totp';
 import { MAX_SEARCH_LIMIT, MAX_SEARCH_QUERY_LENGTH } from './search';
 
 /**
@@ -51,8 +53,8 @@ const nonWhitespaceString = (field: string, maxLength?: number): z.ZodType<strin
  */
 export const jsonRpcEnvelopeSchema = z
   .object({
-    jsonrpc: z.string().optional(),
-    id: z.union([z.string(), z.number(), z.null()]).optional(),
+    jsonrpc: z.literal('2.0'),
+    id: z.union([z.string(), z.number().int()]).optional(),
     method: nonWhitespaceString('method'),
     params: z.unknown().optional(),
   })
@@ -78,6 +80,8 @@ export const toolsCallParamsSchema = z
   .object({
     name: nonWhitespaceString('name'),
     arguments: z.record(z.string(), z.unknown()).optional(),
+    requestState: z.string().optional(),
+    inputResponses: z.record(z.string(), z.unknown()).optional(),
   })
   .passthrough();
 
@@ -124,12 +128,29 @@ export const callArgsSchema = z
 export const submitOtpArgsSchema = z
   .object({
     request_id: nonWhitespaceString('request_id'),
-    otp: z.string().min(1).max(16),
+    otp: z.string().transform((value, ctx) => {
+      const normalized = parseTotpCode(value);
+      if (normalized === null) {
+        ctx.issues.push({
+          code: 'custom',
+          message: 'otp must be a 6-digit code',
+          input: undefined,
+        });
+        return z.NEVER;
+      }
+      return normalized;
+    }),
   })
   .strict();
 
 /** Maximum length in Unicode code points for `send_feedback.feedback_text`. */
 export const MAX_FEEDBACK_TEXT_LENGTH = 4000;
+
+/** Maximum length in Unicode code points for `send_feedback.tool`. */
+export const MAX_FEEDBACK_TOOL_LENGTH = 128;
+
+/** Maximum length in Unicode code points for `send_feedback.path`. */
+export const MAX_FEEDBACK_PATH_LENGTH = 256;
 
 /** Closed set of feedback categories published by the `send_feedback` tool. */
 export const FEEDBACK_CATEGORIES = [
@@ -151,8 +172,8 @@ export const sendFeedbackArgsSchema = z
   .object({
     feedback_text: nonWhitespaceString('feedback_text', MAX_FEEDBACK_TEXT_LENGTH),
     category: z.enum(FEEDBACK_CATEGORIES).optional(),
-    tool: nonWhitespaceString('tool', 128).optional(),
-    path: nonWhitespaceString('path', 256).optional(),
+    tool: nonWhitespaceString('tool', MAX_FEEDBACK_TOOL_LENGTH).optional(),
+    path: nonWhitespaceString('path', MAX_FEEDBACK_PATH_LENGTH).optional(),
   })
   .passthrough();
 

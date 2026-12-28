@@ -2,10 +2,12 @@
 /**
  * Workflow-create benchmark driver.
  *
- * Runs N identical safe-mode workflow-creation attempts against one of the
- * pinned golden-star scenarios (see `agent-workflow-bench-scenarios.ts`) with
+ * Runs N identical workflow-creation attempts against one of the pinned
+ * golden-star scenarios (see `agent-workflow-bench-scenarios.ts`) with
  * `kilo-auto/efficient` on the production gateway, records redacted
- * per-attempt JSON plus a summary, and returns exit 0/1/2. See
+ * per-attempt JSON plus a summary, and returns exit 0/1/2. Workflow scenarios
+ * run in danger mode so the seeded auto-approve settings save without an
+ * approval card; task scenarios use their pinned mode. See
  * `workflow-create-benchmark.md` in this directory.
  *
  * Security contract:
@@ -20,9 +22,15 @@
  * - Chat-completions traffic must have the exact `https://app.kilo.ai`
  *   origin (parsed, not prefix-matched); the first URL with any other
  *   origin aborts the batch as a blocker.
- * - Artifacts are allowlist-redacted: no user/assistant text, no tool
- *   arguments or results beyond pinned metadata and byte counts, no raw
- *   storage values.
+ * - Artifacts are allowlist-redacted: user/assistant/thinking text is reduced
+ *   to character counts and no raw storage values are included. `save_workflow`
+ *   keeps pinned metadata (capped at 120 chars) and `scriptChars`;
+ *   `kilo_browser_evaluate` keeps `codeChars`; other tool calls keep all
+ *   top-level scalar arguments (strings capped at 120 chars, non-scalars
+ *   dropped). Tool results keep byte counts for page-content tools,
+ *   `resultChars` and optional `pagesVisited` for `run_workflow`, and
+ *   allowlisted metadata keys plus `scriptChars`/`textChars` for other tool
+ *   results.
  */
 import { chromium, expect } from '@playwright/test';
 import type { BrowserContext, Page, Request } from '@playwright/test';
@@ -38,6 +46,7 @@ import {
   readExtensionLocalStorage,
   setExtensionStorage,
 } from '../tests/e2e/extension-context-fixture';
+import { conversationItemStoreKey } from '../src/shared/account-scope';
 import {
   correlateToolExchanges,
   computeBatchSummary,
@@ -53,7 +62,11 @@ import {
   scoreTaskCorrectness,
 } from '../src/shared/agent-task-bench-scoring';
 import type { BenchTaskCorrectnessResult } from '../src/shared/agent-task-bench-scoring';
-import { agentWorkflowSchema } from '../src/shared/agent-workflows';
+import {
+  agentWorkflowMetadataSchema,
+  agentWorkflowSchema,
+  storedWorkflowMetadataIndexSchema,
+} from '../src/shared/agent-workflows';
 import type {
   BenchAttemptStats,
   BenchCorrectnessResult,
@@ -90,8 +103,9 @@ const isTaskScenario = (scenario: AnyBenchScenario): scenario is BenchTaskScenar
 const scenarioOrigin = (scenario: AnyBenchScenario): string =>
   isTaskScenario(scenario) ? new URL(scenario.startUrl).origin : scenario.scopeOrigin;
 
-const scenarioMode = (scenario: AnyBenchScenario): 'dangerous' | 'safe' =>
-  isTaskScenario(scenario) ? scenario.mode : 'safe';
+/** Workflow scenarios run in danger mode so seeded auto-approve settings apply. */
+export const scenarioMode = (scenario: AnyBenchScenario): 'dangerous' | 'safe' =>
+  isTaskScenario(scenario) ? scenario.mode : 'dangerous';
 
 /** Resolve {key} placeholders in follow-up values and message. */
 const resolveFollowUp = (
@@ -235,9 +249,12 @@ interface BlockerRecord {
   readonly wallClockSeconds: number;
   /**
    * The profile directory of this run. It is still present when `outcome` is
-   * `profile-unverified`; when `outcome` is `browser-unsettled` the absence check
-   * passed, so it is the location to re-check in case an unsettled browser writes
-   * it again.
+   * `profile-unverified`; when `outcome` is `browser-unsettled` for a throwaway
+   * profile, the absence check passed, so it is the location to re-check in case
+   * an unsettled browser writes it again. For a reused/preserved profile
+   * (`preserveProfile: true` / `EXTENSION_BENCH_PROFILE_DIR`), removal is skipped
+   * and the directory is intentionally left in place while the browser never
+   * settled.
    */
   readonly profilePath?: string;
   readonly outcome?: CleanupOutcome;
@@ -297,8 +314,11 @@ class GatewayBlockerError extends BatchBlockerError {
 /**
  * Which half of cleanup failed. `profile-unverified` means removal itself was
  * not verified, so the directory may still exist. `browser-unsettled` means the
- * directory was verified absent, but the browser never settled, so the session
- * it held may still be live and can write the directory again.
+ * browser never settled. For a throwaway profile it also means the directory
+ * was verified absent, so the session it held may still be live and can write
+ * the directory again. For a reused/preserved profile (`preserveProfile: true`
+ * / `EXTENSION_BENCH_PROFILE_DIR`), removal is skipped and the directory is
+ * intentionally left in place.
  */
 export type CleanupOutcome = 'browser-unsettled' | 'profile-unverified';
 
@@ -588,9 +608,7 @@ const writeBlockerArtifact = async (outDir: string, blocker: BlockerRecord): Pro
   }
 };
 
-const resolveConversationStorage = async (
-  sidePanel: Page
-): Promise<{ key: string; value: unknown }> => {
+const readAccountSubject = async (sidePanel: Page): Promise<string | undefined> => {
   const ownerRaw = await readExtensionLocalStorage(sidePanel, 'kiloAccountOwner');
   let owner: unknown = ownerRaw;
   if (typeof ownerRaw === 'string') {
@@ -600,32 +618,108 @@ const resolveConversationStorage = async (
       owner = undefined;
     }
   }
-  const subject =
-    isRecord(owner) && typeof owner['subject'] === 'string' ? owner['subject'] : undefined;
+  return isRecord(owner) && typeof owner['subject'] === 'string' ? owner['subject'] : undefined;
+};
+
+const requireAccountSubject = async (sidePanel: Page): Promise<string> => {
+  const subject = await readAccountSubject(sidePanel);
+  if (subject === undefined) {
+    throw new BatchBlockerError(
+      'auth',
+      'the side panel is not signed in to Kilo; sign in with the Kilo account in the launched window and rerun'
+    );
+  }
+  return subject;
+};
+
+const accountWorkflowKey = async (sidePanel: Page, baseKey: string): Promise<string> =>
+  `${baseKey}:${await requireAccountSubject(sidePanel)}`;
+
+const resolveConversationStorage = async (
+  sidePanel: Page
+): Promise<{ key: string; subject: string | undefined; value: unknown }> => {
+  const subject = await readAccountSubject(sidePanel);
   if (subject !== undefined) {
     const scopedKey = `kiloAgentConversations:${subject}`;
     const scoped = await readExtensionLocalStorage(sidePanel, scopedKey);
     if (scoped !== undefined && scoped !== null) {
-      return { key: scopedKey, value: scoped };
+      return { key: scopedKey, subject, value: scoped };
     }
   }
   const key = 'kiloAgentConversations';
-  return { key, value: await readExtensionLocalStorage(sidePanel, key) };
+  return {
+    key,
+    subject: undefined,
+    value: await readExtensionLocalStorage(sidePanel, key),
+  };
+};
+
+const conversationItemStorageKey = (subject: string | undefined, conversationId: string): string =>
+  conversationItemStoreKey(subject ?? null, conversationId).slice('local:'.length);
+
+const hydratePartitionedConversationStore = async (
+  sidePanel: Page,
+  subject: string | undefined,
+  value: unknown
+): Promise<unknown> => {
+  if (!isRecord(value) || value['version'] !== 2) {
+    return value;
+  }
+  const activeConversationId = value['activeConversationId'];
+  const rawConversations = value['conversations'];
+  if (typeof activeConversationId !== 'string' || !Array.isArray(rawConversations)) {
+    return value;
+  }
+  const conversations: readonly unknown[] = rawConversations;
+  const activeConversation = conversations.find(
+    candidate => isRecord(candidate) && candidate['id'] === activeConversationId
+  );
+  if (!isRecord(activeConversation) || Array.isArray(activeConversation['events'])) {
+    return value;
+  }
+  const item = await readExtensionLocalStorage(
+    sidePanel,
+    conversationItemStorageKey(subject, activeConversationId)
+  );
+  if (!isRecord(item)) {
+    return value;
+  }
+  const rawEvents = item['events'];
+  if (!Array.isArray(rawEvents)) {
+    return value;
+  }
+  const events: readonly unknown[] = rawEvents;
+  const conversationsWithEvents: unknown[] = [];
+  for (const candidate of conversations) {
+    conversationsWithEvents.push(
+      candidate === activeConversation ? { ...activeConversation, events } : candidate
+    );
+  }
+  return {
+    ...value,
+    conversations: conversationsWithEvents,
+  };
 };
 
 type ConversationStoreReader = () => Promise<unknown>;
 
 export const createConversationStoreReader = (sidePanel: Page): ConversationStoreReader => {
-  let storageKey: string | undefined;
-  let pendingResolution: Promise<{ key: string; value: unknown }> | undefined;
+  let resolvedStorage: { key: string; subject: string | undefined } | undefined;
+  let pendingResolution:
+    | Promise<{ key: string; subject: string | undefined; value: unknown }>
+    | undefined;
+  const readStore = async (key: string, subject: string | undefined): Promise<unknown> => {
+    const value = await readExtensionLocalStorage(sidePanel, key);
+    return hydratePartitionedConversationStore(sidePanel, subject, value);
+  };
   return async () => {
-    if (storageKey !== undefined) {
-      return readExtensionLocalStorage(sidePanel, storageKey);
+    if (resolvedStorage !== undefined) {
+      return readStore(resolvedStorage.key, resolvedStorage.subject);
     }
     pendingResolution ??= resolveConversationStorage(sidePanel);
     const resolved = await pendingResolution;
-    storageKey = resolved.key;
-    return resolved.value;
+    resolvedStorage = { key: resolved.key, subject: resolved.subject };
+    return hydratePartitionedConversationStore(sidePanel, resolved.subject, resolved.value);
   };
 };
 
@@ -755,9 +849,15 @@ export const snapshotTurn = async (
 // ── Setup stage budget ──────────────────────────────────────────────────────
 //
 // The whole setup stage (panel, page, target-tab, credit-account, model, and
-// safe-mode readiness) shares one enforced 30-second budget. Every internal
-// Playwright wait derives its timeout from the remaining budget so the stage
-// stops itself when the budget is exhausted; no sub-step starts after it.
+// mode readiness) shares one enforced 30-second budget. Explicit setup waits
+// and polls (`waitFor`, `expect.poll`, `expect` assertions, and scenarioPage.goto)
+// cap their timeout via `budget.waitTimeoutFor(...)`; other Playwright
+// operations (`click`, `fill`, `selectOption`, `sidePanel.goto`, `reload`, and
+// the fixed 2-second `waitForTimeout` calls in `dismissConsent` and
+// `openScenarioTab`) use fixed or default Playwright timeouts. `runSetupStep`
+// gates sub-step starts and races each sub-step against `budget.remainingMs()`,
+// so the stage stops itself when the budget is exhausted; no sub-step starts
+// after it.
 
 interface SetupBudget {
   readonly budgetMs: number;
@@ -780,11 +880,11 @@ const makeSetupBudget = (budgetMs: number): SetupBudget => {
 };
 
 // Runs one setup sub-step inside the shared stage budget. A sub-step never
-// starts once the budget is exhausted, and its Playwright operations are
-// bounded by the remaining budget, so the stage stops itself before cleanup
-// starts. When the budget fires first, the started operation is still awaited
-// to settlement before the stage returns, so no late Playwright work outlives
-// the stage result.
+// starts once the budget is exhausted, and the sub-step is raced against the
+// remaining budget, so the stage stops itself before cleanup starts. When the
+// budget fires first, the started operation is still awaited to settlement
+// before the stage returns, so no late Playwright work outlives the stage
+// result.
 const runSetupStep = async <Value>(
   budget: SetupBudget,
   label: string,
@@ -990,7 +1090,14 @@ const ensureSignedInPanel = async (sidePanel: Page, budget: SetupBudget): Promis
 const resetBenchStores = async (sidePanel: Page): Promise<void> => {
   await clearExtensionStorage(sidePanel, {
     keys: ['kiloWorkflowSettings', 'kiloAgentWorkflows'],
-    prefixes: ['kiloAgentConversations'],
+    prefixes: [
+      'kiloAgentConversationItem',
+      'kiloAgentConversations',
+      'kiloAgentWorkflowItem',
+      'kiloAgentWorkflows',
+      'kiloPendingWorkflowSave',
+      'kiloWorkflowSettings',
+    ],
   });
 };
 
@@ -1015,7 +1122,8 @@ const seedWorkflowSettings = async (
     autoApproveWorkflowRuns: boolean;
   }
 ): Promise<void> => {
-  await setExtensionStorage(sidePanel, { kiloWorkflowSettings: settings });
+  const settingsKey = await accountWorkflowKey(sidePanel, 'kiloWorkflowSettings');
+  await setExtensionStorage(sidePanel, { [settingsKey]: settings });
 };
 
 const dismissConsent = async (page: Page): Promise<void> => {
@@ -1580,6 +1688,48 @@ const validateWorkflows = (value: unknown): BenchWorkflow[] => {
     });
   }
   return workflows;
+};
+
+const readStoredBenchWorkflows = async (sidePanel: Page): Promise<BenchWorkflow[]> => {
+  const subject = await requireAccountSubject(sidePanel);
+  const indexRaw = await readExtensionLocalStorage(sidePanel, `kiloAgentWorkflowsIndex:${subject}`);
+  const revisionRaw = await readExtensionLocalStorage(
+    sidePanel,
+    `kiloAgentWorkflowsIndexRevision:${subject}`
+  );
+  const index = storedWorkflowMetadataIndexSchema.safeParse(indexRaw);
+  if (index.success && revisionRaw === index.data.revision) {
+    const metadata = agentWorkflowMetadataSchema.array().safeParse(index.data.metadata);
+    if (metadata.success) {
+      const itemPrefix = `kiloAgentWorkflowItem:${encodeURIComponent(subject)}::`;
+      const records: unknown[] = [];
+      let sawRecord = false;
+      for (const entry of metadata.data) {
+        const raw = await readExtensionLocalStorage(
+          sidePanel,
+          `${itemPrefix}${encodeURIComponent(entry.id)}`
+        );
+        if (raw !== undefined && raw !== null) {
+          sawRecord = true;
+        }
+        const parsed = agentWorkflowSchema.safeParse(raw);
+        if (parsed.success && parsed.data.id === entry.id) {
+          records.push(raw);
+        }
+      }
+      const workflows = validateWorkflows(records);
+      if (workflows.length > 0 || metadata.data.length === 0 || sawRecord) {
+        return workflows;
+      }
+      const indexedIds = new Set(metadata.data.map(entry => entry.id));
+      return validateWorkflows(
+        await readExtensionLocalStorage(sidePanel, `kiloAgentWorkflows:${subject}`)
+      ).filter(workflow => indexedIds.has(workflow.id));
+    }
+  }
+  return validateWorkflows(
+    await readExtensionLocalStorage(sidePanel, `kiloAgentWorkflows:${subject}`)
+  );
 };
 
 // ── Metrics and redaction ───────────────────────────────────────────────────
@@ -2351,9 +2501,7 @@ const runAttempt = async (input: {
     }
 
     const finalBenchEvents = finalSnapshot.events;
-    const workflows = isTaskScenario(scenario)
-      ? []
-      : validateWorkflows(await readExtensionLocalStorage(sidePanel, 'kiloAgentWorkflows'));
+    const workflows = isTaskScenario(scenario) ? [] : await readStoredBenchWorkflows(sidePanel);
 
     checkGatewayBlocker();
 

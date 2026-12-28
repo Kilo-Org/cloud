@@ -1,7 +1,23 @@
 import { describe, expect, test } from '@jest/globals';
+import { VERCEL_LOGO_BASE } from '@/lib/providers/vercel-logo-url';
 import { normalizeProviderIconUrl } from '@/components/organizations/providers-and-models/providerIconUrl';
 
 describe('normalizeProviderIconUrl', () => {
+  test('only accepts Vercel PNGs inside the gateway logo directory', () => {
+    for (const path of [
+      '../elsewhere.png',
+      '%2e%2e/elsewhere.png',
+      'a%2fb.png',
+      'a.svg',
+      'a.png?other=1',
+    ]) {
+      expect(normalizeProviderIconUrl(VERCEL_LOGO_BASE + path)).toBeNull();
+    }
+    expect(
+      normalizeProviderIconUrl(VERCEL_LOGO_BASE.replace('https://', 'https://other.') + 'a.png')
+    ).toBeNull();
+  });
+
   test('resolves catalog-relative icon paths against the OpenRouter origin', () => {
     expect(normalizeProviderIconUrl('/images/icons/Anthropic.svg')).toBe(
       'https://openrouter.ai/images/icons/Anthropic.svg'

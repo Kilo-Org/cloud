@@ -30,10 +30,21 @@ import {
   shouldAnnounceOlderMessagesArrival,
   useOlderMessagesPagination,
 } from './older-messages-scroll';
+import { useTranscriptAutoScroll } from './transcript-auto-scroll';
 
 const IDLE_HYDRATION_STATE: ChildSessionHydrationState = { status: 'idle' };
 const AUTO_SCROLL_PAUSE_DISTANCE_PX = 20;
 const AUTO_SCROLL_RESUME_DISTANCE_PX = 100;
+
+function pauseWhenScrolledUpAndAway({
+  scrolledUp,
+  distanceFromBottom,
+}: {
+  scrolledUp: boolean;
+  distanceFromBottom: number;
+}) {
+  return scrolledUp && distanceFromBottom > AUTO_SCROLL_PAUSE_DISTANCE_PX;
+}
 
 type ReadyPagination = {
   hasOlder: boolean;
@@ -88,12 +99,24 @@ export function ChildSessionDrawer({
   const headingFocusRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const messagesContentRef = useRef<HTMLDivElement>(null);
-  const [showScrollButton, setShowScrollButton] = useState(false);
   const [shouldAutoScroll, setShouldAutoScroll] = useState(true);
-  const shouldAutoScrollRef = useRef(true);
-  const isAutoScrollingRef = useRef(false);
-  const autoScrollRunRef = useRef(0);
-  const lastScrollTopRef = useRef(0);
+  const {
+    showScrollButton,
+    setShowScrollButton,
+    isAutoScrollingRef,
+    lastScrollTopRef,
+    scrollToBottomNow,
+    scheduleScrollToBottom,
+    scrollToBottom,
+    resetAutoScroll,
+    handleScroll: handleTranscriptScroll,
+    setFollow,
+  } = useTranscriptAutoScroll({
+    scrollContainerRef,
+    setFollow: setShouldAutoScroll,
+    pauseWhen: pauseWhenScrolledUpAndAway,
+    resumeDistancePx: AUTO_SCROLL_RESUME_DISTANCE_PX,
+  });
   const olderArrivalInitializedRef = useRef(false);
   const olderArrivalCountRef = useRef(0);
   const olderArrivalNewestKeyRef = useRef<string | null>(null);
@@ -125,57 +148,12 @@ export function ChildSessionDrawer({
     overflowCheckKey: messages.length,
     ready: hydrationState.status === 'ready',
   });
-  const autoScrollFrameRef = useRef(0);
-  const followUpAutoScrollFrameRef = useRef(0);
-  const delayedAutoScrollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const scrollToBottomNow = useCallback(() => {
-    if (!shouldAutoScrollRef.current) return;
-    const el = scrollContainerRef.current;
-    if (!el) return;
-
-    const scrollRun = autoScrollRunRef.current + 1;
-    autoScrollRunRef.current = scrollRun;
-    isAutoScrollingRef.current = true;
-    el.scrollTop = el.scrollHeight;
-    lastScrollTopRef.current = el.scrollTop;
-    setShowScrollButton(false);
-
-    requestAnimationFrame(() => {
-      if (autoScrollRunRef.current === scrollRun) {
-        isAutoScrollingRef.current = false;
-      }
+  const handleScroll = useCallback(() => {
+    handleTranscriptScroll(({ scrollElement }) => {
+      tryLoadOlderFromScroll(scrollElement.scrollTop);
     });
-  }, []);
-
-  const cancelScheduledAutoScroll = useCallback(() => {
-    cancelAnimationFrame(autoScrollFrameRef.current);
-    cancelAnimationFrame(followUpAutoScrollFrameRef.current);
-    if (delayedAutoScrollRef.current !== null) {
-      clearTimeout(delayedAutoScrollRef.current);
-      delayedAutoScrollRef.current = null;
-    }
-  }, []);
-
-  const scheduleScrollToBottom = useCallback(() => {
-    if (!shouldAutoScrollRef.current) return;
-
-    cancelScheduledAutoScroll();
-    autoScrollFrameRef.current = requestAnimationFrame(() => {
-      if (!shouldAutoScrollRef.current) return;
-
-      scrollToBottomNow();
-      followUpAutoScrollFrameRef.current = requestAnimationFrame(() => {
-        if (shouldAutoScrollRef.current) scrollToBottomNow();
-      });
-      delayedAutoScrollRef.current = setTimeout(() => {
-        delayedAutoScrollRef.current = null;
-        if (shouldAutoScrollRef.current) scrollToBottomNow();
-      }, 100);
-    });
-  }, [cancelScheduledAutoScroll, scrollToBottomNow]);
-
-  useEffect(() => cancelScheduledAutoScroll, [cancelScheduledAutoScroll]);
+  }, [handleTranscriptScroll, tryLoadOlderFromScroll]);
 
   useEffect(() => {
     if (!selectedSessionId) return;
@@ -210,8 +188,8 @@ export function ChildSessionDrawer({
   useEffect(() => {
     if (!selectedSessionId) return;
 
-    shouldAutoScrollRef.current = true;
-    setShouldAutoScroll(true);
+    resetAutoScroll();
+    setFollow(true);
     lastScrollTopRef.current = 0;
     olderArrivalInitializedRef.current = false;
     olderArrivalCountRef.current = 0;
@@ -219,7 +197,14 @@ export function ChildSessionDrawer({
     setOlderArrivalAnnouncement('');
     setShowScrollButton(false);
     scheduleScrollToBottom();
-  }, [selectedSessionId, scheduleScrollToBottom]);
+  }, [
+    lastScrollTopRef,
+    resetAutoScroll,
+    scheduleScrollToBottom,
+    selectedSessionId,
+    setFollow,
+    setShowScrollButton,
+  ]);
 
   useEffect(() => {
     const newest = messages.at(-1)?.info.id ?? null;
@@ -239,39 +224,6 @@ export function ChildSessionDrawer({
     olderArrivalCountRef.current = nextCount;
     olderArrivalNewestKeyRef.current = newest;
   }, [messages]);
-
-  const handleScroll = useCallback(() => {
-    const el = scrollContainerRef.current;
-    if (!el) return;
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const isAwayFromBottom = distanceFromBottom > AUTO_SCROLL_PAUSE_DISTANCE_PX;
-    setShowScrollButton(isAwayFromBottom);
-
-    if (isAutoScrollingRef.current) {
-      lastScrollTopRef.current = el.scrollTop;
-      return;
-    }
-
-    const scrolledUp = el.scrollTop < lastScrollTopRef.current;
-    lastScrollTopRef.current = el.scrollTop;
-
-    if (scrolledUp && isAwayFromBottom) {
-      shouldAutoScrollRef.current = false;
-      cancelScheduledAutoScroll();
-      setShouldAutoScroll(false);
-    } else if (distanceFromBottom < AUTO_SCROLL_RESUME_DISTANCE_PX) {
-      shouldAutoScrollRef.current = true;
-      setShouldAutoScroll(true);
-    }
-
-    tryLoadOlderFromScroll(el.scrollTop);
-  }, [cancelScheduledAutoScroll, tryLoadOlderFromScroll]);
-
-  const scrollToBottom = useCallback(() => {
-    shouldAutoScrollRef.current = true;
-    setShouldAutoScroll(true);
-    scheduleScrollToBottom();
-  }, [scheduleScrollToBottom]);
 
   useEffect(() => {
     const previousStackDepth = previousStackDepthRef.current;

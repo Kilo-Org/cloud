@@ -4,7 +4,7 @@
   "name": "auto-routing",
   "main": "src/index.ts",
   "compatibility_date": "2026-05-15",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
   "workers_dev": false,
   "preview_urls": false,
   "logpush": true,
@@ -76,7 +76,7 @@
   ],
   // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
   // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-  // auto-routing.yaml grants its four secrets. A shared-key rollback must restore the revoked
+  // auto-routing.yaml grants its secrets. A shared-key rollback must restore the revoked
   // INTERNAL_API_SECRET grant first.
   "services": [
     { "binding": "BENCHMARK_SERVICE", "service": "auto-routing-benchmark" },

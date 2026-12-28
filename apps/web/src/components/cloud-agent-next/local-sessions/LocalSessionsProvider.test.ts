@@ -334,6 +334,25 @@ describe('LocalSessionsProvider discard ownership', () => {
     expect(onDiscard).not.toHaveBeenCalled();
   });
 
+  it('does not clean up a failed session reconciled and discarded in the same task', async () => {
+    mount(async () => {
+      throw definitiveError;
+    });
+    const id = await create();
+    expect(sessions.localSessions[0]?.sync).toMatchObject({
+      state: 'failed',
+      canReleaseUploads: true,
+    });
+
+    act(() => {
+      sessions.settleLocalSessions(new Set([id]), null);
+      sessions.discardLocalSession(id);
+    });
+
+    expect(sessions.localSessions).toEqual([]);
+    expect(onDiscard).not.toHaveBeenCalled();
+  });
+
   it.each(['same-id', 'adopted-id'])('does not clean up a successful %s session', async kind => {
     mount(async (_session, attempt) => (kind === 'same-id' ? attempt.kiloSessionId : 'ses_server'));
     const id = await create();
@@ -370,6 +389,64 @@ describe('LocalSessionsProvider discard ownership', () => {
     expect(alert?.textContent).toContain('This session was not created.');
     expect(alert?.textContent).toContain('Something went wrong. Please retry in a moment.');
     expect(alert?.textContent).not.toContain('Session not found');
+  });
+
+  it('cancels pending retry timers when unmounted', async () => {
+    // React's act scheduling uses microtasks and immediates; only fake timers for retry delays.
+    jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'nextTick', 'setImmediate'] });
+    const send = jest
+      .fn<SendLocalSession>()
+      .mockRejectedValue({ message: 'creation_in_progress', data: { code: 'CONFLICT' } });
+    mount(send);
+    await create();
+
+    act(() => root.unmount());
+    expect(jest.getTimerCount()).toBe(0);
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(10000);
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a late send resolution after unmount', async () => {
+    let resolveSend: ((id: string) => void) | undefined;
+    mount(
+      () =>
+        new Promise(resolve => {
+          resolveSend = resolve;
+        })
+    );
+    await create();
+
+    act(() => root.unmount());
+    await act(async () => resolveSend?.('ses_server'));
+
+    expect(onAdopted).not.toHaveBeenCalled();
+  });
+
+  it('does not schedule a retry after a late rejection following unmount', async () => {
+    jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'nextTick', 'setImmediate'] });
+    let rejectSend: ((error: unknown) => void) | undefined;
+    const send = jest.fn<SendLocalSession>(
+      () =>
+        new Promise((_, reject) => {
+          rejectSend = reject;
+        })
+    );
+    mount(send);
+    await create();
+
+    act(() => root.unmount());
+    await act(async () =>
+      rejectSend?.({ message: 'creation_in_progress', data: { code: 'CONFLICT' } })
+    );
+    expect(jest.getTimerCount()).toBe(0);
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(10000);
+    });
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
   it('loads a stored failure written before the reason existed', async () => {

@@ -3,6 +3,7 @@ import 'server-only';
 import {
   credit_transactions,
   kilo_pass_audit_log,
+  kilo_pass_issuance_items,
   kilo_pass_issuances,
   kilo_pass_scheduled_changes,
   kilo_pass_subscriptions,
@@ -11,22 +12,29 @@ import {
 
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import {
-  webAuthorityEnabled,
-  withWebAuthorityWriter,
-} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
-import { and, asc, eq, isNull, sql } from 'drizzle-orm';
+import { webAuthorityEnabled } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { requiresWebAuthorityHold } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import { and, asc, desc, eq, gt, gte, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
 
 import { KILO_PASS_TIER_CONFIG } from '@kilocode/web-shared/lib/kilo-pass/constants';
 import { blockUser } from '@/lib/user/block';
+import { evictBotInferenceTokens } from '@/lib/bot/inference-token-cache';
+import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { KiloPassError } from '@/lib/kilo-pass/errors';
 import {
   appendKiloPassAuditLog,
   applyPendingKiloPassReferralBonusForIssuance,
   createOrGetIssuanceHeader,
+  getBaseUpgradeTopUpCentsForIssuance,
   issueBaseCreditsForIssuance,
 } from '@kilocode/web-shared/lib/kilo-pass/issuance';
+import { computeIssueMonth } from '@kilocode/web-shared/lib/kilo-pass/issue-month';
+import {
+  getStripeAdversePaymentForInvoice,
+  type PersonalStripeKiloPassAdversePaymentEvent,
+} from '@kilocode/web-shared/lib/kilo-pass/adverse-payment';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { computeMonthlyKiloPassBonusDecision } from '@kilocode/web-shared/lib/kilo-pass/bonus-decision';
 import { getMonthlyWelcomePromoAccountContext } from '@kilocode/web-shared/lib/kilo-pass/welcome-promo-context';
 import { forceImmediateExpirationRecomputation } from '@kilocode/web-shared/lib/balanceCache';
@@ -36,7 +44,7 @@ import {
   getKiloPassSubscriptionMetadata,
 } from '@kilocode/web-shared/lib/kilo-pass/stripe-handlers-metadata';
 import { getKiloPassPriceMetadataForId } from '@kilocode/web-shared/lib/kilo-pass/stripe-price-ids.server';
-import { invoiceLooksLikeKiloPassByPriceId } from '@/lib/kilo-pass/stripe-invoice-classifier.server';
+import { classifyKiloPassInvoice } from '@/lib/kilo-pass/stripe-invoice-classifier.server';
 import {
   getInvoiceIssueMonth,
   getSubscriptionLineItemPeriodStart,
@@ -51,6 +59,7 @@ import {
   KiloPassAuditLogAction,
   KiloPassAuditLogResult,
   KiloPassCadence,
+  KiloPassIssuanceItemKind,
   KiloPassIssuanceSource,
   KiloPassPaymentProvider,
   KiloPassWelcomePromoEligibilityReason,
@@ -71,9 +80,14 @@ import {
 import { processTopUp } from '@kilocode/web-shared/lib/credits';
 import { getPaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy.server';
 import { randomUUID } from 'node:crypto';
-import { releaseScheduledChangeForSubscription } from '@/lib/kilo-pass/scheduled-change-release';
 import {
-  computeMonthlyKiloPassStreak,
+  hasPaidScheduledChangeInvoice,
+  releaseScheduledChangeForSubscription,
+} from '@/lib/kilo-pass/scheduled-change-release';
+import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
+import {
+  getEndedKiloPassStreakFields,
+  resolveKiloPassStreakMonths,
   updateKiloPassThresholdAfterBaseCredits,
 } from '@/lib/kilo-pass/subscription-accounting';
 import {
@@ -81,7 +95,10 @@ import {
   getKiloPassAffiliateSaleReportingFields,
   type KiloPassAffiliateSaleContext,
 } from '@/lib/kilo-pass/affiliate-sale';
-import { processPersonalKiloPassStripePaidConversion } from '@/lib/impact/kilo-pass-referrals';
+import {
+  markPersonalKiloPassReferralPaymentAdverse,
+  processPersonalKiloPassStripePaidConversion,
+} from '@/lib/impact/kilo-pass-referrals';
 import { createServiceFeeStores } from '@kilocode/web-shared/lib/service-fees/drizzle-store';
 import {
   settleKiloPassInvoiceServiceFee,
@@ -263,14 +280,31 @@ async function maybeIssueYearlyRemainingCredits(params: {
   stripe: Stripe;
   stripeEventId: string;
   stripeInvoiceId: string;
+  stripeSubscriptionId: string;
+  issueMonth: string;
   scheduledChangeId: string;
 }): Promise<boolean> {
-  const { tx, stripe, stripeEventId, stripeInvoiceId, scheduledChangeId } = params;
+  const {
+    tx,
+    stripe,
+    stripeEventId,
+    stripeInvoiceId,
+    stripeSubscriptionId,
+    issueMonth,
+    scheduledChangeId,
+  } = params;
 
+  // Match active scheduled changes AND changes released at/after their effective time
+  // (e.g. cancelSubscription released the schedule while a draft/open/uncollectible
+  // upgrade invoice still later settled). Pre-effective cancellations remain excluded.
   const row = await tx.query.kilo_pass_scheduled_changes.findFirst({
     where: and(
       eq(kilo_pass_scheduled_changes.id, scheduledChangeId),
-      isNull(kilo_pass_scheduled_changes.deleted_at)
+      eq(kilo_pass_scheduled_changes.stripe_subscription_id, stripeSubscriptionId),
+      or(
+        isNull(kilo_pass_scheduled_changes.deleted_at),
+        sql`${kilo_pass_scheduled_changes.deleted_at} >= ${kilo_pass_scheduled_changes.effective_at} - interval '5 minutes'`
+      )
     ),
   });
 
@@ -278,12 +312,29 @@ async function maybeIssueYearlyRemainingCredits(params: {
     return false;
   }
 
-  const fromPrice = KILO_PASS_TIER_CONFIG[row.from_tier].monthlyPriceUsd;
-  const toPrice = KILO_PASS_TIER_CONFIG[row.to_tier].monthlyPriceUsd;
+  const effectiveAtUtc = dayjs(row.effective_at).utc();
+  if (!effectiveAtUtc.isValid()) return false;
+
+  // Stripe leaves phase metadata (including kiloPassScheduledChangeId) on the
+  // subscription after release, so a renewal invoice a year later carries the same ID.
+  // Restrict soft-deleted rows strictly to their own effective month so a later renewal
+  // never double-grants remaining credits that the cron already issued.
+  if (row.deleted_at !== null && issueMonth !== computeIssueMonth(effectiveAtUtc)) {
+    return false;
+  }
+
+  const syntheticStripeInvoiceId = `kilo-pass-yearly-remaining:${row.id}`;
+  const existingRemainingCredit = await tx.query.credit_transactions.findFirst({
+    columns: { id: true },
+    where: eq(credit_transactions.stripe_payment_id, syntheticStripeInvoiceId),
+  });
+  if (existingRemainingCredit) {
+    return false;
+  }
+
   const isYearly =
     row.from_cadence === KiloPassCadence.Yearly && row.to_cadence === KiloPassCadence.Yearly;
-
-  if (!isYearly || toPrice < fromPrice) return false;
+  if (!isYearly) return false;
 
   const subscription = await tx.query.kilo_pass_subscriptions.findFirst({
     columns: {
@@ -295,8 +346,51 @@ async function maybeIssueYearlyRemainingCredits(params: {
   const subscriptionId = subscription?.id ?? null;
   if (!subscriptionId) return false;
 
-  const effectiveAtUtc = dayjs(row.effective_at).utc();
-  if (!effectiveAtUtc.isValid()) return false;
+  // If an earlier scheduled change took effect and was released without payment after the
+  // last paid invoice before this upgrade (e.g. Starter -> Pro canceled in draft window,
+  // then upgraded to Expert), resolve the actual prior paid tier from that earliest
+  // unpaid change so remaining prepaid credits are matched and credited accurately.
+  const [priorPaidIssuance] = await tx
+    .select({ issueMonth: kilo_pass_issuances.issue_month })
+    .from(kilo_pass_issuances)
+    .where(
+      and(
+        eq(kilo_pass_issuances.kilo_pass_subscription_id, subscriptionId),
+        eq(kilo_pass_issuances.source, KiloPassIssuanceSource.StripeInvoice),
+        lt(kilo_pass_issuances.issue_month, issueMonth)
+      )
+    )
+    .orderBy(desc(kilo_pass_issuances.issue_month))
+    .limit(1);
+  const priorPaidIssueMonth = priorPaidIssuance?.issueMonth ?? null;
+
+  const earlierEffectiveReleasedChanges = await tx
+    .select({
+      fromTier: kilo_pass_scheduled_changes.from_tier,
+      effectiveAt: kilo_pass_scheduled_changes.effective_at,
+    })
+    .from(kilo_pass_scheduled_changes)
+    .where(
+      and(
+        eq(kilo_pass_scheduled_changes.stripe_subscription_id, row.stripe_subscription_id),
+        isNotNull(kilo_pass_scheduled_changes.deleted_at),
+        lt(kilo_pass_scheduled_changes.effective_at, row.effective_at),
+        sql`${kilo_pass_scheduled_changes.deleted_at} >= ${kilo_pass_scheduled_changes.effective_at} - interval '5 minutes'`
+      )
+    )
+    .orderBy(asc(kilo_pass_scheduled_changes.effective_at));
+
+  const earliestPriorUnpaidChange =
+    earlierEffectiveReleasedChanges.find(change => {
+      const changeMonth = computeIssueMonth(dayjs(change.effectiveAt).utc());
+      return priorPaidIssueMonth === null || changeMonth > priorPaidIssueMonth;
+    }) ?? null;
+
+  const effectiveFromTier = earliestPriorUnpaidChange?.fromTier ?? row.from_tier;
+  const fromPrice = KILO_PASS_TIER_CONFIG[effectiveFromTier].monthlyPriceUsd;
+  const toPrice = KILO_PASS_TIER_CONFIG[row.to_tier].monthlyPriceUsd;
+
+  if (toPrice < fromPrice) return false;
 
   // Determine the start of the current yearly billing cycle from the most recent
   // yearly invoice on this Stripe subscription. This is reliable across cadence
@@ -310,6 +404,7 @@ async function maybeIssueYearlyRemainingCredits(params: {
 
   // Invoice fees and prorations do not identify the paid yearly product service period.
   let yearlyBillingCycleStartSeconds: number | null = null;
+  let previousYearlyInvoiceId: string | null = null;
   let yearlyPaidCreditTerms: 'legacy' | 'one_year' = 'legacy';
   for (const inv of recentInvoices.data) {
     // Skip the invoice that triggered this handler — we want the *previous*
@@ -325,7 +420,7 @@ async function maybeIssueYearlyRemainingCredits(params: {
       if (
         isServiceFeeInvoiceLine(lineItem) ||
         priceMetadata?.cadence !== KiloPassCadence.Yearly ||
-        priceMetadata.tier !== row.from_tier ||
+        priceMetadata.tier !== effectiveFromTier ||
         !subscriptionDetails ||
         subscriptionDetails.proration
       ) {
@@ -339,6 +434,7 @@ async function maybeIssueYearlyRemainingCredits(params: {
 
       if (effectiveAtUtc.unix() >= periodStart && effectiveAtUtc.unix() <= periodEnd) {
         yearlyBillingCycleStartSeconds = periodStart;
+        previousYearlyInvoiceId = inv.id;
         const credit = await tx.query.credit_transactions.findFirst({
           where: eq(credit_transactions.stripe_payment_id, inv.id),
           columns: { paid_credit_policy: true },
@@ -357,14 +453,83 @@ async function maybeIssueYearlyRemainingCredits(params: {
   }
 
   const cycleStartUtc = dayjs.unix(yearlyBillingCycleStartSeconds).utc();
-  const monthsElapsed = Math.max(0, effectiveAtUtc.diff(cycleStartUtc, 'month'));
+  const cycleStartIso = cycleStartUtc.toISOString();
+  const cycleEndMs = cycleStartUtc.add(12, 'month').valueOf();
+  // `diff` does not count a month whose refill date is clamped to the month end (Jan 31 →
+  // Feb 28), but that month's base credits were issued.
+  const wholeMonths = Math.max(0, effectiveAtUtc.diff(cycleStartUtc, 'month'));
+  const nextRefillAt = cycleStartUtc.add(wholeMonths + 1, 'month');
+  const monthsElapsed =
+    nextRefillAt.valueOf() <= effectiveAtUtc.valueOf() ? wholeMonths + 1 : wholeMonths;
   const remainingMonths = monthsElapsed >= 12 ? 0 : 12 - monthsElapsed;
-  const monthlyPriceUsd = KILO_PASS_TIER_CONFIG[row.from_tier].monthlyPriceUsd;
+  const monthlyPriceUsd = KILO_PASS_TIER_CONFIG[effectiveFromTier].monthlyPriceUsd;
   const remainingBaseUsd = remainingMonths * monthlyPriceUsd;
 
   if (remainingBaseUsd <= 0) return false;
 
-  const syntheticStripeInvoiceId = `kilo-pass-yearly-remaining:${row.id}`;
+  // Enforce per-subscription + billing-cycle idempotency so two released/paid changes
+  // referencing the same prior yearly billing cycle cannot both cash out remaining credits.
+  const priorCycleGrants = await tx
+    .select({ payload: kilo_pass_audit_log.payload_json })
+    .from(kilo_pass_audit_log)
+    .where(
+      and(
+        eq(kilo_pass_audit_log.kilo_pass_subscription_id, subscriptionId),
+        eq(kilo_pass_audit_log.action, KiloPassAuditLogAction.IssueYearlyRemainingCredits),
+        eq(kilo_pass_audit_log.result, KiloPassAuditLogResult.Success)
+      )
+    );
+  const alreadyIssuedForCycle = priorCycleGrants.some(entry => {
+    const payload = entry.payload;
+    if (
+      previousYearlyInvoiceId !== null &&
+      typeof payload.priorYearlyInvoiceId === 'string' &&
+      payload.priorYearlyInvoiceId === previousYearlyInvoiceId
+    ) {
+      return true;
+    }
+    if (typeof payload.cycleStartAt === 'string') {
+      return payload.cycleStartAt === cycleStartIso;
+    }
+    if (typeof payload.effectiveAt === 'string') {
+      const priorEffective = dayjs(payload.effectiveAt).utc();
+      if (priorEffective.isValid()) {
+        const ms = priorEffective.valueOf();
+        return ms > cycleStartUtc.valueOf() && ms < cycleEndMs;
+      }
+    }
+    return false;
+  });
+  if (alreadyIssuedForCycle) {
+    return false;
+  }
+
+  // The remaining months are paid for by the prior yearly invoice, so they are owed
+  // unless that payment was reversed.
+  if (
+    previousYearlyInvoiceId !== null &&
+    (await getStripeAdversePaymentForInvoice(tx, { invoiceId: previousYearlyInvoiceId })).reversed
+  ) {
+    await appendKiloPassAuditLog(tx, {
+      action: KiloPassAuditLogAction.IssueYearlyRemainingCredits,
+      result: KiloPassAuditLogResult.SkippedIdempotent,
+      kiloUserId: row.kilo_user_id,
+      kiloPassSubscriptionId: subscriptionId,
+      stripeEventId,
+      stripeSubscriptionId: row.stripe_subscription_id,
+      stripeInvoiceId: syntheticStripeInvoiceId,
+      payload: {
+        kind: 'yearly_remaining_base',
+        outcome: 'funding_payment_reversed',
+        triggeringStripeInvoiceId: stripeInvoiceId,
+        scheduledChangeId: row.id,
+        priorYearlyInvoiceId: previousYearlyInvoiceId,
+        remainingMonths,
+      },
+    });
+    return false;
+  }
+
   const amountCents = Math.round(remainingBaseUsd * 100);
 
   const user = (
@@ -387,7 +552,7 @@ async function maybeIssueYearlyRemainingCredits(params: {
     {
       dbOrTx: tx,
       creditTransactionId: attemptedCreditTransactionId,
-      creditDescription: `Kilo Pass yearly remaining base credits (${row.from_tier}, remaining_months=${remainingMonths})`,
+      creditDescription: `Kilo Pass yearly remaining base credits (${effectiveFromTier}, remaining_months=${remainingMonths})`,
       skipPostTopUpFreeStuff: true,
       paidCredit: {
         source: 'pass',
@@ -424,8 +589,10 @@ async function maybeIssueYearlyRemainingCredits(params: {
       kind: 'yearly_remaining_base',
       triggeringStripeInvoiceId: stripeInvoiceId,
       scheduledChangeId: row.id,
-      fromTier: row.from_tier,
+      fromTier: effectiveFromTier,
       effectiveAt: row.effective_at,
+      ...(previousYearlyInvoiceId ? { priorYearlyInvoiceId: previousYearlyInvoiceId } : {}),
+      cycleStartAt: cycleStartIso,
       monthsElapsed,
       remainingMonths,
       remainingBaseUsd,
@@ -505,9 +672,9 @@ export async function handleKiloPassInvoicePaid(params: {
     invoice.parent?.subscription_details?.metadata
   );
 
-  // Prefer known Kilo Pass price IDs while preserving eligible metadata-backed
-  // invoice handling when Stripe did not surface the matching price line.
-  if (!invoiceLooksLikeKiloPassByPriceId(invoice) && !metadataFromInvoice) return;
+  // Only personal Kilo Pass invoices belong to this handler; organization invoices are routed
+  // separately by classifyKiloPassInvoice.
+  if (classifyKiloPassInvoice(invoice) !== 'personal') return;
 
   let settledProductMinor = productOnlyKiloPassAnalyticsAmount(invoice);
   let didMutateBalance = false;
@@ -525,12 +692,14 @@ export async function handleKiloPassInvoicePaid(params: {
     tier: KiloPassAffiliateSaleContext['tier'] | null;
     cadence: KiloPassAffiliateSaleContext['cadence'] | null;
     welcomePromoEligibilityReason: KiloPassWelcomePromoEligibilityReason | null;
+    adverseEvent: PersonalStripeKiloPassAdversePaymentEvent | null;
   } = {
     kiloPassSubscriptionId: null,
     userId: null,
     tier: null,
     cadence: null,
     welcomePromoEligibilityReason: null,
+    adverseEvent: null,
   };
 
   // Track context for failure audit logging
@@ -539,16 +708,37 @@ export async function handleKiloPassInvoicePaid(params: {
   let shouldTrackPurchase = false;
 
   let duplicateCardEnforcement: DuplicateCardEnforcement | null = null;
+  let deferredHeldDuplicateCardBlock = false;
   const needsAuthorityFence = webAuthorityEnabled();
 
   try {
     duplicateCardEnforcement = await db.transaction(async tx => {
+      // Acquire the per-subscription advisory lock BEFORE retrieving the live Stripe
+      // subscription snapshot so a concurrent subscription reconciliation cannot commit
+      // newer state (such as `canceled`) between the Stripe read and this upsert.
+      const invoiceSubscriptionRef = invoice.parent?.subscription_details?.subscription;
+      const preLockSubscriptionId =
+        typeof invoiceSubscriptionRef === 'string'
+          ? invoiceSubscriptionRef
+          : (invoiceSubscriptionRef?.id ?? null);
+      if (preLockSubscriptionId) {
+        const preLockKey = `kilo-pass:subscription:${preLockSubscriptionId}`;
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${preLockKey}, 0))`);
+      }
+
       const subscription = await getInvoiceSubscription({ invoice, stripe });
       if (!subscription) {
         throw new KiloPassError('Kilo Pass invoice has no subscription reference', {
           stripe_event_id: eventId,
           stripe_invoice_id: invoice.id,
         });
+      }
+
+      if (subscription.id !== preLockSubscriptionId) {
+        const resolvedLockKey = `kilo-pass:subscription:${subscription.id}`;
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock(hashtextextended(${resolvedLockKey}, 0))`
+        );
       }
 
       const metadata = metadataFromInvoice ?? getKiloPassSubscriptionMetadata(subscription);
@@ -750,11 +940,19 @@ export async function handleKiloPassInvoicePaid(params: {
         const duplicateCardEndedAt = dayjs().utc().toISOString();
         await tx
           .update(kilo_pass_subscriptions)
-          .set({ status: 'canceled', ended_at: duplicateCardEndedAt })
+          .set({
+            status: 'canceled',
+            ended_at: duplicateCardEndedAt,
+            ...getEndedKiloPassStreakFields(),
+          })
           .where(eq(kilo_pass_subscriptions.id, kiloPassSubscriptionId));
         await closePauseEvent(tx, { kiloPassSubscriptionId, resumedAt: duplicateCardEndedAt });
         if (!needsAuthorityFence) {
-          await blockUser({ kiloUserId, reason: 'kilo_pass_duplicate_card', dbOrTx: tx });
+          if (await requiresWebAuthorityHold(kiloUserId, tx)) {
+            deferredHeldDuplicateCardBlock = true;
+          } else {
+            await blockUser({ kiloUserId, reason: 'kilo_pass_duplicate_card', dbOrTx: tx });
+          }
         }
 
         affiliateSaleState.context = null;
@@ -774,6 +972,8 @@ export async function handleKiloPassInvoicePaid(params: {
           stripe,
           stripeEventId: eventId,
           stripeInvoiceId: invoice.id,
+          stripeSubscriptionId: subscription.id,
+          issueMonth,
           scheduledChangeId: metadata.kiloPassScheduledChangeId,
         });
         await releaseScheduledChangeForSubscription({
@@ -787,6 +987,28 @@ export async function handleKiloPassInvoicePaid(params: {
         });
       }
 
+      // Stripe can deliver a full refund or a dispute first. The invoice then grants no
+      // credits, and it counts as neither a purchase, a sale, nor a referral. A partial
+      // refund or a fraud warning still leaves the customer the base credits they paid for.
+      const adversePayment = await getStripeAdversePaymentForInvoice(tx, {
+        invoiceId: invoice.id,
+      });
+      if (adversePayment.reversed) {
+        await appendKiloPassAuditLog(tx, {
+          action: KiloPassAuditLogAction.BaseCreditsIssued,
+          result: KiloPassAuditLogResult.SkippedIdempotent,
+          kiloUserId,
+          kiloPassSubscriptionId,
+          stripeEventId: eventId,
+          stripeInvoiceId: invoice.id,
+          stripeSubscriptionId: subscription.id,
+          payload: { outcome: 'adverse_payment_recorded', issueMonth, tier, cadence },
+        });
+        affiliateSaleState.context = null;
+        return null;
+      }
+
+      referralConversionState.adverseEvent = adversePayment.event;
       referralConversionState.kiloPassSubscriptionId = kiloPassSubscriptionId;
       referralConversionState.userId = kiloUserId;
       referralConversionState.tier = tier;
@@ -827,6 +1049,27 @@ export async function handleKiloPassInvoicePaid(params: {
             })
           : null;
 
+      // Base credits are determined by the tier's monthly price, not the invoice amount.
+      // This ensures credits are consistent regardless of tax, discounts, or proration.
+      //
+      // For yearly cadence, we still bill yearly, but issue base credits monthly.
+      const tierConfig = KILO_PASS_TIER_CONFIG[tier];
+      const baseAmountUsd = tierConfig.monthlyPriceUsd;
+      const paidTermStart = getSubscriptionLineItemPeriodStart(invoice) ?? invoice.created;
+      const purchasedAt = new Date(Math.min(invoice.created, paidTermStart) * 1000);
+
+      const basePaidCredit = {
+        source: 'pass' as const,
+        purchasedAt,
+        issuedAt: new Date((invoice.status_transitions?.paid_at ?? paidTermStart) * 1000),
+        terms:
+          invoice.billing_reason === 'subscription_create'
+            ? invoice.parent?.subscription_details?.metadata?.paid_credit_policy === 'one_year'
+              ? ('one_year' as const)
+              : ('legacy' as const)
+            : getPaidCreditTerms('pass', purchasedAt),
+      };
+
       // Emit order: blocked early-return → subscription upsert (row lock) →
       // hasHandledKiloPassInvoicePaid check → append this run's Success row →
       // commit → emit via after().
@@ -845,21 +1088,14 @@ export async function handleKiloPassInvoicePaid(params: {
           issueMonth,
           tier,
           cadence,
+          purchasedAt: purchasedAt.toISOString(),
+          paidCreditTerms: basePaidCredit.terms,
           ...(priceMetadata ? { priceId: priceMetadata.priceId } : {}),
           issuanceHeaderWasCreated: issuanceHeader.wasCreated,
           ...(positiveSettlementReason ? { positiveSettlementReason } : {}),
           ...(initialWelcomePromoEligibilityReason ? { initialWelcomePromoEligibilityReason } : {}),
         },
       });
-
-      // Base credits are determined by the tier's monthly price, not the invoice amount.
-      // This ensures credits are consistent regardless of tax, discounts, or proration.
-      //
-      // For yearly cadence, we still bill yearly, but issue base credits monthly.
-      const tierConfig = KILO_PASS_TIER_CONFIG[tier];
-      const baseAmountUsd = tierConfig.monthlyPriceUsd;
-      const paidTermStart = getSubscriptionLineItemPeriodStart(invoice) ?? invoice.created;
-      const purchasedAt = new Date(Math.min(invoice.created, paidTermStart) * 1000);
 
       const baseCreditsResult = await issueBaseCreditsForIssuance(tx, {
         issuanceId: issuanceHeader.issuanceId,
@@ -868,31 +1104,140 @@ export async function handleKiloPassInvoicePaid(params: {
         amountUsd: baseAmountUsd,
         stripeInvoiceId: invoice.id,
         description: `Kilo Pass base credits (${tier}, ${cadence})`,
-        paidCredit: {
-          source: 'pass',
-          purchasedAt,
-          issuedAt: new Date((invoice.status_transitions?.paid_at ?? paidTermStart) * 1000),
-          terms:
-            invoice.billing_reason === 'subscription_create'
-              ? invoice.parent?.subscription_details?.metadata?.paid_credit_policy === 'one_year'
-                ? 'one_year'
-                : 'legacy'
-              : getPaidCreditTerms('pass', purchasedAt),
-        },
+        paidCredit: basePaidCredit,
       });
       didMutateBalance ||= baseCreditsResult.wasIssued;
 
-      let referralBonusBlocksNormalBonus = false;
-      let monthlyStreakMonths = 1;
-      if (cadence === KiloPassCadence.Monthly) {
-        const wasInactivePreviously =
-          priorStatus !== null && isStripeSubscriptionEnded(priorStatus);
-        const computedStreak = await computeMonthlyKiloPassStreak(tx, {
-          subscriptionId: kiloPassSubscriptionId,
-          issueMonth,
-        });
-        monthlyStreakMonths = wasInactivePreviously ? 1 : Math.max(1, computedStreak);
+      // If an earlier cron run issued `from_tier` base credits for this invoice's month (or
+      // later cron months within this same yearly term while a released/overdue upgrade invoice
+      // remained unpaid), top up only those bounded Base items — never touch later paid terms
+      // or other invoices on replay.
+      let totalTopUpShortfallCents = 0;
+      if (!baseCreditsResult.wasIssued) {
+        const targetAmountCents = Math.round(baseAmountUsd * 100);
+        let termUpperBoundMonth: string | null = null;
+        if (cadence === KiloPassCadence.Yearly) {
+          const twelveMonthsLater = dayjs(`${issueMonth}T00:00:00.000Z`)
+            .utc()
+            .add(12, 'month')
+            .format('YYYY-MM-01');
+          const [nextInvoiceIssuance] = await tx
+            .select({ issueMonth: kilo_pass_issuances.issue_month })
+            .from(kilo_pass_issuances)
+            .where(
+              and(
+                eq(kilo_pass_issuances.kilo_pass_subscription_id, kiloPassSubscriptionId),
+                eq(kilo_pass_issuances.source, KiloPassIssuanceSource.StripeInvoice),
+                gt(kilo_pass_issuances.issue_month, issueMonth)
+              )
+            )
+            .orderBy(asc(kilo_pass_issuances.issue_month))
+            .limit(1);
+          termUpperBoundMonth =
+            nextInvoiceIssuance && nextInvoiceIssuance.issueMonth < twelveMonthsLater
+              ? nextInvoiceIssuance.issueMonth
+              : twelveMonthsLater;
+        }
 
+        const underfundedBaseItems = await tx
+          .select({
+            itemId: kilo_pass_issuance_items.id,
+            issuanceId: kilo_pass_issuances.id,
+            itemIssueMonth: kilo_pass_issuances.issue_month,
+            amountUsd: kilo_pass_issuance_items.amount_usd,
+          })
+          .from(kilo_pass_issuance_items)
+          .innerJoin(
+            kilo_pass_issuances,
+            eq(kilo_pass_issuance_items.kilo_pass_issuance_id, kilo_pass_issuances.id)
+          )
+          .where(
+            and(
+              eq(kilo_pass_issuances.kilo_pass_subscription_id, kiloPassSubscriptionId),
+              eq(kilo_pass_issuance_items.kind, KiloPassIssuanceItemKind.Base),
+              termUpperBoundMonth
+                ? or(
+                    eq(kilo_pass_issuances.id, issuanceHeader.issuanceId),
+                    and(
+                      eq(kilo_pass_issuances.source, KiloPassIssuanceSource.Cron),
+                      gt(kilo_pass_issuances.issue_month, issueMonth),
+                      lt(kilo_pass_issuances.issue_month, termUpperBoundMonth)
+                    )
+                  )
+                : eq(kilo_pass_issuances.id, issuanceHeader.issuanceId)
+            )
+          )
+          .orderBy(asc(kilo_pass_issuances.issue_month));
+
+        for (const baseItem of underfundedBaseItems) {
+          // Leave `kilo_pass_issuance_items.amount_usd` immutable so it always matches its
+          // linked cron `credit_transactions` row; compute prior top-ups from audit-linked
+          // `kilo-pass-base-upgrade-topup:` transactions via the shared helper.
+          const existingTopUpCents = await getBaseUpgradeTopUpCentsForIssuance(tx, {
+            subscriptionId: kiloPassSubscriptionId,
+            issuanceId: baseItem.issuanceId,
+          });
+          const existingAmountCents = Math.round(baseItem.amountUsd * 100) + existingTopUpCents;
+          const shortfallCents = targetAmountCents - existingAmountCents;
+          if (shortfallCents <= 0) continue;
+
+          const userForTopUp = await tx.query.kilocode_users.findFirst({
+            where: eq(kilocode_users.id, kiloUserId),
+          });
+          if (!userForTopUp) {
+            throw new Error(`User not found: ${kiloUserId}`);
+          }
+          const topUpPaymentId = `kilo-pass-base-upgrade-topup:${invoice.id}:${baseItem.itemIssueMonth}`;
+          const topUpCreditTransactionId = randomUUID();
+          const topUpOk = await processTopUp(
+            userForTopUp,
+            shortfallCents,
+            { type: 'stripe', stripe_payment_id: topUpPaymentId },
+            {
+              dbOrTx: tx,
+              creditTransactionId: topUpCreditTransactionId,
+              creditDescription: `Kilo Pass base credit top-up (${tier}, ${cadence}, ${baseItem.itemIssueMonth})`,
+              skipPostTopUpFreeStuff: true,
+              paidCredit: basePaidCredit,
+            }
+          );
+          if (topUpOk) {
+            await appendKiloPassAuditLog(tx, {
+              action: KiloPassAuditLogAction.BaseCreditsIssued,
+              result: KiloPassAuditLogResult.Success,
+              kiloUserId,
+              kiloPassSubscriptionId,
+              stripeEventId: eventId,
+              stripeInvoiceId: invoice.id,
+              stripeSubscriptionId: subscription.id,
+              relatedCreditTransactionId: topUpCreditTransactionId,
+              relatedMonthlyIssuanceId: baseItem.issuanceId,
+              payload: {
+                kind: 'base_upgrade_topup',
+                issueMonth: baseItem.itemIssueMonth,
+                priorAmountUsd: existingAmountCents / 100,
+                topUpAmountUsd: shortfallCents / 100,
+                targetAmountUsd: targetAmountCents / 100,
+              },
+            });
+            didMutateBalance = true;
+            if (baseItem.itemIssueMonth === issueMonth) {
+              totalTopUpShortfallCents += shortfallCents;
+            }
+          }
+        }
+      }
+
+      let referralBonusBlocksNormalBonus = false;
+      const resolvedStreakMonths = await resolveKiloPassStreakMonths(tx, {
+        subscriptionId: kiloPassSubscriptionId,
+        cadence,
+        status: subscription.status,
+        priorStatus,
+        issueMonth,
+      });
+      const monthlyStreakMonths = resolvedStreakMonths;
+      if (cadence === KiloPassCadence.Monthly) {
         // A referral bonus fills the issuance bonus slot. Keep the slot free for the welcome promo.
         const welcomePromoAccountContext = await getMonthlyWelcomePromoAccountContext(tx, {
           kiloUserId,
@@ -924,19 +1269,47 @@ export async function handleKiloPassInvoicePaid(params: {
           kiloUserId,
           baseAmountUsd: tierConfig.monthlyPriceUsd,
         });
+      } else if (totalTopUpShortfallCents > 0 && !referralBonusBlocksNormalBonus) {
+        // Extend an already-pending threshold by the Month 1 shortfall instead of
+        // resetting it to `used + shortfall` (which would unlock the bonus early).
+        const latestUser = await tx.query.kilocode_users.findFirst({
+          columns: {
+            microdollars_used: true,
+            total_microdollars_acquired: true,
+            kilo_pass_threshold: true,
+          },
+          where: eq(kilocode_users.id, kiloUserId),
+        });
+        if (latestUser) {
+          const shortfallMicrodollars = toMicrodollars(totalTopUpShortfallCents / 100);
+          const targetThreshold =
+            latestUser.kilo_pass_threshold !== null
+              ? latestUser.kilo_pass_threshold + shortfallMicrodollars
+              : latestUser.microdollars_used + shortfallMicrodollars;
+          const nextThreshold = Math.min(targetThreshold, latestUser.total_microdollars_acquired);
+          await tx
+            .update(kilocode_users)
+            .set({ kilo_pass_threshold: nextThreshold })
+            .where(eq(kilocode_users.id, kiloUserId));
+        }
       }
 
       if (cadence === KiloPassCadence.Yearly) {
-        const paidAtSeconds =
-          invoice.status_transitions?.paid_at ?? invoice.created ?? invoice.period_start ?? null;
-        if (paidAtSeconds === null) {
+        // Anchor the next monthly base grant to the same service-period basis as the
+        // invoice issue month. Using paid_at would skip a month or drift across a
+        // month boundary when payment lands after the service period starts (e.g. a
+        // Dec 31 service period paid Jan 1), filling a December cron header that
+        // collides with the next annual renewal's December invoice header.
+        const servicePeriodStartSeconds =
+          getSubscriptionLineItemPeriodStart(invoice) ?? invoice.created ?? null;
+        if (servicePeriodStartSeconds === null) {
           throw new Error(
-            `Invoice ${invoice.id} missing paid_at/created/period_start timestamps (required for yearly next_yearly_issue_at scheduling)`
+            `Invoice ${invoice.id} missing subscription service period start timestamp (required for yearly next_yearly_issue_at scheduling)`
           );
         }
 
-        const paidAt = dayjs.unix(paidAtSeconds).utc();
-        const nextDueAtIso = paidAt.add(1, 'month').toISOString();
+        const servicePeriodStart = dayjs.unix(servicePeriodStartSeconds).utc();
+        const nextDueAtIso = servicePeriodStart.add(1, 'month').toISOString();
 
         const existingNextYearlyIssueAt = existingSubscription?.next_yearly_issue_at ?? null;
         const nextYearlyIssueAtToSet =
@@ -949,7 +1322,7 @@ export async function handleKiloPassInvoicePaid(params: {
           .set({
             next_yearly_issue_at: nextYearlyIssueAtToSet,
             // Yearly cadence has no streak.
-            current_streak_months: 0,
+            current_streak_months: resolvedStreakMonths,
           })
           .where(eq(kilo_pass_subscriptions.id, kiloPassSubscriptionId));
         return null;
@@ -962,12 +1335,10 @@ export async function handleKiloPassInvoicePaid(params: {
 
       return null;
     });
-    if (duplicateCardEnforcement && needsAuthorityFence) {
+    if (duplicateCardEnforcement && (needsAuthorityFence || deferredHeldDuplicateCardBlock)) {
       // The committed decision can be replayed if the block has to wait for readiness.
       const { kiloUserId } = duplicateCardEnforcement;
-      await withWebAuthorityWriter(tx =>
-        blockUser({ kiloUserId, reason: 'kilo_pass_duplicate_card', dbOrTx: tx })
-      );
+      await blockUser({ kiloUserId, reason: 'kilo_pass_duplicate_card' });
     }
   } catch (error) {
     // Write failure audit log outside the transaction (non-transactional)
@@ -1046,6 +1417,8 @@ export async function handleKiloPassInvoicePaid(params: {
   }
 
   if (duplicateCardEnforcement) {
+    invalidateOpenAiChatGptConnectorCache(duplicateCardEnforcement.kiloUserId);
+    evictBotInferenceTokens({ subject: duplicateCardEnforcement.kiloUserId });
     await scheduleDeviceSessionRealtimeClose({ kiloUserId: duplicateCardEnforcement.kiloUserId });
     await enforceDuplicateCardBlock({
       enforcement: duplicateCardEnforcement,
@@ -1088,6 +1461,14 @@ export async function handleKiloPassInvoicePaid(params: {
       convertedAt,
     });
     affiliateSaleState.shouldEnqueueAffiliateSale = referralDisposition.shouldEnqueueAffiliateSale;
+    // The adverse webhook ran before this conversion existed, so it had no reward to cancel.
+    if (referralConversionState.adverseEvent !== null) {
+      await markPersonalKiloPassReferralPaymentAdverse({
+        sourcePaymentId: invoice.id,
+        reason: referralConversionState.adverseEvent,
+        occurredAt: convertedAt,
+      });
+    }
   }
 
   if (affiliateSaleState.shouldEnqueueAffiliateSale) {
@@ -1110,4 +1491,121 @@ export async function handleKiloPassInvoicePaid(params: {
   if (didMutateBalance && kiloUserIdForCache !== null) {
     await forceImmediateExpirationRecomputation(kiloUserIdForCache);
   }
+}
+
+/**
+ * Release an active personal Kilo Pass scheduled change when its invoice is voided
+ * (`invoice.voided`), such as when a subscription is paused with
+ * `pause_collection.behavior = 'void'`. Unlike `uncollectible` (which Stripe still
+ * allows to be paid later), a voided invoice is strictly terminal. Releasing the row
+ * unblocks the yearly cron to resume `from_tier` issuance under the prior paid term's
+ * 12-month cap without ever granting unpaid `to_tier` credits.
+ */
+export async function handleKiloPassVoidedScheduledChangeInvoice(params: {
+  eventId: string;
+  invoice: Stripe.Invoice;
+  stripe?: Stripe;
+}): Promise<{ released: boolean }> {
+  const { eventId, invoice } = params;
+  const metadata =
+    getKiloPassMetadataFromStripeMetadata(invoice.parent?.subscription_details?.metadata) ??
+    getKiloPassMetadataFromStripeMetadata(invoice.metadata);
+  const scheduledChangeId = metadata?.kiloPassScheduledChangeId;
+  if (!scheduledChangeId) {
+    return { released: false };
+  }
+
+  const stripeSubscriptionRef = invoice.parent?.subscription_details?.subscription;
+  const stripeSubscriptionId =
+    typeof stripeSubscriptionRef === 'string'
+      ? stripeSubscriptionRef
+      : (stripeSubscriptionRef?.id ?? null);
+  if (!stripeSubscriptionId) {
+    return { released: false };
+  }
+
+  const stripe = params.stripe ?? (await getStripeClient());
+
+  return await db.transaction(async tx => {
+    const lockKey = `kilo-pass:subscription:${stripeSubscriptionId}`;
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`);
+
+    const activeScheduledChange = await tx.query.kilo_pass_scheduled_changes.findFirst({
+      columns: {
+        id: true,
+        kilo_user_id: true,
+        stripe_subscription_id: true,
+        stripe_schedule_id: true,
+        effective_at: true,
+      },
+      where: and(
+        eq(kilo_pass_scheduled_changes.id, scheduledChangeId),
+        eq(kilo_pass_scheduled_changes.stripe_subscription_id, stripeSubscriptionId),
+        isNull(kilo_pass_scheduled_changes.deleted_at)
+      ),
+    });
+    if (!activeScheduledChange) {
+      return { released: false };
+    }
+
+    const subscriptionRow = await tx.query.kilo_pass_subscriptions.findFirst({
+      columns: { id: true },
+      where: eq(kilo_pass_subscriptions.stripe_subscription_id, stripeSubscriptionId),
+    });
+    if (subscriptionRow) {
+      const effectiveMonth = computeIssueMonth(dayjs(activeScheduledChange.effective_at).utc());
+      const paidIssuance = await tx.query.kilo_pass_issuances.findFirst({
+        columns: { id: true },
+        where: and(
+          eq(kilo_pass_issuances.kilo_pass_subscription_id, subscriptionRow.id),
+          eq(kilo_pass_issuances.source, KiloPassIssuanceSource.StripeInvoice),
+          gte(kilo_pass_issuances.issue_month, effectiveMonth)
+        ),
+      });
+      if (paidIssuance) {
+        return { released: false };
+      }
+    }
+
+    // Also verify directly with Stripe in case a replacement invoice for this same
+    // scheduled change has already been paid while its `invoice.paid` webhook is still
+    // in flight or delayed.
+    if (
+      await hasPaidScheduledChangeInvoice({
+        stripe,
+        stripeSubscriptionId,
+        scheduledChangeId: activeScheduledChange.id,
+      })
+    ) {
+      return { released: false };
+    }
+
+    await releaseScheduledChangeForSubscription({
+      dbOrTx: tx,
+      stripe,
+      stripeEventId: eventId,
+      stripeSubscriptionId,
+      stripeScheduleIdIfMissingRow: activeScheduledChange.stripe_schedule_id,
+      kiloUserIdIfMissingRow: activeScheduledChange.kilo_user_id,
+      reason: 'invoice_terminal',
+    });
+
+    await appendKiloPassAuditLog(tx, {
+      action: KiloPassAuditLogAction.StripeWebhookReceived,
+      result: KiloPassAuditLogResult.Success,
+      kiloUserId: activeScheduledChange.kilo_user_id,
+      kiloPassSubscriptionId: subscriptionRow?.id ?? null,
+      stripeEventId: eventId,
+      stripeInvoiceId: invoice.id,
+      stripeSubscriptionId,
+      payload: {
+        scope: 'kilo_pass_scheduled_change',
+        type: 'invoice.voided',
+        scheduledChangeId: activeScheduledChange.id,
+        action: 'released_unpaid_scheduled_change',
+      },
+    });
+
+    return { released: true };
+  });
 }

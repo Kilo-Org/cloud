@@ -2,13 +2,15 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams, usePathname, useRouter } from 'next/navigation';
-import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
 import { toast } from 'sonner';
 import type {
   OrganizationRole,
   TimePeriod,
 } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { OrganizationContextProvider } from './OrganizationContext';
+import {
+  OrganizationAdminContextProvider,
+  useEffectiveOrganizationRole,
+} from './OrganizationContextWrapper';
 import { OrganizationPageHeader } from './OrganizationPageHeader';
 import { OrganizationInvoicesCard } from './OrganizationInvoicesCard';
 import { OrganizationAutoTopUpToggle } from './OrganizationAutoTopUpToggle';
@@ -20,10 +22,14 @@ import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { AnimatedDollars } from './AnimatedDollars';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { formatDollars } from '@/lib/utils';
-import CreditPurchaseOptions from '@/components/payment/CreditPurchaseOptions';
-import { PiggyBank, Bell, Clock } from 'lucide-react';
+import CreditPurchaseOptions, {
+  DEFAULT_ORG_AMOUNTS,
+} from '@/components/payment/CreditPurchaseOptions';
+import { PiggyBank, Bell, Clock, ChevronRight } from 'lucide-react';
+import Link from 'next/link';
 import { useExpiringCredits } from './useExpiringCredits';
 import { OrganizationCreditPurchaseHistory } from './OrganizationCreditPurchaseHistory';
+import { OrganizationCreditActivity } from './OrganizationCreditActivity';
 import { OrganizationBillingDetailsCard } from './OrganizationBillingDetailsCard';
 import { LockableContainer } from './LockableContainer';
 import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
@@ -36,8 +42,7 @@ type Props = {
 export function OrganizationPaymentDetails({ organizationId, role }: Props) {
   const [timePeriod, setTimePeriod] = useState<TimePeriod>('year');
   const [isSpendingAlertsModalOpen, setIsSpendingAlertsModalOpen] = useState(false);
-  const userRole = role;
-  const { isAdmin: isKiloAdmin } = useBrowserViewer();
+  const { userRole, isKiloAdmin } = useEffectiveOrganizationRole(role);
   const { data: organizationData } = useOrganizationWithMembers(organizationId);
   const expiringCreditGroups = useExpiringCredits(organizationId);
   const searchParams = useSearchParams();
@@ -66,7 +71,7 @@ export function OrganizationPaymentDetails({ organizationId, role }: Props) {
   }, [searchParams, pathname, router]);
 
   return (
-    <OrganizationContextProvider value={{ userRole, isKiloAdmin }}>
+    <OrganizationAdminContextProvider role={role}>
       <div className="flex w-full flex-col gap-y-8">
         <OrganizationPageHeader
           organizationId={organizationId}
@@ -75,6 +80,13 @@ export function OrganizationPaymentDetails({ organizationId, role }: Props) {
           backButtonText="Organization Details"
           backButtonHref={`/organizations/${organizationId}`}
         />
+
+        <Link
+          href={`/organizations/${organizationId}/subscriptions`}
+          className="type-body text-link hover:text-link-hover focus-visible:ring-ring/50 inline-flex min-h-control-touch w-fit items-center gap-1 rounded-md hover:underline focus-visible:ring-[3px] focus-visible:outline-none sm:min-h-0"
+        >
+          Manage subscriptions <ChevronRight className="size-4" />
+        </Link>
 
         {/* Buy Credits and Auto Top-Up Section */}
         <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
@@ -103,6 +115,7 @@ export function OrganizationPaymentDetails({ organizationId, role }: Props) {
                         <TooltipTrigger asChild>
                           <button
                             type="button"
+                            aria-label="Configure Low Balance Alert"
                             onClick={() => setIsSpendingAlertsModalOpen(true)}
                             className="hover:bg-muted inline-flex cursor-pointer items-center gap-1 rounded p-1 transition-all duration-200 focus:outline-none"
                           >
@@ -118,7 +131,10 @@ export function OrganizationPaymentDetails({ organizationId, role }: Props) {
                 </div>
               </div>
               <LockableContainer>
-                <CreditPurchaseOptions amounts={[100, 500, 1000]} organizationId={organizationId} />
+                <CreditPurchaseOptions
+                  amounts={DEFAULT_ORG_AMOUNTS}
+                  organizationId={organizationId}
+                />
               </LockableContainer>
             </CardContent>
           </Card>
@@ -154,14 +170,17 @@ export function OrganizationPaymentDetails({ organizationId, role }: Props) {
             </CardContent>
           </Card>
         )}
-        {canManageOrganizationBilling(role) && (
+        {canManageOrganizationBilling(userRole) && (
           <LockableContainer>
             <OrganizationBillingDetailsCard organizationId={organizationId} />
           </LockableContainer>
         )}
 
-        {(canManageOrganizationBilling(role) || isKiloAdmin) && (
-          <OrganizationCreditPurchaseHistory organizationId={organizationId} />
+        {canManageOrganizationBilling(userRole, { isKiloAdmin }) && (
+          <>
+            <OrganizationCreditPurchaseHistory organizationId={organizationId} />
+            <OrganizationCreditActivity organizationId={organizationId} />
+          </>
         )}
 
         <Tabs value={timePeriod} onValueChange={value => setTimePeriod(value as TimePeriod)}>
@@ -188,6 +207,6 @@ export function OrganizationPaymentDetails({ organizationId, role }: Props) {
           settings={organizationData?.settings}
         />
       </LockableContainer>
-    </OrganizationContextProvider>
+    </OrganizationAdminContextProvider>
   );
 }

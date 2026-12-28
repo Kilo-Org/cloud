@@ -55,6 +55,9 @@ function integrationRow(overrides: {
     id: 'intg_1',
     platform: 'gitlab',
     integration_status: overrides.status ?? 'active',
+    suspended_at: null,
+    auth_invalid_at: null,
+    github_disconnected_at: null,
     owned_by_user_id: 'user_1',
     owned_by_organization_id: null,
     metadata:
@@ -120,6 +123,18 @@ describe('authorizeProject — owner resolution', () => {
     mockGetIntegrationForOwner.mockResolvedValue(
       integrationRow({ gitlab_instance_url: 'https://gitlab.example.com', status: 'suspended' })
     );
+
+    await expect(authorizeProject(SELF_MANAGED_USER, 'group/sub/repo')).rejects.toMatchObject({
+      name: 'GitLabReviewError',
+      kind: 'reconnect',
+    });
+  });
+
+  it('refuses an auth-invalid integration as a reconnect', async () => {
+    mockGetIntegrationForOwner.mockResolvedValue({
+      ...integrationRow({ gitlab_instance_url: 'https://gitlab.example.com' }),
+      auth_invalid_at: new Date().toISOString(),
+    });
 
     await expect(authorizeProject(SELF_MANAGED_USER, 'group/sub/repo')).rejects.toMatchObject({
       name: 'GitLabReviewError',
@@ -302,8 +317,50 @@ describe('classifyGitLabStatus / classifyGitLabError', () => {
   });
 
   it('classifies 5xx and 429 as retryable', () => {
-    expect(classifyGitLabStatus(502).retryable).toBe(true);
-    expect(classifyGitLabStatus(429).kind).toBe('retryable');
+    expect(classifyGitLabStatus(502)).toMatchObject({
+      kind: 'retryable',
+      retryable: true,
+      providerStatus: 502,
+    });
+    expect(classifyGitLabStatus(429)).toMatchObject({
+      kind: 'retryable',
+      retryable: true,
+      providerStatus: 429,
+    });
+    expect(classifyGitLabStatus(400)).toMatchObject({
+      kind: 'bad_request',
+      providerStatus: 400,
+    });
+    expect(classifyGitLabStatus(405).kind).toBe('bad_request');
+    expect(classifyGitLabStatus(422).kind).toBe('bad_request');
+    expect(classifyGitLabStatus(418)).toMatchObject({
+      kind: 'retryable',
+      providerStatus: 418,
+      message: 'GitLab returned an unexpected error.',
+    });
+  });
+
+  it('maps broker TRPC codes through the shared classification without providerStatus', () => {
+    expect(classifyGitLabError(new TRPCError({ code: 'NOT_FOUND' }))).toMatchObject({
+      kind: 'not_found',
+      providerStatus: null,
+      message: 'GitLab integration not found.',
+    });
+    expect(classifyGitLabError(new TRPCError({ code: 'UNAUTHORIZED' }))).toMatchObject({
+      kind: 'reconnect',
+      retryable: false,
+      providerStatus: null,
+    });
+    expect(classifyGitLabError(new TRPCError({ code: 'SERVICE_UNAVAILABLE' }))).toMatchObject({
+      kind: 'retryable',
+      providerStatus: null,
+      message: 'GitLab credentials are temporarily unavailable.',
+    });
+    expect(classifyGitLabError(new TRPCError({ code: 'BAD_REQUEST' }))).toMatchObject({
+      kind: 'retryable',
+      providerStatus: null,
+      message: 'Could not resolve your GitLab credentials.',
+    });
   });
 
   it('extracts the status from adapter error message tails', () => {
@@ -322,8 +379,12 @@ describe('classifyGitLabStatus / classifyGitLabError', () => {
     expect(classified.message).not.toContain('acme.dev');
   });
 
-  it('classifies network failures as retryable', () => {
-    expect(classifyGitLabError(new TypeError('fetch failed')).retryable).toBe(true);
+  it('classifies network failures as retryable without a provider status', () => {
+    expect(classifyGitLabError(new TypeError('fetch failed'))).toMatchObject({
+      kind: 'retryable',
+      retryable: true,
+      providerStatus: null,
+    });
   });
 });
 

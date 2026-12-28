@@ -91,6 +91,10 @@ function makeEnv(opts: {
     STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     AUTO_ROUTING_CONFIG: {
       get: configGet,
+      getWithMetadata: async (key: string) => ({
+        value: await configGet(key),
+        metadata: null,
+      }),
       put: configPut,
     },
     BENCHMARK_SERVICE: {
@@ -105,6 +109,10 @@ function makeEnv(opts: {
 describe('classifier config', () => {
   beforeEach(() => {
     clearClassifierConfigCache();
+  });
+
+  it('keeps the KV key shared with the benchmark replay harness stable', () => {
+    expect(CLASSIFIER_MODEL_CONFIG_KEY).toBe('classifier_model');
   });
 
   it('falls back to the default classifier model when KV has no value', async () => {
@@ -133,6 +141,9 @@ describe('classifier config', () => {
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       AUTO_ROUTING_CONFIG: {
         get: configGet,
+        getWithMetadata: async () => {
+          throw new Error('KV unavailable');
+        },
         put: vi.fn(async () => {}),
       } as unknown as KVNamespace,
       BENCHMARK_SERVICE: { fetch: vi.fn() } as unknown as Fetcher,
@@ -222,6 +233,43 @@ describe('classifier config', () => {
     expect(info.override).toBe('openai/gpt-4o');
     expect(info.model).toBe('openai/gpt-4o');
   });
+
+  it('hands winner cache-miss writes to ctx.waitUntil and resolves before the put settles', async () => {
+    let resolvePut!: () => void;
+    const putPromise = new Promise<void>(resolve => {
+      resolvePut = resolve;
+    });
+    const put = vi.fn(() => putPromise);
+    const { env } = makeEnv({ winnerKvValue: null, originWinner: EXAMPLE_WINNER });
+    env.AUTO_ROUTING_CONFIG.put = put as unknown as KVNamespace['put'];
+    const until: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) {
+        until.push(promise);
+      },
+    } as unknown as Parameters<typeof getClassifierModelInfo>[1];
+
+    // The KV put stays pending: the read must still resolve once the origin
+    // fetch returns and the write is handed to the invocation.
+    const info = await getClassifierModelInfo(env, ctx);
+    expect(info.benchmarkWinner).toBe(EXAMPLE_WINNER.model);
+    expect(put).toHaveBeenCalledWith(CLASSIFIER_WINNER_KV_KEY, expect.any(String), {
+      expirationTtl: 3600,
+      metadata: { writtenAt: expect.any(Number) },
+    });
+    const writePromise = until.at(-1);
+    expect(writePromise).toBeDefined();
+    let writeCompleted = false;
+    void writePromise?.then(() => {
+      writeCompleted = true;
+    });
+    await Promise.resolve();
+    expect(writeCompleted).toBe(false);
+
+    resolvePut();
+    await writePromise;
+    expect(writeCompleted).toBe(true);
+  });
 });
 
 describe('shadow routing table config', () => {
@@ -262,6 +310,39 @@ describe('shadow routing table config', () => {
     expect(benchmarkFetch).not.toHaveBeenCalled();
   });
 
+  it('drops unknown taxonomy and complexity keys from a skewed shadow table', async () => {
+    const { env, configGet } = makeEnv({});
+    configGet.mockResolvedValue(
+      JSON.stringify({
+        version: 'shadow-skewed',
+        generatedAt: '2026-01-01T00:00:00.000Z',
+        minAccuracy: 0.5,
+        switchCostFactor: 2,
+        source: 'benchmark',
+        routes: {
+          'implementation/code_generation': [
+            { model: 'fixture/model', accuracy: 1, avgCostUsd: 0.01, meetsThreshold: true },
+          ],
+          'retired_taxonomy/removed_route': [
+            { model: 'retired/model', accuracy: 1, avgCostUsd: 0.01, meetsThreshold: true },
+          ],
+        },
+        effortByComplexity: {
+          'implementation/code_generation': {
+            'fixture/model': { low: null, high: 'high', extreme: 'max' },
+          },
+          'retired_taxonomy/removed_route': { 'retired/model': { high: 'high' } },
+        },
+      })
+    );
+    const table = await getShadowRoutingTable(env);
+    expect(table?.version).toBe('shadow-skewed');
+    expect(Object.keys(table?.routes ?? {})).toEqual(['implementation/code_generation']);
+    expect(table?.effortByComplexity).toEqual({
+      'implementation/code_generation': { 'fixture/model': { low: null, high: 'high' } },
+    });
+  });
+
   it.each(['{', '{"version":"invalid"}'])('ignores invalid shadow data: %s', async raw => {
     const { env, configGet } = makeEnv({});
     configGet.mockResolvedValue(raw);
@@ -276,6 +357,41 @@ describe('shadow routing table config', () => {
     expect(configGet).toHaveBeenCalledTimes(2);
     expect(configPut).not.toHaveBeenCalled();
     expect(benchmarkFetch).not.toHaveBeenCalled();
+  });
+
+  it('logs a failed KV read with the config key and error attribution', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { env, configGet } = makeEnv({});
+      configGet.mockRejectedValueOnce(new Error('shadow KV unavailable'));
+      await expect(getShadowRoutingTable(env)).resolves.toBeNull();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'auto_routing_config_read_failed',
+        key: SHADOW_ROUTING_TABLE_CONFIG_KEY,
+        error: 'shadow KV unavailable',
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('logs a malformed shadow table JSON parse failure', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { env, configGet } = makeEnv({});
+      configGet.mockResolvedValue('{');
+      await expect(getShadowRoutingTable(env)).resolves.toBeNull();
+      expect(warn).toHaveBeenCalledTimes(1);
+      const payload = JSON.parse(String(warn.mock.calls[0]?.[0]));
+      expect(payload).toMatchObject({
+        event: 'auto_routing_config_read_failed',
+        key: SHADOW_ROUTING_TABLE_CONFIG_KEY,
+      });
+      expect(payload.error).toEqual(expect.any(String));
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 

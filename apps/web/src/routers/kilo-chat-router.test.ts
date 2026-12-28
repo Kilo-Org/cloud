@@ -1,9 +1,13 @@
 import jwt from 'jsonwebtoken';
-import { createCallerForUser } from '@/routers/test-utils';
+import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import { rootRouter } from '@/routers/root-router';
+import { createCallerForUser, createNativeCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
 import type { User } from '@kilocode/db/schema';
+
+const createRootCaller = createCallerFactory(rootRouter);
 
 const mockBrowserSessionSetup = jest.fn();
 
@@ -63,5 +67,36 @@ describe('kiloChat router - getToken', () => {
     expect(payload.kiloUserId).toBe(testUser.id);
     expect(payload.tokenSource).toBe('kilo-chat');
     expect(mockBrowserSessionSetup).not.toHaveBeenCalled();
+  });
+
+  it('mints the legacy token for personal credentials with a deviceSessionId or utsPersonalScopeOnly', async () => {
+    const deviceSessionId = `ds_${crypto.randomUUID()}`;
+    const nativeCaller = await createNativeCallerForUser(testUser.id, deviceSessionId);
+    const nativeResult = await nativeCaller.kiloChat.getToken();
+    const nativePayload = jwt.verify(nativeResult.token, getEnvVariable('NEXTAUTH_SECRET'), {
+      algorithms: ['HS256'],
+    }) as jwt.JwtPayload & { kiloUserId: string; tokenSource: string; deviceSessionId?: string };
+    expect(nativePayload.kiloUserId).toBe(testUser.id);
+    expect(nativePayload.tokenSource).toBe('kilo-chat');
+    expect(nativePayload.deviceSessionId).toBe(deviceSessionId);
+
+    const personalOnlyCaller = createRootCaller({
+      user: testUser,
+      utsPersonalScopeOnly: true,
+    });
+    const personalResult = await personalOnlyCaller.kiloChat.getToken();
+    expect(personalResult.userId).toBe(testUser.id);
+  });
+
+  it.each([
+    ['signedOrganizationId', { signedOrganizationId: crypto.randomUUID() }],
+    ['utsSignedOrganizationId', { utsSignedOrganizationId: crypto.randomUUID() }],
+  ] as const)('rejects organization-bound %s credentials with FORBIDDEN', async (_field, scope) => {
+    const caller = createRootCaller({ user: testUser, ...scope });
+
+    await expect(caller.kiloChat.getToken()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
   });
 });

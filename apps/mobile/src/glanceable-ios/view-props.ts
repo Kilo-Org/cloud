@@ -3,6 +3,8 @@ import {
   buildGlanceableSnapshot,
   GLANCEABLE_STALE_MS,
   type GlanceableAgentsSnapshot,
+  type GlanceableStatusKind,
+  isTerminalGlanceableStatus,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   buildHomeWidgetData,
@@ -14,11 +16,12 @@ import {
   type HomeWidgetPresentation,
   type HomeWidgetSessionRow,
 } from '@kilocode/app-shared/home-widget';
+import { parseTimestamp } from '@kilocode/app-shared/utils';
 import { type GlanceableLiveActivityContentState } from '@kilocode/notifications/schemas';
 
 import { formatGlanceableCount } from '@/lib/glanceable/count-format';
 import {
-  type GlanceableCountKind,
+  ageGlanceableSnapshot,
   glanceableCountLines,
   glanceableScheduledAt,
   glanceableSpokenLabel,
@@ -35,7 +38,7 @@ import {
 } from '@/lib/glanceable/surface-extras';
 
 /** One translated count line. `kind` picks the glyph and the color. */
-type GlanceableCount = { label: string; kind: GlanceableCountKind; count: number };
+type GlanceableCount = { label: string; kind: GlanceableStatusKind; count: number };
 
 /** Generic accessory props and a separate Home-only presentation. */
 export type GlanceableViewProps = {
@@ -48,7 +51,7 @@ export type GlanceableViewProps = {
   /** Top-ranked count label for compact surfaces; null when no eligible work. */
   primaryLabel: string | null;
   /** Top-ranked count state for compact surfaces; null when no eligible work. */
-  primaryKind: GlanceableCountKind | null;
+  primaryKind: GlanceableStatusKind | null;
   /** Top-ranked count value for compact surfaces; 0 when no eligible work. */
   primaryCount: number;
   /**
@@ -86,7 +89,7 @@ export type GlanceableViewProps = {
    * The locked frames (waiting/empty/expired/signed-out/privacy) report no
    * work at all, so their card draws only the status line.
    */
-  newestResultKind: GlanceableCountKind | null;
+  newestResultKind: GlanceableStatusKind | null;
   /**
    * The translated label for that kind, taken from the matching `countLines`
    * row, so the footer can never name the work differently from the count
@@ -341,35 +344,10 @@ export function staleTimelineFrame(
   if (snapshot.status !== 'happy') {
     return [];
   }
-  const staleAt = Date.parse(snapshot.updatedAt) + GLANCEABLE_STALE_MS;
-  return staleAt >= Date.parse(snapshot.expiresAt)
+  const staleAt = parseTimestamp(snapshot.updatedAt).getTime() + GLANCEABLE_STALE_MS;
+  return staleAt >= parseTimestamp(snapshot.expiresAt).getTime()
     ? []
     : [{ date: new Date(staleAt), props: buildStaleWidgetProps(snapshot, translate) }];
-}
-
-/** Accessory expiry retracts its counts; Home retains the same confirmed work. */
-export function buildExpiredWidgetProps(
-  snapshot: GlanceableAgentsSnapshot,
-  translate: (key: string) => string
-): Partial<GlanceableViewProps> {
-  return toWidgetProps(
-    buildGlanceableViewProps(
-      {
-        ...snapshot,
-        status: 'expired',
-        running: 0,
-        needsInput: 0,
-        idle: 0,
-        scheduled: 0,
-        needsInputSince: null,
-        scheduledAt: null,
-      },
-      {},
-      translate,
-      { snapshot, details: emptyHomeWidgetDetails() },
-      Date.parse(snapshot.expiresAt)
-    )
-  );
 }
 
 /**
@@ -387,20 +365,6 @@ export type GlanceableLiveActivityProps = GlanceableLiveActivityContentState & {
   approving?: boolean;
 };
 
-/** The status a later timeline frame draws: expired at expiry, stale once the window lapses. */
-function frameStatus(
-  snapshot: GlanceableAgentsSnapshot,
-  time: number
-): GlanceableAgentsSnapshot['status'] {
-  if (time >= Date.parse(snapshot.expiresAt)) {
-    return 'expired';
-  }
-  if (time >= Date.parse(snapshot.updatedAt) + GLANCEABLE_STALE_MS) {
-    return 'stale';
-  }
-  return snapshot.status;
-}
-
 /**
  * Every writer supplies the same current/stale/expiry/wake frames. Home counts
  * remain last-known at activity expiry; accessories still expire privately.
@@ -413,7 +377,7 @@ export function widgetTimelineFrames(
   translate: (key: string) => string,
   homeData?: HomeWidgetData
 ): { date: Date; props: Partial<GlanceableViewProps> }[] | null {
-  if (snapshot.status === 'signed_out' || snapshot.status === 'privacy') {
+  if (isTerminalGlanceableStatus(snapshot.status)) {
     return null;
   }
   const data = homeData ?? { snapshot, details: emptyHomeWidgetDetails() };
@@ -425,7 +389,7 @@ export function widgetTimelineFrames(
   const boundaries = [
     ...staleTimelineFrame(snapshot, translate).map(entry => entry.date.getTime()),
     ...buildHomeWidgetPresentationTimeline(data, now).map(entry => entry.at),
-    Date.parse(snapshot.expiresAt),
+    parseTimestamp(snapshot.expiresAt).getTime(),
   ];
   const later = [...new Set(boundaries)]
     .filter(time => Number.isFinite(time) && time > now)
@@ -435,15 +399,12 @@ export function widgetTimelineFrames(
       date: new Date(time),
       props: toWidgetProps({
         ...buildGlanceableViewProps(
-          { ...snapshot, status: frameStatus(snapshot, time) },
+          ageGlanceableSnapshot(snapshot, time),
           {},
           translate,
           data,
           time
         ),
-        ...(time >= Date.parse(snapshot.expiresAt)
-          ? { countLines: [], primaryCount: 0, primaryKind: null, primaryLabel: null }
-          : {}),
         home: buildHomeWidgetPresentation(data, time),
       }),
     }));

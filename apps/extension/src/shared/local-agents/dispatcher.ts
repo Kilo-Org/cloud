@@ -73,7 +73,7 @@ export const createLocalAgentDispatcher = ({
           await bridge.openSession({ controllerId, sessionHandle, title: input.data.title });
         } catch (error) {
           // No half-open session in the panel's list when the browser cannot take one.
-          await registry.closeSession(controllerId, sessionHandle);
+          await registry.closeSession(controllerId, sessionHandle, { discard: true });
           throw error;
         }
 

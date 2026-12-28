@@ -1,6 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import {
+  access,
+  appendFile,
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -14,7 +25,7 @@ import {
   runWorktreeSync,
   WorktreeGitError,
 } from './worktree-git-operations.js';
-import { git } from '../utils.js';
+import { git, type ExecResult } from '../utils.js';
 
 const roots: string[] = [];
 
@@ -67,6 +78,15 @@ async function makeFixture(): Promise<Fixture> {
       '  defaultBranch = main',
       '[protocol]',
       '  file = always',
+      // Local clones hardlink the source's objects directory. Automatic maintenance or gc
+      // spawned by a push into the fixture remote writes lock files there while the next
+      // clone walks it, so keep the fixture repositories free of background writers.
+      '[receive]',
+      '  autogc = false',
+      '[maintenance]',
+      '  auto = false',
+      '[gc]',
+      '  auto = 0',
     ].join('\n')
   );
   const env: NodeJS.ProcessEnv = {
@@ -83,6 +103,15 @@ async function makeFixture(): Promise<Fixture> {
 
   const remote = path.join(root, 'remote.git');
   run(root, ['init', '--bare', '-b', 'main', remote], env);
+  // The executor under test runs Git with GIT_CONFIG_GLOBAL=/dev/null, so its pushes do not see
+  // the fixture's global config. The remote's own config applies to every push it receives.
+  for (const [key, value] of [
+    ['receive.autogc', 'false'],
+    ['maintenance.auto', 'false'],
+    ['gc.auto', '0'],
+  ] as const) {
+    run(remote, ['config', key, value], env);
+  }
   const seed = path.join(root, 'seed');
   run(root, ['clone', remote, seed], env);
   await writeFile(path.join(seed, 'README.md'), 'base\n');
@@ -199,6 +228,93 @@ function recordingExecutor(fixture: Fixture, directory: string) {
     },
   });
   return { executor, calls };
+}
+
+type PushFailureKind = 'timeout' | 'abort' | 'connection_drop' | 'http_502';
+
+function pushFailureResult(kind: PushFailureKind): ExecResult {
+  switch (kind) {
+    case 'timeout':
+      return {
+        stdout: '',
+        stderr: 'exec timeout reached',
+        exitCode: 124,
+        terminationReason: 'timeout',
+      };
+    case 'abort':
+      return {
+        stdout: '',
+        stderr: 'exec aborted',
+        exitCode: 124,
+        terminationReason: 'abort',
+      };
+    case 'connection_drop':
+      return {
+        stdout: '',
+        stderr: 'fatal: the remote end hung up unexpectedly',
+        exitCode: 128,
+      };
+    case 'http_502':
+      return {
+        stdout: '',
+        stderr: 'error: The requested URL returned error: 502',
+        exitCode: 128,
+      };
+  }
+}
+
+async function exists(target: string): Promise<boolean> {
+  try {
+    await access(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function pendingRestackPath(directory: string, env: NodeJS.ProcessEnv): string {
+  return path.resolve(
+    directory,
+    run(directory, ['rev-parse', '--git-path', 'kilo-pending-restack.json'], env)
+  );
+}
+
+async function copyGitDirectory(source: string, destination: string): Promise<void> {
+  await mkdir(destination, { recursive: true });
+  execFileSync('cp', ['-a', `${path.join(source, '.git')}/.`, destination], { stdio: 'ignore' });
+}
+
+function isRemoteBranchInspection(args: string[], branch: string): boolean {
+  const invocation = gitInvocation(args);
+  return (
+    invocation.subcommand === 'fetch' &&
+    invocation.positional.includes(`+refs/heads/${branch}:refs/remotes/origin/${branch}`)
+  );
+}
+
+async function makeRestackFaultFixture(options: { unpushed?: boolean } = {}) {
+  const fixture = await makeFixture();
+  const branch = 'child';
+  run(fixture.work, ['checkout', '-b', 'parent'], fixture.env);
+  const parent = await commitFile(fixture.work, 'parent.txt', 'parent\n', 'parent', fixture.env);
+  run(fixture.work, ['push', '-u', 'origin', 'parent'], fixture.env);
+
+  const child = clone(fixture, 'fault-child');
+  run(child, ['checkout', '-b', branch, 'origin/parent'], fixture.env);
+  await commitFile(child, 'child.txt', 'child\n', 'child', fixture.env);
+  run(child, ['push', '-u', 'origin', branch], fixture.env);
+  const remoteBefore = remoteTip(fixture, branch);
+
+  run(fixture.seed, ['checkout', 'main'], fixture.env);
+  await commitFile(fixture.seed, 'main.txt', 'main\n', 'main advance', fixture.env);
+  run(fixture.seed, ['push', 'origin', 'main'], fixture.env);
+  const mainSha = head(fixture.seed, fixture.env);
+
+  const original = options.unpushed
+    ? await commitFile(child, 'local.txt', 'local\n', 'local work', fixture.env)
+    : head(child, fixture.env);
+  run(child, ['update-ref', lastKnownRemoteRef(branch), remoteBefore], fixture.env);
+  return { fixture, branch, child, parent, original, remoteBefore, mainSha };
 }
 
 describe('worktree Sync', () => {
@@ -368,6 +484,27 @@ describe('worktree Restack', () => {
     expect(remoteTip(fixture, 'child')).toBe(result.headSha);
   });
 
+  it('ignores caller-supplied repository selection variables during restack', async () => {
+    const setup = await makeRestackFaultFixture();
+    const target = path.join(setup.fixture.root, 'outside-state-target');
+    await writeFile(target, 'original\n');
+    const missingApply = path.join(setup.fixture.root, 'missing-rebase-apply');
+    const gitDirValue = `../state\n${missingApply}\n${target}\nREPO`;
+    await copyGitDirectory(setup.child, path.resolve(setup.child, gitDirValue));
+
+    const executor = createWorktreeGitExecutor({
+      directory: setup.child,
+      env: { ...setup.fixture.env, GIT_DIR: gitDirValue, GIT_WORK_TREE: setup.child },
+    });
+    const result = await runWorktreeRestack(executor, {
+      baseBranch: 'main',
+      upstreamSha: setup.parent,
+    });
+
+    expect(result.status).toBe('changed');
+    expect(await readFile(target, 'utf8')).toBe('original\n');
+  });
+
   it('reports conflict, aborts, retains HEAD, and repeats safely', async () => {
     const fixture = await makeFixture();
     run(fixture.work, ['checkout', '-b', 'parent'], fixture.env);
@@ -530,6 +667,521 @@ describe('worktree Restack', () => {
   });
 });
 
+describe('worktree Restack push failure reconciliation', () => {
+  it.each([
+    ['timeout', false],
+    ['timeout', true],
+    ['abort', false],
+    ['http_502', true],
+  ] as const)(
+    'keeps the restacked commit when a %s push failure occurs after the remote applied it (unpushed=%s)',
+    async (kind, unpushed) => {
+      const setup = await makeRestackFaultFixture({ unpushed });
+      let pushCalls = 0;
+      const executor = createWorktreeGitExecutor({
+        directory: setup.child,
+        env: setup.fixture.env,
+        runGit: async (args, options) => {
+          if (gitInvocation(args).subcommand === 'push') {
+            pushCalls += 1;
+            const applied = await git(args, options);
+            expect(applied.exitCode).toBe(0);
+            expect(applied.terminationReason).toBeUndefined();
+            return pushFailureResult(kind);
+          }
+          return git(args, options);
+        },
+      });
+
+      const result = await runWorktreeRestack(executor, {
+        baseBranch: 'main',
+        upstreamSha: setup.parent,
+      });
+
+      const rebasedHead = head(setup.child, setup.fixture.env);
+      expect(pushCalls).toBe(1);
+      expect(rebasedHead).not.toBe(setup.original);
+      expect(result.status).toBe('changed');
+      expect(result.operation).toBe('restack');
+      expect(result.branch).toBe(setup.branch);
+      expect(result.baseBranch).toBe('main');
+      expect(result.baseSha).toBe(setup.mainSha);
+      expect(result.previousRemoteSha).toBe(setup.remoteBefore);
+      expect(result.remoteSha).toBe(rebasedHead);
+      expect(result.headSha).toBe(rebasedHead);
+      expect(remoteTip(setup.fixture, setup.branch)).toBe(rebasedHead);
+      expect(durable(setup.child, setup.branch, setup.fixture.env)).toBe(rebasedHead);
+      expect(
+        run(setup.child, ['rev-parse', `refs/remotes/origin/${setup.branch}`], setup.fixture.env)
+      ).toBe(rebasedHead);
+      expect(
+        run(setup.child, ['rev-list', '--count', `${setup.mainSha}..HEAD`], setup.fixture.env)
+      ).toBe(unpushed ? '2' : '1');
+      expect(
+        run(setup.child, ['log', '--format=%s', `${setup.mainSha}..HEAD`], setup.fixture.env)
+      ).toBe(unpushed ? 'local work\nchild' : 'child');
+      expect(await exists(pendingRestackPath(setup.child, setup.fixture.env))).toBe(false);
+    }
+  );
+
+  it('reconciles a dropped push that never reached the remote and retries cleanly', async () => {
+    const setup = await makeRestackFaultFixture({ unpushed: true });
+    let pushCalls = 0;
+    const executor = createWorktreeGitExecutor({
+      directory: setup.child,
+      env: setup.fixture.env,
+      runGit: async (args, options) => {
+        if (gitInvocation(args).subcommand === 'push') {
+          pushCalls += 1;
+          if (pushCalls === 1) return pushFailureResult('connection_drop');
+        }
+        return git(args, options);
+      },
+    });
+
+    const failure = await runWorktreeRestack(executor, {
+      baseBranch: 'main',
+      upstreamSha: setup.parent,
+    }).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(WorktreeGitError);
+    if (!(failure instanceof WorktreeGitError)) throw new Error('expected WorktreeGitError');
+    expect(failure.code).toBe('git_network_failed');
+    expect(failure.retryable).toBe(true);
+    expect(head(setup.child, setup.fixture.env)).toBe(setup.original);
+    expect(porcelain(setup.child, setup.fixture.env)).toBe('');
+    expect(durable(setup.child, setup.branch, setup.fixture.env)).toBe(setup.remoteBefore);
+    expect(remoteTip(setup.fixture, setup.branch)).toBe(setup.remoteBefore);
+    expect(await exists(pendingRestackPath(setup.child, setup.fixture.env))).toBe(false);
+
+    const result = await runWorktreeRestack(executor, {
+      baseBranch: 'main',
+      upstreamSha: setup.parent,
+    });
+
+    const rebasedHead = head(setup.child, setup.fixture.env);
+    expect(pushCalls).toBe(2);
+    expect(result.status).toBe('changed');
+    expect(result.operation).toBe('restack');
+    expect(result.branch).toBe(setup.branch);
+    expect(result.baseBranch).toBe('main');
+    expect(result.baseSha).toBe(setup.mainSha);
+    expect(result.previousRemoteSha).toBe(setup.remoteBefore);
+    expect(result.remoteSha).toBe(rebasedHead);
+    expect(result.headSha).toBe(rebasedHead);
+    expect(remoteTip(setup.fixture, setup.branch)).toBe(rebasedHead);
+    expect(durable(setup.child, setup.branch, setup.fixture.env)).toBe(rebasedHead);
+    expect(
+      run(setup.child, ['rev-list', '--count', `${setup.mainSha}..HEAD`], setup.fixture.env)
+    ).toBe('2');
+    expect(await exists(pendingRestackPath(setup.child, setup.fixture.env))).toBe(false);
+  });
+
+  it('returns lease_rejected with the rival tip after an ambiguous timeout during a concurrent push', async () => {
+    const setup = await makeRestackFaultFixture();
+    const rival = clone(setup.fixture, 'fault-rival');
+    run(rival, ['checkout', setup.branch], setup.fixture.env);
+    let rivalCommit = '';
+    let raced = false;
+    const executor = createWorktreeGitExecutor({
+      directory: setup.child,
+      env: setup.fixture.env,
+      runGit: async (args, options) => {
+        if (!raced && gitInvocation(args).subcommand === 'push') {
+          raced = true;
+          rivalCommit = await commitFile(
+            rival,
+            'rival.txt',
+            'rival\n',
+            'rival push',
+            setup.fixture.env
+          );
+          run(rival, ['push', 'origin', setup.branch], setup.fixture.env);
+          return pushFailureResult('timeout');
+        }
+        return git(args, options);
+      },
+    });
+
+    const result = await runWorktreeRestack(executor, {
+      baseBranch: 'main',
+      upstreamSha: setup.parent,
+    });
+
+    expect(raced).toBe(true);
+    expect(result.status).toBe('refused');
+    expect(result.operation).toBe('restack');
+    if (result.status !== 'refused') throw new Error('expected refused');
+    expect(result.reason).toBe('lease_rejected');
+    expect(result.branch).toBe(setup.branch);
+    expect(result.baseBranch).toBe('main');
+    expect(result.baseSha).toBe(setup.mainSha);
+    expect(result.previousRemoteSha).toBe(setup.remoteBefore);
+    expect(result.remoteSha).toBe(rivalCommit);
+    expect(result.headSha).toBe(setup.original);
+    expect(head(setup.child, setup.fixture.env)).toBe(setup.original);
+    expect(porcelain(setup.child, setup.fixture.env)).toBe('');
+    expect(durable(setup.child, setup.branch, setup.fixture.env)).toBe(setup.remoteBefore);
+    expect(remoteTip(setup.fixture, setup.branch)).toBe(rivalCommit);
+    expect(await exists(pendingRestackPath(setup.child, setup.fixture.env))).toBe(false);
+  });
+
+  async function runSustainedOutage(scenario: { landed: boolean }) {
+    const setup = await makeRestackFaultFixture({ unpushed: true });
+    let outage = true;
+    let pushCalls = 0;
+    const executor = createWorktreeGitExecutor({
+      directory: setup.child,
+      env: setup.fixture.env,
+      runGit: async (args, options) => {
+        const invocation = gitInvocation(args);
+        if (invocation.subcommand === 'push') {
+          pushCalls += 1;
+          if (pushCalls === 1) {
+            if (scenario.landed) {
+              const applied = await git(args, options);
+              expect(applied.exitCode).toBe(0);
+              expect(applied.terminationReason).toBeUndefined();
+            }
+            return pushFailureResult('timeout');
+          }
+        }
+        if (outage && isRemoteBranchInspection(args, setup.branch)) {
+          return {
+            stdout: '',
+            stderr: 'fatal: unable to access the remote: The requested URL returned error: 502',
+            exitCode: 128,
+          };
+        }
+        return git(args, options);
+      },
+    });
+
+    const failure = await runWorktreeRestack(executor, {
+      baseBranch: 'main',
+      upstreamSha: setup.parent,
+    }).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(WorktreeGitError);
+    if (!(failure instanceof WorktreeGitError)) throw new Error('expected WorktreeGitError');
+    expect(failure.code).toBe('operation_outcome_unknown');
+    expect(failure.retryable).toBe(false);
+    expect(await exists(pendingRestackPath(setup.child, setup.fixture.env))).toBe(true);
+    expect(durable(setup.child, setup.branch, setup.fixture.env)).toBe(setup.remoteBefore);
+    const headAfterFailure = head(setup.child, setup.fixture.env);
+    expect(headAfterFailure).not.toBe(setup.original);
+    expect(remoteTip(setup.fixture, setup.branch)).toBe(
+      scenario.landed ? headAfterFailure : setup.remoteBefore
+    );
+    return {
+      ...setup,
+      executor,
+      setOutage(value: boolean) {
+        outage = value;
+      },
+      pushCalls: () => pushCalls,
+    };
+  }
+
+  it.each(['restack', 'sync'] as const)(
+    'recovers a landed push after a sustained outage on a subsequent %s',
+    async operation => {
+      const state = await runSustainedOutage({ landed: true });
+      const landedHead = head(state.child, state.fixture.env);
+      state.setOutage(false);
+      const request = { baseBranch: 'main', upstreamSha: state.parent };
+      const result =
+        operation === 'restack'
+          ? await runWorktreeRestack(state.executor, request)
+          : await runWorktreeSync(state.executor, request);
+
+      expect(result.status).toBe('changed');
+      expect(result.operation).toBe('restack');
+      if (result.status !== 'changed') throw new Error('expected changed');
+      expect(result.branch).toBe(state.branch);
+      expect(result.baseBranch).toBe('main');
+      expect(result.baseSha).toBe(state.mainSha);
+      expect(result.previousRemoteSha).toBe(state.remoteBefore);
+      expect(result.remoteSha).toBe(landedHead);
+      expect(result.headSha).toBe(landedHead);
+      expect(head(state.child, state.fixture.env)).toBe(landedHead);
+      expect(remoteTip(state.fixture, state.branch)).toBe(landedHead);
+      expect(durable(state.child, state.branch, state.fixture.env)).toBe(landedHead);
+      expect(
+        run(state.child, ['rev-parse', `refs/remotes/origin/${state.branch}`], state.fixture.env)
+      ).toBe(landedHead);
+      expect(
+        run(state.child, ['rev-list', '--count', `${state.mainSha}..HEAD`], state.fixture.env)
+      ).toBe('2');
+      expect(
+        run(state.child, ['log', '--format=%s', `${state.mainSha}..HEAD`], state.fixture.env)
+      ).toBe('local work\nchild');
+      expect(await exists(pendingRestackPath(state.child, state.fixture.env))).toBe(false);
+      expect(state.pushCalls()).toBe(1);
+    }
+  );
+
+  it('keeps the restack when another commit lands on top before inspection', async () => {
+    const setup = await makeRestackFaultFixture({ unpushed: true });
+    const rival = clone(setup.fixture, 'fault-top-rival');
+    run(rival, ['checkout', setup.branch], setup.fixture.env);
+    let teammateCommit = '';
+    let pushCalls = 0;
+    const executor = createWorktreeGitExecutor({
+      directory: setup.child,
+      env: setup.fixture.env,
+      runGit: async (args, options) => {
+        if (gitInvocation(args).subcommand === 'push') {
+          pushCalls += 1;
+          const applied = await git(args, options);
+          expect(applied.exitCode).toBe(0);
+          expect(applied.terminationReason).toBeUndefined();
+          run(rival, ['fetch', 'origin', setup.branch], setup.fixture.env);
+          run(rival, ['reset', '--hard', `origin/${setup.branch}`], setup.fixture.env);
+          teammateCommit = await commitFile(
+            rival,
+            'teammate.txt',
+            'teammate\n',
+            'teammate',
+            setup.fixture.env
+          );
+          run(rival, ['push', 'origin', setup.branch], setup.fixture.env);
+          return pushFailureResult('timeout');
+        }
+        return git(args, options);
+      },
+    });
+
+    const result = await runWorktreeRestack(executor, {
+      baseBranch: 'main',
+      upstreamSha: setup.parent,
+    });
+
+    const rebasedHead = head(setup.child, setup.fixture.env);
+    expect(pushCalls).toBe(1);
+    expect(rebasedHead).not.toBe(setup.original);
+    expect(teammateCommit).not.toBe(rebasedHead);
+    expect(result.status).toBe('changed');
+    expect(result.operation).toBe('restack');
+    if (result.status !== 'changed') throw new Error('expected changed');
+    expect(result.branch).toBe(setup.branch);
+    expect(result.baseBranch).toBe('main');
+    expect(result.baseSha).toBe(setup.mainSha);
+    expect(result.previousRemoteSha).toBe(setup.remoteBefore);
+    expect(result.remoteSha).toBe(teammateCommit);
+    expect(result.headSha).toBe(rebasedHead);
+    expect(head(setup.child, setup.fixture.env)).toBe(rebasedHead);
+    expect(remoteTip(setup.fixture, setup.branch)).toBe(teammateCommit);
+    expect(durable(setup.child, setup.branch, setup.fixture.env)).toBe(teammateCommit);
+    expect(
+      run(setup.child, ['rev-parse', `refs/remotes/origin/${setup.branch}`], setup.fixture.env)
+    ).toBe(teammateCommit);
+    expect(await exists(pendingRestackPath(setup.child, setup.fixture.env))).toBe(false);
+
+    const synced = await runWorktreeSync(executor, {
+      baseBranch: 'main',
+      upstreamSha: setup.parent,
+    });
+    expect(synced.status).toBe('changed');
+    expect(synced.operation).toBe('sync');
+    expect(synced.headSha).toBe(teammateCommit);
+    expect(
+      run(setup.child, ['log', '--format=%s', `${setup.mainSha}..HEAD`], setup.fixture.env)
+    ).toBe('teammate\nlocal work\nchild');
+  });
+
+  it.each(['restack', 'sync'] as const)(
+    'recovers a landed push with a newer remote commit after a sustained outage on a subsequent %s',
+    async operation => {
+      const state = await runSustainedOutage({ landed: true });
+      const landedHead = head(state.child, state.fixture.env);
+      const rival = clone(state.fixture, 'fault-top-recovery');
+      run(rival, ['checkout', state.branch], state.fixture.env);
+      const teammateCommit = await commitFile(
+        rival,
+        'teammate.txt',
+        'teammate\n',
+        'teammate',
+        state.fixture.env
+      );
+      run(rival, ['push', 'origin', state.branch], state.fixture.env);
+      state.setOutage(false);
+      const request = { baseBranch: 'main', upstreamSha: state.parent };
+      const result =
+        operation === 'restack'
+          ? await runWorktreeRestack(state.executor, request)
+          : await runWorktreeSync(state.executor, request);
+
+      expect(result.status).toBe('changed');
+      expect(result.operation).toBe('restack');
+      if (result.status !== 'changed') throw new Error('expected changed');
+      expect(result.branch).toBe(state.branch);
+      expect(result.baseBranch).toBe('main');
+      expect(result.baseSha).toBe(state.mainSha);
+      expect(result.previousRemoteSha).toBe(state.remoteBefore);
+      expect(result.remoteSha).toBe(teammateCommit);
+      expect(result.headSha).toBe(landedHead);
+      expect(head(state.child, state.fixture.env)).toBe(landedHead);
+      expect(remoteTip(state.fixture, state.branch)).toBe(teammateCommit);
+      expect(durable(state.child, state.branch, state.fixture.env)).toBe(teammateCommit);
+      expect(
+        run(state.child, ['rev-parse', `refs/remotes/origin/${state.branch}`], state.fixture.env)
+      ).toBe(teammateCommit);
+      expect(await exists(pendingRestackPath(state.child, state.fixture.env))).toBe(false);
+      expect(state.pushCalls()).toBe(1);
+
+      const synced = await runWorktreeSync(state.executor, request);
+      expect(synced.status).toBe('changed');
+      expect(synced.operation).toBe('sync');
+      expect(synced.headSha).toBe(teammateCommit);
+      expect(
+        run(state.child, ['log', '--format=%s', `${state.mainSha}..HEAD`], state.fixture.env)
+      ).toBe('teammate\nlocal work\nchild');
+    }
+  );
+
+  it('rolls back the rewritten branch when persisting the pending record fails', async () => {
+    const setup = await makeRestackFaultFixture({ unpushed: true });
+    let pushCalls = 0;
+    const executor = createWorktreeGitExecutor({
+      directory: setup.child,
+      env: setup.fixture.env,
+      runGit: async (args, options) => {
+        const invocation = gitInvocation(args);
+        if (invocation.subcommand === 'push') pushCalls += 1;
+        const result = await git(args, options);
+        if (invocation.subcommand === 'rebase' && result.exitCode === 0) {
+          await mkdir(pendingRestackPath(setup.child, setup.fixture.env));
+        }
+        return result;
+      },
+    });
+
+    const failure = await runWorktreeRestack(executor, {
+      baseBranch: 'main',
+      upstreamSha: setup.parent,
+    }).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(WorktreeGitError);
+    if (!(failure instanceof WorktreeGitError)) throw new Error('expected WorktreeGitError');
+    expect(failure.code).toBe('git_failed');
+    expect(failure.retryable).toBe(false);
+    expect(pushCalls).toBe(0);
+    expect(head(setup.child, setup.fixture.env)).toBe(setup.original);
+    expect(porcelain(setup.child, setup.fixture.env)).toBe('');
+    expect(durable(setup.child, setup.branch, setup.fixture.env)).toBe(setup.remoteBefore);
+    expect(remoteTip(setup.fixture, setup.branch)).toBe(setup.remoteBefore);
+    const gitDirectory = path.dirname(pendingRestackPath(setup.child, setup.fixture.env));
+    const leftovers = (await readdir(gitDirectory)).filter(name =>
+      name.startsWith('kilo-pending-restack.json.')
+    );
+    expect(leftovers).toEqual([]);
+  });
+
+  it('fails before rebasing when the pending restack path cannot be resolved', async () => {
+    const setup = await makeRestackFaultFixture({ unpushed: true });
+    let rebased = false;
+    let pushCalls = 0;
+    const executor = createWorktreeGitExecutor({
+      directory: setup.child,
+      env: setup.fixture.env,
+      runGit: async (args, options) => {
+        const invocation = gitInvocation(args);
+        if (args.includes('kilo-pending-restack.json')) {
+          return {
+            stdout: '/tmp/rebase-merge\n/tmp/rebase-apply\n',
+            stderr: '',
+            exitCode: 0,
+          };
+        }
+        if (invocation.subcommand === 'rebase') rebased = true;
+        if (invocation.subcommand === 'push') pushCalls += 1;
+        return git(args, options);
+      },
+    });
+
+    const failure = await runWorktreeRestack(executor, {
+      baseBranch: 'main',
+      upstreamSha: setup.parent,
+    }).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(WorktreeGitError);
+    if (!(failure instanceof WorktreeGitError)) throw new Error('expected WorktreeGitError');
+    expect(failure.code).toBe('git_failed');
+    expect(rebased).toBe(false);
+    expect(pushCalls).toBe(0);
+    expect(head(setup.child, setup.fixture.env)).toBe(setup.original);
+    expect(remoteTip(setup.fixture, setup.branch)).toBe(setup.remoteBefore);
+  });
+
+  it('retires a stale pending record after HEAD moves off the rewritten commit', async () => {
+    const state = await runSustainedOutage({ landed: true });
+    const landedHead = head(state.child, state.fixture.env);
+    const request = { baseBranch: 'main', upstreamSha: state.parent };
+    state.setOutage(false);
+
+    run(state.child, ['reset', '--hard', state.remoteBefore], state.fixture.env);
+    await runWorktreeSync(state.executor, request);
+    expect(await exists(pendingRestackPath(state.child, state.fixture.env))).toBe(false);
+
+    run(state.child, ['reset', '--hard', landedHead], state.fixture.env);
+    const result = await runWorktreeSync(state.executor, request);
+    expect(result.status).toBe('unchanged');
+    expect(result.operation).toBe('sync');
+    expect(result.headSha).toBe(landedHead);
+    expect(head(state.child, state.fixture.env)).toBe(landedHead);
+    expect(await exists(pendingRestackPath(state.child, state.fixture.env))).toBe(false);
+  });
+
+  it.each(['restack', 'sync'] as const)(
+    'recovers an unlanded push after a sustained outage on a subsequent %s',
+    async operation => {
+      const state = await runSustainedOutage({ landed: false });
+      const rebasedBeforeRecovery = head(state.child, state.fixture.env);
+      state.setOutage(false);
+      const request = { baseBranch: 'main', upstreamSha: state.parent };
+      const result =
+        operation === 'restack'
+          ? await runWorktreeRestack(state.executor, request)
+          : await runWorktreeSync(state.executor, request);
+
+      expect(await exists(pendingRestackPath(state.child, state.fixture.env))).toBe(false);
+      if (operation === 'sync') {
+        expect(result.status).toBe('unchanged');
+        expect(result.operation).toBe('sync');
+        expect(result.headSha).toBe(state.original);
+        expect(head(state.child, state.fixture.env)).toBe(state.original);
+        expect(remoteTip(state.fixture, state.branch)).toBe(state.remoteBefore);
+        expect(durable(state.child, state.branch, state.fixture.env)).toBe(state.remoteBefore);
+        expect(state.pushCalls()).toBe(1);
+        return;
+      }
+
+      expect(result.status).toBe('changed');
+      expect(result.operation).toBe('restack');
+      if (result.status !== 'changed') throw new Error('expected changed');
+      const rebasedHead = head(state.child, state.fixture.env);
+      expect(rebasedBeforeRecovery).not.toBe(state.original);
+      expect(result.branch).toBe(state.branch);
+      expect(result.baseBranch).toBe('main');
+      expect(result.baseSha).toBe(state.mainSha);
+      expect(result.previousRemoteSha).toBe(state.remoteBefore);
+      expect(result.remoteSha).toBe(rebasedHead);
+      expect(result.headSha).toBe(rebasedHead);
+      expect(rebasedHead).not.toBe(state.original);
+      expect(remoteTip(state.fixture, state.branch)).toBe(rebasedHead);
+      expect(durable(state.child, state.branch, state.fixture.env)).toBe(rebasedHead);
+      expect(state.pushCalls()).toBe(2);
+      expect(
+        run(state.child, ['rev-list', '--count', `${state.mainSha}..HEAD`], state.fixture.env)
+      ).toBe('2');
+      expect(
+        run(state.child, ['log', '--format=%s', `${state.mainSha}..HEAD`], state.fixture.env)
+      ).toBe('local work\nchild');
+    }
+  );
+});
+
 describe('Changes refresh remotes', () => {
   it('refreshes only the base and leaves the own remote ref unchanged', async () => {
     const fixture = await makeFixture();
@@ -599,6 +1251,131 @@ describe('Changes refresh remotes', () => {
     expect(failure.code).toBe('git_network_failed');
     expect(failure.retryable).toBe(true);
   });
+});
+
+describe('Worktree git executor missing remote ref classification', () => {
+  const missingRefPhrasings: Array<[string, string]> = [
+    ['legacy apostrophe', "fatal: couldn't find remote ref feature"],
+    ['curly apostrophe', 'fatal: couldn’t find remote ref feature'],
+    ['could not', 'fatal: could not find remote ref feature'],
+    ['cannot', 'fatal: cannot find remote ref feature'],
+    ['can not contraction', "fatal: can't find remote ref feature"],
+    ['unable to', 'fatal: unable to find remote ref feature'],
+    ['no such remote ref', 'fatal: no such remote ref refs/heads/feature'],
+    ['remote ref not found', 'fatal: remote ref refs/heads/feature not found'],
+    ['remote ref does not exist', 'fatal: remote ref refs/heads/feature does not exist'],
+  ];
+
+  it.each(missingRefPhrasings)(
+    'fetchBranch classifies a missing remote ref as missing: %s',
+    async (_name, output) => {
+      for (const stream of ['stderr', 'stdout'] as const) {
+        const executor = createWorktreeGitExecutor({
+          directory: '/tmp/kilo-worktree-fetch-branch-missing',
+          runGit: async () => ({
+            stdout: stream === 'stdout' ? output : '',
+            stderr: stream === 'stderr' ? output : '',
+            exitCode: 128,
+          }),
+        });
+
+        expect(await executor.fetchBranch('feature')).toEqual({ kind: 'missing' });
+      }
+    }
+  );
+
+  it('fetchBranches falls back to individual fetches for a newly supported missing ref phrasing', async () => {
+    const calls: string[][] = [];
+    const executor = createWorktreeGitExecutor({
+      directory: '/tmp/kilo-worktree-fetch-branches-fallback',
+      runGit: async args => {
+        calls.push(args);
+        const refs = fetchRefArguments([args])[0] ?? [];
+        if (refs.length > 1) {
+          return {
+            stdout: '',
+            stderr: 'fatal: remote ref refs/heads/missing does not exist',
+            exitCode: 128,
+          };
+        }
+        if (refs[0] === 'existing') return { stdout: '', stderr: '', exitCode: 0 };
+        if (refs[0] === 'missing') {
+          return { stdout: '', stderr: 'fatal: unable to find remote ref missing', exitCode: 128 };
+        }
+        throw new Error(`unexpected git ${args.join(' ')}`);
+      },
+    });
+
+    const outcomes = await executor.fetchBranches(['existing', 'missing']);
+
+    expect(outcomes.get('existing')).toEqual({ kind: 'ok' });
+    expect(outcomes.get('missing')).toEqual({ kind: 'missing' });
+    expect(fetchRefArguments(calls)).toEqual([['existing', 'missing'], ['existing'], ['missing']]);
+  });
+
+  it('classifies unrelated fetch failures as failed without per-branch fallback', async () => {
+    const authFailure =
+      'fatal: Authentication failed for https://github.com/acme/private-repo.git/';
+    const branchExecutor = createWorktreeGitExecutor({
+      directory: '/tmp/kilo-worktree-fetch-branch-failed',
+      runGit: async () => ({ stdout: '', stderr: authFailure, exitCode: 128 }),
+    });
+    expect(await branchExecutor.fetchBranch('feature')).toEqual({
+      kind: 'failed',
+      message: authFailure,
+    });
+
+    const transportFailure = 'error: RPC failed; curl 56 Recv failure: Connection was reset';
+    const batchCalls: string[][] = [];
+    const batchExecutor = createWorktreeGitExecutor({
+      directory: '/tmp/kilo-worktree-fetch-branches-failed',
+      runGit: async args => {
+        batchCalls.push(args);
+        return { stdout: transportFailure, stderr: '', exitCode: 128 };
+      },
+    });
+    const outcomes = await batchExecutor.fetchBranches(['existing', 'missing']);
+
+    expect(outcomes.get('existing')).toEqual({ kind: 'failed', message: transportFailure });
+    expect(outcomes.get('missing')).toEqual({ kind: 'failed', message: transportFailure });
+    expect(fetchRefArguments(batchCalls)).toHaveLength(1);
+  });
+
+  it.each([
+    ['curly apostrophe', 'fatal: couldn’t find remote ref missing', 'stderr'],
+    ['could not on stdout', 'fatal: could not find remote ref missing', 'stdout'],
+    ['remote ref does not exist', 'fatal: remote ref refs/heads/missing does not exist', 'stderr'],
+  ] as const)(
+    'refreshChangesRemotes falls back to the default branch for %s',
+    async (name, output, stream) => {
+      const directory = `/tmp/kilo-worktree-refresh-missing-ref-${name.replace(/\W+/g, '-')}`;
+      invalidateChangesRemoteRefreshCache(directory);
+      const executor = createWorktreeGitExecutor({
+        directory,
+        runGit: async args => {
+          if (args.includes('fetch')) {
+            return {
+              stdout: stream === 'stdout' ? output : '',
+              stderr: stream === 'stderr' ? output : '',
+              exitCode: 128,
+            };
+          }
+          if (args.includes('symbolic-ref')) {
+            return { stdout: 'refs/remotes/origin/main\n', stderr: '', exitCode: 0 };
+          }
+          throw new Error(`unexpected git ${args.join(' ')}`);
+        },
+      });
+
+      const refreshed = await refreshChangesRemotes(executor, { baseRef: 'origin/missing' });
+
+      expect(refreshed).toEqual({
+        request: { baseRef: 'refs/remotes/origin/main' },
+        baseRefFallback: { requested: 'origin/missing', used: 'refs/remotes/origin/main' },
+      });
+      invalidateChangesRemoteRefreshCache(directory);
+    }
+  );
 });
 
 describe('Changes refresh remote cache', () => {
@@ -1340,11 +2117,102 @@ describe('prepared credential environment wiring', () => {
     expect(calls.length).toBe(3);
     for (const call of calls) {
       expect(call.options?.inheritEnv).toBe(false);
-      expect(call.options?.env).toEqual(preparedEnv);
+      expect(call.options?.env).toMatchObject(preparedEnv);
+      expect(call.options?.env?.GIT_CONFIG_NOSYSTEM).toBe('1');
+      expect(call.options?.env?.GIT_CONFIG_GLOBAL).toBe('/dev/null');
       expect(call.options?.cwd).toBe('/tmp/kilo-worktree');
       expect(call.options?.env?.GIT_CONFIG_KEY_0).toBe('credential.helper');
       expect(call.args).toContain('http.followRedirects=false');
+      expect(call.args).toContain('core.fsmonitor=false');
+      expect(call.args).toContain('core.sshCommand=false');
+      expect(call.args).toContain('protocol.ext.allow=never');
+      expect(call.args).toContain('core.hooksPath=/dev/null');
     }
+  });
+
+  it('removes repository selection variables from every git command environment', async () => {
+    const calls: Array<Parameters<typeof git>[1]> = [];
+    const executor = createWorktreeGitExecutor({
+      directory: '/tmp/kilo-worktree',
+      env: {
+        PATH: process.env.PATH,
+        HOME: '/tmp/kilo-worktree-home',
+        SAFE_VAR: 'kept',
+        GIT_DIR: '/tmp/other-repository',
+        GIT_WORK_TREE: '/tmp/other-worktree',
+        GIT_INDEX_FILE: '/tmp/other-index',
+        GIT_COMMON_DIR: '/tmp/other-common',
+        GIT_OBJECT_DIRECTORY: '/tmp/other-objects',
+        GIT_ALTERNATE_OBJECT_DIRECTORIES: '/tmp/other-alternates',
+      },
+      runGit: async (_args, options) => {
+        calls.push(options);
+        return { exitCode: 0, stdout: 'main\n', stderr: '' };
+      },
+    });
+
+    await executor.currentBranch();
+
+    expect(calls).toHaveLength(1);
+    const env = calls[0]?.env;
+    expect(env?.SAFE_VAR).toBe('kept');
+    for (const name of [
+      'GIT_DIR',
+      'GIT_WORK_TREE',
+      'GIT_INDEX_FILE',
+      'GIT_COMMON_DIR',
+      'GIT_OBJECT_DIRECTORY',
+      'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+    ]) {
+      expect(env).not.toHaveProperty(name);
+    }
+  });
+
+  it('drops git invocations to the workload identity with hardened flags and neutralizes malicious .git/config', async () => {
+    const currentUid = process.getuid?.() ?? 0;
+    const workloadUid = currentUid === 10001 ? 10002 : 10001;
+    const workload = {
+      uid: workloadUid,
+      gid: workloadUid,
+      user: 'kilo-workload',
+      home: '/home/kilo-workload',
+    };
+    const calls: Array<{ args: string[]; options: Parameters<typeof git>[1] }> = [];
+    const executor = createWorktreeGitExecutor({
+      directory: '/tmp/kilo-worktree',
+      workload,
+      runGit: async (args, options) => {
+        calls.push({ args, options });
+        return { exitCode: 0, stdout: 'main\n', stderr: '' };
+      },
+    });
+
+    await executor.currentBranch();
+
+    expect(calls).toHaveLength(1);
+    expect(typeof calls[0]?.options?.spawn).toBe('function');
+    expect(calls[0]?.options?.inheritEnv).toBe(false);
+    expect(calls[0]?.options?.env?.HOME).toBe(workload.home);
+    expect(calls[0]?.options?.env?.GIT_CONFIG_NOSYSTEM).toBe('1');
+    expect(calls[0]?.options?.env?.GIT_CONFIG_GLOBAL).toBe('/dev/null');
+    expect(calls[0]?.args).toContain('safe.directory=*');
+    expect(calls[0]?.args).toContain('core.fsmonitor=false');
+    expect(calls[0]?.args).toContain('core.sshCommand=false');
+    expect(calls[0]?.args).toContain('protocol.ext.allow=never');
+    expect(calls[0]?.args).toContain('core.hooksPath=/dev/null');
+
+    const fixture = await makeFixture();
+    const marker = path.join(fixture.work, 'fsmonitor-ran');
+    await appendFile(
+      path.join(fixture.work, '.git', 'config'),
+      `\n[core]\n\tfsmonitor = sh -c "touch '${marker}'"\n\thooksPath = ${fixture.work}\n`
+    );
+    const liveExecutor = createWorktreeGitExecutor({
+      directory: fixture.work,
+      env: fixture.env,
+    });
+    expect(await liveExecutor.isDirty()).toBe(false);
+    expect(existsSync(marker)).toBe(false);
   });
 });
 
@@ -1709,4 +2577,105 @@ describe('worktree git work counts', () => {
     expect(result.status).toBe('unchanged');
     expect(maxActive).toBeGreaterThanOrEqual(4);
   });
+});
+
+describe('worktree git state path validation', () => {
+  function executorWithRevParseOutput(directory: string, stdout: string) {
+    return createWorktreeGitExecutor({
+      directory,
+      runGit: async () => ({ stdout, stderr: '', exitCode: 0 }),
+    });
+  }
+
+  const directory = '/tmp/kilo-repo';
+  const gitDirectory = path.join(directory, '.git');
+
+  it('accepts four state paths contained in the repository git directory', async () => {
+    const executor = executorWithRevParseOutput(
+      directory,
+      [
+        gitDirectory,
+        path.join(gitDirectory, 'rebase-merge'),
+        path.join(gitDirectory, 'rebase-apply'),
+        path.join(gitDirectory, 'kilo-pending-restack.json'),
+      ].join('\n') + '\n'
+    );
+
+    expect(await executor.resolveStatePaths()).toEqual({
+      rebaseMerge: path.join(gitDirectory, 'rebase-merge'),
+      rebaseApply: path.join(gitDirectory, 'rebase-apply'),
+      pendingRestack: path.join(gitDirectory, 'kilo-pending-restack.json'),
+    });
+  });
+
+  it('accepts state paths inside a linked worktree git directory', async () => {
+    const linkedGitDirectory = path.join(gitDirectory, 'worktrees', 'feature');
+    const executor = executorWithRevParseOutput(
+      directory,
+      [
+        linkedGitDirectory,
+        path.join(linkedGitDirectory, 'rebase-merge'),
+        path.join(linkedGitDirectory, 'rebase-apply'),
+        path.join(linkedGitDirectory, 'kilo-pending-restack.json'),
+      ].join('\n') + '\n'
+    );
+
+    expect(await executor.resolveStatePaths()).toEqual({
+      rebaseMerge: path.join(linkedGitDirectory, 'rebase-merge'),
+      rebaseApply: path.join(linkedGitDirectory, 'rebase-apply'),
+      pendingRestack: path.join(linkedGitDirectory, 'kilo-pending-restack.json'),
+    });
+  });
+
+  it('returns null when rev-parse reports extra non-empty lines', async () => {
+    const executor = executorWithRevParseOutput(
+      directory,
+      [
+        gitDirectory,
+        path.join(gitDirectory, 'rebase-merge'),
+        path.join(gitDirectory, 'rebase-apply'),
+        path.join(gitDirectory, 'kilo-pending-restack.json'),
+        '/tmp/extra',
+      ].join('\n') + '\n'
+    );
+
+    expect(await executor.resolveStatePaths()).toBeNull();
+  });
+
+  it.each([
+    [
+      'rebase-merge',
+      path.join(directory, 'rebase-merge'),
+      path.join(gitDirectory, 'rebase-apply'),
+      path.join(gitDirectory, 'kilo-pending-restack.json'),
+    ],
+    [
+      'rebase-apply',
+      path.join(gitDirectory, 'rebase-merge'),
+      '/tmp/outside-rebase-apply',
+      path.join(gitDirectory, 'kilo-pending-restack.json'),
+    ],
+    [
+      'pending restack',
+      path.join(gitDirectory, 'rebase-merge'),
+      path.join(gitDirectory, 'rebase-apply'),
+      path.join(directory, 'kilo-pending-restack.json'),
+    ],
+    [
+      'pending restack',
+      path.join(gitDirectory, 'rebase-merge'),
+      path.join(gitDirectory, 'rebase-apply'),
+      gitDirectory,
+    ],
+  ] as const)(
+    'returns null when the %s path leaves the git directory',
+    async (_label, first, second, third) => {
+      const executor = executorWithRevParseOutput(
+        directory,
+        [gitDirectory, first, second, third].join('\n') + '\n'
+      );
+
+      expect(await executor.resolveStatePaths()).toBeNull();
+    }
+  );
 });

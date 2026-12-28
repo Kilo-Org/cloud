@@ -1,3 +1,5 @@
+import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
+
 /**
  * The WebAuthn related-origins document that `/.well-known/webauthn` serves (design 5.14, Q37).
  *
@@ -12,10 +14,6 @@
  * never taken from the request: the request host can only refuse. Staging, a preview, a
  * development server, a deployment URL or any other host gets no document.
  */
-const PRODUCTION_APP_ORIGIN = 'https://app.kilo.ai';
-const PRODUCTION_APP_HOST = 'app.kilo.ai';
-const PRODUCTION_UTS_ORIGIN = 'https://uts.kiloapps.io';
-
 export type RelatedOriginsInput = {
   /** `APP_URL`: the configured app origin, which names the passkey relying party. */
   appUrl: string;
@@ -35,6 +33,6 @@ export function webAuthnRelatedOrigins({
   requestHost,
 }: RelatedOriginsInput): RelatedOriginsDocument | null {
   if (vercelEnv !== 'production' || vercelTargetEnv !== 'production') return null;
-  if (appUrl !== PRODUCTION_APP_ORIGIN || requestHost !== PRODUCTION_APP_HOST) return null;
-  return { origins: [PRODUCTION_UTS_ORIGIN] };
+  if (appUrl !== 'https://app.kilo.ai' || requestHost !== 'app.kilo.ai') return null;
+  return { origins: [UTS_ENDPOINTS.production.issuer] };
 }

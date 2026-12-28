@@ -1,6 +1,18 @@
 import type { DirectoryGroup, DirectoryUser, Event } from '@workos-inc/node';
 
-import { callApp, type AppCallContext, type AttemptOutcome } from './app-client';
+import {
+  callApp,
+  CREDENTIAL_UNAVAILABLE_CODE,
+  type AppCallContext,
+  type AttemptOutcome,
+} from './app-client';
+import {
+  type DSYNC_EVENT_TAXONOMY,
+  directoryIdOf,
+  dsyncDispatchKindOf,
+  type DsyncDispatchKind,
+  type DsyncEventName,
+} from '../dsync-events';
 import {
   DirectoryMembershipRemovalResultSchema,
   DirectoryMembershipResultSchema,
@@ -12,6 +24,7 @@ import {
   DirectorySyncUpsertResultSchema,
   DirectoryUserRevokeAllSchema,
   DirectoryUserUpsertSchema,
+  WorkOSIdSchema,
   type DirectoryMembership,
   type DirectoryOrganizationUpsert,
   type DirectorySubOrganizationUpsert,
@@ -19,45 +32,19 @@ import {
   type DirectoryUserUpsert,
 } from '@kilocode/scim-contracts';
 
-/**
- * The directory an event belongs to, which is what the loop's per-directory
- * conflict window is keyed on.
- *
- * An activation and a disconnect carry the directory itself, so their `id` is
- * the directory; every other event carries the directory it belongs to. Null for
- * an event type outside `DSYNC_EVENTS`, which the Events API never returns
- * because it filters on that allowlist: the loop then keeps its per-event budget
- * rather than throwing into the poll's catch.
- */
-export function directoryIdOf(event: Event): string | null {
-  switch (event.event) {
-    case 'dsync.activated':
-    case 'dsync.deleted':
-      return event.data.id;
-    case 'dsync.group.created':
-    case 'dsync.group.updated':
-    case 'dsync.group.deleted':
-    case 'dsync.user.created':
-    case 'dsync.user.updated':
-    case 'dsync.user.deleted':
-      return event.data.directoryId;
-    case 'dsync.group.user_added':
-    case 'dsync.group.user_removed':
-      return event.data.directoryId;
-    default:
-      return null;
-  }
-}
+export { directoryIdOf };
 
 /**
  * Maps one WorkOS directory event onto the app's internal endpoints and
  * applies it.
  *
- * The calls an event maps to run in order and stop at the first that is not
- * `applied`: a membership add whose group upsert conflicted has nothing to add
- * the user to. The caller commits the cursor only when every call applied, so
- * a partial event replays in full — which is safe, because every route is an
- * idempotent upsert keyed on a WorkOS identifier.
+ * An event stops at the first call that is not `applied`. A membership add
+ * issues its group and user upserts concurrently, because they touch
+ * independent rows and are idempotent, then adds the membership only once both
+ * applied: a conflicted prerequisite leaves nothing to add the user to. The
+ * caller commits the cursor only when every call applied, so a partial event
+ * replays in full — which is safe, because every route is an idempotent upsert
+ * keyed on a WorkOS identifier.
  *
  * Total, like `callApp`: an unexpected throw becomes an outcome for *this*
  * event rather than unwinding into the poll's catch, where it would be
@@ -73,8 +60,9 @@ export async function applyEvent(ctx: AppCallContext, event: Event): Promise<Att
     //
     // Not `unavailable`: an exception here is this Worker failing to build a
     // request, which says nothing about whether the app can answer, and
-    // `unavailable` never parks — one unreadable payload would hold the
-    // stream indefinitely.
+    // `conflict` also bounds the directory's aggregate conflict window rather
+    // than retrying every malformed event of that directory across the full
+    // unavailable attempt cap.
     //
     // Not `terminal` either: a throw is not proof the event is unapplicable.
     // The SDK passes optional fields through without defaulting them, so the
@@ -100,124 +88,174 @@ export async function applyEvent(ctx: AppCallContext, event: Event): Promise<Att
   }
 }
 
+type EventNamesForKind<K extends DsyncDispatchKind> = {
+  [N in DsyncEventName]: (typeof DSYNC_EVENT_TAXONOMY)[N]['kind'] extends K ? N : never;
+}[DsyncEventName];
+
+type DsyncEventFor<K extends DsyncDispatchKind> = Extract<Event, { event: EventNamesForKind<K> }>;
+
+type DispatchHandlers = {
+  [K in DsyncDispatchKind]: (
+    ctx: AppCallContext,
+    event: DsyncEventFor<K>
+  ) => AttemptOutcome | Promise<AttemptOutcome>;
+};
+
+const handlers: DispatchHandlers = {
+  activateDirectory: (ctx, event) => {
+    // Without an organization there is nothing to bind the directory to, and
+    // no request body can express its absence. Terminal without a call: the
+    // field is assigned when the directory is created, so it does not
+    // appear later.
+    const { organizationId } = event.data;
+    if (organizationId === undefined || organizationId === '') {
+      return terminalPayload(
+        'dsync.activated carries no organizationId, so no organization can be bound'
+      );
+    }
+
+    const invalidId = invalidPathId('directoryId', event.data.id);
+    if (invalidId !== null) return invalidId;
+
+    const body: DirectoryOrganizationUpsert = {
+      workOSOrganizationId: organizationId,
+      name: event.data.name,
+      // Absent and empty both mean this directory has captured no domains, so
+      // an activation for a directory with none maps to the organization
+      // upsert and applies. An empty list says nothing about domains to the
+      // route, which therefore clears nothing.
+      capturedDomains: (event.data.domains ?? []).map(d => d.domain),
+    };
+    return callApp(ctx, {
+      method: 'PUT',
+      path: `/api/internal/scim/organizations/${encodeURIComponent(event.data.id)}`,
+      body,
+      requestSchema: DirectoryOrganizationUpsertSchema,
+      responseSchema: DirectorySyncUpsertResultSchema,
+    });
+  },
+
+  deleteDirectory: (ctx, event) => {
+    const invalidId = invalidPathId('directoryId', event.data.id);
+    if (invalidId !== null) return invalidId;
+
+    return callApp(ctx, {
+      method: 'DELETE',
+      path: `/api/internal/scim/organizations/${encodeURIComponent(event.data.id)}`,
+      responseSchema: DirectorySyncDeleteResultSchema,
+    });
+  },
+
+  upsertGroup: (ctx, event) => upsertGroup(ctx, event.data),
+
+  deleteGroup: (ctx, event) => {
+    const invalidId = invalidPathId('groupId', event.data.id);
+    if (invalidId !== null) return invalidId;
+
+    return callApp(ctx, {
+      method: 'DELETE',
+      path: `/api/internal/scim/sub-organizations/${encodeURIComponent(event.data.id)}`,
+      responseSchema: DirectorySyncDeleteResultSchema,
+    });
+  },
+
+  // A non-active state is the identity provider withholding or deprovisioning
+  // the person without removing them, so it revokes access rather than
+  // provisioning an account or applying attributes.
+  upsertUser: (ctx, event) =>
+    event.data.state !== 'active'
+      ? revokeAllMemberships(ctx, event.data)
+      : upsertUser(ctx, event.data),
+
+  // Memberships only, never the account: `softDeleteUser` anonymizes an account
+  // and refuses outright when a live subscription exists, so a directory
+  // departure is not an account deletion.
+  revokeUser: (ctx, event) => revokeAllMemberships(ctx, event.data),
+
+  addMembership: async (ctx, event) => {
+    // An inactive user is not provisioned or added to the group; revoke any
+    // existing memberships instead so removal tombstones are preserved.
+    if (event.data.user.state !== 'active') {
+      return revokeAllMemberships(ctx, event.data.user);
+    }
+
+    // The payload carries the whole group and the whole user, which is every
+    // field their upserts need, so both run first and the event no longer
+    // depends on its `group.created` and `user.created` having been seen.
+    // Both are no-ops in the normal case. They touch independent rows and are
+    // idempotent, so issue them concurrently; the membership add still waits
+    // until both prerequisites have applied.
+    const [group, user] = await Promise.all([
+      upsertGroup(ctx, event.data.group),
+      upsertUser(ctx, event.data.user),
+    ]);
+    // A credential outage is an operator problem, not a property of either
+    // prerequisite: return it ahead of any sibling conflict or transient
+    // failure so a concurrent secret read is never masked.
+    const credentialFailure = [group, user].find(
+      outcome => outcome.class === 'unavailable' && outcome.code === CREDENTIAL_UNAVAILABLE_CODE
+    );
+    if (credentialFailure !== undefined) return credentialFailure;
+    if (group.class !== 'applied') return group;
+    if (user.class !== 'applied') return user;
+
+    const body: DirectoryMembership = {
+      directoryGroupId: event.data.group.id,
+      externalId: event.data.user.id,
+    };
+    return callApp(ctx, {
+      method: 'PUT',
+      path: '/api/internal/scim/memberships',
+      body,
+      requestSchema: DirectoryMembershipSchema,
+      responseSchema: DirectoryMembershipResultSchema,
+    });
+  },
+
+  removeMembership: (ctx, event) => {
+    // No prerequisite upserts. An unknown group or user means there is no
+    // membership to revoke, which is what the event asserts, and the route
+    // converges on that; provisioning them would create an account for a user
+    // who is leaving the directory.
+    const body: DirectoryMembership = {
+      directoryGroupId: event.data.group.id,
+      externalId: event.data.user.id,
+    };
+    return callApp(ctx, {
+      method: 'DELETE',
+      path: '/api/internal/scim/memberships',
+      body,
+      requestSchema: DirectoryMembershipSchema,
+      responseSchema: DirectoryMembershipRemovalResultSchema,
+    });
+  },
+};
+
 async function dispatch(ctx: AppCallContext, event: Event): Promise<AttemptOutcome> {
-  switch (event.event) {
-    case 'dsync.activated': {
-      // Without an organization there is nothing to bind the directory to, and
-      // no request body can express its absence. Terminal without a call: the
-      // field is assigned when the directory is created, so it does not
-      // appear later.
-      const { organizationId } = event.data;
-      if (organizationId === undefined || organizationId === '') {
-        return terminalPayload(
-          'dsync.activated carries no organizationId, so no organization can be bound'
-        );
-      }
-
-      const body: DirectoryOrganizationUpsert = {
-        workOSOrganizationId: organizationId,
-        name: event.data.name,
-        // Absent and empty both mean this directory has captured no domains, so
-        // an activation for a directory with none maps to the organization
-        // upsert and applies. An empty list says nothing about domains to the
-        // route, which therefore clears nothing.
-        capturedDomains: (event.data.domains ?? []).map(d => d.domain),
-      };
-      return callApp(ctx, {
-        method: 'PUT',
-        path: `/api/internal/scim/organizations/${encodeURIComponent(event.data.id)}`,
-        body,
-        requestSchema: DirectoryOrganizationUpsertSchema,
-        responseSchema: DirectorySyncUpsertResultSchema,
-      });
-    }
-
-    case 'dsync.deleted':
-      return callApp(ctx, {
-        method: 'DELETE',
-        path: `/api/internal/scim/organizations/${encodeURIComponent(event.data.id)}`,
-        responseSchema: DirectorySyncDeleteResultSchema,
-      });
-
-    case 'dsync.group.created':
-    case 'dsync.group.updated':
-      return upsertGroup(ctx, event.data);
-
-    case 'dsync.group.deleted':
-      return callApp(ctx, {
-        method: 'DELETE',
-        path: `/api/internal/scim/sub-organizations/${encodeURIComponent(event.data.id)}`,
-        responseSchema: DirectorySyncDeleteResultSchema,
-      });
-
-    case 'dsync.user.created':
-      return upsertUser(ctx, event.data);
-
-    case 'dsync.user.updated':
-      // `inactive` is the identity provider deprovisioning the person without
-      // removing them, so it revokes access rather than applying attributes.
-      return event.data.state === 'inactive'
-        ? revokeAllMemberships(ctx, event.data)
-        : upsertUser(ctx, event.data);
-
-    case 'dsync.user.deleted':
-      // Memberships only, never the account: `softDeleteUser` anonymizes an
-      // account and refuses outright when a live subscription exists, so a
-      // directory departure is not an account deletion.
-      return revokeAllMemberships(ctx, event.data);
-
-    case 'dsync.group.user_added': {
-      // The payload carries the whole group and the whole user, which is every
-      // field their upserts need, so both run first and the event no longer
-      // depends on its `group.created` and `user.created` having been seen.
-      // Both are no-ops in the normal case.
-      const group = await upsertGroup(ctx, event.data.group);
-      if (group.class !== 'applied') return group;
-
-      const user = await upsertUser(ctx, event.data.user);
-      if (user.class !== 'applied') return user;
-
-      const body: DirectoryMembership = {
-        directoryGroupId: event.data.group.id,
-        externalId: event.data.user.id,
-      };
-      return callApp(ctx, {
-        method: 'PUT',
-        path: '/api/internal/scim/memberships',
-        body,
-        requestSchema: DirectoryMembershipSchema,
-        responseSchema: DirectoryMembershipResultSchema,
-      });
-    }
-
-    case 'dsync.group.user_removed': {
-      // No prerequisite upserts. An unknown group or user means there is no
-      // membership to revoke, which is what the event asserts, and the route
-      // converges on that; provisioning them would create an account for a
-      // user who is leaving the directory.
-      const body: DirectoryMembership = {
-        directoryGroupId: event.data.group.id,
-        externalId: event.data.user.id,
-      };
-      return callApp(ctx, {
-        method: 'DELETE',
-        path: '/api/internal/scim/memberships',
-        body,
-        requestSchema: DirectoryMembershipSchema,
-        responseSchema: DirectoryMembershipRemovalResultSchema,
-      });
-    }
-
-    default:
-      // Unreachable through the Events API: `DSYNC_EVENTS` is an allowlist, so
-      // nothing else is ever returned. Terminal rather than thrown, so that a
-      // filter and a dispatcher that disagree after a deploy park one event
-      // instead of stalling the whole stream.
-      return terminalPayload(`unhandled event type ${event.event}`);
+  const kind = dsyncDispatchKindOf(event.event);
+  if (kind === null) {
+    // Unreachable through the Events API: `DSYNC_EVENTS` is an allowlist, so
+    // nothing else is ever returned. Terminal rather than thrown, so that a
+    // filter and a dispatcher that disagree after a deploy park one event
+    // instead of stalling the whole stream.
+    return terminalPayload(`unhandled event type ${event.event}`);
   }
+  return dispatchWithHandler(ctx, kind, event as Event & { event: DsyncEventName });
 }
 
-function upsertGroup(ctx: AppCallContext, group: DirectoryGroup): Promise<AttemptOutcome> {
+async function dispatchWithHandler<K extends DsyncDispatchKind>(
+  ctx: AppCallContext,
+  kind: K,
+  event: Event & { event: DsyncEventName }
+): Promise<AttemptOutcome> {
+  // The taxonomy maps each event name to the handler for its payload shape.
+  return handlers[kind](ctx, event as DsyncEventFor<K>);
+}
+
+async function upsertGroup(ctx: AppCallContext, group: DirectoryGroup): Promise<AttemptOutcome> {
+  const invalidId = invalidPathId('groupId', group.id);
+  if (invalidId !== null) return invalidId;
+
   const body: DirectorySubOrganizationUpsert = {
     directoryId: group.directoryId,
     directoryIdpId: group.idpId,
@@ -232,15 +270,16 @@ function upsertGroup(ctx: AppCallContext, group: DirectoryGroup): Promise<Attemp
   });
 }
 
-function upsertUser(ctx: AppCallContext, user: DirectoryUser): Promise<AttemptOutcome> {
+async function upsertUser(ctx: AppCallContext, user: DirectoryUser): Promise<AttemptOutcome> {
+  const invalidId = invalidPathId('userId', user.id);
+  if (invalidId !== null) return invalidId;
+
   // The SDK types `email` nullable and the endpoint requires it, because a
   // Kilo account cannot exist without an address. A directory user without
   // one is terminal without a call: no request body can express it, and no
   // later event re-sends this one.
   if (user.email === null || user.email === '') {
-    return Promise.resolve(
-      terminalPayload('directory user carries no email, which the user upsert requires')
-    );
+    return terminalPayload('directory user carries no email, which the user upsert requires');
   }
 
   const body: DirectoryUserUpsert = {
@@ -262,9 +301,16 @@ function upsertUser(ctx: AppCallContext, user: DirectoryUser): Promise<AttemptOu
  * The directory user is in the path and its directory is in the body, which
  * scopes the revocation: an account that also belongs to another directory's
  * organization keeps those memberships. `DirectoryUser.directoryId` carries it
- * on both branches that reach here, the hard deletion and the inactive update.
+ * on every branch that reaches here: deletions, non-active users, and additions
+ * of inactive directory users.
  */
-function revokeAllMemberships(ctx: AppCallContext, user: DirectoryUser): Promise<AttemptOutcome> {
+async function revokeAllMemberships(
+  ctx: AppCallContext,
+  user: DirectoryUser
+): Promise<AttemptOutcome> {
+  const invalidId = invalidPathId('userId', user.id);
+  if (invalidId !== null) return invalidId;
+
   const body: DirectoryUserRevokeAll = { directoryId: user.directoryId };
   return callApp(ctx, {
     method: 'DELETE',
@@ -273,6 +319,14 @@ function revokeAllMemberships(ctx: AppCallContext, user: DirectoryUser): Promise
     requestSchema: DirectoryUserRevokeAllSchema,
     responseSchema: DirectoryMembershipRevokeAllResultSchema,
   });
+}
+
+function invalidPathId(field: string, value: string): AttemptOutcome | null {
+  const parsed = WorkOSIdSchema.safeParse(value);
+  if (parsed.success) return null;
+
+  const codes = [...new Set(parsed.error.issues.map(issue => issue.code))].sort().join(', ');
+  return terminalPayload(`invalid ${field}: ${codes}`);
 }
 
 /**

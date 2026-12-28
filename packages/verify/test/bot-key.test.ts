@@ -1,7 +1,9 @@
+import { BotKeyRecordSchema as CanonicalBotKeyRecordSchema } from '@kilocode/sts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import {
   BOT_KEY_LENGTH,
   BOT_KEY_PREFIX,
+  BotKeyRecordSchema,
   MAX_PENDING_LOOKUPS,
   PAT_LOOKUPS_PER_SECOND_PER_ADDRESS,
   PAT_LOOKUP_TIMEOUT_MS,
@@ -107,6 +109,23 @@ describe('org bot key format', () => {
 });
 
 describe('org bot key verification', () => {
+  it('shares the canonical lookup record schema with sts-contracts', () => {
+    expect(BotKeyRecordSchema).toBe(CanonicalBotKeyRecordSchema);
+  });
+
+  it('refuses a lookup record whose audience or scope is malformed', async () => {
+    for (const bad of [{ audience: 'Bad Audience' }, { scope: 'kilo-gateway' }] as const) {
+      const h = await instance(
+        fakeBotKeys(() => ({ status: 'found', record: record(bad as Partial<BotKeyRecord>) }))
+      );
+      expect(await verify(h, createBotKeyString())).toMatchObject({
+        ok: false,
+        status: 503,
+        reason: 'bot_key_lookup_unavailable',
+      });
+    }
+  });
+
   it('accepts a known key and names its organization', async () => {
     const botKeys = fakeBotKeys(() => ({ status: 'found', record: record() }));
     const h = await instance(botKeys);

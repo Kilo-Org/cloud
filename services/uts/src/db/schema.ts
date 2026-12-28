@@ -51,6 +51,9 @@ export const auditEvents = tables.uts.table(
   table => [
     primaryKey({ name: 'audit_events_pkey', columns: [table.id, table.createdAt] }),
     index('audit_events_relay_idx').on(table.shard, table.txid, table.id),
+    index('audit_events_account_type_created_idx')
+      .using('btree', table.accountId, table.eventType, table.createdAt)
+      .where(sql`(account_id IS NOT NULL)`),
     check(
       'audit_events_no_credential',
       sql`(((event)::text !~ 'kilo_(pat|rt|bot)_[A-Za-z0-9_-]{16,}'::text) AND ((event)::text !~ 'eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.'::text) AND (COALESCE(account_id, ''::text) !~ '^[^@[:space:]/:]+@[^@[:space:]/:]+\\.[^@[:space:]/:]+$'::text) AND (COALESCE((event #>> '{data,actor,id}'::text[]), ''::text) !~ '^[^@[:space:]/:]+@[^@[:space:]/:]+\\.[^@[:space:]/:]+$'::text))`

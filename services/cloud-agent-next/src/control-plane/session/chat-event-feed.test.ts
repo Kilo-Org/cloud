@@ -37,6 +37,22 @@ describe('chat event waiters', () => {
     expect(waiters.size).toBe(0);
   });
 
+  it('coalesces a live delta into one delayed wake', async () => {
+    const waiters = createChatEventWaiters({ max: 8, onEvict: () => {} });
+    const waiter = waiters.register(5000, true);
+    waiters.wake('delta');
+    let settled = false;
+    void waiter.promise.then(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(CHAT_EVENT_DELTA_COALESCE_MS - 1);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(waiter.promise).resolves.toBe('delta');
+    expect(waiters.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('skips a waiter that does not accept live deltas', async () => {
     const waiters = createChatEventWaiters({ max: 8, onEvict: () => {} });
     const coalescing = waiters.register(1000, false);

@@ -402,7 +402,7 @@ describe('NotificationChannelDO.dispatchPush', () => {
     expect(first).toEqual({ kind: 'no_tokens' });
     expect(second).toEqual({ kind: 'duplicate' });
     expect(dbState.tokens).toEqual([]);
-    expect(dbState.deleteCalls).toBe(2);
+    expect(dbState.deleteCalls).toBe(1);
     expect(receiptSpy).not.toHaveBeenCalled();
     await expect(stub.listNonZeroBuckets()).resolves.toEqual([
       { badgeBucket: 'conv1', badgeCount: 1 },
@@ -1984,27 +1984,30 @@ describe('NotificationChannelDO morning briefing', () => {
     expect(sendPushNotifications).not.toHaveBeenCalled();
   });
 
-  it.each([{}, { scorecard: { sessions: 0 } }, { scorecard: { sessions: '1' } }])(
-    'does not notify for empty or malformed persisted facts: %j',
-    async facts => {
-      const state = eligibleState();
-      state.briefingReports = [
-        {
-          facts,
-          morningEndAt: new Date(Date.now() + 60_000).toISOString(),
-        },
-      ];
-      installDbMock(state);
-      expect(
-        (
-          await getDO(`briefing-empty-${JSON.stringify(facts)}`).dispatchPush(
-            briefingInput(`briefing-empty-${JSON.stringify(facts)}`)
-          )
-        ).kind
-      ).toBe('suppressed_access');
-      expect(sendPushNotifications).not.toHaveBeenCalled();
-    }
-  );
+  it.each([
+    {},
+    { scorecard: {} },
+    { scorecard: { sessions: 0 } },
+    { scorecard: { sessions: 1.5 } },
+    { scorecard: { sessions: '1' } },
+  ])('does not notify for empty or malformed persisted facts: %j', async facts => {
+    const state = eligibleState();
+    state.briefingReports = [
+      {
+        facts,
+        morningEndAt: new Date(Date.now() + 60_000).toISOString(),
+      },
+    ];
+    installDbMock(state);
+    expect(
+      (
+        await getDO(`briefing-empty-${JSON.stringify(facts)}`).dispatchPush(
+          briefingInput(`briefing-empty-${JSON.stringify(facts)}`)
+        )
+      ).kind
+    ).toBe('suppressed_access');
+    expect(sendPushNotifications).not.toHaveBeenCalled();
+  });
 
   it('suppresses when expiry has passed, including a later retry', async () => {
     installDbMock(eligibleState());

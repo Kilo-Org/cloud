@@ -1,12 +1,15 @@
 import {
+  AI_ATTRIBUTION_IDENTITY_READ_SCOPE,
   SANDBOX_V1_SCOPES,
+  orgMemberRoleAllowsScope,
   readSandboxV1Allowlist,
   UTS_WORKFLOW_PURPOSES,
   UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
-import { workflowGrantScopeRefusal } from '../../src/scopes/policy';
+import { roleAllowsScope, workflowGrantScopeRefusal } from '../../src/scopes/policy';
+import { workSourceRoleAllowed } from '../../src/workflow-grants/work-source-store';
 import {
   WorkflowTokenPolicySchema,
   factoryGrantBinding,
@@ -241,7 +244,54 @@ describe('workflow grant scopes', () => {
     expect(refusal([accountScope], ORG)).toBe(accountScope);
   });
 
+  it('refuses a scope that forbids an organization binding when bound to an organization', () => {
+    const entry = utsScopeEntry(SCOPE);
+    if (entry === null) throw new Error('the test scope is not registered');
+    const registry = (scope: string) =>
+      scope === SCOPE ? { ...entry, forbidsOrgClaim: true as const } : utsScopeEntry(scope);
+    expect(workflowGrantScopeRefusal([SCOPE], ORG, registry)).toBe(SCOPE);
+    expect(workflowGrantScopeRefusal([SCOPE], null, registry)).toBeNull();
+  });
+
   it('refuses an unregistered scope', () => {
     expect(refusal(['cloud-agent-next:unknown'])).toBe('cloud-agent-next:unknown');
+  });
+});
+
+describe('organization role admission', () => {
+  it('centralizes org_member scope role matching', () => {
+    const entry = utsScopeEntry(AI_ATTRIBUTION_IDENTITY_READ_SCOPE);
+    if (entry === null) throw new Error('the attribution scope is not registered');
+    expect(orgMemberRoleAllowsScope(entry, 'owner')).toBe(true);
+    expect(orgMemberRoleAllowsScope(entry, 'member')).toBe(true);
+    expect(orgMemberRoleAllowsScope(entry, 'admin')).toBe(false);
+    expect(orgMemberRoleAllowsScope(entry, null)).toBe(false);
+    expect(roleAllowsScope(entry, 'owner')).toBe(true);
+    expect(roleAllowsScope(entry, 'admin')).toBe(false);
+    expect(roleAllowsScope(entry, null)).toBe(false);
+
+    const any = utsScopeEntry('cloud-agent-next:webhook.creator.execute');
+    if (any === null) throw new Error('the webhook scope is not registered');
+    expect(roleAllowsScope(any, null)).toBe(true);
+    expect(roleAllowsScope(any, 'member')).toBe(true);
+
+    const personal = utsScopeEntry(SCOPE);
+    if (personal === null) throw new Error('the session scope is not registered');
+    expect(roleAllowsScope(personal, null)).toBe(true);
+  });
+
+  it('centralizes work-source role admission across principals', () => {
+    expect(workSourceRoleAllowed('billing_manager', 'security_actor', null, false)).toBe(true);
+    expect(workSourceRoleAllowed('billing_manager', 'webhook_bot', null, false)).toBe(false);
+    expect(workSourceRoleAllowed('member', 'webhook_bot', null, false)).toBe(false);
+    expect(workSourceRoleAllowed('member', 'session', null, false)).toBe(false);
+    expect(workSourceRoleAllowed('member', 'session', null, true)).toBe(true);
+    expect(workSourceRoleAllowed('admin', 'webhook_bot', null, false)).toBe(true);
+    expect(
+      workSourceRoleAllowed('admin', 'session', AI_ATTRIBUTION_IDENTITY_READ_SCOPE, true)
+    ).toBe(false);
+    expect(
+      workSourceRoleAllowed('owner', 'session', AI_ATTRIBUTION_IDENTITY_READ_SCOPE, true)
+    ).toBe(true);
   });
 });

@@ -1,6 +1,9 @@
 import 'server-only';
 
+import { USAGE_INGEST_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
+import { usageIngestPublishUrl } from '@kilocode/usage-contracts';
 import type { VercelRuntime } from '@kilocode/web-shared/lib/service-sender-auth';
+import { isConfirmedVercelProduction } from '@kilocode/web-shared/lib/sts-deployment';
 
 export type PublishEnvironment = 'production';
 
@@ -10,7 +13,12 @@ export type PublishEnvironment = 'production';
  * `usage-ingest.kiloapps.io`.
  */
 export const USAGE_INGEST_STS_ORIGINS: Readonly<Record<PublishEnvironment, string>> = {
-  production: 'https://usage-ingest.engineering-e11.workers.dev',
+  production: USAGE_INGEST_PRODUCTION_ORIGIN,
+};
+
+/** The canonical publish targets derived from the shared origins and usage path. */
+export const USAGE_INGEST_STS_URLS: Readonly<Record<PublishEnvironment, string>> = {
+  production: usageIngestPublishUrl(USAGE_INGEST_STS_ORIGINS.production),
 };
 
 /**
@@ -18,9 +26,7 @@ export const USAGE_INGEST_STS_ORIGINS: Readonly<Record<PublishEnvironment, strin
  * destination.
  */
 export function usagePublishEnvironment(runtime: VercelRuntime): PublishEnvironment | null {
-  const { VERCEL_ENV: environment, VERCEL_TARGET_ENV: target } = runtime;
-  if (environment === 'production' && target === 'production') return 'production';
-  return null;
+  return isConfirmedVercelProduction(runtime) ? 'production' : null;
 }
 
 export type StsPublishTarget = { origin: string; environment: PublishEnvironment };
@@ -38,6 +44,6 @@ export function stsPublishTarget(
   const environment = usagePublishEnvironment(runtime);
   if (environment === null) return null;
   const origin = USAGE_INGEST_STS_ORIGINS[environment];
-  if (usageIngestUrl !== `${origin}/usage`) return null;
+  if (usageIngestUrl !== USAGE_INGEST_STS_URLS[environment]) return null;
   return { origin, environment };
 }

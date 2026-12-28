@@ -1,5 +1,6 @@
 import type { PublicKeyCredentialRequestOptionsJSON } from '@simplewebauthn/browser';
 import { z } from 'zod';
+import { PASSKEY_STEP_UP_ERROR_CODES } from '@kilocode/web-shared/lib/auth/passkey-step-up-error-codes';
 
 /** The WebAuthn request options a passkey route mints, as `@simplewebauthn/browser` reads them. */
 const PasskeyRequestOptionsSchema = z.object({
@@ -73,7 +74,7 @@ export async function runStepUpCeremony(deps: StepUpCeremonyDeps): Promise<StepU
     if (name === 'NotAllowedError' || name === 'AbortError') {
       return { ok: false, code: 'CANCELLED' };
     }
-    return { ok: false, code: 'VERIFICATION_FAILED' };
+    return { ok: false, code: PASSKEY_STEP_UP_ERROR_CODES.verificationFailed };
   }
 
   return deps.submitAssertion(options.challengeId, assertion);

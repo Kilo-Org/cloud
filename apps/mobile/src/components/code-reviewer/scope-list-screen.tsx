@@ -14,6 +14,7 @@ import { PERSONAL_SCOPE } from '@/lib/hooks/use-code-reviewer';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
+import { encodeRouteSegment } from '@/lib/route-params';
 import { classifyListBody } from '@/lib/query/list-body-state';
 import { classifyReadFailureKind, readFailureKindVariant } from '@/lib/query/read-failure-variant';
 
@@ -28,7 +29,7 @@ export function ScopeListScreen() {
   const connectivity = useCommittedConnectivityStatus();
 
   const openScope = (scope: string) => {
-    pushOnce(`/(app)/code-reviewer/${scope}` as Href);
+    pushOnce(`/(app)/code-reviewer/${encodeRouteSegment(scope)}` as Href);
   };
 
   // A delivered list stays on screen, so a background refetch that fails over

@@ -6,6 +6,7 @@ import { View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { useTranslation } from 'react-i18next';
 
+import { AppLockStatusPublisher } from '@/components/app-lock-status-publisher';
 import { AppToaster } from '@/components/app-toaster';
 import { AppUnlockAnnouncements } from '@/components/app-unlock-screen';
 import { DeviceLanguageFollow } from '@/components/device-language-follow';
@@ -51,6 +52,7 @@ export function AppRootProviders({
                 <AppUnlockProvider
                   promptMessage={languageReady ? t('preferences.biometricUnlock') : null}
                 >
+                  <AppLockStatusPublisher />
                   {languageReady ? <AppUnlockAnnouncements /> : null}
                   <OrganizationProvider>
                     <ToolSummaryTranslationRuntimeBootstrap />

@@ -4,6 +4,10 @@ import { i18n } from '@/i18n';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 import { dateTimeFormat } from '@/lib/intl-cache';
 
+import {
+  childSessionCallbackCopyText,
+  parseChildSessionCallbackMessage,
+} from './child-session-callback';
 import { collectCopyableText, messageTextParts } from './collect-copyable-text';
 import { formatCost } from './context-usage-display';
 import { type MessageDeliveryStatement, selectMessageFailure } from './message-failure-state';
@@ -59,7 +63,12 @@ export function getMessageDetailsContent(
   // Copy message copies the message's own text only. The details sheet shows
   // the thinking block above an assistant reply as its own row; the clipboard
   // must start with the reply, so reasoning and tool parts are not collected.
-  const copyable = collectCopyableText({ parts: messageTextParts(message.parts) });
+  // A child-session callback row copies its result or failure copy rather than
+  // the generated wrapper and JSON.
+  const callback = parseChildSessionCallbackMessage(message);
+  const copyable = callback
+    ? (childSessionCallbackCopyText(callback) ?? '')
+    : collectCopyableText({ parts: messageTextParts(message.parts) });
   const failureCopyDetail =
     selectMessageFailure({ deliveryState, info: message.info })?.copyDetail ?? '';
   const copyableText = selectable.length > 0 ? selectable : null;

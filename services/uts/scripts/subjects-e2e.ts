@@ -24,14 +24,23 @@ import {
   FeedHeadPayloadSchema,
   KILO_GATEWAY_INFERENCE_SCOPE,
   RevocationListWireSchema,
+  UTS_ACCOUNT_IMPORT_PATH,
+  UTS_ACCOUNT_IMPORT_SCOPE,
+  UTS_AUTHORITY_PATH_PREFIX,
+  UTS_AUTHORITY_SCOPE,
   UTS_ENDPOINTS,
+  UTS_SUBJECT_OPERATIONS,
+  UTS_SUBJECT_OPERATIONS_PATH_PREFIX,
   httpsFeedSources,
   type RevocationListWire,
+  type SubjectOperation,
 } from '@kilocode/uts-contracts';
-import { SignJWT, calculateJwkThumbprint, decodeJwt, exportJWK, generateKeyPair } from 'jose';
+import { decodeJwt } from 'jose';
 import pg from 'pg';
 import { z } from 'zod';
+import { DEV_ACCOUNT_ID, DEV_FEED_STOP_PATH } from '../src/dev-paths';
 import { startFakeSts } from './fake-sts';
+import { dpopKey } from './dpop';
 import { localDatabaseUrl, lookupInferencePatId } from './e2e-store';
 
 const base = z.url().parse(process.env.UTS_E2E_BASE_URL);
@@ -40,7 +49,7 @@ const adminUrl = localDatabaseUrl('UTS_E2E_ADMIN_URL').toString();
 
 const issuer = UTS_ENDPOINTS.development.issuer;
 /** The account the development sign-in hand-off signs in; this run imports it first. */
-const ACCOUNT = 'dev:uts-local';
+const ACCOUNT = DEV_ACCOUNT_ID;
 const CLI_CALLBACK = 'http://127.0.0.1:4100/callback';
 const MOBILE_CALLBACK = 'com.kilocode.kiloapp:/oauth/callback';
 const sts = await startFakeSts(z.coerce.number().int().parse(process.env.UTS_E2E_STS_PORT));
@@ -74,20 +83,12 @@ async function internal(path: string, body: unknown, scope: string | null, workl
   return answer;
 }
 
-const SCOPES: Record<string, string> = {
-  revoke: 'uts:subjects.revoke',
-  unblock: 'uts:subjects.revoke',
-  'end-browser-sessions': 'uts:browser-sessions.end',
-  'end-device-sessions': 'uts:device-sessions.end',
-  'revoke-api-credentials': 'uts:api-credentials.revoke',
-};
-
 /**
  * The outbox: sends one operation and retries the same `operation_id` after `Retry-After` on a
  * 503 or a `retry_later`, as the web app's outbox does. Answers every answer it got.
  */
 async function outbox(
-  op: string,
+  op: SubjectOperation,
   subject: string,
   reason: string,
   options: { operationId?: string; sourceVersion?: number; retries?: number; actor?: string } = {}
@@ -102,7 +103,7 @@ async function outbox(
   };
   const answers: Answer[] = [];
   for (let attempt = 0; attempt <= (options.retries ?? 5); attempt += 1) {
-    const answer = await internal(`/internal/subjects/${op}`, body, SCOPES[op]);
+    const answer = await internal(subjectPath(op), body, UTS_SUBJECT_OPERATIONS[op].scope);
     answers.push(answer);
     const retry =
       answer.status === 503 ||
@@ -113,6 +114,8 @@ async function outbox(
   }
   return answers;
 }
+
+const subjectPath = (op: SubjectOperation) => `${UTS_SUBJECT_OPERATIONS_PATH_PREFIX}${op}`;
 
 const outcomeOf = (answer: Answer | undefined) =>
   z.object({ outcome: z.string() }).safeParse(answer?.body).data?.outcome ?? null;
@@ -141,17 +144,7 @@ async function feedUntil(found: (list: RevocationListWire) => boolean, limitS = 
 
 /** A first-party grant through the development sign-in: the CLI or the mobile app. */
 async function grant(client: 'kilo-cli' | 'kilo-mobile') {
-  const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
-  const jwk = await exportJWK(publicKey);
-  const proof = () =>
-    new SignJWT({
-      jti: randomUUID(),
-      htm: 'POST',
-      htu: `${issuer}/token`,
-      iat: Math.floor(Date.now() / 1000),
-    })
-      .setProtectedHeader({ alg: 'EdDSA', typ: 'dpop+jwt', jwk })
-      .sign(privateKey);
+  const key = await dpopKey({ issuer });
   const verifier = randomBytes(32).toString('base64url');
   const redirect = client === 'kilo-cli' ? CLI_CALLBACK : MOBILE_CALLBACK;
   const authorize = new URL('authorize', base);
@@ -163,7 +156,7 @@ async function grant(client: 'kilo-cli' | 'kilo-mobile') {
     code_challenge_method: 'S256',
     scope: client === 'kilo-cli' ? 'uts:pats.manage' : 'notifications:badges.read',
     state: 'subjects-e2e',
-    dpop_jkt: await calculateJwkThumbprint(jwk, 'sha256'),
+    dpop_jkt: key.jkt,
   })) {
     authorize.searchParams.set(name, value);
   }
@@ -178,7 +171,7 @@ async function grant(client: 'kilo-cli' | 'kilo-mobile') {
   const token = async (form: Record<string, string>) => {
     const response = await fetch(new URL('token', base), {
       method: 'POST',
-      headers: { DPoP: await proof() },
+      headers: { DPoP: await key.proof() },
       body: new URLSearchParams({ client_id: client, ...form }),
     });
     const body = z
@@ -225,6 +218,9 @@ async function createPat(accessToken: string) {
   return pat;
 }
 
+const importAccount = (id: string, sourceVersion: number) =>
+  internal(UTS_ACCOUNT_IMPORT_PATH, importBody(id, sourceVersion), UTS_ACCOUNT_IMPORT_SCOPE);
+
 function importBody(appUserId: string, sourceVersion: number) {
   return {
     app_user_id: appUserId,
@@ -258,8 +254,6 @@ function importBody(appUserId: string, sourceVersion: number) {
   };
 }
 
-const IMPORT = 'uts:accounts.import';
-
 async function main() {
   const admin = new pg.Client({ connectionString: adminUrl });
   await admin.connect();
@@ -269,8 +263,8 @@ async function main() {
   ).rows[0].id;
 
   // --- Import -------------------------------------------------------------------------------
-  const imported = await internal('/internal/accounts/import', importBody(ACCOUNT, 10), IMPORT);
-  const again = await internal('/internal/accounts/import', importBody(ACCOUNT, 10), IMPORT);
+  const imported = await importAccount(ACCOUNT, 10);
+  const again = await importAccount(ACCOUNT, 10);
   log(
     'import keeps the app user id',
     { first: imported.body, repeat: again.body },
@@ -280,8 +274,8 @@ async function main() {
 
   const blockedFirst = `oauth/e2e-${randomUUID()}`;
   const tombstone = await outbox('revoke', blockedFirst, 'access_block', { sourceVersion: 3 });
-  const stale = await internal('/internal/accounts/import', importBody(blockedFirst, 2), IMPORT);
-  const fresh = await internal('/internal/accounts/import', importBody(blockedFirst, 3), IMPORT);
+  const stale = await importAccount(blockedFirst, 2);
+  const fresh = await importAccount(blockedFirst, 3);
   const status = await admin.query<{ status: string; revoked: boolean }>(
     'SELECT status::text, revoked_before IS NOT NULL AS revoked FROM uts.accounts WHERE id = $1',
     [blockedFirst]
@@ -302,11 +296,7 @@ async function main() {
 
   const deletedFirst = `oauth/e2e-${randomUUID()}`;
   const deletion = await outbox('revoke', deletedFirst, 'account_deleted', { sourceVersion: 1 });
-  const afterDeletion = await internal(
-    '/internal/accounts/import',
-    importBody(deletedFirst, 50),
-    IMPORT
-  );
+  const afterDeletion = await importAccount(deletedFirst, 50);
   log(
     'deletion before import: the import is refused for good',
     {
@@ -324,20 +314,14 @@ async function main() {
     actor: 'admin:e2e',
     source_version: 1,
   };
-  const noToken = await internal('/internal/subjects/revoke', body, null);
-  const wrongScope = await internal('/internal/subjects/revoke', body, 'uts:browser-sessions.end');
-  const otherWorkload = await internal(
-    '/internal/subjects/revoke',
-    body,
-    'uts:subjects.revoke',
-    'o11y'
-  );
-  const badActor = await internal(
-    '/internal/subjects/revoke',
-    { ...body, actor: 'anyone' },
-    'uts:subjects.revoke'
-  );
-  const wrongReason = await internal('/internal/subjects/unblock', body, 'uts:subjects.revoke');
+  const revokePath = subjectPath('revoke');
+  const revokeScope = UTS_SUBJECT_OPERATIONS.revoke.scope;
+  const browserScope = UTS_SUBJECT_OPERATIONS['end-browser-sessions'].scope;
+  const noToken = await internal(revokePath, body, null);
+  const wrongScope = await internal(revokePath, body, browserScope);
+  const otherWorkload = await internal(revokePath, body, revokeScope, 'o11y');
+  const badActor = await internal(revokePath, { ...body, actor: 'anyone' }, revokeScope);
+  const wrongReason = await internal(subjectPath('unblock'), body, revokeScope);
   log(
     'refusals before any statement',
     {
@@ -498,7 +482,7 @@ async function main() {
   // A 503 while no feed object answers, then the same operation id once they do.
   const recoveryPat = await createPat(cli.accessToken);
   for (const feed of [0, 1]) {
-    await fetch(new URL('__dev/feed/stop', base), {
+    await fetch(new URL(DEV_FEED_STOP_PATH, base), {
       method: 'POST',
       body: JSON.stringify({ feed, seconds: 6 }),
     });
@@ -537,7 +521,7 @@ async function main() {
 
   // Authority sync: a stale primary email, which the account's import already superseded.
   const email = await internal(
-    '/internal/authority/email',
+    `${UTS_AUTHORITY_PATH_PREFIX}email`,
     {
       operation_id: randomUUID(),
       actor: 'system:e2e',
@@ -545,7 +529,7 @@ async function main() {
       subject: ACCOUNT,
       primary_email: 'stale@example.com',
     },
-    'uts:authority.sync'
+    UTS_AUTHORITY_SCOPE
   );
   log(
     'authority sync: a stale email',
@@ -560,7 +544,7 @@ async function main() {
   );
   const deleteRepeat = await outbox('revoke', ACCOUNT, 'account_deleted');
   const unblockDeleted = await outbox('unblock', ACCOUNT, 'access_unblock');
-  const reimport = await internal('/internal/accounts/import', importBody(ACCOUNT, 1000), IMPORT);
+  const reimport = await importAccount(ACCOUNT, 1000);
   const row = await admin.query('SELECT 1 FROM uts.accounts WHERE id = $1', [ACCOUNT]);
   log(
     'account_deleted: gone for good',

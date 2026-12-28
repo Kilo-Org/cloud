@@ -5,6 +5,7 @@ import {
   type ServiceSenderCredentialFailure,
 } from './service-credential-failure';
 import type { StsTokenFailure } from './sts-service-tokens';
+import { isLoopbackHostname } from './loopback-host';
 import {
   isLocalStsIssuer,
   stsEnvironmentOfRuntime,
@@ -84,8 +85,6 @@ export function serviceSenderCredentialError(
   });
 }
 
-const LOOPBACK_HOSTS: readonly string[] = ['localhost', '127.0.0.1', '[::1]'];
-
 /**
  * Whether an STS token of `environment` may go to `url`: a production token only over HTTPS, a
  * development token only to a loopback address, so neither leaves for a plaintext or remote host
@@ -96,7 +95,7 @@ function urlCarriesToken(url: string, environment: ServiceSenderStsEnvironment):
   const { protocol, hostname } = new URL(url);
   return environment === 'production'
     ? protocol === 'https:'
-    : (protocol === 'http:' || protocol === 'https:') && LOOPBACK_HOSTS.includes(hostname);
+    : (protocol === 'http:' || protocol === 'https:') && isLoopbackHostname(hostname);
 }
 
 /**

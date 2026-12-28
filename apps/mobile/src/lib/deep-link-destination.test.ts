@@ -8,7 +8,7 @@ import { readdirSync } from 'node:fs';
 // eslint-disable-next-line import/no-nodejs-modules -- vitest-only check, runs in node, never bundled into the app
 import { fileURLToPath } from 'node:url';
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   APP_ROUTE_ROOTS,
@@ -154,6 +154,38 @@ describe('shellRouteHref', () => {
     'not a url',
   ])('leaves %s where it was', path => {
     expect(shellRouteHref(path)).toBeNull();
+  });
+});
+
+describe('production builds', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  beforeEach(() => {
+    vi.stubGlobal('__DEV__', false);
+  });
+
+  it.each([
+    'kiloapp:///(app)/agent-chat/new?organizationId=org_1&autoSend=1',
+    'kiloapp:///(app)/agent-chat/ses_0123456789abcdefghijklmnop?organizationId=org_1',
+    'kiloapp://agent-chat/ses_0123456789abcdefghijklmnop?organizationId=org_1&autoSend=1',
+    'kiloapp:///(auth)/login',
+    'kiloapp:///force-update',
+    'kiloapp:///button-label-fixture',
+    'kiloapp:///security-agent-single-route-fixture',
+    'kiloapp://pr-review/Kilo-Org/cloud/6234',
+    'kiloapp://security-agent/personal',
+    '/(app)/agent-chat/new?mode=code',
+    '/force-update',
+  ])('refuses the internal route %s', path => {
+    expect(opensAppRoutePath(path)).toBe(false);
+    expect(shellRouteHref(path)).toBeNull();
+  });
+
+  it('keeps published universal-link destinations open', () => {
+    expect(opensDestination('/(app)/(tabs)/(0_home)')).toBe(true);
+    expect(opensDestination(`/(app)/agent-chat/${SESSION_ID}`)).toBe(true);
   });
 });
 

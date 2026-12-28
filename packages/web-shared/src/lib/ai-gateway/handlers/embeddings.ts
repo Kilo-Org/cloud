@@ -6,35 +6,45 @@ import {
   invalidRequestResponse,
   malformedJsonResponse,
   providerOptionsNotSupportedResponse,
+  requestTooLargeResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 import {
+  INFERENCE_BODY_LIMIT,
+  readRequestText,
+} from '@kilocode/web-shared/lib/ai-gateway/bounded-request-body';
+import {
   inferenceProvidersNotAllowedResponse,
+  inferenceRegionRefusedResponse,
   modelDoesNotExistResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
-import { makeErrorReadable } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-rewrite';
 import { countAndStoreEmbeddingUsage } from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
 import {
   getEffectiveProviderPrivacy,
   providerPreferencesSchema,
 } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
-import { emitApiMetricsForResponse } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
-import { archivedResponseIds } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
-import {
-  responseUsageContext,
-  rewriteBilledResponse_UsageEndpoint,
-} from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.usageEndpoints';
 import {
   buildUpstreamBody,
   type EmbeddingProxyRequest,
   validateEmbeddingDimensions,
+  validateEmbeddingInput,
 } from '@kilocode/web-shared/lib/ai-gateway/embeddings/embedding-request';
+import { isWellFormedModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import { mapModelIdToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { getNonChatGatewayOptions } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import { UPSTREAM_DURATION_BUDGET_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 import {
+  accountAndRewriteUsageResponse,
   handleUsageEndpointRequest,
   type UsageEndpoint,
 } from '@kilocode/web-shared/lib/ai-gateway/handlers/usage-endpoint-pipeline';
+
+function invalidParameterResponse(param: string, message: string): NextResponseType {
+  return NextResponse.json(
+    { error: { message, type: 'invalid_request_error', param, code: null } },
+    { status: 400 }
+  );
+}
 
 const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
   apiKind: 'embeddings',
@@ -46,21 +56,37 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
 
   // The body is parsed before auth: whether the model is free decides anonymous access.
   async parse(request) {
-    const requestBodyText = await request.text();
+    const read = await readRequestText(request, INFERENCE_BODY_LIMIT);
+    if (!read.ok) {
+      return {
+        kind: 'rejected',
+        response:
+          read.reason === 'too_large' ? requestTooLargeResponse() : invalidRequestResponse(),
+      };
+    }
+    const requestBodyText = read.value;
     debugSaveProxyRequest(requestBodyText);
-    let body: EmbeddingProxyRequest;
+    let parsed: unknown;
     try {
-      body = JSON.parse(requestBodyText) as EmbeddingProxyRequest;
+      parsed = JSON.parse(requestBodyText);
     } catch (e) {
       return { kind: 'rejected', response: malformedJsonResponse(e) };
     }
+    if (!isRecord(parsed)) {
+      return { kind: 'rejected', response: invalidRequestResponse() };
+    }
+    const body = parsed as EmbeddingProxyRequest;
 
-    if (typeof body.model !== 'string' || body.model.trim().length === 0) {
+    if (typeof body.model !== 'string' || !isWellFormedModelId(body.model.trim())) {
       return { kind: 'rejected', response: modelDoesNotExistResponse() };
     }
 
     if (body.input == null) {
       return { kind: 'rejected', response: invalidRequestResponse() };
+    }
+    const inputError = validateEmbeddingInput(body.input);
+    if (inputError) {
+      return { kind: 'rejected', response: invalidParameterResponse('input', inputError) };
     }
 
     if (body.providerOptions !== undefined) {
@@ -100,18 +126,7 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
 
   validate(body, requestedModelLowerCased) {
     const dimensionError = validateEmbeddingDimensions(body, requestedModelLowerCased);
-    if (!dimensionError) return null;
-    return NextResponse.json(
-      {
-        error: {
-          message: dimensionError,
-          type: 'invalid_request_error',
-          param: 'dimensions',
-          code: null,
-        },
-      },
-      { status: 400 }
-    );
+    return dimensionError ? invalidParameterResponse('dimensions', dimensionError) : null;
   },
 
   async buildUpstreamBody(input) {
@@ -146,7 +161,11 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
         ...effectivePrivacy,
       },
       dataRegion,
+      modelType: 'embedding',
     });
+    if (gatewayOptions.kind === 'inference-region-refused') {
+      return { rejection: inferenceRegionRefusedResponse(gatewayOptions.region) };
+    }
     if (gatewayOptions.kind === 'no-eligible-provider') {
       return { rejection: inferenceProvidersNotAllowedResponse(gatewayOptions.providers) };
     }
@@ -154,49 +173,11 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
     return { body: upstreamBody, inferenceRegion: dataRegion };
   },
 
-  accountAndRespond: async upstream => {
-    const { response, usageContext, provider, userByok } = upstream;
-    // makeErrorReadable reads a clone, which must be taken before the accounting reads the body.
-    const errorResponse = response.status >= 400 ? response.clone() : null;
-    const accounting = countAndStoreEmbeddingUsage(
-      response,
-      usageContext,
-      upstream.requestSpan,
-      provider
-    );
-    const responseIds = archivedResponseIds(
-      upstream.usageId,
-      upstream.vercelRequestId,
-      accounting.statsPromise.then(stats => stats?.messageId)
-    );
-    emitApiMetricsForResponse(
-      upstream.metricsParams,
-      accounting.statsPromise,
-      upstream.requestStartedAt
-    );
-
-    if (errorResponse) {
-      const readableError = await makeErrorReadable({
-        provider: provider.type,
-        requestedModel: upstream.requestedModelLowerCased,
-        request: null,
-        response: errorResponse,
-        userByokProviderIds: userByok?.map(byok => byok.providerId) ?? null,
-        responseIds,
-      });
-      if (readableError) return readableError;
-    }
-
-    // The accounting reads the body once; the response reports the cost the ledger row bills.
-    return await rewriteBilledResponse_UsageEndpoint({
-      response,
-      body: accounting.bodyPromise,
-      billed: accounting.pricedStatsPromise,
-      usageContext: responseUsageContext(usageContext),
-      responseIds,
-      vercelRequestId: upstream.vercelRequestId,
-    });
-  },
+  accountAndRespond: upstream =>
+    accountAndRewriteUsageResponse(upstream, {
+      mode: 'single-read',
+      countAndStoreUsage: countAndStoreEmbeddingUsage,
+    }),
 };
 
 export async function handleEmbeddingsRequest(

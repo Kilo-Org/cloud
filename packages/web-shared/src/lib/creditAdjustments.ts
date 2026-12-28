@@ -8,7 +8,10 @@ import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   computeCreditLotAllocations,
   computeExpiration,
+  creditOwnerCondition,
+  CREDIT_EXPIRATION_CLOSURE_CATEGORIES,
   earliestUnexpiredExpiry,
+  nextExpirationPointerCondition,
   ORGANIZATION_CREDIT_ACTOR,
   reconcileCreditExpirationsInTransaction,
   type CreditExpirationOwnerState,
@@ -16,8 +19,9 @@ import {
   type ExpiringTransaction,
 } from '@kilocode/db/credit-expiration';
 import {
+  creditOwnerKey as ownerKey,
   outstandingRefundDebts,
-  recordRefundDebtRepayment,
+  outstandingRefundDebtsForOwners,
   refundDebtAllocationCategory,
 } from '@kilocode/db/credit-refund-repayments';
 import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, notExists, sql } from 'drizzle-orm';
@@ -29,21 +33,6 @@ type AdjustmentResult = {
   creditTransactionId: string;
   amountMicrodollars: number;
 };
-
-function ownerFilter(owner: CreditOwner) {
-  return owner.type === 'organization'
-    ? eq(credit_transactions.organization_id, owner.id)
-    : and(
-        eq(credit_transactions.kilo_user_id, owner.id),
-        isNull(credit_transactions.organization_id)
-      );
-}
-
-const EXPIRATION_CLOSURE_CATEGORIES = [
-  'credits_expired',
-  'orb_credit_expired',
-  'orb_credit_voided',
-] as const;
 
 const expirationLotColumns = {
   id: credit_transactions.id,
@@ -57,11 +46,6 @@ const expirationLotColumns = {
   description: credit_transactions.description,
   is_free: credit_transactions.is_free,
 };
-
-function ownerKey(owner: CreditOwner) {
-  const id = owner.type === 'organization' ? owner.id.toLowerCase() : owner.id;
-  return `${owner.type}:${id}`;
-}
 
 export async function lockCreditOwners(
   tx: DrizzleTransaction,
@@ -129,7 +113,7 @@ export async function lockCreditOwners(
       .where(
         and(
           eq(closureAlias.original_transaction_id, credit_transactions.id),
-          inArray(closureAlias.credit_category, [...EXPIRATION_CLOSURE_CATEGORIES])
+          inArray(closureAlias.credit_category, [...CREDIT_EXPIRATION_CLOSURE_CATEGORIES])
         )
       )
   );
@@ -363,7 +347,7 @@ async function normalizeCreditLots(tx: DrizzleTransaction, owner: CreditOwner, s
     .from(credit_transactions)
     .where(
       and(
-        ownerFilter(owner),
+        creditOwnerCondition(owner),
         gt(credit_transactions.amount_microdollars, 0),
         sql`${credit_transactions.paid_credit_policy} IS DISTINCT FROM 'settlement'`,
         notExists(
@@ -373,11 +357,7 @@ async function normalizeCreditLots(tx: DrizzleTransaction, owner: CreditOwner, s
             .where(
               and(
                 eq(closures.original_transaction_id, credit_transactions.id),
-                inArray(closures.credit_category, [
-                  'credits_expired',
-                  'orb_credit_expired',
-                  'orb_credit_voided',
-                ])
+                inArray(closures.credit_category, [...CREDIT_EXPIRATION_CLOSURE_CATEGORIES])
               )
             )
         )
@@ -436,25 +416,11 @@ async function moveBalance(tx: DrizzleTransaction, owner: CreditOwner, amount: n
   }
 }
 
-async function refreshExpirationPointer(tx: DrizzleTransaction, owner: CreditOwner) {
-  const closures = alias(credit_transactions, 'adjustment_pointer_closures');
+export async function refreshExpirationPointer(tx: DrizzleTransaction, owner: CreditOwner) {
   const [next] = await tx
     .select({ expiry_date: credit_transactions.expiry_date })
     .from(credit_transactions)
-    .where(
-      and(
-        ownerFilter(owner),
-        gt(credit_transactions.amount_microdollars, 0),
-        sql`${credit_transactions.amount_microdollars} > ${credit_transactions.retired_microdollars} + ${credit_transactions.consumed_microdollars}`,
-        sql`${credit_transactions.expiry_date} IS NOT NULL`,
-        notExists(
-          tx
-            .select({ id: closures.id })
-            .from(closures)
-            .where(eq(closures.original_transaction_id, credit_transactions.id))
-        )
-      )
-    )
+    .where(nextExpirationPointerCondition(tx, creditOwnerCondition(owner)))
     .orderBy(asc(credit_transactions.expiry_date), asc(credit_transactions.id))
     .limit(1);
   if (owner.type === 'user') {
@@ -487,9 +453,39 @@ async function existingAdjustment(tx: DrizzleTransaction, owner: CreditOwner, ca
   const [existing] = await tx
     .select()
     .from(credit_transactions)
-    .where(and(ownerFilter(owner), eq(credit_transactions.credit_category, category)))
+    .where(and(creditOwnerCondition(owner), eq(credit_transactions.credit_category, category)))
     .limit(1);
   return existing;
+}
+
+const CREDIT_TRANSACTION_INSERT_CHUNK_SIZE = 1000;
+
+async function insertCreditTransactions(
+  tx: DrizzleTransaction,
+  rows: (typeof credit_transactions.$inferInsert)[]
+) {
+  for (let offset = 0; offset < rows.length; offset += CREDIT_TRANSACTION_INSERT_CHUNK_SIZE) {
+    await tx
+      .insert(credit_transactions)
+      .values(rows.slice(offset, offset + CREDIT_TRANSACTION_INSERT_CHUNK_SIZE));
+  }
+}
+
+async function updateRetiredMicrodollars(
+  tx: DrizzleTransaction,
+  retiredTotals: ReadonlyMap<string, number>
+) {
+  if (retiredTotals.size === 0) return;
+  const updates = [...retiredTotals].map(([id, retired]) => ({ id, retired }));
+  await tx.execute(sql`
+    UPDATE ${credit_transactions} AS credit_transaction
+    SET retired_microdollars = update_values.retired
+    FROM jsonb_to_recordset(${JSON.stringify(updates)}::jsonb) AS update_values(
+      id uuid,
+      retired bigint
+    )
+    WHERE credit_transaction.id = update_values.id
+  `);
 }
 
 export async function refundCreditTransaction(
@@ -513,7 +509,12 @@ export async function refundCreditTransaction(
   const [source] = await tx
     .select()
     .from(credit_transactions)
-    .where(and(ownerFilter(params.owner), eq(credit_transactions.id, params.sourceTransactionId)))
+    .where(
+      and(
+        creditOwnerCondition(params.owner),
+        eq(credit_transactions.id, params.sourceTransactionId)
+      )
+    )
     .limit(1);
   if (!source || source.amount_microdollars <= 0)
     throw new Error('Credit source transaction not found');
@@ -523,11 +524,7 @@ export async function refundCreditTransaction(
     .where(
       and(
         eq(credit_transactions.original_transaction_id, source.id),
-        inArray(credit_transactions.credit_category, [
-          'credits_expired',
-          'orb_credit_expired',
-          'orb_credit_voided',
-        ])
+        inArray(credit_transactions.credit_category, [...CREDIT_EXPIRATION_CLOSURE_CATEGORIES])
       )
     )
     .limit(1);
@@ -540,7 +537,7 @@ export async function refundCreditTransaction(
     .from(credit_transactions)
     .where(
       and(
-        ownerFilter(params.owner),
+        creditOwnerCondition(params.owner),
         eq(credit_transactions.source_transaction_id, source.id),
         lt(credit_transactions.refund_principal_microdollars, 0)
       )
@@ -556,7 +553,7 @@ export async function refundCreditTransaction(
           .from(credit_transactions)
           .where(
             and(
-              ownerFilter(params.owner),
+              creditOwnerCondition(params.owner),
               inArray(
                 credit_transactions.source_transaction_id,
                 priorRefunds.map(refund => refund.id)
@@ -611,12 +608,11 @@ export async function refundCreditTransaction(
     created_at: now.toISOString(),
     original_baseline_microdollars_used: state.microdollars_used,
   });
+  const retiredUpdates = new Map<string, number>();
   if (retirement > 0) {
-    await tx
-      .update(credit_transactions)
-      .set({ retired_microdollars: source.retired_microdollars + retirement })
-      .where(eq(credit_transactions.id, source.id));
+    retiredUpdates.set(source.id, source.retired_microdollars + retirement);
   }
+  const repaymentRows: (typeof credit_transactions.$inferInsert)[] = [];
   let fundedSpent = Math.min(
     amount - retirement,
     Math.max(0, state.total_microdollars_acquired - state.microdollars_used - retirement)
@@ -626,13 +622,8 @@ export async function refundCreditTransaction(
     const retired = Math.min(fundedSpent, allocation.remaining_microdollars);
     if (retired <= 0) continue;
     const repaymentSource = allocation.transaction;
-    await tx
-      .update(credit_transactions)
-      .set({
-        retired_microdollars: repaymentSource.retired_microdollars + retired,
-      })
-      .where(eq(credit_transactions.id, repaymentSource.id));
-    await tx.insert(credit_transactions).values({
+    retiredUpdates.set(repaymentSource.id, repaymentSource.retired_microdollars + retired);
+    repaymentRows.push({
       kilo_user_id: source.kilo_user_id,
       organization_id: source.organization_id,
       source_transaction_id: repaymentSource.id,
@@ -648,12 +639,15 @@ export async function refundCreditTransaction(
     fundedSpent -= retired;
   }
   if (fundedSpent > 0) {
-    await tx.insert(credit_transactions).values({
+    repaymentRows.push({
       kilo_user_id: source.kilo_user_id,
       organization_id: source.organization_id,
+      source_transaction_id: null,
+      paid_credit_policy: 'legacy',
+      credit_source: null,
+      expiry_date: null,
       amount_microdollars: 0,
       retired_microdollars: fundedSpent,
-      paid_credit_policy: 'legacy',
       is_free: true,
       credit_category: refundDebtAllocationCategory(id),
       description: 'Refund spent principal absorbed by legacy balance',
@@ -661,6 +655,8 @@ export async function refundCreditTransaction(
       original_baseline_microdollars_used: state.microdollars_used,
     });
   }
+  await updateRetiredMicrodollars(tx, retiredUpdates);
+  await insertCreditTransactions(tx, repaymentRows);
   await moveBalance(tx, params.owner, -amount);
   await refreshExpirationPointer(tx, params.owner);
   return { wasInserted: true, creditTransactionId: id, amountMicrodollars: amount };
@@ -698,6 +694,8 @@ async function absorbRemainingDebt(
   let debt = params.debtMicrodollars;
   if (debt <= 0 || params.restored.length === 0) return;
   const refundDebts = await outstandingRefundDebts(tx, params.owner);
+  const consumedUpdates = new Map<string, number>();
+  const absorptionRows: (typeof credit_transactions.$inferInsert)[] = [];
   let unrelatedDebt = Math.max(
     0,
     debt - refundDebts.reduce((sum, refundDebt) => sum + refundDebt.amount, 0)
@@ -716,12 +714,7 @@ async function absorbRemainingDebt(
     if (absorbed <= 0) break;
     debt -= absorbed;
     if (lot.lotId) {
-      await tx
-        .update(credit_transactions)
-        .set({
-          consumed_microdollars: sql`${credit_transactions.consumed_microdollars} + ${absorbed}`,
-        })
-        .where(eq(credit_transactions.id, lot.lotId));
+      consumedUpdates.set(lot.lotId, (consumedUpdates.get(lot.lotId) ?? 0) + absorbed);
     }
     const coversUnrelated = Math.min(absorbed, unrelatedDebt);
     unrelatedDebt -= coversUnrelated;
@@ -729,7 +722,7 @@ async function absorbRemainingDebt(
     for (const refundDebt of refundDebts) {
       const share = Math.min(attributable, refundDebt.amount);
       if (share <= 0) continue;
-      await tx.insert(credit_transactions).values({
+      absorptionRows.push({
         kilo_user_id: params.holder.kilo_user_id,
         organization_id: params.holder.organization_id,
         source_transaction_id: lot.lotId,
@@ -746,6 +739,19 @@ async function absorbRemainingDebt(
       attributable -= share;
     }
   }
+  if (consumedUpdates.size > 0) {
+    const updates = [...consumedUpdates].map(([id, consumed]) => ({ id, consumed }));
+    await tx.execute(sql`
+      UPDATE ${credit_transactions} AS credit_transaction
+      SET consumed_microdollars = credit_transaction.consumed_microdollars + update_values.consumed
+      FROM jsonb_to_recordset(${JSON.stringify(updates)}::jsonb) AS update_values(
+        id uuid,
+        consumed bigint
+      )
+      WHERE credit_transaction.id = update_values.id
+    `);
+  }
+  await insertCreditTransactions(tx, absorptionRows);
 }
 
 export async function restoreCreditRefund(
@@ -771,7 +777,7 @@ export async function restoreCreditRefund(
     .from(credit_transactions)
     .where(
       and(
-        ownerFilter(params.owner),
+        creditOwnerCondition(params.owner),
         inArray(credit_transactions.id, [params.sourceTransactionId, params.refundTransactionId])
       )
     );
@@ -784,7 +790,7 @@ export async function restoreCreditRefund(
     .from(credit_transactions)
     .where(
       and(
-        ownerFilter(params.owner),
+        creditOwnerCondition(params.owner),
         eq(credit_transactions.credit_category, refundDebtAllocationCategory(refund.id))
       )
     )
@@ -812,32 +818,41 @@ export async function restoreCreditRefund(
     : debtRestored + (expired ? 0 : refund.retired_microdollars);
   let legacyRestored = 0;
   const restored: RestoredExposure[] = [];
+  const lotUpdates = new Map<string, { retired: number; consumed: number }>();
+  const restorationRows: (typeof credit_transactions.$inferInsert)[] = [];
   if (!expired && refund.retired_microdollars > 0) {
-    await tx
-      .update(credit_transactions)
-      .set({
-        retired_microdollars: Math.max(
-          0,
-          source.retired_microdollars - refund.retired_microdollars
-        ),
-        expiration_baseline_microdollars_used: baseline,
-      })
-      .where(eq(credit_transactions.id, source.id));
+    lotUpdates.set(source.id, {
+      retired: Math.max(0, source.retired_microdollars - refund.retired_microdollars),
+      consumed: source.consumed_microdollars,
+    });
     restored.push({
       lotId: source.id,
       exposure: refund.retired_microdollars,
       provenance: provenance(source),
     });
   }
-  for (const allocation of allocations) {
-    const principal = allocation.retired_microdollars + allocation.consumed_microdollars;
-    const [repaymentSource] = allocation.source_transaction_id
-      ? await tx
+  const repaymentSourceIds = [
+    ...new Set(
+      allocations
+        .map(allocation => allocation.source_transaction_id)
+        .filter((id): id is string => id !== null)
+    ),
+  ];
+  const repaymentSources =
+    repaymentSourceIds.length === 0
+      ? []
+      : await tx
           .select()
           .from(credit_transactions)
-          .where(eq(credit_transactions.id, allocation.source_transaction_id))
-          .limit(1)
-      : [];
+          .where(inArray(credit_transactions.id, repaymentSourceIds));
+  const repaymentSourcesById = new Map(
+    repaymentSources.map(repaymentSource => [repaymentSource.id, repaymentSource])
+  );
+  for (const allocation of allocations) {
+    const principal = allocation.retired_microdollars + allocation.consumed_microdollars;
+    const repaymentSource = allocation.source_transaction_id
+      ? repaymentSourcesById.get(allocation.source_transaction_id)
+      : undefined;
     const repaymentExpired =
       repaymentSource?.expiry_date !== null &&
       repaymentSource?.expiry_date !== undefined &&
@@ -845,20 +860,13 @@ export async function restoreCreditRefund(
     if (repaymentExpired) continue;
     const restorationId = crypto.randomUUID();
     if (repaymentSource) {
-      await tx
-        .update(credit_transactions)
-        .set({
-          retired_microdollars: Math.max(
-            0,
-            repaymentSource.retired_microdollars - allocation.retired_microdollars
-          ),
-          consumed_microdollars: Math.max(
-            0,
-            repaymentSource.consumed_microdollars - allocation.consumed_microdollars
-          ),
-          expiration_baseline_microdollars_used: baseline,
-        })
-        .where(eq(credit_transactions.id, repaymentSource.id));
+      const current = lotUpdates.get(repaymentSource.id) ?? {
+        retired: repaymentSource.retired_microdollars,
+        consumed: repaymentSource.consumed_microdollars,
+      };
+      current.retired = Math.max(0, current.retired - allocation.retired_microdollars);
+      current.consumed = Math.max(0, current.consumed - allocation.consumed_microdollars);
+      lotUpdates.set(repaymentSource.id, current);
       restored.push({
         lotId: repaymentSource.id,
         exposure: principal,
@@ -868,14 +876,12 @@ export async function restoreCreditRefund(
       legacyRestored += principal;
       restored.push({ lotId: restorationId, exposure: principal, provenance: LEGACY_PROVENANCE });
     }
-    await tx.insert(credit_transactions).values({
+    restorationRows.push({
       id: restorationId,
       kilo_user_id: source.kilo_user_id,
       organization_id: source.organization_id,
       source_transaction_id: allocation.id,
-      ...(repaymentSource
-        ? provenance(repaymentSource)
-        : { paid_credit_policy: 'legacy', expiry_date: null }),
+      ...(repaymentSource ? provenance(repaymentSource) : LEGACY_PROVENANCE),
       amount_microdollars: repaymentSource ? 0 : principal,
       retired_microdollars: repaymentSource ? allocation.retired_microdollars : 0,
       consumed_microdollars: repaymentSource ? allocation.consumed_microdollars : 0,
@@ -888,6 +894,28 @@ export async function restoreCreditRefund(
     });
     amount += principal;
   }
+  if (lotUpdates.size > 0) {
+    const updates = [...lotUpdates].map(([id, update]) => ({
+      id,
+      retired: update.retired,
+      consumed: update.consumed,
+      baseline,
+    }));
+    await tx.execute(sql`
+      UPDATE ${credit_transactions} AS credit_transaction
+      SET retired_microdollars = update_values.retired,
+          consumed_microdollars = update_values.consumed,
+          expiration_baseline_microdollars_used = update_values.baseline
+      FROM jsonb_to_recordset(${JSON.stringify(updates)}::jsonb) AS update_values(
+        id uuid,
+        retired bigint,
+        consumed bigint,
+        baseline bigint
+      )
+      WHERE credit_transaction.id = update_values.id
+    `);
+  }
+  await insertCreditTransactions(tx, restorationRows);
   const id = crypto.randomUUID();
   await tx.insert(credit_transactions).values({
     id,
@@ -955,18 +983,15 @@ export async function retireCreditBalance(
     balance,
     Math.max(0, state.total_microdollars_acquired - state.microdollars_used)
   );
+  const retiredUpdates = new Map<string, number>();
+  const retirementRows: (typeof credit_transactions.$inferInsert)[] = [];
   let remaining = balance;
   for (const allocation of allocations) {
     const amount = Math.min(remaining, retirementRemaining, allocation.remaining_microdollars);
     if (amount <= 0) continue;
     const source = allocation.transaction;
-    await tx
-      .update(credit_transactions)
-      .set({
-        retired_microdollars: (source.retired_microdollars ?? 0) + amount,
-      })
-      .where(eq(credit_transactions.id, source.id));
-    await tx.insert(credit_transactions).values({
+    retiredUpdates.set(source.id, (source.retired_microdollars ?? 0) + amount);
+    retirementRows.push({
       kilo_user_id: params.actorId,
       organization_id: params.owner.type === 'organization' ? params.owner.id : null,
       ...(params.owner.type === 'user' ? { kilo_user_id: params.owner.id } : {}),
@@ -984,18 +1009,24 @@ export async function retireCreditBalance(
     retirementRemaining -= amount;
   }
   if (remaining > 0) {
-    await tx.insert(credit_transactions).values({
+    retirementRows.push({
       kilo_user_id: params.owner.type === 'user' ? params.owner.id : params.actorId,
       organization_id: params.owner.type === 'organization' ? params.owner.id : null,
       created_by_kilo_user_id: params.actorId,
+      source_transaction_id: null,
       paid_credit_policy: 'legacy',
+      credit_source: null,
+      expiry_date: null,
       amount_microdollars: -remaining,
+      retired_microdollars: 0,
       is_free: true,
       credit_category: params.creditCategory,
       description: params.description,
       original_baseline_microdollars_used: state.microdollars_used,
     });
   }
+  await updateRetiredMicrodollars(tx, retiredUpdates);
+  await insertCreditTransactions(tx, retirementRows);
   await moveBalance(tx, params.owner, -balance);
   await refreshExpirationPointer(tx, params.owner);
   return balance;
@@ -1024,6 +1055,7 @@ export async function transferCreditLotsBatch(
     actorId: string;
     transfers: CreditLotTransfer[];
     now?: Date;
+    lockedOwnerStates?: ReadonlyMap<string, OwnerState>;
   }
 ): Promise<void> {
   if (params.transfers.length === 0) return;
@@ -1032,7 +1064,11 @@ export async function transferCreditLotsBatch(
       throw new Error('Cannot transfer credits to the same owner');
   }
   const owners = [params.from, ...params.transfers.map(transfer => transfer.to)];
-  const states = await lockCreditOwners(tx, owners, params.now ?? new Date());
+  const lockedOwnerStates = params.lockedOwnerStates;
+  const states =
+    lockedOwnerStates && owners.every(owner => lockedOwnerStates.has(ownerKey(owner)))
+      ? lockedOwnerStates
+      : await lockCreditOwners(tx, owners, params.now ?? new Date());
   const from = states.get(ownerKey(params.from));
   if (!from) throw new Error('Credit owner not found');
 
@@ -1065,16 +1101,16 @@ export async function transferCreditLotsBatch(
     });
   }
 
+  const outstandingDebtsByOwner = await outstandingRefundDebtsForOwners(
+    tx,
+    [...recipients.values()]
+      .filter(recipient => recipient.used > recipient.acquired)
+      .map(recipient => recipient.owner)
+  );
   const allocations = await normalizeCreditLots(tx, params.from, from);
   const retiredTotals = new Map<string, number>();
   const transactionRows: (typeof credit_transactions.$inferInsert)[] = [];
-  const repaymentCalls: {
-    owner: CreditOwner;
-    transactionId: string;
-    priorAcquired: number;
-    priorUsed: number;
-    amountMicrodollars: number;
-  }[] = [];
+  const repaymentRows: (typeof credit_transactions.$inferInsert)[] = [];
 
   const insertPair = (
     transfer: CreditLotTransfer,
@@ -1116,13 +1152,35 @@ export async function transferCreditLotsBatch(
       expiration_baseline_microdollars_used: Math.min(recipient.used, recipient.acquired),
     });
     if (recipient.used > recipient.acquired) {
-      repaymentCalls.push({
-        owner: transfer.to,
-        transactionId: incomingId,
-        priorAcquired: recipient.acquired,
-        priorUsed: recipient.used,
-        amountMicrodollars: moved,
-      });
+      const debts = outstandingDebtsByOwner.get(ownerKey(recipient.owner));
+      if (debts && debts.length > 0) {
+        let repayment = Math.min(moved, Math.max(0, recipient.used - recipient.acquired));
+        const debtTotal = debts.reduce((sum, debt) => sum + debt.amount, 0);
+        const unrelatedDebt = Math.max(0, recipient.used - recipient.acquired - debtTotal);
+        repayment = Math.max(0, repayment - unrelatedDebt);
+        if (repayment > 0) {
+          for (const debt of debts) {
+            const amount = Math.min(repayment, debt.amount);
+            if (amount <= 0) continue;
+            repaymentRows.push({
+              kilo_user_id: transfer.to.type === 'user' ? transfer.to.id : params.actorId,
+              organization_id: transfer.to.type === 'organization' ? transfer.to.id : null,
+              source_transaction_id: incomingId,
+              amount_microdollars: 0,
+              consumed_microdollars: amount,
+              is_free: true,
+              credit_category: refundDebtAllocationCategory(debt.refund.id),
+              description: 'Refund debt absorbed by credit grant',
+              paid_credit_policy: metadata.paid_credit_policy,
+              credit_source: metadata.credit_source,
+              expiry_date: metadata.expiry_date,
+              original_baseline_microdollars_used: recipient.used,
+            });
+            debt.amount -= amount;
+            repayment -= amount;
+          }
+        }
+      }
     }
     recipient.acquired += moved;
     recipient.delta += moved;
@@ -1154,24 +1212,9 @@ export async function transferCreditLotsBatch(
     if (remaining > 0) insertPair(transfer, recipient, remaining);
   }
 
-  if (retiredTotals.size > 0) {
-    const updates = [...retiredTotals].map(([id, retired]) => ({ id, retired }));
-    await tx.execute(sql`
-      UPDATE ${credit_transactions} AS credit_transaction
-      SET retired_microdollars = update_values.retired
-      FROM jsonb_to_recordset(${JSON.stringify(updates)}::jsonb) AS update_values(
-        id uuid,
-        retired bigint
-      )
-      WHERE credit_transaction.id = update_values.id
-    `);
-  }
-  for (let offset = 0; offset < transactionRows.length; offset += 1000) {
-    await tx.insert(credit_transactions).values(transactionRows.slice(offset, offset + 1000));
-  }
-  for (const call of repaymentCalls) {
-    await recordRefundDebtRepayment(tx, call);
-  }
+  await updateRetiredMicrodollars(tx, retiredTotals);
+  await insertCreditTransactions(tx, transactionRows);
+  await insertCreditTransactions(tx, repaymentRows);
 
   const deltas = new Map<string, { owner: CreditOwner; delta: number }>();
   deltas.set(ownerKey(params.from), { owner: params.from, delta: -total });
@@ -1257,19 +1300,6 @@ async function refreshExpirationPointers(tx: DrizzleTransaction, owners: CreditO
     .filter(owner => owner.type === 'organization')
     .map(owner => owner.id.toLowerCase());
   const userIds = uniqueOwners.filter(owner => owner.type === 'user').map(owner => owner.id);
-  const closures = alias(credit_transactions, 'adjustment_pointer_closures');
-  const openPointerLot = notExists(
-    tx
-      .select({ id: closures.id })
-      .from(closures)
-      .where(eq(closures.original_transaction_id, credit_transactions.id))
-  );
-  const pointerConditions = and(
-    gt(credit_transactions.amount_microdollars, 0),
-    sql`${credit_transactions.amount_microdollars} > ${credit_transactions.retired_microdollars} + ${credit_transactions.consumed_microdollars}`,
-    isNotNull(credit_transactions.expiry_date),
-    openPointerLot
-  );
   const nextOrganizations = new Map<string, string | null>();
   if (organizationIds.length > 0) {
     const rows = await tx
@@ -1278,7 +1308,12 @@ async function refreshExpirationPointers(tx: DrizzleTransaction, owners: CreditO
         next: sql<Date | string | null>`min(${credit_transactions.expiry_date})`,
       })
       .from(credit_transactions)
-      .where(and(inArray(credit_transactions.organization_id, organizationIds), pointerConditions))
+      .where(
+        nextExpirationPointerCondition(
+          tx,
+          inArray(credit_transactions.organization_id, organizationIds)
+        )
+      )
       .groupBy(credit_transactions.organization_id);
     for (const row of rows) {
       if (!row.id) continue;
@@ -1311,10 +1346,12 @@ async function refreshExpirationPointers(tx: DrizzleTransaction, owners: CreditO
       })
       .from(credit_transactions)
       .where(
-        and(
-          inArray(credit_transactions.kilo_user_id, userIds),
-          isNull(credit_transactions.organization_id),
-          pointerConditions
+        nextExpirationPointerCondition(
+          tx,
+          and(
+            inArray(credit_transactions.kilo_user_id, userIds),
+            isNull(credit_transactions.organization_id)
+          )
         )
       )
       .groupBy(credit_transactions.kilo_user_id);

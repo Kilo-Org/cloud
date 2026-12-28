@@ -1,8 +1,14 @@
 import { STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION } from '@kilocode/sts-contracts';
+import { BotRuntimeSessionIdSchema } from '@kilocode/uts-contracts';
 import { WEB_PRODUCTION_ORIGINS } from '@kilocode/worker-utils/web-internal-credential';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from './types.js';
-import { authorizeBotSession, type BotGrantBinding } from './bot-work-grant.js';
+import {
+  BOT_SESSION_ID,
+  authorizeBotSession,
+  botReservationSchema,
+  type BotGrantBinding,
+} from './bot-work-grant.js';
 
 const readStsToken = vi.hoisted(() => vi.fn());
 vi.mock(import('@kilocode/worker-utils/sts-sender'), async importOriginal => ({
@@ -18,7 +24,7 @@ const source = {
   requestId: '22222222-2222-4222-8222-222222222222',
   target: 'user/user-id/trigger-id',
 } as BotGrantBinding;
-const sessionId = 'workspace_33333333-3333-4333-8333-333333333333';
+const sessionId = 'workspace_33333333-3333-4333-8333-33333333333a';
 const dispatch = { source, cloudAgentSessionId: sessionId, phase: 'prepare' };
 
 function envWith(sts: unknown, allowed: boolean) {
@@ -46,6 +52,42 @@ function productionEnv(authorizeDispatch: unknown) {
 
 beforeEach(() => readStsToken.mockReset());
 afterEach(() => vi.unstubAllGlobals());
+
+describe('bot session id contract', () => {
+  it('reuses the canonical lowercase bot session and link schemas', () => {
+    expect(BOT_SESSION_ID).toBe(BotRuntimeSessionIdSchema);
+    expect(BOT_SESSION_ID.safeParse(sessionId).success).toBe(true);
+    const uppercaseSession = `workspace_${sessionId.slice('workspace_'.length).toUpperCase()}`;
+    expect(BOT_SESSION_ID.safeParse(uppercaseSession).success).toBe(false);
+    const reservation = {
+      binding: {
+        grantId: '11111111-1111-4111-8111-111111111111',
+        subject: 'user-id',
+        target: 'installation:22222222-2222-4222-8222-222222222222',
+        organizationId: null,
+        purpose: 'slack-bot',
+      },
+      sessionId,
+      deadline: 1,
+      kiloSessionId: 'kilo-session',
+      initialMessageId: 'initial-message',
+      intentFingerprint: 'a'.repeat(64),
+    };
+    expect(botReservationSchema.safeParse(reservation).success).toBe(true);
+    expect(
+      botReservationSchema.safeParse({ ...reservation, sessionId: uppercaseSession }).success
+    ).toBe(false);
+    expect(
+      botReservationSchema.safeParse({
+        ...reservation,
+        binding: {
+          ...reservation.binding,
+          target: 'installation:22222222-2222-4222-8222-22222222222A',
+        },
+      }).success
+    ).toBe(false);
+  });
+});
 
 describe('webhook runtime admission sender', () => {
   it('passes the minted STS token to authorizeDispatch', async () => {
@@ -160,5 +202,133 @@ describe('webhook runtime admission sender', () => {
     resolveDispatch(false);
 
     await expect(promise).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('times out a stalled authorizeDispatch on every webhook phase', async () => {
+    vi.useFakeTimers();
+    try {
+      readStsToken.mockResolvedValue({ kind: 'token', token: 'admission-token' });
+      for (const phase of ['credit', 'prepare', 'initiate', 'continue', 'health'] as const) {
+        const authorizeDispatch = vi.fn(() => new Promise<boolean>(() => {}));
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async () => new Response(null, { status: 204 }))
+        );
+        const env = productionEnv(authorizeDispatch);
+        const outcome = authorizeBotSession({
+          env,
+          binding: source,
+          sessionId,
+          phase,
+        }).then(
+          () => 'resolved',
+          error => error
+        );
+        let settled = false;
+        void outcome.then(() => {
+          settled = true;
+        });
+        await vi.advanceTimersByTimeAsync(3_999);
+        expect(settled).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        await expect(outcome).resolves.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+        expect(authorizeDispatch).toHaveBeenCalledOnce();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fails unavailable on a stalled dispatch when web admission succeeds, fails, or stalls', async () => {
+    vi.useFakeTimers();
+    try {
+      readStsToken.mockResolvedValue({ kind: 'token', token: 'admission-token' });
+      const webOutcomes = [
+        () => vi.fn(async () => new Response(null, { status: 204 })),
+        () => vi.fn(() => Promise.reject(new Error('web unavailable'))),
+        () => vi.fn(() => new Promise<Response>(() => {})),
+      ];
+      for (const makeFetch of webOutcomes) {
+        const authorizeDispatch = vi.fn(() => new Promise<boolean>(() => {}));
+        const fetchMock = makeFetch();
+        vi.stubGlobal('fetch', fetchMock);
+        const env = productionEnv(authorizeDispatch);
+        const outcome = authorizeBotSession({
+          env,
+          binding: source,
+          sessionId,
+          phase: 'prepare',
+        }).then(
+          () => 'resolved',
+          error => error
+        );
+        await vi.advanceTimersByTimeAsync(4_000);
+        await expect(outcome).resolves.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+        expect(fetchMock).toHaveBeenCalled();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not produce an unhandled rejection when a timed-out dispatch settles late', async () => {
+    vi.useFakeTimers();
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      readStsToken.mockResolvedValue({ kind: 'token', token: 'admission-token' });
+      let rejectDispatch!: (error: Error) => void;
+      const authorizeDispatch = vi.fn(
+        () => new Promise<boolean>((_, reject) => (rejectDispatch = reject))
+      );
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(null, { status: 204 }))
+      );
+      const env = productionEnv(authorizeDispatch);
+      const outcome = authorizeBotSession({
+        env,
+        binding: source,
+        sessionId,
+        phase: 'prepare',
+      }).then(
+        () => 'resolved',
+        error => error
+      );
+      await vi.advanceTimersByTimeAsync(4_000);
+      await expect(outcome).resolves.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+      rejectDispatch(new Error('late rpc failure'));
+      await vi.advanceTimersByTimeAsync(0);
+      await Promise.resolve();
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears the timeout timer when authorizeDispatch settles before the deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      for (const { allowed, code } of [
+        { allowed: true, code: 'SERVICE_UNAVAILABLE' },
+        { allowed: false, code: 'FORBIDDEN' },
+      ] as const) {
+        const { env, authorizeDispatch } = envWith(undefined, allowed);
+        await expect(
+          authorizeBotSession({ env, binding: source, sessionId, phase: 'prepare' })
+        ).rejects.toMatchObject({ code });
+        expect(authorizeDispatch).toHaveBeenCalledOnce();
+        expect(vi.getTimerCount()).toBe(0);
+      }
+      const { env, authorizeDispatch } = envWith(undefined, true);
+      authorizeDispatch.mockRejectedValueOnce(new Error('rpc failed'));
+      await expect(
+        authorizeBotSession({ env, binding: source, sessionId, phase: 'prepare' })
+      ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

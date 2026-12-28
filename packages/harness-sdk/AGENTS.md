@@ -445,15 +445,13 @@ ever stopped inserting its own. Re-run the measurement before changing that;
 A call is tried again on a transport failure and on 408, 409, 425, 429, 500,
 502, 503, and 504. The retry stops as soon as the status is good, before the
 body is read, so a second try never repeats text the caller has already seen.
-The older `/api/openrouter` prefix also works; the package does not use it.
+These paths use the [web app's gateway rewrites](../../apps/ai-gateway/AGENTS.md).
 
-All three gateway shapes read what the call cost, in US dollars, into
-`ModelUsage.cost`, and `session.usage` adds it up. The cost is `usage.cost`,
-except on a call OpenRouter served on a provider key (`is_byok`): there `cost`
-is only OpenRouter's fee, and the gateway bills
-`cost_details.upstream_inference_cost`, so that is what is read. The gateway
-removes the cost fields for a free model and for a model with a custom price,
-so an absent cost is not a zero. `done.model` preserves the provider's served model.
+All three gateway shapes report USD in `ModelUsage.cost`, summed in `session.usage`.
+The SDK reads `usage.cost` unless `usage.is_byok` is true, when it reads
+`cost_details.upstream_inference_cost` instead. An absent cost is not zero.
+This client estimate is distinct from the [Kilo debit](../web-shared/AGENTS.md#admission-and-billing).
+`done.model` preserves the provider's served model.
 `session.usageByModel` groups all completed calls, including summaries, by that
 model and falls back to the requested model when none was reported. Routing
 metadata never replaces the requested model for the next call.
@@ -1162,7 +1160,9 @@ The words are the failure's own cause and never `Cause.pretty` — a stack trace
 in a tool result is paid for on every request of the session from then on.
 
 The calls of one turn run at once, because the model asks for several when they
-are independent. The session serialises nothing and offers no way to ask it to:
+are independent. At most 16 run at the same time, and a turn runs at most 64: a
+call past that is answered with a failed result, because the provider decides
+how many calls a turn holds. The session serialises nothing and offers no way to ask it to:
 **a tool that must not be re-entered holds its own permit**, beside the thing it
 is protecting. `questionTool` and `todoTool` both do, in four lines each.
 
@@ -1562,9 +1562,9 @@ an older build, or by another program, still arrives as `unknown`.
 
 | Table | Holds |
 |---|---|
-| `sessions` | What `SessionOptions` freezes: system, model, effort, maxTokens, and `prompted`, the count of the last request |
+| `sessions` | What `SessionOptions` freezes: system, model, effort, maxTokens, `tools` (the offered tool names as an ordered JSON array), and `prompted`, the last request's input, cache read, cache write, and output tokens |
 | `turns` | The identifier, the session, and the role. No content of its own |
-| `parts` | One row per piece of a turn: text, reasoning, or an image |
+| `parts` | One row per piece of a turn: text, summary, reasoning, redacted, image, toolCall, or toolResult |
 
 `parts.session_id` repeats what `turn_id` could reach. It is there for the
 reader: loading a session is two indexed scans over two tables and no join at
@@ -1812,12 +1812,13 @@ memory and stay in the store — they are the record of what happened, and only
 the prompt starts after them, so a continued session lands in the same place.
 
 **The trigger is the provider's own count.** After each call the session records
-what that request put in front of the model, cached tokens included, and
-compacts before the next question when it passes `compactAt` (0.8) of the
-catalog's `contextWindow`. The count is stored with the session, so a resumed
-one is measured too. No tokeniser, and no estimate that can drift. A
-catalog that names no window never compacts: a guessed window would either cut a
-conversation that fit, or fail to save one that did not.
+what that request put in front of the model — input, cached tokens, and the
+answer's output tokens, because the completed answer occupies context before the
+next question — and compacts before the next question when it passes
+`compactAt` (0.8) of the catalog's `contextWindow`. The count is stored with the
+session, so a resumed one is measured too. No tokeniser, and no estimate that can
+drift. A catalog that names no window never compacts: a guessed window would
+either cut a conversation that fit, or fail to save one that did not.
 
 Compaction throws the model cache away, because every byte of the prefix
 changes. That is the price of the session continuing at all. `session.compact`
@@ -1996,7 +1997,7 @@ It exempts `*.test.ts`: a core test needs a plugin to run against.
 | `src/core/background.ts` | The driver: what the session says when nobody is streaming |
 | `src/core/usage.ts` | Token counts and the cache hit ratio |
 | `src/core/session.ts` | The session and its append-only turns |
-| `src/core/turn.ts` | One turn and its parts: text, reasoning, or an image |
+| `src/core/turn.ts` | One turn and its parts: text, summary, reasoning, redacted, image, toolCall, or toolResult |
 | `src/core/prompt.ts` | The `Prompt` shape and the `PromptAssembler` plugin point |
 | `src/core/model.ts` | The `ModelClient` plugin point; transport only |
 | `src/core/storage.ts` | The `SessionStore` plugin point |
@@ -2127,7 +2128,8 @@ Add a row when you turn one off, and give the reason.
 | `import/no-namespace` | Off for the two barrel tests only, `src/index.test.ts` and `src/plugins/tools/index.test.ts`. Asking what a barrel exports needs the namespace; there is no other way to read it. |
 | `typescript/no-unsafe-type-assertion` | Off for `src/plugins/remote-mcp/validator.ts` only. The permissive validator hands its `unknown` input back as the SDK's generic `T`, and an assertion is how it returns the value unchanged. |
 | `import/no-nodejs-modules` | Off for the files the override names: `src/plugins/store/node.ts`, every store test matched by the glob `src/plugins/store/*.test.ts`, `src/plugins/store/expo-fixture.ts`, the two remote-mcp fixtures, `src/plugins/conformance.test.ts`, `src/core/resume-fixture.ts` and `src/core/image.test.ts`. The store-test glob deliberately covers every store test, so a new one is exempt without an edit to this row. The store opens `node:sqlite` and the remote-mcp fixtures serve over `node:http`. The store is the package's own `/plugins/store/node` entry point, which a caller chooses to run on Node; the others are tests and fixtures. The root barrel reaches none of them. |
-| `unicorn/no-null` | Off for `src/plugins/remote-mcp/app.ts` only. `AppBridge` names `null` as the value of its first argument when the caller registers the handlers by hand, and this file does exactly that, so the argument is the SDK's `null` and not one this package invents. |
+| `unicorn/no-null` | Off for `src/plugins/remote-mcp/app.ts` and `src/plugins/store/sqlite.ts`. `AppBridge` names `null` as the value of its first argument when the caller registers the handlers by hand, and this file does exactly that, so the argument is the SDK's `null` and not one this package invents. `sqlite.ts` binds SQL `NULL` for each optional column a part does not carry, and its row mapper is the one place that shape belongs. |
+| `max-lines` | Off for `src/plugins/store/expo.test.ts` and `src/plugins/store/sqlite.test.ts` only. Each drives a whole store implementation through the shared conformance cases and store-specific behavior; the suite would be less readable split along arbitrary lines. |
 
 The block under `no-underscore-dangle` in `.oxlintrc.json` — `node/no-sync`,
 `one-var`, the `typescript/*`, `unicorn/*` and `vitest/*` rules that follow it —

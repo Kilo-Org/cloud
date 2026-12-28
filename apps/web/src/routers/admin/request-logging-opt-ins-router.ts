@@ -1,10 +1,13 @@
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
-import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { apiRequestLogExporterProcedure } from '@/lib/trpc/admin-procedures';
 import {
+  CreateRequestLoggingOptInSchema,
   createRequestLoggingOptIn,
   deleteRequestLoggingOptIn,
   getRequestLoggingOptIns,
+  MAX_REQUEST_LOGGING_OPT_INS,
   type RequestLoggingOptIn,
 } from '@kilocode/web-shared/lib/ai-gateway/request-logging-opt-ins';
 import {
@@ -15,35 +18,14 @@ import {
   userActionTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 
-const CreateOptInSchema = z
-  .object({
-    target_type: z.enum(['account', 'organization']),
-    target_id: z.string().trim().min(1).max(255),
-    reason: z.string().trim().min(1).max(1000),
-    errors_only: z.boolean().default(false),
-    starts_at: z.string().datetime().optional(),
-    expires_at: z
-      .string()
-      .datetime()
-      .refine(value => Date.parse(value) > Date.now(), 'End date must be in the future.')
-      .optional(),
-  })
-  .refine(
-    input =>
-      input.starts_at === undefined ||
-      input.expires_at === undefined ||
-      Date.parse(input.starts_at) < Date.parse(input.expires_at),
-    { message: 'Start date must be before the end date.', path: ['starts_at'] }
-  );
-
 const DeleteOptInSchema = z.object({ id: z.string().uuid() });
 
 export const adminRequestLoggingOptInsRouter = createTRPCRouter({
-  list: adminProcedure.query(() => getRequestLoggingOptIns()),
+  list: apiRequestLogExporterProcedure.query(() => getRequestLoggingOptIns()),
 
-  create: adminProcedure
+  create: apiRequestLogExporterProcedure
     .meta({ adminAudit: { kind: 'handler', actions: ['request_logging_opt_in.create'] } })
-    .input(CreateOptInSchema)
+    .input(CreateRequestLoggingOptInSchema)
     .mutation(async ({ input, ctx }) => {
       setAdminAuditTarget(
         input.target_type === 'account'
@@ -71,7 +53,7 @@ export const adminRequestLoggingOptInsRouter = createTRPCRouter({
       if (result === 'full') {
         throw new TRPCError({
           code: 'BAD_REQUEST',
-          message: 'The limit of 10 active or scheduled request logging opt-ins has been reached.',
+          message: `The limit of ${MAX_REQUEST_LOGGING_OPT_INS} active or scheduled request logging opt-ins has been reached.`,
         });
       }
       await recordAdminAction(ctx, {
@@ -91,7 +73,7 @@ export const adminRequestLoggingOptInsRouter = createTRPCRouter({
       return entry;
     }),
 
-  delete: adminProcedure
+  delete: apiRequestLogExporterProcedure
     .meta({ adminAudit: { kind: 'handler', actions: ['request_logging_opt_in.delete'] } })
     .input(DeleteOptInSchema)
     .mutation(async ({ input, ctx }) => {

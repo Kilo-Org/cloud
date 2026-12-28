@@ -7,6 +7,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { TRPCClientError } from '@trpc/client';
 import { toast } from 'sonner';
 import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
+import { getQueryErrorCode } from '@/lib/trpc/query-error';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 import {
   runCloudForkFlow,
@@ -25,12 +26,12 @@ import {
 import { invalidateSessionQueries } from './session-deletion';
 
 /**
- * tRPC error code from a thrown client error, following the established
- * `error.data?.code ?? error.shape?.data?.code` pattern.
+ * tRPC error code from a thrown client error, reading both the direct `data`
+ * and serialized `shape.data` envelopes through the shared query-error helper.
  */
 function readForkErrorCode(error: unknown): string | undefined {
   if (error instanceof TRPCClientError) {
-    return error.data?.code ?? error.shape?.data?.code;
+    return getQueryErrorCode(error);
   }
   return undefined;
 }
@@ -109,7 +110,7 @@ export function useCloudSessionFork(organizationId?: string, currentUserId?: str
                   isGitHubForkUrl(gitUrl)
                     ? undefined
                     : trpcClient.gitlab.getInstallation
-                        .query({ organizationId })
+                        .query({ organizationId, includeRepositoriesPreview: false })
                         .then(result =>
                           result.installed ? result.installation?.instanceUrl : undefined
                         ),

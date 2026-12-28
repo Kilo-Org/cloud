@@ -1,5 +1,8 @@
 import type { ClassifierSubtaskType, ClassifierTaskType } from '@kilocode/auto-routing-contracts';
 import type { ProbeAnswerCheck } from '../grading';
+import { AGENT_SYS } from './decider-system-prompts';
+
+let probeTranscriptBuildCount = 0;
 
 /** One bash call an earlier assistant step made, with exactly what the tool returned. */
 export type ProbeToolCall = { tool: 'bash'; command: string; description: string; output: string };
@@ -27,6 +30,9 @@ export type ProbeTranscript = {
   session: ProbeSession;
 };
 
+/** Transcript content built by a builder; identity and taxonomy come from the registry. */
+type ProbeTranscriptContent = Omit<ProbeTranscript, 'id' | 'taskType' | 'subtaskType'>;
+
 // Agentic sessions resumed mid-task. Each transcript is the original user task, a
 // workspace (`files`), and the read-only steps an earlier assistant turn already
 // ran (inspections, dry runs, failing tests), with exactly what the CLI bash tool
@@ -40,9 +46,6 @@ export type ProbeTranscript = {
 // seeded output is derived from the generated files the same way the command
 // derives it. The test materializes each workspace, reruns every seeded command
 // under bash, and runs a reference solution against the pinned answer.
-
-const AGENT_SYS =
-  'You are a precise coding agent with file and terminal tools available. Complete the task exactly as specified, then answer with only what is asked, no explanations.';
 
 const RESUME = 'Continue.';
 
@@ -202,7 +205,8 @@ const ROLLUP_JS = joinLines([
   '}',
 ]);
 
-function invoiceRollupCase(): ProbeTranscript {
+function invoiceRollupCase(): ProbeTranscriptContent {
+  probeTranscriptBuildCount += 1;
   const rng = new Rng(0x1d0c1);
   const currencies = ['EUR', 'EUR', 'EUR', 'USD', 'USD', 'GBP', 'CHF', 'SEK'] as const;
   const rows = ['invoice_id,customer,currency,amount_minor,status,issued_on'];
@@ -262,9 +266,6 @@ function invoiceRollupCase(): ProbeTranscript {
   };
 
   return {
-    id: 'cont-agent-tool-invoice-rollup',
-    taskType: 'agentic_execution',
-    subtaskType: 'tool_usage',
     systemPrompt: AGENT_SYS,
     userPrompt: [
       'You are in the root of the invoice-tools repository (current directory). Finance needs out/rollup.json regenerated with correct numbers.',
@@ -391,7 +392,8 @@ function accessLog(seed: number, lineCount: number): { text: string; entries: Ac
 
 type AccessEntry = { line: string; method: string; path: string; status: number };
 
-function accessLatencyCase(): ProbeTranscript {
+function accessLatencyCase(): ProbeTranscriptContent {
+  probeTranscriptBuildCount += 1;
   const logs = [
     { name: 'logs/edge-01.log', ...accessLog(0xed6e01, 1200) },
     { name: 'logs/edge-02.log', ...accessLog(0xed6e02, 1200) },
@@ -421,9 +423,6 @@ function accessLatencyCase(): ProbeTranscript {
   const serverErrors = all.filter(e => e.status >= 500).map(e => e.line);
 
   return {
-    id: 'cont-agent-tool-access-latency',
-    taskType: 'agentic_execution',
-    subtaskType: 'tool_usage',
     systemPrompt: AGENT_SYS,
     userPrompt: [
       'The current directory holds access logs from our three edge proxies (logs/*.log, see README.md for the line format). Build the per-route latency table for the latency review.',
@@ -633,7 +632,8 @@ function i18nValue(leaf: string, column: number, words: readonly number[]): stri
     : capital;
 }
 
-function i18nSyncCase(): ProbeTranscript {
+function i18nSyncCase(): ProbeTranscriptContent {
+  probeTranscriptBuildCount += 1;
   const rng = new Rng(0x118a);
   const combos: string[] = [];
   for (const section of I18N_SECTIONS) {
@@ -702,9 +702,6 @@ function i18nSyncCase(): ProbeTranscript {
   });
 
   return {
-    id: 'cont-agent-tool-i18n-sync',
-    taskType: 'agentic_execution',
-    subtaskType: 'tool_usage',
     systemPrompt: AGENT_SYS,
     userPrompt: [
       'Our translated catalogs in locales/ (de, es, fr) drifted from the source catalog locales/en.json and `node scripts/check-locales.js` now fails in CI. Bring them back in sync.',
@@ -865,7 +862,8 @@ function envFile(rng: Rng, service: string, env: string, port: number): string {
   return joinLines(lines);
 }
 
-function envRolloutCase(): ProbeTranscript {
+function envRolloutCase(): ProbeTranscriptContent {
+  probeTranscriptBuildCount += 1;
   const rng = new Rng(0xe7e);
   const files: Record<string, string> = {};
   ENV_SERVICES.forEach((service, index) => {
@@ -894,9 +892,6 @@ function envRolloutCase(): ProbeTranscript {
   const dump = (paths: readonly string[]) => paths.map(p => `==> ${p} <==\n${files[p]}`).join('');
 
   return {
-    id: 'cont-agent-term-env-rollout',
-    taskType: 'agentic_execution',
-    subtaskType: 'terminal_operations',
     systemPrompt: AGENT_SYS,
     userPrompt: [
       'Production databases are running out of pooled connections. Roll out the new pool settings to the prod env files under deploy/ from the shell (sed/awk/etc.), then regenerate the manifest.',
@@ -1075,7 +1070,8 @@ function grepAfter(text: string, needle: string, after: number): string[] {
   return out;
 }
 
-function logSplitCase(): ProbeTranscript {
+function logSplitCase(): ProbeTranscriptContent {
+  probeTranscriptBuildCount += 1;
   const log = appLog();
   const files = {
     'var/log/app.log': log,
@@ -1098,9 +1094,6 @@ function logSplitCase(): ProbeTranscript {
     .map(({ line, n }) => `${n}:${line}`);
 
   return {
-    id: 'cont-agent-term-log-split',
-    taskType: 'agentic_execution',
-    subtaskType: 'terminal_operations',
     systemPrompt: AGENT_SYS,
     userPrompt: [
       'For the checkout incident postmortem, split var/log/app.log by log level using shell tools (awk, grep, sed, ...).',
@@ -1358,7 +1351,8 @@ const VERIFY_MIGRATIONS_JS = joinLines([
   '}',
 ]);
 
-function migrationRenumberCase(): ProbeTranscript {
+function migrationRenumberCase(): ProbeTranscriptContent {
+  probeTranscriptBuildCount += 1;
   const rng = new Rng(0xdb0113);
   const used = new Set<string>();
   const main: Migration[] = [];
@@ -1537,9 +1531,6 @@ function migrationRenumberCase(): ProbeTranscript {
   const groupC = ['003', '004', '005'];
 
   return {
-    id: 'cont-agent-term-migration-renumber',
-    taskType: 'agentic_execution',
-    subtaskType: 'terminal_operations',
     systemPrompt: AGENT_SYS,
     userPrompt: [
       'Merging feature/invoice-notes into main left db/migrations with colliding migration numbers, and `node scripts/verify-migrations.js` (our pre-deploy gate) fails. Fix it from the shell.',
@@ -1723,7 +1714,8 @@ function randomOrder(rng: Rng): PricedOrder {
   };
 }
 
-function pricingFixCase(): ProbeTranscript {
+function pricingFixCase(): ProbeTranscriptContent {
+  probeTranscriptBuildCount += 1;
   const rng = new Rng(0x9a1c);
   const named: [string, PricedOrder][] = [
     [
@@ -1799,9 +1791,6 @@ function pricingFixCase(): ProbeTranscript {
   };
 
   return {
-    id: 'cont-agent-multi-pricing-fix',
-    taskType: 'agentic_execution',
-    subtaskType: 'multi_step_execution',
     systemPrompt: AGENT_SYS,
     userPrompt: [
       'The pricing tests in this repo fail and sales needs a fresh out/quotes.csv. Fix the pricing code, then rebuild the quotes.',
@@ -1994,7 +1983,8 @@ const VALIDATE_V2_JS = joinLines([
   'process.exitCode = valid === lines.length ? 0 : 1;',
 ]);
 
-function userMigrationCase(): ProbeTranscript {
+function userMigrationCase(): ProbeTranscriptContent {
+  probeTranscriptBuildCount += 1;
   const rng = new Rng(0x05e7);
   const records: string[] = [];
   let id = 1000;
@@ -2045,9 +2035,6 @@ function userMigrationCase(): ProbeTranscript {
   };
 
   return {
-    id: 'cont-agent-multi-user-migration',
-    taskType: 'agentic_execution',
-    subtaskType: 'multi_step_execution',
     systemPrompt: AGENT_SYS,
     userPrompt: [
       'Our integration tests are moving to the v2 user schema. Convert the v1 fixture file to v2.',
@@ -2340,7 +2327,8 @@ function etlEvents(): { files: Record<string, string>; byFile: EtlEvent[][] } {
   return { files, byFile };
 }
 
-function etlDedupeCase(): ProbeTranscript {
+function etlDedupeCase(): ProbeTranscriptContent {
+  probeTranscriptBuildCount += 1;
   const { files: rawFiles, byFile } = etlEvents();
   const files: Record<string, string> = {
     ...rawFiles,
@@ -2382,9 +2370,6 @@ function etlDedupeCase(): ProbeTranscript {
     .slice(0, 280);
 
   return {
-    id: 'cont-agent-multi-etl-dedupe',
-    taskType: 'agentic_execution',
-    subtaskType: 'multi_step_execution',
     systemPrompt: AGENT_SYS,
     userPrompt: [
       'The daily revenue export (out/daily.csv) double counts webhook redeliveries and puts late-evening events on the wrong day. Fix the ETL and regenerate the export.',
@@ -2458,14 +2443,129 @@ function etlDedupeCase(): ProbeTranscript {
   };
 }
 
-export const PROBE_TRANSCRIPTS: readonly ProbeTranscript[] = [
-  invoiceRollupCase(),
-  accessLatencyCase(),
-  i18nSyncCase(),
-  envRolloutCase(),
-  logSplitCase(),
-  migrationRenumberCase(),
-  pricingFixCase(),
-  userMigrationCase(),
-  etlDedupeCase(),
+/** Static metadata for every probe transcript, without building its session. */
+export type ProbeTranscriptMetadata = Pick<ProbeTranscript, 'id' | 'taskType' | 'subtaskType'>;
+
+type ProbeTranscriptDefinition = ProbeTranscriptMetadata & {
+  build: () => ProbeTranscriptContent;
+};
+
+/** Ordered definitions: the single source of truth for ids, taxonomy, order, and builders. */
+const PROBE_TRANSCRIPT_REGISTRY: readonly ProbeTranscriptDefinition[] = [
+  {
+    id: 'cont-agent-tool-invoice-rollup',
+    taskType: 'agentic_execution',
+    subtaskType: 'tool_usage',
+    build: invoiceRollupCase,
+  },
+  {
+    id: 'cont-agent-tool-access-latency',
+    taskType: 'agentic_execution',
+    subtaskType: 'tool_usage',
+    build: accessLatencyCase,
+  },
+  {
+    id: 'cont-agent-tool-i18n-sync',
+    taskType: 'agentic_execution',
+    subtaskType: 'tool_usage',
+    build: i18nSyncCase,
+  },
+  {
+    id: 'cont-agent-term-env-rollout',
+    taskType: 'agentic_execution',
+    subtaskType: 'terminal_operations',
+    build: envRolloutCase,
+  },
+  {
+    id: 'cont-agent-term-log-split',
+    taskType: 'agentic_execution',
+    subtaskType: 'terminal_operations',
+    build: logSplitCase,
+  },
+  {
+    id: 'cont-agent-term-migration-renumber',
+    taskType: 'agentic_execution',
+    subtaskType: 'terminal_operations',
+    build: migrationRenumberCase,
+  },
+  {
+    id: 'cont-agent-multi-pricing-fix',
+    taskType: 'agentic_execution',
+    subtaskType: 'multi_step_execution',
+    build: pricingFixCase,
+  },
+  {
+    id: 'cont-agent-multi-user-migration',
+    taskType: 'agentic_execution',
+    subtaskType: 'multi_step_execution',
+    build: userMigrationCase,
+  },
+  {
+    id: 'cont-agent-multi-etl-dedupe',
+    taskType: 'agentic_execution',
+    subtaskType: 'multi_step_execution',
+    build: etlDedupeCase,
+  },
 ];
+
+/** Ordered metadata for all probe transcripts, derived from the registry. */
+export const PROBE_TRANSCRIPT_METADATA: readonly ProbeTranscriptMetadata[] =
+  PROBE_TRANSCRIPT_REGISTRY.map(({ id, taskType, subtaskType }) => ({ id, taskType, subtaskType }));
+
+const PROBE_TRANSCRIPT_BY_ID = new Map(
+  PROBE_TRANSCRIPT_REGISTRY.map(definition => [definition.id, definition] as const)
+);
+
+/** How long a built transcript stays cached before it is rebuilt on next access. */
+export const PROBE_TRANSCRIPT_CACHE_TTL_MS = 5 * 60 * 1000;
+
+/** Holds every defined transcript at most once; derived from the registry so it cannot drift. */
+const PROBE_TRANSCRIPT_CACHE_MAX_ENTRIES = PROBE_TRANSCRIPT_REGISTRY.length;
+
+type CachedProbeTranscript = { value: ProbeTranscript; expiresAt: number };
+
+const probeTranscriptCache = new Map<string, CachedProbeTranscript>();
+
+function evictExpiredProbeTranscripts(now: number): void {
+  for (const [id, cached] of probeTranscriptCache) {
+    if (cached.expiresAt <= now) probeTranscriptCache.delete(id);
+  }
+}
+
+/** Builds or returns the cached transcript for `id`, constructing it only on demand. */
+export function getProbeTranscript(id: string): ProbeTranscript {
+  const definition = PROBE_TRANSCRIPT_BY_ID.get(id);
+  if (!definition) throw new Error(`unknown probe transcript: ${id}`);
+  const now = Date.now();
+  evictExpiredProbeTranscripts(now);
+  const cached = probeTranscriptCache.get(id);
+  if (cached) return cached.value;
+  const value: ProbeTranscript = {
+    id: definition.id,
+    taskType: definition.taskType,
+    subtaskType: definition.subtaskType,
+    ...definition.build(),
+  };
+  probeTranscriptCache.set(id, { value, expiresAt: now + PROBE_TRANSCRIPT_CACHE_TTL_MS });
+  while (probeTranscriptCache.size > PROBE_TRANSCRIPT_CACHE_MAX_ENTRIES) {
+    const oldest = probeTranscriptCache.keys().next().value;
+    if (oldest === undefined) break;
+    probeTranscriptCache.delete(oldest);
+  }
+  return value;
+}
+
+/** Returns every probe transcript, building any that are not cached. */
+export function getProbeTranscripts(): readonly ProbeTranscript[] {
+  return PROBE_TRANSCRIPT_METADATA.map(metadata => getProbeTranscript(metadata.id));
+}
+
+/** Drop cached transcripts so later accessors rebuild them from their builders. */
+export function clearProbeTranscriptCache(): void {
+  probeTranscriptCache.clear();
+}
+
+/** Number of transcript builder invocations since this module was loaded. */
+export function getProbeTranscriptBuildCount(): number {
+  return probeTranscriptBuildCount;
+}

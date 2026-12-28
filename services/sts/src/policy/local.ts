@@ -2,6 +2,8 @@ import { STS_SCOPE_REGISTRY, scopeAudience, type StsScopeRegistry } from '@kiloc
 import { z } from 'zod';
 import type { Policy } from './schema';
 
+export const LOCAL_FACTORY_WORKLOAD = 'factory';
+
 /**
  * The grants a local run serves for one workload: every environment's, unioned, plus the
  * local-only names. Most policies carry their grants at the top level, while a Vercel policy and
@@ -54,7 +56,8 @@ function mergeLocalGrants(left: LocalGrants, right: LocalGrants): LocalGrants {
  * What a local run serves, for the Worker's policies and the local manager's fixtures. Only
  * `worker-binding` and `vercel-oidc` workloads run in the local stack; external OIDC policies
  * (`github-oidc`, `gcp-oidc`) are skipped so no local Worker rewrites them or emits unused
- * `/workloads/*` fixtures. The overrides add local-only drivers and local-only scopes.
+ * `/workloads/*` fixtures. Local Factory takes only its mint-only override, never its hosted
+ * grants. The overrides also add local-only drivers and scopes.
  */
 export function buildLocalWorkloads(
   policies: readonly Policy[],
@@ -62,6 +65,7 @@ export function buildLocalWorkloads(
 ): Record<string, LocalGrants> {
   const workloads = new Map<string, LocalGrants>();
   for (const policy of policies) {
+    if (policy.workload === LOCAL_FACTORY_WORKLOAD) continue;
     if (policy.identity.kind === 'worker-binding' || policy.identity.kind === 'vercel-oidc') {
       workloads.set(policy.workload, localGrants(policy));
     }

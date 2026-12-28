@@ -1,4 +1,6 @@
 import { captureException } from '@sentry/nextjs';
+import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import { linkAccountToExistingUser } from '@/lib/user';
 import { authorizeSignInMethodChange } from '@/lib/auth/sign-in-method-change';
@@ -9,6 +11,7 @@ import {
   UTS_SIGN_IN_LINK_PATH,
   UTS_SIGN_IN_LINK_SCOPE,
   UtsSignInLinkRequestSchema,
+  parseUtsProviderObservedAt,
   type UtsEnvironment,
   type UtsSignInLinkResponse,
 } from '@kilocode/uts-contracts';
@@ -21,29 +24,46 @@ import { WebAuthorityHoldUnavailable } from '@kilocode/web-shared/lib/uts-bff/we
 
 const headers = { 'Cache-Control': 'no-store' };
 const grants = [{ scope: UTS_SIGN_IN_LINK_SCOPE, workload: 'uts', caller: 'uts' }];
-const MAX_OBSERVED_AT_FUTURE_SKEW_MS = 60_000;
-const MAX_OBSERVED_AT_PAST_SKEW_MS = 600_000;
+const MAX_SIGN_IN_LINK_BODY_BYTES = 32 * 1024;
+const SAFE_ERROR_CODE = /^[A-Za-z0-9_.-]{1,64}$/;
+
+function errorDetails(error: unknown): {
+  name: string;
+  status?: number;
+  code?: string;
+} {
+  const record =
+    error !== null && typeof error === 'object' ? (error as Record<string, unknown>) : undefined;
+  const rawName =
+    error instanceof Error
+      ? error.name
+      : typeof record?.name === 'string'
+        ? record.name
+        : typeof error;
+  const details: { name: string; status?: number; code?: string } = {
+    name: SAFE_ERROR_CODE.test(rawName) ? rawName : 'Error',
+  };
+  if (typeof record?.status === 'number' && Number.isInteger(record.status)) {
+    details.status = record.status;
+  }
+  const cause =
+    record?.cause !== null && typeof record?.cause === 'object'
+      ? (record.cause as Record<string, unknown>)
+      : undefined;
+  const rawCode =
+    typeof record?.code === 'string'
+      ? record.code
+      : typeof cause?.code === 'string'
+        ? cause.code
+        : undefined;
+  if (rawCode !== undefined && SAFE_ERROR_CODE.test(rawCode)) {
+    details.code = rawCode;
+  }
+  return details;
+}
 
 function json(body: UtsSignInLinkResponse, status = 200): Response {
   return Response.json(body, { status, headers });
-}
-
-/**
- * Validates a caller-supplied provider observation instant against the same `[now - 10m, now + 60s]`
- * window as `sign-in/resolve` and fails closed (`null`) outside that window so neither a stale
- * observation nor a future-skewed timestamp can outrank mailbox holds or newer observations.
- */
-function boundedObservedAt(value: string): string | null {
-  const parsed = Date.parse(value);
-  const now = Date.now();
-  if (
-    !Number.isFinite(parsed) ||
-    parsed > now + MAX_OBSERVED_AT_FUTURE_SKEW_MS ||
-    parsed < now - MAX_OBSERVED_AT_PAST_SKEW_MS
-  ) {
-    return null;
-  }
-  return new Date(parsed).toISOString();
 }
 
 /**
@@ -55,7 +75,16 @@ export async function POST(request: Request): Promise<Response> {
   const admission = await verifyInternalServiceCall(request, grants, { outcome: 'retry' });
   if (!admission.ok) return admission.response;
 
-  const parsed = UtsSignInLinkRequestSchema.safeParse(await request.json().catch(() => null));
+  let rawBody: unknown;
+  try {
+    rawBody = await readBoundedJson(request, MAX_SIGN_IN_LINK_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof BoundedJsonTooLargeError) {
+      return Response.json({ error: 'payload_too_large' }, { status: 413, headers });
+    }
+    throw error;
+  }
+  const parsed = UtsSignInLinkRequestSchema.safeParse(rawBody);
   if (!parsed.success) {
     return Response.json({ error: 'invalid_request' }, { status: 400, headers });
   }
@@ -82,7 +111,7 @@ async function executeLink(
   if (!user) return json({ outcome: 'refused', reason: 'account_not_found' });
   if (isBlockedAccount(user)) return json({ outcome: 'refused', reason: 'account_blocked' });
 
-  const policyRefusal = await authorizeSignInMethodChange({
+  const { refusal: policyRefusal, ssoAuthority } = await authorizeSignInMethodChange({
     user,
     change: 'link',
     provider: webProvider,
@@ -96,7 +125,7 @@ async function executeLink(
     return json({ outcome: 'refused', reason: 'email_blacklisted' });
   }
 
-  const observedAt = boundedObservedAt(input.observedAt);
+  const observedAt = parseUtsProviderObservedAt(input.observedAt);
   if (observedAt === null) {
     return json({ outcome: 'refused', reason: 'proof_unavailable' });
   }
@@ -152,6 +181,7 @@ async function executeLink(
           location: null,
           device: null,
         },
+        ssoAuthority,
       }
     );
   } catch (error) {
@@ -163,9 +193,9 @@ async function executeLink(
 
   if (!result.success) {
     switch (result.error) {
-      case 'ACCOUNT-ALREADY-LINKED':
+      case PENDING_LINK_FAILURES.accountAlreadyLinked:
         return json({ outcome: 'method_in_use' });
-      case 'PROVIDER-ALREADY-LINKED':
+      case PENDING_LINK_FAILURES.providerAlreadyLinked:
         return json({ outcome: 'provider_already_linked' });
       case 'SIGNUP-UNAVAILABLE':
         return json({ outcome: 'retry' });
@@ -185,7 +215,19 @@ async function executeLink(
         ? {}
         : { continuityRegistrations: plan.continuityRegistrations }),
     });
-  } catch {
+  } catch (error) {
+    const details = errorDetails(error);
+    captureException(new Error('UTS sign-in link mirror settlement failed'), {
+      tags: { operation: 'uts_sign_in_link', provider: input.provider, stage: 'settle_mirror' },
+      extra: { error: details },
+    });
+    console.warn(
+      JSON.stringify({
+        event: 'uts.sign_in_link.settle_error',
+        provider: input.provider,
+        error: details,
+      })
+    );
     return json({ outcome: 'retry' });
   }
 

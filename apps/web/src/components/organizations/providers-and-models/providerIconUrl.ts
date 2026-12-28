@@ -1,3 +1,5 @@
+import { isVercelLogoUrl } from '@/lib/providers/vercel-logo-url';
+
 const OPENROUTER_ORIGIN = 'https://openrouter.ai';
 
 /**
@@ -15,12 +17,13 @@ const PROVIDER_ICON_HOSTNAMES: Readonly<Record<string, true>> = {
 
 /**
  * Resolves a catalog provider icon to an HTTPS URL on a known catalog host.
- * Returns `null` when the value cannot be trusted, so the caller renders no
- * icon rather than pointing the viewer's browser at an arbitrary origin.
+ * Returns `null` when the value cannot be trusted, so the caller renders a
+ * placeholder rather than pointing the viewer's browser at an arbitrary origin.
  */
 export function normalizeProviderIconUrl(rawUrl: string | null | undefined): string | null {
   const trimmed = rawUrl?.trim();
   if (!trimmed || trimmed.startsWith('//')) return null;
+  if (isVercelLogoUrl(trimmed)) return trimmed;
 
   let url: URL;
   try {

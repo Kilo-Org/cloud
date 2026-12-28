@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
 import {
+  gmailPushBrokerProof,
   readGmailPushSecret,
   resetStsReadMarkerForTest,
   secretsSource,
@@ -47,6 +48,28 @@ describe('secretsSource', () => {
     'names no source for WORKER_ENV %j',
     environment => {
       expect(secretsSource({ WORKER_ENV: environment })).toBeUndefined();
+    }
+  );
+});
+
+describe('gmailPushBrokerProof', () => {
+  const key = 'synthetic-sts-worker-test-broker-key';
+
+  it('selects the broker environment from WORKER_ENV', () => {
+    expect(
+      gmailPushBrokerProof({ STS_BROKER_CALLER_HMAC_KEY: key, WORKER_ENV: 'production' })
+    ).toEqual({ key, caller: 'cloudflare-gmail-push', environment: 'production' });
+    expect(
+      gmailPushBrokerProof({ STS_BROKER_CALLER_HMAC_KEY: key, WORKER_ENV: 'development' })
+    ).toEqual({ key, caller: 'cloudflare-gmail-push', environment: 'development' });
+  });
+
+  it.each([undefined, '', 'staging', 'sts', 'dev', 'Production'])(
+    'refuses WORKER_ENV %j without building a proof',
+    environment => {
+      expect(() =>
+        gmailPushBrokerProof({ STS_BROKER_CALLER_HMAC_KEY: key, WORKER_ENV: environment })
+      ).toThrow('WORKER_ENV must be either "production" or "development"');
     }
   );
 });

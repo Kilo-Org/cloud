@@ -18,6 +18,11 @@ import * as z from 'zod';
 import type { StoredEvent } from '../../websocket/types.js';
 import type { EventId } from '../../types/ids.js';
 import type { AssistantMessagePart } from '../types.js';
+import {
+  MESSAGE_ITEM_ID_PREFIX,
+  MESSAGE_ITEM_ID_RANGE,
+  getMessageItemIdentity,
+} from '@kilocode/session-ingest-contracts';
 import { events } from '../../control-plane/session/sqlite-schema.js';
 import type { SQL } from 'drizzle-orm';
 import { CALLBACK_ACTIVITY_MESSAGE_LIMIT } from '../../callbacks/recent-activity.js';
@@ -27,7 +32,12 @@ import {
   type AssistantAnswer,
   type TurnAssistantAnswers,
 } from '../../callbacks/assistant-answer.js';
-import { kilo2ConversationMessageSchema } from '../../shared/kilo2-conversation.js';
+import {
+  storedConversationMessagePayloadSchema,
+  storedMessageUpdatedPayloadSchema,
+  storedPartRemovedPayloadSchema,
+  storedPartUpdatedPayloadSchema,
+} from '../../control-plane/session/stored-event-payload.js';
 
 type SqlStorage = DurableObjectState['storage']['sql'];
 
@@ -46,64 +56,15 @@ const assistantRowSql = (payload: string) =>
   `json_extract(${payload}, '$.event') IN ('message.updated', 'conversation.message.updated')
   AND COALESCE(json_extract(${payload}, '$.properties.info.role'), json_extract(${payload}, '$.properties.message.type')) = 'assistant'`;
 const messageFieldSql = (v1: string, v2: string, payload: string) =>
-  `COALESCE(json_extract(${payload}, '$.properties.info.${v1}'), json_extract(${payload}, '$.properties.${v2}'))`;
+  `COALESCE(
+    CASE WHEN json_type(${payload}, '$.properties.info.${v1}') = 'text'
+      THEN json_extract(${payload}, '$.properties.info.${v1}') END,
+    json_extract(${payload}, '$.properties.${v2}')
+  )`;
 const messageCreatedAt = (payload: typeof events.payload | SQL) => sql<number | null>`coalesce(
   json_extract(${payload}, '$.properties.info.time.created'),
   json_extract(${payload}, '$.properties.message.time.created')
 )`;
-
-const conversationMessagePayloadSchema = z.object({
-  event: z.literal('conversation.message.updated'),
-  properties: kilo2ConversationMessageSchema,
-});
-
-const assistantMessageInfoSchema = z
-  .object({
-    id: z.string(),
-    role: z.literal('assistant'),
-  })
-  .passthrough();
-
-const assistantMessageUpdatedPayloadSchema = z
-  .object({
-    event: z.literal('message.updated'),
-    properties: z
-      .object({
-        info: assistantMessageInfoSchema,
-      })
-      .passthrough(),
-  })
-  .passthrough();
-
-const assistantMessagePartSchema = z
-  .object({
-    id: z.string(),
-    messageID: z.string(),
-  })
-  .passthrough();
-
-const assistantMessagePartUpdatedPayloadSchema = z
-  .object({
-    event: z.literal('message.part.updated'),
-    properties: z
-      .object({
-        part: assistantMessagePartSchema,
-      })
-      .passthrough(),
-  })
-  .passthrough();
-
-const assistantMessagePartRemovedPayloadSchema = z
-  .object({
-    event: z.literal('message.part.removed'),
-    properties: z
-      .object({
-        messageID: z.string(),
-        partID: z.string(),
-      })
-      .passthrough(),
-  })
-  .passthrough();
 
 export type InsertEventParams = {
   executionId: string;
@@ -213,7 +174,7 @@ function readV1AssistantPartsByMessageIds(
       const partRow = parsedRow.data;
       const rawPayload = parseJsonValue(partRow.payload);
 
-      const updatedPartPayload = parsePayload(rawPayload, assistantMessagePartUpdatedPayloadSchema);
+      const updatedPartPayload = parsePayload(rawPayload, storedPartUpdatedPayloadSchema);
       if (updatedPartPayload) {
         const part = updatedPartPayload.properties.part;
         if (!partsByMessageId.has(part.messageID)) continue;
@@ -227,7 +188,7 @@ function readV1AssistantPartsByMessageIds(
         continue;
       }
 
-      const removedPartPayload = parsePayload(rawPayload, assistantMessagePartRemovedPayloadSchema);
+      const removedPartPayload = parsePayload(rawPayload, storedPartRemovedPayloadSchema);
       if (removedPartPayload) {
         partsByMessageId
           .get(removedPartPayload.properties.messageID)
@@ -256,12 +217,13 @@ function readAssistantAnswerRows(
 
   for (const messageRow of messageRows) {
     const rawPayload = parseJsonValue(messageRow.payload);
-    const conversation = parsePayload(rawPayload, conversationMessagePayloadSchema);
+    const conversation = parsePayload(rawPayload, storedConversationMessagePayloadSchema);
     if (conversation) {
       parsedRows.push({ answer: readKilo2Answer(conversation.properties.message) });
       continue;
     }
-    const messagePayload = parsePayload(rawPayload, assistantMessageUpdatedPayloadSchema);
+    const messagePayload = parsePayload(rawPayload, storedMessageUpdatedPayloadSchema);
+
     if (!messagePayload) {
       parsedRows.push(null);
       continue;
@@ -349,12 +311,12 @@ export function createEventQueries(db: DrizzleSqliteDODatabase, rawSql: SqlStora
         and(
           eq(starts.session_id, sessionId),
           sql`+${starts.stream_event_type} = 'kilocode'`,
-          gte(starts.entity_id, 'message/'),
-          lt(starts.entity_id, 'message0'),
+          sql`${starts.entity_id} >= ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.start}'`)}`,
+          sql`${starts.entity_id} < ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.end}'`)}`,
           sql`json_valid(${starts.payload})`,
           eq(sql.raw(messageFieldSql('sessionID', 'sessionID', startPayload)), kiloSessionId),
           or(
-            eq(starts.entity_id, `message/${promptMessageId}`),
+            eq(starts.entity_id, getMessageItemIdentity(promptMessageId)),
             and(
               sql.raw(assistantRowSql(startPayload)),
               eq(sql.raw(messageFieldSql('parentID', 'parentID', startPayload)), promptMessageId)
@@ -370,8 +332,8 @@ export function createEventQueries(db: DrizzleSqliteDODatabase, rawSql: SqlStora
     return and(
       eq(events.session_id, sessionId),
       sql`+${events.stream_event_type} = 'kilocode'`,
-      gte(events.entity_id, 'message/'),
-      lt(events.entity_id, 'message0'),
+      sql`${events.entity_id} >= ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.start}'`)}`,
+      sql`${events.entity_id} < ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.end}'`)}`,
       sql`json_valid(${events.payload})`,
       sql.raw(assistantRowSql('"events"."payload"')),
       eq(sql.raw(messageFieldSql('sessionID', 'sessionID', '"events"."payload"')), kiloSessionId),
@@ -461,7 +423,7 @@ export function createEventQueries(db: DrizzleSqliteDODatabase, rawSql: SqlStora
       promptMessageId: string
     ): string | null {
       const messageRow = finalTurnAssistantRow(sessionId, kiloSessionId, promptMessageId);
-      return messageRow?.entity_id?.slice('message/'.length) ?? null;
+      return messageRow?.entity_id?.slice(MESSAGE_ITEM_ID_PREFIX.length) ?? null;
     },
 
     getAssistantAnswerByMessageId(
@@ -473,7 +435,7 @@ export function createEventQueries(db: DrizzleSqliteDODatabase, rawSql: SqlStora
         .from(events)
         .where(
           and(
-            eq(events.entity_id, `message/${assistantMessageId}`),
+            eq(events.entity_id, getMessageItemIdentity(assistantMessageId)),
             eq(events.session_id, sessionId),
             eq(events.stream_event_type, 'kilocode'),
             sql`json_valid(${events.payload})`,

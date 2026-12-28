@@ -18,7 +18,11 @@ import { TRPCError } from '@trpc/server';
 import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import { type TRPC_ERROR_CODE_KEY } from '@trpc/server/rpc';
 import * as z from 'zod';
-import type { AgentConfig } from '@kilocode/db/schema-types';
+import type { RuntimeAgentInput, RuntimeSkillInput } from '@cloud-agent-shared/runtime-profile';
+export type { RuntimeAgentInput, RuntimeSkillInput };
+import type { TerminalPty } from '@cloud-agent-shared/sandbox-control-protocol';
+export type { TerminalPty };
+import { CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE } from '@kilocode/app-shared/cloud-agent';
 import type { GateThreshold } from '@kilocode/app-shared/code-review';
 import type { EgressMode } from '@kilocode/worker-utils/egress-allowlist';
 import { isNetworkSecretStoreRejectionMessage } from '@kilocode/worker-utils/network-secrets';
@@ -81,7 +85,31 @@ import {
   baseGetMessageResultNextOutputSchema,
   baseListPreviewServicesNextOutputSchema,
   type baseGetSessionNextOutputSchema,
+  type GetHostedTurnResultInput,
+  type GetHostedTurnResultOutput,
+  type GetHostedWorkspaceChangeFileInput,
+  type GetHostedWorkspaceChangeFileOutput,
+  type GetHostedWorkspaceChangesInput,
+  type GetHostedWorkspaceChangesOutput,
+  type GetHostedWorkspaceInput,
+  type GetHostedWorkspaceOutput,
+  type GetHostedWorkspacePullRequestFileInput,
+  type GetHostedWorkspacePullRequestFileOutput,
+  type GetHostedWorkspacePullRequestInput,
+  type GetHostedWorkspacePullRequestOutput,
+  type GetHostedWorkspaceStatusInput,
+  type GetHostedWorkspaceStatusOutput,
+  type ListHostedSessionsInput,
+  type ListHostedSessionsOutput,
+  type ListHostedWorkspaceRepositoriesInput,
+  type ListHostedWorkspaceRepositoriesOutput,
+  type ListHostedWorkspacesInput,
+  type ListHostedWorkspacesOutput,
   type ListPreviewServicesOutput,
+  type RefreshHostedWorkspaceChangesInput,
+  type RefreshHostedWorkspaceChangesOutput,
+  type RefreshHostedWorkspacePullRequestInput,
+  type RefreshHostedWorkspacePullRequestOutput,
   workerPreviewOptionsSchema,
 } from '@/routers/cloud-agent-next-schemas';
 import {
@@ -139,24 +167,6 @@ type MCPRemoteServerConfig = {
 };
 
 type MCPServerConfig = MCPLocalServerConfig | MCPRemoteServerConfig;
-
-/** Runtime skill materialized into the sandbox. `rawMarkdown` is written verbatim to SKILL.md;
- * `files` holds companion files keyed by relative path (excluding SKILL.md). */
-export type RuntimeSkillInput = {
-  name: string;
-  rawMarkdown: string;
-  files?: Record<string, string>;
-};
-
-/**
- * Custom kilo agent materialized into `KILO_CONFIG_CONTENT.agent.<slug>`.
- * Mirrors the CLI's AgentConfig shape from `@kilocode/db/schema-types`.
- */
-export type RuntimeAgentInput = {
-  slug: string;
-  name: string;
-  config: AgentConfig;
-};
 
 /**
  * Type definitions for cloud-agent-next API procedures
@@ -363,16 +373,6 @@ export type SendMessageInput = {
   messageId?: string | null;
 };
 
-export type TerminalPty = {
-  id: string;
-  title: string;
-  command: string;
-  args: string[];
-  cwd: string;
-  status: 'running' | 'exited';
-  pid: number;
-};
-
 export type CreateTerminalInput = {
   cloudAgentSessionId: string;
   cols?: number;
@@ -573,7 +573,7 @@ export class InsufficientCreditsError extends Error {
   readonly httpStatus = 402;
   readonly code = 'PAYMENT_REQUIRED';
 
-  constructor(message = 'Insufficient credits: $1 minimum required') {
+  constructor(message = CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE) {
     super(message);
     this.name = 'InsufficientCreditsError';
   }
@@ -841,7 +841,10 @@ type CloudAgentNextTRPCClient = {
     mutate: (input: DeleteWorktreeInput) => Promise<DeleteWorktreeOutput>;
   };
   authorizeWorkspaceSidebar: {
-    mutate: (input: { operation: SidebarOperation; proof?: string }) => Promise<unknown>;
+    mutate: (
+      input: { operation: SidebarOperation; proof?: string },
+      options?: { signal?: AbortSignal }
+    ) => Promise<unknown>;
   };
   workspaceSidebarStatus: {
     mutate: (input: Record<string, never>, options?: { signal?: AbortSignal }) => Promise<unknown>;
@@ -997,6 +1000,54 @@ type CloudAgentNextTRPCClient = {
   getEnvironmentNetworkSecretPins: {
     query: (input: EnvironmentBuildScope) => Promise<unknown>;
   };
+  listHostedWorkspaces: {
+    query: (input: ListHostedWorkspacesInput) => Promise<ListHostedWorkspacesOutput>;
+  };
+  listHostedWorkspaceRepositories: {
+    query: (
+      input: ListHostedWorkspaceRepositoriesInput
+    ) => Promise<ListHostedWorkspaceRepositoriesOutput>;
+  };
+  getHostedWorkspace: {
+    query: (input: GetHostedWorkspaceInput) => Promise<GetHostedWorkspaceOutput>;
+  };
+  getHostedWorkspaceStatus: {
+    query: (input: GetHostedWorkspaceStatusInput) => Promise<GetHostedWorkspaceStatusOutput>;
+  };
+  getHostedWorkspaceChanges: {
+    query: (input: GetHostedWorkspaceChangesInput) => Promise<GetHostedWorkspaceChangesOutput>;
+  };
+  refreshHostedWorkspaceChanges: {
+    mutate: (
+      input: RefreshHostedWorkspaceChangesInput
+    ) => Promise<RefreshHostedWorkspaceChangesOutput>;
+  };
+  getHostedWorkspaceChangeFile: {
+    query: (
+      input: GetHostedWorkspaceChangeFileInput
+    ) => Promise<GetHostedWorkspaceChangeFileOutput>;
+  };
+  getHostedWorkspacePullRequest: {
+    query: (
+      input: GetHostedWorkspacePullRequestInput
+    ) => Promise<GetHostedWorkspacePullRequestOutput>;
+  };
+  refreshHostedWorkspacePullRequest: {
+    mutate: (
+      input: RefreshHostedWorkspacePullRequestInput
+    ) => Promise<RefreshHostedWorkspacePullRequestOutput>;
+  };
+  getHostedWorkspacePullRequestFile: {
+    query: (
+      input: GetHostedWorkspacePullRequestFileInput
+    ) => Promise<GetHostedWorkspacePullRequestFileOutput>;
+  };
+  listHostedSessions: {
+    query: (input: ListHostedSessionsInput) => Promise<ListHostedSessionsOutput>;
+  };
+  getHostedTurnResult: {
+    query: (input: GetHostedTurnResultInput) => Promise<GetHostedTurnResultOutput>;
+  };
 };
 
 /**
@@ -1096,11 +1147,13 @@ export class CloudAgentNextClient {
   private async request<T>(
     endpoint: string,
     operation: () => Promise<T>,
-    extra?: Record<string, unknown>
+    extra?: Record<string, unknown>,
+    signal?: AbortSignal
   ): Promise<T> {
     try {
       return await operation();
     } catch (error) {
+      if (signal?.aborted === true) throw error;
       const expectedTerminalSleep =
         (endpoint === 'createTerminal' ||
           endpoint === 'resizeTerminal' ||
@@ -1231,7 +1284,7 @@ export class CloudAgentNextClient {
       if (
         error instanceof TRPCClientError &&
         error.message === WORKTREE_MEMBERSHIP_CHANGED &&
-        (error.data?.code === 'CONFLICT' || error.shape?.data?.code === 'CONFLICT')
+        readCloudAgentErrorFields(error).code === 'CONFLICT'
       ) {
         throw error;
       }
@@ -1448,8 +1501,7 @@ export class CloudAgentNextClient {
       );
     } catch (error) {
       if (error instanceof TRPCClientError) {
-        const code = error.data?.code ?? error.shape?.data?.code;
-        const httpStatus = error.data?.httpStatus ?? error.shape?.data?.httpStatus;
+        const { code, httpStatus } = readCloudAgentErrorFields(error);
         if (code === 'UNAUTHORIZED' || httpStatus === 401) {
           throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Authentication required' });
         }
@@ -1585,12 +1637,21 @@ export class CloudAgentNextClient {
     });
   }
 
-  authorizeWorkspaceSidebar(input: {
-    operation: SidebarOperation;
-    proof?: string;
-  }): Promise<unknown> {
-    return this.request('authorizeWorkspaceSidebar', () =>
-      this.client.authorizeWorkspaceSidebar.mutate(input)
+  authorizeWorkspaceSidebar(
+    input: {
+      operation: SidebarOperation;
+      proof?: string;
+    },
+    options?: { signal?: AbortSignal }
+  ): Promise<unknown> {
+    return this.request(
+      'authorizeWorkspaceSidebar',
+      () =>
+        options?.signal === undefined
+          ? this.client.authorizeWorkspaceSidebar.mutate(input)
+          : this.client.authorizeWorkspaceSidebar.mutate(input, { signal: options.signal }),
+      undefined,
+      options?.signal
     );
   }
 
@@ -1819,7 +1880,7 @@ export class CloudAgentNextClient {
       if (unavailable) throw unavailable;
       if (
         error instanceof TRPCClientError &&
-        (error.data?.code === 'NOT_FOUND' || error.shape?.data?.code === 'NOT_FOUND') &&
+        readCloudAgentErrorFields(error).code === 'NOT_FOUND' &&
         error.message === 'Message not found'
       ) {
         return null;
@@ -1933,6 +1994,90 @@ export class CloudAgentNextClient {
     return environmentNetworkSecretPinsSchema.parse(
       await this.client.getEnvironmentNetworkSecretPins.query(input)
     );
+  }
+
+  async listHostedWorkspaces(
+    input: ListHostedWorkspacesInput
+  ): Promise<ListHostedWorkspacesOutput> {
+    return this.request('listHostedWorkspaces', () =>
+      this.client.listHostedWorkspaces.query(input)
+    );
+  }
+
+  async listHostedWorkspaceRepositories(
+    input: ListHostedWorkspaceRepositoriesInput
+  ): Promise<ListHostedWorkspaceRepositoriesOutput> {
+    return this.request('listHostedWorkspaceRepositories', () =>
+      this.client.listHostedWorkspaceRepositories.query(input)
+    );
+  }
+
+  async getHostedWorkspace(input: GetHostedWorkspaceInput): Promise<GetHostedWorkspaceOutput> {
+    return this.request('getHostedWorkspace', () => this.client.getHostedWorkspace.query(input));
+  }
+
+  async getHostedWorkspaceStatus(
+    input: GetHostedWorkspaceStatusInput
+  ): Promise<GetHostedWorkspaceStatusOutput> {
+    return this.request('getHostedWorkspaceStatus', () =>
+      this.client.getHostedWorkspaceStatus.query(input)
+    );
+  }
+
+  async getHostedWorkspaceChanges(
+    input: GetHostedWorkspaceChangesInput
+  ): Promise<GetHostedWorkspaceChangesOutput> {
+    return this.request('getHostedWorkspaceChanges', () =>
+      this.client.getHostedWorkspaceChanges.query(input)
+    );
+  }
+
+  async refreshHostedWorkspaceChanges(
+    input: RefreshHostedWorkspaceChangesInput
+  ): Promise<RefreshHostedWorkspaceChangesOutput> {
+    return this.request('refreshHostedWorkspaceChanges', () =>
+      this.client.refreshHostedWorkspaceChanges.mutate(input)
+    );
+  }
+
+  async getHostedWorkspaceChangeFile(
+    input: GetHostedWorkspaceChangeFileInput
+  ): Promise<GetHostedWorkspaceChangeFileOutput> {
+    return this.request('getHostedWorkspaceChangeFile', () =>
+      this.client.getHostedWorkspaceChangeFile.query(input)
+    );
+  }
+
+  async getHostedWorkspacePullRequest(
+    input: GetHostedWorkspacePullRequestInput
+  ): Promise<GetHostedWorkspacePullRequestOutput> {
+    return this.request('getHostedWorkspacePullRequest', () =>
+      this.client.getHostedWorkspacePullRequest.query(input)
+    );
+  }
+
+  async refreshHostedWorkspacePullRequest(
+    input: RefreshHostedWorkspacePullRequestInput
+  ): Promise<RefreshHostedWorkspacePullRequestOutput> {
+    return this.request('refreshHostedWorkspacePullRequest', () =>
+      this.client.refreshHostedWorkspacePullRequest.mutate(input)
+    );
+  }
+
+  async getHostedWorkspacePullRequestFile(
+    input: GetHostedWorkspacePullRequestFileInput
+  ): Promise<GetHostedWorkspacePullRequestFileOutput> {
+    return this.request('getHostedWorkspacePullRequestFile', () =>
+      this.client.getHostedWorkspacePullRequestFile.query(input)
+    );
+  }
+
+  async listHostedSessions(input: ListHostedSessionsInput): Promise<ListHostedSessionsOutput> {
+    return this.request('listHostedSessions', () => this.client.listHostedSessions.query(input));
+  }
+
+  async getHostedTurnResult(input: GetHostedTurnResultInput): Promise<GetHostedTurnResultOutput> {
+    return this.request('getHostedTurnResult', () => this.client.getHostedTurnResult.query(input));
   }
 }
 

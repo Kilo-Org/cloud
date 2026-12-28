@@ -3,15 +3,14 @@
 // the dismiss hook) so each file stays under the max-lines limit.
 import { isPersonalSecurityScope } from '@kilocode/app-shared/security-agent';
 import { hashKey, useMutation, useQueryClient } from '@tanstack/react-query';
-import { toast } from 'sonner-native';
 
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import {
   isLatestMutationGeneration,
   nextMutationGeneration,
 } from '@/lib/hooks/mutation-generations';
+import { invalidateSecurityQueryScopes } from '@/lib/hooks/use-security-agent-commands';
 import { i18n } from '@/i18n';
-import { reconcileFirstPage } from '@/lib/query/infinite-retention';
-import { scheduleCacheMaintenance } from '@/lib/query/schedule-cache-maintenance';
 import { MUTATE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { announceTrialRefusal } from '@/lib/refusal-toast';
 import { isTrialExpiredRefusal } from '@/lib/server-error-copy';
@@ -21,52 +20,30 @@ import { localizedSecurityMarkerMessage } from '@/lib/security-agent-ledger';
 import { useBillingAction, useCanManageBilling } from '@/lib/trial-refusal';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 
-async function invalidateRemediationQueries(
+function invalidateRemediationQueries(
   deps: {
     trpc: ReturnType<typeof useTRPC>;
     queryClient: ReturnType<typeof useQueryClient>;
   },
   target: { scope: string; findingId: string }
 ): Promise<void> {
-  const { trpc, queryClient } = deps;
-  const { scope, findingId } = target;
-  if (isPersonalSecurityScope(scope)) {
-    await Promise.all([
-      queryClient.invalidateQueries({
-        queryKey: trpc.securityAgent.getAnalysis.queryKey({ findingId }),
-      }),
-      queryClient.invalidateQueries({ queryKey: trpc.securityAgent.getFinding.queryKey() }),
-      queryClient.invalidateQueries({ queryKey: trpc.securityAgent.getDashboardStats.queryKey() }),
-    ]);
-    scheduleCacheMaintenance(() => {
-      void reconcileFirstPage(queryClient, trpc.securityAgent.listFindings.queryKey());
-    });
-    return;
-  }
-  const ownerInput = { organizationId: scope };
-  await Promise.all([
-    queryClient.invalidateQueries({
-      queryKey: trpc.organizations.securityAgent.getAnalysis.queryKey({
-        ...ownerInput,
-        findingId,
-      }),
-    }),
-    queryClient.invalidateQueries({
-      queryKey: trpc.organizations.securityAgent.getFinding.queryKey(ownerInput),
-    }),
-    queryClient.invalidateQueries({
-      queryKey: trpc.organizations.securityAgent.getDashboardStats.queryKey(ownerInput),
-    }),
-  ]);
-  scheduleCacheMaintenance(() => {
-    void reconcileFirstPage(
-      queryClient,
-      trpc.organizations.securityAgent.listFindings.queryKey(ownerInput)
-    );
-  });
+  return invalidateSecurityQueryScopes(
+    { ...deps, findingId: target.findingId, deferFindingsReconcile: true },
+    target.scope,
+    ['findings', 'findingDetails', 'analysis', 'dashboardStats']
+  );
 }
 
-export function useStartSecurityRemediation(scope: string) {
+function useQueuedSecurityRemediation<
+  TVars extends { findingId: string },
+  TResult extends { queued: boolean; reason?: string | null },
+>(
+  scope: string,
+  options: {
+    mutate: (vars: TVars) => Promise<TResult>;
+    queuedMessageKey: string;
+  }
+) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   // The scope is the organization id in an organization scope, so the
@@ -77,13 +54,7 @@ export function useStartSecurityRemediation(scope: string) {
   return useMutation({
     ...MUTATE_WHILE_OFFLINE,
     // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
-    mutationFn: (vars: Parameters<typeof trpcClient.securityAgent.startRemediation.mutate>[0]) =>
-      isPersonalSecurityScope(scope)
-        ? trpcClient.securityAgent.startRemediation.mutate(vars)
-        : trpcClient.organizations.securityAgent.startRemediation.mutate({
-            organizationId: scope,
-            ...vars,
-          }),
+    mutationFn: (vars: TVars) => options.mutate(vars),
     onError: error => {
       // The marker copy already follows this reader; only the trial refusal
       // adds the plan step, and only for a role that can take it.
@@ -95,13 +66,13 @@ export function useStartSecurityRemediation(scope: string) {
     },
     onSuccess: async (result, vars) => {
       if (!result.queued) {
-        toast.error(
+        announcingToast.error(
           i18n.t(
             getRemediationUnavailableKey(result.reason) ?? 'securityAgent.remediation.unavailable'
           )
         );
       } else {
-        toast.success(i18n.t('securityAgent.remediation.queued'));
+        announcingToast.success(i18n.t(options.queuedMessageKey));
       }
       await invalidateRemediationQueries(
         { trpc, queryClient },
@@ -111,46 +82,29 @@ export function useStartSecurityRemediation(scope: string) {
   });
 }
 
+export function useStartSecurityRemediation(scope: string) {
+  return useQueuedSecurityRemediation(scope, {
+    mutate: (vars: Parameters<typeof trpcClient.securityAgent.startRemediation.mutate>[0]) =>
+      isPersonalSecurityScope(scope)
+        ? trpcClient.securityAgent.startRemediation.mutate(vars)
+        : trpcClient.organizations.securityAgent.startRemediation.mutate({
+            organizationId: scope,
+            ...vars,
+          }),
+    queuedMessageKey: 'securityAgent.remediation.queued',
+  });
+}
+
 export function useRetrySecurityRemediation(scope: string) {
-  const trpc = useTRPC();
-  const queryClient = useQueryClient();
-  // Same scope-as-organization-id role read as the start above.
-  const canManageBilling = useCanManageBilling(scope);
-  const billingAction = useBillingAction(scope);
-  return useMutation({
-    ...MUTATE_WHILE_OFFLINE,
-    // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
-    mutationFn: (vars: Parameters<typeof trpcClient.securityAgent.retryRemediation.mutate>[0]) =>
+  return useQueuedSecurityRemediation(scope, {
+    mutate: (vars: Parameters<typeof trpcClient.securityAgent.retryRemediation.mutate>[0]) =>
       isPersonalSecurityScope(scope)
         ? trpcClient.securityAgent.retryRemediation.mutate(vars)
         : trpcClient.organizations.securityAgent.retryRemediation.mutate({
             organizationId: scope,
             ...vars,
           }),
-    onError: error => {
-      // The marker copy already follows this reader; only the trial refusal
-      // adds the plan step, and only for a role that can take it.
-      announceTrialRefusal(
-        localizedSecurityMarkerMessage(error, canManageBilling) ?? error.message,
-        billingAction,
-        isTrialExpiredRefusal(error)
-      );
-    },
-    onSuccess: async (result, vars) => {
-      if (!result.queued) {
-        toast.error(
-          i18n.t(
-            getRemediationUnavailableKey(result.reason) ?? 'securityAgent.remediation.unavailable'
-          )
-        );
-      } else {
-        toast.success(i18n.t('securityAgent.remediation.retryQueued'));
-      }
-      await invalidateRemediationQueries(
-        { trpc, queryClient },
-        { scope, findingId: vars.findingId }
-      );
-    },
+    queuedMessageKey: 'securityAgent.remediation.retryQueued',
   });
 }
 
@@ -228,7 +182,7 @@ export function useCancelSecurityRemediation(scope: string) {
     onSuccess: result => {
       // 'cancellation_requested' means the attempt was already running and
       // was only asked to stop — it may still finish and produce a PR.
-      toast.success(
+      announcingToast.success(
         result.status === 'cancellation_requested'
           ? i18n.t('securityAgent.remediation.cancellationRequested')
           : i18n.t('securityAgent.remediation.cancelled')

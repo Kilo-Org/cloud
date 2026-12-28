@@ -1,3 +1,4 @@
+import { ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS as SHARED_ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS } from '@kilocode/app-shared/organizations';
 import {
   ENKRYPT_DETECTOR_IDS,
   type EnkryptDetectorId,
@@ -98,10 +99,8 @@ export function createDefaultEnkryptInputDetectors(): EnkryptInputDetectors {
  * The input detectors admins can configure, in the order the page shows them. Policy violation
  * detection was configurable too; its support was removed, but may be re-added in the future.
  */
-export const ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS = [
-  'injection_attack',
-  'pii',
-] as const satisfies readonly EnkryptDetectorId[];
+export const ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS =
+  SHARED_ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS satisfies readonly EnkryptDetectorId[];
 
 /**
  * The input detectors the gateway enforces: the configurable ones as saved and the defaults, which
@@ -112,8 +111,9 @@ export function enforcedEnkryptInputDetectors(
   detectors: EnkryptInputDetectors
 ): EnkryptInputDetectors {
   const enforced = createDefaultEnkryptInputDetectors();
-  enforced.injection_attack = detectors.injection_attack;
-  enforced.pii = detectors.pii;
+  for (const id of ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS) {
+    Object.assign(enforced, { [id]: detectors[id] });
+  }
   return enforced;
 }
 

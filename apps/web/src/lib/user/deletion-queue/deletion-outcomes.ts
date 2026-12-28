@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, ne, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   user_deletion_requests,
@@ -23,6 +23,10 @@ import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-re
 import { anonymizeCloudUserData } from '@/lib/user';
 import { lockAccountErasure } from '@/lib/user/account-erasure-lock';
 import {
+  flushWebhookTriggerErasureForUser,
+  WEBHOOK_TRIGGER_ERASURE_CLEANUP_BUDGET_MS,
+} from '@/lib/user/webhook-trigger-erasure';
+import {
   prepareOpenAiIdentityHasher,
   type PreparedOpenAiIdentityHasher,
 } from '../blocked-openai-identities';
@@ -32,15 +36,19 @@ import { deletionRequestAuditHmac } from '@/lib/user/deletion-queue/deletion-hma
 import {
   USER_DELETION_ANONYMIZE_MIN_STATEMENT_TIMEOUT_MS,
   USER_DELETION_ANONYMIZE_TIMEOUT_BUFFER_MS,
+  USER_DELETION_BULK_RETRY_MAX,
   USER_DELETION_CONTINUE_DELAY_MS,
   USER_DELETION_MAX_ORDINARY_ATTEMPTS,
   USER_DELETION_RATE_LIMIT_ATTENTION_MS,
+  USER_DELETION_RATE_LIMIT_FALLBACK_MS,
   USER_DELETION_RETRY_BASE_MS,
   USER_DELETION_RETRY_CAP_MS,
 } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import {
+  writeDeletionActivities,
   writeDeletionActivity,
   writeDeletionAudit,
+  writeDeletionAudits,
 } from '@/lib/user/deletion-queue/deletion-audit';
 import { advanceDeletionGates } from '@/lib/user/deletion-queue/deletion-completion';
 import type {
@@ -48,7 +56,11 @@ import type {
   DeletionPreflightOutcome,
   PersistTaskOutcomeResult,
 } from '@/lib/user/deletion-queue/deletion-types';
-import { SUCCESSFUL_TASK_STATUSES } from '@/lib/user/deletion-queue/deletion-types';
+import {
+  ACTIVE_REQUEST_STATUSES,
+  ATTENTION_TASK_STATUSES,
+  SUCCESSFUL_TASK_STATUSES,
+} from '@/lib/user/deletion-queue/deletion-types';
 
 function requestAuditHmac(request: UserDeletionRequest): Promise<string> {
   return deletionRequestAuditHmac({
@@ -224,18 +236,31 @@ async function persistAnonymizeSuccessTx(params: {
       deletedDeviceSessionIds,
     };
   };
-  const closeAfterCommit = (
+  const closeAfterCommit = async (
     result: PersistTaskOutcomeResult & { deletedDeviceSessionIds?: readonly string[] }
-  ): PersistTaskOutcomeResult => {
+  ): Promise<PersistTaskOutcomeResult> => {
     const { deletedDeviceSessionIds, ...rest } = result;
     if (rest.kind === 'applied' && rest.anonymizedUserId) {
+      const anonymizedUserId = rest.anonymizedUserId;
       for (const sessionId of deletedDeviceSessionIds ?? []) {
         invalidateDeviceSession(sessionId);
       }
-      void scheduleDeviceSessionRealtimeClose(
-        { kiloUserId: rest.anonymizedUserId },
-        { persist: false }
+      void scheduleDeviceSessionRealtimeClose({ kiloUserId: anonymizedUserId }, { persist: false });
+      const baseDeadline =
+        params.handlerDeadlineAt ?? Date.now() + WEBHOOK_TRIGGER_ERASURE_CLEANUP_BUDGET_MS;
+      const deadlineMs = Math.min(
+        Date.now() + WEBHOOK_TRIGGER_ERASURE_CLEANUP_BUDGET_MS,
+        baseDeadline - USER_DELETION_ANONYMIZE_TIMEOUT_BUFFER_MS
       );
+      if (deadlineMs > Date.now()) {
+        try {
+          await flushWebhookTriggerErasureForUser(anonymizedUserId, { deadlineMs });
+        } catch (error) {
+          console.warn('Webhook trigger erasure deferred', {
+            errorName: error instanceof Error ? error.name : 'Unknown',
+          });
+        }
+      }
     }
     return rest;
   };
@@ -245,12 +270,12 @@ async function persistAnonymizeSuccessTx(params: {
     USER_DELETION_ANONYMIZE_TIMEOUT_BUFFER_MS -
     USER_DELETION_ANONYMIZE_MIN_STATEMENT_TIMEOUT_MS;
   if (abortWaitAfterMs <= 0) {
-    return closeAfterCommit(await db.transaction(tx => persist(tx, true)));
+    return await closeAfterCommit(await db.transaction(tx => persist(tx, true)));
   }
 
   const signal = AbortSignal.timeout(abortWaitAfterMs);
   try {
-    return closeAfterCommit(await withWebAuthorityWriter(persist, { signal }));
+    return await closeAfterCommit(await withWebAuthorityWriter(persist, { signal }));
   } catch (error) {
     if (
       !signal.aborted ||
@@ -258,7 +283,7 @@ async function persistAnonymizeSuccessTx(params: {
     ) {
       throw error;
     }
-    return closeAfterCommit(await db.transaction(tx => persist(tx, true)));
+    return await closeAfterCommit(await db.transaction(tx => persist(tx, true)));
   }
 }
 
@@ -403,7 +428,7 @@ async function persistTaskDispositionTx(
       break;
     }
     case 'rate_limited': {
-      const retryMs = Math.max(60_000, outcome.retryAfterMs);
+      const retryMs = Math.max(USER_DELETION_RATE_LIMIT_FALLBACK_MS, outcome.retryAfterMs);
       const horizonMs = USER_DELETION_RATE_LIMIT_ATTENTION_MS;
       const rateLimitedSince = step.rate_limited_since
         ? new Date(step.rate_limited_since).getTime()
@@ -585,6 +610,7 @@ export async function retryAttentionTask(params: {
         claim_token: null,
         claimed_until: null,
         rate_limited_since: null,
+        progress_json: resetStepProgressForRetry(step.progress_json),
       })
       .where(eq(user_deletion_steps.id, step.id));
     await writeDeletionAudit(tx, {
@@ -602,6 +628,179 @@ export async function retryAttentionTask(params: {
       details: { error_code: 'manual_retry' },
     });
     return true;
+  });
+}
+
+function resetStepProgressForRetry(progress: UserDeletionTaskProgress): UserDeletionTaskProgress {
+  const { verify_attempt_count: _resetVerifyAttempts, ...rest } = progress;
+  return rest;
+}
+
+export type BulkRetryAttentionTasksResult = {
+  retriedCount: number;
+  remainingCount: number;
+  requestIds: string[];
+};
+
+const BULK_RETRY_ERROR_CODE_RE = /^[a-z0-9_-]+$/;
+
+export async function bulkRetryAttentionTasks(params: {
+  stepKey: UserDeletionStepKey;
+  errorCode: string;
+  actorKiloUserId: string;
+  reason: string;
+  limit?: number;
+}): Promise<BulkRetryAttentionTasksResult> {
+  const reason = params.reason.trim();
+  if (!reason) {
+    throw new Error('Retry reason is required');
+  }
+  const errorCode = params.errorCode.trim();
+  if (!errorCode) {
+    throw new Error('Error code is required');
+  }
+  if (!BULK_RETRY_ERROR_CODE_RE.test(errorCode)) {
+    throw new Error('Error code is invalid');
+  }
+  if (params.stepKey === UserDeletionStepKey.CsaSupportDb) {
+    return { retriedCount: 0, remainingCount: 0, requestIds: [] };
+  }
+  const rawLimit =
+    params.limit !== undefined && Number.isFinite(params.limit)
+      ? Math.trunc(params.limit)
+      : USER_DELETION_BULK_RETRY_MAX;
+  const limit = Math.min(Math.max(rawLimit, 1), USER_DELETION_BULK_RETRY_MAX);
+
+  return db.transaction(async tx => {
+    const candidates = await tx
+      .select({
+        stepId: user_deletion_steps.id,
+        requestId: user_deletion_steps.request_id,
+      })
+      .from(user_deletion_steps)
+      .innerJoin(
+        user_deletion_requests,
+        eq(user_deletion_requests.id, user_deletion_steps.request_id)
+      )
+      .where(
+        and(
+          inArray(user_deletion_requests.status, ACTIVE_REQUEST_STATUSES),
+          eq(user_deletion_steps.step_key, params.stepKey),
+          ne(user_deletion_steps.step_key, UserDeletionStepKey.CsaSupportDb),
+          inArray(user_deletion_steps.status, ATTENTION_TASK_STATUSES),
+          eq(user_deletion_steps.last_error_code, errorCode)
+        )
+      )
+      .orderBy(asc(user_deletion_requests.id), asc(user_deletion_steps.id))
+      .limit(limit);
+
+    if (candidates.length === 0) {
+      return { retriedCount: 0, remainingCount: 0, requestIds: [] };
+    }
+
+    const candidateRequestIds = [...new Set(candidates.map(row => row.requestId))];
+    const candidateStepIds = candidates.map(row => row.stepId);
+
+    // Preserve the same lock order as retryAttentionTask/lockClaimedStep: requests first, then steps.
+    const lockedRequests = await tx
+      .select()
+      .from(user_deletion_requests)
+      .where(inArray(user_deletion_requests.id, candidateRequestIds))
+      .orderBy(asc(user_deletion_requests.id))
+      .for('update');
+    const requestById = new Map(
+      lockedRequests
+        .filter(
+          request =>
+            request.status !== UserDeletionRequestStatus.Completed &&
+            request.status !== UserDeletionRequestStatus.Cancelled
+        )
+        .map(request => [request.id, request])
+    );
+
+    const lockedSteps = await tx
+      .select()
+      .from(user_deletion_steps)
+      .where(inArray(user_deletion_steps.id, candidateStepIds))
+      .orderBy(asc(user_deletion_steps.id))
+      .for('update');
+
+    const eligible: Array<{ step: UserDeletionStep; request: UserDeletionRequest }> = [];
+    for (const step of lockedSteps) {
+      const request = requestById.get(step.request_id);
+      if (
+        !request ||
+        step.step_key !== params.stepKey ||
+        step.last_error_code !== errorCode ||
+        (step.status !== UserDeletionStepStatus.NeedsAttention &&
+          step.status !== UserDeletionStepStatus.ManualActionRequired)
+      ) {
+        continue;
+      }
+      eligible.push({ step, request });
+    }
+
+    const retriedRequestIds = eligible.map(({ request }) => request.id);
+    if (eligible.length > 0) {
+      const eligibleStepIds = eligible.map(({ step }) => step.id);
+      await tx
+        .update(user_deletion_steps)
+        .set({
+          status: UserDeletionStepStatus.Pending,
+          available_at: sql`now()`,
+          window_attempt_count: 0,
+          last_error_code: null,
+          claim_token: null,
+          claimed_until: null,
+          rate_limited_since: null,
+          progress_json: sql`${user_deletion_steps.progress_json} - 'verify_attempt_count'`,
+        })
+        .where(inArray(user_deletion_steps.id, eligibleStepIds));
+
+      const auditEvents = await Promise.all(
+        eligible.map(async ({ request }) => ({
+          requestId: request.id,
+          eventType: UserDeletionAuditEventType.ManualRetry,
+          actorKiloUserId: params.actorKiloUserId,
+          targetEmailHmac: await requestAuditHmac(request),
+          subjectKey: `${params.stepKey}:${crypto.randomUUID()}`,
+          details: { step_key: params.stepKey, code: 'manual_retry' },
+        }))
+      );
+      await writeDeletionAudits(tx, auditEvents);
+      await writeDeletionActivities(
+        tx,
+        eligible.map(({ request }) => ({
+          requestId: request.id,
+          stepKey: params.stepKey,
+          eventType: 'manual_retry',
+          details: { error_code: 'manual_retry' },
+        }))
+      );
+    }
+
+    const [remainingRow] = await tx
+      .select({ count: sql<number>`count(*)::int` })
+      .from(user_deletion_steps)
+      .innerJoin(
+        user_deletion_requests,
+        eq(user_deletion_requests.id, user_deletion_steps.request_id)
+      )
+      .where(
+        and(
+          inArray(user_deletion_requests.status, ACTIVE_REQUEST_STATUSES),
+          eq(user_deletion_steps.step_key, params.stepKey),
+          ne(user_deletion_steps.step_key, UserDeletionStepKey.CsaSupportDb),
+          inArray(user_deletion_steps.status, ATTENTION_TASK_STATUSES),
+          eq(user_deletion_steps.last_error_code, errorCode)
+        )
+      );
+
+    return {
+      retriedCount: retriedRequestIds.length,
+      remainingCount: Number(remainingRow?.count ?? 0) || 0,
+      requestIds: retriedRequestIds,
+    };
   });
 }
 
@@ -655,6 +854,7 @@ export type PersistPreflightOutcomeResult =
       kind: 'applied';
       outcome: DeletionPreflightOutcome;
       accessDisabledUserId?: string;
+      postCommitInvalidation?: () => void;
     }
   | { kind: 'skipped'; reason: 'not_found' | 'not_pending' | 'already_blocked' };
 
@@ -699,10 +899,11 @@ export async function persistPreflightOutcomeTx(
   }
 
   const adoptedUserId = outcome.adoptedUserId;
+  let postCommitInvalidation: (() => void) | undefined;
   if (adoptedUserId) {
     if (preparedAccess && preparedAccess.subject !== adoptedUserId)
       throw new Error('Deletion authority target changed');
-    await disableUserAccessForDeletion(tx, {
+    postCommitInvalidation = await disableUserAccessForDeletion(tx, {
       userId: adoptedUserId,
       requestedByKiloUserId: request.requested_by_kilo_user_id,
       nowIso: preparedAccess?.nowIso ?? new Date().toISOString(),
@@ -740,7 +941,7 @@ export async function persistPreflightOutcomeTx(
   return {
     kind: 'applied',
     outcome,
-    ...(adoptedUserId ? { accessDisabledUserId: adoptedUserId } : {}),
+    ...(adoptedUserId ? { accessDisabledUserId: adoptedUserId, postCommitInvalidation } : {}),
   };
 }
 

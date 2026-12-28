@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
+  UTS_ANACONDA_ISSUER,
+  UTS_ANTHROPIC_ISSUER,
+  UTS_APPLE_ISSUER,
+  UTS_DISCORD_ISSUER,
+  UTS_GITHUB_ISSUER,
+  UTS_GITLAB_ISSUER,
+  UTS_GOOGLE_ISSUER,
+  UTS_LINKEDIN_ISSUER,
+  UTS_OAUTH_PROVIDER_ISSUERS,
+  UTS_OPENAI_ISSUER,
   UTS_SIGNIN_MODE_PARAM,
   UTS_SIGNIN_MODE_SIGNUP,
   UTS_SIGNUP_PATH,
@@ -16,7 +26,10 @@ import {
   UtsSignInLinkResponseSchema,
   UtsSignInResolveRequestSchema,
   UtsSignInResolveResponseSchema,
+  UTS_PROVIDER_OBSERVED_AT_MAX_FUTURE_SKEW_MS,
+  UTS_PROVIDER_OBSERVED_AT_MAX_PAST_SKEW_MS,
   googleEmailIsAuthoritative,
+  parseUtsProviderObservedAt,
 } from './signin-methods';
 
 const oauth = {
@@ -28,6 +41,34 @@ const oauth = {
   clientId: 'google-client-id',
   clientIp: '203.0.113.9',
 };
+
+describe('the OAuth provider issuer identifiers', () => {
+  it('maps every UTS sign-in provider to its canonical issuer constant', () => {
+    expect(UTS_OAUTH_PROVIDER_ISSUERS).toEqual({
+      google: UTS_GOOGLE_ISSUER,
+      openai: UTS_OPENAI_ISSUER,
+      anthropic: UTS_ANTHROPIC_ISSUER,
+      anaconda: UTS_ANACONDA_ISSUER,
+      apple: UTS_APPLE_ISSUER,
+      github: UTS_GITHUB_ISSUER,
+      gitlab: UTS_GITLAB_ISSUER,
+      discord: UTS_DISCORD_ISSUER,
+      linkedin: UTS_LINKEDIN_ISSUER,
+    });
+  });
+
+  it('pins the provider issuer values Web registration and UTS validation share', () => {
+    expect(UTS_OAUTH_PROVIDER_ISSUERS).toMatchObject({
+      google: 'https://accounts.google.com',
+      github: 'https://github.com/login/oauth',
+      gitlab: 'https://gitlab.com',
+      discord: 'https://discord.com',
+      apple: 'https://appleid.apple.com',
+      anaconda: 'https://auth.anaconda.com/api/auth',
+      linkedin: 'https://www.linkedin.com/oauth',
+    });
+  });
+});
 
 describe('the sign-up contract', () => {
   it('names the create scope and path UTS calls', () => {
@@ -92,6 +133,7 @@ describe('the sign-up contract', () => {
   it.each([
     { outcome: 'ready', accountId: 'user-1' },
     { outcome: 'email_in_use' },
+    { outcome: 'method_in_use' },
     { outcome: 'sso_required' },
     { outcome: 'email_signup_disabled' },
     { outcome: 'rate_limited' },
@@ -269,5 +311,32 @@ describe('UtsSignInLinkRequestSchema & UtsSignInLinkResponseSchema', () => {
     ]) {
       expect(UtsSignInLinkResponseSchema.parse(answer)).toEqual(answer);
     }
+  });
+});
+
+describe('parseUtsProviderObservedAt', () => {
+  const now = Date.UTC(2026, 11, 19, 12, 0, 0);
+
+  it('pins the shared freshness bounds', () => {
+    expect(UTS_PROVIDER_OBSERVED_AT_MAX_FUTURE_SKEW_MS).toBe(60_000);
+    expect(UTS_PROVIDER_OBSERVED_AT_MAX_PAST_SKEW_MS).toBe(600_000);
+  });
+
+  it('accepts both inclusive boundaries and normalizes to canonical ISO', () => {
+    expect(parseUtsProviderObservedAt(new Date(now - 600_000).toISOString(), now)).toBe(
+      '2026-12-19T11:50:00.000Z'
+    );
+    expect(parseUtsProviderObservedAt('2026-12-19T12:01:00Z', now)).toBe(
+      '2026-12-19T12:01:00.000Z'
+    );
+  });
+
+  it('rejects a value just outside either boundary', () => {
+    expect(parseUtsProviderObservedAt(new Date(now - 600_001).toISOString(), now)).toBeNull();
+    expect(parseUtsProviderObservedAt(new Date(now + 60_001).toISOString(), now)).toBeNull();
+  });
+
+  it.each([null, undefined, '', 'not-a-date'])('rejects %p', value => {
+    expect(parseUtsProviderObservedAt(value, now)).toBeNull();
   });
 });

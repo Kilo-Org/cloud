@@ -16,6 +16,33 @@ import {
 
 globalThis.React = React;
 
+const mockQueryOptions = jest.fn((input?: unknown) => ({
+  queryKey: input === undefined ? ['query'] : ['query', input],
+}));
+const mockOrgQueryOptions = jest.fn((input?: unknown) => ({
+  queryKey: ['organizations', input],
+}));
+const mockUseQuery = jest.fn((_options: Record<string, unknown>): { data?: unknown } => ({
+  data: undefined,
+}));
+const mockTrpc = {
+  securityAgent: {
+    getOrphanedRepositories: { queryOptions: mockQueryOptions },
+  },
+  organizations: {
+    securityAgent: {
+      getOrphanedRepositories: { queryOptions: mockOrgQueryOptions },
+    },
+  },
+};
+
+jest.mock('@/lib/trpc/utils', () => ({
+  useTRPC: () => mockTrpc,
+}));
+jest.mock('@tanstack/react-query', () => ({
+  useQuery: (options: Record<string, unknown>) => mockUseQuery(options),
+}));
+
 jest.mock('next/link', () => {
   const ReactModule = jest.requireActual('react') as typeof React;
   return {
@@ -32,8 +59,11 @@ jest.mock('next/link', () => {
     }) => ReactModule.createElement('a', { href, ...props }),
   };
 });
+const mockSecurityConfigFormProps = jest.fn();
+
 jest.mock('./SecurityConfigForm', () => ({
-  SecurityConfigForm: () => {
+  SecurityConfigForm: (props: Record<string, unknown>) => {
+    mockSecurityConfigFormProps(props);
     const ReactModule = jest.requireActual('react') as typeof React;
     return ReactModule.createElement('div', null, 'Security settings form');
   },
@@ -78,6 +108,10 @@ function contextValue(overrides: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   mockUseSecurityAgent.mockReturnValue(contextValue());
+  mockUseQuery.mockClear();
+  mockQueryOptions.mockClear();
+  mockOrgQueryOptions.mockClear();
+  mockSecurityConfigFormProps.mockClear();
 });
 
 describe('SecurityAgentGitHubInstallCta', () => {
@@ -153,16 +187,20 @@ describe('SecurityAgentGitHubInstallCta', () => {
 });
 
 describe('Security Agent query error handling', () => {
-  it.each(['UNAUTHORIZED', 'FORBIDDEN', 'NOT_FOUND', 'BAD_REQUEST'])(
-    'fails fast without retrying non-retryable %s errors',
-    code => {
-      const error = { data: { code } };
+  it.each([
+    'UNAUTHORIZED',
+    'FORBIDDEN',
+    'NOT_FOUND',
+    'BAD_REQUEST',
+    'METHOD_NOT_SUPPORTED',
+    'PAYLOAD_TOO_LARGE',
+  ])('fails fast without retrying non-retryable %s errors', code => {
+    const error = { data: { code } };
 
-      expect(isNonRetryableSecurityAgentQueryError(error)).toBe(true);
-      expect(shouldRetrySecurityAgentQuery(0, error)).toBe(false);
-      expect(getSecurityAgentQueryErrorPresentation(error, 'permission').retryable).toBe(false);
-    }
-  );
+    expect(isNonRetryableSecurityAgentQueryError(error)).toBe(true);
+    expect(shouldRetrySecurityAgentQuery(0, error)).toBe(false);
+    expect(getSecurityAgentQueryErrorPresentation(error, 'permission').retryable).toBe(false);
+  });
 
   it('retries transient errors once and then stops', () => {
     const error = { data: { code: 'INTERNAL_SERVER_ERROR' } };
@@ -221,6 +259,8 @@ describe('Security Agent query error handling', () => {
     [401, 'UNAUTHORIZED'],
     [403, 'FORBIDDEN'],
     [404, 'NOT_FOUND'],
+    [405, 'METHOD_NOT_SUPPORTED'],
+    [413, 'PAYLOAD_TOO_LARGE'],
   ] as const)(
     'classifies non-tRPC HTTP %s responses as non-retryable %s',
     (status, expectedCode) => {
@@ -240,11 +280,85 @@ describe('Security Agent query error handling', () => {
       if (status === 403) {
         expect(presentation.guidance).toContain('organization owner or admin');
       }
+      if (status === 405 || status === 413) {
+        expect(presentation.guidance).not.toContain('Check your connection');
+      }
     }
   );
 });
 
 describe('SecurityConfigPage states', () => {
+  it('enables the orphaned repositories query only after personal config loads with GitHub connected', () => {
+    mockUseQuery.mockReturnValue({ data: [{ repoFullName: 'acme/repo', findingCount: 2 }] });
+    mockUseSecurityAgent.mockReturnValue(
+      contextValue({ hasIntegration: true, configData: { isEnabled: true } })
+    );
+
+    const html = renderToStaticMarkup(React.createElement(SecurityConfigPage));
+
+    expect(html).toContain('Security settings form');
+    expect(mockUseQuery).toHaveBeenCalledTimes(1);
+    expect(mockUseQuery.mock.calls[0]?.[0]).toMatchObject({
+      queryKey: ['query'],
+      enabled: true,
+    });
+  });
+
+  it('uses the organization orphaned repositories query key when an organization id is present', () => {
+    mockUseSecurityAgent.mockReturnValue(
+      contextValue({
+        isOrg: true,
+        organizationId: 'org-1',
+        hasIntegration: true,
+        configData: { isEnabled: true },
+      })
+    );
+
+    renderToStaticMarkup(React.createElement(SecurityConfigPage));
+
+    expect(mockOrgQueryOptions).toHaveBeenCalledWith({ organizationId: 'org-1' });
+    expect(mockUseQuery.mock.calls[0]?.[0]).toMatchObject({
+      queryKey: ['organizations', { organizationId: 'org-1' }],
+      enabled: true,
+    });
+  });
+
+  const disabledStates: Array<[string, Record<string, unknown>]> = [
+    ['loading permission', { isLoadingPermission: true, hasIntegration: true, configData: {} }],
+    [
+      'permission error',
+      {
+        permissionError: { data: { code: 'INTERNAL_SERVER_ERROR' } },
+        hasIntegration: true,
+        configData: {},
+      },
+    ],
+    ['missing GitHub integration', { hasIntegration: false, configData: {} }],
+    ['loading config', { hasIntegration: true, isLoadingConfig: true, configData: {} }],
+    [
+      'config error',
+      {
+        hasIntegration: true,
+        configError: { data: { code: 'INTERNAL_SERVER_ERROR' } },
+        configData: {},
+      },
+    ],
+    ['missing config data', { hasIntegration: true, configData: undefined }],
+    ['organization without an id', { isOrg: true, hasIntegration: true, configData: {} }],
+  ];
+
+  it.each(disabledStates)(
+    'keeps the orphaned repositories query disabled for %s',
+    (_label, overrides) => {
+      mockUseSecurityAgent.mockReturnValue(contextValue(overrides));
+
+      renderToStaticMarkup(React.createElement(SecurityConfigPage));
+
+      expect(mockUseQuery).toHaveBeenCalledTimes(1);
+      expect(mockUseQuery.mock.calls[0]?.[0]).toMatchObject({ enabled: false });
+    }
+  );
+
   it('renders a structured loading card while permission loads', () => {
     mockUseSecurityAgent.mockReturnValue(contextValue({ isLoadingPermission: true }));
 
@@ -274,6 +388,61 @@ describe('SecurityConfigPage states', () => {
     expect(html).toContain('Security settings form');
     expect(html).not.toContain('Connect GitHub to get started');
     expect(html).not.toContain('role="alert"');
+  });
+
+  it('hydrates the settings form from loaded server config with model fallback precedence', () => {
+    mockUseSecurityAgent.mockReturnValue(
+      contextValue({
+        hasIntegration: true,
+        configData: {
+          isEnabled: true,
+          slaCriticalDays: 7,
+          triageModelSlug: 'triage-override',
+          modelSlug: 'legacy-model',
+          autoRemediationRequireApproval: false,
+        },
+      })
+    );
+
+    renderToStaticMarkup(React.createElement(SecurityConfigPage));
+
+    const props = mockSecurityConfigFormProps.mock.calls.at(-1)?.[0] as {
+      initialConfig: Record<string, unknown>;
+    };
+    expect(props.initialConfig).toMatchObject({
+      slaConfig: { critical: 7, high: 30, medium: 45, low: 90 },
+      slaEnabled: true,
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: [],
+      triageModelSlug: 'triage-override',
+      analysisModelSlug: 'legacy-model',
+      remediationModelSlug: 'legacy-model',
+      autoRemediationRequireApproval: false,
+      slaNotificationWarningDays: 3,
+      newFindingNotificationsEnabled: false,
+    });
+  });
+
+  it('hydrates default settings when config data is missing', () => {
+    mockUseSecurityAgent.mockReturnValue(
+      contextValue({ hasIntegration: true, configData: undefined })
+    );
+
+    renderToStaticMarkup(React.createElement(SecurityConfigPage));
+
+    const props = mockSecurityConfigFormProps.mock.calls.at(-1)?.[0] as {
+      initialConfig: Record<string, unknown>;
+    };
+    expect(props.initialConfig).toMatchObject({
+      slaConfig: { critical: 15, high: 30, medium: 45, low: 90 },
+      slaEnabled: true,
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: [],
+      analysisMode: 'auto',
+      autoRemediationRequireApproval: true,
+      slaNotificationsEnabled: false,
+      slaNotificationWarningDays: 3,
+    });
   });
 
   it('renders retryable and pending recovery for transient permission errors', () => {

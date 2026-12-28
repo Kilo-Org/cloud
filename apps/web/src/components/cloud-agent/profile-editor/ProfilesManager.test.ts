@@ -6,16 +6,21 @@ import type { Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type * as ProfilesManagerModule from './ProfilesManager';
 import type { ProfileDetailPane } from './ProfileDetailPane';
-import type { ProfileSummary, ProfileSummaryWithOwner } from '@/hooks/useCloudAgentProfiles';
+import type { ProfileMetadata, ProfileMetadataWithOwner } from '@/hooks/useCloudAgentProfiles';
 
 const mockCanManage = jest.fn<() => { data?: { canManage: boolean }; error?: Error }>();
-const mockProfiles = jest.fn<() => { data: ProfileSummary[] }>(() => ({ data: [] }));
+const mockProfiles = jest.fn<() => { data: ProfileMetadata[] }>(() => ({ data: [] }));
 const mockCombinedProfiles = jest.fn<
   () => {
-    data?: { orgProfiles: ProfileSummaryWithOwner[]; personalProfiles: ProfileSummaryWithOwner[] };
+    data?: {
+      orgProfiles: ProfileMetadataWithOwner[];
+      personalProfiles: ProfileMetadataWithOwner[];
+    };
     isLoading?: boolean;
   }
 >();
+const mockSummaryProfiles = jest.fn(() => ({ data: [] }));
+const mockSummaryCombinedProfiles = jest.fn(() => ({ data: undefined }));
 const mockDetailPane = jest.fn<(props: ComponentProps<typeof ProfileDetailPane>) => null>(
   () => null
 );
@@ -23,7 +28,7 @@ const mockCreateProfile =
   jest.fn<(input: { name: string; organizationId?: string }) => Promise<{ id: string }>>();
 const mockToastError = jest.fn();
 
-const personalProfile: ProfileSummaryWithOwner = {
+const personalProfile: ProfileMetadataWithOwner = {
   id: 'profile-1',
   name: 'My Profile',
   ownerType: 'user',
@@ -31,13 +36,6 @@ const personalProfile: ProfileSummaryWithOwner = {
   isDefault: false,
   createdAt: '2026-04-29T00:00:00.000Z',
   updatedAt: '2026-04-29T00:00:00.000Z',
-  varCount: 2,
-  commandCount: 0,
-  mcpServerCount: 1,
-  skillCount: 6,
-  agentCount: 0,
-  kiloCommandCount: 0,
-  instructionCount: 0,
 };
 
 jest.mock('@/hooks/useCloudAgentSettings', () => ({
@@ -47,8 +45,10 @@ jest.mock('@/hooks/useCloudAgentSettings', () => ({
 jest.mock('sonner', () => ({ toast: { error: mockToastError, success: jest.fn() } }));
 
 jest.mock('@/hooks/useCloudAgentProfiles', () => ({
-  useCombinedProfiles: () => mockCombinedProfiles(),
-  useProfiles: () => mockProfiles(),
+  useCombinedProfileMetadata: () => mockCombinedProfiles(),
+  useProfileMetadata: () => mockProfiles(),
+  useCombinedProfiles: () => mockSummaryCombinedProfiles(),
+  useProfiles: () => mockSummaryProfiles(),
   useCombinedProfileMutations: () => ({ createProfile: { mutateAsync: mockCreateProfile } }),
   useProfileMutations: () => ({ createProfile: { mutateAsync: mockCreateProfile } }),
 }));
@@ -71,7 +71,31 @@ beforeEach(() => {
   mockCombinedProfiles
     .mockReset()
     .mockReturnValue({ data: { orgProfiles: [], personalProfiles: [] } });
+  mockSummaryProfiles.mockClear();
+  mockSummaryCombinedProfiles.mockClear();
   mockDetailPane.mockClear();
+});
+
+describe('ProfilesManager profile queries', () => {
+  it('uses the metadata-only personal query without collection counts', () => {
+    mockProfiles.mockReturnValue({ data: [personalProfile] });
+
+    renderManager({ owner: 'user' });
+
+    expect(mockProfiles).toHaveBeenCalled();
+    expect(mockSummaryProfiles).not.toHaveBeenCalled();
+  });
+
+  it('uses the metadata-only organization query without collection counts', () => {
+    mockCombinedProfiles.mockReturnValue({
+      data: { orgProfiles: [personalProfile], personalProfiles: [] },
+    });
+
+    renderManager({ owner: 'organization', organizationId: 'org-1' });
+
+    expect(mockCombinedProfiles).toHaveBeenCalled();
+    expect(mockSummaryCombinedProfiles).not.toHaveBeenCalled();
+  });
 });
 
 describe('ProfilesManager owner scope', () => {

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { totpCode } from '../otp/totp';
 import { createMcpHandler } from '../index';
 import type { ForwardedAuth } from '../types';
+import { createFakeDoState } from '../test-support/fake-do-state';
 import {
   KiloMcpOAuthStore,
   MAX_OTP_ATTEMPTS,
@@ -12,68 +13,7 @@ import {
   PROTECTED_REQUEST_TTL_SECONDS,
 } from './oauth-store';
 
-// Same in-memory/DO pattern as oauth-store.test.ts: a
-// fake `DurableObjectStorage` whose `sql.exec` delegates to a real `node:sqlite`
-// database, so these tests run the REAL drizzle durable-sqlite driver, the REAL
-// generated migration SQL, and real SQLite semantics inside plain node vitest.
 type CursorRow = Record<string, unknown>;
-
-function toSqliteParam(value: unknown): string | number | bigint | null | Uint8Array {
-  if (value === undefined) return null;
-  if (typeof value === 'boolean') return value ? 1 : 0;
-  return value as string | number | bigint | Uint8Array | null;
-}
-
-function sqlExec(db: DatabaseSync, query: string, ...params: unknown[]) {
-  const rows = db.prepare(query).all(...params.map(toSqliteParam)) as CursorRow[];
-  const arrays = rows.map(row => Object.values(row));
-  let index = 0;
-  const iterator = {
-    next: (): IteratorResult<CursorRow> =>
-      index < rows.length
-        ? { value: rows[index++], done: false }
-        : { value: undefined as never, done: true },
-  };
-  return {
-    toArray: () => rows,
-    one: () => rows[0],
-    raw: () => ({ toArray: () => arrays, one: () => arrays[0] }),
-    next: () => iterator.next(),
-    [Symbol.iterator]: () => iterator,
-  };
-}
-
-/** A `DurableObjectState`-shaped fake for constructing the DO under test. */
-function createFakeDoState(db: DatabaseSync) {
-  const kv = new Map<string, unknown>();
-  return {
-    waitUntil: (_promise: Promise<unknown>) => {},
-    storage: {
-      sql: {
-        exec: (query: string, ...params: unknown[]) => sqlExec(db, query, ...params),
-      },
-      transactionSync: <T>(callback: () => T): T => {
-        db.exec('BEGIN');
-        try {
-          const result = callback();
-          db.exec('COMMIT');
-          return result;
-        } catch (error) {
-          db.exec('ROLLBACK');
-          throw error;
-        }
-      },
-      get: async (key: string) => kv.get(key),
-      put: async (key: string, value: unknown) => {
-        kv.set(key, value);
-      },
-      getAlarm: async () => null as number | Date | null,
-      setAlarm: async (_time: number | Date | string) => {},
-      deleteAlarm: async () => {},
-    },
-    blockConcurrencyWhile: <T>(callback: () => Promise<T>): Promise<T> => callback(),
-  };
-}
 
 const NOW = '2026-09-16T12:00:00.000Z';
 const NOW_MS = Date.parse(NOW);
@@ -99,9 +39,11 @@ describe('protected requests and OTP claims (real drizzle durable-sqlite over no
   let db: DatabaseSync;
   let store: InstanceType<typeof KiloMcpOAuthStore>;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     db = new DatabaseSync(':memory:');
-    store = new KiloMcpOAuthStore(createFakeDoState(db) as never, {} as never);
+    const state = createFakeDoState(db);
+    store = new KiloMcpOAuthStore(state as never, {} as never);
+    await state.whenReady();
   });
 
   afterEach(() => {
@@ -517,8 +459,11 @@ describe('protected requests and OTP claims (real drizzle durable-sqlite over no
         }),
         auth
       );
-      const json = (await response.json()) as { error: { code: number; message: string } };
-      return json.error.message;
+      const json = (await response.json()) as {
+        result: { isError: true; content: Array<{ text: string }> };
+      };
+      expect(json.result.isError).toBe(true);
+      return json.result.content[0]!.text;
     };
     const fresh = new Date().toISOString();
 
@@ -551,6 +496,29 @@ describe('protected requests and OTP claims (real drizzle durable-sqlite over no
     );
     expect(await submit(cancelled.id)).toBe(
       'This request was cancelled after too many incorrect codes. Start a new admin or debug call with call_protected.'
+    );
+
+    const userCancelled = await store.createProtectedRequest({
+      sessionId: 'session-1',
+      kiloUserId: 'admin-1',
+      clientId: 'client-1',
+      path: 'organizations.admin.list',
+      kind: 'admin',
+      inputJson: null,
+      nowIso: fresh,
+    });
+    // Another session cannot cancel this row
+    await store.cancelProtectedRequest(userCancelled.id, 'other-session');
+    expect(await store.peekProtectedRequest(userCancelled.id, 'session-1', fresh)).toEqual({
+      status: 'pending',
+    });
+    // The owning session's cancellation removes the pending row and reports a neutral reason
+    await store.cancelProtectedRequest(userCancelled.id, 'session-1');
+    expect(await store.peekProtectedRequest(userCancelled.id, 'session-1', fresh)).toEqual({
+      status: 'gone',
+    });
+    expect(await submit(userCancelled.id)).toBe(
+      'This request is no longer pending. Start a new admin or debug call with call_protected.'
     );
   });
 });

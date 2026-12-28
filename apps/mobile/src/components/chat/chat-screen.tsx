@@ -1,7 +1,8 @@
+/* eslint-disable max-lines -- the chat screen composes the transcript, composer, header, and its sheet hosts. */
 import { type ListRenderItem } from '@shopify/flash-list';
 import { type RemoteModelState, type StoredMessage } from '@kilocode/cloud-agent-sdk';
 import { type Href, useRouter } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { Alert, Pressable, View } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useTranslation } from 'react-i18next';
@@ -21,11 +22,11 @@ import { useSessionModelOptions } from '@/lib/hooks/use-session-model-options';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useOrganization } from '@/lib/organization-context';
 import { useChat, useChatList, useChatPlace } from '@/lib/chat/use-chat';
+import { remoteServerView } from '@/lib/chat/remote-mcp-surface';
 import { CHAT_UNAVAILABLE_KEY } from '@/lib/chat/state';
 import { asMessages } from '@/lib/chat/turns';
 import { getChatBackendsHasLoaded, useChatBackends } from '@/lib/chat/backend-store';
 import { useTargetSupportsImages } from '@/lib/chat/backend-capabilities';
-import { rememberModelFacts } from '@/lib/chat/layers';
 import { CREDITS_FAILURE_KEY, resolveChatTarget } from '@/lib/chat/backend-target';
 import { useLocalModels } from '@/lib/chat/local-models';
 import { switchChatModel } from '@/lib/chat/model-switch';
@@ -113,10 +114,11 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
   const router = useRouter();
   const { organizationId } = useOrganization();
   const place = useChatPlace();
-  const { state, send, stop, retry } = useChat(place, opened);
+  const { state, send, stop, retry, selectTarget } = useChat(place, opened);
   const { chats, rename } = useChatList(place);
+  const chatsById = useMemo(() => new Map(chats.map(chat => [chat.sessionId, chat])), [chats]);
   // A chat is listed once its session is written. Until then it has no row to name.
-  const summary = chats.find(chat => chat.sessionId === state.sessionId);
+  const summary = chatsById.get(state.sessionId);
   const title = summary === undefined || summary.title === '' ? t('common.chat') : summary.title;
   // The sheet's whole model — the Kilo control, the settings-tools group switch
   // and the remote servers — is read here. The header draws its dot from the
@@ -155,41 +157,59 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
     remoteModelState: NO_REMOTE,
   });
   const availableOptions = useChatModelOptions(modelOptions.options, backends, localModels);
+  const availableOptionsById = useMemo(
+    () => new Map(availableOptions.map(option => [option.id, option])),
+    [availableOptions]
+  );
+  const modelsById = useMemo(() => new Map(models.map(option => [option.id, option])), [models]);
 
-  // The model the next message goes to. It starts as the one the conversation
-  // is on and changes the moment the person picks another, which is what makes
-  // the switch apply to the next message and not to what was already said. The
-  // effort works the same way: a reopened chat shows the one it was opened with.
-  const [picked, setPicked] = useState<string | null>(null);
-  const [pickedVariant, setPickedVariant] = useState<string | null>(null);
-  const model = picked ?? state.model;
-  const pickedOption = availableOptions.find(option => option.id === model);
+  // The model the next message goes to. A pending selection is canonical chat
+  // state, and otherwise the conversation's own target is used. That keeps the
+  // composer aligned with a session move, which clears the selection.
+  const selection = state.selection;
+  const model = selection === null ? state.model : selection.model;
+  const pickedOption = availableOptionsById.get(model);
   const choices: EffortChoices = {
     variants: pickedOption?.variants ?? [],
-    efforts: models.find(option => option.id === model)?.variantEfforts,
+    efforts: modelsById.get(model)?.variantEfforts,
   };
-  const variant = pickedVariant ?? variantOfEffort(choices, state.effort);
+  const selectedEffort = selection === null ? state.effort : selection.effort;
+  const variant = selection?.variant ?? variantOfEffort(choices, selectedEffort);
   // Until the list loads, the chat keeps the effort it was opened with rather
   // than dropping it for a model the screen cannot see yet.
-  const effort = pickedOption === undefined ? state.effort : effortOfVariant(choices, variant);
+  const effort = pickedOption === undefined ? selectedEffort : effortOfVariant(choices, variant);
   const webSearch = useWebSearchSetting(place, state.sessionId, model);
-  const imagesSupported = useTargetSupportsImages(model);
+  const imagesSupported = useTargetSupportsImages(model, organizationId ?? undefined);
 
-  // The attach control and the send path read image support from the gateway
-  // list this screen loads, not only from the one the chat list loaded.
-  useEffect(() => {
-    rememberModelFacts(models);
-  }, [models]);
+  // The picker bridge and a disclosure Alert can hold this screen's earlier
+  // callbacks until after the chat moved or the catalog changed, so the target
+  // is resolved against the current snapshot and options when it applies.
+  const latest = useRef({ state, availableOptionsById, modelsById, selectTarget });
+  latest.current = { state, availableOptionsById, modelsById, selectTarget };
 
   const selectModel = (modelId: string, variantId: string | null) => {
+    const current = latest.current;
+    const currentModel =
+      current.state.selection === null ? current.state.model : current.state.selection.model;
     switchChatModel({
-      currentModel: model,
+      currentModel,
       nextModel: modelId,
-      nextModelName: availableOptions.find(option => option.id === modelId)?.name ?? modelId,
+      nextModelName: current.availableOptionsById.get(modelId)?.name ?? modelId,
       t,
       accept: () => {
-        setPicked(modelId);
-        setPickedVariant(variantId);
+        const now = latest.current;
+        const option = now.availableOptionsById.get(modelId);
+        const nextChoices: EffortChoices = {
+          variants: option?.variants ?? [],
+          efforts: now.modelsById.get(modelId)?.variantEfforts,
+        };
+        // A provider pick names no variant, so the chat keeps the effort it is
+        // stored with only when the chosen model offers it. Until the list
+        // loads, the stored effort is kept rather than guessed away.
+        const readVariant = variantId ?? variantOfEffort(nextChoices, now.state.effort);
+        const nextEffort =
+          option === undefined ? now.state.effort : effortOfVariant(nextChoices, readVariant);
+        now.selectTarget({ model: modelId, effort: nextEffort, variant: variantId });
       },
     });
   };
@@ -206,7 +226,31 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
   // question and the row above the composer reach it through this one action.
   const addCredits = useChatAddCredits(place);
 
-  const messages = asMessages(state);
+  const messages = useMemo(
+    () =>
+      asMessages({
+        sessionId: state.sessionId,
+        turns: state.turns,
+        answering: state.answering,
+        asked: state.asked,
+        askedImages: state.askedImages,
+        askedFrom: state.askedFrom,
+        askedAnswer: state.askedAnswer,
+        displaced: state.displaced,
+        waiting: state.waiting,
+      }),
+    [
+      state.sessionId,
+      state.turns,
+      state.answering,
+      state.asked,
+      state.askedImages,
+      state.askedFrom,
+      state.askedAnswer,
+      state.displaced,
+      state.waiting,
+    ]
+  );
   const actions = useChatMessageActions(state, messages, { retry, addCredits });
   const { actionsFor } = actions;
   const details = useChatDetails({
@@ -219,7 +263,9 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
   });
 
   const renderItem: ListRenderItem<StoredMessage> = useCallback(
-    ({ item }) => <MessageBubble message={item} {...actionsFor(item)} />,
+    ({ item }) => (
+      <MessageBubble message={item} {...actionsFor(item)} resolveRemoteMcpView={remoteServerView} />
+    ),
     [actionsFor]
   );
 
@@ -418,7 +464,7 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
         webSearch={webSearch}
       />
       <MessageDetailsSheet {...actions.details} modelOptions={modelOptions.options} />
-      <ChatDetailsSheet {...details.sheet} />
+      <ChatDetailsSheet {...details.sheet} organizationId={organizationId ?? undefined} />
     </View>
   );
 }

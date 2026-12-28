@@ -2,16 +2,15 @@ import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import type { FraudFingerprintLookupResponse } from 'stytch';
 import { Client, envs } from 'stytch';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import type { User } from '@kilocode/db/schema';
-import { stytch_fingerprints } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
+import { kilocode_users, stytch_fingerprints } from '@kilocode/db/schema';
+import { eq, sql } from 'drizzle-orm';
 import { blockUser } from '@/lib/user/block';
 import { getFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import { captureException } from '@sentry/nextjs';
 import { updateStytchValidation } from '@kilocode/web-shared/lib/customerInfo';
 import { domainIsRestrictedFromStytchFreeCredits } from './domainIsRestrictedFromStytchFreeCredits';
-import { grantCreditForCategory } from '@kilocode/web-shared/lib/promotionalCredits';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
 
 const NEXT_PUBLIC_STYTCH_PROJECT_ENV = getEnvVariable('NEXT_PUBLIC_STYTCH_PROJECT_ENV');
@@ -34,13 +33,54 @@ async function getStytchClient(): Promise<Client> {
   return client;
 }
 
+export type StytchStatusResult = {
+  status: boolean | null;
+  isFirstValidation: boolean;
+};
+
+type StytchErrorClassification = {
+  statusCode?: number;
+  errorType?: string;
+};
+
+function classifyStytchError(error: unknown): StytchErrorClassification {
+  if (typeof error !== 'object' || error === null) return {};
+  const candidate = error as { status_code?: unknown; error_type?: unknown };
+  const statusCode =
+    typeof candidate.status_code === 'number' && Number.isFinite(candidate.status_code)
+      ? candidate.status_code
+      : undefined;
+  const errorType =
+    typeof candidate.error_type === 'string' && /^[a-z0-9_]{1,64}$/i.test(candidate.error_type)
+      ? candidate.error_type
+      : undefined;
+  return { statusCode, errorType };
+}
+
+/**
+ * Raw SDK errors can echo request metadata (emails, telemetry IDs, headers), so
+ * telemetry receives a fresh error carrying only non-identifying classification.
+ */
+function sanitizeErrorForTelemetry(error: unknown, context: string): Error {
+  const { statusCode, errorType } = classifyStytchError(error);
+  const details = [
+    statusCode !== undefined ? `status_code=${statusCode}` : undefined,
+    errorType !== undefined ? `error_type=${errorType}` : undefined,
+  ].filter((detail): detail is string => detail !== undefined);
+  return new Error(
+    details.length > 0 ? `${context} failed (${details.join(', ')})` : `${context} failed`
+  );
+}
+
 export const getStytchStatus = async (
   user: User,
   telemetryId: string | null,
   headers: Headers
-): Promise<boolean | null> => {
-  if (user.has_validation_stytch !== null) return user.has_validation_stytch;
-  if (!telemetryId) return null;
+): Promise<StytchStatusResult> => {
+  if (user.has_validation_stytch !== null) {
+    return { status: user.has_validation_stytch, isFirstValidation: false };
+  }
+  if (!telemetryId) return { status: null, isFirstValidation: false };
 
   const fingerprintData = await (
     await getStytchClient()
@@ -50,21 +90,35 @@ export const getStytchStatus = async (
       external_metadata: { external_id: user.google_user_email },
     })
     .catch(err => {
-      captureException(err, {
+      const { statusCode, errorType } = classifyStytchError(err);
+      const tags: Record<string, string> = { source: 'stytch_fingerprint_lookup' };
+      if (statusCode !== undefined) tags.status_code = String(statusCode);
+      if (errorType !== undefined) tags.error_type = errorType;
+      captureException(sanitizeErrorForTelemetry(err, 'Stytch fingerprint lookup'), {
         //missing telemetry_id just means hacker or adblocker: expected non-problematic error
-        level:
-          err.status_code === 404 && err.error_type === 'telemetry_id_not_found' ? 'info' : 'error',
-        tags: { source: 'stytch_fingerprint_lookup' },
-        extra: { telemetryId, email: user.google_user_email },
+        level: statusCode === 404 && errorType === 'telemetry_id_not_found' ? 'info' : 'error',
+        tags,
       });
       return null;
     });
   if (!fingerprintData) {
-    return null; //404
+    return { status: null, isFirstValidation: false }; //404
   }
-  const { kilo_free_tier_allowed } = await saveFingerprints(user, fingerprintData, headers);
+  const { kilo_free_tier_allowed, updatedValidation } = await saveFingerprints(
+    user,
+    fingerprintData,
+    headers
+  );
 
-  return kilo_free_tier_allowed;
+  if (updatedValidation) {
+    return { status: kilo_free_tier_allowed, isFirstValidation: true };
+  }
+
+  const persistedUser = await db.query.kilocode_users.findFirst({
+    where: eq(kilocode_users.id, user.id),
+    columns: { has_validation_stytch: true },
+  });
+  return { status: persistedUser?.has_validation_stytch ?? null, isFirstValidation: false };
 };
 
 export async function getStoredFingerprint(kiloUserId: string) {
@@ -75,9 +129,10 @@ export async function getStoredFingerprint(kiloUserId: string) {
 
 export async function isKnownFingerprintOfOtherUser(
   kiloUserId: string,
-  visitorFingerprint: string
+  visitorFingerprint: string,
+  connection: DrizzleConnection = db
 ): Promise<boolean> {
-  const existingFingerprints = await db.query.stytch_fingerprints.findMany({
+  const existingFingerprints = await connection.query.stytch_fingerprints.findMany({
     where: eq(stytch_fingerprints.visitor_fingerprint, visitorFingerprint),
     columns: { kilo_user_id: true },
   });
@@ -89,9 +144,7 @@ export async function isKnownFingerprintOfOtherUser(
   if (existingFingerprints.length > 0 && fingerprintsOfOtherUsers.length > 0) {
     if (process.env.NODE_ENV !== 'test')
       console.log('SECURITY: fingerprint found for other users:', {
-        kiloUserId,
-        visitorFingerprint,
-        fingerprintsOfOtherUsers: fingerprintsOfOtherUsers.map(fp => fp.kilo_user_id).join(', '),
+        otherUserMatchCount: fingerprintsOfOtherUsers.length,
       });
     return true;
   }
@@ -122,41 +175,59 @@ export async function saveFingerprints(
     user.google_user_email.toLowerCase().includes('stytchfail');
 
   if (inDevModeAndStytchPassEmail) {
-    console.log(
-      `SECURITY: Auto-approving Stytch validation for ${user.google_user_email} in dev mode`
-    );
+    console.log('SECURITY: Auto-approving Stytch validation in dev mode', { userId: user.id });
   } else if (inDevModeAndStytchFailEmail) {
-    console.log(
-      `SECURITY: Auto-failing Stytch validation for ${user.google_user_email} in dev mode`
-    );
+    console.log('SECURITY: Auto-failing Stytch validation in dev mode', { userId: user.id });
   }
 
-  const kilo_free_tier_allowed = inDevModeAndStytchFailEmail
-    ? false
-    : inDevModeAndStytchPassEmail ||
-      (verdict.action === 'ALLOW' &&
-        !emailLocalPartHasTooManyDigits(user.google_user_email) &&
-        !(await isKnownFingerprintOfOtherUser(user.id, fingerprints.visitor_fingerprint)) &&
-        !(await domainIsRestrictedFromStytchFreeCredits(user)));
+  // Evaluate non-fingerprint eligibility rules before taking the advisory
+  // lock so it guards only the visitor-fingerprint check and insert.
+  const nonFingerprintChecksPassed =
+    !inDevModeAndStytchFailEmail &&
+    !inDevModeAndStytchPassEmail &&
+    verdict.action === 'ALLOW' &&
+    !emailLocalPartHasTooManyDigits(user.google_user_email) &&
+    !(await domainIsRestrictedFromStytchFreeCredits(user));
 
-  const stytchFingerprint = {
-    ...fraudDetectionHeaders,
-    ...fingerprints,
-    kilo_user_id: user.id,
-    verdict_action: verdict.action,
-    detected_device_type: verdict.detected_device_type,
-    is_authentic_device: verdict.is_authentic_device,
-    reasons: verdict.reasons,
-    created_at: new Date(fingerprintData.created_at).toISOString(),
-    status_code: fingerprintData.status_code,
-    fingerprint_data: fingerprintData,
-    kilo_free_tier_allowed,
-  };
-  if (process.env.NODE_ENV !== 'test')
-    console.log('SECURITY: saving fingerprint:', stytchFingerprint);
-  await db.insert(stytch_fingerprints).values(stytchFingerprint);
+  const visitorFingerprintLockKey = `stytch-visitor-fingerprint:${fingerprints.visitor_fingerprint}`;
+  const { kilo_free_tier_allowed, stytchFingerprint } = await db.transaction(async tx => {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${visitorFingerprintLockKey}, 0))`
+    );
 
-  await updateStytchValidation(user, {
+    const kilo_free_tier_allowed = inDevModeAndStytchFailEmail
+      ? false
+      : inDevModeAndStytchPassEmail ||
+        (nonFingerprintChecksPassed &&
+          !(await isKnownFingerprintOfOtherUser(user.id, fingerprints.visitor_fingerprint, tx)));
+
+    const stytchFingerprint = {
+      ...fraudDetectionHeaders,
+      ...fingerprints,
+      kilo_user_id: user.id,
+      verdict_action: verdict.action,
+      detected_device_type: verdict.detected_device_type,
+      is_authentic_device: verdict.is_authentic_device,
+      reasons: verdict.reasons,
+      created_at: new Date(fingerprintData.created_at).toISOString(),
+      status_code: fingerprintData.status_code,
+      fingerprint_data: fingerprintData,
+      kilo_free_tier_allowed,
+    };
+    if (process.env.NODE_ENV !== 'test')
+      console.log('SECURITY: saving fingerprint:', {
+        verdict_action: stytchFingerprint.verdict_action,
+        detected_device_type: stytchFingerprint.detected_device_type,
+        is_authentic_device: stytchFingerprint.is_authentic_device,
+        reasons: stytchFingerprint.reasons,
+        kilo_free_tier_allowed: stytchFingerprint.kilo_free_tier_allowed,
+      });
+    await tx.insert(stytch_fingerprints).values(stytchFingerprint);
+
+    return { kilo_free_tier_allowed, stytchFingerprint };
+  });
+
+  const updatedValidation = await updateStytchValidation(user, {
     ...user,
     has_validation_stytch: kilo_free_tier_allowed,
   });
@@ -170,7 +241,6 @@ export async function saveFingerprints(
     if (process.env.NODE_ENV !== 'test')
       console.log('SECURITY: autobanned user for SMART_RATE_LIMIT_BANNED:', {
         userId: user.id,
-        email: user.google_user_email,
       });
   }
 
@@ -192,36 +262,25 @@ export async function saveFingerprints(
           stytch_device_authentic: stytchFingerprint.is_authentic_device,
           stytch_block_reasons: stytchFingerprint.reasons,
           stytch_free_tier_allowed: stytchFingerprint.kilo_free_tier_allowed,
-          stytch_city: stytchFingerprint.http_x_vercel_ip_city,
-          stytch_country: stytchFingerprint.http_x_vercel_ip_country,
-          stytch_user_agent: stytchFingerprint.http_user_agent,
         },
       },
     });
   } catch (error) {
-    captureException(error, {
+    captureException(sanitizeErrorForTelemetry(error, 'PostHog stytch_created_db capture'), {
       tags: { source: 'posthog_capture_stytch_created_db' },
     });
   }
 
-  return { kilo_free_tier_allowed };
+  return { kilo_free_tier_allowed, updatedValidation };
 }
 
-/**
- * Structured signup attribution. Discriminated union so each source can
- * carry its own payload (openclaw has none today; credit-campaign carries
- * the slug needed for DB lookup).
- */
-export type SignupSource =
-  | { kind: 'openclaw-security-advisor' }
-  | { kind: 'credit-campaign'; slug: string }
-  | null;
+/** Structured signup attribution; credit-campaign carries the slug needed for DB lookup. */
+export type SignupSource = { kind: 'credit-campaign'; slug: string } | null;
 
 /**
  * Handles signup promotion logic for users who pass both Turnstile and
  * Stytch validation. The automatic welcome credit was removed; this
- * function now only grants product-specific signup bonuses based on
- * `signupSource`.
+ * function now only grants signup campaign bonuses based on `signupSource`.
  */
 export async function handleSignupPromotion(
   user: User,
@@ -229,23 +288,6 @@ export async function handleSignupPromotion(
   signupSource: SignupSource = null
 ): Promise<void> {
   if (!passedValidations) return;
-
-  if (signupSource?.kind === 'openclaw-security-advisor') {
-    try {
-      await grantCreditForCategory(user, {
-        credit_category: 'openclaw-security-advisor-signup-bonus',
-        counts_as_selfservice: false,
-      });
-    } catch (error) {
-      captureException(error, {
-        tags: {
-          source: 'signup_promotion_credit_grant',
-          credit_category: 'openclaw-security-advisor-signup-bonus',
-        },
-        extra: { userId: user.id, email: user.google_user_email, signupSource },
-      });
-    }
-  }
 
   if (signupSource?.kind === 'credit-campaign') {
     const { grantCreditCampaignBonus } = await import('@/lib/credit-campaigns');

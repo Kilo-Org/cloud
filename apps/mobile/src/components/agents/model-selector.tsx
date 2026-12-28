@@ -26,6 +26,7 @@ import {
   COMPACT_CONTROL_HIT_SLOP_DP,
   FIELD_TRIGGER_BODY_CLASS,
   FIELD_TRIGGER_FRAME_CLASS,
+  TOUCH_TARGET_CLASS,
 } from '@/lib/a11y/tap-target';
 import { autoModelLabel } from '@/lib/auto-model-name';
 import { formatDate, formatList } from '@/lib/format';
@@ -36,7 +37,10 @@ import {
   modelNameStatesFree,
 } from '@/lib/free-model-data-disclosure';
 import { type ModelOption, thinkingEffortLabel } from '@/lib/hooks/use-available-models';
-import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
+import {
+  createGatewayOption,
+  type SessionModelOption,
+} from '@/lib/hooks/use-session-model-options';
 import { type SinglePushRoute, useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { modelPickerCostLabel } from '@/lib/model-cost';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -121,7 +125,7 @@ function toSessionModelOption(option: ModelOption | SessionModelOption): Session
     };
   }
 
-  return { ...option, displayId: option.id, showGatewayMetadata: true };
+  return createGatewayOption(option);
 }
 
 export function openModelPicker(
@@ -186,6 +190,10 @@ export function ModelSelector({
   const colors = useThemeColors();
   const { t } = useTranslation();
   const selectionContext = useContext(ModelPickerSelectionScopeContext);
+  const pickerOptions = useMemo(
+    () => options.map(option => toSessionModelOption(option)),
+    [options]
+  );
 
   if (isLoading) {
     const loadingBar = (
@@ -232,7 +240,6 @@ export function ModelSelector({
     return loadingBar;
   }
 
-  const pickerOptions = options.map(option => toSessionModelOption(option));
   const selectedModel = pickerOptions.find(option => option.id === value);
   const providerAware = pickerOptions.some(
     option => option.modelRef !== undefined || !option.showGatewayMetadata
@@ -477,7 +484,7 @@ export function ModelPickerOptionRow({
   // locale), so the badge and its accessibility phrase only render when it
   // does not. The free Auto model is decided by id too: nine catalogs name it
   // with a free word the badge label does not contain.
-  const showFreeBadge = free && !byok && !modelNameStatesFree(name, option.displayId);
+  const showFreeBadge = free && !modelNameStatesFree(name, option.displayId);
   const accessibilityLabel = formatList(
     [
       option.provider?.name,
@@ -508,8 +515,14 @@ export function ModelPickerOptionRow({
   return (
     <View className="border-b-[0.5px] border-hair-soft">
       <View className="flex-row items-center gap-3 pr-4">
+        {/* The row wrapper is only as tall as its tallest child, so vertical
+         * hitSlop would be clipped at its bounds; the row pressable carries the
+         * 44pt target on its own box. */}
         <Pressable
-          className="min-h-9 min-w-0 flex-1 flex-row items-center ps-4 py-3 active:bg-secondary"
+          className={cn(
+            TOUCH_TARGET_CLASS,
+            'min-w-0 flex-1 flex-row items-center ps-4 py-3 active:bg-secondary'
+          )}
           onPress={() => {
             onSelectModel(option);
           }}

@@ -1,6 +1,8 @@
 export {
   MAX_AUTHORIZATION_LENGTH,
   RECORD_FUTURE_SKEW_SECONDS,
+  clearStsCache,
+  clearUtsCache,
   createVerifier,
   inspectBearerScope,
   type AcceptsPats,
@@ -21,12 +23,33 @@ export {
   type VerifySuccess,
 } from './verifier';
 export {
+  NO_STORE_HEADERS,
+  bearerChallengeHeader,
+  createFailures,
   failureResponse,
+  type BearerChallengeOptions,
   type FailureBody,
   type FailureError,
   type FailureReason,
+  type Failures,
   type VerifyFailure,
 } from './failure';
+export {
+  DPOP_ALGORITHMS,
+  DPOP_HEADER_TYPE,
+  DPOP_MAX_PROOF_LENGTH,
+  DPOP_REPLAY_LIFETIME_SECONDS,
+  computeDpopAth,
+  computeJwkThumbprint,
+  createDpopReplayCache,
+  verifyDpopProof,
+  verifyResourceDpopProof,
+  type DpopFailureReason,
+  type DpopProofVerifyResult,
+  type DpopPublicJwk,
+  type DpopReplayCheck,
+  type DpopRequestInput,
+} from './dpop';
 export type { WaitUntil } from './flight';
 export {
   JWKS_FETCH_TIMEOUT_MS,
@@ -39,6 +62,7 @@ export {
   JWKS_TTL_MS,
   KEY_SET_OLDEST_AGE_HEADER,
   KEY_SET_OLDEST_READ_AT_HEADER,
+  KeySetAgesSchema,
   UNKNOWN_KID_REFRESH_INTERVAL_MS,
   UTS_FEED_KID_PREFIX,
   UTS_TOKEN_KID_PREFIX,
@@ -60,7 +84,9 @@ export {
   FEED_WAIT_AFTER_MS,
   FeedHeadPayloadSchema,
   RevocationListWireSchema,
+  orgMembershipRevocationKey,
   type FeedHead,
+  type RevocationFeedHeadAnswer,
   type RevocationFeedSource,
   type RevocationList,
   type RevocationListWire,
@@ -76,10 +102,13 @@ export {
   PAT_LOOKUPS_PER_SECOND_PER_ADDRESS,
   PAT_LOOKUP_TIMEOUT_MS,
   PAT_MAX_STALE_MS,
+  PAT_SSO_MAX_STALE_MS,
   PAT_NEGATIVE_TTL_MS,
   PAT_POSITIVE_TTL_MS,
   PAT_RETRY_MS,
   PAT_SHARED_CACHE_TIMEOUT_MS,
+  BotKeyLookupResultSchema,
+  PatLookupResultSchema,
   PatRecordSchema,
   patRecordScopes,
   type PatCacheKey,
@@ -90,6 +119,13 @@ export {
   type PatRecord,
   type SharedPatCache,
 } from './pat';
+export {
+  MAX_ENCODED_HEADER_LENGTH,
+  classifyBearerFamily,
+  decodeBase64UrlJsonSegment,
+  isUtsProtectedHeader,
+  type BearerFamily,
+} from './bearer-family';
 export {
   BOT_KEY_LENGTH,
   BOT_KEY_PREFIX,

@@ -89,6 +89,32 @@ describe('workspace installation lock statement budget', () => {
     expect(budget).toBeGreaterThan(serverLock);
   });
 
+  it('rejects an unusable lock wait before the section opens', async () => {
+    await expect(
+      withInstallationServerLock('slack', installationId, async () => 'done', {
+        lockTimeoutMs: 0,
+      })
+    ).rejects.toThrow(
+      new RangeError('A lock wait must be a whole number of milliseconds, at least 1')
+    );
+    expect(mockTransaction).not.toHaveBeenCalled();
+    expect(executed).toHaveLength(0);
+  });
+
+  it('renders a custom lock wait before taking the lock', async () => {
+    await expect(
+      withInstallationServerLock('slack', installationId, async () => 'done', {
+        lockTimeoutMs: 750,
+      })
+    ).resolves.toBe('done');
+
+    expect(executed.map(({ sql }) => sql)).toEqual([
+      "SET LOCAL lock_timeout = '750ms'",
+      'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+      `SET LOCAL statement_timeout = '${INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS}ms'`,
+    ]);
+  });
+
   it('renders both sections from the shared budget and lock wait constants', async () => {
     await withInstallationServerLock('discord', installationId, async () => 'done');
     const serverSection = executed.map(({ sql }) => sql);

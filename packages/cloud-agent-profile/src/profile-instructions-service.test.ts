@@ -8,6 +8,9 @@ import {
   MAX_PROFILE_INSTRUCTIONS,
   instructionCreateInputSchema,
   instructionUpdateInputSchema,
+  listInstructionMetadataForProfile,
+  getProfileInstructionMetadata,
+  getProfileInstruction,
   createInstruction,
   updateInstruction,
   deleteInstruction,
@@ -24,10 +27,20 @@ const PROFILE_ID = '11111111-1111-4111-8111-111111111111';
  * It does not model PostgreSQL row-lock visibility: the `.for('update')` call
  * is only counted, and no two-connection lock-ordering test exists here.
  */
-type InstructionRow = { id: string; profile_id: string } & Record<string, unknown>;
+type InstructionRow = {
+  id: string;
+  profile_id: string;
+  name: string;
+  content: string;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+} & Record<string, unknown>;
 
 function isColumnChunk(value: unknown): value is { name: string } {
-  if (typeof value !== 'object' || value === null) return false;
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
   const chunk = value as { name?: unknown; dataType?: unknown; columnType?: unknown };
   return (
     typeof chunk.name === 'string' &&
@@ -37,14 +50,20 @@ function isColumnChunk(value: unknown): value is { name: string } {
 }
 
 function isParamChunk(value: unknown): value is { value: unknown } {
-  if (typeof value !== 'object' || value === null || !('value' in value)) return false;
+  if (typeof value !== 'object' || value === null || !('value' in value)) {
+    return false;
+  }
   return 'encoder' in value || typeof (value as { value?: unknown }).value === 'string';
 }
 
 function collectPredicates(node: unknown, pairs: Array<[string, unknown]>): void {
-  if (typeof node !== 'object' || node === null) return;
+  if (typeof node !== 'object' || node === null) {
+    return;
+  }
   const chunks = (node as { queryChunks?: unknown }).queryChunks;
-  if (!Array.isArray(chunks)) return;
+  if (!Array.isArray(chunks)) {
+    return;
+  }
   let column: string | undefined;
   for (const chunk of chunks) {
     if (isColumnChunk(chunk)) {
@@ -52,7 +71,9 @@ function collectPredicates(node: unknown, pairs: Array<[string, unknown]>): void
       continue;
     }
     if (isParamChunk(chunk)) {
-      if (column) pairs.push([column, chunk.value]);
+      if (column) {
+        pairs.push([column, chunk.value]);
+      }
       continue;
     }
     if (typeof chunk === 'object' && chunk !== null && 'queryChunks' in chunk) {
@@ -65,6 +86,7 @@ function createInstructionServiceDb(options: {
   profileExists?: boolean;
   instructionCount?: number;
   instructions?: Record<string, string>;
+  instructionRows?: InstructionRow[];
 }) {
   const profileExists = options.profileExists ?? true;
   const state = {
@@ -72,12 +94,25 @@ function createInstructionServiceDb(options: {
     inserted: [] as Array<{ name: string; content: string }>,
     lockCalls: 0,
     updateSets: [] as Array<Record<string, unknown>>,
-    instructions: new Map<string, InstructionRow>(
-      Object.entries(options.instructions ?? {}).map(([id, profileId]) => [
-        id,
-        { id, profile_id: profileId },
-      ])
-    ),
+    selections: [] as Array<{ table: unknown; fields: unknown }>,
+    instructions: new Map<string, InstructionRow>([
+      ...Object.entries(options.instructions ?? {}).map(
+        ([id, profileId]) =>
+          [
+            id,
+            {
+              id,
+              profile_id: profileId,
+              name: '',
+              content: '',
+              enabled: true,
+              created_at: '',
+              updated_at: '',
+            },
+          ] as [string, InstructionRow]
+      ),
+      ...(options.instructionRows ?? []).map(row => [row.id, row] as [string, InstructionRow]),
+    ]),
   };
 
   function matchingInstructions(condition: unknown): InstructionRow[] {
@@ -89,6 +124,7 @@ function createInstructionServiceDb(options: {
   }
 
   function buildSelect(table: unknown, fields: unknown, condition: unknown) {
+    state.selections.push({ table, fields });
     const resolveRows = () => {
       if (table === agent_environment_profiles) {
         return profileExists ? [{ id: PROFILE_ID }] : [];
@@ -97,7 +133,27 @@ function createInstructionServiceDb(options: {
         if (typeof fields === 'object' && fields !== null && 'n' in fields) {
           return [{ n: state.instructionCount }];
         }
-        return matchingInstructions(condition).map(row => ({ id: row.id }));
+        const rows = matchingInstructions(condition);
+        if (fields === undefined) {
+          return rows;
+        }
+        if (typeof fields !== 'object' || fields === null) {
+          return rows;
+        }
+        const keys = Object.keys(fields);
+        return rows.map(row => {
+          const projected: Record<string, unknown> = {};
+          for (const key of keys) {
+            if (key === 'createdAt') {
+              projected[key] = row.created_at;
+            } else if (key === 'updatedAt') {
+              projected[key] = row.updated_at;
+            } else {
+              projected[key] = row[key as keyof InstructionRow];
+            }
+          }
+          return projected;
+        });
       }
       throw new Error('Instruction service test db: unexpected table');
     };
@@ -107,7 +163,8 @@ function createInstructionServiceDb(options: {
         state.lockCalls += 1;
         return result;
       },
-      limit: () => Promise.resolve(resolveRows()),
+      orderBy: () => result,
+      limit: () => result,
       then: (onFulfilled?: (value: unknown) => unknown, onRejected?: (error: unknown) => unknown) =>
         Promise.resolve(resolveRows()).then(onFulfilled, onRejected),
     };
@@ -271,6 +328,16 @@ describe('createInstruction validation', () => {
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(state.inserted).toHaveLength(0);
   });
+
+  test('locks the profile ownership row in the create transaction', async () => {
+    const { db, state } = createInstructionServiceDb({ profileExists: false });
+
+    await expect(
+      createInstruction(db, PROFILE_ID, { name: 'repo-rules', content: 'body' }, OWNER)
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(state.lockCalls).toBe(1);
+    expect(state.inserted).toHaveLength(0);
+  });
 });
 
 describe('updateInstruction validation', () => {
@@ -308,14 +375,26 @@ describe('updateInstruction atomic profile-scoped mutation', () => {
 
   test('rejects an instruction owned by another profile without mutating it', async () => {
     const { db, state } = createInstructionServiceDb({
-      instructions: { 'instruction-1': 'other-profile' },
+      instructionRows: [
+        {
+          id: 'instruction-1',
+          profile_id: 'other-profile',
+          name: 'other-rules',
+          content: 'Other content',
+          enabled: true,
+          created_at: '',
+          updated_at: '',
+        },
+      ],
     });
 
     await expect(
       updateInstruction(db, PROFILE_ID, 'instruction-1', { content: 'Updated' }, OWNER)
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
-    expect(state.instructions.get('instruction-1')).toMatchObject({ profile_id: 'other-profile' });
-    expect(state.instructions.get('instruction-1')?.content).toBeUndefined();
+    expect(state.instructions.get('instruction-1')).toMatchObject({
+      profile_id: 'other-profile',
+      content: 'Other content',
+    });
   });
 
   test('validates an empty patch without issuing an UPDATE', async () => {
@@ -401,13 +480,26 @@ describe('setInstructionEnabled atomic profile-scoped mutation', () => {
 
   test('rejects an instruction owned by another profile without updating it', async () => {
     const { db, state } = createInstructionServiceDb({
-      instructions: { 'instruction-1': 'other-profile' },
+      instructionRows: [
+        {
+          id: 'instruction-1',
+          profile_id: 'other-profile',
+          name: 'other-rules',
+          content: 'Other content',
+          enabled: false,
+          created_at: '',
+          updated_at: '',
+        },
+      ],
     });
 
     await expect(
       setInstructionEnabled(db, PROFILE_ID, 'instruction-1', true, OWNER)
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
-    expect(state.instructions.get('instruction-1')?.enabled).toBeUndefined();
+    expect(state.instructions.get('instruction-1')).toMatchObject({
+      profile_id: 'other-profile',
+      enabled: false,
+    });
   });
 });
 
@@ -451,5 +543,108 @@ describe('createInstruction cap enforcement', () => {
     });
     expect(state.lockCalls).toBe(2);
     expect(state.instructionCount).toBe(MAX_PROFILE_INSTRUCTIONS);
+  });
+});
+
+const INSTRUCTION_ROW: InstructionRow = {
+  id: 'instruction-1',
+  profile_id: PROFILE_ID,
+  name: 'repo-rules',
+  content: '# Rules',
+  enabled: true,
+  created_at: '2026-01-01T00:00:00.000Z',
+  updated_at: '2026-01-02T00:00:00.000Z',
+};
+
+describe('listInstructionMetadataForProfile projection', () => {
+  test('selects only metadata columns and never projects content', async () => {
+    const { db, state } = createInstructionServiceDb({ instructionRows: [INSTRUCTION_ROW] });
+
+    const rows = await listInstructionMetadataForProfile(db, PROFILE_ID);
+
+    expect(rows).toEqual([
+      {
+        id: 'instruction-1',
+        name: 'repo-rules',
+        enabled: true,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-02T00:00:00.000Z',
+      },
+    ]);
+    expect(rows[0]).not.toHaveProperty('content');
+    const selection = state.selections
+      .filter(entry => entry.table === agent_environment_profile_instructions)
+      .at(-1);
+    expect(Object.keys(selection?.fields as object)).toEqual([
+      'id',
+      'name',
+      'enabled',
+      'createdAt',
+      'updatedAt',
+    ]);
+  });
+});
+
+describe('getProfileInstructionMetadata ownership', () => {
+  test('returns the metadata projection for a caller who owns the profile', async () => {
+    const { db } = createInstructionServiceDb({ instructionRows: [INSTRUCTION_ROW] });
+
+    await expect(getProfileInstructionMetadata(db, PROFILE_ID, OWNER)).resolves.toEqual([
+      {
+        id: 'instruction-1',
+        name: 'repo-rules',
+        enabled: true,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-02T00:00:00.000Z',
+      },
+    ]);
+  });
+
+  test('rejects a caller who does not own the profile', async () => {
+    const { db } = createInstructionServiceDb({
+      profileExists: false,
+      instructionRows: [INSTRUCTION_ROW],
+    });
+
+    await expect(getProfileInstructionMetadata(db, PROFILE_ID, OWNER)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'Profile not found',
+    });
+  });
+});
+
+describe('getProfileInstruction single-row lookup', () => {
+  test('returns the full instruction for the owned profile', async () => {
+    const { db } = createInstructionServiceDb({ instructionRows: [INSTRUCTION_ROW] });
+
+    await expect(getProfileInstruction(db, PROFILE_ID, 'instruction-1', OWNER)).resolves.toEqual({
+      id: 'instruction-1',
+      name: 'repo-rules',
+      content: '# Rules',
+      enabled: true,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-02T00:00:00.000Z',
+    });
+  });
+
+  test('rejects an instruction owned by another profile', async () => {
+    const { db } = createInstructionServiceDb({
+      instructionRows: [{ ...INSTRUCTION_ROW, id: 'instruction-2', profile_id: 'other-profile' }],
+    });
+
+    await expect(
+      getProfileInstruction(db, PROFILE_ID, 'instruction-2', OWNER)
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  test('checks profile ownership before reading the instruction', async () => {
+    const { db } = createInstructionServiceDb({
+      profileExists: false,
+      instructionRows: [INSTRUCTION_ROW],
+    });
+
+    await expect(
+      getProfileInstruction(db, PROFILE_ID, 'instruction-1', OWNER)
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Profile not found' });
   });
 });

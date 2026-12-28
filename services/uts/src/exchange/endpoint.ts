@@ -1,7 +1,8 @@
 import {
   KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
-  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_API_MCP_READ_SCOPE,
+  WORKLOAD_OIDC_CLIENT_ID,
   RuntimeDelegationDeadlineSchema,
   UTS_TOKEN_EXCHANGE_TARGET_PARAM,
   UtsProcedureTargetSchema,
@@ -19,8 +20,10 @@ import {
   acrOfAmr,
   audienceOfScope,
   isGuardedMcpTarget,
+  isServiceAccountUserId,
   resourceOriginOf,
   utsExchangeRules,
+  mcpPendingInteractionsExchangeAllowed,
 } from '@kilocode/uts-contracts';
 
 import { z } from 'zod';
@@ -28,13 +31,22 @@ import { BEARER, type AccessTokenKeys, verifyUtsAccessToken } from '../account/b
 import type { UtsConfig } from '../env';
 import type { DelegatedExchangeInput, GrantsAccess } from '../grants/store';
 import { identifyClient } from '../oauth/clients';
-import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
+import {
+  classifyFailure,
+  failureResponse,
+  oauthError,
+  temporarilyUnavailable,
+} from '../oauth/errors';
 import type { Params } from '../oauth/params';
 import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
 import { type ScopeRegistry, clientScopeRefusal } from '../scopes/policy';
+import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 import type { SignerAccess } from '../token/mint';
 import { type WorkGrantService, exchangeWorkSource } from '../workflow-grants/work-source';
+import { WORKLOAD_OIDC_MCP_SCOPES, type IsServiceAccountActive } from '../oidc-exchange/endpoint';
+import type { WorkloadOidcStoreAccess } from '../oidc-exchange/http-handler';
+import { exchangeWorkloadOidcDelegated } from '../oidc-exchange/store';
 import { type ExchangeLimit, type ExchangeWindows, exchangeRetryAfter } from './limits';
 import type { PepperProof, RuntimeDelegations } from './delegations';
 
@@ -111,6 +123,12 @@ export type ExchangeDeps = {
   sign: SignerAccess;
   scopes: ScopeRegistry;
   exchange: ExchangeService;
+  /** Called once the STS caller verified and an exchange rule admits it. */
+  onCallerAuthenticated?: () => void;
+  workloadOidcExchange?: {
+    withStore: WorkloadOidcStoreAccess;
+    isServiceAccountActive: IsServiceAccountActive;
+  };
 };
 
 /** A verified subject token. */
@@ -131,10 +149,21 @@ const FORBIDDEN_WORK_PARAMS = [
   'payer',
 ] as const;
 
-function invalidClient(description: string): Response {
+function invalidClient(description?: string): Response {
   return oauthError('invalid_client', 401, description, {
     'WWW-Authenticate': 'Bearer realm="uts"',
   });
+}
+
+/** Verifies an exchange route's STS caller for its scope and admitted workload. */
+export async function verifyExchangeCaller(
+  deps: { callers: ServiceTokenVerifier },
+  request: Request,
+  { scope, workload }: { scope: string; workload: string }
+): Promise<{ workload: string } | Response> {
+  const caller = await deps.callers(request.headers.get('Authorization'), scope);
+  if (caller.status === 'unavailable') return temporarilyUnavailable();
+  return caller.status === 'verified' && caller.workload === workload ? caller : invalidClient();
 }
 
 export function slowDown(limit: ExchangeLimit, retryAfter: number): Response {
@@ -200,6 +229,7 @@ export async function handleTokenExchange(
   if (environmentRules.length === 0) {
     return invalidClient('the STS token does not allow this exchange');
   }
+  deps.onCallerAuthenticated?.();
   const callerWait = exchangeRetryAfter(exchange.windows, 'caller', actor, exchange.now());
   if (callerWait !== null) return slowDown('caller', callerWait);
 
@@ -342,9 +372,12 @@ export async function handleTokenExchange(
   const client = identifyClient(claims.client_id);
   if (
     scope === KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE &&
-    (claims.scope !== KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE ||
-      client.kind !== 'third_party' ||
-      claims.org === undefined)
+    !mcpPendingInteractionsExchangeAllowed({
+      clientKind: client.kind,
+      actor,
+      subjectScope: claims.scope,
+      orgId: claims.org,
+    })
   ) {
     return oauthError(
       'invalid_grant',
@@ -352,13 +385,23 @@ export async function handleTokenExchange(
       'an organization pending-interactions consent is required'
     );
   }
+  const isWorkloadOidcMcpSubject =
+    claims.client_id === WORKLOAD_OIDC_CLIENT_ID &&
+    isServiceAccountUserId(claims.sub) &&
+    claims.org !== undefined &&
+    deadline === undefined &&
+    deps.workloadOidcExchange !== undefined &&
+    (WORKLOAD_OIDC_MCP_SCOPES as readonly string[]).includes(claims.scope) &&
+    (scope === KILO_API_MCP_READ_SCOPE || scope === KILO_API_MCP_CALL_SCOPE);
+
   if (
-    client.kind === 'unknown' ||
-    clientScopeRefusal(
-      [claims.scope],
-      { kind: client.kind, clientId: claims.client_id },
-      deps.scopes
-    ) !== null
+    !isWorkloadOidcMcpSubject &&
+    (client.kind === 'unknown' ||
+      clientScopeRefusal(
+        [claims.scope],
+        { kind: client.kind, clientId: claims.client_id },
+        deps.scopes
+      ) !== null)
   ) {
     return oauthError('invalid_grant', 400, 'the subject token is invalid, expired or revoked');
   }
@@ -378,42 +421,107 @@ export async function handleTokenExchange(
   const expiresAt = nowSeconds + lifetime;
 
   // 6. The store transaction.
-  const input: DelegatedExchangeInput = {
-    environment: config.environment,
-    clientKind: client.kind,
-    accountId: claims.sub,
-    clientId: claims.client_id,
-    grantId: claims.sid,
-    orgId: claims.org ?? null,
-    subjectScope: claims.scope,
-    subjectIssuedAt: new Date(claims.iat * 1000),
-    subjectTokenId: claims.jti,
-    subjectKid: kid,
-    scope,
-    actor,
-    lifetimeSeconds: lifetime,
-  };
-  let stored;
+  let stored:
+    | { outcome: 'issued'; tokenId: string }
+    | { outcome: 'invalid_scope' | 'invalid_grant' | 'pepper_unavailable' };
   let delegationId: string | undefined;
-  try {
-    if (deadline === undefined) {
-      stored = await deps.grants(grants => grants.exchangeDelegated(input));
-    } else {
-      const runtime = exchange.runtime;
-      if (runtime === undefined) return oauthError('unsupported_grant_type', 400);
-      delegationId = crypto.randomUUID();
-      const pepper = await runtime.pepper(delegationId);
-      if (pepper === null) return temporarilyUnavailable();
-      stored = await runtime.store.create({
-        ...input,
-        id: delegationId,
-        deadline: new Date(deadline * 1000),
-        pepper,
-        tokenExpiresAt: new Date(expiresAt * 1000),
+  let createdLeaseId: string | undefined;
+  // Deletes a renewable lease created in step 6 that nothing returns, best-effort: no
+  // `delegation_id` escaped, so a retry creates a fresh id and cleanup may fail without changing
+  // the refusal.
+  const discardLease = async (leaseId: string | undefined): Promise<void> => {
+    const runtime = exchange.runtime;
+    if (leaseId === undefined || runtime === undefined) return;
+    try {
+      await runtime.store.discard({
+        environment: config.environment,
+        actor,
+        id: leaseId,
       });
+    } catch (error) {
+      classifyFailure(error, 'token_exchange');
     }
-  } catch (error) {
-    return failureResponse(error, 'token_exchange');
+  };
+  if (
+    isWorkloadOidcMcpSubject &&
+    deps.workloadOidcExchange !== undefined &&
+    claims.org !== undefined
+  ) {
+    const workloadExchange = deps.workloadOidcExchange;
+    const orgId = claims.org;
+    try {
+      const accountAnswer = await workloadExchange.isServiceAccountActive(orgId, claims.sub);
+      const accountStatus =
+        typeof accountAnswer === 'string' ? accountAnswer : accountAnswer.status;
+      const authorityVersion =
+        typeof accountAnswer === 'string' ? undefined : accountAnswer.authorityVersion;
+      if (accountStatus === 'unavailable') return temporarilyUnavailable();
+      stored = await workloadExchange.withStore(store =>
+        exchangeWorkloadOidcDelegated(store, {
+          environment: config.environment,
+          policyId: claims.sid,
+          orgId,
+          botUserId: claims.sub,
+          clientId: claims.client_id,
+          subjectScope: claims.scope,
+          subjectIssuedAt: new Date(claims.iat * 1000),
+          subjectTokenId: claims.jti,
+          subjectKid: kid,
+          scope,
+          actor,
+          lifetimeSeconds: lifetime,
+          authorityVersion,
+          serviceAccountActive: accountStatus === 'active',
+        })
+      );
+    } catch (error) {
+      return failureResponse(error, 'token_exchange');
+    }
+  } else {
+    const input: DelegatedExchangeInput = {
+      environment: config.environment,
+      clientKind: client.kind === 'unknown' ? 'third_party' : client.kind,
+      accountId: claims.sub,
+      clientId: claims.client_id,
+      grantId: claims.sid,
+      orgId: claims.org ?? null,
+      subjectScope: claims.scope,
+      subjectIssuedAt: new Date(claims.iat * 1000),
+      subjectTokenId: claims.jti,
+      subjectKid: kid,
+      scope,
+      actor,
+      lifetimeSeconds: lifetime,
+    };
+    try {
+      if (deadline === undefined) {
+        stored = await deps.grants(grants => grants.exchangeDelegated(input));
+      } else {
+        const runtime = exchange.runtime;
+        if (runtime === undefined) return oauthError('unsupported_grant_type', 400);
+        const leaseId = crypto.randomUUID();
+        const pepper = await runtime.pepper(leaseId);
+        if (pepper === null) return temporarilyUnavailable();
+        try {
+          stored = await runtime.store.create({
+            ...input,
+            id: leaseId,
+            deadline: new Date(deadline * 1000),
+            pepper,
+            tokenExpiresAt: new Date(expiresAt * 1000),
+          });
+        } catch (error) {
+          // A throw from create() can follow a committed transaction (a disconnect or deadline
+          // during COMMIT has an unknown outcome), so delete the generated id best-effort.
+          await discardLease(leaseId);
+          throw error;
+        }
+        // Only a lease the store actually committed can be orphaned by a later failure.
+        if (stored.outcome === 'issued') createdLeaseId = leaseId;
+      }
+    } catch (error) {
+      return failureResponse(error, 'token_exchange');
+    }
   }
   if (stored.outcome === 'pepper_unavailable') return temporarilyUnavailable();
   if (stored.outcome !== 'issued') {
@@ -423,30 +531,46 @@ export async function handleTokenExchange(
   }
 
   // 7. The signer call.
-  const issued = UtsAccessTokenClaimsSchema.parse({
-    iss: config.endpoints.issuer,
-    exp: expiresAt,
-    aud: audienceOfScope(scope),
-    sub: claims.sub,
-    client_id: claims.client_id,
-    iat: nowSeconds,
-    jti: stored.tokenId,
-    scope,
-    ...(claims.org === undefined ? {} : { org: claims.org }),
-    act: { sub: actor },
-    ...(policy.renewable ? {} : { req: actor }),
-    ...(target === null ? {} : { target }),
-    sid: claims.sid,
-    ...(delegationId === undefined ? {} : { dlg: delegationId }),
-    ...(claims.auth_time === undefined ? {} : { auth_time: claims.auth_time }),
-    ...(claims.amr === undefined ? {} : { amr: claims.amr, acr: acrOfAmr(claims.amr) }),
-    env: config.environment,
-  });
-  const signed = await deps.sign(claims.sid, [issued]);
-  if (signed.status === 'unavailable') return temporarilyUnavailable();
-  if (signed.status === 'misconfigured') return oauthError('server_error', 500);
+  let signed: Awaited<ReturnType<SignerAccess>>;
+  try {
+    const issued = UtsAccessTokenClaimsSchema.parse({
+      iss: config.endpoints.issuer,
+      exp: expiresAt,
+      aud: audienceOfScope(scope),
+      sub: claims.sub,
+      client_id: claims.client_id,
+      iat: nowSeconds,
+      jti: stored.tokenId,
+      scope,
+      ...(claims.org === undefined ? {} : { org: claims.org }),
+      act: { sub: actor },
+      ...(policy.renewable ? {} : { req: actor }),
+      ...(target === null ? {} : { target }),
+      sid: claims.sid,
+      ...(createdLeaseId === undefined ? {} : { dlg: createdLeaseId }),
+      ...(claims.auth_time === undefined ? {} : { auth_time: claims.auth_time }),
+      ...(claims.amr === undefined ? {} : { amr: claims.amr, acr: acrOfAmr(claims.amr) }),
+      env: config.environment,
+    });
+    signed = await deps.sign(claims.sid, [issued]);
+  } catch (error) {
+    await discardLease(createdLeaseId);
+    return failureResponse(error, 'token_exchange');
+  }
+  if (signed.status === 'signed') delegationId = createdLeaseId;
+  if (signed.status === 'unavailable') {
+    await discardLease(createdLeaseId);
+    return temporarilyUnavailable();
+  }
+  if (signed.status === 'misconfigured') {
+    await discardLease(createdLeaseId);
+    return oauthError('server_error', 500);
+  }
   const expiresIn = Math.floor((expiresAt * 1000 - exchange.now()) / 1000);
-  if (expiresIn <= 0) return temporarilyUnavailable();
+  if (expiresIn <= 0) {
+    await discardLease(createdLeaseId);
+    return temporarilyUnavailable();
+  }
   const body: TokenExchangeResponse = {
     access_token: signed.tokens[0],
     issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,

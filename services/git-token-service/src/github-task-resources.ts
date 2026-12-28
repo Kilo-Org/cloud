@@ -11,13 +11,14 @@ import {
   type GitHubTaskScope,
 } from '@kilocode/worker-utils/github-task-grant';
 import { readGitTokenServiceSecret, type GitTokenServiceSecretsEnv } from './secrets';
+import { resolveGitHubApiBaseUrl } from './lib/github-api-url.js';
+import { GITHUB_TOKEN_EXPIRY_BUFFER_MS as EXPIRY_MS } from './lib/github-token-expiry.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { SessionRepositoryPermissions } from './github-token-service.js';
 
 const MAX_TASK_RESOURCE_LOOKUPS = 16;
 const SCOPED_USER_TOKEN_CACHE_PREFIX = 'gh-scoped-user-token:v2:';
 const SCOPED_USER_TOKEN_CACHE_TTL_MS = 30 * 60 * 1000;
-const SCOPED_USER_TOKEN_EXPIRY_BUFFER_MS = 5 * 60 * 1000;
 const SCOPED_USER_TOKEN_MIN_TTL_SECONDS = 60;
 
 const CachedScopedTokenSchema = z.object({
@@ -67,7 +68,7 @@ export class GitHubTaskResources {
      */
     private readonly githubFetch: GitHubEgressFetch | null = null
   ) {
-    this.root = (env.GITHUB_API_BASE_URL?.trim() || 'https://api.github.com').replace(/\/+$/, '');
+    this.root = resolveGitHubApiBaseUrl(env.GITHUB_API_BASE_URL);
   }
 
   private async readJson(response: Response): Promise<unknown> {
@@ -263,10 +264,7 @@ export class GitHubTaskResources {
     if (cacheKey && this.env.TOKEN_CACHE) {
       const cached = await this.env.TOKEN_CACHE.get(cacheKey, 'json');
       const parsedCache = CachedScopedTokenSchema.safeParse(cached);
-      if (
-        parsedCache.success &&
-        parsedCache.data.expiresAt - Date.now() >= SCOPED_USER_TOKEN_EXPIRY_BUFFER_MS
-      ) {
+      if (parsedCache.success && parsedCache.data.expiresAt - Date.now() >= EXPIRY_MS) {
         return parsedCache.data.token;
       }
     }

@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ScrollView, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { SessionPageSheet } from '@/components/agents/session-page-sheet';
 import { RefusalStatus } from '@/components/refusal-status';
@@ -14,12 +15,14 @@ import {
   type ProposalEditorInput,
   useReviewMemoryProposalEditor,
 } from '@/lib/hooks/use-review-memory-proposal-editor';
+import { REVIEW_MEMORY_PROPOSAL_LIMITS } from '@kilocode/app-shared/code-review';
 import { proposalStatusLabel } from '@/lib/review-memory-proposals';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 
 export function ReviewMemoryProposalSheet(props: ProposalEditorInput) {
   const { permission } = props;
   const { t } = useTranslation();
+  const insets = useSafeAreaInsets();
   const dismissal = useConfirmDialog();
   // The screen presents this sheet in place and unmounts it once the close
   // completes, so the dismissal animation needs a `visible` of its own here: the
@@ -118,7 +121,7 @@ export function ReviewMemoryProposalSheet(props: ProposalEditorInput) {
             <FormField
               label={t('codeReviewer.reviewMemory.proposalTitle')}
               defaultValue={draft.current.title}
-              maxLength={140}
+              maxLength={REVIEW_MEMORY_PROPOSAL_LIMITS.titleChars}
               required
               disabled={busy}
               onChangeText={value => {
@@ -128,7 +131,7 @@ export function ReviewMemoryProposalSheet(props: ProposalEditorInput) {
             <FormField
               label={t('codeReviewer.reviewMemory.rationale')}
               defaultValue={draft.current.rationale}
-              maxLength={1_500}
+              maxLength={REVIEW_MEMORY_PROPOSAL_LIMITS.rationaleChars}
               required
               multiline
               textAlignVertical="top"
@@ -141,7 +144,7 @@ export function ReviewMemoryProposalSheet(props: ProposalEditorInput) {
             <FormField
               label={t('codeReviewer.overview.proposedReviewMdGuidance')}
               defaultValue={draft.current.proposedMarkdown}
-              maxLength={4_000}
+              maxLength={REVIEW_MEMORY_PROPOSAL_LIMITS.proposedMarkdownChars}
               required
               multiline
               textAlignVertical="top"
@@ -234,6 +237,7 @@ export function ReviewMemoryProposalSheet(props: ProposalEditorInput) {
           </View>
         ) : null}
       </ScrollView>
+      <View style={{ height: insets.bottom }} className="bg-background" />
       {dialog}
       {dismissal.dialog}
     </SessionPageSheet>

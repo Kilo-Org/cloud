@@ -13,6 +13,7 @@ const mockHeaders = jest.fn();
 const mockFindUser = jest.fn();
 const mockMembership = jest.fn();
 const mockBalance = jest.fn();
+const mockProfileBalance = jest.fn();
 const mockDeviceSession = jest.fn();
 const mockSsoPolicy = jest.fn();
 jest.mock('next/headers', () => ({ headers: () => mockHeaders(), cookies: jest.fn() }));
@@ -33,6 +34,7 @@ jest.mock('@kilocode/worker-utils/organization-membership', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
   getBalanceAndOrgSettings: (...args: unknown[]) => mockBalance(...args),
+  getProfileBalance: (...args: unknown[]) => mockProfileBalance(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
   ORGANIZATION_ID_HEADER: 'X-KiloCode-OrganizationId',
@@ -108,6 +110,7 @@ beforeEach(() => {
   mockFindUser.mockResolvedValue(user);
   mockMembership.mockResolvedValue(true);
   mockBalance.mockResolvedValue({ balance: 12 });
+  mockProfileBalance.mockResolvedValue(12);
   mockDeviceSession.mockResolvedValue({ id: deviceSessionId });
   mockSsoPolicy.mockResolvedValue({ status: 'not_required', organizationId });
   jest.spyOn(console, 'warn').mockImplementation(() => {});
@@ -134,8 +137,10 @@ it.each(['human-api', 'device-access'])(
     });
     expect(mockBalance).toHaveBeenCalledWith(organizationId, user);
     mockBalance.mockClear();
+    mockProfileBalance.mockClear();
     expect((await getGenericBalance()).status).toBe(401);
     expect(mockBalance).not.toHaveBeenCalled();
+    expect(mockProfileBalance).not.toHaveBeenCalled();
   }
 );
 
@@ -196,6 +201,42 @@ it('rejects a header-selected SSO organization for a personal control token', as
   expect(response.status).toBe(403);
   expect(response.headers.get('cache-control')).toBe('no-store');
   expect(mockSsoPolicy).toHaveBeenCalledWith(organizationId);
+  expect(mockBalance).not.toHaveBeenCalled();
+});
+
+it('admits a header-selected SSO organization when an unbound control token carries matching verified WorkOS provenance', async () => {
+  mockSsoPolicy.mockResolvedValue({
+    status: 'required',
+    organizationId,
+    source: 'self',
+    sourceOrganizationId: organizationId,
+    domains: ['example.com'],
+    workosOrganizationId: 'org_workos_match',
+  });
+  requestWith(controlToken({ organizationId: undefined, ssoOrganizationId: 'org_workos_match' }), {
+    'X-KiloCode-OrganizationId': organizationId,
+  });
+  const response = await GET();
+  expect(response.status).toBe(200);
+  expect(mockSsoPolicy).toHaveBeenCalledWith(organizationId);
+  expect(mockBalance).toHaveBeenCalledWith(organizationId, user);
+});
+
+it('rejects a header-selected SSO organization when an unbound control token carries foreign WorkOS provenance', async () => {
+  mockSsoPolicy.mockResolvedValue({
+    status: 'required',
+    organizationId,
+    source: 'self',
+    sourceOrganizationId: organizationId,
+    domains: ['example.com'],
+    workosOrganizationId: 'org_workos_match',
+  });
+  requestWith(controlToken({ organizationId: undefined, ssoOrganizationId: 'org_workos_other' }), {
+    'X-KiloCode-OrganizationId': organizationId,
+  });
+  const response = await GET();
+  expect(response.status).toBe(403);
+  expect(response.headers.get('cache-control')).toBe('no-store');
   expect(mockBalance).not.toHaveBeenCalled();
 });
 

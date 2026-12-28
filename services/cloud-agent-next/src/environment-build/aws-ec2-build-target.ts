@@ -1,14 +1,12 @@
 import { z } from 'zod';
-import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
-import { awsEc2ImageIdSchema } from '@kilocode/worker-utils/aws-ec2';
 import type { EnvironmentReference } from '@kilocode/cloud-agent-profile';
-import { awsEc2FilesystemBase } from '../byoc/aws-ec2-provider.js';
+import { awsEc2FilesystemBase, parseAwsEc2FilesystemBase } from '../byoc/aws-ec2-provider.js';
 import {
   decryptAwsEc2ByocConfiguration,
   fetchAwsByocConnection,
   resolveAwsEc2ByocConfiguration,
 } from '../byoc/aws-credential-resolver.js';
-import { ByocAwsProviderError } from '../byoc/aws-errors.js';
+import { ByocAwsProviderError, isTransientAwsRequestError } from '../byoc/aws-errors.js';
 import { createAwsEc2RuntimeAccess } from '../byoc/aws-ec2-runtime.js';
 import { byocOwnerKey, enrolledByocOwner, type ByocOwner } from '../byoc/owner.js';
 import type { Env } from '../types.js';
@@ -22,17 +20,9 @@ export const awsEc2BuildTargetSchema = z
     baseImage: z.string().max(256),
   })
   .strict()
-  .refine(target => {
-    // Matches awsEc2FilesystemBase: the connection, its installation, and its host image.
-    const prefix = `aws-ec2-image:v1:${target.credentialId}/`;
-    if (!target.baseImage.startsWith(prefix)) return false;
-    const [installation, imageId, ...rest] = target.baseImage.slice(prefix.length).split('/');
-    return (
-      rest.length === 0 &&
-      z.uuid().safeParse(installation).success &&
-      awsEc2ImageIdSchema.safeParse(imageId).success
-    );
-  });
+  .refine(
+    target => parseAwsEc2FilesystemBase(target.baseImage)?.connectionId === target.credentialId
+  );
 
 export type AwsEc2BuilderAllocation = {
   sandboxId: `ses-${string}`;
@@ -151,8 +141,7 @@ export async function resolveAwsEc2EnvironmentBuildTarget(
         ...owner,
         credentialId: connection.credentialId,
       },
-      connection,
-      ctx
+      connection
     );
     // A stack update can change the live host AMI without rewriting the saved connection, so the
     // build target names the live base that the launch will read.
@@ -173,11 +162,7 @@ export async function resolveAwsEc2EnvironmentBuildTarget(
     invalidateAwsEc2BuildTargetRuntimeCache(cacheTarget ?? { owner });
     if (error instanceof ByocAwsProviderError) return unavailable;
     // A transient live-stack read refuses this build; the next attempt can succeed.
-    if (
-      error instanceof AwsRequestError &&
-      (error.status === 0 || error.status === 429 || error.status >= 500)
-    )
-      return unavailable;
+    if (isTransientAwsRequestError(error)) return unavailable;
     throw error;
   }
 }

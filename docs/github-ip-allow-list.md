@@ -96,7 +96,9 @@ that need an allow-listed sandbox address.
    See [Deploy the GitHub egress stack](../services/github-egress/deploy/aws/README.md).
 2. Add both addresses to the IP allow list of both GitHub Apps, `kiloconnect` and
    `kiloconnect-lite`. If one app's list is missing an address, organizations that
-   installed that app are refused.
+   installed that app are refused. Each GitHub App has its own list, so a workload that
+   calls GitHub with another App, such as Factory with `kilo-factory`, needs both
+   addresses on that App's list too.
 3. Set `GITHUB_EGRESS_ORIGIN` in every workload that makes GitHub installation-token
    calls: the web application, `git-token-service`, `cloud-agent-next`, Cloudflare
    Security Sync, and Security Auto Analysis. A call for an organization with the
@@ -105,26 +107,11 @@ that need an allow-listed sandbox address.
 4. In the web admin organization page, turn on **GitHub Egress** for the Kilo
    organization. Do this only after its GitHub organization has the inheritance setting
    on, and, for AWS compute, after the stack **Egress IP** is on the allow list.
-   If any workload currently sets `GITHUB_EGRESS_ORG_IDS`, keep it during this rollout
-   and follow [Migrating from GITHUB_EGRESS_ORG_IDS](#migrating-from-github_egress_org_ids).
 
-### Migrating from GITHUB_EGRESS_ORG_IDS
-
-This release keeps `GITHUB_EGRESS_ORG_IDS` as a fallback while the organization
-admin setting takes over. An organization uses the shared route when its admin
-setting is enabled or its id is in the legacy list.
-
-1. Deploy this release with the existing `GITHUB_EGRESS_ORG_IDS` values still
-   configured in every workload and in Vercel.
-2. Enable GitHub Egress in the web admin organization page for every organization
-   listed in each workload's `GITHUB_EGRESS_ORG_IDS` and in Vercel.
-3. Verify that each listed organization still uses the shared route.
-4. In a follow-up release, remove `GITHUB_EGRESS_ORG_IDS` from every Worker Wrangler
-   config and from Vercel. Do not remove it before step 2 completes.
-
-If you roll back before the legacy variable is removed, the old build still reads
-`GITHUB_EGRESS_ORG_IDS`. If you roll back after it is removed, restore the old
-comma-separated value in each affected workload before or with the rollback.
+Rolling back to a build that predates the organization admin setting requires restoring
+the old comma-separated organization id allowlist in each affected workload before or
+with the rollback; that build reads only the legacy allowlist, so a missing value sends
+organizations direct to GitHub.
 
 `GITHUB_EGRESS_ORIGIN` is the egress origin, for example:
 
@@ -169,7 +156,7 @@ that GitHub did not accept the caller's source address. Check these items in ord
 - User-token flows stay direct and need a manual entry, as described above.
 - Cloudflare container Git stays direct and is not supported under an allow list in v1.
 - If an egress stack replacement creates new addresses, Kilo must add the new addresses to
-  both GitHub Apps. Update `githubEgressIps` in
+  every GitHub App that uses the egress. Update `githubEgressIps` in
   [OrganizationGitHubInstallations.tsx](../apps/web/src/components/integrations/OrganizationGitHubInstallations.tsx)
   to match the stack outputs and verify the new pair in the web app. To reuse the earlier addresses, follow the
   [retained address import procedure](../services/github-egress/deploy/aws/README.md#retained-addresses).

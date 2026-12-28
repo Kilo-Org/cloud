@@ -8,7 +8,14 @@ import {
 } from '@kilocode/db/schema';
 import { and, asc, count, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
-import { encryptWithPublicKey } from '@kilocode/encryption';
+import {
+  anyEncryptedEnvelopeSchema,
+  bindEnvelopeAad,
+  buildAgentEnvVarAad,
+  buildAgentNetworkSecretAad,
+  mapWithKmsConcurrency,
+} from '@kilocode/encryption';
+import { sealSecret, sealsWithKms, type SecretEncryption } from './secret-sealing';
 import {
   egressDomainSchema,
   egressPolicySchema,
@@ -29,7 +36,6 @@ import {
   type NetworkSecretWrites,
 } from './network-secret-storage';
 import {
-  encryptedEnvelopeSchema,
   assertValidEnvironmentKey,
   validateEnvironmentCommands,
   validateEnvironmentName,
@@ -41,6 +47,7 @@ import {
   type EnvironmentCreateInput,
   type EnvironmentForSession,
   type EnvironmentOwner,
+  type EnvironmentPlatform,
   type EnvironmentReference,
   type EnvironmentRepositoryIdentity,
   type EnvironmentResponse,
@@ -114,15 +121,36 @@ function assertNoPlainSecretCollision(
   }
 }
 
-function encryptValue(publicKeyBase64: string, value: string): string {
-  if (!publicKeyBase64) {
-    throw new TRPCError({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: 'Agent environment encryption key not configured',
-    });
+/**
+ * Seals env secrets under their owner AAD, keyed by variable name, with bounded Cloud KMS
+ * concurrency. Callers validate the count and seal before they take a row lock, so no lock is
+ * held across a Cloud KMS round trip.
+ */
+async function sealEnvironmentSecrets(
+  encryption: SecretEncryption,
+  owner: EnvironmentOwner,
+  secrets: readonly (readonly [key: string, value: string])[]
+): Promise<Map<string, string>> {
+  return new Map(
+    await mapWithKmsConcurrency(
+      secrets,
+      async ([key, value]) =>
+        [
+          key,
+          JSON.stringify(
+            await sealSecret(encryption, value, () => buildAgentEnvVarAad(owner, key))
+          ),
+        ] as const
+    )
+  );
+}
+
+function sealedValueOf(sealed: ReadonlyMap<string, string>, key: string): string {
+  const value = sealed.get(key);
+  if (value === undefined) {
+    throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Secret was not sealed' });
   }
-  const publicKey = Buffer.from(publicKeyBase64, 'base64');
-  return JSON.stringify(encryptWithPublicKey(value, publicKey));
+  return value;
 }
 
 type EnvironmentEgressColumns = {
@@ -301,7 +329,7 @@ function finalSecretChangeByKey(
 async function applySecretChanges(
   tx: EnvironmentTransaction,
   environmentId: string,
-  publicKeyBase64: string,
+  sealed: ReadonlyMap<string, string>,
   changes: EnvironmentSecretChange[]
 ): Promise<boolean> {
   const finalChangeByKey = finalSecretChangeByKey(changes);
@@ -341,7 +369,7 @@ async function applySecretChanges(
         upserts.map(change => ({
           environment_id: environmentId,
           key: change.key,
-          value: encryptValue(publicKeyBase64, change.value),
+          value: sealedValueOf(sealed, change.key),
           is_secret: true,
         }))
       )
@@ -391,10 +419,24 @@ async function countsFor(
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
+export type LockedEnvironmentDraftInput = {
+  forEnvironmentId: string | null;
+  egressRequiredHosts: string[] | null;
+  copiedSecrets: readonly { key: string; value: string }[];
+  copiedNetworkSecrets?: readonly {
+    key: string;
+    value: string;
+    allowedHosts: string[] | null;
+    injectionLocations: string[] | null;
+  }[];
+};
+
 export type LockedEnvironmentCreateInput = DistributiveOmit<
   EnvironmentCreateInput,
   'networkSecrets'
->;
+> & {
+  draft?: LockedEnvironmentDraftInput;
+};
 
 /**
  * Create a repository environment. The caller supplies the transaction so an
@@ -403,37 +445,61 @@ export type LockedEnvironmentCreateInput = DistributiveOmit<
  */
 async function createEnvironmentInternal(
   tx: EnvironmentTransaction,
-  publicKeyBase64: string,
-  input: LockedEnvironmentCreateInput,
+  encryption: SecretEncryption,
+  input: DistributiveOmit<EnvironmentCreateInput, 'networkSecrets'>,
   networkSecretsInput: EnvironmentCreateInput['networkSecrets'],
   writes: NetworkSecretWrites | undefined,
-  ownerAlreadyLocked: boolean
+  ownerAlreadyLocked: boolean,
+  draft: LockedEnvironmentDraftInput | undefined
 ): Promise<{ id: string }> {
   const name = validateEnvironmentName(input.name);
   const repositoryColumns = repositoryColumnsOfCreate(input);
   const plainVars = validateEnvironmentPlainVars(input.plainVars);
   const secrets = validateEnvironmentSecrets(input.secrets);
+  const copiedSecrets = draft?.copiedSecrets ?? [];
+  const copiedNetworkSecrets = draft?.copiedNetworkSecrets ?? [];
   const networkSecrets = networkSecretsInput ?? [];
-  const networkStore = networkSecretAllocationStore(networkSecrets.length, input.sandboxAllocation);
+  // Copied rows keep their stored form, so the destination allocation must be able to read them.
+  const networkStore = networkSecretAllocationStore(
+    networkSecrets.length + copiedNetworkSecrets.length,
+    input.sandboxAllocation,
+    copiedNetworkSecrets.map(secret => parseStoredNetworkValue(secret.value))
+  );
   validateNetworkSecretChanges(networkSecrets);
   assertNetworkSecretKeySpace(
-    [...Object.keys(plainVars), ...Object.keys(secrets)],
-    networkSecrets.map(secret => secret.key)
+    [
+      ...Object.keys(plainVars),
+      ...Object.keys(secrets),
+      ...copiedSecrets.map(secret => secret.key),
+    ],
+    [...networkSecrets.map(secret => secret.key), ...copiedNetworkSecrets.map(secret => secret.key)]
   );
   const commands = validateEnvironmentCommands(input.commands);
   const startCommands = validateEnvironmentCommands(input.startCommands, 'Start');
-  assertNoPlainSecretCollision(plainVars, Object.keys(secrets));
+  assertNoPlainSecretCollision(plainVars, [
+    ...Object.keys(secrets),
+    ...copiedSecrets.map(secret => secret.key),
+  ]);
   validateEnvironmentVarCount(
-    Object.keys(plainVars).length + Object.keys(secrets).length + networkSecrets.length
+    Object.keys(plainVars).length +
+      Object.keys(secrets).length +
+      copiedSecrets.length +
+      copiedNetworkSecrets.length +
+      networkSecrets.length
   );
   const egress = resolveEnvironmentEgressPolicy(input);
 
-  // External SSM writes finish before any row lock is taken, so no lock is
-  // held across network I/O.
-  const networkRows = await Promise.all(
-    networkSecrets.map(secret =>
-      networkSecretRow(networkStore, publicKeyBase64, secret, undefined, writes)
+  // External SSM writes and Cloud KMS seals finish before any row lock is
+  // taken, so no lock is held across network I/O.
+  const networkRows = await mapWithKmsConcurrency(networkSecrets, secret =>
+    networkSecretRow(networkStore, encryption, secret, undefined, writes, () =>
+      buildAgentNetworkSecretAad(input.owner, secret.key)
     )
+  );
+  const sealedSecrets = await sealEnvironmentSecrets(
+    encryption,
+    input.owner,
+    Object.entries(secrets)
   );
 
   if (input.owner.type === 'organization' && !ownerAlreadyLocked) {
@@ -454,6 +520,13 @@ async function createEnvironmentInternal(
       sandbox_allocation: input.sandboxAllocation ?? null,
       egress_mode: egress?.egress_mode ?? null,
       egress_allowlist: egress?.egress_allowlist ?? null,
+      ...(draft === undefined
+        ? {}
+        : {
+            is_draft: true,
+            draft_for_environment_id: draft.forEnvironmentId,
+            egress_required_hosts: draft.egressRequiredHosts,
+          }),
     })
     .returning({ id: cloud_agent_environments.id });
 
@@ -463,16 +536,31 @@ async function createEnvironmentInternal(
 
   const variableValues = [
     ...networkRows.map(row => ({ environment_id: environment.id, ...row })),
+    ...copiedNetworkSecrets.map(secret => ({
+      environment_id: environment.id,
+      key: secret.key,
+      value: secret.value,
+      is_secret: true,
+      delivery: 'network' as const,
+      allowed_hosts: secret.allowedHosts,
+      injection_locations: secret.injectionLocations,
+    })),
     ...Object.entries(plainVars).map(([key, value]) => ({
       environment_id: environment.id,
       key,
       value,
       is_secret: false,
     })),
-    ...Object.entries(secrets).map(([key, value]) => ({
+    ...Object.keys(secrets).map(key => ({
       environment_id: environment.id,
       key,
-      value: encryptValue(publicKeyBase64, value),
+      value: sealedValueOf(sealedSecrets, key),
+      is_secret: true,
+    })),
+    ...copiedSecrets.map(secret => ({
+      environment_id: environment.id,
+      key: secret.key,
+      value: secret.value,
       is_secret: true,
     })),
   ];
@@ -483,29 +571,49 @@ async function createEnvironmentInternal(
   return { id: environment.id };
 }
 
+/**
+ * Create an environment inside the caller-owned transaction.
+ *
+ * For an AWS-allocated sandbox, `networkSecrets` are written to SSM before the
+ * transaction's row locks are taken, so the caller must supply `writes` (a
+ * `NetworkSecretWrites` instance) and invoke this function through
+ * `writes.settle(db, () => ...)`. On rollback, settle removes SSM parameters
+ * created by this attempt; on commit, any parameters retired by this call are
+ * deleted only when no stored variable or setup run references them and no
+ * live workspace pins them.
+ */
 export async function createEnvironment(
   tx: EnvironmentTransaction,
-  publicKeyBase64: string,
+  encryption: SecretEncryption,
   input: EnvironmentCreateInput,
   writes?: NetworkSecretWrites
 ): Promise<{ id: string }> {
-  return createEnvironmentInternal(tx, publicKeyBase64, input, input.networkSecrets, writes, false);
+  return createEnvironmentInternal(
+    tx,
+    encryption,
+    input,
+    input.networkSecrets,
+    writes,
+    false,
+    undefined
+  );
 }
 
 /**
  * Package-private create for callers that already hold the organization
  * FOR SHARE lock. Not re-exported from the package root so external callers
  * cannot skip organization locking. Network secret writes are omitted so no
- * external SSM I/O runs while the locks are held.
+ * external SSM I/O runs while the locks are held; the caller passes an
+ * encryption from `presealSecrets` so no Cloud KMS call runs under them either.
  */
 export async function createEnvironmentWithLockedOwner(
   tx: EnvironmentTransaction,
-  publicKeyBase64: string,
+  encryption: SecretEncryption,
   input: LockedEnvironmentCreateInput
 ): Promise<{ id: string }> {
   // Pass no network secrets, so a caller bypassing the type cannot trigger
   // SSM I/O while the surrounding locks are held.
-  return createEnvironmentInternal(tx, publicKeyBase64, input, undefined, undefined, true);
+  return createEnvironmentInternal(tx, encryption, input, undefined, undefined, true, input.draft);
 }
 
 type StoredUpdateVarRow = {
@@ -554,7 +662,7 @@ function sameNullableStrings(
  */
 async function updateEnvironmentInternal(
   tx: EnvironmentTransaction,
-  publicKeyBase64: string,
+  encryption: SecretEncryption,
   input: EnvironmentUpdateInput,
   writes: NetworkSecretWrites | undefined,
   lockedEnvironment: CloudAgentEnvironment | undefined
@@ -573,6 +681,17 @@ async function updateEnvironmentInternal(
   validateNetworkSecretChanges(networkChanges);
   const egress = resolveEnvironmentEgressPolicy(input);
   const requiredHosts = resolveEnvironmentRequiredHosts(input.requiredHosts);
+
+  // Under unrestricted (or unset) egress the setup agent may record required
+  // hosts without user approval. Switching to allowlist without an explicit
+  // requiredHosts input treats those hosts as unapproved and clears them.
+  const resolvedRequiredHosts = (environment: CloudAgentEnvironment): string[] => {
+    if (requiredHosts !== undefined) return requiredHosts;
+    if (egress?.egress_mode === 'allowlist' && environment.egress_mode !== 'allowlist') {
+      return [];
+    }
+    return environment.egress_required_hosts ?? [];
+  };
 
   if (secretChanges !== undefined) {
     for (const change of secretChanges) {
@@ -595,6 +714,38 @@ async function updateEnvironmentInternal(
     (secretChanges !== undefined && secretChanges.length > 0) ||
     networkChanges.length > 0;
   const hasNetworkUpserts = networkChanges.some(change => !('delete' in change));
+  const secretUpserts = [...finalSecretChanges.values()].flatMap(change =>
+    'delete' in change ? [] : [[change.key, change.value] as const]
+  );
+  // A caller that does not hold the environment is refused before any Cloud KMS call; the locked
+  // read below still decides the write. A locked caller already holds the row.
+  if (sealsWithKms(encryption) && lockedEnvironment === undefined && secretUpserts.length > 0) {
+    if (input.owner.type === 'organization') {
+      const [organization] = await tx
+        .select({ id: organizations.id, deletedAt: organizations.deleted_at })
+        .from(organizations)
+        .where(and(eq(organizations.id, input.owner.id), isNull(organizations.deleted_at)))
+        .limit(1);
+      if (!organization || organization.deletedAt !== null) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+      }
+    }
+    const [owned] = await tx
+      .select({ id: cloud_agent_environments.id })
+      .from(cloud_agent_environments)
+      .where(
+        and(
+          eq(cloud_agent_environments.id, input.environmentId),
+          buildEnvironmentOwnershipCondition(input.owner)
+        )
+      )
+      .limit(1);
+    if (!owned) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Environment not found' });
+    }
+  }
+  // Sealed before any row lock is taken, so no lock is held across Cloud KMS.
+  const sealedSecrets = await sealEnvironmentSecrets(encryption, input.owner, secretUpserts);
 
   const assertEnvironmentPolicy = (environment: CloudAgentEnvironment): void => {
     if (
@@ -613,10 +764,7 @@ async function updateEnvironmentInternal(
         egress === undefined
           ? (environment.egress_allowlist ?? [])
           : (egress.egress_allowlist ?? []);
-      assertEffectiveAllowlistWithinLimit(
-        allowedHosts,
-        requiredHosts ?? environment.egress_required_hosts ?? []
-      );
+      assertEffectiveAllowlistWithinLimit(allowedHosts, resolvedRequiredHosts(environment));
     }
   };
 
@@ -685,17 +833,23 @@ async function updateEnvironmentInternal(
         ? undefined
         : planRepositoriesUpdate(environment, input.repositories);
 
-    // Build inputs change when the submitted commands or plaintext variables
-    // differ from the stored ones, or when any secret is replaced or removed. A
-    // submitted secret value is never compared: the stored value is encrypted.
+    // Build inputs change when a repository update alters the plan, when the
+    // submitted commands, plaintext variables, or required hosts differ from
+    // the stored ones, when an environment secret is added, replaced, or
+    // removed, or when a network secret is upserted or a stored network-secret
+    // row is deleted. Submitted secret values are never compared: the stored
+    // values are encrypted.
     let buildInputsChanged =
       repositoriesUpdate?.changed === true ||
       (commands !== undefined && !sameStrings(commands, environment.commands));
     if (plainVars !== undefined && !buildInputsChanged) {
       buildInputsChanged = !sameRecord(plainVars, storedPlainVars);
     }
-    if (requiredHosts !== undefined && !buildInputsChanged) {
-      buildInputsChanged = !sameStrings(requiredHosts, environment.egress_required_hosts ?? []);
+    if (!buildInputsChanged) {
+      buildInputsChanged = !sameStrings(
+        resolvedRequiredHosts(environment),
+        environment.egress_required_hosts ?? []
+      );
     }
     if (plainVars !== undefined) {
       assertNoPlainSecretCollision(plainVars, [...retainedSecretKeys, ...addedSecretKeys]);
@@ -746,20 +900,17 @@ async function updateEnvironmentInternal(
         ? await readUpdateVariables(tx, input.environmentId)
         : [];
     state = deriveUpdateState(preflight, preflightVars);
-    networkRows = await Promise.all(
-      networkChanges.flatMap(change =>
-        'delete' in change
-          ? []
-          : [
-              networkSecretRow(
-                state.networkStore,
-                publicKeyBase64,
-                change,
-                state.storedNetwork.get(change.key),
-                writes
-              ),
-            ]
-      )
+    networkRows = await mapWithKmsConcurrency(
+      networkChanges.flatMap(change => ('delete' in change ? [] : [change])),
+      change =>
+        networkSecretRow(
+          state.networkStore,
+          encryption,
+          change,
+          state.storedNetwork.get(change.key),
+          writes,
+          () => buildAgentNetworkSecretAad(input.owner, change.key)
+        )
     );
 
     if (input.owner.type === 'organization') {
@@ -859,7 +1010,7 @@ async function updateEnvironmentInternal(
   }
 
   if (secretChanges !== undefined && secretChanges.length > 0) {
-    if (await applySecretChanges(tx, input.environmentId, publicKeyBase64, secretChanges)) {
+    if (await applySecretChanges(tx, input.environmentId, sealedSecrets, secretChanges)) {
       state.buildInputsChanged = true;
     }
   }
@@ -895,9 +1046,8 @@ async function updateEnvironmentInternal(
     ...(startCommands !== undefined && !sameStrings(startCommands, environment.start_commands)
       ? { start_commands: startCommands }
       : {}),
-    ...(requiredHosts !== undefined &&
-    !sameStrings(requiredHosts, environment.egress_required_hosts ?? [])
-      ? { egress_required_hosts: requiredHosts }
+    ...(!sameStrings(resolvedRequiredHosts(environment), environment.egress_required_hosts ?? [])
+      ? { egress_required_hosts: resolvedRequiredHosts(environment) }
       : {}),
     ...(state.repositoriesUpdate?.changed
       ? {
@@ -932,13 +1082,25 @@ async function updateEnvironmentInternal(
   return { configurationRevision: updated.configurationRevision };
 }
 
+/**
+ * Update an environment inside the caller-owned transaction.
+ *
+ * For an AWS-allocated sandbox, network-secret upserts write to SSM before the
+ * environment row is locked, so a concurrent-change conflict or rolled-back
+ * transaction relies on `writes.settle(db, () => ...)` to remove parameters
+ * created by the attempt. Retired parameters (replaced or deleted secrets) are
+ * marked with `writes.retire()` inside the transaction and deleted by settle
+ * after a successful commit, only when unreferenced and unpinned. Callers
+ * serving AWS-allocated environments must supply `writes` and invoke this
+ * function through `writes.settle`.
+ */
 export async function updateEnvironment(
   tx: EnvironmentTransaction,
-  publicKeyBase64: string,
+  encryption: SecretEncryption,
   input: EnvironmentUpdateInput,
   writes?: NetworkSecretWrites
 ): Promise<{ configurationRevision: number }> {
-  return updateEnvironmentInternal(tx, publicKeyBase64, input, writes, undefined);
+  return updateEnvironmentInternal(tx, encryption, input, writes, undefined);
 }
 
 export type LockedEnvironmentUpdateInput = Omit<
@@ -950,23 +1112,34 @@ export type LockedEnvironmentUpdateInput = Omit<
  * Package-private update for callers that already hold the organization
  * FOR SHARE lock and the environment FOR UPDATE lock. The environment id is
  * derived from the locked row, and network secret writes are omitted so no
- * external SSM I/O runs while the locks are held.
+ * external SSM I/O runs while the locks are held; the caller passes an
+ * encryption from `presealSecrets` so no Cloud KMS call runs under them either.
  */
 export async function updateLockedEnvironment(
   tx: EnvironmentTransaction,
-  publicKeyBase64: string,
+  encryption: SecretEncryption,
   input: LockedEnvironmentUpdateInput,
   lockedEnvironment: CloudAgentEnvironment
 ): Promise<{ configurationRevision: number }> {
   return updateEnvironmentInternal(
     tx,
-    publicKeyBase64,
+    encryption,
     { ...input, environmentId: lockedEnvironment.id },
     undefined,
     lockedEnvironment
   );
 }
 
+/**
+ * Delete an environment inside a transaction.
+ *
+ * Network secret refs are only marked for retirement inside the transaction via
+ * `writes.retire()`; SSM deletion happens only when the caller awaits
+ * `writes.settle(db, () => ...)` after this function returns. Settle deletes a
+ * retired parameter only when no stored variable or setup run references it
+ * and no live workspace pins it, so callers deleting AWS-allocated environments
+ * should supply `writes` and wrap the call in `writes.settle`.
+ */
 export async function deleteEnvironment(
   db: WorkerDb,
   environmentId: string,
@@ -1063,41 +1236,21 @@ export async function getEnvironmentAllocation(
   return environment.sandboxAllocation;
 }
 
-export async function getEnvironment(
-  db: WorkerDb,
-  environmentId: string,
-  owner: EnvironmentOwner
-): Promise<EnvironmentResponse> {
-  const [environment] = await db
-    .select()
-    .from(cloud_agent_environments)
-    .where(
-      and(eq(cloud_agent_environments.id, environmentId), buildEnvironmentOwnershipCondition(owner))
-    )
-    .limit(1);
+type EnvironmentVarRow = {
+  key: string;
+  value: string | null;
+  isSecret: boolean;
+  delivery: 'env' | 'network';
+  allowedHosts: string[] | null;
+  locations: string[] | null;
+  createdAt: string;
+  updatedAt: string;
+};
 
-  if (!environment) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Environment not found' });
-  }
-
-  const vars = await db
-    .select({
-      key: cloud_agent_environment_vars.key,
-      // Secret envelopes and SSM references never leave Postgres.
-      value: sql<
-        string | null
-      >`case when ${cloud_agent_environment_vars.is_secret} then null else ${cloud_agent_environment_vars.value} end`,
-      isSecret: cloud_agent_environment_vars.is_secret,
-      delivery: cloud_agent_environment_vars.delivery,
-      allowedHosts: cloud_agent_environment_vars.allowed_hosts,
-      locations: cloud_agent_environment_vars.injection_locations,
-      createdAt: cloud_agent_environment_vars.created_at,
-      updatedAt: cloud_agent_environment_vars.updated_at,
-    })
-    .from(cloud_agent_environment_vars)
-    .where(eq(cloud_agent_environment_vars.environment_id, environmentId))
-    .orderBy(cloud_agent_environment_vars.key);
-
+function buildEnvironmentResponse(
+  environment: CloudAgentEnvironment,
+  vars: readonly EnvironmentVarRow[]
+): EnvironmentResponse {
   const plainVars: EnvironmentResponse['plainVars'] = [];
   const secretKeys: string[] = [];
   const networkSecrets: NonNullable<EnvironmentResponse['networkSecrets']> = [];
@@ -1132,6 +1285,129 @@ export async function getEnvironment(
     secretKeys,
     networkSecrets,
   };
+}
+
+const environmentVarSelection = {
+  key: cloud_agent_environment_vars.key,
+  // Secret envelopes and SSM references never leave Postgres.
+  value: sql<
+    string | null
+  >`case when ${cloud_agent_environment_vars.is_secret} then null else ${cloud_agent_environment_vars.value} end`,
+  isSecret: cloud_agent_environment_vars.is_secret,
+  delivery: cloud_agent_environment_vars.delivery,
+  allowedHosts: cloud_agent_environment_vars.allowed_hosts,
+  locations: cloud_agent_environment_vars.injection_locations,
+  createdAt: cloud_agent_environment_vars.created_at,
+  updatedAt: cloud_agent_environment_vars.updated_at,
+};
+
+export async function getEnvironment(
+  db: WorkerDb,
+  environmentId: string,
+  owner: EnvironmentOwner
+): Promise<EnvironmentResponse> {
+  const [environment] = await db
+    .select()
+    .from(cloud_agent_environments)
+    .where(
+      and(eq(cloud_agent_environments.id, environmentId), buildEnvironmentOwnershipCondition(owner))
+    )
+    .limit(1);
+
+  if (!environment) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Environment not found' });
+  }
+
+  const vars = await db
+    .select(environmentVarSelection)
+    .from(cloud_agent_environment_vars)
+    .where(eq(cloud_agent_environment_vars.environment_id, environmentId))
+    .orderBy(cloud_agent_environment_vars.key);
+
+  return buildEnvironmentResponse(environment, vars);
+}
+
+/** Fetch multiple owned environments and their variables in at most two batched queries. */
+export async function getEnvironments(
+  db: WorkerDb,
+  environmentIds: readonly string[],
+  owner: EnvironmentOwner
+): Promise<Map<string, EnvironmentResponse>> {
+  const uniqueIds = [...new Set(environmentIds)];
+  if (uniqueIds.length === 0) return new Map();
+
+  const environments = await db
+    .select()
+    .from(cloud_agent_environments)
+    .where(
+      and(
+        inArray(cloud_agent_environments.id, uniqueIds),
+        buildEnvironmentOwnershipCondition(owner)
+      )
+    );
+
+  if (environments.length === 0) return new Map();
+
+  const vars = await db
+    .select({
+      environmentId: cloud_agent_environment_vars.environment_id,
+      ...environmentVarSelection,
+    })
+    .from(cloud_agent_environment_vars)
+    .where(
+      inArray(
+        cloud_agent_environment_vars.environment_id,
+        environments.map(environment => environment.id)
+      )
+    )
+    .orderBy(
+      asc(cloud_agent_environment_vars.environment_id),
+      asc(cloud_agent_environment_vars.key)
+    );
+
+  const varsByEnvironment = new Map<string, EnvironmentVarRow[]>();
+  for (const row of vars) {
+    const rows = varsByEnvironment.get(row.environmentId);
+    if (rows) {
+      rows.push(row);
+    } else {
+      varsByEnvironment.set(row.environmentId, [row]);
+    }
+  }
+
+  const responses = new Map<string, EnvironmentResponse>();
+  for (const environment of environments) {
+    responses.set(
+      environment.id,
+      buildEnvironmentResponse(environment, varsByEnvironment.get(environment.id) ?? [])
+    );
+  }
+  return responses;
+}
+
+/**
+ * Fetch only the names of multiple owned environments in one batched query.
+ * Returns a map keyed by environment id; ids that are not owned are omitted.
+ */
+export async function getEnvironmentNames(
+  db: WorkerDb,
+  environmentIds: readonly string[],
+  owner: EnvironmentOwner
+): Promise<Map<string, string>> {
+  const uniqueIds = [...new Set(environmentIds)];
+  if (uniqueIds.length === 0) return new Map();
+
+  const environments = await db
+    .select({ id: cloud_agent_environments.id, name: cloud_agent_environments.name })
+    .from(cloud_agent_environments)
+    .where(
+      and(
+        inArray(cloud_agent_environments.id, uniqueIds),
+        buildEnvironmentOwnershipCondition(owner)
+      )
+    );
+
+  return new Map(environments.map(environment => [environment.id, environment.name]));
 }
 
 async function summarizeEnvironments(
@@ -1179,8 +1455,89 @@ export async function listEnvironmentsForOwner(
   return summarizeEnvironments(db, environments);
 }
 
-/** Split variable rows into plaintext values and parsed secret envelopes. */
+export type HostedEnvironmentRepositorySummary = {
+  platform: EnvironmentPlatform;
+  repoFullName: string;
+};
+
+export type HostedEnvironmentSummary = {
+  id: string;
+  name: string;
+  description: string | null;
+  configurationRevision: number;
+  repositories: HostedEnvironmentRepositorySummary[];
+};
+
+export type HostedEnvironmentCatalogPage = {
+  environments: HostedEnvironmentSummary[];
+  hasMore: boolean;
+};
+
+/**
+ * Passive, display-safe environment choices for a hosted workspace catalog.
+ * Reads only the owner's published environments containing the repository and
+ * never loads variables, secrets, commands, egress, allocation or credentials.
+ */
+export async function listHostedEnvironmentSummaries(
+  db: Pick<WorkerDb, 'select'>,
+  input: {
+    owner: EnvironmentOwner;
+    repository: EnvironmentRepositoryIdentity;
+    limit: number;
+    offset: number;
+  }
+): Promise<HostedEnvironmentCatalogPage> {
+  const rows = await db
+    .select({
+      id: cloud_agent_environments.id,
+      name: cloud_agent_environments.name,
+      configurationRevision: cloud_agent_environments.configuration_revision,
+      repositories: cloud_agent_environments.repositories,
+      platform: cloud_agent_environments.platform,
+      repo_full_name: cloud_agent_environments.repo_full_name,
+      gitlab_clone_url: cloud_agent_environments.gitlab_clone_url,
+      bitbucket_workspace_uuid: cloud_agent_environments.bitbucket_workspace_uuid,
+      bitbucket_repository_uuid: cloud_agent_environments.bitbucket_repository_uuid,
+    })
+    .from(cloud_agent_environments)
+    .leftJoin(
+      organizations,
+      eq(cloud_agent_environments.owned_by_organization_id, organizations.id)
+    )
+    .where(
+      and(
+        buildEnvironmentOwnershipCondition(input.owner),
+        environmentContainsRepository(input.repository),
+        eq(cloud_agent_environments.is_draft, false),
+        isNull(organizations.deleted_at)
+      )
+    )
+    .orderBy(asc(cloud_agent_environments.name), asc(cloud_agent_environments.id))
+    .limit(input.limit + 1)
+    .offset(input.offset);
+
+  return {
+    environments: rows.slice(0, input.limit).map(row => ({
+      id: row.id,
+      name: row.name,
+      description: null,
+      configurationRevision: row.configurationRevision,
+      repositories: sandboxRepositoriesOf(row).map(repository => ({
+        platform: repository.identity.platform,
+        repoFullName: repository.repoFullName,
+      })),
+    })),
+    hasMore: rows.length > input.limit,
+  };
+}
+
+/**
+ * Split variable rows into plaintext values and parsed secret envelopes. A KMS envelope carries
+ * its row AAD, derived from the environment owner and key, so the Worker can open it later. The
+ * owner, not the environment id, survives a setup run's draft fork, publish and revert copies.
+ */
 function splitVariables(
+  owner: EnvironmentOwner,
   vars: ReadonlyArray<{
     key: string;
     value: string;
@@ -1199,9 +1556,14 @@ function splitVariables(
   const networkSecrets: NetworkSecrets = {};
   for (const variable of vars) {
     if (variable.delivery === 'network') {
-      networkSecrets[variable.key] = storedNetworkSecret(variable);
+      networkSecrets[variable.key] = storedNetworkSecret(variable, () =>
+        buildAgentNetworkSecretAad(owner, variable.key)
+      );
     } else if (variable.isSecret) {
-      encryptedSecrets[variable.key] = encryptedEnvelopeSchema.parse(JSON.parse(variable.value));
+      encryptedSecrets[variable.key] = bindEnvelopeAad(
+        anyEncryptedEnvelopeSchema.parse(JSON.parse(variable.value)),
+        () => buildAgentEnvVarAad(owner, variable.key)
+      );
     } else {
       plainVars[variable.key] = variable.value;
     }
@@ -1248,7 +1610,10 @@ function sessionEnvironmentOf(
   environment: CloudAgentEnvironment,
   vars: readonly StoredEnvironmentVariableRow[]
 ): EnvironmentForSession {
-  const { plainVars, encryptedSecrets, networkSecrets } = splitVariables(vars);
+  const { plainVars, encryptedSecrets, networkSecrets } = splitVariables(
+    ownerOf(environment),
+    vars
+  );
   const repositories = readRepositories(environment);
   return {
     layer: {
@@ -1435,6 +1800,67 @@ export async function loadEnvironmentForSandbox(
   };
 }
 
+export type HostedEnvironmentResolution =
+  | { status: 'match'; environment: EnvironmentForSession }
+  | { status: 'draft' }
+  | { status: 'foreign' }
+  | { status: 'revoked' }
+  | { status: 'incompatible' };
+
+/**
+ * An explicit environment selected for a hosted workspace, resolved against the
+ * active owner and primary repository. Distinguishes draft, foreign ownership,
+ * revoked/deleted availability and incompatible repository membership.
+ */
+export async function loadHostedEnvironmentForSession(
+  db: WorkerDb,
+  input: {
+    owner: EnvironmentOwner;
+    repository: EnvironmentRepositoryIdentity;
+    environmentId: string;
+  }
+): Promise<HostedEnvironmentResolution> {
+  const [row] = await db
+    .select({
+      environment: cloud_agent_environments,
+      vars: environmentVariablesSql({ skipDraft: true }),
+      containsRepository: sql<boolean>`coalesce(${environmentContainsRepository(input.repository)}, false)`,
+    })
+    .from(cloud_agent_environments)
+    .leftJoin(
+      organizations,
+      eq(cloud_agent_environments.owned_by_organization_id, organizations.id)
+    )
+    .where(
+      and(
+        eq(cloud_agent_environments.id, input.environmentId),
+        buildEnvironmentOwnershipCondition(input.owner),
+        isNull(organizations.deleted_at)
+      )
+    )
+    .limit(1);
+  if (row) {
+    if (row.environment.is_draft) return { status: 'draft' };
+    if (!row.containsRepository) return { status: 'incompatible' };
+    return { status: 'match', environment: sessionEnvironmentOf(row.environment, row.vars) };
+  }
+
+  const [existing] = await db
+    .select({
+      ownedByUserId: cloud_agent_environments.owned_by_user_id,
+      ownedByOrganizationId: cloud_agent_environments.owned_by_organization_id,
+    })
+    .from(cloud_agent_environments)
+    .where(eq(cloud_agent_environments.id, input.environmentId))
+    .limit(1);
+  if (!existing) return { status: 'revoked' };
+  const sameOwner =
+    input.owner.type === 'user'
+      ? existing.ownedByUserId === input.owner.id
+      : existing.ownedByOrganizationId === input.owner.id;
+  return { status: sameOwner ? 'revoked' : 'foreign' };
+}
+
 /**
  * Read one build's inputs consistently: the environment row and its variable
  * rows come from one statement snapshot, so a concurrent edit cannot mix two
@@ -1466,7 +1892,10 @@ export async function loadEnvironmentBuildInput(
     .limit(1);
   if (!row) return null;
   const environment = row.environment;
-  const { plainVars, encryptedSecrets, networkSecrets } = splitVariables(row.vars);
+  const { plainVars, encryptedSecrets, networkSecrets } = splitVariables(
+    ownerOf(environment),
+    row.vars
+  );
   const reference = referenceOf(environment);
   const common = {
     reference,

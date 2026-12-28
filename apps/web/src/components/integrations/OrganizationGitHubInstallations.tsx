@@ -8,6 +8,7 @@ import { ChevronDown, ExternalLink, Github, MoreHorizontal, RefreshCw } from 'lu
 import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
 import { buildGitHubInstallState } from './github-install-state';
+import { getGitHubAppName } from '@/lib/integrations/platforms/github/github-app-name';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card } from '@/components/ui/card';
@@ -20,7 +21,6 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { useConfirm } from '@/components/ui/confirm';
-import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
@@ -54,12 +54,11 @@ export function OrganizationGitHubInstallations({
   const connectionAttemptId = searchParams.get('github_connection_attempt');
   const connectionError = searchParams.get('github_connection_error');
   const input = { organizationId };
-  const { data: organization } = useOrganizationWithMembers(organizationId);
-  const githubAppName =
-    organization?.settings?.github_app_type === 'lite'
-      ? process.env.NEXT_PUBLIC_GITHUB_LITE_APP_NAME || 'KiloConnect-Lite'
-      : process.env.NEXT_PUBLIC_GITHUB_APP_NAME || 'KiloConnect';
   const query = useQuery(trpc.githubApps.listOrganizationInstallations.queryOptions(input));
+  const organization = query.data?.organization;
+  const githubAppName = getGitHubAppName(
+    organization?.githubAppType === 'lite' ? 'lite' : 'standard'
+  );
   const { data: openRouterModels, isLoading: isLoadingModels } =
     useModelSelectorList(organizationId);
   const modelOptions = useMemo<ModelOption[]>(
@@ -250,7 +249,7 @@ export function OrganizationGitHubInstallations({
             </div>
           )}
         </div>
-        {organization?.settings?.github_egress_enabled && (
+        {organization?.githubEgressEnabled && (
           <div className="border-border space-y-2 border-t px-5 py-4 text-sm sm:px-6">
             <h3 className="font-medium">GitHub egress IP addresses</h3>
             <p className="text-muted-foreground">
@@ -278,7 +277,9 @@ export function OrganizationGitHubInstallations({
                     ? 'GitHub ownership or Kilo administration could not be verified. Start again to reconnect.'
                     : connectionError === 'installation_listing_too_large'
                       ? INSTALLATION_LISTING_TOO_LARGE_MESSAGE
-                      : 'The GitHub connection could not be completed. Start again or install the App on GitHub.'}
+                      : connectionError === 'sso_required'
+                        ? 'This organization requires SSO sign-in. Sign in with SSO, then start the GitHub connection again.'
+                        : 'The GitHub connection could not be completed. Start again or install the App on GitHub.'}
           </p>
         )}
         {connectionAttemptId && (
@@ -511,6 +512,17 @@ export function OrganizationGitHubInstallations({
                         <ReviewRepositoryAssignments
                           organizationId={organizationId}
                           integrationId={installation.id}
+                          preloadedData={{
+                            organizations: query.data?.reviewAssignmentOrganizations ?? [],
+                            repositories: installation.repositories.map(repository => ({
+                              id: repository.id,
+                              name: repository.name,
+                              fullName: repository.full_name,
+                              private: repository.private,
+                            })),
+                            assignments: installation.reviewAssignments,
+                          }}
+                          onAssignmentsChange={invalidate}
                         />
                       )}
                     {installation.status === 'connected' &&

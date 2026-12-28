@@ -75,7 +75,10 @@ function expectExistingSyncCalls() {
   expect(getRawOpenRouterModels).toHaveBeenCalledTimes(1);
   expect(getRawOpenRouterModels).toHaveBeenCalledWith();
   expect(getEnhancedOpenRouterModels).toHaveBeenCalledTimes(1);
-  expect(getEnhancedOpenRouterModels).toHaveBeenCalledWith({ countryCode: null });
+  expect(getEnhancedOpenRouterModels).toHaveBeenCalledWith({
+    countryCode: null,
+    includeEnkrypt: false,
+  });
   expect(syncOpenRouterModels).toHaveBeenCalledTimes(1);
   expect(syncArtificialAnalysisBenchmarks).toHaveBeenCalledTimes(1);
   expect(syncInternalUsageStats).toHaveBeenCalledTimes(1);
@@ -242,14 +245,15 @@ describe('GET /api/cron/sync-model-stats', () => {
     expect(buildScheduledJobFailureEvent).toHaveBeenCalledWith({ runId: 'run-id' }, error);
   });
 
-  it('enrolls only mapped public IDs, reuses raw metadata, and appends real enhanced-only records once', async () => {
+  it('syncs enhanced limits for listed IDs, keeps raw-only models and appends mapped additions once', async () => {
     const raw = catalogModel('openai/gpt-oss-120b');
     const suppressed = catalogModel('z-ai/glm-4.5');
     const enhanced = {
       ...raw,
       name: 'Synthetic public name',
       description: 'Not the raw description',
-      context_length: 1234,
+      context_length: 128_000,
+      top_provider: { is_moderated: false, context_length: 128_000, max_completion_tokens: 32_000 },
       pricing: { prompt: '0', completion: '0' },
       retires_on: '2026-11-20',
     };
@@ -269,12 +273,7 @@ describe('GET /api/cron/sync-model-stats', () => {
 
     expect((await GET(request())).status).toBe(200);
     expect(syncOpenRouterModels).toHaveBeenCalledWith(
-      [
-        monitoredModel,
-        { ...raw, name: enhanced.name, pricing: enhanced.pricing, retires_on: '2026-11-20' },
-        suppressed,
-        enhancedOnly,
-      ],
+      [monitoredModel, { ...enhanced, description: raw.description }, suppressed, enhancedOnly],
       [monitoredModel.id],
       [raw.id, enhancedOnly.id]
     );

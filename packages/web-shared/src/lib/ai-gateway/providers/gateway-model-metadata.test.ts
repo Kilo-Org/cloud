@@ -94,6 +94,8 @@ const upstreamEndpoints = [
     tag: 'provider-one/fp8',
     provider_name: 'Provider One',
     context_length: 200_000,
+    max_completion_tokens: 16_384,
+    supported_parameters: ['temperature', 'tools', 'tool_choice'],
     pricing: {
       prompt: '0.000001',
       completion: '0.000002',
@@ -106,7 +108,7 @@ const upstreamEndpoints = [
     uptime_last_30m: 99.5,
     latency_last_30m: { p50: 120 },
   },
-  { tag: 'provider-two', provider_name: 'Provider Two', status: 0 },
+  { tag: 'provider-two', provider_name: 'Provider Two', status: 0, supported_parameters: [] },
 ];
 
 beforeEach(async () => {
@@ -198,6 +200,9 @@ describe('readStoredGatewayModels', () => {
 
     const stored = await read();
 
+    expect(storedEndpointsOf(stored).get('vendor/full')).toEqual(
+      gatewayModelEndpointsSource(gateway, 'vendor/full').parse(endpointsBody(upstreamEndpoints))
+    );
     expect(modelsOf(stored)).toEqual([
       { id: 'vendor/b', name: 'B' },
       {
@@ -221,6 +226,8 @@ describe('readStoredGatewayModels', () => {
               tag: 'provider-one/fp8',
               provider_name: 'Provider One',
               context_length: 200_000,
+              max_completion_tokens: 16_384,
+              supports_tools: true,
               pricing: {
                 prompt: '0.000001',
                 completion: '0.000002',
@@ -230,7 +237,12 @@ describe('readStoredGatewayModels', () => {
               has_zdr: true,
               has_no_training: false,
             },
-            { tag: 'provider-two', provider_name: 'Provider Two' },
+            {
+              tag: 'provider-two',
+              provider_name: 'Provider Two',
+              status: 0,
+              supports_tools: false,
+            },
           ],
         ],
         ['vendor/a', [{ provider_name: 'a' }]],
@@ -269,6 +281,8 @@ describe('readStoredGatewayModels', () => {
                 tag: 'provider-one/fp8',
                 provider_name: 'Provider One',
                 context_length: 200_000,
+                max_completion_tokens: 16_384,
+                supports_tools: true,
                 pricing: {
                   prompt: '0.000001',
                   completion: '0.000002',
@@ -278,7 +292,12 @@ describe('readStoredGatewayModels', () => {
                 has_zdr: true,
                 has_no_training: false,
               },
-              { tag: 'provider-two', provider_name: 'Provider Two' },
+              {
+                tag: 'provider-two',
+                provider_name: 'Provider Two',
+                status: 0,
+                supports_tools: false,
+              },
             ],
           },
           ...fillerModels.map(() => null),
@@ -416,7 +435,7 @@ describe('readStoredGatewayModels', () => {
     );
   });
 
-  it('keeps only the geo region of each endpoint inference region', async () => {
+  it('keeps headquarters and inference region identifiers without regional pricing', async () => {
     await storeList([{ id: 'vendor/regional', name: 'Regional' }]);
     await storeRows([
       endpointsRow(
@@ -424,13 +443,14 @@ describe('readStoredGatewayModels', () => {
         endpointsBody([
           {
             provider_name: 'bedrock',
+            headquarters_country: 'US',
             inference_regions: [
               { scope: 'zone', geo_region: 'us', pricing: { prompt: '1', completion: '2' } },
               { scope: 'global' },
               { scope: 'specific', geo_region: 'eu', provider_region: 'eu-central-1' },
             ],
           },
-          { provider_name: 'vertex', inference_regions: null },
+          { provider_name: 'vertex', headquarters_country: null, inference_regions: null },
         ])
       ),
     ]);
@@ -442,7 +462,12 @@ describe('readStoredGatewayModels', () => {
           [
             {
               provider_name: 'bedrock',
-              inference_regions: [{ geo_region: 'us' }, {}, { geo_region: 'eu' }],
+              headquarters_country: 'US',
+              inference_regions: [
+                { scope: 'zone', geo_region: 'us' },
+                { scope: 'global' },
+                { scope: 'specific', geo_region: 'eu', provider_region: 'eu-central-1' },
+              ],
             },
             { provider_name: 'vertex' },
           ],

@@ -31,6 +31,7 @@ jest.mock('@kilocode/web-shared/lib/trpc/init', () => {
 });
 
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
+  assertSignedOrganizationScope: jest.fn(),
   ensureOrganizationAccess: jest.fn(),
 }));
 

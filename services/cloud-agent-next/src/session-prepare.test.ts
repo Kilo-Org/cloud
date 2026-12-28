@@ -1,5 +1,6 @@
 import type * as CloudAgentProfile from '@kilocode/cloud-agent-profile';
 import type * as SandboxPlacementModule from './sandbox-placement.js';
+import type * as SessionAccessModule from './session-access.js';
 import type * as SessionIdentityModule from './session-identity.js';
 import { TRPCError } from '@trpc/server';
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
@@ -21,18 +22,21 @@ const {
   createCliSessionMock,
   deleteCliSessionMock,
   mergeProfileConfigurationMock,
+  mergeExplicitProfileConfigurationMock,
   getBuiltinAgentSettingsMock,
   getCloudAgentUserSettingsMock,
   organizationMembershipLimitMock,
   assertKiloModelAvailableMock,
   getSandboxAllocationCandidatesMock,
   loadEnvironmentForSessionMock,
+  requireCurrentSessionAccessMock,
 } = vi.hoisted(() => ({
   generateSessionIdMock: vi.fn(() => 'workspace_12345678-1234-1234-1234-123456789abc'),
   selectControlPlaneSandboxMock: vi.fn(),
   createCliSessionMock: vi.fn().mockResolvedValue({ created: true }),
   deleteCliSessionMock: vi.fn().mockResolvedValue({ deleted: true }),
   mergeProfileConfigurationMock: vi.fn(),
+  mergeExplicitProfileConfigurationMock: vi.fn().mockResolvedValue({}),
   getBuiltinAgentSettingsMock: vi.fn().mockResolvedValue({}),
   getCloudAgentUserSettingsMock: vi.fn().mockResolvedValue({
     builtinAgents: {},
@@ -45,13 +49,21 @@ const {
   getSandboxAllocationCandidatesMock: vi.fn(),
   // Approved origins look up the repository environment; these tests have none.
   loadEnvironmentForSessionMock: vi.fn().mockResolvedValue({ status: 'none' }),
+  requireCurrentSessionAccessMock: vi.fn(),
 }));
+
+vi.mock('./session-access.js', async importOriginal => {
+  const actual = await importOriginal<typeof SessionAccessModule>();
+  requireCurrentSessionAccessMock.mockImplementation(actual.requireCurrentSessionAccess);
+  return { ...actual, requireCurrentSessionAccess: requireCurrentSessionAccessMock };
+});
 
 vi.mock('@kilocode/cloud-agent-profile', async importActual => {
   const actual = await importActual<typeof CloudAgentProfile>();
   return {
     ...actual,
     mergeProfileConfiguration: mergeProfileConfigurationMock,
+    mergeExplicitProfileConfiguration: mergeExplicitProfileConfigurationMock,
     getBuiltinAgentSettings: getBuiltinAgentSettingsMock,
     getCloudAgentUserSettings: getCloudAgentUserSettingsMock,
     getSandboxAllocationCandidates: getSandboxAllocationCandidatesMock,
@@ -312,6 +324,7 @@ describe('sandbox selection Worker API', () => {
     selectControlPlaneSandboxMock.mockReset();
     organizationMembershipLimitMock.mockResolvedValue([{ id: 'membership' }]);
     mergeProfileConfigurationMock.mockResolvedValue({});
+    mergeExplicitProfileConfigurationMock.mockResolvedValue({});
     getBuiltinAgentSettingsMock.mockResolvedValue({});
     getCloudAgentUserSettingsMock.mockResolvedValue({
       builtinAgents: {},
@@ -689,6 +702,7 @@ describe('prepareSession endpoint', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     selectControlPlaneSandboxMock.mockReset();
+    getSandboxAllocationCandidatesMock.mockResolvedValue({});
     generateSessionIdMock.mockReturnValue('workspace_12345678-1234-1234-1234-123456789abc');
     createCliSessionMock.mockResolvedValue({ created: true });
     deleteCliSessionMock.mockResolvedValue({ deleted: true });
@@ -850,7 +864,7 @@ describe('prepareSession endpoint', () => {
       setupCommands: ['pnpm install'],
     });
 
-    expect(mergeProfileConfigurationMock).toHaveBeenCalledWith(
+    expect(mergeExplicitProfileConfigurationMock).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
         profileId,
@@ -858,6 +872,7 @@ describe('prepareSession endpoint', () => {
         setupCommands: ['pnpm install'],
       })
     );
+    expect(mergeProfileConfigurationMock).not.toHaveBeenCalled();
   });
 
   it('registers full lazy-prep metadata in one DO call', async () => {
@@ -2473,6 +2488,96 @@ describe('start endpoint', () => {
     expect(deleteCliSessionMock).not.toHaveBeenCalled();
   });
 
+  it('does not dispatch initial admission for a pre-aborted start request', async () => {
+    const abort = new AbortController();
+    abort.abort();
+    const doStub = createMockDOStub();
+    const ctx = createInternalApiContext({ doStub });
+    ctx.request = new Request('https://example.com/trpc/start', {
+      headers: ctx.request.headers,
+      signal: abort.signal,
+    });
+
+    await expect(
+      appRouter.createCaller(ctx).start({
+        message: { prompt: 'Already cancelled before admission' },
+        agent: { mode: 'code', model: 'anthropic/claude-sonnet-4-20250514' },
+        repository: { type: 'github', repo: 'acme/repo' },
+      })
+    ).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Initial session admission could not be confirmed',
+      cause: expect.objectContaining({ retryable: false }),
+    });
+
+    expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
+    expect(createCliSessionMock).toHaveBeenCalledOnce();
+    expect(deleteCliSessionMock).not.toHaveBeenCalled();
+  });
+
+  it('bounds a stalled grouped admission and retains ownership after a late commit', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const dispatched = Promise.withResolvers<void>();
+      const hung = Promise.withResolvers<unknown>();
+      const createSessionWithInitialAdmission = vi.fn(() => {
+        dispatched.resolve();
+        return hung.promise;
+      });
+      const doStub = createMockDOStub({ createSessionWithInitialAdmission });
+      const caller = appRouter.createCaller(createInternalApiContext({ doStub }));
+      let settled = false;
+      const outcome = caller
+        .start({
+          message: { prompt: 'Stalled admission' },
+          agent: { mode: 'code', model: 'anthropic/claude-sonnet-4-20250514' },
+          repository: { type: 'github', repo: 'acme/repo' },
+        })
+        .then(
+          value => {
+            settled = true;
+            return { status: 'fulfilled' as const, value };
+          },
+          error => {
+            settled = true;
+            return { status: 'rejected' as const, error };
+          }
+        );
+
+      await dispatched.promise;
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(settled).toBe(false);
+      expect(createSessionWithInitialAdmission).toHaveBeenCalledOnce();
+
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(outcome).resolves.toMatchObject({
+        status: 'rejected',
+        error: {
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Initial session admission could not be confirmed',
+          cause: expect.objectContaining({ retryable: false }),
+        },
+      });
+      expect(createSessionWithInitialAdmission).toHaveBeenCalledOnce();
+      expect(createCliSessionMock).toHaveBeenCalledOnce();
+      expect(deleteCliSessionMock).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+
+      hung.resolve({
+        success: true,
+        outcome: 'queued',
+        compatibilityDelivery: 'queued',
+        messageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMn',
+      });
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(createSessionWithInitialAdmission).toHaveBeenCalledOnce();
+      expect(deleteCliSessionMock).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('rejects callbackTarget options before session registration or queueing', async () => {
     const doStub = createMockDOStub();
     const caller = appRouter.createCaller(createInternalApiContext({ doStub }));
@@ -2504,6 +2609,7 @@ describe('start endpoint', () => {
 describe('updateSession endpoint', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    requireCurrentSessionAccessMock.mockResolvedValueOnce({});
   });
 
   it('updates callbackTarget only', async () => {

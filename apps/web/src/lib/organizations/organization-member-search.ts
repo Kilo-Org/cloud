@@ -1,6 +1,7 @@
 import 'server-only';
-import { and, asc, eq, ilike, isNull, ne, notLike, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, ilike, ne, notLike, or, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
+import { unblockedAccountSql } from '@kilocode/db';
 import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
@@ -39,7 +40,7 @@ export type OrganizationMemberMatch = {
 export type OrganizationMemberLookup = { query: string } | { email: string } | { memberId: string };
 
 /** Not blocked in either column, matching `isBlockedAccount`. */
-const isUnblocked = and(isNull(kilocode_users.blocked_at), isNull(kilocode_users.blocked_reason));
+const isUnblocked = unblockedAccountSql();
 
 const isActivePerson = and(eq(kilocode_users.is_bot, false), isUnblocked);
 
@@ -115,8 +116,6 @@ export async function findOrganizationMembers(
   organizationId: string,
   lookup: OrganizationMemberLookup
 ): Promise<OrganizationMemberMatch[] | null> {
-  if (!(await isDirectOrganizationMember(searcherId, organizationId))) return null;
-
   const matches =
     'query' in lookup
       ? nameHasWordStartingWith(lookup.query)
@@ -127,24 +126,31 @@ export async function findOrganizationMembers(
           )
         : eq(kilocode_users.id, lookup.memberId);
 
-  const rows = await db
-    .select({
-      id: kilocode_users.id,
-      name: kilocode_users.google_user_name,
-      image_url: kilocode_users.google_user_image_url,
-    })
-    .from(organization_memberships)
-    .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
-    .where(
-      and(
-        eq(organization_memberships.organization_id, organizationId),
-        isActivePerson,
-        hasSearchableName,
-        matches
+  const [membership, rows] = await Promise.allSettled([
+    isDirectOrganizationMember(searcherId, organizationId),
+    db
+      .select({
+        id: kilocode_users.id,
+        name: kilocode_users.google_user_name,
+        image_url: kilocode_users.google_user_image_url,
+      })
+      .from(organization_memberships)
+      .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
+      .where(
+        and(
+          eq(organization_memberships.organization_id, organizationId),
+          isActivePerson,
+          hasSearchableName,
+          matches
+        )
       )
-    )
-    .orderBy(asc(kilocode_users.google_user_name), asc(kilocode_users.id))
-    .limit(ORGANIZATION_MEMBER_SEARCH_LIMIT);
+      .orderBy(asc(kilocode_users.google_user_name), asc(kilocode_users.id))
+      .limit(ORGANIZATION_MEMBER_SEARCH_LIMIT),
+  ]);
 
-  return rows.map(row => ({ ...row, image_url: validHttpsImageUrl(row.image_url) }));
+  if (membership.status === 'rejected') throw membership.reason;
+  if (!membership.value) return null;
+  if (rows.status === 'rejected') throw rows.reason;
+
+  return rows.value.map(row => ({ ...row, image_url: validHttpsImageUrl(row.image_url) }));
 }

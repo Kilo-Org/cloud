@@ -3,6 +3,7 @@ import {
   extractMemorySearchTokens,
   memoryTokensMatchSearchTokens,
   parseMemorySearchTokens,
+  sanitizeMemoryPageTitle,
 } from '@/src/shared/agent-memories';
 import { formatLocalListDate } from './format-local-date';
 import { buildMemoryPreviewLabel } from './pending-memory-save-card-state';
@@ -16,6 +17,7 @@ export type MemoriesSettingsView =
 
 export interface MemorySettingsListItem {
   id: string;
+  pageTitle: string;
   preview: string;
   domain: string | undefined;
   dateLabel: string;
@@ -51,6 +53,7 @@ export const toMemorySettingsListItem = (memory: AgentMemory): MemorySettingsLis
     deleteAriaLabel: `Delete memory "${preview}"`,
     domain: formatMemorySourceDomain(memory.pageUrl),
     id: memory.id,
+    pageTitle: sanitizeMemoryPageTitle(memory.pageTitle),
     preview,
   };
 };

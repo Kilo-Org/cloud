@@ -17,6 +17,9 @@ import { join, relative } from 'node:path';
 
 const root = join(import.meta.dirname, '..');
 const dist = join(root, 'dist');
+const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
+  devDependencies?: Readonly<Record<string, string>>;
+};
 
 const filesUnder = (folder: string, ending: string): readonly string[] =>
   readdirSync(folder).flatMap(name => {
@@ -77,17 +80,11 @@ for (const file of filesUnder(dist, '.js')) {
 }
 
 /**
- * A dependency used only for its types must not reach the published types.
- *
- * `openai` and `@anthropic-ai/sdk` are the contract the three wires are written
- * against, and nothing of either survives the build: every import of them is a
- * type. That is what lets them be dev dependencies, which is two large packages
- * a consumer does not install. Exporting a type built out of one puts it back
- * in a `.d.ts`, and the consumer's own typecheck then fails on a package they
- * were never told to add. The compiler cannot see this: here they are
- * installed.
+ * Every dev dependency is build-only: a consumer does not install it, so
+ * exporting a type built out of one puts it back in a `.d.ts` and fails the
+ * consumer's typecheck. Derive the list from `package.json` so it cannot drift.
  */
-const buildOnly = ['openai', '@anthropic-ai/sdk'];
+const buildOnly = Object.keys(manifest.devDependencies ?? {});
 
 for (const file of filesUnder(dist, '.d.ts')) {
   const path = relative(dist, file);

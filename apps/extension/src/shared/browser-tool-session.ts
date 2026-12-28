@@ -8,8 +8,11 @@ import {
 import type { WorkflowScriptEnvelope } from './agent-workflow-runner';
 import { TAB_TAKEN_ERROR } from './browser-caller';
 import {
+  applyAgentSnapshotLine,
+  createSensitiveValueMasker,
   dropPathsSchema,
   dropTargetSchema,
+  maskSnapshotLineName,
   originPatternMatches,
   STALE_REF_ERROR,
   toBrowserOrigin,
@@ -19,7 +22,11 @@ import {
 import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
 import { createIsolatedWorldCache } from './browser-agent-probes';
 import type { IsolatedWorldCache } from './browser-agent-probes';
-import { MAIN_FRAME_ID, readIsolatedFrames } from './browser-agent-isolated-probe';
+import {
+  MAIN_FRAME_ID,
+  readIsolatedFrames,
+  readIsolatedSnapshotProbes,
+} from './browser-agent-isolated-probe';
 import type { IsolatedAgentProbe, IsolatedFrameTree } from './browser-agent-isolated-probe';
 import type { AgentFrameInventory } from './browser-agent-frames';
 import { spliceScriptingFrames } from './browser-tool-scripting-frames';
@@ -28,9 +35,17 @@ import { BROWSER_TOOL_DIALOG_OPEN_ERROR, BrowserToolDialogOpenError } from './br
 import {
   redactSensitiveBody,
   redactSensitiveHeaders,
+  redactSensitiveUrl,
   renderResponseBody,
 } from './browser-tool-redaction';
-import { buildDomAriaSnapshotFunction } from './browser-tool-snapshot';
+import { compileSearchPattern, UNSAFE_PATTERN_PROBLEM } from './browser-tool-search-pattern';
+import {
+  buildDomAriaSnapshotFunction,
+  MAX_BROWSER_TOOL_FIND_LINES,
+  MAX_BROWSER_TOOL_SNAPSHOT_LINES,
+  renderBrowserAriaSnapshotLine,
+} from './browser-tool-snapshot';
+import type { BrowserAriaSnapshotLine } from './browser-tool-snapshot';
 import {
   DEBUGGER_PROTOCOL_VERSION,
   discoverWebMcpToolsInTab,
@@ -41,6 +56,7 @@ import {
   getViewportScreenshotWithTabsApi,
 } from './tab-debugger';
 import { buildWebMcpDefinitionSignature, readableWebMcpTools } from './web-mcp-tools';
+import { isBoundedWebMcpTool } from './web-mcp-tool-bounds';
 import type {
   BrowserScriptingApi,
   BrowserTabInfo,
@@ -50,6 +66,7 @@ import type {
   ChromeDebuggerEventListener,
   ChromeDebuggerTarget,
   EvalTabResult,
+  TabEvalWorld,
   TabIsolatedWorldCache,
   WebMcpToolDescriptor,
 } from './tab-debugger';
@@ -61,12 +78,27 @@ import type {
  * entries are dropped first.
  */
 export const MAX_BROWSER_TOOL_CONSOLE_MESSAGES = 200;
+/** An agent's back navigation on the scripting backend, which shows no script where the history leads. */
+const SCRIPTING_BACK_UNVERIFIABLE_ERROR =
+  'browser_navigate_back is blocked: this browser does not say which page the history leads to, so its navigate grant cannot be checked. Use browser_navigate with the page’s URL instead.';
+/** A page script found another document than the one the caller's grant was checked against. */
+const DOCUMENT_CHANGED_ERROR =
+  'The page changed before the action ran, so it did not run. Take a fresh snapshot, then retry.';
 /**
  * Tracked network requests one session keeps. N = 200 matches the console
  * bound: a chatty page (polling, asset bursts) stops growing the buffer, and
  * the requests a model asks about are the recent ones. Oldest dropped first.
  */
 export const MAX_BROWSER_TOOL_NETWORK_REQUESTS = 200;
+/**
+ * Retired or observed document loader ids and detached frame ids one session
+ * remembers. Late events arrive shortly after a document or frame goes away,
+ * and pending navigation requests can name loaders that never commit, so a
+ * bounded window tracks them without growing with every navigation.
+ */
+const MAX_BROWSER_TOOL_RETIRED_ID_COUNT = 512;
+/** Documents whose frames' loader ids stay grouped so a restored document can reactivate them. */
+const MAX_BROWSER_TOOL_RETIRED_DOCUMENT_COUNT = 64;
 /** Text characters kept per console message, so one huge log line cannot dominate the buffer. */
 export const MAX_BROWSER_TOOL_MESSAGE_TEXT_LENGTH = 4000;
 
@@ -125,8 +157,15 @@ const SCRIPTING_NAVIGATION_TIMEOUT_MS = 15_000;
  * reports, and a short grace ends that wait instead of the full timeout.
  */
 const SCRIPTING_NAVIGATION_QUIET_MS = 1000;
-/** URL schemes a navigation refuses: they would run code or carry a whole page inline instead of loading one. */
-const REFUSED_NAVIGATION_SCHEMES: ReadonlySet<string> = new Set(['data', 'javascript']);
+/** URL schemes a navigation allows: pages loaded over HTTP(S), plus file pages when the caller holds a grant for them. */
+const ALLOWED_NAVIGATION_PROTOCOLS: ReadonlySet<string> = new Set(['http:', 'https:']);
+
+/** True when any of the caller's navigate grants covers the destination url's origin. */
+const grantsNavigationOrigin = (origins: readonly string[], url: string): boolean => {
+  const origin = toBrowserOrigin(url);
+
+  return origin !== undefined && origins.some(pattern => originPatternMatches(pattern, origin));
+};
 
 /** A tab's url before an action, so the wait can tell a navigation from an action that changed nothing. */
 const readTabUrl = async (
@@ -306,6 +345,8 @@ const imagePixelSize = (
 export interface BrowserConsoleMessage {
   /** The frame that produced it, when the debugger reported one. */
   readonly frameId?: string;
+  /** Set when a frame that is gone can have produced it: its url then proves no origin, so no agent reads it. */
+  readonly frameUnknown?: boolean;
   readonly level: string;
   readonly text: string;
   readonly timestamp?: number;
@@ -386,9 +427,20 @@ export interface BrowserToolRefEntry {
   readonly selector?: string;
 }
 
-/** An agent caller's read grants for one call: the origins whose frames it may read. */
+/** An agent caller's grants for one call: readable frame origins, and navigate origins when the call can navigate. */
 export interface BrowserToolCallScope {
+  /**
+   * Target argument text already covered by a redeemed sensitive-step token,
+   * or `true` when the token covers the whole call. When absent for an agent
+   * call, scripting actions verify each target atomically in the isolated world
+   * right before acting and fail closed if it became sensitive.
+   */
+  readonly approvedSensitive?: true | string | undefined;
   readonly readableOrigins: readonly string[];
+  /** The grants the document a page script runs in must still match; absent when the call runs no granted script. */
+  readonly scriptOrigins?: readonly string[] | undefined;
+  /** The navigate grants the call may use; absent for a caller that is not an agent. */
+  readonly navigateOrigins?: readonly string[] | undefined;
   /** The call's shared frame inventory, so a snapshot splices frames from the tree the gate already read. */
   readonly readFrames?: (() => Promise<AgentFrameInventory>) | undefined;
 }
@@ -489,6 +541,12 @@ export interface BrowserToolSession {
    */
   readonly attach: () => Promise<void>;
   /**
+   * Releases the debugger attachment when no call is using the session, for a
+   * background watch that ended after its own attach resolved. A running call
+   * keeps its attachment. Idempotent.
+   */
+  readonly releaseAttachment: () => Promise<void>;
+  /**
    * A caller-scoped view of this tab session. It shares the tab's one
    * attachment, console/network buffers and dialogs, but its ref registry is
    * private: a full snapshot from one caller never invalidates another
@@ -561,7 +619,12 @@ export interface BrowserToolSession {
     args?: Record<string, unknown>,
     scope?: BrowserToolCallScope
   ) => Promise<BrowserToolCallResult>;
-  readonly consoleMessages: () => BrowserConsoleMessage[];
+  /**
+   * Console messages retained by the session. By default only messages since
+   * the latest top-level navigation are returned; `all: true` returns the whole
+   * retained buffer (which is cleared on a cross-origin top-level navigation).
+   */
+  readonly consoleMessages: (options?: { readonly all?: boolean }) => BrowserConsoleMessage[];
   /**
    * The WebMCP tools the tab's top-level document registers: the cached
    * discovery when the session already holds one, otherwise a fresh one.
@@ -580,7 +643,11 @@ export interface BrowserToolSession {
    * the same attachment the tool calls use. Never attaches or detaches a second
    * debugger: the session owns the tab's one attachment.
    */
-  readonly evaluateInTab: (code: string, timeoutMs?: number) => Promise<EvalTabResult>;
+  readonly evaluateInTab: (
+    code: string,
+    timeoutMs?: number,
+    expectedOrigin?: string
+  ) => Promise<EvalTabResult>;
   /**
    * The tool error for a tool this platform cannot run, or `undefined` when it
    * can. The wiring layer consults it before dispatching a tool, so the
@@ -591,7 +658,11 @@ export interface BrowserToolSession {
   /** Every download the session has seen, oldest first. */
   readonly downloads: () => readonly BrowserToolDownload[];
   readonly isAttached: () => boolean;
-  /** Every request the session has seen, including earlier documents. */
+  /**
+   * Requests the current document has seen. A main-frame navigation (including
+   * a bfcache restore) starts a new document and clears earlier documents'
+   * requests first; in-flight requests for the new document are kept.
+   */
   readonly networkRequests: () => BrowserNetworkRequest[];
   /**
    * Requests since the current page load: from the last main-frame `Document`
@@ -695,6 +766,7 @@ const executionContextDestroyedParamsSchema = z.object({
 const logEntryAddedParamsSchema = z.object({
   entry: z.object({
     level: z.string().optional(),
+    networkRequestId: z.string().optional(),
     text: z.string(),
     timestamp: z.number().optional(),
     url: z.string().optional(),
@@ -702,6 +774,7 @@ const logEntryAddedParamsSchema = z.object({
 });
 const requestWillBeSentParamsSchema = z.object({
   frameId: z.string().optional(),
+  loaderId: z.string().optional(),
   request: z.object({
     headers: jsonRecordSchema.optional(),
     method: z.string().optional(),
@@ -761,11 +834,58 @@ const frameLoadParamsSchema = z.object({ frameId: z.string() });
 const frameNavigatedParamsSchema = z.object({
   frame: z.object({
     id: z.string().optional(),
+    loaderId: z.string().optional(),
     parentId: z.string().optional(),
     securityOrigin: z.string().optional(),
     url: z.string().optional(),
   }),
+  type: z.string().optional(),
 });
+/**
+ * Whether two top-level document origins are known to be the same origin. An
+ * unknown or opaque origin is never trusted as equal, so prior-document console
+ * messages survive only same-origin top-level navigations.
+ */
+const sameDocumentOrigin = (previous: string | undefined, next: string | undefined): boolean =>
+  previous !== undefined && next !== undefined && previous !== 'null' && previous === next;
+const normalizeDocumentOrigin = (origin: string | undefined): string | undefined =>
+  origin === undefined ? undefined : (toBrowserOrigin(origin) ?? origin);
+/** CDP reports an empty loader id for a worker-fetched request, so treat it as absent. */
+const normalizeLoaderId = (loaderId: string | undefined): string | undefined =>
+  loaderId === undefined || loaderId === '' ? undefined : loaderId;
+/** Canonical URL used to match a committed document request when CDP omits the frame's loader id. */
+const normalizeNetworkUrl = (url: string | undefined): string | undefined => {
+  if (url === undefined) {
+    return undefined;
+  }
+
+  try {
+    return new URL(url).href;
+  } catch {
+    return url;
+  }
+};
+interface ScriptingTabNavigationResolution {
+  readonly clearConsole: boolean;
+  readonly nextOrigin: string | undefined;
+}
+/**
+ * The main-document origin after one scripting tab update. A pending
+ * destination URL names the document that has not committed yet, so it wins
+ * over a committed URL; when neither yields an origin, the document's origin
+ * is unknown and must not keep the previous value.
+ */
+export const resolveScriptingTabNavigation = (
+  previousOrigin: string | undefined,
+  changeInfo: { readonly pendingUrl?: string; readonly url?: string }
+): ScriptingTabNavigationResolution => {
+  const nextOrigin = toBrowserOrigin(changeInfo.pendingUrl ?? changeInfo.url);
+
+  return {
+    clearConsole: !sameDocumentOrigin(previousOrigin, nextOrigin),
+    nextOrigin,
+  };
+};
 const attachedToTargetParamsSchema = z.object({
   sessionId: z.string(),
   targetInfo: z.object({
@@ -828,15 +948,89 @@ const toHeaderRecord = (headers: Record<string, unknown>): Record<string, string
     })
   );
 
-// Firefox scripting backend
-//
-// Firefox exposes no `chrome.debugger`, so the debugger-backed session cannot exist there.
-// The scripting session keeps the same tool surface and drives the page with the
-// MAIN-world scripting call through `evalInTabWithScripting`.
-// It reuses the page-helper layer in `agent-workflow-runner.ts` for text-based targeting.
-// This is the same hard platform split the eval path in `tab-debugger.ts` already makes.
+/*
+ * Firefox scripting backend: Firefox exposes no `chrome.debugger`, so the debugger-backed
+ * session cannot exist there. The scripting session keeps the same tool surface and drives
+ * the page with ISOLATED-world scripting calls through `evalInTabWithScripting` so page
+ * script cannot tamper with DOM prototypes or swap targets between gate classification and
+ * execution. Only `browser_evaluate` runs in MAIN world so model-authored code never enters
+ * an extension-privileged world. It reuses the page-helper layer in `agent-workflow-runner.ts`
+ * for text-based targeting, matching the platform split in `tab-debugger.ts`.
+ */
 
 const scriptJson = (value: unknown): string => JSON.stringify(value) ?? 'null';
+
+const SCRIPTING_SENSITIVE_TARGET_BLOCKED_ERROR =
+  'The target element changed into a sensitive field before the action ran, so it was blocked. Take a new page snapshot and retry.';
+
+const SCRIPTING_SENSITIVE_FOCUSED_BLOCKED_ERROR =
+  'The focused element changed into a sensitive field before the key press ran, so it was blocked. Take a new page snapshot and retry.';
+
+const SCRIPTING_SENSITIVE_GUARD_HELPER = `
+const __probeSensitive = ${runIsolatedAgentProbe.toString()};
+const __assertUniqueSelector = (selector) => {
+  if (typeof document.querySelectorAll === 'function') {
+    const matches = document.querySelectorAll(selector);
+    if (matches.length > 1) {
+      throw new Error('The selector matches ' + matches.length + ' elements: ' + selector);
+    }
+  }
+};
+const __assertPlainElement = (el) => {
+  const raw = __probeSensitive('classify', '', el);
+  let parsed = null;
+  try { parsed = typeof raw === 'string' ? JSON.parse(raw) : null; } catch (error) { parsed = null; }
+  if (
+    parsed === null ||
+    typeof parsed !== 'object' ||
+    !Array.isArray(parsed.fields) ||
+    typeof parsed.paymentFormSubmit !== 'boolean' ||
+    parsed.paymentFormSubmit === true ||
+    parsed.fields.length > 0
+  ) {
+    throw new Error(${scriptJson(SCRIPTING_SENSITIVE_TARGET_BLOCKED_ERROR)});
+  }
+};
+const __assertPlainFocused = (active) => {
+  const raw = __probeSensitive('focused', '');
+  let parsed = null;
+  try { parsed = typeof raw === 'string' ? JSON.parse(raw) : null; } catch (error) { parsed = null; }
+  if (parsed === null || typeof parsed !== 'object') {
+    throw new Error(${scriptJson(SCRIPTING_SENSITIVE_FOCUSED_BLOCKED_ERROR)});
+  }
+  if (parsed.frameId !== undefined) {
+    throw new Error(${scriptJson(SCRIPTING_SENSITIVE_FOCUSED_BLOCKED_ERROR)});
+  }
+  if (document.activeElement !== null && parsed.probe === undefined) {
+    throw new Error(${scriptJson(SCRIPTING_SENSITIVE_FOCUSED_BLOCKED_ERROR)});
+  }
+  if (parsed.probe !== undefined) {
+    const probe = parsed.probe;
+    if (
+      probe === null ||
+      typeof probe !== 'object' ||
+      !Array.isArray(probe.fields) ||
+      typeof probe.paymentFormSubmit !== 'boolean' ||
+      probe.paymentFormSubmit === true ||
+      probe.fields.length > 0
+    ) {
+      throw new Error(${scriptJson(SCRIPTING_SENSITIVE_FOCUSED_BLOCKED_ERROR)});
+    }
+  }
+  __assertPlainElement(active);
+};
+`;
+
+const requiresPlainTarget = (
+  scope: BrowserToolCallScope | undefined,
+  targetText?: string
+): boolean => {
+  if (scope === undefined || scope.approvedSensitive === true) {
+    return false;
+  }
+
+  return targetText === undefined || scope.approvedSensitive !== targetText;
+};
 
 /**
  * In-page helpers every scripting action shares. Plain ES5-compatible code:
@@ -846,7 +1040,7 @@ const scriptJson = (value: unknown): string => JSON.stringify(value) ?? 'null';
  * `browser-tool-snapshot.ts` so it cannot drift from the CDP fallback.
  */
 const SCRIPTING_ARIA_SNAPSHOT_FUNCTION = buildDomAriaSnapshotFunction({
-  format: 'rendered',
+  format: 'structured',
   iframePlaceholders: true,
 });
 
@@ -930,11 +1124,14 @@ const __finish = (value) => ({ done: true, result: value });
 const buildSnapshotPageScript = ({
   boxes,
   depth,
+  maxLines,
   refStart,
   targetSelector,
 }: {
   readonly boxes: boolean;
   readonly depth: number | undefined;
+  /** The page stops here: a huge document is neither serialized nor sent whole. */
+  readonly maxLines: number;
   readonly refStart: number;
   readonly targetSelector: string | undefined;
 }): string =>
@@ -942,7 +1139,7 @@ const buildSnapshotPageScript = ({
 const __buildAria = (root, maxDepth, withBoxes, refStart) => (${SCRIPTING_ARIA_SNAPSHOT_FUNCTION})({
   boxes: withBoxes,
   depth: maxDepth,
-  maxLines: null,
+  maxLines: ${scriptJson(maxLines)},
   refStart: refStart,
   root: root,
 });
@@ -956,9 +1153,10 @@ return __finish({
   frames: aria.frames,
   lines: aria.lines,
   nextRef: aria.nextRef,
-  origin: location.origin,
+  origin: window.origin,
   refs: aria.refs,
   title: document.title,
+  truncated: aria.truncated,
   url: location.href,
 });`;
 
@@ -1024,18 +1222,23 @@ const buildClickPageScript = ({
   button,
   doubleClick,
   description,
+  guardPlain = false,
   modifiers,
   selector,
 }: {
   readonly button: string;
   readonly doubleClick: boolean;
   readonly description: string;
+  readonly guardPlain?: boolean;
   readonly modifiers: readonly string[];
   readonly selector: string;
 }): string =>
   `${SCRIPTING_PAGE_PREAMBLE}
+${guardPlain ? SCRIPTING_SENSITIVE_GUARD_HELPER : ''}
 const selector = ${scriptJson(selector)};
+${guardPlain ? '__assertUniqueSelector(selector);' : ''}
 const el = __element(selector);
+${guardPlain ? '__assertPlainElement(el);' : ''}
 el.scrollIntoView({ block: 'center', inline: 'center' });
 const button = ${scriptJson(button)};
 const buttonIndex = button === 'middle' ? 1 : (button === 'right' ? 2 : 0);
@@ -1058,26 +1261,33 @@ if (${scriptJson(doubleClick)}) {
 return __finish('Clicked ' + ${scriptJson(description)} + ' with the ' + ${scriptJson(button)} + ' button.');`;
 
 const buildTypePageScript = ({
+  guardPlain = false,
   selector,
   slowly,
   submit,
   text,
 }: {
+  readonly guardPlain?: boolean;
   readonly selector: string;
   readonly slowly: boolean;
   readonly submit: boolean;
   readonly text: string;
 }): string =>
   `${SCRIPTING_PAGE_PREAMBLE}
+${guardPlain ? SCRIPTING_SENSITIVE_GUARD_HELPER : ''}
 const selector = ${scriptJson(selector)};
 const text = ${scriptJson(text)};
+${guardPlain ? '__assertUniqueSelector(selector);' : ''}
 const el = __element(selector);
+${guardPlain ? '__assertPlainElement(el);' : ''}
 el.scrollIntoView({ block: 'center' });
 if (typeof el.focus === 'function') { el.focus(); }
+${guardPlain ? '__assertPlainElement(el);' : ''}
 const editable = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el.isContentEditable === true;
 if (!editable) { throw new Error('The matched element is not a fillable input: ' + selector); }
 if (${scriptJson(slowly)}) {
   for (let index = 0; index < text.length; index += 1) {
+    ${guardPlain ? '__assertPlainElement(el);' : ''}
     const character = text.charAt(index);
     if (el.isContentEditable === true) { el.textContent = (el.textContent || '') + character; }
     else { __fillElement(el, (el.value || '') + character); }
@@ -1090,6 +1300,7 @@ if (${scriptJson(slowly)}) {
 }
 let submitted = false;
 if (${scriptJson(submit)}) {
+  ${guardPlain ? '__assertPlainElement(el);' : ''}
   el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter' }));
   el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'Enter' }));
   if (!(el instanceof HTMLTextAreaElement) && el.form !== null && el.form !== undefined) {
@@ -1108,25 +1319,22 @@ __mouse(el, 'mouseenter', flags);
 __mouse(el, 'mousemove', flags);
 return __finish('Hovered over ' + ${scriptJson(selector)} + '.');`;
 
+const SCRIPTING_DROP_PATHS_UNAVAILABLE_ERROR =
+  'Browser drop with paths is not available in Firefox: the page cannot read local files. Pass data instead.';
+
 const buildDropPageScript = ({
   data,
-  paths,
   selector,
 }: {
   readonly data: Readonly<Record<string, string>>;
-  readonly paths: readonly string[];
   readonly selector: string;
 }): string =>
   `${SCRIPTING_PAGE_PREAMBLE}
 const el = __element(${scriptJson(selector)});
 const data = ${scriptJson(data)};
-const paths = ${scriptJson(paths)};
 const dataEntries = Object.entries(data);
-if (dataEntries.length === 0 && paths.length === 0) {
-  throw new Error('At least one of "paths" or "data" must be provided.');
-}
 if (dataEntries.length === 0) {
-  throw new Error('Browser drop with paths is not available in Firefox: the page cannot read local files. Pass data instead.');
+  throw new Error('At least one of "paths" or "data" must be provided.');
 }
 el.scrollIntoView({ block: 'center', inline: 'center' });
 const rect = el.getBoundingClientRect();
@@ -1150,21 +1358,27 @@ const buildFillFormPageScript = ({
   fields,
 }: {
   readonly fields: readonly {
+    readonly guardPlain?: boolean;
     readonly name: string;
     readonly selector: string;
     readonly type: string;
     readonly value: string | boolean;
   }[];
-}): string =>
-  `${SCRIPTING_PAGE_PREAMBLE}
+}): string => {
+  const needsGuard = fields.some(field => field.guardPlain === true);
+
+  return `${SCRIPTING_PAGE_PREAMBLE}
+${needsGuard ? SCRIPTING_SENSITIVE_GUARD_HELPER : ''}
 const fields = ${scriptJson(fields)};
 const outcomes = [];
 for (const field of fields) {
+  if (field.guardPlain === true) { __assertUniqueSelector(field.selector); }
   const el = document.querySelector(field.selector);
   if (el === null) {
     outcomes.push(field.name + ': no element matches ' + field.selector);
     continue;
   }
+  if (field.guardPlain === true) { __assertPlainElement(el); }
   try {
     if (field.type === 'checkbox' || field.type === 'radio') {
       if (Boolean(el.checked) !== Boolean(field.value)) { el.click(); }
@@ -1180,16 +1394,23 @@ for (const field of fields) {
   }
 }
 return __finish('Filled ' + fields.length + ' field(s).\\n' + outcomes.join('\\n'));`;
+};
 
 const buildSelectOptionPageScript = ({
+  guardPlain = false,
   selector,
   values,
 }: {
+  readonly guardPlain?: boolean;
   readonly selector: string;
   readonly values: readonly string[];
 }): string =>
   `${SCRIPTING_PAGE_PREAMBLE}
-const el = __element(${scriptJson(selector)});
+${guardPlain ? SCRIPTING_SENSITIVE_GUARD_HELPER : ''}
+const selector = ${scriptJson(selector)};
+${guardPlain ? '__assertUniqueSelector(selector);' : ''}
+const el = __element(selector);
+${guardPlain ? '__assertPlainElement(el);' : ''}
 const values = ${scriptJson(values)};
 if (!(el instanceof HTMLSelectElement)) { throw new Error('The matched element is not a select: ' + ${scriptJson(selector)}); }
 const chosen = [];
@@ -1198,8 +1419,15 @@ el.dispatchEvent(new Event('input', { bubbles: true }));
 el.dispatchEvent(new Event('change', { bubbles: true }));
 return __finish('Selected ' + chosen.join(', ') + '.');`;
 
-const buildPressKeyPageScript = ({ key }: { readonly key: string }): string =>
+const buildPressKeyPageScript = ({
+  guardPlain = false,
+  key,
+}: {
+  readonly guardPlain?: boolean;
+  readonly key: string;
+}): string =>
   `${SCRIPTING_PAGE_PREAMBLE}
+${guardPlain ? SCRIPTING_SENSITIVE_GUARD_HELPER : ''}
 const key = ${scriptJson(key)};
 const parts = key.split('+');
 const main = parts[parts.length - 1];
@@ -1208,6 +1436,7 @@ const known = /^(Enter|Tab|Escape|Backspace|Delete|ArrowUp|ArrowDown|ArrowLeft|A
 if (!known.test(main) && main.length !== 1) { throw new Error('Unknown key: ' + main); }
 const active = document.activeElement || document.body;
 if (active === null) { throw new Error('No element can receive the key.'); }
+${guardPlain ? '__assertPlainFocused(active);' : ''}
 const keyValue = main === 'Space' ? ' ' : main;
 active.dispatchEvent(new KeyboardEvent('keydown', Object.assign({ bubbles: true, cancelable: true, key: keyValue }, flags)));
 active.dispatchEvent(new KeyboardEvent('keyup', Object.assign({ bubbles: true, key: keyValue }, flags)));
@@ -1257,17 +1486,22 @@ const viewportScreenshotSchema = z.object({
 
 /** Runs one generated page script through the scripting API and unwraps the workflow-style envelope. */
 const runScriptingPageScript = async ({
+  expectedOrigin,
   frameId,
   script,
   scriptingApi,
   tabId,
   timeoutMs = SCRIPTING_ACTION_TIMEOUT_MS,
+  world = 'ISOLATED',
 }: {
+  /** The origin the document must still have when the script starts; the script does not run anywhere else. */
+  readonly expectedOrigin?: string;
   readonly frameId?: number;
   readonly script: string;
   readonly scriptingApi: BrowserScriptingApi | undefined;
   readonly tabId: number;
   readonly timeoutMs?: number;
+  readonly world?: TabEvalWorld;
 }): Promise<BrowserToolCallResult> => {
   if (scriptingApi === undefined) {
     return { error: 'Page scripting is unavailable in this browser.', ok: false };
@@ -1276,12 +1510,13 @@ const runScriptingPageScript = async ({
   const code = buildWorkflowPageCode(script, {}, false);
   const result = await evalInTabWithScripting({
     code,
+    ...(expectedOrigin === undefined ? {} : { expectedOrigin }),
     ...(frameId === undefined ? {} : { frameId }),
     scriptingApi,
     skipSerializabilityCheck: true,
     tabId,
     timeoutMs,
-    world: 'MAIN',
+    world,
   });
 
   if (!result.ok) {
@@ -1415,23 +1650,63 @@ const browserToolScreenshotArgsSchema = z.object({
   target: z.string().optional(),
   type: z.enum(['jpeg', 'png', 'webp']).optional(),
 });
+const MAX_SCRIPTING_SNAPSHOT_DEPTH = 10_000;
+const scriptingSnapshotLineSchema = z.object({
+  attributes: z.string().optional(),
+  box: z.string().optional(),
+  depth: z.number().int().nonnegative().max(MAX_SCRIPTING_SNAPSHOT_DEPTH),
+  name: z.string(),
+  ref: z.string().optional(),
+  role: z.string(),
+  textLeaf: z.boolean().optional(),
+});
 const browserToolSnapshotResultSchema = z.object({
   frames: z
     .array(
       z.object({
-        depth: z.number(),
+        depth: z.number().int().nonnegative().max(MAX_SCRIPTING_SNAPSHOT_DEPTH),
         line: z.number(),
         owner: z.number(),
         ref: z.string().optional(),
       })
     )
     .default([]),
-  lines: z.array(z.string()),
+  lines: z.array(scriptingSnapshotLineSchema),
   nextRef: z.number(),
   origin: z.string().optional(),
   refs: z.array(z.object({ ref: z.string(), selector: z.string() })),
+  truncated: z.boolean().optional(),
   url: z.string().optional(),
 });
+
+const toAriaSnapshotLine = (
+  line: z.infer<typeof browserToolSnapshotResultSchema>['lines'][number]
+): BrowserAriaSnapshotLine => ({
+  depth: line.depth,
+  name: line.name,
+  role: line.role,
+  ...(line.attributes === undefined ? {} : { attributes: line.attributes }),
+  ...(line.box === undefined ? {} : { box: line.box }),
+  ...(line.ref === undefined ? {} : { ref: line.ref }),
+  ...(line.textLeaf === undefined ? {} : { textLeaf: line.textLeaf }),
+});
+
+/** `maxLines` holds here as well as in the page: the page that built this answer can ignore the cap it was given. */
+const parseScriptingSnapshotResult = (value: unknown, maxLines: number) => {
+  const parsed = browserToolSnapshotResultSchema.safeParse(value);
+
+  if (!parsed.success) {
+    return;
+  }
+
+  const lines = parsed.data.lines.slice(0, maxLines).map(line => toAriaSnapshotLine(line));
+
+  return {
+    ...parsed.data,
+    lines,
+    truncated: parsed.data.truncated === true || parsed.data.lines.length > maxLines,
+  };
+};
 const networkBodySchema = z.object({
   base64Encoded: z.boolean().optional(),
   body: z.string(),
@@ -1485,13 +1760,13 @@ const formatNetworkRequests = (requests: readonly BrowserNetworkRequest[]): stri
     .map((request, index) => {
       const status = request.status === undefined ? '' : ` ${String(request.status)}`;
 
-      return `${String(index + 1)}. ${request.method ?? 'GET'} ${request.url}${status}`;
+      return `${String(index + 1)}. ${request.method ?? 'GET'} ${redactSensitiveUrl(request.url)}${status}`;
     })
     .join('\n');
 };
 
 const formatNetworkRequestDetail = (request: BrowserNetworkRequest): string => {
-  const lines: string[] = [`${request.method ?? 'GET'} ${request.url}`];
+  const lines: string[] = [`${request.method ?? 'GET'} ${redactSensitiveUrl(request.url)}`];
 
   if (request.status !== undefined) {
     lines.push(`status: ${String(request.status)} ${request.statusText ?? ''}`.trim());
@@ -1518,6 +1793,11 @@ const formatNetworkRequestDetail = (request: BrowserNetworkRequest): string => {
 
   return lines.join('\n');
 };
+
+interface MutableNetworkRequestMeta {
+  committed?: boolean;
+  loaderId?: string;
+}
 
 interface MutableNetworkRequest {
   failure?: string;
@@ -1576,6 +1856,25 @@ export const createBrowserToolSession = ({
   // Listeners a live response interceptor registered for the pauses it must answer, one per armed interceptor.
   const fetchPauseListeners = new Set<(params: Record<string, unknown> | undefined) => void>();
   const networkById = new Map<string, MutableNetworkRequest>();
+  // Internal navigation metadata stays out of BrowserNetworkRequest values handed to callers.
+  const networkMetaById = new Map<string, MutableNetworkRequestMeta>();
+  // Loader ids and frame ids from documents that already navigated away or detached: their late requests are ignored.
+  const retiredLoaderIds = new Set<string>();
+  const retiredFrameIds = new Set<string>();
+  // Each frame's current committed document loader id, so a main-frame commit retires every frame it replaces.
+  const frameLoaderIds = new Map<string, string>();
+  // Loader ids seen on in-flight frame requests: a request can name a navigation that never commits, so these stay tracked without replacing the committed loader until a commit or detach retires them.
+  const observedFrameLoaderIds = new Map<string, Set<string>>();
+  // Loader ids, frame ids, and per-frame committed loaders that belonged to each replaced main-frame document, so a bfcache restore can reactivate them.
+  const retiredDocumentIds = new Map<
+    string,
+    {
+      readonly frameIds: Set<string>;
+      readonly frameLoaderIds: ReadonlyMap<string, string>;
+      readonly loaderIds: Set<string>;
+    }
+  >();
+  let mainFrameLoaderId: string | undefined = undefined;
   // Refs belong to a caller, not a tab: two side-panel conversations (or a workflow and a panel) must not invalidate each other's snapshots.
   const refsByCaller = new Map<string, Map<string, BrowserToolRefEntry>>();
   const defaultRefs = new Map<string, BrowserToolRefEntry>();
@@ -1594,6 +1893,18 @@ export const createBrowserToolSession = ({
   let screencastOwner: number | undefined = undefined;
   let screencastAttempt = 0;
   let attachPromise: Promise<void> | undefined = undefined;
+  let releasePromise: Promise<void> | undefined = undefined;
+  // Operations currently using this session: a background attach release must leave the attachment alone while one runs.
+  let activeOperations = 0;
+  const trackOperation = async <Result>(task: () => Promise<Result>): Promise<Result> => {
+    activeOperations += 1;
+
+    try {
+      return await task();
+    } finally {
+      activeOperations -= 1;
+    }
+  };
   // Bumped by every Debugger.detach for this tab, so an attach in flight can tell that the debugger it just acquired is gone.
   let detachCount = 0;
   let documentNodeId: number | undefined = undefined;
@@ -1604,8 +1915,6 @@ export const createBrowserToolSession = ({
   const pageLoadListeners = new Set<(event: BrowserToolPageLoadEvent) => void>();
   // Monotonic ref numbering for scripting snapshots, so refs stay e1, e2, ... rather than restarting per snapshot.
   let scriptingRefCount = 0;
-  // Console messages pushed since the last main-frame navigation, for `all: false`.
-  let consoleMessagesSinceNavigation = 0;
   // `(child session, Runtime.executionContextId)` → frame id, so a console entry can be attributed to its frame without colliding across renderers.
   const frameIdByExecutionContext = new Map<string, string>();
   const executionContextKey = (sessionId: string | undefined, executionContextId: number): string =>
@@ -1634,6 +1943,10 @@ export const createBrowserToolSession = ({
   const frameOrigins = new Map<string, string>();
   // The tab's main frame id, learned from `Page.frameNavigated`. A `Document` request in this frame is a page load.
   let mainFrameId: string | undefined = undefined;
+  // The current top-level document's origin, from the browser or the tab URL; `all: true` console reads stop at a cross-origin navigation.
+  let mainDocumentOrigin: string | undefined = undefined;
+  // Console messages pushed since the last top-level navigation, for `all: false`.
+  let consoleMessagesSinceNavigation = 0;
   let webMcpDiscovery: { documentId: string; tools: readonly WebMcpToolDescriptor[] } | undefined =
     undefined;
 
@@ -1680,7 +1993,15 @@ export const createBrowserToolSession = ({
     consoleMessagesSinceNavigation = 0;
     frameIdByExecutionContext.clear();
     networkById.clear();
+    networkMetaById.clear();
+    retiredLoaderIds.clear();
+    retiredFrameIds.clear();
+    frameLoaderIds.clear();
+    observedFrameLoaderIds.clear();
+    retiredDocumentIds.clear();
+    mainFrameLoaderId = undefined;
     mainFrameId = undefined;
+    mainDocumentOrigin = undefined;
     childFrames.clear();
     frameOrigins.clear();
     isolatedWorld.executionContextId = undefined;
@@ -1692,9 +2013,14 @@ export const createBrowserToolSession = ({
   };
 
   // A navigation replaces the document, so the cached root node id, the snapshot refs and the WebMCP discovery of the previous document are stale for every caller; drop them instead of querying, or binding a call to, the old document.
-  const invalidateDocument = (): void => {
+  const invalidateDocument = (options?: { readonly clearConsole?: boolean }): void => {
     documentNodeId = undefined;
     consoleMessagesSinceNavigation = 0;
+
+    if (options?.clearConsole === true) {
+      consoleBuffer.length = 0;
+    }
+
     webMcpDiscovery = undefined;
     isolatedWorld.executionContextId = undefined;
     probeWorlds.invalidate();
@@ -1708,6 +2034,21 @@ export const createBrowserToolSession = ({
     while (consoleBuffer.length > MAX_BROWSER_TOOL_CONSOLE_MESSAGES) {
       consoleBuffer.shift();
     }
+  };
+
+  /**
+   * Console messages since the latest top-level navigation by default, or the
+   * whole retained buffer for `all: true`. Scoping uses the trusted navigation
+   * boundary rather than an in-page timing value the page could spoof.
+   */
+  const readConsoleMessages = (options?: { readonly all?: boolean }): BrowserConsoleMessage[] => {
+    if (options?.all === true) {
+      return [...consoleBuffer];
+    }
+
+    const count = Math.min(consoleMessagesSinceNavigation, consoleBuffer.length);
+
+    return consoleBuffer.slice(consoleBuffer.length - count);
   };
 
   const handleConsoleApiCalled = (
@@ -1784,8 +2125,18 @@ export const createBrowserToolSession = ({
     }
 
     const { entry } = parsed.data;
+    // The entry names no frame, but a failed load names its request, and that belongs to one.
+    const frameId =
+      entry.networkRequestId === undefined
+        ? undefined
+        : networkById.get(entry.networkRequestId)?.frameId;
 
     pushConsoleMessage({
+      ...(frameId === undefined ? {} : { frameId }),
+      // The request is no longer known, so neither is the frame that made it.
+      ...(entry.networkRequestId !== undefined && frameId === undefined
+        ? { frameUnknown: true }
+        : {}),
       level: entry.level ?? 'log',
       text: truncateText(entry.text),
       ...(entry.timestamp === undefined ? {} : { timestamp: entry.timestamp }),
@@ -1803,6 +2154,7 @@ export const createBrowserToolSession = ({
     const created: MutableNetworkRequest = { requestId, url };
 
     networkById.set(requestId, created);
+    networkMetaById.set(requestId, {});
 
     while (networkById.size > MAX_BROWSER_TOOL_NETWORK_REQUESTS) {
       const oldestKey = networkById.keys().next().value;
@@ -1812,9 +2164,195 @@ export const createBrowserToolSession = ({
       }
 
       networkById.delete(oldestKey);
+      networkMetaById.delete(oldestKey);
     }
 
     return created;
+  };
+
+  const rememberBoundedId = (ids: Set<string>, value: string): void => {
+    ids.delete(value);
+    ids.add(value);
+
+    while (ids.size > MAX_BROWSER_TOOL_RETIRED_ID_COUNT) {
+      const oldest = ids.values().next().value;
+
+      if (oldest === undefined) {
+        break;
+      }
+
+      ids.delete(oldest);
+    }
+  };
+
+  const retireLoaderId = (loaderId: string | undefined): void => {
+    if (loaderId !== undefined) {
+      rememberBoundedId(retiredLoaderIds, loaderId);
+    }
+  };
+
+  // Records a request's loader id without replacing the frame's committed loader: a pending navigation request may never commit.
+  const rememberObservedFrameLoaderId = (frameId: string, loaderId: string): void => {
+    let observed = observedFrameLoaderIds.get(frameId);
+
+    if (observed === undefined) {
+      observed = new Set<string>();
+      observedFrameLoaderIds.set(frameId, observed);
+    }
+
+    rememberBoundedId(observed, loaderId);
+  };
+
+  const retireFrameLoaderIds = (frameId: string, keepLoaderId?: string): void => {
+    const committed = frameLoaderIds.get(frameId);
+
+    if (committed !== undefined && committed !== keepLoaderId) {
+      retireLoaderId(committed);
+    }
+
+    frameLoaderIds.delete(frameId);
+
+    const observed = observedFrameLoaderIds.get(frameId);
+
+    if (observed !== undefined) {
+      for (const loaderId of observed) {
+        if (loaderId !== keepLoaderId) {
+          retireLoaderId(loaderId);
+        }
+      }
+
+      observedFrameLoaderIds.delete(frameId);
+    }
+  };
+
+  // A committed navigation replaces a frame's own document loader ids; only then are the previous ones retired.
+  const commitFrameLoaderId = (frameId: string, loaderId: string | undefined): void => {
+    retireFrameLoaderIds(frameId, loaderId);
+
+    if (loaderId === undefined) {
+      return;
+    }
+
+    retiredLoaderIds.delete(loaderId);
+    frameLoaderIds.set(frameId, loaderId);
+  };
+
+  /**
+   * A child frame now shows another document. Unless that document has the
+   * origin of the one before it, the frame's buffered entries go: a grant for
+   * the new origin says nothing about what the old one logged and requested.
+   * The requests that loaded the new document stay. A console entry that names
+   * no frame is judged by its url's origin, so one that names either origin goes
+   * as well, unless the tab's own document can have written it. The ones that
+   * stay can still be this frame's, whatever url they name, so they are marked.
+   */
+  const replaceFrameDocument = (
+    frameId: string,
+    next: {
+      readonly loaderId: string | undefined;
+      readonly origin: string | undefined;
+      readonly sameOrigin: boolean;
+    }
+  ): void => {
+    for (const [requestId, request] of networkById) {
+      if (request.frameId === frameId) {
+        const meta = networkMetaById.get(requestId);
+
+        if (meta !== undefined && next.loaderId !== undefined && meta.loaderId === next.loaderId) {
+          meta.committed = true;
+        } else if (!next.sameOrigin) {
+          networkById.delete(requestId);
+          networkMetaById.delete(requestId);
+        }
+      }
+    }
+
+    if (next.sameOrigin) {
+      return;
+    }
+
+    const mainOrigin =
+      mainDocumentOrigin ??
+      normalizeDocumentOrigin(
+        mainFrameId === undefined ? undefined : frameOrigins.get(mainFrameId)
+      );
+    const frameSpans = new Set([normalizeDocumentOrigin(frameOrigins.get(frameId)), next.origin]);
+    const outlivesFrame = (message: BrowserConsoleMessage): boolean => {
+      if (message.frameId !== undefined) {
+        return message.frameId !== frameId;
+      }
+
+      const origin = toBrowserOrigin(message.url);
+
+      return origin === undefined || origin === mainOrigin || !frameSpans.has(origin);
+    };
+    const survivorsOf = (
+      messages: readonly BrowserConsoleMessage[]
+    ): readonly BrowserConsoleMessage[] => {
+      const survivors: BrowserConsoleMessage[] = [];
+
+      for (const message of messages) {
+        if (outlivesFrame(message)) {
+          survivors.push(
+            message.frameId === undefined ? { ...message, frameUnknown: true } : message
+          );
+        }
+      }
+
+      return survivors;
+    };
+    const earlier = consoleBuffer.length - readConsoleMessages().length;
+    const keptEarlier = survivorsOf(consoleBuffer.slice(0, earlier));
+    const keptSince = survivorsOf(consoleBuffer.slice(earlier));
+
+    consoleBuffer.splice(0, consoleBuffer.length, ...keptEarlier, ...keptSince);
+    consoleMessagesSinceNavigation = keptSince.length;
+  };
+
+  /**
+   * The loader of a frame's newest document request no commit has claimed yet: the document a process swap brings in.
+   * A newest request that names no loader leaves it unknown: an older request can be of a navigation that never landed.
+   */
+  const pendingFrameLoaderId = (frameId: string): string | undefined => {
+    let pending: string | undefined = undefined;
+
+    for (const [requestId, request] of networkById) {
+      const meta = networkMetaById.get(requestId);
+
+      if (
+        request.frameId === frameId &&
+        request.resourceType === 'Document' &&
+        request.failure === undefined &&
+        meta?.committed !== true
+      ) {
+        pending = meta?.loaderId;
+      }
+    }
+
+    return pending;
+  };
+
+  // Loader ids are globally unique, so a retired loader is ignored regardless of which frame id accompanies a late event (including no frame id, an old frame after a swap, or a detached frame).
+  const isRetiredLoader = (loaderId: string | undefined): boolean =>
+    loaderId !== undefined && retiredLoaderIds.has(loaderId);
+
+  const retireFrame = (frameId: string | undefined): void => {
+    if (frameId === undefined) {
+      return;
+    }
+
+    retireFrameLoaderIds(frameId);
+
+    for (const [requestId, request] of networkById) {
+      if (request.frameId === frameId) {
+        retireLoaderId(networkMetaById.get(requestId)?.loaderId);
+      }
+    }
+
+    // A main-frame detach belongs to the document being replaced; its loader retires above and the next frame navigation names the replacement.
+    if (frameId !== mainFrameId) {
+      rememberBoundedId(retiredFrameIds, frameId);
+    }
   };
 
   const handleRequestWillBeSent = (params: Record<string, unknown> | undefined): void => {
@@ -1825,7 +2363,29 @@ export const createBrowserToolSession = ({
     }
 
     const { frameId, request, requestId, timestamp, type } = parsed.data;
+    const loaderId = normalizeLoaderId(parsed.data.loaderId);
+
+    if (frameId !== undefined && retiredFrameIds.has(frameId)) {
+      return;
+    }
+
+    if (isRetiredLoader(loaderId)) {
+      return;
+    }
+
     const entry = getOrCreateNetworkRequest(requestId, request.url ?? '');
+
+    if (loaderId !== undefined) {
+      if (frameId !== undefined) {
+        rememberObservedFrameLoaderId(frameId, loaderId);
+      }
+
+      const meta = networkMetaById.get(requestId);
+
+      if (meta !== undefined) {
+        meta.loaderId = loaderId;
+      }
+    }
 
     if (request.url !== undefined) {
       entry.url = request.url;
@@ -1858,7 +2418,11 @@ export const createBrowserToolSession = ({
     }
 
     const { requestId, response, type } = parsed.data;
-    const entry = getOrCreateNetworkRequest(requestId, response.url ?? '');
+    const entry = networkById.get(requestId);
+
+    if (entry === undefined) {
+      return;
+    }
 
     if (response.url !== undefined) {
       entry.url = response.url;
@@ -1888,7 +2452,11 @@ export const createBrowserToolSession = ({
     }
 
     const { requestId, timestamp } = parsed.data;
-    const entry = getOrCreateNetworkRequest(requestId, '');
+    const entry = networkById.get(requestId);
+
+    if (entry === undefined) {
+      return;
+    }
 
     if (timestamp !== undefined) {
       entry.finishedAt = timestamp;
@@ -1903,7 +2471,11 @@ export const createBrowserToolSession = ({
     }
 
     const { errorText, requestId, timestamp } = parsed.data;
-    const entry = getOrCreateNetworkRequest(requestId, '');
+    const entry = networkById.get(requestId);
+
+    if (entry === undefined) {
+      return;
+    }
 
     if (errorText !== undefined) {
       entry.failure = errorText;
@@ -1967,6 +2539,14 @@ export const createBrowserToolSession = ({
       }
 
       recordFrameTree(parsed.data.frameTree);
+
+      if (isTopLevel) {
+        const origin = normalizeDocumentOrigin(frameOrigins.get(parsed.data.frameTree.frame.id));
+
+        if (origin !== undefined) {
+          mainDocumentOrigin = origin;
+        }
+      }
     }
   };
 
@@ -2009,14 +2589,45 @@ export const createBrowserToolSession = ({
     }
 
     const { frame } = parsed.data;
+    const frameLoaderId = normalizeLoaderId(frame.loaderId);
 
-    if (frame.id !== undefined && frame.securityOrigin !== undefined) {
-      // The browser computes a frame's origin — an `about:blank` child of a cross-origin frame inherits that frame's — and reports it here.
-      frameOrigins.set(frame.id, frame.securityOrigin);
+    if (frame.id !== undefined) {
+      retiredFrameIds.delete(frame.id);
+    }
+
+    // Read the outgoing document's origin before this event replaces the frame tree.
+    const previousOrigin =
+      mainDocumentOrigin ??
+      normalizeDocumentOrigin(
+        mainFrameId === undefined ? undefined : frameOrigins.get(mainFrameId)
+      );
+
+    if (frame.id !== undefined && (sessionId !== undefined || frame.parentId !== undefined)) {
+      const origin = normalizeDocumentOrigin(frame.securityOrigin) ?? toBrowserOrigin(frame.url);
+
+      replaceFrameDocument(frame.id, {
+        loaderId: frameLoaderId,
+        origin,
+        sameOrigin: sameDocumentOrigin(normalizeDocumentOrigin(frameOrigins.get(frame.id)), origin),
+      });
+    }
+
+    if (frame.id !== undefined) {
+      if (frame.securityOrigin === undefined) {
+        // The origin of the document that left says nothing about this one, and a url does not prove one: the next change counts as cross-origin.
+        frameOrigins.delete(frame.id);
+      } else {
+        // The browser computes a frame's origin — an `about:blank` child of a cross-origin frame inherits that frame's — and reports it here.
+        frameOrigins.set(frame.id, frame.securityOrigin);
+      }
     }
 
     if (sessionId !== undefined) {
       // A child session's navigation replaces only its own documents; the tab's own document, refs and other sessions' worlds stay valid.
+      if (frame.id !== undefined) {
+        commitFrameLoaderId(frame.id, frameLoaderId);
+      }
+
       probeWorlds.invalidate(undefined, sessionId);
 
       return;
@@ -2025,15 +2636,228 @@ export const createBrowserToolSession = ({
     if (frame.parentId !== undefined) {
       // A subframe navigation replaces only that frame's document; the tab's own document and other frames' worlds stay valid.
       if (frame.id !== undefined) {
+        commitFrameLoaderId(frame.id, frameLoaderId);
         probeWorlds.invalidate(frame.id);
       }
 
       return;
     }
 
+    const previousMainFrameId = mainFrameId;
+    const previousMainFrameLoaderId =
+      mainFrameLoaderId ??
+      (mainFrameId === undefined ? undefined : frameLoaderIds.get(mainFrameId));
+
     if (frame.id !== undefined) {
       mainFrameId = frame.id;
     }
+
+    // A main-frame commit replaces the document's network boundary: keep only uncommitted requests that belong to this navigation, and mark them committed so a later non-Document navigation cannot reuse them. A back/forward cache restore made no request, so it never retains anything.
+    const isBackForwardCacheRestore = parsed.data.type === 'BackForwardCacheRestore';
+    const incomingLoaderId = frameLoaderId;
+    const incomingUrl = normalizeNetworkUrl(frame.url);
+    const retained = new Map<
+      string,
+      {
+        readonly meta: MutableNetworkRequestMeta | undefined;
+        readonly request: MutableNetworkRequest;
+      }
+    >();
+    const retiredCandidates = new Set<string>();
+    const urlFallbackCandidates: string[] = [];
+
+    for (const [requestId, request] of networkById) {
+      const meta = networkMetaById.get(requestId);
+      const isMainFrameRequest = request.frameId !== undefined && request.frameId === mainFrameId;
+      const isUncommitted = meta?.committed !== true;
+      const matchesLoaderId =
+        !isBackForwardCacheRestore &&
+        isUncommitted &&
+        incomingLoaderId !== undefined &&
+        meta?.loaderId === incomingLoaderId;
+
+      if (matchesLoaderId) {
+        retained.set(requestId, { meta, request });
+      } else {
+        if (
+          !isBackForwardCacheRestore &&
+          isUncommitted &&
+          incomingLoaderId === undefined &&
+          isMainFrameRequest &&
+          request.resourceType === 'Document' &&
+          request.failure === undefined &&
+          incomingUrl !== undefined &&
+          normalizeNetworkUrl(request.url) === incomingUrl &&
+          (meta?.loaderId === undefined || meta.loaderId !== mainFrameLoaderId)
+        ) {
+          urlFallbackCandidates.push(requestId);
+        }
+
+        if (meta?.loaderId !== undefined) {
+          retiredCandidates.add(meta.loaderId);
+        }
+      }
+    }
+
+    // Without a frame loader id, a single uncommitted, non-failed main-frame document for this URL is the only conservative URL match; ambiguous candidates are dropped.
+    if (urlFallbackCandidates.length === 1) {
+      const [requestId] = urlFallbackCandidates;
+
+      if (requestId !== undefined) {
+        const request = networkById.get(requestId);
+
+        if (request !== undefined) {
+          retained.set(requestId, { meta: networkMetaById.get(requestId), request });
+        }
+      }
+    }
+
+    let nextMainFrameLoaderId = incomingLoaderId;
+
+    if (nextMainFrameLoaderId === undefined) {
+      for (const { meta } of retained.values()) {
+        if (meta?.loaderId !== undefined) {
+          nextMainFrameLoaderId = meta.loaderId;
+          break;
+        }
+      }
+    }
+
+    if (
+      previousMainFrameLoaderId !== undefined &&
+      previousMainFrameLoaderId !== nextMainFrameLoaderId
+    ) {
+      retiredCandidates.add(previousMainFrameLoaderId);
+
+      for (const loaderId of retiredDocumentIds.get(previousMainFrameLoaderId)?.loaderIds ?? []) {
+        retiredCandidates.add(loaderId);
+      }
+    }
+
+    for (const loaderId of frameLoaderIds.values()) {
+      retiredCandidates.add(loaderId);
+    }
+
+    for (const observed of observedFrameLoaderIds.values()) {
+      for (const loaderId of observed) {
+        retiredCandidates.add(loaderId);
+      }
+    }
+
+    networkById.clear();
+    networkMetaById.clear();
+
+    for (const [requestId, { meta, request }] of retained) {
+      networkById.set(requestId, request);
+      networkMetaById.set(
+        requestId,
+        meta === undefined ? { committed: true } : { ...meta, committed: true }
+      );
+    }
+
+    for (const candidate of retiredCandidates) {
+      if (candidate !== nextMainFrameLoaderId) {
+        retireLoaderId(candidate);
+      }
+    }
+
+    // The new document owns only its own frame: frames the replaced document held retire their ids too, so late requests that carry an empty or unknown loader id cannot revive them.
+    const previousDocumentFrameIds = new Set<string>();
+    const retiredPreviousDocument =
+      previousMainFrameLoaderId === undefined
+        ? undefined
+        : retiredDocumentIds.get(previousMainFrameLoaderId);
+
+    for (const frameId of new Set([
+      ...frameLoaderIds.keys(),
+      ...observedFrameLoaderIds.keys(),
+      ...frameOrigins.keys(),
+      ...childFrames.keys(),
+      ...(retiredPreviousDocument?.frameIds ?? []),
+    ])) {
+      if (frameId !== mainFrameId) {
+        rememberBoundedId(previousDocumentFrameIds, frameId);
+        rememberBoundedId(retiredFrameIds, frameId);
+      }
+    }
+
+    if (previousMainFrameId !== undefined && previousMainFrameId !== mainFrameId) {
+      rememberBoundedId(previousDocumentFrameIds, previousMainFrameId);
+      rememberBoundedId(retiredFrameIds, previousMainFrameId);
+    }
+
+    // A restored document keeps its loaders, frames, and committed frame loaders active again, so its own late requests stay visible and a later subframe navigation or detach retires them.
+    let restoredFrameLoaderIds: ReadonlyMap<string, string> | undefined = undefined;
+
+    if (nextMainFrameLoaderId !== undefined) {
+      const restoredDocument = retiredDocumentIds.get(nextMainFrameLoaderId);
+
+      restoredFrameLoaderIds = restoredDocument?.frameLoaderIds;
+
+      retiredLoaderIds.delete(nextMainFrameLoaderId);
+
+      for (const loaderId of restoredDocument?.loaderIds ?? []) {
+        retiredLoaderIds.delete(loaderId);
+      }
+
+      for (const frameId of restoredDocument?.frameIds ?? []) {
+        retiredFrameIds.delete(frameId);
+      }
+    }
+
+    if (
+      previousMainFrameLoaderId !== undefined &&
+      previousMainFrameLoaderId !== nextMainFrameLoaderId
+    ) {
+      const documentLoaderIds = new Set<string>();
+      const previousDocumentFrameLoaderIds = new Map<string, string>();
+
+      for (const candidate of retiredCandidates) {
+        if (candidate !== nextMainFrameLoaderId) {
+          rememberBoundedId(documentLoaderIds, candidate);
+        }
+      }
+
+      for (const [frameId, loaderId] of frameLoaderIds) {
+        if (frameId !== previousMainFrameId) {
+          previousDocumentFrameLoaderIds.set(frameId, loaderId);
+        }
+      }
+
+      retiredDocumentIds.delete(previousMainFrameLoaderId);
+      retiredDocumentIds.set(previousMainFrameLoaderId, {
+        frameIds: previousDocumentFrameIds,
+        frameLoaderIds: previousDocumentFrameLoaderIds,
+        loaderIds: documentLoaderIds,
+      });
+
+      while (retiredDocumentIds.size > MAX_BROWSER_TOOL_RETIRED_DOCUMENT_COUNT) {
+        const oldestLoaderId = retiredDocumentIds.keys().next().value;
+
+        if (oldestLoaderId === undefined) {
+          break;
+        }
+
+        retiredDocumentIds.delete(oldestLoaderId);
+      }
+    }
+
+    frameLoaderIds.clear();
+    observedFrameLoaderIds.clear();
+
+    for (const [frameId, loaderId] of restoredFrameLoaderIds ?? []) {
+      frameLoaderIds.set(frameId, loaderId);
+    }
+
+    if (mainFrameId !== undefined && nextMainFrameLoaderId !== undefined) {
+      frameLoaderIds.set(mainFrameId, nextMainFrameLoaderId);
+    }
+
+    mainFrameLoaderId = nextMainFrameLoaderId;
+
+    const nextOrigin = normalizeDocumentOrigin(frame.securityOrigin) ?? toBrowserOrigin(frame.url);
+
+    mainDocumentOrigin = nextOrigin;
 
     // A new top-level document replaces every frame the old one held: only its own origin is still known.
     frameOrigins.clear();
@@ -2042,7 +2866,8 @@ export const createBrowserToolSession = ({
       frameOrigins.set(frame.id, frame.securityOrigin);
     }
 
-    invalidateDocument();
+    // Keep prior documents' console messages for `all: true` only across same-origin navigations; a cross-origin or unknown transition clears them.
+    invalidateDocument({ clearConsole: !sameDocumentOrigin(previousOrigin, nextOrigin) });
   };
 
   const enableChildSessionDomains = (sessionId: string): void => {
@@ -2077,7 +2902,16 @@ export const createBrowserToolSession = ({
       return;
     }
 
-    childFrames.set(parsed.data.targetInfo.targetId, {
+    const { targetId } = parsed.data.targetInfo;
+
+    // The frame moved to another renderer process, which only a document of another site makes it do.
+    replaceFrameDocument(targetId, {
+      loaderId: pendingFrameLoaderId(targetId),
+      origin: toBrowserOrigin(parsed.data.targetInfo.url),
+      sameOrigin: false,
+    });
+    retiredFrameIds.delete(targetId);
+    childFrames.set(targetId, {
       sessionId: parsed.data.sessionId,
       url: parsed.data.targetInfo.url ?? '',
     });
@@ -2096,6 +2930,7 @@ export const createBrowserToolSession = ({
     if (parsed.data.targetId !== undefined) {
       childFrames.delete(parsed.data.targetId);
       frameOrigins.delete(parsed.data.targetId);
+      retireFrame(parsed.data.targetId);
       // The target's flattened session may hold nested in-process frames too.
       probeWorlds.invalidate(undefined, parsed.data.sessionId);
       return;
@@ -2106,6 +2941,7 @@ export const createBrowserToolSession = ({
       if (frame.sessionId === parsed.data.sessionId) {
         childFrames.delete(frameId);
         frameOrigins.delete(frameId);
+        retireFrame(frameId);
         probeWorlds.invalidate(undefined, parsed.data.sessionId);
         return;
       }
@@ -2269,6 +3105,7 @@ export const createBrowserToolSession = ({
 
       if (detached.success) {
         frameOrigins.delete(detached.data.frameId);
+        retireFrame(detached.data.frameId);
         probeWorlds.invalidate(detached.data.frameId, source.sessionId);
       }
 
@@ -2293,10 +3130,20 @@ export const createBrowserToolSession = ({
   // The scripting backend gets no document events: the tab starting a new load is the navigation that makes every ref stale.
   const handleScriptingTabUpdated = (
     updatedTabId: number,
-    changeInfo: { readonly status?: string }
+    changeInfo: {
+      readonly pendingUrl?: string;
+      readonly status?: string;
+      readonly url?: string;
+    }
   ): void => {
     if (updatedTabId === tabId && changeInfo.status === 'loading') {
-      invalidateDocument();
+      const { clearConsole, nextOrigin } = resolveScriptingTabNavigation(
+        mainDocumentOrigin,
+        changeInfo
+      );
+
+      mainDocumentOrigin = nextOrigin;
+      invalidateDocument({ clearConsole });
     }
   };
 
@@ -2388,6 +3235,10 @@ export const createBrowserToolSession = ({
       throw new Error(resolution.error);
     }
 
+    if (mainDocumentOrigin === undefined && resolution.tab?.url !== undefined) {
+      mainDocumentOrigin = toBrowserOrigin(resolution.tab.url);
+    }
+
     if (debuggerApi === undefined) {
       // Scripting backend: there is no protocol to attach. An inspectable tab is the whole handshake; refs and the console buffer were already cleared by dispose/navigation.
       if (disposed) {
@@ -2455,6 +3306,16 @@ export const createBrowserToolSession = ({
       throw new Error(BROWSER_TOOL_SESSION_DISPOSED_ERROR);
     }
 
+    const pendingRelease = releasePromise;
+
+    if (pendingRelease !== undefined) {
+      await pendingRelease;
+    }
+
+    if (disposed) {
+      throw new Error(BROWSER_TOOL_SESSION_DISPOSED_ERROR);
+    }
+
     if (attached) {
       return;
     }
@@ -2472,6 +3333,27 @@ export const createBrowserToolSession = ({
     }
 
     attachPromise = undefined;
+  };
+
+  const releaseAttachment = async (): Promise<void> => {
+    if (disposed || !attached || activeOperations > 0 || attachPromise !== undefined) {
+      return;
+    }
+
+    attached = false;
+    focusEmulated = false;
+    clearState();
+    emitPageLoad({ kind: 'detached' });
+    const detaching = detachQuietly();
+    releasePromise = detaching;
+
+    try {
+      await detaching;
+    } finally {
+      if (releasePromise === detaching) {
+        releasePromise = undefined;
+      }
+    }
   };
 
   /**
@@ -2820,7 +3702,7 @@ export const createBrowserToolSession = ({
       scriptingApi,
       tabId,
       timeoutMs: SCRIPTING_ACTION_TIMEOUT_MS,
-      world: 'MAIN',
+      world: 'ISOLATED',
     });
 
     if (!result.ok) {
@@ -2955,16 +3837,53 @@ export const createBrowserToolSession = ({
     }
   };
 
-  /** The refs of a snapshot that its returned, possibly truncated, text names. */
+  /** The refs of a snapshot that its returned, possibly truncated, lines name. */
   const shownRefEntries = (
     entries: readonly BrowserToolRefEntry[],
-    lines: readonly string[]
+    lines: readonly BrowserAriaSnapshotLine[]
   ): readonly BrowserToolRefEntry[] => {
-    const shown = new Set(
-      lines.flatMap(line => Array.from(line.matchAll(/\[ref=(e\d+)\]/gu), match => match[1]))
-    );
+    const shown = new Set(lines.flatMap(line => (line.ref === undefined ? [] : [line.ref])));
 
     return entries.filter(entry => shown.has(entry.ref));
+  };
+
+  const maskRenderedScriptingLine = (
+    line: BrowserAriaSnapshotLine,
+    mask: (text: string) => string
+  ): BrowserAriaSnapshotLine => {
+    const name = maskSnapshotLineName(line, mask);
+
+    return {
+      ...line,
+      ...(line.attributes === undefined ? {} : { attributes: mask(line.attributes) }),
+      ...(line.box === undefined ? {} : { box: mask(line.box) }),
+      name,
+      role: mask(line.role),
+    };
+  };
+
+  const renderScriptingLines = (
+    lines: readonly BrowserAriaSnapshotLine[],
+    {
+      mask,
+      truncatedAt,
+    }: {
+      readonly mask?: ((text: string) => string) | undefined;
+      /** The line cap the snapshot was cut at, when it was cut. */
+      readonly truncatedAt: number | undefined;
+    }
+  ): readonly string[] => {
+    const rendered = lines.map(line =>
+      renderBrowserAriaSnapshotLine(
+        mask === undefined ? line : maskRenderedScriptingLine(line, mask)
+      )
+    );
+
+    if (truncatedAt !== undefined) {
+      rendered.push(`... (snapshot truncated at ${String(truncatedAt)} lines)`);
+    }
+
+    return rendered;
   };
 
   const handleDownloadWillBegin = (params: Record<string, unknown> | undefined): void => {
@@ -3045,12 +3964,53 @@ export const createBrowserToolSession = ({
     };
   };
 
-  const runPageTool = async (
+  /**
+   * The origin of the document a granted script is about to run in, read in the
+   * content-script world the page cannot forge, or `undefined` when the caller
+   * holds no grant for it any more: the page can navigate after the gate read it.
+   * An opaque origin is `undefined` too, even under a pattern that matches it:
+   * two opaque documents look the same, so the script could not check its own.
+   */
+  const approvedDocumentOrigin = async (
+    probe: IsolatedAgentProbe,
+    scriptOrigins: readonly string[],
+    frameId: number | undefined
+  ): Promise<string | undefined> => {
+    const { frames } = await readIsolatedFrames(probe);
+    const origin = frames.find(frame => frame.id === String(frameId ?? MAIN_FRAME_ID))?.origin;
+
+    return origin !== undefined &&
+      toBrowserOrigin(origin) !== undefined &&
+      scriptOrigins.some(pattern => originPatternMatches(pattern, origin))
+      ? origin
+      : undefined;
+  };
+
+  const runDocumentScript = async (
     script: string,
-    options: { readonly frameId?: number | undefined; readonly timeoutMs?: number } = {}
+    options: {
+      readonly frameId?: number | undefined;
+      readonly scriptOrigins: readonly string[] | undefined;
+      readonly timeoutMs?: number;
+      readonly world?: TabEvalWorld;
+    }
   ): Promise<BrowserToolCallResult> => {
+    let expectedOrigin: string | undefined = undefined;
+
     try {
       await attach();
+
+      if (options.scriptOrigins !== undefined && isolatedProbe !== undefined) {
+        expectedOrigin = await approvedDocumentOrigin(
+          isolatedProbe,
+          options.scriptOrigins,
+          options.frameId
+        );
+
+        if (expectedOrigin === undefined) {
+          return { error: DOCUMENT_CHANGED_ERROR, ok: false };
+        }
+      }
     } catch (error) {
       return {
         error: error instanceof Error ? error.message : 'The browser tool session is unavailable.',
@@ -3059,11 +4019,13 @@ export const createBrowserToolSession = ({
     }
 
     return runScriptingPageScript({
+      ...(expectedOrigin === undefined ? {} : { expectedOrigin }),
       ...(options.frameId === undefined ? {} : { frameId: options.frameId }),
       script,
       scriptingApi,
       tabId,
       ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+      ...(options.world === undefined ? {} : { world: options.world }),
     });
   };
 
@@ -3079,6 +4041,7 @@ export const createBrowserToolSession = ({
       readonly boxes: boolean;
       readonly depth: number | undefined;
       readonly frameId: number | undefined;
+      readonly maxLines: number;
       readonly merge: boolean;
       readonly targetSelector: string | undefined;
     },
@@ -3087,34 +4050,43 @@ export const createBrowserToolSession = ({
     | { readonly lines: readonly string[]; readonly ok: true }
     | { readonly error: string; readonly ok: false }
   > => {
-    const { boxes, depth, frameId, merge, targetSelector } = options;
-    const result = await runPageTool(
-      buildSnapshotPageScript({ boxes, depth, refStart: scriptingRefCount, targetSelector }),
-      { frameId }
+    const { boxes, depth, frameId, maxLines, merge, targetSelector } = options;
+    const result = await runDocumentScript(
+      buildSnapshotPageScript({
+        boxes,
+        depth,
+        maxLines,
+        refStart: scriptingRefCount,
+        targetSelector,
+      }),
+      { frameId, scriptOrigins: call.scope?.scriptOrigins }
     );
 
     if (!result.ok) {
       return { error: result.error, ok: false };
     }
 
-    const snapshot = browserToolSnapshotResultSchema.safeParse(result.value);
+    const snapshot = parseScriptingSnapshotResult(result.value, maxLines);
 
-    if (!snapshot.success) {
+    if (snapshot === undefined) {
       return { error: 'The page returned an invalid snapshot.', ok: false };
     }
 
-    scriptingRefCount = snapshot.data.nextRef;
+    scriptingRefCount = snapshot.nextRef;
 
     const rootRefs: readonly BrowserToolRefEntry[] =
-      frameId === undefined
-        ? snapshot.data.refs
-        : snapshot.data.refs.map(ref => ({ ...ref, frameId }));
+      frameId === undefined ? snapshot.refs : snapshot.refs.map(ref => ({ ...ref, frameId }));
     const { scope } = call;
 
     if (scope === undefined) {
-      registerRefs(call.refs, shownRefEntries(rootRefs, snapshot.data.lines), { merge });
+      registerRefs(call.refs, shownRefEntries(rootRefs, snapshot.lines), { merge });
 
-      return { lines: snapshot.data.lines, ok: true };
+      return {
+        lines: renderScriptingLines(snapshot.lines, {
+          truncatedAt: snapshot.truncated ? maxLines : undefined,
+        }),
+        ok: true,
+      };
     }
 
     // The page walker numbered each frame line by its own `querySelectorAll` over the live document, so the owners must be read after it, never from an inventory taken earlier: a frame added, removed or reordered in between would shift the indices and nest one frame's document under another's line.
@@ -3137,7 +4109,7 @@ export const createBrowserToolSession = ({
         : { complete: inventory.complete, frames: inventory.frames, owners: inventory.owners };
     };
 
-    const spliced = await spliceScriptingFrames(snapshot.data, depth, {
+    const spliced = await spliceScriptingFrames(snapshot, depth, {
       allocateRef: () => {
         scriptingRefCount += 1;
 
@@ -3150,6 +4122,7 @@ export const createBrowserToolSession = ({
           script: buildSnapshotPageScript({
             boxes: false,
             depth: maxDepth,
+            maxLines: MAX_BROWSER_TOOL_SNAPSHOT_LINES,
             refStart: 0,
             targetSelector: undefined,
           }),
@@ -3157,19 +4130,20 @@ export const createBrowserToolSession = ({
           tabId,
           timeoutMs,
         });
-        const parsed = frame.ok
-          ? browserToolSnapshotResultSchema.safeParse(frame.value)
+        const part = frame.ok
+          ? parseScriptingSnapshotResult(frame.value, MAX_BROWSER_TOOL_SNAPSHOT_LINES)
           : undefined;
-
-        const part = parsed?.success === true ? parsed.data : undefined;
 
         if (part === undefined) {
           return;
         }
 
         // Normalize the executed document's origin as readIsolatedFrames does, so a child frame that navigated after the frame tree was probed cannot advance refs for content the caller cannot read.
-        const declared = part.origin === '' || part.origin === 'null' ? 'opaque:null' : part.origin;
-        const executedOrigin = toBrowserOrigin(part.url) ?? declared;
+        // A sandboxed document keeps its url but runs under an opaque origin, so the declared one decides first.
+        const executedOrigin =
+          part.origin === '' || part.origin === 'null'
+            ? 'opaque:null'
+            : (toBrowserOrigin(part.url) ?? part.origin);
 
         if (
           executedOrigin === undefined ||
@@ -3184,10 +4158,35 @@ export const createBrowserToolSession = ({
           lines: part.lines,
           origin: executedOrigin,
           refs: part.refs,
+          truncated: part.truncated,
         };
       },
       readableOrigins: scope.readableOrigins,
       rootFrameId: frameId ?? MAIN_FRAME_ID,
+    });
+    const candidates = [
+      ...new Set(spliced.lines.map(line => line.name.trim()).filter(name => name !== '')),
+    ];
+    const probes =
+      isolatedProbe === undefined
+        ? { hiddenText: new Set<string>(), sensitiveValues: [] }
+        : await readIsolatedSnapshotProbes(isolatedProbe, spliced.readableFrameIds, candidates);
+    const sensitiveValueSet = new Set(probes.sensitiveValues);
+    const kept = spliced.lines.flatMap(line => {
+      const applied = applyAgentSnapshotLine(line, {
+        hiddenText: probes.hiddenText,
+        sensitiveValues: sensitiveValueSet,
+      });
+
+      return applied === undefined ? [] : [applied];
+    });
+    const mask =
+      probes.sensitiveValues.length === 0
+        ? undefined
+        : createSensitiveValueMasker(probes.sensitiveValues);
+    const lines = renderScriptingLines(kept, {
+      mask,
+      truncatedAt: spliced.truncated ? MAX_BROWSER_TOOL_SNAPSHOT_LINES : undefined,
     });
     const dropped = new Set(spliced.readableFrameRefs);
 
@@ -3195,12 +4194,12 @@ export const createBrowserToolSession = ({
       call.refs,
       shownRefEntries(
         [...rootRefs.filter(entry => !dropped.has(entry.ref)), ...spliced.refs],
-        spliced.lines
+        kept
       ),
       { merge }
     );
 
-    return { lines: spliced.lines, ok: true };
+    return { lines, ok: true };
   };
 
   const resolveTargetArg = (
@@ -3328,7 +4327,10 @@ export const createBrowserToolSession = ({
     }
   };
 
-  const navigateTab = async (url: string): Promise<BrowserToolCallResult> => {
+  const navigateTab = async (
+    url: string,
+    scope?: BrowserToolCallScope
+  ): Promise<BrowserToolCallResult> => {
     const update = tabsApi.update?.bind(tabsApi);
     const current = await tabsApi.get?.(tabId);
     let destination: URL | undefined = undefined;
@@ -3343,9 +4345,24 @@ export const createBrowserToolSession = ({
       }
     }
 
-    const scheme = destination.protocol.slice(0, -1);
+    const navigateOrigins = scope?.navigateOrigins;
+    const granted =
+      navigateOrigins === undefined
+        ? undefined
+        : grantsNavigationOrigin(navigateOrigins, destination.href);
 
-    if (REFUSED_NAVIGATION_SCHEMES.has(scheme)) {
+    if (granted === false) {
+      return {
+        error: `Navigating to ${url} needs a navigate grant for that origin (blocked).`,
+        ok: false,
+      };
+    }
+
+    if (
+      !ALLOWED_NAVIGATION_PROTOCOLS.has(destination.protocol) &&
+      !(granted === true && destination.protocol === 'file:')
+    ) {
+      const scheme = destination.protocol.slice(0, -1);
       return { error: `Refusing to navigate to a ${scheme}: URL.`, ok: false };
     }
 
@@ -3387,10 +4404,10 @@ export const createBrowserToolSession = ({
 
       webMcpDiscovery = {
         documentId: discovery.value.documentId,
-        tools: discovery.value.tools,
+        tools: discovery.value.tools.filter(tool => isBoundedWebMcpTool(tool)),
       };
 
-      return discovery.value.tools;
+      return webMcpDiscovery.tools;
     } catch {
       return undefined;
     }
@@ -3407,11 +4424,13 @@ export const createBrowserToolSession = ({
         return { error: 'browser_console_messages arguments were invalid.', ok: false };
       }
 
-      const all = parsed.data.all ?? false;
-      const count = all ? consoleBuffer.length : consoleMessagesSinceNavigation;
-      const messages = consoleBuffer.slice(Math.max(0, consoleBuffer.length - count));
-
-      return { ok: true, value: formatConsoleMessages(messages, parsed.data.level ?? 'info') };
+      return {
+        ok: true,
+        value: formatConsoleMessages(
+          readConsoleMessages({ all: parsed.data.all === true }),
+          parsed.data.level ?? 'info'
+        ),
+      };
     }
 
     if (baseName === 'browser_network_requests') {
@@ -3503,6 +4522,15 @@ export const createBrowserToolSession = ({
     call: ScriptingCallContext
   ): Promise<BrowserToolCallResult> => {
     const { refs } = call;
+    const runPageTool = (
+      script: string,
+      options: {
+        readonly frameId?: number | undefined;
+        readonly timeoutMs?: number;
+        readonly world?: TabEvalWorld;
+      } = {}
+    ): Promise<BrowserToolCallResult> =>
+      runDocumentScript(script, { ...options, scriptOrigins: call.scope?.scriptOrigins });
     const baseName = toolName.startsWith(KILO_BROWSER_TOOL_PREFIX)
       ? toolName.slice(KILO_BROWSER_TOOL_PREFIX.length)
       : toolName;
@@ -3533,6 +4561,7 @@ export const createBrowserToolSession = ({
             button: parsed.data.button ?? 'left',
             description: parsed.data.element ?? resolved.description,
             doubleClick: parsed.data.doubleClick ?? false,
+            guardPlain: requiresPlainTarget(call.scope, parsed.data.target),
             modifiers: parsed.data.modifiers ?? [],
             selector: resolved.selector,
           }),
@@ -3553,10 +4582,15 @@ export const createBrowserToolSession = ({
           return { error: resolved.error, ok: false };
         }
 
+        const paths = parsed.data.paths ?? [];
+
+        if (paths.length > 0) {
+          return { error: SCRIPTING_DROP_PATHS_UNAVAILABLE_ERROR, ok: false };
+        }
+
         return runPageTool(
           buildDropPageScript({
             data: parsed.data.data ?? {},
-            paths: parsed.data.paths ?? [],
             selector: resolved.selector,
           }),
           { frameId: resolved.frameId }
@@ -3583,9 +4617,10 @@ export const createBrowserToolSession = ({
           ({ frameId, selector } = resolved);
         }
 
+        // Model-authored code must run in MAIN world so it never reaches extension-privileged content-script APIs.
         return runPageTool(
           buildEvaluatePageScript({ functionText: parsed.data.function, selector }),
-          { frameId }
+          { frameId, world: 'MAIN' }
         );
       }
 
@@ -3597,6 +4632,7 @@ export const createBrowserToolSession = ({
         }
 
         const fields: {
+          readonly guardPlain: boolean;
           readonly name: string;
           readonly selector: string;
           readonly type: string;
@@ -3617,6 +4653,7 @@ export const createBrowserToolSession = ({
           const parsedBoolean = booleanValueSchema.safeParse(value);
 
           fields.push({
+            guardPlain: requiresPlainTarget(call.scope, field.target),
             name: field.name,
             selector: resolved.selector,
             type: field.type,
@@ -3661,21 +4698,23 @@ export const createBrowserToolSession = ({
           ({ frameId: targetFrameId, selector: targetSelector } = resolved);
         }
 
-        let matches: (line: string) => boolean = () => false;
+        const needle = (parsed.data.text ?? '').toLowerCase();
+        const pattern =
+          parsed.data.regex === undefined
+            ? undefined
+            : compileSearchPattern(parsed.data.regex, 'iu');
 
-        try {
-          const pattern =
-            parsed.data.regex === undefined ? undefined : new RegExp(parsed.data.regex, 'iu');
-          const needle = (parsed.data.text ?? '').toLowerCase();
-
-          matches = line =>
-            pattern === undefined ? line.toLowerCase().includes(needle) : pattern.test(line);
-        } catch {
+        if (pattern?.ok === false) {
           return {
-            error: `browser_find: /${parsed.data.regex ?? ''}/ is not a valid regular expression.`,
+            error: `browser_find: /${parsed.data.regex ?? ''}/ ${
+              pattern.unsafe ? UNSAFE_PATTERN_PROBLEM : 'is not a valid regular expression.'
+            }`,
             ok: false,
           };
         }
+
+        const matches = (line: string): boolean =>
+          pattern === undefined ? line.toLowerCase().includes(needle) : pattern.test(line);
 
         // A find reads the same tree a snapshot does and only adds refs: the last snapshot's refs keep resolving.
         const captured = await captureScriptingSnapshot(
@@ -3683,6 +4722,7 @@ export const createBrowserToolSession = ({
             boxes: false,
             depth: parsed.data.depth,
             frameId: targetFrameId,
+            maxLines: MAX_BROWSER_TOOL_FIND_LINES,
             merge: true,
             targetSelector,
           },
@@ -3745,10 +4785,15 @@ export const createBrowserToolSession = ({
           return { error: 'browser_navigate needs a url.', ok: false };
         }
 
-        return navigateTab(parsed.data.url);
+        return navigateTab(parsed.data.url, call.scope);
       }
 
       case 'browser_navigate_back': {
+        // Only an agent call carries a scope, and its navigate grant needs a destination to check.
+        if (call.scope !== undefined) {
+          return { error: SCRIPTING_BACK_UNVERIFIABLE_ERROR, ok: false };
+        }
+
         return loadInTab(async () => {
           const back = await runPageTool(buildNavigateBackPageScript());
 
@@ -3764,9 +4809,15 @@ export const createBrowserToolSession = ({
         }
 
         // The key goes to the document that holds the focus: the frame of the last successful type, else the tab's own.
-        return runPageTool(buildPressKeyPageScript({ key: parsed.data.key }), {
-          frameId: callerFocus(call.callerKey).frameId,
-        });
+        return runPageTool(
+          buildPressKeyPageScript({
+            guardPlain: requiresPlainTarget(call.scope),
+            key: parsed.data.key,
+          }),
+          {
+            frameId: callerFocus(call.callerKey).frameId,
+          }
+        );
       }
 
       case 'browser_resize': {
@@ -3804,6 +4855,7 @@ export const createBrowserToolSession = ({
 
         return runPageTool(
           buildSelectOptionPageScript({
+            guardPlain: requiresPlainTarget(call.scope, parsed.data.target),
             selector: resolved.selector,
             values: parsed.data.values,
           }),
@@ -3836,6 +4888,7 @@ export const createBrowserToolSession = ({
             boxes: parsed.data.boxes ?? false,
             depth: parsed.data.depth,
             frameId: targetFrameId,
+            maxLines: MAX_BROWSER_TOOL_SNAPSHOT_LINES,
             merge: targetSelector !== undefined,
             targetSelector,
           },
@@ -3908,6 +4961,7 @@ export const createBrowserToolSession = ({
 
         const typed = await runPageTool(
           buildTypePageScript({
+            guardPlain: requiresPlainTarget(call.scope, parsed.data.target),
             selector: resolved.selector,
             slowly: parsed.data.slowly ?? false,
             submit: parsed.data.submit ?? false,
@@ -4058,7 +5112,11 @@ export const createBrowserToolSession = ({
     }
   };
 
-  const evaluateInTab = async (code: string, timeoutMs?: number): Promise<EvalTabResult> => {
+  const evaluateInTab = async (
+    code: string,
+    timeoutMs?: number,
+    expectedOrigin?: string
+  ): Promise<EvalTabResult> => {
     if (disposed) {
       return { error: BROWSER_TOOL_SESSION_DISPOSED_ERROR, ok: false };
     }
@@ -4086,12 +5144,14 @@ export const createBrowserToolSession = ({
         code,
         scriptingApi,
         tabId,
+        ...(expectedOrigin === undefined ? {} : { expectedOrigin }),
         ...(timeoutMs === undefined ? {} : { timeoutMs }),
       });
     }
 
     return evaluateTabCode({
       code,
+      ...(expectedOrigin === undefined ? {} : { expectedOrigin }),
       isolatedWorld,
       send: (method, params) => Promise.resolve(debuggerApi.sendCommand(target, method, params)),
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
@@ -4122,6 +5182,24 @@ export const createBrowserToolSession = ({
         }
       : undefined;
   const isolatedProbeMember = isolatedProbe === undefined ? {} : { isolatedProbe };
+  const trackedAttach: BrowserToolSession['attach'] = () => trackOperation(attach);
+  const trackedCaptureViewportImage: BrowserToolSession['captureViewportImage'] = (
+    format,
+    options,
+    guard
+  ) => trackOperation(() => captureViewportImage(format, options, guard));
+  const trackedEvaluateInTab: BrowserToolSession['evaluateInTab'] = (
+    code,
+    timeoutMs,
+    expectedOrigin
+  ) => trackOperation(() => evaluateInTab(code, timeoutMs, expectedOrigin));
+  const trackedResolveTarget = (
+    targetText: string,
+    refs: ReadonlyMap<string, BrowserToolRefEntry>
+  ): Promise<BrowserToolResolvedTarget | undefined> =>
+    trackOperation(() => resolveTarget(targetText, refs));
+  const trackedSend: BrowserToolSession['send'] = (method, params, sessionId) =>
+    trackOperation(() => send(method, params, sessionId));
 
   const createCallerView = (
     callerKey: string,
@@ -4135,22 +5213,22 @@ export const createBrowserToolSession = ({
     };
 
     return {
-      attach,
+      attach: trackedAttach,
       backend,
       ...isolatedProbeMember,
       bindCaller: nextKey => createCallerView(nextKey, callerRefs(nextKey), guard),
       callTool: (toolName, args, scope) => {
         throwIfCancelled();
 
-        return runCallTool(toolName, args ?? {}, { callerKey, refs, scope });
+        return trackOperation(() => runCallTool(toolName, args ?? {}, { callerKey, refs, scope }));
       },
       captureViewportImage: (format, options, callGuard) => {
         throwIfCancelled();
         // The capture checks the same guard before each command it sends, so a take-over mid-capture stops it.
-        return captureViewportImage(format, options, callGuard ?? guard);
+        return trackedCaptureViewportImage(format, options, callGuard ?? guard);
       },
       childFrames: () => new Map(childFrames),
-      consoleMessages: () => [...consoleBuffer],
+      consoleMessages: readConsoleMessages,
       discoverWebMcpTools,
       // A caller view owns only its ref registry: disposing it must not detach the tab's shared attachment.
       dispose: () => {
@@ -4165,7 +5243,7 @@ export const createBrowserToolSession = ({
         focusedFrames.delete(key);
       },
       downloads: () => [...downloadBuffer],
-      evaluateInTab,
+      evaluateInTab: trackedEvaluateInTab,
       getToolUnavailableError,
       isAttached: () => attached,
       networkRequests: () => [...networkById.values()],
@@ -4175,13 +5253,14 @@ export const createBrowserToolSession = ({
       registerRefs: (entries, options) => {
         registerRefs(refs, entries, options);
       },
+      releaseAttachment,
       resolveTarget: targetText => {
         throwIfCancelled();
-        return resolveTarget(targetText, refs);
+        return trackedResolveTarget(targetText, refs);
       },
       send: (method, params, sessionId) => {
         throwIfCancelled();
-        return send(method, params, sessionId);
+        return trackedSend(method, params, sessionId);
       },
       takeDialog,
       takeDownloads,
@@ -4203,19 +5282,21 @@ export const createBrowserToolSession = ({
   }
 
   return {
-    attach,
+    attach: trackedAttach,
     backend,
     ...isolatedProbeMember,
     bindCaller: (callerKey, guard) => createCallerView(callerKey, callerRefs(callerKey), guard),
     callTool: (toolName, args, scope) =>
-      runCallTool(toolName, args ?? {}, {
-        callerKey: UNBOUND_CALLER_KEY,
-        refs: defaultRefs,
-        scope,
-      }),
-    captureViewportImage,
+      trackOperation(() =>
+        runCallTool(toolName, args ?? {}, {
+          callerKey: UNBOUND_CALLER_KEY,
+          refs: defaultRefs,
+          scope,
+        })
+      ),
+    captureViewportImage: trackedCaptureViewportImage,
     childFrames: () => new Map(childFrames),
-    consoleMessages: () => [...consoleBuffer],
+    consoleMessages: readConsoleMessages,
     discoverWebMcpTools,
     dispose,
     disposeCaller: callerKey => {
@@ -4224,7 +5305,7 @@ export const createBrowserToolSession = ({
       focusedFrames.delete(callerKey);
     },
     downloads: () => [...downloadBuffer],
-    evaluateInTab,
+    evaluateInTab: trackedEvaluateInTab,
     getToolUnavailableError,
     isAttached: () => attached,
     networkRequests: () => [...networkById.values()],
@@ -4234,8 +5315,9 @@ export const createBrowserToolSession = ({
     registerRefs: (entries, options) => {
       registerRefs(defaultRefs, entries, options);
     },
-    resolveTarget: targetText => resolveTarget(targetText, defaultRefs),
-    send,
+    releaseAttachment,
+    resolveTarget: targetText => trackedResolveTarget(targetText, defaultRefs),
+    send: trackedSend,
     takeDialog,
     takeDownloads,
     viewportState,

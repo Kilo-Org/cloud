@@ -113,6 +113,15 @@ vi.mock('@/components/agents/repo-selector', () => ({ RepoSelector: 'RepoSelecto
 vi.mock('@/lib/use-new-session-repos', () => ({
   useNewSessionRepos: () => ({ repositories: [], recents: [], groups: [] }),
 }));
+vi.mock('@/lib/hooks/use-organizations-list', () => ({
+  useOrganizationsList: () => ({
+    data: [{ organizationId: 'test-organization', organizationName: 'Test Organization' }],
+    isError: false,
+    isFetching: false,
+    isFetchedAfterMount: true,
+    refetch: vi.fn(),
+  }),
+}));
 vi.mock('@/lib/hooks/use-available-models', () => ({
   useAvailableModels: () => ({ models: [], isLoading: false }),
 }));
@@ -161,6 +170,7 @@ export const list: TodoList = {
   createdAt: '2026-10-01T00:00:00.000Z',
   updatedAt: '2026-10-01T00:00:00.000Z',
   openCount: 0,
+  totalCount: 0,
 };
 
 type HeaderProps = { onDone: () => void; disabled?: boolean; doneDisabled?: boolean };
@@ -185,36 +195,52 @@ export function errorLine(): string | null {
   return status?.children.map(child => (typeof child === 'string' ? child : '')).join('') ?? null;
 }
 
-export function nameInput() {
+function textInput(label: string) {
   return renderedTree().find(
-    node =>
-      (node.type as string) === 'TextInput' &&
-      node.props.accessibilityLabel === i18n.t('todos.listSettings.name')
+    node => (node.type as string) === 'TextInput' && node.props.accessibilityLabel === label
   ).props as TextInputProps;
 }
 
+export function nameInput() {
+  return textInput(i18n.t('todos.listSettings.name'));
+}
+
 export function enterName(value: string) {
-  const preview = renderedTree().find(
-    node =>
-      (node.type as string) === 'Pressable' &&
-      node.props.accessibilityLabel === i18n.t('todos.listSettings.name')
-  );
-  const props = preview.props as { onPress: () => void };
-  act(() => {
-    props.onPress();
-  });
+  const preview = renderedTree()
+    .findAll(
+      node =>
+        (node.type as string) === 'Pressable' &&
+        node.props.accessibilityLabel === i18n.t('todos.listSettings.name')
+    )
+    .at(0);
+  if (preview) {
+    const props = preview.props as { onPress: () => void };
+    act(() => {
+      props.onPress();
+    });
+  }
   act(() => {
     nameInput().onChangeText(value);
   });
 }
 
-export function mount(listValue: TodoList | null) {
+export function enterEmoji(value: string) {
+  act(() => {
+    textInput(i18n.t('todos.listSettings.emoji')).onChangeText(value);
+  });
+}
+
+export function mount(
+  listValue: TodoList | null,
+  options: { organizationId?: string | null; afterCreate?: 'open' | 'back' } = {}
+) {
   state.list = listValue ?? undefined;
   act(() => {
     renderer = TestRenderer.create(
       createElement(TodoListSettingsSheet, {
         listId: listValue ? listValue.id : null,
-        organizationId: null,
+        organizationId: options.organizationId ?? null,
+        ...(options.afterCreate ? { afterCreate: options.afterCreate } : {}),
       })
     );
   });

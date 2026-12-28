@@ -6,14 +6,18 @@ import {
   cloud_agent_sessions,
   type CloudAgentSessionRunStatus,
 } from '@kilocode/db/schema';
+import { RUNTIME_HARNESSES } from '@kilocode/session-ingest-contracts';
 import {
+  CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
   CloudAgentFailureCodeSchema,
   classifyCloudAgentFailure,
   type CloudAgentFailureReason,
+  type CloudAgentFailureResponsibility,
 } from '@kilocode/worker-utils/cloud-agent-failure';
 import { getPgDb } from '../db/pg.js';
 import type { Env } from '../types.js';
 import { logger } from '../logger.js';
+import { errorDetails } from './error-diagnostics.js';
 import { CONTROL_PLANE_SESSION_PREFIX } from '../session-identity.js';
 import { retentionCutoff } from './report-store.js';
 
@@ -26,7 +30,7 @@ export const EXPECTED_GENERATIONS = ['legacy', 'control'] as const;
 export const EXPECTED_ROLES = ['initial', 'follow_up'] as const;
 export const PRODUCT_ORIGINS = ['code-review', 'other', 'unknown'] as const;
 /** The Kilo runtime that ran the turn; `unknown` covers runs without a reported runtime. */
-export const RUNTIME_HARNESS_BUCKETS = ['kilo', 'kilo2', 'unknown'] as const;
+export const RUNTIME_HARNESS_BUCKETS = [...RUNTIME_HARNESSES, 'unknown'] as const;
 
 export const AGENT_EXECUTION_METRIC = 'agent_execution';
 export const AGENT_FAILURE_METRIC = 'agent_failure';
@@ -39,7 +43,7 @@ export type OutcomeGeneration = (typeof EXPECTED_GENERATIONS)[number];
 export type OutcomeRole = (typeof EXPECTED_ROLES)[number];
 export type ProductOrigin = (typeof PRODUCT_ORIGINS)[number];
 export type RuntimeHarnessBucket = (typeof RUNTIME_HARNESS_BUCKETS)[number];
-export type FailureResponsibility = 'platform' | 'provider' | 'user' | 'unknown';
+export type FailureResponsibility = CloudAgentFailureResponsibility;
 
 export type OutcomeWindow = { start: string; end: string };
 
@@ -125,13 +129,21 @@ type DatabaseTransaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[0]
 
 export const originBucketExpression: SQL<ProductOrigin> = sql<ProductOrigin>`case when ${cli_sessions_v2.created_on_platform} = 'code-review' then 'code-review' when ${cli_sessions_v2.created_on_platform} is null or ${cli_sessions_v2.created_on_platform} = 'unknown' then 'unknown' else 'other' end`;
 
-const unknownResponsibilityCondition: SQL = sql`(${cloud_agent_session_runs.failure_responsibility} is null or ${cloud_agent_session_runs.failure_responsibility} not in ('platform', 'provider', 'user'))`;
+const KNOWN_FAILURE_RESPONSIBILITIES = CLOUD_AGENT_FAILURE_RESPONSIBILITIES.filter(
+  responsibility => responsibility !== 'unknown'
+);
+
+function sqlStringList(values: readonly string[]): SQL {
+  return sql.raw(values.map(value => `'${value.replaceAll("'", "''")}'`).join(', '));
+}
+
+const unknownResponsibilityCondition: SQL = sql`(${cloud_agent_session_runs.failure_responsibility} is null or ${cloud_agent_session_runs.failure_responsibility} not in (${sqlStringList(KNOWN_FAILURE_RESPONSIBILITIES)}))`;
 
 export function generationExpression(sessionId: AnyColumn): SQL<OutcomeGeneration> {
   return sql<OutcomeGeneration>`case when left(${sessionId}, ${CONTROL_PLANE_SESSION_PREFIX.length}) = ${CONTROL_PLANE_SESSION_PREFIX} then 'control' else 'legacy' end`;
 }
 
-const runtimeHarnessExpression: SQL<RuntimeHarnessBucket> = sql<RuntimeHarnessBucket>`case when ${cloud_agent_session_runs.container}->>'runtimeHarness' in ('kilo', 'kilo2') then ${cloud_agent_session_runs.container}->>'runtimeHarness' else 'unknown' end`;
+const runtimeHarnessExpression: SQL<RuntimeHarnessBucket> = sql<RuntimeHarnessBucket>`case when ${cloud_agent_session_runs.container}->>'runtimeHarness' in (${sqlStringList(RUNTIME_HARNESSES)}) then ${cloud_agent_session_runs.container}->>'runtimeHarness' else 'unknown' end`;
 
 const roleExpression: SQL<OutcomeRole> = sql<OutcomeRole>`case when ${cloud_agent_session_runs.message_id} = ${cloud_agent_sessions.initial_message_id} then 'initial' else 'follow_up' end`;
 
@@ -248,6 +260,19 @@ export function assembleExecutionHeadlines(runCounts: RunCountRow[]): AgentExecu
   return headlines;
 }
 
+type FailureResponsibilityHeadlineKey =
+  | 'platformFailed'
+  | 'providerFailed'
+  | 'userFailed'
+  | 'unknownFailed';
+
+const FAILURE_RESPONSIBILITY_HEADLINE_KEYS = {
+  platform: 'platformFailed',
+  provider: 'providerFailed',
+  user: 'userFailed',
+  unknown: 'unknownFailed',
+} as const satisfies Record<CloudAgentFailureResponsibility, FailureResponsibilityHeadlineKey>;
+
 function executionHeadline(
   cell: Pick<AgentExecutionHeadline, 'generation' | 'role' | 'productOrigin' | 'runtimeHarness'>,
   rows: RunCountRow[]
@@ -265,10 +290,7 @@ function executionHeadline(
     if (row.status === 'completed') headline.completed += row.runCount;
     else if (row.status === 'interrupted') headline.interrupted += row.runCount;
     else if (row.status === 'failed') {
-      if (row.responsibility === 'platform') headline.platformFailed += row.runCount;
-      else if (row.responsibility === 'provider') headline.providerFailed += row.runCount;
-      else if (row.responsibility === 'user') headline.userFailed += row.runCount;
-      else headline.unknownFailed += row.runCount;
+      headline[FAILURE_RESPONSIBILITY_HEADLINE_KEYS[row.responsibility]] += row.runCount;
     }
   }
   return headline;
@@ -499,13 +521,14 @@ export async function runCloudAgentOutcomeCollection(
       retentionCutoff: retentionCutoffIso,
     });
     emitExecutionAggregate(aggregate, observedAt, window);
-  } catch {
+  } catch (error) {
     logger
       .withFields({
         metric: COLLECTION_METRIC,
         collector: AGENT_EXECUTION_METRIC,
         observedAt,
         status: 'failed',
+        ...errorDetails(error),
       })
       .error('Cloud Agent execution outcome collection failed');
   }

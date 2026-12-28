@@ -10,6 +10,7 @@ import {
   container_usage_interval,
   container_usage_segment,
   organization_memberships,
+  organization_sso_domains,
 } from '@kilocode/db/schema';
 import { and, eq, sql } from 'drizzle-orm';
 import {
@@ -300,6 +301,36 @@ describe('session compute charges', () => {
         )
       );
     await expect(caller.sessionCharges(input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('enforces the organization SSO policy before reading session charges', async () => {
+    const { member, org, skuId } = await fixture();
+    await db.insert(organization_sso_domains).values({
+      organization_id: org.id,
+      domain: `${crypto.randomUUID()}.compute-billing.test`,
+    });
+    const id = await session({ userId: member.id, orgId: org.id });
+    await charge({ skuId, orgId: org.id, actorId: member.id, sessionId: id, seconds: 200 });
+    const input = { cloudAgentSessionId: id, organizationId: org.id };
+
+    try {
+      await expect(
+        createCaller({ user: member, browserSso: {} }).sessionCharges(input)
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'This organization requires SSO sign-in',
+      });
+      expect(
+        await createCaller({
+          user: member,
+          browserSso: { ssoOrganizationId: org.id },
+        }).sessionCharges(input)
+      ).toMatchObject({ amountMicrodollars: 20_000, seconds: 200 });
+    } finally {
+      await db
+        .delete(organization_sso_domains)
+        .where(eq(organization_sso_domains.organization_id, org.id));
+    }
   });
 
   it('lists the most recent runs with their duration, rate, and amount, and reconciles earlier runs', async () => {
@@ -665,6 +696,26 @@ describe('customer compute billing PostgreSQL queries', () => {
     expect(second.rows).toHaveLength(1);
     expect(second.hasMore).toBe(false);
     expect(new Set([...first.rows, ...second.rows].map(row => row.sessionId)).size).toBe(101);
+  });
+});
+
+describe('compute charges date range bounds', () => {
+  it('accepts the shared maximum range and rejects one millisecond more', () => {
+    const startDate = '2026-01-01T00:00:00.000Z';
+    const startMs = Date.parse(startDate);
+    const maxRangeMs = 366 * 86_400_000;
+    expect(
+      computeChargesInputSchema.safeParse({
+        startDate,
+        endDate: new Date(startMs + maxRangeMs).toISOString(),
+      }).success
+    ).toBe(true);
+    expect(
+      computeChargesInputSchema.safeParse({
+        startDate,
+        endDate: new Date(startMs + maxRangeMs + 1).toISOString(),
+      }).success
+    ).toBe(false);
   });
 });
 

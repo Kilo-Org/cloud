@@ -6,15 +6,16 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { SHA256, printable } from '../../pages/scripts/package.mjs';
+import {
+  OUTPUT,
+  OUTPUT_CONFIG as CONFIG,
+  OUTPUT_MODULE as MODULE,
+  SHA256,
+  printable,
+} from '../../pages/scripts/package.mjs';
 import { packageJson, sha256 } from '../../pages/scripts/pinned.mjs';
 
-// Where `pnpm run build` puts the module, relative to `wrangler.jsonc`.
-export const OUTPUT = 'dist';
-/** The shell module, as the package and its build receipt name it. */
-export const MODULE = 'output/worker.js';
-/** The shell's structural Wrangler fields, as the package names them. */
-export const CONFIG = 'output/wrangler.json';
+export { CONFIG, MODULE, OUTPUT };
 
 /** Every structural field where `committed` (this folder's `wrangler.jsonc`)
  * differs from `packaged` (the package's `output/wrangler.json`); empty when
@@ -74,14 +75,14 @@ export function buildShell({ staged, source, receipt }, committed, service) {
   const config = shellConfigProblems(packageJson(staged, CONFIG), committed);
   if (config.length) throw new Error(config.join('\n'));
 
-  const module = readFileSync(path.join(staged, ...MODULE.split('/')));
-  const certified = receiptProblems(receipt, sha256(module));
+  const shell = readFileSync(path.join(staged, ...MODULE.split('/')));
+  const certified = receiptProblems(receipt, sha256(shell));
   if (certified.length) throw new Error(certified.join('\n'));
 
   const target = path.join(service, committed.main);
   rmSync(path.join(service, OUTPUT), { recursive: true, force: true });
   mkdirSync(path.dirname(target), { recursive: true });
-  writeFileSync(target, module);
+  writeFileSync(target, shell);
 
   return {
     worker: committed.name,

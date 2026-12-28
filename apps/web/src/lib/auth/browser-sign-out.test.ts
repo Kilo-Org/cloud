@@ -1,4 +1,9 @@
 const mockToastError = jest.fn();
+const mockPosthogReset = jest.fn();
+const mockPosthog = {
+  __loaded: true,
+  reset: (...args: unknown[]) => mockPosthogReset(...args),
+};
 
 jest.mock('sonner', () => ({
   toast: { error: (...args: unknown[]) => mockToastError(...args) },
@@ -10,12 +15,20 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import {
   BrowserSessionModeContext,
   SignOutUnfinishedError,
+  finishPendingBrowserEnd,
   isPeerSignOutNotice,
   signOutBrowser,
   useBrowserSignOut,
   withLocalSignOutNotice,
   type BrowserSignOutAttemptOptions,
 } from './browser-sign-out';
+import {
+  utsEndEndedResponseSchema,
+  utsEndNothingPendingResponseSchema,
+  utsEndPreparedResponseSchema,
+  utsEndReceiptSchema,
+  utsEndRequestSchema,
+} from './uts-end-contract';
 
 const END = '/api/auth/uts/end';
 
@@ -57,11 +70,15 @@ function postedPaths(): unknown[] {
 beforeEach(() => {
   mockToastError.mockClear();
   assign.mockClear();
+  mockPosthogReset.mockReset();
+  mockPosthog.__loaded = true;
   setItem.mockReset();
   fetchSpy = jest.spyOn(globalThis, 'fetch');
   // Any request a test did not plan is a defect, not a real network call.
   fetchSpy.mockRejectedValue(new Error('Unexpected fetch'));
-  Object.assign(globalThis, { window: { location: { assign }, localStorage: { setItem } } });
+  Object.assign(globalThis, {
+    window: { location: { assign }, localStorage: { setItem }, posthog: mockPosthog },
+  });
 });
 
 afterEach(() => {
@@ -201,6 +218,235 @@ describe('UTS mode signs out only what the server confirmed', () => {
     expect(signOutBodies()).toEqual([{ action: 'prepare', revokeAllBrowsers: false }]);
     expect(assign).not.toHaveBeenCalled();
     expect(setItem).not.toHaveBeenCalled();
+    expect(mockPosthogReset).not.toHaveBeenCalled();
+  });
+
+  test('a confirmed UTS sign-out resets browser analytics identity before navigating', async () => {
+    fetchSpy.mockResolvedValueOnce(prepared()).mockResolvedValueOnce(confirmed());
+    await signOutBrowser('uts', { callbackUrl: '/users/sign_in' });
+    expect(mockPosthogReset).toHaveBeenCalledTimes(1);
+    expect(mockPosthogReset.mock.invocationCallOrder[0]!).toBeLessThan(
+      assign.mock.invocationCallOrder[0]!
+    );
+    expect(assign).toHaveBeenCalledWith('/users/sign_in');
+  });
+
+  test('a loaded PostHog client is not reset while it is still initializing', async () => {
+    mockPosthog.__loaded = false;
+    try {
+      fetchSpy.mockResolvedValueOnce(confirmed());
+      await signOutBrowser('uts', { callbackUrl: '/', revokeAllBrowsers: true });
+      expect(mockPosthogReset).not.toHaveBeenCalled();
+    } finally {
+      mockPosthog.__loaded = true;
+    }
+  });
+
+  test('a confirmed sign-out finishes when no browser analytics client is exposed', async () => {
+    delete (globalThis.window as { posthog?: unknown }).posthog;
+    fetchSpy.mockResolvedValueOnce(confirmed());
+    await signOutBrowser('uts', { callbackUrl: '/', revokeAllBrowsers: true });
+    expect(mockPosthogReset).not.toHaveBeenCalled();
+    expect(assign).toHaveBeenCalledWith('/');
+  });
+  test('an analytics reset failure never blocks a confirmed sign-out', async () => {
+    mockPosthogReset.mockImplementationOnce(() => {
+      throw new Error('analytics unavailable');
+    });
+    fetchSpy.mockResolvedValueOnce(prepared()).mockResolvedValueOnce(confirmed());
+    await signOutBrowser('uts', { callbackUrl: '/users/sign_in' });
+    expect(mockPosthogReset).toHaveBeenCalledTimes(1);
+    expect(setItem).toHaveBeenCalledTimes(1);
+    expect(assign).toHaveBeenCalledWith('/users/sign_in');
+  });
+});
+
+describe('finishPendingBrowserEnd finishes only the sign-out this browser still owes', () => {
+  const pendingPrepare = { action: 'prepare', revokeAllBrowsers: false, pendingEndOnly: true };
+
+  test('a pending end is prepared in pending-end-only mode, committed, then announced', async () => {
+    fetchSpy.mockResolvedValueOnce(prepared()).mockResolvedValueOnce(confirmed());
+    await expect(finishPendingBrowserEnd('/users/sign_in?callbackPath=%2Fprofile')).resolves.toBe(
+      'ended'
+    );
+    expect(signOutBodies()).toEqual([pendingPrepare, { action: 'commit', receipt }]);
+    expect(setItem).toHaveBeenCalledTimes(1);
+    expect(assign).toHaveBeenCalledWith('/users/sign_in?callbackPath=%2Fprofile');
+  });
+
+  test('a browser that owes no end commits nothing, tells no peer and leaves navigation to the page', async () => {
+    fetchSpy.mockResolvedValueOnce(Response.json({ status: 'nothing_pending' }, { status: 409 }));
+    await expect(finishPendingBrowserEnd('/users/sign_in')).resolves.toBe('nothing_pending');
+    expect(signOutBodies()).toEqual([pendingPrepare]);
+    expect(setItem).not.toHaveBeenCalled();
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  test('an unavailable prepare is unfinished without a pinned receipt', async () => {
+    fetchSpy.mockResolvedValueOnce(answer(503, { 'Retry-After': '7' }));
+    const error: unknown = await finishPendingBrowserEnd('/users/sign_in').catch(reason => reason);
+    expect(error).toEqual(new SignOutUnfinishedError(7));
+    expect(error).toMatchObject({ resume: undefined });
+    expect(signOutBodies()).toEqual([pendingPrepare]);
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  test.each([500, 502, 504])(
+    'a %s prepare is unfinished and retryable, not a refusal',
+    async status => {
+      fetchSpy.mockResolvedValueOnce(answer(status, { 'Retry-After': '7' }));
+      const error: unknown = await finishPendingBrowserEnd('/users/sign_in').catch(
+        reason => reason
+      );
+      // Only a 503 names when to retry; the prepare pinned no receipt to resume.
+      expect(error).toBeInstanceOf(SignOutUnfinishedError);
+      expect(error).toMatchObject({ retryAfterSeconds: null, resume: undefined });
+      expect(assign).not.toHaveBeenCalled();
+      expect(setItem).not.toHaveBeenCalled();
+    }
+  );
+
+  test.each([400, 403])('a %s prepare is a final refusal', async status => {
+    fetchSpy.mockResolvedValueOnce(Response.json({ status: 'forbidden' }, { status }));
+    await expect(finishPendingBrowserEnd('/users/sign_in')).resolves.toBe('refused');
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  test('an end confirmed after its page aborted never navigates or tells peers', async () => {
+    const commit = deferredResponse();
+    const commitSent = Promise.withResolvers<void>();
+    fetchSpy.mockResolvedValueOnce(prepared()).mockImplementationOnce(() => {
+      commitSent.resolve();
+      return commit.promise;
+    });
+    const controller = new AbortController();
+    const finishing = finishPendingBrowserEnd('/users/sign_in', controller.signal);
+    await commitSent.promise;
+    expect(fetchSpy.mock.calls.map(([, init]) => init?.signal)).toEqual([
+      controller.signal,
+      controller.signal,
+    ]);
+    controller.abort();
+    commit.resolve(confirmed());
+    await expect(finishing).rejects.toMatchObject({ name: 'AbortError' });
+    expect(assign).not.toHaveBeenCalled();
+    expect(setItem).not.toHaveBeenCalled();
+  });
+
+  test('a settled prepare after its page aborted never navigates', async () => {
+    const prepare = deferredResponse();
+    fetchSpy.mockReturnValueOnce(prepare.promise);
+    const controller = new AbortController();
+    const finishing = finishPendingBrowserEnd('/users/sign_in', controller.signal);
+    controller.abort();
+    prepare.resolve(confirmed());
+    await expect(finishing).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  // Real `fetch` rejects with the signal's reason once it aborts mid-flight.
+  function sentUntilAborted() {
+    const sent = Promise.withResolvers<void>();
+    return {
+      sent: sent.promise,
+      fetch: (_input: unknown, init?: RequestInit) => {
+        sent.resolve();
+        const { promise, reject } = Promise.withResolvers<Response>();
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+        return promise;
+      },
+    };
+  }
+
+  test('a prepare aborted in flight rejects with the abort reason', async () => {
+    const prepare = sentUntilAborted();
+    fetchSpy.mockImplementationOnce(prepare.fetch);
+    const controller = new AbortController();
+    const reason = new Error('page left');
+    const finishing = finishPendingBrowserEnd('/users/sign_in', controller.signal);
+    await prepare.sent;
+    controller.abort(reason);
+    await expect(finishing).rejects.toBe(reason);
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  test('a commit aborted in flight rejects with the abort reason', async () => {
+    const commit = sentUntilAborted();
+    fetchSpy.mockResolvedValueOnce(prepared()).mockImplementationOnce(commit.fetch);
+    const controller = new AbortController();
+    const reason = new Error('page left');
+    const finishing = finishPendingBrowserEnd('/users/sign_in', controller.signal);
+    await commit.sent;
+    controller.abort(reason);
+    await expect(finishing).rejects.toBe(reason);
+    expect(assign).not.toHaveBeenCalled();
+    expect(setItem).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['nothing pending', () => Response.json({ status: 'nothing_pending' }, { status: 409 })],
+    ['a refusal', () => Response.json({ status: 'forbidden' }, { status: 403 })],
+    ['a 502', () => new Response('{}', { status: 502 })],
+  ])(
+    'a prepare answering %s after its page aborted rejects with the abort reason',
+    async (_label, reply) => {
+      const prepare = deferredResponse();
+      fetchSpy.mockReturnValueOnce(prepare.promise);
+      const controller = new AbortController();
+      const reason = new Error('page left');
+      const finishing = finishPendingBrowserEnd('/users/sign_in', controller.signal);
+      controller.abort(reason);
+      prepare.resolve(reply());
+      await expect(finishing).rejects.toBe(reason);
+      expect(assign).not.toHaveBeenCalled();
+    }
+  );
+
+  test('a commit answering 503 after its page aborted rejects with the abort reason', async () => {
+    const commit = deferredResponse();
+    const commitSent = Promise.withResolvers<void>();
+    fetchSpy.mockResolvedValueOnce(prepared()).mockImplementationOnce(() => {
+      commitSent.resolve();
+      return commit.promise;
+    });
+    const controller = new AbortController();
+    const reason = new Error('page left');
+    const finishing = finishPendingBrowserEnd('/users/sign_in', controller.signal);
+    await commitSent.promise;
+    controller.abort(reason);
+    commit.resolve(answer(503, { 'Retry-After': '3' }));
+    await expect(finishing).rejects.toBe(reason);
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  test('a refused prepare is final and navigates nowhere', async () => {
+    fetchSpy.mockResolvedValueOnce(
+      Response.json({ status: 'fresh_action_required' }, { status: 409 })
+    );
+    await expect(finishPendingBrowserEnd('/users/sign_in')).resolves.toBe('refused');
+    expect(signOutBodies()).toEqual([pendingPrepare]);
+    expect(setItem).not.toHaveBeenCalled();
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  test('an unconfirmed commit resumes the same receipt', async () => {
+    fetchSpy
+      .mockResolvedValueOnce(prepared())
+      .mockResolvedValueOnce(answer(503, { 'Retry-After': '3' }));
+    const error: unknown = await finishPendingBrowserEnd('/users/sign_in').catch(reason => reason);
+    if (!(error instanceof SignOutUnfinishedError) || !error.resume)
+      throw new Error('Expected a pinned retry');
+    expect(error.retryAfterSeconds).toBe(3);
+    expect(assign).not.toHaveBeenCalled();
+    fetchSpy.mockResolvedValueOnce(confirmed());
+    await error.resume();
+    expect(signOutBodies()).toEqual([
+      pendingPrepare,
+      { action: 'commit', receipt },
+      { action: 'commit', receipt },
+    ]);
+    expect(assign).toHaveBeenCalledWith('/users/sign_in');
   });
 });
 
@@ -348,5 +594,24 @@ describe('useBrowserSignOut admits one UTS sign-out at a time', () => {
       { action: 'commit', receipt },
     ]);
     expect(assign).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('UTS end wire contract', () => {
+  test('accepts only 43-character base64url receipts for requests and responses', () => {
+    const receipt = 'r'.repeat(43);
+    expect(utsEndReceiptSchema.safeParse(receipt).success).toBe(true);
+    expect(utsEndReceiptSchema.safeParse('r'.repeat(44)).success).toBe(false);
+    expect(utsEndRequestSchema.safeParse({ action: 'commit', receipt }).success).toBe(true);
+    expect(utsEndPreparedResponseSchema.safeParse({ status: 'prepared', receipt }).success).toBe(
+      true
+    );
+    expect(
+      utsEndPreparedResponseSchema.safeParse({ status: 'prepared', receipt: `${receipt}r` }).success
+    ).toBe(false);
+    expect(utsEndEndedResponseSchema.safeParse({ status: 'ended' }).success).toBe(true);
+    expect(
+      utsEndNothingPendingResponseSchema.safeParse({ status: 'nothing_pending' }).success
+    ).toBe(true);
   });
 });

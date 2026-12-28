@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../types.js';
-import type { CallbackJob, CallbackQueueJob } from './types.js';
+import { signQueueMessage } from '../do-capability.js';
+import { CALLBACK_PROVENANCE_QUEUE, type CallbackJob } from './types.js';
 import { CALLBACK_BATCH_CONCURRENCY, createCallbackQueueConsumer } from './queue-consumer.js';
 import type { DeliveryResult } from './delivery.js';
 
@@ -11,7 +12,7 @@ const env = {} as Env;
 const ctx = {} as Parameters<typeof createCallbackQueueConsumer>[1];
 
 type TestMessage = {
-  body: CallbackQueueJob;
+  body: unknown;
   attempts: number;
   ack: ReturnType<typeof vi.fn>;
   retry: ReturnType<typeof vi.fn>;
@@ -38,8 +39,8 @@ function makeMessage(messageId: string): TestMessage {
   };
 }
 
-function makeBatch(messages: TestMessage[]): MessageBatch<CallbackQueueJob> {
-  return { messages } as unknown as MessageBatch<CallbackQueueJob>;
+function makeBatch(messages: TestMessage[]): MessageBatch<unknown> {
+  return { messages } as unknown as MessageBatch<unknown>;
 }
 
 function deferred<T>() {
@@ -63,6 +64,51 @@ describe('createCallbackQueueConsumer', () => {
     const consumer = createCallbackQueueConsumer(env, ctx);
     await expect(consumer(makeBatch([]))).resolves.toBeUndefined();
     expect(deliverCallbackJob).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['no object', 'job'],
+    ['an empty body', {}],
+    ['a target that is no URL', { ...makeJob('m'), target: { url: 'nowhere' } }],
+    ['an unknown status', { ...makeJob('m'), payload: { ...makeJob('m').payload, status: 'x' } }],
+    ['an interaction without a question', { type: 'interaction', target: { url: 'workspace:x' } }],
+    ['a callback job that claims a type', { ...makeJob('m'), type: 'interaction' }],
+  ])('dead-letters a malformed message with %s', async (_name, body) => {
+    const malformed = { ...makeMessage('malformed'), body };
+    const sibling = makeMessage('sibling');
+    deliverCallbackJob.mockResolvedValue({ type: 'success' } satisfies DeliveryResult);
+
+    await createCallbackQueueConsumer(env, ctx)(makeBatch([malformed, sibling]));
+
+    expect(malformed.retry).toHaveBeenCalledTimes(1);
+    expect(malformed.ack).not.toHaveBeenCalled();
+    expect(sibling.ack).toHaveBeenCalledTimes(1);
+    expect(deliverCallbackJob).toHaveBeenCalledTimes(1);
+  });
+
+  it('delivers signed and unsigned jobs, and dead-letters a job changed after signing', async () => {
+    const keyed = { CLOUD_AGENT_DO_CAPABILITY_KEY: 'k'.repeat(32) } as Env;
+    const job = makeJob('signed');
+    const provenance = signQueueMessage(keyed, CALLBACK_PROVENANCE_QUEUE, job);
+    expect(provenance).toBeDefined();
+    const signed = { ...makeMessage('signed'), body: { ...job, provenance } };
+    const unsigned = makeMessage('unsigned');
+    const forged = {
+      ...makeMessage('forged'),
+      body: { ...job, target: { url: 'https://attacker.test/' }, provenance },
+    };
+    deliverCallbackJob.mockResolvedValue({ type: 'success' } satisfies DeliveryResult);
+
+    await createCallbackQueueConsumer(keyed, ctx)(makeBatch([signed, unsigned, forged]));
+
+    expect(signed.ack).toHaveBeenCalledTimes(1);
+    expect(unsigned.ack).toHaveBeenCalledTimes(1);
+    expect(forged.ack).not.toHaveBeenCalled();
+    expect(forged.retry).toHaveBeenCalledTimes(1);
+    expect(deliverCallbackJob.mock.calls.map(([target]) => target.url).sort()).toEqual([
+      'https://callback.test/signed',
+      'https://callback.test/unsigned',
+    ]);
   });
 
   it('processes fast messages while a slow sibling is still pending', async () => {
@@ -161,6 +207,31 @@ describe('createCallbackQueueConsumer', () => {
     expect(retry.retry).toHaveBeenCalledWith({ delaySeconds: 120 });
     expect(failed.ack).toHaveBeenCalledTimes(1);
     expect(failed.retry).not.toHaveBeenCalled();
+  });
+
+  it('retries exhausted deliveries for dead-lettering without acking or disturbing siblings', async () => {
+    const exhausted = makeMessage('exhausted');
+    const sibling = makeMessage('sibling');
+    exhausted.attempts = 5;
+
+    deliverCallbackJob.mockImplementation((target: { url: string }) => {
+      if (target.url.endsWith('/exhausted')) {
+        return Promise.resolve({
+          type: 'failed',
+          error: 'Callback delivery failed after 5 attempts: HTTP 503',
+          deadLetter: true,
+        } satisfies DeliveryResult);
+      }
+      return Promise.resolve({ type: 'success' } satisfies DeliveryResult);
+    });
+
+    const consumer = createCallbackQueueConsumer(env, ctx);
+    await expect(consumer(makeBatch([exhausted, sibling]))).resolves.toBeUndefined();
+
+    expect(exhausted.ack).not.toHaveBeenCalled();
+    expect(exhausted.retry).toHaveBeenCalledTimes(1);
+    expect(sibling.ack).toHaveBeenCalledTimes(1);
+    expect(sibling.retry).not.toHaveBeenCalled();
   });
 
   it('isolates unexpected errors so sibling messages still complete', async () => {

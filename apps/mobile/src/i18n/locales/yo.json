@@ -210,7 +210,8 @@
         "links": "Àwọn ọ̀nà àsopọ̀",
         "images": "Àwọn àwòrán"
       }
-    }
+    },
+    "deleteTitle": "Parẹ́ {{label}}?"
   },
   "language": {
     "restarting": "A ń tún bẹ̀rẹ̀ láti lo èdè tí o yàn",
@@ -240,10 +241,6 @@
     "codeArrivalHint": "Bí àdírẹ́sì yìí bá yẹ, kóòdù yóò dé láàárín ìṣẹ́jú kan.",
     "verifyCode": "Jẹ́rìí kóòdù",
     "resendCode": "Tún fi kóòdù ránṣẹ́",
-    "termsPrefix": "Nípa títẹ̀síwájú, o fara mọ́ àwọn ìlànà wa wọ̀nyí: ",
-    "termsInSentence": "Àwọn ìlànà iṣẹ́",
-    "termsConnector": " àti ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Àwọn àṣàyàn ìwọlé sí i",
     "passkeyCancelled": "A fagilé wíwọlé pẹ̀lú passkey. Gbìyànjú lẹ́ẹ̀kan sí i.",
     "passkeyNotFound": "Kò sí passkey tí a fi pamọ́ fún ẹ̀rọ yìí. Wọlé pẹ̀lú Apple, Google tàbí ímeèlì rẹ dípò.",
@@ -256,7 +253,8 @@
     "codeSent": "A ti fi kóòdù ránṣẹ́",
     "pleaseEnterEmail": "Jọ̀wọ́ tẹ àdírẹ́sì ímeèlì rẹ sí i.",
     "signInCodeField": "Kóòdù ìwọlé",
-    "or": "tàbí"
+    "or": "tàbí",
+    "termsLeadIn": "Nípa títẹ̀síwájú, o fara mọ́:"
   },
   "pendingLink": {
     "description": "Àkọọ́lẹ̀ kan ti ń lo {{email}} tẹ́lẹ̀. Wọlé pẹ̀lú ọ̀kan nínú àwọn ọ̀nà rẹ̀ láti ṣàfikún {{provider}}.",
@@ -264,14 +262,7 @@
     "continueInBrowser": "Tẹ̀síwájú nínú aṣàwákiri",
     "startAgain": "Bẹ̀rẹ̀ lẹ́ẹ̀kansí",
     "expired": "Ìbéèrè yìí láti ṣàfikún {{provider}} ti parí àkókò.",
-    "noMethods": "Àkọọ́lẹ̀ yìí kò ní ọ̀nà ìwọlé mìíràn, nítorí náà a kò lè ṣàfikún {{provider}}.",
-    "linked": "A ti ṣàfikún {{provider}} sí àkọọ́lẹ̀ rẹ.",
-    "failedExpired": "A kò ṣàfikún {{provider}} nítorí ìbéèrè náà ti parí àkókò.",
-    "failedWrongAccount": "A kò ṣàfikún {{provider}} nítorí o wọlé sí àkọọ́lẹ̀ mìíràn.",
-    "failedAccountAlreadyLinked": "A kò ṣàfikún {{provider}} nítorí ó ti so mọ́ àkọọ́lẹ̀ mìíràn tẹ́lẹ̀.",
-    "failedProviderAlreadyLinked": "A kò ṣàfikún {{provider}} nítorí àkọọ́lẹ̀ rẹ ti ní ìwọlé {{provider}} mìíràn tẹ́lẹ̀.",
-    "failedLinking": "A kò lè ṣàfikún {{provider}} sí àkọọ́lẹ̀ rẹ.",
-    "notAdded": "O ti wọlé. A kò ṣàfikún {{provider}} sí àkọọ́lẹ̀ rẹ."
+    "noMethods": "Àkọọ́lẹ̀ yìí kò ní ọ̀nà ìwọlé mìíràn, nítorí náà a kò lè ṣàfikún {{provider}}."
   },
   "profile": {
     "creditHistorySubtitle": "Àwọn ìrajà, ìwé ẹ̀rí ìsanwó, àti ìgbòkègbodò kírẹ́dítì",
@@ -422,7 +413,6 @@
       "testIncomplete": "Olùpèsè dá ìdánwò náà dúró kí ó tó parí. Tún gbìyànjú.",
       "testUnsupportedProvider": "Olùpèsè yìí kò ní àtìlẹ́yìn mọ́. Yọ kọ́kọ́rọ́ náà kúrò.",
       "testUnreadableKey": "A kò lè ka kọ́kọ́rọ́ tí a fipamọ́. Tún gbìyànjú nígbà mìíràn.",
-      "testDeprecatedProvider": "Olùpèsè yìí ti di àtijọ́, nítorí náà a kò lè dán kọ́kọ́rọ́ rẹ̀ wò.",
       "keyManagedByCodingPlan": "Ètò kóòdù ló ń ṣàkóso kọ́kọ́rọ́ olùpèsè yìí, kọ́kọ́rọ́ náà sì kò ṣe é yí padà. Fagilé ètò kóòdù náà kí o tó fi tìrẹ kún.",
       "providerUnavailable": "Olùpèsè yìí kò tíì dé, nítorí náà o kò lè fi kọ́kọ́rọ́ kún un.",
       "testFailed": "Ìdánwò kọ́kọ́rọ́ kùnà. Tún gbìyànjú.",
@@ -439,7 +429,6 @@
       "privateKeyBlockRequired": "Lẹ gbogbo àkójọ kọ́kọ́rọ́ náà síbí, láti ìlà BEGIN sí ìlà END.",
       "privateKeyEncrypted": "Àkójọ kọ́kọ́rọ́ yìí wà lábẹ́ ààbò passphrase. Lẹ kọ́kọ́rọ́ service account kan tí kò ní passphrase síbí.",
       "names": {
-        "codestral": "Àtijọ́ Codestral nìkan",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Wọlé pẹ̀lú ChatGPT)",
         "xiaomi": "Xiaomi (sanwó ní ìbámu pẹ̀lú ìlò)",
@@ -451,7 +440,17 @@
       "mappingGatewayModel": "Slug àwòṣe gateway",
       "mappingCustomModel": "Orúkọ deployment",
       "addMapping": "Fi ìsopọ̀ kún",
-      "removeMapping": "Yọ ìsopọ̀ {{number}} kúrò"
+      "removeMapping": "Yọ ìsopọ̀ {{number}} kúrò",
+      "kiloCreditsFallback": {
+        "title": "Padà sí Kirẹ́dítì Kilo",
+        "descriptionEnabled": "Àwọn ìbéèrè tí àwọn kọ́kọ́rọ́ BYOK ti àjọ, àwọn ìsopọ̀ ChatGPT ti àwọn ọmọ ẹgbẹ́ tàbí ìsopọ̀ Claude kò lè bójú tó (a ti dín ààyè kù, ìpín ti tán, tàbí wọ́n ń kùnà) máa ń tẹ̀síwájú lórí àwọn olupèsè Kilo fúnra rẹ̀, a sì máa ń gbá wọn lórí Kirẹ́dítì Kilo ti àjọ.",
+        "descriptionDisabled": "Àwọn ìbéèrè tí àwọn kọ́kọ́rọ́ BYOK ti àjọ, àwọn ìsopọ̀ ChatGPT ti àwọn ọmọ ẹgbẹ́ tàbí ìsopọ̀ Claude kò lè bójú tó (a ti dín ààyè kù, ìpín ti tán, tàbí wọ́n ń kùnà) máa ń kùnà pẹ̀lú àṣìṣe dípò bẹ́ẹ̀. A kì í lo Kirẹ́dítì Kilo ti àjọ fún wọn rárá.",
+        "scopeNote": "Àwọn ìbéèrè fún àwọn àwòṣe tí kò ní ipa-ọ̀nà BYOK, tàbí tí a ti já àwọn kọ́kọ́rọ́ àti ìsopọ̀ wọn mọ́ tàbí tí a ti pa gbogbo wọn dé, máa ń lo Kirẹ́dítì Kilo nígbà gbogbo. Àwọn àwòṣe Auto máa ń padà sí Kirẹ́dítì Kilo nígbà gbogbo.",
+        "readOnly": "Àwọn olówó àjọ àti àwọn alábòójútó nìkan ló lè yí ètò yìí padà.",
+        "loadFailed": "A kò lè gbé ètò yìí wọlé.",
+        "personalDescriptionEnabled": "Àwọn ìbéèrè tí àwọn kọ́kọ́rọ́ BYOK rẹ, ìsopọ̀ ChatGPT tàbí ọ̀nà Claude kò lè ṣiṣẹ́ fún (a ti dín ìwọ̀n kù, ipín ti tán, tàbí wọ́n ń kùnà) máa ń tẹ̀síwájú lórí àwọn olùpèsè ti Kilo fúnrarẹ̀, a sì máa ń gbà wọ́n lówó lórí kirẹ́dítì Kilo rẹ.",
+        "personalDescriptionDisabled": "Àwọn ìbéèrè tí àwọn kọ́kọ́rọ́ BYOK rẹ, ìsopọ̀ ChatGPT tàbí ọ̀nà Claude kò lè ṣiṣẹ́ fún (a ti dín ìwọ̀n kù, ipín ti tán, tàbí wọ́n ń kùnà) yóò kùnà pẹ̀lú àṣìṣe dípò bẹ́ẹ̀. A kì í lo kirẹ́dítì Kilo rẹ fún wọn láé."
+      }
     },
     "dataExport": {
       "title": "Dátà rẹ",
@@ -554,6 +553,10 @@
       "chat": "ìfọ̀rọ̀wérọ̀",
       "notifications": "àwọn ìfitónilétí",
       "integrations": "àwọn ìsopọ̀"
+    },
+    "personalAccessTokens": {
+      "title": "Àwọn tọ́kẹ̀nì ìwọlé ti ẹni",
+      "rowSubtitle": "Ṣí ojú-ìwé àwọn tọ́kẹ̀nì ìwọlé ti ẹni lórí kilo.ai"
     }
   },
   "preferences": {
@@ -1203,6 +1206,7 @@
       "replied": "Ìfèsì ti ránṣẹ́",
       "empty": "Kọ ìdáhùn kí o sì ránṣẹ́.",
       "failed": "Kò lè fèsì. Tẹ lẹ́ẹ̀kansi láti gbìyànjú lẹ́ẹ̀kansi.",
+      "locked": "Ṣí Kilo láti ṣí títìpa kí o sì fèsì.",
       "unavailable": "Ìbéèrè yìí kì í retí mọ́."
     }
   },
@@ -2334,9 +2338,6 @@
       "saveAsProfile": "Fipamọ bi profaili",
       "saveProfileDescription": "Ṣafipamọ awọn oniyipada ayika lọwọlọwọ ati awọn pipaṣẹ iṣeto bi profaili atunlo.",
       "profileSaved": "Profaili \"{{name}}\" ti fipamọ",
-      "organizationProfiles": "Awọn profaili Ajo",
-      "personalProfiles": "Awọn profaili ti ara ẹni",
-      "yourProfiles": "Awọn profaili rẹ",
       "nameTooLong": "Orukọ profaili ti gun ju",
       "descriptionTooLong": "Apejuwe ti gun ju",
       "secretsEncrypted": "Awọn asiri ti wa ni ti paroko ṣaaju ibi ipamọ.",
@@ -2988,7 +2989,12 @@
       "discardReviewTitle": "Pa àyẹ̀wò yìí tì?",
       "discardReviewMessage": "Àwọn àsọyé rẹ yóò sọnù.",
       "readOnlyReason": "Ìjíròrò yìí kò ní Cloud Agent, nítorí náà àsọyé àyẹ̀wò kò ṣiṣẹ́.",
-      "noAgentModelReason": "Ìjíròrò yìí kò ní agent àti model láti gba àyẹ̀wò."
+      "noAgentModelReason": "Ìjíròrò yìí kò ní agent àti model láti gba àyẹ̀wò.",
+      "commentVerifying": "Ń ṣàyẹ̀wò ọ̀rọ̀ ìtọ́ni yìí pẹ̀lú ìyàtọ̀ tuntun…",
+      "commentUnapplied": "Ọ̀rọ̀ ìtọ́ni yìí kò bá ìyàtọ̀ tuntun mu mọ́. Yọ ọ́ kúrò tàbí ṣe ìmúdójú rẹ̀ kí o tó ránṣẹ́.",
+      "commentUnverified": "A kò lè ṣàyẹ̀wò ọ̀rọ̀ ìtọ́ni yìí pẹ̀lú ìyàtọ̀ tuntun.",
+      "commentsNotApplied": "Yọ àwọn ọ̀rọ̀ ìtọ́ni tí kò bá ìyàtọ̀ tuntun mu mọ́ kúrò tàbí ṣe ìmúdójú wọn kí o tó ránṣẹ́.",
+      "commentsUnverified": "A kò lè ṣàyẹ̀wò gbogbo àwọn ọ̀rọ̀ ìtọ́ni pẹ̀lú ìyàtọ̀ tuntun. Gbìyànjú lẹ́ẹ̀kan sí i kí o tó ránṣẹ́."
     },
     "autoApprove": {
       "title": "Ìfọwọ́sí aládàáṣiṣẹ́",
@@ -3033,6 +3039,9 @@
       "sheetTitle": "Àwọn ìpè ohun èlò",
       "condensedLabel": "{{itemCount}} ohun; {{last}}",
       "condensedLabel_other": "{{itemCount}} ohun; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "A ti gé àbájáde náà kúrú."
     }
   },
   "bootstrap": {
@@ -3246,7 +3255,8 @@
     "couldNotConnectToPlay": "A ko le sopọ si Google Play. Ṣayẹwo asopọ rẹ ki o gbiyanju lẹẹkansi.",
     "productsUnavailablePlay": "Awọn ọja Google Play ko si",
     "purchaseDifferentAccountPlay": "Rírà Google Play yìí kò ní ìsopọ̀ sí àkọọ́lẹ̀ Kilo rẹ. Wọlé sí Google àkọọ́lẹ̀ tí a lò fún rírà náà, kí o sì gbìyànjú lẹ́ẹ̀kan sí i.",
-    "purchaseMissingPurchaseToken": "Rírà Google Play kò ní purchase token."
+    "purchaseMissingPurchaseToken": "Rírà Google Play kò ní purchase token.",
+    "shareReferral": "Pín ìtọ́ka"
   },
   "consent": {
     "kilo": "Kilo",
@@ -3474,7 +3484,7 @@
         "dataCollection": {
           "allowed": "A gbà á",
           "denied": "A kọ̀ ọ́",
-          "followSetting": "Ó tẹ̀le ìṣètò àfikún"
+          "followSetting": "Ètò àìyípadà Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -3684,7 +3694,8 @@
       "ownerAuthority": "Ẹni tó ni àjọ nìkan ni ó lè ṣàkóso àwọn ẹni tó ni àjọ.",
       "ownRoleChange": "O kò lè yí ipò tirẹ padà.",
       "inviteExpired": "Ìkésíni yìí ti parí.",
-      "inviteAccepted": "A ti gba ìkésíni yìí."
+      "inviteAccepted": "A ti gba ìkésíni yìí.",
+      "childTeamsSummary": "Àwọn ẹgbẹ́ ọmọ: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Ààtò àjọ lórí wẹ́ẹ̀bù",
@@ -3798,6 +3809,14 @@
       "processingNeedsReview": "Ìmúṣẹ nílò àyẹ̀wò",
       "retryHint": "Ó tún gbìyànjú láti gbé ipò Kilo Pass wọlé.",
       "paidSeat_one": "ààyè {{displayCount}} tí a san owó rẹ̀"
+    },
+    "memberChildOrgs": {
+      "description": "Yàn ọmọ ẹgbẹ́ òbí yìí sí àwọn ẹgbẹ́ ọmọ.",
+      "emptyDescription": "Àjọ yìí kò tíì ní àwọn ẹgbẹ́ ọmọ.",
+      "emptyTitle": "Kò sí ẹgbẹ́ ọmọ",
+      "permissionDenied": "Ẹni tó ni àjọ, alákòóso tàbí olùṣàkóso ìsanwó nìkan ló lè ṣàkóso àwọn ẹgbẹ́ ọmọ.",
+      "roleInChildTeam": "{{role}} nínú ẹgbẹ́ ọmọ",
+      "title": "Àwọn ẹgbẹ́ ọmọ"
     }
   },
   "authErrors": {
@@ -4883,7 +4902,74 @@
     "historyPartialNotice": "Ìlò ṣáájú {{date}} kò tíì wà, nítorí náà àwọn àpapọ̀ wọ̀nyí lè jẹ́ àìpé.",
     "historyNotBuiltNotice": "Ìtàn ìlò kò tíì wà.",
     "viewDetails": "Wo àlàyé ìlò",
-    "orgSelfEntryTitle": "Ìlò tìrẹ"
+    "orgSelfEntryTitle": "Ìlò tìrẹ",
+    "viewPicker": "Ìwò ìlò",
+    "compute": {
+      "title": "Àwọn ìsanwó ìṣirò",
+      "groupPicker": "Ṣe àkójọpọ̀ àwọn ìsanwó ìṣirò",
+      "byDay": "Nípasẹ̀ ọjọ́",
+      "bySession": "Nípasẹ̀ ìpàdé",
+      "payerPersonal": "Àkọọ́lẹ̀ ara ẹni",
+      "payerNotice": "Ti san nipasẹ: {{payer}}. Àwọn ìsanwó àwòṣe ni a ṣe àkọsílẹ̀ lọ́tọ̀ọ̀tọ̀. Àwọn ọjọ́ ń lo UTC.",
+      "emptyTitle": "Kò sí àwọn ìsanwó ìṣirò ní sáà yìí.",
+      "truncated": "Àwọn ìsanwó míì wà. Yan sáà ọjọ́ tó kúrú láti wo wọ́n.",
+      "sharedSession": "Ìṣirò tí a pín tàbí tí a kò yàn",
+      "unassignedMember": "A kò yàn",
+      "page": "Ojú-ìwé {{page}} · Títí dé 100 ìlà",
+      "previous": "Tẹ́lẹ̀",
+      "next": "Tókàn",
+      "selectOneOrg": "Yan àjọ kan láti ṣàyẹ̀wò àwọn ìsanwó ìṣirò rẹ̀."
+    },
+    "filters": {
+      "title": "Ṣe àṣẹ́ ìlò",
+      "open": "Fi àsẹ́ kún",
+      "dimensionPicker": "Ìpín àsẹ́",
+      "directionPicker": "Ọ̀nà àsẹ́",
+      "exclude": "Yọ kúrò",
+      "searchPlaceholder": "Wa àwọn iye",
+      "emptyTitle": "Kò sí iye tó bá mu",
+      "emptyDescription": "Gbìyànjú wíwá tàbí ìpín tó yàtọ̀.",
+      "activeFilters": "Àwọn àsẹ́ tó ń ṣiṣẹ́",
+      "removeFilter": "Yọ àsẹ́ {{filter}} kúrò",
+      "chipInclude": "Fi {{dimension}} kún: {{value}}",
+      "chipExclude": "Yọ {{dimension}} kúrò: {{value}}",
+      "dimensions": {
+        "feature": "Ẹ̀yà"
+      }
+    },
+    "breakdown": {
+      "title": "Ìpín kíkún",
+      "entrySubtitle": "Tábìlì ìlò tí a lè tò pẹ̀lú ìgbéjáde CSV",
+      "groupBy": "Ṣe àkójọpọ̀ nípasẹ̀",
+      "groupByNone": "Kò sí àkójọpọ̀",
+      "tableTitle": "Àwọn ìlà ìlò",
+      "exportSuccess": "A ti gbé CSV jáde",
+      "exportFailed": "A kò lè gbé CSV jáde. Gbìyànjú lẹ́ẹ̀kan sí i.",
+      "exportUnavailable": "Pínpín kò sí lórí ẹ̀rọ yìí.",
+      "exportA11y": "Gbé tábìlì ìlò jáde gẹ́gẹ́ bí CSV",
+      "sortBy": "Tò nípasẹ̀ {{column}}",
+      "sortAscending": "Tò nípasẹ̀ {{column}}, ní ìrọ̀sókè",
+      "sortDescending": "Tò nípasẹ̀ {{column}}, ní ìsọ̀kalẹ̀",
+      "columnDate": "Ọjọ́",
+      "columnHour": "Wákàtí",
+      "columnWeek": "Ọ̀sẹ̀",
+      "columnMonth": "Osù",
+      "csvCost": "Iye owó (USD)",
+      "rowSummary": "{{requests}} àwọn ìbéèrè · {{tokens}}",
+      "emptyTitle": "Kò sí dátà ìlò"
+    },
+    "scope": {
+      "title": "Ìwọ̀n",
+      "allUsage": "Gbogbo ìlò",
+      "myUsage": "Ìlò tìrẹ",
+      "allOrganizations": "Gbogbo àwọn àjọ",
+      "myUsageNotice": "Ìlò tìrẹ nínú {{organization}} ni ò ń rí.",
+      "thisOrganization": "àjọ yìí",
+      "viewOrgWide": "Wo ìlò jákèjádò àjọ"
+    },
+    "topProjects": "Àwọn iṣẹ́ àkànṣe tó ga jù",
+    "topUsers": "Àwọn olùlò tó ga jù",
+    "unattributed": "A kò fi mọ́"
   },
   "integrations": {
     "title": "Àwọn Ìsopọ̀",
@@ -4921,7 +5007,9 @@
       "largeSandbox": "Sandbox ńlá",
       "earlierActivity": "Ìṣe ìṣáájú",
       "now": "báyìí",
-      "loadFailed": "Kò ṣeé ṣe láti gbé iye owó Compute wọlé."
+      "loadFailed": "Kò ṣeé ṣe láti gbé iye owó Compute wọlé.",
+      "noCharge": "Kò sí ìsanwó",
+      "additionalUncharged": "Àfikún Compute ṣiṣẹ́ láìsí ìsanwó."
     },
     "preview": {
       "title": "Ṣí ìwòṣáájú",
@@ -5102,7 +5190,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Ẹ̀yà ilé-iṣẹ́",
-    "enterpriseOnly": "Àwọn olùpèsè àti àwọn àwòṣe wà pẹ̀lú ètò Enterprise.",
     "readOnly": "Àwọn ẹni tó ni àjọ àti àwọn alákòóso nìkan lè yí àwọn ètò wọ̀nyí padà.",
     "loadError": "Àwọn olùpèsè àti àwọn àwòṣe kò lè gbé wọlé",
     "tabModels": "Àwọn àwòṣe",
@@ -5136,7 +5223,15 @@
       "eu": "Ìṣọ̀kan Yúróòpù",
       "au": "Ọ́sítírélíà",
       "jp": "Jápán"
-    }
+    },
+    "autoRouting": "Ìtọ́sọ́nà aládàáṣe",
+    "autoRoutingDescription": "Yan bí Kilo ṣe ń yan àwọn àwòṣe fún Efficient àti Frontier, kí o sì ṣàkóso àwọn olùtọ́sọ́nà aṣa fún àjọ yìí.",
+    "autoRoutingReadOnly": "Àwọn ẹni tó ni àjọ, àwọn alákòóso, àti àwọn olùṣàkóso ìsanwó nìkan lè yí àwọn ètò ìtọ́sọ́nà aládàáṣe padà. O lè rí wọn níbí.",
+    "autoRoutingModeTitle": "Ipò ìtọ́sọ́nà pẹpẹ",
+    "autoRoutingModeDescription": "Yan Dára jùlọ ní ìtẹ́lọ́rùn fún dọ́là kan, Ìtẹ́lọ́rùn tó dára jùlọ, tàbí Tó kéré jùlọ ní owó, tàbí jogún ipò ọmọ ẹgbẹ́ kọ̀ọ̀kan.",
+    "customRoutersTitle": "Àwọn olùtọ́sọ́nà aṣa",
+    "customRoutersDescription": "Tọ́ àwọn ìbéèrè kọjá àkójọ àwọn àwòṣe tí o yan, pẹ̀lú ipò ìwọlé àti ìtẹ̀síwájú benchmark.",
+    "openAutoRouting": "Ṣí ìtọ́sọ́nà aládàáṣe"
   },
   "settingsSearch": {
     "placeholder": "Ṣàwárí àwọn ààyò",
@@ -5151,5 +5246,397 @@
       "notifications": "ìfitónilétí|ìkìlọ̀",
       "privacy": "ìtúpalẹ̀|ìtọpinpin|àṣírí"
     }
+  },
+  "codingPlans": {
+    "title": "Àwọn Ètò Kóòdù",
+    "profileSubtitle": "Wo àwọn ìforúkọsílẹ̀ Ètò Kóòdù rẹ",
+    "intro": "Àwọn ètò olùpèsè tí a fi Kilo Credits san.",
+    "emptyTitle": "Kò sí Ètò Kóòdù",
+    "emptyDescription": "Àwọn Ètò Kóòdù tí o bá forúkọsílẹ̀ sí yóò farahàn níbí.",
+    "sectionLive": "Àwọn ètò tó ń ṣiṣẹ́",
+    "sectionEnded": "Àwọn ètò tó parí",
+    "statusCanceled": "Ti fagilé",
+    "priceMonthly": "{{amount}} lóṣù",
+    "priceForDays": "{{amount}} ní gbogbo {{days}} ọjọ́",
+    "billingDateEndedAt": "Ó parí ní",
+    "billingDateGraceExpires": "Àkókò ìdásẹ́yìn máa parí",
+    "billingDateAccessEnds": "Ìwọlé máa parí",
+    "billingDateRenewsAt": "Yóò sọ̀tún ní",
+    "attentionPastDue": "A nílò ìgbàpadà ìsanwó kí {{date}} tó dé.",
+    "attentionPendingCancellation": "Ìwọlé yóò ṣì wà lọ́nà títí dé {{date}}.",
+    "staleRefresh": "A kò lè mú àwọn Ètò Kóòdù rẹ tuntun."
+  },
+  "ssh": {
+    "title": "SSH",
+    "subtitle": "Sopọ̀ mọ́ àwọn sáfà tirẹ.",
+    "storage": {
+      "lockedTitle": "Ṣí kí o lè lo SSH",
+      "lockedMessage": "Ṣí ẹ̀rọ rẹ, lẹ́yìn náà tún gbìyànjú.",
+      "unavailableTitle": "Ibi ìpamọ́ kò wà",
+      "unavailableMessage": "A kò lè ṣí ibi ìpamọ́ orí ẹ̀rọ ti áàpù. Tún Kilo bẹ̀rẹ̀, lẹ́yìn náà tún gbìyànjú."
+    },
+    "field": {
+      "value": "{{label}}: {{value}}"
+    },
+    "hosts": {
+      "menuTitle": "Àwọn àṣàyàn SSH",
+      "emptyTitle": "Kò tíì sí sáfà kankan",
+      "emptyDescription": "Àwọn olùgbàlejò tí a ti fipamọ́ máa ń ṣí tẹmínà kan lórí sáfà rẹ.",
+      "addHost": "Fi sáfà kún",
+      "importConfig": "Gbe wọlé láti inú SSH config",
+      "rowActions": "{{label}}, {{target}}. Tẹ̀ ẹ́ láti ṣí olóòtú; tẹ̀ mọ́lẹ̀ pẹ́ fún àtúnṣe àti pípaarẹ́.",
+      "viaJump": "nípasẹ̀ {{label}}",
+      "deleteMessage": "A máa yọ ètò rẹ̀ àti àwọn ìtọ́ka port kúrò pẹ̀lú rẹ̀. A kò lè yí èyí padà.",
+      "deleteFailed": "A kò lè parẹ́ sáfà náà."
+    },
+    "editor": {
+      "newTitle": "Sáfà tuntun",
+      "editTitle": "Àtúnṣe sáfà",
+      "label": "Àmì",
+      "labelPlaceholder": "Sáfà ilé",
+      "hostname": "Orúkọ sáfà",
+      "hostnamePlaceholder": "server.example.com",
+      "port": "Port",
+      "username": "Orúkọ olùmúlò",
+      "password": "Ọ̀rọ̀ ìpamọ́",
+      "key": "Kọ́kọ́rọ́ SSH",
+      "interactive": "Ìbáṣepọ̀",
+      "passwordPlaceholder": "A máa tẹ̀ ẹ́ nígbà ìsopọ̀, àyàfi tí a bá fipamọ́",
+      "savePassword": "Fipamọ́ ọ̀rọ̀ ìpamọ́",
+      "savePasswordHint": "A máa pa á mọ́ ní ibi ìpamọ́ tí a fi àṣírí bo lórí ẹ̀rọ yìí.",
+      "chooseKey": "Yan kọ́kọ́rọ́ kan",
+      "privateKey": "Kọ́kọ́rọ́ àdáni",
+      "noKeys": "Kò tíì sí kọ́kọ́rọ́ kankan",
+      "jumpHost": "Sáfà ìfò",
+      "directConnection": "Ìsopọ̀ tààrà",
+      "tmuxAttach": "So tmux mọ́",
+      "tmuxSession": "Orúkọ ìpàdé tmux",
+      "saved": "A ti fipamọ́ sáfà.",
+      "saveFailed": "A kò lè fipamọ́ sáfà náà.",
+      "fieldRequired": "Pápá yìí pọn dandan"
+    },
+    "errors": {
+      "outputLimit": "Àṣẹ náà ṣe àgbéjáde àbájáde tó pọ̀ ju ohun tí ìṣàfilọ́lẹ̀ náà lè gbà lọ. Darí àbájáde náà sínú fáìlì kan tàbí dín ìwọ̀n àṣẹ náà kù",
+      "bindTaken": "A ti ń gbé àdírẹ́sì ìgbọ́ yẹn lọ síwájú nípasẹ̀ ìtẹ̀síwájú mìíràn lórí ẹ̀rọ yìí.",
+      "invalidPort": "Lo port láti 1 sí 65535",
+      "invalidCharacters": "Pápá yìí ní àwọn lẹ́tà tí a kò lè lò.",
+      "jumpCycle": "Sáfà yẹn ti ń fò nípasẹ̀ ẹyí."
+    },
+    "import": {
+      "title": "Gbe SSH config wọlé",
+      "description": "Lẹ̀ SSH config rẹ, tàbí yan fáìlì náà.",
+      "sourceLabel": "SSH config",
+      "chooseFile": "Yan fáìlì",
+      "preview": "Àyẹ̀wò",
+      "apply": "Gbe àwọn sáfà wọlé",
+      "imported": "A ti gbe àwọn sáfà wọlé.",
+      "importFailed": "Kò sí nǹkan tí a gbe wọlé.",
+      "nothingDescription": "Config yìí kò ṣàpèjúwe sáfà kankan tí áàpù yìí lè gbe wọlé.",
+      "notImported": "A kò gbe wọlé",
+      "needsKey": "Nílò kọ́kọ́rọ́",
+      "warnNeedsKey": "A kò lè gbe fáìlì kọ́kọ́rọ́ rẹ̀ wọlé. Yan kọ́kọ́rọ́ kan nínú àtúnṣe sáfà.",
+      "warnJumpMissing": "{{target}} kò sí nínú ìgbéwọlé, nítorí náà sáfà yìí máa ń sopọ̀ tààrà.",
+      "warnJumpMultiHop": "Sáfà ìfò àkọ́kọ́ nìkan ni a gbé wọlé.",
+      "warnJumpCycle": "{{target}} tún ń fò padà nípasẹ̀ sáfà yìí, nítorí náà a yọ ìfò rẹ̀ kúrò.",
+      "warnForward": "A kò lè kà ìlà ìtọ́ka kan nínú sáfà yìí.",
+      "skippedNoUsername": "{{alias}} kò ní ìlà User.",
+      "skippedInvalidPort": "{{alias}} ní port tí kì í ṣe nọ́mbà láti 1 sí 65535.",
+      "unreadableFile": "A kò lè kà fáìlì yẹn."
+    },
+    "knownHosts": {
+      "title": "Àwọn sáfà tí a mọ̀",
+      "emptyTitle": "Kò tíì sí sáfà tí a gbẹ́kẹ̀lé",
+      "emptyDescription": "A máa gbẹ́kẹ̀lé kọ́kọ́rọ́ sáfà nígbà àkọ́kọ́ tí o bá sopọ̀ mọ́ ẹ.",
+      "deleteTitle": "Gbàgbé {{pattern}}?",
+      "deleteMessage": "Ìsopọ̀ tó kàn yóò tún béèrè kí o gbẹ́kẹ̀lé kọ́kọ́rọ́ rẹ̀.",
+      "deleteFailed": "A kò lè yọ kọ́kọ́rọ́ sáfà kúrò.",
+      "deleteLabel": "Gbàgbé {{pattern}}",
+      "firstTrustedOn": "Tí a gbẹ́kẹ̀lé láti {{date}}"
+    },
+    "session": {
+      "keyPrompt": "Ṣí i kí o lè lo kọ́kọ́rọ́ SSH rẹ",
+      "connectingStage": "Ń sopọ̀ mọ́ {{target}}…",
+      "reconnectingStage": "Ń tún sopọ̀ mọ́ {{target}}, ìgbìyànjú {{attempt}}…",
+      "reconnectingTitle": "Ń tún sopọ̀, ìgbìyànjú {{attempt}}",
+      "retryNow": "Tún gbìyànjú báyìí",
+      "backToHosts": "Padà sí àwọn sáfà",
+      "closedTitle": "Ìpàdé ti parí",
+      "closedDescription": "Ṣẹ́ẹ̀lì yìí kò ṣí mọ́. Bẹ̀rẹ̀ èyí tuntun láti orí àkọsílẹ̀ àwọn sáfà.",
+      "disconnect": "Ge ìsopọ̀",
+      "switcherTitle": "Àwọn ìgbà iṣẹ́",
+      "switchTo": "{{label}}, {{state}}",
+      "paste": "Lẹ̀",
+      "hideKeyboard": "Fi kẹ́bọ́ọ̀dù pamọ́",
+      "pasteTitle": "Ṣé kí a lẹ̀ ọ̀pọ̀ ìlà?",
+      "pasteMultiLine": "Ọ̀rọ̀ yìí gba ọ̀pọ̀ ìlà, a sì fi ránṣẹ́ gẹ́gẹ́ bí àṣẹ kan.",
+      "hostKeyTitle": "Kọ́kọ́rọ́ sáfà tí a kò mọ̀",
+      "hostKeyBody": "Ìsopọ̀ àkọ́kọ́ mọ́ {{pattern}}. Fi àmì ìka yìí wé èyí tí sáfà rẹ ròyìn kí o tó gbẹ́kẹ̀lé e.",
+      "hostKeyChangedTitle": "Kọ́kọ́rọ́ sáfà ti yí padà",
+      "hostKeyChangedBody": "{{pattern}} fi kọ́kọ́rọ́ {{algorithm}} tó yàtọ̀ sí èyí tí ẹ̀rọ yìí gbẹ́kẹ̀lé hàn. Ó ṣeé ṣe kí a ti tún sáfà náà kọ́, tàbí kí nǹkan kan máa dí ìsopọ̀ náà lọ́nà.",
+      "hostKeyTrusted": "Tí a gbẹ́kẹ̀lé",
+      "hostKeyOffered": "Tí a fi hàn báyìí",
+      "openKnownHosts": "Ṣí àwọn sáfà tí a mọ̀",
+      "passwordBody": "{{label}} kò ní ọ̀rọ̀ ìpamọ́ tí a fipamọ́ fún sáfà yìí.",
+      "passphraseTitle": "Ọ̀rọ̀ ìpamọ́ kọ́kọ́rọ́",
+      "passphrase": "Ọ̀rọ̀ ìpamọ́ kọ́kọ́rọ́",
+      "passphraseBody": "Ṣí {{label}} pẹ̀lú ọ̀rọ̀ ìpamọ́ kọ́kọ́rọ́ rẹ̀.",
+      "unlock": "Ṣí",
+      "promptsSubmit": "Fi ránṣẹ́",
+      "promptLabel": "Ìdáhùn {{index}}",
+      "promptTitle": "Wọlé sí sáfà",
+      "state": {
+        "connecting": "Ń sopọ̀",
+        "hostKey": "Ń yẹ kọ́kọ́rọ́ sáfà wò",
+        "reconnecting": "Ń tún sopọ̀",
+        "prompt": "Ń dúró fún ìdáhùn rẹ"
+      },
+      "reason": {
+        "network": "A kò lè dé ọ̀dọ̀ sáfà náà.",
+        "timeout": "Sáfà náà kò dáhùn ní àkókò.",
+        "channelClosed": "Sáfà náà ti pa ìpàdé náà.",
+        "disconnected": "Ìsopọ̀ náà ti já.",
+        "authFailed": "Sáfà náà kọ ìwọlé.",
+        "authCancelled": "A fagilé ìwọlé.",
+        "hostKeyRejected": "A kò gbẹ́kẹ̀lé kọ́kọ́rọ́ sáfà náà.",
+        "unsupportedAlgorithm": "Sáfà náà àti ẹ̀rọ yìí kò ní ìlànà ìṣirò tí àwọn méjèèjì ń lò.",
+        "keyParse": "A kò lè kà kọ́kọ́rọ́ àdáni yẹn.",
+        "wrongPassphrase": "Ọ̀rọ̀ ìpamọ́ kọ́kọ́rọ́ yẹn kò ṣí kọ́kọ́rọ́ náà.",
+        "protocol": "Ìsopọ̀ náà kùnà kí ṣẹ́ẹ̀lì tó ṣí.",
+        "keyGeneration": "A kò lè dá kọ́kọ́rọ́ náà.",
+        "notFound": "Sáfà náà kò ní nǹkan kan ní ọ̀nà yẹn.",
+        "cancelled": "A fagilé ìsopọ̀ náà.",
+        "forwarding": "Ìfiránṣẹ́ ibudo kan kùnà, ìsopọ̀ náà sì tì.",
+        "localIo": "Ẹ̀rọ yìí kò lè kà tàbí kọ ìsopọ̀ náà.",
+        "keyMissing": "A kò tún fipamọ́ kọ́kọ́rọ́ tí sáfà yìí ń lò mọ́.",
+        "hostMissing": "A ti parẹ́ sáfà yìí.",
+        "unavailable": "Ẹ̀dà áàpù yìí kò ní àtìlẹ́yìn SSH.",
+        "closed": "Ṣẹ́ẹ̀lì náà ti jáde."
+      },
+      "trustOnce": "Gbẹ́kẹ̀lé lẹ́ẹ̀kan",
+      "trustAndSave": "Gbẹ́kẹ̀lé àti fipamọ́",
+      "menuTitle": "Àwọn ìgbésẹ̀ fún ìgbà iṣẹ́",
+      "notifyWhenIdle": "Sọ fún ọ nígbà tí àbájáde bá dúró",
+      "notifyWhenIdleHint": "Ń rán ìfitónilétí bí àṣẹ bá parí nígbà tí áàpù wà ní ẹ̀yìn.",
+      "commandFinished": "Àṣẹ ti parí"
+    },
+    "keys": {
+      "generate": "Dá kọ́kọ́rọ́ tuntun",
+      "name": "Orúkọ kọ́kọ́rọ́",
+      "import": "Gbe kọ́kọ́rọ́ wọlé",
+      "generateTitle": "Dá kọ́kọ́rọ́ kan",
+      "generateDescription": "A máa dá kọ́kọ́rọ́ náà lórí ẹ̀rọ yìí, kò sì ní jáde kúrò níbẹ̀. Fi kọ́kọ́rọ́ gbogbo ènìyàn kún àwọn kọ́kọ́rọ́ tí a fọwọ́ sí lórí sáfà náà.",
+      "importTitle": "Gbe kọ́kọ́rọ́ kan wọlé",
+      "importDescription": "Lẹ̀ kọ́kọ́rọ́ àdáni OpenSSH tàbí PEM, tàbí yan fáìlì rẹ̀.",
+      "fingerprint": "Àmì ìka",
+      "publicKey": "Kọ́kọ́rọ́ gbogbo ènìyàn",
+      "share": "Pín kọ́kọ́rọ́",
+      "copied": "A ti ṣe àdàkọ́ kọ́kọ́rọ́ gbogbo ènìyàn.",
+      "unreadable": "A kò lè kà kọ́kọ́rọ́ yẹn.",
+      "unsupported": "A kò ṣe àtìlẹ́yìn fún ìlànà ìṣirò kọ́kọ́rọ́ yìí.",
+      "createdTitle": "A ti dá kọ́kọ́rọ́",
+      "createdDescription": "Fi kọ́kọ́rọ́ gbogbo ènìyàn yìí kún authorized_keys lórí sáfà náà, lẹ́yìn náà lo kọ́kọ́rọ́ yìí láti sopọ̀ mọ́ sáfà náà.",
+      "copyPublicKey": "Ṣe àdàkọ́ kọ́kọ́rọ́"
+    },
+    "backup": {
+      "exportTitle": "Gbé ẹ̀dà ìpamọ́ tí a fi ààbò pamọ́ jáde",
+      "importTitle": "Gbe ẹ̀dà ìpamọ́ tí a fi ààbò pamọ́ wọlé",
+      "exportDescription": "A fi ààbò pamọ́ gbogbo nǹkan tí ó wà nísàlẹ̀ pẹ̀lú ọ̀rọ̀ ìpamọ́ kọ́kọ́rọ́ rẹ. Pa á mọ́ lọ́tọ̀ọ̀tọ̀; a kò lè gbà á padà.",
+      "importDescription": "Ṣí ẹ̀dà ìpamọ́ SSH Kilo kan láti ṣàyẹ̀wò àwọn àkóónú rẹ̀ kí o tó gbé e wọlé.",
+      "noFile": "Kò sí fáìlì ẹ̀dà ìpamọ́ tí a yàn",
+      "confirmPassphrase": "Fìdí ọ̀rọ̀ ìpamọ́ kọ́kọ́rọ́ múlẹ̀",
+      "strengthShort": "Lo ó kéré tó 8 lẹ́tà.",
+      "strengthGood": "Gígùn tó dára · 12 àmì tàbí jù bẹ́ẹ̀ lọ ló túbọ̀ ní ààbò",
+      "strengthLong": "Ọ̀rọ̀ ìpamọ́ kọ́kọ́rọ́ gígùn · pa á mọ́ sí ibìkan tí ó ní ààbò",
+      "mismatch": "Àwọn ọ̀rọ̀ ìpamọ́ kọ́kọ́rọ́ kò bára wọn mu.",
+      "share": "Fi ààbò pamọ́ kí o sì pín",
+      "unlock": "Ṣí ẹ̀dà ìpamọ́",
+      "apply": "Gbe ẹ̀dà ìpamọ́ wọlé",
+      "mergeStrategy": "Fò àwọn àdàkọ́ kọjá",
+      "mergeDescription": "Pa àwọn sáfà mọ́ nípasẹ̀ orúkọ, orúkọ sáfà, ibudo àti olùṣàmúlò tí ó bá jẹ́ kan náà, àwọn kọ́kọ́rọ́ nípasẹ̀ àmì ìka tí ó bá jẹ́ kan náà, àti àwọn sáfà tí a mọ̀ nípasẹ̀ àpẹẹrẹ àti àlùpíìnì kọ́kọ́rọ́ tí ó bá jẹ́ kan náà. Àwọn àṣẹ kúkúrú àti àwọn ìsopọ̀ ìtẹ̀síwájú tí ó bá mu ni a tún pa mọ́.",
+      "conflicts": "Tí a pa mọ́ sórí ẹ̀rọ yìí",
+      "outcomeTitle": "Àbájáde ìgbéwọlé",
+      "toSkip": "Láti fò kọjá",
+      "counts": {
+        "hosts": "Àwọn sáfà SSH",
+        "keys": "Àwọn kọ́kọ́rọ́ àdáni",
+        "snippets": "Àwọn àṣẹ kúkúrú"
+      },
+      "wrongPassphrase": "Ọ̀rọ̀ ìpamọ́ kọ́kọ́rọ́ yẹn kò ṣí ẹ̀dà ìpamọ́. Gbìyànjú lẹ́ẹ̀kan sí i.",
+      "invalidExport": "Fáìlì yìí kì í ṣe ẹ̀dà ìpamọ́ SSH Kilo. Yan fáìlì mìíràn.",
+      "fileError": "A kò lè kà fáìlì ẹ̀dà ìpamọ́.",
+      "storageError": "A kò lè fipamọ́ ẹ̀dà ìpamọ́. Kò sí nǹkan tí a gbe wọlé.",
+      "unavailable": "Ìṣiṣẹ́ ẹ̀dà ìpamọ́ tí a fi ààbò pamọ́ kùnà. Gbìyànjú lẹ́ẹ̀kan sí i.",
+      "empty": "Kò sí nǹkan láti ṣe ẹ̀dà ìpamọ́",
+      "previewTitle": "Àwọn àkóónú ẹ̀dà ìpamọ́",
+      "imported": "A ti gbe ẹ̀dà ìpamọ́ SSH wọlé.",
+      "nothingNew": "Gbogbo nǹkan nínú ẹ̀dà ìpamọ́ yìí ti wà lórí ẹ̀rọ yìí tẹ́lẹ̀."
+    },
+    "keyBar": {
+      "title": "Báà kọ́kọ́rọ́",
+      "subtitle": "Fa kọ́kọ́rọ́ kan láti gbé e, tàbí pa á láti fi í pamọ́.",
+      "editHint": "Tẹ̀ fún ìgbà pípẹ́ láti yan àwọn kọ́kọ́rọ́ àti láti tún tò wọ́n.",
+      "restoreDefault": "Padà sí àkọ́kọ́",
+      "moveUp": "Gbé {{label}} sókè",
+      "moveDown": "Gbé {{label}} sílẹ̀",
+      "show": "Fi {{label}} hàn",
+      "keepOne": "Ó kéré tán kọ́kọ́rọ́ kan yóò wà lórí báà.",
+      "loadFailed": "A kò lè gbé báà kọ́kọ́rọ́ wọlé."
+    },
+    "sandbox": {
+      "title": "Tẹmínà",
+      "subtitle": "Àpótí ìyàsọ́tọ̀ ojú-ọ̀run",
+      "connectingTitle": "Ń ṣí tẹmínà kan",
+      "connectingMessage": "Ń sopọ̀ mọ́ shell ti àpótí ìyàsọ́tọ̀.",
+      "reconnectingMessage": "Àsopọ̀ tẹmínà ti já. Àpótí ìyàsọ́tọ̀ ṣì ń ṣiṣẹ́.",
+      "stoppedTitle": "Àpótí ìyàsọ́tọ̀ ti dúró",
+      "stoppedMessage": "Rán ìránṣẹ́ nínú ìpàdé láti jí i, lẹ́yìn náà tún gbìyànjú.",
+      "exitedMessage": "Shell ti parí. Tẹmínà tuntun yóò ṣí shell tuntun.",
+      "newTerminal": "Tẹmínà tuntun",
+      "disconnectedTitle": "Tẹmínà ti yà kúrò",
+      "disconnectedMessage": "Ìpàdé ti pa tẹmínà dé. Tún ṣí i láti inú ìpàdé.",
+      "unavailableTitle": "Tẹmínà kò wà",
+      "unavailableMessage": "Àpótí ìyàsọ́tọ̀ kò lè ṣí tẹmínà kan. Tún gbìyànjú láti inú ìpàdé.",
+      "forbiddenMessage": "Ìpàdé yìí kò fàyè gba tẹmínà ìbáraẹnisọ̀rọ̀.",
+      "notFoundMessage": "Ìpàdé yìí kò ní àpótí ìyàsọ́tọ̀ tí àkọsílẹ̀ yìí lè ṣí."
+    },
+    "sandboxes": {
+      "title": "Àwọn àpótí ìyàsọ́tọ̀ Kilo",
+      "unnamed": "Àpótí ìyàsọ́tọ̀ àìlórúkọ",
+      "open": "{{title}}, ṣí tẹmínà kan nínú àpótí ìyàsọ́tọ̀ rẹ̀"
+    },
+    "snippets": {
+      "title": "Àwọn àṣẹ kúkúrú",
+      "subtitle": "Àwọn àṣẹ tí ó wà ní tẹ̀ẹ́ kan nínú tẹmínà.",
+      "manage": "Ṣàkóso àwọn àṣẹ kúkúrú",
+      "emptyTitle": "Kò tíì sí àṣẹ kúkúrú kankan",
+      "emptyDescription": "Fi àṣẹ pamọ́ lẹ́ẹ̀kan, lẹ́yìn náà rán an láti inú tẹmínà èyíkéyìí.",
+      "add": "Fi àṣẹ kúkúrú kún",
+      "newTitle": "Àṣẹ kúkúrú tuntun",
+      "edit": "Ṣàtúnṣe àṣẹ kúkúrú",
+      "name": "Orúkọ àṣẹ kúkúrú",
+      "namePlaceholder": "Gbé áàpù wẹ́ẹ̀bù jáde",
+      "command": "Àṣẹ shell",
+      "commandPlaceholder": "fun apẹẹrẹ docker compose up -d",
+      "host": "Wà lórí",
+      "everyHost": "Gbogbo olùgbàlejò",
+      "appendNewline": "Mú un ṣiṣẹ́ lẹ́sẹ̀kẹsẹ̀",
+      "appendNewlineHint": "Á máa fi ìlà tuntun ránṣẹ́ lẹ́yìn àṣẹ náà, kí ó lè ṣiṣẹ́ dípò kí ó dúró ní àmì ìpè.",
+      "send": "{{label}}, rán àṣẹ kúkúrú yìí",
+      "rowActions": "{{label}}, ṣàtúnṣe àṣẹ kúkúrú",
+      "moveUp": "Gbé sókè",
+      "moveDown": "Gbé sísàlẹ̀",
+      "deleteMessage": "A máa yọ àṣẹ tí a fipamọ́ kúrò láti inú gbogbo tẹmínà tí ó ti ní í."
+    },
+    "files": {
+      "title": "Àwọn fáìlì orí sáfà",
+      "openAction": "Ṣàwárí àwọn fáìlì",
+      "openFolder": "Ṣí folda",
+      "kindFolder": "Folda",
+      "openFolderHint": "Ń ṣí folda yìí.",
+      "openFileHint": "Ń ṣí àyẹ̀wò kan, tàbí àwọn iṣẹ́ rẹ̀.",
+      "currentFolder": "{{name}}, folda ìsinsìnyí",
+      "goUp": "Lọ sókè folda kan",
+      "emptyTitle": "Folda yìí kò ní nǹkan",
+      "emptyDescription": "Àwọn fáìlì tí a gbé sókè yóò wá síbí.",
+      "errorTitle": "Folda yìí kò gbé wọlé",
+      "waitingTitle": "Ń sopọ̀ fún àwọn fáìlì",
+      "waitingDescription": "Àwọn fáìlì yóò ṣí ní kété tí ìpàdé bá sopọ̀.",
+      "newFolder": "Folda tuntun",
+      "upload": "Gbé sókè",
+      "fromFiles": "Yan àwọn fáìlì",
+      "fromPhotos": "Yan àwọn fọ́tò",
+      "invalidFileName": "Orukọ fáìlì kò tọ́.",
+      "pickFailed": "A kò lè ṣí olùyan náà.",
+      "share": "Pín fáìlì",
+      "shareFailed": "A kò lè pín fáìlì náà.",
+      "preview": "Àyẹ̀wò fáìlì",
+      "previewLoading": "Ń gbé àyẹ̀wò wọlé…",
+      "renameTitle": "Yí orúkọ {{name}} padà",
+      "renameFailed": "A kò lè yí orúkọ nǹkan yẹn padà.",
+      "create": "Dá",
+      "newNameLabel": "Orúkọ tuntun",
+      "nameHasSlash": "Orúkọ kò lè ní àmì slash.",
+      "createFolderFailed": "A kò lè dá folda náà.",
+      "deleteTitle": "Parẹ́ {{name}}?",
+      "deleteFolderMessage": "A yọ folda náà àti gbogbo nǹkan inú rẹ̀ kúrò lórí sáfà.",
+      "deleteFileMessage": "A yọ fáìlì náà kúrò lórí sáfà.",
+      "deleteFailed": "A kò lè parẹ́ nǹkan yẹn.",
+      "transfers": {
+        "title": "Àwọn ìgbé",
+        "clear": "Nu àwọn tí ó parí",
+        "cancel": "Fagilé {{name}}",
+        "retry": "Tún gbìyànjú {{name}}",
+        "share": "Pín {{name}}",
+        "done": "A ti fipamọ́ ({{size}})",
+        "active": "{{percent}}% · {{transferred}} nínú {{total}}",
+        "activeUnknown": "A ti gbé {{size}}"
+      },
+      "errors": {
+        "network": "Ìsopọ̀ sí sáfà náà ti já.",
+        "permission": "Sáfà náà kò gbà èyí láàyè.",
+        "notFound": "Fáìlì yẹn kò sí lórí sáfà mọ́.",
+        "local": "A kò lè kà tàbí kọ fáìlì náà lórí ẹ̀rọ yìí.",
+        "cancelled": "A fagilé ìgbé náà.",
+        "other": "Ìgbé náà dúró kí ó tó parí."
+      }
+    },
+    "forwards": {
+      "title": "Àwọn ìtẹ̀síwájú port",
+      "add": "Fi ìtẹ̀síwájú kún",
+      "addTitle": "Ìtẹ̀síwájú tuntun",
+      "editTitle": "Àtúnṣe ìtẹ̀síwájú",
+      "editAction": "{{name}}, àtúnṣe ìtẹ̀síwájú",
+      "direction": "Ìtọ́sọ́nà",
+      "local": "Ìtẹ̀síwájú àdúgbò",
+      "remote": "Ìtẹ̀síwájú jínjìn",
+      "localHint": "Ń gbọ́ lórí ẹ̀rọ yìí, ó sì dé nẹ́tíwọ́kì sáfà náà.",
+      "remoteHint": "Ń gbọ́ lórí sáfà, ó sì gbé dé ẹ̀rọ yìí.",
+      "localLine": "Agbegbe",
+      "remoteLine": "Latọna jijin",
+      "bindHost": "Àdírẹ́sì ìgbọ́",
+      "bindPort": "Port ìgbọ́",
+      "destinationHost": "Sáfà àfojúsùn",
+      "destinationPort": "Port àfojúsùn",
+      "labelPlaceholder": "Áàpù wẹ́ẹ̀bù",
+      "autoStart": "Bẹ̀rẹ̀ nígbà tí ìpàdé bá sopọ̀",
+      "autoStartShort": "Bẹ̀rẹ̀ aládàáṣe",
+      "hostRequired": "Kọ àdírẹ́sì kan.",
+      "deleteTitle": "Yọ {{name}} kúrò?",
+      "deleteMessage": "A yọ ìtẹ̀síwájú náà kúrò lórí sáfà yìí.",
+      "emptyTitle": "Kò tíì sí ìtẹ̀síwájú kankan",
+      "emptyDescription": "Ìtẹ̀síwájú máa ń dé port kan lórí sáfà láti ẹ̀rọ yìí.",
+      "saveHostFirst": "Fipamọ́ sáfà kí o lè fi àwọn ìtẹ̀síwájú kún.",
+      "loadFailed": "A kò lè gbé àwọn ìtẹ̀síwájú wọlé.",
+      "listening": "Ń gbọ́ lórí port {{port}}",
+      "startAction": "Bẹ̀rẹ̀ {{name}}",
+      "stopAction": "Dá {{name}} dúró",
+      "stopped": "Kò ń ṣiṣẹ́",
+      "openHint": "Ń ṣí ìtẹ̀síwájú yìí nínú aṣàwákiri.",
+      "manage": "Ṣàkóso àwọn ìtẹ̀síwájú",
+      "errors": {
+        "portUnavailable": "Sáfà náà kò gbà port yẹn láàyè.",
+        "other": "Ìtẹ̀síwájú náà dúró."
+      }
+    },
+    "notification": {
+      "body": "Àwọn ìpàdé tí ó ṣí: {{sessions}}",
+      "disconnectAll": "Ge gbogbo ìsopọ̀",
+      "sessions": "Àwọn ìpàdé SSH"
+    }
+  },
+  "support": {
+    "title": "Ìtìlẹ́yìn",
+    "helpDescription": "Ṣé o nílò ìrànlọ́wọ́, ṣé o ní ìbéèrè fún ẹ̀yà tuntun, tàbí ṣé o fẹ́ bá wa sọ̀rọ̀? Rán ímeèlì sí wa, a ó sì padà sí ọ.",
+    "email": "Rán ímeèlì sí ìtìlẹ́yìn",
+    "emailAddress": "Bá wa sọ̀rọ̀ ní {{email}}",
+    "installTitle": "Fi Kilo sórí ẹ̀rọ",
+    "desktop": "Gbà Kilo Desktop sílẹ̀",
+    "desktopSubtitle": "Ọ̀fẹ́ láti gbà sílẹ̀ fún macOS, Windows, àti Linux.",
+    "vscode": "Àfikún VS Code",
+    "vscodeSubtitle": "Fi àfikún Kilo Code sórí ẹ̀rọ láti ọjà.",
+    "jetbrains": "Àwọn IDE JetBrains",
+    "jetbrainsSubtitle": "Fi àfikún Kilo Code sórí ẹ̀rọ fún àwọn IDE JetBrains.",
+    "cliSubtitle": "Fi Kilo CLI sórí ẹ̀rọ.",
+    "allOptions": "Wo gbogbo àwọn àṣàyàn fifi sórí ẹ̀rọ"
   }
 }

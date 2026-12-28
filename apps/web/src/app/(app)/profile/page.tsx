@@ -4,10 +4,9 @@ import { Wrench } from 'lucide-react';
 import { Separator } from '@/components/ui/separator';
 import ProfileCreditsCounter from '@/components/profile/ProfileCreditsCounter';
 import ProfileExpiringCredits from '@/components/profile/ProfileExpiringCredits';
-import { getCustomerInfo } from '@kilocode/web-shared/lib/customerInfo';
+import { summarizeUserPayments } from '@kilocode/web-shared/lib/creditTransactions';
 import { DevNukeAccountButton } from '@/components/dev/DevNukeAccountButton';
-import { DevConsumeCreditsButton } from '@/components/dev/DevConsumeCreditsButton';
-import { DevAddCreditsButton } from '@/components/dev/DevAddCreditsButton';
+import { DevCreditsButton } from '@/components/dev/DevCreditsButton';
 import {
   getUserFromSessionForCredentialIssuance,
   userOrRedirect,
@@ -18,19 +17,18 @@ import { isManagedAvatarUrl } from '@/lib/user/avatar';
 import { getExtensionUrl } from '@/components/auth/getExtensionUrl';
 import { cookies, headers } from 'next/headers';
 import CreditPurchaseOptions from '@/components/payment/CreditPurchaseOptions';
-import { MessageErrorBoundary } from '@/components/cloud-agent/MessageErrorBoundary';
+import { MessageErrorBoundary } from '@/components/cloud-agent-next/MessageErrorBoundary';
 
 import { AlertTriangle, Coins } from 'lucide-react';
 import { SurveyCredits } from '@/components/SurveyCredits';
 import { RedeemPromoCode } from '@/components/profile/RedeemPromoCode';
 import { AutoTopUpToggle } from '@/components/payment/AutoTopUpToggle';
 import { SupportCard } from '@/components/support/SupportCard';
-import { getUserOrganizationsWithSeats } from '@kilocode/web-shared/lib/organizations/organizations';
+import { getRequestUserOrganizationsWithSeats } from '@/lib/organizations/server-component-organizations';
 import { PageLayout } from '@/components/PageLayout';
 import { ProfileOrganizationsSection } from '@/components/profile/ProfileOrganizationsSection';
 import { ProfileKiloPassSection } from '@/components/profile/ProfileKiloPassSection';
 import { CreateKilocodeOrgButton } from '@/components/dev/CreateKilocodeOrgButton';
-import { isFeatureFlagEnabled } from '@kilocode/web-shared/lib/posthog-feature-flags';
 import { UserProfileCard } from '@/components/profile/UserProfileCard';
 import { getContributorChampionProfileBadgeForUser } from '@/lib/contributor-champions/service';
 import { CustomRoutersCard } from '@/components/auto-routing/CustomRoutersCard';
@@ -44,8 +42,47 @@ import {
   getSandboxCredentialAccess,
 } from '@kilocode/web-shared/lib/uts-bff/credential-management';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
+import * as Sentry from '@sentry/nextjs';
+import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
+import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
+import { TRPCError } from '@trpc/server';
+import { rootRouter } from '@/routers/root-router';
+import { prefetchSignedInDevices } from '@/lib/auth/signed-in-devices-prefetch';
+import { prefetchAccountPats } from '@/lib/auth/account-pats-prefetch';
+import { withUsageReadScope } from '@/lib/usage-analytics/read-scope';
 
 export const metadata = { itunes: smartAppBannerItunes('/profile') };
+
+const KILO_PASS_PREFETCH_TIMEOUT_MS = 1500;
+// Cap the optional usage recommendation below the prefetch timeout so a slow
+// usage rollup cannot delay state hydration past the deadline.
+const KILO_PASS_USAGE_PREFETCH_DEADLINE_MS = 1000;
+
+function reportKiloPassPrefetchError(error: unknown) {
+  if (
+    error instanceof TRPCError &&
+    (error.code === 'UNAUTHORIZED' ||
+      error.code === 'FORBIDDEN' ||
+      error.code === 'SERVICE_UNAVAILABLE')
+  ) {
+    return;
+  }
+  Sentry.captureException(error);
+}
+
+async function prefetchKiloPass(
+  queryClient: QueryClient,
+  user: Awaited<ReturnType<typeof userOrRedirect>>
+): Promise<void> {
+  try {
+    const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx: { user }, queryClient });
+    await queryClient.fetchQuery(
+      trpc.kiloPass.getState.queryOptions({ includeAverageMonthlyUsageLast3Months: true })
+    );
+  } catch (error) {
+    reportKiloPassPrefetchError(error);
+  }
+}
 
 export default async function ProfilePage({ searchParams }: AppPageProps) {
   // Read request-scoped cookies, headers and search params before any async I/O so the render
@@ -64,28 +101,65 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
     requestHeaders,
   });
   const user = await userOrRedirect(auth, '/users/sign_in', { requestHeaders });
-  const sessionRef = await getCredentialCardReference(user.id, auth);
-  const sandboxAccess = await getSandboxCredentialAccess(user.id);
-  // D54: released clients still read the legacy profile key, and a user needs self-service reset
-  // to invalidate one that leaked. It stays available beside the UTS credential card.
-  const legacyKiloToken = await generateApiToken(user, undefined, {
-    expiresIn: TOKEN_EXPIRY.thirtyDays,
-  });
-  const customerInfo = await getCustomerInfo(user, params);
 
-  const oauthDisplayNames = await getOAuthDisplayNames(user.id);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const devicesQueryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let prefetchTimer: ReturnType<typeof setTimeout> | undefined;
+  const kiloPassUsageDeadlineAt = Date.now() + KILO_PASS_USAGE_PREFETCH_DEADLINE_MS;
+  const kiloPassPrefetch = Promise.race([
+    withUsageReadScope(() => prefetchKiloPass(queryClient, user), {
+      deadlineAt: kiloPassUsageDeadlineAt,
+    }),
+    new Promise<void>(resolve => {
+      prefetchTimer = setTimeout(resolve, KILO_PASS_PREFETCH_TIMEOUT_MS);
+    }),
+  ]).finally(() => clearTimeout(prefetchTimer));
+  const sessionRefPromise = getCredentialCardReference(user.id, auth);
+  const devicesPrefetch = sessionRefPromise.then(sessionRef =>
+    prefetchSignedInDevices(devicesQueryClient, {
+      userId: user.id,
+      auth,
+      sessionRef,
+      cookieHeader: requestHeaders.get('cookie'),
+    })
+  );
+  const accountPatsPromise = sessionRefPromise.then(sessionRef =>
+    prefetchAccountPats({
+      userId: user.id,
+      auth,
+      sessionRef,
+      cookieHeader: requestHeaders.get('cookie'),
+    })
+  );
+
+  const [
+    sandboxAccess,
+    legacyKiloToken,
+    paymentsSummary,
+    oauthDisplayNames,
+    orgs,
+    contributorChampionBadge,
+    sessionRef,
+    initialKeys,
+  ] = await Promise.all([
+    getSandboxCredentialAccess(user.id),
+    // D54: released clients still read the legacy profile key, and a user needs self-service reset
+    // to invalidate one that leaked. It stays available beside the UTS credential card.
+    generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays }),
+    summarizeUserPayments(user.id),
+    getOAuthDisplayNames(user.id),
+    getRequestUserOrganizationsWithSeats(user.id),
+    getContributorChampionProfileBadgeForUser({ userId: user.id }),
+    sessionRefPromise,
+    accountPatsPromise,
+    kiloPassPrefetch,
+    devicesPrefetch,
+  ]);
   const githubOAuthDisplayName = oauthDisplayNames.get('github') ?? null;
+  const hasPaid = paymentsSummary.payments_count > 0;
+  const hasOrganizations = orgs.length > 0;
 
-  const isDevelopment = process.env.NODE_ENV === 'development';
-  const isKiloPassUiEnabled =
-    isDevelopment || (await isFeatureFlagEnabled('kilo-pass-ui', user.id));
-
-  const orgs = customerInfo.hasOrganizations ? await getUserOrganizationsWithSeats(user.id) : [];
-  const contributorChampionBadge = await getContributorChampionProfileBadgeForUser({
-    userId: user.id,
-  });
-
-  const remainingCreditsText = customerInfo.hasOrganizations
+  const remainingCreditsText = hasOrganizations
     ? 'Remaining Personal Credits'
     : 'Remaining Credits';
   return (
@@ -118,7 +192,9 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
         </Card>
       </div>
 
-      {isKiloPassUiEnabled && <ProfileKiloPassSection />}
+      <HydrationBoundary state={dehydrate(queryClient)}>
+        <ProfileKiloPassSection />
+      </HydrationBoundary>
 
       <ProfileOrganizationsSection orgs={orgs} />
 
@@ -126,8 +202,8 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
         <div className="flex-3">
           <MessageErrorBoundary>
             <CreditPurchaseOptions
-              isFirstPurchase={!customerInfo.hasPaid}
-              showOrganizationWarning={customerInfo.hasOrganizations}
+              isFirstPurchase={!hasPaid}
+              showOrganizationWarning={hasOrganizations}
             />
           </MessageErrorBoundary>
         </div>
@@ -159,7 +235,7 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
         />
       )}
 
-      <SurveyCredits {...customerInfo} />
+      <SurveyCredits user={user} hasPaid={hasPaid} />
 
       <RedeemPromoCode />
 
@@ -178,17 +254,21 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
         sessionRef={sessionRef}
         canSignIn={servesUtsBrowserSignIn()}
         sandboxAccess={sandboxAccess}
+        initialKeys={initialKeys?.keys}
+        initialKeysFetchedAt={initialKeys?.fetchedAt}
       />
 
-      <SignedInDevicesCard
-        key={`devices-${sessionRef ?? 'sign-in'}`}
-        sessionRef={sessionRef}
-        canSignIn={servesUtsBrowserSignIn()}
-        organizations={orgs.map(org => ({
-          id: org.organizationId,
-          name: org.organizationName,
-        }))}
-      />
+      <HydrationBoundary state={dehydrate(devicesQueryClient)}>
+        <SignedInDevicesCard
+          key={`devices-${sessionRef ?? 'sign-in'}`}
+          sessionRef={sessionRef}
+          canSignIn={servesUtsBrowserSignIn()}
+          organizations={orgs.map(org => ({
+            id: org.organizationId,
+            name: org.organizationName,
+          }))}
+        />
+      </HydrationBoundary>
 
       {!user.personal_account_disabled && (
         <Card id="delete-account" className="w-full rounded-xl border-destructive/40 shadow">
@@ -235,12 +315,12 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
             <div className="flex flex-col gap-4">
               <div className="flex flex-col gap-2">
                 <p className="text-muted-foreground text-sm font-medium">Add Credits</p>
-                <DevAddCreditsButton />
+                <DevCreditsButton mode="add" />
               </div>
               <Separator />
               <div className="flex flex-col gap-2">
                 <p className="text-muted-foreground text-sm font-medium">Consume Credits</p>
-                <DevConsumeCreditsButton />
+                <DevCreditsButton mode="consume" />
               </div>
               <Separator />
               <div className="flex flex-col gap-2">

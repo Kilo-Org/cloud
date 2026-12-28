@@ -1,7 +1,9 @@
 import { describe, expect, it } from '@jest/globals';
 import {
   APP_SHELL_EXPIRED_PATH,
+  APP_SHELL_HANDOFF_START_PATH,
   APP_SHELL_PREFIX,
+  appShellHandoffStartPath,
   appShellTargetSchema,
   buildAppShellIntegrationPath,
   buildAppShellSignInPath,
@@ -40,6 +42,10 @@ describe('buildAppShellTargetPath', () => {
     expect(buildAppShellTargetPath({ page: 'connected-accounts' })).toBe(
       '/app-shell/connected-accounts'
     );
+    expect(buildAppShellTargetPath({ page: 'kilo-pass-refer' })).toBe('/app-shell/kilo-pass-refer');
+    expect(buildAppShellTargetPath({ page: 'personal-access-tokens' })).toBe(
+      '/app-shell/personal-access-tokens'
+    );
     expect(
       buildAppShellTargetPath({ page: 'organization-sso', organizationId: ORGANIZATION_ID })
     ).toBe(`/app-shell/organizations/${ORGANIZATION_ID}/sso`);
@@ -58,6 +64,8 @@ describe('buildAppShellTargetPath', () => {
       { page: 'integration', platform: 'slack' },
       { page: 'integration', platform: 'gitlab', organizationId: ORGANIZATION_ID },
       { page: 'connected-accounts' },
+      { page: 'kilo-pass-refer' },
+      { page: 'personal-access-tokens' },
       { page: 'organization-sso', organizationId: ORGANIZATION_ID },
       { page: 'organization-data-collection', organizationId: ORGANIZATION_ID },
     ];
@@ -87,6 +95,23 @@ describe('appShellTargetSchema', () => {
       appShellTargetSchema.safeParse({ page: 'github-app', organizationId: '../../credits' })
         .success
     ).toBe(false);
+  });
+});
+
+describe('appShellHandoffStartPath', () => {
+  it('serializes the target onto the shared hand-off start path', () => {
+    expect(appShellHandoffStartPath({ page: 'github-app' })).toBe(
+      `${APP_SHELL_HANDOFF_START_PATH}?page=github-app`
+    );
+    expect(
+      appShellHandoffStartPath({
+        page: 'integration',
+        platform: 'github',
+        organizationId: ORGANIZATION_ID,
+      })
+    ).toBe(
+      `${APP_SHELL_HANDOFF_START_PATH}?page=integration&platform=github&organizationId=${ORGANIZATION_ID}`
+    );
   });
 });
 

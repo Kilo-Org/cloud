@@ -1,10 +1,25 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { WorkerDb } from '@kilocode/db/client';
-import { isPersonalCommitSigningEnabledForUser } from './github-personal-commit-signing.js';
+import type * as DbClientModule from '@kilocode/db/client';
+import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
+import {
+  buildPersonalCommitSigningMembershipQuery,
+  isPersonalCommitSigningEnabledForUser,
+} from './github-personal-commit-signing.js';
 
 const clientMocks = vi.hoisted(() => ({ getWorkerDb: vi.fn() }));
 
-vi.mock('@kilocode/db/client', () => ({ getWorkerDb: clientMocks.getWorkerDb }));
+vi.mock('@kilocode/db/client', async importOriginal => {
+  const actual = await importOriginal<typeof DbClientModule>();
+  return {
+    ...actual,
+    getWorkerDb: (connectionString: string, options?: unknown) => {
+      if (connectionString === 'postgres://query-builder') {
+        return actual.getWorkerDb(connectionString);
+      }
+      return clientMocks.getWorkerDb(connectionString, options);
+    },
+  };
+});
 
 const KILO_USER_ID = 'user-1';
 const ORGANIZATION_ID = '33333333-3333-4333-8333-333333333333';
@@ -15,7 +30,8 @@ function membershipDatabase(outcome: 'member' | 'none' | 'error') {
     return outcome === 'member' ? [{ id: 'membership-1' }] : [];
   });
   const where = vi.fn(() => ({ limit }));
-  const from = vi.fn(() => ({ where }));
+  const innerJoin = vi.fn(() => ({ where }));
+  const from = vi.fn(() => ({ innerJoin }));
   const select = vi.fn(() => ({ from }));
   return {
     db: { select } as unknown as Pick<WorkerDb, 'select'>,
@@ -70,6 +86,19 @@ describe('isPersonalCommitSigningEnabledForUser', () => {
     await expect(
       isPersonalCommitSigningEnabledForUser(allowlistEnv(), KILO_USER_ID, db)
     ).resolves.toBe(false);
+  });
+
+  it('requires allowlisted organizations to be non-deleted', () => {
+    const query = buildPersonalCommitSigningMembershipQuery(
+      getWorkerDb('postgres://query-builder'),
+      KILO_USER_ID,
+      [ORGANIZATION_ID]
+    ).toSQL();
+
+    expect(query.sql).toContain('inner join "organizations"');
+    expect(query.sql).toContain('"organizations"."deleted_at" is null');
+    expect(query.params).toContain(KILO_USER_ID);
+    expect(query.params).toContain(ORGANIZATION_ID);
   });
 
   it('fails closed and logs one structured warning when the read fails', async () => {

@@ -38,7 +38,7 @@ beforeEach(async () => {
 
 describe('data export download codes', () => {
   it('mints an eight-digit code stored only as a keyed hash', async () => {
-    const { code, challengeId } = await mintCode();
+    const { code, challengeId, expiresAt } = await mintCode();
 
     expect(code).toMatch(new RegExp(`^\\d{${DOWNLOAD_CODE_LENGTH}}$`));
     const [row] = await db
@@ -48,6 +48,7 @@ describe('data export download codes', () => {
     expect(row.purpose).toBe('data_export_download');
     expect(row.token_hash).toBe(await __test__.hashDownloadCode(testEmail, exportId, code));
     expect(row.token_hash).not.toContain(code);
+    expect(expiresAt).toBe(new Date(row.expires_at).toISOString());
   });
 
   it('authorizes one download and refuses the code afterwards', async () => {

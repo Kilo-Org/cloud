@@ -144,10 +144,14 @@ export function getChildSessionStreaming(
   messages: StoredMessage[],
   childSessionId: KiloSessionId
 ): boolean {
-  for (const message of messages) {
-    if (message.info.role === 'assistant') {
-      for (const part of message.parts) {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    if (message?.info.role === 'assistant') {
+      const { parts } = message;
+      for (let j = parts.length - 1; j >= 0; j -= 1) {
+        const part = parts[j];
         if (
+          part &&
           isToolPart(part) &&
           part.tool === 'task' &&
           part.state.status === 'running' &&

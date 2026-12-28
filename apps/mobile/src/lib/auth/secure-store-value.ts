@@ -1,7 +1,10 @@
 import * as SecureStore from 'expo-secure-store';
 
 import { assertProtectedDataAvailable, isProtectedDataAvailable } from '@/lib/protected-data';
-import { reportSecureStoreFailure } from '@/lib/telemetry/secure-store-events';
+import {
+  reportSecureStoreFailure,
+  type SecureStoreOperation,
+} from '@/lib/telemetry/secure-store-events';
 
 /**
  * The options a plain read accepts. Named here so the modules that build on
@@ -222,9 +225,12 @@ export async function deleteStoredValue(
   }
 }
 
+/** The value written into a pending-clear marker item. */
+export const PENDING_CLEAR_MARKER_VALUE = '1';
+
 // The retrying read's cadence in `lib/auth/secure-store-read`, so a refused
-// delete backs off on the same schedule the credential read does.
-const DELETE_RETRY_DELAYS_MS = [250, 500, 1000] as const;
+// delete or marker call backs off on the same schedule the credential read does.
+const RETRY_DELAYS_MS = [250, 500, 1000] as const;
 
 async function delayMs(ms: number): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<undefined>();
@@ -232,6 +238,124 @@ async function delayMs(ms: number): Promise<void> {
     resolve(undefined);
   }, ms);
   await promise;
+}
+
+export type SecureStoreRetryResult<T> =
+  | { readonly ok: true; readonly value: T; readonly retried: boolean }
+  | { readonly ok: false; readonly error: unknown };
+
+type SecureStoreRetryOptions<T> = {
+  readonly operation: SecureStoreOperation;
+  readonly attempt: () => Promise<T>;
+  readonly shouldRetryValue?: (value: T) => boolean;
+};
+
+/**
+ * Runs a SecureStore operation with the shared bounded retry policy: four
+ * attempts with 250/500/1000 ms backoff. A locked device stops retrying at the
+ * first refusal and returns the error unreported: the caller owns the locked
+ * outcome. Otherwise the final refusal is reported once at warning level and
+ * returned as failed, never multiplied into one event per attempt.
+ */
+export async function runSecureStoreWithRetry<T>(
+  options: SecureStoreRetryOptions<T>
+): Promise<SecureStoreRetryResult<T>> {
+  let retried = false;
+  for (const retryDelayMs of RETRY_DELAYS_MS) {
+    try {
+      // eslint-disable-next-line no-await-in-loop -- retry cadence: each attempt must settle before the next backoff
+      const value = await options.attempt();
+      if (!options.shouldRetryValue?.(value)) {
+        return { ok: true, value, retried };
+      }
+      retried = true;
+    } catch (error) {
+      if (!isProtectedDataAvailable()) {
+        return { ok: false, error };
+      }
+      retried = true;
+    }
+    // eslint-disable-next-line no-await-in-loop -- backoff between attempts
+    await delayMs(retryDelayMs);
+  }
+  try {
+    const value = await options.attempt();
+    return { ok: true, value, retried };
+  } catch (error) {
+    if (!isProtectedDataAvailable()) {
+      return { ok: false, error };
+    }
+    reportSecureStoreFailure(options.operation, error);
+    return { ok: false, error };
+  }
+}
+
+type MarkerAttempt<T> =
+  | { readonly ok: true; readonly value: T; readonly retried: boolean }
+  | { readonly ok: false };
+
+/**
+ * Runs one lock-accessible marker call with the same bounded retry the
+ * stored-value helpers use. A locked device stops at the first refusal and is
+ * left unreported: the caller owns the locked outcome and the retry after
+ * unlock. Otherwise the last refusal is reported once and returned as failed.
+ */
+async function withMarkerRetry<T>(
+  operation: SecureStoreOperation,
+  attempt: () => Promise<T>
+): Promise<MarkerAttempt<T>> {
+  const result = await runSecureStoreWithRetry({ operation, attempt });
+  return result.ok ? { ok: true, value: result.value, retried: result.retried } : { ok: false };
+}
+
+/** The outcome of reading a pending-clear marker. `retried` records whether a
+ *  refusal delayed the answer past a backoff, because a later attempt is no
+ *  longer guaranteed to predate a mutation that removed the marker. */
+type PendingClearMarkerRead =
+  | {
+      readonly status: 'value';
+      readonly value: string | null;
+      readonly retried: boolean;
+    }
+  | { readonly status: 'unreadable' };
+
+/**
+ * Reads the lock-accessible pending-clear marker for a preference. The marker
+ * is written with `widgetStoreOptions()`, so it stays reachable while the
+ * device is locked after its first unlock; an unreadable marker stays distinct
+ * from an absent one so load() can fail closed. A transient refusal is retried
+ * on the same cadence as the stored value read and reported if all attempts
+ * fail. The result records whether a retry delayed it past the first snapshot.
+ */
+export async function readPendingClearMarker(key: string): Promise<PendingClearMarkerRead> {
+  const result = await withMarkerRetry('read', () =>
+    SecureStore.getItemAsync(key, ...secureStoreOptionsArgs(widgetStoreOptions()))
+  );
+  return result.ok
+    ? { status: 'value', value: result.value ?? null, retried: result.retried }
+    : { status: 'unreadable' };
+}
+
+/** Writes the lock-accessible pending-clear marker with bounded retry.
+ *  Returns whether it landed and reports a refusal that outlasts the budget. */
+export async function writePendingClearMarker(key: string): Promise<boolean> {
+  const result = await withMarkerRetry('write', () =>
+    SecureStore.setItemAsync(
+      key,
+      PENDING_CLEAR_MARKER_VALUE,
+      ...secureStoreOptionsArgs(widgetStoreOptions())
+    )
+  );
+  return result.ok;
+}
+
+/** Deletes the lock-accessible pending-clear marker with bounded retry.
+ *  Returns whether it landed and reports a refusal that outlasts the budget. */
+export async function deletePendingClearMarker(key: string): Promise<boolean> {
+  const result = await withMarkerRetry('delete', () =>
+    SecureStore.deleteItemAsync(key, ...secureStoreOptionsArgs(widgetStoreOptions()))
+  );
+  return result.ok;
 }
 
 /**
@@ -245,23 +369,11 @@ async function delayMs(ms: number): Promise<void> {
  * read.
  */
 export async function deleteStoredValueWithRetry(key: string): Promise<void> {
-  for (const retryDelayMs of DELETE_RETRY_DELAYS_MS) {
-    try {
-      // eslint-disable-next-line no-await-in-loop -- retry cadence: each attempt must settle before the next backoff
-      await deleteStoredValueOnce(key);
-      return;
-    } catch (error) {
-      if (!isProtectedDataAvailable()) {
-        throw error;
-      }
-      // eslint-disable-next-line no-await-in-loop -- backoff between attempts
-      await delayMs(retryDelayMs);
-    }
-  }
-  try {
-    await deleteStoredValueOnce(key);
-  } catch (error) {
-    reportSecureStoreFailure('delete', error);
-    throw error;
+  const result = await runSecureStoreWithRetry({
+    operation: 'delete',
+    attempt: () => deleteStoredValueOnce(key),
+  });
+  if (!result.ok) {
+    throw result.error;
   }
 }

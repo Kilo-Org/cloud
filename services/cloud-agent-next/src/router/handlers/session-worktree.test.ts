@@ -2,6 +2,11 @@ import { TRPCError } from '@trpc/server';
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import type { WorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2, type OperationLedgerRow } from '@kilocode/db/schema';
+import {
+  WORKTREE_CHAT_CREATION_FAILED_MESSAGE,
+  WORKTREE_CHAT_REGISTRATION_FAILED_MESSAGE,
+  WORKTREE_SOURCE_NOT_ELIGIBLE_MESSAGE,
+} from '@kilocode/session-ingest-contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   SELECTABLE_SANDBOX_ALLOCATIONS,
@@ -26,6 +31,14 @@ import {
   type SiblingCreateRun,
   type WorktreeSource,
 } from './session-worktree.js';
+
+describe('worktree chat refusal contract', () => {
+  it('pins the stable wire marker values', () => {
+    expect(WORKTREE_SOURCE_NOT_ELIGIBLE_MESSAGE).toBe('worktree_source_not_eligible');
+    expect(WORKTREE_CHAT_CREATION_FAILED_MESSAGE).toBe('worktree_chat_creation_failed');
+    expect(WORKTREE_CHAT_REGISTRATION_FAILED_MESSAGE).toBe('worktree_chat_registration_failed');
+  });
+});
 
 const {
   admitOperationMock,
@@ -924,6 +937,58 @@ describe('createWorktreeChat request validation and authorization', () => {
     });
     expect(registered.environment).toEqual(environment);
     expect(registered.workspace?.generatedBranchName).toBe('kilo/quiet-river-abc');
+  });
+
+  it('copies the environment identity, revision and repository branches to a hosted sibling', async () => {
+    const environment = {
+      environmentId: '11111111-1111-4111-8111-111111111111',
+      owner: { type: 'user' as const, id: USER_ID },
+      configurationRevision: 3,
+      repositories: [
+        {
+          identity: { platform: 'github' as const, repoFullName: 'acme/repo' },
+          repoFullName: 'acme/repo',
+          leaf: 'repo',
+          branch: 'feature/shared',
+        },
+        {
+          identity: { platform: 'github' as const, repoFullName: 'acme/api' },
+          repoFullName: 'acme/api',
+          leaf: 'api',
+          branch: 'feature/api',
+        },
+      ],
+    };
+    const metadata = sourceMetadata();
+    metadata.environment = environment;
+    metadata.identity.createdOnPlatform = 'agent-manager';
+    const { caller, destinationStub } = fixture({
+      metadata,
+      ownershipResults: [
+        [{ organizationId: null, deletionStartedAt: null }],
+        [ownershipRow({ createdOnPlatform: 'agent-manager', gitBranch: null, profileId: null })],
+      ],
+    });
+    destinationStub.registerSessionFromMetadata.mockImplementationOnce(async () => {
+      throw new Error('registration-captured');
+    });
+
+    await expect(
+      caller.createHostedWorkspaceSession({
+        workspaceId: WORKTREE_ID,
+        operationKey: OPERATION_KEY,
+        clientProvenance: 'agent-manager',
+        message: { prompt: 'Sibling chat' },
+        agent: { mode: 'code', model: 'test-model' },
+      })
+    ).rejects.toThrow('registration-captured');
+
+    const registered = parseSessionMetadata({
+      ...destinationStub.registerSessionFromMetadata.mock.calls[0]?.[0]?.metadata,
+      metadataSchemaVersion: 2,
+      lifecycle: { version: 1, timestamp: 1 },
+    });
+    expect(registered.environment).toEqual(environment);
   });
 });
 

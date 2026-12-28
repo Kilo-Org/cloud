@@ -238,9 +238,10 @@ const SURFACES = [
   },
   {
     entry: 'services/kilo-ops',
-    // Its only check is the Cloudflare Access JWT (see EXCEPTIONS), which Kilo
-    // does not issue: a discrepancy with decision Q1, kept as listed.
-    noKiloCheck: 'services/kilo-ops',
+    removedInSource: {
+      paths: ['services/kilo-ops'],
+      removedBy: 'chore/remove-kilo-ops (2026-12-22)',
+    },
   },
   {
     entry: 'packages/mcp-gateway',
@@ -297,16 +298,7 @@ const EXCEPTIONS = {
       'subtle.timingSafeEqual(a, b)',
     ],
   },
-  'packages/uts-contracts/src/feed-rpc-auth.ts': {
-    reason:
-      'Definition of the uts-feed to uts pairwise caller HMAC proof: UTS verifies a proof uts-feed mints under dedicated pairwise Worker keys without introducing an STS bootstrap cycle; it admits no inbound Kilo API credential, so it is not a phase 4 verifier',
-    signals: { primitive: 1 },
-    pins: [
-      'export async function verifyFeedRpcProof(',
-      'constantTimeEqual(',
-      'subtle.timingSafeEqual(a, b)',
-    ],
-  },
+
   'packages/encryption/src/timing-safe-equal.ts': {
     reason: 'Definition of timingSafeEqual',
     signals: { primitive: 1 },
@@ -315,11 +307,16 @@ const EXCEPTIONS = {
   'packages/encryption/src/ssh-signing.ts': {
     reason:
       'Git commit SSH signature self-verification against the stored signing public key (key_mismatch guard); it checks an OpenSSH signature, not a Kilo API credential',
-    signals: { primitive: 2 },
+    signals: { primitive: 1 },
     pins: [
       'export async function verifyGitCommitSshSigRawSignature(',
       'export async function signGitCommitSshSigWithRawSigner(',
     ],
+  },
+  'packages/verify/src/dpop.ts': {
+    reason:
+      'The shared verification library of design section 7 (RFC 9449 DPoP proof verification)',
+    signals: { primitive: 2 },
   },
   'packages/verify/src/jws.ts': {
     reason: 'The shared verification library of design section 7',
@@ -361,8 +358,8 @@ const EXCEPTIONS = {
     ],
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/gateway-bearer.ts': {
-    reason: `${sharedWeb}: selects the Gateway bearer family, verifies the runtime proxy attestation, and calls the legacy verifier`,
-    signals: { 'helper-call': 4, 'helper-import': 2 },
+    reason: `${sharedWeb}: selects the Gateway bearer family, verifies the runtime proxy attestation, and calls the legacy verifier for ordinary and isolated inference`,
+    signals: { 'helper-call': 5, 'helper-import': 2 },
     pins: ["'@kilocode/web-shared/lib/user/server'"],
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/gateway-uts-access.ts': {
@@ -375,14 +372,10 @@ const EXCEPTIONS = {
     signals: { 'verify-library': 1, 'helper-call': 1, 'helper-import': 1 },
     pins: ["'@kilocode/verify'", "'@kilocode/worker-utils/runtime-proxy-attestation'"],
   },
-  'packages/web-shared/src/lib/ai-gateway/handlers/organization-models.ts': {
-    reason: `${sharedWeb}: bounds the bearer read for dispatch in Gateway and calls the existing exact runtime verifier`,
+  'packages/web-shared/src/lib/ai-gateway/handlers/catalog-bearer-attempt.ts': {
+    reason: `${sharedWeb}: bounds the authorization input for dispatch in Gateway and selects the catalog verifier from unverified claims`,
     signals: { 'verify-library': 1 },
-    pins: [
-      '@kilocode/verify/limits',
-      'KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE',
-      'getUserFromRuntimeUtsBearer',
-    ],
+    pins: ["'@kilocode/verify/limits'"],
   },
   'services/latency-ingest/src/ingest.ts': {
     reason:
@@ -400,8 +393,12 @@ const EXCEPTIONS = {
   },
   'packages/web-shared/src/lib/user/kilo-api-bearer-family.ts': {
     reason: `${sharedWeb}: reads a bearer's family from its header and the PAT prefix only`,
-    signals: { 'verify-library': 2 },
-    pins: ["'@kilocode/verify/limits'", "'@kilocode/verify/pat-format'"],
+    signals: { 'verify-library': 3 },
+    pins: [
+      "'@kilocode/verify/bearer-family'",
+      "'@kilocode/verify/limits'",
+      "'@kilocode/verify/pat-format'",
+    ],
   },
   'packages/web-shared/src/lib/user/kilo-api-uts-transport.ts': {
     reason: `${sharedWeb}: constructs the scoped kilo-api UTS bearer verifier`,
@@ -410,7 +407,7 @@ const EXCEPTIONS = {
   },
   'packages/web-shared/src/lib/user/server.ts': {
     reason: sharedWeb,
-    signals: { 'helper-call': 6, 'helper-import': 3, 'auth-library-import': 1 },
+    signals: { 'helper-call': 8, 'helper-import': 3, 'auth-library-import': 1 },
   },
   'packages/web-shared/src/lib/user/uts-environment-transport.ts': {
     reason: `${sharedWeb}: supplies environment-pinned UTS key-set and authenticated feed ports`,
@@ -455,17 +452,30 @@ const EXCEPTIONS = {
     signals: { primitive: 1 },
     pins: [
       "const PROBE = new TextEncoder().encode('kilo-web signing key check');",
-      'await crypto.subtle.verify(algorithm, publicKey, signature, PROBE)',
+      'await crypto.subtle.verify(operationAlgorithm, publicKey, signature, PROBE)',
     ],
   },
   'packages/worker-utils/src/callback-token.ts': {
     reason: sharedWorker,
     signals: { 'helper-call': 1 },
   },
+  'packages/worker-utils/src/connection-ticket.ts': {
+    reason:
+      'Definition of the connection ticket MAC verifier shared by the listed event-service and session-ingest surfaces',
+    signals: { primitive: 2 },
+    pins: [
+      'export function createConnectionTicketCodec(',
+      'const verifyConnectionTicket = async (',
+    ],
+  },
   'packages/worker-utils/src/git-token-assertion.ts': {
     reason: 'The shared proof format signs in Web and verifies only at the Git Token receiver.',
     signals: { 'helper-call': 1, primitive: 1, 'auth-library-import': 1 },
-    pins: ['export async function verifyGitUserAssertion(', "algorithms: ['EdDSA']"],
+    pins: [
+      'export async function verifyGitUserAssertion(',
+      'key?.alg !== alg',
+      'algorithms: [key.alg]',
+    ],
   },
   'packages/worker-utils/src/export-dispatch-target.ts': {
     reason:
@@ -479,7 +489,6 @@ const EXCEPTIONS = {
     signals: { 'verify-library': 2 },
     pins: [
       'export function createInternalServiceReceiver(',
-      'INTERNAL_CREDENTIAL_ACCEPT_MODES',
       "export { inspectBearerScope, type BearerInspection } from '@kilocode/verify'",
     ],
   },
@@ -507,17 +516,39 @@ const EXCEPTIONS = {
     reason: sharedWorker,
     signals: { 'helper-call': 2 },
   },
+  'packages/worker-uts-auth/src/shared.ts': {
+    reason:
+      'Shared definition of userBearerFamily, which classifies credentials through @kilocode/verify/bearer-family without verifying a token, and of createUtsVerifierCache, which constructs UTS user-token verifiers with the UTS issuer',
+    signals: { 'verify-library': 2 },
+    pins: [
+      "'@kilocode/verify/bearer-family'",
+      'export function userBearerFamily(',
+      'issuer: UTS_ENDPOINTS[target.environment].issuer',
+    ],
+  },
   'packages/worker-uts-auth/src/index.ts': {
     reason:
-      'Shared Worker user-route gate over the phase 2 library for UTS user tokens only (UTS issuer, no STS issuer, no PAT port); each Worker that adopts it is a listed surface',
+      'Shared Worker user-route gate for UTS user tokens only (UTS issuer, no STS issuer, no PAT port), using the shared UTS verifier cache; each Worker that adopts it is a listed surface',
     signals: { 'verify-library': 1 },
-    pins: ["'@kilocode/verify'", 'issuer: UTS_ENDPOINTS[configured.environment].issuer'],
+    pins: [
+      "'@kilocode/verify'",
+      {
+        file: 'packages/worker-uts-auth/src/shared.ts',
+        contains: 'issuer: UTS_ENDPOINTS[target.environment].issuer',
+      },
+    ],
   },
   'packages/worker-uts-auth/src/auth-gate.ts': {
     reason:
-      'Shared Worker unified auth gate over @kilocode/verify for UTS user access tokens and UTS PATs with compile-time-enforced organization + SSO authorization; each adopting Worker is a listed surface',
+      'Shared Worker unified auth gate for UTS user access tokens and UTS PATs with compile-time-enforced organization + SSO authorization, using the shared UTS verifier cache; each adopting Worker is a listed surface',
     signals: { 'verify-library': 1 },
-    pins: ["'@kilocode/verify'", 'issuer: UTS_ENDPOINTS[environment].issuer'],
+    pins: [
+      "'@kilocode/verify'",
+      {
+        file: 'packages/worker-uts-auth/src/shared.ts',
+        contains: 'issuer: UTS_ENDPOINTS[target.environment].issuer',
+      },
+    ],
   },
   'services/code-review-infra/src/backend-auth.ts': {
     reason:
@@ -530,11 +561,6 @@ const EXCEPTIONS = {
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['https://accounts.google.com', 'https://www.googleapis.com/oauth2/v3/certs'],
   },
-  'services/kilo-ops/src/cf-access.middleware.ts': {
-    reason: 'Third party: Cloudflare Access JWT of the team domain',
-    signals: { primitive: 1, 'auth-library-import': 1 },
-    pins: ['.cloudflareaccess.com', '/cdn-cgi/access/certs'],
-  },
   'services/sts/src/dos/capability-auth.ts': {
     reason:
       'STS internal Durable Object RPC capability: STS verifies an HMAC token it mints itself for its own same-Worker object calls, keyed by its own Worker secret; not an inbound Kilo API credential accepted by a phase 4 verifier',
@@ -543,30 +569,55 @@ const EXCEPTIONS = {
   },
   'services/sts/src/dos/TokenKeySetDO.ts': {
     reason:
-      'STS snapshot bootstrap verifies a locally signed challenge against its pinned public key, not an inbound credential',
+      'STS snapshot bootstrap verifies a locally signed challenge against its pinned public key(s), not an inbound credential',
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: [
       'const proof = await new CompactSign(new TextEncoder().encode(version))',
-      'await compactVerify(proof, pin, { algorithms: [ACCESS_TOKEN_ALGORITHM] });',
+      'await compactVerify(proof, publicKey, { algorithms: [alg] });',
     ],
   },
-  'services/sts/src/dos/TokenKeySetDO.ts': {
+  'services/sts/src/jwks-snapshot.ts': {
     reason:
-      'STS snapshot bootstrap verifies a locally signed challenge against its pinned public key, not an inbound credential',
+      'STS signed JWKS snapshot helper verifies a locally pinned EdDSA or ML-DSA-87 snapshot JWS, not an inbound API credential',
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: [
-      'const proof = await new CompactSign(new TextEncoder().encode(version))',
-      'await compactVerify(proof, pin, { algorithms: [ACCESS_TOKEN_ALGORITHM] });',
+      'header.typ !== JWKS_SNAPSHOT_TYPE',
+      'const { payload } = await compactVerify(jws, key, { algorithms: [alg] });',
     ],
   },
   'services/sts/src/identity/verify.ts': {
-    reason: 'STS workload identity: Fly, GitHub Actions and Vercel OIDC tokens',
-    signals: { primitive: 1, 'auth-library-import': 1 },
+    reason: 'STS workload identity: Fly, GitHub Actions, GCP and Vercel OIDC tokens',
+    signals: { primitive: 2, 'auth-library-import': 1 },
     pins: [
-      'https://oidc.fly.io/',
-      'https://token.actions.githubusercontent.com',
-      'return `${VERCEL_ISSUER_PREFIX}${identity.teamSlug}`;',
+      {
+        file: 'services/sts/src/constants.ts',
+        contains: "export const FLY_OIDC_ISSUER_PREFIX = 'https://oidc.fly.io/';",
+      },
+      {
+        file: 'services/sts/src/constants.ts',
+        contains:
+          "export const GITHUB_OIDC_ISSUER = 'https://token.actions.githubusercontent.com';",
+      },
+      {
+        file: 'services/sts/src/constants.ts',
+        contains: "export const GCP_OIDC_ISSUER = 'https://accounts.google.com';",
+      },
+      {
+        file: 'packages/sts-contracts/src/token.ts',
+        contains: "export const VERCEL_ISSUER_PREFIX = 'https://oidc.vercel.com/';",
+      },
+      "if (issuer === GITHUB_OIDC_ISSUER) return 'github';",
+      "if (issuer === GCP_OIDC_ISSUER) return 'gcp';",
+      "if (issuer.startsWith(VERCEL_ISSUER_PREFIX)) return 'vercel';",
+      "if (issuer.startsWith(FLY_OIDC_ISSUER_PREFIX)) return 'fly';",
+      'const issuer = issuerForPolicyIdentity(policy.identity);',
     ],
+  },
+  'services/audit-relay/src/dos/capability-auth.ts': {
+    reason:
+      'Audit relay internal Durable Object RPC HMAC capability check (same-worker callers only, keyed by AUDIT_RELAY_DO_CAPABILITY_SECRET); not a phase 4 external resource verifier',
+    signals: { primitive: 1 },
+    pins: ['audit-relay-do-v1', 'AUDIT_RELAY_DO_CAPABILITY_SECRET'],
   },
   'services/sts/src/infisical/webhook.ts': {
     reason: 'STS: Infisical webhook signature',
@@ -584,15 +635,41 @@ const EXCEPTIONS = {
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['STS_SECRET_CRUD.scope', "serviceSubject('web')"],
   },
+  'services/sts/src/http.ts': {
+    reason:
+      'STS, the issuer: verifies an optional RFC 9449 DPoP proof header on POST /v1/token via @kilocode/verify to bind cnf.jkt on newly minted STS service tokens; not a phase 4 resource verifier',
+    signals: { 'verify-library': 1 },
+    pins: [
+      "import { DPOP_REPLAY_LIFETIME_SECONDS, verifyDpopProof } from '@kilocode/verify';",
+      'STS_TOKEN_HTTP_PATH',
+    ],
+  },
+  'services/sts/src/secret-crud/serve.ts': {
+    reason:
+      'STS secret CRUD (Step 14): compares the SHA-256 digest of a submitted blind-write secret value against the already-verified staff token decision_binding.value_sha256 in constant time; it checks a payload digest binding, not an inbound credential',
+    signals: { primitive: 1 },
+    pins: [
+      'SECRET_CRUD_EXECUTE_WRITE_ACTION',
+      '!timingSafeEqual(submittedDigest, expectedDigest)',
+      "return refused('decision_binding_mismatch');",
+    ],
+  },
   'services/sts/src/secret-crud/staff-token.ts': {
     reason:
       'STS secret CRUD (Step 14): verifies the staff member UTS access token (audience sts, scope sts:secret-crud, kilo-web session) with @kilocode/verify against the UTS key set and the signed revocation feed, so approvals rest on UTS, not on the web BFF; a third-party issuer check inside STS, not a phase 4 verifier',
     signals: { 'verify-library': 1 },
-    pins: ["feed: 'refresh'", "client_id: z.literal('kilo-web')"],
+    pins: [
+      "feed: 'refresh'",
+      'client_id: z.literal(KILO_WEB_CLIENT_ID)',
+      {
+        file: 'packages/uts-contracts/src/client-ids.ts',
+        contains: "export const KILO_WEB_CLIENT_ID = 'kilo-web';",
+      },
+    ],
   },
   'services/uts/src/dos/rpc-auth.ts': {
     reason:
-      "UTS, the issuer (design section 5): the internal HMAC-SHA256 caller proof on UTS's own privileged Durable Objects (UtsSignerDO, UtsFeedDO, UtsManagerAuthDO), keyed from the STS bundle and bound to environment, jurisdiction, class, method and object; it admits no inbound Kilo API credential, so it is not a phase 4 verifier",
+      "UTS, the issuer (design section 5): the internal HMAC-SHA-384 caller proof on UTS's own privileged Durable Objects (UtsSignerDO, UtsFeedDO, UtsManagerAuthDO), keyed from the STS bundle and bound to environment, jurisdiction, class, method and object; it admits no inbound Kilo API credential, so it is not a phase 4 verifier",
     signals: { primitive: 1 },
     pins: ['export async function verifyDoRpcAuth(', 'timingSafeEqual(presentedBytes, expected)'],
   },
@@ -608,9 +685,12 @@ const EXCEPTIONS = {
   },
   'services/uts/src/oauth/dpop.ts': {
     reason:
-      'UTS, the issuer (design section 5): checks a client DPoP proof (RFC 9449) against the key the proof embeds; it mints the tokens phase 4 verifiers accept',
-    signals: { primitive: 1, 'auth-library-import': 1 },
-    pins: ['jwtVerify(value, EmbeddedJWK', 'typ: DPOP_TYPE'],
+      'UTS, the issuer (design section 5): delegates client DPoP proof (RFC 9449) verification to @kilocode/verify and adds its stateless server-nonce check; it mints the tokens phase 4 verifiers accept',
+    signals: { 'verify-library': 2 },
+    pins: [
+      "import { type DpopFailureReason, verifyDpopProof as verifySharedDpopProof } from '@kilocode/verify';",
+      "export { DPOP_REPLAY_LIFETIME_SECONDS } from '@kilocode/verify';",
+    ],
   },
   'services/uts/src/attest/client-attestation.ts': {
     reason:
@@ -618,22 +698,31 @@ const EXCEPTIONS = {
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['maxTokenAge: CLIENT_ATTESTATION_POP_MAX_AGE_SECONDS', 'audience: input.issuer'],
   },
+  'services/uts/src/attest/challenge.ts': {
+    reason:
+      'UTS, the issuer: verifies its own stateless HMAC-SHA256 client-attestation challenge (draft-ietf-oauth-attestation-based-client-auth-11 section 7) and admits no inbound Kilo API credential',
+    signals: { primitive: 1 },
+    pins: [
+      "const DOMAIN = 'uts-client-attestation-challenge-v1';",
+      'if (bucket !== current && bucket !== current - 1) return false;',
+    ],
+  },
   'services/uts/src/oauth/dpop-nonce.ts': {
     reason:
       'UTS, the issuer (design section 5): verifies its own stateless HMAC-SHA256 DPoP server nonce (RFC 9449 section 8) and admits no inbound Kilo API credential',
     signals: { primitive: 1 },
     pins: [
       "const DOMAIN = 'uts-dpop-nonce-v1';",
-      'if (bucket !== current && bucket !== current - 1) return false;',
+      'if (bucket > current || current - bucket > DPOP_NONCE_ACCEPTED_PAST_BUCKETS) return false;',
     ],
   },
   'services/uts/src/account/bearer.ts': {
     reason:
-      'UTS checks its own access tokens and imports only the shared PAT prefix to distinguish token formats. It is not a phase 4 verifier.',
-    signals: { primitive: 1, 'auth-library-import': 1, 'verify-library': 1 },
+      'UTS checks its own access tokens, imports the shared PAT prefix, and verifies RFC 9449 DPoP proofs via @kilocode/verify for cnf.jkt-bound account tokens. It is not a phase 4 verifier.',
+    signals: { primitive: 1, 'auth-library-import': 1, 'verify-library': 2 },
     pins: [
       "import { PAT_PREFIX } from '@kilocode/verify/pat-format';",
-      'isAccessTokenTyp(header.typ)',
+      'isAccessTokenType(header.typ)',
       'issuer: config.endpoints.issuer',
       'claims.data.aud !== audience',
       'UTS_ACCOUNT_AUDIENCE',
@@ -653,7 +742,19 @@ const EXCEPTIONS = {
     reason:
       'UTS, the issuer (design section 5.3): creates and parses the PATs and organization bot keys UTS itself mints, through the shared @kilocode/verify format helpers; it accepts no inbound Kilo API credential here, so it is not a phase 4 verifier',
     signals: { 'verify-library': 1 },
-    pins: ["import { createBotKeyString, createPatString } from '@kilocode/verify';"],
+    pins: ["import { createBotKeyString, createPatString, hashSecret } from '@kilocode/verify';"],
+  },
+  'services/uts/src/pat/http.ts': {
+    reason:
+      'UTS, the issuer: imports only the shared PAT lookup timeout constant from @kilocode/verify to bound its lookup route; it accepts no inbound Kilo API credential here, so it is not a phase 4 verifier',
+    signals: { 'verify-library': 1 },
+    pins: ["import { PAT_LOOKUP_TIMEOUT_MS } from '@kilocode/verify';"],
+  },
+  'services/uts/src/pat/lookup.ts': {
+    reason:
+      'UTS, the issuer: imports only the shared PAT lookup timeout constant from @kilocode/verify to bound its lookup store deadlines; it accepts no inbound Kilo API credential here, so it is not a phase 4 verifier',
+    signals: { 'verify-library': 1 },
+    pins: ["import { PAT_LOOKUP_TIMEOUT_MS } from '@kilocode/verify';"],
   },
   'services/uts/src/secret-scanning/github-keys.ts': {
     reason:
@@ -666,17 +767,15 @@ const EXCEPTIONS = {
   },
   'services/uts/src/secret-scanning/route.ts': {
     reason:
-      'UTS, the issuer: offline-parses and SHA-256-hashes leaked kilo_pat_ / kilo_bot_ strings reported by GitHub secret scanning via @kilocode/verify format helpers so UTS can revoke them; it admits no inbound Kilo API credential',
+      'UTS, the issuer: offline-parses leaked kilo_pat_ / kilo_bot_ strings reported by GitHub secret scanning through @kilocode/verify format helpers and SHA-256-hashes them from one digest so UTS can revoke them; it admits no inbound Kilo API credential',
     signals: { 'verify-library': 1 },
-    pins: [
-      "import { hashSecret, parseBotKey, parsePat, secretReference } from '@kilocode/verify';",
-    ],
+    pins: ["import { parseBotKey, parsePat } from '@kilocode/verify';"],
   },
   'services/uts/src/signin/providers/exchange.ts': {
     reason:
       'Third party: UTS provider sign-in checks the ID token of an upstream OIDC provider under that provider key set and issuers (src/signin/providers/specs.ts)',
     signals: { primitive: 1, 'auth-library-import': 1 },
-    pins: ['keySet(spec.endpoints.jwks)', 'issuer: [...spec.endpoints.issuers]'],
+    pins: ['keySetFor(jwksUri, spec.idTokenAlgorithms)', 'issuer: [...spec.endpoints.issuers]'],
   },
   'services/uts/src/oidc-exchange/verify-jwt.ts': {
     reason:
@@ -715,7 +814,25 @@ const EXCEPTIONS = {
     reason:
       'UTS development entry only (src/dev.ts): stand-in check of STS caller tokens from the local fake STS signer for the local end-to-end run',
     signals: { primitive: 1, 'auth-library-import': 1 },
-    pins: ["const DEV_STS_ISSUER = 'http://localhost:8825';", 'DEV_STS_JWKS_URL'],
+    pins: [
+      'DEV_STS_JWKS_URL: z.url().optional(),',
+      'const jwksUrl = DevVarsSchema.parse(env).DEV_STS_JWKS_URL;',
+      'keySet = createRemoteJWKSet(new URL(jwksUrl), { timeoutDuration: 2_000 });',
+      'issuer: LOCAL_STS_ISSUER,',
+      'ServiceTokenClaimsSchema.safeParse(payload)',
+      {
+        file: 'packages/sts-contracts/src/issuers.ts',
+        contains: "const LOCAL_STS_HOST = 'localhost';",
+      },
+      {
+        file: 'packages/sts-contracts/src/issuers.ts',
+        contains: 'export const LOCAL_STS_ISSUER = `http://${LOCAL_SERVICE_HOST}:8825`;',
+      },
+      {
+        file: 'packages/sts-contracts/src/issuers.ts',
+        contains: 'export const LOCAL_SERVICE_HOST = LOCAL_STS_HOST;',
+      },
+    ],
   },
   'services/uts/src/sts-callers.ts': {
     reason:
@@ -986,9 +1103,9 @@ test('workspace patterns cover nested globs and reject unsupported forms', () =>
 const fixtureSources = {
   'services/new-worker/src/auth.ts': 'export const ok = (t, s) => verifyKiloToken(t, s);\n',
   'services/gmail-push/src/auth/oidc.ts': `${readRepoFile('services/gmail-push/src/auth/oidc.ts')}\nconst again = await jwtVerify(t, k);\n`,
-  'services/kilo-ops/src/cf-access.middleware.ts': readRepoFile(
-    'services/kilo-ops/src/cf-access.middleware.ts'
-  ).replaceAll('.cloudflareaccess.com', '.example.com'),
+  'services/gmail-push/src/auth/oidc.ts#drop-issuer': readRepoFile(
+    'services/gmail-push/src/auth/oidc.ts'
+  ).replaceAll('https://accounts.google.com', 'https://example.com'),
   'apps/loose/auth.ts': 'if (!timingSafeEqual(a, b)) deny();\n',
 };
 
@@ -1034,10 +1151,24 @@ test('a second check in an excepted third-party file fails', () => {
 test('an excepted file that drops its pinned issuer fails', () => {
   assert.deepEqual(
     mutatedViolations({
-      'services/kilo-ops/src/cf-access.middleware.ts':
-        fixtureSources['services/kilo-ops/src/cf-access.middleware.ts'],
+      'services/gmail-push/src/auth/oidc.ts':
+        fixtureSources['services/gmail-push/src/auth/oidc.ts#drop-issuer'],
     }),
-    ['services/kilo-ops/src/cf-access.middleware.ts: no longer contains .cloudflareaccess.com']
+    ['services/gmail-push/src/auth/oidc.ts: no longer contains https://accounts.google.com']
+  );
+});
+
+test('an excepted file that drops a pinned shared issuer definition fails', () => {
+  assert.deepEqual(
+    mutatedViolations({
+      'services/sts/src/constants.ts': readRepoFile('services/sts/src/constants.ts').replace(
+        "export const GITHUB_OIDC_ISSUER = 'https://token.actions.githubusercontent.com';",
+        "export const GITHUB_OIDC_ISSUER = 'https://issuer.example.test';"
+      ),
+    }),
+    [
+      "services/sts/src/constants.ts: no longer contains export const GITHUB_OIDC_ISSUER = 'https://token.actions.githubusercontent.com';",
+    ]
   );
 });
 

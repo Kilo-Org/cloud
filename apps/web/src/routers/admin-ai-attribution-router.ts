@@ -1,47 +1,38 @@
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { getAIAttributionDebugData, deleteAIAttribution } from '@/lib/ai-attribution-service';
+import { escapeLikePattern } from '@/lib/sql-like';
 import * as z from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { code_indexing_manifest } from '@kilocode/db/schema';
 import { eq, and, ilike, desc, sql } from 'drizzle-orm';
 import { inputFieldTarget } from '@kilocode/web-shared/lib/admin/admin-action-audit';
-
-const GetDebugDataSchema = z.object({
-  organization_id: z.string(),
-  project_id: z.string(),
-  file_path: z.string(),
-  branch: z.string().optional(),
-});
+import {
+  AdminDebugDataInput,
+  AdminDeleteAttributionInput,
+} from '@kilocode/worker-utils/ai-attribution-contracts';
 
 const SearchProjectsSchema = z.object({
   organization_id: z.string().uuid(),
   search: z.string().max(100).default(''),
-  limit: z.number().min(1).max(50).default(20),
+  limit: z.number().int().min(1).max(50).default(20),
 });
 
 const SearchFilePathsSchema = z.object({
   organization_id: z.string().uuid(),
   project_id: z.string(),
   search: z.string().max(200).default(''),
-  limit: z.number().min(1).max(50).default(20),
+  limit: z.number().int().min(1).max(50).default(20),
 });
 
 const SearchBranchesSchema = z.object({
   organization_id: z.string().uuid(),
   project_id: z.string(),
   search: z.string().max(100).default(''),
-  limit: z.number().min(1).max(50).default(20),
-});
-
-const DeleteAttributionSchema = z.object({
-  organization_id: z.string(),
-  project_id: z.string(),
-  file_path: z.string(),
-  attribution_id: z.number().int().positive(),
+  limit: z.number().int().min(1).max(50).default(20),
 });
 
 export const adminAIAttributionRouter = createTRPCRouter({
-  getDebugData: adminProcedure.input(GetDebugDataSchema).query(async ({ input }) => {
+  getDebugData: adminProcedure.input(AdminDebugDataInput).query(async ({ input }) => {
     return getAIAttributionDebugData(input);
   }),
 
@@ -51,7 +42,9 @@ export const adminAIAttributionRouter = createTRPCRouter({
     const whereConditions = [eq(code_indexing_manifest.organization_id, organization_id)];
 
     if (search) {
-      whereConditions.push(ilike(code_indexing_manifest.project_id, `%${search}%`));
+      whereConditions.push(
+        ilike(code_indexing_manifest.project_id, `%${escapeLikePattern(search)}%`)
+      );
     }
 
     const results = await db
@@ -77,7 +70,9 @@ export const adminAIAttributionRouter = createTRPCRouter({
     ];
 
     if (search) {
-      whereConditions.push(ilike(code_indexing_manifest.file_path, `%${search}%`));
+      whereConditions.push(
+        ilike(code_indexing_manifest.file_path, `%${escapeLikePattern(search)}%`)
+      );
     }
 
     const results = await db
@@ -103,7 +98,9 @@ export const adminAIAttributionRouter = createTRPCRouter({
     ];
 
     if (search) {
-      whereConditions.push(ilike(code_indexing_manifest.git_branch, `%${search}%`));
+      whereConditions.push(
+        ilike(code_indexing_manifest.git_branch, `%${escapeLikePattern(search)}%`)
+      );
     }
 
     const results = await db
@@ -128,7 +125,7 @@ export const adminAIAttributionRouter = createTRPCRouter({
         target: inputFieldTarget('organization', 'organization_id'),
       },
     })
-    .input(DeleteAttributionSchema)
+    .input(AdminDeleteAttributionInput)
     .mutation(async ({ input }) => {
       return deleteAIAttribution(input);
     }),

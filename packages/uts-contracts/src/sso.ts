@@ -16,6 +16,8 @@ import {
 
 export const UTS_SSO_RESOLVE_SCOPE = STS_WEB_UTS_SSO_RESOLVE.scope;
 export const UTS_SSO_RESOLVE_PATH = '/api/internal/uts/sso/resolve';
+export const UTS_SSO_DOMAINS_PATH = '/api/internal/uts/sso/domains';
+export const UTS_SSO_MAX_CACHED_DOMAINS = 10_000;
 
 /** Shared with the orgs-list read: the opt-in header gating both authority-version fields. */
 export { UTS_AUTHORITY_VERSION_HEADER } from './orgs';
@@ -100,3 +102,15 @@ export const UtsSsoResolveResponseSchema = z.discriminatedUnion('outcome', [
   z.strictObject({ outcome: z.literal('retry') }),
 ]);
 export type UtsSsoResolveResponse = z.output<typeof UtsSsoResolveResponseSchema>;
+
+/**
+ * The complete set of normalized domains currently claimed by at least one non-deleted
+ * organization's SSO policy. UTS caches this read-only membership set for a short TTL so
+ * non-SSO personal grants skip `/api/internal/uts/sso/resolve`, while any domain present in
+ * the set still resolves live through `/api/internal/uts/sso/resolve`.
+ */
+export const UtsSsoDomainsResponseSchema = z.strictObject({
+  outcome: z.literal('ok'),
+  domains: z.array(SsoDomainSchema).max(UTS_SSO_MAX_CACHED_DOMAINS),
+});
+export type UtsSsoDomainsResponse = z.output<typeof UtsSsoDomainsResponseSchema>;

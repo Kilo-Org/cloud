@@ -5,8 +5,17 @@ import { sql } from 'drizzle-orm';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { user_notification_preferences, user_push_tokens } from '@kilocode/db/schema';
-import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
 import {
+  SPEND_ALERT_MAX_MULTIPLIER_BASIS_POINTS,
+  SPEND_ALERT_MAX_THRESHOLD_USD,
+  SPEND_ALERT_MIN_MULTIPLIER_BASIS_POINTS,
+  SPEND_ALERT_MIN_THRESHOLD_USD,
+  canManageOrganizationBilling,
+  spendAlertRuleKindSchema,
+  spendAlertWindowHoursSchema,
+} from '@kilocode/app-shared/organizations';
+import {
+  assertSignedOrganizationScope,
   assertSignedOrganizationTarget,
   organizationAccessRole,
   resolveOrganizationAccessAndFetchOrg,
@@ -14,7 +23,6 @@ import {
 import { loadEffectiveMembershipRowsWithOrganization } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import {
   MICRODOLLARS_PER_USD,
-  MIN_THRESHOLD_USD,
   readSpendAlertSettings,
   writeSpendAlertSettings,
   type SpendAlertRuleConfig,
@@ -26,22 +34,28 @@ import {
 // Schemas
 // ---------------------------------------------------------------------------
 
-const SpendAlertRuleKindSchema = z.enum(['threshold', 'anomaly']);
-const SpendAlertWindowHoursSchema = z.union([z.literal(24), z.literal(168), z.literal(720)]);
-
 export const SpendAlertRuleInputSchema = z
   .object({
-    kind: SpendAlertRuleKindSchema,
+    kind: spendAlertRuleKindSchema,
     enabled: z.boolean(),
     /**
      * Rolling-window threshold in USD. Required for the threshold kind. The
      * lower bound matches the UI validators: a smaller positive value rounds to
      * a zero-microdollar threshold that fires on any spend and never clears.
      */
-    threshold: z.number().min(MIN_THRESHOLD_USD).max(1_000_000).nullish(),
-    windowHours: SpendAlertWindowHoursSchema.nullish(),
+    threshold: z
+      .number()
+      .min(SPEND_ALERT_MIN_THRESHOLD_USD)
+      .max(SPEND_ALERT_MAX_THRESHOLD_USD)
+      .nullish(),
+    windowHours: spendAlertWindowHoursSchema.nullish(),
     /** Anomaly multiplier in basis points (100 = 1x). Required for the anomaly kind. */
-    multiplierBasisPoints: z.number().int().min(100).max(5000).nullish(),
+    multiplierBasisPoints: z
+      .number()
+      .int()
+      .min(SPEND_ALERT_MIN_MULTIPLIER_BASIS_POINTS)
+      .max(SPEND_ALERT_MAX_MULTIPLIER_BASIS_POINTS)
+      .nullish(),
     emailEnabled: z.boolean(),
     pushEnabled: z.boolean(),
   })
@@ -78,12 +92,14 @@ function kindCount(
   return rules.filter(rule => rule.kind === kind).length;
 }
 
+const OrganizationIdSchema = z.uuid().transform(id => id.toLowerCase());
+
 const GetInputSchema = z.object({
-  organizationId: z.uuid().optional(),
+  organizationId: OrganizationIdSchema.optional(),
 });
 
 const SaveInputSchema = z.object({
-  organizationId: z.uuid().optional(),
+  organizationId: OrganizationIdSchema.optional(),
   enabled: z.boolean(),
   rules: SpendAlertRulesInputSchema,
 });
@@ -95,7 +111,7 @@ const SpendAlertSpendSchema = z.object({
 });
 
 const SpendAlertRuleOutputSchema = z.object({
-  kind: SpendAlertRuleKindSchema,
+  kind: spendAlertRuleKindSchema,
   enabled: z.boolean(),
   /** Rolling-window threshold in USD. */
   threshold: z.number().nullable(),
@@ -227,6 +243,7 @@ export const spendAlertRouter = createTRPCRouter({
     .input(GetInputSchema)
     .output(SpendAlertOutputSchema)
     .query(async ({ input, ctx }): Promise<SpendAlertOutput> => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (!input.organizationId) {
         const scope: SpendAlertScope = { type: 'personal', userId: ctx.user.id };
         const [pushStatus, settings] = await Promise.all([
@@ -277,6 +294,7 @@ export const spendAlertRouter = createTRPCRouter({
     .input(SaveInputSchema)
     .output(SpendAlertOutputSchema)
     .mutation(async ({ input, ctx }): Promise<SpendAlertOutput> => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       let scope: SpendAlertScope;
       let scopeName: string;
 
@@ -301,7 +319,6 @@ export const spendAlertRouter = createTRPCRouter({
       await writeSpendAlertSettings(db, scope, {
         enabled: input.enabled,
         rules: input.rules.map(toStoredRule),
-        viewerUserId: ctx.user.id,
       });
 
       const [settings, pushStatus] = await Promise.all([

@@ -35,9 +35,9 @@ export function startWatchRenewal(account: string, spawn: SpawnFn = defaultSpawn
   async function renew(): Promise<void> {
     try {
       await spawn(args);
-      console.log(`[gmail-watch-renewal] Renewed watch for ${account}`);
-    } catch (err) {
-      console.error(`[gmail-watch-renewal] Failed to renew watch for ${account}:`, err);
+      console.log('[gmail-watch-renewal] Renewed watch');
+    } catch {
+      console.error('[gmail-watch-renewal] Watch renewal command failed');
     }
   }
 

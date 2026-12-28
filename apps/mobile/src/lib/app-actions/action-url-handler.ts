@@ -10,7 +10,7 @@
 // reports the contract's refusal instead of the app arriving unexplained.
 
 import { opensDestination } from '@/lib/deep-link-destination';
-import { setPendingDeepLink, wasLaunchLinkHandled } from '@/lib/deep-link-launch';
+import { setPendingDeepLink, shouldStashPendingDeepLink } from '@/lib/deep-link-launch';
 
 import { appActionHref, parseAppActionUrl } from './app-action-contract';
 import { setPendingAppAction } from './pending-app-action';
@@ -67,7 +67,7 @@ export function handleAppActionPath({
     // not-found state for it.
     return true;
   }
-  if (initial ? !wasLaunchLinkHandled() : true) {
+  if (shouldStashPendingDeepLink(resolved, initial)) {
     setPendingDeepLink(resolved, 'universal-link');
   }
   return true;

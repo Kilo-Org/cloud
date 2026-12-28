@@ -14,6 +14,13 @@ vi.mock('#imports', () => ({
 
 vi.mock('@/src/shared/agent-workflows-storage', () => ({
   addAgentWorkflow: vi.fn(),
+  captureWorkflowWriteScope: () => ({
+    generation: 0,
+    indexKey: 'local:kiloAgentWorkflowsIndex',
+    pendingDraftKey: 'local:kiloPendingWorkflowSave',
+    revisionKey: 'local:kiloAgentWorkflowsIndexRevision',
+    workflowsKey: 'local:kiloAgentWorkflows',
+  }),
   clearPendingWorkflowDraft: vi.fn().mockResolvedValue(void 0),
   loadWorkflowSettings: vi.fn(),
   savePendingWorkflowDraft: vi.fn().mockResolvedValue(void 0),
@@ -22,6 +29,11 @@ vi.mock('@/src/shared/agent-workflows-storage', () => ({
 
 vi.mock('@/src/shared/agent-memories-storage', () => ({
   addAgentMemory: vi.fn(),
+  captureMemoryWriteScope: () => ({
+    generation: 0,
+    memoriesKey: 'local:kiloAgentMemories',
+    pendingDraftKey: 'local:kiloPendingAgentMemoryDraft',
+  }),
   clearPendingAgentMemoryDraft: vi.fn().mockResolvedValue(void 0),
   savePendingAgentMemoryDraft: vi.fn().mockResolvedValue(void 0),
 }));
@@ -30,13 +42,14 @@ vi.mock('./use-agent-memories', () => ({
   useAgentMemories: vi.fn(),
 }));
 
-import { addAgentMemory } from '@/src/shared/agent-memories-storage';
+import { addAgentMemory, clearPendingAgentMemoryDraft } from '@/src/shared/agent-memories-storage';
 import { useAgentMemories } from './use-agent-memories';
-import { pendingApprovalAtom } from './pending-approval';
+import { pendingApprovalAtom, pendingLifecycleAtom } from './pending-approval';
 import { PendingMemorySaveCard } from './pending-memory-save-card';
 
 const mockUseAgentMemories = vi.mocked(useAgentMemories);
 const mockAddAgentMemory = vi.mocked(addAgentMemory);
+const mockClearPendingAgentMemoryDraft = vi.mocked(clearPendingAgentMemoryDraft);
 
 const memoryDraft = (
   overrides: Partial<PendingAgentMemoryDraft> = {}
@@ -83,6 +96,25 @@ describe('memory save card selection preview', () => {
 
   afterEach(() => {
     cleanup();
+  });
+
+  it('shows the full sanitized page title before approval and hides empty titles', () => {
+    const rawTitle = `  Evil\u202E\u0007\nPage Title  ${'x'.repeat(250)}`;
+    const expectedTitle = `Evil Page Title ${'x'.repeat(200 - 'Evil Page Title '.length)}`;
+    setDraft(memoryDraft({ pageTitle: rawTitle }));
+
+    const { container, getByText, queryByText, rerender } = render(
+      createElement(PendingMemorySaveCard),
+      { wrapper: createWrapper(store) }
+    );
+
+    expect(getByText('Page title')).toBeDefined();
+    expect(container.textContent).toContain(expectedTitle);
+    expect(container.textContent).not.toContain('\u202E');
+
+    setDraft(memoryDraft({ pageTitle: '  \u202E  ' }));
+    rerender(createElement(PendingMemorySaveCard));
+    expect(queryByText('Page title')).toBeNull();
   });
 
   it('renders short drafts without a truncation notice or toggle', () => {
@@ -203,5 +235,72 @@ describe('memory save card selection preview', () => {
     expect(getByRole('button', { name: 'Show full selection' }).getAttribute('aria-expanded')).toBe(
       'false'
     );
+  });
+});
+
+describe('memory save card settlement races', () => {
+  let store = createStore();
+  const reload = vi.fn();
+
+  beforeEach(() => {
+    cleanup();
+    store = createStore();
+    vi.clearAllMocks();
+    mockClearPendingAgentMemoryDraft.mockResolvedValue(void 0);
+    reload.mockReset();
+    mockUseAgentMemories.mockReturnValue({
+      isLoaded: true,
+      loadError: false,
+      memories: emptyMemories,
+      pendingDraft: memoryDraft(),
+      reload,
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('awaits reject draft cleanup before reloading storage', async () => {
+    const gate = Promise.withResolvers<void>();
+    mockClearPendingAgentMemoryDraft.mockImplementationOnce(async () => {
+      await gate.promise;
+    });
+    store.set(pendingApprovalAtom, {
+      draft: memoryDraft(),
+      kind: 'memory',
+      settle: vi.fn(),
+    });
+
+    const { getByText } = render(createElement(PendingMemorySaveCard), {
+      wrapper: createWrapper(store),
+    });
+
+    fireEvent.click(getByText('Cancel'));
+    await Promise.resolve();
+    expect(reload).not.toHaveBeenCalled();
+
+    gate.resolve();
+    await waitFor(() => {
+      // eslint-disable-next-line vitest/prefer-called-once, vitest/prefer-called-times -- conflicting rules
+      expect(reload).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('treats an aborted save outcome as clean dismissal without a save error', async () => {
+    const entry = { draft: memoryDraft(), kind: 'memory' as const, settle: vi.fn() };
+    store.set(pendingLifecycleAtom, { entry, phase: 'settling' });
+
+    const { getByRole, getByText, queryByText } = render(createElement(PendingMemorySaveCard), {
+      wrapper: createWrapper(store),
+    });
+
+    fireEvent.click(getByText('Save memory'));
+
+    await waitFor(() => {
+      expect(getByRole('button', { name: 'Save memory' }).getAttribute('disabled')).toBeNull();
+    });
+    expect(mockAddAgentMemory).not.toHaveBeenCalled();
+    expect(queryByText("Couldn't save memory. Try again.")).toBeNull();
   });
 });

@@ -1,7 +1,11 @@
-import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import type {
+  GatewayRequest,
+  OpenRouterChatCompletionRequest,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
   applyThinkingToggleAndReasoningEffort,
   isReasoningExplicitlyDisabled,
+  isReasoningToggleDisabled,
 } from './request-helpers';
 
 function responsesRequest(
@@ -84,6 +88,20 @@ describe('applyThinkingToggleAndReasoningEffort', () => {
   });
 });
 
+describe('isReasoningToggleDisabled', () => {
+  const cases: [Partial<OpenRouterChatCompletionRequest>, boolean][] = [
+    [{ enable_thinking: false }, true],
+    [{ thinking: { type: 'disabled' } }, true],
+    [{ enable_thinking: true }, false],
+    [{ thinking: { type: 'enabled' } }, false],
+    [{}, false],
+  ];
+
+  test.each(cases)('%j is %s', (body, expected) => {
+    expect(isReasoningToggleDisabled(chatRequest(body).body)).toBe(expected);
+  });
+});
+
 describe('isReasoningExplicitlyDisabled', () => {
   const cases: [Partial<Extract<GatewayRequest, { kind: 'chat_completions' }>['body']>, boolean][] =
     [
@@ -91,6 +109,8 @@ describe('isReasoningExplicitlyDisabled', () => {
       [{ reasoning: { enabled: false, effort: 'high' } }, true],
       [{ reasoning: { effort: 'none' } }, true],
       [{ reasoning_effort: 'none' }, true],
+      [{ reasoning: { effort: 'high' }, reasoning_effort: 'none' }, false],
+      [{ reasoning: { effort: 'none' }, reasoning_effort: 'high' }, true],
       [{ enable_thinking: false }, true],
       [{ thinking: { type: 'disabled' } }, true],
       [{ reasoning: { enabled: true, effort: 'none' } }, false],

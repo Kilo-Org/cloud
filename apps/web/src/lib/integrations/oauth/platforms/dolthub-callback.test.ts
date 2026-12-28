@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, test } from '@jest/globals';
 import { TRPCError } from '@trpc/server';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { NextRequest } from 'next/server';
-import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { createOAuthState } from '@/lib/integrations/oauth-state';
 import {
@@ -156,7 +156,7 @@ describe('handleDoltHubOAuthCallback owner authorization', () => {
     return `${url.pathname}${url.search}`;
   }
 
-  test('an organization connect requires the billing role that governs integrations', async () => {
+  test('an organization connect requires the management role that governs integrations', async () => {
     const state = await createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
       provider: 'dolthub',
     });
@@ -166,7 +166,7 @@ describe('handleDoltHubOAuthCallback owner authorization', () => {
     expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
       expect.objectContaining({ id: USER_ID }),
       ORGANIZATION_ID,
-      ORGANIZATION_BILLING_ROLES
+      ORGANIZATION_MANAGE_ROLES
     );
     expect(mockedUpsertDoltHubInstallation).toHaveBeenCalledWith({
       owner: { type: 'org', id: ORGANIZATION_ID },
@@ -191,7 +191,7 @@ describe('handleDoltHubOAuthCallback owner authorization', () => {
     expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
       expect.objectContaining({ id: USER_ID }),
       ORGANIZATION_ID,
-      ORGANIZATION_BILLING_ROLES
+      ORGANIZATION_MANAGE_ROLES
     );
     expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
       expect.objectContaining({ browserSso: {} }),

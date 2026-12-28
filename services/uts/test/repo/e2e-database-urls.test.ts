@@ -1,7 +1,23 @@
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { localDatabaseUrl } from '../../scripts/e2e-store';
+import { experimental_readRawConfig } from 'wrangler';
+import {
+  E2E_HYPERDRIVE_BINDINGS,
+  E2E_HYPERDRIVE_LOGINS,
+  E2E_HYPERDRIVE_ROLES,
+  e2eHyperdriveEnv,
+  localDatabaseUrl,
+} from '../../scripts/e2e-store';
+import {
+  DEFAULT_UTS_PG_PORT,
+  LOCAL_ADMIN_DATABASE,
+  LOCAL_ADMIN_HOST,
+  LOCAL_ADMIN_PASSWORD,
+  LOCAL_ADMIN_USER,
+  localAdminUrl,
+} from '../../scripts/local-postgres';
 
 /**
  * The end-to-end scripts connect `pg` as the local admin and app logins. `pg` takes TLS and other
@@ -24,6 +40,23 @@ function withLogin(url: string): string {
 
 afterEach(() => {
   delete process.env[NAME];
+  delete process.env.UTS_PG_PORT;
+});
+
+describe('localAdminUrl', () => {
+  it('uses the shared local admin defaults', () => {
+    expect(localAdminUrl()).toBe('postgres://uts_admin:uts-local-admin@127.0.0.1:55432/uts');
+  });
+
+  it('honors UTS_PG_PORT', () => {
+    process.env.UTS_PG_PORT = '55433';
+    expect(localAdminUrl()).toBe('postgres://uts_admin:uts-local-admin@127.0.0.1:55433/uts');
+  });
+
+  it('refuses an out-of-range UTS_PG_PORT', () => {
+    process.env.UTS_PG_PORT = '70000';
+    expect(() => localAdminUrl()).toThrow();
+  });
 });
 
 describe('localDatabaseUrl', () => {
@@ -44,11 +77,110 @@ describe('localDatabaseUrl', () => {
   });
 });
 
-describe.each(['bff-e2e.ts', 'clients-e2e.ts', 'subjects-e2e.ts'])('scripts/%s', script => {
-  it('reads its database URLs only through localDatabaseUrl', () => {
-    // The package scripts run Vitest from the package directory.
-    const source = readFileSync(join(process.cwd(), 'scripts', script), 'utf8');
+describe('e2e Hyperdrive bindings', () => {
+  it('matches the bindings and logins in wrangler.dev.jsonc', () => {
+    const config = experimental_readRawConfig({
+      config: join(process.cwd(), 'wrangler.dev.jsonc'),
+    }).rawConfig;
+    const hyperdrive = (config.hyperdrive ?? []) as {
+      binding: string;
+      localConnectionString: string;
+    }[];
+    const actual = Object.fromEntries(
+      hyperdrive.map(({ binding, localConnectionString }) => [
+        binding,
+        new URL(localConnectionString).username,
+      ])
+    );
+    const expected = Object.fromEntries(
+      E2E_HYPERDRIVE_ROLES.map(role => [E2E_HYPERDRIVE_BINDINGS[role], E2E_HYPERDRIVE_LOGINS[role]])
+    );
+    expect(actual).toEqual(expected);
+  });
+
+  it('derives every local Hyperdrive env var from one URL', () => {
+    const url = 'postgres://127.0.0.1:55432/uts';
+    expect(e2eHyperdriveEnv(url)).toEqual({
+      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: url,
+      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: url,
+      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA: url,
+      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_IMPORT: url,
+    });
+  });
+
+  it('derives each local Hyperdrive env var from its role URL', () => {
+    const urls = {
+      app: 'postgres://127.0.0.1:55432/app',
+      pat: 'postgres://127.0.0.1:55432/pat',
+      reader: 'postgres://127.0.0.1:55432/reader',
+      import: 'postgres://127.0.0.1:55432/import',
+    };
+    expect(e2eHyperdriveEnv(urls)).toEqual({
+      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: urls.app,
+      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: urls.pat,
+      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA: urls.reader,
+      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_IMPORT: urls.import,
+    });
+  });
+});
+
+describe('scripts/clients-e2e.ts exchange diagnostics', () => {
+  it('does not query statistics for the dropped exchange_delegated_token function', () => {
+    const source = readFileSync(join(process.cwd(), 'scripts', 'clients-e2e.ts'), 'utf8');
+    expect(source).not.toContain('pg_stat_user_functions');
+    expect(source).not.toContain('exchange_delegated_token');
+    expect(source).not.toContain('exchangeStatements');
+    expect(source).not.toContain('exchangeCalls');
+  });
+});
+
+describe('scripts/signin-e2e.ts database URL', () => {
+  it('validates the admin login through localDatabaseUrl', () => {
+    const source = readFileSync(join(process.cwd(), 'scripts', 'signin-e2e.ts'), 'utf8');
     expect(source).toContain("localDatabaseUrl('UTS_E2E_ADMIN_URL')");
-    expect(source).not.toMatch(/process\.env\.UTS_E2E_(ADMIN|APP|READER)_URL/);
+    expect(source).not.toContain('z.url().parse(process.env.UTS_E2E_ADMIN_URL)');
+  });
+});
+
+describe('scripts/local-postgres.env', () => {
+  it('matches the TypeScript local admin defaults when sourced by bash', () => {
+    const output = execFileSync(
+      'bash',
+      [
+        '-c',
+        'source scripts/local-postgres.env && printf "%s|%s|%s|%s|%s" "$LOCAL_ADMIN_HOST" "$LOCAL_ADMIN_DATABASE" "$LOCAL_ADMIN_USER" "$LOCAL_ADMIN_PASSWORD" "$DEFAULT_UTS_PG_PORT"',
+      ],
+      { cwd: process.cwd(), encoding: 'utf8' }
+    );
+    expect(output).toBe(
+      [
+        LOCAL_ADMIN_HOST,
+        LOCAL_ADMIN_DATABASE,
+        LOCAL_ADMIN_USER,
+        LOCAL_ADMIN_PASSWORD,
+        DEFAULT_UTS_PG_PORT,
+      ].join('|')
+    );
+  });
+
+  it('is sourced by local-db.sh and migration-gate.sh without hardcoded defaults', () => {
+    const lines = (path: string[]) =>
+      readFileSync(join(process.cwd(), ...path), 'utf8')
+        .split('\n')
+        .map(line => line.replace(/(^|\s)#.*$/, '').trim())
+        .filter(Boolean);
+    for (const path of [
+      ['scripts', 'local-db.sh'],
+      ['test', 'migration-gate.sh'],
+    ]) {
+      const source = lines(path);
+      expect(source.some(line => /^(?:source|\.)\s+\S*local-postgres\.env["']?$/.test(line))).toBe(
+        true
+      );
+      const body = source.join('\n');
+      expect(body).not.toContain(LOCAL_ADMIN_USER);
+      expect(body).not.toContain(LOCAL_ADMIN_PASSWORD);
+      expect(body).not.toContain(String(DEFAULT_UTS_PG_PORT));
+    }
   });
 });

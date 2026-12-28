@@ -5,11 +5,12 @@ import { eq, sql } from 'drizzle-orm';
 import { decryptApiKey, encryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
 import { codingPlanCredentialFingerprint } from '@/lib/coding-plans/credential-fingerprint';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
+import { KILO_ORGANIZATION_ID } from '@kilocode/app-shared/organizations';
 import { uploadKeysToInventory } from '@/lib/coding-plans';
 import { getBytePlusUsage } from '@/lib/coding-plans/byteplus-usage';
 import { CodingPlanUsageError } from '@/lib/coding-plans/usage-contract';
 import { CODING_PLAN_IDS } from '@/lib/coding-plans/pricing';
+import { CODING_PLAN_SUBSCRIPTION_DISPLAY_STATUSES } from '@/lib/coding-plans/admin-contract';
 import type { RedisClient } from '@kilocode/web-shared/lib/redis';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
@@ -47,7 +48,11 @@ jest.mock('@kilocode/web-shared/lib/redis', () => {
     set: jest.fn(),
     del: jest.fn(),
   };
-  return { redisClient, getRedisClient: async () => redisClient };
+  return {
+    redisClient,
+    getRedisClient: async () => redisClient,
+    getReplicaReadRedisClient: async () => redisClient,
+  };
 });
 const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
   '@kilocode/web-shared/lib/redis'
@@ -110,16 +115,30 @@ function mockKms() {
   const originalUrl = process.env.BYOK_KMS_SERVICE_URL;
   const originalToken = process.env.BYOK_KMS_SERVICE_TOKEN;
   const originalFetch = global.fetch;
-  const dataKeys: string[] = [];
+  const dataKeys = new Map<string, string>();
   const probe: { onRequest?: () => Promise<void> } = {};
+  // The production paths issue concurrent KMS requests. Each probe runs a
+  // `FOR UPDATE NOWAIT` check, so overlapping probes would block each other
+  // and report a false positive. Run them one at a time.
+  let probeQueue = Promise.resolve();
   process.env.BYOK_KMS_SERVICE_URL = 'http://kms.test';
   process.env.BYOK_KMS_SERVICE_TOKEN = 'token';
-  const fetchMock = jest.fn(async (input: RequestInfo | URL) => {
-    await probe.onRequest?.();
+  const fetchMock = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const requestBody = JSON.parse(String(init?.body ?? '{}')) as { key_id?: unknown };
+    const keyId = typeof requestBody.key_id === 'string' ? requestBody.key_id : undefined;
+    if (probe.onRequest) {
+      const onRequest = probe.onRequest;
+      const check = probeQueue.then(() => onRequest());
+      probeQueue = check.then(
+        () => undefined,
+        () => undefined
+      );
+      await check;
+    }
     // Inventory rows are sealed with the fake service's key, so reading one needs it back.
     if (String(input).endsWith('/decrypt')) return Response.json({ data_key: TEST_BYOK_DATA_KEY });
     const data_key = randomBytes(32).toString('base64');
-    dataKeys.push(data_key);
+    if (keyId) dataKeys.set(keyId, data_key);
     return Response.json({
       data_key,
       wrapped_dek: 'wrapped',
@@ -130,7 +149,11 @@ function mockKms() {
   global.fetch = fetchMock as unknown as typeof fetch;
   return {
     fetchMock,
-    dataKeys,
+    dataKeyFor(keyId: string) {
+      const key = dataKeys.get(keyId);
+      if (!key) throw new Error(`No KMS data key was issued for ${keyId}`);
+      return key;
+    },
     probe,
     restore() {
       if (originalUrl === undefined) delete process.env.BYOK_KMS_SERVICE_URL;
@@ -1505,6 +1528,17 @@ describe('coding plans router', () => {
     expect(idMatches.items).toEqual([expect.objectContaining({ userId: idUser.id })]);
   });
 
+  it('accepts every shared admin subscription display status', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const caller = await createSessionCallerForUser(admin.id);
+
+    for (const status of CODING_PLAN_SUBSCRIPTION_DISPLAY_STATUSES) {
+      await expect(caller.codingPlans.adminListSubscriptions({ status })).resolves.toMatchObject({
+        items: expect.any(Array),
+      });
+    }
+  });
+
   it('filters admin subscriptions by display status', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const activeUser = await insertTestUser();
@@ -1902,7 +1936,10 @@ describe('coding plans router', () => {
         kms_key_id: 'alias/test',
       });
       expect(
-        decryptApiKey(replacedByok.encrypted_api_key_envelope!.encrypted_data, kms.dataKeys[1])
+        decryptApiKey(
+          replacedByok.encrypted_api_key_envelope!.encrypted_data,
+          kms.dataKeyFor(installedByok.id)
+        )
       ).toBe('assigned-replacement-key');
       expect(kms.fetchMock).toHaveBeenCalledTimes(2);
       const requestBodies = kms.fetchMock.mock.calls.map(call => {
@@ -1930,7 +1967,10 @@ describe('coding plans router', () => {
         .from(coding_plan_key_inventory)
         .where(eq(coding_plan_key_inventory.id, assigned.id));
       expect(
-        decryptApiKey(replacedInventory.encrypted_api_key_envelope!.encrypted_data, kms.dataKeys[0])
+        decryptApiKey(
+          replacedInventory.encrypted_api_key_envelope!.encrypted_data,
+          kms.dataKeyFor(assigned.id)
+        )
       ).toBe('assigned-replacement-key');
     } finally {
       kms.restore();
@@ -1998,7 +2038,10 @@ describe('coding plans router', () => {
         kms_key_id: 'alias/test',
       });
       expect(
-        decryptApiKey(reassignedByok.encrypted_api_key_envelope!.encrypted_data, kms.dataKeys[0])
+        decryptApiKey(
+          reassignedByok.encrypted_api_key_envelope!.encrypted_data,
+          kms.dataKeyFor(installedByok.id)
+        )
       ).toBe('pooled-secret');
       const dataKeyCalls = kms.fetchMock.mock.calls.filter(call =>
         String(call[0]).endsWith('/data-key')
@@ -2381,6 +2424,32 @@ describe('coding plans router', () => {
       expect(updatedUser.total_microdollars_acquired).toBe(COST_MICRODOLLARS);
     }
   );
+
+  it('answers an unexpected failure without its internal text', async () => {
+    const user = await insertTestUser();
+    const caller = await createCallerForUser(user.id);
+    const internal = 'connect ECONNREFUSED db-internal.example:5432';
+    const transaction = jest.spyOn(db, 'transaction').mockRejectedValueOnce(new Error(internal));
+    await expect(
+      caller.codingPlans.requestAvailabilityNotification({ planId: BYTEPLUS_PRO_PLAN_ID })
+    ).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'We could not complete this Coding Plan request. Please try again.',
+    });
+
+    transaction.mockRestore();
+
+    const update = jest.spyOn(db, 'update').mockImplementationOnce(() => {
+      throw new Error(internal);
+    });
+    await expect(
+      caller.codingPlans.cancel({ subscriptionId: crypto.randomUUID() })
+    ).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'We could not complete this Coding Plan request. Please try again.',
+    });
+    update.mockRestore();
+  });
 
   it('allows personal-scope-only UTS tokens on personal procedures', async () => {
     const user = await insertTestUser();

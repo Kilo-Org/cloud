@@ -10,9 +10,8 @@ import {
   type ByokPrivateVertexEndpoint,
   type CustomLlmApiKind,
 } from '@kilocode/db/schema-types';
-import { isClaudeModel } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/claude-model';
-import { isGeminiModel } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
 import type { PrivateModelRow, PrivateProviderForm } from '@/lib/byok/private-provider-form-types';
+import { selectBedrockEndpoint, selectVertexEndpoint } from './private-provider-endpoint';
 
 export const PRIVATE_PROVIDER_TYPES = ByokPrivateProviderTypeSchema.options;
 
@@ -54,17 +53,14 @@ export const PRIVATE_PROVIDER_ENDPOINTS = {
   vertex: ByokPrivateVertexEndpointSchema.options,
 } as const;
 
-/** The Bedrock endpoint a new model most likely needs: Claude over Messages, others on mantle. */
+/** The Bedrock endpoint a model with this id most likely needs; see `selectBedrockEndpoint`. */
 export function suggestBedrockEndpoint(internalId: string): ByokPrivateBedrockEndpoint {
-  return isClaudeModel(internalId.toLowerCase()) ? 'runtime-messages' : 'mantle-chat';
+  return selectBedrockEndpoint({ id: internalId });
 }
 
+/** The Vertex AI endpoint a model with this id most likely needs; see `selectVertexEndpoint`. */
 export function suggestVertexEndpoint(internalId: string): ByokPrivateVertexEndpoint {
-  const id = internalId.toLowerCase();
-  if (isClaudeModel(id)) return 'raw-predict-messages';
-  if (isGeminiModel(id)) return 'openapi-chat-and-generate-content';
-  if (id.includes('mistral') || id.includes('codestral')) return 'raw-predict-chat';
-  return 'openapi-chat';
+  return selectVertexEndpoint({ id: internalId }) ?? 'openapi-chat';
 }
 
 /** A draft may still hold the endpoint of a previously selected provider type. */
@@ -133,7 +129,12 @@ export type ProviderFieldVisibility = {
   reasoningEffortMap: boolean;
 };
 
-function standardSettings(form: PrivateProviderForm, apiKinds = form.api_kinds) {
+type ModelProviderContext = Pick<PrivateProviderForm, 'type' | 'api_kinds'>;
+
+type ModelVisibilityContext = ModelProviderContext &
+  Partial<Pick<PrivateProviderForm, 'reasoning_effort_map'>>;
+
+function standardSettings(form: ModelProviderContext, apiKinds = form.api_kinds) {
   const standard = form.type === 'standard';
   const chatCompletions = standard && apiKinds.includes('chat_completions');
   return {
@@ -197,7 +198,7 @@ export type ModelFieldVisibility = ReturnType<typeof standardSettings> & {
 /** Which model settings apply to the current provider and its supported APIs. */
 export function getModelFieldVisibility(
   row: PrivateModelRow,
-  form: PrivateProviderForm
+  form: ModelVisibilityContext
 ): ModelFieldVisibility {
   const reasoning = row.flags.includes('reasoning');
   const apiKinds =
@@ -209,13 +210,13 @@ export function getModelFieldVisibility(
     apiKinds,
     reasoningOptions: reasoning,
     reasoningEffortMap:
-      reasoning || row.reasoning_effort_map !== null || form.reasoning_effort_map.length > 0,
+      reasoning ||
+      row.reasoning_effort_map !== null ||
+      (form.reasoning_effort_map?.length ?? 0) > 0,
   };
 }
 
-/** Keep an empty API override invalid rather than silently enabling all provider APIs. */
-export function standardModelOverrides(row: PrivateModelRow, form: PrivateProviderForm) {
-  const visible = getModelFieldVisibility(row, form);
+function overridesFromVisibility(row: PrivateModelRow, visible: ModelFieldVisibility) {
   return {
     ...(visible.apiKinds && { api_kinds: visible.apiKinds }),
     ...(visible.reasoningFormat &&
@@ -229,9 +230,20 @@ export function standardModelOverrides(row: PrivateModelRow, form: PrivateProvid
   };
 }
 
+/** Keep an empty API override invalid rather than silently enabling all provider APIs. */
+export function standardModelOverrides(row: PrivateModelRow, form: ModelProviderContext) {
+  return overridesFromVisibility(row, getModelFieldVisibility(row, form));
+}
+
 /** Without a form, count every draft value, including those hidden by a change of provider. */
-export function countModelOverrides(row: PrivateModelRow, form?: PrivateProviderForm): number {
-  const standard = form ? standardModelOverrides(row, form) : row;
+export function countModelOverrides(
+  row: PrivateModelRow,
+  form?: ModelProviderContext,
+  visible?: ModelFieldVisibility
+): number {
+  const standard = form
+    ? overridesFromVisibility(row, visible ?? getModelFieldVisibility(row, form))
+    : row;
   return [
     row.serve_catalog_models !== null,
     standard.api_kinds != null,

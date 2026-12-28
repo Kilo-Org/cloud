@@ -130,6 +130,9 @@ const startSessionHandler = protectedProcedure
             userId: ctx.userId,
             authToken: ctx.authToken,
             botId: ctx.botId,
+            hostedTenant: ctx.hostedTenant,
+            legacyTokenOrganizationId: ctx.legacyTokenOrganizationId,
+            utsSessionReaderOrganizationId: ctx.utsSessionReaderOrganizationId,
           },
           {
             billingOrigin: 'cloud-agent',
@@ -160,6 +163,9 @@ const startSessionHandler = protectedProcedure
           userId: ctx.userId,
           authToken: ctx.authToken,
           botId: ctx.botId,
+          hostedTenant: ctx.hostedTenant,
+          legacyTokenOrganizationId: ctx.legacyTokenOrganizationId,
+          utsSessionReaderOrganizationId: ctx.utsSessionReaderOrganizationId,
         },
         { billingOrigin: 'cloud-agent' }
       );

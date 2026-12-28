@@ -13,9 +13,10 @@ type ReplayResult<T> = { addedWaitMs: number } & (
 
 export function createDOReplayBudget(
   signal?: AbortSignal,
-  callerDeadlineAt = Infinity
+  callerDeadlineAt = Infinity,
+  addedWaitBudgetMs = ADDED_WAIT_BUDGET_MS
 ): DOReplayBudget {
-  let remainingMs = ADDED_WAIT_BUDGET_MS - TIMER_DISPATCH_RESERVE_MS;
+  let remainingMs = addedWaitBudgetMs - TIMER_DISPATCH_RESERVE_MS;
   // A shared budget can serve concurrent replays. Their jitter and RPC waits
   // overlap in wall-clock time, so charge the union of active replay intervals
   // once rather than subtracting each replay's elapsed time separately.

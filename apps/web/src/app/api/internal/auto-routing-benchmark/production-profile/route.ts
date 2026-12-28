@@ -14,6 +14,7 @@
  * URL: GET /api/internal/auto-routing-benchmark/production-profile
  */
 
+import { KILO_AUTO_MODEL_TIERS } from '@kilocode/app-shared/organizations/model-access';
 import {
   ProductionAutoMetricsResponseSchema,
   ProductionAutoMetricsSchema,
@@ -25,7 +26,6 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { authorizeInternalStsOnlyRequest } from '@/lib/internal-api-auth';
 
-const AUTO_MODEL_ID = 'kilo-auto/efficient';
 // The usage tables are large: a multi-day scan times out on the replica, while
 // six hours aggregates in seconds and still covers thousands of requests.
 const WINDOW_HOURS = 6;
@@ -56,7 +56,7 @@ export async function GET(req: NextRequest) {
     .innerJoin(microdollar_usage, eq(microdollar_usage.id, microdollar_usage_metadata.id))
     .where(
       and(
-        eq(auto_model.auto_model, AUTO_MODEL_ID),
+        eq(auto_model.auto_model, KILO_AUTO_MODEL_TIERS.efficient.id),
         // The metadata bound is what makes this query use an index; without it the
         // scan times out. Rows with a null metadata timestamp are dropped, a small
         // sample loss accepted for a query that finishes.

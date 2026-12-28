@@ -1,37 +1,45 @@
 'use client';
 
 import { useQuery } from '@tanstack/react-query';
+import { Skeleton } from '@/components/ui/skeleton';
 import { useTRPC } from '@/lib/trpc/utils';
 
-export function usePaidCreditPolicyReady() {
+export function usePaidCreditPolicy(options?: { enabled?: boolean }) {
   const trpc = useTRPC();
-  const policy = useQuery(trpc.user.getPaidCreditPolicy.queryOptions());
+  return useQuery(
+    trpc.user.getPaidCreditPolicy.queryOptions(undefined, { enabled: options?.enabled ?? true })
+  );
+}
+
+export function usePaidCreditPolicyReady(options?: { enabled?: boolean }) {
+  const policy = usePaidCreditPolicy(options);
   return policy.isSuccess && policy.data !== undefined;
 }
 
 export function CreditExpiryNotice({ purchase = 'credits' }: { purchase?: 'credits' | 'pass' }) {
-  const trpc = useTRPC();
-  const policyQuery = useQuery(trpc.user.getPaidCreditPolicy.queryOptions());
+  const policyQuery = usePaidCreditPolicy();
   const policy = policyQuery.data;
   const expiryPolicy = purchase === 'pass' ? policy?.passExpiryPolicy : policy?.creditExpiryPolicy;
 
-  if (!policyQuery.isSuccess) {
+  if (!policyQuery.isSuccess || policy === undefined) {
+    if (!policyQuery.isError) {
+      return (
+        <div role="status">
+          <Skeleton className="h-5 w-full" data-testid="credit-expiry-loading" />
+          <span className="sr-only">Loading credit expiration terms</span>
+        </div>
+      );
+    }
     return (
       <p className="text-muted-foreground text-xs leading-5" role="status">
-        {policyQuery.isError ? (
-          <>
-            Credit expiration terms are unavailable.{' '}
-            <button
-              type="button"
-              className="underline underline-offset-4"
-              onClick={() => void policyQuery.refetch()}
-            >
-              Retry loading terms
-            </button>
-          </>
-        ) : (
-          'Loading credit expiration terms...'
-        )}
+        Credit expiration terms are unavailable.{' '}
+        <button
+          type="button"
+          className="underline underline-offset-4"
+          onClick={() => void policyQuery.refetch()}
+        >
+          Retry loading terms
+        </button>
       </p>
     );
   }

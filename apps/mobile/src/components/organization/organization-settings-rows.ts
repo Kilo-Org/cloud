@@ -1,6 +1,8 @@
+import { type AppShellTarget } from '@kilocode/app-shared/auth';
 import {
   canManageOrganization,
   canManageOrganizationBilling,
+  isOrganizationGroupsEnabled,
   type OrganizationRole,
 } from '@kilocode/app-shared/organizations';
 import { type Href } from 'expo-router';
@@ -19,7 +21,6 @@ import {
   UsersRound,
 } from '@/components/ui/icons';
 import { i18n } from '@/i18n';
-import { type AppShellTarget } from '@/lib/app-shell-handoff';
 import { providerKeysHref } from '@/lib/byok/provider-key-scope';
 import { WEB_BASE_URL } from '@/lib/config';
 
@@ -46,11 +47,13 @@ import { WEB_BASE_URL } from '@/lib/config';
  * groups and BYOK are the areas the app reads and writes itself, so their rows
  * open the app's own screens instead of a page. Usage is visible to every
  * member, as on the web sidebar, and its row names the viewer's own usage for a
- * role the server answers self-scoped; the audit log's gate is the one its
- * procedure applies (billing role and the enterprise plan); groups take the
+ * role the server answers self-scoped; Auto routing replaces Model Access on
+ * non-enterprise organizations and is visible to every member there (read-only
+ * for a non-billing role); the audit log's gate is the one its
+ * procedure applies (owner role and the enterprise plan); groups take the
  * enterprise plan they are sold with; request logs and BYOK take the sidebar's
  * billing-role gate, which their procedures apply too; Model Access takes the
- * sidebar's billing-role gate and the enterprise plan its page refuses below;
+ * sidebar's billing-role gate on the enterprise plan;
  * guardrails take `owner`/`admin` and the organization's Kilo Encrypt setting,
  * which the guardrails procedure enforces; custom modes take no gate, which is
  * the gate their page has. BYOK additionally opens the app's own provider-keys
@@ -163,15 +166,15 @@ const TITLE_KEYS = {
 } satisfies Record<OrgSettingsArea, string>;
 
 /**
- * The audit log's gate. The sidebar lists the destination only for a billing
- * role on the enterprise plan, and the procedure behind it answers only a
- * billing role, so both the settings row and the screen's own guard read this.
+ * The audit log's gate. Both the web page and `organizations.auditLogs.*`
+ * require the owner role on the enterprise plan, so both the settings row and
+ * the screen's own guard read this.
  */
 export function canViewOrgAuditLog(
   role: OrganizationRole | undefined,
   plan: 'teams' | 'enterprise'
 ): boolean {
-  return canManageOrganizationBilling(role) && plan === 'enterprise';
+  return role === 'owner' && plan === 'enterprise';
 }
 
 type OrgInAppSettingsRowSpec = Readonly<{
@@ -197,7 +200,7 @@ const IN_APP_ROW_SPECS: readonly OrgInAppSettingsRowSpec[] = [
     area: 'groups',
     icon: UsersRound,
     href: () => '/(app)/(tabs)/(3_profile)/organization/groups',
-    visible: gate => gate.plan === 'enterprise',
+    visible: gate => isOrganizationGroupsEnabled(gate.plan),
   },
   // "Usage": the app's own usage screen reads the same summary, series and
   // breakdown the web page charts, so the row opens the screen. Every member
@@ -228,13 +231,15 @@ const IN_APP_ROW_SPECS: readonly OrgInAppSettingsRowSpec[] = [
     href: () => '/(app)/(tabs)/(3_profile)/organization/request-logs',
     visible: gate => canManageOrganizationBilling(gate.role),
   },
-  // "Model Access": the sidebar's own gate (billing role, enterprise plan),
-  // which is also the plan the page itself refuses below.
+  // "Auto routing" / "Model Access": non-enterprise organizations show the
+  // Auto routing hand-off to every member, read-only for a role that cannot
+  // manage billing, while enterprise Model Access keeps the web sidebar's
+  // billing-role gate.
   {
     area: 'providersAndModels',
     icon: Cpu,
     href: () => '/(app)/(tabs)/(3_profile)/organization/providers-and-models',
-    visible: gate => canManageOrganizationBilling(gate.role) && gate.plan === 'enterprise',
+    visible: gate => gate.plan === 'teams' || canManageOrganizationBilling(gate.role),
   },
   // Guardrails: owner/admin and the organization's Kilo Encrypt setting, which
   // the guardrails procedure itself enforces.
@@ -272,11 +277,15 @@ const IN_APP_TITLE_KEYS = {
 /**
  * The usage screen reads the whole organization for a billing role and only the
  * viewer's own usage for every other role, so the one row that opens it is named
- * for the scope that role reads. Every other area has one name for every role.
+ * for the scope that role reads. Providers and models is named for the plan's
+ * page: Auto routing below enterprise, the model form there.
  */
 function titleForArea(area: OrgInAppSettingsArea, gate: OrgInAppSettingsGate): string {
   if (area === 'usageDetails' && !canManageOrganizationBilling(gate.role)) {
     return i18n.t('usage.orgSelfEntryTitle');
+  }
+  if (area === 'providersAndModels' && gate.plan !== 'enterprise') {
+    return i18n.t('organizationModelAccess.autoRouting');
   }
   return i18n.t(IN_APP_TITLE_KEYS[area]);
 }

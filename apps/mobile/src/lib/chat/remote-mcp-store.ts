@@ -1,12 +1,24 @@
 import { useSyncExternalStore } from 'react';
 import { z } from 'zod';
 
+import {
+  clearRemoteMcpSessions,
+  invalidateRemoteMcpSessions,
+} from '@kilocode/harness-sdk/plugins/remote-mcp';
+
 import { createSecureStorePreference } from '@/lib/hooks/secure-store-preference';
 import { REMOTE_MCP_SERVERS_KEY } from '@/lib/storage-keys';
 
 import { isReservedMcpServerId } from './mcp-server-namespace';
-import { clearRemoteMcpOAuth, forgetRemoteMcpOAuth } from './remote-mcp-oauth-store';
+import {
+  clearRemoteMcpOAuth,
+  forgetRemoteMcpOAuth,
+  waitForRemoteMcpOAuthClear,
+} from './remote-mcp-oauth-store';
+import { notifyRemoteMcpServerMutation } from './remote-mcp-store-mutations';
 import { normalizeRemoteMcpUrl, sameRemoteMcpEndpoint } from './remote-mcp-url';
+
+export { subscribeRemoteMcpServerMutations } from './remote-mcp-store-mutations';
 
 export type RemoteMcpStoreProblem = 'duplicateUrl' | 'notFound';
 
@@ -292,6 +304,7 @@ export function addRemoteMcpServer(draft: RemoteMcpServerDraft): StoredRemoteMcp
     enabled: draft.enabled,
   };
   store.set([...current, server]);
+  notifyRemoteMcpServerMutation();
   return server;
 }
 
@@ -360,6 +373,11 @@ export function updateRemoteMcpServer(
     enabled: patch.enabled ?? existing.enabled,
   };
   store.set(current.map(server => (server.id === id ? updated : server)));
+  notifyRemoteMcpServerMutation();
+  invalidateRemoteMcpSessions(existing.url);
+  if (url !== existing.url) {
+    invalidateRemoteMcpSessions(url);
+  }
   if (!sameRemoteMcpEndpoint(existing.url, url) || updated.auth.type !== 'oauth') {
     void forgetRemoteMcpOAuth(id);
   }
@@ -374,6 +392,8 @@ export function deleteRemoteMcpServer(id: string): StoredRemoteMcpServer {
     throw new RemoteMcpStoreError('notFound');
   }
   store.set(current.filter(server => server.id !== id));
+  notifyRemoteMcpServerMutation();
+  invalidateRemoteMcpSessions(removed.url);
   void forgetRemoteMcpOAuth(id);
   return removed;
 }
@@ -387,6 +407,8 @@ export function setRemoteMcpServerEnabled(id: string, enabled: boolean): StoredR
   }
   const updated: StoredRemoteMcpServer = { ...existing, enabled };
   store.set(current.map(server => (server.id === id ? updated : server)));
+  notifyRemoteMcpServerMutation();
+  invalidateRemoteMcpSessions(existing.url);
   return updated;
 }
 
@@ -418,10 +440,17 @@ export function useRemoteMcpServers(): StoredRemoteMcpServer[] {
 }
 
 /**
- * Drops every server, and the OAuth tokens behind them, from memory and disk,
- * which is what signing out does.
+ * Drops every server, the OAuth tokens behind them, and every pooled session
+ * for them, from memory and disk, which is what signing out does.
  */
 export function clearRemoteMcpServers(): void {
   store.clear();
+  notifyRemoteMcpServerMutation();
   clearRemoteMcpOAuth();
+  clearRemoteMcpSessions();
+}
+
+/** Wait for the durable remote-MCP deletes scheduled by clearRemoteMcpServers. */
+export async function waitForRemoteMcpServersClear(): Promise<void> {
+  await Promise.all([store.whenCleared(), waitForRemoteMcpOAuthClear()]);
 }

@@ -24,6 +24,11 @@ const STAFF = { accountId: 'staff-1', sessionId: 'staff-session-1' };
 const SUBJECT = 'oauth/quarantined-1';
 const OPERATION_ID = '6f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e';
 const BODY = { subject: SUBJECT, source_version: 41, operation_id: OPERATION_ID };
+const BINDING = {
+  action: 'recovery_clear' as const,
+  subject: SUBJECT,
+  operation_id: OPERATION_ID,
+};
 
 const entry: FeedEntry = {
   kind: 'unblocked_account',
@@ -44,7 +49,7 @@ type Recorded = {
 function deps(
   overrides: {
     staff?: () => Promise<StaffCheck>;
-    outcome?: ClearCredentialRecoveryOutcome | 'throws' | 'unbound';
+    outcome?: ClearCredentialRecoveryOutcome | 'throws';
     published?: 'published' | 'unpublished';
   } = {}
 ) {
@@ -56,15 +61,14 @@ function deps(
     published,
     route: {
       callers: developmentServiceTokens,
-      staff: overrides.staff ?? (async () => ({ status: 'ok' as const, ...STAFF })),
-      record:
-        outcome === 'unbound'
-          ? null
-          : async (input: Recorded): Promise<ClearCredentialRecoveryOutcome> => {
-              recorded.push(input);
-              if (outcome === 'throws') throw new Error('connection reset');
-              return outcome;
-            },
+      staff:
+        overrides.staff ??
+        (async () => ({ status: 'ok' as const, ...STAFF, decisionBinding: BINDING })),
+      record: async (input: Recorded): Promise<ClearCredentialRecoveryOutcome> => {
+        recorded.push(input);
+        if (outcome === 'throws') throw new Error('connection reset');
+        return outcome;
+      },
       publish: async (entries: readonly FeedEntry[]) => {
         published.push([...entries]);
         return overrides.published ?? ('published' as const);
@@ -112,7 +116,7 @@ describe('the credential-recovery clear route', () => {
       ...route,
       staff: async (): Promise<StaffCheck> => {
         staffCalls += 1;
-        return { status: 'ok', ...STAFF };
+        return { status: 'ok', ...STAFF, decisionBinding: BINDING };
       },
     };
     const missing = await handleClearCredentialRecovery(post(null, BODY), counting);
@@ -130,23 +134,46 @@ describe('the credential-recovery clear route', () => {
   });
 
   it.each([
-    ['missing', '', 401, 'staff_token_required', { status: 'missing' as const }],
-    ['invalid', 'Bearer forged', 401, 'invalid_staff_token', { status: 'invalid' as const }],
-    ['not_staff', 'Bearer staff-token', 403, 'staff_required', { status: 'not_staff' as const }],
+    [
+      'missing',
+      '',
+      401,
+      'staff_token_required',
+      'Bearer realm="uts"',
+      { status: 'missing' as const },
+    ],
+    [
+      'invalid',
+      'Bearer forged',
+      401,
+      'invalid_staff_token',
+      'Bearer realm="uts", error="invalid_token"',
+      { status: 'invalid' as const },
+    ],
+    [
+      'not_staff',
+      'Bearer staff-token',
+      403,
+      'staff_required',
+      null,
+      { status: 'not_staff' as const },
+    ],
     [
       'unavailable',
       'Bearer staff-token',
       503,
       'temporarily_unavailable',
+      null,
       { status: 'unavailable' as const },
     ],
   ] as const)(
     'refuses a staff token that is %s, writing nothing',
-    async (_name, staffHeader, expectedStatus, expectedError, check) => {
+    async (_name, staffHeader, expectedStatus, expectedError, expectedChallenge, check) => {
       const { recorded, published, route } = deps({ staff: async () => check });
       const response = await handleClearCredentialRecovery(post(TOKEN, BODY, staffHeader), route);
       expect(response.status).toBe(expectedStatus);
       expect(await response.json()).toEqual({ error: expectedError });
+      expect(response.headers.get('WWW-Authenticate')).toBe(expectedChallenge);
       if (expectedStatus === 503) expect(response.headers.get('Retry-After')).toBe('5');
       expect(recorded).toEqual([]);
       expect(published).toEqual([]);
@@ -169,15 +196,6 @@ describe('the credential-recovery clear route', () => {
       expect(await response.json()).toEqual({ error: 'invalid_request' });
     }
     expect(recorded).toEqual([]);
-    expect(published).toEqual([]);
-  });
-
-  it('fails closed with a retryable 503 while the operator store is unbound', async () => {
-    const { published, route } = deps({ outcome: 'unbound' });
-    const response = await handleClearCredentialRecovery(post(TOKEN, BODY), route);
-    expect(response.status).toBe(503);
-    expect(response.headers.get('Retry-After')).toBe('5');
-    expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
     expect(published).toEqual([]);
   });
 
@@ -253,23 +271,31 @@ describe('the credential-recovery clear route', () => {
     }
   });
 
-  it('clears with an unbound staff token and logs the dual-accept warning', async () => {
+  it('refuses an unbound staff token with 403 before any write', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
-      const { recorded, route } = deps();
+      const { recorded, published, route } = deps({
+        staff: async () => ({ status: 'ok' as const, ...STAFF }),
+      });
       const response = await handleClearCredentialRecovery(post(TOKEN, BODY), route);
-      expect(response.status).toBe(200);
-      expect(recorded).toHaveLength(1);
-      const warnings = warn.mock.calls.map(([line]) => JSON.parse(String(line)));
-      expect(warnings).toEqual([
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: 'decision_binding_mismatch' });
+      expect(recorded).toEqual([]);
+      expect(published).toEqual([]);
+      expect(warn).not.toHaveBeenCalled();
+      const errors = error.mock.calls.map(([line]) => JSON.parse(String(line)));
+      expect(errors).toEqual([
         {
-          event: 'uts.recovery_clear.unbound_staff_token',
+          event: 'uts.recovery.clear.decision_binding_mismatch',
           operationId: OPERATION_ID,
           subject: SUBJECT,
           staffSessionId: STAFF.sessionId,
+          missing: true,
         },
       ]);
     } finally {
+      error.mockRestore();
       warn.mockRestore();
     }
   });

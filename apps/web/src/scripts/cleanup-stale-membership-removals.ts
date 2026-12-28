@@ -109,9 +109,13 @@ async function main() {
     console.log(
       `Stale removal tombstones before: ${preview.rows} (organizations: ${preview.organizations})`
     );
-    await cliConfirm(
-      `Delete ${preview.rows} stale removal tombstones across ${preview.organizations} organizations?`
-    );
+    if (
+      !(await cliConfirm(
+        `Delete ${preview.rows} stale removal tombstones across ${preview.organizations} organizations?`
+      ))
+    ) {
+      return;
+    }
   }
 
   const outcome = await db.transaction(async tx => {

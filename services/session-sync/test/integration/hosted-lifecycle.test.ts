@@ -1,3 +1,4 @@
+import { SESSION_TITLE_MAX_CHARS } from '@kilocode/session-ingest-contracts';
 import {
   createExecutionContext,
   runDurableObjectAlarm,
@@ -13,7 +14,7 @@ import { blobs, session } from '../../src/db/sqlite-schema';
 import { usage } from '../../src/db/tenant-sqlite-schema';
 import { getSessionSyncDOStub, RETENTION_MS } from '../../src/dos/SessionSyncDO';
 import { getTenantStub } from '../../src/dos/SessionSyncTenantDO';
-import { errorBodySchema, type Principal } from '../../src/protocol';
+import { errorBodySchema, LIMITS, type Principal } from '../../src/protocol';
 import { batch, client, member, newSessionID, personal, sha256, testEnv } from '../helpers';
 import {
   eraseStsConfig,
@@ -843,6 +844,85 @@ describe('compare-and-set producer lease', () => {
     expect(await testEnv.SESSION_SYNC_R2.head(key)).toBeNull();
   });
 
+  it('keeps blob count reserved across advanceLease until cleanup deletes fenced zero-byte attempts', async () => {
+    const principal = personal(`hosted-blob-count-${crypto.randomUUID()}`);
+    const { sessionID, stub, sourceID } = await precreated(principal);
+    await stub.register(
+      { principal, sessionID, request: { version: 1, sourceID } },
+      producer(ALLOCATION_A, 1)
+    );
+    await runInDurableObject(stub, (_instance, state) => {
+      const db = drizzle(state.storage);
+      state.storage.transactionSync(() => {
+        for (let index = 0; index < LIMITS.sessionBlobs - 1; index++) {
+          db.insert(blobs)
+            .values({
+              hash: index.toString(16).padStart(64, '0'),
+              attempt: crypto.randomUUID(),
+              producer_epoch: 1,
+              bytes: 0,
+              state: 'ready',
+              deadline: Date.now() + LIMITS.uploadMs,
+              created_at: Date.now(),
+            })
+            .run();
+        }
+      });
+    });
+
+    const bytes = new TextEncoder().encode('fenced quota upload');
+    const fenced = await stub.beginBlob(
+      { principal, sessionID, blob: { hash: await sha256(bytes), bytes: bytes.byteLength } },
+      producer(ALLOCATION_A, 1)
+    );
+    if (!fenced.ok || fenced.value.status !== 'upload') throw new Error('Expected an upload');
+    const { deadline } = fenced.value;
+
+    expect(
+      await stub.advanceProducerLease({
+        sessionID,
+        request: {
+          version: 1,
+          principal,
+          expectedEpoch: 1,
+          transitionId: crypto.randomUUID(),
+          nextAllocationID: ALLOCATION_B,
+        },
+      })
+    ).toMatchObject({ ok: true, value: { producerEpoch: 2 } });
+
+    // The fenced attempt stays in blobs as cleaning with bytes=0, so quota remains full until sweep.
+    const stillBlocked = await stub.beginBlob(
+      { principal, sessionID, blob: { hash: await sha256(new Uint8Array([42])), bytes: 1 } },
+      producer(ALLOCATION_B, 2)
+    );
+    expect(stillBlocked.ok).toBe(false);
+    if (!stillBlocked.ok) expect(stillBlocked.error.code).toBe('storage_budget_exceeded');
+
+    await runInDurableObject(stub, async instance => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(deadline + 61_000);
+      try {
+        await instance.alarm();
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+    // Deleting the zero-byte fenced attempt frees exactly one slot in the cached blob count.
+    const admitted = await stub.beginBlob(
+      { principal, sessionID, blob: { hash: await sha256(new Uint8Array([43])), bytes: 1 } },
+      producer(ALLOCATION_B, 2)
+    );
+    expect(admitted.ok).toBe(true);
+
+    const fullAgain = await stub.beginBlob(
+      { principal, sessionID, blob: { hash: await sha256(new Uint8Array([44])), bytes: 1 } },
+      producer(ALLOCATION_B, 2)
+    );
+    expect(fullAgain.ok).toBe(false);
+    if (!fullAgain.ok) expect(fullAgain.error.code).toBe('storage_budget_exceeded');
+  });
+
   it('lets the replacement producer retry a fenced hash and removes only the old key', async () => {
     const principal = personal(`hosted-pending-replace-${crypto.randomUUID()}`);
     const { sessionID, stub, sourceID } = await precreated(principal);
@@ -1524,7 +1604,7 @@ describe('hosted metadata', () => {
     // A session whose CLI entity already holds a creation placeholder accepts generatedTitle,
     // and deleting the session scrubs generated_title cleanly.
     const placeholderSession = await precreated(principal);
-    const placeholderTitle = 'New session - 2026-12-10T18:00:00.000Z';
+    const placeholderTitle = '  Child session - 2026-12-10T18:00:00.000Z  ';
     expect(
       await placeholderSession.stub.register(
         {
@@ -1612,6 +1692,56 @@ describe('hosted metadata', () => {
         request: { version: 1, principal, generatedTitle: 'Should not clobber CLI title' },
       })
     ).toMatchObject({ ok: true, value: { session: { title: 'Existing CLI title' } } });
+  });
+
+  it('clips legacy over-bound stored titles in bindings and tenant summaries', async () => {
+    const principal = personal(`hosted-legacy-title-${crypto.randomUUID()}`);
+    const { sessionID, stub } = await precreated(principal);
+    const summary = () =>
+      getTenantStub(testEnv, { type: 'user', id: principal.userID }).lookupSession({
+        sessionID,
+      });
+    const overBound = (char: string) => char.repeat(SESSION_TITLE_MAX_CHARS + 7);
+
+    const override = overBound('o');
+    await runInDurableObject(stub, (_instance, state) => {
+      drizzle(state.storage)
+        .update(session)
+        .set({ title_override: override, generated_title: overBound('g') })
+        .run();
+    });
+    const overrideBinding = await stub.updateHostedMetadata({
+      sessionID,
+      request: { version: 1, principal, status: 'busy' },
+    });
+    expect(overrideBinding).toMatchObject({
+      ok: true,
+      value: { session: { title: override.slice(0, SESSION_TITLE_MAX_CHARS) } },
+    });
+    expect(await summary()).toMatchObject({
+      ok: true,
+      value: { title: override.slice(0, SESSION_TITLE_MAX_CHARS) },
+    });
+
+    const generated = overBound('g');
+    await runInDurableObject(stub, (_instance, state) => {
+      drizzle(state.storage)
+        .update(session)
+        .set({ title_override: null, generated_title: generated })
+        .run();
+    });
+    const generatedBinding = await stub.updateHostedMetadata({
+      sessionID,
+      request: { version: 1, principal, status: 'idle' },
+    });
+    expect(generatedBinding).toMatchObject({
+      ok: true,
+      value: { session: { title: generated.slice(0, SESSION_TITLE_MAX_CHARS) } },
+    });
+    expect(await summary()).toMatchObject({
+      ok: true,
+      value: { title: generated.slice(0, SESSION_TITLE_MAX_CHARS) },
+    });
   });
 
   it('updates hosted status and coalesces activity summaries', async () => {

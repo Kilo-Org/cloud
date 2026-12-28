@@ -10,6 +10,7 @@ import {
   BOUNCER_AFTER_RESPONSE_WAIT,
   BOUNCER_BREAKER_THRESHOLD,
   BOUNCER_COUNT_LOG_INTERVAL_MS,
+  BOUNCER_CREDIT_EVENT_OUTBOX_WAIT,
   BOUNCER_NO_WAIT,
   BOUNCER_SIGNUP_WAIT,
   BOUNCER_SIGNUP_WAIT_MS,
@@ -97,7 +98,9 @@ function harness(
   };
 }
 
-/** An admission call (`true`: decide's 250 ms wait) or an outbox delivery (`false`: none). */
+/**
+ * An admission call (`true`: decide's 250 ms wait) or a no-wait call (`false`, usage-event outbox).
+ */
 function call(
   scope: BouncerScope,
   wait: boolean | BouncerTokenWait,
@@ -164,6 +167,57 @@ afterEach(() => {
 });
 
 describe('createBouncerAuth', () => {
+  it('primes held tokens and refusals synchronously without another read or timer', async () => {
+    jest.useFakeTimers();
+    const h = harness('kilocode-ai-gateway', GATEWAY_SCOPES, { preload: true });
+    await jest.advanceTimersByTimeAsync(0);
+    h.getHeld.mockReturnValueOnce({ status: 'token', token: TOKEN });
+    h.getHeld.mockReturnValueOnce({ status: 'unavailable', error: denied() });
+    h.auth.prime('bouncer:decide');
+    h.auth.prime('bouncer:decide');
+    expect(h.getHeld).toHaveBeenCalledTimes(2);
+    expect(jest.getTimerCount()).toBe(0);
+    expect(h.waitUntil).not.toHaveBeenCalled();
+    expect(h.read).not.toHaveBeenCalled();
+  });
+
+  it('shares one cold prime and warms usage only after decide succeeds', async () => {
+    jest.useFakeTimers();
+    const h = harness('kilocode-ai-gateway', GATEWAY_SCOPES);
+    const mint = Promise.withResolvers<string>();
+    h.read.mockResolvedValue(TOKEN).mockReturnValueOnce(mint.promise);
+    h.auth.prime('bouncer:decide');
+    h.auth.prime('bouncer:decide');
+    await jest.advanceTimersByTimeAsync(1);
+    expect(h.read).toHaveBeenCalledTimes(1);
+    mint.resolve(TOKEN);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(h.read.mock.calls.map(([target]) => target.scope)).toEqual([
+      'bouncer:decide',
+      'bouncer:usage.write',
+    ]);
+    expect(h.skipJitter).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips jitter when priming over an in-flight non-admission read', async () => {
+    jest.useFakeTimers();
+    const h = harness('kilocode-ai-gateway', GATEWAY_SCOPES);
+    const mint = Promise.withResolvers<string>();
+    h.read.mockResolvedValue(TOKEN).mockReturnValueOnce(mint.promise);
+    const afterResponse = h.auth.headers({ ...decideCall, wait: BOUNCER_AFTER_RESPONSE_WAIT });
+    await jest.advanceTimersByTimeAsync(1);
+    expect(h.skipJitter).not.toHaveBeenCalled();
+
+    h.auth.prime('bouncer:decide');
+    h.auth.prime('bouncer:decide');
+    await jest.advanceTimersByTimeAsync(1);
+    expect(h.read).toHaveBeenCalledTimes(1);
+    expect(h.skipJitter).toHaveBeenCalledTimes(1);
+
+    mint.resolve(TOKEN);
+    await expect(afterResponse).resolves.toMatchObject({ authorization: `Bearer ${TOKEN}` });
+  });
+
   it('never reads a scope the app is not granted', async () => {
     const h = harness('kilocode-ai-gateway', GATEWAY_SCOPES);
     h.read.mockResolvedValue(TOKEN);
@@ -637,11 +691,15 @@ describe('createBouncerAuth', () => {
       await expect(pending).resolves.toEqual({ 'x-kilo-caller': 'kilocode-app' });
     });
 
-    it('waits for a renewal mint after the response, never moving the breaker', async () => {
+    it('waits for the credit-event cron drain mint after the response, never moving the breaker', async () => {
+      expect(BOUNCER_CREDIT_EVENT_OUTBOX_WAIT).toEqual({
+        ms: BOUNCER_TOKEN_WAIT_MS,
+        admission: false,
+      });
       const h = harness('kilocode-app', WEB_SCOPES);
       const renewal = Promise.withResolvers<string>();
       h.read.mockReturnValue(renewal.promise);
-      const pending = h.auth.headers(call('bouncer:usage.write', BOUNCER_AFTER_RESPONSE_WAIT));
+      const pending = h.auth.headers(call('bouncer:usage.write', BOUNCER_CREDIT_EVENT_OUTBOX_WAIT));
       expect(await settledAt(pending, 100)).toBe(false);
       renewal.resolve(TOKEN);
       await expect(pending).resolves.toMatchObject({ authorization: `Bearer ${TOKEN}` });
@@ -649,14 +707,14 @@ describe('createBouncerAuth', () => {
       expect(h.skipJitter).not.toHaveBeenCalled();
       h.read.mockReturnValue(Promise.withResolvers<string>().promise);
       for (let index = 0; index < BOUNCER_BREAKER_THRESHOLD + 1; index += 1) {
-        const late = h.auth.headers(call('bouncer:usage.write', BOUNCER_AFTER_RESPONSE_WAIT));
+        const late = h.auth.headers(call('bouncer:usage.write', BOUNCER_CREDIT_EVENT_OUTBOX_WAIT));
         await jest.advanceTimersByTimeAsync(BOUNCER_TOKEN_WAIT_MS);
         await expect(late).resolves.toEqual({ 'x-kilo-caller': 'kilocode-app' });
       }
       expect(breakerOpened(h)).toBe(0);
     });
 
-    it('never waits on an outbox delivery', async () => {
+    it('never waits on a usage-event outbox delivery', async () => {
       const h = harness('kilocode-app', WEB_SCOPES);
       h.read.mockReturnValue(Promise.withResolvers<string>().promise);
       const pending = h.auth.headers(call('bouncer:usage.write', BOUNCER_NO_WAIT));

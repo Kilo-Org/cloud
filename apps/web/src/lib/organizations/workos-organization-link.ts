@@ -4,6 +4,8 @@ import { and, eq, isNull, or } from 'drizzle-orm';
 import { isUniqueViolation } from '@/lib/db-errors';
 import { advanceOrganizationAuthorityVersion } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { invalidateAllSsoDiscoveryWorkosFallback } from '@/lib/auth/sso-discovery-workos-fallback';
+import { invalidateOrganizationSsoStatus } from '@/lib/organizations/sso-status';
+import { invalidateOrganizationSsoPolicyCache } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 
 /**
  * A WorkOS organization cannot be recorded as this Kilo organization's
@@ -47,6 +49,8 @@ export async function linkWorkOsOrganization(
       return updated;
     });
     if (rowCount === 1) {
+      invalidateOrganizationSsoStatus(organizationId);
+      invalidateOrganizationSsoPolicyCache(organizationId);
       invalidateAllSsoDiscoveryWorkosFallback();
       return;
     }

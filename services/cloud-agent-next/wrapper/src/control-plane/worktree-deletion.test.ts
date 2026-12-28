@@ -27,6 +27,7 @@ import {
   invalidateChangesRemoteRefreshCache,
   refreshChangesRemotes,
 } from '../control/worktree-git-operations.js';
+import { worktreeDeletePayloadSchema } from '../../../src/shared/sandbox-control-protocol.js';
 import {
   controlDiagnosticFieldsSchema,
   type ControlDiagnosticFields,
@@ -669,6 +670,20 @@ describe('control-plane wrapper worktree deletion (R2)', () => {
     expect(frames).toMatchObject([
       { type: 'worktree.result', requestId: 'req-invalid', ok: false, error: { retryable: true } },
     ]);
+  });
+
+  test('accepts legacy-shaped session ids and rejects wrong-length ids in the manifest', () => {
+    const payload = (id: string) => ({ worktreeId, directory, sessionIds: [id] });
+
+    expect(worktreeDeletePayloadSchema.safeParse(payload(`ses_${'z'.repeat(26)}`)).success).toBe(
+      true
+    );
+    expect(worktreeDeletePayloadSchema.safeParse(payload(`ses_${'z'.repeat(25)}`)).success).toBe(
+      false
+    );
+    expect(worktreeDeletePayloadSchema.safeParse(payload(`ses_${'z'.repeat(27)}`)).success).toBe(
+      false
+    );
   });
 });
 

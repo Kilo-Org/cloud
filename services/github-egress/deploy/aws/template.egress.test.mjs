@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { CLOUDFLARE_IPV4_RANGES } from '../../../../packages/web-shared/src/lib/cloudflare-ip.ts';
+import {
+  GITHUB_EGRESS_DENIED_EVENT,
+  GITHUB_EGRESS_EVENT_PREFIX,
+  GITHUB_EGRESS_REQUEST_EVENT,
+} from '../../../../packages/github-egress-client/src/events.ts';
 
 const template = JSON.parse(readFileSync(new URL('template.egress.json', import.meta.url), 'utf8'));
 // journald-events.fixture.json holds hand-written synthetic records. They follow the documented
@@ -13,6 +20,24 @@ const resources = template.Resources;
 const ofType = type => Object.entries(resources).filter(([, resource]) => resource.Type === type);
 const ref = name => ({ Ref: name });
 const getAtt = (name, attribute) => ({ 'Fn::GetAtt': [name, attribute] });
+
+test('a CI rollout changes only the resources that the stack policy opens', () => {
+  const policy = JSON.parse(readFileSync(new URL('stack-policy.json', import.meta.url), 'utf8'));
+  const open = policy.Statement.filter(statement => statement.Effect === 'Allow')
+    .flatMap(statement => statement.Resource)
+    .map(resource => resource.replace('LogicalResourceId/', ''));
+  const locked = Object.keys(resources)
+    .filter(name => !open.includes(name))
+    .sort()
+    .map(name => [name, resources[name]]);
+  // CI may not update the other resources. Rollouts began to roll back when literals here became
+  // parameters with the same values, and that blocked all Worker deploys. If this hash changes, an
+  // administrator must update the live stack with the new template before the change merges.
+  assert.equal(
+    createHash('sha256').update(JSON.stringify(locked)).digest('hex'),
+    '7b2bf2b21c0bc728b723b46d60b9961a3398338f2d562c6a041074bf3ff90119'
+  );
+});
 
 test('the stack is fixed to us-east-1 and spreads two zones over public and private subnets', () => {
   assert.deepEqual(template.Rules.Region.Assertions[0].Assert, {
@@ -286,26 +311,9 @@ test('no SSH, and the load balancer is the only ingress source for the instances
     resources.AlbSecurityGroup.Properties.GroupDescription,
     'Public HTTPS load balancer for the GitHub egress.'
   );
-  const expectedCloudflareIpv4Cidrs = [
-    '173.245.48.0/20',
-    '103.21.244.0/22',
-    '103.22.200.0/22',
-    '103.31.4.0/22',
-    '141.101.64.0/18',
-    '108.162.192.0/18',
-    '190.93.240.0/20',
-    '188.114.96.0/20',
-    '197.234.240.0/22',
-    '198.41.128.0/17',
-    '162.158.0.0/15',
-    '104.16.0.0/13',
-    '104.24.0.0/14',
-    '172.64.0.0/13',
-    '131.0.72.0/22',
-  ];
   assert.deepEqual(
     inlineIngress('AlbSecurityGroup'),
-    expectedCloudflareIpv4Cidrs.map(cidr => ({
+    CLOUDFLARE_IPV4_RANGES.map(cidr => ({
       Description: 'Cloudflare proxied HTTPS',
       IpProtocol: 'tcp',
       FromPort: 443,
@@ -417,12 +425,14 @@ test('the denial filter selects a collector denial and not a normal request', ()
     return record;
   };
   const serviceLine = record => JSON.parse(record.body.MESSAGE);
-  assert.equal(serviceLine(collected('denied')).event, 'github_egress_denied');
-  assert.equal(serviceLine(collected('request')).event, 'github_egress_request');
+  assert.equal(serviceLine(collected('denied')).event, GITHUB_EGRESS_DENIED_EVENT);
+  assert.equal(serviceLine(collected('request')).event, GITHUB_EGRESS_REQUEST_EVENT);
+  assert.equal(template.Metadata.KiloEventPrefix, GITHUB_EGRESS_EVENT_PREFIX);
+  assert.ok(GITHUB_EGRESS_DENIED_EVENT.startsWith(GITHUB_EGRESS_EVENT_PREFIX));
 
   // The template uses a JSON field equality with an asterisk wildcard on each side. The helper
   // below is a local simulation of that JSON filter, not the CloudWatch evaluator.
-  assert.equal(filter.FilterPattern, '{ $.body.MESSAGE = "*github_egress_denied*" }');
+  assert.equal(filter.FilterPattern, `{ $.body.MESSAGE = "*${GITHUB_EGRESS_DENIED_EVENT}*" }`);
   const matches = (pattern, record) => {
     const parsed = /^\{ \$\.([\w.]+) = "(.*)" \}$/.exec(pattern);
     assert.ok(parsed, `the test supports the documented JSON filter shape: ${pattern}`);

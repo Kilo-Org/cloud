@@ -1,5 +1,10 @@
 import 'server-only';
-import { UTS_ANTHROPIC_ISSUER } from '@kilocode/uts-contracts';
+import {
+  UTS_ANTHROPIC_AUTHORIZATION_ENDPOINT,
+  UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER,
+  UTS_ANTHROPIC_ISSUER,
+  UTS_ANTHROPIC_TOKEN_ENDPOINT,
+} from '@kilocode/uts-contracts';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { isClaudeFederationConfigured } from './federation-jwt';
 
@@ -12,7 +17,9 @@ import { isClaudeFederationConfigured } from './federation-jwt';
  */
 
 const DEFAULT_OIDC_ISSUER = UTS_ANTHROPIC_ISSUER;
-const DEFAULT_AUTH_BASE_URL = 'https://auth.claude.com';
+const DEFAULT_AUTH_BASE_URL = new URL(UTS_ANTHROPIC_AUTHORIZATION_ENDPOINT).origin;
+const CLAUDE_AUTHORIZE_PATH = new URL(UTS_ANTHROPIC_AUTHORIZATION_ENDPOINT).pathname;
+const CLAUDE_TOKEN_PATH = new URL(UTS_ANTHROPIC_TOKEN_ENDPOINT).pathname;
 const DEFAULT_API_BASE_URL = 'https://api.anthropic.com';
 
 function withoutTrailingSlash(url: string): string {
@@ -34,17 +41,16 @@ export const CLAUDE_AUTH_BASE_URL = withoutTrailingSlash(
   getEnvVariable('CLAUDE_AUTH_BASE_URL') || DEFAULT_AUTH_BASE_URL
 );
 
-export const CLAUDE_AUTHORIZE_URL = `${CLAUDE_AUTH_BASE_URL}/oauth/authorize`;
+export const CLAUDE_AUTHORIZE_URL = `${CLAUDE_AUTH_BASE_URL}${CLAUDE_AUTHORIZE_PATH}`;
 export const CLAUDE_PAR_URL = `${CLAUDE_AUTH_BASE_URL}/v1/oauth/par`;
-export const CLAUDE_TOKEN_URL = `${CLAUDE_AUTH_BASE_URL}/v1/oauth/token`;
+export const CLAUDE_TOKEN_URL = `${CLAUDE_AUTH_BASE_URL}${CLAUDE_TOKEN_PATH}`;
 
 /** The Claude API: user profiles, the federation token exchange, and inference. */
 export const CLAUDE_API_BASE_URL = withoutTrailingSlash(
   getEnvVariable('CLAUDE_API_BASE_URL') || DEFAULT_API_BASE_URL
 );
 
-export const CLAUDE_CLIENT_ASSERTION_TYPE =
-  'urn:ietf:params:oauth:client-assertion-type:jwt-bearer';
+export const CLAUDE_CLIENT_ASSERTION_TYPE = UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER;
 
 /** The "Sign in with Claude" OAuth app. Its client ID is public. */
 export const CLAUDE_SIGN_IN_CLIENT_ID = getEnvVariable('CLAUDE_SIGN_IN_CLIENT_ID');

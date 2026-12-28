@@ -4,42 +4,16 @@
  * static artifact (`import catalog from '../catalog.json'`).
  */
 
-/**
- * One published tRPC procedure, as recorded in services/kilo-mcp/catalog.json.
- * `kind` is the procedure's own kind: a `query` reads data, a `mutation`
- * changes it. The transport, and what a failure means, differ per kind.
- */
 import type {
+  Catalog,
+  CatalogRow,
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
 } from '@kilocode/uts-contracts';
 import type { CloudAgentAuthority } from '../../../packages/worker-utils/src/cloud-agent-authority';
 
-export type CatalogRow = {
-  path: string;
-  kind: 'query' | 'mutation';
-  summary: string;
-  /** Published JSON Schema (draft 2020-12) of the procedure input, `{}` when it takes none. */
-  inputSchema: Record<string, unknown>;
-  tags: string[];
-  searchBlob: string;
-  /**
-   * Set by the catalog dump only on rows whose tRPC procedure sits behind
-   * `adminProcedure` (or a guard derived from it); absent means the row is
-   * available to every grant.
-   */
-  admin?: true;
-  /**
-   * Set by the catalog dump only on rows from the `debug` router; absent means
-   * the row is available to every grant. A row is *guarded* when either this or
-   * `admin` is present (`isGuardedRow` in src/search.ts).
-   */
-  debug?: true;
-};
-
-/** The whole catalog: keyed by procedure path. */
-export type Catalog = Record<string, CatalogRow>;
+export type { Catalog, CatalogRow };
 
 /**
  * The per-grant props the OAuth provider library decrypts into `ctx.props` for
@@ -240,6 +214,11 @@ export type ProtectedRequestsApi = {
     code: string;
     nowIso: string;
   }): Promise<OtpSubmitOutcome>;
+  /**
+   * Explicitly invalidate a pending protected request owned by `sessionId`
+   * (for example, when the user declines or cancels an MRTR OTP elicitation).
+   */
+  cancelProtectedRequest?(id: string, sessionId: string): Promise<void>;
 };
 
 /**
@@ -261,15 +240,80 @@ export type SearchAllowance = {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 };
 
+/**
+ * Canonical JSON-RPC and MCP protocol error codes for this worker. Producers,
+ * error classes, protocol helpers, and analytics all read this one frozen table
+ * so a code can never drift between emission and classification.
+ */
+export const JSON_RPC_ERROR_CODES = Object.freeze({
+  PARSE_ERROR: -32700,
+  INVALID_REQUEST: -32600,
+  METHOD_NOT_FOUND: -32601,
+  INVALID_PARAMS: -32602,
+  /** A local or upstream failure that is not the caller's fault (retryable when marked so). */
+  INTERNAL_ERROR: -32000,
+  /** The library already authenticated the request; this is the post-auth "no Kilo token bound" case. */
+  UNAUTHORIZED: -32001,
+  /** Legacy (2025-11-25 and earlier) resource-not-found code; 2026-07-28 uses INVALID_PARAMS (-32602). */
+  LEGACY_RESOURCE_NOT_FOUND: -32002,
+  HEADER_MISMATCH: -32020,
+  UNSUPPORTED_PROTOCOL_VERSION: -32022,
+} as const);
+
 /** Error whose fields map onto a JSON-RPC error response. */
 export class JsonRpcFailure extends Error {
   readonly code: number;
   readonly data?: Record<string, unknown>;
 
-  constructor(code: number, message: string, data?: Record<string, unknown>) {
-    super(message);
+  constructor(
+    code: number,
+    message: string,
+    data?: Record<string, unknown>,
+    options?: ErrorOptions
+  ) {
+    super(message, options);
     this.name = 'JsonRpcFailure';
     this.code = code;
     this.data = data;
+  }
+}
+
+/**
+ * Unknown or unpublished tool name in `tools/call`. Per SEP-1303, unknown tools
+ * remain JSON-RPC protocol errors (`-32602`) rather than `isError: true` tool
+ * execution results.
+ */
+export class UnknownToolFailure extends JsonRpcFailure {
+  constructor(message: string) {
+    super(JSON_RPC_ERROR_CODES.INVALID_PARAMS, message);
+    this.name = 'UnknownToolFailure';
+  }
+}
+
+/**
+ * Authority / permission refusal during `tools/call` (e.g. mismatched or
+ * expired Cloud Agent authority). Remains a JSON-RPC protocol error (`-32602`)
+ * rather than an `isError: true` tool execution result.
+ */
+export class ProtocolAuthorityFailure extends JsonRpcFailure {
+  constructor(message: string) {
+    super(JSON_RPC_ERROR_CODES.INVALID_PARAMS, message);
+    this.name = 'ProtocolAuthorityFailure';
+  }
+}
+
+/**
+ * Raised when a UTS bearer with a narrower scope (e.g. `kilo-mcp:catalog.read`)
+ * calls a valid procedure covered by a broader consent scope. Caught at the HTTP
+ * transport boundary to emit HTTP 403 + RFC 6750 `WWW-Authenticate` step-up
+ * challenge (SEP-835).
+ */
+export class InsufficientScopeError extends Error {
+  readonly requiredScope: string;
+
+  constructor(requiredScope: string) {
+    super(`Insufficient scope: ${requiredScope}`);
+    this.name = 'InsufficientScopeError';
+    this.requiredScope = requiredScope;
   }
 }

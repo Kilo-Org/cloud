@@ -1,4 +1,17 @@
-import { Buffer } from 'node:buffer';
+import {
+  GOOGLE_PLAY_INTEGRITY_SCOPE,
+  GOOGLE_PLAY_INTEGRITY_TOKEN_REFRESH_MARGIN_MS,
+  GOOGLE_PLAY_INTEGRITY_VERDICT_LABELS,
+  PlayIntegrityDecodeResponseSchema,
+  PlayIntegrityTokenPayloadSchema,
+  certificateDigestsMatch,
+  isPlayIntegrityVerdictFresh,
+  parsePlayIntegrityCertificateDigest,
+  type PlayIntegrityEndpoints,
+  type PlayRefusal,
+  type PlayVerdict,
+  type ServiceAccountKey,
+} from '@kilocode/uts-contracts';
 import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { SignJWT, importPKCS8 } from 'jose';
 import { z } from 'zod';
@@ -12,30 +25,6 @@ import { readBoundedText } from '../request-body';
  * refusal names the rule that failed, never a value from the verdict.
  */
 
-/** Where the decode and the service account's token exchange go. */
-export type PlayIntegrityEndpoints = { tokenUri: string; apiBase: string };
-
-/** Google's endpoints, the only ones a deployed environment uses. */
-export const GOOGLE_PLAY_INTEGRITY_ENDPOINTS: PlayIntegrityEndpoints = {
-  tokenUri: 'https://oauth2.googleapis.com/token',
-  apiBase: 'https://playintegrity.googleapis.com/v1',
-};
-
-/** The fields UTS uses of a Google service-account key file (JSON). */
-export const ServiceAccountKeySchema = z
-  .looseObject({
-    type: z.literal('service_account'),
-    client_email: z.email(),
-    private_key_id: z.string().regex(/^[0-9a-f]{40}$/),
-    private_key: z.string().startsWith('-----BEGIN PRIVATE KEY-----'),
-  })
-  .transform(key => ({
-    clientEmail: key.client_email,
-    privateKeyId: key.private_key_id,
-    privateKeyPem: key.private_key,
-  }));
-export type ServiceAccountKey = z.output<typeof ServiceAccountKeySchema>;
-
 /** Cloudflare Workers `federated_credentials` (`provider: "gcp"`) binding shape. */
 export type PlayIntegrityFederatedBinding = {
   fetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
@@ -45,45 +34,21 @@ export type PlayIntegrityAuth =
   | { kind: 'federated'; binding: PlayIntegrityFederatedBinding }
   | { kind: 'service_account_key'; key: ServiceAccountKey };
 
-const PLAY_INTEGRITY_SCOPE = 'https://www.googleapis.com/auth/playintegrity';
 /** Each Google call is given up after this long. */
 const GOOGLE_CALL_TIMEOUT_MS = 4_000;
 /** Google's answers are small documents; a larger body is never held whole in memory. */
 const GOOGLE_TOKEN_MAX_BYTES = 16 * 1024;
 const GOOGLE_DECODE_MAX_BYTES = 64 * 1024;
-/** A cached access token is replaced this long before it expires. */
-const TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000;
 
 const AccessTokenResponseSchema = z.looseObject({
   access_token: z.string().min(1),
   expires_in: z.number().int().positive(),
 });
 
-/**
- * The parts of the decoded verdict UTS checks (Play Integrity `TokenPayloadExternal`). A verdict
- * without them does not pass.
- */
-const TokenPayloadSchema = z.looseObject({
-  requestDetails: z.looseObject({
-    requestPackageName: z.string(),
-    requestHash: z.string().optional(),
-    timestampMillis: z
-      .string()
-      .regex(/^[0-9]{1,16}$/)
-      .transform(Number),
-  }),
-  appIntegrity: z.looseObject({
-    appRecognitionVerdict: z.string(),
-    packageName: z.string().optional(),
-    certificateSha256Digest: z.array(z.string()).optional(),
-  }),
-  deviceIntegrity: z.looseObject({
-    deviceRecognitionVerdict: z.array(z.string()).optional(),
-  }),
-});
-export type PlayVerdict = z.output<typeof TokenPayloadSchema>;
+export type { PlayRefusal, PlayVerdict };
 
-const DecodeResponseSchema = z.looseObject({ tokenPayloadExternal: z.unknown() });
+/** Backward-compatible name for the shared canonical digest parser. */
+export const parseCertificateDigest = parsePlayIntegrityCertificateDigest;
 
 export type PlayDecodeResult =
   | { status: 'decoded'; verdict: PlayVerdict }
@@ -119,7 +84,7 @@ async function exchangeAccessToken(
   fetcher: typeof fetch,
   nowMs: number
 ): Promise<{ token: string; refreshAt: number }> {
-  const assertion = await new SignJWT({ scope: PLAY_INTEGRITY_SCOPE })
+  const assertion = await new SignJWT({ scope: GOOGLE_PLAY_INTEGRITY_SCOPE })
     .setProtectedHeader({ alg: 'RS256', typ: 'JWT', kid: key.privateKeyId })
     .setIssuer(key.clientEmail)
     .setAudience(endpoints.tokenUri)
@@ -156,7 +121,7 @@ async function exchangeAccessToken(
   const body = AccessTokenResponseSchema.parse(JSON.parse(text));
   return {
     token: body.access_token,
-    refreshAt: nowMs + body.expires_in * 1000 - TOKEN_REFRESH_MARGIN_MS,
+    refreshAt: nowMs + body.expires_in * 1000 - GOOGLE_PLAY_INTEGRITY_TOKEN_REFRESH_MARGIN_MS,
   };
 }
 
@@ -365,8 +330,8 @@ export function playIntegrityDecoder(deps: {
     } catch {
       return { status: 'invalid_token' };
     }
-    const decoded = DecodeResponseSchema.safeParse(document);
-    const verdict = TokenPayloadSchema.safeParse(decoded.data?.tokenPayloadExternal);
+    const decoded = PlayIntegrityDecodeResponseSchema.safeParse(document);
+    const verdict = PlayIntegrityTokenPayloadSchema.safeParse(decoded.data?.tokenPayloadExternal);
     return verdict.success
       ? { status: 'decoded', verdict: verdict.data }
       : { status: 'invalid_token' };
@@ -379,32 +344,6 @@ export type PlayExpectation = {
   /** The SHA-256 of each accepted app signing certificate. */
   certificateDigests: readonly Uint8Array[];
 };
-
-export type PlayRefusal =
-  | 'request_hash_mismatch'
-  | 'package_mismatch'
-  | 'stale'
-  | 'app_not_recognized'
-  | 'certificate_mismatch'
-  | 'device_integrity';
-
-/** How old a verdict may be, and how far ahead of this clock. */
-const VERDICT_MAX_AGE_MS = 5 * 60 * 1000;
-const VERDICT_MAX_SKEW_MS = 60 * 1000;
-
-/**
- * A SHA-256 digest as configured or as Google sends it: 64 hex digits (with or without colons, as
- * the Play Console shows them) or base64 (Google's base64url, with or without padding). Null for
- * anything that is not 32 bytes.
- */
-export function parseCertificateDigest(value: string): Uint8Array | null {
-  const trimmed = value.trim();
-  const hex = trimmed.replaceAll(':', '');
-  if (/^[0-9a-fA-F]{64}$/.test(hex)) return new Uint8Array(Buffer.from(hex, 'hex'));
-  if (!/^[A-Za-z0-9_+/-]{43}=?$/.test(trimmed)) return null;
-  const bytes = new Uint8Array(Buffer.from(trimmed.replace(/=$/, ''), 'base64url'));
-  return bytes.length === 32 ? bytes : null;
-}
 
 /**
  * Checks a decoded verdict: bound to `requestHash` (a standard request), for the package, recent,
@@ -425,20 +364,28 @@ export function checkPlayVerdict(
   ) {
     return refused('package_mismatch');
   }
-  const age = nowMs - verdict.requestDetails.timestampMillis;
-  if (age > VERDICT_MAX_AGE_MS || age < -VERDICT_MAX_SKEW_MS) return refused('stale');
-  if (verdict.appIntegrity.appRecognitionVerdict !== 'PLAY_RECOGNIZED') {
+  if (!isPlayIntegrityVerdictFresh(verdict.requestDetails.timestampMillis, nowMs)) {
+    return refused('stale');
+  }
+  if (
+    verdict.appIntegrity.appRecognitionVerdict !==
+    GOOGLE_PLAY_INTEGRITY_VERDICT_LABELS.playRecognized
+  ) {
     return refused('app_not_recognized');
   }
-  const accepted = new Set(
-    expected.certificateDigests.map(digest => Buffer.from(digest).toString('hex'))
-  );
-  const signedWithAccepted = (verdict.appIntegrity.certificateSha256Digest ?? []).some(value => {
-    const digest = parseCertificateDigest(value);
-    return digest !== null && accepted.has(Buffer.from(digest).toString('hex'));
-  });
-  if (!signedWithAccepted) return refused('certificate_mismatch');
-  if (!verdict.deviceIntegrity.deviceRecognitionVerdict?.includes('MEETS_DEVICE_INTEGRITY')) {
+  if (
+    !certificateDigestsMatch(
+      verdict.appIntegrity.certificateSha256Digest ?? [],
+      expected.certificateDigests
+    )
+  ) {
+    return refused('certificate_mismatch');
+  }
+  if (
+    !verdict.deviceIntegrity?.deviceRecognitionVerdict?.includes(
+      GOOGLE_PLAY_INTEGRITY_VERDICT_LABELS.meetsDeviceIntegrity
+    )
+  ) {
     return refused('device_integrity');
   }
   return { status: 'verified' };

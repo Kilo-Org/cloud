@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import * as Haptics from 'expo-haptics';
 
+import { requestA11yFocus } from '@/lib/a11y/announce';
 import { makeCached } from '@/lib/active-sessions-live-sync.test-helpers';
 import { ShareDestinationList } from '@/components/share/share-destination-list';
 import { type ShareDestinationRow } from '@/components/share/share-destinations';
@@ -65,6 +66,9 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
 vi.mock('@/lib/persist/encrypted-kv', () => ({
   getItem: vi.fn().mockResolvedValue(null),
   setItem: vi.fn().mockResolvedValue(undefined),
+  listEntryValues: vi.fn().mockResolvedValue([]),
+  setItems: vi.fn().mockResolvedValue(undefined),
+  removeItems: vi.fn().mockResolvedValue(undefined),
   clearScope: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock('@/components/ui/icons', () => ({
@@ -93,6 +97,9 @@ vi.mock('@/components/agents/session-list-section-header', () => ({
 }));
 vi.mock('@/lib/organization-context', () => ({
   useOrganization: () => ({ organizationId: null, isLoaded: true }),
+}));
+vi.mock('@/lib/a11y/announce', () => ({
+  requestA11yFocus: vi.fn(),
 }));
 vi.mock('@/lib/agent-session-cache', () => ({
   prefetchSessionTranscript: vi.fn(),
@@ -130,6 +137,7 @@ const tickerNow = vi.hoisted(() => ({ value: null as number | null }));
 vi.mock('@/lib/hooks/use-now-ticker', () => ({
   useNowTicker: () => tickerNow.value ?? Date.now(),
   useRelativeTimeNow: () => tickerNow.value ?? Date.now(),
+  useRelativeTimeBucketNow: () => tickerNow.value ?? Date.now(),
 }));
 
 const session: StoredSession = {
@@ -641,6 +649,7 @@ describe('StoredSessionRow long-press preview', () => {
     vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-08-28T12:00:00.000Z'));
     vi.mocked(Haptics.impactAsync).mockClear();
     vi.mocked(prefetchSessionTranscript).mockClear();
+    vi.mocked(requestA11yFocus).mockClear();
     onDelete.mockClear();
     onRename.mockClear();
     closeSessionPreviewStore();
@@ -687,12 +696,13 @@ describe('StoredSessionRow long-press preview', () => {
       title: 'Fix login bug',
       initialRenameValue: 'Fix login bug',
       live: false,
-      statusKind: null,
-      needsInput: false,
+      status: null,
       totalCostMicrodollars: 120_000,
       onRename,
       onDelete,
     });
+    expect(snapshot.target).not.toHaveProperty('statusKind');
+    expect(snapshot.target).not.toHaveProperty('needsInput');
     expect(Haptics.impactAsync).not.toHaveBeenCalled();
     expect(hosts(renderer, 'RenameModal')).toHaveLength(0);
   });
@@ -729,6 +739,43 @@ describe('StoredSessionRow long-press preview', () => {
     expect(Haptics.impactAsync).not.toHaveBeenCalled();
   });
 
+  it('supplies a focus restore callback targeting the row Pressable', () => {
+    const renderer = mount(managedRow());
+    act(() => {
+      pressableProps(renderer)?.onLongPress?.();
+    });
+    const restoreFocus = getSessionPreviewSnapshot().target?.restoreFocus;
+    expect(restoreFocus).toBeTypeOf('function');
+
+    act(() => {
+      restoreFocus?.();
+    });
+
+    expect(requestA11yFocus).toHaveBeenCalledTimes(1);
+    const focusRef = vi.mocked(requestA11yFocus).mock.calls[0]?.[0];
+    expect(focusRef?.current).not.toBeNull();
+  });
+
+  it('keeps the restore callback a safe no-op after the row unmounts', () => {
+    const renderer = mount(managedRow());
+    act(() => {
+      pressableProps(renderer)?.onLongPress?.();
+    });
+    const restoreFocus = getSessionPreviewSnapshot().target?.restoreFocus;
+    act(() => {
+      renderer.unmount();
+    });
+    mounted.splice(mounted.indexOf(renderer), 1);
+
+    expect(() => {
+      act(() => {
+        restoreFocus?.();
+      });
+    }).not.toThrow();
+    const focusRef = vi.mocked(requestA11yFocus).mock.calls[0]?.[0];
+    expect(focusRef?.current).toBeNull();
+  });
+
   it('seeds initialRenameValue empty for a session the backend has not named', () => {
     const renderer = mount(
       managedRow({ session: { ...session, title: 'New session - 2026-09-20T08:10:35.172Z' } })
@@ -750,16 +797,18 @@ describe('StoredSessionRow long-press preview', () => {
     expect(getSessionPreviewSnapshot().target?.initialRenameValue).toBe('Fix login bug');
   });
 
-  it('forwards live and statusKind the same way the row paints them', () => {
+  it('forwards live and raw status without derived state', () => {
     const renderer = mount(managedRow({ live: true, session: { ...session, status: 'question' } }));
     act(() => {
       pressableProps(renderer)?.onLongPress?.();
     });
-    expect(getSessionPreviewSnapshot().target).toMatchObject({
+    const target = getSessionPreviewSnapshot().target;
+    expect(target).toMatchObject({
       live: true,
-      statusKind: 'needsInput',
-      needsInput: true,
+      status: 'question',
     });
+    expect(target).not.toHaveProperty('statusKind');
+    expect(target).not.toHaveProperty('needsInput');
   });
 });
 

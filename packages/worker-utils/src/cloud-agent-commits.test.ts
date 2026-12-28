@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  FULL_COMMIT_SHA_CASE_INSENSITIVE_PATTERN,
+  FULL_COMMIT_SHA_PATTERN,
+  fullCommitShaCaseInsensitiveSchema,
+  fullCommitShaSchema,
+} from '@kilocode/session-ingest-contracts';
+import {
   autoCommitRecordSchema,
   commitHashSchema,
   MAX_AUTO_COMMIT_MESSAGE_BYTES,
@@ -15,6 +21,18 @@ const record = {
 };
 
 describe('auto-commit metadata contracts', () => {
+  it('shares the canonical full commit SHA contract', () => {
+    expect(commitHashSchema).toBe(fullCommitShaSchema);
+    for (const hash of ['a'.repeat(40), 'f'.repeat(64)]) {
+      expect(FULL_COMMIT_SHA_PATTERN.test(hash)).toBe(true);
+      expect(FULL_COMMIT_SHA_CASE_INSENSITIVE_PATTERN.test(hash)).toBe(true);
+    }
+    expect(FULL_COMMIT_SHA_PATTERN.test('A'.repeat(40))).toBe(false);
+    expect(FULL_COMMIT_SHA_CASE_INSENSITIVE_PATTERN.test('A'.repeat(40))).toBe(true);
+    expect(fullCommitShaSchema.safeParse('A'.repeat(40)).success).toBe(false);
+    expect(fullCommitShaCaseInsensitiveSchema.safeParse('A'.repeat(64)).success).toBe(true);
+  });
+
   it('accepts full SHA-1 and SHA-256 only', () => {
     for (const hash of ['a'.repeat(40), 'b'.repeat(64)])
       expect(commitHashSchema.safeParse(hash).success).toBe(true);
@@ -29,6 +47,14 @@ describe('auto-commit metadata contracts', () => {
     expect(autoCommitRecordSchema.safeParse({ ...record, committedAt: 'yesterday' }).success).toBe(
       false
     );
+  });
+
+  it('preserves the optional bounded repository', () => {
+    expect(autoCommitRecordSchema.parse(record)).toEqual(record);
+    const withRepository = { ...record, repository: 'owner/repo' };
+    expect(autoCommitRecordSchema.parse(withRepository)).toEqual(withRepository);
+    for (const repository of ['', 'a'.repeat(501)])
+      expect(autoCommitRecordSchema.safeParse({ ...record, repository }).success).toBe(false);
   });
 
   it('limits messages by UTF-8 bytes', () => {

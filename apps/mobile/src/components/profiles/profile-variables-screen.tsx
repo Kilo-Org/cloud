@@ -1,5 +1,5 @@
 import { type Href } from 'expo-router';
-import { type ReactNode, useCallback, useState } from 'react';
+import { type ReactNode, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { toast } from 'sonner-native';
@@ -9,7 +9,6 @@ import { ProfileManageSlot } from '@/components/profiles/profile-manage-slot';
 import { selectProfileReadErrorView } from '@/components/profiles/profile-read-error-view';
 import { ProfileSectionHeader } from '@/components/profiles/profile-section-header';
 import {
-  applyVariableEdit,
   type ProfileVarSource,
   type VariableEdit,
   type VariableRow,
@@ -36,17 +35,10 @@ import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useCloseEditorOnDeniedPermission } from '@/lib/hooks/use-close-editor-on-denied-permission';
 import { useOrganizationProfilePermission } from '@/lib/hooks/use-can-manage-profiles';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
+import { hasUsableMessage } from '@/lib/usable-error-message';
 
 /** Stable empty fallback so the derived list is not a new array each render. */
 const NO_VARS: readonly ProfileVarSource[] = [];
-
-/**
- * The mutation hook toasts `error.message`; the screen only supplies a
- * fallback when the server sent nothing readable.
- */
-function hasUsableMessage(error: unknown): boolean {
-  return error instanceof Error && error.message.trim().length > 0;
-}
 
 /**
  * The edit the inline form seeds from. A secret's value is never seeded: the
@@ -85,16 +77,11 @@ export function ProfileVariablesScreen({
   const permission = useOrganizationProfilePermission(organizationId);
   const canManage = permission === 'allowed';
 
-  const serverVars: readonly ProfileVarSource[] = varsQuery.data ?? NO_VARS;
-  // The screen owns the list so a saved edit shows immediately; the sync below
-  // swaps in the server's copy whenever a refetch lands, so the list never
-  // blanks and never drifts from server truth.
-  const [vars, setVars] = useState<readonly ProfileVarSource[]>(serverVars);
-  const [syncedVars, setSyncedVars] = useState<readonly ProfileVarSource[]>(serverVars);
-  if (serverVars !== syncedVars) {
-    setSyncedVars(serverVars);
-    setVars(serverVars);
-  }
+  // The query cache is the one source of the list: mutations invalidate
+  // `agentProfiles.vars`, and the refetch replaces the rows. Keeping a local
+  // copy here would drift on refetches and retain a submitted secret value
+  // instead of the masked one the server returns.
+  const vars: readonly ProfileVarSource[] = varsQuery.data ?? NO_VARS;
 
   // `null` = closed, `''` = the add form, any other value = the key being edited.
   // The form it opens is a draft: it and its fields survive a remount (see
@@ -157,7 +144,6 @@ export function ProfileVariablesScreen({
       }
       return false;
     }
-    setVars(current => applyVariableEdit(current, edit));
     setEditingKey(null);
     clearFormDraft(draftScope);
     return true;
@@ -175,7 +161,6 @@ export function ProfileVariablesScreen({
       }
       return;
     }
-    setVars(current => current.filter(v => v.key !== key));
   };
 
   const confirmDelete = (key: string) => {

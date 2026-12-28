@@ -7,6 +7,7 @@ import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { cliSessions, cli_sessions_v2 } from '@kilocode/db/schema';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
+import { convertToCloudMessages } from '@/components/cloud-agent-next/legacy-session-types';
 
 let mockSessionSyncWorkerUrl = '';
 
@@ -28,6 +29,10 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/utils.server'),
   errorExceptInTest: jest.fn(),
 }));
+jest.mock('@/components/cloud-agent-next/legacy-session-types', () => {
+  const actual = jest.requireActual('@/components/cloud-agent-next/legacy-session-types');
+  return { ...actual, convertToCloudMessages: jest.fn(actual.convertToCloudMessages) };
+});
 const mockLimit = jest.fn();
 const mockWhere = jest.fn((_where: SQL) => ({ limit: mockLimit }));
 const mockFrom = jest.fn((_table: typeof cliSessions | typeof cli_sessions_v2) => ({
@@ -99,6 +104,7 @@ it('constrains personal v1 and v2 lookups to owner and null organization', async
 
 it('constrains organization lookups without restricting the bot owner', async () => {
   await getWebhookRequestLogs(undefined, 'org-id', 'trigger', requestId);
+  expect(mockFrom.mock.calls).toEqual([[cliSessions], [cli_sessions_v2]]);
   for (const [where] of mockWhere.mock.calls) {
     const query = new PgDialect().sqlToQuery(where);
     expect(query.sql).toContain('"organization_id" =');
@@ -204,6 +210,40 @@ it('ignores non-record v1 blob entries in the structured transcript', async () =
   });
 });
 
+it('issues v1 and v2 session lookups concurrently', async () => {
+  let resolveV1!: (rows: unknown[]) => void;
+  const v1Rows = new Promise<unknown[]>(resolve => {
+    resolveV1 = resolve;
+  });
+  let v2Requested = false;
+  mockLimit.mockImplementationOnce(() => v1Rows);
+  mockLimit.mockImplementationOnce(() => {
+    v2Requested = true;
+    return Promise.resolve([]);
+  });
+
+  const resultPromise = readLogs();
+  await new Promise(resolve => setImmediate(resolve));
+  const requestedConcurrently = v2Requested;
+  resolveV1([]);
+  const result = await resultPromise;
+
+  expect(requestedConcurrently).toBe(true);
+  expect(result.logsReady).toBe(false);
+});
+
+it('converts v1 blob content into CloudMessages only once', async () => {
+  mockLimit.mockResolvedValueOnce([{ blobUrl: 'blob-key' }]);
+  jest
+    .mocked(getBlobContent)
+    .mockResolvedValue([{ ts: 1, type: 'say', say: 'text', text: 'hello' }]);
+
+  const result = await readLogs();
+
+  expect(result.logs).toEqual([expect.objectContaining({ message: 'hello' })]);
+  expect(convertToCloudMessages).toHaveBeenCalledTimes(1);
+});
+
 it('converts v2 snapshots using the stored owner for storage access', async () => {
   mockLimit
     .mockResolvedValueOnce([])
@@ -212,21 +252,60 @@ it('converts v2 snapshots using the stored owner for storage access', async () =
     info: { id: 'ses_123' },
     messages: [
       {
-        info: { id: 'msg_1', role: 'user', time: { created: 1 } },
-        parts: [{ id: 'part_1', type: 'text', text: 'prompt' }],
+        info: {
+          id: 'msg_1',
+          sessionID: 'ses_123',
+          role: 'user',
+          time: { created: 1 },
+          agent: 'build',
+          model: { providerID: 'anthropic', modelID: 'claude' },
+        },
+        parts: [
+          {
+            id: 'prt_1',
+            sessionID: 'ses_123',
+            messageID: 'msg_1',
+            type: 'text',
+            text: 'prompt',
+          },
+        ],
       },
       {
-        info: { id: 'msg_2', role: 'assistant', time: { created: 2 } },
+        info: {
+          id: 'msg_2',
+          sessionID: 'ses_123',
+          parentID: 'msg_1',
+          role: 'assistant',
+          time: { created: 2 },
+          modelID: 'claude',
+          providerID: 'anthropic',
+          mode: 'build',
+          agent: 'build',
+          path: { cwd: '/workspace', root: '/workspace' },
+          cost: 0,
+          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        },
         parts: [
-          { id: 'part_2', type: 'text', text: 'Reading the file' },
           {
-            id: 'part_3',
+            id: 'prt_2',
+            sessionID: 'ses_123',
+            messageID: 'msg_2',
+            type: 'text',
+            text: 'Reading the file',
+          },
+          {
+            id: 'prt_3',
+            sessionID: 'ses_123',
+            messageID: 'msg_2',
             type: 'tool',
+            callID: 'call_1',
             tool: 'read',
             state: {
               status: 'completed',
               input: { filePath: 'src/index.ts' },
               output: 'contents',
+              title: 'read',
+              metadata: {},
               time: { start: 1, end: 2 },
             },
           },
@@ -369,7 +448,7 @@ it('minimizes v2 organization transcripts without tool outputs, private inputs, 
         },
         parts: [
           {
-            id: 'part_1',
+            id: 'prt_1',
             sessionID: 'ses_org',
             messageID: 'msg_1',
             type: 'text',
@@ -385,8 +464,12 @@ it('minimizes v2 organization transcripts without tool outputs, private inputs, 
           role: 'assistant',
           time: { created: 2, completed: 3 },
           error: {
-            name: 'ApiError',
-            data: { message: 'message error', responseBody: 'SECRET_BODY' },
+            name: 'APIError',
+            data: {
+              message: 'message error',
+              isRetryable: true,
+              responseBody: 'SECRET_BODY',
+            },
           },
           modelID: 'SECRET_MODEL',
           providerID: 'SECRET_PROVIDER',
@@ -403,7 +486,7 @@ it('minimizes v2 organization transcripts without tool outputs, private inputs, 
         },
         parts: [
           {
-            id: 'part_2',
+            id: 'prt_2',
             sessionID: 'ses_org',
             messageID: 'msg_2',
             type: 'text',
@@ -411,7 +494,7 @@ it('minimizes v2 organization transcripts without tool outputs, private inputs, 
             metadata: { secret: 'SECRET_TEXT_METADATA' },
           },
           {
-            id: 'part_3',
+            id: 'prt_3',
             sessionID: 'ses_org',
             messageID: 'msg_2',
             type: 'tool',
@@ -431,7 +514,7 @@ it('minimizes v2 organization transcripts without tool outputs, private inputs, 
               time: { start: 10, end: 20 },
               attachments: [
                 {
-                  id: 'part_file',
+                  id: 'prt_file',
                   sessionID: 'ses_org',
                   messageID: 'msg_2',
                   type: 'file',
@@ -443,7 +526,7 @@ it('minimizes v2 organization transcripts without tool outputs, private inputs, 
             },
           },
           {
-            id: 'part_4',
+            id: 'prt_4',
             sessionID: 'ses_org',
             messageID: 'msg_2',
             type: 'reasoning',
@@ -451,7 +534,7 @@ it('minimizes v2 organization transcripts without tool outputs, private inputs, 
             time: { start: 21, end: 22 },
           },
           {
-            id: 'part_5',
+            id: 'prt_5',
             sessionID: 'ses_org',
             messageID: 'msg_2',
             type: 'file',
@@ -460,7 +543,7 @@ it('minimizes v2 organization transcripts without tool outputs, private inputs, 
             url: 'data:SECRET_FILE_URL',
           },
           {
-            id: 'part_6',
+            id: 'prt_6',
             sessionID: 'ses_org',
             messageID: 'msg_2',
             type: 'tool',
@@ -476,7 +559,7 @@ it('minimizes v2 organization transcripts without tool outputs, private inputs, 
             },
           },
           {
-            id: 'part_7',
+            id: 'prt_7',
             sessionID: 'ses_org',
             messageID: 'msg_2',
             type: 'text',
@@ -484,13 +567,13 @@ it('minimizes v2 organization transcripts without tool outputs, private inputs, 
             synthetic: true,
           },
           {
-            id: 'part_8',
+            id: 'prt_8',
             sessionID: 'ses_org',
             messageID: 'msg_2',
             type: 'step-start',
           },
           {
-            id: 'part_9',
+            id: 'prt_9',
             sessionID: 'ses_org',
             messageID: 'msg_2',
             type: 'tool',
@@ -603,7 +686,7 @@ it('reads a workspace session from the Cloud Agent DO when the session mirrors a
         },
         parts: [
           {
-            id: 'part_1',
+            id: 'prt_1',
             sessionID: 'ses_workspace',
             messageID: 'msg_1',
             type: 'text',
@@ -628,7 +711,7 @@ it('reads a workspace session from the Cloud Agent DO when the session mirrors a
         },
         parts: [
           {
-            id: 'part_2',
+            id: 'prt_2',
             sessionID: 'ses_workspace',
             messageID: 'msg_2',
             type: 'text',
@@ -694,7 +777,7 @@ it('returns a fallback transcript when a primary mirror fails', async () => {
         },
         parts: [
           {
-            id: 'part_1',
+            id: 'prt_1',
             sessionID: 'ses_workspace',
             messageID: 'msg_1',
             type: 'text',
@@ -882,4 +965,129 @@ it('returns empty when a v1 blob is missing', async () => {
   const result = await readLogs();
   expect(result.logsReady).toBe(false);
   expect(result.transcript).toBeNull();
+});
+
+it('returns incremental deltas for matching cursors and falls back on invalid cursors', async () => {
+  let lookup = 0;
+  mockLimit.mockImplementation(async () =>
+    lookup++ % 2 === 0 ? [] : [{ sessionId: 'ses_logs', userId: 'owner' }]
+  );
+  const firstMessage = {
+    info: {
+      id: 'msg_1',
+      sessionID: 'ses_logs',
+      role: 'user',
+      time: { created: 1 },
+      agent: 'build',
+      model: { providerID: 'fixture', modelID: 'fixture' },
+    },
+    parts: [
+      {
+        id: 'prt_1',
+        sessionID: 'ses_logs',
+        messageID: 'msg_1',
+        type: 'text',
+        text: 'first request',
+      },
+    ],
+  };
+  const secondMessage = {
+    info: {
+      id: 'msg_2',
+      sessionID: 'ses_logs',
+      parentID: 'msg_1',
+      role: 'assistant',
+      time: { created: 2 },
+      modelID: 'fixture',
+      providerID: 'fixture',
+      mode: 'build',
+      agent: 'build',
+      path: { cwd: '/workspace', root: '/workspace' },
+      cost: 0,
+      tokens: {
+        input: 0,
+        output: 0,
+        reasoning: 0,
+        cache: { read: 0, write: 0 },
+      },
+    },
+    parts: [
+      {
+        id: 'prt_2',
+        sessionID: 'ses_logs',
+        messageID: 'msg_2',
+        type: 'text',
+        text: 'first response',
+      },
+    ],
+  };
+  const thirdMessage = {
+    info: {
+      id: 'msg_3',
+      sessionID: 'ses_logs',
+      role: 'user',
+      time: { created: 3 },
+      agent: 'build',
+      model: { providerID: 'fixture', modelID: 'fixture' },
+    },
+    parts: [
+      {
+        id: 'prt_3',
+        sessionID: 'ses_logs',
+        messageID: 'msg_3',
+        type: 'text',
+        text: 'follow up',
+      },
+    ],
+  };
+  jest.mocked(fetchSessionSnapshot).mockResolvedValue({
+    info: { id: 'ses_logs' },
+    messages: [firstMessage, secondMessage],
+  } as never);
+
+  const first = await getWebhookRequestLogs('oauth/owner', undefined, 'trigger', requestId);
+  expect(first.logsReady).toBe(true);
+  expect(first.incremental).toBe(false);
+  expect(first.nextCursor).toBeTruthy();
+
+  jest.mocked(fetchSessionSnapshot).mockResolvedValue({
+    info: { id: 'ses_logs' },
+    messages: [firstMessage, secondMessage, thirdMessage],
+  } as never);
+
+  const next = await getWebhookRequestLogs('oauth/owner', undefined, 'trigger', requestId, {
+    cursor: first.nextCursor,
+  });
+  expect(next.incremental).toBe(true);
+  expect(next.fromIndex).toBe(2);
+  expect(next.logFromIndex).toBe(2);
+  expect(next.transcript?.messages).toEqual([thirdMessage]);
+  expect(next.logs).toEqual([expect.objectContaining({ message: 'follow up' })]);
+
+  const unchanged = await getWebhookRequestLogs('oauth/owner', undefined, 'trigger', requestId, {
+    cursor: next.nextCursor,
+  });
+  expect(unchanged.incremental).toBe(true);
+  expect(unchanged.fromIndex).toBe(3);
+  expect(unchanged.transcript?.messages).toEqual([]);
+  expect(unchanged.logs).toEqual([]);
+
+  const fallback = await getWebhookRequestLogs('oauth/owner', undefined, 'trigger', requestId, {
+    cursor: 'malformed',
+  });
+  expect(fallback.incremental).toBe(false);
+  expect(fallback.fromIndex).toBe(0);
+  expect(fallback.transcript?.messages).toEqual([firstMessage, secondMessage, thirdMessage]);
+});
+
+it('not-ready responses never include cursor fields on fallback', async () => {
+  const result = await getWebhookRequestLogs('oauth/owner', undefined, 'trigger', requestId, {
+    cursor: 'malformed',
+  });
+  expect(result).toEqual({
+    logs: [],
+    transcript: null,
+    processStatus: 'inprogress',
+    logsReady: false,
+  });
 });

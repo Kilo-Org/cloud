@@ -12,6 +12,8 @@ import {
   beginProviderOAuthAttempt,
   cancelProviderOAuthAttempt,
   consumeProviderOAuthAttempt,
+  hasPendingProviderOAuthAttempt,
+  pruneProviderOAuthAttempts,
 } from './provider-oauth-attempts';
 import { connectVerifiedGitHubInstallation } from './db/github-installations';
 import { anonymizeCloudUserData } from '@/lib/user';
@@ -319,7 +321,7 @@ describe('provider OAuth attempts', () => {
     expect(personalEnvironments).toHaveLength(1);
   });
 
-  it('globally prunes another owner expired retention row without touching active attempts', async () => {
+  it('prunes another owner expired retention rows explicitly without touching active attempts', async () => {
     const oldOwner = await insertTestUser();
     const activeOwner = await insertTestUser();
     await db.insert(provider_oauth_attempts).values({
@@ -338,6 +340,14 @@ describe('provider OAuth attempts', () => {
       state: 'active-state',
       purpose: 'provider_install',
     });
+    await expect(
+      db
+        .select()
+        .from(provider_oauth_attempts)
+        .where(eq(provider_oauth_attempts.state_hash, 'old-hash'))
+    ).resolves.toHaveLength(1);
+
+    await pruneProviderOAuthAttempts();
 
     await expect(
       db
@@ -348,6 +358,212 @@ describe('provider OAuth attempts', () => {
     await expect(
       db.select().from(provider_oauth_attempts).where(eq(provider_oauth_attempts.status, 'pending'))
     ).resolves.toHaveLength(1);
+  });
+
+  it('drains expired retention rows across multiple bounded batches', async () => {
+    const actor = await insertTestUser();
+    const recentExpiry = new Date(Date.now() - 60_000).toISOString();
+    const oldExpiry = '2020-01-01T00:00:00.000Z';
+    await db.insert(provider_oauth_attempts).values([
+      ...Array.from({ length: 250 }, (_, index) => ({
+        provider: 'discord' as const,
+        purpose: 'provider_install' as const,
+        state_hash: `batch-consumed-${index}`,
+        initiated_by_user_id: actor.id,
+        owned_by_user_id: actor.id,
+        status: 'consumed' as const,
+        expires_at: recentExpiry,
+      })),
+      ...Array.from({ length: 250 }, (_, index) => ({
+        provider: 'discord' as const,
+        purpose: 'provider_install' as const,
+        state_hash: `batch-old-${index}`,
+        initiated_by_user_id: actor.id,
+        owned_by_user_id: actor.id,
+        status: 'expired' as const,
+        expires_at: oldExpiry,
+      })),
+    ]);
+    await beginProviderOAuthAttempt({
+      actorUserId: actor.id,
+      owner: { type: 'user', id: actor.id },
+      provider: 'slack',
+      state: 'batch-active-state',
+    });
+
+    await pruneProviderOAuthAttempts();
+
+    const remaining = await db
+      .select()
+      .from(provider_oauth_attempts)
+      .where(eq(provider_oauth_attempts.owned_by_user_id, actor.id));
+    expect(remaining.filter(row => row.status === 'expired')).toHaveLength(250);
+    expect(remaining.filter(row => row.status === 'pending')).toHaveLength(1);
+    expect(remaining.some(row => row.state_hash.startsWith('batch-old-'))).toBe(false);
+  });
+
+  it('checks pending attempts in a read-only transaction without mutating expired rows', async () => {
+    const actor = await insertTestUser();
+    const owner = { type: 'user' as const, id: actor.id };
+    await db.insert(provider_oauth_attempts).values({
+      provider: 'discord',
+      purpose: 'provider_install',
+      state_hash: 'expired-hash',
+      initiated_by_user_id: actor.id,
+      owned_by_user_id: actor.id,
+      status: 'pending',
+      expires_at: '2020-01-01T00:00:00.000Z',
+    });
+
+    await expect(
+      db.transaction(async tx => {
+        await tx.execute(sql`SET TRANSACTION READ ONLY`);
+        return hasPendingProviderOAuthAttempt(tx, [owner]);
+      })
+    ).resolves.toBe(false);
+    const [untouched] = await db
+      .select()
+      .from(provider_oauth_attempts)
+      .where(eq(provider_oauth_attempts.state_hash, 'expired-hash'));
+    expect(untouched?.status).toBe('pending');
+
+    await beginProviderOAuthAttempt({
+      actorUserId: actor.id,
+      owner,
+      provider: 'slack',
+      state: 'active-state',
+      purpose: 'provider_install',
+    });
+    await expect(
+      db.transaction(async tx => {
+        await tx.execute(sql`SET TRANSACTION READ ONLY`);
+        return hasPendingProviderOAuthAttempt(tx, [owner]);
+      })
+    ).resolves.toBe(true);
+    await expect(db.transaction(tx => hasPendingProviderOAuthAttempt(tx, []))).resolves.toBe(false);
+  });
+
+  it('does not block another owner or prune globally on a locked expired attempt', async () => {
+    const oldOwner = await insertTestUser();
+    const activeOwner = await insertTestUser();
+    const active = { type: 'user' as const, id: activeOwner.id };
+    const [lockedExpired, unlockedExpired] = await db
+      .insert(provider_oauth_attempts)
+      .values([
+        {
+          provider: 'discord',
+          purpose: 'provider_install',
+          state_hash: 'locked-expired-hash',
+          initiated_by_user_id: oldOwner.id,
+          owned_by_user_id: oldOwner.id,
+          status: 'pending',
+          expires_at: '2020-01-01T00:00:00.000Z',
+        },
+        {
+          provider: 'linear',
+          purpose: 'provider_install',
+          state_hash: 'unlocked-expired-hash',
+          initiated_by_user_id: oldOwner.id,
+          owned_by_user_id: oldOwner.id,
+          status: 'expired',
+          expires_at: '2020-01-01T00:00:00.000Z',
+        },
+      ])
+      .returning({ id: provider_oauth_attempts.id });
+    let release: (() => void) | undefined;
+    const barrier = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    let locked: (() => void) | undefined;
+    const rowLocked = new Promise<void>(resolve => {
+      locked = resolve;
+    });
+    const holder = db.transaction(async tx => {
+      await tx
+        .select({ id: provider_oauth_attempts.id })
+        .from(provider_oauth_attempts)
+        .where(eq(provider_oauth_attempts.id, lockedExpired!.id))
+        .for('update');
+      locked?.();
+      await barrier;
+    });
+    let error: unknown;
+    try {
+      await withTestTimeout(rowLocked, 'expired attempt row lock readiness');
+      await withTestTimeout(
+        beginProviderOAuthAttempt({
+          actorUserId: activeOwner.id,
+          owner: active,
+          provider: 'slack',
+          state: 'active-state',
+          purpose: 'provider_install',
+        }),
+        'non-blocking provider OAuth begin'
+      );
+      await expect(
+        withTestTimeout(
+          consumeProviderOAuthAttempt({
+            actorUserId: activeOwner.id,
+            owner: active,
+            provider: 'slack',
+            state: 'active-state',
+            purpose: 'provider_install',
+          }),
+          'non-blocking provider OAuth consume'
+        )
+      ).resolves.toBe(true);
+      await withTestTimeout(
+        beginProviderOAuthAttempt({
+          actorUserId: activeOwner.id,
+          owner: active,
+          provider: 'linear',
+          state: 'cancel-state',
+          purpose: 'provider_install',
+        }),
+        'non-blocking provider OAuth begin for cancel'
+      );
+      await expect(
+        withTestTimeout(
+          cancelProviderOAuthAttempt({
+            actorUserId: activeOwner.id,
+            owner: active,
+            provider: 'linear',
+            state: 'cancel-state',
+            purpose: 'provider_install',
+          }),
+          'non-blocking provider OAuth cancel'
+        )
+      ).resolves.toBe(true);
+
+      // None of begin/consume/cancel may prune unrelated owners' expired rows.
+      await expect(
+        db
+          .select({ id: provider_oauth_attempts.id })
+          .from(provider_oauth_attempts)
+          .where(eq(provider_oauth_attempts.id, unlockedExpired!.id))
+      ).resolves.toHaveLength(1);
+
+      // Explicit pruning skips locked rows without blocking while deleting unlocked expired rows.
+      await withTestTimeout(pruneProviderOAuthAttempts(), 'non-blocking prune skip locked');
+      await expect(
+        db
+          .select({ id: provider_oauth_attempts.id })
+          .from(provider_oauth_attempts)
+          .where(eq(provider_oauth_attempts.id, unlockedExpired!.id))
+      ).resolves.toHaveLength(0);
+    } catch (caught) {
+      error = caught;
+    } finally {
+      release?.();
+      await holder;
+    }
+    if (error) throw error;
+
+    const [stillPending] = await db
+      .select({ status: provider_oauth_attempts.status })
+      .from(provider_oauth_attempts)
+      .where(eq(provider_oauth_attempts.id, lockedExpired!.id));
+    expect(stillPending?.status).toBe('pending');
   });
 
   it('cancels a missing-code attempt once and permits an immediate retry', async () => {

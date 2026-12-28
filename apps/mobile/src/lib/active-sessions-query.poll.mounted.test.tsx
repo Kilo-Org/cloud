@@ -2,10 +2,14 @@ import { createElement } from 'react';
 import { onlineManager } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { type CachedActiveSessionsData } from '@/lib/active-sessions-live';
+import {
+  buildActiveSessionsTrayInput,
+  type CachedActiveSessionsData,
+} from '@/lib/active-sessions-live';
 import { useActiveSessions } from '@/lib/active-sessions-query';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
+import { createKiloAppQueryClient } from '@/lib/query-client';
 import { createTestQueryClient, renderWithProviders } from '@/test/render-with-providers';
 import { act } from '@/test/renderer';
 
@@ -97,5 +101,30 @@ describe('useActiveSessions poll ownership', () => {
     await advanceBy(60_000);
     expect(state.request).toHaveBeenCalledTimes(1);
     rendered.unmount();
+  });
+
+  it('uses the app default stale window for cached active sessions', async () => {
+    const queryKey = key(buildActiveSessionsTrayInput(undefined));
+
+    const recentClient = createKiloAppQueryClient();
+    recentClient.setQueryData(queryKey, { sessions: [] }, { updatedAt: Date.now() - 10_000 });
+    const recent = await renderWithProviders(createElement(Probe), {
+      queryClient: recentClient,
+    });
+    await advanceBy(0);
+    expect(state.request).not.toHaveBeenCalled();
+    recent.unmount();
+    recentClient.clear();
+
+    state.request.mockClear();
+    const staleClient = createKiloAppQueryClient();
+    staleClient.setQueryData(queryKey, { sessions: [] }, { updatedAt: Date.now() - 31_000 });
+    const stale = await renderWithProviders(createElement(Probe), {
+      queryClient: staleClient,
+    });
+    await advanceBy(0);
+    expect(state.request).toHaveBeenCalledTimes(1);
+    stale.unmount();
+    staleClient.clear();
   });
 });

@@ -2,25 +2,11 @@ import {
   GOOGLE_CAPABILITY,
   GOOGLE_IDENTITY_SCOPES,
   hasRequiredScopesForCapabilities,
-  parseGoogleCapabilities,
   parseGoogleScopeString,
   resolveGoogleScopesForCapabilities,
 } from './capabilities';
 
 describe('google capabilities', () => {
-  test('parseGoogleCapabilities falls back to default when query is empty', () => {
-    expect(parseGoogleCapabilities(null)).toEqual([GOOGLE_CAPABILITY.CALENDAR_READ]);
-    expect(parseGoogleCapabilities('')).toEqual([GOOGLE_CAPABILITY.CALENDAR_READ]);
-  });
-
-  test('parseGoogleCapabilities parses and deduplicates comma-separated values', () => {
-    expect(parseGoogleCapabilities('calendar_read,gmail_read,drive_read,calendar_read')).toEqual([
-      GOOGLE_CAPABILITY.CALENDAR_READ,
-      GOOGLE_CAPABILITY.GMAIL_READ,
-      GOOGLE_CAPABILITY.DRIVE_READ,
-    ]);
-  });
-
   test('resolveGoogleScopesForCapabilities always includes identity scopes', () => {
     const scopes = resolveGoogleScopesForCapabilities([GOOGLE_CAPABILITY.CALENDAR_READ]);
 

@@ -1,4 +1,5 @@
-import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import { writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import {
@@ -7,6 +8,7 @@ import {
   credentialRemovalFences,
   passkeyCredentials,
   pendingMailboxMoves,
+  REVOKING_TOMBSTONE_OPERATIONS,
   signInMethods,
   subjectTombstones,
 } from '../db/schema';
@@ -17,7 +19,12 @@ import {
   importBytes,
   lockMailboxes,
   mailboxDomain,
+  mailboxEmailMethodPredicate,
+  mailboxHolderPredicate,
   passkeyRef,
+  pendingMailboxMovePredicate,
+  workosAnswerOf,
+  workosConnectionQualifies,
 } from './credential-authority';
 import type { OrgAuthority } from '../sso-authority/ports';
 import { recordImportReceipts } from './account-import-receipts';
@@ -26,6 +33,7 @@ import { freshReadiness } from './readiness-store';
 import type { ImportInput, ImportRow } from './store';
 
 const READINESS_EXPIRED = Symbol('authority readiness expired');
+const revokingTombstoneOperations = new Set<string>(REVOKING_TOMBSTONE_OPERATIONS);
 const stale = { outcome: 'refused', error: 'stale' } as const;
 const ssoMismatch = { outcome: 'refused', error: 'sso_authority_mismatch' } as const;
 const unverified = { outcome: 'refused', error: 'unverified_primary_email' } as const;
@@ -37,6 +45,140 @@ const t = subjectTombstones;
 const m = signInMethods;
 const k = passkeyCredentials;
 const p = pendingMailboxMoves;
+const f = credentialRemovalFences;
+
+const TombstoneRow = z.object({
+  operation: z.string(),
+  reason: z.string().nullable(),
+  version: z.string(),
+  createdAt: z.string(),
+});
+const PrelockStateRow = z.object({
+  existing: z.boolean(),
+  email: z.string().nullable(),
+  tombstones: z.array(TombstoneRow),
+});
+const PendingMoveRow = z.object({
+  subject: z.string(),
+  email: z.string(),
+  version: z.string(),
+});
+const KnownMethodRow = z.object({
+  subject: z.string(),
+  provider: z.string(),
+  key: z.string(),
+  ref: z.string().nullable(),
+});
+const StoredPasskeyRow = z.object({
+  accountId: z.string(),
+  credentialId: z.string(),
+});
+const FenceRow = z.object({
+  version: z.string(),
+  legacyClass: z.string().nullable(),
+  ref: z.string(),
+  effectiveRef: z.string().nullable(),
+});
+const PostLockStateRow = z.object({
+  pending: z.array(PendingMoveRow),
+  known: z.array(KnownMethodRow),
+  passkeys: z.array(StoredPasskeyRow),
+  fences: z.array(FenceRow).default([]),
+  holder: z.boolean().default(false),
+  otherMethod: z.boolean().default(false),
+});
+
+function prelockStateQuery(subject: string) {
+  return sql`
+    WITH subject_account AS (
+      SELECT ${a.id} AS id, ${a.primaryEmail} AS email
+      FROM ${a}
+      WHERE ${a.id} = ${subject}
+    )
+    SELECT
+      EXISTS (SELECT 1 FROM subject_account) AS "existing",
+      (SELECT email FROM subject_account) AS "email",
+      COALESCE((
+        SELECT jsonb_agg(jsonb_build_object(
+          'operation', ${t.operation},
+          'reason', ${t.reason},
+          'version', ${t.sourceVersion}::text,
+          'createdAt', ${t.createdAt}::text
+        ) ORDER BY ${t.sourceVersion} DESC, ${t.id} DESC)
+        FROM ${t}
+        WHERE ${t.subject} = ${subject} AND NOT EXISTS (SELECT 1 FROM subject_account)
+      ), '[]'::jsonb) AS "tombstones"
+  `;
+}
+
+function postLockStateQuery(
+  subject: string,
+  email: string,
+  existing: boolean,
+  identities: ImportInput['request']['verified_identities'],
+  keyIds: readonly Buffer[]
+) {
+  const identityMatch =
+    identities.length === 0
+      ? sql`false`
+      : sql`${sql.join(
+          identities.map(
+            identity =>
+              sql`(${m.provider} = ${identity.provider} AND ${m.providerSubject} = ${identity.provider_subject})`
+          ),
+          sql` OR `
+        )}`;
+  const fields = [
+    sql`COALESCE((
+      SELECT jsonb_agg(jsonb_build_object(
+        'subject', ${p.subject},
+        'email', ${p.primaryEmail},
+        'version', ${p.sourceVersion}::text
+      ))
+      FROM ${p}
+      WHERE ${pendingMailboxMovePredicate(subject, email)}
+    ), '[]'::jsonb) AS "pending"`,
+    sql`COALESCE((
+      SELECT jsonb_agg(jsonb_build_object(
+        'subject', ${m.accountId},
+        'provider', ${m.provider},
+        'key', ${m.providerSubject},
+        'ref', CASE WHEN ${m.legacyCredentialRef} IS NULL THEN NULL ELSE encode(${m.legacyCredentialRef}, 'hex') END
+      ))
+      FROM ${m}
+      WHERE ${identityMatch}
+    ), '[]'::jsonb) AS "known"`,
+    sql`COALESCE((
+      SELECT jsonb_agg(jsonb_build_object(
+        'accountId', ${k.accountId},
+        'credentialId', encode(${k.credentialId}, 'hex')
+      ))
+      FROM ${k}
+      WHERE ${keyIds.length === 0 ? sql`false` : sql`${k.credentialId} = ANY(${sql.param(keyIds)}::bytea[])`}
+    ), '[]'::jsonb) AS "passkeys"`,
+  ];
+  if (!existing) {
+    fields.push(
+      sql`COALESCE((
+        SELECT jsonb_agg(jsonb_build_object(
+          'version', ${f.sourceVersion}::text,
+          'legacyClass', ${f.legacyClass},
+          'ref', encode(${f.targetRef}, 'hex'),
+          'effectiveRef', CASE WHEN ${f.effectiveRef} IS NULL THEN NULL ELSE encode(${f.effectiveRef}, 'hex') END
+        ))
+        FROM ${f}
+        WHERE ${f.subject} = ${subject}
+      ), '[]'::jsonb) AS "fences"`,
+      sql`EXISTS (
+        SELECT 1 FROM ${a} WHERE ${mailboxHolderPredicate(email)}
+      ) AS "holder"`,
+      sql`EXISTS (
+        SELECT 1 FROM ${m} WHERE ${mailboxEmailMethodPredicate(email)}
+      ) AS "otherMethod"`
+    );
+  }
+  return sql`SELECT ${sql.join(fields, sql`, `)}`;
+}
 
 /** The live answers an import needs, read before its transaction: the policy and the tie's organization. */
 export type ImportAuthority = { required: RequiredSso; authority: OrgAuthority | null };
@@ -87,10 +229,7 @@ export function tombstoneRevocationCutoff(
 ): string | null {
   return tombstones.reduce<string | null>(
     (latest, row) =>
-      (row.operation === 'revoke' ||
-        row.operation === 'credential_reset_sync' ||
-        row.operation === 'workos_relink_sync') &&
-      (latest === null || row.createdAt > latest)
+      revokingTombstoneOperations.has(row.operation) && (latest === null || row.createdAt > latest)
         ? row.createdAt
         : latest,
     null
@@ -141,22 +280,15 @@ async function coreImport(
         return ssoMismatch;
     }
   }
-  const [existing] = await tx
-    .select({ id: a.id, primaryEmail: a.primaryEmail })
-    .from(a)
-    .where(eq(a.id, subject));
-  const tombstones = existing
-    ? []
-    : await tx
-        .select({
-          operation: t.operation,
-          reason: t.reason,
-          version: t.sourceVersion,
-          createdAt: t.createdAt,
-        })
-        .from(t)
-        .where(eq(t.subject, subject))
-        .orderBy(desc(t.sourceVersion), desc(t.id));
+  const {
+    rows: [prelockRow],
+  } = await tx.execute(prelockStateQuery(subject));
+  const prelock = PrelockStateRow.parse(prelockRow);
+  const existing =
+    prelock.existing && prelock.email !== null
+      ? { id: subject, primaryEmail: prelock.email }
+      : undefined;
+  const tombstones = prelock.tombstones;
   const deleted = tombstones.some(row => row.reason === 'account_deleted');
   const required = authority.required.kind === 'required' ? authority.required.orgId : undefined;
   if (!existing && !deleted && (bulk || enforceSsoPolicy)) {
@@ -169,10 +301,20 @@ async function coreImport(
   await lockImportAuthority(tx, domain, subject);
   await lockMailboxes(tx, email);
   if (deleted) return { outcome: 'refused', error: 'deleted' };
-  const pending = await tx
-    .select({ subject: p.subject, email: p.primaryEmail, version: p.sourceVersion })
-    .from(p)
-    .where(or(eq(p.subject, subject), eq(p.primaryEmail, email)));
+  const checked = identities;
+  const aliases = checked.map(identity => ({
+    ...identity,
+    ref: identityRef(
+      identity.provider,
+      identity.legacy_provider_subject ?? identity.provider_subject
+    ),
+  }));
+  const keyIds = passkeys.map(key => importBytes(key.credential_id));
+  const {
+    rows: [stateRow],
+  } = await tx.execute(postLockStateQuery(subject, email, existing !== undefined, checked, keyIds));
+  const state = PostLockStateRow.parse(stateRow);
+  const pending = state.pending;
   if (pending.some(row => row.subject !== subject)) return emailTaken;
   const [ownMove] = pending;
   if (ownMove) {
@@ -183,48 +325,26 @@ async function coreImport(
     )
       return recovery;
   }
-  const checked = identities;
-  const aliases = checked.map(identity => ({
-    ...identity,
-    ref: identityRef(
-      identity.provider,
-      identity.legacy_provider_subject ?? identity.provider_subject
-    ),
+  if (
+    identities.some(
+      identity =>
+        identity.provider === 'email' &&
+        (identity.provider_subject !== email || identity.verified_email !== email)
+    )
+  ) {
+    return unverified;
+  }
+  const known = state.known.map(row => ({
+    ...row,
+    ref: row.ref === null ? null : Buffer.from(row.ref, 'hex'),
   }));
-  const known =
-    checked.length === 0
-      ? []
-      : await tx
-          .select({
-            subject: m.accountId,
-            provider: m.provider,
-            key: m.providerSubject,
-            ref: m.legacyCredentialRef,
-          })
-          .from(m)
-          .where(
-            or(
-              ...checked.map(identity =>
-                and(
-                  eq(m.provider, identity.provider),
-                  eq(m.providerSubject, identity.provider_subject)
-                )
-              )
-            )
-          );
-  const keyIds = passkeys.map(key => importBytes(key.credential_id));
   if (existing) {
     // `already_imported` attests the whole snapshot is present: the primary email, every
     // identity (legacy-aliased or not) and every passkey must match a stored row, exactly as
     // the mirror replay requires. A stored legacy ref, when present, must equal the snapshot's.
-    const storedKeys =
-      keyIds.length === 0
-        ? []
-        : await tx
-            .select({ credentialId: k.credentialId })
-            .from(k)
-            .where(and(eq(k.accountId, subject), inArray(k.credentialId, keyIds)));
-    const storedKeyIds = new Set(storedKeys.map(row => row.credentialId.toString('hex')));
+    const storedKeyIds = new Set(
+      state.passkeys.filter(row => row.accountId === subject).map(row => row.credentialId)
+    );
     return existing.primaryEmail === email &&
       aliases.every(identity =>
         known.some(
@@ -239,20 +359,25 @@ async function coreImport(
       ? { outcome: 'already_imported' }
       : stale;
   }
-  const fences = await tx
-    .select({
-      version: credentialRemovalFences.sourceVersion,
-      legacyClass: credentialRemovalFences.legacyClass,
-      ref: credentialRemovalFences.targetRef,
-      effectiveRef: credentialRemovalFences.effectiveRef,
-    })
-    .from(credentialRemovalFences)
-    .where(eq(credentialRemovalFences.subject, subject));
+  const fences = state.fences.map(fence => ({
+    version: fence.version,
+    legacyClass: fence.legacyClass,
+    ref: Buffer.from(fence.ref, 'hex'),
+    effectiveRef: fence.effectiveRef === null ? null : Buffer.from(fence.effectiveRef, 'hex'),
+  }));
   const newer = tombstones[0] !== undefined && BigInt(tombstones[0].version) > BigInt(version);
   if (newer || fences.some(fence => BigInt(fence.version) > BigInt(version))) return stale;
   const sameVersion = fences.filter(fence => BigInt(fence.version) === BigInt(version));
   if (sameVersion.length !== 0) {
-    const refs = [...aliases.map(identity => identity.ref), ...keyIds.map(passkeyRef)];
+    const refs = [
+      ...aliases.flatMap(identity =>
+        identity.legacy_provider_subject === undefined ||
+        identity.legacy_provider_subject === identity.provider_subject
+          ? [identity.ref]
+          : [identity.ref, identityRef(identity.provider, identity.provider_subject)]
+      ),
+      ...keyIds.map(passkeyRef),
+    ];
     if (
       sameVersion.some(fence =>
         refs.some(
@@ -263,30 +388,26 @@ async function coreImport(
     )
       return stale;
   }
-  const [holder] = await tx.select({ id: a.id }).from(a).where(eq(a.primaryEmail, email));
   const ssoIds = new Set(identities.flatMap(identity => identity.workos_connection_id ?? []));
   if (sso !== null) ssoIds.add(sso.workos_connection_id);
   if (absentAccountLacksReplacement(fences.length, identities.length, passkeys.length))
     return recovery;
   if (absentAccountSsoReplacementNeeded(fences, required !== undefined)) {
-    const qualified = identities.filter(identity => {
-      const domain = mailboxDomain(identity.verified_email ?? email);
-      return (
+    const qualified = identities.filter(
+      identity =>
         identity.workos_connection_id !== null &&
-        live?.kind === 'ok' &&
-        live.workosConnectionIds.includes(identity.workos_connection_id) &&
-        live.verifiedDomains.includes(domain)
-      );
-    });
+        live !== null &&
+        workosConnectionQualifies(
+          workosAnswerOf(live, identity.workos_connection_id),
+          identity.verified_email ?? email,
+          authority.required.kind === 'required' ? authority.required : { kind: 'not_required' }
+        )
+    );
     if (qualified.length === 0) return recovery;
   }
-  if (holder) return emailTaken;
+  if (state.holder || state.otherMethod) return emailTaken;
   if (known.length !== 0) return { outcome: 'refused', error: 'identity_taken' };
-  if (
-    keyIds.length !== 0 &&
-    (await tx.select({ id: k.id }).from(k).where(inArray(k.credentialId, keyIds)).limit(1))
-      .length !== 0
-  )
+  if (keyIds.length !== 0 && state.passkeys.length !== 0)
     return { outcome: 'refused', error: 'passkey_taken' };
   const orgId = sso?.app_organization_id.toLowerCase();
   if (sso === null) {
@@ -299,6 +420,8 @@ async function coreImport(
       live.kind !== 'ok' ||
       live.appOrganizationId !== orgId ||
       live.workosOrganizationId !== sso.workos_organization_id ||
+      // The organization speaks only for addresses in the domains it verified.
+      !live.verifiedDomains.includes(domain) ||
       [...ssoIds].some(id => !live.workosConnectionIds.includes(id))
     )
       return ssoMismatch;

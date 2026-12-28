@@ -1,5 +1,7 @@
 import { desc, sql } from 'drizzle-orm';
 import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { ACTIVE_SESSION_STATUSES } from '@kilocode/session-ingest-contracts';
+export { ACTIVE_SESSION_STATUSES };
 
 export const leases = sqliteTable('leases', {
   session_id: text('session_id').primaryKey(),
@@ -47,7 +49,7 @@ export const createdSessions = sqliteTable(
       .where(sql`${table.cloud_agent_session_id} IS NOT NULL`),
     index('created_sessions_active')
       .on(table.tenant_type, table.tenant_id, table.status)
-      .where(sql`${table.status} IN ('busy', 'question', 'permission', 'retry')`),
+      .where(sql`${table.status} IN (${sql.raw(`'${ACTIVE_SESSION_STATUSES.join("', '")}'`)})`),
   ]
 );
 

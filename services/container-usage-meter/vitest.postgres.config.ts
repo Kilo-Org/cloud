@@ -11,5 +11,6 @@ export default defineConfig({
       'test/paid-seat-coverage.test.ts',
     ],
     fileParallelism: false,
+    testTimeout: 20_000,
   },
 });

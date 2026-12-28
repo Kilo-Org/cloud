@@ -11,8 +11,18 @@ import { type ChatOrg } from './layers';
  * Personal has a name of its own rather than an empty one, so a bug that lost
  * the organization cannot quietly read another scope's chats.
  */
+
+/**
+ * The prefix every chat scope of one account starts with, including the colon
+ * that separates the account from its organization. Sign-out matches chats on
+ * this exact prefix, so both sides derive it here.
+ */
+export function accountScopePrefix(userId: string): string {
+  return `${userId}:`;
+}
+
 function chatScope(userId: string, organizationId: string | null | undefined): string {
-  return `${userId}:${organizationId ?? 'personal'}`;
+  return `${accountScopePrefix(userId)}${organizationId ?? 'personal'}`;
 }
 
 /** Where a chat belongs, which every call needs and no chat holds before it opens. */

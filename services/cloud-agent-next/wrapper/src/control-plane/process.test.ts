@@ -251,7 +251,7 @@ describe('control-plane wrapper process', () => {
       stderr: 'ignore',
     });
     try {
-      await waitFor(() => server.state.connections >= 1);
+      await waitFor(() => server.state.hellos.length >= 1);
       process.kill(child.pid, 'SIGUSR1');
       await waitFor(() => server.state.connections >= 2);
       await waitFor(() => server.state.hellos.length >= 2);

@@ -4,18 +4,17 @@ import {
   type BundleBinding,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
+import { WORKER_SECRET_CONTRACTS } from '@kilocode/sts-contracts';
 
 /**
- * Names read from the STS bundle. `O11Y_KILO_GATEWAY_CLIENT_SECRET` is not one of them: the admin
+ * Names read from the STS bundle, derived from the shared worker secret contract.
+ * `O11Y_KILO_GATEWAY_CLIENT_SECRET` is not one of them: the admin
  * routes became STS-only (#13678), so the policy grants no gateway client secret and nothing here
  * asks STS for it.
  */
-export type O11ySecretName =
-  | 'CF_ANALYTICS_ENGINE_TOKEN'
-  | 'O11Y_CF_AE_API_TOKEN'
-  | 'O11Y_SLACK_WEBHOOK_PAGE'
-  | 'O11Y_SLACK_WEBHOOK_TICKET'
-  | 'O11Y_CF_CONTAINERS_API_TOKEN';
+export const BINDINGS = WORKER_SECRET_CONTRACTS.o11y.bindings;
+
+export type O11ySecretName = keyof typeof BINDINGS;
 
 /**
  * Every read goes through the STS bundle over the service binding: production binds `sts`, and

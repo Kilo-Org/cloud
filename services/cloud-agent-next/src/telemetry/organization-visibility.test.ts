@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { WorkerDb } from '@kilocode/db/client';
 import { organization_memberships, organizations } from '@kilocode/db/schema';
 import {
+  logOrganizationUnavailableCause,
   organizationUnavailableCause,
   organizationUnavailableRecord,
   readOrganizationVisibilityFacts,
@@ -122,6 +123,93 @@ describe('organizationUnavailableCause', () => {
   });
 });
 
+describe('logOrganizationUnavailableCause', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  function captureLogs(): string[] {
+    const logs: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((line: unknown) => {
+      logs.push(String(line));
+    });
+    return logs;
+  }
+
+  it('attributes a read error with its bounded class and SQLSTATE without identifiers or messages', async () => {
+    const logs = captureLogs();
+    const organizationId = '00000000-0000-4000-8000-000000000001';
+
+    await logOrganizationUnavailableCause({
+      affectedTurns: 2,
+      readFacts: async () => {
+        throw Object.assign(new Error(`read failed for user-1 in organization ${organizationId}`), {
+          name: 'DatabaseError',
+          code: '57014',
+        });
+      },
+    });
+
+    expect(logs).toHaveLength(1);
+    const line = logs[0]!;
+    expect(line).not.toContain('user-1');
+    expect(line).not.toContain(organizationId);
+    expect(line).not.toContain('read failed');
+    expect(JSON.parse(line)).toMatchObject({
+      cause: 'check_unavailable',
+      affectedTurns: 2,
+      checkFailure: 'read_error',
+      errorName: 'DatabaseError',
+      sqlState: '57014',
+    });
+  });
+
+  it('retains the SQLSTATE of a wrapped database error and keeps the error name bounded', async () => {
+    const logs = captureLogs();
+
+    await logOrganizationUnavailableCause({
+      affectedTurns: 1,
+      readFacts: async () => {
+        const cause = Object.assign(new Error('inner detail'), {
+          name: 'DatabaseError',
+          code: '23505',
+        });
+        const error = new Error('outer detail', { cause });
+        error.name = 'not a valid class name';
+        throw error;
+      },
+    });
+
+    const record = JSON.parse(logs[0]!);
+    expect(record).toMatchObject({
+      checkFailure: 'read_error',
+      errorName: 'Error',
+      sqlState: '23505',
+    });
+    expect(record.errorName).toMatch(/^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/);
+  });
+
+  it('identifies a timed-out check as a timeout without waiting for the read', async () => {
+    vi.useFakeTimers();
+    const logs = captureLogs();
+
+    const pending = logOrganizationUnavailableCause({
+      affectedTurns: 1,
+      readFacts: () => new Promise<OrganizationVisibilityFacts>(() => {}),
+    });
+    await vi.advanceTimersByTimeAsync(2_000);
+    await pending;
+
+    expect(logs).toHaveLength(1);
+    expect(JSON.parse(logs[0]!)).toMatchObject({
+      cause: 'check_unavailable',
+      checkFailure: 'timeout',
+      errorName: 'Error',
+    });
+  });
+});
+
 describe('organizationUnavailableRecord', () => {
   it('carries the closed cause, the affected turn count and the profile inputs', () => {
     const record = organizationUnavailableRecord({
@@ -160,6 +248,28 @@ describe('organizationUnavailableRecord', () => {
     expect(Object.keys(record).sort()).toEqual(
       ['affectedTurns', 'cause', 'level', 'logTag', 'message', 'time'].sort()
     );
+  });
+
+  it('carries bounded failure attribution only when a check failed', () => {
+    const record = organizationUnavailableRecord({
+      affectedTurns: 1,
+      cause: 'check_unavailable',
+      failure: { checkFailure: 'read_error', errorName: 'DatabaseError', sqlState: '57014' },
+    });
+
+    expect(record).toMatchObject({
+      cause: 'check_unavailable',
+      checkFailure: 'read_error',
+      errorName: 'DatabaseError',
+      sqlState: '57014',
+    });
+    expect(
+      organizationUnavailableRecord({
+        affectedTurns: 1,
+        cause: 'check_unavailable',
+        failure: { checkFailure: 'timeout', errorName: 'Error' },
+      })
+    ).not.toHaveProperty('sqlState');
   });
 });
 

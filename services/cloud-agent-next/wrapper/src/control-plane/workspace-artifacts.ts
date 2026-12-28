@@ -192,6 +192,17 @@ function throwIfAborted(signal: AbortSignal): void {
   }
 }
 
+/**
+ * The agent chooses artifact names. Escape the characters that could forge a log
+ * line or drive a terminal; every other message stays as it is.
+ */
+function printable(message: string): string {
+  return message.replace(
+    /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,
+    character => `\\u{${character.codePointAt(0)?.toString(16)}}`
+  );
+}
+
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -298,8 +309,7 @@ function resolveTransferConcurrency(value: number | undefined): number {
 export function createWorkspaceArtifactSync(
   options: WorkspaceArtifactSyncOptions
 ): WorkspaceArtifactSync {
-  const log = options.log;
-  const report = options.onDiagnostic;
+  const log = (message: string): void => options.log(printable(message));
   const scanIntervalMs = options.scanIntervalMs ?? WORKSPACE_ARTIFACT_SCAN_INTERVAL_MS;
   const transferConcurrency = resolveTransferConcurrency(options.transferConcurrency);
 
@@ -329,7 +339,7 @@ export function createWorkspaceArtifactSync(
   const stopController = new AbortController();
 
   function diagnose(message: string): void {
-    report(message);
+    options.onDiagnostic(printable(message));
   }
 
   function reportSkip(

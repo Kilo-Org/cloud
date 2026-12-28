@@ -135,8 +135,9 @@ describe('organization groups named-permission administration', () => {
     await expect(groups.getPolicySettings({ organizationId })).resolves.toEqual(initialSettings);
     const { policies: unlinked } = await admin.list({ organizationId });
     expect(unlinked).toMatchObject([
-      { id: agent.id, name: 'Agent', document: agentDoc, attachments: [] },
+      { id: agent.id, name: 'Agent', compatible: true, attachments: [] },
     ]);
+    expect(unlinked[0]).not.toHaveProperty('document');
     expect(unlinked).toHaveLength(1);
     expect(await auditCount(organizationId)).toBe(initialAuditCount);
 
@@ -154,9 +155,25 @@ describe('organization groups named-permission administration', () => {
     });
     const { policies: linked } = await admin.list({ organizationId });
     expect(linked).toMatchObject([
-      { name: 'Config', document: configDoc, attachments: [{ type: 'default' }] },
-      { id: agent.id, name: 'Updated agent', document: {}, attachments: [{ type: 'default' }] },
+      { name: 'Config', compatible: true, attachments: [{ type: 'default' }] },
+      { id: agent.id, name: 'Updated agent', compatible: true, attachments: [{ type: 'default' }] },
     ]);
+    for (const policy of linked) expect(policy).not.toHaveProperty('document');
+    await expect(admin.get({ organizationId, policyId: agent.id })).resolves.toMatchObject({
+      policy: {
+        id: agent.id,
+        name: 'Updated agent',
+        kind: 'agent_permissions',
+        schema_version: 2,
+        compatible: true,
+        document: {},
+      },
+    });
+    await expect(
+      admin.get({ organizationId, policyId: linked.find(policy => policy.name === 'Config')!.id })
+    ).resolves.toMatchObject({
+      policy: { name: 'Config', compatible: true, document: configDoc },
+    });
     expect(await auditCount(organizationId)).toBe(initialAuditCount + 5);
 
     await expect(
@@ -228,8 +245,12 @@ describe('organization groups named-permission administration', () => {
     const [agent] = before.policies;
     expect(agent).toMatchObject({
       name: 'Draft agent',
-      document: agentDoc,
+      compatible: true,
       attachments: [{ type: 'group', groupId: group.id }],
+    });
+    expect(agent).not.toHaveProperty('document');
+    await expect(admin.get({ organizationId, policyId: agent.id })).resolves.toMatchObject({
+      policy: { id: agent.id, name: 'Draft agent', document: agentDoc },
     });
     expect(agent.id).not.toBe(draftId);
     const initialAuditCount = await auditCount(organizationId);
@@ -264,7 +285,7 @@ describe('organization groups named-permission administration', () => {
     expect(saved.result).toMatchObject({ name: input.name, policies: [], memberIds: [] });
     await expect(admin.list({ organizationId })).resolves.toMatchObject({
       policies: [
-        { id: agent.id, name: edit.name, document: edit.document, attachments: agent.attachments },
+        { id: agent.id, name: edit.name, compatible: true, attachments: agent.attachments },
       ],
     });
   });
@@ -359,6 +380,26 @@ describe('organization groups named-permission administration', () => {
     expect(diagnostics.response.policy.agent_permissions?.layers).not.toContainEqual(
       expect.objectContaining({ tools: { websearch: 'deny' } })
     );
+    expect(diagnostics.sources.defaultPolicies).toEqual([
+      { id: agent.result.id, name: 'Agent', kind: 'agent_permissions' },
+    ]);
+    expect(diagnostics.sources.groups).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          groupId: firstGroupId,
+          groupName: 'First',
+          policies: expect.arrayContaining([
+            { id: agent.result.id, name: 'Agent', kind: 'agent_permissions' },
+            { id: config.result.id, name: 'Config', kind: 'client_configuration' },
+          ]),
+        }),
+        expect.objectContaining({
+          groupId: secondGroupId,
+          groupName: 'Second',
+          policies: [{ id: agent.result.id, name: 'Agent', kind: 'agent_permissions' }],
+        }),
+      ])
+    );
 
     const updated = await admin.update({
       organizationId,
@@ -441,6 +482,11 @@ describe('organization groups named-permission administration', () => {
       ],
     });
     expect(stale.policies[0]).not.toHaveProperty('document');
+    await expect(admin.get({ organizationId, policyId: old.id })).resolves.toMatchObject({
+      policy: { id: old.id, schema_version: 1, compatible: false },
+    });
+    const staleDetail = await admin.get({ organizationId, policyId: old.id });
+    expect(staleDetail.policy).not.toHaveProperty('document');
     await expect(
       admin.update({ organizationId, policyId: old.id, name: 'Implicitly migrated' })
     ).rejects.toMatchObject({ code: 'CONFLICT' });
@@ -512,10 +558,13 @@ describe('organization groups named-permission administration', () => {
       name: 'V2 policy',
       schema_version: 2,
       compatible: true,
-      document,
       attachments: [{ type: 'default' }],
     });
+    expect(current).not.toHaveProperty('document');
     if (!current?.compatible) throw new Error('Expected compatible v2 policy');
+    await expect(admin.get({ organizationId, policyId: current.id })).resolves.toMatchObject({
+      policy: { id: current.id, schema_version: 2, compatible: true, document },
+    });
     await expect(
       admin.update({ organizationId, policyId: current.id, name: 'V2 policy renamed' })
     ).resolves.toMatchObject({ result: { schema_version: 2, name: 'V2 policy renamed' } });
@@ -809,8 +858,17 @@ describe('organization groups named-permission administration', () => {
     const bearer = await createBearerCallerForUser(owner.id);
     const bearerAdmin = bearer.organizations.groups.adminPermissionPolicy;
     await expect(bearerAdmin.list({ organizationId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(bearerAdmin.get({ organizationId, policyId: policy.id })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
     await expect(
-      bearer.organizations.groups.adminPermissionPolicy.modelAccess({
+      bearerAdmin.modelAccess({
+        organizationId,
+        userId: member.id,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      bearerAdmin.diagnostics({
         organizationId,
         userId: member.id,
       })
@@ -822,6 +880,11 @@ describe('organization groups named-permission administration', () => {
       managed: true,
       writesEnabled: false,
       policies: [{ id: policy.id }],
+    });
+    await expect(billingAdmin.get({ organizationId, policyId: policy.id })).resolves.toMatchObject({
+      managed: true,
+      writesEnabled: false,
+      policy: { id: policy.id, document: agentDoc },
     });
     for (const [readOnly, code] of [
       [billingAdmin, 'UNAUTHORIZED'],
@@ -842,7 +905,19 @@ describe('organization groups named-permission administration', () => {
       ordinary.organizations.groups.adminPermissionPolicy.list({ organizationId })
     ).rejects.toThrow();
     await expect(
+      ordinary.organizations.groups.adminPermissionPolicy.get({
+        organizationId,
+        policyId: policy.id,
+      })
+    ).rejects.toThrow();
+    await expect(
       ordinary.organizations.groups.adminPermissionPolicy.modelAccess({
+        organizationId,
+        userId: member.id,
+      })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(
+      ordinary.organizations.groups.adminPermissionPolicy.diagnostics({
         organizationId,
         userId: member.id,
       })
@@ -857,6 +932,12 @@ describe('organization groups named-permission administration', () => {
     await expect(
       ownerCaller.organizations.groups.adminPermissionPolicy.list({
         organizationId: nonEnterprise.id,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      ownerCaller.organizations.groups.adminPermissionPolicy.get({
+        organizationId: nonEnterprise.id,
+        policyId: policy.id,
       })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(
@@ -892,6 +973,9 @@ describe('organization groups named-permission administration', () => {
       activeSchemaVersion: 2,
       policies: [],
       policyRevision,
+    });
+    await expect(admin.get({ organizationId, policyId: policy.id })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
     });
 
     const forbidden = {
@@ -968,6 +1052,18 @@ describe('organization groups named-permission administration', () => {
         scope: { type: 'default' },
         kind: 'agent_permissions',
         policyId: created.result.id,
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(
+      second.admin.get({
+        organizationId: second.organizationId,
+        policyId: created.result.id,
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(
+      first.admin.get({
+        organizationId: first.organizationId,
+        policyId: '00000000-0000-4000-8000-000000000099',
       })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     await expect(

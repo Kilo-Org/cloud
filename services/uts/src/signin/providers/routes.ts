@@ -1,8 +1,12 @@
 import {
   UTS_LINK_HANDOFF_PARAM,
+  UTS_OPENAI_WEB_CONNECT_CALLBACK_PATH,
+  UTS_OPENAI_WEB_CONNECT_CALLBACK_PARAMS,
   UtsOAuthProviderSchema,
+  isUtsOpenAiWebConnectState,
   utsAppReturnPath,
   utsProviderCallbackPath,
+  type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { jsonResponse } from '../../responses';
 import {
@@ -13,10 +17,12 @@ import {
   refusalPage,
   returnPathOf,
 } from '../flows';
-import { appSignInHref, messagePage, unavailablePage } from '../pages';
+import { appOriginOf, appSignInHref, messagePage, unavailablePage } from '../pages';
+import { readMailboxProof } from '../email/recovery';
+import { requiresReauthentication } from '../reauthentication';
 import { logMisconfigured } from './config';
 import { authorizationUrl, providerIdentity } from './exchange';
-import { specWithEndpoints } from './specs';
+import { provesReauthentication, specWithEndpoints } from './specs';
 
 /**
  * `GET /signin/oauth/<provider>/start` and the provider's callback (design 5.1). A provider that is
@@ -37,6 +43,10 @@ export async function handleProviderRequest(
   if (match === null) return null;
   const provider = UtsOAuthProviderSchema.safeParse(match[1]);
   if (!provider.success) return null;
+  if (provider.data === 'openai' && match[2] === 'callback') {
+    const relayed = relayOpenAiWebConnectCallback(request, methods.config.environment);
+    if (relayed !== null) return relayed;
+  }
   const settings = methods.settings.providers[provider.data];
   if (settings.status === 'off') return null;
   if (settings.status === 'unavailable') {
@@ -77,12 +87,23 @@ export async function handleProviderRequest(
     // Cross-site navigations stay allowed (an `/authorize` hint redirect, an app link).
     if (!isDocumentNavigation(request)) return jsonResponse({ error: 'forbidden' }, 403);
     const params = new URL(request.url).searchParams;
+    const returnTo = returnPathOf(params.get('return_to'));
+    // An email address proved for this request is the new authentication: the provider then only
+    // names the account.
+    const reauthenticate =
+      params.get('intent') !== 'link' &&
+      requiresReauthentication(returnTo) &&
+      (methods.email.status !== 'on' ||
+        (await readMailboxProof(request, methods.email.hashKey, returnTo)) === null);
+    // The sign-in page does not offer such a provider here; a direct start gets the way back to it.
+    if (reauthenticate && !provesReauthentication(spec))
+      return refusalPage('reauthentication_required', returnTo);
     return await beginFlow(
       request,
       methods,
       provider.data,
       {
-        returnTo: returnPathOf(params.get('return_to')),
+        returnTo,
         webReturnPath:
           params.get('return_to') === null ? null : utsAppReturnPath(params.get('return_to') ?? ''),
         intent: params.get('intent'),
@@ -91,7 +112,7 @@ export async function handleProviderRequest(
         ssoDomain: null,
         answer: 'redirect',
       },
-      values => authorizationUrl(spec, credentials.clientId, redirectUri, values)
+      values => authorizationUrl(spec, credentials.clientId, redirectUri, values, reauthenticate)
     );
   }
 
@@ -111,13 +132,44 @@ export async function handleProviderRequest(
     return await finishFlow(request, methods, provider.data, params.get('state'), null);
   }
   return await finishFlow(request, methods, provider.data, params.get('state'), secrets =>
-    providerIdentity(spec, credentials, {
-      code,
-      redirectUri,
-      verifier: secrets.verifier,
-      nonce: secrets.nonce,
-    })
+    providerIdentity(spec, credentials, { code, redirectUri, ...secrets })
   );
+}
+
+/**
+ * Forwards OpenAI's callback for Web's standalone ChatGPT BYOK connect flow (`state` tagged with
+ * `UTS_OPENAI_WEB_CONNECT_STATE_PREFIX`) from UTS's registered callback URL to Web's hardcoded
+ * `/auth/openai/callback` on the environment's Web origin. Web still enforces its `__Host-` binder
+ * cookie, linking session, live browser session, PKCE verifier, and OIDC nonce before exchanging
+ * the code.
+ */
+function relayOpenAiWebConnectCallback(
+  request: Request,
+  environment: UtsEnvironment
+): Response | null {
+  if (request.method !== 'GET') return null;
+  const incoming = new URL(request.url).searchParams;
+  const state = incoming.get('state');
+  if (!isUtsOpenAiWebConnectState(state)) return null;
+  for (const name of UTS_OPENAI_WEB_CONNECT_CALLBACK_PARAMS) {
+    if (incoming.getAll(name).length > 1) return null;
+  }
+  if (incoming.get('code') === null && incoming.get('error') === null) return null;
+  const appOrigin = appOriginOf(environment);
+  if (appOrigin === null) return null;
+  const target = new URL(UTS_OPENAI_WEB_CONNECT_CALLBACK_PATH, appOrigin);
+  for (const name of UTS_OPENAI_WEB_CONNECT_CALLBACK_PARAMS) {
+    const value = incoming.get(name);
+    if (value !== null) target.searchParams.set(name, value);
+  }
+  return new Response(null, {
+    status: 303,
+    headers: {
+      Location: target.toString(),
+      'Cache-Control': 'no-store',
+      'Referrer-Policy': 'no-referrer',
+    },
+  });
 }
 
 /** True unless the browser marked the request as a subresource load or a prefetch. */

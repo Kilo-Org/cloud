@@ -43,7 +43,7 @@ export class MilvusIndexStorage {
       filter,
     });
 
-    console.log(`[milvus] - deleted file ${params.filePath} in ${Date.now() - start}ms`);
+    console.log(`[milvus] - deleted one file in ${Date.now() - start}ms`);
 
     await db
       .delete(code_indexing_manifest)
@@ -104,6 +104,18 @@ export class MilvusIndexStorage {
     console.log(`[milvus] - deleted ${deletedFiles} files in ${Date.now() - start}ms`);
 
     return deletedFiles;
+  }
+
+  /** Removes every vector point belonging to one code-index organization. */
+  async deleteOrganizationIndex(organizationId: string): Promise<void> {
+    const filter = `organization_id == "${escapeFilterValue(organizationId)}"`;
+
+    await (
+      await getMilvusClient()
+    ).delete({
+      collection_name: this.collectionName,
+      filter,
+    });
   }
 
   async deleteByOrganizationBeforeDate(params: {

@@ -1,15 +1,30 @@
+import {
+  BotKeyRecordSchema,
+  BotKeyLookupResultSchema,
+  PatRecordSchema,
+  PatLookupResultSchema,
+  patRecordScopes,
+  type BotKeyLookupResult,
+  type PatLookupResult,
+} from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
+import { ServiceAccountUserIdSchema, StoredServiceAccountUserIdSchema } from './bot-identities';
+import { UTS_GITLAB_ISSUER, UTS_GOOGLE_ISSUER } from './signin-methods';
 import { UtsAudienceSchema, UtsScopeSchema } from './token';
 
 /**
- * The UTS account API manages personal access tokens and org bot keys. It requires a session-bound
- * UTS access token; a PAT is not accepted. The Gateway uses the separate hash-only lookup.
+ * The UTS account API manages personal access tokens, org bot keys, and org OIDC trust policies.
+ * It requires a session-bound UTS access token; a PAT is not accepted. The Gateway uses the
+ * separate hash-only lookup.
  */
 
 /** RFC 9728 protected-resource metadata of the account API. */
 export const UTS_PROTECTED_RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
 export const UTS_PATS_PATH = '/account/pats';
-/** `/account/orgs/<org id>/bot-keys`, and `/<key id>` and `/<key id>/keep` below it. */
+/**
+ * `/account/orgs/<org id>/bot-keys`, with `/<key id>` and `/<key id>/keep` below it, and
+ * `/account/orgs/<org id>/oidc-policies`.
+ */
 export const UTS_ORGS_PATH = '/account/orgs';
 
 /** Design 5.3: a PAT and an org bot key live 90 days unless the request asks for less or more. */
@@ -65,8 +80,10 @@ export const CreatePatRequestSchema = z
   );
 export type CreatePatRequest = z.infer<typeof CreatePatRequestSchema>;
 
+type PatScopeRequest = { scope?: string | undefined; scopes?: readonly string[] | undefined };
+
 /** Deduplicated, canonically sorted (ascending byte order) non-empty scope list from a parsed `CreatePatRequest`. */
-export function requestedPatScopes(request: CreatePatRequest): readonly [string, ...string[]] {
+export function requestedPatScopes(request: PatScopeRequest): readonly [string, ...string[]] {
   const raw =
     request.scopes !== undefined
       ? request.scopes
@@ -80,7 +97,7 @@ export function requestedPatScopes(request: CreatePatRequest): readonly [string,
   return [first, ...rest];
 }
 
-const PatFieldsSchema = z.strictObject({
+const PatFieldsSchema = z.object({
   id: z.uuid(),
   name: z.string().min(1),
   audience: UtsAudienceSchema,
@@ -104,23 +121,20 @@ export const PatSummarySchema = PatFieldsSchema.extend({ last_used_at: TimeSchem
 export type PatSummary = z.infer<typeof PatSummarySchema>;
 
 /** The caller's live PATs (unexpired and not revoked), newest first. */
-export const PatListSchema = z.strictObject({ pats: z.array(PatSummarySchema) });
+export const PatListSchema = z.object({ pats: z.array(PatSummarySchema) });
 export type PatList = z.infer<typeof PatListSchema>;
 
 export const CreateBotKeyRequestSchema = z.strictObject({
   name: CredentialNameSchema,
   scope: UtsScopeSchema,
   expires_in_days: LifetimeDaysSchema.optional(),
-  bot_user_id: z
-    .string()
-    .regex(/^bot-sa-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
-    .optional(),
+  bot_user_id: ServiceAccountUserIdSchema.optional(),
 });
 
-const BotKeyFieldsSchema = z.strictObject({
+const BotKeyFieldsSchema = z.object({
   id: z.uuid(),
   org: z.uuid(),
-  bot_user_id: z.string().min(1).nullable().optional(),
+  bot_user_id: StoredServiceAccountUserIdSchema.nullable().optional(),
   name: z.string().min(1),
   audience: UtsAudienceSchema,
   scope: UtsScopeSchema,
@@ -139,7 +153,7 @@ export const UTS_JWT_TOKEN_TYPE_URN = 'urn:ietf:params:oauth:token-type:jwt';
 
 export const CreateOidcTrustPolicyRequestSchema = z.strictObject({
   name: CredentialNameSchema,
-  bot_user_id: z.string().min(1).max(128),
+  bot_user_id: ServiceAccountUserIdSchema,
   issuer: z.string().url().max(512),
   audience: z.string().min(1).max(512).optional(),
   subject_pattern: z.string().min(1).max(255),
@@ -153,10 +167,10 @@ export const CreateOidcTrustPolicyRequestSchema = z.strictObject({
 });
 export type CreateOidcTrustPolicyRequest = z.infer<typeof CreateOidcTrustPolicyRequestSchema>;
 
-export const OidcTrustPolicySummarySchema = z.strictObject({
+export const OidcTrustPolicySummarySchema = z.object({
   id: z.uuid(),
   org: z.uuid(),
-  bot_user_id: z.string().min(1),
+  bot_user_id: StoredServiceAccountUserIdSchema,
   name: z.string().min(1),
   issuer: z.string().min(1),
   audience: z.string().min(1),
@@ -169,7 +183,7 @@ export const OidcTrustPolicySummarySchema = z.strictObject({
 });
 export type OidcTrustPolicySummary = z.infer<typeof OidcTrustPolicySummarySchema>;
 
-export const OidcTrustPolicyListSchema = z.strictObject({
+export const OidcTrustPolicyListSchema = z.object({
   policies: z.array(OidcTrustPolicySummarySchema),
 });
 export type OidcTrustPolicyList = z.infer<typeof OidcTrustPolicyListSchema>;
@@ -202,7 +216,7 @@ export const BotKeySummarySchema = z.discriminatedUnion('status', [
 ]);
 export type BotKeySummary = z.infer<typeof BotKeySummarySchema>;
 
-export const BotKeyListSchema = z.strictObject({ bot_keys: z.array(BotKeySummarySchema) });
+export const BotKeyListSchema = z.object({ bot_keys: z.array(BotKeySummarySchema) });
 export type BotKeyList = z.infer<typeof BotKeyListSchema>;
 
 /**
@@ -212,61 +226,28 @@ export type BotKeyList = z.infer<typeof BotKeyListSchema>;
  */
 export const UTS_PAT_LOOKUP_PATH = '/internal/pats/lookup';
 
-export const PatHashSchema = z.string().regex(/^[0-9a-f]{64}$/);
+/** The lowercase-hex SHA-256 of a PAT or bot key, shared by the request contract and lookup. */
+export const PAT_HASH_PATTERN = /^[0-9a-f]{64}$/;
+
+export const PatHashSchema = z.string().regex(PAT_HASH_PATTERN);
 
 /** The hash-only lookup request both credential lookups take. */
 const HashLookupRequestSchema = z.strictObject({ hash: PatHashSchema });
-
-/** The two lookup failures that carry a retry wait. */
-const RateLimitedLookupSchema = z.strictObject({
-  status: z.literal('rate_limited'),
-  retryAfterSeconds: z.number().int().positive(),
-});
-const UnavailableLookupSchema = z.strictObject({
-  status: z.literal('unavailable'),
-  retryAfterSeconds: z.number().int().positive(),
-});
 
 export const PatLookupRequestSchema = HashLookupRequestSchema;
 
 /**
  * What UTS holds for a live PAT (`expiresAt` in seconds). `scopes` and `ssoOrg` are optional so
  * deployed readers accept both legacy single-scope answers and expanded multi-scope / SSO-proven
- * answers during expand-and-contract rollouts.
+ * answers during expand-and-contract rollouts. Canonical schema lives in sts-contracts.
  */
-export const UtsPatRecordSchema = z
-  .strictObject({
-    patId: z.string().min(1),
-    subject: z.string().min(1),
-    audience: UtsAudienceSchema,
-    scope: UtsScopeSchema,
-    scopes: z.array(UtsScopeSchema).min(1).optional(),
-    org: z.string().min(1).nullable(),
-    ssoOrg: z.string().min(1).nullable().optional(),
-    expiresAt: z.number().int().nonnegative(),
-  })
-  .refine(
-    record =>
-      record.scope.startsWith(`${record.audience}:`) &&
-      (record.scopes === undefined || record.scopes.includes(record.scope)),
-    { message: 'PAT scope must match audience and be included in scopes when scopes is present' }
-  );
+export const UtsPatRecordSchema = PatRecordSchema;
 
-/** Effective scopes of a PAT record, normalizing legacy single-scope records into an array. */
-export function utsPatRecordScopes(record: {
-  readonly scope: string;
-  readonly scopes?: readonly string[];
-}): readonly string[] {
-  return record.scopes ?? [record.scope];
-}
+/** Effective scopes of a PAT record; the canonical implementation from sts-contracts. */
+export { patRecordScopes as utsPatRecordScopes };
 
-export const UtsPatLookupResultSchema = z.discriminatedUnion('status', [
-  z.strictObject({ status: z.literal('found'), record: UtsPatRecordSchema }),
-  z.strictObject({ status: z.literal('not_found') }),
-  RateLimitedLookupSchema,
-  UnavailableLookupSchema,
-]);
-export type UtsPatLookupResult = z.infer<typeof UtsPatLookupResultSchema>;
+export const UtsPatLookupResultSchema = PatLookupResultSchema;
+export type UtsPatLookupResult = PatLookupResult;
 
 /**
  * A verifier's PAT lookup: the lowercase-hex SHA-256 of the whole PAT in, an answer the caller
@@ -285,22 +266,47 @@ export const UTS_BOT_KEY_LOOKUP_PATH = '/internal/bot-keys/lookup';
 export const BotKeyLookupRequestSchema = HashLookupRequestSchema;
 
 /** What UTS holds for a live org bot key: one audience and one scope; `validUntil` in seconds. */
-export const UtsBotKeyRecordSchema = z.strictObject({
-  botKeyId: z.string().min(1),
-  org: z.string().min(1),
-  botUserId: z.string().min(1).nullable().optional(),
-  audience: UtsAudienceSchema,
-  scope: UtsScopeSchema,
-  validUntil: z.number().int().nonnegative(),
-});
+export const UtsBotKeyRecordSchema = BotKeyRecordSchema;
 
-export const UtsBotKeyLookupResultSchema = z.discriminatedUnion('status', [
-  z.strictObject({ status: z.literal('found'), record: UtsBotKeyRecordSchema }),
-  z.strictObject({ status: z.literal('not_found') }),
-  RateLimitedLookupSchema,
-  UnavailableLookupSchema,
-]);
-export type UtsBotKeyLookupResult = z.infer<typeof UtsBotKeyLookupResultSchema>;
+export const UtsBotKeyLookupResultSchema = BotKeyLookupResultSchema;
+export type UtsBotKeyLookupResult = BotKeyLookupResult;
 
 /** A verifier's bot-key lookup, validated by the caller with `UtsBotKeyLookupResultSchema`. */
 export type BotKeyLookupBinding = { lookup(hash: string, signal?: AbortSignal): Promise<unknown> };
+
+/** Multi-tenant OIDC issuers pinned beyond the per-organization subject pattern. */
+export const UTS_GITHUB_ACTIONS_ISSUER = 'https://token.actions.githubusercontent.com';
+export const UTS_TERRAFORM_CLOUD_ISSUER = 'https://app.terraform.io';
+
+/** The pinning claims a multi-tenant issuer requires on every trust policy. */
+export interface UtsMultiTenantOidcPinning {
+  readonly issuer: string;
+  /** Claims that must be present and contain only digits. */
+  readonly requiredNumericClaims?: readonly string[];
+  /** Claims that must be present and non-empty. */
+  readonly requiredNonEmptyClaims?: readonly string[];
+}
+
+/**
+ * The canonical multi-tenant OIDC issuer contracts, shared by UTS policy validation and the web
+ * trust-policy presets.
+ */
+export const UTS_MULTI_TENANT_OIDC_PINNING: Readonly<
+  Record<'github' | 'gitlab' | 'google' | 'terraform', UtsMultiTenantOidcPinning>
+> = {
+  github: {
+    issuer: UTS_GITHUB_ACTIONS_ISSUER,
+    requiredNumericClaims: ['repository_id', 'repository_owner_id'],
+  },
+  gitlab: {
+    issuer: UTS_GITLAB_ISSUER,
+    requiredNumericClaims: ['project_id', 'namespace_id'],
+  },
+  google: {
+    issuer: UTS_GOOGLE_ISSUER,
+  },
+  terraform: {
+    issuer: UTS_TERRAFORM_CLOUD_ISSUER,
+    requiredNonEmptyClaims: ['terraform_organization_id'],
+  },
+};

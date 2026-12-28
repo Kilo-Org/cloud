@@ -21,6 +21,18 @@ function internals(body: InboundBody): InboundBodyInternals {
   return body as unknown as InboundBodyInternals;
 }
 
+function expectBytesEqual(actual: Uint8Array, expected: Uint8Array): void {
+  expect(actual.byteLength).toBe(expected.byteLength);
+  let firstDifference = -1;
+  for (let index = 0; index < expected.byteLength; index += 1) {
+    if (actual[index] !== expected[index]) {
+      firstDifference = index;
+      break;
+    }
+  }
+  expect(firstDifference).toBe(-1);
+}
+
 describe('CreditGate', () => {
   it('starts with one window and waits for a grant', async () => {
     const gate = new CreditGate();
@@ -123,7 +135,7 @@ describe('InboundBody', () => {
     expected.set(third, first.byteLength + second.byteLength);
     expected.set(fourth, first.byteLength + second.byteLength + third.byteLength);
     expect(offset).toBe(expected.byteLength);
-    expect(actual).toEqual(expected);
+    expectBytesEqual(actual, expected);
   });
 
   it.each(['end', 'fail', 'cancel'] as const)(
@@ -161,10 +173,14 @@ describe('InboundBody', () => {
       { length: PREVIEW_TUNNEL_WINDOW_BYTES },
       (_, index) => index % 251
     );
+    const template = encodePreviewTunnelFrame({
+      type: 'data',
+      stream: 1,
+      bytes: new Uint8Array([0]),
+    });
     for (const byte of expected) {
-      const decoded = decodeWrapperTunnelFrame(
-        encodePreviewTunnelFrame({ type: 'data', stream: 1, bytes: new Uint8Array([byte]) })
-      );
+      template[template.byteLength - 1] = byte;
+      const decoded = decodeWrapperTunnelFrame(template);
       if (!decoded.ok || decoded.frame.type !== 'data' || !body.push(decoded.frame.bytes)) {
         throw new Error('A DATA frame within the receive window must be accepted');
       }
@@ -183,7 +199,7 @@ describe('InboundBody', () => {
       offset += next.value.length;
       chunks += 1;
     }
-    expect(actual).toEqual(expected);
+    expectBytesEqual(actual, expected);
     expect(offset).toBe(expected.length);
     expect(chunks).toBeLessThanOrEqual(PREVIEW_TUNNEL_WINDOW_BYTES / PREVIEW_TUNNEL_DATA_MAX_BYTES);
     expect(consumed).toEqual([]);
@@ -210,7 +226,7 @@ describe('InboundBody', () => {
       if (next.done) break;
       remaining.push(next.value);
     }
-    expect(first.value).toEqual(new Uint8Array(first.value.length).fill(1));
+    expectBytesEqual(first.value, new Uint8Array(first.value.length).fill(1));
     const actual = new Uint8Array(PREVIEW_TUNNEL_WINDOW_BYTES);
     let offset = 0;
     for (const part of remaining) {
@@ -218,10 +234,11 @@ describe('InboundBody', () => {
       offset += part.length;
     }
     expect(offset).toBe(actual.length);
-    expect(actual.subarray(0, initial.length - first.value.length)).toEqual(
+    expectBytesEqual(
+      actual.subarray(0, initial.length - first.value.length),
       initial.subarray(first.value.length)
     );
-    expect(actual.subarray(initial.length - first.value.length)).toEqual(refill);
+    expectBytesEqual(actual.subarray(initial.length - first.value.length), refill);
   });
 
   it('holds one window and refuses data over it', () => {

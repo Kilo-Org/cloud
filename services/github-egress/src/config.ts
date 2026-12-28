@@ -1,4 +1,5 @@
 import type { StsEnvironment } from '@kilocode/sts-contracts';
+import { DEFAULT_MAX_REQUEST_BYTES } from './egress';
 import type { LimitConfig } from './limits';
 import {
   DEFAULT_CONNECT_TIMEOUT_MS,
@@ -27,6 +28,7 @@ export type EgressConfig = {
   limits: LimitConfig;
   connectTimeoutMs: number;
   upstreamTimeoutMs: number;
+  maxRequestBytes: number;
   maxResponseBytes: number;
 };
 
@@ -130,6 +132,13 @@ export function readConfig(env: NodeJS.ProcessEnv): EgressConfig {
       DEFAULT_UPSTREAM_TIMEOUT_MS,
       1_000,
       120_000
+    ),
+    maxRequestBytes: integer(
+      env,
+      'GITHUB_EGRESS_MAX_REQUEST_BYTES',
+      DEFAULT_MAX_REQUEST_BYTES,
+      1_024,
+      1_073_741_824
     ),
     maxResponseBytes: integer(
       env,

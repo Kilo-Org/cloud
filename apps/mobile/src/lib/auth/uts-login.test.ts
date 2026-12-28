@@ -50,7 +50,7 @@ vi.mock('./uts-protocol', () => ({
     safeParse: (value: string) => ({ success: value.startsWith('native:') }),
   },
   readScopedTokens: () => ({ subject: { userId: 'user', grantId: 'grant' }, tokens: new Map() }),
-  refreshGrantSchema: { parse: (value: string) => value },
+  refreshGrantSchema: { safeParse: (value: string) => ({ success: true, data: value }) },
   requestUtsTokens: mocks.requestTokens,
   revokeMobileGrant: mocks.revoke,
   tokenSelection: (scopes: readonly string[]) =>

@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import type { ServiceTokenError as ServiceTokenErrorClass } from '@kilocode/service-token-client';
-import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
+import {
+  CODE_REVIEW_PRODUCTION_ORIGIN,
+  LOCAL_STS_ISSUER,
+  STS_ISSUERS,
+} from '@kilocode/sts-contracts';
 import type { CodeReviewPayload } from '../triggers/prepare-review-payload';
 import type * as WorkerClientModule from './code-review-worker-client';
 
@@ -29,7 +33,7 @@ jest.mock('@kilocode/service-token-client', () => ({
 const PRODUCTION = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' };
 const STAGING = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' };
 const LOCAL = {};
-const WORKER_URL = 'https://kilo-code-review-worker.engineering-e11.workers.dev';
+const WORKER_URL = CODE_REVIEW_PRODUCTION_ORIGIN;
 const LOCAL_URL = 'http://localhost:8789';
 const TOKEN = 'sts-service-token';
 const REVIEW_ID = 'rev-1';
@@ -318,14 +322,26 @@ describe('code review worker client, sts', () => {
     }
   );
 
-  test('the four scopes are those of the E4 scope handoff', async () => {
+  test('the four route URLs are built from the shared worker route contract', async () => {
+    const canonical = await import('@kilocode/app-shared/code-review');
+    expect(Object.fromEntries(ACTION_NAMES.map(name => [name, ACTIONS[name].url]))).toEqual(
+      Object.fromEntries(
+        ACTION_NAMES.map(name => [
+          name,
+          `${WORKER_URL}${canonical.CODE_REVIEW_WORKER_ROUTE_PATHS[name].replace(':reviewId', REVIEW_ID)}`,
+        ])
+      )
+    );
+  });
+
+  test('the four scopes are the canonical @kilocode/sts-contracts exports', async () => {
     const { client } = await loadClient({});
-    expect(client.CODE_REVIEW_WORKER_SCOPES).toEqual({
-      dispatch: { audience: 'code-review', scope: 'code-review:review.dispatch' },
-      statusRead: { audience: 'code-review', scope: 'code-review:review.status-read' },
-      cancel: { audience: 'code-review', scope: 'code-review:review.cancel' },
-      retryFresh: { audience: 'code-review', scope: 'code-review:review.retry-fresh' },
-    });
+    // Same module registry as the freshly loaded client, so identity means the same export.
+    const canonical = await import('@kilocode/sts-contracts');
+    expect(client.CODE_REVIEW_WORKER_SCOPES.dispatch).toBe(canonical.STS_CODE_REVIEW_DISPATCH);
+    expect(client.CODE_REVIEW_WORKER_SCOPES.statusRead).toBe(canonical.STS_CODE_REVIEW_STATUS_READ);
+    expect(client.CODE_REVIEW_WORKER_SCOPES.cancel).toBe(canonical.STS_CODE_REVIEW_CANCEL);
+    expect(client.CODE_REVIEW_WORKER_SCOPES.retryFresh).toBe(canonical.STS_CODE_REVIEW_RETRY_FRESH);
   });
 
   test('sts needs no worker token', async () => {

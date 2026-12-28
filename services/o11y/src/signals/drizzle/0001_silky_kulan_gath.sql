@@ -1,0 +1,1 @@
+ALTER TABLE `signal_baseline` ADD `last_invariant_completed_hour_ms` integer;

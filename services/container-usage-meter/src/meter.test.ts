@@ -40,9 +40,9 @@ const context = {
   actor: { type: 'user' as const, id: 'user-1' },
 };
 
-function createMeter(env: BillingConfigEnv = {}) {
+function createMeter(env: BillingConfigEnv = {}, props: unknown = { caller: 'cloud-agent-next' }) {
   return new ContainerUsageMeter(
-    { passThroughOnException() {}, props: {}, waitUntil() {} } as unknown as ExecutionContext,
+    { passThroughOnException() {}, props, waitUntil() {} } as unknown as ExecutionContext,
     {
       WORKER_ENV: 'development',
       ...env,
@@ -99,6 +99,42 @@ beforeEach(() => {
     billingMode: 'shadow',
     budget: { verdict: 'continue' },
   });
+});
+
+describe('ContainerUsageMeter callers', () => {
+  const calls = {
+    getBillingMode: (meter: ContainerUsageMeter) =>
+      meter.getBillingMode({ service: context.service, subject: context.subject }),
+    getBillingPolicy: (meter: ContainerUsageMeter) =>
+      meter.getBillingPolicy({ service: context.service, subject: context.subject }),
+    recordStart: (meter: ContainerUsageMeter) => meter.recordStart(validStart()),
+    recordHeartbeat: (meter: ContainerUsageMeter) => meter.recordHeartbeat(validHeartbeat()),
+    recordStop: (meter: ContainerUsageMeter) => meter.recordStop(validStop()),
+  };
+
+  it.each(Object.entries(calls))(
+    'refuses %s from any other named Worker before PostgreSQL',
+    async (_name, call) => {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      for (const caller of ['session-ingest', '', null]) {
+        await expect(call(createMeter({}, { caller }))).rejects.toThrow('caller is not allowed');
+      }
+      for (const query of [applyStart, applyHeartbeat, applyStop, resolveBillingPolicy]) {
+        expect(query).not.toHaveBeenCalled();
+      }
+    }
+  );
+
+  it.each([{ caller: 'cloud-agent-next' }, {}, undefined])(
+    'admits the metered Worker, named or not yet named: %j',
+    async props => {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      await expect(createMeter({}, props).recordStart(validStart())).resolves.toMatchObject({
+        success: true,
+      });
+    }
+  );
 });
 
 describe('ContainerUsageMeter', () => {
@@ -272,5 +308,17 @@ describe('ContainerUsageMeter', () => {
         errorName: 'Error',
       })
     );
+  });
+
+  it('does not expose internal start helpers on ContainerUsageMeter.prototype over Workers RPC', () => {
+    expect('applyStart' in ContainerUsageMeter.prototype).toBe(false);
+    expect(Object.getOwnPropertyNames(ContainerUsageMeter.prototype).sort()).toEqual([
+      'constructor',
+      'getBillingMode',
+      'getBillingPolicy',
+      'recordHeartbeat',
+      'recordStart',
+      'recordStop',
+    ]);
   });
 });

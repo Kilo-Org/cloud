@@ -12,6 +12,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 jest.mock('@/lib/after-response', () => ({ runAfterResponse: jest.fn() }));
 jest.mock('@kilocode/db/device-session-realtime-outbox', () => ({
   claimDueDeviceSessionRealtimeCloses: jest.fn(),
+  DEVICE_SESSION_REALTIME_CLOSE_RECEIVERS: ['session-ingest', 'event-service'],
   enqueueDeviceSessionRealtimeCloses: jest.fn(),
   markDeviceSessionRealtimeCloseDelivered: jest.fn(),
   markDeviceSessionRealtimeCloseFailed: jest.fn(),
@@ -27,8 +28,13 @@ import {
   markDeviceSessionRealtimeCloseRetryOrFailed,
 } from '@kilocode/db/device-session-realtime-outbox';
 import type { DeviceSessionRealtimeCloseRow } from '@kilocode/db/schema';
+import {
+  isDeviceSessionActive,
+  resetDeviceSessionCacheForTest,
+} from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { runAfterResponse } from '@/lib/after-response';
 import {
+  claimAndDispatchDeviceSessionRealtimeCloses,
   closeBlockedAccounts,
   closeDeviceSessionRealtimeConnections,
   dispatchClaimedDeviceSessionRealtimeClose,
@@ -89,7 +95,23 @@ afterEach(() => {
 });
 
 it('uses only STS and rejects redirects on both local edges', async () => {
-  await closeDeviceSessionRealtimeConnections({ kiloUserId: 'user-1' });
+  await closeDeviceSessionRealtimeConnections({
+    kiloUserId: 'user-1',
+    deviceSessionId: 'session-1',
+  });
+  const sentBodies = new Map<string, unknown>();
+  jest.mocked(fetch).mock.calls.forEach(([url, init]) => {
+    const parsed = new URL(String(url));
+    sentBodies.set(`${parsed.port}${parsed.pathname}`, JSON.parse(String(init?.body)));
+  });
+  expect(sentBodies.get('8821/internal/device-session/revoke')).toEqual({
+    kiloUserId: 'user-1',
+    deviceSessionId: 'session-1',
+  });
+  expect(sentBodies.get('8809/internal/device-session/revoke')).toEqual({
+    userId: 'user-1',
+    deviceSessionId: 'session-1',
+  });
   for (const [audience, port] of [
     ['session-ingest', 8821],
     ['event-service', 8809],
@@ -327,6 +349,27 @@ it('marks a claimed close delivered when the drainer send is confirmed', async (
   expect(mockMarkFailed).not.toHaveBeenCalled();
 });
 
+it('fails a claimed close with an unrecognized receiver without sending', async () => {
+  const row = claimedRow({ receiver: 'unknown-receiver' as never });
+  const log = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+  await expect(dispatchClaimedDeviceSessionRealtimeClose(row)).resolves.toBe('failed');
+  expect(fetch).not.toHaveBeenCalled();
+  expect(mockMarkFailed).toHaveBeenCalledWith(expect.anything(), {
+    id: 'close-row-1',
+    claimedAt: '2026-11-25T12:00:00.000Z',
+    reason: 'invalid_receiver',
+  });
+  expect(mockMarkRetry).not.toHaveBeenCalled();
+  expect(log).toHaveBeenCalledWith(
+    JSON.stringify({
+      event: 'device_session_realtime_close_failed',
+      target: 'unknown',
+      reason: 'invalid_receiver',
+    })
+  );
+});
+
 it('marks a claimed close failed on a terminal send outcome', async () => {
   const row = claimedRow({ receiver: 'event-service' });
   jest.mocked(fetch).mockImplementation(async () => new Response(null, { status: 400 }));
@@ -394,6 +437,15 @@ it('falls back to the direct send when the scheduled enqueue fails', async () =>
   expect(mockClaimDue).not.toHaveBeenCalled();
 });
 
+it('drops the cached sessions of a revoked user', async () => {
+  resetDeviceSessionCacheForTest();
+  await isDeviceSessionActive('session-1', 'user-1', async () => true);
+
+  await scheduleDeviceSessionRealtimeClose({ kiloUserId: 'user-1' });
+
+  expect(await isDeviceSessionActive('session-1', 'user-1', async () => false)).toBe(false);
+});
+
 it('isolates one row mark failure from the rest of a claimed batch', async () => {
   const first = claimedRow({ id: 'close-row-1' });
   const second = claimedRow({ id: 'close-row-2', receiver: 'event-service' });
@@ -405,4 +457,34 @@ it('isolates one row mark failure from the rest of a claimed batch', async () =>
   await expect(
     dispatchClaimedDeviceSessionRealtimeCloses([first, second], Date.now() + 10_000)
   ).resolves.toEqual({ delivered: 1, retried: 0, failed: 1 });
+});
+
+it('claims due rows in bounded 25-row sub-batches and aggregates dispatch counts', async () => {
+  const batch = (size: number, prefix: string) =>
+    Array.from({ length: size }, (_, index) => claimedRow({ id: `${prefix}-${index}` }));
+  mockClaimDue
+    .mockResolvedValueOnce(batch(25, 'a'))
+    .mockResolvedValueOnce(batch(25, 'b'))
+    .mockResolvedValueOnce(batch(10, 'c'));
+
+  await expect(
+    claimAndDispatchDeviceSessionRealtimeCloses(60, Date.now() + 10_000)
+  ).resolves.toEqual({ claimed: 60, delivered: 60, retried: 0, failed: 0 });
+  expect(mockClaimDue).toHaveBeenNthCalledWith(1, expect.anything(), 25);
+  expect(mockClaimDue).toHaveBeenNthCalledWith(2, expect.anything(), 25);
+  expect(mockClaimDue).toHaveBeenNthCalledWith(3, expect.anything(), 10);
+  expect(mockClaimDue).toHaveBeenCalledTimes(3);
+});
+
+it('does not claim any row once the drain deadline has passed', async () => {
+  mockClaimDue.mockResolvedValue([claimedRow()]);
+
+  await expect(claimAndDispatchDeviceSessionRealtimeCloses(100, Date.now() - 1)).resolves.toEqual({
+    claimed: 0,
+    delivered: 0,
+    retried: 0,
+    failed: 0,
+  });
+  expect(mockClaimDue).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
 });

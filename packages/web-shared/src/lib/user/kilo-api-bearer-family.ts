@@ -1,5 +1,10 @@
+import {
+  classifyBearerFamily,
+  decodeBase64UrlJsonSegment,
+  isUtsProtectedHeader,
+} from '@kilocode/verify/bearer-family';
 import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify/limits';
-import { BOT_KEY_PREFIX, PAT_PREFIX } from '@kilocode/verify/pat-format';
+import { PAT_PREFIX } from '@kilocode/verify/pat-format';
 
 /**
  * The bearer-family classifier of the `kilo-api` gate. It reads only a token's shape, imports no
@@ -7,28 +12,13 @@ import { BOT_KEY_PREFIX, PAT_PREFIX } from '@kilocode/verify/pat-format';
  * `kilo-api-uts-transport` module.
  */
 
-/** Longest encoded JWS header the family check reads; an access-token header is far shorter. */
-const MAX_ENCODED_HEADER_LENGTH = 512;
-
 /** The JSON of one compact-JWS segment, or null when it is not base64url-encoded JSON. */
 export function decodeSegment(segment: string): unknown {
-  try {
-    return JSON.parse(Buffer.from(segment, 'base64url').toString('utf8'));
-  } catch {
-    return null;
-  }
+  return decodeBase64UrlJsonSegment(segment);
 }
 
 function utsProtectedHeader(segment: string): boolean {
-  const header = decodeSegment(segment);
-  return (
-    typeof header === 'object' &&
-    header !== null &&
-    'alg' in header &&
-    header.alg === 'EdDSA' &&
-    'typ' in header &&
-    header.typ === 'at+jwt'
-  );
+  return isUtsProtectedHeader(decodeSegment(segment));
 }
 
 /**
@@ -43,11 +33,7 @@ function utsProtectedHeader(segment: string): boolean {
  * instead of letting a failed UTS presentation reach legacy admission or a public fallback.
  */
 export function kiloApiBearerFamily(token: string): 'legacy' | 'uts' {
-  if (token.startsWith(PAT_PREFIX) || token.startsWith(BOT_KEY_PREFIX)) return 'uts';
-  const head = token.slice(0, MAX_ENCODED_HEADER_LENGTH + 1);
-  const headerEnd = head.indexOf('.');
-  if (headerEnd === 0) return 'legacy';
-  return utsProtectedHeader(headerEnd === -1 ? head : head.slice(0, headerEnd)) ? 'uts' : 'legacy';
+  return classifyBearerFamily(token);
 }
 
 /**

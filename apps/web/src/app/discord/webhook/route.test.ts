@@ -76,6 +76,14 @@ function deliver(event: unknown, token = 'test-bot-token') {
   );
 }
 
+it('refuses an oversized body before verifying or processing it', async () => {
+  const response = await deliver({ pad: 'x'.repeat(256 * 1024) });
+
+  expect(response.status).toBe(413);
+  expect(verifyDiscordRequest).not.toHaveBeenCalled();
+  expectNoEffects();
+});
+
 function expectNoEffects() {
   expect(processDiscordBotMessage).not.toHaveBeenCalled();
   expect(addDiscordReaction).not.toHaveBeenCalled();
@@ -107,6 +115,7 @@ function expectCompletedMessages(messageIds: string[]) {
       guildId: GUILD_ID,
       userId: AUTHOR_ID,
       messageId,
+      botUserId: BOT_ID,
     });
     expect(postDiscordMessage).toHaveBeenCalledWith(CHANNEL_ID, 'Test reply', {
       messageReference: { message_id: messageId },
@@ -316,6 +325,42 @@ describe('Discord forwarded message admission', () => {
     await finishBackgroundWork();
 
     expectCompletedMessages([MESSAGE_ID]);
+  });
+
+  it('passes canonical user mentions through without interpolating display names', async () => {
+    const mentionedUserId = '999999999999999999';
+    const displayName = 'Rowan Display';
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(JSON.stringify({ nick: displayName }), { status: 200 }));
+    const event = makeEvent({
+      content: `<@${BOT_ID}> ask <@${mentionedUserId}>`,
+      mentions: [{ id: BOT_ID }],
+    });
+    const rawEvent = {
+      ...event,
+      data: {
+        ...event.data,
+        mentions: [
+          { id: BOT_ID },
+          {
+            id: mentionedUserId,
+            username: displayName,
+            global_name: displayName,
+            member: { nick: displayName },
+          },
+        ],
+      },
+    };
+
+    expect((await deliver(rawEvent)).status).toBe(200);
+    await finishBackgroundWork();
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(processDiscordBotMessage).toHaveBeenCalledTimes(1);
+    const userMessage = jest.mocked(processDiscordBotMessage).mock.calls[0]?.[0];
+    expect(userMessage).toBe(`ask <@${mentionedUserId}>`);
+    expect(userMessage).not.toContain(displayName);
   });
 
   it('processes distinct message ids independently', async () => {

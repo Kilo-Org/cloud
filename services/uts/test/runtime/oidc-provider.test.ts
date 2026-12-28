@@ -1,16 +1,21 @@
 import { createExecutionContext } from 'cloudflare:test';
 import { Buffer } from 'node:buffer';
+import { shake256 } from '../../src/keys/shake256';
 import {
   AuthorizationServerMetadataSchema,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  OIDC_WIRE_SCOPES,
   OpenIdProviderMetadataSchema,
+  ProtectedResourceMetadataSchema,
   TokenResponseSchema,
   UTS_ACR_AAL1,
   UTS_ACR_AAL2,
+  UTS_DYNAMIC_THIRD_PARTY_CLIENT_ID_PREFIX,
   UTS_GRANT_TYPES,
   UTS_OPENID_EMAIL_SCOPE,
   UTS_OPENID_SCOPE,
   UTS_PATS_MANAGE_SCOPE,
+  UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS,
   type TokenResponse,
 } from '@kilocode/uts-contracts';
 import { createLocalJWKSet, decodeJwt, decodeProtectedHeader, jwtVerify } from 'jose';
@@ -26,6 +31,7 @@ import type {
   PendingAuthorization,
 } from '../../src/oauth/authorize';
 import { s256Challenge } from '../../src/oauth/pkce';
+import { computeAtHash } from '../../src/token/mint';
 import { handleOAuthRequest, type OAuthDeps } from '../../src/oauth/routes';
 import {
   type UserinfoAccount,
@@ -35,9 +41,13 @@ import {
   handleUserinfo,
 } from '../../src/oauth/userinfo';
 import { shardAccessTokenKeys } from '../../src/signer-keys';
+import { sealContinuation } from '../../src/signin/continuation-seal';
+import { signInHandoff } from '../../src/signin/handoff';
 import type { ThirdPartyClients } from '../../src/third-party/clients';
-import { idTokenSignerAccess } from '../../src/token/mint';
+import { randomCredential } from '../../src/token/credentials';
+import { idTokenClaims, idTokenSignerAccess } from '../../src/token/mint';
 import { errorOf, fakeGrants, formRequest, minted, oauthDeps, storeFailure } from './oauth-support';
+import { fakeSignIn } from './signin-support';
 import { claims, fixtureRpcAuth, keySet } from './support';
 import { config, env } from './test-env';
 
@@ -53,6 +63,10 @@ const CLIENT_ID = 'https://client.example.com/oauth/client.json';
 const REDIRECT = 'https://client.example.com/callback';
 const OTHER_ORIGIN_REDIRECT = 'https://elsewhere.example.net/callback';
 const LOOPBACK_REDIRECT = 'http://127.0.0.1/callback';
+const PRIVATE_USE_REDIRECT = 'com.example.app:/callback';
+const [PREREGISTERED_CLIENT_ID] = UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS;
+const PREREGISTERED_REDIRECT = 'http://127.0.0.1:49152/callback';
+const DYNAMIC_CLIENT_ID = `${UTS_DYNAMIC_THIRD_PARTY_CLIENT_ID_PREFIX}00000000-0000-4000-8000-000000000001`;
 const VERIFIER = 'verifier-of-at-least-43-unreserved-characters-for-pkce';
 const ACCOUNT = 'oauth/oidc-runtime-user';
 const EMAIL = 'ada@example.com';
@@ -74,13 +88,27 @@ const locationOf = (response: Response): URL => {
   return new URL(response.headers.get('Location') ?? '');
 };
 
-/** A discovered (CIMD) client whose document lists an own-origin, a foreign and a loopback URI. */
+/**
+ * A discovered (CIMD) client whose document lists an own-origin, a foreign, a loopback and a
+ * private-use redirect URI.
+ */
 const cimdClients: ThirdPartyClients = async clientId => ({
   kind: 'client',
   client: {
     clientId,
     name: 'OIDC client',
-    redirectUris: [REDIRECT, OTHER_ORIGIN_REDIRECT, LOOPBACK_REDIRECT],
+    redirectUris: [REDIRECT, OTHER_ORIGIN_REDIRECT, LOOPBACK_REDIRECT, PRIVATE_USE_REDIRECT],
+    authorizationCode: true,
+    deviceGrant: false,
+  },
+});
+
+const preregisteredClients: ThirdPartyClients = async clientId => ({
+  kind: 'client',
+  client: {
+    clientId,
+    name: 'oh-my-pi',
+    redirectUris: [PREREGISTERED_REDIRECT],
     authorizationCode: true,
     deviceGrant: false,
   },
@@ -104,6 +132,7 @@ function approving(
         accountId: ACCOUNT,
         browserSessionId: null,
         authTime,
+        provenAuthTime: authTime,
         amr,
         orgId: null,
         consentId: CONSENT_ID,
@@ -114,7 +143,7 @@ function approving(
 
 /** A hand-off that refuses as the sign-in pages do for `prompt=none` without a usable session. */
 function refusing(
-  error: 'login_required' | 'consent_required',
+  error: 'login_required' | 'consent_required' | 'interaction_required',
   seen: PendingAuthorization[]
 ): AuthorizationHandoff {
   return async (_request, pending) => {
@@ -166,10 +195,23 @@ async function authorizeUrl(fields: Record<string, string>): Promise<string> {
 /**
  * `scope=openid email kilo-gateway:inference&nonce=n1` through `/authorize` and `/token`, with a
  * grant store that keeps the code's nonce and answers the account's verified primary email. `amr`
- * is the UTS methods of the sign-in the code carries; the token endpoint runs under `tokenConfig`.
+ * is the UTS methods of the sign-in the code carries; the token endpoint runs under `tokenConfig`;
+ * `signedResponseAlg` is what the store read from the client's metadata document.
  */
-async function oidcSignIn(options: { amr?: readonly string[]; tokenConfig?: UtsConfig } = {}) {
-  const { amr = ['passkey'], tokenConfig = config } = options;
+async function oidcSignIn(
+  options: {
+    amr?: readonly string[];
+    tokenConfig?: UtsConfig;
+    signedResponseAlg?: 'ES384';
+    omitCombinedSigning?: boolean;
+  } = {}
+) {
+  const {
+    amr = ['passkey'],
+    tokenConfig = config,
+    signedResponseAlg,
+    omitCombinedSigning = false,
+  } = options;
   const authTime = new Date(Date.now() - 30_000);
   // The code row keeps the nonce `/authorize` stored; the exchange returns it, as the store does.
   let storedNonce: string | null = null;
@@ -186,7 +228,11 @@ async function oidcSignIn(options: { amr?: readonly string[]; tokenConfig?: UtsC
         amr: [...amr],
         scopes: [KILO_GATEWAY_INFERENCE_SCOPE, UTS_OPENID_EMAIL_SCOPE],
         tokenIds: [crypto.randomUUID(), crypto.randomUUID()],
-        oidc: { nonce: storedNonce, email: { address: EMAIL, verified: true } },
+        oidc: {
+          nonce: storedNonce,
+          email: { address: EMAIL, verified: true },
+          ...(signedResponseAlg === undefined ? {} : { signedResponseAlg }),
+        },
       }),
       refreshExpiresAt: new Date(Date.now() + 600_000),
     }),
@@ -209,6 +255,7 @@ async function oidcSignIn(options: { amr?: readonly string[]; tokenConfig?: UtsC
     oauthDeps(grants.access, {
       config: tokenConfig,
       signIdToken: idTokenSignerAccess(env, config),
+      ...(omitCombinedSigning ? { signWithIdToken: undefined } : {}),
     })
   );
   expect(tokenResponse.status).toBe(200);
@@ -286,20 +333,21 @@ describe('OIDC Discovery: /.well-known/openid-configuration', () => {
       jwks_uri: config.endpoints.jwksUri,
       response_types_supported: ['code'],
       subject_types_supported: ['public'],
-      id_token_signing_alg_values_supported: ['EdDSA'],
+      id_token_signing_alg_values_supported: ['ML-DSA-87', 'ES384', 'EdDSA'],
       request_parameter_supported: false,
       request_uri_parameter_supported: false,
       claims_parameter_supported: false,
       prompt_values_supported: ['none', 'login', 'consent', 'create'],
       acr_values_supported: [UTS_ACR_AAL1, UTS_ACR_AAL2],
       end_session_endpoint: `${ISSUER}/logout`,
-      backchannel_logout_supported: false,
-      backchannel_logout_session_supported: false,
+      backchannel_logout_supported: true,
+      backchannel_logout_session_supported: true,
     });
     expect(document.claims_supported).toEqual(
       expect.arrayContaining(['sub', 'nonce', 'at_hash', 'auth_time', 'email', 'email_verified'])
     );
     expect(document.claims_supported).toContain('acr');
+    expect(document.claims_supported).toContain('sid');
     const scopes = document.scopes_supported ?? [];
     expect(scopes).toContain('openid');
     expect(scopes).toContain('email');
@@ -366,9 +414,10 @@ describe('OIDC authorization code flow', () => {
     expect(issued.nonce).toBe('n1');
 
     // OIDC Core 3.1.3.3: the top-level token is the one `/userinfo` takes.
-    expect(body.scope).toBe(UTS_OPENID_EMAIL_SCOPE);
+    // The response names it by the wire words the client sent; the token keeps the UTS scope.
+    expect(body.scope).toBe('openid email');
     expect(body.issued_tokens.map(token => token.scope)).toEqual([
-      UTS_OPENID_EMAIL_SCOPE,
+      'openid email',
       KILO_GATEWAY_INFERENCE_SCOPE,
     ]);
     expect(body.access_token).toBe(body.issued_tokens[0]?.access_token);
@@ -381,17 +430,24 @@ describe('OIDC authorization code flow', () => {
     });
 
     const idToken = body.id_token ?? '';
-    expect(decodeProtectedHeader(idToken)).toMatchObject({ alg: 'EdDSA', typ: 'JWT' });
+    expect(decodeProtectedHeader(idToken)).toMatchObject({ alg: 'ML-DSA-87', typ: 'JWT' });
+    expect(decodeProtectedHeader(idToken).kid).toBe(decodeProtectedHeader(body.access_token).kid);
     const { payload } = await jwtVerify(idToken, createLocalJWKSet(await keySet()), {
       issuer: ISSUER,
       audience: CLIENT_ID,
       typ: 'JWT',
-      algorithms: ['EdDSA'],
+      algorithms: ['ML-DSA-87', 'EdDSA'],
     });
-    // EdDSA over Ed25519: the left half of the SHA-512 digest (OpenID Token Hash Algorithms).
-    const digest = new Uint8Array(
-      await crypto.subtle.digest('SHA-512', new TextEncoder().encode(body.access_token))
+    // NIST FIPS 202 SHAKE256 reference vectors (empty string and "abc") confirm our implementation.
+    expect(Buffer.from(shake256(new Uint8Array(), 32)).toString('hex')).toBe(
+      '46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f'
     );
+    expect(Buffer.from(shake256(new TextEncoder().encode('abc'), 32)).toString('hex')).toBe(
+      '483366601360a8771c6863080cc4114d8db44530f8f1e1ee4f94ea37e78b5739'
+    );
+
+    // ML-DSA-87: left 32 octets of SHAKE256(64 bytes) (OpenID Token Hash Algorithms, table 1).
+    const digest = shake256(new TextEncoder().encode(body.access_token), 64);
     expect(payload).toEqual({
       iss: ISSUER,
       sub: ACCOUNT,
@@ -402,12 +458,116 @@ describe('OIDC authorization code flow', () => {
       amr: ['mfa', 'pop', 'user'],
       acr: UTS_ACR_AAL2,
       nonce: 'n1',
+      sid: expect.stringMatching(/^[0-9a-f-]{36}$/i),
       at_hash: Buffer.from(digest.subarray(0, 32)).toString('base64url'),
       email: EMAIL,
       email_verified: true,
     });
     expect((payload.exp ?? 0) - (payload.iat ?? 0)).toBeGreaterThan(0);
     expect((payload.exp ?? 0) - (payload.iat ?? 0)).toBeLessThanOrEqual(600);
+
+    // Distinct algorithm-matched at_hash outputs for ML-DSA-87 (SHAKE256) vs EdDSA (SHA-512).
+    const mlHash = await computeAtHash(body.access_token, 'ML-DSA-87');
+    const edHash = await computeAtHash(body.access_token, 'EdDSA');
+    expect(mlHash).toBe(payload.at_hash);
+    expect(edHash).not.toBe(mlHash);
+    const sha512 = new Uint8Array(
+      await crypto.subtle.digest('SHA-512', new TextEncoder().encode(body.access_token))
+    );
+    expect(edHash).toBe(Buffer.from(sha512.subarray(0, 32)).toString('base64url'));
+  });
+
+  it('keeps the OIDC flow working when the combined signer is absent', async () => {
+    const { body } = await oidcSignIn({ omitCombinedSigning: true });
+    const idToken = body.id_token ?? '';
+    const { payload } = await jwtVerify(idToken, createLocalJWKSet(await keySet()), {
+      issuer: ISSUER,
+      audience: CLIENT_ID,
+      typ: 'JWT',
+      algorithms: ['ML-DSA-87', 'EdDSA'],
+    });
+    expect(payload.at_hash).toBe(await computeAtHash(body.access_token, 'ML-DSA-87'));
+    expect(decodeProtectedHeader(idToken).kid).toBe(decodeProtectedHeader(body.access_token).kid);
+  });
+
+  it.each([false, true])(
+    'signs the ID Token with ES384 and a SHA-384 at_hash for a client that opted in, and logs it (omitCombinedSigning=%s)',
+    async omitCombinedSigning => {
+      const logs = vi.spyOn(console, 'log');
+      try {
+        const { body } = await oidcSignIn({ signedResponseAlg: 'ES384', omitCombinedSigning });
+        const idToken = body.id_token ?? '';
+        const header = decodeProtectedHeader(idToken);
+        expect(header).toMatchObject({ alg: 'ES384', typ: 'JWT' });
+        expect(header.kid).toMatch(/^uts-oidc-\d{2}-/);
+        const { payload } = await jwtVerify(idToken, createLocalJWKSet(await keySet()), {
+          issuer: ISSUER,
+          audience: CLIENT_ID,
+          typ: 'JWT',
+          algorithms: ['ES384'],
+        });
+        // OIDC Core 3.1.3.6: the leftmost 192 bits of the SHA-384 hash.
+        const digest = new Uint8Array(
+          await crypto.subtle.digest('SHA-384', new TextEncoder().encode(body.access_token))
+        );
+        expect(payload.at_hash).toBe(Buffer.from(digest.subarray(0, 24)).toString('base64url'));
+        expect(payload.nonce).toBe('n1');
+        // Only the ID Token changes: every access token keeps the token key.
+        for (const token of body.issued_tokens) {
+          const tokenHeader = decodeProtectedHeader(token.access_token);
+          expect(tokenHeader.alg).toBe('ML-DSA-87');
+          expect(tokenHeader.kid).toMatch(/^uts-token-/);
+        }
+        const legacyLines = () =>
+          logs.mock.calls.filter(([line]) => String(line).includes('uts.oidc.legacy_alg_used'));
+        expect(legacyLines()).toEqual([
+          [
+            JSON.stringify({
+              event: 'uts.oidc.legacy_alg_used',
+              tokenKind: 'id_token',
+              alg: 'ES384',
+              clientId: CLIENT_ID,
+            }),
+          ],
+        ]);
+        logs.mockClear();
+        await oidcSignIn({ omitCombinedSigning });
+        expect(legacyLines()).toEqual([]);
+      } finally {
+        logs.mockRestore();
+      }
+    }
+  );
+
+  it('ignores the standard OIDC scopes UTS does not serve beside openid, and only there', async () => {
+    const authorizeScope = async (scope: string) => {
+      const grants = fakeGrants({
+        issueCode: async () => ({ outcome: 'issued', orgRole: null }),
+      });
+      const response = await call(
+        new Request(await authorizeUrl({ scope })),
+        oauthDeps(grants.access, { clients: cimdClients, handoff: approving(new Date()) })
+      );
+      const issued = grants.calls[0]?.input as IssueCodeInput | undefined;
+      return response.status === 302 ? issued?.scopes : await errorOf(response);
+    };
+    expect(await authorizeScope('openid profile email')).toEqual([UTS_OPENID_EMAIL_SCOPE]);
+    expect(await authorizeScope('openid offline_access')).toEqual([UTS_OPENID_SCOPE]);
+    expect(await authorizeScope(`address phone ${KILO_GATEWAY_INFERENCE_SCOPE} openid`)).toEqual([
+      KILO_GATEWAY_INFERENCE_SCOPE,
+      UTS_OPENID_SCOPE,
+    ]);
+    for (const scope of [
+      'profile',
+      `offline_access ${KILO_GATEWAY_INFERENCE_SCOPE}`,
+      'profile email',
+      'openid groups',
+      `openid ${UTS_OPENID_EMAIL_SCOPE}`,
+      'openid profile uts:not-a-scope',
+      'openid profile profile',
+    ]) {
+      expect(await authorizeScope(scope), scope).toBe('invalid_scope');
+    }
   });
 
   it('puts RFC 8176 values in the ID Token, omits amr when none applies, and keeps the UTS methods on access tokens', async () => {
@@ -427,7 +587,7 @@ describe('OIDC authorization code flow', () => {
         issuer: ISSUER,
         audience: CLIENT_ID,
         typ: 'JWT',
-        algorithms: ['EdDSA'],
+        algorithms: ['ML-DSA-87', 'EdDSA'],
       });
       expect(payload.amr, label).toEqual(expected);
       expect(Object.hasOwn(payload, 'amr'), label).toBe(expected !== undefined);
@@ -437,41 +597,147 @@ describe('OIDC authorization code flow', () => {
     }
   });
 
-  it('sends a prompt=none error back only to an HTTPS redirect on the client id origin', async () => {
-    for (const error of ['login_required', 'consent_required'] as const) {
-      const seen: PendingAuthorization[] = [];
-      const grants = fakeGrants();
-      const response = await call(
-        new Request(await authorizeUrl({ scope: 'openid', prompt: 'none' })),
-        oauthDeps(grants.access, { clients: cimdClients, handoff: refusing(error, seen) })
+  it('states the proven authentication as auth_time, not the later creation of the session', async () => {
+    const authTime = new Date();
+    const provenAuthTime = new Date(authTime.getTime() - 90_000);
+    const claimsWith = (oidc: { provenAuthTime?: Date }) =>
+      idTokenClaims(
+        config,
+        CLIENT_ID,
+        minted({ authTime, oidc: { nonce: null, email: null, ...oidc } }),
+        'access-token',
+        Math.floor(authTime.getTime() / 1000),
+        'EdDSA'
       );
-      const location = locationOf(response);
-      expect(`${location.origin}${location.pathname}`, error).toBe(REDIRECT);
-      expect(location.searchParams.get('error'), error).toBe(error);
-      expect(location.searchParams.get('state'), error).toBe('oidc-state');
-      expect(location.searchParams.get('iss'), error).toBe(ISSUER);
-      expect(location.searchParams.get('code'), error).toBeNull();
-      expect(seen.map(pending => pending.oidc?.promptNone)).toEqual([true]);
-      expect(grants.calls).toEqual([]);
+    expect((await claimsWith({ provenAuthTime })).auth_time).toBe(
+      Math.floor(provenAuthTime.getTime() / 1000)
+    );
+    expect((await claimsWith({})).auth_time).toBe(Math.floor(authTime.getTime() / 1000));
+  });
+
+  it('returns prompt=none errors directly for third-party clients and redirects pre-registered ones', async () => {
+    const redirects = [REDIRECT, OTHER_ORIGIN_REDIRECT, LOOPBACK_REDIRECT, PRIVATE_USE_REDIRECT];
+    for (const error of ['login_required', 'consent_required', 'interaction_required'] as const) {
+      for (const redirectUri of redirects) {
+        const seen: PendingAuthorization[] = [];
+        const grants = fakeGrants();
+        const response = await call(
+          new Request(
+            await authorizeUrl({ scope: 'openid', prompt: 'none', redirect_uri: redirectUri })
+          ),
+          oauthDeps(grants.access, { clients: cimdClients, handoff: refusing(error, seen) })
+        );
+        const label = `${error} ${redirectUri}`;
+        expect(response.status, label).toBe(400);
+        expect(response.headers.get('Location'), label).toBeNull();
+        expect(response.headers.get('Referrer-Policy'), label).toBe('no-referrer');
+        expect(response.headers.get('Vary'), label).toBe('Accept, Sec-Fetch-Mode');
+        expect(response.headers.get('Access-Control-Allow-Origin'), label).toBeNull();
+        expect(response.headers.get('Set-Cookie'), label).toBeNull();
+        expect(await errorOf(response), label).toBe(error);
+        expect(
+          seen.map(pending => pending.oidc?.promptNone),
+          label
+        ).toEqual([true]);
+        expect(grants.calls, label).toEqual([]);
+      }
     }
 
-    // RFC 9700 section 4.11.2: another origin or a loopback URI sees the error here instead.
-    for (const redirectUri of [OTHER_ORIGIN_REDIRECT, 'http://127.0.0.1:54321/callback']) {
-      const grants = fakeGrants();
-      const response = await call(
-        new Request(
-          await authorizeUrl({ scope: 'openid', prompt: 'none', redirect_uri: redirectUri })
-        ),
-        oauthDeps(grants.access, {
-          clients: cimdClients,
-          handoff: refusing('login_required', []),
+    const approvedGrants = fakeGrants({
+      issueCode: async () => ({ outcome: 'issued', orgRole: null }),
+    });
+    const approved = await call(
+      new Request(await authorizeUrl({ scope: 'openid', prompt: 'none' })),
+      oauthDeps(approvedGrants.access, {
+        clients: cimdClients,
+        handoff: approving(new Date()),
+      })
+    );
+    const approvedLocation = locationOf(approved);
+    expect(approvedLocation.searchParams.get('code')).not.toBeNull();
+    expect(approvedLocation.searchParams.get('state')).toBe('oidc-state');
+    expect(approvedLocation.searchParams.get('iss')).toBe(ISSUER);
+    expect(approvedLocation.searchParams.get('error')).toBeNull();
+
+    const dynamicResponse = await call(
+      new Request(
+        await authorizeUrl({
+          client_id: DYNAMIC_CLIENT_ID,
+          scope: 'openid',
+          prompt: 'none',
+          redirect_uri: LOOPBACK_REDIRECT,
         })
+      ),
+      oauthDeps(fakeGrants().access, {
+        clients: cimdClients,
+        handoff: refusing('login_required', []),
+      })
+    );
+    expect(dynamicResponse.status).toBe(400);
+    expect(dynamicResponse.headers.get('Location')).toBeNull();
+    expect(await errorOf(dynamicResponse)).toBe('login_required');
+
+    const grants = fakeGrants();
+    const registered = await call(
+      new Request(
+        await authorizeUrl({
+          client_id: PREREGISTERED_CLIENT_ID,
+          redirect_uri: PREREGISTERED_REDIRECT,
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+          prompt: 'none',
+        })
+      ),
+      oauthDeps(grants.access, {
+        clients: preregisteredClients,
+        handoff: refusing('login_required', []),
+      })
+    );
+    const location = locationOf(registered);
+    expect(`${location.origin}${location.pathname}`).toBe(PREREGISTERED_REDIRECT);
+    expect(location.searchParams.get('error')).toBe('login_required');
+    expect(location.searchParams.get('state')).toBe('oidc-state');
+    expect(location.searchParams.get('iss')).toBe(ISSUER);
+    expect(location.searchParams.get('code')).toBeNull();
+    expect(grants.calls).toEqual([]);
+  });
+
+  it('answers prompt=none login_required and consent_required with the same HTML page for browser navigations', async () => {
+    const render = async (
+      error: 'login_required' | 'consent_required',
+      headers: Record<string, string>
+    ): Promise<Response> =>
+      await call(
+        new Request(await authorizeUrl({ scope: 'openid', prompt: 'none' }), { headers }),
+        oauthDeps(fakeGrants().access, { clients: cimdClients, handoff: refusing(error, []) })
       );
-      expect(response.status, redirectUri).toBe(400);
-      expect(response.headers.get('Location'), redirectUri).toBeNull();
-      expect(await errorOf(response), redirectUri).toBe('login_required');
-      expect(grants.calls).toEqual([]);
+    const navigations: Record<string, string>[] = [
+      { Accept: 'text/html' },
+      { 'Sec-Fetch-Mode': 'navigate' },
+    ];
+    for (const headers of navigations) {
+      const login = await render('login_required', headers);
+      const consent = await render('consent_required', headers);
+      for (const response of [login, consent]) {
+        expect(response.status).toBe(400);
+        expect(response.headers.get('Location')).toBeNull();
+        expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
+        expect(response.headers.get('Vary')).toBe('Accept, Sec-Fetch-Mode');
+        expect(response.headers.get('Access-Control-Allow-Origin')).toBeNull();
+        expect(response.headers.get('Content-Type')).toContain('text/html');
+      }
+      const html = await login.text();
+      expect(await consent.text()).toBe(html);
+      expect(html).not.toContain('login_required');
+      expect(html).not.toContain('consent_required');
     }
+
+    const fetched = await render('login_required', {
+      Accept: 'application/json',
+      Origin: 'https://elsewhere.example.net',
+    });
+    expect(fetched.status).toBe(400);
+    expect(fetched.headers.get('Access-Control-Allow-Origin')).toBeNull();
+    expect(await errorOf(fetched)).toBe('login_required');
   });
 
   it('stamps a sealed HttpOnly re-auth cookie for prompt=login and max_age=0 and ignores client-supplied fresh_after', async () => {
@@ -543,7 +809,10 @@ describe('OIDC authorization code flow', () => {
         handoff: approving(new Date(Date.now() - 120_000)),
       })
     );
-    expect(locationOf(forgedNone).searchParams.get('error')).toBe('login_required');
+    expect(forgedNone.status).toBe(400);
+    expect(forgedNone.headers.get('Location')).toBeNull();
+    expect(forgedNone.headers.get('Set-Cookie')).toBeNull();
+    expect(await errorOf(forgedNone)).toBe('login_required');
 
     // Returning with the sealed cookie still rejects a session older than the stamp.
     const seenStale: PendingAuthorization[] = [];
@@ -788,50 +1057,46 @@ describe('OIDC authorization code flow', () => {
     }
   });
 
-  it('routes prompt=none dependency failures to same-origin redirects and 503/500 direct errors for cross-origin redirects', async () => {
-    const sameOriginRetry = await call(
-      new Request(await authorizeUrl({ scope: 'openid', prompt: 'none' })),
-      oauthDeps(fakeGrants().access, {
-        clients: cimdClients,
-        handoff: async () => ({ status: 'refused', error: 'temporarily_unavailable' }),
-      })
-    );
-    expect(sameOriginRetry.status).toBe(302);
-    expect(locationOf(sameOriginRetry).searchParams.get('error')).toBe('temporarily_unavailable');
-    expect(locationOf(sameOriginRetry).searchParams.get('state')).toBe('oidc-state');
-
-    const crossOriginRetry = await call(
-      new Request(
-        await authorizeUrl({
-          scope: 'openid',
-          prompt: 'none',
-          redirect_uri: OTHER_ORIGIN_REDIRECT,
+  it('answers prompt=none dependency failures directly with their status codes for third-party clients', async () => {
+    for (const redirectUri of [
+      REDIRECT,
+      OTHER_ORIGIN_REDIRECT,
+      LOOPBACK_REDIRECT,
+      PRIVATE_USE_REDIRECT,
+    ]) {
+      const retry = await call(
+        new Request(
+          await authorizeUrl({ scope: 'openid', prompt: 'none', redirect_uri: redirectUri })
+        ),
+        oauthDeps(fakeGrants().access, {
+          clients: cimdClients,
+          handoff: async () => ({ status: 'refused', error: 'temporarily_unavailable' }),
         })
-      ),
-      oauthDeps(fakeGrants().access, {
-        clients: cimdClients,
-        handoff: async () => ({ status: 'refused', error: 'temporarily_unavailable' }),
-      })
-    );
-    expect(crossOriginRetry.status).toBe(503);
-    expect(crossOriginRetry.headers.get('Retry-After')).toBe('2');
-    expect(await crossOriginRetry.json()).toMatchObject({ error: 'temporarily_unavailable' });
+      );
+      const retryLabel = `temporarily_unavailable ${redirectUri}`;
+      expect(retry.status, retryLabel).toBe(503);
+      expect(retry.headers.get('Retry-After'), retryLabel).toBe('2');
+      expect(retry.headers.get('Location'), retryLabel).toBeNull();
+      expect(retry.headers.get('Referrer-Policy'), retryLabel).toBe('no-referrer');
+      expect(retry.headers.get('Vary'), retryLabel).toBe('Accept, Sec-Fetch-Mode');
+      expect(await retry.json(), retryLabel).toMatchObject({ error: 'temporarily_unavailable' });
 
-    const crossOriginFatal = await call(
-      new Request(
-        await authorizeUrl({
-          scope: 'openid',
-          prompt: 'none',
-          redirect_uri: OTHER_ORIGIN_REDIRECT,
+      const fatal = await call(
+        new Request(
+          await authorizeUrl({ scope: 'openid', prompt: 'none', redirect_uri: redirectUri })
+        ),
+        oauthDeps(fakeGrants().access, {
+          clients: cimdClients,
+          handoff: async () => ({ status: 'refused', error: 'server_error' }),
         })
-      ),
-      oauthDeps(fakeGrants().access, {
-        clients: cimdClients,
-        handoff: async () => ({ status: 'refused', error: 'server_error' }),
-      })
-    );
-    expect(crossOriginFatal.status).toBe(500);
-    expect(await crossOriginFatal.json()).toMatchObject({ error: 'server_error' });
+      );
+      const fatalLabel = `server_error ${redirectUri}`;
+      expect(fatal.status, fatalLabel).toBe(500);
+      expect(fatal.headers.get('Location'), fatalLabel).toBeNull();
+      expect(fatal.headers.get('Referrer-Policy'), fatalLabel).toBe('no-referrer');
+      expect(fatal.headers.get('Vary'), fatalLabel).toBe('Accept, Sec-Fetch-Mode');
+      expect(await fatal.json(), fatalLabel).toMatchObject({ error: 'server_error' });
+    }
   });
 
   it('refuses a sign-in older than max_age and approves a recent one', async () => {
@@ -862,6 +1127,196 @@ describe('OIDC authorization code flow', () => {
       })
     );
     expect(locationOf(recent).searchParams.get('code')).not.toBeNull();
+  });
+
+  it('completes max_age=10 after one fresh sign-in, however long the consent page is read', async () => {
+    const t0 = Date.now();
+    const url = await authorizeUrl({ scope: 'openid', max_age: '10' });
+    const sessionCookie = `__Host-uts_session=${randomCredential()}`;
+    let authTime = new Date(t0 - 60_000);
+    const store = fakeSignIn({
+      readSession: async () => ({
+        sessionId: crypto.randomUUID(),
+        accountId: ACCOUNT,
+        amr: ['passkey'],
+        authTime,
+        provenAuthTime: authTime,
+      }),
+    });
+    const consentPage = 'consent page';
+    // The sign-in pages' own hand-off decides freshness; the consent step approves its POST.
+    const handoff = signInHandoff(store.deps, async (request, _pending, session) =>
+      request.method === 'POST'
+        ? {
+            status: 'approved',
+            approval: {
+              clientKind: 'third_party',
+              accountId: session.accountId,
+              browserSessionId: null,
+              authTime: session.authTime,
+              provenAuthTime: session.provenAuthTime,
+              amr: session.amr,
+              orgId: null,
+              consentId: CONSENT_ID,
+            },
+          }
+        : { status: 'interaction', response: new Response(consentPage) }
+    );
+    const at = async (offsetMs: number, method: 'GET' | 'POST', cookies: string[]) => {
+      const grants = fakeGrants({
+        issueCode: async () => ({ outcome: 'issued', orgRole: null }),
+      });
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(t0 + offsetMs);
+      try {
+        return await call(
+          new Request(url, {
+            method,
+            headers: {
+              Cookie: [sessionCookie, ...cookies].join('; '),
+              ...(method === 'POST'
+                ? { Origin: ISSUER, 'Content-Type': 'application/x-www-form-urlencoded' }
+                : {}),
+            },
+            ...(method === 'POST' ? { body: 'decision=approve' } : {}),
+          }),
+          withReauthKey(oauthDeps(grants.access, { clients: cimdClients, handoff }))
+        );
+      } finally {
+        clock.mockRestore();
+      }
+    };
+
+    // The minute-old session is stale: the sign-in page, with the sealed stamp.
+    const stale = await at(0, 'GET', []);
+    expect(stale.status).toBe(200);
+    expect(await stale.text()).not.toBe(consentPage);
+    const stamp = stale.headers.get('Set-Cookie')?.split(';', 1)[0] ?? '';
+    expect(stamp).toMatch(/^__Host-uts_oidc_reauth=./);
+
+    // The stamp alone proves nothing: the same old session signs in again.
+    expect(await (await at(1_000, 'GET', [stamp])).text()).not.toBe(consentPage);
+
+    authTime = new Date(t0 + 5_000);
+    expect(await (await at(6_000, 'GET', [stamp])).text()).toBe(consentPage);
+    const approved = await at(65_000, 'POST', [stamp]);
+    expect(locationOf(approved).searchParams.get('code')).not.toBeNull();
+    expect(approved.headers.get('Set-Cookie')).toContain('__Host-uts_oidc_reauth=;');
+
+    // Without the stamp the sign-in is only a minute-old one.
+    const unstamped = await at(65_000, 'POST', []);
+    expect(unstamped.status).toBe(200);
+    expect(unstamped.headers.get('Location')).toBeNull();
+  });
+
+  it('clears the sealed max_age re-auth cookie when consent is denied', async () => {
+    const t0 = Date.now();
+    const url = await authorizeUrl({ scope: 'openid', max_age: '10' });
+    const sessionCookie = `__Host-uts_session=${randomCredential()}`;
+    let authTime = new Date(t0 - 60_000);
+    const store = fakeSignIn({
+      readSession: async () => ({
+        sessionId: crypto.randomUUID(),
+        accountId: ACCOUNT,
+        amr: ['passkey'],
+        authTime,
+        provenAuthTime: authTime,
+      }),
+    });
+    const handoff = signInHandoff(store.deps, async request =>
+      request.method === 'POST'
+        ? { status: 'denied' }
+        : { status: 'interaction', response: new Response('consent page') }
+    );
+    const at = async (offsetMs: number, method: 'GET' | 'POST', cookies: string[]) => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(t0 + offsetMs);
+      try {
+        return await call(
+          new Request(url, {
+            method,
+            headers: {
+              Cookie: [sessionCookie, ...cookies].join('; '),
+              ...(method === 'POST'
+                ? { Origin: ISSUER, 'Content-Type': 'application/x-www-form-urlencoded' }
+                : {}),
+            },
+            ...(method === 'POST' ? { body: 'decision=deny' } : {}),
+          }),
+          withReauthKey(oauthDeps(fakeGrants().access, { clients: cimdClients, handoff }))
+        );
+      } finally {
+        clock.mockRestore();
+      }
+    };
+
+    const stale = await at(0, 'GET', []);
+    const stamp = stale.headers.get('Set-Cookie')?.split(';', 1)[0] ?? '';
+    expect(stamp).toMatch(/^__Host-uts_oidc_reauth=./);
+
+    authTime = new Date(t0 + 5_000);
+    const denied = await at(65_000, 'POST', [stamp]);
+    expect(locationOf(denied).searchParams.get('error')).toBe('access_denied');
+    expect(denied.headers.get('Set-Cookie')).toContain('__Host-uts_oidc_reauth=;');
+  });
+
+  it.each<[string, Record<string, string>]>([
+    ['prompt=login', { prompt: 'login' }],
+    ['a longer max_age', { max_age: '300' }],
+    ['prompt=login with a longer max_age', { prompt: 'login', max_age: '300' }],
+  ])('never relaxes max_age=10 by a stamp of %s under the same challenge', async (_name, other) => {
+    const t0 = Date.now();
+    const show = async (at: number, fields: Record<string, string>, cookie: string | null) => {
+      const seen: PendingAuthorization[] = [];
+      const request = new Request(await authorizeUrl({ scope: 'openid', ...fields }), {
+        headers: cookie === null ? {} : { Cookie: cookie },
+      });
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(at);
+      try {
+        const response = await call(
+          request,
+          withReauthKey(
+            oauthDeps(fakeGrants().access, { clients: cimdClients, handoff: interacting(seen) })
+          )
+        );
+        const stamp = response.headers.get('Set-Cookie')?.split(';', 1)[0] ?? '';
+        return { stamp, freshAfterMs: seen[0]?.oidc?.freshAfterMs };
+      } finally {
+        clock.mockRestore();
+      }
+    };
+    const { stamp } = await show(t0, other, null);
+    expect(stamp).toMatch(/^__Host-uts_oidc_reauth=./);
+    expect((await show(t0 + 60_000, { max_age: '10' }, stamp)).freshAfterMs).toBe(t0 + 50_000);
+    // Beside prompt=login too: the earlier demand did not name this max_age.
+    const both = await show(t0 + 60_000, { prompt: 'login', max_age: '10' }, stamp);
+    expect(both.freshAfterMs).toBe(t0 + 60_000);
+  });
+
+  it('keeps a session within max_age usable when the stamp of the same request is newer', async () => {
+    const url = await authorizeUrl({
+      scope: 'openid',
+      max_age: '3600',
+      acr_values: UTS_ACR_AAL2,
+    });
+    const shown = await call(
+      new Request(url),
+      withReauthKey(
+        oauthDeps(fakeGrants().access, { clients: cimdClients, handoff: interacting() })
+      )
+    );
+    const stamp = shown.headers.get('Set-Cookie')?.split(';', 1)[0] ?? '';
+    const grants = fakeGrants({
+      issueCode: async () => ({ outcome: 'issued', orgRole: null }),
+    });
+    const approved = await call(
+      new Request(url, { headers: { Cookie: stamp } }),
+      withReauthKey(
+        oauthDeps(grants.access, {
+          clients: cimdClients,
+          handoff: approving(new Date(Date.now() - 600_000)),
+        })
+      )
+    );
+    expect(locationOf(approved).searchParams.get('code')).not.toBeNull();
   });
 
   it('rejects unsupported response_mode with HTTP 400 directly and accepts response_mode=query', async () => {
@@ -912,6 +1367,221 @@ describe('OIDC authorization code flow', () => {
     );
     expect(withRequestUri.status).toBe(400);
     expect(await errorOf(withRequestUri)).toBe('request_uri_not_supported');
+  });
+
+  it('answers a retryable failure when a signer of the previous release refuses the ES384 at_hash', async () => {
+    const stub = { signIdToken: async () => ({ status: 'refused', reason: 'invalid_claims' }) };
+    const previous = { ...env, UTS_SIGNER_DO: { getByName: () => stub } } as unknown as Env;
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const iat = Math.floor(Date.now() / 1000);
+      const sign = (options?: { alg: 'ES384' | 'ML-DSA-87' }) =>
+        idTokenSignerAccess(previous, config)(
+          FAMILY,
+          {
+            iss: ISSUER,
+            sub: ACCOUNT,
+            aud: CLIENT_ID,
+            iat,
+            exp: iat + 300,
+            auth_time: iat - 60,
+            amr: ['mfa', 'pop', 'user'],
+            at_hash: 'A'.repeat(32),
+          },
+          options
+        );
+      expect(await sign({ alg: 'ES384' })).toEqual({ status: 'unavailable' });
+      const refused = { status: 'misconfigured', reason: 'invalid_claims' };
+      expect(await sign({ alg: 'ML-DSA-87' })).toEqual(refused);
+      expect(await sign()).toEqual(refused);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it('refuses only the OIDC scopes of a client whose document names an unserved ID Token algorithm', async () => {
+    const clients: ThirdPartyClients = async (clientId, address) => {
+      const resolved = await cimdClients(clientId, address);
+      return resolved.kind === 'client'
+        ? { kind: 'client', client: { ...resolved.client, idTokenAlgUnserved: true } }
+        : resolved;
+    };
+    const seen: PendingAuthorization[] = [];
+    const authorize = async (scope: string) =>
+      await call(
+        new Request(await authorizeUrl({ scope })),
+        oauthDeps(fakeGrants().access, { clients, handoff: interacting(seen) })
+      );
+
+    expect((await authorize(KILO_GATEWAY_INFERENCE_SCOPE)).status).toBe(200);
+    expect(seen).toHaveLength(1);
+
+    for (const scope of ['openid', `openid email ${KILO_GATEWAY_INFERENCE_SCOPE}`]) {
+      const refused = await authorize(scope);
+      expect(refused.status).toBe(400);
+      expect(await errorOf(refused)).toBe('invalid_scope');
+    }
+    expect(seen).toHaveLength(1);
+  });
+});
+
+describe('id_token_hint at /authorize', () => {
+  /** An ID Token UTS signed for `aud`, as `/token` returns it. */
+  async function hintFor(sub: string, aud = CLIENT_ID): Promise<string> {
+    const iat = Math.floor(Date.now() / 1000);
+    const signed = await idTokenSignerAccess(env, config)(crypto.randomUUID(), {
+      iss: ISSUER,
+      sub,
+      aud,
+      iat,
+      exp: iat + 300,
+      auth_time: iat - 60,
+      at_hash: 'A'.repeat(43),
+    });
+    if (signed.status !== 'signed') throw new Error(`signing failed: ${signed.status}`);
+    return signed.token;
+  }
+
+  const issuing = () =>
+    fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
+
+  async function authorizeAs(
+    fields: Record<string, string>,
+    handoff: AuthorizationHandoff,
+    overrides: Partial<OAuthDeps> = {}
+  ) {
+    const grants = issuing();
+    const response = await call(
+      new Request(await authorizeUrl({ scope: 'openid', ...fields })),
+      withReauthKey(oauthDeps(grants.access, { clients: cimdClients, handoff, ...overrides }))
+    );
+    return { response, issued: grants.calls.map(({ method }) => method) };
+  }
+
+  it('issues a code only to the hinted user', async () => {
+    const own = await hintFor(ACCOUNT);
+    const other = await hintFor('oauth/another-user');
+    for (const [prompt, error] of [
+      ['none', 'login_required'],
+      ['consent', 'access_denied'],
+    ]) {
+      const matching = await authorizeAs({ id_token_hint: own, prompt }, approving(new Date()));
+      expect(locationOf(matching.response).searchParams.get('code'), prompt).not.toBeNull();
+      expect(matching.issued, prompt).toEqual(['issueCode']);
+
+      const mismatched = await authorizeAs({ id_token_hint: other, prompt }, approving(new Date()));
+      if (prompt === 'none') {
+        expect(mismatched.response.status, prompt).toBe(400);
+        expect(mismatched.response.headers.get('Location'), prompt).toBeNull();
+        expect(await errorOf(mismatched.response), prompt).toBe(error);
+      } else {
+        expect(locationOf(mismatched.response).searchParams.get('error'), prompt).toBe(error);
+      }
+      expect(mismatched.issued, prompt).toEqual([]);
+    }
+  });
+
+  it('carries the hint through the sign-in pages as a short value bound to the request', async () => {
+    const receivedAt = Date.now();
+    const seen: PendingAuthorization[] = [];
+    let shown: Request | undefined;
+    const { response } = await authorizeAs(
+      { id_token_hint: await hintFor(ACCOUNT), scope: 'openid email' },
+      async (request, pending) => {
+        shown = request;
+        return await interacting(seen)(request, pending);
+      }
+    );
+    expect(response.status).toBe(200);
+    expect(seen[0]?.oidc?.hintedUser?.subject).toBe(ACCOUNT);
+    const stamp = seen[0]?.oidc?.hintedUser?.receivedAtMs ?? 0;
+    expect(stamp).toBeGreaterThanOrEqual(receivedAt);
+    const sealed = new URL(shown?.url ?? '').searchParams.get('id_token_hint') ?? '';
+    expect(sealed).toMatch(/^uts-hint\.[A-Za-z0-9_-]+$/);
+    // A sign-in's return path holds at most 4096 characters.
+    expect((shown?.url ?? '').length).toBeLessThan(4096);
+
+    // The page returns with it: the same user, and the time the request first arrived.
+    const withHint = { id_token_hint: sealed, scope: 'email openid' };
+    const returned = await authorizeAs(withHint, interacting(seen));
+    expect(returned.response.status).toBe(200);
+    expect(seen[1]?.oidc?.hintedUser).toEqual({ subject: ACCOUNT, receivedAtMs: stamp });
+
+    const malformed = await sealContinuation(REAUTH_KEY, 'uts.oidc.id_token_hint.v1', '{');
+    const invalidHintCases: Record<string, string>[] = [
+      { ...withHint, code_challenge: await s256Challenge(`other-${VERIFIER}`) },
+      { ...withHint, redirect_uri: OTHER_ORIGIN_REDIRECT },
+      { ...withHint, scope: 'openid' },
+      { ...withHint, id_token_hint: `${sealed.slice(0, -4)}AAAA` },
+      { ...withHint, id_token_hint: `uts-hint.${malformed}` },
+    ];
+    for (const fields of invalidHintCases) {
+      const refused = await authorizeAs(fields, interacting(seen));
+      expect(refused.response.status).toBe(400);
+      expect(await errorOf(refused.response)).toBe('invalid_request');
+    }
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(stamp + 600_001);
+    try {
+      const expired = await authorizeAs(withHint, interacting(seen));
+      expect(expired.response.status).toBe(400);
+      expect(await errorOf(expired.response)).toBe('invalid_request');
+    } finally {
+      clock.mockRestore();
+    }
+    expect(seen).toHaveLength(2);
+  });
+
+  it('refuses a hint UTS did not issue to this client, before the hand-off', async () => {
+    const hint = await hintFor(ACCOUNT);
+    const [header, , signature] = hint.split('.');
+    const forgedPayload = Buffer.from(
+      JSON.stringify({ iss: ISSUER, sub: 'oauth/victim', aud: CLIENT_ID })
+    ).toString('base64url');
+    const seen: PendingAuthorization[] = [];
+    for (const value of [
+      'not-a-token',
+      `${header}.${forgedPayload}.${signature}`,
+      await hintFor(ACCOUNT, 'https://other.example.com/oauth/client.json'),
+    ]) {
+      const { response } = await authorizeAs(
+        { id_token_hint: value, prompt: 'none' },
+        approving(new Date(), seen)
+      );
+      expect(response.status).toBe(400);
+      expect(await errorOf(response)).toBe('invalid_request');
+    }
+    const repeated = await call(
+      new Request(
+        `${await authorizeUrl({ scope: 'openid', id_token_hint: hint })}&id_token_hint=${hint}`
+      ),
+      withReauthKey(
+        oauthDeps(fakeGrants().access, {
+          clients: cimdClients,
+          handoff: approving(new Date(), seen),
+        })
+      )
+    );
+    expect(await errorOf(repeated)).toBe('invalid_request');
+    expect(seen).toEqual([]);
+  });
+
+  it('never ignores a hint it cannot check', async () => {
+    const hint = await hintFor(ACCOUNT);
+    const approve = approving(new Date());
+    const retired: Partial<OAuthDeps> = { signerKeys: async () => ({ status: 'unknown' }) };
+    const silent = await authorizeAs({ id_token_hint: hint, prompt: 'none' }, approve, retired);
+    expect(silent.response.status).toBe(400);
+    expect(silent.response.headers.get('Location')).toBeNull();
+    expect(await errorOf(silent.response)).toBe('login_required');
+    const interactive = await authorizeAs({ id_token_hint: hint }, approve, retired);
+    expect(interactive.response.status).toBe(400);
+    expect(await errorOf(interactive.response)).toBe('invalid_request');
+
+    const down = await authorizeAs({ id_token_hint: hint }, approve, {
+      signerKeys: async () => ({ status: 'unavailable' }),
+    });
+    expect(down.response.status).toBe(503);
+    expect(down.response.headers.get('Retry-After')).toBe('2');
   });
 });
 
@@ -1088,29 +1758,22 @@ describe('RFC 9470 acr_values at /authorize', () => {
         handoff: refusing('login_required', seen),
       })
     );
-    expect(locationOf(response).searchParams.get('error')).toBe('login_required');
+    expect(response.status).toBe(400);
+    expect(response.headers.get('Location')).toBeNull();
+    expect(await errorOf(response)).toBe('login_required');
     expect(response.headers.get('Set-Cookie')).toBeNull();
     expect(seen[0]?.stepUp?.acr).toBe(UTS_ACR_AAL2);
     expect(seen[0]?.stepUp?.afterMs).toBeGreaterThanOrEqual(before);
   });
 
-  it('vets a prompt=none unmet_authentication_requirements redirect like any prompt=none error', async () => {
+  it('returns prompt=none unmet_authentication_requirements directly for third-party clients', async () => {
     const future = new Date(Date.now() + 60_000);
-    const sameOrigin = await call(
-      new Request(
-        await authorizeUrl({ scope: 'openid', prompt: 'none', acr_values: UTS_ACR_AAL2 })
-      ),
-      oauthDeps(fakeGrants().access, {
-        clients: cimdClients,
-        handoff: approving(future, [], ['oauth']),
-      })
-    );
-    const location = locationOf(sameOrigin);
-    expect(`${location.origin}${location.pathname}`).toBe(REDIRECT);
-    expect(location.searchParams.get('error')).toBe('unmet_authentication_requirements');
-
-    // RFC 9700 section 4.11.2: another origin sees the error here, never a redirect.
-    for (const redirectUri of [OTHER_ORIGIN_REDIRECT, LOOPBACK_REDIRECT]) {
+    for (const redirectUri of [
+      REDIRECT,
+      OTHER_ORIGIN_REDIRECT,
+      LOOPBACK_REDIRECT,
+      PRIVATE_USE_REDIRECT,
+    ]) {
       const grants = fakeGrants();
       const response = await call(
         new Request(
@@ -1128,6 +1791,8 @@ describe('RFC 9470 acr_values at /authorize', () => {
       );
       expect(response.status, redirectUri).toBe(400);
       expect(response.headers.get('Location'), redirectUri).toBeNull();
+      expect(response.headers.get('Referrer-Policy'), redirectUri).toBe('no-referrer');
+      expect(response.headers.get('Vary'), redirectUri).toBe('Accept, Sec-Fetch-Mode');
       expect(await errorOf(response), redirectUri).toBe('unmet_authentication_requirements');
       expect(grants.calls).toEqual([]);
     }
@@ -1140,7 +1805,7 @@ describe('RFC 9470 acr_values at /authorize', () => {
       issuer: ISSUER,
       audience: CLIENT_ID,
       typ: 'JWT',
-      algorithms: ['EdDSA'],
+      algorithms: ['ML-DSA-87', 'EdDSA'],
     });
     expect(payload.acr).toBe(UTS_ACR_AAL2);
     expect(payload.amr).toEqual(['mfa', 'pop', 'user']);
@@ -1247,6 +1912,34 @@ describe('OIDC /userinfo', () => {
     expect(put.headers.get('Allow')).toBe('GET, POST, OPTIONS');
   });
 
+  it('advertises the OIDC wire scopes in the protected-resource metadata its challenges name', async () => {
+    // The insufficient_scope challenge of /userinfo names its resource metadata and `openid`.
+    const denied = await fetchMint(
+      userinfoRequest(await accessToken({ scope: UTS_PATS_MANAGE_SCOPE }))
+    );
+    expect(denied.status).toBe(403);
+    const challenge = denied.headers.get('WWW-Authenticate') ?? '';
+    expect(challenge).toContain('scope="openid"');
+    const metadataUrl = /resource_metadata="([^"]+)"/.exec(challenge)?.[1];
+    expect(metadataUrl).toBe(`${ISSUER}/.well-known/oauth-protected-resource`);
+
+    const response = await fetchMint(new Request(metadataUrl ?? ''));
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toContain('application/json');
+    expect(response.headers.get('Cache-Control')).toBe('public, max-age=300');
+    expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    const document = ProtectedResourceMetadataSchema.parse(await response.json());
+    expect(document.resource).toBe(ISSUER);
+    expect(document.authorization_servers).toEqual([ISSUER]);
+    expect(document.bearer_methods_supported).toEqual(['header']);
+    expect(document.scopes_supported).toEqual(
+      expect.arrayContaining([UTS_PATS_MANAGE_SCOPE, 'uts:bot-keys.manage', ...OIDC_WIRE_SCOPES])
+    );
+    const scopes = document.scopes_supported ?? [];
+    expect(scopes.filter(scope => scope === 'openid')).toHaveLength(1);
+    expect(scopes.filter(scope => scope.startsWith('uts:openid'))).toEqual([]);
+  });
+
   it('refuses a first-party token, a malformed header, and a token whose grant family ended', async () => {
     // OIDC is third-party only: a first-party token with an OIDC scope never reaches the store.
     for (const authorization of [
@@ -1272,6 +1965,19 @@ describe('OIDC /userinfo', () => {
     expect(response.headers.get('WWW-Authenticate')).toContain('error="invalid_token"');
     expect(await response.json()).not.toHaveProperty('sub');
     expect(revoked.queries.map(query => query.familyId)).toEqual([FAMILY]);
+  });
+
+  it('answers 429 before the store once one account spent its 120 reads of the minute', async () => {
+    const token = await accessToken({ sub: 'oauth/oidc-throttled-user' });
+    const store = recordingRead({ email: null, emailVerified: false });
+    const deps = userinfoDeps(store.read);
+    for (let read = 0; read < 120; read++) {
+      expect((await handleUserinfo(userinfoRequest(token), deps)).status).toBe(200);
+    }
+    const limited = await handleUserinfo(userinfoRequest(token), deps);
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers.get('Retry-After'))).toBeGreaterThan(0);
+    expect(store.queries).toHaveLength(120);
   });
 
   it('answers a retryable 503 when the signer keys or the store cannot answer', async () => {

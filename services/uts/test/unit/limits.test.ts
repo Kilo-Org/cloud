@@ -5,10 +5,9 @@ import {
   anonymousWriteRefusal,
   anonymousWriteRetryAfter,
   emailStartPlayDecodeAllowed,
-  releaseTokenExchangeRefusal,
-  reserveTokenExchangeRefusal,
-  tokenExchangeRetryAfter,
-  type TokenExchangeRefusalReservation,
+  releaseRefusal,
+  reserveRefusal,
+  type RefusalReservation,
 } from '../../src/signin/limits';
 import { anonymousWriter, requestNetwork } from '../../src/signin/network';
 import { ticketIssueRetryAfter } from '../../src/tickets/routes';
@@ -215,6 +214,30 @@ describe('anonymous sign-in write limit', () => {
     expect(anonymousWriteRetryAfter(network, 'passkey_sign_in_challenge', start)).toBeNull();
   });
 
+  it('limits dynamic client registrations to 10 per IPv4 /24 and IPv6 /48, apart from metadata fetches', () => {
+    const start = 4_500_000;
+    for (let i = 0; i < 10; i++) {
+      expect(
+        anonymousWriteRetryAfter(`198.51.20.${10 + i}`, 'client_registration', start)
+      ).toBeNull();
+    }
+    expect(anonymousWriteRetryAfter('198.51.20.99', 'client_registration', start + 15_000)).toBe(
+      45
+    );
+    expect(anonymousWriteRetryAfter('198.51.21.10', 'client_registration', start)).toBeNull();
+    expect(anonymousWriteRetryAfter('198.51.20.10', 'client_metadata_fetch', start)).toBeNull();
+
+    for (let i = 0; i < 10; i++) {
+      expect(
+        anonymousWriteRetryAfter(`2001:db8:abcd:${i + 1}::1`, 'client_registration', start)
+      ).toBeNull();
+    }
+    expect(
+      anonymousWriteRetryAfter('2001:db8:abcd:ffff::2', 'client_registration', start + 20_000)
+    ).toBe(40);
+    expect(anonymousWriteRetryAfter('2001:db8:abce:1::1', 'client_registration', start)).toBeNull();
+  });
+
   it('gives passkey sign-in challenges their own 60 a minute, so page views leave the email starts', () => {
     const start = 5_500_000;
     const office = '198.51.11.11';
@@ -249,63 +272,93 @@ describe('anonymous sign-in write limit', () => {
     }
     expect(anonymousWriteRetryAfter(office, 'passkey_sign_in_challenge', start + 30_000)).toBe(30);
   });
+
+  it('keeps one saturated bucket from locking out unrelated buckets and authenticated lookups', () => {
+    const start = 9_000_000;
+    for (let index = 0; index < 10_000; index++) {
+      const address = ['127', 0, index >> 8, index & 255].join('.');
+      expect(anonymousWriteRefusal(address, 'device_authorization', start)).toBeNull();
+    }
+    // A fresh writer is admitted by evicting the oldest unspent window in the saturated bucket.
+    expect(anonymousWriteRefusal('127.1.0.1', 'device_authorization', start)).toBeNull();
+    // ...while unrelated buckets still admit writes.
+    expect(anonymousWriteRetryAfter('127.1.0.1', 'secret_crud_lookup', start)).toBeNull();
+    expect(anonymousWriteRetryAfter('127.1.0.1', 'sso_sign_in_start', start)).toBeNull();
+    expect(anonymousWriteRetryAfter('127.1.0.1', 'passkey_sign_in_challenge', start)).toBeNull();
+
+    // Refusal reservations admit and release within their own buckets.
+    for (const action of ['token_exchange', 'client_assertion', 'userinfo'] as const) {
+      const reserved = reserveRefusal('127.1.0.1', action, start);
+      expect(reserved.allowed).toBe(true);
+      if (!reserved.allowed) continue;
+      releaseRefusal(reserved.reservation);
+      for (let refusal = 0; refusal < 120; refusal++) {
+        expect(reserveRefusal('127.1.0.1', action, start).allowed).toBe(true);
+      }
+      expect(reserveRefusal('127.1.0.1', action, start).allowed).toBe(false);
+    }
+  });
 });
 
 describe('token exchange refusal limit', () => {
-  it('B3-C12: peeks without counting, then refuses a writer past 120 charged refusals', () => {
+  /** One entry of the writer at `address` into the token-exchange window. */
+  const enter = (address: string | null, now: number) =>
+    reserveRefusal(address, 'token_exchange', now);
+
+  it('B3-C12: refuses a writer past 120 charged refusals with the remaining window', () => {
     const start = 7_000_000;
     const office = '198.51.14.14';
-    // Peeking never spends the window.
-    for (let peek = 0; peek < 200; peek++) {
-      expect(tokenExchangeRetryAfter(office, start + peek)).toBeNull();
-    }
     for (let refusal = 0; refusal < 120; refusal++) {
-      expect(reserveTokenExchangeRefusal(office, start + refusal).allowed).toBe(true);
+      expect(enter(office, start + refusal).allowed).toBe(true);
     }
-    expect(tokenExchangeRetryAfter(office, start + 30_000)).toBe(30);
-    expect(tokenExchangeRetryAfter('198.51.14.15', start + 30_000)).toBeNull();
-    expect(tokenExchangeRetryAfter(office, start + 60_000)).toBeNull();
+    expect(enter(office, start + 30_000)).toEqual({
+      allowed: false,
+      retryAfterSeconds: 30,
+    });
+    expect(enter('198.51.14.15', start + 30_000).allowed).toBe(true);
+    expect(enter(office, start + 60_000).allowed).toBe(true);
   });
 
   it('counts a null address in the shared unknown bucket, and releases a success reservation', () => {
     const start = Date.now();
     // 120 entry reservations with no connecting address share one bucket.
-    let released: TokenExchangeRefusalReservation | undefined;
+    let released: RefusalReservation | undefined;
     for (let reserve = 0; reserve < 120; reserve++) {
-      const entry = reserveTokenExchangeRefusal(null, start + reserve);
+      const entry = enter(null, start + reserve);
       expect(entry.allowed).toBe(true);
       if (reserve === 0 && entry.allowed) released = entry.reservation;
     }
-    expect(reserveTokenExchangeRefusal(null, start + 30_000).allowed).toBe(false);
-    expect(tokenExchangeRetryAfter(null, start + 30_000)).not.toBeNull();
+    expect(enter(null, start + 30_000)).toEqual({
+      allowed: false,
+      retryAfterSeconds: 30,
+    });
     // A named writer is a different bucket.
-    expect(reserveTokenExchangeRefusal('198.51.14.99', start + 30_000).allowed).toBe(true);
+    expect(enter('198.51.14.99', start + 30_000).allowed).toBe(true);
     // Releasing one reservation (a success) frees exactly one slot, and only once.
     if (released === undefined) throw new Error('expected an allowed reservation to release');
-    releaseTokenExchangeRefusal(released);
-    releaseTokenExchangeRefusal(released);
-    expect(reserveTokenExchangeRefusal(null, start + 30_002).allowed).toBe(true);
-    expect(reserveTokenExchangeRefusal(null, start + 30_003).allowed).toBe(false);
+    releaseRefusal(released);
+    releaseRefusal(released);
+    expect(enter(null, start + 30_002).allowed).toBe(true);
+    expect(enter(null, start + 30_003).allowed).toBe(false);
   });
 
   it('does not decrement the next window when a reservation from the last window releases', () => {
     const start = 8_000_000;
     const office = '198.51.14.20';
-    const first = reserveTokenExchangeRefusal(office, start);
+    const first = enter(office, start);
     if (!first.allowed) throw new Error('expected the first window to admit');
     // Fill the first window, then cross the 60-second boundary into a fresh one.
     for (let refusal = 1; refusal < 120; refusal++) {
-      expect(reserveTokenExchangeRefusal(office, start + refusal).allowed).toBe(true);
+      expect(enter(office, start + refusal).allowed).toBe(true);
     }
-    expect(reserveTokenExchangeRefusal(office, start + 30_000).allowed).toBe(false);
+    expect(enter(office, start + 30_000).allowed).toBe(false);
     for (let refusal = 0; refusal < 120; refusal++) {
-      expect(reserveTokenExchangeRefusal(office, start + 60_000 + refusal).allowed).toBe(true);
+      expect(enter(office, start + 60_000 + refusal).allowed).toBe(true);
     }
-    expect(reserveTokenExchangeRefusal(office, start + 90_000).allowed).toBe(false);
+    expect(enter(office, start + 90_000).allowed).toBe(false);
     // Releasing the window-1 reservation must not uncharge window 2's full count.
-    releaseTokenExchangeRefusal(first.reservation);
-    expect(reserveTokenExchangeRefusal(office, start + 90_001).allowed).toBe(false);
-    expect(tokenExchangeRetryAfter(office, start + 90_001)).not.toBeNull();
+    releaseRefusal(first.reservation);
+    expect(enter(office, start + 90_001).allowed).toBe(false);
   });
 
   it('reserves concurrent entries atomically, so refusals past 120 never reach the grant step', async () => {
@@ -393,7 +446,7 @@ describe('ticket issue limit', () => {
     expect(ticketIssueRetryAfter(request('198.51.13.13'), start + 60_000)).toBeNull();
   });
 
-  it('keeps live windows at the 10,000 cap instead of evicting the oldest', () => {
+  it('admits new networks at the 10,000 cap while keeping spent windows', () => {
     const start = Date.now() + 10 * 60_000;
     for (let write = 0; write < 10; write++) {
       expect(anonymousWriteRefusal('198.51.6.1', 'device_authorization', start + write)).toBeNull();
@@ -403,8 +456,8 @@ describe('ticket issue limit', () => {
       const address = `10.${index >> 8}.${index & 255}.1`;
       if (anonymousWriteRefusal(address, 'device_authorization', start + 1) !== null) refused += 1;
     }
-    // Once the cap fills, new networks wait rather than displacing a live window.
-    expect(refused).toBeGreaterThan(0);
+    // Once the cap fills, unspent windows are evicted and new networks are still admitted.
+    expect(refused).toBe(0);
     // The first network's spent window survived the churn: it is still rate limited.
     expect(anonymousWriteRefusal('198.51.6.1', 'device_authorization', start + 2)?.status).toBe(
       429

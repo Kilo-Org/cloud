@@ -15,6 +15,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useTRPC } from '@/lib/trpc/utils';
 import { CustomMcpForm } from './CustomMcpForm';
+import { invalidateMcpAllowListQueries } from './invalidate-mcp-guardrails';
 import {
   McpRegistryPicker,
   selectionKey,
@@ -38,54 +39,60 @@ export function AddMcpGuardrailDialog({
   const [isAdding, setIsAdding] = useState(false);
   const selectedEntries = Object.values(selection);
 
-  const addMutation = useMutation(trpc.organizations.mcpGuardrails.add.mutationOptions());
+  const addManyMutation = useMutation(trpc.organizations.mcpGuardrails.addMany.mutationOptions());
 
-  const refresh = async () => {
-    await Promise.all([
-      queryClient.invalidateQueries({
-        queryKey: trpc.organizations.mcpGuardrails.list.queryKey({ organizationId }),
-      }),
-      queryClient.invalidateQueries({
-        queryKey: trpc.organizations.mcpGuardrails.browse.pathKey(),
-      }),
-    ]);
-  };
+  const refresh = () => invalidateMcpAllowListQueries(queryClient, trpc, organizationId);
 
   const addSelected = async () => {
     setIsAdding(true);
-    const failures: string[] = [];
-    const remaining: McpSelectionState = {};
-    let added = 0;
-    for (const entry of selectedEntries) {
+    try {
+      let results: Awaited<ReturnType<typeof addManyMutation.mutateAsync>>;
       try {
-        await addMutation.mutateAsync({
+        results = await addManyMutation.mutateAsync({
           organizationId,
-          type: 'mcp',
-          source: entry.source,
-          sourceId: entry.sourceId,
-          identityKey: entry.identityKey,
-          ...(entry.isPackage ? { versionSpec: entry.versionSpec } : {}),
+          items: selectedEntries.map(entry => ({
+            type: 'mcp' as const,
+            source: entry.source,
+            sourceId: entry.sourceId,
+            identityKey: entry.identityKey,
+            ...(entry.isPackage ? { versionSpec: entry.versionSpec } : {}),
+          })),
         });
-        added += 1;
       } catch (error) {
+        const message = error instanceof Error ? error.message : 'It couldn’t be added.';
+        await refresh();
+        toast.error(selectedEntries.map(entry => `${entry.name}: ${message}`).join('\n'));
+        return;
+      }
+
+      const failures: string[] = [];
+      const remaining: McpSelectionState = {};
+      let added = 0;
+      selectedEntries.forEach((entry, index) => {
+        const result = results[index];
+        if (result?.ok) {
+          added += 1;
+          return;
+        }
+        const message = result?.message ?? 'It couldn’t be added.';
         remaining[entry.key] = entry;
-        failures.push(
-          `${entry.name}: ${error instanceof Error ? error.message : 'It couldn’t be added.'}`
+        failures.push(`${entry.name}: ${message}`);
+      });
+
+      await refresh();
+      setSelection(remaining);
+      if (added > 0) {
+        toast.success(
+          added === 1 ? 'Added 1 allowed MCP server.' : `Added ${added} allowed MCP servers.`
         );
       }
-    }
-    await refresh();
-    setIsAdding(false);
-    setSelection(remaining);
-    if (added > 0) {
-      toast.success(
-        added === 1 ? 'Added 1 allowed MCP server.' : `Added ${added} allowed MCP servers.`
-      );
-    }
-    if (failures.length > 0) {
-      toast.error(failures.join('\n'));
-    } else {
-      onClose();
+      if (failures.length > 0) {
+        toast.error(failures.join('\n'));
+      } else {
+        onClose();
+      }
+    } finally {
+      setIsAdding(false);
     }
   };
 

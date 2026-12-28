@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   ALLOWED_FIREWALL_WRAPPERS,
+  MANIFEST_TS_PATH,
+  renderTypedManifest,
   scanDirectFirewallUsages,
   scanSourceForDirectFirewallUsage,
   validateManifestParity,
@@ -55,6 +58,13 @@ test('vercel-firewall-rules.json and firewall-rate-limit-manifest.ts stay in exa
   assert.deepEqual([...webJsonIds].sort(), [...webTsIds].sort());
   assert.deepEqual([...gwJsonIds].sort(), [...gwTsIds].sort());
 
+  const checkedInTs = readFileSync(resolve(REPO_ROOT, MANIFEST_TS_PATH), 'utf8');
+  assert.equal(
+    checkedInTs,
+    renderTypedManifest(manifest),
+    `${MANIFEST_TS_PATH} is stale; run: node scripts/firewall-rule-inventory.mjs --write`
+  );
+
   for (const [projectName, project] of Object.entries(manifest.projects)) {
     for (const rule of project.rules) {
       assert.equal(typeof rule.id, 'string', `${projectName}: rule.id must be string`);
@@ -90,4 +100,53 @@ test('vercel-firewall-rules.json and firewall-rate-limit-manifest.ts stay in exa
       );
     }
   }
+});
+
+test('generated firewall window maps mirror each rule configured window', () => {
+  const { manifest } = validateManifestParity(REPO_ROOT);
+  const rendered = renderTypedManifest(manifest);
+  for (const [projectName, project] of Object.entries(manifest.projects)) {
+    for (const rule of project.rules) {
+      assert.ok(
+        rendered.includes(`  '${rule.id}': ${rule.window},`),
+        `${projectName}/${rule.id}: generated manifest must carry window ${rule.window}`
+      );
+    }
+  }
+});
+
+test('both firewall workspaces pin the same @vercel/firewall >= 2.0.0 and lockfile agrees', () => {
+  const manifests = ['apps/web/package.json', 'packages/web-shared/package.json'].map(path => {
+    const pkg = JSON.parse(readFileSync(resolve(REPO_ROOT, path), 'utf8'));
+    return { path, version: pkg.dependencies?.['@vercel/firewall'] };
+  });
+
+  for (const { path, version } of manifests) {
+    assert.equal(typeof version, 'string', `${path} must declare @vercel/firewall`);
+    assert.match(version, /^\d+\.\d+\.\d+$/, `${path} must pin an exact @vercel/firewall version`);
+    assert.ok(
+      Number(version.split('.')[0]) >= 2,
+      `${path} must use @vercel/firewall 2.0.0 or newer, got ${version}`
+    );
+  }
+
+  const version = manifests[0].version;
+  assert.equal(manifests[1].version, version, 'both firewall workspaces must pin the same version');
+
+  const lockfile = readFileSync(resolve(REPO_ROOT, 'pnpm-lock.yaml'), 'utf8');
+  const importerEntries = [
+    ...lockfile.matchAll(
+      /^      '@vercel\/firewall':\n        specifier: ([^\n]+)\n        version: ([^\n]+)$/gm
+    ),
+  ].map(match => ({ specifier: match[1], version: match[2] }));
+  assert.equal(importerEntries.length, 2, 'both workspaces must appear in pnpm-lock.yaml');
+  for (const entry of importerEntries) {
+    assert.equal(entry.specifier, version);
+    assert.equal(entry.version, version);
+  }
+
+  const resolvedVersions = new Set(
+    [...lockfile.matchAll(/^  '@vercel\/firewall@([^':]+)'/gm)].map(match => match[1])
+  );
+  assert.deepEqual([...resolvedVersions], [version]);
 });

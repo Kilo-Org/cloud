@@ -36,7 +36,6 @@ beforeEach(() => {
   mockRedirect.mockClear();
   jest.replaceProperty(process, 'env', {
     ...process.env,
-    UTS_BROWSER_SESSIONS: 'on',
     VERCEL: undefined,
     VERCEL_ENV: undefined,
     VERCEL_TARGET_ENV: undefined,

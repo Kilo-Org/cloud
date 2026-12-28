@@ -1,13 +1,16 @@
 import * as z from 'zod';
 
-import { AUTO_ROUTERS } from '@kilocode/auto-routing-contracts';
+import { AUTO_ROUTER_MODEL_IDS, AUTO_ROUTERS } from '@kilocode/auto-routing-contracts';
 import { SUBTASK_TYPE_LABELS, TASK_TYPE_LABELS } from '@kilocode/usage-contracts';
+import { SAVINGS_BASELINE_ERROR_CODES } from '@/lib/usage-analytics/savings-baseline-policy';
 import {
   BreakdownOutputSchema,
   DimensionSchema,
   MAX_FILTER_VALUES,
   MAX_SCOPE_ORGANIZATION_IDS,
   MetricSchema,
+  PROVIDER_DIMENSION_DESCRIPTION,
+  refineTimeseriesSpan,
   refineUsageWindow,
   SummaryOutputSchema,
   TableOutputSchema,
@@ -104,16 +107,18 @@ export type AutoRoutingBreakdownDimension = z.infer<typeof AutoRoutingBreakdownD
 /** Enough rows for every subtask label and `unknown`. */
 export const DEFAULT_AUTO_ROUTING_BREAKDOWN_LIMIT = 100;
 
-export const AutoRoutingTimeseriesInputSchema = AutoRoutingFiltersSchema.extend({
-  metric: MetricSchema,
-  splitBy: AutoRoutingDimensionSchema.optional().describe(
-    `Splits the series by a task, subtask or usage dimension. ${TASK_LABELS_DESCRIPTION}`
-  ),
-});
+export const AutoRoutingTimeseriesInputSchema = refineTimeseriesSpan(
+  AutoRoutingFiltersSchema.extend({
+    metric: MetricSchema,
+    splitBy: AutoRoutingDimensionSchema.optional().describe(
+      `Splits the series by a task, subtask or usage dimension. ${PROVIDER_DIMENSION_DESCRIPTION} ${TASK_LABELS_DESCRIPTION}`
+    ),
+  })
+);
 
 export const AutoRoutingBreakdownInputSchema = AutoRoutingFiltersSchema.extend({
   dimension: AutoRoutingBreakdownDimensionSchema.describe(
-    `The task, subtask or usage dimension to rank. ${TASK_LABELS_DESCRIPTION}`
+    `The task, subtask or usage dimension to rank. ${PROVIDER_DIMENSION_DESCRIPTION} ${TASK_LABELS_DESCRIPTION}`
   ),
   metric: z.enum(['cost', 'requests', 'tokens']),
   limit: z
@@ -131,7 +136,10 @@ export const AutoRoutingBreakdownInputSchema = AutoRoutingFiltersSchema.extend({
 });
 
 /** The Auto aliases the summary counts as Auto: the built-in Efficient and Frontier strategies. */
-export const AUTO_SELECTION_MODELS = ['kilo-auto/efficient', 'kilo-auto/frontier'] as const;
+export const AUTO_SELECTION_MODELS = [
+  AUTO_ROUTER_MODEL_IDS.efficient,
+  AUTO_ROUTER_MODEL_IDS.frontier,
+] as const;
 
 /**
  * How the summary splits usage by selection, published with it so API and MCP
@@ -180,6 +188,7 @@ export type UsageSelectionBreakdown = z.infer<typeof UsageSelectionBreakdownSche
  * present, zero-filled when it has no usage.
  */
 export const AutoRoutingSummaryOutputSchema = SummaryOutputSchema.omit({
+  distinctBots: true,
   freeRequestCount: true,
   byokRequestCount: true,
 }).extend({
@@ -191,7 +200,9 @@ export const AutoRoutingTableInputSchema = AutoRoutingFiltersSchema.extend({
   groupBy: z
     .array(AutoRoutingDimensionSchema)
     .max(3)
-    .describe(`Up to three task, subtask or usage dimensions. ${TASK_LABELS_DESCRIPTION}`),
+    .describe(
+      `Up to three task, subtask or usage dimensions. ${PROVIDER_DIMENSION_DESCRIPTION} ${TASK_LABELS_DESCRIPTION}`
+    ),
   limit: z.number().int().min(1).max(10_000).default(1000),
 });
 
@@ -221,6 +232,13 @@ export const DailySavingsInputSchema = refineUsageWindow(
 );
 
 const microdollars = (description: string) => z.number().nullable().describe(description);
+
+/** Failure reasons of an unavailable savings baseline: error codes plus any other failure. */
+export const SAVINGS_BASELINE_FAILURE_REASONS = [
+  ...SAVINGS_BASELINE_ERROR_CODES,
+  'benchmark',
+] as const;
+export type SavingsBaselineFailure = (typeof SAVINGS_BASELINE_FAILURE_REASONS)[number];
 
 const DailySavingsCellSchema = z.object({
   day: z.string().describe('UTC day, YYYY-MM-DD.'),
@@ -284,7 +302,7 @@ export const DailySavingsOutputSchema = z
       .array(DailySavingsBaselineSchema)
       .describe('A router without a baseline is left out.'),
     baselineUnavailableReason: z
-      .enum(['spend', 'coverage', 'benchmark'])
+      .enum(SAVINGS_BASELINE_FAILURE_REASONS)
       .nullable()
       .describe('Why no baseline could be read, retried after a minute; null when it was read.'),
   })

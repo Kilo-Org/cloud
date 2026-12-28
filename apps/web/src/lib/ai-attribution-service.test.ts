@@ -1,6 +1,9 @@
+import crypto from 'crypto';
+import { inspect } from 'node:util';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   AIAttributionServiceError,
+  createFlexibleAIAttributionTracker,
   deleteAIAttribution,
   getAIAttributionDebugData,
   getFileAttributionEvents,
@@ -202,6 +205,328 @@ describe('sts', () => {
         reason: 'mint_failed',
       }
     );
+  });
+});
+
+it('forwards debug pagination parameters and parses the next cursor', async () => {
+  setRuntime({ AI_ATTRIBUTION_ADMIN_SECRET: SECRET });
+  const nextCursor = { created_at: '2026-10-31 23:58:40', id: 1 };
+  fetchSpy.mockResolvedValue(
+    new Response(
+      JSON.stringify({
+        success: true,
+        data: {
+          doKey: 'org-example/project-example/a.ts',
+          attributions: [],
+          summary: {
+            total_attributions: 0,
+            total_lines_added: 0,
+            total_lines_removed: 0,
+            by_status: {},
+            by_branch: {},
+          },
+          instance_summary: {
+            total_attributions: 0,
+            total_lines_added: 0,
+            total_lines_removed: 0,
+            by_status: {},
+            by_branch: {},
+          },
+          nextCursor,
+        },
+      })
+    )
+  );
+
+  const result = await getAIAttributionDebugData({
+    ...fixture,
+    limit: 25,
+    cursor: nextCursor,
+  });
+
+  const [requestUrl] = fetchSpy.mock.calls[0] ?? [];
+  if (typeof requestUrl !== 'string') throw new Error('expected a URL string');
+  const request = new URL(requestUrl);
+  expect(request.searchParams.get('limit')).toBe('25');
+  expect(request.searchParams.get('cursor')).toBe(JSON.stringify(nextCursor));
+  expect(result.success && result.data.nextCursor).toEqual(nextCursor);
+});
+
+it('validates debug attribution statuses through the shared contract', async () => {
+  setRuntime({ AI_ATTRIBUTION_ADMIN_SECRET: SECRET });
+  const debugBody = (status: string) => ({
+    success: true,
+    data: {
+      doKey: 'org-example/project-example/a.ts',
+      attributions: [
+        {
+          id: 1,
+          user_id: 'user-example',
+          organization_id: null,
+          project_id: 'project-example',
+          branch: 'main',
+          file_path: 'a.ts',
+          status,
+          task_id: null,
+          created_at: '2026-10-31 23:58:40',
+          lines_added: [],
+          lines_removed: [],
+        },
+      ],
+      summary: {
+        total_attributions: 1,
+        total_lines_added: 0,
+        total_lines_removed: 0,
+        by_status: { accepted: 1 },
+        by_branch: { main: 1 },
+      },
+    },
+  });
+
+  fetchSpy.mockResolvedValue(new Response(JSON.stringify(debugBody('accepted'))));
+  const accepted = await getAIAttributionDebugData(fixture);
+  expect(accepted.success && accepted.data.attributions[0]?.status).toBe('accepted');
+
+  fetchSpy.mockResolvedValue(new Response(JSON.stringify(debugBody('pending'))));
+  await expect(getAIAttributionDebugData(fixture)).rejects.toMatchObject({
+    failure: 'upstream_error',
+    message: 'AI Attribution service returned an invalid response',
+  });
+});
+
+describe('createFlexibleAIAttributionTracker', () => {
+  const hash = (line: string) => crypto.createHash('sha1').update(line.trim()).digest('hex');
+  const eventsResponse = (events: { id: number; lineHashes: string[] }[]) =>
+    new Response(
+      JSON.stringify({
+        success: true,
+        data: { events: events.map(e => ({ ...e, taskId: null })) },
+      })
+    );
+
+  it('processes chunks while the attribution fetch is still pending', async () => {
+    setRuntime({ AI_ATTRIBUTION_ADMIN_SECRET: SECRET });
+    const consoleWarn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    let resolveFetch!: (response: Response) => void;
+    const fetchStarted = new Promise<void>(resolve => {
+      fetchSpy.mockImplementation(() => {
+        resolve();
+        return new Promise<Response>(r => {
+          resolveFetch = r;
+        });
+      });
+    });
+
+    const tracker = createFlexibleAIAttributionTracker(fixture);
+
+    await fetchStarted;
+    tracker.processChunk({ codeChunk: 'line one\nline two', startLine: 1 });
+    // Overlapping line 2 is deduplicated; line 3 is new.
+    tracker.processChunk({ codeChunk: 'line two\nline three', startLine: 2 });
+    expect(consoleWarn).not.toHaveBeenCalled();
+
+    resolveFetch(eventsResponse([{ id: 1, lineHashes: [hash('line one'), hash('line three')] }]));
+
+    await expect(tracker.getStats()).resolves.toEqual({
+      totalLines: 3,
+      totalAiLines: 2,
+      retentionScore: 2 / 3,
+    });
+  });
+
+  it('reports total lines with no AI lines when there are no attribution events', async () => {
+    setRuntime({ AI_ATTRIBUTION_ADMIN_SECRET: SECRET });
+    fetchSpy.mockResolvedValue(eventsResponse([]));
+
+    const tracker = createFlexibleAIAttributionTracker(fixture);
+    tracker.processChunk({ codeChunk: 'line one\nline two', startLine: 1 });
+
+    await expect(tracker.getStats()).resolves.toEqual({
+      totalLines: 2,
+      totalAiLines: null,
+      retentionScore: null,
+    });
+  });
+
+  it('reports null stats for an empty file', async () => {
+    setRuntime({ AI_ATTRIBUTION_ADMIN_SECRET: SECRET });
+    fetchSpy.mockResolvedValue(eventsResponse([{ id: 1, lineHashes: [hash('line one')] }]));
+
+    const tracker = createFlexibleAIAttributionTracker(fixture);
+
+    await expect(tracker.getStats()).resolves.toEqual({
+      totalLines: null,
+      totalAiLines: null,
+      retentionScore: null,
+    });
+  });
+
+  it('catches a fetch failure immediately and returns null stats without unhandled rejection', async () => {
+    setRuntime({ AI_ATTRIBUTION_ADMIN_SECRET: SECRET });
+    const consoleWarn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    fetchSpy.mockRejectedValue(new Error('worker down'));
+
+    const tracker = createFlexibleAIAttributionTracker(fixture);
+    // Let the rejection settle before any getStats() call.
+    await new Promise(resolve => setImmediate(resolve));
+    expect(consoleWarn).toHaveBeenCalledTimes(1);
+    tracker.processChunk({ codeChunk: 'line one', startLine: 1 });
+
+    await expect(tracker.getStats()).resolves.toEqual({
+      totalLines: null,
+      totalAiLines: null,
+      retentionScore: null,
+    });
+  });
+});
+
+describe('upstream failure redaction', () => {
+  const marker = 'canary-synthetic-attribution-marker';
+  const canaryFixture = {
+    organization_id: 'org-example',
+    project_id: `project-${marker}`,
+    file_path: `path-${marker}.ts`,
+    branch: `branch-${marker}`,
+  };
+
+  function captureConsole() {
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    return {
+      warn,
+      expectNoMarker() {
+        for (const call of [...log.mock.calls, ...warn.mock.calls, ...error.mock.calls]) {
+          expect(inspect(call, { depth: null })).not.toContain(marker);
+        }
+      },
+    };
+  }
+
+  async function expectSafeError(
+    promise: Promise<unknown>,
+    expectedMessage: string,
+    expectedStatus: number
+  ) {
+    const error = await promise.catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(AIAttributionServiceError);
+    expect(error).toMatchObject({ failure: 'upstream_error', status: expectedStatus });
+    expect((error as Error).message).toBe(expectedMessage);
+    expect((error as Error).cause).toBeUndefined();
+    expect(inspect(error, { depth: null })).not.toContain(marker);
+  }
+
+  const callers = [
+    { name: 'getFileAttributionEvents', run: () => getFileAttributionEvents(canaryFixture) },
+    { name: 'getAIAttributionDebugData', run: () => getAIAttributionDebugData(canaryFixture) },
+    {
+      name: 'deleteAIAttribution',
+      run: () => deleteAIAttribution({ ...canaryFixture, attribution_id: 7 }),
+    },
+  ];
+
+  test.each(callers)(
+    '$name discards a non-OK body without leaking its text or request parameters',
+    async ({ run }) => {
+      setRuntime({ AI_ATTRIBUTION_ADMIN_SECRET: SECRET });
+      fetchSpy.mockResolvedValue(new Response(`upstream ${marker}`, { status: 502 }));
+      const consoleSpies = captureConsole();
+
+      await expectSafeError(run(), 'AI Attribution service error (502)', 502);
+      consoleSpies.expectNoMarker();
+    }
+  );
+
+  test.each(callers)(
+    '$name hides parser details for a non-JSON success response',
+    async ({ run }) => {
+      setRuntime({ AI_ATTRIBUTION_ADMIN_SECRET: SECRET });
+      fetchSpy.mockResolvedValue(new Response(`not-json ${marker}`));
+      const consoleSpies = captureConsole();
+
+      await expectSafeError(run(), 'AI Attribution service returned an invalid response', 200);
+      consoleSpies.expectNoMarker();
+    }
+  );
+
+  it('getFileAttributionEvents does not include the upstream error string on success:false', async () => {
+    setRuntime({ AI_ATTRIBUTION_ADMIN_SECRET: SECRET });
+    fetchSpy.mockResolvedValue(
+      new Response(JSON.stringify({ success: false, error: `upstream ${marker}` }))
+    );
+    const consoleSpies = captureConsole();
+
+    await expectSafeError(
+      getFileAttributionEvents(canaryFixture),
+      'AI Attribution service returned an error response',
+      200
+    );
+    consoleSpies.expectNoMarker();
+  });
+
+  it('tracker warns with only organization id, error name and HTTP status for a non-OK reply', async () => {
+    setRuntime({ AI_ATTRIBUTION_ADMIN_SECRET: SECRET });
+    fetchSpy.mockResolvedValue(new Response(`upstream ${marker}`, { status: 503 }));
+    const consoleSpies = captureConsole();
+
+    const tracker = createFlexibleAIAttributionTracker(canaryFixture);
+    await expect(tracker.getStats()).resolves.toEqual({
+      totalLines: null,
+      totalAiLines: null,
+      retentionScore: null,
+    });
+    expect(consoleSpies.warn).toHaveBeenCalledWith(
+      'Failed to fetch AI attribution events, skipping AI line counting',
+      {
+        organization_id: canaryFixture.organization_id,
+        errorName: 'AIAttributionServiceError',
+        status: 503,
+      }
+    );
+    consoleSpies.expectNoMarker();
+  });
+
+  it('tracker does not log parser details for a non-JSON success reply', async () => {
+    setRuntime({ AI_ATTRIBUTION_ADMIN_SECRET: SECRET });
+    fetchSpy.mockResolvedValue(new Response(`not-json ${marker}`));
+    const consoleSpies = captureConsole();
+
+    const tracker = createFlexibleAIAttributionTracker(canaryFixture);
+    await expect(tracker.getStats()).resolves.toEqual({
+      totalLines: null,
+      totalAiLines: null,
+      retentionScore: null,
+    });
+    expect(consoleSpies.warn).toHaveBeenCalledWith(
+      'Failed to fetch AI attribution events, skipping AI line counting',
+      {
+        organization_id: canaryFixture.organization_id,
+        errorName: 'AIAttributionServiceError',
+        status: 200,
+      }
+    );
+    consoleSpies.expectNoMarker();
+  });
+
+  it('tracker does not log a rejected fetch message', async () => {
+    setRuntime({ AI_ATTRIBUTION_ADMIN_SECRET: SECRET });
+    fetchSpy.mockRejectedValue(new Error(`worker failed ${marker}`));
+    const consoleSpies = captureConsole();
+
+    const tracker = createFlexibleAIAttributionTracker(canaryFixture);
+    await expect(tracker.getStats()).resolves.toEqual({
+      totalLines: null,
+      totalAiLines: null,
+      retentionScore: null,
+    });
+    expect(consoleSpies.warn).toHaveBeenCalledWith(
+      'Failed to fetch AI attribution events, skipping AI line counting',
+      {
+        organization_id: canaryFixture.organization_id,
+        errorName: 'Error',
+      }
+    );
+    consoleSpies.expectNoMarker();
   });
 });
 

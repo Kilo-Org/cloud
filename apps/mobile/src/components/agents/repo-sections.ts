@@ -1,9 +1,12 @@
+import { CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
+
 import {
   type RepoOption as BridgeRepoOption,
   REPO_PLATFORM_LABEL_KEYS,
   type RepoPickerSection,
   type RepoPlatform,
 } from '@/lib/picker-bridge';
+import { DEFAULT_REPOSITORY_PLATFORM, toRepositoryLookupKey } from '@/lib/repo-key';
 
 export type RepoOption = {
   fullName: string;
@@ -14,12 +17,9 @@ export type RepoOption = {
   repositoryUuid?: string;
 };
 
-/** Constant order for provider sections (Bitbucket only when its rows exist, i.e. an org is set). */
-const PROVIDER_SECTION_ORDER: readonly RepoPlatform[] = ['github', 'gitlab', 'bitbucket'];
-
-export function toBridgeRepo(repo: RepoOption): BridgeRepoOption {
+function toBridgeRepo(repo: RepoOption): BridgeRepoOption {
   return {
-    platform: repo.platform ?? 'github',
+    platform: repo.platform ?? DEFAULT_REPOSITORY_PLATFORM,
     fullName: repo.fullName,
     isPrivate: repo.isPrivate,
     ...(repo.workspaceUuid !== undefined ? { workspaceUuid: repo.workspaceUuid } : {}),
@@ -29,7 +29,7 @@ export function toBridgeRepo(repo: RepoOption): BridgeRepoOption {
 
 /**
  * Assemble the picker's grouped sections: a "Recently used" section over the
- * recents, then one provider section per platform (in PROVIDER_SECTION_ORDER)
+ * recents, then one provider section per platform (in CODE_REVIEW_PLATFORMS order)
  * over the provider's non-recent rows. Each recent row appears once (under
  * recents), and Bitbucket only appears when it has rows.
  */
@@ -40,9 +40,7 @@ export function buildRepoSections({
   repositories: RepoOption[];
   recents: RepoOption[];
 }): RepoPickerSection[] {
-  const recentKeys = new Set(
-    recents.map(repo => `${repo.platform ?? 'github'}/${repo.fullName.toLowerCase()}`)
-  );
+  const recentKeys = new Set(recents.map(repo => toRepositoryLookupKey(repo)));
   const sections: RepoPickerSection[] = [];
   if (recents.length > 0) {
     sections.push({
@@ -51,12 +49,12 @@ export function buildRepoSections({
       repos: recents.map(repo => toBridgeRepo(repo)),
     });
   }
-  for (const platform of PROVIDER_SECTION_ORDER) {
+  for (const platform of CODE_REVIEW_PLATFORMS) {
     const repos = repositories.filter(repo => {
-      const repoPlatform = repo.platform ?? 'github';
+      const repoPlatform = repo.platform ?? DEFAULT_REPOSITORY_PLATFORM;
       return (
         repoPlatform === platform &&
-        !recentKeys.has(`${repoPlatform}/${repo.fullName.toLowerCase()}`)
+        !recentKeys.has(toRepositoryLookupKey({ platform: repoPlatform, fullName: repo.fullName }))
       );
     });
     if (repos.length > 0) {

@@ -122,6 +122,18 @@ describe('ManagerClient', () => {
       detail: 'manager create failed with status 429',
       retryAfterMs: 7000,
     });
+    const createDown = standIn(() => new Response(null, { status: 502 }));
+    expect(
+      await new ManagerClient(CONFIG, signed, createDown.fetcher).createIdentityStoreSecret(
+        NAME,
+        VALUE
+      )
+    ).toEqual({
+      status: 'unreachable',
+      detail: 'manager create failed with status 502',
+      retryAfterMs: null,
+      mayHaveMutated: true,
+    });
     const down = standIn(loginOk, () => new Response(null, { status: 502 }));
     expect(
       await new ManagerClient(CONFIG, signed, down.fetcher).describeIdentityStoreSecret(NAME)
@@ -135,7 +147,7 @@ describe('ManagerClient', () => {
     });
     expect(await offline.describeIdentityStoreSecret(NAME)).toEqual({
       status: 'unreachable',
-      detail: 'manager request failed',
+      detail: 'manager login request failed',
       retryAfterMs: null,
     });
     const noSigner = new ManagerClient(CONFIG, async () => {
@@ -144,6 +156,42 @@ describe('ManagerClient', () => {
     expect(await noSigner.describeIdentityStoreSecret(NAME)).toEqual({
       status: 'unreachable',
       detail: 'login JWT could not be signed',
+      retryAfterMs: null,
+    });
+  });
+
+  it('names the login or create request that failed or timed out', async () => {
+    const offline = new ManagerClient(
+      CONFIG,
+      signed,
+      standIn(() => {
+        throw new TypeError('network down');
+      }).fetcher
+    );
+    expect(await offline.createIdentityStoreSecret(NAME, VALUE)).toEqual({
+      status: 'unreachable',
+      detail: 'manager create request failed',
+      retryAfterMs: null,
+      mayHaveMutated: true,
+    });
+
+    const timeout = () => {
+      const error = new Error('slow');
+      error.name = 'TimeoutError';
+      throw error;
+    };
+    const timedOutCreate = new ManagerClient(CONFIG, signed, standIn(timeout).fetcher);
+    expect(await timedOutCreate.createIdentityStoreSecret(NAME, VALUE)).toEqual({
+      status: 'unreachable',
+      detail: 'manager create request timed out',
+      retryAfterMs: null,
+      mayHaveMutated: true,
+    });
+
+    const timedOutLogin = new ManagerClient(CONFIG, signed, standIn(timeout, timeout).fetcher);
+    expect(await timedOutLogin.createIdentityStoreSecret(NAME, VALUE)).toEqual({
+      status: 'unreachable',
+      detail: 'manager login request timed out',
       retryAfterMs: null,
     });
   });
@@ -208,7 +256,12 @@ describe('ManagerClient', () => {
   it('refuses an oversized login answer instead of buffering it whole', async () => {
     const huge = standIn(
       () => Response.json({ secret: { id: 'secret-1' } }),
-      () => new Response('x'.repeat(65 * 1024))
+      () =>
+        Response.json({
+          accessToken: 'x'.repeat(65 * 1024),
+          expiresIn: 600,
+          tokenType: 'Bearer',
+        })
     );
     expect(
       await new ManagerClient(CONFIG, signed, huge.fetcher).createIdentityStoreSecret(NAME, VALUE)
@@ -219,7 +272,116 @@ describe('ManagerClient', () => {
     const odd = standIn(() => Response.json({ unexpected: true }));
     expect(
       await new ManagerClient(CONFIG, signed, odd.fetcher).createIdentityStoreSecret(NAME, VALUE)
-    ).toEqual({ status: 'refused', detail: 'manager create response did not match' });
+    ).toEqual({
+      status: 'refused',
+      detail: 'manager create response did not match',
+      mayHaveMutated: true,
+    });
+  });
+
+  it('treats truncated, empty, errored, and timed-out 2xx create answers as unreachable', async () => {
+    const failingBody = (name: string): Response => {
+      const error = new Error('body failed');
+      error.name = name;
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            controller.error(error);
+          },
+        }),
+        { status: 200 }
+      );
+    };
+    const cases: Array<{ label: string; response: () => Response; detail: string }> = [
+      {
+        label: 'truncated JSON',
+        response: () => new Response('{"secret":{"id":', { status: 200 }),
+        detail: 'manager create response truncated',
+      },
+      {
+        label: 'empty body',
+        response: () => new Response('', { status: 200 }),
+        detail: 'manager create response truncated',
+      },
+      {
+        label: 'stream error',
+        response: () => failingBody('Error'),
+        detail: 'manager create request failed',
+      },
+      {
+        label: 'mid-body timeout',
+        response: () => failingBody('TimeoutError'),
+        detail: 'manager create request timed out',
+      },
+    ];
+    for (const fault of cases) {
+      const manager = standIn(fault.response);
+      expect(
+        await new ManagerClient(CONFIG, signed, manager.fetcher).createIdentityStoreSecret(
+          NAME,
+          VALUE
+        ),
+        fault.label
+      ).toEqual({
+        status: 'unreachable',
+        detail: fault.detail,
+        retryAfterMs: null,
+        mayHaveMutated: true,
+      });
+    }
+  });
+
+  it('treats truncated, errored, and timed-out 2xx login answers as unreachable', async () => {
+    const failingBody = (name: string): Response => {
+      const error = new Error('body failed');
+      error.name = name;
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            controller.error(error);
+          },
+        }),
+        { status: 200 }
+      );
+    };
+    const cases: Array<{ label: string; login: () => Response; detail: string }> = [
+      {
+        label: 'truncated JSON',
+        login: () => new Response('{"accessToken":"access-1"', { status: 200 }),
+        detail: 'manager login response truncated',
+      },
+      {
+        label: 'stream error',
+        login: () => failingBody('Error'),
+        detail: 'manager login request failed',
+      },
+      {
+        label: 'mid-body timeout',
+        login: () => failingBody('TimeoutError'),
+        detail: 'manager login request timed out',
+      },
+    ];
+    for (const fault of cases) {
+      const manager = standIn(() => Response.json({ secret: { id: 'secret-1' } }), fault.login);
+      expect(
+        await new ManagerClient(CONFIG, signed, manager.fetcher).createIdentityStoreSecret(
+          NAME,
+          VALUE
+        ),
+        fault.label
+      ).toEqual({ status: 'unreachable', detail: fault.detail, retryAfterMs: null });
+    }
+
+    const mismatch = standIn(
+      () => Response.json({ secret: { id: 'secret-1' } }),
+      () => Response.json({ accessToken: 'access-1' })
+    );
+    expect(
+      await new ManagerClient(CONFIG, signed, mismatch.fetcher).createIdentityStoreSecret(
+        NAME,
+        VALUE
+      )
+    ).toEqual({ status: 'refused', detail: 'manager login response did not match' });
   });
 });
 

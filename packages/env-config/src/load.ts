@@ -2,6 +2,11 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parse as parseYaml, YAMLParseError } from 'yaml';
 import {
+  githubVariableQuotaViolation,
+  validateEasVariableValue,
+  validateGithubVariable,
+} from './provider-limits';
+import {
   ManifestFileSchema,
   normalizeTargetBinding,
   type EnvName,
@@ -301,30 +306,18 @@ export function loadManifest(manifestPath: string): LoadedManifest {
             return;
           }
           if (target.definition.kind === 'github-repo' || target.definition.kind === 'github-env') {
-            if (key.toUpperCase().startsWith('GITHUB_')) {
-              issues.push(
-                `${relPath}: GitHub Actions variable '${key}' on '${binding.target}' cannot start with 'GITHUB_'`
-              );
-              return;
-            }
-            if (value.length === 0) {
-              issues.push(
-                `${relPath}: GitHub Actions variable '${key}' on '${binding.target}' cannot have an empty string value`
-              );
-              return;
-            }
-            if (Buffer.byteLength(value, 'utf8') > 49_152) {
-              issues.push(
-                `${relPath}: GitHub Actions variable '${key}' on '${binding.target}' exceeds the 48 KiB value limit`
-              );
+            const violation = validateGithubVariable(key, value);
+            if (violation !== undefined) {
+              issues.push(`${relPath}: ${violation} (target '${binding.target}')`);
               return;
             }
           }
-          if (target.definition.kind === 'eas' && env === 'production' && value.length === 0) {
-            issues.push(
-              `${relPath}: EAS variable '${key}' on '${binding.target}' cannot have an empty string value`
-            );
-            return;
+          if (target.definition.kind === 'eas' && env === 'production') {
+            const violation = validateEasVariableValue(value);
+            if (violation !== undefined) {
+              issues.push(`${relPath}: EAS variable '${key}' on '${binding.target}' ${violation}`);
+              return;
+            }
           }
           bucket.set(key, {
             key,
@@ -353,6 +346,14 @@ export function loadManifest(manifestPath: string): LoadedManifest {
         json: entry.json === true,
         bindings: catalogBindings,
       });
+    }
+  }
+
+  for (const { id, definition, production } of targets.values()) {
+    if (definition.kind !== 'github-repo' && definition.kind !== 'github-env') continue;
+    const violation = githubVariableQuotaViolation(definition.kind, production.size);
+    if (violation !== undefined) {
+      issues.push(`${targetSources.get(id) ?? manifestPath}: GitHub target '${id}' ${violation}`);
     }
   }
 

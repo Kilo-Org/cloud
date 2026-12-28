@@ -1,10 +1,18 @@
 import {
   STS_AI_ATTRIBUTION_ADMIN_READ,
   STS_AI_ATTRIBUTION_ADMIN_WRITE,
+  STS_AUTO_ROUTING_ADMIN_READ,
+  STS_AUTO_ROUTING_ADMIN_WRITE,
+  STS_AUTO_ROUTING_CLASSIFY,
+  STS_AUTO_ROUTING_DECIDE,
   STS_ENVIRONMENTS,
   STS_GITHUB_APP_RELAY_STS_MINT,
+  STS_O11Y_ALERTING_READ,
+  STS_O11Y_ALERTING_WRITE,
+  STS_O11Y_API_METRICS_WRITE,
   STS_RESERVED_SCOPES,
   STS_SCOPE_REGISTRY,
+  STS_SCOPE_WORKLOADS,
   STS_UTS_ACCOUNTS_IMPORT,
   STS_UTS_ACCOUNTS_READ,
   STS_UTS_PAT_LOOKUP,
@@ -12,11 +20,13 @@ import {
   STS_UTS_GRANTS_LIVE_READ,
   STS_UTS_RECOVERY_CLEAR,
   STS_UTS_SIGNUP_JA4_WRITE,
+  STS_UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE,
   STS_UTS_WORKFLOW_GRANT_VERIFY,
   STS_UTS_WORKFLOW_TOKEN_MINT,
   STS_INTERNAL_READ_PROXY_AXIOM_READ,
   STS_INTERNAL_READ_PROXY_BILLING_READ,
   STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
+  STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ,
   STS_INTERNAL_READ_PROXY_POSTHOG_READ,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
@@ -24,14 +34,21 @@ import {
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
   STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
 } from '@kilocode/sts-contracts';
+import {
+  UTS_FEED_HTTPS_WORKLOADS,
+  UTS_FEED_RPC_PRODUCTION_VERIFIER_ONLY_CALLERS,
+  UTS_FEED_RPC_READERS,
+  UTS_FEED_WIDGET_REVOCATION_CALLERS,
+} from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
+import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import { policyChangedEvent } from '../../src/audit/events';
 import { resolveWorkloadSecrets } from '../../src/bundle/resolve';
 import { CLOUDFLARE_DEPLOY_PINS, type CloudflareDeployPins } from '../../src/constants';
-import { loadPolicies } from '../../src/policy/load';
+import { loadPolicies, parsePolicySources } from '../../src/policy/load';
 import { policyIndex } from '../../src/policy';
-import { PolicySnapshotSchema, bundleFolder } from '../../src/policy/schema';
+import { PolicySchema, PolicySnapshotSchema, bundleFolder } from '../../src/policy/schema';
 import ciKiloMcpReleasePolicy from '../../policy/ci-kilo-mcp-release.yaml';
 import { WEB_PRODUCTION_SECRET_NAMES } from '../../../../apps/web/src/production-secret-names';
 import {
@@ -140,18 +157,17 @@ const WEB_PRODUCTION_SECRETS = [
   'GITHUB_APP_CLIENT_SECRET',
   'GITHUB_APP_PRIVATE_KEY',
   'GITHUB_APP_WEBHOOK_SECRET',
+  'GITHUB_APP_WEBHOOK_SECRET_PREVIOUS',
   'GITHUB_CLIENT_SECRET',
-  'GITHUB_COMMIT_SIGNING_KMS_KEY_ADMIN_CREDENTIALS',
-  'GITHUB_COMMIT_SIGNING_KMS_KEY_ADMIN_ROLE_ARN',
   'GITHUB_LITE_APP_CLIENT_SECRET',
   'GITHUB_LITE_APP_PRIVATE_KEY',
   'GITHUB_LITE_APP_WEBHOOK_SECRET',
+  'GITHUB_LITE_APP_WEBHOOK_SECRET_PREVIOUS',
   'GITLAB_CLIENT_SECRET',
   'GITLAB_PROJECT_WEBHOOK_SIGNING_KEY',
   'GITLAB_PROJECT_WEBHOOK_PREVIOUS_SIGNING_KEY',
   'GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY',
   'GOOGLE_CLIENT_SECRET',
-  'GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET',
   'GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY',
   'IMPACT_ACCOUNT_SID',
   'IMPACT_ADVOCATE_ACCOUNT_SID',
@@ -183,7 +199,6 @@ const WEB_PRODUCTION_SECRETS = [
   'REDIS_URL',
   'SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL',
   'SLACK_CLIENT_SECRET',
-  'SLACK_CREDENTIAL_KEYSET_JSON',
   'SLACK_ENCRYPTION_KEY',
   'SLACK_SIGNING_SECRET',
   'SLACK_USER_FEEDBACK_WEBHOOK_URL',
@@ -278,13 +293,16 @@ const WEB_PRODUCTION_SCOPES = [
   'cloud-agent-next:byoc.aws-setup',
   'cloud-agent-next:streams.close',
   'cloud-agent-next:widget-approval-key.read',
+  'cloud-agent-next:org-pending-interactions.forward',
   'uts:accounts.import',
   'uts:accounts.read',
   'uts:ci-bot-account.provision',
   'uts:token-exchange',
   'uts:work-grant.revoke',
   'uts:grants.live.read',
+  'uts:selected-organization-grants.current',
   'uts:workflow-token.mint',
+  STS_UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE.scope,
   'uts:keys.revoke-kid',
   'uts:recovery.clear',
   'uts:browser-sessions.end',
@@ -335,6 +353,7 @@ const GATEWAY_PRODUCTION_SCOPES = [
   'web:usage.region-handoff.record',
   'web:bot-link.validate',
   'auto-routing:decide',
+  'auto-routing:classify',
   'auto-routing-benchmark:routing-tables.read',
   'auto-routing-benchmark:case-inference',
   'notifications:low-balance.dispatch',
@@ -345,7 +364,6 @@ const GATEWAY_PRODUCTION_SCOPES = [
 const GATEWAY_PRODUCTION_SECRETS = [
   ...DATABASE_URL_SECRETS,
   'AUTO_ROUTING_DECISION_SECRET',
-  'MISTRAL_API_KEY',
   'NEXTAUTH_SECRET',
   'AI_GATEWAY_PROVIDER_API_KEY',
   'ANTHROPIC_USER_PROFILE_HASH_KEY',
@@ -401,6 +419,44 @@ describe('policy token grants', () => {
     expectGrantThrow(
       `scopes: ['gateway:admin']\n`,
       'scope gateway:admin is not in STS_SCOPE_REGISTRY'
+    );
+  });
+
+  it('refuses a workload-pinned scope for a workload outside the shared allowlist', () => {
+    expectGrantThrow(
+      `scopes: ['${STS_O11Y_API_METRICS_WRITE.scope}']\n`,
+      `scope ${STS_O11Y_API_METRICS_WRITE.scope} may only be granted to workloads ${STS_SCOPE_WORKLOADS[STS_O11Y_API_METRICS_WRITE.scope].join(', ')}`
+    );
+    expect(() =>
+      loadPolicies({
+        'app-one.yaml': withGrants(
+          `scopes: []\nenvironmentGrants:\n  production:\n    scopes: ['${STS_O11Y_ALERTING_READ.scope}']\n`
+        ),
+      })
+    ).toThrow(
+      `production: scope ${STS_O11Y_ALERTING_READ.scope} may only be granted to workloads ${STS_SCOPE_WORKLOADS[STS_O11Y_ALERTING_READ.scope].join(', ')}`
+    );
+  });
+
+  it.each([STS_AI_ATTRIBUTION_ADMIN_READ, STS_AI_ATTRIBUTION_ADMIN_WRITE])(
+    'refuses $scope for a workload outside the shared allowlist',
+    adminScope => {
+      expectGrantThrow(
+        `scopes: ['${adminScope.scope}']\n`,
+        `scope ${adminScope.scope} may only be granted to workloads ${STS_SCOPE_WORKLOADS[adminScope.scope].join(', ')}`
+      );
+    }
+  );
+
+  it.each([
+    STS_AUTO_ROUTING_ADMIN_READ,
+    STS_AUTO_ROUTING_ADMIN_WRITE,
+    STS_AUTO_ROUTING_DECIDE,
+    STS_AUTO_ROUTING_CLASSIFY,
+  ])('refuses $scope for a workload outside the shared allowlist', autoRoutingScope => {
+    expectGrantThrow(
+      `scopes: ['${autoRoutingScope.scope}']\n`,
+      `scope ${autoRoutingScope.scope} may only be granted to workloads ${STS_SCOPE_WORKLOADS[autoRoutingScope.scope].join(', ')}`
     );
   });
 
@@ -870,6 +926,242 @@ ${narrowing}    maxActive: 2
         ).replace(`    scriptTags: { web: '${'a'.repeat(32)}' }\n`, ''),
       })
     ).toThrow(/permissionGroupsByScript names web, which scriptTags does not list/);
+  });
+
+  it('accepts zonesByScript narrowing zones per script, moves the policy hash, and refuses invalid entries', async () => {
+    const kiloapps = '9f7103cbcadbe93a052c120f231e8507';
+    const kilosessions = '947a49e543b03ac79e48ac4d37159165';
+    const kiloclaw = '3edc43fcb932d0f7678af035a2dc1faf';
+    const deploy = (extra: string) => `workload: ci-deploy-x
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main]
+  events: [workflow_run, schedule, workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: x
+    permissionGroups:
+      - { id: bdbcd690c763475a985e8641dddc09f7, name: Workers Containers Write, scope: account }
+      - { id: '28f4b596e7d643029c524985477ae49a', name: Workers Routes Write, scope: zone }
+    zones: ['${kiloapps}', '${kilosessions}']
+    intendedScripts: [web, worker]
+    scriptTags:
+      web: '${'a'.repeat(32)}'
+      worker: '${'b'.repeat(32)}'
+    intendedRoutes: ['a.kiloapps.io/*']
+    intendedRoutesByScript:
+      web: ['a.kiloapps.io/*']
+${extra}    maxActive: 2
+    maxPerHour: 12
+`;
+    const base = loadPolicies({ 'ci-deploy-x.yaml': deploy('') });
+    const narrowed = loadPolicies({
+      'ci-deploy-x.yaml': deploy(
+        `    permissionGroupsByScript:
+      web: ['bdbcd690c763475a985e8641dddc09f7', '28f4b596e7d643029c524985477ae49a']
+      worker: ['bdbcd690c763475a985e8641dddc09f7']
+    zonesByScript:
+      web: ['${kiloapps}']
+`
+      ),
+    });
+    expect(narrowed.get('production', 'ci-deploy-x')).not.toBeNull();
+    expect(await base.hash('production')).not.toBe(await narrowed.hash('production'));
+
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(`    zonesByScript:\n      other: ['${kiloapps}']\n`),
+      })
+    ).toThrow(/zonesByScript names other, which scriptTags does not list/);
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(
+          `    zonesByScript:\n      web: ['${kiloclaw}']\n      worker: ['${kilosessions}']\n`
+        ),
+      })
+    ).toThrow(/zonesByScript for web names zone .* which zones does not list/);
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(
+          `    zonesByScript:\n      web: ['${kiloapps}', '${kiloapps}']\n      worker: ['${kilosessions}']\n`
+        ),
+      })
+    ).toThrow(/zonesByScript for web lists a zone twice/);
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(
+          `    zonesByScript:\n      web: []\n      worker: ['${kilosessions}']\n`
+        ),
+      })
+    ).toThrow();
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(
+          `    permissionGroupsByScript:\n      web: ['bdbcd690c763475a985e8641dddc09f7']\n      worker: ['bdbcd690c763475a985e8641dddc09f7', '28f4b596e7d643029c524985477ae49a']\n    zonesByScript:\n      web: ['${kiloapps}']\n      worker: ['${kilosessions}']\n`
+        ),
+      })
+    ).toThrow(/zonesByScript must map web only if it has a zone-scoped permission group/);
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(`    zonesByScript:\n      web: ['${kiloapps}']\n`),
+      })
+    ).toThrow(/zonesByScript must map worker only if it has a zone-scoped permission group/);
+  });
+
+  it('resolves symbolic Cloudflare catalog keys and zones to the exact explicit records', async () => {
+    const group = (id: string, name: string, scope: 'account' | 'zone') =>
+      `      - { id: ${id}, name: ${name}, scope: ${scope} }\n`;
+    const deploy = (groups: string, zones: string, extra = '') => `workload: ci-deploy-x
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main]
+  events: [workflow_run, schedule, workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: x
+    permissionGroups:
+${groups}    zones:
+${zones}    intendedScripts: [web]
+    scriptTags: { web: '${'a'.repeat(32)}' }
+    intendedRoutes: ['a.kiloapps.io/*']
+    intendedRoutesByScript:
+      web: ['a.kiloapps.io/*']
+${extra}    maxActive: 2
+    maxPerHour: 12
+`;
+    const scriptsWriteId = 'e086da7e2179491d91ee5f35b3ca210a';
+    const routesWriteId = '28f4b596e7d643029c524985477ae49a';
+    const zoneReadId = 'c8fed203ed3043cba015a93ad1616f1f';
+    const kiloappsZoneId = '9f7103cbcadbe93a052c120f231e8507';
+    const symbolic = deploy(
+      '      - workersScriptsWrite\n      - workersRoutesWrite\n      - zoneRead\n',
+      '      - kiloapps.io\n',
+      `    permissionGroupsByScript:
+      web: [workersRoutesWrite, zoneRead]
+    zonesByScript:
+      web: [kiloapps.io]
+`
+    );
+    const explicit = deploy(
+      group(scriptsWriteId, 'Workers Scripts Write', 'account') +
+        group(routesWriteId, 'Workers Routes Write', 'zone') +
+        group(zoneReadId, 'Zone Read', 'zone'),
+      `      - '${kiloappsZoneId}'\n`,
+      `    permissionGroupsByScript:
+      web: ['${routesWriteId}', '${zoneReadId}']
+    zonesByScript:
+      web: ['${kiloappsZoneId}']
+`
+    );
+
+    expect(parsePolicySources({ 'ci-deploy-x.yaml': symbolic })).toEqual(
+      parsePolicySources({ 'ci-deploy-x.yaml': explicit })
+    );
+    // Raw symbolic YAML resolves in PolicySchema itself, without parsePolicySources pre-resolving.
+    expect(PolicySchema.parse(parseYaml(symbolic)).dynamic[0]).toMatchObject({
+      permissionGroups: [
+        { id: scriptsWriteId, name: 'Workers Scripts Write', scope: 'account' },
+        { id: routesWriteId, name: 'Workers Routes Write', scope: 'zone' },
+        { id: zoneReadId, name: 'Zone Read', scope: 'zone' },
+      ],
+      zones: [kiloappsZoneId],
+      permissionGroupsByScript: { web: [routesWriteId, zoneReadId] },
+      zonesByScript: { web: [kiloappsZoneId] },
+    });
+    const fromSymbolic = loadPolicies({ 'ci-deploy-x.yaml': symbolic });
+    const fromExplicit = loadPolicies({ 'ci-deploy-x.yaml': explicit });
+    expect(fromSymbolic.get('production', 'ci-deploy-x')).toEqual(
+      fromExplicit.get('production', 'ci-deploy-x')
+    );
+    expect(fromSymbolic.snapshot('production')).toEqual(fromExplicit.snapshot('production'));
+    expect(await fromSymbolic.hash('production')).toBe(await fromExplicit.hash('production'));
+    expect(await fromSymbolic.workloadHash('production', 'ci-deploy-x')).toBe(
+      await fromExplicit.workloadHash('production', 'ci-deploy-x')
+    );
+    expect(fromSymbolic.get('production', 'ci-deploy-x')?.dynamic[0]).toMatchObject({
+      permissionGroups: [
+        { id: scriptsWriteId, name: 'Workers Scripts Write', scope: 'account' },
+        { id: routesWriteId, name: 'Workers Routes Write', scope: 'zone' },
+        { id: zoneReadId, name: 'Zone Read', scope: 'zone' },
+      ],
+      zones: [kiloappsZoneId],
+      permissionGroupsByScript: { web: [routesWriteId, zoneReadId] },
+      zonesByScript: { web: [kiloappsZoneId] },
+    });
+  });
+
+  it('fails closed on unknown Cloudflare catalog keys and zone names', () => {
+    const deploy = (groups: string, zones: string, extra = '') => `workload: ci-deploy-x
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main]
+  events: [workflow_run, schedule, workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: x
+    permissionGroups:
+${groups}    zones:
+${zones}    intendedScripts: [web]
+    scriptTags: { web: '${'a'.repeat(32)}' }
+    intendedRoutes: ['a.kiloapps.io/*']
+    intendedRoutesByScript:
+      web: ['a.kiloapps.io/*']
+${extra}    maxActive: 2
+    maxPerHour: 12
+`;
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy('      - workersNonexistent\n', '      - kiloapps.io\n'),
+      })
+    ).toThrow(/does not match the policy schema/);
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy('      - workersScriptsWrite\n', '      - unknown.example\n'),
+      })
+    ).toThrow(/does not match the policy schema/);
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(
+          '      - workersScriptsWrite\n      - workersRoutesWrite\n',
+          '      - kiloapps.io\n',
+          `    permissionGroupsByScript:
+      web: [workersNonexistent]
+`
+        ),
+      })
+    ).toThrow(/does not match the policy schema/);
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(
+          '      - workersScriptsWrite\n      - workersRoutesWrite\n',
+          '      - kiloapps.io\n',
+          `    zonesByScript:
+      web: [unknown.example]
+`
+        ),
+      })
+    ).toThrow(/does not match the policy schema/);
   });
 
   it('rejects more than 256 distinct merged secrets at load time', () => {
@@ -1457,6 +1749,8 @@ identity:
   legacySubject: true
   environment: automation
   refs: [refs/heads/v2]
+  requireRefProtected: true
+  directWorkflow: true
   jobWorkflowRefs: [${V2_WORKFLOW}]
   events: [push]
 secrets: []
@@ -1484,6 +1778,9 @@ ${GRANT}
         ['another owner id', "repositoryOwnerId: '201822503'", "repositoryOwnerId: '1'"],
         ['another repository', 'repository: Kilo-Org/kilocode', 'repository: Kilo-Org/bouncer'],
         ['another environment', 'environment: automation', 'environment: release'],
+        ['unprotected ref', '  requireRefProtected: true\n', ''],
+        ['without directWorkflow', '  directWorkflow: true\n', ''],
+        ['without legacySubject', '  legacySubject: true\n', ''],
         ['another ref', 'refs: [refs/heads/v2]', 'refs: [refs/heads/v3]'],
         ['main as well', 'refs: [refs/heads/v2]', 'refs: [refs/heads/v2, refs/heads/main]'],
         [
@@ -1562,6 +1859,41 @@ ${GRANT}
         expectThrow({ [`${workload}.yaml`]: source }, REFUSED);
       });
 
+      it('refuses a production kilocode or kilocode-landing policy without requireRefProtected', () => {
+        for (const [repo, id, workflow] of [
+          [
+            'Kilo-Org/kilocode',
+            '946087422',
+            'Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main',
+          ],
+          [
+            'Kilo-Org/kilocode-landing',
+            '1033243276',
+            'Kilo-Org/kilocode-landing/.github/workflows/kilo-review.yml@refs/heads/main',
+          ],
+        ] as const) {
+          expectThrow(
+            {
+              'ci-kilocode-check.yaml': `
+workload: ci-kilocode-check
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: ${repo}
+  repositoryId: '${id}'
+  repositoryOwnerId: '201822503'
+  environment: release-keys
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [${workflow}]
+  events: [workflow_dispatch]
+secrets: [KILOCODE_AUR_KEY]
+`,
+            },
+            'a kilocode GitHub policy that grants production requires identity.requireRefProtected: true'
+          );
+        }
+      });
+
       it('refuses it with a token grant', () => {
         expect(() =>
           loadPolicies(
@@ -1591,6 +1923,12 @@ ${GRANT}
           expect(() => loadPolicies({ 'ci-kilo-mcp-release.yaml': widened })).toThrow(REFUSED);
         }
       });
+
+      it('refuses the policy when identity.requireRefProtected is omitted', () => {
+        const unpinned = ciKiloMcpReleasePolicy.replace('  requireRefProtected: true\n', '');
+        expect(unpinned).not.toBe(ciKiloMcpReleasePolicy);
+        expect(() => loadPolicies({ 'ci-kilo-mcp-release.yaml': unpinned })).toThrow(REFUSED);
+      });
     });
 
     it('allows identity.legacySubject only for Kilo-Org/kilocode with its ids', () => {
@@ -1598,7 +1936,7 @@ ${GRANT}
         github({
           repository,
           workflows: `[${repository}/.github/workflows/publish.yml@refs/heads/main]`,
-          identity: '\n  legacySubject: true',
+          identity: '\n  requireRefProtected: true\n  legacySubject: true',
         })
           .replace("repositoryId: '123'", `repositoryId: '${repositoryId}'`)
           .replace("repositoryOwnerId: '456'", `repositoryOwnerId: '${ownerId}'`);
@@ -1955,6 +2293,31 @@ secrets: [APP_ONE_SECRET]
       );
     });
 
+    it('enforces the shared 4-64 character Vercel id suffix bounds', () => {
+      const source = (teamId: string, projectId: string) =>
+        vercel({ environments: '[production]', vercelEnvironments: '[production]' })
+          .replace('team_Acme1', teamId)
+          .replace('prj_Web1', projectId);
+
+      for (const [teamId, projectId] of [
+        ['team_abc', 'prj_Web1'],
+        ['team_Acme1', 'prj_abc'],
+        ['team_' + 'a'.repeat(65), 'prj_Web1'],
+        ['team_Acme1', 'prj_' + 'a'.repeat(65)],
+      ]) {
+        expectThrow({ 'web.yaml': source(teamId, projectId) }, 'does not match the policy schema');
+      }
+
+      const loaded = loadPolicies({
+        'web.yaml': source('team_' + 'a'.repeat(64), 'prj_' + 'a'.repeat(64)),
+      });
+      expect(loaded.get('production', 'web')?.identity).toMatchObject({
+        kind: 'vercel-oidc',
+        teamId: 'team_' + 'a'.repeat(64),
+        projectId: 'prj_' + 'a'.repeat(64),
+      });
+    });
+
     it('binds one workload per Vercel project id', () => {
       expectThrow(
         {
@@ -2019,6 +2382,25 @@ secrets: [APP_TWO_SECRET]
     expect(await first.hash('production')).not.toBe(await second.hash('production'));
   });
 
+  it('keeps an environment snapshot and hash independent of policies served only elsewhere', async () => {
+    const productionOnly = loadPolicies({ 'app-one.yaml': valid });
+    const withDevelopment = loadPolicies({
+      'app-one.yaml': valid,
+      'app-two.yaml': `
+workload: app-two
+environments: [development]
+identity:
+  kind: worker-binding
+secrets: [APP_TWO_SECRET]
+`,
+    });
+    expect(withDevelopment.snapshot('production')).toEqual(productionOnly.snapshot('production'));
+    expect(await withDevelopment.hash('production')).toBe(await productionOnly.hash('production'));
+    expect(withDevelopment.snapshot('development').map(entry => entry.workload)).toEqual([
+      'app-two',
+    ]);
+  });
+
   it('loads the shipped policies for the workloads STS serves', () => {
     const o11y = policyIndex.get('production', 'o11y');
     expect(o11y?.identity.kind).toBe('worker-binding');
@@ -2026,22 +2408,31 @@ secrets: [APP_TWO_SECRET]
       'O11Y_SLACK_WEBHOOK_PAGE',
       'O11Y_SLACK_WEBHOOK_TICKET',
       'O11Y_CF_CONTAINERS_API_TOKEN',
+      'O11Y_AXIOM_QUERY_TOKEN',
+      'KWF_O11Y_INTAKE_TOKEN',
     ];
     expect(o11y?.secrets).toEqual([...o11ySharedSecrets, 'CF_ANALYTICS_ENGINE_TOKEN']);
     const auditRelay = policyIndex.get('production', 'audit-relay');
     expect([...(auditRelay?.secrets ?? [])].sort()).toEqual([
       'AUDIT_RELAY_AXIOM_TOKEN',
-      'INFISICAL_EU_AUDIT_READ_TOKEN',
       'O11Y_SLACK_WEBHOOK_PAGE',
     ]);
     expect(policyIndex.get('development', 'o11y')).toBeNull();
     expect(policyIndex.get('development', 'audit-relay')).toBeNull();
     expect(policyIndex.has('audit-relay')).toBe(true);
-    // The two runtime reads of services/webhook-agent-ingest/src/secrets.ts, production only.
-    expect(policyIndex.get('production', 'cloudflare-webhook-agent-ingest')?.secrets).toEqual([
+    // The runtime reads of each callback consumer, production only: both grant the canonical
+    // shared callback row alongside the rollout fallback.
+    const callbackSecrets = [
       'CALLBACK_TOKEN_SECRET',
       'NEXTAUTH_SECRET',
-    ]);
+      'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
+    ];
+    expect(policyIndex.get('production', 'cloudflare-webhook-agent-ingest')?.secrets).toEqual(
+      callbackSecrets
+    );
+    expect(policyIndex.get('production', 'security-auto-analysis')?.secrets).toEqual(
+      callbackSecrets
+    );
     expect(policyIndex.get('development', 'cloudflare-webhook-agent-ingest')).toBeNull();
     expect(policyIndex.get('production', 'not-a-workload')).toBeNull();
   });
@@ -2076,29 +2467,18 @@ secrets: [APP_TWO_SECRET]
     const audiences = policies.filter(policy => policy.audiences.includes('uts-feed'));
     const scopes = policies.filter(policy => policy.scopes.includes('uts-feed:revocation.read'));
     const callers = [
-      'ai-gateway',
-      'auto-routing',
-      'cloud-agent-next',
-      'event-service',
-      'git-token-service',
-      'internal-read-proxy',
-      'kilo-ai-attribution',
-      'kilo-chat',
-      'kilo-mcp',
-      'latency-ingest',
-      'notifications',
-      'session-ingest',
-      'session-sync',
-      'user-data-export',
-      'web',
-    ];
+      ...UTS_FEED_HTTPS_WORKLOADS.production,
+      ...UTS_FEED_RPC_READERS,
+      ...UTS_FEED_RPC_PRODUCTION_VERIFIER_ONLY_CALLERS,
+    ].sort();
     expect(audiences.map(policy => policy.workload).sort()).toEqual(callers);
     expect(scopes.map(policy => policy.workload).sort()).toEqual(callers);
     expect(
       policies
         .filter(policy => policy.scopes.includes('uts-feed:widget-revocations.read'))
         .map(policy => policy.workload)
-    ).toEqual(['notifications']);
+        .sort()
+    ).toEqual([...UTS_FEED_WIDGET_REVOCATION_CALLERS].sort());
   });
 
   it('grants unified PAT lookup to Gateway and Cloud Agent, and bot key lookup only to Gateway in production', () => {
@@ -2126,9 +2506,9 @@ describe('dual-accept grants of the shipped policies', () => {
   const CALLERS: Readonly<Record<string, readonly string[]>> = {
     'web:usage.record': ['usage-ingest'],
     'usage-ingest:usage.publish': ['ai-gateway', 'web'],
-    'o11y:api-metrics.write': ['ai-gateway', 'web'],
-    'o11y:alerting.read': ['web'],
-    'o11y:alerting.write': ['web'],
+    [STS_O11Y_API_METRICS_WRITE.scope]: STS_SCOPE_WORKLOADS[STS_O11Y_API_METRICS_WRITE.scope],
+    [STS_O11Y_ALERTING_READ.scope]: STS_SCOPE_WORKLOADS[STS_O11Y_ALERTING_READ.scope],
+    [STS_O11Y_ALERTING_WRITE.scope]: STS_SCOPE_WORKLOADS[STS_O11Y_ALERTING_WRITE.scope],
     'ai-gateway-secure-proxy:request.forward': ['ai-gateway'],
   };
 
@@ -2162,15 +2542,9 @@ describe('dual-accept grants of the shipped policies', () => {
     });
   });
 
-  it('grants the enrolled Web secrets and the previous signing release grants', () => {
+  it('grants exactly the enrolled Web secrets', () => {
     const granted = policyIndex.get('production', 'web')?.secrets ?? [];
-    expect([...granted].sort()).toEqual(
-      [
-        ...WEB_PRODUCTION_SECRET_NAMES,
-        'GITHUB_COMMIT_SIGNING_KMS_KEY_ADMIN_CREDENTIALS',
-        'GITHUB_COMMIT_SIGNING_KMS_KEY_ADMIN_ROLE_ARN',
-      ].sort()
-    );
+    expect([...granted].sort()).toEqual([...WEB_PRODUCTION_SECRET_NAMES].sort());
   });
 
   it('grants exactly the production Gateway secrets the reader enrolls', () => {
@@ -2309,6 +2683,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'session-ingest:active-sessions.read': ['web'],
     'session-ingest:session-rename.notify': ['web'],
     'session-ingest:workspace-updates.notify': ['web'],
+    'session-ingest:user-data-export.read': ['user-data-export'],
     'security-sync:manual-sync.enqueue': ['web'],
     'security-sync:dismiss-finding.enqueue': ['web'],
     'security-auto-analysis:internal.call': ['web'],
@@ -2321,6 +2696,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'auto-routing:admin.read': ['web'],
     'auto-routing:admin.write': ['web'],
     'auto-routing:decide': ['ai-gateway'],
+    'auto-routing:classify': ['ai-gateway'],
     'auto-routing-benchmark:admin.read': ['web'],
     'auto-routing-benchmark:admin.write': ['web'],
     'auto-routing-benchmark:routing-tables.read': ['ai-gateway', 'auto-routing', 'web'],
@@ -2343,6 +2719,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'github-egress-git:cloudflare-security-sync': ['cloudflare-security-sync'],
     'github-egress-rest:security-auto-analysis': ['security-auto-analysis'],
     'github-egress-git:security-auto-analysis': ['security-auto-analysis'],
+    'github-egress-rest:factory': ['factory'],
     'git-token-service:gitlab-credentials.resolve': ['web'],
     'git-token-service:bitbucket.repositories.read': ['web'],
     'git-token-service:bitbucket.workspace-access-token': ['web'],
@@ -2455,6 +2832,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
       'internal-read-proxy PostHog read; granted to kwf-scanner and kwf-fixer-launcher in production only',
     [STS_INTERNAL_READ_PROXY_PYLON_READ.scope]:
       'internal-read-proxy Pylon support-issue read; granted to kwf-scanner in production only',
+    [STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ.scope]:
+      'internal-read-proxy performance-profile pprof/trace read; granted to kwf-scanner in production only',
     [STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ.scope]:
       'reverse eligibility callback; granted to internal-read-proxy in production only',
     'kiloclaw:platform.status.read': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
@@ -2466,12 +2845,13 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:kiloclaw.billing-side-effects.write': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
     'web:kiloclaw.instance-ready.write': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
     'web:kiloclaw.scheduled-actions.write': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
+    'cloud-agent-next:org-pending-interactions.forward':
+      'org pending-interactions read receiver; granted to web in production',
+    'uts:selected-organization-grants.current':
+      'org pending-interactions grant lookup; granted to web in production',
   };
   /** Registered scopes that no shipped policy grants, with the reason for each omission. */
-  const UNGRANTED: Readonly<Record<string, string>> = {
-    'cloud-agent-next:org-pending-interactions.forward': 'dormant organization read receiver',
-    'uts:selected-organization-grants.current': 'dormant organization grant lookup',
-  };
+  const UNGRANTED: Readonly<Record<string, string>> = {};
 
   it('grants Security Sync Web dispatch, GitHub egress, and Git Token Service audiences', () => {
     const policy = policyIndex.get('production', 'cloudflare-security-sync');
@@ -2500,11 +2880,16 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     expect(Object.keys(UNGRANTED).filter(scope => Object.hasOwn(NOT_C1, scope))).toEqual([]);
   });
 
-  it.each(Object.keys(UNGRANTED))('grants the ungranted C1 scope %s to no policy', scope => {
+  it.each([
+    'cloud-agent-next:org-pending-interactions.forward',
+    'uts:selected-organization-grants.current',
+  ])('grants %s exclusively to web in production and to no policy in development', scope => {
     for (const environment of STS_ENVIRONMENTS) {
-      expect(
-        policyIndex.forEnvironment(environment).filter(policy => policy.scopes.includes(scope))
-      ).toEqual([]);
+      const holders = policyIndex
+        .forEnvironment(environment)
+        .filter(policy => policy.scopes.includes(scope))
+        .map(policy => policy.workload);
+      expect(holders).toEqual(environment === 'production' ? ['web'] : []);
     }
   });
 
@@ -2625,6 +3010,7 @@ describe('Bouncer Watch credentials', () => {
     const productionHolders = [
       'auto-routing-benchmark',
       'bouncer-watch',
+      'ci-bouncer-review',
       'ci-handbook-kilo-review',
       'ci-handbook-weekly-digest',
       'ci-kilo-bench-deepswe',
@@ -2730,10 +3116,11 @@ describe('the shipped KWF security workload policies', () => {
         STS_INTERNAL_READ_PROXY_SENTRY_READ.scope,
         STS_INTERNAL_READ_PROXY_POSTHOG_READ.scope,
         STS_INTERNAL_READ_PROXY_PYLON_READ.scope,
+        STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ.scope,
       ],
 
       scannerGrants,
-      ['KWF_ORCAROUTER_API_KEY', 'KWF_SLACK_ALERT_WEBHOOK_URL'],
+      ['KWF_ORCAROUTER_API_KEY', 'KWF_SLACK_ALERT_WEBHOOK_URL', 'KWF_SLACK_FEED_WEBHOOK_URL'],
     ],
   ])(
     'limits %s to its own production identity and grants',
@@ -2768,13 +3155,100 @@ describe('the shipped KWF security workload policies', () => {
         serviceAccountEmail: 'kwf-webhook@kilocode.iam.gserviceaccount.com',
         subject: '106228513654147855689',
       },
-      secrets: ['KWF_GITHUB_WEBHOOK_SECRET'],
+      secrets: [
+        'KWF_GITHUB_WEBHOOK_SECRET',
+        'KWF_AXIOM_INTAKE_TOKEN',
+        'KWF_O11Y_INTAKE_TOKEN',
+        'KWF_SENTRY_INTAKE_SECRET',
+      ],
       audiences: [],
       scopes: [],
-      dynamic: [],
+      dynamic: [
+        {
+          grant: 'github-app-token',
+          installation: 'kilo-kwf-gh-runner',
+          repositories: ['Kilo-Org/cloud'],
+          permissions: {
+            actions: 'write',
+            organization_self_hosted_runners: 'write',
+          },
+          maxPerHour: 120,
+        },
+      ],
       environmentGrants: {},
     });
     expect(policyIndex.get('development', 'kwf-webhook')).toBeNull();
+  });
+
+  it('limits kwf-incident-tick to its own production identity and grants', () => {
+    expect(policyIndex.get('production', 'kwf-incident-tick')).toEqual({
+      workload: 'kwf-incident-tick',
+      environments: ['production'],
+      sharedFolder: '/workloads/kwf',
+      identity: {
+        kind: 'gcp-oidc',
+        serviceAccountEmail: 'kwf-incident-tick@kilocode.iam.gserviceaccount.com',
+        subject: '104246656482200768197',
+      },
+      secrets: [
+        'KWF_SLACK_ALERT_WEBHOOK_URL',
+        'KWF_AXIOM_ANNOTATIONS_READ_TOKEN',
+        'KWF_AXIOM_PLATFORM_AUDIT_TOKEN',
+      ],
+      audiences: [],
+      scopes: [],
+      dynamic: [
+        {
+          grant: 'github-app-token',
+          installation: 'kwf-readonly',
+          repositories: ['Kilo-Org/cloud'],
+          permissions: { contents: 'read', deployments: 'read' },
+          maxPerHour: 60,
+        },
+      ],
+      environmentGrants: {},
+    });
+    expect(policyIndex.get('development', 'kwf-incident-tick')).toBeNull();
+  });
+
+  it('limits kwf-e2e-runner to its own production identity and grants', () => {
+    expect(policyIndex.get('production', 'kwf-e2e-runner')).toEqual({
+      workload: 'kwf-e2e-runner',
+      environments: ['production'],
+      identity: {
+        kind: 'gcp-oidc',
+        serviceAccountEmail: 'kwf-e2e-runner@kilocode.iam.gserviceaccount.com',
+        subject: '109949975672859945241',
+      },
+      secrets: [
+        'KWF_E2E_WEB_PASSKEY_JSON',
+        'KWF_E2E_EXT_PASSKEY_JSON',
+        'KWF_E2E_MOBILE_ATTESTATION_PRIVATE_KEY_PEM',
+      ],
+      localOnlySecrets: [
+        'KWF_E2E_WEB_PASSKEY_JSON',
+        'KWF_E2E_EXT_PASSKEY_JSON',
+        'KWF_E2E_MOBILE_ATTESTATION_PRIVATE_KEY_PEM',
+      ],
+      audiences: ['uts'],
+      scopes: ['uts:bot-token.mint'],
+      dynamic: [
+        {
+          grant: 'github-app-token',
+          installation: 'kwf-readonly',
+          repositories: ['Kilo-Org/cloud'],
+          permissions: {
+            actions: 'read',
+            contents: 'read',
+            deployments: 'read',
+            pull_requests: 'read',
+          },
+          maxPerHour: 30,
+        },
+      ],
+      environmentGrants: {},
+    });
+    expect(policyIndex.get('development', 'kwf-e2e-runner')).toBeNull();
   });
 
   it('limits ci-kwf-infra-drift to its own production identity and grants', () => {
@@ -2788,6 +3262,7 @@ describe('the shipped KWF security workload policies', () => {
         repositoryOwnerId: '201822503',
         environment: 'production',
         refs: ['refs/heads/main'],
+        requireRefProtected: true,
         jobWorkflowRefs: [
           'Kilo-Org/kilo-workflow/.github/workflows/infra-drift.yml@refs/heads/main',
         ],
@@ -2885,7 +3360,9 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       'uts:token-exchange',
       'uts:work-grant.revoke',
       STS_UTS_GRANTS_LIVE_READ.scope,
+      'uts:selected-organization-grants.current',
       'uts:workflow-token.mint',
+      STS_UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE.scope,
       'uts:keys.revoke-kid',
       STS_UTS_RECOVERY_CLEAR.scope,
       'uts:browser-sessions.end',
@@ -2958,7 +3435,7 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     }
   });
 
-  it('grants internal-read-proxy:axiom.read, billing.read, db.explain, sentry.read, and pylon.read ONLY to kwf-scanner in production', () => {
+  it('grants internal-read-proxy:axiom.read, billing.read, db.explain, sentry.read, pylon.read, and perf-profile.read ONLY to kwf-scanner in production', () => {
     expect(policyIndex.get('production', 'kwf-janitor-sentry')).toBeNull();
     for (const entry of [
       STS_INTERNAL_READ_PROXY_AXIOM_READ,
@@ -2966,6 +3443,7 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
       STS_INTERNAL_READ_PROXY_SENTRY_READ,
       STS_INTERNAL_READ_PROXY_PYLON_READ,
+      STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ,
     ]) {
       expect(STS_SCOPE_REGISTRY[entry.audience].scopes).toContain(entry.scope);
       expect(
@@ -3018,6 +3496,7 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       'IRP_AXIOM_QUERY_TOKEN',
       'IRP_CF_AE_READ_TOKEN',
       'IRP_CF_BILLING_READ_TOKEN',
+      'IRP_CF_PPROF_READ_TOKEN',
       'IRP_DO_RPC_HMAC_KEY',
       'IRP_DO_RPC_HMAC_KEY_PREVIOUS',
       'IRP_POSTHOG_READ_TOKEN',
@@ -3114,11 +3593,97 @@ scopes: ['gateway:models.read']
 `);
     expect(index.get('development', 'app-one')?.localOnlySecrets).toEqual(['APP_ONE_EXTRA']);
     expect(index.get('production', 'app-one')?.localOnlySecrets).toBeUndefined();
-    expectEnvironmentThrow(
-      `${source}    localOnlySecrets: [UNGRANTED_KEY]
-`,
-      'local-only secret UNGRANTED_KEY is not granted'
+    const localOnlyIndex = load(`${source}    localOnlySecrets: [APP_ONE_LOCAL]
+`);
+    expect(localOnlyIndex.get('development', 'app-one')).toMatchObject({
+      secrets: ['APP_ONE_SECRET', 'APP_ONE_EXTRA', 'APP_ONE_LOCAL'],
+      localOnlySecrets: ['APP_ONE_LOCAL'],
+    });
+    expect(localOnlyIndex.get('production', 'app-one')?.localOnlySecrets).toBeUndefined();
+  });
+
+  it('derives granted secrets from localOnlySecrets without duplicate errors', () => {
+    const source = (secrets: string, localOnlySecrets: string, grants = '') => `
+workload: app-one
+environments: [development, production]
+identity:
+  kind: worker-binding
+${secrets}${localOnlySecrets}scopes: ['gateway:models.read']
+${grants}`;
+    const onlyLocal = load(source('', 'localOnlySecrets: [APP_ONE_SECRET]\n'));
+    expect(onlyLocal.get('production', 'app-one')).toMatchObject({
+      secrets: ['APP_ONE_SECRET'],
+      localOnlySecrets: ['APP_ONE_SECRET'],
+    });
+    const repeated = load(
+      source('secrets: [APP_ONE_SECRET]\n', 'localOnlySecrets: [APP_ONE_SECRET]\n')
     );
+    expect(repeated.get('production', 'app-one')?.secrets).toEqual(['APP_ONE_SECRET']);
+    expect(() => load(source('secrets: [APP_ONE_SECRET, APP_ONE_SECRET]\n', ''))).toThrow(
+      'secrets contains a duplicate'
+    );
+    expect(() => load(source('', 'localOnlySecrets: [APP_ONE_SECRET, APP_ONE_SECRET]\n'))).toThrow(
+      'localOnlySecrets contains a duplicate'
+    );
+
+    // Restricting an already-granted base secret to its own folder in one environment is not a
+    // duplicate, and leaves the other environment's grants untouched.
+    const restricted = load(
+      source(
+        'secrets: [APP_ONE_SECRET]\n',
+        '',
+        'environmentGrants:\n  development:\n    localOnlySecrets: [APP_ONE_SECRET]\n'
+      )
+    );
+    expect(restricted.get('development', 'app-one')).toMatchObject({
+      secrets: ['APP_ONE_SECRET'],
+      localOnlySecrets: ['APP_ONE_SECRET'],
+    });
+    expect(restricted.get('production', 'app-one')).toMatchObject({
+      secrets: ['APP_ONE_SECRET'],
+    });
+    expect(restricted.get('production', 'app-one')?.localOnlySecrets).toBeUndefined();
+
+    // An environment-only local secret is granted there, and an explicit environment grant that
+    // repeats a base secret is still a duplicate.
+    const envLocal = load(
+      source('', '', 'environmentGrants:\n  development:\n    localOnlySecrets: [APP_ONE_LOCAL]\n')
+    );
+    expect(envLocal.get('development', 'app-one')).toMatchObject({
+      secrets: ['APP_ONE_LOCAL'],
+      localOnlySecrets: ['APP_ONE_LOCAL'],
+    });
+    expect(envLocal.get('production', 'app-one')?.secrets).toEqual([]);
+    expect(() =>
+      load(
+        source(
+          'secrets: [APP_ONE_SECRET]\n',
+          '',
+          'environmentGrants:\n  development:\n    secrets: [APP_ONE_SECRET]\n'
+        )
+      )
+    ).toThrow('development: secrets contains a duplicate');
+
+    // An explicit environment grant repeating a base secret is still a duplicate even when the
+    // same environment also restricts that secret to local-only use.
+    expect(() =>
+      load(
+        source(
+          'secrets: [APP_ONE_SECRET]\n',
+          '',
+          'environmentGrants:\n  development:\n    secrets: [APP_ONE_SECRET]\n    localOnlySecrets: [APP_ONE_SECRET]\n'
+        )
+      )
+    ).toThrow('development: secrets contains a duplicate');
+    expect(() =>
+      load(
+        source(
+          'secrets: [APP_ONE_SECRET]\n',
+          '',
+          'environmentGrants:\n  development:\n    secrets: [APP_ONE_SECRET, APP_ONE_SECRET]\n    localOnlySecrets: [APP_ONE_SECRET]\n'
+        )
+      )
+    ).toThrow('development: secrets contains a duplicate');
   });
 
   it('adds a development grant where STS runs in development and nowhere else', async () => {
@@ -3279,6 +3844,7 @@ scopes: ['gateway:models.read']
     expect(productionIdentity).toEqual(shared);
     expect(aliases).toEqual({
       CALLBACK_TOKEN_SECRET: 'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
+      IMPACT_ADVOCATE_ACCOUNT_SID: 'IMPACT_ACCOUNT_SID',
       IMPACT_ADVOCATE_AUTH_TOKEN: 'IMPACT_AUTH_TOKEN',
     });
     // Preserve the ordered production grants, the read-only installation-token grant included.
@@ -3338,16 +3904,16 @@ it('pairs the web workflow-token mint grant with the UTS audience', () => {
   expect(policyIndex.get('production', 'web')?.audiences).toContain('uts');
 });
 
-describe('the retired git-forge migration grant of the shipped policies', () => {
-  const SCOPE = 'uts:workflow-grant.migrate-git-forge';
+describe('the git-forge migration grant of the shipped policies', () => {
+  const SCOPE = STS_UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE.scope;
 
-  it.each(STS_ENVIRONMENTS)('grants it to no shipped workload (%s)', environment => {
+  it.each(STS_ENVIRONMENTS)('grants it to web alone in production (%s)', environment => {
     expect(STS_SCOPE_REGISTRY.uts.scopes).toContain(SCOPE);
     const holders = policyIndex
       .forEnvironment(environment)
       .filter(policy => policy.scopes.includes(SCOPE))
       .map(policy => policy.workload)
       .sort();
-    expect(holders).toEqual([]);
+    expect(holders).toEqual(environment === 'production' ? ['web'] : []);
   });
 });

@@ -1,44 +1,47 @@
+import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
 import {
   type AutomationRuntimeSource,
   type UtsEnvironment,
   type WorkGrantExchangeRule,
+  orgMemberRoleAllowsScope,
+  UTS_REVIEW_SESSION_RESUME_SCOPE,
+  UTS_SECURITY_ANALYSIS_CONTROL_SCOPE,
   utsExchangeRules,
   utsScopeEntry,
+  utsWorkGrantActorForScope,
+  webhookBotUserId,
 } from '@kilocode/uts-contracts';
 import { and, eq, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { UtsDb } from '../db/client';
 import { accounts as accountRows, revocations, workflowGrants, workSources } from '../db/schema';
-import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import { lockAccounts } from '../subjects/authority-locks';
 import {
   orgAuthorityIsMember,
   orgAuthorityRole,
+  originalConnectionLive,
   selectedOrgAuthorityIsCurrent,
   subjectsAuthorityFenced,
 } from '../subjects/selected-sso';
-import { lockLiveWorkSourceRoot } from '../workflow-grants/work-source-store';
+import { effectiveSsoBinding } from '../workflow-grants/effective-sso';
+import {
+  lockLiveWorkSourceRoot,
+  workSourceRoleAllowed,
+} from '../workflow-grants/work-source-store';
 
 /**
- * The memberships an automation runtime source rests on, read live before its transaction: the
- * grant owner's, the principal's, and, where the source names a root grant, the root owner's.
+ * The authorities an automation runtime source rests on, read live before its transaction: the
+ * grant owner's membership, the principal's membership, the root owner's membership where the
+ * source names a root grant, and the live authority of the source's original WorkOS connection.
  */
 export type AutomationAuthorities = {
   org: OrgAuthorityAnswer | null;
   principal: OrgAuthorityAnswer | null;
   root: OrgAuthorityAnswer | null;
+  rootSso: OrgAuthority | null;
+  sessionSso: OrgAuthority | null;
 };
-
-const actors = {
-  'cloud-agent-next:security-analysis.control': 'security-auto-analysis',
-  'cloud-agent-next:review-session.start': 'kilo-code-review-worker',
-  'cloud-agent-next:webhook.personal.execute': 'cloudflare-webhook-agent-ingest',
-  'cloud-agent-next:webhook.creator.execute': 'cloudflare-webhook-agent-ingest',
-  'cloud-agent-next:webhook.org-bot.execute': 'cloudflare-webhook-agent-ingest',
-} satisfies Record<
-  Exclude<AutomationRuntimeSource['scope'], 'cloud-agent-next:review-session.resume'>,
-  string
->;
 
 const accounts = alias(accountRows, 'runtime_authorizer');
 const grant = alias(workflowGrants, 'runtime_grant');
@@ -50,8 +53,9 @@ export async function automationRuntimePurpose(
   source: AutomationRuntimeSource,
   authorities: AutomationAuthorities
 ) {
-  if (source.scope === 'cloud-agent-next:review-session.resume') return null;
-  const actor = actors[source.scope];
+  if (source.scope === UTS_REVIEW_SESSION_RESUME_SCOPE) return null;
+  const actor = utsWorkGrantActorForScope(source.scope);
+  if (actor === null) return null;
   const rule = utsExchangeRules(actor).find(
     (entry): entry is WorkGrantExchangeRule =>
       entry.source !== 'access_token' && entry.targetScope === source.scope
@@ -67,8 +71,7 @@ export async function automationRuntimePurpose(
     !(await lockLiveWorkSourceRoot(
       tx,
       { environment, grantId: root, actor, rule },
-      authorities.root,
-      undefined
+      { answer: authorities.root, sessionSso: authorities.rootSso }
     ))
   ) {
     return null;
@@ -108,8 +111,7 @@ export async function automationRuntimePurpose(
   const [authority] = await tx
     .select({
       owner: grant.accountId,
-      ssoConnectionId: workSources.ssoConnectionId,
-      ssoOrganizationId: workSources.ssoOrganizationId,
+      ...effectiveSsoBinding(grant),
     })
     .from(grant)
     .innerJoin(workSources, eq(workSources.grantId, grant.id))
@@ -137,8 +139,15 @@ export async function automationRuntimePurpose(
       )
     );
   if (authority === undefined) return null;
+  if (
+    !originalConnectionLive(authorities.sessionSso, {
+      connection: authority.ssoConnectionId,
+      organization: authority.ssoOrganizationId,
+    })
+  )
+    return null;
   const role = orgAuthorityRole(authorities.org);
-  const requirement = utsScopeEntry(source.scope)?.subjects;
+  const entry = utsScopeEntry(source.scope);
   if (
     org !== null &&
     (!orgAuthorityIsMember(authorities.org) ||
@@ -150,30 +159,41 @@ export async function automationRuntimePurpose(
     return null;
   if (
     org !== null &&
-    requirement?.kind === 'org_member' &&
-    requirement.roles !== 'any' &&
-    !requirement.roles.some(allowed => allowed === role)
+    entry !== null &&
+    entry.subjects.kind === 'org_member' &&
+    entry.subjects.roles !== 'any' &&
+    !orgMemberRoleAllowsScope(entry, role)
   )
     return null;
   const principalRole = orgAuthorityRole(authorities.principal);
   const activePrincipal =
     orgAuthorityIsMember(authorities.principal) &&
     (principalRole === 'owner' || principalRole === 'member');
+  const roleHasSessionAccess = (candidate: typeof role) =>
+    ORGANIZATION_SESSION_ACCESS_ROLES.some(allowed => allowed === candidate);
   switch (source.scope) {
+    case 'cloud-agent-next:webhook.creator.execute':
+      if (
+        org === null ||
+        source.subject !== authority.owner ||
+        !orgAuthorityIsMember(authorities.principal) ||
+        !roleHasSessionAccess(role) ||
+        !roleHasSessionAccess(principalRole)
+      )
+        return null;
+      break;
     case 'cloud-agent-next:webhook.org-bot.execute':
       if (
-        source.subject !== `bot-webhook-${org}` ||
-        (role !== 'owner' && role !== 'admin') ||
+        org === null ||
+        source.subject !== webhookBotUserId(org) ||
+        !workSourceRoleAllowed(role, rule.principal, source.scope, false) ||
         !activePrincipal
       )
         return null;
       break;
-    case 'cloud-agent-next:security-analysis.control':
+    case UTS_SECURITY_ANALYSIS_CONTROL_SCOPE:
       if (org !== null) {
-        if (
-          (role !== 'owner' && role !== 'admin' && role !== 'billing_manager') ||
-          !activePrincipal
-        )
+        if (!workSourceRoleAllowed(role, rule.principal, source.scope, false) || !activePrincipal)
           return null;
         break;
       }

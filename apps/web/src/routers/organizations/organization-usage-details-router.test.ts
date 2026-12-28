@@ -27,10 +27,27 @@ import {
 import { eq } from 'drizzle-orm';
 import type { User, Organization } from '@kilocode/db/schema';
 
-jest.mock('@/lib/organizations/ai-adoption-cache', () => ({
-  readCachedAIAdoption: jest.fn().mockResolvedValue(null),
-  writeCachedAIAdoption: jest.fn().mockResolvedValue(undefined),
-}));
+jest.mock('@/lib/organizations/ai-adoption-cache', () => {
+  const readCachedAIAdoption = jest.fn().mockResolvedValue(null);
+  const writeCachedAIAdoption = jest.fn().mockResolvedValue(undefined);
+  const getOrComputeCachedAIAdoption = jest.fn(
+    async (
+      input: unknown,
+      schema: unknown,
+      compute: () => Promise<unknown>,
+      options?: { shouldCache?: (value: unknown) => boolean }
+    ) => {
+      const cached = await readCachedAIAdoption(input, schema);
+      if (cached) return cached;
+      const result = await compute();
+      if (options?.shouldCache ? options.shouldCache(result) : true) {
+        await writeCachedAIAdoption(input, result);
+      }
+      return result;
+    }
+  );
+  return { readCachedAIAdoption, writeCachedAIAdoption, getOrComputeCachedAIAdoption };
+});
 
 jest.mock('@/lib/organizations/ai-adoption-interactions', () => {
   const actual = jest.requireActual('@/lib/organizations/ai-adoption-interactions');

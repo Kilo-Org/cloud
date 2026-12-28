@@ -8,7 +8,12 @@ import {
 } from '@kilocode/uts-contracts';
 import { mintingStsBinding, utsBotToken, utsBotTokenAnswer } from './test-support/uts-bot-token';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
-import { BENCHMARK_CASE_HEADER, verifyCaseInferenceCapability } from './case-inference-capability';
+import {
+  BENCHMARK_CASE_HEADER,
+  BENCHMARK_CASE_RESULT_HEADER,
+  verifyCaseInferenceCapability,
+  verifyCaseResultCapability,
+} from './case-inference-capability';
 import { DECIDER_CASES } from './datasets/decider-cases';
 import { DeciderGraderRetryError } from './grading';
 import {
@@ -369,8 +374,30 @@ describe('a paid case whose queue invocation is canceled (production migrations 
     expectQuarantined(30);
 
     const { resultCallback } = await runRequests[0].json<{
-      resultCallback: { execution: unknown };
+      resultCallback: {
+        execution: PaidExecutionKey;
+        authorization: string;
+        claim: string;
+      };
     }>();
+    await expect(
+      verifyCaseResultCapability(
+        [CAPABILITY_SECRET],
+        new Headers({
+          authorization: resultCallback.authorization,
+          [BENCHMARK_CASE_RESULT_HEADER]: resultCallback.claim,
+        }),
+        NOW
+      )
+    ).resolves.toEqual({
+      runId: resultCallback.execution.runId,
+      model: resultCallback.execution.model,
+      variant: resultCallback.execution.variant,
+      rep: resultCallback.execution.rep,
+      caseId: resultCallback.execution.caseId,
+      token: resultCallback.execution.token,
+      attemptStartedAt: resultCallback.execution.attemptStartedAt,
+    });
     await expect(
       acceptContainerCaseResult(env, {
         execution: resultCallback.execution,

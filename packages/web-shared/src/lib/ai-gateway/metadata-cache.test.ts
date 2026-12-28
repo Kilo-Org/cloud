@@ -102,6 +102,7 @@ describe('fetchMetadata', () => {
       method: 'GET',
       headers: { accept: 'application/json', authorization: 'Bearer test-key' },
       cache: 'no-store',
+      redirect: 'error',
       signal: expect.any(AbortSignal),
     });
   });
@@ -114,6 +115,24 @@ describe('fetchMetadata', () => {
     await expect(fetchMetadata(source)).rejects.toThrow(
       `Fetching ${source.url} failed: 503 Service Unavailable`
     );
+  });
+
+  it('stops reading a response that never ends', async () => {
+    const chunk = new Uint8Array(1024 * 1024);
+    let cancelled = false;
+    fetchSpy.mockResolvedValue(
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull: controller => controller.enqueue(chunk),
+          cancel() {
+            cancelled = true;
+          },
+        })
+      )
+    );
+
+    await expect(fetchMetadata(source)).rejects.toThrow('response exceeds');
+    expect(cancelled).toBe(true);
   });
 
   it('rejects a body that does not parse', async () => {

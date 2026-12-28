@@ -77,7 +77,11 @@ export function registerWorkspaceArtifactRoutes(app: Hono<HonoContext>): void {
     const reserved = await stub.reserveWorkspaceArtifactUpload(identity, {
       relativePath: path.relativePath,
       sizeBytes: length,
+      contentHash: contentHash.data,
     });
+    if (reserved.status === 'unchanged') {
+      return Response.json(reserved, { status: 200 });
+    }
     if (reserved.status === 'stale') {
       return Response.json({ status: reserved.status }, { status: 409 });
     }
@@ -151,6 +155,8 @@ export function registerWorkspaceArtifactRoutes(app: Hono<HonoContext>): void {
       case 'reservation_missing':
       case 'reservation_expired':
         return Response.json({ status: committed.status }, { status: 503 });
+      case 'busy':
+        return Response.json({ status: committed.status }, { status: 429 });
       case 'quota_exceeded':
         return Response.json({ status: committed.status }, { status: 413 });
       case 'invalid_path':

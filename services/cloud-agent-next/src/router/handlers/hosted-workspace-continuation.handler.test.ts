@@ -1,5 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import type { WorkerDb } from '@kilocode/db/client';
+import type * as OperationLedgerModule from '@kilocode/db/operation-ledger';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { appRouter } from '../../router.js';
@@ -42,7 +43,8 @@ const mocks = vi.hoisted(() => ({
   getSandboxSessionStub: vi.fn(),
 }));
 
-vi.mock('@kilocode/db/operation-ledger', () => ({
+vi.mock('@kilocode/db/operation-ledger', async importActual => ({
+  ...(await importActual<typeof OperationLedgerModule>()),
   getOperation: mocks.getOperation,
   admitOperation: mocks.admitOperation,
   markReconcilePending: mocks.markReconcilePending,
@@ -315,6 +317,23 @@ describe('continueHostedWorkspace balance before admission', () => {
       undefined
     );
     expect(mocks.admitOperation).not.toHaveBeenCalled();
+  });
+});
+
+describe('continueHostedWorkspace retry without balance', () => {
+  it.each(['admitted', 'reconcile_pending'])('refuses to resume an %s operation', async status => {
+    mocks.getOperation.mockResolvedValue({ ...(await completedRow()), status });
+    mocks.validateBalanceOnly.mockResolvedValue({
+      success: false,
+      status: 402,
+      message: 'insufficient_balance',
+    });
+    await expect(caller().continueHostedWorkspace(INPUT)).rejects.toMatchObject({
+      code: 'PAYMENT_REQUIRED',
+      message: 'insufficient_balance',
+    });
+    expect(mocks.admitOperation).not.toHaveBeenCalled();
+    expect(mocks.createSessionWithLedger).not.toHaveBeenCalled();
   });
 });
 

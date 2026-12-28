@@ -1,8 +1,10 @@
 import 'server-only';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
+import { playIntegrityCallerDecodeRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import {
   native_admission_challenges,
   native_attested_keys,
@@ -10,6 +12,8 @@ import {
 } from '@kilocode/db/schema';
 import { eq, and, lt, isNull, gt, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { PLAY_INTEGRITY_DAILY_DECODE_BUDGETS } from '@kilocode/uts-contracts';
+import { isUniqueViolation } from '@/lib/db-errors';
 import {
   appAttestClientDataHash,
   verifyAppleAttestation,
@@ -24,6 +28,18 @@ import {
   reportAdmissionRefusalOnce,
   rollAdmissionWindowIfNeeded,
 } from './native-admission-counters';
+import {
+  ADMISSION_RECOVERY_UNKNOWN_KEY,
+  ADMISSION_REQUIRED,
+  DEV_SENTINEL_PAYLOAD,
+  type AdmissionKind,
+  type AdmissionPayload,
+  type AdmissionPlatform,
+  type AdmissionRecoveryHint,
+} from '@kilocode/app-shared/auth';
+
+export { DEV_SENTINEL_PAYLOAD } from '@kilocode/app-shared/auth';
+export type { AdmissionKind, AdmissionPayload, AdmissionPlatform } from '@kilocode/app-shared/auth';
 
 // ── Expected-condition telemetry ───────────────────────────────────────────
 
@@ -44,31 +60,6 @@ export function reportAttestedKeyCollision(): void {
   countAdmissionCondition('native_admission_refused');
   reportAdmissionRefusalOnce('native_attested_key_cross_user_collision');
 }
-
-// ── Types ──────────────────────────────────────────────────────────────────
-
-export type AdmissionPlatform = 'ios' | 'android';
-
-export type AdmissionKind = 'attestation' | 'assertion';
-
-// ── Wire contract ──────────────────────────────────────────────────────────
-
-/**
- * Admission payload as received from the mobile client.
- *
- * Plan contract:
- *   admission: { platform: 'ios'|'android', kind: 'attestation'|'assertion',
- *                challenge: string, payload: string, keyId?: string }
- */
-export type AdmissionPayload = {
-  platform: AdmissionPlatform;
-  kind: AdmissionKind;
-  challenge: string;
-  /** Base64-encoded platform-specific data (attestation, assertion, or integrity token) */
-  payload: string;
-  /** Required for iOS attestation and assertion */
-  keyId?: string;
-};
 
 // ── Challenge lifecycle ────────────────────────────────────────────────────
 
@@ -163,6 +154,20 @@ const ADMISSION_KEY_ID_PATTERN = /^[A-Za-z0-9+/=_-]{1,256}$/;
  */
 const PLAY_INTEGRITY_PAYLOAD_PATTERN = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/;
 const MIN_PLAY_INTEGRITY_PAYLOAD_CHARS = 100;
+
+/**
+ * Cheap structural check for a Play Integrity token (classic compact JWE or
+ * opaque Standard Integrity token). Enforced both at payload classification
+ * and directly inside `verifyAndroidAdmission` so malformed tokens never spend
+ * either a per-caller or global decode slot.
+ */
+function isStructurallyValidPlayIntegrityToken(payload: string): boolean {
+  return (
+    payload.length >= MIN_PLAY_INTEGRITY_PAYLOAD_CHARS &&
+    payload.length <= MAX_ADMISSION_PAYLOAD_CHARS &&
+    PLAY_INTEGRITY_PAYLOAD_PATTERN.test(payload)
+  );
+}
 
 export type AdmissionClassification =
   | { ok: true; payload: AdmissionPayload }
@@ -262,8 +267,7 @@ export function classifyAdmissionPayload(raw: unknown): AdmissionClassification 
   if (
     platform === 'android' &&
     payload !== DEV_SENTINEL_PAYLOAD &&
-    (payload.length < MIN_PLAY_INTEGRITY_PAYLOAD_CHARS ||
-      !PLAY_INTEGRITY_PAYLOAD_PATTERN.test(payload))
+    !isStructurallyValidPlayIntegrityToken(payload)
   ) {
     return { ok: false, reason: 'payload_invalid' };
   }
@@ -332,14 +336,6 @@ export function requireAdmissionPayload(
   return result.payload;
 }
 
-/**
- * Proof a non-production device sends when it cannot attest at all (simulator,
- * emulator without Play Services). Accepted only when the process is not
- * production and `NATIVE_ADMISSION_DEV_SENTINEL` is `true`; the branch skips
- * the platform verifier and persists no key.
- */
-export const DEV_SENTINEL_PAYLOAD = 'native-admission-dev-sentinel';
-
 function isDevSentinel(admission: AdmissionPayload): boolean {
   return (
     process.env.NODE_ENV !== 'production' &&
@@ -361,7 +357,7 @@ function isDevSentinel(admission: AdmissionPayload): boolean {
  * missing proof, and a key already bound to another account are all refusals
  * the client must not paper over with a new key.
  */
-export type AdmissionRecoveryHint = 'IOS_ASSERTION_UNKNOWN_KEY';
+export type { AdmissionRecoveryHint };
 
 /**
  * Fixed, log-safe reason a verifier refused a proof. Each value names the rule
@@ -410,7 +406,7 @@ export type AdmissionRefusalDetail = {
 };
 
 /** The one refusal code an admission verifier returns. */
-export const ADMISSION_REQUIRED = 'ADMISSION_REQUIRED' as const;
+export { ADMISSION_REQUIRED };
 
 /**
  * A refused admission proof. `recovery` is set only for the unknown-key case
@@ -447,6 +443,22 @@ export type VerifyAdmissionOk = {
    * bound to an account (attestation or assertion)
    */
   existingKeyUserId?: string;
+  /**
+   * True when verification already wrote the assertion's `sign_count`,
+   * `last_used_at`, canonical key id, and duplicate cleanup. Persistence only
+   * needs to enforce key ownership and can skip the redundant writes.
+   */
+  assertionPersisted?: boolean;
+};
+
+export type VerifyAdmissionOptions = {
+  /**
+   * Platform-observed caller address (from `callerAddressFromHeaders`). Scopes
+   * the per-caller Play Integrity decode cap so one caller cannot exhaust the
+   * project-wide daily decode budget for other callers. Defaults to `'unknown'`
+   * when omitted.
+   */
+  callerAddress?: string;
 };
 
 /**
@@ -465,7 +477,8 @@ export type VerifyAdmissionOk = {
  * recovery hint when the client may produce a new proof.
  */
 export async function verifyAdmissionAsync(
-  admission: AdmissionPayload
+  admission: AdmissionPayload,
+  options?: VerifyAdmissionOptions
 ): Promise<VerifyAdmissionOk | AdmissionRefusal> {
   // Atomically consume the challenge
   const now = new Date().toISOString();
@@ -503,7 +516,7 @@ export async function verifyAdmissionAsync(
   // is total.
   return admission.platform === 'ios'
     ? verifyAppleAdmission(admission)
-    : verifyAndroidAdmission(admission);
+    : verifyAndroidAdmission(admission, options?.callerAddress);
 }
 
 // ── Apple (iOS) admission ──────────────────────────────────────────────────
@@ -635,17 +648,6 @@ async function consolidateAttestedKeyRows(
   return canonicalKeyId;
 }
 
-/** Whether `error` (or a cause it wraps) is a Postgres unique violation. */
-function isUniqueViolation(error: unknown): boolean {
-  let current: unknown = error;
-  while (current !== null && typeof current === 'object') {
-    if ('code' in current && current.code === '23505') return true;
-    if (!('cause' in current)) return false;
-    current = current.cause;
-  }
-  return false;
-}
-
 /**
  * Fixed reasons for each attestation verifier error. A lookup table keeps the
  * two enums from drifting: a new verifier error fails type checking here rather
@@ -733,7 +735,7 @@ async function verifyAppleAdmission(
     return {
       ok: false,
       errorCode: ADMISSION_REQUIRED,
-      recovery: 'IOS_ASSERTION_UNKNOWN_KEY',
+      recovery: ADMISSION_RECOVERY_UNKNOWN_KEY,
       detail: {
         reason: 'assertion_key_unknown',
         source: 'apple',
@@ -801,12 +803,13 @@ async function verifyAppleAdmission(
   // row is rewritten to the canonical spelling in this same update.
   let updatedKey: { key_id: string } | undefined;
   try {
+    const now = new Date().toISOString();
     [updatedKey] = await db
       .update(native_attested_keys)
       .set(
         storedKeyId === canonicalKeyId
-          ? { sign_count: assertionResult.signCount }
-          : { key_id: canonicalKeyId, sign_count: assertionResult.signCount }
+          ? { sign_count: assertionResult.signCount, last_used_at: now }
+          : { key_id: canonicalKeyId, sign_count: assertionResult.signCount, last_used_at: now }
       )
       .where(
         and(
@@ -848,6 +851,7 @@ async function verifyAppleAdmission(
     keyId: canonicalKeyId,
     signCount: assertionResult.signCount,
     existingKeyUserId: existingKey.kilo_user_id,
+    assertionPersisted: true,
   };
 }
 
@@ -872,10 +876,36 @@ const INTEGRITY_REFUSAL_REASONS: Record<PlayIntegrityError, AdmissionRefusalReas
  * before Google is called and never refunded, whatever the verdict: the cap
  * bounds how much unauthenticated traffic can spend of Google's quota.
  */
-export const PLAY_INTEGRITY_DECODE_BUDGET_CAP = 2000;
+export const PLAY_INTEGRITY_DECODE_BUDGET_CAP = PLAY_INTEGRITY_DAILY_DECODE_BUDGETS.webAdmission;
+
+/**
+ * Per-caller cap on Play Integrity decodes within one 24-hour window (2.5% of
+ * the daily project-wide cap). Checked before `reservePlayIntegrityDecode` so
+ * one unauthenticated IP cannot exhaust the global decode budget for other
+ * users, while remaining generous for legitimate Android users on shared NATs
+ * (refresh tokens do not consume Play Integrity decodes).
+ */
+export const PLAY_INTEGRITY_CALLER_DECODE_CAP = 50;
+
+/** Fixed window length for the per-caller Play Integrity decode cap (24 hours). */
+export const PLAY_INTEGRITY_CALLER_DECODE_WINDOW_SECONDS = 24 * 60 * 60;
 
 /** The web budget day: the database's Pacific date, shared by every isolate. */
 const PACIFIC_BUDGET_DAY = sql`(now() at time zone 'America/Los_Angeles')::date`;
+
+/**
+ * One caller spent its Play Integrity decode allowance for the current window.
+ * A typed, retryable 429 refusal thrown before the global daily budget is
+ * charged, so one caller cannot exhaust decodes for legitimate callers.
+ */
+export class PlayIntegrityCallerRateLimitError extends Error {
+  readonly retryAfterSeconds: number;
+  constructor(retryAfterSeconds: number) {
+    super('Too many Play Integrity decode attempts for this caller');
+    this.name = 'PlayIntegrityCallerRateLimitError';
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
 
 /**
  * The day's decode budget is spent. A typed, retryable fault — never an
@@ -901,6 +931,41 @@ async function secondsUntilPacificMidnight(): Promise<number> {
 }
 
 /**
+ * Atomically charge one Play Integrity decode against the caller's fixed-window
+ * Redis allowance before touching the global daily budget. Keyed by a SHA-256
+ * digest of the normalized caller address and window bucket so IPv6 colons
+ * never collide with key delimiters, raw IPs stay out of Redis keys, and each
+ * window self-heals on rollover. Fails closed (throws) on Redis errors or
+ * invalid replies so an outage cannot open an uncapped path to the global cap.
+ */
+async function reservePlayIntegrityCallerDecode(
+  callerAddress?: string
+): Promise<{ allowed: true } | { allowed: false; retryAfterSeconds: number }> {
+  const now = Date.now();
+  const windowMs = PLAY_INTEGRITY_CALLER_DECODE_WINDOW_SECONDS * 1000;
+  const bucket = Math.floor(now / windowMs);
+  const retryAfterSeconds = Math.max(1, Math.ceil(((bucket + 1) * windowMs - now) / 1000));
+  const normalizedCaller = callerAddress?.trim() || 'unknown';
+  const digest = createHash('sha256').update(normalizedCaller).digest('hex');
+  const key = playIntegrityCallerDecodeRedisKey(digest, bucket);
+
+  const redis = await getRedisClient();
+  const result = await redis
+    .multi()
+    .incr(key)
+    .expire(key, PLAY_INTEGRITY_CALLER_DECODE_WINDOW_SECONDS * 2)
+    .exec();
+  const count = Array.isArray(result) ? result[0] : undefined;
+  if (typeof count !== 'number' || !Number.isInteger(count) || count < 1) {
+    throw new Error('Play Integrity caller decode limiter returned an invalid Redis reply');
+  }
+  if (count > PLAY_INTEGRITY_CALLER_DECODE_CAP) {
+    return { allowed: false, retryAfterSeconds };
+  }
+  return { allowed: true };
+}
+
+/**
  * Atomically charge one decode against today's Pacific-day budget. True when
  * the charge landed; false once the day's cap is spent, charged by no one.
  */
@@ -919,7 +984,8 @@ async function reservePlayIntegrityDecode(): Promise<boolean> {
 }
 
 async function verifyAndroidAdmission(
-  admission: AdmissionPayload
+  admission: AdmissionPayload,
+  callerAddress?: string
 ): Promise<VerifyAdmissionOk | AdmissionRefusal> {
   const { kind, challenge, payload } = admission;
 
@@ -935,6 +1001,29 @@ async function verifyAndroidAdmission(
         proofKind: kind,
       },
     };
+  }
+
+  // Reject structurally invalid tokens before charging either the per-caller
+  // allowance or the global daily Play Integrity decode budget.
+  if (!isStructurallyValidPlayIntegrityToken(payload)) {
+    return {
+      ok: false,
+      errorCode: ADMISSION_REQUIRED,
+      detail: {
+        reason: 'integrity_token_invalid',
+        source: 'play_integrity',
+        proofPlatform: admission.platform,
+        proofKind: kind,
+      },
+    };
+  }
+
+  // Enforce the per-caller decode cap BEFORE charging the global daily budget
+  // so one caller cannot exhaust the project-wide quota for legitimate users.
+  const callerCharge = await reservePlayIntegrityCallerDecode(callerAddress);
+  if (!callerCharge.allowed) {
+    countAdmissionCondition('play_integrity_caller_decode_rate_limited');
+    throw new PlayIntegrityCallerRateLimitError(callerCharge.retryAfterSeconds);
   }
 
   // Charge the decode budget before Google decodes anything. An exhausted
@@ -976,8 +1065,11 @@ async function verifyAndroidAdmission(
  * Persist an attested key after user settlement.
  *
  * For attestation: inserts a new key row.
- * For assertion: verification already advanced `sign_count` atomically in
- * `verifyAppleAdmission`; persistence only refreshes `last_used_at`.
+ * For assertion, verification has already atomically persisted `sign_count`
+ * and `last_used_at` and cleaned up duplicate spellings in
+ * `verifyAppleAdmission`; when `assertionPersisted` is true, persistence only
+ * enforces key ownership. Direct signCount-only callers still refresh
+ * `last_used_at` here.
  *
  * Cross-user collision: if the keyId already exists for a different user,
  * refuses the insert/update.
@@ -997,6 +1089,14 @@ export async function persistAttestedKey(
   // a direct caller with no canonical form keeps its raw spelling.
   const { keyId } = verification;
   if (keyId === undefined) return;
+  if (verification.assertionPersisted) {
+    // Verification already persisted sign_count and last_used_at atomically
+    // and cleaned up duplicate spellings; only ownership remains to enforce.
+    if (verification.existingKeyUserId !== userId) {
+      throw new KeyCollisionError();
+    }
+    return;
+  }
   const canonicalKeyId = canonicalAttestedKeyId(keyId) ?? keyId;
 
   if (verification.publicKey !== undefined) {
@@ -1127,14 +1227,33 @@ export class KeyCollisionError extends Error {
 
 // ── Cleanup ────────────────────────────────────────────────────────────────
 
+/** Rows one expired-challenge delete statement removes at most. */
+export const ADMISSION_CHALLENGE_CLEANUP_BATCH_SIZE = 5_000;
+/** Delete statements one cleanup run issues at most. */
+export const ADMISSION_CHALLENGE_CLEANUP_MAX_BATCHES = 10;
+
 /**
- * Delete expired admission challenges. Called by the cron job.
+ * Delete expired admission challenges in bounded, indexed batches. Called by
+ * the cron jobs. Uses the existing `expires_at` index and counts deleted rows
+ * from `rowCount` instead of materializing them through `RETURNING`.
  */
 export async function cleanupExpiredAdmissionChallenges(): Promise<number> {
-  const result = await db
-    .delete(native_admission_challenges)
-    .where(lt(native_admission_challenges.expires_at, new Date().toISOString()))
-    .returning({ challenge: native_admission_challenges.challenge });
-
-  return result.length;
+  const cutoff = new Date().toISOString();
+  let deleted = 0;
+  for (let batch = 0; batch < ADMISSION_CHALLENGE_CLEANUP_MAX_BATCHES; batch += 1) {
+    const result = await db.execute(sql`
+      DELETE FROM ${native_admission_challenges}
+      WHERE challenge = ANY (ARRAY(
+        SELECT challenge FROM ${native_admission_challenges}
+        WHERE expires_at < ${cutoff}::timestamptz
+        ORDER BY expires_at ASC
+        LIMIT ${ADMISSION_CHALLENGE_CLEANUP_BATCH_SIZE}
+        FOR UPDATE SKIP LOCKED
+      ))
+    `);
+    const batchDeleted = result.rowCount ?? 0;
+    deleted += batchDeleted;
+    if (batchDeleted < ADMISSION_CHALLENGE_CLEANUP_BATCH_SIZE) break;
+  }
+  return deleted;
 }

@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { workspaceBootstrapError } from '../bootstrap-error.js';
 import type { ControlPlaneRouteSpec } from '../../../src/shared/control-plane-protocol.js';
-import { gitOperationError, type GitRouteClass } from '../git-errors.js';
+import { gitOperationError, isMissingRemoteRef, type GitRouteClass } from '../git-errors.js';
 import { isSyntheticReviewRef } from '../git-review-ref.js';
 import type { ExecResult } from '../utils.js';
 
@@ -35,13 +35,9 @@ export async function refreshAdoptedRepository(input: {
     const operation = args[0] === 'remote' ? `remote ${args[1]}` : args[0];
     throw operationError(result, operation ?? 'git');
   }
-  const missingRemoteRef = (result: ExecResult): boolean =>
-    /couldn't find remote ref|remote ref does not exist|could not find remote ref/i.test(
-      `${result.stderr}\n${result.stdout}`
-    );
   async function fetchTarget(args: string[]): Promise<ExecResult> {
     const result = await git(args, { network: true });
-    if (result.exitCode === 0 || missingRemoteRef(result)) return result;
+    if (result.exitCode === 0 || isMissingRemoteRef(result)) return result;
     throw operationError(result, 'fetch');
   }
   const resolveDefaultBranch = async (): Promise<string> => {

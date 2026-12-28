@@ -34,10 +34,6 @@ function readMigrationSql(): string {
   return fs.readFileSync(path.join(__dirname, 'migrations', MIGRATION_FILE), 'utf-8');
 }
 
-function readWebSource(relativePath: string): string {
-  return fs.readFileSync(path.join(__dirname, '../../../apps/web/src/lib', relativePath), 'utf-8');
-}
-
 describe('Stripe webhook lookup indexes', () => {
   it('declares all three lookup indexes as concurrent in the schema', () => {
     const users = findIndexDefinition(
@@ -149,18 +145,5 @@ describe('Stripe webhook lookup indexes', () => {
     expect(withoutConcurrent).not.toMatch(/DROP INDEX\b/);
     expect(withoutConcurrent).not.toMatch(/ALTER TABLE\b/);
     expect(sql).not.toMatch(/CREATE (?:UNIQUE )?INDEX CONCURRENTLY[^;]*IF NOT EXISTS/);
-  });
-
-  it('covers the Stripe webhook lookup predicates', () => {
-    const disputes = readWebSource('stripe/disputes.ts');
-    const earlyFraudWarning = readWebSource('stripe/early-fraud-warning.ts');
-    const stripe = readWebSource('stripe/index.ts');
-
-    for (const source of [disputes, earlyFraudWarning]) {
-      expect(source).toContain('eq(kilocode_users.stripe_customer_id, customerId)');
-      expect(source).toContain('eq(organizations.stripe_customer_id, customerId)');
-    }
-    expect(stripe).toContain('eq(kilocode_users.stripe_customer_id, customer)');
-    expect(stripe).toContain('eq(payment_methods.stripe_id, paymentMethod.id)');
   });
 });

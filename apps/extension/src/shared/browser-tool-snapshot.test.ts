@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-/* eslint-disable max-lines, require-await, typescript-eslint/no-base-to-string, typescript-eslint/no-unsafe-type-assertion, typescript-eslint/require-await, unicorn/no-useless-undefined, vitest/prefer-describe-function-title -- Fake CDP session records verbatim commands; Runtime.evaluate is executed in jsdom for the DOM fallback. */
+/* eslint-disable max-lines, require-await, typescript-eslint/no-base-to-string, typescript-eslint/no-unsafe-type-assertion, typescript-eslint/require-await, unicorn/no-useless-undefined, vitest/prefer-describe-function-title, id-length -- Fake CDP session records verbatim commands; Runtime.evaluate is executed in jsdom for the DOM fallback. */
 import { describe, expect, it, vi } from 'vitest';
 import { TAB_NOT_INSPECTABLE_ERROR } from './tab-debugger';
 import {
@@ -31,6 +31,8 @@ const createFakeSession = ({
   boxes = {},
   domSnapshot,
   domSnapshotError = false,
+  partialAxError = false,
+  partialAxResponse,
   refs = {},
   selectorTargets = {},
 }: {
@@ -40,6 +42,8 @@ const createFakeSession = ({
   boxes?: Record<number, { content: number[]; height: number; width: number }>;
   domSnapshot?: unknown;
   domSnapshotError?: boolean;
+  partialAxError?: boolean;
+  partialAxResponse?: unknown;
   refs?: Record<string, number>;
   selectorTargets?: Record<string, string>;
 } = {}): {
@@ -89,6 +93,20 @@ const createFakeSession = ({
         return axResponse === undefined
           ? { nodes: axNodes }
           : (axResponse as Record<string, unknown>);
+      }
+
+      if (method === 'Accessibility.getPartialAXTree') {
+        if (axUnsupported) {
+          throw new Error('Accessibility domain is not supported.');
+        }
+
+        if (partialAxError) {
+          throw new Error('Accessibility partial tree is unavailable.');
+        }
+
+        return partialAxResponse === undefined
+          ? {}
+          : (partialAxResponse as Record<string, unknown>);
       }
 
       if (method === 'DOMSnapshot.captureSnapshot') {
@@ -562,6 +580,148 @@ describe('captureBrowserAriaSnapshot', () => {
     expect(commands.some(command => command.method === 'Accessibility.getFullAXTree')).toBe(true);
   });
 
+  it('fetches only the targeted accessibility subtree when the partial tree is complete', async () => {
+    const { commands, session } = createFakeSession({
+      axNodes: SAMPLE_TREE,
+      partialAxResponse: {
+        nodes: [
+          axNode({
+            backendDOMNodeId: 11,
+            childIds: ['2'],
+            name: 'Welcome',
+            nodeId: '1',
+            role: 'heading',
+          }),
+          axNode({ name: 'Hello', nodeId: '2', role: 'StaticText' }),
+        ],
+      },
+      refs: { e11: 11 },
+    });
+
+    const capture = await captureBrowserAriaSnapshot(session, { target: 'e11' });
+
+    expect(capture.text).toBe('- heading "Welcome"\n  - text: Hello');
+    expect(commands).toStrictEqual([
+      {
+        method: 'Accessibility.getPartialAXTree',
+        params: { backendNodeId: 11, fetchRelatives: true },
+      },
+    ]);
+  });
+
+  it('falls back to the full accessibility tree when the partial subtree has unresolved children', async () => {
+    const { commands, session } = createFakeSession({
+      axNodes: [
+        axNode({
+          backendDOMNodeId: 11,
+          childIds: ['2'],
+          name: 'Welcome',
+          nodeId: '1',
+          role: 'heading',
+        }),
+        axNode({ name: 'Hello', nodeId: '2', role: 'StaticText' }),
+      ],
+      partialAxResponse: {
+        nodes: [
+          axNode({
+            backendDOMNodeId: 11,
+            childIds: ['2', '3'],
+            name: 'Welcome',
+            nodeId: '1',
+            role: 'heading',
+          }),
+          axNode({ name: 'Hello', nodeId: '2', role: 'StaticText' }),
+        ],
+      },
+      refs: { e11: 11 },
+    });
+
+    const capture = await captureBrowserAriaSnapshot(session, { target: 'e11' });
+
+    expect(capture.text).toBe('- heading "Welcome"\n  - text: Hello');
+    expect(commands.map(command => command.method)).toStrictEqual([
+      'Accessibility.getPartialAXTree',
+      'Accessibility.getFullAXTree',
+    ]);
+  });
+
+  it('falls back to the full accessibility tree when max lines are reached before an unresolved child', async () => {
+    const { commands, session } = createFakeSession({
+      axNodes: [
+        axNode({
+          backendDOMNodeId: 11,
+          childIds: ['2'],
+          name: 'Welcome',
+          nodeId: '1',
+          role: 'heading',
+        }),
+        axNode({ name: 'Hello', nodeId: '2', role: 'StaticText' }),
+      ],
+      partialAxResponse: {
+        nodes: [
+          axNode({
+            backendDOMNodeId: 11,
+            childIds: ['2'],
+            name: 'Welcome',
+            nodeId: '1',
+            role: 'heading',
+          }),
+        ],
+      },
+      refs: { e11: 11 },
+    });
+
+    const capture = await captureBrowserAriaSnapshot(session, { maxLines: 1, target: 'e11' });
+
+    expect(capture.truncated).toBe(true);
+    expect(capture.text).toBe('- heading "Welcome"\n... (snapshot truncated at 1 lines)');
+    expect(commands.map(command => command.method)).toStrictEqual([
+      'Accessibility.getPartialAXTree',
+      'Accessibility.getFullAXTree',
+    ]);
+  });
+
+  it('falls back to the full accessibility tree when the partial tree is unusable', async () => {
+    const fullNodes = [
+      axNode({
+        backendDOMNodeId: 11,
+        childIds: ['2'],
+        name: 'Welcome',
+        nodeId: '1',
+        role: 'heading',
+      }),
+      axNode({ name: 'Hello', nodeId: '2', role: 'StaticText' }),
+    ];
+    const scenarios = [
+      {
+        partialAxResponse: {
+          nodes: [axNode({ backendDOMNodeId: 22, name: 'Other', nodeId: '1', role: 'heading' })],
+        },
+      },
+      { partialAxResponse: { nodes: 'not-nodes' } },
+      { partialAxResponse: {} },
+      { partialAxError: true },
+    ];
+
+    await Promise.all(
+      scenarios.map(async scenario => {
+        const { commands, session } = createFakeSession({
+          axNodes: fullNodes,
+          refs: { e11: 11 },
+          ...scenario,
+        });
+
+        const capture = await captureBrowserAriaSnapshot(session, { target: 'e11' });
+
+        expect(capture.text).toBe('- heading "Welcome"\n  - text: Hello');
+        expect(commands.map(command => command.method)).toStrictEqual([
+          'Accessibility.getPartialAXTree',
+          'Accessibility.getFullAXTree',
+        ]);
+      })
+    );
+  });
+
   it('errors instead of returning the whole page for a target missing from the accessibility tree', async () => {
     // The ref resolves through the DOM, but the accessibility tree omits the element (hidden); the snapshot must not widen to the page.
     const { session } = createFakeSession({ axNodes: SAMPLE_TREE, refs: { e99: 99 } });
@@ -569,6 +729,93 @@ describe('captureBrowserAriaSnapshot', () => {
     await expect(captureBrowserAriaSnapshot(session, { target: 'e99' })).rejects.toThrow(
       'The accessibility tree has no node for target'
     );
+  });
+
+  it('resolves and formats only layout entries for requested targets', async () => {
+    let unrelatedReads = 0;
+    const unrelatedRectangle = {
+      get height() {
+        unrelatedReads += 1;
+        return 10;
+      },
+      get width() {
+        unrelatedReads += 1;
+        return 10;
+      },
+      get x() {
+        unrelatedReads += 1;
+        return 0;
+      },
+      get y() {
+        unrelatedReads += 1;
+        return 0;
+      },
+    };
+    const { commands, session } = createFakeSession({
+      axNodes: [
+        axNode({ childIds: ['2', '3'], nodeId: '1', role: 'generic' }),
+        axNode({ backendDOMNodeId: 11, name: 'First', nodeId: '2', role: 'button' }),
+        axNode({ backendDOMNodeId: 12, name: 'Second', nodeId: '3', role: 'button' }),
+      ],
+      domSnapshot: {
+        documents: [
+          {
+            layout: {
+              bounds: [
+                unrelatedRectangle,
+                [30, 50, 100, 20],
+                { height: 15, width: 25, x: 60, y: 90 },
+                unrelatedRectangle,
+              ],
+              nodeIndex: [0, 1, 2, 3],
+            },
+            nodes: { backendNodeId: [10, 11, 12, 13] },
+          },
+        ],
+        strings: [],
+      },
+    });
+
+    const capture = await captureBrowserAriaSnapshot(session, { boxes: true });
+
+    expect(unrelatedReads).toBe(0);
+    expect(capture.text).toBe(
+      [
+        '- button "First" [ref=e11] [box=30,50,100,20]',
+        '- button "Second" [ref=e12] [box=60,90,25,15]',
+      ].join('\n')
+    );
+    expect(commands.filter(command => command.method === 'DOM.getBoxModel')).toStrictEqual([]);
+  });
+
+  it('skips out-of-range layout node indexes instead of discarding valid snapshot boxes', async () => {
+    const { commands, session } = createFakeSession({
+      axNodes: [
+        axNode({ childIds: ['2'], nodeId: '1', role: 'generic' }),
+        axNode({ backendDOMNodeId: 12, name: 'Submit', nodeId: '2', role: 'button' }),
+      ],
+      domSnapshot: {
+        documents: [
+          {
+            layout: {
+              bounds: [
+                [0, 0, 10, 10],
+                [0, 0, 10, 10],
+                [30, 50, 100, 20],
+              ],
+              nodeIndex: [-1, 5, 1],
+            },
+            nodes: { backendNodeId: [10, 12] },
+          },
+        ],
+        strings: [],
+      },
+    });
+
+    const capture = await captureBrowserAriaSnapshot(session, { boxes: true });
+
+    expect(capture.text).toBe('- button "Submit" [ref=e12] [box=30,50,100,20]');
+    expect(commands.filter(command => command.method === 'DOM.getBoxModel')).toStrictEqual([]);
   });
 
   it('falls back to the injected DOM walker when accessibility is unavailable', async () => {
@@ -614,6 +861,73 @@ describe('captureBrowserAriaSnapshot', () => {
     const capture = await captureBrowserAriaSnapshot(session, {});
 
     expect(capture.text).toBe('(no accessibility nodes)');
+  });
+
+  it('collapses descendant text across element boundaries like textContent', async () => {
+    const longName = `${'a'.repeat(290)} <span>${'b'.repeat(20)}</span>`;
+    document.body.innerHTML = [
+      '<p><span>Hello</span><span>world</span></p>',
+      '<p><span>Hello </span><span> world</span></p>',
+      '<p>a<span> </span>b</p>',
+      '<p>Hi<span style="display:none">secret</span></p>',
+      '<p>   </p>',
+      '<p>a<!--comment-->b</p>',
+      `<p>${longName}</p>`,
+    ].join('');
+    const { session } = createFakeSession({ axUnsupported: true });
+
+    const capture = await captureBrowserAriaSnapshot(session, {});
+
+    expect(capture.text).toBe(
+      [
+        '- paragraph "Helloworld"',
+        '  - text: Hello',
+        '  - text: world',
+        '- paragraph "Hello world"',
+        '  - text: Hello',
+        '  - text: world',
+        '- paragraph "a b"',
+        '- paragraph "Hisecret"',
+        '- paragraph "ab"',
+        `- paragraph "${'a'.repeat(290)} ${'b'.repeat(9)}"`,
+        '  - text: bbbbbbbbbbbbbbbbbbbb',
+      ].join('\n')
+    );
+  });
+
+  it('does not rescan descendant textContent for non-emitting wrappers', async () => {
+    const nested = `${'<div>'.repeat(40)}<button>Go</button>${'</div>'.repeat(40)}`;
+    document.body.innerHTML = `<main>${nested}</main>`;
+    const textContent = vi.spyOn(Node.prototype, 'textContent', 'get');
+    const { session } = createFakeSession({ axUnsupported: true });
+
+    try {
+      const capture = await captureBrowserAriaSnapshot(session, {});
+
+      expect(capture.text).toBe('- button "Go" [ref=e1]');
+      expect(textContent).not.toHaveBeenCalled();
+    } finally {
+      textContent.mockRestore();
+    }
+  });
+
+  it('scans each text node once while accumulating descendant names', async () => {
+    const groups = `${'<div role="group">'.repeat(20)}<span role="paragraph">a<span> </span>b</span>${'</div>'.repeat(20)}`;
+    document.body.innerHTML = `<main>${groups}</main>`;
+    const nodeValue = vi.spyOn(Node.prototype, 'nodeValue', 'get');
+    const { session } = createFakeSession({ axUnsupported: true });
+
+    try {
+      const capture = await captureBrowserAriaSnapshot(session, {});
+      const textReads = nodeValue.mock.contexts.filter(
+        node => (node as Node).nodeType === Node.TEXT_NODE
+      ).length;
+
+      expect(textReads).toBe(3);
+      expect(capture.text).toContain('- paragraph "a b"');
+    } finally {
+      nodeValue.mockRestore();
+    }
   });
 
   it('measures boxes only for lines that use them', async () => {

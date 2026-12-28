@@ -4,7 +4,7 @@ import type { StoredMessage } from '@kilocode/cloud-agent-sdk';
 import {
   getStreamingTextPartId,
   shouldShowWorkingIndicator,
-  toAgentConversationItems,
+  toAgentConversationItemList,
 } from './agents-conversation-adapter';
 import { ConversationList } from './conversation-list';
 
@@ -20,13 +20,23 @@ const WorkingIndicatorRow = (): JSX.Element => (
 const AgentsMessageListImpl = ({
   messages,
   isStreaming = false,
+  tailMessages,
 }: {
   messages: StoredMessage[];
   isStreaming?: boolean;
+  tailMessages?: StoredMessage[] | undefined;
 }): JSX.Element => {
-  const items = useMemo(() => toAgentConversationItems(messages), [messages]);
-  const streamingMessageId = useMemo(() => getStreamingTextPartId(messages), [messages]);
-  const showWorking = shouldShowWorkingIndicator(isStreaming, messages);
+  const items = useMemo(
+    () => toAgentConversationItemList(messages, tailMessages),
+    [messages, tailMessages]
+  );
+  const activeMessages =
+    tailMessages !== undefined && tailMessages.length > 0 ? tailMessages : messages;
+  const streamingMessageId = useMemo(
+    () => getStreamingTextPartId(activeMessages),
+    [activeMessages]
+  );
+  const showWorking = shouldShowWorkingIndicator(isStreaming, activeMessages);
 
   if (items.length === 0 && !showWorking) {
     return (

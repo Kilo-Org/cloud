@@ -48,23 +48,49 @@ describe('Sentry request contracts', () => {
     }
   });
 
+  it.each([0x1c, 0x1d, 0x1e, 0x1f, 0x85, 0xa0, 0x2028])(
+    'refuses the separator U+%s that can hide a second key',
+    codePoint => {
+      const separator = String.fromCodePoint(codePoint);
+      expect(isAllowedSentryQuery(`level:error${separator}user.email:a`)).toBe(false);
+      expect(isAllowedSentryQuery(`level:"error${separator}"`)).toBe(false);
+    }
+  );
+
   it('preserves quoted-term opening, closing adjacency, and unclosed-quote rules', () => {
     for (const query of [
-      '"hello world"',
+      '',
       'level:"error level"',
+      'release:"1.0:beta"',
+      'firstseen:2026-01-01T00:00:00Z',
       '(level:"error")',
       'level:"error" is:unhandled',
       'level:[error,warning]',
       '(level:[error])',
+      'is:unresolved AND level:error',
+      'is:unresolved OR level:error',
+      '!is:resolved +release:"1.0" -has:browser',
     ]) {
       expect(isAllowedSentryQuery(query)).toBe(true);
     }
     for (const query of [
+      '"hello world"',
+      'second term',
+      'second',
+      'release:"ok" AND',
+      'OR release:"ok"',
+      'release:"ok" AND OR level:error',
+      'level:',
       'level:"error',
       '"hello world',
       'level:"error"extra',
       '"hello"extra',
       'level:er"ror"',
+      'level:foo:"user.email:alice"',
+      'level:foo:"bar"',
+      'level::"error"',
+      'level:a:b:"error"',
+      'has:is:"level"',
       'level:"er\\ror"',
       'level:[error]user.email:foo',
       'level:[error,user.email:foo]',

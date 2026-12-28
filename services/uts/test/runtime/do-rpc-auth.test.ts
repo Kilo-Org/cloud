@@ -13,11 +13,13 @@ import {
   signerRpcIdentity,
   verifyDoRpcAuth,
   type DoRpcAuthConfig,
+  type DoRpcAuthResult,
   type DoRpcTarget,
 } from '../../src/dos/rpc-auth';
 import { SIGNING_CONTINUATION_MS } from '../../src/dos/signing-continuations';
 import { getFeedStub, getManagerAuthStub, getSignerStub } from '../../src/dos/stubs';
 import { resetManagerKeySet, signManagerLoginJwt } from '../../src/manager/key-set';
+import type { SecretsEnv } from '../../src/secrets';
 import { grantEntry } from './oauth-support';
 import { claims, DO_RPC_FIXTURE_KEY, resetSigner } from './support';
 import { config, env } from './test-env';
@@ -36,7 +38,7 @@ const SIGNER = 7;
 const OTHER_SIGNER = 6;
 
 /** The token for `target` under `key`, built independently of src/dos/rpc-auth.ts. */
-function token(
+function tokenV1(
   key: string,
   target: DoRpcTarget,
   bucketOffset = 0,
@@ -46,6 +48,18 @@ function token(
   return createHmac('sha256', key)
     .update(`v1\n${target.class}\n${target.method}\n${target.object}\n${bucket}`)
     .digest('base64url');
+}
+
+function token(
+  key: string,
+  target: DoRpcTarget,
+  bucketOffset = 0,
+  nowMs: number = Date.now()
+): string {
+  const bucket = Math.floor(nowMs / 30_000) + bucketOffset;
+  return `v2.${createHmac('sha384', key)
+    .update(`v2\n${target.class}\n${target.method}\n${target.object}\n${bucket}`)
+    .digest('base64url')}`;
 }
 
 const signerTarget = (method: string, signer: number = SIGNER): DoRpcTarget => ({
@@ -86,10 +100,42 @@ beforeAll(async () => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
 describe('do rpc auth: signer', () => {
+  it('accepts v2 HMAC-SHA-384 tokens and refuses legacy v1 tokens', async () => {
+    const nowMs = 7 * 30_000;
+    const target = signerTarget('sign');
+    const direct = { ...env, UTS_DO_RPC_HMAC_KEY: PRIMARY };
+    const minted = await mintDoRpcAuth(direct, config, undefined, target, { nowMs });
+    if (minted.status !== 'token') throw new Error('Missing RPC token');
+    const v1 = tokenV1(PRIMARY, target, 0, nowMs);
+    const v2 = minted.token;
+    const tag = createHmac('sha384', PRIMARY)
+      .update(`v2\n${target.class}\n${target.method}\n${target.object}\n7`)
+      .digest('base64url');
+    expect(v2).toBe(`v2.${tag}`);
+    const verify = async (proof: string, key = PRIMARY, scope = target) => {
+      const keys = { ...direct, UTS_DO_RPC_HMAC_KEY: key };
+      return (await verifyDoRpcAuth(keys, config, undefined, scope, proof, nowMs)).mode;
+    };
+    expect(await verify(v2)).toBe('verified');
+    expect(await verify(v2, WRONG)).toBe('refused');
+    expect(await verify(v2, PRIMARY, signerTarget('other'))).toBe('refused');
+    for (const proof of [
+      v1,
+      v1.slice(1),
+      `v2.${v1}`,
+      v2.slice(3),
+      v2.slice(0, -1),
+      `v1.${v2.slice(3)}`,
+    ]) {
+      expect(await verify(proof)).toBe('refused');
+    }
+  });
+
   it('accepts a valid token, and mintDoRpcAuth builds the documented token', async () => {
     const target = signerTarget('signMany');
     const now = Date.now();
@@ -285,6 +331,75 @@ describe('do rpc auth: direct verify and mint against a fake STS bundle', () => 
     method: 'sign',
     object: signerRpcIdentity(authConfig, SIGNER),
   };
+  const ROTATED = 'do-rpc-hmac-rotated-fixture-key-0003';
+
+  const PENDING_DEADLINE_NOW = 7 * 30_000;
+
+  function pendingBundle() {
+    const started = Promise.withResolvers<void>();
+    const getBundle = vi.fn<BundleBinding['getBundle']>(() => {
+      started.resolve();
+      return new Promise<BundleResult>(() => undefined);
+    });
+    return {
+      binding: { getBundle } satisfies BundleBinding,
+      getBundle,
+      started: started.promise,
+    };
+  }
+
+  /**
+   * One STS binding per key read: the first binding's `getBundle` call advances the env to the
+   * next binding, so a later key read gets a fresh client rather than the first client's cache.
+   */
+  function sequenceBundleEnv(bindings: readonly BundleBinding[]): SecretsEnv {
+    let index = 0;
+    const wrapped = bindings.map((binding, i): BundleBinding => ({
+      getBundle: async (...args) => {
+        index = Math.min(i + 1, bindings.length - 1);
+        return await binding.getBundle(...args);
+      },
+    }));
+    const target = { ...brokerEnv } as SecretsEnv;
+    Object.defineProperty(target, 'STS', {
+      enumerable: true,
+      get: () => wrapped[index]!,
+    });
+    return target;
+  }
+
+  async function advanceWithin<T>(pending: Promise<T>, ms: number): Promise<T | 'pending'> {
+    let outcome: T | 'pending' = 'pending';
+    void pending.then(result => {
+      outcome = result;
+    });
+    await vi.advanceTimersByTimeAsync(ms);
+    for (let i = 0; i < 20 && outcome === 'pending'; i += 1) await Promise.resolve();
+    return outcome;
+  }
+
+  /**
+   * A direct-key env whose key pair changes between reads. Each readRpcKeys call reads the primary
+   * then the previous property, so the previous getter advances the snapshot and counts one read.
+   */
+  function rotatingDirectEnv(readings: readonly { primary?: string; previous?: string }[]) {
+    let readCount = 0;
+    const current = () => readings[Math.min(readCount, readings.length - 1)]!;
+    const rotating = { ...brokerEnv } as SecretsEnv;
+    Object.defineProperty(rotating, 'UTS_DO_RPC_HMAC_KEY', {
+      enumerable: true,
+      get: () => current().primary,
+    });
+    Object.defineProperty(rotating, 'UTS_DO_RPC_HMAC_KEY_PREVIOUS', {
+      enumerable: true,
+      get: () => {
+        const previous = current().previous;
+        readCount++;
+        return previous;
+      },
+    });
+    return { env: rotating, reads: () => readCount };
+  }
 
   it('verifies a valid token and refuses a forged one when the bundle holds the key', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
@@ -429,6 +544,73 @@ describe('do rpc auth: direct verify and mint against a fake STS bundle', () => 
     expect(binding.getBundle).not.toHaveBeenCalled();
   });
 
+  it('re-reads rotated keys and verifies v2 tokens on the fresh attempt while refusing v1', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const now = midBucketNow();
+    const v2 = rotatingDirectEnv([{ primary: PRIMARY }, { primary: ROTATED, previous: PRIMARY }]);
+    await expect(
+      verifyDoRpcAuth(
+        v2.env,
+        authConfig,
+        undefined,
+        prodTarget,
+        token(ROTATED, prodTarget, 0, now),
+        now
+      )
+    ).resolves.toEqual({ mode: 'verified' });
+    expect(v2.reads()).toBe(2);
+
+    const v1 = rotatingDirectEnv([{ primary: PRIMARY }, { primary: ROTATED, previous: PRIMARY }]);
+    await expect(
+      verifyDoRpcAuth(
+        v1.env,
+        authConfig,
+        undefined,
+        prodTarget,
+        tokenV1(ROTATED, prodTarget, 0, now),
+        now
+      )
+    ).resolves.toEqual({ mode: 'refused' });
+    expect(v1.reads()).toBe(1);
+  });
+
+  it('refuses a v2 token when the fresh re-read returns the same key set', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const now = midBucketNow();
+    const rotating = rotatingDirectEnv([{ primary: PRIMARY }, { primary: PRIMARY }]);
+    await expect(
+      verifyDoRpcAuth(
+        rotating.env,
+        authConfig,
+        undefined,
+        prodTarget,
+        token(ROTATED, prodTarget, 0, now),
+        now
+      )
+    ).resolves.toEqual({ mode: 'refused' });
+    expect(rotating.reads()).toBe(2);
+  });
+
+  it('refuses a v2 token signed with an unrelated key after a key rotation', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const now = midBucketNow();
+    const rotating = rotatingDirectEnv([
+      { primary: PRIMARY },
+      { primary: ROTATED, previous: PRIMARY },
+    ]);
+    await expect(
+      verifyDoRpcAuth(
+        rotating.env,
+        authConfig,
+        undefined,
+        prodTarget,
+        token(WRONG, prodTarget, 0, now),
+        now
+      )
+    ).resolves.toEqual({ mode: 'refused' });
+    expect(rotating.reads()).toBe(2);
+  });
+
   it('fails closed on a malformed direct Worker secret even when the bundle holds a valid key', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -462,6 +644,132 @@ describe('do rpc auth: direct verify and mint against a fake STS bundle', () => 
       })
     ).resolves.toEqual({ status: 'token', token: token(PRIMARY, prodTarget, 0, now) });
     expect(binding.getBundle).toHaveBeenCalled();
+  });
+
+  it('bounds the initial key read to a finite caller deadline and fails closed at expiry', async () => {
+    vi.useFakeTimers({ now: PENDING_DEADLINE_NOW });
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const pending = pendingBundle();
+    const fakeEnv = { ...brokerEnv, STS: pending.binding };
+    const answer: Promise<DoRpcAuthResult> = verifyDoRpcAuth(
+      fakeEnv,
+      authConfig,
+      undefined,
+      prodTarget,
+      token(PRIMARY, prodTarget, 0, PENDING_DEADLINE_NOW),
+      PENDING_DEADLINE_NOW,
+      PENDING_DEADLINE_NOW + 200
+    );
+    await pending.started;
+    expect(await advanceWithin(answer, 199)).toBe('pending');
+    expect(await advanceWithin(answer, 1)).toEqual({ mode: 'unavailable' });
+    expect(pending.getBundle).toHaveBeenCalledOnce();
+  });
+
+  it('bounds the empty-candidate re-read to a finite caller deadline', async () => {
+    vi.useFakeTimers({ now: PENDING_DEADLINE_NOW });
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const empty = vi.fn<BundleBinding['getBundle']>(async () => okBundle({}));
+    const pending = pendingBundle();
+    const fakeEnv = sequenceBundleEnv([{ getBundle: empty }, pending.binding]);
+    const answer = verifyDoRpcAuth(
+      fakeEnv,
+      authConfig,
+      undefined,
+      prodTarget,
+      token(PRIMARY, prodTarget, 0, PENDING_DEADLINE_NOW),
+      PENDING_DEADLINE_NOW,
+      PENDING_DEADLINE_NOW + 200
+    );
+    await pending.started;
+    expect(await advanceWithin(answer, 199)).toBe('pending');
+    expect(await advanceWithin(answer, 1)).toEqual({ mode: 'unavailable' });
+    expect(empty).toHaveBeenCalledOnce();
+    expect(pending.getBundle).toHaveBeenCalledOnce();
+  });
+
+  it('bounds the key-rotation re-read to a finite caller deadline', async () => {
+    vi.useFakeTimers({ now: PENDING_DEADLINE_NOW });
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const current = vi.fn<BundleBinding['getBundle']>(async () =>
+      okBundle({ UTS_DO_RPC_HMAC_KEY: PRIMARY })
+    );
+    const pending = pendingBundle();
+    const fakeEnv = sequenceBundleEnv([{ getBundle: current }, pending.binding]);
+    const answer = verifyDoRpcAuth(
+      fakeEnv,
+      authConfig,
+      undefined,
+      prodTarget,
+      token(ROTATED, prodTarget, 0, PENDING_DEADLINE_NOW),
+      PENDING_DEADLINE_NOW,
+      PENDING_DEADLINE_NOW + 200
+    );
+    await pending.started;
+    expect(await advanceWithin(answer, 199)).toBe('pending');
+    expect(await advanceWithin(answer, 1)).toEqual({ mode: 'unavailable' });
+    expect(current).toHaveBeenCalledOnce();
+    expect(pending.getBundle).toHaveBeenCalledOnce();
+  });
+
+  it('fails closed without reading keys once the caller deadline has passed', async () => {
+    vi.useFakeTimers({ now: PENDING_DEADLINE_NOW });
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const binding = vi.fn<BundleBinding['getBundle']>(async () =>
+      okBundle({ UTS_DO_RPC_HMAC_KEY: PRIMARY })
+    );
+    const fakeEnv = { ...brokerEnv, STS: { getBundle: binding } satisfies BundleBinding };
+    await expect(
+      verifyDoRpcAuth(
+        fakeEnv,
+        authConfig,
+        undefined,
+        prodTarget,
+        token(PRIMARY, prodTarget, 0, PENDING_DEADLINE_NOW),
+        PENDING_DEADLINE_NOW,
+        PENDING_DEADLINE_NOW
+      )
+    ).resolves.toEqual({ mode: 'unavailable' });
+    expect(binding).not.toHaveBeenCalled();
+  });
+
+  it('keeps refusing missing and malformed tokens and leaves non-finite deadlines unbounded', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const binding = vi.fn<BundleBinding['getBundle']>(async () =>
+      okBundle({ UTS_DO_RPC_HMAC_KEY: PRIMARY })
+    );
+    const fakeEnv = { ...brokerEnv, STS: { getBundle: binding } satisfies BundleBinding };
+    const now = midBucketNow();
+    await expect(
+      verifyDoRpcAuth(fakeEnv, authConfig, undefined, prodTarget, undefined, now, now - 1)
+    ).resolves.toEqual({ mode: 'refused' });
+    await expect(
+      verifyDoRpcAuth(
+        fakeEnv,
+        authConfig,
+        undefined,
+        prodTarget,
+        'not-a-token',
+        now,
+        Date.now() + 5000
+      )
+    ).resolves.toEqual({ mode: 'refused' });
+    await expect(
+      verifyDoRpcAuth(
+        fakeEnv,
+        authConfig,
+        undefined,
+        prodTarget,
+        token(PRIMARY, prodTarget, 0, now),
+        now,
+        Number.NaN
+      )
+    ).resolves.toEqual({ mode: 'verified' });
   });
 
   it('honours a shorter bundle budget for a caller with a bounded window', async () => {

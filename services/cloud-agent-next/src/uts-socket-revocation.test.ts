@@ -6,6 +6,7 @@ import {
   readUtsSocketLiveness,
   revalidateUtsSocket,
   setUtsSocketHeaders,
+  utsSocketHeaderState,
   utsSocketLiveness,
   utsSocketRecordFromHeaders,
   UTS_SOCKET_AUTHORIZATION_DEADLINE_MS,
@@ -39,8 +40,16 @@ describe('UTS socket headers', () => {
     setUtsSocketHeaders(headers, record);
     headers.set('x-kilo-uts-sid', 'not-a-uuid');
     expect(utsSocketRecordFromHeaders(headers)).toBeNull();
+    expect(utsSocketHeaderState(headers)).toEqual({ kind: 'invalid' });
     setUtsSocketHeaders(headers, record);
     headers.set('x-kilo-uts-issued-at', 'never');
+    expect(utsSocketRecordFromHeaders(headers)).toBeNull();
+    expect(utsSocketHeaderState(headers)).toEqual({ kind: 'invalid' });
+  });
+
+  it('rejects a partial UTS header set instead of treating it as legacy', () => {
+    const headers = new Headers({ 'x-kilo-uts-sub': record.sub });
+    expect(utsSocketHeaderState(headers)).toEqual({ kind: 'invalid' });
     expect(utsSocketRecordFromHeaders(headers)).toBeNull();
   });
 
@@ -177,15 +186,15 @@ describe('readUtsSocketLiveness cache', () => {
     expect(deserializeAttachment).toHaveBeenCalledTimes(1);
   });
 
-  it('caches negative results for non-UTS and invalid attachments', () => {
+  it('caches non-UTS as legacy and invalid UTS attachments as fail-closed state', () => {
     const nonUts = makeSocket({ other: true });
     expect(readUtsSocketLiveness(nonUts.socket)).toBeUndefined();
     expect(readUtsSocketLiveness(nonUts.socket)).toBeUndefined();
     expect(nonUts.deserializeAttachment).toHaveBeenCalledTimes(1);
 
     const invalid = makeSocket({ utsSid: 'not-a-uuid' });
-    expect(readUtsSocketLiveness(invalid.socket)).toBeUndefined();
-    expect(readUtsSocketLiveness(invalid.socket)).toBeUndefined();
+    expect(readUtsSocketLiveness(invalid.socket)).toEqual({ utsSid: 'not-a-uuid' });
+    expect(readUtsSocketLiveness(invalid.socket)).toEqual({ utsSid: 'not-a-uuid' });
     expect(invalid.deserializeAttachment).toHaveBeenCalledTimes(1);
   });
 

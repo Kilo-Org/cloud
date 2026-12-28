@@ -80,11 +80,6 @@ on:
         required: false
         default: ''
         type: string
-      deploy_o11y:
-        description: 'Deploy o11y through its own workflow and STS policy'
-        required: false
-        default: ''
-        type: string
       source_sha:
         description: 'Exact tested commit to deploy (defaults to the caller SHA)'
         required: false
@@ -123,8 +118,6 @@ on:
         value: ${{ jobs.detect-changes.outputs.deploy-cloud-agent-next }}
       deploy-sts-first:
         value: ${{ jobs.detect-changes.outputs.deploy-sts-first }}
-      deploy-o11y:
-        value: ${{ jobs.detect-changes.outputs.deploy-o11y }}
 
 permissions:
   contents: read
@@ -142,7 +135,6 @@ jobs:
       github.repository == 'Kilo-Org/cloud' &&
       github.ref == 'refs/heads/main' &&
       github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main' &&
-      inputs.pinned_worker != 'o11y' &&
       inputs.pinned_worker != 'sts' &&
       inputs.pinned_worker != 'uts' &&
       inputs.pinned_worker != 'uts-feed' &&
@@ -295,7 +287,6 @@ jobs:
       deploy-internal-read-proxy: ${{ steps.set-matrix.outputs.deploy-internal-read-proxy }}
       deploy-cloud-agent-next: ${{ steps.set-matrix.outputs.deploy-cloud-agent-next }}
       deploy-sts-first: ${{ steps.set-matrix.outputs.deploy-sts-first }}
-      deploy-o11y: ${{ steps.set-matrix.outputs.deploy-o11y }}
     steps:
       # Full history so the diff from the last complete deployment resolves, and
       # no blobs up front: the diffs are tree-only, while the base commit's
@@ -391,9 +382,9 @@ jobs:
             if ! git diff --quiet "$BASE_SHA" HEAD -- "$dir/"; then
               CHANGED+=("$dir")
             elif [ "$dir" = services/pages-output ] \
-              && ! git diff --quiet "$BASE_SHA" HEAD -- services/pages/source.json; then
-              # The output shell builds from the Pages pin, so a pin move
-              # deploys it beside services/pages, under either rule below.
+              && ! git diff --quiet "$BASE_SHA" HEAD -- services/pages-prod/source.json; then
+              # The output shell builds from the production Pages pin, so a prod pin move
+              # deploys it beside services/pages-prod, under either rule below.
               CHANGED+=("$dir")
             elif [ "$NARROW" = true ] && grep -Fxq "$dir" <<< "$WORKSPACE_DIRS"; then
               if grep -Fxq "$dir" <<< "$AFFECTED_DIRS"; then
@@ -466,25 +457,14 @@ jobs:
           fi
           echo "deploy-sts-first=$DEPLOY_STS_FIRST" >> "$GITHUB_OUTPUT"
 
-          # o11y deploys through its own reusable workflow and STS policy (ci-deploy-o11y), the one
-          # token with account-wide Workers Scripts Write for its Pipelines bindings; uts,
-          # uts-feed, audit-relay, internal-read-proxy and cloud-agent-next deploy through their own workflows and
-          # script-tag-scoped policies. Decide
-          # from the unfiltered set, then keep them out of the parallel matrix below.
-          DEPLOY_O11Y=false
-          if [[ " ${CHANGED[*]} " == *" services/o11y "* ]]; then
-            DEPLOY_O11Y=true
-          fi
-          echo "deploy-o11y=$DEPLOY_O11Y" >> "$GITHUB_OUTPUT"
-
           # Each ordered or dedicated deployment path owns all of its workers: each prerequisite
           # runs as its own job and the dependent Worker needs those jobs, so none may also sit in
           # the parallel matrix. cloud-agent-next waits for every selected prerequisite in one job.
-          # sts, uts, uts-feed, audit-relay, internal-read-proxy, cloud-agent-next and o11y deploy from their own workflows.
+          # sts, uts, uts-feed, audit-relay, internal-read-proxy and cloud-agent-next deploy from their own workflows.
           FILTERED=()
           for dir in "${CHANGED[@]}"; do
             case "$dir" in
-              services/sts | services/uts | services/uts-feed | services/audit-relay | services/internal-read-proxy | services/cloud-agent-next | services/o11y) continue ;;
+              services/sts | services/uts | services/uts-feed | services/audit-relay | services/internal-read-proxy | services/cloud-agent-next) continue ;;
             esac
             if [ "$DEPLOY_CLOUD_AGENT_AFTER_SESSION_INGEST" = true ] \
               && { [ "$dir" = services/session-ingest ] || [ "$dir" = services/cloud-agent-next ]; }; then
@@ -521,11 +501,12 @@ jobs:
   # Only the upload job can read the Sentry bundle; it does not install or run build packages.
   # A failed sibling Worker does not invalidate the Cloud Agent leg's own handoff.
   upload-cloud-agent-sentry:
-    needs: [deploy-cloud-agent-next-sts, deploy-cloud-agent-after-dependencies-sts]
+    needs: [admit-manual, deploy-cloud-agent-next-sts, deploy-cloud-agent-after-dependencies-sts]
     if: >-
       !cancelled() &&
       github.repository == 'Kilo-Org/cloud' &&
       github.ref == 'refs/heads/main' &&
+      (inputs.worker == '' || needs.admit-manual.result == 'success') &&
       (
         inputs.worker == 'services/cloud-agent-next' ||
         contains(inputs.worker_matrix, '"services/cloud-agent-next"') ||
@@ -540,29 +521,180 @@ jobs:
     uses: ./.github/workflows/cloud-agent-sentry-sourcemaps.yml
     with:
       target_environment: ${{ inputs.target_environment }}
-      source_sha: ${{ inputs.source_sha || github.sha }}
+      source_sha: ${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.source_sha || github.sha }}
+      manual: ${{ inputs.worker != '' }}
+
+  # Manual single-Worker dispatches authorize the operator and select a CI-green
+  # commit on main before any job with OIDC permissions starts.
+  admit-manual:
+    if: >-
+      inputs.worker != '' &&
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main'
+    name: Admit manual ${{ inputs.worker }} deploy
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      source_sha: ${{ steps.select.outputs.source_sha }}
+    steps:
+      - name: Authorize manual deployment operator
+        shell: bash
+        run: |
+          for actor in "$GITHUB_ACTOR" "$GITHUB_TRIGGERING_ACTOR"; do
+            case "${actor,,}" in
+              iscekic|eshurakov|intentionally-left-nil|chrarnoldus) ;;
+              *) echo '::error::Only an authorized Worker deploy operator can run or rerun a manual Worker deployment' >&2; exit 1 ;;
+            esac
+          done
+
+      - name: Verify main branch
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo '::error::Manual Worker deployments must run from main' >&2
+            exit 1
+          fi
+
+      - name: Classify deploy gate mode
+        id: deploy_gate_mode
+        shell: bash
+        env:
+          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
+        run: |
+          case "$CI_DEPLOY_GATE" in
+            ''|off|shadow) echo 'gate=legacy' >> "$GITHUB_OUTPUT" ;;
+            enforce|hold) echo 'gate=on' >> "$GITHUB_OUTPUT" ;;
+            *) echo '::error::Invalid CI_DEPLOY_GATE' >&2; exit 1 ;;
+          esac
+
+      - name: Checkout trusted deploy gate reader
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.sha }}
+          path: .deploy-gate-trusted
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Checkout code
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'legacy' }}
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          ref: ${{ inputs.source_sha || github.sha }}
+          persist-credentials: false
+
+      - name: Select CI-green commit
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_SHA: ${{ inputs.source_sha }}
+          DEPLOY_GATE_PATH: ${{ steps.deploy_gate_mode.outputs.gate }}
+          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
+        run: |
+          set -euo pipefail
+          find_latest_successful_main_push() {
+            local workflow_file="$1"
+            local ancestor_ref="$2"
+            local exact_sha="${3:-}"
+            local page=1
+            local response run_shas run_count sha
+
+            while :; do
+              if ! response=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow_file/runs?per_page=100&page=$page"); then
+                echo "::error::Failed to look up workflow runs for $workflow_file" >&2
+                return 1
+              fi
+              if ! run_shas=$(jq -r '.workflow_runs | sort_by(.created_at) | reverse | .[] | select(.head_branch == "main" and .event == "push" and .status == "completed" and .conclusion == "success") | .head_sha' <<< "$response"); then
+                echo "::error::Failed to parse workflow runs for $workflow_file" >&2
+                return 1
+              fi
+              while IFS= read -r sha; do
+                if [ -n "$sha" ] && { [ -z "$exact_sha" ] || [ "$sha" = "$exact_sha" ]; } && git merge-base --is-ancestor "$sha" "$ancestor_ref"; then
+                  printf '%s\n' "$sha"
+                  return 0
+                fi
+              done <<< "$run_shas"
+              if ! run_count=$(jq -r '.workflow_runs | length' <<< "$response"); then
+                echo "::error::Failed to count workflow runs for $workflow_file" >&2
+                return 1
+              fi
+              if [ "$run_count" -lt 100 ]; then
+                return 0
+              fi
+              page=$((page + 1))
+            done
+          }
+
+          if [ "$DEPLOY_GATE_PATH" = on ]; then
+            if [ -n "$REQUESTED_SHA" ]; then
+              target_sha="$REQUESTED_SHA"
+            else
+              cd .deploy-gate-trusted
+              target_sha=$(node scripts/ci/deploy-candidate.mjs latest)
+            fi
+            [[ "$target_sha" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          elif [ -n "$REQUESTED_SHA" ]; then
+            if [[ ! "$REQUESTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::source_sha must be a 40-hex commit SHA (got '$REQUESTED_SHA')" >&2
+              exit 1
+            fi
+            if ! target_sha=$(find_latest_successful_main_push ci.yml HEAD "$REQUESTED_SHA"); then
+              exit 1
+            fi
+          else
+            if ! target_sha=$(find_latest_successful_main_push ci.yml HEAD); then
+              exit 1
+            fi
+          fi
+
+          if [ -z "$target_sha" ]; then
+            echo '::error::No successful main CI candidate is available for manual Worker deployment' >&2
+            exit 1
+          fi
+
+          echo "source_sha=$target_sha" >> "$GITHUB_OUTPUT"
+          echo "Admitted CI-green main candidate: \`$target_sha\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Require deploy gate admission
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
+        with:
+          mode: ${{ vars.CI_DEPLOY_GATE }}
+          sha: ${{ steps.select.outputs.source_sha }}
 
   # Every deploy job below mints its own deploy token from STS over GitHub OIDC (policy
   # ci-deploy-cloud, which counts limits per run; the dedicated sts, uts, uts-feed, audit-relay,
-  # internal-read-proxy, cloud-agent-next and o11y jobs
-  # hand off to their own workflows and script-tag-scoped policies), deploys Secrets Store
-  # bindings as inherited ones, and revokes the token at the end. No job reads a stored Cloudflare deploy token.
+  # internal-read-proxy and cloud-agent-next jobs
+  # hand off to their own workflows and script-tag-scoped policies), deploys Secrets Store and
+  # Pipelines bindings as inherited ones, and revokes the token at the end. No job reads a stored Cloudflare deploy token.
   deploy-manual-sts:
+    needs: admit-manual
     # Guard: this workflow_dispatch is reachable from a fork, and it deploys
     # Cloudflare Workers with an STS deploy token. Only the canonical repo may run
     # it. (Also called as a reusable workflow from deploy-production.yml, whose
     # caller job is itself guarded.)
     if: >-
       inputs.worker != '' &&
-      inputs.worker != 'services/o11y' &&
       inputs.worker != 'services/sts' &&
       inputs.worker != 'services/uts' &&
       inputs.worker != 'services/uts-feed' &&
       inputs.worker != 'services/audit-relay' &&
       inputs.worker != 'services/internal-read-proxy' &&
       inputs.worker != 'services/cloud-agent-next' &&
-      github.repository == 'Kilo-Org/cloud'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
+      needs.admit-manual.result == 'success'
+    runs-on: ${{ inputs.worker == 'services/auto-routing-benchmark' && 'blacksmith-4vcpu-ubuntu-2404' || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: ${{ inputs.worker == 'services/auto-routing-benchmark' && 60 || 25 }}
     name: Deploy ${{ inputs.worker }}
     environment: ${{ inputs.target_environment }}
@@ -571,12 +703,22 @@ jobs:
       actions: read
       id-token: write
     steps:
+      - name: Authorize manual deployment operator
+        shell: bash
+        run: |
+          for actor in "$GITHUB_ACTOR" "$GITHUB_TRIGGERING_ACTOR"; do
+            case "${actor,,}" in
+              iscekic|eshurakov|intentionally-left-nil|chrarnoldus) ;;
+              *) echo '::error::Only an authorized Worker deploy operator can run or rerun a manual Worker deployment' >&2; exit 1 ;;
+            esac
+          done
+
       - name: Checkout code
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
           BLACKSMITH_VM_ID: ''
         with:
-          ref: ${{ inputs.source_sha || github.sha }}
+          ref: ${{ needs.admit-manual.outputs.source_sha }}
           # No job here pushes, and an install script can read .git/config.
           persist-credentials: false
 
@@ -768,7 +910,7 @@ jobs:
       inputs.worker_matrix != '[]' &&
       inputs.worker_matrix != '' &&
       github.repository == 'Kilo-Org/cloud'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ matrix.worker == 'services/auto-routing-benchmark' && 'blacksmith-4vcpu-ubuntu-2404' || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: ${{ matrix.worker == 'services/auto-routing-benchmark' && 60 || 25 }}
     environment: ${{ inputs.target_environment }}
     permissions:
@@ -1246,6 +1388,7 @@ jobs:
       source_sha: ${{ inputs.source_sha || github.sha }}
 
   deploy-sts-first-sts:
+    needs: admit-manual
     # sts deploys from its own workflow under policy `ci-deploy-sts`, so no other Worker's deploy
     # job can mint its token. Guard: this reusable workflow can be invoked from a fork, and the
     # job deploys to the target environment with an STS deploy token. Only the canonical repo may
@@ -1255,7 +1398,10 @@ jobs:
     # STS deploy job matching /(^|\/ )Deploy services\/sts$/, and any other name pages Slack as an
     # unexpected deployment.
     if: >-
+      !cancelled() &&
       github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
+      (inputs.worker == '' || needs.admit-manual.result == 'success') &&
       (inputs.deploy_sts_first == 'true' || inputs.worker == 'services/sts')
     permissions:
       contents: read
@@ -1264,36 +1410,18 @@ jobs:
     uses: ./.github/workflows/deploy-sts.yml
     with:
       target_environment: ${{ inputs.target_environment }}
-      source_sha: ${{ inputs.source_sha || github.sha }}
+      source_sha: ${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.source_sha || github.sha }}
       manual: ${{ inputs.worker == 'services/sts' }}
 
-  # o11y needs the account-wide Workers Scripts Write group for its Basin Pipelines bindings, so
-  # it deploys from its own workflow and STS policy: no other Worker's deploy job can mint it.
-  # The matrix excludes services/o11y, and a manual o11y selection skips deploy-manual-sts.
-  deploy-o11y-sts:
-    needs: deploy-sts-first-sts
-    if: >-
-      !cancelled() &&
-      (inputs.deploy_sts_first != 'true' || needs.deploy-sts-first-sts.result == 'success') &&
-      (inputs.deploy_o11y == 'true' || inputs.worker == 'services/o11y') &&
-      github.repository == 'Kilo-Org/cloud'
-    permissions:
-      contents: read
-      actions: read
-      id-token: write
-    uses: ./.github/workflows/deploy-o11y.yml
-    with:
-      target_environment: ${{ inputs.target_environment }}
-      source_sha: ${{ inputs.source_sha || github.sha }}
-      manual: ${{ inputs.worker == 'services/o11y' }}
-
   deploy-uts-sts:
-    needs: deploy-sts-first-sts
+    needs: [admit-manual, deploy-sts-first-sts]
     # Guard: this reusable workflow can be invoked from a fork, and the job deploys to the target
     # environment with an STS deploy token. Only the canonical repo may run it. The selection comes
     # from the detection call, because a deploy call does not run detection.
     if: >-
       !cancelled() &&
+      github.ref == 'refs/heads/main' &&
+      (inputs.worker == '' || needs.admit-manual.result == 'success') &&
       (inputs.deploy_sts_first != 'true' || needs.deploy-sts-first-sts.result == 'success') &&
       (inputs.deploy_uts == 'true' || inputs.worker == 'services/uts') &&
       github.repository == 'Kilo-Org/cloud'
@@ -1304,16 +1432,18 @@ jobs:
     uses: ./.github/workflows/deploy-uts.yml
     with:
       target_environment: ${{ inputs.target_environment }}
-      source_sha: ${{ inputs.source_sha || github.sha }}
+      source_sha: ${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.source_sha || github.sha }}
       manual: ${{ inputs.worker == 'services/uts' }}
 
   # uts-feed binds the uts mint Worker, so when both are selected the feed deploy waits for uts.
   deploy-uts-feed-after-uts-sts:
-    needs: [deploy-sts-first-sts, deploy-uts-sts]
+    needs: [admit-manual, deploy-sts-first-sts, deploy-uts-sts]
     # GitHub skips a dependent job when a needed job fails: uts-feed never deploys after an
     # unsuccessful uts deployment. The selections come from the detection call.
     if: >-
       !cancelled() &&
+      github.ref == 'refs/heads/main' &&
+      (inputs.worker == '' || needs.admit-manual.result == 'success') &&
       (inputs.deploy_sts_first != 'true' || needs.deploy-sts-first-sts.result == 'success') &&
       (inputs.deploy_uts != 'true' || needs.deploy-uts-sts.result == 'success') &&
       (inputs.deploy_uts_feed == 'true' || inputs.worker == 'services/uts-feed') &&
@@ -1325,16 +1455,18 @@ jobs:
     uses: ./.github/workflows/deploy-uts-feed.yml
     with:
       target_environment: ${{ inputs.target_environment }}
-      source_sha: ${{ inputs.source_sha || github.sha }}
+      source_sha: ${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.source_sha || github.sha }}
       manual: ${{ inputs.worker == 'services/uts-feed' }}
 
   deploy-audit-relay-sts:
-    needs: deploy-sts-first-sts
+    needs: [admit-manual, deploy-sts-first-sts]
     # Guard: this reusable workflow can be invoked from a fork, and the job deploys to the target
     # environment with an STS deploy token. Only the canonical repo may run it. The selection comes
     # from the detection call, because a deploy call does not run detection.
     if: >-
       !cancelled() &&
+      github.ref == 'refs/heads/main' &&
+      (inputs.worker == '' || needs.admit-manual.result == 'success') &&
       (inputs.deploy_sts_first != 'true' || needs.deploy-sts-first-sts.result == 'success') &&
       (inputs.deploy_audit_relay == 'true' || inputs.worker == 'services/audit-relay') &&
       github.repository == 'Kilo-Org/cloud'
@@ -1345,16 +1477,18 @@ jobs:
     uses: ./.github/workflows/deploy-audit-relay.yml
     with:
       target_environment: ${{ inputs.target_environment }}
-      source_sha: ${{ inputs.source_sha || github.sha }}
+      source_sha: ${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.source_sha || github.sha }}
       manual: ${{ inputs.worker == 'services/audit-relay' }}
 
   deploy-internal-read-proxy-sts:
-    needs: deploy-sts-first-sts
+    needs: [admit-manual, deploy-sts-first-sts]
     # Guard: this reusable workflow can be invoked from a fork, and the job deploys to the target
     # environment with an STS deploy token. Only the canonical repo may run it. The selection comes
     # from the detection call, because a deploy call does not run detection.
     if: >-
       !cancelled() &&
+      github.ref == 'refs/heads/main' &&
+      (inputs.worker == '' || needs.admit-manual.result == 'success') &&
       (inputs.deploy_sts_first != 'true' || needs.deploy-sts-first-sts.result == 'success') &&
       (inputs.deploy_internal_read_proxy == 'true' || inputs.worker == 'services/internal-read-proxy') &&
       github.repository == 'Kilo-Org/cloud'
@@ -1365,18 +1499,20 @@ jobs:
     uses: ./.github/workflows/deploy-internal-read-proxy.yml
     with:
       target_environment: ${{ inputs.target_environment }}
-      source_sha: ${{ inputs.source_sha || github.sha }}
+      source_sha: ${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.source_sha || github.sha }}
       manual: ${{ inputs.worker == 'services/internal-read-proxy' }}
 
   # A cloud-agent-next deploy that waits for a selected session prerequisite runs in
   # deploy-cloud-agent-after-dependencies-sts instead; this job covers every other selection.
   deploy-cloud-agent-next-sts:
-    needs: deploy-sts-first-sts
+    needs: [admit-manual, deploy-sts-first-sts]
     # Guard: this reusable workflow can be invoked from a fork, and the job deploys to the target
     # environment with an STS deploy token. Only the canonical repo may run it. The selection comes
     # from the detection call, because a deploy call does not run detection.
     if: >-
       !cancelled() &&
+      github.ref == 'refs/heads/main' &&
+      (inputs.worker == '' || needs.admit-manual.result == 'success') &&
       (inputs.deploy_sts_first != 'true' || needs.deploy-sts-first-sts.result == 'success') &&
       inputs.deploy_cloud_agent_after_session_ingest != 'true' &&
       inputs.deploy_cloud_agent_after_session_sync != 'true' &&
@@ -1389,5 +1525,5 @@ jobs:
     uses: ./.github/workflows/deploy-cloud-agent-next.yml
     with:
       target_environment: ${{ inputs.target_environment }}
-      source_sha: ${{ inputs.source_sha || github.sha }}
+      source_sha: ${{ inputs.worker != '' && needs.admit-manual.outputs.source_sha || inputs.source_sha || github.sha }}
       manual: ${{ inputs.worker == 'services/cloud-agent-next' }}

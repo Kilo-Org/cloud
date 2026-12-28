@@ -2,12 +2,15 @@ import { storage } from '#imports';
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { useEffect, useRef, useState } from 'react';
 import type { JSX } from 'react';
-import { MAX_MEMORY_NOTE_LENGTH } from '@/src/shared/agent-memories';
+import { MAX_MEMORY_NOTE_LENGTH, sanitizeMemoryPageTitle } from '@/src/shared/agent-memories';
 import type { PendingAgentMemoryDraft } from '@/src/shared/agent-memories';
-import { applyApprovalDecision, settlePendingApproval } from './pending-approval';
+import {
+  decidePendingApproval,
+  isStoreFullApprovalOutcome,
+  pendingApprovalAtom,
+} from './pending-approval';
 import {
   buildDraftSelectionPreview,
-  classifySaveError,
   deriveNoteCharacterCount,
   deriveSaveCardState,
   formatDraftSelectionHiddenNotice,
@@ -33,7 +36,6 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
   const [saveError, setSaveError] = useState<string | undefined>();
   const [note, setNote] = useState('');
   const [isSaving, setIsSaving] = useState(false);
-  const [fullOutcome, setFullOutcome] = useState(false);
   const [isSelectionExpanded, setIsSelectionExpanded] = useState(false);
   const lastDraftKeyRef = useRef<string | null>(null);
   const noteTextareaRef = useRef<HTMLTextAreaElement>(null);
@@ -51,7 +53,6 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
     if (lastDraftKeyRef.current !== draftKey) {
       setSaveError(undefined);
       setNote(pendingDraft.note ?? '');
-      setFullOutcome(false);
       setIsSelectionExpanded(false);
     }
 
@@ -59,7 +60,6 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
   }, [pendingDraft]);
 
   const view = deriveSaveCardState({
-    fullOutcome,
     isLoaded,
     loadError,
     memories,
@@ -86,16 +86,17 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
   }, [pendingDraft, showsDraftForm]);
 
   const handleCancel = (): void => {
-    settlePendingApproval(store, 'memory', { status: 'rejected' });
-    // ApplyApprovalDecision for reject clears the draft.
-    if (pendingDraft !== undefined) {
-      void applyApprovalDecision(storage, 'memory', pendingDraft, false);
-    }
     setSaveError(undefined);
     setNote('');
-    setFullOutcome(false);
     setIsSelectionExpanded(false);
-    reload();
+    const activeEntry = store.get(pendingApprovalAtom);
+    const draft = pendingDraft ?? (activeEntry?.kind === 'memory' ? activeEntry.draft : undefined);
+    void (async () => {
+      if (draft !== undefined) {
+        await decidePendingApproval(store, storage, 'memory', draft, false);
+      }
+      reload();
+    })();
   };
 
   useEscapeKey(!settingsDialogOpen && view.kind !== 'hidden', handleCancel, dismissLayer.card);
@@ -118,38 +119,31 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
         note: trimmedNote.length > 0 ? trimmedNote : undefined,
       };
 
-      const outcome = await applyApprovalDecision(storage, 'memory', finalDraft, true);
+      const outcome = await decidePendingApproval(store, storage, 'memory', finalDraft, true);
 
       if (outcome.status === 'approved') {
-        settlePendingApproval(store, 'memory', outcome);
         setSaveError(undefined);
         setNote('');
-        setFullOutcome(false);
         reload();
+        return;
+      }
+
+      if (outcome.status === 'aborted') {
+        // Abort settlement already owns draft cleanup; do not surface a save error.
         return;
       }
 
       if (outcome.status === 'failed') {
         // The draft stays in storage, but the tool caller needs the failure.
-        settlePendingApproval(store, 'memory', outcome);
-
-        // Only true store-full outcomes set the full view; generic failures stay retryable.
-        if (outcome.reason === 'Memory store is full.') {
-          setFullOutcome(true);
+        // Store-full capacity is derived from the canonical memories after reload.
+        if (isStoreFullApprovalOutcome(outcome)) {
+          setSaveError(undefined);
           reload();
           return;
         }
 
         setSaveError(SAVE_ERROR_MESSAGE);
       }
-    } catch (error) {
-      if (classifySaveError(error) === 'full') {
-        setFullOutcome(true);
-        reload();
-        return;
-      }
-
-      setSaveError(SAVE_ERROR_MESSAGE);
     } finally {
       setIsSaving(false);
     }
@@ -158,6 +152,8 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
   const noteCount = deriveNoteCharacterCount(note);
   const selectionPreview =
     pendingDraft === undefined ? undefined : buildDraftSelectionPreview(pendingDraft.text);
+  const pageTitle =
+    pendingDraft === undefined ? '' : sanitizeMemoryPageTitle(pendingDraft.pageTitle);
 
   return (
     <div
@@ -217,6 +213,12 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
 
                 {pendingDraft === undefined || selectionPreview === undefined ? null : (
                   <>
+                    {pageTitle === '' ? null : (
+                      <div className="space-y-1">
+                        <p className="type-label text-foreground-muted">Page title</p>
+                        <p className="type-body break-words text-foreground">{pageTitle}</p>
+                      </div>
+                    )}
                     <div className="space-y-1">
                       <p className="type-label text-foreground-muted">Selection</p>
                       <p className="type-body whitespace-pre-wrap break-words text-foreground">

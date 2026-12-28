@@ -59,6 +59,7 @@ let mockDeferDevRead = false;
 let mockPendingDevReadOnSuccess: ((data: unknown, variables: unknown) => void) | null = null;
 let mockPendingDevReadVariables: unknown = null;
 let mockApprovalChallengePending = false;
+let mockApprovalChallengeResult: { approvalNonce: string; confirmUrl: string } | null = null;
 let mockRequestsActiveHasMore = false;
 let mockRequestsActiveCursor: string | null = null;
 const mockFetchNextPage = jest.fn((_options?: unknown) => Promise.resolve());
@@ -262,6 +263,11 @@ jest.mock('@tanstack/react-query', () => ({
         invokeSuccess({ value: mockDevReadResult, version: 1 });
       } else if (options.__mockKind === 'devWrite') {
         invokeSuccess({ version: 2 });
+      } else if (
+        options.__mockKind === 'approvalChallenge' &&
+        mockApprovalChallengeResult !== null
+      ) {
+        invokeSuccess(mockApprovalChallengeResult);
       } else if (options.__mockKind === 'devDelete') {
         invokeSuccess({ ok: true });
       } else if (options.__mockKind === 'devExport' && mockDeferDevExport) {
@@ -370,6 +376,24 @@ function pendingRequest(overrides: Partial<MockRequest> = {}): MockRequest {
   };
 }
 
+describe('secret creation attestation helpers', () => {
+  it('derives length and confirmation from the checklist', async () => {
+    // Import after the module-level mocks so the component test uses the mocked Checkbox.
+    const {
+      allSecretCreationAttestationsConfirmed,
+      emptySecretCreationAttestation,
+      SECRET_CREATION_ATTESTATIONS,
+    } = await import('./SecretCreationGuidance');
+    expect(emptySecretCreationAttestation()).toHaveLength(SECRET_CREATION_ATTESTATIONS.length);
+    expect(emptySecretCreationAttestation().every(value => value === false)).toBe(true);
+    expect(allSecretCreationAttestationsConfirmed([])).toBe(false);
+    expect(allSecretCreationAttestationsConfirmed(emptySecretCreationAttestation())).toBe(false);
+    const complete = emptySecretCreationAttestation().map(() => true);
+    expect(allSecretCreationAttestationsConfirmed(complete)).toBe(true);
+    expect(allSecretCreationAttestationsConfirmed(complete.slice(0, -1))).toBe(false);
+  });
+});
+
 describe('AdminSecretsPage production creation guidance', () => {
   let container: HTMLElement;
   let root: Root | undefined;
@@ -408,6 +432,7 @@ describe('AdminSecretsPage production creation guidance', () => {
     mockPendingDevReadOnSuccess = null;
     mockPendingDevReadVariables = null;
     mockApprovalChallengePending = false;
+    mockApprovalChallengeResult = null;
     mockRequestsActiveHasMore = false;
     mockRequestsActiveCursor = null;
     mockDevListLoading = false;
@@ -429,6 +454,7 @@ describe('AdminSecretsPage production creation guidance', () => {
       window.HTMLInputElement.prototype,
       'checked'
     );
+    const originalGlobalUrl = Object.getOwnPropertyDescriptor(globalThis, 'URL');
     if (!window.location) {
       Object.defineProperty(window, 'location', {
         configurable: true,
@@ -454,6 +480,8 @@ describe('AdminSecretsPage production creation guidance', () => {
       if (originalChecked)
         Object.defineProperty(window.HTMLInputElement.prototype, 'checked', originalChecked);
       else Reflect.deleteProperty(window.HTMLInputElement.prototype, 'checked');
+      if (originalGlobalUrl) Object.defineProperty(globalThis, 'URL', originalGlobalUrl);
+      else Reflect.deleteProperty(globalThis, 'URL');
     };
     const globals = {
       React,
@@ -723,6 +751,41 @@ describe('AdminSecretsPage production creation guidance', () => {
     const audit = sectionByHeading('Audit history').textContent ?? '';
     expect(audit).toContain('Requested by sub-ghost');
     expect(audit).toContain('Approved by sub-missing');
+  });
+
+  it('partitions every lifecycle status into pending approvals or audit history exclusively', () => {
+    const statuses = [
+      'pending_approvals',
+      'approved_awaiting_write',
+      'executing',
+      'executed',
+      'expired',
+      'rejected',
+      'failed',
+    ] as const;
+    const active = new Set(['pending_approvals', 'approved_awaiting_write', 'executing']);
+    mockRequests = statuses.map((status, index) =>
+      pendingRequest({
+        id: `00000000-0000-4000-8000-00000000000${index + 1}`,
+        key: `STATUS_${status.toUpperCase()}`,
+        status,
+      })
+    );
+    renderPage();
+    goProduction();
+
+    const pending = sectionByHeading('Pending approvals').textContent ?? '';
+    const history = sectionByHeading('Audit history').textContent ?? '';
+    for (const status of statuses) {
+      const key = `STATUS_${status.toUpperCase()}`;
+      if (active.has(status)) {
+        expect(pending).toContain(key);
+        expect(history).not.toContain(key);
+      } else {
+        expect(history).toContain(key);
+        expect(pending).not.toContain(key);
+      }
+    }
   });
 
   it('shows Rejected by in audit history for a request rejected while pending, with raw-sub fallback', () => {
@@ -1751,6 +1814,44 @@ describe('AdminSecretsPage production creation guidance', () => {
     ).toBe(false);
   });
 
+  it('does not redirect when the approval nonce cannot be stored in this browser tab', () => {
+    mockPermissions.isSuperadmin = true;
+    mockApprovalChallengeResult = {
+      approvalNonce: 'nonce-value',
+      confirmUrl: 'https://example.test/confirm?session=one',
+    };
+    const assign = jest.fn();
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { hash: '', search: '', pathname: '/admin/secrets', assign },
+    });
+    Object.defineProperty(window, 'sessionStorage', {
+      configurable: true,
+      value: {
+        getItem: () => null,
+        setItem: () => {
+          throw new Error('QuotaExceededError');
+        },
+        removeItem: () => undefined,
+      },
+    });
+    mockRequests = [
+      pendingRequest({
+        id: '00000000-0000-4000-8000-000000000001',
+        key: 'CHALLENGE_KEY',
+        requesterSub: 'sub-other',
+      }),
+    ];
+    renderPage();
+    goProduction();
+    act(() => buttonByText('Approve (super-admin)').click());
+
+    expect(assign).not.toHaveBeenCalled();
+    expect(mockToastError).toHaveBeenCalledWith(
+      expect.stringContaining('Could not store the approval nonce')
+    );
+  });
+
   it('routes an approval challenge refusal through plain-English guidance', () => {
     mockPermissions.isSuperadmin = true;
     mockMutationErrors.approvalChallenge = 'self_approval';
@@ -2172,6 +2273,27 @@ describe('AdminSecretsPage production creation guidance', () => {
     expect(section.textContent).not.toContain('No production secrets yet.');
     act(() => buttonByText('Retry').click());
     expect(mockRefetch).toHaveBeenCalled();
+  });
+
+  it('clears the prod blind-write draft and the dev reveal when permission is lost', () => {
+    mockPermissions.isSuperadmin = true;
+    mockRequests = [approvedRequest('33333333-3333-4333-8333-333333333333', 'FIRST_KEY')];
+    mockDevSecrets = [{ folder: '/workloads/web', key: 'REVEAL_KEY', version: 1, updatedAt: null }];
+    mockDevReadResult = 'revealed-value';
+    renderPage();
+    act(() => buttonByText('Reveal').click());
+    expect(container.textContent).toContain('revealed-value');
+
+    mockPermissions.isSuperadmin = false;
+    renderPage();
+    expect(container.textContent).not.toContain('revealed-value');
+
+    goProduction();
+    enterSecretValueForKey('FIRST_KEY');
+    typeIntoTextarea(textareaByLabel('Secret value'), 'typed-prod-secret');
+    mockPermissions.resolved = false;
+    renderPage();
+    expect(() => textareaByLabel('Secret value')).toThrow();
   });
 
   it('labels a revealed dev secret and clears it after a matching write', () => {

@@ -81,11 +81,10 @@ export function sanitizeJsonRefToolResults(request: GatewayRequest) {
 
     if (typeof message.content === 'string') {
       message.content = sanitize(message.content);
-    } else {
+    } else if (Array.isArray(message.content)) {
       for (const part of message.content) {
-        if (part.type === 'text') {
-          part.text = sanitize(part.text);
-        }
+        if (!isRecord(part) || part.type !== 'text' || typeof part.text !== 'string') continue;
+        part.text = sanitize(part.text);
       }
     }
   }

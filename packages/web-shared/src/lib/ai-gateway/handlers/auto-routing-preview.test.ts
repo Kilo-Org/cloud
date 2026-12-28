@@ -3,6 +3,7 @@ import { getGatewayUserFromAuth, resolveGatewayBearer } from './gateway-bearer';
 import { handleAutoRoutingPreview, prepareAutoRoutingPreview } from './auto-routing-preview';
 import { getDeferredRedisClient } from '@kilocode/web-shared/lib/redis';
 import { fetchAutoRoutingPreview } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-decision';
+import { evaluateClassifiers } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-classifier-policy';
 import { deniedAutoRoutingModelIdsForMember } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
 import { getConfiguredUnavailableModelIdSet } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
 import { getCachedRoutingTable } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache';
@@ -10,11 +11,18 @@ import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import {
   AutoRoutingPreviewComparisonsSchema,
+  AutoRoutingPreviewPublicResponseSchema,
   AutoRoutingPreviewResponseSchema,
   type AutoRoutingPreviewResponse,
 } from '@kilocode/auto-routing-contracts';
 import { gatewayAccountRateLimitRejection } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
 import { startBouncerDecide } from '@kilocode/web-shared/lib/bouncer/inference';
+import { primeBouncerDecide } from '@kilocode/web-shared/lib/bouncer/client';
+
+jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/bouncer/client'),
+  primeBouncerDecide: jest.fn(),
+}));
 
 jest.mock('./gateway-bearer', () => ({
   getGatewayUserFromAuth: jest.fn(),
@@ -39,6 +47,10 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache', () => 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models'),
   deniedAutoRoutingModelIdsForMember: jest.fn(),
+  autoRoutingPolicyForCaller: jest.fn(async () => null),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-classifier-policy', () => ({
+  evaluateClassifiers: jest.fn(async () => ({ allowed: undefined, conclusive: true })),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/unavailable-models', () => ({
   getConfiguredUnavailableModelIdSet: jest.fn(),
@@ -180,6 +192,7 @@ beforeEach(() => {
 
 test('requires a bearer and stops on an org refusal before quota, routing or billing', async () => {
   expect((await handleAutoRoutingPreview(request(undefined, ''))).status).toBe(401);
+  expect(primeBouncerDecide).not.toHaveBeenCalled();
   expect(auth).not.toHaveBeenCalled();
   auth.mockResolvedValue({
     user: null,
@@ -202,6 +215,10 @@ test('runs the existing flood limit with the resolved bearer before account or b
   const req = request({ invalid: true });
 
   expect((await handleAutoRoutingPreview(req)).status).toBe(429);
+  expect(jest.mocked(primeBouncerDecide).mock.invocationCallOrder[0]).toBeLessThan(
+    resolveBearer.mock.invocationCallOrder[0]
+  );
+  expect(decide).not.toHaveBeenCalled();
   expect(floodLimit).toHaveBeenCalledWith(req, undefined, bearer);
   expect(auth).not.toHaveBeenCalled();
   expect(getRedis).not.toHaveBeenCalled();
@@ -242,7 +259,55 @@ test.each([
 ])('refuses invalid draft input %o before quota or spend', async body => {
   expect((await handleAutoRoutingPreview(request(body))).status).toBe(400);
   expect(getRedis).not.toHaveBeenCalled();
+  expect(decide).not.toHaveBeenCalled();
   expect(fetchPreview).not.toHaveBeenCalled();
+});
+
+test('starts the Bouncer decision while the routing table lookup is still pending', async () => {
+  let tableStarted!: () => void;
+  const started = new Promise<void>(resolve => {
+    tableStarted = resolve;
+  });
+  let releaseTable!: () => void;
+  const tableGate = new Promise<void>(resolve => {
+    releaseTable = resolve;
+  });
+  getTable.mockImplementationOnce(async () => {
+    tableStarted();
+    await tableGate;
+    return null;
+  });
+
+  const pending = handleAutoRoutingPreview(request());
+  await started;
+  expect(decide).toHaveBeenCalledTimes(1);
+  releaseTable();
+  expect((await pending).status).toBe(200);
+});
+
+test('observes a Bouncer decision failure without an unhandled rejection on an early table return', async () => {
+  authorize(organizationId);
+  const failure = new Error('bouncer_unavailable');
+  let rejectDecide!: (error: Error) => void;
+  decide.mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        rejectDecide = reject;
+      })
+  );
+  const unhandledRejection = jest.fn();
+  process.on('unhandledRejection', unhandledRejection);
+  try {
+    getTable.mockResolvedValueOnce(null);
+    const response = await handleAutoRoutingPreview(request());
+    rejectDecide(failure);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(response.status).toBe(503);
+    expect(unhandledRejection).not.toHaveBeenCalled();
+    expect(fetchPreview).not.toHaveBeenCalled();
+  } finally {
+    process.off('unhandledRejection', unhandledRejection);
+  }
 });
 
 test('uses the longer Redis write timeout and refuses the sixth preview before work', async () => {
@@ -288,7 +353,9 @@ test('sends only the normalized draft and projects the public response', async (
     })
   );
   const { comparisonContext: _context, ...publicPreview } = responseFixture;
-  await expect(response.json()).resolves.toEqual({
+  const body = await response.json();
+  expect(AutoRoutingPreviewPublicResponseSchema.parse(body)).toEqual(body);
+  expect(body).toEqual({
     ...publicPreview,
     comparisons: {
       status: 'available',
@@ -391,6 +458,20 @@ test('requires an explicit current-model variant', async () => {
   );
   expect(response.status).toBe(400);
   expect(fetchPreview).not.toHaveBeenCalled();
+});
+
+test('keeps the preview when the current model is a virtual auto model', async () => {
+  const response = await handleAutoRoutingPreview(
+    request({
+      prompt: 'Write a test',
+      profile: 'frontier',
+      currentModel: { model: 'kilo-auto/efficient', variant: null },
+    })
+  );
+  expect(response.status).toBe(200);
+  expect(fetchPreview).toHaveBeenCalledWith(
+    expect.not.objectContaining({ currentModel: expect.anything() })
+  );
 });
 
 test('does not send or mark a current model denied in the caller organization', async () => {
@@ -526,21 +607,23 @@ test.each(['alias', 'policy'] as const)(
   }
 );
 
-test.each([{ disable_openrouter: true }, { data_region: 'eu' }] as const)(
-  'rejects the classifier transport under enterprise org settings %o before worker or paid work',
-  async settings => {
-    authorize(organizationId);
-    getAccount.mockResolvedValue({ balance: 10_000, plan: 'enterprise', settings });
-    getTable.mockResolvedValue(policyTable);
+test('rejects the classifier transport before worker or paid work when only OpenRouter is off', async () => {
+  authorize(organizationId);
+  getAccount.mockResolvedValue({
+    balance: 10_000,
+    plan: 'enterprise',
+    settings: { disable_openrouter: true },
+  });
+  getTable.mockResolvedValue(policyTable);
 
-    const response = await handleAutoRoutingPreview(request());
+  const response = await handleAutoRoutingPreview(request());
 
-    expect(response.status).toBe(404);
-    expect(response.headers.get('cache-control')).toBe('no-store');
-    expect(getTable).not.toHaveBeenCalled();
-    expect(fetchPreview).not.toHaveBeenCalled();
-  }
-);
+  expect(response.status).toBe(404);
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  expect(decide).not.toHaveBeenCalled();
+  expect(getTable).not.toHaveBeenCalled();
+  expect(fetchPreview).not.toHaveBeenCalled();
+});
 
 test('applies the org policy before selection and rechecks returned pairs for table drift', async () => {
   authorize(organizationId);
@@ -549,11 +632,18 @@ test('applies the org policy before selection and rechecks returned pairs for ta
   deniedForMember
     .mockResolvedValueOnce(['fixture/blocked'])
     .mockResolvedValueOnce(['fixture/prediction']);
+  const allowedClassifiers = {
+    'fixture/classifier': { model: 'fixture/classifier', only: ['fixture-host'] },
+  };
+  jest
+    .mocked(evaluateClassifiers)
+    .mockResolvedValueOnce({ allowed: allowedClassifiers, conclusive: true });
   const result = await prepareAutoRoutingPreview(request());
 
   expect(fetchPreview).toHaveBeenCalledWith(
     expect.objectContaining({
       organizationId,
+      allowedClassifiers,
       classifierProvider: { data_collection: 'deny' },
       routingPolicy: { deniedModelIds: ['fixture/blocked'] },
     })
@@ -574,6 +664,85 @@ test('applies the org policy before selection and rechecks returned pairs for ta
       candidates: [{ model: 'fixture/alternative', variant: null, predicted: false }],
     },
   });
+});
+
+test('explains a classifier refusal instead of reporting an outage', async () => {
+  authorize(organizationId);
+  getTable.mockResolvedValue(policyTable);
+  fetchPreview.mockResolvedValue('classifier_not_allowed');
+  const response = await handleAutoRoutingPreview(request());
+
+  expect(response.status).toBe(404);
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  await expect(response.json()).resolves.toMatchObject({
+    error: expect.stringContaining('do not allow the Auto classifier'),
+    error_type: 'model_not_allowed',
+  });
+});
+
+describe('with an inference region', () => {
+  const regional = {
+    region: 'eu' as const,
+    models: { 'fixture/classifier': { model: 'fixture/classifier', only: ['fixture-host'] } },
+  };
+
+  beforeEach(() => {
+    authorize(organizationId);
+    getTable.mockResolvedValue(policyTable);
+    getAccount.mockResolvedValue({
+      balance: 10_000,
+      plan: 'enterprise',
+      settings: { data_region: 'eu' },
+    });
+    jest
+      .mocked(evaluateClassifiers)
+      .mockResolvedValueOnce({ allowed: {}, regional, conclusive: true });
+  });
+
+  test('previews with the regional classifiers', async () => {
+    const response = await handleAutoRoutingPreview(request());
+
+    expect(response.status).toBe(200);
+    expect(evaluateClassifiers).toHaveBeenCalledWith(
+      expect.objectContaining({ openRouterDisabled: true, dataRegion: 'eu' })
+    );
+    expect(fetchPreview).toHaveBeenCalledWith(
+      expect.objectContaining({ allowedClassifiers: {}, regionalClassifiers: regional })
+    );
+  });
+
+  test('explains the region when the worker cannot classify there', async () => {
+    fetchPreview.mockResolvedValue('classifier_not_allowed');
+    const response = await handleAutoRoutingPreview(request());
+
+    expect(response.status).toBe(404);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toMatchObject({
+      error: expect.stringContaining('inference region (European Union)'),
+      message: expect.not.stringContaining('BYOK'),
+    });
+  });
+});
+
+test('reports an outage when the refusal may come from missing catalog data', async () => {
+  authorize(organizationId);
+  getTable.mockResolvedValue(policyTable);
+  jest.mocked(evaluateClassifiers).mockResolvedValueOnce({ allowed: {}, conclusive: false });
+  fetchPreview.mockResolvedValue('classifier_not_allowed');
+  const response = await handleAutoRoutingPreview(request());
+
+  expect(response.status).toBe(503);
+  await expect(response.json()).resolves.toMatchObject({ error: 'preview_unavailable' });
+});
+
+test('reports an outage when the classifier policy cannot be evaluated', async () => {
+  authorize(organizationId);
+  getTable.mockResolvedValue(policyTable);
+  jest.mocked(evaluateClassifiers).mockRejectedValueOnce(new Error('replica unavailable'));
+  const response = await handleAutoRoutingPreview(request());
+
+  expect(response.status).toBe(503);
+  expect(fetchPreview).not.toHaveBeenCalled();
 });
 
 test('keeps an authorized prediction when only comparison policy fails', async () => {

@@ -9,11 +9,18 @@ import type { KiloOrganizationOption } from '@/src/shared/kilo-api-client';
 import { getSelectableOrganizationId } from '@/src/shared/organization-selection';
 import { getOrganizationsQueryKey } from '@/src/shared/side-panel-query-options';
 import type { AccountCredential } from '@/src/shared/account-credential';
+import { EXTENSION_UTS_SCOPES } from '@/src/shared/uts-scopes';
 
 const selectedOrganizationStorageKey = 'local:kiloSelectedOrganizationId';
 const fetchFromWindow: FetchLike = (input, init) => fetch(input, init);
 const selectedOrganizationIdSchema = z.string();
 const emptyOrganizationOptions: KiloOrganizationOption[] = [];
+
+const ignoreStorageFailure = (write: Promise<void>): void => {
+  // Persisting the selection is best-effort; a rejected write must not surface as an unhandled rejection.
+  // eslint-disable-next-line promise/prefer-await-to-then -- fire-and-forget storage persistence
+  void write.catch(() => {});
+};
 
 type StorageReadResult = { ok: true; storedOrganizationId: unknown } | { ok: false };
 
@@ -41,7 +48,7 @@ export const useOrganizationCreditAccount = (
         apiBaseUrl: credential.apiBaseUrl,
         fetch: fetchFromWindow,
         signal,
-        token: await credential.tokenFor('kilo-api:organizations.read'),
+        token: await credential.tokenFor(EXTENSION_UTS_SCOPES.organizationsRead),
       }),
     queryKey: getOrganizationsQueryKey(token),
   });
@@ -128,7 +135,7 @@ export const useOrganizationCreditAccount = (
       hasStoredOrganizationRef.current
     ) {
       hasStoredOrganizationRef.current = false;
-      void storage.removeItem(selectedOrganizationStorageKey);
+      ignoreStorageFailure(storage.removeItem(selectedOrganizationStorageKey));
     }
   }, [reconciliationOrganizations]);
 
@@ -140,12 +147,12 @@ export const useOrganizationCreditAccount = (
 
     if (organizationId === '') {
       hasStoredOrganizationRef.current = false;
-      void storage.removeItem(selectedOrganizationStorageKey);
+      ignoreStorageFailure(storage.removeItem(selectedOrganizationStorageKey));
       return;
     }
 
     hasStoredOrganizationRef.current = true;
-    void storage.setItem(selectedOrganizationStorageKey, organizationId);
+    ignoreStorageFailure(storage.setItem(selectedOrganizationStorageKey, organizationId));
   };
 
   return {

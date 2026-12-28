@@ -37,6 +37,7 @@ import {
   credentialInvalid,
   credentialMissing,
   dependencyUnavailable,
+  dpopCredentialInvalid,
   insufficientScope,
   methodNotAllowed,
 } from './responses';
@@ -57,17 +58,21 @@ export function chargeAccountRouteQuota(accountId: string, now = Date.now()): nu
 }
 
 /**
- * The account API for PATs and org bot keys (design 5.3, 5.5, 5.8, 5.11). Every route takes a UTS
- * access token for the `uts` audience with the route's scope and a `sid`, from the CLI or from the
- * web BFF `kilo-web`; each action is one statement that checks the session `sid` names (a CLI
- * grant and its device session, or the BFF's browser session) for the token's subject, so an ended
- * session fails there at once, runs the tier B gate for a create on that session, and writes the
- * audit row with the credential.
+ * The account API for PATs, org bot keys, and OIDC trust policies (design 5.3, 5.5, 5.8, 5.11).
+ * Every route takes a UTS access token for the `uts` audience with the route's scope and a `sid`,
+ * from the CLI or from the web BFF `kilo-web`. Each PAT and bot-key action checks the session
+ * `sid` names (a CLI grant and its device session, or the BFF's browser session) for the token's
+ * subject inside its read or write statement, so an ended session fails there at once; its writes
+ * record the audit row with the credential, and the tier B gate runs for PAT create, bot-key
+ * create, bot-key keep, and OIDC policy create. OIDC policy create and revoke validate the session
+ * inside their write transaction and write audit rows; the OIDC policy list validates the session
+ * with a separate read-only query after the org-admin admission read.
  *
  * | Route | Scope |
  * |---|---|
  * | `POST /account/pats`, `GET /account/pats`, `DELETE /account/pats/<id>` | `uts:pats.manage` |
  * | `POST`/`GET /account/orgs/<org>/bot-keys`, `DELETE .../<id>`, `POST .../<id>/keep` | `uts:bot-keys.manage`, as an owner or admin of `<org>` |
+ * | `POST`/`GET /account/orgs/<org>/oidc-policies`, `DELETE .../oidc-policies/<id>` | `uts:bot-keys.manage`, as an owner or admin of `<org>` |
  *
  * A PAT or bot key value appears once, in the create answer, and never in a log or an audit row.
  */
@@ -220,8 +225,8 @@ async function createPat(request: Request, caller: AccountCaller, deps: AccountD
   const { name } = body.value;
   const scopes = requestedPatScopes(body.value);
   const primaryScope = scopes[0];
-  const orgId = body.value.org ?? null;
-  if (orgId !== caller.orgId) {
+  const orgId = body.value.org?.toLowerCase() ?? null;
+  if (orgId !== (caller.orgId?.toLowerCase() ?? null)) {
     return accountError('org_mismatch', 403, 'the token is bound to another organization');
   }
   for (const s of scopes) {
@@ -390,7 +395,7 @@ function createRateLimited(description: string): Response {
 const UNPUBLISHED_RETRY_SECONDS = 2;
 
 /**
- * The answer to a PAT or bot key revoke. A revoke publishes the feed entry its statement wrote, as
+ * The answer to a credential revoke. A revoke publishes the feed entry its statement wrote, as
  * `/revoke` does (design 5.6): it answers 204 once one feed object confirms, and 503 when neither
  * does; the revocation stands, the backfill adds the entry, and the retry finds it revoked.
  */
@@ -535,6 +540,7 @@ async function botKeyRoute(
       const result = await deps.account(store =>
         store.createOidcPolicy({
           ...session,
+          environment: deps.config.environment,
           botUserId: body.value.bot_user_id,
           name: body.value.name,
           issuer: body.value.issuer,
@@ -546,6 +552,7 @@ async function botKeyRoute(
       );
       if (result.outcome !== 'created') {
         if (result.outcome === 'invalid_session') return invalidSession(deps.config);
+        if (result.outcome === 'gate_required') return gateRequiredResponse();
         if (result.outcome === 'invalid_request') {
           return accountError('invalid_request', 400, result.message ?? 'invalid OIDC policy');
         }
@@ -558,8 +565,18 @@ async function botKeyRoute(
         }
         if (result.outcome === 'org_sso_required') return orgSsoRequired();
         if (result.outcome === 'unavailable') return dependencyUnavailable(2);
+        if (result.outcome === 'rate_limited') {
+          return createRateLimited(
+            `the organization got ${UTS_CREDENTIAL_CREATES_PER_HOUR} OIDC trust policies in the last hour`
+          );
+        }
         return notOrgAdmin();
       }
+      notify(deps, {
+        kind: 'oidc_policy_created',
+        accountId: caller.accountId,
+        credentialId: result.policy.id,
+      });
       const p = result.policy;
       return jsonResponse(
         {
@@ -581,17 +598,14 @@ async function botKeyRoute(
     }
     case 'oidc_policy': {
       if (request.method !== 'DELETE') return methodNotAllowed('DELETE');
-      const outcome = await deps.account(store =>
-        store.revokeOidcPolicy({ ...session, policyId: route.policyId })
+      const result = await deps.account(store =>
+        store.revokeOidcPolicy({
+          ...session,
+          environment: deps.config.environment,
+          policyId: route.policyId,
+        })
       );
-      if (outcome === 'revoked') {
-        return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
-      }
-      if (outcome === 'invalid_session') return invalidSession(deps.config);
-      if (outcome === 'not_found') return accountError('not_found', 404, 'OIDC policy not found');
-      if (outcome === 'org_sso_required') return orgSsoRequired();
-      if (outcome === 'unavailable') return dependencyUnavailable(2);
-      return notOrgAdmin();
+      return await revokeResponse(result, deps);
     }
   }
 }
@@ -613,13 +627,20 @@ export async function handleAccountRequest(
     scope,
     deps.config,
     deps.keys,
-    deps.nowSeconds()
+    deps.nowSeconds(),
+    {
+      proof: request.headers.get('DPoP'),
+      method: request.method,
+      url: `${deps.config.endpoints.issuer}${new URL(request.url).pathname}`,
+    }
   );
   switch (bearer.status) {
     case 'missing':
       return credentialMissing(deps.config);
     case 'invalid':
       return credentialInvalid(deps.config, 'the access token is not valid for this route');
+    case 'invalid_dpop':
+      return dpopCredentialInvalid(deps.config, 'a valid DPoP proof is required for this token');
     case 'client_not_allowed':
       return accountError('access_denied', 403, 'this client may not use this route');
     case 'insufficient_scope':

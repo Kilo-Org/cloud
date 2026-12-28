@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import { logger } from '../../logger.js';
 import type { SessionMessage } from './messages.js';
 import { buildControlPlaneMessageReport, projectSettledMessageFailure } from './reports.js';
 import {
@@ -496,5 +498,88 @@ describe('buildControlPlaneMessageReport container metadata', () => {
     });
     expect(report).toBeDefined();
     expect(report?.run).not.toHaveProperty('container');
+  });
+});
+
+describe('buildControlPlaneMessageReport dropped report logging', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('logs only the error name when report construction throws', () => {
+    const warn = vi.fn();
+    const withFields = vi.spyOn(logger, 'withFields').mockReturnValue({ warn } as never);
+    const settled = message({ state: 'completed' });
+    Object.defineProperty(settled, 'createdAt', {
+      get() {
+        throw new TypeError('https://secret.example.com/token-1');
+      },
+    });
+
+    expect(
+      buildControlPlaneMessageReport({
+        cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
+        message: settled,
+      })
+    ).toBeUndefined();
+
+    expect(withFields).toHaveBeenCalledWith({
+      sessionId: 'workspace_11111111-1111-1111-1111-111111111111',
+      messageId: 'm1',
+      errorName: 'TypeError',
+    });
+    expect(warn).toHaveBeenCalledWith(
+      'Cloud Agent report could not be built; the turn is unaffected'
+    );
+    expect(JSON.stringify(withFields.mock.calls)).not.toContain('secret.example.com');
+  });
+
+  it('logs bounded schema issue attribution and omits received values when construction throws', () => {
+    const warn = vi.fn();
+    const withFields = vi.spyOn(logger, 'withFields').mockReturnValue({ warn } as never);
+    const schema = z.object(
+      Object.fromEntries(
+        Array.from({ length: 12 }, (_, index) => [
+          `field${index}`,
+          z.literal('https://a.example.com'),
+        ])
+      )
+    );
+    const parsed = schema.safeParse(
+      Object.fromEntries(
+        Array.from({ length: 12 }, (_, index) => [
+          `field${index}`,
+          'https://secret.example.com/token-1',
+        ])
+      )
+    );
+    if (parsed.success) throw new Error('fixture parsed');
+    const settled = message({ state: 'completed' });
+    Object.defineProperty(settled, 'container', {
+      get() {
+        throw parsed.error;
+      },
+    });
+
+    expect(
+      buildControlPlaneMessageReport({
+        cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
+        message: settled,
+      })
+    ).toBeUndefined();
+
+    expect(withFields).toHaveBeenCalledWith({
+      sessionId: 'workspace_11111111-1111-1111-1111-111111111111',
+      messageId: 'm1',
+      errorName: 'ZodError',
+      issues: Array.from({ length: 10 }, (_, index) => ({
+        path: `field${index}`,
+        code: 'invalid_value',
+      })),
+    });
+    expect(warn).toHaveBeenCalledWith(
+      'Cloud Agent report could not be built; the turn is unaffected'
+    );
+    expect(JSON.stringify(withFields.mock.calls)).not.toContain('secret.example.com');
   });
 });

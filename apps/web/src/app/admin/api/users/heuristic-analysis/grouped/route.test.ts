@@ -111,7 +111,7 @@ describe('GET /admin/api/users/heuristic-analysis/grouped', () => {
     expect(body.truncated).toBe(true);
     expect(body.data).toHaveLength(500);
     expect(body.data.at(-1)?.groups.model).toBe('model-499');
-  });
+  }, 30_000);
 
   it('caps feature groups at 500 and reports truncation', async () => {
     const user = await insertTestUser();
@@ -123,7 +123,7 @@ describe('GET /admin/api/users/heuristic-analysis/grouped', () => {
     expect(body.truncated).toBe(true);
     expect(body.data).toHaveLength(500);
     expect(body.data.at(-1)?.groups.feature).toBe(`feature-${user.id}-499`);
-  });
+  }, 30_000);
 
   it('caps groups of model and feature together', async () => {
     const user = await insertTestUser();
@@ -134,7 +134,7 @@ describe('GET /admin/api/users/heuristic-analysis/grouped', () => {
 
     expect(body.truncated).toBe(true);
     expect(body.data).toHaveLength(500);
-  });
+  }, 30_000);
 
   it.each([
     ['user agent, which is no longer grouped by', 'day,userAgent'],

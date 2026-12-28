@@ -1,11 +1,18 @@
 import { describe, expect, it, beforeEach } from '@jest/globals';
 import { db, cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
-import { custom_llm2, type User } from '@kilocode/db/schema';
+import {
+  ai_gateway_metadata_cache,
+  custom_llm2,
+  modelsByProvider,
+  type User,
+} from '@kilocode/db/schema';
+import { openRouterProvidersSource } from '@/lib/providers/openrouter/sync-providers';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createSessionCallerForUser } from '@/routers/test-utils';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
 import { decryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
-import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
+import { KILO_ORGANIZATION_ID } from '@kilocode/app-shared/organizations';
+import { parseCustomLlmRows } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { decryptCustomLlmCredentials } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/credentials-encryption';
 import {
   TEST_BYOK_DATA_KEY,
@@ -78,7 +85,85 @@ describe('adminCustomLlmRouter', () => {
     });
   });
 
+  describe('listProviderSlugs', () => {
+    const listProviderSlugs = async () =>
+      (await createSessionCallerForUser(admin.id)).admin.customLlm.listProviderSlugs();
+    const provider = (slug: string) => ({
+      name: slug,
+      displayName: slug,
+      slug,
+      dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+    });
+
+    it('returns null before the first provider sync', async () => {
+      await expect(listProviderSlugs()).resolves.toBeNull();
+    });
+
+    it('lists snapshot and OpenRouter providers but not BYOK-only ones', async () => {
+      await db.insert(modelsByProvider).values({
+        data: {
+          providers: [
+            { ...provider('deepinfra'), models: [] },
+            { ...provider('synthetic'), byokOnly: true, models: [] },
+          ],
+          total_providers: 2,
+          total_models: 0,
+          generated_at: '2026-12-24T00:00:00.000Z',
+        },
+      });
+      await expect(listProviderSlugs()).resolves.toEqual({
+        existing: ['deepinfra'],
+        byokOnly: expect.arrayContaining(['synthetic']),
+      });
+
+      const openRouterSlugs = Array.from({ length: 10 }, (_, index) => `idle-${index}`);
+      await db.insert(ai_gateway_metadata_cache).values({
+        url: openRouterProvidersSource.url,
+        data: { data: openRouterSlugs.map(provider) },
+      });
+      await expect(listProviderSlugs()).resolves.toMatchObject({
+        existing: ['deepinfra', ...openRouterSlugs],
+      });
+    });
+  });
+
   describe('upsert', () => {
+    it.each<[string, string, CustomLlmDefinition]>([
+      [
+        'public',
+        'acme/model',
+        {
+          ...publicDefinition,
+          public: { inference_providers: ['acme', 'synthetic'], description: 'A public model' },
+        },
+      ],
+      [
+        'partner',
+        'openai/gpt-4o',
+        {
+          ...publicDefinition,
+          public: undefined,
+          partner: { inference_provider: 'synthetic' },
+          pricing: [{ start_context_length: 0, input: 1, output: 2 }],
+        },
+      ],
+    ])(
+      'rejects a %s custom LLM under a BYOK-only provider',
+      async (_kind, public_id, definition) => {
+        const caller = await createSessionCallerForUser(admin.id);
+        await expect(
+          caller.admin.customLlm.upsert({
+            public_id,
+            definition,
+            credentials: { type: 'api_key', api_key: 'sk-test' },
+          })
+        ).rejects.toMatchObject({
+          code: 'BAD_REQUEST',
+          message: expect.stringMatching(/BYOK-only provider.*: synthetic$/),
+        });
+      }
+    );
+
     it('creates a new custom LLM with encrypted API key and clean definition', async () => {
       const caller = await createSessionCallerForUser(admin.id);
       const publicId = 'kilo-internal/test-model-1';
@@ -589,6 +674,27 @@ describe('adminCustomLlmRouter', () => {
   });
 
   describe('copy', () => {
+    it('rejects a copy of a custom LLM stored under a BYOK-only provider', async () => {
+      await db.insert(custom_llm2).values({
+        public_id: 'acme/source',
+        definition: {
+          ...publicDefinition,
+          public: { inference_providers: ['synthetic'], description: 'A public model' },
+        },
+      });
+      const caller = await createSessionCallerForUser(admin.id);
+      await expect(
+        caller.admin.customLlm.copy({
+          source_public_id: 'acme/source',
+          public_id: 'acme/copy',
+          display_name: 'Copy',
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringMatching(/BYOK-only provider.*: synthetic$/),
+      });
+    });
+
     it('copies a custom LLM with its encrypted credentials and new IDs and name', async () => {
       const caller = await createSessionCallerForUser(admin.id);
       const sourcePublicId = 'kilo-internal/test-model-copy-source';
@@ -681,6 +787,71 @@ describe('adminCustomLlmRouter', () => {
         expect(copiedRow?.encrypted_api_key).toEqual(sourceRow?.encrypted_api_key);
       }
     );
+
+    describe('from a generate_content source', () => {
+      const sourcePublicId = 'kilo-internal/test-gemini-copy-source';
+      const copiedPublicId = 'kilo-internal/test-gemini-copy-target';
+      const geminiDefinition: CustomLlmDefinition = {
+        ...validDefinition,
+        internal_id: 'gemini-source',
+        base_url: 'https://generativelanguage.googleapis.com/v1beta',
+        api_kinds: ['chat_completions', 'generate_content'],
+      };
+
+      beforeEach(async () => {
+        const caller = await createSessionCallerForUser(admin.id);
+        await caller.admin.customLlm.upsert({
+          public_id: sourcePublicId,
+          definition: geminiDefinition,
+          credentials: { type: 'api_key', api_key: 'sk-source-secret' },
+        });
+      });
+
+      it('rejects a copy without an internal ID and stores no row', async () => {
+        const caller = await createSessionCallerForUser(admin.id);
+
+        await expect(
+          caller.admin.customLlm.copy({
+            source_public_id: sourcePublicId,
+            public_id: copiedPublicId,
+            display_name: 'Copied Gemini',
+          })
+        ).rejects.toMatchObject({
+          code: 'BAD_REQUEST',
+          message:
+            'internal_id: api_kinds with generate_content needs internal_id, the upstream model',
+        });
+
+        const rows = await db.select().from(custom_llm2);
+        expect(rows.map(row => row.public_id)).toEqual([sourcePublicId]);
+        expect(rows[0].definition).toEqual(geminiDefinition);
+      });
+
+      it('copies with an internal ID to a row the catalog can parse', async () => {
+        const caller = await createSessionCallerForUser(admin.id);
+
+        await caller.admin.customLlm.copy({
+          source_public_id: sourcePublicId,
+          public_id: copiedPublicId,
+          display_name: 'Copied Gemini',
+          internal_id: 'gemini-copy',
+        });
+
+        const rows = await db.select().from(custom_llm2);
+        const sourceRow = rows.find(row => row.public_id === sourcePublicId);
+        const copiedRow = rows.find(row => row.public_id === copiedPublicId);
+        expect(copiedRow?.encrypted_api_key).toEqual(sourceRow?.encrypted_api_key);
+        expect(parseCustomLlmRows(rows)).toContainEqual({
+          public_id: copiedPublicId,
+          definition: {
+            ...geminiDefinition,
+            display_name: 'Copied Gemini',
+            internal_id: 'gemini-copy',
+          },
+          encrypted_api_key: sourceRow?.encrypted_api_key,
+        });
+      });
+    });
 
     it('does not overwrite a custom LLM with the requested new ID', async () => {
       const caller = await createSessionCallerForUser(admin.id);

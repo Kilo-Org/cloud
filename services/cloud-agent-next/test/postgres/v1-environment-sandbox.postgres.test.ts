@@ -366,7 +366,7 @@ it('creates a one-repository environment sandbox with its values and egress', as
     directory: '/workspace/app',
     provider: 'kilo-managed',
     allocation: 'cloudflare-containers-standard-4',
-    environmentId,
+    environmentId: null,
     environmentSetupCommandCount: 1,
     repositories: [{ fullName: 'acme/widgets', branch: 'trunk' }],
     placement: {
@@ -606,10 +606,11 @@ it('merges the environment below the profile and records its setup command count
 
   const spec = adoptedSpec();
   expect(spec).toMatchObject({
-    environmentId,
+    environmentId: null,
     profileId: profile.id,
     environmentSetupCommandCount: 1,
   });
+  expect(spec.environment).toMatchObject({ environmentId });
   const prepared = preparedSpec();
   expect(prepared.spec.env).toMatchObject({ SHARED: 'from-profile' });
   expect(prepared.spec.setupCommands).toEqual(['environment-setup']);

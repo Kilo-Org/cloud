@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
   STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE,
@@ -9,6 +9,7 @@ import {
   STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE,
   STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
   STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
+  STS_AUTO_ROUTING_CLASSIFY,
   STS_AUTO_ROUTING_DECIDE,
   STS_BOUNCER_DECIDE,
   STS_BOUNCER_SIGNUP_DECIDE,
@@ -30,12 +31,15 @@ import {
   STS_CODE_REVIEW_DISPATCH,
   STS_CODE_REVIEW_RETRY_FRESH,
   STS_CODE_REVIEW_STATUS_READ,
+  CODE_REVIEW_PRODUCTION_ORIGIN,
+  GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN,
   STS_GIT_TOKEN_SERVICE_ROUTES,
   STS_GIT_TOKEN_SERVICE_RPC_CLOUD_AGENT,
   STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ,
   STS_GITHUB_APP_RELAY_STS_MINT,
   STS_KILO_CHAT_MESSAGES_POST_AS_USER,
   STS_KILO_CHAT_SANDBOX_DESTROY,
+  MODEL_EVAL_INGEST_PRODUCTION_ORIGIN,
   STS_MODEL_EVAL_INGEST_INTERNAL_CALL,
   STS_NOTIFICATIONS_INTERNAL_CALL,
   STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH,
@@ -52,6 +56,7 @@ import {
   STS_SESSION_INGEST_RPC_CLOUD_AGENT,
   STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
   STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
+  STS_SESSION_INGEST_USER_DATA_EXPORT_READ,
   STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
   STS_SESSION_INGEST_WORKSPACE_UPDATES_NOTIFY,
   STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE,
@@ -88,22 +93,37 @@ import {
   STS_WEB_USAGE_RECORD_CLASSIFIER,
   STS_WEB_USAGE_RECORD_REGION_HANDOFF,
   STS_WEB_USER_DATA_EXPORT_READY,
+  USAGE_INGEST_PRODUCTION_ORIGIN,
+  SESSION_SYNC_PRODUCTION_ORIGIN,
+  PAGES_DEPLOYMENTS,
+  PAGES_DEV_PRODUCTION_ORIGIN,
+  PAGES_PRODUCTION_ORIGIN,
+  O11Y_PRODUCTION_ORIGIN,
+  O11Y_LOCAL_PORT,
+  O11Y_LOCAL_ORIGIN,
   isRegisteredStsScope,
   stsScopeRegistryProblems,
   type StsScopeRegistry,
 } from './scopes';
+import { LOCAL_STS_ISSUER } from './issuers';
+import { PAGES_AUDIENCE, PAGES_DEV_AUDIENCE } from './service-names';
 import { StsEnvironmentSchema } from './bundle';
 import {
   AccessTokenClaimsSchema,
   AccessTokenHeaderSchema,
   Ed25519PublicJwkSchema,
+  MAX_AUDIENCE_LENGTH,
   MAX_AUDIENCES_PER_MINT,
+  MAX_SCOPE_LENGTH,
   MintRequestSchema,
   MintResultSchema,
   STS_ISSUERS,
   stsIssuerOf,
+  AudienceSchema,
   ScopeSchema,
   ServiceTokenClaimsSchema,
+  isVercelCustomEnvironment,
+  isVercelExchangedFunctionToken,
   mintResultHttpStatus,
   scopeAudience,
 } from './token';
@@ -136,10 +156,19 @@ function audiences(count: number): Array<{ audience: string; scope: string }> {
 describe('access token header', () => {
   it.each([
     ['EdDSA with kid and at+jwt', { alg: 'EdDSA', typ: 'at+jwt', kid: 'k1' }, true],
+    ['RFC 9068 application/at+jwt', { alg: 'EdDSA', typ: 'application/at+jwt', kid: 'k1' }, true],
+    ['RFC 9068 uppercase AT+JWT', { alg: 'EdDSA', typ: 'AT+JWT', kid: 'k1' }, true],
+    [
+      'RFC 9068 mixed-case Application/At+Jwt',
+      { alg: 'EdDSA', typ: 'Application/At+Jwt', kid: 'k1' },
+      true,
+    ],
     ['extra header parameters', { alg: 'EdDSA', typ: 'at+jwt', kid: 'k1', cty: 'x' }, true],
     ['alg none', { alg: 'none', typ: 'at+jwt', kid: 'k1' }, false],
     ['alg HS256', { alg: 'HS256', typ: 'at+jwt', kid: 'k1' }, false],
     ['typ JWT', { alg: 'EdDSA', typ: 'JWT', kid: 'k1' }, false],
+    ['typ application/jwt', { alg: 'EdDSA', typ: 'application/jwt', kid: 'k1' }, false],
+    ['typ text/at+jwt', { alg: 'EdDSA', typ: 'text/at+jwt', kid: 'k1' }, false],
     ['missing kid', { alg: 'EdDSA', typ: 'at+jwt' }, false],
     ['empty kid', { alg: 'EdDSA', typ: 'at+jwt', kid: '' }, false],
   ])('%s', (_name, header, accepted) => {
@@ -150,7 +179,15 @@ describe('access token header', () => {
 describe('access token claims', () => {
   it.each([
     ['the service profile', serviceClaims(), true],
-    ['unknown claims', serviceClaims({ cnf: { jkt: 'x' }, extra: 1 }), true],
+    ['unknown claims', serviceClaims({ future_claim: { nested: 'x' }, extra: 1 }), true],
+    ['valid RFC 9449 cnf.jkt', serviceClaims({ cnf: { jkt: 'A'.repeat(43) } }), true],
+    [
+      'non-canonical RFC 9449 cnf.jkt (non-zero trailing padding bits)',
+      serviceClaims({ cnf: { jkt: `${'A'.repeat(42)}B` } }),
+      false,
+    ],
+    ['malformed RFC 9449 cnf.jkt', serviceClaims({ cnf: { jkt: 'x' } }), false],
+    ['forward-compatible RFC 7800 cnf member', serviceClaims({ cnf: { x5t: 'abc' } }), true],
     [
       'a user token with org, sid, act, amr',
       serviceClaims({
@@ -235,6 +272,20 @@ describe('scope strings', () => {
 
   it('names the audience before the colon', () => {
     expect(scopeAudience('gateway:models.read')).toBe('gateway');
+  });
+
+  it.each([
+    ['an audience at the length bound', AudienceSchema, 'a'.repeat(MAX_AUDIENCE_LENGTH), true],
+    [
+      'an audience over the length bound',
+      AudienceSchema,
+      'a'.repeat(MAX_AUDIENCE_LENGTH + 1),
+      false,
+    ],
+    ['a scope at the length bound', ScopeSchema, `s:${'r'.repeat(MAX_SCOPE_LENGTH - 2)}`, true],
+    ['a scope over the length bound', ScopeSchema, `s:${'r'.repeat(MAX_SCOPE_LENGTH - 1)}`, false],
+  ])('%s', (_name, schema, value, accepted) => {
+    expect(schema.safeParse(value).success).toBe(accepted);
   });
 });
 
@@ -353,6 +404,7 @@ describe('STS scope registry', () => {
           'github-egress-rest:web',
           'github-egress-rest:cloudflare-security-sync',
           'github-egress-rest:security-auto-analysis',
+          'github-egress-rest:factory',
         ],
       },
       'github-egress-git': {
@@ -411,6 +463,7 @@ describe('STS scope registry', () => {
           'session-ingest:session-rename.notify',
           'session-ingest:workspace-updates.notify',
           'session-ingest:security-analysis.result.read',
+          'session-ingest:user-data-export.read',
           'session-ingest:rpc.cloud-agent',
         ],
       },
@@ -428,7 +481,12 @@ describe('STS scope registry', () => {
       },
       'kilo-chat': { scopes: ['kilo-chat:messages.post-as-user', 'kilo-chat:sandbox.destroy'] },
       'auto-routing': {
-        scopes: ['auto-routing:admin.read', 'auto-routing:admin.write', 'auto-routing:decide'],
+        scopes: [
+          'auto-routing:admin.read',
+          'auto-routing:admin.write',
+          'auto-routing:decide',
+          'auto-routing:classify',
+        ],
       },
       'ai-gateway': {
         scopes: [
@@ -474,6 +532,7 @@ describe('STS scope registry', () => {
           'internal-read-proxy:db.explain',
           'internal-read-proxy:posthog.read',
           'internal-read-proxy:pylon.read',
+          'internal-read-proxy:perf-profile.read',
         ],
       },
 
@@ -665,6 +724,11 @@ describe('STS scope registry', () => {
       STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
     ],
     [
+      'session-ingest:user-data-export.read',
+      'session-ingest',
+      STS_SESSION_INGEST_USER_DATA_EXPORT_READ,
+    ],
+    [
       'security-auto-analysis:internal.call',
       'security-auto-analysis',
       STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL,
@@ -689,6 +753,7 @@ describe('STS scope registry', () => {
     ['auto-routing:admin.read', 'auto-routing', STS_AUTO_ROUTING_ADMIN_READ],
     ['auto-routing:admin.write', 'auto-routing', STS_AUTO_ROUTING_ADMIN_WRITE],
     ['auto-routing:decide', 'auto-routing', STS_AUTO_ROUTING_DECIDE],
+    ['auto-routing:classify', 'auto-routing', STS_AUTO_ROUTING_CLASSIFY],
     [
       'auto-routing-benchmark:routing-tables.read',
       'auto-routing-benchmark',
@@ -828,8 +893,36 @@ describe('mint request', () => {
       false,
     ],
     ['an extra field', { tokens: audiences(1), lifetime: 600 }, false],
+    [
+      'an audience over the length bound',
+      {
+        tokens: [
+          {
+            audience: 'a'.repeat(MAX_AUDIENCE_LENGTH + 1),
+            scope: `${'a'.repeat(MAX_AUDIENCE_LENGTH + 1)}:read`,
+          },
+        ],
+      },
+      false,
+    ],
+    [
+      'a scope over the length bound',
+      { tokens: [{ audience: 'svc', scope: `svc:${'r'.repeat(MAX_SCOPE_LENGTH - 3)}` }] },
+      false,
+    ],
   ])('%s', (_name, request, accepted) => {
     expect(MintRequestSchema.safeParse(request).success).toBe(accepted);
+  });
+
+  it('refuses an oversized token list before inspecting any entry', () => {
+    const inspect = vi.fn(() => 'svc-0');
+    const first = Object.defineProperty({ audience: 'svc-0', scope: 'svc-0:read' }, 'audience', {
+      get: inspect,
+      enumerable: true,
+    });
+    const tokens = [first, ...audiences(MAX_AUDIENCES_PER_MINT)];
+    expect(MintRequestSchema.safeParse({ tokens }).success).toBe(false);
+    expect(inspect).not.toHaveBeenCalled();
   });
 });
 
@@ -901,6 +994,74 @@ describe('signing keys', () => {
   });
 });
 
+describe('Vercel exchanged function tokens', () => {
+  const base = {
+    iss: 'https://oidc.vercel.com/acme',
+    owner: 'acme',
+    act: { aud: 'https://vercel.com/acme' },
+  };
+
+  it.each([
+    ['matching issuer, owner and act audience', base, true],
+    [
+      'a nested act',
+      { ...base, act: { aud: 'https://vercel.com/acme', act: { sub: 'x' } } },
+      false,
+    ],
+    ['a missing act', { iss: base.iss, owner: base.owner }, false],
+    ['an array act', { ...base, act: ['https://vercel.com/acme'] }, false],
+    ['a mismatched act audience', { ...base, act: { aud: 'https://vercel.com/other' } }, false],
+    ['a mismatched issuer', { ...base, iss: 'https://oidc.vercel.com/other' }, false],
+    ['a slash in owner', { ...base, owner: 'acme/other' }, false],
+    ['an empty owner', { ...base, owner: '' }, false],
+  ])('without expected issuer: %s', (_name, claims, accepted) => {
+    expect(isVercelExchangedFunctionToken(claims)).toBe(accepted);
+  });
+
+  it.each([
+    ['matching expected issuer', base, 'https://oidc.vercel.com/acme', true],
+    ['an issuer naming another team', base, 'https://oidc.vercel.com/other', false],
+    ['a non-Vercel expected issuer', base, 'https://oidc.example.com/acme', false],
+    ['a slash in the expected issuer slug', base, 'https://oidc.vercel.com/acme/other', false],
+    ['an empty expected issuer slug', base, 'https://oidc.vercel.com/', false],
+    [
+      'a token issuer differing from the expected issuer',
+      { ...base, iss: 'https://oidc.vercel.com/other' },
+      'https://oidc.vercel.com/acme',
+      false,
+    ],
+    [
+      'a nested act with an expected issuer',
+      { ...base, act: { aud: 'https://vercel.com/acme', act: { sub: 'x' } } },
+      'https://oidc.vercel.com/acme',
+      false,
+    ],
+  ])('with expected issuer: %s', (_name, claims, expectedIssuer, accepted) => {
+    expect(isVercelExchangedFunctionToken(claims, expectedIssuer)).toBe(accepted);
+  });
+});
+
+describe('Vercel custom environments', () => {
+  it.each([
+    ['preview without custom_environment_id', { environment: 'preview' }, false],
+    ['production without custom_environment_id', { environment: 'production' }, false],
+    [
+      'preview with custom_environment_id',
+      { environment: 'preview', custom_environment_id: 'env_1' },
+      true,
+    ],
+    [
+      'production with custom_environment_id',
+      { environment: 'production', custom_environment_id: 'env_1' },
+      true,
+    ],
+    ['a non-standard environment', { environment: 'qa' }, true],
+    ['a missing environment', {}, true],
+  ])('%s', (_name, claims, custom) => {
+    expect(isVercelCustomEnvironment(claims)).toBe(custom);
+  });
+});
+
 describe('issuers', () => {
   it('match STS_ISSUER of each wrangler environment', () => {
     expect(STS_ISSUERS).toEqual({
@@ -918,5 +1079,80 @@ describe('issuers', () => {
 
   it('reject the removed staging environment', () => {
     expect(StsEnvironmentSchema.safeParse('staging').success).toBe(false);
+  });
+});
+
+describe('production origins', () => {
+  it('names the usage-ingest production origin', () => {
+    const origin = new URL(USAGE_INGEST_PRODUCTION_ORIGIN);
+    expect(origin.protocol).toBe('https:');
+    expect(origin.origin).toBe(USAGE_INGEST_PRODUCTION_ORIGIN);
+    expect(USAGE_INGEST_PRODUCTION_ORIGIN).toBe('https://usage-ingest.engineering-e11.workers.dev');
+  });
+
+  it('names the model-eval-ingest production origin', () => {
+    const origin = new URL(MODEL_EVAL_INGEST_PRODUCTION_ORIGIN);
+    expect(origin.protocol).toBe('https:');
+    expect(origin.origin).toBe(MODEL_EVAL_INGEST_PRODUCTION_ORIGIN);
+    expect(MODEL_EVAL_INGEST_PRODUCTION_ORIGIN).toBe(
+      'https://model-eval-ingest.engineering-e11.workers.dev'
+    );
+  });
+
+  it('names the session-sync production origin', () => {
+    const origin = new URL(SESSION_SYNC_PRODUCTION_ORIGIN);
+    expect(origin.protocol).toBe('https:');
+    expect(origin.origin).toBe(SESSION_SYNC_PRODUCTION_ORIGIN);
+    expect(SESSION_SYNC_PRODUCTION_ORIGIN).toBe('https://session-sync.kiloapps.io');
+  });
+
+  it('names the code review worker production origin', () => {
+    const origin = new URL(CODE_REVIEW_PRODUCTION_ORIGIN);
+    expect(origin.protocol).toBe('https:');
+    expect(origin.origin).toBe(CODE_REVIEW_PRODUCTION_ORIGIN);
+    expect(CODE_REVIEW_PRODUCTION_ORIGIN).toBe(
+      'https://kilo-code-review-worker.engineering-e11.workers.dev'
+    );
+  });
+
+  it('names the git-token-service production origin', () => {
+    const origin = new URL(GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN);
+    expect(origin.protocol).toBe('https:');
+    expect(origin.origin).toBe(GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN);
+    expect(GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN).toBe('https://git-token-service.kilosessions.ai');
+  });
+
+  it('defines every Pages deployment once in the canonical registry', () => {
+    expect(PAGES_DEPLOYMENTS).toEqual({
+      [PAGES_AUDIENCE]: {
+        audience: PAGES_AUDIENCE,
+        origin: PAGES_PRODUCTION_ORIGIN,
+        workload: PAGES_AUDIENCE,
+        utsScope: 'pages:tools.use',
+      },
+      [PAGES_DEV_AUDIENCE]: {
+        audience: PAGES_DEV_AUDIENCE,
+        origin: PAGES_DEV_PRODUCTION_ORIGIN,
+        workload: PAGES_DEV_AUDIENCE,
+        utsScope: 'pages-dev:tools.use',
+      },
+    });
+    expect(PAGES_PRODUCTION_ORIGIN).toBe('https://pages.kiloapps.io');
+    expect(PAGES_DEV_PRODUCTION_ORIGIN).toBe('https://pages-dev.kiloapps.io');
+  });
+
+  it('names the o11y production origin and local port', () => {
+    const origin = new URL(O11Y_PRODUCTION_ORIGIN);
+    expect(origin.protocol).toBe('https:');
+    expect(origin.origin).toBe(O11Y_PRODUCTION_ORIGIN);
+    expect(origin.pathname).toBe('/');
+    expect(origin.port).toBe('');
+    expect(O11Y_PRODUCTION_ORIGIN).toBe('https://o11y.kiloapps.io');
+    expect(O11Y_LOCAL_PORT).toBe(8829);
+    const local = new URL(O11Y_LOCAL_ORIGIN);
+    expect(local.protocol).toBe('http:');
+    expect(local.hostname).toBe(new URL(LOCAL_STS_ISSUER).hostname);
+    expect(local.port).toBe(String(O11Y_LOCAL_PORT));
+    expect(local.origin).toBe(O11Y_LOCAL_ORIGIN);
   });
 });

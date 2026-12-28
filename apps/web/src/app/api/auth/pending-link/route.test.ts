@@ -4,13 +4,13 @@ import { NextResponse } from 'next/server';
 // stubbed, so these tests pin what the route actually sends each caller.
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
-    select: () => ({
+    select: jest.fn(() => ({
       from: () => ({
         where: () => ({
           limit: () => Promise.resolve([]),
         }),
       }),
-    }),
+    })),
   },
 }));
 jest.mock('@/lib/user', () => ({
@@ -37,12 +37,23 @@ jest.mock('@/lib/auth/pending-link', () => {
 });
 
 import { GET } from './route';
-import { getPendingLinkBySecret, readPendingLinkSecret } from '@/lib/auth/pending-link';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  getPendingLinkBySecret,
+  getPendingLinkMethods,
+  readPendingLinkSecret,
+  summarizePendingLink,
+} from '@/lib/auth/pending-link';
+import { getUserAuthProviders } from '@/lib/user';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 
 const mockReadSecret = jest.mocked(readPendingLinkSecret);
 const mockGetPending = jest.mocked(getPendingLinkBySecret);
 const mockSession = jest.mocked(getUserFromSessionForCredentialIssuance);
+const mockDbSelect = jest.mocked(db.select);
+const mockProviders = jest.mocked(getUserAuthProviders);
+const mockFindUser = jest.mocked(findUserById);
 
 const row = {
   provider: 'github',
@@ -152,5 +163,76 @@ describe('GET /api/auth/pending-link', () => {
     expect(body.proven).toBe(false);
     expect(body).not.toHaveProperty('accountEmail');
     expect(body).not.toHaveProperty('methods');
+  });
+
+  it('reuses the verified session account email without reading the user again', async () => {
+    mockSession.mockResolvedValue({
+      user: { id: 'user-1', google_user_email: 'session@example.com' },
+    } as never);
+
+    const response = await GET(new Request('https://example.test/api/auth/pending-link'));
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body).toMatchObject({
+      proven: true,
+      accountEmail: 'session@example.com',
+      methods: ['google'],
+    });
+    expect(mockFindUser).not.toHaveBeenCalled();
+  });
+
+  it('loads the fallback account and methods in parallel when the session has no account email', async () => {
+    let resolveUser!: (value: unknown) => void;
+    mockFindUser.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveUser = resolve;
+        }) as never
+    );
+
+    const pending = summarizePendingLink(row, true);
+    for (
+      let attempt = 0;
+      attempt < 50 &&
+      (mockFindUser.mock.calls.length === 0 || mockProviders.mock.calls.length === 0);
+      attempt++
+    ) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+
+    expect(mockFindUser).toHaveBeenCalledTimes(1);
+    expect(mockProviders).toHaveBeenCalledTimes(1);
+
+    resolveUser({ google_user_email: 'owner@example.com' });
+    await expect(pending).resolves.toMatchObject({
+      proven: true,
+      accountEmail: 'owner@example.com',
+      methods: ['google'],
+    });
+  });
+
+  it('starts provider and passkey queries together in getPendingLinkMethods', async () => {
+    let resolveProviders!: (value: unknown) => void;
+    mockProviders.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveProviders = resolve;
+        }) as never
+    );
+    mockDbSelect.mockClear();
+
+    const pending = getPendingLinkMethods('user-1', 'github');
+
+    expect(mockDbSelect).toHaveBeenCalledTimes(1);
+    resolveProviders([{ provider: 'workos' }, { provider: 'google' }, { provider: 'github' }]);
+    await expect(pending).resolves.toEqual(['google']);
+  });
+
+  it('skips the passkey query when the pending provider is passkey', async () => {
+    mockDbSelect.mockClear();
+
+    await expect(getPendingLinkMethods('user-1', 'passkey')).resolves.toEqual(['google', 'github']);
+    expect(mockDbSelect).not.toHaveBeenCalled();
   });
 });

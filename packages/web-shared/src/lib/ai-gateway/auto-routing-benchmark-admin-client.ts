@@ -1,8 +1,6 @@
 import {
   DEFAULT_AUTO_ROUTER,
   type AutoRouter,
-  BenchmarkProfileQuotaErrorSchema,
-  BenchmarkProfileStatusesResponseSchema,
   BenchmarkRegistryResponseSchema,
   BenchmarkRoutingTableResponseSchema,
   BenchmarkConfigResponseSchema,
@@ -10,13 +8,26 @@ import {
   BenchmarkRunsResponseSchema,
   BenchmarkRunSummariesResponseSchema,
   BenchmarkRunCancelResponseSchema,
+  BENCHMARK_ADMIN_CONFIG_PATH,
+  BENCHMARK_ADMIN_REGISTRY_PATH,
+  BENCHMARK_ADMIN_REGISTRY_READMIT_PATH,
+  BENCHMARK_ADMIN_REGISTRY_REFRESH_PATH,
+  BENCHMARK_ADMIN_REGISTRY_REQUEUE_IMMEDIATE_PATH,
+  BENCHMARK_ADMIN_REGISTRY_REQUEUE_PATH,
+  BENCHMARK_ADMIN_RUNS_PATH,
+  BENCHMARK_ADMIN_SCHEDULER_CONFIG_PATH,
   BENCHMARK_ALIAS_PROMOTION_PATH,
+  BENCHMARK_ROUTING_TABLE_PATH,
+  benchmarkAdminRunCancelPath,
+  benchmarkAdminRunSummariesPath,
   AliasPromotionAcquireResponseSchema,
   AliasPromotionReleaseResponseSchema,
   CUSTOM_ROUTER_BLOCKED_MODELS_PATH,
+  CUSTOM_ROUTER_STATUS_BATCH_PATH,
   CUSTOM_ROUTER_STATUS_PATH,
   CUSTOM_ROUTER_TABLE_PATH,
   CustomRouterBlockedModelsResponseSchema,
+  CustomRouterStatusBatchResponseSchema,
   CustomRouterStatusResponseSchema,
   CustomRoutingTableResponseSchema,
   PAID_BENCHMARK_ADMIN_PATH,
@@ -39,7 +50,6 @@ import {
   type BenchmarkConfig,
   type AliasPromotionRequest,
   type BenchmarkPair,
-  type BenchmarkProfileQuotaError,
   type BenchmarkSchedulerOverrides,
   type BenchmarkKind,
   type BenchmarkQueueSelector,
@@ -47,22 +57,20 @@ import {
   type CustomRouterBenchmarkContext,
   type CustomRouterBlockedModelsRequest,
   type CustomRouterBlockedModelsResponse,
+  type CustomRouterStatusRequest,
   type OwnerType,
   type PaidBenchmarkAdminRequestStatus,
   type PaidBenchmarkWorkerRequest,
-  type PoolEntry,
 } from '@kilocode/auto-routing-contracts';
 import { AUTO_ROUTING_BENCHMARK_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import { parseInternalServiceEndpoint } from '@kilocode/web-shared/lib/internal-service-url';
 import * as z from 'zod';
 import {
   createWorkerAdminFetch,
-  ErrorBodySchema,
   parseRetryAfterSeconds,
   WORKER_ADMIN_TIMEOUT_MS,
   WORKER_TOKEN_UNAVAILABLE_ERROR,
   workerAdminCredential,
-  type ErrorBody,
 } from './worker-admin-fetch';
 
 /**
@@ -79,7 +87,7 @@ const fetchBenchmarkAdmin = createWorkerAdminFetch({
 export function getBenchmarkConfig(router: AutoRouter = DEFAULT_AUTO_ROUTER) {
   return fetchBenchmarkAdmin(
     'benchmarkAdminRead',
-    `/admin/config?router=${router}`,
+    `${BENCHMARK_ADMIN_CONFIG_PATH}?router=${router}`,
     { method: 'GET' },
     BenchmarkConfigResponseSchema
   );
@@ -88,7 +96,7 @@ export function getBenchmarkConfig(router: AutoRouter = DEFAULT_AUTO_ROUTER) {
 export function updateBenchmarkConfig(config: BenchmarkConfig, updatedByEmail: string) {
   return fetchBenchmarkAdmin(
     'benchmarkAdminWrite',
-    `/admin/config?router=${config.router}`,
+    `${BENCHMARK_ADMIN_CONFIG_PATH}?router=${config.router}`,
     {
       method: 'PUT',
       headers: {
@@ -104,7 +112,7 @@ export function updateBenchmarkConfig(config: BenchmarkConfig, updatedByEmail: s
 export function getBenchmarkSchedulerConfig() {
   return fetchBenchmarkAdmin(
     'benchmarkAdminRead',
-    '/admin/scheduler-config',
+    BENCHMARK_ADMIN_SCHEDULER_CONFIG_PATH,
     { method: 'GET' },
     BenchmarkSchedulerConfigResponseSchema
   );
@@ -116,7 +124,7 @@ export function updateBenchmarkSchedulerConfig(
 ) {
   return fetchBenchmarkAdmin(
     'benchmarkAdminWrite',
-    '/admin/scheduler-config',
+    BENCHMARK_ADMIN_SCHEDULER_CONFIG_PATH,
     {
       method: 'PUT',
       headers: {
@@ -138,7 +146,7 @@ export function listBenchmarkRuns(
   const suffix = query.size > 0 ? `?${query.toString()}` : '';
   return fetchBenchmarkAdmin(
     'benchmarkAdminRead',
-    `/admin/runs${suffix}`,
+    `${BENCHMARK_ADMIN_RUNS_PATH}${suffix}`,
     { method: 'GET' },
     BenchmarkRunsResponseSchema
   );
@@ -147,7 +155,7 @@ export function listBenchmarkRuns(
 export function getBenchmarkRunSummaries(runId: string, router: AutoRouter = DEFAULT_AUTO_ROUTER) {
   return fetchBenchmarkAdmin(
     'benchmarkAdminRead',
-    `/admin/runs/${encodeURIComponent(runId)}/summaries?router=${router}`,
+    `${benchmarkAdminRunSummariesPath(runId)}?router=${router}`,
     { method: 'GET' },
     BenchmarkRunSummariesResponseSchema
   );
@@ -161,7 +169,7 @@ export function startBenchmarkRun(
 ) {
   return fetchBenchmarkAdmin(
     'benchmarkAdminWrite',
-    `/admin/runs?router=${router}`,
+    `${BENCHMARK_ADMIN_RUNS_PATH}?router=${router}`,
     {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -174,7 +182,7 @@ export function startBenchmarkRun(
 export function getBenchmarkRegistry(router: AutoRouter = DEFAULT_AUTO_ROUTER) {
   return fetchBenchmarkAdmin(
     'benchmarkAdminRead',
-    `/admin/registry?router=${router}`,
+    `${BENCHMARK_ADMIN_REGISTRY_PATH}?router=${router}`,
     { method: 'GET' },
     BenchmarkRegistryResponseSchema
   );
@@ -188,7 +196,7 @@ export function requeueBenchmarkRegistry(
   if (options?.ignoreBackoff) {
     return fetchBenchmarkAdmin(
       'benchmarkAdminWrite',
-      `/admin/registry/requeue-immediate?router=${router}`,
+      `${BENCHMARK_ADMIN_REGISTRY_REQUEUE_IMMEDIATE_PATH}?router=${router}`,
       {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -199,7 +207,7 @@ export function requeueBenchmarkRegistry(
   }
   return fetchBenchmarkAdmin(
     'benchmarkAdminWrite',
-    `/admin/registry/requeue?router=${router}`,
+    `${BENCHMARK_ADMIN_REGISTRY_REQUEUE_PATH}?router=${router}`,
     {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -221,7 +229,7 @@ export async function readmitBenchmarkProfile(
 ) {
   const result = await fetchBenchmarkAdmin(
     'benchmarkAdminWrite',
-    `/admin/registry/readmit?router=${router}`,
+    `${BENCHMARK_ADMIN_REGISTRY_READMIT_PATH}?router=${router}`,
     {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -232,7 +240,7 @@ export async function readmitBenchmarkProfile(
   if (result.status !== 404) return result;
   return fetchBenchmarkAdmin(
     'benchmarkAdminWrite',
-    `/admin/registry/refresh?router=${router}`,
+    `${BENCHMARK_ADMIN_REGISTRY_REFRESH_PATH}?router=${router}`,
     {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -248,72 +256,13 @@ export function getBenchmarkRoutingTable(
 ) {
   return fetchBenchmarkAdmin(
     'benchmarkRoutingTablesRead',
-    `/admin/routing-table?router=${router}`,
+    `${BENCHMARK_ROUTING_TABLE_PATH}?router=${router}`,
     { method: 'GET', signal },
     BenchmarkRoutingTableResponseSchema
   );
 }
 
-export type RegisterOwnerBenchmarkProfilesResult =
-  | { ok: true }
-  | { ok: false; status: 429; quota: BenchmarkProfileQuotaError }
-  | { ok: false; status: number; error: ErrorBody };
-
-export async function registerOwnerBenchmarkProfiles(
-  request: {
-    router: AutoRouter;
-    ownerType: OwnerType;
-    ownerId: string;
-    entries: PoolEntry[];
-  },
-  signal: AbortSignal = AbortSignal.timeout(5_000)
-): Promise<RegisterOwnerBenchmarkProfilesResult> {
-  const endpoint = parseInternalServiceEndpoint(
-    AUTO_ROUTING_BENCHMARK_WORKER_URL,
-    `/admin/profiles/register?router=${request.router}`
-  );
-  const credential = endpoint
-    ? await workerAdminCredential(endpoint, 'benchmarkAdminWrite', signal)
-    : null;
-  if (!endpoint || credential?.kind === 'unconfigured') {
-    return {
-      ok: false,
-      status: 500,
-      error: { error: 'Auto routing benchmark worker is not configured' },
-    };
-  }
-  if (credential?.kind !== 'ready') {
-    // A spent deadline answers as the request would have: an abort.
-    signal.throwIfAborted();
-    return { ok: false, status: 503, error: { error: WORKER_TOKEN_UNAVAILABLE_ERROR } };
-  }
-  const response = await fetch(endpoint.toString(), {
-    method: 'POST',
-    headers: {
-      authorization: credential.authorization,
-      'content-type': 'application/json',
-    },
-    body: JSON.stringify(request),
-    signal,
-    ...(credential.redirect ? { redirect: credential.redirect } : {}),
-  });
-  const body: unknown = await response.json().catch(() => null);
-  if (response.ok && BenchmarkProfileStatusesResponseSchema.safeParse(body).success) {
-    return { ok: true };
-  }
-  if (response.status === 429) {
-    const quota = BenchmarkProfileQuotaErrorSchema.safeParse(body);
-    if (quota.success) return { ok: false, status: 429, quota: quota.data };
-  }
-  const error = ErrorBodySchema.safeParse(body);
-  return {
-    ok: false,
-    status: response.ok ? 502 : response.status,
-    error: error.success ? error.data : { error: `Request failed: ${response.status}` },
-  };
-}
-
-export function getCustomRouterStatus(request: CustomRouterBenchmarkContext) {
+export function getCustomRouterStatus(request: CustomRouterStatusRequest) {
   return fetchBenchmarkAdmin(
     'benchmarkAdminRead',
     CUSTOM_ROUTER_STATUS_PATH,
@@ -323,6 +272,19 @@ export function getCustomRouterStatus(request: CustomRouterBenchmarkContext) {
       body: JSON.stringify(request),
     },
     CustomRouterStatusResponseSchema
+  );
+}
+
+export function getCustomRouterStatusesBatch(requests: readonly CustomRouterStatusRequest[]) {
+  return fetchBenchmarkAdmin(
+    'benchmarkAdminRead',
+    CUSTOM_ROUTER_STATUS_BATCH_PATH,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ requests }),
+    },
+    CustomRouterStatusBatchResponseSchema
   );
 }
 
@@ -444,10 +406,11 @@ async function postPaidBenchmark<T>(
       },
       body: JSON.stringify(request),
       signal,
-      ...(credential.redirect ? { redirect: credential.redirect } : {}),
+      redirect: credential.redirect === 'manual' ? 'manual' : 'error',
     });
   } catch (error) {
-    const timedOut = error instanceof Error && error.name === 'TimeoutError';
+    const timedOut =
+      (error instanceof DOMException || error instanceof Error) && error.name === 'TimeoutError';
     return {
       ok: false,
       status: timedOut ? 504 : 502,
@@ -544,7 +507,7 @@ export function getPlatformMeasurements(baseRouter: AutoRouter) {
 export function cancelBenchmarkRun(runId: string, router: AutoRouter = DEFAULT_AUTO_ROUTER) {
   return fetchBenchmarkAdmin(
     'benchmarkAdminWrite',
-    `/admin/runs/${encodeURIComponent(runId)}/cancel?router=${router}`,
+    `${benchmarkAdminRunCancelPath(runId)}?router=${router}`,
     { method: 'POST' },
     BenchmarkRunCancelResponseSchema
   );

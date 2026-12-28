@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test } from '@jest/globals';
 import type Stripe from 'stripe';
 import { SEAT_PRICE_IDS } from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
+import { SEAT_SUBSCRIPTION_METADATA_TYPES } from '@kilocode/web-shared/lib/organizations/paid-seat-coverage';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { getStripeChargeInvoice } from '@kilocode/web-shared/lib/stripe-invoice-payments';
 
@@ -40,6 +41,7 @@ jest.mock('@/lib/kilo-pass-org/stripe-adapter', () => ({
 jest.mock('@/lib/kilo-pass/stripe-handlers', () => ({
   handleKiloPassInvoicePaid: jest.fn(async () => undefined),
   handleKiloPassSubscriptionEvent: jest.fn(async () => undefined),
+  handleKiloPassVoidedScheduledChangeInvoice: jest.fn(async () => ({ released: false })),
 }));
 jest.mock('@/lib/kiloclaw/stripe-handlers', () => ({
   handleKiloClawSubscriptionCreated: jest.fn(async () => undefined),
@@ -200,20 +202,41 @@ describe('paid seat coverage webhook dispatch', () => {
   ] as const)(
     '%s dispatches recognized seat subscription lifecycle events to the coverage handler',
     async type => {
-      const subscription = seatSubscriptionEventSubscription();
-      await processStripePaymentEventHook({
-        ...organizationEventBase(),
-        type,
-        data: { object: subscription, previous_attributes: {} },
-      } as Stripe.Event);
+      for (const metadataType of SEAT_SUBSCRIPTION_METADATA_TYPES) {
+        jest.clearAllMocks();
+        const subscription = seatSubscriptionEventSubscription();
+        subscription.metadata = { ...subscription.metadata, type: metadataType };
+        await processStripePaymentEventHook({
+          ...organizationEventBase(),
+          type,
+          data: { object: subscription, previous_attributes: {} },
+        } as Stripe.Event);
 
-      expect(handleSubscriptionEvent).toHaveBeenCalled();
-      expect(handlePaidSeatCoverageSubscriptionEvent).toHaveBeenCalledWith({
-        subscription,
-        eventCreated,
-      });
+        expect(handleSubscriptionEvent).toHaveBeenCalled();
+        expect(handlePaidSeatCoverageSubscriptionEvent).toHaveBeenCalledWith({
+          subscription,
+          eventCreated,
+        });
+      }
     }
   );
+
+  test.each([
+    'customer.subscription.created',
+    'customer.subscription.updated',
+    'customer.subscription.deleted',
+  ] as const)('%s discards subscriptions with unrecognized metadata types', async type => {
+    const subscription = seatSubscriptionEventSubscription();
+    subscription.metadata = { ...subscription.metadata, type: 'unrecognized-seat-type' };
+    await processStripePaymentEventHook({
+      ...organizationEventBase(),
+      type,
+      data: { object: subscription, previous_attributes: {} },
+    } as Stripe.Event);
+
+    expect(handleSubscriptionEvent).not.toHaveBeenCalled();
+    expect(handlePaidSeatCoverageSubscriptionEvent).not.toHaveBeenCalled();
+  });
 
   test('invoice.paid for an organization Kilo Pass add-on invoice also reconciles seat coverage', async () => {
     const invoice = seatInvoice({
@@ -428,7 +451,11 @@ describe('paid seat coverage webhook dispatch', () => {
         expect(handlePaidSeatCoverageDisputeEvent).toHaveBeenCalledWith({
           charge: expect.objectContaining({ id: 'ch_seat_webhook' }),
           eventCreated,
+          ...(type === 'charge.dispute.created' ? { invoice: null } : {}),
         });
+        expect(getStripeChargeInvoice).toHaveBeenCalledTimes(
+          type === 'charge.dispute.created' || type === 'charge.dispute.closed' ? 1 : 0
+        );
       } finally {
         retrieveCharge.mockRestore();
       }

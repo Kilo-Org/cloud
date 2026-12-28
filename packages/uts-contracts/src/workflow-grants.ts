@@ -6,8 +6,14 @@ import {
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import type { UtsEnvironment } from './environment';
-import { UtsAudienceSchema, UtsScopeSchema } from './token';
+import {
+  UtsAccessTokenClaimsSchema,
+  UtsAudienceSchema,
+  UtsScopeSchema,
+  type UtsAccessTokenClaims,
+} from './token';
 import { KILO_WEB_CLIENT_ID } from './clients';
+import { productBotUserId } from './bot-identities';
 import {
   BFF_RESOURCE_SCOPES,
   BITBUCKET_CODE_REVIEW_SCOPES,
@@ -19,7 +25,42 @@ import {
   UTS_CREDENTIAL_SCOPES,
   type UtsScopeEntry,
 } from './scopes';
-import { UtsWorkGrantTargetSchema } from './work-grants';
+import {
+  BOT_RUNTIME_PURPOSES,
+  type BotRuntimePurpose,
+  UtsWorkGrantTargetSchema,
+} from './work-grants';
+
+/** Only the direct workflow mint profile, never a child, targeted or runtime grant. */
+export const UTS_DIRECT_WORKFLOW_CLAIM_KEYS = [
+  'iss',
+  'exp',
+  'aud',
+  'sub',
+  'client_id',
+  'iat',
+  'jti',
+  'scope',
+  'org',
+  'act',
+  'req',
+  'sid',
+  'env',
+  'workflow_grant',
+] as const satisfies readonly (keyof UtsAccessTokenClaims)[];
+
+const directWorkflowClaimKeySet = new Set<string>(UTS_DIRECT_WORKFLOW_CLAIM_KEYS);
+
+/** Whether every own key of the claims object is a direct workflow mint claim key. */
+export function hasOnlyDirectWorkflowClaims(claims: object): boolean {
+  return Object.keys(claims).every(key => directWorkflowClaimKeySet.has(key));
+}
+
+/** The direct workflow mint profile: the shared access-token claims restricted to its keys. */
+export const UtsDirectWorkflowTokenClaimsSchema = UtsAccessTokenClaimsSchema.refine(
+  hasOnlyDirectWorkflowClaims,
+  'direct workflow tokens carry only direct workflow claim keys'
+);
 
 /**
  * Durable workflow grants (design 5.3): the authority behind an automation that runs after its
@@ -53,6 +94,7 @@ export const UTS_FACTORY_WORKFLOW_VERIFY_PATH = '/internal/workflow-grants/verif
 export const UTS_FACTORY_WORKFLOW_VERIFY_SCOPE = STS_UTS_WORKFLOW_GRANT_VERIFY.scope;
 export const UTS_FACTORY_WORKFLOW_RECOVER_PATH = '/internal/workflow-grants/recover-factory';
 export const UTS_FACTORY_WORKFLOW_REVOKE_PATH = '/internal/workflow-grants/revoke-factory';
+export const UTS_FACTORY_WORKFLOW_INACTIVE_HEADER = 'X-Kilo-Factory-Grant-Inactive';
 export const UTS_FACTORY_WORKFLOW_MANAGE_SCOPE = STS_UTS_FACTORY_WORKFLOW_MANAGE.scope;
 
 const canonicalUuid = z.uuid().transform(value => value.toLowerCase());
@@ -125,10 +167,8 @@ export const BitbucketCodeReviewGrantRevokeRequestSchema = z.strictObject({
   org: z.uuid(),
 });
 
-export const CODE_REVIEWER_SUBJECT_PREFIX = 'bot-code-review';
-
 export function bitbucketCodeReviewerSubject(organizationId: string): string {
-  return `${CODE_REVIEWER_SUBJECT_PREFIX}-${organizationId}`;
+  return productBotUserId(organizationId, 'code-review');
 }
 
 /** The STS scope (audience `uts`) a caller's service token must carry to mint. */
@@ -158,19 +198,23 @@ export function workflowScopeEligible(scope: string, entry: UtsScopeEntry): bool
 /** The most scopes one grant names. */
 export const UTS_WORKFLOW_GRANT_MAX_SCOPES = 8;
 
-/** The Web migration request: one existing forge connection's owner and its exact grant scopes. */
-export const WorkflowGrantMigrateGitForgeRequestSchema = z.strictObject({
+/** The connection identity fields shared by migration mint and derived revoke requests. */
+const MigratedGitForgeConnectionIdentitySchema = z.strictObject({
   user_id: z.string().min(1).max(255),
   scopes: z.array(UtsScopeSchema).min(1).max(UTS_WORKFLOW_GRANT_MAX_SCOPES),
-  org: z.uuid().nullable().optional(),
-  /** When the connection's owner last authorized it; the grant dies with a later revocation. */
-  authorized_at: z.iso.datetime(),
+  org: canonicalUuid.nullable().optional(),
   /**
    * The backfill checkpoint's key for this connection: the grant id is derived from it, so a
    * replay of the same request mints the same grant instead of a second one.
    */
   idempotency_key: z.string().min(1).max(255),
 });
+/** The Web migration request: one existing forge connection's owner and its exact grant scopes. */
+export const WorkflowGrantMigrateGitForgeRequestSchema =
+  MigratedGitForgeConnectionIdentitySchema.extend({
+    /** When the connection's owner last authorized it; the grant dies with a later revocation. */
+    authorized_at: z.iso.datetime(),
+  });
 export const WorkflowGrantMigrateGitForgeResponseSchema = z.strictObject({ grant_id: z.uuid() });
 
 /**
@@ -179,15 +223,10 @@ export const WorkflowGrantMigrateGitForgeResponseSchema = z.strictObject({ grant
  */
 export const WorkflowGrantMigrateGitForgeRevokeRequestSchema = z.union([
   z.strictObject({
-    grant_id: z.uuid(),
+    grant_id: canonicalUuid,
     user_id: z.string().min(1).max(255),
   }),
-  z.strictObject({
-    idempotency_key: z.string().min(1).max(255),
-    user_id: z.string().min(1).max(255),
-    scopes: z.array(UtsScopeSchema).min(1).max(UTS_WORKFLOW_GRANT_MAX_SCOPES),
-    org: z.uuid().nullable().optional(),
-  }),
+  MigratedGitForgeConnectionIdentitySchema,
 ]);
 export const WorkflowGrantMigrateGitForgeRevokeResponseSchema = z.strictObject({
   revoked: z.boolean(),
@@ -228,7 +267,7 @@ export async function deriveMigratedGitForgeGrantId(input: {
     MIGRATED_GIT_FORGE_GRANT_DOMAIN,
     input.environment,
     input.accountId,
-    input.org ?? '',
+    input.org?.toLowerCase() ?? '',
     [...input.scopes].sort().join(','),
     input.idempotencyKey,
   ]);
@@ -294,24 +333,32 @@ export function isCanonicalGitForgeGrantScopeSet(
   }
 }
 
+/** The bot automations run inside the web app today, so their workload is `web`. */
+const BOT_WORKFLOW_PURPOSES = Object.fromEntries(
+  BOT_RUNTIME_PURPOSES.map(purpose => [purpose, 'web' as const])
+) as { [P in BotRuntimePurpose]: 'web' };
+
 /**
  * Every automation the web app can create a grant for, and the STS workload that requests its
  * tokens. The purpose names the consent the user gives; UTS derives the workload from it, so a
- * browser can never create a grant another workload would hold. The bot automations run inside
- * the web app today, so their workload is `web`.
+ * browser can never create a grant another workload would hold.
  */
 export const UTS_WORKFLOW_PURPOSES = {
   'code-review': 'web',
   'security-auto-analysis': 'security-auto-analysis',
   'webhook-trigger': 'webhook-agent-ingest',
-  'slack-bot': 'web',
-  'discord-bot': 'web',
   'factory-workflow': 'factory',
   'git-forge': 'web',
-  'github-bot': 'web',
   'kiloclaw-instance': 'kiloclaw',
+  ...BOT_WORKFLOW_PURPOSES,
 } as const;
 export type UtsWorkflowPurpose = keyof typeof UTS_WORKFLOW_PURPOSES;
+
+/** Canonical purpose and workload constants derived from `UTS_WORKFLOW_PURPOSES`. */
+export const UTS_FACTORY_WORKFLOW_PURPOSE = 'factory-workflow' as const;
+export const UTS_FACTORY_WORKFLOW_WORKLOAD = UTS_WORKFLOW_PURPOSES[UTS_FACTORY_WORKFLOW_PURPOSE];
+export const UTS_GIT_FORGE_PURPOSE = 'git-forge' as const;
+export const UTS_GIT_FORGE_WORKLOAD = UTS_WORKFLOW_PURPOSES[UTS_GIT_FORGE_PURPOSE];
 
 export const UtsWorkflowPurposeSchema = z.enum(
   Object.keys(UTS_WORKFLOW_PURPOSES) as [UtsWorkflowPurpose, ...UtsWorkflowPurpose[]]
@@ -320,7 +367,7 @@ export const UtsWorkflowPurposeSchema = z.enum(
 /** The grant the BFF asks for: the automation's purpose, its exact scopes and its organization. */
 export const WorkflowGrantRequestSchema = z.discriminatedUnion('purpose', [
   z.strictObject({
-    purpose: UtsWorkflowPurposeSchema.exclude(['factory-workflow']),
+    purpose: UtsWorkflowPurposeSchema.exclude([UTS_FACTORY_WORKFLOW_PURPOSE]),
     scopes: z.array(UtsScopeSchema).min(1).max(UTS_WORKFLOW_GRANT_MAX_SCOPES),
     org: z.uuid().optional(),
     target: UtsWorkGrantTargetSchema.optional(),
@@ -328,7 +375,7 @@ export const WorkflowGrantRequestSchema = z.discriminatedUnion('purpose', [
     idempotency_key: z.never().optional(),
   }),
   z.strictObject({
-    purpose: z.literal('factory-workflow'),
+    purpose: z.literal(UTS_FACTORY_WORKFLOW_PURPOSE),
     scopes: z.tuple([z.literal(SANDBOX_V1_SCOPES.use)]),
     org: canonicalUuid,
     target: z.never().optional(),

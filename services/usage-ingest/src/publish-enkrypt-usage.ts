@@ -1,24 +1,41 @@
-import { EnkryptUsageWriteSchema, type EnkryptUsageQueueMessage } from '@kilocode/usage-contracts';
+import {
+  ENKRYPT_USAGE_QUEUE_KIND,
+  EnkryptUsageBatchWriteSchema,
+  EnkryptUsageWriteSchema,
+  USAGE_INGEST_ENKRYPT_USAGE_PATH,
+  createEnkryptUsageBatchQueueMessage,
+  createEnkryptUsageQueueMessage,
+  type EnkryptUsageBatchQueueMessage,
+  type EnkryptUsageQueueMessage,
+} from '@kilocode/usage-contracts';
 import type { Env } from './publish-usage';
 import { handlePublishTaggedUsage, type TaggedUsageIngress } from './publish-tagged-usage';
 import { flatRecordRejectionDetails } from './rejection-diagnostics';
 
-/** An Enkrypt record is a few hundred bytes, so its envelope stays far below the queue limit. */
-export const MAX_ENKRYPT_USAGE_BYTES = 8_192;
+/** A bounded batch of 32 records also stays below the queue message limit. */
+export const MAX_ENKRYPT_USAGE_BATCH_BYTES = 65_536;
 
 const enkryptFields: readonly string[] = Object.keys(EnkryptUsageWriteSchema.shape);
+const enkryptBatchFields: readonly string[] = Object.keys(EnkryptUsageBatchWriteSchema.shape);
 
-const enkryptIngress: TaggedUsageIngress<EnkryptUsageQueueMessage> = {
-  kind: 'enkrypt_usage',
-  path: '/enkrypt-usage',
-  maxBytes: MAX_ENKRYPT_USAGE_BYTES,
-  toMessage(value) {
-    const result = EnkryptUsageWriteSchema.safeParse(value);
-    return result.success
-      ? { message: { kind: 'enkrypt_usage', v: 1, record: result.data } }
-      : { rejection: flatRecordRejectionDetails(result.error, enkryptFields) };
-  },
-};
+const enkryptIngress: TaggedUsageIngress<EnkryptUsageQueueMessage | EnkryptUsageBatchQueueMessage> =
+  {
+    kind: ENKRYPT_USAGE_QUEUE_KIND,
+    path: USAGE_INGEST_ENKRYPT_USAGE_PATH,
+    maxBytes: MAX_ENKRYPT_USAGE_BATCH_BYTES,
+    toMessage(value) {
+      if (typeof value === 'object' && value !== null && Object.hasOwn(value, 'records')) {
+        const result = EnkryptUsageBatchWriteSchema.safeParse(value);
+        return result.success
+          ? { message: createEnkryptUsageBatchQueueMessage(result.data) }
+          : { rejection: flatRecordRejectionDetails(result.error, enkryptBatchFields) };
+      }
+      const result = EnkryptUsageWriteSchema.safeParse(value);
+      return result.success
+        ? { message: createEnkryptUsageQueueMessage(result.data) }
+        : { rejection: flatRecordRejectionDetails(result.error, enkryptFields) };
+    },
+  };
 
 /**
  * The gateway, the only Enkrypt producer, already holds the LLM publish secret, so accepting it

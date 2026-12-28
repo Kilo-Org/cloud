@@ -136,10 +136,10 @@ function canRevert(run: CloudAgentEnvironmentSetupRun): boolean {
   );
 }
 
-export function toSetupRunResponse(
+function buildSetupRunResponse(
   run: CloudAgentEnvironmentSetupRun,
-  draft: EnvironmentResponse | null,
-  target: EnvironmentResponse | null,
+  environmentName: string | null,
+  diff: SetupRunDiff | null,
   agentState: SetupRunAgentState | null
 ): SetupRunResponse {
   return {
@@ -156,7 +156,7 @@ export function toSetupRunResponse(
     draftEnvironmentId: run.draft_environment_id,
     targetEnvironmentId: run.target_environment_id,
     publishedEnvironmentId: run.published_environment_id,
-    environmentName: (draft ?? target)?.name ?? null,
+    environmentName,
     publishedRevision: run.data.published_revision,
     secretRequests: run.data.secret_requests,
     networkRequests: run.data.network_requests,
@@ -166,9 +166,30 @@ export function toSetupRunResponse(
     verificationCount: run.verification_count,
     verificationLimit: run.verification_limit,
     canRevert: canRevert(run),
-    diff: buildDiff(run, draft, target),
+    diff,
     agentState,
     createdAt: new Date(run.created_at).toISOString(),
     updatedAt: new Date(run.updated_at).toISOString(),
   };
+}
+
+export function toSetupRunResponse(
+  run: CloudAgentEnvironmentSetupRun,
+  draft: EnvironmentResponse | null,
+  target: EnvironmentResponse | null,
+  agentState: SetupRunAgentState | null
+): SetupRunResponse {
+  return buildSetupRunResponse(
+    run,
+    (draft ?? target)?.name ?? null,
+    buildDiff(run, draft, target),
+    agentState
+  );
+}
+
+export function toSetupRunListResponse(
+  run: CloudAgentEnvironmentSetupRun,
+  environmentName: string | null
+): SetupRunResponse {
+  return buildSetupRunResponse(run, environmentName, null, null);
 }

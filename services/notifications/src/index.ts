@@ -11,8 +11,8 @@ import {
 } from '@kilocode/db/schema';
 import { and, eq, inArray, isNotNull, isNull, or } from 'drizzle-orm';
 import { Hono } from 'hono';
-import type { MiddlewareHandler } from 'hono';
 import { cors } from 'hono/cors';
+import { readBoundedBody } from '@kilocode/worker-utils/bounded-stream-reader';
 import {
   INTERNAL_CALLER_HEADER,
   callerLabel,
@@ -38,6 +38,9 @@ import {
   glanceableScopeRefreshRequestSchema,
   internalDispatchRequestSchema,
   markBadgeReadInputSchema,
+  NOTIFICATIONS_DISPATCH_PATH,
+  NOTIFICATIONS_GLANCEABLE_REFRESH_PATH,
+  NOTIFICATION_PREFERENCE_COLUMNS,
   refreshGlanceableSessionsInputSchema,
   type RefreshGlanceableSessionsParams,
   type ClearBadgeBucketForUserInput,
@@ -52,7 +55,13 @@ import {
   type MarkBadgeReadResponse,
 } from '@kilocode/notifications';
 
-import { authMiddleware, notificationsUserGate, userBearerEnv, type AuthContext } from './auth';
+import {
+  authMiddleware,
+  badgeRoutes,
+  notificationsUserGate,
+  userBearerEnv,
+  type AuthContext,
+} from './auth';
 import {
   dispatchAgentSessionNotificationPush,
   type DispatchAgentSessionNotificationPushDeps,
@@ -65,10 +74,7 @@ import {
 } from './lib/cloud-agent-session-push';
 import { diagnosticMessageAcrossRpc, withDiagnosticStage } from './lib/diagnostic-error';
 import { dispatchInternalPushCore } from './lib/internal-dispatch-push';
-import {
-  NOTIFICATION_HISTORY_PRUNE_CRON,
-  pruneNotificationHistory,
-} from './lib/notification-history-prune';
+import { pruneNotificationHistory } from './lib/notification-history-prune';
 import { queue } from './queue-consumer';
 import {
   logCredentialRefused,
@@ -115,8 +121,7 @@ const app = new Hono<{ Bindings: NotificationsReceiverEnv; Variables: AuthContex
 // ── Structured logging context ──────────────────────────────────────────
 // Establishes AsyncLocalStorage context so all downstream logs (including
 // tags set by the auth middleware) propagate through the request.
-// Cast needed: workers-tagged-logger@1.0.0 was built against an older Hono.
-app.use('*', useWorkersLogger('notifications') as unknown as MiddlewareHandler);
+app.use('*', useWorkersLogger('notifications'));
 
 app.get('/', c => c.json({ ok: true }));
 
@@ -135,7 +140,27 @@ app.use(
 );
 app.use('/v1/*', authMiddleware);
 
-app.get('/v1/badges', async c => {
+/**
+ * Bytes one JSON request may carry. The largest is an internal dispatch that names every recipient
+ * of an organization alert, and tens of thousands of user IDs fit.
+ */
+const MAX_JSON_BODY_BYTES = 1024 * 1024;
+
+/** The JSON of a request, or null when it holds none. */
+async function readJsonBody(request: Request): Promise<{ body: unknown } | 'too_large' | null> {
+  if (Number(request.headers.get('content-length')) > MAX_JSON_BODY_BYTES) return 'too_large';
+  if (request.body === null) return null;
+  const read = await readBoundedBody(request.body, MAX_JSON_BODY_BYTES);
+  if (!read.ok) return read.reason === 'too_large' ? 'too_large' : null;
+  try {
+    const body: unknown = JSON.parse(new TextDecoder().decode(read.bytes));
+    return body === null ? null : { body };
+  } catch {
+    return null;
+  }
+}
+
+app.on([...badgeRoutes.badgesRead.methods], badgeRoutes.badgesRead.path, async c => {
   const userId = c.get('callerId');
   const stub = getNotificationChannelStub(c.env, userId);
   const buckets = await stub.listNonZeroBuckets(userId);
@@ -143,10 +168,11 @@ app.get('/v1/badges', async c => {
   return c.json(response);
 });
 
-app.post('/v1/badges/mark-read', async c => {
+app.on([...badgeRoutes.badgesWrite.methods], badgeRoutes.badgesWrite.path, async c => {
   const userId = c.get('callerId');
-  const body: unknown = await c.req.json().catch(() => null);
-  const parsedBody = markBadgeReadInputSchema.safeParse(body);
+  const read = await readJsonBody(c.req.raw);
+  if (read === 'too_large') return c.json({ error: 'Body too large' }, 413);
+  const parsedBody = markBadgeReadInputSchema.safeParse(read?.body);
   if (!parsedBody.success) {
     return c.json({ error: 'badgeBucket required' }, 400);
   }
@@ -290,7 +316,7 @@ app.get(internalReceiver.metadataPath, c => {
 // Internal service-to-service dispatch (low-balance + spend-alert +
 // security-finding). Intentionally outside `/v1/*` so user-JWT auth
 // middleware does not apply.
-app.post('/internal/v1/dispatch', async c => {
+app.post(NOTIFICATIONS_DISPATCH_PATH, async c => {
   const inspection = inspectBearerScope(c.req.header('authorization') ?? null);
   // The scope hint only selects the verifier; admitSts still checks the exact scope and the
   // exact `ai-gateway` workload.
@@ -310,10 +336,12 @@ app.post('/internal/v1/dispatch', async c => {
       : await internalAdmission(c, WEB_ROUTES.dispatch, inspection ?? undefined);
   if (refusal !== null) return refusal;
 
-  const body: unknown = await c.req.json().catch(() => null);
-  if (body === null) {
+  const read = await readJsonBody(c.req.raw);
+  if (read === 'too_large') return c.json({ error: 'Body too large' }, 413);
+  if (read === null) {
     return c.json({ error: 'Invalid body' }, 400);
   }
+  const { body } = read;
 
   const parsed = internalDispatchRequestSchema.safeParse(body);
   if (!parsed.success) {
@@ -363,7 +391,7 @@ app.post('/internal/v1/dispatch', async c => {
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const result = await dispatchInternalPushCore(parsed.data, {
     getRecipientDOStub: (userId: string) => getNotificationChannelStub(c.env, userId),
-    readPreferences: async userId => readPreferencesRow(db, userId),
+    readPreferencesBatch: async userIds => readPreferencesRows(db, userIds),
   });
   const failedRecipients = result.perRecipient.filter(r => r.outcome === 'failed').length;
   if (failedRecipients > 0) {
@@ -386,12 +414,13 @@ app.post('/internal/v1/dispatch', async c => {
 // the new card for as long as the current agent state does not change. Same
 // internal-secret auth as the dispatch route; the DO owns the rate limit, so a
 // refresh inside the delivery window is deferred rather than dropped.
-app.post('/internal/v1/glanceable-refresh', async c => {
+app.post(NOTIFICATIONS_GLANCEABLE_REFRESH_PATH, async c => {
   const refusal = await internalAdmission(c, WEB_ROUTES.glanceableRefresh);
   if (refusal !== null) return refusal;
 
-  const body: unknown = await c.req.json().catch(() => null);
-  const parsed = glanceableScopeRefreshRequestSchema.safeParse(body);
+  const read = await readJsonBody(c.req.raw);
+  if (read === 'too_large') return c.json({ error: 'Body too large' }, 413);
+  const parsed = glanceableScopeRefreshRequestSchema.safeParse(read?.body);
   if (!parsed.success) {
     return c.json({ error: 'Invalid body' }, 400);
   }
@@ -419,14 +448,10 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
   }
 
   /**
-   * Retention sweep for the notification history this worker writes. Any other
-   * cron warns rather than running a sweep the trigger did not ask for.
+   * Retention sweep for the notification history this worker writes.
+   * `wrangler.jsonc` owns the single cron trigger that runs it.
    */
-  async scheduled(controller: ScheduledController): Promise<void> {
-    if (controller.cron !== NOTIFICATION_HISTORY_PRUNE_CRON) {
-      console.warn('notifications_worker_unrecognized_cron', { cron: controller.cron });
-      return;
-    }
+  async scheduled(_controller: ScheduledController): Promise<void> {
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
     const { deleted, hasMore } = await pruneNotificationHistory(db);
     console.log('notification_history_prune_complete', { deleted, hasMore });
@@ -664,6 +689,12 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
   private cloudAgentSessionPushDeps(): DispatchCloudAgentSessionPushDeps {
     let db: ReturnType<typeof getWorkerDb> | undefined;
     const getDbForCall = () => (db ??= getWorkerDb(this.env.HYPERDRIVE.connectionString));
+    // `getWorkerDb` fixes `pg.Pool` at `max: 1`, so a shared pool would
+    // serialize the preference read behind the session lookup even when both
+    // are started together. A separate pool lets the two queries overlap.
+    let preferencesDb: ReturnType<typeof getWorkerDb> | undefined;
+    const getPreferencesDb = () =>
+      (preferencesDb ??= getWorkerDb(this.env.HYPERDRIVE.connectionString));
 
     return {
       // Each read binds the user, session or organization id: a failure leaves
@@ -706,7 +737,7 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
         );
         return membership !== undefined;
       },
-      readPreferences: async userId => readPreferencesRow(getDbForCall(), userId),
+      readPreferences: async userId => readPreferencesRow(getPreferencesDb(), userId),
       dispatchPush: input => getNotificationChannelStub(this.env, input.userId).dispatchPush(input),
     };
   }
@@ -721,22 +752,52 @@ export default NotificationsService;
  * (`agent_push_enabled` swallows it to `failed`; cloud-agent-session
  * surfaces it as `dispatch_failed`).
  */
+const USER_NOTIFICATION_PREFERENCE_SELECTION = {
+  agentPushEnabled: user_notification_preferences[NOTIFICATION_PREFERENCE_COLUMNS.agentUpdates],
+  agentAttentionEnabled:
+    user_notification_preferences[NOTIFICATION_PREFERENCE_COLUMNS.agentAttention],
+  sessionStatusEnabled:
+    user_notification_preferences[NOTIFICATION_PREFERENCE_COLUMNS.sessionStatus],
+  balanceAlertsEnabled:
+    user_notification_preferences[NOTIFICATION_PREFERENCE_COLUMNS.balanceAlerts],
+  spendAlertsEnabled: user_notification_preferences[NOTIFICATION_PREFERENCE_COLUMNS.spendAlerts],
+  securityFindingsEnabled:
+    user_notification_preferences[NOTIFICATION_PREFERENCE_COLUMNS.securityFindings],
+} as const;
+
 async function readPreferencesRow(
   db: ReturnType<typeof getWorkerDb>,
   userId: string
 ): Promise<UserNotificationPreferences | null> {
   const [row] = await db
-    .select({
-      agentPushEnabled: user_notification_preferences.agent_push_enabled,
-      agentAttentionEnabled: user_notification_preferences.agent_attention_enabled,
-      sessionStatusEnabled: user_notification_preferences.session_status_enabled,
-      balanceAlertsEnabled: user_notification_preferences.balance_alerts_enabled,
-      spendAlertsEnabled: user_notification_preferences.spend_alerts_enabled,
-      securityFindingsEnabled: user_notification_preferences.security_findings_enabled,
-    })
+    .select(USER_NOTIFICATION_PREFERENCE_SELECTION)
     .from(user_notification_preferences)
     .where(eq(user_notification_preferences.user_id, userId))
     .limit(1);
   if (!row) return null;
   return row;
+}
+
+/**
+ * Read the full per-category preference rows for a set of users in one query.
+ * Users with no row are absent from the Map (default-on for every category).
+ * A thrown DB error propagates so dispatch can fail closed for the batch.
+ */
+async function readPreferencesRows(
+  db: ReturnType<typeof getWorkerDb>,
+  userIds: string[]
+): Promise<Map<string, UserNotificationPreferences>> {
+  const preferences = new Map<string, UserNotificationPreferences>();
+  if (userIds.length === 0) return preferences;
+  const rows = await db
+    .select({
+      userId: user_notification_preferences.user_id,
+      ...USER_NOTIFICATION_PREFERENCE_SELECTION,
+    })
+    .from(user_notification_preferences)
+    .where(inArray(user_notification_preferences.user_id, userIds));
+  for (const { userId, ...prefs } of rows) {
+    preferences.set(userId, prefs);
+  }
+  return preferences;
 }

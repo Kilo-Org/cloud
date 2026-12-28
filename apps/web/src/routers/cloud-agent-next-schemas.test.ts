@@ -9,7 +9,9 @@ import {
   baseCreateWorktreeChatNextSchema,
   baseGetSandboxStatusNextOutputSchema,
   baseGetSandboxStatusNextSchema,
+  baseGetMessageResultNextOutputSchema,
   baseGetSessionNextOutputSchema,
+  baseAnswerPermissionNextSchema,
   basePrepareSessionNextSchema,
   organizationPrepareSessionNextSchema,
   personalPrepareSessionNextSchema,
@@ -28,8 +30,26 @@ import {
   baseRestackWorktreeBranchNextSchema,
   baseCreatePreviewNextSchema,
   basePreviewOptionsNextSchema,
+  baseCreateTerminalNextSchema,
+  baseResizeTerminalNextSchema,
+  baseCloseTerminalNextSchema,
+  baseCreateTerminalNextOutputSchema,
+  baseResizeTerminalNextOutputSchema,
+  baseCloseTerminalNextOutputSchema,
+  cloudAgentTerminalPtyIdSchema,
+  cloudAgentTerminalSizeSchema,
+  cloudAgentTerminalPtySchema,
+  executionStatusNextSchema,
 } from './cloud-agent-next-schemas';
 import { MAX_MCP_PLAINTEXT_BYTES } from '@cloud-agent-shared/prepare-session-limits';
+import { SessionMessageCompletionSourceSchema } from '@cloud-agent-shared/session-message-state';
+import {
+  CLOUD_AGENT_MESSAGE_RESULT_STATUSES,
+  PERMISSION_RESPONSES,
+  CloudAgentExecutionStatusProjectionSchema,
+  CloudAgentMessageResultBaseOutputSchema,
+  CloudAgentMessageResultStatusSchema,
+} from '@kilocode/session-ingest-contracts';
 
 const MESSAGE_UUID = '12345678-1234-4234-9234-123456789abc';
 const ATTACHMENT_ID = '87654321-4321-4321-8321-cba987654321';
@@ -370,6 +390,49 @@ describe('baseGetSessionNextOutputSchema', () => {
 
     expect(baseGetSessionNextOutputSchema.parse(response)).toEqual(response);
   });
+
+  it('derives the execution projection from the canonical shared contract', () => {
+    expect(executionStatusNextSchema).toBe(CloudAgentExecutionStatusProjectionSchema);
+    expect(baseGetSessionNextOutputSchema.shape.execution).toBe(
+      CloudAgentExecutionStatusProjectionSchema
+    );
+  });
+
+  it.each(['healthy', 'stale', 'unknown'] as const)(
+    'accepts canonical execution health %s',
+    health => {
+      const execution = {
+        id: MESSAGE_UUID,
+        status: 'running' as const,
+        startedAt: 1_000,
+        lastHeartbeat: 2_000,
+        processId: 'process_1',
+        error: null,
+        health,
+      };
+
+      expect(baseGetSessionNextOutputSchema.parse({ ...baseSession, execution }).execution).toEqual(
+        execution
+      );
+    }
+  );
+
+  it('rejects non-canonical execution health statuses', () => {
+    expect(
+      baseGetSessionNextOutputSchema.safeParse({
+        ...baseSession,
+        execution: {
+          id: MESSAGE_UUID,
+          status: 'running',
+          startedAt: 1_000,
+          lastHeartbeat: 2_000,
+          processId: 'process_1',
+          error: null,
+          health: 'none',
+        },
+      }).success
+    ).toBe(false);
+  });
 });
 
 describe('baseWorktreeChangesNextSchema', () => {
@@ -470,6 +533,28 @@ describe('cloudAgentGetAttachmentUploadUrlSchema', () => {
       extension: 'kilo',
     });
     expect(result.success).toBe(true);
+  });
+
+  it.each([
+    'text/html',
+    'TEXT/HTML',
+    'application/xml',
+    'text/xml',
+    'text/xsl',
+    'image/svg',
+    'image/svg+xml',
+    'application/xhtml+xml',
+    'multipart/related',
+    'message/rfc822',
+  ])('rejects active markup contentType %s when extension is provided', contentType => {
+    const result = cloudAgentGetAttachmentUploadUrlSchema.safeParse({
+      messageUuid: MESSAGE_UUID,
+      attachmentId: ATTACHMENT_ID,
+      contentType,
+      contentLength: 4096,
+      extension: 'kilo',
+    });
+    expect(result.success).toBe(false);
   });
 
   it('rejects a malformed contentType even when extension is provided', () => {
@@ -1356,6 +1441,61 @@ describe('basePrepareSessionNextSchema config caps', () => {
     expect(accepts({ runtimeSkills: [skillWithFiles(overCap)] })).toBe(false);
   });
 
+  it('rejects unsafe skill companion file paths and case-folded duplicates', () => {
+    expect(accepts({ runtimeSkills: [skillWithFiles({ 'notes.md': 'x' })] })).toBe(true);
+    expect(accepts({ runtimeSkills: [skillWithFiles({ '': 'x' })] })).toBe(false);
+    expect(accepts({ runtimeSkills: [skillWithFiles({ '../escape.md': 'x' })] })).toBe(false);
+    expect(accepts({ runtimeSkills: [skillWithFiles({ 'nested/../escape.md': 'x' })] })).toBe(
+      false
+    );
+    expect(accepts({ runtimeSkills: [skillWithFiles({ 'SKILL.md': 'x' })] })).toBe(false);
+    expect(accepts({ runtimeSkills: [skillWithFiles({ 'skill.md': 'x' })] })).toBe(false);
+    expect(accepts({ runtimeSkills: [skillWithFiles({ 'bad name.md': 'x' })] })).toBe(false);
+    expect(accepts({ runtimeSkills: [skillWithFiles({ 'Notes.md': 'x', 'notes.md': 'y' })] })).toBe(
+      false
+    );
+  });
+
+  it('caps runtime skills at 50 and runtime agents at 20 entries', () => {
+    const skill = (index: number) => ({ name: `skill-${index}`, rawMarkdown: 'body' });
+    const agent = (index: number) => ({
+      slug: `agent-${index}`,
+      name: `Agent ${index}`,
+      config: {},
+    });
+    const skills = (count: number) => Array.from({ length: count }, (_, index) => skill(index));
+    const agents = (count: number) => Array.from({ length: count }, (_, index) => agent(index));
+
+    expect(accepts({ runtimeSkills: skills(50) })).toBe(true);
+    expect(accepts({ runtimeSkills: skills(51) })).toBe(false);
+    expect(accepts({ runtimeAgents: agents(20) })).toBe(true);
+    expect(accepts({ runtimeAgents: agents(21) })).toBe(false);
+  });
+
+  it('rejects reserved CLI agent slugs in runtime agents', () => {
+    for (const slug of ['plan', 'code', 'custom', 'general', 'build']) {
+      expect(accepts({ runtimeAgents: [{ slug, name: 'Reserved', config: {} }] })).toBe(false);
+    }
+    expect(accepts({ runtimeAgents: [{ slug: 'my-agent', name: 'Custom', config: {} }] })).toBe(
+      true
+    );
+  });
+
+  it('validates runtime agent permissions at the web boundary', () => {
+    const withPermission = (permission: unknown) => ({
+      runtimeAgents: [{ slug: 'my-agent', name: 'Custom', config: { permission } }],
+    });
+
+    expect(accepts(withPermission('allow'))).toBe(true);
+    expect(accepts(withPermission({ edit: 'deny', bash: { 'git *': 'ask' } }))).toBe(true);
+    expect(accepts(withPermission({ edit: null }))).toBe(true);
+
+    expect(accepts(withPermission('sometimes'))).toBe(false);
+    expect(accepts(withPermission({ edit: 'sometimes' }))).toBe(false);
+    expect(accepts(withPermission({ bash: { 'git *': true } }))).toBe(false);
+    expect(accepts(withPermission(['allow']))).toBe(false);
+  });
+
   it('caps environment variables at 50 entries', () => {
     expect(accepts({ envVars: entries(50) })).toBe(true);
     expect(accepts({ envVars: entries(51) })).toBe(false);
@@ -1416,6 +1556,22 @@ describe('basePrepareSessionNextSchema config caps', () => {
     expect(accepts({ mcpServers: { '': { type: 'local', command: ['node'] } } })).toBe(false);
     expect(accepts(withLocalServer({ environment: { '': 'value' } }))).toBe(false);
     expect(accepts(withRemoteServer({ headers: { '': 'value' } }))).toBe(false);
+  });
+
+  it('rejects fractional and non-positive MCP server timeouts', () => {
+    for (const timeout of [0, -1, 1.5]) {
+      expect(accepts(withLocalServer({ timeout }))).toBe(false);
+      expect(accepts(withRemoteServer({ timeout }))).toBe(false);
+    }
+    expect(accepts(withLocalServer({ timeout: 3_600_000 }))).toBe(true);
+    expect(accepts(withRemoteServer({ timeout: 3_600_000 }))).toBe(true);
+  });
+
+  it('caps plain MCP secret values at 8192 characters like the attach schema', () => {
+    expect(accepts(withLocalServer({ environment: { KEY: 'x'.repeat(8192) } }))).toBe(true);
+    expect(accepts(withLocalServer({ environment: { KEY: 'x'.repeat(8193) } }))).toBe(false);
+    expect(accepts(withRemoteServer({ headers: { KEY: 'x'.repeat(8192) } }))).toBe(true);
+    expect(accepts(withRemoteServer({ headers: { KEY: 'x'.repeat(8193) } }))).toBe(false);
   });
 
   it('caps the MCP secret plaintext and the submitted size', () => {
@@ -1483,4 +1639,215 @@ describe('basePrepareSessionNextSchema config caps', () => {
     };
     expect(basePrepareSessionNextSchema.safeParse(input).success).toBe(true);
   });
+});
+
+describe('baseGetMessageResultNextOutputSchema', () => {
+  it.each([
+    'assistant_message_event',
+    'manual_compact_summarize',
+    'idle_reconciliation',
+    'wrapper_failure',
+    'interrupt',
+    'delivery_failure',
+    'canceled',
+  ] as const)('accepts %s completion sources', completionSource => {
+    expect(SessionMessageCompletionSourceSchema.safeParse(completionSource).success).toBe(true);
+    expect(
+      baseGetMessageResultNextOutputSchema.safeParse({
+        cloudAgentSessionId: 'workspace_12345678-1234-1234-1234-123456789012',
+        messageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMn',
+        status: 'completed',
+        createdAt: 1,
+        completionSource,
+      }).success
+    ).toBe(true);
+  });
+
+  it('reuses the canonical message result status schema', () => {
+    expect([...CLOUD_AGENT_MESSAGE_RESULT_STATUSES]).toEqual([
+      'queued',
+      'running',
+      'completed',
+      'failed',
+      'interrupted',
+    ]);
+    expect(baseGetMessageResultNextOutputSchema.shape.status).toBe(
+      CloudAgentMessageResultStatusSchema
+    );
+    expect(baseGetMessageResultNextOutputSchema.shape.assistant).toBe(
+      CloudAgentMessageResultBaseOutputSchema.shape.assistant
+    );
+  });
+
+  it('preserves shared message-result fields from the canonical base schema', () => {
+    const result = {
+      cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000001',
+      messageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMn',
+      status: 'completed',
+      createdAt: 1,
+      queuedAt: 2,
+      acceptedAt: 3,
+      terminalAt: 4,
+      gateResult: 'pass',
+      branch: 'feature/example',
+      assistant: { messageId: 'assistant_1', text: 'done' },
+    } as const;
+
+    expect(baseGetMessageResultNextOutputSchema.parse(result)).toEqual(result);
+  });
+
+  it.each(CLOUD_AGENT_MESSAGE_RESULT_STATUSES)(
+    'accepts canonical %s result statuses and rejects unknown ones',
+    status => {
+      const result = {
+        cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000001',
+        messageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMn',
+        status,
+        createdAt: 1,
+      };
+      expect(baseGetMessageResultNextOutputSchema.safeParse(result).success).toBe(true);
+      expect(
+        baseGetMessageResultNextOutputSchema.safeParse({ ...result, status: 'canceled' }).success
+      ).toBe(false);
+    }
+  );
+});
+
+describe('terminal PTY schemas', () => {
+  const sessionId = 'workspace_00000000-0000-4000-8000-000000000001';
+
+  it('validates PTY ids with the shared 1..128 character pattern', () => {
+    expect(cloudAgentTerminalPtyIdSchema.safeParse('pty-01_A').success).toBe(true);
+    expect(cloudAgentTerminalPtyIdSchema.safeParse('a'.repeat(128)).success).toBe(true);
+    expect(cloudAgentTerminalPtyIdSchema.safeParse('').success).toBe(false);
+    expect(cloudAgentTerminalPtyIdSchema.safeParse('a'.repeat(129)).success).toBe(false);
+    expect(cloudAgentTerminalPtyIdSchema.safeParse('bad id').success).toBe(false);
+    expect(cloudAgentTerminalPtyIdSchema.safeParse('bad/id').success).toBe(false);
+  });
+
+  it('enforces the shared terminal dimension bounds', () => {
+    expect(cloudAgentTerminalSizeSchema.safeParse({ cols: 2, rows: 2 }).success).toBe(true);
+    expect(cloudAgentTerminalSizeSchema.safeParse({ cols: 500, rows: 200 }).success).toBe(true);
+    for (const invalid of [
+      { cols: 1, rows: 2 },
+      { cols: 501, rows: 2 },
+      { cols: 2, rows: 1 },
+      { cols: 2, rows: 201 },
+      { cols: 80.5, rows: 24 },
+      { cols: 80, rows: 24.5 },
+    ]) {
+      expect(cloudAgentTerminalSizeSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
+  it('requires cols and rows together on create and resize inputs', () => {
+    const base = { cloudAgentSessionId: sessionId };
+    expect(baseCreateTerminalNextSchema.safeParse(base).success).toBe(true);
+    expect(baseCreateTerminalNextSchema.safeParse({ ...base, cols: 80, rows: 24 }).success).toBe(
+      true
+    );
+    const colsOnly = baseCreateTerminalNextSchema.safeParse({ ...base, cols: 80 });
+    expect(colsOnly.success).toBe(false);
+    expect(colsOnly.error?.issues[0]?.message).toBe('cols and rows must be provided together');
+    expect(baseCreateTerminalNextSchema.safeParse({ ...base, rows: 24 }).success).toBe(false);
+    expect(
+      baseResizeTerminalNextSchema.safeParse({ ...base, ptyId: 'pty-1', cols: 80 }).success
+    ).toBe(false);
+    expect(baseCloseTerminalNextSchema.safeParse({ ...base, ptyId: 'bad id' }).success).toBe(false);
+  });
+
+  it('validates PTY descriptors and non-strict terminal result outputs', () => {
+    const base = { cloudAgentSessionId: sessionId };
+    const pty = {
+      id: 'pty-1',
+      title: 'Terminal',
+      command: 'bash',
+      args: [],
+      cwd: '/workspace',
+      status: 'running',
+      pid: 123,
+    };
+    expect(cloudAgentTerminalPtySchema.safeParse(pty).success).toBe(true);
+    expect(cloudAgentTerminalPtySchema.safeParse({ ...pty, status: 'paused' }).success).toBe(false);
+    expect(
+      baseCreateTerminalNextOutputSchema.safeParse({
+        ...base,
+        pty,
+        ptyId: pty.id,
+        extraFromNewerWorker: true,
+      }).success
+    ).toBe(true);
+    expect(baseResizeTerminalNextOutputSchema.safeParse({ pty, extra: true }).success).toBe(true);
+    expect(
+      baseCloseTerminalNextOutputSchema.safeParse({ success: true, extra: true }).success
+    ).toBe(true);
+  });
+});
+
+describe('baseAnswerPermissionNextSchema', () => {
+  const base = { sessionId: 'session-1', permissionId: 'permission-1' };
+
+  it('accepts exactly the canonical permission responses', () => {
+    expect([...PERMISSION_RESPONSES]).toEqual(['once', 'always', 'reject']);
+    for (const response of ['once', 'always', 'reject']) {
+      expect(baseAnswerPermissionNextSchema.safeParse({ ...base, response }).success).toBe(true);
+    }
+    expect(baseAnswerPermissionNextSchema.safeParse({ ...base, response: 'never' }).success).toBe(
+      false
+    );
+  });
+});
+
+describe('repository path validation', () => {
+  const base = {
+    mode: 'code',
+    model: 'kilo/test-model',
+    prompt: 'Implement the change',
+  };
+
+  it('accepts GitHub owner/repo and GitLab nested project paths', () => {
+    expect(
+      basePrepareSessionNextSchema.safeParse({ ...base, githubRepo: 'acme/repo' }).success
+    ).toBe(true);
+    expect(
+      basePrepareSessionNextSchema.safeParse({ ...base, gitlabProject: 'group/project' }).success
+    ).toBe(true);
+    expect(
+      basePrepareSessionNextSchema.safeParse({
+        ...base,
+        gitlabProject: 'group/subgroup/project',
+      }).success
+    ).toBe(true);
+  });
+
+  it('rejects three-segment GitHub paths and single-segment GitLab paths', () => {
+    expect(
+      basePrepareSessionNextSchema.safeParse({ ...base, githubRepo: 'group/subgroup/repo' }).success
+    ).toBe(false);
+    expect(
+      basePrepareSessionNextSchema.safeParse({ ...base, gitlabProject: 'project' }).success
+    ).toBe(false);
+  });
+
+  it.each(['acme/..', 'acme/.', '../repo', './repo', 'group/../project', 'group/./project'])(
+    'rejects dot segments in %s',
+    repo => {
+      expect(basePrepareSessionNextSchema.safeParse({ ...base, githubRepo: repo }).success).toBe(
+        false
+      );
+      expect(basePrepareSessionNextSchema.safeParse({ ...base, gitlabProject: repo }).success).toBe(
+        false
+      );
+      expect(
+        basePrepareSessionNextSchema.safeParse({
+          ...base,
+          bitbucketRepo: {
+            fullName: repo,
+            workspaceUuid: MESSAGE_UUID,
+            repositoryUuid: ATTACHMENT_ID,
+          },
+        }).success
+      ).toBe(false);
+    }
+  );
 });

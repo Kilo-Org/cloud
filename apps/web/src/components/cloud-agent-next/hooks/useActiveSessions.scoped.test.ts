@@ -23,7 +23,7 @@ jest.mock('@/lib/trpc/utils', () => ({
     activeSessions: {
       list: {
         queryOptions: (input?: unknown) => ({
-          queryKey: ['activeSessions', 'list', input],
+          queryKey: [['activeSessions', 'list'], { input, type: 'query' }],
           queryFn: ({ signal, queryKey }: { signal?: AbortSignal; queryKey: readonly unknown[] }) =>
             new Promise<{ sessions: ActiveSession[] }>((resolve, reject) => {
               const read: Read = {
@@ -123,13 +123,18 @@ function installDom() {
 
 const SESSION_ID = 'ses_12345678901234567890123456';
 const FENCE = '11111111-1111-4111-8111-111111111111';
+const USER_ID = 'synthetic-user-a';
+const OTHER_USER_ID = 'synthetic-user-b';
 const ORG_INPUT = { organizationId: 'org-1' };
 const ORG_A_INPUT = { organizationId: 'org-a' };
 const ORG_B_INPUT = { organizationId: 'org-b' };
 const SCOPED_PERSONAL_INPUT = { organizationId: null };
 
-function keyHashOf(input: unknown): string {
-  return JSON.stringify(['activeSessions', 'list', input]);
+function keyHashOf(input: unknown, userId?: string): string {
+  return JSON.stringify([
+    ['activeSessions', 'list'],
+    userId === undefined ? { input, type: 'query' } : { input, type: 'query', userId },
+  ]);
 }
 
 function readsFor(keyHash: string): Read[] {
@@ -213,16 +218,23 @@ describe('useActiveSessions push invalidation', () => {
     organizationId,
     tenant,
     scoped,
+    userId,
   }: {
     organizationId?: string;
     tenant?: string | null;
     scoped: boolean;
+    userId?: string;
   }) {
-    useActiveSessions({ organizationId, tenant, scoped, paused: false });
+    useActiveSessions({ organizationId, tenant, userId, scoped, paused: false });
     return null;
   }
 
-  function render(props: { organizationId?: string; tenant?: string | null; scoped: boolean }) {
+  function render(props: {
+    organizationId?: string;
+    tenant?: string | null;
+    scoped: boolean;
+    userId?: string;
+  }) {
     act(() =>
       root.render(
         createElement(QueryClientProvider, { client: queryClient }, createElement(Harness, props))
@@ -334,6 +346,35 @@ describe('useActiveSessions push invalidation', () => {
     await settle();
 
     expect(cached(keyB).map(session => session.status)).toEqual(['busy']);
+  });
+
+  it('keeps another user roster cache isolated in the same organization', async () => {
+    const keyA = keyHashOf(ORG_A_INPUT, USER_ID);
+    const keyB = keyHashOf(ORG_A_INPUT, OTHER_USER_ID);
+    queryClient.setQueryData(JSON.parse(keyB) as unknown[], {
+      sessions: [row('idle', 'org-a')],
+    });
+    render({ organizationId: 'org-a', tenant: 'org-a', scoped: false, userId: USER_ID });
+    await settle();
+    if (!emitter.listener) throw new Error('roster did not subscribe');
+    expect(readsFor(keyA)).toHaveLength(1);
+    expect(cached(keyA)).toEqual([]);
+    expect(cached(keyB).map(session => session.status)).toEqual(['idle']);
+
+    lastReadFor(keyA).resolve([row('busy', 'org-a')]);
+    await settle();
+    expect(cached(keyA).map(session => session.status)).toEqual(['busy']);
+    expect(cached(keyB).map(session => session.status)).toEqual(['idle']);
+
+    await act(async () => {
+      emitter.listener?.(statusPush('question', 'org-a'));
+    });
+    await waitForInvalidationWindow();
+    expect(queryClient.getQueryState(JSON.parse(keyA) as unknown[])?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(JSON.parse(keyB) as unknown[])?.isInvalidated).toBeFalsy();
+    lastReadFor(keyA).resolve([row('question', 'org-a')]);
+    await settle();
+    expect(cached(keyB).map(session => session.status)).toEqual(['idle']);
   });
 
   it('coalesces a burst of pushes into one read per window', async () => {

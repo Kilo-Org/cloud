@@ -1,4 +1,13 @@
 /* eslint-disable max-lines -- one suite per Home family and state, sharing the swift-ui recording harness and the vertical layout model */
+import {
+  children,
+  collect,
+  mockComponent,
+  mockModifier,
+  type Rendered,
+  texts,
+} from './swift-ui-test-utils';
+
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { buildGlanceableSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
@@ -22,16 +31,6 @@ import {
   type GlanceableWidgetProps,
   toWidgetProps,
 } from './view-props';
-
-/** A swift-ui primitive stand-in: the kind tag rides on the function itself. */
-function mockComponent(kind: string) {
-  return Object.assign((props: Record<string, unknown>) => ({ kind, props }), { kind });
-}
-
-/** A recording swift-ui modifier stub. */
-function mockModifier(name: string) {
-  return (args?: unknown) => ({ $type: name, args });
-}
 
 const createWidgetCalls = vi.hoisted((): [string, unknown, unknown][] => []);
 vi.mock('expo-widgets', () => ({
@@ -140,7 +139,6 @@ const NATIVE_401_BLANK = {
   accessibilityLabel: 'Open Kilo to see agents',
 } satisfies GlanceableWidgetProps;
 
-type Rendered = { kind: string; props: Record<string, unknown> };
 type Modifier = { $type: string; args: Record<string, unknown> | undefined };
 
 function render(
@@ -163,46 +161,6 @@ function render(
     widgetRenderingMode: renderingMode,
     configuration: undefined,
   }) as unknown as Rendered;
-}
-
-function element(node: unknown): Rendered | null {
-  // eslint-disable-next-line anti-slop/no-runtime-typeof -- walks the untyped JSX element tree
-  if (node === null || typeof node !== 'object' || !('type' in node) || !('props' in node)) {
-    return null;
-  }
-  const { type, props } = node;
-  if (
-    // eslint-disable-next-line anti-slop/no-runtime-typeof -- walks the untyped JSX element tree
-    typeof type !== 'function' ||
-    !('kind' in type) ||
-    // eslint-disable-next-line anti-slop/no-runtime-typeof -- walks the untyped JSX element tree
-    typeof type.kind !== 'string' ||
-    props === null ||
-    // eslint-disable-next-line anti-slop/no-runtime-typeof -- walks the untyped JSX element tree
-    typeof props !== 'object'
-  ) {
-    return null;
-  }
-  // A JSX element's props object; every reader below narrows the field it uses.
-  const record = props as Record<string, unknown>;
-  return { kind: type.kind, props: record };
-}
-
-function children(node: Rendered | undefined): Rendered[] {
-  const raw = node?.props.children;
-  return (Array.isArray(raw) ? raw.flat(Infinity) : [raw])
-    .map(child => element(child))
-    .filter((child): child is Rendered => child !== null);
-}
-
-function collect(node: Rendered): Rendered[] {
-  return [node, ...children(node).flatMap(child => collect(child))];
-}
-
-function texts(tree: Rendered): string[] {
-  return collect(tree)
-    .filter(node => node.kind === 'Text' && typeof node.props.children === 'string')
-    .map(node => node.props.children as string);
 }
 
 function modifiers(node: Rendered | undefined): Modifier[] {
@@ -647,6 +605,43 @@ describe('working, idle, mixed', () => {
       ['Usage report', 308],
       ['<time>', 326],
     ]);
+  });
+});
+
+describe('timestamp parsing', () => {
+  const withHome = (
+    patch: Partial<NonNullable<GlanceableViewProps['home']>>
+  ): GlanceableWidgetProps => {
+    const props = propsFor([scheduled('Usage report', NOW + 60 * MINUTE)]);
+    const home = props.home;
+    if (home === undefined) {
+      throw new Error('expected home presentation');
+    }
+    return { ...props, home: { ...home, ...patch } };
+  };
+
+  it('parses PostgreSQL and date-only timestamps and omits invalid date-only values', () => {
+    const postgres = render(
+      withHome({
+        checkedAt: '2026-10-12 10:00:00.000+00',
+        scheduledAt: '2026-10-12 10:00:00.000+00',
+      }),
+      'systemSmall'
+    );
+    expect(texts(postgres)).toContain('Checked');
+    expect(texts(postgres)).toContain('Next run');
+    const dateOnly = render(
+      withHome({ checkedAt: '2026-10-12', scheduledAt: '2026-10-12' }),
+      'systemSmall'
+    );
+    expect(texts(dateOnly)).toContain('Checked');
+    expect(texts(dateOnly)).toContain('Next run');
+    const invalid = render(
+      withHome({ checkedAt: '2026-02-30', scheduledAt: '2026-02-30' }),
+      'systemSmall'
+    );
+    expect(texts(invalid)).not.toContain('Checked');
+    expect(texts(invalid)).not.toContain('Next run');
   });
 });
 

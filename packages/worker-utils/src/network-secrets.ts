@@ -1,4 +1,9 @@
 import { z } from 'zod';
+import {
+  aadBoundGcpKmsEnvelopeSchema,
+  createEncryptedEnvelopeSchema,
+  gcpKmsEnvelopeSchema,
+} from '@kilocode/encryption/gcp-kms';
 import { egressDomainSchema } from './egress-allowlist';
 import type { SandboxProviderId } from './sandbox-provider-capabilities';
 import {
@@ -7,7 +12,16 @@ import {
   BITBUCKET_GIT_ORIGIN,
 } from './scm-capability-contract';
 
-export const NETWORK_SECRET_LIMITS = { MAX_SECRETS: 20, MAX_HOSTS: 10 } as const;
+export const NETWORK_SECRET_LIMITS = {
+  MAX_SECRETS: 20,
+  MAX_HOSTS: 10,
+  MAX_KEY_LENGTH: 128,
+  MAX_VALUE_LENGTH: 8192,
+  MAX_HOST_LENGTH: 253,
+} as const;
+
+const { MAX_HOSTS, MAX_HOST_LENGTH, MAX_KEY_LENGTH, MAX_VALUE_LENGTH } = NETWORK_SECRET_LIMITS;
+const hostList = <T extends z.ZodType>(schema: T) => z.array(schema).min(1).max(MAX_HOSTS);
 
 export class NetworkSecretDestinationError extends Error {
   constructor() {
@@ -38,16 +52,12 @@ export const networkSecretHostSchema = egressDomainSchema.refine(
 );
 
 export const networkSecretStoredPolicySchema = z.object({
-  allowedHosts: z.array(z.string().min(1).max(253)).min(1).max(NETWORK_SECRET_LIMITS.MAX_HOSTS),
+  allowedHosts: hostList(z.string().min(1).max(MAX_HOST_LENGTH)),
   locations: z.array(z.literal('header')).min(1).max(1).default(['header']),
 });
 
 export const networkSecretPolicySchema = networkSecretStoredPolicySchema.extend({
-  allowedHosts: z
-    .array(networkSecretHostSchema)
-    .min(1)
-    .max(NETWORK_SECRET_LIMITS.MAX_HOSTS)
-    .transform(hosts => [...new Set(hosts)].sort()),
+  allowedHosts: hostList(networkSecretHostSchema).transform(hosts => [...new Set(hosts)].sort()),
 });
 
 const scmEnvironmentKeys = new Set([
@@ -58,22 +68,43 @@ const scmEnvironmentKeys = new Set([
   'GITLAB_SUBFOLDER',
   'BITBUCKET_TOKEN',
 ]);
-export const networkSecretKeySchema = z
+
+const rsaNetworkSecretEnvelopeSchema = createEncryptedEnvelopeSchema({ minLength: 1 });
+
+export const networkSecretKeyNameSchema = z
   .string()
   .min(1)
-  .max(128)
-  .regex(/^[A-Za-z_][A-Za-z0-9_]*$/)
-  .refine(
-    key => !scmEnvironmentKeys.has(key),
-    'This variable belongs to managed SCM. Use another name, such as NPM_TOKEN.'
-  );
+  .max(MAX_KEY_LENGTH)
+  .regex(/^[A-Za-z_][A-Za-z0-9_]*$/);
 
-export const networkSecretEnvelopeSchema = z.object({
-  encryptedData: z.string().min(1),
-  encryptedDEK: z.string().min(1),
-  algorithm: z.literal('rsa-aes-256-gcm'),
-  version: z.literal(1),
-});
+export const networkSecretValueSchema = z
+  .string()
+  .min(1)
+  .max(MAX_VALUE_LENGTH)
+  .refine(value => !/[\r\n\0]/.test(value), 'A network secret cannot contain a newline or NUL.');
+
+export const networkSecretKeySchema = networkSecretKeyNameSchema.refine(
+  key => !scmEnvironmentKeys.has(key),
+  'This variable belongs to managed SCM. Use another name, such as NPM_TOKEN.'
+);
+
+/**
+ * The envelope of a `{ network: <envelope> }` row and of a `put_secret` request: a legacy RSA
+ * envelope or a GCP KMS envelope. Its AAD is the row's or request's identity, never a field.
+ */
+export const networkSecretEnvelopeSchema = z.union([
+  rsaNetworkSecretEnvelopeSchema,
+  gcpKmsEnvelopeSchema,
+]);
+
+/**
+ * The envelope of a loaded network secret. A KMS envelope carries the row AAD its reader
+ * derived, because a session snapshot or grant no longer knows the row it came from.
+ */
+export const boundNetworkSecretEnvelopeSchema = z.union([
+  rsaNetworkSecretEnvelopeSchema,
+  aadBoundGcpKmsEnvelopeSchema,
+]);
 
 /**
  * An EC2 stack keeps the value in its own SSM Parameter Store; Postgres keeps only this reference.
@@ -96,19 +127,13 @@ export const awsNetworkSecretRefSchema = z
 export type AwsNetworkSecretRef = z.infer<typeof awsNetworkSecretRefSchema>;
 
 const storedNetworkSecretSchema = z.union([
-  networkSecretStoredPolicySchema.extend({ envelope: networkSecretEnvelopeSchema }),
+  networkSecretStoredPolicySchema.extend({ envelope: boundNetworkSecretEnvelopeSchema }),
   networkSecretStoredPolicySchema.extend({ aws: awsNetworkSecretRefSchema }),
 ]);
 export type StoredNetworkSecret = z.infer<typeof storedNetworkSecretSchema>;
 
 export const networkSecretsSchema = z
-  .record(
-    z
-      .string()
-      .max(128)
-      .regex(/^[A-Za-z_][A-Za-z0-9_]*$/),
-    storedNetworkSecretSchema
-  )
+  .record(networkSecretKeyNameSchema, storedNetworkSecretSchema)
   .refine(
     secrets => Object.keys(secrets).length <= NETWORK_SECRET_LIMITS.MAX_SECRETS,
     `Maximum ${NETWORK_SECRET_LIMITS.MAX_SECRETS} network secrets allowed`
@@ -116,16 +141,12 @@ export const networkSecretsSchema = z
 
 export const networkSecretInputSchema = networkSecretPolicySchema.extend({
   key: networkSecretKeySchema,
-  value: z
-    .string()
-    .min(1)
-    .max(8192)
-    .refine(value => !/[\r\n\0]/.test(value), 'A network secret cannot contain a newline or NUL.'),
+  value: networkSecretValueSchema,
 });
 
 export const networkSecretChangeSchema = z.union([
   networkSecretInputSchema,
-  z.object({ key: z.string().min(1).max(128), delete: z.literal(true) }),
+  z.object({ key: z.string().min(1).max(MAX_KEY_LENGTH), delete: z.literal(true) }),
 ]);
 
 export type NetworkSecretPolicy = z.infer<typeof networkSecretPolicySchema>;
@@ -190,6 +211,14 @@ export function networkSecretStoreError(
   if (store === 'envelope' && values.some(secret => !storedIn(secret, 'envelope')))
     return NETWORK_SECRET_STORE_REJECTION_MESSAGES.stored_in_aws;
   return null;
+}
+
+/** True when a target URL is HTTPS with no non-default port or userinfo and its host is allowed. */
+export function isNetworkSecretAllowedTarget(url: URL, allowedHosts: readonly string[]): boolean {
+  const { protocol, port, username, password, hostname } = url;
+  return (
+    protocol === 'https:' && !port && !username && !password && allowedHosts.includes(hostname)
+  );
 }
 
 export function assertNetworkSecretDestinations(

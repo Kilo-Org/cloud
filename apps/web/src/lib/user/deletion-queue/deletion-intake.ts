@@ -66,6 +66,15 @@ export function normalizeDeletionEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 
+export function parseDeletionEmail(
+  value: string | undefined
+): string | null | typeof DeletionRefusalCode.MalformedEmail {
+  const trimmed = value?.trim() ?? '';
+  if (!trimmed) return null;
+  const parsed = EmailSchema.safeParse(value);
+  return parsed.success ? parsed.data : DeletionRefusalCode.MalformedEmail;
+}
+
 export function deletionEmailsEqual(a: string, b: string): boolean {
   return normalizeDeletionEmail(a) === normalizeDeletionEmail(b);
 }
@@ -80,15 +89,20 @@ export function isKiloOwnedEmailDomain(domain: string): boolean {
   return KILO_OWNED_DOMAINS.some(owned => domain === owned || domain.endsWith(`.${owned}`));
 }
 
+function isPylonRelayEmailDomain(email: string): boolean {
+  const domain = emailDomainAfterLastAt(email);
+  return domain === 'service.usepylon.com' || domain.endsWith('.service.usepylon.com');
+}
+
 export function isBlockedDeletionTargetEmail(email: string): boolean {
   const normalized = normalizeDeletionEmail(email);
-  return normalized.includes('service.usepylon.com') || normalized.endsWith('@app.kilocode.ai');
+  return isPylonRelayEmailDomain(normalized) || normalized.endsWith('@app.kilocode.ai');
 }
 
 export function isInternalOrRelayEmail(email: string): boolean {
   const normalized = normalizeDeletionEmail(email);
   return (
-    normalized.includes('service.usepylon.com') ||
+    isPylonRelayEmailDomain(normalized) ||
     normalized.endsWith('@app.kilocode.ai') ||
     normalized.endsWith('@kilocode.ai') ||
     normalized.endsWith('@kilo.ai')
@@ -107,6 +121,61 @@ export function parsePylonTicket(
   return trimmed;
 }
 
+export type DeletionEnqueueTargetClassification =
+  | { kind: 'invalid'; code: DeletionRefusalCode }
+  | { kind: 'refused'; code: DeletionRefusalCode }
+  | { kind: 'ticket'; canonicalKey: string; ticket: string }
+  | {
+      kind: 'email';
+      canonicalKey: string;
+      email: string;
+      ticket: string | null;
+      pastedEmail: string;
+    };
+
+/**
+ * Pure validation and canonical lock-key classification for one bulk deletion
+ * target. Callers can coalesce targets sharing a canonical key before opening
+ * database transactions.
+ */
+export function classifyDeletionEnqueueTarget(entry: {
+  email?: string;
+  pylonTicket?: string;
+}): DeletionEnqueueTargetClassification {
+  const parsedEmail = parseDeletionEmail(entry.email);
+  if (parsedEmail === DeletionRefusalCode.MalformedEmail) {
+    return { kind: 'invalid', code: parsedEmail };
+  }
+
+  const ticket = parsePylonTicket(entry.pylonTicket);
+  if (ticket === DeletionRefusalCode.MalformedTicket) {
+    return { kind: 'invalid', code: ticket };
+  }
+
+  const pastedEmail = entry.email?.trim() ?? '';
+  const email = parsedEmail ?? '';
+  if (!email && ticket) {
+    return {
+      kind: 'ticket',
+      canonicalKey: `ticket:${ticket.replace(/^#/, '')}`,
+      ticket,
+    };
+  }
+  if (!email) {
+    return { kind: 'invalid', code: DeletionRefusalCode.MalformedEmail };
+  }
+  if (isBlockedDeletionTargetEmail(email)) {
+    return { kind: 'refused', code: DeletionRefusalCode.RelayOrInternalEmail };
+  }
+  return {
+    kind: 'email',
+    canonicalKey: `email:${email}`,
+    email,
+    ticket,
+    pastedEmail,
+  };
+}
+
 export function classifyProtectedIdentity(params: {
   email: string;
   user?: ProtectedIdentityTarget | null;
@@ -115,6 +184,9 @@ export function classifyProtectedIdentity(params: {
 }): DeletionRefusalCode | null {
   if (!params.allowSelf && isSelfDeletionTarget(params)) {
     return DeletionRefusalCode.ProtectedSelf;
+  }
+  if (params.user?.is_super_admin) {
+    return DeletionRefusalCode.ProtectedAdmin;
   }
   if (params.user?.is_bot) {
     return DeletionRefusalCode.ProtectedBot;
@@ -145,9 +217,9 @@ export function previewDeletionTargets(entries: DeletionPreviewEntry[]): Deletio
 
   for (const entry of entries) {
     const rawEmail = entry.email?.trim() ?? '';
-    const parsedEmail = rawEmail ? EmailSchema.safeParse(entry.email) : null;
+    const parsedEmail = parseDeletionEmail(entry.email);
     const ticket = parsePylonTicket(entry.pylonTicket);
-    if (!parsedEmail?.success) {
+    if (parsedEmail === null || parsedEmail === DeletionRefusalCode.MalformedEmail) {
       if (!rawEmail && ticket && ticket !== DeletionRefusalCode.MalformedTicket) {
         const ticketKey = `ticket:${ticket.replace(/^#/, '')}`;
         if (seen.has(ticketKey)) {
@@ -178,25 +250,25 @@ export function previewDeletionTargets(entries: DeletionPreviewEntry[]): Deletio
     if (ticket === DeletionRefusalCode.MalformedTicket) {
       rejected.push({
         ok: false,
-        email: parsedEmail.data,
+        email: parsedEmail,
         pylonTicket: entry.pylonTicket?.trim() || null,
         code: DeletionRefusalCode.MalformedTicket,
       });
       continue;
     }
-    if (isBlockedDeletionTargetEmail(parsedEmail.data)) {
+    if (isBlockedDeletionTargetEmail(parsedEmail)) {
       rejected.push({
         ok: false,
-        email: parsedEmail.data,
+        email: parsedEmail,
         pylonTicket: ticket,
         code: DeletionRefusalCode.RelayOrInternalEmail,
       });
       continue;
     }
-    if (seen.has(parsedEmail.data)) {
+    if (seen.has(parsedEmail)) {
       rejected.push({
         ok: false,
-        email: parsedEmail.data,
+        email: parsedEmail,
         pylonTicket: ticket,
         code: DeletionRefusalCode.DuplicateEntry,
       });
@@ -207,7 +279,7 @@ export function previewDeletionTargets(entries: DeletionPreviewEntry[]): Deletio
       if (seen.has(ticketKey)) {
         rejected.push({
           ok: false,
-          email: parsedEmail.data,
+          email: parsedEmail,
           pylonTicket: ticket,
           code: DeletionRefusalCode.DuplicateEntry,
         });
@@ -215,10 +287,10 @@ export function previewDeletionTargets(entries: DeletionPreviewEntry[]): Deletio
       }
       seen.add(ticketKey);
     }
-    seen.add(parsedEmail.data);
+    seen.add(parsedEmail);
     accepted.push({
       ok: true,
-      email: parsedEmail.data,
+      email: parsedEmail,
       pylonTicket: ticket,
     });
   }

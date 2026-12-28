@@ -6,5 +6,6 @@ declare global {
   interface Env extends BrokerProofEnv {
     STS: Service & BundleBinding;
     UTS_FEED: Service & UtsFeedBinding;
+    TICKET_MINT_RATE_LIMITER: RateLimit;
   }
 }

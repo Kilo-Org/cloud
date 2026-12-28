@@ -64,7 +64,6 @@ import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-erro
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   canManageOrganization,
-  canManageOrganizationBilling,
   ORGANIZATION_MANAGE_ROLES,
 } from '@kilocode/app-shared/organizations';
 import {
@@ -103,6 +102,7 @@ import {
   getHealthyOrganizationLinkForInstallation,
   getWorkflowGitHubIntegrationById,
   listGitHubReviewRepositoryAssignments,
+  listGitHubReviewRepositoryAssignmentsForInstallations,
   unassignGitHubReviewRepository,
 } from '@/lib/integrations/github/review-repository-assignments';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -121,13 +121,15 @@ function signingKeyTRPCError(error: unknown): never {
   if (error instanceof GitHubSigningKeyError) {
     throw new TRPCError({
       code:
-        error.reason === 'connection_conflict'
+        error.reason === 'connection_conflict' || error.reason === 'generation_in_progress'
           ? 'CONFLICT'
           : error.reason === 'feature_disabled'
             ? 'FORBIDDEN'
             : error.reason === 'key_service_unavailable'
               ? 'INTERNAL_SERVER_ERROR'
-              : 'BAD_REQUEST',
+              : error.reason === 'rate_limited'
+                ? 'TOO_MANY_REQUESTS'
+                : 'BAD_REQUEST',
       message: error.reason,
     });
   }
@@ -380,7 +382,6 @@ export const githubAppsRouter = createTRPCRouter({
         attemptId: attempt.id,
         userId: ctx.user.id,
         stage: 'confirm',
-        selectedInstallationId: input.installationId,
       });
       const credentials = await getGitHubAppCredentials(attempt.github_app_type);
       if (!credentials.clientId)
@@ -434,10 +435,22 @@ export const githubAppsRouter = createTRPCRouter({
     .input(z.object({ organizationId: z.string().uuid() }))
     .query(async ({ ctx, input }) => {
       const role = await ensureOrganizationAccess(ctx, input.organizationId);
-      const integrations = await githubAppsService.listIntegrations({
-        type: 'org',
-        id: input.organizationId,
-      });
+      const [[organizationRow], integrations] = await Promise.all([
+        db
+          .select({ name: organizations.name, settings: organizations.settings })
+          .from(organizations)
+          .where(eq(organizations.id, input.organizationId))
+          .limit(1),
+        githubAppsService.listIntegrations({
+          type: 'org',
+          id: input.organizationId,
+        }),
+      ]);
+      const organization = {
+        name: organizationRow?.name ?? 'Organization',
+        githubAppType: organizationRow?.settings?.github_app_type === 'lite' ? 'lite' : 'standard',
+        githubEgressEnabled: organizationRow?.settings?.github_egress_enabled ?? false,
+      } as const;
       // A locally disconnected connection has already relinquished its slot:
       // it must not keep counting toward "this org already has an
       // installation" cardinality checks, or the org would be unable to add
@@ -446,7 +459,7 @@ export const githubAppsRouter = createTRPCRouter({
         integration => !integration.github_disconnected_at
       ).length;
       const primaryId = integrations.find(isPlatformIntegrationHealthy)?.id ?? null;
-      const canManageModel = canManageOrganizationBilling(role);
+      const canManageModel = canManageOrganization(role);
       const canManageConnections = canManageOrganization(role);
       const sharingApproved = canOrganizationCreateSharedGitHubConnection(input.organizationId);
       const multipleInstallationsApproved =
@@ -460,11 +473,96 @@ export const githubAppsRouter = createTRPCRouter({
             ? { allowed: false as const, reason: 'multiple_installations_not_approved' as const }
             : { allowed: true as const, reason: null };
 
+      const canManageReviewAssignments = canManageOrganization(role);
+      const reviewAssignmentInstallationIds = canManageReviewAssignments
+        ? [
+            ...new Set(
+              integrations.flatMap(integration => {
+                const repositories =
+                  requireNumericPlatformRepositories(integration.repositories) ?? [];
+                return integration.github_connection_role === 'workflow' &&
+                  !integration.github_disconnected_at &&
+                  isPlatformIntegrationHealthy(integration) &&
+                  integration.github_installation_id &&
+                  repositories.length > 0
+                  ? [integration.github_installation_id]
+                  : [];
+              })
+            ),
+          ]
+        : [];
+      let reviewAssignmentOrganizations: Array<{
+        id: string;
+        name: string;
+        isInstallationOwner: boolean;
+      }> = [];
+      const reviewAssignmentsByInstallationId = new Map<
+        string,
+        Array<{ repositoryId: number; organizationId: string }>
+      >();
+      if (reviewAssignmentInstallationIds.length > 0) {
+        const family = await getGitHubReviewOrganizationFamily(input.organizationId);
+        if (family) {
+          const delegatedOrganization = delegatedAssignmentOrganization(ctx);
+          const visibleOrganizationIds =
+            delegatedOrganization === undefined
+              ? family.organizationIds
+              : family.organizationIds.filter(
+                  organizationId => organizationId === delegatedOrganization
+                );
+          if (visibleOrganizationIds.length > 0) {
+            const [familyOrganizations, assignments] = await Promise.all([
+              db
+                .select({ id: organizations.id, name: organizations.name })
+                .from(organizations)
+                .where(inArray(organizations.id, [...visibleOrganizationIds])),
+              listGitHubReviewRepositoryAssignmentsForInstallations(
+                reviewAssignmentInstallationIds
+              ),
+            ]);
+            const organizationById = new Map(
+              familyOrganizations.map(organization => [organization.id, organization])
+            );
+            reviewAssignmentOrganizations = visibleOrganizationIds.flatMap(organizationId => {
+              const organization = organizationById.get(organizationId);
+              return organization
+                ? [
+                    {
+                      ...organization,
+                      isInstallationOwner: organizationId === input.organizationId,
+                    },
+                  ]
+                : [];
+            });
+            for (const assignment of assignments) {
+              if (
+                delegatedOrganization !== undefined &&
+                assignment.organization_id !== delegatedOrganization
+              ) {
+                continue;
+              }
+              const installationAssignments =
+                reviewAssignmentsByInstallationId.get(assignment.github_installation_id) ?? [];
+              installationAssignments.push({
+                repositoryId: assignment.repository_id,
+                organizationId: assignment.organization_id,
+              });
+              reviewAssignmentsByInstallationId.set(
+                assignment.github_installation_id,
+                installationAssignments
+              );
+            }
+          }
+        }
+      }
+
       return {
+        organization,
         connectionManagementEnabled: true,
         canConnectExisting: existingConnectionAdmission.allowed,
         existingConnectionAdmission,
         canAdd: canManageOrganization(role) && multipleInstallationsApproved,
+        reviewAssignmentOrganizations,
         installations: await Promise.all(
           integrations.map(async integration => {
             const repositories = requireNumericPlatformRepositories(integration.repositories) ?? [];
@@ -514,7 +612,10 @@ export const githubAppsRouter = createTRPCRouter({
               canCancel,
               modelSlug: (metadata?.model_slug as string) || null,
               canManageModel,
-              canManageReviewAssignments: canManageOrganization(role),
+              canManageReviewAssignments,
+              reviewAssignments: integration.github_installation_id
+                ? (reviewAssignmentsByInstallationId.get(integration.github_installation_id) ?? [])
+                : [],
             };
           })
         ),

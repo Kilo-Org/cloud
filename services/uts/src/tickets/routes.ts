@@ -1,4 +1,7 @@
 import {
+  CLOUD_AGENT_STREAM_TICKET_AUDIENCE,
+  CLOUD_AGENT_TERMINAL_TICKET_AUDIENCE,
+  UTS_PREVIEW_TICKET_AUDIENCE,
   type TicketRedemption,
   type TicketResponse,
   type UtsEnvironment,
@@ -7,7 +10,6 @@ import {
   UtsAudienceSchema,
   UtsTicketPurposeSchema,
   UtsTicketResourceSchema,
-  UTS_TICKET_SCOPE_MAPPING,
   audienceOfResource,
   resourceOriginOf,
   ticketMappingOfAudience,
@@ -18,7 +20,9 @@ import {
   SESSION_SYNC_LIVE_PURPOSE,
   sessionSyncLiveResourceSchema,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
+import { CONNECT_DEADLINE_MS, OPERATION_DEADLINE_MS } from '../db/client';
 import type { UtsConfig } from '../env';
+import { AUTHORITY_CALL_DEADLINE_MS } from '../sso-authority/ports';
 import { windowRetryAfter } from '../windows';
 import { requestFirstPartyClient } from '../oauth/clients';
 import {
@@ -171,6 +175,7 @@ export async function handleTicketIssue(request: Request, deps: TicketDeps): Pro
         : store.issueForScope({ ...input, scope: grantScope, orgId: org?.data ?? null })
     );
     if (result.outcome === 'dpop_replay') return replayedDpopProof();
+    if (result.outcome === 'temporarily_unavailable') return temporarilyUnavailable();
     if (result.outcome === 'org_denied') {
       return oauthError('access_denied', 403, 'the organization does not allow this ticket');
     }
@@ -199,9 +204,9 @@ export async function handleTicketIssue(request: Request, deps: TicketDeps): Pro
  * mapping order. A future mapping entry does not enroll itself here.
  */
 const CLOUD_AGENT_NEXT_TICKET_AUDIENCES: readonly string[] = [
-  UTS_TICKET_SCOPE_MAPPING['cloud-agent-next:stream'].audience,
-  UTS_TICKET_SCOPE_MAPPING['cloud-agent-next:terminal'].audience,
-  UTS_TICKET_SCOPE_MAPPING['cloud-agent-next:preview'].audience,
+  CLOUD_AGENT_STREAM_TICKET_AUDIENCE,
+  CLOUD_AGENT_TERMINAL_TICKET_AUDIENCE,
+  UTS_PREVIEW_TICKET_AUDIENCE,
 ];
 
 /**
@@ -238,6 +243,48 @@ export type TicketRedeemResult =
   | { status: 'refused' | 'invalid_ticket' | 'unavailable' | 'failed' };
 
 /**
+ * At most this many ticket redemptions of one isolate may reach the identity store at once; the
+ * rest answer `unavailable` without opening a primary PostgreSQL connection.
+ */
+export const TICKET_REDEEM_IN_FLIGHT_CAP = 32;
+
+/**
+ * The longest outbound authority phase of one redemption: an organization-bound ticket reads its
+ * membership and, when that policy requires SSO, its live authority in sequence, while the
+ * ticket's own connection authority read runs alongside them. Each authority port call is bounded
+ * by `AUTHORITY_CALL_DEADLINE_MS`.
+ */
+export const TICKET_REDEEM_AUTHORITY_MS = 2 * AUTHORITY_CALL_DEADLINE_MS;
+
+/**
+ * How long a redemption holds its in-flight slot at most: two separately bounded identity-store
+ * phases (the ticket authority pre-read and the consuming transaction), the outbound authority
+ * lookups between them, and one connect deadline of slack for timer scheduling. Workers cancels
+ * work that outlives its request without running `finally`, so a lease older than this no longer
+ * counts; keeping it past both store deadlines and the authority phase means a slow redemption
+ * cannot release its slot while it may still hold a primary PostgreSQL connection.
+ */
+export const TICKET_REDEEM_LEASE_MS =
+  2 * (CONNECT_DEADLINE_MS + OPERATION_DEADLINE_MS) +
+  TICKET_REDEEM_AUTHORITY_MS +
+  CONNECT_DEADLINE_MS;
+
+/**
+ * In-flight ticket redemptions of one isolate, as plain data: each lease is keyed by a number and
+ * names when it started.
+ */
+export type TicketRedeemLimiter = {
+  leases: Map<number, number>;
+  nextLease: number;
+};
+
+export function ticketRedeemLimiter(): TicketRedeemLimiter {
+  return { leases: new Map(), nextLease: 0 };
+}
+
+const TICKET_REDEEM_LIMITER = ticketRedeemLimiter();
+
+/**
  * Redeems `ticket` for `audience` on behalf of the binding caller `caller` (null: no props). The
  * caller names the purpose and the resource (null: none) it opens, so a ticket minted for another
  * stream, terminal or download of the same service redeems nothing and stays usable for its own.
@@ -249,7 +296,9 @@ export async function redeemTicket(
   audience: unknown,
   purpose: unknown,
   resource: unknown,
-  includeSourceExpiry = false
+  includeSourceExpiry = false,
+  limiter: TicketRedeemLimiter = TICKET_REDEEM_LIMITER,
+  now: number = Date.now()
 ): Promise<TicketRedeemResult> {
   const redeemers = TICKET_REDEEMERS[deps.config.environment];
   // An own property only: a name such as `constructor` is on every object's prototype.
@@ -272,6 +321,15 @@ export async function redeemTicket(
   }
   if (typeof ticket !== 'string' || !isRandomCredential(ticket))
     return { status: 'invalid_ticket' };
+  // A redemption whose Workers request was cancelled may never run its `finally`; drop its lapsed
+  // lease before admission so it cannot permanently occupy a slot.
+  for (const [lease, startedAt] of limiter.leases) {
+    if (now - startedAt >= TICKET_REDEEM_LEASE_MS) limiter.leases.delete(lease);
+  }
+  if (limiter.leases.size >= TICKET_REDEEM_IN_FLIGHT_CAP) return { status: 'unavailable' };
+  const lease = limiter.nextLease;
+  limiter.nextLease += 1;
+  limiter.leases.set(lease, now);
   try {
     const ticketHash = await sha256(ticket);
     const result = await deps.tickets(store =>
@@ -303,5 +361,7 @@ export async function redeemTicket(
     return {
       status: classifyFailure(error, 'tickets_redeem') === 'retryable' ? 'unavailable' : 'failed',
     };
+  } finally {
+    limiter.leases.delete(lease);
   }
 }

@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useRef } from 'react';
 import { toast } from 'sonner';
 import { z } from 'zod';
 import { LOCAL_SIGN_OUT_SCOPE, SIGN_OUT_SCOPE_PARAM } from '@/lib/auth/sign-out-scope';
+import * as utsEndContract from '@/lib/auth/uts-end-contract';
 
 /** The browser session family (UTS is the sole browser session family). */
 export type BrowserSessionMode = 'uts';
@@ -37,7 +38,7 @@ export type BrowserSignOutOptions = {
   /** End every browser session of the original account. */
   revokeAllBrowsers?: boolean;
   /**
-   * The account this sign-out is for, when the caller knows it. The legacy revocation refuses
+   * The account this sign-out is for, when the caller knows it. The server refuses
    * with `session_changed` when the cookie now names another account, and an automatic retry is
    * offered only for a bound account: an unbound retry after a 503 could rotate a newer sign-in.
    */
@@ -132,28 +133,28 @@ export function withLocalSignOutNotice(callbackUrl: string): string {
   return `${target}${query === '' ? '' : `?${query}`}${hash}`;
 }
 
-const endedEndSchema = z.strictObject({ status: z.literal('ended') });
-const preparedEndSchema = z.strictObject({
-  status: z.literal('prepared'),
-  receipt: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
-});
-
-function postEnd(
-  body:
-    | { action: 'prepare'; revokeAllBrowsers: boolean; expectedUserId?: string }
-    | { action: 'commit'; receipt: string }
-) {
+function postEnd(body: utsEndContract.UtsEndRequest, signal?: AbortSignal) {
   return fetch(END_PATH, {
     method: 'POST',
     cache: 'no-store',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
+    ...(signal === undefined ? {} : { signal }),
   });
 }
 
-async function finishBrowserEnd(receipt: string, callbackUrl: string): Promise<void> {
-  const resume = () => finishBrowserEnd(receipt, callbackUrl);
-  const response = await postEnd({ action: 'commit', receipt }).catch(() => null);
+/**
+ * `signal` belongs to the page that started the end: once it aborts, a later confirmation still
+ * stands at the server, but this page no longer navigates; it throws the abort reason instead.
+ */
+async function finishBrowserEnd(
+  receipt: string,
+  callbackUrl: string,
+  signal?: AbortSignal
+): Promise<void> {
+  const resume = () => finishBrowserEnd(receipt, callbackUrl, signal);
+  const response = await postEnd({ action: 'commit', receipt }, signal).catch(() => null);
+  signal?.throwIfAborted();
   if (response === null) throw new SignOutUnfinishedError(null, resume);
   if (!response.ok) {
     throw new SignOutUnfinishedError(
@@ -162,10 +163,29 @@ async function finishBrowserEnd(receipt: string, callbackUrl: string): Promise<v
     );
   }
   const body: unknown = await response.json().catch(() => null);
-  if (response.status !== 200 || !endedEndSchema.safeParse(body).success) {
+  signal?.throwIfAborted();
+  if (
+    response.status !== 200 ||
+    !utsEndContract.utsEndEndedResponseSchema.safeParse(body).success
+  ) {
     throw new SignOutUnfinishedError(null, resume);
   }
   finishConfirmedSignOut(callbackUrl);
+}
+
+/**
+ * Clear any loaded browser analytics identity before this page leaves. A confirmed sign-out must
+ * not leave the previous account's persisted analytics identity to attribute later anonymous
+ * activity, and an analytics failure must never block or delay the sign-out itself.
+ */
+function resetBrowserAnalyticsIdentity(): void {
+  try {
+    const client: typeof window.posthog | undefined =
+      typeof window === 'undefined' ? undefined : window.posthog;
+    if (client?.__loaded) client.reset();
+  } catch {
+    // Analytics is best-effort; the confirmed sign-out still leaves the page.
+  }
 }
 
 /**
@@ -174,6 +194,7 @@ async function finishBrowserEnd(receipt: string, callbackUrl: string): Promise<v
  * sign-in holds.
  */
 export function finishConfirmedSignOut(callbackUrl: string): void {
+  resetBrowserAnalyticsIdentity();
   notifyPeerTabsOfSignOut();
   window.location.assign(callbackUrl);
 }
@@ -181,15 +202,7 @@ export function finishConfirmedSignOut(callbackUrl: string): void {
 /**
  * Signs this browser out, then loads `callbackUrl`.
  *
- * `nextauth`: the revocation when asked for, then the NextAuth sign-out. A revocation that
- * answers 2xx with `revoked: true` or `revoked: false` is settled, and only then does this browser
- * sign out: a `revoked: true` that already cleared the cookies completes locally without a second
- * request, and every other settled answer uses NextAuth's own sign-out. A transport failure, a
- * non-2xx answer, or a 2xx that names neither keeps every cookie so the server session is never
- * left live behind a discarded browser; a 503 or a lost reply resumes automatically only when the
- * call was bound to an account (`expectedUserId`).
- *
- * `uts`: a cookie-free prepare pins the original browser authority. Commit and retry present
+ * A cookie-free prepare pins the original browser authority. Commit and retry present
  * only that receipt; they never choose another account from the browser's newer cookies.
  */
 export async function signOutBrowser(
@@ -207,21 +220,63 @@ export async function signOutBrowser(
     throw new SignOutUnfinishedError(retryAfterSeconds(response));
   }
   const body: unknown = await response.json().catch(() => null);
-  if (response.status === 200 && endedEndSchema.safeParse(body).success) {
+  if (response.status === 200 && utsEndContract.utsEndEndedResponseSchema.safeParse(body).success) {
     finishConfirmedSignOut(callbackUrl);
     return;
   }
-  const prepared = preparedEndSchema.safeParse(body);
+  const prepared = utsEndContract.utsEndPreparedResponseSchema.safeParse(body);
   if (!prepared.success) throw new SignOutUnfinishedError(null);
   await finishBrowserEnd(prepared.data.receipt, callbackUrl);
+}
+
+/**
+ * Finishes the sign-out this browser's authority still owes after an unconfirmed end, then loads
+ * `callbackUrl`. The prepare is bound to that pending end, so a page left open while another tab
+ * finished it and signed in again answers `nothing_pending` and ends nothing. It never widens the
+ * end: the server continues a rotated sign-out everywhere as one, and a plain end stays plain.
+ *
+ * Resolves `ended` once the browser is on its way, `nothing_pending` when no end is owed, and
+ * `refused` when the server will not finish it from here (a 4xx). Throws `SignOutUnfinishedError`
+ * for an unconfirmed attempt (no reply or a 5xx); its `resume`, when present, repeats the same
+ * receipt. Once `signal` aborts it never navigates and throws the abort reason.
+ */
+export async function finishPendingBrowserEnd(
+  callbackUrl: string,
+  signal?: AbortSignal
+): Promise<'ended' | 'nothing_pending' | 'refused'> {
+  const response = await postEnd(
+    { action: 'prepare', revokeAllBrowsers: false, pendingEndOnly: true },
+    signal
+  ).catch(() => null);
+  signal?.throwIfAborted();
+  if (response === null) throw new SignOutUnfinishedError(null);
+  if (response.status >= 500) {
+    throw new SignOutUnfinishedError(response.status === 503 ? retryAfterSeconds(response) : null);
+  }
+  const body: unknown = await response.json().catch(() => null);
+  signal?.throwIfAborted();
+  if (
+    response.status === 409 &&
+    utsEndContract.utsEndNothingPendingResponseSchema.safeParse(body).success
+  ) {
+    return 'nothing_pending';
+  }
+  if (!response.ok) return 'refused';
+  if (response.status === 200 && utsEndContract.utsEndEndedResponseSchema.safeParse(body).success) {
+    finishConfirmedSignOut(callbackUrl);
+    return 'ended';
+  }
+  const prepared = utsEndContract.utsEndPreparedResponseSchema.safeParse(body);
+  if (!prepared.success) throw new SignOutUnfinishedError(null);
+  await finishBrowserEnd(prepared.data.receipt, callbackUrl, signal);
+  return 'ended';
 }
 
 /**
  * `signOutBrowser` in this deployment's mode. Resolves true once the browser is on its way to
  * `callbackUrl`, and false when the sign-out did not finish, after a toast that says the sign-out
  * is not confirmed and offers to try again. It claims neither state: a half-finished sign-out may
- * already have revoked the session this browser holds while UTS has not confirmed its end. A
- * NextAuth sign-out never resolves false.
+ * already have revoked the session this browser holds while the server has not confirmed its end.
  *
  * Each instance admits one UTS sign-out at a time. An attempt made while one is in flight resolves
  * false before its first request, without a toast: the sign-out is neither confirmed by it nor

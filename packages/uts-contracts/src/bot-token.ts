@@ -3,8 +3,24 @@ import {
   STS_UTS_CI_BOT_ACCOUNT_PROVISION,
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
+import {
+  BOUNCER_WATCH_SLUG,
+  DEFAULT_BENCHMARK_BOT_SLUG,
+  DEFAULT_BENCHMARK_ORG_ID,
+  DEFAULT_BENCHMARK_USER_ID,
+  INTERNAL_BOT_PAYER_ORGANIZATION_ID,
+  internalBotUserEmail,
+  internalBotUserId,
+  UTS_BOT_ACCOUNT_PATTERN,
+} from './bot-identities';
 import { GATEWAY_CI_BOT_SLUGS, isGatewayCiBotAccountId } from './ci';
-import { UtsAudienceSchema, UtsScopeSchema, type UtsAccessTokenClaims } from './token';
+import {
+  UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
+  UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
+  UtsAudienceSchema,
+  UtsScopeSchema,
+  type UtsAccessTokenClaims,
+} from './token';
 
 /**
  * The bot-token mint (design 5.3, 6.5): a workload that runs as an internal bot account, such as
@@ -29,59 +45,60 @@ import { UtsAudienceSchema, UtsScopeSchema, type UtsAccessTokenClaims } from './
 /** The `/internal/` route of the mint. */
 export const UTS_BOT_TOKEN_PATH = '/internal/bot-tokens';
 
+/** The STS mint (audience and scope) a caller's service token must carry. */
+export const UTS_BOT_TOKEN_MINT = STS_UTS_BOT_TOKEN_MINT;
+
 /** The STS scope (audience `uts`) a caller's service token must carry. */
-export const UTS_BOT_TOKEN_MINT_SCOPE = STS_UTS_BOT_TOKEN_MINT.scope;
+export const UTS_BOT_TOKEN_MINT_SCOPE = UTS_BOT_TOKEN_MINT.scope;
 
 export const UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE = STS_UTS_CI_BOT_ACCOUNT_PROVISION.scope;
 
-/** Design 5.3: a bot token lives at most 1 hour; each policy sets its own lifetime up to it. */
-export const UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS = 3600;
-
 /** The Watch issuer and both receivers bind this exact bot and payer. */
 export const BOUNCER_WATCH_BOT = {
-  workload: 'bouncer-watch',
-  userId: 'bot-internal-bouncer-watch',
-  organizationId: '9d278969-5453-4ae3-a51f-a8d2274a7b56',
+  workload: BOUNCER_WATCH_SLUG,
+  userId: internalBotUserId(BOUNCER_WATCH_SLUG),
+  organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
+  maxLifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
+} as const;
+
+/** The benchmark bot workload, account, payer organization and mint/verify lifetime. */
+export const BENCHMARK_BOT = {
+  workload: 'auto-routing-benchmark',
+  userId: DEFAULT_BENCHMARK_USER_ID,
+  organizationId: DEFAULT_BENCHMARK_ORG_ID,
+  maxLifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
 } as const;
 
 export const KWF_INTERNAL_BOT_SLUGS = ['kwf-scanner', 'kwf-fixer', 'kwf-publisher'] as const;
 
-const fixedInternalBotSlugs = ['bouncer-watch', 'benchmark', ...KWF_INTERNAL_BOT_SLUGS] as const;
+const fixedInternalBotSlugs = [
+  BOUNCER_WATCH_SLUG,
+  DEFAULT_BENCHMARK_BOT_SLUG,
+  ...KWF_INTERNAL_BOT_SLUGS,
+] as const;
 export const FixedInternalBotInputSchema = z.strictObject({ bot: z.enum(fixedInternalBotSlugs) });
 
-const INTERNAL_BOT_PAYER_ORGANIZATION_ID = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
+const KWF_INFERENCE_GRANT_LIFETIME_SECONDS = 900;
 
 export const KWF_INFERENCE_GRANTS: readonly InternalBotGrant[] = [
   {
     workload: 'kwf-e2e-runner',
     organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
-    subjects: ['bot-internal-kwf-scanner'],
-    maxLifetimeSeconds: 900,
+    subjects: [internalBotUserId(KWF_INTERNAL_BOT_SLUGS[0])],
+    maxLifetimeSeconds: KWF_INFERENCE_GRANT_LIFETIME_SECONDS,
   },
-  {
-    workload: 'kwf-scanner',
+  ...KWF_INTERNAL_BOT_SLUGS.map(slug => ({
+    workload: slug,
     organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
-    subjects: ['bot-internal-kwf-scanner'],
-    maxLifetimeSeconds: 900,
-  },
-  {
-    workload: 'kwf-fixer',
-    organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
-    subjects: ['bot-internal-kwf-fixer'],
-    maxLifetimeSeconds: 900,
-  },
-  {
-    workload: 'kwf-publisher',
-    organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
-    subjects: ['bot-internal-kwf-publisher'],
-    maxLifetimeSeconds: 900,
-  },
+    subjects: [internalBotUserId(slug)],
+    maxLifetimeSeconds: KWF_INFERENCE_GRANT_LIFETIME_SECONDS,
+  })),
 ];
 
 export function ensurableInternalBotAccount(bot: EnsurableInternalBot) {
   return {
-    userId: `bot-internal-${bot}`,
-    email: `${bot}-internal-bot@kilocode.internal`,
+    userId: internalBotUserId(bot),
+    email: internalBotUserEmail(bot),
     organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
   } as const;
 }
@@ -101,6 +118,21 @@ export type InternalBotGrant = {
   readonly subjects: readonly string[];
   readonly maxLifetimeSeconds: number;
 };
+
+/** The Watch and benchmark grants derive from the canonical bot registries above. */
+export const BOUNCER_WATCH_BOT_GRANT = {
+  workload: BOUNCER_WATCH_BOT.workload,
+  organizationId: BOUNCER_WATCH_BOT.organizationId,
+  subjects: [BOUNCER_WATCH_BOT.userId],
+  maxLifetimeSeconds: BOUNCER_WATCH_BOT.maxLifetimeSeconds,
+} as const satisfies InternalBotGrant;
+
+export const BENCHMARK_BOT_GRANT = {
+  workload: BENCHMARK_BOT.workload,
+  organizationId: BENCHMARK_BOT.organizationId,
+  subjects: [BENCHMARK_BOT.userId],
+  maxLifetimeSeconds: BENCHMARK_BOT.maxLifetimeSeconds,
+} as const satisfies InternalBotGrant;
 
 type InternalBotGrantClaims = Pick<
   UtsAccessTokenClaims,
@@ -159,11 +191,7 @@ export type InternalBotAccountResponse = z.infer<typeof InternalBotAccountRespon
  * letter or digit; or a per-organization webhook or CI bot with the organization's lower-case UUID.
  * A policy names the whole account string, never a prefix.
  */
-export const UtsBotAccountSchema = z
-  .string()
-  .regex(
-    /^(?:bot-internal-[a-z0-9][a-z0-9-]{0,40}|bot-(?:webhook|ci)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/
-  );
+export const UtsBotAccountSchema = z.string().regex(UTS_BOT_ACCOUNT_PATTERN);
 
 export const BotTokenRequestSchema = z.strictObject({
   account: UtsBotAccountSchema,

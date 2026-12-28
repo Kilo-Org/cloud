@@ -3,9 +3,13 @@ import 'server-only';
 import { isConfirmedVercelProductionSts } from '../sts-deployment';
 
 import {
+  BENCHMARK_ADMISSION_HEADER,
   BENCHMARK_ASSIGNMENT_HEADER,
   BENCHMARK_CASE_ADMIT_PATH,
+  BENCHMARK_CASE_CLOCK_SKEW_MS,
   BENCHMARK_CASE_INFERENCE_GATEWAY_PATH,
+  BENCHMARK_CASE_MAX_ENCODED_LENGTH,
+  BENCHMARK_CASE_TTL_MS,
   BENCHMARK_GATEWAY_ASSIGNMENT_SCOPE,
   BenchmarkCaseAdmitResponseSchema,
   BenchmarkGatewayAssignmentSchema,
@@ -27,9 +31,7 @@ import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-sec
 import { NextResponse } from 'next/server';
 
 /** The assignment token lives no longer than one case attempt; the Worker mints it. */
-export const BENCHMARK_ASSIGNMENT_TTL_MS = 15 * 60_000;
-const CLOCK_SKEW_MS = 5_000;
-const MAX_ENCODED_ASSIGNMENT_LENGTH = 4096;
+export const BENCHMARK_ASSIGNMENT_TTL_MS = BENCHMARK_CASE_TTL_MS;
 const ADMIT_TIMEOUT_MS = 10_000;
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 
@@ -75,7 +77,7 @@ export function benchmarkRefusalResponse(
       status,
       headers: {
         // Proven: no provider call was made for this reason.
-        'x-kilo-benchmark-admission': 'refused',
+        [BENCHMARK_ADMISSION_HEADER]: 'refused',
       },
     }
   );
@@ -95,7 +97,7 @@ export function readBenchmarkAssignment(
   const encoded = headers.get(BENCHMARK_ASSIGNMENT_HEADER);
   if (
     !encoded ||
-    encoded.length > MAX_ENCODED_ASSIGNMENT_LENGTH ||
+    encoded.length > BENCHMARK_CASE_MAX_ENCODED_LENGTH ||
     !/^[A-Za-z0-9_-]+$/.test(encoded)
   )
     return invalid();
@@ -110,8 +112,8 @@ export function readBenchmarkAssignment(
   if (!parsed.success) return invalid();
   const assignment = parsed.data;
   if (
-    assignment.startedAt > now + CLOCK_SKEW_MS ||
-    now - assignment.startedAt >= BENCHMARK_ASSIGNMENT_TTL_MS
+    assignment.startedAt > now + BENCHMARK_CASE_CLOCK_SKEW_MS ||
+    now - assignment.startedAt >= BENCHMARK_CASE_TTL_MS
   )
     return invalid();
   return { ok: true, assignment };

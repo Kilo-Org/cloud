@@ -163,6 +163,23 @@ describe('the platform access check', () => {
     });
   });
 
+  it('reads audit partition grants and owners in one descendant-tree query', async () => {
+    await inRolledBackTransaction(async () => {
+      const statements: string[] = [];
+      const client = {
+        query: (text: string, values?: unknown[]) => {
+          statements.push(text);
+          return admin.query(text, values);
+        },
+      } as unknown as pg.Client;
+
+      const report = await checkPlatformAccess(client);
+      expect(statements.filter(statement => statement.includes('audit_events'))).toHaveLength(1);
+      expect(report.auditPartitionGrants).toEqual([]);
+      expect(report.auditPartitionOwners).toEqual([]);
+    });
+  });
+
   it('report grants at every level of a sub-partitioned audit partition tree', async () => {
     await inRolledBackTransaction(async () => {
       await admin.query('SET LOCAL ROLE uts_owner');
@@ -229,12 +246,13 @@ describe('the kid revoker provisioning script', () => {
   it('refuses a pre-existing kid revoker login on first activation', async () => {
     await admin.query('BEGIN');
     try {
-      // Hide the template cluster's capability role inside this rolled-back transaction so
-      // `uts_kid_revoker` is absent while `uts_kid_revoker_a` already exists (first activation).
+      // Hide the template cluster's capability role and logins inside this rolled-back transaction
+      // so `uts_kid_revoker` is absent while `uts_kid_revoker_a` exists (first activation). Renaming
+      // the old logins keeps their earlier memberships out of the reserved-name checks.
       await admin.query('ALTER ROLE uts_kid_revoker RENAME TO uts_kid_revoker_test_absent');
-      await admin.query(
-        'REVOKE uts_kid_revoker_test_absent FROM uts_kid_revoker_a, uts_kid_revoker_b'
-      );
+      await admin.query('ALTER ROLE uts_kid_revoker_a RENAME TO uts_kid_revoker_test_old_a');
+      await admin.query('ALTER ROLE uts_kid_revoker_b RENAME TO uts_kid_revoker_test_old_b');
+      await admin.query('CREATE ROLE uts_kid_revoker_a LOGIN');
       await expect(admin.query(await roleBlock())).rejects.toMatchObject({
         code: '42501',
         message: expect.stringContaining('unknown provenance'),

@@ -29,14 +29,32 @@ import { type TFunction } from 'i18next';
 import { createContext, createElement, type ReactNode, useContext, useMemo } from 'react';
 
 import { reviewerPlatformLabel } from '@/lib/code-reviewer-config';
-import { isGitLabPathSegment, splitHttpUrl } from '@/lib/pr-review/provider-pr-url';
-import { parseParam, parsePositiveIntParam } from '@/lib/route-params';
+import {
+  isBitbucketSlug,
+  isGitLabPathSegment,
+  parseProviderPrNumber,
+  splitHttpUrl,
+} from '@/lib/pr-review/provider-pr-url';
+import { parseParam } from '@/lib/route-params';
 
 export { providerPrRefKey, type GitHubPrRef, type ProviderPrPlatform, type ProviderPrRef };
 
 /** Narrows an already-parsed route segment onto the platform vocabulary. */
 export function isProviderPrPlatform(value: string | null): value is ProviderPrPlatform {
   return value !== null && (CODE_REVIEW_PLATFORMS as readonly string[]).includes(value);
+}
+
+/**
+ * Whether a provider scope offers provider recovery actions (read retry and
+ * connection check) for its NOT_FOUND states. GitLab and Bitbucket fold
+ * connection failures into NOT_FOUND, so they recover; GitHub has its own
+ * terminal not-found copy and install CTA, and a missing scope has no provider
+ * connection to re-check.
+ */
+export function isProviderRecoveryPlatform(
+  platform: ProviderPrPlatform | null | undefined
+): platform is 'gitlab' | 'bitbucket' {
+  return platform === 'gitlab' || platform === 'bitbucket';
 }
 
 /** The GitHub arm of the ref, from the triple the existing route already parses. */
@@ -256,7 +274,7 @@ export function parseProviderPrRoute(params: {
     return null;
   }
   const identity = segments as string[];
-  const number = parsePositiveIntParam(identity.at(-1));
+  const number = parseProviderPrNumber(identity.at(-1));
   if (number === null) {
     return null;
   }
@@ -269,9 +287,13 @@ export function parseProviderPrRoute(params: {
     if (path.length !== 2 || !first || !second) {
       return null;
     }
-    return platform === 'github'
-      ? githubPrRef(first, second, number)
-      : { platform: 'bitbucket', workspace: first, repoSlug: second, prId: number };
+    if (platform === 'github') {
+      return githubPrRef(first, second, number);
+    }
+    if (!isBitbucketSlug(first) || !isBitbucketSlug(second)) {
+      return null;
+    }
+    return { platform: 'bitbucket', workspace: first, repoSlug: second, prId: number };
   }
   if (!path.every(segment => isGitLabPathSegment(segment))) {
     return null;
@@ -381,6 +403,30 @@ export function useProviderPrWebUrl(): string | null {
 
 export function providerPrCapabilities(platform: ProviderPrPlatform): ProviderReviewCapabilities {
   return PROVIDER_REVIEW_CAPABILITIES[platform];
+}
+
+/**
+ * The provider's merge repo settings, projected once from the shared
+ * capability table so overview normalization and the merge sheet agree on
+ * which methods (and auto-merge) the provider accepts.
+ */
+export type ProviderPrMergeRepoSettings = Readonly<{
+  allowMergeCommit: boolean;
+  allowSquashMerge: boolean;
+  allowRebaseMerge: boolean;
+  allowAutoMerge: boolean;
+}>;
+
+export function providerPrMergeRepoSettings(
+  platform: ProviderPrPlatform
+): ProviderPrMergeRepoSettings {
+  const { mergeMethods, autoMerge } = providerPrCapabilities(platform);
+  return {
+    allowMergeCommit: mergeMethods.includes('merge'),
+    allowSquashMerge: mergeMethods.includes('squash'),
+    allowRebaseMerge: mergeMethods.includes('rebase'),
+    allowAutoMerge: autoMerge.supported,
+  };
 }
 
 /**

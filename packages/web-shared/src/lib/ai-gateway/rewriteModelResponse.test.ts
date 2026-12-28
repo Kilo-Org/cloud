@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeEach } from '@jest/globals';
 import { after } from 'next/server';
+import { captureMessage } from '@sentry/nextjs';
 import type { ModelPricing } from '@kilocode/db/schema-types';
 import {
   rewriteModelResponse,
@@ -7,13 +8,18 @@ import {
   type RequestLoggingParams,
 } from './rewriteModelResponse';
 import { rewriteModelResponse_ChatCompletions } from './rewriteModelResponse.chatCompletions';
+import {
+  createChatCompletionsUsageJsonTap,
+  createChatCompletionsUsageStreamTap,
+} from './processUsage';
+import { isJsonResponseBody } from './processUsage.shared';
 import { rewriteModelResponse_Messages } from './rewriteModelResponse.messages';
 import { rewriteModelResponse_Responses } from './rewriteModelResponse.responses';
 import {
   getDynamicRequestLoggingMode,
   type RequestLoggingMode,
 } from '@kilocode/web-shared/lib/ai-gateway/request-logging-opt-ins';
-import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
+import { KILO_ORGANIZATION_ID } from '@kilocode/app-shared/organizations';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import { applyReasoningDetailsTransform } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
@@ -35,6 +41,7 @@ import {
 import {
   FIRST_BYTE_KEEP_ALIVE_INTERVAL_MS,
   KEEP_ALIVE_COMMENT,
+  MAX_CAPTURED_RESPONSE_BYTES,
   startFirstByteKeepAlive,
   type RewriteResponseParams,
 } from './rewriteModelResponse.shared';
@@ -59,6 +66,12 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/request-logging-opt-ins', () => (
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   ...(jest.requireActual('@kilocode/web-shared/lib/utils.server') as Record<string, unknown>),
   logExceptInTest: jest.fn(),
+}));
+jest.mock('@sentry/nextjs', () => ({
+  ...(jest.requireActual('@sentry/nextjs') as Record<string, unknown>),
+  captureException: jest.fn(),
+  captureMessage: jest.fn(),
+  startInactiveSpan: jest.fn(() => ({ end: jest.fn() })),
 }));
 
 const mockedOptIn = jest.mocked(getDynamicRequestLoggingMode);
@@ -1718,6 +1731,497 @@ describe('rewriteModelResponse_ChatCompletions', () => {
   });
 });
 
+describe('chat completions single-pass usage accounting', () => {
+  const encoder = new TextEncoder();
+  const usageContext = {
+    ...freeUsageContext,
+    requested_model: 'requested-model',
+    is_free: false,
+  } satisfies RewriteResponseParams['usageContext'];
+  const firstChunk = {
+    id: 'gen-upstream',
+    model: 'upstream/model',
+    provider: 'openrouter',
+    choices: [{ index: 0, delta: { content: 'hello' } }],
+  };
+  const usageChunk = {
+    id: 'gen-upstream',
+    model: 'upstream/model',
+    choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+    usage: {
+      prompt_tokens: 10,
+      completion_tokens: 5,
+      total_tokens: 15,
+      cost: 0.5,
+      is_byok: true,
+    },
+  };
+
+  test('reads usage from the same parsed SSE events without cloning the response', async () => {
+    const firstEventJson = JSON.stringify(firstChunk);
+    const usageEventJson = JSON.stringify(usageChunk);
+    const upstream = new Response(
+      `data: ${firstEventJson}\n\ndata: ${usageEventJson}\n\ndata: [DONE]\n\n`,
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const cloneSpy = jest.spyOn(upstream, 'clone');
+    const parseSpy = jest.spyOn(JSON, 'parse');
+    const { tap, stats } = createChatCompletionsUsageStreamTap({
+      kiloUserId: 'user-1',
+      provider: 'openrouter',
+      statusCode: 200,
+      usesUserCredentials: false,
+      requestStartedAt: 0,
+    });
+
+    const result = await rewriteModelResponse_ChatCompletions({
+      response: upstream,
+      responseIds: ignoredResponseIds,
+      usageContext,
+      capture: null,
+      vercelRequestId: null,
+      reasoningEffort: null,
+      responseTransforms: null,
+      usageTap: tap,
+      requestStartedAt: 0,
+    });
+    const output = await readOutputStream(result);
+    const parseCounts = parseSpy.mock.calls.reduce((counts, [value]) => {
+      if (typeof value === 'string') counts.set(value, (counts.get(value) ?? 0) + 1);
+      return counts;
+    }, new Map<string, number>());
+    parseSpy.mockRestore();
+
+    expect(parseCounts.get(firstEventJson)).toBe(1);
+    expect(parseCounts.get(usageEventJson)).toBe(1);
+    expect(cloneSpy).not.toHaveBeenCalled();
+    await expect(stats).resolves.toMatchObject({
+      messageId: 'gen-upstream',
+      model: 'upstream/model',
+      responseContent: 'hello',
+      inputTokens: 10,
+      outputTokens: 5,
+      finish_reason: 'stop',
+      streamed: true,
+      status_code: 200,
+      hasError: false,
+    });
+    expect(dataPayloads(output).at(-1)).toBe('[DONE]');
+    expect(dataObjects(output)).toEqual([
+      expect.objectContaining({ id: ignoredResponseIds.usageId }),
+      expect.objectContaining({ id: ignoredResponseIds.usageId }),
+    ]);
+  });
+
+  test('drains trailing upstream usage when the client cancels the stream', async () => {
+    let upstreamController!: ReadableStreamDefaultController<Uint8Array>;
+    const upstreamCancel = jest.fn();
+    const upstream = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          upstreamController = controller;
+        },
+        cancel: upstreamCancel,
+      }),
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const { tap, stats } = createChatCompletionsUsageStreamTap({
+      kiloUserId: 'user-1',
+      provider: 'openrouter',
+      statusCode: 200,
+      usesUserCredentials: false,
+      requestStartedAt: 0,
+    });
+    const result = await rewriteModelResponse_ChatCompletions({
+      response: upstream,
+      responseIds: ignoredResponseIds,
+      usageContext,
+      capture: null,
+      vercelRequestId: null,
+      reasoningEffort: null,
+      responseTransforms: null,
+      usageTap: tap,
+      requestStartedAt: 0,
+    });
+
+    const reader = result.body!.getReader();
+    upstreamController.enqueue(encoder.encode(`data: ${JSON.stringify(firstChunk)}\n\n`));
+    const first = await reader.read();
+    expect(first.done).toBe(false);
+    await reader.cancel();
+
+    upstreamController.enqueue(encoder.encode(`data: ${JSON.stringify(usageChunk)}\n\n`));
+    upstreamController.enqueue(encoder.encode('data: [DONE]\n\n'));
+    upstreamController.close();
+
+    await expect(stats).resolves.toMatchObject({
+      messageId: 'gen-upstream',
+      model: 'upstream/model',
+      responseContent: 'hello',
+      inputTokens: 10,
+      outputTokens: 5,
+      hasError: false,
+    });
+    expect(upstreamCancel).not.toHaveBeenCalled();
+  });
+
+  test('drains later usage after a malformed SSE event', async () => {
+    jest.mocked(captureMessage).mockClear();
+    const firstEventBytes = encoder.encode(`data: ${JSON.stringify(firstChunk)}\n\n`);
+    const malformedAndUsage = encoder.encode(
+      `data: {not-json}\n\ndata: ${JSON.stringify(usageChunk)}\n\ndata: [DONE]\n\n`
+    );
+    const upstream = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(firstEventBytes);
+          controller.enqueue(malformedAndUsage);
+          controller.close();
+        },
+      }),
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const { tap, stats } = createChatCompletionsUsageStreamTap({
+      kiloUserId: 'user-1',
+      provider: 'openrouter',
+      statusCode: 200,
+      usesUserCredentials: false,
+      requestStartedAt: 0,
+    });
+
+    const result = await rewriteModelResponse_ChatCompletions({
+      response: upstream,
+      responseIds: ignoredResponseIds,
+      usageContext,
+      capture: null,
+      vercelRequestId: null,
+      reasoningEffort: null,
+      responseTransforms: null,
+      usageTap: tap,
+      requestStartedAt: 0,
+    });
+    const reader = result.body!.getReader();
+    await expect(reader.read()).resolves.toMatchObject({ done: false });
+    await expect(reader.read()).rejects.toBeInstanceOf(SyntaxError);
+
+    await expect(stats).resolves.toMatchObject({
+      messageId: 'gen-upstream',
+      model: 'upstream/model',
+      responseContent: 'hello',
+      inputTokens: 10,
+      outputTokens: 5,
+      hasError: true,
+    });
+    expect(jest.mocked(captureMessage)).toHaveBeenCalledWith(
+      'Malformed upstream usage SSE events',
+      expect.anything()
+    );
+  });
+
+  test('reads non-streamed JSON usage from the same parsed body', async () => {
+    const upstreamText = JSON.stringify({
+      id: 'gen-json',
+      model: 'upstream/model',
+      provider: 'openrouter',
+      choices: [{ message: { role: 'assistant', content: 'hello' }, finish_reason: 'stop' }],
+      usage: {
+        prompt_tokens: 10,
+        completion_tokens: 5,
+        total_tokens: 15,
+        cost: 0.5,
+        is_byok: true,
+      },
+    });
+    const upstream = new Response(upstreamText, {
+      headers: { 'content-type': 'application/json' },
+    });
+    const cloneSpy = jest.spyOn(upstream, 'clone');
+    const parseSpy = jest.spyOn(JSON, 'parse');
+    const { tap, stats } = createChatCompletionsUsageJsonTap({
+      kiloUserId: 'user-1',
+      provider: 'openrouter',
+      statusCode: 200,
+    });
+
+    const result = await rewriteModelResponse_ChatCompletions({
+      response: upstream,
+      responseIds: ignoredResponseIds,
+      usageContext,
+      capture: null,
+      vercelRequestId: null,
+      reasoningEffort: null,
+      responseTransforms: null,
+      usageTap: tap,
+      requestStartedAt: 0,
+    });
+    const outputText = await result.text();
+    const upstreamParseCount = parseSpy.mock.calls.filter(
+      ([value]) => value === upstreamText
+    ).length;
+    parseSpy.mockRestore();
+
+    expect(upstreamParseCount).toBe(1);
+    expect(cloneSpy).not.toHaveBeenCalled();
+    await expect(stats).resolves.toMatchObject({
+      messageId: 'gen-json',
+      model: 'upstream/model',
+      responseContent: 'hello',
+      inputTokens: 10,
+      outputTokens: 5,
+      finish_reason: 'stop',
+      streamed: false,
+      status_code: 200,
+      hasError: false,
+    });
+    expect(JSON.parse(outputText)).toMatchObject({ id: ignoredResponseIds.usageId });
+  });
+
+  test.each([
+    ['application/vnd.api+json', 'application/vnd.api+json'],
+    ['Application/JSON', 'Application/JSON'],
+    ['text/plain', 'text/plain'],
+    ['missing content-type', undefined],
+  ])(
+    'uses the JSON path and JSON tap for %s on a non-streaming response',
+    async (_label, contentType) => {
+      // Tap selection and the rewriter share this predicate, so both must take the JSON path.
+      expect(isJsonResponseBody(contentType, false)).toBe(true);
+      const upstreamText = JSON.stringify({
+        id: 'gen-json',
+        model: 'upstream/model',
+        provider: 'openrouter',
+        choices: [{ message: { role: 'assistant', content: 'hello' }, finish_reason: 'stop' }],
+        usage: {
+          prompt_tokens: 10,
+          completion_tokens: 5,
+          total_tokens: 15,
+          cost: 0.5,
+          is_byok: true,
+        },
+      });
+      const upstream = new Response(upstreamText, {
+        ...(contentType ? { headers: { 'content-type': contentType } } : {}),
+      });
+      const { tap, stats } = createChatCompletionsUsageJsonTap({
+        kiloUserId: 'user-1',
+        provider: 'openrouter',
+        statusCode: 200,
+      });
+
+      const result = await rewriteModelResponse_ChatCompletions({
+        response: upstream,
+        responseIds: ignoredResponseIds,
+        usageContext: { ...usageContext, isStreaming: false },
+        capture: null,
+        vercelRequestId: null,
+        reasoningEffort: null,
+        responseTransforms: null,
+        usageTap: tap,
+        requestStartedAt: 0,
+      });
+      const outputText = await result.text();
+
+      await expect(stats).resolves.toMatchObject({
+        messageId: 'gen-json',
+        responseContent: 'hello',
+        inputTokens: 10,
+        outputTokens: 5,
+        streamed: false,
+        hasError: false,
+      });
+      expect(JSON.parse(outputText)).toMatchObject({ id: ignoredResponseIds.usageId });
+    }
+  );
+
+  test('drains trailing usage while the client is not reading', async () => {
+    let upstreamController!: ReadableStreamDefaultController<Uint8Array>;
+    const upstream = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          upstreamController = controller;
+        },
+      }),
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const { tap, stats } = createChatCompletionsUsageStreamTap({
+      kiloUserId: 'user-1',
+      provider: 'openrouter',
+      statusCode: 200,
+      usesUserCredentials: false,
+      requestStartedAt: 0,
+    });
+    const result = await rewriteModelResponse_ChatCompletions({
+      response: upstream,
+      responseIds: ignoredResponseIds,
+      usageContext,
+      capture: null,
+      vercelRequestId: null,
+      reasoningEffort: null,
+      responseTransforms: null,
+      usageTap: tap,
+      requestStartedAt: 0,
+    });
+
+    upstreamController.enqueue(encoder.encode(`data: ${JSON.stringify(firstChunk)}\n\n`));
+    upstreamController.enqueue(encoder.encode(`data: ${JSON.stringify(usageChunk)}\n\n`));
+    upstreamController.enqueue(encoder.encode('data: [DONE]\n\n'));
+    upstreamController.close();
+
+    await expect(stats).resolves.toMatchObject({
+      messageId: 'gen-upstream',
+      responseContent: 'hello',
+      inputTokens: 10,
+      outputTokens: 5,
+      hasError: false,
+    });
+    const output = await readOutputStream(result);
+    expect(dataPayloads(output).at(-1)).toBe('[DONE]');
+    expect(dataObjects(output)).toHaveLength(2);
+  });
+
+  test('preserves usage when the client cancels as an upstream read resolves', async () => {
+    let upstreamController!: ReadableStreamDefaultController<Uint8Array>;
+    const upstream = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          upstreamController = controller;
+        },
+      }),
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const { tap, stats } = createChatCompletionsUsageStreamTap({
+      kiloUserId: 'user-1',
+      provider: 'openrouter',
+      statusCode: 200,
+      usesUserCredentials: false,
+      requestStartedAt: 0,
+    });
+    const result = await rewriteModelResponse_ChatCompletions({
+      response: upstream,
+      responseIds: ignoredResponseIds,
+      usageContext,
+      capture: null,
+      vercelRequestId: null,
+      reasoningEffort: null,
+      responseTransforms: null,
+      usageTap: tap,
+      requestStartedAt: 0,
+    });
+
+    const reader = result.body!.getReader();
+    const firstRead = reader.read();
+    // Let the rewriter occupy the upstream reader before the chunk resolves.
+    await Promise.resolve();
+    upstreamController.enqueue(
+      encoder.encode(
+        `data: ${JSON.stringify(firstChunk)}\n\ndata: ${JSON.stringify(usageChunk)}\n\n`
+      )
+    );
+    upstreamController.enqueue(encoder.encode('data: [DONE]\n\n'));
+    upstreamController.close();
+    // Cancel in the microtask right after the pending read resolves.
+    queueMicrotask(() => {
+      void reader.cancel();
+    });
+    void firstRead.catch(() => undefined);
+
+    await expect(stats).resolves.toMatchObject({
+      inputTokens: 10,
+      outputTokens: 5,
+      hasError: false,
+    });
+  });
+
+  test('cancels the upstream reader when stream setup fails after acquiring it', async () => {
+    const upstreamCancel = jest.fn();
+    const upstream = new Response(
+      new ReadableStream<Uint8Array>({
+        cancel: upstreamCancel,
+      }),
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const intervalSpy = jest.spyOn(globalThis, 'setInterval').mockImplementationOnce(() => {
+      throw new Error('stream setup failed');
+    });
+    try {
+      await expect(
+        rewriteModelResponse_ChatCompletions({
+          response: upstream,
+          responseIds: ignoredResponseIds,
+          usageContext: { ...usageContext, isStreaming: true },
+          capture: null,
+          vercelRequestId: null,
+          reasoningEffort: null,
+          responseTransforms: null,
+        })
+      ).rejects.toThrow('stream setup failed');
+    } finally {
+      intervalSpy.mockRestore();
+    }
+    expect(upstreamCancel).toHaveBeenCalledTimes(1);
+    expect(upstream.body?.locked).toBe(false);
+  });
+
+  test('decodes drained usage chunks in bounded slices', async () => {
+    let upstreamController!: ReadableStreamDefaultController<Uint8Array>;
+    const upstream = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          upstreamController = controller;
+        },
+      }),
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const { tap, stats } = createChatCompletionsUsageStreamTap({
+      kiloUserId: 'user-1',
+      provider: 'openrouter',
+      statusCode: 200,
+      usesUserCredentials: false,
+      requestStartedAt: 0,
+    });
+    const result = await rewriteModelResponse_ChatCompletions({
+      response: upstream,
+      responseIds: ignoredResponseIds,
+      usageContext,
+      capture: null,
+      vercelRequestId: null,
+      reasoningEffort: null,
+      responseTransforms: null,
+      usageTap: tap,
+      requestStartedAt: 0,
+    });
+
+    const reader = result.body!.getReader();
+    upstreamController.enqueue(encoder.encode(`data: ${JSON.stringify(firstChunk)}\n\n`));
+    await expect(reader.read()).resolves.toMatchObject({ done: false });
+    await reader.cancel();
+
+    const decodeSpy = jest.spyOn(TextDecoder.prototype, 'decode');
+    const padding = 'x'.repeat(260);
+    const drainedChunk = Array.from(
+      { length: 300 },
+      () => `data: {"choices":[{"index":0,"delta":{"content":"${padding}"}}]}\n\n`
+    ).join('');
+    upstreamController.enqueue(encoder.encode(drainedChunk));
+    upstreamController.enqueue(encoder.encode(`data: ${JSON.stringify(usageChunk)}\n\n`));
+    upstreamController.enqueue(encoder.encode('data: [DONE]\n\n'));
+    upstreamController.close();
+
+    await expect(stats).resolves.toMatchObject({
+      inputTokens: 10,
+      outputTokens: 5,
+      hasError: false,
+    });
+    const largestDecode = decodeSpy.mock.calls.reduce((largest, [input]) => {
+      const size = input instanceof Uint8Array ? input.byteLength : 0;
+      return Math.max(largest, size);
+    }, 0);
+    decodeSpy.mockRestore();
+    expect(largestDecode).toBeGreaterThan(0);
+    expect(largestDecode).toBeLessThanOrEqual(64 * 1024);
+  });
+});
+
 describe('rewriteModelResponse_Messages', () => {
   test.each([
     ['ResponseAborted', 'upstream_disconnect'],
@@ -2865,6 +3369,35 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
 
       expect(payload.model).toBe(expectedModel);
     });
+
+    test.each([
+      ['requested/alias', 'global.openai.gpt-6.2-sol', 'requested/alias'],
+      [
+        '~deepseek/deepseek-flash-latest',
+        'deepseek-v4-1-flash-1017',
+        'deepseek/deepseek-v4.1-flash-1017',
+      ],
+      ['openrouter/free', 'recursive/flint-v1.1-20261202:free', 'recursive/flint-v1.1:free'],
+      ['~openai/gpt-sol-latest', 'global.openai.gpt-6.2-sol', 'openai/gpt-6.2-sol'],
+      ['~openai/gpt-sol-latest:free', 'global.openai.gpt-6.2-sol', 'openai/gpt-6.2-sol:free'],
+    ])('handles requested model %s served as %s', async (requestedModel, served, expectedModel) => {
+      const { payload, objects } = await rewriteUsageFixture(
+        shape,
+        stream,
+        { ...freeUsageContext, requested_model: requestedModel, api_kind: shape.kind },
+        { ...shape.tokens },
+        { model: served }
+      );
+
+      expect(payload.model).toBe(expectedModel);
+      if (shape.kind === 'chat_completions') {
+        expect(payload).toMatchObject({
+          choices: [{ [stream ? 'delta' : 'message']: { model: expectedModel } }],
+        });
+      } else if (stream) {
+        expect(objects[0]).toMatchObject({ model: expectedModel });
+      }
+    });
   });
 });
 
@@ -3431,6 +3964,32 @@ describe('rewriteModelResponse', () => {
     expect(mockedAfter).not.toHaveBeenCalled();
     expect(mockedOptIn).toHaveBeenCalledWith({ accountId: LOG_USER_ID, organizationId: null });
   });
+
+  test('starts cancelling an unlogged response without waiting for it to settle', async () => {
+    const pendingCancel = Promise.withResolvers<void>();
+    const cancel = jest.fn(() => pendingCancel.promise);
+    const response = new Response(
+      new ReadableStream<Uint8Array>({
+        cancel,
+      }),
+      { status: 400 }
+    );
+
+    await Promise.race([
+      logUnrewrittenResponse({
+        response,
+        model: 'kilo-internal/my-model',
+        logging: makeLogging(),
+        error: null,
+      }),
+      new Promise<never>((_, reject) => {
+        setTimeout(() => reject(new Error('logging waited for cancellation')), 1000);
+      }),
+    ]);
+
+    expect(cancel).toHaveBeenCalledTimes(1);
+    pendingCancel.resolve();
+  });
 });
 
 describe('api_request_log_2 storage', () => {
@@ -3834,7 +4393,9 @@ describe('api_request_log_2 storage', () => {
   test('leaves the uploaded blob to R2 lifecycle cleanup when the row insert fails', async () => {
     const send = jest.spyOn(fakeR2, 'send');
     jest.spyOn(db, 'insert').mockImplementationOnce(() => {
-      throw new Error('database unavailable');
+      throw new Error('Failed query: insert into api_request_log_2 params: private session', {
+        cause: Object.assign(new Error('private cause'), { code: '57P01' }),
+      });
     });
 
     await logUpstreamResponse(jsonResponse({ error: 'upstream error' }, 400), 'all', null);
@@ -3844,8 +4405,10 @@ describe('api_request_log_2 storage', () => {
     expect(fakeR2.objects.size).toBe(1);
     expect(await selectLoggedRows()).toEqual([]);
     expect(mockedLog).toHaveBeenCalledWith(
-      expect.stringContaining('failed to insert api_request_log_2')
+      expect.stringContaining('failed to insert api_request_log_2'),
+      { errorType: 'Error', errorCode: '57P01' }
     );
+    expect(JSON.stringify(mockedLog.mock.calls)).not.toContain('private');
   });
 
   test('skips the row when the R2 upload fails', async () => {
@@ -3855,7 +4418,43 @@ describe('api_request_log_2 storage', () => {
 
     expect(await selectLoggedRows()).toEqual([]);
     expect(mockedLog).toHaveBeenCalledWith(
-      expect.stringContaining('failed to upload api_request_log_2 blob to R2')
+      expect.stringContaining('failed to upload api_request_log_2 blob to R2'),
+      { errorType: 'Error' }
+    );
+  });
+
+  test('logs sanitized R2 upload diagnostics without the failure message, URL, headers, or credentials', async () => {
+    jest.spyOn(fakeR2, 'send').mockRejectedValue(
+      Object.assign(
+        new Error(
+          'sensitive https://account.r2.cloudflarestorage.com/test-api-request-log/signed?X-Amz-Signature=secret-signature'
+        ),
+        {
+          Code: 'AccessDenied',
+          $metadata: { httpStatusCode: 403, requestId: 'test-r2-request', attempts: 2 },
+          request: {
+            headers: { authorization: 'Bearer secret-header' },
+            body: 'secret-payload',
+          },
+        }
+      )
+    );
+
+    await logUpstreamResponse(jsonResponse({ error: 'upstream error' }, 400), 'all', null);
+
+    expect(await selectLoggedRows()).toEqual([]);
+    expect(mockedLog).toHaveBeenCalledWith(
+      expect.stringContaining('failed to upload api_request_log_2 blob to R2'),
+      {
+        errorType: 'Error',
+        errorCode: 'AccessDenied',
+        httpStatusCode: 403,
+        requestId: 'test-r2-request',
+        attempts: 2,
+      }
+    );
+    expect(JSON.stringify(mockedLog.mock.calls)).not.toMatch(
+      /sensitive|secret|https|X-Amz|Bearer|test-metadata/
     );
   });
 
@@ -3900,6 +4499,112 @@ describe('api_request_log_2 storage', () => {
     await logUpstreamResponse(jsonResponse({ model: 'kilo-internal/my-model' }), 'all', null);
 
     expect(storedBlob(await selectLoggedRow())).toMatchObject({ error: null });
+  });
+
+  test.each(['all', 'errors_only'] as const)(
+    'delivers the terminal event after capture fills (%s)',
+    async mode => {
+      mockedOptIn.mockResolvedValueOnce(mode);
+      const model = 'upstream-model';
+      const terminal =
+        'data: {"choices":[{"delta":{"content":"only-for-client"}}]}\n\ndata: [DONE]\n\n';
+      // One valid event larger than the old per-event cutoff. Keep the output small.
+      const prefix = 'data: ' + ' '.repeat(MAX_CAPTURED_RESPONSE_BYTES - 6);
+      const result = await rewriteModelResponse({
+        response: sseResponse(prefix + '{"choices":[]}\n\n' + terminal),
+        model,
+        providerId: 'openrouter',
+        kind: 'chat_completions',
+        isFree: true,
+        userByok: false,
+        pricing: null,
+        logging: storageLogging({
+          request: { kind: 'chat_completions', body: { model, messages: [], stream: true } },
+        }),
+        responseTransforms: null,
+      });
+      const output = await readOutputStream(result);
+      expect(result.status).toBe(200);
+      expect(output).toContain('only-for-client');
+      expect(output.endsWith('data: [DONE]\n\n')).toBe(true);
+      await runScheduledLogInsert();
+      if (mode === 'errors_only') {
+        expect(fakeR2.objects.size).toBe(0);
+        expect(await selectLoggedRows()).toHaveLength(0);
+      } else {
+        const blob = storedBlob(await selectLoggedRow());
+        expect(blob.error).toBeNull();
+        expect(blob.response_truncated).toBe(true);
+        expect(blob.response === prefix).toBe(true);
+      }
+    },
+    20_000
+  );
+
+  test('does not mark a capture exactly at the byte limit as truncated', async () => {
+    const text = 'é'.repeat(MAX_CAPTURED_RESPONSE_BYTES / 2);
+    await logUpstreamResponse(new Response(text), 'all', null);
+    const blob = storedBlob(await selectLoggedRow());
+    expect(blob.response === text).toBe(true);
+    expect(blob.response_truncated).toBeUndefined();
+  }, 20_000);
+
+  test('cancels upstream and keeps the cancellation error in the log', async () => {
+    const encoder = new TextEncoder();
+    const upstreamCancel = jest.fn();
+    const initialChunk = 'data: {"id":"gen-1","choices":[]}\n\n';
+    const upstream = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode(initialChunk));
+        },
+        cancel: upstreamCancel,
+      }),
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const request = {
+      kind: 'chat_completions',
+      body: {
+        model: 'kilo-internal/my-model',
+        messages: [{ role: 'user', content: 'hello' }],
+        tools: [
+          {
+            type: 'function',
+            function: {
+              name: 'get_weather',
+              parameters: {
+                type: 'object',
+                properties: { city: { type: 'string' } },
+                required: ['city'],
+              },
+            },
+          },
+        ],
+      },
+    } as GatewayRequest;
+    mockedOptIn.mockResolvedValueOnce('all');
+    const result = await rewriteModelResponse({
+      response: upstream,
+      model: 'kilo-internal/my-model',
+      providerId: 'custom',
+      kind: 'chat_completions',
+      isFree: true,
+      userByok: false,
+      pricing: null,
+      logging: storageLogging({ request }),
+      responseTransforms: null,
+    });
+
+    const reader = result.body!.getReader();
+    await reader.read();
+    await reader.cancel();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await runScheduledLogInsert();
+
+    expect(upstreamCancel).toHaveBeenCalledTimes(1);
+    expect(storedBlob(await selectLoggedRow()).error).toEqual({
+      response_body_read_error: 'Error: response stream was cancelled',
+    });
   });
 
   test.each<RequestLoggingMode>(['all', 'errors_only'])(
@@ -3959,6 +4664,34 @@ describe('request log capture', () => {
     expect(capture.setBody).toHaveBeenCalledWith(sseBody);
     expect(capture.setReadError).not.toHaveBeenCalled();
   });
+
+  test.each(rewriters)(
+    '%s: ignores a throwing onSseStreamStart capture hook',
+    async (_name, rewrite) => {
+      const capture = {
+        ...makeCapture(),
+        onSseStreamStart: () => {
+          throw new Error('capture hook failed');
+        },
+      };
+      const sseBody =
+        'data: {"id":"gen-1","model":"upstream-model","choices":[]}\n\n' + 'data: [DONE]\n\n';
+
+      const result = await rewrite({
+        responseIds: ignoredResponseIds,
+        response: sseResponse(sseBody),
+        usageContext: freeUsageContext,
+        capture,
+        vercelRequestId: null,
+        reasoningEffort: null,
+      });
+      const output = await readOutputStream(result);
+
+      expect(output).toContain('data:');
+      expect(capture.setBody).toHaveBeenCalledWith(sseBody);
+      expect(capture.setReadError).not.toHaveBeenCalled();
+    }
+  );
 
   test.each(rewriters)(
     '%s: captures an empty body when upstream has no body',
@@ -4286,11 +5019,20 @@ describe('startFirstByteKeepAlive', () => {
     const { controller } = clientStream();
     const ok = new Response('');
     const failed = new Response('', { status: 500 });
+    const signal = new AbortController().signal;
 
-    expect(startFirstByteKeepAlive(controller, { enabled: undefined, response: ok })).toBeNull();
-    expect(startFirstByteKeepAlive(controller, { enabled: false, response: ok })).toBeNull();
-    expect(startFirstByteKeepAlive(controller, { enabled: true, response: failed })).toBeNull();
-    expect(startFirstByteKeepAlive(controller, { enabled: true, response: ok })).not.toBeNull();
+    expect(
+      startFirstByteKeepAlive(controller, { enabled: undefined, response: ok, signal })
+    ).toBeNull();
+    expect(
+      startFirstByteKeepAlive(controller, { enabled: false, response: ok, signal })
+    ).toBeNull();
+    expect(
+      startFirstByteKeepAlive(controller, { enabled: true, response: failed, signal })
+    ).toBeNull();
+    expect(
+      startFirstByteKeepAlive(controller, { enabled: true, response: ok, signal })
+    ).not.toBeNull();
   });
 
   test('the first forwarded write stops the comments', async () => {
@@ -4299,6 +5041,7 @@ describe('startFirstByteKeepAlive', () => {
     const keepAlive = startFirstByteKeepAlive(controller, {
       enabled: true,
       response: new Response(''),
+      signal: new AbortController().signal,
     });
     await expect(reader.read()).resolves.toEqual({ done: false, value: KEEP_ALIVE_COMMENT });
 
@@ -4307,16 +5050,64 @@ describe('startFirstByteKeepAlive', () => {
     await expect(reader.read()).resolves.toEqual({ done: false, value: 'data: {}\n\n' });
   });
 
-  test('stops its timer when the client stream no longer accepts a comment', async () => {
+  test('does not start when the cancellation signal is already aborted', () => {
+    const { controller, reader } = clientStream();
+    const abort = new AbortController();
+    abort.abort();
+    expect(
+      startFirstByteKeepAlive(controller, {
+        enabled: true,
+        response: new Response(''),
+        signal: abort.signal,
+      })
+    ).toBeNull();
+    void reader.cancel().catch(() => {});
+  });
+
+  test('requires a cancellation signal to start', () => {
+    const { controller, reader } = clientStream();
+    const options = {
+      enabled: true,
+      response: new Response(''),
+    } as unknown as Parameters<typeof startFirstByteKeepAlive>[1];
+    expect(() => startFirstByteKeepAlive(controller, options)).toThrow(TypeError);
+    void reader.cancel().catch(() => {});
+  });
+
+  test('stops its timer when the cancellation signal fires', async () => {
     const timer = keepAliveTimer();
     const { controller, reader } = clientStream();
-    startFirstByteKeepAlive(controller, { enabled: true, response: new Response('') });
+    const abort = new AbortController();
+    const keepAlive = startFirstByteKeepAlive(controller, {
+      enabled: true,
+      response: new Response(''),
+      signal: abort.signal,
+    });
     await expect(reader.read()).resolves.toEqual({ done: false, value: KEEP_ALIVE_COMMENT });
-
-    // A cancelled stream refuses the next comment; the timer ends instead of firing forever.
-    await reader.cancel('client closed');
-    jest.advanceTimersByTime(FIRST_BYTE_KEEP_ALIVE_INTERVAL_MS);
+    abort.abort();
     expect(timer.stopped()).toBe(true);
+    keepAlive?.stop();
+  });
+
+  test('skips a full queue tick and resumes after the client drains', async () => {
+    const { controller, reader } = clientStream();
+    const keepAlive = startFirstByteKeepAlive(controller, {
+      enabled: true,
+      response: new Response(''),
+      signal: new AbortController().signal,
+    });
+    expect(controller.desiredSize).toBe(0);
+
+    // The queue is full, so this tick is skipped rather than stopping the timer.
+    jest.advanceTimersByTime(FIRST_BYTE_KEEP_ALIVE_INTERVAL_MS);
+    expect(controller.desiredSize).toBe(0);
+    await expect(reader.read()).resolves.toEqual({ done: false, value: KEEP_ALIVE_COMMENT });
+    expect(controller.desiredSize).toBe(1);
+
+    jest.advanceTimersByTime(FIRST_BYTE_KEEP_ALIVE_INTERVAL_MS);
+    expect(controller.desiredSize).toBe(0);
+    await expect(reader.read()).resolves.toEqual({ done: false, value: KEEP_ALIVE_COMMENT });
+    keepAlive?.stop();
   });
 });
 

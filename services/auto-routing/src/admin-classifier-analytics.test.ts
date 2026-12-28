@@ -168,6 +168,7 @@ describe('classifier analytics decision population', () => {
           if (key === 'classifier_model') return MANUAL_MODEL;
           return null;
         }),
+        getWithMetadata: vi.fn(async () => ({ value: null, metadata: null })),
       },
       BENCHMARK_SERVICE: { fetch: vi.fn(async () => new Response(null, { status: 404 })) },
     } as unknown as Env;

@@ -8,6 +8,8 @@ import {
   OPENROUTER,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { applyVercelSettings } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
+import { applyThinkingToggleAndReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
+import { generateProviderSpecificSessionHash } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
 import {
   applyPreferredProvider,
   applyProviderSpecificLogic,
@@ -261,6 +263,66 @@ async function applyRequest(provider: Provider, model: string, request: GatewayR
     dataRegion: null,
   });
 }
+
+describe('applyProviderSpecificLogic Chat Completions effort', () => {
+  it.each([
+    ['low', 'high', 'enabled'],
+    ['none', 'high', 'disabled'],
+    ['high', 'none', 'enabled'],
+  ] as const)(
+    'uses client reasoning.effort %s over reasoning_effort %s before the thinking toggle',
+    async (effort, alias, type) => {
+      const request = makeRequest('vendor/model');
+      request.body.reasoning = { effort };
+      request.body.reasoning_effort = alias;
+      const provider = makeProvider(null);
+      provider.transformRequest = async ({ request }) =>
+        applyThinkingToggleAndReasoningEffort(request);
+
+      await applyRequest(provider, request.body.model, request);
+
+      expect(request.body.thinking).toEqual({ type });
+      expect(request.body.reasoning_effort).toBe(effort);
+      expect(request.body).not.toHaveProperty('reasoning');
+    }
+  );
+
+  it.each([
+    ReasoningDetailsTransform.ReasoningContent,
+    ReasoningDetailsTransform.Reasoning,
+    ReasoningDetailsTransform.MistralThinking,
+    ReasoningDetailsTransform.GeminiThought,
+  ])('resolves client conflicts before %s selects the upstream format', async transform => {
+    const request = makeRequest('vendor/model');
+    request.body.reasoning = { effort: 'low' };
+    request.body.reasoning_effort = 'none';
+
+    await applyRequest(makeProvider(transform), request.body.model, request);
+
+    if (transform === ReasoningDetailsTransform.GeminiThought) {
+      expect(request.body).toHaveProperty('google.thinking_config.thinking_level', 'low');
+    } else {
+      expect(request.body.reasoning_effort).toBe('low');
+    }
+  });
+
+  it.each([
+    ['high', 'none'],
+    ['none', 'high'],
+  ] as const)(
+    'forwards reasoning.effort %s over reasoning_effort %s on passthrough routes',
+    async (effort, alias) => {
+      const request = makeRequest('vendor/model');
+      request.body.reasoning = { effort, exclude: true };
+      request.body.reasoning_effort = alias;
+
+      await applyRequest(OPENROUTER, request.body.model, request);
+
+      expect(request.body.reasoning).toEqual({ effort, exclude: true });
+      expect(request.body.reasoning_effort).toBe(effort);
+    }
+  );
+});
 
 describe('applyProviderSpecificLogic OpenAI function tools', () => {
   it.each([VERCEL_AI_GATEWAY, OPENROUTER])(
@@ -1386,7 +1448,11 @@ describe('applyProviderSpecificLogic with a user gateway key', () => {
     'keeps paid server features for a $providerId key, which bills the user account',
     async ({ providerId, provider, tool }) => {
       const request = makeRequest(requestedModel);
-      const serverFeatures = { plugins: [{ id: 'web' }], tools: [{ type: tool }] };
+      const serverFeatures = {
+        plugins: [{ id: 'web' }],
+        tools: [{ type: tool }],
+        web_search_options: {},
+      };
       Object.assign(request.body, structuredClone(serverFeatures));
 
       await applyProviderSpecificLogic({
@@ -1567,6 +1633,7 @@ describe('applyProviderSpecificLogic whitespace-only messages', () => {
 
 describe('applyProviderSpecificLogic paid server features', () => {
   const fields = {
+    web_search_options: { search_context_size: 'high' },
     plugins: [{ id: 'web' }],
     tools: [
       { type: 'openrouter:web_search' },
@@ -1576,12 +1643,14 @@ describe('applyProviderSpecificLogic paid server features', () => {
 
   const userByok: BYOKResult[] = [{ providerId: 'anthropic', decryptedAPIKey: 'key' }];
 
-  async function applyTo(model: string, byok: BYOKResult[] | null = null) {
-    const request = makeRequest(model);
-    Object.assign(request.body, structuredClone(fields));
+  async function applyToRequest(
+    request: Extract<GatewayRequest, { kind: 'chat_completions' | 'generate_content' }>,
+    byok: BYOKResult[] | null,
+    provider = makeProvider(null)
+  ) {
     await applyProviderSpecificLogic({
-      provider: makeProvider(null),
-      requestedModel: model,
+      provider,
+      requestedModel: request.body.model,
       requestToMutate: request,
       extraHeaders: {},
       userByok: byok,
@@ -1593,14 +1662,29 @@ describe('applyProviderSpecificLogic paid server features', () => {
       isNonTrialEnterprise: false,
       dataRegion: null,
     });
+  }
+
+  async function applyTo(model: string, byok: BYOKResult[] | null = null) {
+    const request = makeRequest(model);
+    Object.assign(request.body, structuredClone(fields));
+    await applyToRequest(request, byok);
     return request.body;
   }
 
-  it('removes them from free model requests', async () => {
+  it.each([
+    { model: 'vendor/model:free', byok: null, payer: 'Kilo' },
+    {
+      model: 'vendor/model:free',
+      byok: [{ providerId: 'openrouter' as const, decryptedAPIKey: 'key' }],
+      payer: 'a user gateway key',
+    },
+    { model: 'vendor/model', byok: userByok, payer: 'an inference key' },
+  ])('removes paid server features from $model with $payer', async ({ model, byok }) => {
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
-    const body = await applyTo('vendor/model:free');
+    const body = await applyTo(model, byok);
 
+    expect(body).not.toHaveProperty('web_search_options');
     expect(body.plugins).toEqual([{ id: 'file-parser', pdf: { engine: 'cloudflare-ai' } }]);
     expect(body.tools).toEqual([fields.tools[1]]);
     warn.mockRestore();
@@ -1621,13 +1705,27 @@ describe('applyProviderSpecificLogic paid server features', () => {
     warn.mockRestore();
   });
 
-  it('removes them from paid model requests with user BYOK', async () => {
+  it('removes Gemini built-ins but keeps client functions on direct BYOK', async () => {
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const request: GatewayRequest = {
+      kind: 'generate_content',
+      body: {
+        model: 'opencode-go/gemini-4-argon',
+        contents: [],
+        tools: [
+          { googleSearch: {}, functionDeclarations: [{ name: 'lookup' }] },
+          { urlContext: {} },
+        ],
+      },
+    };
 
-    const body = await applyTo('vendor/model', userByok);
+    await applyToRequest(request, [{ providerId: 'opencode-go', decryptedAPIKey: 'key' }], {
+      ...makeProvider(null),
+      type: 'direct-byok',
+      supportedChatApis: ['generate_content'],
+    });
 
-    expect(body.plugins).toEqual([{ id: 'file-parser', pdf: { engine: 'cloudflare-ai' } }]);
-    expect(body.tools).toEqual([fields.tools[1]]);
+    expect(request.body.tools).toEqual([{ functionDeclarations: [{ name: 'lookup' }] }]);
     warn.mockRestore();
   });
 
@@ -1636,25 +1734,14 @@ describe('applyProviderSpecificLogic paid server features', () => {
     const model = 'anthropic/claude-sonnet-4.5';
     const request = makeRequest(model);
     Object.assign(request.body, {
+      web_search_options: {},
       tools: [{ type: 'vercel:perplexity_search' }, structuredClone(fields.tools[1])],
       tool_choice: { type: 'vercel:perplexity_search' },
     });
 
-    await applyProviderSpecificLogic({
-      provider: VERCEL_AI_GATEWAY,
-      requestedModel: model,
-      requestToMutate: request,
-      extraHeaders: {},
-      userByok,
-      originalHeaders: EmptyFraudDetectionHeaders,
-      userId: 'user-1',
-      organizationId: null,
-      sessionId: null,
-      taskId: null,
-      isNonTrialEnterprise: false,
-      dataRegion: null,
-    });
+    await applyToRequest(request, userByok, VERCEL_AI_GATEWAY);
 
+    expect(request.body).not.toHaveProperty('web_search_options');
     expect(request.body.tools).toEqual([fields.tools[1]]);
     expect(request.body).not.toHaveProperty('tool_choice');
     expect(request.body).not.toHaveProperty('plugins');
@@ -2055,7 +2142,7 @@ describe('applyProviderSpecificLogic mandatory Muse reasoning', () => {
         { role: 'assistant', content: 'Hi.', reasoning: 'Greet back.' },
         { role: 'user', content: 'Continue.' },
       ],
-      reasoning_effort: 'low',
+      reasoning_effort: 'high',
       reasoning: { effort: 'high', exclude: true },
       include_reasoning: false,
       temperature: 0.2,
@@ -2467,10 +2554,82 @@ describe('remainingOnlyProviders', () => {
     ['an empty only list', [], ['amazon-bedrock'], null],
     ['an only list of ignored providers', ['amazon-bedrock'], ['amazon-bedrock'], []],
     ['a non-canonical ignored slug', ['Amazon-Bedrock/fp8'], ['amazon-bedrock'], []],
+    ['an OpenRouter alias and case spelling', ['together'], ['Togetherai'], []],
+    ['an endpoint-scoped ignore', ['openai'], ['openai/turbo'], ['openai']],
     ['another provider', ['amazon-bedrock', 'azure'], ['amazon-bedrock'], ['azure']],
     ['nothing ignored', ['amazon-bedrock'], [], ['amazon-bedrock']],
   ] as const)('with %s', (_name, only, ignored, expected) => {
     expect(remainingOnlyProviders(only, ignored)).toEqual(expected);
+  });
+});
+
+describe('applyProviderSpecificLogic tracking session ids', () => {
+  const userId = 'user-1';
+  const model = 'vendor/model';
+
+  async function applyWithTrackingIds(
+    sessionId: string | null,
+    taskId: string | null
+  ): Promise<Extract<GatewayRequest, { kind: 'chat_completions' }>> {
+    const request = makeRequest(model);
+    await applyProviderSpecificLogic({
+      provider: makeProvider(null),
+      requestedModel: model,
+      requestToMutate: request,
+      extraHeaders: {},
+      userByok: null,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId,
+      organizationId: null,
+      sessionId,
+      taskId,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
+    return request;
+  }
+
+  it('uses sessionId ahead of taskId for prompt_cache_key', async () => {
+    const request = await applyWithTrackingIds('session-1', 'task-1');
+
+    expect(request.body.prompt_cache_key).toBe(
+      generateProviderSpecificSessionHash(userId, 'session-1', makeProvider(null))
+    );
+  });
+
+  it('falls back to taskId when sessionId is absent', async () => {
+    const request = await applyWithTrackingIds(null, 'task-1');
+
+    expect(request.body.prompt_cache_key).toBe(
+      generateProviderSpecificSessionHash(userId, 'task-1', makeProvider(null))
+    );
+  });
+
+  it('sets the Vercel messages session_id from sessionId ahead of taskId', async () => {
+    const request: Extract<GatewayRequest, { kind: 'messages' }> = {
+      kind: 'messages',
+      body: { model, messages: [{ role: 'user', content: 'hello' }], max_tokens: 100 },
+    };
+    const provider = createUserVercelAiGatewayProvider('user-key');
+
+    await applyProviderSpecificLogic({
+      provider,
+      requestedModel: model,
+      requestToMutate: request,
+      extraHeaders: {},
+      userByok: null,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId,
+      organizationId: null,
+      sessionId: 'session-1',
+      taskId: 'task-1',
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
+
+    expect(request.body.session_id).toBe(
+      generateProviderSpecificSessionHash(userId, 'session-1', provider)
+    );
   });
 });
 
@@ -2581,5 +2740,41 @@ describe('applyProviderSpecificLogic cold-default fail-closed', () => {
     await expect(
       applyIsolated(makeInput([{ decryptedAPIKey: 'sk-byok', providerId: 'anthropic' }]))
     ).resolves.toBeUndefined();
+  });
+
+  test('forwards hashed x-session-affinity header to Vercel when sessionId is set', async () => {
+    jest.mocked(applyVercelSettings).mockImplementationOnce(async (_model, req) => {
+      if (req.kind !== 'generate_content' && req.kind !== 'messages') {
+        req.body.providerOptions = {
+          gateway: { sessionId: req.body.prompt_cache_key ?? undefined, sessionAffinity: true },
+        };
+      }
+    });
+    const request: GatewayRequest = {
+      kind: 'chat_completions',
+      body: {
+        model: 'google/gemini-4-neon',
+        messages: [{ role: 'user', content: 'hi' }],
+      },
+    };
+    const extraHeaders: Record<string, string> = {};
+    await applyProviderSpecificLogic({
+      provider: VERCEL_AI_GATEWAY,
+      requestedModel: 'google/gemini-4-neon',
+      requestToMutate: request,
+      extraHeaders,
+      userByok: null,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'user-1',
+      organizationId: null,
+      sessionId: 'claude-code-session-123',
+      taskId: null,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
+    const gatewaySessionId = request.body.providerOptions?.gateway?.sessionId;
+    expect(typeof gatewaySessionId).toBe('string');
+    expect(gatewaySessionId).not.toBe('claude-code-session-123');
+    expect(extraHeaders['x-session-affinity']).toBe(gatewaySessionId);
   });
 });

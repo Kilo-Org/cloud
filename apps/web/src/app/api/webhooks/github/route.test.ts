@@ -44,6 +44,10 @@ import { maxDuration, POST } from './route';
 import { maxDuration as liteMaxDuration } from '../github-lite/route';
 import { GITHUB_INSTALLATION_DELIVERY_STALE_CLAIM_MS } from '@/lib/integrations/db/github-installations';
 import { GitHubRuntimeAuthorizationError } from '@/lib/integrations/github/runtime-authorization';
+import {
+  getGitHubRuntimeAuthorizationScope,
+  type GitHubRuntimeAuthorizationScope,
+} from '@/lib/integrations/github/runtime-authorization-scope';
 
 function githubRequest(
   eventType: string,
@@ -152,7 +156,7 @@ describe('GitHub webhook route', () => {
 
     const response = await POST(
       githubRequest(
-        'pull_request',
+        'issue_comment',
         { action: 'opened', installation: { id: 98765 } },
         rawBody
       ) as never
@@ -176,7 +180,7 @@ describe('GitHub webhook route', () => {
     );
 
     const response = await POST(
-      githubRequest('pull_request', { action: 'opened', installation: { id: 98765 } }) as never
+      githubRequest('issue_comment', { action: 'created', installation: { id: 98765 } }) as never
     );
     await flushAfterCallbacks();
 
@@ -189,7 +193,7 @@ describe('GitHub webhook route', () => {
   it('skips authorization and bot dispatch when the handler reports no installation', async () => {
     mockHandleGitHubWebhookWithContext.mockResolvedValue(webhookContext({ installationId: null }));
 
-    const response = await POST(githubRequest('pull_request', { action: 'opened' }) as never);
+    const response = await POST(githubRequest('issue_comment', { action: 'created' }) as never);
     await flushAfterCallbacks();
 
     expect(response.status).toBe(200);
@@ -220,7 +224,7 @@ describe('GitHub webhook route', () => {
     );
 
     const response = await POST(
-      githubRequest('installation', { action: 'created', installation: { id: 98765 } }) as never
+      githubRequest('issue_comment', { action: 'created', installation: { id: 98765 } }) as never
     );
     await flushAfterCallbacks();
 
@@ -228,6 +232,37 @@ describe('GitHub webhook route', () => {
     expect(mockAssertRuntimeAuthorized).toHaveBeenCalledWith('98765', 'standard');
     expect(mockNextRequestCalls).toHaveLength(1);
     expect(mockGithubWebhook).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs route authorization and the chat adapter after() callback in the handler request scope', async () => {
+    const scope: GitHubRuntimeAuthorizationScope = new Map();
+    const observedScopes: Array<GitHubRuntimeAuthorizationScope | undefined> = [];
+    mockHandleGitHubWebhookWithContext.mockResolvedValue(
+      webhookContext({ runtimeAuthorization: 'unchecked', runtimeAuthorizationScope: scope })
+    );
+    mockAssertRuntimeAuthorized.mockImplementation(async () => {
+      observedScopes.push(getGitHubRuntimeAuthorizationScope());
+    });
+    mockGithubWebhook.mockImplementation(async () => {
+      observedScopes.push(getGitHubRuntimeAuthorizationScope());
+      return new Response('bot ok');
+    });
+
+    const response = await POST(
+      githubRequest('issue_comment', { action: 'created', installation: { id: 98765 } }) as never
+    );
+
+    expect(response.status).toBe(200);
+    expect(observedScopes).toHaveLength(1);
+    expect(observedScopes[0]).toBe(scope);
+    expect(getGitHubRuntimeAuthorizationScope()).toBeUndefined();
+
+    await flushAfterCallbacks();
+
+    expect(observedScopes).toHaveLength(2);
+    expect(observedScopes[0]).toBe(scope);
+    expect(observedScopes[1]).toBe(scope);
+    expect(getGitHubRuntimeAuthorizationScope()).toBeUndefined();
   });
 
   it('suppresses only expected local disconnect denial', async () => {
@@ -255,6 +290,66 @@ describe('GitHub webhook route', () => {
     expect(response.status).toBe(503);
     expect(mockNextRequestCalls).toHaveLength(0);
     expect(mockGithubWebhook).not.toHaveBeenCalled();
+  });
+
+  it.each(['push', 'pull_request'])(
+    'returns the handler response for authorized %s events without cloning, after(), or bot dispatch',
+    async eventType => {
+      mockHandleGitHubWebhookWithContext.mockResolvedValue(
+        webhookContext({ runtimeAuthorization: 'authorized' })
+      );
+
+      const response = await POST(
+        githubRequest(eventType, { installation: { id: 98765 } }) as never
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe('legacy ok');
+      expect(afterCallbacks).toHaveLength(0);
+      await flushAfterCallbacks();
+      expect(mockNextRequestCalls).toHaveLength(0);
+      expect(mockGithubWebhook).not.toHaveBeenCalled();
+    }
+  );
+
+  it('returns the handler response for unchecked installation events without fallback authorization', async () => {
+    mockHandleGitHubWebhookWithContext.mockResolvedValue(
+      webhookContext({ runtimeAuthorization: 'unchecked' })
+    );
+    mockAssertRuntimeAuthorized.mockRejectedValue(new Error('db down'));
+
+    const response = await POST(
+      githubRequest('installation', { action: 'created', installation: { id: 98765 } }) as never
+    );
+    await flushAfterCallbacks();
+
+    expect(response.status).toBe(200);
+    expect(mockAssertRuntimeAuthorized).not.toHaveBeenCalled();
+    expect(mockNextRequestCalls).toHaveLength(0);
+    expect(mockGithubWebhook).not.toHaveBeenCalled();
+  });
+
+  it('dispatches pull_request_review_comment deliveries once via after() with the exact raw body', async () => {
+    const rawBody = JSON.stringify(
+      { action: 'created', installation: { id: 98765 }, comment: { id: 1, body: '@kilo fix' } },
+      null,
+      2
+    );
+    mockHandleGitHubWebhookWithContext.mockResolvedValue(
+      webhookContext({ rawBody, runtimeAuthorization: 'authorized' })
+    );
+
+    const response = await POST(githubRequest('pull_request_review_comment', {}, rawBody) as never);
+
+    expect(response.status).toBe(200);
+    expect(afterCallbacks).toHaveLength(1);
+    expect(mockGithubWebhook).not.toHaveBeenCalled();
+
+    await flushAfterCallbacks();
+
+    expect(mockGithubWebhook).toHaveBeenCalledTimes(1);
+    const botRequest = mockGithubWebhook.mock.calls[0][0] as Request;
+    expect(await botRequest.text()).toBe(rawBody);
   });
 });
 

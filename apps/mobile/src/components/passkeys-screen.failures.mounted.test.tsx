@@ -1,4 +1,5 @@
 import {
+  announceForAccessibility,
   buttonByLabel,
   confirmRemoval,
   confirmSpy,
@@ -12,6 +13,7 @@ import {
   rowAction,
   store,
   texts,
+  toastError,
   toastSuccess,
   UNNAMED,
   verifyWithCode,
@@ -140,6 +142,47 @@ describe('PasskeysScreen inline failures', () => {
     view.unmount();
   });
 
+  it('announces a successful passkey add to assistive technology', async () => {
+    store.rows = [];
+    const view = await mount();
+    await waitFor(() => nodes(view, 'EmptyState').length === 1);
+
+    await press(buttonByLabel(view, 'Add a passkey'));
+    await verifyWithCode(view);
+    await waitFor(() => toastSuccess.mock.calls.length > 0);
+
+    expect(announceForAccessibility).toHaveBeenCalledWith('Passkey added.');
+    view.unmount();
+  });
+
+  it('announces a cancelled passkey add to assistive technology', async () => {
+    list.register.mockResolvedValue({ status: 'error', failure: 'cancelled' });
+    const view = await mount();
+    await waitFor(() => texts(view).includes('MacBook'));
+
+    await press(buttonByLabel(view, 'Add a passkey'));
+    await verifyWithCode(view);
+    await waitFor(() => toastError.mock.calls.length > 0);
+
+    expect(announceForAccessibility).toHaveBeenCalledWith('Passkey creation was cancelled.');
+    view.unmount();
+  });
+
+  it('announces an expired-session passkey failure to assistive technology', async () => {
+    list.register.mockResolvedValue({ status: 'error', failure: 'session-ended' });
+    const view = await mount();
+    await waitFor(() => texts(view).includes('MacBook'));
+
+    await press(buttonByLabel(view, 'Add a passkey'));
+    await verifyWithCode(view);
+    await waitFor(() => toastError.mock.calls.length > 0);
+
+    expect(announceForAccessibility).toHaveBeenCalledWith(
+      'Your session ended. Please sign in again.'
+    );
+    view.unmount();
+  });
+
   it('withdraws the Add control when this sign-in can never manage passkeys', async () => {
     store.rows = [MACBOOK];
     list.register.mockResolvedValue({ status: 'error', failure: 'device-unsupported' });
@@ -153,7 +196,6 @@ describe('PasskeysScreen inline failures', () => {
         "Passkeys can't be managed with this sign-in. Sign in again in the Kilo app."
       )
     );
-
     // Repeating the same request cannot succeed, so the control is gone and the
     // notice is the state: the rows the account already has stay listed, and no
     // browser-only instruction is shown anywhere.

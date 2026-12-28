@@ -23,15 +23,31 @@
 --   and column SELECT-only grants.
 -- - Grants `SELECT` on top-level base and partitioned tables (`relkind IN ('r', 'p') AND NOT
 --   relispartition`) in `public`, EXCEPT an explicit denylist of all auth, session, passkey, OAuth,
---   BYOK/BYOC, share-token, IP/fingerprint, credential, webhook, payment-instrument, export,
+--   BYOK/BYOC, share-token, IP/fingerprint, credential, signing-key cleanup, webhook, payment-instrument, export,
 --   the column-excluded tables (`kilocode_users`, `organizations`, `auto_top_up_configs`,
 --   `credit_transactions`, `security_analysis_queue`, `security_advisor_scans`,
 --   `security_remediation_attempts`, `agent_briefing_snapshots`, `cli_sessions_v2`,
 --   `anthropic_user_profile_deletions`, `stripe_early_fraud_warning_cases`,
 --   `stripe_dispute_cases`, `stripe_service_fee_assessments`, `impact_advocate_participants`,
 --   `impact_advocate_registration_attempts`, `impact_attribution_touches`, `user_affiliate_events`,
---   `impact_advocate_reward_redemptions`, `impact_conversion_reports`), which receive explicit
---   column-level `SELECT` grants excluding denylisted columns. Child partitions receive no
+--   `impact_advocate_reward_redemptions`, `impact_conversion_reports`, `platform_integrations`,
+--   `bouncer_credit_event_outbox`, `bouncer_usage_event_outbox`, `organization_audit_logs`,
+--   `security_audit_log`, `kiloclaw_admin_audit_logs`, `admin_action_audit_logs`,
+--   `analytics_event_outbox`, `spend_alert_deliveries`, `maintenance_window_notifications`,
+--   `kiloclaw_instances`, `contributor_champion_contributors`, `contributor_champion_events`,
+--   `model_eval_ingestions`, `blacklisted_domains_settings`, `cloud_agent_feedback`,
+--   `app_reported_messages`, `code_review_feedback_events`, `code_review_memory_proposals`,
+--   `security_findings`, `user_feedback`, `user_admin_notes`, `agent_environment_profile_instructions`,
+--   `agent_environment_profile_skills`, `agent_environment_profile_agents`,
+--   `agent_environment_profile_kilo_commands`, `kilo_pass_audit_log`, `kilo_pass_org_audit_records`,
+--   `organization_guardrails`, `organization_modes`, `code_indexing_search`, `agent_configs`,
+--   `ai_gateway_config`, `cli_sessions`, `cloud_agent_worktrees`, `cloud_agent_pr_watches`,
+--   `todo_lists`, `todo_items`,
+--   `cloud_agent_pending_uploads`, `github_branch_pull_requests`, `security_remediations`,
+--   `security_agent_commands`, `agent_environment_profile_commands`, `cloud_agent_environments`,
+--   `kiloclaw_subscription_change_log`, `user_notification_history`, `container_usage_interval`,
+--   `operation_ledgers`, `content_moderation_reports`), which receive explicit column-level `SELECT`
+--   grants excluding denylisted columns. Child partitions receive no
 --   direct grants (reads through granted parents inherit parent ACLs, and partitions of excluded
 --   parents such as `webhook_events_v2` stay unreadable even when queried directly).
 -- - Explicitly revokes both table-level AND column-level grants before re-granting so re-running
@@ -79,96 +95,8 @@ SET LOCAL search_path = pg_catalog;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';
 
--- Disable statement/duration/parameter/utility logging before reading the password.
-DO $$
-DECLARE
-  v text;
-BEGIN
-  IF pg_catalog.current_setting('log_statement') <> 'none' THEN
-    BEGIN
-      EXECUTE 'SET LOCAL log_statement = ''none''';
-    EXCEPTION WHEN insufficient_privilege THEN
-      RAISE EXCEPTION 'log_statement=% cannot be disabled by %',
-        pg_catalog.current_setting('log_statement'), session_user;
-    END;
-  END IF;
-  v := pg_catalog.current_setting('log_min_duration_statement');
-  IF v <> '-1' THEN
-    BEGIN
-      EXECUTE 'SET LOCAL log_min_duration_statement = -1';
-    EXCEPTION WHEN insufficient_privilege THEN
-      RAISE EXCEPTION 'log_min_duration_statement=% cannot be disabled', v;
-    END;
-  END IF;
-  v := pg_catalog.current_setting('log_min_duration_sample');
-  IF v <> '-1' AND pg_catalog.current_setting('log_statement_sample_rate') <> '0' THEN
-    BEGIN
-      EXECUTE 'SET LOCAL log_min_duration_sample = -1';
-    EXCEPTION WHEN insufficient_privilege THEN
-      RAISE EXCEPTION 'log_min_duration_sample=% cannot be disabled', v;
-    END;
-  END IF;
-  v := pg_catalog.current_setting('log_parameter_max_length_on_error');
-  IF v <> '0' THEN
-    BEGIN
-      EXECUTE 'SET LOCAL log_parameter_max_length_on_error = 0';
-    EXCEPTION WHEN insufficient_privilege THEN
-      RAISE EXCEPTION 'log_parameter_max_length_on_error=% cannot be disabled', v;
-    END;
-  END IF;
-  IF pg_catalog.current_setting('pg_stat_statements.track', true) = 'all'
-    AND COALESCE(pg_catalog.current_setting('pg_stat_statements.track_utility', true), 'off') = 'on'
-  THEN
-    BEGIN
-      EXECUTE 'SET LOCAL pg_stat_statements.track = none';
-    EXCEPTION WHEN insufficient_privilege THEN
-      RAISE EXCEPTION 'pg_stat_statements.track=all cannot be disabled';
-    END;
-  END IF;
-  IF pg_catalog.current_setting('debug_print_parse') <> 'off' THEN
-    EXECUTE 'SET LOCAL debug_print_parse = off';
-  END IF;
-  IF pg_catalog.current_setting('debug_print_rewritten') <> 'off' THEN
-    EXECUTE 'SET LOCAL debug_print_rewritten = off';
-  END IF;
-  IF pg_catalog.current_setting('debug_print_plan') <> 'off' THEN
-    EXECUTE 'SET LOCAL debug_print_plan = off';
-  END IF;
-  IF pg_catalog.current_setting('auto_explain.log_min_duration', true) IS NOT NULL
-    AND pg_catalog.current_setting('auto_explain.log_min_duration') <> '-1'
-    AND COALESCE(pg_catalog.current_setting('auto_explain.sample_rate', true), '1')::numeric > 0
-  THEN
-    EXECUTE 'SET LOCAL auto_explain.log_min_duration = -1';
-  END IF;
-  IF pg_catalog.current_setting('pgaudit.log', true) IS NOT NULL
-    AND pg_catalog.current_setting('pgaudit.log') <> 'none' THEN
-    EXECUTE 'SET LOCAL pgaudit.log = ''none''';
-  END IF;
-END
-$$;
-
--- Fail closed: confirm unsafe logging is off before ingesting the secret.
-DO $$
-BEGIN
-  IF pg_catalog.current_setting('log_statement') <> 'none' THEN
-    RAISE EXCEPTION 'statement logging is enabled (log_statement=%)',
-      pg_catalog.current_setting('log_statement');
-  END IF;
-  IF pg_catalog.current_setting('log_min_duration_statement') <> '-1' THEN
-    RAISE EXCEPTION 'duration logging is enabled (log_min_duration_statement=%)',
-      pg_catalog.current_setting('log_min_duration_statement');
-  END IF;
-  IF pg_catalog.current_setting('log_parameter_max_length_on_error') <> '0' THEN
-    RAISE EXCEPTION 'error parameter logging is enabled';
-  END IF;
-  IF COALESCE(pg_catalog.current_setting('pgaudit.log', true), 'none') <> 'none' THEN
-    RAISE EXCEPTION 'pgaudit logging is enabled';
-  END IF;
-END
-$$;
-
-CREATE TEMP TABLE kilo_irp_secret (password text NOT NULL) ON COMMIT DROP;
-\copy kilo_irp_secret (password) FROM PROGRAM 'P="$KILO_INTERNAL_READ_PROXY_PASSWORD"; case "$P" in ""|*[!A-Za-z0-9._~+/=-]*) exit 22;; esac; L=${#P}; [ "$L" -ge 32 ] || exit 22; printf "PGCOPY\n\377\r\n\0"; printf "\0\0\0\0\0\0\0\0"; printf "\0\1"; printf "\\$(printf "%03o" $(( (L>>24)&255 )))\\$(printf "%03o" $(( (L>>16)&255 )))\\$(printf "%03o" $(( (L>>8)&255 )))\\$(printf "%03o" $(( L&255 )))"; printf "%s" "$P"; printf "\377\377"' WITH (FORMAT binary)
+\set setup_secret_env KILO_INTERNAL_READ_PROXY_PASSWORD
+\ir setup-security-preamble.sql
 
 SELECT FROM pg_catalog.set_config('kilo_irp.owner_role', :'owner_role', true);
 SELECT FROM pg_catalog.set_config('kilo_irp.proxy_role', :'proxy_role', true);
@@ -215,6 +143,7 @@ INSERT INTO kilo_irp_excluded_tables (relname) VALUES
   ('coding_plan_key_inventory'),
   ('platform_oauth_credentials'),
   ('platform_access_token_credentials'),
+  ('github_signing_key_cleanups'),
   ('oauth_refresh_exchange_leases'),
   ('provider_oauth_attempts'),
   ('slack_oauth_credentials'),
@@ -261,6 +190,10 @@ INSERT INTO kilo_irp_excluded_tables (relname) VALUES
   ('kiloclaw_email_log'),
   ('deleted_user_email_tombstones'),
   ('blocked_openai_identities'),
+  -- Inbound email routing addresses and personal profile enrichment
+  ('kiloclaw_inbound_email_aliases'),
+  ('kiloclaw_inbound_email_reserved_aliases'),
+  ('enrichment_data'),
   -- Customer content: raw prompts/CLI output, bot messages/tool steps, and user-uploaded avatars
   ('kiloclaw_cli_runs'),
   ('cloud_agent_code_reviews'),
@@ -317,6 +250,7 @@ INSERT INTO kilo_irp_excluded_columns (relname, attname) VALUES
   ('credit_transactions', 'stripe_payment_id'),
   ('security_analysis_queue', 'claim_token'),
   ('cli_sessions_v2', 'public_id'),
+  ('cli_sessions_v2', 'briefing_excerpt'),
   ('anthropic_user_profile_deletions', 'user_profile_id'),
   ('security_advisor_scans', 'public_ip'),
   ('security_remediation_attempts', 'claim_token'),
@@ -326,7 +260,109 @@ INSERT INTO kilo_irp_excluded_columns (relname, attname) VALUES
   ('security_remediation_attempts', 'validation_evidence'),
   ('security_remediation_attempts', 'risk_notes'),
   ('agent_briefing_snapshots', 'facts'),
-  ('agent_briefing_snapshots', 'summary');
+  ('agent_briefing_snapshots', 'summary'),
+  -- Credentials and personal data in integration and delivery payloads.
+  ('platform_integrations', 'metadata'),
+  ('bouncer_credit_event_outbox', 'payload'),
+  ('bouncer_usage_event_outbox', 'payload'),
+  -- Audit text and unstructured fields can also include actor or target PII.
+  ('organization_audit_logs', 'actor_email'),
+  ('organization_audit_logs', 'actor_name'),
+  ('organization_audit_logs', 'message'),
+  ('organization_audit_logs', 'details'),
+  ('security_audit_log', 'actor_email'),
+  ('security_audit_log', 'actor_name'),
+  ('security_audit_log', 'before_state'),
+  ('security_audit_log', 'after_state'),
+  ('security_audit_log', 'metadata'),
+  ('kiloclaw_admin_audit_logs', 'actor_email'),
+  ('kiloclaw_admin_audit_logs', 'actor_name'),
+  ('kiloclaw_admin_audit_logs', 'message'),
+  ('kiloclaw_admin_audit_logs', 'metadata'),
+  ('admin_action_audit_logs', 'actor_email'),
+  ('admin_action_audit_logs', 'actor_name'),
+  ('admin_action_audit_logs', 'message'),
+  ('admin_action_audit_logs', 'metadata'),
+  ('analytics_event_outbox', 'distinct_id'),
+  ('spend_alert_deliveries', 'recipients'),
+  ('maintenance_window_notifications', 'recipient'),
+  ('kiloclaw_instances', 'admin_size_override'),
+  ('contributor_champion_contributors', 'manual_email'),
+  ('contributor_champion_events', 'github_author_email'),
+  ('model_eval_ingestions', 'promoted_by_email'),
+  ('blacklisted_domains_settings', 'updated_by_email'),
+  -- Customer content, including user-controlled keys in report signatures and feedback context.
+  ('cloud_agent_feedback', 'recent_messages'),
+  ('cloud_agent_feedback', 'feedback_text'),
+  ('app_reported_messages', 'message'),
+  ('app_reported_messages', 'signature'),
+  ('code_review_feedback_events', 'reply_excerpt'),
+  ('code_review_feedback_events', 'kilo_comment_excerpt'),
+  ('code_review_memory_proposals', 'proposed_markdown'),
+  ('code_review_memory_proposals', 'evidence'),
+  ('code_review_memory_proposals', 'rationale'),
+  ('security_findings', 'analysis'),
+  ('security_findings', 'raw_data'),
+  ('user_feedback', 'feedback_text'),
+  ('user_feedback', 'context_json'),
+  ('user_admin_notes', 'note_content'),
+  ('agent_environment_profile_instructions', 'content'),
+  ('agent_environment_profile_skills', 'raw_markdown'),
+  ('agent_environment_profile_skills', 'files'),
+  ('agent_environment_profile_agents', 'config'),
+  ('agent_environment_profile_kilo_commands', 'template'),
+  -- Customer content, object keys, and sensitive URLs in the remaining column-excluded tables.
+  ('kilocode_users', 'linkedin_url'),
+  ('kilocode_users', 'github_url'),
+  ('kilo_pass_audit_log', 'payload_json'),
+  ('kilo_pass_org_audit_records', 'before_json'),
+  ('kilo_pass_org_audit_records', 'after_json'),
+  ('organization_guardrails', 'config'),
+  ('organization_modes', 'config'),
+  ('code_indexing_search', 'query'),
+  ('code_indexing_search', 'metadata'),
+  ('agent_configs', 'config'),
+  ('ai_gateway_config', 'config'),
+  ('model_eval_ingestions', 'promotion_note'),
+  ('code_review_memory_proposals', 'change_request_url'),
+  ('cli_sessions', 'api_conversation_history_blob_url'),
+  ('cli_sessions', 'task_metadata_blob_url'),
+  ('cli_sessions', 'ui_messages_blob_url'),
+  ('cli_sessions', 'git_state_blob_url'),
+  ('cli_sessions', 'git_url'),
+  ('cloud_agent_worktrees', 'git_url'),
+  ('cli_sessions_v2', 'git_url'),
+  ('cli_sessions_v2', 'pr_url'),
+  ('cli_sessions_v2', 'live_summary'),
+  ('cloud_agent_pr_watches', 'repo_url'),
+  ('todo_lists', 'git_url'),
+  ('todo_items', 'notes'),
+  ('cloud_agent_pending_uploads', 'object_key'),
+  ('github_branch_pull_requests', 'git_url'),
+  ('github_branch_pull_requests', 'pr_url'),
+  ('security_findings', 'dependabot_html_url'),
+  ('security_remediations', 'pr_url'),
+  ('security_remediations', 'outcome_summary'),
+  ('security_remediation_attempts', 'pr_url'),
+  ('security_agent_commands', 'result_metadata'),
+  ('security_audit_log', 'finding_snapshot'),
+  ('agent_environment_profile_commands', 'command'),
+  ('cloud_agent_environments', 'gitlab_clone_url'),
+  ('cloud_agent_environments', 'commands'),
+  ('cloud_agent_environments', 'start_commands'),
+  ('agent_environment_profile_skills', 'source_url'),
+  ('kiloclaw_subscription_change_log', 'before_state'),
+  ('kiloclaw_subscription_change_log', 'after_state'),
+  ('user_notification_history', 'payload'),
+  ('user_notification_history', 'i18n_params'),
+  ('user_notification_history', 'fallback_title'),
+  ('user_notification_history', 'fallback_body'),
+  ('spend_alert_deliveries', 'payload'),
+  ('container_usage_interval', 'metadata'),
+  ('operation_ledgers', 'canonical_result'),
+  ('analytics_event_outbox', 'properties'),
+  ('content_moderation_reports', 'context_json'),
+  ('stripe_service_fee_assessments', 'metadata');
 -- 1. Validate caller, owner role, password, and create/update the read-only proxy role.
 DO $$
 DECLARE
@@ -354,7 +390,7 @@ BEGIN
   IF proxy_role IN ('postgres', 'supabase_admin', owner_role) THEN
     RAISE EXCEPTION 'proxy_role % collides with reserved or owner role', proxy_role;
   END IF;
-  SELECT password INTO STRICT pw FROM kilo_irp_secret;
+  SELECT password INTO STRICT pw FROM kilo_setup_secret;
   IF pw !~ '^[A-Za-z0-9._~+/=-]{32,}$' THEN
     RAISE EXCEPTION 'KILO_INTERNAL_READ_PROXY_PASSWORD must be 32+ characters from [A-Za-z0-9._~+/=-]';
   END IF;

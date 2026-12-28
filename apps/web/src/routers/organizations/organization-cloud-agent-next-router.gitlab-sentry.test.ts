@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { EventEmitter } from 'events';
 import type { PlatformIntegration, User } from '@kilocode/db/schema';
+import type * as SentryCaptureHelper from '../../tests/helpers/sentry-capture.helper';
 import type * as SentryModule from '@sentry/nextjs';
-import type { Event, NodeOptions } from '@sentry/nextjs';
+import type { Event } from '@sentry/nextjs';
 import { close, flush } from '@sentry/nextjs';
 
 import type * as HttpsModule from 'https';
@@ -11,6 +12,11 @@ import type * as TrpcInitModule from '@kilocode/web-shared/lib/trpc/init';
 import type * as UtilsServerModule from '@kilocode/web-shared/lib/utils.server';
 import type * as ZodModule from 'zod';
 import { INTEGRATION_STATUS } from '@/lib/integrations/core/constants';
+import {
+  clearCapturedSentryEnvelopes,
+  getCapturedSentryEvents,
+  setupSentryCaptureHarness,
+} from '../../tests/helpers/sentry-capture.helper';
 
 const ORGANIZATION_ID = '22222222-2222-4222-8222-222222222222';
 
@@ -118,29 +124,14 @@ jest.mock('https', () => ({
   request: jest.fn(),
 }));
 
-type Transport = ReturnType<NonNullable<NodeOptions['transport']>>;
-type Envelope = Parameters<Transport['send']>[0];
-
-const sentEnvelopes: Envelope[] = [];
-
-function memoryTransport(): Transport {
-  return {
-    send: async envelope => {
-      sentEnvelopes.push(envelope);
-      return {};
-    },
-    flush: async () => true,
-  };
-}
-
 // The real SDK keeps its middleware, capture path and beforeSend; only the
 // network transport is replaced, so the test reads exactly what would be sent.
 jest.mock('@sentry/nextjs', () => {
   const actual = jest.requireActual<typeof SentryModule>('@sentry/nextjs');
-  return {
-    ...actual,
-    init: (options: NodeOptions) => actual.init({ ...options, transport: memoryTransport }),
-  };
+  const { mockSentryNextjsWithMemoryTransport } = jest.requireActual<typeof SentryCaptureHelper>(
+    '../../tests/helpers/sentry-capture.helper'
+  );
+  return mockSentryNextjsWithMemoryTransport(actual);
 });
 
 const mockFetch = jest.fn<typeof fetch>();
@@ -184,15 +175,6 @@ function mockSelfHostedError(error: Error): void {
     request.end = jest.fn(() => request.emit('error', error));
     return request as never;
   });
-}
-
-async function sentEvents(): Promise<Event[]> {
-  await flush(2000);
-  return sentEnvelopes.flatMap(([, items]) =>
-    items
-      .filter(([header]) => String(header.type) === 'event')
-      .map(([, payload]) => payload as Event)
-  );
 }
 
 /**
@@ -265,13 +247,10 @@ type PrepareCaller = {
 };
 
 let createCaller: (ctx: { user: User }) => PrepareCaller;
-let silencedConsole: jest.SpiedFunction<typeof console.warn>[] | undefined;
+let sentryHarness: ReturnType<typeof setupSentryCaptureHarness> | undefined;
 
 beforeAll(async () => {
-  process.env.NEXT_PUBLIC_SENTRY_DSN = 'https://fakepublickey@o0.ingest.example.invalid/0';
-  silencedConsole = (['warn', 'error'] as const).map(level =>
-    jest.spyOn(console, level).mockImplementation(() => undefined)
-  );
+  sentryHarness = setupSentryCaptureHarness(close);
 
   const { createCallerFactory, createTRPCRouter } =
     await import('@kilocode/web-shared/lib/trpc/init');
@@ -286,16 +265,11 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  try {
-    await close(2000);
-  } finally {
-    for (const spy of silencedConsole ?? []) spy.mockRestore();
-    delete process.env.NEXT_PUBLIC_SENTRY_DSN;
-  }
+  await sentryHarness?.teardown();
 });
 
 beforeEach(() => {
-  sentEnvelopes.length = 0;
+  clearCapturedSentryEnvelopes();
   jest.clearAllMocks();
   mockFetch.mockReset();
   mockHttpsRequest.mockReset();
@@ -319,7 +293,7 @@ describe('organizationCloudAgentNextRouter.prepareSession GitLab failure reports
       message: expect.stringContaining('Try again'),
     });
 
-    const events = await sentEvents();
+    const events = await getCapturedSentryEvents(flush);
     expect(events).toHaveLength(1);
     const text = exceptionText(events);
     expect(text).toContain('GitLab project listing failed with status 429');
@@ -350,7 +324,7 @@ describe('organizationCloudAgentNextRouter.prepareSession GitLab failure reports
       message: expect.stringContaining('Check this organization'),
     });
 
-    const events = await sentEvents();
+    const events = await getCapturedSentryEvents(flush);
     expect(events).toHaveLength(1);
     const text = exceptionText(events);
     expect(text).toContain('GitLab repository read failed with Error');
@@ -378,7 +352,7 @@ describe('organizationCloudAgentNextRouter.prepareSession GitLab failure reports
       message: expect.stringContaining('Check this organization'),
     });
 
-    const events = await sentEvents();
+    const events = await getCapturedSentryEvents(flush);
     expect(events).toHaveLength(1);
     expect(loggedFailureLines()).toEqual([
       {

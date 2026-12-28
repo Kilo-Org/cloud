@@ -2,8 +2,9 @@ import { z } from 'zod';
 import {
   assertNetworkSecretDestinations,
   networkSecretsSchema,
+  networkSecretKeyNameSchema,
   networkSecretStoredPolicySchema,
-  networkSecretEnvelopeSchema,
+  boundNetworkSecretEnvelopeSchema,
   awsNetworkSecretRefSchema,
   NETWORK_SECRET_LIMITS,
 } from '@kilocode/worker-utils/network-secrets';
@@ -17,21 +18,20 @@ import { CLOUD_AGENT_SESSION_SYNC_ORIGIN } from '@kilocode/worker-utils/cloud-ag
 import { NetworkSecretConfigurationError } from './errors.js';
 
 const grantFields = networkSecretStoredPolicySchema.extend({
-  key: z
-    .string()
-    .min(1)
-    .max(128)
-    .regex(/^[A-Za-z_][A-Za-z0-9_]*$/),
+  key: networkSecretKeyNameSchema,
   alias: z
     .string()
     .max(512)
     .refine(alias => parseControlPlaneCredential(alias)?.purpose === 'secret'),
 });
-/** A Cloudflare grant carries the envelope; an EC2 grant names its stack's SSM parameter version. */
+/**
+ * A Cloudflare grant carries the envelope, a legacy RSA or AAD-bound KMS envelope; an EC2 grant
+ * names its stack's SSM parameter version.
+ */
 export const networkSecretGrantsSchema = z
   .array(
     z.union([
-      grantFields.extend({ envelope: networkSecretEnvelopeSchema }),
+      grantFields.extend({ envelope: boundNetworkSecretEnvelopeSchema }),
       grantFields.extend({ aws: awsNetworkSecretRefSchema }),
     ])
   )

@@ -31,13 +31,13 @@
       "Type": "String",
       "Default": "",
       "Description": "Optional sandbox host AMI override. Leave empty to use the template's published Kilo release AMI.",
-      "AllowedPattern": "(ami-[a-f0-9]{8,17})?"
+      "AllowedPattern": "(ami-(?:[a-f0-9]{8}|[a-f0-9]{17}))?"
     },
     "ProxyAmiId": {
       "Type": "String",
       "Default": "",
       "Description": "Optional stack proxy AMI override. Leave empty to use the template's published Kilo proxy AMI.",
-      "AllowedPattern": "(ami-[a-f0-9]{8,17})?"
+      "AllowedPattern": "(ami-(?:[a-f0-9]{8}|[a-f0-9]{17}))?"
     },
     "ProxyRelease": {
       "Type": "String",

@@ -1,12 +1,24 @@
 import { once } from 'node:events';
 import type { Server } from 'node:http';
 import { connect, type AddressInfo } from 'node:net';
+import { PassThrough, Readable } from 'node:stream';
 import { describe, expect, it } from 'vitest';
-import type { EgressRequest } from '../src/egress';
+import type { EgressRequest, EgressResponse } from '../src/egress';
 import { createEgressServer } from '../src/server';
 
+function responseOf(
+  body: string | Readable | null,
+  init: { status?: number; headers?: Record<string, string> } = {}
+): EgressResponse {
+  return {
+    status: init.status ?? 200,
+    headers: new Headers(init.headers),
+    body: typeof body === 'string' ? Readable.from([Buffer.from(body)]) : body,
+  };
+}
+
 async function start(
-  handle: (request: EgressRequest) => Promise<Response>,
+  handle: (request: EgressRequest) => Promise<EgressResponse>,
   configure?: (server: Server) => void
 ): Promise<{ server: Server; base: string }> {
   const server = createEgressServer(handle);
@@ -30,11 +42,14 @@ describe('createEgressServer', () => {
       const chunks: Buffer[] = [];
       if (request.body !== null)
         for await (const chunk of request.body) chunks.push(Buffer.from(chunk));
-      return Response.json({
-        method: request.method,
-        target: request.target,
-        body: Buffer.concat(chunks).toString(),
-      });
+      return responseOf(
+        JSON.stringify({
+          method: request.method,
+          target: request.target,
+          body: Buffer.concat(chunks).toString(),
+        }),
+        { headers: { 'content-type': 'application/json' } }
+      );
     });
     try {
       const response = await fetch(`${base}/git-token-service/api.github.com/graphql?x=1`, {
@@ -56,22 +71,12 @@ describe('createEgressServer', () => {
 
   it('streams the response body without buffering it', async () => {
     const gate = Promise.withResolvers<void>();
-    const encoder = new TextEncoder();
-    const { server, base } = await start(
-      async () =>
-        new Response(
-          new ReadableStream<Uint8Array>({
-            start(controller) {
-              controller.enqueue(encoder.encode('first'));
-              void gate.promise.then(() => {
-                controller.enqueue(encoder.encode('second'));
-                controller.close();
-              });
-            },
-          }),
-          { status: 200 }
-        )
-    );
+    const { server, base } = await start(async () => {
+      const body = new PassThrough();
+      body.write('first');
+      void gate.promise.then(() => body.end('second'));
+      return responseOf(body);
+    });
     try {
       const response = await fetch(`${base}/git-token-service/api.github.com/repos`);
       const body = response.body;
@@ -94,19 +99,11 @@ describe('createEgressServer', () => {
 
   it('sends response headers before the first body chunk', async () => {
     const gate = Promise.withResolvers<void>();
-    const { server, base } = await start(
-      async () =>
-        new Response(
-          new ReadableStream<Uint8Array>({
-            async pull(controller) {
-              await gate.promise;
-              controller.enqueue(new TextEncoder().encode('late'));
-              controller.close();
-            },
-          }),
-          { status: 200 }
-        )
-    );
+    const { server, base } = await start(async () => {
+      const body = new PassThrough();
+      void gate.promise.then(() => body.end('late'));
+      return responseOf(body);
+    });
     try {
       const response = await fetch(`${base}/git-token-service/api.github.com/repos`);
       expect(response.status).toBe(200);
@@ -124,13 +121,13 @@ describe('createEgressServer', () => {
     const aborted = Promise.withResolvers<void>();
     const { server, base } = await start(
       async request =>
-        await new Promise<Response>(resolve => {
+        await new Promise<EgressResponse>(resolve => {
           started.resolve();
           request.signal.addEventListener(
             'abort',
             () => {
               aborted.resolve();
-              resolve(new Response(null, { status: 499 }));
+              resolve(responseOf(null, { status: 499 }));
             },
             { once: true }
           );
@@ -151,7 +148,7 @@ describe('createEgressServer', () => {
   });
 
   it('sets a keep-alive above the load balancer timeout and a slow-head bound below it', async () => {
-    const { server } = await start(async () => new Response(null, { status: 204 }));
+    const { server } = await start(async () => responseOf(null, { status: 204 }));
     try {
       // The ALB idle timeout is 60 s; Node adds its keep-alive buffer to this value.
       expect(server.keepAliveTimeout).toBe(65_000);
@@ -170,7 +167,10 @@ describe('createEgressServer', () => {
   it('closes the connection instead of draining an unread body on a refused request', async () => {
     // The handler refuses without reading the body at all.
     const { server } = await start(async () =>
-      Response.json({ error: 'unauthenticated' }, { status: 401 })
+      responseOf(JSON.stringify({ error: 'unauthenticated' }), {
+        status: 401,
+        headers: { 'content-type': 'application/json' },
+      })
     );
     const address = server.address() as AddressInfo;
     const socket = connect(address.port, '127.0.0.1');
@@ -209,7 +209,7 @@ describe('createEgressServer', () => {
   it('cuts off a caller that sends the request head slowly', async () => {
     const timedOut = Promise.withResolvers<void>();
     const { server } = await start(
-      async () => new Response(null, { status: 204 }),
+      async () => responseOf(null, { status: 204 }),
       server => {
         // The production bound is 10 s; shorten it and the check interval so the test is quick.
         server.headersTimeout = 100;

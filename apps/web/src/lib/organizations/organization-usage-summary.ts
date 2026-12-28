@@ -3,6 +3,7 @@ import type * as z from 'zod';
 import { organizations, usage_hourly_hours } from '@kilocode/db/schema';
 import type { DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import type { UsageStatsSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
+import { ORGANIZATION_USAGE_WINDOW_DAYS } from '@kilocode/web-shared/lib/organizations/organization-usage-window';
 import {
   loadDailyDays,
   planRollupSegments,
@@ -13,7 +14,7 @@ import { isSalesDemoSettings } from './sales-demo-settings';
 
 const HOUR_MS = 60 * 60 * 1000;
 // Keep the cutoff in PostgreSQL, including its sub-millisecond precision.
-const cutoff = sql`now() - interval '30 days'`;
+const cutoff = sql`now() - ${ORGANIZATION_USAGE_WINDOW_DAYS} * interval '1 day'`;
 
 async function completedHourWindows(tx: DrizzleConnection): Promise<HourWindow[]> {
   const hours = await tx

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { toast } from 'sonner-native';
@@ -17,7 +17,8 @@ import {
   isVoiceInputLanguageInstalledOnDevice,
   resolveVoiceInputSessionLanguageTag,
 } from '@/lib/voice-input/voice-input-language';
-import { resolveVoiceTranscriptionReviewMode } from '@/lib/voice-input/voice-input-recognition-mode';
+import { resolveVoiceInputEngineName } from '@/lib/voice-input/voice-input-engine-mode';
+import { resolveVoiceInputRouting } from '@/lib/voice-input/voice-input-recognition-mode';
 import {
   readVoiceNetworkConsent,
   subscribeToVoiceNetworkConsent,
@@ -29,7 +30,19 @@ export function VoiceTranscriptionControl() {
   const { userId, isLoading, isFetchError, refetch } = useCurrentUserId();
   const { gatewayTranscriptionEnabled, hasLoaded } = useGatewayTranscriptionPreference();
   const supportsOnDevice = voiceInputController.supportsOnDevice();
-  const [consent, setConsent] = useState<VoiceNetworkConsent>('unset');
+  // Consent is stored alongside the account that loaded it so a switch renders
+  // `unset` immediately instead of leaking the previous account's choice.
+  const [consentState, setConsentState] = useState<{
+    userId: string | undefined;
+    value: VoiceNetworkConsent;
+  }>({ userId: undefined, value: 'unset' });
+  const consent = consentState.userId === userId ? consentState.value : 'unset';
+  // Increments on every account boundary so async work from a previous account
+  // cannot publish; the consent attempt increments on reads and toggles so a
+  // stale read or an older write cannot overwrite a newer choice.
+  const accountGenerationRef = useRef(0);
+  const consentAttemptRef = useRef(0);
+  const pendingWriteValueRef = useRef<'granted' | 'declined' | null>(null);
   const storedLanguageTag = useVoiceInputLanguage();
   // The stored tag is the SecureStore default (`null`) until the module-scope
   // read settles, which can take seconds on a slow keychain read; deriving the
@@ -39,68 +52,85 @@ export function VoiceTranscriptionControl() {
   const languageLoaded = useVoiceInputLanguageLoaded();
   const { t, i18n } = useTranslation();
 
-  // The mic refines the service-level on-device check with the offline model
-  // of the language a dictation would actually use (use-voice-input-actions.ts):
-  // a device whose service supports on-device recognition but lacks the model
-  // for the resolved language raises the online disclosure on every start, so
-  // this row must not claim "On device" there. Resolve the same session tag
-  // the mic does, then run the same installed-model gate, and re-derive when
-  // the stored choice or the app language changes. The gate never errors:
+  // The privacy row consumes the same engine and routing decision as the mic
+  // (use-voice-input-actions.ts): the gateway preference resolves the engine,
+  // and the OS decision is refined by the resolved language's offline model.
+  // Resolve the same session tag the mic does, then run the same installed-model
+  // gate, and re-derive when the stored choice or the app language changes. The
+  // probe is keyed to those inputs so a pending or outdated probe reports
+  // loading rather than a stale claim. The gate never errors:
   // `isVoiceInputLanguageInstalledOnDevice` treats a failed probe as
-  // installed, matching the mic's fail-open start path. `null` is the pending
-  // gate; the sync modes (gateway on, no service support) branch before it.
-  const [languageInstalled, setLanguageInstalled] = useState<boolean | null>(null);
+  // installed, matching the mic's fail-open start path.
+  const engine = resolveVoiceInputEngineName(gatewayTranscriptionEnabled);
   const appLanguage = i18n.language;
+  const probeKey = `${engine}:${storedLanguageTag ?? ''}:${appLanguage}`;
+  const [languageProbe, setLanguageProbe] = useState<{
+    key: string;
+    installed: boolean;
+  } | null>(null);
 
   useEffect(() => {
-    if (gatewayTranscriptionEnabled || !supportsOnDevice || !languageLoaded) {
+    // Clear any previous probe result before resolving or skipping this key so
+    // a restored key cannot render a stale claim while the fresh probe runs.
+    setLanguageProbe(null);
+    if (engine === 'gateway' || !supportsOnDevice || !languageLoaded) {
       return undefined;
     }
     let active = true;
-    setLanguageInstalled(null);
     void (async () => {
       const languageTag = await resolveVoiceInputSessionLanguageTag(
         storedLanguageTag,
-        'device',
+        engine,
         appLanguage
       );
       const installed = await isVoiceInputLanguageInstalledOnDevice(languageTag);
       // eslint-disable-next-line typescript-eslint/no-unnecessary-condition -- active is cleared on unmount
       if (active) {
-        setLanguageInstalled(installed);
+        setLanguageProbe({ key: probeKey, installed });
       }
     })();
     return () => {
       active = false;
     };
-  }, [
-    gatewayTranscriptionEnabled,
-    supportsOnDevice,
-    languageLoaded,
-    storedLanguageTag,
-    appLanguage,
-  ]);
+  }, [engine, supportsOnDevice, languageLoaded, storedLanguageTag, appLanguage, probeKey]);
+
+  const languageInstalled = languageProbe?.key === probeKey ? languageProbe.installed : null;
 
   useEffect(() => {
+    accountGenerationRef.current += 1;
+    const accountGeneration = accountGenerationRef.current;
+    consentAttemptRef.current += 1;
+    pendingWriteValueRef.current = null;
     if (!userId) {
-      setConsent('unset');
+      setConsentState({ userId: undefined, value: 'unset' });
       return undefined;
     }
-    let active = true;
+    setConsentState({ userId, value: 'unset' });
+    consentAttemptRef.current += 1;
+    const readAttempt = consentAttemptRef.current;
     void (async () => {
       const value = await readVoiceNetworkConsent(userId);
-      // eslint-disable-next-line typescript-eslint/no-unnecessary-condition -- active is cleared on unmount
-      if (active) {
-        setConsent(value);
+      if (
+        accountGeneration === accountGenerationRef.current &&
+        readAttempt === consentAttemptRef.current
+      ) {
+        setConsentState({ userId, value });
       }
     })();
     const unsubscribe = subscribeToVoiceNetworkConsent((changedUserId, value) => {
-      if (changedUserId === userId) {
-        setConsent(value);
+      if (changedUserId !== userId || accountGeneration !== accountGenerationRef.current) {
+        return;
       }
+      // A notification from a superseded write must not publish over the
+      // newer choice that is currently being saved.
+      const pendingValue = pendingWriteValueRef.current;
+      if (pendingValue !== null && pendingValue !== value) {
+        return;
+      }
+      setConsentState({ userId, value });
     });
     return () => {
-      active = false;
+      accountGenerationRef.current += 1;
       unsubscribe();
     };
   }, [userId]);
@@ -140,13 +170,14 @@ export function VoiceTranscriptionControl() {
 
   // Devices without service support skip the mode gate entirely and fall
   // through to the online consent row.
-  const reviewMode = resolveVoiceTranscriptionReviewMode({
-    gatewayTranscriptionEnabled,
+  const routing = resolveVoiceInputRouting({
+    engine,
     serviceSupportsOnDevice: supportsOnDevice,
-    languageInstalledOnDevice: languageInstalled === true,
+    languageInstalledOnDevice: languageInstalled,
+    consent,
   });
 
-  if (reviewMode === 'gateway') {
+  if (routing.privacyClaim === 'gateway') {
     // Status row only: the engine is chosen in Preferences, so this row carries
     // no switch — matching the on-device row below.
     return (
@@ -159,11 +190,11 @@ export function VoiceTranscriptionControl() {
     );
   }
 
-  if (supportsOnDevice && languageInstalled === null) {
+  if (routing.privacyClaim === 'loading') {
     return <Text className="mt-3 text-sm text-muted-foreground">{t('common.loading')}</Text>;
   }
 
-  if (reviewMode === 'on-device') {
+  if (routing.privacyClaim === 'on-device') {
     // Status row in the toggle row's geometry (label left, value right) so it
     // reads as the transcription state, not a stray fragment under the Who
     // line (e4 spot check, 2026-09-07). The label is the neutral section
@@ -197,11 +228,23 @@ export function VoiceTranscriptionControl() {
   const handleToggle = async (next: boolean) => {
     const value: 'granted' | 'declined' = next ? 'granted' : 'declined';
     const previous = consent;
-    setConsent(value);
+    const accountGeneration = accountGenerationRef.current;
+    consentAttemptRef.current += 1;
+    const attempt = consentAttemptRef.current;
+    pendingWriteValueRef.current = value;
+    setConsentState({ userId, value });
     const stored = await writeVoiceNetworkConsent(userId, value);
+    if (
+      accountGeneration !== accountGenerationRef.current ||
+      attempt !== consentAttemptRef.current
+    ) {
+      // A newer toggle or account switch owns the displayed consent now.
+      return;
+    }
+    pendingWriteValueRef.current = null;
     if (!stored) {
       // Roll back the optimistic flip so the switch reflects the stored value.
-      setConsent(previous);
+      setConsentState({ userId, value: previous });
       toast.error(t('consent.couldNotSaveChoice'));
     }
   };

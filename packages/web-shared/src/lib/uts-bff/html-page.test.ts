@@ -104,6 +104,11 @@ describe('renderUtsHtmlPage', () => {
     expect(html).toContain('<!doctype html>');
     expect(html).toContain('class="auth-shell"');
     expect(html).toContain('class="brand"');
+    expect(html).toContain(
+      'd="M0,0v100h100V0H0ZM92.5925926,92.5925926H7.4074074V7.4074074h85.1851852v85.1851852ZM61.1111044'
+    );
+    expect(html).toContain('h-9.2592593v-7.4074074h11.6402116');
+    expect(html).not.toContain('h9.2592593v-7.4074074h11.6402116');
     expect(html).toContain('<span>Kilo</span>');
     expect(html).toContain('class="card"');
     expect(html).toContain('<h1 id="page-title">Sign in &lt;b&gt;to&lt;/b&gt; Kilo</h1>');

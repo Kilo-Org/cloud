@@ -1,5 +1,8 @@
 import { z } from 'zod';
-import type { RuntimeHarness } from '../shared/control-plane-runtime-contract.js';
+import {
+  FRESH_ALLOCATION_VERSION,
+  type RuntimeHarness,
+} from '../shared/control-plane-runtime-contract.js';
 import { RUNTIME_DISTRIBUTION } from '../shared/runtime-distribution.js';
 
 /** One immutable descriptor pairs the CLI and control payloads for a platform. */
@@ -101,6 +104,7 @@ export const runtimeReleaseDescriptorSchema = z
     wrapperSdkVersion: z.string().min(1).max(64),
     /** Tested Worker/runtime protocol contract. */
     protocol: z.string().min(1).max(64),
+    freshAllocation: z.literal(FRESH_ALLOCATION_VERSION).optional(),
     artifacts: z.array(runtimeArtifactSchema).length(2),
     caps: z
       .object({

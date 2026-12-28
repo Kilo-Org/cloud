@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   OrgRoleSchema,
+  UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED,
   type AccountImportAnswer,
   type UtsEnvironment,
   type WebMirrorImportRequest,
@@ -40,13 +41,20 @@ import {
   mailboxConflicts,
   mailboxDomain,
   passkeyRef,
+  workosAnswerOf,
+  workosConnectionQualifies,
   type RequiredSso,
   type SsoRequirement,
   type UnmirroredWorkos,
 } from './credential-authority';
-import { syncCredentialRemoval } from './credential-removal';
+import { removeMirroredCredentials } from './credential-removal';
 import { rejectAuthorityEffect } from './held-effects';
-import { applySubjectOperation, revokeForMirrorNarrowing } from './revoke-store';
+import { replayFeedEntries } from './operation-receipts';
+import {
+  applySubjectOperation,
+  revokeForMirrorNarrowing,
+  unblockWaitSeconds,
+} from './revoke-store';
 
 export type MirrorImportRow =
   | { outcome: 'imported' | 'already_imported'; feedEntries: FeedEntry[] }
@@ -278,7 +286,7 @@ export async function reconcileWebAccount(
       FeedEntriesSchema.safeParse(replay.feedEntries).data ??
       [])
     : [];
-  const replayFeedEntries = replay ? await verifiedFeedEntries(tx, replayCandidates) : [];
+  const replayVerified = replay ? await verifiedFeedEntries(tx, replayCandidates) : [];
   if (request.status !== 'deleted') await lockMirrorAuthority(tx, subject, request);
   const [account] = await tx
     .select({
@@ -287,7 +295,7 @@ export async function reconcileWebAccount(
       statusVersion: a.statusVersion,
       emailVersion: a.emailVersion,
       credentialImportVersion: a.credentialImportVersion,
-      blockedAt: a.blockedAt,
+      unblockWait: unblockWaitSeconds(a.blockedAt),
       credentialRecoveryRequired: a.credentialRecoveryRequired,
       importedAt: a.importedAt,
     })
@@ -301,6 +309,16 @@ export async function reconcileWebAccount(
       BigInt(account.credentialImportVersion ?? 0) > BigInt(version))
   )
     return stale;
+  if (!account) {
+    // The import update policy hides native, bot and unmanaged rows from FOR UPDATE. A plain
+    // read still sees them, so distinguish an absent subject from an existing unmanaged one.
+    const [existing] = await tx.select({ id: a.id }).from(a).where(eq(a.id, subject));
+    if (existing) {
+      if (request.status === 'deleted' && (subject.startsWith('uts_') || /^bot-/.test(subject)))
+        rejectAuthorityEffect('22023');
+      return conflict;
+    }
+  }
 
   const operation = {
     environment,
@@ -336,7 +354,7 @@ export async function reconcileWebAccount(
     return { outcome: 'imported', feedEntries };
   };
   if (request.status === 'deleted') {
-    if (replay && !account) return { outcome: 'already_imported', feedEntries: replayFeedEntries };
+    if (replay && !account) return { outcome: 'already_imported', feedEntries: replayVerified };
     const result = await applySubjectOperation(
       tx,
       { ...operation, operation: 'revoke', reason: 'account_deleted' },
@@ -348,8 +366,8 @@ export async function reconcileWebAccount(
   }
   if (account?.credentialRecoveryRequired)
     return {
-      ...refuse('credential_recovery_required'),
-      ...(replay ? { feedEntries: replayFeedEntries } : {}),
+      ...refuse(UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED),
+      ...(replay ? { feedEntries: replayVerified } : {}),
     };
   if (account && account.importedAt === null) return conflict;
   if (request.passkeys.length !== 0 && request.rp_id !== rpId) return conflict;
@@ -365,8 +383,9 @@ export async function reconcileWebAccount(
   // other-subject pending, then any pending, then holder.
   const mailbox = await mailboxConflicts(tx, subject, email);
   if (mailbox.otherPending) return refuse('email_taken');
-  if (mailbox.anyPending) return refuse('credential_recovery_required');
-  if (mailbox.holder) return refuse('email_taken');
+  if (mailbox.anyPending) return refuse(UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED);
+  // Another account's email sign-in method answers for this mailbox as its primary address does.
+  if (mailbox.holder || mailbox.otherMethod) return refuse('email_taken');
 
   const required = authority.required.kind === 'required' ? authority.required.orgId : undefined;
   const ssoRequired = required !== undefined;
@@ -447,7 +466,12 @@ export async function reconcileWebAccount(
     })
   );
   if (wantedKeys.size !== passkeys.length) return conflict;
-  const refs = [...wantedMethods.values()].map(row => row.legacyCredentialRef);
+  const refs = [...wantedMethods.values()].flatMap(row => {
+    const canonical = identityRef(row.provider, row.providerSubject);
+    return canonical.equals(row.legacyCredentialRef)
+      ? [row.legacyCredentialRef]
+      : [row.legacyCredentialRef, canonical];
+  });
   for (const row of wantedKeys.values()) refs.push(passkeyRef(row.credentialId));
   const f = credentialRemovalFences;
   const fences = await tx
@@ -463,8 +487,8 @@ export async function reconcileWebAccount(
     fences.some(
       fence =>
         BigInt(fence.version) > BigInt(version) ||
-        // A removal recorded under a legacy alias fences the canonical row it actually deleted
-        // too: a same-version snapshot presenting the canonical subject without the alias must
+        // A removal recorded under either a legacy alias or the canonical subject fences the
+        // canonical row it actually deleted: a same-version snapshot presenting either one must
         // not re-insert the removed method.
         (fence.version === version &&
           refs.some(
@@ -479,19 +503,20 @@ export async function reconcileWebAccount(
     // An absent account has no state to compare a fence with, so the snapshot must still carry the
     // strength a removed credential proved: the same absent-account check as the import statement.
     if (absentAccountLacksReplacement(fences.length, identities.length, passkeys.length))
-      return refuse('credential_recovery_required');
+      return refuse(UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED);
     if (absentAccountSsoReplacementNeeded(fences, ssoRequired)) {
-      // Earlier SSO validation already guaranteed every WorkOS identity matches
-      // `sso.workos_connection_id` and `authority.connection.kind === 'ok'`.
-      const qualified = identities.filter(identity => {
-        if (identity.provider !== 'workos' || sso === null || authority.connection?.kind !== 'ok') {
-          return false;
-        }
-        return authority.connection.verifiedDomains.includes(
-          mailboxDomain(identity.verified_email ?? email)
-        );
-      });
-      if (qualified.length === 0) return refuse('credential_recovery_required');
+      const qualified = identities.filter(
+        identity =>
+          identity.provider === 'workos' &&
+          sso !== null &&
+          authority.connection !== null &&
+          workosConnectionQualifies(
+            workosAnswerOf(authority.connection, sso.workos_connection_id),
+            identity.verified_email ?? email,
+            requirement
+          )
+      );
+      if (qualified.length === 0) return refuse(UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED);
     }
   }
 
@@ -551,13 +576,21 @@ export async function reconcileWebAccount(
     narrowed: boolean;
   }> = [];
   const adoptMethods = async () => {
-    for (const adoption of adoptions) {
-      await tx
-        .update(m)
-        .set({ legacyCredentialRef: adoption.ref, verifiedEmail: adoption.email })
-        .where(eq(m.id, adoption.id));
+    if (adoptions.length !== 0) {
+      await tx.execute(sql`
+        UPDATE ${m} AS method
+        SET legacy_credential_ref = incoming.ref::uts.sha256,
+          verified_email = incoming.email::uts.email
+        FROM unnest(
+          ${sql.param(adoptions.map(adoption => adoption.id))}::uuid[],
+          ${sql.param(adoptions.map(adoption => adoption.ref))}::bytea[],
+          ${sql.param(adoptions.map(adoption => adoption.email))}::text[]
+        ) AS incoming(id, ref, email)
+        WHERE method.id = incoming.id
+          AND method.account_id = ${subject}
+      `);
+      await recordImportReceipts(tx, subject, adoptions);
     }
-    await recordImportReceipts(tx, subject, adoptions);
   };
   for (const row of methods) {
     const key = methodKey(row.provider, row.providerSubject);
@@ -629,10 +662,7 @@ export async function reconcileWebAccount(
         : [{ id: row.id, name: desired.name, signCount: desired.signCount }];
     });
     await advancePasskeyCounters(tx, subject, rpId, replayKeys);
-    const feedEntries =
-      account.status === 'active'
-        ? replayFeedEntries.filter(entry => entry.kind !== 'blocked_account')
-        : replayFeedEntries;
+    const feedEntries = await replayFeedEntries(tx, subject, replayVerified, account.status);
     return { outcome: 'already_imported', feedEntries };
   }
 
@@ -660,11 +690,7 @@ export async function reconcileWebAccount(
   // An unblock inside the 60-second wait after the block would only retry later; answer
   // that before any write, exactly as the early status change did, so no mirror receipt
   // or credential write from this snapshot is committed ahead of the unblock.
-  if (
-    unblockDeferred !== null &&
-    account?.blockedAt != null &&
-    Date.parse(account.blockedAt) > Date.now() - 60_000
-  )
+  if (unblockDeferred !== null && (account?.unblockWait ?? 0) > 0)
     return { outcome: 'unavailable' };
   if (account && account.status !== request.status && request.status === 'blocked') {
     const result = await applySubjectOperation(
@@ -704,6 +730,11 @@ export async function reconcileWebAccount(
   await adoptMethods();
   const updatedMethods: { provider: typeof m.$inferSelect.provider; providerSubject: string }[] =
     [];
+  const refreshed: {
+    id: string;
+    verifiedEmail: string | null;
+    workosConnectionId: string | null;
+  }[] = [];
   for (const row of methods) {
     const key = methodKey(row.provider, row.providerSubject);
     const desired = wantedMethods.get(key);
@@ -712,16 +743,28 @@ export async function reconcileWebAccount(
       row.workosConnectionId !== desired.workosConnectionId ||
       row.verifiedEmail !== desired.verifiedEmail
     ) {
-      await tx
-        .update(m)
-        .set({
-          verifiedEmail: desired.verifiedEmail,
-          workosConnectionId: desired.workosConnectionId,
-        })
-        .where(eq(m.id, row.id));
+      refreshed.push({
+        id: row.id,
+        verifiedEmail: desired.verifiedEmail,
+        workosConnectionId: desired.workosConnectionId,
+      });
       updatedMethods.push(desired);
     }
     wantedMethods.delete(key);
+  }
+  if (refreshed.length !== 0) {
+    await tx.execute(sql`
+      UPDATE ${m} AS method
+      SET verified_email = incoming.verified_email::uts.email,
+        workos_connection_id = incoming.workos_connection_id
+      FROM unnest(
+        ${sql.param(refreshed.map(row => row.id))}::uuid[],
+        ${sql.param(refreshed.map(row => row.verifiedEmail))}::text[],
+        ${sql.param(refreshed.map(row => row.workosConnectionId))}::text[]
+      ) AS incoming(id, verified_email, workos_connection_id)
+      WHERE method.id = incoming.id
+        AND method.account_id = ${subject}
+    `);
   }
   const retainedKeys: { id: string; name: string; signCount: string }[] = [];
   for (const row of keys) {
@@ -768,57 +811,28 @@ export async function reconcileWebAccount(
       .set({ credentialImportVersion: version, updatedAt: now })
       .where(eq(a.id, subject));
   }
-  let recovery = false;
-  for (const row of removeMethods) {
-    const result = await syncCredentialRemoval(
-      tx,
-      {
-        workload: 'web',
-        environment,
-        mirrorReconciliation: true,
-        request: {
-          operation_id: randomUUID(),
-          subject,
-          actor: operation.actor,
-          source_version: sourceVersion,
-          credential: {
-            kind: 'identity',
-            provider: row.provider,
-            provider_subject: row.providerSubject,
-          },
-          assurance: { kind: 'not_attested' },
-        },
-      },
-      row.legacyCredentialRef ?? undefined,
-      requirement,
-      authority.unmirrored,
-      mirrorFeedMode
-    );
-    if (result.outcome === 'refused') recovery = true;
-  }
-  for (const row of removeKeys) {
-    const result = await syncCredentialRemoval(
-      tx,
-      {
-        workload: 'web',
-        environment,
-        mirrorReconciliation: true,
-        request: {
-          operation_id: randomUUID(),
-          subject,
-          actor: operation.actor,
-          source_version: sourceVersion,
-          credential: { kind: 'passkey', credential_id: row.credentialId.toString('base64url') },
-          assurance: { kind: 'not_attested' },
-        },
-      },
-      undefined,
-      requirement,
-      authority.unmirrored,
-      mirrorFeedMode
-    );
-    if (result.outcome === 'refused') recovery = true;
-  }
+  const recovery = await removeMirroredCredentials(tx, {
+    environment,
+    subject,
+    actor: operation.actor,
+    email,
+    sourceVersion,
+    required: requirement,
+    unmirrored: authority.unmirrored,
+    feedMode: mirrorFeedMode,
+    methods: removeMethods.flatMap(row =>
+      row.legacyCredentialRef === null
+        ? []
+        : [
+            {
+              provider: row.provider,
+              providerSubject: row.providerSubject,
+              legacyCredentialRef: row.legacyCredentialRef,
+            },
+          ]
+    ),
+    keys: removeKeys.map(row => ({ credentialId: row.credentialId })),
+  });
   if (unblockDeferred !== null && !recovery) {
     const result = await applySubjectOperation(tx, unblockDeferred, mirrorFeedMode);
     // Past the early wait check this can only race the boundary: roll the whole snapshot
@@ -845,7 +859,7 @@ export async function reconcileWebAccount(
   if (recovery) {
     const feedEntries = await feedEntriesOfTransaction(tx);
     if (!(mirrorMarkedEmpty && feedEntries.length === 0)) await mark(feedEntries);
-    return { ...refuse('credential_recovery_required'), feedEntries };
+    return { ...refuse(UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED), feedEntries };
   }
   return save();
 }

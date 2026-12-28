@@ -289,7 +289,7 @@ function validate(workflow) {
   );
   assert.match(
     suite.run,
-    /select\(\.name == "mobile-test \(1\/8\)"\)/,
+    /select\(\.name == "mobile-test \(1\/6\)"\)/,
     'the proof must read a shard job that runs only when the suite runs'
   );
   assert.match(
@@ -387,10 +387,15 @@ function validate(workflow) {
     './.github/workflows/kilo-app-ci.yml',
     'the schedule and manual paths must keep the in-workflow suite'
   );
+  assert.equal(
+    workflow.jobs.validate.with?.force_full,
+    undefined,
+    'the release caller must not request force_full'
+  );
   assert.deepEqual(
     workflow.jobs.validate.permissions,
-    { contents: 'read' },
-    'validate must receive only contents: read'
+    { contents: 'read', actions: 'read' },
+    'validate must grant only contents: read and actions: read (needed by mobile-changes main reuse)'
   );
   assert.deepEqual(
     [...(workflow.jobs.validate.needs ?? [])].sort(),
@@ -418,12 +423,12 @@ function validate(workflow) {
   );
   assert.equal(
     mobileWorkflow.concurrency?.group,
-    '${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}',
-    'the mobile workflow must keep one concurrency group per pull request and ref'
+    "${{ inputs.force_full && 'mobile-full-' || '' }}${{ github.workflow }}-${{ github.event_name == 'pull_request' && !inputs.force_full && github.event.pull_request.number || github.run_id }}",
+    'the mobile workflow must keep one concurrency group per pull request and unique run groups on main'
   );
   assert.equal(
     mobileWorkflow.concurrency?.['cancel-in-progress'],
-    "${{ github.event_name == 'pull_request' }}",
+    "${{ github.event_name == 'pull_request' && !inputs.force_full }}",
     'the mobile workflow must cancel only a superseded pull request run'
   );
 
@@ -680,6 +685,8 @@ function validate(workflow) {
   const bumpCommit = bumpJob.steps.find(item => /createCommitOnBranch/.test(item.run ?? ''));
   assert.ok(bumpCommit, 'bump-version must create its commit through the GitHub API');
   assert.equal(bumpCommit.env.GH_TOKEN, '${{ secrets.GITHUB_TOKEN }}');
+  assert.match(bumpCommit.run, /repos\/\$GITHUB_REPOSITORY\/git\/refs/);
+  assert.match(bumpCommit.run, /repositoryNameWithOwner: \$repository/);
   assert.match(bumpCommit.run, /expectedHeadOid: \$parent/);
   for (const item of bumpJob.steps) {
     assert.doesNotMatch(item.run ?? '', /\bgit (?:push|commit)\b/, item.name);
@@ -1215,6 +1222,7 @@ test('an app-local tooling or docs range does not release', () => {
     write('apps/mobile/vitest.config.ts', 'export default {};\n');
     write('apps/mobile/vitest.setup.ts', 'export const setup = 1;\n');
     write('apps/mobile/scripts/assert-theme-colors.mjs', '// initial\n');
+    write('apps/mobile/tools/sync-i18n-assets.mjs', '// initial\n');
     write('apps/mobile/e2e/github-api-stub/server.mjs', '// initial\n');
     write('apps/mobile/AGENTS.md', '# Initial\n');
     write('apps/mobile/README.md', '# Initial\n');
@@ -1257,6 +1265,7 @@ test('an app-local tooling or docs range does not release', () => {
     for (const [rel, body] of [
       ['apps/mobile/src/components/composer.tsx', 'export const A = 2;\n'],
       ['apps/mobile/package.json', '{ "dependencies": { "x": "1.0.0" } }\n'],
+      ['apps/mobile/tools/sync-i18n-assets.mjs', '// changed\n'],
       ['packages/trpc/src/router.ts', 'export const R = 2;\n'],
       [
         'apps/mobile/app.config.ts',
@@ -1278,6 +1287,15 @@ test('an app-local tooling or docs range does not release', () => {
     write('apps/mobile/app.config.ts', "export default {\n  version: '1.2.4',\n};\n");
     commit('Version line only');
     assert.equal(decide(), 'false', 'the version bump alone must not release');
+    reset();
+
+    write('apps/mobile/app.config.ts', "export default {\n  version: '1.2.4', extra: true,\n};\n");
+    commit('Tampered version line');
+    assert.equal(
+      decide(),
+      'true',
+      'extra changes on the version line must not be treated as a pure version bump'
+    );
     reset();
   } finally {
     rmSync(work, { recursive: true, force: true });
@@ -1653,9 +1671,19 @@ function validateReleasePathCoverage(workflow, ciWorkflow) {
   assert.ok(detect, 'kilo-app CI must detect the mobile changes');
   for (const pattern of releasePathPrefixes(workflow)) {
     const prefix = pattern.replace(/\/$/, '');
-    assert.match(
-      detect.run,
-      new RegExp(`\\^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/`),
+    const explicit = new RegExp(`\\^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/`).test(
+      detect.run
+    );
+    if (explicit) continue;
+    if (prefix === 'packages/trpc') {
+      assert.ok(
+        detect.run.includes('scripts/affected-workspaces.mjs') &&
+          detect.run.includes('--omit-reader-edge apps/mobile:packages/trpc'),
+        'packages/trpc/ must select the app through the workspace selector; its trpc_only push run skips every shard, so the release is not reused and runs its own suite'
+      );
+      continue;
+    }
+    assert.fail(
       `kilo-app CI must run the suite for ${pattern}: the release reuses that run instead of executing the suite`
     );
   }
@@ -1703,6 +1731,13 @@ test('the release path coverage check rejects an uncovered or unparseable pathsp
   );
   // A covered path injected the same way passes: the check can both fail and pass.
   assert.doesNotThrow(() => validateReleasePathCoverage(inject('packages/trpc/'), ci));
+  const withoutProbe = load(readFileSync(new URL(`../${ciWorkflowPath}`, import.meta.url), 'utf8'));
+  const detect = withoutProbe.jobs['mobile-changes'].steps.find(item => item.id === 'detect');
+  detect.run = detect.run.replace('--omit-reader-edge apps/mobile:packages/trpc', '');
+  assert.throws(
+    () => validateReleasePathCoverage(readWorkflow(), withoutProbe),
+    /packages\/trpc\/ must select the app through the workspace selector; its trpc_only push run skips every shard, so the release is not reused/
+  );
 });
 
 test('the mobile build tooling runs the EAS CLI the workspace installs', () => {
@@ -1809,7 +1844,7 @@ const mutations = {
   'the suite proof reads a job that runs for every commit': workflow => {
     const suite = step(workflow, 'check-changes', 'suite');
     suite.run = suite.run.replace(
-      'select(.name == "mobile-test (1/8)")',
+      'select(.name == "mobile-test (1/6)")',
       'select(.name == "mobile-changes")'
     );
   },
@@ -2224,6 +2259,7 @@ test('the changelog history workflow rewrites through the mint and opens a PR', 
   const rewriteCommit = jobSteps.find(item => /createCommitOnBranch/.test(item.run ?? ''));
   assert.ok(rewriteCommit, 'the rewrite must create its commit through the GitHub API');
   assert.equal(rewriteCommit.env.GH_TOKEN, '${{ secrets.GITHUB_TOKEN }}');
+  assert.match(rewriteCommit.run, /repositoryNameWithOwner: \$repository/);
   assert.match(rewriteCommit.run, /expectedHeadOid: \$parent/);
   assert.match(rewriteCommit.run, /git\/refs\/heads\/\$BRANCH/, 'the branch is replaced at main');
   assert.doesNotMatch(rewriteCommit.run, /\bgit (?:push|commit)\b/);

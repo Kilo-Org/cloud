@@ -22,6 +22,7 @@ import {
   type AwsStackProxy,
 } from '../../src/aws-stack-proxy/aws-stack-proxy-do.js';
 import { createAwsEc2SetupService } from '../../src/byoc/aws-ec2-setup.js';
+import { doCapabilityArgs } from '../../src/do-capability.js';
 import { logger } from '../../src/logger.js';
 import type { Env } from '../../src/types.js';
 const namespace = (env as unknown as { AWS_STACK_PROXY: DurableObjectNamespace<AwsStackProxy> })
@@ -123,6 +124,33 @@ describe('AWS stack proxy DO', () => {
     await reset();
   });
 
+  it('refuses every operation that carries another object capability', async () => {
+    const keyed = { CLOUD_AGENT_DO_CAPABILITY_KEY: 'k'.repeat(32) };
+    await runInDurableObject(proxy, async instance => {
+      Object.assign(instance, { env: { ...env, ...keyed } });
+      const own = (method: string) =>
+        doCapabilityArgs(keyed, 'AwsStackProxy', method, installationId);
+      const [foreign] = doCapabilityArgs(keyed, 'AwsStackProxy', 'configure', crypto.randomUUID());
+      const refused = 'Durable Object capability refused';
+      const row = grant();
+
+      await expect(instance.configure(stack, foreign)).rejects.toThrow(refused);
+      expect(await instance.configure(stack, ...own('configure'))).toBe(true);
+
+      await expect(instance.grant(stack, row, foreign)).rejects.toThrow(refused);
+      await expect(instance.revoke(row.address, row.allocationId, foreign)).rejects.toThrow(
+        refused
+      );
+      await expect(instance.status(foreign)).rejects.toThrow(refused);
+      await expect(instance.releaseHealth(stack.accountId, stack.region, foreign)).rejects.toThrow(
+        refused
+      );
+      await expect(instance.disconnect(foreign)).rejects.toThrow(refused);
+      // A refused disconnect leaves the stack configured.
+      expect(await instance.configure(stack, ...own('configure'))).toBe(true);
+    });
+  });
+
   it('authenticates promotion and recovery at the production release health route', async () => {
     await proxy.configure(stack);
     const link = await connect(proxy);
@@ -146,7 +174,14 @@ describe('AWS stack proxy DO', () => {
     const repository = 'Kilo-Org/cloud';
     const ref = 'refs/heads/main';
     const workflow = repository + '/.github/workflows/byoc-proxy-release.yml@' + ref;
-    const request = async (claims: Record<string, string>) => {
+    const request = async (
+      claims: Record<string, string>,
+      body: Record<string, unknown> = {
+        installation: installationId,
+        account: stack.accountId,
+        region: stack.region,
+      }
+    ) => {
       const token = await new SignJWT({
         iss: issuer,
         aud: 'byoc-proxy-health',
@@ -163,11 +198,7 @@ describe('AWS stack proxy DO', () => {
         new Request('https://example.com/internal/aws-stack-proxy/health', {
           method: 'POST',
           headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            installation: installationId,
-            account: stack.accountId,
-            region: stack.region,
-          }),
+          body: JSON.stringify(body),
         }),
         Object.assign({}, env, { ENVIRONMENT: 'production' }) as Env,
         createExecutionContext()
@@ -198,6 +229,14 @@ describe('AWS stack proxy DO', () => {
       'iss',
     ]) {
       expect((await request({ [field]: 'wrong' })).status).toBe(404);
+    }
+    for (const body of [
+      { installation: installationId, account: stack.accountId, region: 'us-west-2' },
+      { installation: installationId, account: '12345', region: stack.region },
+      { installation: 'not-a-uuid', account: stack.accountId, region: stack.region },
+      { installation: installationId, account: stack.accountId },
+    ]) {
+      expect((await request({}, body)).status).toBe(400);
     }
   });
 

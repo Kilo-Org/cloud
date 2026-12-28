@@ -1,3 +1,5 @@
+import { constantTimeEqual } from '@kilocode/sts-contracts';
+import { WorkloadNameSchema } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { UtsEnvironmentSchema } from './environment';
 import {
@@ -6,6 +8,11 @@ import {
   decodeBase64Url,
   encodeBase64Url,
 } from './revocation';
+import {
+  UTS_RPC_AUTH_BUCKET_OFFSETS,
+  UTS_RPC_AUTH_V2_PROOF_REGEX,
+  utsRpcAuthBucket,
+} from './rpc-auth-bucket';
 import { UTS_SIGNER_KEYS_ENTRYPOINT } from './signer-keys';
 
 const FeedRpcOperationSchema = z.discriminatedUnion('entrypoint', [
@@ -23,7 +30,7 @@ export type FeedRpcOperation = z.infer<typeof FeedRpcOperationSchema>;
 
 const FeedRpcIdentitySchema = z.object({
   environment: UtsEnvironmentSchema,
-  caller: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
+  caller: WorkloadNameSchema,
 });
 const FeedRpcTargetSchema = z.intersection(FeedRpcOperationSchema, FeedRpcIdentitySchema);
 export type FeedRpcTarget = z.infer<typeof FeedRpcTargetSchema>;
@@ -59,13 +66,7 @@ export function readFeedRpcSecretKeys(
   return keys === undefined ? { status: 'absent' } : { status: 'configured', keys };
 }
 
-const BUCKET_MS = 30_000;
-const BUCKET_OFFSETS = [0, -1, 1] as const;
-// One unpadded SHA-256 MAC: the last character carries four bits, with two zero pad bits.
-const ProofSchema = z
-  .string()
-  .length(43)
-  .regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/);
+const ProofSchema = z.string().regex(UTS_RPC_AUTH_V2_PROOF_REGEX);
 const KeysSchema = z.array(FeedRpcKeySchema).nonempty();
 const encoder = new TextEncoder();
 
@@ -74,23 +75,22 @@ const CACHE_DIGEST_PREFIX = 'uts-feed-rpc-cache-v1\n';
 // Store only completed imports: a rejection cannot poison the cache or cross a request boundary.
 const importedKeys = new Map<string, CryptoKey>();
 
-/** Imports one validated feed RPC secret as a non-extractable HMAC-SHA-256 key. */
+/** Imports one validated feed RPC secret as a non-extractable HMAC-SHA-384 key. */
 export async function importFeedRpcKey(key: string): Promise<CryptoKey> {
   const parsedKey = FeedRpcKeySchema.parse(key);
   return crypto.subtle.importKey(
     'raw',
     encoder.encode(parsedKey),
-    { name: 'HMAC', hash: 'SHA-256' },
+    { name: 'HMAC', hash: 'SHA-384' },
     false,
     ['sign']
   );
 }
 
 async function importKey(key: string): Promise<CryptoKey> {
-  // Domain-separate the cache fingerprint from HMAC-SHA-256's SHA-256(key) reduction for keys > 64 bytes.
   const digest = encodeBase64Url(
     new Uint8Array(
-      await crypto.subtle.digest('SHA-256', encoder.encode(`${CACHE_DIGEST_PREFIX}${key}`))
+      await crypto.subtle.digest('SHA-256', encoder.encode(`${CACHE_DIGEST_PREFIX}v2:${key}`))
     )
   );
   const imported =
@@ -98,7 +98,7 @@ async function importKey(key: string): Promise<CryptoKey> {
     (await crypto.subtle.importKey(
       'raw',
       encoder.encode(key),
-      { name: 'HMAC', hash: 'SHA-256' },
+      { name: 'HMAC', hash: 'SHA-384' },
       false,
       ['sign']
     ));
@@ -117,19 +117,9 @@ async function sign(
   bucket: number
 ): Promise<Uint8Array<ArrayBuffer>> {
   const message = encoder.encode(
-    `v1\nUtsFeedRpc\n${entrypoint}\n${method}\n${environment}\n${caller}\n${bucket}`
+    `v2\nUtsFeedRpc\n${entrypoint}\n${method}\n${environment}\n${caller}\n${bucket}`
   );
   return new Uint8Array(await crypto.subtle.sign('HMAC', key, message));
-}
-
-function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false;
-  // Workers supplies this extension; standard Web Crypto does not.
-  const subtle = crypto.subtle as { timingSafeEqual?: (a: Uint8Array, b: Uint8Array) => boolean };
-  if (typeof subtle.timingSafeEqual === 'function') return subtle.timingSafeEqual(a, b);
-  let difference = 0;
-  for (let i = 0; i < a.length; i++) difference |= (a[i] ?? 0) ^ (b[i] ?? 0);
-  return difference === 0;
 }
 
 /** Mints a proof for a single RPC target using an already-imported non-extractable HMAC key. */
@@ -140,7 +130,8 @@ export async function mintFeedRpcProofWithKey(
 ): Promise<string> {
   const parsedTarget = FeedRpcTargetSchema.parse(target);
   if (!Number.isFinite(nowMs)) throw new RangeError('Invalid feed RPC proof time');
-  return encodeBase64Url(await sign(key, parsedTarget, Math.floor(nowMs / BUCKET_MS)));
+  const tag = encodeBase64Url(await sign(key, parsedTarget, utsRpcAuthBucket(nowMs)));
+  return `v2.${tag}`;
 }
 
 /** Mints a proof for a single RPC target in the current time bucket. */
@@ -166,12 +157,12 @@ export async function verifyFeedRpcProof(
   const parsedTarget = FeedRpcTargetSchema.safeParse(target);
   const parsedKeys = KeysSchema.safeParse(keys);
   if (!parsedTarget.success || !parsedKeys.success) return false;
-  const bucket = Math.floor(nowMs / BUCKET_MS);
+  const bucket = utsRpcAuthBucket(nowMs);
   try {
-    const supplied = decodeBase64Url(proof.data);
+    const supplied = decodeBase64Url(proof.data.slice(3));
     for (const key of parsedKeys.data) {
       const imported = await importKey(key);
-      for (const offset of BUCKET_OFFSETS) {
+      for (const offset of UTS_RPC_AUTH_BUCKET_OFFSETS) {
         if (constantTimeEqual(await sign(imported, parsedTarget.data, bucket + offset), supplied)) {
           return true;
         }

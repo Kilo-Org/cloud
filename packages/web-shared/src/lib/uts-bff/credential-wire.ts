@@ -1,8 +1,10 @@
 import {
+  CreateBotKeyRequestSchema,
+  CreatePatRequestSchema,
   CreatedPatSchema,
   KILO_GATEWAY_INFERENCE_SCOPE,
-  SANDBOX_V1_SCOPES,
-  UTS_CREDENTIAL_MAX_LIFETIME_DAYS,
+  SANDBOX_V1_SCOPE_VALUES,
+  StoredServiceAccountUserIdSchema,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 
@@ -15,9 +17,7 @@ export const CREDENTIAL_SESSION_HEADER = 'x-kilo-credential-session';
  */
 export const CREDENTIAL_SCOPE_OPTIONS = [
   KILO_GATEWAY_INFERENCE_SCOPE,
-  SANDBOX_V1_SCOPES.read,
-  SANDBOX_V1_SCOPES.use,
-  SANDBOX_V1_SCOPES.config,
+  ...SANDBOX_V1_SCOPE_VALUES,
 ] as const;
 
 export type CredentialScope = (typeof CREDENTIAL_SCOPE_OPTIONS)[number];
@@ -28,19 +28,34 @@ export type SandboxCredentialAccess = {
   organizationsUnavailable?: true;
 };
 
+const CredentialScopeSchema = z.enum(CREDENTIAL_SCOPE_OPTIONS);
+
 export const CreateCredentialSchema = z.strictObject({
-  name: z.string().trim().min(1).max(100),
-  expires_in_days: z.int().min(1).max(UTS_CREDENTIAL_MAX_LIFETIME_DAYS).optional(),
-  scope: z.enum(CREDENTIAL_SCOPE_OPTIONS).optional(),
-  scopes: z.array(z.enum(CREDENTIAL_SCOPE_OPTIONS)).min(1).optional(),
-  org: z.uuid().optional(),
-  bot_user_id: z
-    .string()
-    .regex(/^bot-sa-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+  name: CreatePatRequestSchema.shape.name,
+  expires_in_days: CreatePatRequestSchema.shape.expires_in_days,
+  scope: z
+    .intersection(CreatePatRequestSchema.shape.scope.unwrap(), CredentialScopeSchema)
     .optional(),
+  scopes: z
+    .intersection(CreatePatRequestSchema.shape.scopes.unwrap(), z.array(CredentialScopeSchema))
+    .optional(),
+  org: CreatePatRequestSchema.shape.org,
+  bot_user_id: CreateBotKeyRequestSchema.shape.bot_user_id,
 });
 
-export const CredentialSecretSchema = z.strictObject({ token: CreatedPatSchema.shape.token });
+/** Whether a creation failure is solely the canonical control-character name refusal. */
+export function isControlCharacterNameError(error: z.ZodError): boolean {
+  const [issue] = error.issues;
+  return (
+    error.issues.length === 1 &&
+    issue !== undefined &&
+    issue.path.length === 1 &&
+    issue.path[0] === 'name' &&
+    issue.message === 'no control characters'
+  );
+}
+
+export const CredentialSecretSchema = z.object({ token: CreatedPatSchema.shape.token });
 
 export const CredentialRowSchema = CreatedPatSchema.pick({
   id: true,
@@ -54,12 +69,12 @@ export const CredentialRowSchema = CreatedPatSchema.pick({
 }).extend({
   stops_at: z.iso.datetime({ offset: true }).optional(),
   last_used_at: z.iso.datetime({ offset: true }).nullable(),
-  bot_user_id: z.string().nullable().optional(),
+  bot_user_id: StoredServiceAccountUserIdSchema.nullable().optional(),
 });
 
-export const CredentialListSchema = z.strictObject({ keys: z.array(CredentialRowSchema) });
+export const CredentialListSchema = z.object({ keys: z.array(CredentialRowSchema) });
 export type CredentialRow = z.infer<typeof CredentialRowSchema>;
 
-export const CredentialErrorSchema = z.strictObject({
+export const CredentialErrorSchema = z.object({
   error: z.enum(['uts_session_stale', 'insufficient_user_authentication', 'org_sso_required']),
 });

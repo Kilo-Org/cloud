@@ -1,3 +1,4 @@
+import { isPaidBenchmarkActiveRequestStatus } from '@kilocode/auto-routing-contracts';
 import type {
   AutoRoutingMode,
   CustomRouterBlockedModelsResponse,
@@ -220,7 +221,7 @@ export function benchmarkRequestErrorCopy(error: unknown): BenchmarkFailureCopy 
     if (code === 'CONFLICT') {
       return {
         title: 'This estimate is no longer valid',
-        description: `${error.message} Get a fresh estimate. Nothing was charged and no benchmark ran.`,
+        description: `${error.message} Get a fresh estimate before trying again.`,
         retryable: false,
       };
     }
@@ -274,10 +275,6 @@ export function startFailureCopy(result: PaidBenchmarkStartResult): BenchmarkFai
       // a notice, not a failure: the dialog shows it above the running request and drops it
       // when that request settles.
       return result.alreadyInProgress === true ? ALREADY_IN_PROGRESS_COPY : null;
-    case 'already_in_progress':
-      // A worker that predates `alreadyInProgress` still answers with this status; the web
-      // must show the same live request rather than fail the parse or claim a busy service.
-      return ALREADY_IN_PROGRESS_COPY;
     case 'insufficient_balance': {
       const required =
         result.requiredMicrodollars === undefined
@@ -340,7 +337,7 @@ export function keepStartNotice(
   if (progress === undefined) return true;
   if (progress.status === 'empty') return false;
   if (progress.id !== requestId) return false;
-  return progress.status === 'preparing' || progress.status === 'active';
+  return isPaidBenchmarkActiveRequestStatus(progress.status);
 }
 
 export type ProgressTotals = {

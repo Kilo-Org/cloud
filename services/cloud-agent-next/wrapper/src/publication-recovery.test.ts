@@ -4,13 +4,19 @@ import {
   classifyGitLabPublicationToolPart,
   classifyPublicationToolPart,
   decidePublicationRecovery,
+  isCodeReviewPublicationErrorCode,
   observeBitbucketSummaryWrite,
   observesPublicationToolCall,
   publicationSignalClass,
   summaryWriteErrorClass,
   summaryWriteStopSignal,
+  type PublicationRecoveryDecision,
 } from './publication-recovery.js';
-import type { ReviewPublicationSummaryWriteErrorClass } from '../../src/shared/control-plane-protocol.js';
+import {
+  CODE_REVIEW_PUBLICATION_ERROR_CODES,
+  type CodeReviewPublicationErrorCode,
+  type ReviewPublicationSummaryWriteErrorClass,
+} from '../../src/shared/control-plane-protocol.js';
 import type { ActivityTool } from './control-plane/harness-activity.js';
 
 const TARGET = {
@@ -516,6 +522,44 @@ describe('provider-neutral recovery decision', () => {
       })
     ).toBe('prompt');
   });
+
+  it('keeps every canonical publication error code aligned with its recovery policy', () => {
+    const expected: Record<CodeReviewPublicationErrorCode, PublicationRecoveryDecision> = {
+      locked: 'seal',
+      rate_limited: 'seal',
+      scan_limit: 'seal',
+      forbidden: 'seal',
+      misconfigured: 'seal',
+      rejected_body: 'prompt',
+      unverified: 'prompt',
+    };
+    for (const code of CODE_REVIEW_PUBLICATION_ERROR_CODES) {
+      expect(
+        decidePublicationRecovery({
+          configured: true,
+          turnFailed: false,
+          signal: { kind: 'error', code },
+          budgetUsed: false,
+        })
+      ).toBe(expected[code]);
+      expect(
+        decidePublicationRecovery({
+          configured: true,
+          turnFailed: false,
+          signal: { kind: 'error', code },
+          budgetUsed: true,
+        })
+      ).toBe('seal');
+    }
+    expect(
+      decidePublicationRecovery({
+        configured: true,
+        turnFailed: false,
+        signal: { kind: 'error', code: 'MCP process exited before responding' },
+        budgetUsed: false,
+      })
+    ).toBe('prompt');
+  });
 });
 
 describe('publication signal telemetry class', () => {
@@ -531,7 +575,21 @@ describe('publication signal telemetry class', () => {
     });
   });
 
+  it('recognizes every canonical publication error code and no raw error text', () => {
+    for (const code of CODE_REVIEW_PUBLICATION_ERROR_CODES) {
+      expect(isCodeReviewPublicationErrorCode(code)).toBe(true);
+    }
+    expect(isCodeReviewPublicationErrorCode('MCP process exited before responding')).toBe(false);
+    expect(isCodeReviewPublicationErrorCode('')).toBe(false);
+  });
+
   it('keeps a terminal publish code and never raw error text', () => {
+    for (const code of CODE_REVIEW_PUBLICATION_ERROR_CODES) {
+      expect(publicationSignalClass({ kind: 'error', code }, true, false)).toEqual({
+        signal: 'error',
+        code,
+      });
+    }
     expect(publicationSignalClass({ kind: 'error', code: 'rate_limited' }, true, false)).toEqual({
       signal: 'error',
       code: 'rate_limited',

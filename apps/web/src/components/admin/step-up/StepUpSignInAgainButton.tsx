@@ -2,6 +2,11 @@
 
 import React from 'react';
 import { useState } from 'react';
+import {
+  REAUTH_REQUIRED_PARAM,
+  reauthRequiredFromSearch,
+  scrubbedReauthUrl,
+} from '@kilocode/uts-contracts';
 import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 import { usePinnedViewerUserId } from '@/components/auth/UtsSessionProvider';
 import { usePathname } from 'next/navigation';
@@ -39,19 +44,7 @@ export function resolveStepUpCallbackPath(
  * page scrubs it from the URL on mount and surfaces the sign-in-again control, whose
  * sign-out is what lets the following sign-in run a fresh UTS exchange.
  */
-export const REAUTH_REQUIRED_PARAM = 'reauth_required';
-
-export function reauthRequiredFromSearch(search: string): boolean {
-  return new URLSearchParams(search).get(REAUTH_REQUIRED_PARAM) === '1';
-}
-
-/** `search` without the reauth flag, keeping every other parameter and the fragment. */
-export function scrubbedReauthUrl(pathname: string, search: string, hash: string): string {
-  const params = new URLSearchParams(search);
-  params.delete(REAUTH_REQUIRED_PARAM);
-  const rest = params.toString();
-  return `${pathname}${rest === '' ? '' : `?${rest}`}${hash}`;
-}
+export { REAUTH_REQUIRED_PARAM, reauthRequiredFromSearch, scrubbedReauthUrl };
 
 /**
  * MFA step-up binds to the NextAuth session that signed in. A legacy session

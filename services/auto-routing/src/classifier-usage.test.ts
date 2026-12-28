@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MirrorPayloadSchema, type MirrorPayload } from '@kilocode/auto-routing-contracts';
+import {
+  MAX_DECIDE_METADATA_LENGTH,
+  MirrorPayloadSchema,
+  type MirrorPayload,
+} from '@kilocode/auto-routing-contracts';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import { toUsageRecordWireBody, UsageRecordRequestSchema } from '@kilocode/usage-contracts';
 import {
@@ -53,6 +58,32 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+describe('classifier usage route', () => {
+  it('records OpenRouter without a region and Vercel with the pinned region', async () => {
+    const plain = await buildClassifierUsage(payload, identity, costUsd, createdAt);
+    expect(plain.core).toMatchObject({ provider: 'openrouter', inference_provider: null });
+    expect(plain.metadata.inference_region).toBeNull();
+
+    const regionalClassifiers = {
+      region: 'eu' as const,
+      models: { 'test/classifier': { model: 'test/classifier', only: ['vertex'] } },
+    };
+    const regional = await buildClassifierUsage(
+      { ...payload, regionalClassifiers },
+      identity,
+      costUsd,
+      createdAt,
+      'vertex'
+    );
+    expect(regional.core).toMatchObject({
+      provider: 'vercel',
+      inference_provider: 'vertex',
+      cost: 13,
+    });
+    expect(regional.metadata.inference_region).toBe('eu');
+  });
 });
 
 describe('classifier usage identity', () => {
@@ -208,6 +239,29 @@ describe('classifier usage identity', () => {
       machine_id: 'machine1',
       http_user_agent: 'client1',
     });
+  });
+
+  it('bounds oversized caller metadata after stripping NUL bytes', async () => {
+    const oversized = 'x'.repeat(MAX_DECIDE_METADATA_LENGTH + 100);
+    const usage = await buildClassifierUsage(
+      {
+        ...payload,
+        sessionId: `s\u0000${'s'.repeat(MAX_DECIDE_METADATA_LENGTH + 100)}`,
+        machineId: `m${oversized}`,
+        mode: `c${oversized}`,
+        userAgent: `u${oversized}`,
+      },
+      identity,
+      costUsd,
+      createdAt
+    );
+    const bounded = (prefix: string) =>
+      `${prefix}${oversized}`.slice(0, MAX_DECIDE_METADATA_LENGTH);
+    expect(usage.metadata.session_id).toBe('s'.repeat(MAX_DECIDE_METADATA_LENGTH));
+    expect(usage.metadata.machine_id).toBe(bounded('m'));
+    expect(usage.metadata.mode).toBe(bounded('c'));
+    expect(usage.metadata.http_user_agent).toBe(bounded('u'));
+    expect(UsageRecordRequestSchema.safeParse(usage).success).toBe(true);
   });
 
   it('copies the gateway product and the parent session onto the classifier row', async () => {
@@ -410,12 +464,118 @@ describe('classifier usage delivery', () => {
         {
           STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           KILO_WEB_API_BASE_URL: 'https://app.kilo.ai' as Env['KILO_WEB_API_BASE_URL'],
-          STS: stsBinding({}),
+          STS: stsBinding({ INTERNAL_API_SECRET: undefined }),
         },
         usage
       )
     ).resolves.toEqual({ kind: 'unavailable', reason: 'missing_config' });
     expect(fetchMock).not.toHaveBeenCalled();
+    expect(vi.mocked(console.warn)).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(vi.mocked(console.warn).mock.calls[0]?.[0]))).toEqual({
+      event: 'auto_routing_classifier_usage_write_failed',
+      usageId: usage.core.id,
+      reason: 'missing_config',
+      errorName: 'SecretUnavailableError',
+      secretReason: 'missing',
+      errorCode: 'configuration',
+    });
+  });
+
+  it.each([
+    ['unavailable', 'upstream_unavailable'],
+    ['denied', 'denied'],
+  ] as const)(
+    'classifies a %s secret error as request_failed and logs bounded secret metadata',
+    async (secretReason, errorCode) => {
+      const usage = await buildClassifierUsage(payload, identity, costUsd, createdAt);
+      const outcome = await writeClassifierUsage(
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          KILO_WEB_API_BASE_URL: 'https://app.kilo.ai' as Env['KILO_WEB_API_BASE_URL'],
+          get STS(): never {
+            throw new SecretUnavailableError(secretReason);
+          },
+        },
+        usage
+      );
+      expect(outcome).toEqual({ kind: 'unavailable', reason: 'request_failed' });
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(vi.mocked(console.warn)).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(vi.mocked(console.warn).mock.calls[0]?.[0]))).toEqual({
+        event: 'auto_routing_classifier_usage_write_failed',
+        usageId: usage.core.id,
+        reason: 'request_failed',
+        errorName: 'SecretUnavailableError',
+        secretReason,
+        errorCode,
+      });
+    }
+  );
+
+  it('classifies a not_granted secret error as missing_config', async () => {
+    const usage = await buildClassifierUsage(payload, identity, costUsd, createdAt);
+    const outcome = await writeClassifierUsage(
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        KILO_WEB_API_BASE_URL: 'https://app.kilo.ai' as Env['KILO_WEB_API_BASE_URL'],
+        STS: stsBinding({ OTHER_SECRET: 'value' }),
+      },
+      usage
+    );
+    expect(outcome).toEqual({ kind: 'unavailable', reason: 'missing_config' });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(JSON.parse(String(vi.mocked(console.warn).mock.calls[0]?.[0]))).toEqual({
+      event: 'auto_routing_classifier_usage_write_failed',
+      usageId: usage.core.id,
+      reason: 'missing_config',
+      errorName: 'SecretUnavailableError',
+      secretReason: 'not_granted',
+      errorCode: 'configuration',
+    });
+  });
+
+  it('logs only the error name for an unexpected error and never its message', async () => {
+    const usage = await buildClassifierUsage(payload, identity, costUsd, createdAt);
+    const outcome = await writeClassifierUsage(
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        get KILO_WEB_API_BASE_URL(): never {
+          throw new Error('https://synthetic-host.invalid/?token=synthetic-secret-token');
+        },
+      },
+      usage
+    );
+    expect(outcome).toEqual({ kind: 'unavailable', reason: 'request_failed' });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(vi.mocked(console.warn)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(console.warn).mock.calls[0]?.[0]).not.toContain('synthetic-secret-token');
+    expect(JSON.parse(String(vi.mocked(console.warn).mock.calls[0]?.[0]))).toEqual({
+      event: 'auto_routing_classifier_usage_write_failed',
+      usageId: usage.core.id,
+      reason: 'request_failed',
+      errorName: 'Error',
+    });
+  });
+
+  it('logs the name of a cross-realm non-Error throw and classifies it as request_failed', async () => {
+    const usage = await buildClassifierUsage(payload, identity, costUsd, createdAt);
+    const outcome = await writeClassifierUsage(
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        get KILO_WEB_API_BASE_URL(): never {
+          throw { name: 'DOMException' };
+        },
+      },
+      usage
+    );
+    expect(outcome).toEqual({ kind: 'unavailable', reason: 'request_failed' });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(JSON.parse(String(vi.mocked(console.warn).mock.calls[0]?.[0]))).toEqual({
+      event: 'auto_routing_classifier_usage_write_failed',
+      usageId: usage.core.id,
+      reason: 'request_failed',
+      errorName: 'DOMException',
+    });
   });
 
   it('presents a web:usage.classifier.record STS token on the local stack, never the secret', async () => {

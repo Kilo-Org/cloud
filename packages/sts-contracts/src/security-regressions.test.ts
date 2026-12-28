@@ -40,6 +40,35 @@ describe('BundleResultSchema bounds', () => {
     ).toBe(false);
   });
 
+  it('bounds secret values by UTF-8 byte length rather than UTF-16 code units', () => {
+    const maxBytes = 256 * 1024;
+    // '€' is 1 UTF-16 code unit but 3 UTF-8 bytes.
+    const threeByteExact = '€'.repeat(Math.floor(maxBytes / 3));
+    const threeByteOver = '€'.repeat(Math.floor(maxBytes / 3) + 1);
+    expect(threeByteOver.length).toBeLessThan(maxBytes);
+    expect(new TextEncoder().encode(threeByteExact).byteLength).toBeLessThanOrEqual(maxBytes);
+    expect(new TextEncoder().encode(threeByteOver).byteLength).toBeGreaterThan(maxBytes);
+    expect(
+      BundleResultSchema.safeParse(ok({ FOO: { value: threeByteExact, version: 1 } })).success
+    ).toBe(true);
+    expect(
+      BundleResultSchema.safeParse(ok({ FOO: { value: threeByteOver, version: 1 } })).success
+    ).toBe(false);
+
+    // '😀' is a surrogate pair: 2 UTF-16 code units and 4 UTF-8 bytes.
+    const fourByteExact = '😀'.repeat(maxBytes / 4);
+    const fourByteOver = `${fourByteExact}a`;
+    expect(fourByteOver.length).toBeLessThan(maxBytes);
+    expect(new TextEncoder().encode(fourByteExact).byteLength).toBe(maxBytes);
+    expect(new TextEncoder().encode(fourByteOver).byteLength).toBe(maxBytes + 1);
+    expect(
+      BundleResultSchema.safeParse(ok({ FOO: { value: fourByteExact, version: 1 } })).success
+    ).toBe(true);
+    expect(
+      BundleResultSchema.safeParse(ok({ FOO: { value: fourByteOver, version: 1 } })).success
+    ).toBe(false);
+  });
+
   it('refuses too many secrets', () => {
     const secrets: Record<string, unknown> = {};
     for (let index = 0; index <= 1024; index += 1) {

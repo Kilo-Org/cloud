@@ -8,15 +8,13 @@ import {
   type PlatformIntegration,
   type User,
 } from '@kilocode/db';
+import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
 import { findOrganizationMemberRole } from '@kilocode/worker-utils/account-access';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
 
-export const BOT_ACCESS_ORGANIZATION_ROLES: readonly OrganizationRole[] = [
-  'owner',
-  'admin',
-  'member',
-];
+export const BOT_ACCESS_ORGANIZATION_ROLES: readonly OrganizationRole[] =
+  ORGANIZATION_SESSION_ACCESS_ROLES;
 
 type BotUserAvailability = Pick<
   User,
@@ -80,10 +78,21 @@ export async function getPlatformIntegration(identity: PlatformIdentity) {
   return integration && isAvailableForBot(integration) ? integration : null;
 }
 
+export function startBotAccessOrganizationRoleLookup(
+  integration: PlatformIntegration,
+  kiloUserId: string
+): Promise<OrganizationRole | null> | undefined {
+  if (!integration.owned_by_organization_id) {
+    return undefined;
+  }
+  return findOrganizationMemberRole(db, integration.owned_by_organization_id, kiloUserId);
+}
+
 export async function canKiloUserAccessPlatformIntegration(
   integration: PlatformIntegration,
   kiloUserId: string,
-  user?: BotUserAvailability
+  user?: BotUserAvailability,
+  organizationRoleLookup?: Promise<OrganizationRole | null>
 ): Promise<boolean> {
   if (!integration.owned_by_organization_id && !integration.owned_by_user_id) {
     return false;
@@ -109,11 +118,10 @@ export async function canKiloUserAccessPlatformIntegration(
   }
 
   if (integration.owned_by_organization_id) {
-    const role = await findOrganizationMemberRole(
-      db,
-      integration.owned_by_organization_id,
-      kiloUserId
-    );
+    const roleLookup =
+      organizationRoleLookup ??
+      findOrganizationMemberRole(db, integration.owned_by_organization_id, kiloUserId);
+    const role = await roleLookup;
     return role !== null && BOT_ACCESS_ORGANIZATION_ROLES.includes(role);
   }
 

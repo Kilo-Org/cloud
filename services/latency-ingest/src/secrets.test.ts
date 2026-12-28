@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
+import {
+  SecretUnavailableError,
+  WORKER_SECRET_CONTRACTS,
+  type BundleBinding,
+} from '@kilocode/secrets-client';
 import { BINDINGS, readLatencyIngestSecret, type LatencyIngestSecretName } from './secrets.js';
 
 const NAMES: LatencyIngestSecretName[] = Object.values(BINDINGS);
@@ -72,7 +76,11 @@ describe('readLatencyIngestSecret', () => {
         },
         'NEXTAUTH_SECRET'
       )
-    ).rejects.toThrow(/is empty in the STS bundle/);
+    ).rejects.toMatchObject({
+      name: 'LatencyIngestSecretConfigError',
+      reason: 'empty',
+      message: expect.stringMatching(/is empty in the STS bundle/),
+    });
   });
 
   it('fails closed without the STS binding even when a plain value is present', async () => {
@@ -81,7 +89,11 @@ describe('readLatencyIngestSecret', () => {
         { WORKER_ENV: 'production', NEXTAUTH_SECRET: 'unused-plain-value' },
         'NEXTAUTH_SECRET'
       )
-    ).rejects.toThrow(/STS service binding is missing/);
+    ).rejects.toMatchObject({
+      name: 'LatencyIngestSecretConfigError',
+      reason: 'binding_missing',
+      message: expect.stringMatching(/STS service binding is missing/),
+    });
   });
 
   it('throws when STS denies the bundle request', async () => {
@@ -112,16 +124,41 @@ describe('readLatencyIngestSecret', () => {
     expect(sts.getBundle).not.toHaveBeenCalled();
   });
 
+  it('exposes the shared contract bindings as BINDINGS', () => {
+    expect(BINDINGS).toBe(WORKER_SECRET_CONTRACTS['latency-ingest'].bindings);
+  });
+
+  it('refuses an unmapped development key instead of returning another secret', async () => {
+    await expect(
+      readLatencyIngestSecret(
+        { WORKER_ENV: 'development', NEXTAUTH_SECRET: 'dev-plain-value' },
+        'UNMAPPED_SECRET' as LatencyIngestSecretName
+      )
+    ).rejects.toMatchObject({
+      name: 'LatencyIngestSecretConfigError',
+      reason: 'not_configured',
+      message: expect.stringMatching(/UNMAPPED_SECRET is not configured/),
+    });
+  });
+
   it('throws when the development value is missing', async () => {
     await expect(
       readLatencyIngestSecret({ WORKER_ENV: 'development' }, 'NEXTAUTH_SECRET')
-    ).rejects.toThrow(/NEXTAUTH_SECRET is not configured/);
+    ).rejects.toMatchObject({
+      name: 'LatencyIngestSecretConfigError',
+      reason: 'not_configured',
+      message: expect.stringMatching(/NEXTAUTH_SECRET is not configured/),
+    });
   });
 
   it('throws when the development value is empty', async () => {
     await expect(
       readLatencyIngestSecret({ WORKER_ENV: 'development', NEXTAUTH_SECRET: '' }, 'NEXTAUTH_SECRET')
-    ).rejects.toThrow(/NEXTAUTH_SECRET is not configured/);
+    ).rejects.toMatchObject({
+      name: 'LatencyIngestSecretConfigError',
+      reason: 'empty',
+      message: expect.stringMatching(/NEXTAUTH_SECRET is not configured/),
+    });
   });
 
   it('serves every read in an isolate from one bundle call', async () => {
@@ -135,5 +172,30 @@ describe('readLatencyIngestSecret', () => {
     expect(await readLatencyIngestSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-nextauth');
     expect(await readLatencyIngestSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-nextauth');
     expect(sts.getBundle).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { label: 'absent', env: {} },
+    { label: 'empty', env: { WORKER_ENV: '' } },
+    { label: 'misspelled', env: { WORKER_ENV: 'Production' } },
+  ])('fails closed when WORKER_ENV is $label', async ({ env }) => {
+    const sts = stsBinding();
+
+    await expect(
+      readLatencyIngestSecret(
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          NEXTAUTH_SECRET: 'unused-plain-value',
+          STS: sts.binding,
+          ...env,
+        },
+        'NEXTAUTH_SECRET'
+      )
+    ).rejects.toMatchObject({
+      name: 'LatencyIngestSecretConfigError',
+      reason: 'invalid_environment',
+      message: 'WORKER_ENV must be either "production" or "development"',
+    });
+    expect(sts.getBundle).not.toHaveBeenCalled();
   });
 });

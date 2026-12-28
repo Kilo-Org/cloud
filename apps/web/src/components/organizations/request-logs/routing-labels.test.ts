@@ -80,6 +80,7 @@ describe('describeStep', () => {
     ['openrouter-disabled', 'excluded by the organization gateway settings.'],
     ['provider-settings', 'excluded by provider settings.'],
     ['unsupported-reasoning-effort', 'the requested reasoning effort is not supported.'],
+    ['invalid-credentials', "the direct provider's stored credentials could not be used."],
     [
       'recent-upstream-error',
       'kept session affinity with the fallback after an earlier error in this session.',

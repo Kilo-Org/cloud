@@ -42,10 +42,9 @@
       "binding": "KILOCLAW",
       "service": "kiloclaw",
     },
-    // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
-    // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-    // kiloclaw-inbound-email.yaml grants INTERNAL_API_SECRET. Production reads the queue
-    // delivery's key only here.
+    // STS mints per-route KiloClaw bearer tokens over the account-internal binding. `props.caller`
+    // is what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
+    // kiloclaw-inbound-email.yaml grants the KiloClaw inbound-email scope.
     {
       "binding": "STS",
       "service": "sts",

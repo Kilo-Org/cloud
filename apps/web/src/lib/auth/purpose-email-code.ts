@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, eq, gt, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, eq, gt, sql, type SQL } from 'drizzle-orm';
 import { createHmac, randomInt, randomUUID, timingSafeEqual } from 'crypto';
 import { magic_link_tokens, type MagicLinkToken } from '@kilocode/db/schema';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
@@ -109,6 +109,43 @@ export type PurposeEmailCodeStore<Binding> = {
 
 const SEND_WINDOW = sql.raw(`interval '1 hour'`);
 
+/**
+ * How long expired magic link rows are retained past `expires_at`. This must
+ * exceed both the hourly send window and the longest account lockout window,
+ * because active rate-limit, cooldown, and lockout state read expired rows.
+ */
+export const MAGIC_LINK_TOKEN_CLEANUP_GRACE_MS = 2 * 60 * 60 * 1000;
+/** Rows one expired-token delete statement removes at most. */
+export const MAGIC_LINK_TOKEN_CLEANUP_BATCH_SIZE = 5_000;
+/** Delete statements one cleanup run issues at most. */
+export const MAGIC_LINK_TOKEN_CLEANUP_MAX_BATCHES = 10;
+
+/**
+ * Delete expired `magic_link_tokens` rows across every account and purpose in
+ * bounded batches. Uses the existing `expires_at` index and keeps rows for a
+ * grace window so rate-limit and lockout state stays readable while active.
+ */
+export async function cleanupExpiredMagicLinkTokens(): Promise<number> {
+  const cutoff = new Date(Date.now() - MAGIC_LINK_TOKEN_CLEANUP_GRACE_MS).toISOString();
+  let deleted = 0;
+  for (let batch = 0; batch < MAGIC_LINK_TOKEN_CLEANUP_MAX_BATCHES; batch += 1) {
+    const result = await db.execute(sql`
+      DELETE FROM ${magic_link_tokens}
+      WHERE token_hash = ANY (ARRAY(
+        SELECT token_hash FROM ${magic_link_tokens}
+        WHERE expires_at < ${cutoff}::timestamptz
+        ORDER BY expires_at ASC
+        LIMIT ${MAGIC_LINK_TOKEN_CLEANUP_BATCH_SIZE}
+        FOR UPDATE SKIP LOCKED
+      ))
+    `);
+    const batchDeleted = result.rowCount ?? 0;
+    deleted += batchDeleted;
+    if (batchDeleted < MAGIC_LINK_TOKEN_CLEANUP_BATCH_SIZE) break;
+  }
+  return deleted;
+}
+
 function codeHashesMatch(storedHash: string, candidateHash: string): boolean {
   const stored = Buffer.from(storedHash, 'hex');
   const candidate = Buffer.from(candidateHash, 'hex');
@@ -175,7 +212,6 @@ export function createPurposeEmailCodeStore<Binding>(
     const code = String(randomInt(0, 10 ** config.codeLength)).padStart(config.codeLength, '0');
     const codeId = randomUUID();
     const expiresInSeconds = config.expiryMinutes * 60;
-    const now = sql`NOW()`;
 
     return db.transaction(async tx => {
       await lockAccountCodes(tx, binding);
@@ -192,53 +228,49 @@ export function createPurposeEmailCodeStore<Binding>(
           )
         );
 
-      const [counted] = await tx
-        .select({ failures: sql<number>`COALESCE(SUM(${magic_link_tokens.attempts}), 0)::int` })
+      const [snapshot] = await tx
+        .select({
+          failures: sql<number>`COALESCE(SUM(${magic_link_tokens.attempts}) FILTER (WHERE ${magic_link_tokens.expires_at} > NOW() - ${attemptWindow}), 0)::int`,
+          lockoutRetryAfterSeconds: sql<
+            number | null
+          >`CEIL(EXTRACT(EPOCH FROM (MAX(${magic_link_tokens.expires_at}) FILTER (WHERE ${magic_link_tokens.expires_at} > NOW() - ${attemptWindow} AND ${magic_link_tokens.attempts} > 0) + ${attemptWindow} - NOW())))::int`,
+          cooldownRetryAfterSeconds: sql<
+            number | null
+          >`CEIL(EXTRACT(EPOCH FROM (MAX(${magic_link_tokens.created_at}) FILTER (WHERE ${magic_link_tokens.consumed_at} IS NULL AND ${magic_link_tokens.created_at} > NOW() - ${resendCooldown}) + ${resendCooldown} - NOW())))::int`,
+          hourlySends: sql<number>`(COUNT(*) FILTER (WHERE ${magic_link_tokens.created_at} > NOW() - ${SEND_WINDOW}))::int`,
+          hourlyRetryAfterSeconds: sql<
+            number | null
+          >`CEIL(EXTRACT(EPOCH FROM (MIN(${magic_link_tokens.created_at}) FILTER (WHERE ${magic_link_tokens.created_at} > NOW() - ${SEND_WINDOW}) + ${SEND_WINDOW} - NOW())))::int`,
+        })
         .from(magic_link_tokens)
-        .where(attemptWindowFilter(email, now));
-      if ((counted?.failures ?? 0) >= config.maxFailedAttempts) {
+        .where(accountFilter(email));
+      if ((snapshot?.failures ?? 0) >= config.maxFailedAttempts) {
         return {
           status: 'locked',
-          retryAfterSeconds: await lockoutRemainingSeconds(tx, email, now),
+          retryAfterSeconds: Math.max(
+            1,
+            snapshot?.lockoutRetryAfterSeconds ?? config.lockoutMinutes * 60
+          ),
         };
       }
 
-      const [recent] = await tx
-        .select({
-          retryAfterSeconds: sql<number>`CEIL(EXTRACT(EPOCH FROM (${magic_link_tokens.created_at} + ${resendCooldown} - NOW())))::int`,
-        })
-        .from(magic_link_tokens)
-        .where(
-          and(
-            accountFilter(email),
-            isNull(magic_link_tokens.consumed_at),
-            sql`${magic_link_tokens.created_at} > NOW() - ${resendCooldown}`
-          )
-        )
-        .orderBy(sql`${magic_link_tokens.created_at} DESC`)
-        .limit(1);
-      if (recent) {
-        return { status: 'cooldown', retryAfterSeconds: Math.max(1, recent.retryAfterSeconds) };
+      const cooldownRetryAfterSeconds = snapshot?.cooldownRetryAfterSeconds;
+      if (cooldownRetryAfterSeconds !== null && cooldownRetryAfterSeconds !== undefined) {
+        return {
+          status: 'cooldown',
+          retryAfterSeconds: Math.max(1, cooldownRetryAfterSeconds),
+        };
       }
 
-      if (config.maxSendsPerHour !== undefined) {
-        const [sends] = await tx
-          .select({
-            count: sql<number>`COUNT(*)::int`,
-            retryAfterSeconds: sql<
-              number | null
-            >`CEIL(EXTRACT(EPOCH FROM (MIN(${magic_link_tokens.created_at}) + ${SEND_WINDOW} - NOW())))::int`,
-          })
-          .from(magic_link_tokens)
-          .where(
-            and(accountFilter(email), sql`${magic_link_tokens.created_at} > NOW() - ${SEND_WINDOW}`)
-          );
-        if (sends && sends.count >= config.maxSendsPerHour) {
-          return {
-            status: 'hourly_limit',
-            retryAfterSeconds: Math.max(1, sends.retryAfterSeconds ?? 1),
-          };
-        }
+      if (
+        config.maxSendsPerHour !== undefined &&
+        snapshot !== undefined &&
+        snapshot.hourlySends >= config.maxSendsPerHour
+      ) {
+        return {
+          status: 'hourly_limit',
+          retryAfterSeconds: Math.max(1, snapshot.hourlyRetryAfterSeconds ?? 1),
+        };
       }
 
       await tx

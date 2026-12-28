@@ -10,7 +10,7 @@ import {
   getBillingContext,
   type BillingContext,
 } from '@kilocode/container-usage';
-import { withTimeout } from '@kilocode/worker-utils';
+import { shouldReplaceAlarm, withTimeout } from '@kilocode/worker-utils';
 import { DurableObject } from 'cloudflare:workers';
 import { markRetryable } from '../utils/retryable-registry.js';
 import { containerCapacityEnforced } from '../container-concurrency.js';
@@ -38,8 +38,8 @@ import { CONTROL_PROCESS_MATCH } from '../sandbox-control/container-paths.js';
 import { CONTROL_WRAPPER_LOG_READ_PATHS } from '../sandbox-control/control-wrapper-log.js';
 import { DEADLINE_MS } from '../sandbox-control/deadlines.js';
 import {
-  diagnosticCause,
   logControlDiagnostic,
+  sanitizeDiagnosticToken,
   type ControlDiagnosticFields,
 } from '../sandbox-control/diagnostics.js';
 import { fetchPreviewPort, previewNotRunningResponse } from '../preview/container-port-fetch.js';
@@ -90,10 +90,15 @@ import {
   type CaptureRecord,
 } from './native-capture.js';
 import type { Env } from '../types.js';
-import type { ProviderStartupCommand } from '../sandbox-control/provider.js';
+import { ProviderCreationError, type ProviderStartupCommand } from '../sandbox-control/provider.js';
 import { EgressAuditRequestSchema, type GetEgressAuditInput } from '../shared/egress-audit.js';
 import { EgressAuditStore } from './egress-audit.js';
-import { nativeEgressAllowlistSchema } from '../sandbox-control/egress-policy.js';
+import {
+  isolatedRepositoryWorkerOrigin,
+  nativeEgressAllowlistSchema,
+} from '../sandbox-control/egress-policy.js';
+import { decodeCloudflareProviderRef } from '../sandbox-control/provider-ref.js';
+import { isolatedReadOnlyRepositorySchema } from '../shared/isolated-repository.js';
 import type { OutboundCredentialTarget } from '../sandbox-control/resolve-outbound-credential.js';
 import { nativeEgressPolicySchema, type NativeEgressPolicy } from './egress-policy.js';
 import type { NativeRuntimeImage } from '../sandbox-control/startup-selection.js';
@@ -112,6 +117,7 @@ export type ContainersLaunchInput = {
   containment?: boolean;
   egressAllowlist?: string[];
   egressAudit?: boolean;
+  isolatedReadOnlyRepository?: string;
   /** Environment snapshot selected for this allocation; absent starts from the image. */
   snapshot?: NativeStartSnapshot;
   deadlineAt?: number;
@@ -143,7 +149,7 @@ export type ContainersLaunchResult = {
   startSource: ContainersStartSource;
   snapshotFailed?: true;
   snapshotFailureReason?: SnapshotStartFailureReason;
-  startupFailure?: 'native_startup_probe_timeout';
+  startupFailure?: 'native_startup_probe_timeout' | 'cleanup_required';
 };
 
 export type ContainersObservation = {
@@ -189,6 +195,23 @@ type ContainersRecord = {
   credentialTarget?: OutboundCredentialTarget;
 };
 
+type LaunchEgressInput = Pick<
+  ContainersLaunchInput,
+  'allocationRef' | 'egressAllowlist' | 'egressAudit' | 'isolatedReadOnlyRepository'
+>;
+
+function pinnedEgressPolicy(input: LaunchEgressInput): NativeEgressPolicy | undefined {
+  if (input.egressAllowlist === undefined && input.egressAudit !== true) return undefined;
+  return {
+    allocationRef: input.allocationRef,
+    allowlist: input.egressAllowlist,
+    ...(input.egressAudit === true ? { egressAudit: true } : {}),
+    ...(input.isolatedReadOnlyRepository === undefined
+      ? {}
+      : { isolatedReadOnlyRepository: input.isolatedReadOnlyRepository }),
+  };
+}
+
 /** A start plan plus what the issued main process must be and how long it may take. */
 type ResolvedStart = NativeStartPlan & {
   mainProcess: NativeMainProcess;
@@ -211,6 +234,9 @@ type DelayedSchedule<T> = {
 };
 
 const RECORD_KEY = 'containers:record:v1';
+const ALLOCATION_FENCE_PREFIX = 'fenced_allocation:';
+const LAUNCHES_FENCED_KEY = 'containers:launches-fenced:v1';
+const MAX_ALLOCATION_FENCES = 256;
 const CONTAINER_IMAGE = 'app';
 const RUNTIME_FREE_CONTAINER_IMAGE = 'runtime-free';
 
@@ -309,8 +335,8 @@ export class SandboxContainers extends DurableObject<Env> {
   static {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
     markRetryable(
-      this.prototype.getEgressAudit,
       this.prototype.currentImage,
+      this.prototype.supportsIsolatedReadOnlyRepository,
       this.prototype.outboundCredentialTarget
     );
     /* oxlint-enable typescript/unbound-method */
@@ -389,12 +415,16 @@ export class SandboxContainers extends DurableObject<Env> {
     };
   }
 
-  private async prepareLaunch(input: {
-    allocationRef: string;
-    egressAllowlist?: string[];
-    egressAudit?: boolean;
-  }): Promise<{ ref: string; stored: ContainersRecord }> {
+  private async prepareLaunch(
+    input: LaunchEgressInput
+  ): Promise<{ ref: string; stored: ContainersRecord }> {
     const ref = input.allocationRef;
+    if ((await this.ctx.storage.get(LAUNCHES_FENCED_KEY)) === true) {
+      throw new ProviderCreationError('cleanup_required');
+    }
+    if ((await this.ctx.storage.get(ALLOCATION_FENCE_PREFIX + ref)) === true) {
+      throw new ContainersAllocationConflictError(ref);
+    }
     let stored = await this.readRecord();
     if (stored.allocationRef === ref && stored.state === 'stopping') {
       throw new ContainersAllocationConflictError(ref);
@@ -407,6 +437,7 @@ export class SandboxContainers extends DurableObject<Env> {
       if (
         (persistedPolicy !== undefined && persistedPolicy.allocationRef !== ref) ||
         JSON.stringify(persistedPolicy?.allowlist) !== JSON.stringify(input.egressAllowlist) ||
+        persistedPolicy?.isolatedReadOnlyRepository !== input.isolatedReadOnlyRepository ||
         (persistedPolicy?.egressAudit === true) !== (input.egressAudit === true)
       ) {
         throw new Error('Container egress policy cannot change within an allocation');
@@ -423,12 +454,34 @@ export class SandboxContainers extends DurableObject<Env> {
       EgressAuditRequestSchema.shape.allocationRef.parse(input.allocationRef);
     }
     input = this.withValidatedEgressAllowlist(input);
+    if (input.isolatedReadOnlyRepository !== undefined) {
+      const ref = decodeCloudflareProviderRef(input.allocationRef);
+      if (
+        !isolatedReadOnlyRepositorySchema.safeParse(input.isolatedReadOnlyRepository).success ||
+        ref === null ||
+        ref.sandboxId !== this.ctx.id.name ||
+        !ref.containment ||
+        input.containment !== true ||
+        input.snapshot !== undefined ||
+        (input.nativeImage !== undefined && input.nativeImage !== 'runtime-free') ||
+        input.egressAudit === true ||
+        (input.egressAllowlist?.length ?? 0) !== 0 ||
+        !isolatedRepositoryWorkerOrigin(this.env.WORKER_URL) ||
+        !(await this.supportsIsolatedReadOnlyRepository())
+      )
+        throw new ProviderCreationError('invalid_configuration');
+      // Interceptors that predate this policy still see an empty host allowlist, not unrestricted egress.
+      input = { ...input, egressAllowlist: [] };
+    }
     return this.runLaunch(input.allocationRef, async signal => {
-      const { ref, stored } = await this.prepareLaunch(input);
-      signal.throwIfAborted();
       try {
+        const { ref, stored } = await this.prepareLaunch(input);
+        signal.throwIfAborted();
         return await this.launchEntry(stored, ref, input, signal);
       } catch (error) {
+        if (error instanceof ProviderCreationError && error.code === 'cleanup_required') {
+          return { started: false, startSource: 'image', startupFailure: error.code };
+        }
         if (!(error instanceof NativeStartupProbeTimeout)) throw error;
         return {
           started: false,
@@ -471,6 +524,24 @@ export class SandboxContainers extends DurableObject<Env> {
   ): Promise<ContainersLaunchResult> {
     const sameRef = stored.allocationRef === ref;
     const phase = readWrapperAttempt(stored);
+    if (sameRef && input.isolatedReadOnlyRepository !== undefined) {
+      const container = this.requiredContainer();
+      if (
+        !container.running ||
+        stored.startSource !== 'image' ||
+        (stored.state !== 'running' &&
+          (stored.state !== 'launching' || phase !== 'exec_pending')) ||
+        stored.credentialTarget !== 'sandbox'
+      )
+        throw new ProviderCreationError('cleanup_required');
+      await this.installOutboundProxy(container, input, 'sandbox');
+      if (
+        (await this.settleRunningMainProcess(stored, ref, 'supervisor', input.command)) !== 'issued'
+      ) {
+        throw new ProviderCreationError('cleanup_required');
+      }
+      return { started: false, startSource: 'image' };
+    }
     if (stored.state === 'running' && sameRef) {
       if (input.egressAllowlist !== undefined || input.egressAudit === true) {
         await this.installOutboundProxy(this.requiredContainer(), input, 'sandbox');
@@ -518,15 +589,9 @@ export class SandboxContainers extends DurableObject<Env> {
     // Persist the accepted physical instance before any early return or physical
     // operation, so a resumed launch whose exec fails still records its size.
     let record = await this.installLaunchInstance(stored, input.instance);
-    if (input.egressAllowlist !== undefined || input.egressAudit === true) {
-      record = {
-        ...record,
-        egressPolicy: {
-          allocationRef: ref,
-          allowlist: input.egressAllowlist,
-          ...(input.egressAudit === true ? { egressAudit: true } : {}),
-        },
-      };
+    const egressPolicy = pinnedEgressPolicy(input);
+    if (egressPolicy !== undefined) {
+      record = { ...record, egressPolicy };
       await this.writeRecord(record);
     }
     if (
@@ -548,6 +613,8 @@ export class SandboxContainers extends DurableObject<Env> {
    * start may still be in flight is confirmed by its main-process identity.
    */
   async launchBuilder(input: ContainersBuilderLaunchInput): Promise<ContainersLaunchResult> {
+    if ('isolatedReadOnlyRepository' in input)
+      throw new ProviderCreationError('invalid_configuration');
     input = this.withValidatedEgressAllowlist(input);
     return this.runLaunch(input.allocationRef, async signal => {
       const { ref, stored } = await this.prepareLaunch(input);
@@ -658,9 +725,7 @@ export class SandboxContainers extends DurableObject<Env> {
     ref: string,
     start: ResolvedStart,
     signal: AbortSignal,
-    policy:
-      | Pick<ContainersLaunchInput, 'egressAllowlist' | 'egressAudit' | 'snapshotDiagnostic'>
-      | undefined,
+    input: (LaunchEgressInput & Pick<ContainersLaunchInput, 'snapshotDiagnostic'>) | undefined,
     deadlineAt: number | undefined
   ): Promise<ContainersLaunchResult> {
     signal.throwIfAborted();
@@ -678,14 +743,11 @@ export class SandboxContainers extends DurableObject<Env> {
       credentialTarget:
         start.mainProcess === 'environment-builder' ? 'environment-build' : 'sandbox',
     };
-    if (policy?.egressAllowlist === undefined && policy?.egressAudit !== true) {
+    const egressPolicy = input && pinnedEgressPolicy(input);
+    if (egressPolicy === undefined) {
       delete launching.egressPolicy;
     } else {
-      launching.egressPolicy = {
-        allocationRef: ref,
-        allowlist: policy.egressAllowlist,
-        ...(policy.egressAudit === true ? { egressAudit: true } : {}),
-      };
+      launching.egressPolicy = egressPolicy;
     }
     await this.writeRecord(launching);
     signal.throwIfAborted();
@@ -713,7 +775,7 @@ export class SandboxContainers extends DurableObject<Env> {
         }
         await this.activateBillingIfRunning(container, record);
       },
-      policy?.snapshotDiagnostic
+      input?.snapshotDiagnostic
     );
     signal.throwIfAborted();
     if (failure !== null) return { started: false, startSource: start.source, ...failure };
@@ -735,6 +797,7 @@ export class SandboxContainers extends DurableObject<Env> {
       | 'containment'
       | 'egressAllowlist'
       | 'egressAudit'
+      | 'isolatedReadOnlyRepository'
       | 'snapshot'
       | 'command'
       | 'nativeImage'
@@ -753,6 +816,9 @@ export class SandboxContainers extends DurableObject<Env> {
           input.egressAllowlist !== undefined ||
           input.egressAudit === true,
         ...(input.egressAllowlist === undefined ? {} : { egressAllowlist: input.egressAllowlist }),
+        ...(input.isolatedReadOnlyRepository === undefined
+          ? {}
+          : { isolatedReadOnlyRepository: input.isolatedReadOnlyRepository }),
         command: input.command,
         ...(input.snapshot === undefined ? {} : { snapshot: input.snapshot }),
       },
@@ -802,8 +868,8 @@ export class SandboxContainers extends DurableObject<Env> {
           source: diagnostic?.source ?? 'image',
           failureStage: 'provider_snapshot',
           reason: snapshotFailureReason,
-          errorName: error instanceof Error ? diagnosticCause(error.name) : 'unknown',
-          cause: error instanceof Error ? diagnosticCause(error.message) : 'unknown',
+          errorName: error instanceof Error ? sanitizeDiagnosticToken(error.name) : 'unknown',
+          cause: error instanceof Error ? sanitizeDiagnosticToken(error.message) : 'unknown',
           attempt: diagnostic?.attempt ?? 1,
           elapsedMs: Math.max(0, Date.now() - startedAt),
         });
@@ -998,7 +1064,29 @@ export class SandboxContainers extends DurableObject<Env> {
     await billing?.billingForceStop(generation);
   }
 
-  async stop(allocationRef: string): Promise<'terminal' | 'retryable'> {
+  private async fenceAllocation(ref: string): Promise<void> {
+    const storage = this.ctx.storage;
+    const key = ALLOCATION_FENCE_PREFIX + ref;
+    if ((await storage.get(LAUNCHES_FENCED_KEY)) === true || (await storage.get(key)) === true)
+      return;
+    const retained = await storage.list({
+      prefix: ALLOCATION_FENCE_PREFIX,
+      limit: MAX_ALLOCATION_FENCES,
+    });
+    if (retained.size < MAX_ALLOCATION_FENCES) {
+      await storage.put(key, true);
+      return;
+    }
+    // A delayed launch can outlive any individual fence's retention window.
+    await storage.put(LAUNCHES_FENCED_KEY, true);
+    logControlDiagnostic(
+      'container_allocation_fence_capacity_reached',
+      { sandboxId: this.sandboxNameForLog(), limit: MAX_ALLOCATION_FENCES },
+      'warn'
+    );
+  }
+
+  async stop(allocationRef: string, fence = false): Promise<'terminal' | 'retryable'> {
     for (const pending of this.pendingStarts) {
       if (pending.allocationRef === allocationRef) {
         pending.controller.abort(new ContainersLaunchInterruptedError());
@@ -1006,6 +1094,7 @@ export class SandboxContainers extends DurableObject<Env> {
     }
     return this.runExclusive(async () => {
       const ref = allocationRef;
+      if (fence) await this.fenceAllocation(ref);
       const record = await this.readRecord();
       if (record.allocationRef === null) return stopPath('no_allocation', 'terminal');
       if (record.allocationRef !== ref && record.state !== 'stopping') {
@@ -1407,7 +1496,7 @@ export class SandboxContainers extends DurableObject<Env> {
 
   private async installOutboundProxy(
     container: Container,
-    input: Pick<ContainersLaunchInput, 'allocationRef' | 'egressAllowlist' | 'egressAudit'>,
+    input: LaunchEgressInput,
     credentialTarget: 'sandbox' | 'environment-build'
   ): Promise<void> {
     const outbound = this.ctx.exports.ContainersOutbound;
@@ -1419,6 +1508,12 @@ export class SandboxContainers extends DurableObject<Env> {
         ...(input.egressAudit === true
           ? { egressAudit: true, allocationRef: input.allocationRef }
           : {}),
+        ...(input.isolatedReadOnlyRepository === undefined
+          ? {}
+          : {
+              isolatedReadOnlyRepository: input.isolatedReadOnlyRepository,
+              allocationRef: input.allocationRef,
+            }),
       },
     });
     await container.interceptOutboundHttps('*', worker);
@@ -1610,8 +1705,8 @@ export class SandboxContainers extends DurableObject<Env> {
       return stopPath('destroy_failed', 'retryable', {
         destroyMs: Date.now() - destroyStartedAt,
         running: container.running,
-        errorName: error instanceof Error ? diagnosticCause(error.name) : 'unknown',
-        cause: error instanceof Error ? diagnosticCause(error.message) : 'unknown',
+        errorName: error instanceof Error ? sanitizeDiagnosticToken(error.name) : 'unknown',
+        cause: error instanceof Error ? sanitizeDiagnosticToken(error.message) : 'unknown',
       });
     }
     const current = await this.readRecord();
@@ -1629,6 +1724,15 @@ export class SandboxContainers extends DurableObject<Env> {
    * operation queue: a capture of unknown duration must not delay a stop.
    */
   async captureSnapshot(allocationRef: string, captureId: string): Promise<SnapshotCaptureResult> {
+    const policy = nativeEgressPolicySchema
+      .optional()
+      .parse((await this.readRecord()).egressPolicy);
+    if (
+      policy?.allocationRef === allocationRef &&
+      policy.isolatedReadOnlyRepository !== undefined
+    ) {
+      return { status: 'failed', reason: 'abandoned' };
+    }
     const key = captureKey(captureId);
     const inflight = this.inflightCaptures.get(captureId);
     if (inflight) return inflight;
@@ -1647,6 +1751,17 @@ export class SandboxContainers extends DurableObject<Env> {
   /** The image a launch uses now; environment snapshots must match it. */
   async currentImage(nativeImage: NativeRuntimeImage): Promise<string> {
     return this.containerImage(nativeImage);
+  }
+
+  async supportsIsolatedReadOnlyRepository(): Promise<boolean> {
+    const container = this.ctx.container;
+    return (
+      typeof this.ctx.exports?.ContainersOutbound === 'function' &&
+      typeof container?.start === 'function' &&
+      typeof container.interceptAllOutboundHttp === 'function' &&
+      typeof container.interceptOutboundHttps === 'function' &&
+      typeof container.images?.[RUNTIME_FREE_CONTAINER_IMAGE] === 'string'
+    );
   }
 
   async readCapture(captureId: string): Promise<SnapshotCaptureResult | null> {
@@ -2126,7 +2241,7 @@ export class SandboxContainers extends DurableObject<Env> {
         if (entry.dueAtMs < earliestDueAtMs) earliestDueAtMs = entry.dueAtMs;
       }
       const alarm = await this.ctx.storage.getAlarm();
-      if (alarm === null || alarm > earliestDueAtMs) {
+      if (shouldReplaceAlarm(alarm, earliestDueAtMs)) {
         await this.ctx.storage.setAlarm(earliestDueAtMs);
       }
       return;

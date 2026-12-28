@@ -1,16 +1,18 @@
 import 'server-only';
 
-import { createPublicKey, randomUUID } from 'node:crypto';
-import {
-  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID,
-  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY,
-} from '@kilocode/web-shared/lib/config.server';
+import { randomUUID } from 'node:crypto';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import { resolveWebKmsEncrypter, type WebKmsEncrypter } from '@/lib/gcp/kms-envelope';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import type { Owner } from '@/lib/integrations/core/types';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
+import {
+  BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
+  buildBitbucketOAuthCredentialAad,
+  buildBitbucketOwnerCredentialLockKey,
+} from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import {
   kilocode_users,
   organization_memberships,
@@ -20,10 +22,10 @@ import {
 } from '@kilocode/db/schema';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { BitbucketOAuthTokens, BitbucketUser } from './adapter';
+import { requirePlatformCredentialEncryptionKey } from '../credential-encryption-key';
 import { BitbucketIntegrationMetadataSchema, type BitbucketWorkspace } from './metadata';
 
-export const BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME =
-  'bitbucket-oauth-credential-rsa-aes-256-gcm';
+export { BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME, buildBitbucketOAuthCredentialAad };
 
 export class BitbucketIntegrationAuthorizationError extends Error {}
 export class BitbucketIntegrationConnectionConflictError extends Error {
@@ -31,25 +33,6 @@ export class BitbucketIntegrationConnectionConflictError extends Error {
     super('Bitbucket is already connected for this owner');
     this.name = 'BitbucketIntegrationConnectionConflictError';
   }
-}
-
-export function buildBitbucketOAuthCredentialAad(input: {
-  credentialId: string;
-  integrationId: string;
-  owner: Owner;
-  authorizedByUserId: string;
-  kind: 'access' | 'refresh';
-}): string {
-  return JSON.stringify({
-    scheme: BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
-    version: 1,
-    platform: PLATFORM.BITBUCKET,
-    credentialId: input.credentialId,
-    integrationId: input.integrationId,
-    owner: input.owner,
-    authorizedByUserId: input.authorizedByUserId,
-    kind: input.kind,
-  });
 }
 
 export type StoreBitbucketIntegrationInput = {
@@ -63,28 +46,6 @@ export type StoreBitbucketIntegrationInput = {
 function normalizeBitbucketUuid(value: string): string {
   const unbraced = value.startsWith('{') && value.endsWith('}') ? value.slice(1, -1) : value;
   return unbraced.toLowerCase();
-}
-
-function requireCredentialEncryptionKey(): { keyId: string; publicKeyPem: Buffer } {
-  const keyId = BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID;
-  const encodedPublicKey = BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY;
-  if (!keyId || keyId.trim() !== keyId || !encodedPublicKey) {
-    throw new Error('Bitbucket OAuth credential encryption is not configured');
-  }
-
-  const publicKeyPem = Buffer.from(encodedPublicKey, 'base64');
-  try {
-    if (publicKeyPem.toString('utf8').includes('PRIVATE KEY')) {
-      throw new Error('Private key material is not allowed');
-    }
-    const publicKey = createPublicKey(publicKeyPem);
-    if (publicKey.asymmetricKeyType !== 'rsa') {
-      throw new Error('RSA public key is required');
-    }
-  } catch {
-    throw new Error('Bitbucket OAuth credential encryption is not configured');
-  }
-  return { keyId, publicKeyPem };
 }
 
 function ownerCondition(owner: Owner) {
@@ -123,7 +84,46 @@ async function writeOrganizationConnectAudit(input: {
   });
 }
 
-export async function storeBitbucketIntegration(input: StoreBitbucketIntegrationInput): Promise<{
+/**
+ * Seals both tokens under `scm-oauth` in Vercel production (or with an injected
+ * encrypter) without reading the RSA key; a KMS failure rejects, never falling back.
+ */
+async function encryptBitbucketOAuthTokens(
+  tokens: { accessToken: string; refreshToken: string },
+  aad: (kind: 'access' | 'refresh') => string,
+  kmsEncrypter?: WebKmsEncrypter
+): Promise<{ accessTokenEncrypted: string; refreshTokenEncrypted: string }> {
+  const kms = resolveWebKmsEncrypter('scm-oauth', kmsEncrypter);
+  if (kms) {
+    const [accessTokenEncrypted, refreshTokenEncrypted] = await Promise.all([
+      kms.encrypt(tokens.accessToken, aad('access')),
+      kms.encrypt(tokens.refreshToken, aad('refresh')),
+    ]);
+    return { accessTokenEncrypted, refreshTokenEncrypted };
+  }
+  const encryptionKey = requirePlatformCredentialEncryptionKey(
+    () => new Error('Bitbucket OAuth credential encryption is not configured')
+  );
+  return {
+    accessTokenEncrypted: encryptKeyedEnvelope(
+      tokens.accessToken,
+      BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
+      encryptionKey,
+      aad('access')
+    ),
+    refreshTokenEncrypted: encryptKeyedEnvelope(
+      tokens.refreshToken,
+      BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
+      encryptionKey,
+      aad('refresh')
+    ),
+  };
+}
+
+export async function storeBitbucketIntegration(
+  input: StoreBitbucketIntegrationInput,
+  kmsEncrypter?: WebKmsEncrypter
+): Promise<{
   status: 'connected' | 'workspace_selection_required';
   integrationId: string;
 }> {
@@ -142,31 +142,18 @@ export async function storeBitbucketIntegration(input: StoreBitbucketIntegration
       : { state: 'workspace_selection_required', availableWorkspaces }
   );
   const status = selectedWorkspace ? 'connected' : 'workspace_selection_required';
-  const encryptionKey = requireCredentialEncryptionKey();
   const accessTokenExpiresAt = new Date(Date.now() + input.tokens.expiresIn * 1000).toISOString();
-  const accessTokenEncrypted = encryptKeyedEnvelope(
-    input.tokens.accessToken,
-    BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
-    encryptionKey,
-    buildBitbucketOAuthCredentialAad({
-      credentialId,
-      integrationId,
-      owner: input.owner,
-      authorizedByUserId: input.authorizedByUserId,
-      kind: 'access',
-    })
-  );
-  const refreshTokenEncrypted = encryptKeyedEnvelope(
-    input.tokens.refreshToken,
-    BITBUCKET_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
-    encryptionKey,
-    buildBitbucketOAuthCredentialAad({
-      credentialId,
-      integrationId,
-      owner: input.owner,
-      authorizedByUserId: input.authorizedByUserId,
-      kind: 'refresh',
-    })
+  const { accessTokenEncrypted, refreshTokenEncrypted } = await encryptBitbucketOAuthTokens(
+    input.tokens,
+    kind =>
+      buildBitbucketOAuthCredentialAad({
+        credentialId,
+        integrationId,
+        owner: input.owner,
+        authorizedByUserId: input.authorizedByUserId,
+        kind,
+      }),
+    kmsEncrypter
   );
   const credentialValues: NewPlatformOAuthCredential = {
     id: credentialId,
@@ -181,7 +168,7 @@ export async function storeBitbucketIntegration(input: StoreBitbucketIntegration
 
   return db.transaction(async tx => {
     await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtextextended(${`bitbucket-oauth-owner:${input.owner.type}:${input.owner.id}`}, 0))`
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${buildBitbucketOwnerCredentialLockKey(input.owner)}, 0))`
     );
 
     // Storing an organization credential is membership-only: a staff or support

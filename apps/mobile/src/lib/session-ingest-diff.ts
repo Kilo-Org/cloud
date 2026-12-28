@@ -5,7 +5,7 @@ import { fetch } from 'expo/fetch';
 import { z } from 'zod';
 
 import { currentAuthEpoch, isCurrentAuthEpoch } from './auth/auth-epoch';
-import { isSignOutTeardownActive } from './auth/auth-transition-state';
+import { isSignOutActive } from './auth/sign-out-state';
 import { MobileUtsError } from './auth/uts-error';
 import { SessionDiffReauthorizationRequiredError } from './session-ingest-diff-errors';
 
@@ -72,7 +72,7 @@ export function fetchPersonalSessionDiff(
       if (deadline.aborted) {
         throw deadline.reason;
       }
-      if (!isCurrentAuthEpoch(epoch) || isSignOutTeardownActive()) {
+      if (!isCurrentAuthEpoch(epoch) || isSignOutActive()) {
         throw new MobileUtsError('superseded');
       }
       const response = await fetch(path, init);

@@ -1,14 +1,17 @@
 import { eq } from 'drizzle-orm';
 import { kilocode_users as users } from '@kilocode/db/schema';
-import { ORGANIZATION_ROLE_PRIORITY } from '@kilocode/app-shared/organizations';
 import {
+  UTS_IDEMPOTENCY_KEY_HEADER,
   UTS_ORGS_LIST_SCOPE,
+  UtsIdempotencyKeySchema,
   UtsOrgServiceAccountCreateRequestSchema,
   type UtsOrgServiceAccountCreateResponse,
 } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { loadEffectiveMembershipNames } from '@kilocode/web-shared/lib/organizations/effective-membership';
+import { effectiveMembershipRole } from '@kilocode/web-shared/routers/organizations/utils';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import {
   createOrganizationServiceAccount,
@@ -18,6 +21,7 @@ import {
 
 const headers = { 'Cache-Control': 'no-store' };
 const grants = [{ scope: UTS_ORGS_LIST_SCOPE, workload: 'uts', caller: 'uts' }];
+const MAX_SERVICE_ACCOUNT_CREATE_BODY_BYTES = 16 * 1024;
 const INVISIBLE_CHAR_RE = /[\s\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]/g;
 
 function hasControlChar(value: string): boolean {
@@ -36,9 +40,16 @@ export async function POST(request: Request): Promise<Response> {
   const admission = await verifyInternalServiceCall(request, grants, { outcome: 'retry' });
   if (!admission.ok) return admission.response;
 
-  const parsed = UtsOrgServiceAccountCreateRequestSchema.safeParse(
-    await request.json().catch(() => null)
-  );
+  let rawBody: unknown;
+  try {
+    rawBody = await readBoundedJson(request, MAX_SERVICE_ACCOUNT_CREATE_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof BoundedJsonTooLargeError) {
+      return Response.json({ error: 'payload_too_large' }, { status: 413, headers });
+    }
+    throw error;
+  }
+  const parsed = UtsOrgServiceAccountCreateRequestSchema.safeParse(rawBody);
   const reply = (body: UtsOrgServiceAccountCreateResponse, status: number) =>
     Response.json(body, { status, headers });
 
@@ -49,6 +60,16 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   const { appUserId, organizationId, name } = parsed.data;
+  const rawIdempotencyKey = request.headers.get(UTS_IDEMPOTENCY_KEY_HEADER);
+  const parsedIdempotencyKey =
+    rawIdempotencyKey === null ? null : UtsIdempotencyKeySchema.safeParse(rawIdempotencyKey);
+  // Absent is the legacy wire shape from an older UTS; a present header that fails validation
+  // (including duplicate headers joined by Fetch) must fail closed instead of silently creating
+  // a fresh account on every retry.
+  if (rawIdempotencyKey !== null && !parsedIdempotencyKey?.success) {
+    return reply({ outcome: 'retry' }, 503);
+  }
+  const idempotencyKey = parsedIdempotencyKey?.success ? parsedIdempotencyKey.data : undefined;
   if (
     name.length === 0 ||
     hasControlChar(name) ||
@@ -77,17 +98,9 @@ export async function POST(request: Request): Promise<Response> {
       organizationId.toLowerCase(),
       db
     );
-    let highestRole: (typeof memberships)[number]['role'] | null = null;
-    for (const row of memberships) {
-      if (row.organizationId.toLowerCase() !== organizationId.toLowerCase()) continue;
-      if (
-        highestRole === null ||
-        ORGANIZATION_ROLE_PRIORITY.indexOf(row.role) <
-          ORGANIZATION_ROLE_PRIORITY.indexOf(highestRole)
-      ) {
-        highestRole = row.role;
-      }
-    }
+    const highestRole = effectiveMembershipRole(
+      memberships.filter(row => row.organizationId.toLowerCase() === organizationId.toLowerCase())
+    );
     if (highestRole !== 'owner' && highestRole !== 'admin') {
       return reply({ outcome: 'forbidden' }, 200);
     }
@@ -96,6 +109,7 @@ export async function POST(request: Request): Promise<Response> {
       organizationId,
       name,
       createdByUserId: appUserId,
+      ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
     });
     return reply(
       {

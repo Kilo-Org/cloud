@@ -1,4 +1,9 @@
+/* eslint-disable max-lines -- the briefing state helpers and their safeguards share one contract suite. */
 import { type BriefingReport } from '@kilocode/app-shared/agent-briefing';
+import {
+  ORGANIZATION_ROLES,
+  ORGANIZATION_SESSION_ACCESS_ROLES,
+} from '@kilocode/app-shared/organizations';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -13,6 +18,7 @@ import {
   briefingSummaryStatusKey,
   briefingSyncDelayMs,
   canReadBriefingContext,
+  currentBriefingRefetchInterval,
   parseBriefingSafeguardInput,
   readableBriefingOrganizationIds,
   visibleHomeBriefing,
@@ -96,6 +102,13 @@ describe('visibleHomeBriefing', () => {
 });
 
 describe('briefing context access', () => {
+  it('keeps readable organizations aligned with the shared session access roles', () => {
+    const memberships = ORGANIZATION_ROLES.map(role => ({ organizationId: role, role }));
+    expect(readableBriefingOrganizationIds(memberships)).toEqual([
+      ...ORGANIZATION_SESSION_ACCESS_ROLES,
+    ]);
+  });
+
   it('rejects billing-only membership after a role downgrade while the organization ID remains', () => {
     const before = readableBriefingOrganizationIds([{ organizationId: 'org-1', role: 'member' }]);
     const after = readableBriefingOrganizationIds([
@@ -105,6 +118,13 @@ describe('briefing context access', () => {
     expect(after).toEqual([]);
     expect(canReadBriefingContext('org-1', true, after)).toBe(false);
     expect(before.some(id => !after.includes(id))).toBe(true);
+  });
+
+  it('excludes organization roles outside the shared session access allow-list', () => {
+    const futureRole = 'future_role' as (typeof ORGANIZATION_ROLES)[number];
+    expect(
+      readableBriefingOrganizationIds([{ organizationId: 'org-1', role: futureRole }])
+    ).toEqual([]);
   });
 
   it('refuses cached personal and organization content during sign-out', () => {
@@ -230,6 +250,7 @@ describe('briefing safeguard ranges', () => {
   });
 
   it('rejects a duration the server would refuse', () => {
+    expect(briefingDurationSeconds(601 / 60)).toBeNull();
     expect(briefingDurationSeconds(10.1)).toBeNull();
     expect(briefingDurationSeconds(60)).toBeNull();
     expect(briefingDurationSeconds(0)).toBeNull();
@@ -339,5 +360,24 @@ describe('briefingSyncDelayMs', () => {
     expect(briefingSyncDelayMs(2)).toBe(8000);
     expect(briefingSyncDelayMs(3)).toBeNull();
     expect(briefingSyncDelayMs(10)).toBeNull();
+  });
+});
+
+describe('currentBriefingRefetchInterval', () => {
+  it('polls every 30 seconds while focused and a briefing is in flight', () => {
+    const pending = { ...report, summary: { ...report.summary, status: 'pending' as const } };
+    const running = { ...report, summary: { ...report.summary, status: 'running' as const } };
+    expect(currentBriefingRefetchInterval([pending], true)).toBe(30_000);
+    expect(currentBriefingRefetchInterval([pending, running], true)).toBe(30_000);
+    expect(currentBriefingRefetchInterval([pending], false)).toBe(false);
+  });
+
+  it('stops for terminal summaries, empty lists, and missing data', () => {
+    for (const status of ['ready', 'failed', 'unavailable', 'disabled'] as const) {
+      const terminal = { ...report, summary: { ...report.summary, status } };
+      expect(currentBriefingRefetchInterval([terminal], true)).toBe(false);
+    }
+    expect(currentBriefingRefetchInterval([], true)).toBe(false);
+    expect(currentBriefingRefetchInterval(undefined, true)).toBe(false);
   });
 });

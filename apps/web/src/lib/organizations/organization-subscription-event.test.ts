@@ -1,5 +1,10 @@
 import { describe, test, expect, beforeEach } from '@jest/globals';
-import { handleSubscriptionEvent } from '@/lib/organizations/organization-seats';
+import {
+  assertInviteSeatCapacity,
+  getOrganizationSeatUsage,
+  handleSubscriptionEvent,
+  lockOrganizationInvites,
+} from '@/lib/organizations/organization-seats';
 import type { User, Organization } from '@kilocode/db/schema';
 import {
   organization_seats_purchases,
@@ -14,6 +19,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq, and, sql } from 'drizzle-orm';
 import type Stripe from 'stripe';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { removeUserFromOrganization } from '@/lib/organizations/organization-member-removal';
 import {
   createOrganization,
@@ -22,6 +28,7 @@ import {
   addUserToOrganization,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { STRIPE_TEAMS_SUBSCRIPTION_PRODUCT_ID } from '@kilocode/web-shared/lib/config.server';
+import { ORGANIZATION_INVITE_SEAT_LIMIT_REACHED } from '@kilocode/app-shared/organizations';
 
 if (STRIPE_TEAMS_SUBSCRIPTION_PRODUCT_ID?.trim() === '') {
   throw new Error(
@@ -205,6 +212,35 @@ describe('handleSubscriptionEvent', () => {
     expect(purchases).toHaveLength(1);
     expect(purchases[0].idempotency_key).toBeDefined();
     expect(purchases[0].subscription_status).toBe('active');
+  });
+
+  test('changes the plan only once the subscription is active', async () => {
+    const planNow = async () => {
+      const [row] = await db
+        .select({ plan: organizations.plan })
+        .from(organizations)
+        .where(eq(organizations.id, testOrganization.id));
+      return row?.plan;
+    };
+    await db
+      .update(organizations)
+      .set({ plan: 'teams' })
+      .where(eq(organizations.id, testOrganization.id));
+    const metadata = { ...mockSubscription.metadata, planType: 'enterprise' };
+
+    for (const status of ['incomplete', 'past_due'] as const) {
+      await handleSubscriptionEvent(
+        { ...mockSubscription, metadata, status },
+        `test-plan-${status}-${testOrganization.id}`
+      );
+      expect(await planNow()).toBe('teams');
+    }
+
+    await handleSubscriptionEvent(
+      { ...mockSubscription, metadata },
+      `test-plan-active-${testOrganization.id}`
+    );
+    expect(await planNow()).toBe('enterprise');
   });
 
   test('should always add user as owner regardless of event type', async () => {
@@ -678,7 +714,7 @@ describe('Organization seat count tracking', () => {
     expect(updatedOrg.seat_count).toBe(15);
   });
 
-  test('should not downgrade seats until next billing cycle (more recent starts_at)', async () => {
+  test('should immediately downgrade seats within the same billing period', async () => {
     const baseTime = Math.floor(Date.now() / 1000);
 
     const firstSubscription = createMockSubscription({
@@ -743,7 +779,7 @@ describe('Organization seat count tracking', () => {
       .from(organizations)
       .where(eq(organizations.id, testOrganization.id))
       .then(rows => rows[0]);
-    expect(updatedOrg.seat_count).toBe(20);
+    expect(updatedOrg.seat_count).toBe(8);
 
     const nextBillingCycleSubscription = createMockSubscription({
       metadata: {
@@ -775,6 +811,63 @@ describe('Organization seat count tracking', () => {
       .where(eq(organizations.id, testOrganization.id))
       .then(rows => rows[0]);
     expect(updatedOrg.seat_count).toBe(8);
+  });
+
+  test('should enforce invite seat capacity immediately after a same-period downgrade', async () => {
+    const baseTime = Math.floor(Date.now() / 1000);
+    const periodEnd = baseTime + 2592000;
+
+    const subscriptionAt = (seats: number, idempotencyKey: string) =>
+      handleSubscriptionEvent(
+        createMockSubscription({
+          metadata: {
+            type: 'organization_seats',
+            kiloUserId: testUser.id,
+            organizationId: testOrganization.id,
+            seats: seats.toString(),
+            planType: 'teams',
+          },
+          items: {
+            object: 'list',
+            data: [
+              {
+                ...createMockSubscription().items.data[0],
+                quantity: seats,
+                current_period_start: baseTime,
+                current_period_end: periodEnd,
+              },
+            ],
+            has_more: false,
+            url: '/v1/subscription_items',
+          },
+        }),
+        idempotencyKey
+      );
+
+    await subscriptionAt(5, 'test-capacity-5-seats');
+    await subscriptionAt(1, 'test-capacity-downgrade-1-seat');
+
+    const usageAfterDowngrade = await getOrganizationSeatUsage(testOrganization.id);
+    expect(usageAfterDowngrade).toEqual({ used: 1, total: 1 });
+
+    await expect(
+      db.transaction(async tx => {
+        await lockOrganizationInvites(tx, testOrganization.id);
+        await assertInviteSeatCapacity(tx, testOrganization.id, 'member');
+      })
+    ).rejects.toThrow(ORGANIZATION_INVITE_SEAT_LIMIT_REACHED);
+
+    await subscriptionAt(2, 'test-capacity-upgrade-2-seats');
+
+    const usageAfterUpgrade = await getOrganizationSeatUsage(testOrganization.id);
+    expect(usageAfterUpgrade).toEqual({ used: 1, total: 2 });
+
+    await expect(
+      db.transaction(async tx => {
+        await lockOrganizationInvites(tx, testOrganization.id);
+        await assertInviteSeatCapacity(tx, testOrganization.id, 'member');
+      })
+    ).resolves.toBeUndefined();
   });
 
   test('should handle multiple subscription events and use most recent starts_at', async () => {
@@ -865,6 +958,7 @@ describe('Organization seat count tracking', () => {
     await handleSubscriptionEvent(firstSubscription, 'test-zero-first');
 
     const canceledSubscription = createMockSubscription({
+      id: firstSubscription.id,
       metadata: {
         type: 'organization_seats',
         kiloUserId: testUser.id,
@@ -895,6 +989,86 @@ describe('Organization seat count tracking', () => {
       .where(eq(organizations.id, testOrganization.id))
       .then(rows => rows[0]);
     expect(updatedOrg.seat_count).toBe(0);
+  });
+
+  test('should preserve replacement subscription seats when a delayed cancellation arrives', async () => {
+    const baseTime = Math.floor(Date.now() / 1000);
+
+    const oldSubscription = createMockSubscription({
+      id: 'sub_replaced_old',
+      metadata: {
+        type: 'organization_seats',
+        kiloUserId: testUser.id,
+        organizationId: testOrganization.id,
+        seats: '10',
+      },
+      items: {
+        object: 'list',
+        data: [
+          {
+            ...createMockSubscription().items.data[0],
+            quantity: 10,
+            current_period_start: baseTime + 2000,
+            current_period_end: baseTime + 2592000 + 2000,
+          },
+        ],
+        has_more: false,
+        url: '/v1/subscription_items',
+      },
+    });
+    await handleSubscriptionEvent(oldSubscription, 'test-replaced-old-active');
+
+    const replacementSubscription = createMockSubscription({
+      id: 'sub_replacement_active',
+      metadata: {
+        type: 'organization_seats',
+        kiloUserId: testUser.id,
+        organizationId: testOrganization.id,
+        seats: '12',
+      },
+      items: {
+        object: 'list',
+        data: [
+          {
+            ...createMockSubscription().items.data[0],
+            quantity: 12,
+            current_period_start: baseTime + 1000,
+            current_period_end: baseTime + 2592000 + 1000,
+          },
+        ],
+        has_more: false,
+        url: '/v1/subscription_items',
+      },
+    });
+    await handleSubscriptionEvent(replacementSubscription, 'test-replacement-active');
+
+    const delayedCancellation = createMockSubscription({
+      id: 'sub_replaced_old',
+      metadata: oldSubscription.metadata,
+      ended_at: baseTime + 2592000 + 4000,
+      status: 'canceled',
+      items: {
+        object: 'list',
+        data: [
+          {
+            ...createMockSubscription().items.data[0],
+            quantity: 0,
+            current_period_start: baseTime + 3000, // Later than the replacement period
+            current_period_end: baseTime + 2592000 + 3000,
+          },
+        ],
+        has_more: false,
+        url: '/v1/subscription_items',
+      },
+    });
+    await handleSubscriptionEvent(delayedCancellation, 'test-delayed-old-cancellation');
+
+    const updatedOrg = await db
+      .select()
+      .from(organizations)
+      .where(eq(organizations.id, testOrganization.id))
+      .then(rows => rows[0]);
+    expect(updatedOrg.seat_count).toBe(12);
   });
 
   test('should handle same starts_at with different seat counts (use latest processed)', async () => {
@@ -2021,6 +2195,7 @@ describe('H2: Membership removal tombstone', () => {
     expect(outboxRow.last_error).toBe('revoked');
     expect(outboxRow.claimed_at).toBeNull();
     expect(outboxRow.next_attempt_at).toBeNull();
+    expect(outboxRow.payload).toEqual({ invitationId: invitation.id, redacted: true });
   });
 
   test('should reject an invitation created at the same instant as the removal record', async () => {
@@ -2173,5 +2348,73 @@ describe('H1: Duplicate subscription guard', () => {
     await expect(
       handleSubscriptionEvent(secondSubscription, 'test-h1-second-sub', true)
     ).rejects.toThrow('already has a non-ended seat subscription');
+  });
+
+  test('should allow creation when Stripe verification fails with a duplicate-like message', async () => {
+    const baseTime = Math.floor(Date.now() / 1000);
+    const base = createMockSubscription();
+    const baseItem = base.items.data[0];
+
+    const firstSubscription = createMockSubscription({
+      id: 'sub_first_active_for_error',
+      metadata: {
+        type: 'organization_seats',
+        kiloUserId: testUser.id,
+        organizationId: testOrganization.id,
+        seats: '5',
+      },
+      items: {
+        ...base.items,
+        data: [
+          {
+            ...baseItem,
+            quantity: 5,
+            current_period_start: baseTime,
+            current_period_end: baseTime + 2592000,
+          },
+        ],
+      },
+    });
+
+    await handleSubscriptionEvent(firstSubscription, 'test-h1-error-first-sub', true);
+
+    const retrieveMock = (await getStripeClient()).subscriptions.retrieve as unknown as jest.Mock;
+    retrieveMock.mockRejectedValueOnce(
+      new Error('Organization test already has a non-ended seat subscription')
+    );
+
+    const secondSubscription = createMockSubscription({
+      id: 'sub_second_attempt_after_error',
+      metadata: {
+        type: 'organization_seats',
+        kiloUserId: testUser.id,
+        organizationId: testOrganization.id,
+        seats: '3',
+      },
+      items: {
+        ...base.items,
+        data: [
+          {
+            ...baseItem,
+            quantity: 3,
+            current_period_start: baseTime,
+            current_period_end: baseTime + 2592000,
+          },
+        ],
+      },
+    });
+
+    try {
+      await handleSubscriptionEvent(secondSubscription, 'test-h1-error-second-sub', true);
+    } finally {
+      retrieveMock.mockReset();
+      retrieveMock.mockResolvedValue({ ended_at: null });
+    }
+
+    const purchases = await db
+      .select()
+      .from(organization_seats_purchases)
+      .where(eq(organization_seats_purchases.organization_id, testOrganization.id));
+    expect(purchases.some(p => p.subscription_stripe_id === secondSubscription.id)).toBe(true);
   });
 });

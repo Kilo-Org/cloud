@@ -4,10 +4,12 @@ import {
   CloudAgentQueueReportSchema,
   type CloudAgentQueueReport,
 } from '@kilocode/worker-utils/cloud-agent-queue-report';
+import { withTimeout } from '@kilocode/worker-utils';
 import { inArray } from 'drizzle-orm';
 
 import { getPgDb } from '../db/pg.js';
 import type { Env } from '../types.js';
+import { errorDetails } from './error-diagnostics.js';
 import { createCloudAgentReportStore } from './report-store.js';
 
 export const CLOUD_AGENT_REPORT_QUEUE_NAMES = new Set([
@@ -56,6 +58,12 @@ function parseReportWithoutInvalidDiagnostic(body: unknown) {
 }
 
 const REPORT_BATCH_CONCURRENCY = 4;
+
+export const GLANCEABLE_REFRESH_TIMEOUT_MS = 5_000;
+
+function isDeterministicPersistenceError(sqlState: string | undefined): boolean {
+  return sqlState !== undefined && (sqlState.startsWith('22') || sqlState.startsWith('23'));
+}
 
 type ValidReportMessage = {
   message: Message<unknown>;
@@ -128,9 +136,25 @@ export async function consumeCloudAgentReportBatch(
             });
           }
           message.ack();
-        } catch {
+        } catch (error) {
+          const details = errorDetails(error);
+          if (isDeterministicPersistenceError(details.sqlState)) {
+            console.error('Dropping Cloud Agent report after non-retryable save failure', {
+              reportType: report.type,
+              cloudAgentSessionId: report.session.cloudAgentSessionId,
+              messageId: report.run.messageId,
+              attempt: message.attempts,
+              ...details,
+            });
+            message.ack();
+            continue;
+          }
           console.error('Saving Cloud Agent report failed; message will retry', {
             reportType: report.type,
+            cloudAgentSessionId: report.session.cloudAgentSessionId,
+            messageId: report.run.messageId,
+            attempt: message.attempts,
+            ...details,
           });
           message.retry();
         }
@@ -152,13 +176,21 @@ export async function consumeCloudAgentReportBatch(
   }
   try {
     // Run liveness can change independently of session status. Refresh only after commit.
-    const rows = await refreshDb
-      .select({
-        userId: cli_sessions_v2.kilo_user_id,
-        cliSessionId: cli_sessions_v2.session_id,
-      })
-      .from(cli_sessions_v2)
-      .where(inArray(cli_sessions_v2.session_id, kiloSessionIds));
+    // The lookup and every per-user refresh share one best-effort timeout budget so a
+    // stalled downstream RPC cannot hang queue consumption after messages are committed.
+    const refreshDeadline = Date.now() + GLANCEABLE_REFRESH_TIMEOUT_MS;
+    const remainingRefreshMs = () => Math.max(0, refreshDeadline - Date.now());
+    const rows = await withTimeout(
+      refreshDb
+        .select({
+          userId: cli_sessions_v2.kilo_user_id,
+          cliSessionId: cli_sessions_v2.session_id,
+        })
+        .from(cli_sessions_v2)
+        .where(inArray(cli_sessions_v2.session_id, kiloSessionIds)),
+      remainingRefreshMs(),
+      'Cloud Agent glanceable refresh lookup timed out'
+    );
     const byUser = new Map<string, { cliSessionIds: Set<string>; cloudAgentSessionId: string }>();
     for (const row of rows) {
       const cloudAgentSessionId = cloudAgentSessionIdByKiloSessionId.get(row.cliSessionId);
@@ -173,20 +205,35 @@ export async function consumeCloudAgentReportBatch(
     await Promise.all(
       [...byUser].map(async ([userId, entry]) => {
         try {
-          await notifications.refreshGlanceableSessions({
-            userId,
-            cliSessionIds: [...entry.cliSessionIds],
-          });
-        } catch {
+          const timeoutMs = remainingRefreshMs();
+          if (timeoutMs <= 0) {
+            throw new Error('Cloud Agent glanceable refresh budget exhausted');
+          }
+          await withTimeout(
+            notifications.refreshGlanceableSessions({
+              userId,
+              cliSessionIds: [...entry.cliSessionIds],
+            }),
+            timeoutMs,
+            'Cloud Agent glanceable refresh timed out'
+          );
+        } catch (error) {
           console.warn('Cloud Agent glanceable refresh failed', {
+            stage: 'notification_refresh',
             cloudAgentSessionId: entry.cloudAgentSessionId,
+            ...errorDetails(error),
           });
         }
       })
     );
-  } catch {
+  } catch (error) {
+    const details = errorDetails(error);
     for (const cloudAgentSessionId of new Set(applied.map(entry => entry.cloudAgentSessionId))) {
-      console.warn('Cloud Agent glanceable refresh failed', { cloudAgentSessionId });
+      console.warn('Cloud Agent glanceable refresh failed', {
+        stage: 'session_lookup',
+        cloudAgentSessionId,
+        ...details,
+      });
     }
   }
 }

@@ -385,4 +385,28 @@ describe('normalizeOriginCredential', () => {
     });
     expect(failed.outcome).toBe('failed');
   });
+
+  it('refuses writing git credentials through a symlinked credential directory', async () => {
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'git-credentials-outside-'));
+    try {
+      const credDir = path.dirname(gitCredentialRecordPath(home));
+      await fs.mkdir(path.dirname(credDir), { recursive: true });
+      await fs.symlink(outside, credDir, 'dir');
+      let threw = false;
+      try {
+        await writeGitCredentialRecord({
+          home,
+          url: 'https://github.com/acme/repo.git',
+          token: 'secret-token',
+          platform: 'github',
+        });
+      } catch {
+        threw = true;
+      }
+      expect(threw).toBe(true);
+      expect(await fs.readdir(outside)).toEqual([]);
+    } finally {
+      await fs.rm(outside, { recursive: true, force: true });
+    }
+  });
 });

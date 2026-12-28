@@ -75,6 +75,14 @@ export function useInvalidateCloudAgentSettings(organizationId?: string) {
       queryClient.invalidateQueries({
         queryKey: trpc.agentProfiles.listRepoBindings.queryKey({ organizationId }),
       }),
+      queryClient.invalidateQueries({
+        queryKey:
+          organizationId !== undefined
+            ? trpc.organizations.cloudAgentNext.getSandboxSelectionOptions.queryKey({
+                organizationId,
+              })
+            : trpc.cloudAgentNext.getSandboxSelectionOptions.queryKey(),
+      }),
     ]);
   };
 }

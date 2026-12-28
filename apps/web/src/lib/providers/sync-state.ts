@@ -2,15 +2,22 @@ import 'server-only';
 
 import { ai_gateway_sync_providers_state } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { eq } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 
 // The sync crons run every 5 minutes, so an hour without a completed run means a dozen missed runs.
 export const SYNC_JOB_STALE_AFTER_MS = 60 * 60 * 1000;
 
+const LAST_COMPLETED_INSERT_VALUES = {
+  last_completed_at: (iso: string) => ({ id: 1, last_completed_at: iso }),
+  direct_byok_last_completed_at: (iso: string) => ({ id: 1, direct_byok_last_completed_at: iso }),
+} as const;
+
+type LastCompletedColumn = keyof typeof LAST_COMPLETED_INSERT_VALUES;
+
 const LAST_COMPLETED_COLUMNS = {
   providers: 'last_completed_at',
   direct_byok: 'direct_byok_last_completed_at',
-} as const satisfies Record<string, keyof typeof ai_gateway_sync_providers_state.$inferSelect>;
+} as const satisfies Record<string, LastCompletedColumn>;
 
 export type SyncJobId = keyof typeof LAST_COMPLETED_COLUMNS;
 
@@ -26,28 +33,16 @@ export function isSyncStale(lastCompletedAt: Date | null, now: Date): boolean {
   );
 }
 
-async function writeLatestTimestamp(
-  column: (typeof LAST_COMPLETED_COLUMNS)[SyncJobId],
-  iso: string
-) {
-  return db.transaction(async tx => {
-    await tx.insert(ai_gateway_sync_providers_state).values({ id: 1 }).onConflictDoNothing();
-    const [row] = await tx
-      .select({ value: ai_gateway_sync_providers_state[column] })
-      .from(ai_gateway_sync_providers_state)
-      .where(eq(ai_gateway_sync_providers_state.id, 1))
-      .for('update');
-    if (!row) throw new Error('Sync-providers state row is missing');
-
-    const current = parseIsoTimestamp(row.value);
-    const requested = new Date(iso);
-    const latestIso = current && current > requested ? current.toISOString() : iso;
-    await tx
-      .update(ai_gateway_sync_providers_state)
-      .set({ [column]: latestIso })
-      .where(eq(ai_gateway_sync_providers_state.id, 1));
-    return latestIso;
-  });
+async function writeLatestTimestamp(column: LastCompletedColumn, iso: string) {
+  await db
+    .insert(ai_gateway_sync_providers_state)
+    .values(LAST_COMPLETED_INSERT_VALUES[column](iso))
+    .onConflictDoUpdate({
+      target: ai_gateway_sync_providers_state.id,
+      set: {
+        [column]: sql`GREATEST(${ai_gateway_sync_providers_state[column]}, excluded.${sql.identifier(column)})`,
+      },
+    });
 }
 
 export async function recordSyncCompleted(jobId: SyncJobId): Promise<string> {

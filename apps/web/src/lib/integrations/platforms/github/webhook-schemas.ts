@@ -84,6 +84,19 @@ export const InstallationTargetRenamedPayloadSchema = z.object({
   target_type: z.string(),
 });
 
+export const RepositoryRenamedPayloadSchema = z.object({
+  action: z.literal('renamed'),
+  installation: z.object({
+    id: z.number(),
+  }),
+  repository: z.object({
+    id: z.number(),
+    name: z.string().min(1),
+    full_name: z.string().min(1),
+    private: z.boolean().optional(),
+  }),
+});
+
 export const InstallationRepositoriesPayloadSchema = z.object({
   action: z.enum(['added', 'removed']),
   installation: z.object({
@@ -142,6 +155,10 @@ export const GitHubStackSchema = z
     number: z.number().nullable().optional(),
     position: z.number().nullable().optional(),
     size: z.number().nullable().optional(),
+    // Bottom-to-top membership list. When present it is authoritative for
+    // stack size and this PR's 1-based position. Kept permissive so a
+    // malformed stack member never rejects the rest of the webhook.
+    pull_requests: z.unknown().optional(),
   })
   .passthrough();
 
@@ -158,6 +175,8 @@ export const PullRequestPayloadSchema = z.object({
     mergeable_state: z.string().nullable().optional(),
     html_url: z.string().optional(),
     created_at: z.string().datetime().optional(),
+    updated_at: z.string().datetime().optional(),
+    closed_at: z.string().datetime().nullable().optional(),
     user: z.object({
       id: z.number(),
       login: z.string(),
@@ -296,6 +315,7 @@ export type InstallationUnsuspendPayload = z.infer<typeof InstallationUnsuspendP
 export type InstallationTargetRenamedPayload = z.infer<
   typeof InstallationTargetRenamedPayloadSchema
 >;
+export type RepositoryRenamedPayload = z.infer<typeof RepositoryRenamedPayloadSchema>;
 export type InstallationRepositoriesPayload = z.infer<typeof InstallationRepositoriesPayloadSchema>;
 export type PushEventPayload = z.infer<typeof PushEventPayloadSchema>;
 export type PullRequestPayload = z.infer<typeof PullRequestPayloadSchema>;

@@ -4,6 +4,7 @@ import {
   cli_session_retirements,
   cli_sessions_v2,
   cloud_agent_worktrees,
+  device_sessions,
   kilocode_users,
   operation_ledgers,
   organizations,
@@ -20,6 +21,7 @@ import {
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { SESSION_INGEST_USER_DELETION_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify/limits';
 import { base64url, decodeJwt } from 'jose';
 
 import {
@@ -33,6 +35,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { z } from 'zod';
 import { app } from '../../src/app';
+import { signConnectionTicket } from '../../src/dos/connection-ticket';
 import { getSessionAccessCacheDO } from '../../src/dos/SessionAccessCacheDO';
 import type { Env } from '../../src/env';
 import { applyMetadataChanges } from '../../src/ingest/metadata';
@@ -75,6 +78,8 @@ vi.mock('cloudflare:workers', () => {
 const {
   cache,
   getAccess,
+  getAccessWithEpoch,
+  getInvalidationEpoch,
   putValidated,
   consumeTicket,
   readDiff,
@@ -105,6 +110,8 @@ const {
   return {
     cache,
     getAccess: vi.fn(async (id: string) => cache.get(id) ?? null),
+    getAccessWithEpoch: vi.fn(async (id: string) => ({ access: cache.get(id) ?? null, epoch: 0 })),
+    getInvalidationEpoch: vi.fn(async () => 0),
     putValidated: vi.fn(async (entry: CacheEntry) => {
       cache.set(entry.sessionId, entry);
     }),
@@ -141,7 +148,13 @@ const {
 });
 
 vi.mock('../../src/dos/SessionAccessCacheDO', () => ({
-  getSessionAccessCacheDO: vi.fn(() => ({ getAccess, putValidated, remove })),
+  getSessionAccessCacheDO: vi.fn(() => ({
+    getAccess,
+    getAccessWithEpoch,
+    getInvalidationEpoch,
+    putValidated,
+    remove,
+  })),
 }));
 
 vi.mock('../../src/dos/SessionIngestDO', () => ({
@@ -630,6 +643,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
+        setWebSocketAutoResponse: () => undefined,
         storage: { put, kv: { get: () => undefined } },
       } as never,
       env
@@ -690,6 +704,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [],
+        setWebSocketAutoResponse: () => undefined,
         storage: { put, kv: { get: () => undefined } },
       } as never,
       env
@@ -766,6 +781,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
+        setWebSocketAutoResponse: () => undefined,
         storage: renameStorage(stored),
       } as never,
       env
@@ -807,6 +823,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [],
+        setWebSocketAutoResponse: () => undefined,
         storage: renameStorage(stored),
       } as never,
       env
@@ -836,6 +853,7 @@ describe('Session Ingest personal rename relay', () => {
     const replay = new UserConnection(
       {
         getWebSockets: () => [socket],
+        setWebSocketAutoResponse: () => undefined,
         storage: renameStorage(stored),
       } as never,
       env
@@ -882,6 +900,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [],
+        setWebSocketAutoResponse: () => undefined,
         storage: renameStorage(stored),
       } as never,
       env
@@ -910,6 +929,7 @@ describe('Session Ingest personal rename relay', () => {
     const replay = new UserConnection(
       {
         getWebSockets: () => [socket],
+        setWebSocketAutoResponse: () => undefined,
         storage: renameStorage(stored),
       } as never,
       env
@@ -952,6 +972,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
+        setWebSocketAutoResponse: () => undefined,
         storage: renameStorage(stored),
       } as never,
       env
@@ -996,6 +1017,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
+        setWebSocketAutoResponse: () => undefined,
         storage: renameStorage(stored),
       } as never,
       env
@@ -1042,6 +1064,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
+        setWebSocketAutoResponse: () => undefined,
         storage: renameStorage(stored),
       } as never,
       env
@@ -1090,6 +1113,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
+        setWebSocketAutoResponse: () => undefined,
         storage: { put: async () => undefined, get, delete: remove, kv: { get: () => undefined } },
       } as never,
       env
@@ -1149,7 +1173,11 @@ describe('Session Ingest personal rename relay', () => {
       expect(updateSettled).toBe(false);
     });
     const connection = new UserConnection(
-      { getWebSockets: () => [socket], storage: { put, kv: { get: () => undefined } } } as never,
+      {
+        getWebSockets: () => [socket],
+        setWebSocketAutoResponse: () => undefined,
+        storage: { put, kv: { get: () => undefined } },
+      } as never,
       env
     );
     notifyPersonalSessionRenamed.mockImplementation(
@@ -2618,7 +2646,7 @@ describe('Session Ingest user bearer boundaries', () => {
 
   it('keeps the legacy oversized bearer refusal when scoped uploads are enabled', async () => {
     const id = await seedSession();
-    const oversizedLegacyBearer = `not-a-jwt.${'a'.repeat(9000)}.invalid`;
+    const oversizedLegacyBearer = `not-a-jwt.${'a'.repeat(MAX_AUTHORIZATION_LENGTH)}.invalid`;
     const legacy = await upload(id, oversizedLegacyBearer);
     const optedIn = await upload(id, oversizedLegacyBearer);
 
@@ -2658,10 +2686,14 @@ describe('Session Ingest user bearer boundaries', () => {
     });
     const calls = { ...fixture.calls };
     const webUpgrade = { headers: { Upgrade: 'websocket' } };
+    const ticketPrefix = await signConnectionTicket(
+      legacySecret,
+      'a'.repeat(64),
+      Date.now() + 60_000
+    );
+    const ticketPath = `/api/user/web?ticket=${ticketPrefix}.${crypto.randomUUID()}`;
     consumeTicket.mockResolvedValue({ userId });
-    expect(
-      (await request('/api/user/web?ticket=object.secret', readBearer, webUpgrade, env)).status
-    ).toBe(401);
+    expect((await request(ticketPath, readBearer, webUpgrade, env)).status).toBe(401);
     expect(
       (
         await request(
@@ -2685,15 +2717,13 @@ describe('Session Ingest user bearer boundaries', () => {
     expect(consumeTicket).not.toHaveBeenCalled();
     expect(internalRead).not.toHaveBeenCalled();
     expect(fixture.calls).toEqual(calls);
-    expect(
-      (await request('/api/user/web?ticket=object.secret', readBearer, webUpgrade, makeEnv()))
-        .status
-    ).toBe(401);
+    expect((await request(ticketPath, readBearer, webUpgrade, makeEnv())).status).toBe(401);
     expect(consumeTicket).not.toHaveBeenCalled();
   });
 
   it('refuses the web ticket when a legacy header hides a UTS query token', async () => {
-    const path = '/api/user/web?ticket=object.secret';
+    const prefix = await signConnectionTicket(legacySecret, 'a'.repeat(64), Date.now() + 60_000);
+    const path = `/api/user/web?ticket=${prefix}.${crypto.randomUUID()}`;
     const upgrade = { headers: { Upgrade: 'websocket' } };
     const token = encodeURIComponent(readBearer);
     const calls = { ...fixture.calls };
@@ -2720,6 +2750,46 @@ describe('Session Ingest user bearer boundaries', () => {
     const response = await request(path, legacyBearer, { method: 'HEAD' });
     expect(response.status).toBe(200);
     expect(await response.text()).toBe('');
+  });
+
+  it('admits a legacy device bearer only while its device session row is live', async () => {
+    const id = await seedSession();
+    const path = `/api/session/${id}/export`;
+    const [deviceSession] = await client.db
+      .insert(device_sessions)
+      .values({ kilo_user_id: userId })
+      .returning({ id: device_sessions.id });
+    if (!deviceSession) throw new Error('Missing fixture device session');
+    const { token: deviceBearer } = await signKiloToken({
+      userId,
+      pepper: 'r9a-pepper',
+      secret: legacySecret,
+      expiresInSeconds: 600,
+      env: 'development',
+      extra: { deviceSessionId: deviceSession.id },
+    });
+
+    expect((await request(path, deviceBearer)).status).toBe(200);
+
+    await client.db
+      .update(device_sessions)
+      .set({ revoked_at: sql`NOW()` })
+      .where(eq(device_sessions.id, deviceSession.id));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect((await request(path, deviceBearer)).status).toBe(401);
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'device_session_revoked',
+          receiver: 'session-ingest',
+          stage: 'legacy_auth',
+        })
+      );
+    } finally {
+      warn.mockRestore();
+    }
+    // The account bearer without a device claim is unaffected by the revocation.
+    expect((await request(path, legacyBearer)).status).toBe(200);
   });
 
   it('refuses UTS read of a reclassified row even with a warm personal cache', async () => {

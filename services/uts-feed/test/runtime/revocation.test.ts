@@ -1,4 +1,6 @@
 import { createExecutionContext, env as poolEnv, waitOnExecutionContext } from 'cloudflare:test';
+import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { WorkloadNameSchema } from '@kilocode/sts-contracts/service-names';
 import {
   decodeBase64Url,
   encodeBase64Url,
@@ -10,8 +12,11 @@ import {
   FeedReaderBootstrapSchema,
   FeedReaderHeadSchema,
   FeedReaderJwksSchema,
+  UTS_FEED_HEAD_MAX_SERVED_AGE_MS,
   UTS_FEED_LIST_BODY_LIMIT,
   UTS_FEED_READ_SCOPE,
+  UTS_FEED_RPC_PRODUCTION_VERIFIER_ONLY_CALLERS,
+  UTS_FEED_RPC_READERS,
   UTS_FEED_WIDGET_SCOPE,
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
   UtsBootstrapWireSchema,
@@ -22,14 +27,14 @@ import {
   type SignerKeysBinding,
   type WidgetGrantReadsBinding,
 } from '@kilocode/uts-contracts';
-import { FEED_FETCH_TIMEOUT_MS } from '@kilocode/verify';
+import { FEED_FETCH_TIMEOUT_MS, MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { serveBootstrap } from '../../src/bootstrap';
 import { readConfig, type Env } from '../../src/env';
 import { handleRequest } from '../../src/http';
 import { resetFeedVerifier } from '../../src/https-auth';
 import { resetIsolate } from '../../src/jwks';
-import { FeedReader, WIDGET_READ_GUARD_MS, readerJwks } from '../../src/reader';
+import { CallerPropsSchema, FeedReader, WIDGET_READ_GUARD_MS, readerJwks } from '../../src/reader';
 import {
   FEED_FAILED_OBJECT_MS,
   FEED_HEAD_HEDGE_DELAY_MS,
@@ -246,6 +251,10 @@ afterEach(() => {
 });
 
 describe('head', () => {
+  it('keeps the Worker-local head age bound as an alias of the shared contract', () => {
+    expect(FEED_HEAD_MAX_SERVED_AGE_MS).toBe(UTS_FEED_HEAD_MAX_SERVED_AGE_MS);
+  });
+
   it('reads feed 0 and serves the cached head without another read', async () => {
     const reads = feedReads([okHead('head-0'), okHead('head-1')]);
     expect(await head(reads.binding)).toMatchObject({
@@ -258,7 +267,7 @@ describe('head', () => {
   });
 
   it('reads feed 1 when feed 0 fails, is unavailable, or answers a stale head', async () => {
-    const stale = okHead('stale', nowSeconds() - FEED_HEAD_MAX_SERVED_AGE_MS / 1000 - 2);
+    const stale = okHead('stale', nowSeconds() - UTS_FEED_HEAD_MAX_SERVED_AGE_MS / 1000 - 2);
     for (const first of [failing, unavailable, stale]) {
       resetFeedFailures();
       await caches.default.delete(feedCacheKey(config, 'head'));
@@ -295,7 +304,7 @@ describe('head', () => {
     expect(await head(reads.binding)).toMatchObject({ status: 'ok', head: named('head-1') });
     expect(reads.calls).toEqual(['head 1']);
 
-    const stale = okHead('stale', nowSeconds() - FEED_HEAD_MAX_SERVED_AGE_MS / 1000 - 2);
+    const stale = okHead('stale', nowSeconds() - UTS_FEED_HEAD_MAX_SERVED_AGE_MS / 1000 - 2);
     for (const first of [failing, unavailable, stale]) {
       freshIsolateAt(1);
       const failedOver = feedReads([okHead('head-0'), first]);
@@ -436,11 +445,148 @@ describe('head', () => {
       const ctx = createExecutionContext();
       const startedAt = Date.now();
       const pending = serveHead(bothStall.binding, config, ctx);
-      await vi.advanceTimersByTimeAsync(2_000);
+      await vi.advanceTimersByTimeAsync(FEED_HEAD_TIMEOUT_MS - 1);
+      expect(bothStall.calls).toEqual(['head 1']);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(bothStall.calls).toEqual(['head 1', 'head 0']);
+      await vi.advanceTimersByTimeAsync(600);
       expect(await pending).toMatchObject({ status: 'unavailable' });
       expect(Date.now() - startedAt).toBe(2_000);
       expect(bothStall.calls).toEqual(['head 1', 'head 0']);
       await waitOnExecutionContext(ctx);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('serves and caches a valid primary head arriving at 1,500 ms while the hedge stalls', async () => {
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const late = Promise.withResolvers<unknown>();
+      const reads = feedReads([() => late.promise, () => new Promise(() => undefined)]);
+      const ctx = createExecutionContext();
+      const pending = serveHead(reads.binding, config, ctx);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(reads.calls).toEqual(['head 0', 'head 1']);
+      expect(warn).not.toHaveBeenCalled();
+      const issuedAt = nowSeconds();
+      const lateAnswer = { status: 'ok', head: jws('late-primary', issuedAt), listHash, issuedAt };
+      late.resolve(lateAnswer);
+      await expect(pending).resolves.toMatchObject({
+        status: 'ok',
+        head: named('late-primary'),
+      });
+      await vi.advanceTimersByTimeAsync(200);
+      await waitOnExecutionContext(ctx);
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'uts_feed.head.timed_out', feed: 1 })
+      );
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(error).not.toHaveBeenCalled();
+      const cached = await head(reads.binding);
+      expect(cached).toMatchObject({ status: 'ok', head: named('late-primary') });
+      expect(reads.calls).toEqual(['head 0', 'head 1']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    [
+      'stale',
+      () => {
+        const issuedAt = nowSeconds() - Math.ceil(UTS_FEED_HEAD_MAX_SERVED_AGE_MS / 1000) - 2;
+        return { status: 'ok', head: jws('stale-late', issuedAt), listHash, issuedAt };
+      },
+    ],
+    [
+      'future',
+      () => {
+        const issuedAt = nowSeconds() + 10;
+        return { status: 'ok', head: jws('future-late', issuedAt), listHash, issuedAt };
+      },
+    ],
+    ['invalid', () => ({ status: 'bogus' })],
+  ])('never adopts a late primary %s answer', async (_label, makeAnswer) => {
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const late = Promise.withResolvers<unknown>();
+      const reads = feedReads([() => late.promise, () => new Promise(() => undefined)]);
+      const pending = head(reads.binding);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(reads.calls).toEqual(['head 0', 'head 1']);
+      late.resolve(makeAnswer());
+      await vi.advanceTimersByTimeAsync(200);
+      await expect(pending).resolves.toEqual({ status: 'unavailable' });
+      const fresh = feedReads([okHead('fresh-after')]);
+      expect(await head(fresh.binding)).toMatchObject({
+        status: 'ok',
+        head: named('fresh-after'),
+      });
+      expect(fresh.calls).toEqual(['head 0']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('returns a fast hedge winner without waiting for the primary and ignores its late answer', async () => {
+    const loserEntry = await listEntry('late-loser', 'g-late-loser');
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const late = Promise.withResolvers<unknown>();
+      const hedge = Promise.withResolvers<unknown>();
+      const reads = feedReads([() => late.promise, () => hedge.promise]);
+      const ctx = createExecutionContext();
+      const pending = serveHead(reads.binding, config, ctx, undefined, { list: true });
+      await vi.advanceTimersByTimeAsync(FEED_HEAD_HEDGE_DELAY_MS);
+      expect(reads.calls).toEqual(['head 0', 'head 1']);
+      const winAt = nowSeconds();
+      hedge.resolve({
+        status: 'ok',
+        head: jws('winner', winAt),
+        listHash,
+        issuedAt: winAt,
+        list: LIST,
+      });
+      const won = await pending;
+      if (won.status !== 'ok' || won.listBytes === undefined) {
+        throw new Error(`expected winning head with list, got ${won.status}`);
+      }
+      expect(won).toMatchObject({ head: named('winner') });
+      expect(new TextDecoder().decode(won.listBytes)).toBe(LIST);
+      expect(reads.calls).toEqual(['head 0', 'head 1']);
+      await vi.advanceTimersByTimeAsync(1_200);
+      const loseAt = nowSeconds();
+      const loserHead = [
+        encodeBase64Url(new TextEncoder().encode('{"alg":"EdDSA"}')),
+        encodeBase64Url(
+          new TextEncoder().encode(JSON.stringify({ iat: loseAt, list_hash: loserEntry.hash }))
+        ),
+        'loser',
+      ].join('.');
+      late.resolve({
+        status: 'ok',
+        head: loserHead,
+        listHash: loserEntry.hash,
+        issuedAt: loseAt,
+        list: loserEntry.text,
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      await waitOnExecutionContext(ctx);
+      expect(getHeldList(config, loserEntry.hash)).toBeNull();
+      const held = getHeldList(config, listHash);
+      expect(held).not.toBeNull();
+      expect(new TextDecoder().decode(held ?? new Uint8Array())).toBe(LIST);
+      const stillWinning = await head(reads.binding);
+      expect(stillWinning).toMatchObject({ status: 'ok', head: named('winner') });
+      expect(reads.calls).toEqual(['head 0', 'head 1']);
+      expect(warn).not.toHaveBeenCalled();
+      expect(error).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }
@@ -915,7 +1061,9 @@ describe('lists', () => {
           entry.status === 'ok' ? new TextDecoder().decode(entry.bytes) : entry.status
         )
       ).toEqual([entries[0]?.text, entries[1]?.text]);
-      expect(matchSpy).toHaveBeenCalledTimes(1);
+      // Both hashes in the initial bounded-parallel lookup window were probed before the
+      // stalled first body timed out.
+      expect(matchSpy).toHaveBeenCalledTimes(2);
       expect(reads.calls).toEqual(['lists 0', 'lists 1']);
     } finally {
       matchSpy.mockRestore();
@@ -1187,7 +1335,7 @@ describe('combined head and list', () => {
       }
 
       await check({ entrypoint: 'SignerKeys', method: 'jwks' }, fixture.signerKeys.mock.calls, [
-        { feeds: true },
+        { feeds: true, oidcAlgs: true },
       ]);
       await check({ entrypoint: 'FeedReads', method: 'head' }, fixture.head.mock.calls, [
         0,
@@ -1655,37 +1803,61 @@ function stsReader(
   return { ctx, reader };
 }
 
+/**
+ * Production `FeedReader` auth for `caller`: the env vars naming the production STS issuer and
+ * a token of that issuer for `scope`, its key set served by the stand-in in `./sts`.
+ */
+async function productionAuth(caller: string, scope: string = UTS_FEED_READ_SCOPE) {
+  const issuer = STS_ISSUERS.production;
+  resetFeedVerifier();
+  await serveStsKeySet({ issuer });
+  const token = await stsToken({ workload: caller, scope, issuer, environment: 'production' });
+  return { vars: { STS_URL: issuer }, token };
+}
+
 describe('FeedReader entrypoint', () => {
-  const allowed = [
-    'cloud-agent-next',
-    'event-service',
-    'git-token-service',
-    'kilo-ai-attribution',
-    'kilo-chat',
-    'kilo-mcp',
-    'notifications',
-    'session-ingest',
-    'session-sync',
-    'sts',
-    'user-data-export',
-    'internal-read-proxy',
-  ];
+  const allowed = [...UTS_FEED_RPC_READERS, ...UTS_FEED_RPC_PRODUCTION_VERIFIER_ONLY_CALLERS];
 
   it.each([
     ...allowed.map(caller => ({ environment: 'production', caller })),
     { environment: 'development', caller: 'o11y' },
   ])('serves a well-formed $caller in $environment', async ({ environment, caller }) => {
+    // Production requires the caller's STS token; development still admits a tokenless call.
+    const auth = environment === 'production' ? await productionAuth(caller) : undefined;
     const ctx = Object.assign(createExecutionContext(), { props: { caller } });
     const reader = new FeedReader(ctx, {
       UTS_ENVIRONMENT: environment,
+      ...auth?.vars,
       UTS_MINT: { signerKeys: async () => null },
       UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
       CF_VERSION_METADATA: { ...VERSION, id: `reader-${environment}-${caller}` },
     });
-    const head = await reader.head();
+    const head = await reader.head(undefined, auth?.token);
     expect(head).toMatchObject({ status: 'ok', head: named('headoffeed') });
-    expect(await reader.list(listHash)).toMatchObject({ status: 'ok' });
-    expect(await reader.lists([listHash])).toMatchObject({ status: 'ok' });
+    expect(await reader.list(listHash, auth?.token)).toMatchObject({ status: 'ok' });
+    expect(await reader.lists([listHash], auth?.token)).toMatchObject({ status: 'ok' });
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('parses ctx.props once per admitted call and reuses the caller', async () => {
+    let reads = 0;
+    const props: { caller?: string } = {};
+    Object.defineProperty(props, 'caller', {
+      enumerable: true,
+      get() {
+        reads += 1;
+        return 'session-ingest';
+      },
+    });
+    const ctx = Object.assign(createExecutionContext(), { props });
+    const reader = new FeedReader(ctx, {
+      UTS_ENVIRONMENT: 'development',
+      UTS_MINT: { signerKeys: async () => null },
+      UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
+      CF_VERSION_METADATA: VERSION,
+    });
+    expect(await reader.head()).toMatchObject({ status: 'ok' });
+    expect(reads).toBe(1);
     await waitOnExecutionContext(ctx);
   });
 
@@ -1723,16 +1895,24 @@ describe('FeedReader entrypoint', () => {
     'serves $caller its verifier methods in $environment but refuses widgetRevocations',
     async ({ environment, caller }) => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const auth = environment === 'production' ? await productionAuth(caller) : undefined;
       const ctx = Object.assign(createExecutionContext(), { props: { caller } });
       const reader = new FeedReader(ctx, {
         UTS_ENVIRONMENT: environment,
+        ...auth?.vars,
         UTS_MINT: { signerKeys: async () => null },
         UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
         CF_VERSION_METADATA: { ...VERSION, id: `reader-limited-${environment}-${caller}` },
       });
-      expect(await reader.head()).toMatchObject({ status: 'ok' });
-      expect(await reader.lists([listHash])).toMatchObject({ status: 'ok' });
-      expect(await reader.widgetRevocations(['00000000-0000-4000-8000-000000000001'])).toEqual({
+      expect(await reader.head(undefined, auth?.token)).toMatchObject({ status: 'ok' });
+      expect(await reader.lists([listHash], auth?.token)).toMatchObject({ status: 'ok' });
+      expect(
+        await reader.widgetRevocations(
+          ['00000000-0000-4000-8000-000000000001'],
+          undefined,
+          auth?.token
+        )
+      ).toEqual({
         status: 'refused',
       });
       expect(warn).toHaveBeenCalledWith(
@@ -1898,18 +2078,24 @@ describe('FeedReader entrypoint', () => {
     { caller: 'session-sync', answer: { status: 'refused' } },
   ])('serves production widgetRevocations to $caller only if it reads them', async args => {
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const auth = await productionAuth(args.caller, UTS_FEED_WIDGET_SCOPE);
     const status = vi.fn(async () => ({ status: 'ok', revoked: [] }));
     const ctx = Object.assign(createExecutionContext(), { props: { caller: args.caller } });
     const reader = new FeedReader(ctx, {
       UTS_ENVIRONMENT: 'production',
+      ...auth.vars,
       UTS_MINT: { signerKeys: async () => null },
       UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
       UTS_WIDGET_GRANTS: { status },
       CF_VERSION_METADATA: { ...VERSION, id: `reader-widget-${args.caller}` },
     });
-    expect(await reader.widgetRevocations(['00000000-0000-4000-8000-000000000001'])).toEqual(
-      args.answer
-    );
+    expect(
+      await reader.widgetRevocations(
+        ['00000000-0000-4000-8000-000000000001'],
+        undefined,
+        auth.token
+      )
+    ).toEqual(args.answer);
     expect(status).toHaveBeenCalledTimes(args.answer.status === 'ok' ? 1 : 0);
     await waitOnExecutionContext(ctx);
   });
@@ -1997,17 +2183,62 @@ describe('FeedReader entrypoint', () => {
     await waitOnExecutionContext(ctx);
   });
 
-  it('still admits an omitted auth (dual-accept) and counts the legacy tokenless path', async () => {
-    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    const { ctx, reader } = stsReader('notifications', 'reader-sts-legacy');
+  it('refuses a tokenless call in production on every method before reading', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const objects = feedReads([okHead()], [okList]);
+    const signerKeys = vi.fn(async () => null);
+    const widgetStatus = vi.fn(async () => ({ status: 'ok' as const, revoked: [] }));
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'notifications' } });
+    const reader = new FeedReader(ctx, {
+      UTS_ENVIRONMENT: 'production',
+      STS_URL: STS_ISSUERS.production,
+      UTS_MINT: { signerKeys },
+      UTS_FEED_READS: objects.binding,
+      UTS_WIDGET_GRANTS: { status: widgetStatus },
+      CF_VERSION_METADATA: { ...VERSION, id: 'reader-tokenless-production' },
+    });
+    expect(await reader.jwks()).toEqual({ status: 'refused' });
+    expect(await reader.head()).toEqual({ status: 'refused' });
+    expect(await reader.list(listHash)).toEqual({ status: 'refused' });
+    expect(await reader.lists([listHash])).toEqual({ status: 'refused' });
+    expect(await reader.bootstrap()).toEqual({ status: 'refused' });
+    expect(await reader.widgetRevocations(['00000000-0000-4000-8000-000000000001'])).toEqual({
+      status: 'refused',
+    });
+    for (const method of ['jwks', 'head', 'list', 'lists', 'bootstrap', 'widgetRevocations']) {
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'uts_feed.reader.auth_refused',
+          method,
+          caller: 'notifications',
+          reason: 'missing_token',
+        })
+      );
+    }
+    expect(signerKeys).not.toHaveBeenCalled();
+    expect(objects.calls).toEqual([]);
+    expect(widgetStatus).not.toHaveBeenCalled();
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('admits a production sts self-minted token for its verifier reads', async () => {
+    const auth = await productionAuth('sts');
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'sts' } });
+    const reader = new FeedReader(ctx, {
+      UTS_ENVIRONMENT: 'production',
+      ...auth.vars,
+      UTS_MINT: { signerKeys: async () => null },
+      UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
+      CF_VERSION_METADATA: { ...VERSION, id: 'reader-sts-production' },
+    });
+    expect(await reader.head(undefined, auth.token)).toMatchObject({ status: 'ok' });
+    expect(await reader.list(listHash, auth.token)).toMatchObject({ status: 'ok' });
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('still admits a tokenless call outside production', async () => {
+    const { ctx, reader } = stsReader('notifications', 'reader-sts-dev-tokenless');
     expect(await reader.head()).toMatchObject({ status: 'ok' });
-    expect(log).toHaveBeenCalledWith(
-      JSON.stringify({
-        event: 'uts_feed.reader.legacy_tokenless',
-        method: 'head',
-        caller: 'notifications',
-      })
-    );
     await waitOnExecutionContext(ctx);
   });
 
@@ -2061,13 +2292,61 @@ describe('FeedReader entrypoint', () => {
     await waitOnExecutionContext(ctx);
   });
 
+  it('admits a valid STS token longer than the previous 8,192-character ceiling on every method', async () => {
+    resetFeedVerifier();
+    await serveStsKeySet();
+    const { ctx, reader } = authedReader('notifications', 'reader-sts-long');
+    const token = await stsToken({
+      workload: 'notifications',
+      scope: UTS_FEED_READ_SCOPE,
+      padding: 8_000,
+    });
+    expect(token.length).toBeGreaterThan(8_192);
+    expect(token.length).toBeLessThanOrEqual(MAX_AUTHORIZATION_LENGTH - 'Bearer '.length);
+    expect(await reader.head(undefined, token)).toMatchObject({ status: 'ok' });
+    expect(await reader.list(listHash, token)).toMatchObject({ status: 'ok' });
+    expect(FeedReaderJwksSchema.parse(await reader.jwks(undefined, token))).toMatchObject({
+      status: 'ok',
+    });
+    expect(FeedReaderBootstrapSchema.parse(await reader.bootstrap(undefined, token))).toMatchObject(
+      { status: 'ok' }
+    );
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('refuses an auth token one character above the STS length ceiling before any read', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { ctx, reader, signerKeys, objects } = authedReader(
+      'notifications',
+      'reader-sts-over-ceiling'
+    );
+    const auth = 'x'.repeat(MAX_AUTHORIZATION_LENGTH - 'Bearer '.length + 1);
+    expect(await reader.head(undefined, auth)).toEqual({ status: 'refused' });
+    expect(await reader.list(listHash, auth)).toEqual({ status: 'refused' });
+    expect(await reader.bootstrap(undefined, auth)).toEqual({ status: 'refused' });
+    expect(await reader.jwks(undefined, auth)).toEqual({ status: 'refused' });
+    for (const method of ['head', 'list', 'bootstrap', 'jwks']) {
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'uts_feed.reader.auth_refused',
+          method,
+          caller: 'notifications',
+          reason: 'malformed_auth',
+        })
+      );
+    }
+    expect(signerKeys).not.toHaveBeenCalled();
+    expect(objects.calls).toEqual([]);
+    await waitOnExecutionContext(ctx);
+  });
+
   it('refuses malformed auth (non-string and oversized) on every method and logs auth_refused', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const { ctx, reader, signerKeys, objects } = authedReader(
       'notifications',
       'reader-sts-malformed'
     );
-    for (const auth of [12_345, 'x'.repeat(8193)] as const) {
+    for (const auth of [12_345, 'x'.repeat(MAX_AUTHORIZATION_LENGTH)] as const) {
       expect(await reader.head(undefined, auth)).toEqual({ status: 'refused' });
       expect(await reader.list(listHash, auth)).toEqual({ status: 'refused' });
       expect(await reader.bootstrap(undefined, auth)).toEqual({ status: 'refused' });
@@ -2168,6 +2447,41 @@ describe('FeedReader entrypoint', () => {
     expect(signerKeys).not.toHaveBeenCalled();
     expect(objects.calls).toEqual([]);
     await waitOnExecutionContext(ctx);
+  });
+
+  it.each(['Session-Sync', 'session_sync', ' session-sync', 'a'.repeat(64)])(
+    'refuses malformed caller %j on every method before reading',
+    async caller => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const objects = feedReads([okHead()], [okList]);
+      const signerKeys = vi.fn(async () => null);
+      const ctx = Object.assign(createExecutionContext(), { props: { caller } });
+      const reader = new FeedReader(ctx, {
+        UTS_ENVIRONMENT: 'development',
+        UTS_MINT: { signerKeys },
+        UTS_FEED_READS: objects.binding,
+        CF_VERSION_METADATA: { ...VERSION, id: `reader-malformed-${caller}` },
+      });
+      for (const method of ['jwks', 'head', 'list', 'lists', 'bootstrap'] as const) {
+        const answer =
+          method === 'list'
+            ? await reader.list(listHash)
+            : method === 'lists'
+              ? await reader.lists([listHash])
+              : await reader[method]();
+        expect(answer).toEqual({ status: 'refused' });
+        expect(warn).toHaveBeenCalledWith(
+          JSON.stringify({ event: 'uts_feed.reader.refused', method })
+        );
+      }
+      expect(signerKeys).not.toHaveBeenCalled();
+      expect(objects.calls).toEqual([]);
+      await waitOnExecutionContext(ctx);
+    }
+  );
+
+  it('validates caller props with the canonical workload-name schema', () => {
+    expect(CallerPropsSchema.shape.caller).toBe(WorkloadNameSchema);
   });
 
   it('refuses a binding without a caller', async () => {
@@ -2308,7 +2622,7 @@ describe('shard timeout logging', () => {
       const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
       const reads = feedReads([() => new Promise(() => undefined), okHead('head-1')]);
       const pending = head(reads.binding);
-      await vi.advanceTimersByTimeAsync(FEED_HEAD_TIMEOUT_MS);
+      await vi.advanceTimersByTimeAsync(FEED_HEAD_HEDGE_DELAY_MS + FEED_HEAD_TIMEOUT_MS);
       expect(await pending).toMatchObject({ status: 'ok', head: named('head-1') });
       expect(warn).toHaveBeenCalledWith(
         JSON.stringify({ event: 'uts_feed.head.timed_out', feed: 0 })

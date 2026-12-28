@@ -12,8 +12,11 @@ import { createPatString } from '@kilocode/verify';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   ACCOUNT_REVALIDATION_CACHE_TTL_MS,
+  ORG_REVALIDATION_CACHE_TTL_MS,
+  REVALIDATION_INFLIGHT_TTL_MS,
   authenticateV1,
   clearAccountRevalidationCache,
+  clearOrgRevalidationCache,
   revalidatePreviewCredential,
 } from '../../src/v1/auth.js';
 import type * as ChatsModule from '../../src/v1/chats.js';
@@ -21,6 +24,8 @@ import type { V1RouteId } from '../../src/v1/scopes.js';
 import { registerV1Routes } from '../../src/v1/routes.js';
 import { conflict, notFound, unavailable } from '../../src/v1/errors.js';
 import { admitWorkspaceCompute } from '../../src/v1/admission.js';
+import * as containersProvider from '../../src/sandbox-control/cloudflare-containers-provider.js';
+import * as workspaceScm from '../../src/control-plane/sandbox/workspace-scm.js';
 import type { WorkspaceSpecPayload } from '../../src/control-plane/sandbox/workspace-spec.js';
 import type { HonoContext } from '../../src/hono-context.js';
 import { gitCredential, type SandboxHandle } from '../../src/v1/workspaces.js';
@@ -198,10 +203,17 @@ async function credentialFor(kind: 'UTS' | 'PAT'): Promise<string> {
   return kind === 'UTS' ? interactive() : (await personalAccessToken()).token;
 }
 
+async function organizationCredential(kind: 'UTS' | 'PAT', orgId = ORG_ID): Promise<string> {
+  return kind === 'UTS'
+    ? await interactive(orgId)
+    : (await personalAccessToken({ org: orgId, ssoOrg: 'workos-own' })).token;
+}
+
 beforeEach(async () => {
   interactiveSession = crypto.randomUUID();
   records.clear();
   clearAccountRevalidationCache();
+  clearOrgRevalidationCache();
   for (const mock of Object.values(mocks)) mock.mockReset();
   mocks.billing.mockResolvedValue('paid');
   mocks.balance.mockResolvedValue({ success: true });
@@ -365,6 +377,7 @@ it('refuses a missing client address, legacy and bot credentials, and a missing 
       caller: 'cloud-agent-next',
       environment: 'production',
     },
+    signal: expect.any(AbortSignal),
   });
 });
 
@@ -587,6 +600,751 @@ it.each(['UTS', 'PAT'] as const)('coalesces concurrent %s account lookups', asyn
   expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 1);
 });
 
+it.each(['UTS', 'PAT'] as const)(
+  'does not share concurrent %s account lookups across execution contexts',
+  async kind => {
+    const input = await credentialFor(kind);
+    const auth = await admit(input);
+    if (!auth) throw new Error('Missing authorization');
+    const callsAfterAdmission = mocks.pepper.mock.calls.length;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    mocks.pepper.mockImplementation(async () => {
+      await gate;
+      return { pepper: 'fixture-pepper', blocked: false };
+    });
+    try {
+      const stream = auth.revalidate();
+      const preview = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, {
+        waitUntil: vi.fn(),
+      });
+      await vi.waitFor(() => expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 2));
+      release();
+      expect(await Promise.all([stream, preview])).toEqual([true, true]);
+      expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 2);
+    } finally {
+      release();
+    }
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'does not let an older %s account lookup overwrite a newer blocked result',
+  async kind => {
+    const input = await credentialFor(kind);
+    const auth = await admit(input);
+    if (!auth) throw new Error('Missing authorization');
+    const callsAfterAdmission = mocks.pepper.mock.calls.length;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    mocks.pepper.mockImplementationOnce(async () => {
+      await gate;
+      return { pepper: 'fixture-pepper', blocked: false };
+    });
+    mocks.pepper.mockResolvedValueOnce({ pepper: 'fixture-pepper', blocked: true });
+    try {
+      const older = auth.revalidate();
+      const newer = expect(
+        revalidatePreviewCredential(env, auth.principal, auth.previewCredential, {
+          waitUntil: vi.fn(),
+        })
+      ).rejects.toMatchObject({ status: 403, code: 'account_blocked' });
+      await vi.waitFor(() => expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 2));
+      await newer;
+      release();
+      expect(await older).toBe(true);
+      expect(await auth.revalidate()).toBe(false);
+      expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 2);
+    } finally {
+      release();
+    }
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'does not let an in-flight %s account lookup repopulate a cleared cache',
+  async kind => {
+    const input = await credentialFor(kind);
+    const auth = await admit(input);
+    if (!auth) throw new Error('Missing authorization');
+    const callsAfterAdmission = mocks.pepper.mock.calls.length;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    mocks.pepper.mockImplementationOnce(async () => {
+      await gate;
+      return { pepper: 'fixture-pepper', blocked: false };
+    });
+    const inFlight = auth.revalidate();
+    await vi.waitFor(() => expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 1));
+
+    clearAccountRevalidationCache();
+    release();
+    expect(await inFlight).toBe(true);
+
+    mocks.pepper.mockResolvedValueOnce({ pepper: 'fixture-pepper', blocked: true });
+    expect(await auth.revalidate()).toBe(false);
+    expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 2);
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'does not coalesce an expired in-flight %s account lookup',
+  async kind => {
+    const input = await credentialFor(kind);
+    const auth = await admit(input);
+    if (!auth) throw new Error('Missing authorization');
+    const callsAfterAdmission = mocks.pepper.mock.calls.length;
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    mocks.pepper.mockImplementationOnce(async () => {
+      await gate;
+      return { pepper: 'fixture-pepper', blocked: false };
+    });
+    mocks.pepper.mockResolvedValueOnce({ pepper: 'fixture-pepper', blocked: false });
+    try {
+      const first = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      });
+      await vi.waitFor(() => expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 1));
+      clock.mockReturnValue(start + REVALIDATION_INFLIGHT_TTL_MS);
+      const second = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      });
+      await vi.waitFor(() => expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 2));
+      release();
+      expect(await Promise.all([first, second])).toEqual([true, true]);
+    } finally {
+      release();
+      clock.mockRestore();
+    }
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'does not let an older expired %s organization lookup remove its pending replacement',
+  async kind => {
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    let releaseOlder!: () => void;
+    let releaseReplacement!: () => void;
+    let releaseCoalescedAccount!: () => void;
+    const olderGate = new Promise<void>(resolve => {
+      releaseOlder = resolve;
+    });
+    const replacementGate = new Promise<void>(resolve => {
+      releaseReplacement = resolve;
+    });
+    const coalescedAccountGate = new Promise<void>(resolve => {
+      releaseCoalescedAccount = resolve;
+    });
+    let signalOrgLookup!: () => void;
+    const orgLookupReached = new Promise<void>(resolve => {
+      signalOrgLookup = resolve;
+    });
+    let accessLookups = 0;
+    let extraLookups = 0;
+    try {
+      expect(
+        await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+          fresh: false,
+        })
+      ).toBe(true);
+      clearOrgRevalidationCache();
+      mocks.access.mockImplementation(async (_db, params: { organizationId: string }) => {
+        if (params.organizationId !== ORG_ID) throw new Error('Unexpected organization lookup');
+        accessLookups += 1;
+        if (accessLookups === 1) {
+          await olderGate;
+          return 'admitted';
+        }
+        if (accessLookups === 2) {
+          await replacementGate;
+          return 'not_member';
+        }
+        extraLookups += 1;
+        return 'admitted';
+      });
+
+      const older = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      });
+      await vi.waitFor(() => expect(accessLookups).toBe(1));
+
+      clock.mockReturnValue(start + REVALIDATION_INFLIGHT_TTL_MS);
+      const replacement = revalidatePreviewCredential(
+        env,
+        auth.principal,
+        auth.previewCredential,
+        ctx,
+        { fresh: false }
+      ).catch((error: unknown) => error);
+      await vi.waitFor(() => expect(accessLookups).toBe(2));
+
+      releaseOlder();
+      expect(await older).toBe(true);
+
+      clock.mockReturnValue(
+        start + REVALIDATION_INFLIGHT_TTL_MS + ACCOUNT_REVALIDATION_CACHE_TTL_MS + 1
+      );
+      const pepperCallsBefore = mocks.pepper.mock.calls.length;
+      mocks.pepper.mockImplementationOnce(async () => {
+        await coalescedAccountGate;
+        return { pepper: 'fixture-pepper', blocked: false };
+      });
+      const coalescedPrincipal = {
+        ...auth.principal,
+        get orgId() {
+          signalOrgLookup();
+          return auth.principal.orgId;
+        },
+      };
+      const coalesced = revalidatePreviewCredential(
+        env,
+        coalescedPrincipal,
+        auth.previewCredential,
+        ctx,
+        { fresh: false }
+      ).catch((error: unknown) => error);
+      await vi.waitFor(() => expect(mocks.pepper).toHaveBeenCalledTimes(pepperCallsBefore + 1));
+      releaseCoalescedAccount();
+      await orgLookupReached;
+      expect(extraLookups).toBe(0);
+      expect(accessLookups).toBe(2);
+
+      releaseReplacement();
+      expect(await replacement).toMatchObject({ status: 403 });
+      expect(await coalesced).toMatchObject({ status: 403 });
+      expect(extraLookups).toBe(0);
+      expect(accessLookups).toBe(2);
+    } finally {
+      releaseOlder();
+      releaseReplacement();
+      releaseCoalescedAccount();
+      clock.mockRestore();
+    }
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'reuses the held %s revocation feed for non-fresh preview revalidation',
+  async kind => {
+    const input = await credentialFor(kind);
+    const auth = await admit(input);
+    if (!auth) throw new Error('Missing authorization');
+    const callsBefore = fixture.calls.head + fixture.calls.list;
+    expect(
+      await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      })
+    ).toBe(true);
+    expect(fixture.calls.head + fixture.calls.list).toBe(callsBefore);
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'caches admitted %s organization SSO for non-fresh preview revalidation within TTL',
+  async kind => {
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      const afterAdmit = mocks.access.mock.calls.length;
+      expect(
+        await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+          fresh: false,
+        })
+      ).toBe(true);
+      expect(
+        await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+          fresh: false,
+        })
+      ).toBe(true);
+      expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 1);
+      clock.mockReturnValue(start + ORG_REVALIDATION_CACHE_TTL_MS);
+      expect(
+        await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+          fresh: false,
+        })
+      ).toBe(true);
+      expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 2);
+    } finally {
+      clock.mockRestore();
+    }
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'bypasses cached %s organization SSO on fresh preview revalidation and evicts on denial',
+  async kind => {
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    const afterAdmit = mocks.access.mock.calls.length;
+    expect(
+      await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      })
+    ).toBe(true);
+    mocks.access.mockResolvedValueOnce('admitted');
+    expect(
+      await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx)
+    ).toBe(true);
+    expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 2);
+    mocks.access.mockResolvedValueOnce('not_member');
+    await expect(
+      revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx)
+    ).rejects.toMatchObject({ status: 403 });
+    mocks.access.mockResolvedValueOnce('admitted');
+    expect(
+      await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      })
+    ).toBe(true);
+    expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 4);
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'does not cache non-admitted %s organization decisions for non-fresh preview revalidation',
+  async kind => {
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    const afterAdmit = mocks.access.mock.calls.length;
+    mocks.access.mockResolvedValueOnce('not_member');
+    await expect(
+      revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      })
+    ).rejects.toMatchObject({ status: 403 });
+    mocks.access.mockResolvedValueOnce('unavailable');
+    await expect(
+      revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      })
+    ).rejects.toMatchObject({ status: 503 });
+    mocks.access.mockResolvedValueOnce('admitted');
+    expect(
+      await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      })
+    ).toBe(true);
+    expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 3);
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'coalesces concurrent non-fresh %s organization SSO lookups',
+  async kind => {
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    const afterAdmit = mocks.access.mock.calls.length;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    mocks.access.mockImplementationOnce(async () => {
+      await gate;
+      return 'admitted';
+    });
+    const first = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+      fresh: false,
+    });
+    const second = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+      fresh: false,
+    });
+    await vi.waitFor(() => expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 1));
+    expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 1);
+    release();
+    expect(await Promise.all([first, second])).toEqual([true, true]);
+    expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 1);
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'still coalesces concurrent non-fresh %s organization SSO lookups one millisecond before TTL expiry',
+  async kind => {
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    const afterAdmit = mocks.access.mock.calls.length;
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    let signalSecondLookup!: () => void;
+    const secondLookupReached = new Promise<void>(resolve => {
+      signalSecondLookup = resolve;
+    });
+    mocks.access.mockImplementationOnce(async () => {
+      await gate;
+      return 'not_member';
+    });
+    try {
+      const first = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      });
+      await vi.waitFor(() => expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 1));
+      clock.mockReturnValue(start + REVALIDATION_INFLIGHT_TTL_MS - 1);
+      const secondPrincipal = {
+        ...auth.principal,
+        get orgId() {
+          signalSecondLookup();
+          return auth.principal.orgId;
+        },
+      };
+      const second = revalidatePreviewCredential(
+        env,
+        secondPrincipal,
+        auth.previewCredential,
+        ctx,
+        { fresh: false }
+      );
+      await secondLookupReached;
+      expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 1);
+      release();
+      await expect(first).rejects.toMatchObject({ status: 403 });
+      await expect(second).rejects.toMatchObject({ status: 403 });
+      expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 1);
+    } finally {
+      release();
+      clock.mockRestore();
+    }
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'does not let a newer in-flight %s org admission repopulate the cache after an earlier-started denial finishes first',
+  async kind => {
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    const afterAdmit = mocks.access.mock.calls.length;
+    let releaseDenial!: () => void;
+    let releaseAdmission!: () => void;
+    const denialGate = new Promise<void>(resolve => {
+      releaseDenial = resolve;
+    });
+    const admissionGate = new Promise<void>(resolve => {
+      releaseAdmission = resolve;
+    });
+    mocks.access.mockImplementationOnce(async () => {
+      await denialGate;
+      return 'not_member';
+    });
+    mocks.access.mockImplementationOnce(async () => {
+      await admissionGate;
+      return 'admitted';
+    });
+    try {
+      const denial = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx);
+      await vi.waitFor(() => expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 1));
+
+      const admission = revalidatePreviewCredential(
+        env,
+        auth.principal,
+        auth.previewCredential,
+        ctx,
+        { fresh: false }
+      );
+      await vi.waitFor(() => expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 2));
+
+      releaseDenial();
+      await expect(denial).rejects.toMatchObject({ status: 403 });
+      releaseAdmission();
+      expect(await admission).toBe(true);
+
+      mocks.access.mockResolvedValueOnce('admitted');
+      expect(
+        await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+          fresh: false,
+        })
+      ).toBe(true);
+      expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 3);
+    } finally {
+      releaseDenial();
+      releaseAdmission();
+    }
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'does not share concurrent non-fresh %s organization SSO lookups across execution contexts',
+  async kind => {
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    const afterAdmit = mocks.access.mock.calls.length;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    mocks.access.mockImplementation(async () => {
+      await gate;
+      return 'admitted';
+    });
+    try {
+      const first = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      });
+      const second = revalidatePreviewCredential(
+        env,
+        auth.principal,
+        auth.previewCredential,
+        { waitUntil: vi.fn() },
+        { fresh: false }
+      );
+      await vi.waitFor(() => expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 2));
+      release();
+      expect(await Promise.all([first, second])).toEqual([true, true]);
+      expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 2);
+    } finally {
+      release();
+    }
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'does not let an in-flight non-fresh %s org lookup repopulate the cache after a fresh denial',
+  async kind => {
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    const afterAdmit = mocks.access.mock.calls.length;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    mocks.access.mockImplementationOnce(async () => {
+      await gate;
+      return 'admitted';
+    });
+    const nonFresh = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+      fresh: false,
+    });
+    await vi.waitFor(() => expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 1));
+
+    mocks.access.mockResolvedValueOnce('not_member');
+    await expect(
+      revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx)
+    ).rejects.toMatchObject({ status: 403 });
+    release();
+    expect(await nonFresh).toBe(true);
+
+    mocks.access.mockResolvedValueOnce('admitted');
+    expect(
+      await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      })
+    ).toBe(true);
+    expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 3);
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'does not let an in-flight non-fresh %s org lookup repopulate a cleared cache',
+  async kind => {
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    const afterAdmit = mocks.access.mock.calls.length;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    mocks.access.mockImplementationOnce(async () => {
+      await gate;
+      return 'admitted';
+    });
+    const nonFresh = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+      fresh: false,
+    });
+    await vi.waitFor(() => expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 1));
+
+    clearOrgRevalidationCache();
+    release();
+    expect(await nonFresh).toBe(true);
+
+    mocks.access.mockResolvedValueOnce('admitted');
+    expect(
+      await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      })
+    ).toBe(true);
+    expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 2);
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'does not let an in-flight non-fresh %s org lookup survive a denial in another context',
+  async kind => {
+    const input = await organizationCredential(kind);
+    const auth = await admit(input, ORG_ID);
+    if (!auth) throw new Error('Missing authorization');
+    const afterAdmit = mocks.access.mock.calls.length;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    mocks.access.mockImplementationOnce(async () => {
+      await gate;
+      return 'admitted';
+    });
+    mocks.access.mockResolvedValueOnce('not_member');
+    mocks.access.mockResolvedValueOnce('not_member');
+    mocks.access.mockResolvedValueOnce('admitted');
+    try {
+      const older = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+        fresh: false,
+      });
+      await vi.waitFor(() => expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 1));
+
+      const otherCtx = { waitUntil: vi.fn() };
+      await expect(
+        revalidatePreviewCredential(env, auth.principal, auth.previewCredential, otherCtx, {
+          fresh: false,
+        })
+      ).rejects.toMatchObject({ status: 403 });
+      await expect(
+        revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+          fresh: false,
+        })
+      ).rejects.toMatchObject({ status: 403 });
+      expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 3);
+
+      release();
+      expect(await older).toBe(true);
+      expect(
+        await revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx, {
+          fresh: false,
+        })
+      ).toBe(true);
+      expect(mocks.access).toHaveBeenCalledTimes(afterAdmit + 4);
+    } finally {
+      release();
+    }
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'isolates an unrelated organization cache and in-flight lookup from a denial',
+  async kind => {
+    const otherOrg = crypto.randomUUID();
+    const inputA = await organizationCredential(kind, ORG_ID);
+    const inputB = await organizationCredential(kind, otherOrg);
+    const authA = await admit(inputA, ORG_ID);
+    const authB = await admit(inputB, otherOrg);
+    if (!authA || !authB) throw new Error('Missing authorization');
+    let aLookups = 0;
+    let bLookups = 0;
+    let releaseB!: () => void;
+    let releaseCoalescedAccount!: () => void;
+    const bGate = new Promise<void>(resolve => {
+      releaseB = resolve;
+    });
+    const coalescedAccountGate = new Promise<void>(resolve => {
+      releaseCoalescedAccount = resolve;
+    });
+    let signalOrgLookup!: () => void;
+    const orgLookupReached = new Promise<void>(resolve => {
+      signalOrgLookup = resolve;
+    });
+    mocks.access.mockImplementation(async (_db, params: { organizationId: string }) => {
+      if (params.organizationId === ORG_ID) {
+        aLookups += 1;
+        return 'not_member';
+      }
+      if (params.organizationId !== otherOrg) throw new Error('Unexpected organization lookup');
+      bLookups += 1;
+      if (bLookups === 1) await bGate;
+      return 'admitted';
+    });
+    try {
+      const bPending = revalidatePreviewCredential(
+        env,
+        authB.principal,
+        authB.previewCredential,
+        ctx,
+        { fresh: false }
+      );
+      await vi.waitFor(() => expect(bLookups).toBe(1));
+
+      await expect(
+        revalidatePreviewCredential(env, authA.principal, authA.previewCredential, ctx)
+      ).rejects.toMatchObject({ status: 403 });
+      expect(aLookups).toBe(1);
+
+      clearAccountRevalidationCache();
+      const pepperCallsBefore = mocks.pepper.mock.calls.length;
+      mocks.pepper.mockImplementationOnce(async () => {
+        await coalescedAccountGate;
+        return { pepper: 'fixture-pepper', blocked: false };
+      });
+      const bCoalescedPrincipal = {
+        ...authB.principal,
+        get orgId() {
+          signalOrgLookup();
+          return authB.principal.orgId;
+        },
+      };
+      const bCoalesced = revalidatePreviewCredential(
+        env,
+        bCoalescedPrincipal,
+        authB.previewCredential,
+        ctx,
+        { fresh: false }
+      );
+      await vi.waitFor(() => expect(mocks.pepper).toHaveBeenCalledTimes(pepperCallsBefore + 1));
+      releaseCoalescedAccount();
+      await orgLookupReached;
+      expect(bLookups).toBe(1);
+
+      releaseB();
+      expect(await Promise.all([bPending, bCoalesced])).toEqual([true, true]);
+      expect(bLookups).toBe(1);
+
+      expect(
+        await revalidatePreviewCredential(env, authB.principal, authB.previewCredential, ctx, {
+          fresh: false,
+        })
+      ).toBe(true);
+      expect(bLookups).toBe(1);
+
+      await expect(
+        revalidatePreviewCredential(env, authA.principal, authA.previewCredential, ctx)
+      ).rejects.toMatchObject({ status: 403 });
+      expect(aLookups).toBe(2);
+      expect(
+        await revalidatePreviewCredential(env, authB.principal, authB.previewCredential, ctx, {
+          fresh: false,
+        })
+      ).toBe(true);
+      expect(bLookups).toBe(1);
+    } finally {
+      releaseB();
+      releaseCoalescedAccount();
+    }
+  }
+);
+
 const SANDBOX_ID = crypto.randomUUID();
 const SANDBOX = `/v1/sandboxes/${SANDBOX_ID}`;
 const CHAT = '/v1/chats/chat-1';
@@ -696,6 +1454,128 @@ it('admits only org-bound Factory calls on the selected routes, without interact
   await expect(admit(token, ORG_ID)).rejects.toMatchObject({ status: 503 });
 });
 
+it('preflights the live Factory grant without claiming an operation or starting a workspace', async () => {
+  const verify = liveGrant();
+  const token = await workflow();
+  const provider = vi.spyOn(containersProvider, 'supportsIsolatedReadOnlyRepository');
+  const repository = vi.spyOn(workspaceScm, 'preflightIsolatedReadOnlyWorkspaceScm');
+  provider.mockResolvedValueOnce(true);
+  repository.mockResolvedValueOnce({ integrationId: crypto.randomUUID(), repositoryId: 42 });
+  try {
+    const response = await http(
+      token,
+      'POST',
+      '/v1/sandboxes/preflight',
+      { repositoryPolicy: 'isolated-read-only', repositories: [approvedRepository] },
+      factoryHeaders,
+      { ...env, SANDBOX_V1_ENABLED_IDS: ORG_ID, SANDBOX_V1_MANAGED_COMPUTE_IDS: ORG_ID }
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      organizationId: ORG_ID,
+      repository: approvedRepository.fullName.toLowerCase(),
+      repositoryPolicy: 'isolated-read-only',
+      provider: 'kilo-managed',
+      model: 'anthropic/claude-sonnet-4.6',
+    });
+    expect(verify).toHaveBeenCalledOnce();
+    expect(repository).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: ORG_ID,
+      repository: approvedRepository.fullName.toLowerCase(),
+      userId: USER,
+    });
+    expect(mocks.claim).not.toHaveBeenCalled();
+    expect(mocks.createSandbox).not.toHaveBeenCalled();
+    expect(mocks.createChat).not.toHaveBeenCalled();
+  } finally {
+    provider.mockRestore();
+    repository.mockRestore();
+  }
+});
+
+it('refuses an authenticated Factory preflight when local provider controls are unavailable', async () => {
+  const verify = liveGrant();
+  const response = await http(
+    await workflow(),
+    'POST',
+    '/v1/sandboxes/preflight',
+    { repositoryPolicy: 'isolated-read-only', repositories: [approvedRepository] },
+    factoryHeaders,
+    {
+      ...env,
+      SANDBOX_V1_ENABLED_IDS: ORG_ID,
+      SANDBOX_V1_MANAGED_COMPUTE_IDS: ORG_ID,
+      WORKER_URL: 'http://localhost:8794',
+    }
+  );
+  expect(verify).toHaveBeenCalledOnce();
+  expect(response.status).toBe(503);
+  expect(await response.json()).toMatchObject({
+    error: { code: 'repository_policy_unavailable', retryable: true },
+  });
+  expect(mocks.claim).not.toHaveBeenCalled();
+  expect(mocks.createSandbox).not.toHaveBeenCalled();
+  expect(mocks.createChat).not.toHaveBeenCalled();
+});
+
+it('refuses Factory preflight for a different organization or repository, or an unavailable verifier', async () => {
+  const verify = liveGrant();
+  const token = await workflow();
+  const preflight = '/v1/sandboxes/preflight';
+  const body = { repositoryPolicy: 'isolated-read-only', repositories: [approvedRepository] };
+
+  const wrongOrg = await http(token, 'POST', preflight, body, {
+    'x-kilocode-organizationid': crypto.randomUUID(),
+  });
+  expect(wrongOrg.status).toBe(403);
+  expect(await wrongOrg.json()).toMatchObject({ error: { code: 'org_mismatch' } });
+  expect(verify).not.toHaveBeenCalled();
+
+  const wrongRepo = await http(
+    token,
+    'POST',
+    preflight,
+    { ...body, repositories: [{ ...approvedRepository, fullName: 'org/other' }] },
+    factoryHeaders
+  );
+  expect(wrongRepo.status).toBe(403);
+  expect(await wrongRepo.json()).toMatchObject({ error: { code: 'repository_not_authorized' } });
+
+  verify.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  const unavailable = await http(token, 'POST', preflight, body, factoryHeaders);
+  expect(unavailable.status).toBe(503);
+  expect(await unavailable.json()).toMatchObject({
+    error: { code: 'organization_policy_unavailable', retryable: true },
+  });
+  expect(mocks.claim).not.toHaveBeenCalled();
+  expect(mocks.createSandbox).not.toHaveBeenCalled();
+});
+
+it('logs only allowlisted Factory admission fields', async () => {
+  liveGrant();
+  const token = await workflow();
+  const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  try {
+    await expect(admit(token, ORG_ID)).resolves.toMatchObject({ credential: 'workflow' });
+    const entries = log.mock.calls
+      .flat()
+      .filter(entry => entry?.diagnosticEvent === 'cloud_agent_sandbox_v1_workflow_admitted');
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toEqual({
+      diagnosticEvent: 'cloud_agent_sandbox_v1_workflow_admitted',
+      logTag: 'sandbox_control',
+      route: 'POST__v1_sandboxes',
+      actor: 'factory',
+      message: 'Sandbox control diagnostic',
+      level: 'info',
+      time: expect.any(String),
+      tags: expect.any(Object),
+    });
+  } finally {
+    log.mockRestore();
+  }
+});
+
 it('rejects unapproved repositories and indirect access before reserving a sandbox', async () => {
   liveGrant();
   const token = await workflow();
@@ -715,7 +1595,7 @@ it('rejects unapproved repositories and indirect access before reserving a sandb
   expect(mocks.createSandbox).not.toHaveBeenCalled();
 });
 
-it('replays Factory sandbox and chat creation after browser sign-out', async () => {
+it('recovers a lost Factory create response and replays the chat after browser sign-out', async () => {
   const verify = liveGrant();
   await fixture.setRevokedSessions([interactiveSession]);
   const { handle } = installWorkspace();
@@ -780,12 +1660,23 @@ it('replays Factory sandbox and chat creation after browser sign-out', async () 
     stub: { getSession: async () => ({ type: 'session', status: 'idle' }) },
   });
   await expect(admit(await interactive(ORG_ID), ORG_ID)).rejects.toMatchObject({ status: 401 });
+  let loseCreateResponse = true;
   const client = createClient({
     url: 'https://example.test',
     token: await workflow(),
     organizationId: ORG_ID,
     scope: SANDBOX_V1_SCOPES.use,
-    fetch: async (url, init) => app.request(url instanceof URL ? url.href : url, init, env, ctx),
+    fetch: async (url, init) => {
+      const target = new URL(url);
+      const response = await app.request(target.href, init, env, ctx);
+      if (loseCreateResponse && target.pathname === '/v1/sandboxes') {
+        loseCreateResponse = false;
+        expect(response.status).toBe(201);
+        await response.body?.cancel();
+        throw new Error('Synthetic lost response');
+      }
+      return response;
+    },
   });
   for (let attempt = 0; attempt < 2; attempt++) {
     const sandbox = await client.sandboxes.create(
@@ -799,6 +1690,7 @@ it('replays Factory sandbox and chat creation after browser sign-out', async () 
   }
   verify.mockResolvedValue(new Response(null, { status: 403 }));
   await expect(client.chats.get(chat.id)).rejects.toMatchObject({ status: 403 });
+  expect(loseCreateResponse).toBe(false);
   expect(mocks.claim.mock.calls[0]?.[1]).toMatchObject({ orgId: ORG_ID, parentId: grantId });
   expect(mocks.createSandbox).toHaveBeenCalledOnce();
   expect(mocks.createChat).toHaveBeenCalledOnce();
@@ -810,6 +1702,104 @@ it('replays Factory sandbox and chat creation after browser sign-out', async () 
     accessPurpose: 'workflow',
     allowUserAuthorization: false,
   });
+});
+
+it('checks the grant organization balance before dispatching a Factory chat', async () => {
+  liveGrant();
+  installWorkspace();
+  const token = await workflow();
+  mocks.claim.mockResolvedValue({ kind: 'fresh', fail: vi.fn() });
+  mocks.balance.mockResolvedValue({ success: false, status: 402 });
+  const response = await http(token, 'POST', `${SANDBOX}/chats`, TURN, {
+    ...factoryHeaders,
+    'idempotency-key': 'initial-chat',
+  });
+  expect(response.status).toBe(402);
+  expect(await response.json()).toMatchObject({ error: { code: 'insufficient_credits' } });
+  expect(mocks.balance).toHaveBeenCalledExactlyOnceWith(expect.any(String), ORG_ID, env);
+  expect(mocks.createChat).not.toHaveBeenCalled();
+});
+
+it('refuses a Factory chat when the grant is revoked during admission', async () => {
+  const verify = liveGrant();
+  installWorkspace();
+  const token = await workflow();
+  const fail = vi.fn();
+  mocks.claim.mockResolvedValue({ kind: 'fresh', fail });
+  mocks.balance.mockImplementation(async () => {
+    verify.mockResolvedValue(new Response(null, { status: 403 }));
+    return { success: true };
+  });
+  const response = await http(token, 'POST', `${SANDBOX}/chats`, TURN, {
+    ...factoryHeaders,
+    'idempotency-key': 'initial-chat',
+  });
+  expect(response.status).toBe(401);
+  expect(fail).toHaveBeenCalledOnce();
+  expect(mocks.createChat).not.toHaveBeenCalled();
+});
+
+it('rejects Factory BYOC chat admission but still accepts its stop request', async () => {
+  liveGrant();
+  const { control, handle } = installWorkspace();
+  const spec = handle.runtime?.workspace?.spec;
+  if (!spec) throw new Error('Missing workspace fixture');
+  spec.factoryGrantId = grantId;
+  spec.providerBinding = {
+    kind: 'aws-ec2',
+    source: { kind: 'byoc', userId: USER, credentialId: crypto.randomUUID() },
+  };
+  const token = await workflow();
+  mocks.claim.mockResolvedValue({ kind: 'fresh', fail: vi.fn() });
+  const chat = await http(token, 'POST', `${SANDBOX}/chats`, TURN, {
+    ...factoryHeaders,
+    'idempotency-key': 'initial-chat',
+  });
+  expect(chat.status).toBe(403);
+  expect(await chat.json()).toMatchObject({ error: { code: 'compute_not_entitled' } });
+  expect(mocks.createChat).not.toHaveBeenCalled();
+  const stop = await http(token, 'POST', `${SANDBOX}/stop`, undefined, {
+    ...factoryHeaders,
+    'idempotency-key': 'cleanup',
+  });
+  expect(stop.status).toBe(200);
+  expect(control.stopFactoryWorkspace).toHaveBeenCalledOnce();
+});
+
+it('does not turn an expired, revoked or unavailable Factory grant into stop evidence', async () => {
+  const verify = liveGrant();
+  const { control } = installWorkspace();
+  control.stopFactoryWorkspace.mockResolvedValueOnce('pending').mockResolvedValueOnce('confirmed');
+  const stop = (bearer: string) =>
+    http(bearer, 'POST', `${SANDBOX}/stop`, undefined, {
+      ...factoryHeaders,
+      'idempotency-key': 'original-stop',
+    });
+  const token = await workflow();
+  const pending = await stop(token);
+  expect(pending.status).toBe(202);
+  expect(pending.headers.get('retry-after')).toBe('2');
+  const { operationId } = await pending.json<{ operationId: string }>();
+  const past = Math.floor(Date.now() / 1000) - 60;
+  const expired = await stop(await workflow({ iat: past - 300, exp: past }));
+  expect(expired.status).toBe(401);
+  const renewed = await stop(await workflow({ exp: Math.floor(Date.now() / 1000) + 240 }));
+  expect(renewed.status).toBe(200);
+  expect(await renewed.json()).toEqual({ operationId, status: 'stopped' });
+  expect(control.stopFactoryWorkspace.mock.calls[0]).toEqual(
+    control.stopFactoryWorkspace.mock.calls[1]
+  );
+
+  verify.mockResolvedValueOnce(new Response(null, { status: 403 }));
+  const revoked = await stop(token);
+  expect(revoked.status).toBe(403);
+  expect(await revoked.json()).toMatchObject({ error: { code: 'organization_not_admitted' } });
+  verify.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  const unavailable = await stop(token);
+  expect(unavailable.status).toBe(503);
+  expect(await unavailable.json()).not.toHaveProperty('status', 'stopped');
+  expect(control.stopFactoryWorkspace).toHaveBeenCalledTimes(2);
+  expect(mocks.createSandbox).not.toHaveBeenCalled();
 });
 
 it('refuses a Factory sandbox create replay after deletion starts, before reading the receipt', async () => {
@@ -1077,7 +2067,8 @@ function http(
   method: string,
   path: string,
   body?: object | string,
-  extraHeaders?: HeadersInit
+  extraHeaders?: HeadersInit,
+  requestEnv = env
 ) {
   const headers = request(token).headers;
   new Headers(extraHeaders).forEach((value, name) => headers.set(name, value));
@@ -1091,7 +2082,7 @@ function http(
         ? {}
         : { body: typeof body === 'string' ? body : JSON.stringify(body) }),
     },
-    env,
+    requestEnv,
     ctx
   );
 }
@@ -1132,6 +2123,9 @@ function installWorkspace() {
     stopWorkspaceSandbox: vi.fn().mockResolvedValue({ stopRequested: true }),
     stopFactoryWorkspace: vi
       .fn<SandboxHandle['control']['stopFactoryWorkspace']>()
+      .mockResolvedValue('confirmed'),
+    stopIsolatedRepositoryWorkspace: vi
+      .fn<SandboxHandle['control']['stopIsolatedRepositoryWorkspace']>()
       .mockResolvedValue('confirmed'),
     listWorkspaceFiles: vi
       .fn()
@@ -1551,6 +2545,35 @@ it('checks live compute and balance before use, and permits cleanup after a bloc
   expect(mocks.purgeChat).toHaveBeenCalledOnce();
 });
 
+it('does not stop a sandbox with a PAT while its summary is unavailable', async () => {
+  const { token } = await personalAccessToken();
+  const { handle, control } = installWorkspace();
+  const workspace = handle.runtime?.workspace;
+  if (!workspace) throw new Error('Expected a workspace fixture');
+  workspace.spec.repositoryPolicy = 'isolated-read-only';
+  const headers = { 'idempotency-key': 'original-stop' };
+  mocks.requireSandbox.mockResolvedValue({ ...handle, runtime: null, summaryUnavailable: true });
+
+  for (const requestHeaders of [undefined, headers]) {
+    const response = await http(token, 'POST', `${SANDBOX}/stop`, undefined, requestHeaders);
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('2');
+    expect(await response.json()).toMatchObject({
+      error: { code: 'sandbox_summary_unavailable', retryable: true },
+    });
+  }
+  expect(control.stopWorkspaceSandbox).not.toHaveBeenCalled();
+  expect(control.stopIsolatedRepositoryWorkspace).not.toHaveBeenCalled();
+
+  mocks.requireSandbox.mockResolvedValue(handle);
+  const retry = await http(token, 'POST', `${SANDBOX}/stop`, undefined, headers);
+  expect(retry.status).toBe(200);
+  expect(control.stopIsolatedRepositoryWorkspace).toHaveBeenCalledExactlyOnceWith(
+    expect.stringMatching(/^[a-f0-9]{64}$/)
+  );
+  expect(control.stopWorkspaceSandbox).not.toHaveBeenCalled();
+});
+
 it('answers a live interaction without a balance check', async () => {
   const { token } = await personalAccessToken();
   installWorkspace();
@@ -1622,6 +2645,17 @@ it('rechecks the live grant before renewing physical compute even without a chat
     } as WorkspaceSpecPayload,
   };
   await expect(admitWorkspaceCompute(options)).resolves.toMatchObject({ ok: true });
+  await expect(
+    admitWorkspaceCompute({
+      ...options,
+      factoryWorkspace: { ...options.factoryWorkspace, provider: 'aws-ec2' },
+      allocation: 'aws-ec2-4g',
+      providerBinding: {
+        kind: 'aws-ec2',
+        source: { kind: 'byoc', userId: USER, credentialId: crypto.randomUUID() },
+      },
+    })
+  ).resolves.toEqual({ ok: false, reason: 'factory_managed_compute_required' });
   mocks.pepper.mockRejectedValueOnce(new Error('Account lookup offline'));
   verify.mockRejectedValueOnce(new Error('Offline'));
   await expect(admitWorkspaceCompute(options)).resolves.toEqual({
@@ -1643,7 +2677,7 @@ it('rechecks the live grant before renewing physical compute even without a chat
   await expect(
     admitWorkspaceCompute({ ...options, env: { ...env, ENVIRONMENT: 'production' } })
   ).resolves.toEqual({ ok: false, reason: 'workflow_not_authorized' });
-  expect(verify).toHaveBeenCalledTimes(4);
+  expect(verify).toHaveBeenCalledTimes(5);
 });
 
 it('checks the Factory grant even when the billing generation cannot be read', async () => {
@@ -1758,6 +2792,25 @@ it('replays a buffered exec without running its command again', async () => {
   expect(await replay.json()).toEqual(result);
   expect(control.execWorkspaceCommand).toHaveBeenCalledOnce();
   expect(completed).toHaveBeenCalledWith({ status: 200, body: result, resourceId: 'process-1' });
+});
+
+it('refuses a streamed exec replay after the workspace loses its compute entitlement', async () => {
+  const { token } = await personalAccessToken();
+  const { control } = installWorkspace();
+  mocks.billing.mockResolvedValue('shadow');
+  mocks.claim.mockResolvedValueOnce({
+    kind: 'replay',
+    status: 200,
+    body: null,
+    resourceId: 'process-1',
+  });
+  const replay = await http(token, 'POST', `${SANDBOX}/exec`, COMMAND, {
+    accept: 'application/x-ndjson',
+    'idempotency-key': 'exec-once',
+  });
+  expect(replay.status).toBe(403);
+  expect(await replay.json()).toMatchObject({ error: { code: 'byoc_or_paid_compute_required' } });
+  expect(control.readWorkspaceProcessOutput).not.toHaveBeenCalled();
 });
 
 it('refuses deleted sandbox, chat or message data during HTTP replay', async () => {
@@ -1908,6 +2961,81 @@ it('binds change-file bytes and the ETag to the captured revision', async () => 
   const stale = await http(token, 'GET', `${SANDBOX}/changes/file?path=note.txt&revision=7`);
   expect(stale.status).toBe(409);
   expect(await stale.json()).toMatchObject({ error: { code: 'revision_mismatch' } });
+});
+
+it('honors If-None-Match on change-file reads without changing failure behavior', async () => {
+  const { control } = installWorkspace();
+  const { token } = await personalAccessToken();
+
+  const cached = await http(
+    token,
+    'GET',
+    `${SANDBOX}/changes/file?path=note.txt&revision=7`,
+    undefined,
+    { 'If-None-Match': 'W/"7"' }
+  );
+  expect(cached.status).toBe(304);
+  expect(cached.headers.get('etag')).toBe('"7"');
+  expect(cached.headers.get('cache-control')).toBe('no-store');
+  expect(await cached.text()).toBe('');
+
+  const fresh = await http(
+    token,
+    'GET',
+    `${SANDBOX}/changes/file?path=note.txt&revision=7`,
+    undefined,
+    { 'If-None-Match': '"6"' }
+  );
+  expect(fresh.status).toBe(200);
+  expect(await fresh.text()).toBe('fixture file contents');
+
+  const malformed = await http(
+    token,
+    'GET',
+    `${SANDBOX}/changes/file?path=note.txt&revision=7`,
+    undefined,
+    { 'If-None-Match': '"7' }
+  );
+  expect(malformed.status).toBe(200);
+  expect(await malformed.text()).toBe('fixture file contents');
+
+  control.getSavedWorktreeFile.mockResolvedValueOnce({
+    status: 'stale',
+    currentRevision: 8,
+  });
+  const stale = await http(
+    token,
+    'GET',
+    `${SANDBOX}/changes/file?path=note.txt&revision=7`,
+    undefined,
+    { 'If-None-Match': '*' }
+  );
+  expect(stale.status).toBe(409);
+  await expect(stale.json()).resolves.toMatchObject({ error: { code: 'revision_mismatch' } });
+
+  control.getSavedWorktreeFile.mockResolvedValueOnce({ status: 'not_captured' });
+  mocks.listWorkspaceChats.mockResolvedValue([]);
+  const uncaptured = await http(
+    token,
+    'GET',
+    `${SANDBOX}/changes/file?path=note.txt&revision=7`,
+    undefined,
+    { 'If-None-Match': '*' }
+  );
+  expect(uncaptured.status).toBe(409);
+  await expect(uncaptured.json()).resolves.toMatchObject({
+    error: { code: 'changes_not_captured' },
+  });
+
+  const { token: readOnly } = await personalAccessToken({ scope: SANDBOX_V1_SCOPES.read });
+  const forbidden = await http(
+    readOnly,
+    'GET',
+    `${SANDBOX}/changes/file?path=note.txt&revision=7`,
+    undefined,
+    { 'If-None-Match': '*' }
+  );
+  expect(forbidden.status).toBe(403);
 });
 
 it('reads change files from the capture after compute stops', async () => {

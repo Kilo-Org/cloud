@@ -1,9 +1,12 @@
-import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { afterAll, beforeAll, describe, expect, it, jest } from '@jest/globals';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import {
   microdollar_usage,
   organizations,
+  spend_alert_rule_state,
+  spend_alert_rules,
+  spend_alert_settings,
   user_notification_preferences,
 } from '@kilocode/db/schema';
 import { removeUserFromOrganization } from '@/lib/organizations/organization-member-removal';
@@ -14,16 +17,16 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   authorizedBillingContacts,
-  derivePushCategoryEnabled,
+  authorizedBillingContactsForOrganizations,
   effectivePushFor,
   organizationScopeKey,
   parseSpendAlertScopeKey,
   personalScopeKey,
-  pushCategoryChanges,
   readSpendAlertSettings,
   saveSpendAlertSettings,
   type SpendAlertRuleConfig,
 } from './settings';
+import { effectivePushFor as sharedEffectivePushFor } from './push';
 
 function ruleConfig(
   overrides: Partial<SpendAlertRuleConfig> & { kind: SpendAlertRuleConfig['kind'] }
@@ -70,30 +73,6 @@ describe('spend alert scope keys', () => {
 });
 
 describe('spend alert push derivation', () => {
-  it('enables the category when any enabled rule asks for push', () => {
-    expect(
-      derivePushCategoryEnabled([
-        ruleConfig({ kind: 'threshold', pushEnabled: false }),
-        ruleConfig({ kind: 'anomaly', pushEnabled: true }),
-      ])
-    ).toBe(true);
-  });
-
-  it('leaves the category off when no enabled rule asks for push', () => {
-    expect(
-      derivePushCategoryEnabled([
-        ruleConfig({ kind: 'threshold', pushEnabled: false }),
-        ruleConfig({ kind: 'anomaly', pushEnabled: false }),
-      ])
-    ).toBe(false);
-    expect(
-      derivePushCategoryEnabled([
-        ruleConfig({ kind: 'threshold', enabled: false, pushEnabled: true }),
-        ruleConfig({ kind: 'anomaly', pushEnabled: false }),
-      ])
-    ).toBe(false);
-  });
-
   it('reports effective push false for a viewer whose category is off, even though the rule asks for push', () => {
     const rule = ruleConfig({ kind: 'anomaly', pushEnabled: true });
     expect(effectivePushFor(true, rule)).toBe(true);
@@ -102,22 +81,9 @@ describe('spend alert push derivation', () => {
       false
     );
   });
-});
 
-describe('spend alert push category agreement', () => {
-  const pushOn = ruleConfig({ kind: 'threshold', pushEnabled: true });
-  const pushOff = ruleConfig({ kind: 'threshold', pushEnabled: false });
-  const other = ruleConfig({ kind: 'anomaly' });
-
-  it('reports a change only for the save that moves the channel choice', () => {
-    // Turning a push channel on, or the last one off, moves the agreement.
-    expect(pushCategoryChanges([], [pushOn, other])).toBe(true);
-    expect(pushCategoryChanges([pushOn, other], [pushOff, other])).toBe(true);
-    // Re-sending the stored channel choices does not.
-    expect(pushCategoryChanges([pushOn, other], [pushOn, other])).toBe(false);
-    expect(pushCategoryChanges([pushOff, other], [pushOff, other])).toBe(false);
-    // A push rule that is switched off was not a push channel either way.
-    expect(pushCategoryChanges([{ ...pushOn, enabled: false }, other], [pushOn, other])).toBe(true);
+  it('re-exports the shared effectivePushFor implementation', () => {
+    expect(effectivePushFor).toBe(sharedEffectivePushFor);
   });
 });
 
@@ -190,10 +156,100 @@ describe('readSpendAlertSettings', () => {
       expect(enough.spend.baselineHourlyMicrodollars).toBe(2_285);
     });
   });
+
+  it('hydrates populated rule state and defaults rules without a state row', async () => {
+    const user = await insertTestUser();
+    const scope = { type: 'personal', userId: user.id } as const;
+    await saveSpendAlertSettings(db, scope, {
+      enabled: true,
+      rules: [
+        ruleConfig({ kind: 'threshold', thresholdMicrodollars: 5_000_000, windowHours: 24 }),
+        ruleConfig({ kind: 'anomaly', multiplierBasisPoints: 300 }),
+      ],
+    });
+
+    const [settingsRow] = await db
+      .select({ id: spend_alert_settings.id })
+      .from(spend_alert_settings)
+      .where(eq(spend_alert_settings.scope_key, personalScopeKey(user.id)));
+    const [thresholdRule] = await db
+      .select({ id: spend_alert_rules.id })
+      .from(spend_alert_rules)
+      .where(
+        and(
+          eq(spend_alert_rules.settings_id, settingsRow.id),
+          eq(spend_alert_rules.kind, 'threshold')
+        )
+      );
+    await db.insert(spend_alert_rule_state).values({
+      rule_id: thresholdRule.id,
+      firing: true,
+      condition_started_at: '2026-01-02T03:04:05.000Z',
+      last_value_microdollars: 6_000_000,
+    });
+
+    const settings = await readSpendAlertSettings(db, scope);
+
+    expect(settings.enabled).toBe(true);
+    expect(settings.rules[0]).toMatchObject({
+      kind: 'threshold',
+      firing: true,
+      lastValueMicrodollars: 6_000_000,
+    });
+    expect(settings.rules[0].conditionStartedAt).not.toBeNull();
+    expect(settings.rules[1]).toMatchObject({
+      kind: 'anomaly',
+      firing: false,
+      conditionStartedAt: null,
+      lastValueMicrodollars: null,
+    });
+  });
+
+  it('reads settings, rules, and rule state in a single metadata query', async () => {
+    const user = await insertTestUser();
+    const scope = { type: 'personal', userId: user.id } as const;
+    await saveSpendAlertSettings(db, scope, {
+      enabled: true,
+      rules: [
+        ruleConfig({ kind: 'threshold', thresholdMicrodollars: 5_000_000, windowHours: 24 }),
+        ruleConfig({ kind: 'anomaly', multiplierBasisPoints: 300 }),
+      ],
+    });
+
+    const queryText = (query: unknown): string => {
+      if (typeof query === 'string') return query;
+      if (query !== null && typeof query === 'object' && 'text' in query) {
+        const text = (query as { text?: unknown }).text;
+        return typeof text === 'string' ? text : '';
+      }
+      return '';
+    };
+
+    const { Client, Pool } = await import('@kilocode/web-shared/lib/drizzle');
+    const clientQuerySpy = jest.spyOn(Client.prototype, 'query');
+    const poolQuerySpy = jest.spyOn(Pool.prototype, 'query');
+    let settings!: Awaited<ReturnType<typeof readSpendAlertSettings>>;
+    let metadataQueries: string[] = [];
+    try {
+      settings = await readSpendAlertSettings(db, scope);
+      const queries = [...clientQuerySpy.mock.calls, ...poolQuerySpy.mock.calls];
+      metadataQueries = queries
+        .map(call => queryText(call[0]))
+        .filter(text => /spend_alert_(?:settings|rules|rule_state)/.test(text));
+    } finally {
+      clientQuerySpy.mockRestore();
+      poolQuerySpy.mockRestore();
+    }
+
+    expect(metadataQueries).toHaveLength(1);
+    expect(metadataQueries[0]).toMatch(/spend_alert_rules/);
+    expect(metadataQueries[0]).toMatch(/spend_alert_rule_state/);
+    expect(settings.rules.map(rule => rule.kind)).toEqual(['threshold', 'anomaly']);
+  });
 });
 
 describe('saveSpendAlertSettings', () => {
-  it('persists the settings and both rules, and agrees the caller category with the push choice', async () => {
+  it('persists the settings and both rules without touching notification preferences', async () => {
     const user = await insertTestUser();
     const scope = { type: 'personal', userId: user.id } as const;
     const pushRules = [
@@ -209,7 +265,6 @@ describe('saveSpendAlertSettings', () => {
     await saveSpendAlertSettings(db, scope, {
       enabled: true,
       rules: pushRules,
-      viewerUserId: user.id,
     });
 
     const stored = await readSpendAlertSettings(db, scope);
@@ -219,79 +274,30 @@ describe('saveSpendAlertSettings', () => {
       { ...pushRules[1], firing: false, conditionStartedAt: null, lastValueMicrodollars: null },
     ]);
 
-    const [preference] = await db
+    // Neither turning push on nor turning it off may create or mutate the
+    // viewer-global notification preference.
+    const before = await db
       .select({ enabled: user_notification_preferences.spend_alerts_enabled })
       .from(user_notification_preferences)
       .where(eq(user_notification_preferences.user_id, user.id));
-    expect(preference?.enabled).toBe(true);
+    expect(before).toEqual([]);
 
-    // Turning push off everywhere turns the caller's own category back off.
     await saveSpendAlertSettings(db, scope, {
       enabled: true,
       rules: [
         ruleConfig({ kind: 'threshold', thresholdMicrodollars: 5_000_000, windowHours: 24 }),
         ruleConfig({ kind: 'anomaly', multiplierBasisPoints: 300 }),
       ],
-      viewerUserId: user.id,
     });
 
-    const [afterPushOff] = await db
+    const after = await db
       .select({ enabled: user_notification_preferences.spend_alerts_enabled })
       .from(user_notification_preferences)
       .where(eq(user_notification_preferences.user_id, user.id));
-    expect(afterPushOff?.enabled).toBe(false);
+    expect(after).toEqual([]);
   });
 
-  it('leaves the caller’s own category alone when a save does not change the push choice', async () => {
-    const user = await insertTestUser();
-    const scope = { type: 'personal', userId: user.id } as const;
-    const pushRules = [
-      ruleConfig({
-        kind: 'threshold',
-        thresholdMicrodollars: 5_000_000,
-        windowHours: 24,
-        pushEnabled: true,
-      }),
-      ruleConfig({ kind: 'anomaly', multiplierBasisPoints: 300 }),
-    ];
-
-    await saveSpendAlertSettings(db, scope, {
-      enabled: true,
-      rules: pushRules,
-      viewerUserId: user.id,
-    });
-
-    // The exact control the owner request adds: the mobile Notifications screen
-    // turns this viewer's spend-alert category off.
-    await db
-      .update(user_notification_preferences)
-      .set({ spend_alerts_enabled: false })
-      .where(eq(user_notification_preferences.user_id, user.id));
-
-    // An unrelated spend-view save — editing the threshold — re-sends the
-    // stored rule, push included, without changing any channel choice.
-    await saveSpendAlertSettings(db, scope, {
-      enabled: true,
-      rules: [
-        ruleConfig({
-          kind: 'threshold',
-          thresholdMicrodollars: 9_000_000,
-          windowHours: 24,
-          pushEnabled: true,
-        }),
-        ruleConfig({ kind: 'anomaly', multiplierBasisPoints: 300 }),
-      ],
-      viewerUserId: user.id,
-    });
-
-    const [preference] = await db
-      .select({ enabled: user_notification_preferences.spend_alerts_enabled })
-      .from(user_notification_preferences)
-      .where(eq(user_notification_preferences.user_id, user.id));
-    expect(preference?.enabled).toBe(false);
-  });
-
-  it('enables the caller’s category when the save turns a push channel on', async () => {
+  it('does not override a viewer’s explicit global opt-out when a save turns push on', async () => {
     const user = await insertTestUser();
     const scope = { type: 'personal', userId: user.id } as const;
 
@@ -314,14 +320,120 @@ describe('saveSpendAlertSettings', () => {
         }),
         ruleConfig({ kind: 'anomaly', multiplierBasisPoints: 300 }),
       ],
-      viewerUserId: user.id,
     });
 
     const [preference] = await db
       .select({ enabled: user_notification_preferences.spend_alerts_enabled })
       .from(user_notification_preferences)
       .where(eq(user_notification_preferences.user_id, user.id));
-    expect(preference?.enabled).toBe(true);
+    expect(preference?.enabled).toBe(false);
+  });
+
+  it('keeps per-scope push transitions independent across scopes', async () => {
+    const user = await insertTestUser();
+    const personalScope = { type: 'personal', userId: user.id } as const;
+    const organizationsCreated: string[] = [];
+    const pushOn = [
+      ruleConfig({
+        kind: 'threshold',
+        thresholdMicrodollars: 5_000_000,
+        windowHours: 24,
+        pushEnabled: true,
+      }),
+      ruleConfig({ kind: 'anomaly', multiplierBasisPoints: 300 }),
+    ];
+    const pushOff = [
+      ruleConfig({ kind: 'threshold', thresholdMicrodollars: 5_000_000, windowHours: 24 }),
+      ruleConfig({ kind: 'anomaly', multiplierBasisPoints: 300 }),
+    ];
+
+    try {
+      const organization = await createOrganization('Spend alert push scope org', user.id);
+      organizationsCreated.push(organization.id);
+      const organizationScope = {
+        type: 'organization',
+        organizationId: organization.id,
+      } as const;
+
+      // Global preference stays enabled even when one scope turns push off.
+      await db
+        .insert(user_notification_preferences)
+        .values({ user_id: user.id, spend_alerts_enabled: true })
+        .onConflictDoUpdate({
+          target: user_notification_preferences.user_id,
+          set: { spend_alerts_enabled: true },
+        });
+      await saveSpendAlertSettings(db, personalScope, { enabled: true, rules: pushOn });
+      await saveSpendAlertSettings(db, organizationScope, { enabled: true, rules: pushOff });
+      const [afterOrgOff] = await db
+        .select({ enabled: user_notification_preferences.spend_alerts_enabled })
+        .from(user_notification_preferences)
+        .where(eq(user_notification_preferences.user_id, user.id));
+      expect(afterOrgOff?.enabled).toBe(true);
+
+      // Turning push off in the personal scope also leaves the global
+      // preference alone.
+      await saveSpendAlertSettings(db, personalScope, { enabled: true, rules: pushOff });
+      const [afterPersonalOff] = await db
+        .select({ enabled: user_notification_preferences.spend_alerts_enabled })
+        .from(user_notification_preferences)
+        .where(eq(user_notification_preferences.user_id, user.id));
+      expect(afterPersonalOff?.enabled).toBe(true);
+    } finally {
+      if (organizationsCreated.length > 0) {
+        await db.delete(organizations).where(inArray(organizations.id, organizationsCreated));
+      }
+    }
+  });
+
+  it('leaves the caller’s own category alone when a save does not change the push choice', async () => {
+    const user = await insertTestUser();
+    const scope = { type: 'personal', userId: user.id } as const;
+    const pushRules = [
+      ruleConfig({
+        kind: 'threshold',
+        thresholdMicrodollars: 5_000_000,
+        windowHours: 24,
+        pushEnabled: true,
+      }),
+      ruleConfig({ kind: 'anomaly', multiplierBasisPoints: 300 }),
+    ];
+
+    await saveSpendAlertSettings(db, scope, {
+      enabled: true,
+      rules: pushRules,
+    });
+
+    // The mobile Notifications screen turns this viewer's spend-alert
+    // category off.
+    await db
+      .insert(user_notification_preferences)
+      .values({ user_id: user.id, spend_alerts_enabled: false })
+      .onConflictDoUpdate({
+        target: user_notification_preferences.user_id,
+        set: { spend_alerts_enabled: false },
+      });
+
+    // An unrelated spend-view save — editing the threshold — re-sends the
+    // stored rule, push included, without changing any channel choice.
+    await saveSpendAlertSettings(db, scope, {
+      enabled: true,
+      rules: [
+        ruleConfig({
+          kind: 'threshold',
+          thresholdMicrodollars: 9_000_000,
+          windowHours: 24,
+          pushEnabled: true,
+        }),
+        ruleConfig({ kind: 'anomaly', multiplierBasisPoints: 300 }),
+      ],
+    });
+
+    const [preference] = await db
+      .select({ enabled: user_notification_preferences.spend_alerts_enabled })
+      .from(user_notification_preferences)
+      .where(eq(user_notification_preferences.user_id, user.id));
+    expect(preference?.enabled).toBe(false);
   });
 
   it('is idempotent when replayed', async () => {
@@ -332,12 +444,51 @@ describe('saveSpendAlertSettings', () => {
       ruleConfig({ kind: 'anomaly', multiplierBasisPoints: 150 }),
     ];
 
-    await saveSpendAlertSettings(db, scope, { enabled: true, rules, viewerUserId: user.id });
-    await saveSpendAlertSettings(db, scope, { enabled: true, rules, viewerUserId: user.id });
+    await saveSpendAlertSettings(db, scope, { enabled: true, rules });
+    await saveSpendAlertSettings(db, scope, { enabled: true, rules });
 
     const stored = await readSpendAlertSettings(db, scope);
     expect(stored.rules.filter(rule => rule.kind === 'threshold')).toHaveLength(1);
     expect(stored.rules.filter(rule => rule.kind === 'anomaly')).toHaveLength(1);
+  });
+
+  it('canonicalizes organization UUID casing in settings reads and writes', async () => {
+    const user = await insertTestUser();
+    const organization = await createOrganization('Spend alert settings casing org', user.id);
+    const canonicalId = organization.id.toLowerCase();
+    const rules = [
+      ruleConfig({ kind: 'threshold', thresholdMicrodollars: 2_000_000, windowHours: 24 }),
+      ruleConfig({ kind: 'anomaly', multiplierBasisPoints: 150 }),
+    ];
+
+    try {
+      const upperScope = {
+        type: 'organization',
+        organizationId: organization.id.toUpperCase(),
+      } as const;
+      await saveSpendAlertSettings(db, upperScope, { enabled: true, rules });
+      const mixedId = organization.id
+        .split('')
+        .map((char, index) => (index % 2 === 0 ? char.toUpperCase() : char.toLowerCase()))
+        .join('');
+      await saveSpendAlertSettings(
+        db,
+        { type: 'organization', organizationId: mixedId },
+        { enabled: false, rules }
+      );
+
+      const rows = await db
+        .select({ scopeKey: spend_alert_settings.scope_key })
+        .from(spend_alert_settings)
+        .where(eq(spend_alert_settings.organization_id, canonicalId));
+      expect(rows).toEqual([{ scopeKey: `org:${canonicalId}` }]);
+
+      const stored = await readSpendAlertSettings(db, upperScope);
+      expect(stored.scopeKey).toBe(`org:${canonicalId}`);
+      expect(stored.enabled).toBe(false);
+    } finally {
+      await db.delete(organizations).where(eq(organizations.id, organization.id));
+    }
   });
 });
 
@@ -506,5 +657,59 @@ describe('authorizedBillingContacts', () => {
     const contacts = await authorizedBillingContacts(db, { type: 'personal', userId: owner.id });
 
     expect(contacts).toEqual({ userIds: [owner.id], emails: [owner.google_user_email] });
+  });
+
+  it('resolves contacts for an uppercase organization id', async () => {
+    const owner = await insertTestUser({
+      google_user_email: `sa-uppercase-${Date.now()}@example.com`,
+    });
+    const organization = await createOrganization('Spend alert uppercase', owner.id);
+    createdOrganizationIds.push(organization.id);
+    const uppercaseId = organization.id.toUpperCase();
+
+    const single = await authorizedBillingContacts(db, {
+      type: 'organization',
+      organizationId: uppercaseId,
+    });
+    expect(single).toEqual({ userIds: [owner.id], emails: [owner.google_user_email] });
+
+    const batch = await authorizedBillingContactsForOrganizations(db, [uppercaseId]);
+    expect(batch.get(organization.id)).toEqual({
+      userIds: [owner.id],
+      emails: [owner.google_user_email],
+    });
+  });
+
+  it('resolves authorized contacts for a batch of organizations without cross-organization leakage', async () => {
+    const ownerA = await insertTestUser({
+      google_user_email: `sa-batch-owner-a-${Date.now()}@example.com`,
+    });
+    const billingA = await insertTestUser({
+      google_user_email: `sa-batch-billing-a-${Date.now()}@example.com`,
+    });
+    const ownerB = await insertTestUser({
+      google_user_email: `sa-batch-owner-b-${Date.now()}@example.com`,
+    });
+    const organizationA = await createOrganization('Spend alert batch contacts A', ownerA.id);
+    const organizationB = await createOrganization('Spend alert batch contacts B', ownerB.id);
+    createdOrganizationIds.push(organizationA.id, organizationB.id);
+    await addUserToOrganization(organizationA.id, billingA.id, 'billing_manager');
+
+    const contacts = await authorizedBillingContactsForOrganizations(db, [
+      organizationA.id,
+      organizationB.id,
+      organizationA.id,
+      'not-a-uuid',
+    ]);
+
+    expect(contacts.get(organizationA.id)?.userIds.sort()).toEqual([ownerA.id, billingA.id].sort());
+    expect(contacts.get(organizationA.id)?.emails.sort()).toEqual(
+      [ownerA.google_user_email, billingA.google_user_email].sort()
+    );
+    expect(contacts.get(organizationB.id)).toEqual({
+      userIds: [ownerB.id],
+      emails: [ownerB.google_user_email],
+    });
+    expect(contacts.get('not-a-uuid')).toEqual({ userIds: [], emails: [] });
   });
 });

@@ -1,10 +1,19 @@
-import { mintBrokerCallerProof, type BundleResult } from '@kilocode/sts-contracts';
+import {
+  BROKER_CALLER_BUCKET_MS,
+  mintBrokerCallerProof,
+  type BrokerMethod,
+  type BundleResult,
+  type MintRequest,
+} from '@kilocode/sts-contracts';
 import { runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { clearDenialBuffers } from '../../src/audit/denials';
 import { SecretsBroker } from '../fixtures/worker';
+import { serveBundle } from '../../src/broker';
 import { BUNDLE_OBJECT_DEADLINE_MS, BUNDLE_OBJECT_RETRY_AFTER_SECONDS } from '../../src/constants';
+import { clearDoCapabilityCache, mintDoCapability } from '../../src/dos/capability-auth';
 import type { BundleDO } from '../../src/dos/BundleDO';
+import { loadPolicies } from '../../src/policy/load';
 import { getBundleStub, getDenialStub } from '../../src/dos/stubs';
 import { servedPolicies } from '../fixtures/served-policies';
 import { stubOfflineNetwork } from './manager';
@@ -19,6 +28,77 @@ function callerKeysEnv(keys: Record<string, string>): Env {
   return Object.assign(Object.defineProperties({}, Object.getOwnPropertyDescriptors(env)), {
     STS_BROKER_CALLER_HMAC_KEYS: JSON.stringify(keys),
   }) as Env;
+}
+
+function toBase64url(bytes: Uint8Array): string {
+  const binString = Array.from(bytes, byte => String.fromCodePoint(byte)).join('');
+  return btoa(binString).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/** Pre-bound canonical text, used only to mint proofs for arguments outside the current bounds. */
+function unboundedCanonicalArgument(value: unknown): string {
+  if (value === undefined) return 'undefined';
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') {
+    return JSON.stringify(value);
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) return JSON.stringify(value);
+  if (Array.isArray(value)) {
+    return `[${Array.from(value, unboundedCanonicalArgument).join(',')}]`;
+  }
+  if (typeof value === 'object') {
+    const prototype: unknown = Object.getPrototypeOf(value);
+    if (prototype === Object.prototype || prototype === null) {
+      const members = Object.entries(value)
+        .filter(([, member]) => member !== undefined)
+        .sort(([left], [right]) => (left < right ? -1 : 1))
+        .map(([key, member]) => `${JSON.stringify(key)}:${unboundedCanonicalArgument(member)}`);
+      return `{${members.join(',')}}`;
+    }
+  }
+  throw new TypeError('a broker RPC argument is not plain data');
+}
+
+async function mintUnboundedProof(
+  key: string,
+  method: BrokerMethod,
+  caller: string,
+  args: readonly unknown[]
+): Promise<string> {
+  const encoder = new TextEncoder();
+  const digest = new Uint8Array(
+    await crypto.subtle.digest('SHA-256', encoder.encode(unboundedCanonicalArgument(args)))
+  );
+  const cryptoKey = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(key),
+    { name: 'HMAC', hash: 'SHA-384' },
+    false,
+    ['sign']
+  );
+  const bucket = Math.floor(Date.now() / BROKER_CALLER_BUCKET_MS);
+  const message = `v3\nSecretsBroker\n${method}\n${config.environment}\n${caller}\n${bucket}\n${toBase64url(digest)}`;
+  const tag = new Uint8Array(await crypto.subtle.sign('HMAC', cryptoKey, encoder.encode(message)));
+  return `v3.${toBase64url(tag)}`;
+}
+
+function argumentBoundViolations(): unknown[] {
+  let deeplyNested: unknown = 'leaf';
+  for (let depth = 0; depth < 12; depth += 1) deeplyNested = { next: deeplyNested };
+  let shared: unknown = { leaf: 'x' };
+  for (let level = 0; level < 5; level += 1) {
+    shared = { a: shared, b: shared, c: shared };
+  }
+  const wide: Record<string, undefined> = {};
+  for (let index = 0; index < 257; index += 1) wide[`key-${index}`] = undefined;
+  return [
+    deeplyNested,
+    shared,
+    new Array(257),
+    wide,
+    'x'.repeat(20_000),
+    { ['k'.repeat(20_000)]: 1 },
+    '\n'.repeat(8192),
+  ];
 }
 
 beforeEach(async () => {
@@ -65,6 +145,62 @@ function bindingContext(caller: string): ExecutionContext {
 
 const bundleBrokerEnv = fixtureBrokerEnv('o11y', 'not-a-workload');
 const bundleProof = () => fixtureBrokerProof('getBundle', 'o11y');
+
+describe('hop parallelization', () => {
+  it('starts capability minting while the policy identity digest is still pending', async () => {
+    const capabilityKey = 'parallel-capability-key-that-is-long-enough-0123456789';
+    const hopEnv = Object.assign(
+      Object.defineProperties({}, Object.getOwnPropertyDescriptors(env)),
+      { STS_DO_CAPABILITY_KEY: capabilityKey }
+    ) as Env;
+    const policies = loadPolicies({
+      'hop-parallel.yaml': `
+workload: hop-parallel
+environments: [development]
+identity:
+  kind: worker-binding
+secrets: []
+`,
+    });
+    await mintDoCapability(hopEnv, 'BundleDO', 'getBundle', 'development:hop-parallel');
+    clearDoCapabilityCache();
+    standInBundleObject(async () => OK_BUNDLE);
+
+    const originalDigest = crypto.subtle.digest.bind(crypto.subtle);
+    const originalSign = crypto.subtle.sign.bind(crypto.subtle);
+    const digestGate = Promise.withResolvers<void>();
+    let gatedDigest = false;
+    let digestReleased = false;
+    let signedBeforeDigestReleased = false;
+    vi.spyOn(crypto.subtle, 'digest').mockImplementation(async (algorithm, data) => {
+      if (!gatedDigest) {
+        gatedDigest = true;
+        await digestGate.promise;
+      }
+      return await originalDigest(algorithm, data);
+    });
+    vi.spyOn(crypto.subtle, 'sign').mockImplementation(async (...args) => {
+      if (!digestReleased) signedBeforeDigestReleased = true;
+      return await originalSign(...args);
+    });
+
+    const serving = serveBundle(
+      hopEnv,
+      config,
+      'hop-parallel',
+      {},
+      { channel: 'worker_rpc', policies }
+    );
+    for (let spins = 0; spins < 50 && !signedBeforeDigestReleased; spins += 1) {
+      await Promise.resolve();
+    }
+    digestReleased = true;
+    digestGate.resolve();
+    await expect(serving).resolves.toEqual(OK_BUNDLE);
+    clearDoCapabilityCache();
+    expect(signedBeforeDigestReleased).toBe(true);
+  });
+});
 
 describe('SecretsBroker', () => {
   it('answers a plain copy and disposes the bundle object result', async () => {
@@ -165,6 +301,48 @@ describe('SecretsBroker', () => {
       reason: 'RpcError',
       detail: 'rpc failed with internal detail',
       elapsedMs: expect.any(Number),
+    });
+  });
+
+  it('hints a 5 second retry when an unconditional read loses its bundle object connection', async () => {
+    let hops = 0;
+    standInBundleObject(() => {
+      hops++;
+      throw new Error('Network connection lost.');
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const result = await new SecretsBroker(bindingContext('o11y'), bundleBrokerEnv).getBundle(
+      {},
+      await bundleProof()
+    );
+
+    expect(result).toEqual({
+      status: 'unavailable',
+      reason: 'internal',
+      retryAfterSeconds: 5,
+    });
+    // One hop only: a delivery can already have committed its audit row, so the broker
+    // must not retry inline and audit the same read twice.
+    expect(hops).toBe(1);
+  });
+
+  it('keeps the 30 second hint for a conditional revalidation that loses its connection', async () => {
+    standInBundleObject(() => {
+      throw new Error('Network connection lost.');
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    // A caller sending ifNoneMatch still holds a bundle, so it is not cold and keeps 30 s.
+    const result = await new SecretsBroker(bindingContext('o11y'), bundleBrokerEnv).getBundle(
+      { ifNoneMatch: '"0123456789abcdef"' },
+      await bundleProof()
+    );
+
+    expect(result).toEqual({
+      status: 'unavailable',
+      reason: 'internal',
+      retryAfterSeconds: BUNDLE_OBJECT_RETRY_AFTER_SECONDS,
     });
   });
 
@@ -296,6 +474,27 @@ describe('SecretsBroker caller proof', () => {
     ).resolves.toEqual(OK_BUNDLE);
   });
 
+  it('admits an argument-bound proof only with the arguments it was minted for', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    standInBundleObject(async () => OK_BUNDLE);
+    const request = { ifNoneMatch: '"0123456789abcdef"' };
+    const proof = await mintBrokerCallerProof(
+      O11Y_BROKER_KEY,
+      'getBundle',
+      'development',
+      'o11y',
+      Date.now(),
+      [request]
+    );
+    const broker = () =>
+      new SecretsBroker(bindingContext('o11y'), callerKeysEnv({ o11y: O11Y_BROKER_KEY }));
+    await expect(broker().getBundle({}, proof)).resolves.toEqual({
+      status: 'denied',
+      reason: 'identity_rejected',
+    });
+    await expect(broker().getBundle(request, proof)).resolves.toEqual(OK_BUNDLE);
+  });
+
   it('refuses an unsigned call with configured keys before the bundle hop', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const getByName = vi.spyOn(env.STS_BUNDLE_DO, 'getByName');
@@ -322,6 +521,120 @@ describe('SecretsBroker caller proof', () => {
       callerKeysEnv({ 'usage-ingest': O11Y_BROKER_KEY })
     ).mintTokens({ tokens: [{ audience: 'web', scope: 'web:sts.canary' }] }, forged);
     expect(result).toEqual({ status: 'identity_rejected' });
+  });
+
+  it('refuses mint and challenge proofs bound to different RPC arguments', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const brokerCallerEnv = callerKeysEnv({
+      'usage-ingest': O11Y_BROKER_KEY,
+      uts: O11Y_BROKER_KEY,
+    });
+    const mintRequest = { tokens: [{ audience: 'web', scope: 'web:sts.canary' }] };
+    const mintProof = await mintBrokerCallerProof(
+      O11Y_BROKER_KEY,
+      'mintTokens',
+      'development',
+      'usage-ingest',
+      Date.now(),
+      [mintRequest]
+    );
+    await expect(
+      new SecretsBroker(bindingContext('usage-ingest'), brokerCallerEnv).mintTokens(
+        { tokens: [] },
+        mintProof
+      )
+    ).resolves.toEqual({ status: 'identity_rejected' });
+
+    const challenge = {
+      requestId: '00000000-0000-4000-8000-000000000001',
+      nonceHash: 'a'.repeat(64),
+    };
+    const challengeProof = await mintBrokerCallerProof(
+      O11Y_BROKER_KEY,
+      'secretCrudChallenge',
+      'development',
+      'uts',
+      Date.now(),
+      [challenge, { includeContext: true }]
+    );
+    const getByName = vi.spyOn(env.STS_SECRET_CRUD_DO, 'getByName');
+    await expect(
+      new SecretsBroker(bindingContext('uts'), brokerCallerEnv).secretCrudChallenge(
+        challenge,
+        { includeContext: false },
+        challengeProof
+      )
+    ).resolves.toBeNull();
+    expect(getByName).not.toHaveBeenCalled();
+  });
+
+  it('refuses arguments outside canonical bounds before the bundle hop', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const getByName = vi.spyOn(env.STS_BUNDLE_DO, 'getByName');
+    const brokerEnv = callerKeysEnv({ o11y: O11Y_BROKER_KEY });
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    for (const request of [...argumentBoundViolations(), cyclic]) {
+      const proof =
+        request === cyclic
+          ? `v3.${'A'.repeat(64)}`
+          : await mintUnboundedProof(O11Y_BROKER_KEY, 'getBundle', 'o11y', [request]);
+      await expect(
+        new SecretsBroker(bindingContext('o11y'), brokerEnv).getBundle(request, proof)
+      ).resolves.toEqual({ status: 'denied', reason: 'identity_rejected' });
+    }
+    expect(getByName).not.toHaveBeenCalled();
+    expect(info).not.toHaveBeenCalledWith('sts: broker caller proof verified', expect.anything());
+  });
+
+  it('refuses arguments outside canonical bounds before the token signer hop', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const getByName = vi.spyOn(env.STS_TOKEN_SIGNER_DO, 'getByName');
+    const brokerEnv = callerKeysEnv({ 'usage-ingest': O11Y_BROKER_KEY });
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    for (const request of [...argumentBoundViolations(), cyclic]) {
+      const proof =
+        request === cyclic
+          ? `v3.${'A'.repeat(64)}`
+          : await mintUnboundedProof(O11Y_BROKER_KEY, 'mintTokens', 'usage-ingest', [request]);
+      await expect(
+        new SecretsBroker(bindingContext('usage-ingest'), brokerEnv).mintTokens(
+          request as MintRequest,
+          proof
+        )
+      ).resolves.toEqual({ status: 'identity_rejected' });
+    }
+    expect(getByName).not.toHaveBeenCalled();
+    expect(info).not.toHaveBeenCalledWith('sts: broker caller proof verified', expect.anything());
+  });
+
+  it('refuses arguments outside canonical bounds before the challenge ledger hop', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const getByName = vi.spyOn(env.STS_SECRET_CRUD_DO, 'getByName');
+    const brokerEnv = callerKeysEnv({ uts: O11Y_BROKER_KEY });
+    const options = { includeContext: true };
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    for (const request of [...argumentBoundViolations(), cyclic]) {
+      const args = [request, options];
+      const proof =
+        request === cyclic
+          ? `v3.${'A'.repeat(64)}`
+          : await mintUnboundedProof(O11Y_BROKER_KEY, 'secretCrudChallenge', 'uts', args);
+      await expect(
+        new SecretsBroker(bindingContext('uts'), brokerEnv).secretCrudChallenge(
+          request,
+          options,
+          proof
+        )
+      ).resolves.toBeNull();
+    }
+    expect(getByName).not.toHaveBeenCalled();
+    expect(info).not.toHaveBeenCalledWith('sts: broker caller proof verified', expect.anything());
   });
 
   it('answers null for a forged challenge proof without a ledger hop', async () => {

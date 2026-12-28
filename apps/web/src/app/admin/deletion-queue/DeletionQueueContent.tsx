@@ -3,12 +3,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { inferRouterOutputs } from '@trpc/server';
-import { AlertCircle, KeyRound, Plus, RefreshCw, Search, X } from 'lucide-react';
+import { AlertCircle, KeyRound, Plus, RefreshCw, RotateCcw, Search, X } from 'lucide-react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { toast } from 'sonner';
 
 import type { RootRouter } from '@/routers/root-router';
 import { useTRPC } from '@/lib/trpc/utils';
+import { useRetireSecretDrafts } from '@/components/auth/useRetireSecretDrafts';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -42,8 +43,14 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { DeletionQueueDetailContent } from './[id]/DeletionQueueDetailContent';
 import { HistoricalUserIdsForm } from './HistoricalUserIdsForm';
+import { USER_DELETION_BULK_RETRY_MAX } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import { cn } from '@/lib/utils';
 import { deletionAttentionHint } from '@/lib/user/deletion-queue/deletion-hints';
+import {
+  isActiveRequestStatus,
+  isAttentionTaskStatus,
+  isSuccessfulTaskStatus,
+} from '@/lib/user/deletion-queue/deletion-types';
 import {
   DELETION_QUEUE_TABS,
   formatAge,
@@ -73,7 +80,30 @@ export function DeletionQueueContent() {
   const tab = parseDeletionQueueTab(searchParams.get('tab'));
   const searchEmail = searchParams.get('email')?.trim() || undefined;
   const [searchDraft, setSearchDraft] = useState(searchEmail ?? '');
+  const requestedEmailRef = useRef(searchEmail);
+  const lastSyncedEmailRef = useRef(searchEmail);
+  const lastRequestedQueryStringRef = useRef(searchParams.toString());
+  const pendingNavigationQueriesRef = useRef<string[]>([]);
+
+  useEffect(() => {
+    const queryString = searchParams.toString();
+    const nextEmail = searchParams.get('email')?.trim() || undefined;
+    const pendingNavigationQueries = pendingNavigationQueriesRef.current;
+    const pendingIndex = pendingNavigationQueries.indexOf(queryString);
+    if (pendingIndex !== -1) {
+      pendingNavigationQueries.splice(0, pendingIndex + 1);
+      lastSyncedEmailRef.current = nextEmail;
+      return;
+    }
+    pendingNavigationQueries.length = 0;
+    lastRequestedQueryStringRef.current = queryString;
+    requestedEmailRef.current = nextEmail;
+    if (nextEmail === lastSyncedEmailRef.current) return;
+    lastSyncedEmailRef.current = nextEmail;
+    setSearchDraft(nextEmail ?? '');
+  }, [searchParams]);
   const [addOpen, setAddOpen] = useState(false);
+  const [bulkRetryOpen, setBulkRetryOpen] = useState(false);
   const [credentialOpen, setCredentialOpen] = useState(false);
   const [selectedRequestId, setSelectedRequestId] = useState<string | null>(null);
 
@@ -90,9 +120,8 @@ export function DeletionQueueContent() {
     placeholderData: keepPreviousData,
     refetchInterval: query => {
       const queued = summaryQuery.data?.queued ?? 0;
-      const hasActive = (query.state.data?.rows ?? []).some(
-        row =>
-          row.status === 'pending' || row.status === 'in_progress' || row.status === 'finalizing'
+      const hasActive = (query.state.data?.rows ?? []).some(row =>
+        isActiveRequestStatus(row.status)
       );
       return queued > 0 || hasActive ? 5_000 : 15_000;
     },
@@ -104,14 +133,28 @@ export function DeletionQueueContent() {
       const nextTab = next.tab ?? tab;
       if (nextTab === 'open') params.delete('tab');
       else params.set('tab', nextTab);
-      const email = next.email === undefined ? searchEmail : next.email || undefined;
+      const email = next.email === undefined ? requestedEmailRef.current : next.email || undefined;
+      requestedEmailRef.current = email;
       if (email) params.set('email', email);
       else params.delete('email');
       const query = params.toString();
+      if (query === lastRequestedQueryStringRef.current) return;
+      lastRequestedQueryStringRef.current = query;
+      const pendingNavigationQueries = pendingNavigationQueriesRef.current;
+      pendingNavigationQueries.push(query);
+      if (pendingNavigationQueries.length > 100) {
+        pendingNavigationQueries.splice(0, pendingNavigationQueries.length - 100);
+      }
       router.replace(`${pathname}${query ? `?${query}` : ''}`, { scroll: false });
     },
-    [pathname, router, searchEmail, searchParams, tab]
+    [pathname, router, searchParams, tab]
   );
+
+  const applySearchEmail = useCallback(() => {
+    const nextEmail = searchDraft.trim() || undefined;
+    if (nextEmail === requestedEmailRef.current) return;
+    setParams({ email: nextEmail ?? null });
+  }, [searchDraft, setParams]);
 
   const rows = listQuery.data?.rows ?? [];
   const asOf = listQuery.data?.asOf;
@@ -132,6 +175,11 @@ export function DeletionQueueContent() {
           >
             <RefreshCw className={listQuery.isFetching ? 'animate-spin' : undefined} /> Refresh
           </Button>
+          {(summaryQuery.data?.needsAttention ?? 0) > 0 ? (
+            <Button variant="outline" size="sm" onClick={() => setBulkRetryOpen(true)}>
+              <RotateCcw /> Bulk retry
+            </Button>
+          ) : null}
           {SHOW_CLOUD_INTAKE ? (
             <>
               <Button variant="secondary" size="sm" onClick={() => setCredentialOpen(true)}>
@@ -173,7 +221,7 @@ export function DeletionQueueContent() {
           className="flex items-center gap-1"
           onSubmit={event => {
             event.preventDefault();
-            setParams({ email: searchDraft.trim() || null });
+            applySearchEmail();
           }}
         >
           <Label htmlFor="deletion-queue-search" className="sr-only">
@@ -185,7 +233,7 @@ export function DeletionQueueContent() {
               id="deletion-queue-search"
               value={searchDraft}
               onChange={event => setSearchDraft(event.target.value)}
-              onBlur={() => setParams({ email: searchDraft.trim() || null })}
+              onBlur={applySearchEmail}
               placeholder="Filter email"
               className="h-8 w-44 pl-7 font-mono text-xs"
               maxLength={320}
@@ -259,6 +307,17 @@ export function DeletionQueueContent() {
         onSubmitted={() => {
           void queryClient.invalidateQueries(trpc.admin.userDeletionQueue.list.queryFilter());
           void queryClient.invalidateQueries(trpc.admin.userDeletionQueue.summary.queryFilter());
+        }}
+      />
+      <BulkRetryDialog
+        open={bulkRetryOpen}
+        onOpenChange={setBulkRetryOpen}
+        onRetried={() => {
+          void queryClient.invalidateQueries(trpc.admin.userDeletionQueue.list.queryFilter());
+          void queryClient.invalidateQueries(trpc.admin.userDeletionQueue.summary.queryFilter());
+          void queryClient.invalidateQueries(
+            trpc.admin.userDeletionQueue.attentionGroups.queryFilter()
+          );
         }}
       />
       <SubstackCredentialDialog open={credentialOpen} onOpenChange={setCredentialOpen} />
@@ -367,12 +426,8 @@ function DeletionQueueTable({
             </TableRow>
           ) : null}
           {rows.map(row => {
-            const done = row.tasks.filter(task =>
-              ['succeeded', 'not_applicable', 'manually_verified'].includes(task.status)
-            ).length;
-            const attention = row.tasks.find(
-              task => task.status === 'needs_attention' || task.status === 'manual_action_required'
-            );
+            const done = row.tasks.filter(task => isSuccessfulTaskStatus(task.status)).length;
+            const attention = row.tasks.find(task => isAttentionTaskStatus(task.status));
             return (
               <TableRow
                 key={row.id}
@@ -704,6 +759,7 @@ function SubstackCredentialDialog({
     setMaterial('');
     setTotpSecret('');
   };
+  useRetireSecretDrafts(resetForm);
 
   const onMaterialChange = (value: string) => {
     invalidateTest();
@@ -871,6 +927,197 @@ function SubstackCredentialDialog({
             }}
           >
             Store credential
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function BulkRetryDialog({
+  open,
+  onOpenChange,
+  onRetried,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onRetried: () => void;
+}) {
+  const trpc = useTRPC();
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [reason, setReason] = useState('');
+  const groupsQuery = useQuery({
+    ...trpc.admin.userDeletionQueue.attentionGroups.queryOptions(),
+    enabled: open,
+  });
+  const bulkRetryMutation = useMutation(
+    trpc.admin.userDeletionQueue.bulkRetryTasks.mutationOptions()
+  );
+
+  const groups = groupsQuery.isError ? [] : (groupsQuery.data ?? []);
+  const activeKey =
+    selectedKey && groups.some(group => `${group.stepKey}:${group.errorCode}` === selectedKey)
+      ? selectedKey
+      : groups.length === 1
+        ? `${groups[0].stepKey}:${groups[0].errorCode}`
+        : null;
+  const selectedGroup =
+    groups.find(group => `${group.stepKey}:${group.errorCode}` === activeKey) ?? null;
+
+  const resetForm = () => {
+    setSelectedKey(null);
+    setReason('');
+    bulkRetryMutation.reset();
+  };
+
+  const batchSize = selectedGroup ? Math.min(selectedGroup.count, USER_DELETION_BULK_RETRY_MAX) : 0;
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={next => {
+        if (!next) resetForm();
+        onOpenChange(next);
+      }}
+    >
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Bulk retry attention tasks</DialogTitle>
+          <DialogDescription>
+            Re-queue active tasks matching one step and error code. Retries up to{' '}
+            {USER_DELETION_BULK_RETRY_MAX} tasks per action and records an audit entry.
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="flex flex-col gap-3">
+          {groupsQuery.isLoading ? (
+            <div className="flex flex-col gap-2">
+              <Skeleton className="h-12 w-full rounded-md" />
+              <Skeleton className="h-12 w-full rounded-md" />
+            </div>
+          ) : groupsQuery.isError ? (
+            <Alert variant="destructive">
+              <AlertCircle />
+              <AlertTitle>Could not load attention groups</AlertTitle>
+              <AlertDescription className="flex items-center justify-between gap-2">
+                <span>{groupsQuery.error.message}</span>
+                <Button variant="outline" size="sm" onClick={() => void groupsQuery.refetch()}>
+                  Retry
+                </Button>
+              </AlertDescription>
+            </Alert>
+          ) : groups.length === 0 ? (
+            <p className="text-muted-foreground rounded-md border p-4 text-center text-sm">
+              No active tasks currently need attention with an error code.
+            </p>
+          ) : (
+            <div className="flex max-h-60 flex-col gap-2 overflow-y-auto">
+              {groups.map(group => {
+                const key = `${group.stepKey}:${group.errorCode}`;
+                const selected = key === activeKey;
+                const hint = deletionAttentionHint(group.errorCode);
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    disabled={bulkRetryMutation.isPending}
+                    onClick={() => setSelectedKey(key)}
+                    className={cn(
+                      'flex items-start justify-between gap-3 rounded-md border p-3 text-left transition-colors',
+                      selected ? 'border-primary bg-accent' : 'hover:bg-accent/50'
+                    )}
+                  >
+                    <div className="flex min-w-0 flex-col gap-0.5">
+                      <span className="text-sm font-medium">
+                        {humanizeToken(group.stepKey)} ·{' '}
+                        <span className="font-mono text-xs">{group.errorCode}</span>
+                      </span>
+                      {hint ? (
+                        <span className="text-muted-foreground text-xs">{hint.title}</span>
+                      ) : null}
+                    </div>
+                    <Badge variant="secondary" className="shrink-0 tabular-nums">
+                      {group.count}
+                    </Badge>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {groups.length > 0 ? (
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="bulk-retry-reason">Reason</Label>
+              <Textarea
+                id="bulk-retry-reason"
+                value={reason}
+                onChange={event => setReason(event.target.value)}
+                disabled={bulkRetryMutation.isPending}
+                placeholder="Why these tasks are safe to retry now"
+                maxLength={500}
+              />
+            </div>
+          ) : null}
+
+          {bulkRetryMutation.isError ? (
+            <Alert variant="destructive">
+              <AlertCircle />
+              <AlertTitle>Bulk retry failed</AlertTitle>
+              <AlertDescription>{bulkRetryMutation.error.message}</AlertDescription>
+            </Alert>
+          ) : null}
+        </div>
+
+        <DialogFooter>
+          <Button
+            variant="outline"
+            disabled={bulkRetryMutation.isPending}
+            onClick={() => {
+              resetForm();
+              onOpenChange(false);
+            }}
+          >
+            Cancel
+          </Button>
+          <Button
+            disabled={!selectedGroup || !reason.trim() || bulkRetryMutation.isPending}
+            onClick={async () => {
+              if (!selectedGroup) return;
+              try {
+                const result = await bulkRetryMutation.mutateAsync({
+                  stepKey: selectedGroup.stepKey,
+                  errorCode: selectedGroup.errorCode,
+                  reason: reason.trim(),
+                  limit: USER_DELETION_BULK_RETRY_MAX,
+                });
+                onRetried();
+                if (result.retriedCount === 0) {
+                  toast.info('No matching tasks were eligible for retry');
+                } else if (result.remainingCount > 0) {
+                  toast.success(
+                    `Retried ${result.retriedCount} ${humanizeToken(selectedGroup.stepKey)} tasks (${result.remainingCount} remaining)`
+                  );
+                } else {
+                  toast.success(
+                    `Retried ${result.retriedCount} ${humanizeToken(selectedGroup.stepKey)} tasks`
+                  );
+                }
+                if (result.remainingCount === 0) {
+                  resetForm();
+                  onOpenChange(false);
+                } else {
+                  void groupsQuery.refetch();
+                }
+              } catch (error) {
+                toast.error(error instanceof Error ? error.message : 'Bulk retry failed');
+              }
+            }}
+          >
+            {selectedGroup
+              ? selectedGroup.count > USER_DELETION_BULK_RETRY_MAX
+                ? `Retry ${batchSize} of ${selectedGroup.count} tasks`
+                : `Retry ${batchSize} ${batchSize === 1 ? 'task' : 'tasks'}`
+              : 'Retry tasks'}
           </Button>
         </DialogFooter>
       </DialogContent>

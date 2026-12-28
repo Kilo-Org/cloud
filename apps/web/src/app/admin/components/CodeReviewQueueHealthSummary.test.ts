@@ -3,6 +3,10 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from '@jest/globals';
 
 import { CodeReviewQueueHealthSummary } from './CodeReviewQueueHealthSummary';
+import {
+  STALE_QUEUED_CODE_REVIEW_MINUTES,
+  STALE_RUNNING_CODE_REVIEW_MINUTES,
+} from '@/lib/code-reviews/core/constants';
 
 describe('CodeReviewQueueHealthSummary', () => {
   it('renders live queue diagnostics separately from historical telemetry controls', () => {
@@ -22,9 +26,9 @@ describe('CodeReviewQueueHealthSummary', () => {
     expect(html).toContain('Current queue health');
     expect(html).toContain('Live dispatch snapshot. Owner filters apply.');
     expect(html).toContain('Date range and retry accounting affect telemetry below only.');
-    expect(html).toContain('Pending &gt; 5m');
+    expect(html).toContain(`Pending &gt; ${STALE_QUEUED_CODE_REVIEW_MINUTES}m`);
     expect(html).toContain('Stale queued claims');
-    expect(html).toContain('Running &gt; 90m');
+    expect(html).toContain(`Running &gt; ${STALE_RUNNING_CODE_REVIEW_MINUTES}m`);
     expect(html).toContain('1.0h');
     expect(html).toContain('Owners waiting');
   });

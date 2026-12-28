@@ -1,3 +1,4 @@
+import { ENKRYPT_GUARDRAIL_DIRECTIONS } from '@kilocode/usage-contracts';
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
   enkrypt_usage_decision,
@@ -11,7 +12,7 @@ import {
   usage_session,
 } from '@kilocode/db/schema';
 import type { EnkryptDetectorId, EnkryptGuardrailDecision } from '@kilocode/db/schema-types';
-import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { readDb, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
   OrganizationIdInputSchema,
@@ -46,7 +47,7 @@ const EnkryptUsageListInputSchema = OrganizationIdInputSchema.extend({
   startTime: RequestLogStartTimeSchema.optional(),
   userId: z.string().min(1).max(256).optional(),
   outcome: z.enum(ENKRYPT_USAGE_OUTCOMES).optional(),
-  guardrail: z.enum(['input', 'output']).optional(),
+  guardrail: z.enum(ENKRYPT_GUARDRAIL_DIRECTIONS).optional(),
 });
 
 /** Sorted by detector so the order is stable. An empty array when none fired. */
@@ -111,7 +112,7 @@ function enkryptOutcome(
  * reads slow enough to hit the statement timeout, so each call carries its requested model and the
  * request sheet loads the rest.
  */
-function selectEnkryptCalls(tx: typeof readDb, where: SQL | undefined) {
+function selectEnkryptCalls(tx: DrizzleConnection, where: SQL | undefined) {
   return (
     tx
       .select({
@@ -229,21 +230,26 @@ export const organizationRequestLogsRouter = createTRPCRouter({
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Request not found.' });
       }
 
-      const [request] = await readDb
-        .select({
-          model: microdollar_usage.model,
-          requested_model: microdollar_usage.requested_model,
-          inference_provider: microdollar_usage.inference_provider,
-          cost: microdollar_usage.cost,
-        })
-        .from(microdollar_usage)
-        .where(
-          and(
-            eq(microdollar_usage.id, input.requestId),
-            eq(microdollar_usage.organization_id, input.organizationId)
+      // Only a request with Enkrypt calls can return details, so its inference
+      // row and archived metadata are read in parallel after that check.
+      const [[request], metadata] = await Promise.all([
+        readDb
+          .select({
+            model: microdollar_usage.model,
+            requested_model: microdollar_usage.requested_model,
+            inference_provider: microdollar_usage.inference_provider,
+            cost: microdollar_usage.cost,
+          })
+          .from(microdollar_usage)
+          .where(
+            and(
+              eq(microdollar_usage.id, input.requestId),
+              eq(microdollar_usage.organization_id, input.organizationId)
+            )
           )
-        )
-        .limit(1);
+          .limit(1),
+        readRequestLogMetadata(input.requestId),
+      ]);
 
       return {
         calls: calls.map(toEnkryptCall),
@@ -261,7 +267,7 @@ export const organizationRequestLogsRouter = createTRPCRouter({
               cost_microdollars: request.cost,
             }
           : null,
-        metadata: await readRequestLogMetadata(input.requestId),
+        metadata,
       };
     }),
 

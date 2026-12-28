@@ -23,7 +23,7 @@ import { useTranslation } from 'react-i18next';
 import { Text as RNText, type TextStyle, useColorScheme, View, type ViewStyle } from 'react-native';
 
 import { type TFunction } from 'i18next';
-import { Text } from '@/components/ui/text';
+import { escapeBidiControls } from '@/lib/bidi';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { highlightLine, type HighlightToken } from '@/lib/pr-review/diff/highlight';
 import { type ParsedDiffLine, type ParsedHunk } from '@/lib/pr-review/diff/parse-patch';
@@ -33,14 +33,15 @@ import { LTR_TEXT_DIRECTION } from '@/lib/rtl-text';
 import { cn } from '@/lib/utils';
 import {
   type BoundedFontMetrics,
+  DIFF_GUTTER_WIDTH,
   DIFF_MAX_FONT_SCALE,
+  DIFF_VERTICAL_PADDING,
   useDiffFontMetrics,
 } from '@/components/pr-review/diff/diff-font-metrics';
 import { highlightRunChildren } from '@/components/pr-review/diff/highlight-runs';
+import { HunkHeaderRow } from '@/components/pr-review/diff/pr-diff-hunk-rows';
 
-const COLUMN_GUTTER_WIDTH = 56;
 const COLUMN_INNER_PADDING = 2;
-const VERTICAL_PADDING = 2;
 // Same edge as the unified `DiffLine`: the column's only horizontal inset is
 // the gutter's trailing `paddingRight`, which mirrors with the row and leaves
 // the LTR code Text flush against the physical left edge in an RTL interface.
@@ -99,14 +100,14 @@ function SideColumnImpl({ line, side, language, isDark, foreground }: SideColumn
 
   const rowStyle: ViewStyle = { minHeight: metrics.rowMinHeight };
   const gutterStyle: ViewStyle = {
-    width: COLUMN_GUTTER_WIDTH,
+    width: DIFF_GUTTER_WIDTH,
     minHeight: metrics.rowMinHeight,
     // Top-aligned with the code's first line (see DiffLine's gutter): a
     // centered number drifts onto a later visual line when the code wraps.
-    paddingTop: VERTICAL_PADDING,
+    paddingTop: DIFF_VERTICAL_PADDING,
   };
   const codeContainerStyle: ViewStyle = {
-    paddingVertical: VERTICAL_PADDING,
+    paddingVertical: DIFF_VERTICAL_PADDING,
     paddingEnd: CODE_END_PADDING,
   };
   const codeBaseStyle: TextStyle = {
@@ -143,7 +144,11 @@ function SideColumnImpl({ line, side, language, isDark, foreground }: SideColumn
           {gutterText}
         </RNText>
       </View>
-      <View className="flex-1" style={codeContainerStyle} accessibilityLabel={line.text}>
+      <View
+        className="flex-1"
+        style={codeContainerStyle}
+        accessibilityLabel={escapeBidiControls(line.text)}
+      >
         {/* eslint-disable-next-line react-native/no-inline-styles, react-native/no-color-literals -- dynamic theme foreground color */}
         <RNText
           maxFontSizeMultiplier={DIFF_MAX_FONT_SCALE}
@@ -178,11 +183,11 @@ function EmptySideColumn({ metrics }: { metrics: BoundedFontMetrics }) {
   const { t } = useTranslation();
   const rowStyle: ViewStyle = { minHeight: metrics.rowMinHeight };
   const gutterStyle: ViewStyle = {
-    width: COLUMN_GUTTER_WIDTH,
+    width: DIFF_GUTTER_WIDTH,
     minHeight: metrics.rowMinHeight,
   };
   const codeContainerStyle: ViewStyle = {
-    paddingVertical: VERTICAL_PADDING,
+    paddingVertical: DIFF_VERTICAL_PADDING,
     paddingEnd: CODE_END_PADDING,
   };
   return (
@@ -203,15 +208,15 @@ function EmptySideColumn({ metrics }: { metrics: BoundedFontMetrics }) {
 function describeRow(row: SideBySideRowData, t: TFunction): string {
   if (row.left && row.right) {
     return t('prReview.sideBySide.oldNew', {
-      old: row.left.line.text,
-      new: row.right.line.text,
+      old: escapeBidiControls(row.left.line.text),
+      new: escapeBidiControls(row.right.line.text),
     });
   }
   if (row.left) {
-    return t('prReview.sideBySide.oldOnly', { text: row.left.line.text });
+    return t('prReview.sideBySide.oldOnly', { text: escapeBidiControls(row.left.line.text) });
   }
   if (row.right) {
-    return t('prReview.sideBySide.newOnly', { text: row.right.line.text });
+    return t('prReview.sideBySide.newOnly', { text: escapeBidiControls(row.right.line.text) });
   }
   return t('prReview.sideBySide.emptyDiffRow');
 }
@@ -271,21 +276,5 @@ type HunkSideBySideHeaderProps = {
 };
 
 export function HunkSideBySideHeader({ hunk }: Readonly<HunkSideBySideHeaderProps>) {
-  const colors = useThemeColors();
-  const { t } = useTranslation();
-  return (
-    <View
-      className="border-b-[0.5px] border-hair-soft bg-secondary px-4 py-1"
-      accessibilityLabel={t('prReview.hunkRows.hunkHeader', { header: hunk.header })}
-    >
-      <Text
-        className="font-mono-medium text-xs"
-        // eslint-disable-next-line react-native/no-inline-styles, react-native/no-color-literals -- dynamic muted color + the header's code base direction
-        style={{ color: colors.mutedForeground, ...LTR_TEXT_DIRECTION }}
-        numberOfLines={1}
-      >
-        {hunk.header}
-      </Text>
-    </View>
-  );
+  return <HunkHeaderRow header={escapeBidiControls(hunk.header)} />;
 }

@@ -1,9 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { materializePromptAttachments } from './session-bootstrap';
+import { ensureAttachmentRoot, materializePromptAttachments } from './session-bootstrap';
 import type {
   WrapperPromptRequest,
   WrapperSessionReadyRequest,
@@ -114,6 +114,7 @@ describe('materializePromptAttachments', () => {
     };
 
     const result = await materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(async () => new Response('image-bytes', { status: 200 })),
     });
 
@@ -155,6 +156,7 @@ describe('materializePromptAttachments', () => {
     };
 
     const result = await materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(async () => new Response('pdf-bytes', { status: 200 })),
     });
 
@@ -198,6 +200,7 @@ describe('materializePromptAttachments', () => {
     };
 
     const result = await materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(async () => new Response(content, { status: 200 })),
     });
 
@@ -256,6 +259,7 @@ describe('materializePromptAttachments', () => {
     });
 
     const result = await materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(async () => new Response(body, { status: 200 })),
     });
 
@@ -294,6 +298,7 @@ describe('materializePromptAttachments', () => {
     };
 
     const result = await materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(async () => new Response(makeByteStream(20 * 1024 * 1024), { status: 200 })),
     });
 
@@ -332,6 +337,7 @@ describe('materializePromptAttachments', () => {
     };
 
     const result = await materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(
         async () => new Response(makeByteStream(20 * 1024 * 1024 + 1), { status: 200 })
       ),
@@ -380,6 +386,7 @@ describe('materializePromptAttachments', () => {
     });
 
     const result = await materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(async () => new Response(body, { status: 200 })),
     });
 
@@ -425,6 +432,7 @@ describe('materializePromptAttachments', () => {
     };
 
     const result = await materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(async input => {
         const url = typeof input === 'string' ? input : (input as Request).url;
         if (url === 'https://r2.example.com/missing.png') {
@@ -484,6 +492,7 @@ describe('materializePromptAttachments', () => {
 
     let badRequests = 0;
     const result = await materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(async input => {
         const url = typeof input === 'string' ? input : (input as Request).url;
         if (url === 'https://r2.example.com/bad.json') {
@@ -538,6 +547,7 @@ describe('materializePromptAttachments', () => {
 
     let attempts = 0;
     const result = await materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(async () => {
         attempts += 1;
         if (attempts === 1) {
@@ -563,7 +573,7 @@ describe('materializePromptAttachments', () => {
     expect(await fsp.readFile(localPath, 'utf8')).toBe('png-bytes');
   });
 
-  it('falls back to a buffered read when the streaming read fails mid-transfer', async () => {
+  it('fetches the attachment again when the streaming read fails mid-transfer', async () => {
     const localPath = path.join(tmpDir, 'fallback.png');
     const prompt: WrapperPromptRequest = {
       message: {
@@ -589,6 +599,7 @@ describe('materializePromptAttachments', () => {
 
     let attempts = 0;
     const result = await materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(async () => {
         attempts += 1;
         if (attempts === 1) {
@@ -621,17 +632,17 @@ describe('materializePromptAttachments', () => {
     expect(await fsp.readFile(localPath, 'utf8')).toBe('png-bytes');
   });
 
-  it('falls back to the bounded streaming read when a buffered retry has no content-length', async () => {
-    const localPath = path.join(tmpDir, 'no-content-length.png');
+  it('stops a retried download at the cap when its content-length understates the body', async () => {
+    const localPath = path.join(tmpDir, 'understated.png');
     const prompt: WrapperPromptRequest = {
       message: {
-        id: 'msg_no_content_length',
+        id: 'msg_understated',
         prompt: 'Look at this image',
         attachments: [
           {
-            filename: 'no-content-length.png',
+            filename: 'understated.png',
             mime: 'image/png',
-            signedUrl: 'https://r2.example.com/no-content-length.png',
+            signedUrl: 'https://r2.example.com/understated.png',
             localPath,
           },
         ],
@@ -645,16 +656,28 @@ describe('materializePromptAttachments', () => {
       },
     };
 
+    const bodyChunks = 40;
+    const chunk = new Uint8Array(1024 * 1024);
     let attempts = 0;
+    let produced = 0;
     const result = await materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(async () => {
         attempts += 1;
         if (attempts === 1) {
           throw new Error('socket hang up');
         }
-        const response = new Response('png-bytes', { status: 200 });
-        response.headers.delete('content-length');
-        return response;
+        const body = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (produced === bodyChunks) {
+              controller.close();
+              return;
+            }
+            produced += 1;
+            controller.enqueue(chunk);
+          },
+        });
+        return new Response(body, { status: 200, headers: { 'content-length': '9' } });
       }),
     });
 
@@ -662,13 +685,13 @@ describe('materializePromptAttachments', () => {
     expect(result.message.parts).toEqual([
       { type: 'text', text: 'Look at this image' },
       {
-        type: 'file',
-        mime: 'image/png',
-        url: `file://${localPath}`,
-        filename: 'no-content-length.png',
+        type: 'text',
+        text: 'attachment understated.png could not be retrieved (Attachment too large: bytes exceeded the 20 MiB cap)',
       },
     ]);
-    expect(await fsp.readFile(localPath, 'utf8')).toBe('png-bytes');
+    // The cap ends the read; the rest of the body never enters the wrapper.
+    expect(produced).toBeLessThan(bodyChunks);
+    expect(fs.existsSync(localPath)).toBe(false);
   });
 
   it('retries a 500 then succeeds, and reports a 400 without retrying', async () => {
@@ -705,6 +728,7 @@ describe('materializePromptAttachments', () => {
     let flakyRequests = 0;
     let badRequests = 0;
     const result = await materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(async input => {
         const url = typeof input === 'string' ? input : (input as Request).url;
         if (url === 'https://r2.example.com/flaky.png') {
@@ -767,6 +791,7 @@ describe('materializePromptAttachments', () => {
     let abortError: unknown;
     try {
       await materializePromptAttachments(prompt, {
+        attachmentRoot: tmpDir,
         fetch: asFetch(async () => {
           attempts += 1;
           if (attempts < 3) {
@@ -814,6 +839,7 @@ describe('materializePromptAttachments', () => {
     };
 
     const result = await materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(async () => new Response('zip-payload', { status: 200 })),
     });
 
@@ -861,6 +887,7 @@ describe('materializePromptAttachments', () => {
     let maxActive = 0;
 
     const resultPromise = materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(async input => {
         const url = typeof input === 'string' ? input : (input as Request).url;
         started.push(url);
@@ -959,6 +986,7 @@ describe('materializePromptAttachments', () => {
     let slowSiblingRejected = false;
 
     const resultPromise = materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
       fetch: asFetch(async (input, init) => {
         const url = typeof input === 'string' ? input : (input as Request).url;
         const attachmentIndex = attachments.findIndex(attachment => attachment.signedUrl === url);
@@ -1041,6 +1069,311 @@ describe('materializePromptAttachments', () => {
       expect(fs.existsSync(attachment.localPath)).toBe(false);
     }
   });
+
+  it('refuses a parent directory symlink without fetching or writing through it', async () => {
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wrapper-attachments-outside-'));
+    try {
+      const symlinkParent = path.join(tmpDir, 'session-link');
+      fs.symlinkSync(outsideDir, symlinkParent);
+      const unsafePath = path.join(symlinkParent, 'user-1', 'msg-1', 'payload.txt');
+      const safePath = path.join(tmpDir, 'safe-session', 'user-1', 'msg-1', 'ok.txt');
+      const fetchedUrls: string[] = [];
+
+      const prompt: WrapperPromptRequest = {
+        message: {
+          id: 'msg_parent_symlink',
+          prompt: 'Check attachments',
+          attachments: [
+            {
+              filename: 'payload.txt',
+              mime: 'text/plain',
+              signedUrl: 'https://r2.example.com/payload.txt',
+              localPath: unsafePath,
+            },
+            {
+              filename: 'ok.txt',
+              mime: 'text/plain',
+              signedUrl: 'https://r2.example.com/ok.txt',
+              localPath: safePath,
+            },
+          ],
+        },
+        session: {
+          ingestUrl: 'wss://worker.example.com/sessions/user/agent/ingest',
+          workerAuthToken: 'token',
+          wrapperRunId: 'wr_test',
+          wrapperGeneration: 1,
+          wrapperConnectionId: 'conn_test',
+        },
+      };
+
+      const result = await materializePromptAttachments(prompt, {
+        attachmentRoot: tmpDir,
+        fetch: asFetch(async input => {
+          const url = typeof input === 'string' ? input : (input as Request).url;
+          fetchedUrls.push(url);
+          return new Response('safe-content', { status: 200 });
+        }),
+      });
+
+      expect(fetchedUrls).toEqual(['https://r2.example.com/ok.txt']);
+      expect(fs.readdirSync(outsideDir)).toEqual([]);
+      expect(result.message.parts?.[1]).toEqual({
+        type: 'text',
+        text: expect.stringContaining('attachment payload.txt could not be retrieved ('),
+      });
+      expect(result.message.parts?.[2]).toEqual({
+        type: 'file',
+        mime: 'text/plain',
+        url: `file://${safePath}`,
+        filename: 'ok.txt',
+      });
+      expect(await fsp.readFile(safePath, 'utf8')).toBe('safe-content');
+      expect(fs.statSync(path.dirname(safePath)).mode & 0o777).toBe(0o700);
+      expect(fs.statSync(safePath).mode & 0o777).toBe(0o600);
+    } finally {
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a leaf symlink target without overwriting the linked file', async () => {
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wrapper-attachments-leaf-'));
+    try {
+      const targetFile = path.join(outsideDir, 'secret.txt');
+      fs.writeFileSync(targetFile, 'original-secret');
+      const localPath = path.join(tmpDir, 'leaf-link.txt');
+      fs.symlinkSync(targetFile, localPath);
+
+      const prompt: WrapperPromptRequest = {
+        message: {
+          id: 'msg_leaf_symlink',
+          prompt: 'Check leaf',
+          attachments: [
+            {
+              filename: 'leaf-link.txt',
+              mime: 'text/plain',
+              signedUrl: 'https://r2.example.com/leaf-link.txt',
+              localPath,
+            },
+          ],
+        },
+        session: {
+          ingestUrl: 'wss://worker.example.com/sessions/user/agent/ingest',
+          workerAuthToken: 'token',
+          wrapperRunId: 'wr_test',
+          wrapperGeneration: 1,
+          wrapperConnectionId: 'conn_test',
+        },
+      };
+
+      let fetchCount = 0;
+      const result = await materializePromptAttachments(prompt, {
+        attachmentRoot: tmpDir,
+        fetch: asFetch(async () => {
+          fetchCount += 1;
+          return new Response('overwritten', { status: 200 });
+        }),
+      });
+
+      expect(fetchCount).toBe(1);
+      expect(fs.readFileSync(targetFile, 'utf8')).toBe('original-secret');
+      expect(result.message.parts?.[1]).toEqual({
+        type: 'text',
+        text: expect.stringContaining('attachment leaf-link.txt could not be retrieved ('),
+      });
+    } finally {
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a world-writable parent directory without fetching', async () => {
+    const writableParent = path.join(tmpDir, 'world-writable');
+    fs.mkdirSync(writableParent, { mode: 0o777 });
+    fs.chmodSync(writableParent, 0o777);
+    const localPath = path.join(writableParent, 'msg-1', 'file.txt');
+    let fetched = false;
+
+    const prompt: WrapperPromptRequest = {
+      message: {
+        id: 'msg_writable_parent',
+        prompt: 'Check permissions',
+        attachments: [
+          {
+            filename: 'file.txt',
+            mime: 'text/plain',
+            signedUrl: 'https://r2.example.com/file.txt',
+            localPath,
+          },
+        ],
+      },
+      session: {
+        ingestUrl: 'wss://worker.example.com/sessions/user/agent/ingest',
+        workerAuthToken: 'token',
+        wrapperRunId: 'wr_test',
+        wrapperGeneration: 1,
+        wrapperConnectionId: 'conn_test',
+      },
+    };
+
+    const result = await materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
+      fetch: asFetch(async () => {
+        fetched = true;
+        return new Response('data', { status: 200 });
+      }),
+    });
+
+    expect(fetched).toBe(false);
+    expect(result.message.parts?.[1]).toEqual({
+      type: 'text',
+      text: expect.stringContaining('attachment file.txt could not be retrieved ('),
+    });
+  });
+
+  it('writes through the pinned parent descriptor even if the parent path is swapped mid-fetch', async () => {
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wrapper-attachments-toctou-'));
+    try {
+      const parentDir = path.join(tmpDir, 'swap-session');
+      const movedDir = path.join(tmpDir, 'swap-session-moved');
+      const localPath = path.join(parentDir, 'report.txt');
+
+      const prompt: WrapperPromptRequest = {
+        message: {
+          id: 'msg_toctou_swap',
+          prompt: 'Swap parent mid-fetch',
+          attachments: [
+            {
+              filename: 'report.txt',
+              mime: 'text/plain',
+              signedUrl: 'https://r2.example.com/report.txt',
+              localPath,
+            },
+          ],
+        },
+        session: {
+          ingestUrl: 'wss://worker.example.com/sessions/user/agent/ingest',
+          workerAuthToken: 'token',
+          wrapperRunId: 'wr_test',
+          wrapperGeneration: 1,
+          wrapperConnectionId: 'conn_test',
+        },
+      };
+
+      await materializePromptAttachments(prompt, {
+        attachmentRoot: tmpDir,
+        fetch: asFetch(async () => {
+          // Simulate an attacker swapping the parent directory for a symlink
+          // between parent creation and file open.
+          fs.renameSync(parentDir, movedDir);
+          fs.symlinkSync(outsideDir, parentDir);
+          return new Response('pinned-bytes', { status: 200 });
+        }),
+      });
+
+      // The write must land in the original pinned inode, never in outsideDir.
+      expect(fs.readdirSync(outsideDir)).toEqual([]);
+      expect(fs.readFileSync(path.join(movedDir, 'report.txt'), 'utf8')).toBe('pinned-bytes');
+    } finally {
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses relative or parent-traversal localPath values without fetching', async () => {
+    let fetched = false;
+    const prompt: WrapperPromptRequest = {
+      message: {
+        id: 'msg_bad_path',
+        prompt: 'Check path validation',
+        attachments: [
+          {
+            filename: 'a.txt',
+            mime: 'text/plain',
+            signedUrl: 'https://r2.example.com/a.txt',
+            localPath: 'relative/a.txt',
+          },
+          {
+            filename: 'b.txt',
+            mime: 'text/plain',
+            signedUrl: 'https://r2.example.com/b.txt',
+            localPath: `${tmpDir}/nested/../b.txt`,
+          },
+        ],
+      },
+      session: {
+        ingestUrl: 'wss://worker.example.com/sessions/user/agent/ingest',
+        workerAuthToken: 'token',
+        wrapperRunId: 'wr_test',
+        wrapperGeneration: 1,
+        wrapperConnectionId: 'conn_test',
+      },
+    };
+
+    const result = await materializePromptAttachments(prompt, {
+      attachmentRoot: tmpDir,
+      fetch: asFetch(async () => {
+        fetched = true;
+        return new Response('x', { status: 200 });
+      }),
+    });
+
+    expect(fetched).toBe(false);
+    expect(result.message.parts?.[1]).toEqual({
+      type: 'text',
+      text: 'attachment a.txt could not be retrieved (untrusted attachment path)',
+    });
+    expect(result.message.parts?.[2]).toEqual({
+      type: 'text',
+      text: 'attachment b.txt could not be retrieved (untrusted attachment path)',
+    });
+  });
+
+  it('refuses localPath targets outside the canonical /tmp/attachments root without fetching', async () => {
+    let fetched = false;
+    const prompt: WrapperPromptRequest = {
+      message: {
+        id: 'msg_outside_root',
+        prompt: 'Check root scoping',
+        attachments: [
+          {
+            filename: 'escape.txt',
+            mime: 'text/plain',
+            signedUrl: 'https://r2.example.com/escape.txt',
+            localPath: path.join(tmpDir, 'escape.txt'),
+          },
+          {
+            filename: 'prefix-confusion.txt',
+            mime: 'text/plain',
+            signedUrl: 'https://r2.example.com/prefix-confusion.txt',
+            localPath: '/tmp/attachments-other/session/user/msg/prefix-confusion.txt',
+          },
+        ],
+      },
+      session: {
+        ingestUrl: 'wss://worker.example.com/sessions/user/agent/ingest',
+        workerAuthToken: 'token',
+        wrapperRunId: 'wr_test',
+        wrapperGeneration: 1,
+        wrapperConnectionId: 'conn_test',
+      },
+    };
+
+    const result = await materializePromptAttachments(prompt, {
+      fetch: asFetch(async () => {
+        fetched = true;
+        return new Response('x', { status: 200 });
+      }),
+    });
+
+    expect(fetched).toBe(false);
+    expect(result.message.parts?.[1]).toEqual({
+      type: 'text',
+      text: 'attachment escape.txt could not be retrieved (untrusted attachment path)',
+    });
+    expect(result.message.parts?.[2]).toEqual({
+      type: 'text',
+      text: 'attachment prefix-confusion.txt could not be retrieved (untrusted attachment path)',
+    });
+  });
 });
 
 describe('runtime credential proxy ready request validation', () => {
@@ -1099,5 +1432,77 @@ describe('runtime credential proxy ready request validation', () => {
         },
       })
     ).toBe(false);
+  });
+
+  it('grants root:workloadGid 0750/0640 read access on attachment root, session dir, and materialized files', async () => {
+    const tmpRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'attach-gid-'));
+    const attachmentRoot = path.join(tmpRoot, 'attachments');
+    const localPath = path.join(attachmentRoot, 'sess_1', 'note.txt');
+
+    const getuidSpy = spyOn(process, 'getuid').mockReturnValue(0);
+    const chownCalls: Array<[number, number]> = [];
+    const chmodCalls: number[] = [];
+    const fchownSpy = spyOn(fs, 'fchownSync').mockImplementation((_fd, uid, gid) => {
+      chownCalls.push([uid, gid]);
+    });
+    const fchmodSpy = spyOn(fs, 'fchmodSync').mockImplementation((_fd, mode) => {
+      if (Number(mode) !== 0o700) chmodCalls.push(Number(mode));
+    });
+
+    try {
+      expect(ensureAttachmentRoot(attachmentRoot, 10002)).toBe(true);
+      expect(chownCalls).toEqual([[0, 10002]]);
+      expect(chmodCalls).toEqual([0o750]);
+
+      chownCalls.length = 0;
+      chmodCalls.length = 0;
+
+      const prompt: WrapperPromptRequest = {
+        message: {
+          id: 'msg_1',
+          prompt: 'read this',
+          attachments: [
+            {
+              filename: 'note.txt',
+              mime: 'text/plain',
+              signedUrl: 'https://example.test/note.txt',
+              localPath,
+            },
+          ],
+        },
+        session: {
+          ingestUrl: 'wss://worker.example.com/sessions/user/agent/ingest',
+          workerAuthToken: 'token',
+          wrapperRunId: 'wr_test',
+          wrapperGeneration: 1,
+          wrapperConnectionId: 'conn_test',
+        },
+      };
+
+      const materialized = await materializePromptAttachments(prompt, {
+        attachmentRoot,
+        workloadGid: 10002,
+        fetch: (async () =>
+          new Response('hello attachment', {
+            status: 200,
+            headers: { 'content-type': 'text/plain' },
+          })) as unknown as typeof fetch,
+      });
+
+      expect(materialized.message.parts?.some(part => part.type === 'file')).toBe(true);
+      // attachmentRoot (0750), sess_1 dir (0750), and note.txt file (0640) all owned by root:10002
+      expect(chownCalls).toEqual([
+        [0, 10002],
+        [0, 10002],
+        [0, 10002],
+      ]);
+      // openTrustedFileAt creates note.txt 0600 first, then grantAttachmentGroupAccess sets 0640
+      expect(chmodCalls).toEqual([0o750, 0o750, 0o600, 0o640]);
+    } finally {
+      getuidSpy.mockRestore();
+      fchownSpy.mockRestore();
+      fchmodSpy.mockRestore();
+      await fsp.rm(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

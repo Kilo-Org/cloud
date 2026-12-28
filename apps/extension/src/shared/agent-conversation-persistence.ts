@@ -1,41 +1,7 @@
 import type { AgentConversationEvent } from './agent-conversation';
+import { isViewportScreenshotValue } from './agent-tool-output';
 
-const isLooseObject = (value: unknown): value is Record<string, unknown> =>
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- guards arbitrary tool-result values at the persistence boundary without allocating a schema parse per streaming update.
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
-export const isViewportScreenshotValue = (
-  value: unknown
-): value is { readonly mediaType: string; readonly dataUrl: string } => {
-  if (!isLooseObject(value)) {
-    return false;
-  }
-  const { dataUrl, mediaType } = value;
-  return (
-    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- structural check at the persistence boundary avoids per-update schema parsing allocations.
-    typeof mediaType === 'string' &&
-    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- structural check at the persistence boundary avoids per-update schema parsing allocations.
-    typeof dataUrl === 'string' &&
-    dataUrl.startsWith('data:image/')
-  );
-};
-
-// The persisted counterpart of a screenshot result: dataUrl stripped, mediaType + note kept.
-export const isPersistedScreenshotStub = (
-  value: unknown
-): value is { readonly mediaType: string; readonly note: string } => {
-  if (!isLooseObject(value)) {
-    return false;
-  }
-  const { mediaType, note } = value;
-  return (
-    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- structural check at the persistence boundary avoids per-update schema parsing allocations.
-    typeof mediaType === 'string' &&
-    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- structural check at the persistence boundary avoids per-update schema parsing allocations.
-    typeof note === 'string' &&
-    !('dataUrl' in value)
-  );
-};
+export { isPersistedScreenshotStub, isViewportScreenshotValue } from './agent-tool-output';
 
 export const toPersistedConversationEvents = (
   events: AgentConversationEvent[]

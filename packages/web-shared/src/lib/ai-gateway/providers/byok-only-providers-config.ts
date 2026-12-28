@@ -31,7 +31,7 @@ export const getByokOnlyProvidersConfig = createCachedFetch(
 /**
  * The providers Kilo does not route the model to on its own accounts for this caller, from the
  * admin-configured BYOK-only providers. A user's own keys are not affected. See "Providers Kilo
- * does not route to" in `packages/web-shared/AGENTS.md` for the code that applies them.
+ * does not route to" in `packages/web-shared/AGENTS.md` for matching and visibility rules.
  */
 export async function getByokOnlyProviders(
   modelId: string,

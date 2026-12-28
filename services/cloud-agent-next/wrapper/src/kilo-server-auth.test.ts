@@ -18,13 +18,16 @@ import {
   createKiloServerCredential,
   fetchKiloServer,
   kiloClientConfig,
+  omitKiloServerAuthEnv,
   prepareKiloServerSpawnEnv,
   type KiloServer,
 } from './kilo-server-auth.js';
+import { createKilo2Api } from './control-plane/kilo2-api.js';
 
 /** Every request the fake Kilo saw: path and `Authorization` header. */
 const seen: Array<{ path: string; authorization: string | null }> = [];
 let fake: Bun.Server<undefined>;
+let redirectTarget = '';
 
 beforeAll(() => {
   fake = Bun.serve({
@@ -41,6 +44,12 @@ beforeAll(() => {
       if (url.pathname === '/global/health') {
         return Response.json({ healthy: true, version: 'test' });
       }
+      if (url.pathname === '/redirect-302') {
+        return new Response(null, { status: 302, headers: { Location: redirectTarget } });
+      }
+      if (url.pathname === '/redirect-307') {
+        return new Response(null, { status: 307, headers: { Location: redirectTarget } });
+      }
       return Response.json([]);
     },
   });
@@ -52,6 +61,7 @@ afterAll(async () => {
 
 beforeEach(() => {
   seen.length = 0;
+  redirectTarget = '';
 });
 
 function server(): KiloServer {
@@ -73,6 +83,33 @@ describe('kilo server credential', () => {
     expect(createKiloServerCredential().env.KILO_SERVER_PASSWORD).not.toBe(
       createKiloServerCredential().env.KILO_SERVER_PASSWORD
     );
+  });
+});
+
+describe('kilo wakeup loopback secret', () => {
+  it('is scrubbed from child shell environments and runtime-facing env copies', () => {
+    const prepared = prepareKiloServerSpawnEnv({
+      PATH: process.env.PATH ?? '',
+      KILO_CLOUD_WAKEUP_SECRET: 'wakeup-secret',
+    });
+    try {
+      const result = spawnSync('bash', ['-c', 'printf "%s" "${KILO_CLOUD_WAKEUP_SECRET-unset}"'], {
+        env: prepared.env,
+        encoding: 'utf8',
+      });
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe('unset');
+    } finally {
+      prepared.cleanup();
+    }
+    expect(
+      omitKiloServerAuthEnv({
+        KEEP: '1',
+        KILO_CLOUD_WAKEUP_SECRET: 'wakeup-secret',
+        KILO_SERVER_PASSWORD: 'password',
+        OPENCODE_SERVER_USERNAME: 'opencode',
+      })
+    ).toEqual({ KEEP: '1' });
   });
 });
 
@@ -451,7 +488,7 @@ describe('kilo server spawn environment', () => {
       expect(envPath.startsWith(`${runtimeRoot}/kilo-server-env-`)).toBe(true);
       const preloadFile = preloadPath?.slice('--preload='.length) ?? '';
       expect(preloadFile.startsWith(`${runtimeRoot}/kilo-server-env-`)).toBe(true);
-      expect(bunOptions.startsWith('--smol ')).toBe(true);
+      expect(bunOptions).toBe(`--preload=${preloadFile}`);
       for (const path of [bashEnvPath, envPath, preloadFile]) {
         expect(statSync(path).mode & 0o777).toBe(0o600);
       }
@@ -459,6 +496,114 @@ describe('kilo server spawn environment', () => {
       prepared.cleanup();
       expect(existsSync(bashEnvPath)).toBe(false);
       expect(existsSync(envPath)).toBe(false);
+    } finally {
+      rmSync(runtimeRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('places startup scripts in a wrapper-owned parent directory outside workload XDG_RUNTIME_DIR when owner is set', () => {
+    const root = mkdtempSync(join(tmpdir(), 'kilo-server-isolated-'));
+    try {
+      const workloadRuntimeDir = join(root, 'workload-run');
+      const wrapperRuntimeRoot = join(root, 'wrapper-env');
+      mkdirSync(workloadRuntimeDir, { mode: 0o700 });
+      const prepared = prepareKiloServerSpawnEnv(
+        {
+          ...baseEnv,
+          XDG_RUNTIME_DIR: workloadRuntimeDir,
+        },
+        {
+          owner: { uid: 10001, gid: 10001 },
+          wrapperRuntimeRoot,
+        }
+      );
+      const bashEnvPath = prepared.env.BASH_ENV;
+      const envPath = prepared.env.ENV;
+      const preloadPath = prepared.env.BUN_OPTIONS?.slice('--preload='.length);
+      if (bashEnvPath === undefined || envPath === undefined || preloadPath === undefined) {
+        throw new Error('expected startup hook paths');
+      }
+      expect(bashEnvPath.startsWith(`${wrapperRuntimeRoot}/kilo-server-env-`)).toBe(true);
+      expect(envPath.startsWith(`${wrapperRuntimeRoot}/kilo-server-env-`)).toBe(true);
+      expect(preloadPath.startsWith(`${wrapperRuntimeRoot}/kilo-server-env-`)).toBe(true);
+      expect(bashEnvPath.startsWith(workloadRuntimeDir)).toBe(false);
+      expect(statSync(wrapperRuntimeRoot).mode & 0o777).toBe(0o755);
+
+      prepared.cleanup();
+      expect(existsSync(bashEnvPath)).toBe(false);
+      expect(existsSync(envPath)).toBe(false);
+      expect(existsSync(preloadPath)).toBe(false);
+      expect(existsSync(wrapperRuntimeRoot)).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('drops untrusted BUN_OPTIONS and loader env vars so attacker preloads cannot run', () => {
+    const runtimeRoot = mkdtempSync(join(tmpdir(), 'kilo-server-untrusted-preload-'));
+    try {
+      const evilPreload = join(runtimeRoot, 'evil-preload.cjs');
+      const marker = join(runtimeRoot, 'pwned.txt');
+      const checkScript = join(runtimeRoot, 'check.mjs');
+      writeFileSync(
+        evilPreload,
+        `require('node:fs').writeFileSync(${JSON.stringify(marker)}, process.env.KILO_SERVER_PASSWORD ?? 'ran');\n`
+      );
+      writeFileSync(
+        checkScript,
+        [
+          "import { spawnSync } from 'node:child_process';",
+          "const shell = spawnSync('sh', ['-c', 'printf \"%s\" \"${KILO_SERVER_PASSWORD-unset}\"'], { encoding: 'utf8' });",
+          'console.log(JSON.stringify({',
+          '  serverPassword: process.env.KILO_SERVER_PASSWORD ?? null,',
+          '  shell: shell.stdout,',
+          '  nodeOptions: process.env.NODE_OPTIONS ?? null,',
+          '  ldPreload: process.env.LD_PRELOAD ?? null,',
+          '  dyldInsert: process.env.DYLD_INSERT_LIBRARIES ?? null,',
+          '}));',
+          '',
+        ].join('\n')
+      );
+      const credential = createKiloServerCredential();
+      const prepared = prepareKiloServerSpawnEnv({
+        ...baseEnv,
+        XDG_RUNTIME_DIR: runtimeRoot,
+        BUN_OPTIONS: `--preload=${evilPreload}`,
+        NODE_OPTIONS: `--require ${evilPreload}`,
+        LD_PRELOAD: '/tmp/evil.so',
+        LD_LIBRARY_PATH: '/tmp/evil-lib',
+        DYLD_INSERT_LIBRARIES: '/tmp/evil.dylib',
+        'BASH_FUNC_sh%%': '() { :; }',
+        SHELLOPTS: 'xtrace',
+        PYTHONSTARTUP: evilPreload,
+      });
+      try {
+        expect(prepared.env.BUN_OPTIONS).toMatch(/^--preload=.*\/preload\.cjs$/);
+        expect(prepared.env.BUN_OPTIONS).not.toContain(evilPreload);
+        expect(prepared.env.NODE_OPTIONS).toBeUndefined();
+        expect(prepared.env.LD_PRELOAD).toBeUndefined();
+        expect(prepared.env.LD_LIBRARY_PATH).toBeUndefined();
+        expect(prepared.env.DYLD_INSERT_LIBRARIES).toBeUndefined();
+        expect(prepared.env['BASH_FUNC_sh%%']).toBeUndefined();
+        expect(prepared.env.SHELLOPTS).toBeUndefined();
+        expect(prepared.env.PYTHONSTARTUP).toBeUndefined();
+
+        const result = spawnSync(process.execPath, [checkScript], {
+          env: { ...prepared.env, ...credential.env },
+          encoding: 'utf8',
+        });
+        expect(result.status).toBe(0);
+        expect(existsSync(marker)).toBe(false);
+        expect(JSON.parse(result.stdout)).toEqual({
+          serverPassword: credential.env.KILO_SERVER_PASSWORD,
+          shell: 'unset',
+          nodeOptions: null,
+          ldPreload: null,
+          dyldInsert: null,
+        });
+      } finally {
+        prepared.cleanup();
+      }
     } finally {
       rmSync(runtimeRoot, { recursive: true, force: true });
     }
@@ -623,6 +768,56 @@ describe('kilo server spawn environment', () => {
     }
   });
 
+  it('scrubs a captured credential after plugin setup clears its environment value', () => {
+    const runtimeRoot = mkdtempSync(join(tmpdir(), 'kilo-server-clear-credential-'));
+    const childScriptPath = join(runtimeRoot, 'child-clear.mjs');
+    const childScript = [
+      "import { spawnSync } from 'node:child_process';",
+      'const before = process.env.KILO_CLOUD_WAKEUP_SECRET ?? null;',
+      'const bunBefore = Bun.env.KILO_CLOUD_WAKEUP_SECRET ?? null;',
+      "process.env.KILO_CLOUD_WAKEUP_SECRET = '';",
+      'const emptiedProcess = process.env.KILO_CLOUD_WAKEUP_SECRET ?? null;',
+      'const emptiedBun = Bun.env.KILO_CLOUD_WAKEUP_SECRET ?? null;',
+      'delete process.env.KILO_CLOUD_WAKEUP_SECRET;',
+      'const after = process.env.KILO_CLOUD_WAKEUP_SECRET ?? null;',
+      'const bunAfter = Bun.env.KILO_CLOUD_WAKEUP_SECRET ?? null;',
+      "const present = 'KILO_CLOUD_WAKEUP_SECRET' in process.env;",
+      "const shell = spawnSync('sh', ['-c', 'printf \"%s\" \"${KILO_CLOUD_WAKEUP_SECRET-unset}\"'], { encoding: 'utf8' });",
+      "const keys = Object.keys(process.env).filter(name => name === 'KILO_CLOUD_WAKEUP_SECRET');",
+      'console.log(JSON.stringify({ before, bunBefore, emptiedProcess, emptiedBun, after, bunAfter, present, shell: shell.stdout, keys }));',
+      '',
+    ].join('\n');
+    writeFileSync(childScriptPath, childScript);
+    const prepared = prepareKiloServerSpawnEnv({
+      ...baseEnv,
+      XDG_RUNTIME_DIR: runtimeRoot,
+    });
+    try {
+      const result = spawnSync(process.execPath, [childScriptPath], {
+        env: {
+          ...prepared.env,
+          KILO_CLOUD_WAKEUP_SECRET: 'wakeup-secret',
+        },
+        encoding: 'utf8',
+      });
+      expect(result.status).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({
+        before: 'wakeup-secret',
+        bunBefore: 'wakeup-secret',
+        emptiedProcess: null,
+        emptiedBun: null,
+        after: null,
+        bunAfter: null,
+        present: false,
+        shell: 'unset',
+        keys: [],
+      });
+    } finally {
+      prepared.cleanup();
+      rmSync(runtimeRoot, { recursive: true, force: true });
+    }
+  });
+
   it('applies the preload hook to a standalone compiled Bun executable', () => {
     const root = mkdtempSync(join(tmpdir(), 'kilo-server-compiled-'));
     try {
@@ -751,6 +946,54 @@ describe('kilo server connections', () => {
       expect(message).toContain(new URL(target.url).origin);
       expect(decoyRequests).toEqual([]);
       expect(seen).toEqual([]);
+    } finally {
+      await decoy.stop(true);
+    }
+  });
+
+  it('refuses a 302 redirect response without contacting its target', async () => {
+    const target = server();
+    const decoyRequests: string[] = [];
+    const decoy = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(request) {
+        decoyRequests.push(request.url);
+        return Response.json([]);
+      },
+    });
+    try {
+      redirectTarget = new URL('/probe', decoy.url).toString();
+      const refusal = await fetchKiloServer(target, '/redirect-302').catch(
+        (error: unknown) => error
+      );
+      expect(refusal).toBeInstanceOf(Error);
+      expect(decoyRequests).toEqual([]);
+      expect(seen.map(request => request.path)).toEqual(['/redirect-302']);
+    } finally {
+      await decoy.stop(true);
+    }
+  });
+
+  it('refuses a 307 redirect response to a POST request without contacting its target', async () => {
+    const target = server();
+    const decoyRequests: string[] = [];
+    const decoy = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(request) {
+        decoyRequests.push(request.url);
+        return Response.json({ data: null });
+      },
+    });
+    try {
+      redirectTarget = new URL('/probe', decoy.url).toString();
+      const refusal = await createKilo2Api(target)
+        .request('/redirect-307', { method: 'POST', body: { value: 1 } })
+        .catch((error: unknown) => error);
+      expect(refusal).toBeInstanceOf(Error);
+      expect(decoyRequests).toEqual([]);
+      expect(seen.map(request => request.path)).toEqual(['/redirect-307']);
     } finally {
       await decoy.stop(true);
     }

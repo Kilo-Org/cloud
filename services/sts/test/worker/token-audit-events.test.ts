@@ -8,7 +8,13 @@ import {
   type AuditEvent,
 } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
-import { deniedEvent, tokenIssuedEvent, tokenKeyRotatedEvent } from '../../src/audit/events';
+import { type Denial } from '../../src/audit/denials';
+import {
+  deniedEvent,
+  stsSource,
+  tokenIssuedEvent,
+  tokenKeyRotatedEvent,
+} from '../../src/audit/events';
 
 // The token events as STS builds them, at their largest: they must pass the producer-side check
 // before every append, and travel alone and in full batches. The audit relay's own tests decode,
@@ -117,6 +123,27 @@ describe('STS token audit events', () => {
     expect(deniedEvent(window, { ...deploy }).data.activityId).toBe(OCSF_API_ACTIVITY.create);
   });
 
+  it('audits legacy bundle rows but rejects an unrecognized denial kind', () => {
+    const window = {
+      environment: 'production' as const,
+      count: 1,
+      windowStart: '2026-11-26T12:00:00.000Z',
+      overflow: false,
+    };
+    const base = {
+      channel: 'http' as const,
+      reason: 'identity_rejected' as const,
+      actor: 'ci-configured',
+      claims: {},
+    };
+    expect(deniedEvent(window, base).type).toBe('ai.kilo.sts.bundle.denied');
+    expect(deniedEvent(window, { ...base, kind: 'bundle' as const }).type).toBe(
+      'ai.kilo.sts.bundle.denied'
+    );
+    const unknown = { ...base, kind: 'future_kind' } as unknown as Denial;
+    expect(() => deniedEvent(window, unknown)).toThrow(/unknown denial kind: future_kind/);
+  });
+
   it('pass the producer-side check at their largest, alone and in a full batch', async () => {
     for (const event of [issued(), denied(), rotated()]) {
       await expect(assertRelayable(STREAM, event)).resolves.toBeUndefined();
@@ -143,7 +170,10 @@ describe('STS token audit events', () => {
 
   it('accept a development source and refuse the retired staging source', () => {
     const event = issued();
-    expect(AuditEventSchema.safeParse({ ...event, source: 'kilo:sts:development' }).success).toBe(
+    expect(stsSource('production')).toBe('kilo:sts:production');
+    expect(stsSource('development')).toBe('kilo:sts:development');
+    expect(event.source).toBe(stsSource('production'));
+    expect(AuditEventSchema.safeParse({ ...event, source: stsSource('development') }).success).toBe(
       true
     );
     expect(AuditEventSchema.safeParse({ ...event, source: 'kilo:sts:staging' }).success).toBe(

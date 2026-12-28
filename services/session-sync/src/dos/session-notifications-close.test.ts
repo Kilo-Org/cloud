@@ -1,6 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { runInDurableObject } from 'cloudflare:test';
+import { describe, expect, it, vi } from 'vitest';
 
-import { sendableCloseCode, sendableCloseReason } from './SessionNotificationsDO';
+import { sendableCloseCode, sendableCloseReason } from '@kilocode/worker-utils/websocket-close';
+import { getSessionNotificationsDOStub } from './SessionNotificationsDO';
+import { testEnv } from '../../test/helpers';
 
 describe('notification close frames', () => {
   it.each([
@@ -31,5 +34,41 @@ describe('notification close frames', () => {
 
     // A four-byte character that would cross the limit is dropped whole, never split.
     expect(sendableCloseReason('a'.repeat(120) + '😀')).toBe('a'.repeat(120));
+  });
+
+  it('closes notification sockets with sanitized frames and tolerates dead transports', async () => {
+    const userID = crypto.randomUUID();
+    const stub = getSessionNotificationsDOStub(testEnv, userID);
+    await runInDurableObject(stub, instance => {
+      const close = (
+        instance as unknown as {
+          close(ws: WebSocket, state: unknown, code: number, reason: string): void;
+        }
+      ).close.bind(instance);
+      const makeState = () => ({
+        ticket: {},
+        rateAt: 0,
+        rateCount: 0,
+        closed: false,
+      });
+
+      const ws = {
+        serializeAttachment: vi.fn(),
+        close: vi.fn(),
+      } as unknown as WebSocket;
+      close(ws, makeState(), 1005, 'a'.repeat(120) + '😀');
+      expect(ws.close).toHaveBeenCalledWith(1000, 'a'.repeat(120));
+
+      const deadState = makeState();
+      const deadWs = {
+        serializeAttachment: vi.fn(),
+        close: vi.fn(() => {
+          throw new Error('Already closed');
+        }),
+      } as unknown as WebSocket;
+      expect(() => close(deadWs, deadState, 1011, 'Transport unavailable')).not.toThrow();
+      expect(deadWs.close).toHaveBeenCalledWith(1011, 'Transport unavailable');
+      expect(deadState.closed).toBe(true);
+    });
   });
 });

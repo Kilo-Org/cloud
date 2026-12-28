@@ -3,8 +3,9 @@ import {
   KILO_MCP_CATALOG_READ_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
 } from '@kilocode/uts-contracts';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ORGANIZATION_ID_HEADER } from '../auth';
+import { clearSemanticCandidatesCache } from '../search-knn';
 import bundledCatalog from '../../catalog.json';
 import worker, { createMcpHandler } from '../index';
 import { fetchCatalogCall } from '../call';
@@ -93,6 +94,7 @@ describe('UTS MCP route authority', () => {
       expect(fetchImpl).toHaveBeenCalledWith(`${webBaseUrl}/api/trpc/${path}`, {
         method: 'GET',
         redirect: 'manual',
+        signal: expect.any(AbortSignal),
         headers: { Accept: 'application/json', Authorization: 'Bearer delegated' },
       });
     }
@@ -116,6 +118,7 @@ describe('UTS MCP route authority', () => {
       {
         method: 'GET',
         redirect: 'manual',
+        signal: expect.any(AbortSignal),
         headers: { Accept: 'application/json', Authorization: 'Bearer delegated' },
       }
     );
@@ -152,6 +155,7 @@ describe('UTS MCP route authority', () => {
       {
         method: 'GET',
         redirect: 'manual',
+        signal: expect.any(AbortSignal),
         headers: {
           Accept: 'application/json',
           Authorization: 'Bearer delegated',
@@ -220,16 +224,47 @@ describe('UTS MCP route authority', () => {
       webBaseUrl,
       fetchImpl,
     };
-    await expect(fetchCatalogCall({ ...options, auth })).rejects.toThrow('cannot call');
+    await expect(fetchCatalogCall({ ...options, auth })).rejects.toThrow(
+      'scoped to your personal account; omit organization selectors'
+    );
     await expect(
       fetchCatalogCall({ ...options, auth: { ...auth, organizationId: otherOrganizationId } })
-    ).rejects.toThrow('cannot call');
+    ).rejects.toThrow(
+      `scoped to organization "${otherOrganizationId}"; pass organizationId: "${otherOrganizationId}"`
+    );
     await expect(
       fetchCatalogCall({ ...options, auth: { ...auth, organizationId }, input: {} })
-    ).rejects.toThrow('cannot call');
+    ).rejects.toThrow(
+      `scoped to organization "${organizationId}"; pass organizationId: "${organizationId}"`
+    );
+    await expect(
+      fetchCatalogCall({
+        row: {
+          ...row('usageAnalytics.resolveOrgUsers'),
+          inputSchema: { properties: { organizationIds: { type: 'array' } } },
+        },
+        auth: { ...auth, organizationId },
+        input: {},
+        webBaseUrl,
+        fetchImpl,
+      })
+    ).rejects.toThrow(
+      `scoped to organization "${organizationId}"; pass organizationIds: ["${organizationId}"]`
+    );
     await expect(
       fetchCatalogCall({ ...options, auth: { ...auth, organizationId }, row: row('user.getMe') })
-    ).rejects.toThrow('cannot call');
+    ).rejects.toThrow(
+      'personal-account endpoint, but this connection is scoped to an organization'
+    );
+    await expect(
+      fetchCatalogCall({
+        row: row('activeSessions.list'),
+        auth: caller(exchange, false),
+        input: undefined,
+        webBaseUrl,
+        fetchImpl,
+      })
+    ).rejects.toThrow('only holds catalog.read scope');
     expect(exchange).not.toHaveBeenCalled();
     expect(fetchImpl).not.toHaveBeenCalled();
 
@@ -315,6 +350,27 @@ describe('UTS MCP route authority', () => {
       expect(exchange).toHaveBeenCalledWith(path);
     }
   );
+
+  it.each([
+    { path: 'publicReports.getLeaderboardModelProviderUsage', input: {} },
+    { path: 'publicReports.getLeaderboardModelUsage', input: {} },
+    { path: 'publicReports.getLeaderboardProviderRace', input: {} },
+    { path: 'publicReports.listOssSponsors', input: undefined },
+  ])('binds an org invoke grant to the global public report $path', async ({ path, input }) => {
+    const exchange = vi.fn(async () => ['Bearer', 'delegated'].join(' '));
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ result: { data: [] } }));
+    await fetchCatalogCall({
+      row: catalog[path],
+      auth: { ...caller(exchange, true), organizationId },
+      input,
+      webBaseUrl,
+      fetchImpl,
+    });
+    expect(exchange).toHaveBeenCalledWith(path);
+    expect(new Headers(fetchImpl.mock.calls[0]?.[1]?.headers).get(ORGANIZATION_ID_HEADER)).toBe(
+      organizationId
+    );
+  });
 
   it.each([row('user.getMe'), { ...row('agentProfiles.create'), kind: 'mutation' as const }])(
     'preserves the retry delay for the typed pre-dispatch 503 on $path',
@@ -449,6 +505,23 @@ describe('authorization server switch', () => {
     }
   );
 
+  it('challenges the resource with a query string and refuses other paths or origins', () => {
+    const env = { ...fixture };
+    const challenge = (url: string) =>
+      utsChallenge(
+        new Request(url, { method: 'POST' }),
+        env,
+        new Response(null, { status: 401, headers: { 'www-authenticate': 'Bearer realm="OAuth"' } })
+      );
+    const response = challenge(`${resource}?codemode=false`);
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe(
+      `Bearer resource_metadata="http://localhost:8815${metadataPath}", scope="kilo-mcp:catalog.read"`
+    );
+    expect(challenge(`${resource}/extra?codemode=false`).status).toBe(404);
+    expect(challenge('https://evil.example/mcp?codemode=false').status).toBe(404);
+  });
+
   it('refuses every legacy consent route, including status poll and org picker', () => {
     const env = { ...fixture };
     const request = (path: string) => new Request(`http://localhost:8815${path}`);
@@ -463,6 +536,42 @@ describe('authorization server switch', () => {
     }
     // The token endpoint is the provider's, not a consent route.
     expect(mcpAuthorizationRoute(request('/token'), env)).toBeNull();
+  });
+
+  it('serves GET/HEAD/OPTIONS and rejects POST on UTS PRM with RFC 9728 resource_name and resource_documentation', async () => {
+    const env = { ...fixture };
+    const prmUrl = `http://localhost:8815${metadataPath}`;
+
+    const getRes = mcpAuthorizationRoute(new Request(prmUrl, { method: 'GET' }), env);
+    expect(getRes?.status).toBe(200);
+    expect(getRes?.headers.get('access-control-allow-origin')).toBe('*');
+    expect(await getRes?.json()).toMatchObject({
+      resource: resource,
+      resource_name: 'Kilo MCP',
+      resource_documentation: 'https://kilo.ai/docs/gateway/oauth',
+      bearer_methods_supported: ['header'],
+    });
+
+    const headRes = mcpAuthorizationRoute(new Request(prmUrl, { method: 'HEAD' }), env);
+    expect(headRes?.status).toBe(200);
+    expect(await headRes?.text()).toBe('');
+
+    const optRes = mcpAuthorizationRoute(new Request(prmUrl, { method: 'OPTIONS' }), env);
+    expect(optRes?.status).toBe(204);
+    expect(optRes?.headers.get('access-control-allow-methods')).toContain('GET');
+
+    const postRes = mcpAuthorizationRoute(new Request(prmUrl, { method: 'POST' }), env);
+    expect(postRes?.status).toBe(405);
+    expect(postRes?.headers.get('allow')).toBe('GET, HEAD, OPTIONS');
+
+    // End-to-end through worker.fetch (serve) to verify MCP POST-only CORS does not overwrite PRM CORS.
+    const livePreflight = await worker.fetch(
+      new Request(prmUrl, { method: 'OPTIONS' }),
+      env as unknown as Env,
+      { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext
+    );
+    expect(livePreflight.status).toBe(204);
+    expect(livePreflight.headers.get('access-control-allow-methods')).toBe('GET, HEAD, OPTIONS');
   });
 
   describe('worker dispatch', () => {
@@ -519,6 +628,8 @@ describe('authorization server switch', () => {
     if (metadata === null) throw new Error('Expected protected resource metadata');
     expect(await metadata.json()).toEqual({
       resource,
+      resource_name: 'Kilo MCP',
+      resource_documentation: 'https://kilo.ai/docs/gateway/oauth',
       authorization_servers: ['http://localhost:8800'],
       scopes_supported: ['kilo-mcp:catalog.read', 'kilo-mcp:catalog.invoke'],
       bearer_methods_supported: ['header'],
@@ -652,6 +763,10 @@ describe('UTS /mcp handler wiring', () => {
     return rpc('tools/call', { name: 'search', arguments: { query } });
   }
 
+  beforeEach(() => {
+    clearSemanticCandidatesCache();
+  });
+
   afterEach(() => {
     vi.mocked(readUtsRequest).mockReset();
     vi.restoreAllMocks();
@@ -707,7 +822,13 @@ describe('UTS /mcp handler wiring', () => {
       org: undefined,
       query: '?input=%7B%7D',
     },
-    { path: 'models.list', input: undefined, method: 'GET', org: undefined, query: '' },
+    {
+      path: 'models.list',
+      input: undefined,
+      method: 'GET',
+      org: undefined,
+      query: '?input=%7B%7D',
+    },
   ])('forwards $path for tenant $org', async ({ path, input, method, org, query = '' }) => {
     const exchange = vi.fn(async () => 'Bearer delegated');
     vi.mocked(readUtsRequest).mockResolvedValue({ ...caller(exchange, true), organizationId: org });
@@ -725,6 +846,7 @@ describe('UTS /mcp handler wiring', () => {
     expect(web).toHaveBeenCalledWith(`${webBaseUrl}/api/trpc/${path}${query}`, {
       method,
       redirect: 'manual',
+      signal: expect.any(AbortSignal),
       headers: {
         Accept: 'application/json',
         Authorization: 'Bearer delegated',

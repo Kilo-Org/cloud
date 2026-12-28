@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
   OrganizationIdInputSchema,
@@ -31,11 +32,10 @@ import {
   withBoundedReplicaRead,
 } from '@kilocode/web-shared/lib/organizations/bounded-replica-read';
 import { roundAIAdoptionDateRange } from '@/lib/organizations/ai-adoption-date-range';
-import { readCachedAIAdoption, writeCachedAIAdoption } from '@/lib/organizations/ai-adoption-cache';
+import { getOrComputeCachedAIAdoption } from '@/lib/organizations/ai-adoption-cache';
 import {
   buildActivityDataMaps,
-  generateDailyTimeseries,
-  calculateUserScores,
+  generateDailyTimeseriesAndUserScores,
   calculateWeeklyTrends,
 } from '@/lib/organizations/ai-adoption-calculations';
 
@@ -198,10 +198,10 @@ async function computeAIAdoptionTimeseries(
   for (const row of cloudAgentSessionsData) addMember(row.userId);
   for (const row of codeReviewsData) addMember(row.userId);
 
-  // Generate daily timeseries
+  // Generate daily timeseries and per-user scores in one pass
   // The query range ends at the next hour boundary, which can be tomorrow's midnight.
   const seriesEnd = new Date(Math.min(new Date(endDate).getTime(), Date.now())).toISOString();
-  const { timeseries: data, userMetricsByDate } = generateDailyTimeseries(
+  const { timeseries: data, userScores: allUserScores } = generateDailyTimeseriesAndUserScores(
     startDate,
     seriesEnd,
     members,
@@ -212,10 +212,7 @@ async function computeAIAdoptionTimeseries(
   const weeklyTrends = calculateWeeklyTrends(data);
 
   // Calculate per-user scores (anonymized - no identifying information)
-  const userScores = calculateUserScores(
-    members.map(member => member.userId),
-    userMetricsByDate
-  ).filter(score => score.total > 0);
+  const userScores = allUserScores.filter(score => score.total > 0);
 
   // Check if this is a new organization (first activity < 3 days ago)
   // Look at the earliest activity across all data sources
@@ -246,6 +243,7 @@ async function computeAIAdoptionTimeseries(
 
 export const organizationsUsageDetailsRouter = createTRPCRouter({
   getFeatureAdoption: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead, utsOrganizationBound: true })
     .input(OrganizationIdInputSchema)
     .output(FeatureAdoptionOutputSchema)
     .query(async ({ input }) => {
@@ -308,6 +306,7 @@ export const organizationsUsageDetailsRouter = createTRPCRouter({
       return { restored: true };
     }),
   getAIAdoptionTimeseries: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead, utsOrganizationBound: true })
     .input(UsageTimeseriesInputSchema)
     .output(AIAdoptionTimeseriesOutputSchema)
     .query(async ({ input }) => {
@@ -315,28 +314,30 @@ export const organizationsUsageDetailsRouter = createTRPCRouter({
       const { startDate, endDate } = roundAIAdoptionDateRange(input);
       const cacheKey = { organizationId, startDate, endDate };
 
-      const cached = await readCachedAIAdoption(cacheKey, AIAdoptionTimeseriesOutputSchema);
-      if (cached) return cached;
-
-      try {
-        const result = await computeAIAdoptionTimeseries(organizationId, startDate, endDate);
+      return await getOrComputeCachedAIAdoption(
+        cacheKey,
+        AIAdoptionTimeseriesOutputSchema,
+        async () => {
+          try {
+            return await computeAIAdoptionTimeseries(organizationId, startDate, endDate);
+          } catch (error) {
+            if (error instanceof AdoptionInteractionsUnavailableError) {
+              console.warn('AI adoption interactions unavailable', {
+                organizationId,
+                missingHour: error.missingHour,
+              });
+              return UNAVAILABLE_AI_ADOPTION;
+            }
+            if (!isBoundedReadError(error)) throw error;
+            console.warn('AI adoption reads exceeded the replica bounds', {
+              organizationId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+            return UNAVAILABLE_AI_ADOPTION;
+          }
+        },
         // The degraded result is never cached, so the next request retries the sources.
-        await writeCachedAIAdoption(cacheKey, result);
-        return result;
-      } catch (error) {
-        if (error instanceof AdoptionInteractionsUnavailableError) {
-          console.warn('AI adoption interactions unavailable', {
-            organizationId,
-            missingHour: error.missingHour,
-          });
-          return UNAVAILABLE_AI_ADOPTION;
-        }
-        if (!isBoundedReadError(error)) throw error;
-        console.warn('AI adoption reads exceeded the replica bounds', {
-          organizationId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return UNAVAILABLE_AI_ADOPTION;
-      }
+        { shouldCache: result => !result.unavailable }
+      );
     }),
 });

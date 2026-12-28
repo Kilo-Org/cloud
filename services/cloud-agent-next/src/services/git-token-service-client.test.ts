@@ -47,8 +47,11 @@ function expectSecretSafeLogs(): void {
 function createGitTokenService() {
   return {
     getTokenForRepo: vi.fn(),
+    getTokenForRepositoryId: vi.fn(),
     authorizeCloudAgentGitHubRepo: vi.fn(),
     getToken: vi.fn(),
+    getRepositoryToken: vi.fn(),
+    getTokenForIntegration: vi.fn(),
     getGitLabToken: vi.fn(),
     issueGitHubSessionCapability: vi.fn(),
     redeemGitHubSessionCapability: vi.fn(),

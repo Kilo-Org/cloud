@@ -2,10 +2,29 @@ import type { NextFetchEvent, NextRequest } from 'next/server';
 import type { MiddlewareFactory } from '@/middleware/types';
 import { adminNetworkDecision } from '@kilocode/web-shared/lib/admin/admin-network';
 import {
+  type AdminEdgePathReachability,
   classifyAdminEdgePath,
   isAdminEdgePrefix,
 } from '@kilocode/web-shared/lib/admin/admin-network-policy';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+
+const adminEdgePathClassifications = new WeakMap<
+  NextRequest,
+  { pathname: string; reachability: AdminEdgePathReachability }
+>();
+
+/**
+ * The classification `withAdminEdgePathGuard` already computed for a request,
+ * or undefined when it is absent or the pathname changed since then. The base
+ * proxy uses it so a proxied request classifies its pathname at most once.
+ */
+export function getAdminEdgePathClassification(
+  request: NextRequest
+): AdminEdgePathReachability | undefined {
+  const cached = adminEdgePathClassifications.get(request);
+  if (!cached || cached.pathname !== request.nextUrl.pathname) return undefined;
+  return cached.reachability;
+}
 
 /**
  * The Vercel Firewall rule matches an admin path as sent, so a spelling that
@@ -24,32 +43,37 @@ export const withAdminEdgePathGuard: MiddlewareFactory = nextMiddleware => {
   return async (request: NextRequest, nextFetchEvent: NextFetchEvent) => {
     const pathname = request.nextUrl.pathname;
     const reachability = classifyAdminEdgePath(pathname);
-    if (reachability.kind === 'malformed') {
-      // A non-admin path with a malformed escape is the app router's to answer;
-      // only an admin location is refused here.
-      if (!isAdminEdgePrefix(pathname)) return nextMiddleware(request, nextFetchEvent);
-      return new Response('Malformed request path', { status: 400 });
-    }
-    if (reachability.kind === 'encoded-admin') {
-      warnExceptInTest(
-        JSON.stringify({ event: 'admin_network_encoded_path_denied', path: pathname })
-      );
-      return new Response('Forbidden', { status: 403 });
-    }
-    if (reachability.kind === 'plain-admin') {
-      const decision = adminNetworkDecision(request.headers);
-      if (decision.kind === 'denied') {
+    adminEdgePathClassifications.set(request, { pathname, reachability });
+    try {
+      if (reachability.kind === 'malformed') {
+        // A non-admin path with a malformed escape is the app router's to answer;
+        // only an admin location is refused here.
+        if (!isAdminEdgePrefix(pathname)) return await nextMiddleware(request, nextFetchEvent);
+        return new Response('Malformed request path', { status: 400 });
+      }
+      if (reachability.kind === 'encoded-admin') {
         warnExceptInTest(
-          JSON.stringify({
-            event: 'admin_network_denied',
-            reason: decision.reason,
-            path: pathname,
-            ip: decision.clientAddress,
-          })
+          JSON.stringify({ event: 'admin_network_encoded_path_denied', path: pathname })
         );
         return new Response('Forbidden', { status: 403 });
       }
+      if (reachability.kind === 'plain-admin') {
+        const decision = adminNetworkDecision(request.headers);
+        if (decision.kind === 'denied') {
+          warnExceptInTest(
+            JSON.stringify({
+              event: 'admin_network_denied',
+              reason: decision.reason,
+              path: pathname,
+              ip: decision.clientAddress,
+            })
+          );
+          return new Response('Forbidden', { status: 403 });
+        }
+      }
+      return await nextMiddleware(request, nextFetchEvent);
+    } finally {
+      adminEdgePathClassifications.delete(request);
     }
-    return nextMiddleware(request, nextFetchEvent);
   };
 };

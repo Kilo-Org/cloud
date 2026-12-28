@@ -1,11 +1,18 @@
 import {
   UTS_ACCESS_TOKEN_TYPE_URN,
+  UTS_DPOP_ALGORITHMS,
   UTS_TOKEN_PATH,
+  WORKLOAD_OIDC_CLIENT_ID,
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
-import type { IdentityStore } from '../db/client';
 import { verifyDpopProof } from '../oauth/dpop';
-import { invalidDpopProof, oauthError } from '../oauth/errors';
+import { type DpopNonceState, issueDpopNonce } from '../oauth/dpop-nonce';
+import {
+  RETRY_AFTER_SECONDS,
+  invalidDpopProof,
+  oauthError,
+  temporarilyUnavailable,
+} from '../oauth/errors';
 import type { Params } from '../oauth/params';
 import type { OAuthDeps } from '../oauth/routes';
 import { jsonResponse } from '../responses';
@@ -16,14 +23,15 @@ import {
   WORKLOAD_OIDC_AUDIENCE,
   type WorkloadOidcMintError,
   type WorkloadOidcMintResult,
+  type WorkloadStoreAccess,
+  defaultWorkloadScopeForResources,
   exchangeWorkloadOidcToken,
   namesWorkloadInferenceTarget,
 } from './endpoint';
+import { exchangeClientCredentialsAssertion } from './client-credentials';
 import { exchangeIdJagAssertion } from './id-jag';
 
-export type WorkloadOidcStoreAccess = <Result>(
-  work: (store: IdentityStore) => Promise<Result>
-) => Promise<Result>;
+export type WorkloadOidcStoreAccess = WorkloadStoreAccess;
 
 export async function handleWorkloadOidcGrant(
   _request: Request,
@@ -93,21 +101,20 @@ export async function handleWorkloadOidcGrant(
     expiresIn = parsed;
   }
 
-  const result = await withStore(store =>
-    exchangeWorkloadOidcToken({
-      store,
-      utsIssuer: deps.config.endpoints.issuer,
-      request: {
-        subjectToken: subjectToken.value,
-        subjectTokenType: subjectTokenType.value,
-        serviceAccountId: serviceAccountId.value,
-        scope: scope.status === 'present' ? scope.value : undefined,
-        expiresIn,
-      },
-      isServiceAccountActive: serviceAccountStatus(deps),
-      signInferenceToken: inferenceTokenSigner(deps),
-    })
-  );
+  const result = await exchangeWorkloadOidcToken({
+    withStore,
+    utsIssuer: deps.config.endpoints.issuer,
+    environment: deps.config.environment,
+    request: {
+      subjectToken: subjectToken.value,
+      subjectTokenType: subjectTokenType.value,
+      serviceAccountId: serviceAccountId.value,
+      scope: scope.status === 'present' ? scope.value : undefined,
+      expiresIn,
+    },
+    isServiceAccountActive: serviceAccountStatus(deps),
+    signInferenceToken: inferenceTokenSigner(deps),
+  });
   return mintResponse(result, { issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN });
 }
 
@@ -137,40 +144,135 @@ export async function handleIdJagGrant(
   if (scope.status === 'repeated') {
     return oauthError('invalid_request', 400, 'scope must not be repeated');
   }
-  if (resources.length > 0 && !namesWorkloadInferenceTarget(resources, deps.config.environment)) {
-    return oauthError('invalid_target', 400, 'resource must name the AI gateway inference target');
+  if (
+    resources.length > 0 &&
+    defaultWorkloadScopeForResources(resources, deps.config.environment) === null
+  ) {
+    return oauthError(
+      'invalid_target',
+      400,
+      'resource must name an allowed AI gateway or MCP target'
+    );
   }
+  const nonce: DpopNonceState =
+    deps.dpopNonce === undefined ? { status: 'off' } : await deps.dpopNonce();
+  if (nonce.status === 'unavailable') return temporarilyUnavailable();
+  const nowSeconds = Math.floor(Date.now() / 1000);
   const dpop = await verifyDpopProof(
     request,
     'POST',
     `${deps.config.endpoints.issuer}${UTS_TOKEN_PATH}`,
-    Math.floor(Date.now() / 1000)
+    nowSeconds,
+    nonce.status === 'on' ? nonce : undefined
   );
+  if (dpop.status === 'use_dpop_nonce') {
+    const headers: Record<string, string> =
+      nonce.status === 'on' ? { 'DPoP-Nonce': await issueDpopNonce(nonce, nowSeconds) } : {};
+    return oauthError(
+      'use_dpop_nonce',
+      400,
+      'the authorization server requires a DPoP nonce',
+      headers
+    );
+  }
 
-  const result = await withStore(store =>
-    exchangeIdJagAssertion({
-      store,
-      utsIssuer: deps.config.endpoints.issuer,
-      environment: deps.config.environment,
-      request: {
-        assertion: assertion.value,
-        clientId: clientId.value,
-        scope: scope.status === 'present' ? scope.value : undefined,
-        resources,
-        dpop,
-      },
-      isServiceAccountActive: serviceAccountStatus(deps),
-      signInferenceToken: inferenceTokenSigner(deps),
-    })
-  );
+  const result = await exchangeIdJagAssertion({
+    withStore,
+    utsIssuer: deps.config.endpoints.issuer,
+    environment: deps.config.environment,
+    request: {
+      assertion: assertion.value,
+      clientId: clientId.value,
+      scope: scope.status === 'present' ? scope.value : undefined,
+      resources,
+      dpop,
+    },
+    isServiceAccountActive: serviceAccountStatus(deps),
+    signInferenceToken: inferenceTokenSigner(deps),
+  });
+  return mintResponse(result, {}, idJagChallenge());
+}
+
+/**
+ * OAuth 2.0 Client Credentials grant (`grant_type=client_credentials`) authenticated with a
+ * `private_key_jwt` assertion (RFC 7523, RFC 10070) that a trust policy's OIDC issuer signed.
+ * Shared secrets (`client_secret` / `Authorization: Basic`) are refused.
+ */
+export async function handleClientCredentialsGrant(
+  request: Request,
+  params: Params,
+  deps: OAuthDeps,
+  withStore: WorkloadOidcStoreAccess
+): Promise<Response> {
+  const authorizationHeader = request.headers.get('Authorization');
+  if (authorizationHeader !== null || params.all('client_secret').length > 0) {
+    const challenge = {
+      'WWW-Authenticate': authorizationHeader?.trim().toLowerCase().startsWith('basic ')
+        ? 'Basic realm="uts"'
+        : 'Bearer realm="uts"',
+    };
+    return oauthError(
+      'invalid_client',
+      401,
+      'client_credentials requires private_key_jwt assertion; shared secrets are not supported',
+      challenge
+    );
+  }
+  const clientAssertionType = params.one('client_assertion_type');
+  const clientAssertion = params.one('client_assertion');
+  const clientId = params.one('client_id');
+  const scope = params.one('scope');
+  const resources = params.all('resource');
+  if (clientAssertionType.status !== 'present' || !clientAssertionType.value.trim()) {
+    return oauthError('invalid_request', 400, 'client_assertion_type is required once');
+  }
+  if (clientAssertion.status !== 'present' || !clientAssertion.value.trim()) {
+    return oauthError('invalid_request', 400, 'client_assertion is required once');
+  }
+  if (clientId.status === 'repeated') {
+    return oauthError('invalid_request', 400, 'client_id must not be repeated');
+  }
+  if (scope.status === 'repeated') {
+    return oauthError('invalid_request', 400, 'scope must not be repeated');
+  }
+  if (
+    resources.length > 0 &&
+    defaultWorkloadScopeForResources(resources, deps.config.environment) === null
+  ) {
+    return oauthError(
+      'invalid_target',
+      400,
+      'resource must name an allowed AI gateway or MCP target'
+    );
+  }
+
+  const result = await exchangeClientCredentialsAssertion({
+    withStore,
+    utsIssuer: deps.config.endpoints.issuer,
+    environment: deps.config.environment,
+    request: {
+      clientId: clientId.status === 'present' ? clientId.value : undefined,
+      clientAssertionType: clientAssertionType.value,
+      clientAssertion: clientAssertion.value,
+      scope: scope.status === 'present' ? scope.value : undefined,
+      resources,
+    },
+    isServiceAccountActive: serviceAccountStatus(deps),
+    signInferenceToken: inferenceTokenSigner(deps),
+  });
   return mintResponse(result, {});
 }
 
-function serviceAccountStatus(deps: OAuthDeps): IsServiceAccountActive {
+export function serviceAccountStatus(deps: OAuthDeps): IsServiceAccountActive {
   return async (orgId, botUserId) => {
     const membership = await orgMembershipOf(deps.ports.orgs, botUserId, orgId);
-    if (membership.kind === 'unavailable') return 'unavailable';
-    return membership.kind === 'ok' ? 'active' : 'inactive';
+    if (membership.kind === 'unavailable') return { status: 'unavailable' };
+    return {
+      status: membership.kind === 'ok' ? 'active' : 'inactive',
+      ...(membership.authorityVersion === undefined
+        ? {}
+        : { authorityVersion: membership.authorityVersion }),
+    };
   };
 }
 
@@ -189,32 +291,38 @@ function inferenceTokenSigner(deps: OAuthDeps): SignWorkloadInferenceToken {
         scope: claims.scope,
         iat: now,
         exp: now + claims.expiresInSeconds,
-        jti: crypto.randomUUID(),
-        client_id: 'workload-oidc',
+        jti: claims.jti,
+        client_id: WORKLOAD_OIDC_CLIENT_ID,
+        ...(claims.sid !== undefined ? { sid: claims.sid } : {}),
         amr: ['oidc'],
       },
     ]);
-    if (signed.status !== 'signed' || !signed.tokens[0]) {
-      throw new Error('Failed to sign workload OIDC inference token');
-    }
-    return signed.tokens[0];
+    if (signed.status !== 'signed') return signed;
+    const token = signed.tokens[0];
+    return token ? { status: 'signed', token } : { status: 'misconfigured', reason: 'no_token' };
   };
+}
+
+function idJagChallenge(): string {
+  return `DPoP realm="uts", error="invalid_client", algs="${UTS_DPOP_ALGORITHMS.join(' ')}"`;
 }
 
 function mintResponse(
   result: WorkloadOidcMintResult | WorkloadOidcMintError,
-  extra: { issued_token_type?: string }
+  extra: { issued_token_type?: string },
+  challenge = 'Bearer realm="uts"'
 ): Response {
   if (!result.ok && result.error === 'invalid_dpop_proof') {
     return invalidDpopProof(result.description);
   }
   if (!result.ok) {
-    return oauthError(
-      result.error,
-      result.status,
-      result.description,
-      result.status === 503 ? { 'Retry-After': '2' } : undefined
-    );
+    const headers: Record<string, string> =
+      result.status === 503
+        ? { 'Retry-After': String(RETRY_AFTER_SECONDS) }
+        : result.status === 401
+          ? { 'WWW-Authenticate': challenge }
+          : {};
+    return oauthError(result.error, result.status, result.description, headers);
   }
   return jsonResponse(
     {

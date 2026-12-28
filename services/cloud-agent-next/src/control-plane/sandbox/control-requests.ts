@@ -28,8 +28,8 @@ import {
   WRAPPER_NOT_CONNECTED,
   WRAPPER_REQUEST_TIMED_OUT,
   WRAPPER_WRITE_FAILED,
-} from './wrapper-control-errors.js';
-import { requiresSandboxV1, workspaceMutable } from './workspace-spec.js';
+} from '@kilocode/app-shared/cloud-agent-error';
+import { readWorkspaceSpec, readWorkspaceSpecState } from './workspace-spec.js';
 import type { WrapperLink } from './wrapper-link.js';
 
 /** Upper bound on concurrently outstanding wrapper control requests. */
@@ -38,7 +38,58 @@ const MAX_PENDING_CONTROL_REQUESTS = 64;
 /** Wrapper scan bound plus headroom, below the generic control request budget. */
 const PREVIEW_SERVICES_CONTROL_TIMEOUT_MS = 6_000;
 
+/** Upper bound on waiting for the serial queue before a native live read is dispatched. */
+const NATIVE_READ_QUEUE_TIMEOUT_MS = 5_000;
+
+const NATIVE_READ_QUEUE_TIMED_OUT = 'Timed out waiting for the sandbox control queue';
+
 const PRE_SEND_NOT_READY_MESSAGES = new Set([WRAPPER_NOT_CONNECTED, WRAPPER_WRITE_FAILED]);
+
+export type WrapperFrameValidation = { ok: true; frame: ControlPlaneWrapperFrame } | { ok: false };
+
+/**
+ * One decoded WebSocket frame. Validation is cached on the decoded object so the same frame is
+ * never parsed or validated again when it flows through the data, reply and lifecycle handlers.
+ */
+export type DecodedWrapperMessage =
+  | { ok: false }
+  | { ok: true; value: unknown; validation?: WrapperFrameValidation };
+
+let wrapperTextDecoder: TextDecoder | null = null;
+
+/** Decodes and parses one incoming wrapper frame once, reusing a module-level decoder. */
+export function decodeWrapperMessage(message: string | ArrayBuffer): DecodedWrapperMessage {
+  try {
+    const text =
+      typeof message === 'string'
+        ? message
+        : (wrapperTextDecoder ??= new TextDecoder()).decode(message);
+    return { ok: true, value: JSON.parse(text) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/** Accepts either an already-decoded frame or a raw message for backward compatibility. */
+export function toDecodedWrapperMessage(
+  message: DecodedWrapperMessage | string | ArrayBuffer
+): DecodedWrapperMessage {
+  return typeof message === 'string' || message instanceof ArrayBuffer
+    ? decodeWrapperMessage(message)
+    : message;
+}
+
+/** Validates a decoded frame against the control-plane schema at most once. */
+export function validateWrapperFrame(decoded: DecodedWrapperMessage): WrapperFrameValidation {
+  if (!decoded.ok) return { ok: false };
+  if (decoded.validation !== undefined) return decoded.validation;
+  const result = controlPlaneWrapperFrameSchema.safeParse(decoded.value);
+  const validation: WrapperFrameValidation = result.success
+    ? { ok: true, frame: result.data }
+    : { ok: false };
+  decoded.validation = validation;
+  return validation;
+}
 
 function controlRequestFailure(
   code: string,
@@ -63,6 +114,7 @@ export function createPendingRequests(timeoutMs: () => number) {
       resolve: (result: ControlPlaneControlResult) => void;
       timer: ReturnType<typeof setTimeout>;
       onWrapperReply?: () => void;
+      disconnectFailure?: ControlPlaneControlResult;
     }
   >();
   const uploads = new Map<string, WebSocket>();
@@ -86,14 +138,15 @@ export function createPendingRequests(timeoutMs: () => number) {
       socket: WebSocket,
       timeoutMs: number,
       timeoutFailure = controlRequestFailure('not_ready', WRAPPER_REQUEST_TIMED_OUT, true),
-      onWrapperReply?: () => void
+      onWrapperReply?: () => void,
+      disconnectFailure?: ControlPlaneControlResult
     ): Promise<ControlPlaneControlResult> {
       return new Promise<ControlPlaneControlResult>(resolve => {
         const timer = setTimeout(() => {
           requests.delete(requestId);
           resolve(timeoutFailure);
         }, timeoutMs);
-        requests.set(requestId, { socket, resolve, timer, onWrapperReply });
+        requests.set(requestId, { socket, resolve, timer, onWrapperReply, disconnectFailure });
       });
     },
     settle,
@@ -102,9 +155,11 @@ export function createPendingRequests(timeoutMs: () => number) {
      * leave callers waiting the full request timeout.
      */
     disconnect(socket: WebSocket): void {
-      const result = controlRequestFailure('not_ready', WRAPPER_DISCONNECTED, true);
+      const defaultResult = controlRequestFailure('not_ready', WRAPPER_DISCONNECTED, true);
       for (const [requestId, pending] of requests) {
-        if (pending.socket === socket) settle(requestId, result);
+        if (pending.socket === socket) {
+          settle(requestId, pending.disconnectFailure ?? defaultResult);
+        }
       }
     },
     /** Settles a request with the wrapper's reply, if it came on the request's own socket. */
@@ -241,22 +296,13 @@ export async function beginControlRequest(
   timeoutMs: number = owners.pending.timeoutMs(),
   timeoutFailure?: ControlPlaneControlResult,
   validateDispatch?: (state: AllocationState, socket: WebSocket) => string | undefined,
-  onWrapperReply?: () => void
+  onWrapperReply?: () => void,
+  disconnectFailure?: ControlPlaneControlResult
 ): Promise<ControlRequestHandoff> {
   const state = await owners.allocation.read();
   const socket = owners.wrapper.bound(state);
   if (socket === null) {
     return { error: controlRequestFailure('not_ready', WRAPPER_NOT_CONNECTED, true) };
-  }
-  if (
-    (frame.type === 'worktree.git' || frame.type.startsWith('terminal.')) &&
-    requiresSandboxV1(db)
-  ) {
-    if (!workspaceMutable(db) || owners.stop.inFlight())
-      return {
-        error: controlRequestFailure('not_ready', 'The workspace is not available', true),
-      };
-    owners.snapshots.fence('workspace_mutation');
   }
   const refusal = validateDispatch?.(state, socket);
   if (refusal !== undefined)
@@ -277,12 +323,24 @@ export async function beginControlRequest(
       error: controlRequestFailure('busy', 'Too many outstanding control requests', true),
     };
   }
+  if (frame.type === 'worktree.git' || frame.type.startsWith('terminal.')) {
+    const workspace = readWorkspaceSpecState(db);
+    if (workspace?.contract === 'sandbox_v1') {
+      if (workspace.desiredState === 'deleted' || owners.stop.inFlight())
+        return {
+          error: controlRequestFailure('not_ready', 'The workspace is not available', true),
+        };
+      // `requestTerminal` already fences the snapshot with its reason and sessionId.
+      if (frame.type === 'worktree.git') owners.snapshots.fence('workspace_mutation');
+    }
+  }
   const promise = owners.pending.register(
     frame.requestId,
     socket,
     timeoutMs,
     timeoutFailure,
-    onWrapperReply
+    onWrapperReply,
+    disconnectFailure
   );
   if (!owners.wrapper.send(socket, frame)) {
     owners.pending.settle(
@@ -302,23 +360,17 @@ export async function beginControlRequest(
 export function resolveControlReply(
   pending: PendingRequests,
   ws: WebSocket,
-  message: string | ArrayBuffer
+  message: DecodedWrapperMessage | string | ArrayBuffer
 ): void {
-  let parsed: unknown;
-  try {
-    const text = typeof message === 'string' ? message : new TextDecoder().decode(message);
-    parsed = JSON.parse(text);
-  } catch {
+  const decoded = toDecodedWrapperMessage(message);
+  if (!decoded.ok || !isCorrelatedResultFrame(decoded.value)) {
     return;
   }
-  if (!isCorrelatedResultFrame(parsed)) {
+  const validation = validateWrapperFrame(decoded);
+  if (!validation.ok || !isCorrelatedResultFrame(validation.frame)) {
     return;
   }
-  const result = controlPlaneWrapperFrameSchema.safeParse(parsed);
-  if (!result.success || !isCorrelatedResultFrame(result.data)) {
-    return;
-  }
-  const frame = result.data;
+  const frame = validation.frame;
   pending.reply(
     ws,
     frame.requestId,
@@ -339,6 +391,16 @@ export async function requestWorktreeCapture(
   input: ControlPlaneWorktreeCaptureInput
 ): Promise<ControlPlaneControlResult> {
   const parsed = controlPlaneWorktreeCaptureInputSchema.parse(input);
+  if (
+    parsed.operation === 'snapshot' &&
+    readWorkspaceSpec(db)?.spec.repositoryPolicy === 'isolated-read-only'
+  ) {
+    return controlRequestFailure(
+      'unsupported',
+      'Fresh repository workspaces do not capture snapshots',
+      false
+    );
+  }
   const handoff = await platform.enqueue(async () => {
     const requestId = crypto.randomUUID();
     const frame: ControlPlaneWrapperFrame =
@@ -371,7 +433,8 @@ export async function requestWorktreeGit(
       session: parsed.session,
       payload: parsed.payload,
     };
-    // A lost reply after a lease push leaves the outcome unknown, so a timeout must not invite a retry.
+    // A lost reply after a lease push leaves the outcome unknown, so neither a timeout nor a
+    // disconnect of the in-flight request may invite a retry.
     return beginControlRequest(
       db,
       owners,
@@ -380,6 +443,13 @@ export async function requestWorktreeGit(
       controlRequestFailure(
         'operation_outcome_unknown',
         'The sandbox did not answer the branch operation in time; it may have completed',
+        false
+      ),
+      undefined,
+      undefined,
+      controlRequestFailure(
+        'operation_outcome_unknown',
+        'The sandbox disconnected while the branch operation was in flight; it may have completed',
         false
       )
     );
@@ -419,16 +489,53 @@ export async function requestKilo(
   input: ControlPlaneKiloRequestInput
 ): Promise<ControlPlaneControlResult> {
   const parsed = controlPlaneKiloRequestInputSchema.parse(input);
-  const handoff = await platform.enqueue(async () => {
-    const frame: ControlPlaneWrapperFrame = {
-      type: 'kilo.request',
-      requestId: crypto.randomUUID(),
-      session: parsed.session,
-      operation: parsed.operation,
-    };
-    return beginControlRequest(db, owners, frame);
+  const timeoutMs = Math.min(owners.pending.timeoutMs(), NATIVE_READ_QUEUE_TIMEOUT_MS);
+  let expired = false;
+  return new Promise<ControlPlaneControlResult>((resolve, reject) => {
+    let settled = false;
+    const queueTimeout = controlRequestFailure('not_ready', NATIVE_READ_QUEUE_TIMED_OUT, true);
+    const deadline = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      expired = true;
+      resolve(queueTimeout);
+    }, timeoutMs);
+    try {
+      void platform
+        .enqueue(async () => {
+          if (expired) return undefined;
+          const frame: ControlPlaneWrapperFrame = {
+            type: 'kilo.request',
+            requestId: crypto.randomUUID(),
+            session: parsed.session,
+            operation: parsed.operation,
+          };
+          return beginControlRequest(db, owners, frame);
+        })
+        .then(
+          queued => {
+            clearTimeout(deadline);
+            if (settled) return;
+            settled = true;
+            if (queued === undefined) {
+              resolve(queueTimeout);
+              return;
+            }
+            resolve('error' in queued ? queued.error : queued.promise);
+          },
+          error => {
+            clearTimeout(deadline);
+            if (settled) return;
+            settled = true;
+            reject(error);
+          }
+        );
+    } catch (error) {
+      clearTimeout(deadline);
+      settled = true;
+      reject(error);
+    }
   });
-  return 'error' in handoff ? handoff.error : handoff.promise;
 }
 
 /**

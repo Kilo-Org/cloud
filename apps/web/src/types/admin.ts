@@ -1,3 +1,4 @@
+import { KILO_PASS_ORG_AGREEMENT_STATES } from '@kilocode/app-shared/commerce';
 import * as z from 'zod';
 import type {
   User,
@@ -6,15 +7,18 @@ import type {
   OrganizationMembership,
   AutoTopUpConfig,
 } from '@kilocode/db/schema';
-import type { describePaymentMethods } from '@kilocode/web-shared/lib/admin-utils-serverside';
+import type { PaymentMethodStatus } from '@kilocode/web-shared/lib/payment-method-status';
 import type { UtsRecoveryState } from '@/lib/user/uts-recovery-state';
 import { OrganizationSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { type BalanceForUser } from '@kilocode/web-shared/lib/user/balance';
-import type { PaginationMetadata } from '@kilocode/web-shared/types/pagination';
+import {
+  PaginationMetadataSchema,
+  type PaginationMetadata,
+} from '@kilocode/web-shared/types/pagination';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import type { ClientUser } from '@/lib/user/client-user';
 
-export type PaymentMethodStatus = Awaited<ReturnType<typeof describePaymentMethods>>;
+export type { PaymentMethodStatus };
 
 export type HasPaymentStatus = {
   paymentMethodStatus: PaymentMethodStatus;
@@ -64,9 +68,7 @@ export const AdminOrganizationSchema = OrganizationSchema.extend({
   subscription_amount_usd: z.number().nullable(),
   latest_stripe_status: z.string().nullable(),
   kilo_pass_tier: z.string().nullable(),
-  kilo_pass_state: z
-    .enum(['pending_payment', 'active', 'cancel_at_period_end', 'ended'])
-    .nullable(),
+  kilo_pass_state: z.enum(KILO_PASS_ORG_AGREEMENT_STATES).nullable(),
   kiloclaw_count: z.number(),
   has_github_integration: z.boolean(),
   has_gitlab_integration: z.boolean(),
@@ -78,12 +80,7 @@ export const AdminOrganizationSchema = OrganizationSchema.extend({
 
 export const OrganizationsApiGetResponseSchema = z.object({
   organizations: z.array(AdminOrganizationSchema),
-  pagination: z.object({
-    page: z.number(),
-    limit: z.number(),
-    total: z.number(),
-    totalPages: z.number(),
-  }),
+  pagination: PaginationMetadataSchema,
 });
 
 export type NoteWithAdminUser = UserAdminNote & {
@@ -108,6 +105,22 @@ export const AdminCreditTransactionSchema = z.object({
 });
 
 export type AdminCreditTransaction = z.infer<typeof AdminCreditTransactionSchema>;
+
+export const AdminCreditTransactionsSummarySchema = z.object({
+  total_count: z.number(),
+  total_microdollars: z.number(),
+});
+
+export type AdminCreditTransactionsSummary = z.infer<typeof AdminCreditTransactionsSummarySchema>;
+
+export const AdminCreditTransactionsPageSchema = z.object({
+  credit_transactions: z.array(AdminCreditTransactionSchema),
+  next_cursor: z.string().nullable(),
+  has_more: z.boolean(),
+  summary: AdminCreditTransactionsSummarySchema,
+});
+
+export type AdminCreditTransactionsPage = z.infer<typeof AdminCreditTransactionsPageSchema>;
 
 export type AddCreditRequest = {
   email: string;
@@ -138,17 +151,28 @@ export const sortableFields = [
 
 export type SortableField = (typeof sortableFields)[number];
 
+export const STYTCH_FINGERPRINT_TYPES = [
+  'visitor_fingerprint',
+  'browser_fingerprint',
+  'network_fingerprint',
+  'hardware_fingerprint',
+] as const;
+
+export type StytchFingerprintType = (typeof STYTCH_FINGERPRINT_TYPES)[number];
 export const ascendingFirstFields: SortableField[] = ['google_user_email'];
 
-export type OrganizationSortableField =
-  | 'name'
-  | 'microdollars_used'
-  | 'balance'
-  | 'member_count'
-  | 'plan'
-  | 'kilo_pass_tier'
-  | 'latest_stripe_status'
-  | 'subscription_amount_usd';
+export const organizationSortableFields = [
+  'name',
+  'microdollars_used',
+  'balance',
+  'member_count',
+  'plan',
+  'kilo_pass_tier',
+  'latest_stripe_status',
+  'subscription_amount_usd',
+] as const;
+
+export type OrganizationSortableField = (typeof organizationSortableFields)[number];
 
 export type CreditCategorySortableField =
   | 'credit_category'
@@ -173,3 +197,37 @@ export type SortConfig = {
   field: SortableField;
   direction: 'asc' | 'desc';
 };
+
+export const hasValidationFilterValues = ['all', 'true', 'false'] as const;
+export type HasValidationFilter = (typeof hasValidationFilterValues)[number];
+
+export const blockedStatusFilterValues = ['all', 'blocked', 'not_blocked'] as const;
+export type BlockedStatusFilter = (typeof blockedStatusFilterValues)[number];
+
+export const orgMembershipFilterValues = ['all', 'in_org', 'not_in_org'] as const;
+export type OrgMembershipFilter = (typeof orgMembershipFilterValues)[number];
+
+export const paymentStatusFilterValues = ['all', 'paid', 'never_paid'] as const;
+export type PaymentStatusFilter = (typeof paymentStatusFilterValues)[number];
+
+export const autoTopUpFilterValues = ['all', 'enabled', 'disabled'] as const;
+export type AutoTopUpFilter = (typeof autoTopUpFilterValues)[number];
+
+function parseFilter<T extends string>(value: string | null | undefined, allowed: readonly T[]): T {
+  return allowed.includes(value as T) ? (value as T) : ('all' as T);
+}
+
+export const parseHasValidationFilter = (value: string | null | undefined): HasValidationFilter =>
+  parseFilter(value, hasValidationFilterValues);
+
+export const parseBlockedStatusFilter = (value: string | null | undefined): BlockedStatusFilter =>
+  parseFilter(value, blockedStatusFilterValues);
+
+export const parseOrgMembershipFilter = (value: string | null | undefined): OrgMembershipFilter =>
+  parseFilter(value, orgMembershipFilterValues);
+
+export const parsePaymentStatusFilter = (value: string | null | undefined): PaymentStatusFilter =>
+  parseFilter(value, paymentStatusFilterValues);
+
+export const parseAutoTopUpFilter = (value: string | null | undefined): AutoTopUpFilter =>
+  parseFilter(value, autoTopUpFilterValues);

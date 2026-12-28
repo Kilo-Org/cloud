@@ -1,14 +1,24 @@
 import {
-  GITHUB_APP_TOKEN_MAX_TTL_SECONDS,
+  GITHUB_APP_JWT_BACKDATE_SECONDS as BACKDATE_SECONDS,
   GITHUB_RELAY_ERROR_HEADER,
   GITHUB_RELAY_UPSTREAM_HEADER,
   GITHUB_RELAY_UPSTREAM_VALUE,
   GithubAppPermissionMapSchema,
   STS_GITHUB_APP_RELAY,
   STS_GITHUB_APP_RELAY_INSTALLATIONS,
+  extractUnverifiedGithubAccessToken,
   stsGithubAppRelayInstallationByClientId,
+  summarizeGithubAccessTokenReplyShape,
+  validateGithubAccessTokenReply,
+  type AccessTokenValidationDetail,
   type GithubAppPermissionLevel,
   type StsGithubAppRelayInstallationName,
+} from '@kilocode/sts-contracts';
+
+export type {
+  AccessTokenValidationDetail,
+  AccessTokenValidationFailureCheck,
+  UpstreamRepositorySelection,
 } from '@kilocode/sts-contracts';
 
 const STS_INSTALLATION_PATH = `${STS_GITHUB_APP_RELAY.prefix}/orgs/${STS_GITHUB_APP_RELAY.owner}/installation`;
@@ -20,24 +30,20 @@ function stsAccessTokensPath(name: StsGithubAppRelayInstallationName): string {
 }
 
 const GITHUB_API_VERSION = '2022-11-28';
-const GITHUB_IAT_BACKDATE_SECONDS = 60;
 const CLOCK_SKEW_SECONDS = 5;
-const MAX_EXPIRY_TOLERANCE_SECONDS = 120;
-const MAX_EXPIRY_MS = (GITHUB_APP_TOKEN_MAX_TTL_SECONDS + MAX_EXPIRY_TOLERANCE_SECONDS) * 1000;
 const MAX_AUTHORIZATION_LENGTH = 4096;
-const MAX_TOKEN_LENGTH = 2048;
 const MAX_INSTALLATION_REPLY_BYTES = 32 * 1024;
 /** GitHub returns full repository objects; 32 repositories can reach ~200 KiB. */
 const MAX_ACCESS_TOKEN_REPLY_BYTES = 512 * 1024;
 const MAX_ERROR_REPLY_BYTES = 4 * 1024;
 const MAX_ERROR_MESSAGE_LENGTH = 512;
+/** Independent bound for compensating revocation so caller aborts and POST deadlines cannot cancel it. */
+const REVOKE_TIMEOUT_MS = 10_000;
 
 export const MAX_STS_MINT_BODY_BYTES = 4 * 1024;
 
 const BARE_REPO_NAME = /^[A-Za-z0-9._-]{1,100}$/;
-const GITHUB_TOKEN_VALUE = /^[A-Za-z0-9._~+/-]+=*$/;
 const GITHUB_INSTALLATION_AUTH = /^(?:Bearer|token) +[A-Za-z0-9._~+/-]+=*$/i;
-const ISO_UTC_DATETIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/;
 const RETRY_AFTER_SECONDS = /^[0-9]{1,6}$/;
 const PASSTHROUGH_ERROR_STATUSES = new Set([401, 403, 404, 422, 429]);
 const REVOKE_PASSTHROUGH_STATUSES = new Set([401, 403, 404, 429]);
@@ -69,7 +75,7 @@ export type StsTargetMatch =
 /**
  * Exact allow-list for STS's GitHub App calls: no query string, no dot segments, no other
  * organization or installation id. A mint path pins its installation; the App JWT must name that
- * same installation (`stsAppAssertionInstallation`), so one App's key can never mint for another.
+ * same installation (`validateStsAppAssertion`), so one App's key can never mint for another.
  */
 export function matchStsGithubAppTarget(target: string): StsTargetMatch {
   const { prefix, owner } = STS_GITHUB_APP_RELAY;
@@ -130,34 +136,17 @@ function parseJwtPart(part: string): unknown {
 }
 
 /**
- * The installation an App JWT assertion names by its `iss` client id, or null when STS signs for
- * no such App. Shape only: GitHub verifies the signature.
+ * Validates an STS App JWT assertion's shape and lifetime and resolves the installation its `iss`
+ * client id names, or null when invalid or STS signs for no such App. GitHub verifies the
+ * signature.
  */
-export function stsAppAssertionInstallation(
-  authorization: string | null
+export function validateStsAppAssertion(
+  authorization: string | null,
+  now: number
 ): StsGithubAppRelayInstallationName | null {
   if (authorization === null || authorization.length > MAX_AUTHORIZATION_LENGTH) return null;
   const jwt = /^Bearer ([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+$/.exec(authorization);
   if (jwt === null) return null;
-  try {
-    const claims: unknown = parseJwtPart(jwt[2]);
-    if (typeof claims !== 'object' || claims === null || !('iss' in claims)) return null;
-    const iss: unknown = Reflect.get(claims, 'iss');
-    if (typeof iss !== 'string') return null;
-    return stsGithubAppRelayInstallationByClientId(iss)?.name ?? null;
-  } catch {
-    return null;
-  }
-}
-
-/** Shape and lifetime check for an STS App JWT; GitHub verifies the signature. */
-export function isStsAppAssertion(
-  authorization: string | null,
-  now: number
-): authorization is string {
-  if (authorization === null || authorization.length > MAX_AUTHORIZATION_LENGTH) return false;
-  const jwt = /^Bearer ([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+$/.exec(authorization);
-  if (jwt === null) return false;
   try {
     const header = parseJwtPart(jwt[1]);
     const claims = parseJwtPart(jwt[2]);
@@ -173,27 +162,31 @@ export function isStsAppAssertion(
       claims === null ||
       !('iss' in claims) ||
       typeof claims.iss !== 'string' ||
-      stsGithubAppRelayInstallationByClientId(claims.iss) === null ||
       !('iat' in claims) ||
       !('exp' in claims) ||
       Object.keys(claims).length !== 3
     ) {
-      return false;
+      return null;
     }
+    const installation = stsGithubAppRelayInstallationByClientId(claims.iss)?.name ?? null;
+    if (installation === null) return null;
     const { iat, exp } = claims;
     const nowSeconds = Math.floor(now / 1000);
-    return (
-      typeof iat === 'number' &&
-      Number.isSafeInteger(iat) &&
-      iat <= nowSeconds + CLOCK_SKEW_SECONDS &&
-      typeof exp === 'number' &&
-      Number.isSafeInteger(exp) &&
-      exp > nowSeconds &&
-      exp <= nowSeconds + STS_GITHUB_APP_RELAY.assertionLifetimeSeconds + CLOCK_SKEW_SECONDS &&
-      exp - iat <= GITHUB_IAT_BACKDATE_SECONDS + STS_GITHUB_APP_RELAY.assertionLifetimeSeconds
-    );
+    if (
+      typeof iat !== 'number' ||
+      !Number.isSafeInteger(iat) ||
+      iat > nowSeconds + CLOCK_SKEW_SECONDS ||
+      typeof exp !== 'number' ||
+      !Number.isSafeInteger(exp) ||
+      exp <= nowSeconds ||
+      exp > nowSeconds + STS_GITHUB_APP_RELAY.assertionLifetimeSeconds + CLOCK_SKEW_SECONDS ||
+      exp - iat > BACKDATE_SECONDS + STS_GITHUB_APP_RELAY.assertionLifetimeSeconds
+    ) {
+      return null;
+    }
+    return installation;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -268,32 +261,63 @@ export function parseStsAccessTokensBody(bytes: Uint8Array): ParsedAccessTokensR
   };
 }
 
+type BoundedJsonRead =
+  | { ok: true; value: unknown }
+  | { ok: false; reason: 'empty' | 'too_large' | 'aborted' | 'stream_error' | 'invalid_json' };
+
+function readFailureReason(error: unknown, signal: AbortSignal): 'aborted' | 'stream_error' {
+  if (
+    signal.aborted ||
+    (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError'))
+  ) {
+    return 'aborted';
+  }
+  return 'stream_error';
+}
+
 async function readBoundedJson(
   body: ReadableStream<Uint8Array> | null,
   maxBytes: number,
   signal: AbortSignal
-): Promise<{ ok: true; value: unknown } | { ok: false }> {
-  if (body === null) return { ok: false };
+): Promise<BoundedJsonRead> {
+  if (body === null) return { ok: false, reason: 'empty' };
   const reader = body.getReader();
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
   let bytes = 0;
   let text = '';
   let complete = false;
   try {
-    signal.throwIfAborted();
+    if (signal.aborted) return { ok: false, reason: 'aborted' };
     for (;;) {
-      const chunk = await reader.read();
+      let chunk: Awaited<ReturnType<typeof reader.read>>;
+      try {
+        chunk = await reader.read();
+      } catch (error) {
+        return { ok: false, reason: readFailureReason(error, signal) };
+      }
       if (chunk.done) {
         complete = true;
-        signal.throwIfAborted();
-        return { ok: true, value: JSON.parse(text + decoder.decode()) };
+        if (bytes === 0) return { ok: false, reason: 'empty' };
+        let finalText: string;
+        try {
+          finalText = text + decoder.decode();
+        } catch {
+          return { ok: false, reason: 'invalid_json' };
+        }
+        try {
+          return { ok: true, value: JSON.parse(finalText) };
+        } catch {
+          return { ok: false, reason: 'invalid_json' };
+        }
       }
       bytes += chunk.value.byteLength;
-      if (bytes > maxBytes) return { ok: false };
-      text += decoder.decode(chunk.value, { stream: true });
+      if (bytes > maxBytes) return { ok: false, reason: 'too_large' };
+      try {
+        text += decoder.decode(chunk.value, { stream: true });
+      } catch {
+        return { ok: false, reason: 'invalid_json' };
+      }
     }
-  } catch {
-    return { ok: false };
   } finally {
     if (!complete) void reader.cancel().catch(() => undefined);
     reader.releaseLock();
@@ -317,6 +341,7 @@ function validateInstallationReply(
   const account: unknown = Reflect.get(value, 'account');
   if (
     id !== pinned.installationId ||
+    Reflect.get(value, 'app_id') !== pinned.appId ||
     appSlug !== pinned.appSlug ||
     typeof account !== 'object' ||
     account === null ||
@@ -328,102 +353,6 @@ function validateInstallationReply(
     id: pinned.installationId,
     app_slug: pinned.appSlug,
     account: { login: pinned.owner },
-  };
-}
-
-type ValidatedAccessTokenReply = {
-  token: string;
-  expires_at: string;
-  permissions: Record<string, GithubAppPermissionLevel>;
-  repositories: { full_name: string }[];
-  repository_selection: 'selected';
-};
-
-function extractUnverifiedToken(value: unknown): string | null {
-  if (typeof value !== 'object' || value === null) return null;
-  const token: unknown = Reflect.get(value, 'token');
-  if (typeof token !== 'string' || token.length === 0 || token.length > MAX_TOKEN_LENGTH) {
-    return null;
-  }
-  return GITHUB_TOKEN_VALUE.test(token) ? token : null;
-}
-
-function validateAccessTokenReply(
-  value: unknown,
-  requestedRepos: readonly string[],
-  requestedPermissions: Readonly<Record<string, GithubAppPermissionLevel>>,
-  now: number,
-  owner: string
-): { ok: true; reply: ValidatedAccessTokenReply } | { ok: false; unverifiedToken: string | null } {
-  const unverifiedToken = extractUnverifiedToken(value);
-  if (typeof value !== 'object' || value === null || unverifiedToken === null) {
-    return { ok: false, unverifiedToken };
-  }
-  const expiresAtRaw: unknown = Reflect.get(value, 'expires_at');
-  const selection: unknown = Reflect.get(value, 'repository_selection');
-  const rawRepos: unknown = Reflect.get(value, 'repositories');
-  const rawPermissions: unknown = Reflect.get(value, 'permissions');
-  if (
-    typeof expiresAtRaw !== 'string' ||
-    !ISO_UTC_DATETIME.test(expiresAtRaw) ||
-    selection !== 'selected' ||
-    !Array.isArray(rawRepos) ||
-    typeof rawPermissions !== 'object' ||
-    rawPermissions === null ||
-    Array.isArray(rawPermissions)
-  ) {
-    return { ok: false, unverifiedToken };
-  }
-  const expiresAt = Date.parse(expiresAtRaw);
-  if (!Number.isFinite(expiresAt) || expiresAt <= now || expiresAt > now + MAX_EXPIRY_MS) {
-    return { ok: false, unverifiedToken };
-  }
-  if (new Date(expiresAt).toISOString().slice(0, 19) !== expiresAtRaw.slice(0, 19)) {
-    return { ok: false, unverifiedToken };
-  }
-
-  const expectedRepos = new Set(requestedRepos.map(name => `${owner}/${name}`.toLowerCase()));
-  const repositories: { full_name: string }[] = [];
-  const seenRepos = new Set<string>();
-  for (const entry of rawRepos) {
-    if (typeof entry !== 'object' || entry === null) return { ok: false, unverifiedToken };
-    const fullName: unknown = Reflect.get(entry, 'full_name');
-    if (typeof fullName !== 'string' || fullName.length === 0) {
-      return { ok: false, unverifiedToken };
-    }
-    const lower = fullName.toLowerCase();
-    if (!expectedRepos.has(lower) || seenRepos.has(lower)) {
-      return { ok: false, unverifiedToken };
-    }
-    seenRepos.add(lower);
-    repositories.push({ full_name: fullName });
-  }
-  if (repositories.length !== expectedRepos.size) return { ok: false, unverifiedToken };
-
-  const permissions: Record<string, GithubAppPermissionLevel> = {};
-  for (const name of Object.keys(rawPermissions)) {
-    const level: unknown = Reflect.get(rawPermissions, name);
-    if (level !== 'read' && level !== 'write') return { ok: false, unverifiedToken };
-    if (name === 'metadata' && level === 'read') {
-      permissions[name] = level;
-      continue;
-    }
-    if (requestedPermissions[name] !== level) return { ok: false, unverifiedToken };
-    permissions[name] = level;
-  }
-  for (const [name, level] of Object.entries(requestedPermissions)) {
-    if (permissions[name] !== level) return { ok: false, unverifiedToken };
-  }
-
-  return {
-    ok: true,
-    reply: {
-      token: unverifiedToken,
-      expires_at: expiresAtRaw,
-      permissions,
-      repositories,
-      repository_selection: 'selected',
-    },
   };
 }
 
@@ -446,12 +375,37 @@ function relayErrorResponse(
   );
 }
 
+async function cancelUpstreamBody(response: Response): Promise<void> {
+  try {
+    await response.body?.cancel();
+  } catch {
+    // Errored or reset upstream streams reject cancellation; containment preserves relay framing.
+  }
+}
+
 /**
  * Forwards a GitHub 4xx error status with at most its short string `message` and numeric
  * `Retry-After` so STS can classify causes such as `ip_allow_list` and `secondary_rate_limit`.
- * Never sets `GITHUB_RELAY_ERROR_HEADER` (which identifies relay-originated refusals).
+ * Never sets `GITHUB_RELAY_ERROR_HEADER` (which identifies relay-originated refusals). A body
+ * read that fails due to a stream error, abort/timeout, or malformed JSON is not a clean refusal:
+ * it becomes a relay 502 without upstream provenance so STS retries it as transient.
  */
-async function forwardGithubError(upstream: Response, signal: AbortSignal): Promise<Response> {
+async function forwardGithubError(
+  upstream: Response,
+  signal: AbortSignal
+): Promise<{ response: Response; reason: string | null }> {
+  const parsed = await readBoundedJson(upstream.body, MAX_ERROR_REPLY_BYTES, signal);
+  if (
+    !parsed.ok &&
+    (parsed.reason === 'aborted' ||
+      parsed.reason === 'stream_error' ||
+      parsed.reason === 'invalid_json')
+  ) {
+    return {
+      response: relayErrorResponse(502, 'upstream_unavailable', 'upstream_unavailable'),
+      reason: 'upstream_unavailable',
+    };
+  }
   const headers: Record<string, string> = {
     'cache-control': 'no-store',
     [GITHUB_RELAY_UPSTREAM_HEADER]: GITHUB_RELAY_UPSTREAM_VALUE,
@@ -460,7 +414,6 @@ async function forwardGithubError(upstream: Response, signal: AbortSignal): Prom
   if (retryAfter !== null && RETRY_AFTER_SECONDS.test(retryAfter)) {
     headers['retry-after'] = retryAfter;
   }
-  const parsed = await readBoundedJson(upstream.body, MAX_ERROR_REPLY_BYTES, signal);
   const message =
     parsed.ok &&
     typeof parsed.value === 'object' &&
@@ -468,18 +421,22 @@ async function forwardGithubError(upstream: Response, signal: AbortSignal): Prom
     typeof Reflect.get(parsed.value, 'message') === 'string'
       ? (Reflect.get(parsed.value, 'message') as string).slice(0, MAX_ERROR_MESSAGE_LENGTH)
       : null;
-  return Response.json(message === null ? {} : { message }, {
+  const response = Response.json(message === null ? {} : { message }, {
     status: upstream.status,
     headers,
   });
+  return { response, reason: null };
 }
 
 async function revokeUnverifiedToken(
   fetchImpl: (url: string, init: RequestInit) => Promise<Response>,
   githubOrigin: string,
-  token: string,
-  signal: AbortSignal
+  token: string
 ): Promise<void> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => {
+    if (!controller.signal.aborted) controller.abort(new Error('revoke_deadline'));
+  }, REVOKE_TIMEOUT_MS);
   try {
     const response = await fetchImpl(`${githubOrigin}/installation/token`, {
       method: 'DELETE',
@@ -490,24 +447,33 @@ async function revokeUnverifiedToken(
         'user-agent': 'kilo-github-app-relay (sts)',
       },
       redirect: 'manual',
-      signal,
+      signal: controller.signal,
     });
-    await response.body?.cancel();
+    await cancelUpstreamBody(response);
   } catch {
     // Best-effort revocation; the token expires within the hour and is never returned.
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
-export type StsUpstreamResult = { response: Response; reason: string | null };
+export type StsUpstreamResult = {
+  response: Response;
+  reason: string | null;
+  detail?: AccessTokenValidationDetail;
+};
 
 export async function forwardStsGithubAppRequest(options: {
   route: StsGithubAppRoute;
   githubOrigin: string;
   githubAuthorization: string;
+  /** The installation named by the already-validated App assertion; null on revoke. */
+  appInstallationName: StsGithubAppRelayInstallationName | null;
   mintRequest: Extract<ParsedAccessTokensRequest, { ok: true }> | null;
   fetch: (url: string, init: RequestInit) => Promise<Response>;
   signal: AbortSignal;
   now: () => number;
+  waitUntil?: (promise: Promise<unknown>) => void;
 }): Promise<StsUpstreamResult> {
   const { route, githubOrigin, githubAuthorization, mintRequest, signal, now } = options;
   const headers: Record<string, string> = {
@@ -535,7 +501,12 @@ export async function forwardStsGithubAppRequest(options: {
   }
 
   if (route.name === 'sts-revoke') {
-    await upstream.body?.cancel();
+    // 403/429 revocations need GitHub's message and Retry-After to classify rate limits and
+    // choose backoff; keep the same bounded forward as lookup and mint errors.
+    if (upstream.status === 403 || upstream.status === 429) {
+      return await forwardGithubError(upstream, signal);
+    }
+    await cancelUpstreamBody(upstream);
     if (upstream.status === 204 || REVOKE_PASSTHROUGH_STATUSES.has(upstream.status)) {
       return {
         response: new Response(null, {
@@ -555,22 +526,19 @@ export async function forwardStsGithubAppRequest(options: {
   }
 
   if (PASSTHROUGH_ERROR_STATUSES.has(upstream.status)) {
-    return {
-      response: await forwardGithubError(upstream, signal),
-      reason: null,
-    };
+    return await forwardGithubError(upstream, signal);
   }
 
   if (route.name === 'sts-installation') {
     if (upstream.status !== 200) {
-      await upstream.body?.cancel();
+      await cancelUpstreamBody(upstream);
       return {
         response: relayErrorResponse(502, 'upstream_unavailable', 'upstream_unavailable'),
         reason: 'upstream_unavailable',
       };
     }
     const parsed = await readBoundedJson(upstream.body, MAX_INSTALLATION_REPLY_BYTES, signal);
-    const expected = stsAppAssertionInstallation(githubAuthorization);
+    const expected = options.appInstallationName;
     const validated =
       parsed.ok && expected !== null ? validateInstallationReply(parsed.value, expected) : null;
     if (validated === null) {
@@ -593,7 +561,7 @@ export async function forwardStsGithubAppRequest(options: {
 
   // route.name === 'sts-access-tokens'
   if (mintRequest === null || (upstream.status !== 200 && upstream.status !== 201)) {
-    await upstream.body?.cancel();
+    await cancelUpstreamBody(upstream);
     return {
       response: relayErrorResponse(502, 'upstream_unavailable', 'upstream_unavailable'),
       reason: 'upstream_unavailable',
@@ -604,23 +572,47 @@ export async function forwardStsGithubAppRequest(options: {
     route.installationName === null
       ? null
       : STS_GITHUB_APP_RELAY_INSTALLATIONS[route.installationName];
-  const validated =
-    parsed.ok && pinned !== null
-      ? validateAccessTokenReply(
-          parsed.value,
-          mintRequest.repositories,
-          mintRequest.permissions,
-          now(),
-          pinned.owner
-        )
-      : { ok: false as const, unverifiedToken: null };
+  const validated = !parsed.ok
+    ? {
+        ok: false as const,
+        unverifiedToken: null,
+        detail: {
+          check: 'invalid_json' as const,
+          selection: 'absent' as const,
+          reposCount: null,
+          hasMetadataRead: false,
+          permissionCount: null,
+        },
+      }
+    : pinned === null
+      ? {
+          ok: false as const,
+          unverifiedToken: extractUnverifiedGithubAccessToken(parsed.value),
+          detail: {
+            check: 'installation_unmapped' as const,
+            ...summarizeGithubAccessTokenReplyShape(parsed.value),
+          },
+        }
+      : validateGithubAccessTokenReply(parsed.value, {
+          repositories: mintRequest.repositories.map(name => `${pinned.owner}/${name}`),
+          permissions: mintRequest.permissions,
+          now: now(),
+        });
   if (!validated.ok) {
     if (validated.unverifiedToken !== null) {
-      await revokeUnverifiedToken(options.fetch, githubOrigin, validated.unverifiedToken, signal);
+      // The 502 does not depend on revocation; keep the in-flight slot and response off the
+      // compensation path while its independent deadline still bounds the attempt.
+      const revocation = revokeUnverifiedToken(
+        options.fetch,
+        githubOrigin,
+        validated.unverifiedToken
+      ).catch(() => undefined);
+      options.waitUntil?.(revocation);
     }
     return {
       response: relayErrorResponse(502, 'upstream_unavailable', 'upstream_invalid_response'),
       reason: 'sts_upstream_invalid_response',
+      detail: validated.detail,
     };
   }
   return {

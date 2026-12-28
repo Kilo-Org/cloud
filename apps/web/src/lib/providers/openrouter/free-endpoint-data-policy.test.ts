@@ -24,7 +24,7 @@ function offering(slug: string, isFree = false): OpenRouterModel {
       provider_display_name: 'Test',
       is_free: isFree,
       pricing: { prompt: '0.1', completion: '0.2' },
-      data_policy: { training: false, retainsPrompts: false },
+      data_policy: { noTraining: true, zdr: true },
     },
   };
 }
@@ -57,7 +57,7 @@ describe('applyFreeEndpointDataPolicy', () => {
       },
       unavailableModelIds: noUnavailableModels,
     });
-    expect(model.endpoint.data_policy).toEqual({ training: true, retainsPrompts: true });
+    expect(model.endpoint.data_policy).toEqual({ noTraining: false, zdr: false });
   });
 
   test.each(['example/Promo', 'stealth/test', '~example/promo-latest'])(
@@ -66,8 +66,8 @@ describe('applyFreeEndpointDataPolicy', () => {
       const model = offering(id);
       if (!model.endpoint) throw new Error('expected endpoint');
       model.endpoint.data_policy = {
-        training: false,
-        retainsPrompts: false,
+        noTraining: true,
+        zdr: true,
         safetyRetention: true,
       };
       await applyFreeEndpointDataPolicy({
@@ -83,7 +83,7 @@ describe('applyFreeEndpointDataPolicy', () => {
         },
         unavailableModelIds: noUnavailableModels,
       });
-      expect(model.endpoint.data_policy).toEqual({ training: true, retainsPrompts: true });
+      expect(model.endpoint.data_policy).toEqual({ noTraining: false, zdr: false });
     }
   );
 
@@ -107,11 +107,11 @@ describe('applyFreeEndpointDataPolicy', () => {
       openRouterFreeEndpoints,
     });
 
-    expect(freeVariant.endpoint?.data_policy).toEqual({ training: true, retainsPrompts: true });
-    expect(matching.endpoint?.data_policy).toEqual({ training: true, retainsPrompts: true });
+    expect(freeVariant.endpoint?.data_policy).toEqual({ noTraining: false, zdr: false });
+    expect(matching.endpoint?.data_policy).toEqual({ noTraining: false, zdr: false });
     expect(otherProvider.endpoint?.data_policy).toEqual({
-      training: false,
-      retainsPrompts: false,
+      noTraining: true,
+      zdr: true,
     });
   });
 
@@ -130,7 +130,7 @@ describe('applyFreeEndpointDataPolicy', () => {
       ),
     });
 
-    expect(model.endpoint?.data_policy).toEqual({ training: false, retainsPrompts: false });
+    expect(model.endpoint?.data_policy).toEqual({ noTraining: true, zdr: true });
   });
 
   test('ignores unavailable OpenRouter free models', async () => {
@@ -146,8 +146,8 @@ describe('applyFreeEndpointDataPolicy', () => {
       openRouterFreeEndpoints: getOpenRouterFreeEndpoints(providerModelData, unavailableModelIds),
     });
 
-    expect(freeVariant.endpoint?.data_policy).toEqual({ training: false, retainsPrompts: false });
-    expect(model.endpoint?.data_policy).toEqual({ training: false, retainsPrompts: false });
+    expect(freeVariant.endpoint?.data_policy).toEqual({ noTraining: true, zdr: true });
+    expect(model.endpoint?.data_policy).toEqual({ noTraining: true, zdr: true });
   });
 
   test('does not collect free keys from offerings injected later', async () => {
@@ -166,6 +166,6 @@ describe('applyFreeEndpointDataPolicy', () => {
       openRouterFreeEndpoints,
     });
 
-    expect(model.endpoint?.data_policy).toEqual({ training: false, retainsPrompts: false });
+    expect(model.endpoint?.data_policy).toEqual({ noTraining: true, zdr: true });
   });
 });

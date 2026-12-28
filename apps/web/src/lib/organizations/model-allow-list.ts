@@ -4,9 +4,13 @@ import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import { modelsByProvider } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
-import { readModelAllowList } from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
+import {
+  MODEL_RESTRICTIONS_PLAN,
+  readModelAllowList,
+} from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
 import { buildModelIdToProviderSlugsIndex } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
+import { fromStoredModelsByProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/stored-catalog';
 
 /*
  * Enterprise organizations that accept new models inherit the catalog minus `model_deny_list`.
@@ -119,11 +123,14 @@ export function modelAccessListsForUpdate(params: {
   request: ModelAccessRequest;
 }): { modelAllowList: string[]; modelDenyList: string[] } {
   const { catalog, request } = params;
-  // A deny-all baseline can predate the list of individual denials. A delta enabling one model
+  // A deny-all baseline also covers models without an individual denial. A delta enabling one model
   // must not treat every other model as pending automatic admission.
   const settings =
     !params.settings.disable_new_models && hasExplicitDenyAll(params.settings)
-      ? { ...params.settings, model_deny_list: [...catalog] }
+      ? {
+          ...params.settings,
+          model_deny_list: [...(params.settings.model_deny_list ?? []), ...catalog],
+        }
       : params.settings;
   const storedDenyList = settings.model_deny_list ?? [];
   const current = readModelAllowList(settings) ?? computeModelAllowList(catalog, storedDenyList);
@@ -186,7 +193,7 @@ export async function readModelCatalogForEdit(
     .from(modelsByProvider)
     .orderBy(desc(modelsByProvider.id))
     .limit(1);
-  return row ? getCatalogModelIds(row.data) : null;
+  return row ? getCatalogModelIds(fromStoredModelsByProvider(row.data)) : null;
 }
 
 /**
@@ -205,11 +212,13 @@ export async function lockSnapshotPublication(tx: DrizzleTransaction): Promise<v
 function catalogExcept(catalog: SQL, excluded: SQL) {
   return sql`coalesce((
     SELECT jsonb_agg(model.id ORDER BY model.id COLLATE "C")
-    FROM jsonb_array_elements_text(${catalog}) AS model(id)
-    WHERE NOT EXISTS (
-      SELECT 1 FROM jsonb_array_elements_text(${excluded}) AS known(id)
-      WHERE split_part(known.id, ':', 1) = model.id
-    )
+    FROM (
+      SELECT model.id
+      FROM jsonb_array_elements_text(${catalog}) AS model(id)
+      EXCEPT
+      SELECT split_part(known.id, ':', 1)
+      FROM jsonb_array_elements_text(${excluded}) AS known(id)
+    ) AS model
   ), '[]'::jsonb)`;
 }
 
@@ -218,7 +227,8 @@ function catalogExcept(catalog: SQL, excluded: SQL) {
  * Remember it before publishing the gap. A returning id needs no write; the next admin edit
  * compacts the history. Freeze a missing pin against the previous catalog (or the first
  * snapshot on bootstrap). A restored or upgraded organization may still have an unpinned
- * catalog copy. Release that copy on the next catalog change, preserving explicit deny-all.
+ * catalog copy. Release that copy on the next catalog change. An empty list is always an
+ * explicit deny-all, with or without a deny list beside it, so it is never released.
  */
 export async function preserveModelAccessOnCatalogChange(
   tx: DrizzleTransaction,
@@ -235,11 +245,18 @@ export async function preserveModelAccessOnCatalogChange(
     sql`${JSON.stringify([...(previous ?? current)])}::jsonb`,
     denials
   );
-  const inherited = catalogExcept(sql`${JSON.stringify([...current])}::jsonb`, denials);
-  const forgotten = catalogExcept(
+  const forgottenExpression = sql`CASE WHEN org.plan = ${MODEL_RESTRICTIONS_PLAN} AND org.deleted_at IS NULL AND ${pinned} AND ${hasList} THEN ${catalogExcept(
     sql`${JSON.stringify([...removed])}::jsonb`,
     sql`(org.settings->'model_allow_list') || (${denials})`
-  );
+  )} ELSE '[]'::jsonb END`;
+  const forgottenSource = removed.size
+    ? sql`
+        CROSS JOIN LATERAL (
+          SELECT ${forgottenExpression} AS forgotten
+          LIMIT 1
+        ) AS forgotten_source`
+    : sql``;
+  const forgotten = removed.size ? sql`forgotten_source.forgotten` : sql`'[]'::jsonb`;
   await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
   await tx.execute(sql`
     WITH changes AS MATERIALIZED (
@@ -248,11 +265,10 @@ export async function preserveModelAccessOnCatalogChange(
           ELSE jsonb_set(org.settings, '{model_allow_list}', ${baseline}) END
         ELSE org.settings - 'model_allow_list' END AS settings
       FROM organizations AS org
-      WHERE org.plan = 'enterprise' AND org.deleted_at IS NULL
+      ${forgottenSource}
+      WHERE org.plan = ${MODEL_RESTRICTIONS_PLAN} AND org.deleted_at IS NULL
         AND CASE WHEN ${pinned} THEN NOT ${hasList} OR ${forgotten} <> '[]'::jsonb
-          WHEN org.settings->'model_allow_list' = '[]'::jsonb THEN
-            jsonb_array_length(${denials}) > 0 AND ${inherited} <> '[]'::jsonb
-          ELSE ${hasList} END
+          ELSE ${hasList} AND org.settings->'model_allow_list' <> '[]'::jsonb END
       ORDER BY org.id FOR NO KEY UPDATE OF org
     )
     UPDATE organizations AS org

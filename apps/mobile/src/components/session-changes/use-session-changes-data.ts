@@ -23,39 +23,38 @@ type RefreshFailure = {
   readonly atRevision: number | null;
 };
 
-export function useSessionChangesData(sessionId: string) {
+export function useSessionChangesData(
+  sessionId: string,
+  initialScope?: {
+    readonly initialCloudAgentSessionId?: string | null;
+    readonly initialOrganizationId?: string;
+  }
+) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const { t } = useTranslation();
   const { utsUserId, signInWithUts } = useAuth();
   const personalDiffAvailable = utsUserId !== undefined;
 
-  const sessionQuery = useQuery(trpc.cliSessionsV2.get.queryOptions({ session_id: sessionId }));
-  const cloudAgentSessionId = parseCloudAgentSessionId(sessionQuery.data?.cloud_agent_session_id);
-  const organizationId = parseOrganizationScope(sessionQuery.data?.organization_id);
-  const readOnly = sessionQuery.isSuccess && cloudAgentSessionId === null;
+  const initialCloudAgentSessionId = parseCloudAgentSessionId(
+    initialScope?.initialCloudAgentSessionId
+  );
+  const initialOrganizationId = parseOrganizationScope(initialScope?.initialOrganizationId);
 
-  const cloudSessionKey = [
-    'session-changes',
-    'cloud-session',
-    cloudAgentSessionId,
-    organizationId ?? null,
-  ] as const;
-  const cloudSessionQuery = useQuery({
-    queryKey: cloudSessionKey,
-    queryFn: () => {
-      if (cloudAgentSessionId === null) {
-        throw new Error('No Cloud Agent session');
-      }
-      return organizationId
-        ? trpcClient.organizations.cloudAgentNext.getSession.query({
-            cloudAgentSessionId,
-            organizationId,
-          })
-        : trpcClient.cloudAgentNext.getSession.query({ cloudAgentSessionId });
-    },
-    enabled: cloudAgentSessionId !== null,
-  });
+  const sessionQuery = useQuery(
+    trpc.cliSessionsV2.getWithRuntimeState.queryOptions({ session_id: sessionId })
+  );
+  // Route params let the worktree capture start beside the metadata read. Once
+  // the session read settles, its scope is authoritative over the route.
+  const cloudAgentSessionId = sessionQuery.isSuccess
+    ? parseCloudAgentSessionId(sessionQuery.data.cloud_agent_session_id)
+    : initialCloudAgentSessionId;
+  const organizationId = sessionQuery.isSuccess
+    ? parseOrganizationScope(sessionQuery.data.organization_id)
+    : initialOrganizationId;
+  const readOnly = sessionQuery.isSuccess && cloudAgentSessionId === null;
+  const cloudSessionQuery = sessionQuery;
+  const cloudSession = sessionQuery.data?.runtimeState ?? undefined;
 
   const changesKey = [
     'session-changes',
@@ -193,7 +192,7 @@ export function useSessionChangesData(sessionId: string) {
     organizationId,
     readOnly,
     cloudSessionQuery,
-    cloudSession: cloudSessionQuery.data,
+    cloudSession,
     changesQuery,
     changesKey,
     snapshot,

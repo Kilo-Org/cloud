@@ -39,13 +39,13 @@ export async function seedUserGithubToken(input: {
     credential_source: 'github_app' as const,
     github_user_id: input.githubUserId,
     github_login: input.githubLogin,
-    access_token_encrypted: encryptUserGithubTokenEnvelope(input.token, {
+    access_token_encrypted: await encryptUserGithubTokenEnvelope(input.token, {
       kiloUserId: input.kiloUserId,
       githubUserId: input.githubUserId,
       tokenType: 'access',
     }),
     access_token_expires_at: FAR_FUTURE_ISO,
-    refresh_token_encrypted: encryptUserGithubTokenEnvelope(input.token, {
+    refresh_token_encrypted: await encryptUserGithubTokenEnvelope(input.token, {
       kiloUserId: input.kiloUserId,
       githubUserId: input.githubUserId,
       tokenType: 'refresh',

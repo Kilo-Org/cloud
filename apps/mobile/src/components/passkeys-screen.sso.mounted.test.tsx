@@ -142,7 +142,7 @@ describe('PasskeysScreen SSO approval', () => {
     expect(list.collectSso).toHaveBeenCalledTimes(2);
     expect(list.register).toHaveBeenCalledWith({ managementAuthorization: 'sso-grant-1' });
     await waitFor(() => toastSuccess.mock.calls.length > 0);
-    expect(toastSuccess).toHaveBeenCalledWith('Passkey added.');
+    expect(toastSuccess).toHaveBeenCalledWith('Passkey added.', undefined);
     view.unmount();
   });
 

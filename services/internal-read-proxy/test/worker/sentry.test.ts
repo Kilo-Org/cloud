@@ -1,21 +1,21 @@
 import {
-  AuditEventSchema,
   INTERNAL_READ_PROXY_PATHS as PATHS,
+  INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS,
   InternalReadProxySentryResultSchema,
+  SentryEventProjectionSchema,
+  SentryIssueProjectionSchema,
+  SentryProjectProjectionSchema,
+  SentryReleaseProjectionSchema,
   isInternalReadProxyAuditEvent,
   type BundleResult,
 } from '@kilocode/sts-contracts';
-import {
-  createExecutionContext,
-  env,
-  runInDurableObject,
-  waitOnExecutionContext,
-} from 'cloudflare:test';
+import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
-import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
+import { readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
-import { createSentryProjections } from '../../src/sentry/project';
+import { createSentryProjections, projectText } from '../../src/sentry/project';
 import { sha256Hex } from '../../src/token-ledger';
+import { queryAuditEvents } from './audit-events';
 import { fakeAuthDeps } from './fake-auth';
 
 const Event = createSentryProjections().Event;
@@ -102,30 +102,6 @@ async function setup(fetchUpstream: typeof fetch, configured = true) {
       };
     },
   };
-}
-
-async function queryAudit(tokenId: string) {
-  const events = [];
-  // Admitted events commit in the ledger outbox; executed/failed events stay in the audit shards.
-  const sources = [
-    tokenLedgerStub(env, CONFIG, 'sentry'),
-    ...([0, 1, 2, 3] as const).map(shard => auditShardStub(env, CONFIG, shard)),
-  ];
-  for (const source of sources) {
-    const rows = await runInDurableObject(source, (_instance, state) =>
-      state.storage.sql
-        .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
-        .toArray()
-    );
-    for (const row of rows) {
-      const event = AuditEventSchema.parse(JSON.parse(row.event));
-      if (event.data.attributes.tokenId === tokenId && event.type.includes('.query.')) {
-        events.push(event);
-      }
-    }
-  }
-  events.sort((a, b) => a.time.localeCompare(b.time));
-  return events;
 }
 
 describe('Sentry internal read proxy', () => {
@@ -226,11 +202,15 @@ describe('Sentry internal read proxy', () => {
       limit: '25',
       collapse: 'unhandled',
     });
+    expect(url.searchParams.getAll('project')).toEqual([body.project]);
     expect(url.hash).toBe('');
-    const otherResult = await proxy.post(PATHS.sentryIssuesList, { ...body, query: 'second term' });
+    const otherResult = await proxy.post(PATHS.sentryIssuesList, {
+      ...body,
+      query: 'is:resolved level:error',
+    });
     expect(otherResult.status).toBe(200);
 
-    const events = await queryAudit(proxy.tokenId);
+    const events = await queryAuditEvents(env, CONFIG, 'sentry', proxy.tokenId);
     expect(events.map(event => event.type)).toEqual([
       'ai.kilo.internal_read_proxy.query.admitted',
       'ai.kilo.internal_read_proxy.query.executed',
@@ -269,7 +249,7 @@ describe('Sentry internal read proxy', () => {
       statsPeriod: body.statsPeriod,
       cursor: body.cursor,
       limit: body.limit,
-      query: 'second term',
+      query: 'is:resolved level:error',
       hasQuery: true,
     });
     expect(events[2]?.data.attributes).toEqual({
@@ -324,7 +304,7 @@ describe('Sentry internal read proxy', () => {
         });
       }
 
-      const events = await queryAudit(proxy.tokenId);
+      const events = await queryAuditEvents(env, CONFIG, 'sentry', proxy.tokenId);
       expect(events.map(event => event.type)).toEqual([
         'ai.kilo.internal_read_proxy.query.admitted',
         'ai.kilo.internal_read_proxy.query.executed',
@@ -350,7 +330,7 @@ describe('Sentry internal read proxy', () => {
     }
   );
 
-  it('discards direct event-ID hits from other projects and issues with unknown project scope', async () => {
+  it('discards structured-query hits from other projects and issues with unknown project scope', async () => {
     const crossProject = { ...ISSUE, project: { ...ISSUE.project, slug: 'other' } };
     const unscoped = { ...ISSUE, id: '98', project: undefined };
     const proxy = await setup(
@@ -358,27 +338,43 @@ describe('Sentry internal read proxy', () => {
     );
     const directHit = await proxy.post(PATHS.sentryIssuesList, {
       project: 'kilocode-web',
-      query: EVENT_ID,
+      query: 'is:unresolved',
     });
     const mixedPage = await proxy.post(PATHS.sentryIssuesList, { project: 'kilocode-web' });
     expect(directHit.body).toMatchObject({ status: 'ok', issues: [], rowCount: 0 });
     expect(mixedPage.body).toMatchObject({ status: 'ok', issues: [ISSUE], rowCount: 1 });
   });
 
-  it('keeps only allowlisted-project issues from a mixed page without leaking other slugs', async () => {
+  it('scopes an omitted project to the upstream allowlist and still filters a mixed page', async () => {
     const credentialSlug = ['app', 'sntrys', 'q'.repeat(20)].join('-');
     const upstream = Response.json([
       ISSUE,
       { ...ISSUE, id: '98', project: { ...ISSUE.project, slug: credentialSlug } },
     ]);
-    const proxy = await setup(stubFetch(upstream));
-    const result = await proxy.post(PATHS.sentryIssuesList, {
-      project: 'kilocode-web',
-      query: EVENT_ID,
-    });
+    const fetchUpstream = stubFetch(upstream);
+    const proxy = await setup(fetchUpstream);
+    const result = await proxy.post(PATHS.sentryIssuesList, { query: 'is:unresolved' });
+    const url = new URL(urlOf(fetchUpstream.mock.calls[0]?.[0]));
+    expect(url.searchParams.getAll('project')).toEqual(
+      INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS
+    );
     expect(result.status).toBe(200);
     expect(result.body).toMatchObject({ status: 'ok', issues: [ISSUE], rowCount: 1 });
     expect(result.text).not.toContain(credentialSlug);
+  });
+
+  it('redacts canonical credential prefixes in audited environment fields', async () => {
+    const environment = ['phx', 'fixture'].join('_');
+    const proxy = await setup(stubFetch(Response.json([ISSUE])));
+    const result = await proxy.post(PATHS.sentryIssuesList, {
+      project: 'kilocode-web',
+      environment,
+    });
+    expect(result.status).toBe(200);
+    const events = await queryAuditEvents(env, CONFIG, 'sentry', proxy.tokenId);
+    const audit = JSON.stringify(events);
+    expect(audit).toContain('environment=[secret]');
+    expect(audit).not.toContain(environment);
   });
 
   it('rejects credential-shaped and other non-allowlisted project slugs before any upstream call', async () => {
@@ -390,7 +386,7 @@ describe('Sentry internal read proxy', () => {
     expect(result.body).toMatchObject({ status: 'invalid_request' });
     expect(fetchUpstream).not.toHaveBeenCalled();
     expect(result.text).not.toContain(project);
-    const events = await queryAudit(proxy.tokenId);
+    const events = await queryAuditEvents(env, CONFIG, 'sentry', proxy.tokenId);
     expect(JSON.stringify(events)).not.toContain(project);
   });
 
@@ -624,6 +620,86 @@ describe('Sentry internal read proxy', () => {
     }
   });
 
+  it('redacts credential-named fields shared with the upstream redactor', () => {
+    const marker = 'opaque-fixture';
+    const credentialFields = [
+      'credential',
+      'passphrase',
+      'connection_string',
+      'database_url',
+      'dsn',
+      'encryption_key',
+      'auth_header',
+      'bearer',
+      'pat',
+      'session',
+    ];
+    for (const field of credentialFields) {
+      const payload = JSON.stringify({ [field]: marker, status: 'failed' });
+      const tuple = `(${JSON.stringify(field)}, ${JSON.stringify(marker)})`;
+      expect(Event.parse({ eventID: EVENT_ID, title: payload }).title, field).toBe(
+        '{"[redacted-header]":"[secret]","status":"failed"}'
+      );
+      expect(
+        Event.parse({ eventID: EVENT_ID, message: JSON.stringify([field, marker]) }).message,
+        field
+      ).toBe('["[redacted-header]","[secret]"]');
+      expect(Event.parse({ eventID: EVENT_ID, message: tuple }).message, field).toBe(
+        '("[redacted-header]","[secret]")'
+      );
+      expect(
+        Event.parse({ eventID: EVENT_ID, message: `${field}: ${marker}` }).message,
+        field
+      ).not.toContain(marker);
+      expect(
+        Event.parse({ eventID: EVENT_ID, message: `${field}=${marker}` }).message,
+        field
+      ).not.toContain(marker);
+    }
+  });
+
+  it('redacts dotted and camelCase session keys', () => {
+    const marker = 'opaque-fixture';
+    for (const key of ['req.session', 'auth.bearer', 'auth.pat', 'userSession']) {
+      expect(
+        Event.parse({ eventID: EVENT_ID, message: `${key}: ${marker}` }).message,
+        key
+      ).not.toContain(marker);
+      expect(
+        Event.parse({ eventID: EVENT_ID, message: JSON.stringify({ [key]: marker }) }).message,
+        key
+      ).not.toContain(marker);
+    }
+  });
+
+  it('redacts dotted multi-word and camelCase secret-bearing metric keys', () => {
+    const marker = 'opaque-fixture';
+    for (const key of [
+      'api.key',
+      'private.key',
+      'encryption.key',
+      'auth.header',
+      'set.cookie',
+      'connection.string',
+      'database.url',
+      'passphraseCount',
+      'apiKeyTotal',
+      'privateKeySum',
+      'authHeaderCount',
+      'connectionStringTotal',
+      'sessionKeyTotal',
+    ]) {
+      expect(
+        Event.parse({ eventID: EVENT_ID, message: `${key}: ${marker}` }).message,
+        key
+      ).not.toContain(marker);
+      expect(
+        Event.parse({ eventID: EVENT_ID, message: JSON.stringify({ [key]: marker }) }).message,
+        key
+      ).not.toContain(marker);
+    }
+  });
+
   it('redacts encoded and internationalized email addresses but preserves numeric release versions', () => {
     const emails = 'élise%40intranet 汉字@例子.公司 dev@localhost dev@build.local';
     expect(Event.parse({ eventID: EVENT_ID, message: emails, release: 'app@1.2.3' })).toMatchObject(
@@ -723,7 +799,7 @@ describe('Sentry internal read proxy', () => {
     expect(result.status).toBe(503);
     expect(result.body).toEqual({ status: 'not_configured' });
     expect(fetchUpstream).not.toHaveBeenCalled();
-    expect(await queryAudit(proxy.tokenId)).toEqual([]);
+    expect(await queryAuditEvents(env, CONFIG, 'sentry', proxy.tokenId)).toEqual([]);
   });
 
   it('cancels a streaming response over 2 MiB and returns no payload', async () => {
@@ -760,7 +836,7 @@ describe('Sentry internal read proxy', () => {
       const result = await proxy.post(PATHS.sentryProjectsList, {});
       expect(result.status).toBe(503);
       expect(result.body).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
-      const events = await queryAudit(proxy.tokenId);
+      const events = await queryAuditEvents(env, CONFIG, 'sentry', proxy.tokenId);
       expect(events.map(event => event.type)).toEqual([
         'ai.kilo.internal_read_proxy.query.admitted',
         'ai.kilo.internal_read_proxy.query.failed',
@@ -800,6 +876,9 @@ describe('Sentry internal read proxy', () => {
       'release:1.0" user.email:alice@example.com',
       'release:"a\\" user.email:alice@example.com',
       'release:"a\\\\" " user.email:alice@example.com "',
+      'second term',
+      '"quoted free text"',
+      'is:unresolved AND',
     ]) {
       const rejected = await proxy.post(PATHS.sentryIssuesList, { query: badQuery });
       expect(rejected.status, badQuery).toBe(400);
@@ -809,7 +888,7 @@ describe('Sentry internal read proxy', () => {
     const second = await proxy.post(PATHS.sentryIssuesList, { query: 'is:resolved level:warning' });
     expect(first.status).toBe(200);
     expect(second.status).toBe(200);
-    const events = (await queryAudit(proxy.tokenId)).filter(
+    const events = (await queryAuditEvents(env, CONFIG, 'sentry', proxy.tokenId)).filter(
       e => e.type === 'ai.kilo.internal_read_proxy.query.admitted'
     );
     expect(events.length).toBeGreaterThanOrEqual(2);
@@ -1073,7 +1152,7 @@ describe('Sentry internal read proxy', () => {
       status: 'ok',
       release: { version: 'v0.0.1', lastCommit: null },
     });
-    const events = await queryAudit(proxy.tokenId);
+    const events = await queryAuditEvents(env, CONFIG, 'sentry', proxy.tokenId);
     expect(events.map(event => event.type)).toEqual([
       'ai.kilo.internal_read_proxy.query.admitted',
       'ai.kilo.internal_read_proxy.query.executed',
@@ -1157,7 +1236,7 @@ describe('Sentry internal read proxy', () => {
       version: 'cloud-agent-wrapper@abcdef0123456789abcdef0123456789abcdef01',
     });
     expect(shaVersion.status).toBe(200);
-    const events = (await queryAudit(proxy.tokenId)).filter(
+    const events = (await queryAuditEvents(env, CONFIG, 'sentry', proxy.tokenId)).filter(
       event => event.type === 'ai.kilo.internal_read_proxy.query.admitted'
     );
     expect(events).toHaveLength(3);
@@ -1320,6 +1399,141 @@ describe('Sentry internal read proxy', () => {
     ).not.toContain('tail-value');
   });
 
+  it('preserves standalone placeholders and redacts tails glued after closing brackets', () => {
+    for (const intact of [
+      'token: [secret]',
+      'token: [secret], next',
+      'token: [secret]; next',
+      '{token:[secret]}',
+      '[[token: [secret]]]',
+    ]) {
+      expect(projectText(intact), intact).toBe(intact);
+    }
+    const syntheticKey = ['s', 'k', '-'].join('') + 'a'.repeat(20);
+    for (const raw of [
+      'token: [secret]]tail',
+      'token: [secret]]]tail',
+      'token: [secret]+tail',
+      '"token":[secret]]]tail',
+      '"token":[secret]+tail',
+      'api_key=[secret]]]tail',
+      'Authorization: Bearer [secret]]tail',
+      `token: ${syntheticKey}]]]tail`,
+      `token: ${']'.repeat(5000)}tail`,
+    ]) {
+      const scrubbed = projectText(raw);
+      expect(scrubbed, raw).not.toContain('tail');
+      expect(scrubbed, raw).not.toContain('aaa');
+    }
+    expect(projectText('token: [secret]]]tail, next: ok')).toBe(
+      '[redacted-header]=[secret], next: ok'
+    );
+  });
+
+  it('redacts multi-word unquoted credentials completely in event text and release versions', () => {
+    for (const [raw, leakedWords] of [
+      ['password: correct horse battery staple', ['correct', 'horse', 'battery', 'staple']],
+      ['token: alpha beta gamma, status: ok', ['alpha', 'beta', 'gamma']],
+      ['api_key=part1 part2 part3; theme=dark', ['part1', 'part2', 'part3']],
+      ['secret: first second\nnext line', ['first', 'second']],
+      ['token: [secret] leaked-suffix', ['leaked-suffix']],
+      ['token: [secret]+leaked-suffix', ['leaked-suffix']],
+      ['token: Bearer tok1 tok2 tok3', ['tok1', 'tok2', 'tok3']],
+      ['\\"password\\":\\"word1 \\\\\\"word2\\\\\\" word3\\"', ['word1', 'word2', 'word3']],
+    ] as const) {
+      const scrubbed = Event.parse({ eventID: EVENT_ID, message: raw }).message ?? '';
+      for (const word of leakedWords) {
+        expect(scrubbed, `${raw} leaked ${word}`).not.toContain(word);
+      }
+    }
+    expect(
+      Event.parse({ eventID: EVENT_ID, message: 'token: alpha beta, status: ok' }).message
+    ).toContain(', status: ok');
+    expect(
+      Event.parse({ eventID: EVENT_ID, message: 'secret: first second\nnext line' }).message
+    ).toContain('\nnext line');
+    expect(
+      Event.parse({ eventID: EVENT_ID, message: 'api_key=part1 part2; theme=dark' }).message
+    ).toContain('; theme=dark');
+
+    const releaseProjection = createSentryProjections().Release;
+    const releaseWithPassphrase = releaseProjection.parse({
+      version: 'app@1.0 password: alpha beta gamma',
+      projects: [{ slug: 'kilocode-web' }],
+    }).version;
+    expect(releaseWithPassphrase).not.toContain('alpha');
+    expect(releaseWithPassphrase).not.toContain('beta');
+    expect(releaseWithPassphrase).not.toContain('gamma');
+
+    const eventRelease = Event.parse({
+      eventID: EVENT_ID,
+      release: 'app@1.0 token=first second third',
+    }).release;
+    expect(eventRelease).not.toContain('first');
+    expect(eventRelease).not.toContain('second');
+    expect(eventRelease).not.toContain('third');
+  });
+
+  it('keeps quote parity after a truncated double-escaped bare secret value', () => {
+    const deq = '\\'.repeat(3) + '"';
+    const message =
+      `api_key=${deq}bad" note=${deq}bad token:${deq} ` +
+      `session=${deq}opaque-session-value${deq}`;
+    const scrubbed = projectText(message);
+    expect(scrubbed).not.toContain('opaque-session-value');
+    expect(scrubbed).toContain(`[redacted-header]=[secret]" note=${deq}bad token:`);
+    const eventMessage = Event.parse({ eventID: EVENT_ID, message }).message ?? '';
+    expect(eventMessage).not.toContain('opaque-session-value');
+    expect(eventMessage).toBe(scrubbed);
+  });
+
+  it('does not let a bare key ending an innocent string leak a following credential field', () => {
+    const cases = [
+      ['{"error":"invalid token:","password":"hunter2"}', 'hunter2'],
+      ['{"error":"missing api_key=","token":"my-secret-token"}', 'my-secret-token'],
+      ['{"note":"{\\"msg\\":\\"bad token:\\",\\"password\\":\\"hunter2\\"}"}', 'hunter2'],
+      ['note="bad token:" password="hunter2"', 'hunter2'],
+      ['note="missing api_key=" password="hunter2"', 'hunter2'],
+    ] as const;
+    for (const [raw, secret] of cases) {
+      const scrubbed = Event.parse({ eventID: EVENT_ID, message: raw }).message ?? '';
+      expect(scrubbed, `${raw} leaked ${secret}`).not.toContain(secret);
+    }
+    for (const [raw, secret] of [
+      ['password=";s3cr3t!"', 's3cr3t'],
+      ['password: ",s3cr3t"', 's3cr3t'],
+      ['api_key=")live-key"', 'live-key'],
+      ['secret: "\nmy-secret"', 'my-secret'],
+      ['note="bad token:" password=";s3cr3t!"', 's3cr3t'],
+      ['secret: "\nmy-secret" password: ";s3cr3t!"', 's3cr3t'],
+      ['msg="token: foo", note="bad token:" password="hunter2"', 'hunter2'],
+      ["msg='token: foo', note='bad token:' password='hunter2'", 'hunter2'],
+      ['msg="bad api_key=foo", note="missing api_key=" password="hunter2"', 'hunter2'],
+      ['{"error":"invalid \\"token\\":","password":"hunter2"}', 'hunter2'],
+      ['{"error":"invalid \'token\':","password":"hunter2"}', 'hunter2'],
+      ['{"error":"invalid \\\\\\"token\\\\\\":","password":"hunter2"}', 'hunter2'],
+      ['{"note":"{\\"error\\":\\"invalid \'token\':\\",\\"password\\":\\"hunter2\\"}"}', 'hunter2'],
+      ['{\\"error\\":\\"bad password=\\\\\\"hunter2\\\\\\"\\"}', 'hunter2'],
+      ['passphrase=correct horse battery staple', 'staple'],
+      ["Can't auth: password: ';s3cr3t!'", 's3cr3t'],
+      ["Can't sign in: password=';s3cr3t!'", 's3cr3t'],
+      ['token: \\"a,b\\"', 'a,b'],
+      ['Authorization: "Bearer abc,def"', 'abc,def'],
+      ['Authorization: Bearer "abc,def"', 'abc,def'],
+      ['Authorization: Bearer\nmy-secret-token', 'my-secret-token'],
+      ['\\\\\\"password\\\\\\":\\\\\\"hunter2\\\\\\"', 'hunter2'],
+      ["\\'password\\':\\'hunter2\\'", 'hunter2'],
+      ['password:\nvalue', 'value'],
+      ['password\n: value', 'value'],
+      ["users' password: ';s3cr3t!'", 's3cr3t'],
+      ['He said "unterminated password: " hunter2"', 'hunter2'],
+      ['He said "unterminated password: ";s3cr3t!"', 's3cr3t'],
+    ] as const) {
+      const scrubbed = Event.parse({ eventID: EVENT_ID, message: raw }).message ?? '';
+      expect(scrubbed, `${raw} leaked ${secret}`).not.toContain(secret);
+    }
+  });
+
   it('drops disallowed and malformed tags without projecting their values, and leaves absent entries undefined', () => {
     const parsed = Event.parse({
       eventID: EVENT_ID,
@@ -1391,6 +1605,81 @@ describe('Sentry internal read proxy', () => {
         projects: [{ slug: 'kilocode-web' }, { slug: 'other' }],
       }).lastCommit
     ).toBeUndefined();
+  });
+
+  it('derives every projected Sentry field from the shared response contracts', () => {
+    const contractKeys = (schema: { shape: object }) => Object.keys(schema.shape).sort();
+    const withUndefinedKeys = (
+      schema: { shape: object },
+      required: Record<string, unknown> = {}
+    ) => ({
+      ...Object.fromEntries(Object.keys(schema.shape).map(key => [key, undefined])),
+      ...required,
+    });
+    const projections = createSentryProjections();
+
+    const project = projections.Project.parse(
+      withUndefinedKeys(SentryProjectProjectionSchema, {
+        id: '5',
+        slug: 'kilocode-web',
+        extra: 'drop-me',
+      })
+    );
+    expect(Object.keys(project).sort()).toEqual(contractKeys(SentryProjectProjectionSchema));
+
+    const issueShape = SentryIssueProjectionSchema.shape;
+    const issueProjectShape = issueShape.project.unwrap();
+    const issueMetadataShape = issueShape.metadata.unwrap();
+    const issue = projections.Issue.parse(
+      withUndefinedKeys(SentryIssueProjectionSchema, {
+        id: '32',
+        shortId: 'WEB-1',
+        project: withUndefinedKeys(issueProjectShape, {
+          id: '5',
+          slug: 'kilocode-web',
+        }),
+        metadata: withUndefinedKeys(issueMetadataShape),
+        extra: 'drop-me',
+      })
+    );
+    expect(Object.keys(issue).sort()).toEqual(contractKeys(SentryIssueProjectionSchema));
+    expect(Object.keys(issue.project!).sort()).toEqual(contractKeys(issueProjectShape));
+    expect(Object.keys(issue.metadata!).sort()).toEqual(contractKeys(issueMetadataShape));
+
+    const releaseShape = SentryReleaseProjectionSchema.shape;
+    const releaseCommitShape = releaseShape.lastCommit.unwrap().unwrap();
+    const release = projections.Release.parse({
+      ...withUndefinedKeys(SentryReleaseProjectionSchema, {
+        version: 'v1',
+        lastCommit: withUndefinedKeys(releaseCommitShape, { id: 'abc123' }),
+        extra: 'drop-me',
+      }),
+      projects: [{ slug: 'kilocode-web' }],
+    });
+    expect(Object.keys(release).sort()).toEqual(
+      [...contractKeys(SentryReleaseProjectionSchema), 'inScope'].sort()
+    );
+    expect(Object.keys(release.lastCommit!).sort()).toEqual(contractKeys(releaseCommitShape));
+
+    const eventShape = SentryEventProjectionSchema.shape;
+    const stacktraceShape = eventShape.stacktrace.unwrap();
+    const frameShape = stacktraceShape.shape.frames.element;
+    const event = projections.Event.parse(
+      withUndefinedKeys(SentryEventProjectionSchema, {
+        eventID: EVENT_ID,
+        entries: [
+          {
+            type: 'stacktrace',
+            data: withUndefinedKeys(stacktraceShape, {
+              frames: [withUndefinedKeys(frameShape, { filename: 'a.ts' })],
+            }),
+          },
+        ],
+        extra: 'drop-me',
+      })
+    );
+    expect(Object.keys(event).sort()).toEqual(contractKeys(SentryEventProjectionSchema));
+    expect(Object.keys(event.stacktrace!.frames[0]!).sort()).toEqual(contractKeys(frameShape));
   });
 
   it('stops array projection at the 2 MiB envelope without projecting later elements', async () => {

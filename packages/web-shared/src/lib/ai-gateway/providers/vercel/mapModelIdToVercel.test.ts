@@ -2,13 +2,16 @@ import { beforeAll, beforeEach, describe, it, expect } from '@jest/globals';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { ai_gateway_config } from '@kilocode/db/schema';
 import {
+  getVercelModelIdsWithAliases,
   mapModelIdToVercel,
   mapResolvedModelIdToVercel,
   mapResolvedModelIdToVercelWithoutOverrides,
   mapVercelModelIdToOpenRouter,
   readVercelModelIdOverrides,
+  resolveVercelModelId,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { AUTO_SMALL_TARGET_MODELS } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
+import { AUTO_SMALL_FREE_MODEL_UPSTREAM_ID } from '@kilocode/web-shared/lib/ai-gateway/auto-small-free-model';
 
 const overrides = [
   { openrouter_model_id: 'meta/muse-wonder', vercel_model_id: 'meta/muse-wonder-1.0' },
@@ -53,6 +56,18 @@ describe('mapModelIdToVercel', () => {
 
     it('falls back to the built-in rules for models without an override', async () => {
       await expect(mapModelIdToVercel('gpt-4o-mini')).resolves.toBe('gpt-4o-mini');
+    });
+  });
+
+  describe('resolveVercelModelId', () => {
+    it('applies preloaded overrides without reading the cached config', async () => {
+      const preloaded = new Map([['qwen/some-new-qwen-model', 'preloaded/model']]);
+      await expect(
+        resolveVercelModelId('qwen/some-new-qwen-model', Promise.resolve(preloaded))
+      ).resolves.toEqual({
+        vercelModelId: 'preloaded/model',
+        overrides: preloaded,
+      });
     });
   });
 
@@ -116,9 +131,57 @@ describe('mapModelIdToVercel', () => {
 
   it('maps the auto small free model to the paid model', async () => {
     await expect(mapModelIdToVercel(AUTO_SMALL_TARGET_MODELS.free)).resolves.toBe(
-      AUTO_SMALL_TARGET_MODELS.paid
+      AUTO_SMALL_FREE_MODEL_UPSTREAM_ID
     );
   });
+});
+
+describe('versioned model IDs', () => {
+  it.each([
+    ['typesafe/jev-1.16', 'typesafe-ai/jev-1.16.0'],
+    ['typesafe/jev-2.0', 'typesafe-ai/jev-2.0.0'],
+    ['cohere/embed-v4', 'cohere/embed-v4.0'],
+    ['cohere/embed-5-fast', 'cohere/embed-v5.0-fast'],
+    ['cohere/embed-5-pro', 'cohere/embed-v5.0-pro'],
+  ])('round-trips %s as %s', (openRouterId, vercelId) => {
+    expect(mapResolvedModelIdToVercelWithoutOverrides(openRouterId)).toBe(vercelId);
+    expect(mapVercelModelIdToOpenRouter(vercelId, new Map())).toBe(openRouterId);
+  });
+
+  it.each(['jev', 'jev-router', 'jev-1.16:free', 'jev-1.16.1'])(
+    'only rewrites the TypeSafe prefix for %s',
+    name => {
+      expect(mapResolvedModelIdToVercelWithoutOverrides(`typesafe/${name}`)).toBe(
+        `typesafe-ai/${name}`
+      );
+      expect(mapVercelModelIdToOpenRouter(`typesafe-ai/${name}`, new Map())).toBe(
+        `typesafe/${name}`
+      );
+    }
+  );
+
+  it('keeps an explicit override ahead of a version rule in both directions', () => {
+    const override = new Map([['typesafe/jev-1.13', 'typesafe-ai/jev']]);
+    expect(mapResolvedModelIdToVercel('typesafe/jev-1.13', override)).toBe('typesafe-ai/jev');
+    expect(mapVercelModelIdToOpenRouter('typesafe-ai/jev', override)).toBe('typesafe/jev-1.13');
+    expect(mapVercelModelIdToOpenRouter('typesafe-ai/jev-1.13.0', override)).toBeUndefined();
+  });
+});
+
+it('includes all effective aliases once without changing the preferred reverse mapping', () => {
+  const target = 'cohere/embed-v4.0';
+  const overrides = new Map([
+    ['vendor/first', target],
+    ['vendor/second', target],
+    ['cohere/embed-v4', 'vendor/other'],
+    ['qwen/embed', 'alibaba/embed'],
+  ]);
+  const models = new Set([target, 'alibaba/embed', 'typesafe-ai/jev-1.13.0']);
+  expect(getVercelModelIdsWithAliases(models, overrides)).toEqual(
+    new Set([...models, 'vendor/first', 'vendor/second', 'qwen/embed', 'typesafe/jev-1.13'])
+  );
+  expect(mapVercelModelIdToOpenRouter(target, overrides)).toBe('vendor/first');
+  expect(mapResolvedModelIdToVercel('cohere/embed-v4', overrides)).toBe('vendor/other');
 });
 
 describe('mapVercelModelIdToOpenRouter', () => {

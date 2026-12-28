@@ -1,4 +1,4 @@
-import { PROVIDER_DESCRIPTORS, type AgentSandboxProvider } from './sandbox-provider.js';
+import { PROVIDER_DESCRIPTORS, type AgentSandboxProvider } from './sandbox-provider';
 
 /** See `ProviderDescriptor.reservedPreviewPorts`. */
 export function reservedPreviewPorts(provider: AgentSandboxProvider): readonly number[] {

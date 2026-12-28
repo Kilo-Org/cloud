@@ -12,6 +12,7 @@ import {
   type UtsScopeEntry,
   audienceOfScope,
   firstPartyClient,
+  isPrivateUseRedirectUri,
 } from '@kilocode/uts-contracts';
 
 /** Design 5.12: an admin token lives 5 minutes. */
@@ -44,7 +45,9 @@ const PRIVILEGED_MAX_LIFETIME_SECONDS = 300;
  * - a `delegatesTo` source is a grant scope that is not delegable itself, and each target is a
  *   registered exchange scope;
  * - a scope has a consent line exactly when a third-party client can ask for it at `/authorize`
- *   (third-party-safe and minted from a grant): one line of plain text, at most 200 characters.
+ *   (third-party-safe and minted from a grant): one line of plain text, at most 200 characters;
+ * - a browser-session-coalescable scope is browser-session-mintable, and a browser-session-mintable
+ *   scope is a grant scope whose allowed clients include `kilo-web`.
  */
 export function scopeRegistryProblems(registry: Readonly<Record<string, UtsScopeEntry>>): string[] {
   const problems: string[] = [];
@@ -191,15 +194,21 @@ export function scopeRegistryProblems(registry: Readonly<Record<string, UtsScope
     ) {
       problem('consent line must be one line of plain text, 1 to 200 characters');
     }
+    if (entry.browserSessionCoalescable === true && entry.browserSessionMint !== true) {
+      problem('is browser-session coalescable but not browser-session mintable');
+    }
+    if (
+      entry.browserSessionMint === true &&
+      (entry.issuance !== 'grant' || !entry.allowedClients.includes('kilo-web'))
+    ) {
+      problem('is browser-session mintable but not a grant scope allowed for kilo-web');
+    }
   }
   return problems;
 }
 
 /** A loopback web origin, which only development may use. */
 const LOOPBACK = /^http:\/\/(localhost|127\.0\.0\.1|\[::1\]):\d+$/;
-
-/** RFC 8252 section 7.1: a reverse-domain scheme, one slash, and a path. */
-const PRIVATE_USE_REDIRECT = /^[a-z][a-z0-9-]*(\.[a-z0-9-]+)+:\/[a-z0-9_-]+(\/[a-z0-9_-]+)*$/;
 
 /**
  * The rules every first-party client follows (design 5.5, 5.9), one message per broken rule:
@@ -229,7 +238,7 @@ export function firstPartyClientProblems(clients: readonly UtsFirstPartyClient[]
           problem('a desktop client receives its code on a loopback path');
         }
       } else {
-        if (redirect.kind !== 'private_use_scheme' || !PRIVATE_USE_REDIRECT.test(redirect.uri)) {
+        if (redirect.kind !== 'private_use_scheme' || !isPrivateUseRedirectUri(redirect.uri)) {
           problem('a mobile client receives its code on one reverse-domain private-use URI');
         }
         if (client.attestation !== 'required') problem('a mobile client needs device attestation');

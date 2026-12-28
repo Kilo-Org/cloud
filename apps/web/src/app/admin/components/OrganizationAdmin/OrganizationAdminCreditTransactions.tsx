@@ -131,6 +131,9 @@ export function OrganizationAdminCreditTransactions({
       queryKey: trpc.organizations.admin.nextCreditExpiration.queryKey({ organizationId }),
     });
     void queryClient.invalidateQueries({
+      queryKey: trpc.organizations.getExpiringCredits.queryKey({ organizationId }),
+    });
+    void queryClient.invalidateQueries({
       queryKey: trpc.organizations.getCreditBlocks.queryKey({ organizationId }),
     });
   };

@@ -15,6 +15,7 @@ import {
   sandboxTerminalIdSchema,
 } from '../../shared/sandbox-terminal-protocol.js';
 import { closeWebSocketQuietly } from '../../shared/websocket-close.js';
+import { controlRefusalStatus } from '../../shared/control-refusal-status.js';
 
 /**
  * Internal Sandbox DO paths. Only the `/v1` terminal handler builds the client path, after it
@@ -49,24 +50,13 @@ type Bridge = {
 
 type Refusal = { ok: false; error: { code: string; message: string; retryable: boolean } };
 
-const REFUSAL_STATUS: Record<string, number> = {
-  not_found: 404,
-  conflict: 409,
-  terminal_unsupported: 409,
-  sandbox_not_running: 409,
-  not_ready: 409,
-  workspace_not_ready: 409,
-  capacity: 429,
-  invalid_path: 400,
-};
-
 function refusal(code: string, message: string, retryable = false): Refusal {
   return { ok: false, error: { code, message, retryable } };
 }
 
 /** The DO's answer to a refused client upgrade; the `/v1` handler turns it into an API error. */
 function refusalResponse(error: Refusal['error']): Response {
-  return Response.json(error, { status: REFUSAL_STATUS[error.code] ?? 503 });
+  return Response.json(error, { status: controlRefusalStatus(error.code) ?? 503 });
 }
 
 function frameBytes(data: string | ArrayBuffer): number {

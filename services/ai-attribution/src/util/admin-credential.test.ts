@@ -1,3 +1,4 @@
+import { Hono } from 'hono';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import app, { type HonoContext } from '../ai-attribution.worker';
 import {
@@ -5,6 +6,7 @@ import {
   ADMIN_WRITE_ROUTE,
   AI_ATTRIBUTION_STS_AUDIENCE,
   adminRouteFor,
+  registerAdminRoute,
 } from './admin-credential';
 import {
   serviceClaims,
@@ -120,25 +122,117 @@ describe('environment', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('keeps development on legacy-only: an STS bearer alone is refused', async () => {
-    const response = await call(
-      env({ ENVIRONMENT: 'development', STS_ENVIRONMENT: 'development' }),
-      '/admin/attribution-events',
-      { authorization: `Bearer ${await token()}` }
-    );
-    expect(response.status).toBe(401);
+  it('requires STS in development too: the legacy secret alone is refused', async () => {
+    const devEnv = env({ ENVIRONMENT: 'development', STS_ENVIRONMENT: 'development' });
+    const legacy = await call(devEnv, '/admin/attribution-events', {
+      'X-Admin-Secret': LEGACY_SECRET,
+    });
+    expect(legacy.status).toBe(401);
     expect(fetchMock).not.toHaveBeenCalled();
-    expect((await call(env({ ENVIRONMENT: 'development' }), METADATA_PATH)).status).toBe(404);
+
+    const prodBearerOnDev = await call(devEnv, '/admin/attribution-events', {
+      authorization: `Bearer ${await token()}`,
+    });
+    expect(prodBearerOnDev.status).toBe(401);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const unmapped = await call(devEnv, '/admin/unknown', {
+      'X-Admin-Secret': LEGACY_SECRET,
+    });
+    expect(unmapped.status).toBe(401);
   });
 
-  it('stands in front of every admin route the worker serves', () => {
-    for (const path of READ_ROUTES) expect(adminRouteFor('GET', path)).toBe(ADMIN_READ_ROUTE);
-    expect(adminRouteFor('DELETE', DELETE)).toBe(ADMIN_WRITE_ROUTE);
-    expect(adminRouteFor('POST', '/admin/attributions/track')).toBe(ADMIN_WRITE_ROUTE);
-    expect(adminRouteFor('GET', '/admin/attributions/track')).toBeNull();
-    expect(adminRouteFor('DELETE', READ)).toBeNull();
-    expect(adminRouteFor('GET', DELETE)).toBeNull();
-    expect(adminRouteFor('GET', '/admin/unknown')).toBeNull();
+  function workerAdminRoutes(probe: Hono<HonoContext>) {
+    const registered = app.routes.filter(
+      route =>
+        route.path.startsWith('/admin/') &&
+        !route.path.endsWith('/*') &&
+        (route.method === 'GET' || route.method === 'POST' || route.method === 'DELETE')
+    );
+    expect(registered.length).toBeGreaterThan(0);
+    for (const route of registered) {
+      probe.on(route.method, route.path, c => c.json({}));
+    }
+    return registered;
+  }
+
+  async function resolveRoute(
+    configure: (probe: Hono<HonoContext>) => void,
+    method: string,
+    path: string
+  ) {
+    const probe = new Hono<HonoContext>();
+    let contract: ReturnType<typeof adminRouteFor> = null;
+    probe.use('*', async (c, next) => {
+      contract = adminRouteFor(c);
+      await next();
+    });
+    configure(probe);
+    await probe.request(`${ORIGIN}${path}`, { method });
+    return contract;
+  }
+
+  async function resolveWorkerRoute(method: string, path: string) {
+    return await resolveRoute(workerAdminRoutes, method, path);
+  }
+
+  it('stands in front of every admin route the worker serves', async () => {
+    for (const path of READ_ROUTES) {
+      expect(await resolveWorkerRoute('GET', path)).toBe(ADMIN_READ_ROUTE);
+    }
+    expect(await resolveWorkerRoute('DELETE', DELETE)).toBe(ADMIN_WRITE_ROUTE);
+    expect(await resolveWorkerRoute('POST', '/admin/attributions/track')).toBe(ADMIN_WRITE_ROUTE);
+    expect(await resolveWorkerRoute('GET', '/admin/attributions/track')).toBeNull();
+    expect(await resolveWorkerRoute('DELETE', READ)).toBeNull();
+    expect(await resolveWorkerRoute('GET', DELETE)).toBeNull();
+    expect(await resolveWorkerRoute('GET', '/admin/unknown')).toBeNull();
+  });
+
+  it('derives a contract for every admin route registered on the worker', async () => {
+    const registered = app.routes.filter(
+      route =>
+        route.path.startsWith('/admin/') &&
+        !route.path.endsWith('/*') &&
+        (route.method === 'GET' || route.method === 'POST' || route.method === 'DELETE')
+    );
+    expect(registered.length).toBeGreaterThan(0);
+    for (const route of registered) {
+      const pathname = route.path.replace(/:[^/]+/g, '42');
+      expect({
+        path: route.path,
+        method: route.method,
+        contract: await resolveWorkerRoute(route.method, pathname),
+      }).toEqual({
+        path: route.path,
+        method: route.method,
+        contract: route.method === 'GET' ? ADMIN_READ_ROUTE : ADMIN_WRITE_ROUTE,
+      });
+    }
+  });
+
+  it('records the contract when a route is registered and matches through Hono', async () => {
+    let isolated: Hono<HonoContext> | undefined;
+    const configure = (probe: Hono<HonoContext>) => {
+      isolated = probe;
+      registerAdminRoute(probe, 'GET', '/admin/registered-check/:id', ADMIN_READ_ROUTE, c =>
+        c.json({})
+      );
+      registerAdminRoute(probe, 'POST', '/admin/literal.v1/meta', ADMIN_WRITE_ROUTE, c =>
+        c.json({})
+      );
+    };
+    expect(await resolveRoute(configure, 'GET', '/admin/registered-check/42')).toBe(
+      ADMIN_READ_ROUTE
+    );
+    expect(await resolveRoute(configure, 'GET', '/admin/registered-check/42/extra')).toBeNull();
+    expect(await resolveRoute(configure, 'POST', '/admin/registered-check/42')).toBeNull();
+    expect(await resolveRoute(configure, 'POST', '/admin/literal.v1/meta')).toBe(ADMIN_WRITE_ROUTE);
+    expect(await resolveRoute(configure, 'POST', '/admin/literalXv1/meta')).toBeNull();
+    expect(
+      isolated?.routes.some(
+        route => route.method === 'GET' && route.path === '/admin/registered-check/:id'
+      )
+    ).toBe(true);
   });
 
   it('does not read the shared secret for a refused STS token', async () => {
@@ -289,15 +383,30 @@ describe('sts-only', () => {
   });
 });
 
-it('keeps development on the legacy secret', async () => {
+it('admits a valid development STS token when development configures STS, and fails closed without STS config', async () => {
+  fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url === `${STS_ISSUERS.development}/.well-known/jwks.json`) {
+      return Response.json(signer.jwks);
+    }
+    return new Response(null, { status: 404 });
+  });
   const configured = env({ ENVIRONMENT: 'development', STS_ENVIRONMENT: 'development' });
+  const devBearer = await token({ iss: STS_ISSUERS.development, env: 'development' });
+  const valid = await call(configured, READ, { authorization: `Bearer ${devBearer}` });
   const legacy = await call(configured, READ, { 'X-Admin-Secret': LEGACY_SECRET });
-  const wrong = await call(configured, READ, { 'X-Admin-Secret': 'not-the-secret' });
   const metadata = await call(configured, METADATA_PATH);
-  expect(legacy.status).toBe(200);
-  expect(wrong.status).toBe(401);
-  expect(metadata.status).toBe(404);
-  expect(fetchMock).not.toHaveBeenCalled();
+  expect(valid.status).toBe(200);
+  expect(legacy.status).toBe(401);
+  expect(metadata.status).toBe(200);
+  expect(await metadata.json()).toMatchObject({
+    resource: ORIGIN,
+    authorization_servers: [STS_ISSUERS.development],
+  });
+
+  const unconfigured = env({ ENVIRONMENT: 'development', STS_ENVIRONMENT: undefined });
+  expect((await call(unconfigured, READ, { 'X-Admin-Secret': LEGACY_SECRET })).status).toBe(500);
+  expect((await call(unconfigured, METADATA_PATH)).status).toBe(404);
 });
 
 it('fails closed on every credential when the deployment environment does not match the STS environment', async () => {

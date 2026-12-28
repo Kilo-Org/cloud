@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import { ProtectedVarConflictError, type ReconcilePlan } from '../diff';
-import { fetchWithRetry, RemoteApiError, type HttpRetryOptions } from './http';
+import {
+  fetchWithRetry,
+  readJsonBody,
+  remoteApiErrorFromResponse,
+  type HttpRetryOptions,
+} from './http';
 
 const VERCEL_API_BASE = 'https://api.vercel.com';
 const VERCEL_USER_AGENT = 'kilo-env-config';
@@ -105,14 +110,14 @@ export async function readVercelProductionPlainVars(
   );
 
   if (!response.ok) {
-    throw new RemoteApiError(
+    throw remoteApiErrorFromResponse(
       `Vercel list env failed (${String(response.status)}) for ${scope.projectName}`,
-      response.status,
-      response.status === 429 || response.status >= 500
+      response,
+      'GET'
     );
   }
 
-  const body: unknown = await response.json();
+  const body = await readJsonBody(response);
   const parsed = VercelEnvListResponseSchema.parse(body);
 
   const current = new Map<string, string>();
@@ -181,13 +186,13 @@ export async function applyVercelPlan(
       deps.retry
     );
     if (!response.ok) {
-      throw new RemoteApiError(
+      throw remoteApiErrorFromResponse(
         `Vercel create env '${op.key}' failed (${String(response.status)}) on ${scope.projectName}`,
-        response.status,
-        response.status === 429 || response.status >= 500
+        response,
+        'POST'
       );
     }
-    const rawBody: unknown = await response.json();
+    const rawBody = await readJsonBody(response);
     const parsed = VercelCreateResponseSchema.safeParse(rawBody);
     if (!parsed.success) {
       throw new Error(`Vercel create env '${op.key}' returned an unexpected response body`);
@@ -214,30 +219,36 @@ export async function applyVercelPlan(
     }
   }
 
-  const reverifyEligible = async (
+  const reverifyPhase = async (
     action: 'update' | 'delete',
-    key: string,
-    id: string
+    ops: ReadonlyArray<{ key: string }>
   ): Promise<void> => {
-    // Re-read via the supported list endpoint (GET /v9/projects/{id}/env) rather than the
-    // single-record decrypt endpoint, verifying the exact record ID is still plain & production-only.
+    if (ops.length === 0) return;
+
+    // Re-read via the supported list endpoint (GET /v9/projects/{id}/env) once per phase rather
+    // than the single-record decrypt endpoint, verifying every exact record ID is still plain &
+    // production-only before any mutation in the phase is sent.
     const live = await readVercelProductionPlainVars(scope, deps);
-    const liveRecord = live.records.get(key);
-    if (!liveRecord || liveRecord.id !== id) {
-      throw new Error(
-        `Refusing Vercel ${action} for '${key}': record '${id}' is no longer an eligible production-exclusive plain variable`
-      );
+    for (const op of ops) {
+      const existing = existingRecords.get(op.key);
+      if (!existing) {
+        throw new Error(
+          `Refusing Vercel ${action} for '${op.key}': no eligible production-exclusive plaintext record found`
+        );
+      }
+      const liveRecord = live.records.get(op.key);
+      if (!liveRecord || liveRecord.id !== existing.id) {
+        throw new Error(
+          `Refusing Vercel ${action} for '${op.key}': record '${existing.id}' is no longer an eligible production-exclusive plain variable`
+        );
+      }
     }
   };
 
+  await reverifyPhase('update', plan.updates);
   for (const op of plan.updates) {
     const existing = existingRecords.get(op.key);
-    if (!existing) {
-      throw new Error(
-        `Refusing Vercel update for '${op.key}': no eligible production-exclusive plaintext record found`
-      );
-    }
-    await reverifyEligible('update', op.key, existing.id);
+    if (!existing) continue;
     const response = await fetchWithRetry(
       `${itemBase}/${encodeURIComponent(existing.id)}${query}`,
       {
@@ -252,32 +263,28 @@ export async function applyVercelPlan(
       deps.retry
     );
     if (!response.ok) {
-      throw new RemoteApiError(
+      throw remoteApiErrorFromResponse(
         `Vercel update env '${op.key}' failed (${String(response.status)}) on ${scope.projectName}`,
-        response.status,
-        response.status === 429 || response.status >= 500
+        response,
+        'PATCH'
       );
     }
   }
 
+  await reverifyPhase('delete', plan.deletes);
   for (const op of plan.deletes) {
     const existing = existingRecords.get(op.key);
-    if (!existing) {
-      throw new Error(
-        `Refusing Vercel delete for '${op.key}': no eligible production-exclusive plaintext record found`
-      );
-    }
-    await reverifyEligible('delete', op.key, existing.id);
+    if (!existing) continue;
     const response = await fetchWithRetry(
       `${itemBase}/${encodeURIComponent(existing.id)}${query}`,
       { method: 'DELETE', headers, redirect: 'manual' },
       deps.retry
     );
     if (!response.ok && response.status !== 404) {
-      throw new RemoteApiError(
+      throw remoteApiErrorFromResponse(
         `Vercel delete env '${op.key}' failed (${String(response.status)}) on ${scope.projectName}`,
-        response.status,
-        response.status === 429 || response.status >= 500
+        response,
+        'DELETE'
       );
     }
   }

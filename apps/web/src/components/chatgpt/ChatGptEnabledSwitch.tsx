@@ -5,7 +5,7 @@ import { useId } from 'react';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
 
-export const CHATGPT_ENABLED_LABEL = 'Use for requests';
+export const CHATGPT_ENABLED_LABEL = 'Enabled';
 export const CHATGPT_TURNED_OFF_BADGE_LABEL = 'Turned off';
 
 /**

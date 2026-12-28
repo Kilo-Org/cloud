@@ -29,7 +29,10 @@ const E2E_PINS: CloudflareDeployPins = {
     { id: 'e2e0000000000000000000000000a003', name: 'Workers Routes Write', scope: 'zone' },
   ],
   allowedZones: { development: ['e2e0000000000000000000000000c001'], production: [] },
-  namedZones: { 'kilo-sts.dev': 'e2e0000000000000000000000000c002' },
+  namedZones: {
+    'kilo-sts.dev': 'e2e0000000000000000000000000c002',
+    'pinchbench.com': 'e2e0000000000000000000000000c003',
+  },
   scriptsWriteGroupId: 'e2e0000000000000000000000000a008',
   perWorkerScriptsGroup: {
     id: 'e2e0000000000000000000000000a009',

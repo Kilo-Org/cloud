@@ -17,9 +17,18 @@ describe('callerAddressOrNull', () => {
       callerAddressOrNull(
         new Headers({ 'x-vercel-forwarded-for': 'rotated-bucket-1', 'x-real-ip': '198.51.100.4' })
       )
-    ).toBe('198.51.100.4');
+    ).toBeNull();
     expect(callerAddressOrNull(new Headers({ 'x-vercel-forwarded-for': '999.1.1.1' }))).toBeNull();
     expect(callerAddressFromHeaders(new Headers({ 'x-real-ip': 'not-an-ip' }))).toBe('unknown');
+  });
+
+  it('ignores x-real-ip when x-vercel-forwarded-for is absent', () => {
+    expect(callerAddressOrNull(new Headers({ 'x-real-ip': '198.51.100.4' }))).toBeNull();
+    expect(
+      callerAddressOrNull(
+        new Headers({ 'x-vercel-forwarded-for': '', 'x-real-ip': '198.51.100.4' })
+      )
+    ).toBeNull();
   });
 
   it('accepts an IPv6 platform hop', () => {
@@ -48,9 +57,9 @@ describe('callerAddressFromHeaders', () => {
     ).toBe('203.0.113.7');
   });
 
-  it('falls back to the real-ip header', () => {
+  it('ignores the real-ip header when the platform header is absent', () => {
     expect(callerAddressFromHeaders(new Headers({ 'x-real-ip': ' 198.51.100.4 ' }))).toBe(
-      '198.51.100.4'
+      'unknown'
     );
   });
 
@@ -65,7 +74,7 @@ describe('callerAddressFromHeaders', () => {
       callerAddressFromHeaders(
         new Headers({ 'x-vercel-forwarded-for': ' , 70.41.3.18', 'x-real-ip': '198.51.100.4' })
       )
-    ).toBe('198.51.100.4');
+    ).toBe('unknown');
 
     expect(callerAddressFromHeaders(new Headers({ 'x-vercel-forwarded-for': ' ' }))).toBe(
       'unknown'

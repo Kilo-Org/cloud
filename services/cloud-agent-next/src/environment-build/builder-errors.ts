@@ -1,5 +1,6 @@
 /** A provider operation whose outcome is unknown; the coordinator retries it. */
 export class BuilderRetryableError extends Error {
+  readonly retryable = true;
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);
     this.name = 'BuilderRetryableError';
@@ -41,6 +42,7 @@ export class BuildRepositoryUnsupportedError extends Error {
 /** A current build constraint changed after allocation. */
 export type BuilderRefusal =
   | 'actor_unauthorized'
+  | 'account_blocked'
   | 'environment_deleted'
   | 'configuration_changed'
   | 'deadline'

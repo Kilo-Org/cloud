@@ -17,6 +17,7 @@
 // queries move to the right provider.
 
 import {
+  providerPrCheckRollupStatus,
   type ProviderPrChecksResult,
   type ProviderPrSummary,
   type ProviderPrThread,
@@ -28,6 +29,7 @@ import { useMemo } from 'react';
 import {
   isProviderScopeReady,
   providerPrCapabilities,
+  providerPrMergeRepoSettings,
   type ProviderPrPlatform,
   providerPrRefKey,
   providerPrRepoPath,
@@ -36,6 +38,7 @@ import {
   type ProviderPrTriple,
   useProviderPrScope,
 } from '@/lib/pr-review/provider-pr-ref';
+import { providerWriteIdentity } from '@/lib/pr-review/provider-write-identity';
 import { useTRPC } from '@/lib/trpc';
 
 type Trpc = ReturnType<typeof useTRPC>;
@@ -64,26 +67,9 @@ export type PrOverviewModel = Omit<GitHubOverviewDto, 'counts'> & {
 export type PrChecksModel = RouterOutputs['githubPrReview']['listChecks'];
 export type PrThreadsPageModel = RouterOutputs['githubPrReview']['listReviewThreads'];
 
-/** The provider-discriminated identity every `providerReview` input carries. */
-function providerIdentity(scope: ProviderPrScope) {
-  const { ref, organizationId } = scope;
-  if (ref.platform === 'gitlab') {
-    return {
-      platform: 'gitlab' as const,
-      projectPath: ref.projectPath,
-      mrIid: ref.mrIid,
-      ...(ref.instanceHint ? { instanceHint: ref.instanceHint } : {}),
-      ...(organizationId ? { organizationId } : {}),
-    };
-  }
-  return {
-    platform: 'bitbucket' as const,
-    workspace: ref.platform === 'bitbucket' ? ref.workspace : '',
-    repoSlug: ref.platform === 'bitbucket' ? ref.repoSlug : '',
-    prId: ref.platform === 'bitbucket' ? ref.prId : 0,
-    organizationId: organizationId ?? '',
-  };
-}
+// The provider identity every read query carries is built by the same write
+// identity builder the mutation/invalidation paths use, so reads and writes
+// always address the same cache entries.
 
 // ── normalizers ────────────────────────────────────────────────────────
 // Pure, so the provider→screen contract is tested without a network or a
@@ -100,23 +86,6 @@ function normalizeConclusion(conclusion: string | null): string | null {
   }
   return conclusion === 'canceled' ? 'cancelled' : conclusion;
 }
-
-// Which rollup counter a completed run lands in. `rollupState` in
-// apps/web/src/lib/github-pr-review/mappers.ts is the reference, because the
-// sections that render checks bucket by it: `cancelled` (a provider
-// `canceled`) is a failure there, exactly as the provider read layer blocks a
-// GitLab merge on a canceled pipeline. A verdict no bucket names — GitLab's
-// finished `manual` pipeline, or any provider-specific one — counts as
-// pending. Every run that reaches `total` is therefore also in a bucket, so
-// the rollup can never print fewer checks than the rows the section renders
-// below it.
-const ROLLUP_BUCKETS = new Map<string, 'success' | 'failure' | 'skipped'>([
-  ['success', 'success'],
-  ['failure', 'failure'],
-  ['error', 'failure'],
-  ['cancelled', 'failure'],
-  ['skipped', 'skipped'],
-]);
 
 // A provider's terminal run states. `conclusion` is only set for the verdicts
 // the read layer maps, so GitLab's finished `skipped` and `manual` pipelines
@@ -152,14 +121,9 @@ export function normalizeProviderChecks(result: ProviderPrChecksResult): PrCheck
   });
   const rollup = { total: checkRuns.length, success: 0, failure: 0, pending: 0, skipped: 0 };
   for (const run of checkRuns) {
-    if (run.status !== 'completed') {
-      rollup.pending += 1;
-    } else {
-      // An unmapped verdict counts as pending, never as nothing: the fallback
-      // is what keeps `total` equal to the sum of the buckets.
-      const bucket = run.conclusion === null ? undefined : ROLLUP_BUCKETS.get(run.conclusion);
-      rollup[bucket ?? 'pending'] += 1;
-    }
+    // The shared classifier keeps each bucket in step with the web rollup and
+    // the checks section rows; an unmapped verdict is pending, never dropped.
+    rollup[providerPrCheckRollupStatus(run.status, run.conclusion)] += 1;
   }
   return { checkRuns, rollup };
 }
@@ -261,7 +225,6 @@ export function normalizePrThreadsPages(
 
 export function normalizeProviderOverview(summary: ProviderPrSummary): PrOverviewModel {
   const { ref } = summary;
-  const capabilities = providerPrCapabilities(ref.platform);
   return {
     number: providerPrTriple(ref).number,
     title: summary.title,
@@ -299,10 +262,7 @@ export function normalizeProviderOverview(summary: ProviderPrSummary): PrOvervie
     mergedBy: null,
     commentCount: 0,
     repo: {
-      allowMergeCommit: capabilities.canMerge.supported,
-      allowSquashMerge: capabilities.canMerge.supported,
-      allowRebaseMerge: false,
-      allowAutoMerge: capabilities.autoMerge.supported,
+      ...providerPrMergeRepoSettings(ref.platform),
       deleteBranchOnMerge: false,
       allowUpdateBranch: false,
       viewerCanPush: false,
@@ -335,7 +295,7 @@ export function buildPrOverviewQueryOptions(trpc: Trpc, scope: ProviderPrScope) 
     return githubOverviewOptions(trpc, providerPrTriple(scope.ref));
   }
   return asGithubOptions<ReturnType<typeof githubOverviewOptions>>(
-    trpc.providerReview.getPullRequest.queryOptions(providerIdentity(scope), {
+    trpc.providerReview.getPullRequest.queryOptions(providerWriteIdentity(scope), {
       enabled: isProviderScopeReady(scope),
       select: normalizeProviderOverview,
     })
@@ -364,7 +324,7 @@ export function buildPrChecksQueryOptions(
     );
   }
   return asGithubOptions<ReturnType<typeof githubChecksOptions>>(
-    trpc.providerReview.listChecks.queryOptions(providerIdentity(scope), {
+    trpc.providerReview.listChecks.queryOptions(providerWriteIdentity(scope), {
       enabled: input.enabled && isProviderScopeReady(scope),
       select: normalizeProviderChecks,
     })
@@ -384,7 +344,7 @@ export function buildPrFilesQueryOptions(trpc: Trpc, scope: ProviderPrScope, ena
     return githubFilesOptions(trpc, providerPrTriple(scope.ref), enabled);
   }
   return asGithubOptions<ReturnType<typeof githubFilesOptions>>(
-    trpc.providerReview.listFiles.infiniteQueryOptions(providerIdentity(scope), {
+    trpc.providerReview.listFiles.infiniteQueryOptions(providerWriteIdentity(scope), {
       staleTime: 30_000,
       enabled: enabled && isProviderScopeReady(scope),
       getNextPageParam: nextProviderCursor,
@@ -404,7 +364,7 @@ export function buildPrThreadsQueryOptions(trpc: Trpc, scope: ProviderPrScope) {
     return githubThreadsOptions(trpc, providerPrTriple(scope.ref));
   }
   return asGithubOptions<ReturnType<typeof githubThreadsOptions>>(
-    trpc.providerReview.listDiscussions.infiniteQueryOptions(providerIdentity(scope), {
+    trpc.providerReview.listDiscussions.infiniteQueryOptions(providerWriteIdentity(scope), {
       staleTime: 15_000,
       enabled: isProviderScopeReady(scope),
       getNextPageParam: nextProviderCursor,
@@ -436,7 +396,7 @@ export function buildPrFileLinesQueryOptions(
   }
   return asGithubOptions<ReturnType<typeof githubFileLinesOptions>>(
     trpc.providerReview.getFileLines.queryOptions(
-      { ...providerIdentity(scope), ...input },
+      { ...providerWriteIdentity(scope), ...input },
       { staleTime: 5 * 60_000, gcTime: 10 * 60_000 }
     )
   );
@@ -449,7 +409,7 @@ export function buildPrFileLinesQueryOptions(
  */
 export function buildPrMergeStateQueryOptions(trpc: Trpc, scope: ProviderPrScope) {
   const isProviderArm = scope.ref.platform !== 'github';
-  const identity = isProviderArm ? providerIdentity(scope) : null;
+  const identity = isProviderArm ? providerWriteIdentity(scope) : null;
   return trpc.providerReview.getMergeState.queryOptions(
     identity ?? { platform: 'gitlab', projectPath: '', mrIid: 0 },
     {

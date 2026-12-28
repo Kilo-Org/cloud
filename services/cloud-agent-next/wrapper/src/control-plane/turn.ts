@@ -27,6 +27,7 @@ import type {
   ControlDiagnosticReporter,
 } from '../../../src/shared/control-diagnostics.js';
 import type { ControlPlaneTimers } from '../../../src/shared/control-plane-timers.js';
+import type { IngestEvent } from '../../../src/shared/protocol.js';
 import {
   BITBUCKET_REVIEW_TARGET_ENV,
   bitbucketReviewTargetSchema,
@@ -34,8 +35,9 @@ import {
 } from '../../../src/shared/bitbucket-review-target.js';
 import { slashCommandCatalogStatus } from '../../../src/shared/slash-commands.js';
 import { runAutoCommit } from '../auto-commit.js';
-import { getCurrentBranch } from '../utils.js';
+import { createWorktreeGitExecutor } from '../control/worktree-git-operations.js';
 import { autoCommitFailure, autoCommitRoots } from './auto-commit-roots.js';
+import type { WorkloadIdentity } from './workload-identity.js';
 import { isEnvironmentRoot, routeRoots, sameRoots, type RouteRoot } from './workspace-roots.js';
 import { DEFAULT_CONDENSE_TIMEOUT_MS, type CondenseResult } from '../condense-on-complete.js';
 import { childFromSessionCreated, eventKiloSessionId } from '../control/feed.js';
@@ -73,6 +75,10 @@ import {
 import { isInteractiveSessionOrigin } from '../../../src/shared/control-plane-permission.js';
 
 const PROMPT_DELIVERY_TIMEOUT_MS = 120_000;
+/** Prompts one turn can hold until its outcome. */
+export const MAX_TURN_PROMPTS = 256;
+/** Attachments one turn can hold; the downloader limits each one to 20 MiB. */
+export const MAX_TURN_ATTACHMENTS = 128;
 const SYNTHETIC_KILO_EVENTS = new Set(['server.connected', 'server.heartbeat']);
 
 /**
@@ -150,6 +156,10 @@ export type TurnManagerDeps = {
   scheduler?: TurnScheduler;
   materializeAttachments?: typeof materializeMessageAttachments;
   runAutoCommit?: typeof runAutoCommit;
+  /** Unprivileged workload identity for git operations such as auto-commit. */
+  workload?: WorkloadIdentity;
+  /** The wrapper's launch proxy and CA trust, for auto-commit git that keeps its identity. */
+  wrapperNetwork?: Record<string, string>;
   /** The branch read reported with a completed turn; tests replace it. */
   readCurrentBranch?: (directory: string) => Promise<string>;
   runCondense?: (input: {
@@ -605,7 +615,11 @@ export function createTurnManager(deps: TurnManagerDeps) {
     try {
       const branch = deps.readCurrentBranch
         ? await deps.readCurrentBranch(directory)
-        : await getCurrentBranch(directory, 5_000, undefined, runtime?.env);
+        : ((await createWorktreeGitExecutor({
+            directory,
+            ...(runtime?.env === undefined ? {} : { env: runtime.env }),
+            ...(deps.workload === undefined ? {} : { workload: deps.workload }),
+          }).currentBranch()) ?? '');
       return branch.length === 0
         ? undefined
         : {
@@ -693,6 +707,12 @@ export function createTurnManager(deps: TurnManagerDeps) {
     turns.get(sessionId)?.publication?.dispose();
     turns.delete(sessionId);
     stopTickIfIdle();
+  }
+
+  /** Ends a turn without an outcome and stops the work it still has in flight. */
+  function abandonTurn(sessionId: string, reason: string): void {
+    turns.get(sessionId)?.stepAbort?.abort(new Error(reason));
+    resetTurn(sessionId);
   }
 
   async function applyPendingCredentials(runtimeKeyValue: string): Promise<void> {
@@ -983,7 +1003,8 @@ export function createTurnManager(deps: TurnManagerDeps) {
           route.interruptedRuntimeId = nativeRuntimeId;
           void finalizeInterruptedTurn(turn, abortKilo(route, client));
         },
-        autoCommit: (client, signal) => runAutoCommitStep(turn, client, signal),
+        autoCommit: (client, signal, beforeCommit, branchAccepted) =>
+          runAutoCommitStep(turn, client, signal, beforeCommit, branchAccepted),
         condense: (client, signal) => runCondenseStep(turn, client, signal),
         observeBranch: () => observeBranch(turn),
         observedBranch: branch => {
@@ -1108,6 +1129,10 @@ export function createTurnManager(deps: TurnManagerDeps) {
     return false;
   }
 
+  function park(turn: Turn, pending: PendingPrompt): void {
+    if (!turn.inbox.includes(pending)) turn.inbox.push(pending);
+  }
+
   function chainSubmit(turn: Turn, pending: PendingPrompt): void {
     const prompts = turn.prompts;
     turn.submitting = turn.submitting
@@ -1133,6 +1158,11 @@ export function createTurnManager(deps: TurnManagerDeps) {
       // run a message the user already terminalized.
       return;
     }
+    // Download attachments only for a prompt that can be dispatched now.
+    if (mustPark(turn, pending)) {
+      park(turn, pending);
+      return;
+    }
     const route = turn.route;
     const runtime = deps.runtimes.get(route.runtimeKey);
     if (runtime === undefined) throw new Error('Kilo runtime is unavailable');
@@ -1148,19 +1178,22 @@ export function createTurnManager(deps: TurnManagerDeps) {
           parts: pending.payload.turn.parts,
           attachments: pending.payload.attachments,
         },
-        { signal: pending.abort.signal }
+        {
+          signal: pending.abort.signal,
+          ...(deps.workload === undefined ? {} : { workloadGid: deps.workload.gid }),
+        }
       );
       message = await pending.message;
     }
     if (!isCurrent()) return;
     if (mustPark(turn, pending)) {
-      if (!turn.inbox.includes(pending)) turn.inbox.push(pending);
+      park(turn, pending);
       return;
     }
     const client = await runtime.ensure();
     if (!isCurrent()) return;
     if (runtime.isRetiredClient(client) || mustPark(turn, pending)) {
-      if (!turn.inbox.includes(pending)) turn.inbox.push(pending);
+      park(turn, pending);
       return;
     }
     const dispatchSignal = pending.abort.signal;
@@ -1169,7 +1202,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
       selected = await recoverReviewCatalogBeforeDispatch(turn, pending, runtime, client);
       if (!isCurrent() || dispatchSignal.aborted) return;
       if (runtime.isRetiredClient(selected) || mustPark(turn, pending)) {
-        if (!turn.inbox.includes(pending)) turn.inbox.push(pending);
+        park(turn, pending);
         return;
       }
     }
@@ -1277,6 +1310,22 @@ export function createTurnManager(deps: TurnManagerDeps) {
     turn.completion?.invalidate();
     const pending: PendingPrompt = { payload, receivedAt: now(), abort: new AbortController() };
     turn.prompts.push(pending);
+    const attachments = turn.prompts.reduce(
+      (total, entry) => total + (entry.payload.attachments?.length ?? 0),
+      0
+    );
+    if (turn.prompts.length > MAX_TURN_PROMPTS || attachments > MAX_TURN_ATTACHMENTS) {
+      // The outcome names the last received prompt, so it settles the whole
+      // batch and no accepted message stays open.
+      log(
+        `turn: queue limit exceeded session=${sessionId} prompts=${turn.prompts.length} attachments=${attachments}`
+      );
+      // The route can be registered again mid-turn; the turn runs on its own runtime.
+      void abortKilo(turn.route);
+      turn.stepAbort?.abort(new Error('prompt queue limit exceeded'));
+      sendOutcome(turn, 'failed', 'prompt_failed');
+      return;
+    }
     const state = queueState(route);
     if (state === 'unavailable') {
       sendOutcome(turn, 'failed', 'agent_unavailable');
@@ -1533,48 +1582,193 @@ export function createTurnManager(deps: TurnManagerDeps) {
   async function runAutoCommitStep(
     turn: Turn,
     client: Harness,
-    signal: AbortSignal
+    signal: AbortSignal,
+    beforeCommit?: (signal: AbortSignal) => Promise<boolean>,
+    branchAccepted?: Promise<boolean>
   ): Promise<void> {
     if (!turn.prompts.some(entry => entry.payload.finalization?.autoCommit)) return;
     if (queueState(turn.route) === 'queue') return;
     const runtime = deps.runtimes.get(turn.route.runtimeKey);
     if (runtime === undefined) return;
     const sessionId = turn.route.sessionId;
-    const outcomes = await autoCommitRoots({
-      roots: turn.route.roots,
-      autoCommit,
-      options: {
-        kiloClient: turn.completion ? client : runtime.client,
-        messageId: turn.assistantMessageId ?? lastReceivedMessageId(turn),
-        userMessageId: lastReceivedMessageId(turn),
-        env: runtime.env,
-        ...(turn.route.secretEnvKeys === undefined
-          ? {}
-          : { secretEnvKeys: turn.route.secretEnvKeys }),
-        signal,
-        onEvent: event => {
-          if (
-            turn.completion &&
-            turns.get(sessionId) !== turn &&
-            interruptedFinalizations.get(sessionId)?.abort.signal !== signal
-          )
-            return;
-          emitEvents(sessionId, [
-            {
-              type: event.streamEventType,
-              properties: { ...(event.data as Record<string, unknown>) },
-              ...(typeof event.timestamp === 'string' ? { timestamp: event.timestamp } : {}),
-            },
-          ]);
+    let progressReleased = branchAccepted === undefined;
+    let discarded = false;
+    const pendingEvents: IngestEvent[] = [];
+    const deliveredProgress = new Map<string, { messageId?: string; repository?: string }>();
+    /** Keys already closed by a synthetic completion; late root events are dropped. */
+    const closedProgress = new Set<string>();
+    const canDeliver = (): boolean =>
+      !(
+        turn.completion &&
+        turns.get(sessionId) !== turn &&
+        interruptedFinalizations.get(sessionId)?.abort.signal !== signal
+      );
+    const progressFor = (
+      event: IngestEvent
+    ): {
+      key: string;
+      messageId?: string;
+      repository?: string;
+    } => {
+      const data = event.data as Record<string, unknown>;
+      const messageId = typeof data.messageId === 'string' ? data.messageId : undefined;
+      const repository = typeof data.repository === 'string' ? data.repository : undefined;
+      return {
+        key: `${repository ?? ''}\0${messageId ?? ''}`,
+        ...(messageId === undefined ? {} : { messageId }),
+        ...(repository === undefined ? {} : { repository }),
+      };
+    };
+    const emitProgress = (event: IngestEvent, progress = progressFor(event)) => {
+      const { key, messageId, repository } = progress;
+      if (event.streamEventType === 'autocommit_started') {
+        closedProgress.delete(key);
+        deliveredProgress.set(key, {
+          ...(messageId === undefined ? {} : { messageId }),
+          ...(repository === undefined ? {} : { repository }),
+        });
+      } else if (event.streamEventType === 'autocommit_completed') {
+        deliveredProgress.delete(key);
+      }
+      emitEvents(sessionId, [
+        {
+          type: event.streamEventType,
+          properties: { ...(event.data as Record<string, unknown>) },
+          ...(typeof event.timestamp === 'string' ? { timestamp: event.timestamp } : {}),
         },
-      },
-    });
-    for (const outcome of outcomes) {
-      const failure = autoCommitFailure(outcome);
-      if (failure === undefined) continue;
-      const { root } = outcome;
-      const repository = isEnvironmentRoot(root) ? ` (${root.repoFullName})` : '';
-      emitWarning(sessionId, `Auto-commit failed${repository}: ${failure}`);
+      ]);
+    };
+    const deliver = (event: IngestEvent) => {
+      if (!canDeliver()) return;
+      const progress = progressFor(event);
+      if (event.streamEventType === 'autocommit_completed' && closedProgress.has(progress.key))
+        return;
+      emitProgress(event, progress);
+    };
+    const releaseProgress = () => {
+      if (progressReleased || discarded || signal.aborted) return;
+      progressReleased = true;
+      for (const event of pendingEvents.splice(0)) deliver(event);
+    };
+    const closeRootProgress = (
+      repository: string | undefined,
+      completion: { success: boolean; skipped?: true; message: string }
+    ) => {
+      for (const [key, progress] of [...deliveredProgress.entries()]) {
+        if (progress.repository !== repository) continue;
+        deliveredProgress.delete(key);
+        closedProgress.add(key);
+        if (!canDeliver()) continue;
+        const prefix = progress.repository === undefined ? '' : `${progress.repository}: `;
+        emitProgress({
+          streamEventType: 'autocommit_completed',
+          timestamp: new Date().toISOString(),
+          data: {
+            ...progress,
+            ...completion,
+            message: `${prefix}${completion.message}`,
+          },
+        });
+      }
+    };
+    const abortMessage = (): string =>
+      signal.reason instanceof Error
+        ? signal.reason.message
+        : typeof signal.reason === 'string' && signal.reason.length > 0
+          ? signal.reason
+          : 'finalization cancelled';
+    // The shared timeout aborts this signal before the completion emits its
+    // outcome and resets the turn. Close published progress synchronously so a
+    // git child settling after reset cannot leave a started event open.
+    const closeAbortedProgress = () => {
+      const message = `Auto-commit failed: ${abortMessage()}`;
+      for (const repository of new Set(
+        Array.from(deliveredProgress.values(), progress => progress.repository)
+      )) {
+        closeRootProgress(repository, { success: false, message });
+      }
+    };
+    signal.addEventListener('abort', closeAbortedProgress, { once: true });
+    try {
+      if (branchAccepted !== undefined) {
+        void branchAccepted.then(accepted => {
+          if (accepted) releaseProgress();
+          else {
+            discarded = true;
+            pendingEvents.length = 0;
+          }
+        });
+      }
+      const gatedBeforeCommit =
+        beforeCommit === undefined
+          ? undefined
+          : async (commitSignal?: AbortSignal): Promise<boolean> => {
+              const proceed = await beforeCommit(commitSignal ?? signal);
+              if (proceed) releaseProgress();
+              return proceed;
+            };
+      const outcomes = await autoCommitRoots({
+        roots: turn.route.roots,
+        autoCommit,
+        options: {
+          kiloClient: turn.completion ? client : runtime.client,
+          messageId: turn.assistantMessageId ?? lastReceivedMessageId(turn),
+          userMessageId: lastReceivedMessageId(turn),
+          env: runtime.env,
+          ...(deps.wrapperNetwork === undefined ? {} : { wrapperNetwork: deps.wrapperNetwork }),
+          ...(deps.workload === undefined ? {} : { workload: deps.workload }),
+          ...(turn.route.secretEnvKeys === undefined
+            ? {}
+            : { secretEnvKeys: turn.route.secretEnvKeys }),
+          signal,
+          ...(gatedBeforeCommit === undefined ? {} : { beforeCommit: gatedBeforeCommit }),
+          onEvent: event => {
+            if (progressReleased) deliver(event);
+            else if (!discarded) pendingEvents.push(event);
+          },
+        },
+      });
+      const accepted = branchAccepted === undefined ? true : await branchAccepted;
+      if (!accepted) {
+        discarded = true;
+        pendingEvents.length = 0;
+        return;
+      }
+      releaseProgress();
+      if (!canDeliver()) return;
+      for (const outcome of outcomes) {
+        const failure = autoCommitFailure(outcome);
+        const { root } = outcome;
+        const repository = isEnvironmentRoot(root) ? root.repoFullName : undefined;
+        if (failure !== undefined) {
+          const suffix = repository === undefined ? '' : ` (${repository})`;
+          emitWarning(sessionId, `Auto-commit failed${suffix}: ${failure}`);
+        }
+        if (outcome.error !== undefined) {
+          closeRootProgress(repository, {
+            success: false,
+            message: `Auto-commit failed: ${outcome.error.message}`,
+          });
+        } else if (outcome.result?.success === false) {
+          closeRootProgress(repository, {
+            success: false,
+            message: `Auto-commit failed: ${outcome.result.error ?? 'commit failed'}`,
+          });
+        } else if (signal.aborted) {
+          closeRootProgress(repository, {
+            success: false,
+            message: `Auto-commit failed: ${abortMessage()}`,
+          });
+        } else if (outcome.result?.success === true && outcome.result.skipped === true) {
+          closeRootProgress(repository, {
+            success: true,
+            skipped: true,
+            message: 'Auto-commit skipped',
+          });
+        }
+      }
+    } finally {
+      signal.removeEventListener('abort', closeAbortedProgress);
     }
   }
 
@@ -1597,10 +1791,16 @@ export function createTurnManager(deps: TurnManagerDeps) {
         model,
         signal,
       });
-      if (!result.success && (!turn.completion || turns.get(turn.route.sessionId) === turn)) {
+      if (
+        !result.success &&
+        !result.wasAborted &&
+        !signal.aborted &&
+        (!turn.completion || turns.get(turn.route.sessionId) === turn)
+      ) {
         emitWarning(turn.route.sessionId, `Condense failed: ${result.error ?? 'unknown error'}`);
       }
     } catch (error) {
+      if (signal.aborted) return;
       if (turn.completion && turns.get(turn.route.sessionId) !== turn) return;
       emitWarning(
         turn.route.sessionId,
@@ -1671,22 +1871,15 @@ export function createTurnManager(deps: TurnManagerDeps) {
   }
 
   /**
-   * The route that owns a newly announced child session. `session.created` is the
-   * one event a route may adopt: the child is not tracked yet, and the runtime
-   * that emitted it is authoritative, because its reported parent may name
-   * another route in the same worktree. Every other event is attributed only
-   * through a session that is already tracked. `createdParentId` is the parent
-   * the announcement reports; a child of an unknown parent is not adopted.
+   * The route that owns a child announced by a runtime that does not serve the
+   * reported parent. `session.created` is the one event a route may adopt: the
+   * child is not tracked yet, and the runtime that emitted it is authoritative,
+   * because its reported parent may name another route in the same worktree.
+   * Every other event is attributed only through a session that is already tracked.
    */
-  function emittingRoute(key: string | undefined, createdParentId: string): TurnRoute | undefined {
+  function emittingRoute(key: string | undefined): TurnRoute | undefined {
     if (key === undefined) return undefined;
-    const direct = routes.get(key);
-    if (direct !== undefined) return direct;
-    const knownRoot = resolveRootKiloSession(createdParentId);
-    const knownSessionId = knownRoot === undefined ? undefined : turnByKiloSession.get(knownRoot);
-    const knownRoute = knownSessionId === undefined ? undefined : routes.get(knownSessionId);
-    if (knownRoute?.runtimeKey === key) return knownRoute;
-    return sessionlessOwner(key);
+    return routes.get(key) ?? sessionlessOwner(key);
   }
 
   function onKiloError(turn: Turn, properties: Record<string, unknown>): void {
@@ -1963,8 +2156,31 @@ export function createTurnManager(deps: TurnManagerDeps) {
       );
       return;
     }
-    const owner = emittingRoute(event.runtimeKey, child.parentId);
-    childRoots.set(child.childId, owner?.kiloSessionId ?? parentRoot);
+    // The parent owns the child while its route or live turn uses this runtime,
+    // even when a sibling has the only turn whose route still names the key.
+    const owner = servesRuntime(parentRoot, event.runtimeKey)
+      ? parentRoot
+      : emittingRoute(event.runtimeKey)?.kiloSessionId;
+    const tracked = resolveRootKiloSession(child.childId);
+    // A session keeps its first owner. Moving it would send its events and
+    // permission requests to another Cloud session.
+    if (owner === undefined || (tracked !== undefined && tracked !== owner)) {
+      log(
+        `turn: ignoring session.created for a child of another route child=${child.childId} parent=${child.parentId}`
+      );
+      return;
+    }
+    if (tracked === undefined) childRoots.set(child.childId, owner);
+  }
+
+  /** Whether a runtime serves this root now, or still runs its live turn after a key change. */
+  function servesRuntime(root: string, key: string | undefined): boolean {
+    if (key === undefined) return true;
+    const sessionId = turnByKiloSession.get(root);
+    if (sessionId === undefined) return false;
+    return (
+      routes.get(sessionId)?.runtimeKey === key || turns.get(sessionId)?.route.runtimeKey === key
+    );
   }
 
   /**
@@ -2263,12 +2479,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
       routeSpecs.delete(sessionId);
       reviewPromptDispatched.delete(sessionId);
       catalogRestartUsed.delete(sessionId);
-      if (turns.get(sessionId)?.completion) resetTurn(sessionId);
-      else {
-        turns.get(sessionId)?.publication?.dispose();
-        turns.delete(sessionId);
-        stopTickIfIdle();
-      }
+      abandonTurn(sessionId, 'session released');
     },
 
     submit(sessionId: string, payload: ControlPlanePromptPayload): void {
@@ -2499,7 +2710,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
       for (const entry of interruptedFinalizations.values()) {
         entry.abort.abort(new Error('wrapper shutting down'));
       }
-      for (const [sessionId, turn] of turns) if (turn.completion) resetTurn(sessionId);
+      for (const sessionId of [...turns.keys()]) abandonTurn(sessionId, 'wrapper shutting down');
       if (tickHandle === undefined) return;
       scheduler.clearInterval(tickHandle);
       tickHandle = undefined;

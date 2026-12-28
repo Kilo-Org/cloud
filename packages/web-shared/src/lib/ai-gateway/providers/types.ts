@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/app-shared/byok-credentials';
 import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { FraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
@@ -19,9 +20,8 @@ export { ReasoningDetailsTransform };
 export const ProviderTypeSchema = z.enum([
   'openrouter',
   'direct-byok',
-  'mistral',
   'vercel',
-  'openai-chatgpt',
+  OPENAI_CHATGPT_PROVIDER_ID,
   'claude-billing',
   'custom',
   'custom-public',
@@ -34,6 +34,8 @@ export type ProviderType = z.infer<typeof ProviderTypeSchema>;
 export type BYOKResult = {
   decryptedAPIKey: string;
   providerId: UserByokProviderId;
+  /** A Kilo-installed plan may share its provider ID with pay-as-you-go keys. */
+  managedCodingPlan?: boolean;
   /** Set when the owner reordered their keys; see `BYOK_KEY_ORDER`. */
   priority?: number;
 };
@@ -128,11 +130,14 @@ export type Provider = {
   /** Anthropic's user profile for `claudeBillingOwner`; every billed request names it. */
   claudeBillingUserProfileId?: string;
   claudeBillingConnectedAt?: string;
+  /** Whether the connection had a stored refusal when routing read it from the replica. */
+  claudeBillingHasRefusal?: boolean;
   /** The caller's key that serves a direct BYOK provider (`getDirectByokKeyLabel`). */
   directByokKeyLabel?: string;
   apiUrl: string;
   apiUrlOverrides: ProviderApiUrlOverrides;
   disableUrlSuffix: boolean;
+  refuseRedirects?: true;
   /** A literal key (BYOK, custom, local fake), or the Kilo gateway key read per request. */
   apiKey: string | ServerSecretApiKey;
   /** Uses bearer authorization unless the provider requires an x-api-key header. */

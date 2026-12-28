@@ -1,4 +1,6 @@
 import {
+  CLIENT_CONFIGURATION_FLAG_KEYS,
+  EffectiveNamedClientConfigurationSchema,
   NAMED_POLICY_V2_SCHEMA_VERSION,
   NamedMemberPermissionPolicyV2Schema,
   NamedPolicyKindSchema,
@@ -7,6 +9,7 @@ import {
   parseNamedPolicyV2DocumentJson,
   StoredNamedPolicyV2DocumentSchema,
 } from './named-policy.schema';
+import { PERMISSION_POLICY_EXECUTION_OSES } from './permission-policy.schema';
 import fixtures from './v2-fixtures.json';
 
 const managed = {
@@ -320,6 +323,26 @@ test('rejects invalid member envelopes, anonymous layers, and non-effective flag
     policy: {},
   };
   expectResult(NamedMemberPermissionPolicyV2Schema.safeParse(maxRevision), true, maxRevision);
+});
+
+test('derives by_os fields and client configuration flags from the shared keys', () => {
+  for (const os of PERMISSION_POLICY_EXECUTION_OSES) {
+    const payload = agentDocument({ by_os: { [os]: {} } });
+    expectResult(NamedPolicyV2DocumentSchema.safeParse(payload), true, payload);
+  }
+  expectResult(
+    NamedPolicyV2DocumentSchema.safeParse(agentDocument({ by_os: { other: {} } })),
+    false
+  );
+  expect(EffectiveNamedClientConfigurationSchema.keyof().options).toEqual([
+    ...CLIENT_CONFIGURATION_FLAG_KEYS,
+  ]);
+  for (const key of CLIENT_CONFIGURATION_FLAG_KEYS) {
+    const authored = { kind: 'client_configuration', document: { [key]: true } };
+    expectResult(NamedPolicyV2DocumentSchema.safeParse(authored), true, authored);
+    const effective = { ...managed, policy: { client_configuration: { [key]: true } } };
+    expectResult(NamedMemberPermissionPolicyV2Schema.safeParse(effective), true, effective);
+  }
 });
 
 test('allows 202 selected layers but not 203', () => {

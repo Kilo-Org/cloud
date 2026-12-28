@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { slimPersistedKilocodeEvent } from './ingest-frame.js';
+import {
+  boundIngestEvent,
+  isWithinIngestEventLimit,
+  MAX_INGEST_EVENT_BYTES,
+  slimPersistedKilocodeEvent,
+} from './ingest-frame.js';
 
 describe('slimPersistedKilocodeEvent', () => {
   it('keeps cheap user message fields and drops summary diffs plus raw errors', () => {
@@ -278,5 +283,191 @@ describe('slimPersistedKilocodeEvent', () => {
         part: { type: 'reasoning', id: 'part_1', text: 'thinking', time: { start: 1 } },
       },
     });
+  });
+});
+
+describe('isWithinIngestEventLimit', () => {
+  it('enforces the cap in exact UTF-8 bytes', () => {
+    expect(isWithinIngestEventLimit('a'.repeat(MAX_INGEST_EVENT_BYTES))).toBe(true);
+    expect(isWithinIngestEventLimit('a'.repeat(MAX_INGEST_EVENT_BYTES + 1))).toBe(false);
+    expect(isWithinIngestEventLimit('é'.repeat(MAX_INGEST_EVENT_BYTES / 2))).toBe(true);
+    expect(isWithinIngestEventLimit('é'.repeat(MAX_INGEST_EVENT_BYTES / 2 + 1))).toBe(false);
+    expect(isWithinIngestEventLimit('€'.repeat(Math.floor(MAX_INGEST_EVENT_BYTES / 3) + 1))).toBe(
+      false
+    );
+    expect(isWithinIngestEventLimit({ text: 'a'.repeat(MAX_INGEST_EVENT_BYTES) })).toBe(false);
+  });
+});
+
+describe('boundIngestEvent', () => {
+  const sessionID = 'ses_child';
+  const source = {
+    version: 'v2' as const,
+    session: {
+      id: sessionID,
+      location: { directory: '/workspace/app' },
+      time: { created: 1, updated: 2 },
+    },
+  };
+  const huge = 'x'.repeat(MAX_INGEST_EVENT_BYTES);
+
+  it('leaves an event that already fits unchanged', () => {
+    const event = { type: 'kilo.chunk', properties: { text: 'hi' } };
+    expect(boundIngestEvent(event)).toBe(event);
+  });
+
+  it('projects an oversized provider error to the bounded public form', () => {
+    const bounded = boundIngestEvent({
+      type: 'session.error',
+      properties: {
+        error: { name: 'APIError', data: { message: 'provider failed', responseBody: huge } },
+      },
+    });
+    expect(bounded).not.toBeNull();
+    expect(typeof bounded!.properties.error).toBe('string');
+    expect(isWithinIngestEventLimit(bounded)).toBe(true);
+  });
+
+  it('projects oversized session and message errors to the bounded public form', () => {
+    const sessionBounded = boundIngestEvent({
+      type: 'session.turn.close',
+      properties: {
+        error: { name: 'APIError', data: { message: 'provider failed', responseBody: huge } },
+      },
+    });
+    expect(sessionBounded).not.toBeNull();
+    expect(typeof sessionBounded!.properties.error).toBe('string');
+    expect(JSON.stringify(sessionBounded)).not.toContain(huge);
+    expect(isWithinIngestEventLimit(sessionBounded)).toBe(true);
+
+    const messageBounded = boundIngestEvent({
+      type: 'message.updated',
+      properties: {
+        sessionID: 'kilo_1',
+        info: {
+          id: 'msg_1',
+          role: 'assistant',
+          summary: { diffs: [{ patch: huge }] },
+        },
+      },
+    });
+    expect(messageBounded).not.toBeNull();
+    expect(messageBounded!.properties.info).not.toHaveProperty('summary');
+    expect(JSON.stringify(messageBounded)).not.toContain(huge);
+    expect(isWithinIngestEventLimit(messageBounded)).toBe(true);
+  });
+
+  it('projects an oversized part retry error to the bounded public form', () => {
+    const bounded = boundIngestEvent({
+      type: 'message.part.updated',
+      properties: {
+        sessionID: 'kilo_1',
+        part: {
+          id: 'part_1',
+          sessionID: 'kilo_1',
+          messageID: 'msg_1',
+          type: 'retry',
+          error: { name: 'APIError', data: { message: 'retry failed', responseBody: huge } },
+        },
+      },
+    });
+    expect(bounded).not.toBeNull();
+    expect(JSON.stringify(bounded)).not.toContain(huge);
+    expect(isWithinIngestEventLimit(bounded)).toBe(true);
+  });
+
+  it('strips oversized top-level conversation fields through the event schema', () => {
+    const sourceBounded = boundIngestEvent({
+      type: 'conversation.source',
+      properties: { sessionID, source, extra: huge },
+    });
+    expect(sourceBounded).toEqual({
+      type: 'conversation.source',
+      properties: { sessionID, source },
+    });
+
+    const messageBounded = boundIngestEvent({
+      type: 'conversation.message.updated',
+      properties: {
+        sessionID,
+        source,
+        message: {
+          id: 'msg_1',
+          type: 'assistant',
+          time: { created: 2 },
+          content: [{ type: 'text', text: 'hello' }],
+        },
+        extra: huge,
+      },
+    });
+    expect(messageBounded).not.toBeNull();
+    expect(messageBounded!.properties).not.toHaveProperty('extra');
+    expect(isWithinIngestEventLimit(messageBounded)).toBe(true);
+
+    const eventBounded = boundIngestEvent({
+      type: 'conversation.event',
+      properties: {
+        sessionID,
+        source: { version: 'v2' },
+        extra: huge,
+        event: {
+          id: 'evt_1',
+          type: 'session.status',
+          data: { sessionID },
+          extraEvent: 'ignored',
+        },
+      },
+    });
+    expect(eventBounded).toEqual({
+      type: 'conversation.event',
+      properties: {
+        sessionID,
+        source: { version: 'v2' },
+        event: { id: 'evt_1', type: 'session.status', data: { sessionID } },
+      },
+    });
+  });
+
+  it('forwards the slimmed form of an oversized part update', () => {
+    const bounded = boundIngestEvent({
+      type: 'message.part.updated',
+      properties: {
+        sessionID: 'kilo_1',
+        part: {
+          id: 'part_1',
+          sessionID: 'kilo_1',
+          messageID: 'msg_1',
+          type: 'edit',
+          text: 'done',
+          patch: huge,
+          snapshot: { data: huge },
+          metadata: { diff: huge },
+        },
+      },
+    });
+    expect(bounded).not.toBeNull();
+    expect(bounded!.properties.part).not.toHaveProperty('patch');
+    expect(bounded!.properties.part).not.toHaveProperty('snapshot');
+    expect(bounded!.properties.part).not.toHaveProperty('metadata');
+    expect(JSON.stringify(bounded)).not.toContain(huge);
+    expect(isWithinIngestEventLimit(bounded)).toBe(true);
+  });
+
+  it('drops an event whose bounded form still exceeds the cap', () => {
+    expect(
+      boundIngestEvent({
+        type: 'message.part.updated',
+        properties: {
+          sessionID: 'kilo_1',
+          part: {
+            id: 'part_1',
+            sessionID: 'kilo_1',
+            messageID: 'msg_1',
+            type: 'text',
+            text: huge,
+          },
+        },
+      })
+    ).toBeNull();
   });
 });

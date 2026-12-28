@@ -20,6 +20,10 @@ import {
   useGatewayTranscriptionModelLoaded,
   writeGatewayTranscriptionModel,
 } from '@/lib/voice-input/gateway/gateway-transcription-preference';
+import {
+  resolveTranscriptionModelSelectionStatus,
+  selectTranscriptionModel,
+} from '@/lib/voice-input/gateway/gateway-transcription-model-selection';
 
 // The picker sheet renders its own scroll container (`scrollable={false}`), so
 // the list fills the sheet's body. Rows own the page gutter, so the list adds
@@ -58,63 +62,58 @@ export function TranscriptionModelPickerSheet() {
   const colors = useThemeColors();
   const sideInsetMarginStyle = useSideInsetMarginStyle();
   const { organizationId } = useOrganization();
-  // Scope the catalogue to the selected organization so the picker cannot
-  // offer, or check-mark, a model the scoped upload then rejects.
+  // Scope the catalogue to the selected organization so rows match the scoped upload.
   const { models, isLoading, isError, refetch } = useTranscriptionModels(
     organizationId ?? undefined
   );
   const storedModel = useGatewayTranscriptionModel();
-  // With no explicit choice the gateway's first catalogue model is the
-  // default, so the check mark lands on the row the engine will run.
-  const selectedModelId = storedModel?.id ?? models[0]?.id;
-  // The SecureStore read resolves after mount; until it does the stored-model
-  // comparison would report "no choice" and draw every row unchecked. Hold
-  // the skeleton state until both sources settle so the rows render once,
-  // with the correct check on the current model.
   const modelStoreLoaded = useGatewayTranscriptionModelLoaded();
-
-  let content: ReactNode = null;
-  if (isLoading || !modelStoreLoaded) {
-    content = <SkeletonRows />;
-  } else if (isError && models.length === 0) {
-    // A failed refresh keeps the loaded rows on screen: the error state
-    // only takes over when there is nothing to keep.
-    content = (
-      <QueryError title={t('transcriptionModel.loadFailed')} onRetry={() => void refetch()} />
-    );
-  } else if (models.length === 0) {
-    content = (
+  // Shared helpers own default selection and hold skeletons until the store settles.
+  const selectedModelId = selectTranscriptionModel(models, storedModel)?.id;
+  const status = resolveTranscriptionModelSelectionStatus({
+    enabled: true,
+    isLoading,
+    isError,
+    modelStoreLoaded,
+    models,
+    stored: storedModel,
+  });
+  const contentByStatus = {
+    loading: <SkeletonRows />,
+    error: <QueryError title={t('transcriptionModel.loadFailed')} onRetry={() => void refetch()} />,
+    empty: (
       <EmptyState
         icon={Mic}
         title={t('transcriptionModel.emptyTitle')}
         description={t('transcriptionModel.emptyDescription')}
       />
-    );
-  } else {
-    content = (
-      <FlashList
-        nestedScrollEnabled
-        style={[listStyle, { backgroundColor: colors.background }, sideInsetMarginStyle]}
-        contentContainerStyle={listContentContainerStyle}
-        data={models}
-        keyExtractor={item => item.id}
-        ListFooterComponent={<View style={{ height: insets.bottom }} pointerEvents="none" />}
-        renderItem={({ item, index }) => (
-          <ChoiceRow
-            label={item.name}
-            description={item.id}
-            className={index < models.length - 1 ? 'border-b-[0.5px] border-hair-soft' : undefined}
-            selected={selectedModelId === item.id}
-            onPress={() => {
-              writeGatewayTranscriptionModel({ id: item.id, name: item.name });
-              router.back();
-            }}
-          />
-        )}
-      />
-    );
-  }
-
+    ),
+    off: null,
+    unavailable: null,
+    ready: null,
+  } satisfies Record<typeof status, ReactNode>;
+  const content = contentByStatus[status] ?? (
+    <FlashList
+      nestedScrollEnabled
+      style={[listStyle, { backgroundColor: colors.background }, sideInsetMarginStyle]}
+      contentContainerStyle={listContentContainerStyle}
+      data={models}
+      keyExtractor={item => item.id}
+      ListFooterComponent={<View style={{ height: insets.bottom }} pointerEvents="none" />}
+      renderItem={({ item, index }) => (
+        <ChoiceRow
+          label={item.name}
+          description={item.id}
+          className={index < models.length - 1 ? 'border-b-[0.5px] border-hair-soft' : undefined}
+          selected={selectedModelId === item.id}
+          onPress={() => {
+            writeGatewayTranscriptionModel({ id: item.id, name: item.name });
+            router.back();
+          }}
+        />
+      )}
+    />
+  );
   return (
     <PickerSheet
       title={t('transcriptionModel.title')}

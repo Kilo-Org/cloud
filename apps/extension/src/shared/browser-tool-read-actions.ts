@@ -8,7 +8,6 @@ import {
   caughtMessage,
   describeUnsupportedFilename,
   readPageBoolean,
-  readPageTimeOrigin,
   renderBrowserAriaSnapshotLine,
   resolveTargetBackendNodeId,
 } from './browser-tool-snapshot';
@@ -18,14 +17,18 @@ import type {
   BrowserSnapshotCaptureOptions,
   BrowserToolPageSession,
 } from './browser-tool-snapshot';
-import { ambiguousSelectorError } from './browser-agent-checks';
-import type { EvalTabResult } from './tab-debugger';
-import type { BrowserConsoleMessage, BrowserNetworkRequest } from './browser-tool-session';
+import { ambiguousSelectorError, originPatternMatches } from './browser-agent-checks';
+import { KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
+import type {
+  BrowserConsoleMessage,
+  BrowserNetworkRequest,
+  BrowserToolCallResult,
+} from './browser-tool-session';
 import type {
   AgentFrameInventory,
   AgentReadScope,
   AgentScreenshotGeometry,
-  WithheldFrame,
+  BrowserAgentFrame,
 } from './browser-agent-frames';
 import {
   captureAgentSnapshotView,
@@ -33,6 +36,9 @@ import {
   filterAgentConsoleMessages,
   filterAgentNetworkRequests,
   frameWithOwnerNode,
+  mainFrameOf,
+  readAgentFrames,
+  readableFramesOf,
   readAgentScreenshotGeometry,
   readSensitiveFieldBoxes,
   readWithheldFrameBoxes,
@@ -48,8 +54,11 @@ import type {
 import {
   redactSensitiveBody,
   redactSensitiveHeaders,
+  redactSensitiveUrl,
   renderResponseBody,
 } from './browser-tool-redaction';
+import { compileSearchPattern, UNSAFE_PATTERN_PROBLEM } from './browser-tool-search-pattern';
+import type { SearchPattern } from './browser-tool-search-pattern';
 
 /**
  * The seven upstream Playwright MCP read-only tools (`readOnlyHint: true`)
@@ -71,7 +80,6 @@ export const READ_BROWSER_TOOL_NAMES = [
 export type ReadBrowserToolName = (typeof READ_BROWSER_TOOL_NAMES)[number];
 
 const READ_BROWSER_TOOL_NAME_SET: ReadonlySet<string> = new Set(READ_BROWSER_TOOL_NAMES);
-const KILO_BROWSER_TOOL_PREFIX = 'kilo_';
 
 const toUpstreamToolName = (name: string): string =>
   name.startsWith(KILO_BROWSER_TOOL_PREFIX) ? name.slice(KILO_BROWSER_TOOL_PREFIX.length) : name;
@@ -104,7 +112,7 @@ export interface BrowserReadActionDeps extends BrowserReadToolOptions {
 export type BrowserReadActionHandler = (
   arguments_: Record<string, unknown>,
   deps: BrowserReadActionDeps
-) => Promise<EvalTabResult>;
+) => Promise<BrowserToolCallResult>;
 
 /** The screenshot value: the image the caller gates on `supportsImages`, plus its text line. */
 export interface BrowserToolScreenshotValue {
@@ -215,10 +223,10 @@ const responseBodySchema = z.object({
   body: z.string().optional(),
 });
 
-const fail = (error: string): EvalTabResult => ({ error, ok: false });
-const done = (text: string): EvalTabResult => ({ ok: true, value: text });
+const fail = (error: string): BrowserToolCallResult => ({ error, ok: false });
+const done = (text: string): BrowserToolCallResult => ({ ok: true, value: text });
 
-const invalidArguments = (name: string, error: z.ZodError): EvalTabResult =>
+const invalidArguments = (name: string, error: z.ZodError): BrowserToolCallResult =>
   fail(
     `Invalid arguments for ${name}: ${error.issues
       .map(issue => `${issue.path.join('.') || '(root)'} ${issue.message}`)
@@ -319,52 +327,27 @@ const normalizeConsoleLevel = (raw: string): ConsoleLevel => {
   return 'debug';
 };
 
-/** The current document's navigation start, or undefined when the page cannot report it. */
-const readNavigationTimeOrigin = async (
-  session: BrowserToolPageSession
-): Promise<number | undefined> => {
-  try {
-    return await readPageTimeOrigin(session);
-  } catch {
-    // The page kept no navigation timing; fall back to the whole buffer rather than failing the read.
-    return undefined;
-  }
-};
-
 /**
- * Console messages since the last navigation by default. `Runtime.Timestamp` is
- * milliseconds since the epoch, and `performance.timeOrigin` is the current
- * document's navigation start on the same clock, so messages older than the
- * current document are dropped. A message without a timestamp is kept rather
- * than silently lost.
+ * Console messages buffered since the last top-level navigation, filtered by
+ * severity. The session clears its buffer when the document is replaced, so
+ * no in-page timing value is needed to scope messages to the current document.
  */
-const filterConsoleMessages = async (
-  session: BrowserToolPageSession,
+const filterConsoleMessages = (
   messages: readonly BrowserConsoleMessage[],
   options: {
-    readonly all: boolean;
     readonly level: ConsoleLevel;
   }
-): Promise<BrowserConsoleMessage[]> => {
+): BrowserConsoleMessage[] => {
   const minimumRank = CONSOLE_LEVEL_RANK[options.level];
-  const timeOrigin = options.all ? undefined : await readNavigationTimeOrigin(session);
 
-  return messages.filter(message => {
-    if (CONSOLE_LEVEL_RANK[normalizeConsoleLevel(message.level)] < minimumRank) {
-      return false;
-    }
-
-    if (timeOrigin === undefined || message.timestamp === undefined) {
-      return true;
-    }
-
-    return message.timestamp >= timeOrigin;
-  });
+  return messages.filter(
+    message => CONSOLE_LEVEL_RANK[normalizeConsoleLevel(message.level)] >= minimumRank
+  );
 };
 
 const formatConsoleMessage = (message: BrowserConsoleMessage): string => {
   const level = normalizeConsoleLevel(message.level);
-  const url = message.url === undefined ? '' : ` (${message.url})`;
+  const url = message.url === undefined ? '' : ` (${redactSensitiveUrl(message.url)})`;
 
   return `[${level}] ${message.text}${url}`;
 };
@@ -411,7 +394,7 @@ const formatNetworkRequestLine = (request: BrowserNetworkRequest, position: numb
   const status = formatLoadStatus(request);
   const mime = request.mimeType === undefined ? '' : ` (${request.mimeType})`;
 
-  return `${String(position)}. ${method} ${request.url}${type}${status}${mime}`;
+  return `${String(position)}. ${method} ${redactSensitiveUrl(request.url)}${type}${status}${mime}`;
 };
 
 const formatHeaders = (headers: Readonly<Record<string, string>> | undefined): string => {
@@ -480,7 +463,7 @@ const formatRequestDetails = (request: BrowserNetworkRequest, position: number):
   const status = formatDetailStatus(request);
 
   return [
-    `Request #${String(position)}: ${request.method ?? 'GET'} ${request.url}`,
+    `Request #${String(position)}: ${request.method ?? 'GET'} ${redactSensitiveUrl(request.url)}`,
     `Status: ${status}`,
     `Resource type: ${request.resourceType ?? '(unknown)'}`,
     `MIME type: ${request.mimeType ?? '(unknown)'}`,
@@ -503,35 +486,19 @@ const findableLineText = (line: BrowserAriaSnapshotLine): string => {
 /**
  * Accepts a plain pattern or Playwright's `/pattern/flags` form. A plain text
  * search is case-insensitive; a regex keeps its own flags (upstream semantics).
- * The `g`/`y` flags are dropped because matching is a per-line `test`, and a
- * stateful `lastIndex` would skip every other matching line.
  */
-const buildFindPattern = (query: string, { literal }: { readonly literal: boolean }): RegExp => {
+const compileFindPattern = (query: string): SearchPattern => {
   const slashWrapped = /^\/(.*)\/([dgimsuvy]*)$/su.exec(query);
 
-  if (!literal && slashWrapped !== null && slashWrapped[1] !== undefined) {
-    const flags = (slashWrapped[2] ?? '').replaceAll(/[gy]/gu, '');
-
-    return new RegExp(slashWrapped[1], flags);
-  }
-
-  if (literal) {
-    return new RegExp(query.replaceAll(/[.*+?^${}()|[\]\\]/gu, String.raw`\$&`), 'iu');
-  }
-
-  return new RegExp(query, 'u');
+  return slashWrapped === null
+    ? compileSearchPattern(query, 'u')
+    : compileSearchPattern(slashWrapped[1] ?? '', slashWrapped[2] ?? '');
 };
 
-/** `undefined` when the query is not a valid pattern, so the tool reports an argument error. */
-const compileFindPattern = (
-  query: string,
-  options: { readonly literal: boolean }
-): RegExp | undefined => {
-  try {
-    return buildFindPattern(query, options);
-  } catch {
-    return undefined;
-  }
+const literalPattern = (query: string): SearchPattern => {
+  const pattern = new RegExp(query.replaceAll(/[.*+?^${}()|[\]\\]/gu, String.raw`\$&`), 'iu');
+
+  return { ok: true, test: text => pattern.test(text) };
 };
 
 const collectAncestors = (
@@ -640,16 +607,54 @@ const captureScopedSnapshot = async (
   });
 };
 
-const withheldFramesFor = async (
+/**
+ * The frames whose buffered console and network entries an agent may read: the
+ * ones readable both when the call started and now. A frame can navigate in
+ * between, and its entries belong to either document. Callers copy the buffer
+ * before this read, so no entry is newer than the frames it checks, and drop
+ * what left the buffer during it: a frame that went to another origin and back
+ * looks unchanged here, but the session dropped its entries on each move.
+ */
+const allowedAgentFramesFor = async (
   deps: BrowserReadActionDeps
-): Promise<readonly WithheldFrame[]> => {
+): Promise<readonly BrowserAgentFrame[] | undefined> => {
   if (deps.agentScope === undefined) {
-    return [];
+    return undefined;
   }
 
-  const { frames } = await frameReaderFor(deps)();
+  const { readableOrigins } = deps.agentScope;
+  const [started, current] = await Promise.all([
+    frameReaderFor(deps)(),
+    readAgentFrames(deps.session),
+  ]);
+  const startedIds = new Set(
+    readableFramesOf(started.frames, readableOrigins).map(frame => frame.id)
+  );
 
-  return withheldFramesOf(frames, deps.agentScope.readableOrigins);
+  return readableFramesOf(current.frames, readableOrigins).filter(frame =>
+    startedIds.has(frame.id)
+  );
+};
+
+/** The requests since load this caller may read, in the order their printed numbers count. */
+const readableRequestsSinceLoad = async (
+  deps: BrowserReadActionDeps
+): Promise<readonly BrowserNetworkRequest[]> => {
+  const captured = deps.session.networkRequestsSinceLoad();
+  const allowedFrames = await allowedAgentFramesFor(deps);
+
+  if (allowedFrames === undefined) {
+    return captured;
+  }
+
+  const buffered = new Set(
+    deps.session.networkRequestsSinceLoad().map(request => request.requestId)
+  );
+
+  return filterAgentNetworkRequests(
+    captured.filter(request => buffered.has(request.requestId)),
+    allowedFrames
+  );
 };
 
 /** The captured region of an element screenshot, in CSS pixels in page coordinates. */
@@ -711,34 +716,56 @@ interface AgentMaskBoxes {
   readonly boxes: readonly ScreenshotBox[];
 }
 
+const FRAME_LIST_UNREADABLE_ERROR =
+  'The tab’s frames could not be read, so no screenshot was returned. Try again once the page has loaded.';
+const MAIN_FRAME_UNREADABLE_ERROR =
+  'The tab’s page is not one this agent may read, so no screenshot was returned.';
+const MAIN_FRAME_CHANGED_ERROR =
+  'The tab’s page changed while the screenshot was being captured, so no screenshot was returned. Try again once the page has loaded.';
+
+interface MaskProbeOptions {
+  /** Whether the image includes the tab’s own document, which no withheld-frame box covers. */
+  readonly requireReadableMainFrame: boolean;
+}
+
 /**
- * Probes the withheld frames and sensitive fields for an agent capture while
- * the screenshot itself is still being captured. The boxes are viewport-relative
+ * The boxes to mask for one frame inventory: the withheld frames and the
+ * readable frames' sensitive fields. The boxes are viewport-relative
  * (`DOM.getBoxModel` quads); the capture translates them into its coordinate
  * space once its geometry is known.
  */
-const readAgentMaskBoxes = async (
-  deps: BrowserReadActionDeps
+const maskBoxesForInventory = async (
+  deps: BrowserReadActionDeps,
+  inventory: AgentFrameInventory,
+  options: MaskProbeOptions
 ): Promise<AgentMaskBoxes | { readonly error: string }> => {
   if (deps.agentScope === undefined) {
     return { boxes: [] };
   }
 
-  const readFrames = frameReaderFor(deps);
-  const inventory = await readFrames();
-
   if (!inventory.complete) {
     // An unread frame list cannot be masked: blacking out nothing would ship the very pixels scoping exists to hide.
-    return {
-      error:
-        'The tab’s frames could not be read, so no screenshot was returned. Try again once the page has loaded.',
-    };
+    return { error: FRAME_LIST_UNREADABLE_ERROR };
   }
 
   const { frames } = inventory;
+
+  if (options.requireReadableMainFrame) {
+    const main = mainFrameOf(frames);
+
+    if (
+      main === undefined ||
+      !deps.agentScope.readableOrigins.some(pattern => originPatternMatches(pattern, main.origin))
+    ) {
+      return { error: MAIN_FRAME_UNREADABLE_ERROR };
+    }
+  }
+
   const withheld = withheldFramesOf(frames, deps.agentScope.readableOrigins);
   const [maskedRegions, fields] = await Promise.all([
-    readWithheldFrameBoxes(deps.session, frames, withheld),
+    readWithheldFrameBoxes(deps.session, frames, withheld, {
+      childSessions: inventory.childSessions,
+    }),
     readSensitiveFieldBoxes(deps.session, frames, deps.agentScope.readableOrigins, {
       childSessions: inventory.childSessions,
     }),
@@ -753,6 +780,50 @@ const readAgentMaskBoxes = async (
   }
 
   return { boxes: [...maskedRegions.boxes, ...fields.boxes] };
+};
+
+interface AgentMaskProbe {
+  readonly inventory: AgentFrameInventory;
+  readonly probes: AgentMaskBoxes | { readonly error: string };
+}
+
+const readAgentMaskProbe = async (
+  deps: BrowserReadActionDeps,
+  options: MaskProbeOptions
+): Promise<AgentMaskProbe> => {
+  const inventory = await readAgentFrames(deps.session);
+
+  return { inventory, probes: await maskBoxesForInventory(deps, inventory, options) };
+};
+
+/** Keeps each distinct mask region once when the pre- and post-capture probes overlap. */
+const mergeMaskBoxes = (
+  first: readonly ScreenshotBox[],
+  second: readonly ScreenshotBox[]
+): readonly ScreenshotBox[] => {
+  if (first.length === 0) {
+    return second;
+  }
+
+  if (second.length === 0) {
+    return first;
+  }
+
+  const keyOf = (box: ScreenshotBox): string =>
+    `${String(box.left)},${String(box.top)},${String(box.width)},${String(box.height)}`;
+  const seen = new Set(first.map(box => keyOf(box)));
+  const merged = [...first];
+
+  for (const box of second) {
+    const key = keyOf(box);
+
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(box);
+    }
+  }
+
+  return merged;
 };
 
 const maskAgentScreenshot = async (
@@ -854,11 +925,13 @@ const browserFindHandler: BrowserReadActionHandler = async (arguments_, deps) =>
     return fail('Invalid arguments for browser_find: provide either text or regex, not both.');
   }
 
-  const pattern = compileFindPattern(regex ?? text ?? '', { literal: text !== undefined });
+  const pattern = regex === undefined ? literalPattern(text ?? '') : compileFindPattern(regex);
 
-  if (pattern === undefined) {
+  if (!pattern.ok) {
     return fail(
-      `Invalid arguments for browser_find: "${regex ?? text ?? ''}" is not a valid regular expression.`
+      `Invalid arguments for browser_find: "${regex ?? ''}" ${
+        pattern.unsafe ? UNSAFE_PATTERN_PROBLEM : 'is not a valid regular expression.'
+      }`
     );
   }
 
@@ -885,12 +958,15 @@ const browserFindHandler: BrowserReadActionHandler = async (arguments_, deps) =>
   // A search that hit its line bound must not read as a page without the text: say where it stopped.
   const stoppedAt =
     capture.truncated && lastSearched !== undefined ? describeFindLine(lastSearched) : undefined;
+  // Nor may text the snapshot had to leave out.
+  const uncheckedNote =
+    capture.uncheckedTextNote === undefined ? '' : `\n${capture.uncheckedTextNote}`;
 
   if (matches.length === 0) {
     return done(
       stoppedAt === undefined
-        ? `No matches for "${query}" in the current page snapshot.`
-        : `No match for "${query}" in the first ${String(capture.lines.length)} lines of the page snapshot. The search stopped there, after ${stoppedAt}; the rest of the page was not searched.`
+        ? `No matches for "${query}" in the current page snapshot.${uncheckedNote}`
+        : `No match for "${query}" in the first ${String(capture.lines.length)} lines of the page snapshot. The search stopped there, after ${stoppedAt}; the rest of the page was not searched.${uncheckedNote}`
     );
   }
 
@@ -902,7 +978,7 @@ const browserFindHandler: BrowserReadActionHandler = async (arguments_, deps) =>
 
   return done(
     boundBrowserToolText(
-      `Found ${String(matches.length)} match(es) for "${query}".${stoppedNote}\n\n${sections.join('\n\n')}`
+      `Found ${String(matches.length)} match(es) for "${query}".${stoppedNote}${uncheckedNote}\n\n${sections.join('\n\n')}`
     )
   );
 };
@@ -1007,6 +1083,83 @@ const inferScreenshotType = (
   return extension === 'webp' ? 'webp' : 'png';
 };
 
+/** The longest side of a full-page image, in image pixels: the texture limit of a common graphics driver. */
+const MAX_SCREENSHOT_SIDE = 16_384;
+/** The most image pixels one full-page capture renders: 160 MB once decoded. */
+const MAX_SCREENSHOT_PIXELS = 40_000_000;
+/** The longest base64 image a capture passes on to be decoded. */
+const MAX_SCREENSHOT_DATA_LENGTH = 64_000_000;
+const contentSizeSchema = z.object({
+  cssContentSize: z.object({ height: z.number().positive(), width: z.number().positive() }),
+});
+
+/**
+ * The top part of the page a full-page capture is cut to, in CSS pixels, when
+ * the whole page is too large to render; `undefined` for a page that fits. The
+ * page chooses its own size, so an uncut capture could exhaust the browser: an
+ * agent gets none of a page whose size cannot be read.
+ */
+const fullPageClip = async (
+  { agentScope, session }: BrowserReadActionDeps,
+  scale: number
+): Promise<z.infer<typeof elementClipSchema> | undefined> => {
+  const measured = contentSizeSchema.safeParse(
+    await session.send('Page.getLayoutMetrics').catch(() => ({}))
+  );
+
+  if (!measured.success) {
+    if (agentScope !== undefined) {
+      throw new Error(
+        'The size of the page could not be read, so no full-page screenshot was returned. Capture the viewport or one element instead.'
+      );
+    }
+
+    return undefined;
+  }
+
+  const { height: pageHeight, width: pageWidth } = measured.data.cssContentSize;
+  const maxSide = Math.floor(MAX_SCREENSHOT_SIDE / scale);
+  const width = Math.min(pageWidth, maxSide);
+  const height = Math.min(
+    pageHeight,
+    maxSide,
+    Math.floor(MAX_SCREENSHOT_PIXELS / (width * scale * scale))
+  );
+
+  return width === pageWidth && height === pageHeight
+    ? undefined
+    : {
+        height,
+        width,
+        // eslint-disable-next-line id-length -- CDP `clip` fields are named x and y
+        x: 0,
+        // eslint-disable-next-line id-length -- see above
+        y: 0,
+      };
+};
+
+interface ScreenshotPathCounters {
+  forced: number;
+  plain: number;
+}
+
+/** E2E builds expose which capture path ran so the background-tab spec can assert it directly. */
+const recordScreenshotPath = (forced: boolean): void => {
+  if (import.meta.env.MODE !== 'e2e') {
+    return;
+  }
+  const counters: ScreenshotPathCounters = globalThis.__kiloE2eScreenshotPaths ?? {
+    forced: 0,
+    plain: 0,
+  };
+  if (forced) {
+    counters.forced += 1;
+  } else {
+    counters.plain += 1;
+  }
+  globalThis.__kiloE2eScreenshotPaths = counters;
+};
+
 /**
  * One image of the tab's viewport, base64: fresh when the browser can make a
  * frame on request, which a background tab otherwise refuses for up to a
@@ -1021,6 +1174,8 @@ const readScreenshotData = async (
     readonly fullPage: boolean;
     /** The measured geometry of the tab: the CSS viewport a css-scale image is cut from. */
     readonly geometry: AgentScreenshotGeometry | undefined;
+    /** The part of an oversized page a full-page capture is cut to. */
+    readonly pageClip: z.infer<typeof elementClipSchema> | undefined;
     readonly scale: 'css' | 'device';
     readonly type: 'jpeg' | 'png' | 'webp';
   }
@@ -1041,6 +1196,7 @@ const readScreenshotData = async (
         )
       : undefined;
 
+  recordScreenshotPath(fresh !== undefined);
   if (fresh !== undefined) {
     return fresh;
   }
@@ -1060,7 +1216,11 @@ const readScreenshotData = async (
           y: input.geometry.scroll.y,
         }
       : undefined;
-  const clip = input.clip === undefined ? viewportClip : { ...input.clip, scale: input.clipScale };
+  const pageClip =
+    input.pageClip === undefined
+      ? viewportClip
+      : { ...input.pageClip, scale: input.geometry?.scale ?? 1 };
+  const clip = input.clip === undefined ? pageClip : { ...input.clip, scale: input.clipScale };
   const parsed = screenshotDataSchema.safeParse(
     await deps.session.send('Page.captureScreenshot', {
       format: input.type,
@@ -1083,6 +1243,7 @@ const browserTakeScreenshotHandler: BrowserReadActionHandler = async (arguments_
 
   const { filename, fullPage, scale, target } = parsed.data;
   const type = inferScreenshotType(parsed.data.type, filename);
+  const requireReadableMainFrame = target === undefined || target === '';
 
   if (fullPage === true && target !== undefined && target !== '') {
     return fail(
@@ -1090,17 +1251,22 @@ const browserTakeScreenshotHandler: BrowserReadActionHandler = async (arguments_
     );
   }
 
+  const probeMaskBoxes = async (): Promise<
+    | { readonly ok: true; readonly probe: AgentMaskProbe }
+    | { readonly error: unknown; readonly ok: false }
+  > => {
+    try {
+      return {
+        ok: true,
+        probe: await readAgentMaskProbe(deps, { requireReadableMainFrame }),
+      };
+    } catch (error: unknown) {
+      return { error, ok: false };
+    }
+  };
+
   // The mask-box probes do not depend on the captured pixels; start them alongside capture instead of after it.
-  const probesPromise =
-    deps.agentScope === undefined
-      ? Promise.resolve()
-      : (async () => {
-          try {
-            return { ok: true as const, probes: await readAgentMaskBoxes(deps) };
-          } catch (error: unknown) {
-            return { error, ok: false as const };
-          }
-        })();
+  const probesPromise = deps.agentScope === undefined ? Promise.resolve() : probeMaskBoxes();
 
   const capturePromise = (async () => {
     const measured =
@@ -1119,30 +1285,89 @@ const browserTakeScreenshotHandler: BrowserReadActionHandler = async (arguments_
     // The contract's default is a CSS-pixel image: `css` renders the viewport at 1 pixel per CSS pixel even on a 2x
     // Tab, and only `device` returns the tab's own pixels.
     const requestedScale = scale ?? 'css';
+    const pageClip = fullPage === true ? await fullPageClip(deps, geometry?.scale ?? 1) : undefined;
     const data = await readScreenshotData(deps, {
       clip,
       clipScale,
       fullPage: fullPage === true,
       geometry,
+      pageClip,
       scale: requestedScale,
       type,
     });
 
-    return { clip, clipScale, data, geometry, requestedScale };
+    return { clip, clipScale, data, geometry, pageClip, requestedScale };
   })();
 
-  const [capture, probeSettled] = await Promise.all([capturePromise, probesPromise]);
-  const { clip, clipScale, data, geometry, requestedScale } = capture;
+  // A frame or a field can appear, move, or navigate while the capture is in flight. Re-read the
+  // Frame list and re-measure the mask once the pixels exist, whatever the frame metadata says.
+  const verificationPromise =
+    deps.agentScope === undefined
+      ? Promise.resolve()
+      : (async () => {
+          await capturePromise;
+
+          return probeMaskBoxes();
+        })();
+
+  const [capture, probeSettled, verified] = await Promise.all([
+    capturePromise,
+    probesPromise,
+    verificationPromise,
+  ]);
+  const { clip, clipScale, data, geometry, pageClip, requestedScale } = capture;
 
   if (data === undefined) {
     return fail('The browser did not return screenshot data.');
+  }
+
+  if (data.length > MAX_SCREENSHOT_DATA_LENGTH) {
+    return fail(
+      'The screenshot is too large to process, so none was returned. Capture the viewport or one element instead.'
+    );
+  }
+
+  if (verified !== undefined && !verified.ok) {
+    throw verified.error;
   }
 
   if (probeSettled !== undefined && !probeSettled.ok) {
     throw probeSettled.error;
   }
 
-  const probes = probeSettled === undefined ? { boxes: [] } : probeSettled.probes;
+  let probes: AgentMaskBoxes | { readonly error: string } = { boxes: [] };
+
+  if (probeSettled !== undefined) {
+    const { probe: preProbe } = probeSettled;
+    const { probes: preProbeBoxes } = preProbe;
+
+    if ('error' in preProbeBoxes) {
+      probes = preProbeBoxes;
+    } else if (verified !== undefined && verified.ok) {
+      const { probe: postProbe } = verified;
+      const { probes: postProbeBoxes } = postProbe;
+
+      if ('error' in postProbeBoxes) {
+        return fail(postProbeBoxes.error);
+      }
+
+      const preMain = mainFrameOf(preProbe.inventory.frames);
+      const postMain = mainFrameOf(postProbe.inventory.frames);
+
+      if (
+        preMain === undefined ||
+        postMain === undefined ||
+        preMain.id !== postMain.id ||
+        preMain.origin !== postMain.origin
+      ) {
+        return fail(MAIN_FRAME_CHANGED_ERROR);
+      }
+
+      probes = { boxes: mergeMaskBoxes(preProbeBoxes.boxes, postProbeBoxes.boxes) };
+    } else {
+      probes = preProbeBoxes;
+    }
+  }
 
   const mediaType = screenshotMediaType(type);
   const masked = await maskAgentScreenshot(deps, {
@@ -1175,8 +1400,12 @@ const browserTakeScreenshotHandler: BrowserReadActionHandler = async (arguments_
 
   const viewportScope = fullPage === true ? 'full page' : 'viewport';
   const scope = clip === undefined ? viewportScope : `element ${String(target)}`;
+  const cutNote =
+    pageClip === undefined
+      ? ''
+      : ` The page is too large for one image: only its top-left ${String(pageClip.width)}x${String(pageClip.height)} CSS pixels are shown.`;
   const text = boundBrowserToolText(
-    `Screenshot captured (${type}, ${scope}).${filenameNote(filename)}`
+    `Screenshot captured (${type}, ${scope}).${cutNote}${filenameNote(filename)}`
   );
 
   // The screencast frame and the masker's canvas both deflate a PNG for speed; deflating it again keeps every pixel.
@@ -1263,13 +1492,19 @@ const browserConsoleMessagesHandler: BrowserReadActionHandler = async (arguments
     return invalidArguments('browser_console_messages', parsed.error);
   }
 
-  const messages = filterAgentConsoleMessages(
-    await filterConsoleMessages(deps.session, deps.session.consoleMessages(), {
-      all: parsed.data.all === true,
-      level: parsed.data.level ?? 'info',
-    }),
-    await withheldFramesFor(deps)
-  );
+  const range = { all: parsed.data.all === true };
+  const rawMessages = filterConsoleMessages(deps.session.consoleMessages(range), {
+    level: parsed.data.level ?? 'info',
+  });
+  const allowedFrames = await allowedAgentFramesFor(deps);
+  const buffered = new Set(deps.session.consoleMessages(range));
+  const messages =
+    allowedFrames === undefined
+      ? rawMessages
+      : filterAgentConsoleMessages(
+          rawMessages.filter(message => buffered.has(message)),
+          allowedFrames
+        );
 
   if (messages.length === 0) {
     return done(`No console messages.${filenameNote(parsed.data.filename)}`);
@@ -1292,22 +1527,19 @@ const browserNetworkRequestsHandler: BrowserReadActionHandler = async (arguments
 
   const rawFilter = parsed.data.filter;
   const filter =
-    rawFilter === undefined || rawFilter === ''
-      ? undefined
-      : compileFindPattern(rawFilter, { literal: false });
+    rawFilter === undefined || rawFilter === '' ? undefined : compileFindPattern(rawFilter);
 
-  if (rawFilter !== undefined && rawFilter !== '' && filter === undefined) {
+  if (filter?.ok === false) {
     return fail(
-      `Invalid arguments for browser_network_requests: "${rawFilter}" is not a valid filter regular expression.`
+      `Invalid arguments for browser_network_requests: "${rawFilter ?? ''}" ${
+        filter.unsafe ? UNSAFE_PATTERN_PROBLEM : 'is not a valid filter regular expression.'
+      }`
     );
   }
 
   // The session bounds the list at the current page load (the last main-frame Document request).
   // Every request keeps its position in that full list, so the number printed here resolves in browser_network_request whichever filter was used.
-  const requests = filterAgentNetworkRequests(
-    deps.session.networkRequestsSinceLoad(),
-    await withheldFramesFor(deps)
-  );
+  const requests = await readableRequestsSinceLoad(deps);
   const shown = requests.filter(request => {
     if (
       parsed.data.static !== true &&
@@ -1317,7 +1549,8 @@ const browserNetworkRequestsHandler: BrowserReadActionHandler = async (arguments
       return false;
     }
 
-    return filter === undefined || filter.test(request.url);
+    // The filter reads the URL as it is printed: matching the raw one would tell a caller what was redacted.
+    return filter === undefined || filter.test(redactSensitiveUrl(request.url));
   });
 
   if (shown.length === 0) {
@@ -1341,10 +1574,7 @@ const browserNetworkRequestHandler: BrowserReadActionHandler = async (arguments_
   }
 
   // Numbers match browser_network_requests: both index the full since-load list, so a static request is reachable too.
-  const requests = filterAgentNetworkRequests(
-    deps.session.networkRequestsSinceLoad(),
-    await withheldFramesFor(deps)
-  );
+  const requests = await readableRequestsSinceLoad(deps);
   const { index, number, part, requestId } = parsed.data;
   const position = index ?? number;
 
@@ -1392,7 +1622,7 @@ export const runReadBrowserTool = async (
   arguments_: Record<string, unknown>,
   session: BrowserToolPageSession,
   options: BrowserReadToolOptions = {}
-): Promise<EvalTabResult> => {
+): Promise<BrowserToolCallResult> => {
   const upstreamName = toUpstreamToolName(name);
 
   if (!isReadBrowserToolName(upstreamName)) {

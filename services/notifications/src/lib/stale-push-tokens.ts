@@ -1,6 +1,7 @@
+import { pushRegistrationVersionMatchesSql } from '@kilocode/db';
 import type { WorkerDb } from '@kilocode/db/client';
 import { user_push_tokens } from '@kilocode/db/schema';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, or } from 'drizzle-orm';
 import type { TicketTokenPair } from './expo-push';
 
 /**
@@ -14,6 +15,14 @@ export type StalePushRegistration = Pick<
   'token' | 'registrationId' | 'registrationUpdatedAt'
 >;
 
+const STALE_DELETE_CHUNK_SIZE = 100;
+
+type VersionedRegistration = {
+  token: string;
+  registrationId: string;
+  registrationUpdatedAt: string;
+};
+
 /**
  * Deletes only the exact registration versions Expo reported stale. A token
  * string can be re-registered (a newer row version, possibly another
@@ -26,8 +35,8 @@ export async function deleteStalePushRegistrations(
   db: WorkerDb,
   registrations: readonly StalePushRegistration[]
 ): Promise<{ deleted: number; skippedUnversioned: number }> {
-  let deleted = 0;
   let skippedUnversioned = 0;
+  const versioned: VersionedRegistration[] = [];
   for (const registration of registrations) {
     if (
       registration.registrationId === undefined ||
@@ -36,19 +45,27 @@ export async function deleteStalePushRegistrations(
       skippedUnversioned += 1;
       continue;
     }
-    // One bounded delete per stale registration: receipt batches are small,
-    // and each row must match its own observed version.
-    // eslint-disable-next-line no-await-in-loop -- sequential versioned deletes
-    await db
-      .delete(user_push_tokens)
-      .where(
-        and(
-          eq(user_push_tokens.id, registration.registrationId),
-          eq(user_push_tokens.token, registration.token),
-          sql`extract(epoch from ${user_push_tokens.updated_at})::text = ${registration.registrationUpdatedAt}`
-        )
-      );
-    deleted += 1;
+    versioned.push({
+      token: registration.token,
+      registrationId: registration.registrationId,
+      registrationUpdatedAt: registration.registrationUpdatedAt,
+    });
+  }
+
+  let deleted = 0;
+  for (let start = 0; start < versioned.length; start += STALE_DELETE_CHUNK_SIZE) {
+    const chunk = versioned.slice(start, start + STALE_DELETE_CHUNK_SIZE);
+    const predicates = chunk.map(registration =>
+      and(
+        eq(user_push_tokens.id, registration.registrationId),
+        eq(user_push_tokens.token, registration.token),
+        pushRegistrationVersionMatchesSql(registration.registrationUpdatedAt)
+      )
+    );
+    // Bounded batches: each chunk is one DELETE matching every registration's own observed version.
+    // eslint-disable-next-line no-await-in-loop -- chunked bounded deletes
+    await db.delete(user_push_tokens).where(or(...predicates));
+    deleted += chunk.length;
   }
   return { deleted, skippedUnversioned };
 }

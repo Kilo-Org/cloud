@@ -13,7 +13,10 @@ import {
   isReplicationSlotMonitored,
   PROBE_POOL_CONFIG,
   probeReplica,
+  replicaWalMetrics,
   REPLICA_LAG_ALERT_SECONDS,
+  samplePrimaryWal,
+  samplePrimaryWalCounters,
   type ReplicaHealth,
 } from './replication-health';
 
@@ -28,6 +31,7 @@ function walSenderRow(overrides: Record<string, unknown> = {}) {
     application_name: 'main',
     client_addr: '18.153.166.51/32',
     state: 'streaming',
+    stats_visible: true,
     sync_state: 'async',
     sent_lag_bytes: '0',
     flush_lag_bytes: '0',
@@ -55,6 +59,9 @@ function okProbe(name: string): ReplicaHealth {
     name,
     status: 'ok',
     in_recovery: true,
+    replica_sampled_at: '2026-07-30 09:39:06.1+00',
+    replay_position_bytes: '100',
+    receive_position_bytes: '100',
     replay_lsn: '2008/2F522000',
     receive_lsn: '2008/2F522000',
     receive_replay_gap_bytes: '0',
@@ -109,10 +116,6 @@ describe('classifyReplicaRow', () => {
     expect(
       classifyReplicaRow({
         in_recovery: false,
-        replay_lsn: null,
-        receive_lsn: null,
-        receive_replay_gap_bytes: null,
-        last_xact_replay_timestamp: null,
         replay_delay_seconds: 0,
       })
     ).toBe('not_in_recovery');
@@ -122,10 +125,6 @@ describe('classifyReplicaRow', () => {
     expect(
       classifyReplicaRow({
         in_recovery: true,
-        replay_lsn: '1/1',
-        receive_lsn: '1/1',
-        receive_replay_gap_bytes: '0',
-        last_xact_replay_timestamp: '2026-07-22 10:41:00+00',
         replay_delay_seconds: REPLICA_LAG_ALERT_SECONDS + 1,
       })
     ).toBe('lagging');
@@ -135,13 +134,105 @@ describe('classifyReplicaRow', () => {
     expect(
       classifyReplicaRow({
         in_recovery: true,
-        replay_lsn: '1/1',
-        receive_lsn: '1/1',
-        receive_replay_gap_bytes: '0',
-        last_xact_replay_timestamp: '2026-07-30 00:00:00+00',
         replay_delay_seconds: 0.2,
       })
     ).toBe('ok');
+  });
+});
+
+describe('replica WAL telemetry', () => {
+  const replica = okProbe('us-west');
+  const before = {
+    sampled_at: '2026-07-30 09:39:06+00',
+    flush_position_bytes: '100',
+    server_version_num: 150008,
+  };
+  const after = {
+    sampled_at: '2026-07-30 09:39:07+00',
+    flush_position_bytes: '120',
+    server_version_num: 150008,
+  };
+
+  it('keeps transport and total backlog distinct above the safe integer range', () => {
+    const metrics = replicaWalMetrics(
+      {
+        ...replica,
+        receive_position_bytes: '9007199254740993',
+        replay_position_bytes: '9007199254740983',
+      },
+      { ...before, flush_position_bytes: '9007199254740995' },
+      { ...after, flush_position_bytes: '9007199254741000' }
+    );
+    expect(metrics).toMatchObject({
+      transport_lag_bytes_min: '2',
+      transport_lag_bytes_max: '7',
+      total_lag_bytes_min: '12',
+      total_lag_bytes_max: '17',
+    });
+  });
+
+  it('allows the receiver to pass the first sample without reporting negative lag', () => {
+    expect(
+      replicaWalMetrics({ ...replica, receive_position_bytes: '115' }, before, after)
+    ).toMatchObject({
+      transport_lag_bytes_min: '0',
+      transport_lag_bytes_max: '5',
+      total_lag_bytes_min: '0',
+      total_lag_bytes_max: '20',
+    });
+  });
+
+  it('distinguishes a missing receive position from zero replay lag', () => {
+    expect(
+      replicaWalMetrics({ ...replica, receive_position_bytes: null }, before, before)
+    ).toMatchObject({
+      transport_lag_bytes_min: null,
+      transport_lag_bytes_max: null,
+      total_lag_bytes_min: '0',
+      total_lag_bytes_max: '0',
+    });
+  });
+
+  it.each(['after', 'counters'] as const)(
+    'reports a failed %s sample by phase and SQLSTATE without exposing the query or driver error',
+    async phase => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        mockExecute.mockRejectedValueOnce(
+          new Error('Failed query', {
+            cause: Object.assign(new Error('driver details'), { code: '55000' }),
+          })
+        );
+        const sample =
+          phase === 'counters' ? samplePrimaryWalCounters(150008) : samplePrimaryWal(phase);
+        await expect(sample).resolves.toBeNull();
+        expect(warn).toHaveBeenCalledWith(
+          JSON.stringify({
+            type: 'db_replication_primary_sample_failed',
+            phase,
+            sqlstate: '55000',
+          })
+        );
+      } finally {
+        warn.mockRestore();
+      }
+    }
+  );
+
+  it('drops bounds if the primary regresses, a sample fails, or the target is not a standby', () => {
+    for (const metrics of [
+      replicaWalMetrics(replica, after, before),
+      replicaWalMetrics(replica, null, after),
+      replicaWalMetrics(replica, before, null),
+      replicaWalMetrics({ ...replica, in_recovery: false }, before, after),
+    ]) {
+      expect(metrics).toMatchObject({
+        transport_lag_bytes_min: null,
+        transport_lag_bytes_max: null,
+        total_lag_bytes_min: null,
+        total_lag_bytes_max: null,
+      });
+    }
   });
 });
 
@@ -149,6 +240,8 @@ describe('isReplicationSlotMonitored', () => {
   it('temporarily ignores Snowflake slots only', () => {
     expect(isReplicationSlotMonitored('snowflake_backend_slot')).toBe(false);
     expect(isReplicationSlotMonitored('snowflake_connector_gfqyzuertw')).toBe(false);
+    expect(isReplicationSlotMonitored('openflow_replication_slot')).toBe(false);
+    expect(isReplicationSlotMonitored('openflow_replication_slot_other')).toBe(true);
     expect(isReplicationSlotMonitored('other_logical_consumer')).toBe(true);
   });
 });
@@ -290,6 +383,9 @@ describe('collectReplicationHealth', () => {
         name: target.name,
         status: 'unreachable',
         in_recovery: null,
+        replica_sampled_at: null,
+        replay_position_bytes: null,
+        receive_position_bytes: null,
         replay_lsn: null,
         receive_lsn: null,
         receive_replay_gap_bytes: null,
@@ -325,11 +421,11 @@ describe('collectReplicationHealth', () => {
     expect(lost?.at_risk).toBe(true);
   });
 
-  it('keeps Snowflake slot telemetry without failing health while replication is disabled', async () => {
-    mockPrimary(
-      [walSenderRow()],
-      [slotRow({ slot_name: 'snowflake_backend_slot', active: false, wal_status: 'lost' })]
+  it('keeps Snowflake and Openflow slot telemetry without failing health while disabled', async () => {
+    const slots = ['snowflake_backend_slot', 'openflow_replication_slot'].map(slot_name =>
+      slotRow({ slot_name, active: false, wal_status: 'lost' })
     );
+    mockPrimary([walSenderRow()], slots);
 
     const report = await collectReplicationHealth({
       inventory: inventoryOf(['us-west']),
@@ -337,9 +433,7 @@ describe('collectReplicationHealth', () => {
     });
 
     expect(report.healthy).toBe(true);
-    expect(report.slots).toEqual([
-      expect.objectContaining({ slot_name: 'snowflake_backend_slot', at_risk: true }),
-    ]);
+    expect(report.slots).toEqual(slots.map(slot => ({ ...slot, at_risk: true })));
   });
 
   it('isolates a throwing probe as an unreachable replica without blanking primary data', async () => {

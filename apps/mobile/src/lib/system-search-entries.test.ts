@@ -1,5 +1,7 @@
 /* eslint-disable max-lines -- the builder, fingerprint, plan, and allowlist suites share one owned file */
 /* eslint-disable require-await, @typescript-eslint/require-await -- the SecureStore mock settles without await because it resolves immediately */
+import { CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
+import type * as CodeReviewModule from '@kilocode/app-shared/code-review';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -10,6 +12,7 @@ import {
   providerInboxSourceScope,
   providerPrSearchDocument,
   recentPrSearchDocument,
+  recentPrSourceScopes,
   recentsSourceScope,
   storedSessionSearchDocument,
   systemSearchDeeplinkFromId,
@@ -27,6 +30,20 @@ vi.mock('expo-secure-store', () => ({
   setItemAsync: vi.fn(async () => undefined),
   deleteItemAsync: vi.fn(async () => undefined),
 }));
+
+// Extend the canonical vocabulary with a synthetic provider so a hard-coded
+// provider list cannot pass these drift tests.
+vi.mock('@kilocode/app-shared/code-review', async importOriginal => {
+  const actual = await importOriginal<typeof CodeReviewModule>();
+  return {
+    ...actual,
+    CODE_REVIEW_PLATFORMS: [...actual.CODE_REVIEW_PLATFORMS, 'forgejo'],
+    CODE_REVIEW_PLATFORM_CAPABILITIES: {
+      ...actual.CODE_REVIEW_PLATFORM_CAPABILITIES,
+      forgejo: { ...actual.CODE_REVIEW_PLATFORM_CAPABILITIES.github, label: 'Forgejo' },
+    },
+  };
+});
 
 function sessionDocument(id: string, title: string): SystemSearchDocument {
   const document = storedSessionSearchDocument({ session_id: id, title });
@@ -218,6 +235,12 @@ describe('pull request documents', () => {
     expect(document.id).toBe('/(app)/pr-review/bitbucket/workspace/repo/7');
     expect(document.description).toBe('workspace/repo#7');
     expect(document.route).toBe('kiloapp://pr-review/bitbucket/workspace/repo/7');
+  });
+
+  it('enumerates recents source scopes for every canonical provider', () => {
+    expect(recentPrSourceScopes()).toEqual(
+      CODE_REVIEW_PLATFORMS.map(platform => recentsSourceScope(platform))
+    );
   });
 });
 
@@ -589,6 +612,127 @@ describe('planSystemSearchUpdate', () => {
   });
 });
 
+function externallyConstructedDocument(fingerprint: string): SystemSearchDocument {
+  return {
+    id: '/(app)/agent-chat/external',
+    title: 'External',
+    description: '',
+    keywords: [],
+    route: 'kiloapp://agent-chat/external',
+    fingerprint,
+  };
+}
+
+function countJsonParseCalls(run: () => void): number {
+  const parse = vi.spyOn(JSON, 'parse');
+  try {
+    run();
+    return parse.mock.calls.length;
+  } finally {
+    parse.mockRestore();
+  }
+}
+
+describe('derived source key caching', () => {
+  it('does not reparse builder fingerprints across repeated plans', () => {
+    const embeddedSource = providerInboxSourceScope('gitlab', 'org-1');
+    const documents = [
+      sessionDocument('a', 'Alpha'),
+      providerPrSearchDocument(
+        { platform: 'gitlab', projectPath: 'group/sub/repo', mrIid: 12 },
+        'Nested MR',
+        embeddedSource
+      ),
+      findingSearchDocument({ id: 'f-1', title: 'Finding title' }, 'org-1'),
+    ];
+    const observedSources = new Set([
+      systemSearchSourceKey('sessions', 'personal'),
+      embeddedSource,
+      systemSearchSourceKey('findings', 'org-1'),
+    ]);
+
+    const parseCount = countJsonParseCalls(() => {
+      for (let run = 0; run < 3; run += 1) {
+        planSystemSearchUpdate({ indexed: documents, documents: [], observedSources });
+      }
+    });
+
+    expect(parseCount).toBe(0);
+  });
+
+  it('parses an externally constructed fingerprint once across repeated plans', () => {
+    const document = externallyConstructedDocument('{}');
+    const observedSources = new Set([systemSearchSourceKey('sessions', 'personal')]);
+
+    const parseCount = countJsonParseCalls(() => {
+      for (let run = 0; run < 3; run += 1) {
+        planSystemSearchUpdate({ indexed: [document], documents: [], observedSources });
+      }
+    });
+
+    expect(parseCount).toBe(1);
+  });
+
+  it('does not derive source keys for documents when no membership list settled', () => {
+    const document = externallyConstructedDocument('{}');
+
+    const parseCount = countJsonParseCalls(() => {
+      for (let run = 0; run < 3; run += 1) {
+        planSystemSearchUpdate({
+          indexed: [],
+          documents: [document],
+          observedSources: new Set(),
+          accessibleOrganizations: null,
+        });
+      }
+    });
+
+    expect(parseCount).toBe(0);
+  });
+
+  it('recomputes source keys when a reused document id or fingerprint changes in place', () => {
+    const personalSource = systemSearchSourceKey('sessions', 'personal');
+
+    const idDocument = sessionDocument('a', 'Alpha');
+    expect(
+      planSystemSearchUpdate({
+        indexed: [idDocument],
+        documents: [],
+        observedSources: new Set([personalSource]),
+      }).remove
+    ).toEqual([idDocument.id]);
+
+    idDocument.id = '/(app)/security-agent/org-1/findings/f-1';
+    const findingSource = systemSearchSourceKey('findings', 'org-1');
+    expect(
+      planSystemSearchUpdate({
+        indexed: [idDocument],
+        documents: [],
+        observedSources: new Set([findingSource]),
+      }).remove
+    ).toEqual([idDocument.id]);
+
+    const fingerprintDocument = sessionDocument('b', 'Beta');
+    expect(
+      planSystemSearchUpdate({
+        indexed: [fingerprintDocument],
+        documents: [],
+        observedSources: new Set([personalSource]),
+      }).remove
+    ).toEqual([fingerprintDocument.id]);
+
+    const embeddedSource = providerInboxSourceScope('gitlab', 'org-1');
+    fingerprintDocument.fingerprint = JSON.stringify({ source: embeddedSource });
+    expect(
+      planSystemSearchUpdate({
+        indexed: [fingerprintDocument],
+        documents: [],
+        observedSources: new Set([embeddedSource]),
+      }).remove
+    ).toEqual([fingerprintDocument.id]);
+  });
+});
+
 const LEGACY_FINDING_ID = '/(app)/(tabs)/(3_profile)/security-agent/org-1/findings/finding-1';
 
 describe('ids indexed before the finding route moved', () => {
@@ -651,6 +795,11 @@ describe('systemSearchSourceKeysOfId', () => {
     expect(systemSearchSourceKeysOfId('/(app)/pr-review/gitlab/group/repo/12')).toEqual([
       systemSearchSourceKey('pullRequests', 'gitlab'),
     ]);
+    for (const platform of CODE_REVIEW_PLATFORMS) {
+      expect(systemSearchSourceKeysOfId(`/(app)/pr-review/${platform}/group/repo/12`)).toEqual([
+        systemSearchSourceKey('pullRequests', platform),
+      ]);
+    }
     expect(systemSearchSourceKeysOfId('/(app)/security-agent/org-1/findings/f-2')).toEqual([
       systemSearchSourceKey('findings', 'org-1'),
     ]);

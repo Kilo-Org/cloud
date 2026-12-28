@@ -2,6 +2,7 @@ import 'server-only';
 import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
 import type * as z from 'zod';
+import type { PersonalEnvironmentBuildRead } from '@cloud-agent-shared/personal-environment-build-read';
 import {
   environmentBuildLogsSchema,
   environmentBuildStatusSchema,
@@ -12,6 +13,7 @@ import {
   type EnvironmentNetworkSecretPins,
 } from '@cloud-agent-shared/environment-build-status';
 import type { User } from '@kilocode/db/schema';
+import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-error';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
 import {
@@ -30,8 +32,6 @@ import { queryScopedEnvironmentBuild } from './scoped-browser-read';
  * authorizes each one again (owner, organization role, repository); the web
  * router's role check only shapes the UI's errors.
  */
-
-type PersonalRead = 'getEnvironmentBuildStatus' | 'getEnvironmentBuildLogs';
 
 type EnvironmentBuildReadContext = Pick<
   TRPCContext,
@@ -66,7 +66,7 @@ async function readPersonalEnvironmentBuild<T>(
   user: User,
   read: EnvironmentBuildReadContext,
   headersList: Headers | undefined,
-  procedure: PersonalRead,
+  procedure: PersonalEnvironmentBuildRead,
   input: object,
   output: z.ZodType<T>
 ): Promise<T> {
@@ -84,7 +84,7 @@ async function readPersonalEnvironmentBuild<T>(
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     if (error instanceof TRPCClientError) {
-      switch (error.data?.code) {
+      switch (readCloudAgentErrorFields(error).code) {
         case 'NOT_FOUND':
           throw new TRPCError({ code: 'NOT_FOUND', message: error.message });
         case 'BAD_REQUEST':

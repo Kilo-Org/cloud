@@ -61,15 +61,3 @@ export function formatSecretActor(sub: string, actors: SecretRequestActors): str
   if (name !== '') return name;
   return sub;
 }
-
-/** `Requested by … · Approved by …` fragments for one request row. */
-export function formatRequestActors(
-  request: SecretRequestActorSubs,
-  actors: SecretRequestActors
-): string {
-  const requester = `Requested by ${formatSecretActor(request.requesterSub, actors)}`;
-  const approvers = approverSubs(request);
-  if (approvers.length === 0) return requester;
-  const approvedBy = approvers.map(sub => formatSecretActor(sub, actors)).join(', ');
-  return `${requester} · Approved by ${approvedBy}`;
-}

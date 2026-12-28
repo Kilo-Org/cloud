@@ -47,6 +47,24 @@ it('classifies flags and unknown errors without retaining error text', () => {
   ).toBe('account_rate');
 });
 
+it('keeps documented overload causes when the error also carries a deadline name', () => {
+  for (const [message, cause] of [
+    ['Durable Object is overloaded. Too many requests queued.', 'queued_requests'],
+    ['Durable Object is overloaded. Too much data queued.', 'queued_bytes'],
+    ['Durable Object is overloaded. Requests queued for too long.', 'queue_timeout'],
+    [
+      'Durable Object is overloaded. Too many requests for the same object within a 10 second window.',
+      'object_rate',
+    ],
+    [
+      'Your account is generating too much load on Durable Objects. Please back off and try again later.',
+      'account_rate',
+    ],
+  ] as const) {
+    expect(failureCause(Object.assign(new Error(message), { name: 'TimeoutError' }))).toBe(cause);
+  }
+});
+
 it('aggregates failures by bounded labels and preserves observed platform flag counts', () => {
   const writeDataPoint = vi.fn();
   const env = { SESSION_SYNC_METRICS: { writeDataPoint } };

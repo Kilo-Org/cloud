@@ -1,11 +1,17 @@
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
+import {
+  PENDING_LINK_ERROR_CODES,
+  type PendingLinkCompleteResponse,
+  type PendingLinkErrorResponse,
+} from '@kilocode/app-shared/auth';
 import { captureException } from '@sentry/nextjs';
 import type { PendingAuthLink, User } from '@kilocode/db/schema';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import { browserProblemResponse } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 import { isSameOriginSubmission } from '@/lib/auth/same-origin';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import {
   clearPendingLinkCookie,
   completePendingLink,
@@ -33,9 +39,13 @@ const codeProofSchema = z.object({
   code: z.string().regex(new RegExp(`^\\d{${SIGN_IN_METHOD_CHANGE_CODE_LENGTH}}$`)),
   challengeId: z.uuid(),
 });
+const MAX_COMPLETE_BODY_BYTES = 16 * 1024;
 
 function refused(refusal: SignInMethodChangeRefusal, status: number): NextResponse {
-  return NextResponse.json({ error: SIGN_IN_METHOD_CHANGE_REFUSAL_CODES[refusal] }, { status });
+  return NextResponse.json<PendingLinkErrorResponse>(
+    { error: SIGN_IN_METHOD_CHANGE_REFUSAL_CODES[refusal] },
+    { status }
+  );
 }
 
 /**
@@ -58,7 +68,19 @@ async function refuseUnprovenExistingAccountLink(
 ): Promise<NextResponse | null> {
   if (!webSessionId) return refused('sessionReauthRequired', 403);
 
-  const proof = codeProofSchema.safeParse(await request.json().catch(() => undefined));
+  let rawBody: unknown;
+  try {
+    rawBody = await readBoundedJson(request, MAX_COMPLETE_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof BoundedJsonTooLargeError) {
+      return NextResponse.json<PendingLinkErrorResponse>(
+        { error: PENDING_LINK_ERROR_CODES.payloadTooLarge },
+        { status: 413 }
+      );
+    }
+    throw error;
+  }
+  const proof = codeProofSchema.safeParse(rawBody);
   if (!proof.success) return refused('codeInvalid', 400);
   const result = await consumeSignInMethodChangeCode(
     {
@@ -108,7 +130,7 @@ export const GET = withRestTiming('/api/auth/pending-link/complete', async () =>
   const row = secret ? await getPendingLinkBySecret(secret) : null;
   if (!secret || !row) {
     await clearPendingLinkCookie();
-    return redirectTo(`${pendingLinkPageUrl}?error=EXPIRED`);
+    return redirectTo(`${pendingLinkPageUrl}?error=${PENDING_LINK_ERROR_CODES.expired}`);
   }
 
   const session = await getUserFromSessionForCredentialIssuance();
@@ -126,10 +148,10 @@ export const GET = withRestTiming('/api/auth/pending-link/complete', async () =>
   }
   const sessionUser = session.user;
   if (!sessionUser) {
-    return redirectTo(`${pendingLinkPageUrl}?error=SESSION_REQUIRED`);
+    return redirectTo(`${pendingLinkPageUrl}?error=${PENDING_LINK_ERROR_CODES.sessionRequired}`);
   }
   if (sessionUser.id !== row.kilo_user_id) {
-    return redirectTo(`${pendingLinkPageUrl}?error=WRONG_ACCOUNT`);
+    return redirectTo(`${pendingLinkPageUrl}?error=${PENDING_LINK_ERROR_CODES.wrongAccount}`);
   }
   return redirectTo(`${pendingLinkPageUrl}?confirm=1`);
 });
@@ -147,14 +169,20 @@ export const POST = withRestTiming('/api/auth/pending-link/complete', async (req
 
 async function attachPendingLink(request: Request, attempt: AuthAuditAttempt): Promise<Response> {
   if (!isSameOriginSubmission(request)) {
-    return NextResponse.json({ error: 'INVALID_ORIGIN' }, { status: 403 });
+    return NextResponse.json<PendingLinkErrorResponse>(
+      { error: PENDING_LINK_ERROR_CODES.invalidOrigin },
+      { status: 403 }
+    );
   }
 
   const secret = await readPendingLinkSecret();
   const row = secret ? await getPendingLinkBySecret(secret) : null;
   if (!secret || !row) {
     await clearPendingLinkCookie();
-    return NextResponse.json({ error: 'EXPIRED' }, { status: 404 });
+    return NextResponse.json<PendingLinkErrorResponse>(
+      { error: PENDING_LINK_ERROR_CODES.expired },
+      { status: 404 }
+    );
   }
   attempt.userId = row.kilo_user_id;
   attempt.method = row.provider;
@@ -178,13 +206,19 @@ async function attachPendingLink(request: Request, attempt: AuthAuditAttempt): P
     return session.authFailedResponse;
   }
   if (!sessionUser) {
-    return NextResponse.json({ error: 'SESSION_REQUIRED' }, { status: 401 });
+    return NextResponse.json<PendingLinkErrorResponse>(
+      { error: PENDING_LINK_ERROR_CODES.sessionRequired },
+      { status: 401 }
+    );
   }
 
   if (sessionUser.id !== row.kilo_user_id) {
-    return NextResponse.json({ error: 'WRONG_ACCOUNT' }, { status: 403 });
+    return NextResponse.json<PendingLinkErrorResponse>(
+      { error: PENDING_LINK_ERROR_CODES.wrongAccount },
+      { status: 403 }
+    );
   }
-  const policyRefusal = await authorizeSignInMethodChange({
+  const { refusal: policyRefusal, ssoAuthority } = await authorizeSignInMethodChange({
     user: sessionUser,
     change: 'link',
     provider: row.provider,
@@ -202,20 +236,23 @@ async function attachPendingLink(request: Request, attempt: AuthAuditAttempt): P
     if (refusal) return refusal;
   }
 
-  const completed = await completePendingLink(secret, sessionUser.id);
+  const completed = await completePendingLink(secret, sessionUser.id, ssoAuthority);
   if (completed.status === 'failed') {
-    if (completed.reason === 'EXPIRED' && !(await isPendingLinkLive(secret))) {
+    if (
+      completed.reason === PENDING_LINK_ERROR_CODES.expired &&
+      !(await isPendingLinkLive(secret))
+    ) {
       await clearPendingLinkCookie();
     }
-    return NextResponse.json(
+    return NextResponse.json<PendingLinkErrorResponse>(
       { error: completed.reason },
-      { status: completed.reason === 'EXPIRED' ? 404 : 403 }
+      { status: completed.reason === PENDING_LINK_ERROR_CODES.expired ? 404 : 403 }
     );
   }
 
   await clearPendingLinkCookie();
   attempt.skipSuccessRow = true;
-  return NextResponse.json({
+  return NextResponse.json<PendingLinkCompleteResponse>({
     redirectTo: redirectTargetFor(row.kind, completed.provider, row.callback_path),
   });
 }

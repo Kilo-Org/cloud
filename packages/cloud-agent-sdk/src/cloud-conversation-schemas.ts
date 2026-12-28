@@ -4,11 +4,21 @@ import {
   kiloSdkUserMessageSchema,
   kiloSdkPartSchema,
   sessionIdSchema,
+  cloudAgentSessionIdSchema as canonicalCloudAgentSessionIdSchema,
   kilo2ConversationSourceSchema,
   kilo2MessageSchema,
   customerBillingFailureSchema,
+  toolDisplayModeSchema,
+  repairPartText,
+  repairPartPatchFiles,
+  repairCompletedToolMetadata,
+  CloudRuntimeAgentSchema,
+  CloudRuntimeAgentsSchema,
 } from '@kilocode/session-ingest-contracts';
-import { preparationStepSchema } from './preparation-step';
+import { associatedPrBackwardCompatSchema } from '@kilocode/app-shared/cloud-agent';
+import { preparationAttemptBaseSchema, preparationAttemptPageSchema } from './preparation-step';
+
+export { preparationAttemptBaseSchema, preparationAttemptPageSchema };
 import { projectKilo2Message } from './kilo2-source-messages';
 import type {
   CloudAgentSessionId,
@@ -39,6 +49,12 @@ export function isValidCloudAgentEvent(event: unknown): event is CloudAgentEvent
   return cloudAgentEventSchema.safeParse(event).success;
 }
 
+export {
+  CloudRuntimeAgentSchema as cloudRuntimeAgentSchema,
+  CloudRuntimeAgentsSchema as cloudRuntimeAgentsSchema,
+};
+export type { CloudRuntimeAgent, CloudRuntimeAgents } from '@kilocode/session-ingest-contracts';
+
 export const cloudSessionMetadataSchema = z.object({
   sessionId: z.string().min(1),
   kiloSessionId: z.string().optional(),
@@ -60,36 +76,11 @@ export const cloudSessionMetadataSchema = z.object({
   hostedStorageLimit: z.boolean().optional(),
   prompt: z.string().optional(),
   initialMessageId: z.string().optional(),
-  associatedPr: z
-    .object({
-      url: z.string(),
-      number: z.number(),
-      state: z.string(),
-      title: z.string().nullable(),
-      headSha: z.string().nullable(),
-      lastSyncedAt: z.string(),
-      platform: z.string().optional(),
-      reviewDecision: z.enum(['approved', 'changes_requested', 'review_required']).nullable(),
-      reviewDecisionPending: z.boolean(),
-    })
-    .nullable()
-    .optional(),
+  associatedPr: associatedPrBackwardCompatSchema.nullable().optional(),
   totalCostMicrodollars: z.number().finite().nonnegative().nullable().optional(),
   createdOnPlatform: z.string().nullable().optional(),
   profileId: z.string().nullable().optional(),
-  runtimeAgents: z
-    .array(
-      z.object({
-        slug: z.string(),
-        name: z.string(),
-        mode: z.enum(['primary', 'subagent', 'all']).optional(),
-        hidden: z.boolean().optional(),
-        disable: z.boolean().optional(),
-        model: z.string().optional(),
-        variant: z.string().optional(),
-      })
-    )
-    .optional(),
+  runtimeAgents: CloudRuntimeAgentsSchema,
 });
 
 const sessionGoalSchema = z
@@ -171,9 +162,13 @@ export function normalizeAssistantMessageError(value: unknown): unknown {
     !('role' in value) ||
     value.role !== 'assistant' ||
     !('error' in value) ||
-    typeof value.error !== 'string'
+    value.error === undefined
   ) {
     return value;
+  }
+  if (typeof value.error !== 'string') {
+    const parsed = kiloSdkAssistantMessageSchema.shape.error.safeParse(value.error);
+    return parsed.success && parsed.data !== undefined ? { ...value, error: parsed.data } : value;
   }
   let decoded: unknown;
   try {
@@ -211,57 +206,41 @@ export const cloudMessageInfoSchema = z.preprocess(
 );
 
 export const cloudMessagePartSchema = z.preprocess(
-  value => {
-    if (typeof value !== 'object' || value === null || !('type' in value)) return value;
-    if ((value.type === 'text' || value.type === 'reasoning') && !('text' in value)) {
-      return { ...value, text: '' };
-    }
-    if (value.type === 'patch' && !('files' in value)) {
-      return { ...value, files: [] };
-    }
-    if (
-      value.type === 'tool' &&
-      'state' in value &&
-      typeof value.state === 'object' &&
-      value.state !== null &&
-      'status' in value.state &&
-      value.state.status === 'completed' &&
-      !('metadata' in value.state)
-    ) {
-      return { ...value, state: { ...value.state, metadata: {} } };
-    }
-    return value;
-  },
+  value => repairCompletedToolMetadata(repairPartPatchFiles(repairPartText(value))),
   z.custom<Part>(value => kiloSdkPartSchema.safeParse(value).success)
 );
 
 export const cloudSessionMessagesPageInputSchema = z.object({
-  sessionId: z.string().pipe(z.templateLiteral(['workspace_', z.uuid()])),
+  sessionId: z.string().pipe(canonicalCloudAgentSessionIdSchema),
   kiloSessionId: sessionIdSchema.optional(),
   cursor: z.string().min(1).optional(),
   limit: z.number().int().min(1).max(100).optional(),
   /** `preview` bounds completed tool bodies; read them with the tool-detail procedure. */
-  toolDisplay: z.enum(['full', 'preview']).optional(),
+  toolDisplay: toolDisplayModeSchema.optional(),
 });
 
 /**
- * The page's copy of one preparation attempt, steps included, so the page
- * transform can carry them through. Each step is validated with the exact
- * schema the live `preparing` event uses, so the two boundaries cannot drift:
- * the rows the page carries are already inside the live bounds (the
- * control-plane route caps each detail line, ingest guards the capture time to
- * an integer, and the page strips output tails).
+ * The failure payload shared by queued-message snapshots and live
+ * `cloud.message.failed` events. Both boundaries derive from this declaration
+ * so a field or its optionality cannot drift between replay and live delivery.
  */
-export const preparationAttemptPageSchema = z.object({
-  id: z.string(),
-  triggerMessageId: z.string(),
-  status: z.enum(['running', 'completed', 'failed']),
-  startedAt: z.number(),
-  completedAt: z.number().optional(),
-  safeError: z.string().optional(),
-  revision: z.number(),
-  steps: z.array(preparationStepSchema),
+export const cloudMessageFailedPayloadSchema = z.object({
+  messageId: z.string(),
+  // Historically live payloads passed `completionSource` through unchecked and
+  // snapshots stripped unknown keys, so a malformed scalar drops itself instead
+  // of failing the whole event or snapshot page.
+  executionId: z.string().optional().catch(undefined),
+  status: z.string().optional(),
+  delivery: z.enum(['queued', 'sent']).optional(),
+  accepted: z.boolean().optional(),
+  completionSource: z.string().optional().catch(undefined),
+  reason: z.string().optional(),
+  attempts: z.number().optional().catch(undefined),
+  error: z.string().optional(),
+  failure: z.unknown().optional(),
+  billingFailure: customerBillingFailureSchema.optional().catch(undefined),
 });
+export type CloudMessageFailedPayload = z.infer<typeof cloudMessageFailedPayloadSchema>;
 
 /**
  * The page's copy of one queued or failed turn. The shape is closed: the page
@@ -275,18 +254,7 @@ export const queuedMessageSnapshotSchema = z.object({
   delivery: z.enum(['queued', 'sent']).optional(),
   turnType: z.literal('command').optional(),
   completedAt: z.number().optional(),
-  terminalFailure: z
-    .object({
-      messageId: z.string(),
-      status: z.string().optional(),
-      delivery: z.enum(['queued', 'sent']).optional(),
-      accepted: z.boolean().optional(),
-      error: z.string().optional(),
-      reason: z.string().optional(),
-      billingFailure: customerBillingFailureSchema.optional().catch(undefined),
-      timestamp: z.number(),
-    })
-    .optional(),
+  terminalFailure: cloudMessageFailedPayloadSchema.extend({ timestamp: z.number() }).optional(),
 });
 
 const cloudV1MessagesPageWireSchema = z.object({
@@ -387,8 +355,10 @@ export const cloudSessionMessagesPageSchema = cloudSessionMessagesPageWireSchema
         // The per-message guard keeps a projection failure from failing the whole page.
         const display = projectKilo2Message(native.source.session, parsed.data, item.parentID);
         if (!display) {
-          // A compaction still in progress is shown once it completes; any
-          // other message the projection cannot show is an omitted item.
+          // Compactions project a stable marker for every status (pending, running,
+          // completed, failed), and shell lifecycle records intentionally have no
+          // display part, so neither counts as omitted; every other unprojectable
+          // message does.
           if (parsed.data.type !== 'compaction' && parsed.data.type !== 'shell') omittedItemCount++;
           continue;
         }

@@ -24,23 +24,27 @@ export const URL_SCHEMES = {
   kiloMcpUrl: ['https:'],
 };
 
+/** Production web host shared by the allowlist, the Expo config's iOS and
+ *  Android link claims, the session handoff origin, and the config assertion
+ *  script. */
+export const APP_HOST = 'app.kilo.ai';
+
 /** Production host allowlist, seeded from the committed mobile production
  *  defaults: the apps/mobile/.env URL values (api.kilo.ai, app.kilo.ai,
  *  cloud-agent-next.kilosessions.ai, ingest.kilosessions.ai,
  *  events.kiloapps.io, notifications.kiloapps.io), the latency ingest
  *  default committed in LATENCY_INGEST_URL_DEFAULT below, and the Kilo MCP
- *  default committed in lib/config.ts (KILO_MCP_URL_PRODUCTION).
- *  url-contract.test.ts asserts the committed .env values and the latency
- *  default through assertProductionHost directly; the MCP default has no
- *  url-contract case — config.test.ts's production-resolution case imports
- *  config.ts, so its module-load assertProductionHost is the check. Preflight
- *  is the runtime
- *  safety net: the release preflight runs assertProductionHost against the
- *  real production values, so an incomplete allowlist fails preflight before
- *  any build, never at runtime in a store build. */
+ *  default committed in lib/config.ts (KILO_MCP_PUBLIC_ORIGIN).
+ *  url-contract.test.ts asserts the committed .env values, the latency
+ *  default, and the MCP default through assertProductionHost directly;
+ *  config.test.ts's production-resolution case also imports config.ts, so its
+ *  module-load assertProductionHost is the runtime check. Preflight is the
+ *  release safety net: the preflight runs assertProductionHost against the
+ *  real production values, so an incomplete allowlist fails before any build,
+ *  never at runtime in a store build. */
 export const PRODUCTION_HOSTS = [
   'api.kilo.ai',
-  'app.kilo.ai',
+  APP_HOST,
   'cloud-agent-next.kilosessions.ai',
   'events.kiloapps.io',
   'ingest.kilosessions.ai',

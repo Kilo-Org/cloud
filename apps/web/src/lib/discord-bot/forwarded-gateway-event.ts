@@ -1,5 +1,9 @@
 import { isDiscordSnowflake } from '@/lib/discord-bot/discord-id';
 
+export type ForwardedGatewayMention = {
+  id: string;
+};
+
 export type ForwardedGatewayEvent = {
   type: 'GATEWAY_MESSAGE_CREATE';
   timestamp: number;
@@ -10,7 +14,7 @@ export type ForwardedGatewayEvent = {
     channel_id: string;
     guild_id: string;
     author: { id: string; username: string; bot?: boolean };
-    mentions?: Array<{ id: string }>;
+    mentions?: ForwardedGatewayMention[];
     message_reference?: { message_id: string };
   };
 };
@@ -63,13 +67,13 @@ export function parseForwardedGatewayMessageEvent(value: unknown): ForwardedGate
   }
 
   const mentions = data.mentions;
-  let validatedMentions: Array<{ id: string }> | undefined;
+  let validatedMentions: ForwardedGatewayMention[] | undefined;
   if (mentions !== undefined) {
     if (!Array.isArray(mentions)) {
       return null;
     }
 
-    const nextMentions: Array<{ id: string }> = [];
+    const nextMentions: ForwardedGatewayMention[] = [];
     for (const mention of mentions) {
       if (!isRecord(mention) || typeof mention.id !== 'string' || !isDiscordSnowflake(mention.id)) {
         return null;

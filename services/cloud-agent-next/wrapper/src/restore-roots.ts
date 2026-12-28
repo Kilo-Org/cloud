@@ -25,13 +25,33 @@ export type RoutedDiffs<Diff> = {
   recoveredCount: number;
 };
 
+/**
+ * Whether `candidate` is `root` itself or a path-segment descendant of it.
+ * Both paths are normalized so unnormalized inputs like
+ * `/workspace/web/../website/a.ts` cannot match `/workspace/web`, and
+ * trailing separators (including filesystem root `/`) are handled without
+ * doubling the separator.
+ */
+export function isWithinWorkspaceRoot(root: string, candidate: string): boolean {
+  const resolvedRoot = path.resolve(root);
+  const resolvedCandidate = path.resolve(candidate);
+  if (resolvedCandidate === resolvedRoot) return true;
+  const prefix = resolvedRoot.endsWith(path.sep) ? resolvedRoot : `${resolvedRoot}${path.sep}`;
+  return resolvedCandidate.startsWith(prefix);
+}
+
 /** The longest root that contains `file`, matched by path segment. */
 export function rootForPath(directories: readonly string[], file: string): string | undefined {
+  const resolvedFile = path.resolve(file);
   let best: string | undefined;
   for (const directory of directories) {
     const root = path.resolve(directory);
-    const contained = file === root || file.startsWith(root.endsWith('/') ? root : `${root}/`);
-    if (contained && (best === undefined || root.length > best.length)) best = root;
+    if (
+      isWithinWorkspaceRoot(root, resolvedFile) &&
+      (best === undefined || root.length > best.length)
+    ) {
+      best = root;
+    }
   }
   return best;
 }

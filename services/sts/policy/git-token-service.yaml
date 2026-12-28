@@ -5,9 +5,8 @@
 # NEXTAUTH_SECRET is NOT granted. The Worker's only reader of it is the legacy shared-key arm of
 # `admitGitAssertion` (`src/index.ts`), which verifies the legacy git assertion signed with
 # NEXTAUTH_SECRET for a caller that presents no STS service token. The production deployment pins
-# `WORKER_ENV=production` and `INTERNAL_CREDENTIAL_ACCEPT=sts-only`, and
-# `internalCredentialAcceptance` reads every value but `disabled` as `sts-only` in production,
-# so that arm is refused there before any secret read
+# `WORKER_ENV=production` and admits only STS tokens via `admitSts`, so that arm is refused there
+# before any secret read
 # (`src/git-assertion-auth.metadata.test.ts`, "production receiver pin"). No production path reads
 # the signer. Local `wrangler dev` keeps its `NEXTAUTH_SECRET` Secrets Store binding and the legacy
 # arm. A rollback that re-admits the shared key in production must restore this grant and deploy it
@@ -28,21 +27,13 @@ environments:
 identity:
   kind: worker-binding
 secrets:
+  # IMP-19 moved SCM OAuth credentials to Cloud KMS (scm-oauth); no RSA wrapping keys are granted.
   - SCM_SESSION_CAPABILITY_ENCRYPTION_KEY
   - BITBUCKET_CLIENT_SECRET
   - GITHUB_APP_PRIVATE_KEY
   - GITHUB_LITE_APP_PRIVATE_KEY
   - GITHUB_APP_CLIENT_SECRET
   - GITLAB_CLIENT_SECRET
-  - BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY
-  - USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY
-  # Optional decrypt-only ring from an earlier user-token wrapping key. Provision it beside a
-  # wrapping-key rotation; an absent value yields no slots and the active key still decrypts.
-  - USER_GITHUB_APP_TOKEN_DECRYPT_PRIVATE_KEYS
-  # Bootstrap principal and dedicated role for Kilo-managed AWS KMS GitHub commit signing.
-  # The role allows kms:Sign only on keys tagged for this service in the Kilo signing account.
-  - GITHUB_COMMIT_SIGNING_KMS_SIGNER_CREDENTIALS
-  - GITHUB_COMMIT_SIGNING_KMS_SIGNER_ROLE_ARN
 scopes:
   - github-egress-rest:git-token-service
   - github-egress-git:git-token-service

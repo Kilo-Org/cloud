@@ -9,6 +9,7 @@ import { describe, expect, test } from '@jest/globals';
 import { buildZip } from '@kilocode/cloud-agent-profile/import/testing';
 import {
   extractSkillZip,
+  parseSkillFrontmatter,
   type SkillZipFile,
 } from '@/components/cloud-agent/profile-editor/skill-archive';
 
@@ -97,6 +98,74 @@ describe('extractSkillZip', () => {
     await expect(
       extractSkillZip(zipFile('deploy.zip', buildZip({ 'deploy/helper.txt': 'x' })))
     ).rejects.toThrow(/SKILL\.md/);
+  });
+
+  test('rejects case-folded duplicate companion paths', async () => {
+    await expect(
+      extractSkillZip(
+        zipFile(
+          'deploy.zip',
+          buildZip({
+            'deploy/SKILL.md': '---\nname: deploy\n---\n# Deploy',
+            'deploy/scripts/Run.sh': '#!/bin/sh\necho one',
+            'deploy/scripts/run.sh': '#!/bin/sh\necho two',
+          })
+        )
+      )
+    ).rejects.toThrow(/duplicates another companion file/);
+  });
+
+  test('rejects companion paths containing ..', async () => {
+    await expect(
+      extractSkillZip(
+        zipFile(
+          'deploy.zip',
+          buildZip({
+            'deploy/SKILL.md': '---\nname: deploy\n---\n# Deploy',
+            'deploy/notes/v1..v2.md': 'notes',
+          })
+        )
+      )
+    ).rejects.toThrow('Rejected file path "notes/v1..v2.md"');
+  });
+
+  test('parses +++ frontmatter and a closing delimiter at EOF', () => {
+    expect(parseSkillFrontmatter('+++\nname: deploy\ndescription: Deploys\n+++')).toEqual({
+      name: 'deploy',
+      description: 'Deploys',
+    });
+    expect(parseSkillFrontmatter('---\nname: eof\n---')).toEqual({
+      name: 'eof',
+      description: undefined,
+    });
+  });
+
+  test('validates and retains a companion path named __proto__', async () => {
+    await expect(
+      extractSkillZip(
+        zipFile(
+          'proto-over.zip',
+          buildZip({
+            'deploy/SKILL.md': '---\nname: deploy\n---\n# Deploy',
+            'deploy/__proto__': 'x'.repeat(100_001),
+          })
+        )
+      )
+    ).rejects.toThrow('File "__proto__" exceeds 100000 characters');
+
+    const extracted = await extractSkillZip(
+      zipFile(
+        'proto.zip',
+        buildZip({
+          'deploy/SKILL.md': '---\nname: deploy\n---\n# Deploy',
+          'deploy/__proto__': 'payload',
+        })
+      )
+    );
+    expect(Object.prototype.hasOwnProperty.call(extracted.files, '__proto__')).toBe(true);
+    expect(extracted.files['__proto__']).toBe('payload');
+    expect(extracted.fileCount).toBe(1);
+    expect(extracted.totalBytes).toBe('payload'.length);
   });
 
   test('measures companion content in characters, and the message says so', async () => {

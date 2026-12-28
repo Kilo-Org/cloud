@@ -16,6 +16,7 @@ import {
   platform_integrations,
   user_admin_notes,
 } from '@kilocode/db/schema';
+import type { GitHubAppType } from '@/lib/integrations/platforms/github/github-app-type';
 import type { GitHubInstallationUninstallInput } from './github-installation-uninstall-input';
 
 const RETRY_MESSAGE =
@@ -26,7 +27,7 @@ type LocalRecord = {
   id: string;
   ownerType: 'user' | 'organization';
   ownerId: string;
-  appType: 'standard' | 'lite';
+  appType: GitHubAppType;
   installationId: string;
   accountId: string;
   canonicalId: string | null;

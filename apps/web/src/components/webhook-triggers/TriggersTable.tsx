@@ -23,13 +23,14 @@ import {
   Play,
   Webhook as WebhookIcon,
 } from 'lucide-react';
+import type { TriggerActivationMode } from '@kilocode/worker-utils/webhook-trigger-target';
 import { describeCron } from './describe-cron';
 
 export type TriggerItem = {
   id: string;
   triggerId: string;
   targetType?: string;
-  activationMode?: 'webhook' | 'scheduled' | null;
+  activationMode?: TriggerActivationMode | null;
   cronExpression?: string | null;
   cronTimezone?: string | null;
   githubRepo: string | null;
@@ -280,6 +281,7 @@ const TriggerRow = memo(function TriggerRow({
                 size="icon"
                 onClick={() => onDelete(trigger.triggerId, trigger.githubRepo ?? '')}
                 title="Delete Trigger"
+                aria-label="Delete Trigger"
               >
                 <Trash2 className="text-destructive h-4 w-4" />
               </Button>

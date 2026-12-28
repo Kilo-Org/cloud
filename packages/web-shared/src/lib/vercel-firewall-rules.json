@@ -155,6 +155,17 @@
           "window": 600,
           "minLimit": 20,
           "maxWindow": 600
+        },
+        {
+          "id": "uts-browser-start",
+          "name": "uts-browser-start",
+          "keys": ["header:x-vercel-rate-limit-key"],
+          "algo": "fixed_window",
+          "action": "rate_limit",
+          "limit": 60,
+          "window": 600,
+          "minLimit": 60,
+          "maxWindow": 600
         }
       ]
     },

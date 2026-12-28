@@ -81,6 +81,9 @@ function request(modelId: string, headers?: HeadersInit) {
   });
 }
 
+/** A browser session: a request without any credential is never checked for an account. */
+const SESSION = { cookie: 'session=fixture' };
+
 describe('POST /api/openrouter/models/validate', () => {
   beforeEach(() => {
     jest.resetAllMocks();
@@ -105,15 +108,12 @@ describe('POST /api/openrouter/models/validate', () => {
     mockedAddAutoRoutingModels.mockImplementation(async models => models);
   });
 
-  test('confirms a Kilo-eligible catalog model', async () => {
+  test('confirms a Kilo-eligible catalog model without an account check', async () => {
     const response = await handleModelValidationRequest(request('available/model'));
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ valid: true });
-    expect(mockedGetUserFromAuth).toHaveBeenCalledWith({
-      adminOnly: false,
-      expectedAudience: KILO_GATEWAY_AUDIENCE,
-    });
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
   });
 
   test('validates against the catalog for the request country', async () => {
@@ -139,8 +139,12 @@ describe('POST /api/openrouter/models/validate', () => {
       authFailedResponse: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }),
     } as never);
 
-    const response = await handleModelValidationRequest(request('available/model'));
+    const response = await handleModelValidationRequest(request('available/model', SESSION));
 
+    expect(mockedGetUserFromAuth).toHaveBeenCalledWith({
+      adminOnly: false,
+      expectedAudience: KILO_GATEWAY_AUDIENCE,
+    });
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ valid: true });
   });
@@ -178,7 +182,9 @@ describe('POST /api/openrouter/models/validate', () => {
     } as never);
     mockedListUsableCustomRouters.mockRejectedValue(new Error('database unavailable'));
 
-    const response = await handleModelValidationRequest(request('kilo-auto/custom/efficient'));
+    const response = await handleModelValidationRequest(
+      request('kilo-auto/custom/efficient', SESSION)
+    );
 
     expect(response.status).toBe(500);
     await expect(response.json()).resolves.toEqual({
@@ -235,7 +241,7 @@ describe('POST /api/openrouter/models/validate', () => {
         data: [makeModel('org/available')],
       } as never);
 
-      const response = await handleModelValidationRequest(request('org/available'));
+      const response = await handleModelValidationRequest(request('org/available', SESSION));
 
       expect(response.status).toBe(200);
       await expect(response.json()).resolves.toEqual({ valid: true });
@@ -256,7 +262,7 @@ describe('POST /api/openrouter/models/validate', () => {
         data: [makeModel('org/available')],
       } as never);
 
-      const response = await handleModelValidationRequest(request('catalog/denied'));
+      const response = await handleModelValidationRequest(request('catalog/denied', SESSION));
 
       expect(response.status).toBe(200);
       await expect(response.json()).resolves.toEqual({ valid: false, reason: 'unavailable' });
@@ -266,7 +272,7 @@ describe('POST /api/openrouter/models/validate', () => {
     test('does not fall back to the personal catalog when the organization has no models', async () => {
       signInAsOrganizationMember();
 
-      const response = await handleModelValidationRequest(request('available/model'));
+      const response = await handleModelValidationRequest(request('available/model', SESSION));
 
       await expect(response.json()).resolves.toEqual({ valid: false, reason: 'unavailable' });
       expect(mockedGetEnhancedOpenRouterModels).not.toHaveBeenCalled();
@@ -289,7 +295,7 @@ describe('POST /api/openrouter/models/validate', () => {
       ]);
 
       const response = await handleModelValidationRequest(
-        request('kilo-auto/custom/org/efficient')
+        request('kilo-auto/custom/org/efficient', SESSION)
       );
 
       await expect(response.json()).resolves.toEqual({ valid: true });
@@ -305,7 +311,7 @@ describe('POST /api/openrouter/models/validate', () => {
       mockedListUsableCustomRouters.mockRejectedValue(new Error('database unavailable'));
 
       const response = await handleModelValidationRequest(
-        request('kilo-auto/custom/org/efficient')
+        request('kilo-auto/custom/org/efficient', SESSION)
       );
 
       expect(response.status).toBe(200);
@@ -321,7 +327,7 @@ describe('POST /api/openrouter/models/validate', () => {
         })
       );
 
-      const response = await handleModelValidationRequest(request('org/available'));
+      const response = await handleModelValidationRequest(request('org/available', SESSION));
 
       expect(response.status).toBe(200);
       await expect(response.json()).resolves.toEqual({ valid: false, reason: 'unavailable' });
@@ -334,7 +340,7 @@ describe('POST /api/openrouter/models/validate', () => {
         new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' })
       );
 
-      const response = await handleModelValidationRequest(request('org/available'));
+      const response = await handleModelValidationRequest(request('org/available', SESSION));
 
       expect(response.status).toBe(200);
       await expect(response.json()).resolves.toEqual({ valid: false, reason: 'unavailable' });
@@ -347,7 +353,7 @@ describe('POST /api/openrouter/models/validate', () => {
         authFailedResponse: null,
       } as never);
 
-      const response = await handleModelValidationRequest(request('available/model'));
+      const response = await handleModelValidationRequest(request('available/model', SESSION));
 
       await expect(response.json()).resolves.toEqual({ valid: true });
       expect(mockedGetAvailableModelsForOrganization).not.toHaveBeenCalled();

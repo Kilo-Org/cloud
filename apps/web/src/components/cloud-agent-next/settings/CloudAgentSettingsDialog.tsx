@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import {
   Boxes,
   Building2,
@@ -52,6 +52,7 @@ export type SettingsSection =
 
 type CloudAgentSettingsDialogProps = {
   organizationId?: string;
+  currentUserId?: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   initialSection?: SettingsSection;
@@ -65,6 +66,7 @@ type CloudAgentSettingsDialogProps = {
 
 export function CloudAgentSettingsDialog({
   organizationId,
+  currentUserId,
   open,
   onOpenChange,
   ...profileOptions
@@ -75,6 +77,7 @@ export function CloudAgentSettingsDialog({
         <CloudAgentSettings
           key={organizationId ?? 'personal'}
           organizationId={organizationId}
+          currentUserId={currentUserId}
           {...profileOptions}
           onSetupStarted={() => onOpenChange(false)}
           onProfileSelect={
@@ -93,6 +96,7 @@ export function CloudAgentSettingsDialog({
 
 function CloudAgentSettings({
   organizationId,
+  currentUserId,
   initialSection = 'general',
   onSetupStarted,
   onSectionChange,
@@ -105,6 +109,12 @@ function CloudAgentSettings({
     initialSection === 'personal-profiles' && !organizationId ? 'profiles' : initialSection;
   const [section, setSection] = useState(resolvedInitialSection);
   const [visitedSections, setVisitedSections] = useState(() => new Set([resolvedInitialSection]));
+  useEffect(() => {
+    setSection(resolvedInitialSection);
+    setVisitedSections(visited =>
+      visited.has(resolvedInitialSection) ? visited : new Set([...visited, resolvedInitialSection])
+    );
+  }, [resolvedInitialSection]);
   const changeSection = (next: SettingsSection) => {
     setVisitedSections(visited => (visited.has(next) ? visited : new Set([...visited, next])));
     setSection(next);
@@ -346,7 +356,7 @@ function CloudAgentSettings({
           value="sidebar"
           className="mt-0 min-h-0 min-w-0 flex-1 overflow-y-auto px-6 py-5"
         >
-          <SidebarSettingsSection organizationId={organizationId} />
+          <SidebarSettingsSection organizationId={organizationId} currentUserId={currentUserId} />
         </TabsContent>
         {canManageCompute && (
           <TabsContent

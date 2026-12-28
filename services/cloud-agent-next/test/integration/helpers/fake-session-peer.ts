@@ -13,6 +13,7 @@ import type {
   ControlPlaneRouteUpdate,
   ControlPlaneWorkspaceStoppedPayload,
 } from '../../../src/shared/control-plane-protocol.js';
+import type { CloudWakeup } from '../../../src/shared/cloud-wakeup.js';
 import type { Env } from '../../../src/types.js';
 import type { WorktreeChangesReady } from '../../../src/control-plane/worktree-changes-ready.js';
 import { CurrentSessionMetadataSchema } from '../../../src/persistence/session-metadata.js';
@@ -51,10 +52,13 @@ export class FakeSessionPeer {
   }> = [];
   /** Delegation expiry this peer reports, so handoff selection is controllable. */
   delegationExpiresAt: number | null = null;
+  /** Canonical latest wakeup the peer reports to route preparation. */
+  wakeup: CloudWakeup | null = null;
   runtimeProxyForSession?: ReturnType<typeof createRuntimeProxyMintingPeer>;
 
   forSession(sessionId: string): ControlPlaneSessionPeer {
     return {
+      getWakeup: async () => this.wakeup,
       onRoute: async update => {
         if (update.state === 'workspace-preparation-settled') {
           this.received.push({ kind: update.state, sessionId });
@@ -157,6 +161,7 @@ export function installFakeRuntimeProxyPeer(
     const peer = peerFor(ownerId, sessionId);
     if (peer === null) return null;
     return {
+      ...(peer.getWakeup ? { getWakeup: () => peer.getWakeup?.() ?? Promise.resolve(null) } : {}),
       changeWakeup: (command, scope) =>
         peer.changeWakeup?.(command, scope) ??
         Promise.resolve({ ok: false, error: 'No wakeup peer' }),

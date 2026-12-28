@@ -1,19 +1,28 @@
 import {
   closeDeviceSessionsBatch,
-  deviceCloseBatchBody,
+  DEVICE_CLOSE_PATH,
+  deviceCloseSessionIngestBody,
 } from '@kilocode/worker-utils/device-session-close';
-import {
-  SESSION_INGEST_PRODUCTION_ORIGIN,
-  STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE,
-} from '@kilocode/sts-contracts';
+import { STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE } from '@kilocode/sts-contracts';
 import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-service-receiver';
 import { timingSafeEqual } from '@kilocode/encryption';
 import { Hono, type Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { HTTPException } from 'hono/http-exception';
 import { createMiddleware } from 'hono/factory';
-import { sessionIdSchema } from '@kilocode/session-ingest-contracts';
+import {
+  createPublicShareTextProjector,
+  sessionIdSchema,
+} from '@kilocode/session-ingest-contracts';
 import type { Env } from './env';
 import { readSessionIngestSecret } from './secrets';
+import {
+  SESSION_INGEST_LEGACY_HEADER,
+  SESSION_INGEST_LOCAL_ORIGIN,
+  SESSION_INGEST_RECEIVER,
+  SESSION_INGEST_RESOURCE_ORIGINS,
+  sessionIngestRoute,
+} from './internal-service-config';
 import { requestContext } from './request-context';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
@@ -31,8 +40,14 @@ import {
   type KiloJwtAuthVariables,
 } from './middleware/kilo-jwt-auth';
 import { accountErasureApi, api } from './routes/api';
+import {
+  CLI_WEBSOCKET_PATH,
+  RELAY_TICKET_MINT_PATHS,
+  SESSION_RENAME_NOTIFY_FULL_ROUTE,
+} from './routes/paths';
 import { cloudAgentSessionScopeApi } from './routes/cloud-agent-session-scope';
 import { securityAnalysisResultApi } from './routes/security-analysis-result';
+import { userDataExportApi } from './routes/user-data-export';
 import { readHostedShareTranscript } from './services/hosted-share';
 import { describeDbFailure, isDbFailureReported } from './util/db-failure';
 import {
@@ -46,6 +61,7 @@ import { getSessionAccessCacheDO } from './dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from './dos/UserConnectionDO';
 import { getWorkerDb } from '@kilocode/db/client';
 import { clearLiveRosterOrganizationClaims } from './services/live-roster';
+import { invalidateKiloUserPepperCache } from './services/kilo-user-pepper';
 import { getSessionExport } from './services/session-export';
 import {
   INTERNAL_CALLER_HEADER,
@@ -84,7 +100,7 @@ async function hasValidInternalSecret(
   },
   ctx?: SecretsExecutionContext
 ): Promise<boolean> {
-  const provided = c.req.header('X-Internal-Secret');
+  const provided = c.req.header(SESSION_INGEST_LEGACY_HEADER);
   const expected = await readSessionIngestSecret(c.env, 'INTERNAL_API_SECRET', ctx);
   if (!provided || !expected || !timingSafeEqual(provided, expected)) return false;
   observeInternalAuth(
@@ -227,7 +243,7 @@ app.route('/', tenantRosterApi);
 // Opt in by method and path. Unlisted endpoints keep accepting only their existing credentials.
 app.on('POST', '/api/session', selectUtsUserRoute('write'));
 app.on('POST', '/api/session/:sessionId/ingest', selectUtsUserRoute('ingest'));
-app.on('GET', '/api/user/cli', selectUtsCliRoute());
+app.on('GET', CLI_WEBSOCKET_PATH, selectUtsCliRoute());
 app.on(
   'GET',
   ['/api/session/:sessionId/export', '/api/session/:sessionId/messages'],
@@ -243,11 +259,7 @@ app.on('DELETE', '/api/session/:sessionId', selectUtsUserRoute('delete'));
 app.on('POST', '/api/session/:sessionId/title', selectUtsUserRoute('title'));
 // The account-wide relay ticket mints (full and subscription-only): a UTS `live.connect` grant,
 // personal by construction.
-app.on(
-  'POST',
-  ['/api/user/web-ticket', '/api/user/web-subscription-ticket'],
-  selectUtsUserRoute('connect')
-);
+app.on('POST', RELAY_TICKET_MINT_PATHS, selectUtsUserRoute('connect'));
 app.on('GET', '/api/sessions/active', requireWebRouteCredential('active', 'GET'));
 // The tenant-scoped roster is a UTS user read and has no service-credential or
 // account-wide fallback: it never reaches the legacy `/api/sessions/active` arm.
@@ -260,7 +272,7 @@ app.on(
 app.on('GET', '/api/instances/active', selectUtsUserRoute('instances'));
 app.on(
   'POST',
-  '/api/session/:sessionId/rename-notify',
+  SESSION_RENAME_NOTIFY_FULL_ROUTE,
   selectUtsUserRoute('renameNotify'),
   requireWebRouteCredential('rename', 'POST')
 );
@@ -293,6 +305,7 @@ app.use(
 );
 app.route('/internal/cloud-agent/v1', cloudAgentSessionScopeApi);
 app.route('/', securityAnalysisResultApi);
+app.route('/', userDataExportApi);
 
 /**
  * Resolve a public share token for a request. A database failure is answered as an unavailable
@@ -317,6 +330,57 @@ async function resolveSharedSessionForRequest(
   }
 }
 
+const projectPublicMetadataText = createPublicShareTextProjector([]);
+
+function sharedSessionMetadataPayload(
+  sharedSession: NonNullable<Awaited<ReturnType<typeof resolveSessionShareToken>>>
+) {
+  return {
+    success: true as const,
+    title: sharedSession.title === null ? null : projectPublicMetadataText(sharedSession.title),
+    owner_name: sharedSession.ownerName,
+    git_url: sharedSession.gitUrl,
+    git_branch: sharedSession.gitBranch,
+    created_at: new Date(sharedSession.createdAt).toISOString(),
+  };
+}
+
+/**
+ * Prefix a JSON snapshot stream with shared session metadata without buffering it.
+ * The resulting body is `{"metadata":<metadata>,"snapshot":<streamed snapshot>}`.
+ */
+function withMetadataStream(
+  stream: ReadableStream<Uint8Array>,
+  metadata: ReturnType<typeof sharedSessionMetadataPayload>
+): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  const prefix = encoder.encode(`{"metadata":${JSON.stringify(metadata)},"snapshot":`);
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let prefixed = false;
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (!prefixed) {
+        prefixed = true;
+        controller.enqueue(prefix);
+        return;
+      }
+      reader ??= stream.getReader();
+      const { done, value } = await reader.read();
+      if (done) {
+        controller.enqueue(encoder.encode('}'));
+        controller.close();
+        return;
+      }
+      if (value !== undefined) {
+        controller.enqueue(value);
+      }
+    },
+    async cancel(reason) {
+      await (reader ?? stream).cancel(reason);
+    },
+  });
+}
+
 // Public session endpoint: resolve the purpose-bound share token, then return
 // the public transcript for the current session generation.
 app.get('/session/:shareToken', async c => {
@@ -327,6 +391,9 @@ app.get('/session/:shareToken', async c => {
       'cache-control': 'no-store',
     });
   }
+
+  const includeMetadata = c.req.query('include_metadata') === '1';
+  const metadata = includeMetadata ? sharedSessionMetadataPayload(sharedSession) : undefined;
 
   // A native hosted publication lives in Session Sync and only there, so an unavailable read fails
   // closed. A pre-cutover link has no native marker: its live stream or frozen snapshot stays in
@@ -349,13 +416,21 @@ app.get('/session/:shareToken', async c => {
       c.req.raw.signal
     );
     if (transcript.kind === 'snapshot') {
-      return c.body(transcript.body, 200, {
+      const body = metadata
+        ? `{"metadata":${JSON.stringify(metadata)},"snapshot":${transcript.body}}`
+        : transcript.body;
+      return c.body(body, 200, {
         'content-type': 'application/json; charset=utf-8',
         'cache-control': 'no-store',
       });
     }
     return c.json(
-      { success: false, error: 'transcript_unavailable', reason: transcript.reason },
+      {
+        success: false,
+        error: 'transcript_unavailable',
+        reason: transcript.reason,
+        ...(metadata ? { metadata } : {}),
+      },
       503,
       { 'cache-control': 'no-store' }
     );
@@ -365,15 +440,34 @@ app.get('/session/:shareToken', async c => {
     kiloUserId: sharedSession.kiloUserId,
     sessionId: sharedSession.sessionId,
   });
-  const stream =
-    sharedSession.contentCutoffMs === null
-      ? await session.getLiveSharedSessionStream()
-      : await session.getSharedSessionStream({
-          publicId: sharedSession.publicId,
-          ingestedBeforeMs: sharedSession.contentCutoffMs,
-        });
+  let stream: ReadableStream<Uint8Array>;
+  try {
+    stream =
+      sharedSession.contentCutoffMs === null
+        ? await session.getLiveSharedSessionStream()
+        : await session.getSharedSessionStream({
+            publicId: sharedSession.publicId,
+            ingestedBeforeMs: sharedSession.contentCutoffMs,
+          });
+  } catch (error) {
+    if (c.req.raw.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
+      throw error;
+    }
+    if (!metadata) throw error;
+    return c.json(
+      {
+        success: false,
+        error: 'transcript_unavailable',
+        reason: 'read_failed',
+        metadata,
+      },
+      503,
+      { 'cache-control': 'no-store' }
+    );
+  }
 
-  return c.body(stream, 200, {
+  const body = metadata ? withMetadataStream(stream, metadata) : stream;
+  return c.body(body, 200, {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
   });
@@ -388,49 +482,32 @@ app.get('/session/:shareToken/metadata', async c => {
     });
   }
 
-  return c.json(
-    {
-      success: true,
-      title: sharedSession.title,
-      owner_name: sharedSession.ownerName,
-      git_url: sharedSession.gitUrl,
-      git_branch: sharedSession.gitBranch,
-      created_at: new Date(sharedSession.createdAt).toISOString(),
-    },
-    200,
-    { 'cache-control': 'no-store' }
-  );
+  return c.json(sharedSessionMetadataPayload(sharedSession), 200, {
+    'cache-control': 'no-store',
+  });
 });
 
-const deviceSessionCloseRoute = {
+const deviceSessionCloseRoute = sessionIngestRoute({
   label: 'device_session_close',
   scope: STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE.scope,
   workloads: ['web'],
-  legacyHeader: 'X-Internal-Secret',
-};
+});
 const deviceSessionCloseReceiver = createInternalServiceReceiver({
-  receiver: 'session-ingest',
+  receiver: SESSION_INGEST_RECEIVER,
   audience: STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE.audience,
   resourcePath: '/internal',
   routes: [deviceSessionCloseRoute],
-  resourceOrigins: { production: SESSION_INGEST_PRODUCTION_ORIGIN },
-  localOrigin: 'http://localhost:8821',
+  resourceOrigins: SESSION_INGEST_RESOURCE_ORIGINS,
+  localOrigin: SESSION_INGEST_LOCAL_ORIGIN,
 });
-const deviceSessionCloseSchema = z.union([
-  deviceCloseBatchBody,
-  z.object({
-    kiloUserId: z.string().min(1),
-    deviceSessionId: z.uuid().optional(),
-    userIds: z.never().optional(),
-  }),
-]);
+const deviceSessionCloseSchema = deviceCloseSessionIngestBody;
 
 app.get(
   deviceSessionCloseReceiver.metadataPath,
   c => deviceSessionCloseReceiver.stsProtectedResourceMetadata(c.env) ?? c.notFound()
 );
 
-app.post('/internal/device-session/revoke', async c => {
+app.post(DEVICE_CLOSE_PATH, bodyLimit({ maxSize: 32 * 1024 }), async c => {
   const ctx = requestContext(c);
   const refusal = await deviceSessionCloseReceiver.admitSts(
     c.req.raw,
@@ -449,6 +526,9 @@ app.post('/internal/device-session/revoke', async c => {
   }
 
   if (parsed.data.userIds) {
+    // Block and pepper-rotation notifications arrive here as account-only batches. Drop the
+    // named rows on this isolate immediately; other isolates revalidate within the short TTL.
+    for (const kiloUserId of parsed.data.userIds) invalidateKiloUserPepperCache(kiloUserId);
     return c.json(
       await closeDeviceSessionsBatch('session-ingest', parsed.data.userIds, async kiloUserId =>
         getUserConnectionDO(c.env, { kiloUserId }).closeAllSockets()
@@ -456,6 +536,7 @@ app.post('/internal/device-session/revoke', async c => {
     );
   }
   const { kiloUserId, deviceSessionId } = parsed.data;
+  invalidateKiloUserPepperCache(kiloUserId);
   try {
     const stub = getUserConnectionDO(c.env, { kiloUserId });
     if (deviceSessionId) await stub.closeDeviceSockets(deviceSessionId);
@@ -478,12 +559,14 @@ app.post(
   '/internal/session-access/invalidate',
   rejectUtsBearerOnInvalidation,
   requireSessionAccessInvalidate,
+  bodyLimit({ maxSize: 2048 }),
   async c => {
     const parsed = invalidateSessionAccessSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) {
       return c.json({ success: false, error: 'Invalid request', issues: parsed.error.issues }, 400);
     }
 
+    invalidateKiloUserPepperCache(parsed.data.kiloUserId);
     const cache = getSessionAccessCacheDO(c.env, { kiloUserId: parsed.data.kiloUserId });
     if (parsed.data.allSessions) {
       await cache.invalidateAll();
@@ -519,7 +602,9 @@ app.get(
     const parsed = sessionIdSchema.safeParse(c.req.param('sessionId'));
     if (!parsed.success) return c.json({ success: false, error: 'Invalid sessionId' }, 400);
 
-    const result = await getSessionExport(c.env, parsed.data, kiloUserId);
+    const result = await getSessionExport(c.env, parsed.data, kiloUserId, {
+      executionContext: requestContext(c),
+    });
     if (result.status !== 'ok') return c.json({ success: false, error: 'Session not found' }, 404);
 
     return c.body(result.stream, 200, { 'content-type': 'application/json; charset=utf-8' });

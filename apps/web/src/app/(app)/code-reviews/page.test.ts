@@ -2,16 +2,34 @@ import React from 'react';
 import { HydrationBoundary, QueryClient, hydrate } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 
-const mockGetUserFromAuthOrRedirect =
-  jest.fn<(path?: string) => Promise<{ id: string; google_user_name: string }>>();
-const mockCreateTRPCContext = jest.fn<() => Promise<Record<string, unknown>>>();
+const mockResolvedAuth = {
+  user: { id: 'user-1', google_user_name: 'Test User' },
+  authFailedResponse: null,
+};
+const mockGetServerComponentUserOrRedirect = jest.fn<
+  (path?: string) => Promise<{
+    auth: typeof mockResolvedAuth;
+    user: { id: string; google_user_name: string };
+  }>
+>();
+const mockCreateTRPCContext =
+  jest.fn<(opts?: { resolvedAuth?: unknown }) => Promise<Record<string, unknown>>>();
 const mockListGitHubRepositoriesQueryOptions = jest.fn(() => {
   throw new Error('repository prefetch should not run');
 });
 const mockListGitLabRepositoriesQueryOptions = jest.fn(() => {
   throw new Error('repository prefetch should not run');
 });
+const mockSelectorListQueryOptions = jest.fn((_input: unknown) => ({
+  queryKey: ['models'],
+  queryFn: () => Promise.resolve({ data: [] }),
+}));
 const mockCreateTRPCOptionsProxy = jest.fn((_args: unknown) => ({
+  models: {
+    selectorList: {
+      queryOptions: mockSelectorListQueryOptions,
+    },
+  },
   personalReviewAgent: {
     getGitHubStatus: {
       queryOptions: () => ({
@@ -42,6 +60,7 @@ const mockCreateTRPCOptionsProxy = jest.fn((_args: unknown) => ({
 const mockCaptureException = jest.fn();
 const mockSmartAppBannerItunes = jest.fn((path: string) => `banner:${path}`);
 const mockIsLocalCodeReviewDevelopmentEnabled = jest.fn(() => false);
+let mockIsInAutomatedTest = false;
 const mockReviewAgentPageClient = jest.fn(() => null);
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
@@ -72,11 +91,14 @@ jest.mock('@trpc/tanstack-react-query', () => ({
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
   createTRPCContext: mockCreateTRPCContext,
 }));
-jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  getUserFromAuthOrRedirect: mockGetUserFromAuthOrRedirect,
+jest.mock('@/lib/auth/server-component-auth', () => ({
+  getServerComponentUserOrRedirect: mockGetServerComponentUserOrRedirect,
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   isLocalCodeReviewDevelopmentEnabled: mockIsLocalCodeReviewDevelopmentEnabled,
+  get IS_IN_AUTOMATED_TEST() {
+    return mockIsInAutomatedTest;
+  },
 }));
 jest.mock('@/lib/smart-app-banner', () => ({
   smartAppBannerItunes: mockSmartAppBannerItunes,
@@ -94,9 +116,11 @@ async function loadPage() {
 describe('PersonalReviewAgentPage prefetch', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockGetUserFromAuthOrRedirect.mockResolvedValue({
-      id: 'user-1',
-      google_user_name: 'Test User',
+    mockIsLocalCodeReviewDevelopmentEnabled.mockReturnValue(false);
+    mockIsInAutomatedTest = false;
+    mockGetServerComponentUserOrRedirect.mockResolvedValue({
+      auth: mockResolvedAuth,
+      user: { id: 'user-1', google_user_name: 'Test User' },
     });
     mockCreateTRPCContext.mockResolvedValue({
       user: { id: 'user-1' },
@@ -104,14 +128,16 @@ describe('PersonalReviewAgentPage prefetch', () => {
     });
   });
 
-  it('prefetches status and config with the full signed-organization context and skips repositories', async () => {
+  it('prefetches status, config, and models with the full signed-organization context and skips repositories', async () => {
     const PersonalReviewAgentPage = await loadPage();
     const page = await PersonalReviewAgentPage({ searchParams: Promise.resolve({}) });
 
-    expect(mockGetUserFromAuthOrRedirect).toHaveBeenCalledWith(
+    expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledTimes(1);
+    expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledWith(
       '/users/sign_in?callbackPath=/code-reviews'
     );
     expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
+    expect(mockCreateTRPCContext).toHaveBeenCalledWith({ resolvedAuth: mockResolvedAuth });
     expect(mockCreateTRPCOptionsProxy).toHaveBeenCalledWith(
       expect.objectContaining({
         router: {},
@@ -124,9 +150,14 @@ describe('PersonalReviewAgentPage prefetch', () => {
     );
     expect(mockListGitHubRepositoriesQueryOptions).not.toHaveBeenCalled();
     expect(mockListGitLabRepositoriesQueryOptions).not.toHaveBeenCalled();
+    expect(mockSelectorListQueryOptions).toHaveBeenCalledWith({
+      organizationId: undefined,
+      audience: 'shared_services',
+    });
     expect(hydratedQueryData(page, ['githubStatus'])).toEqual({ connected: true });
     expect(hydratedQueryData(page, ['gitlabStatus'])).toEqual({ connected: false });
     expect(hydratedQueryData(page, ['reviewConfig'])).toEqual({ actionRequired: null });
+    expect(hydratedQueryData(page, ['models'])).toEqual({ data: [] });
   });
 
   it('renders the page without hydration when the prefetch context fails', async () => {
@@ -146,6 +177,24 @@ describe('PersonalReviewAgentPage prefetch', () => {
       initialPlatform: 'gitlab',
     });
     expect(hydratedQueryData(page, ['githubStatus'])).toBeUndefined();
+  });
+
+  it('disables the local Code Reviewer bypass in automated fake-login sessions', async () => {
+    mockIsLocalCodeReviewDevelopmentEnabled.mockReturnValue(true);
+    const PersonalReviewAgentPage = await loadPage();
+
+    const localPage = await PersonalReviewAgentPage({ searchParams: Promise.resolve({}) });
+    const localClient = collectElements(localPage).find(
+      element => element.type === mockReviewAgentPageClient
+    );
+    expect(localClient?.props).toMatchObject({ localCodeReviewDevelopmentEnabled: true });
+
+    mockIsInAutomatedTest = true;
+    const automatedPage = await PersonalReviewAgentPage({ searchParams: Promise.resolve({}) });
+    const automatedClient = collectElements(automatedPage).find(
+      element => element.type === mockReviewAgentPageClient
+    );
+    expect(automatedClient?.props).toMatchObject({ localCodeReviewDevelopmentEnabled: false });
   });
 
   it('skips prefetch when the timeout elapses before the context resolves', async () => {
@@ -174,6 +223,7 @@ describe('PersonalReviewAgentPage prefetch', () => {
       expect(hydratedQueryData(page, ['githubStatus'])).toBeUndefined();
       expect(hydratedQueryData(page, ['gitlabStatus'])).toBeUndefined();
       expect(hydratedQueryData(page, ['reviewConfig'])).toBeUndefined();
+      expect(hydratedQueryData(page, ['models'])).toBeUndefined();
     } finally {
       jest.useRealTimers();
     }

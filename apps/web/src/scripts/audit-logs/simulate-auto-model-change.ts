@@ -33,40 +33,10 @@ import {
   relevantChangesIsEmpty,
 } from '@/lib/organizations/auto-model-change-log';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import { buildOpenRouterSnapshot as buildSnapshot } from '@/tests/helpers/openrouter-snapshot.helper';
+import type { ScriptOutcome } from '@/scripts/lib/script-outcome';
 
 type Scenario = 'added' | 'removed' | 'mixed';
-
-function buildSnapshot(
-  providers: Array<{ slug: string; models: string[] }>
-): NormalizedOpenRouterResponse {
-  return {
-    providers: providers.map(({ slug, models }) => ({
-      name: slug,
-      displayName: slug,
-      slug,
-      dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
-      models: models.map(modelSlug => ({
-        slug: modelSlug,
-        name: modelSlug,
-        author: slug,
-        description: '',
-        context_length: 0,
-        input_modalities: [],
-        output_modalities: [],
-        group: 'other',
-        updated_at: '',
-        endpoint: {
-          provider_display_name: slug,
-          is_free: false,
-          pricing: { prompt: '0', completion: '0' },
-        },
-      })),
-    })),
-    total_providers: providers.length,
-    total_models: providers.reduce((sum, p) => sum + p.models.length, 0),
-    generated_at: new Date().toISOString(),
-  };
-}
 
 function pickTargetProvider(settings: { provider_allow_list?: string[] }): {
   slug: string;
@@ -90,18 +60,30 @@ function buildScenarioSnapshots(
   switch (scenario) {
     case 'added':
       return {
-        oldSnapshot: buildSnapshot([{ slug: providerSlug, models: [stableModel] }]),
-        newSnapshot: buildSnapshot([{ slug: providerSlug, models: [stableModel, addedModel] }]),
+        oldSnapshot: buildSnapshot([{ slug: providerSlug, models: [stableModel] }], {
+          generatedAt: new Date().toISOString(),
+        }),
+        newSnapshot: buildSnapshot([{ slug: providerSlug, models: [stableModel, addedModel] }], {
+          generatedAt: new Date().toISOString(),
+        }),
       };
     case 'removed':
       return {
-        oldSnapshot: buildSnapshot([{ slug: providerSlug, models: [stableModel, removedModel] }]),
-        newSnapshot: buildSnapshot([{ slug: providerSlug, models: [stableModel] }]),
+        oldSnapshot: buildSnapshot([{ slug: providerSlug, models: [stableModel, removedModel] }], {
+          generatedAt: new Date().toISOString(),
+        }),
+        newSnapshot: buildSnapshot([{ slug: providerSlug, models: [stableModel] }], {
+          generatedAt: new Date().toISOString(),
+        }),
       };
     case 'mixed':
       return {
-        oldSnapshot: buildSnapshot([{ slug: providerSlug, models: [stableModel, removedModel] }]),
-        newSnapshot: buildSnapshot([{ slug: providerSlug, models: [stableModel, addedModel] }]),
+        oldSnapshot: buildSnapshot([{ slug: providerSlug, models: [stableModel, removedModel] }], {
+          generatedAt: new Date().toISOString(),
+        }),
+        newSnapshot: buildSnapshot([{ slug: providerSlug, models: [stableModel, addedModel] }], {
+          generatedAt: new Date().toISOString(),
+        }),
       };
   }
 }
@@ -112,12 +94,12 @@ function parseScenario(raw: string | undefined): Scenario {
   throw new Error(`Unknown scenario "${raw}". Expected: added | removed | mixed.`);
 }
 
-export async function run(orgId?: string, scenarioArg?: string): Promise<void> {
+export async function run(orgId?: string, scenarioArg?: string): Promise<ScriptOutcome | void> {
   if (!orgId) {
     console.error(
       'Usage: pnpm script:run audit-logs simulate-auto-model-change <org_id> [added|removed|mixed]'
     );
-    process.exit(1);
+    return { exitCode: 1 };
   }
 
   const scenario = parseScenario(scenarioArg);
@@ -126,7 +108,7 @@ export async function run(orgId?: string, scenarioArg?: string): Promise<void> {
 
   if (!organization) {
     console.error(`Organization ${orgId} not found.`);
-    process.exit(1);
+    return { exitCode: 1 };
   }
 
   if (organization.plan !== 'enterprise') {
@@ -134,7 +116,7 @@ export async function run(orgId?: string, scenarioArg?: string): Promise<void> {
       `Organization ${orgId} is on plan "${organization.plan}", not "enterprise". ` +
         `Auto-change audit logs only fire for enterprise orgs. Change the plan and re-run.`
     );
-    process.exit(1);
+    return { exitCode: 1 };
   }
 
   const { slug: providerSlug, mode } = pickTargetProvider(organization.settings ?? {});
@@ -158,7 +140,7 @@ export async function run(orgId?: string, scenarioArg?: string): Promise<void> {
         `effective restrictions. Check settings.provider_allow_list / ` +
         `model_allow_list, then re-run.`
     );
-    process.exit(1);
+    return { exitCode: 1 };
   }
 
   const message = buildAutoChangeMessage(changes);

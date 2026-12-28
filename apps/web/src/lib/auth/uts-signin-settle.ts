@@ -18,6 +18,7 @@ import {
 import {
   ASCII_SSO_DOMAIN,
   domainAuthorityFromClaims,
+  normalizedAuthorityClaimsForDomain,
   resolveSsoAuthorityForDomain,
   type SsoAuthorityRow,
   type SsoDomainAuthority,
@@ -55,6 +56,10 @@ import {
   type PrecomputedDeletionHmac,
 } from '@/lib/user/deletion-queue/deletion-identity-fence';
 import { normalizeDeletionEmail } from '@/lib/user/deletion-queue/deletion-intake';
+import {
+  authorityVersionDeletedSql,
+  authorityVersionMailboxUnconfirmedSql,
+} from '@/lib/user/mailbox-proof-quarantine';
 
 /** The result of pushing one account's current mirror snapshot to UTS. */
 export type MirrorSettlement =
@@ -82,9 +87,10 @@ type MirrorRead =
 
 /**
  * Settles one account's mirror copy: the owner's own status, the SSO its domain requires, the
- * copy's deferrals, the active snapshot, and the delivery that confirms it. `load` lets a caller
- * improve a refusal before it counts (a live mailbox proof); `answerFor` answers for the snapshot
- * only that caller can judge (a passkey credential, a sign-in identity), and `null` delivers it.
+ * copy's deferrals, the active snapshot, and the delivery that confirms it. `refreshSource` lets
+ * a caller improve a refusal after the owner and SSO checks pass (a live mailbox proof);
+ * `answerFor` answers for the snapshot only that caller can judge (a passkey credential, a
+ * sign-in identity), and `null` delivers it.
  */
 export async function settleMirror<A extends { outcome: string } = never>(input: {
   subject: string;
@@ -92,7 +98,8 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
   sso: boolean;
   /** The identity the delivered snapshot must still carry. */
   expected?: { provider: string; subject: string };
-  load?: () => Promise<MirrorRead>;
+  /** Improves the mirror read after the owner and SSO checks pass, before it is judged. */
+  refreshSource?: (source: WebMirrorSnapshotResult) => Promise<MirrorRead>;
   /** Optional request-scoped continuity reader shared with signup planning. */
   readContinuity?: UtsImportContinuityReader;
   /**
@@ -113,13 +120,17 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
   /** Recheck a restoration invitation in this WorkOS authority if membership is still absent. */
   pendingWorkosRestorationFor?: string;
 }): Promise<MirrorAnswer | A> {
-  // The default load is read-only, so start it beside the owner query below and let the
-  // two overlap. A caller's custom load is only referenced here, never invoked until
-  // the owner and SSO checks pass, so its proof refresh still waits for them.
-  const mirror =
-    input.load ??
-    loadWebAccountMirror(input.subject, input.readContinuity, input.continuityRegistrations);
-  if (typeof mirror !== 'function') void mirror.catch(() => undefined);
+  // The mirror read is read-only, so start it beside the owner query below and let the two
+  // overlap. A caller's post-check refresh waits until the owner and SSO checks pass.
+  const mirror = loadWebAccountMirror(
+    input.subject,
+    input.readContinuity,
+    input.continuityRegistrations,
+    input.pendingWorkosRestorationFor === undefined
+      ? undefined
+      : { pendingWorkosRestorationFor: input.pendingWorkosRestorationFor }
+  );
+  void mirror.catch(() => undefined);
   // One statement reads the owner and, when this caller answers SSO before the copy, the
   // live claims on its address's domain. The lateral is guarded to ASCII domains (PostgreSQL
   // `lower()` matches JavaScript `toLowerCase()` there) and skips `gmail.com`, which the
@@ -149,7 +160,10 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
           FROM ${organization_sso_domains}
           INNER JOIN ${organizations}
             ON ${organizations.id} = ${organization_sso_domains.organization_id}
-          WHERE ${organization_sso_domains.domain} = (${ownerDomainSql})
+          WHERE (
+            ${organization_sso_domains.domain} = (${ownerDomainSql})
+            OR ${organization_sso_domains.domain} ~ '[^[:ascii:]]'
+          )
             AND (${ownerDomainSql}) ~ '^[a-z0-9.-]+$'
             AND ${organizations.deleted_at} IS NULL
         ) AS ssoClaims ON true`
@@ -172,10 +186,11 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
         normalizedDomain !== null &&
         normalizedDomain === domain &&
         owner.sso_domain === normalizedDomain &&
-        ASCII_SSO_DOMAIN.test(normalizedDomain)
+        ASCII_SSO_DOMAIN.test(normalizedDomain) &&
+        !normalizedDomain.includes('xn--')
           ? domainAuthorityFromClaims(
               normalizedDomain,
-              (owner.sso_claims ?? []).filter(claim => claim.matchedDomain === normalizedDomain)
+              normalizedAuthorityClaimsForDomain(normalizedDomain, owner.sso_claims ?? [])
             ).status === 'required'
           : await ssoRequiredForEmail(owner.google_user_email);
       if (ssoRequired) return { outcome: 'sso_required' };
@@ -188,7 +203,8 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
   const pendingBeforeHmac = owner
     ? precomputeDeletionEmailHmac(owner.google_user_email)
     : undefined;
-  const source = await (typeof mirror === 'function' ? mirror() : mirror);
+  const initialSource = await mirror;
+  const source = input.refreshSource ? await input.refreshSource(initialSource) : initialSource;
   if (source.outcome === 'retry' || source.outcome === 'refused') return source;
   if (source.outcome === 'temporarily_unavailable' || source.outcome === 'budget_exhausted')
     return { outcome: 'retry' };
@@ -247,7 +263,12 @@ export async function deliverSnapshot(
   const domain = getLowerDomainFromEmail(snapshot.primary_email);
   const normalizedDomain = domain === null ? null : normalizeSsoDomain(domain);
   const inlineSsoDomain =
-    normalizedDomain !== null && ASCII_SSO_DOMAIN.test(normalizedDomain) ? normalizedDomain : null;
+    normalizedDomain !== null &&
+    normalizedDomain === domain &&
+    ASCII_SSO_DOMAIN.test(normalizedDomain) &&
+    !normalizedDomain.includes('xn--')
+      ? normalizedDomain
+      : null;
 
   // Precompute the deletion-fence HMAC outside each snapshot read so periodic STS secret
   // revalidation never blocks inside a check or the locked compensation writer, while
@@ -293,8 +314,8 @@ export async function deliverSnapshot(
             : sql`false`
         } AS deletion_active,
         ${authorityOn ? uts_web_authority_versions.source_version : sql`NULL::bigint`} AS auth_version,
-        ${authorityOn ? uts_web_authority_versions.deleted : sql`NULL::boolean`} AS auth_deleted,
-        ${authorityOn ? uts_web_authority_versions.mailbox_unconfirmed : sql`NULL::boolean`} AS auth_mailbox_unconfirmed,
+        ${authorityOn ? authorityVersionDeletedSql(subject) : sql`NULL::boolean`} AS auth_deleted,
+        ${authorityOn ? authorityVersionMailboxUnconfirmedSql(subject) : sql`NULL::boolean`} AS auth_mailbox_unconfirmed,
         ${hasPendingWebAuthorityEffectsSql(subject)} AS pending_authority,
         ${
           ssoOrgId === null
@@ -313,7 +334,10 @@ export async function deliverSnapshot(
                 FROM ${organization_sso_domains}
                 INNER JOIN ${organizations}
                   ON ${organizations.id} = ${organization_sso_domains.organization_id}
-                WHERE ${organization_sso_domains.domain} = ${inlineSsoDomain}
+                WHERE (
+                  ${organization_sso_domains.domain} = ${inlineSsoDomain}
+                  OR ${organization_sso_domains.domain} ~ '[^[:ascii:]]'
+                )
                   AND ${organizations.deleted_at} IS NULL
               )`
         } AS sso_claims
@@ -350,13 +374,17 @@ export async function deliverSnapshot(
       inlineSsoDomain !== null
         ? domainAuthorityFromClaims(
             inlineSsoDomain,
-            (row.sso_claims ?? []).filter(claim => claim.matchedDomain === inlineSsoDomain)
+            normalizedAuthorityClaimsForDomain(inlineSsoDomain, row.sso_claims ?? [])
           )
         : await resolveSsoAuthorityForDomain(domain, txForFallback);
     if (snapshot.sso_authority === null)
       return policy.status === 'not_required' ? 'ready' : 'retry';
     const sso = snapshot.sso_authority;
-    if (policy.status !== 'required' || policy.sourceOrganizationId !== sso.app_organization_id)
+    if (
+      policy.status !== 'required' ||
+      policy.sourceOrganizationId !== sso.app_organization_id ||
+      policy.workosOrganizationId !== sso.workos_organization_id
+    )
       return 'retry';
     if (row.is_member) return 'ready';
     if (checkRestoration) {

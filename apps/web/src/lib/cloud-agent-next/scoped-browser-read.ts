@@ -2,7 +2,13 @@ import 'server-only';
 import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
 import type { z } from 'zod';
+import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-error';
 import { sessionReadUnavailableError } from '@/lib/session-trpc-errors';
+import { CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE } from '@kilocode/uts-contracts';
+import {
+  PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
+  type PersonalEnvironmentBuildRead,
+} from '@cloud-agent-shared/personal-environment-build-read';
 import { previewTargetSchema, type PreviewTarget } from '@cloud-agent-shared/preview-target';
 import {
   baseGetMessageResultNextOutputSchema,
@@ -18,15 +24,14 @@ import {
 type BrowserReadContext = ScopedBrowserContext;
 
 type BrowserReadProcedures = {
-  'cloud-agent-next:sessions.read': 'getSession' | 'getPreparationAttempts';
+  [CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE]: 'getSession' | 'getPreparationAttempts';
   'cloud-agent-next:pending-interactions.read': 'getPendingInteractions';
   'cloud-agent-next:org-message-result.read': 'getMessageResult';
   'cloud-agent-next:allocation-offers.read': 'getSandboxSelectionOptions';
-  'cloud-agent-next:environment-build.read':
-    | 'getEnvironmentBuildStatus'
-    | 'getEnvironmentBuildLogs';
+  [PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE]: PersonalEnvironmentBuildRead;
   'cloud-agent-next:message-result.read': 'getMessageResult';
   'cloud-agent-next:session-history.hydrate': 'getSessionMessagesPage';
+  'cloud-agent-next:org-session-history.hydrate': 'getSessionMessagesPage';
   'cloud-agent-next:preview-options.read': 'getPreviewOptions';
 };
 
@@ -37,6 +42,7 @@ export type ScopedPreviewOptionsReader = (
 
 type OrgReadScope =
   | 'cloud-agent-next:org-message-result.read'
+  | 'cloud-agent-next:org-session-history.hydrate'
   | 'cloud-agent-next:allocation-offers.read';
 type ReadTarget = {
   [S in keyof BrowserReadProcedures]: S extends OrgReadScope
@@ -60,12 +66,13 @@ async function createScopedBrowserQuery<Target extends ReadTarget>(
       return await client.query(procedure, input, { signal: outerSignal });
     } catch (error) {
       if (error instanceof TRPCClientError) {
-        if (error.data?.code === 'UNAUTHORIZED') throw staleBrowserSession();
-        if (error.data?.code === 'FORBIDDEN') {
+        const { code } = readCloudAgentErrorFields(error);
+        if (code === 'UNAUTHORIZED') throw staleBrowserSession();
+        if (code === 'FORBIDDEN') {
           throw new TRPCError({
             code: 'FORBIDDEN',
             message:
-              scope === 'cloud-agent-next:environment-build.read'
+              scope === PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE
                 ? 'Cloud Agent environment access denied'
                 : 'Cloud Agent session access denied',
           });
@@ -84,7 +91,7 @@ export async function createScopedSessionQueries(
 ) {
   const query = await createScopedBrowserQuery(
     ctx,
-    { scope: 'cloud-agent-next:sessions.read' },
+    { scope: CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE },
     unavailable,
     signal
   );
@@ -110,20 +117,21 @@ export async function queryScopedPendingInteractions(
 export function createScopedOrganizationQuery<Target extends Extract<ReadTarget, { org: string }>>(
   ctx: BrowserReadContext,
   target: Target,
-  unavailable: () => TRPCError
+  unavailable: () => TRPCError,
+  signal?: AbortSignal
 ) {
-  return createScopedBrowserQuery(ctx, target, unavailable);
+  return createScopedBrowserQuery(ctx, target, unavailable, signal);
 }
 
 export async function queryScopedEnvironmentBuild(
   ctx: BrowserReadContext,
-  procedure: BrowserReadProcedures['cloud-agent-next:environment-build.read'],
+  procedure: BrowserReadProcedures[typeof PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE],
   input: object,
   unavailable: () => TRPCError
 ) {
   const query = await createScopedBrowserQuery(
     ctx,
-    { scope: 'cloud-agent-next:environment-build.read' },
+    { scope: PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE },
     unavailable
   );
   return query(procedure, input);
@@ -149,7 +157,7 @@ export async function queryScopedMessageResult(
   } catch (error) {
     if (
       error instanceof TRPCClientError &&
-      error.data?.code === 'NOT_FOUND' &&
+      readCloudAgentErrorFields(error).code === 'NOT_FOUND' &&
       error.message === 'Message not found'
     ) {
       return null;
@@ -177,6 +185,30 @@ export async function queryScopedSessionMessagesPage(
   );
   return baseGetSessionMessagesPageNextOutputSchema.parse(
     await query('getSessionMessagesPage', input)
+  );
+}
+
+/**
+ * One history page of an organization's session. The Worker may import stored history on this
+ * read, so it runs under its own organization-bound hydration scope: the grant names the
+ * organization and so does the request.
+ */
+export async function queryScopedOrganizationSessionMessagesPage(
+  ctx: BrowserReadContext,
+  input: object,
+  organizationId: string,
+  unavailable: () => TRPCError,
+  signal?: AbortSignal
+) {
+  const organization = organizationId.toLowerCase();
+  const query = await createScopedOrganizationQuery(
+    ctx,
+    { scope: 'cloud-agent-next:org-session-history.hydrate', org: organization },
+    unavailable,
+    signal
+  );
+  return baseGetSessionMessagesPageNextOutputSchema.parse(
+    await query('getSessionMessagesPage', { ...input, organizationId: organization })
   );
 }
 

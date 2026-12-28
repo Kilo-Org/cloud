@@ -5,7 +5,13 @@ import {
 } from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
 import { getNetPretaxLineAmountMinor } from '@kilocode/web-shared/lib/service-fees/calculation';
 import { isServiceFeeInvoiceLine } from '@kilocode/web-shared/lib/service-fees/metadata';
-import { getVerifiedServiceFeeOnlyRefundIds } from '@kilocode/web-shared/lib/service-fees/refund-allocation';
+import {
+  getVerifiedServiceFeeOnlyRefundIds,
+  isCountedRefund,
+} from '@kilocode/web-shared/lib/service-fees/refund-allocation';
+import { ORGANIZATION_KILO_PASS_METADATA_TYPE } from '@kilocode/web-shared/lib/kilo-pass-org/stripe-metadata';
+
+export { ORGANIZATION_KILO_PASS_METADATA_TYPE };
 
 export const SEAT_SUBSCRIPTION_METADATA_TYPES: ReadonlySet<string> = new Set([
   'seats',
@@ -18,7 +24,6 @@ export const SEAT_SUBSCRIPTION_METADATA_TYPES: ReadonlySet<string> = new Set([
  * subscription's metadata type to `kilo-pass-org` without replacing the seat
  * subscription. Its paid seat lines still prove seat coverage.
  */
-export const ORGANIZATION_KILO_PASS_METADATA_TYPE = 'kilo-pass-org';
 
 export type PaidSeatCoverageStatus = 'active' | 'revoked';
 
@@ -95,7 +100,6 @@ export type PaidSeatCoverageServicePeriod = {
   end: number;
 };
 
-const COUNTED_REFUND_STATUSES: ReadonlySet<string> = new Set(['succeeded', 'pending']);
 const FAVORABLE_DISPUTE_STATUSES: ReadonlySet<string> = new Set([
   'won',
   'prevented',
@@ -462,7 +466,7 @@ export function evaluatePaidSeatCoverage(
 
   let standaloneRefundTotalCents = 0;
   for (const refund of refunds) {
-    if (!COUNTED_REFUND_STATUSES.has(refund.status ?? '')) continue;
+    if (!isCountedRefund(refund)) continue;
     if (verifiedFeeOnlyRefundIds.has(refund.id)) continue;
     const refundAmount = Math.max(0, refund.amount ?? 0);
     const linked = linkedRefundAmounts.get(refund.id);

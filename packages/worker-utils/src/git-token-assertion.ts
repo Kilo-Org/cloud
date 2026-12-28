@@ -3,7 +3,12 @@ import {
   STS_GIT_TOKEN_SERVICE_ROUTES,
   StsEnvironmentSchema,
 } from '@kilocode/sts-contracts';
-import { decodeProtectedHeader, jwtVerify, SignJWT } from 'jose';
+import {
+  EdDsaPublicJwkSchema,
+  Es384PublicJwkSchema,
+  WebAssertionAlgorithmSchema,
+} from '@kilocode/sts-contracts/assertion-keys';
+import { decodeProtectedHeader, importJWK, jwtVerify, SignJWT } from 'jose';
 import { Buffer } from 'node:buffer';
 import { z } from 'zod';
 import {
@@ -24,15 +29,33 @@ const TYPE = 'kilo-git-user+jwt';
 const LIFETIME_SECONDS = 60;
 const KEY_ID = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/);
 const KEY_BYTES = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
-const publicKey = z.strictObject({
-  kty: z.literal('OKP'),
-  crv: z.literal('Ed25519'),
-  kid: KEY_ID,
-  x: KEY_BYTES,
-});
-const privateKey = publicKey.extend({ d: KEY_BYTES });
+const privateKey = z.discriminatedUnion('kty', [
+  z.strictObject({
+    kty: z.literal('OKP'),
+    crv: z.literal('Ed25519'),
+    kid: KEY_ID,
+    x: KEY_BYTES,
+    d: KEY_BYTES,
+  }),
+  z.strictObject({
+    kty: z.literal('EC'),
+    crv: z.literal('P-384'),
+    alg: z.literal('ES384'),
+    use: z.literal('sig').optional(),
+    kid: KEY_ID,
+    x: Es384PublicJwkSchema.shape.x,
+    y: Es384PublicJwkSchema.shape.y,
+    d: Es384PublicJwkSchema.shape.x,
+  }),
+]);
+const keyMetadata = { kid: KEY_ID, use: z.literal('sig').optional() };
+const publicKey = z.discriminatedUnion('kty', [
+  // The deployed Git assertion JWKS omits alg on Ed25519 keys only.
+  EdDsaPublicJwkSchema.extend({ ...keyMetadata, alg: z.literal('EdDSA').default('EdDSA') }),
+  Es384PublicJwkSchema.extend(keyMetadata),
+]);
 const protectedHeader = z.strictObject({
-  alg: z.literal('EdDSA'),
+  alg: WebAssertionAlgorithmSchema,
   typ: z.literal(TYPE),
   kid: KEY_ID,
 });
@@ -94,8 +117,9 @@ type Binding = {
   /** Required by the receiver for the route family it admitted. */
   expectedFallback?: 'unenrolled';
 };
-type SigningKey = { kid: string; key: CryptoKey };
-type VerifyingKeys = ReadonlyMap<string, CryptoKey>;
+type SigningKey = { kid: string; key: CryptoKey; alg: 'EdDSA' | 'ES384' };
+type VerifyingKey = { key: CryptoKey; alg: z.infer<typeof WebAssertionAlgorithmSchema> };
+export type GitAssertionVerifyingKeys = ReadonlyMap<string, VerifyingKey>;
 
 export async function sha256GitRequestBody(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   const hash = await crypto.subtle.digest('SHA-256', bytes);
@@ -103,19 +127,35 @@ export async function sha256GitRequestBody(bytes: Uint8Array<ArrayBuffer>): Prom
 }
 
 export async function readGitAssertionSigningKey(value: string): Promise<SigningKey> {
-  const { kid, ...jwk } = privateKey.parse(JSON.parse(value));
-  const key = await crypto.subtle.importKey('jwk', jwk, 'Ed25519', false, ['sign']);
-  return { kid, key };
+  const parsed = privateKey.parse(JSON.parse(value));
+  const { kid } = parsed;
+  if (parsed.kty === 'EC') {
+    const key = await crypto.subtle.importKey(
+      'jwk',
+      { kty: parsed.kty, crv: parsed.crv, x: parsed.x, y: parsed.y, d: parsed.d },
+      { name: 'ECDSA', namedCurve: 'P-384' },
+      false,
+      ['sign']
+    );
+    return { kid, key, alg: 'ES384' };
+  }
+  const { kty, crv, x, d } = parsed;
+  const key = await crypto.subtle.importKey('jwk', { kty, crv, x, d }, 'Ed25519', false, ['sign']);
+  return { kid, key, alg: 'EdDSA' };
 }
 
-export async function readGitAssertionVerifyingKeys(value: string): Promise<VerifyingKeys> {
+export async function readGitAssertionVerifyingKeys(
+  value: string
+): Promise<GitAssertionVerifyingKeys> {
   const { keys } = z
     .strictObject({ keys: z.array(publicKey).min(1).max(4) })
     .parse(JSON.parse(value));
-  const result = new Map<string, CryptoKey>();
-  for (const { kid, ...jwk } of keys) {
-    if (result.has(kid)) throw new Error('Duplicate Git assertion key ID');
-    result.set(kid, await crypto.subtle.importKey('jwk', jwk, 'Ed25519', false, ['verify']));
+  const result = new Map<string, VerifyingKey>();
+  for (const jwk of keys) {
+    if (result.has(jwk.kid)) throw new Error('Duplicate Git assertion key ID');
+    const key = await importJWK(jwk, jwk.alg);
+    if (!(key instanceof CryptoKey)) throw new Error('Invalid Git assertion key');
+    result.set(jwk.kid, { key, alg: jwk.alg });
   }
   return result;
 }
@@ -141,21 +181,21 @@ export async function signGitUserAssertion(
     exp: now + LIFETIME_SECONDS,
   });
   return new SignJWT(payload)
-    .setProtectedHeader({ alg: 'EdDSA', typ: TYPE, kid: key.kid })
+    .setProtectedHeader({ alg: key.alg, typ: TYPE, kid: key.kid })
     .sign(key.key);
 }
 
 export async function verifyGitUserAssertion(
   token: string,
-  keys: VerifyingKeys,
+  keys: GitAssertionVerifyingKeys,
   binding: Binding
 ): Promise<{ actor: GitAssertionActor; bodyDigest: string; expiresAt: number } | null> {
   if (token.length > 2048) throw new Error('Invalid Git assertion size');
-  const { kid } = protectedHeader.parse(decodeProtectedHeader(token));
+  const { kid, alg } = protectedHeader.parse(decodeProtectedHeader(token));
   const key = keys.get(kid);
-  if (!key) throw new Error('Unknown Git assertion key');
-  const { payload } = await jwtVerify(token, key, {
-    algorithms: ['EdDSA'],
+  if (key?.alg !== alg) throw new Error('Unknown Git assertion key or algorithm');
+  const { payload } = await jwtVerify(token, key.key, {
+    algorithms: [key.alg],
     issuer: ISSUER,
     audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
     typ: TYPE,

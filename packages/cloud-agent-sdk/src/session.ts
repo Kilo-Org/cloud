@@ -5,6 +5,7 @@
  * `resolveSession` determines the session type and routes to Cloud Agent,
  * CLI live, or CLI historical transport.
  */
+import { isControlPlaneSessionId } from '@kilocode/session-ingest-contracts';
 import type { ToolDisplayMode } from './tool-detail-marker';
 import type { NormalizedEvent, ServiceEvent } from './normalizer';
 import type { RemoteModelState } from './remote-model-catalog';
@@ -29,6 +30,7 @@ import type {
 } from './transport';
 import { createMemoryStorage } from './storage/memory';
 import type { SessionStorage } from './storage/types';
+import { REMOTE_SESSION_EXIT_NOT_SUPPORTED } from './remote-session-exit-messages';
 import type {
   CloudAgentSessionId,
   KiloSessionId,
@@ -40,8 +42,6 @@ import type {
 
 const REMOTE_SESSION_CREATION_NOT_SUPPORTED =
   'Remote session creation is not supported for the current session';
-const REMOTE_SESSION_EXIT_NOT_SUPPORTED =
-  'Remote session exit is not supported for the current session';
 /**
  * A create needs the active session's own scope. The manager reports this while
  * that scope is not available yet. The message reaches a client's toast
@@ -565,7 +565,7 @@ function createCloudAgentSession(config: CloudAgentSessionConfig): CloudAgentSes
         if (
           !config.transport.fetchSnapshot &&
           !config.transport.fetchSnapshotPage &&
-          !resolved.cloudAgentSessionId.startsWith('workspace_')
+          !isControlPlaneSessionId(resolved.cloudAgentSessionId)
         ) {
           throw new Error(
             'CloudAgentSession transport.fetchSnapshot or transport.fetchSnapshotPage is required for Cloud Agent sessions'

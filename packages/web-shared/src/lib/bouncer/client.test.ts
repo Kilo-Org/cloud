@@ -8,13 +8,20 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   },
 }));
 
+import { UTS_SIGNUP_JA4_DIGEST_RE } from '@kilocode/uts-contracts';
+
 import type * as BouncerClient from '@kilocode/web-shared/lib/bouncer/client';
+import {
+  CHARGE_EVENT_TYPES,
+  STORE_EVENT_TYPES,
+} from '@kilocode/web-shared/lib/bouncer/credit-event-contract';
 import { parseBouncerCreditEventBody } from '@kilocode/web-shared/lib/bouncer/credit-event-schema';
 import { signupOperationId } from '@kilocode/web-shared/lib/bouncer/signup';
 import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import {
   BOUNCER_ADMISSION_WAIT,
   BOUNCER_AFTER_RESPONSE_WAIT,
+  BOUNCER_CREDIT_EVENT_OUTBOX_WAIT,
   BOUNCER_NO_WAIT,
   BOUNCER_SIGNUP_WAIT,
   BOUNCER_TOKEN_WAIT_MS,
@@ -240,9 +247,19 @@ describe('decide', () => {
   });
 
   it.each([
-    ['the pre-enforcement verdict', { decision: 'allow', reasons: [], enforced: false }],
     ['an unknown code', { enforced: true, code: 'banned', spendWatch: false, flags: [] }],
-    ['a missing spendWatch', { enforced: false, flags: [] }],
+    ['a malformed flag', { enforced: true, spendWatch: false, flags: [{ name: 7 }] }],
+    ['malformed metadata', { enforced: true, code: 7, retryAfterMs: 'soon', spendWatch: 'no' }],
+  ])('keeps an enforced verdict with %s', async (_name, body) => {
+    mockFetch.mockResolvedValue(Response.json(body));
+    await expect(
+      decide({ requestId: 'r', tier: 'paid', accountId: 'user:u' }, { timeoutMs: 50 })
+    ).resolves.toEqual({ enforced: true, spendWatch: false, flags: [] });
+  });
+
+  it.each([
+    ['a missing enforced field', { code: 'restricted', spendWatch: false, flags: [] }],
+    ['a non-boolean enforced field', { enforced: 'yes', spendWatch: false, flags: [] }],
     ['a non-object body', 'allow'],
   ])('fails open on %s', async (_name, body) => {
     jest.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -681,6 +698,21 @@ describe('normalizeJa4', () => {
     expect(normalizeJa4('has-dash')).toBeUndefined();
     expect(normalizeJa4('a'.repeat(129))).toBeUndefined();
   });
+
+  it('agrees with the canonical UTS sign-up JA4 digest contract', () => {
+    for (const value of [
+      't13d1516h2_8daaf6152771_b1ff8ab',
+      '  T13D1516H2_8DAAF6  ',
+      'a'.repeat(128),
+      'a'.repeat(129),
+      'has space',
+      'has-dash',
+    ]) {
+      const normalized = value.trim().toLowerCase();
+      const expected = UTS_SIGNUP_JA4_DIGEST_RE.test(normalized) ? normalized : undefined;
+      expect(normalizeJa4(value)).toBe(expected);
+    }
+  });
 });
 
 describe('reportUsageEvent ja4', () => {
@@ -764,6 +796,34 @@ describe('creditEventWireBody ja4', () => {
       referenceId: 'ref',
     });
     expect(body).not.toHaveProperty('ja4');
+  });
+});
+
+describe('parseBouncerCreditEventBody contract coverage', () => {
+  it('accepts every charge event type in the shared contract', () => {
+    for (const type of CHARGE_EVENT_TYPES) {
+      expect(parseBouncerCreditEventBody({ type, eventId: 'e', userId: 'u' })).not.toBeNull();
+    }
+  });
+
+  it('accepts every store event type in the shared contract', () => {
+    for (const type of STORE_EVENT_TYPES) {
+      expect(
+        parseBouncerCreditEventBody({
+          type,
+          eventId: 'e',
+          userId: 'u',
+          provider: 'apple',
+          referenceId: 'r',
+        })
+      ).not.toBeNull();
+    }
+  });
+
+  it('rejects an unknown event type', () => {
+    expect(
+      parseBouncerCreditEventBody({ type: 'charge.unknown', eventId: 'e', userId: 'u' })
+    ).toBeNull();
   });
 });
 
@@ -865,21 +925,21 @@ describe('STS headers from the installed Bouncer auth', () => {
       BOUNCER_AFTER_RESPONSE_WAIT,
     ],
     [
-      'usage-event outbox delivery',
+      'usage-event outbox delivery (uses the no-wait route default)',
       () => deliverUsageEventWireBody({ requestId: 'r' }),
       '/api/v1/usage-event',
       'bouncer:usage.write',
       BOUNCER_NO_WAIT,
     ],
     [
-      'credit-event',
+      'credit-event (uses the no-wait route default)',
       () => deliverCreditEvent({ type: 'charge.failed', eventId: 'evt-sts', userId: 'user-1' }),
       '/api/v2/credit-event',
       'bouncer:usage.write',
       BOUNCER_NO_WAIT,
     ],
     [
-      'credit-event wire body with an explicit wait',
+      'credit-event wire body with an explicit admission wait',
       () =>
         deliverCreditEventWireBody(
           { type: 'charge.failed', eventId: 'evt-sts-wait', userId: 'user-1' },
@@ -889,6 +949,18 @@ describe('STS headers from the installed Bouncer auth', () => {
       '/api/v2/credit-event',
       'bouncer:usage.write',
       BOUNCER_ADMISSION_WAIT,
+    ],
+    [
+      'credit-event wire body with the credit-event cron drain wait',
+      () =>
+        deliverCreditEventWireBody(
+          { type: 'charge.failed', eventId: 'evt-sts-cron-wait', userId: 'user-1' },
+          undefined,
+          BOUNCER_CREDIT_EVENT_OUTBOX_WAIT
+        ),
+      '/api/v2/credit-event',
+      'bouncer:usage.write',
+      BOUNCER_CREDIT_EVENT_OUTBOX_WAIT,
     ],
     [
       'signup-decide',
@@ -1582,6 +1654,30 @@ describe('a preview or staging deployment with BOUNCER_URL set', () => {
       expect(mockFetch).not.toHaveBeenCalled();
     }
   );
+
+  it('primes only the production decide token without sending a verdict request', () => {
+    const { primeBouncerDecide } = jest.requireActual<typeof BouncerClient>(
+      '@kilocode/web-shared/lib/bouncer/client'
+    );
+    const prime = jest.fn<BouncerAuth['prime']>();
+    globalThis.__kilocodeBouncerAuth = { headers: async () => ({}), refused: jest.fn(), prime };
+    mockConfigState.bouncerUrl = 'https://bouncer.kiloapps.io/';
+    process.env.VERCEL_ENV = 'preview';
+    primeBouncerDecide();
+    process.env.VERCEL_ENV = 'development';
+    primeBouncerDecide();
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    expect(prime).not.toHaveBeenCalled();
+    primeBouncerDecide();
+    expect(prime).toHaveBeenCalledWith('bouncer:decide');
+    mockConfigState.bouncerUrl = 'https://bouncer.kiloapps.io.example.com';
+    primeBouncerDecide();
+    mockConfigState.bouncerUrl = null;
+    primeBouncerDecide();
+    expect(prime).toHaveBeenCalledTimes(1);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
 
   it('still calls Bouncer on Vercel production', async () => {
     process.env.VERCEL_ENV = 'production';

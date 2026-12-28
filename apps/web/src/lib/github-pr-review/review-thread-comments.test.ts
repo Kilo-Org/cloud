@@ -293,7 +293,7 @@ describe('fetchAllThreadsComments', () => {
     };
   }
 
-  it('batches overflow threads into aliased GraphQL requests of at most 10 per request', async () => {
+  it('batches overflow threads into aliased GraphQL requests of at most 5 per request', async () => {
     const request = jest
       .fn()
       .mockImplementation(
@@ -319,15 +319,16 @@ describe('fetchAllThreadsComments', () => {
       threads,
     });
 
-    // 12 overflow threads -> one batch of 10 + one batch of 2, not 12 requests.
-    expect(request).toHaveBeenCalledTimes(2);
+    // 12 overflow threads -> batches of 5, 5 and 2, not 12 requests.
+    expect(request).toHaveBeenCalledTimes(3);
     expect(truncated).toBe(false);
     const firstQuery = (request.mock.calls[0] as [string, { query: string }])[1].query;
-    const secondQuery = (request.mock.calls[1] as [string, { query: string }])[1].query;
+    const lastQuery = (request.mock.calls[2] as [string, { query: string }])[1].query;
     expect(firstQuery).toContain('PrReviewThreadCommentsBatch');
-    expect(firstQuery).toContain('t9: node(id: $id9)');
-    expect(secondQuery).toContain('t1: node(id: $id1)');
-    expect(secondQuery).not.toContain('t2: node');
+    expect(firstQuery).toContain('t4: node(id: $id4)');
+    expect(firstQuery).not.toContain('t5: node');
+    expect(lastQuery).toContain('t1: node(id: $id1)');
+    expect(lastQuery).not.toContain('t2: node');
     expect(results).toHaveLength(12);
     results.forEach((comments, index) => {
       expect(comments).toHaveLength(2);

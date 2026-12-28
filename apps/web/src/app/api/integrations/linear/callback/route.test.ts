@@ -11,6 +11,7 @@ import {
   exchangeLinearOAuthCode,
   fetchLinearOAuthIdentity,
   getConflictingLinearInstallation,
+  LINEAR_RETIRE_CLEANUP_TIMEOUT_MS,
   LinearWorkspaceAlreadyConnectedError,
   retirePreviousLinearWorkspace,
   revokeLinearToken,
@@ -23,9 +24,10 @@ import {
   getPlatformIntegrationById,
 } from '@/lib/bot/platform-helpers';
 import { PLATFORM } from '@/lib/integrations/core/constants';
+import { deleteLinearAdapterInstallation } from '@/lib/integrations/linear-installation-cleanup';
 import { createSignedToken } from '@/lib/signed-token';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
-import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
 import {
@@ -90,10 +92,39 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () =
     mockAssertOrganizationSso(ctx, organizationId),
 }));
 jest.mock('@/lib/bot', () => {
+  const locks = new Map<string, { threadId: string; token: string; expiresAt: number }>();
+  let nextToken = 0;
+  const state = {
+    acquireLock: async (threadId: string, ttlMs: number) => {
+      const existing = locks.get(threadId);
+      if (existing && existing.expiresAt > Date.now()) return null;
+      const lock = { threadId, token: `lock-${++nextToken}`, expiresAt: Date.now() + ttlMs };
+      locks.set(threadId, lock);
+      return lock;
+    },
+    extendLock: async (
+      lock: { threadId: string; token: string; expiresAt: number },
+      ttlMs: number
+    ) => {
+      const existing = locks.get(lock.threadId);
+      if (!existing || existing.token !== lock.token || existing.expiresAt <= Date.now()) {
+        return false;
+      }
+      existing.expiresAt = Date.now() + ttlMs;
+      return true;
+    },
+    releaseLock: async (lock: { threadId: string; token: string }) => {
+      const existing = locks.get(lock.threadId);
+      if (existing && existing.token === lock.token) locks.delete(lock.threadId);
+    },
+    get: async () => null,
+    set: async () => undefined,
+    delete: async () => undefined,
+  };
   const bot = {
     initialize: jest.fn(async () => undefined),
     getAdapter: jest.fn(),
-    getState: jest.fn(() => ({ kind: 'state' })),
+    getState: jest.fn(() => state),
   };
   return { getBot: async () => bot, bot };
 });
@@ -185,6 +216,38 @@ function makeRequest(pathWithQuery: string) {
   return new NextRequest(`http://localhost:3000${pathWithQuery}`);
 }
 
+function createStateAdapterStub() {
+  let nextToken = 0;
+  const locks = new Map<string, { threadId: string; token: string; expiresAt: number }>();
+  return {
+    acquireLock: async (threadId: string, ttlMs: number) => {
+      const existing = locks.get(threadId);
+      if (existing && existing.expiresAt > Date.now()) return null;
+      const lock = { threadId, token: `lock-${++nextToken}`, expiresAt: Date.now() + ttlMs };
+      locks.set(threadId, lock);
+      return lock;
+    },
+    extendLock: async (
+      lock: { threadId: string; token: string; expiresAt: number },
+      ttlMs: number
+    ) => {
+      const existing = locks.get(lock.threadId);
+      if (!existing || existing.token !== lock.token || existing.expiresAt <= Date.now()) {
+        return false;
+      }
+      existing.expiresAt = Date.now() + ttlMs;
+      return true;
+    },
+    releaseLock: async (lock: { threadId: string; token: string }) => {
+      const existing = locks.get(lock.threadId);
+      if (existing && existing.token === lock.token) locks.delete(lock.threadId);
+    },
+    get: async () => null,
+    set: async () => undefined,
+    delete: async () => undefined,
+  };
+}
+
 function expectRedirectLocation(response: Response, expectedPathWithQuery: string) {
   const location = response.headers.get('location');
   expect(location).toBeTruthy();
@@ -231,6 +294,7 @@ describe('GET /api/integrations/linear/callback', () => {
     });
     mockedGetConflictingLinearInstallation.mockResolvedValue(null);
     mockedRetirePreviousLinearWorkspace.mockResolvedValue(undefined);
+    (bot.getState as jest.Mock).mockReturnValue(createStateAdapterStub());
 
     getInstallation = jest.fn<Promise<unknown>, [string]>(async () => null);
     setInstallation = jest.fn<Promise<void>, [string, unknown]>(async () => undefined);
@@ -648,8 +712,87 @@ describe('GET /api/integrations/linear/callback', () => {
       expect(mockedRetirePreviousLinearWorkspace).toHaveBeenCalledTimes(1);
       expect(mockedRetirePreviousLinearWorkspace).toHaveBeenCalledWith(
         { organizationId: priorWorkspaceId, accessToken: 'prior_tok' },
-        expect.objectContaining({ deleteChatSdkInstallation: expect.any(Function) })
+        expect.objectContaining({
+          deleteChatSdkInstallation: expect.any(Function),
+          deleteChatSdkIdentityCache: expect.any(Function),
+        })
       );
+
+      const retireOptions = mockedRetirePreviousLinearWorkspace.mock.calls[0]?.[1];
+      const cleanupContext = { signal: new AbortController().signal, deadlineMs: 1 };
+      await retireOptions?.deleteChatSdkIdentityCache?.(priorWorkspaceId, cleanupContext);
+      expect(mockedUnlinkTeamKiloUsers).toHaveBeenCalledWith(
+        bot.getState(),
+        PLATFORM.LINEAR,
+        priorWorkspaceId,
+        cleanupContext
+      );
+
+      const abortedController = new AbortController();
+      abortedController.abort();
+      await retireOptions?.deleteChatSdkInstallation?.(priorWorkspaceId, {
+        signal: abortedController.signal,
+        deadlineMs: Date.now(),
+      });
+      expect(deleteInstallation).not.toHaveBeenCalledWith(priorWorkspaceId);
+
+      await retireOptions?.deleteChatSdkInstallation?.(priorWorkspaceId, {
+        signal: new AbortController().signal,
+        deadlineMs: Date.now() + LINEAR_RETIRE_CLEANUP_TIMEOUT_MS,
+      });
+      expect(deleteInstallation).toHaveBeenCalledWith(priorWorkspaceId);
+    } finally {
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, USER_ID));
+    }
+  });
+
+  test('rejects a reconnect while workspace installation cleanup is still in flight', async () => {
+    await insertTestUser({ id: USER_ID });
+    try {
+      const deleting = Promise.withResolvers<void>();
+      const started = Promise.withResolvers<void>();
+      const cleanupAdapter = {
+        deleteInstallation: jest.fn(async () => {
+          started.resolve();
+          await deleting.promise;
+        }),
+      };
+      const cleanup = deleteLinearAdapterInstallation(ORGANIZATION_ID, cleanupAdapter, {
+        state: bot.getState(),
+        context: {
+          signal: new AbortController().signal,
+          deadlineMs: Date.now() + LINEAR_RETIRE_CLEANUP_TIMEOUT_MS,
+        },
+      });
+      await started.promise;
+
+      const state = await createProviderState();
+      const response = await callLinearCallback(
+        makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
+      );
+
+      expectRedirectLocation(response, '/integrations/linear?error=installation_failed');
+      expect(setInstallation).not.toHaveBeenCalled();
+      expect(mockedUpsertLinearInstallation).not.toHaveBeenCalled();
+
+      deleting.resolve();
+      await cleanup;
+
+      mockedUpsertLinearInstallation.mockResolvedValue({
+        integration: {} as never,
+        previousWorkspace: null,
+      });
+      const retryState = await createProviderState();
+      const retried = await callLinearCallback(
+        makeRequest(`/api/integrations/linear/callback?code=abc&state=${retryState}`)
+      );
+
+      expectRedirectLocation(retried, '/integrations/linear?success=installed');
+      expect(setInstallation).toHaveBeenCalledWith(
+        ORGANIZATION_ID,
+        expect.objectContaining({ accessToken: 'lin_app_tok', organizationId: ORGANIZATION_ID })
+      );
+      expect(mockedUpsertLinearInstallation).toHaveBeenCalledTimes(1);
     } finally {
       await db.delete(kilocode_users).where(eq(kilocode_users.id, USER_ID));
     }
@@ -683,7 +826,7 @@ describe('GET /api/integrations/linear/callback organization authority', () => {
     mockConsumeProviderOAuthAttempt.mockResolvedValue(true);
     mockCancelProviderOAuthAttempt.mockResolvedValue(true);
     mockedVerifyLinearBotLinkState.mockResolvedValue(null);
-    mockedEnsureMemberOrganizationAccess.mockResolvedValue('billing_manager');
+    mockedEnsureMemberOrganizationAccess.mockResolvedValue('admin');
     mockedGetUserFromAuth.mockResolvedValue({
       user: { id: USER_ID },
       authFailedResponse: null,
@@ -727,7 +870,7 @@ describe('GET /api/integrations/linear/callback organization authority', () => {
     expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
       expect.objectContaining({ id: USER_ID }),
       ORGANIZATION_ID,
-      ORGANIZATION_BILLING_ROLES
+      ORGANIZATION_MANAGE_ROLES
     );
     expect(mockConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
     expect(mockedExchangeLinearOAuthCode).not.toHaveBeenCalled();
@@ -755,7 +898,7 @@ describe('GET /api/integrations/linear/callback organization authority', () => {
     expect(mockConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
   });
 
-  test.each(['billing_manager', 'admin', 'owner'] as const)(
+  test.each(['admin', 'owner'] as const)(
     'completes an organization install for a %s',
     async role => {
       mockedEnsureMemberOrganizationAccess.mockResolvedValue(role);
@@ -895,7 +1038,7 @@ describe('GET /api/integrations/linear/callback organization authority', () => {
     expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
       expect.objectContaining({ id: USER_ID }),
       ORGANIZATION_ID,
-      ORGANIZATION_BILLING_ROLES
+      ORGANIZATION_MANAGE_ROLES
     );
     expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
       expect.objectContaining({ browserSso: {} }),
@@ -935,7 +1078,11 @@ describe('GET /api/integrations/linear/callback bot-link flow', () => {
     mockSsoPolicy = { status: 'not_required', organizationId: 'org_1' };
 
     mockedGetUserFromAuth.mockResolvedValue({
-      user: { id: USER_ID },
+      user: {
+        id: USER_ID,
+        web_session_pepper: 'web-pepper-1',
+        api_token_pepper: 'api-pepper-1',
+      },
       authFailedResponse: null,
     } as never);
 
@@ -1098,7 +1245,14 @@ describe('GET /api/integrations/linear/callback bot-link flow', () => {
         teamId: ORGANIZATION_ID,
         userId: OAUTH_VIEWER_LINEAR_ID,
       },
-      USER_ID
+      USER_ID,
+      expect.objectContaining({
+        integrationId: PLATFORM_INTEGRATION_ID,
+        organizationId: ORGANIZATION_ID,
+        webSessionPepper: 'web-pepper-1',
+        apiTokenPepper: 'api-pepper-1',
+        browserSso: {},
+      })
     );
 
     // The comment author's Linear user id must never reach linkKiloUser.

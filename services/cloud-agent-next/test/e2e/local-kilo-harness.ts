@@ -13,7 +13,7 @@ import {
   loadExistingUserByEmail,
   type TestUser,
 } from './auth.js';
-import { releaseGate, trpcCall, waitForGateEngaged, type DriverConfig } from './client.js';
+import { releaseGate, trpcCall, type DriverConfig } from './client.js';
 import { startLocalKilo } from './local-kilo.js';
 import {
   createFixtures,
@@ -22,7 +22,6 @@ import {
   type WorkspaceSessionFixture,
 } from './local-kilo-fixtures.js';
 import {
-  BUDGET,
   FAKE_MODEL,
   HOST,
   createKiloClient,
@@ -41,8 +40,6 @@ import {
   type TranscriptItem,
 } from './local-kilo-stack.js';
 
-export type { HostedFixture, WorkspaceFixture, WorkspaceSessionFixture };
-
 export type ScenarioResult = {
   name: string;
   status: 'pass' | 'fail';
@@ -54,35 +51,18 @@ export type ScenarioResult = {
 export type Harness = {
   readonly run: string;
   readonly out: string;
-  readonly kiloRepo: string;
-  readonly web: string;
   readonly config: DriverConfig;
-  readonly profile: string;
   readonly host: string;
   readonly model: string;
-  readonly database: string;
-  readonly nextAuthSecret: string;
   readonly results: ScenarioResult[];
-  request(
-    route: string,
-    body?: unknown,
-    method?: string
-  ): Promise<{ status: number; value: unknown }>;
   tryRequest(route: string, options?: RequestOptions): Promise<RequestResult>;
   requestOn(kilo: LocalKilo, route: string, options?: RequestOptions): Promise<RequestResult>;
   signToken(user: TestUser): Promise<string>;
   ensureNoBalanceUser(): Promise<TestUser>;
-  list(): Promise<Record<string, unknown>>;
-  findWorkspace(
-    matches: (item: Record<string, unknown>) => boolean
-  ): Promise<z.infer<typeof workspaceDetail> | undefined>;
-  getWorkspace(workspaceID: string): Promise<z.infer<typeof workspaceDetail>>;
   attach(session: Identity): Promise<string>;
-  attachmentRoute(session: Identity): string;
   feed(route: string, attachment: string): Promise<FeedStream>;
   messages(session: Identity): Promise<TranscriptItem[]>;
   completion(session: Identity, id: string): Promise<TranscriptItem>;
-  status(session: Identity, attachment: string): Promise<Record<string, unknown>>;
   waitIdle(session: Identity, attachment: string, milliseconds?: number): Promise<void>;
   prompt(
     session: Identity,
@@ -99,7 +79,6 @@ export type Harness = {
   hosted(): Promise<HostedFixture>;
   workspaceSession(label: string, marker: string): Promise<WorkspaceSessionFixture>;
   releaseGate(tag: string): Promise<void>;
-  waitGate(tag: string): Promise<void>;
   startKilo(input: { home: string; token?: string }): Promise<LocalKilo>;
   ownSession(session: Identity): void;
   scrub(value: string): string;
@@ -367,16 +346,10 @@ export async function createHarness(args: {
   return {
     run,
     out,
-    kiloRepo: stack.kiloRepo,
-    web: stack.web,
     config,
-    profile,
     host: HOST,
     model: FAKE_MODEL,
-    database: stack.database,
-    nextAuthSecret: vars.NEXTAUTH_SECRET,
     results,
-    request: client.request,
     tryRequest: client.raw,
     requestOn: client.requestOn,
     signToken: (target: TestUser) => signUserToken(vars.NEXTAUTH_SECRET, target),
@@ -384,15 +357,10 @@ export async function createHarness(args: {
       ensureTestUser(stack.database, `e2e-no-balance${DRIVER_USER_EMAIL_SUFFIX}`, {
         funded: false,
       }),
-    list: client.list,
-    findWorkspace: client.findWorkspace,
-    getWorkspace: client.getWorkspace,
     attach: client.attach,
-    attachmentRoute: client.attachmentRoute,
     feed: client.feed,
     messages: client.messages,
     completion: client.completion,
-    status: client.status,
     waitIdle: client.waitIdle,
     prompt: client.prompt,
     startHosted: client.startHosted,
@@ -400,9 +368,6 @@ export async function createHarness(args: {
     hosted: fixtures.hosted,
     workspaceSession: fixtures.workspaceSession,
     releaseGate: release,
-    waitGate: async tag => {
-      await waitForGateEngaged(config, tag, BUDGET, 100);
-    },
     startKilo,
     ownSession: session => knownSessions.add(session.sessionID),
     scrub,

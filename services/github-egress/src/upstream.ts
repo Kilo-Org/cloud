@@ -1,7 +1,7 @@
 import type { ClientRequest, IncomingMessage } from 'node:http';
 import { Agent, request as httpsRequest, type RequestOptions } from 'node:https';
 import type { Socket } from 'node:net';
-import { Readable, Transform } from 'node:stream';
+import { Transform, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { TLSSocket } from 'node:tls';
 import { DestinationError, isPublicAddress } from './destination';
@@ -41,7 +41,16 @@ export type UpstreamHooks = {
   responseTooLarge: () => void;
 };
 
-export type Upstream = (request: UpstreamRequest, hooks: UpstreamHooks) => Promise<Response>;
+export type UpstreamResponse = {
+  status: number;
+  headers: Headers;
+  body: Readable | null;
+};
+
+export type Upstream = (
+  request: UpstreamRequest,
+  hooks: UpstreamHooks
+) => Promise<UpstreamResponse>;
 
 export type UpstreamDeps = {
   /** Resolves a host to one checked address; the process wires `resolveDestination`. */
@@ -58,6 +67,14 @@ export type UpstreamDeps = {
 export const DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
 export const DEFAULT_UPSTREAM_TIMEOUT_MS = 25_000;
 export const DEFAULT_MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
+
+// Prefer CNSA 2.0 hybrid / CNSA 1.0 P-384 first, keeping X25519/P-256 fallback because GitHub's
+// TLS 1.3 edge currently rejects secp384r1-only offers.
+export const UPSTREAM_TLS_POLICY = {
+  minVersion: 'TLSv1.3',
+  ecdhCurve: 'SecP384r1MLKEM1024:secp384r1:X25519MLKEM768:X25519:prime256v1',
+  ciphers: 'TLS_AES_256_GCM_SHA384',
+} as const;
 
 const TLS_ERROR_CODES = new Set([
   'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
@@ -80,11 +97,17 @@ function isTlsError(error: Error): boolean {
 }
 
 /** A response body that fails once it passes the limit; the source is destroyed with it. */
-function limitedBody(incoming: IncomingMessage, maxBytes: number, tooLarge: () => void): Readable {
+function limitedBody(
+  incoming: IncomingMessage,
+  maxBytes: number,
+  tooLarge: () => void,
+  onChunk?: () => void
+): Readable {
   let received = 0;
   let reported = false;
   const counter = new Transform({
     transform(chunk: Buffer, _encoding, done) {
+      onChunk?.();
       received += chunk.length;
       if (received > maxBytes) {
         if (!reported) {
@@ -165,12 +188,14 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
     const remaining = deadlineAt - Date.now();
     if (remaining <= 0) throw new UpstreamError('timeout');
 
-    return await new Promise<Response>((resolve, reject) => {
+    return await new Promise<UpstreamResponse>((resolve, reject) => {
       let settled = false;
       let upstream: ClientRequest | null = null;
       let deadline: NodeJS.Timeout | null = null;
       let setup: NodeJS.Timeout | null = null;
       let watchedSocket: Socket | null = null;
+      let stopBodyReading: (() => void) | null = null;
+      let onBodyError: (() => void) | null = null;
 
       function clearSetup(): void {
         if (setup !== null) {
@@ -218,6 +243,10 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
         if (deadline !== null) clearTimeout(deadline);
         upstream?.removeListener('socket', watchSocket);
         input.signal.removeEventListener('abort', onAbort);
+        if (input.body !== null && onBodyError !== null) {
+          input.body.removeListener('error', onBodyError);
+          onBodyError = null;
+        }
       }
       function fail(code: UpstreamErrorCode): void {
         if (settled) return;
@@ -226,7 +255,7 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
         upstream?.destroy();
         reject(new UpstreamError(code));
       }
-      function succeed(response: Response): void {
+      function succeed(response: UpstreamResponse): void {
         if (settled) return;
         settled = true;
         clean();
@@ -240,6 +269,10 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
       // An abort between the check above and the listener must not start an exchange.
       if (input.signal.aborted) {
         fail('aborted');
+        return;
+      }
+      if (input.body !== null && (input.body.destroyed || input.body.errored !== null)) {
+        fail('connection_failed');
         return;
       }
 
@@ -261,7 +294,7 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
             method: input.method,
             headers,
             agent: agentFor(input.host),
-            minVersion: 'TLSv1.2',
+            ...UPSTREAM_TLS_POLICY,
             maxHeaderSize: 32_768,
           });
         } catch {
@@ -297,6 +330,7 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
             incoming.destroy();
             return;
           }
+          const uploadIncomplete = input.body !== null && !created.writableFinished;
           created.setTimeout(0);
           const status = incoming.statusCode ?? 0;
           if (status < 200 || status > 599) {
@@ -304,22 +338,88 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
             fail('connection_failed');
             return;
           }
+          if (uploadIncomplete) {
+            // Upstream answered before the upload finished: stop reading the caller's body right
+            // away and keep a bounded teardown on the unfinished request instead of leaving it
+            // piping untimed on a pooled socket.
+            stopBodyReading?.();
+          }
           const responseHeaders = new Headers();
           for (let index = 0; index < incoming.rawHeaders.length; index += 2)
             responseHeaders.append(incoming.rawHeaders[index], incoming.rawHeaders[index + 1]);
           if (input.method === 'HEAD' || [204, 205, 304].includes(status)) {
             incoming.resume();
-            succeed(new Response(null, { status, headers: responseHeaders }));
+            if (uploadIncomplete) {
+              created.on('error', () => undefined);
+              created.destroy();
+            }
+            succeed({ status, headers: responseHeaders, body: null });
             return;
           }
-          succeed(
-            new Response(
-              Readable.toWeb(
-                limitedBody(incoming, maxResponseBytes, hooks.responseTooLarge)
-              ) as ReadableStream<Uint8Array>,
-              { status, headers: responseHeaders }
-            )
+          let onEarlyChunk: (() => void) | undefined;
+          const responseBody = limitedBody(incoming, maxResponseBytes, hooks.responseTooLarge, () =>
+            onEarlyChunk?.()
           );
+          if (uploadIncomplete) {
+            let uploadDestroyed = false;
+            let earlyTimer: NodeJS.Timeout | null = null;
+            const clearEarlyTimer = (): void => {
+              if (earlyTimer !== null) {
+                clearTimeout(earlyTimer);
+                earlyTimer = null;
+              }
+            };
+            const cleanupEarly = (): void => {
+              clearEarlyTimer();
+              onEarlyChunk = undefined;
+              incoming.removeListener('end', destroyUpload);
+              incoming.removeListener('close', destroyUpload);
+              incoming.removeListener('error', destroyUpload);
+              responseBody.removeListener('close', destroyUpload);
+              responseBody.removeListener('error', destroyUpload);
+              input.signal.removeEventListener('abort', onEarlyAbort);
+            };
+            const destroyUpload = (): void => {
+              if (uploadDestroyed) return;
+              uploadDestroyed = true;
+              cleanupEarly();
+              stopBodyReading?.();
+              created.on('error', () => undefined);
+              created.destroy();
+            };
+            const onEarlyAbort = (): void => {
+              incoming.destroy();
+              destroyUpload();
+            };
+            const onEarlyTimeout = (): void => {
+              incoming.destroy(new Error('timeout'));
+              destroyUpload();
+            };
+            const resetEarlyTimer = (): void => {
+              clearEarlyTimer();
+              if (uploadDestroyed) return;
+              earlyTimer = setTimeout(onEarlyTimeout, connectTimeoutMs);
+            };
+            // Bound a stalled or unconsumed early response while the upload request is still open.
+            onEarlyChunk = resetEarlyTimer;
+            resetEarlyTimer();
+            incoming.once('end', destroyUpload);
+            incoming.once('close', destroyUpload);
+            incoming.once('error', destroyUpload);
+            responseBody.once('close', destroyUpload);
+            responseBody.once('error', destroyUpload);
+            input.signal.addEventListener('abort', onEarlyAbort, { once: true });
+            if (input.signal.aborted) {
+              onEarlyAbort();
+            } else if (incoming.readableEnded || incoming.destroyed) {
+              destroyUpload();
+            }
+          }
+          succeed({
+            status,
+            headers: responseHeaders,
+            body: responseBody,
+          });
         } catch {
           incoming.destroy();
           fail('connection_failed');
@@ -338,9 +438,11 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
           body.unpipe(created);
           if (!body.readableEnded) body.pause();
         };
+        stopBodyReading = stopReading;
+        onBodyError = () => fail('connection_failed');
         created.once('error', stopReading);
         created.once('close', stopReading);
-        body.once('error', () => fail('connection_failed'));
+        body.once('error', onBodyError);
         body.pipe(created);
       }
     });

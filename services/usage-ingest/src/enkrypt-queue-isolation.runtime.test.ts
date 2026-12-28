@@ -14,7 +14,19 @@ const ENKRYPT_PATH = '/api/internal/enkrypt-usage/record';
 const EXA_PATH = '/api/internal/exa-usage/record';
 const LLM_PATH = '/api/internal/usage/record';
 
-type WriterCall = { path: string | undefined; body: { id?: string; core?: { id: string } } };
+type WriterCall = {
+  path: string | undefined;
+  body: {
+    id?: string;
+    occurredAt?: string;
+    core?: { id: string; created_at: string };
+    records?: {
+      id?: string;
+      occurredAt?: string;
+      core?: { id: string; created_at: string };
+    }[];
+  };
+};
 type Processing = {
   queue: string;
   batch_id: string;
@@ -137,30 +149,53 @@ function recordingWriter(calls: WriterCall[], taggedReply: TaggedReply): Request
   return async (request, response) => {
     let text = '';
     for await (const chunk of request) text += chunk;
-    const body = JSON.parse(text);
+    const body = JSON.parse(text) as WriterCall['body'];
     calls.push({ path: request.url, body });
     response.setHeader('content-type', 'application/json');
+    if (Array.isArray(body.records)) {
+      if (request.url === LLM_PATH) {
+        response.end(
+          JSON.stringify({
+            results: body.records.map(record => ({
+              status: 'recorded',
+              result: {
+                usageId: record.core?.id ?? '',
+                createdAt: record.core?.created_at ?? '',
+                newMicrodollarsUsed: 1,
+              },
+            })),
+          })
+        );
+        return;
+      }
+      const replies = body.records.map(record =>
+        taggedReply(String(request.url), record.id ?? '', record.occurredAt ?? '')
+      );
+      response.statusCode = replies.find(reply => reply.status !== 200)?.status ?? 200;
+      response.end(JSON.stringify({ results: replies.map(reply => reply.body) }));
+      return;
+    }
     if (request.url === LLM_PATH) {
       response.end(
         JSON.stringify({
           status: 'recorded',
           result: {
-            usageId: body.core.id,
-            createdAt: body.core.created_at,
+            usageId: body.core?.id ?? '',
+            createdAt: body.core?.created_at ?? '',
             newMicrodollarsUsed: 1,
           },
         })
       );
       return;
     }
-    const reply = taggedReply(String(request.url), body.id, body.occurredAt);
+    const reply = taggedReply(String(request.url), body.id ?? '', body.occurredAt ?? '');
     response.statusCode = reply.status;
     response.end(JSON.stringify(reply.body));
   };
 }
 
 function bodiesAt(calls: WriterCall[], path: string) {
-  return calls.filter(call => call.path === path).map(call => call.body);
+  return calls.filter(call => call.path === path).flatMap(call => call.body.records ?? [call.body]);
 }
 
 describe.each(['production'] as const)('%s queue routing', environment => {

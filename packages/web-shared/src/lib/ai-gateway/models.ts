@@ -5,7 +5,7 @@ import { isClaudeModel } from '@kilocode/web-shared/lib/ai-gateway/providers/ant
 import { isOpenAiModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openai';
 import type { AutoFreeModelConfig } from '@kilocode/db/schema-types';
 
-export const PRIMARY_DEFAULT_MODEL = 'deepseek/deepseek-v4.1-flash-1017';
+export const PRIMARY_DEFAULT_MODEL = '~deepseek/deepseek-flash-latest';
 
 export type AutoFreeModel = AutoFreeModelConfig;
 

@@ -1,0 +1,189 @@
+import { isSensitiveFieldKey } from './upstream';
+
+/** One token of a query expression: a column or function name, or anything else. */
+export type ExpressionToken = { kind: 'name' | 'other'; text: string };
+
+/**
+ * A column a query derives: every name its value can appear under, and the expression it reads.
+ * `UNNAMED_COLUMN` stands for a column whose output name only the upstream decides.
+ */
+export type DerivedColumn = {
+  names: readonly string[];
+  expression: readonly ExpressionToken[];
+};
+export const UNNAMED_COLUMN = '';
+
+/**
+ * `counting` functions only count or test their arguments, so the result carries no source value.
+ * `numeric` functions accept numbers only: a `tokens` column inside one is a measurement.
+ */
+const CALL_KINDS: Record<string, 'counting' | 'numeric'> = {
+  count: 'counting',
+  countif: 'counting',
+  dcount: 'counting',
+  dcountif: 'counting',
+  isempty: 'counting',
+  isnotempty: 'counting',
+  isnotnull: 'counting',
+  isnull: 'counting',
+  avg: 'numeric',
+  avgif: 'numeric',
+  histogram: 'numeric',
+  percentile: 'numeric',
+  percentileif: 'numeric',
+  percentiles_array: 'numeric',
+  quantileexactweighted: 'numeric',
+  quantileweighted: 'numeric',
+  rate: 'numeric',
+  stdev: 'numeric',
+  stdevif: 'numeric',
+  sum: 'numeric',
+  sumif: 'numeric',
+  variance: 'numeric',
+  varianceif: 'numeric',
+};
+/** LLM usage columns (`inputTokens`, `usage.total_tokens`) are measurements, not credentials. */
+const USAGE_MEASURE_RE =
+  /(?:input|output|prompt|completion|total|cached?|reasoning|usage)[a-z_.]*tokens$/i;
+const TOKENS_SUFFIX_RE = /tokens$/i;
+
+type CallKind = 'counting' | 'numeric' | null;
+
+/** `pack_all()` reads every column of the row, derived ones included. */
+const ANY_COLUMN = '*';
+/** Matching is quadratic in a name's segments, so a longer name counts as sensitive. */
+const MAX_NAME_LENGTH = 256;
+
+/**
+ * Every column a reference to `name` can read, or null when the name is too long to judge: each
+ * run of whole segments (`b`, `x.y` and `set_b` in `make_set_b` or `max_x.y`), because the
+ * upstream names an unaliased `max(b)` as `max_b`. A join can also suffix a repeated column with a
+ * number. A generated `count_b` or `dcount_b` holds no value of `b`, so it matches only itself.
+ */
+function readableNames(name: string): string[] | null {
+  if (name.length > MAX_NAME_LENGTH) return null;
+  const lastStart = /^d?count(?:if)?_/i.test(name) ? 1 : name.length;
+  const names: string[] = [];
+  for (let start = 0; start < lastStart; start += 1) {
+    if (start > 0 && /[A-Za-z0-9]/.test(name[start - 1])) continue;
+    for (let end = start + 1; end <= name.length; end += 1) {
+      if (end < name.length && /[A-Za-z0-9]/.test(name[end])) continue;
+      const run = name.slice(start, end);
+      names.push(run, run.replace(/\d+$/, ''));
+    }
+  }
+  return names.filter(run => run !== '');
+}
+
+/** The path `a.b`, `a['b']` or `a[0].b` that starts at `start`, and the index of its last token. */
+function readPath(
+  expression: readonly ExpressionToken[],
+  start: number
+): { parts: string[]; last: number } {
+  const parts = [expression[start].text];
+  let last = start;
+  while (true) {
+    const at = expression[last + 1]?.text === ']' ? last + 2 : last + 1;
+    const next = expression[at + 1];
+    const isMember = expression[at]?.text === '.' && next?.kind === 'name';
+    const isIndex = expression[at]?.text === '[' && expression[at + 2]?.text === ']';
+    if (!isMember && !isIndex) return { parts, last };
+    if (next?.kind === 'name') parts.push(next.text);
+    last = at + 1;
+  }
+}
+
+/** The column names an expression's value can come from, or null when one is itself sensitive. */
+function readNames(expression: readonly ExpressionToken[]): ReadonlySet<string> | null {
+  const reads = new Set<string>();
+  const calls: CallKind[] = [];
+  let call: CallKind = null;
+  let closedCall: CallKind = null;
+  for (let i = 0; i < expression.length; i += 1) {
+    const { kind, text } = expression[i];
+    const previous = expression[i - 1];
+    if (kind === 'other') {
+      if (text === '(') {
+        calls.push(call);
+        // A nested call keeps its caller's kind; `quantileWeighted(0.5)(x, w)` keeps its own.
+        if (previous?.kind === 'name') {
+          const name = previous.text.toLowerCase();
+          if (Object.hasOwn(CALL_KINDS, name)) call = CALL_KINDS[name];
+        } else if (previous?.text === ')') call = closedCall ?? call;
+      } else if (text === ')') {
+        closedCall = call;
+        call = calls.pop() ?? null;
+      }
+      continue;
+    }
+    if (call === 'counting') continue;
+    const { parts, last } = readPath(expression, i);
+    const next = expression[last + 1];
+    // Resume right after the path; a call's `(` then still follows the name it calls.
+    i = last;
+    if (next?.kind === 'other' && next.text === '(') {
+      const called = parts.pop();
+      if (called?.toLowerCase() === 'pack_all') reads.add(ANY_COLUMN);
+      if (parts.length === 0) continue;
+    }
+    // APL lexes `a-b` as one word, so test each side of the hyphen too.
+    const pieces = parts.flatMap(part =>
+      part.includes('-') ? [part, ...part.split('-')] : [part]
+    );
+    for (const piece of pieces) {
+      if (!isSensitiveFieldKey(piece) || USAGE_MEASURE_RE.test(piece)) continue;
+      if (call === 'numeric' && TOKENS_SUFFIX_RE.test(piece)) continue;
+      return null;
+    }
+    for (const name of new Set([parts.join('.'), ...pieces])) {
+      const readable = readableNames(name);
+      if (readable === null) return null;
+      for (const read of readable) reads.add(read);
+    }
+  }
+  return reads;
+}
+
+/** The names, across every query level, whose value derives from a sensitive source column. */
+export function sensitiveDerivedNames(columns: readonly DerivedColumn[]): ReadonlySet<string> {
+  // A set visits the names added while it is iterated, so each derived name is followed once.
+  const derived = new Set<string>();
+  const readers = new Map<string, DerivedColumn[]>();
+  for (const column of columns) {
+    const reads = readNames(column.expression);
+    if (reads === null) {
+      for (const name of column.names) derived.add(name);
+      continue;
+    }
+    for (const read of reads) {
+      const known = readers.get(read);
+      if (known === undefined) readers.set(read, [column]);
+      else known.push(column);
+    }
+  }
+  for (const name of derived) {
+    // Reading `a` also reads a derived `a.b`. No key in `readers` is longer than the bound.
+    const read = [ANY_COLUMN, name];
+    let dot = name.indexOf('.');
+    while (dot !== -1 && dot <= MAX_NAME_LENGTH) {
+      read.push(name.slice(0, dot));
+      dot = name.indexOf('.', dot + 1);
+    }
+    for (const key of read) {
+      for (const column of readers.get(key) ?? []) {
+        for (const reader of column.names) derived.add(reader);
+      }
+      readers.delete(key);
+    }
+  }
+  return derived;
+}
+
+/** Whether an upstream output column must be redacted, by its own name or by what it derives from. */
+export function isSensitiveOutputColumn(name: string, derived: ReadonlySet<string>): boolean {
+  if (isSensitiveFieldKey(name)) return true;
+  if (derived.size === 0) return false;
+  const readable = readableNames(name);
+  if (readable === null || readable.some(read => derived.has(read))) return true;
+  return [...derived].some(source => source.startsWith(`${name}.`));
+}

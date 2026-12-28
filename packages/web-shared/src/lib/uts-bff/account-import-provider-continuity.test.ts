@@ -38,7 +38,6 @@ const registrations: ContinuityContext['registrations'] = {
   gitlab,
   claude,
   linkedin,
-  workos: { clientId: 'workos-test-client' },
 };
 
 function attested(
@@ -86,12 +85,6 @@ function unproven(
   return { provider, providerAccountId, email, createdAt: LINKED_UNDER_CURRENT, observed: false };
 }
 
-const workosAuthority = {
-  appOrganizationId: '00000000-0000-4000-8000-000000000001',
-  workosOrganizationId: 'org_test',
-  workosConnectionId: 'conn_test',
-};
-
 function row(
   provider: string,
   providerAccountId: string,
@@ -110,8 +103,7 @@ function proof(
     provider,
     providerAccountId,
     subject,
-    issuer:
-      registrations[provider]?.issuer ?? (provider === 'workos' ? 'https://api.workos.com' : ''),
+    issuer: registrations[provider]?.issuer ?? '',
     clientId: registrations[provider]?.clientId ?? '',
     appleTeamId: provider === 'apple' ? TEAM_ID : null,
     verifiedEmail: null,
@@ -688,14 +680,23 @@ it('still refuses a mismatching proof even when the registration alone would cop
   ).toEqual({ status: 'refused', reason: 'proof_mailbox_mismatch' });
 });
 
-it('keeps WorkOS and GitLab rows proof-required, and the registration proof production-only', () => {
+it('keeps approved WorkOS unregistered, GitLab rows proof-required, and the registration proof production-only', () => {
+  expect(
+    resolveContinuityIdentity(unproven('workos', 'prof_test'), null, context(['workos']))
+  ).toEqual({
+    status: 'refused',
+    reason: 'registration_unavailable',
+  });
   expect(
     resolveContinuityIdentity(
-      unproven('workos', 'prof_test'),
-      null,
-      context(['workos'], { workosAuthority })
+      row('workos', 'prof_test'),
+      proof('workos', 'prof_test', 'prof_test', {
+        workosConnectionId: 'conn_test',
+        workosOrganizationId: 'org_test',
+      }),
+      context(['workos'])
     )
-  ).toEqual({ status: 'refused', reason: 'proof_missing' });
+  ).toEqual({ status: 'refused', reason: 'registration_unavailable' });
   expect(resolveContinuityIdentity(unproven('gitlab', '917'), null, context(['gitlab']))).toEqual({
     status: 'refused',
     reason: 'proof_missing',
@@ -719,68 +720,6 @@ it('refuses a row without a proof whose stored key is not the issuer-prefixed su
   ).toEqual({ status: 'refused', reason: 'subject_mismatch' });
 });
 
-it('refuses WorkOS without the synced app-org connection and organization', () => {
-  const pending = proof('workos', 'prof_test', 'prof_test', {
-    workosConnectionId: 'conn_test',
-    workosOrganizationId: 'org_test',
-  });
-  expect(
-    resolveContinuityIdentity(row('workos', 'prof_test'), pending, context(['workos']))
-  ).toEqual({ status: 'refused', reason: 'workos_authority_unavailable' });
-  expect(
-    resolveContinuityIdentity(
-      row('workos', 'prof_test'),
-      proof('workos', 'prof_test', 'prof_test'),
-      context(['workos'], { workosAuthority })
-    )
-  ).toEqual({ status: 'refused', reason: 'workos_authority_unavailable' });
-});
-
-it('refuses WorkOS when the callback connection or organization differs', () => {
-  expect(
-    resolveContinuityIdentity(
-      row('workos', 'prof_test'),
-      proof('workos', 'prof_test', 'prof_test', {
-        workosConnectionId: 'conn_other',
-        workosOrganizationId: 'org_test',
-      }),
-      context(['workos'], { workosAuthority })
-    )
-  ).toEqual({ status: 'refused', reason: 'workos_authority_mismatch' });
-  expect(
-    resolveContinuityIdentity(
-      row('workos', 'prof_test'),
-      proof('workos', 'prof_test', 'prof_test', {
-        workosConnectionId: 'conn_test',
-        workosOrganizationId: 'org_other',
-      }),
-      context(['workos'], { workosAuthority })
-    )
-  ).toEqual({ status: 'refused', reason: 'workos_authority_mismatch' });
-});
-
-it('imports WorkOS with the connection and never an email tie', () => {
-  const decision = resolveContinuityIdentity(
-    row('workos', 'prof_test'),
-    proof('workos', 'prof_test', 'prof_test', {
-      workosConnectionId: 'conn_test',
-      workosOrganizationId: 'org_test',
-      verifiedEmail: 'fixture@example.test',
-    }),
-    context(['workos'], { workosAuthority })
-  );
-  expect(decision).toEqual({
-    status: 'importable',
-    identity: {
-      provider: 'workos',
-      provider_subject: 'prof_test',
-      verified_email: null,
-      workos_connection_id: 'conn_test',
-      linked_at: LINKED_AT,
-    },
-  });
-});
-
 it('refuses a WorkOS connection or organization on another provider', () => {
   const accountId = `${OPENAI_ISSUER}#openai-subject`;
   expect(
@@ -788,6 +727,15 @@ it('refuses a WorkOS connection or organization on another provider', () => {
       row('openai', accountId),
       proof('openai', accountId, 'openai-subject', {
         workosConnectionId: 'conn_test',
+      }),
+      context(['openai'])
+    )
+  ).toEqual({ status: 'refused', reason: 'proof_mismatch' });
+  expect(
+    resolveContinuityIdentity(
+      row('openai', accountId),
+      proof('openai', accountId, 'openai-subject', {
+        workosOrganizationId: 'org_test',
       }),
       context(['openai'])
     )

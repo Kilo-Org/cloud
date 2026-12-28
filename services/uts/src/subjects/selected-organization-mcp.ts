@@ -6,7 +6,7 @@ import { type WaitUntil, withIdentityStore } from '../db/client';
 import { identityStoreBinding } from '../grants/binding';
 import { selectedOrgMcpGrantIsCurrent } from '../grants/third-party-refresh';
 import { resolveOrgAuthorityOrNull, type AuthorityPorts } from '../sso-authority/ports';
-import { subjectAuthorityHeld } from './selected-sso';
+import { authorityAnswerVersion, membershipAuthorityFenced } from './selected-sso';
 
 export function selectedOrganizationMcpCurrent(
   env: { IDENTITY_STORE?: Pick<Hyperdrive, 'connectionString'> },
@@ -29,16 +29,18 @@ export function selectedOrganizationMcpCurrent(
     if (authority === null || authority.kind === 'not_member') return { current: false };
     const current = await withIdentityStore(binding.connectionString, ctx, store =>
       store.transaction(async tx => {
-        if (await subjectAuthorityHeld(tx, request.subject)) return false;
-        // The grant check applies the authority-version fence under the shared subject lock
-        // before locking and verifying the grant and browser session rows.
+        if (await membershipAuthorityFenced(tx, request.subject, authorityAnswerVersion(authority)))
+          return false;
+        // The fence above already checked the authority version under the shared subject lock;
+        // the grant check then locks and verifies the grant and browser session rows together.
         return await selectedOrgMcpGrantIsCurrent(
           tx,
           authority,
           request.subject,
           request.grantId,
           request.clientId,
-          request.organizationId
+          request.organizationId,
+          { versionFenceChecked: true }
         );
       })
     );

@@ -8,12 +8,22 @@ import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { and, eq, isNull } from 'drizzle-orm';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils';
+import { readInteractiveOrganizationAccess } from '@kilocode/worker-utils/organization-sso';
+import { ssoOrganizationIdSchema } from '@kilocode/worker-utils/kilo-token';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import { z } from 'zod';
 
 import type { Env } from '../env';
 import { checkCliRelayGrant } from '../middleware/kilo-jwt-auth';
-import { CLI_RELAY_GRANT_HEADER, cliRelayGrantSchema, type CliRelayGrant } from './cli-relay-grant';
+import { sessionGrantSchema, type SessionGrant } from '../types/session-grant';
+import {
+  CLI_RELAY_GRANT_HEADER,
+  cliRelayGrantSchema,
+  cliRelayGrantWireSchema,
+  parseCliRelayGrantHeader,
+  serializeCliRelayGrantWire,
+  type CliRelayGrant,
+} from './cli-relay-grant';
 import { getSessionIngestDO } from './SessionIngestDO';
 import { hoistedAttentionChanges, hoistedChildAttention } from './child-attention';
 import { isNeedsInputStatus } from './session-ingest-attention';
@@ -21,6 +31,7 @@ import {
   resolveAccessibleKiloSession,
   type AccessibleKiloSession,
 } from '../services/session-access';
+import { checkLegacyOrganizationSso } from '../services/legacy-organization-sso';
 import { sendWithSessionRetirementFence } from '../services/session-creation-fence';
 import {
   readPersonalRelayLineage,
@@ -46,7 +57,25 @@ import {
 import { dbFailureFields, isRetryableTransportFailure } from '../util/db-failure';
 import { errorClass } from '../util/error-class';
 import { checkUtsSession } from '../uts-user-gate';
-import { closeWebSocketQuietly } from './websocket-close';
+import { closeWebSocketQuietly } from '@kilocode/worker-utils/websocket-close';
+import {
+  CATALOG_REQUEST_PENDING_ERROR,
+  CLI_DISCONNECTED_ERROR,
+  COMMAND_EXPIRED_ERROR,
+  PENDING_COMMAND_LIMIT_ERROR,
+  SESSION_OWNER_CHANGED_ERROR,
+  SESSION_OWNER_NOT_FOUND_ERROR,
+  VIEWER_PING_FRAME,
+  VIEWER_PONG_FRAME,
+  connectionCapabilitiesSchema,
+  prHeadRefSchema,
+  prHeadShaSchema,
+  prNumberSchema,
+  prPlatformSchema,
+  prUrlSchema,
+  type ConnectionCapabilities,
+  type ProducedConnectedInstance,
+} from '@kilocode/session-ingest-contracts';
 
 type CliRelayFrame = Extract<CLIOutboundMessage, { type: 'event' }>;
 const MAX_RELAY_BATCH_FRAMES = 64;
@@ -112,30 +141,81 @@ type HeartbeatSession = {
   };
 };
 
-const cleanupAttachmentSchema = z.discriminatedUnion('role', [
+const attachmentConnectionCapabilitiesSchema = connectionCapabilitiesSchema.passthrough();
+const attachmentInstanceSchema = z
+  .object({
+    name: z.string(),
+    projectName: z.string(),
+    version: z.string().optional(),
+    kind: z.enum(['cli', 'remote']).optional(),
+    startedAt: z.string().optional(),
+    gitBranch: z.string().optional(),
+  })
+  .passthrough();
+const attachmentHeartbeatSessionSchema = z
+  .object({
+    id: z.string(),
+    status: z.string(),
+    title: z.string(),
+    scheduledAt: z.string().optional(),
+    gitUrl: z.string().optional(),
+    gitBranch: z.string().optional(),
+    parentSessionId: z.string().optional(),
+    platform: z.string().optional(),
+    prLink: z
+      .object({
+        platform: prPlatformSchema,
+        prUrl: prUrlSchema,
+        prNumber: prNumberSchema,
+        headRef: prHeadRefSchema.optional(),
+        headSha: prHeadShaSchema.optional(),
+      })
+      .passthrough()
+      .optional(),
+  })
+  .passthrough();
+const attachmentLiveGrantSchema = sessionGrantSchema.passthrough();
+const attachmentCliRelayGrantSchema = cliRelayGrantWireSchema.passthrough();
+const deserializedAttachmentSchema = z.discriminatedUnion('role', [
   z
     .object({
       role: z.literal('cli'),
-      sessions: z.array(z.object({ id: z.string() }).passthrough()),
+      connectionId: z.string().min(1),
+      sessions: z.array(attachmentHeartbeatSessionSchema),
+      heartbeatAt: z.number().optional(),
+      protocolVersion: z.string().optional(),
+      capabilities: attachmentConnectionCapabilitiesSchema.optional(),
+      kiloUserId: z.string().optional(),
+      deviceSessionId: z.string().optional(),
+      grant: attachmentCliRelayGrantSchema.optional(),
+      instance: attachmentInstanceSchema.optional(),
+      sessionsTrimmed: z.number().optional(),
     })
     .passthrough(),
-  z.object({ role: z.literal('web'), subscribedSessions: z.array(z.string()) }).passthrough(),
+  z
+    .object({
+      role: z.literal('web'),
+      connectionId: z.string(),
+      subscribedSessions: z.array(z.string()),
+      replaced: z.union([z.literal(true), z.literal('subscription')]).optional(),
+      kiloUserId: z.string().optional(),
+      deviceSessionId: z.string().optional(),
+      grant: attachmentLiveGrantSchema.optional(),
+      grantCheckBy: z.number().optional(),
+      grantRetryAt: z.number().optional(),
+      grantSsoAuthenticated: z.boolean().optional(),
+      grantSsoOrganizationId: ssoOrganizationIdSchema.optional(),
+      legacyInteractive: z.boolean().optional(),
+      legacySsoOrganizationId: ssoOrganizationIdSchema.optional(),
+    })
+    .passthrough(),
 ]);
 const pendingSessionSchema = z.object({ sessionId: z.string().optional() });
 
 const relaySessionReferenceSchema = z.object({ sessionId: z.string() });
 
-type ConnectionCapabilities = {
-  attachments?: boolean;
-  // Old form is absent sessionClone; treat missing as incapable until
-  // every shipped CLI advertises it.
-  sessionClone?: boolean;
-  // Absent means the CLI cannot clone up to a message (fork from here).
-  sessionCloneAtMessage?: boolean;
-};
-
 /** The verified grant a UTS-minted relay ticket was redeemed for, rechecked on each control frame. */
-type LiveGrant = { sub: string; sid: string; issuedAt: number; expiresAt: number; kid?: string };
+type LiveGrant = SessionGrant;
 
 type WSAttachment =
   | {
@@ -185,10 +265,140 @@ type WSAttachment =
       grant?: LiveGrant;
       grantCheckBy?: number;
       grantRetryAt?: number;
+      // Verified interactive SSO proof of the UTS grant, when its amr recorded an SSO sign-in.
+      grantSsoAuthenticated?: boolean;
+      // Verified WorkOS SSO organization provenance of that UTS grant.
+      grantSsoOrganizationId?: string;
+      // An unbound interactive legacy credential redeemed through a web ticket.
+      legacyInteractive?: boolean;
+      // Verified WorkOS SSO organization provenance of that legacy credential.
+      legacySsoOrganizationId?: string;
     };
 
 type CliAttachment = Extract<WSAttachment, { role: 'cli' }>;
 type WebAttachment = Extract<WSAttachment, { role: 'web' }>;
+
+type WebAttachmentSsoProof = {
+  interactiveGrant: boolean;
+  ssoAuthenticated: boolean;
+  legacySsoOrganizationId?: string;
+  grantSsoOrganizationId?: string;
+};
+
+/** The live interactive SSO proof a web socket carries, or null for a bare internal socket. */
+function webAttachmentSsoProof(attachment: WebAttachment): WebAttachmentSsoProof | null {
+  if (attachment.grant !== undefined) {
+    const ssoAuthenticated = attachment.grantSsoAuthenticated === true;
+    return {
+      interactiveGrant: true,
+      ssoAuthenticated,
+      ...(ssoAuthenticated && attachment.grantSsoOrganizationId !== undefined
+        ? { grantSsoOrganizationId: attachment.grantSsoOrganizationId }
+        : {}),
+    };
+  }
+  if (attachment.legacyInteractive !== true) return null;
+  return {
+    interactiveGrant: false,
+    ssoAuthenticated: attachment.legacySsoOrganizationId !== undefined,
+    ...(attachment.legacySsoOrganizationId !== undefined
+      ? { legacySsoOrganizationId: attachment.legacySsoOrganizationId }
+      : {}),
+  };
+}
+
+/** The distinct key used to deduplicate organization policy reads across web sockets. */
+function webAttachmentSsoProofKey(proof: WebAttachmentSsoProof): string {
+  return proof.interactiveGrant
+    ? `grant:${proof.ssoAuthenticated ? 'sso' : 'none'}:${proof.grantSsoOrganizationId ?? ''}`
+    : `legacy:${proof.legacySsoOrganizationId ?? ''}`;
+}
+
+/** The checkLegacyOrganizationSso context for a web socket's live SSO proof. */
+function webAttachmentSsoContext(attachment: WebAttachment) {
+  const proof = webAttachmentSsoProof(attachment);
+  if (proof === null) return {};
+  if (proof.interactiveGrant) {
+    return {
+      interactiveGrant: true,
+      ssoAuthenticated: proof.ssoAuthenticated,
+      ...(proof.grantSsoOrganizationId !== undefined
+        ? { grantSsoOrganizationId: proof.grantSsoOrganizationId }
+        : {}),
+    };
+  }
+  return {
+    legacyInteractive: true,
+    ...(proof.legacySsoOrganizationId !== undefined
+      ? { legacySsoOrganizationId: proof.legacySsoOrganizationId }
+      : {}),
+  };
+}
+
+/** The readInteractiveOrganizationAccess proof for a web socket's live SSO proof. */
+function webAttachmentInteractiveSsoProof(attachment: WebAttachment): {
+  amr: readonly string[] | undefined;
+  ssoOrganizationId?: string;
+} {
+  const proof = webAttachmentSsoProof(attachment);
+  if (proof === null) return { amr: undefined };
+  if (proof.interactiveGrant) {
+    return {
+      amr: proof.ssoAuthenticated ? ['sso'] : undefined,
+      ...(proof.grantSsoOrganizationId !== undefined
+        ? { ssoOrganizationId: proof.grantSsoOrganizationId }
+        : {}),
+    };
+  }
+  return {
+    amr: proof.legacySsoOrganizationId !== undefined ? ['sso'] : undefined,
+    ...(proof.legacySsoOrganizationId !== undefined
+      ? { ssoOrganizationId: proof.legacySsoOrganizationId }
+      : {}),
+  };
+}
+
+type DeserializedAttachment =
+  | { status: 'empty' }
+  | { status: 'valid'; attachment: WSAttachment }
+  | { status: 'corrupt'; reason: string };
+
+function readDeserializedAttachment(ws: WebSocket): DeserializedAttachment {
+  let raw: unknown;
+  try {
+    raw = ws.deserializeAttachment();
+  } catch (error) {
+    return { status: 'corrupt', reason: `deserialize_threw:${errorClass(error)}` };
+  }
+  if (raw === null || raw === undefined) return { status: 'empty' };
+  const parsed = deserializedAttachmentSchema.safeParse(raw);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    const path = issue && issue.path.length > 0 ? issue.path.join('.') : 'root';
+    return {
+      status: 'corrupt',
+      reason: `invalid_attachment:${path}:${issue?.code ?? 'unknown'}`,
+    };
+  }
+  const attachment = parsed.data;
+  if (attachment.role === 'cli' && attachment.grant) {
+    const grant = cliRelayGrantSchema.safeParse({
+      ...attachment.grant,
+      expiresAt: Math.floor(attachment.grant.expiresAt / 1000),
+    });
+    if (!grant.success) {
+      return { status: 'corrupt', reason: 'invalid_attachment:grant' };
+    }
+    return { status: 'valid', attachment: { ...attachment, grant: grant.data } };
+  }
+  return { status: 'valid', attachment };
+}
+
+/** Serialize a CLI attachment grant back into its millisecond wire shape. */
+function toWireAttachment(attachment: WSAttachment): WSAttachment {
+  if (attachment.role !== 'cli' || !attachment.grant) return attachment;
+  return { ...attachment, grant: serializeCliRelayGrantWire(attachment.grant) };
+}
 
 /**
  * One live CLI connection in the in-memory index. The socket's attachment holds
@@ -202,13 +412,7 @@ type LiveCliSocket = { ws: WebSocket; grant?: CliRelayGrant };
 // connection-row shape from a single place.
 // Instance metadata stays optional for old producers and hibernated attachments.
 // Remove that compatibility only after every supported old form has retired.
-export type ConnectedInstanceRow = Instance & {
-  connectionId: string;
-  // Latest capabilities from the CLI socket attachment. Omitted when the
-  // attachment has no capabilities (legacy CLI / pre-field build) so the
-  // response stays byte-identical for those clients.
-  capabilities?: ConnectionCapabilities;
-};
+export type ConnectedInstanceRow = ProducedConnectedInstance;
 
 export const MAX_CATALOG_RESULT_BYTES = 512 * 1024;
 
@@ -350,6 +554,17 @@ export const ALLOWED_VIEWER_COMMANDS: ReadonlySet<string> = new Set([
   'exit_cli',
 ]);
 
+// Commands that can run against a CLI connection without targeting a session.
+// Every other allowlisted viewer command is session-scoped and must resolve an
+// accessible session before routing or forwarding.
+export const CONNECTION_SCOPED_VIEWER_COMMANDS: ReadonlySet<string> = new Set([
+  'list_models',
+  'list_commands',
+  'list_directories',
+  'list_agents',
+  'create_session',
+]);
+
 // In-flight dedupe and 512 KiB response cap apply to these catalog-style reads.
 const CATALOG_DEDUPE_COMMANDS: ReadonlySet<string> = new Set(['list_models', 'list_commands']);
 
@@ -368,12 +583,6 @@ const CLI_UPGRADE_REQUIRED_COMMANDS: ReadonlySet<string> = new Set([
   'list_agents',
 ]);
 
-const SESSION_OWNER_CHANGED_ERROR = {
-  source: 'relay',
-  code: 'SESSION_OWNER_CHANGED',
-  message: 'Session owner changed',
-};
-
 const SESSION_ACCESS_DENIED_ERROR = {
   source: 'relay',
   code: 'SESSION_ACCESS_DENIED',
@@ -390,24 +599,6 @@ const CATALOG_TOO_LARGE_ERROR = {
   source: 'relay',
   code: 'CATALOG_TOO_LARGE',
   message: 'Model catalog response is too large',
-};
-
-const CATALOG_REQUEST_PENDING_ERROR = {
-  source: 'relay',
-  code: 'CATALOG_REQUEST_PENDING',
-  message: 'Model catalog request already pending',
-};
-
-const PENDING_COMMAND_LIMIT_ERROR = {
-  source: 'relay',
-  code: 'PENDING_COMMAND_LIMIT',
-  message: 'Too many pending commands',
-};
-
-const COMMAND_EXPIRED_ERROR = {
-  source: 'relay',
-  code: 'COMMAND_EXPIRED',
-  message: 'Command expired',
 };
 
 const COMMAND_NOT_ALLOWED_ERROR = {
@@ -476,6 +667,92 @@ function readCreateSessionOrgClaim(msg: {
   const orgId: unknown = Reflect.get(data, 'orgId');
   if (typeof orgId !== 'string') return { kind: 'invalid' };
   return { kind: 'organization', organizationId: orgId };
+}
+
+const PAYLOAD_SESSION_ID_KEYS: Record<string, true> = {
+  sessionID: true,
+  sessionId: true,
+  session_id: true,
+};
+const MAX_COMMAND_DATA_SCAN_NODES = 4096;
+
+type WebCommandSessionResolution =
+  | { kind: 'none' }
+  | { kind: 'session'; sessionId: string }
+  | { kind: 'invalid' };
+
+/**
+ * Resolve the single target session ID referenced by a web command across both
+ * the envelope (`msg.sessionId`) and any payload fields (`data.sessionID`,
+ * `data.sessionId`, `data.session_id`, including nested objects).
+ *
+ * Fails closed: rejects empty/non-string session IDs, rejects any disagreement
+ * between envelope and payload (or between payload fields), and rejects
+ * session-scoped commands that omit a target session ID.
+ */
+function resolveWebCommandSessionId(msg: {
+  command: string;
+  sessionId?: string;
+  data?: unknown;
+}): WebCommandSessionResolution {
+  let resolvedSessionId: string | undefined;
+
+  if (msg.sessionId !== undefined) {
+    if (msg.sessionId.trim().length === 0) return { kind: 'invalid' };
+    resolvedSessionId = msg.sessionId;
+  }
+
+  if (typeof msg.data === 'object' && msg.data !== null) {
+    const stack: unknown[] = [msg.data];
+    let scannedNodes = 0;
+
+    while (stack.length > 0) {
+      const current = stack.pop();
+      if (typeof current !== 'object' || current === null) continue;
+
+      scannedNodes += 1;
+      if (scannedNodes > MAX_COMMAND_DATA_SCAN_NODES) {
+        return { kind: 'invalid' };
+      }
+
+      if (Array.isArray(current)) {
+        for (let i = 0; i < current.length; i += 1) {
+          const item: unknown = current[i];
+          if (typeof item === 'object' && item !== null) {
+            stack.push(item);
+          }
+        }
+        continue;
+      }
+
+      for (const key of Object.keys(current)) {
+        const value: unknown = Reflect.get(current, key);
+        if (Object.hasOwn(PAYLOAD_SESSION_ID_KEYS, key)) {
+          if (typeof value !== 'string' || value.trim().length === 0) {
+            return { kind: 'invalid' };
+          }
+          if (resolvedSessionId !== undefined && resolvedSessionId !== value) {
+            return { kind: 'invalid' };
+          }
+          resolvedSessionId = value;
+          continue;
+        }
+        if (typeof value === 'object' && value !== null) {
+          stack.push(value);
+        }
+      }
+    }
+  }
+
+  if (resolvedSessionId !== undefined) {
+    return { kind: 'session', sessionId: resolvedSessionId };
+  }
+
+  if (!CONNECTION_SCOPED_VIEWER_COMMANDS.has(msg.command)) {
+    return { kind: 'invalid' };
+  }
+
+  return { kind: 'none' };
 }
 
 type ReadyPushEntry = {
@@ -596,6 +873,13 @@ const RENAME_ENTRY_TTL_MS = 7 * 24 * 60 * 60 * 1_000;
 export const CLI_ABSENCE_ATTENTION_RESET_MS = 600_000;
 
 export class UserConnectionDO extends DurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.ctx.setWebSocketAutoResponse(
+      new WebSocketRequestResponsePair(VIEWER_PING_FRAME, VIEWER_PONG_FRAME)
+    );
+  }
+
   private static readonly HEARTBEAT_TIMEOUT_MS = 30_000;
   private static readonly WEB_GRANT_CHECK_MS = 30_000;
   private static readonly WEB_GRANT_REFRESH_LEAD_MS = 10_000;
@@ -735,6 +1019,31 @@ export class UserConnectionDO extends DurableObject<Env> {
     ws.close(code, reason);
   }
 
+  private evictCorruptSocket(ws: WebSocket, reason: string): void {
+    if (this.retiredSockets.has(ws)) return;
+    this.retiredSockets.add(ws);
+    this.untrackSocket(ws);
+    console.warn('Evicting WebSocket with corrupt attachment', {
+      reason,
+      readyState: ws.readyState,
+    });
+    try {
+      ws.serializeAttachment(null);
+    } catch {
+      // Closing drops the corrupt attachment from hibernation.
+    }
+    closeWebSocketQuietly(ws, 1011, 'corrupt attachment');
+  }
+
+  private readAttachment(ws: WebSocket): WSAttachment | null {
+    const read = readDeserializedAttachment(ws);
+    if (read.status === 'corrupt') {
+      this.evictCorruptSocket(ws, read.reason);
+      return null;
+    }
+    return read.status === 'valid' ? read.attachment : null;
+  }
+
   private setConnectionSessions(connectionId: string, sessions: HeartbeatSession[]): void {
     this.connectionSessionsRowCount -= this.connectionSessions.get(connectionId)?.length ?? 0;
     this.connectionSessions.set(connectionId, sessions);
@@ -759,11 +1068,11 @@ export class UserConnectionDO extends DurableObject<Env> {
       const tags = typeof this.ctx.getTags === 'function' ? this.ctx.getTags(ws) : [];
       this.trackSocket(ws, tags);
       if (ws.readyState !== WebSocket.OPEN) continue;
-      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      const attachment = this.readAttachment(ws);
       if (attachment?.role === 'cli') openCliConnectionIds.add(attachment.connectionId);
     }
     for (const ws of sockets) {
-      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      const attachment = this.readAttachment(ws);
       if (!attachment) continue;
 
       if (attachment.role === 'cli') {
@@ -855,16 +1164,23 @@ export class UserConnectionDO extends DurableObject<Env> {
 
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
-    const connectionId = url.searchParams.get('connectionId') ?? crypto.randomUUID();
+    const connectionId = url.searchParams.get('connectionId') || crypto.randomUUID();
     const deviceSessionId = url.searchParams.get('deviceSessionId') ?? undefined;
 
     if (role === 'cli') {
       const rawGrant = request.headers.get(CLI_RELAY_GRANT_HEADER);
-      const grant = rawGrant === null ? undefined : cliRelayGrantSchema.parse(JSON.parse(rawGrant));
+      let grant: CliRelayGrant | undefined;
+      if (rawGrant !== null) {
+        try {
+          grant = parseCliRelayGrantHeader(rawGrant);
+        } catch {
+          return new Response('Unauthorized', { status: 401 });
+        }
+      }
       if (
         grant &&
         this.ctx.getWebSockets('cli').some(ws => {
-          const prior = ws.deserializeAttachment() as WSAttachment | null;
+          const prior = this.readAttachment(ws);
           return (
             prior?.role === 'cli' &&
             prior.connectionId === connectionId &&
@@ -891,7 +1207,7 @@ export class UserConnectionDO extends DurableObject<Env> {
         ...(grant ? { grant } : {}),
       };
       this.acceptSocket(server, grant ? ['cli', 'uts-cli'] : ['cli']);
-      server.serializeAttachment(attachment);
+      server.serializeAttachment(toWireAttachment(attachment));
       // The replacement takes the connection id before the closing socket's
       // close event runs, so that event can see it was replaced.
       this.registerLiveCliSocket(server, connectionId, grant);
@@ -922,7 +1238,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       const sessionExpiresAt = url.searchParams.get('sessionExpiresAt');
       const sessionConfirmedAt = url.searchParams.get('sessionConfirmedAt');
       const sessionKid = url.searchParams.get('sessionKid');
-      const grant =
+      const candidateGrant =
         sessionSub !== null &&
         sessionSid !== null &&
         sessionIssuedAt !== null &&
@@ -940,6 +1256,11 @@ export class UserConnectionDO extends DurableObject<Env> {
               ...(sessionKid !== null && { kid: sessionKid }),
             }
           : undefined;
+      const parsedGrant =
+        candidateGrant === undefined
+          ? undefined
+          : attachmentLiveGrantSchema.safeParse(candidateGrant);
+      const grant = parsedGrant?.success ? parsedGrant.data : undefined;
       const grantCheckBy = grant
         ? Number(sessionConfirmedAt) + UserConnectionDO.WEB_GRANT_CHECK_MS
         : undefined;
@@ -951,6 +1272,25 @@ export class UserConnectionDO extends DurableObject<Env> {
       ) {
         return new Response(null, { status: 401 });
       }
+      const legacyInteractive = url.searchParams.get('legacyInteractive') === 'true';
+      const rawLegacySsoOrganizationId = url.searchParams.get('legacySsoOrganizationId');
+      const parsedLegacySsoOrganizationId =
+        rawLegacySsoOrganizationId === null
+          ? { success: false as const }
+          : ssoOrganizationIdSchema.safeParse(rawLegacySsoOrganizationId);
+      const legacySsoOrganizationId = parsedLegacySsoOrganizationId.success
+        ? parsedLegacySsoOrganizationId.data
+        : undefined;
+      const grantSsoAuthenticated =
+        grant !== undefined && url.searchParams.get('sessionSsoAuthenticated') === 'true';
+      const rawGrantSsoOrganizationId = url.searchParams.get('sessionSsoOrganizationId');
+      const parsedGrantSsoOrganizationId =
+        grantSsoAuthenticated && rawGrantSsoOrganizationId !== null
+          ? ssoOrganizationIdSchema.safeParse(rawGrantSsoOrganizationId)
+          : { success: false as const };
+      const grantSsoOrganizationId = parsedGrantSsoOrganizationId.success
+        ? parsedGrantSsoOrganizationId.data
+        : undefined;
       this.replaceWebSocket(connectionId, subscriptionOnly);
       const attachment: WSAttachment = {
         role: 'web',
@@ -960,6 +1300,18 @@ export class UserConnectionDO extends DurableObject<Env> {
         kiloUserId,
         ...(deviceSessionId ? { deviceSessionId } : {}),
         ...(grant ? { grant, grantCheckBy } : {}),
+        ...(grantSsoAuthenticated
+          ? {
+              grantSsoAuthenticated: true as const,
+              ...(grantSsoOrganizationId !== undefined && { grantSsoOrganizationId }),
+            }
+          : {}),
+        ...(legacyInteractive
+          ? {
+              legacyInteractive: true as const,
+              ...(legacySsoOrganizationId !== undefined && { legacySsoOrganizationId }),
+            }
+          : {}),
       };
       this.acceptSocket(server, ['web']);
       server.serializeAttachment(attachment);
@@ -986,7 +1338,7 @@ export class UserConnectionDO extends DurableObject<Env> {
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     this.ensureState();
 
-    const attachment = ws.deserializeAttachment() as WSAttachment | null;
+    const attachment = this.readAttachment(ws);
     if (!attachment) {
       console.warn('WebSocket message from socket with no attachment');
       return;
@@ -1024,7 +1376,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       this.ensureState();
       this.untrackSocket(ws);
 
-      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      const attachment = this.readAttachment(ws);
       if (!attachment) return;
 
       if (attachment.role === 'cli') {
@@ -1040,7 +1392,7 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   webSocketError(ws: WebSocket): void | Promise<void> {
-    const attachment = ws.deserializeAttachment() as WSAttachment | null;
+    const attachment = this.readAttachment(ws);
     console.error('WebSocket error', {
       role: attachment?.role ?? 'unknown',
       connectionId: attachment?.connectionId ?? 'unknown',
@@ -1144,7 +1496,8 @@ export class UserConnectionDO extends DurableObject<Env> {
 
   private closeExpiredRelayGrants(): void {
     for (const ws of this.ctx.getWebSockets('uts-cli')) {
-      const attachment = ws.deserializeAttachment() as CliAttachment;
+      const attachment = this.readAttachment(ws);
+      if (attachment?.role !== 'cli') continue;
       if (attachment.grant) this.isLiveGrantSocket(ws, attachment.grant);
     }
   }
@@ -1966,7 +2319,7 @@ export class UserConnectionDO extends DurableObject<Env> {
 
     if (serialized !== undefined) {
       for (const ws of merged) {
-        const attachment = ws.deserializeAttachment() as WSAttachment | null;
+        const attachment = this.readAttachment(ws);
         if (attachment?.role === 'web' && !this.canSendToWeb(attachment)) continue;
         if (ws.readyState === WebSocket.OPEN) ws.send(serialized);
       }
@@ -1981,7 +2334,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     result: unknown,
     error: unknown
   ): Promise<void> {
-    const respondingAttachment = respondingWs.deserializeAttachment() as WSAttachment | null;
+    const respondingAttachment = this.readAttachment(respondingWs);
     let entry = this.pendingCommands.get(id);
     let rehydrated = false;
     // Captured at the first durable read so the catalog-too-large branch
@@ -2152,14 +2505,9 @@ export class UserConnectionDO extends DurableObject<Env> {
             // abandon terminal processing.
             catWebConnectionId = rehydratedDurable?.webConnectionId ?? 'unknown';
           } else {
+            const entryWebAttachment = this.readAttachment(entry.ws);
             catWebConnectionId =
-              (entry.ws.deserializeAttachment() as WSAttachment | null)?.role === 'web'
-                ? (
-                    entry.ws.deserializeAttachment() as WSAttachment & {
-                      role: 'web';
-                    }
-                  ).connectionId
-                : 'unknown';
+              entryWebAttachment?.role === 'web' ? entryWebAttachment.connectionId : 'unknown';
           }
           try {
             await this.ctx.storage.put(`${PENDING_COMMAND_KEY_PREFIX}${id}`, {
@@ -2275,10 +2623,11 @@ export class UserConnectionDO extends DurableObject<Env> {
           durableResult = undefined;
           durableError = durableError ?? DURABLE_RESULT_TOO_LARGE_ERROR;
         }
+        const entryWebAttachment = this.readAttachment(entry.ws);
         webConnectionId = rehydrated
           ? (rehydratedDurable?.webConnectionId ?? 'unknown')
-          : (entry.ws.deserializeAttachment() as WSAttachment | null)?.role === 'web'
-            ? (entry.ws.deserializeAttachment() as WSAttachment & { role: 'web' }).connectionId
+          : entryWebAttachment?.role === 'web'
+            ? entryWebAttachment.connectionId
             : 'unknown';
 
         await this.ctx.storage.put(`${PENDING_COMMAND_KEY_PREFIX}${id}`, {
@@ -2417,6 +2766,16 @@ export class UserConnectionDO extends DurableObject<Env> {
       kiloSessionId: sessionId,
     });
     if (!accessible) return;
+    if (
+      (await checkLegacyOrganizationSso({
+        connectionString: this.env.HYPERDRIVE?.connectionString,
+        kiloUserId,
+        organizationId: accessible.organizationId,
+        ...webAttachmentSsoContext(attachment),
+      })) !== 'admitted'
+    ) {
+      return;
+    }
     if (attachment.grant) {
       const grant = attachment.grant;
       await this.recheckWebGrant(ws, grant);
@@ -2548,11 +2907,28 @@ export class UserConnectionDO extends DurableObject<Env> {
       return;
     }
 
+    const sessionResolution = resolveWebCommandSessionId(msg);
+    if (sessionResolution.kind === 'invalid') {
+      this.sendToWeb(ws, {
+        type: 'response',
+        id: msg.id,
+        error: INVALID_COMMAND_ERROR,
+      });
+      return;
+    }
+
+    const targetSessionId =
+      sessionResolution.kind === 'session' ? sessionResolution.sessionId : undefined;
+    const resolvedMsg =
+      targetSessionId !== undefined && msg.sessionId !== targetSessionId
+        ? { ...msg, sessionId: targetSessionId }
+        : msg;
+
     // Command-time access recheck: a removed member must not forward a command
-    // to a session they no longer have access to. Catalog commands without a
-    // sessionId skip this check.
+    // to a session they no longer have access to. Only connection-scoped
+    // commands without any envelope or payload session ID skip this check.
     let accessibleSession: AccessibleKiloSession | null = null;
-    if (msg.sessionId) {
+    if (targetSessionId !== undefined) {
       const kiloUserId = attachment.kiloUserId;
       if (!kiloUserId) {
         this.sendToWeb(ws, {
@@ -2564,9 +2940,24 @@ export class UserConnectionDO extends DurableObject<Env> {
       }
       accessibleSession = await resolveAccessibleKiloSession(this.env, {
         kiloUserId,
-        kiloSessionId: msg.sessionId,
+        kiloSessionId: targetSessionId,
       });
       if (!accessibleSession) {
+        this.sendToWeb(ws, {
+          type: 'response',
+          id: msg.id,
+          error: SESSION_ACCESS_DENIED_ERROR,
+        });
+        return;
+      }
+      if (
+        (await checkLegacyOrganizationSso({
+          connectionString: this.env.HYPERDRIVE?.connectionString,
+          kiloUserId,
+          organizationId: accessibleSession.organizationId,
+          ...webAttachmentSsoContext(attachment),
+        })) !== 'admitted'
+      ) {
         this.sendToWeb(ws, {
           type: 'response',
           id: msg.id,
@@ -2579,18 +2970,33 @@ export class UserConnectionDO extends DurableObject<Env> {
     if (orgClaim.kind === 'organization') {
       const kiloUserId = attachment.kiloUserId;
       const organizationId = orgClaim.organizationId;
-      const allowed =
-        kiloUserId !== undefined &&
-        UUID_RE.test(organizationId) &&
-        (accessibleSession !== null
-          ? accessibleSession.organizationId === organizationId
-          : await hasEffectiveOrganizationAccess(
-              getWorkerDb(this.env.HYPERDRIVE.connectionString),
+      let allowed = false;
+      if (kiloUserId !== undefined && UUID_RE.test(organizationId)) {
+        if (accessibleSession !== null) {
+          allowed = accessibleSession.organizationId === organizationId;
+        } else if (attachment.legacyInteractive === true || attachment.grant !== undefined) {
+          try {
+            const access = await readInteractiveOrganizationAccess(
+              getWorkerDb(this.env.HYPERDRIVE.connectionString, {
+                statement_timeout: 2_000,
+              }),
               {
                 kiloUserId,
                 organizationId,
+                ...webAttachmentInteractiveSsoProof(attachment),
               }
-            ));
+            );
+            allowed = access === 'admitted';
+          } catch {
+            allowed = false;
+          }
+        } else {
+          allowed = await hasEffectiveOrganizationAccess(
+            getWorkerDb(this.env.HYPERDRIVE.connectionString),
+            { kiloUserId, organizationId }
+          );
+        }
+      }
       if (!allowed) {
         this.sendToWeb(ws, {
           type: 'response',
@@ -2603,9 +3009,9 @@ export class UserConnectionDO extends DurableObject<Env> {
 
     let targetCli: WebSocket | undefined;
 
-    if (msg.sessionId && msg.connectionId) {
-      const sessionId = msg.sessionId;
-      const connectionId = msg.connectionId;
+    if (resolvedMsg.sessionId && resolvedMsg.connectionId) {
+      const sessionId = resolvedMsg.sessionId;
+      const connectionId = resolvedMsg.connectionId;
       // Viewers send both fields, so a shed row arrives here with no owner at
       // all. Wait for the heartbeat that restores it before reporting a change;
       // a different owner is still rejected at once.
@@ -2621,12 +3027,12 @@ export class UserConnectionDO extends DurableObject<Env> {
         });
         return;
       }
-    } else if (msg.connectionId) {
-      targetCli = this.findCliByConnectionId(msg.connectionId);
-    } else if (msg.sessionId) {
-      targetCli = this.findCliForSession(msg.sessionId);
+    } else if (resolvedMsg.connectionId) {
+      targetCli = this.findCliByConnectionId(resolvedMsg.connectionId);
+    } else if (resolvedMsg.sessionId) {
+      targetCli = this.findCliForSession(resolvedMsg.sessionId);
       if (!targetCli) {
-        const sessionId = msg.sessionId;
+        const sessionId = resolvedMsg.sessionId;
         if (await this.waitForTrimmedOwner(sessionId)) {
           targetCli = this.findCliForSession(sessionId);
         }
@@ -2640,12 +3046,12 @@ export class UserConnectionDO extends DurableObject<Env> {
       this.sendToWeb(ws, {
         type: 'response',
         id: msg.id,
-        error: 'Session owner not found',
+        error: SESSION_OWNER_NOT_FOUND_ERROR,
       });
       return;
     }
 
-    const targetAttachment = targetCli.deserializeAttachment() as WSAttachment | null;
+    const targetAttachment = this.readAttachment(targetCli);
     if (targetAttachment?.role !== 'cli') return;
     if (
       targetAttachment.grant?.personal &&
@@ -2656,10 +3062,10 @@ export class UserConnectionDO extends DurableObject<Env> {
       return;
     }
     const expectedOwnerConnectionId =
-      msg.sessionId && msg.connectionId ? msg.connectionId : undefined;
+      resolvedMsg.sessionId && resolvedMsg.connectionId ? resolvedMsg.connectionId : undefined;
     const targetConnectionId = targetAttachment.connectionId;
 
-    const webAttachment = ws.deserializeAttachment() as WSAttachment | null;
+    const webAttachment = this.readAttachment(ws);
     const webConnectionId =
       webAttachment?.role === 'web' && webAttachment.connectionId
         ? webAttachment.connectionId
@@ -2672,7 +3078,7 @@ export class UserConnectionDO extends DurableObject<Env> {
         entry =>
           entry.ws === ws &&
           entry.command === msg.command &&
-          entry.sessionId === msg.sessionId &&
+          entry.sessionId === resolvedMsg.sessionId &&
           entry.targetConnectionId === targetConnectionId
       )
     ) {
@@ -2740,7 +3146,7 @@ export class UserConnectionDO extends DurableObject<Env> {
               }
               await this.dispatchDurableWebCommand(
                 ws,
-                msg,
+                resolvedMsg,
                 capturedTargetCli,
                 targetConnectionId,
                 expectedOwnerConnectionId,
@@ -2798,7 +3204,7 @@ export class UserConnectionDO extends DurableObject<Env> {
 
     this.dispatchWebCommandSync(
       ws,
-      msg,
+      resolvedMsg,
       targetCli,
       targetConnectionId,
       expectedOwnerConnectionId,
@@ -3280,7 +3686,7 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   private handleWebDisconnect(ws: WebSocket): void {
-    const attachment = ws.deserializeAttachment() as WSAttachment | null;
+    const attachment = this.readAttachment(ws);
     const connectionId = attachment?.role === 'web' ? attachment.connectionId : 'unknown';
 
     // Remove from all subscription sets
@@ -3332,6 +3738,49 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   /**
+   * One session row in the same shape `getActiveSessions` emits, or `null` when
+   * the session is not live on any connected CLI. The owner index answers an
+   * inactive lookup in constant time, before any socket or session scan.
+   */
+  getActiveSession(sessionId: string):
+    | (HeartbeatSession & {
+        connectionId: string;
+        protocolVersion?: string;
+        capabilities?: ConnectionCapabilities;
+      })
+    | null {
+    this.ensureState();
+    const ownerConnectionId = this.sessionOwners.get(sessionId);
+    if (ownerConnectionId === undefined) return null;
+    const liveConnectionIds = this.liveCliConnectionIds();
+    if (!liveConnectionIds.has(ownerConnectionId)) return null;
+    const sessions = this.connectionSessions.get(ownerConnectionId);
+    if (sessions === undefined) return null;
+    const session = sessions.find(row => row.id === sessionId && !row.parentSessionId);
+    if (session === undefined) return null;
+    if (this.sessionOwners.get(session.id) !== ownerConnectionId) return null;
+
+    // Match `aggregateSessions`'s hoisted child attention across live sockets.
+    const hoistedStatus = new Map<string, string>();
+    for (const [connectionId, connectionSessions] of this.connectionSessions) {
+      if (!liveConnectionIds.has(connectionId)) continue;
+      for (const [root, status] of hoistedChildAttention(connectionSessions)) {
+        hoistedStatus.set(root, status);
+      }
+    }
+    const protocolVersion = this.connectionProtocolVersion.get(ownerConnectionId);
+    const capabilities = this.connectionCapabilities.get(ownerConnectionId);
+    return {
+      ...session,
+      status: hoistedStatus.get(session.id) ?? session.status,
+      connectionId: ownerConnectionId,
+      ...(protocolVersion ? { protocolVersion } : {}),
+      ...(capabilities ? { capabilities } : {}),
+      ...(session.platform ? { platform: session.platform } : {}),
+    };
+  }
+
+  /**
    * Live-socket scan of currently connected CLI WebSockets. Each socket whose
    * attachment carries an `instance` (i.e. it is a `kilo remote` spawner)
    * contributes one row; legacy CLIs that predate the spawner never report
@@ -3342,12 +3791,12 @@ export class UserConnectionDO extends DurableObject<Env> {
    * Old attachments can omit metadata; the heartbeat write handles native
    * capacity without discarding their legacy instance identity.
    */
-  getConnectedInstances(): { instances: ConnectedInstanceRow[] } {
+  getConnectedInstances(): { instances: ProducedConnectedInstance[] } {
     this.ensureState();
-    const instances: ConnectedInstanceRow[] = [];
+    const instances: ProducedConnectedInstance[] = [];
     const now = Date.now();
     for (const ws of this.ctx.getWebSockets('cli')) {
-      const att = ws.deserializeAttachment() as WSAttachment | null;
+      const att = this.readAttachment(ws);
       if (att?.role !== 'cli' || !att.instance || ws.readyState !== WebSocket.OPEN) continue;
       if (att.grant && !this.isLiveGrantSocket(ws, att.grant)) continue;
       const heartbeatAt = this.lastHeartbeatAt.get(att.connectionId);
@@ -3391,7 +3840,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     let closed = 0;
     const closedSockets = new Set<WebSocket>();
     for (const ws of this.ctx.getWebSockets()) {
-      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      const attachment = this.readAttachment(ws);
       if (attachment?.deviceSessionId !== deviceSessionId) continue;
       this.retiredSockets.add(ws);
       this.closeSocket(ws, 1000, 'device session revoked');
@@ -3478,14 +3927,15 @@ export class UserConnectionDO extends DurableObject<Env> {
       );
     }
     for (const socket of this.ctx.getWebSockets()) {
-      const parsed = cleanupAttachmentSchema.safeParse(socket.deserializeAttachment());
-      if (!parsed.success) continue;
-      const attachment = parsed.data;
+      const attachment = this.readAttachment(socket);
+      if (!attachment) continue;
       if (attachment.role === 'cli') {
-        socket.serializeAttachment({
-          ...attachment,
-          sessions: attachment.sessions.filter(session => session.id !== sessionId),
-        });
+        socket.serializeAttachment(
+          toWireAttachment({
+            ...attachment,
+            sessions: attachment.sessions.filter(session => session.id !== sessionId),
+          })
+        );
         this.sendToCli(socket, { type: 'unsubscribe', sessionId });
       } else {
         socket.serializeAttachment({
@@ -3541,9 +3991,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       const owner = this.sessionOwners.get(sessionId);
       const socket = owner === undefined ? undefined : this.findCliByConnectionId(owner);
       const attachment =
-        socket?.readyState === WebSocket.OPEN
-          ? (socket.deserializeAttachment() as WSAttachment | null)
-          : undefined;
+        socket?.readyState === WebSocket.OPEN ? this.readAttachment(socket) : undefined;
       if (socket && attachment?.role === 'cli') {
         const previousRootStatuses = new Map(
           this.aggregateSessions().map(session => [session.id, session.status])
@@ -3606,25 +4054,108 @@ export class UserConnectionDO extends DurableObject<Env> {
       parsed.type === 'cloud.sandbox.status'
         ? parsed.data.organizationId
         : null;
-    return this.broadcastWebMessages(
-      [msg, ...rootStatusEvents],
+    const baseAccept =
       liveStateOrganizationId === null
         ? undefined
-        : attachment => attachment.replaced !== 'subscription'
-    );
+        : (attachment: WebAttachment) => attachment.replaced !== 'subscription';
+    const organizationId =
+      liveStateOrganizationId ??
+      ('session' in parsed.data
+        ? parsed.data.session.organizationId
+        : parsed.type === 'session.deleted'
+          ? parsed.data.organizationId
+          : parsed.type === 'workspace.updated'
+            ? (parsed.data.organizationId ?? null)
+            : null);
+    if (organizationId !== null) {
+      const hasEligibleWebSocket = this.activeWebSockets().some(ws => {
+        if (baseAccept === undefined) return true;
+        const attachment = this.readAttachment(ws);
+        return attachment?.role === 'web' && baseAccept(attachment);
+      });
+      if (!hasEligibleWebSocket) return { delivered: 0 };
+      if (!UUID_RE.test(organizationId)) return { delivered: 0 };
+      const kiloUserId = this.ctx.id.name;
+      if (!kiloUserId) return { delivered: 0 };
+      const allowed = await hasEffectiveOrganizationAccess(
+        getWorkerDb(this.env.HYPERDRIVE.connectionString),
+        { kiloUserId, organizationId }
+      );
+      if (!allowed) return { delivered: 0 };
+
+      const accept = await this.organizationBroadcastAccept(kiloUserId, organizationId, baseAccept);
+      return this.broadcastWebMessages([msg, ...rootStatusEvents], accept);
+    }
+    return this.broadcastWebMessages([msg, ...rootStatusEvents], baseAccept);
   }
 
-  async notifyWorkspaceUpdates(worktreeIds: readonly string[]): Promise<{ delivered: number }> {
+  async notifyWorkspaceUpdates(
+    worktreeIds: readonly string[],
+    organizationId?: string | null
+  ): Promise<{ delivered: number }> {
     const ids = WorkspaceUpdateIdsSchema.parse(worktreeIds);
     if (ids.length === 0) return { delivered: 0 };
     this.ensureState();
-    return this.broadcastWebMessages(
-      ids.map(worktreeId => ({
-        type: 'system',
-        event: 'workspace.updated',
-        data: { worktreeId },
-      }))
-    );
+    const messages: WebInboundMessage[] = ids.map(worktreeId => ({
+      type: 'system',
+      event: 'workspace.updated',
+      data: { worktreeId },
+    }));
+    if (organizationId === null || organizationId === undefined) {
+      return this.broadcastWebMessages(messages);
+    }
+    if (!UUID_RE.test(organizationId)) return { delivered: 0 };
+    const kiloUserId = this.ctx.id.name;
+    if (!kiloUserId) return { delivered: 0 };
+    const accept = await this.organizationBroadcastAccept(kiloUserId, organizationId);
+    return this.broadcastWebMessages(messages, accept);
+  }
+
+  /**
+   * Re-scan the live sockets after the membership await: a viewer that connected during the
+   * lookup must still be evaluated against its own legacy SSO proof, and an unadmitted proof
+   * is excluded by the broadcast predicate.
+   */
+  private async organizationBroadcastAccept(
+    kiloUserId: string,
+    organizationId: string,
+    baseAccept?: (attachment: WebAttachment) => boolean
+  ): Promise<(attachment: WebAttachment) => boolean> {
+    const proofs = new Map<string, WebAttachmentSsoProof>();
+    for (const ws of this.activeWebSockets()) {
+      const attachment = this.readAttachment(ws);
+      if (attachment?.role !== 'web') continue;
+      if (baseAccept !== undefined && !baseAccept(attachment)) continue;
+      const proof = webAttachmentSsoProof(attachment);
+      if (proof !== null) proofs.set(webAttachmentSsoProofKey(proof), proof);
+    }
+    const admittedProofs = new Set<string>();
+    for (const [key, proof] of proofs) {
+      const outcome = await checkLegacyOrganizationSso({
+        connectionString: this.env.HYPERDRIVE?.connectionString,
+        kiloUserId,
+        organizationId,
+        ...(proof.interactiveGrant
+          ? {
+              interactiveGrant: true,
+              ssoAuthenticated: proof.ssoAuthenticated,
+              ...(proof.grantSsoOrganizationId !== undefined && {
+                grantSsoOrganizationId: proof.grantSsoOrganizationId,
+              }),
+            }
+          : {
+              legacyInteractive: true,
+              legacySsoOrganizationId: proof.legacySsoOrganizationId,
+            }),
+      });
+      if (outcome === 'admitted') admittedProofs.add(key);
+    }
+    return attachment => {
+      if (baseAccept !== undefined && !baseAccept(attachment)) return false;
+      const proof = webAttachmentSsoProof(attachment);
+      if (proof === null) return true;
+      return admittedProofs.has(webAttachmentSsoProofKey(proof));
+    };
   }
 
   private broadcastWebMessages(
@@ -3635,7 +4166,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     const messages = events.map(message => JSON.stringify(message));
     for (const ws of this.activeWebSockets()) {
       if (accept !== undefined) {
-        const attachment = ws.deserializeAttachment() as WSAttachment | null;
+        const attachment = this.readAttachment(ws);
         if (attachment?.role !== 'web' || !accept(attachment)) continue;
       }
       try {
@@ -3681,7 +4212,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       } satisfies RenameEntry);
       const ws = this.findCliForSession(sessionId);
       if (!ws) return { delivered: false };
-      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      const attachment = this.readAttachment(ws);
       if (attachment?.role !== 'cli' || attachment.kiloUserId !== kiloUserId) {
         return { delivered: false };
       }
@@ -3732,7 +4263,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       } satisfies RenameEntry);
       const ws = this.findCliForSession(sessionId);
       if (!ws) return { delivered: false };
-      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      const attachment = this.readAttachment(ws);
       if (attachment?.role !== 'cli' || attachment.kiloUserId !== kiloUserId) {
         return { delivered: false };
       }
@@ -3774,7 +4305,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       if (row === undefined || row.title !== title) return false;
       const ws = this.findCliForSession(sessionId);
       if (ws !== expectedSocket || this.isSessionDeleted(sessionId)) return false;
-      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      const attachment = this.readAttachment(ws);
       if (attachment?.role !== 'cli' || attachment.kiloUserId !== kiloUserId) return false;
       return await this.trySendToCli(ws, {
         type: 'system',
@@ -3818,7 +4349,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       if (!(await this.isCurrentPersonalRename(tx, kiloUserId, sessionId, title))) return false;
       const ws = this.findCliForSession(sessionId);
       if (ws !== expectedSocket || this.isSessionDeleted(sessionId)) return false;
-      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      const attachment = this.readAttachment(ws);
       if (attachment?.role !== 'cli' || attachment.kiloUserId !== kiloUserId) return false;
       return await this.trySendToCli(ws, {
         type: 'system',
@@ -3865,7 +4396,7 @@ export class UserConnectionDO extends DurableObject<Env> {
   // Helpers
   private isLiveGrantSocket(ws: WebSocket, grant: CliRelayGrant): boolean {
     if (ws.readyState !== WebSocket.OPEN) return false;
-    if (Date.now() < grant.expiresAt) return true;
+    if (Date.now() < grant.expiresAt * 1000) return true;
     this.closeSocket(ws, 4001, 'renew relay token');
     return false;
   }
@@ -3966,8 +4497,10 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   private commandGrantBinding(ws: WebSocket) {
-    const attachment = ws.deserializeAttachment() as CliAttachment | null;
-    return attachment?.grant ? { targetGrantSid: attachment.grant.sid } : {};
+    const attachment = this.readAttachment(ws);
+    return attachment?.role === 'cli' && attachment.grant
+      ? { targetGrantSid: attachment.grant.sid }
+      : {};
   }
 
   private async canRelayCliResponse(
@@ -4032,11 +4565,13 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   private trySendToCli(ws: WebSocket, msg: CLIInboundMessage): boolean | Promise<boolean> {
-    const attachment = ws.deserializeAttachment() as CliAttachment | null;
-    if (attachment?.grant && msg.type !== 'heartbeat_ack') {
-      return this.deliverToAuthorizedCli(ws, attachment, msg);
+    const attachment = this.readAttachment(ws);
+    if (attachment?.role === 'cli' && attachment.grant) {
+      if (msg.type !== 'heartbeat_ack') {
+        return this.deliverToAuthorizedCli(ws, attachment, msg);
+      }
+      if (!this.isLiveGrantSocket(ws, attachment.grant)) return false;
     }
-    if (attachment?.grant && !this.isLiveGrantSocket(ws, attachment.grant)) return false;
     return this.writeCliFrame(ws, msg);
   }
 
@@ -4051,7 +4586,7 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   private sendToWeb(ws: WebSocket, msg: WebInboundMessage): void {
-    const attachment = ws.deserializeAttachment() as WSAttachment | null;
+    const attachment = this.readAttachment(ws);
     if (attachment?.role === 'web' && !this.canSendToWeb(attachment)) return;
     try {
       ws.send(JSON.stringify(msg));
@@ -4083,7 +4618,7 @@ export class UserConnectionDO extends DurableObject<Env> {
   private waitForTrimmedOwner(sessionId: string, connectionId?: string): Promise<boolean> {
     if (this.sessionOwners.has(sessionId)) return Promise.resolve(true);
     const trimmed = this.ctx.getWebSockets('cli').some(ws => {
-      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      const attachment = this.readAttachment(ws);
       return (
         attachment?.role === 'cli' &&
         attachment.sessionsTrimmed !== undefined &&
@@ -4145,7 +4680,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     const keepMarker = (marker ?? 0) > 0 && (fitted.droppedSessions > 0 || !complete);
     const value: CliAttachment = keepMarker ? { ...rest, sessionsTrimmed: marker } : rest;
     try {
-      ws.serializeAttachment(value);
+      ws.serializeAttachment(toWireAttachment(value));
       return;
     } catch (error) {
       if (!isAttachmentCapacityError(error)) {
@@ -4162,11 +4697,13 @@ export class UserConnectionDO extends DurableObject<Env> {
     // alone is small next to the frame limit, so this nearly always fits.
     const { sessions: _sessions, ...metadata } = value;
     try {
-      ws.serializeAttachment({
-        ...metadata,
-        sessions: [],
-        sessionsTrimmed: attachment.sessions.length,
-      });
+      ws.serializeAttachment(
+        toWireAttachment({
+          ...metadata,
+          sessions: [],
+          sessionsTrimmed: attachment.sessions.length,
+        })
+      );
       console.error(
         'CLI socket attachment exceeded the frame after trimming; dropped every session',
         {
@@ -4202,7 +4739,7 @@ export class UserConnectionDO extends DurableObject<Env> {
   private closeStaleSocket(connectionId: string): boolean {
     let found = false;
     for (const ws of this.ctx.getWebSockets('cli')) {
-      const att = ws.deserializeAttachment() as WSAttachment | null;
+      const att = this.readAttachment(ws);
       if (att?.role !== 'cli' || att.connectionId !== connectionId) continue;
       // A reconnect can leave more than one socket on the same id: a closing
       // socket from the previous attempt and a still-open duplicate. Retire all
@@ -4226,7 +4763,7 @@ export class UserConnectionDO extends DurableObject<Env> {
 
   private replaceWebSocket(connectionId: string, subscriptionOnly: boolean): void {
     for (const ws of this.ctx.getWebSockets('web')) {
-      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      const attachment = this.readAttachment(ws);
       if (
         attachment?.role !== 'web' ||
         attachment.connectionId !== connectionId ||
@@ -4244,7 +4781,7 @@ export class UserConnectionDO extends DurableObject<Env> {
 
   private activeWebSockets(): WebSocket[] {
     return this.ctx.getWebSockets('web').filter(ws => {
-      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      const attachment = this.readAttachment(ws);
       return attachment?.role === 'web' && this.canSendToWeb(attachment);
     });
   }
@@ -4323,7 +4860,7 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   private closeWebGrant(ws: WebSocket, reason: 'revoked' | 'unavailable'): void {
-    const attachment = ws.deserializeAttachment() as WSAttachment | null;
+    const attachment = this.readAttachment(ws);
     if (attachment?.role !== 'web' || attachment.replaced === true) return;
     ws.serializeAttachment({ ...attachment, replaced: true });
     this.handleWebDisconnect(ws);
@@ -4336,7 +4873,7 @@ export class UserConnectionDO extends DurableObject<Env> {
 
   private currentWebGrant(ws: WebSocket, expected: LiveGrant): WebAttachment | null {
     if (ws.readyState !== WebSocket.OPEN) return null;
-    const current = ws.deserializeAttachment() as WSAttachment | null;
+    const current = this.readAttachment(ws);
     if (
       current?.role !== 'web' ||
       current.replaced === true ||
@@ -4363,7 +4900,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     const due: Array<{ ws: WebSocket; checked: Promise<void> }> = [];
     for (const ws of this.ctx.getWebSockets('web')) {
       if (ws.readyState !== WebSocket.OPEN) continue;
-      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      const attachment = this.readAttachment(ws);
       if (attachment?.role !== 'web' || attachment.replaced === true || !attachment.grant) continue;
       if (now >= this.webGrantRefreshAt(attachment) || now >= attachment.grant.expiresAt * 1000) {
         due.push({ ws, checked: this.recheckWebGrant(ws, attachment.grant) });
@@ -4392,7 +4929,7 @@ export class UserConnectionDO extends DurableObject<Env> {
   /** Holds a viewer whose check threw for the retry window, capped by its freshness deadline. */
   private deferWebGrantRetry(ws: WebSocket, now: number): void {
     if (ws.readyState !== WebSocket.OPEN) return;
-    const attachment = ws.deserializeAttachment() as WSAttachment | null;
+    const attachment = this.readAttachment(ws);
     if (attachment?.role !== 'web' || attachment.replaced === true || !attachment.grant) return;
     const deadline = attachment.grantCheckBy;
     if (deadline === undefined || deadline <= now) return;
@@ -4462,7 +4999,7 @@ export class UserConnectionDO extends DurableObject<Env> {
 
   private findWebByConnectionId(connectionId: string): WebSocket | undefined {
     for (const ws of this.ctx.getWebSockets('web')) {
-      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      const attachment = this.readAttachment(ws);
       if (
         attachment?.role === 'web' &&
         attachment.connectionId === connectionId &&
@@ -4495,14 +5032,14 @@ export class UserConnectionDO extends DurableObject<Env> {
         ? undefined
         : isOwnerFenced
           ? SESSION_OWNER_CHANGED_ERROR
-          : 'CLI disconnected';
+          : CLI_DISCONNECTED_ERROR;
       const durableError = liveError;
 
       // Step 26: pair the in-memory delete with a durable done transition.
       // Persist the terminal outcome BEFORE sending the live response.
       // If storage.put fails, no live send occurs. A waitUntil retry keeps
       // the terminal outcome fenced while the loop continues.
-      const webAtt = entry.ws.deserializeAttachment() as WSAttachment | null;
+      const webAtt = this.readAttachment(entry.ws);
       if (entry.sessionId && this.isSessionDeleted(entry.sessionId)) continue;
       const durableEntry: PendingCommandEntry = {
         sessionId: entry.sessionId,
@@ -4576,12 +5113,12 @@ export class UserConnectionDO extends DurableObject<Env> {
       );
     }
 
-    const attachment = targetWs.deserializeAttachment() as WSAttachment | null;
+    const attachment = this.readAttachment(targetWs);
     if (cliGone && attachment?.role === 'cli') {
       this.ctx.waitUntil(
         this.finishDurablePendingCommands(
           entry => entry.targetConnectionId === attachment.connectionId,
-          'CLI disconnected',
+          CLI_DISCONNECTED_ERROR,
           handledIds
         )
       );
@@ -4611,7 +5148,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       // Persist the terminal outcome BEFORE sending the live response.
       // If storage.put fails, no live send occurs. A waitUntil retry keeps
       // the terminal outcome fenced while the loop continues.
-      const webAtt = entry.ws.deserializeAttachment() as WSAttachment | null;
+      const webAtt = this.readAttachment(entry.ws);
       if (entry.sessionId && this.isSessionDeleted(entry.sessionId)) continue;
       const durableEntry: PendingCommandEntry = {
         sessionId: entry.sessionId,
@@ -5274,16 +5811,17 @@ export class UserConnectionDO extends DurableObject<Env> {
 
     let nextAlarmAt: number | undefined;
     for (const ws of this.ctx.getWebSockets('uts-cli')) {
-      const attachment = ws.deserializeAttachment() as CliAttachment;
+      const attachment = this.readAttachment(ws);
+      if (attachment?.role !== 'cli') continue;
       if (attachment.grant && this.isLiveGrantSocket(ws, attachment.grant)) {
-        const expiresAt = attachment.grant.expiresAt;
+        const expiresAt = attachment.grant.expiresAt * 1000;
         if (nextAlarmAt === undefined || expiresAt < nextAlarmAt) nextAlarmAt = expiresAt;
       }
     }
     for (const ws of this.ctx.getWebSockets('web')) {
       // A socket awaiting its close handshake must not keep re-arming the alarm.
       if (ws.readyState !== WebSocket.OPEN) continue;
-      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      const attachment = this.readAttachment(ws);
       if (attachment?.role !== 'web' || attachment.replaced === true || !attachment.grant) continue;
       const checkAt = Math.max(
         1,

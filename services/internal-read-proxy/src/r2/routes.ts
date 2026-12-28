@@ -1,6 +1,7 @@
 import {
   INTERNAL_READ_PROXY_PATHS,
   INTERNAL_READ_PROXY_R2_DEFAULT_GET_LENGTH,
+  INTERNAL_READ_PROXY_R2_DEFAULT_LIST_LIMIT,
   InternalReadProxyR2GetRequestSchema,
   InternalReadProxyR2HeadRequestSchema,
   InternalReadProxyR2ListRequestSchema,
@@ -15,7 +16,7 @@ import {
 } from '../routes';
 import { sha256Hex } from '../token-ledger';
 import { utf8ByteLength } from '../upstream';
-import { DEFAULT_R2_LIST_LIMIT, MAX_R2_LIST_BYTES, connectR2, type R2Client } from './client';
+import { MAX_R2_LIST_BYTES, connectR2, type R2Client } from './client';
 
 function r2Definition<Body extends { bucket: InternalReadProxyR2Bucket }>(
   operation: InternalReadProxyOperation<'r2'>,
@@ -75,7 +76,7 @@ export function r2Routes(
           'list',
           InternalReadProxyR2ListRequestSchema,
           body => {
-            const maxKeys = body.limit ?? DEFAULT_R2_LIST_LIMIT;
+            const maxKeys = body.limit ?? INTERNAL_READ_PROXY_R2_DEFAULT_LIST_LIMIT;
             return {
               fields: {
                 maxKeys,

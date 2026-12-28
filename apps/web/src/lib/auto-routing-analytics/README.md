@@ -128,3 +128,25 @@ The comparison takes the grouping rules and two more (`TurnComparisonRules`, def
 | `minimumGroupUsers` | `null`: no minimum of distinct users, and users are not counted | A positive integer, applied like `minimumGroupTurns` |
 
 Callers apply any filters to the inputs, so the minimums apply after filters. A retry does not raise a side's size, which counts distinct closed turns. Costs are not rounded; rounding happens at display. The minimum group size has not had its privacy review, which is due before launch.
+
+## Reading closed turns
+
+[`readTurnRows`](turn-row-source.ts) reads one authorized organization in a repeatable-read, read-only replica transaction. The caller supplies the organization and a half-open period `[start, end)` of at most seven days. `closedTurnsAvailableSince` gives the earliest recorded close in the organization, or `null` if there are none. `getTurnComparison` passes the rows to the grouping and suppression rules above. Both entry points are internal.
+
+### Resumed turns and spend
+
+For each user and session with a close in the period, the reader considers all its close records in that organization. A row listing another row as a continuation absorbs its message IDs, including through chains. The root keeps its own time and reason even when its continuation closed first. Only roots closed in the period count. An isolated cycle uses the earliest close, then the lowest message ID. Switching organizations leaves each organization's roots and continuations separate.
+
+The reader takes billed cost by default. For `costSource: 'market'` a missing market cost contributes zero. It matches attempts by user, original session and client request ID within the organization. The shared request source must supply the recorded client request ID. A missing ID leaves an answer in the period unmatched. For example, a turn and its resumed continuation with 3 and 4 cents in one organization cost 7 cents together even if the same user and session incur 9 cents in another organization.
+
+Usage starts 24 hours before the period. An earlier continuation can extend its turn's window back to 24 hours before the earliest continuation close, capped at seven days before the period start, inclusive. A separate, disjoint read fetches that earlier range only for the affected user and session pairs. Each turn applies its own start. A request unmatched in an earlier period can match a turn in a later period, so coverage across periods can overlap.
+
+### Manual labels
+
+The attempt key is `(usage_id, created_at)`, where the timestamp comes from the UUIDv7 mint time. Billing time can differ. A retry can point into another month through `(request_claim, label_created_at)`. The label must also match the attempt's numeric user ID. The grouping key preserves both claim and timestamp so a later label with the same claim cannot replace a missing one. The grouping core checks the stored attempt user against the usage user and uses only labelled claims.
+
+### Cutoff coverage
+
+For shortened windows the reader checks for matching, non-classifier requests between each uncapped start and the seven-day boundary. It counts affected turns once and excludes the older spend. Both usage and metadata timestamps must fall inside that range. The check groups probes by user and session, then compares each turn's own start against matching message IDs.
+
+This last statement runs in a savepoint with a one-second budget, shortened further by any smaller positive organization timeout. On timeout the report still returns. `internal.coverage.turnsWithUsageCutOff` is then `null`, and `readTurnRows` sets `cutOffCountAvailable` to false. A completed check with no matches yields zero. Other database failures follow the normal usage error path.

@@ -11,6 +11,7 @@ import {
   type CreateSandboxInput,
   type PageQuery,
   type RequestOptions,
+  type SandboxPreflightInput,
   type WriteOptions,
 } from './types.js';
 
@@ -36,6 +37,13 @@ export function createClient(options: ClientOptions) {
     me: (options: RequestOptions = {}) =>
       within(options, op => transport.json(op, routes.me, wire.me)),
     sandboxes: {
+      preflight(body: SandboxPreflightInput, options: RequestOptions = {}) {
+        return within(options, op =>
+          transport.json(op, routes.sandboxPreflight, wire.sandboxPreflight, {
+            json: validateInput(input.sandbox, body),
+          })
+        );
+      },
       create(body: CreateSandboxInput = {}, options: WriteOptions = {}) {
         return within(options, async op =>
           sandboxHandle(
@@ -64,7 +72,7 @@ export function createClient(options: ClientOptions) {
       },
       options: (options: RequestOptions = {}) =>
         within(options, op => transport.json(op, routes.options, wire.options)),
-      stop: (sandboxId: string, options?: RequestOptions) =>
+      stop: (sandboxId: string, options?: WriteOptions) =>
         sandboxCleanup(transport, sandboxId).stop(options),
       delete: (sandboxId: string, options?: RequestOptions) =>
         sandboxCleanup(transport, sandboxId).delete(options),

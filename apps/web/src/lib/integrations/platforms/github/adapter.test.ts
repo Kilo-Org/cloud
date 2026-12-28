@@ -53,6 +53,7 @@ import {
   fetchGitHubBranches,
   fetchGitHubInstallationRequests,
   fetchGitHubRepositories,
+  fetchGitHubRepositoriesForMaintenance,
   fetchOpenPullRequestByNumber,
   fetchPullRequestByNumber,
   getCollaboratorPermissionLevel,
@@ -137,6 +138,27 @@ describe('exchangeGitHubOAuthCode', () => {
       client_id: 'github-client-id',
       client_secret: 'github-client-secret',
       code: 'auth-code',
+      grant_type: 'authorization_code',
+      code_verifier: 'the-code-verifier',
+    });
+  });
+
+  it('includes grant_type and the matching redirect_uri in the token request', async () => {
+    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValueOnce(tokenResponse());
+
+    await exchangeGitHubOAuthCode(
+      'auth-code',
+      'standard',
+      'the-code-verifier',
+      'https://kilo.example/api/integrations/github/connection/callback'
+    );
+
+    expect(requestBody(fetchMock)).toEqual({
+      client_id: 'github-client-id',
+      client_secret: 'github-client-secret',
+      code: 'auth-code',
+      grant_type: 'authorization_code',
+      redirect_uri: 'https://kilo.example/api/integrations/github/connection/callback',
       code_verifier: 'the-code-verifier',
     });
   });
@@ -152,10 +174,12 @@ describe('exchangeGitHubOAuthCode', () => {
 
     const body = requestBody(fetchMock);
     expect(body).not.toHaveProperty('code_verifier');
+    expect(body).not.toHaveProperty('redirect_uri');
     expect(body).toEqual({
       client_id: 'github-client-id',
       client_secret: 'github-client-secret',
       code: 'auth-code',
+      grant_type: 'authorization_code',
     });
   });
 
@@ -524,6 +548,27 @@ describe('fetchPullRequestByNumber', () => {
       baseRef: 'feature/stack-base',
       stackNumber: 2,
       stackPosition: 1,
+      stackSize: 3,
+    });
+  });
+
+  it('derives stack size and position from pull_requests metadata', async () => {
+    mockPullsGet.mockResolvedValue({
+      data: githubPrPayload({
+        stack: {
+          number: 5,
+          position: 1,
+          size: 99,
+          pull_requests: [{ number: 4 }, { number: 7 }, { number: 9 }],
+        },
+      }),
+    });
+
+    const result = await fetchPullRequestByNumber(fetchParams);
+
+    expect(result).toMatchObject({
+      stackNumber: 5,
+      stackPosition: 2,
       stackSize: 3,
     });
   });
@@ -1041,6 +1086,40 @@ describe('fetchGitHubRepositories', () => {
 
     expect(thrown).toBe(failure);
     expect(mockListReposAccessibleToInstallation).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts an in-flight maintenance listing when the caller signal aborts', async () => {
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    mockListReposAccessibleToInstallation.mockImplementationOnce(
+      (params: { request: { signal: AbortSignal } }) => {
+        started.resolve();
+        const { signal } = params.request;
+        const { promise, reject } = Promise.withResolvers<never>();
+        const abort = () => reject(signal.reason ?? new Error('aborted'));
+        if (signal.aborted) abort();
+        else signal.addEventListener('abort', abort, { once: true });
+        return promise;
+      }
+    );
+
+    const read = fetchGitHubRepositoriesForMaintenance('5001', 'standard', controller.signal);
+    await started.promise;
+    controller.abort(new Error('inventory no longer needed'));
+
+    await expect(read).rejects.toThrow('inventory no longer needed');
+    expect(mockListReposAccessibleToInstallation).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips token minting for an already aborted maintenance listing', async () => {
+    const controller = new AbortController();
+    controller.abort(new Error('inventory no longer needed'));
+
+    await expect(
+      fetchGitHubRepositoriesForMaintenance('5001', 'standard', controller.signal)
+    ).rejects.toThrow('inventory no longer needed');
+    expect(mockInstallationAuth).not.toHaveBeenCalled();
+    expect(mockListReposAccessibleToInstallation).not.toHaveBeenCalled();
   });
 });
 

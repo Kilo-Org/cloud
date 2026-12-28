@@ -1,21 +1,24 @@
 import { randomUUID } from 'node:crypto';
 import { and, eq, gte, isNull, lte, sql } from 'drizzle-orm';
 
+import {
+  HOUR_MS,
+  USAGE_HOURLY_SETTLE_MS,
+  USAGE_HOURLY_START,
+  USAGE_ROLLUP_GENERAL_ONLY_DIMENSIONS,
+  USAGE_ROLLUP_SHARED_MEASURES,
+  USAGE_ROLLUP_SHARED_RAW_DIMENSIONS,
+} from '@kilocode/db';
 import { usage_hourly, usage_hourly_hours, usage_hourly_late_arrivals } from '@kilocode/db/schema';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
-import { USAGE_HOURLY_START } from '@kilocode/web-shared/lib/usage-rollup';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { getPostgresErrorCode } from '@/lib/db-errors';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
 import { resolveLookupIds } from '@kilocode/db/lookup-ids';
 import { usageHourlyRequestSource } from '@/lib/usage-analytics/request-source';
 
 export { USAGE_HOURLY_START };
 
-// Allow routine in-flight writes to finish before the :07 run. Later queue
-// deliveries and replays mark the original UTC hour for repair at ingestion.
-const HOUR_SETTLE_MS = 5 * 60 * 1000;
-
-const HOUR_MS = 60 * 60 * 1000;
 const INSERT_BATCH_SIZE = 1_000;
 
 // A busy hour is ~800k usage rows, so a 5-minute slice reads ~70k and takes
@@ -69,29 +72,20 @@ type SliceAggregateRow = UsageHourlyKey & { unmapped: boolean; sales_demo: boole
   [K in keyof Measures]: string;
 };
 
-const MEASURE_NAMES = [
-  'request_count',
-  'input_tokens',
-  'output_tokens',
-  'cache_write_tokens',
-  'cache_hit_tokens',
-  'cost_microdollars',
-  'market_cost_microdollars',
-  'error_count',
-  'cancelled_count',
-  'latency_ms_sum',
-  'latency_count',
-  'generation_time_ms_sum',
-  'generation_time_count',
-] as const satisfies readonly (keyof Measures)[];
+const MEASURE_NAMES = USAGE_ROLLUP_SHARED_MEASURES satisfies readonly (keyof Measures)[];
+
+const RAW_DIMENSIONS = [
+  ...USAGE_ROLLUP_SHARED_RAW_DIMENSIONS,
+  ...USAGE_ROLLUP_GENERAL_ONLY_DIMENSIONS,
+] as const;
 
 /**
  * The hours that may be built at `now`, newest first, as ISO strings: every
- * hour from `USAGE_HOURLY_START` that has settled for `HOUR_SETTLE_MS`.
+ * hour from `USAGE_HOURLY_START` that has settled for `USAGE_HOURLY_SETTLE_MS`.
  */
 export function eligibleUsageHourlyHours(now: Date): string[] {
   const startMs = Date.parse(USAGE_HOURLY_START);
-  const latestEndMs = Math.floor((now.getTime() - HOUR_SETTLE_MS) / HOUR_MS) * HOUR_MS;
+  const latestEndMs = Math.floor((now.getTime() - USAGE_HOURLY_SETTLE_MS) / HOUR_MS) * HOUR_MS;
   const hours: string[] = [];
   for (let endMs = latestEndMs; endMs - HOUR_MS >= startMs; endMs -= HOUR_MS) {
     hours.push(new Date(endMs - HOUR_MS).toISOString());
@@ -187,20 +181,7 @@ async function aggregateSlice(
 }
 
 function keyOf(row: UsageHourlyKey): string {
-  return JSON.stringify([
-    row.user_numeric_id,
-    row.organization_numeric_id,
-    row.model,
-    row.requested_model,
-    row.auto_model_id,
-    row.provider,
-    row.inference_provider,
-    row.feature_id,
-    row.mode_id,
-    row.project,
-    row.is_user_byok,
-    row.is_free,
-  ]);
+  return JSON.stringify(RAW_DIMENSIONS.map(dimension => row[dimension]));
 }
 
 /**
@@ -268,15 +249,6 @@ export type UsageHourlyHourBuild = {
 
 /** Leave the previous build intact if the budget expires or a newer build won. */
 export type UsageHourlyHourStop = { stopped: 'deadline' | 'superseded' };
-
-function postgresErrorCode(error: unknown): string | null {
-  let current = error;
-  for (let depth = 0; depth < 3 && typeof current === 'object' && current !== null; depth++) {
-    if ('code' in current && typeof current.code === 'string') return current.code;
-    current = 'cause' in current ? current.cause : undefined;
-  }
-  return null;
-}
 
 /** Orders by organization, personal usage first, then by user, usage without one last. */
 function compareByScope(a: UsageHourlyKey, b: UsageHourlyKey): number {
@@ -483,7 +455,7 @@ export async function rebuildUsageHourlyHour(
         slicesCompleted: slices,
         durationMs: Date.now() - startedAt,
         errorName: error instanceof Error ? error.name : typeof error,
-        postgresCode: postgresErrorCode(error),
+        postgresCode: getPostgresErrorCode(error),
       })
     );
     throw error;

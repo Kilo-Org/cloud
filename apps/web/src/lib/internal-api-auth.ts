@@ -16,8 +16,6 @@ import {
   STS_WEB_CODE_REVIEWS_HEALTH_READ,
   STS_WEB_DISPATCH_HEALTH_READ,
   STS_WEB_UPTIME_READ,
-  STS_WEB_PAGES_AUTH_EXCHANGE,
-  STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ,
   STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH,
   STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE,
   STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ,
@@ -35,6 +33,7 @@ import {
   STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
+import { SECURITY_CALLBACK_TOKEN_HEADER } from '@kilocode/worker-utils/security-callback-binding';
 import {
   createVerifier,
   httpJwksSource,
@@ -60,6 +59,7 @@ import {
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   isOutsideVercel,
   stsEnvironmentOfRuntime,
@@ -86,6 +86,39 @@ export async function authorizeInternalApiRequest(
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
+  observeInternalAuth(
+    'web',
+    route,
+    'legacy_shared_secret',
+    callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
+  );
+  return null;
+}
+
+/** The 401 response and observation label of a route's legacy bearer-secret check. */
+export type LegacyBearerSecretCheck = {
+  secretName: string;
+  route: string;
+  unauthorizedBody: Record<string, unknown>;
+  unauthorizedHeaders?: HeadersInit;
+};
+
+/**
+ * Verifies a route's legacy bearer secret when the token is present, accepting it with
+ * `observeInternalAuth` and otherwise returning the route's own 401 response.
+ */
+export async function authorizeLegacyBearerSecret(
+  request: Request,
+  { secretName, route, unauthorizedBody, unauthorizedHeaders }: LegacyBearerSecretCheck
+): Promise<NextResponse | null> {
+  const token = extractBearerToken(request.headers.get('authorization'));
+  const secret = token ? await readServerSecret(secretName).catch(() => '') : '';
+  if (!token || !secret || !timingSafeEqual(token, secret)) {
+    return NextResponse.json(unauthorizedBody, {
+      status: 401,
+      ...(unauthorizedHeaders ? { headers: unauthorizedHeaders } : {}),
+    });
+  }
   observeInternalAuth(
     'web',
     route,
@@ -304,25 +337,17 @@ export async function verifyInternalServiceCall<G extends ServiceGrant>(
 type ReceiverMode = 'legacy' | 'dual' | 'sts';
 
 /**
- * One receiving edge: its non-production switch, how its legacy credential travels and the grants
- * STS policy gives its senders.
- * - `nonProductionSwitch`: an unset variable, an empty value or `legacy` keeps only the route's
- *   legacy check outside production; `dual` also accepts an STS token; `sts` accepts only the
- *   token. Any other value refuses every request with 503. Edges without a switch accept legacy
- *   credentials outside production only if they have `legacyHeaders`; all others require STS.
- * - `legacyHeaders`: every header the route's legacy check reads.
- * - `nonProductionLegacyOnly`: outside production, accept only the route's legacy credential.
+ * One receiving edge: how its legacy or external bearer credential travels and the grants STS
+ * policy gives its senders.
+ * - `legacyHeaders`: every header the route's legacy check reads. Outside production, edges with
+ *   `legacyHeaders` accept both legacy and STS credentials; all others require STS.
  * - `bearerSecret`: the legacy secret travels as `Authorization: Bearer <secret>`, the header an
  *   STS token uses too. Under `dual` the route's legacy check runs first on every bearer and an
  *   exact match is legacy; under `sts` every bearer is an STS token and the secret is never read.
- * - `dualPhase`: the edge keeps accepting its legacy credential beside the STS token in
- *   production, on the same grants, until its external sender retires. Production reads no switch
- *   for it; the follow-up that removes the legacy arm deletes this field, and production pins the
- *   edge to STS like every other one.
+ * - `dualPhase`: the edge accepts both its Infisical/STS-managed external bearer secret and its
+ *   scoped STS token in production.
  */
 type ReceiverEdge = {
-  nonProductionSwitch?: string;
-  nonProductionLegacyOnly?: true;
   legacyHeaders?: readonly string[];
   bearerSecret?: true;
   dualPhase?: true;
@@ -357,7 +382,7 @@ function isStsServiceTokenCandidate(token: string | null): boolean {
  */
 const LEGACY_CREDENTIAL_HEADERS = [
   ...SECRET_HEADERS,
-  'x-callback-token',
+  SECURITY_CALLBACK_TOKEN_HEADER,
   'x-bot-callback-token',
 ] as const;
 
@@ -371,7 +396,7 @@ const RECEIVER_EDGES = {
     grants: [{ scope: STS_WEB_BOT_SESSION_CALLBACK.scope, ...CLOUD_AGENT_NEXT }],
   },
   security_analysis_callback: {
-    legacyHeaders: ['x-callback-token'],
+    legacyHeaders: [SECURITY_CALLBACK_TOKEN_HEADER],
     grants: [{ scope: STS_WEB_SECURITY_ANALYSIS_CALLBACK.scope, ...CLOUD_AGENT_NEXT }],
   },
   code_review_status: {
@@ -492,26 +517,21 @@ const RECEIVER_EDGES = {
     ],
   },
   uptime_probe: {
-    nonProductionSwitch: 'UPTIME_PROBE_RECEIVER_AUTH',
     legacyHeaders: ['authorization'],
     bearerSecret: true,
     dualPhase: true,
     grants: [{ scope: STS_WEB_UPTIME_READ.scope, ...WEB_HEALTH_CHECK }],
   },
   code_review_health: {
-    nonProductionSwitch: 'CODE_REVIEW_HEALTH_RECEIVER_AUTH',
     legacyHeaders: ['authorization'],
     bearerSecret: true,
     dualPhase: true,
     grants: [{ scope: STS_WEB_CODE_REVIEWS_HEALTH_READ.scope, ...WEB_HEALTH_CHECK }],
   },
   dispatch_health: {
-    nonProductionLegacyOnly: true,
     grants: [{ scope: STS_WEB_DISPATCH_HEALTH_READ.scope, ...WEB_HEALTH_CHECK }],
   },
   kiloclaw_billing_side_effects: {
-    nonProductionLegacyOnly: true,
-    legacyHeaders: SECRET_HEADERS,
     grants: [
       {
         scope: STS_WEB_KILOCLAW_BILLING_SIDE_EFFECTS_WRITE.scope,
@@ -521,8 +541,6 @@ const RECEIVER_EDGES = {
     ],
   },
   kiloclaw_instance_ready: {
-    nonProductionLegacyOnly: true,
-    legacyHeaders: SECRET_HEADERS,
     grants: [
       {
         scope: STS_WEB_KILOCLAW_INSTANCE_READY_WRITE.scope,
@@ -532,8 +550,6 @@ const RECEIVER_EDGES = {
     ],
   },
   kiloclaw_scheduled_action_side_effects: {
-    nonProductionLegacyOnly: true,
-    legacyHeaders: SECRET_HEADERS,
     grants: [
       {
         scope: STS_WEB_KILOCLAW_SCHEDULED_ACTIONS_WRITE.scope,
@@ -576,19 +592,11 @@ export const OPERATOR_SCOPES = {
 /** How an admitted request authenticated: the route's legacy check, or an STS token's scope. */
 export type InternalServiceCaller = { credential: 'legacy' } | { credential: 'sts'; scope: string };
 
-function receiverMode(edge: ReceiverEdge): ReceiverMode | null {
+function receiverMode(edge: ReceiverEdge): ReceiverMode {
   const production =
     process.env.VERCEL_ENV === 'production' || process.env.VERCEL_TARGET_ENV === 'production';
-  // A dual-phase edge accepts both credential families in production; its follow-up removes the
-  // legacy arm and this branch, restoring the pin below.
   if (production) return edge.dualPhase === true ? 'dual' : 'sts';
-  if (edge.nonProductionLegacyOnly) return 'legacy';
-  const selector = edge.nonProductionSwitch;
-  // Local and preview senders can still run with their existing legacy credentials.
-  if (selector === undefined) return edge.legacyHeaders ? 'dual' : 'sts';
-  const value = process.env[selector];
-  if (value === undefined || value === '' || value === 'legacy') return 'legacy';
-  return value === 'dual' || value === 'sts' ? value : null;
+  return edge.legacyHeaders ? 'dual' : 'sts';
 }
 
 /**
@@ -682,10 +690,6 @@ async function admitInternalServiceRequest(
 ): Promise<NextResponse | InternalServiceCaller> {
   const mode = receiverMode(config);
   if (mode === 'legacy') return legacyResult(legacyCheckFor(edge, legacy));
-  if (mode === null) {
-    log('internal_service_auth_misconfigured', { route });
-    return serviceUnavailable();
-  }
 
   const bearer = request.headers.has('authorization');
   const legacyCredential = (config.legacyHeaders ?? []).some(header => request.headers.has(header));
@@ -791,10 +795,6 @@ export async function internalServiceResourceMetadata(): Promise<Response> {
     if (mode !== 'dual' && mode !== 'sts') continue;
     for (const grant of edge.grants) scopes.add(grant.scope);
   }
-  // The pages-auth routes live outside /api/internal but name this document as their challenge, so
-  // it advertises their scopes.
-  scopes.add(STS_WEB_PAGES_AUTH_EXCHANGE.scope);
-  scopes.add(STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ.scope);
   for (const scope of STANDALONE_INTERNAL_SCOPES) scopes.add(scope);
   const deployment = await webStsDeployment();
   if (deployment === null) return notFound;

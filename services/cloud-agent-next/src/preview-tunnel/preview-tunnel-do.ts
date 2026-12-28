@@ -1,7 +1,9 @@
 import { DurableObject } from 'cloudflare:workers';
+import { isStalePastAlarm, shouldReplaceAlarm } from '@kilocode/worker-utils';
 import { logger } from '../logger.js';
 import { isValidPreviewPort } from '../preview/host.js';
 import { readPreviewParentMarkers } from '../preview/socket-auth.js';
+import { gateResponseBody, utsSocketGate } from '../preview/websocket-bridge.js';
 import { getSandboxControlStub } from '../sandbox-control/stub.js';
 import {
   PREVIEW_MARKER_ALLOCATION_HEADER,
@@ -278,18 +280,33 @@ export class PreviewTunnel extends DurableObject<Env> {
 
   private async armBrowserAlarmNow(epoch: number, candidateAt?: number): Promise<void> {
     if (epoch !== this.alarmEpoch) return;
+    const now = Date.now();
     let next: number;
     if (candidateAt === undefined) {
       next = this.nextBrowserAlarm();
     } else {
-      if (this.armedAlarmAtMs !== null && this.armedAlarmAtMs <= candidateAt) return;
+      if (
+        this.armedAlarmAtMs !== null &&
+        this.armedAlarmAtMs <= candidateAt &&
+        !isStalePastAlarm(this.armedAlarmAtMs, now)
+      )
+        return;
       next = candidateAt;
     }
     if (!Number.isFinite(next)) return;
-    if (this.armedAlarmAtMs !== null && this.armedAlarmAtMs <= next) return;
+    if (
+      this.armedAlarmAtMs !== null &&
+      this.armedAlarmAtMs <= next &&
+      !isStalePastAlarm(this.armedAlarmAtMs, now)
+    )
+      return;
     const existing = await this.ctx.storage.getAlarm();
     if (epoch !== this.alarmEpoch) return;
-    if (existing !== null && existing <= next) {
+    if (existing !== null && isStalePastAlarm(existing, now)) {
+      next = Math.min(next, this.nextBrowserAlarm());
+      if (!Number.isFinite(next)) return;
+    }
+    if (existing !== null && !shouldReplaceAlarm(existing, next, now)) {
       this.armedAlarmAtMs = existing;
       return;
     }
@@ -298,7 +315,7 @@ export class PreviewTunnel extends DurableObject<Env> {
   }
 
   private checkUtsRecord(record: UtsSocketRecord): Promise<UtsSocketRevocationOutcome> {
-    const key = `${record.sub}\0${record.sid}\0${record.issuedAt}\0${record.kid ?? ''}`;
+    const key = `${record.sub}\0${record.sid}\0${record.issuedAt}\0${record.kid ?? ''}\0${record.org ?? ''}`;
     const existing = this.utsChecks.get(key);
     if (existing !== undefined) return existing;
     const pending = checkUtsSocketRevocation(
@@ -470,6 +487,7 @@ export class PreviewTunnel extends DurableObject<Env> {
   private async proxyHttp(request: Request, target: OpenTarget): Promise<Response> {
     const expiryHeader = request.headers.get(PREVIEW_MARKER_EXPIRES_HEADER);
     const expiresAtMs = expiryHeader === null ? undefined : Number(expiryHeader);
+    const parent = readPreviewParentMarkers(request.headers);
     if (
       expiresAtMs !== undefined &&
       (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= Date.now())
@@ -513,7 +531,26 @@ export class PreviewTunnel extends DurableObject<Env> {
       release = null;
       stream.startHeadBackstop(this.limits.headBackstopMs);
       const head = await stream.headResult();
-      if (head.ok) return head.response;
+      if (head.ok) {
+        const body: ReadableStream<Uint8Array> | null = head.response.body;
+        if (body === null || (expiresAtMs === undefined && parent === null)) {
+          return head.response;
+        }
+        return new Response(
+          gateResponseBody(body, {
+            expiresAtMs,
+            ...(parent === null
+              ? {}
+              : {
+                  gate: utsSocketGate({
+                    record: parent,
+                    check: record => this.checkUtsRecord(record),
+                  }),
+                }),
+          }),
+          { status: head.response.status, headers: head.response.headers }
+        );
+      }
       if (expired()) return new Response('Preview session expired', { status: 401 });
       return previewTunnelFailureResponse(head.failure);
     } finally {

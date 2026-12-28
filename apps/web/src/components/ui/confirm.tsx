@@ -29,10 +29,20 @@ type ConfirmFn = (options: ConfirmOptions) => Promise<boolean>;
 
 const ConfirmContext = React.createContext<ConfirmFn | null>(null);
 
-type ConfirmState = ConfirmOptions & { open: boolean };
-type QueuedConfirmation = {
+type PendingConfirmation = {
+  id: number;
   options: ConfirmOptions;
   resolve: (value: boolean) => void;
+};
+type ConfirmationLifecycle = {
+  active: PendingConfirmation | null;
+  queue: PendingConfirmation[];
+};
+
+type RenderedDialog = {
+  id: number;
+  options: ConfirmOptions;
+  open: boolean;
 };
 
 /**
@@ -41,49 +51,71 @@ type QueuedConfirmation = {
  * on Cancel / Escape / outside-click so every dismissal maps to "keep".
  */
 export function ConfirmProvider({ children }: { children: React.ReactNode }) {
-  const [state, setState] = React.useState<ConfirmState | null>(null);
-  const resolverRef = React.useRef<((value: boolean) => void) | null>(null);
-  const queueRef = React.useRef<QueuedConfirmation[]>([]);
+  const lifecycleRef = React.useRef<ConfirmationLifecycle>({ active: null, queue: [] });
+  const nextIdRef = React.useRef(0);
+  // Presentation snapshot: `options` stays populated while the dialog animates closed.
+  const [dialog, setDialog] = React.useState<RenderedDialog | null>(null);
 
-  const settle = React.useCallback((result: boolean) => {
-    const resolve = resolverRef.current;
-    if (!resolve) return;
-    resolverRef.current = null;
-    resolve(result);
-    setState(prev => (prev ? { ...prev, open: false } : prev));
+  const createEntry = React.useCallback(
+    (options: ConfirmOptions, resolve: (value: boolean) => void): PendingConfirmation => ({
+      id: ++nextIdRef.current,
+      options,
+      resolve,
+    }),
+    []
+  );
+
+  const settle = React.useCallback((result: boolean, expectedId?: number) => {
+    const lifecycle = lifecycleRef.current;
+    const settled = lifecycle.active;
+    if (!settled) return;
+    if (expectedId !== undefined && settled.id !== expectedId) return;
+
+    const next = lifecycle.queue.shift() ?? null;
+    lifecycle.active = next;
+    if (next) {
+      setDialog({ id: next.id, options: next.options, open: true });
+    } else {
+      setDialog(prev => (prev ? { ...prev, open: false } : prev));
+    }
+    settled.resolve(result);
   }, []);
 
-  React.useEffect(() => {
-    if (!state || state.open || queueRef.current.length === 0) return;
-    const next = queueRef.current.shift();
-    if (!next) return;
-    resolverRef.current = next.resolve;
-    setState({ ...next.options, open: true });
-  }, [state]);
-
-  const confirm = React.useCallback<ConfirmFn>(options => {
-    if (resolverRef.current) {
-      if (options.queue) {
+  const confirm = React.useCallback<ConfirmFn>(
+    options => {
+      const lifecycle = lifecycleRef.current;
+      if (lifecycle.active) {
+        if (options.queue) {
+          return new Promise<boolean>(resolve => {
+            lifecycle.queue.push(createEntry(options, resolve));
+          });
+        }
+        // Existing callers replace an in-flight prompt rather than queueing.
+        const replaced = lifecycle.active;
         return new Promise<boolean>(resolve => {
-          queueRef.current.push({ options, resolve });
+          const entry = createEntry(options, resolve);
+          lifecycle.active = entry;
+          setDialog({ id: entry.id, options, open: true });
+          replaced.resolve(false);
         });
       }
-      // Existing callers replace an in-flight prompt rather than queueing.
-      resolverRef.current(false);
-      resolverRef.current = null;
-    }
-    return new Promise<boolean>(resolve => {
-      resolverRef.current = resolve;
-      setState({ ...options, open: true });
-    });
-  }, []);
+      return new Promise<boolean>(resolve => {
+        const entry = createEntry(options, resolve);
+        lifecycle.active = entry;
+        setDialog({ id: entry.id, options, open: true });
+      });
+    },
+    [createEntry]
+  );
 
   React.useEffect(
     () => () => {
-      resolverRef.current?.(false);
-      resolverRef.current = null;
-      for (const queued of queueRef.current) queued.resolve(false);
-      queueRef.current = [];
+      const lifecycle = lifecycleRef.current;
+      const settled = lifecycle.active;
+      const queued = lifecycle.queue.splice(0);
+      lifecycle.active = null;
+      settled?.resolve(false);
+      for (const entry of queued) entry.resolve(false);
     },
     []
   );
@@ -95,24 +127,32 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
     [settle]
   );
 
+  const options = dialog?.options;
+  const activeId = dialog?.id;
+
   return (
     <ConfirmContext.Provider value={confirm}>
       {children}
-      <AlertDialog open={state?.open ?? false} onOpenChange={handleOpenChange}>
-        <AlertDialogContent>
+      <AlertDialog open={dialog?.open ?? false} onOpenChange={handleOpenChange}>
+        <AlertDialogContent key={activeId ?? 'closed'}>
           <AlertDialogHeader>
-            <AlertDialogTitle>{state?.title}</AlertDialogTitle>
-            {state?.description != null && (
-              <AlertDialogDescription>{state.description}</AlertDialogDescription>
+            <AlertDialogTitle>{options?.title}</AlertDialogTitle>
+            {options?.description != null && (
+              <AlertDialogDescription>{options.description}</AlertDialogDescription>
             )}
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>{state?.cancelLabel ?? 'Cancel'}</AlertDialogCancel>
+            <AlertDialogCancel>{options?.cancelLabel ?? 'Cancel'}</AlertDialogCancel>
             <AlertDialogAction
-              variant={state?.destructive ? 'destructive' : 'default'}
-              onClick={() => settle(true)}
+              variant={options?.destructive ? 'destructive' : 'default'}
+              onClick={event => {
+                // A double-click's second click can land on a promoted prompt's
+                // freshly mounted action button; require a fresh gesture for it.
+                if (event.detail > 1) return;
+                settle(true, activeId);
+              }}
             >
-              {state?.confirmLabel ?? 'Confirm'}
+              {options?.confirmLabel ?? 'Confirm'}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

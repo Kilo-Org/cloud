@@ -22,7 +22,8 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 jest.mock('@/lib/cloud-agent/session-events', () => ({ queueWorkspaceUpdates: jest.fn() }));
 
-const mockAuthorizeWorkspaceSidebar = jest.fn<(input: unknown) => Promise<unknown>>();
+const mockAuthorizeWorkspaceSidebar =
+  jest.fn<(input: unknown, options?: { signal?: AbortSignal }) => Promise<unknown>>();
 const mockWorkspaceSidebarStatus =
   jest.fn<(options?: { signal?: AbortSignal }) => Promise<unknown>>();
 const mockClient = {
@@ -80,6 +81,18 @@ function callerFor(cloudAgentAuthority?: CloudAgentAuthority, account = user) {
     cloudAgentAuthority,
     headersList: new Headers({ authorization: 'Bearer scoped-token' }),
   } as TRPCContext);
+}
+
+function signalCallerFor(
+  signal: AbortSignal,
+  cloudAgentAuthority?: CloudAgentAuthority,
+  account = user
+) {
+  return createCaller({ user: account, cloudAgentAuthority } as TRPCContext, { signal });
+}
+
+async function flushTicks(count = 12) {
+  for (let index = 0; index < count; index += 1) await Promise.resolve();
 }
 
 function newWorktreeId(): `worktree_${string}` {
@@ -213,6 +226,74 @@ describe('scoped workspace folder grant status', () => {
         organizationId: null,
       })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  function grantStatusForAuthority() {
+    return callerFor(authorityFor(null)).workspaceFolders.grantStatus({ organizationId: null });
+  }
+
+  function workerError(message: string, code: string, httpStatus: number) {
+    return new TRPCClientError(message, {
+      result: { error: { code: -32603, message, data: { code, httpStatus } } },
+    });
+  }
+
+  it.each([
+    [
+      'a TimeoutError',
+      () =>
+        TRPCClientError.from(
+          new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+        ),
+    ],
+    [
+      'an AbortError',
+      () => TRPCClientError.from(new DOMException('The operation was aborted', 'AbortError')),
+    ],
+    [
+      'a nested timeout',
+      () =>
+        TRPCClientError.from(
+          new Error('The operation was aborted', {
+            cause: new DOMException('The operation timed out', 'TimeoutError'),
+          })
+        ),
+    ],
+    [
+      'a fetch network failure',
+      () =>
+        TRPCClientError.from(
+          new TypeError('fetch failed', {
+            cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }),
+          })
+        ),
+    ],
+    ['a raw transport timeout', () => new DOMException('Timed out', 'TimeoutError')],
+    [
+      'a Worker SERVICE_UNAVAILABLE',
+      () =>
+        workerError('Workspace authority is temporarily unavailable', 'SERVICE_UNAVAILABLE', 503),
+    ],
+    ['a Worker TIMEOUT', () => workerError('Worker timed out', 'TIMEOUT', 408)],
+  ])('answers %s with a retryable SERVICE_UNAVAILABLE', async (_label, createError) => {
+    mockWorkspaceSidebarStatus.mockRejectedValueOnce(createError());
+    await expect(grantStatusForAuthority()).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Workspace authority is temporarily unavailable',
+    });
+  });
+
+  it.each([
+    ['UNAUTHORIZED', 401, 'Parent authority is missing'],
+    ['FORBIDDEN', 403, 'Parent authority was revoked'],
+  ] as const)('preserves a Worker %s refusal', async (code, httpStatus, message) => {
+    mockWorkspaceSidebarStatus.mockRejectedValueOnce(workerError(message, code, httpStatus));
+    await expect(grantStatusForAuthority()).rejects.toMatchObject({ code, message });
+  });
+
+  it('fails closed when the Worker answer is not a boolean grant status', async () => {
+    mockWorkspaceSidebarStatus.mockResolvedValueOnce({ allowed: 'yes' });
+    await expect(grantStatusForAuthority()).rejects.toBeInstanceOf(Error);
   });
 });
 
@@ -413,6 +494,21 @@ describe('scoped workspace folder moves', () => {
     }
   );
 
+  it('rejects bulk worktree position updates for scoped authorities', async () => {
+    const folder = await createFolder();
+    const child = await insertWorkspaceSession();
+
+    await expect(
+      callerFor(authorityFor(null)).workspaceFolders.setWorktreePositions({
+        organizationId: null,
+        folderId: folder.id,
+        positions: [{ worktreeId: child.worktreeId, position: 'a1' }],
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(await readWorktree(child.worktreeId)).toBeUndefined();
+    expect(mockAuthorizeWorkspaceSidebar).not.toHaveBeenCalled();
+  });
+
   it('rejects a missing child workspace before the transaction', async () => {
     const folder = await createFolder();
     const child = await insertWorkspaceSession();
@@ -577,6 +673,52 @@ describe('scoped workspace folder listing', () => {
       callerFor(authorityFor(null)).workspaceFolders.list({ organizationId: null })
     ).rejects.toThrow('parent revoked');
     expect(mockAuthorizeWorkspaceSidebar).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers an aborted list before minting a token or revalidating on the worker', async () => {
+    await createFolder();
+    const controller = new AbortController();
+    const abort = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+    controller.abort(abort);
+    const rejection = await signalCallerFor(controller.signal, authorityFor(null))
+      .workspaceFolders.list({ organizationId: null })
+      .catch(error => error);
+    expect(rejection).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
+    expect((rejection as { cause?: unknown }).cause).toBe(abort);
+    expect(mockCreateControlTokenForRequest).not.toHaveBeenCalled();
+    expect(mockAuthorizeWorkspaceSidebar).not.toHaveBeenCalled();
+  });
+
+  it('forwards the caller signal to worker revalidation and stops before reading', async () => {
+    await createFolder();
+    const controller = new AbortController();
+    const abort = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+    const pending = Promise.withResolvers<unknown>();
+    let receivedSignal: AbortSignal | undefined;
+    mockAuthorizeWorkspaceSidebar.mockImplementationOnce((_input, options) => {
+      receivedSignal = options?.signal;
+      return pending.promise;
+    });
+    const selectSpy = jest.spyOn(db, 'select');
+    try {
+      const promise = signalCallerFor(controller.signal, authorityFor(null))
+        .workspaceFolders.list({ organizationId: null })
+        .catch(error => error);
+      await flushTicks();
+      expect(receivedSignal).toBe(controller.signal);
+      controller.abort(abort);
+      pending.resolve({ proof: 'fixture-sidebar-proof' });
+      const rejection = await promise;
+      expect(rejection).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
+      expect((rejection as { cause?: unknown }).cause).toBe(abort);
+      expect(selectSpy).not.toHaveBeenCalled();
+      expect(mockAuthorizeWorkspaceSidebar).toHaveBeenCalledWith(
+        { operation: { type: 'list' } },
+        { signal: controller.signal }
+      );
+    } finally {
+      selectSpy.mockRestore();
+    }
   });
 });
 

@@ -114,7 +114,8 @@ describe('usage writer telemetry caller context', () => {
       payload.prior_microdollar_usage,
       payload.posthog_distinct_id,
       payload.bouncer_usage_event,
-      { entrypoint: 'writer_endpoint', writer_caller: expected }
+      { entrypoint: 'writer_endpoint', writer_caller: expected },
+      ...(source === 'queue' ? [{ onCommit: expect.any(Function) }] : [])
     );
     const logs = [console.log, console.info, console.warn, console.error].flatMap(
       log => jest.mocked(log).mock.calls
@@ -164,6 +165,56 @@ describe('usage writer telemetry caller context', () => {
     const error = new Error('synthetic persistence failure');
     persist.mockRejectedValue(error);
     await expect(POST(request('queue'))).rejects.toBe(error);
+  });
+
+  it.each([
+    [
+      'SecretUnavailableError',
+      Object.assign(new Error('synthetic secret outage'), { name: 'SecretUnavailableError' }),
+    ],
+    [
+      'a query error wrapping SecretUnavailableError',
+      new Error('synthetic query failure', {
+        cause: Object.assign(new Error('synthetic secret outage'), {
+          name: 'SecretUnavailableError',
+        }),
+      }),
+    ],
+    [
+      'a PostgreSQL connection failure',
+      Object.assign(new Error('synthetic connection failure'), { code: '08006' }),
+    ],
+    [
+      'a Node connection refusal',
+      Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+    ],
+  ])('returns retryable 503 instead of 200 not_recorded for %s', async (_label, error) => {
+    persist.mockRejectedValue(error);
+    const response = await POST(request('queue'));
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('retry-after')).toBe('30');
+    await expect(response.json()).resolves.toEqual({ error: 'TEMPORARILY_UNAVAILABLE' });
+    expect(persist).toHaveBeenCalledTimes(1);
+  });
+
+  it('emits unavailable timing on dependency failure diagnostics', async () => {
+    jest.mocked(Math.random).mockReturnValue(0);
+    persist.mockRejectedValue(
+      Object.assign(new Error('synthetic connection failure'), { code: '08006' })
+    );
+    const response = await POST(request('queue'));
+    expect(response.status).toBe(503);
+    const timings = [console.log, console.info, console.warn, console.error]
+      .flatMap(log => jest.mocked(log).mock.calls)
+      .map(([line]) => (typeof line === 'string' && line.startsWith('{') ? JSON.parse(line) : null))
+      .filter(line => line?.type === 'usage_record_timing');
+    expect(timings).toHaveLength(1);
+    expect(timings[0]).toMatchObject({
+      type: 'usage_record_timing',
+      usage_id: id,
+      outcome: 'unavailable',
+    });
   });
 
   it('samples pool waiting during a slow write, not only at its endpoints', async () => {

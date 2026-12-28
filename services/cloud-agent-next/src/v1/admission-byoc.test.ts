@@ -8,7 +8,12 @@ import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spe
 import type { Env } from '../types.js';
 import { ByocAwsProviderError } from '../byoc/aws-errors.js';
 import { fetchAwsByocConnection } from '../byoc/aws-credential-resolver.js';
-import { admitWorkspaceCompute, assertWorkspaceEntitled, resolvePlacement } from './admission.js';
+import {
+  admitWorkspaceCompute,
+  assertWorkspaceEntitled,
+  entitledProviders,
+  resolvePlacement,
+} from './admission.js';
 
 vi.mock('../byoc/aws-credential-resolver.js', async importOriginal => ({
   ...(await importOriginal<typeof AwsResolverModule>()),
@@ -464,5 +469,124 @@ describe('the default provider of a new create', () => {
       status: 400,
       code: 'unsupported_size',
     });
+  });
+});
+
+describe('entitled providers for the options catalog', () => {
+  function withBilling(policy: string, admitted: boolean, byocIds = '*'): Env {
+    return {
+      ...env,
+      BYOC_AWS_IDS: byocIds,
+      CONTAINER_USAGE_METER: {
+        getBillingPolicy: vi.fn(async () => ({ policy, admitted })),
+      },
+    } as unknown as Env;
+  }
+
+  const readyAws = (owner: { userId: string } | { organizationId: string }) =>
+    ({
+      credentialId,
+      setupStatus: 'ready',
+      ...owner,
+    }) as never;
+
+  it('returns aws-ec2 before kilo-managed for a dual-entitled caller', async () => {
+    const principal = { userId: 'user-options-dual', orgId: null };
+    vi.mocked(fetchAwsByocConnection).mockResolvedValueOnce(readyAws({ userId: principal.userId }));
+
+    await expect(entitledProviders(withBilling('charged', true), principal)).resolves.toEqual([
+      { provider: 'aws-ec2', persistence: 'durable' },
+      { provider: 'kilo-managed', persistence: 'durable' },
+    ]);
+    expect(fetchAwsByocConnection).toHaveBeenCalledOnce();
+  });
+
+  it('omits aws-ec2 on a retryable lookup failure and does not cache the failure', async () => {
+    const principal = { userId: 'user-options-transient', orgId: null };
+    vi.mocked(fetchAwsByocConnection)
+      .mockRejectedValueOnce(new ByocAwsProviderError('byoc_aws_not_ready', { retryable: true }))
+      .mockResolvedValueOnce(readyAws({ userId: principal.userId }));
+
+    await expect(entitledProviders(withBilling('charged', true), principal)).resolves.toEqual([
+      { provider: 'kilo-managed', persistence: 'durable' },
+    ]);
+    await expect(entitledProviders(withBilling('charged', true), principal)).resolves.toEqual([
+      { provider: 'aws-ec2', persistence: 'durable' },
+      { provider: 'kilo-managed', persistence: 'durable' },
+    ]);
+    expect(fetchAwsByocConnection).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns an empty list on a retryable lookup failure without managed entitlement', async () => {
+    const principal = { userId: 'user-options-transient-unmanaged', orgId: null };
+    vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
+      new ByocAwsProviderError('byoc_aws_not_ready', { retryable: true })
+    );
+
+    await expect(entitledProviders(withBilling('shadow', false), principal)).resolves.toEqual([]);
+  });
+
+  it.each([
+    {
+      label: 'a non-retryable lookup failure',
+      setup: () =>
+        vi
+          .mocked(fetchAwsByocConnection)
+          .mockRejectedValueOnce(new ByocAwsProviderError('byoc_aws_not_ready')),
+    },
+    {
+      label: 'a non-ready connection',
+      setup: () =>
+        vi.mocked(fetchAwsByocConnection).mockResolvedValueOnce({
+          credentialId,
+          setupStatus: 'pending',
+        } as never),
+    },
+  ])('omits aws-ec2 on $label while preserving kilo-managed', async ({ label, setup }) => {
+    const principal = { userId: `user-options-${label.replaceAll(' ', '-')}`, orgId: null };
+    setup();
+
+    await expect(entitledProviders(withBilling('charged', true), principal)).resolves.toEqual([
+      { provider: 'kilo-managed', persistence: 'durable' },
+    ]);
+  });
+
+  it('returns an empty list for an unenrolled caller without a BYOC lookup', async () => {
+    const principal = { userId: 'user-options-unenrolled', orgId: null };
+    vi.mocked(fetchAwsByocConnection).mockResolvedValue(readyAws({ userId: principal.userId }));
+
+    await expect(entitledProviders(withBilling('charged', false, ''), principal)).resolves.toEqual(
+      []
+    );
+    expect(fetchAwsByocConnection).not.toHaveBeenCalled();
+  });
+
+  it('returns an empty list for shadow managed billing without BYOC entitlement', async () => {
+    const principal = { userId: 'user-options-shadow', orgId: null };
+
+    await expect(entitledProviders(withBilling('shadow', true, ''), principal)).resolves.toEqual(
+      []
+    );
+    expect(fetchAwsByocConnection).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: 'personal', principal: { userId: 'user-options-byoc-only', orgId: null } },
+    {
+      label: 'organization',
+      principal: { userId: 'user-options-org-member', orgId: 'org-options-byoc-only' },
+    },
+  ])('returns only aws-ec2 for a BYOC-only $label caller', async ({ principal }) => {
+    vi.mocked(fetchAwsByocConnection).mockResolvedValueOnce(
+      readyAws(
+        principal.orgId === null
+          ? { userId: principal.userId }
+          : { organizationId: principal.orgId }
+      )
+    );
+
+    await expect(entitledProviders(withBilling('shadow', false), principal)).resolves.toEqual([
+      { provider: 'aws-ec2', persistence: 'durable' },
+    ]);
   });
 });

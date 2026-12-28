@@ -1,3 +1,5 @@
+/* eslint-disable max-lines -- The changes screen composes the capture, file, review, and comment surfaces.
+ * The route scope props add a small wrapper around the content component. */
 // A session's changes, read from the session's saved worktree capture: the
 // changed-file list, one file's patch, and a review the reader builds by
 // commenting on diff lines and sends to the agent as one message. The capture
@@ -5,7 +7,7 @@
 // opened. A session with no Cloud Agent (a remote or finished CLI session) has
 // no capture to refresh and keeps the read-only session diff.
 
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 
@@ -26,20 +28,174 @@ import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
 import { formatDate } from '@/lib/format';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
+import { clearDraft, saveDraft, sessionChangesReviewDraftKey } from '@/lib/persist/drafts';
+import { parseTimestamp } from '@/lib/utils';
+import { useDraftFlushOnBackground } from '@/lib/persist/use-draft-flush';
+import { useFencedDraftLoad } from '@/lib/persist/use-draft-load';
 import {
   EMPTY_SESSION_CHANGES_DRAFT,
+  isSessionChangesDraftForScope,
   type SessionChangesDraft,
   type SessionChangesFile,
-  sessionChangesStaleCommentIds,
+  sessionChangesReviewDraftScope,
+  sessionChangesReviewWorkspaceScope,
 } from '@/lib/session-changes-review';
 
-export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string }>) {
+export function SessionChangesScreen({
+  sessionId,
+  cloudAgentSessionId,
+  organizationId,
+}: Readonly<{
+  sessionId: string;
+  cloudAgentSessionId?: string | null;
+  organizationId?: string;
+}>) {
+  return (
+    <SessionChangesScreenContent
+      key={sessionId}
+      sessionId={sessionId}
+      initialCloudAgentSessionId={cloudAgentSessionId}
+      initialOrganizationId={organizationId}
+    />
+  );
+}
+
+function SessionChangesScreenContent({
+  sessionId,
+  initialCloudAgentSessionId,
+  initialOrganizationId,
+}: Readonly<{
+  sessionId: string;
+  initialCloudAgentSessionId?: string | null;
+  initialOrganizationId?: string;
+}>) {
   const { t } = useTranslation();
   const colors = useThemeColors();
 
-  const data = useSessionChangesData(sessionId);
+  const data = useSessionChangesData(sessionId, {
+    initialCloudAgentSessionId,
+    initialOrganizationId,
+  });
   const [openFile, setOpenFile] = useState<SessionChangesFile | null>(null);
-  const [draft, setDraft] = useState<SessionChangesDraft>(EMPTY_SESSION_CHANGES_DRAFT);
+
+  // The review draft lives in the encrypted account draft store once the
+  // session's account and workspace resolve, scoped to the Cloud Agent session
+  // so sessions sharing a worktree never share a draft. Edits made while the
+  // stored draft is still loading are kept and persisted; an older stored draft
+  // never overwrites them.
+  const draftUserId = data.cloudSession?.userId;
+  const workspaceScope =
+    data.cloudAgentSessionId === null
+      ? undefined
+      : sessionChangesReviewWorkspaceScope({
+          cloudAgentSessionId: data.cloudAgentSessionId,
+          worktreeId: data.cloudSession?.worktreeId,
+        });
+  const draftScope =
+    data.cloudAgentSessionId === null
+      ? undefined
+      : sessionChangesReviewDraftScope({
+          cloudAgentSessionId: data.cloudAgentSessionId,
+          worktreeId: data.cloudSession?.worktreeId,
+        });
+  const reviewDraftKey =
+    draftScope === undefined
+      ? undefined
+      : sessionChangesReviewDraftKey(data.organizationId, draftScope);
+  const draftOwnerId = reviewDraftKey === undefined ? undefined : draftUserId;
+  const validateDraft = useCallback(
+    (value: unknown): value is SessionChangesDraft =>
+      draftUserId !== undefined &&
+      workspaceScope !== undefined &&
+      data.cloudAgentSessionId !== null &&
+      isSessionChangesDraftForScope(value, {
+        userId: draftUserId,
+        organizationId: data.organizationId,
+        workspaceScope,
+        cloudAgentSessionId: data.cloudAgentSessionId,
+      }),
+    [draftUserId, workspaceScope, data.cloudAgentSessionId, data.organizationId]
+  );
+  const reviewDraftLoad = useFencedDraftLoad<SessionChangesDraft>({
+    userId: draftOwnerId,
+    isIdentityLoading: data.sessionQuery.isPending,
+    entityKey: reviewDraftKey ?? '',
+    validate: validateDraft,
+  });
+  useDraftFlushOnBackground(draftOwnerId, reviewDraftKey, true);
+
+  const [draft, setDraftState] = useState<SessionChangesDraft>(EMPTY_SESSION_CHANGES_DRAFT);
+  const draftIdentity =
+    draftOwnerId === undefined || reviewDraftKey === undefined
+      ? null
+      : `${draftOwnerId}\u0000${reviewDraftKey}`;
+  // Drafts edited in this mount, keyed by identity: returning to an identity
+  // after another resolves must restore its local edit instead of skipping
+  // hydration or showing the other identity's comments.
+  const localDraftsRef = useRef(new Map<string, SessionChangesDraft>());
+  const displayedDraftIdentityRef = useRef<string | null>(null);
+  const hydratedDraftIdentityRef = useRef<string | null>(null);
+  const clearReviewDraft = useCallback(
+    async (userId: string, entityKey: string, identity: string) => {
+      const superseded = () => {
+        const local = localDraftsRef.current.get(identity);
+        return local !== undefined && local.comments.length > 0;
+      };
+      const firstClear = await clearDraft(userId, entityKey);
+      if (firstClear || superseded()) {
+        return;
+      }
+      const secondClear = await clearDraft(userId, entityKey);
+      if (secondClear || superseded()) {
+        return;
+      }
+      // Removal still failed: replace the stored review with an empty draft so
+      // a sent or discarded review cannot hydrate again on the next visit.
+      saveDraft(userId, entityKey, EMPTY_SESSION_CHANGES_DRAFT);
+    },
+    []
+  );
+  const setDraft = useCallback(
+    (nextDraft: SessionChangesDraft) => {
+      if (draftOwnerId !== undefined && reviewDraftKey !== undefined) {
+        const identity = `${draftOwnerId}\u0000${reviewDraftKey}`;
+        localDraftsRef.current.set(identity, nextDraft);
+        if (nextDraft.comments.length === 0) {
+          void clearReviewDraft(draftOwnerId, reviewDraftKey, identity);
+        } else {
+          saveDraft(draftOwnerId, reviewDraftKey, nextDraft);
+        }
+      }
+      setDraftState(nextDraft);
+    },
+    [draftOwnerId, reviewDraftKey, clearReviewDraft]
+  );
+  useEffect(() => {
+    if (draftIdentity === null) {
+      if (displayedDraftIdentityRef.current !== null) {
+        displayedDraftIdentityRef.current = null;
+        hydratedDraftIdentityRef.current = null;
+        setDraftState(EMPTY_SESSION_CHANGES_DRAFT);
+      }
+      return;
+    }
+    const localDraft = localDraftsRef.current.get(draftIdentity);
+    if (!reviewDraftLoad.settled) {
+      if (displayedDraftIdentityRef.current !== draftIdentity) {
+        displayedDraftIdentityRef.current = draftIdentity;
+        hydratedDraftIdentityRef.current = null;
+        setDraftState(localDraft ?? EMPTY_SESSION_CHANGES_DRAFT);
+      }
+      return;
+    }
+    if (hydratedDraftIdentityRef.current === draftIdentity) {
+      return;
+    }
+    hydratedDraftIdentityRef.current = draftIdentity;
+    displayedDraftIdentityRef.current = draftIdentity;
+    setDraftState(localDraft ?? reviewDraftLoad.value ?? EMPTY_SESSION_CHANGES_DRAFT);
+  }, [draftIdentity, reviewDraftLoad.settled, reviewDraftLoad.value]);
+
   const file = useSessionChangesFile({
     openFile,
     snapshot: data.snapshot,
@@ -50,30 +206,14 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
     worktreeId: data.cloudSession?.worktreeId,
     draft,
   });
-  const staleCommentIds = useMemo(
-    () =>
-      sessionChangesStaleCommentIds({
-        draft,
-        snapshot: data.snapshot,
-        userId: data.cloudSession?.userId,
-        organizationId: data.organizationId,
-        cloudAgentSessionId: data.cloudAgentSessionId,
-        worktreeId: data.cloudSession?.worktreeId,
-      }),
-    [
-      draft,
-      data.snapshot,
-      data.cloudSession?.userId,
-      data.cloudSession?.worktreeId,
-      data.organizationId,
-      data.cloudAgentSessionId,
-    ]
-  );
   const review = useSessionChangesReview({
     draft,
     setDraft,
+    snapshot: data.snapshot,
     cloudAgentSessionId: data.cloudAgentSessionId,
     organizationId: data.organizationId,
+    userId: data.cloudSession?.userId,
+    worktreeId: data.cloudSession?.worktreeId,
     mode: data.cloudSession?.mode,
     model: data.cloudSession?.model,
     variant: data.cloudSession?.variant,
@@ -81,7 +221,6 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
     patchState: file.patchState,
     capture: file.capture,
     commentsForFile: file.commentsForFile,
-    staleCommentIds,
   });
 
   const {
@@ -112,11 +251,13 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
     reviewOpen,
     sent,
     sending,
+    commentStatuses,
     reviewBlock,
     initialCommentText,
     setReviewOpen,
     setSendError,
     resetCommentError,
+    retryVerification,
     openComment,
     submitComment,
     cancelComment,
@@ -136,7 +277,9 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
   const asOf = useMemo(() => {
     if (snapshot !== null) {
       return t('agentChat.sessionChanges.asOf', {
-        time: formatDate(new Date(snapshot.capturedAt), i18n.language, { timeStyle: 'short' }),
+        time: formatDate(parseTimestamp(snapshot.capturedAt), i18n.language, {
+          timeStyle: 'short',
+        }),
       });
     }
     if (diffHasCapture) {
@@ -303,7 +446,7 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
       <SessionChangesReviewSheet
         visible={reviewOpen}
         draft={draft}
-        staleCommentIds={staleCommentIds}
+        commentStatuses={commentStatuses}
         block={reviewBlock}
         error={sendError}
         sending={sending}
@@ -311,9 +454,12 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
           setReviewOpen(false);
           setSendError(undefined);
         }}
-        onSend={sendReview}
+        onSend={() => {
+          void sendReview();
+        }}
         onDiscard={discardReview}
         onRemoveComment={removeComment}
+        onRetryVerification={retryVerification}
       />
       {dialog}
     </View>

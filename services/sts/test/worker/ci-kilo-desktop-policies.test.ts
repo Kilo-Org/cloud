@@ -84,6 +84,7 @@ function claims(entry: (typeof CASES)[number], event = 'workflow_dispatch') {
     environment: entry.environment,
     sub: `${SUBJECT}:environment:${entry.environment}:ref:${MAIN}`,
     ref: MAIN,
+    ref_protected: 'true',
     event_name: event,
     workflow_ref: workflow(entry.caller),
     job_workflow_ref: workflow(entry.job),
@@ -118,17 +119,19 @@ describe.each(CASES)('$workload', entry => {
       expect(policy.dynamic).toEqual([]);
       expect(policy.environmentGrants).toEqual({});
       expect(identity.refs).toEqual([MAIN]);
+      expect(identity.requireRefProtected).toBe(true);
       expect(identity.events).toEqual(entry.events);
       expect(identity.jobWorkflowEvents).toBeUndefined();
       expect(identity.jobWorkflowRefs).toEqual([workflow(entry.job)]);
       expect(identity.repoContextRef).toEqual({ callerWorkflowRef: workflow(entry.caller) });
       expect(policy.secrets).toEqual(entry.names);
-      // Every name resolves through /shared; a plain local /ci row may still shadow its /shared
-      // twin until the cleanup deletes it, so none is local-only.
+      // Every Desktop CI workload (both protected-main Preview and Stable release tracks) resolves
+      // canonical signing, notarization, and Sentry credentials through /shared with zero
+      // localOnlySecrets overrides.
       expect(policy.localOnlySecrets).toBeUndefined();
       const { path } = bundleFolder(policy);
       expect(path).toBe(`/ci/${entry.workload}`);
-      // Wave 4 drops the temporary Desktop preview aliases; no Desktop CI policy approves an
+      // Wave 4 dropped the temporary Desktop preview aliases; no Desktop CI policy approves an
       // alias, so every granted name resolves straight from its canonical /shared row.
       expect(policy.aliases).toBeUndefined();
       const shared = {
@@ -212,6 +215,20 @@ describe.each(CASES)('$workload', entry => {
       });
     }
   );
+
+  it.each([
+    ['missing', undefined],
+    ['false', 'false'],
+    ['boolean true', true],
+    ['uppercase', 'TRUE'],
+  ] as const)('refuses a token with ref_protected %s', async (_label, ref_protected) => {
+    const token = await signToken(github, { ...claims(entry), ref_protected });
+    expect(await production.verify(token)).toMatchObject({
+      status: 'denied',
+      reason: 'identity_rejected',
+      subject: { actor: entry.workload },
+    });
+  });
 
   it.each([
     ['release finalizer', { job_workflow_ref: workflow('publish_release.yml') }],
@@ -329,5 +346,25 @@ describe('Desktop custom GitHub subjects', () => {
         },
       })
     ).toContain('identity.repoContextRef must pin the caller workflow to the only listed ref');
+  });
+
+  it.each(CASES)(
+    'keeps $workload resolving secrets from /shared without local-only overrides',
+    entry => {
+      const { policy } = desktopPolicy(entry.workload);
+      expect(policyFileProblems(policy)).toEqual([]);
+      expect(policy.localOnlySecrets).toBeUndefined();
+      expect(policy.aliases).toBeUndefined();
+    }
+  );
+
+  it.each(CASES.map(entry => entry.workload))('requires a protected ref on %s', workload => {
+    const { policy, identity } = desktopPolicy(workload);
+    expect(identity.requireRefProtected).toBe(true);
+    const unprotected = { ...identity };
+    delete unprotected.requireRefProtected;
+    expect(policyFileProblems({ ...policy, identity: unprotected })).toContain(
+      'identity.repoContextRef requires identity.requireRefProtected: true on a production policy'
+    );
   });
 });

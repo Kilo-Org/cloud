@@ -62,8 +62,6 @@ const startProof = {
   user_id: null,
 } as BrowserContinuation;
 
-const savedSwitch = process.env.UTS_BROWSER_DBSC;
-
 function callback() {
   return GET(
     new NextRequest(
@@ -95,13 +93,7 @@ beforeEach(() => {
     });
 });
 
-afterEach(() => {
-  if (savedSwitch === undefined) delete process.env.UTS_BROWSER_DBSC;
-  else process.env.UTS_BROWSER_DBSC = savedSwitch;
-});
-
-test('with UTS_BROWSER_DBSC on, sign-in offers DBSC registration for the published generation', async () => {
-  process.env.UTS_BROWSER_DBSC = 'on';
+test('sign-in offers DBSC registration for the published generation on supported origins', async () => {
   const response = await callback();
 
   expect(response.status).toBe(303);
@@ -122,17 +114,7 @@ test('with UTS_BROWSER_DBSC on, sign-in offers DBSC registration for the publish
   ).toBe(false);
 });
 
-test('with UTS_BROWSER_DBSC unset, the sign-in is unchanged and reads no DBSC key', async () => {
-  delete process.env.UTS_BROWSER_DBSC;
-  const response = await callback();
-
-  expect(response.status).toBe(303);
-  expect(response.headers.get('secure-session-registration')).toBeNull();
-  expect(readNextAuthSecret).not.toHaveBeenCalled();
-});
-
 test('an unreadable challenge key still completes the sign-in, without the offer', async () => {
-  process.env.UTS_BROWSER_DBSC = 'on';
   jest.mocked(readNextAuthSecret).mockRejectedValue(new Error('unavailable'));
   const response = await callback();
 

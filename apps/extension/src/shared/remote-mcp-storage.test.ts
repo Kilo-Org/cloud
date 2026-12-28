@@ -118,7 +118,7 @@ describe('remote MCP URL policy', () => {
       'https://remote.example/mcp?base=/'
     );
     expect(normalizeRemoteMcpUrl('https://REMOTE.example:443/mcp/')).toBe(
-      'https://REMOTE.example:443/mcp'
+      'https://remote.example/mcp'
     );
   });
 });
@@ -823,6 +823,31 @@ describe('remote MCP storage', () => {
         url: 'https://remote.example/mcp',
       })
     ).toThrow('Remote MCP URL is already saved.');
+
+    expect(() =>
+      upsertRemoteMcpServer(store, {
+        allowInSafeMode: false,
+        auth: { type: 'none' },
+        displayName: 'Third',
+        enabled: true,
+        url: 'https://REMOTE.example:443/mcp',
+      })
+    ).toThrow('Remote MCP URL is already saved.');
+  });
+
+  it('deduplicates servers whose URLs differ by host casing and default port', () => {
+    const first = { ...savedServer };
+    const second = {
+      ...savedServer,
+      id: 'server-2',
+      slug: 'server-two',
+      url: 'https://REMOTE.example:443/mcp/',
+    };
+
+    const store = normalizeRemoteMcpStore({ servers: [first, second] });
+
+    expect(store.servers.map(server => server.id)).toStrictEqual([first.id]);
+    expect(store.servers[0]?.url).toBe('https://remote.example/mcp');
   });
 
   it('uniquifies slugs for same-named servers', () => {

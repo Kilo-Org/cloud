@@ -153,7 +153,11 @@ const FINDINGS = `
 // An ACL left NULL holds the owner's default privileges only, so it explodes to nothing. The
 // recursive walk covers the whole partition descendant tree (sub-partitions included), and both
 // table and column ACLs are read at every level, not only on direct children of `audit_events`.
-const AUDIT_PARTITION_GRANTS = `
+// A partition owned by anyone other than the partitioned table's owner holds its owner's
+// default privileges invisibly to the grant walk above (a NULL ACL explodes to nothing), so
+// owner mismatch is its own finding over the same descendant tree. Both findings come from one
+// walk of that tree.
+const AUDIT_PARTITION_ACCESS = `
   WITH RECURSIVE descendants AS (
     SELECT child.oid
     FROM pg_inherits
@@ -167,52 +171,75 @@ const AUDIT_PARTITION_GRANTS = `
     FROM pg_inherits
     JOIN descendants AS ancestor ON ancestor.oid = pg_inherits.inhparent
     JOIN pg_class AS child ON child.oid = pg_inherits.inhrelid
-  )
-  SELECT partition, grantee, privilege FROM (
-    SELECT child.relname::text AS partition,
+  ),
+  grants AS (
+    SELECT 'grant'::text AS kind,
+      child.relname::text AS partition,
       CASE WHEN acl.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(acl.grantee)::text END AS grantee,
-      acl.privilege_type::text AS privilege
+      acl.privilege_type::text AS privilege,
+      NULL::text AS owner
     FROM descendants
     JOIN pg_class AS child ON child.oid = descendants.oid
     CROSS JOIN LATERAL aclexplode(child.relacl) AS acl
     WHERE acl.grantee <> child.relowner
     UNION
-    SELECT child.relname::text AS partition,
+    SELECT 'grant'::text AS kind,
+      child.relname::text AS partition,
       CASE WHEN acl.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(acl.grantee)::text END AS grantee,
-      (acl.privilege_type || ' (' || att.attname || ')')::text AS privilege
+      (acl.privilege_type || ' (' || att.attname || ')')::text AS privilege,
+      NULL::text AS owner
     FROM descendants
     JOIN pg_class AS child ON child.oid = descendants.oid
     JOIN pg_attribute AS att ON att.attrelid = child.oid AND att.attnum > 0 AND NOT att.attisdropped
     CROSS JOIN LATERAL aclexplode(att.attacl) AS acl
     WHERE acl.grantee <> child.relowner
-  ) AS grants
-  ORDER BY 1, 2, 3`;
-
-// A partition owned by anyone other than the partitioned table's owner holds its owner's
-// default privileges invisibly to the grant walk above (a NULL ACL explodes to nothing), so
-// owner mismatch is its own finding over the same descendant tree.
-const AUDIT_PARTITION_OWNERS = `
-  WITH RECURSIVE descendants AS (
-    SELECT child.oid
-    FROM pg_inherits
-    JOIN pg_class AS parent ON parent.oid = pg_inherits.inhparent
-    JOIN pg_namespace AS ns ON ns.oid = parent.relnamespace
-    JOIN pg_class AS child ON child.oid = pg_inherits.inhrelid
-    WHERE ns.nspname = 'uts'
-      AND parent.relname = 'audit_events'
-    UNION
-    SELECT child.oid
-    FROM pg_inherits
-    JOIN descendants AS ancestor ON ancestor.oid = pg_inherits.inhparent
-    JOIN pg_class AS child ON child.oid = pg_inherits.inhrelid
+  ),
+  owners AS (
+    SELECT 'owner'::text AS kind,
+      child.relname::text AS partition,
+      NULL::text AS grantee,
+      NULL::text AS privilege,
+      pg_get_userbyid(child.relowner)::text AS owner
+    FROM descendants
+    JOIN pg_class AS child ON child.oid = descendants.oid
+    JOIN pg_class AS parent ON parent.relname = 'audit_events'
+    JOIN pg_namespace AS ns ON ns.oid = parent.relnamespace AND ns.nspname = 'uts'
+    WHERE child.relowner <> parent.relowner
+  ),
+  entries AS (
+    SELECT * FROM grants
+    UNION ALL
+    SELECT * FROM owners
   )
-  SELECT child.relname::text AS partition, pg_get_userbyid(child.relowner)::text AS owner
-  FROM descendants
-  JOIN pg_class AS child ON child.oid = descendants.oid
-  JOIN pg_class AS parent ON parent.relname = 'audit_events'
-  JOIN pg_namespace AS ns ON ns.oid = parent.relnamespace AND ns.nspname = 'uts'
-  WHERE child.relowner <> parent.relowner
-  ORDER BY 1, 2`;
+  SELECT CASE kind
+    WHEN 'grant' THEN jsonb_build_object(
+      'kind', 'grant',
+      'partition', partition,
+      'grantee', grantee,
+      'privilege', privilege
+    )
+    ELSE jsonb_build_object(
+      'kind', 'owner',
+      'partition', partition,
+      'owner', owner
+    )
+  END AS entry
+  FROM entries
+  ORDER BY entries.partition, entries.grantee, entries.privilege, entries.owner`;
+
+const AuditPartitionEntrySchema = z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('grant'),
+    partition: z.string(),
+    grantee: z.string(),
+    privilege: z.string(),
+  }),
+  z.strictObject({
+    kind: z.literal('owner'),
+    partition: z.string(),
+    owner: z.string(),
+  }),
+]);
 
 export async function checkPlatformAccess(client: pg.Client): Promise<PlatformAccessReport> {
   const members = await client.query(DATA_ROLE_MEMBERS, [PREDEFINED_DATA_ROLES]);
@@ -222,8 +249,11 @@ export async function checkPlatformAccess(client: pg.Client): Promise<PlatformAc
     IDENTITY_STORE_SCHEMAS,
     PREDEFINED_DATA_ROLES,
   ]);
-  const partitionGrants = await client.query(AUDIT_PARTITION_GRANTS);
-  const partitionOwners = await client.query(AUDIT_PARTITION_OWNERS);
+  const partitionAccess = await client.query(AUDIT_PARTITION_ACCESS);
+  const entries = z
+    .array(z.strictObject({ entry: AuditPartitionEntrySchema }))
+    .parse(partitionAccess.rows)
+    .map(row => row.entry);
   return {
     dataRoleMembers: z.array(DataRoleMemberSchema).parse(members.rows),
     presentRoles: z
@@ -231,7 +261,13 @@ export async function checkPlatformAccess(client: pg.Client): Promise<PlatformAc
       .parse(present.rows)
       .map(row => row.role),
     findings: z.array(PlatformRoleFindingSchema).parse(findings.rows),
-    auditPartitionGrants: z.array(AuditPartitionGrantSchema).parse(partitionGrants.rows),
-    auditPartitionOwners: z.array(AuditPartitionOwnerSchema).parse(partitionOwners.rows),
+    auditPartitionGrants: entries
+      .filter(entry => entry.kind === 'grant')
+      .map(({ partition, grantee, privilege }) =>
+        AuditPartitionGrantSchema.parse({ partition, grantee, privilege })
+      ),
+    auditPartitionOwners: entries
+      .filter(entry => entry.kind === 'owner')
+      .map(({ partition, owner }) => AuditPartitionOwnerSchema.parse({ partition, owner })),
   };
 }

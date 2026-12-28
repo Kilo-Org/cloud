@@ -42,6 +42,13 @@ export function lexMarkdown(value: string): TokensList {
   return tokens;
 }
 
+const additionalClearers: (() => void)[] = [];
+
+/** Register a module-level markdown cache to reset with the parse caches. */
+export function registerMarkdownParseCacheClearer(clear: () => void): void {
+  additionalClearers.push(clear);
+}
+
 /**
  * For tests: drop every module-level parse artifact so a suite starts cold. The
  * caches are warm for the life of a process, so without this a suite that spies
@@ -51,4 +58,7 @@ export function lexMarkdown(value: string): TokensList {
 export function clearMarkdownParseCachesForTests(): void {
   markdownTokenCache.clear();
   markdownHtmlSplitCache.clear();
+  for (const clear of additionalClearers) {
+    clear();
+  }
 }

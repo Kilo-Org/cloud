@@ -8,11 +8,15 @@ import {
   platform_integrations,
   type User,
 } from '@kilocode/db/schema';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { admitOperation } from '@kilocode/db/operation-ledger';
 
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { reapStaleCodeReviews } from './reap-stale-reviews';
+import {
+  reapStaleCodeReviews,
+  REAP_STALE_REVIEW_HOURS,
+  staleReviewCondition,
+} from './reap-stale-reviews';
 
 const REPO = `test-org/reap-stale-${Date.now()}`;
 
@@ -121,19 +125,66 @@ describe('reapStaleCodeReviews against the database', () => {
   });
 
   it('does not reselect rows it already terminalized', async () => {
-    const reviewId = await insertReview({ status: 'queued', hoursOld: 72 });
+    const staleAgeHours = REAP_STALE_REVIEW_HOURS + 24;
+    const reviewId = await insertReview({ status: 'queued', hoursOld: staleAgeHours });
 
     await reapStaleCodeReviews(500);
-    const secondRun = await reapStaleCodeReviews(500);
+    const [terminalizedRow] = await db
+      .select()
+      .from(cloud_agent_code_reviews)
+      .where(eq(cloud_agent_code_reviews.id, reviewId));
+    expect(terminalizedRow.status).toBe('failed');
+
+    // Age the terminalized row past the staleness threshold so the selection
+    // predicate, not a fresh timestamp, is what keeps it out of a later run.
+    const age = sql.raw(`now() - interval '${staleAgeHours} hours'`);
+    await db
+      .update(cloud_agent_code_reviews)
+      .set({
+        started_at: age as never,
+        updated_at: age as never,
+        completed_at: age as never,
+      })
+      .where(eq(cloud_agent_code_reviews.id, reviewId));
+    const [agedRow] = await db
+      .select({
+        status: cloud_agent_code_reviews.status,
+        updated_at: cloud_agent_code_reviews.updated_at,
+        completed_at: cloud_agent_code_reviews.completed_at,
+        isPastStalenessCutoff: sql<boolean>`COALESCE(
+          ${cloud_agent_code_reviews.started_at},
+          ${cloud_agent_code_reviews.updated_at},
+          ${cloud_agent_code_reviews.created_at}
+        ) < now() - interval '${sql.raw(String(REAP_STALE_REVIEW_HOURS))} hours'`,
+      })
+      .from(cloud_agent_code_reviews)
+      .where(eq(cloud_agent_code_reviews.id, reviewId));
+
+    // If the row were not actually aged past the cutoff, a later run would skip
+    // it on timestamp alone and never exercise the terminal-status exclusion.
+    expect(agedRow.status).toBe('failed');
+    expect(agedRow.isPastStalenessCutoff).toBe(true);
+
+    await reapStaleCodeReviews(500);
+
+    // Scope the assertion to this fixture: other stale rows in the shared
+    // database can legitimately be selected without being terminalized if a
+    // concurrent writer touches them mid-run. Querying with the production
+    // predicate proves terminal rows are excluded structurally, rather than
+    // reconstructing an equivalent predicate in the test.
+    const [stillSelectedRow] = await db
+      .select({ id: cloud_agent_code_reviews.id })
+      .from(cloud_agent_code_reviews)
+      .where(and(eq(cloud_agent_code_reviews.id, reviewId), staleReviewCondition()));
+    expect(stillSelectedRow).toBeUndefined();
 
     const [row] = await db
       .select()
       .from(cloud_agent_code_reviews)
       .where(eq(cloud_agent_code_reviews.id, reviewId));
     expect(row.status).toBe('failed');
-    // The second run may pick up other suites' fixtures, but not this row: its
-    // status is terminal, so the selection predicate excludes it structurally.
-    expect(secondRun.selected).toBeGreaterThanOrEqual(0);
+    expect(row.completed_at).toBe(agedRow.completed_at);
+    expect(row.updated_at).toBe(agedRow.updated_at);
   });
 
   it('settles the admitted ledger row and emits one code_review_settled outbox row', async () => {

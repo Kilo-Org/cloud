@@ -34,7 +34,7 @@ export function OrgKiloPassGroup({
   const seatPurchaseQuery = useQuery(
     trpc.organizations.kiloPass.eligibleSeatPurchase.queryOptions(
       { organizationId },
-      { enabled: Boolean(organizationId) && summaryQuery.isSuccess && !hasVisibleAgreement }
+      { enabled: Boolean(organizationId) && !summaryQuery.isError && !hasVisibleAgreement }
     )
   );
   const seatPurchase = seatPurchaseQuery.isSuccess ? seatPurchaseQuery.data : undefined;

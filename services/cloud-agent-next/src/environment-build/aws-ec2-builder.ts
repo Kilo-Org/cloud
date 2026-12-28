@@ -1,4 +1,3 @@
-import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { ProviderLifecycleError } from '../sandbox-control/provider-failure.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
@@ -8,6 +7,7 @@ import {
   type AwsStackProxyEgressPolicy,
 } from '../aws-stack-proxy/egress-grants.js';
 import { awsEc2FilesystemBase } from '../byoc/aws-ec2-provider.js';
+import { isTransientAwsRequestError } from '../byoc/aws-errors.js';
 import { createAwsEc2RuntimeAccess } from '../byoc/aws-ec2-runtime.js';
 import { awsEc2Ref, createAwsEc2Lifecycle } from '../sandbox-control/aws-ec2-lifecycle.js';
 import { createAwsEc2SnapshotCapture } from '../sandbox-control/aws-ec2-snapshot.js';
@@ -41,10 +41,7 @@ const RETRYABLE_START_REASONS: ReadonlySet<string> = new Set([
  * deadline. Setup reads reach this point already normalized to `ProviderLifecycleError`.
  */
 function awsBuilderStartFailure(error: unknown): unknown {
-  if (
-    error instanceof AwsRequestError &&
-    (error.status === 0 || error.status === 429 || error.status >= 500)
-  )
+  if (isTransientAwsRequestError(error))
     return new BuilderRetryableError('AWS builder request is temporarily unavailable');
   // A broker outage is not a build failure: the next tick retries once STS answers again.
   if (error instanceof SecretUnavailableError && error.retryable)

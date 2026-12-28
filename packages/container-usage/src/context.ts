@@ -1,36 +1,50 @@
 import { z } from 'zod';
-import { usageContextFingerprint, usageContextSchema, type UsageContext } from './contracts';
+import {
+  billingActorSchema,
+  billingEpochMsSchema,
+  billingSeqSchema,
+  billingSubjectSchema,
+  billingUsageSinceLastSchema,
+  stopDetailsSchema,
+  usageContextFingerprint,
+  usageContextSchema,
+  type UsageContext,
+} from './contracts';
 
 const BILLING_CONTEXT_STORAGE_KEY = 'container-usage:billing-context:v1';
 
+const persistedBillingSubjectSchema = billingSubjectSchema.loose();
+const persistedBillingActorSchema = billingActorSchema.loose();
+
 export const billingContextSchema = usageContextSchema
-  .extend({
-    startEpochMs: z.number().int().nonnegative().finite(),
+  .safeExtend({
+    subject: persistedBillingSubjectSchema,
+    actor: persistedBillingActorSchema,
+    onBehalfOf: persistedBillingSubjectSchema.optional(),
+    startEpochMs: billingEpochMsSchema,
     generation: z.uuid(),
     measurementStarted: z.boolean(),
-    nextSeq: z.number().int().positive().max(2_147_483_647).default(1),
-    usageMeasuredAtMs: z.number().int().nonnegative().finite(),
-    stoppedObservedAtMs: z.number().int().nonnegative().finite().optional(),
+    nextSeq: billingSeqSchema.default(1),
+    usageMeasuredAtMs: billingEpochMsSchema,
+    stoppedObservedAtMs: billingEpochMsSchema.optional(),
     pendingHeartbeat: z
       .object({
-        seq: z.number().int().positive().finite(),
-        usageSinceLast: z.number().int().nonnegative().max(2_147_483_647),
-        measuredAtMs: z.number().int().nonnegative().finite(),
+        seq: billingSeqSchema,
+        usageSinceLast: billingUsageSinceLastSchema,
+        measuredAtMs: billingEpochMsSchema,
       })
-      .strict()
+      .loose()
       .optional(),
-    pendingStop: z
-      .object({
-        seq: z.number().int().positive().max(2_147_483_647),
-        usageSinceLast: z.number().int().nonnegative().max(2_147_483_647),
-        measuredAtMs: z.number().int().nonnegative().finite(),
-        reason: z.enum(['exit', 'runtime_signal', 'activity_expired']),
-        exitCode: z.number().int().min(-256).max(255).optional(),
+    pendingStop: stopDetailsSchema
+      .extend({
+        seq: billingSeqSchema,
+        usageSinceLast: billingUsageSinceLastSchema,
+        measuredAtMs: billingEpochMsSchema,
       })
-      .strict()
+      .loose()
       .optional(),
   })
-  .strict();
+  .loose();
 export type BillingContext = z.infer<typeof billingContextSchema>;
 export type SetBillingContextInput = UsageContext & { startEpochMs: number };
 
@@ -86,11 +100,33 @@ export async function getBillingContext(
   return billingContextSchema.parse(stored);
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function additiveTopLevelFields(record: unknown): Record<string, unknown> {
+  if (!isRecord(record)) return {};
+  const knownKeys = billingContextSchema.shape;
+  return Object.fromEntries(Object.entries(record).filter(([key]) => !(key in knownKeys)));
+}
+
 export async function updateBillingContext(
   storage: BillingContextStorage,
   context: BillingContext
 ): Promise<void> {
-  await storage.put(BILLING_CONTEXT_STORAGE_KEY, billingContextSchema.parse(context));
+  const parsed = billingContextSchema.parse(context);
+  const stored = await storage.get(BILLING_CONTEXT_STORAGE_KEY);
+  let next: BillingContext = parsed;
+  if (stored !== undefined) {
+    const existing = billingContextSchema.safeParse(stored);
+    if (existing.success && existing.data.generation === parsed.generation) {
+      next = {
+        ...additiveTopLevelFields(stored),
+        ...parsed,
+      };
+    }
+  }
+  await storage.put(BILLING_CONTEXT_STORAGE_KEY, next);
 }
 
 export async function clearBillingContext(storage: BillingContextStorage): Promise<void> {
@@ -106,9 +142,11 @@ export function usageContextFromBillingContext(context: BillingContext): UsageCo
     service: context.service,
     instanceId: context.instanceId,
     sku: context.sku,
-    subject: context.subject,
-    actor: context.actor,
-    onBehalfOf: context.onBehalfOf,
+    subject: { type: context.subject.type, id: context.subject.id },
+    actor: { type: context.actor.type, id: context.actor.id },
+    onBehalfOf: context.onBehalfOf
+      ? { type: context.onBehalfOf.type, id: context.onBehalfOf.id }
+      : undefined,
     sessionId: context.sessionId,
     workspaceId: context.workspaceId,
     metadata: context.metadata,

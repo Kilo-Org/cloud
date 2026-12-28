@@ -1,3 +1,7 @@
+// Fallback model for reviews whose config carries no model_slug. This is
+// intentionally not PRIMARY_DEFAULT_MODEL: new configs already default to
+// PRIMARY_DEFAULT_MODEL via createDefaultCodeReviewConfig, while existing
+// configs without a model must keep resolving to Claude Sonnet.
 export const DEFAULT_CODE_REVIEW_MODEL = 'anthropic/claude-sonnet-4.6';
 
 export const DEFAULT_CODE_REVIEW_MODE = 'code' as const;
@@ -23,6 +27,5 @@ export const DEFAULT_LIST_OFFSET = 0;
  */
 export const MAX_INLINE_COMMENT_BODY_CHARS = 500;
 
-export const CODE_REVIEW_TRIGGER_ACTIONS = ['opened', 'synchronize', 'reopened'] as const;
-
-export const GITHUB_PR_EVENT_TYPE = 'pull_request';
+export const STALE_QUEUED_CODE_REVIEW_MINUTES = 5;
+export const STALE_RUNNING_CODE_REVIEW_MINUTES = 90;

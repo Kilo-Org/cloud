@@ -1,6 +1,9 @@
 import type { CustomLlmDefinition } from '@kilocode/db/schema-types';
 import { applyPricingTiers } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
-import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import {
+  customLlmMayTrainOnPrompts,
+  isFreeModel,
+} from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { withLegacyVariants } from '@kilocode/web-shared/lib/ai-gateway/providers/legacy-variants';
 import { orderOpenCodeSettings } from './order-opencode-variants';
 import { hasCustomLlmAccess } from './access';
@@ -23,6 +26,7 @@ const FREE_PRICING = {
 
 export async function convertCustomLlmToCatalogModel(publicId: string, model: CustomLlmDefinition) {
   const opencode = orderOpenCodeSettings(model.opencode_settings);
+  const isFree = await isFreeModel(publicId);
   return {
     id: publicId,
     canonical_slug: publicId,
@@ -48,8 +52,8 @@ export async function convertCustomLlmToCatalogModel(publicId: string, model: Cu
     per_request_limits: null,
     supported_parameters: ['max_tokens', 'temperature', 'tools', 'reasoning', 'include_reasoning'],
     default_parameters: {},
-    isFree: await isFreeModel(publicId),
-    mayTrainOnYourPrompts: model.may_train_on_prompts !== false,
+    isFree,
+    mayTrainOnYourPrompts: customLlmMayTrainOnPrompts(model, isFree),
     opencode: opencode && withLegacyVariants(opencode),
   };
 }

@@ -1,10 +1,10 @@
 import { TRPCError } from '@trpc/server';
-import { WRAPPER_SOCKET_LOSS_ERROR_CODE } from '@kilocode/app-shared/cloud-agent-error';
-import type { ZodType } from 'zod';
 import {
-  classifyWrapperSocketLoss,
   WRAPPER_REQUEST_TIMED_OUT,
-} from '../../control-plane/sandbox/wrapper-control-errors.js';
+  WRAPPER_SOCKET_LOSS_ERROR_CODE,
+} from '@kilocode/app-shared/cloud-agent-error';
+import type { ZodType } from 'zod';
+import { classifyWrapperSocketLoss } from '../../control-plane/sandbox/wrapper-control-errors.js';
 import { logger } from '../../logger.js';
 import { readKiloRequest } from '../../sandbox-session/session-rpc.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';

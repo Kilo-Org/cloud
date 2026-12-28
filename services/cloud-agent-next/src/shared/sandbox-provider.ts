@@ -69,6 +69,8 @@ export type ProviderDescriptor = {
   credentialTransport: CredentialTransport;
   /** Absent when the provider cannot prove personal-signing egress at all. */
   commitSigningProof: CommitSigningProof | null;
+  /** Builds and workspaces on this provider can hold contained repository authority. */
+  managedRepositories: boolean;
   /** The runtime is retired and starts no new compute. */
   retired: boolean;
 };
@@ -82,6 +84,7 @@ export const PROVIDER_DESCRIPTORS = {
     uniqueAllocationName: true,
     credentialTransport: 'host-proxy',
     commitSigningProof: 'aws-stack-proxy',
+    managedRepositories: true,
     retired: false,
   },
   cloudflare: {
@@ -94,6 +97,7 @@ export const PROVIDER_DESCRIPTORS = {
     uniqueAllocationName: false,
     credentialTransport: 'outbound-proxy',
     commitSigningProof: null,
+    managedRepositories: false,
     retired: true,
   },
   // Vercel BYOC compute is retired. Stored pins, locators and session metadata
@@ -107,6 +111,7 @@ export const PROVIDER_DESCRIPTORS = {
     uniqueAllocationName: true,
     credentialTransport: 'network-policy',
     commitSigningProof: null,
+    managedRepositories: false,
     retired: true,
   },
   'cloudflare-containers': {
@@ -119,6 +124,7 @@ export const PROVIDER_DESCRIPTORS = {
     uniqueAllocationName: false,
     credentialTransport: 'outbound-proxy',
     commitSigningProof: 'runtime-proxy-origin',
+    managedRepositories: true,
     retired: false,
   },
 } as const satisfies Readonly<Record<AgentSandboxProvider, ProviderDescriptor>>;
@@ -135,6 +141,24 @@ export function isRetiredSandboxProvider(
 ): provider is RetiredSandboxProvider {
   return PROVIDER_DESCRIPTORS[provider].retired;
 }
+
+/** A provider whose builds and workspaces can hold contained repository authority. */
+export type ManagedRepositoryProvider = {
+  [
+    Provider in AgentSandboxProvider
+  ]: (typeof PROVIDER_DESCRIPTORS)[Provider]['managedRepositories'] extends true ? Provider : never;
+}[AgentSandboxProvider];
+
+export function isManagedRepositoryProvider(
+  provider: AgentSandboxProvider
+): provider is ManagedRepositoryProvider {
+  return PROVIDER_DESCRIPTORS[provider].managedRepositories;
+}
+
+/** Derived from the provider descriptor facts so repository authority cannot drift. */
+export const MANAGED_REPOSITORY_PROVIDERS = AGENT_SANDBOX_PROVIDERS.filter(
+  isManagedRepositoryProvider
+) as unknown as readonly [ManagedRepositoryProvider, ...ManagedRepositoryProvider[]];
 
 export function providerUsesOutboundCredentialProxy(provider: AgentSandboxProvider): boolean {
   return PROVIDER_DESCRIPTORS[provider].credentialTransport === 'outbound-proxy';

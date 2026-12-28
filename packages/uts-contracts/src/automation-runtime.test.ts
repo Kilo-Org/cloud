@@ -85,6 +85,15 @@ describe('automation execution source', () => {
     expect(
       readAutomationRuntimeSource({ ...security, target: `finding:${firstRequest}` }, undefined)
     ).toBeNull();
+    expect(
+      readAutomationRuntimeSource(
+        {
+          ...security,
+          target: `finding:11111111-1111-1111-1111-111111111111:${'a'.repeat(64)}`,
+        },
+        undefined
+      )
+    ).toBeNull();
   });
 
   it('keeps webhook namespaces opaque and isolates each request and reenrollment', async () => {

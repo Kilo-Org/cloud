@@ -1,6 +1,7 @@
 import {
   MintResultSchema,
   StsTransportError,
+  TOKEN_SIGNER_DEADLINE_MS,
   mintBrokerProof,
   parseRpcResult,
   validateBrokerProofOptions,
@@ -21,10 +22,10 @@ export type { BrokerProofEnv, BrokerProofOptions } from '@kilocode/sts-contracts
 export type WorkerServiceTokensOptions = { brokerProof: BrokerProofOptions };
 
 /**
- * STS answers a mint over the binding within its 5 s signer deadline; the rest is transit and a
- * loaded isolate.
+ * STS answers a mint over the binding within its signer deadline; the rest is transit and a loaded
+ * isolate.
  */
-export const WORKER_ATTEMPT_TIMEOUT_MS = 10_000;
+export const WORKER_ATTEMPT_TIMEOUT_MS = TOKEN_SIGNER_DEADLINE_MS + 5_000;
 
 /**
  * The STS entrypoint as a consumer's service binding exposes it. A Worker binds the class as

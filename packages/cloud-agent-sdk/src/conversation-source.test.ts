@@ -7,10 +7,16 @@ import {
   hasUnresolvedKilo2Assets,
   isCompactionSummaryPart,
   kilo2AssetKey,
+  kilo2PartPosition,
   kilo2ToolFileId,
   readKilo2Messages,
 } from './kilo2-source-messages';
-import { kilo2MessageSchema, kilo2PartId } from '@kilocode/session-ingest-contracts';
+import {
+  kilo2MessageSchema,
+  kilo2PartFileId,
+  kilo2PartId,
+  kilo2SummaryPartId,
+} from '@kilocode/session-ingest-contracts';
 import { findLatestContextUsage } from './context-usage';
 
 const session = {
@@ -266,7 +272,12 @@ describe('versioned native conversation sources', () => {
           event: {
             id: 'evt_reasoning',
             type: 'session.reasoning.ended',
-            data: { sessionID: session.id, assistantMessageID: message.id, ordinal: 0 },
+            data: {
+              sessionID: session.id,
+              assistantMessageID: message.id,
+              ordinal: 0,
+              text: 'Summarizing',
+            },
           },
         })
       ).events[0]
@@ -481,6 +492,155 @@ describe('versioned native conversation sources', () => {
       wire('conversation.message.updated', { sessionID: session.id, source, message: assistant })
     );
     expect(reader.read(raw)).toEqual([]);
+  });
+
+  it('rejects malformed native text and reasoning payloads without throwing', () => {
+    const reader = createConversationSourceReader();
+    const emit = (type: string, data: Record<string, unknown>) =>
+      reader.read(
+        wire('conversation.event', {
+          sessionID: session.id,
+          source: { version: 'v2' },
+          event: {
+            id: `evt_${type}`,
+            type,
+            data: { sessionID: session.id, assistantMessageID: assistant.id, ordinal: 0, ...data },
+          },
+        })
+      ).events;
+
+    expect(emit('session.text.delta', { delta: 1 })).toEqual([]);
+    expect(emit('session.text.delta', {})).toEqual([]);
+    expect(emit('session.text.ended', {})).toEqual([]);
+    expect(emit('session.text.done', {})).toEqual([]);
+    expect(emit('session.reasoning.ended', { text: 2 })).toEqual([]);
+    expect(emit('session.reasoning.done', { text: 2 })).toEqual([]);
+    expect(emit('session.text.started', {})).toEqual([
+      expect.objectContaining({ type: 'message.part.updated' }),
+    ]);
+  });
+
+  it('ignores late deltas after a completed projected snapshot', () => {
+    const sourceReader = createConversationSourceReader();
+    sourceReader.observeProjected([
+      {
+        info: {
+          id: assistant.id,
+          sessionID: session.id,
+          role: 'assistant',
+          time: { created: 2, completed: 3 },
+        } as MessageInfo,
+        parts: [
+          {
+            id: `${assistant.id}_000000`,
+            sessionID: session.id,
+            messageID: assistant.id,
+            type: 'text',
+            text: 'done',
+          },
+          {
+            id: `${assistant.id}_000001`,
+            sessionID: session.id,
+            messageID: assistant.id,
+            type: 'reasoning',
+            text: 'thinking',
+            time: { start: 2 },
+          },
+        ],
+      },
+    ]);
+    const emit = (type: string, ordinal: number, data: object = {}) =>
+      sourceReader.read(
+        wire('conversation.event', {
+          sessionID: session.id,
+          source: { version: 'v2' },
+          event: {
+            id: `evt_${type}`,
+            type,
+            data: { sessionID: session.id, assistantMessageID: assistant.id, ordinal, ...data },
+          },
+        })
+      ).events;
+    expect(emit('session.text.delta', 0, { delta: 'late' })).toEqual([]);
+    expect(emit('session.reasoning.delta', 0, { delta: 'late' })).toEqual([]);
+    expect(emit('session.reasoning.ended', 0, { text: 'thinking' })).toEqual([
+      expect.objectContaining({
+        type: 'message.part.updated',
+        part: expect.objectContaining({ id: `${assistant.id}_000001` }),
+      }),
+    ]);
+  });
+
+  it('stops tracking new items of a message past the part limit', () => {
+    const reader = createConversationSourceReader();
+    const start = (ordinal: number) =>
+      reader.read(
+        wire('conversation.event', {
+          sessionID: session.id,
+          source: { version: 'v2' },
+          event: {
+            id: `evt_${ordinal}`,
+            type: 'session.reasoning.started',
+            created: 1,
+            data: { sessionID: session.id, assistantMessageID: 'msg_flood', ordinal },
+          },
+        })
+      ).events;
+    for (let index = 0; index < 4096; index += 1) expect(start(index * 7)).toHaveLength(1);
+    expect(start(1)).toEqual([]);
+    // An item that is already tracked still updates.
+    expect(start(7)).toHaveLength(1);
+  });
+
+  it('accepts .done as an alias for .ended terminal text and reasoning events', () => {
+    const read = (startType: string, terminalType: string) => {
+      const reader = createConversationSourceReader();
+      reader.read(
+        wire('conversation.event', {
+          sessionID: session.id,
+          source: { version: 'v2' },
+          event: {
+            id: `evt_start_${startType}`,
+            type: startType,
+            created: 10,
+            data: { sessionID: session.id, assistantMessageID: 'msg_alias', ordinal: 0 },
+          },
+        })
+      );
+      return reader.read(
+        wire('conversation.event', {
+          sessionID: session.id,
+          source: { version: 'v2' },
+          event: {
+            id: `evt_terminal_${terminalType}`,
+            type: terminalType,
+            created: 30,
+            data: {
+              sessionID: session.id,
+              assistantMessageID: 'msg_alias',
+              ordinal: 0,
+              text: 'final',
+            },
+          },
+        })
+      ).events;
+    };
+    expect(read('session.text.started', 'session.text.done')).toEqual(
+      read('session.text.started', 'session.text.ended')
+    );
+    expect(read('session.reasoning.started', 'session.reasoning.done')).toEqual(
+      read('session.reasoning.started', 'session.reasoning.ended')
+    );
+    expect(read('session.reasoning.started', 'session.reasoning.done')).toEqual([
+      expect.objectContaining({
+        type: 'message.part.updated',
+        part: expect.objectContaining({
+          type: 'reasoning',
+          text: 'final',
+          time: { start: 10, end: 30 },
+        }),
+      }),
+    ]);
   });
 
   it.each([false, true])(
@@ -1341,5 +1501,30 @@ describe('absolute remote native attachments display without their file part', (
     });
     expect(hasIncompleteKilo2Assets(unmappedMediaTool)).toBe(true);
     expect(hasUnresolvedKilo2Assets(unmappedMediaTool)).toBe(true);
+  });
+});
+
+describe('native display part-id grammar', () => {
+  it.each([
+    ['msg_answer_000003', 3],
+    ['msg_answer_000003_summary', 3],
+    ['msg_answer_000003_file_2', 3],
+  ])('decodes %s to position %i', (partId, expected) => {
+    expect(kilo2PartPosition('msg_answer', partId)).toBe(expected);
+  });
+
+  it.each([
+    'msg_answer_00003',
+    'msg_answer_000003_other',
+    'msg_answer_000003_file_',
+    'msg_other_000003',
+  ])('rejects %s', partId => {
+    expect(kilo2PartPosition('msg_answer', partId)).toBeUndefined();
+  });
+
+  it('writes ids with the canonical six-digit position and suffixes', () => {
+    expect(kilo2PartId('msg_answer', 3)).toBe('msg_answer_000003');
+    expect(kilo2SummaryPartId('msg_answer')).toBe('msg_answer_000000_summary');
+    expect(kilo2PartFileId('msg_answer', 3, 2)).toBe('msg_answer_000003_file_2');
   });
 });

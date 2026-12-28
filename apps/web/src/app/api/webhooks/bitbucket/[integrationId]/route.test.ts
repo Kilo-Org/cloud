@@ -6,6 +6,26 @@ const mockTryDispatchPendingReviews = jest.fn();
 const mockCancelReview = jest.fn();
 const mockSettleOperation = jest.fn();
 const mockGetBitbucketCodeReviewerReadiness = jest.fn();
+const mockGetIntegrationById = jest.fn();
+const mockCaptureException = jest.fn();
+const afterTasks: Array<Promise<void>> = [];
+const mockRunAfterResponse = jest.fn(
+  (work: () => Promise<void>, onFailure?: (error: unknown) => void) => {
+    afterTasks.push(onFailure ? work().catch(onFailure) : work());
+    return Promise.resolve();
+  }
+);
+
+jest.mock('@/lib/after-response', () => ({
+  runAfterResponse: (work: () => Promise<void>, onFailure?: (error: unknown) => void) =>
+    mockRunAfterResponse(work, onFailure),
+}));
+
+jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual('@sentry/nextjs'),
+  captureException: (...args: unknown[]) => mockCaptureException(...args),
+}));
+
 const mockBitbucketSigningKeys = JSON.stringify({
   active: Buffer.alloc(32, 31).toString('base64'),
   previous: Buffer.alloc(32, 47).toString('base64'),
@@ -42,6 +62,19 @@ jest.mock('@/lib/integrations/platforms/bitbucket/workspace-access-token-reposit
   getBitbucketCodeReviewerReadiness: (...args: unknown[]) =>
     mockGetBitbucketCodeReviewerReadiness(...args),
 }));
+
+jest.mock('@/lib/integrations/db/platform-integrations', () => {
+  const actual = jest.requireActual('@/lib/integrations/db/platform-integrations') as {
+    getIntegrationById: (...args: unknown[]) => unknown;
+  };
+  return {
+    ...actual,
+    getIntegrationById: (...args: unknown[]) => {
+      mockGetIntegrationById(...args);
+      return actual.getIntegrationById(...args);
+    },
+  };
+});
 
 import { createHmac, randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
@@ -328,6 +361,7 @@ describe('POST /api/webhooks/bitbucket/[integrationId]', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    afterTasks.length = 0;
     const actualOperationLedger = jest.requireActual('@kilocode/db/operation-ledger') as {
       settleOperation: (...args: unknown[]) => Promise<unknown>;
     };
@@ -450,6 +484,96 @@ describe('POST /api/webhooks/bitbucket/[integrationId]', () => {
       expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(1);
     }
   );
+
+  it('returns 202 without waiting for pending review dispatch', async () => {
+    const integration = await insertIntegrationAndConfig();
+    const dispatch = Promise.withResolvers<{
+      dispatched: number;
+      notDispatched: number;
+      activeCount: number;
+    }>();
+    let dispatchSettled = false;
+    void dispatch.promise.then(() => {
+      dispatchSettled = true;
+    });
+    mockTryDispatchPendingReviews.mockReturnValueOnce(dispatch.promise);
+
+    const response = await callWebhook(integration, webhookRequest(integration));
+
+    expect(response.status).toBe(202);
+    expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(1);
+    expect(mockRunAfterResponse).toHaveBeenCalledTimes(1);
+    expect(afterTasks).toHaveLength(1);
+    expect(dispatchSettled).toBe(false);
+
+    dispatch.resolve({ dispatched: 1, notDispatched: 0, activeCount: 1 });
+    await Promise.all(afterTasks);
+    expect(dispatchSettled).toBe(true);
+  });
+
+  it('captures a deferred dispatch failure after returning 202', async () => {
+    const integration = await insertIntegrationAndConfig();
+    const dispatchError = new Error('dispatch failed');
+    mockTryDispatchPendingReviews.mockRejectedValueOnce(dispatchError);
+
+    const response = await callWebhook(integration, webhookRequest(integration));
+
+    expect(response.status).toBe(202);
+    await Promise.all(afterTasks);
+    expect(mockCaptureException).toHaveBeenCalledWith(dispatchError, {
+      tags: { source: 'bitbucket_pullrequest_webhook_dispatch' },
+      extra: expect.objectContaining({ reviewId: expect.any(String) }),
+    });
+  });
+
+  it('rejects a delivery for a soft-deleted organization with 404 and persists nothing', async () => {
+    const integration = await insertIntegrationAndConfig();
+    await db
+      .update(organizations)
+      .set({ deleted_at: new Date().toISOString() })
+      .where(eq(organizations.id, organization.id));
+    try {
+      const response = await callWebhook(integration, webhookRequest(integration));
+
+      expect(response.status).toBe(404);
+      await expect(organizationReviews()).resolves.toHaveLength(0);
+      await expect(organizationWebhookEvents()).resolves.toHaveLength(0);
+      expect(mockFetchBitbucketPullRequest).not.toHaveBeenCalled();
+    } finally {
+      await db
+        .update(organizations)
+        .set({ deleted_at: null })
+        .where(eq(organizations.id, organization.id));
+    }
+  });
+
+  it('answers an unsigned caller the same for every integration state', async () => {
+    const integration = await insertIntegrationAndConfig([REPOSITORY_UUID], false);
+    const forged = () => {
+      const request = webhookRequest(integration);
+      request.headers.set('x-hub-signature', `sha256=${'0'.repeat(64)}`);
+      return request;
+    };
+
+    const disabled = await callWebhook(integration, forged());
+    await db
+      .update(platform_integrations)
+      .set({ suspended_at: new Date().toISOString() })
+      .where(eq(platform_integrations.id, integration.id));
+    const suspended = await callWebhook(integration, forged());
+    const unknown = await callWebhook({ ...integration, id: randomUUID() }, forged());
+
+    for (const response of [disabled, suspended, unknown]) {
+      expect(response.status).toBe(401);
+      await expect(response.json()).resolves.toEqual({ error: 'Invalid signature' });
+    }
+
+    mockGetIntegrationById.mockClear();
+    const headerless = webhookRequest(integration);
+    headerless.headers.delete('x-hub-signature');
+    expect((await callWebhook(integration, headerless)).status).toBe(400);
+    expect(mockGetIntegrationById).not.toHaveBeenCalled();
+  });
 
   it('acknowledges an unselected repository without persistence or provider access', async () => {
     const integration = await insertIntegrationAndConfig([OTHER_REPOSITORY_UUID]);
@@ -813,6 +937,28 @@ describe('POST /api/webhooks/bitbucket/[integrationId]', () => {
     expect(mockSettleOperation).toHaveBeenCalledTimes(1);
     expect((await organizationReviews())[0]).toEqual(
       expect.objectContaining({ id: reviewId, status: 'cancelled', terminal_reason: 'superseded' })
+    );
+  });
+
+  it('starts a manual review from the readiness integration without reloading the integration row', async () => {
+    const integration = await insertIntegrationAndConfig();
+    mockGetBitbucketCodeReviewerReadiness.mockResolvedValue(readinessFor(integration));
+
+    const result = await triggerManualBitbucketCodeReview({
+      organizationId: organization.id,
+      pullRequestUrl: `https://bitbucket.org/${REPOSITORY_FULL_NAME}/pull-requests/${PULL_REQUEST_ID}`,
+    });
+
+    expect(result.status).toBe('queued');
+    expect(mockGetIntegrationById).not.toHaveBeenCalled();
+    const reviews = await organizationReviews();
+    expect(reviews).toHaveLength(1);
+    expect(reviews[0]).toEqual(
+      expect.objectContaining({
+        id: result.reviewId,
+        platform_integration_id: integration.id,
+        trigger_source: 'manual',
+      })
     );
   });
 

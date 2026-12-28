@@ -70,6 +70,11 @@ export function clearTrustedHosts(): void {
   store.clear();
 }
 
+/** Wait for the durable trusted-host delete scheduled by clearTrustedHosts. */
+export async function waitForTrustedHostsClear(): Promise<void> {
+  await store.whenCleared();
+}
+
 export function getTrustedHostsHasLoaded(): boolean {
   return store.getHasLoaded();
 }

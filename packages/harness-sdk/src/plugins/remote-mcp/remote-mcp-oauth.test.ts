@@ -174,7 +174,7 @@ describe('replies that are not redirects', () => {
         { fetch: async () => same },
         deadline
       )(new URL('https://example.test/mcp'));
-      expect(answered).toBe(same);
+      expect(answered.status).toBe(same.status);
     } finally {
       deadline.stop();
     }
@@ -188,7 +188,8 @@ describe('replies that are not redirects', () => {
         { fetch: async () => badRequest },
         deadline
       )('https://example.test/mcp');
-      expect(answered).toBe(badRequest);
+      expect(answered.status).toBe(400);
+      expect(await answered.text()).toBe('{}');
     } finally {
       deadline.stop();
     }

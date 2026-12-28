@@ -2,17 +2,18 @@
 import { act } from 'react';
 import * as React from 'react';
 import type { ReactElement, ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
-import { createRequire } from 'node:module';
 import type { EnvironmentResponse, EnvironmentSummary } from '@kilocode/cloud-agent-profile';
 import type * as EnvironmentHooks from '@/hooks/useCloudAgentEnvironments';
 import type * as EnvironmentDialogComponents from './EnvironmentDialog';
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { click, clickButton, findButton, mount } from './linkedom-test-utils';
 
 Object.assign(globalThis, { React });
 
 jest.mock('@/hooks/useEnvironmentSetupRuns', () => ({
   useEnvironmentSetupEnabled: () => ({ data: { enabled: false, canStart: false } }),
+  useOpenEnvironmentSetupRuns: () => ({ data: [] }),
+  openSetupRunEnvironmentIds: () => new Set<string>(),
   useEnvironmentSetupRunsForEnvironment: () => ({ data: [] }),
   useEnvironmentSetupRunMutations: () => ({
     resolveSecretRequests: { isPending: false, mutateAsync: jest.fn() },
@@ -20,10 +21,12 @@ jest.mock('@/hooks/useEnvironmentSetupRuns', () => ({
 }));
 
 let mockCanManage = false;
+let mockCanManageEnabled: boolean | undefined;
 let mockEnvironment: EnvironmentResponse;
 let mockEnvironments: EnvironmentSummary[];
 let mockDetailError = false;
 let mockDetailEnabled: boolean | undefined;
+let mockUpdatePayload: Record<string, unknown> | undefined;
 
 jest.mock('@/components/ui/dialog', () => {
   const react = jest.requireActual<typeof React>('react');
@@ -80,7 +83,12 @@ jest.mock('@/hooks/useCloudAgentEnvironments', () => ({
   },
   useCloudAgentEnvironmentMutations: () => ({
     createEnvironment: { isPending: false, mutateAsync: async () => undefined },
-    updateEnvironment: { isPending: false, mutateAsync: async () => undefined },
+    updateEnvironment: {
+      isPending: false,
+      mutateAsync: async (input: Record<string, unknown>) => {
+        mockUpdatePayload = input;
+      },
+    },
     deleteEnvironment: { isPending: false, mutateAsync: async () => undefined },
   }),
   useCloudAgentEnvironmentsForOwner: () => ({
@@ -93,13 +101,61 @@ jest.mock('@/hooks/useCloudAgentEnvironments', () => ({
 
 jest.mock('@/hooks/useEnvironmentRepositoryChoices', () => ({
   useEnvironmentRepositoryChoices: () => [],
+  useEnvironmentRepositoryChoicesState: () => ({
+    choices: [],
+    isLoading: false,
+    isError: false,
+  }),
 }));
 
 jest.mock('@/components/ui/popover', () => {
   const react = jest.requireActual<typeof React>('react');
-  const content = ({ children }: { children?: ReactNode }) =>
-    react.createElement(react.Fragment, null, children);
-  return { Popover: content, PopoverTrigger: content, PopoverContent: content };
+  type PopoverContextValue = { open: boolean; onOpenChange?: (open: boolean) => void };
+  const PopoverContext = react.createContext<PopoverContextValue>({ open: false });
+
+  const Popover = ({
+    open: controlledOpen,
+    onOpenChange,
+    children,
+  }: {
+    open?: boolean;
+    onOpenChange?: (open: boolean) => void;
+    children?: ReactNode;
+  }) => {
+    const [uncontrolledOpen, setUncontrolledOpen] = react.useState(false);
+    const open = controlledOpen ?? uncontrolledOpen;
+    return react.createElement(
+      PopoverContext.Provider,
+      {
+        value: {
+          open,
+          onOpenChange: next => {
+            if (controlledOpen === undefined) setUncontrolledOpen(next);
+            onOpenChange?.(next);
+          },
+        },
+      },
+      children
+    );
+  };
+
+  const PopoverTrigger = ({
+    children,
+  }: {
+    children: React.ReactElement<{ onClick?: () => void }>;
+  }) => {
+    const context = react.useContext(PopoverContext);
+    return react.cloneElement(children, {
+      onClick: () => context.onOpenChange?.(!context.open),
+    });
+  };
+
+  const PopoverContent = ({ children }: { children?: ReactNode }) => {
+    const context = react.useContext(PopoverContext);
+    return context.open ? react.createElement('div', null, children) : null;
+  };
+
+  return { Popover, PopoverTrigger, PopoverContent };
 });
 
 jest.mock('@/components/ui/command', () => {
@@ -125,7 +181,10 @@ jest.mock('@/hooks/useEnvironmentProfiles', () => ({
 }));
 
 jest.mock('@/hooks/useCloudAgentSettings', () => ({
-  useCloudAgentSettingsCanManage: () => ({ data: { canManage: mockCanManage } }),
+  useCloudAgentSettingsCanManage: (options: { enabled?: boolean } = {}) => {
+    mockCanManageEnabled = options.enabled;
+    return { data: { canManage: mockCanManage } };
+  },
 }));
 
 jest.mock('@/lib/trpc/utils', () => {
@@ -246,142 +305,16 @@ const environmentDetail: EnvironmentResponse = {
 
 beforeEach(() => {
   mockCanManage = false;
+  mockCanManageEnabled = undefined;
   mockEnvironment = environmentDetail;
   mockEnvironments = [environment];
   mockDetailError = false;
   mockDetailEnabled = undefined;
+  mockUpdatePayload = undefined;
 });
-
-type LinkedomModule = {
-  parseHTML: (html: string) => {
-    window: typeof globalThis & {
-      HTMLElement: typeof HTMLElement;
-      Element: typeof Element;
-      Node: typeof Node;
-      Text: typeof Text;
-      Comment: typeof Comment;
-      DocumentFragment: typeof DocumentFragment;
-      Document: typeof Document;
-      SVGElement: typeof SVGElement;
-      Event: typeof Event;
-      CustomEvent: typeof CustomEvent;
-      navigator: Navigator;
-    };
-    document: Document;
-  };
-};
-
-const requireFromHere = createRequire(__filename);
-
-function loadLinkedom(): LinkedomModule {
-  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
-  return requireFromNext('linkedom') as LinkedomModule;
-}
-
-function installLinkedomDom(): { cleanup: () => void; container: HTMLElement } {
-  const { parseHTML } = loadLinkedom();
-  const { window, document } = parseHTML(
-    '<!doctype html><html><body><div id="root"></div></body></html>'
-  );
-
-  const previous = {
-    window: globalThis.window,
-    document: globalThis.document,
-    HTMLElement: globalThis.HTMLElement,
-    Element: globalThis.Element,
-    Node: globalThis.Node,
-    Text: globalThis.Text,
-    Comment: globalThis.Comment,
-    DocumentFragment: globalThis.DocumentFragment,
-    Document: globalThis.Document,
-    SVGElement: globalThis.SVGElement,
-    Event: globalThis.Event,
-    CustomEvent: globalThis.CustomEvent,
-    navigator: globalThis.navigator,
-    requestAnimationFrame: globalThis.requestAnimationFrame,
-    cancelAnimationFrame: globalThis.cancelAnimationFrame,
-    getComputedStyle: globalThis.getComputedStyle,
-    IS_REACT_ACT_ENVIRONMENT: (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
-      .IS_REACT_ACT_ENVIRONMENT,
-  };
-
-  Object.assign(globalThis, {
-    window,
-    document,
-    HTMLElement: window.HTMLElement,
-    Element: window.Element,
-    Node: window.Node,
-    Text: window.Text,
-    Comment: window.Comment,
-    DocumentFragment: window.DocumentFragment,
-    Document: window.Document,
-    SVGElement: window.SVGElement,
-    Event: window.Event,
-    CustomEvent: window.CustomEvent,
-    navigator: window.navigator,
-    requestAnimationFrame: (callback: FrameRequestCallback) =>
-      setTimeout(() => callback(Date.now()), 0),
-    cancelAnimationFrame: (id: number) => clearTimeout(id),
-    getComputedStyle: (() => ({ animationName: 'none' })) as unknown as typeof getComputedStyle,
-    IS_REACT_ACT_ENVIRONMENT: true,
-  });
-
-  const container = document.getElementById('root');
-  if (!container) throw new Error('linkedom root missing');
-
-  return {
-    container: container as unknown as HTMLElement,
-    cleanup: () => {
-      Object.assign(globalThis, previous);
-    },
-  };
-}
-
-function mount(element: React.ReactElement): {
-  container: HTMLElement;
-  rerender: (element: React.ReactElement) => void;
-  cleanup: () => void;
-} {
-  const dom = installLinkedomDom();
-  let root!: Root;
-  act(() => {
-    root = createRoot(dom.container);
-    root.render(element);
-  });
-
-  return {
-    container: dom.container,
-    rerender: element => act(() => root.render(element)),
-    cleanup: () => {
-      act(() => {
-        root.unmount();
-      });
-      dom.cleanup();
-    },
-  };
-}
 
 function dialogContent(container: HTMLElement): HTMLElement | null {
   return container.querySelector('[data-testid="dialog-content"]');
-}
-
-function findButton(container: ParentNode, text: string): HTMLButtonElement | undefined {
-  return Array.from(container.querySelectorAll('button')).find(button =>
-    button.textContent?.includes(text)
-  ) as HTMLButtonElement | undefined;
-}
-
-function click(element: Element | null | undefined): void {
-  if (!element) throw new Error('element not found');
-  act(() => {
-    (element as HTMLElement).click();
-  });
-}
-
-function clickButton(container: ParentNode, text: string): void {
-  const button = findButton(container, text);
-  if (!button) throw new Error(`button not found: ${text}`);
-  click(button);
 }
 
 function chipElement(): React.ReactElement {
@@ -395,10 +328,51 @@ function chipElement(): React.ReactElement {
 }
 
 describe('environment access for members and managers', () => {
+  test('hidden mounts do not enable the management-permission query', () => {
+    const Chip = RepositoryEnvironmentChip as unknown as React.ComponentType<
+      Record<string, unknown>
+    >;
+    const baseProps = {
+      repository: { platform: 'github' as const, fullName: environment.repoFullName },
+      repositoryLabel: environment.repoFullName,
+      environment,
+      environments: [environment],
+      onChooseEnvironment: () => {},
+    };
+
+    const withoutEnvironments = mount(
+      React.createElement(Chip, { ...baseProps, environments: undefined })
+    );
+    try {
+      expect(withoutEnvironments.container.innerHTML).toBe('');
+      expect(mockCanManageEnabled).toBe(false);
+    } finally {
+      withoutEnvironments.cleanup();
+    }
+
+    const withoutRepository = mount(
+      React.createElement(Chip, { ...baseProps, repository: undefined })
+    );
+    try {
+      expect(withoutRepository.container.innerHTML).toBe('');
+      expect(mockCanManageEnabled).toBe(false);
+    } finally {
+      withoutRepository.cleanup();
+    }
+
+    const renderable = mount(chipElement());
+    try {
+      expect(mockCanManageEnabled).toBe(true);
+    } finally {
+      renderable.cleanup();
+    }
+  });
+
   test('a member opens a read-only dialog, navigates its editors, and closes it', () => {
     mockCanManage = false;
     const mounted = mount(chipElement());
     try {
+      click(mounted.container.querySelector('[aria-label="Choose environment"]'));
       const trigger = findButton(mounted.container, 'View environment');
       expect(trigger).toBeDefined();
       expect(dialogContent(mounted.container)).toBeNull();
@@ -451,6 +425,7 @@ describe('environment access for members and managers', () => {
     mockCanManage = true;
     const mounted = mount(chipElement());
     try {
+      click(mounted.container.querySelector('[aria-label="Choose environment"]'));
       const trigger = findButton(mounted.container, 'Edit environment');
       expect(trigger).toBeDefined();
 
@@ -512,6 +487,7 @@ test.each([false, true])('V2 membership is editable only for managers: canManage
   };
   const mounted = mount(chipElement());
   try {
+    click(mounted.container.querySelector('[aria-label="Choose environment"]'));
     click(findButton(mounted.container, canManage ? 'Edit environment' : 'View environment'));
     const remove = mounted.container.querySelector('[aria-label="Remove Kilo-Org/cli"]');
     expect(remove).not.toBeNull();
@@ -559,6 +535,36 @@ test('a failed detail refetch preserves the edited form and its dirty state', ()
     expect(mounted.container.querySelector('[aria-label="Remove Kilo-Org/cli"]')).toBeNull();
     expect(findButton(mounted.container, 'Save environment')).toBeDefined();
     expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+  } finally {
+    mounted.cleanup();
+  }
+});
+
+test('a background detail refresh keeps the untouched name baseline and omits the name on save', async () => {
+  const onDirtyChange = jest.fn();
+  const element = React.createElement(EnvironmentDetailPane, {
+    environmentId: environment.id,
+    canManage: true,
+    onSaved: jest.fn(),
+    onDeleted: jest.fn(),
+    onDirtyChange,
+  });
+  const mounted = mount(element);
+  try {
+    mockEnvironment = { ...environmentDetail, name: 'Renamed Server Environment' };
+    mounted.rerender(React.cloneElement(element));
+
+    expect(mounted.container.querySelector<HTMLInputElement>('#environment-name')?.value).toBe(
+      'Kilo Environment'
+    );
+    expect(onDirtyChange).not.toHaveBeenCalledWith(true);
+
+    await act(async () => {
+      clickButton(mounted.container, 'Save environment');
+    });
+
+    expect(mockUpdatePayload).toBeDefined();
+    expect(mockUpdatePayload).not.toHaveProperty('name');
   } finally {
     mounted.cleanup();
   }

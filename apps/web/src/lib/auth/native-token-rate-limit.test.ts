@@ -45,7 +45,7 @@ describe('native token rate limits', () => {
     });
   });
 
-  it('falls back to the real-ip header, then to an opaque key', async () => {
+  it('ignores the real-ip header, then falls back to an opaque key', async () => {
     const realIp = createRequest({ 'x-real-ip': '198.51.100.4', 'x-forwarded-for': '192.0.2.11' });
     await isNativeTokenAddressRateLimited(realIp);
     expect(mockCheckRateLimit).toHaveBeenLastCalledWith('native-token-address', {
@@ -54,7 +54,7 @@ describe('native token rate limits', () => {
         'x-forwarded-for': '192.0.2.11',
         'x-real-ip': '198.51.100.4',
       },
-      rateLimitKey: 'native-token-address:198.51.100.4',
+      rateLimitKey: 'native-token-address:unknown',
     });
 
     const forwardedOnly = createRequest({ 'x-forwarded-for': '192.0.2.11' });

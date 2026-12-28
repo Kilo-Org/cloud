@@ -8,7 +8,10 @@ import { TRPCError } from '@trpc/server';
 import type { DeferredWorkGrantSettlement } from '@/lib/agent-config/db/agent-configs';
 import { settleFailedCodeReviewWrite } from '@/lib/code-reviews/settle-failed-selection';
 import { enrollSelectedGitLabProjects } from '@/lib/integrations/gitlab-service';
-import type { SkippedGitLabRepository } from '@/lib/integrations/platforms/gitlab/forge-grant';
+import {
+  toGitLabEnrollmentTRPCError,
+  type SkippedGitLabRepository,
+} from '@/lib/integrations/platforms/gitlab/forge-grant';
 import { cleanupManagedGitLabWebhooksForOwner } from '@/lib/integrations/platforms/gitlab/reconcile-stored-webhooks';
 import { createDefaultCodeReviewConfig } from './core/default-config';
 import type { ReviewWorkGrantConsent } from './work-grant-consent';
@@ -66,6 +69,7 @@ export async function setCodeReviewEnabled(params: {
       // so toggling again re-runs settlement and enrolment from the previous state.
       let settlement: DeferredWorkGrantSettlement = { outcome: 'none', retirements: [] };
       const settleAndThrow = async (error: unknown): Promise<never> => {
+        await written.discardPreEnrolledWorkGrants();
         await settleFailedCodeReviewWrite({
           owner: params.owner,
           platform: params.platform,
@@ -77,13 +81,10 @@ export async function setCodeReviewEnabled(params: {
           // write and must not be rolled back with it.
           restore: 'is_enabled',
         });
-        throw error instanceof TRPCError
-          ? error
-          : new TRPCError({
-              code: 'INTERNAL_SERVER_ERROR',
-              message: 'Code review could not finish enabling. Try again.',
-              cause: error,
-            });
+        throw toGitLabEnrollmentTRPCError(
+          error,
+          'Code review could not finish enabling. Try again.'
+        );
       };
       try {
         await enrollSelectedGitLabProjects(
@@ -123,6 +124,7 @@ export async function setCodeReviewEnabled(params: {
         }
       }
       if (settlement.outcome === 'superseded') {
+        await written.discardPreEnrolledWorkGrants();
         throw new TRPCError({
           code: 'CONFLICT',
           message: 'Code review settings were changed by a newer save. Reload and try again.',

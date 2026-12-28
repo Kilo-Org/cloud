@@ -1,8 +1,10 @@
 import { z } from 'zod';
+import { ADMISSION_REQUIRED } from '@kilocode/app-shared/auth';
 
 import { API_BASE_URL } from '@/lib/config';
 import { clearAttestKeyOnRefusal, getAdmission, persistAttestKey } from '@/lib/auth/admission';
 import { ADMISSION_RECOVERY_FAILED } from '@/lib/auth/auth-error-messages';
+import { PASSKEY_ROUTES } from '@/lib/auth/passkey-routes';
 import {
   type AuthTerminalRoute,
   classifyAuthResponse,
@@ -12,12 +14,9 @@ import {
   ADMISSION_RECOVERY_UNKNOWN_KEY,
   type AdmissionRecoveryHint,
   parseAuthError,
-  type PendingLinkOffer,
 } from '@/lib/auth/native-auth-contract';
 import { buildClientMetadataHeaders } from '@/lib/client-metadata';
 import { reportAppAttestPostFailure } from '@/lib/telemetry/app-attest-events';
-
-const stringCodeErrorSchema = z.object({ code: z.string() });
 
 /**
  * Routes whose 403 `IOS_ASSERTION_UNKNOWN_KEY` refusal is repaired once with a
@@ -25,8 +24,9 @@ const stringCodeErrorSchema = z.object({ code: z.string() });
  */
 const ADMISSION_RECOVERY_ROUTES: ReadonlySet<AuthTerminalRoute> = new Set<AuthTerminalRoute>([
   '/api/auth/native/token',
-  '/api/auth/passkey/management/authorize',
-  '/api/auth/passkey/management/sso/start',
+  PASSKEY_ROUTES.managementAuthorize,
+  PASSKEY_ROUTES.managementEmailCode,
+  PASSKEY_ROUTES.managementSsoStart,
 ]);
 
 const retryableAssertionBodySchema = z.looseObject({
@@ -90,16 +90,10 @@ export type PostAuthFailure = {
   ok: false;
   errorCode: string | undefined;
   ssoOrganizationId: string | undefined;
-  /** The sign-in methods a `SIGNUP-STEP-UP` refusal admits, unfiltered. */
-  signupMethods?: string[];
-  /** The pending link a `DIFFERENT-OAUTH` refusal offers, when the server created one. */
-  pendingLink?: PendingLinkOffer;
   /** The HTTP status the route answered with; absent when it never answered. */
   httpStatus?: number;
   /** True for a refusal retrying cannot change (a 401, or a 4xx with no retry guidance). */
   terminal?: boolean;
-  /** The server's own back-off from a 429/503 `Retry-After`, when it sent one. */
-  retryAfterMs?: number;
 };
 
 /** One parsed answer, reported by the caller so a repaired refusal files nothing. */
@@ -181,16 +175,13 @@ async function sendAuthAttempt(
           ok: false,
           errorCode: parsed?.code,
           ssoOrganizationId: parsed?.ssoOrganizationId,
-          signupMethods: parsed?.signupMethods,
-          pendingLink: parsed?.pendingLink,
           httpStatus: response.status,
           terminal: classified.kind === 'terminal',
-          retryAfterMs: classified.kind === 'retry' ? classified.retryAfterMs : undefined,
         },
         // Only the 403 the route writes for a refused device proof may name a
         // recovery; any other status carrying the field is not repairable here.
         unknownKeyHint:
-          response.status === 403 && parsed?.code === 'ADMISSION_REQUIRED'
+          response.status === 403 && parsed?.code === ADMISSION_REQUIRED
             ? parsed.recovery
             : undefined,
       };
@@ -213,7 +204,6 @@ async function sendAuthAttempt(
         ssoOrganizationId: undefined,
         httpStatus: undefined,
         terminal: false,
-        retryAfterMs: undefined,
       },
       unknownKeyHint: undefined,
     };
@@ -304,8 +294,4 @@ export async function postAuth(
     return retried.failure;
   }
   return retried;
-}
-
-export function hasStringCode(error: unknown): error is { code: string } {
-  return stringCodeErrorSchema.safeParse(error).success;
 }

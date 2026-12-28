@@ -1,5 +1,9 @@
 import { api_request_log_2, type User } from '@kilocode/db/schema';
-import { detectToolCallArgumentErrors } from '@kilocode/web-shared/lib/ai-gateway/api-request-log-errors';
+import {
+  createToolCallArgumentErrorAccumulator,
+  detectToolCallArgumentErrors,
+  type ToolCallArgumentErrorAccumulator,
+} from '@kilocode/web-shared/lib/ai-gateway/api-request-log-errors';
 import { redactApiRequestLogRequest } from '@kilocode/web-shared/lib/ai-gateway/api-request-log-redaction';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { getReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
@@ -11,18 +15,21 @@ import { getDynamicRequestLoggingMode } from '@kilocode/web-shared/lib/ai-gatewa
 import { stripNulBytesInPlace } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { sanitizedErrorDiagnostics } from '@kilocode/web-shared/lib/r2/error-diagnostics';
 import {
   apiRequestLogBlobKey,
   uploadApiRequestLogBlob,
   type EnkryptRequestLog,
 } from '@kilocode/web-shared/lib/r2/api-request-log';
 import { after, type NextResponse } from 'next/server';
-import type {
-  RequestLogCapture,
-  ResponseIdRewrite,
-  ResponseUsageContext,
-  StreamObserver,
+import {
+  MAX_CAPTURED_RESPONSE_BYTES,
+  type RequestLogCapture,
+  type ResponseIdRewrite,
+  type ResponseUsageContext,
+  type StreamObserver,
 } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
+import type { ChatCompletionsUsageTap } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import type { AiProviderMetadataCapture } from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
 import type { ChatGptSharingLimitCode } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
 import { rewriteModelResponse_ChatCompletions } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.chatCompletions';
@@ -67,6 +74,11 @@ export type RewriteModelResponseParams = {
   onUsageLimit?: (code: ChatGptSharingLimitCode) => void;
   /** Only for the Cloud Agent runtime proxy caller; see `startFirstByteKeepAlive`. */
   keepAliveUntilFirstByte?: boolean;
+  /** Usage accounting fed from the response body decoded and parsed by the rewriter. */
+  usageTap?: ChatCompletionsUsageTap;
+  requestStartedAt?: number;
+  /** Requested streaming mode, used with the response content type to pick the rewrite branch. */
+  isStreaming?: boolean;
 };
 
 type CapturedResponseBody =
@@ -90,7 +102,10 @@ async function createRequestLogCapture(
     return null;
   }
   const status = response.status;
+  let responseTruncated = false;
   let generationId: string | null = null;
+  let responseFormat: 'unset' | 'sse' | 'json' = 'unset';
+  let toolErrorAccumulator: ToolCallArgumentErrorAccumulator | null = null;
 
   let resolveCaptured: (result: CapturedResponseBody) => void = () => {};
   const captured = new Promise<CapturedResponseBody>(resolve => {
@@ -117,14 +132,22 @@ async function createRequestLogCapture(
       );
     }
     try {
+      const detectedErrors =
+        responseText === undefined
+          ? null
+          : responseFormat === 'sse'
+            ? (toolErrorAccumulator?.finalize() ?? null)
+            : responseFormat === 'json' || responseTruncated
+              ? null
+              : detectToolCallArgumentErrors(responseText, request);
       const responseError =
         responseText !== undefined
           ? responseReadError !== undefined
             ? {
-                ...(detectToolCallArgumentErrors(responseText, request) ?? {}),
+                ...(detectedErrors ?? {}),
                 response_body_read_error: responseReadError,
               }
-            : detectToolCallArgumentErrors(responseText, request)
+            : detectedErrors
           : { response_body_read_error: responseReadError };
       const detectedError =
         extraError === null ? responseError : { ...(responseError ?? {}), ...extraError };
@@ -148,21 +171,24 @@ async function createRequestLogCapture(
       const uploadError = await uploadApiRequestLogBlob(apiRequestLogBlobKey(row), {
         request: redactApiRequestLogRequest(request),
         response: responseText ?? null,
+        response_truncated: responseTruncated,
         error: detectedError,
         enkrypt: await logging.enkrypt?.(),
       });
       if (uploadError !== null) {
         logExceptInTest(
-          `[rewriteModelResponse] failed to upload api_request_log_2 blob to R2 (user=${user.id}, status=${status}, model=${model}): ${uploadError.substring(0, 4000)}`
+          `[rewriteModelResponse] failed to upload api_request_log_2 blob to R2 (user=${user.id}, status=${status}, model=${model})`,
+          uploadError
         );
         return;
       }
       await db.insert(api_request_log_2).values(row);
       logExceptInTest('[rewriteModelResponse] Inserted into api_request_log_2', usage_id);
     } catch (e) {
-      const cause = e instanceof Error ? e.cause : undefined;
+      // A database error quotes the failed query with its parameters, so no error text is logged.
       logExceptInTest(
-        `[rewriteModelResponse] failed to insert api_request_log_2 (user=${user.id}, status=${status}, model=${model}) cause (truncated): ${String(cause).substring(0, 4000)} error (truncated): ${String(e).substring(0, 4000)}`
+        `[rewriteModelResponse] failed to insert api_request_log_2 (user=${user.id}, status=${status}, model=${model})`,
+        sanitizedErrorDiagnostics(e)
       );
     }
   });
@@ -175,13 +201,68 @@ async function createRequestLogCapture(
       generationId ??= id;
     },
     setBody: text => settleOnce({ text }),
+    onTruncated: () => {
+      responseTruncated = true;
+    },
     setReadError: (error, partialBody) =>
       settleOnce(
         partialBody !== undefined && partialBody.length > 0
           ? { text: partialBody, readError: String(error).substring(0, 4000) }
           : { readError: String(error).substring(0, 4000) }
       ),
+    onSseStreamStart: () => {
+      if (isSettled) return;
+      if (responseFormat === 'unset') responseFormat = 'sse';
+    },
+    onSseEvent: event => {
+      if (isSettled) return;
+      if (responseFormat === 'unset') responseFormat = 'sse';
+      (toolErrorAccumulator ??= createToolCallArgumentErrorAccumulator(request)).addEvent(event);
+    },
+    onSseParseError: () => {
+      if (isSettled) return;
+      if (responseFormat === 'unset') responseFormat = 'sse';
+      (toolErrorAccumulator ??= createToolCallArgumentErrorAccumulator(request)).markParseError();
+    },
+    onJsonResponse: () => {
+      if (isSettled) return;
+      responseFormat = 'json';
+    },
   };
+}
+
+async function readBoundedUnrewrittenText(
+  response: Response,
+  capture: RequestLogCapture
+): Promise<string> {
+  const body = response.body;
+  if (!body) return '';
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let totalBytes = 0;
+  let text = '';
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const remaining = MAX_CAPTURED_RESPONSE_BYTES - totalBytes;
+      if (value.byteLength > remaining) {
+        // This branch is exclusively for logging. Never wait for its accounting peer.
+        void reader.cancel().catch(() => undefined);
+        capture.onTruncated?.();
+        return text + decoder.decode(value.subarray(0, remaining), { stream: true });
+      }
+      totalBytes += value.byteLength;
+      text += decoder.decode(value, { stream: true });
+    }
+    return text + decoder.decode();
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // The reader may already be released by cancellation.
+    }
+  }
 }
 
 /** For paths where the upstream response is not passed through rewriteModelResponse. */
@@ -193,10 +274,17 @@ export async function logUnrewrittenResponse({
 }: LogUnrewrittenResponseParams): Promise<void> {
   const capture = await createRequestLogCapture(response, model, logging, error);
   if (!capture) {
+    // The replacement response is returned to the client; release the upstream body without
+    // waiting, since cancelling a teed branch can remain pending until its sibling finishes.
+    try {
+      void response.body?.cancel().catch(() => undefined);
+    } catch {
+      // Cancellation only releases resources; a failure must not break the answer.
+    }
     return;
   }
   try {
-    capture.setBody(await response.text());
+    capture.setBody(await readBoundedUnrewrittenText(response, capture));
   } catch (error) {
     capture.setReadError(error);
   }
@@ -216,6 +304,9 @@ export async function rewriteModelResponse({
   onUsageLimit,
   streamObserver,
   keepAliveUntilFirstByte,
+  usageTap,
+  requestStartedAt,
+  isStreaming,
 }: RewriteModelResponseParams): Promise<NextResponse> {
   const capture = await createRequestLogCapture(response, model, logging, null);
   const usageContext: ResponseUsageContext = {
@@ -225,6 +316,7 @@ export async function rewriteModelResponse({
     is_free: isFree,
     user_byok: userByok,
     pricing,
+    isStreaming: isStreaming ?? logging.request.body.stream === true,
   };
   const responseIds: ResponseIdRewrite = {
     usageId: logging.usage_id,
@@ -245,6 +337,8 @@ export async function rewriteModelResponse({
       vercelRequestId,
       responseTransforms,
       keepAliveUntilFirstByte,
+      usageTap,
+      requestStartedAt,
     });
   }
   if (kind === 'responses') {

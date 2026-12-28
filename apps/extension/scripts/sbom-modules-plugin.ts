@@ -21,36 +21,15 @@ import { join, resolve } from 'node:path';
 
 import type { Plugin } from 'vite';
 
-const OUTPUT_DIR_ENV = 'KILO_EXTENSION_SBOM_MODULES_DIR';
+import { SBOM_MODULES_DIR_ENV, serializeModuleRecord } from './sbom-module-record.mjs';
+import type { AssetRecord, ModuleRecord } from './sbom-module-record.mjs';
+
 /** Length of the sha256 prefix that names a build's record file. */
 const RECORD_NAME_LENGTH = 16;
 
-/**
- * Ascending order of two text values, without the locale collation that
- * `localeCompare` applies: a record file must not depend on the machine's locale.
- */
-function compareText(left: string, right: string): number {
-  if (left === right) {
-    return 0;
-  }
-  return left < right ? -1 : 1;
-}
-
-// eslint-disable-next-line typescript-eslint/consistent-type-definitions -- AGENTS.md prefers type
-type ModuleRecord = {
-  id: string;
-  bytes: number;
-};
-
-// eslint-disable-next-line typescript-eslint/consistent-type-definitions -- AGENTS.md prefers type
-type AssetRecord = {
-  file: string;
-  bytes: number;
-};
-
 /** The plugin, or `false` when the build was not asked to record its module graph. */
 export function sbomModulesPlugin(): Plugin | false {
-  const outputDir = process.env[OUTPUT_DIR_ENV];
+  const outputDir = process.env[SBOM_MODULES_DIR_ENV];
   if (outputDir === undefined || outputDir.length === 0) {
     return false;
   }
@@ -90,17 +69,7 @@ export function sbomModulesPlugin(): Plugin | false {
         .slice(0, RECORD_NAME_LENGTH);
 
       mkdirSync(outputDir, { recursive: true });
-      writeFileSync(
-        join(outputDir, `${name}.json`),
-        `${JSON.stringify(
-          {
-            assets: assets.toSorted((left, right) => compareText(left.file, right.file)),
-            modules: modules.toSorted((left, right) => compareText(left.id, right.id)),
-          },
-          null,
-          2
-        )}\n`
-      );
+      writeFileSync(join(outputDir, `${name}.json`), serializeModuleRecord({ assets, modules }));
     },
     name: 'kilo-extension-sbom-modules',
   };

@@ -1,10 +1,13 @@
+import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
 import { getWorkerDb, kilocode_users, organization_memberships, organizations } from '@kilocode/db';
 import { liveDeviceSessionCondition } from '@kilocode/db/device-session-condition';
 import { device_sessions } from '@kilocode/db/schema';
 import { and, eq } from 'drizzle-orm';
 import { jwtVerify, SignJWT } from 'jose';
 import { z } from 'zod';
+import { isBlockedAccount } from './account-access.js';
 import { signModernKiloToken, verifyKiloTokenForPolicy } from './kilo-token-policy.js';
+import { activeMembershipAccountCondition } from './organization-membership.js';
 import { sha256Hex } from './sha256.js';
 import type {
   RuntimeAuthorization,
@@ -32,11 +35,11 @@ export type { RuntimeAuthorization };
  * `getMembership` below. Organization-scoped session creation uses its own
  * gate: the Cloud Agent Next `assertOrganizationMembership` requires a direct
  * membership whatever its role, and the Discord bot session surface also
- * accepts an inherited parent `owner` or `admin`. The read predicate
+ * requires a direct membership. The read predicate
  * `activeOrganizationAccessSql` in `./organization-membership.js` accepts
  * every direct role, and also honours an inherited parent-organization role.
  */
-const membershipRole = z.enum(['owner', 'admin', 'member']);
+const membershipRole = z.enum(ORGANIZATION_SESSION_ACCESS_ROLES);
 const principalSchema = z.object({
   id: z.string().min(1),
   apiTokenPepper: z.string().nullable(),
@@ -130,10 +133,6 @@ async function digest(value: string | null): Promise<string> {
   return sha256Hex(value);
 }
 
-function isBlocked(principal: RuntimeAuthorizationPrincipal): boolean {
-  return principal.blockedAt !== null || principal.blockedReason !== null;
-}
-
 type PrincipalLookup = Pick<CommonInput, 'connectionString' | 'adapters'>;
 
 async function getPrincipal(
@@ -189,7 +188,8 @@ async function getMembership(
     .where(
       and(
         eq(organization_memberships.kilo_user_id, userId),
-        eq(organization_memberships.organization_id, organizationId)
+        eq(organization_memberships.organization_id, organizationId),
+        activeMembershipAccountCondition(organization_memberships)
       )
     );
   return row ? membershipSchema.parse(row) : null;
@@ -249,7 +249,7 @@ async function requireBindings(
       ? user
       : await getPrincipal(input, record.authorizationUserId);
   if (user === null || authorizationUser === null) return rejectBinding(input, 'principal_missing');
-  if (isBlocked(user) || isBlocked(authorizationUser))
+  if (isBlockedAccount(user) || isBlockedAccount(authorizationUser))
     return rejectBinding(input, 'principal_blocked');
   if (
     (await digest(user.apiTokenPepper)) !== record.bindings.userPepperDigest ||
@@ -369,8 +369,8 @@ export async function createRuntimeAuthorization(
   if (
     user === null ||
     authorizationUser === null ||
-    isBlocked(user) ||
-    isBlocked(authorizationUser) ||
+    isBlockedAccount(user) ||
+    isBlockedAccount(authorizationUser) ||
     (admission.factoryGrantId !== undefined && user.isBot) ||
     user.apiTokenPepper !== claims.apiTokenPepper ||
     authorizationUser.apiTokenPepper !== admission.authorizationPepper ||
@@ -421,7 +421,7 @@ async function requireAdmittedPrincipal(
   const user = await getPrincipal(input, input.admission.userId);
   if (
     user === null ||
-    isBlocked(user) ||
+    isBlockedAccount(user) ||
     input.admission.pepper === null ||
     user.apiTokenPepper !== input.admission.pepper
   ) {

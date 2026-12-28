@@ -51,6 +51,20 @@ describe('resolveModelLab', () => {
     expect(resolveModelLab(model, null)).toEqual({ provider, isOpenWeights });
   });
 
+  test.each(['constructor/custom-model', 'global.constructor.foo/bar', '__proto__/model'])(
+    'ignores Object.prototype property names in vendor segments: %s',
+    model => {
+      expect(resolveModelLab(model, null)).toEqual({ provider: 'other', isOpenWeights: false });
+    }
+  );
+
+  test('falls back to the requested model when the served model has a prototype vendor segment', () => {
+    expect(resolveModelLab('constructor/custom-model', 'anthropic/claude-sonnet-5')).toEqual({
+      provider: 'Anthropic',
+      isOpenWeights: false,
+    });
+  });
+
   test('does not match lab names inside unrelated words', () => {
     expect(resolveModelLab('acme/footstep-7b', null).provider).toBe('other');
     expect(resolveModelLab('acme/stephen-agent', null).provider).toBe('other');

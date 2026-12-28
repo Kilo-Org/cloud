@@ -12,12 +12,13 @@ import {
   baselineWindow,
   matchBaselineBenchmark,
   selectBaselineWinner,
+  type SavingsBaselineErrorCode,
 } from './savings-baseline-policy';
 
-const FAILURE_MESSAGES = {
+const FAILURE_MESSAGES: Record<SavingsBaselineErrorCode, string> = {
   spend: 'Savings baseline spend read failed',
   coverage: 'Savings baseline window not fully built',
-} as const;
+};
 
 /**
  * A baseline read that failed. `code` is the only reason: no upstream or database message, status
@@ -25,7 +26,7 @@ const FAILURE_MESSAGES = {
  * the window is not built yet.
  */
 export class SavingsBaselineError extends Error {
-  constructor(readonly code: keyof typeof FAILURE_MESSAGES) {
+  constructor(readonly code: SavingsBaselineErrorCode) {
     super(FAILURE_MESSAGES[code]);
     this.name = 'SavingsBaselineError';
   }

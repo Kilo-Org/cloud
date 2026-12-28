@@ -41,6 +41,7 @@
     "@cloudflare/vitest-plugin": "catalog:",
     "@types/node": "catalog:",
     "@typescript/native-preview": "catalog:",
+    "@useblacksmith/vitest": "catalog:",
     "@vitest/ui": "catalog:vitest5",
     "drizzle-kit": "catalog:",
     "typescript": "catalog:",

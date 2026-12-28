@@ -2,13 +2,14 @@ import 'server-only';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
+import { SESSION_SYNC_GRANTS_EXCHANGE_SCOPE } from '@kilocode/uts-contracts';
 import {
   existingBrowserSessionSetup,
   isAppOriginSubmission,
   mintFromRequestSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 
-const scope = 'session-sync:grants.exchange';
+const scope = SESSION_SYNC_GRANTS_EXCHANGE_SCOPE;
 const orgParamsSchema = z.array(z.uuid()).max(1);
 
 function failure(status: number, error: string) {

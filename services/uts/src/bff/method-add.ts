@@ -5,7 +5,11 @@ import type { UtsDb } from '../db/client';
 import { accounts, gatePasses } from '../db/schema';
 import type { OrgAuthority } from '../sso-authority/ports';
 import { writeSignInAudit } from '../signin/store-effects';
-import { webSessionStateWithAssertion } from './session-queries';
+import {
+  classifyBrowserSession,
+  recentSignInInterval,
+  webSessionStateWithAssertion,
+} from './session-queries';
 import type { MethodAddInput, MethodAddResult } from './store';
 
 const OpenedPassSchema = z.object({ id: z.uuid(), expires_at: z.string() });
@@ -29,13 +33,14 @@ export async function openWebMethodAdd(
     input.assertion,
     sessionSso
   );
-  if (state?.sessionLive && !state.accountActive && state.accountHeld) {
+  const admission = classifyBrowserSession(state);
+  if (admission === 'held') {
     return { outcome: 'temporarily_unavailable' };
   }
   // Check session liveness before assertion replay: `webSessionStateWithAssertion` only spends
   // the client-assertion proof when the session is live and active, so checking replay first would
   // misclassify ended, revoked, or unknown handles as `assertion_replay` (`invalid_client`).
-  if (state === undefined || !state.sessionLive || !state.accountActive || !connectionLive) {
+  if (admission !== 'active' || state === undefined || !connectionLive) {
     return { outcome: 'invalid_session' };
   }
   if (!proofAccepted) return { outcome: 'assertion_replay' };
@@ -55,7 +60,7 @@ export async function openWebMethodAdd(
   } = await tx.execute(sql`
     insert into ${g} (account_id, browser_session_id, tier, action, satisfied_by, expires_at)
     values (${live.accountId}, ${live.id}, 'a', 'method_add',
-      array['recent_sign_in', 'email_code']::uts.gate_check[], now() + interval '10 minutes')
+      array['recent_sign_in', 'email_code']::uts.gate_check[], now() + ${recentSignInInterval})
     returning id, expires_at::text
   `);
   const pass = OpenedPassSchema.parse(row);

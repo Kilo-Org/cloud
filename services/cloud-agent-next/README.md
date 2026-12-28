@@ -73,11 +73,18 @@ project root answers reads only.
 
 ### Session Ingest caller credential
 
-The scoped session proxy and the child history export call Session Ingest over
-the `SESSION_INGEST` binding only. A binding call sends no credential header and
-does not read the internal API secret. The binding declares the logical caller
-`cloud-agent-next` in every environment, and Session Ingest authorizes the call
-on that caller.
+`SessionIngestRPC` calls and the history export
+(`/internal/session/:sessionId/export`, used by child history hydration and the
+bot-runtime root export) require both the binding caller `cloud-agent-next` and
+an STS `session-ingest:rpc.cloud-agent` token. RPC calls pass the token as the
+trailing `auth` argument; the export sends it as
+`x-kilo-service-authorization: Bearer <token>`. Session Ingest refuses a missing
+or invalid token. No internal API secret is sent.
+
+The scoped session proxy (`/internal/cloud-agent/v1/*`) does not use the STS
+token. It forwards the user bearer in `Authorization` and sends no service
+token. Session Ingest authenticates that JWT and, in production, checks the
+binding caller.
 
 ## API Documentation
 
@@ -93,7 +100,7 @@ The preferred flow is the unified `start` / `send` API. The split prepare/initia
 
 - `start` - Create a session and admit its initial turn
 - `send` - Queue a follow-up message
-- `prepareSession` - Create a fully prepared session with workspace, git clone, and configuration
+- `prepareSession` - Register a session and its configuration for lazy preparation
 - `updateSession` - Update a session's callback target
 - `getSession` - Query session metadata (no secrets)
 - `getSessionHealth` - Get sandbox health for a session
@@ -128,7 +135,7 @@ The response includes only safe fields: `cloudAgentSessionId`, `messageId`, life
 | `interrupted` | `interrupted` |
 | Pending-only compatibility row | `queued` |
 
-The query returns `NOT_FOUND` for missing sessions, cross-user session lookups, and unknown message IDs.
+Missing or cross-user sessions return `FORBIDDEN`. `NOT_FOUND` applies to unknown message IDs, and to a session that passes the access check but has no Session DO state.
 
 ## Usage Examples
 
@@ -253,15 +260,14 @@ await client.initiateFromKilocodeSessionV2.mutate({
   - Use cases: Working on `main`, `develop`, or existing feature branches
   - Note: Cold starts trigger the initial fetch + checkout from a clean state
 - **envVars**: Injected into session environment, persist across sandbox restarts
-  - Limits: Max 50 variables, keys/values max 256 chars
+  - Limits: Max 50 variables, keys max 128 chars, values max 4096 chars
 - **encryptedSecrets**: Encrypted environment variables for sensitive values (backend-to-backend only)
-  - Format: RSA+AES envelope encryption per secret (see below)
-  - Behavior: Decrypted just-in-time when injecting into CLI environment
-  - Security: Never stored unencrypted; requires `AGENT_ENV_VARS_PRIVATE_KEY` worker secret
+  - Format: GCP KMS envelopes in production; RSA+AES envelopes in local development
+  - Behavior: Stored encrypted and decrypted just-in-time when injecting into CLI environment
 - **setupCommands**: Run in workspace directory with access to env vars
   - Behavior: Fail-fast on `initiate` (returns 422 with `sessionId`), lenient on `resume`
   - Execution: Only re-run on cold starts (when repo is recloned)
-  - Limits: Max 20 commands (500 chars each), 2-minute timeout per command
+  - Limits: Max 20 commands (16,000 chars each), 5-minute inactivity timeout and 8-minute hard timeout per command
 - **mcpServers**: Materialized into `KILO_CONFIG_CONTENT.mcp` for the sandbox session
   - Types: `local` (`command` array plus optional `environment`) and `remote` (`url` plus optional `headers`), matching `MCPServerConfigSchema`
   - Values: `environment`/`headers` accept plain strings or encrypted envelopes; envelopes are decrypted when materializing the config
@@ -279,9 +285,9 @@ await client.initiateFromKilocodeSessionV2.mutate({
 
 For sensitive environment variables like API keys and tokens, the `encryptedSecrets` field provides end-to-end encryption. Secrets are encrypted by the backend before being sent to the cloud-agent worker, stored encrypted in the Durable Object, and only decrypted at the moment they're injected into the CLI process environment.
 
-**Envelope Format:**
-
-Each secret uses RSA+AES envelope encryption:
+Production accepts only GCP KMS envelopes. The Worker opens them with `KMS_GCP` and
+rejects legacy RSA envelopes without accessing an RSA key. Local development without
+`KMS_GCP` uses the legacy RSA+AES envelope:
 
 ```typescript
 {
@@ -292,7 +298,7 @@ Each secret uses RSA+AES envelope encryption:
 }
 ```
 
-**Encryption Flow:**
+**Local RSA encryption flow:**
 
 1. **Backend encrypts** each secret value:
    - Generate random 256-bit DEK (data encryption key)
@@ -307,17 +313,16 @@ Each secret uses RSA+AES envelope encryption:
    - Decrypt secret using DEK with AES-256-GCM
    - Merge decrypted secrets with `envVars` into CLI environment
 
-**Worker Configuration:**
+**Local Worker configuration:**
 
-The worker requires the `AGENT_ENV_VARS_PRIVATE_KEY` secret to decrypt secrets:
+Set `AGENT_ENV_VARS_PRIVATE_KEY` in the local Worker environment:
 
 ```bash
 # Generate RSA key pair (if not already done)
 openssl genrsa -out private.pem 2048
 openssl rsa -in private.pem -pubout -out public.pem
 
-# Set the private key as a worker secret
-wrangler secret put AGENT_ENV_VARS_PRIVATE_KEY < private.pem
+# Add the private PEM as AGENT_ENV_VARS_PRIVATE_KEY in .dev.vars
 ```
 
 **Security Properties:**
@@ -342,7 +347,7 @@ The preparation endpoints enable pre-creating sessions before execution starts. 
 
 #### `prepareSession`
 
-Creates a session in "prepared" state with all configuration stored in the Durable Object. Note that **you probably don't want to call this directly** SERIOUSLY - and instead call kilocode-backends prepare-session endpoint which will call this endpoint filled out appropriately.
+Registers a session and its configuration in the Durable Object for lazy preparation. It returns before the workspace is ready: clone, checkout, and setup commands run when the first message is delivered, either through `initiateFromKilocodeSessionV2` or queued by `autoInitiate: true`. Note that **you probably don't want to call this directly** SERIOUSLY - and instead call kilocode-backends prepare-session endpoint which will call this endpoint filled out appropriately.
 
 **Example:**
 
@@ -373,14 +378,14 @@ console.log('Session prepared:', result.cloudAgentSessionId);
 **Input:**
 
 - `prompt` (required): Task prompt (max 100KB)
-- `mode` (required): Agent mode (`code`, `architect`, `ask`, `debug`, `orchestrator`)
+- `mode` (required): Lowercase slug matching `^[a-z][a-z0-9-]*$` that is a built-in (`code`, `plan`, `debug`, `orchestrator`, `ask`), a legacy alias (`build`, `architect`), `custom`, or a `runtimeAgents[].slug` from the payload or profile. Webhook and scheduled origin sessions may also name a repository-defined agent.
 - `model` (required): AI model identifier
 - `githubRepo` or `gitUrl` (required): Repository to work on
 - `githubToken` or `gitToken` (optional, deprecated): Pre-generated authentication token for private repos
 - `kilocodeOrganizationId` (optional): Organization ID
-- `envVars` (optional): Environment variables (max 50, keys/values max 256 chars)
+- `envVars` (optional): Environment variables (max 50, keys max 128 chars, values max 4096 chars)
 - `encryptedSecrets` (optional): Encrypted environment variables for sensitive values (see below)
-- `setupCommands` (optional): Setup commands (max 20, each max 500 chars)
+- `setupCommands` (optional): Setup commands (max 20, each max 16,000 chars, 5-minute inactivity timeout and 8-minute hard timeout per command)
 - `mcpServers` (optional): MCP server configurations (max 20)
 - `upstreamBranch` (optional): Existing branch to checkout before execution
 - `autoCommit` (optional): Auto-commit and push changes after execution
@@ -651,15 +656,10 @@ if (session.initiatedAt) {
 
   // Execution params
   prompt?: string;                // Task prompt
-  mode?: 'architect' | 'code' | 'ask' | 'debug' | 'orchestrator';
+  mode?: string;                  // Built-in, legacy alias, custom, runtime agent, or repository agent
   model?: string;                 // AI model identifier
   autoCommit?: boolean;           // Auto-commit setting
   upstreamBranch?: string;        // Branch being worked on
-
-  // Configuration metadata (counts only, no values)
-  envVarCount?: number;           // Number of configured env vars
-  setupCommandCount?: number;     // Number of setup commands
-  mcpServerCount?: number;        // Number of MCP servers
 
   // Lifecycle timestamps (critical for idempotency)
   preparedAt?: number;            // Unix timestamp when prepared
@@ -673,12 +673,13 @@ if (session.initiatedAt) {
 
 **Error Cases:**
 
-- `NOT_FOUND`: Session not found (either doesn't exist or belongs to different user)
+- `FORBIDDEN`: Session does not exist or belongs to a different user (or fails organization access checks)
+- `NOT_FOUND`: Session passes the access check but has no stored Session DO state
 
 **Security Notes:**
 
 - Returns metadata only — no secrets (tokens, env var values, etc.)
-- Configuration counts (envVarCount, setupCommandCount, mcpServerCount) instead of actual values
+- Excludes configuration values (env vars, setup commands, MCP server configs)
 - Enforces user ownership — cannot query other users' sessions
 
 **Use Cases:**
@@ -720,7 +721,7 @@ interface InterruptResult {
 **Notes:**
 
 - Coordinates interruption through the owning Session Durable Object's `stop()` path; the DO handles signal coordination and physical cleanup, and this route does not tear down provider resources directly
-- Returns `{ success: false, message: 'Session not found', processesFound: false }` when the session is missing
+- Returns `{ success: false, message: 'Session not found', processesFound: false }` when the session passes the access check but has no stored metadata. Missing or cross-user sessions fail with `FORBIDDEN`.
 - Returns `{ success: false, message: 'No session work to interrupt', processesFound: false }` when there are no accepted current messages or pending queued messages
 - Returns `{ success: true, message: 'Session interruption accepted', processesFound: false }` when the DO accepts the interrupt
 - Non-destructive: Session remains active and can continue to be used

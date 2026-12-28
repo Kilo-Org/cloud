@@ -5,6 +5,7 @@ import {
   workspaceArtifactContentType,
   workspaceArtifactObjectKey,
   workspaceArtifactRelativePathSchema,
+  workspaceArtifactReserveInputSchema,
   WORKSPACE_ARTIFACT_EXCLUDED_SEGMENTS,
   WORKSPACE_ARTIFACT_MAX_DEPTH,
   WORKSPACE_ARTIFACT_MAX_FILES,
@@ -224,5 +225,29 @@ describe('workspace artifact helpers', () => {
 
   it('builds a per-sandbox object key', () => {
     expect(workspaceArtifactObjectKey('sbx_1', 'object-1')).toBe('sbx_1/object-1');
+  });
+
+  it('accepts an optional validated content hash on reserve input', () => {
+    const hash = 'a'.repeat(64);
+    expect(
+      workspaceArtifactReserveInputSchema.safeParse({ relativePath: 'report.txt', sizeBytes: 4 })
+        .success
+    ).toBe(true);
+    expect(
+      workspaceArtifactReserveInputSchema.safeParse({
+        relativePath: 'report.txt',
+        sizeBytes: 4,
+        contentHash: hash,
+      }).success
+    ).toBe(true);
+    for (const contentHash of ['not-a-hash', 'A'.repeat(64), `${hash}0`]) {
+      expect(
+        workspaceArtifactReserveInputSchema.safeParse({
+          relativePath: 'report.txt',
+          sizeBytes: 4,
+          contentHash,
+        }).success
+      ).toBe(false);
+    }
   });
 });

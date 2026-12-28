@@ -7,7 +7,7 @@
  * worker; the module never touches `document`.
  */
 
-/** A region to mask, in CSS pixels in document coordinates. */
+/** A region to mask, in CSS pixels relative to the captured image origin (viewport, clip, or scroll-translated for full page). */
 export interface ScreenshotBox {
   height: number;
   left: number;
@@ -27,7 +27,7 @@ export interface ScreenshotMaskInput {
    * lossy re-encode would smear the mask edges.
    */
   mediaType: string;
-  /** Device pixel ratio the capture was taken at, so CSS boxes map to pixels. */
+  /** Capture pixels per CSS pixel: CSS boxes map to image pixels; 1 for CSS-scale or a clip/device scale; finite and positive. */
   scale: number;
 }
 
@@ -140,7 +140,7 @@ const decodeBase64Char = (code: number): number =>
  * whole image. Returns null when the header cannot be parsed, so the caller
  * falls back to decoding the image.
  */
-const parsePngDimensions = (dataUrl: string): { height: number; width: number } | null => {
+export const parsePngDimensions = (dataUrl: string): { height: number; width: number } | null => {
   const payload = dataUrl.slice(PNG_DATA_URL_PREFIX.length);
   if (payload.length < 32) {
     return null;

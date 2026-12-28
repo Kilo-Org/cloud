@@ -46,16 +46,23 @@ async function fixture(credential: 'exchanged grant' | 'direct UTS') {
     [organizationA, 'allow'],
     [organizationB, 'allow'],
   ]);
+  const queries: string[] = [];
 
   // Real UTS signature, feed and account admission; only the SQL result rows are synthetic.
   getWorkerDb.mockReset().mockReturnValue(
     drizzle(async (sql, params) => {
+      queries.push(sql);
       const org = params.find((p): p is string => typeof p === 'string' && policies.has(p));
       if (sql.includes('from "kilocode_users"')) {
         const policy = org && policies.get(org);
-        return {
-          rows: [[null, null, null, false, true, policy === 'unavailable' ? null : policy]],
-        };
+        const row: unknown[] = [null, null, null, false, true];
+        if (sql.includes('organization_local_session_sync_policy')) {
+          row.push(policy === 'unavailable' ? null : policy);
+        }
+        if (sql.includes('organization_sso_domains')) {
+          row.push(org, null, [], null, null, null, [], null, null, null);
+        }
+        return { rows: [row] };
       }
       if (org && sql.includes('from "organization_local_session_sync_policy"')) {
         const policy = policies.get(org);
@@ -95,6 +102,10 @@ async function fixture(credential: 'exchanged grant' | 'direct UTS') {
     personal: await api(),
     refreshA: () => api(organizationA),
     setPolicy: (value: Policy) => policies.set(organizationA, value),
+    queries: () => [...queries],
+    resetQueries: () => {
+      queries.length = 0;
+    },
   };
 }
 
@@ -221,6 +232,17 @@ describe.each(['exchanged grant', 'direct UTS'] as const)(
     );
   }
 );
+
+it('admits an interactive organization UTS with one account query when no SSO domains apply', async () => {
+  const f = await fixture('direct UTS');
+  f.resetQueries();
+  const id = newSessionID();
+  const sourceID = crypto.randomUUID();
+  expect((await f.a.register(id, sourceID)).status).toBe(201);
+  const queries = f.queries();
+  expect(queries).toHaveLength(1);
+  expect(queries[0]).toContain('from "kilocode_users"');
+});
 
 it('admits a pre-rollout organization grant that omits the policy claim without hitting Postgres', async () => {
   getWorkerDb.mockReset();

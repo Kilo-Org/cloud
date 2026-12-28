@@ -4,17 +4,14 @@ import {
   type BundleBinding,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
+import { requireWorkerEnvironment } from '@kilocode/sts-contracts';
 import type { BillingWorkerEnv } from './types.js';
 
 type BillingBrokerEnv = Pick<BillingWorkerEnv, 'STS_BROKER_CALLER_HMAC_KEY' | 'WORKER_ENV'>;
 type KiloclawBillingSecretsEnv = BillingBrokerEnv & { STS?: BundleBinding };
 
 export function kiloclawBillingBrokerProof(env: BillingBrokerEnv) {
-  return brokerProofFromEnv(
-    env,
-    'kiloclaw-billing',
-    env.WORKER_ENV === 'development' ? 'development' : 'production'
-  );
+  return brokerProofFromEnv(env, 'kiloclaw-billing', requireWorkerEnvironment(env.WORKER_ENV));
 }
 
 /**

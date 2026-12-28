@@ -10,7 +10,7 @@ import { getCustomLlmApiKinds } from '@kilocode/web-shared/lib/ai-gateway/custom
 import type { AutoFreeModel } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { ai_gateway_config } from '@kilocode/db/schema';
 import { AutoFreeConfigSchema, type AutoFreeConfig } from '@kilocode/db/schema-types';
-import { eq } from 'drizzle-orm';
+import { selectGatewayConfigRow } from '@kilocode/web-shared/lib/ai-gateway/select-gateway-config-row';
 
 export const AUTO_FREE_FALLBACK_MODEL: AutoFreeModel = {
   model: 'openrouter/free',
@@ -59,14 +59,10 @@ export async function getIneligibleAutoFreeModelIds(
 
 /** Returns the configured auto-free models, or null when none are stored or the stored value is invalid. */
 export async function readConfiguredAutoFreeModels(): Promise<ReadonlyArray<AutoFreeModel> | null> {
-  const [row] = await readDb
-    .select({ auto_free: ai_gateway_config.auto_free })
-    .from(ai_gateway_config)
-    .where(eq(ai_gateway_config.id, 1))
-    .limit(1);
-  if (!row?.auto_free) return null;
+  const autoFree = await selectGatewayConfigRow(readDb, ai_gateway_config.auto_free);
+  if (!autoFree) return null;
 
-  const parsed = AutoFreeConfigSchema.safeParse(row.auto_free);
+  const parsed = AutoFreeConfigSchema.safeParse(autoFree);
   if (!parsed.success) {
     console.warn('[auto-free] ignoring invalid auto-free configuration', parsed.error.message);
     return null;

@@ -1,12 +1,14 @@
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import {
+  getSecretUnavailableReason,
+  readServerSecret,
+} from '@kilocode/web-shared/lib/server-secret';
 
-/**
- * Type of GitHub App to use
- * - 'standard': Full-featured KiloConnect app with read/write permissions
- * - 'lite': Read-only KiloConnect-Lite app
- */
-export type GitHubAppType = 'standard' | 'lite';
+import type { GitHubAppType } from './github-app-type';
+import { getGitHubAppName } from './github-app-name';
+
+export type { GitHubAppType } from './github-app-type';
+export { getGitHubAppName } from './github-app-name';
 
 export type GitHubAppCredentials = {
   appId: string;
@@ -70,15 +72,16 @@ export function getGitHubAppWebhookSecret(appType: GitHubAppType): Promise<strin
 }
 
 /**
- * Gets the GitHub App name for the specified app type.
- * This is a lightweight function that only reads the app name without loading other credentials.
- *
- * @param appType - The type of app to get the name for
- * @returns The app name
+ * The optional secret retired by an in-flight webhook secret rotation; empty when no
+ * rotation is in progress.
  */
-export function getGitHubAppName(appType: GitHubAppType): string {
-  if (appType === 'lite') {
-    return process.env.NEXT_PUBLIC_GITHUB_LITE_APP_NAME || 'KiloConnect-Lite';
-  }
-  return process.env.NEXT_PUBLIC_GITHUB_APP_NAME || 'KiloConnect';
+export function getGitHubAppPreviousWebhookSecret(appType: GitHubAppType): Promise<string> {
+  return readServerSecret(
+    appType === 'lite'
+      ? 'GITHUB_LITE_APP_WEBHOOK_SECRET_PREVIOUS'
+      : 'GITHUB_APP_WEBHOOK_SECRET_PREVIOUS'
+  ).catch((error: unknown) => {
+    if (getSecretUnavailableReason(error) === 'missing') return '';
+    throw error;
+  });
 }

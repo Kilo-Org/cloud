@@ -1,5 +1,5 @@
-# Kilo-Org/bouncer's production deploy job (deploy.yml on main, GitHub environment production): one
-# Cloudflare deploy token per run (README "Cloudflare deploy tokens"; bouncer integration design §4).
+# Kilo-Org/bouncer's production deploy job (deploy.yml on main, GitHub environment production).
+# Drain live tokens before changing the event list (README: Bouncer rollout gate).
 workload: ci-deploy-bouncer
 environments: [production]
 identity:
@@ -10,9 +10,11 @@ identity:
   environment: production
   refs: [refs/heads/main]
   jobWorkflowRefs: [Kilo-Org/bouncer/.github/workflows/deploy.yml@refs/heads/main]
+  requireRefProtected: true
   directWorkflow: true
-  events: [push] # bouncer-sts, 2026-11-27: deploy.yml deploys only on push; no manual dispatch
-secrets: []
+  events: [push, schedule] # Keep push until deploy.yml switches to the scheduled controller.
+secrets: [KWF_SLACK_ALERT_WEBHOOK_URL]
+localOnlySecrets: [BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN]
 dynamic:
   - grant: cloudflare-deploy
     permissionSet: bouncer-deploy
@@ -30,4 +32,4 @@ dynamic:
     ttlSeconds: 900
     maxActive: 2
     maxPerHour: 12
-    maxPerRun: 2
+    maxPerRun: 4

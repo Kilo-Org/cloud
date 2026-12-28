@@ -83,6 +83,27 @@ describe('GET /api/openrouter/models/[provider]/[model]/endpoints', () => {
     });
   });
 
+  test('reuses the serialized endpoints payload for the same model snapshot', async () => {
+    const model: GatewayModelWithEndpoints = {
+      id: 'deepseek/deepseek-v4.2-cache',
+      name: 'DeepSeek: DeepSeek V4.2 Cache',
+      endpoints: [{ provider_name: 'DeepSeek' }],
+    };
+    mockedGetOpenRouterModelsMetadataFromDatabase.mockResolvedValue({ [model.id]: model });
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+
+    const first = await handleModelEndpointsRequest(request(model.id), {
+      params: Promise.resolve({ provider: 'deepseek', model: 'deepseek-v4.2-cache' }),
+    });
+    const second = await handleModelEndpointsRequest(request(model.id), {
+      params: Promise.resolve({ provider: 'deepseek', model: 'deepseek-v4.2-cache' }),
+    });
+
+    expect(second.headers.get('etag')).toBe(first.headers.get('etag'));
+    expect(stringifySpy).toHaveBeenCalledTimes(1);
+    stringifySpy.mockRestore();
+  });
+
   test('omits model reasoning metadata from the endpoints response', async () => {
     const model: GatewayModelWithEndpoints = {
       id: 'deepseek/deepseek-v4.1-flash-1017',

@@ -170,6 +170,31 @@ describe('generateTrpcOpenApiDocument', () => {
     }
   });
 
+  it('marks the gateway provider dimension of usage analytics as deprecated', () => {
+    const operation = generateTrpcOpenApiDocument().paths['/api/trpc/usageAnalytics.getTable']?.get;
+
+    expect(operation).toMatchObject({
+      parameters: [
+        {
+          content: {
+            'application/json': {
+              schema: {
+                properties: {
+                  providers: { type: 'array', deprecated: true },
+                  excludedProviders: { type: 'array', deprecated: true },
+                  inferenceProviders: expect.not.objectContaining({ deprecated: true }),
+                  groupBy: {
+                    items: { description: expect.stringContaining('`provider` is deprecated') },
+                  },
+                },
+              },
+            },
+          },
+        },
+      ],
+    });
+  });
+
   it('generates request and response schemas for usageAnalytics.getTable', () => {
     const document = generateTrpcOpenApiDocument();
     const operation = document.paths['/api/trpc/usageAnalytics.getTable']?.get;
@@ -272,6 +297,28 @@ describe('generateTrpcOpenApiDocument', () => {
         },
       },
     });
+  });
+
+  it('targets JSON Schema 2020-12 and marks defaulted input fields as optional', () => {
+    const document = generateTrpcOpenApiDocument();
+    const operation = document.paths['/api/trpc/usageAnalytics.getTable']?.get as {
+      parameters: { content: { 'application/json': { schema: Record<string, any> } } }[];
+      responses: Record<
+        string,
+        { content: { 'application/json': { schema: Record<string, any> } } }
+      >;
+    };
+    const requestSchema = operation.parameters[0].content['application/json'].schema;
+    const responseSchema = operation.responses['200'].content['application/json'].schema;
+
+    expect(JSON.stringify(document)).not.toContain('draft-07');
+    expect(requestSchema.$schema).toBe('https://json-schema.org/draft/2020-12/schema');
+    expect(responseSchema.properties.result.properties.data.$schema).toBe(
+      'https://json-schema.org/draft/2020-12/schema'
+    );
+    expect(requestSchema.required).not.toContain('limit');
+    expect(requestSchema.properties.limit).toMatchObject({ default: 1000 });
+    expect(responseSchema.required).toContain('result');
   });
 
   it('matches the actual tRPC success and error transport envelopes', async () => {

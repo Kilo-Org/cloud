@@ -1,10 +1,14 @@
-import { organization_group_memberships, organization_groups } from '@kilocode/db/schema';
+import {
+  organization_group_memberships,
+  organization_groups,
+  organization_guardrails,
+} from '@kilocode/db/schema';
 import type {
   EnkryptOutputGuardrailSettings,
   OrganizationSettings,
 } from '@kilocode/db/schema-types';
 import { createEmptyEnkryptOutputDetectors } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -194,6 +198,113 @@ describe('getOrganizationGuardrailsPolicy', () => {
       inputScan: { enabled: false, scanToolResults: false },
     });
   });
+
+  it('overlaps the group membership and MCP allow-list queries when both apply', async () => {
+    const { organization, inGroup } = await scopedOrganization(true);
+    await db.insert(organization_guardrails).values({
+      organization_id: organization.id,
+      type: 'mcp',
+      identity_key: 'npm:@acme/server',
+      name: 'Acme',
+      config: {
+        kind: 'package',
+        ecosystem: 'npm',
+        identifier: '@acme/server',
+        version_spec: '>=1.2.0',
+        min_version: '1.2.0',
+      },
+      source: { registry: 'custom', id: null },
+    });
+    const withMcp = {
+      ...organization,
+      settings: {
+        ...organization.settings,
+        guardrails: { mcp: { enforcement: 'shadow' as const } },
+      },
+    };
+    const originalQuery = pool.query.bind(pool) as unknown as (...args: unknown[]) => unknown;
+    let activeQueries = 0;
+    let maxActiveQueries = 0;
+    let queryCount = 0;
+    let releaseFirstQuery!: () => void;
+    const firstQueryGate = new Promise<void>(resolve => {
+      releaseFirstQuery = resolve;
+    });
+    const fallback = setTimeout(() => releaseFirstQuery(), 100);
+    const querySpy = jest.spyOn(pool, 'query').mockImplementation(((...args: unknown[]) => {
+      const call = ++queryCount;
+      activeQueries += 1;
+      maxActiveQueries = Math.max(maxActiveQueries, activeQueries);
+      if (call === 2) releaseFirstQuery();
+      return (async () => {
+        try {
+          if (call === 1) await firstQueryGate;
+          return await originalQuery(...args);
+        } finally {
+          activeQueries -= 1;
+        }
+      })();
+    }) as unknown as typeof pool.query);
+
+    try {
+      const policy = await getOrganizationGuardrailsPolicy(withMcp, inGroup.id);
+
+      expect(queryCount).toBe(2);
+      expect(maxActiveQueries).toBe(2);
+      expect(policy.mcp.allowedServers).toHaveLength(1);
+    } finally {
+      clearTimeout(fallback);
+      querySpy.mockRestore();
+    }
+  });
+
+  it('skips both queries when input scanning is disabled and MCP guardrails are off', async () => {
+    const { organization, inGroup } = await scopedOrganization(false);
+    const originalQuery = pool.query.bind(pool);
+    const querySpy = jest
+      .spyOn(pool, 'query')
+      .mockImplementation(((...args: unknown[]) =>
+        (originalQuery as (...input: unknown[]) => unknown)(
+          ...args
+        )) as unknown as typeof pool.query);
+
+    try {
+      await getOrganizationGuardrailsPolicy(organization, inGroup.id);
+
+      expect(querySpy).not.toHaveBeenCalled();
+    } finally {
+      querySpy.mockRestore();
+    }
+  });
+
+  it('skips the group query for an unscoped input guardrail', async () => {
+    const { organization, inGroup } = await scopedOrganization(true);
+    const unscoped = {
+      ...organization,
+      settings: {
+        ...organization.settings,
+        enkrypt: {
+          ...organization.settings.enkrypt,
+          input_guardrail: { enabled: true, group_id: null },
+        },
+      },
+    };
+    const originalQuery = pool.query.bind(pool);
+    const querySpy = jest
+      .spyOn(pool, 'query')
+      .mockImplementation(((...args: unknown[]) =>
+        (originalQuery as (...input: unknown[]) => unknown)(
+          ...args
+        )) as unknown as typeof pool.query);
+
+    try {
+      await getOrganizationGuardrailsPolicy(unscoped, inGroup.id);
+
+      expect(querySpy).not.toHaveBeenCalled();
+    } finally {
+      querySpy.mockRestore();
+    }
+  });
 });
 
 describe('normalizeMcpConnectTarget', () => {
@@ -258,6 +369,23 @@ describe('evaluateMcpConnect', () => {
     expect(evaluate({ allowedServers, target: remoteTarget })).toEqual({
       decision: 'allowed',
     });
+  });
+
+  it('admits any query for an entry without one, and only its own query otherwise', () => {
+    const connect = (query: string) =>
+      normalizeMcpConnectTarget({ kind: 'remote', url: `${remote.url}${query}` });
+    expect(evaluate({ allowedServers, target: connect('?project=a') })).toEqual({
+      decision: 'allowed',
+    });
+
+    const projectA = connect('?project=a');
+    if (projectA?.target.kind !== 'remote') throw new Error('Expected a remote target');
+    const onlyProjectA = [allowed(projectA.target, projectA.identityKey)];
+    const decide = (query: string) =>
+      evaluate({ allowedServers: onlyProjectA, target: connect(query) }).decision;
+    expect(decide('?project=a')).toBe('allowed');
+    expect(decide('?project=b')).toBe('denied');
+    expect(decide('')).toBe('denied');
   });
 
   it('denies a server that is not on the list', () => {
@@ -517,6 +645,55 @@ describe('normalizeGuardrailConfig', () => {
     ).toMatchObject({
       version_spec: 'not a range',
       version_spec_invalid: true,
+      min_version: null,
+    });
+  });
+
+  it('keeps a stored floor when the range is invalid', () => {
+    expect(
+      normalizeGuardrailConfig({
+        kind: 'package',
+        ecosystem: 'npm',
+        identifier: '@acme/server',
+        version_spec: 'not a range',
+        min_version: '1.2.3',
+      })
+    ).toMatchObject({
+      version_spec: 'not a range',
+      version_spec_invalid: true,
+      min_version: '1.2.3',
+    });
+  });
+
+  it('keeps a stored floor when the range admits no version', () => {
+    expect(
+      normalizeGuardrailConfig({
+        kind: 'package',
+        ecosystem: 'npm',
+        identifier: '@acme/server',
+        version_spec: '>=5.0.0 <1.0.0',
+        min_version: '1.2.3',
+      })
+    ).toMatchObject({
+      version_spec: '>=5.0.0 <1.0.0',
+      version_spec_invalid: undefined,
+      min_version: '1.2.3',
+    });
+  });
+
+  it('derives the minimum version from the range instead of a stale stored floor', () => {
+    expect(
+      normalizeGuardrailConfig({
+        kind: 'package',
+        ecosystem: 'npm',
+        identifier: '@acme/server',
+        version_spec: '^2.0.0 || >=3.0.3',
+        min_version: '1.0.0',
+      })
+    ).toMatchObject({
+      version_spec: '^2.0.0 || >=3.0.3',
+      min_version: '2.0.0',
+      version_spec_invalid: undefined,
     });
   });
 });

@@ -7,7 +7,12 @@ import {
   STS_USER_DATA_EXPORT_DOWNLOAD,
 } from '@kilocode/sts-contracts';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
-import { createUtsUserGate, type UtsUserGate } from '@kilocode/worker-uts-auth';
+import {
+  USER_DATA_EXPORT_DISPATCH_SCOPE,
+  USER_DATA_EXPORT_DOWNLOAD_SCOPE,
+  createUtsUserGate,
+  type UtsUserGate,
+} from '@kilocode/worker-uts-auth';
 import {
   FIXTURE_BLOCKED_SUBJECT,
   FIXTURE_REVOKED_SESSION,
@@ -160,6 +165,23 @@ function expectRefused(
 }
 
 describe('user-data-export UTS routes', () => {
+  it('keeps the canonical route paths and scopes aligned', () => {
+    expect(USER_DATA_EXPORT_UTS_ROUTES).toEqual({
+      dispatch: {
+        path: '/internal/exports/dispatch',
+        scope: USER_DATA_EXPORT_DISPATCH_SCOPE,
+        requiresSession: true,
+        org: 'forbidden',
+      },
+      download: {
+        path: '/internal/exports/download',
+        scope: USER_DATA_EXPORT_DOWNLOAD_SCOPE,
+        requiresSession: true,
+        org: 'forbidden',
+      },
+    });
+  });
+
   it('maps only the two POST user routes', () => {
     expect(userDataExportUtsRouteName('POST', DISPATCH)).toBe('dispatch');
     expect(userDataExportUtsRouteName('POST', DOWNLOAD)).toBe('download');

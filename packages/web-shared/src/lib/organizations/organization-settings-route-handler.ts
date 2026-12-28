@@ -5,7 +5,7 @@ import { createListAvailableModelsProcedure } from '@kilocode/web-shared/routers
 import { TRPCError } from '@trpc/server';
 import { refuseVerifiedLegacyGatewayOrganization } from '@kilocode/web-shared/lib/ai-gateway/handlers/gateway-bearer';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
-import type { NextResponse } from 'next/server';
+import { NextRequest, type NextResponse } from 'next/server';
 
 class LegacyGatewayOrganizationRefusal extends TRPCError {
   constructor(readonly response: NextResponse<{ error: string }>) {
@@ -15,7 +15,6 @@ class LegacyGatewayOrganizationRefusal extends TRPCError {
 
 const listAvailableModels = createListAvailableModelsProcedure(async (ctx, organizationId) => {
   if (!ctx.authViaToken || ctx.userBearerFamily === 'uts') return;
-  if (!ctx.headersList?.get(ORGANIZATION_ID_HEADER)?.trim()) return;
   const refusal = await refuseVerifiedLegacyGatewayOrganization(organizationId);
   if (refusal) throw new LegacyGatewayOrganizationRefusal(refusal.authFailedResponse);
 });
@@ -27,13 +26,28 @@ const router = createTRPCRouter({
   }),
 });
 
-export const handleOrganizationCatalogRequest = createTRPCRouteHandler(
-  createCallerFactory(router),
-  {
-    fromDb: readDb,
-    mapError: error => {
-      if (error instanceof LegacyGatewayOrganizationRefusal) return error.response;
-      return undefined;
-    },
+const handleCatalogRequest = createTRPCRouteHandler(createCallerFactory(router), {
+  fromDb: readDb,
+  mapError: error => {
+    if (error instanceof LegacyGatewayOrganizationRefusal) return error.response;
+    return undefined;
+  },
+});
+
+export const handleOrganizationCatalogRequest: typeof handleCatalogRequest = (
+  request,
+  handler,
+  uts
+) => {
+  const organizationHeader = request.headers.get(ORGANIZATION_ID_HEADER);
+  if (organizationHeader === null || organizationHeader.trim() !== '') {
+    return handleCatalogRequest(request, handler, uts);
   }
-);
+  const headers = new Headers(request.headers);
+  headers.delete(ORGANIZATION_ID_HEADER);
+  return handleCatalogRequest(
+    new NextRequest(request.url, { method: request.method, headers }),
+    handler,
+    uts
+  );
+};

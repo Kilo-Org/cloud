@@ -1,12 +1,12 @@
 /* eslint-disable max-lines -- Comprehensive test suite covering all feature states of the workflow runner; splitting would obscure coverage relationships. */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   buildWorkflowPageCode,
   runWorkflow,
   scriptEnvelopeSchema,
   workflowScriptResultSchema,
 } from './agent-workflow-runner';
-import { hashWorkflowScript } from './agent-workflows';
+import { WORKFLOW_NAVIGATION_TIMEOUT_MS, hashWorkflowScript } from './agent-workflows';
 import type { AgentWorkflow } from './agent-workflows';
 import type { EvalTabResult } from './tab-debugger';
 
@@ -23,7 +23,7 @@ const createDeps = (overrides?: {
   const tabUrls = overrides?.tabUrls ?? [];
 
   return {
-    evalInTab: (_tabId: number, _code: string): Promise<EvalTabResult> => {
+    evalInTab: (_tabId: number, _code: string, _expectedOrigin: string): Promise<EvalTabResult> => {
       const result = evalResponses[evalIdx];
       evalIdx++;
       return Promise.resolve(
@@ -133,6 +133,72 @@ describe('runWorkflow function', () => {
     expect(deps.navigateUrls).toStrictEqual(['https://shop.example.com/page2']);
   });
 
+  it('passes the workflow scope origin to evalInTab on every page', async () => {
+    const workflow = await buildApprovedWorkflow({
+      script: `
+        if (!state.first) {
+          return { navigate: 'https://shop.example.com/page2', state: { first: true } };
+        }
+        return { done: true, result: 'done' };
+      `,
+    });
+    const expectedOrigins: string[] = [];
+    const deps = createDeps({
+      evalResponses: [
+        {
+          ok: true,
+          value: {
+            dryRunActions: [],
+            ok: true,
+            value: { navigate: 'https://shop.example.com/page2', state: { first: true } },
+          },
+        },
+        { ok: true, value: { dryRunActions: [], ok: true, value: { done: true, result: 'done' } } },
+      ],
+      tabUrls: ['https://shop.example.com/page1', 'https://shop.example.com/page2'],
+    });
+    const capturingDeps = {
+      ...deps,
+      evalInTab: (tabId: number, code: string, expectedOrigin: string) => {
+        expectedOrigins.push(expectedOrigin);
+        return deps.evalInTab(tabId, code, expectedOrigin);
+      },
+    };
+
+    const result = await runWorkflow(capturingDeps, { tabId: 1, workflow });
+
+    expect(result).toStrictEqual({ ok: true, pagesVisited: 2, result: 'done' });
+    expect(expectedOrigins).toStrictEqual(['https://shop.example.com', 'https://shop.example.com']);
+  });
+
+  it('fails immediately on an origin-mismatch eval error without retrying as navigation', async () => {
+    const workflow = await buildApprovedWorkflow();
+    let evals = 0;
+    const deps = createDeps();
+    const countingDeps = {
+      ...deps,
+      evalInTab: (
+        _tabId: number,
+        _code: string,
+        _expectedOrigin: string
+      ): Promise<EvalTabResult> => {
+        evals += 1;
+        return Promise.resolve({
+          error: 'Origin mismatch: expected https://shop.example.com, got https://evil.example.',
+          ok: false,
+        });
+      },
+    };
+
+    const result = await runWorkflow(countingDeps, { tabId: 1, workflow });
+
+    expect(result).toMatchObject({
+      error: 'Origin mismatch: expected https://shop.example.com, got https://evil.example.',
+      ok: false,
+    });
+    expect(evals).toBe(1);
+  });
+
   it('recovers when a real click navigates mid-eval and destroys the context', async () => {
     const workflow = await buildApprovedWorkflow();
     const deps = createDeps({
@@ -146,6 +212,89 @@ describe('runWorkflow function', () => {
     const result = await runWorkflow(deps, { tabId: 1, workflow });
     expect(result).toStrictEqual({ ok: true, pagesVisited: 1, result: 'ok' });
   }, 10_000);
+
+  it('waits for event-driven navigation during click-navigation recovery', async () => {
+    const workflow = await buildApprovedWorkflow();
+    const { promise: navigationDone, resolve: finishNavigation } = Promise.withResolvers<void>();
+    const waitForNavigation = vi.fn(() => navigationDone);
+    let evalCalls = 0;
+    const baseDeps = createDeps({
+      evalResponses: [
+        { error: '{"code":-32000,"message":"Execution context was destroyed."}', ok: false },
+        { ok: true, value: { dryRunActions: [], ok: true, value: { done: true, result: 'ok' } } },
+      ],
+      tabUrls: ['https://shop.example.com/search', 'https://shop.example.com/results'],
+    });
+    const deps = {
+      ...baseDeps,
+      evalInTab: (tabId: number, code: string, expectedOrigin: string): Promise<EvalTabResult> => {
+        evalCalls += 1;
+        return baseDeps.evalInTab(tabId, code, expectedOrigin);
+      },
+      waitForNavigation,
+    };
+    const controller = new AbortController();
+
+    let settled = false;
+    const runPromise = runWorkflow(deps, {
+      signal: controller.signal,
+      tabId: 1,
+      workflow,
+    });
+    void (async (): Promise<void> => {
+      await runPromise;
+      settled = true;
+    })();
+    await vi.waitFor(() => {
+      // eslint-disable-next-line vitest/prefer-called-times -- current linter also requires CalledOnce.
+      expect(waitForNavigation).toHaveBeenCalledOnce();
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    expect(evalCalls).toBe(1);
+
+    finishNavigation();
+
+    await expect(runPromise).resolves.toStrictEqual({ ok: true, pagesVisited: 1, result: 'ok' });
+    expect(evalCalls).toBe(2);
+    expect(waitForNavigation).toHaveBeenCalledExactlyOnceWith(1, {
+      previousUrl: 'https://shop.example.com/search',
+      signal: controller.signal,
+      timeoutMs: WORKFLOW_NAVIGATION_TIMEOUT_MS,
+    });
+  });
+
+  it('stops immediately when aborted during the fallback navigation-recovery wait', async () => {
+    const workflow = await buildApprovedWorkflow();
+    const baseDeps = createDeps({
+      evalResponses: [
+        { error: '{"code":-32000,"message":"Execution context was destroyed."}', ok: false },
+      ],
+    });
+    const { promise: evalStarted, resolve: markEvalStarted } = Promise.withResolvers<void>();
+    const deps = {
+      ...baseDeps,
+      evalInTab: (tabId: number, code: string, expectedOrigin: string) => {
+        markEvalStarted();
+        return baseDeps.evalInTab(tabId, code, expectedOrigin);
+      },
+    };
+    const controller = new AbortController();
+    vi.useFakeTimers();
+    try {
+      const runPromise = runWorkflow(deps, {
+        signal: controller.signal,
+        tabId: 1,
+        workflow,
+      });
+      await evalStarted;
+      await vi.advanceTimersByTimeAsync(0);
+      controller.abort();
+      await expect(runPromise).resolves.toStrictEqual({ error: 'Run stopped.', ok: false });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('does not treat a destroyed context as navigation in a dry run', async () => {
     const workflow = await buildApprovedWorkflow();
@@ -727,8 +876,12 @@ describe('runWorkflow function', () => {
 
     // Override evalInTab to abort after it returns.
     const originalEvalInTab = deps.evalInTab;
-    deps.evalInTab = (tabId: number, code: string): Promise<EvalTabResult> => {
-      const result = originalEvalInTab(tabId, code);
+    deps.evalInTab = (
+      tabId: number,
+      code: string,
+      expectedOrigin: string
+    ): Promise<EvalTabResult> => {
+      const result = originalEvalInTab(tabId, code, expectedOrigin);
       controller.abort();
       return Promise.resolve(result);
     };
@@ -914,9 +1067,9 @@ describe('workflow params and input', () => {
     });
     const capturingDeps = {
       ...deps,
-      evalInTab: (tabId: number, code: string) => {
+      evalInTab: (tabId: number, code: string, expectedOrigin: string) => {
         evalCodes.push(code);
-        return deps.evalInTab(tabId, code);
+        return deps.evalInTab(tabId, code, expectedOrigin);
       },
     };
     const workflow = await buildApprovedWorkflow({
@@ -979,9 +1132,9 @@ describe('workflow params and input', () => {
     });
     const capturingDeps = {
       ...deps,
-      evalInTab: (tabId: number, code: string) => {
+      evalInTab: (tabId: number, code: string, expectedOrigin: string) => {
         evalCodes.push(code);
-        return deps.evalInTab(tabId, code);
+        return deps.evalInTab(tabId, code, expectedOrigin);
       },
     };
     const workflow = await buildApprovedWorkflow();

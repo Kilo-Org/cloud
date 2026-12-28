@@ -10,6 +10,7 @@ import {
   mutationStoredTitles as titles,
 } from '@/lib/active-sessions-live-sync.test-helpers';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
+import { i18n } from '@/i18n';
 import { useSessionMutations } from './use-session-mutations';
 
 // The delete outcomes of useSessionMutations. Account fencing and rename
@@ -112,7 +113,7 @@ describe('useSessionMutations deleteSession', () => {
     );
     useSessionMutations().deleteSession('s1');
     await vi.waitFor(() => {
-      expect(messages).toEqual(['Forbidden']);
+      expect(messages).toEqual([i18n.t('common.somethingWentWrong')]);
     });
     expect(titles(client, listKey)).toEqual(['Old', 'Other']);
   });

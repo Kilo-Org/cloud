@@ -4,6 +4,7 @@ import {
   type BackgroundJob,
 } from '@kilocode/session-ingest-contracts';
 import type { CloudAgentApi } from './transport';
+import { createDebouncedReader } from './debounced-reader';
 
 export function serializeBackgroundActivityReads(
   read: NonNullable<CloudAgentApi['getBackgroundActivity']>
@@ -37,54 +38,140 @@ export type BackgroundActivityItem = BackgroundJob & {
   parentLabel?: string;
 };
 
+type BackgroundSession = BackgroundActivityInventory['sessions'][number];
+
+function createWithin(sessions: Map<string, BackgroundSession>) {
+  const parent = new Map<string, string>();
+  const children = new Map<string, string[]>();
+  const all = new Set<string>();
+  for (const [id, session] of sessions) {
+    all.add(id);
+    const parentID = session.parentID;
+    if (!parentID) continue;
+    parent.set(id, parentID);
+    all.add(parentID);
+  }
+  for (const [id, parentID] of parent) {
+    const siblings = children.get(parentID);
+    if (siblings) siblings.push(id);
+    else children.set(parentID, [id]);
+  }
+
+  const state = new Map<string, 1 | 2>();
+  const cycleId = new Map<string, number>();
+  let nextCycleId = 0;
+  for (const start of all) {
+    if (state.has(start)) continue;
+    const path: string[] = [];
+    let current: string | undefined = start;
+    while (current && !state.has(current)) {
+      state.set(current, 1);
+      path.push(current);
+      current = parent.get(current);
+    }
+    if (current && state.get(current) === 1) {
+      const id = nextCycleId++;
+      let inCycle = false;
+      for (const node of path) {
+        if (node === current) inCycle = true;
+        if (inCycle) cycleId.set(node, id);
+      }
+    }
+    for (const node of path) state.set(node, 2);
+  }
+  const cycleNodes = new Set(cycleId.keys());
+
+  const tin = new Map<string, number>();
+  const tout = new Map<string, number>();
+  let clock = 0;
+  for (const root of all) {
+    if (parent.has(root) && !cycleNodes.has(root)) continue;
+    const stack: Array<{ node: string; exit: boolean }> = [{ node: root, exit: false }];
+    while (stack.length) {
+      const entry = stack.pop();
+      if (!entry) continue;
+      const node = entry.node;
+      if (entry.exit) {
+        tout.set(node, clock);
+        continue;
+      }
+      tin.set(node, ++clock);
+      stack.push({ node, exit: true });
+      const inheritedCycle = cycleId.get(node);
+      const kids = children.get(node);
+      if (!kids) continue;
+      for (const child of kids) {
+        if (cycleNodes.has(child)) continue;
+        if (inheritedCycle !== undefined && !cycleId.has(child)) {
+          cycleId.set(child, inheritedCycle);
+        }
+        stack.push({ node: child, exit: false });
+      }
+    }
+  }
+
+  return function within(id: string, ancestor: string): boolean {
+    if (!id || !ancestor) return false;
+    if (id === ancestor) return true;
+    if (cycleNodes.has(ancestor)) return cycleId.get(id) === cycleId.get(ancestor);
+    const ancestorTin = tin.get(ancestor);
+    const idTin = tin.get(id);
+    if (ancestorTin === undefined || idTin === undefined) return false;
+    return ancestorTin <= idTin && idTin <= (tout.get(ancestor) ?? -1);
+  };
+}
+
 export function selectBackgroundActivity(
   inventory: BackgroundActivityInventory
 ): BackgroundActivityItem[] {
   const sessions = new Map(inventory.sessions.map(session => [session.id, session]));
-  function within(id: string, ancestor: string) {
-    const seen = new Set<string>();
-    let current: string | undefined = id;
-    while (current && !seen.has(current)) {
-      if (current === ancestor) return true;
-      seen.add(current);
-      current = sessions.get(current)?.parentID;
-    }
-    return false;
-  }
+  const within = createWithin(sessions);
   const jobs = new Map(inventory.jobs.map(job => [job.id, job]));
-  return [...jobs.values()]
-    .filter(job => job.status === 'running' && within(job.sessionID, inventory.sessionID))
-    .map(job => ({
+  const items: BackgroundActivityItem[] = [];
+  for (const job of jobs.values()) {
+    if (job.status !== 'running' || !within(job.sessionID, inventory.sessionID)) continue;
+    const descendant = job.sessionID !== inventory.sessionID;
+    const waiting =
+      job.kind === 'subagent'
+        ? inventory.waits.some(wait => within(wait.sessionID, job.childSessionID))
+        : inventory.waits.some(wait => wait.sessionID === job.sessionID);
+    items.push({
       ...job,
-      waiting: inventory.waits.some(wait =>
-        job.kind === 'subagent'
-          ? within(wait.sessionID, job.childSessionID)
-          : wait.sessionID === job.sessionID
-      ),
-      descendant: job.sessionID !== inventory.sessionID,
-      ...(job.sessionID !== inventory.sessionID
+      waiting,
+      descendant,
+      ...(descendant
         ? { parentLabel: sessions.get(job.sessionID)?.title ?? 'Descendant agent' }
         : {}),
-    }));
+    });
+  }
+  return items;
 }
 
-function countBackgroundActivity(inventory: BackgroundActivityInventory) {
-  const items = selectBackgroundActivity(inventory);
-  return {
-    agents: items.filter(item => item.kind === 'subagent' && !item.waiting).length,
-    shells: items.filter(item => item.kind === 'shell' && !item.waiting).length,
-    waiting: items.filter(item => item.waiting).length,
-  };
+function countBackgroundActivity(items: BackgroundActivityItem[]) {
+  let agents = 0;
+  let shells = 0;
+  let waiting = 0;
+  for (const item of items) {
+    if (item.waiting) waiting++;
+    else if (item.kind === 'subagent') agents++;
+    else if (item.kind === 'shell') shells++;
+  }
+  return { agents, shells, waiting };
 }
 
 function plural(count: number, noun: string) {
   return `${count} ${count === 1 ? noun : `${noun}s`}`;
 }
 
-export function backgroundActivityLabel(state: BackgroundActivityState): string {
+export function backgroundActivityLabel(
+  state: BackgroundActivityState,
+  items?: BackgroundActivityItem[]
+): string {
   if (state.status === 'unavailable') return 'Background · Status unavailable';
   if (state.status !== 'current') return 'Background · Checking status';
-  const { agents, shells, waiting } = countBackgroundActivity(state.inventory);
+  const { agents, shells, waiting } = countBackgroundActivity(
+    items ?? selectBackgroundActivity(state.inventory)
+  );
   const labels = ['Background'];
   if (agents) labels.push(`${plural(agents, 'agent')} running`);
   if (shells) labels.push(`${plural(shells, 'shell')} running`);
@@ -92,10 +179,15 @@ export function backgroundActivityLabel(state: BackgroundActivityState): string 
   return labels.join(' · ');
 }
 
-export function backgroundActivitySummary(state: BackgroundActivityState): string {
+export function backgroundActivitySummary(
+  state: BackgroundActivityState,
+  items?: BackgroundActivityItem[]
+): string {
   if (state.status === 'unavailable') return 'Status unavailable';
   if (state.status !== 'current') return 'Checking status';
-  const { agents, shells, waiting } = countBackgroundActivity(state.inventory);
+  const { agents, shells, waiting } = countBackgroundActivity(
+    items ?? selectBackgroundActivity(state.inventory)
+  );
   const labels: string[] = [];
   if (agents) labels.push(plural(agents, 'agent'));
   if (shells) labels.push(plural(shells, 'shell'));
@@ -108,80 +200,40 @@ export function createBackgroundActivityReader(options: {
   read: (signal: AbortSignal) => Promise<unknown>;
   publish: (state: BackgroundActivityState) => void;
 }) {
-  let active = false;
   let shown: BackgroundActivityState['status'] = 'inactive';
-  let dirty = false;
-  let retries = 0;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let pendingRead: AbortController | undefined;
   function publish(state: BackgroundActivityState) {
     shown = state.status;
     options.publish(state);
   }
-  function schedule(delay: number) {
-    if (!active || pendingRead || timer) return;
-    timer = setTimeout(() => {
-      timer = undefined;
-      void refresh();
-    }, delay);
-  }
-  async function refresh() {
-    if (!active || pendingRead) return;
-    dirty = false;
-    const request = new AbortController();
-    pendingRead = request;
-    let failed = false;
-    try {
-      const value = await options.read(request.signal);
-      if (pendingRead === request) {
-        if (value === null) {
-          retries = 0;
-          publish({ status: 'inactive' });
-        } else {
-          const inventory = backgroundActivityInventorySchema.parse(value);
-          if (inventory.sessionID !== options.sessionID)
-            throw new Error('Background inventory session mismatch');
-          retries = 0;
-          publish({ status: 'current', inventory });
-        }
+  const reader = createDebouncedReader({
+    maxRetries: 2,
+    dirtyDelay: 1000,
+    read: options.read,
+    handleValue(value) {
+      if (value === null) {
+        publish({ status: 'inactive' });
+        return true;
       }
-    } catch {
-      if (pendingRead === request && !dirty) {
-        failed = true;
-        publish({ status: 'unavailable' });
-      }
-    } finally {
-      if (pendingRead === request) {
-        pendingRead = undefined;
-        if (failed && retries < 2) {
-          retries++;
-          schedule(500 * 2 ** (retries - 1));
-        } else if (dirty) schedule(1000);
-      }
-    }
-  }
-  function invalidate(delay = 1000) {
-    if (!active) return;
-    retries = 0;
-    dirty = true;
-    if (shown === 'inactive' || shown === 'unavailable') publish({ status: 'loading' });
-    schedule(delay);
-  }
-  return {
-    start() {
-      active = true;
-      invalidate(100);
+      const inventory = backgroundActivityInventorySchema.parse(value);
+      if (inventory.sessionID !== options.sessionID)
+        throw new Error('Background inventory session mismatch');
+      publish({ status: 'current', inventory });
+      return true;
     },
-    invalidate: () => invalidate(),
-    retry: () => invalidate(100),
-    stop() {
-      pendingRead?.abort();
-      pendingRead = undefined;
-      active = false;
-      dirty = false;
-      clearTimeout(timer);
-      timer = undefined;
+    onError() {
+      publish({ status: 'unavailable' });
+    },
+    onInvalidate() {
+      if (shown === 'inactive' || shown === 'unavailable') publish({ status: 'loading' });
+    },
+    onStop() {
       publish({ status: 'inactive' });
     },
+  });
+  return {
+    start: () => reader.start(),
+    invalidate: () => reader.invalidate(),
+    retry: () => reader.invalidate(100),
+    stop: () => reader.stop(),
   };
 }

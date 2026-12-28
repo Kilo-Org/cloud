@@ -2,9 +2,11 @@ import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import {
   CLOUD_AGENT_NEXT_AUDIENCE,
   KILO_GATEWAY_AUDIENCE,
+  SESSION_INGEST_ASSERTION_MAX_LIFETIME_SECONDS,
   SESSION_INGEST_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import type { RuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
+import { SECURITY_AGENT_PLATFORM } from '@kilocode/worker-utils/security-auto-analysis-policy';
 
 type TokenUser = {
   id: string;
@@ -20,7 +22,7 @@ export async function generateInternalServiceToken(
   const { token } = await signModernKiloToken({
     userId,
     secret,
-    expiresInSeconds: ONE_HOUR_SECONDS,
+    expiresInSeconds: SESSION_INGEST_ASSERTION_MAX_LIFETIME_SECONDS,
     audience: SESSION_INGEST_AUDIENCE,
     tokenPurpose: 'internal-service',
     credentialExchange: false,
@@ -45,7 +47,7 @@ export async function generateControlToken(
     credentialExchange: false,
     extra: {
       internalApiUse: true,
-      createdOnPlatform: 'security-agent',
+      createdOnPlatform: SECURITY_AGENT_PLATFORM,
       organizationId,
       runtimeAdmission: {
         source: 'automation',
@@ -74,7 +76,7 @@ export async function generateTriageToken(
     credentialExchange: false,
     extra: {
       internalApiUse: true,
-      createdOnPlatform: 'security-agent',
+      createdOnPlatform: SECURITY_AGENT_PLATFORM,
       organizationId,
     },
   });

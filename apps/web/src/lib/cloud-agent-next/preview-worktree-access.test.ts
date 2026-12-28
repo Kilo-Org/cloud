@@ -131,6 +131,7 @@ describe('organization preview worktree access', () => {
 
     const { sql } = compileCondition(fake.wheres[1]);
     expect(sql).toContain('"cli_sessions_v2"."organization_id" =');
+    expect(sql).toContain('"active_member_membership"."organization_id"');
     expect(sql).toContain('"cli_sessions_v2"."parent_session_id" is null');
   });
 });

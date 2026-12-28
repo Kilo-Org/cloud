@@ -36,8 +36,8 @@ import {
   useRepoBindings,
   useBindRepoMutation,
   useUnbindRepoMutation,
-  useProfiles,
-  useCombinedProfiles,
+  useProfileMetadata,
+  useCombinedProfileMetadata,
 } from '@/hooks/useCloudAgentProfiles';
 import { useCloudAgentSettingsCanManage } from '@/hooks/useCloudAgentSettings';
 
@@ -87,37 +87,39 @@ export function RepoProfileBindingsDialog({
   // the controls stay enabled and the server still rejects a non-manager.
   const canManage = permissions?.canManage !== false;
 
-  const { data: personalProfiles } = useProfiles({
+  const { data: personalProfiles } = useProfileMetadata({
     enabled: open && !organizationId,
   });
-  const { data: combinedProfiles } = useCombinedProfiles({
+  const { data: combinedProfiles } = useCombinedProfileMetadata({
     organizationId: organizationId ?? '',
     enabled: open && !!organizationId,
   });
 
   const profiles = organizationId ? combinedProfiles?.orgProfiles : personalProfiles;
 
-  const { data: githubRepoData, isLoading: isLoadingGitHubRepos } = useQuery(
-    organizationId
+  const { data: githubRepoData, isLoading: isLoadingGitHubRepos } = useQuery({
+    ...(organizationId
       ? trpc.organizations.cloudAgentNext.listGitHubRepositories.queryOptions({
           organizationId,
           forceRefresh: false,
         })
       : trpc.cloudAgentNext.listGitHubRepositories.queryOptions({
           forceRefresh: false,
-        })
-  );
+        })),
+    enabled: open,
+  });
 
-  const { data: gitlabRepoData, isLoading: isLoadingGitLabRepos } = useQuery(
-    organizationId
+  const { data: gitlabRepoData, isLoading: isLoadingGitLabRepos } = useQuery({
+    ...(organizationId
       ? trpc.organizations.cloudAgentNext.listGitLabRepositories.queryOptions({
           organizationId,
           forceRefresh: false,
         })
       : trpc.cloudAgentNext.listGitLabRepositories.queryOptions({
           forceRefresh: false,
-        })
-  );
+        })),
+    enabled: open,
+  });
 
   const isLoadingRepos = isLoadingGitHubRepos || isLoadingGitLabRepos;
 
@@ -384,11 +386,12 @@ export function RepoProfileBindingsDialog({
                         <Button
                           variant="ghost"
                           size="icon"
+                          aria-label={`Remove default profile for ${binding.repoFullName}`}
                           className="text-destructive hover:text-destructive h-7 w-7 shrink-0"
                           disabled={unbindRepo.isPending || !canManage}
                           onClick={() => handleUnbind(binding.repoFullName, binding.platform)}
                         >
-                          <Trash2 className="h-4 w-4" />
+                          <Trash2 className="h-4 w-4" aria-hidden="true" />
                         </Button>
                       </div>
                     </div>

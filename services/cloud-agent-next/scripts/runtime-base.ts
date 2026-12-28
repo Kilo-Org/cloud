@@ -4,7 +4,10 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { z } from 'zod';
-import type { ArtifactObjectStore } from '../src/sandbox-control/runtime-artifact-keys.js';
+import {
+  runtimeArtifactBaseKey,
+  type ArtifactObjectStore,
+} from '../src/sandbox-control/runtime-artifact-keys.js';
 import { RUNTIME_BASE_ABI } from '../src/sandbox-control/runtime-release.js';
 import { baseBinaryCheckScript } from '../src/shared/runtime-toolchain.js';
 import { sha256 } from './runtime-publication.js';
@@ -45,7 +48,12 @@ export async function runtimeBaseInputId(packageRoot: string): Promise<string> {
   );
 }
 
-export function runRuntimeTool(command: string, args: string[], cwd: string): string {
+export function runRuntimeTool(
+  command: string,
+  args: string[],
+  cwd: string,
+  options?: { includeSafeDiagnostics?: boolean }
+): string {
   const result = spawnSync(command, args, {
     cwd,
     encoding: 'utf8',
@@ -53,9 +61,25 @@ export function runRuntimeTool(command: string, args: string[], cwd: string): st
     killSignal: 'SIGKILL',
     maxBuffer: 16 * 1024 * 1024,
   });
-  // Do not include command arguments or child output in errors.
-  if (result.error || result.status !== 0)
+  // Do not include command arguments or child output in errors unless explicitly opted in for
+  // credential-free verification commands (e.g. verifyRuntimeBase docker run).
+  if (result.error || result.status !== 0) {
+    if (options?.includeSafeDiagnostics) {
+      const errorCode =
+        result.error && 'code' in result.error && typeof result.error.code === 'string'
+          ? result.error.code
+          : undefined;
+      const stderrTail = (result.stderr ?? '').trim().slice(-500);
+      const parts = [
+        `status=${String(result.status)}`,
+        ...(result.signal ? [`signal=${result.signal}`] : []),
+        ...(errorCode ? [`code=${errorCode}`] : []),
+        ...(stderrTail ? [`stderr=${stderrTail}`] : []),
+      ];
+      throw new Error(`${command} runtime publication command failed (${parts.join(', ')})`);
+    }
     throw new Error(command + ' runtime publication command failed');
+  }
   return result.stdout.trim();
 }
 
@@ -199,7 +223,8 @@ export function verifyRuntimeBase(base: RuntimeBase, packageRoot: string): void 
       '-ec',
       runtimeBaseCheckScript(),
     ],
-    packageRoot
+    packageRoot,
+    { includeSafeDiagnostics: true }
   );
 }
 
@@ -212,7 +237,7 @@ export async function ensureRuntimeBase(
     .regex(/^[a-f0-9]{32}$/)
     .parse(accountId);
   const inputId = await runtimeBaseInputId(packageRoot);
-  const key = 'runtime-artifacts/v1/bases/' + inputId + '.json';
+  const key = runtimeArtifactBaseKey(inputId);
   const parseStoredBase = (stored: Uint8Array) => {
     const base = runtimeBaseSchema.parse(JSON.parse(new TextDecoder().decode(stored)));
     if (
@@ -309,6 +334,71 @@ function parseSafeOption(
   return resolved;
 }
 
+const registryCredentialsResponseSchema = z.object({
+  success: z.literal(true),
+  result: z.object({
+    username: z.string().min(1),
+    password: z.string().min(1),
+  }),
+});
+
+type RegistryCredentialsResult =
+  | { ok: true; username: string; password: string }
+  | { ok: false; message: string };
+
+async function fetchRuntimeRegistryCredentials(
+  accountId: string,
+  apiToken: string,
+  timeoutMs: number,
+  signal: AbortSignal
+): Promise<RegistryCredentialsResult> {
+  const url =
+    'https://api.cloudflare.com/client/v4/accounts/' +
+    encodeURIComponent(accountId) +
+    '/containers/registries/registry.cloudflare.com/credentials';
+  const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiToken}`,
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ expiration_minutes: 15, permissions: ['pull'] }),
+      signal: requestSignal,
+    });
+  } catch {
+    if (signal.aborted)
+      throw signal.reason instanceof Error ? signal.reason : new Error('Interrupted');
+    return { ok: false, message: 'Runtime registry credentials request failed' };
+  }
+  if (!response.ok) {
+    return {
+      ok: false,
+      message: `Runtime registry credentials request failed (status=${response.status})`,
+    };
+  }
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    if (signal.aborted)
+      throw signal.reason instanceof Error ? signal.reason : new Error('Interrupted');
+    return { ok: false, message: 'Runtime registry credentials response was invalid' };
+  }
+  const parsed = registryCredentialsResponseSchema.safeParse(payload);
+  if (!parsed.success) {
+    return { ok: false, message: 'Runtime registry credentials response was invalid' };
+  }
+  return {
+    ok: true,
+    username: parsed.data.result.username,
+    password: parsed.data.result.password,
+  };
+}
+
 export async function withRuntimeRegistry<T>(
   packageRoot: string,
   run: () => Promise<T>,
@@ -335,6 +425,13 @@ export async function withRuntimeRegistry<T>(
     1,
     300_000
   );
+  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
+  const apiToken = process.env.CLOUDFLARE_API_TOKEN;
+  if (!accountId || !apiToken) {
+    throw new Error(
+      'Runtime registry credentials require CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN'
+    );
+  }
   const deadline = Date.now() + authDeadlineMs;
   const previous = process.env.DOCKER_CONFIG;
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'kilo-runtime-registry-'));
@@ -361,24 +458,16 @@ export async function withRuntimeRegistry<T>(
         }
         const credTimeoutMs = Math.min(commandTimeoutMs, remainingMs);
         let credentials: { username: string; password: string } | undefined;
-        const credResult = await runBoundedTool(
-          'pnpm',
-          ['exec', 'wrangler', 'containers', 'registries', 'credentials', '--pull', '--json'],
-          packageRoot,
+        const credResult = await fetchRuntimeRegistryCredentials(
+          accountId,
+          apiToken,
           credTimeoutMs,
           cancel.signal
         );
         if (!credResult.ok) {
-          lastError = new Error('pnpm runtime publication command failed');
+          lastError = new Error(credResult.message);
         } else {
-          try {
-            credentials = z
-              .object({ username: z.string().min(1), password: z.string().min(1) })
-              .parse(JSON.parse(credResult.stdout));
-          } catch {
-            // Never forward JSON/Zod parse errors: raw stdout may contain the registry password.
-            lastError = new Error('Runtime registry credentials response was invalid');
-          }
+          credentials = { username: credResult.username, password: credResult.password };
         }
         if (credentials !== undefined) {
           const loginRemainingMs = deadline - Date.now();

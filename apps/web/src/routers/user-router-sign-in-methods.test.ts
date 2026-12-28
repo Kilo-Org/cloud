@@ -3,7 +3,10 @@ import { randomUUID } from 'node:crypto';
 
 // The procedures read the browser session from the request cookies and the
 // request details from the headers, so the suite serves `next/headers` itself.
-const cookieStore = new Map<string, { name: string; value: string }>();
+const cookieStore = new Map<
+  string,
+  { name: string; value: string; options?: Record<string, unknown> }
+>();
 const REQUEST_HEADERS = {
   'x-forwarded-for': '203.0.113.7',
   'user-agent':
@@ -22,7 +25,8 @@ jest.mock('next/headers', () => ({
   },
   cookies: async () => ({
     get: (name: string) => cookieStore.get(name),
-    set: (name: string, value: string) => cookieStore.set(name, { name, value }),
+    set: (name: string, value: string, options?: Record<string, unknown>) =>
+      cookieStore.set(name, { name, value, options }),
     delete: (name: string) => cookieStore.delete(name),
     getAll: () => [...cookieStore.values()],
   }),
@@ -33,6 +37,20 @@ jest.mock('next/headers', () => ({
 jest.mock('@/lib/account-linking-session', () => ({
   ...jest.requireActual('@/lib/account-linking-session'),
   createAccountLinkingSession: jest.fn(),
+}));
+
+jest.mock('@/lib/auth/openai/connect-oauth', () => ({
+  buildOpenAiConnectAuthorization: jest.fn(),
+  openAiConnectCookieName: (secure: boolean, state: string) =>
+    `${secure ? '__Host-' : ''}kilo-openai-connect-${state}`,
+  openAiConnectCorrelationKey: (state: string) => `openai-connect:${state}`,
+  STANDALONE_OPENAI_CONNECT_LIFETIME_SECONDS: 900,
+}));
+
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
+  readBrowserAuthority: jest.fn(),
+  storeBrowserContinuation: jest.fn(),
 }));
 
 // A UTS browser session starts its link on the issuer; the suite stands in for that call and
@@ -126,7 +144,13 @@ import {
   createSessionCallerForUser,
 } from '@/routers/test-utils';
 import { createAccountLinkingSession } from '@/lib/account-linking-session';
+import { buildOpenAiConnectAuthorization } from '@/lib/auth/openai/connect-oauth';
 import { requiresWebAuthorityHold } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import {
+  readBrowserAuthority,
+  storeBrowserContinuation,
+  type BrowserAuthority,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { startUtsBrowserMethodAdd } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { AccountLinkingProviders } from '@/lib/auth/provider-metadata';
 import { linkAccountToExistingUser } from '@/lib/user';
@@ -144,7 +168,30 @@ import {
 } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import { authAuditEmailHash } from '@/lib/auth/auth-audit';
 
+const CONNECT_STATE = 'connect-state-fixture';
+const CONNECT_AUTH_URL = `https://auth.openai.com/api/accounts/authorize?state=${CONNECT_STATE}`;
+const CONNECT_REDIRECT_URI = 'https://app.example.test/api/auth/openai/connect/callback';
+const CONNECT_LINKING_FINGERPRINT = 'linking-fingerprint-fixture';
+const CONNECT_INTENT_ID = '00000000-0000-4000-8000-000000000123';
+const CONNECT_AUTHORITY = {
+  binding_hash: 'connect-binding-fixture',
+  generation: '00000000-0000-4000-8000-000000000002',
+  state: 'initial',
+  family: null,
+  user_id: null,
+  credential_hash: null,
+  reservation_hash: null,
+  reservation_action: null,
+  reservation_expires_at: null,
+  reservation_rotated: false,
+  binding_expires_at: '2099-01-01T00:00:00.000Z',
+  expires_at: '2099-01-01T00:00:00.000Z',
+} as unknown as BrowserAuthority;
+
 const mockCreateLinkingSession = jest.mocked(createAccountLinkingSession);
+const mockBuildOpenAiConnectAuthorization = jest.mocked(buildOpenAiConnectAuthorization);
+const mockReadBrowserAuthority = jest.mocked(readBrowserAuthority);
+const mockStoreBrowserContinuation = jest.mocked(storeBrowserContinuation);
 const mockStartUtsLink = jest.mocked(startUtsBrowserMethodAdd);
 const mockSendCode = jest.mocked(sendSignInMethodChangeCodeEmail);
 const mockSendRemoved = jest.mocked(sendSignInMethodRemovedEmail);
@@ -265,6 +312,25 @@ beforeEach(() => {
   mockCredentialSessionFamily = 'nextauth';
   jest.mocked(requiresWebAuthorityHold).mockResolvedValue(false);
   mockCreateLinkingSession.mockReset();
+  mockCreateLinkingSession.mockResolvedValue({
+    fingerprint: CONNECT_LINKING_FINGERPRINT,
+    openAiIntentId: CONNECT_INTENT_ID,
+  });
+  mockBuildOpenAiConnectAuthorization.mockReset();
+  mockBuildOpenAiConnectAuthorization.mockResolvedValue({
+    url: CONNECT_AUTH_URL,
+    state: CONNECT_STATE,
+    nonce: 'connect-nonce-fixture',
+    codeVerifier: 'connect-code-verifier-fixture',
+    redirectUri: CONNECT_REDIRECT_URI,
+  });
+  mockReadBrowserAuthority.mockReset();
+  mockReadBrowserAuthority.mockResolvedValue({
+    kind: 'initial',
+    authority: CONNECT_AUTHORITY,
+  });
+  mockStoreBrowserContinuation.mockReset();
+  mockStoreBrowserContinuation.mockResolvedValue(true);
   mockStartUtsLink.mockReset();
   mockStartUtsLink.mockResolvedValue({
     kind: 'started',
@@ -624,7 +690,11 @@ describe('user.linkAuthProvider', () => {
             code,
             challengeId,
           })
-        ).resolves.toEqual({ success: true });
+        ).resolves.toEqual(
+          choice === 'connect'
+            ? { success: true, redirectUrl: CONNECT_AUTH_URL }
+            : { success: true }
+        );
         expect(mockCreateLinkingSession).toHaveBeenCalledWith({
           existingUserId: user.id,
           webSessionId: 'web-session-chatgpt-link-start',
@@ -741,7 +811,7 @@ describe('user.linkAuthProvider', () => {
         chatGptScope: 'shared_services',
         openAiIntent: 'connect',
       })
-    ).resolves.toEqual({ success: true });
+    ).resolves.toEqual({ success: true, redirectUrl: CONNECT_AUTH_URL });
     expect(mockCreateLinkingSession).toHaveBeenCalledWith({
       existingUserId: owner.id,
       webSessionId: 'web-session-owner-link',
@@ -750,6 +820,143 @@ describe('user.linkAuthProvider', () => {
       chatGptScope: 'shared_services',
       openAiIntent: 'connect',
     });
+    expect(cookieStore.get(`kilo-openai-connect-${CONNECT_STATE}`)).toEqual({
+      name: `kilo-openai-connect-${CONNECT_STATE}`,
+      value: CONNECT_STATE,
+      options: {
+        httpOnly: true,
+        sameSite: 'lax',
+        path: '/',
+        secure: false,
+        maxAge: 900,
+      },
+    });
+    expect(mockStoreBrowserContinuation).toHaveBeenCalledWith(
+      `openai-connect:${CONNECT_STATE}`,
+      expect.objectContaining({
+        binding_hash: CONNECT_AUTHORITY.binding_hash,
+        generation: CONNECT_AUTHORITY.generation,
+      }),
+      {
+        kind: 'oauth_start',
+        user_id: owner.id,
+        facts: {
+          standaloneConnect: true,
+          codeVerifier: 'connect-code-verifier-fixture',
+          nonce: 'connect-nonce-fixture',
+          redirectUri: CONNECT_REDIRECT_URI,
+          returnPath: `/organizations/${organization.id}/byok`,
+          openAiLink: {
+            kind: 'connect',
+            fingerprint: CONNECT_LINKING_FINGERPRINT,
+            intentId: CONNECT_INTENT_ID,
+          },
+        },
+      },
+      900
+    );
+  });
+
+  it('starts ChatGPT OAuth in the link call and reuses a newly bootstrapped browser binding', async () => {
+    const user = await insertUser();
+    await setSessionCookie(user);
+    const caller = await createSessionCallerForUser(user.id);
+    const { code, challengeId } = await requestCode(caller, 'link', 'openai');
+    const expires = new Date('2099-01-01T00:00:00.000Z');
+    mockCreateLinkingSession.mockResolvedValueOnce({
+      fingerprint: CONNECT_LINKING_FINGERPRINT,
+      openAiIntentId: CONNECT_INTENT_ID,
+      bindingCookie: {
+        name: '__Host-kilo-web-binding-fixture',
+        value: 'binding-value-fixture',
+        expires,
+      },
+    });
+    mockReadBrowserAuthority.mockResolvedValueOnce({
+      kind: 'current',
+      authority: {
+        ...CONNECT_AUTHORITY,
+        state: 'live',
+        family: 'nextauth',
+        user_id: user.id,
+        credential_hash: 'credential-hash-fixture',
+      } as BrowserAuthority,
+      credential: 'credential-fixture',
+    });
+
+    await expect(
+      caller.user.linkAuthProvider({
+        provider: 'openai',
+        openAiIntent: 'connect',
+        code,
+        challengeId,
+      })
+    ).resolves.toEqual({ success: true, redirectUrl: CONNECT_AUTH_URL });
+    expect(mockReadBrowserAuthority).toHaveBeenCalledWith(
+      expect.stringContaining('__Host-kilo-web-binding-fixture=binding-value-fixture'),
+      false
+    );
+    expect(mockStoreBrowserContinuation).toHaveBeenCalledWith(
+      `openai-connect:${CONNECT_STATE}`,
+      expect.objectContaining({ user_id: user.id }),
+      expect.objectContaining({
+        user_id: user.id,
+        facts: expect.objectContaining({ returnPath: '/byok' }),
+      }),
+      900
+    );
+    expect(cookieStore.has(`kilo-openai-connect-${CONNECT_STATE}`)).toBe(true);
+  });
+
+  it('refuses ChatGPT OAuth while a browser authority reservation is live', async () => {
+    const user = await insertUser();
+    await setSessionCookie(user);
+    const caller = await createSessionCallerForUser(user.id);
+    const { code, challengeId } = await requestCode(caller, 'link', 'openai');
+    mockReadBrowserAuthority.mockResolvedValueOnce({
+      kind: 'current',
+      authority: {
+        ...CONNECT_AUTHORITY,
+        state: 'live',
+        family: 'nextauth',
+        user_id: user.id,
+        credential_hash: 'credential-hash-fixture',
+        reservation_hash: 'reservation-hash-fixture',
+        reservation_action: 'issue',
+        reservation_expires_at: new Date(Date.now() + 60_000).toISOString(),
+      } as BrowserAuthority,
+      credential: 'credential-fixture',
+    });
+
+    await expect(
+      caller.user.linkAuthProvider({
+        provider: 'openai',
+        openAiIntent: 'connect',
+        code,
+        challengeId,
+      })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(mockBuildOpenAiConnectAuthorization).not.toHaveBeenCalled();
+    expect(mockStoreBrowserContinuation).not.toHaveBeenCalled();
+    expect(cookieStore.has(`kilo-openai-connect-${CONNECT_STATE}`)).toBe(false);
+  });
+
+  it('refuses to return a redirect when the OAuth continuation cannot be stored', async () => {
+    const user = await insertUser();
+    await setSessionCookie(user);
+    const caller = await createSessionCallerForUser(user.id);
+    const { code, challengeId } = await requestCode(caller, 'link', 'openai');
+    mockStoreBrowserContinuation.mockResolvedValueOnce(false);
+
+    await expect(
+      caller.user.linkAuthProvider({
+        provider: 'openai',
+        openAiIntent: 'connect',
+        code,
+        challengeId,
+      })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(cookieStore.has(`kilo-openai-connect-${CONNECT_STATE}`)).toBe(false);
   });
 });
 
@@ -963,7 +1170,7 @@ describe('UTS browser sessions', () => {
         code,
         challengeId,
       })
-    ).resolves.toEqual({ success: true });
+    ).resolves.toEqual({ success: true, redirectUrl: CONNECT_AUTH_URL });
     expect(mockCreateLinkingSession).toHaveBeenCalledWith(
       expect.objectContaining({
         existingUserId: user.id,
@@ -1197,7 +1404,7 @@ describe('UTS browser sessions', () => {
         code,
         challengeId,
       })
-    ).resolves.toEqual({ success: true });
+    ).resolves.toEqual({ success: true, redirectUrl: CONNECT_AUTH_URL });
   });
 
   it('lets a held account reconnect an already-linked ChatGPT provider', async () => {
@@ -1216,7 +1423,7 @@ describe('UTS browser sessions', () => {
         code,
         challengeId,
       })
-    ).resolves.toEqual({ success: true });
+    ).resolves.toEqual({ success: true, redirectUrl: CONNECT_AUTH_URL });
     expect(mockCreateLinkingSession).toHaveBeenCalledWith(
       expect.objectContaining({
         existingUserId: user.id,

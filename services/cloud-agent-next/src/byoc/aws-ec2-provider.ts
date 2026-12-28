@@ -34,9 +34,27 @@ import type { ByocSource } from './owner.js';
 
 const STARTUP_WINDOW_MS = 10 * 60_000;
 
+const AWS_EC2_FILESYSTEM_BASE_PREFIX = 'aws-ec2-image:v1:';
+
+const awsEc2FilesystemBaseFields = z.object({
+  connectionId: z.uuid(),
+  installation: z.uuid(),
+  imageId: awsEc2ImageIdSchema,
+});
+
+export type AwsEc2FilesystemBase = z.infer<typeof awsEc2FilesystemBaseFields>;
+
 /** A captured image carries the host image's launcher, so a new host image invalidates it. */
 export function awsEc2FilesystemBase(connectionId: string, config: AwsEc2ByocConfiguration) {
-  return `aws-ec2-image:v1:${connectionId}/${config.installation}/${config.imageId}`;
+  return `${AWS_EC2_FILESYSTEM_BASE_PREFIX}${connectionId}/${config.installation}/${config.imageId}`;
+}
+
+export function parseAwsEc2FilesystemBase(baseImage: string): AwsEc2FilesystemBase | undefined {
+  if (!baseImage.startsWith(AWS_EC2_FILESYSTEM_BASE_PREFIX)) return undefined;
+  const parts = baseImage.slice(AWS_EC2_FILESYSTEM_BASE_PREFIX.length).split('/');
+  if (parts.length !== 3) return undefined;
+  const [connectionId, installation, imageId] = parts;
+  return awsEc2FilesystemBaseFields.safeParse({ connectionId, installation, imageId }).data;
 }
 
 function parseRef(ref: string) {

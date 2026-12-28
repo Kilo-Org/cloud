@@ -1,10 +1,14 @@
 import {
+  O11Y_LOCAL_ORIGIN,
+  O11Y_PRODUCTION_ORIGIN,
   STS_O11Y_ALERTING_READ,
   STS_O11Y_ALERTING_WRITE,
   STS_O11Y_API_METRICS_WRITE,
+  STS_SCOPE_WORKLOADS,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
+import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import {
   createInternalServiceReceiver,
   type InternalRouteContract,
@@ -32,11 +36,20 @@ export type AdminRouteContract = { scope: string; workloads: readonly string[] }
  */
 export const ADMIN_ROUTES: Readonly<Record<AdminRoute, AdminRouteContract>> = {
   /** `POST /ingest/api-metrics`: the AI gateway's request metrics (also sent by the web app). */
-  apiMetricsWrite: { scope: STS_O11Y_API_METRICS_WRITE.scope, workloads: ['ai-gateway', 'web'] },
+  apiMetricsWrite: {
+    scope: STS_O11Y_API_METRICS_WRITE.scope,
+    workloads: STS_SCOPE_WORKLOADS[STS_O11Y_API_METRICS_WRITE.scope],
+  },
   /** `GET /alerting/{config,baseline,ttfb-config,ttfb-baseline}`: the web admin pages. */
-  alertingRead: { scope: STS_O11Y_ALERTING_READ.scope, workloads: ['web'] },
+  alertingRead: {
+    scope: STS_O11Y_ALERTING_READ.scope,
+    workloads: STS_SCOPE_WORKLOADS[STS_O11Y_ALERTING_READ.scope],
+  },
   /** `PUT` and `DELETE /alerting/{config,ttfb-config}`: the web admin pages. */
-  alertingWrite: { scope: STS_O11Y_ALERTING_WRITE.scope, workloads: ['web'] },
+  alertingWrite: {
+    scope: STS_O11Y_ALERTING_WRITE.scope,
+    workloads: STS_SCOPE_WORKLOADS[STS_O11Y_ALERTING_WRITE.scope],
+  },
 };
 
 /** The observation label of each admin route family (design section 9.4, item 9). */
@@ -52,10 +65,8 @@ const ADMIN_ROUTE_LABELS: Readonly<Record<AdminRoute, string>> = {
  * production, so development names the local Worker, on loopback.
  */
 const RESOURCE_ORIGINS: Readonly<Partial<Record<StsEnvironment, string>>> = {
-  production: 'https://o11y.kiloapps.io',
+  production: O11Y_PRODUCTION_ORIGIN,
 };
-
-const LOCAL_ORIGIN = 'http://localhost:8829';
 
 /** The receiver contract of one admin route family; the label is the observation label. */
 function receiverRoute(route: AdminRoute): InternalRouteContract {
@@ -67,6 +78,17 @@ function receiverRoute(route: AdminRoute): InternalRouteContract {
 }
 
 const RECEIVER_ROUTES: readonly InternalRouteContract[] = ADMIN_ROUTE_NAMES.map(receiverRoute);
+
+/**
+ * The STS workload verified for each admitted request. Request-scoped so concurrent requests
+ * never overwrite each other's caller attribution.
+ */
+const verifiedStsWorkloads = new WeakMap<Request, string>();
+
+/** The STS workload verified for `request`, or undefined when it was not admitted via STS. */
+export function getVerifiedStsWorkload(request: Request): string | undefined {
+  return verifiedStsWorkloads.get(request);
+}
 
 /**
  * The deployment settings the admin routes read, only from the Worker's own configuration:
@@ -86,7 +108,7 @@ function createReceiver() {
     audience: O11Y_STS_AUDIENCE,
     routes: RECEIVER_ROUTES,
     resourceOrigins: RESOURCE_ORIGINS,
-    localOrigin: LOCAL_ORIGIN,
+    localOrigin: O11Y_LOCAL_ORIGIN,
   });
 }
 
@@ -123,6 +145,10 @@ export function createAdminAuth(): AdminAuth {
         const env: Env & AdminCredentialEnv = c.env;
         const refusal = await receiver.admitSts(c.req.raw, env, contract, {
           waitUntil: promise => honoExecutionCtx(c)?.waitUntil(promise),
+          onStsVerified: workload => {
+            verifiedStsWorkloads.set(c.req.raw, workload);
+            observeInternalAuth('o11y', contract.label, 'sts', workload);
+          },
         });
         return refusal ?? (await next());
       };

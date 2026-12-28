@@ -4,7 +4,11 @@
   "name": "session-sync-test",
   "main": "src/index.ts",
   "compatibility_date": "2026-05-15",
-  "compatibility_flags": ["nodejs_compat", "service_binding_extra_handlers"],
+  "compatibility_flags": [
+    "nodejs_compat",
+    "service_binding_extra_handlers",
+    "webcrypto_modern_algorithms",
+  ],
   "rules": [
     {
       "type": "Text",

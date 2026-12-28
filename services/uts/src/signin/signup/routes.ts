@@ -1,5 +1,4 @@
 import {
-  UTS_DEVICE_VERIFICATION_PATH,
   UTS_SIGNUP_PATH,
   UTS_SIGNUP_JA4_DIGEST_RE,
   UTS_SIGNUP_STEP_UP_PROVIDERS,
@@ -9,7 +8,12 @@ import { z } from 'zod';
 import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
 import { classifyFailure } from '../../oauth/errors';
 import { randomCredential, sha256 } from '../../token/credentials';
-import { continuedReturnPath, openReturnPath, plainReturnPath } from '../device/continuation';
+import {
+  continuedReturnPath,
+  hasSealedContinuation,
+  openReturnPath,
+  plainReturnPath,
+} from '../device/continuation';
 import { TURNSTILE_CREATE_ACTION, TURNSTILE_RESPONSE_FIELD } from '../email/turnstile';
 import {
   type SignInMethods,
@@ -33,6 +37,7 @@ import {
 } from '../pages';
 import type { CompleteSignUpResult, PendingSignUp } from '../providers/store';
 import { isSameOriginPost } from '../requests';
+import { replacedSession } from '../session';
 import { clearedSignUpCookie, signUpCookieName } from './cookie';
 
 /**
@@ -100,16 +105,6 @@ function safeReturnTo(raw: string, issuerOrigin: string): string | null {
     return null;
   }
   return url.origin === issuerOrigin ? raw : null;
-}
-
-/** True for a device-page return path that holds a code the email hash key must open. */
-function sealedContinuation(raw: string, issuerOrigin: string): boolean {
-  try {
-    const url = new URL(raw, issuerOrigin);
-    return url.pathname === UTS_DEVICE_VERIFICATION_PATH && url.searchParams.has('continuation');
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -382,7 +377,7 @@ async function createAccount(request: Request, methods: SignInMethods): Promise<
         if (!(UTS_SIGNUP_STEP_UP_PROVIDERS as readonly string[]).includes(provider)) return [];
         return methods.settings.providers[provider].status === 'on' ? [provider] : [];
       });
-      const destination = await stepUpDestination(methods, pending, origin);
+      const destination = await stepUpDestination(methods, pending);
       if (destination === null) return upstreamFailurePage(true, retry);
       await consumePending(request, pending.id, methods);
       if (providers.length === 0) {
@@ -395,6 +390,16 @@ async function createAccount(request: Request, methods: SignInMethods): Promise<
     case 'email_in_use':
       await consumePending(request, pending.id, methods);
       return withCleared(existingAccountPage(back));
+    case 'method_in_use':
+      await consumePending(request, pending.id, methods);
+      return withCleared(
+        messagePage(
+          'Create your Kilo account',
+          'This sign-in method is or was linked to another Kilo account. Use another sign-in method.',
+          409,
+          back
+        )
+      );
     case 'sso_required':
       await consumePending(request, pending.id, methods);
       return withCleared(
@@ -464,11 +469,10 @@ async function createOAuth(
  */
 async function stepUpDestination(
   methods: SignInMethods,
-  pending: PendingSignUp,
-  origin: string
+  pending: PendingSignUp
 ): Promise<{ returnTo: string; cookies: string[] } | null> {
   if (pending.provider !== 'email') return continuedReturnPath(pending.returnTo);
-  if (sealedContinuation(pending.returnTo, origin)) {
+  if (hasSealedContinuation(pending.returnTo)) {
     if (methods.emailHashKey === undefined) return null;
     return await openReturnPath(methods.emailHashKey, pending.returnTo);
   }
@@ -493,10 +497,9 @@ async function settle(
   withCleared: (response: Response) => Response
 ): Promise<Response> {
   if (pending.provider === 'workos') return withCleared(expiredPage());
-  const origin = new URL(methods.config.endpoints.issuer).origin;
   if (
     pending.provider === 'email' &&
-    sealedContinuation(pending.returnTo, origin) &&
+    hasSealedContinuation(pending.returnTo) &&
     methods.emailHashKey === undefined
   ) {
     // Keep the row: a retry after the key is restored still carries the device code.
@@ -517,6 +520,7 @@ async function settle(
         cookieHash: await sha256(cookie),
         expectedAccount: accountId,
         sessionTokenHash: await sha256(sessionToken),
+        ...(await replacedSession(request)),
         network: requestNetwork(request),
       })
     );

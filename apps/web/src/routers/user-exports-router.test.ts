@@ -4,7 +4,12 @@ import { isCloudDataExportUIEnabled } from '@/lib/user-data-export-ui';
 jest.mock('@/lib/user-data-export-ui', () => ({
   isCloudDataExportUIEnabled: jest.fn(async () => false),
 }));
+jest.mock('@vercel/functions', () => {
+  const actual: Record<string, unknown> = jest.requireActual('@vercel/functions');
+  return { ...actual, waitUntil: jest.fn() };
+});
 import { eq, sql } from 'drizzle-orm';
+import { waitUntil } from '@vercel/functions';
 import { DOWNLOAD_CODE_LENGTH } from '@/app/(app)/data-exports/data-export-contract';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -65,12 +70,16 @@ const mockRateLimited = jest.mocked(isDataExportDownloadCodeRateLimited);
 const mockSendCode = jest.mocked(sendDataExportDownloadCodeEmail);
 const mockWorkerDownload = jest.mocked(requestUserDataExportDownload);
 const mockWorkerDispatch = jest.mocked(dispatchUserDataExport);
+type WorkerDispatchResult = Awaited<ReturnType<typeof dispatchUserDataExport>>;
+const mockWaitUntil = jest.mocked(waitUntil);
 const mockResolveSsoPolicies = jest.mocked(resolveEffectiveOrganizationSsoPolicies);
 
 const OWNER_EMAIL = 'data-export-owner@admin.example.com';
+const EMAIL_CANARY = 'canary-pii-marker@example.com';
 
 let owner: User;
 let stranger: User;
+let canaryUser: User;
 
 beforeAll(async () => {
   owner = await insertTestUser({
@@ -78,12 +87,14 @@ beforeAll(async () => {
     is_admin: true,
   });
   stranger = await insertTestUser({ google_user_email: 'data-export-stranger@example.com' });
+  canaryUser = await insertTestUser({ google_user_email: EMAIL_CANARY });
 });
 
 beforeEach(() => {
   jest.clearAllMocks();
   mockRateLimited.mockResolvedValue(false);
   mockSendCode.mockResolvedValue({ sent: true });
+  mockWorkerDispatch.mockResolvedValue({ kind: 'accepted' });
   mockWorkerDownload.mockResolvedValue({
     kind: 'available',
     downloadUrl: 'https://r2.example.com/signed-export',
@@ -159,7 +170,7 @@ describe('user export UI access', () => {
   });
 
   it.each([true, false])(
-    'evaluates %s for the authenticated email, not the user ID',
+    'evaluates %s for the authenticated opaque user ID, not the email',
     async enabled => {
       jest.mocked(isCloudDataExportUIEnabled).mockResolvedValueOnce(enabled);
       const caller = await createCallerForUser(stranger.id);
@@ -168,9 +179,18 @@ describe('user export UI access', () => {
         enabled,
         email: stranger.google_user_email,
       });
-      expect(isCloudDataExportUIEnabled).toHaveBeenCalledWith(stranger.google_user_email);
+      expect(isCloudDataExportUIEnabled).toHaveBeenCalledWith(stranger.id);
+      expect(isCloudDataExportUIEnabled).not.toHaveBeenCalledWith(stranger.google_user_email);
     }
   );
+
+  it('never forwards an email-shaped canary to the flag evaluation', async () => {
+    const caller = await createCallerForUser(canaryUser.id);
+
+    await expect(caller.userExports.uiAccess()).resolves.toMatchObject({ email: EMAIL_CANARY });
+    expect(isCloudDataExportUIEnabled).toHaveBeenCalledWith(canaryUser.id);
+    expect(isCloudDataExportUIEnabled).not.toHaveBeenCalledWith(EMAIL_CANARY);
+  });
 
   it('keeps existing export APIs available when the UI flag is off', async () => {
     const caller = await createCallerForUser(stranger.id);
@@ -417,11 +437,10 @@ describe('user exports router guards and serialization', () => {
   // An owner of a parent organization inherits access to its children, so the request
   // path accepts a child the caller has no direct membership in. Offering only direct
   // memberships would let that request succeed and then leave the export invisible.
-  // The listing query and the enforcement predicate are written differently — a UNION
-  // for the list, the shared EXISTS fragment for the check — because the listing is
-  // driven from the caller's memberships for cost. Different shapes can drift, and the
-  // failure that produces is silent: an organization offered but refused, or refused but
-  // offered. This walks the whole role and inheritance matrix and asserts they agree.
+  // Discovery uses the caller's memberships to select candidates and the shared
+  // organizationExportAccess predicate to authorize them, so the list and request paths
+  // reach the same verdict. This walks the whole role and inheritance matrix and asserts
+  // they agree.
   it.each([
     ['owner', true],
     ['admin', true],
@@ -753,6 +772,12 @@ describe('user exports router guards and serialization', () => {
       expiresInMinutes: 10,
     });
     expect(JSON.stringify(result)).not.toContain(lastEmailedCode());
+
+    const [row] = await db
+      .select({ expires_at: magic_link_tokens.expires_at })
+      .from(magic_link_tokens)
+      .where(eq(magic_link_tokens.challenge_id, result.challengeId));
+    expect(result.expiresAt).toBe(new Date(row.expires_at).toISOString());
   });
 
   it('stops emailing codes to a rate-limited account', async () => {
@@ -885,6 +910,70 @@ describe('user exports router guards and serialization', () => {
       });
     }
   );
+
+  it.each(['user', 'organization'] as const)(
+    'returns a queued %s export before best-effort worker dispatch settles',
+    async subject => {
+      let resolveDispatch!: (result: WorkerDispatchResult) => void;
+      mockWorkerDispatch.mockImplementationOnce(
+        () =>
+          new Promise<WorkerDispatchResult>(resolve => {
+            resolveDispatch = resolve;
+          })
+      );
+      const caller = await createCallerForUser(owner.id);
+      const requested =
+        subject === 'user'
+          ? await caller.userExports.request()
+          : await caller.userExports.requestOrganization({
+              organizationId: (
+                await createTestOrganization('Export Nonblocking Dispatch', owner.id, 0)
+              ).id,
+            });
+
+      expect(requested.status).toBe('queued');
+      expect(mockWorkerDispatch).toHaveBeenCalledWith({
+        exportId: requested.id,
+        generation: expect.any(Number),
+        kiloUserId: owner.id,
+      });
+      expect(mockWaitUntil).toHaveBeenCalledTimes(1);
+      const background = mockWaitUntil.mock.calls[0]?.[0];
+      expect(background).toBeInstanceOf(Promise);
+      resolveDispatch({ kind: 'accepted' });
+      await expect(background).resolves.toEqual({ kind: 'accepted' });
+    }
+  );
+
+  it('absorbs a background export dispatch rejection without failing the mutation', async () => {
+    mockWorkerDispatch.mockRejectedValueOnce(new Error('worker unavailable'));
+    const caller = await createCallerForUser(owner.id);
+
+    const requested = await caller.userExports.request();
+
+    expect(requested.status).toBe('queued');
+    expect(mockWaitUntil).toHaveBeenCalledTimes(1);
+    await expect(mockWaitUntil.mock.calls[0]?.[0]).resolves.toBeUndefined();
+  });
+
+  it('does not dispatch or call waitUntil for an existing non-queued active export', async () => {
+    const [processing] = await db
+      .insert(user_data_exports)
+      .values({
+        kilo_user_id: owner.id,
+        snapshot_at: new Date().toISOString(),
+        status: 'processing',
+      })
+      .returning({ id: user_data_exports.id });
+    const caller = await createCallerForUser(owner.id);
+
+    const requested = await caller.userExports.request();
+
+    expect(requested.id).toBe(processing.id);
+    expect(requested.status).toBe('processing');
+    expect(mockWorkerDispatch).not.toHaveBeenCalled();
+    expect(mockWaitUntil).not.toHaveBeenCalled();
+  });
 
   it.each([
     'personal scoped session',
@@ -1073,6 +1162,28 @@ describe('user exports organization scope and SSO policy', () => {
       exports: [],
       nextCursor: null,
     });
+  });
+
+  it('answers an outsider the same for an SSO organization and an unknown export', async () => {
+    const outsider = await insertTestUser();
+    const organization = await createSsoOrganization('Export SSO Oracle', owner.id);
+    const exportId = await insertReadyOrganizationExport(owner.id, organization.id);
+    const browser = (user: typeof owner) =>
+      userExportsRouter.createCaller({ user, authViaToken: false, browserSso: {} });
+
+    await expect(
+      browser(outsider).requestOrganization({ organizationId: organization.id })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(
+      browser(outsider).requestDownloadCode({ exportId: crypto.randomUUID() })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Export not found' });
+    // The owner's own sign-in is not admitted by the policy, which must not confirm the id either.
+    for (const user of [outsider, owner]) {
+      await expect(browser(user).requestDownloadCode({ exportId })).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+        message: 'Export not found',
+      });
+    }
   });
 
   it('admits matching browser and UTS interactive SSO sessions and rejects non-matching ones', async () => {

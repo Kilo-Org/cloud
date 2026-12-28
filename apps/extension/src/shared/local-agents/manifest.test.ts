@@ -71,6 +71,15 @@ describe('extension manifest', () => {
     }
   });
 
+  it('keeps navigation observation optional and available from the toggle', () => {
+    for (const browser of ['chrome', 'firefox'] as const) {
+      const manifest = readManifest(browser);
+
+      expect(manifest.permissions).not.toContain('webNavigation');
+      expect(manifest.optional_permissions).toContain('webNavigation');
+    }
+  });
+
   it('lets every browser group a session’s tabs', () => {
     for (const browser of ['chrome', 'firefox'] as const) {
       expect(readManifest(browser).permissions).toContain('tabGroups');

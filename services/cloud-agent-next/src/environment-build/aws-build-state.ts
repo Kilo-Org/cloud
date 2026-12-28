@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { buildScmGrantSchema } from './scm-credentials.js';
+import {
+  awsBuildOutboundContainerId,
+  buildScmGrantMatchesIdentity,
+  buildScmGrantSchema,
+} from './scm-credentials.js';
 import type { AwsEc2BuilderAllocation } from './aws-ec2-build-target.js';
 import { awsEc2FilesystemBase } from '../byoc/aws-ec2-provider.js';
 import { awsEc2WorkspaceSchema } from '../sandbox-control/aws-ec2-lifecycle.js';
@@ -40,15 +44,16 @@ export function readAwsBuildState(
   if (
     grant &&
     grant !== 'retired' &&
-    (grant.provider !== allocation.provider ||
-      grant.environmentId !== allocation.environmentId ||
-      grant.buildId !== allocation.buildId ||
-      grant.allocationId !== allocation.allocationId ||
-      grant.sandboxId !== allocation.sandboxId ||
-      grant.userId !== allocation.actorUserId ||
-      (allocation.owner.type === 'organization'
-        ? grant.orgId !== allocation.owner.id
-        : grant.orgId !== undefined))
+    !buildScmGrantMatchesIdentity(grant, {
+      provider: allocation.provider,
+      environmentId: allocation.environmentId,
+      buildId: allocation.buildId,
+      allocationId: allocation.allocationId,
+      sandboxId: allocation.sandboxId,
+      userId: allocation.actorUserId,
+      ...(allocation.owner.type === 'organization' ? { orgId: allocation.owner.id } : {}),
+      outboundContainerId: awsBuildOutboundContainerId(allocation),
+    })
   )
     throw new BuilderStateInvalidError();
   return state;

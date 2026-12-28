@@ -3,8 +3,15 @@ import { github_signing_key_cleanups } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { GET } from '@/app/api/cron/cleanup-github-signing-keys/route';
 import { generateKeyPairSync } from 'node:crypto';
-import { sshEd25519PublicKeyFromSpkiDer } from '@kilocode/encryption/ssh-signing';
-import { GitHubSigningKeyKmsError, createGitHubSigningKeyManager } from './signing-key-kms';
+import {
+  parseOpenSshP384PublicKey,
+  sshEd25519PublicKeyFromSpkiDer,
+} from '@kilocode/encryption/ssh-signing';
+import {
+  GitHubSigningKeyKmsError,
+  clearGitHubSigningKeySessionCache,
+  createGitHubSigningKeyManager,
+} from './signing-key-kms';
 
 const ACCOUNT = '111122223333';
 const REGION = 'us-east-1';
@@ -15,6 +22,7 @@ const mockToken = jest.fn(async () => 'invocation-identity');
 jest.mock('@vercel/oidc', () => ({ getVercelOidcToken: () => mockToken() }));
 
 beforeEach(() => {
+  clearGitHubSigningKeySessionCache();
   jest.replaceProperty(process, 'env', {
     ...process.env,
     GITHUB_COMMIT_SIGNING_KMS_REGION: REGION,
@@ -76,6 +84,12 @@ describe('Web KMS signing key manager (simulated STS and KMS)', () => {
   it('rejects missing roles and unavailable invocation identities before STS', async () => {
     delete process.env.GITHUB_COMMIT_SIGNING_KMS_WEB_ROLE_ARN;
     expect(() => createGitHubSigningKeyManager()).toThrow('InvalidKeyAdminRole');
+    process.env.GITHUB_COMMIT_SIGNING_KMS_WEB_ROLE_ARN = `arn:aws:iam::${ACCOUNT}:user/admin`;
+    expect(() => createGitHubSigningKeyManager()).toThrow('InvalidKeyAdminRole');
+    process.env.GITHUB_COMMIT_SIGNING_KMS_WEB_ROLE_ARN = `arn:aws:iam::${ACCOUNT}:role/`;
+    expect(() => createGitHubSigningKeyManager()).toThrow('InvalidKeyAdminRole');
+    process.env.GITHUB_COMMIT_SIGNING_KMS_WEB_ROLE_ARN = `arn:aws:iam::${ACCOUNT}:role/team/admin`;
+    expect(() => createGitHubSigningKeyManager()).not.toThrow();
     process.env.GITHUB_COMMIT_SIGNING_KMS_WEB_ROLE_ARN = ROLE_ARN;
     mockToken.mockRejectedValueOnce(new Error('private claims'));
     const fetch = jest.fn();
@@ -124,6 +138,62 @@ describe('Web KMS signing key manager (simulated STS and KMS)', () => {
     ]);
   });
 
+  it('reuses a cached STS session across manager instances with custom fetch binding', async () => {
+    const first = makeFetch(() => ({}));
+    const second = makeFetch(() => ({}));
+    await createGitHubSigningKeyManager({ fetch: first.fetch }).scheduleKeyDeletion(KEY_ARN);
+    await createGitHubSigningKeyManager({ fetch: second.fetch }).scheduleKeyDeletion(KEY_ARN);
+    expect(mockToken).toHaveBeenCalledTimes(1);
+    expect(first.calls.map(call => call.target)).toEqual([
+      'sts',
+      'TrentService.ScheduleKeyDeletion',
+    ]);
+    expect(second.calls.map(call => call.target)).toEqual(['TrentService.ScheduleKeyDeletion']);
+  });
+
+  it('deduplicates concurrent STS exchanges for the same role', async () => {
+    const { calls, fetch } = makeFetch(() => ({}));
+    await Promise.all([
+      createGitHubSigningKeyManager({ fetch }).scheduleKeyDeletion(KEY_ARN),
+      createGitHubSigningKeyManager({ fetch }).scheduleKeyDeletion(KEY_ARN),
+    ]);
+    expect(mockToken).toHaveBeenCalledTimes(1);
+    expect(calls.map(call => call.target)).toEqual([
+      'sts',
+      'TrentService.ScheduleKeyDeletion',
+      'TrentService.ScheduleKeyDeletion',
+    ]);
+  });
+
+  it('invalidates cached sessions on explicit cache clear', async () => {
+    const first = makeFetch(() => ({}));
+    await createGitHubSigningKeyManager({ fetch: first.fetch }).scheduleKeyDeletion(KEY_ARN);
+    clearGitHubSigningKeySessionCache();
+    const second = makeFetch(() => ({}));
+    await createGitHubSigningKeyManager({ fetch: second.fetch }).scheduleKeyDeletion(KEY_ARN);
+    expect(mockToken).toHaveBeenCalledTimes(2);
+    expect(second.calls.map(call => call.target)).toEqual([
+      'sts',
+      'TrentService.ScheduleKeyDeletion',
+    ]);
+  });
+
+  it('evicts a cached session after KMS rejects its STS token', async () => {
+    const expired = makeFetch(() =>
+      Response.json({ __type: 'ExpiredTokenException' }, { status: 400 })
+    );
+    await expect(
+      createGitHubSigningKeyManager({ fetch: expired.fetch }).scheduleKeyDeletion(KEY_ARN)
+    ).rejects.toMatchObject({ code: 'ExpiredTokenException' });
+    const fresh = makeFetch(() => ({}));
+    await createGitHubSigningKeyManager({ fetch: fresh.fetch }).scheduleKeyDeletion(KEY_ARN);
+    expect(mockToken).toHaveBeenCalledTimes(2);
+    expect(fresh.calls.map(call => call.target)).toEqual([
+      'sts',
+      'TrentService.ScheduleKeyDeletion',
+    ]);
+  });
+
   it('retries an unconfigured cleanup through the scheduled handler with a fresh identity', async () => {
     const request = new Request('https://example.com/', {
       headers: { authorization: 'Bearer cron-test' },
@@ -159,7 +229,7 @@ describe('Web KMS signing key manager (simulated STS and KMS)', () => {
     }
   });
 
-  it('creates a tagged Ed25519 key and returns only the ARN and SSH public key', async () => {
+  it('creates a tagged Ed25519 key when explicitly requested and returns only the ARN and SSH public key', async () => {
     const { calls, fetch } = makeFetch((target, body) => {
       if (target === 'TrentService.CreateKey') {
         expect(body).toMatchObject({
@@ -192,7 +262,7 @@ describe('Web KMS signing key manager (simulated STS and KMS)', () => {
       }
       throw new Error(`unexpected target ${target}`);
     });
-    const manager = createGitHubSigningKeyManager({ fetch });
+    const manager = createGitHubSigningKeyManager({ fetch, keySpec: 'ECC_NIST_EDWARDS25519' });
     const created = await manager.createKey();
     expect(created).toEqual({
       keyArn: KEY_ARN,
@@ -204,6 +274,52 @@ describe('Web KMS signing key manager (simulated STS and KMS)', () => {
       'TrentService.CreateKey',
       'TrentService.GetPublicKey',
     ]);
+  });
+
+  it('creates a P-384 key by default and rejects a different SPKI curve', async () => {
+    const ec = generateKeyPairSync('ec', { namedCurve: 'secp384r1' });
+    let der = ec.publicKey.export({ type: 'spki', format: 'der' });
+    const { calls, fetch } = makeFetch(target => {
+      if (target === 'TrentService.CreateKey') {
+        return {
+          KeyMetadata: {
+            KeyId: KEY_ARN.slice(-36),
+            Arn: KEY_ARN,
+            KeySpec: 'ECC_NIST_P384',
+            KeyUsage: 'SIGN_VERIFY',
+            Enabled: true,
+          },
+        };
+      }
+      if (target === 'TrentService.GetPublicKey') {
+        return {
+          KeyId: KEY_ARN,
+          PublicKey: der.toString('base64'),
+          KeySpec: 'ECC_NIST_P384',
+          KeyUsage: 'SIGN_VERIFY',
+          SigningAlgorithms: ['ECDSA_SHA_384'],
+        };
+      }
+      throw new Error(`unexpected target ${target}`);
+    });
+    const manager = createGitHubSigningKeyManager({ fetch });
+    const created = await manager.createKey();
+    expect(calls[1].body).toMatchObject({
+      KeySpec: 'ECC_NIST_P384',
+      KeyUsage: 'SIGN_VERIFY',
+      Origin: 'AWS_KMS',
+    });
+    expect(created.keyArn).toBe(KEY_ARN);
+    const parsed = await parseOpenSshP384PublicKey(created.publicKey);
+    expect(Buffer.from(parsed.point)).toEqual(der.subarray(-97));
+    der = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey.export({
+      type: 'spki',
+      format: 'der',
+    });
+    await expect(manager.createKey()).rejects.toMatchObject({
+      code: 'KmsRequestFailed',
+      unregisteredKeyArn: KEY_ARN,
+    });
   });
 
   it('treats only confirmed missing keys as terminal', async () => {
@@ -244,7 +360,7 @@ describe('Web KMS signing key manager (simulated STS and KMS)', () => {
           KeyMetadata: {
             KeyId: KEY_ARN.slice(-36),
             Arn: KEY_ARN,
-            KeySpec: 'ECC_NIST_EDWARDS25519',
+            KeySpec: 'ECC_NIST_P384',
             KeyUsage: 'SIGN_VERIFY',
             Enabled: true,
           },

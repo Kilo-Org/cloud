@@ -12,7 +12,11 @@ import {
   type UtsFixture,
 } from '@kilocode/worker-uts-auth/testing';
 import { decodeJwt, decodeProtectedHeader } from 'jose';
-import { MAX_GIT_BRANCH_LENGTH } from '@kilocode/session-ingest-contracts';
+import {
+  MAX_GIT_BRANCH_LENGTH,
+  VIEWER_PING_FRAME,
+  VIEWER_PONG_FRAME,
+} from '@kilocode/session-ingest-contracts';
 import { STS_WEB_GLANCEABLE_SNAPSHOT_READ } from '@kilocode/sts-contracts';
 import type { RecordCheckResult } from '@kilocode/verify';
 import { drizzle } from 'drizzle-orm/pg-proxy';
@@ -22,6 +26,7 @@ import {
   GLANCEABLE_DELIVERY_MIN_INTERVAL_MS,
 } from '../../../notifications/src/lib/glanceable-refresh';
 import * as relayAuth from '../middleware/kilo-jwt-auth';
+import { CLI_RELAY_GRANT_HEADER } from './cli-relay-grant';
 import {
   sendPushNotifications,
   type ExpoPushMessage,
@@ -29,6 +34,7 @@ import {
 import type * as ExpoPushModule from '../../../notifications/src/lib/expo-push';
 import type { Env } from '../env';
 import * as utsGate from '../uts-user-gate';
+import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
 
 // Mock only the runtime base classes; the producers, coordinator, and delivery adapter stay real.
 vi.mock('cloudflare:workers', () => {
@@ -88,11 +94,33 @@ vi.mock('../services/session-access', () => ({
   resolveAccessibleKiloSession: sessionAccessMocks.resolveAccessibleKiloSession,
 }));
 
+const organizationSsoMocks = vi.hoisted(() => ({
+  admitsInteractiveOrganizationCredential: vi.fn(
+    async (
+      _db: unknown,
+      _params: { amr?: readonly string[]; ssoOrganizationId?: string }
+    ): Promise<boolean> => true
+  ),
+  readInteractiveOrganizationAccess: vi.fn(
+    async (
+      _db: unknown,
+      _params: { amr?: readonly string[]; ssoOrganizationId?: string }
+    ): Promise<'admitted' | 'sso_required'> => 'admitted'
+  ),
+}));
+
+vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
+  ...(await importOriginal<typeof OrganizationSsoModule>()),
+  ...organizationSsoMocks,
+}));
+
 import {
   ALARM_ATTENTION_RESET_BATCH_LIMIT,
   ALARM_PENDING_COMMAND_PAGE_LIMIT,
   ALARM_READY_PUSH_BATCH_LIMIT,
+  ALLOWED_VIEWER_COMMANDS,
   CLI_ABSENCE_ATTENTION_RESET_MS,
+  CONNECTION_SCOPED_VIEWER_COMMANDS,
   MAX_CATALOG_RESULT_BYTES,
   MAX_DURABLE_RESULT_BYTES,
   PENDING_COMMAND_PAGE_SIZE,
@@ -200,9 +228,11 @@ function makeStorageFake() {
 function createMockCtx() {
   const sockets: MockWS[] = [];
   const storage = makeStorageFake();
+  let webSocketAutoResponse: { request: string; response: string } | null = null;
   return {
     sockets,
     storage,
+    getWebSocketAutoResponse: () => webSocketAutoResponse,
     addSocket(ws: MockWS) {
       sockets.push(ws);
     },
@@ -224,6 +254,10 @@ function createMockCtx() {
         getTags(ws: MockWS) {
           return ws._tags;
         },
+        setWebSocketAutoResponse(pair?: { request: string; response: string }) {
+          webSocketAutoResponse = pair ?? null;
+        },
+        getWebSocketAutoResponse: () => webSocketAutoResponse,
         storage,
         // Auto-run waitUntil work so delayed readyPush / rename catch-up settle in tests.
         waitUntil: vi.fn((p: Promise<unknown>) => {
@@ -325,6 +359,16 @@ function setup(env: Partial<Env> = {}) {
   );
   return { doInstance, ctx, mockCtx };
 }
+
+describe('viewer keepalive auto-response', () => {
+  it('registers the static ping/pong pair on the Durable Object context', () => {
+    const { mockCtx } = setup();
+    expect(mockCtx.getWebSocketAutoResponse()).toEqual({
+      request: VIEWER_PING_FRAME,
+      response: VIEWER_PONG_FRAME,
+    });
+  });
+});
 
 describe('UTS CLI relay authorization', () => {
   it('only claims persisted personal sessions and stops routing at expiry', async () => {
@@ -1605,6 +1649,10 @@ describe('UserConnectionDO', () => {
       organizationId: null,
       cloudAgentSessionScopeId: null,
     });
+    organizationSsoMocks.admitsInteractiveOrganizationCredential.mockReset();
+    organizationSsoMocks.admitsInteractiveOrganizationCredential.mockResolvedValue(true);
+    organizationSsoMocks.readInteractiveOrganizationAccess.mockReset();
+    organizationSsoMocks.readInteractiveOrganizationAccess.mockResolvedValue('admitted');
   });
 
   afterEach(() => {
@@ -1677,6 +1725,8 @@ describe('UserConnectionDO', () => {
     });
 
     it('keeps organization live-state away from subscription-only web sockets', async () => {
+      const organizationId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+      setupOrganizationMembership(true);
       const { doInstance, mockCtx } = setup();
       const browser = addWebSocket(mockCtx, 'browser');
       const restricted = createMockWs(['web'], {
@@ -1690,7 +1740,7 @@ describe('UserConnectionDO', () => {
       const data = {
         v: 1 as const,
         cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
-        organizationId: 'org-1',
+        organizationId,
       };
 
       const result = await doInstance.notifySessionEvent({ type: 'cloud.wakeup.updated', data });
@@ -1703,12 +1753,167 @@ describe('UserConnectionDO', () => {
       });
       expect(restricted.send).not.toHaveBeenCalled();
 
+      vi.mocked(getWorkerDb).mockClear();
       const personal = await doInstance.notifySessionEvent({
         type: 'cloud.wakeup.updated',
         data: { ...data, organizationId: null },
       });
       expect(personal).toEqual({ delivered: 2 });
       expect(restricted.send).toHaveBeenCalledTimes(1);
+      expect(getWorkerDb).not.toHaveBeenCalled();
+    });
+
+    it('fails closed for session and live-state events to a removed organization member', async () => {
+      const organizationId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+      setupOrganizationMembership(false);
+      const { doInstance, mockCtx } = setup();
+      const webWs = addWebSocket(mockCtx);
+      const session = {
+        source: 'v2' as const,
+        sessionId: 'ses_12345678901234567890123456',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:01.000Z',
+        title: 'Org session',
+        createdOnPlatform: 'web',
+        organizationId,
+        gitUrl: null,
+        gitBranch: null,
+        parentSessionId: null,
+        worktreeId: null,
+        status: 'idle' as const,
+        statusUpdatedAt: null,
+      };
+
+      const sessionResult = await doInstance.notifySessionEvent({
+        type: 'session.created',
+        data: { source: 'v2', session, changedAt: session.updatedAt },
+      });
+      const liveStateResult = await doInstance.notifySessionEvent({
+        type: 'cloud.wakeup.updated',
+        data: {
+          v: 1,
+          cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+          organizationId,
+        },
+      });
+
+      expect(sessionResult).toEqual({ delivered: 0 });
+      expect(liveStateResult).toEqual({ delivered: 0 });
+      expect(webWs.send).not.toHaveBeenCalled();
+    });
+
+    it('fails closed for an invalid organization id without querying membership', async () => {
+      setupOrganizationMembership(true);
+      vi.mocked(getWorkerDb).mockClear();
+      const { doInstance, mockCtx } = setup();
+      const webWs = addWebSocket(mockCtx);
+
+      const result = await doInstance.notifySessionEvent({
+        type: 'cloud.wakeup.updated',
+        data: {
+          v: 1,
+          cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+          organizationId: 'org-1',
+        },
+      });
+
+      expect(result).toEqual({ delivered: 0 });
+      expect(webWs.send).not.toHaveBeenCalled();
+      expect(getWorkerDb).not.toHaveBeenCalled();
+    });
+
+    it('skips membership lookup for an organization event with no eligible web socket', async () => {
+      setupOrganizationMembership(false);
+      vi.mocked(getWorkerDb).mockClear();
+      const { doInstance, mockCtx } = setup();
+      const restricted = createMockWs(['web'], {
+        role: 'web',
+        connectionId: 'restricted',
+        subscribedSessions: [],
+        kiloUserId: 'usr_1',
+        replaced: 'subscription',
+      });
+      mockCtx.addSocket(restricted);
+
+      const result = await doInstance.notifySessionEvent({
+        type: 'cloud.wakeup.updated',
+        data: {
+          v: 1,
+          cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+          organizationId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+        },
+      });
+
+      expect(result).toEqual({ delivered: 0 });
+      expect(restricted.send).not.toHaveBeenCalled();
+      expect(getWorkerDb).not.toHaveBeenCalled();
+    });
+
+    it('broadcasts an organization session event to an active member', async () => {
+      const organizationId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+      setupOrganizationMembership(true);
+      vi.mocked(getWorkerDb).mockClear();
+      const { doInstance, mockCtx } = setup();
+      const webWs = addWebSocket(mockCtx);
+      const session = {
+        source: 'v2' as const,
+        sessionId: 'ses_12345678901234567890123456',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:01.000Z',
+        title: 'Org session',
+        createdOnPlatform: 'web',
+        organizationId,
+        gitUrl: null,
+        gitBranch: null,
+        parentSessionId: null,
+        worktreeId: null,
+        status: 'idle' as const,
+        statusUpdatedAt: null,
+      };
+      const event = {
+        type: 'session.created' as const,
+        data: { source: 'v2' as const, session, changedAt: session.updatedAt },
+      };
+
+      const result = await doInstance.notifySessionEvent(event);
+
+      expect(result).toEqual({ delivered: 1 });
+      expect(parseSent(webWs)).toEqual({
+        type: 'system',
+        event: 'session.created',
+        data: event.data,
+      });
+      expect(getWorkerDb).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps an organization workspace update away from legacy sockets without SSO admission', async () => {
+      const organizationId = '00000000-0000-4000-8000-000000000001';
+      setupOrganizationMembership(true);
+      organizationSsoMocks.admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+      const { doInstance, mockCtx } = setup();
+      const browser = addWebSocket(mockCtx, 'browser');
+      const legacy = createMockWs(['web'], {
+        role: 'web',
+        connectionId: 'legacy',
+        subscribedSessions: [],
+        kiloUserId: 'usr_1',
+        legacyInteractive: true,
+      });
+      mockCtx.addSocket(legacy);
+      const data = {
+        worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+        organizationId,
+      };
+
+      const result = await doInstance.notifySessionEvent({ type: 'workspace.updated', data });
+
+      expect(result).toEqual({ delivered: 1 });
+      expect(parseSent(browser)).toEqual({
+        type: 'system',
+        event: 'workspace.updated',
+        data,
+      });
+      expect(legacy.send).not.toHaveBeenCalled();
     });
 
     it('does not send session frames after a viewer grant expires', async () => {
@@ -3137,6 +3342,36 @@ describe('UserConnectionDO', () => {
       expect(cliWs.close).toHaveBeenCalledWith(1000, 'device session revoked');
     });
 
+    it('rejects a heartbeat session prLink above the PostgreSQL int4 range', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1');
+      const webWs = addWebSocket(mockCtx, 'web-1');
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+      try {
+        sendHeartbeat(doInstance, cliWs, [
+          {
+            id: 's1',
+            status: 'busy',
+            title: 'PR session',
+            gitUrl: 'https://github.com/o/r',
+            prLink: {
+              platform: 'github',
+              prUrl: 'https://github.com/o/r/pull/42',
+              prNumber: 2_147_483_648,
+            },
+          },
+        ]);
+
+        expect(doInstance.getActiveSessions()).toEqual([]);
+        expect(allSent(webWs).filter(message => message.event === 'sessions.heartbeat')).toEqual(
+          []
+        );
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
     it('broadcasts a heartbeat session prLink to web sockets', async () => {
       const { doInstance, mockCtx } = setup();
       const cliWs = addCliSocket(mockCtx, 'cli-1');
@@ -4221,6 +4456,31 @@ describe('UserConnectionDO', () => {
       expect(await doInstance.notifyWorkspaceUpdates([])).toEqual({ delivered: 0 });
       expect(web.send).not.toHaveBeenCalled();
     });
+
+    it('keeps organization workspace updates away from legacy sockets without SSO admission', async () => {
+      const organizationId = '00000000-0000-4000-8000-000000000001';
+      organizationSsoMocks.admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+      const { doInstance, mockCtx } = setup();
+      const browser = addWebSocket(mockCtx, 'browser');
+      const legacy = createMockWs(['web'], {
+        role: 'web',
+        connectionId: 'legacy',
+        subscribedSessions: [],
+        kiloUserId: 'usr_1',
+        legacyInteractive: true,
+      });
+      mockCtx.addSocket(legacy);
+
+      expect(await doInstance.notifyWorkspaceUpdates([worktreeIds[0]], organizationId)).toEqual({
+        delivered: 1,
+      });
+      expect(parseSent(browser)).toEqual({
+        type: 'system',
+        event: 'workspace.updated',
+        data: { worktreeId: worktreeIds[0] },
+      });
+      expect(legacy.send).not.toHaveBeenCalled();
+    });
   });
 
   describe('viewer connection identity', () => {
@@ -4456,7 +4716,7 @@ describe('UserConnectionDO', () => {
 
       await sendCommand(doInstance, webWs, {
         id: 'cmd-conn',
-        command: 'send_message',
+        command: 'list_models',
         connectionId: 'cli-1',
       });
       webWs.send.mockClear();
@@ -4484,7 +4744,7 @@ describe('UserConnectionDO', () => {
 
       await sendCommand(doInstance, webWs, {
         id: 'cmd-fallback',
-        command: 'send_message',
+        command: 'list_models',
       });
       webWs.send.mockClear();
 
@@ -5473,7 +5733,7 @@ describe('UserConnectionDO', () => {
 
       await sendCommand(doInstance, webWs, {
         id: 'cmd-1',
-        command: 'send_message',
+        command: 'list_models',
         connectionId: 'cli-2',
       });
 
@@ -5532,7 +5792,7 @@ describe('UserConnectionDO', () => {
       sendHeartbeat(doInstance, cliWs, []);
       cliWs.send.mockClear();
 
-      await sendCommand(doInstance, webWs, { id: 'cmd-1', command: 'send_message' });
+      await sendCommand(doInstance, webWs, { id: 'cmd-1', command: 'list_models' });
       expect(cliWs.send).toHaveBeenCalledTimes(1);
     });
   });
@@ -6329,6 +6589,244 @@ describe('UserConnectionDO', () => {
         id: 'cmd-1',
         result,
       });
+    });
+  });
+
+  describe('web socket UTS grant organization SSO rechecks', () => {
+    const ORG_ID = '00000000-0000-4000-8000-000000000001';
+    const SESSION_ID = 'ses_12345678901234567890123456';
+    const WORKTREE_ID = 'worktree_11111111-1111-4111-8111-111111111111';
+
+    function requireSso(
+      _db: unknown,
+      params: { amr?: readonly string[]; ssoOrganizationId?: string },
+      expectedOrganizationId?: string
+    ): boolean {
+      return (
+        params.amr?.includes('sso') === true &&
+        (expectedOrganizationId === undefined ||
+          params.ssoOrganizationId === expectedOrganizationId)
+      );
+    }
+
+    async function setupGrantSocket(
+      attachment: Record<string, unknown> = {},
+      cliSessions = [makeSession(SESSION_ID)]
+    ) {
+      const fixture = await createUtsFixture();
+      const { doInstance, mockCtx } = setup({
+        WORKER_ENV: 'development',
+        UTS_FEED: fixture.feed,
+      });
+      const cli = addCliSocket(mockCtx, 'cli-1');
+      sendHeartbeat(doInstance, cli, cliSessions);
+      cli.send.mockClear();
+      const now = Math.floor(Date.now() / 1000);
+      const web = createMockWs(['web'], {
+        role: 'web',
+        connectionId: 'web-grant',
+        subscribedSessions: [],
+        kiloUserId: 'usr_1',
+        grant: {
+          sub: 'usr_1',
+          sid: crypto.randomUUID(),
+          issuedAt: now - 10,
+          expiresAt: now + 60,
+        },
+        grantCheckBy: Date.now() + 30_000,
+        ...attachment,
+      });
+      mockCtx.addSocket(web);
+      sessionAccessMocks.resolveAccessibleKiloSession.mockResolvedValue({
+        kiloSessionId: SESSION_ID,
+        organizationId: ORG_ID,
+        cloudAgentSessionScopeId: null,
+      });
+      return { fixture, doInstance, mockCtx, cli, web };
+    }
+
+    it('denies subscription for a non-SSO UTS grant socket on an SSO-required session', async () => {
+      organizationSsoMocks.admitsInteractiveOrganizationCredential.mockImplementation(
+        async (_db, params) => requireSso(_db, params)
+      );
+      const { doInstance, cli, web } = await setupGrantSocket({
+        legacySsoOrganizationId: 'org_legacy_must_not_synthesize_sso',
+      });
+
+      await sendSubscribe(doInstance, web, SESSION_ID);
+
+      expect(allSent(cli).filter(message => message.type === 'subscribe')).toHaveLength(0);
+      expect(web.send).not.toHaveBeenCalled();
+      expect(web._attachment).toMatchObject({ subscribedSessions: [] });
+      expect(organizationSsoMocks.admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(
+        expect.anything(),
+        {
+          organizationId: ORG_ID,
+          amr: undefined,
+        }
+      );
+    });
+
+    it('admits subscription for an SSO-authenticated UTS grant socket with matching provenance', async () => {
+      organizationSsoMocks.admitsInteractiveOrganizationCredential.mockImplementation(
+        async (_db, params) => requireSso(_db, params, 'org_workos_match')
+      );
+      const { doInstance, cli, web } = await setupGrantSocket({
+        grantSsoAuthenticated: true,
+        grantSsoOrganizationId: 'org_workos_match',
+      });
+
+      await sendSubscribe(doInstance, web, SESSION_ID);
+
+      expect(allSent(cli)).toContainEqual(
+        expect.objectContaining({ type: 'subscribe', sessionId: SESSION_ID })
+      );
+      expect(parseSent(web)).toMatchObject({
+        type: 'system',
+        event: 'sessions.list',
+      });
+      expect(organizationSsoMocks.admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(
+        expect.anything(),
+        {
+          organizationId: ORG_ID,
+          amr: ['sso'],
+          ssoOrganizationId: 'org_workos_match',
+        }
+      );
+    });
+
+    it('denies subscription when the UTS grant SSO provenance names another organization', async () => {
+      organizationSsoMocks.admitsInteractiveOrganizationCredential.mockImplementation(
+        async (_db, params) => requireSso(_db, params, 'org_workos_match')
+      );
+      const { doInstance, cli, web } = await setupGrantSocket({
+        grantSsoAuthenticated: true,
+        grantSsoOrganizationId: 'org_workos_other',
+      });
+
+      await sendSubscribe(doInstance, web, SESSION_ID);
+
+      expect(allSent(cli).filter(message => message.type === 'subscribe')).toHaveLength(0);
+      expect(web.send).not.toHaveBeenCalled();
+      expect(organizationSsoMocks.admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(
+        expect.anything(),
+        {
+          organizationId: ORG_ID,
+          amr: ['sso'],
+          ssoOrganizationId: 'org_workos_other',
+        }
+      );
+    });
+
+    it('rejects a command from a non-SSO UTS grant socket before forwarding it to the CLI', async () => {
+      organizationSsoMocks.admitsInteractiveOrganizationCredential.mockImplementation(
+        async (_db, params) => requireSso(_db, params)
+      );
+      const { doInstance, cli, web } = await setupGrantSocket();
+
+      await sendCommand(doInstance, web, {
+        id: 'cmd-sso',
+        command: 'send_message',
+        sessionId: SESSION_ID,
+      });
+
+      expect(parseSent(web)).toEqual({
+        type: 'response',
+        id: 'cmd-sso',
+        error: {
+          source: 'relay',
+          code: 'SESSION_ACCESS_DENIED',
+          message: 'You no longer have access to this session',
+        },
+      });
+      expect(allSent(cli).filter(message => message.type === 'command')).toHaveLength(0);
+    });
+
+    it('rejects a connection-scoped organization create for a non-SSO UTS grant socket', async () => {
+      organizationSsoMocks.readInteractiveOrganizationAccess.mockResolvedValue('sso_required');
+      const { doInstance, cli, web } = await setupGrantSocket();
+
+      await sendCommand(doInstance, web, {
+        id: 'cmd-create',
+        command: 'create_session',
+        connectionId: 'cli-1',
+        data: { orgId: ORG_ID, title: 'Org session' },
+      });
+
+      expect(parseSent(web)).toEqual({
+        type: 'response',
+        id: 'cmd-create',
+        error: {
+          source: 'relay',
+          code: 'ORGANIZATION_ACCESS_DENIED',
+          message: 'You do not have access to this organization',
+        },
+      });
+      expect(allSent(cli).filter(message => message.type === 'command')).toHaveLength(0);
+      expect(organizationSsoMocks.readInteractiveOrganizationAccess).toHaveBeenCalledWith(
+        expect.anything(),
+        {
+          kiloUserId: 'usr_1',
+          organizationId: ORG_ID,
+          amr: undefined,
+        }
+      );
+    });
+
+    it('delivers organization broadcasts only to admitted UTS grant proofs and deduplicates policy reads', async () => {
+      setupOrganizationMembership(true);
+      const { doInstance, mockCtx } = setup(databaseEnv());
+      const bare = addWebSocket(mockCtx, 'bare');
+      const now = Math.floor(Date.now() / 1000);
+      const grantAttachment = (connectionId: string, extra: Record<string, unknown> = {}) =>
+        createMockWs(['web'], {
+          role: 'web',
+          connectionId,
+          subscribedSessions: [],
+          kiloUserId: 'usr_1',
+          grant: {
+            sub: 'usr_1',
+            sid: crypto.randomUUID(),
+            issuedAt: now - 10,
+            expiresAt: now + 60,
+          },
+          grantCheckBy: Date.now() + 30_000,
+          ...extra,
+        });
+      const denied = grantAttachment('denied');
+      const deniedDuplicate = grantAttachment('denied-duplicate');
+      const admitted = grantAttachment('admitted', {
+        grantSsoAuthenticated: true,
+        grantSsoOrganizationId: 'org_workos_match',
+      });
+      for (const ws of [denied, deniedDuplicate, admitted]) mockCtx.addSocket(ws);
+      organizationSsoMocks.admitsInteractiveOrganizationCredential.mockImplementation(
+        async (_db, params) => requireSso(_db, params, 'org_workos_match')
+      );
+
+      const result = await doInstance.notifyWorkspaceUpdates([WORKTREE_ID], ORG_ID);
+
+      expect(result).toEqual({ delivered: 2 });
+      expect(bare.send).toHaveBeenCalledTimes(1);
+      expect(admitted.send).toHaveBeenCalledTimes(1);
+      expect(denied.send).not.toHaveBeenCalled();
+      expect(deniedDuplicate.send).not.toHaveBeenCalled();
+      expect(organizationSsoMocks.admitsInteractiveOrganizationCredential).toHaveBeenCalledTimes(2);
+      expect(organizationSsoMocks.admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(
+        expect.anything(),
+        {
+          organizationId: ORG_ID,
+          amr: undefined,
+        }
+      );
+      expect(organizationSsoMocks.admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(
+        expect.anything(),
+        {
+          organizationId: ORG_ID,
+          amr: ['sso'],
+          ssoOrganizationId: 'org_workos_match',
+        }
+      );
     });
   });
 
@@ -7187,9 +7685,197 @@ describe('UserConnectionDO', () => {
 
       expect(replacedWeb.send).not.toHaveBeenCalled();
     });
+
+    it('evicts a hibernated web socket with no subscribedSessions and preserves healthy sockets', async () => {
+      const { doInstance, mockCtx } = setup();
+      const corruptWeb = createMockWs(['web'], {
+        role: 'web',
+        connectionId: 'web-corrupt',
+        kiloUserId: 'usr_1',
+      });
+      mockCtx.addSocket(corruptWeb);
+      const healthyCli = addCliSocket(mockCtx, 'cli-healthy', [makeSession('s-healthy')]);
+      const healthyWeb = addWebSocket(mockCtx, 'web-healthy', ['s-healthy']);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+      try {
+        expect(doInstance.getActiveSessions()).toEqual([
+          { id: 's-healthy', status: 'busy', title: 'Test', connectionId: 'cli-healthy' },
+        ]);
+        expect(corruptWeb.close).toHaveBeenCalledWith(1011, 'corrupt attachment');
+        expect(warn).toHaveBeenCalledWith(
+          'Evicting WebSocket with corrupt attachment',
+          expect.objectContaining({ reason: expect.stringContaining('subscribedSessions') })
+        );
+
+        await doInstance.webSocketMessage(
+          healthyCli as never,
+          JSON.stringify({ type: 'event', sessionId: 's-healthy', event: 'test', data: {} })
+        );
+        expect(healthyWeb.send).toHaveBeenCalledTimes(1);
+        expect(corruptWeb.send).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('evicts a hibernated web socket whose attachment deserialization throws and preserves healthy sockets', async () => {
+      const { doInstance, mockCtx } = setup();
+      const corruptWeb = createMockWs(['web']);
+      corruptWeb.deserializeAttachment = () => {
+        throw new Error('secret attachment bytes');
+      };
+      mockCtx.addSocket(corruptWeb);
+      const healthyCli = addCliSocket(mockCtx, 'cli-healthy', [makeSession('s-healthy')]);
+      const healthyWeb = addWebSocket(mockCtx, 'web-healthy', ['s-healthy']);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+      try {
+        expect(doInstance.getActiveSessions()).toEqual([
+          { id: 's-healthy', status: 'busy', title: 'Test', connectionId: 'cli-healthy' },
+        ]);
+        expect(corruptWeb.close).toHaveBeenCalledWith(1011, 'corrupt attachment');
+        expect(warn).toHaveBeenCalledWith(
+          'Evicting WebSocket with corrupt attachment',
+          expect.objectContaining({ reason: 'deserialize_threw:Error' })
+        );
+        expect(JSON.stringify(warn.mock.calls)).not.toContain('secret attachment bytes');
+
+        await doInstance.webSocketMessage(
+          healthyCli as never,
+          JSON.stringify({ type: 'event', sessionId: 's-healthy', event: 'test', data: {} })
+        );
+        expect(healthyWeb.send).toHaveBeenCalledTimes(1);
+        expect(corruptWeb.send).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('keeps stored attachment prLink metadata within shared bounds and preserves extra keys', () => {
+      const { doInstance, mockCtx } = setup();
+      const prLink = {
+        platform: 'github',
+        prUrl: 'https://github.com/o/r/pull/42',
+        prNumber: 2_147_483_647,
+        headRef: 'fix/typo',
+        headSha: 'abc123',
+        retained: true,
+      };
+      const storedCli = createMockWs(['cli'], {
+        role: 'cli',
+        connectionId: 'cli-stored',
+        sessions: [{ ...makeSession('s-stored'), prLink }],
+      });
+      mockCtx.addSocket(storedCli);
+
+      expect(doInstance.getActiveSessions()).toEqual([
+        expect.objectContaining({
+          id: 's-stored',
+          connectionId: 'cli-stored',
+          prLink,
+        }),
+      ]);
+      expect(storedCli.close).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      {
+        name: 'a missing connectionId',
+        expectedReason: 'connectionId',
+        attachment: { role: 'cli', sessions: [makeSession('corrupt-session')] },
+      },
+      {
+        name: 'non-array sessions',
+        expectedReason: 'sessions',
+        attachment: { role: 'cli', connectionId: 'cli-corrupt', sessions: null },
+      },
+      {
+        name: 'a stored prLink above the PostgreSQL int4 range',
+        expectedReason: 'prNumber',
+        attachment: {
+          role: 'cli',
+          connectionId: 'cli-corrupt',
+          sessions: [
+            {
+              ...makeSession('corrupt-session'),
+              prLink: {
+                platform: 'github',
+                prUrl: 'https://github.com/o/r/pull/1',
+                prNumber: 2_147_483_648,
+              },
+            },
+          ],
+        },
+      },
+    ])(
+      'evicts a hibernated CLI socket with $name and preserves healthy sockets',
+      async ({ expectedReason, attachment }) => {
+        const { doInstance, mockCtx } = setup();
+        const corruptCli = createMockWs(['cli'], attachment);
+        mockCtx.addSocket(corruptCli);
+        const healthyCli = addCliSocket(mockCtx, 'cli-healthy', [makeSession('s-healthy')]);
+        const healthyWeb = addWebSocket(mockCtx, 'web-healthy', ['s-healthy']);
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+        try {
+          expect(doInstance.getActiveSessions()).toEqual([
+            { id: 's-healthy', status: 'busy', title: 'Test', connectionId: 'cli-healthy' },
+          ]);
+          expect(corruptCli.close).toHaveBeenCalledWith(1011, 'corrupt attachment');
+          expect(warn).toHaveBeenCalledWith(
+            'Evicting WebSocket with corrupt attachment',
+            expect.objectContaining({ reason: expect.stringContaining(expectedReason) })
+          );
+
+          await doInstance.webSocketMessage(
+            healthyCli as never,
+            JSON.stringify({ type: 'event', sessionId: 's-healthy', event: 'test', data: {} })
+          );
+          expect(healthyWeb.send).toHaveBeenCalledTimes(1);
+          expect(corruptCli.send).not.toHaveBeenCalled();
+        } finally {
+          warn.mockRestore();
+        }
+      }
+    );
   });
 
   describe('getActiveSessions', () => {
+    it('getActiveSession returns the exact aggregate row for one live session', () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1');
+      sendHeartbeat(
+        doInstance,
+        cliWs,
+        [
+          makeSession('root-1', 'busy', 'Root session', undefined, 'linux'),
+          makeSession('child-1', 'permission', 'Child session', 'root-1'),
+          makeSession('other', 'idle', 'Other session'),
+        ],
+        { protocolVersion: '2', capabilities: { attachments: true } }
+      );
+
+      const aggregated = doInstance.getActiveSessions();
+      const expected = aggregated.find(session => session.id === 'root-1');
+      expect(doInstance.getActiveSession('root-1')).toEqual(expected);
+      expect(doInstance.getActiveSession('other')).toEqual(
+        aggregated.find(session => session.id === 'other')
+      );
+    });
+
+    it('getActiveSession returns null for unknown, cleared, and disconnected sessions', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1');
+      sendHeartbeat(doInstance, cliWs, [makeSession('s1'), makeSession('s2')]);
+
+      expect(doInstance.getActiveSession('missing')).toBeNull();
+      await doInstance.clearSession('s1');
+      expect(doInstance.getActiveSession('s1')).toBeNull();
+      mockCtx.removeSocket(cliWs);
+      expect(doInstance.getActiveSession('s2')).toBeNull();
+    });
+
     it('returns sessions from live CLI connections', async () => {
       const { doInstance, mockCtx } = setup();
       const cliWs = addCliSocket(mockCtx, 'cli-1');
@@ -13259,6 +13945,316 @@ describe('UserConnectionDO', () => {
       });
     });
 
+    it('enforces session access when envelope sessionId is omitted and data.sessionID targets an inaccessible session', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1');
+      const webWs = addWebSocket(mockCtx, 'web-1');
+
+      sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
+      cliWs.send.mockClear();
+      webWs.send.mockClear();
+      sessionAccessMocks.resolveAccessibleKiloSession.mockResolvedValueOnce(null);
+
+      await sendCommand(doInstance, webWs, {
+        id: 'cmd-1',
+        command: 'send_message',
+        connectionId: 'cli-1',
+        data: { sessionID: 's1', parts: [{ type: 'text', text: 'hello' }] },
+      });
+
+      expect(sessionAccessMocks.resolveAccessibleKiloSession).toHaveBeenCalledWith(
+        expect.anything(),
+        { kiloUserId: 'usr_1', kiloSessionId: 's1' }
+      );
+      expect(parseSent(webWs)).toEqual({
+        type: 'response',
+        id: 'cmd-1',
+        error: {
+          source: 'relay',
+          code: 'SESSION_ACCESS_DENIED',
+          message: 'You no longer have access to this session',
+        },
+      });
+      expect(cliWs.send).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { label: 'data.sessionId', data: { sessionId: 's1' } },
+      { label: 'data.session_id', data: { session_id: 's1' } },
+      { label: 'nested payload sessionID', data: { payload: { sessionID: 's1' } } },
+    ])(
+      'enforces session access when envelope sessionId is omitted and $label targets an inaccessible session',
+      async ({ data }) => {
+        const { doInstance, mockCtx } = setup();
+        const cliWs = addCliSocket(mockCtx, 'cli-1');
+        const webWs = addWebSocket(mockCtx, 'web-1');
+
+        sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
+        cliWs.send.mockClear();
+        webWs.send.mockClear();
+        sessionAccessMocks.resolveAccessibleKiloSession.mockResolvedValueOnce(null);
+
+        await sendCommand(doInstance, webWs, {
+          id: 'cmd-1',
+          command: 'send_message',
+          connectionId: 'cli-1',
+          data,
+        });
+
+        expect(sessionAccessMocks.resolveAccessibleKiloSession).toHaveBeenCalledWith(
+          expect.anything(),
+          { kiloUserId: 'usr_1', kiloSessionId: 's1' }
+        );
+        expect(parseSent(webWs)).toEqual({
+          type: 'response',
+          id: 'cmd-1',
+          error: {
+            source: 'relay',
+            code: 'SESSION_ACCESS_DENIED',
+            message: 'You no longer have access to this session',
+          },
+        });
+        expect(cliWs.send).not.toHaveBeenCalled();
+      }
+    );
+
+    it('forwards an authorized command whose session ID is supplied only in data.sessionID with normalized envelope sessionId', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1');
+      const webWs = addWebSocket(mockCtx, 'web-1');
+
+      sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
+      cliWs.send.mockClear();
+      webWs.send.mockClear();
+      sessionAccessMocks.resolveAccessibleKiloSession.mockResolvedValueOnce({
+        kiloSessionId: 's1',
+        organizationId: null,
+        cloudAgentSessionScopeId: null,
+      });
+
+      await sendCommand(doInstance, webWs, {
+        id: 'cmd-1',
+        command: 'send_message',
+        data: { sessionID: 's1', parts: [{ type: 'text', text: 'hello' }] },
+      });
+
+      expect(sessionAccessMocks.resolveAccessibleKiloSession).toHaveBeenCalledWith(
+        expect.anything(),
+        { kiloUserId: 'usr_1', kiloSessionId: 's1' }
+      );
+      expect(cliWs.send).toHaveBeenCalledTimes(1);
+      expect(parseSent(cliWs)).toMatchObject({
+        type: 'command',
+        command: 'send_message',
+        sessionId: 's1',
+        data: { sessionID: 's1', parts: [{ type: 'text', text: 'hello' }] },
+      });
+    });
+
+    it('rejects a command immediately when envelope sessionId disagrees with data.sessionID', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1');
+      const webWs = addWebSocket(mockCtx, 'web-1');
+
+      sendHeartbeat(doInstance, cliWs, [makeSession('s1'), makeSession('s2')]);
+      cliWs.send.mockClear();
+      webWs.send.mockClear();
+      sessionAccessMocks.resolveAccessibleKiloSession.mockClear();
+
+      await sendCommand(doInstance, webWs, {
+        id: 'cmd-1',
+        command: 'send_message',
+        sessionId: 's1',
+        connectionId: 'cli-1',
+        data: { sessionID: 's2', parts: [{ type: 'text', text: 'hello' }] },
+      });
+
+      expect(sessionAccessMocks.resolveAccessibleKiloSession).not.toHaveBeenCalled();
+      expect(parseSent(webWs)).toEqual({
+        type: 'response',
+        id: 'cmd-1',
+        error: {
+          source: 'relay',
+          code: 'INVALID_COMMAND',
+          message: 'Invalid command',
+        },
+      });
+      expect(cliWs.send).not.toHaveBeenCalled();
+    });
+
+    it('rejects a command immediately when multiple payload session ID fields disagree or are malformed', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1');
+      const webWs = addWebSocket(mockCtx, 'web-1');
+
+      sendHeartbeat(doInstance, cliWs, [makeSession('s1'), makeSession('s2')]);
+
+      const badPayloads: Array<{ sessionId?: string; data?: unknown }> = [
+        { data: { sessionID: 's1', sessionId: 's2' } },
+        { sessionId: '', data: { sessionID: 's1' } },
+        { sessionId: 's1', data: { sessionID: '' } },
+        { sessionId: 's1', data: { sessionID: 123 } },
+        { sessionId: 's1', data: { nested: { sessionID: 's2' } } },
+      ];
+
+      for (const [index, payload] of badPayloads.entries()) {
+        cliWs.send.mockClear();
+        webWs.send.mockClear();
+        sessionAccessMocks.resolveAccessibleKiloSession.mockClear();
+
+        await sendCommand(doInstance, webWs, {
+          id: `cmd-bad-${index}`,
+          command: 'send_message',
+          ...payload,
+        });
+
+        expect(sessionAccessMocks.resolveAccessibleKiloSession).not.toHaveBeenCalled();
+        expect(parseSent(webWs)).toEqual({
+          type: 'response',
+          id: `cmd-bad-${index}`,
+          error: {
+            source: 'relay',
+            code: 'INVALID_COMMAND',
+            message: 'Invalid command',
+          },
+        });
+        expect(cliWs.send).not.toHaveBeenCalled();
+      }
+    });
+
+    it('forwards a valid authorized command when envelope sessionId matches data.sessionID', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1');
+      const webWs = addWebSocket(mockCtx, 'web-1');
+
+      sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
+      cliWs.send.mockClear();
+      webWs.send.mockClear();
+      sessionAccessMocks.resolveAccessibleKiloSession.mockResolvedValueOnce({
+        kiloSessionId: 's1',
+        organizationId: null,
+        cloudAgentSessionScopeId: null,
+      });
+
+      await sendCommand(doInstance, webWs, {
+        id: 'cmd-1',
+        command: 'send_message',
+        sessionId: 's1',
+        connectionId: 'cli-1',
+        data: { sessionID: 's1', parts: [{ type: 'text', text: 'hello' }] },
+      });
+
+      expect(sessionAccessMocks.resolveAccessibleKiloSession).toHaveBeenCalledWith(
+        expect.anything(),
+        { kiloUserId: 'usr_1', kiloSessionId: 's1' }
+      );
+      expect(cliWs.send).toHaveBeenCalledTimes(1);
+      expect(parseSent(cliWs)).toMatchObject({
+        type: 'command',
+        command: 'send_message',
+        sessionId: 's1',
+        data: { sessionID: 's1', parts: [{ type: 'text', text: 'hello' }] },
+      });
+    });
+
+    it('rejects every session-scoped command when both envelope and payload omit a session ID', async () => {
+      const sessionScopedCommands = [...ALLOWED_VIEWER_COMMANDS].filter(
+        command => !CONNECTION_SCOPED_VIEWER_COMMANDS.has(command)
+      );
+      expect(sessionScopedCommands.length).toBeGreaterThan(0);
+
+      for (const command of sessionScopedCommands) {
+        const { doInstance, mockCtx } = setup();
+        const cliWs = addCliSocket(mockCtx, 'cli-1');
+        const webWs = addWebSocket(mockCtx, 'web-1');
+
+        sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
+        cliWs.send.mockClear();
+        webWs.send.mockClear();
+        sessionAccessMocks.resolveAccessibleKiloSession.mockClear();
+
+        await sendCommand(doInstance, webWs, {
+          id: `cmd-${command}`,
+          command,
+          connectionId: 'cli-1',
+          data: command === 'exit_cli' ? { protocolVersion: 1 } : {},
+        });
+
+        expect(sessionAccessMocks.resolveAccessibleKiloSession).not.toHaveBeenCalled();
+        expect(parseSent(webWs)).toEqual({
+          type: 'response',
+          id: `cmd-${command}`,
+          error: {
+            source: 'relay',
+            code: 'INVALID_COMMAND',
+            message: 'Invalid command',
+          },
+        });
+        expect(cliWs.send).not.toHaveBeenCalled();
+      }
+    });
+
+    it('still enforces session access on connection-scoped commands when payload data references a session ID', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1');
+      const webWs = addWebSocket(mockCtx, 'web-1');
+
+      sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
+      cliWs.send.mockClear();
+      webWs.send.mockClear();
+      sessionAccessMocks.resolveAccessibleKiloSession.mockResolvedValueOnce(null);
+
+      await sendCommand(doInstance, webWs, {
+        id: 'cmd-1',
+        command: 'list_models',
+        connectionId: 'cli-1',
+        data: { protocolVersion: 1, sessionID: 's1' },
+      });
+
+      expect(sessionAccessMocks.resolveAccessibleKiloSession).toHaveBeenCalledWith(
+        expect.anything(),
+        { kiloUserId: 'usr_1', kiloSessionId: 's1' }
+      );
+      expect(parseSent(webWs)).toEqual({
+        type: 'response',
+        id: 'cmd-1',
+        error: {
+          source: 'relay',
+          code: 'SESSION_ACCESS_DENIED',
+          message: 'You no longer have access to this session',
+        },
+      });
+      expect(cliWs.send).not.toHaveBeenCalled();
+    });
+
+    it('allows genuinely sessionless connection-scoped commands without running session access check', async () => {
+      for (const command of CONNECTION_SCOPED_VIEWER_COMMANDS) {
+        const { doInstance, mockCtx } = setup();
+        const cliWs = addCliSocket(mockCtx, 'cli-1');
+        const webWs = addWebSocket(mockCtx, 'web-1');
+
+        sendHeartbeat(doInstance, cliWs, []);
+        cliWs.send.mockClear();
+        webWs.send.mockClear();
+        sessionAccessMocks.resolveAccessibleKiloSession.mockClear();
+
+        await sendCommand(doInstance, webWs, {
+          id: `cmd-${command}`,
+          command,
+          connectionId: 'cli-1',
+          data: { protocolVersion: 1 },
+        });
+
+        expect(sessionAccessMocks.resolveAccessibleKiloSession).not.toHaveBeenCalled();
+        expect(cliWs.send).toHaveBeenCalledTimes(1);
+        expect(parseSent(cliWs)).toMatchObject({
+          type: 'command',
+          command,
+          data: { protocolVersion: 1 },
+        });
+      }
+    });
+
     it('does not tell the CLI to forward events when a subscribe loses org access', async () => {
       const { doInstance, mockCtx } = setup();
       const cliWs = addCliSocket(mockCtx, 'cli-1');
@@ -13467,3 +14463,163 @@ it.each(['web', 'cli'])(
     }
   }
 );
+
+it('replaces an empty CLI connectionId query parameter with a generated UUID so it survives hibernation', async () => {
+  const env = databaseEnv();
+  const { doInstance, mockCtx } = setup(env);
+  const server = { ...createMockWs(), accept: vi.fn() };
+  vi.stubGlobal(
+    'WebSocketPair',
+    class {
+      0 = createMockWs();
+      1 = server;
+    }
+  );
+  vi.stubGlobal(
+    'Response',
+    class {
+      status: number;
+      constructor(_body: unknown, init: ResponseInit) {
+        this.status = init.status ?? 200;
+      }
+    }
+  );
+  try {
+    const res = await doInstance.fetch(
+      new Request('https://internal/cli?connectionId=&kiloUserId=user-1', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+    expect(res.status).toBe(101);
+    const attachment = server.deserializeAttachment() as { connectionId?: string } | null;
+    expect(typeof attachment?.connectionId).toBe('string');
+    expect((attachment?.connectionId ?? '').length).toBeGreaterThan(0);
+
+    // Reconstruct a fresh DO instance over the same hibernated socket and confirm it is not evicted.
+    const woken = new UserConnectionDO(mockCtx.build() as never, env as never);
+    expect(woken.getActiveSessions()).toEqual([]);
+    expect(server.close).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+describe('shared session grant validation', () => {
+  function stubUpgradePair() {
+    const server = { ...createMockWs(), accept: vi.fn() };
+    vi.stubGlobal(
+      'WebSocketPair',
+      class {
+        0 = createMockWs();
+        1 = server;
+      }
+    );
+    vi.stubGlobal(
+      'Response',
+      class {
+        status: number;
+        constructor(_body: unknown, init: ResponseInit) {
+          this.status = init.status ?? 200;
+        }
+      }
+    );
+    return server;
+  }
+
+  it('refuses malformed CLI relay headers and accepts the legacy millisecond wire shape', async () => {
+    const env = databaseEnv();
+    const { doInstance, mockCtx } = setup(env);
+    const server = stubUpgradePair();
+    const now = Math.floor(Date.now() / 1000);
+    const base = {
+      sid: crypto.randomUUID(),
+      kid: 'uts-token-00',
+      issuedAt: now,
+      expiresAt: (now + 60) * 1000,
+      personal: true,
+    };
+    try {
+      for (const grant of [
+        { ...base, sid: 'sid-1' },
+        { ...base, issuedAt: 0 },
+        { ...base, expiresAt: 0 },
+      ]) {
+        const rejected = await doInstance.fetch(
+          new Request('https://internal/cli?connectionId=c1&kiloUserId=user-1', {
+            headers: {
+              Upgrade: 'websocket',
+              [CLI_RELAY_GRANT_HEADER]: JSON.stringify(grant),
+            },
+          })
+        );
+        expect(rejected.status).toBe(401);
+      }
+      expect(mockCtx.sockets).toHaveLength(0);
+
+      const accepted = await doInstance.fetch(
+        new Request('https://internal/cli?connectionId=c1&kiloUserId=user-1', {
+          headers: {
+            Upgrade: 'websocket',
+            [CLI_RELAY_GRANT_HEADER]: JSON.stringify(base),
+          },
+        })
+      );
+      expect(accepted.status).toBe(101);
+      expect(mockCtx.sockets).toHaveLength(1);
+      const attachment = server.deserializeAttachment() as {
+        grant?: { expiresAt?: number };
+      } | null;
+      expect(attachment?.grant?.expiresAt).toBe(base.expiresAt);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
+    ['non-uuid sid', 'not-a-uuid', 9_999_999_999],
+    ['zero expiry', crypto.randomUUID(), 0],
+  ])('refuses a malformed web socket query grant: %s', async (_name, sid, sessionExpiresAt) => {
+    const { doInstance, mockCtx } = setup(databaseEnv());
+    stubUpgradePair();
+    try {
+      const now = Math.floor(Date.now() / 1000);
+      const rejected = await doInstance.fetch(
+        new Request(
+          `https://internal/web?connectionId=w1&kiloUserId=user-1&sessionSub=user-1&sessionIssuedAt=${now}&sessionConfirmedAt=${Date.now()}&sessionSid=${sid}&sessionExpiresAt=${sessionExpiresAt}`,
+          { headers: { Upgrade: 'websocket' } }
+        )
+      );
+      expect(rejected.status).toBe(401);
+      expect(mockCtx.sockets).toHaveLength(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('evicts a hibernated CLI attachment with a malformed grant', async () => {
+    const overrides: Array<{ sid?: string; expiresAt?: number }> = [
+      { sid: 'sid-1' },
+      { expiresAt: 0 },
+    ];
+    for (const override of overrides) {
+      const { doInstance, mockCtx } = setup(databaseEnv());
+      const now = Math.floor(Date.now() / 1000);
+      const cli = createMockWs(['cli', 'uts-cli'], {
+        role: 'cli',
+        connectionId: 'malformed-cli',
+        sessions: [],
+        grant: {
+          sid: crypto.randomUUID(),
+          kid: 'uts-token-00',
+          issuedAt: now,
+          expiresAt: (now + 60) * 1000,
+          personal: true,
+          ...override,
+        },
+      });
+      mockCtx.addSocket(cli);
+      await doInstance.webSocketMessage(cli as never, '{}');
+      expect(cli.close).toHaveBeenCalledWith(1011, 'corrupt attachment');
+    }
+  });
+});

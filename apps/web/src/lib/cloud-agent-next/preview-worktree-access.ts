@@ -2,7 +2,11 @@ import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
 import type { db } from '@kilocode/web-shared/lib/drizzle';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
 import { and, eq, isNotNull, isNull, type SQL } from 'drizzle-orm';
-import { readWorktreeSessionManifest } from '@/lib/cloud-agent/worktree-session-manifest';
+import {
+  legacySessionScopeSql,
+  legacySessionWorkspaceIsLiveSql,
+  readWorktreeSessionManifest,
+} from '@/lib/cloud-agent/worktree-session-manifest';
 
 /**
  * Whether a caller may reach the preview of a workspace. The workspace row owns that answer: it
@@ -52,10 +56,8 @@ async function verifyWorktreeAccess(
     .where(
       and(
         eq(cli_sessions_v2.cloud_agent_worktree_id, worktreeId),
-        eq(cli_sessions_v2.kilo_user_id, userId),
-        organizationId === null
-          ? isNull(cli_sessions_v2.organization_id)
-          : eq(cli_sessions_v2.organization_id, organizationId),
+        legacySessionScopeSql({ userId, organizationId }),
+        legacySessionWorkspaceIsLiveSql(),
         isNull(cli_sessions_v2.parent_session_id),
         isNotNull(cli_sessions_v2.cloud_agent_session_id)
       )

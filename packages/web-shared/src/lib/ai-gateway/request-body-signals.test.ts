@@ -26,6 +26,21 @@ describe('extractInferenceRegion', () => {
 });
 
 describe('extractReasoningSetting', () => {
+  it.each([
+    ['chat_completions', 'effort:none'],
+    ['responses', 'effort:none'],
+    ['messages', 'effort:low'],
+    ['generate_content', 'effort:medium'],
+  ] as const)('uses only %s effort fields when the API kind is known', (kind, expected) => {
+    const body = {
+      reasoning: { effort: 'none' },
+      reasoning_effort: 'high',
+      output_config: { effort: 'low' },
+      generationConfig: { thinkingConfig: { thinkingLevel: 'MEDIUM' } },
+    };
+    expect(extractReasoningSetting(body, kind)).toBe(expected);
+  });
+
   it.each<{ name: string; body: unknown; expected: string | null }>([
     { name: 'absent fields', body: {}, expected: null },
     { name: 'null body', body: null, expected: null },
@@ -123,6 +138,14 @@ describe('extractReasoningSetting', () => {
         reasoning: { effort: 'high' },
       },
       expected: 'effort:low',
+    },
+    {
+      name: 'chat effort alias precedence',
+      body: {
+        reasoning_effort: 'none',
+        reasoning: { effort: 'high' },
+      },
+      expected: 'effort:high',
     },
     ...[
       { thinking: { type: 'client-supplied', budget_tokens: 32_000 } },
@@ -265,12 +288,6 @@ describe('lastUserPromptText', () => {
       })
     ).toBeNull();
     expect(lastUserPromptText({ kind: 'generate_content', body: {} })).toBeNull();
-  });
-
-  it('reads a FIM prompt', () => {
-    expect(lastUserPromptText({ kind: 'fim_completions', body: { prompt: 'fn main() {' } })).toBe(
-      'fn main() {'
-    );
   });
 
   it('returns null when the request has no user turn', () => {

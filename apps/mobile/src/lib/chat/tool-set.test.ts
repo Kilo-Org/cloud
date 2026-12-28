@@ -157,6 +157,14 @@ describe('the tools behind those names', () => {
     expect(tool?.definition.name).toBe('time');
     expect(tool?.run).toBeTypeOf('function');
   });
+
+  it('asks for the clock under the name its definition registers', () => {
+    const [requested] = toolNamesFor(input());
+    const [clock] = chatToolsFor(input());
+
+    expect(requested).toBe(clock?.definition.name);
+    expect(requested).toBe('time');
+  });
 });
 
 describe('the zone local time is reported in', () => {

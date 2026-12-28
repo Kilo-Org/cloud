@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 
 import { TAXONOMY_ROUTE_KEYS } from '@kilocode/auto-routing-contracts';
+import { organization_memberships } from '@kilocode/db/schema';
 import { SUBTASK_TYPE_CODES } from '@kilocode/usage-contracts';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { loadEffectiveMembershipRowsForUser } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { clearUsageCoverageCacheForTest } from '@/lib/usage-analytics/coverage';
@@ -87,8 +89,21 @@ async function readAnswerRows(
     granularity: 'day',
     ...filters,
   });
-  const ids = await resolveNumericIds(db, scopeIdsToResolve(parsed, as.id));
-  const scope = scopeConditions(parsed, as.id, ids);
+  const accessibleOrganizationIds =
+    !parsed.organizationId &&
+    (parsed.organizationIds?.length ?? 0) === 0 &&
+    parsed.personalScope === 'include-orgs'
+      ? [
+          ...new Set(
+            (await loadEffectiveMembershipRowsForUser(as.id)).map(row => row.organizationId)
+          ),
+        ]
+      : undefined;
+  const ids = await resolveNumericIds(
+    db,
+    scopeIdsToResolve(parsed, as.id, accessibleOrganizationIds)
+  );
+  const scope = scopeConditions(parsed, as.id, ids, accessibleOrganizationIds);
   if (!scope) throw new Error('empty scope');
   const conditions = (mode: UsageReadMode) => [...scope, ...dimensionConditions(parsed, mode)];
   const source = savingsRowSource(start)(
@@ -207,7 +222,28 @@ describe('savingsRowSource', () => {
     expect(await costs({ organizationId: orgA.id })).toEqual([2]);
     expect(await costs({ ...orgWide, autoModels: [EFFICIENT] })).toEqual([2]);
     expect(await costs({ organizationIds: [orgA.id, orgB.id] })).toEqual([2, 4, 8]);
-    expect(await costs({ personalScope: 'include-orgs' }, other)).toEqual([4, 8]);
+    expect(await costs({ personalScope: 'include-orgs' }, other)).toEqual([8]);
+  });
+
+  test('include-orgs excludes usage from organizations whose membership was revoked', async () => {
+    const org = await createTestOrganization('Savings revoked', user.id, 0);
+    await answers({ autoAnswerCount: 1, autoAnswerCost: 1 });
+    await answers({
+      organizationNumericId: org.organization_numeric_id,
+      autoModel: 'kilo-auto/balanced',
+      autoAnswerCount: 1,
+      autoAnswerCost: 2,
+    });
+    const costs = async (filters: Record<string, unknown>) =>
+      (await readAnswers(filters)).map(row => row[4] as number).sort((a, b) => a - b);
+
+    expect(await costs({ personalScope: 'include-orgs' })).toEqual([1, 2]);
+
+    await db
+      .delete(organization_memberships)
+      .where(eq(organization_memberships.organization_id, org.id));
+
+    expect(await costs({ personalScope: 'include-orgs' })).toEqual([1]);
   });
 
   test('applies the read scope on every rollup segment', async () => {

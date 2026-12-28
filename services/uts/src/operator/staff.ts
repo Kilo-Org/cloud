@@ -1,9 +1,11 @@
-import { utsScopeEntry, type UtsDecisionBinding } from '@kilocode/uts-contracts';
+import type { UtsDecisionBinding } from '@kilocode/uts-contracts';
 import { checkAccountBearer, type AccessTokenKeys } from '../account/bearer';
 import { withIdentityStore, type WaitUntil } from '../db/client';
 import type { UtsConfig } from '../env';
 import { readStaffSession, type StaffSession } from '../keys/revoke-store';
 import { jsonResponse } from '../responses';
+import { staffStepUpPolicy } from '../signin/passkey/step-up-purpose';
+import { BEARER_CHALLENGE, INVALID_TOKEN_CHALLENGE } from '../subjects/service-tokens';
 import { browserSessionConnectionById } from '../sso-authority/prefetch';
 import {
   ssoAuthorityForConnection,
@@ -33,7 +35,7 @@ export type StaffCheck =
  * account before it mints the operator's token.
  */
 export function staffStepUpRequired(scope: string): boolean {
-  return utsScopeEntry(scope)?.stepUp === true;
+  return staffStepUpPolicy(scope).required;
 }
 
 /**
@@ -51,11 +53,10 @@ export function staffAdmission(params: {
   keys: AccessTokenKeys;
   /** The route's one scope, which the operator's own token must carry. */
   scope: string;
-  /** Live WorkOS connection authority, where the route holds one; without it the session's
-   * original connection is not rechecked (legacy callers). */
-  sso?: SsoAuthority;
+  /** Live WorkOS connection authority the session's original connection is checked against. */
+  sso: SsoAuthority;
 }): (authorization: string | null) => Promise<StaffCheck> {
-  const requireStepUp = staffStepUpRequired(params.scope);
+  const { required: requireStepUp, expectedPurpose } = staffStepUpPolicy(params.scope);
   return async authorization => {
     const check = await checkAccountBearer(
       authorization,
@@ -75,19 +76,20 @@ export function staffAdmission(params: {
         params.connectionString,
         params.context,
         async store => {
-          const target =
-            params.sso === undefined
+          const target = await store.drizzle(db =>
+            browserSessionConnectionById(db, check.caller.grantId)
+          );
+          const sessionSso: OrgAuthority | null =
+            target === null || target.connection === null
               ? null
-              : await store.drizzle(db => browserSessionConnectionById(db, check.caller.grantId));
-          const sessionSso: OrgAuthority | null | undefined =
-            params.sso === undefined
-              ? undefined
-              : target === null
-                ? undefined
-                : target.connection === null
-                  ? null
-                  : await ssoAuthorityForConnection(params.sso, target.connection);
-          return readStaffSession(store, check.caller.grantId, check.caller.kid, sessionSso);
+              : await ssoAuthorityForConnection(params.sso, target.connection);
+          return readStaffSession(
+            store,
+            check.caller.grantId,
+            check.caller.kid,
+            sessionSso,
+            expectedPurpose
+          );
         },
         { connectionTimeoutMillis: 5_000 }
       );
@@ -113,9 +115,9 @@ export function staffAdmission(params: {
 export function staffFailure(staff: Exclude<StaffCheck, { status: 'ok' }>): Response {
   switch (staff.status) {
     case 'missing':
-      return jsonResponse({ error: 'staff_token_required' }, 401);
+      return jsonResponse({ error: 'staff_token_required' }, 401, BEARER_CHALLENGE);
     case 'invalid':
-      return jsonResponse({ error: 'invalid_staff_token' }, 401);
+      return jsonResponse({ error: 'invalid_staff_token' }, 401, INVALID_TOKEN_CHALLENGE);
     case 'not_staff':
       return jsonResponse({ error: 'staff_required' }, 403);
     case 'step_up_required':

@@ -1638,3 +1638,141 @@ describe('normalizeToolCallIds for generate_content', () => {
     expect(user.parts?.[0].functionResponse?.id).toBe(normalized);
   });
 });
+
+describe('malformed client payload guards', () => {
+  it('skips non-object and primitive Responses input items during normalization', () => {
+    const request: GatewayRequest = {
+      kind: 'responses',
+      body: {
+        model: 'm',
+        input: [null, 'primitive', 42, { call_id: 'call|1', type: 'function_call_output' }],
+      } as unknown as GatewayResponsesRequest,
+    };
+
+    normalizeToolCallIds(request, id => id.includes('|'));
+
+    expect((request.body.input as unknown[])[3]).toMatchObject({
+      call_id: expect.stringMatching(/^[0-9a-f]{64}$/),
+    });
+  });
+
+  it('ignores non-array tool_calls and non-array tool content', () => {
+    const request = createRequest({
+      messages: [
+        { role: 'assistant', content: null, tool_calls: 'not-an-array' },
+        { role: 'tool', tool_call_id: 'call|1', content: { not: 'array' } },
+      ],
+    } as unknown as Partial<OpenRouterChatCompletionRequest>);
+
+    expect(() =>
+      normalizeToolCallIds({ kind: 'chat_completions', body: request }, () => true)
+    ).not.toThrow();
+    expect(() => repairChatCompletionsTools(request)).not.toThrow();
+    expect(() =>
+      sanitizeBinaryToolResults({ kind: 'chat_completions', body: request })
+    ).not.toThrow();
+    expect(request.messages).toHaveLength(1);
+  });
+
+  it('skips non-object tool_calls entries during normalization, repair, and sanitization', () => {
+    const request = createRequest({
+      messages: [
+        {
+          role: 'assistant',
+          content: null,
+          tool_calls: [
+            null,
+            'primitive',
+            42,
+            { id: 'call|1', type: 'function', function: { name: 'read', arguments: '{}' } },
+          ],
+        },
+        { role: 'tool', tool_call_id: 'call|1', content: 'bad\0data' },
+      ],
+    } as unknown as Partial<OpenRouterChatCompletionRequest>);
+
+    expect(() =>
+      normalizeToolCallIds({ kind: 'chat_completions', body: request }, id => id.includes('|'))
+    ).not.toThrow();
+    expect(() => repairChatCompletionsTools(request)).not.toThrow();
+    expect(() =>
+      sanitizeBinaryToolResults({ kind: 'chat_completions', body: request })
+    ).not.toThrow();
+
+    const assistant = request.messages[0] as unknown as {
+      tool_calls: Array<{ id: string }>;
+    };
+    expect(assistant.tool_calls[3]?.id).toMatch(/^[0-9a-f]{64}$/);
+    expect(request.messages[1]).toMatchObject({
+      role: 'tool',
+      tool_call_id: expect.stringMatching(/^[0-9a-f]{64}$/),
+      content: expect.stringContaining('binary'),
+    });
+  });
+
+  it('skips malformed tool messages and tool definitions without throwing', () => {
+    const request = createRequest({
+      tools: [
+        null,
+        'not-a-tool',
+        { type: 'function' },
+        { type: 'function', function: null },
+        { type: 'function', function: { name: 'valid', strict: true } },
+      ],
+      messages: [
+        { role: 'assistant', content: 'hi', tool_calls: [{ id: 'call_1' }] },
+        { role: 'tool', tool_call_id: 'call_1', content: 123 },
+      ],
+    } as unknown as Partial<OpenRouterChatCompletionRequest>);
+
+    expect(() => dropToolStrictProperties(request)).not.toThrow();
+    expect(() => repairChatCompletionsTools(request)).not.toThrow();
+    expect(() =>
+      sanitizeBinaryToolResults({ kind: 'chat_completions', body: request })
+    ).not.toThrow();
+    expect((request.tools as unknown[])[4]).toEqual({
+      type: 'function',
+      function: { name: 'valid' },
+    });
+  });
+
+  it('skips malformed Responses input items during binary tool result sanitization', () => {
+    const request: GatewayRequest = {
+      kind: 'responses',
+      body: {
+        model: 'm',
+        input: [
+          null,
+          'primitive',
+          { type: 'function_call', call_id: 'call_1', name: 'read' },
+          { type: 'function_call_output', call_id: 'call_1', output: 'bad\0data' },
+        ],
+      } as unknown as GatewayResponsesRequest,
+    };
+
+    expect(() => sanitizeBinaryToolResults(request)).not.toThrow();
+  });
+
+  it('skips malformed Messages content blocks during normalization and sanitization', () => {
+    const request: GatewayRequest = {
+      kind: 'messages',
+      body: {
+        model: 'm',
+        max_tokens: 1,
+        messages: [
+          {
+            role: 'assistant',
+            content: [null, 'primitive', { type: 'tool_use', id: 'call|1', name: 'read' }],
+          },
+          {
+            role: 'user',
+            content: [null, { type: 'tool_result', tool_use_id: 'call|1', content: 'bad\0data' }],
+          },
+        ],
+      } as unknown as GatewayMessagesRequest,
+    };
+
+    expect(() => normalizeToolCallIds(request, id => id.includes('|'))).not.toThrow();
+    expect(() => sanitizeBinaryToolResults(request)).not.toThrow();
+  });
+});

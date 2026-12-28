@@ -2,16 +2,17 @@ import { NextResponse } from 'next/server';
 import * as z from 'zod';
 
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
-import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
-import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import {
   admitPasskeyManagementCaller,
   collectPasskeyManagementSsoGrant,
   readPasskeyManagementSsoRequest,
+  resolveRequiredPasskeyManagementSsoOrganization,
 } from '@/lib/auth/passkey-management';
 
 const COLLECT_PATH = '/api/auth/passkey/management/sso/collect';
+const MAX_COLLECT_BODY_BYTES = 16 * 1024;
 
 const requestSchema = z.object({
   requestId: z.string().uuid(),
@@ -30,7 +31,15 @@ export const POST = withRestTiming(COLLECT_PATH, async (request: Request) => {
   if (!caller.ok) return caller.response;
   const { user, binding } = caller;
 
-  const rawBody: unknown = await request.json().catch(() => undefined);
+  let rawBody: unknown;
+  try {
+    rawBody = await readBoundedJson(request, MAX_COLLECT_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof BoundedJsonTooLargeError) {
+      return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+    }
+    throw error;
+  }
   const parsed = requestSchema.safeParse(rawBody);
   if (!parsed.success) {
     return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 });
@@ -51,18 +60,12 @@ export const POST = withRestTiming(COLLECT_PATH, async (request: Request) => {
     return NextResponse.json({ error: 'SSO_APPROVAL_PENDING' }, { status: 425 });
   }
 
-  // The policy that authorized the approval must still be the live one: a
-  // domain that stopped requiring SSO, or moved to another organization,
-  // must not yield a grant recorded under the old one.
-  const domain = getLowerDomainFromEmail(user.google_user_email);
-  const authority = domain
-    ? await resolveSsoAuthorityForDomain(domain)
-    : ({ status: 'not_required' } as const);
-  if (
-    authority.status !== 'required' ||
-    !pending.ssoOrganizationId ||
-    authority.sourceOrganizationId !== pending.ssoOrganizationId
-  ) {
+  // The domain must still require SSO for the approved organization.
+  const requiredOrganizationId = await resolveRequiredPasskeyManagementSsoOrganization(
+    user.google_user_email,
+    pending.ssoOrganizationId
+  );
+  if (!requiredOrganizationId) {
     return NextResponse.json({ error: 'SSO_APPROVAL_INVALID' }, { status: 403 });
   }
 

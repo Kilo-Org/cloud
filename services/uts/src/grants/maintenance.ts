@@ -4,6 +4,7 @@ import {
   authorizationCodes,
   backchannelLogoutTokens,
   dpopProofs,
+  pushedAuthorizationRequests,
   revocations,
   thirdPartyClients,
   thirdPartyConsents,
@@ -11,10 +12,11 @@ import {
   thirdPartyRefreshTokens,
   thirdPartyRotatedTokens,
 } from '../db/schema';
+import { ROW_MAINTENANCE_BATCH } from '../audit/row-maintenance';
 import { recordThirdPartyFamilyRevocations } from './end';
 import { grantFeedCutoff } from './limits';
 
-const batch = 5000;
+const batch = ROW_MAINTENANCE_BATCH;
 
 export async function maintainThirdPartyClients(tx: UtsDb) {
   const result = await tx.execute(sql`
@@ -67,6 +69,10 @@ export async function maintainOAuthRows(tx: UtsDb) {
     )`,
     backchannel_logout_tokens: sql`DELETE FROM ${backchannelLogoutTokens} WHERE (issuer, client_id, jti) IN (
       SELECT stale.issuer, stale.client_id, stale.jti FROM ${backchannelLogoutTokens} AS stale
+      WHERE stale.expires_at < now() LIMIT ${batch}
+    )`,
+    pushed_authorization_requests: sql`DELETE FROM ${pushedAuthorizationRequests} WHERE request_hash IN (
+      SELECT stale.request_hash FROM ${pushedAuthorizationRequests} AS stale
       WHERE stale.expires_at < now() LIMIT ${batch}
     )`,
   };

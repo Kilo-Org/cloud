@@ -1,4 +1,3 @@
-import { installFakeRuntimeProxyPeer } from './helpers/fake-session-peer.js';
 import { env, reset, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
@@ -10,31 +9,19 @@ import { createMessageId, MESSAGE_ID_PATTERN } from '../../src/session/message-i
 import { QUEUED_MESSAGE_LIMIT } from '../../src/control-plane/session/messages.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
 import {
-  CONTROL_PLANE_PROTOCOL_VERSION,
   controlPlaneAdmitAnswerPayloadSchema,
   type ControlPlaneAnswerReply,
   type ControlPlanePromptPayload,
 } from '../../src/shared/control-plane-protocol.js';
 import type { ControlPlaneWrapperFrame } from '../../src/shared/control-plane-protocol.js';
-import type {
-  ProviderAdapter,
-  ProviderCreateIntent,
-  StopResult,
-} from '../../src/sandbox-control/provider.js';
-import {
-  FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN,
-  createFakeCredentialBroker,
-  FAKE_SANDBOX_CONTAINERS_NAMESPACE,
-  installFakeSandboxEnv,
-} from './helpers/fake-credentials.js';
+import { FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN } from './helpers/fake-credentials.js';
 import { FakeSandboxPeer } from './helpers/fake-sandbox-peer.js';
-import { FakeWrapper } from './helpers/fake-wrapper.js';
+import type { FakeWrapper } from './helpers/fake-wrapper.js';
+import { createFakeProvider } from './helpers/fake-provider.js';
+import { connectAndHello, installSandbox, startWrapperPump } from './helpers/sandbox-fixture.js';
 import { waitFor } from './wait-for.js';
-import { installFakeProvider } from './helpers/sandbox-seams.js';
 
-type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
-const sandboxes = (env as unknown as { SANDBOX_CONTROL: SandboxControlNamespace }).SANDBOX_CONTROL;
 const sessions = (env as unknown as { SANDBOX_SESSION: SessionNamespace }).SANDBOX_SESSION;
 
 const NATIVE_KILO_TOKEN = FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN;
@@ -94,57 +81,6 @@ function promptPayload(messageId: string, prompt = 'hello'): ControlPlanePromptP
   };
 }
 
-type FakeProvider = { adapter: ProviderAdapter; launchEnvs: Record<string, string>[] };
-
-function createFakeProvider(): FakeProvider {
-  const provider = {
-    adapter: null as unknown as ProviderAdapter,
-    launchEnvs: [] as Record<string, string>[],
-  };
-  provider.adapter = {
-    async ensureBillingAdmission() {},
-    async create(intent: ProviderCreateIntent) {
-      return { providerRef: `mem_${intent.intentId}` };
-    },
-    async launch(_ref, { env: launchEnv }) {
-      provider.launchEnvs.push({ ...launchEnv });
-      return { startSource: 'image' as const };
-    },
-    async observe(ref) {
-      return { status: 'active', ...(ref === null ? {} : { providerRef: ref }) };
-    },
-    async stop() {
-      return 'terminal' as StopResult;
-    },
-    async ensureLeaseAtLeast() {},
-    async logs() {
-      return '';
-    },
-  };
-  return provider;
-}
-
-async function installSandbox(
-  sandboxId: string,
-  provider: ProviderAdapter
-): Promise<DurableObjectStub<SandboxControlV2>> {
-  const sandboxStub = sandboxes.getByName(sandboxId);
-  const broker = createFakeCredentialBroker();
-  await runInDurableObject(sandboxStub, async instance => {
-    await instance.getAllocationState();
-    installFakeSandboxEnv(instance, broker, {
-      SANDBOX_CONTAINERS: FAKE_SANDBOX_CONTAINERS_NAMESPACE,
-      WORKER_URL: 'https://control.test',
-      KILOCODE_BACKEND_BASE_URL: 'https://control.test',
-      KILO_OPENROUTER_BASE: 'https://control.test',
-      KILO_SESSION_INGEST_URL: 'https://control.test',
-    });
-    installFakeRuntimeProxyPeer(instance);
-    installFakeProvider(instance, provider);
-  });
-  return sandboxStub;
-}
-
 type PromptFrame = Extract<ControlPlaneWrapperFrame, { type: 'session.prompt' }>;
 type AbortFrame = Extract<ControlPlaneWrapperFrame, { type: 'session.abort' }>;
 type AnswerFrame = Extract<ControlPlaneWrapperFrame, { type: 'session.answer' }>;
@@ -157,43 +93,29 @@ type Recording = {
 };
 
 /**
- * Consume wrapper frames for the life of the test, answering every
- * `session.prepare` with `session.ready`. That is the whole wrapper side the
- * Stop, answer and delivery paths need; prompts, aborts and answers are
+ * The whole wrapper side the Stop, answer and delivery paths need: the shared
+ * pump answers `session.prepare`, while prompts, aborts and answers are
  * recorded for assertions.
  */
-function startWrapperPump(wrapper: FakeWrapper, recording: Recording): () => void {
-  let stopped = false;
-  void (async () => {
-    while (!stopped) {
-      const frame = await wrapper.next(250);
-      if (frame === null) continue;
-      try {
-        switch (frame.type) {
-          case 'session.prepare':
-            recording.prepares.push(frame.spec.sessionId);
-            wrapper.send({ type: 'session.ready', sessionId: frame.spec.sessionId });
-            break;
-          case 'session.prompt':
-            recording.prompts.push(frame);
-            break;
-          case 'session.abort':
-            recording.aborts.push(frame);
-            break;
-          case 'session.answer':
-            recording.answers.push(frame);
-            break;
-          default:
-            break;
-        }
-      } catch {
-        // The socket closed while the test tore down; nothing left to answer.
-      }
+function startRecordingPump(wrapper: FakeWrapper, recording: Recording): () => void {
+  return startWrapperPump(wrapper, frame => {
+    switch (frame.type) {
+      case 'session.prepare':
+        recording.prepares.push(frame.spec.sessionId);
+        break;
+      case 'session.prompt':
+        recording.prompts.push(frame);
+        break;
+      case 'session.abort':
+        recording.aborts.push(frame);
+        break;
+      case 'session.answer':
+        recording.answers.push(frame);
+        break;
+      default:
+        break;
     }
-  })();
-  return () => {
-    stopped = true;
-  };
+  });
 }
 
 /** Two sessions on one native isolated sandbox sharing the same worktree. */
@@ -216,7 +138,7 @@ async function setupSiblingPair(): Promise<{
     sandboxAllocation: 'cloudflare-containers-standard-3',
   });
   const provider = createFakeProvider();
-  const sandboxStub = await installSandbox(sandboxId, provider.adapter);
+  const sandboxStub = await installSandbox(sandboxId, provider);
 
   const stubA = sessions.getByName(sessionDoName(USER_ID, sessionA));
   const messageA = messageId();
@@ -247,22 +169,10 @@ async function setupSiblingPair(): Promise<{
   await stubB.send(promptPayload(messageB, 'second'));
 
   await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
-  const launchEnv = provider.launchEnvs[0];
-  if (!launchEnv?.SANDBOX_CONTROL_CREDENTIAL || !launchEnv.CONTROL_PLANE_ALLOCATION_ID) {
-    throw new Error('launch environment is missing identity');
-  }
-  const wrapper = await FakeWrapper.connect({
-    sandboxId,
-    credential: launchEnv.SANDBOX_CONTROL_CREDENTIAL,
-  });
-  const welcome = await wrapper.hello({
-    wrapperId: 'wr_sibling',
-    allocationId: launchEnv.CONTROL_PLANE_ALLOCATION_ID,
-  });
-  expect(welcome).toEqual({ type: 'welcome', protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION });
+  const wrapper = await connectAndHello(provider, sandboxId, 'wr_sibling');
 
   const recording: Recording = { prepares: [], prompts: [], aborts: [], answers: [] };
-  const stopPump = startWrapperPump(wrapper, recording);
+  const stopPump = startRecordingPump(wrapper, recording);
 
   // Both routes prepare on connect; the pump answers ready, and each Session DO
   // then delivers its queued prompt.
@@ -534,7 +444,10 @@ describe('SandboxSessionV2 Stop, answers and permissions', () => {
     await stub.onEvents({ events: [{ type, properties: { id: 'request-1' } }] });
 
     expect(peer.answerCalls).toEqual([{ sessionId, reply }]);
-    expect(await stub.getPendingInteractions()).toEqual({ questions: [], permissions: [] });
+    expect(await Promise.resolve(stub.getPendingInteractions())).toEqual({
+      questions: [],
+      permissions: [],
+    });
   });
 
   it('interrupts the running message and keeps a queued message', async () => {

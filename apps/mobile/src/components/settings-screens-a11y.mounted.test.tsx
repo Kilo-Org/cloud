@@ -88,6 +88,7 @@ vi.mock('@/components/ui/icons', () => ({
   Shield: 'Shield',
   SlidersHorizontal: 'SlidersHorizontal',
   Smartphone: 'Smartphone',
+  Terminal: 'Terminal',
   UserRound: 'UserRound',
   Wallet: 'Wallet',
   WandSparkles: 'WandSparkles',
@@ -114,10 +115,14 @@ vi.mock('@/components/ui/row-skeleton', () => ({ RowSkeleton: 'RowSkeleton' }));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
 vi.mock('@/components/offline-banner-space', () => ({ useOfflineBannerSpace: () => false }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({ useThemeColors: () => themeColors }));
-vi.mock('@/lib/hooks/use-theme-preference', () => ({
-  setThemePreference: vi.fn(),
-  useThemePreference: () => ({ preference: themePreference.current }),
-}));
+vi.mock('@/lib/hooks/use-theme-preference', async importOriginal => {
+  const actual = await importOriginal<object>();
+  return {
+    ...actual,
+    setThemePreference: vi.fn(),
+    useThemePreference: () => ({ preference: themePreference.current }),
+  };
+});
 vi.mock('@/lib/hooks/use-current-user-id', () => ({
   useCurrentUserId: () => ({ userId: 'user-1' }),
 }));
@@ -129,6 +134,7 @@ vi.mock('@/lib/hooks/use-trusted-hosts', () => ({
   useTrustedHosts: () => ({ trustedHosts: [], hasLoaded: true }),
 }));
 vi.mock('@/lib/picker-bridge', () => ({ setLanguagePickerBridge: vi.fn() }));
+vi.mock('@/lib/app-shell-handoff', () => ({ openAppShellHandoff: vi.fn() }));
 vi.mock('@/lib/auth/push-registration-reconciliation', () => ({
   attemptPushRegistrationReconciliation: vi.fn(),
 }));
@@ -249,6 +255,7 @@ describe('settings screens announce every control', () => {
       i18n.t('common.language'),
       i18n.t('trustedHosts.title'),
       i18n.t('profile.passkeysTitle'),
+      i18n.t('profile.personalAccessTokens.title'),
       i18n.t('common.deviceSessions'),
     ]);
   });

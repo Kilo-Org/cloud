@@ -89,33 +89,33 @@ function subjectVersion(subject: string) {
   );
 }
 
-function isUndefinedTableError(error: unknown): boolean {
-  let current: unknown = error;
-  for (let depth = 0; depth < 5 && current && typeof current === 'object'; depth++) {
-    const record = current as { code?: unknown; cause?: unknown };
-    if (record.code === '42P01') return true;
-    current = record.cause;
-  }
-  return false;
+/**
+ * Whether the authority versions table exists for this executor. Uses `to_regclass` so a
+ * copy-off deployment without the table leaves a caller-owned transaction usable instead of
+ * aborting it with a missing-relation error.
+ */
+export async function authorityHoldTablePresent(
+  fromDb: typeof db | DrizzleTransaction = db
+): Promise<boolean> {
+  if (webAuthorityEnabled()) return true;
+  const result = await fromDb.execute<{ present: boolean }>(sql`
+    SELECT to_regclass('web_uts_authority.uts_web_authority_versions') IS NOT NULL AS present
+  `);
+  return result.rows[0]?.present === true;
 }
 
 export async function requiresWebAuthorityHold(
   subject: string,
   fromDb: typeof db | DrizzleTransaction = db
 ) {
-  let row: { held: boolean; deleted: boolean } | undefined;
-  try {
-    [row] = await fromDb
-      .select({
-        held: uts_web_authority_versions.hold_required,
-        deleted: uts_web_authority_versions.deleted,
-      })
-      .from(uts_web_authority_versions)
-      .where(subjectVersion(subject));
-  } catch (error) {
-    if (!webAuthorityEnabled() && isUndefinedTableError(error)) return false;
-    throw error;
-  }
+  if (!(await authorityHoldTablePresent(fromDb))) return false;
+  const [row] = await fromDb
+    .select({
+      held: uts_web_authority_versions.hold_required,
+      deleted: uts_web_authority_versions.deleted,
+    })
+    .from(uts_web_authority_versions)
+    .where(subjectVersion(subject));
   return row?.held === true && !row.deleted;
 }
 
@@ -200,7 +200,10 @@ async function prepareHold(
   if (!requireReadiness) return call(signal);
   try {
     // `guarded` never answers undefined, so undefined means the prepare was never sent.
-    const answer = await withWebAuthorityReadiness(signal, call, { intentId: request.intent_id });
+    const answer = await withWebAuthorityReadiness(signal, call, {
+      intentId: request.intent_id,
+      subject: request.subject,
+    });
     return answer === undefined ? 'not_sent' : answer;
   } catch {
     // The configured transport answers every failure as null, so a throw precedes the send.
@@ -589,6 +592,13 @@ export async function drainWebAuthorityHold(
     return 'external_reconciliation_required';
   }
   const owns = intentOwner(row.intent_id, row.lease_id);
+  const markRecoveryRequired = async () => {
+    const settled = await db
+      .update(uts_web_authority_intents)
+      .set({ recovery_required: true })
+      .where(owns);
+    return settled.rowCount === 1 ? 'recovery_required' : 'lost_lease';
+  };
   const progress = HoldProgressSchema.safeParse(row.request).data;
   const request = progress?.prepare ?? HoldPlanSchema.safeParse(row.request).data;
   let acknowledged = progress?.acknowledged ?? 0;
@@ -615,6 +625,13 @@ export async function drainWebAuthorityHold(
   if (digest) {
     const reference = { intent_id: row.intent_id, subject: row.subject, batch_digest: digest };
     const status = await transport.command('status', reference);
+    if (
+      terminal === 'committed' &&
+      status?.outcome === 'refused' &&
+      status.error === 'credential_recovery_required'
+    ) {
+      return await markRecoveryRequired();
+    }
     if (matchesReceipt(status, reference, terminal, expectedCount)) {
       const removed = await db.delete(uts_web_authority_intents).where(owns);
       return removed.rowCount === 1 ? terminal : 'lost_lease';
@@ -664,12 +681,12 @@ export async function drainWebAuthorityHold(
           const removed = await db.delete(uts_web_authority_intents).where(owns);
           return removed.rowCount === 1 ? terminal : 'lost_lease';
         }
-        if (answer?.outcome === 'refused' && answer.error === 'credential_recovery_required') {
-          const settled = await db
-            .update(uts_web_authority_intents)
-            .set({ recovery_required: true })
-            .where(owns);
-          return settled.rowCount === 1 ? 'recovery_required' : 'lost_lease';
+        if (
+          terminal === 'committed' &&
+          answer?.outcome === 'refused' &&
+          answer.error === 'credential_recovery_required'
+        ) {
+          return await markRecoveryRequired();
         }
       }
     }

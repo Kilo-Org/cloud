@@ -1,4 +1,8 @@
-import type { WebAuthorityHeartbeatRequest } from '@kilocode/uts-contracts';
+import {
+  UTS_ADDITIONAL_IMPORT_PROVIDERS,
+  UtsAdditionalImportProviderSchema,
+  type WebAuthorityHeartbeatRequest,
+} from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { type WaitUntil, withIdentityStore } from '../db/client';
 import type { Env, UtsConfig } from '../env';
@@ -9,19 +13,9 @@ import type { ImportContinuity } from './import-continuity';
 import type { SubjectDeps } from './operations';
 import { freshReadiness, renewReadiness } from './readiness-store';
 
-export const BULK_HEARTBEAT_PATH = '/internal/authority/readiness/heartbeat';
-export const BULK_READINESS_PATH = '/internal/authority/readiness/check';
-export const BulkReadinessRequestSchema = z.strictObject({});
-
-const AdditionalProvider = z.enum([
-  'apple',
-  'openai',
-  'anaconda',
-  'anthropic',
-  'linkedin',
-  'workos',
-]);
-const ProviderList = z.array(AdditionalProvider).max(6);
+const ProviderList = z
+  .array(UtsAdditionalImportProviderSchema)
+  .max(UTS_ADDITIONAL_IMPORT_PROVIDERS.length);
 
 export type BulkImportDeps = {
   subjects: SubjectDeps | null;
@@ -63,19 +57,17 @@ export function bulkReadinessDeps(
     },
     async renew(heartbeat) {
       try {
-        const renewed = await withIdentityStore(binding.connectionString, context, store =>
-          renewReadiness(store, config.environment, heartbeat)
-        );
-        if (!renewed) return 'refused';
-        // Judge the answer by the committed row on the primary, not by this
-        // process's clock: the renewal may have committed after its cutoff.
-        const committed = await withIdentityStore(binding.connectionString, context, store =>
-          store.drizzle(
+        return await withIdentityStore(binding.connectionString, context, async store => {
+          const renewed = await renewReadiness(store, config.environment, heartbeat);
+          if (!renewed) return 'refused';
+          // Judge the answer by the committed row on the primary, not by this
+          // process's clock: the renewal may have committed after its cutoff.
+          const committed = await store.drizzle(
             async db =>
               (await freshReadiness(db, config.environment, heartbeat.generation)).length !== 0
-          )
-        );
-        return committed ? 'accepted' : 'refused';
+          );
+          return committed ? 'accepted' : 'refused';
+        });
       } catch {
         return null;
       }

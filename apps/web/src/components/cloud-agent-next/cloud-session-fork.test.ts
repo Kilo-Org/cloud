@@ -1,5 +1,6 @@
 import {
   deriveCloudSessionForkFields,
+  parseGitHubRepoFromGitUrl,
   parseGitLabProjectPath,
   cloudForkRejectionMessage,
   continueInNewCloudSession,
@@ -299,6 +300,18 @@ describe('deriveCloudSessionForkFields', () => {
     expect(result).toEqual({ ok: false, reason: 'missing-repository' });
   });
 
+  it.each(['group/subgroup/repo', '../repo', 'owner/..', './repo'])(
+    'rejects GitHub runtime repository %s',
+    githubRepo => {
+      const result = deriveCloudSessionForkFields({
+        session: CLOUD_SESSION,
+        runtime: runtime({ githubRepo }),
+      });
+
+      expect(result).toEqual({ ok: false, reason: 'unparseable-repository' });
+    }
+  );
+
   it('rejects Bitbucket sessions as unsupported for cloud-to-cloud forks', () => {
     const result = deriveCloudSessionForkFields({
       session: CLOUD_SESSION,
@@ -383,8 +396,35 @@ describe('parseGitLabProjectPath', () => {
     ['not a url', 'not a URL'],
     ['https://gitlab.com/', 'empty path'],
     ['', 'empty input'],
+    ['https://gitlab.com/group/../project.git', 'parent directory segment'],
+    ['https://gitlab.com/group/./project.git', 'current directory segment'],
+    ['https://gitlab.com?x=/group/project', 'query contains the first slash'],
+    ['https://gitlab.com#/group/project', 'fragment contains the first slash'],
+    ['https:/gitlab.com/group/project', 'missing second scheme slash'],
+    ['https:///gitlab.com/group/project', 'extra scheme slash'],
+    ['https://gitlab.com\\ignored/group/project', 'backslash separator'],
   ])('returns null for %s (%s)', url => {
     expect(parseGitLabProjectPath(url)).toBeNull();
+  });
+
+  it('ignores a query or fragment after a valid repository path', () => {
+    expect(parseGitLabProjectPath('https://gitlab.com/group/project?ref=main')).toBe(
+      'group/project'
+    );
+    expect(parseGitLabProjectPath('https://gitlab.com/group/project#readme')).toBe('group/project');
+  });
+
+  it.each([
+    'https://github.com/group/subgroup/repo.git',
+    'https://github.com/owner/..',
+    'https://github.com/./repo',
+    'https://github.com?x=/owner/repo',
+    'https://github.com#/owner/repo',
+    'https:/github.com/owner/repo',
+    'https:///github.com/owner/repo',
+    'https://github.com\\ignored/owner/repo',
+  ])('rejects GitHub URL %s', url => {
+    expect(parseGitHubRepoFromGitUrl(url)).toBeNull();
   });
 });
 

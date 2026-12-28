@@ -2,68 +2,18 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { is } from 'drizzle-orm';
 import { IndexedColumn, getTableConfig } from 'drizzle-orm/pg-core';
-import type pg from 'pg';
 import { describe, expect, it } from 'vitest';
-import {
-  DRIZZLE_DIR,
-  applyMigrations,
-  loadMigrations,
-  type Migration,
-} from '../../scripts/migrator';
+import { DRIZZLE_DIR, applyMigrations, type Migration } from '../../scripts/migrator';
 import { secretCrudConfirmations } from '../../src/db/tables';
+import { fakeMigrationClient as fakeClient, loadDrizzleMigration } from '../migration-support';
 
 const BROWSER_INDEX = 'secret_crud_confirmations_browser_session_idx';
 const ACCOUNT_INDEX = 'secret_crud_confirmations_account_idx';
 const BROWSER_INDEX_QUALIFIED = `"uts"."${BROWSER_INDEX}"`;
 const ACCOUNT_INDEX_QUALIFIED = `"uts"."${ACCOUNT_INDEX}"`;
 
-type RecordedQuery = { text: string; values?: unknown[] };
-
-function fakeClient(options: { valid?: Record<string, boolean>; failOnCreate?: boolean } = {}): {
-  client: pg.Client;
-  queries: RecordedQuery[];
-  applied: { name: string; checksum: string }[];
-} {
-  const queries: RecordedQuery[] = [];
-  const applied: { name: string; checksum: string }[] = [];
-  const valid = new Map(Object.entries(options.valid ?? {}));
-  const query = async (
-    config: string | { text: string; values?: unknown[] },
-    values?: unknown[]
-  ) => {
-    const text = typeof config === 'string' ? config : config.text;
-    const params = typeof config === 'string' ? values : config.values;
-    queries.push({ text, values: params });
-    if (text.includes("to_regclass('uts_migrations.applied')")) {
-      return { rows: [{ present: true }] };
-    }
-    if (text.startsWith('SELECT name, checksum FROM uts_migrations.applied')) {
-      return { rows: applied.map(row => ({ ...row })) };
-    }
-    if (text.includes('FROM pg_catalog.pg_index')) {
-      const key = params?.[0] as string;
-      const value = valid.get(key);
-      return { rows: value === undefined ? [] : [{ valid: value }] };
-    }
-    if (text.startsWith('INSERT INTO uts_migrations.applied')) {
-      applied.push({ name: params?.[0] as string, checksum: params?.[1] as string });
-      return { rows: [] };
-    }
-    if (options.failOnCreate && text.startsWith('CREATE INDEX CONCURRENTLY')) {
-      throw new Error('interrupted index build');
-    }
-    return { rows: [] };
-  };
-  return { client: { query } as unknown as pg.Client, queries, applied };
-}
-
 async function migration0097(): Promise<Migration> {
-  const migrations = await loadMigrations();
-  const migration = migrations.find(({ name }) =>
-    name.startsWith('drizzle/0097_secret_crud_confirmations_fk_indexes.sql')
-  );
-  if (!migration) throw new Error('0097 migration is missing from the Drizzle manifest');
-  return migration;
+  return await loadDrizzleMigration('0097_secret_crud_confirmations_fk_indexes.sql');
 }
 
 describe('secret_crud_confirmations foreign-key indexes', () => {

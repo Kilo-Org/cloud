@@ -1,3 +1,5 @@
+import { shouldReplaceAlarm } from '@kilocode/worker-utils';
+
 export const MAINTENANCE_ALARM_AT_KEY = 'maintenance_alarm_at';
 
 export function firstAlarmAt(left: number | null, right: number | null): number | null {
@@ -30,7 +32,7 @@ export async function runSocketOnlyAlarm(
       storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY) ?? null,
       socketAlarmAt()
     );
-    if (next !== null && (existing === null || next < existing)) await storage.setAlarm(next);
+    if (next !== null && shouldReplaceAlarm(existing, next)) await storage.setAlarm(next);
   }
   return true;
 }

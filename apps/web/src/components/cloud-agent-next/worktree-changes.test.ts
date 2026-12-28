@@ -1,7 +1,9 @@
 import { QueryClient, QueryObserver } from '@tanstack/react-query';
-import type {
-  GetWorktreeChangesOutput,
-  WorktreeChangesSnapshot,
+import {
+  WORKTREE_CHANGES_SCHEMA_VERSION,
+  getWorktreeChangesOutputSchema,
+  type GetWorktreeChangesOutput,
+  type WorktreeChangesSnapshot,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import {
   buildWorktreeChangesTree,
@@ -16,8 +18,11 @@ import {
   groupWorktreeChangesByDirectory,
   groupWorktreeChangesByScope,
   groupWorktreeChangesByRepository,
+  matchesWorktreeChangesQueryKey,
   preserveNewerWorktreeChanges,
   resolveWorktreeChangesSelection,
+  shouldRefreshWorktreeChangesOnOpen,
+  WORKTREE_CHANGES_OPENING_REFRESH_MAX_AGE_MS,
   worktreeChangesMessages,
   type WorktreeChangesFile,
   type WorktreeChangesTreeNode,
@@ -254,6 +259,44 @@ describe('worktree changes capability', () => {
   });
 });
 
+describe('matchesWorktreeChangesQueryKey', () => {
+  it('matches only canonical worktree snapshot keys for the requested worktree', () => {
+    const scope = {
+      userId: 'user-alice',
+      organizationId: 'org-1',
+      cloudAgentSessionId: 'workspace-chat-a',
+      worktreeId: 'worktree-a',
+    };
+    const key = getWorktreeChangesQueryKey(scope);
+    expect(
+      getWorktreeChangesQueryKey({ ...scope, cloudAgentSessionId: 'workspace-chat-b' })
+    ).toEqual(key);
+    expect(matchesWorktreeChangesQueryKey(key, { worktreeId: 'worktree-a' })).toBe(true);
+    expect(matchesWorktreeChangesQueryKey(key, { worktreeId: 'worktree-b' })).toBe(false);
+    expect(
+      matchesWorktreeChangesQueryKey(
+        getWorktreeFileQueryKey({ ...scope, path: 'src/a.ts', expectedRevision: 3 }),
+        { worktreeId: 'worktree-a' }
+      )
+    ).toBe(false);
+    expect(
+      matchesWorktreeChangesQueryKey(
+        getWorktreeChangesQueryKey({
+          userId: scope.userId,
+          organizationId: scope.organizationId,
+          cloudAgentSessionId: 'workspace-chat-a',
+        }),
+        { worktreeId: 'worktree-a' }
+      )
+    ).toBe(false);
+    expect(
+      matchesWorktreeChangesQueryKey(['other', 'user-alice', null, ['worktree', 'worktree-a']], {
+        worktreeId: 'worktree-a',
+      })
+    ).toBe(false);
+  });
+});
+
 describe('saved worktree changes cache', () => {
   let queryClient: QueryClient;
   const scope = {
@@ -288,6 +331,46 @@ describe('saved worktree changes cache', () => {
     expect(preserveNewerWorktreeChanges({ snapshot }, { snapshot: incoming })).toEqual({
       snapshot,
     });
+  });
+
+  it('returns the validated previous snapshot by reference without re-parsing it', () => {
+    const parse = jest.spyOn(getWorktreeChangesOutputSchema, 'parse');
+    const safeParse = jest.spyOn(getWorktreeChangesOutputSchema, 'safeParse');
+    try {
+      const previous = { snapshot };
+      expect(preserveNewerWorktreeChanges(previous, { snapshot })).toBe(previous);
+      expect(preserveNewerWorktreeChanges(previous, { snapshot: null })).toBe(previous);
+      expect(parse).toHaveBeenCalledTimes(2);
+      expect(safeParse.mock.calls.filter(([value]) => value === previous)).toHaveLength(1);
+    } finally {
+      parse.mockRestore();
+      safeParse.mockRestore();
+    }
+  });
+
+  it('normalizes and preserves a newer legacy previous snapshot', () => {
+    const legacy = {
+      schemaVersion: 1,
+      capturedAt: snapshot.capturedAt,
+      revision: snapshot.revision,
+      comparison: snapshot.comparison,
+      files: snapshot.files.map(({ revision: _revision, ...file }) => file),
+      truncated: snapshot.truncated,
+    };
+    const preserved = preserveNewerWorktreeChanges(
+      { snapshot: legacy },
+      { snapshot: { ...snapshot, revision: snapshot.revision - 1 } }
+    ).snapshot;
+    expect(preserved).toEqual(snapshot);
+    expect(preserved?.schemaVersion).toBe(WORKTREE_CHANGES_SCHEMA_VERSION);
+  });
+
+  it.each([
+    { snapshot: { ...snapshot, comparison: undefined } },
+    { snapshot: { ...snapshot, files: [{ path: 'src/a.ts' }] } },
+    { snapshot: { ...snapshot, capturedAt: 'not-a-date' } },
+  ])('falls back to incoming when the cached previous snapshot is malformed', previous => {
+    expect(preserveNewerWorktreeChanges(previous, { snapshot: null })).toEqual({ snapshot: null });
   });
 
   it('keeps the repositories of a multi-repository snapshot', () => {
@@ -1050,6 +1133,95 @@ describe('buildWorktreeChangesTree', () => {
         ],
       },
     ]);
+  });
+});
+
+describe('shouldRefreshWorktreeChangesOnOpen', () => {
+  const now = Date.parse('2026-08-26T12:00:00.000Z');
+  const freshSnapshot = { ...snapshot, capturedAt: new Date(now).toISOString() };
+  const base = {
+    snapshot: freshSnapshot,
+    savedReadFailed: false,
+    refreshSignal: null,
+    cloudAgentSessionId: 'workspace_1',
+    now,
+  };
+
+  it('keeps a fresh snapshot without refreshing', () => {
+    expect(shouldRefreshWorktreeChangesOnOpen(base)).toBe(false);
+    expect(
+      shouldRefreshWorktreeChangesOnOpen({
+        ...base,
+        refreshSignal: { cloudSessionId: 'workspace_1', revision: snapshot.revision },
+      })
+    ).toBe(false);
+  });
+
+  it('refreshes when the saved read failed or no snapshot exists', () => {
+    expect(shouldRefreshWorktreeChangesOnOpen({ ...base, savedReadFailed: true })).toBe(true);
+    expect(shouldRefreshWorktreeChangesOnOpen({ ...base, snapshot: null })).toBe(true);
+    expect(shouldRefreshWorktreeChangesOnOpen({ ...base, snapshot: undefined })).toBe(true);
+  });
+
+  it('refreshes only for a newer revision announced for the same session', () => {
+    expect(
+      shouldRefreshWorktreeChangesOnOpen({
+        ...base,
+        refreshSignal: { cloudSessionId: 'workspace_1', revision: snapshot.revision + 1 },
+      })
+    ).toBe(true);
+    expect(
+      shouldRefreshWorktreeChangesOnOpen({
+        ...base,
+        refreshSignal: { cloudSessionId: 'workspace_1', revision: snapshot.revision - 1 },
+      })
+    ).toBe(false);
+    expect(
+      shouldRefreshWorktreeChangesOnOpen({
+        ...base,
+        refreshSignal: { cloudSessionId: 'workspace_2', revision: snapshot.revision + 100 },
+      })
+    ).toBe(false);
+    expect(
+      shouldRefreshWorktreeChangesOnOpen({
+        ...base,
+        refreshSignal: { cloudSessionId: 'workspace_1' },
+      })
+    ).toBe(false);
+  });
+
+  it('refreshes when the capture time is missing, malformed, stale, or far ahead', () => {
+    expect(
+      shouldRefreshWorktreeChangesOnOpen({
+        ...base,
+        snapshot: { ...freshSnapshot, capturedAt: 'not-a-date' },
+      })
+    ).toBe(true);
+    expect(
+      shouldRefreshWorktreeChangesOnOpen({
+        ...base,
+        snapshot: { ...freshSnapshot, capturedAt: '2026-08-26T11:59:29.999Z' },
+      })
+    ).toBe(true);
+    expect(
+      shouldRefreshWorktreeChangesOnOpen({
+        ...base,
+        snapshot: { ...freshSnapshot, capturedAt: '2026-08-26T12:00:30.000Z' },
+      })
+    ).toBe(true);
+    expect(
+      shouldRefreshWorktreeChangesOnOpen({
+        ...base,
+        snapshot: { ...freshSnapshot, capturedAt: '2026-08-26T12:00:29.999Z' },
+      })
+    ).toBe(false);
+    expect(
+      shouldRefreshWorktreeChangesOnOpen({
+        ...base,
+        maxAgeMs: WORKTREE_CHANGES_OPENING_REFRESH_MAX_AGE_MS,
+        snapshot: { ...freshSnapshot, capturedAt: new Date(now - 1).toISOString() },
+      })
+    ).toBe(false);
   });
 });
 

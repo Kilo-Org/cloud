@@ -97,6 +97,9 @@ export function WorktreeReviewEditor({
       ? `A review can contain no more than ${MAX_WORKTREE_REVIEW_COMMENTS} comments.`
       : undefined);
   const editorSlot = worktreeReviewEditorSlot(editor, file.path, stableCapture);
+  const editorAnchor = editor?.anchor ?? null;
+  const editorCommentId = editor?.commentId;
+  const hasReviewEditor = Boolean(review.editor);
   const editorRef = useRef(editor);
   editorRef.current = editor;
   const annotations = useMemo(
@@ -105,17 +108,23 @@ export function WorktreeReviewEditor({
     [review.comments, stableCapture, file.path, editorSlot]
   );
   const selectedLines = useMemo(
-    () => getWorktreeReviewSelectedLines(stableCapture, file.path, editor, draggedLines),
-    [stableCapture, file.path, editor, draggedLines]
+    () =>
+      getWorktreeReviewSelectedLines(
+        stableCapture,
+        file.path,
+        editorAnchor ? { anchor: editorAnchor, text: '' } : null,
+        draggedLines
+      ),
+    [stableCapture, file.path, editorAnchor, draggedLines]
   );
   const highlightCSS = useMemo(
     () => worktreeReviewRangeHighlightCSS(review.comments, stableCapture, file.path),
     [review.comments, stableCapture, file.path]
   );
   useEffect(() => {
-    opening.current = !!review.editor;
-    if (editor) setDraggedLines(null);
-  }, [review.editor, editor]);
+    opening.current = hasReviewEditor;
+    if (editorAnchor) setDraggedLines(null);
+  }, [editorAnchor, hasReviewEditor]);
   useEffect(() => {
     if (renderStatus !== 'ready') return;
     const replace = reviewRef.current.onReplacePathComments;
@@ -140,24 +149,30 @@ export function WorktreeReviewEditor({
     replace(file.path, next);
   }, [diff, file, renderStatus, review.comments, stableCapture, unavailableReason]);
   useEffect(() => {
+    const currentEditor = editorRef.current;
     if (
-      !editor ||
-      editor.anchor.path !== file.path ||
-      editor.anchor.capture.scope !== stableCapture.scope
+      !currentEditor ||
+      !editorAnchor ||
+      editorAnchor.path !== file.path ||
+      editorAnchor.capture.scope !== stableCapture.scope
     )
       return;
-    if (sameWorktreeReviewCapture(editor.anchor.capture, stableCapture)) return;
+    if (sameWorktreeReviewCapture(editorAnchor.capture, stableCapture)) return;
     if (renderStatus !== 'ready') return;
     if (!diff || unavailableReason) return;
     const next = rebaseWorktreeReviewComment(
-      { id: editor.commentId ?? 'editor', anchor: editor.anchor, text: editor.text || '.' },
+      {
+        id: editorCommentId ?? 'editor',
+        anchor: editorAnchor,
+        text: currentEditor.text || '.',
+      },
       stableCapture,
       file,
       diff
     );
     if (!next) return;
-    reviewRef.current.onEditorChange({ ...editor, anchor: next.anchor });
-  }, [diff, editor, file, renderStatus, stableCapture, unavailableReason]);
+    reviewRef.current.onEditorChange({ ...currentEditor, anchor: next.anchor });
+  }, [diff, editorAnchor, editorCommentId, file, renderStatus, stableCapture, unavailableReason]);
 
   useEffect(
     () => () => {
@@ -249,6 +264,7 @@ export function WorktreeReviewEditor({
                     disabledReason={reviewRef.current.disabledReason}
                     onChange={reviewRef.current.onEditorChange}
                     onSave={reviewRef.current.onSaveEditor}
+                    activeEditor={editorRef}
                     textareaClassName="min-h-28 text-base sm:text-sm"
                   />
                 </li>

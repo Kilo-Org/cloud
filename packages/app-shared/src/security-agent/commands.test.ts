@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  getSecurityCommandFailureCategory,
   getSecurityCommandFailureMessage,
   getSecurityCommandInvalidationScopes,
   isActiveSecurityCommand,
   mergeTrackedCommandIds,
+  SECURITY_COMMAND_FAILURE_RESULT_CODES,
+  SECURITY_COMMAND_STATUS_BATCH_LIMIT,
   SECURITY_COMMAND_TYPES,
   type SecurityCommand,
 } from './commands';
@@ -19,6 +22,10 @@ function command(overrides: Partial<SecurityCommand> = {}): SecurityCommand {
 }
 
 describe('security agent command helpers', () => {
+  it('bounds command-status batches at 100 ids', () => {
+    expect(SECURITY_COMMAND_STATUS_BATCH_LIMIT).toBe(100);
+  });
+
   it('treats accepted and running commands as active', () => {
     expect(isActiveSecurityCommand(command({ status: 'accepted' }))).toBe(true);
     expect(isActiveSecurityCommand(command({ status: 'running' }))).toBe(true);
@@ -86,6 +93,15 @@ describe('security agent command helpers', () => {
     ).toBe('Queued action failed. Retry action.');
   });
 
+  it.each(['constructor', 'toString', 'hasOwnProperty', '__proto__'])(
+    'uses fallback copy for inherited prototype key %j',
+    resultCode => {
+      expect(getSecurityCommandFailureMessage(command({ resultCode }))).toBe(
+        'Queued action failed. Retry action.'
+      );
+    }
+  );
+
   it('curates the codes the workers emit with their own recovery steps', () => {
     expect(
       getSecurityCommandFailureMessage(
@@ -100,5 +116,35 @@ describe('security agent command helpers', () => {
     expect(getSecurityCommandFailureMessage(command({ resultCode: 'INSUFFICIENT_CREDITS' }))).toBe(
       'Not enough credits for this action. Add credits, then retry.'
     );
+  });
+
+  it('assigns every curated failure result code a category', () => {
+    for (const resultCode of SECURITY_COMMAND_FAILURE_RESULT_CODES) {
+      expect(getSecurityCommandFailureCategory(command({ resultCode }))).toBeTypeOf('string');
+    }
+    expect(getSecurityCommandFailureCategory(command({ resultCode: 'GITHUB_AUTH_INVALID' }))).toBe(
+      'github_auth_invalid'
+    );
+    expect(getSecurityCommandFailureCategory(command({ resultCode: 'INSUFFICIENT_CREDITS' }))).toBe(
+      'insufficient_credits'
+    );
+  });
+
+  it.each(['SOME_FUTURE_CODE', null, 'constructor', 'toString', '__proto__'])(
+    'has no category for unknown or inherited result code %j',
+    resultCode => {
+      expect(getSecurityCommandFailureCategory(command({ resultCode }))).toBeUndefined();
+    }
+  );
+
+  it('publishes every curated failure result code once with authored copy', () => {
+    expect(new Set(SECURITY_COMMAND_FAILURE_RESULT_CODES).size).toBe(
+      SECURITY_COMMAND_FAILURE_RESULT_CODES.length
+    );
+    for (const resultCode of SECURITY_COMMAND_FAILURE_RESULT_CODES) {
+      expect(getSecurityCommandFailureMessage(command({ resultCode }))).not.toBe(
+        'Queued action failed. Retry action.'
+      );
+    }
   });
 });

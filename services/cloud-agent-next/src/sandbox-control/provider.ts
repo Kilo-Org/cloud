@@ -250,6 +250,11 @@ export type ProviderAdapter = {
     intent?: ProviderAllocationIntent | null
   ): Promise<ProviderObservation>;
   stop(ref: string | null, intent?: ProviderAllocationIntent | null): Promise<StopResult>;
+  fenceAndStop?(
+    this: void,
+    ref: string | null,
+    intent: ProviderAllocationIntent
+  ): Promise<StopResult>;
   ensureLeaseAtLeast(ref: string, ms: number): Promise<void>;
   /**
    * Renew the lease of a connected sandbox on every wrapper heartbeat. A

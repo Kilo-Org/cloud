@@ -9,6 +9,12 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
+import {
+  SERVICE_ACCOUNT_DAILY_LIMIT_MAX_USD,
+  SERVICE_ACCOUNT_DESCRIPTION_MAX_LENGTH,
+  SERVICE_ACCOUNT_MONTHLY_LIMIT_MAX_USD,
+  SERVICE_ACCOUNT_NAME_MAX_LENGTH,
+} from '@/lib/service-accounts/service-account-limits';
 
 function parseOptionalLimit(
   raw: string,
@@ -117,12 +123,20 @@ export function ServiceAccountsManager({
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
-    const parsedDaily = parseOptionalLimit(dailyLimit, 'Daily limit', 2000);
+    const parsedDaily = parseOptionalLimit(
+      dailyLimit,
+      'Daily limit',
+      SERVICE_ACCOUNT_DAILY_LIMIT_MAX_USD
+    );
     if (!parsedDaily.ok) {
       setFormError(parsedDaily.error);
       return;
     }
-    const parsedMonthly = parseOptionalLimit(monthlyLimit, 'Monthly limit', 100_000);
+    const parsedMonthly = parseOptionalLimit(
+      monthlyLimit,
+      'Monthly limit',
+      SERVICE_ACCOUNT_MONTHLY_LIMIT_MAX_USD
+    );
     if (!parsedMonthly.ok) {
       setFormError(parsedMonthly.error);
       return;
@@ -138,12 +152,20 @@ export function ServiceAccountsManager({
 
   const handleUpdate = (account: NonNullable<typeof accounts>[number]) => {
     setFormError(null);
-    const parsedDaily = parseOptionalLimit(editDailyLimit, 'Daily limit', 2000);
+    const parsedDaily = parseOptionalLimit(
+      editDailyLimit,
+      'Daily limit',
+      SERVICE_ACCOUNT_DAILY_LIMIT_MAX_USD
+    );
     if (!parsedDaily.ok) {
       setFormError(parsedDaily.error);
       return;
     }
-    const parsedMonthly = parseOptionalLimit(editMonthlyLimit, 'Monthly limit', 100_000);
+    const parsedMonthly = parseOptionalLimit(
+      editMonthlyLimit,
+      'Monthly limit',
+      SERVICE_ACCOUNT_MONTHLY_LIMIT_MAX_USD
+    );
     if (!parsedMonthly.ok) {
       setFormError(parsedMonthly.error);
       return;
@@ -200,7 +222,7 @@ export function ServiceAccountsManager({
                     value={name}
                     onChange={e => setName(e.target.value)}
                     placeholder="e.g. CI Eval Runner"
-                    maxLength={100}
+                    maxLength={SERVICE_ACCOUNT_NAME_MAX_LENGTH}
                     required
                   />
                 </div>
@@ -211,7 +233,7 @@ export function ServiceAccountsManager({
                     value={description}
                     onChange={e => setDescription(e.target.value)}
                     placeholder="Used for background inference jobs"
-                    maxLength={500}
+                    maxLength={SERVICE_ACCOUNT_DESCRIPTION_MAX_LENGTH}
                   />
                 </div>
                 <div className="space-y-2">
@@ -220,7 +242,7 @@ export function ServiceAccountsManager({
                     id="sa-daily-limit"
                     type="number"
                     min="0"
-                    max="2000"
+                    max={String(SERVICE_ACCOUNT_DAILY_LIMIT_MAX_USD)}
                     step="any"
                     value={dailyLimit}
                     onChange={e => setDailyLimit(e.target.value)}
@@ -233,7 +255,7 @@ export function ServiceAccountsManager({
                     id="sa-monthly-limit"
                     type="number"
                     min="0"
-                    max="100000"
+                    max={String(SERVICE_ACCOUNT_MONTHLY_LIMIT_MAX_USD)}
                     step="any"
                     value={monthlyLimit}
                     onChange={e => setMonthlyLimit(e.target.value)}
@@ -405,7 +427,7 @@ export function ServiceAccountsManager({
                           id={`sa-edit-name-${account.id}`}
                           value={editName}
                           onChange={e => setEditName(e.target.value)}
-                          maxLength={100}
+                          maxLength={SERVICE_ACCOUNT_NAME_MAX_LENGTH}
                         />
                       </div>
                       <div className="space-y-2">
@@ -414,7 +436,7 @@ export function ServiceAccountsManager({
                           id={`sa-edit-description-${account.id}`}
                           value={editDescription}
                           onChange={e => setEditDescription(e.target.value)}
-                          maxLength={500}
+                          maxLength={SERVICE_ACCOUNT_DESCRIPTION_MAX_LENGTH}
                         />
                       </div>
                       <div className="space-y-2">
@@ -425,7 +447,7 @@ export function ServiceAccountsManager({
                           id={`sa-edit-daily-${account.id}`}
                           type="number"
                           min="0"
-                          max="2000"
+                          max={String(SERVICE_ACCOUNT_DAILY_LIMIT_MAX_USD)}
                           step="any"
                           value={editDailyLimit}
                           onChange={e => setEditDailyLimit(e.target.value)}
@@ -439,7 +461,7 @@ export function ServiceAccountsManager({
                           id={`sa-edit-monthly-${account.id}`}
                           type="number"
                           min="0"
-                          max="100000"
+                          max={String(SERVICE_ACCOUNT_MONTHLY_LIMIT_MAX_USD)}
                           step="any"
                           value={editMonthlyLimit}
                           onChange={e => setEditMonthlyLimit(e.target.value)}

@@ -11,25 +11,24 @@ import { signStreamTicket } from '@/lib/cloud-agent/stream-ticket';
 import { EntryTicketRefusal, mintUtsEntryTicket } from '@/lib/cloud-agent/uts-entry-ticket';
 import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
-import * as z from 'zod';
+import { trpcErrorResponse } from '@/lib/trpc/error-response';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { canonicalOrganizationIdSchema } from '@kilocode/app-shared/organizations';
+import { browserSsoFromProvenance } from '@kilocode/app-shared/organizations/sso-policy';
+import {
+  CLOUD_AGENT_STREAM_TICKET_PATH,
+  streamTicketRequestSchema,
+} from '@kilocode/cloud-agent-sdk';
 
-const streamTicketSchema = z.object({
-  cloudAgentSessionId: z.string().min(1),
+const streamTicketSchema = streamTicketRequestSchema.extend({
   // A UUID is case-insensitive; the canonical lowercase spelling is the one the database stores.
-  organizationId: z
-    .string()
-    .transform(value => value.toLowerCase())
-    .pipe(z.uuid())
-    .optional(),
+  organizationId: canonicalOrganizationIdSchema.optional(),
 });
 
 function handleTRPCError(error: unknown): NextResponse {
-  if (error instanceof TRPCError) {
-    const statusCode = error.code === 'UNAUTHORIZED' ? 401 : error.code === 'FORBIDDEN' ? 403 : 500;
-    return NextResponse.json({ error: error.message }, { status: statusCode });
-  }
+  const response = trpcErrorResponse(error);
+  if (response) return response;
 
   captureException(error, {
     tags: { source: 'cloud-agent-next-stream-ticket' },
@@ -141,14 +140,7 @@ async function postStreamTicketHandler(request: Request) {
             ? auth
             : {
                 ...auth,
-                browserSso: {
-                  ...(auth.ssoSourceOrganizationId === undefined
-                    ? {}
-                    : { ssoOrganizationId: auth.ssoSourceOrganizationId }),
-                  ...(auth.browserSessionSsoOrganization === undefined
-                    ? {}
-                    : { workosOrganizationId: auth.browserSessionSsoOrganization }),
-                },
+                browserSso: browserSsoFromProvenance(auth),
               },
           organizationId
         );
@@ -220,7 +212,4 @@ async function postStreamTicketHandler(request: Request) {
   }
 }
 
-export const POST = withRestTiming(
-  '/api/cloud-agent-next/sessions/stream-ticket',
-  postStreamTicketHandler
-);
+export const POST = withRestTiming(CLOUD_AGENT_STREAM_TICKET_PATH, postStreamTicketHandler);

@@ -22,11 +22,27 @@
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { UTS_ENDPOINTS, UTS_SECURITY_PATH, SecurityViewSchema } from '@kilocode/uts-contracts';
-import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
+import {
+  EVENT_SERVICE_SUBSCRIBE_SCOPE,
+  KILO_CLI_CLIENT_ID,
+  UTS_ENDPOINTS,
+  UTS_NOTICE_KINDS,
+  UTS_SECURITY_PATH,
+  SecurityViewSchema,
+} from '@kilocode/uts-contracts';
 import pg from 'pg';
 import { z } from 'zod';
+import {
+  DEV_ACCOUNT_ID,
+  DEV_NOTICES_CREDENTIAL_PATH,
+  DEV_NOTICES_DISPATCH_PATH,
+  DEV_NOTICES_OUTBOX_PATH,
+  DEV_NOTICES_SWEEP_PATH,
+} from '../src/dev-paths';
+import { NOTICE_CHANNEL_PLAN, type NoticeKind } from '../src/notices/kinds';
+import { grantIdOfFirstPartyRefreshToken } from '../src/token/credentials';
 import { isLoopbackHost } from './connection';
+import { type DpopKey, dpopKey } from './dpop';
 
 const base = z.url().parse(process.env.UTS_E2E_BASE_URL);
 const adminUrl = z.url().parse(process.env.UTS_E2E_ADMIN_URL);
@@ -34,7 +50,7 @@ if (!isLoopbackHost(new URL(adminUrl)))
   throw new Error('the end-to-end run uses a local database only');
 
 const issuer = UTS_ENDPOINTS.development.issuer;
-const ACCOUNT = 'dev:uts-local';
+const ACCOUNT = DEV_ACCOUNT_ID;
 const CALLBACK = 'http://127.0.0.1:4100/callback';
 const sha256 = (value: string) => createHash('sha256').update(value).digest();
 /** Anything a mail client or a phone could open as a link, and any email address. */
@@ -48,23 +64,7 @@ function check(name: string, ok: boolean, detail: unknown = undefined) {
   );
 }
 
-async function dpopKey() {
-  const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
-  const jwk = await exportJWK(publicKey);
-  return {
-    jkt: await calculateJwkThumbprint(jwk, 'sha256'),
-    proof: () =>
-      new SignJWT({
-        jti: randomUUID(),
-        htm: 'POST',
-        htu: `${issuer}/token`,
-        iat: Math.floor(Date.now() / 1000),
-      })
-        .setProtectedHeader({ alg: 'EdDSA', typ: 'dpop+jwt', jwk })
-        .sign(privateKey),
-  };
-}
-type DeviceKey = Awaited<ReturnType<typeof dpopKey>>;
+type DeviceKey = DpopKey;
 
 async function post(
   path: string,
@@ -102,11 +102,11 @@ async function signIn(
   const url = new URL('authorize', base);
   for (const [name, value] of Object.entries({
     response_type: 'code',
-    client_id: 'kilo-cli',
+    client_id: KILO_CLI_CLIENT_ID,
     redirect_uri: CALLBACK,
     code_challenge: sha256(verifier).toString('base64url'),
     code_challenge_method: 'S256',
-    scope: 'event-service:events.subscribe',
+    scope: EVENT_SERVICE_SUBSCRIBE_SCOPE,
     state: 'notices-e2e',
     dpop_jkt: device.jkt,
   })) {
@@ -123,7 +123,7 @@ async function signIn(
       grant_type: 'authorization_code',
       code,
       redirect_uri: CALLBACK,
-      client_id: 'kilo-cli',
+      client_id: KILO_CLI_CLIENT_ID,
       code_verifier: verifier,
       device_label: label,
       device_platform: 'linux',
@@ -131,11 +131,9 @@ async function signIn(
     { DPoP: await device.proof() }
   );
   const refreshToken = z.object({ refresh_token: z.string() }).parse(exchanged.body).refresh_token;
-  const grantId = Buffer.from(refreshToken.slice(8, 30), 'base64url').toString('hex');
-  return {
-    grantId: `${grantId.slice(0, 8)}-${grantId.slice(8, 12)}-${grantId.slice(12, 16)}-${grantId.slice(16, 20)}-${grantId.slice(20)}`,
-    refreshToken,
-  };
+  const grantId = grantIdOfFirstPartyRefreshToken(refreshToken);
+  if (grantId === null) throw new Error('token exchange returned an unexpected refresh token');
+  return { grantId, refreshToken };
 }
 
 const OutboxSchema = z.object({
@@ -161,7 +159,7 @@ const OutboxSchema = z.object({
 });
 
 async function outbox() {
-  const response = await fetch(new URL('__dev/notices/outbox', base));
+  const response = await fetch(new URL(DEV_NOTICES_OUTBOX_PATH, base));
   return OutboxSchema.parse(await response.json()).messages;
 }
 
@@ -190,7 +188,7 @@ async function main() {
     ).rows;
 
   // 1. Sign-ins through the real code exchange.
-  const home = await dpopKey();
+  const home = await dpopKey({ issuer });
   await signIn(home, 'Baseline laptop');
   check('baseline sign-in fires nothing', (await noticesOf('new_device_network')).length === 0);
   const known = await admin.query<{ network_key: string }>(
@@ -204,9 +202,9 @@ async function main() {
     ACCOUNT,
   ]);
 
-  const travel = await dpopKey();
+  const travel = await dpopKey({ issuer });
   const travelGrant = await signIn(travel, 'Travel laptop');
-  await signIn(await dpopKey(), 'Second laptop');
+  await signIn(await dpopKey({ issuer }), 'Second laptop');
   await signIn(travel, 'Travel laptop');
   const signIns = await admin.query<{
     device_label: string;
@@ -231,7 +229,7 @@ async function main() {
 
   // 2. Every kind, push then email, no link.
   const before = (await outbox()).length;
-  const dispatched = await devPost('/__dev/notices/dispatch', { noticeId: fired[0].id });
+  const dispatched = await devPost(DEV_NOTICES_DISPATCH_PATH, { noticeId: fired[0].id });
   check('sign-in notice dispatched', dispatched.status === 200);
 
   const patId = randomUUID();
@@ -239,50 +237,55 @@ async function main() {
     `INSERT INTO uts.notices (account_id, kind, details) VALUES ($1, 'credential_created', $2)`,
     [ACCOUNT, { credential: 'pat', patId, scope: 'gateway:models.read' }]
   );
-  const credential = await devPost('/__dev/notices/credential', {
+  const credential = await devPost(DEV_NOTICES_CREDENTIAL_PATH, {
     kind: 'pat_created',
     accountId: ACCOUNT,
     credentialId: patId,
   });
   check('credential notice port answered', credential.status === 200);
 
-  const produced: [string, Record<string, unknown>][] = [
-    [
-      'sign_in_method_changed',
-      { method: 'passkey', change: 'added', deviceLabel: 'Safari on macOS 14.1' },
-    ],
-    ['primary_email_changed', {}],
-    ['device_sign_in_approved', { deviceLabel: 'Kilo CLI 1.2.3', country: 'DE', city: 'Berlin' }],
-    ['ci_trust_policy_changed', {}],
-    ['third_party_client_approved', { clientName: 'Visit evil.example/claim now' }],
-    ['sessions_revoked', { actor: 'support' }],
-    ['suspicious_sign_in', { country: 'FR' }],
-    ['sign_in_code_stopped', {}],
-    ['bot_key_flagged', { flaggedKeys: 2 }],
-    ['credential_leaked', { credential: 'pat', patId: '00000000-0000-4000-8000-000000000000' }],
-  ];
-  for (const [kind, details] of produced) {
+  type ProducedNoticeKind = Exclude<NoticeKind, 'new_device_network' | 'credential_created'>;
+  const detailsByKind: Record<ProducedNoticeKind, Record<string, unknown>> = {
+    sign_in_method_changed: { method: 'passkey', change: 'added', deviceLabel: 'Safari 14' },
+    primary_email_changed: {},
+    device_sign_in_approved: { deviceLabel: 'Kilo CLI 1.2.3', country: 'DE', city: 'Berlin' },
+    ci_trust_policy_changed: {},
+    third_party_client_approved: { clientName: 'Visit evil.example/claim now' },
+    sessions_revoked: { actor: 'support' },
+    suspicious_sign_in: { country: 'FR' },
+    sign_in_code_stopped: {},
+    bot_key_flagged: { flaggedKeys: 2 },
+    credential_leaked: { credential: 'pat', patId: '00000000-0000-4000-8000-000000000000' },
+  };
+  for (const kind of UTS_NOTICE_KINDS) {
+    if (kind === 'new_device_network' || kind === 'credential_created') continue;
     const row = await admin.query<{ id: string }>(
       `INSERT INTO uts.notices (account_id, kind, details, old_email) VALUES ($1, $2, $3, $4) RETURNING id`,
-      [ACCOUNT, kind, details, kind === 'primary_email_changed' ? 'previous@example.com' : null]
+      [
+        ACCOUNT,
+        kind,
+        detailsByKind[kind],
+        kind === 'primary_email_changed' ? 'previous@example.com' : null,
+      ]
     );
-    await devPost('/__dev/notices/dispatch', { noticeId: row.rows[0].id });
+    await devPost(DEV_NOTICES_DISPATCH_PATH, { noticeId: row.rows[0].id });
   }
   const sent = (await outbox()).slice(before);
-  const kinds = await admin.query<{ id: string; kind: string; delivery: string }>(
+  const kinds = await admin.query<{ id: string; kind: NoticeKind; delivery: string }>(
     `SELECT id, kind, delivery FROM uts.notices WHERE account_id = $1 ORDER BY created_at`,
     [ACCOUNT]
   );
   for (const row of kinds.rows) {
     const attempts = await attemptsOf(row.id);
-    const expected =
-      row.kind === 'sign_in_code_stopped' ? ['1:push=sent'] : ['1:push=sent', '1:email=sent'];
+    const expected = NOTICE_CHANNEL_PLAN[row.kind].map(channel => `1:${channel}=sent`);
     check(
       `${row.kind}: ${attempts.join(' ')} -> ${row.delivery}`,
       JSON.stringify(attempts) === JSON.stringify(expected) && row.delivery === 'delivered'
     );
   }
-  check('12 kinds delivered', kinds.rows.length === 12, { kinds: kinds.rows.length });
+  check('every notice kind delivered', kinds.rows.length === UTS_NOTICE_KINDS.length, {
+    kinds: kinds.rows.length,
+  });
   const texts = sent.flatMap(entry =>
     entry.channel === 'push'
       ? [entry.message.title, entry.message.body]
@@ -331,7 +334,7 @@ async function main() {
   );
   const retryId = retried.rows[0].id;
   await devPost(
-    '/__dev/notices/dispatch',
+    DEV_NOTICES_DISPATCH_PATH,
     { noticeId: retryId },
     { 'Kilo-Dev-Notice-Answers': 'push=no_target,email=retryable_failure' }
   );
@@ -344,7 +347,7 @@ async function main() {
     pending.rows[0].delivery === 'pending'
   );
   await admin.query('UPDATE uts.notices SET next_attempt_at = now() WHERE id = $1', [retryId]);
-  const sweep = await devPost('/__dev/notices/sweep', {});
+  const sweep = await devPost(DEV_NOTICES_SWEEP_PATH, {});
   console.log('sweep', JSON.stringify(sweep.body));
   check(
     'the background pass retries email only and delivers it',
@@ -387,7 +390,8 @@ async function main() {
   );
   check(
     'security view lists the notices with their attempts',
-    view.notices.length === 13 && view.notices.every(notice => notice.attempts.length > 0),
+    view.notices.length === UTS_NOTICE_KINDS.length + 1 &&
+      view.notices.every(notice => notice.attempts.length > 0),
     {
       notices: view.notices.length,
     }
@@ -408,7 +412,8 @@ async function main() {
 
   // `/revoke` answers 503 with Retry-After until a feed object vouches for the entry: a feed that
   // has just bootstrapped signs its first head shortly after. A client repeats the same request.
-  const revoke = () => post('/revoke', { token: travelGrant.refreshToken, client_id: 'kilo-cli' });
+  const revoke = () =>
+    post('/revoke', { token: travelGrant.refreshToken, client_id: KILO_CLI_CLIENT_ID });
   let revoked = await revoke();
   let revokeAttempts = 1;
   while (revoked.status === 503 && revokeAttempts < 10) {

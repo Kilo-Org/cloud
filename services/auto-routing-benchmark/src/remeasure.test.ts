@@ -4,7 +4,7 @@ import type { AutoRouter } from '@kilocode/auto-routing-contracts';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { deciderCliPrompt } from './cli-runner';
 import { DECIDER_CASES, FRONTIER_CASES, type DeciderCase } from './datasets/decider-cases';
-import { PROBE_CASES } from './datasets/probe-cases';
+import { getProbeCases } from './datasets/probe-cases';
 import {
   copyRemeasureBaselines,
   countCurrentProfilesByStatus,
@@ -30,6 +30,7 @@ import {
 import { planPromptTransportRemeasure } from './remeasure';
 import { scheduleRunChunks } from './scheduler';
 
+const PROBE_CASES = getProbeCases();
 const ENGINE = 'efficient:v1:test';
 const FRONTIER_ENGINE = 'frontier:v1:test';
 const MODEL = 'vendor/model';
@@ -295,6 +296,13 @@ describe('prompt transport re-measure (real SQLite)', () => {
       entries: [entry],
       minimumRevisions,
     });
+    expect(
+      sqlite
+        .prepare(
+          "SELECT COUNT(*) AS n FROM case_results WHERE run_id = 'remeasure' AND copied_from_prior IS NOT 1"
+        )
+        .get()
+    ).toEqual({ n: 0 });
     const cases = deciderCasesForRouter('efficient', MEASUREMENT_REVISION);
     const rerun = cases.filter(c => c.id in minimumRevisions).map(c => c.id);
     expect(caseIds('remeasure')).toEqual(

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { Info, Library } from 'lucide-react';
 import { toast } from 'sonner';
@@ -136,8 +136,20 @@ export function ByokPrivateProviderForm({
     if (errors.length > 0) errorsRef.current?.scrollIntoView({ block: 'nearest' });
   }, [errors]);
 
+  const modelsRef = useRef(form.models);
+  modelsRef.current = form.models;
   const updateForm = (update: Partial<PrivateProviderForm>) =>
     setForm(current => ({ ...current, ...update }));
+  const handleEditModel = useCallback((rowKey: string) => {
+    const row = modelsRef.current.find(candidate => candidate.rowKey === rowKey);
+    if (row) setEditingModel({ row, isNew: false });
+  }, []);
+  const handleRemoveModel = useCallback((rowKey: string) => {
+    setForm(current => ({
+      ...current,
+      models: current.models.filter(row => row.rowKey !== rowKey),
+    }));
+  }, []);
   const credentialsChange = stored ? findCredentialsChange(stored, form) : null;
   const canKeepSavedCredentials = stored !== null && credentialsChange === null;
   // Saved credentials are kept only when they can be and the user has not asked to replace them.
@@ -338,13 +350,8 @@ export function ByokPrivateProviderForm({
             onModelsDev: () => setModelsDevOpen(true),
             onAdd: () => setEditingModel({ row: toPrivateModelRow(), isNew: true }),
           }}
-          onEdit={rowKey => {
-            const row = form.models.find(candidate => candidate.rowKey === rowKey);
-            if (row) setEditingModel({ row, isNew: false });
-          }}
-          onRemove={rowKey =>
-            updateForm({ models: form.models.filter(row => row.rowKey !== rowKey) })
-          }
+          onEdit={handleEditModel}
+          onRemove={handleRemoveModel}
         />
 
         {errors.length > 0 ? (

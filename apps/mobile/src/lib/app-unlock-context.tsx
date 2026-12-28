@@ -12,10 +12,12 @@ import {
 import { AppState } from 'react-native';
 import { z } from 'zod';
 
+import { setAppLockStatus } from '@/lib/app-lock-state';
+import { type AppLockStatus, AppUnlockStatusContext } from '@/lib/app-unlock-status-context';
 import { readStoredValueWithRetry } from '@/lib/auth/secure-store-read';
-
-// Device-local, not account metadata. The only stored values are enabled/disabled.
-const STORAGE_KEY = 'app-unlock-enabled';
+import { widgetStoreOptions } from '@/lib/auth/secure-store-value';
+import { chainSave } from '@/lib/hooks/save-chain';
+import { APP_UNLOCK_ENABLED_KEY } from '@/lib/storage-keys';
 
 /**
  * How long the app may stay in the background before the lock engages.
@@ -44,9 +46,24 @@ type Outcome =
       reason: 'missing-hardware' | 'not-enrolled' | 'not-available' | 'passcode-not-set';
     };
 
+const authOutcomes = {
+  user_cancel: { status: 'cancelled' },
+  app_cancel: { status: 'cancelled' },
+  system_cancel: { status: 'cancelled' },
+  user_fallback: { status: 'cancelled' },
+  not_enrolled: { status: 'setup-required', reason: 'not-enrolled' },
+  not_available: { status: 'setup-required', reason: 'not-available' },
+  passcode_not_set: { status: 'setup-required', reason: 'passcode-not-set' },
+  lockout: { status: 'lockout' },
+} satisfies Record<string, Outcome>;
+
+function outcomeForError(error: string): Outcome {
+  return Object.entries(authOutcomes).find(([key]) => key === error)?.[1] ?? { status: 'failed' };
+}
+
 type UnlockState = {
   enabled: boolean;
-  status: 'preference-loading' | 'locked' | 'unlocked';
+  status: AppLockStatus;
   purpose: 'unlock' | 'setting' | null;
   phase: 'idle' | 'reading' | 'authenticating' | 'saving';
   outcome: Outcome | null;
@@ -58,6 +75,7 @@ type AppUnlockContextValue = UnlockState & {
   clearSettingOutcome: () => void;
 };
 const AppUnlockContext = createContext<AppUnlockContextValue | undefined>(undefined);
+type BackgroundInterval = { generation: number; startedAt: number; monotonicAt: number };
 
 async function authenticateDevice(promptMessage: string): Promise<Outcome> {
   try {
@@ -90,29 +108,7 @@ async function authenticateDevice(promptMessage: string): Promise<Outcome> {
     if (result.success) {
       return { status: 'success' };
     }
-    switch (result.error) {
-      case 'user_cancel':
-      case 'app_cancel':
-      case 'system_cancel':
-      case 'user_fallback': {
-        return { status: 'cancelled' };
-      }
-      case 'not_enrolled': {
-        return { status: 'setup-required', reason: 'not-enrolled' };
-      }
-      case 'not_available': {
-        return { status: 'setup-required', reason: 'not-available' };
-      }
-      case 'passcode_not_set': {
-        return { status: 'setup-required', reason: 'passcode-not-set' };
-      }
-      case 'lockout': {
-        return { status: 'lockout' };
-      }
-      default: {
-        return { status: 'failed' };
-      }
-    }
+    return outcomeForError(result.error);
   } catch {
     return { status: 'failed' };
   }
@@ -137,7 +133,7 @@ export function AppUnlockProvider({
   const mounted = useRef(false);
   const prompt = useRef(promptMessage);
   const appState = useRef(AppState.currentState);
-  const background = useRef<{ generation: number; startedAt: number } | null>(null);
+  const background = useRef<BackgroundInterval | null>(null);
   const intervalGeneration = useRef(0);
   const coveredInterval = useRef(0);
   const attemptedInterval = useRef(0);
@@ -148,8 +144,12 @@ export function AppUnlockProvider({
 
   const publish = useCallback((patch: Partial<UnlockState>) => {
     if (mounted.current) {
-      // Native events must see the committed value and busy phase before React renders.
       current.current = { ...current.current, ...patch };
+      // Non-React dispatchers must observe a lock transition before React's effect flush.
+      if (patch.status !== undefined) {
+        setAppLockStatus(patch.status);
+      }
+      // Native events must see the committed value and busy phase before React renders.
       setState(current.current);
     }
   }, []);
@@ -192,7 +192,10 @@ export function AppUnlockProvider({
       if (nextEnabled !== undefined) {
         publish({ phase: 'saving' });
         try {
-          await SecureStore.setItemAsync(STORAGE_KEY, nextEnabled ? 'enabled' : 'disabled');
+          const preference = nextEnabled ? 'enabled' : 'disabled';
+          await chainSave(APP_UNLOCK_ENABLED_KEY, () =>
+            SecureStore.setItemAsync(APP_UNLOCK_ENABLED_KEY, preference, widgetStoreOptions())
+          );
           publish({
             enabled: nextEnabled,
             // Saving is not authentication: preserve a newer gate unless now disabled.
@@ -216,7 +219,7 @@ export function AppUnlockProvider({
     // An unreadable or invalid preference fails open to the documented no-key
     // default instead of gating the app behind a Retry tap. This does not
     // weaken authentication: the key holds only enabled/disabled and is
-    // device-local, not account metadata (see STORAGE_KEY); old installations
+    // device-local, not account metadata (see APP_UNLOCK_ENABLED_KEY); old installations
     // without the key are documented disabled; and the session, token owner,
     // refresh, and 401 sign-out paths never consult it — only this
     // convenience device lock defaults to its documented off state when
@@ -230,7 +233,7 @@ export function AppUnlockProvider({
     try {
       // Bounded retries cover the transient post-reboot keychain window; only
       // the final rejection reaches the fail-open below.
-      const raw = await readStoredValueWithRetry(STORAGE_KEY);
+      const raw = await readStoredValueWithRetry(APP_UNLOCK_ENABLED_KEY);
       if (!mounted.current) {
         return;
       }
@@ -266,7 +269,7 @@ export function AppUnlockProvider({
   // start exactly like a healthy read would.
   const reReadAfterFailure = useCallback(async () => {
     try {
-      const raw = await readStoredValueWithRetry(STORAGE_KEY);
+      const raw = await readStoredValueWithRetry(APP_UNLOCK_ENABLED_KEY);
       // Any answer (disabled, absent, or invalid) settles the fail-open; only
       // a rejection keeps the re-read armed for the next foreground. A busy
       // phase (a save in flight) skips the publish, which drops it when
@@ -292,8 +295,10 @@ export function AppUnlockProvider({
     const onChange = (next: typeof AppState.currentState) => {
       appState.current = next;
       if (next === 'background' && !background.current) {
-        intervalGeneration.current += 1;
-        background.current = { generation: intervalGeneration.current, startedAt: Date.now() };
+        const startedAt = Date.now();
+        const monotonicAt = performance.now();
+        const generation = (intervalGeneration.current += 1);
+        background.current = { generation, startedAt, monotonicAt };
       }
       if (next !== 'active') {
         return;
@@ -307,10 +312,11 @@ export function AppUnlockProvider({
         }
         return;
       }
+      const stale = (elapsed: number) => !(elapsed >= 0 && elapsed < BACKGROUND_LOCK_MS);
       const requiresLock =
         interval !== null &&
         interval.generation !== coveredInterval.current &&
-        Date.now() - interval.startedAt >= BACKGROUND_LOCK_MS;
+        (stale(Date.now() - interval.startedAt) || stale(performance.now() - interval.monotonicAt));
       if (requiresLock) {
         publish({ status: 'locked' });
       }
@@ -342,24 +348,18 @@ export function AppUnlockProvider({
       publish({ purpose: null, outcome: null });
     }
   }, [publish]);
-  const setEnabled = useCallback(
-    (enabled: boolean) => {
-      void authenticate(enabled);
-    },
-    [authenticate]
-  );
+  const setEnabled = useCallback((enabled: boolean) => void authenticate(enabled), [authenticate]);
+  const busy =
+    promptMessage === null || state.status === 'preference-loading' || state.phase !== 'idle';
   const value = useMemo<AppUnlockContextValue>(
-    () => ({
-      ...state,
-      busy:
-        promptMessage === null || state.status === 'preference-loading' || state.phase !== 'idle',
-      retry,
-      setEnabled,
-      clearSettingOutcome,
-    }),
-    [promptMessage, state, retry, setEnabled, clearSettingOutcome]
+    () => ({ ...state, busy, retry, setEnabled, clearSettingOutcome }),
+    [state, busy, retry, setEnabled, clearSettingOutcome]
   );
-  return <AppUnlockContext value={value}>{children}</AppUnlockContext>;
+  return (
+    <AppUnlockContext value={value}>
+      <AppUnlockStatusContext value={state.status}>{children}</AppUnlockStatusContext>
+    </AppUnlockContext>
+  );
 }
 
 export function useAppUnlock(): AppUnlockContextValue {

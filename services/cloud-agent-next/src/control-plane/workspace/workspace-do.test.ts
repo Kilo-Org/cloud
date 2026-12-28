@@ -107,6 +107,12 @@ function anchorMetadata(): SessionMetadata {
 
 class MemoryStorage {
   readonly values = new Map<string, unknown>();
+  readonly kv = {
+    get: (key: string): unknown => structuredClone(this.values.get(key)),
+    put: (key: string, value: unknown): void => {
+      this.values.set(key, structuredClone(value));
+    },
+  };
   async get(key: string): Promise<unknown> {
     return structuredClone(this.values.get(key));
   }
@@ -177,6 +183,34 @@ function fixture(options: { name?: string } = {}): Fixture {
     getMetadata,
     env: env as unknown as Record<string, unknown>,
   };
+}
+
+function discardableResponse(options: { cancelMode?: 'reject' } = {}) {
+  let cancelCalls = 0;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array([123, 125]));
+    },
+    cancel() {
+      cancelCalls += 1;
+      if (options.cancelMode === 'reject') return Promise.reject(new Error('cancel refused'));
+      return undefined;
+    },
+  });
+  return { response: new Response(stream, { status: 200 }), cancelCalls: () => cancelCalls };
+}
+
+function sidebarFixture() {
+  const linked = fixture();
+  const parent = WorkspaceParentBindingSchema.parse({
+    ...binding,
+    authorizationId,
+    grantId: '00000000-0000-4000-8000-000000000001',
+    deadline: Math.floor(now.getTime() / 1000) + 3600,
+  });
+  if (!linked.seed.current) throw new Error('Missing fixture anchor');
+  linked.seed.current.sidebarParent = parent;
+  return { ...linked, parent };
 }
 
 function childMetadata(sessionId: string, parentId = workspaceSessionId): SessionMetadata {
@@ -353,6 +387,58 @@ describe('workspace sidebar authority', () => {
       allowed: false,
     });
     expect(callWorkspaceUtsGrant).not.toHaveBeenCalled();
+  });
+
+  it('discards a successful verification response body even when cancellation refuses', async () => {
+    const { workspace, parent } = sidebarFixture();
+    const authority = CloudAgentAuthoritySchema.parse(
+      scopeOf((await workspace.issueMcpGrant(binding))?.token)
+    );
+    const { response, cancelCalls } = discardableResponse({ cancelMode: 'reject' });
+    callWorkspaceUtsGrant.mockResolvedValueOnce(response);
+
+    await expect(
+      workspace.authorizeSidebar({
+        authority,
+        operation: { type: 'list' },
+        proof: 'fixture-sidebar-proof',
+      })
+    ).resolves.toEqual({ verified: true });
+    expect(callWorkspaceUtsGrant).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      '/internal/workspace-sidebar-grants',
+      {
+        action: 'verify',
+        parent,
+        operation: { type: 'list' },
+        proof: 'fixture-sidebar-proof',
+      }
+    );
+    expect(cancelCalls()).toBe(1);
+  });
+
+  it('cancels a status response discarded after deletion changes the workspace mid-call', async () => {
+    const { workspace, parent } = sidebarFixture();
+    const authority = CloudAgentAuthoritySchema.parse(
+      scopeOf((await workspace.issueMcpGrant(binding))?.token)
+    );
+    const { response, cancelCalls } = discardableResponse({ cancelMode: 'reject' });
+    callWorkspaceUtsGrant.mockImplementationOnce(async () => {
+      await workspace.markDeleted();
+      return response;
+    });
+
+    await expect(workspace.sidebarGrantStatus(authority)).rejects.toThrow(
+      'Cloud Agent parent authority denied'
+    );
+    expect(callWorkspaceUtsGrant).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      '/internal/workspace-sidebar-grants',
+      { action: 'status', parent }
+    );
+    expect(cancelCalls()).toBe(1);
   });
 
   it('refuses a forged authority and a malformed status response', async () => {
@@ -570,6 +656,52 @@ describe('workspace authority revocation', () => {
     await storage.put(`child:${childSessionId}`, { createdAt: Date.now() });
     await expect(workspace.listChildren({ limit: 5 })).rejects.toThrow('denied');
     expect(exportSeed).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [
+      'recordChild',
+      async (workspace: Fixture['workspace']): Promise<void> => {
+        await workspace.recordChild({
+          cloudAgentSessionId: childChatSessionId,
+          worktreeId: childWorktreeId,
+        });
+      },
+    ],
+    [
+      'establishFromWorkspace',
+      async (workspace: Fixture['workspace']): Promise<void> => {
+        await workspace.establishFromWorkspace({ ownerId, organizationId: null, worktreeId });
+      },
+    ],
+  ])('leaves only the tombstone when %s overlaps a deletion', async (_name, write) => {
+    // Pause the write at each of its storage reads in turn, so the deletion
+    // finishes at every point where the two can interleave.
+    for (let pauseAt = 1; pauseAt <= 6; pauseAt += 1) {
+      const { workspace, storage } = fixture();
+      const read = storage.get.bind(storage);
+      const paused = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      let reads = 0;
+      const spy = vi.spyOn(storage, 'get').mockImplementation(async key => {
+        reads += 1;
+        const value = await read(key);
+        if (reads === pauseAt) {
+          paused.resolve();
+          await resume.promise;
+        }
+        return value;
+      });
+
+      const writing = write(workspace).catch(() => undefined);
+      await Promise.race([paused.promise, writing]);
+      spy.mockRestore();
+      await workspace.markDeleted();
+      resume.resolve();
+      await writing;
+
+      expect([...storage.values.keys()]).toEqual(['deleted']);
+    }
   });
 
   it('deletes registry entries beyond the storage list limit', async () => {

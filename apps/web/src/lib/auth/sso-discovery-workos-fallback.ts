@@ -1,4 +1,5 @@
 import { getWorkOSOrganization } from '@/lib/user';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 
 export const SSO_DISCOVERY_WORKOS_FALLBACK_MAX_ENTRIES = 100;
 export const SSO_DISCOVERY_WORKOS_FALLBACK_TTL_MS = 60_000;
@@ -26,7 +27,7 @@ const inFlight = new Map<string, InFlightLookup>();
 let epoch = 0;
 
 function normalizeDomain(domain: string): string {
-  return domain.trim().toLowerCase();
+  return normalizeSsoDomain(domain) ?? domain.trim().toLowerCase();
 }
 
 async function lookupWithTimeout(

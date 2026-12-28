@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   CLOUDFLARE_CONTAINERS_DEFAULT_ALLOCATION,
   CLOUDFLARE_CONTAINERS_DEFAULT_INSTANCE,
+  CLOUDFLARE_CONTAINERS_SETUP_ALLOCATION,
   CLOUDFLARE_SANDBOX_SMALL_NATIVE_ALLOCATION,
   SELECTABLE_SANDBOX_ALLOCATIONS,
   allocationSupportsMultiRepository,
@@ -23,6 +24,14 @@ import {
 } from './sandbox-allocation.js';
 
 describe('sandbox allocation contract', () => {
+  it('provisions setup sessions on the standard-4 allocation', () => {
+    expect(CLOUDFLARE_CONTAINERS_SETUP_ALLOCATION).toBe('cloudflare-containers-standard-4');
+    expect(getSandboxAllocationRequest(CLOUDFLARE_CONTAINERS_SETUP_ALLOCATION).instanceType).toBe(
+      'standard-4'
+    );
+    expect(SELECTABLE_SANDBOX_ALLOCATIONS).toContain(CLOUDFLARE_CONTAINERS_SETUP_ALLOCATION);
+    expect(isSelectableSandboxAllocation(CLOUDFLARE_CONTAINERS_SETUP_ALLOCATION)).toBe(true);
+  });
   it.each([
     'isolated-standard',
     'cloudflare-single',

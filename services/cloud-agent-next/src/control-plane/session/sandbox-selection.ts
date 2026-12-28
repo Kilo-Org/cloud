@@ -1,13 +1,12 @@
-import { byocOwnerSchema } from '../../byoc/owner.js';
+import { withAwsSetupOwner } from '@kilocode/worker-utils/aws-onboarding';
 import { z } from 'zod';
 import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
-import { egressRequestSupported } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import { PROVIDER_DESCRIPTORS } from '../../shared/sandbox-provider.js';
 import { agentSandboxProviderSchema } from '../../types.js';
 import { sandboxProviderConfigurationSchema } from '../../sandbox-control/provider.js';
 import { sandboxBillingInputEnvelopeSchema } from '../../container-usage-context.js';
 import { credentialContainmentSchema } from '../../sandbox-control/credential-containment.js';
-import { sandboxKindSchema } from '../../sandbox-placement.js';
+import { isEgressEligibleSandbox, sandboxKindSchema } from '../../sandbox-placement.js';
 import { environmentReferenceSchema } from '../../environment-build/reference.js';
 import {
   controlPlaneCredentialSourceSchema,
@@ -29,14 +28,18 @@ export const controlPlaneSandboxSelectionSchema = egressPolicySchema
     containment: credentialContainmentSchema.optional(),
     /** The stored kind of a placed (`sbx-`) key; absent for a legacy prefixed key. */
     sandboxKind: sandboxKindSchema.optional(),
-    byoc: z.object({ credentialId: z.uuid() }).and(byocOwnerSchema).optional(),
+    byoc: withAwsSetupOwner({ credentialId: z.uuid() }).optional(),
   })
   .strict()
   .refine(
     selection =>
-      (selection.egressMode !== 'allowlist' && selection.egressAudit !== true) ||
-      (egressRequestSupported(selection.provider, selection) &&
-        (selection.sandboxKind === undefined || selection.sandboxKind === 'isolated')),
+      isEgressEligibleSandbox({
+        provider: selection.provider,
+        egressMode: selection.egressMode,
+        egressAudit: selection.egressAudit,
+        sandboxKind: selection.sandboxKind,
+        keyAgnostic: true,
+      }),
     'Egress policy requires an isolated sandbox whose provider enforces it'
   )
   .refine(

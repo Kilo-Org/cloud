@@ -14,8 +14,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
-import { modelAccessModeLabels } from '@/components/organizations/groups/policies/model-access/model-access.definition.client';
 import {
+  modelAccessModeLabels,
+  type ModelAccessPolicyTarget,
+} from '@/components/organizations/groups/policies/model-access/model-access.definition.client';
+import {
+  NAMED_POLICY_KINDS,
   namedPolicyKindLabels,
   newNamedPolicy,
   organizationLockChange,
@@ -40,8 +44,6 @@ import { useTRPC } from '@/lib/trpc/utils';
 import type { OrganizationGroupsDrawerRef } from './types';
 
 const EMPTY_GROUP_ID = '00000000-0000-0000-0000-000000000000';
-
-const NAMED_POLICY_KINDS = ['agent_permissions', 'client_configuration'] as const;
 
 type GroupModelAccessMode = 'default' | OrganizationGroupModelAccessPolicy['data']['mode'];
 type NamedPolicySelections = Partial<Record<NamedPolicyKind, string | null>>;
@@ -72,6 +74,7 @@ export function GroupDetailsPanel({
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const isDefaults = entry.mode === 'defaults';
+  const modelAccessTarget: ModelAccessPolicyTarget = isDefaults ? 'default' : 'group';
   const canEdit = !isDefaults || entry.canEdit;
   const { showNamedPolicies } = entry;
   const organizationQuery = useOrganizationWithMembers(organizationId, { enabled: !isDefaults });
@@ -169,12 +172,16 @@ export function GroupDetailsPanel({
   }
 
   async function invalidate() {
-    await queryClient.invalidateQueries({ queryKey: trpc.organizations.groups.pathKey() });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: trpc.organizations.groups.pathKey() }),
+      queryClient.invalidateQueries({ queryKey: trpc.models.selectorList.pathKey() }),
+    ]);
   }
 
   function openModelEditor() {
     helpers.push({
       type: 'model-access-draft',
+      target: modelAccessTarget,
       policy: selectedModelPolicy,
       onApply: setDraftModelSelection,
     });
@@ -211,14 +218,21 @@ export function GroupDetailsPanel({
     selectNamedPolicy(kind, id);
   }
 
-  function openNamedPolicyEditor(policy: NamedPolicyEditorValue & { id: string }) {
+  function openNamedPolicyEditor(policyId: string) {
+    const localDraft = policyDrafts.find(draft => draft.id === policyId);
+    let draftPolicy: (NamedPolicyEditorValue & { id: string }) | undefined;
+    if (localDraft) {
+      const { isNew: _isNew, ...rest } = localDraft;
+      draftPolicy = rest;
+    }
     helpers.push({
       type: 'named-policy-draft',
-      policy,
+      policyId,
+      ...(draftPolicy ? { policy: draftPolicy } : {}),
       onApply: edited =>
         setPolicyDrafts(current => {
-          const previous = current.find(draft => draft.id === policy.id);
-          const draft = { ...edited, id: policy.id, isNew: previous?.isNew ?? false };
+          const previous = current.find(draft => draft.id === policyId);
+          const draft = { ...edited, id: policyId, isNew: previous?.isNew ?? false };
           return previous
             ? current.map(item => (item.id === draft.id ? draft : item))
             : [...current, draft];
@@ -410,7 +424,7 @@ export function GroupDetailsPanel({
                 <SelectContent className="z-[70]">
                   <SelectItem value="default">Use defaults</SelectItem>
                   <SelectSeparator />
-                  {Object.entries(modelAccessModeLabels).map(([mode, label]) => (
+                  {Object.entries(modelAccessModeLabels(modelAccessTarget)).map(([mode, label]) => (
                     <SelectItem key={mode} value={mode}>
                       {label}
                     </SelectItem>
@@ -487,7 +501,7 @@ export function GroupDetailsPanel({
                           (atDraftLimit &&
                             !policyDrafts.some(draft => draft.id === editableSelected.id))
                         }
-                        onClick={() => openNamedPolicyEditor(editableSelected)}
+                        onClick={() => openNamedPolicyEditor(editableSelected.id)}
                       >
                         Configure
                       </Button>

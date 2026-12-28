@@ -139,11 +139,16 @@ describe('bitbucketRouter organization ownership', () => {
       status: 'workspace_selection_required',
       authorizingNickname: 'bucket-admin',
       availableWorkspaces: expect.arrayContaining([expect.objectContaining({ slug: 'acme' })]),
+      canSelectWorkspace: true,
       canManage: true,
     });
     await expect(
       memberCaller.bitbucket.getInstallation({ organizationId: organization.id })
-    ).resolves.toEqual({ status: 'workspace_selection_required', canManage: false });
+    ).resolves.toEqual({
+      status: 'workspace_selection_required',
+      canManage: false,
+      canSelectWorkspace: false,
+    });
   });
 
   it('rejects workspace selection by an ordinary member', async () => {
@@ -159,8 +164,8 @@ describe('bitbucketRouter organization ownership', () => {
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
   });
 
-  it('allows a billing manager to activate the organization workspace and primes its repository cache', async () => {
-    const integration = await insertPendingIntegration(organization.id, owner.id);
+  it('allows the authorizing billing manager to activate the organization workspace and primes its repository cache', async () => {
+    const integration = await insertPendingIntegration(organization.id, billingManager.id);
     const caller = await createCallerForUser(billingManager.id);
 
     await expect(
@@ -180,6 +185,36 @@ describe('bitbucketRouter organization ownership', () => {
     });
   });
 
+  it('hides pending workspaces and rejects selection by other managers and staff admins', async () => {
+    await insertPendingIntegration(organization.id, owner.id);
+    const staffAdmin = await insertTestUser({ is_admin: true });
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: staffAdmin.id,
+      role: 'billing_manager',
+    });
+
+    for (const userId of [billingManager.id, staffAdmin.id]) {
+      const caller = await createCallerForUser(userId);
+      await expect(
+        caller.bitbucket.getInstallation({ organizationId: organization.id })
+      ).resolves.toMatchObject({
+        status: 'workspace_selection_required',
+        authorizingNickname: null,
+        availableWorkspaces: [],
+        canSelectWorkspace: false,
+        canManage: true,
+      });
+      await expect(
+        caller.bitbucket.selectWorkspace({
+          organizationId: organization.id,
+          workspaceUuid: '123e4567-e89b-12d3-a456-426614174020',
+          workspaceSlug: 'acme',
+        })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    }
+  });
+
   it('rejects disconnect by an ordinary member and allows the owner', async () => {
     await insertPendingIntegration(organization.id, owner.id);
     const memberCaller = await createCallerForUser(member.id);
@@ -190,6 +225,15 @@ describe('bitbucketRouter organization ownership', () => {
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     await expect(
       ownerCaller.bitbucket.disconnect({ organizationId: organization.id })
+    ).resolves.toEqual({ success: true });
+  });
+
+  it('allows a billing manager to disconnect', async () => {
+    await insertPendingIntegration(organization.id, owner.id);
+    const billingManagerCaller = await createCallerForUser(billingManager.id);
+
+    await expect(
+      billingManagerCaller.bitbucket.disconnect({ organizationId: organization.id })
     ).resolves.toEqual({ success: true });
   });
 });

@@ -37,7 +37,6 @@ import {
   type ReturnedTokenPolicy,
 } from '../cloudflare/client';
 import {
-  ACCOUNT_WIDE_SCRIPTS_WORKLOADS,
   CLOUDFLARE_DEPLOY_PINS,
   CLOUDFLARE_MINTING_TOKEN_SECRET,
   DEPLOY_TOKEN_ACCOUNT_LIMIT_RETRY_AFTER_SECONDS,
@@ -71,18 +70,23 @@ import {
 } from '../constants';
 import * as schema from '../db/deploy-token-schema';
 import { sha256Base64Url } from '../crypto/hash';
+import { deployGrantCoverageSource } from '../deploy-tokens/grant-coverage';
+import { selectDeployTokenScriptTags } from '../deploy-tokens/script-selection';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { InfisicalClient } from '../infisical/client';
 import { MintingSecretCache } from '../infisical/minting-secret-cache';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import { policyIndex } from '../policy';
-import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
+import { mintPolicyIdentityDigest, policyIdentityDigest, type PolicyIndex } from '../policy/load';
 import {
   CloudflareDeployGrantSchema,
   cloudflareDeployGrant,
+  isPinnedInfraPlanPolicy,
   type CloudflareDeployGrant,
 } from '../policy/schema';
 import {
+  AlarmRuns,
+  consumeGithubOidcJti,
   ensureSchemaVersion,
   GithubHttpCallerSchema,
   errorName,
@@ -91,10 +95,15 @@ import {
 } from './common';
 import { doCapabilityRefused } from './capability-auth';
 
-type DeployTokenDatabase = DrizzleSqliteDODatabase<typeof schema>;
+export { deployGrantCoverageSource };
+
+export type DeployTokenDatabase = DrizzleSqliteDODatabase<typeof schema>;
 type DeployTokenRow = typeof schema.deployToken.$inferSelect;
+type DeployTokenSweepRetryRow = typeof schema.deployTokenSweepRetry.$inferSelect;
 
 const HOUR_MS = 60 * 60 * 1000;
+/** Below Durable Object SQLite's 100 bound-parameter limit, with room for other bindings. */
+const DEPLOY_TOKEN_LOOKUP_CHUNK_SIZE = 90;
 
 /** What STS asks the deploy-token object for, after its policy check allowed the grant. */
 export type DeployTokenMintRequest = {
@@ -105,6 +114,10 @@ export type DeployTokenMintRequest = {
   grant: CloudflareDeployGrant;
   /** The one Worker this job deploys, when it asks for a per-Worker scoped token. */
   script?: string;
+  /** Single-use OIDC `jti` from the verified GitHub token, when present. */
+  attestationJti?: string;
+  /** Verified OIDC token `exp` (epoch seconds), used to bound the replay tombstone lifetime. */
+  attestationExp?: number;
   /** When STS called this object (epoch milliseconds): the creation budget runs from here. */
   requestedAt: number;
 };
@@ -115,6 +128,8 @@ const DeployTokenMintRequestSchema = z.strictObject({
   caller: GithubHttpCallerSchema,
   grant: CloudflareDeployGrantSchema,
   script: CloudflareDeployScriptSchema.optional(),
+  attestationJti: z.string().min(1).max(256).optional(),
+  attestationExp: z.number().positive().optional(),
   requestedAt: z.number().int().positive(),
 });
 
@@ -124,10 +139,13 @@ export type DeployTokenMintResult =
   | { status: 'limited'; reason: DeployTokenLimitedReason; retryAfterSeconds: number }
   /**
    * Not retryable: this STS's setup is incomplete (setup step 3 did not pin the forbidden ids),
-   * the workload holds no compiled deploy grant in this object's own policy index, or the
-   * request names a Worker its grant does not map to a script tag.
+   * the workload holds no compiled deploy grant in this object's own policy index, the
+   * request names a Worker its grant does not map to a script tag, or the OIDC `jti` was replayed.
    */
-  | { status: 'refused'; reason: 'not_configured' | 'grant_not_allowed' | 'script_not_allowed' }
+  | {
+      status: 'refused';
+      reason: 'not_configured' | 'grant_not_allowed' | 'script_not_allowed' | 'identity_rejected';
+    }
   | { status: 'unavailable'; retryAfterSeconds: number };
 
 export type DeployTokenRevokeRequest = {
@@ -179,10 +197,31 @@ export function coalescedRowPruneAt(earliest: number): number {
   return Math.ceil(earliest / DEPLOY_TOKEN_PRUNE_INTERVAL_MS) * DEPLOY_TOKEN_PRUNE_INTERVAL_MS;
 }
 
+/** The effective groups and zones for a named script, or the base grant for an unscoped mint. */
+function deployTokenScope(grant: CloudflareDeployGrant, script: string | undefined) {
+  const { permissionGroupsByScript, zonesByScript } = grant;
+  const groupIds =
+    script !== undefined &&
+    permissionGroupsByScript !== undefined &&
+    Object.hasOwn(permissionGroupsByScript, script)
+      ? permissionGroupsByScript[script]
+      : undefined;
+  const groups =
+    groupIds === undefined
+      ? grant.permissionGroups
+      : grant.permissionGroups.filter(group => groupIds.includes(group.id));
+  const zones = !groups.some(group => group.scope === 'zone')
+    ? []
+    : script !== undefined && zonesByScript !== undefined && Object.hasOwn(zonesByScript, script)
+      ? zonesByScript[script]
+      : grant.zones;
+  return { groups, zones };
+}
+
 /**
  * The policies a token of `grant` carries: the account-scoped groups on the account, the
- * zone-scoped groups on each listed zone (https://developers.cloudflare.com/fundamentals/api/how-to/create-via-api/).
- * With `scriptTags`, Individual Workers Editor applies only to the selected nested resources,
+ * zone-scoped groups on each effective zone (https://developers.cloudflare.com/fundamentals/api/how-to/create-via-api/).
+ * With `scriptTags`, the Worker role applies only to the selected nested resources,
  * and the account policy omits Workers Scripts Write.
  */
 export function deployTokenPolicies(
@@ -191,21 +230,9 @@ export function deployTokenPolicies(
   options: { scriptTags?: readonly string[]; pins: CloudflareDeployPins; script?: string }
 ): CloudflareTokenPolicy[] {
   const { scriptTags, pins, script } = options;
-  // Per-script narrowing: a mint naming a script the grant narrows carries only the base
-  // groups that script lists; every other mint (no script, unlisted script, no narrowing
-  // map) keeps the base set unchanged.
-  const narrowed =
-    script !== undefined &&
-    grant.permissionGroupsByScript !== undefined &&
-    Object.hasOwn(grant.permissionGroupsByScript, script)
-      ? grant.permissionGroupsByScript[script]
-      : undefined;
-  const effectiveGroups =
-    narrowed === undefined
-      ? grant.permissionGroups
-      : grant.permissionGroups.filter(group => narrowed.includes(group.id));
+  const { groups, zones } = deployTokenScope(grant, script);
   const policies: CloudflareTokenPolicy[] = [];
-  const account = effectiveGroups.filter(
+  const account = groups.filter(
     group =>
       group.scope === 'account' &&
       (scriptTags === undefined || group.id !== pins.scriptsWriteGroupId)
@@ -218,9 +245,11 @@ export function deployTokenPolicies(
     });
   }
   if (scriptTags !== undefined) {
+    const role =
+      grant.permissionGroups.find(group => group.scope === 'worker') ?? pins.perWorkerScriptsGroup;
     policies.push({
       effect: 'allow',
-      permission_groups: [{ id: pins.perWorkerScriptsGroup.id }],
+      permission_groups: [{ id: role.id }],
       resources: {
         [`com.cloudflare.api.account.${accountId}`]: Object.fromEntries<'*'>(
           scriptTags.map(tag => [`com.cloudflare.edge.worker.script.${tag}`, '*'])
@@ -228,17 +257,47 @@ export function deployTokenPolicies(
       },
     });
   }
-  const zone = effectiveGroups.filter(group => group.scope === 'zone');
+  const zone = groups.filter(group => group.scope === 'zone');
   if (zone.length > 0) {
     policies.push({
       effect: 'allow',
       permission_groups: zone.map(group => ({ id: group.id })),
       resources: Object.fromEntries(
-        grant.zones.map(id => [`com.cloudflare.api.account.zone.${id}`, '*' as const])
+        zones.map(id => [`com.cloudflare.api.account.zone.${id}`, '*' as const])
       ),
     });
   }
   return policies;
+}
+
+/**
+ * Canonical text of one token policy for equality and fingerprinting: effect, sorted permission
+ * group ids and resources sorted by full key with nested per-Worker resources sorted key by key.
+ * The legacy mode preserves the pre-consolidation first-character resource-key order so a token
+ * fingerprinted by an instance before this deploy keeps matching during rollout.
+ */
+function canonicalTokenPolicy(
+  effect: string,
+  ids: readonly string[],
+  resources: Record<string, string | Record<string, string>>,
+  options?: { legacyResourceKeyOrder?: boolean }
+): string {
+  return JSON.stringify([
+    effect,
+    [...ids].sort(),
+    Object.entries(resources)
+      .map(([name, value]) => [
+        name,
+        typeof value === 'string'
+          ? value
+          : Object.entries(value).sort(([left], [right]) => left.localeCompare(right)),
+      ])
+      .sort(
+        options?.legacyResourceKeyOrder
+          ? ([left], [right]) => String(left[0]).localeCompare(String(right[0]))
+          : ([left], [right]) => String(left).localeCompare(String(right))
+      ),
+  ]);
 }
 
 /**
@@ -257,26 +316,9 @@ export function returnedGrantProblem(
   named: readonly { id: string; name: string }[]
 ): string | null {
   if (returned === null) return 'the returned policies are unreadable or name no group';
-  const key = (
-    effect: string,
-    ids: string[],
-    resources: Record<string, string | Record<string, string>>
-  ) =>
-    JSON.stringify([
-      effect,
-      [...ids].sort(),
-      Object.entries(resources)
-        .map(([name, value]) => [
-          name,
-          typeof value === 'string'
-            ? value
-            : Object.entries(value).sort(([left], [right]) => left.localeCompare(right)),
-        ])
-        .sort(([left], [right]) => String(left).localeCompare(String(right))),
-    ]);
   const asked = sent
     .map(policy =>
-      key(
+      canonicalTokenPolicy(
         policy.effect,
         policy.permission_groups.map(group => group.id),
         policy.resources
@@ -285,7 +327,7 @@ export function returnedGrantProblem(
     .sort();
   const got = returned
     .map(policy =>
-      key(
+      canonicalTokenPolicy(
         policy.effect,
         policy.permissionGroups.map(group => group.id),
         policy.resources
@@ -311,82 +353,249 @@ export function returnedGrantProblem(
  * handed-over token only after its window check ended.
  */
 const prunable = and(
-  isNull(schema.deployToken.deleteCause),
-  ne(schema.deployToken.state, 'active'),
-  ne(schema.deployToken.state, 'pending'),
-  or(ne(schema.deployToken.state, 'deleted'), isNotNull(schema.deployToken.windowCheck))
+  sql`${schema.deployToken.deleteCause} IS NULL`,
+  or(
+    sql`${schema.deployToken.state} = 'failed'`,
+    and(
+      sql`${schema.deployToken.state} = 'deleted'`,
+      sql`${schema.deployToken.windowCheck} IS NOT NULL`
+    )
+  )
 );
+
+/** Marks handed-over tokens past their expiry owed for deletion. */
+export function expireDeployTokensQuery(db: DeployTokenDatabase, now: number) {
+  return db
+    .update(schema.deployToken)
+    .set({ deleteCause: 'expired' })
+    .where(
+      and(
+        sql`${schema.deployToken.state} = 'active'`,
+        sql`${schema.deployToken.deleteCause} IS NULL`,
+        lte(schema.deployToken.expiresAt, now)
+      )
+    );
+}
+
+/** Loads the active tokens the alarm marks owed when their workload grant was withdrawn. */
+export function activeDeployTokensQuery(db: DeployTokenDatabase) {
+  return db
+    .select({
+      slot: schema.deployToken.slot,
+      workload: schema.deployToken.workload,
+      permissionSet: schema.deployToken.permissionSet,
+      intendedScripts: schema.deployToken.intendedScripts,
+      grantFingerprint: schema.deployToken.grantFingerprint,
+      policyIdentityDigest: schema.deployToken.policyIdentityDigest,
+    })
+    .from(schema.deployToken)
+    .where(
+      and(
+        sql`${schema.deployToken.state} = 'active'`,
+        sql`${schema.deployToken.deleteCause} IS NULL`
+      )
+    );
+}
+
+/** Loads pending creations past their budget for interrupted-creation recovery. */
+export function interruptedCreationsQuery(db: DeployTokenDatabase, now: number) {
+  return db
+    .select()
+    .from(schema.deployToken)
+    .where(
+      and(sql`${schema.deployToken.state} = 'pending'`, lt(schema.deployToken.expiresAt, now))
+    );
+}
+
+/** Counts rows that hold a place in the environment's account token share. */
+export function accountLimitQuery(db: DeployTokenDatabase, lostSince: number) {
+  return db
+    .select({ outstanding: sql<number>`count(*)` })
+    .from(schema.deployToken)
+    .where(
+      // Each branch matches one partial index predicate literally. The min-integer bounds hold
+      // for every SQLite integer, and splitting the nullable retry time lets MULTI-INDEX OR seek
+      // each partial index without changing which rows are counted.
+      or(
+        and(
+          sql`${schema.deployToken.state} = 'pending'`,
+          sql`${schema.deployToken.expiresAt} >= -9223372036854775808`
+        ),
+        and(
+          sql`${schema.deployToken.state} = 'active'`,
+          sql`${schema.deployToken.deleteCause} IS NULL`,
+          sql`${schema.deployToken.expiresAt} >= -9223372036854775808`
+        ),
+        and(
+          sql`${schema.deployToken.deleteCause} IS NOT NULL`,
+          sql`${schema.deployToken.deleteRetryAt} IS NULL`
+        ),
+        and(
+          sql`${schema.deployToken.deleteCause} IS NOT NULL`,
+          sql`${schema.deployToken.deleteRetryAt} >= -9223372036854775808`
+        ),
+        and(
+          sql`${schema.deployToken.state} = 'failed'`,
+          sql`${schema.deployToken.tokenId} IS NULL`,
+          sql`${schema.deployToken.outcomeUnknown} = 1`,
+          gt(schema.deployToken.createdAt, lostSince)
+        )
+      )
+    );
+}
+
+/** Loads one workload's unexpired pending and active tokens for its active limit. */
+export function activeWorkloadTokensQuery(db: DeployTokenDatabase, workload: string, now: number) {
+  return db
+    .select({ expiresAt: schema.deployToken.expiresAt })
+    .from(schema.deployToken)
+    .where(
+      and(
+        eq(schema.deployToken.workload, workload),
+        inArray(schema.deployToken.state, ['pending', 'active']),
+        gt(schema.deployToken.expiresAt, now)
+      )
+    );
+}
+
+/** Loads the owed deletions due by `dueBy`, least recently tried first. */
+export function owedDeletionsQuery(db: DeployTokenDatabase, dueBy: number, limit: number) {
+  return db
+    .select()
+    .from(schema.deployToken)
+    .where(
+      and(
+        sql`${schema.deployToken.deleteCause} IS NOT NULL`,
+        isNotNull(schema.deployToken.tokenId),
+        inArray(schema.deployToken.state, ['active', 'failed']),
+        or(isNull(schema.deployToken.deleteRetryAt), lte(schema.deployToken.deleteRetryAt, dueBy))
+      )
+    )
+    .orderBy(asc(schema.deployToken.deleteRetryAt), asc(schema.deployToken.slot))
+    .limit(limit);
+}
+
+/** Probes the partial index for a handed-over token whose window check is due. */
+export function dueWindowCheckQuery(db: DeployTokenDatabase, now: number) {
+  const { endedAt, expiresAt, windowCheckRetryAt } = schema.deployToken;
+  return db
+    .select({ slot: schema.deployToken.slot })
+    .from(schema.deployToken)
+    .where(
+      and(
+        sql`${schema.deployToken.state} IN ('active', 'deleted')`,
+        isNull(schema.deployToken.windowCheck),
+        sql`min(coalesce(${endedAt}, ${expiresAt}), ${expiresAt}) + ${DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS} <= ${now}`,
+        sql`coalesce(${windowCheckRetryAt}, 0) <= ${now}`
+      )
+    )
+    .limit(1);
+}
+
+/** Loads the earliest next window check time, or null when none is owed. */
+export function nextWindowCheckQuery(db: DeployTokenDatabase) {
+  const { endedAt, expiresAt, windowCheckRetryAt } = schema.deployToken;
+  return db
+    .select({
+      at: sql<
+        number | null
+      >`min(max(min(coalesce(${endedAt}, ${expiresAt}), ${expiresAt}) + ${DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS}, coalesce(${windowCheckRetryAt}, 0)))`,
+    })
+    .from(schema.deployToken)
+    .where(
+      and(
+        sql`${schema.deployToken.state} IN ('active', 'deleted')`,
+        isNull(schema.deployToken.windowCheck)
+      )
+    );
+}
+
+/** Loads the earliest end of a prunable row, or null when none is prunable. */
+export function nextRowPruneQuery(db: DeployTokenDatabase) {
+  return db
+    .select({
+      end: sql<
+        number | null
+      >`min(coalesce(${schema.deployToken.endedAt}, ${schema.deployToken.expiresAt}))`,
+    })
+    .from(schema.deployToken)
+    .where(prunable);
+}
+
+/** Deletes the prunable rows that ended before `cutoff`. */
+export function pruneEndedDeployTokensQuery(db: DeployTokenDatabase, cutoff: number) {
+  return db
+    .delete(schema.deployToken)
+    .where(
+      and(
+        prunable,
+        lt(sql`coalesce(${schema.deployToken.endedAt}, ${schema.deployToken.expiresAt})`, cutoff)
+      )
+    );
+}
+
+/** Loads the pending rows that may have been interrupted. */
+export function pendingCreationsQuery(db: DeployTokenDatabase) {
+  return db
+    .select({ slot: schema.deployToken.slot, deadline: schema.deployToken.expiresAt })
+    .from(schema.deployToken)
+    .where(sql`${schema.deployToken.state} = 'pending'`);
+}
+
+/** Loads the earliest expiry of a handed-over token not yet owed for deletion. */
+export function nextExpiryQuery(db: DeployTokenDatabase) {
+  return db
+    .select({ at: sql<number | null>`min(${schema.deployToken.expiresAt})` })
+    .from(schema.deployToken)
+    .where(
+      and(
+        sql`${schema.deployToken.state} = 'active'`,
+        sql`${schema.deployToken.deleteCause} IS NULL`
+      )
+    );
+}
 
 /** A handed-over token's live window, widened by the clock tolerance on each side. */
 type LiveWindow = {
   row: DeployTokenRow;
   from: number;
   to: number;
-  intended: string[];
+  intended: ReadonlySet<string>;
   /** The zone route patterns the token's grant intends (`intendedRoutes`). */
-  routes: string[];
+  routes: ReadonlySet<string>;
   /**
    * The token's `(script, pattern)` route tuples (`intendedRoutesByScript`), or null for a grant
    * without them. A Map, so a Worker named `constructor` or `__proto__` reads no inherited member.
    */
-  routesByScript: ReadonlyMap<string, readonly string[]> | null;
-  zones: string[];
+  routesByScript: ReadonlyMap<string, ReadonlySet<string>> | null;
+  zones: ReadonlySet<string>;
 };
 
 /** The account's Worker script names at the previous complete window check, and when. */
 const WINDOW_CHECK_SCRIPT_BASELINE_KEY = 'window_check_script_baseline';
 /** The account's Custom Domains (`[hostname, service]` pairs) at the previous check, and when. */
 const WINDOW_CHECK_CUSTOM_DOMAINS_KEY = 'window_check_custom_domains';
-/** Per slot: the route tuples of a grant with `intendedRoutesByScript`; removed with the row. */
+/**
+ * Legacy KV sidecar keys written by earlier DO versions, one per slot and metadata field. The
+ * alarm and cold start migrate any value for a NULL SQLite column and drain every legacy key;
+ * mint never writes them.
+ */
 const SLOT_ROUTES_BY_SCRIPT_PREFIX = 'slot_routes_by_script:';
-/**
- * Per slot: the fingerprint of the minting grant's compiled privilege coverage, so narrowing a
- * permission set under the same name marks the token owed for deletion. Rows minted before this
- * existed hold none and keep the permission-set-name check alone.
- */
 const SLOT_GRANT_FINGERPRINT_PREFIX = 'slot_grant_fingerprint:';
-/** Per slot: the minting policy's identity digest, so narrowing `policy.identity` revokes the token. */
 const SLOT_POLICY_IDENTITY_DIGEST_PREFIX = 'slot_identity_digest:';
-
+const LEGACY_SIDECAR_PREFIXES = [
+  SLOT_ROUTES_BY_SCRIPT_PREFIX,
+  SLOT_GRANT_FINGERPRINT_PREFIX,
+  SLOT_POLICY_IDENTITY_DIGEST_PREFIX,
+] as const;
+/** Page size for draining legacy sidecars; `kv.list` stops at its 1000-entry default otherwise. */
+const LEGACY_SIDECAR_PAGE_SIZE = 1000;
 /**
- * The canonical text whose SHA-256 fingerprints a grant's compiled coverage: its permission
- * groups (id, scope and name, sorted by id), zones, intended scripts and routes, script tags,
- * per-script route tuples and per-script group narrowing, sorted. Limits and lifetime move no
- * privilege a minted token carries, so they stay out. Mirrors `dynamicKey` in `policy/load.ts`.
+ * Written to a metadata column whose legacy KV sidecar held an unusable value, so the row fails
+ * closed (revoked on mismatch, or expecting no route) instead of being grandfathered as a row
+ * minted before the column existed. Neither valid routes JSON nor any fingerprint or digest.
  */
-export function deployGrantCoverageSource(grant: CloudflareDeployGrant): string {
-  // JSON tuples, never a delimiter join: a group name may embed `+id:scope:name` text, and an
-  // unescaped join would read it back as separate groups.
-  const groups = JSON.stringify(
-    [...grant.permissionGroups]
-      .sort((a, b) => a.id.localeCompare(b.id))
-      .map(group => [group.id, group.scope, group.name])
-  );
-  const tags =
-    grant.scriptTags === undefined
-      ? ''
-      : `:tags:${JSON.stringify(
-          Object.entries(grant.scriptTags).sort(([left], [right]) => left.localeCompare(right))
-        )}`;
-  const routesByScript =
-    grant.intendedRoutesByScript === undefined
-      ? ''
-      : `:routesByScript:${JSON.stringify(
-          Object.entries(grant.intendedRoutesByScript)
-            .sort(([left], [right]) => left.localeCompare(right))
-            .map(([script, patterns]) => [script, [...patterns].sort()])
-        )}`;
-  const groupsByScript =
-    grant.permissionGroupsByScript === undefined
-      ? ''
-      : `:groupsByScript:${JSON.stringify(
-          Object.entries(grant.permissionGroupsByScript)
-            .sort(([left], [right]) => left.localeCompare(right))
-            .map(([script, groupIds]) => [script, [...groupIds].sort()])
-        )}`;
-  const allScripts = grant.allowAllScripts === true ? ':allScripts' : '';
-  return `${groups}:${JSON.stringify([...grant.zones].sort())}:${JSON.stringify([...grant.intendedScripts].sort())}:${JSON.stringify([...grant.intendedRoutes].sort())}${tags}${allScripts}${routesByScript}${groupsByScript}`;
-}
+const UNUSABLE_LEGACY_SIDECAR = '!unusable-legacy-sidecar';
 
 /**
  * The selected script tags a stored row's intended scripts resolve to under the current grant:
@@ -401,9 +610,10 @@ function selectedTagsForRow(
   if (grant.scriptTags === undefined) return undefined;
   const everyTag = Object.values(grant.scriptTags);
   const grantScripts = [...intendedScripts].sort();
+  const sortedGrantScripts = [...grant.intendedScripts].sort();
   const allGrantScripts =
-    grantScripts.length === grant.intendedScripts.length &&
-    grantScripts.every((script, index) => script === [...grant.intendedScripts].sort()[index]);
+    grantScripts.length === sortedGrantScripts.length &&
+    grantScripts.every((script, index) => script === sortedGrantScripts[index]);
   if (grant.allowAllScripts === true && allGrantScripts) return everyTag;
   if (intendedScripts.length === 1) {
     const [onlyScript] = intendedScripts;
@@ -415,13 +625,10 @@ function selectedTagsForRow(
 
 /**
  * The script name a selected tag maps under, when it is reserved for another workload or name,
- * or `*` when the grant would mint account-wide Workers Scripts Write outside the sole
- * exceptions: `deployTokenPolicies` puts `scriptsWriteGroupId` on resource `*` exactly when no
- * tags are selected, which can deploy every reserved Worker. That path is allowed only for
- * `ACCOUNT_WIDE_SCRIPTS_WORKLOADS` (`ci-deploy-o11y` and `ci-deploy-kilo-bench`, until T6-A1/A2
- * tags their Workers) with no `scriptTags` at all; with `scriptTags` declared but none selected
- * it fails closed for every workload. A grant without that group cannot write scripts
- * account-wide, so an unscoped mint of its other groups is no reserved-tag violation.
+ * or `*` when the grant would mint account-wide Workers Scripts Write: `deployTokenPolicies` puts
+ * `scriptsWriteGroupId` on resource `*` whenever no tags are selected, which can deploy every
+ * reserved Worker, so that path fails closed for every workload. A grant without that group cannot
+ * write scripts account-wide, so an unscoped mint of its other groups is no reserved-tag violation.
  */
 function reservedScriptTagViolation(
   pins: CloudflareDeployPins,
@@ -434,9 +641,6 @@ function reservedScriptTagViolation(
     group => group.id === pins.scriptsWriteGroupId && group.scope === 'account'
   );
   if (hasAccountWideScripts && selectedTags === undefined) {
-    if (scriptTags === undefined && ACCOUNT_WIDE_SCRIPTS_WORKLOADS.includes(workload)) {
-      return undefined;
-    }
     return '*';
   }
   if (scriptTags === undefined || selectedTags === undefined) return undefined;
@@ -460,9 +664,29 @@ function reservedScriptTagViolation(
 }
 
 /**
- * Canonical source of a minted token's full privilege fingerprint: the grant coverage above plus
+ * The pre-consolidation grant that still declared the account-wide Workers Scripts Write group
+ * next to `scriptTags`. Scoped mints already replaced that group with the per-Worker role, so
+ * tokens minted before the declaration was dropped carry the same Cloudflare policies as tokens
+ * minted after it; grandfathering this grant's fingerprint keeps an in-flight deploy alive across
+ * rollout without accepting any narrower grant.
+ */
+function legacyScopedScriptsWriteGrant(
+  grant: CloudflareDeployGrant,
+  pins: CloudflareDeployPins
+): CloudflareDeployGrant | undefined {
+  if (grant.scriptTags === undefined) return undefined;
+  if (grant.permissionGroups.some(group => group.id === pins.scriptsWriteGroupId)) return undefined;
+  const group = pins.allowedGroups.find(
+    candidate => candidate.id === pins.scriptsWriteGroupId && candidate.scope === 'account'
+  );
+  if (group === undefined) return undefined;
+  return { ...grant, permissionGroups: [...grant.permissionGroups, group] };
+}
+
+/**
+ * Canonical source of a minted token's full privilege fingerprint: the shared grant coverage plus
  * the account, the resolved script-tag selection and the canonical `deployTokenPolicies` output
- * for that scope (which carries the pinned `perWorkerScriptsGroup` id and the
+ * for that scope (which carries the selected Worker role id and the
  * `scriptsWriteGroupId` account-group exclusion). Re-pinning either group to narrower
  * privileges changes this source for the tokens scoped to it, and only those.
  */
@@ -472,27 +696,23 @@ export function deployGrantFingerprintSource(
   pins: CloudflareDeployPins,
   selectedTags: readonly string[] | undefined,
   /** The minted script, when the mint named one: its narrowed groups enter the policies. */
-  script?: string
+  script?: string,
+  /** Opt-in to the pre-consolidation first-character resource-key order, for rollouts. */
+  options?: { legacyResourceKeyOrder?: boolean }
 ): string {
-  const canonicalPolicy = (policy: CloudflareTokenPolicy): string =>
-    JSON.stringify([
-      policy.effect,
-      policy.permission_groups.map(group => group.id).sort(),
-      Object.entries(policy.resources)
-        .map(([name, value]) => [
-          name,
-          typeof value === 'string'
-            ? value
-            : Object.entries(value).sort(([left], [right]) => left.localeCompare(right)),
-        ])
-        .sort(([left], [right]) => String(left[0]).localeCompare(String(right[0]))),
-    ]);
   const policies = deployTokenPolicies(accountId ?? '', grant, {
     scriptTags: selectedTags,
     pins,
     script,
   })
-    .map(canonicalPolicy)
+    .map(policy =>
+      canonicalTokenPolicy(
+        policy.effect,
+        policy.permission_groups.map(group => group.id),
+        policy.resources,
+        options
+      )
+    )
     .sort();
   return JSON.stringify([
     deployGrantCoverageSource(grant),
@@ -504,9 +724,29 @@ export function deployGrantFingerprintSource(
 
 const StringListSchema = z.array(z.string());
 const RoutesByScriptSchema = z.record(z.string(), z.array(z.string()));
+
+/** Legacy routes sidecar as canonical `intended_routes_by_script` text, or undefined if invalid. */
+function legacyRoutesColumnValue(value: unknown): string | undefined {
+  if (typeof value === 'string') {
+    try {
+      return RoutesByScriptSchema.safeParse(JSON.parse(value)).success ? value : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  const parsed = RoutesByScriptSchema.safeParse(value);
+  return parsed.success ? JSON.stringify(parsed.data) : undefined;
+}
 const ScriptBaselineSchema = z.object({ names: z.array(z.string()), listedAt: z.number() });
+const SCRIPT_EVIDENCE_CURSOR_KEY = 'window_check_script_evidence_cursor';
 const ROUTE_EVIDENCE_CURSOR_KEY = 'window_check_route_evidence_cursor';
-const RouteEvidenceCursorSchema = z.object({
+const DOMAIN_EVIDENCE_CURSOR_KEY = 'window_check_domain_evidence_cursor';
+const EVIDENCE_CURSOR_KEYS = [
+  SCRIPT_EVIDENCE_CURSOR_KEY,
+  ROUTE_EVIDENCE_CURSOR_KEY,
+  DOMAIN_EVIDENCE_CURSOR_KEY,
+] as const;
+const EvidenceCursorSchema = z.object({
   signature: z.string(),
   offset: z.number().int().nonnegative(),
   /** Signature-mismatch restarts while paging this evidence; bounded by the window-check attempts. */
@@ -523,7 +763,7 @@ function liveTokens(live: LiveWindow[]) {
     tokenIds: live.flatMap(window => (window.row.tokenId === null ? [] : [window.row.tokenId])),
     workloads: [...new Set(live.map(window => window.row.workload))],
     runIds: [...new Set(live.map(window => window.row.runId))],
-    intendedScripts: [...new Set(live.flatMap(window => window.intended))],
+    intendedScripts: [...new Set(live.flatMap(window => [...window.intended]))],
   };
 }
 
@@ -575,6 +815,7 @@ export class DeployTokenDO extends DurableObject<Env> {
   readonly #stream: string;
   /** The `/ci/minting` read's client, logged in as the minting identity. */
   readonly #manager: InfisicalClient;
+  readonly #alarmRuns = new AlarmRuns();
   /** Deletions in flight, by token id: concurrent ones (callers and the alarm) share one call. */
   readonly #deleting = new Map<string, Promise<DeployTokenDeletionResult>>();
   /** The slots of the creations this instance is running; a `pending` row outside it was cut off. */
@@ -616,6 +857,7 @@ export class DeployTokenDO extends DurableObject<Env> {
       await ensureSchemaVersion(ctx.storage, migrations.journal.entries.length, () =>
         migrate(this.#db, migrations)
       );
+      this.#backfillLegacySidecars();
       const hold = this.#db
         .select()
         .from(schema.deployTokenCredentialHold)
@@ -681,32 +923,35 @@ export class DeployTokenDO extends DurableObject<Env> {
     const computedPolicyIdentityDigest = await policyIdentityDigest(bundledPolicy);
     if (
       input.policyIdentityDigest !== undefined &&
-      input.policyIdentityDigest !== computedPolicyIdentityDigest
+      input.policyIdentityDigest !== (await mintPolicyIdentityDigest(bundledPolicy))
     ) {
       return UNAVAILABLE;
     }
     const { script } = input;
-    const { scriptTags } = grant;
-    let selectedTags: readonly string[] | undefined;
-    if (script !== undefined) {
-      const tag =
-        scriptTags !== undefined && Object.hasOwn(scriptTags, script) && scriptTags[script];
-      if (!tag) {
-        console.error('sts: deploy token refused: the grant maps no script tag for this Worker', {
-          workload: caller.workload,
-          script,
-        });
-        return { status: 'refused', reason: 'script_not_allowed' };
-      }
-      selectedTags = [tag];
-    } else if (scriptTags !== undefined) {
-      if (grant.allowAllScripts !== true) {
-        console.error('sts: deploy token refused: a scoped grant minted without a script', {
-          workload: caller.workload,
-        });
-        return { status: 'refused', reason: 'script_not_allowed' };
-      }
-      selectedTags = Object.values(scriptTags);
+    const selection = selectDeployTokenScriptTags(grant, script);
+    if (!selection.ok) {
+      console.error('sts: deploy token: script not allowed', { workload: caller.workload, script });
+      return { status: 'refused', reason: selection.reason };
+    }
+    const { selectedTags } = selection;
+    // The caller and this object can run different versions, and this object's compiled grant can
+    // be the older, broader one. A mismatch mints nothing until both sides hold the same policy.
+    if (deployGrantCoverageSource(input.grant) !== deployGrantCoverageSource(grant)) {
+      console.warn('sts: deploy token refused: the caller holds a different compiled grant', {
+        workload: caller.workload,
+      });
+      return UNAVAILABLE;
+    }
+    if (
+      input.attestationJti !== undefined &&
+      !consumeGithubOidcJti(
+        this.ctx.storage,
+        input.attestationJti,
+        input.attestationExp,
+        Date.now()
+      )
+    ) {
+      return { status: 'refused', reason: 'identity_rejected' };
     }
     // Defense in depth past the loader: a reserved tag may only be minted by its dedicated
     // workload under its own script name, and account-wide Scripts Write only by the sole
@@ -741,6 +986,7 @@ export class DeployTokenDO extends DurableObject<Env> {
         retryAfterSeconds: retryAfterSeconds(entryHoldUntil - callStartedAt),
       };
     }
+    const { zones } = deployTokenScope(grant, script);
     const forbidden = grant.permissionGroups
       .map(group => group.id)
       .filter(id => pins.forbiddenGroupIds.includes(id));
@@ -757,6 +1003,7 @@ export class DeployTokenDO extends DurableObject<Env> {
         )
         .map(group => group.id),
       ...grant.zones.filter(zone => !pins.allowedZones[this.#config.environment].includes(zone)),
+      ...zones.filter(zone => !grant.zones.includes(zone)),
     ];
     if (forbidden.length > 0 || outside.length > 0) {
       // The loader refuses such a grant; this holds even for a grant that did not pass it.
@@ -767,6 +1014,23 @@ export class DeployTokenDO extends DurableObject<Env> {
       });
       return UNAVAILABLE;
     }
+    const routesByScript = (() => {
+      const tuples = grant.intendedRoutesByScript;
+      if (tuples === undefined) return null;
+      return script === undefined
+        ? tuples
+        : Object.hasOwn(tuples, script)
+          ? { [script]: tuples[script] }
+          : {};
+    })();
+    const fingerprintSource = deployGrantFingerprintSource(
+      grant,
+      accountId,
+      pins,
+      selectedTags,
+      script
+    );
+    const grantFingerprint = await sha256Base64Url(fingerprintSource);
     let lastResult: DeployTokenMintResult = UNAVAILABLE;
     for (let attempt = 0; attempt <= DEPLOY_TOKEN_CREATE_MAX_RETRIES; attempt += 1) {
       const attemptStartedAt = Date.now();
@@ -798,38 +1062,22 @@ export class DeployTokenDO extends DurableObject<Env> {
           runId: caller.run.runId,
           permissionSet: grant.permissionSet,
           state: 'pending',
+          windowCheck:
+            bundledPolicy.identity.kind === 'github-oidc' &&
+            isPinnedInfraPlanPolicy(bundledPolicy, bundledPolicy.identity)
+              ? 'not_applicable'
+              : null,
           createdAt: attemptStartedAt,
           expiresAt: deadline,
           intendedScripts: JSON.stringify(script === undefined ? grant.intendedScripts : [script]),
           intendedRoutes: JSON.stringify(grant.intendedRoutes),
-          zones: JSON.stringify(grant.zones),
+          intendedRoutesByScript: routesByScript === null ? null : JSON.stringify(routesByScript),
+          grantFingerprint,
+          policyIdentityDigest: computedPolicyIdentityDigest,
+          zones: JSON.stringify(zones),
         })
         .returning({ slot: schema.deployToken.slot })
         .get();
-      const routesByScriptKey = `${SLOT_ROUTES_BY_SCRIPT_PREFIX}${slot}`;
-      const tuples = grant.intendedRoutesByScript;
-      if (tuples === undefined) {
-        // A slot left over from an earlier row never lends that row's tuples to this one.
-        this.ctx.storage.kv.delete(routesByScriptKey);
-      } else {
-        const narrowed =
-          script === undefined
-            ? tuples
-            : Object.hasOwn(tuples, script)
-              ? { [script]: tuples[script] }
-              : {};
-        this.ctx.storage.kv.put(routesByScriptKey, narrowed);
-      }
-      this.ctx.storage.kv.put(
-        `${SLOT_GRANT_FINGERPRINT_PREFIX}${slot}`,
-        await sha256Base64Url(
-          deployGrantFingerprintSource(grant, accountId, pins, selectedTags, script)
-        )
-      );
-      this.ctx.storage.kv.put(
-        `${SLOT_POLICY_IDENTITY_DIGEST_PREFIX}${slot}`,
-        computedPolicyIdentityDigest
-      );
       this.#creating.add(slot);
       let outcome: { result: DeployTokenMintResult; retryDelayMs: number | null };
       try {
@@ -840,7 +1088,7 @@ export class DeployTokenDO extends DurableObject<Env> {
           slot,
           caller,
           grant,
-          { script, selectedTags },
+          { script, selectedTags, zones },
           accountId,
           deadline
         );
@@ -869,7 +1117,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     slot: number,
     caller: DeployTokenAuditCaller,
     grant: CloudflareDeployGrant,
-    scope: { script?: string; selectedTags?: readonly string[] },
+    scope: { script?: string; selectedTags?: readonly string[]; zones: string[] },
     accountId: string,
     deadline: number
   ): Promise<{ result: DeployTokenMintResult; retryDelayMs: number | null }> {
@@ -1015,7 +1263,7 @@ export class DeployTokenDO extends DurableObject<Env> {
               scope.selectedTags === undefined
                 ? grant.permissionGroups.map(group => group.id)
                 : policies.flatMap(policy => policy.permission_groups.map(group => group.id)),
-            zones: grant.zones,
+            zones: scope.zones,
             intendedScripts: grant.intendedScripts,
             ...(scope.script === undefined ? {} : { script: scope.script }),
           })
@@ -1185,8 +1433,13 @@ export class DeployTokenDO extends DurableObject<Env> {
    * 401 to the minting credential, or 401 or 403 to a list), the alarm makes no Cloudflare call
    * and reads no credential.
    */
-  async alarm(): Promise<void> {
+  alarm(): Promise<void> {
+    return this.#alarmRuns.run(() => this.#runAlarm());
+  }
+
+  async #runAlarm(): Promise<void> {
     this.#alarm.clear();
+    this.#backfillLegacySidecars();
     let failed = false;
     try {
       await this.#audit.relay(this.#stream);
@@ -1197,17 +1450,7 @@ export class DeployTokenDO extends DurableObject<Env> {
       });
     }
     let now = Date.now();
-    this.#db
-      .update(schema.deployToken)
-      .set({ deleteCause: 'expired' })
-      .where(
-        and(
-          eq(schema.deployToken.state, 'active'),
-          isNull(schema.deployToken.deleteCause),
-          lte(schema.deployToken.expiresAt, now)
-        )
-      )
-      .run();
+    expireDeployTokensQuery(this.#db, now).run();
     await this.#markWithdrawnGrants();
     await this.#endInterruptedCreations(now);
     await this.#checkWindowsIfDue(now);
@@ -1232,20 +1475,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     await this.#sweepIfDue(Date.now(), DEPLOY_TOKEN_DELETES_PER_ALARM - owed.length - retried);
     now = Date.now();
     this.#audit.pruneIfDue(now);
-    const pruned = this.#db
-      .delete(schema.deployToken)
-      .where(
-        and(
-          prunable,
-          lt(
-            sql`coalesce(${schema.deployToken.endedAt}, ${schema.deployToken.expiresAt})`,
-            now - DEPLOY_TOKEN_ROW_RETENTION_MS
-          )
-        )
-      )
-      .returning({ slot: schema.deployToken.slot })
-      .all();
-    for (const { slot } of pruned) this.#forgetRouteTuples(slot);
+    pruneEndedDeployTokensQuery(this.#db, now - DEPLOY_TOKEN_ROW_RETENTION_MS).all();
     await this.#scheduleAlarm(Date.now(), failed, true);
   }
 
@@ -1258,16 +1488,7 @@ export class DeployTokenDO extends DurableObject<Env> {
    * before fingerprints existed holds none and is judged on the permission-set name alone.
    */
   async #markWithdrawnGrants(): Promise<void> {
-    const rows = this.#db
-      .select({
-        slot: schema.deployToken.slot,
-        workload: schema.deployToken.workload,
-        permissionSet: schema.deployToken.permissionSet,
-        intendedScripts: schema.deployToken.intendedScripts,
-      })
-      .from(schema.deployToken)
-      .where(and(eq(schema.deployToken.state, 'active'), isNull(schema.deployToken.deleteCause)))
-      .all();
+    const rows = activeDeployTokensQuery(this.#db).all();
     if (rows.length === 0) return;
     const index = (this.constructor as typeof DeployTokenDO).policyIndexOverride ?? policyIndex;
     const pins = (this.constructor as typeof DeployTokenDO).cloudflareDeployPins;
@@ -1277,66 +1498,143 @@ export class DeployTokenDO extends DurableObject<Env> {
         permissionSet: string | null;
         grant: CloudflareDeployGrant | undefined;
         policy: ReturnType<PolicyIndex['get']>;
+        identityDigest?: string;
+        coverageHash?: string;
+        fingerprints: Map<string, string>;
+        legacyFingerprints: Map<string, string>;
+        legacyScriptsWriteFingerprints: Map<string, string | null>;
       }
     >();
     for (const row of rows) {
       let live = grants.get(row.workload);
       if (live === undefined) {
         const policy = index.get(this.#config.environment, row.workload);
-        const grant = policy === null ? undefined : cloudflareDeployGrant(policy);
-        live = { permissionSet: grant?.permissionSet ?? null, grant, policy };
+        const compiledGrant = policy === null ? undefined : cloudflareDeployGrant(policy);
+        live = {
+          permissionSet: compiledGrant?.permissionSet ?? null,
+          grant: compiledGrant,
+          policy,
+          fingerprints: new Map(),
+          legacyFingerprints: new Map(),
+          legacyScriptsWriteFingerprints: new Map(),
+        };
         grants.set(row.workload, live);
       }
-      const storedIdentityDigest = this.ctx.storage.kv.get<string>(
-        `${SLOT_POLICY_IDENTITY_DIGEST_PREFIX}${row.slot}`
-      );
+      const grant = live.grant;
+      let intendedScripts: string[] | undefined;
+      const intendedScriptsOfRow = () => {
+        if (intendedScripts === undefined) {
+          const intended = StringListSchema.safeParse(JSON.parse(row.intendedScripts));
+          intendedScripts = intended.success ? intended.data : [];
+        }
+        return intendedScripts;
+      };
+      let selectedTags: readonly string[] | undefined;
+      let selectedTagsComputed = false;
+      const selectedTagsOfRow = (current: CloudflareDeployGrant) => {
+        if (!selectedTagsComputed) {
+          selectedTags = selectedTagsForRow(current, intendedScriptsOfRow());
+          selectedTagsComputed = true;
+        }
+        return selectedTags;
+      };
+      const storedIdentityDigest =
+        row.policyIdentityDigest === null ? undefined : row.policyIdentityDigest;
       // A row minted before identity digests were stored holds none and is grandfathered
       // until natural expiry, like a pre-fingerprint row.
-      const identityMatches =
-        storedIdentityDigest === undefined ||
-        live.policy === null ||
-        storedIdentityDigest === (await policyIdentityDigest(live.policy));
-      const stored = this.ctx.storage.kv.get<string>(`${SLOT_GRANT_FINGERPRINT_PREFIX}${row.slot}`);
+      let identityMatches = true;
+      if (storedIdentityDigest !== undefined && live.policy !== null) {
+        if (live.identityDigest === undefined) {
+          live.identityDigest = await policyIdentityDigest(live.policy);
+        }
+        identityMatches = storedIdentityDigest === live.identityDigest;
+      }
+      const stored = row.grantFingerprint === null ? undefined : row.grantFingerprint;
       let fingerprintMatches = stored === undefined;
-      if (!fingerprintMatches && live.grant !== undefined) {
-        const intended = StringListSchema.safeParse(JSON.parse(row.intendedScripts));
-        const intendedScripts = intended.success ? intended.data : [];
-        const selectedTags = selectedTagsForRow(live.grant, intendedScripts);
+      if (!fingerprintMatches && grant !== undefined) {
+        const rowScripts = intendedScriptsOfRow();
+        const rowTags = selectedTagsOfRow(grant);
         // A scoped mint stored its one script; only it narrows the fingerprint's policies.
         const rowScript =
-          selectedTags !== undefined && intendedScripts.length === 1
-            ? intendedScripts[0]
-            : undefined;
-        const fingerprint = await sha256Base64Url(
-          deployGrantFingerprintSource(
-            live.grant,
-            this.#config.cloudflareDeployAccountId,
-            pins,
-            selectedTags,
-            rowScript
-          )
-        );
-        // Rows minted before policies entered the fingerprint hold its coverage-only hash;
-        // accepting it grandfathers them until expiry instead of revoking every live token
-        // on this deploy, while newly minted rows are judged on the full fingerprint.
-        const coverageOnly = await sha256Base64Url(deployGrantCoverageSource(live.grant));
-        fingerprintMatches = stored === fingerprint || stored === coverageOnly;
+          rowTags !== undefined && rowScripts.length === 1 ? rowScripts[0] : undefined;
+        // Grant fingerprints are a pure function of the workload's grant and this row's
+        // selection, so rows of one sweep that share them share a single digest.
+        const fingerprintKey = `${rowTags === undefined ? '\u0000' : rowTags.join(',')}\u0001${rowScript ?? ''}`;
+        let fingerprint = live.fingerprints.get(fingerprintKey);
+        if (fingerprint === undefined) {
+          fingerprint = await sha256Base64Url(
+            deployGrantFingerprintSource(
+              grant,
+              this.#config.cloudflareDeployAccountId,
+              pins,
+              rowTags,
+              rowScript
+            )
+          );
+          live.fingerprints.set(fingerprintKey, fingerprint);
+        }
+        if (stored === fingerprint) {
+          fingerprintMatches = true;
+        } else {
+          // A token minted by an instance before the resource-key sort fix holds the legacy
+          // first-character-order fingerprint: accepting it grandfathers the in-flight token
+          // across rollout, while newly minted rows are judged on the canonical fingerprint.
+          let legacyFingerprint = live.legacyFingerprints.get(fingerprintKey);
+          if (legacyFingerprint === undefined) {
+            legacyFingerprint = await sha256Base64Url(
+              deployGrantFingerprintSource(
+                grant,
+                this.#config.cloudflareDeployAccountId,
+                pins,
+                rowTags,
+                rowScript,
+                { legacyResourceKeyOrder: true }
+              )
+            );
+            live.legacyFingerprints.set(fingerprintKey, legacyFingerprint);
+          }
+          // Rows minted before policies entered the fingerprint hold its coverage-only hash;
+          // accepting it grandfathers them until expiry instead of revoking every live token
+          // on this deploy, while newly minted rows are judged on the full fingerprint.
+          if (live.coverageHash === undefined) {
+            live.coverageHash = await sha256Base64Url(deployGrantCoverageSource(grant));
+          }
+          // A scoped token minted while `permissionGroups` still listed the account-wide
+          // Workers Scripts Write group keeps the same Cloudflare policies once that unused
+          // declaration is dropped; accept its prior fingerprint for the rollout.
+          let legacyScriptsWriteFingerprint =
+            live.legacyScriptsWriteFingerprints.get(fingerprintKey);
+          if (legacyScriptsWriteFingerprint === undefined) {
+            const legacyGrant = legacyScopedScriptsWriteGrant(grant, pins);
+            legacyScriptsWriteFingerprint =
+              legacyGrant === undefined
+                ? null
+                : await sha256Base64Url(
+                    deployGrantFingerprintSource(
+                      legacyGrant,
+                      this.#config.cloudflareDeployAccountId,
+                      pins,
+                      rowTags,
+                      rowScript
+                    )
+                  );
+            live.legacyScriptsWriteFingerprints.set(fingerprintKey, legacyScriptsWriteFingerprint);
+          }
+          fingerprintMatches =
+            stored === legacyFingerprint ||
+            stored === live.coverageHash ||
+            (legacyScriptsWriteFingerprint !== null && stored === legacyScriptsWriteFingerprint);
+        }
       }
       // A live token minted before a tag was reserved (or under a grant the loader would now
       // refuse) is withdrawn, not left to run to expiry.
       let reservedViolation: string | undefined;
-      if (
-        live.grant !== undefined &&
-        live.permissionSet === row.permissionSet &&
-        fingerprintMatches
-      ) {
-        const intended = StringListSchema.safeParse(JSON.parse(row.intendedScripts));
-        const rowScripts = intended.success ? intended.data : [];
+      if (grant !== undefined && live.permissionSet === row.permissionSet && fingerprintMatches) {
         reservedViolation = reservedScriptTagViolation(
           pins,
           row.workload,
-          live.grant,
-          selectedTagsForRow(live.grant, rowScripts)
+          grant,
+          selectedTagsOfRow(grant)
         );
       }
       if (
@@ -1366,10 +1664,7 @@ export class DeployTokenDO extends DurableObject<Env> {
    * after the budget ended, plus Cloudflare's tolerance.
    */
   async #endInterruptedCreations(now: number): Promise<void> {
-    const interrupted = this.#db
-      .select()
-      .from(schema.deployToken)
-      .where(and(eq(schema.deployToken.state, 'pending'), lt(schema.deployToken.expiresAt, now)))
+    const interrupted = interruptedCreationsQuery(this.#db, now)
       .all()
       .filter(row => !this.#creating.has(row.slot));
     for (const row of interrupted) {
@@ -1397,9 +1692,10 @@ export class DeployTokenDO extends DurableObject<Env> {
   /**
    * The refusal while this environment holds `DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING` tokens that
    * may exist at Cloudflare and count against the account's 500-token cap: creations in progress,
-   * handed-over tokens until deleted, tokens whose deletion is owed, creations whose outcome is
-   * unknown recently enough that a lost token may still exist (its expiry plus the sweep's delay),
-   * and tokens the sweep found but could not delete yet.
+   * handed-over tokens until deleted, tokens whose deletion is owed, failed outcome-unknown creations
+   * without a token id whose `createdAt` is newer than now minus the mint budget, maximum token TTL,
+   * and two expiry tolerances (so any lost token could still exist), and tokens the sweep found but
+   * could not delete yet.
    */
   #accountLimit(now: number): DeployTokenMintResult | null {
     const lostSince =
@@ -1407,22 +1703,7 @@ export class DeployTokenDO extends DurableObject<Env> {
       DEPLOY_TOKEN_MINT_BUDGET_MS -
       CLOUDFLARE_DEPLOY_MAX_TTL_SECONDS * 1000 -
       2 * DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS;
-    const row = this.#db
-      .select({ outstanding: sql<number>`count(*)` })
-      .from(schema.deployToken)
-      .where(
-        or(
-          inArray(schema.deployToken.state, ['pending', 'active']),
-          isNotNull(schema.deployToken.deleteCause),
-          and(
-            eq(schema.deployToken.state, 'failed'),
-            isNull(schema.deployToken.tokenId),
-            eq(schema.deployToken.outcomeUnknown, true),
-            gt(schema.deployToken.createdAt, lostSince)
-          )
-        )
-      )
-      .get();
+    const row = accountLimitQuery(this.#db, lostSince).get();
     const stuck = this.#db
       .select({ count: sql<number>`count(*)` })
       .from(schema.deployTokenSweepRetry)
@@ -1448,17 +1729,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     grant: CloudflareDeployGrant,
     now: number
   ): DeployTokenMintResult | null {
-    const active = this.#db
-      .select({ expiresAt: schema.deployToken.expiresAt })
-      .from(schema.deployToken)
-      .where(
-        and(
-          eq(schema.deployToken.workload, workload),
-          inArray(schema.deployToken.state, ['pending', 'active']),
-          gt(schema.deployToken.expiresAt, now)
-        )
-      )
-      .all();
+    const active = activeWorkloadTokensQuery(this.#db, workload, now).all();
     if (active.length >= grant.maxActive) {
       const soonest = Math.min(...active.map(row => row.expiresAt));
       return {
@@ -1588,7 +1859,6 @@ export class DeployTokenDO extends DurableObject<Env> {
     retryAfterMs: number | null = null
   ): Promise<DeployTokenMintResult> {
     this.#db.delete(schema.deployToken).where(eq(schema.deployToken.slot, slot)).run();
-    this.#forgetRouteTuples(slot);
     return {
       status: 'unavailable',
       retryAfterSeconds:
@@ -1596,11 +1866,117 @@ export class DeployTokenDO extends DurableObject<Env> {
     };
   }
 
-  /** Removes a slot's route tuples and grant fingerprint with its row, so KV holds none for a row that is gone. */
-  #forgetRouteTuples(slot: number): void {
-    this.ctx.storage.kv.delete(`${SLOT_ROUTES_BY_SCRIPT_PREFIX}${slot}`);
-    this.ctx.storage.kv.delete(`${SLOT_GRANT_FINGERPRINT_PREFIX}${slot}`);
-    this.ctx.storage.kv.delete(`${SLOT_POLICY_IDENTITY_DIGEST_PREFIX}${slot}`);
+  /**
+   * Migrates legacy per-slot KV sidecars into their canonical `deploy_token` columns and deletes
+   * every legacy sidecar key. A non-NULL column is canonical and is never overwritten. The
+   * listing (paged through every `kv.list` page so no legacy key is left behind), lookups (chunked
+   * to 90 slots per query), updates, and deletes share one synchronous transaction, so a reader
+   * never observes a key whose value is not yet in SQLite. Malformed keys and keys without a row
+   * are drained; malformed values for a row store `UNUSABLE_LEGACY_SIDECAR` so the row fails
+   * closed. Runs on cold start after schema setup and at the start of every alarm, before grant
+   * and window checks.
+   */
+  #backfillLegacySidecars(): void {
+    this.ctx.storage.transactionSync(() => {
+      type Sidecar = { key: string; prefix: string; slot: number | null; value: unknown };
+      const sidecars: Sidecar[] = [];
+      const slots = new Set<number>();
+      for (const prefix of LEGACY_SIDECAR_PREFIXES) {
+        let startAfter: string | undefined;
+        for (;;) {
+          const page = [
+            ...this.ctx.storage.kv.list<unknown>({
+              prefix,
+              limit: LEGACY_SIDECAR_PAGE_SIZE,
+              ...(startAfter === undefined ? {} : { startAfter }),
+            }),
+          ];
+          for (const [key, value] of page) {
+            startAfter = key;
+            const suffix = key.slice(prefix.length);
+            const slot = /^[1-9]\d*$/.test(suffix) ? Number(suffix) : null;
+            const validSlot = slot !== null && Number.isSafeInteger(slot) ? slot : null;
+            sidecars.push({ key, prefix, slot: validSlot, value });
+            if (validSlot !== null) slots.add(validSlot);
+          }
+          if (page.length < LEGACY_SIDECAR_PAGE_SIZE) break;
+        }
+      }
+      if (sidecars.length === 0) return;
+      const rows = new Map<
+        number,
+        {
+          intendedRoutesByScript: string | null;
+          grantFingerprint: string | null;
+          policyIdentityDigest: string | null;
+        }
+      >();
+      const sortedSlots = [...slots].sort((left, right) => left - right);
+      for (let start = 0; start < sortedSlots.length; start += 90) {
+        const chunk = sortedSlots.slice(start, start + 90);
+        const found = this.#db
+          .select({
+            slot: schema.deployToken.slot,
+            intendedRoutesByScript: schema.deployToken.intendedRoutesByScript,
+            grantFingerprint: schema.deployToken.grantFingerprint,
+            policyIdentityDigest: schema.deployToken.policyIdentityDigest,
+          })
+          .from(schema.deployToken)
+          .where(inArray(schema.deployToken.slot, chunk))
+          .all();
+        for (const row of found) rows.set(row.slot, row);
+      }
+      const updates = new Map<
+        number,
+        {
+          intendedRoutesByScript?: string;
+          grantFingerprint?: string;
+          policyIdentityDigest?: string;
+        }
+      >();
+      for (const sidecar of sidecars) {
+        const slot = sidecar.slot;
+        const row = slot === null ? undefined : rows.get(slot);
+        if (row !== undefined && slot !== null) {
+          const update = updates.get(slot) ?? {};
+          if (
+            sidecar.prefix === SLOT_ROUTES_BY_SCRIPT_PREFIX &&
+            row.intendedRoutesByScript === null &&
+            update.intendedRoutesByScript === undefined
+          ) {
+            update.intendedRoutesByScript =
+              legacyRoutesColumnValue(sidecar.value) ?? UNUSABLE_LEGACY_SIDECAR;
+          } else if (
+            sidecar.prefix === SLOT_GRANT_FINGERPRINT_PREFIX &&
+            row.grantFingerprint === null &&
+            update.grantFingerprint === undefined
+          ) {
+            update.grantFingerprint =
+              typeof sidecar.value === 'string' && sidecar.value.length > 0
+                ? sidecar.value
+                : UNUSABLE_LEGACY_SIDECAR;
+          } else if (
+            sidecar.prefix === SLOT_POLICY_IDENTITY_DIGEST_PREFIX &&
+            row.policyIdentityDigest === null &&
+            update.policyIdentityDigest === undefined
+          ) {
+            update.policyIdentityDigest =
+              typeof sidecar.value === 'string' && sidecar.value.length > 0
+                ? sidecar.value
+                : UNUSABLE_LEGACY_SIDECAR;
+          }
+          if (Object.keys(update).length > 0) updates.set(slot, update);
+        }
+        this.ctx.storage.kv.delete(sidecar.key);
+      }
+      for (const [slot, update] of updates) {
+        this.#db
+          .update(schema.deployToken)
+          .set(update)
+          .where(eq(schema.deployToken.slot, slot))
+          .run();
+      }
+    });
   }
 
   /** Earliest time token creation may call Cloudflare again (429 hold or create-only 503 hold). */
@@ -1821,20 +2197,7 @@ export class DeployTokenDO extends DurableObject<Env> {
    */
   #owedDeletions(dueBy: number, limit: number): DeployTokenRow[] {
     if (limit <= 0) return [];
-    return this.#db
-      .select()
-      .from(schema.deployToken)
-      .where(
-        and(
-          isNotNull(schema.deployToken.deleteCause),
-          isNotNull(schema.deployToken.tokenId),
-          inArray(schema.deployToken.state, ['active', 'failed']),
-          or(isNull(schema.deployToken.deleteRetryAt), lte(schema.deployToken.deleteRetryAt, dueBy))
-        )
-      )
-      .orderBy(sql`coalesce(${schema.deployToken.deleteRetryAt}, 0)`, asc(schema.deployToken.slot))
-      .limit(limit)
-      .all();
+    return owedDeletionsQuery(this.#db, dueBy, limit).all();
   }
 
   /** The first mint starts the daily sweep. */
@@ -1914,13 +2277,11 @@ export class DeployTokenDO extends DurableObject<Env> {
       }
       this.#endCredentialHold();
       // STS always sets an expiry, so a token of its prefix without one is not one it handed over.
-      const orphans = listed.tokens.filter(
+      const candidates = listed.tokens.filter(
         token =>
-          token.name.startsWith(prefix) &&
-          (token.expiresAt === null || token.expiresAt <= now) &&
-          this.#rowFor(token.id) === undefined &&
-          !this.#sweepRetryPending(token.id)
+          token.name.startsWith(prefix) && (token.expiresAt === null || token.expiresAt <= now)
       );
+      const orphans = this.#sweepOrphans(candidates);
       let deleted = 0;
       for (const orphan of orphans) {
         if (left <= 0 || Date.now() < this.#cloudflareResumeAt()) {
@@ -1929,7 +2290,7 @@ export class DeployTokenDO extends DurableObject<Env> {
           return;
         }
         left -= 1;
-        if ((await this.#sweepDelete(orphan)) !== 'delete_failed') deleted += 1;
+        if ((await this.#sweepDelete(orphan, undefined)) !== 'delete_failed') deleted += 1;
       }
       if (deleted === 0) {
         if (listed.tokens.length < DEPLOY_TOKEN_SWEEP_PAGE_SIZE) {
@@ -1942,12 +2303,20 @@ export class DeployTokenDO extends DurableObject<Env> {
     this.#setSweep(soon, page);
   }
 
-  /** Every handed-over token's live window, oldest first. */
+  /** Every writable token's live window, including windows checked in an earlier batch. */
   #liveWindows(): LiveWindow[] {
     return this.#db
       .select()
       .from(schema.deployToken)
-      .where(inArray(schema.deployToken.state, ['active', 'deleted']))
+      .where(
+        and(
+          inArray(schema.deployToken.state, ['active', 'deleted']),
+          or(
+            isNull(schema.deployToken.windowCheck),
+            ne(schema.deployToken.windowCheck, 'not_applicable')
+          )
+        )
+      )
       .orderBy(asc(schema.deployToken.slot))
       .all()
       .map(row => ({
@@ -1956,10 +2325,10 @@ export class DeployTokenDO extends DurableObject<Env> {
         from: row.createdAt - DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS,
         to:
           Math.min(row.endedAt ?? row.expiresAt, row.expiresAt) + DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS,
-        intended: StringListSchema.parse(JSON.parse(row.intendedScripts)),
-        routes: StringListSchema.parse(JSON.parse(row.intendedRoutes)),
-        routesByScript: this.#routeTuples(row.slot),
-        zones: StringListSchema.parse(JSON.parse(row.zones)),
+        intended: new Set(StringListSchema.parse(JSON.parse(row.intendedScripts))),
+        routes: new Set(StringListSchema.parse(JSON.parse(row.intendedRoutes))),
+        routesByScript: this.#routeTuples(row),
+        zones: new Set(StringListSchema.parse(JSON.parse(row.zones))),
       }));
   }
 
@@ -1967,11 +2336,23 @@ export class DeployTokenDO extends DurableObject<Env> {
    * A slot's stored route tuples. A value that does not parse fails closed: an empty map expects
    * no route of that token.
    */
-  #routeTuples(slot: number): ReadonlyMap<string, readonly string[]> | null {
-    const stored: unknown = this.ctx.storage.kv.get(`${SLOT_ROUTES_BY_SCRIPT_PREFIX}${slot}`);
-    if (stored === undefined) return null;
-    const parsed = RoutesByScriptSchema.safeParse(stored);
-    return new Map(parsed.success ? Object.entries(parsed.data) : []);
+  #routeTuples(row: DeployTokenRow): ReadonlyMap<string, ReadonlySet<string>> | null {
+    if (row.intendedRoutesByScript === null) return null;
+    let value: unknown;
+    try {
+      value = JSON.parse(row.intendedRoutesByScript);
+    } catch {
+      return new Map();
+    }
+    const parsed = RoutesByScriptSchema.safeParse(value);
+    return new Map<string, ReadonlySet<string>>(
+      parsed.success
+        ? Object.entries(parsed.data).map(([script, routes]): [string, ReadonlySet<string>] => [
+            script,
+            new Set(routes),
+          ])
+        : []
+    );
   }
 
   /**
@@ -1995,20 +2376,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     if (accountId === null || now < this.#cloudflareResumeAt()) return;
     // A narrow existence query first: most alarms owe no check, and loading every retained
     // window (with its JSON intents and KV route tuples) for them is pure waste.
-    const { endedAt, expiresAt, windowCheckRetryAt } = schema.deployToken;
-    const dueRow = this.#db
-      .select({ slot: schema.deployToken.slot })
-      .from(schema.deployToken)
-      .where(
-        and(
-          inArray(schema.deployToken.state, ['active', 'deleted']),
-          isNull(schema.deployToken.windowCheck),
-          sql`min(coalesce(${endedAt}, ${expiresAt}), ${expiresAt}) + ${DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS} <= ${now}`,
-          sql`coalesce(${windowCheckRetryAt}, 0) <= ${now}`
-        )
-      )
-      .limit(1)
-      .get();
+    const dueRow = dueWindowCheckQuery(this.#db, now).get();
     if (dueRow === undefined) return;
     const windows = this.#liveWindows();
     const due = windows.filter(
@@ -2020,7 +2388,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     const batch: LiveWindow[] = [];
     const zones = new Set<string>();
     for (const window of due) {
-      const added = window.zones.filter(zone => !zones.has(zone));
+      const added = [...window.zones].filter(zone => !zones.has(zone));
       if (batch.length > 0 && zones.size + added.length > DEPLOY_TOKEN_ROUTE_ZONES_PER_CHECK) break;
       for (const zone of added) zones.add(zone);
       batch.push(window);
@@ -2181,6 +2549,7 @@ export class DeployTokenDO extends DurableObject<Env> {
             })
             .run();
         }
+        this.#clearEvidenceCursors();
       });
     } catch (error) {
       if (error instanceof RouteEvidencePageIncomplete) {
@@ -2199,11 +2568,62 @@ export class DeployTokenDO extends DurableObject<Env> {
       if (!(error instanceof WindowCheckFailure)) {
         // An unexpected error must not leave a paging cursor naming a diff this failed
         // check never finished: the next check starts from its own recomputed diff.
-        this.ctx.storage.kv.delete(ROUTE_EVIDENCE_CURSOR_KEY);
+        this.#clearEvidenceCursors();
         throw error;
       }
       await this.#windowCheckFailed(batch, now, error.detail);
     }
+  }
+
+  #clearEvidenceCursors(): void {
+    for (const key of EVIDENCE_CURSOR_KEYS) {
+      this.ctx.storage.kv.delete(key);
+    }
+  }
+
+  /**
+   * Durable evidence paging across retries: appends at most `pageSize` entries per check and
+   * persists a fixed-size SHA-256 signature + offset cursor so excess evidence is never dropped.
+   * Completed cursors remain marked at `offset === entries.length` until the check's baseline
+   * transaction commits, preventing earlier phases from re-appending rows while a later phase pages.
+   */
+  async #pageEvidence<T>(params: {
+    cursorKey: (typeof EVIDENCE_CURSOR_KEYS)[number];
+    kind: string;
+    entries: readonly T[];
+    pageSize: number;
+    serializeTuple: (entry: T) => string;
+    buildEvent: (entry: T) => AuditEvent;
+  }): Promise<void> {
+    const { cursorKey, kind, entries, pageSize, serializeTuple, buildEvent } = params;
+    const serializedTuples = entries.map(serializeTuple);
+    serializedTuples.sort((left, right) => left.localeCompare(right));
+    const signature = await sha256Base64Url(`[${serializedTuples.join(',')}]`);
+    const cursor = EvidenceCursorSchema.safeParse(this.ctx.storage.kv.get(cursorKey));
+    let start = 0;
+    let resets = 0;
+    if (cursor.success) {
+      if (cursor.data.signature === signature) {
+        if (cursor.data.offset >= entries.length) return;
+        start = cursor.data.offset;
+        resets = cursor.data.resets;
+      } else if (cursor.data.offset > 0) {
+        resets = cursor.data.resets + 1;
+        if (resets >= DEPLOY_TOKEN_WINDOW_CHECK_ATTEMPTS) {
+          this.#clearEvidenceCursors();
+          throw new WindowCheckFailure(`unexpected ${kind} evidence kept changing while paging`);
+        }
+      }
+    }
+    for (const entry of entries.slice(start, start + pageSize)) {
+      await this.#appendCheckRow(buildEvent(entry));
+    }
+    const next = start + pageSize;
+    if (next < entries.length) {
+      this.ctx.storage.kv.put(cursorKey, { signature, offset: next, resets });
+      throw new RouteEvidencePageIncomplete();
+    }
+    this.ctx.storage.kv.put(cursorKey, { signature, offset: entries.length, resets });
   }
 
   /**
@@ -2230,10 +2650,15 @@ export class DeployTokenDO extends DurableObject<Env> {
       )
       .map(script => ({
         script,
+        removed: false,
         live: windows.filter(window => inside(window, script.modifiedAt)),
       }))
-      .filter(({ script, live }) => !live.some(window => window.intended.includes(script.name)))
-      .sort((left, right) => left.script.modifiedAt - right.script.modifiedAt);
+      .filter(({ script, live }) => !live.some(window => window.intended.has(script.name)))
+      .sort(
+        (left, right) =>
+          left.script.modifiedAt - right.script.modifiedAt ||
+          left.script.name.localeCompare(right.script.name)
+      );
 
     const baseline = ScriptBaselineSchema.safeParse(
       this.ctx.storage.kv.get(WINDOW_CHECK_SCRIPT_BASELINE_KEY)
@@ -2244,8 +2669,12 @@ export class DeployTokenDO extends DurableObject<Env> {
       const currentNames = new Set(scripts.map(script => script.name));
       for (const removed of names) {
         if (currentNames.has(removed)) continue;
-        if (sinceBaseline.some(window => window.intended.includes(removed))) continue;
-        unexpected.push({ script: { name: removed, modifiedAt: now }, live: sinceBaseline });
+        if (sinceBaseline.some(window => window.intended.has(removed))) continue;
+        unexpected.push({
+          script: { name: removed, modifiedAt: now },
+          removed: true,
+          live: sinceBaseline,
+        });
       }
     }
 
@@ -2253,20 +2682,32 @@ export class DeployTokenDO extends DurableObject<Env> {
     console.error('sts: deploy token window check: unexpected Worker scripts', {
       count: unexpected.length,
     });
-    for (const { script, live } of unexpected.slice(
-      0,
-      DEPLOY_TOKEN_UNEXPECTED_SCRIPT_EVENTS_PER_CHECK
-    )) {
-      await this.#appendCheckRow(
+    await this.#pageEvidence({
+      cursorKey: SCRIPT_EVIDENCE_CURSOR_KEY,
+      kind: 'script',
+      entries: unexpected,
+      pageSize: DEPLOY_TOKEN_UNEXPECTED_SCRIPT_EVENTS_PER_CHECK,
+      serializeTuple: entry => {
+        const tokens = liveTokens(entry.live);
+        return JSON.stringify([
+          entry.script.name,
+          entry.removed ? 'removed' : 'changed',
+          entry.removed ? null : entry.script.modifiedAt,
+          [...tokens.tokenIds].sort(),
+          [...tokens.workloads].sort(),
+          [...tokens.runIds].sort(),
+          [...tokens.intendedScripts].sort(),
+        ]);
+      },
+      buildEvent: entry =>
         deployTokenUnexpectedScriptEvent({
           environment: this.#config.environment,
-          script: script.name,
-          modifiedAt: script.modifiedAt,
-          ...liveTokens(live),
+          script: entry.script.name,
+          modifiedAt: entry.script.modifiedAt,
+          ...liveTokens(entry.live),
           unexpectedInCheck: unexpected.length,
-        })
-      );
-    }
+        }),
+    });
   }
 
   /**
@@ -2287,7 +2728,31 @@ export class DeployTokenDO extends DurableObject<Env> {
     const live = snapshot.success
       ? windows.filter(window => window.to >= snapshot.data.listedAt)
       : windows;
-    const intended = (service: string) => live.some(window => window.intended.includes(service));
+    // Index live windows by the services they intend only when a domain actually needs
+    // checking: an unchanged list allocates nothing, and paired checks inspect one service's
+    // windows instead of every pair of services per window.
+    let windowsByIntended: Map<string, LiveWindow[]> | undefined;
+    const windowsIntending = (service: string): LiveWindow[] => {
+      let index = windowsByIntended;
+      if (index === undefined) {
+        index = new Map();
+        for (const window of live) {
+          for (const service of window.intended) {
+            let list = index.get(service);
+            if (list === undefined) {
+              list = [];
+              index.set(service, list);
+            }
+            list.push(window);
+          }
+        }
+        windowsByIntended = index;
+      }
+      return index.get(service) ?? [];
+    };
+    const intended = (service: string) => windowsIntending(service).length > 0;
+    const intendedPair = (service: string, previousService: string) =>
+      windowsIntending(service).some(window => window.intended.has(previousService));
     const unexpected: {
       hostname: string;
       service: string | null;
@@ -2301,11 +2766,7 @@ export class DeployTokenDO extends DurableObject<Env> {
       if (
         previousService === null
           ? intended(domain.service)
-          : live.some(
-              window =>
-                window.intended.includes(domain.service) &&
-                window.intended.includes(previousService)
-            )
+          : intendedPair(domain.service, previousService)
       ) {
         continue;
       }
@@ -2316,22 +2777,45 @@ export class DeployTokenDO extends DurableObject<Env> {
       unexpected.push({ hostname, service: null, previousService });
     }
     if (unexpected.length === 0) return;
+    unexpected.sort(
+      (left, right) =>
+        left.hostname.localeCompare(right.hostname) ||
+        (left.service ?? '').localeCompare(right.service ?? '')
+    );
     console.error('sts: deploy token window check: unexpected Custom Domains', {
       count: unexpected.length,
     });
-    for (const entry of unexpected.slice(0, DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK)) {
-      await this.#appendCheckRow(
+    const tokens = liveTokens(live);
+    const sortedTokens = [
+      [...tokens.tokenIds].sort(),
+      [...tokens.workloads].sort(),
+      [...tokens.runIds].sort(),
+      [...tokens.intendedScripts].sort(),
+    ];
+    await this.#pageEvidence({
+      cursorKey: DOMAIN_EVIDENCE_CURSOR_KEY,
+      kind: 'domain',
+      entries: unexpected,
+      pageSize: DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK,
+      serializeTuple: entry =>
+        JSON.stringify([
+          entry.hostname,
+          entry.service,
+          entry.previousService,
+          firstListOfDomains,
+          ...sortedTokens,
+        ]),
+      buildEvent: entry =>
         deployTokenUnexpectedDomainEvent({
           environment: this.#config.environment,
           hostname: entry.hostname,
           service: entry.service,
           previousService: entry.previousService,
           firstListOfDomains,
-          ...liveTokens(live),
+          ...tokens,
           unexpectedInCheck: unexpected.length,
-        })
-      );
-    }
+        }),
+    });
   }
 
   /**
@@ -2358,19 +2842,32 @@ export class DeployTokenDO extends DurableObject<Env> {
       previousScript: string | null;
       firstListOfZone: boolean;
       since: number | undefined;
-      live: LiveWindow[];
+      tokens: ReturnType<typeof liveTokens>;
     }[] = [];
     const windowIntends = (window: LiveWindow, script: string | null, pattern: string): boolean =>
       script !== null &&
       (window.routesByScript !== null
-        ? (window.routesByScript.get(script)?.includes(pattern) ?? false)
-        : window.intended.includes(script) && window.routes.includes(pattern));
+        ? (window.routesByScript.get(script)?.has(pattern) ?? false)
+        : window.intended.has(script) && window.routes.has(pattern));
     const intends = (live: LiveWindow[], script: string | null, pattern: string): boolean =>
       live.some(window => windowIntends(window, script, pattern));
+    const windowsByZone = new Map<string, LiveWindow[]>();
+    for (const window of windows) {
+      for (const zone of window.zones) {
+        let list = windowsByZone.get(zone);
+        if (list === undefined) {
+          list = [];
+          windowsByZone.set(zone, list);
+        }
+        list.push(window);
+      }
+    }
     for (const { zone, since, existing, changed, removed } of routeDiffs.values()) {
-      const live = windows.filter(
-        window => window.zones.includes(zone) && (since === undefined || window.to >= since)
+      const live = (windowsByZone.get(zone) ?? []).filter(
+        window => since === undefined || window.to >= since
       );
+      let tokens: ReturnType<typeof liveTokens> | undefined;
+      const tokensForZone = () => (tokens ??= liveTokens(live));
       for (const route of changed) {
         const before = existing.get(route.id);
         const { script } = route;
@@ -2400,7 +2897,7 @@ export class DeployTokenDO extends DurableObject<Env> {
           previousScript: before?.script ?? null,
           firstListOfZone: since === undefined,
           since,
-          live,
+          tokens: tokensForZone(),
         });
       }
       for (const routeId of removed) {
@@ -2414,7 +2911,7 @@ export class DeployTokenDO extends DurableObject<Env> {
           previousScript: before.script,
           firstListOfZone: since === undefined,
           since,
-          live,
+          tokens: tokensForZone(),
         });
       }
     }
@@ -2428,57 +2925,29 @@ export class DeployTokenDO extends DurableObject<Env> {
     console.error('sts: deploy token window check: unexpected Workers routes', {
       count: unexpected.length,
     });
-    // Evidence past one check's row cap is paged across retries, never dropped: the cursor
-    // names this exact diff, and the page-incomplete signal keeps the windows unchecked and
-    // the zone baselines unmoved without counting a failure, so the prompt retry recomputes
-    // the same diff and continues where this check stopped. The cursor holds only a
-    // fixed-length SHA-256 of the full canonical tuples (zone, route, kind, pattern, script,
-    // previous script, first-list flag, since and live-token attribution), never the raw
-    // joined list, so KV stays far under its value limit however large the diff is.
-    const tuples = unexpected.map(entry => {
-      const live = liveTokens(entry.live);
-      return [
-        entry.zone,
-        entry.route.id,
-        entry.removed ? 'removed' : 'changed',
-        entry.route.pattern,
-        entry.route.script,
-        entry.previousScript,
-        entry.firstListOfZone,
-        entry.since ?? null,
-        [...live.tokenIds].sort(),
-        [...live.workloads].sort(),
-        [...live.runIds].sort(),
-        [...live.intendedScripts].sort(),
-      ];
-    });
-    tuples.sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)));
-    const signature = await sha256Base64Url(JSON.stringify(tuples));
-    const cursor = RouteEvidenceCursorSchema.safeParse(
-      this.ctx.storage.kv.get(ROUTE_EVIDENCE_CURSOR_KEY)
-    );
-    let start = 0;
-    let resets = 0;
-    if (cursor.success) {
-      if (cursor.data.signature === signature) {
-        start = cursor.data.offset;
-        resets = cursor.data.resets;
-      } else if (cursor.data.offset > 0) {
-        // The diff moved mid-paging: restarting at page one on every 1s retry would
-        // livelock the oldest due batch while routes churn. Count the restart and, at the
-        // window-check attempt bound, fail the check instead (which clears the cursor).
-        resets = cursor.data.resets + 1;
-        if (resets >= DEPLOY_TOKEN_WINDOW_CHECK_ATTEMPTS) {
-          this.ctx.storage.kv.delete(ROUTE_EVIDENCE_CURSOR_KEY);
-          throw new WindowCheckFailure('unexpected route evidence kept changing while paging');
-        }
-      }
-    }
-    for (const entry of unexpected.slice(
-      start,
-      start + DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK
-    )) {
-      await this.#appendCheckRow(
+    await this.#pageEvidence({
+      cursorKey: ROUTE_EVIDENCE_CURSOR_KEY,
+      kind: 'route',
+      entries: unexpected,
+      pageSize: DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK,
+      serializeTuple: entry => {
+        const { tokens } = entry;
+        return JSON.stringify([
+          entry.zone,
+          entry.route.id,
+          entry.removed ? 'removed' : 'changed',
+          entry.route.pattern,
+          entry.route.script,
+          entry.previousScript,
+          entry.firstListOfZone,
+          entry.since ?? null,
+          [...tokens.tokenIds].sort(),
+          [...tokens.workloads].sort(),
+          [...tokens.runIds].sort(),
+          [...tokens.intendedScripts].sort(),
+        ]);
+      },
+      buildEvent: entry =>
         deployTokenUnexpectedRouteEvent({
           environment: this.#config.environment,
           zone: entry.zone,
@@ -2488,17 +2957,10 @@ export class DeployTokenDO extends DurableObject<Env> {
           removed: entry.removed,
           previousScript: entry.previousScript,
           firstListOfZone: entry.firstListOfZone,
-          ...liveTokens(entry.live),
+          ...entry.tokens,
           unexpectedInCheck: unexpected.length,
-        })
-      );
-    }
-    const next = start + DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK;
-    if (next < unexpected.length) {
-      this.ctx.storage.kv.put(ROUTE_EVIDENCE_CURSOR_KEY, { signature, offset: next, resets });
-      throw new RouteEvidencePageIncomplete();
-    }
-    this.ctx.storage.kv.delete(ROUTE_EVIDENCE_CURSOR_KEY);
+        }),
+    });
   }
 
   /** Appends one row of a window check; a failed append fails the check, which is retried. */
@@ -2518,7 +2980,7 @@ export class DeployTokenDO extends DurableObject<Env> {
    */
   async #windowCheckFailed(batch: LiveWindow[], now: number, detail: string): Promise<void> {
     // A failed check abandons its paging diff: no cursor may leak into a later check.
-    this.ctx.storage.kv.delete(ROUTE_EVIDENCE_CURSOR_KEY);
+    this.#clearEvidenceCursors();
     console.error('sts: deploy token window check failed', { detail, windows: batch.length });
     for (const { row } of batch) {
       const attempts = row.windowCheckAttempts + 1;
@@ -2563,35 +3025,14 @@ export class DeployTokenDO extends DurableObject<Env> {
    * Cloudflare's wait already delays every call. Its `delete_failed` row is written once, until
    * Cloudflare deleted the token or no longer has it.
    */
-  async #sweepDelete(orphan: ListedToken): Promise<DeployTokenDeletionResult> {
+  async #sweepDelete(
+    orphan: ListedToken,
+    retry: DeployTokenSweepRetryRow | undefined
+  ): Promise<DeployTokenDeletionResult> {
     const failure = await this.#deleteAtCloudflare(orphan.id);
-    const retry = this.#db
-      .select()
-      .from(schema.deployTokenSweepRetry)
-      .where(eq(schema.deployTokenSweepRetry.tokenId, orphan.id))
-      .get();
     const result: DeployTokenDeletionResult =
       failure === null ? 'deleted' : failure === 'gone' ? 'gone' : 'delete_failed';
-    if (failure === null || failure === 'gone') {
-      this.#db
-        .delete(schema.deployTokenSweepRetry)
-        .where(eq(schema.deployTokenSweepRetry.tokenId, orphan.id))
-        .run();
-    } else {
-      console.error('sts: deploy token sweep deletion failed; it is tried again later', {
-        detail: failure.detail,
-      });
-      this.#noteFailure(failure);
-      const own = !failure.credentialRefused && failure.retryAfterMs === null;
-      const attempts = (retry?.attempts ?? 0) + (own ? 1 : 0);
-      const now = Date.now();
-      const retryAt = own
-        ? now +
-          Math.min(
-            DEPLOY_TOKEN_SWEEP_INTERVAL_MS,
-            DEPLOY_TOKEN_DELETE_RETRY_MS * 2 ** (attempts - 1)
-          )
-        : now;
+    const recordRetry = (attempts: number, retryAt: number) => {
       this.#db
         .insert(schema.deployTokenSweepRetry)
         .values({
@@ -2606,6 +3047,23 @@ export class DeployTokenDO extends DurableObject<Env> {
           set: { retryAt, attempts },
         })
         .run();
+    };
+    if (failure !== null && failure !== 'gone') {
+      console.error('sts: deploy token sweep deletion failed; it is tried again later', {
+        detail: failure.detail,
+      });
+      this.#noteFailure(failure);
+      const own = !failure.credentialRefused && failure.retryAfterMs === null;
+      const attempts = (retry?.attempts ?? 0) + (own ? 1 : 0);
+      const now = Date.now();
+      const retryAt = own
+        ? now +
+          Math.min(
+            DEPLOY_TOKEN_SWEEP_INTERVAL_MS,
+            DEPLOY_TOKEN_DELETE_RETRY_MS * 2 ** (attempts - 1)
+          )
+        : now;
+      recordRetry(attempts, retryAt);
       if (retry?.failureAudited === true) return result;
     }
     try {
@@ -2624,6 +3082,16 @@ export class DeployTokenDO extends DurableObject<Env> {
       );
     } catch (error) {
       console.error('sts: deploy token sweep audit append failed', { reason: errorName(error) });
+      if (result !== 'delete_failed') {
+        const attempts = (retry?.attempts ?? 0) + 1;
+        const retryAt =
+          Date.now() +
+          Math.min(
+            DEPLOY_TOKEN_SWEEP_INTERVAL_MS,
+            DEPLOY_TOKEN_DELETE_RETRY_MS * 2 ** (attempts - 1)
+          );
+        recordRetry(attempts, retryAt);
+      }
       return result;
     }
     if (result === 'delete_failed') {
@@ -2632,19 +3100,59 @@ export class DeployTokenDO extends DurableObject<Env> {
         .set({ failureAudited: true })
         .where(eq(schema.deployTokenSweepRetry.tokenId, orphan.id))
         .run();
+    } else {
+      this.#db
+        .delete(schema.deployTokenSweepRetry)
+        .where(eq(schema.deployTokenSweepRetry.tokenId, orphan.id))
+        .run();
     }
     return result;
   }
 
-  /** The sweep passes over a token whose failed deletion `retrySweepDeletions` owns. */
-  #sweepRetryPending(tokenId: string): boolean {
-    return (
-      this.#db
+  /**
+   * Narrows a listed page's expired tokens of this environment to the orphans STS holds no row for
+   * and has no pending deletion retry for, deduplicating ids in listed order. The lookups are
+   * batched in bounded-size IN queries so a page costs O(1) SQL statements instead of one per
+   * token.
+   */
+  #sweepOrphans(candidates: ListedToken[]): ListedToken[] {
+    if (candidates.length === 0) return [];
+    const seen = new Set<string>();
+    const unique: ListedToken[] = [];
+    for (const token of candidates) {
+      if (seen.has(token.id)) continue;
+      seen.add(token.id);
+      unique.push(token);
+    }
+    const known = new Set<string>();
+    for (let start = 0; start < unique.length; start += DEPLOY_TOKEN_LOOKUP_CHUNK_SIZE) {
+      const ids = unique
+        .slice(start, start + DEPLOY_TOKEN_LOOKUP_CHUNK_SIZE)
+        .map(token => token.id);
+      const rows = this.#db
+        .select({ tokenId: schema.deployToken.tokenId })
+        .from(schema.deployToken)
+        .where(inArray(schema.deployToken.tokenId, ids))
+        .all();
+      for (const row of rows) {
+        if (row.tokenId !== null) known.add(row.tokenId);
+      }
+    }
+    const missing = unique.filter(token => !known.has(token.id));
+    if (missing.length === 0) return [];
+    const pending = new Set<string>();
+    for (let start = 0; start < missing.length; start += DEPLOY_TOKEN_LOOKUP_CHUNK_SIZE) {
+      const ids = missing
+        .slice(start, start + DEPLOY_TOKEN_LOOKUP_CHUNK_SIZE)
+        .map(token => token.id);
+      const rows = this.#db
         .select({ tokenId: schema.deployTokenSweepRetry.tokenId })
         .from(schema.deployTokenSweepRetry)
-        .where(eq(schema.deployTokenSweepRetry.tokenId, tokenId))
-        .get() !== undefined
-    );
+        .where(inArray(schema.deployTokenSweepRetry.tokenId, ids))
+        .all();
+      for (const row of rows) pending.add(row.tokenId);
+    }
+    return missing.filter(token => !pending.has(token.id));
   }
 
   /**
@@ -2664,26 +3172,21 @@ export class DeployTokenDO extends DurableObject<Env> {
     for (const retry of due) {
       if (Date.now() < this.#cloudflareResumeAt()) break;
       tried += 1;
-      await this.#sweepDelete({
-        id: retry.tokenId,
-        name: retry.tokenName,
-        expiresAt: retry.expiresAt,
-      });
+      await this.#sweepDelete(
+        {
+          id: retry.tokenId,
+          name: retry.tokenName,
+          expiresAt: retry.expiresAt,
+        },
+        retry
+      );
     }
     return tried;
   }
 
   /** The earliest time a row is due for deletion, or null for none. */
   #nextRowPruneAt(): number | null {
-    const row = this.#db
-      .select({
-        end: sql<
-          number | null
-        >`min(coalesce(${schema.deployToken.endedAt}, ${schema.deployToken.expiresAt}))`,
-      })
-      .from(schema.deployToken)
-      .where(prunable)
-      .get();
+    const row = nextRowPruneQuery(this.#db).get();
     if (row === undefined || row.end === null) return null;
     // Coalesce onto the prune cadence: a wave of rows ending seconds apart is pruned by
     // the one alarm at the next cadence boundary instead of a 1 Hz alarm per row. An
@@ -2693,10 +3196,7 @@ export class DeployTokenDO extends DurableObject<Env> {
 
   /** The earliest budget end of a `pending` row no creation of this instance holds, or null. */
   #nextInterruptedCreation(): number | null {
-    const deadlines = this.#db
-      .select({ slot: schema.deployToken.slot, deadline: schema.deployToken.expiresAt })
-      .from(schema.deployToken)
-      .where(eq(schema.deployToken.state, 'pending'))
+    const deadlines = pendingCreationsQuery(this.#db)
       .all()
       .filter(row => !this.#creating.has(row.slot))
       .map(row => row.deadline);
@@ -2705,11 +3205,7 @@ export class DeployTokenDO extends DurableObject<Env> {
 
   /** The earliest expiry of a handed-over token not yet owed for deletion, or null. */
   #nextExpiry(): number | null {
-    const row = this.#db
-      .select({ at: sql<number | null>`min(${schema.deployToken.expiresAt})` })
-      .from(schema.deployToken)
-      .where(and(eq(schema.deployToken.state, 'active'), isNull(schema.deployToken.deleteCause)))
-      .get();
+    const row = nextExpiryQuery(this.#db).get();
     return row?.at ?? null;
   }
 
@@ -2718,21 +3214,7 @@ export class DeployTokenDO extends DurableObject<Env> {
    * of a handed-over token whose check has not ended; null for none.
    */
   #nextWindowCheck(): number | null {
-    const { endedAt, expiresAt, windowCheckRetryAt } = schema.deployToken;
-    const row = this.#db
-      .select({
-        at: sql<
-          number | null
-        >`min(max(min(coalesce(${endedAt}, ${expiresAt}), ${expiresAt}) + ${DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS}, coalesce(${windowCheckRetryAt}, 0)))`,
-      })
-      .from(schema.deployToken)
-      .where(
-        and(
-          inArray(schema.deployToken.state, ['active', 'deleted']),
-          isNull(schema.deployToken.windowCheck)
-        )
-      )
-      .get();
+    const row = nextWindowCheckQuery(this.#db).get();
     return row?.at ?? null;
   }
 

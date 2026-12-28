@@ -8,7 +8,10 @@ import { InvitedMemberRow } from './invited-member-row';
 const mocks = vi.hoisted(() => ({
   showSheet: vi.fn(),
   confirm: vi.fn(),
-  revoke: vi.fn(),
+  organizationMutationsHook: vi.fn((..._args: unknown[]) => ({
+    deleteInvite: { mutate: vi.fn() },
+  })),
+  resendInviteHook: vi.fn((..._args: unknown[]) => ({ mutate: vi.fn() })),
 }));
 
 type RowProps = Parameters<typeof InvitedMemberRow>[0];
@@ -46,10 +49,10 @@ vi.mock('@/components/organization/invited-member-row-state', () => ({
     'Revoke invitation',
     'Cancel',
   ],
-  useResendInvite: () => ({ mutate: vi.fn() }),
+  useResendInvite: (...args: unknown[]) => mocks.resendInviteHook(...args),
 }));
 vi.mock('@/lib/hooks/use-organization-mutations', () => ({
-  useOrganizationMutations: () => ({ deleteInvite: { mutate: mocks.revoke } }),
+  useOrganizationMutations: (...args: unknown[]) => mocks.organizationMutationsHook(...args),
 }));
 vi.mock('@/lib/hooks/use-themed-action-sheet', () => ({ useThemedActionSheetOptions: () => ({}) }));
 
@@ -60,7 +63,8 @@ async function renderRow(overrides: Partial<RowProps> = {}) {
     createElement(InvitedMemberRow, {
       invite,
       canManage: true,
-      organizationId: 'org-1',
+      onResendInvite: vi.fn<(inviteId: string) => void>(),
+      onRevokeInvite: vi.fn<(inviteId: string) => void>(),
       ...overrides,
     })
   );
@@ -74,6 +78,9 @@ function hosts(rendered: RenderWithProvidersResult, type: string) {
 
 beforeEach(() => {
   mocks.showSheet.mockClear();
+  mocks.confirm.mockClear();
+  mocks.organizationMutationsHook.mockClear();
+  mocks.resendInviteHook.mockClear();
 });
 
 afterEach(() => {
@@ -109,10 +116,59 @@ describe('InvitedMemberRow', () => {
   });
 
   it('leaves a read-only row without the cue and without a press', async () => {
-    const rendered = await renderRow({ canManage: false });
+    const onResendInvite = vi.fn<(inviteId: string) => void>();
+    const onRevokeInvite = vi.fn<(inviteId: string) => void>();
+    const rendered = await renderRow({
+      canManage: false,
+      onResendInvite,
+      onRevokeInvite,
+    });
 
     expect(hosts(rendered, 'RowChevron')).toHaveLength(0);
     expect(hosts(rendered, 'Pressable')).toHaveLength(0);
     expect(hosts(rendered, 'Text').some(node => node.props.children === invite.email)).toBe(true);
+    expect(onResendInvite).not.toHaveBeenCalled();
+    expect(onRevokeInvite).not.toHaveBeenCalled();
+  });
+
+  it('delegates resend to the screen callback instead of subscribing per row', async () => {
+    const onResendInvite = vi.fn<(inviteId: string) => void>();
+    const rendered = await renderRow({ onResendInvite });
+    const row = hosts(rendered, 'Pressable').at(0);
+    if (!row) {
+      throw new Error('missing pressable row');
+    }
+    mocks.showSheet.mockImplementationOnce((_options: unknown, choose: (index: number) => void) => {
+      choose(1);
+    });
+    act(() => {
+      (row.props.onPress as () => void)();
+    });
+
+    expect(onResendInvite).toHaveBeenCalledWith(invite.inviteId);
+    expect(mocks.resendInviteHook).not.toHaveBeenCalled();
+    expect(mocks.organizationMutationsHook).not.toHaveBeenCalled();
+  });
+
+  it('delegates revoke after confirmation to the screen callback', async () => {
+    const onRevokeInvite = vi.fn<(inviteId: string) => void>();
+    const rendered = await renderRow({ onRevokeInvite });
+    const row = hosts(rendered, 'Pressable').at(0);
+    if (!row) {
+      throw new Error('missing pressable row');
+    }
+    mocks.confirm.mockImplementationOnce((options: { onConfirm: () => void }) => {
+      options.onConfirm();
+    });
+    mocks.showSheet.mockImplementationOnce((_options: unknown, choose: (index: number) => void) => {
+      choose(2);
+    });
+    act(() => {
+      (row.props.onPress as () => void)();
+    });
+
+    expect(mocks.confirm).toHaveBeenCalledOnce();
+    expect(onRevokeInvite).toHaveBeenCalledWith(invite.inviteId);
+    expect(mocks.organizationMutationsHook).not.toHaveBeenCalled();
   });
 });

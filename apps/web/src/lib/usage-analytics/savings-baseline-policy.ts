@@ -5,6 +5,10 @@ import type { HourWindow } from './query';
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const BASELINE_LOOKBACK_DAYS = 30;
 
+/** Failure codes a savings baseline read can report; the sole canonical list. */
+export const SAVINGS_BASELINE_ERROR_CODES = ['spend', 'coverage'] as const;
+export type SavingsBaselineErrorCode = (typeof SAVINGS_BASELINE_ERROR_CODES)[number];
+
 /** The previous 30 complete UTC days; the end is exclusive. An invalid date throws. */
 export function baselineWindow(reportEnd: Date): HourWindow {
   const reportEndMs = reportEnd.getTime();

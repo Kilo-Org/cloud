@@ -4,6 +4,8 @@ import {
   type AccountImportRequest,
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
+  UTS_AUTHORITY_READINESS_CHECK_PATH,
+  UTS_AUTHORITY_READINESS_HEARTBEAT_PATH,
   UTS_AUTHORITY_SCOPE,
 } from '@kilocode/uts-contracts';
 import pg from 'pg';
@@ -15,8 +17,8 @@ assert(base.protocol === 'http:' && base.href === `${base.origin}/` && isLoopbac
 const database = new pg.Client({
   connectionString: localDatabaseUrl('UTS_E2E_ADMIN_URL').toString(),
 });
-const readyPath = '/internal/authority/readiness/check';
-const pulsePath = '/internal/authority/readiness/heartbeat';
+const readyPath = UTS_AUTHORITY_READINESS_CHECK_PATH;
+const pulsePath = UTS_AUTHORITY_READINESS_HEARTBEAT_PATH;
 const notReady = { status: 503, payload: { error: 'bulk_import_not_ready' } };
 
 async function post(path: string, body: object, scope: string, workload = 'web') {

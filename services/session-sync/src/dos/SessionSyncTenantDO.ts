@@ -8,10 +8,17 @@ import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { z } from 'zod';
 
 import migrations from '../../drizzle-tenant/migrations';
-import { createdSessions, leases, usage, userErasure } from '../db/tenant-sqlite-schema';
+import {
+  ACTIVE_SESSION_STATUSES,
+  createdSessions,
+  leases,
+  usage,
+  userErasure,
+} from '../db/tenant-sqlite-schema';
 import type { Env } from '../env';
 import {
   LIMITS,
+  createdSessionListInputSchema,
   fail,
   ok,
   sessionIDSchema,
@@ -20,7 +27,12 @@ import {
   type Tenant,
 } from '../protocol';
 import * as erasure from './session-sync/user-erasure';
-import { toSessionSummary, summaryUpsertInputSchema, target } from './session-sync/summary';
+import {
+  toSessionSummary,
+  toSummaryColumns,
+  summaryUpsertInputSchema,
+  target,
+} from './session-sync/summary';
 
 const inputSchema = z.strictObject({
   tenant: tenantSchema,
@@ -57,8 +69,6 @@ const lookupInputSchema = z
   });
 
 const LIST_DEFAULT_LIMIT = 50;
-/** Statuses that keep a waiting session visible in an active/recent list. */
-const ACTIVE_SESSION_STATUSES = ['busy', 'question', 'permission', 'retry'] as const;
 /** 90 IDs plus the two tenant binds stay below the DO SQLite 100-parameter cap. */
 const SUMMARY_QUERY_CHUNK = 90;
 const cursorTupleSchema = z.tuple([z.number().int().nonnegative(), z.string().max(2048)]);
@@ -195,30 +205,14 @@ export class SessionSyncTenantDO extends DurableObject<Env> {
       return fail('session_deleted', 'The account was deleted');
     const { principal, sessionID, summary } = parsed.data;
     const tenant = principal.tenant;
+    const set = { ...toSummaryColumns(summary), deleted_at: summary.deletedAt };
     const values = {
       target: target(tenant, sessionID),
       tenant_type: tenant.type,
       tenant_id: tenant.id,
       session_id: sessionID,
       created_at: Date.now(),
-      title: summary.title,
-      status: summary.status,
-      status_updated_at: summary.statusUpdatedAt,
-      updated_at: summary.updatedAt,
-      last_activity_at: summary.lastActivityAt,
-      cloud_agent_session_id: summary.cloudAgentSessionId,
-      created_on_platform: summary.createdOnPlatform,
-      deleted_at: summary.deletedAt,
-    };
-    const set = {
-      title: values.title,
-      status: values.status,
-      status_updated_at: values.status_updated_at,
-      updated_at: values.updated_at,
-      last_activity_at: values.last_activity_at,
-      cloud_agent_session_id: values.cloud_agent_session_id,
-      created_on_platform: values.created_on_platform,
-      deleted_at: values.deleted_at,
+      ...set,
     };
     if (values.deleted_at !== null) {
       this.db
@@ -241,28 +235,20 @@ export class SessionSyncTenantDO extends DurableObject<Env> {
   }
 
   async listCreatedSessions(input: unknown) {
-    const parsed = z
-      .strictObject({
-        limit: z.number().int().min(1).max(100),
-        before: z
-          .strictObject({
-            createdAt: z.number().int().nonnegative(),
-            target: z.string().max(2048),
-          })
-          .optional(),
-      })
-      .safeParse(input);
+    const parsed = createdSessionListInputSchema.safeParse(input);
     if (!parsed.success) return fail('invalid_request', 'Invalid session list page');
     if (this.db.select().from(userErasure).get()) {
       return ok({ items: [], next: null });
     }
-    const { before, limit } = parsed.data;
+    const { tenant, before, limit } = parsed.data;
     const rows = this.db
       .select()
       .from(createdSessions)
       .where(
         and(
           isNull(createdSessions.deleted_at),
+          tenant === undefined ? undefined : eq(createdSessions.tenant_type, tenant.type),
+          tenant === undefined ? undefined : eq(createdSessions.tenant_id, tenant.id),
           before === undefined
             ? undefined
             : or(

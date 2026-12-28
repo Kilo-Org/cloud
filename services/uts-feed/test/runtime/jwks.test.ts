@@ -1,23 +1,34 @@
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import {
+  encodeBase64Url,
   feedKid,
+  feedListHash,
+  oidcKid,
   tokenKid,
+  UTS_FEED_READ_SCOPE,
   UTS_SIGNER_COUNT,
   UTS_SIGNER_KEYS_HOLD_MS,
   UtsJwksSchema,
   type FeedKeysEntry,
+  type FeedReadsBinding,
   type SignerKeysBinding,
   type SignerKeysEntry,
 } from '@kilocode/uts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Env } from '../../src/env';
+import { readConfig, type Env } from '../../src/env';
 import { handleRequest } from '../../src/http';
+import { admitFeedRequest, resetFeedVerifier, verifyFeedToken } from '../../src/https-auth';
 import {
   KEY_SET_FRESH_MS,
   KEY_SET_MAX_SERVED_AGE_MS,
+  KEY_SET_MAX_WAITERS,
   KEY_SET_READ_GUARD_MS,
   resetIsolate,
+  serveKeySet,
 } from '../../src/jwks';
+import { FeedReader } from '../../src/reader';
+import { resetFeedFailures } from '../../src/revocation';
+import { TEST_STS_ISSUER, serveStsKeySet, stsToken } from './sts';
 
 const T0 = 1_000_000_000_000;
 
@@ -25,6 +36,17 @@ const T0 = 1_000_000_000_000;
 function base64Url32(seed: number): string {
   return `${String(seed).padStart(4, '0')}${'A'.repeat(39)}`;
 }
+
+/** A synthetic `ES384` OIDC key of signer 3. */
+const OIDC_KEY = {
+  kty: 'EC' as const,
+  crv: 'P-384' as const,
+  x: 'X'.repeat(64),
+  y: 'Y'.repeat(64),
+  kid: oidcKid(3, base64Url32(3)),
+  alg: 'ES384' as const,
+  use: 'sig' as const,
+};
 
 type OkEntry = Extract<SignerKeysEntry, { status: 'ok' }>;
 
@@ -155,11 +177,13 @@ const keysOf = async (response: Response) => UtsJwksSchema.parse(await response.
 /** The `x` of each key the response lists for `signer`. */
 async function xsOf(response: Response, signer: number): Promise<string[]> {
   const prefix = `uts-token-${String(signer).padStart(2, '0')}-`;
-  return (await keysOf(response)).filter(key => key.kid.startsWith(prefix)).map(key => key.x);
+  return (await keysOf(response))
+    .filter(key => key.kid.startsWith(prefix))
+    .map(key => (key.kty === 'AKP' ? key.pub : key.x));
 }
 
 const xs = (signer: number, generation: number) =>
-  signerEntry(signer, generation, T0).keys.map(key => key.x);
+  signerEntry(signer, generation, T0).keys.map(key => (key.kty === 'AKP' ? key.pub : key.x));
 
 /**
  * `Age` from the newest keys, the oldest keys' age beside it, and the cache limits. `max-age` is
@@ -187,6 +211,8 @@ const SAME_AGE_LIMITS = 'max-age=300, stale-if-error=86100';
 
 beforeEach(() => {
   resetIsolate();
+  resetFeedFailures();
+  resetFeedVerifier();
 });
 
 afterEach(() => {
@@ -213,11 +239,73 @@ describe('key set endpoint', () => {
     ]);
   });
 
-  it("asks the mint Worker for the feed objects' keys, which a mint Worker of the previous release leaves out", async () => {
+  it("asks the mint Worker for the feed objects' and the OIDC keys, which a mint Worker of an earlier release leaves out", async () => {
     const mint = mintBinding(async () => okAnswer());
     expect((await get(mint, T0)).status).toBe(200);
-    expect(mint.requests).toEqual([{ feeds: true }]);
+    expect(mint.requests).toEqual([{ feeds: true, oidcAlgs: true }]);
   });
+
+  it("publishes a signer's ES384 OIDC keys beside its token keys", async () => {
+    const signers = allSigners(0, T0);
+    const entry = signerEntry(3, 0, T0);
+    signers[3] = { ...entry, keys: [...entry.keys, OIDC_KEY] };
+    const response = await get(
+      mintBinding(async () => answered(signers)),
+      T0
+    );
+    expect(response.status).toBe(200);
+    const keys = await keysOf(response);
+    expect(keys).toHaveLength(37);
+    expect(keys.filter(key => key.kty === 'EC')).toEqual([OIDC_KEY]);
+  });
+
+  it.each([
+    ['the same read as', T0],
+    ['an older read than', T0 - 60_000],
+  ])(
+    'drops an evicted OIDC key from a warm isolate while its signer fails, from %s its own',
+    async (_name, heldReadAt) => {
+      const signers = allSigners(0, T0);
+      const entry = signerEntry(3, 0, T0);
+      signers[3] = { ...entry, keys: [...entry.keys, OIDC_KEY] };
+      const warm = await get(
+        mintBinding(async () => answered(signers)),
+        T0
+      );
+      expect((await keysOf(warm)).map(key => key.kid)).toContain(OIDC_KEY.kid);
+
+      // The signer now fails, so the shard stands in its held keys, without the evicted one.
+      const at = T0 + KEY_SET_MAX_SERVED_AGE_MS;
+      const later = allSigners(0, at);
+      later[3] = signerEntry(3, 0, heldReadAt);
+      const response = await get(
+        mintBinding(async () => ({
+          status: 'answered',
+          answer: {
+            signers: later,
+            heldSigners: [3],
+            incompleteSigners: [3],
+            evictedOidcKids: [OIDC_KEY.kid],
+            feeds: [feedEntry(0, 0, at), feedEntry(1, 0, at)],
+          },
+        })),
+        at
+      );
+      const kids = (await keysOf(response)).map(key => key.kid);
+      expect(kids).not.toContain(OIDC_KEY.kid);
+      expect(kids).toEqual(expect.arrayContaining(entry.keys.map(key => key.kid)));
+
+      // Another shard held the same key from a newer pre-removal read, but has not evicted it.
+      const staleAt = at + KEY_SET_MAX_SERVED_AGE_MS;
+      const stale = allSigners(0, staleAt);
+      stale[3] = { ...entry, readAt: T0 + 1, keys: [...entry.keys, OIDC_KEY] };
+      const peer = await get(
+        mintBinding(async () => answered(stale)),
+        staleAt
+      );
+      expect((await keysOf(peer)).map(key => key.kid)).not.toContain(OIDC_KEY.kid);
+    }
+  );
 
   it('answers 404 to other paths and 405 to other methods without a read', async () => {
     const mint = mintBinding(async () => okAnswer());
@@ -365,14 +453,16 @@ describe('reads', () => {
   });
 
   it('lets a waiting request take the result of a read that replaced a hung one', async () => {
+    const hung = Promise.withResolvers<MintResult>();
     let call = 0;
     const mint = mintBinding(async () => {
       call += 1;
-      if (call === 1) return await new Promise<MintResult>(() => undefined);
+      if (call === 1) return await hung.promise;
       return okAnswer();
     });
     const clock = vi.spyOn(Date, 'now').mockReturnValue(T0);
-    void handleRequest(jwksRequest(), envWith(mint), createExecutionContext());
+    const abandonedCtx = createExecutionContext();
+    const abandoned = handleRequest(jwksRequest(), envWith(mint), abandonedCtx);
     clock.mockReturnValue(T0 + 1);
     const waiter = handleRequest(jwksRequest(), envWith(mint), createExecutionContext());
     await scheduler.wait(50);
@@ -381,6 +471,159 @@ describe('reads', () => {
     expect(starter.status).toBe(200);
     expect((await waiter).status).toBe(200);
     expect(mint.calls).toBe(2);
+    hung.resolve(okAnswer());
+    await abandoned;
+    await waitOnExecutionContext(abandonedCtx);
+  });
+});
+
+describe('waiter pools', () => {
+  it('isolates public waiters from authenticated bootstrap and FeedReader RPCs through their entrypoints', async () => {
+    await serveStsKeySet();
+    const stall = Promise.withResolvers<MintResult>();
+    const headGate = Promise.withResolvers<void>();
+    let httpsHeadCalls = 0;
+    let rpcHeadCalls = 0;
+    // Release both heads as soon as each entrypoint reaches its own read, so the test's own
+    // scheduling cannot race the production head timeout held by the gate.
+    const noteHead = (kind: 'https' | 'rpc'): void => {
+      if (kind === 'https') httpsHeadCalls += 1;
+      else rpcHeadCalls += 1;
+      if (httpsHeadCalls >= 1 && rpcHeadCalls >= 1) headGate.resolve();
+    };
+    const mint = mintBinding(async () => await stall.promise);
+    const list =
+      '{"revoked_before":{},"revoked_sids":["g-1"],"revoked_kids":[],"revoked_pat_ids":[],"blocked_accounts":[]}';
+    const listHash = await feedListHash(new Uint8Array(new TextEncoder().encode(list)));
+    const issuedAt = Math.floor(Date.now() / 1000) - 3;
+    const head = [
+      encodeBase64Url(new TextEncoder().encode('{"alg":"EdDSA"}')),
+      encodeBase64Url(
+        new TextEncoder().encode(JSON.stringify({ iat: issuedAt, list_hash: listHash }))
+      ),
+      'signature',
+    ].join('.');
+    const readsFor = (onHead: () => void): FeedReadsBinding => ({
+      head: async () => {
+        onHead();
+        await headGate.promise;
+        return { status: 'ok', head, listHash, issuedAt };
+      },
+      list: async (_feed, hash) =>
+        hash === listHash ? { status: 'ok', list } : { status: 'not_found' },
+      lists: async (_feed, hashes) => ({
+        status: 'ok',
+        lists: hashes.map(hash =>
+          hash === listHash ? { status: 'ok' as const, list } : { status: 'not_found' as const }
+        ),
+      }),
+    });
+    const baseEnv = { ...envWith(mint), STS_URL: TEST_STS_ISSUER };
+    const httpsEnv: Env = {
+      ...baseEnv,
+      UTS_FEED_READS: readsFor(() => {
+        noteHead('https');
+      }),
+    };
+    const rpcEnv: Env = {
+      ...baseEnv,
+      UTS_FEED_READS: readsFor(() => {
+        noteHead('rpc');
+      }),
+    };
+    try {
+      // Sign both tokens and warm both verifier surfaces before the head reads start, so first
+      // signing, key-set fetch and key import cannot spend the head's deadline.
+      const webToken = await stsToken({ workload: 'web' });
+      const readerToken = await stsToken({ workload: 'session-sync' });
+      const warmHttpsCtx = createExecutionContext();
+      const warmRpcCtx = createExecutionContext();
+      expect(
+        (
+          await admitFeedRequest(
+            new Request('https://example.test/revocation/bootstrap', {
+              headers: { Authorization: `Bearer ${webToken}` },
+            }),
+            readConfig(httpsEnv),
+            warmHttpsCtx
+          )
+        ).status
+      ).toBe('admitted');
+      expect(
+        await verifyFeedToken(readerToken, readConfig(rpcEnv), warmRpcCtx, UTS_FEED_READ_SCOPE)
+      ).toEqual({ ok: true, workload: 'session-sync' });
+      await waitOnExecutionContext(warmHttpsCtx);
+      await waitOnExecutionContext(warmRpcCtx);
+      const publicWaiters = Array.from({ length: KEY_SET_MAX_WAITERS }, async () => {
+        const ctx = createExecutionContext();
+        const response = await handleRequest(jwksRequest(), baseEnv, ctx);
+        await waitOnExecutionContext(ctx);
+        return response;
+      });
+      const excess = await handleRequest(jwksRequest(), baseEnv, createExecutionContext());
+      expect(excess.status).toBe(503);
+      expect(await excess.json()).toEqual({ error: 'temporarily_unavailable' });
+
+      const httpsCtx = createExecutionContext();
+      const httpsBootstrap = handleRequest(
+        new Request('https://example.test/revocation/bootstrap', {
+          headers: { Authorization: `Bearer ${webToken}` },
+        }),
+        httpsEnv,
+        httpsCtx
+      );
+      const readerCtx = Object.assign(createExecutionContext(), {
+        props: { caller: 'session-sync' },
+      });
+      const reader = new FeedReader(readerCtx, rpcEnv);
+      const readerBootstrap = reader.bootstrap(undefined, readerToken);
+      // Each entrypoint must reach its own head read while the public pool is full and the
+      // shared mint fill is still stalled; one entrypoint's hedge alone must not satisfy this.
+      await vi.waitFor(() => {
+        expect(httpsHeadCalls).toBeGreaterThanOrEqual(1);
+        expect(rpcHeadCalls).toBeGreaterThanOrEqual(1);
+      });
+
+      stall.resolve(okAnswer());
+      headGate.resolve();
+      const [httpsResponse, readerResult] = await Promise.all([httpsBootstrap, readerBootstrap]);
+      await waitOnExecutionContext(httpsCtx);
+      await waitOnExecutionContext(readerCtx);
+      expect(httpsResponse.status).toBe(200);
+      expect(await httpsResponse.json()).toMatchObject({ head });
+      expect(readerResult).toMatchObject({ status: 'ok', head });
+      expect((await Promise.all(publicWaiters)).map(response => response.status)).toEqual(
+        Array.from({ length: KEY_SET_MAX_WAITERS }, () => 200)
+      );
+    } finally {
+      headGate.resolve();
+      stall.resolve(okAnswer());
+    }
+  });
+
+  it('reclaims expired waiter slots whose requests never reach their finally', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(T0);
+    try {
+      const stall = Promise.withResolvers<MintResult>();
+      let calls = 0;
+      const mint = mintBinding(async () => {
+        calls += 1;
+        if (calls === 1) return await stall.promise;
+        return okAnswer();
+      });
+      const config = readConfig(envWith(mint));
+      const abandoned = Array.from({ length: KEY_SET_MAX_WAITERS }, () =>
+        serveKeySet(mint, config, createExecutionContext(), 'public')
+      );
+      // Move past the waiter deadlines without letting the abandoned requests finish.
+      clock.mockReturnValue(T0 + KEY_SET_READ_GUARD_MS);
+      const recovered = await serveKeySet(mint, config, createExecutionContext(), 'public');
+      expect(recovered.status).toBe('ok');
+      stall.resolve(okAnswer());
+      await Promise.allSettled(abandoned);
+    } finally {
+      clock.mockRestore();
+    }
   });
 });
 

@@ -1,6 +1,6 @@
-jest.mock('@kilocode/web-shared/lib/admin/step-up-store', () => {
-  const actual = jest.requireActual('@kilocode/web-shared/lib/admin/step-up-store');
-  return { ...actual, revokeStepUpProofs: jest.fn(actual.revokeStepUpProofs) };
+jest.mock('@/lib/user/session-revocation', () => {
+  const actual = jest.requireActual('@/lib/user/session-revocation');
+  return { ...actual, revokeUserSessions: jest.fn(actual.revokeUserSessions) };
 });
 jest.mock('@kilocode/web-shared/lib/notifications-worker-client', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/notifications-worker-client'),
@@ -20,7 +20,7 @@ import { createHash } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { dispatchAccountSecurityPush } from '@kilocode/web-shared/lib/notifications-worker-client';
 import { sendSignInResetBySupportEmail } from '@kilocode/web-shared/lib/email';
-import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
+import { revokeUserSessions } from '@/lib/user/session-revocation';
 import { TRPCError } from '@trpc/server';
 import { isoBase64URL } from '@simplewebauthn/server/helpers';
 import {
@@ -419,13 +419,11 @@ describe('admin.users.resetToMagicLinkLogin', () => {
     expect(after.refreshTokens).toEqual([]);
     expect(after.authRequests).toEqual([{ status: 'denied' }]);
     expect(after.attestedKeys).toEqual([]);
-    // A proof is bound to a passkey and cascades away with it, so the row
-    // alone cannot show the revocation; the spy does.
     expect(after.stepUpProofs).toEqual([]);
-    expect(jest.mocked(revokeStepUpProofs)).toHaveBeenCalledWith(
+    expect(jest.mocked(revokeUserSessions)).toHaveBeenCalledWith(
+      expect.anything(),
       user.id,
-      'account_recovery',
-      expect.anything()
+      expect.objectContaining({ stepUp: 'account_recovery' })
     );
     expect(after.passkeys).toEqual([]);
     expect(after.challenges).toEqual([]);

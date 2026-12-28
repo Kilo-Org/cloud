@@ -1,5 +1,5 @@
 import { UTS_BROWSER_SESSION_ABSOLUTE_SECONDS } from '@kilocode/uts-contracts';
-import { isRandomCredential } from '../token/credentials';
+import { isRandomCredential, sha256 } from '../token/credentials';
 import { uniqueCookie } from './cookies';
 
 /**
@@ -15,6 +15,17 @@ export const SESSION_COOKIE = '__Host-uts_session';
 export function sessionCookieValue(request: Request): string | null {
   const value = uniqueCookie(request.headers.get('Cookie'), SESSION_COOKIE);
   return value !== null && isRandomCredential(value) ? value : null;
+}
+
+/** The issuer session a sign-in replaces in the browser that finishes it. */
+export type ReplacedSession = {
+  /** The hash of the session cookie the request carried, which the new cookie overwrites. */
+  replacedSessionTokenHash?: Uint8Array;
+};
+
+export async function replacedSession(request: Request): Promise<ReplacedSession> {
+  const value = sessionCookieValue(request);
+  return value === null ? {} : { replacedSessionTokenHash: await sha256(value) };
 }
 
 function sessionSetCookie(value: string, maxAge: number): string {

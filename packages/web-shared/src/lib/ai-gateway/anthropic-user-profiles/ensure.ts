@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, eq, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, isNull, ne, or, sql } from 'drizzle-orm';
 import { kilocode_users, organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { isClaudeOperatorConfigured } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/operator';
@@ -68,7 +68,7 @@ function liveRootOrganization(organizationId: string) {
   );
 }
 
-/** An eligible child appeared below a held id, so the lock order has to restart. */
+/** The published profile or an eligible child changed the lock set, so the transaction has to restart. */
 class HierarchyLockOrderChanged extends Error {}
 
 const HIERARCHY_LOCK_ATTEMPTS = 5;
@@ -109,15 +109,24 @@ async function ensureRootOrganizationProfile(rootOrganizationId: string): Promis
         createdAt: root.createdAt,
       });
 
-  const unassignedChild = and(
-    eq(organizations.parent_organization_id, rootOrganizationId),
-    isNull(organizations.anthropic_user_profile_id),
-    isNull(organizations.deleted_at)
-  );
+  const misalignedChild = (profileId: string) =>
+    and(
+      eq(organizations.parent_organization_id, rootOrganizationId),
+      or(
+        isNull(organizations.anthropic_user_profile_id),
+        ne(organizations.anthropic_user_profile_id, profileId)
+      ),
+      isNull(organizations.deleted_at)
+    );
+
+  const initialCandidateProfileId = root.profileId ?? created;
+  if (initialCandidateProfileId === null) return null;
+  let expectedProfileId: string = initialCandidateProfileId;
 
   for (let attempt = 1; ; attempt++) {
     try {
       return await db.transaction(async tx => {
+        const initialProfileId = expectedProfileId;
         // Lock only this hierarchy's rows, in the UUID order directory
         // disconnect, reparenting and the model allow-list writer share. An
         // unrelated tenant never waits on this one, and a child that sorts
@@ -136,7 +145,7 @@ async function ensureRootOrganizationProfile(rootOrganizationId: string): Promis
         const candidateIds = await tx
           .select({ id: organizations.id })
           .from(organizations)
-          .where(or(eq(organizations.id, rootOrganizationId), unassignedChild))
+          .where(or(eq(organizations.id, rootOrganizationId), misalignedChild(initialProfileId)))
           .orderBy(organizations.id);
         const heldIds = new Set(candidateIds.map(row => row.id));
         let highestHeldId = candidateIds[candidateIds.length - 1]?.id ?? rootOrganizationId;
@@ -158,6 +167,13 @@ async function ensureRootOrganizationProfile(rootOrganizationId: string): Promis
         }
         const profileId = lockedRoot.profileId ?? created;
         if (profileId === null) return null;
+        if (profileId !== initialProfileId) {
+          // Another request stored a different profile on the root while this
+          // transaction waited. Restart with the locked profile so the lock
+          // set covers every child that now differs from it.
+          expectedProfileId = profileId;
+          throw new HierarchyLockOrderChanged();
+        }
 
         // A child created while this statement waited for the root is not in
         // its snapshot. `createChildOrganization` commits only after waiting
@@ -170,7 +186,7 @@ async function ensureRootOrganizationProfile(rootOrganizationId: string): Promis
           const eligible = await tx
             .select({ id: organizations.id })
             .from(organizations)
-            .where(unassignedChild)
+            .where(misalignedChild(profileId))
             .orderBy(organizations.id);
           const unseen = eligible.filter(row => !heldIds.has(row.id));
           if (unseen.length === 0) break;
@@ -196,8 +212,11 @@ async function ensureRootOrganizationProfile(rootOrganizationId: string): Promis
             .where(
               and(
                 sql`${organizations.id} = ANY(${sql.param(targets)}::uuid[])`,
-                or(liveRootOrganization(rootOrganizationId), unassignedChild),
-                isNull(organizations.anthropic_user_profile_id)
+                or(liveRootOrganization(rootOrganizationId), misalignedChild(profileId)),
+                or(
+                  isNull(organizations.anthropic_user_profile_id),
+                  ne(organizations.anthropic_user_profile_id, profileId)
+                )
               )
             );
         }
@@ -220,9 +239,11 @@ async function ensureOrganizationProfile(organizationId: string): Promise<string
     .from(organizations)
     .where(eq(organizations.id, organizationId));
   if (!organization || organization.deletedAt !== null) return null;
-  if (organization.profileId) return organization.profileId;
-
   const rootOrganizationId = organization.parentOrganizationId ?? organizationId;
+  if (rootOrganizationId === organizationId && organization.profileId) {
+    return organization.profileId;
+  }
+
   const rootProfileId = await ensureRootOrganizationProfile(rootOrganizationId);
   if (!rootProfileId || rootOrganizationId === organizationId) return rootProfileId;
   const [current] = await db

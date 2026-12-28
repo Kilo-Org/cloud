@@ -83,19 +83,17 @@ export async function handleInstallationCreated(
   payload: InstallationCreatedPayload,
   appType: GitHubAppType
 ) {
-  const { installation, requester } = payload;
+  const { installation, requester, sender } = payload;
   const requesterId = requester?.id?.toString();
-  // The delivery's GitHub identities, as attributed by GitHub: the requester
-  // recorded on the installation, and the actor that triggered the delivery.
-  // A pending request may only be completed by a delivery attributed to the
-  // GitHub identity that recorded it.
-  const installerAccountIds = [
-    ...new Set(
-      [requester?.id, payload.sender?.id]
-        .filter((value): value is number => typeof value === 'number')
-        .map(value => value.toString())
-    ),
-  ];
+  const senderId = typeof sender?.id === 'number' ? sender.id : undefined;
+  // Only the actor that actually installed the App (the delivery's sender)
+  // proves installation administration. When GitHub records a distinct
+  // requester (a non-admin who requested installation and was later approved
+  // by an admin), that requester must not authorize completing a pending row.
+  const installerAccountIds =
+    senderId !== undefined && (requester?.id === undefined || requester.id === senderId)
+      ? [senderId.toString()]
+      : [];
 
   // Build installation data using helper function
   const installationData = buildInstallationData(installation);
@@ -235,8 +233,9 @@ export async function handleInstallationCreated(
     });
     if (!completed.ok) {
       // The pending request must not be auto-activated: either another tenant
-      // already owns this installation, or this delivery is not attributed to
-      // the GitHub identity that recorded the request. Leave the row pending
+      // already owns this installation, this delivery is not attributed to the
+      // GitHub identity that recorded the request, the requester no longer
+      // manages the organization, or its installation slot is taken. Leave the row pending
       // so it goes through verified connection confirmation.
       logExceptInTest('GitHub pending installation completion declined:', {
         installation_id: installationData.installation_id,

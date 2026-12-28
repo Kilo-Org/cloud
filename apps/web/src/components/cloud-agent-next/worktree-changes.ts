@@ -1,5 +1,7 @@
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
+import { isControlPlaneSessionId } from '@kilocode/session-ingest-contracts';
 import {
+  WORKTREE_CHANGES_SCHEMA_VERSION,
   getWorktreeChangesOutputSchema,
   worktreeFileIdentity,
   type GetWorktreeChangesOutput,
@@ -10,6 +12,48 @@ import {
 export type WorktreeChangesViewMode = 'flat' | 'tree';
 
 export type WorktreeChangesFile = WorktreeChangesSnapshot['files'][number];
+
+export const WORKTREE_CHANGES_OPENING_REFRESH_MAX_AGE_MS = 30_000;
+
+export type WorktreeChangesRefreshSignal = {
+  cloudSessionId: string;
+  revision?: number;
+};
+
+/**
+ * Whether opening the Changes panel must request a fresh capture instead of
+ * reusing the saved snapshot. Fresh snapshots avoid a sandbox capture and a
+ * Durable Object snapshot rewrite on every panel open, while a failed read,
+ * stale capture, or newer announced revision still refreshes automatically.
+ */
+export function shouldRefreshWorktreeChangesOnOpen({
+  snapshot,
+  savedReadFailed,
+  refreshSignal,
+  cloudAgentSessionId,
+  now = Date.now(),
+  maxAgeMs = WORKTREE_CHANGES_OPENING_REFRESH_MAX_AGE_MS,
+}: {
+  snapshot: WorktreeChangesSnapshot | null | undefined;
+  savedReadFailed: boolean;
+  refreshSignal?: WorktreeChangesRefreshSignal | null;
+  cloudAgentSessionId: string;
+  now?: number;
+  maxAgeMs?: number;
+}): boolean {
+  if (savedReadFailed) return true;
+  if (!snapshot) return true;
+  if (
+    refreshSignal?.cloudSessionId === cloudAgentSessionId &&
+    refreshSignal.revision !== undefined &&
+    refreshSignal.revision > snapshot.revision
+  ) {
+    return true;
+  }
+  const capturedAt = Date.parse(snapshot.capturedAt);
+  if (!Number.isFinite(capturedAt)) return true;
+  return Math.abs(now - capturedAt) >= maxAgeMs;
+}
 
 type WorktreeChangesScope = {
   /** The signed-in user: another account's snapshot is never served from here. */
@@ -31,6 +75,15 @@ export function getWorktreeChangesQueryKey({
     organizationId ?? null,
     worktreeId === undefined ? ['session', cloudAgentSessionId] : ['worktree', worktreeId],
   ] as const;
+}
+
+export function matchesWorktreeChangesQueryKey(
+  queryKey: QueryKey,
+  { worktreeId }: { worktreeId?: string } = {}
+): boolean {
+  if (queryKey[0] !== 'worktree-changes' || queryKey.length !== 4) return false;
+  const scope = queryKey[3];
+  return Array.isArray(scope) && scope[0] === 'worktree' && scope[1] === worktreeId;
 }
 
 export function getWorktreeFileQueryKey({
@@ -239,22 +292,40 @@ export function buildWorktreeChangesTree(
   return tree;
 }
 
-/**
- * The saved-changes endpoints accept only control-plane `workspace_*` session
- * ids. A historical session can still store a retired `agent_*` id, which the
- * server rejects, so no saved-changes request may start for one.
- */
-export function isControlPlaneSessionId(
-  cloudAgentSessionId: string | null | undefined
-): cloudAgentSessionId is `workspace_${string}` {
-  return cloudAgentSessionId?.startsWith('workspace_') === true;
-}
-
+/** Saved-changes requires a control-plane `workspace_*` id; retired `agent_*` ids are rejected. */
 export function canOpenWorktreeChanges(
   cloudAgentSessionId: string | null | undefined,
   isReadOnly: boolean
 ): boolean {
-  return !isReadOnly && isControlPlaneSessionId(cloudAgentSessionId);
+  return !isReadOnly && cloudAgentSessionId != null && isControlPlaneSessionId(cloudAgentSessionId);
+}
+
+/**
+ * Validated cached snapshots by reference. Structural sharing sees the same
+ * `previous` object across updates, so validating each distinct object once
+ * keeps the full shape check without re-parsing the cached snapshot every time.
+ * Entries are reclaimed with their keys.
+ */
+const validatedWorktreeChanges = new WeakMap<object, GetWorktreeChangesOutput | null>();
+
+function parseCachedWorktreeChanges(value: unknown): GetWorktreeChangesOutput | null {
+  if (!value || typeof value !== 'object') return null;
+  const cached = validatedWorktreeChanges.get(value);
+  if (cached !== undefined) return cached;
+  const parsed = getWorktreeChangesOutputSchema.safeParse(value);
+  let result: GetWorktreeChangesOutput | null = null;
+  if (parsed.success) {
+    const snapshot = (value as { snapshot: unknown }).snapshot;
+    const isCurrentSnapshot =
+      snapshot === null ||
+      (typeof snapshot === 'object' &&
+        snapshot !== null &&
+        (snapshot as { schemaVersion?: unknown }).schemaVersion ===
+          WORKTREE_CHANGES_SCHEMA_VERSION);
+    result = isCurrentSnapshot ? (value as GetWorktreeChangesOutput) : parsed.data;
+  }
+  validatedWorktreeChanges.set(value, result);
+  return result;
 }
 
 export function preserveNewerWorktreeChanges(
@@ -262,8 +333,7 @@ export function preserveNewerWorktreeChanges(
   incoming: unknown
 ): GetWorktreeChangesOutput {
   const next = getWorktreeChangesOutputSchema.parse(incoming);
-  const current =
-    previous === undefined ? undefined : getWorktreeChangesOutputSchema.parse(previous);
+  const current = parseCachedWorktreeChanges(previous);
   if (
     current?.snapshot &&
     (!next.snapshot || current.snapshot.revision >= next.snapshot.revision)

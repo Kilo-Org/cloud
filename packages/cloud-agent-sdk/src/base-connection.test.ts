@@ -141,6 +141,18 @@ function simulatePageshow(persisted: boolean): void {
   mockWindow.dispatchEvent(event);
 }
 
+it('drops an oversized inbound frame before parsing and reports it', () => {
+  const parseMessage = jest.fn(() => null);
+  const onError = jest.fn();
+  const { connection, onEvent } = createTestConnection({ parseMessage, onError });
+  connection.connect();
+  sockets[0].onmessage?.({ data: 'x'.repeat(16 * 1024 * 1024 + 1) } as MessageEvent);
+  expect(parseMessage).not.toHaveBeenCalled();
+  expect(onEvent).not.toHaveBeenCalled();
+  expect(onError).toHaveBeenCalledWith('Inbound message exceeded the size limit');
+  connection.destroy();
+});
+
 describe('createBaseConnection – stale WebSocket recovery', () => {
   describe('visibility change', () => {
     it('reconnects with reset attempts when tab becomes visible and WS is dead', () => {
@@ -786,6 +798,27 @@ describe('createBaseConnection – stale WebSocket recovery', () => {
   });
 
   describe('proactive auth refresh on reconnect', () => {
+    it('assimilates a custom thenable returned by refreshAuth', async () => {
+      const thenable = {
+        then(resolve: () => void) {
+          resolve();
+          return undefined;
+        },
+      } as unknown as Promise<void>;
+      const refreshAuth = jest.fn(() => thenable);
+      const { connection, onConnected } = createTestConnection({
+        refreshAuth,
+        shouldRefreshAuthBeforeConnect: () => true,
+      });
+      connection.connect();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(sockets).toHaveLength(1);
+      connectSocket(0);
+      expect(onConnected).toHaveBeenCalledTimes(1);
+      connection.destroy();
+    });
+
     it('notifies replacement before refreshing after an authenticated socket closes for auth failure', async () => {
       const refreshAuth = jest.fn(() => Promise.resolve());
       const onReplacingConnection = jest.fn();

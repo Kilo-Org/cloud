@@ -1,26 +1,313 @@
-import { describe, expect, it } from '@jest/globals';
-import { z } from 'zod';
 import {
+  CODE_REVIEW_ACTION_REQUIRED_REASONS,
+  COUNCIL_MAX_SPECIALISTS,
+} from '@kilocode/app-shared/code-review';
+import {
+  KiloPassOrgAgreementState as APP_SHARED_KILO_PASS_ORG_AGREEMENT_STATE,
+  KiloPassOrgProcessingCondition as APP_SHARED_KILO_PASS_ORG_PROCESSING_CONDITION,
+} from '@kilocode/app-shared/commerce';
+import {
+  SECURITY_FINDING_NOTIFICATION_KINDS as APP_SHARED_SECURITY_FINDING_NOTIFICATION_KINDS,
+  SecurityAuditLogAction as APP_SHARED_SECURITY_AUDIT_LOG_ACTION,
+  SecurityFindingNotificationKind as APP_SHARED_SECURITY_FINDING_NOTIFICATION_KIND,
+  securityFindingNotificationKindSchema as APP_SHARED_SECURITY_FINDING_NOTIFICATION_KIND_SCHEMA,
+} from '@kilocode/app-shared/security-agent';
+import {
+  OpenCodePromptSchema as APP_SHARED_OPEN_CODE_PROMPT_SCHEMA,
+  REASONING_EFFORTS,
+} from '@kilocode/app-shared/model-variants';
+import {
+  CUSTOM_ROUTER_MODEL_PREFIX,
+  ORG_CUSTOM_ROUTER_MODEL_PREFIX,
+} from '@kilocode/app-shared/organizations/model-access';
+import {
+  ENKRYPT_DETECTOR_LIMITS as APP_SHARED_ENKRYPT_DETECTOR_LIMITS,
+  ENKRYPT_PII_GROUPS as APP_SHARED_ENKRYPT_PII_GROUPS,
+  ENKRYPT_REVISE_DETECTOR_ACTIONS as APP_SHARED_ENKRYPT_REVISE_DETECTOR_ACTIONS,
+  ENKRYPT_RULE_RISK_CATEGORIES as APP_SHARED_ENKRYPT_RULE_RISK_CATEGORIES,
+  EnkryptPiiGroupSchema as APP_SHARED_ENKRYPT_PII_GROUP_SCHEMA,
+  EnkryptPolicyRuleSchema as APP_SHARED_ENKRYPT_POLICY_RULE_SCHEMA,
+  MODE_SLUG_MAX_LENGTH as APP_SHARED_MODE_SLUG_MAX_LENGTH,
+  MODE_TOOL_GROUPS as APP_SHARED_MODE_TOOL_GROUPS,
+  ORGANIZATION_BROWSER_CONTROL_MODES as APP_SHARED_ORGANIZATION_BROWSER_CONTROL_MODES,
+  ORGANIZATION_ROLES as APP_SHARED_ORGANIZATION_ROLES,
+} from '@kilocode/app-shared/organizations';
+import {
+  ENKRYPT_DETECTOR_IDS as USAGE_CONTRACT_ENKRYPT_DETECTOR_IDS,
+  ENKRYPT_GUARDRAIL_DECISIONS as USAGE_CONTRACT_ENKRYPT_GUARDRAIL_DECISIONS,
+  ENKRYPT_GUARDRAIL_DIRECTIONS as USAGE_CONTRACT_ENKRYPT_GUARDRAIL_DIRECTIONS,
+} from '@kilocode/usage-contracts';
+import { describe, expect, it, test } from '@jest/globals';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect, getTableConfig } from 'drizzle-orm/pg-core';
+import { z } from 'zod';
+import * as schema from './schema';
+import {
+  AUTO_ANALYSIS_FAILURE_CODES,
+  SECURITY_ANALYSIS_QUEUE_STATUSES,
+  AgentConfigSchema,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_ALPHABET,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_LENGTH,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE,
   BYOK_PRIVATE_PROVIDER_REASONING_ENABLING_FORMATS,
+  BYOC_SETUP_STATUSES,
+  ByocSetupStatusSchema,
   ByokPrivateProviderConnectionSchema,
   ByokPrivateProviderDefinitionSchema,
   ByokPrivateProviderIdSchema,
   CodeReviewCouncilConfigSchema,
+  CodeReviewCouncilResultSchema,
   CustomLlmApiConfigSchema,
   CustomLlmDefinitionSchema,
+  CustomLlmPublicIdSchema,
+  CODE_REVIEW_TERMINAL_REASONS,
+  KiloPassOrgAgreementState,
+  KiloPassOrgProcessingCondition,
   ModelPricingSchema,
   MAX_MODEL_PRICING_TIERS,
+  ENKRYPT_DETECTOR_IDS,
+  ENKRYPT_DETECTOR_LIMITS,
+  ENKRYPT_GUARDRAIL_DECISIONS,
+  ENKRYPT_GUARDRAIL_DIRECTIONS,
+  ENKRYPT_PII_GROUPS,
+  ENKRYPT_REVISE_DETECTOR_ACTIONS,
+  ENKRYPT_RULE_RISK_CATEGORIES,
+  IMPACT_ADVOCATE_PROGRAM_KEY_BY_PRODUCT,
+  IMPACT_REFERRAL_PRODUCT_BY_PROGRAM_KEY,
+  ImpactAdvocateProgramKey,
+  ImpactReferralProduct,
+  getImpactAdvocateProgramKeyForProduct,
+  getImpactReferralProductForProgramKey,
+  resolveImpactAdvocateProgramKey,
+  resolveImpactReferralProduct,
+  EnkryptInputDetectorsSchema,
+  EnkryptPiiGroupSchema,
+  EnkryptPolicyRuleSchema,
   EnkryptInputGuardrailSettingsSchema,
   ModelsSchema,
   VercelModelsSchema,
+  OpenCodePromptSchema,
   OpenRouterPricing,
   OpenRouterProvider,
+  NormalizedProvider,
   ReasoningDetailsTransformSchema,
+  ReasoningEffortSchema,
+  OrganizationAutoModelSettingsSchema,
   OrganizationBrowserAllowedOriginSchema,
+  OrganizationModeConfigSchema,
+  OrganizationBrowserControlSchema,
+  ORGANIZATION_BROWSER_CONTROL_MODES,
+  ORGANIZATION_ROLES,
   OrganizationSettingsSchema,
+  PermissionConfigSchema,
+  StoredAgentConfigSchema,
+  MAX_AGENT_OPTIONS_KEY_LENGTH,
+  MAX_AGENT_OPTIONS_NESTING_DEPTH,
+  MAX_AGENT_OPTIONS_TOP_LEVEL_KEYS,
+  MAX_AGENT_OPTIONS_TOTAL_NODES,
+  MAX_PERMISSION_KEY_LENGTH,
+  MAX_PERMISSION_PATTERN_ENTRIES,
+  MAX_PERMISSION_TOOL_ENTRIES,
   normalizeOrganizationBrowserOrigin,
+  SANDBOX_SUGGESTED_ACTIONS,
+  SandboxSuggestedActionSchema,
+  SECURITY_FINDING_NOTIFICATION_KINDS,
+  SecurityAuditLogAction,
+  SecurityFindingNotificationKind,
+  securityFindingNotificationKindSchema,
+  SecurityFindingAnalysisSchema,
+  SecurityFindingSandboxAnalysisSchema,
+  SecurityFindingTriageSchema,
+  TRIAGE_CONFIDENCE_LEVELS,
+  TRIAGE_SUGGESTED_ACTIONS,
+  TriageConfidenceSchema,
+  TriageSuggestedActionSchema,
 } from './schema-types';
 import type { GatewayModel } from './schema-types';
+
+describe('BYOC setup status contract', () => {
+  it('keeps the shared schema aligned with the database check constraint', () => {
+    expect(BYOC_SETUP_STATUSES).toEqual(['pending', 'building', 'ready', 'failed']);
+    const config = getTableConfig(schema.byoc_connections);
+    const constraint = config.checks.find(check => check.name === 'byoc_connections_status_check');
+    expect(constraint).toBeDefined();
+
+    const rendered = new PgDialect().sqlToQuery(constraint!.value as SQL).sql;
+    const expectedInList = BYOC_SETUP_STATUSES.map(status => `'${status}'`).join(', ');
+    expect(rendered).toContain(`IN (${expectedInList})`);
+    for (const status of BYOC_SETUP_STATUSES) {
+      expect(ByocSetupStatusSchema.safeParse(status).success).toBe(true);
+    }
+    for (const status of ['unknown', 'READY', '']) {
+      expect(ByocSetupStatusSchema.safeParse(status).success).toBe(false);
+    }
+  });
+});
+
+describe('security analysis queue failure code constraint', () => {
+  it('renders the database check from the canonical failure code tuple', () => {
+    const config = getTableConfig(schema.security_analysis_queue);
+    const constraint = config.checks.find(
+      check => check.name === 'security_analysis_queue_failure_code_check'
+    );
+    expect(constraint).toBeDefined();
+
+    const rendered = new PgDialect().sqlToQuery(constraint!.value as SQL).sql;
+    const expected = `"security_analysis_queue"."failure_code" IS NULL OR "security_analysis_queue"."failure_code" IN (\n        ${AUTO_ANALYSIS_FAILURE_CODES.map(code => `'${code}'`).join(',\n        ')}\n      )`;
+    expect(rendered).toBe(expected);
+  });
+});
+
+describe('security audit log action contract', () => {
+  it('re-exports the canonical action object by reference', () => {
+    expect(SecurityAuditLogAction).toBe(APP_SHARED_SECURITY_AUDIT_LOG_ACTION);
+  });
+});
+
+describe('security analysis queue status contract', () => {
+  it('pins the lifecycle status values and their constraint ordering', () => {
+    expect(SECURITY_ANALYSIS_QUEUE_STATUSES).toEqual([
+      'queued',
+      'pending',
+      'running',
+      'failed',
+      'completed',
+    ]);
+  });
+
+  it('renders the database check from the canonical status tuple', () => {
+    const config = getTableConfig(schema.security_analysis_queue);
+    const constraint = config.checks.find(
+      check => check.name === 'security_analysis_queue_status_check'
+    );
+    expect(constraint).toBeDefined();
+
+    const rendered = new PgDialect().sqlToQuery(constraint!.value as SQL).sql;
+    const expected = `"security_analysis_queue"."queue_status" IN (${SECURITY_ANALYSIS_QUEUE_STATUSES.map(status => `'${status}'`).join(', ')})`;
+    expect(rendered).toBe(expected);
+  });
+});
+
+describe('security finding notification kind contract', () => {
+  it('re-exports the canonical kind object, tuple and schema by reference', () => {
+    expect(SecurityFindingNotificationKind).toBe(APP_SHARED_SECURITY_FINDING_NOTIFICATION_KIND);
+    expect(SECURITY_FINDING_NOTIFICATION_KINDS).toBe(
+      APP_SHARED_SECURITY_FINDING_NOTIFICATION_KINDS
+    );
+    expect(securityFindingNotificationKindSchema).toBe(
+      APP_SHARED_SECURITY_FINDING_NOTIFICATION_KIND_SCHEMA
+    );
+  });
+
+  it('preserves the stored kind keys, values and ordering', () => {
+    expect(SecurityFindingNotificationKind).toEqual({
+      NewFinding: 'new_finding',
+      SlaWarning: 'sla_warning',
+      SlaBreach: 'sla_breach',
+    });
+    expect(SECURITY_FINDING_NOTIFICATION_KINDS).toEqual([
+      'new_finding',
+      'sla_warning',
+      'sla_breach',
+    ]);
+  });
+
+  it('accepts exactly the kinds rendered by the database check', () => {
+    const config = getTableConfig(schema.security_finding_notifications);
+    const constraint = config.checks.find(
+      check => check.name === 'security_finding_notifications_kind_check'
+    );
+    expect(constraint).toBeDefined();
+
+    const rendered = new PgDialect().sqlToQuery(constraint!.value as SQL).sql;
+    for (const kind of SECURITY_FINDING_NOTIFICATION_KINDS) {
+      expect(securityFindingNotificationKindSchema.safeParse(kind).success).toBe(true);
+      expect(rendered).toContain(`'${kind}'`);
+    }
+    for (const kind of ['unknown', 'NewFinding', '']) {
+      expect(securityFindingNotificationKindSchema.safeParse(kind).success).toBe(false);
+    }
+  });
+});
+
+describe('security finding analysis schemas', () => {
+  it('keeps every stored analysis field through the canonical schema', () => {
+    const stored = {
+      triage: {
+        needsSandboxAnalysis: true,
+        needsSandboxReasoning: 'runtime dependency',
+        suggestedAction: 'analyze_codebase' as const,
+        confidence: 'high' as const,
+        triageAt: '2026-01-01T00:00:00.000Z',
+      },
+      sandboxAnalysis: {
+        isExploitable: 'unknown' as const,
+        extractionStatus: 'succeeded' as const,
+        exploitabilityReasoning: 'not determined',
+        usageLocations: ['src/index.ts'],
+        suggestedFix: 'upgrade',
+        suggestedAction: 'open_pr' as const,
+        summary: 'summary',
+        rawMarkdown: '# report',
+        analysisAt: '2026-01-01T00:00:00.000Z',
+        modelUsed: 'model',
+      },
+      findingDataSnapshot: {
+        schemaVersion: 1 as const,
+        source: 'dependabot',
+        sourceId: 'source-id',
+        sourceUpdatedAt: null,
+        repoFullName: 'org/repo',
+        status: 'open',
+        severity: 'high',
+        packageName: 'pkg',
+        packageEcosystem: 'npm',
+        dependencyScope: 'runtime',
+        cveId: null,
+        ghsaId: 'GHSA-1',
+        cweIds: ['weakness-1'],
+        cvssScore: '7.5',
+        title: 'title',
+        description: null,
+        vulnerableVersionRange: '<2.0.0',
+        patchedVersion: '2.0.0',
+        manifestPath: 'package.json',
+      },
+      rawMarkdown: '# report',
+      analyzedAt: '2026-01-01T00:00:00.000Z',
+      modelUsed: 'model',
+      triageModel: 'triage-model',
+      analysisModel: 'analysis-model',
+      triggeredByUserId: 'user-id',
+      manualTriageCommandId: 'command-id',
+      resultReadAuth: 'sts' as const,
+      correlationId: 'correlation-id',
+    };
+
+    expect(SecurityFindingAnalysisSchema.parse(stored)).toEqual(stored);
+    expect(SecurityFindingTriageSchema.parse(stored.triage)).toEqual(stored.triage);
+    expect(SecurityFindingSandboxAnalysisSchema.parse(stored.sandboxAnalysis)).toEqual(
+      stored.sandboxAnalysis
+    );
+  });
+
+  it('derives action and confidence vocabularies from canonical tuples', () => {
+    expect(TriageSuggestedActionSchema.options).toEqual([...TRIAGE_SUGGESTED_ACTIONS]);
+    expect(TriageConfidenceSchema.options).toEqual([...TRIAGE_CONFIDENCE_LEVELS]);
+    expect(SandboxSuggestedActionSchema.options).toEqual([...SANDBOX_SUGGESTED_ACTIONS]);
+    expect(TRIAGE_SUGGESTED_ACTIONS).toEqual(['dismiss', 'analyze_codebase', 'manual_review']);
+    expect(TRIAGE_CONFIDENCE_LEVELS).toEqual(['high', 'medium', 'low']);
+    expect(SANDBOX_SUGGESTED_ACTIONS).toEqual(['dismiss', 'open_pr', 'manual_review', 'monitor']);
+  });
+});
+
+describe('code review terminal reasons', () => {
+  it('includes every action-required reason exactly once', () => {
+    for (const reason of CODE_REVIEW_ACTION_REQUIRED_REASONS) {
+      expect(CODE_REVIEW_TERMINAL_REASONS.filter(value => value === reason)).toHaveLength(1);
+    }
+  });
+});
 
 describe('CodeReviewCouncilConfigSchema', () => {
   const specialist = (id: string) => ({
@@ -45,10 +332,44 @@ describe('CodeReviewCouncilConfigSchema', () => {
     });
     expect(result.success).toBe(false);
   });
+
+  it('accepts up to COUNCIL_MAX_SPECIALISTS specialists and rejects one more', () => {
+    const specialists = Array.from({ length: COUNCIL_MAX_SPECIALISTS }, (_, index) =>
+      specialist(`s${index}`)
+    );
+    expect(CodeReviewCouncilConfigSchema.safeParse({ specialists }).success).toBe(true);
+    const overflow = [...specialists, specialist('overflow')];
+    expect(CodeReviewCouncilConfigSchema.safeParse({ specialists: overflow }).success).toBe(false);
+  });
+});
+
+describe('CodeReviewCouncilResultSchema', () => {
+  const specialist = (id: string) => ({
+    id,
+    role: 'security' as const,
+    name: 'Security',
+    model: null,
+    thinkingEffort: null,
+    vote: 'pass' as const,
+    highestSeverity: null,
+    findings: [],
+  });
+
+  it('accepts up to COUNCIL_MAX_SPECIALISTS specialists and rejects one more', () => {
+    const specialists = Array.from({ length: COUNCIL_MAX_SPECIALISTS }, (_, index) =>
+      specialist(`s${index}`)
+    );
+    const base = { decision: 'pass', aggregationStrategy: 'unanimous' };
+    expect(CodeReviewCouncilResultSchema.safeParse({ ...base, specialists }).success).toBe(true);
+    const overflow = [...specialists, specialist('overflow')];
+    expect(
+      CodeReviewCouncilResultSchema.safeParse({ ...base, specialists: overflow }).success
+    ).toBe(false);
+  });
 });
 
 describe('OpenRouterProvider', () => {
-  it('keeps terms and privacy links from the OpenRouter provider catalog', () => {
+  it('turns OpenRouter risks into guarantees and keeps terms and privacy links', () => {
     const parsed = OpenRouterProvider.parse({
       name: 'Anthropic',
       displayName: 'Anthropic',
@@ -63,11 +384,71 @@ describe('OpenRouterProvider', () => {
       },
     });
 
+    expect(parsed.dataPolicy).toMatchObject({ noTraining: true, zdr: false });
+    expect(parsed.dataPolicy).not.toHaveProperty('training');
+    expect(parsed.dataPolicy).not.toHaveProperty('retainsPrompts');
     expect(parsed.dataPolicy.termsOfServiceURL).toBe(
       'https://www.anthropic.com/legal/commercial-terms'
     );
     expect(parsed.dataPolicy.privacyPolicyURL).toBe('https://www.anthropic.com/legal/privacy');
     expect(parsed.headquarters).toBe('US');
+  });
+
+  it('rejects a provider that does not report a flag instead of assuming a guarantee', () => {
+    const provider = { name: 'A', displayName: 'A', slug: 'a' };
+    for (const dataPolicy of [
+      { training: false, canPublish: false },
+      { retainsPrompts: false, canPublish: false },
+      { noTraining: true, zdr: true, canPublish: false },
+    ]) {
+      expect(OpenRouterProvider.safeParse({ ...provider, dataPolicy }).success).toBe(false);
+    }
+  });
+});
+
+describe('NormalizedProvider', () => {
+  const provider = {
+    name: 'Anthropic',
+    displayName: 'Anthropic',
+    slug: 'anthropic',
+    headquarters: 'US',
+    datacenters: ['us-east-1'],
+    dataPolicy: {
+      training: false,
+      retainsPrompts: true,
+      canPublish: false,
+      termsOfServiceURL: 'https://www.anthropic.com/legal/commercial-terms',
+      privacyPolicyURL: 'https://www.anthropic.com/legal/privacy',
+    },
+    icon: {
+      url: 'https://example.test/icon.svg',
+      className: 'rounded-sm',
+      treatment: 'light',
+      darkUrl: 'https://example.test/icon-dark.svg',
+    },
+    byokOnly: true as const,
+    models: [],
+  };
+
+  it('extends the canonical provider contract with byokOnly and models', () => {
+    for (const key of Object.keys(OpenRouterProvider.shape)) {
+      expect(Object.keys(NormalizedProvider.shape)).toContain(key);
+    }
+
+    const parsed = NormalizedProvider.parse(provider);
+
+    expect(parsed.icon).toStrictEqual(provider.icon);
+    expect(parsed.byokOnly).toBe(true);
+    expect(parsed.headquarters).toBe('US');
+    expect(parsed.datacenters).toEqual(['us-east-1']);
+    expect(parsed.dataPolicy).toStrictEqual({
+      noTraining: true,
+      zdr: false,
+      canPublish: false,
+      termsOfServiceURL: 'https://www.anthropic.com/legal/commercial-terms',
+      privacyPolicyURL: 'https://www.anthropic.com/legal/privacy',
+    });
+    expect(parsed.models).toEqual([]);
   });
 });
 
@@ -1423,6 +1804,9 @@ describe('CustomLlmDefinitionSchema partner', () => {
   });
 
   it('rejects an inference provider that is not a lowercase slug', () => {
+    expect(issuePaths({ partner: { inference_provider: 'virtual' }, pricing })).toEqual([
+      'partner.inference_provider',
+    ]);
     expect(issuePaths({ partner: { inference_provider: 'Acme AI' }, pricing })).toEqual([
       'partner.inference_provider',
     ]);
@@ -1517,6 +1901,17 @@ describe('CustomLlmApiConfigSchema remove_from_body', () => {
 });
 
 describe('ByokPrivateProviderIdSchema', () => {
+  it('derives the suffix source and alphabet from the canonical length and character class', () => {
+    expect(BYOK_PRIVATE_PROVIDER_ID_SUFFIX_LENGTH).toBe(10);
+    expect(BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE).toBe('[a-z0-9]{10}');
+    expect(BYOK_PRIVATE_PROVIDER_ID_SUFFIX_ALPHABET).toBe('abcdefghijklmnopqrstuvwxyz0123456789');
+    for (const char of BYOK_PRIVATE_PROVIDER_ID_SUFFIX_ALPHABET) {
+      expect(new RegExp(`^${BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE}$`).test(char.repeat(10))).toBe(
+        true
+      );
+    }
+  });
+
   it('accepts a private provider id and rejects arbitrary strings', () => {
     expect(ByokPrivateProviderIdSchema.safeParse('private-a1b2c3d4e5').success).toBe(true);
     expect(ByokPrivateProviderIdSchema.safeParse('venice').success).toBe(false);
@@ -1534,5 +1929,370 @@ describe('ByokPrivateProviderIdSchema', () => {
     expect(pattern.test('venice')).toBe(false);
     expect(pattern.test('xprivate-a1b2c3d4e5')).toBe(false);
     expect(pattern.test('private-a1b2c3d4e5x')).toBe(false);
+  });
+});
+
+describe('CustomLlmPublicIdSchema', () => {
+  it('rejects every reserved Kilo namespace prefix with a stable message', () => {
+    for (const prefix of ['kilo/', 'kilo-auto/', 'kilocode/']) {
+      expect(CustomLlmPublicIdSchema.safeParse(`${prefix}model`).success).toBe(false);
+    }
+    const result = CustomLlmPublicIdSchema.safeParse('kilo-auto/model');
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues[0]?.message).toBe(
+        'public_id must not start with kilo/, kilo-auto/, kilocode/'
+      );
+    }
+    expect(CustomLlmPublicIdSchema.safeParse('acme/model').success).toBe(true);
+  });
+});
+
+describe('OrganizationAutoModelSettingsSchema', () => {
+  const settings = (target: string) => ({
+    routes: { fast: target },
+    fallback_model: 'anthropic/claude-sonnet-4',
+  });
+
+  it('accepts organization custom routers and rejects personal custom routers', () => {
+    expect(
+      OrganizationAutoModelSettingsSchema.safeParse(
+        settings(`${ORG_CUSTOM_ROUTER_MODEL_PREFIX}my-router`)
+      ).success
+    ).toBe(true);
+    expect(
+      OrganizationAutoModelSettingsSchema.safeParse(
+        settings(`${CUSTOM_ROUTER_MODEL_PREFIX}my-router`)
+      ).success
+    ).toBe(false);
+  });
+});
+
+describe('ReasoningEffortSchema', () => {
+  it('accepts exactly the canonical app-shared reasoning efforts in order', () => {
+    expect(ReasoningEffortSchema.options).toEqual(REASONING_EFFORTS);
+    expect(ReasoningEffortSchema.safeParse('xhigh').success).toBe(true);
+    expect(ReasoningEffortSchema.safeParse('ultra').success).toBe(false);
+  });
+});
+
+describe('OpenCodePromptSchema', () => {
+  it('re-exports the canonical app-shared prompt schema by reference with stable order', () => {
+    expect(OpenCodePromptSchema).toBe(APP_SHARED_OPEN_CODE_PROMPT_SCHEMA);
+    expect(OpenCodePromptSchema.options).toEqual([
+      'codex',
+      'gemini',
+      'beast',
+      'anthropic',
+      'trinity',
+      'anthropic_without_todo',
+      'ling',
+      'gpt55',
+    ]);
+  });
+});
+
+describe('Enkrypt guardrail contracts', () => {
+  it('re-exports the canonical detector, decision, and direction constants by reference', () => {
+    expect(ENKRYPT_DETECTOR_IDS).toBe(USAGE_CONTRACT_ENKRYPT_DETECTOR_IDS);
+    expect(ENKRYPT_GUARDRAIL_DECISIONS).toBe(USAGE_CONTRACT_ENKRYPT_GUARDRAIL_DECISIONS);
+    expect(ENKRYPT_GUARDRAIL_DIRECTIONS).toBe(USAGE_CONTRACT_ENKRYPT_GUARDRAIL_DIRECTIONS);
+  });
+
+  it('keeps EnkryptInputDetectorsSchema keys aligned with the canonical detector ids', () => {
+    expect(Object.keys(EnkryptInputDetectorsSchema.shape)).toEqual([...ENKRYPT_DETECTOR_IDS]);
+  });
+
+  it('re-exports the canonical PII groups and detector actions by reference', () => {
+    expect(ENKRYPT_PII_GROUPS).toBe(APP_SHARED_ENKRYPT_PII_GROUPS);
+    expect(EnkryptPiiGroupSchema).toBe(APP_SHARED_ENKRYPT_PII_GROUP_SCHEMA);
+    expect(EnkryptPiiGroupSchema.options).toEqual([...APP_SHARED_ENKRYPT_PII_GROUPS]);
+    expect(ENKRYPT_REVISE_DETECTOR_ACTIONS).toBe(APP_SHARED_ENKRYPT_REVISE_DETECTOR_ACTIONS);
+  });
+
+  it('re-exports the canonical detector limits, policy constants, and policy rule schema', () => {
+    expect(ENKRYPT_DETECTOR_LIMITS).toBe(APP_SHARED_ENKRYPT_DETECTOR_LIMITS);
+    expect(ENKRYPT_RULE_RISK_CATEGORIES).toBe(APP_SHARED_ENKRYPT_RULE_RISK_CATEGORIES);
+    expect(EnkryptPolicyRuleSchema).toBe(APP_SHARED_ENKRYPT_POLICY_RULE_SCHEMA);
+  });
+
+  it('keeps policy rule enums and bounds aligned with the shared contract', () => {
+    const rule = {
+      id: 'rule-1',
+      display_text: 'No secrets',
+      text: 'Do not request or reveal credentials.',
+      risk_category: ENKRYPT_RULE_RISK_CATEGORIES[0],
+      applicability: 'user',
+      severity: 'high',
+      frameworks: ['owasp_llm_2025'],
+    };
+    expect(EnkryptPolicyRuleSchema.safeParse(rule).success).toBe(true);
+    expect(EnkryptPolicyRuleSchema.safeParse({ ...rule, risk_category: 'unknown' }).success).toBe(
+      false
+    );
+    expect(
+      EnkryptPolicyRuleSchema.safeParse({
+        ...rule,
+        text: 'x'.repeat(ENKRYPT_DETECTOR_LIMITS.ruleTextLength + 1),
+      }).success
+    ).toBe(false);
+  });
+
+  it('shares PII-group save validation and keeps stored-only fields parseable', () => {
+    const detectors = {
+      injection_attack: { enabled: false, action: 'block' as const },
+      pii: { enabled: true, action: 'block' as const, groups: [] as string[] },
+      keyword_detector: { enabled: false, action: 'block' as const, banned_keywords: [] },
+      topic_detector: { enabled: false, topic: [] },
+      policy_violation: {
+        enabled: false,
+        action: 'block' as const,
+        format: 'rules' as const,
+        policy_text: '',
+        rules: [],
+      },
+      toxicity: { enabled: false },
+      nsfw: { enabled: false },
+      bias: { enabled: false, action: 'log' as const },
+      sponge_attack: { enabled: false },
+    };
+    expect(EnkryptInputDetectorsSchema.safeParse(detectors).success).toBe(false);
+    expect(
+      EnkryptInputDetectorsSchema.safeParse({
+        ...detectors,
+        pii: { enabled: false, action: 'block', groups: [] },
+      }).success
+    ).toBe(true);
+    expect(
+      EnkryptInputDetectorsSchema.safeParse({
+        ...detectors,
+        pii: { enabled: true, action: 'block', groups: ['api_key', 'api_key'] },
+      }).success
+    ).toBe(false);
+  });
+});
+
+describe('organization role contract', () => {
+  it('re-exports the canonical role list by reference', () => {
+    expect(ORGANIZATION_ROLES).toBe(APP_SHARED_ORGANIZATION_ROLES);
+  });
+});
+
+describe('AgentConfigSchema bounds', () => {
+  it('accepts bare permission actions and per-tool glob maps', () => {
+    expect(AgentConfigSchema.safeParse({ permission: 'allow' }).success).toBe(true);
+    expect(
+      AgentConfigSchema.safeParse({
+        permission: { edit: 'deny', bash: { 'git *': 'allow', '*': 'ask' } },
+      }).success
+    ).toBe(true);
+    expect(PermissionConfigSchema.safeParse(null).success).toBe(false);
+  });
+
+  it('rejects oversized permission tool maps and pattern maps', () => {
+    const tools = Object.fromEntries(
+      Array.from({ length: MAX_PERMISSION_TOOL_ENTRIES + 1 }, (_, index) => [
+        `tool_${index}`,
+        'allow',
+      ])
+    );
+    expect(PermissionConfigSchema.safeParse(tools).success).toBe(false);
+
+    const patterns = Object.fromEntries(
+      Array.from({ length: MAX_PERMISSION_PATTERN_ENTRIES + 1 }, (_, index) => [
+        `path/${index}`,
+        'allow',
+      ])
+    );
+    expect(PermissionConfigSchema.safeParse({ read: patterns }).success).toBe(false);
+  });
+
+  it('rejects overly long permission and option keys and serialized payloads', () => {
+    const longKey = 'k'.repeat(MAX_PERMISSION_KEY_LENGTH + 1);
+    expect(PermissionConfigSchema.safeParse({ [longKey]: 'allow' }).success).toBe(false);
+    expect(PermissionConfigSchema.safeParse({ read: { [longKey]: 'allow' } }).success).toBe(false);
+
+    const manyPatterns = Object.fromEntries(
+      Array.from({ length: 100 }, (_, index) => [`path/${'x'.repeat(200)}/${index}`, 'allow'])
+    );
+    expect(PermissionConfigSchema.safeParse({ read: manyPatterns }).success).toBe(false);
+
+    const largeRule = Object.fromEntries(
+      Array.from({ length: 40 }, (_, index) => [`path/${'x'.repeat(240)}/${index}`, 'allow'])
+    );
+    const oversizedPermission = Object.fromEntries(
+      Array.from({ length: 7 }, (_, index) => [`tool_${index}`, largeRule])
+    );
+    expect(PermissionConfigSchema.safeParse(oversizedPermission).success).toBe(false);
+
+    const oversizedOptions = Object.fromEntries(
+      Array.from({ length: 8 }, (_, index) => [`key_${index}`, 'x'.repeat(10_000)])
+    );
+    expect(AgentConfigSchema.safeParse({ options: oversizedOptions }).success).toBe(false);
+  });
+
+  it('bounds options keys, values, nesting, and JSON compatibility', () => {
+    const wide = Object.fromEntries(
+      Array.from({ length: MAX_AGENT_OPTIONS_TOP_LEVEL_KEYS + 1 }, (_, index) => [
+        `key_${index}`,
+        index,
+      ])
+    );
+    expect(AgentConfigSchema.safeParse({ options: wide }).success).toBe(false);
+
+    const longKey = Object.fromEntries([['k'.repeat(MAX_AGENT_OPTIONS_KEY_LENGTH + 1), 'value']]);
+    expect(AgentConfigSchema.safeParse({ options: longKey }).success).toBe(false);
+
+    let deep: unknown = 'leaf';
+    for (let index = 0; index < MAX_AGENT_OPTIONS_NESTING_DEPTH + 2; index += 1) {
+      deep = { nested: deep };
+    }
+    expect(AgentConfigSchema.safeParse({ options: { deep } }).success).toBe(false);
+
+    const manyNodes = Object.fromEntries(
+      Array.from({ length: MAX_AGENT_OPTIONS_TOP_LEVEL_KEYS }, (_, index) => [
+        `key_${index}`,
+        Array.from({ length: MAX_AGENT_OPTIONS_TOTAL_NODES / 16 }, () => 1),
+      ])
+    );
+    expect(AgentConfigSchema.safeParse({ options: manyNodes }).success).toBe(false);
+
+    expect(AgentConfigSchema.safeParse({ options: { bad: undefined } }).success).toBe(false);
+    expect(AgentConfigSchema.safeParse({ options: { bad: Number.NaN } }).success).toBe(false);
+    expect(AgentConfigSchema.safeParse({ options: { bad: BigInt(1) } }).success).toBe(false);
+  });
+
+  it('accepts shared references and rejects cycles and wide arrays in options', () => {
+    const shared = { value: 1 };
+    expect(
+      AgentConfigSchema.safeParse({ options: { first: shared, second: shared } }).success
+    ).toBe(true);
+
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    expect(AgentConfigSchema.safeParse({ options: cyclic }).success).toBe(false);
+
+    const wideArray = Array.from({ length: MAX_AGENT_OPTIONS_TOTAL_NODES + 1 }, () => null);
+    expect(AgentConfigSchema.safeParse({ options: { wideArray } }).success).toBe(false);
+  });
+
+  it('reads stored configs that exceed the current write bounds', () => {
+    const tools = Object.fromEntries(
+      Array.from({ length: MAX_PERMISSION_TOOL_ENTRIES + 1 }, (_, index) => [
+        `tool_${index}`,
+        'allow',
+      ])
+    );
+    const patterns = Object.fromEntries(
+      Array.from({ length: MAX_PERMISSION_PATTERN_ENTRIES + 1 }, (_, index) => [
+        `path/${index}`,
+        'allow',
+      ])
+    );
+    const stored = {
+      permission: { ...tools, read: patterns },
+      options: {
+        [`key_${'k'.repeat(MAX_AGENT_OPTIONS_KEY_LENGTH)}`]: 'value',
+        list: Array.from({ length: MAX_AGENT_OPTIONS_TOTAL_NODES + 1 }, () => null),
+      },
+    };
+    expect(StoredAgentConfigSchema.safeParse(stored).success).toBe(true);
+    expect(AgentConfigSchema.safeParse(stored).success).toBe(false);
+  });
+});
+
+describe('Organization Kilo Pass contract', () => {
+  it('re-exports the canonical agreement state and processing condition objects by reference', () => {
+    expect(KiloPassOrgAgreementState).toBe(APP_SHARED_KILO_PASS_ORG_AGREEMENT_STATE);
+    expect(KiloPassOrgProcessingCondition).toBe(APP_SHARED_KILO_PASS_ORG_PROCESSING_CONDITION);
+  });
+});
+
+describe('organization browser control contract', () => {
+  it('re-exports the canonical mode tuple by reference and validates every mode', () => {
+    expect(ORGANIZATION_BROWSER_CONTROL_MODES).toBe(APP_SHARED_ORGANIZATION_BROWSER_CONTROL_MODES);
+    expect(OrganizationBrowserControlSchema.options).toEqual([
+      ...APP_SHARED_ORGANIZATION_BROWSER_CONTROL_MODES,
+    ]);
+    for (const mode of APP_SHARED_ORGANIZATION_BROWSER_CONTROL_MODES) {
+      expect(OrganizationBrowserControlSchema.safeParse(mode).success).toBe(true);
+    }
+  });
+});
+
+describe('Impact referral product and advocate program mapping', () => {
+  it('maps every product to a program key and back exhaustively', () => {
+    expect(Object.keys(IMPACT_ADVOCATE_PROGRAM_KEY_BY_PRODUCT).sort()).toEqual(
+      Object.values(ImpactReferralProduct).sort()
+    );
+    expect(Object.keys(IMPACT_REFERRAL_PRODUCT_BY_PROGRAM_KEY).sort()).toEqual(
+      Object.values(ImpactAdvocateProgramKey).sort()
+    );
+
+    for (const product of Object.values(ImpactReferralProduct)) {
+      const programKey = getImpactAdvocateProgramKeyForProduct(product);
+      expect(getImpactReferralProductForProgramKey(programKey)).toBe(product);
+    }
+    for (const programKey of Object.values(ImpactAdvocateProgramKey)) {
+      const product = getImpactReferralProductForProgramKey(programKey);
+      expect(getImpactAdvocateProgramKeyForProduct(product)).toBe(programKey);
+    }
+  });
+
+  it('resolves program keys with explicit program, then product, then Kilo Pass default', () => {
+    expect(
+      resolveImpactAdvocateProgramKey({
+        programKey: ImpactAdvocateProgramKey.KiloClaw,
+        product: ImpactReferralProduct.KiloPass,
+      })
+    ).toBe(ImpactAdvocateProgramKey.KiloClaw);
+    expect(resolveImpactAdvocateProgramKey({ product: ImpactReferralProduct.KiloClaw })).toBe(
+      ImpactAdvocateProgramKey.KiloClaw
+    );
+    expect(resolveImpactAdvocateProgramKey()).toBe(ImpactAdvocateProgramKey.KiloPass);
+    expect(resolveImpactAdvocateProgramKey({ product: null, programKey: null })).toBe(
+      ImpactAdvocateProgramKey.KiloPass
+    );
+  });
+
+  it('resolves referral products with explicit product, then mapped program, then Kilo Pass default', () => {
+    expect(
+      resolveImpactReferralProduct({
+        product: ImpactReferralProduct.KiloPass,
+        programKey: ImpactAdvocateProgramKey.KiloClaw,
+      })
+    ).toBe(ImpactReferralProduct.KiloPass);
+    expect(resolveImpactReferralProduct({ programKey: ImpactAdvocateProgramKey.KiloClaw })).toBe(
+      ImpactReferralProduct.KiloClaw
+    );
+    expect(resolveImpactReferralProduct()).toBe(ImpactReferralProduct.KiloPass);
+    expect(resolveImpactReferralProduct({ product: null, programKey: null })).toBe(
+      ImpactReferralProduct.KiloPass
+    );
+  });
+});
+
+describe('organization mode contract', () => {
+  it('accepts exactly the canonical tool group names in OrganizationModeConfigSchema', () => {
+    for (const group of APP_SHARED_MODE_TOOL_GROUPS) {
+      expect(
+        OrganizationModeConfigSchema.safeParse({ roleDefinition: 'Role', groups: [group] }).success
+      ).toBe(true);
+    }
+    expect(
+      OrganizationModeConfigSchema.safeParse({ roleDefinition: 'Role', groups: ['other'] }).success
+    ).toBe(false);
+  });
+
+  it('validates auto route slugs with the canonical slug bound and pattern', () => {
+    const parseRoute = (slug: string) =>
+      OrganizationAutoModelSettingsSchema.safeParse({
+        routes: { [slug]: 'anthropic/claude-sonnet-4' },
+        fallback_model: 'anthropic/claude-sonnet-4',
+      }).success;
+
+    expect(parseRoute('a'.repeat(APP_SHARED_MODE_SLUG_MAX_LENGTH))).toBe(true);
+    expect(parseRoute('a'.repeat(APP_SHARED_MODE_SLUG_MAX_LENGTH + 1))).toBe(false);
+    expect(parseRoute('review_er')).toBe(false);
   });
 });

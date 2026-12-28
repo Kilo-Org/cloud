@@ -41,6 +41,7 @@ import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/typ
 import {
   LatestAliasTargetsConfigSchema,
   VercelModelIdOverridesConfigSchema,
+  type StoredModelsByProvider,
   type LatestAliasTarget,
   type VercelModelIdOverride,
 } from '@kilocode/db/schema-types';
@@ -68,11 +69,19 @@ import {
   type ProviderModelData,
 } from '@/lib/providers/openrouter/inject-vercel-models';
 import { withSnapshotDataPolicy } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/model-data-policy';
+import {
+  fromStoredModelsByProvider,
+  toStoredModelsByProvider,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/stored-catalog';
 import { openRouterModelPolicy, openRouterZdrSource, type ZdrRoutes } from './endpoint-retention';
 import { getSnapshotModelVariantId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { TRAINING_POLICY_TTL_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/training-policy';
 import { MODELS_BY_PROVIDER_SNAPSHOT_TTL_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server';
-import { getModelDisplayPricing } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
+import {
+  getModelDisplayPricing,
+  getUndiscountedDisplayRates,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
+import { normalizeInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { getUnavailableModelIds } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
 import {
   getVercelModelIdOverrides,
@@ -80,7 +89,6 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { buildVercelModelIdOverrides } from '@/lib/providers/openrouter/vercel-model-id-overrides';
 import { loadModelsDevCatalog } from '@/lib/providers/direct-byok/models-dev';
-import { injectSupportedFimModels } from '@kilocode/web-shared/lib/ai-gateway/supported-fim-models';
 import {
   injectVirtualModels,
   snapshotModelKey,
@@ -90,8 +98,14 @@ import {
   fetchCustomLlmsFromDatabase,
   type CustomLlm,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
+import { buildPartnerSnapshotModels } from '@/lib/providers/openrouter/partner-custom-llm-snapshot';
 import { buildPublicCustomLlmSnapshotModels } from '@/lib/providers/openrouter/public-custom-llm-snapshot';
+import type { SnapshotExtraModel } from '@/lib/providers/openrouter/custom-llm-snapshot-offering';
 import { injectDirectByokProviders } from '@/lib/providers/openrouter/inject-direct-byok-providers';
+import {
+  fetchVercelProviderLogos,
+  retainPreviousVercelLogos,
+} from '@/lib/providers/vercel-provider-logos';
 
 export const openRouterProvidersSource: MetadataSource<OpenRouterProvider[]> = {
   url: 'https://openrouter.ai/api/frontend/v1/all-providers',
@@ -160,7 +174,10 @@ export async function fetchGatewayModels(
 export function withDisplayPricing(model: OpenRouterModel): OpenRouterModel {
   if (!model.endpoint) return model;
   const pricing = getModelDisplayPricing(model.endpoint.pricing) ?? model.endpoint.pricing;
-  const displayPricing = model.endpoint.pricing.display_pricing;
+  const displayRates = getUndiscountedDisplayRates(model.endpoint.pricing);
+  // Text models with an output price are fully described by their token prices.
+  const needsDisplayRates =
+    !model.output_modalities.includes('text') || Number(pricing.completion) === 0;
   return {
     ...model,
     endpoint: {
@@ -168,10 +185,7 @@ export function withDisplayPricing(model: OpenRouterModel): OpenRouterModel {
       pricing: {
         prompt: pricing.prompt,
         completion: pricing.completion,
-        ...(model.output_modalities.includes('transcription') &&
-          displayPricing && {
-            display_pricing: displayPricing,
-          }),
+        ...(needsDisplayRates && displayRates && { display_pricing: displayRates }),
       },
     },
   };
@@ -223,7 +237,15 @@ function applyOpenRouterPolicies(
   const mixedProvidersByModel = new Map<string, string[]>();
   for (const data of providerModelData) {
     const { provider, models } = data;
-    const mixed = new Set<string>();
+    if (provider.isProvisional) {
+      provider.dataPolicy = { ...provider.dataPolicy, noTraining: false, zdr: false };
+      for (const { endpoint } of models) {
+        if (!endpoint) continue;
+        delete endpoint.provider_slug;
+        endpoint.data_policy = { noTraining: false, zdr: false };
+      }
+      continue;
+    }
     for (const [id, cards] of Map.groupBy(models, getSnapshotModelVariantId)) {
       const { restricted, retention } = openRouterModelPolicy(
         id,
@@ -233,7 +255,6 @@ function applyOpenRouterPolicies(
         zdrRoutes
       );
       if (restricted) {
-        mixed.add(id);
         const slugs = mixedProvidersByModel.get(id) ?? [];
         slugs.push(provider.slug);
         mixedProvidersByModel.set(id, slugs);
@@ -243,14 +264,61 @@ function applyOpenRouterPolicies(
         delete endpoint.provider_slug;
         if (restricted) endpoint.provider_display_name = provider.displayName;
         endpoint.data_policy = {
-          training: restricted ? false : endpoint.data_policy?.training,
+          noTraining: restricted ? true : endpoint.data_policy?.noTraining,
           ...retention,
         };
       }
     }
-    data.mixedTrainingModelIds = mixed;
   }
   return mixedProvidersByModel;
+}
+
+function removeUnavailableModelVariants(
+  providerModelData: ProviderModelData,
+  unavailableModelIds: ReadonlySet<string>
+): void {
+  for (const data of providerModelData) {
+    data.models = data.models.filter(
+      model => !unavailableModelIds.has(getSnapshotModelVariantId(model))
+    );
+  }
+}
+
+/** Lists each model under its provider, synthesizing the providers that do not exist. */
+function addExtraModels(
+  providerModelData: ProviderModelData,
+  extraModels: readonly SnapshotExtraModel[]
+): void {
+  for (const [slug, extras] of Map.groupBy(extraModels, extra => extra.provider.slug)) {
+    const models = extras.map(extra => extra.model);
+    const existing = providerModelData.find(
+      data => normalizeInferenceProviderId(data.provider.slug) === slug
+    );
+    if (existing) {
+      existing.models.unshift(...models);
+      continue;
+    }
+    const { name } = extras[0].provider;
+    providerModelData.push({
+      provider: {
+        name,
+        displayName: name,
+        slug,
+        dataPolicy: {
+          noTraining: extras.every(extra => extra.provider.noTraining),
+          zdr: extras.every(extra => extra.provider.zdr),
+          canPublish: false,
+        },
+        headquarters: 'Unknown',
+        datacenters: ['Global'],
+        icon: {
+          url: `https://placehold.co/100?text=${slug.slice(0, 2).toUpperCase()}&font=roboto`,
+          className: 'rounded-sm',
+        },
+      },
+      models,
+    });
+  }
 }
 
 /**
@@ -264,6 +332,7 @@ export async function renderProviders(params: {
   zdrRoutes: ZdrRoutes | null;
   openRouterCatalogModels: OpenRouterCatalogModel[];
   vercelModels: GatewayModelMap;
+  vercelProviderLogos?: ReadonlyMap<string, string>;
   vercelModelIdOverrides: VercelModelIdOverrides;
   customLlms: CustomLlm[];
 }): Promise<NormalizedOpenRouterResponse> {
@@ -288,6 +357,7 @@ export async function renderProviders(params: {
 
   await injectVercelModels({
     vercelModels,
+    vercelProviderLogos: params.vercelProviderLogos,
     openRouterCatalogModels,
     openRouterModelIds: [
       ...Object.keys(openRouterModels),
@@ -298,25 +368,21 @@ export async function renderProviders(params: {
     updatedAt: new Date().toISOString(),
   });
 
-  const mappedExtraModels = await buildPublicCustomLlmSnapshotModels(
+  const publicCustomLlmModels = await buildPublicCustomLlmSnapshotModels(
     customLlms,
     unavailableModelIds,
     new Date().toISOString()
   );
 
-  for (const extraModel of mappedExtraModels) {
-    const providerData = providerModelData.find(
-      data => data.provider.slug === extraModel.provider.slug
-    );
-    if (providerData) {
-      console.log(
-        `Found existing ${extraModel.provider.slug} provider from OpenRouter, adding extra model ${extraModel.model.slug}`
-      );
-      providerData.models.splice(0, 0, extraModel.model);
-    }
-  }
+  // Remove before virtual model discovery and family deduplication so an unavailable
+  // :free card cannot hide or replace an available standard offering.
+  removeUnavailableModelVariants(providerModelData, unavailableModelIds);
 
-  injectSupportedFimModels(providerModelData);
+  // Before virtual model discovery, so a latest alias is also listed under a partner of its target.
+  addExtraModels(providerModelData, [
+    ...publicCustomLlmModels,
+    ...(await buildPartnerSnapshotModels(customLlms, providerModelData)),
+  ]);
 
   injectVirtualModels({
     providerModelData,
@@ -340,13 +406,8 @@ export async function renderProviders(params: {
     // Keep distinct alias variants even when the same provider serves their base.
     const uniqueModelsMap = new Map<string, OpenRouterModel>();
     data.models.forEach(model => {
-      const id = getSnapshotModelVariantId(model);
-      const target = getOpenRouterAliasTarget(openRouterModels, id) ?? id;
-      const source = data.mixedTrainingModelIds?.has(target)
-        ? 'endpoints'
-        : data.trainingPolicySource;
       const normalizedModel = withDisplayPricing(
-        withSnapshotDataPolicy(model, data.provider.dataPolicy, source)
+        withSnapshotDataPolicy(model, data.provider.dataPolicy)
       );
       uniqueModelsMap.set(snapshotModelKey(model), normalizedModel);
     });
@@ -360,54 +421,24 @@ export async function renderProviders(params: {
       displayName: data.provider.displayName,
       slug: data.provider.slug,
       dataPolicy: {
-        training: data.provider.dataPolicy.training,
-        retainsPrompts: data.provider.dataPolicy.retainsPrompts,
+        noTraining: data.provider.dataPolicy.noTraining,
+        zdr: data.provider.dataPolicy.zdr,
         canPublish: data.provider.dataPolicy.canPublish,
         termsOfServiceURL: data.provider.dataPolicy.termsOfServiceURL,
         privacyPolicyURL: data.provider.dataPolicy.privacyPolicyURL,
       },
       headquarters: data.provider.headquarters,
+      // Vercel's inference regions are routing guarantees, not a datacenter inventory.
       datacenters: data.provider.datacenters,
       icon: data.provider.icon,
       models: uniqueModels, // Use deduplicated and sorted models
     };
   });
 
-  const allProviders = [...normalizedProviders];
-
-  // Synthesize providers referenced by extra models that aren't already present
-  const missingProviders = new Map(
-    mappedExtraModels
-      .map(m => m.provider)
-      .filter(provider => !allProviders.some(p => p.slug === provider.slug))
-      .map(provider => [provider.slug, provider])
-  );
-
-  for (const provider of missingProviders.values()) {
-    const iconInitials = provider.slug.slice(0, 2).toUpperCase();
-    allProviders.push({
-      name: provider.name,
-      displayName: provider.name,
-      slug: provider.slug,
-      dataPolicy: {
-        training: provider.training,
-        retainsPrompts: provider.retainsPrompts,
-        canPublish: false,
-      },
-      headquarters: 'Unknown',
-      datacenters: ['Global'],
-      icon: {
-        url: `https://placehold.co/100?text=${iconInitials}&font=roboto`,
-        className: 'rounded-sm',
-      },
-      models: mappedExtraModels.filter(m => m.provider.slug === provider.slug).map(m => m.model),
-    });
-  }
-
   // Sort providers by name
-  const sortedProviders = (await injectDirectByokProviders(allProviders, openRouterModels)).sort(
-    (a, b) => a.name.localeCompare(b.name)
-  );
+  const sortedProviders = (
+    await injectDirectByokProviders(normalizedProviders, openRouterModels)
+  ).sort((a, b) => a.name.localeCompare(b.name));
 
   // Calculate total models across all providers
   const totalModels = sortedProviders.reduce((sum, provider) => sum + provider.models.length, 0);
@@ -426,6 +457,9 @@ export async function renderProviders(params: {
       mixedProviders,
       since,
     })),
+    openRouterProvisionalProviders: params.providerModelData
+      .filter(({ provider }) => provider.isProvisional)
+      .map(({ provider }) => provider.slug),
     total_providers: sortedProviders.length,
     total_models: totalModels,
     generated_at: new Date(since).toISOString(),
@@ -531,7 +565,7 @@ export function stageTrainingRestrictions(
         model.endpoint?.data_policy &&
         pending.get(getSnapshotModelVariantId(model))?.includes(provider.slug)
       ) {
-        model.endpoint.data_policy = { training: true, retainsPrompts: true };
+        model.endpoint.data_policy = { noTraining: false, zdr: false };
       }
     }
   }
@@ -564,7 +598,7 @@ export async function applySnapshotChangesAndAudit(params: {
   aliasTargets?: readonly LatestAliasTarget[];
 }): Promise<{
   id: number;
-  data: NormalizedOpenRouterResponse;
+  data: StoredModelsByProvider;
   previousSnapshot: NormalizedOpenRouterResponse | null;
 }> {
   const { providers, aliasTargets } = params;
@@ -595,7 +629,11 @@ export async function applySnapshotChangesAndAudit(params: {
       .from(modelsByProvider)
       .orderBy(desc(modelsByProvider.id))
       .limit(1);
-    const previousSnapshot = previousSnapshotRow?.data ?? null;
+    const previousSnapshot = previousSnapshotRow
+      ? fromStoredModelsByProvider(previousSnapshotRow.data)
+      : null;
+    if (previousSnapshot)
+      retainPreviousVercelLogos(providers.providers, previousSnapshot.providers);
     stageTrainingRestrictions(providers, previousSnapshot, Date.now());
     const diff = computeSnapshotDiff(previousSnapshot, providers);
     await preserveModelAccessOnCatalogChange(
@@ -606,7 +644,7 @@ export async function applySnapshotChangesAndAudit(params: {
 
     const results = await tx
       .insert(modelsByProvider)
-      .values({ data: providers })
+      .values({ data: toStoredModelsByProvider(providers) })
       .returning({ id: modelsByProvider.id, data: modelsByProvider.data });
     await tx.delete(modelsByProvider).where(lt(modelsByProvider.id, results[0].id));
     return { row: results[0], previousSnapshot, diff };
@@ -684,7 +722,10 @@ export async function syncAndStoreProviders() {
 
   // One network fan-out per cycle. A refused promotion re-renders its snapshot from the targets
   // another run stored, and that must not repeat hundreds of provider fetches.
-  const providerModelData = await fetchProviderModelData(openrouterProviders);
+  const [providerModelData, vercelProviderLogos] = await Promise.all([
+    fetchProviderModelData(openrouterProviders),
+    fetchVercelProviderLogos(),
+  ]);
   const buildProviders = (targets: LatestAliasTargets) =>
     renderProviders({
       providerModelData,
@@ -692,6 +733,7 @@ export async function syncAndStoreProviders() {
       openRouterModels: applyLatestAliasTargets(openRouterModels, targets),
       openRouterCatalogModels: openRouterCatalog.data,
       vercelModels,
+      vercelProviderLogos,
       vercelModelIdOverrides,
       customLlms,
     });

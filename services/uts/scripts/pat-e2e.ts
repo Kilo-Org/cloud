@@ -5,7 +5,8 @@
  * refused by the tier B gate once the sign-in is 11 minutes old; an org bot key created, listed
  * and revoked; a web-app-only scope refused to the CLI at `/authorize`; an owner-or-member scope
  * refused to an org admin at `/authorize` and minted for a member with the `org` claim, then
- * refused at refresh once the member is an admin again, neither refusal writing an audit row;
+ * refused at refresh once the member is an admin again: the `/authorize` refusal writes no audit
+ * row, while the refresh refusal logs `uts.token.refused` at warn and writes no audit row either;
  * the membership and role come from the development organization fixture
  * (`POST /__dev/authority/organizations`); then the audit rows from the database, checked for
  * credential values and hashes and for each token's lifetime. It mints only scopes the registry
@@ -21,14 +22,17 @@ import {
   BotKeyListSchema,
   CreatedBotKeySchema,
   CreatedPatSchema,
+  OAuthErrorSchema,
   PatListSchema,
+  TokenResponseSchema,
   KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_ENDPOINTS,
 } from '@kilocode/uts-contracts';
-import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import pg from 'pg';
 import { z } from 'zod';
+import { DEV_ACCOUNT_ID, DEV_AUTHORITY_FIXTURE_PATH } from '../src/dev-paths';
 import { isLoopbackHost } from './connection';
+import { dpopKey } from './dpop';
 import { lookupInferencePatId } from './e2e-store';
 
 const base = z.url().parse(process.env.UTS_E2E_BASE_URL);
@@ -38,7 +42,7 @@ if (!isLoopbackHost(new URL(adminUrl))) {
 }
 
 const issuer = UTS_ENDPOINTS.development.issuer;
-const ACCOUNT = 'dev:uts-local';
+const ACCOUNT = DEV_ACCOUNT_ID;
 const ORG = randomUUID();
 const CALLBACK = 'http://127.0.0.1:4100/callback';
 const secrets: string[] = [];
@@ -52,14 +56,6 @@ function expectThat(condition: boolean, step: string) {
   if (!condition) failures.push(step);
 }
 
-const TokenSchema = z.looseObject({
-  issued_tokens: z.array(
-    z.object({ access_token: z.string(), scope: z.string(), expires_in: z.number() }).loose()
-  ),
-  refresh_token: z.string().optional(),
-});
-const ErrorSchema = z.looseObject({ error: z.string() });
-
 function claimsOf(accessToken: string) {
   return z
     .looseObject({ sid: z.uuid(), org: z.uuid().optional() })
@@ -72,25 +68,15 @@ function claimsOf(accessToken: string) {
  * handed out a code; `refresh` mints again from the grant with a new proof of the same key.
  */
 async function cliGrant(scope: string, org: string | null) {
-  const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
-  const jwk = await exportJWK(publicKey);
-  const proof = () =>
-    new SignJWT({
-      jti: randomUUID(),
-      htm: 'POST',
-      htu: `${issuer}/token`,
-      iat: Math.floor(Date.now() / 1000),
-    })
-      .setProtectedHeader({ alg: 'EdDSA', typ: 'dpop+jwt', jwk })
-      .sign(privateKey);
+  const key = await dpopKey({ issuer });
   const post = async (form: Record<string, string>) => {
     const response = await fetch(new URL('token', base), {
       method: 'POST',
-      headers: { DPoP: await proof() },
+      headers: { DPoP: await key.proof() },
       body: new URLSearchParams({ client_id: 'kilo-cli', ...form }),
     });
     const body: unknown = await response.json();
-    const tokens = TokenSchema.safeParse(body).data;
+    const tokens = TokenResponseSchema.safeParse(body).data;
     if (tokens !== undefined) {
       secrets.push(
         ...(tokens.refresh_token === undefined ? [] : [tokens.refresh_token]),
@@ -100,7 +86,7 @@ async function cliGrant(scope: string, org: string | null) {
     return {
       status: response.status,
       tokens,
-      error: ErrorSchema.safeParse(body).data?.error ?? null,
+      error: OAuthErrorSchema.safeParse(body).data?.error ?? null,
     };
   };
 
@@ -113,7 +99,7 @@ async function cliGrant(scope: string, org: string | null) {
     code_challenge: createHash('sha256').update(verifier).digest('base64url'),
     code_challenge_method: 'S256',
     scope,
-    dpop_jkt: await calculateJwkThumbprint(jwk, 'sha256'),
+    dpop_jkt: key.jkt,
     ...(org === null ? {} : { org }),
   })) {
     url.searchParams.set(name, value);
@@ -178,7 +164,7 @@ async function api(path: string, token: string, init: { method?: string; json?: 
  * answer the membership and role it gates an organization-bound scope on.
  */
 async function seedRole(role: 'admin' | 'member') {
-  const response = await fetch(new URL('/__dev/authority/organizations', base), {
+  const response = await fetch(new URL(DEV_AUTHORITY_FIXTURE_PATH, base), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify([{ id: ORG, members: [{ appUserId: ACCOUNT, role }] }]),
@@ -267,7 +253,7 @@ async function main() {
 
   // The tier B gate: the same session 11 minutes after its sign-in.
   await admin.query(
-    `UPDATE uts.device_sessions SET auth_time = now() - interval '11 minutes'
+    `UPDATE uts.device_sessions SET proven_auth_time = now() - interval '11 minutes'
      WHERE id = (SELECT device_session_id FROM uts.refresh_grants WHERE id = $1)`,
     [tokens.grantId]
   );
@@ -294,8 +280,8 @@ async function main() {
   log('authorize a web-app-only scope as the CLI', { error: webOnly.authorizeError });
   expectThat(webOnly.authorizeError === 'invalid_scope', 'CLI refused a web-app-only scope');
 
-  // Organization roles at mint: the attribution scope is for owners and members only. A refused
-  // role writes nothing, not even an audit row.
+  // Organization roles at mint: the attribution scope is for owners and members only. At
+  // `/authorize`, a refused role writes nothing, not even an audit row.
   const attribution = 'ai-attribution:identity.read';
   const beforeAdmin = await lastAuditId();
   const asAdmin = await cliGrant(attribution, ORG);

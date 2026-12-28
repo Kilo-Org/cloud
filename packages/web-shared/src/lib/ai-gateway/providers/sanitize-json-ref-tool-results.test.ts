@@ -142,6 +142,34 @@ describe('sanitizeJsonRefToolResults', () => {
     expect(parsed.$ref).toBeUndefined();
   });
 
+  test('ignores non-array content and malformed parts on tool messages', () => {
+    const request = makeChatRequest([
+      { role: 'tool', tool_call_id: 'call_1', content: { not: 'an array' } as never },
+      {
+        role: 'tool',
+        tool_call_id: 'call_2',
+        content: [
+          null,
+          'primitive',
+          { type: 'text' },
+          { type: 'text', text: 123 },
+          { type: 'text', text: '{"$ref":"#/$defs/result"}' },
+        ] as never,
+      },
+    ]);
+
+    expect(() => sanitizeJsonRefToolResults(request)).not.toThrow();
+    if (request.kind !== 'chat_completions') return;
+    const second = request.body.messages[1];
+    expect(second?.content).toEqual([
+      null,
+      'primitive',
+      { type: 'text' },
+      { type: 'text', text: 123 },
+      { type: 'text', text: '{"_ref":"#/$defs/result"}' },
+    ]);
+  });
+
   test('keeps the traversal budgets equal to the modules that own them', () => {
     expect(CLIENT_SCHEMA_MAX_DEPTH).toBe(PROMPT_WALK_MAX_DEPTH);
     expect(CLIENT_SCHEMA_NODE_BUDGET).toBe(CACHE_CONTROL_NODE_BUDGET);

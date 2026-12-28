@@ -1,19 +1,34 @@
-import { UTS_ID_JAG_JWT_TYPE, type UtsEnvironment } from '@kilocode/uts-contracts';
+import {
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  UTS_ID_JAG_JWT_TYPE,
+  isServiceAccountUserId,
+  type UtsEnvironment,
+} from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { z } from 'zod';
-import type { IdentityStore } from '../db/client';
 import type { DpopCheck } from '../oauth/dpop';
+import { sha256 } from '../token/credentials';
 import {
   type IsServiceAccountActive,
   type SignWorkloadInferenceToken,
-  WORKLOAD_OIDC_ALLOWED_SCOPE,
   type WorkloadOidcMintError,
   type WorkloadOidcMintResult,
+  defaultWorkloadScopeForResources,
   mintForTrustPolicies,
-  namesWorkloadInferenceTarget,
+  namesWorkloadTarget,
+  storeAccessOf,
+  type WorkloadStoreAccessSource,
 } from './endpoint';
+import {
+  WORKLOAD_OIDC_EXT_AUTH_SCOPES,
+  type WorkloadExtAuthScope,
+  isWorkloadExtAuthScope,
+  parseOidcScopeClaim,
+} from './scopes';
 import { listActiveOidcPoliciesForBot } from './store';
 import {
+  ASSERTION_REPLAY_CLOCK_MARGIN_SECONDS,
+  OIDC_JWT_CLOCK_SKEW_SECONDS,
   decodeUnverifiedJwtPayload,
   decodeUnverifiedJwtType,
   decodeUnverifiedOidcIssuer,
@@ -76,12 +91,18 @@ function idJagClaimsSchema(utsIssuer: string, clientId: string, jkt: string) {
     client_id: z.literal(clientId),
     cnf: z.looseObject({ jkt: z.literal(jkt) }),
     resource: ResourceClaimSchema,
-    scope: z.optional(z.string()),
+    scope: z.optional(z.union([z.string(), z.array(z.string())])),
     iat: z.number(),
     exp: z.number(),
     jti: z.string().min(1).max(256),
   });
 }
+
+/**
+ * Maximum ID-JAG assertion lifetime (1 hour) so `uts.dpop_proofs` replay rows stay bounded even
+ * if a trusted IdP emits far-future `exp` values.
+ */
+const MAX_ID_JAG_LIFETIME_SECONDS = 3600;
 
 function refusal(
   error: WorkloadOidcMintError['error'],
@@ -90,25 +111,31 @@ function refusal(
   return { ok: false, status: 400, error, description };
 }
 
-export async function exchangeIdJagAssertion(params: {
-  store: IdentityStore;
-  utsIssuer: string;
-  environment: UtsEnvironment;
-  request: IdJagExchangeRequest;
-  signInferenceToken: SignWorkloadInferenceToken;
-  isServiceAccountActive: IsServiceAccountActive;
-  fetchImpl?: typeof fetch;
-}): Promise<WorkloadOidcMintResult | WorkloadOidcMintError> {
-  const { store, utsIssuer, environment, request } = params;
+export async function exchangeIdJagAssertion(
+  params: WorkloadStoreAccessSource & {
+    utsIssuer: string;
+    environment: UtsEnvironment;
+    request: IdJagExchangeRequest;
+    signInferenceToken: SignWorkloadInferenceToken;
+    isServiceAccountActive: IsServiceAccountActive;
+    fetchImpl?: typeof fetch;
+  }
+): Promise<WorkloadOidcMintResult | WorkloadOidcMintError> {
+  const { utsIssuer, environment, request } = params;
 
-  if (!request.clientId.startsWith('bot-sa-')) {
+  if (!isServiceAccountUserId(request.clientId)) {
     return refusal('invalid_grant', 'client_id must be a managed service account ID');
   }
-  if ((request.scope?.trim() || WORKLOAD_OIDC_ALLOWED_SCOPE) !== WORKLOAD_OIDC_ALLOWED_SCOPE) {
-    return refusal(
-      'invalid_scope',
-      `ID-JAG tokens are restricted to ${WORKLOAD_OIDC_ALLOWED_SCOPE}`
-    );
+  const explicitScope = request.scope?.trim();
+  let explicitValidatedScope: WorkloadExtAuthScope | null = null;
+  if (explicitScope !== undefined && explicitScope !== '') {
+    if (!isWorkloadExtAuthScope(explicitScope)) {
+      return refusal(
+        'invalid_scope',
+        `ID-JAG tokens are restricted to ${WORKLOAD_OIDC_EXT_AUTH_SCOPES.join(', ')}`
+      );
+    }
+    explicitValidatedScope = explicitScope;
   }
   if (decodeUnverifiedJwtType(request.assertion) !== UTS_ID_JAG_JWT_TYPE) {
     return refusal('invalid_grant', `assertion must be an ID-JAG (typ ${UTS_ID_JAG_JWT_TYPE})`);
@@ -146,13 +173,35 @@ export async function exchangeIdJagAssertion(params: {
   if (request.resources.some(resource => !unverifiedResources.includes(resource))) {
     return refusal('invalid_target', 'resource must be a resource the ID-JAG names');
   }
+  if (
+    request.resources.length > 0 &&
+    defaultWorkloadScopeForResources(request.resources, environment) === null
+  ) {
+    return refusal('invalid_target', 'resource must name an allowed AI gateway or MCP target');
+  }
+  const inferredScope: WorkloadExtAuthScope =
+    explicitValidatedScope ??
+    defaultWorkloadScopeForResources(
+      request.resources.length > 0 ? request.resources : unverifiedResources,
+      environment
+    ) ??
+    KILO_GATEWAY_INFERENCE_SCOPE;
+  if (
+    request.resources.length > 0 &&
+    !namesWorkloadTarget(inferredScope, request.resources, environment)
+  ) {
+    return refusal('invalid_target', `resource does not match requested scope ${inferredScope}`);
+  }
 
   const claims = idJagClaimsSchema(utsIssuer, request.clientId, proofJkt);
   const { proof } = request.dpop;
-  const policies = await listActiveOidcPoliciesForBot(store, request.clientId);
+  const access = storeAccessOf(params);
+  const policies = await access(store => listActiveOidcPoliciesForBot(store, request.clientId));
   return await mintForTrustPolicies({
-    store,
+    withStore: access,
     utsIssuer,
+    environment,
+    grantType: 'jwt_bearer',
     token: request.assertion,
     serviceAccountId: request.clientId,
     // A policy pinned to another audience trusts the issuer's tokens for that audience only.
@@ -163,14 +212,42 @@ export async function exchangeIdJagAssertion(params: {
     accepts: payload => {
       const parsed = claims.safeParse(payload);
       if (!parsed.success) return false;
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      if (
+        parsed.data.iat > nowSeconds + OIDC_JWT_CLOCK_SKEW_SECONDS ||
+        parsed.data.exp <= parsed.data.iat ||
+        parsed.data.exp - parsed.data.iat > MAX_ID_JAG_LIFETIME_SECONDS ||
+        parsed.data.exp > nowSeconds + MAX_ID_JAG_LIFETIME_SECONDS + OIDC_JWT_CLOCK_SKEW_SECONDS
+      ) {
+        return false;
+      }
       const named = resourcesOfClaim(parsed.data.resource);
+      const grantedScopes = parseOidcScopeClaim(parsed.data.scope);
+      const scopeExplicitlyAuthorized =
+        inferredScope === KILO_GATEWAY_INFERENCE_SCOPE
+          ? parsed.data.scope === undefined || grantedScopes.includes(inferredScope)
+          : parsed.data.scope !== undefined && grantedScopes.includes(inferredScope);
       return (
-        (parsed.data.scope === undefined ||
-          parsed.data.scope.split(' ').includes(WORKLOAD_OIDC_ALLOWED_SCOPE)) &&
-        namesWorkloadInferenceTarget(named, environment) &&
+        scopeExplicitlyAuthorized &&
+        namesWorkloadTarget(inferredScope, named, environment) &&
         request.resources.every(resource => named.includes(resource))
       );
     },
+    // RFC 7523 §3 / ID-JAG draft §4.4: consume the ID-JAG's `jti` single-use under a
+    // domain-separated issuer key so a stolen assertion cannot be replayed with a fresh DPoP proof.
+    assertionReplay: async verified => {
+      const parsed = claims.parse(verified);
+      const [jkt, jtiDigest] = await Promise.all([
+        sha256(`id_jag:${parsed.iss}`),
+        sha256(parsed.jti),
+      ]);
+      return {
+        jkt,
+        jti: Buffer.from(jtiDigest).toString('hex'),
+        expiresAt: new Date((Math.ceil(parsed.exp) + ASSERTION_REPLAY_CLOCK_MARGIN_SECONDS) * 1000),
+      };
+    },
+    targetScope: inferredScope,
     dpopProof: proof,
     signInferenceToken: params.signInferenceToken,
     isServiceAccountActive: params.isServiceAccountActive,

@@ -10,16 +10,22 @@ import { auditClientId } from '../../audit/write';
 import { IdentityStoreError, type UtsDb } from '../../db/client';
 import {
   accounts,
-  browserSessions,
+  authMethod,
   deviceCodes,
   deviceSessions,
+  dpopProofs,
   gatePasses,
   refreshGrants,
   thirdPartyClients,
   thirdPartyConsents,
   thirdPartyGrantFamilies,
 } from '../../db/schema';
-import { subjectIsUnrevoked } from '../../grants/codes';
+import {
+  EMPTY_BROWSER_ORIGIN,
+  lockedLiveBrowserSessionOrigin,
+  subjectIsUnrevoked,
+  type BrowserSessionOrigin,
+} from '../../grants/codes';
 import {
   noPersonalGrantSso,
   personalGrantSsoAllows,
@@ -27,23 +33,24 @@ import {
 } from '../../grants/personal-sso';
 import { endGrant } from '../../grants/end';
 import { grantIssuanceAllowed } from '../../grants/limits';
+import { FIRST_PARTY_REFRESH_LIFETIMES } from '../../grants/refresh-lifetimes';
+import { consumeProof, grantAuthority, selectTokenScopes } from '../../grants/refresh-queries';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../../sso-authority/ports';
 import {
-  consumeProof,
-  FIRST_PARTY_REFRESH_LIFETIMES,
-  grantAuthority,
-  selectTokenScopes,
-} from '../../grants/refresh-queries';
-import type { OrgAuthorityAnswer } from '../../sso-authority/ports';
-import { createThirdPartyRefresh } from '../../grants/third-party-family';
+  createThirdPartyRefresh,
+  storedAuthorizationDetails,
+} from '../../grants/third-party-family';
+import { audiencesOfResources } from '../../oauth/params';
 import { recordDeviceSignIn } from '../../notices/sign-in';
 import { feedEntriesOfTransaction } from '../../revocation/store';
 import { orgScopeRefusal } from '../../scopes/policy';
 import { lockSubjectShared, tryLockSubjectShared } from '../../subjects/authority-locks';
 import {
   browserSessionSatisfiesOrgSsoById,
-  cliOrgAuthorityIsCurrent,
-  isCliOrgPermissionPolicy,
-  selectedOrgAuthorityIsCurrent,
+  orgAuthorityIsCurrent,
+  effectiveSessionSso,
+  orgProofMatches,
+  originalConnectionLive,
   selectedOrgSsoFromBrowser,
   selectedOrgSsoRequirement,
 } from '../../subjects/selected-sso';
@@ -51,6 +58,7 @@ import { declaresDeviceGrant } from '../../third-party/store';
 import { base64url } from '../../token/credentials';
 import { accessTokenLifetimeSeconds } from '../../token/mint';
 import { bytes, col, requireInputs } from '../identity-settlement';
+import type { DpopProof } from '../../oauth/dpop';
 import type { DeviceExchangeInput, DeviceExchangeResult } from '../store';
 import { writeSignInAudit } from '../store-effects';
 
@@ -60,73 +68,37 @@ const grant = refreshGrants;
 const DeviceAuthoritySchema = z.object({
   accountId: z.string(),
   authTime: z.string(),
-  amr: z.array(z.string()).min(1),
+  amr: z.array(z.enum(authMethod.enumValues)).min(1),
 });
 
-type GatePassOrigin = {
-  ssoOrganizationId: string | null;
-  providerIssuer: string | null;
-  providerClientId: string | null;
-  providerSid: string | null;
-};
-
-const EMPTY_GATE_PASS_ORIGIN: GatePassOrigin = {
-  ssoOrganizationId: null,
-  providerIssuer: null,
-  providerClientId: null,
-  providerSid: null,
-};
-
-/**
- * The WorkOS organization and upstream OIDC session binding the browser session behind the
- * approving gate pass proved. The device session the exchange writes inherits both.
- */
-async function gatePassOrigin(tx: UtsDb, gatePassId: string | null): Promise<GatePassOrigin> {
-  if (gatePassId === null) return EMPTY_GATE_PASS_ORIGIN;
-  const [row] = await tx
-    .select({
-      ssoOrganizationId: browserSessions.ssoOrganizationId,
-      providerIssuer: browserSessions.providerIssuer,
-      providerClientId: browserSessions.providerClientId,
-      providerSid: browserSessions.providerSid,
-    })
-    .from(gatePasses)
-    .innerJoin(browserSessions, eq(browserSessions.id, gatePasses.browserSessionId))
-    .where(eq(gatePasses.id, gatePassId));
-  return row ?? EMPTY_GATE_PASS_ORIGIN;
+function retryableTransaction(): IdentityStoreError {
+  return new IdentityStoreError('retryable', {
+    sqlState: '40001',
+    constraint: undefined,
+    table: undefined,
+    systemCode: undefined,
+  });
 }
 
 /**
- * Whether the browser session behind the approving gate pass is still live, as
- * `grants/codes.ts` asks of an authorization code's issuing session: a code approved just
- * before that session ended (sign-out, Apple consent revocation) must not redeem into a new
- * long-lived grant. A pass with no browser session (a device-session approval) has no session
- * to lose. The share lock is taken after the subject lock and the code row, exactly where
- * `grants/codes.ts` takes its issuing-session share lock, before any grant row is written.
+ * The share-locked browser session behind the approving gate pass, carrying the WorkOS
+ * organization and upstream OIDC session binding the device session inherits. As
+ * `grants/codes.ts` asks of an authorization code's issuing session, a pass approved just
+ * before that session ended (sign-out, Apple consent revocation) or subject revocation must not
+ * redeem into a new long-lived grant. A pass with no browser session (a device-session approval)
+ * has no session to lose and answers the empty origin.
  */
-async function gatePassBrowserSessionIsLive(
+async function lockedGatePassBrowserOrigin(
   tx: UtsDb,
   gatePassId: string | null
-): Promise<boolean> {
-  if (gatePassId === null) return true;
+): Promise<BrowserSessionOrigin | null> {
+  if (gatePassId === null) return EMPTY_BROWSER_ORIGIN;
   const [pass] = await tx
     .select({ browserSessionId: gatePasses.browserSessionId })
     .from(gatePasses)
     .where(eq(gatePasses.id, gatePassId));
-  if (pass === undefined || pass.browserSessionId === null) return true;
-  const [liveSession] = await tx
-    .select({ id: browserSessions.id })
-    .from(browserSessions)
-    .where(
-      and(
-        eq(browserSessions.id, pass.browserSessionId),
-        eq(browserSessions.status, 'active'),
-        gt(browserSessions.expiresAt, sql`now()`),
-        gt(browserSessions.idleExpiresAt, sql`now()`)
-      )
-    )
-    .for('share');
-  return liveSession !== undefined;
+  if (pass === undefined || pass.browserSessionId === null) return EMPTY_BROWSER_ORIGIN;
+  return await lockedLiveBrowserSessionOrigin(tx, pass.browserSessionId);
 }
 
 /**
@@ -137,7 +109,8 @@ export class DeviceAuthorityPrefetchMissing extends Error {
   constructor(
     readonly accountId: string,
     readonly orgId: string | null,
-    readonly requireSsoAuthority: boolean
+    readonly requireSsoAuthority: boolean,
+    readonly ssoConnectionId: string | null = null
   ) {
     super('the device grant authority was not prefetched');
   }
@@ -147,21 +120,177 @@ export async function exchangeDeviceCode(
   tx: UtsDb,
   input: DeviceExchangeInput,
   authority: OrgAuthorityAnswer | null,
-  personal: PersonalGrantSso = noPersonalGrantSso
+  personal: PersonalGrantSso = noPersonalGrantSso,
+  sessionSso?: OrgAuthority | null
 ): Promise<DeviceExchangeResult> {
   const { environment, deviceCodeHash, clientId, firstParty, refreshTokenHash } = input;
   requireInputs(environment, deviceCodeHash, clientId, refreshTokenHash);
   const refresh = bytes(refreshTokenHash);
   const hash = bytes(deviceCodeHash);
-  // The subject is read unlocked first only to name its advisory lock; the locked select below
-  // re-reads the row and decides. A reset takes the same lock exclusively and sweeps approved
-  // codes, so this order means a reset that wins never blocks on the row this statement holds.
-  const [subject] = await tx
-    .select({ accountId: code.accountId })
-    .from(code)
-    .where(eq(code.deviceCodeHash, hash));
-  if (!subject) return { outcome: 'invalid_grant', feedEntries: [] };
-  if (subject.accountId !== null) await lockSubjectShared(tx, subject.accountId);
+  // The row is read unlocked first and, for a live pending poll, its conditional state update
+  // runs in the same writable CTE so the high-frequency RFC 8628 poll path takes one round trip
+  // instead of a select followed by an update. Most other outcomes are read-only, and only a
+  // raced row or an approved/consumed exchange needs the locked select below. A reset takes the
+  // subject lock exclusively and sweeps approved codes, so this order means a reset that wins
+  // never blocks on the row the locked statement holds.
+  const readDeviceState = async (proof?: DpopProof) => {
+    const [row] = await tx
+      .select({
+        id: code.id,
+        clientId: code.clientId,
+        status: code.status,
+        accountId: code.accountId,
+        jkt: code.dpopJkt,
+        live: sql<boolean>`${code.expiresAt} > now()`,
+        early: sql<boolean>`${code.lastPolledAt} > now() - make_interval(secs => ${code.pollIntervalSeconds})`,
+        proofSpent:
+          proof === undefined
+            ? sql<boolean>`false`
+            : sql<boolean>`exists (select 1 from ${dpopProofs} where ${dpopProofs.jkt} = ${bytes(proof.jkt)} and ${dpopProofs.jti} = ${proof.jti})`,
+      })
+      .from(code)
+      .where(eq(code.deviceCodeHash, hash));
+    return row;
+  };
+  const pendingProof = firstParty?.proof;
+  // The proof is spent only after the conditional update wins the row, so a poll never waits
+  // on the device row while holding a dpop_proofs lock: an approval holding the row and
+  // waiting for the same proof cannot deadlock with it. The update also refuses a proof the
+  // ledger already holds, leaving a replayed poll's row untouched without a separate lookup.
+  const proofSpent =
+    pendingProof === undefined
+      ? sql`false`
+      : sql`exists (select 1 from ${dpopProofs} where ${dpopProofs.jkt} = ${bytes(pendingProof.jkt)} and ${dpopProofs.jti} = ${pendingProof.jti})`;
+  const { rows: initialRows } = await tx.execute<{
+    id: string;
+    clientId: string;
+    status: 'pending' | 'approved' | 'denied' | 'consumed';
+    accountId: string | null;
+    jkt: Buffer | null;
+    live: boolean;
+    early: boolean;
+    proofSpent: boolean;
+    updated: boolean;
+  }>(sql`
+    WITH current_row AS (
+      SELECT
+        d.id,
+        d.client_id,
+        d.status,
+        d.account_id,
+        d.dpop_jkt,
+        d.expires_at > now() AS live,
+        coalesce(d.last_polled_at > now() - make_interval(secs => d.poll_interval_seconds), false) AS early,
+        ${proofSpent} AS proof_spent
+      FROM ${code} d
+      WHERE d.device_code_hash = ${hash}
+    ),
+    polled AS (
+      UPDATE ${code} d
+      SET
+        last_polled_at = now(),
+        poll_interval_seconds = case
+          when c.early then least(60, d.poll_interval_seconds + 5)
+          else d.poll_interval_seconds
+        end
+      FROM current_row c
+      WHERE d.id = c.id
+        AND d.client_id = ${clientId}
+        AND d.status = 'pending'::uts.device_code_status
+        AND d.expires_at > now()
+        AND NOT c.proof_spent
+        AND case
+          when c.early then d.last_polled_at > now() - make_interval(secs => d.poll_interval_seconds)
+          else d.last_polled_at is null or d.last_polled_at <= now() - make_interval(secs => d.poll_interval_seconds)
+        end
+      RETURNING d.id
+    )
+    SELECT
+      c.id,
+      c.client_id AS "clientId",
+      c.status,
+      c.account_id AS "accountId",
+      c.dpop_jkt AS "jkt",
+      c.live,
+      c.early,
+      c.proof_spent AS "proofSpent",
+      exists (select 1 from polled) AS "updated"
+    FROM current_row c
+  `);
+  const initial = initialRows[0];
+  if (!initial || initial.clientId !== clientId)
+    return { outcome: 'invalid_grant', feedEntries: [] };
+  const initialRetry = initial.status === 'consumed';
+  let proofRejected = false;
+  let heldSubject: string | null = null;
+  const resolveProofConflict = async (proof: DpopProof): Promise<DeviceExchangeResult | null> => {
+    // A duplicate request with the same proof may have just moved the row into its interval or
+    // approved/consumed it. Re-read unlocked so a still-pending poll answers from the committed
+    // state, while an approval or consumption race falls back to the locked path.
+    const current = await readDeviceState(proof);
+    if (!current || current.clientId !== clientId)
+      return { outcome: 'invalid_grant', feedEntries: [] };
+    if (current.status === 'pending') {
+      if (!current.live) return { outcome: 'expired_token', feedEntries: [] };
+      // A still-pending row without a spent proof only raced another poll's row update.
+      if (!current.proofSpent) return null;
+      return {
+        outcome: current.early ? 'slow_down' : 'dpop_replay',
+        feedEntries: [],
+      };
+    }
+    if (current.status === 'denied') return { outcome: 'access_denied', feedEntries: [] };
+    if (!current.live && current.status !== 'consumed')
+      return { outcome: 'expired_token', feedEntries: [] };
+    // Approval or consumption won the race: let the locked path decide that transition without
+    // trying to consume a proof already known to be spent.
+    if (current.proofSpent) {
+      proofRejected = true;
+      if (current.accountId !== null && heldSubject === null) {
+        await lockSubjectShared(tx, current.accountId);
+        heldSubject = current.accountId;
+      }
+    }
+    return null;
+  };
+  if (!initialRetry) {
+    if (!initial.live) return { outcome: 'expired_token', feedEntries: [] };
+    if (initial.status === 'denied') return { outcome: 'access_denied', feedEntries: [] };
+    if (initial.status === 'pending') {
+      // RFC 8628, section 3.5: an early poll answers `slow_down` and grows the interval by 5
+      // seconds, capped at 60. A first-party poll spends its proof only when it can answer a
+      // live poll; a spent proof (B3-C12) answers `slow_down` read-only instead of moving
+      // `lastPolledAt` or growing the interval. A third-party poll carries no DPoP proof. A
+      // pending row never carries an account (device_codes_status_shape), so it takes no
+      // subject lock.
+      if (initial.updated) {
+        if (pendingProof !== undefined && !(await consumeProof(tx, pendingProof))) {
+          // A concurrent request spent the proof after the update's check. Abort the transaction
+          // so the row update is undone and the retry answers from the committed proof state.
+          throw retryableTransaction();
+        }
+        return {
+          outcome: initial.early ? 'slow_down' : 'authorization_pending',
+          feedEntries: [],
+        };
+      }
+      if (pendingProof !== undefined) {
+        const resolved = await resolveProofConflict(pendingProof);
+        if (resolved !== null) return resolved;
+      }
+    }
+  } else if (firstParty !== undefined) {
+    const jkt = bytes(firstParty.proof.jkt);
+    // Every device code is strictly single-use. A replay under another DPoP key proves nothing
+    // about the legitimate exchange, so a leaked code string alone cannot DoS the victim's grant.
+    if (!initial.jkt?.equals(jkt)) return { outcome: 'invalid_grant', feedEntries: [] };
+  }
+  // Approved and consumed exchanges take the subject lock before the device row, then any
+  // approving browser session share lock before consuming the DPoP proof.
+  if (initial.status !== 'pending' && initial.accountId !== null) {
+    await lockSubjectShared(tx, initial.accountId);
+    heldSubject = initial.accountId;
+  }
   const [stored] = await tx
     .select({
       id: code.id,
@@ -171,10 +300,12 @@ export async function exchangeDeviceCode(
       gatePassId: code.gatePassId,
       scopes: code.scopes,
       orgId: code.orgId,
+      resources: code.resources,
       selectedSsoConnection: code.selectedSsoConnection,
       selectedSsoOrganization: code.selectedSsoOrganization,
       selectedSsoActivation: code.selectedSsoActivation,
       authTime: code.authTime,
+      provenAuthTime: code.provenAuthTime,
       amr: code.amr,
       grantId: code.grantId,
       jkt: code.dpopJkt,
@@ -185,15 +316,8 @@ export async function exchangeDeviceCode(
     .where(eq(code.deviceCodeHash, hash))
     .for('update');
   if (!stored || stored.clientId !== clientId) return { outcome: 'invalid_grant', feedEntries: [] };
-  if (subject.accountId === null && stored.accountId !== null) {
-    if (!(await tryLockSubjectShared(tx, stored.accountId))) {
-      throw new IdentityStoreError('retryable', {
-        sqlState: '40001',
-        constraint: undefined,
-        table: undefined,
-        systemCode: undefined,
-      });
-    }
+  if (heldSubject === null && stored.accountId !== null) {
+    if (!(await tryLockSubjectShared(tx, stored.accountId))) throw retryableTransaction();
   }
   const retry = stored.status === 'consumed';
   if (!retry) {
@@ -201,11 +325,10 @@ export async function exchangeDeviceCode(
     if (stored.status === 'denied') return { outcome: 'access_denied', feedEntries: [] };
     if (stored.status === 'pending') {
       if (stored.early) {
-        // RFC 8628, section 3.5: an early poll answers `slow_down` and grows the interval by 5
-        // seconds, capped at 60. A first-party early poll spends its proof first, and a spent
-        // proof answers `slow_down` read-only: a captured proof cannot move `lastPolledAt` or
-        // grow the interval (B3-C12). A third-party poll carries no DPoP proof.
-        if (firstParty === undefined || (await consumeProof(tx, firstParty.proof))) {
+        if (
+          firstParty === undefined ||
+          (!proofRejected && (await consumeProof(tx, firstParty.proof)))
+        ) {
           await tx
             .update(code)
             .set({
@@ -216,10 +339,8 @@ export async function exchangeDeviceCode(
         }
         return { outcome: 'slow_down', feedEntries: [] };
       }
-      // A consumed proof guards every in-interval poll, so a replayed proof cannot pass as a
-      // live poll. A third-party poll carries no DPoP proof.
       if (firstParty !== undefined) {
-        if (!(await consumeProof(tx, firstParty.proof)))
+        if (proofRejected || !(await consumeProof(tx, firstParty.proof)))
           return { outcome: 'dpop_replay', feedEntries: [] };
       }
       await tx.update(code).set({ lastPolledAt: now }).where(eq(code.id, stored.id));
@@ -232,9 +353,11 @@ export async function exchangeDeviceCode(
       input,
       stored.id,
       stored.accountId,
+      stored.gatePassId,
       retry,
       authority,
-      personal
+      personal,
+      sessionSso
     );
   }
   const { clientClass, device, grantId, proof } = firstParty;
@@ -244,6 +367,9 @@ export async function exchangeDeviceCode(
   // replay by the bound DPoP key revokes the issued grant immediately.
   if (retry && !stored.jkt?.equals(jkt)) return { outcome: 'invalid_grant', feedEntries: [] };
   if (retry) {
+    if (proofRejected || !(await consumeProof(tx, proof))) {
+      return { outcome: 'dpop_replay', feedEntries: [] };
+    }
     const revoked =
       stored.grantId === null
         ? null
@@ -273,10 +399,10 @@ export async function exchangeDeviceCode(
   }
 
   // The exchange mints a long-lived grant, so the approving browser session must still be live.
-  if (!(await gatePassBrowserSessionIsLive(tx, stored.gatePassId))) {
-    return { outcome: 'invalid_grant', feedEntries: [] };
-  }
-  if (!(await consumeProof(tx, proof))) return { outcome: 'dpop_replay', feedEntries: [] };
+  const origin = await lockedGatePassBrowserOrigin(tx, stored.gatePassId);
+  if (origin === null) return { outcome: 'invalid_grant', feedEntries: [] };
+  if (proofRejected || !(await consumeProof(tx, proof)))
+    return { outcome: 'dpop_replay', feedEntries: [] };
   const { accountId, authTime, amr } = DeviceAuthoritySchema.parse(stored);
   // The approval must still stand as of its own sign-in: a reset that committed after it refuses
   // the exchange even where the reset's sweep of approved codes is not visible on this row.
@@ -293,7 +419,13 @@ export async function exchangeDeviceCode(
   if (orgId !== null) {
     // The approval committed after the authority pre-read: roll back and resolve it again, so an
     // organization-bound code is never redeemed as a personal grant.
-    if (authority === null) throw new DeviceAuthorityPrefetchMissing(accountId, orgId, false);
+    if (authority === null)
+      throw new DeviceAuthorityPrefetchMissing(
+        accountId,
+        orgId,
+        false,
+        stored.selectedSsoConnection
+      );
     const granted = await grantAuthority(tx, accountId, authority);
     if (!granted.active) return { outcome: 'invalid_grant', feedEntries: [] };
     orgRole = granted.role;
@@ -305,13 +437,13 @@ export async function exchangeDeviceCode(
       connection: stored.selectedSsoConnection,
       organization: stored.selectedSsoOrganization,
     };
+    if (!originalConnectionLive(effectiveSessionSso(sessionSso, authority), orgProof))
+      return { outcome: 'invalid_grant', feedEntries: [] };
     if (selectedOrgSsoRequirement(authority) === 'not_member')
       return { outcome: 'invalid_grant', feedEntries: [] };
     // A CLI permission-policy grant keeps the strict single-connection predicate `/authorize`
     // issues it under; every other organization grant needs the proof its policy requires.
-    const current = isCliOrgPermissionPolicy(clientId, orgId, stored.scopes)
-      ? cliOrgAuthorityIsCurrent(authority, orgProof)
-      : selectedOrgAuthorityIsCurrent(authority, orgProof);
+    const current = orgAuthorityIsCurrent(clientId, orgId, stored.scopes, authority, orgProof);
     if (!current) return { outcome: 'invalid_grant', feedEntries: [] };
   }
   if (
@@ -335,10 +467,18 @@ export async function exchangeDeviceCode(
     )
   )
     return { outcome: 'invalid_grant', feedEntries: [] };
+  if (stored.resources !== null) {
+    const approvedAudiences = audiencesOfResources(stored.resources, environment);
+    if (
+      approvedAudiences === null ||
+      (input.resources !== null && input.resources.some(aud => !approvedAudiences.includes(aud)))
+    ) {
+      return { outcome: 'invalid_target', feedEntries: [] };
+    }
+  }
   const chosen = selectTokenScopes(stored.scopes, input);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
 
-  const origin = await gatePassOrigin(tx, stored.gatePassId);
   const ssoOrganizationId = origin.ssoOrganizationId;
   if (!(await grantIssuanceAllowed(tx, accountId, clientId))) {
     return { outcome: 'grant_limit', feedEntries: [] };
@@ -355,10 +495,12 @@ export async function exchangeDeviceCode(
   } = await tx.execute<{ id: string }>(sql`
       insert into ${s} (${col(s.accountId)}, ${col(s.clientClass)}, ${col(s.deviceLabel)}, ${col(s.platform)},
         ${col(s.authTime)}, ${col(s.amr)}, ${col(s.clientIp)}, ${col(s.asn)}, ${col(s.country)}, ${col(s.city)},
-        ${col(s.ssoOrganizationId)}, ${col(s.providerIssuer)}, ${col(s.providerClientId)}, ${col(s.providerSid)})
+        ${col(s.ssoOrganizationId)}, ${col(s.providerIssuer)}, ${col(s.providerClientId)}, ${col(s.providerSid)},
+        ${col(s.provenAuthTime)})
       values (${accountId}, ${clientClass}, ${device.label}, ${device.platform}, ${authTime}, ${sql.param(amr)}::uts.auth_method[],
         ${device.clientIp}, ${device.asn}, ${device.country}, ${device.city},
-        ${ssoOrganizationId}, ${origin.providerIssuer}, ${origin.providerClientId}, ${origin.providerSid}) returning ${s.id}
+        ${ssoOrganizationId}, ${origin.providerIssuer}, ${origin.providerClientId}, ${origin.providerSid},
+        ${stored.provenAuthTime}) returning ${s.id}
     `);
   const lifetimes = FIRST_PARTY_REFRESH_LIFETIMES[clientClass];
   const idle = sql`make_interval(days => ${lifetimes.idleDays})`;
@@ -380,6 +522,14 @@ export async function exchangeDeviceCode(
     deviceSessionId: session.id,
     parentGrantId: null,
     dpopJkt: jkt,
+    amr,
+    clientClass,
+    deviceLabel: device.label,
+    platform: device.platform,
+    clientIp: device.clientIp,
+    asn: device.asn,
+    country: device.country,
+    city: device.city,
   });
   const refreshExpiresAt = issued.idle_expires_at;
 
@@ -428,9 +578,11 @@ async function exchangeThirdPartyDeviceCode(
   input: DeviceExchangeInput,
   id: string,
   accountId: string | null,
+  gatePassId: string | null,
   reused: boolean,
   authority: OrgAuthorityAnswer | null,
-  personal: PersonalGrantSso = noPersonalGrantSso
+  personal: PersonalGrantSso = noPersonalGrantSso,
+  sessionSso?: OrgAuthority | null
 ): Promise<DeviceExchangeResult> {
   const { environment, clientId, refreshTokenHash } = input;
   if (reused) {
@@ -458,6 +610,34 @@ async function exchangeThirdPartyDeviceCode(
     };
   }
   if (accountId === null) return { outcome: 'invalid_grant', feedEntries: [] };
+  // The exchange mints a long-lived third-party grant, so the approving browser session must
+  // still be live.
+  if ((await lockedGatePassBrowserOrigin(tx, gatePassId)) === null) {
+    return { outcome: 'invalid_grant', feedEntries: [] };
+  }
+  if (personal.bindingMissing === true) {
+    // The caller deferred authority resolution until an approved code was found. Read the
+    // family's organization before taking the issuance lock so a missing authority is resolved
+    // outside a transaction that is waiting on the quota lock, without changing the
+    // issuance-lock-before-family-lock order the locked select below keeps.
+    const [pending] = await tx
+      .select({
+        orgId: thirdPartyGrantFamilies.orgId,
+        scopes: thirdPartyGrantFamilies.scopes,
+        selectedSsoConnection: thirdPartyGrantFamilies.selectedSsoConnection,
+      })
+      .from(thirdPartyGrantFamilies)
+      .where(and(eq(thirdPartyGrantFamilies.id, id), eq(thirdPartyGrantFamilies.status, 'active')));
+    if (pending !== undefined) {
+      const orgId = pending.orgId;
+      throw new DeviceAuthorityPrefetchMissing(
+        accountId,
+        orgId,
+        orgId !== null && pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE),
+        orgId !== null ? pending.selectedSsoConnection : null
+      );
+    }
+  }
   // Approval can hold the issuance lock while waiting for consent withdrawal, which locks families.
   const allowed = await grantIssuanceAllowed(tx, accountId, clientId, id);
 
@@ -473,6 +653,8 @@ async function exchangeThirdPartyDeviceCode(
       connection: familyTable.selectedSsoConnection,
       organization: familyTable.selectedSsoOrganization,
       ssoOrganizationId: familyTable.ssoOrganizationId,
+      authorizationDetails: familyTable.authorizationDetails,
+      resources: thirdPartyConsents.resources,
       activation: thirdPartyConsents.selectedSsoActivation,
     })
     .from(familyTable)
@@ -506,7 +688,8 @@ async function exchangeThirdPartyDeviceCode(
     throw new DeviceAuthorityPrefetchMissing(
       accountId,
       orgId,
-      family.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)
+      family.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE),
+      family.connection
     );
   }
   if (family.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)) {
@@ -521,30 +704,37 @@ async function exchangeThirdPartyDeviceCode(
             orgId
           )
         : null;
-    if (
-      !proof ||
-      proof.connection !== family.connection ||
-      proof.organization !== family.organization ||
-      proof.activation !== family.activation
-    ) {
+    if (!orgProofMatches(proof, family)) {
       return { outcome: 'invalid_grant', feedEntries: [] };
     }
   }
   if (orgId !== null) {
+    // Resolve the organization's requirement first so an unavailable authority fails retryably
+    // instead of being masked as a mismatch by the connection check.
+    const requirement = selectedOrgSsoRequirement(authority);
+    if (requirement === 'not_member') {
+      return { outcome: 'invalid_grant', feedEntries: [] };
+    }
     // The authorization-code contract stores the activation on the code; a device family carries
     // the browser session that approved it instead, so re-check that same session's SSO proof
     // against the organization's current connection (the join is activation-bound).
-    const requirement = selectedOrgSsoRequirement(authority);
     if (
-      requirement === 'not_member' ||
-      (requirement === 'required' &&
-        (family.browserSessionId === null ||
-          !(await browserSessionSatisfiesOrgSsoById(
-            tx,
-            authority,
-            family.browserSessionId,
-            accountId
-          ))))
+      !originalConnectionLive(effectiveSessionSso(sessionSso, authority), {
+        connection: family.connection,
+        organization: family.organization,
+      })
+    ) {
+      return { outcome: 'invalid_grant', feedEntries: [] };
+    }
+    if (
+      requirement === 'required' &&
+      (family.browserSessionId === null ||
+        !(await browserSessionSatisfiesOrgSsoById(
+          tx,
+          authority,
+          family.browserSessionId,
+          accountId
+        )))
     ) {
       return { outcome: 'invalid_grant', feedEntries: [] };
     }
@@ -569,6 +759,15 @@ async function exchangeThirdPartyDeviceCode(
     return { outcome: 'invalid_grant', feedEntries: [] };
   const { active, role } = await grantAuthority(tx, accountId, authority);
   if (!active) return { outcome: 'invalid_grant', feedEntries: [] };
+  if (family.resources !== null) {
+    const approvedAudiences = audiencesOfResources(family.resources, environment);
+    if (
+      approvedAudiences === null ||
+      (input.resources !== null && input.resources.some(aud => !approvedAudiences.includes(aud)))
+    ) {
+      return { outcome: 'invalid_target', feedEntries: [] };
+    }
+  }
   const chosen = selectTokenScopes(family.scopes, input, role);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
 
@@ -625,5 +824,6 @@ async function exchangeThirdPartyDeviceCode(
     tokenIds,
     scopes: chosen.scopes,
     refreshExpiresAt: new Date(deadline),
+    ...storedAuthorizationDetails(family.authorizationDetails),
   };
 }

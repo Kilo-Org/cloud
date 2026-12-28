@@ -1,9 +1,13 @@
 import { useMemo } from 'react';
 import {
+  buildSessionModelCatalogRows,
+  classifySessionModelSource,
   createModelRefKeyMap,
-  isRemoteModelRecommended,
-  modelRefsEqual,
-  sortRemoteModelCatalogProviders,
+  createRemoteModelOverride,
+  mapLegacyGatewayModelOptions,
+  projectSessionModelSelection,
+  resolveRemoteModelSelection,
+  validateRemoteModelOverride,
   type CloudAgentModelOverride,
   type FetchedSessionData,
   type ModelRef,
@@ -11,23 +15,19 @@ import {
   type RemoteModelOverride,
   type RemoteModelState,
   type ResolvedSession,
+  type SessionModelCatalogRow,
+  type SessionModelSource,
 } from '@kilocode/cloud-agent-sdk';
 import type { ModelOption } from '@/components/shared/ModelCombobox';
 import {
   buildContextLengthByProviderAndModel,
   type ContextLengthByProviderAndModel,
-} from '../model-context-lengths';
+} from '@kilocode/cloud-agent-sdk/model-context-lengths';
 import { toKnownModel, withKnownModel, type KnownModel } from '../known-models';
 import { useOrganizationModels } from './useOrganizationModels';
 import { useRememberKnownModel } from './useRememberKnownModel';
 
 type ActiveSessionType = ResolvedSession['type'];
-
-type SessionModelSource =
-  | 'cloud-agent-gateway'
-  | 'remote-cli-catalog'
-  | 'remote-legacy-gateway'
-  | 'remote-unavailable';
 
 type SessionModelOption = ModelOption & {
   displayId?: string;
@@ -131,8 +131,7 @@ export function useSessionModels(input: UseSessionModelsInput): UseSessionModels
   const gatewayModels = useOrganizationModels(
     gatewayOrganization.organizationId,
     usesGateway && gatewayOrganization.resolved,
-    selectedModel,
-    sessionIdFromParams
+    selectedModel
   );
   const catalogLoaded = gatewayOrganization.resolved && gatewayModels.hasLoadedModels;
   const gatewaySelectionAvailability = !selectedModel
@@ -232,32 +231,29 @@ export function useSessionModels(input: UseSessionModelsInput): UseSessionModels
 }
 
 export function buildSessionModels(input: BuildSessionModelsInput): SessionModels {
-  if (input.activeSessionType === 'remote') {
-    if (input.remoteModelState.protocol === 'v1' && input.remoteModelState.catalog) {
+  switch (classifySessionModelSource(input.activeSessionType, input.remoteModelState)) {
+    case 'cloud-agent-gateway': {
+      const selection = cloudAgentSelection(input);
+      const selectedOption = input.gatewayModels.find(model => model.id === selection.model);
+
+      return {
+        source: 'cloud-agent-gateway',
+        modelOptions: input.gatewayModels,
+        selectedValue: selection.model,
+        selectedVariant: supportedRemoteVariant(selection.variant, selectedOption),
+        availableVariants: selectedOption?.variants ?? [],
+        modelPickerDisabled: false,
+        isLoadingModels: input.gatewayModelsLoading,
+        gatewayOrganizationId: input.gatewayOrganizationId,
+      };
+    }
+    case 'remote-cli-catalog':
       return buildCliCatalogModels(input);
-    }
-    if (input.remoteModelState.protocol === 'legacy') {
+    case 'remote-legacy-gateway':
       return buildLegacyGatewayModels(input);
-    }
-    return buildUnavailableRemoteModels(input);
+    case 'remote-unavailable':
+      return buildUnavailableRemoteModels(input);
   }
-
-  const selection = cloudAgentSelection(input);
-  const selectedOption = input.gatewayModels.find(model => model.id === selection.model);
-
-  return {
-    source: 'cloud-agent-gateway',
-    modelOptions: input.gatewayModels,
-    selectedValue: selection.model,
-    selectedVariant:
-      selection.variant && selectedOption?.variants?.includes(selection.variant)
-        ? selection.variant
-        : undefined,
-    availableVariants: selectedOption?.variants ?? [],
-    modelPickerDisabled: false,
-    isLoadingModels: input.gatewayModelsLoading,
-    gatewayOrganizationId: input.gatewayOrganizationId,
-  };
 }
 
 function cloudAgentSelection(
@@ -283,7 +279,7 @@ function cloudAgentSelection(
 }
 
 function buildUnavailableRemoteModels(input: BuildSessionModelsInput): SessionModels {
-  const currentSelection = currentRemoteSelection(input);
+  const currentSelection = resolveRemoteModelSelection(input);
   const unavailableOption = currentSelection
     ? createUnavailableOption(currentSelection.model)
     : ({
@@ -307,35 +303,19 @@ function buildUnavailableRemoteModels(input: BuildSessionModelsInput): SessionMo
 }
 
 function buildLegacyGatewayModels(input: BuildSessionModelsInput): SessionModels {
-  const modelOptions: SessionModelOption[] = input.gatewayModels.map(model => ({
-    ...model,
-    modelRef: { providerID: 'kilo', modelID: model.id },
-    overrideSource: 'legacy-gateway' as const,
-  }));
-  const currentSelection = currentRemoteSelection(input);
-  let selectedOption = currentSelection
-    ? modelOptions.find(
-        option => option.modelRef && modelRefsEqual(option.modelRef, currentSelection.model)
-      )
-    : undefined;
-
-  if (currentSelection && !selectedOption) {
-    const unavailableOption = createUnavailableOption(currentSelection.model);
-    modelOptions.unshift(unavailableOption);
-    selectedOption = unavailableOption;
-  }
-
-  const selectedVariant =
-    currentSelection?.variant && selectedOption?.variants?.includes(currentSelection.variant)
-      ? currentSelection.variant
-      : undefined;
+  const modelOptions: SessionModelOption[] = mapLegacyGatewayModelOptions(input.gatewayModels);
+  const projection = projectSessionModelSelection(
+    modelOptions,
+    resolveRemoteModelSelection(input),
+    createUnavailableOption
+  );
 
   return {
     source: 'remote-legacy-gateway',
-    modelOptions,
-    selectedValue: selectedOption?.id,
-    selectedVariant,
-    availableVariants: selectedOption?.variants ?? [],
+    modelOptions: projection.options,
+    selectedValue: projection.selectedValue,
+    selectedVariant: projection.selectedVariant,
+    availableVariants: projection.selectedOption?.variants ?? [],
     modelPickerDisabled: input.gatewayModelsLoading,
     isLoadingModels: input.gatewayModelsLoading,
     gatewayOrganizationId: input.gatewayOrganizationId,
@@ -346,72 +326,52 @@ function buildCliCatalogModels(input: BuildSessionModelsInput): SessionModels {
   const catalog = input.remoteModelState.catalog;
   if (!catalog) throw new Error('CLI catalog is required for v1 model options');
 
-  const keyMap = createModelRefKeyMap();
-  const modelOptions: SessionModelOption[] = sortRemoteModelCatalogProviders(
-    catalog.providers
-  ).flatMap(provider =>
-    provider.models.map(model => {
-      const modelRef = { providerID: provider.id, modelID: model.id };
-      return {
-        id: keyMap.getOrCreateKey(modelRef),
-        name: model.name ?? model.id,
-        displayId: model.id,
-        providerGroup:
-          provider.id === 'kilo' && isRemoteModelRecommended(provider.id, model)
-            ? { id: 'kilo-recommended', label: 'Recommended' }
-            : { id: provider.id, label: provider.name ?? provider.id },
-        searchTerms: [provider.id, provider.name, model.id, model.name].filter(
-          (term): term is string => term !== undefined
-        ),
-        supportsVision: model.capabilities.attachment,
-        supportsReasoning: model.capabilities.reasoning,
-        isFree: model.isFree,
-        mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
-        hasUserByokAvailable: model.hasUserByokAvailable,
-        showGatewayMetadata: false,
-        variants: model.variants,
-        modelRef,
-        overrideSource: 'cli-catalog' as const,
-      } satisfies SessionModelOption;
-    })
+  const modelOptions = buildSessionModelCatalogRows(catalog).map(toWebCatalogOption);
+  const projection = projectSessionModelSelection(
+    modelOptions,
+    resolveRemoteModelSelection(input),
+    createUnavailableOption
   );
-  const currentSelection = currentRemoteSelection(input);
-  let selectedOption = currentSelection
-    ? modelOptions.find(
-        option => option.modelRef && modelRefsEqual(option.modelRef, currentSelection.model)
-      )
-    : undefined;
-
-  if (currentSelection && !selectedOption) {
-    const unavailableOption = createUnavailableOption(currentSelection.model);
-    modelOptions.unshift(unavailableOption);
-    selectedOption = unavailableOption;
-  }
-
-  const selectedVariant =
-    currentSelection?.variant && selectedOption?.variants?.includes(currentSelection.variant)
-      ? currentSelection.variant
-      : undefined;
 
   return {
     source: 'remote-cli-catalog',
-    modelOptions,
-    selectedValue: selectedOption?.id,
-    selectedVariant,
-    availableVariants: selectedOption?.variants ?? [],
+    modelOptions: projection.options,
+    selectedValue: projection.selectedValue,
+    selectedVariant: projection.selectedVariant,
+    availableVariants: projection.selectedOption?.variants ?? [],
     modelPickerDisabled: false,
     isLoadingModels: false,
     gatewayOrganizationId: input.gatewayOrganizationId,
   };
 }
 
-function currentRemoteSelection(input: BuildSessionModelsInput): ModelSelection | null {
-  const defaultModel = input.remoteModelState.catalog?.defaultModel;
-  return (
-    input.remoteModelOverride?.selection ??
-    input.observedModel ??
-    (defaultModel ? { model: defaultModel } : null)
-  );
+function toWebCatalogOption(row: SessionModelCatalogRow): SessionModelOption {
+  return {
+    id: row.id,
+    name: row.name,
+    displayId: row.displayId,
+    providerGroup:
+      row.provider.id === 'kilo' && row.recommended
+        ? { id: 'kilo-recommended', label: 'Recommended' }
+        : { id: row.provider.id, label: row.provider.name },
+    searchTerms: row.searchTerms,
+    supportsVision: row.supportsVision,
+    supportsReasoning: row.supportsReasoning,
+    isFree: row.isFree,
+    mayTrainOnYourPrompts: row.mayTrainOnYourPrompts,
+    hasUserByokAvailable: row.hasUserByokAvailable,
+    showGatewayMetadata: row.showGatewayMetadata,
+    variants: row.variants,
+    modelRef: row.modelRef,
+    overrideSource: row.overrideSource,
+  };
+}
+
+function supportedRemoteVariant(
+  variant: string | null | undefined,
+  option: SessionModelOption | undefined
+): string | undefined {
+  return variant && option?.variants?.includes(variant) ? variant : undefined;
 }
 
 function createUnavailableOption(modelRef: ModelRef): SessionModelOption {
@@ -428,46 +388,7 @@ function createUnavailableOption(modelRef: ModelRef): SessionModelOption {
   };
 }
 
-export function validateRemoteModelOverride(
-  override: RemoteModelOverride | null,
-  modelOptions: readonly SessionModelOption[],
-  source: RemoteModelOverride['source']
-): RemoteModelOverride | null {
-  if (!override || override.source !== source) return override;
-
-  const selectedOption = modelOptions.find(
-    option =>
-      !option.unavailable &&
-      option.overrideSource === source &&
-      option.modelRef !== undefined &&
-      modelRefsEqual(option.modelRef, override.selection.model)
-  );
-
-  if (!selectedOption) return null;
-
-  const variant = override.selection.variant;
-  if (!variant || selectedOption.variants?.includes(variant)) return override;
-
-  return {
-    source: override.source,
-    selection: { model: override.selection.model },
-  };
-}
-
-export function createRemoteModelOverride(
-  option: SessionModelOption | undefined,
-  variant?: string
-): RemoteModelOverride | null {
-  if (!option?.modelRef || !option.overrideSource || option.unavailable) return null;
-  const validVariant = variant && option.variants?.includes(variant) ? variant : undefined;
-  return {
-    source: option.overrideSource,
-    selection: {
-      model: option.modelRef,
-      ...(validVariant ? { variant: validVariant } : {}),
-    },
-  };
-}
+export { createRemoteModelOverride, validateRemoteModelOverride };
 
 export type {
   BuildSessionModelsInput,

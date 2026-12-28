@@ -1,7 +1,13 @@
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { createRequire } from 'node:module';
+import React, { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
 import {
+  getLatestSandboxStatus,
   publishSandboxStatusDisconnected,
   publishSandboxStatusPush,
   subscribeSandboxStatus,
+  useSandboxStatus,
 } from './sandbox-status-push';
 import type { SandboxStatusSnapshot } from '@/routers/cloud-agent-next-schemas';
 
@@ -129,5 +135,138 @@ describe('sandbox status push fan-out', () => {
     publishSandboxStatusPush({ scopeId: WORKTREE, sessionId: SESSION, snapshot: active });
 
     expect(onSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('exposes the latest snapshot per key as a read-only lookup', () => {
+    const scope = `worktree_lookup_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    const session = `workspace_lookup_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+
+    expect(getLatestSandboxStatus(scope)).toBeNull();
+
+    publishSandboxStatusPush({ scopeId: scope, sessionId: session, snapshot: active });
+
+    expect(getLatestSandboxStatus(scope)).toBe(active);
+    expect(getLatestSandboxStatus(session)).toBe(active);
+    expect(getLatestSandboxStatus(`${scope}_missing`)).toBeNull();
+  });
+});
+
+type LinkedomParseHtml = (html: string) => {
+  document: Document;
+  window: typeof globalThis & { Event: typeof Event };
+};
+
+function installDom() {
+  const requireFromHere = createRequire(__filename);
+  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
+  const { parseHTML } = requireFromNext('linkedom') as { parseHTML: LinkedomParseHtml };
+  const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
+  const globals = globalThis as typeof globalThis & Record<string, unknown>;
+  const previous = new Map<string, PropertyDescriptor | undefined>();
+  for (const name of ['window', 'document', 'HTMLElement', 'Element', 'Node', 'Event', 'self']) {
+    previous.set(name, Object.getOwnPropertyDescriptor(globals, name));
+  }
+  const replacements = {
+    React,
+    window,
+    document,
+    self: window,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    Event: window.Event,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  for (const [name, value] of Object.entries(replacements)) {
+    Object.defineProperty(globals, name, { value, configurable: true, writable: true });
+  }
+  const container = document.getElementById('root');
+  if (!container) throw new Error('linkedom root missing');
+  return {
+    container,
+    cleanup: () => {
+      for (const [name, descriptor] of previous) {
+        if (descriptor) Object.defineProperty(globals, name, descriptor);
+        else Reflect.deleteProperty(globals, name);
+      }
+    },
+  };
+}
+
+describe('useSandboxStatus', () => {
+  let root: Root;
+  let dom: ReturnType<typeof installDom>;
+  let observed: { scopeId: string | null; value: SandboxStatusSnapshot | null };
+
+  function Probe({ scopeId }: { scopeId: string | null }) {
+    const value = useSandboxStatus(scopeId);
+    observed = { scopeId, value };
+    return null;
+  }
+
+  function render(scopeId: string | null) {
+    act(() => root.render(createElement(Probe, { scopeId })));
+  }
+
+  beforeEach(() => {
+    dom = installDom();
+    root = createRoot(dom.container);
+    observed = { scopeId: null, value: null };
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    dom.cleanup();
+  });
+
+  it('follows live publishes and switches scopes without leaking stale state', () => {
+    const suffix = `${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    const scopeA = `worktree_hook_a_${suffix}`;
+    const scopeB = `worktree_hook_b_${suffix}`;
+    const scopeC = `worktree_hook_c_${suffix}`;
+
+    render(scopeA);
+    expect(observed.value).toBeNull();
+
+    act(() => publishSandboxStatusPush({ scopeId: scopeA, sessionId: scopeA, snapshot: active }));
+    expect(observed.value).toBe(active);
+
+    // B already has a snapshot: switching to it must show it synchronously.
+    publishSandboxStatusPush({ scopeId: scopeB, sessionId: scopeB, snapshot: sleeping });
+    render(scopeB);
+    expect(observed.value).toBe(sleeping);
+
+    // C has no snapshot: switching to it must clear the previous scope.
+    render(scopeC);
+    expect(observed.value).toBeNull();
+
+    // Live publishes for an unrelated scope do not re-render this one.
+    act(() => publishSandboxStatusPush({ scopeId: scopeA, sessionId: scopeA, snapshot: sleeping }));
+    expect(observed.value).toBeNull();
+  });
+
+  it('keeps an active subscriber snapshot while evicting idle keys past the limit', () => {
+    const suffix = `${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    const activeScope = `worktree_evict_active_${suffix}`;
+    const idleScope = `worktree_evict_idle_${suffix}`;
+    const idleSession = `workspace_evict_idle_${suffix}`;
+
+    render(activeScope);
+    act(() =>
+      publishSandboxStatusPush({ scopeId: activeScope, sessionId: activeScope, snapshot: active })
+    );
+    expect(observed.value).toBe(active);
+
+    publishSandboxStatusPush({ scopeId: idleScope, sessionId: idleSession, snapshot: active });
+    for (let index = 0; index < 40; index++) {
+      const scope = `worktree_evict_${suffix}_${index}`;
+      const session = `workspace_evict_${suffix}_${index}`;
+      publishSandboxStatusPush({ scopeId: scope, sessionId: session, snapshot: sleeping });
+    }
+
+    expect(getLatestSandboxStatus(activeScope)).toBe(active);
+    expect(observed.value).toBe(active);
+    expect(getLatestSandboxStatus(idleScope)).toBeNull();
+    expect(getLatestSandboxStatus(idleSession)).toBeNull();
   });
 });

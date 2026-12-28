@@ -1,5 +1,7 @@
 import * as z from 'zod';
 
+import { USAGE_DIMENSION_FILTER_FIELDS } from '@kilocode/app-shared/utils';
+
 /**
  * Upper bound on the orgs in an "All Organizations" aggregate (a parent plus
  * its children). Bounds this caller-controlled input so it cannot generate an
@@ -32,6 +34,14 @@ export const MAX_FILTER_VALUE_LENGTH = 256;
  */
 export const MAX_BENCHMARK_POOLS = 100;
 
+/**
+ * Upper bound on the user ids resolved in one label-lookup request. The inline
+ * dashboard lookup and the browser's `resolveOrgUsers` query both stay within
+ * this cap so a large result set cannot build an unbounded SQL `IN` list or
+ * legacy OAuth lookup.
+ */
+export const MAX_USER_LABEL_LOOKUP_IDS = 1_000;
+
 /** Concrete models listed per pool before the rest are folded into one row. */
 export const MAX_BENCHMARK_MODELS_PER_POOL = 20;
 
@@ -41,19 +51,27 @@ export type Granularity = z.infer<typeof GranularitySchema>;
 export const CostSourceSchema = z.enum(['cost', 'market']);
 export type CostSource = z.infer<typeof CostSourceSchema>;
 
-export const DimensionSchema = z.enum([
-  'feature',
-  'model',
-  'mode',
-  'user',
-  'provider',
-  'project',
-  'autoModel',
-  'inferenceProvider',
-]);
+/** Published wherever a request can group by these dimensions; an enum value cannot carry `deprecated`. */
+export const PROVIDER_DIMENSION_DESCRIPTION =
+  '`provider` is deprecated: it is the gateway that relayed the request. Use `inferenceProvider`, the provider that served it.';
+
+export const DimensionSchema = z
+  .enum([
+    'feature',
+    'model',
+    'mode',
+    'user',
+    'provider',
+    'project',
+    'autoModel',
+    'inferenceProvider',
+  ])
+  .describe(PROVIDER_DIMENSION_DESCRIPTION);
 export type Dimension = z.infer<typeof DimensionSchema>;
 
-export const BreakdownDimensionSchema = z.enum([...DimensionSchema.options, 'organization']);
+export const BreakdownDimensionSchema = z
+  .enum([...DimensionSchema.options, 'organization'])
+  .describe(PROVIDER_DIMENSION_DESCRIPTION);
 export type BreakdownDimension = z.infer<typeof BreakdownDimensionSchema>;
 
 export const MetricSchema = z.enum([
@@ -72,11 +90,22 @@ export const MetricSchema = z.enum([
 ]);
 export type Metric = z.infer<typeof MetricSchema>;
 
+/** Whether usage is attributed to a person or to a bot account, such as Code Reviewer or a service account. */
+export const AccountTypeSchema = z.enum(['people', 'bots']);
+export type AccountType = z.infer<typeof AccountTypeSchema>;
+
 /** One dimension filter list, bounded by the shared count and length limits. */
 const FilterValuesSchema = z
   .array(z.string().max(MAX_FILTER_VALUE_LENGTH))
   .max(MAX_FILTER_VALUES)
   .optional();
+
+/** Filters on the gateway that relayed a request, kept for released mobile apps and API clients. */
+const GatewayProviderFilterSchema = FilterValuesSchema.meta({
+  deprecated: true,
+  description:
+    'Deprecated: matches the gateway that relayed the request. Use `inferenceProviders` or `excludedInferenceProviders`, which match the provider that served it.',
+});
 
 /**
  * One organization id, canonical lowercase. Query and row keys come from the
@@ -101,12 +130,15 @@ const FiltersShape = {
   organizationIds: z.array(OrganizationIdSchema).max(MAX_SCOPE_ORGANIZATION_IDS).optional(),
   personalScope: z.enum(['personal-only', 'include-orgs']).default('personal-only'),
   viewAs: z.enum(['self', 'org-wide']).default('self'),
+  accountType: AccountTypeSchema.optional().describe(
+    'Restrict organization-wide usage to people or to bot accounts. Ignored when the scope is a single user.'
+  ),
   features: FilterValuesSchema,
   models: FilterValuesSchema,
   autoModels: FilterValuesSchema,
   modes: FilterValuesSchema,
   userIds: FilterValuesSchema,
-  providers: FilterValuesSchema,
+  providers: GatewayProviderFilterSchema,
   inferenceProviders: FilterValuesSchema,
   projects: FilterValuesSchema,
   /**
@@ -133,10 +165,23 @@ const FiltersShape = {
   excludedAutoModels: FilterValuesSchema,
   excludedModes: FilterValuesSchema,
   excludedUserIds: FilterValuesSchema,
-  excludedProviders: FilterValuesSchema,
+  excludedProviders: GatewayProviderFilterSchema,
   excludedInferenceProviders: FilterValuesSchema,
   excludedProjects: FilterValuesSchema,
 } as const;
+
+/**
+ * The include/exclude filter field names on `UsageAnalyticsFiltersSchema` for
+ * every router dimension, re-exported from the shared mapping. The `satisfies`
+ * check keeps the router schema aligned with every shared dimension.
+ */
+export const DIMENSION_FILTER_FIELDS = USAGE_DIMENSION_FILTER_FIELDS satisfies Record<
+  Dimension,
+  {
+    include: keyof typeof FiltersShape;
+    exclude: keyof typeof FiltersShape;
+  }
+>;
 
 /** Half-open window refinement shared by every filters-derived input. */
 export const refineUsageWindow = <T extends z.ZodType<{ startDate: string; endDate: string }>>(
@@ -180,6 +225,9 @@ export const SummaryOutputSchema = z.object({
   generationTimeCount: z.number(),
   totalTokens: z.number(),
   distinctUsers: z.number(),
+  distinctBots: z
+    .number()
+    .describe('How many of `distinctUsers` are bot accounts. 0 when the scope is a single user.'),
   errorRate: z.number(),
   avgLatencyMs: z.number(),
   avgGenerationTimeMs: z.number(),
@@ -191,10 +239,32 @@ export const SummaryOutputSchema = z.object({
 });
 export type SummaryOutput = z.infer<typeof SummaryOutputSchema>;
 
-export const TimeseriesInputSchema = UsageAnalyticsFiltersSchema.extend({
-  metric: MetricSchema,
-  splitBy: DimensionSchema.optional(),
-});
+/** Longest window per granularity. Buckets grow with the span, so finer ones get shorter windows. */
+const MAX_TIMESERIES_SPAN_DAYS: Record<Granularity, number> = {
+  hour: 93,
+  day: 3 * 366,
+  week: 10 * 366,
+  month: 10 * 366,
+};
+
+export const refineTimeseriesSpan = <
+  T extends z.ZodType<{ startDate: string; endDate: string; granularity: Granularity }>,
+>(
+  schema: T
+) =>
+  schema.refine(
+    input =>
+      Date.parse(input.endDate) - Date.parse(input.startDate) <=
+      MAX_TIMESERIES_SPAN_DAYS[input.granularity] * 86_400_000,
+    { message: 'Date range is too long for this granularity', path: ['endDate'] }
+  );
+
+export const TimeseriesInputSchema = refineTimeseriesSpan(
+  UsageAnalyticsFiltersSchema.extend({
+    metric: MetricSchema,
+    splitBy: DimensionSchema.optional(),
+  })
+);
 
 const TimeseriesPointSchema = z.object({
   datetime: z.string(),
@@ -336,3 +406,81 @@ export const BenchmarkChargesOutputSchema = z.object({
   hasMorePools: z.boolean(),
 });
 export type BenchmarkChargesOutput = z.infer<typeof BenchmarkChargesOutputSchema>;
+
+const ResolvedUserSchema = z.object({
+  id: z.string(),
+  name: z.string().nullable(),
+  email: z.string().nullable(),
+});
+
+/**
+ * One request for the widgets in the detailed usage dashboard that share the
+ * same filters. The shared filters authorize once and plan the read once; each
+ * widget's dimension and limit stay explicit so the consolidated response
+ * matches the standalone procedures it replaces. Metric- and grouping-dependent
+ * selectors stay optional so the web dashboard can fetch those separately
+ * without invalidating the shared widgets.
+ */
+export const DashboardInputSchema = refineUsageWindow(
+  UsageAnalyticsFiltersObjectSchema.omit({ benchmarkProjects: true }).extend({
+    // Optional metric/grouping selectors let callers still request the full
+    // consolidated payload. The web dashboard omits them so changing the
+    // chart metric or grouping does not invalidate the other panels.
+    metric: MetricSchema.optional(),
+    splitBy: DimensionSchema.optional(),
+    tableGroupBy: z.array(DimensionSchema).max(3).optional(),
+    tableLimit: z.number().int().min(1).max(10_000).default(1000),
+    featureLimit: z.number().int().min(1).max(100).default(20),
+    modelLimit: z.number().int().min(1).max(100).default(10),
+    projectLimit: z.number().int().min(1).max(100).default(10),
+    userLimit: z.number().int().min(1).max(100).default(10),
+    includeUserBreakdown: z.boolean().default(false),
+    includeProjectBreakdown: z.boolean().default(true),
+    includeBenchmarkCharges: z.boolean().default(true),
+    poolLimit: z.number().int().min(1).max(MAX_BENCHMARK_POOLS).default(MAX_BENCHMARK_POOLS),
+  })
+);
+export type DashboardInput = z.infer<typeof DashboardInputSchema>;
+
+/**
+ * A failed widget read inside an otherwise successful consolidated dashboard
+ * response. The failed widget carries empty data plus this error, so the other
+ * panels still render.
+ */
+export const DashboardWidgetErrorSchema = z.object({
+  code: z.string(),
+  message: z.string(),
+});
+export type DashboardWidgetError = z.infer<typeof DashboardWidgetErrorSchema>;
+
+export const DashboardErrorsSchema = z.object({
+  summary: DashboardWidgetErrorSchema.optional(),
+  timeseries: DashboardWidgetErrorSchema.optional(),
+  featureBreakdown: DashboardWidgetErrorSchema.optional(),
+  modelBreakdown: DashboardWidgetErrorSchema.optional(),
+  projectBreakdown: DashboardWidgetErrorSchema.optional(),
+  userBreakdown: DashboardWidgetErrorSchema.optional(),
+  benchmarkCharges: DashboardWidgetErrorSchema.optional(),
+  table: DashboardWidgetErrorSchema.optional(),
+  users: DashboardWidgetErrorSchema.optional(),
+});
+export type DashboardErrors = z.infer<typeof DashboardErrorsSchema>;
+
+export const DashboardOutputSchema = z.object({
+  summary: SummaryOutputSchema,
+  /** Present when the caller supplied `metric`. */
+  timeseries: TimeseriesOutputSchema.optional(),
+  featureBreakdown: BreakdownOutputSchema,
+  modelBreakdown: BreakdownOutputSchema,
+  projectBreakdown: BreakdownOutputSchema,
+  /** Present only when the caller asked for the org-wide user breakdown. */
+  userBreakdown: BreakdownOutputSchema.optional(),
+  benchmarkCharges: BenchmarkChargesOutputSchema,
+  /** Present when the caller supplied `tableGroupBy`. */
+  table: TableOutputSchema.optional(),
+  /** Labels resolved for the user breakdown and any user-grouped/split results. */
+  users: z.array(ResolvedUserSchema),
+  /** Per-widget failures; omitted when every requested widget succeeded. */
+  errors: DashboardErrorsSchema.optional(),
+});
+export type DashboardOutput = z.infer<typeof DashboardOutputSchema>;

@@ -1,16 +1,18 @@
-import { describe, expect, it, jest } from '@jest/globals';
+import { describe, expect, it } from '@jest/globals';
 import type { CloudAgentSessionId, KiloSessionId } from '@kilocode/cloud-agent-sdk';
+import { SandboxRuntimeMetadataSchema } from '@cloud-agent-shared/sandbox-status';
 import type { SandboxStatusSnapshot } from '@/routers/cloud-agent-next-schemas';
 import { getSandboxAllocationRequest } from '@kilocode/worker-utils/sandbox-allocation';
 import {
   isSandboxStatusEligible,
-  observeSandboxStatus,
   sandboxObservationState,
   sandboxStatusPresentation,
   sandboxTypeCapacity,
   sandboxComputeInstance,
 } from './sandbox-status';
-import { formatSandboxCapacity } from './sandbox-selection';
+import { formatSandboxCapacity, formatSandboxDestination } from './sandbox-selection';
+import { computeInstanceLabel } from './compute-runs';
+import { SANDBOX_DESCRIPTORS, sandboxDescriptorForObservedType } from './sandbox-descriptor';
 
 const now = 1_800_000_000_000;
 const snapshot: SandboxStatusSnapshot = {
@@ -159,42 +161,30 @@ describe('sandbox status observation', () => {
     expect(expiredEstimate.estimatedSleepAt).toBeNull();
     expect(expiredEstimate.nextChangeAt).toBeNull();
   });
-  it('retains request time when a delayed response arrives after activity or resuming', async () => {
-    const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
-    const pending = Promise.withResolvers<SandboxStatusSnapshot>();
-    try {
-      const result = observeSandboxStatus(() => pending.promise);
-      clock.mockReturnValue(now + 10_000);
-      pending.resolve({ ...snapshot, observedAt: now + 10_000 });
-      const received = await result;
-      expect(received.requestedAt).toBe(now);
-      expect(received.receivedAt).toBe(now + 10_000);
-      const input = {
-        ...observation,
-        data: received.snapshot,
-        requestedAt: received.requestedAt,
-        receivedAt: received.receivedAt,
-        now: now + 10_000,
-      };
-      expect(sandboxStatusPresentation(input)).toMatchObject({
-        status: 'active',
-        nextChangeAt: now + 15_000,
-      });
-      expect(sandboxStatusPresentation({ ...input, estimateAfter: now + 1 })).toMatchObject({
-        status: 'active',
-        estimatedSleepAt: null,
-      });
-      expect(sandboxStatusPresentation({ ...input, freshAfter: now + 1 })).toMatchObject({
-        status: 'unknown',
-        estimatedSleepAt: null,
-      });
-      expect(sandboxStatusPresentation({ ...input, now: now + 15_000 })).toMatchObject({
-        status: 'unknown',
-        estimatedSleepAt: null,
-      });
-    } finally {
-      clock.mockRestore();
-    }
+  it('retains request time when a delayed response arrives after activity or resuming', () => {
+    const input = {
+      ...observation,
+      data: { ...snapshot, observedAt: now + 10_000 },
+      requestedAt: now,
+      receivedAt: now + 10_000,
+      now: now + 10_000,
+    };
+    expect(sandboxStatusPresentation(input)).toMatchObject({
+      status: 'active',
+      nextChangeAt: now + 15_000,
+    });
+    expect(sandboxStatusPresentation({ ...input, estimateAfter: now + 1 })).toMatchObject({
+      status: 'active',
+      estimatedSleepAt: null,
+    });
+    expect(sandboxStatusPresentation({ ...input, freshAfter: now + 1 })).toMatchObject({
+      status: 'unknown',
+      estimatedSleepAt: null,
+    });
+    expect(sandboxStatusPresentation({ ...input, now: now + 15_000 })).toMatchObject({
+      status: 'unknown',
+      estimatedSleepAt: null,
+    });
   });
 });
 
@@ -908,6 +898,53 @@ describe('sandbox status capacity', () => {
 
   it('reports no capacity when the snapshot carries no runtime', () => {
     expect(sandboxStatusPresentation(observation).capacity).toBeNull();
+  });
+});
+
+describe('canonical sandbox descriptors', () => {
+  it('covers every sandbox type in the shared status schema', () => {
+    const schemaTypes = SandboxRuntimeMetadataSchema.shape.sandboxType.unwrap().options;
+    expect(Object.keys(SANDBOX_DESCRIPTORS).sort()).toEqual([...schemaTypes].sort());
+    for (const sandboxType of schemaTypes) {
+      expect(sandboxDescriptorForObservedType(sandboxType)).toBe(SANDBOX_DESCRIPTORS[sandboxType]);
+    }
+  });
+
+  it('derives status, destination picking, settings, and compute-run labels from one descriptor', () => {
+    const descriptor = SANDBOX_DESCRIPTORS['containers-standard-3'] as {
+      label: string;
+      service: string | null;
+    };
+    const { label, service } = descriptor;
+    const runtimeWithStandard3 = { ...runtime, sandboxType: 'containers-standard-3' as const };
+    try {
+      descriptor.label = 'Canonical test label';
+      expect(computeInstanceLabel('standard-3')).toBe('Canonical test label');
+      expect(
+        formatSandboxDestination(getSandboxAllocationRequest('cloudflare-containers-standard-3'))
+      ).toContain('Canonical test label');
+      expect(
+        sandboxStatusPresentation({
+          ...observation,
+          data: { ...snapshot, runtime: runtimeWithStandard3 },
+        }).sandboxType
+      ).toBe('Canonical test label');
+
+      descriptor.service = SANDBOX_DESCRIPTORS['containers-standard-4'].service;
+      expect(sandboxTypeCapacity('containers-standard-3')).toBe('4 vCPU / 12 GiB');
+      expect(
+        formatSandboxCapacity(getSandboxAllocationRequest('cloudflare-containers-standard-3'))
+      ).toBe('4 vCPU / 12 GiB');
+      expect(
+        sandboxStatusPresentation({
+          ...observation,
+          data: { ...snapshot, runtime: runtimeWithStandard3 },
+        }).capacity
+      ).toBe('4 vCPU / 12 GiB');
+    } finally {
+      descriptor.label = label;
+      descriptor.service = service;
+    }
   });
 });
 

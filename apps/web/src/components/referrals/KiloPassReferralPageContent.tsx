@@ -4,57 +4,39 @@ import React, { useEffect, type ReactNode } from 'react';
 import Link from 'next/link';
 import { CalendarDays, Gift, History, Info, Sparkles } from 'lucide-react';
 import { usePostHog } from 'posthog-js/react';
+import type { inferRouterOutputs } from '@trpc/server';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import {
+  KILO_PASS_TIER_CONFIG,
+  type KiloPassTier,
+  isKiloPassSubscriptionEndedStatus,
+} from '@kilocode/app-shared/commerce';
+import {
+  ImpactReferralBeneficiaryRole,
+  ImpactReferralRewardStatus,
+} from '@kilocode/db/schema-types';
 import { KiloPassCadence } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import type { RootRouter } from '@/routers/root-router';
 import { formatIsoDateString_UsaDateOnlyFormat } from '@/lib/utils';
 
 const SHARE_WIDGET_ANCHOR_ID = 'kilo-pass-referral-share';
 
-export type KiloPassReferralSubscriptionContext = {
-  status: string;
-  cadence: KiloPassCadence;
-  cancelAtPeriodEnd: boolean;
-} | null;
+type KiloPassReferralRewardSummaryOutput =
+  inferRouterOutputs<RootRouter>['kiloPass']['getReferralRewardSummary'];
 
-export type KiloPassReferralRewardStatus =
-  | 'pending'
-  | 'earned'
-  | 'applied'
-  | 'expired'
-  | 'canceled'
-  | 'reversed'
-  | 'review_required';
+export type KiloPassReferralSubscriptionContext =
+  KiloPassReferralRewardSummaryOutput['subscriptionContext'];
 
-export type KiloPassReferralRewardSummary = {
-  totals: {
-    totalRewards: number;
-    pendingRewards: number;
-    appliedRewards: number;
-    totalRewardAmountUsd: number;
-    pendingRewardAmountUsd: number;
-    appliedRewardAmountUsd: number;
-  };
-  referrerCap: {
-    grantedRewards: number;
-    limit: number;
-    reached: boolean;
-  };
-  rewards: Array<{
-    id: string;
-    role: 'referrer' | 'referee';
-    status: KiloPassReferralRewardStatus;
-    rewardAmountUsd: number;
-    earnedAt: string;
-    appliedAt: string | null;
-    expiresAt: string | null;
-    sourceTier: string | null;
-    reviewReason: string | null;
-  }>;
-};
+export type KiloPassReferralRewardStatus = ImpactReferralRewardStatus;
+
+export type KiloPassReferralRewardSummary = Omit<
+  KiloPassReferralRewardSummaryOutput,
+  'subscriptionContext'
+>;
 
 type KiloPassReferralPageContentProps = {
   summary: KiloPassReferralRewardSummary | null;
@@ -92,66 +74,69 @@ function formatUsd(amount: number): string {
 }
 
 function formatTier(tier: string | null): string {
-  switch (tier) {
-    case 'tier_19':
-      return '$19 monthly tier';
-    case 'tier_49':
-      return '$49 monthly tier';
-    case 'tier_199':
-      return '$199 monthly tier';
-    default:
-      return 'monthly tier';
+  if (tier && Object.hasOwn(KILO_PASS_TIER_CONFIG, tier)) {
+    return `$${KILO_PASS_TIER_CONFIG[tier as KiloPassTier].monthlyPriceUsd} monthly tier`;
   }
+  return 'monthly tier';
 }
 
-function roleLabel(role: 'referrer' | 'referee'): string {
-  return role === 'referrer' ? 'Referral you shared' : 'Referral you used';
+function roleLabel(role: ImpactReferralBeneficiaryRole): string {
+  switch (role) {
+    case ImpactReferralBeneficiaryRole.Referrer:
+      return 'Referral you shared';
+    case ImpactReferralBeneficiaryRole.Referee:
+      return 'Referral you used';
+    default: {
+      const exhaustive: never = role;
+      return exhaustive;
+    }
+  }
 }
 
 function rewardStatusPresentation(status: KiloPassReferralRewardStatus): StatusPresentation {
   switch (status) {
-    case 'applied':
+    case ImpactReferralRewardStatus.Applied:
       return {
         label: 'Applied',
         className: 'bg-emerald-500/20 text-emerald-400 ring-emerald-500/20',
       };
-    case 'earned':
-    case 'pending':
+    case ImpactReferralRewardStatus.Earned:
+    case ImpactReferralRewardStatus.Pending:
       return {
         label: 'Pending, applies automatically at future eligible monthly issuance',
         className: 'bg-yellow-500/20 text-yellow-400 ring-yellow-500/20',
       };
-    case 'expired':
+    case ImpactReferralRewardStatus.Expired:
       return {
         label: 'Expired',
         className: 'bg-zinc-500/20 text-zinc-400 ring-zinc-500/20',
       };
-    case 'canceled':
+    case ImpactReferralRewardStatus.Canceled:
       return {
         label: 'Canceled',
         className: 'bg-zinc-500/20 text-zinc-400 ring-zinc-500/20',
       };
-    case 'reversed':
+    case ImpactReferralRewardStatus.Reversed:
       return {
         label: 'Reversed',
         className: 'bg-red-500/20 text-red-400 ring-red-500/20',
       };
-    case 'review_required':
+    case ImpactReferralRewardStatus.ReviewRequired:
       return {
         label: 'Needs review',
         className: 'bg-orange-500/20 text-orange-400 ring-orange-500/20',
       };
+    default: {
+      const exhaustive: never = status;
+      return exhaustive;
+    }
   }
-}
-
-function isTerminalKiloPassStatus(status: string): boolean {
-  return status === 'canceled' || status === 'incomplete_expired';
 }
 
 export function getKiloPassReferralEligibilityPresentation(
   subscriptionContext: KiloPassReferralSubscriptionContext
 ): EligibilityPresentation {
-  if (!subscriptionContext || isTerminalKiloPassStatus(subscriptionContext.status)) {
+  if (!subscriptionContext || isKiloPassSubscriptionEndedStatus(subscriptionContext.status)) {
     return {
       title: 'Any Kilo user can refer! Redeem your reward with an active Kilo Pass.',
       description: null,
@@ -530,7 +515,7 @@ function RewardRow({ reward }: { reward: KiloPassReferralRewardSummary['rewards'
               {formatIsoDateString_UsaDateOnlyFormat(reward.expiresAt)}
             </span>
           </div>
-        ) : reward.status === 'review_required' ? (
+        ) : reward.status === ImpactReferralRewardStatus.ReviewRequired ? (
           <div>Support review required before this reward changes.</div>
         ) : (
           <div>

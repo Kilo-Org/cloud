@@ -1,10 +1,7 @@
-import {
-  UTS_END_SESSION_PATH,
-  firstPartyClient,
-  isPreregisteredThirdPartyClientId,
-} from '@kilocode/uts-contracts';
+import { UTS_END_SESSION_PATH, isPreregisteredThirdPartyClientId } from '@kilocode/uts-contracts';
 import type { AccessTokenKeys } from '../account/bearer';
 import type { UtsConfig } from '../env';
+import type { FeedEntry } from '../revocation/entries';
 import type { FeedPublish } from '../revocation/publish';
 import { requestNetwork } from '../signin/network';
 import { ipv6LoopbackRedirectPage, logoutConfirmPage, messagePage } from '../signin/pages';
@@ -12,14 +9,14 @@ import { isSameOriginPost } from '../signin/requests';
 import { endSessionCookie, sessionCookieValue } from '../signin/session';
 import type { SignInAccess } from '../signin/store';
 import type { ThirdPartyClients } from '../third-party/clients';
-import { matchesRegisteredThirdPartyRedirect } from '../third-party/metadata';
 import { base64url, sha256 } from '../token/credentials';
+import type { LogoutTokenSignerAccess } from '../token/mint';
+import type { BackchannelLogoutTarget } from './backchannel-logout-dispatch';
 import {
-  identifyClient,
-  isPreregisteredThirdPartyRedirect,
-  isRegisteredRedirect,
-  isRegisteredWebRedirect,
-} from './clients';
+  type BackchannelLogoutOutboxAccess,
+  kickBackchannelLogouts,
+} from './backchannel-logout-outbox';
+import { identifyClient, resolveClientRedirect } from './clients';
 import { classifyFailure } from './errors';
 import { verifyIdTokenHint } from './id-token-hint';
 import { type Params, paramsOf, readForm } from './params';
@@ -32,7 +29,8 @@ import { type Params, paramsOf, readForm } from './params';
  * The return is checked before anything else and fails closed: `post_logout_redirect_uri` needs a
  * client, named by `client_id` or by the `aud` of a verified `id_token_hint` (both must agree when
  * both are sent; a hint under a retired signer key cannot be verified and counts as absent), and
- * must be one of the redirect URIs that client registered, checked exactly as
+ * must be one of the `post_logout_redirect_uris` a third-party client's document names (its
+ * `redirect_uris` when it names none), or of another client's redirect URIs, checked exactly as
  * the authorization endpoint checks `redirect_uri`. Any other value is refused with a page and
  * never followed, so the endpoint is no open redirector.
  *
@@ -57,6 +55,11 @@ export type EndSessionDeps = {
   clients: ThirdPartyClients;
   signInStore: SignInAccess;
   publish: FeedPublish;
+  /** Optional Logout Token signer + waitUntil hook for OIDC Back-Channel Logout 1.0 delivery. */
+  signLogoutToken?: LogoutTokenSignerAccess;
+  backchannelOutbox?: BackchannelLogoutOutboxAccess;
+  waitUntil?: (promise: Promise<unknown>) => void;
+  fetchImpl?: typeof fetch;
 };
 
 /** The longest `state` UTS carries back, as at the authorization endpoint. */
@@ -95,10 +98,10 @@ function retryLater(status: 503 | 429, retryAfterSeconds: number): Response {
 }
 
 /**
- * Whether `uri` is a redirect URI `clientId` registered: the web client's per-environment list, a
- * first-party client's redirect rule, or a third-party client's Client ID Metadata Document (a
- * pre-registered id takes its loopback callback only). A client that cannot be resolved now is a
- * retryable page.
+ * Whether `clientId` registered `uri` as a return: the web client's per-environment list, a
+ * first-party client's redirect rule, or a third-party client's Client ID Metadata Document
+ * (`post_logout_redirect_uris`, else `redirect_uris`; a pre-registered id takes its loopback
+ * callback only). A client that cannot be resolved now is a retryable page.
  */
 async function registeredReturn(
   request: Request,
@@ -106,27 +109,27 @@ async function registeredReturn(
   uri: string,
   deps: EndSessionDeps
 ): Promise<boolean | Response> {
-  const web = firstPartyClient(clientId);
-  if (web?.kind === 'confidential_web') {
-    return isRegisteredWebRedirect(web, deps.config.environment, uri);
-  }
-  const identity = identifyClient(clientId);
-  if (identity.kind === 'unknown') return false;
-  if (identity.kind === 'first_party') {
-    return isRegisteredRedirect(identity.client, uri, deps.config);
-  }
-  const resolved = await deps.clients(clientId, requestNetwork(request).clientIp);
-  switch (resolved.kind) {
+  const resolved = await resolveClientRedirect({
+    clientId,
+    redirectParam: { status: 'present', value: uri },
+    config: deps.config,
+    clients: deps.clients,
+    address: requestNetwork(request).clientIp,
+    endSession: true,
+  });
+  switch (resolved.status) {
     case 'unavailable':
       return retryLater(503, resolved.retryAfterSeconds);
     case 'rate_limited':
       return retryLater(429, resolved.retryAfterSeconds);
+    case 'resolved':
+      return true;
+    case 'unknown':
     case 'refused':
+    case 'required':
+    case 'unregistered':
+    case 'unauthorized_client':
       return false;
-    case 'client':
-      return isPreregisteredThirdPartyClientId(clientId)
-        ? isPreregisteredThirdPartyRedirect(uri)
-        : matchesRegisteredThirdPartyRedirect(resolved.client.redirectUris, uri);
   }
 }
 
@@ -269,11 +272,19 @@ export async function handleEndSession(request: Request, deps: EndSessionDeps): 
   if (posted.status !== 'present' || posted.value !== binding) {
     return confirmation(binding, false);
   }
+  let entries: FeedEntry[] = [];
+  let logoutTargets: BackchannelLogoutTarget[] = [];
   try {
     const hash = await sha256(cookie);
-    const entries = await deps.signInStore(store =>
-      store.endSession(deps.config.environment, hash)
-    );
+    const ended = await deps.signInStore(store => store.endSession(deps.config.environment, hash));
+    entries = ended.feedEntries;
+    logoutTargets = ended.targets;
+  } catch (error) {
+    if (classifyFailure(error, 'end_session') === 'retryable') return confirmation(binding, true);
+    return refusal('Signing out could not complete because of a server error.', 500);
+  }
+  await kickBackchannelLogouts(deps.config, logoutTargets, deps);
+  try {
     if ((await deps.publish(entries)) === 'unpublished') return confirmation(binding, true);
   } catch (error) {
     if (classifyFailure(error, 'end_session') === 'retryable') return confirmation(binding, true);

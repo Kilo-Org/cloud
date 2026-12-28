@@ -1,9 +1,11 @@
 import type { CreditTransactionForBlocks } from '@kilocode/web-shared/lib/creditExpiration';
 import {
   getCreditBlocks,
+  computeExpiringCreditGroups,
   creditGrantReasonOf,
   type CreditDeductionReason,
 } from './getCreditBlocks';
+import { getExpiringCreditGroups } from './getExpiringCreditGroups';
 
 const makeTransaction = (
   id: string,
@@ -421,6 +423,52 @@ describe('getCreditBlocks', () => {
       expect(result.deductions[0].reason).toBe(reason);
       expect(result.deductions[0].planName).toBeNull();
     }
+  });
+});
+
+describe('computeExpiringCreditGroups', () => {
+  const now = new Date('2026-12-01T00:00:00.000Z');
+
+  it('matches the expiring groups of a full credit-block read with normalized expiry dates', async () => {
+    const transactions = [
+      makeTransaction('grant-february', 0, 2_000_000, {
+        expiry_date: '2027-02-01 00:00:00+00',
+        created_at: '2026-11-01',
+      }),
+      makeTransaction('grant-january', 0, 1_000_000, {
+        expiry_date: '2027-01-01 00:00:00+00',
+        created_at: '2026-11-01',
+      }),
+      makeTransaction('grant-january-2', 0, 500_000, {
+        expiry_date: '2027-01-01 00:00:00+00',
+        created_at: '2026-11-02',
+      }),
+      makeTransaction('non-expiring', 0, 3_000_000, {
+        is_free: false,
+        created_at: '2026-11-03',
+      }),
+      makeTransaction('spend', 0, -1_000_000, {
+        description: 'Deducting credits',
+        created_at: '2026-11-04',
+      }),
+    ];
+    const entity = makeEntity(0, 6_500_000);
+    const full = await getCreditBlocks(transactions, now, entity, ENTITY_ID);
+    const openExpiring = transactions.filter(
+      t => t.amount_microdollars > 0 && t.expiry_date != null
+    );
+
+    const groups = computeExpiringCreditGroups(openExpiring, entity, now);
+
+    expect(groups).toEqual(getExpiringCreditGroups(full.creditBlocks));
+    expect(groups).toEqual([
+      { expiry_date: '2027-01-01T00:00:00.000Z', balance_mUsd: 1_500_000 },
+      { expiry_date: '2027-02-01T00:00:00.000Z', balance_mUsd: 2_000_000 },
+    ]);
+  });
+
+  it('returns no groups for an empty expiring set', () => {
+    expect(computeExpiringCreditGroups([], makeEntity(0, 0), now)).toEqual([]);
   });
 });
 

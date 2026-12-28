@@ -2,6 +2,9 @@ import { beforeAll, describe, expect, jest, test } from '@jest/globals';
 import { eq } from 'drizzle-orm';
 import { microdollar_usage } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import type * as NextAfter from 'next/dist/server/after/after-context';
+import type * as NextUnit from 'next/dist/server/app-render/work-unit-async-storage.external';
+import type * as NextWork from 'next/dist/server/app-render/work-async-storage.external';
 import type { saveUsageRelatedDataLocally as saveUsageRelatedDataLocallyType } from './processUsage';
 import type {
   defineMicrodollarUsage as defineMicrodollarUsageType,
@@ -42,6 +45,44 @@ const { __capture: posthogCapture } = jest.requireMock<{
 const hasPaymentMethod = jest.requireMock<{ hasPaymentMethod: jest.Mock }>(
   '@kilocode/web-shared/lib/admin-utils-serverside'
 ).hasPaymentMethod;
+const { AfterContext } = jest.requireActual<typeof NextAfter>(
+  'next/dist/server/after/after-context'
+);
+const { workAsyncStorage } = jest.requireActual<typeof NextWork>(
+  'next/dist/server/app-render/work-async-storage.external'
+);
+const { workUnitAsyncStorage } = jest.requireActual<typeof NextUnit>(
+  'next/dist/server/app-render/work-unit-async-storage.external'
+);
+
+function requestLifetime() {
+  const pending: Promise<unknown>[] = [];
+  const closeCallbacks: (() => void)[] = [];
+  const afterContext = new AfterContext({
+    waitUntil: promise => {
+      pending.push(promise);
+    },
+    onClose: callback => {
+      closeCallbacks.push(callback);
+    },
+    onTaskError: () => {},
+  });
+  const store = { afterContext } as Parameters<typeof workAsyncStorage.run>[0];
+  const unit = { type: 'request', phase: 'action' } as Parameters<
+    typeof workUnitAsyncStorage.run
+  >[0];
+  return {
+    run: <T>(work: () => T): T =>
+      workAsyncStorage.run(store, () => workUnitAsyncStorage.run(unit, work)),
+    close: () => {
+      closeCallbacks.forEach(callback => callback());
+    },
+    drain: async () => {
+      for (let i = 0; i < pending.length; i++) await pending[i];
+    },
+    pending,
+  };
+}
 
 function capturedEventCount(event: string): number {
   return posthogCapture.mock.calls.filter(([payload]) => payload?.event === event).length;
@@ -132,6 +173,87 @@ describe('first-usage analytics for a redelivered usage write', () => {
     expect(capturedEventCount('first_usage')).toBe(1);
     expect(capturedEventCount('first_microdollar_usage')).toBe(1);
     expect(hasPaymentMethod).toHaveBeenCalledTimes(1);
+  });
+
+  test('defers first-usage analytics to after() without blocking the usage write', async () => {
+    posthogCapture.mockClear();
+    hasPaymentMethod.mockClear();
+    const lookup = Promise.withResolvers<boolean>();
+    const lookupCalled = Promise.withResolvers<void>();
+    hasPaymentMethod.mockImplementationOnce(() => {
+      lookupCalled.resolve();
+      return lookup.promise;
+    });
+    const user = await insertTestUser({
+      id: '00000000-0000-4000-8000-000000000003',
+      microdollars_used: 0,
+      google_user_email: 'deferred-first-usage@example.com',
+    });
+    const { core, metadata } = await defineMicrodollarUsage();
+    const usage = { ...core, kilo_user_id: user.id, cost: 600 };
+    const lifecycle = requestLifetime();
+
+    const save = lifecycle.run(() =>
+      saveUsageRelatedDataLocally(usage, metadata, 0, user.google_user_email!)
+    );
+    try {
+      // Wait until analytics actually start after the usage write commits, then
+      // verify the write is not held open by the pending payment-method lookup.
+      const outcome = await (async () => {
+        await lookupCalled.promise;
+        return Promise.race([
+          save,
+          new Promise<'blocked'>(resolve => setImmediate(() => resolve('blocked'))),
+        ]);
+      })();
+
+      expect(outcome).toMatchObject({ usageId: usage.id, wasRedelivery: false });
+      expect(capturedEventCount('first_usage')).toBe(0);
+      expect(capturedEventCount('first_microdollar_usage')).toBe(0);
+      expect(lifecycle.pending).toHaveLength(1);
+
+      lookup.resolve(true);
+      lifecycle.close();
+      await lifecycle.drain();
+
+      expect(capturedEventCount('first_usage')).toBe(1);
+      expect(capturedEventCount('first_microdollar_usage')).toBe(1);
+      expect(hasPaymentMethod).toHaveBeenCalledTimes(1);
+    } finally {
+      lookup.resolve(true);
+      lifecycle.close();
+      await lifecycle.drain();
+      await save;
+    }
+  });
+
+  test('skips after() and payment-method lookup when no first-usage event applies', async () => {
+    posthogCapture.mockClear();
+    hasPaymentMethod.mockClear();
+    const user = await insertTestUser({
+      id: '00000000-0000-4000-8000-000000000004',
+      microdollars_used: 5000,
+      google_user_email: 'existing-usage@example.com',
+    });
+    const { core, metadata } = await defineMicrodollarUsage();
+    const usage = { ...core, kilo_user_id: user.id, cost: 600 };
+    const lifecycle = requestLifetime();
+
+    const outcome = await lifecycle.run(() =>
+      saveUsageRelatedDataLocally(usage, metadata, 5000, user.google_user_email!)
+    );
+    lifecycle.close();
+    await lifecycle.drain();
+
+    expect(outcome).toMatchObject({
+      usageId: usage.id,
+      wasRedelivery: false,
+      isFirstUsage: false,
+      newMicrodollarsUsed: 5600,
+    });
+    expect(lifecycle.pending).toHaveLength(0);
+    expect(hasPaymentMethod).not.toHaveBeenCalled();
+    expect(posthogCapture).not.toHaveBeenCalled();
   });
 });
 

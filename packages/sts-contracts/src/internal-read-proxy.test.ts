@@ -2,16 +2,30 @@ import { describe, expect, it } from 'vitest';
 import type { AuditEvent } from './audit';
 import { OCSF_API_ACTIVITY, OCSF_CLASS } from './audit';
 import {
+  INTERNAL_READ_PROXY_AUDIT_EVENT_TYPES,
+  INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX,
+  INTERNAL_READ_PROXY_AUDIT_SOURCE_PREFIX,
   INTERNAL_READ_PROXY_AUDIT_STREAMS,
+  INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX,
+  INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN,
   INTERNAL_READ_PROXY_DB_MAX_ROWS,
   INTERNAL_READ_PROXY_DB_MAX_TIMEOUT_MS,
   INTERNAL_READ_PROXY_KNOWN_SERVICES,
+  INTERNAL_READ_PROXY_QUERY_AUDIT_SHARD_COUNT,
+  INTERNAL_READ_PROXY_QUERY_AUDIT_SHARDS,
   INTERNAL_READ_PROXY_TOKEN_PATTERN,
+  INTERNAL_READ_PROXY_TOKEN_PREFIX,
+  INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PREFIXES,
   InternalReadProxyDbQueryRequestSchema,
   InternalReadProxyDbQueryResultSchema,
+  InternalReadProxyMintBindingTargetSchema,
+  InternalReadProxyMintDecisionBindingSchema,
   InternalReadProxyMintRequestSchema,
   InternalReadProxyServiceErrorSchema,
   InternalReadProxyTokenNameSchema,
+  hashInternalReadProxyMintParams,
+  internalReadProxyAuditSource,
+  internalReadProxyMintBindingTarget,
   isInternalReadProxyAuditEvent,
   isInternalReadProxyServiceEnabled,
   isValidInternalReadProxyStreamRest,
@@ -73,6 +87,26 @@ const AXIOM_REQUEST_ATTRS = {
 };
 
 describe('internal-read-proxy contracts', () => {
+  it('derives credential-prefix guards from the shared prefix list', () => {
+    expect(INTERNAL_READ_PROXY_TOKEN_PREFIX).toBe('kilo_irp_');
+    expect(INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PREFIXES).toEqual([
+      'xaat-',
+      'xapt-',
+      'sntry[su]_',
+      'phx_',
+    ]);
+    for (const leaked of [
+      'kilo_irp_db_secret',
+      'xaat-0123456789abcdef',
+      'xapt-0123456789abcdef',
+      'sntrys_eyJpYXQiOjE3MDAwMDAwMDB9',
+      'sntryu_0123456789abcdef',
+      'phx_0123456789abcdef',
+    ]) {
+      expect(INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN.test(leaked)).toBe(true);
+    }
+  });
+
   it('validates token format and mint defaults', () => {
     expect(INTERNAL_READ_PROXY_TOKEN_PATTERN.test(`kilo_irp_db_${'A'.repeat(43)}`)).toBe(true);
     expect(INTERNAL_READ_PROXY_TOKEN_PATTERN.test(`kilo_irp_db_${'A'.repeat(42)}`)).toBe(false);
@@ -402,12 +436,43 @@ describe('internal-read-proxy contracts', () => {
     ).toBe(false);
   });
 
+  it('derives audit streams, sources, and event types from canonical prefixes', () => {
+    expect(INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX).toBe('internal-read-proxy:');
+    expect(INTERNAL_READ_PROXY_AUDIT_SOURCE_PREFIX).toBe('kilo:internal-read-proxy:');
+    expect(INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX).toBe('ai.kilo.internal_read_proxy.');
+    for (const environment of ['production', 'development'] as const) {
+      expect(internalReadProxyAuditSource(environment)).toBe(
+        `${INTERNAL_READ_PROXY_AUDIT_SOURCE_PREFIX}${environment}`
+      );
+      expect(
+        INTERNAL_READ_PROXY_AUDIT_STREAMS.query(environment, 0).startsWith(
+          INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX
+        )
+      ).toBe(true);
+    }
+    for (const service of INTERNAL_READ_PROXY_KNOWN_SERVICES) {
+      expect(
+        INTERNAL_READ_PROXY_AUDIT_STREAMS.ledger('production', service).startsWith(
+          INTERNAL_READ_PROXY_AUDIT_STREAM_PREFIX
+        )
+      ).toBe(true);
+    }
+    for (const type of INTERNAL_READ_PROXY_AUDIT_EVENT_TYPES) {
+      expect(type.startsWith(INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX)).toBe(true);
+    }
+  });
+
   it('validates proxy streams and rejects forbidden audit attributes', () => {
+    expect(INTERNAL_READ_PROXY_QUERY_AUDIT_SHARDS).toEqual([0, 1, 2, 3]);
+    expect(INTERNAL_READ_PROXY_QUERY_AUDIT_SHARD_COUNT).toBe(4);
     expect(isValidInternalReadProxyStreamRest('ledger:db')).toBe(true);
-    expect(isValidInternalReadProxyStreamRest('query:0')).toBe(true);
-    expect(isValidInternalReadProxyStreamRest('query:3')).toBe(true);
+    for (const shard of INTERNAL_READ_PROXY_QUERY_AUDIT_SHARDS) {
+      expect(isValidInternalReadProxyStreamRest(`query:${shard}`)).toBe(true);
+    }
+    expect(isValidInternalReadProxyStreamRest('query:')).toBe(false);
     expect(isValidInternalReadProxyStreamRest('query:4')).toBe(false);
-    for (const service of ['axiom', 'sentry', 'r2', 'analytics-engine', 'pylon']) {
+    expect(isValidInternalReadProxyStreamRest('query:03')).toBe(false);
+    for (const service of ['axiom', 'sentry', 'r2', 'analytics-engine', 'pylon', 'perf-profile']) {
       expect(isValidInternalReadProxyStreamRest(`ledger:${service}`)).toBe(true);
     }
     expect(isValidInternalReadProxyStreamRest('ledger:posthog')).toBe(true);
@@ -531,7 +596,15 @@ describe('internal-read-proxy contracts', () => {
         })
       )
     ).toBe(true);
-    for (const service of ['axiom', 'sentry', 'r2', 'analytics-engine', 'pylon', 'posthog']) {
+    for (const service of [
+      'axiom',
+      'sentry',
+      'r2',
+      'analytics-engine',
+      'pylon',
+      'posthog',
+      'perf-profile',
+    ]) {
       expect(
         isInternalReadProxyAuditEvent(
           eventWith('ai.kilo.internal_read_proxy.token.issued', {
@@ -901,5 +974,76 @@ describe('internal-read-proxy contracts', () => {
         })
       )
     ).toBe(false);
+  });
+
+  it('computes deterministic canonical mint binding digests across bucket/grant ordering and distinguishes broader scopes', async () => {
+    const dbDefault = await internalReadProxyMintBindingTarget({ service: 'db' });
+    const dbExplicit7 = await internalReadProxyMintBindingTarget({ service: 'db', ttlDays: 7 });
+    expect(dbDefault).toEqual(dbExplicit7);
+    expect(InternalReadProxyMintBindingTargetSchema.safeParse(dbDefault).success).toBe(true);
+    expect(
+      InternalReadProxyMintDecisionBindingSchema.safeParse({
+        action: 'read_proxy_mint',
+        ...dbDefault,
+      }).success
+    ).toBe(true);
+
+    // Bucket and grant ordering + duplicates canonicalize to one digest.
+    const r2BucketsA = await hashInternalReadProxyMintParams({
+      service: 'r2',
+      ttlDays: 1,
+      allowedBuckets: ['kilocode-sessions', 'cloud-agent-runtime', 'kilocode-sessions'],
+    });
+    const r2BucketsB = await hashInternalReadProxyMintParams({
+      service: 'r2',
+      ttlDays: 1,
+      allowedBuckets: ['cloud-agent-runtime', 'kilocode-sessions'],
+    });
+    expect(r2BucketsA).toBe(r2BucketsB);
+
+    const r2GrantsA = await hashInternalReadProxyMintParams({
+      service: 'r2',
+      ttlDays: 7,
+      allowedGrants: [
+        { bucket: 'kilocode-sessions', prefixes: ['b/', 'a/', 'a/'] },
+        { bucket: 'cloud-agent-runtime', prefixes: ['releases/'] },
+      ],
+    });
+    const r2GrantsB = await hashInternalReadProxyMintParams({
+      service: 'r2',
+      ttlDays: 7,
+      allowedGrants: [
+        { bucket: 'cloud-agent-runtime', prefixes: ['releases/'] },
+        { bucket: 'kilocode-sessions', prefixes: ['a/', 'b/'] },
+      ],
+    });
+    expect(r2GrantsA).toBe(r2GrantsB);
+
+    // Any widening in service, ttlDays, buckets, grants, or buckets-vs-grants changes the digest.
+    const broaderService = await hashInternalReadProxyMintParams({ service: 'axiom', ttlDays: 7 });
+    const broaderTtl = await hashInternalReadProxyMintParams({ service: 'db', ttlDays: 30 });
+    const singleBucket = await hashInternalReadProxyMintParams({
+      service: 'r2',
+      ttlDays: 1,
+      allowedBuckets: ['cloud-agent-runtime'],
+    });
+    const wholeBucketGrant = await hashInternalReadProxyMintParams({
+      service: 'r2',
+      ttlDays: 1,
+      allowedGrants: [{ bucket: 'cloud-agent-runtime', prefixes: [''] }],
+    });
+    const widerPrefixGrant = await hashInternalReadProxyMintParams({
+      service: 'r2',
+      ttlDays: 7,
+      allowedGrants: [
+        { bucket: 'cloud-agent-runtime', prefixes: ['releases/'] },
+        { bucket: 'kilocode-sessions', prefixes: [''] },
+      ],
+    });
+    expect(dbDefault.params_hash).not.toBe(broaderService);
+    expect(dbDefault.params_hash).not.toBe(broaderTtl);
+    expect(singleBucket).not.toBe(r2BucketsA);
+    expect(singleBucket).not.toBe(wholeBucketGrant);
+    expect(r2GrantsA).not.toBe(widerPrefixGrant);
   });
 });

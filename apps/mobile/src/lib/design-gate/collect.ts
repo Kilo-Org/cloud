@@ -255,7 +255,8 @@ export function collect(document: Document): ProbeNode[] {
       nodes.push(node);
       // Native modal descendants form another RootNodeKind and exclude the outer viewport.
       const childViewport = node.tag === 'ModalHostView' ? ZERO_OFFSET : next.viewport;
-      for (const child of elementChildren(next.element).toReversed()) {
+      // eslint-disable-next-line unicorn/no-array-reverse -- Hermes lacks toReversed()
+      for (const child of elementChildren(next.element).reverse()) {
         pending.push({ element: child, parent: index, viewport: childViewport });
       }
     }
@@ -300,7 +301,8 @@ function findAll(document: Document, query: string): Element[] {
       if (matches(next, query, exact) && !found.includes(next)) {
         found.push(next);
       }
-      pending.push(...elementChildren(next).toReversed());
+      // eslint-disable-next-line unicorn/no-array-reverse -- Hermes lacks toReversed()
+      pending.push(...elementChildren(next).reverse());
     }
   }
   return found;

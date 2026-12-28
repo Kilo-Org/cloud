@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- one suite pins every action outcome, category shape, and tap fallback */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as Notifications from 'expo-notifications';
 
 import {
@@ -7,6 +7,9 @@ import {
   needsInputCategoryDescriptors,
 } from '@kilocode/notifications/schemas';
 
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
+import { beginAuthenticatedOwner } from '@/lib/context-scope';
 import {
   _resetDeepLinkLaunchForTests,
   _setSecureStoreForTests,
@@ -37,6 +40,7 @@ const mocks = vi.hoisted(() => ({
   refreshGlanceableSurfacesFromTray: vi.fn(),
   rememberNeedsInputReplyDraft: vi.fn(),
   captureException: vi.fn(),
+  isDeviceLocked: vi.fn(() => false),
 }));
 
 vi.mock('expo-notifications', () => ({
@@ -71,6 +75,10 @@ vi.mock('@/lib/needs-input-reply-draft', () => ({
 
 vi.mock('@sentry/react-native', () => ({
   captureException: mocks.captureException,
+}));
+
+vi.mock('@/glanceable-android/live-update', () => ({
+  isDeviceLocked: mocks.isDeviceLocked,
 }));
 
 type RaiseData = {
@@ -129,6 +137,9 @@ function raiseResponse(input: ResponseInput = {}): Notifications.NotificationRes
 }
 
 beforeEach(() => {
+  setSignOutActive(false);
+  bumpAuthEpoch();
+  beginAuthenticatedOwner();
   _resetDeepLinkLaunchForTests();
   _setSecureStoreForTests({
     setItemAsync: vi.fn().mockResolvedValue(undefined),
@@ -146,6 +157,7 @@ beforeEach(() => {
   mocks.refreshGlanceableSurfacesFromTray.mockReset().mockResolvedValue(undefined);
   mocks.rememberNeedsInputReplyDraft.mockReset();
   mocks.captureException.mockReset();
+  mocks.isDeviceLocked.mockReset().mockReturnValue(false);
 });
 
 describe('registerNeedsInputCategories', () => {
@@ -180,7 +192,7 @@ describe('registerNeedsInputCategories', () => {
       {
         identifier: NEEDS_INPUT_ACTION_IDS.approve,
         buttonTitle: 'Approve',
-        options: { opensAppToForeground: false },
+        options: { opensAppToForeground: false, isAuthenticationRequired: true },
       },
       {
         identifier: NEEDS_INPUT_ACTION_IDS.reply,
@@ -189,7 +201,7 @@ describe('registerNeedsInputCategories', () => {
           submitButtonTitle: 'Send message',
           placeholder: 'Type your own answer…',
         },
-        options: { opensAppToForeground: false },
+        options: { opensAppToForeground: false, isAuthenticationRequired: true },
       },
       {
         identifier: NEEDS_INPUT_ACTION_IDS.openSession,
@@ -258,6 +270,43 @@ describe('handleNeedsInputNotificationResponse — last response', () => {
 });
 
 describe('handleNeedsInputNotificationResponse — approve and reply', () => {
+  it.each([NEEDS_INPUT_ACTION_IDS.approve, NEEDS_INPUT_ACTION_IDS.reply])(
+    'refuses to run %s while the device is locked',
+    async actionIdentifier => {
+      const finishHandlingResponse = vi.fn<(key: string) => void>();
+
+      const handled = await handleNeedsInputNotificationResponse(
+        raiseResponse({ actionIdentifier, userText: 'ship it' }),
+        {
+          runInteraction: mocks.runNeedsInputInteraction,
+          isDeviceLocked: () => true,
+          finishHandlingResponse,
+        }
+      );
+
+      expect(handled).toBe(true);
+      expect(mocks.runNeedsInputInteraction).not.toHaveBeenCalled();
+      expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
+      expect(mocks.dismissNotificationAsync).not.toHaveBeenCalled();
+      expect(mocks.clearLastNotificationResponse).toHaveBeenCalled();
+      expect(finishHandlingResponse).toHaveBeenCalledWith(`needs-input:ses_1:${actionIdentifier}`);
+    }
+  );
+
+  it('runs the answer when the device is unlocked', async () => {
+    mocks.isDeviceLocked.mockReturnValue(false);
+    mocks.runNeedsInputInteraction.mockResolvedValue('ok');
+
+    const handled = await handleNeedsInputNotificationResponse(raiseResponse());
+
+    expect(handled).toBe(true);
+    expect(mocks.isDeviceLocked).toHaveBeenCalled();
+    expect(mocks.runNeedsInputInteraction).toHaveBeenCalledWith({
+      kiloSessionId: 'ses_1',
+      action: 'approve',
+    });
+  });
+
   it('runs the approve interaction headless and replaces with the confirmation', async () => {
     mocks.runNeedsInputInteraction.mockResolvedValue('ok');
 
@@ -372,6 +421,51 @@ describe('handleNeedsInputNotificationResponse — approve and reply', () => {
     });
     // A non-answer must not break through Focus, and the raise is still open.
     expect(mocks.refreshGlanceableSurfacesFromTray).not.toHaveBeenCalled();
+  });
+
+  it('replaces with the locked body and keeps the actions when App Lock is enabled', async () => {
+    mocks.runNeedsInputInteraction.mockResolvedValue('locked');
+    const refreshGlanceableSurfaces = vi.fn().mockResolvedValue(undefined);
+
+    await handleNeedsInputNotificationResponse(raiseResponse(), {
+      runInteraction: mocks.runNeedsInputInteraction,
+      refreshGlanceableSurfaces,
+    });
+
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith({
+      identifier: 'needs-input:ses_1',
+      content: {
+        title: 'Fix the bug',
+        body: 'Open Kilo to unlock and answer.',
+        data: raiseData(),
+        sound: false,
+        categoryIdentifier: 'kilo-needs-input:permission',
+      },
+      trigger: { channelId: 'needs-input' },
+    });
+    expect(refreshGlanceableSurfaces).not.toHaveBeenCalled();
+  });
+
+  it('keeps a locked reply draft in the replacement notification', async () => {
+    mocks.runNeedsInputInteraction.mockResolvedValue('locked');
+
+    await handleNeedsInputNotificationResponse(
+      raiseResponse({
+        actionIdentifier: NEEDS_INPUT_ACTION_IDS.reply,
+        userText: 'ship it',
+      }),
+      { runInteraction: mocks.runNeedsInputInteraction }
+    );
+
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.objectContaining({
+          body: 'Open Kilo to unlock and answer.',
+          data: raiseData({ answerDraft: 'ship it' }),
+          categoryIdentifier: 'kilo-needs-input:permission',
+        }),
+      })
+    );
   });
 
   it('keeps the typed reply in the failed result payload and out of its body', async () => {
@@ -1351,6 +1445,74 @@ describe('handleNeedsInputNotificationResponse — one interaction per tap', () 
   });
 });
 
+describe('handleNeedsInputNotificationResponse — auth fencing', () => {
+  it('does not run the interaction or post a result when sign-out is already active', async () => {
+    setSignOutActive(true);
+    mocks.runNeedsInputInteraction.mockResolvedValue('ok');
+
+    const handled = await handleNeedsInputNotificationResponse(raiseResponse(), {
+      runInteraction: mocks.runNeedsInputInteraction,
+    });
+
+    expect(handled).toBe(true);
+    expect(mocks.runNeedsInputInteraction).not.toHaveBeenCalled();
+    expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
+    expect(mocks.refreshGlanceableSurfacesFromTray).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'sign-out starts',
+      () => {
+        setSignOutActive(true);
+      },
+    ],
+    [
+      'the auth epoch bumps',
+      () => {
+        bumpAuthEpoch();
+      },
+    ],
+    [
+      'the authenticated owner changes',
+      () => {
+        beginAuthenticatedOwner();
+      },
+    ],
+  ])('suppresses the result when %s while the interaction runs', async (_name, transition) => {
+    mocks.runNeedsInputInteraction.mockImplementation(() => {
+      transition();
+      return Promise.resolve('ok');
+    });
+
+    await handleNeedsInputNotificationResponse(
+      raiseResponse({
+        actionIdentifier: NEEDS_INPUT_ACTION_IDS.reply,
+        userText: 'ship it',
+      }),
+      { runInteraction: mocks.runNeedsInputInteraction }
+    );
+
+    expect(mocks.scheduleNotificationAsync).not.toHaveBeenCalled();
+    expect(mocks.refreshGlanceableSurfacesFromTray).not.toHaveBeenCalled();
+  });
+
+  it('dismisses a posted result when sign-out starts while it is being scheduled', async () => {
+    mocks.runNeedsInputInteraction.mockResolvedValue('ok');
+    mocks.scheduleNotificationAsync.mockImplementation(() => {
+      setSignOutActive(true);
+      return Promise.resolve();
+    });
+
+    await handleNeedsInputNotificationResponse(raiseResponse(), {
+      runInteraction: mocks.runNeedsInputInteraction,
+    });
+
+    expect(mocks.dismissNotificationAsync).toHaveBeenCalledExactlyOnceWith('needs-input:ses_1');
+    expect(mocks.refreshGlanceableSurfacesFromTray).not.toHaveBeenCalled();
+  });
+});
+
 describe('handleNeedsInputNotificationResponse — finished report', () => {
   const approveKey = `needs-input:ses_1:${NEEDS_INPUT_ACTION_IDS.approve}`;
 
@@ -1428,6 +1590,96 @@ describe('handleNeedsInputNotificationResponse — finished report', () => {
 
     expect(finishHandlingResponse).toHaveBeenCalledExactlyOnceWith(
       'needs-input:ses_1:expo.modules.notifications.actions.DEFAULT'
+    );
+  });
+});
+
+describe('notification locale catalog loading', () => {
+  afterEach(() => {
+    vi.doUnmock('@kilocode/notifications/i18n');
+    vi.resetModules();
+  });
+
+  it('defers loading the push catalogs until generic previews need them', async () => {
+    let evaluated = false;
+    vi.resetModules();
+    vi.doMock('@kilocode/notifications/i18n', () => {
+      evaluated = true;
+      return {
+        genericPushContentForPushData: vi.fn(() => ({
+          title: 'Generic result title',
+          body: 'Generic result body',
+        })),
+      };
+    });
+
+    const actions = await import('./notification-actions');
+    expect(evaluated).toBe(false);
+
+    mocks.runNeedsInputInteraction.mockResolvedValue('ok');
+    await actions.handleNeedsInputNotificationResponse(raiseResponse({ title: 'Fix the bug' }), {
+      runInteraction: mocks.runNeedsInputInteraction,
+      readPreviews: () => 'full',
+    });
+    expect(evaluated).toBe(false);
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.objectContaining({ title: 'Fix the bug' }),
+      })
+    );
+
+    mocks.scheduleNotificationAsync.mockClear();
+    await actions.handleNeedsInputNotificationResponse(raiseResponse({ title: 'Fix the bug' }), {
+      runInteraction: mocks.runNeedsInputInteraction,
+    });
+    expect(evaluated).toBe(false);
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.objectContaining({ title: 'Fix the bug' }),
+      })
+    );
+
+    mocks.scheduleNotificationAsync.mockClear();
+    await actions.handleNeedsInputNotificationResponse(raiseResponse({ title: 'Fix the bug' }), {
+      runInteraction: mocks.runNeedsInputInteraction,
+      readPreviews: () => 'generic',
+    });
+    expect(evaluated).toBe(true);
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.objectContaining({ title: 'Generic result title' }),
+      })
+    );
+  });
+
+  it('reports a failed push catalog load and falls back to generic copy without the title', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/notifications/i18n', () => {
+      throw new Error('catalog missing');
+    });
+    mocks.scheduleNotificationAsync.mockClear();
+    mocks.captureException.mockClear();
+    mocks.runNeedsInputInteraction.mockResolvedValue('ok');
+
+    const actions = await import('./notification-actions');
+    await expect(
+      actions.handleNeedsInputNotificationResponse(raiseResponse({ title: 'Fix the bug' }), {
+        runInteraction: mocks.runNeedsInputInteraction,
+        readPreviews: () => 'generic',
+      })
+    ).resolves.toBe(true);
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.objectContaining({ title: 'Agent needs you' }),
+      })
+    );
+    expect(mocks.captureException).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        tags: expect.objectContaining({
+          'error.operation': 'needs_input_action_result_title',
+        }),
+      })
     );
   });
 });

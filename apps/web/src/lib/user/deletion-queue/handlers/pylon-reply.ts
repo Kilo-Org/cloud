@@ -1,11 +1,7 @@
-import { and, eq } from 'drizzle-orm';
-import { user_deletion_steps } from '@kilocode/db/schema';
 import {
   UserDeletionPylonReplyState,
-  UserDeletionStepStatus,
   type UserDeletionTaskProgress,
 } from '@kilocode/db/schema-types';
-import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { USER_DELETION_PYLON_REPLY_HTML } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import {
@@ -13,9 +9,11 @@ import {
   isInternalOrRelayEmail,
   normalizeDeletionEmail,
 } from '@/lib/user/deletion-queue/deletion-intake';
-import type {
-  DeletionHandlerContext,
-  DeletionHandlerOutcome,
+import {
+  deletionNotifyChannelForTicket,
+  deletionNotifyStepSkipped,
+  type DeletionHandlerContext,
+  type DeletionHandlerOutcome,
 } from '@/lib/user/deletion-queue/deletion-types';
 import {
   asNonEmptyString,
@@ -24,100 +22,19 @@ import {
   isRecord,
   requireTargetEmail,
   resourceHmac,
+  saveProgress,
   type DeletionHandler,
 } from '@/lib/user/deletion-queue/handlers/common';
 import {
   normalizePylonTicket,
+  parsePylonIssue,
+  parsePylonMessagesPage,
   pylonConfig,
   pylonData,
   pylonJson,
   pylonRequest,
+  type PylonMessage,
 } from '@/lib/user/deletion-queue/handlers/pylon-client';
-
-type PylonIssue = {
-  id: string;
-  requesterEmail: string | null;
-};
-
-type PylonMessage = {
-  id: string;
-  isPrivate: boolean;
-  html: string | null;
-  timestamp: string | null;
-  threadId: string | null;
-  authorUserId: string | null;
-  authorUserEmail: string | null;
-  toEmails: string[];
-  ccEmails: string[];
-  bccEmails: string[];
-  contactEmail: string | null;
-  fromEmail: string | null;
-};
-
-function parseIssue(payload: unknown): PylonIssue | null {
-  const data = pylonData(payload);
-  if (!isRecord(data)) return null;
-  const id = asNonEmptyString(data.id);
-  if (!id) return null;
-  const requester = isRecord(data.requester) ? data.requester : null;
-  return {
-    id,
-    requesterEmail: requester ? asNonEmptyString(requester.email) : null,
-  };
-}
-
-function emailList(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  const emails: string[] = [];
-  for (const entry of value) {
-    const email = asNonEmptyString(entry);
-    if (email) emails.push(email);
-  }
-  return emails;
-}
-
-function parseMessage(entry: unknown): PylonMessage | null {
-  if (!isRecord(entry)) return null;
-  const id = asNonEmptyString(entry.id);
-  if (!id) return null;
-  const author = isRecord(entry.author) ? entry.author : null;
-  const authorUser = author && isRecord(author.user) ? author.user : null;
-  const authorContact = author && isRecord(author.contact) ? author.contact : null;
-  const emailInfo = isRecord(entry.email_info) ? entry.email_info : null;
-  return {
-    id,
-    isPrivate: entry.is_private === true,
-    html: typeof entry.message_html === 'string' ? entry.message_html : null,
-    timestamp: asNonEmptyString(entry.timestamp),
-    threadId: asNonEmptyString(entry.thread_id),
-    authorUserId: authorUser ? asNonEmptyString(authorUser.id) : null,
-    authorUserEmail: authorUser ? asNonEmptyString(authorUser.email) : null,
-    toEmails: emailInfo ? emailList(emailInfo.to_emails) : [],
-    ccEmails: emailInfo ? emailList(emailInfo.cc_emails) : [],
-    bccEmails: emailInfo ? emailList(emailInfo.bcc_emails) : [],
-    contactEmail: authorContact ? asNonEmptyString(authorContact.email) : null,
-    fromEmail: emailInfo ? asNonEmptyString(emailInfo.from_email) : null,
-  };
-}
-
-function parseMessagesPage(
-  payload: unknown
-): { messages: PylonMessage[]; nextCursor: string | undefined } | null {
-  const data = pylonData(payload);
-  if (!Array.isArray(data)) return null;
-  const messages: PylonMessage[] = [];
-  for (const entry of data) {
-    const message = parseMessage(entry);
-    if (!message) return null;
-    messages.push(message);
-  }
-  const pagination = isRecord(payload) && isRecord(payload.pagination) ? payload.pagination : null;
-  const nextCursor =
-    pagination?.has_next_page === true
-      ? (asNonEmptyString(pagination.cursor) ?? undefined)
-      : undefined;
-  return { messages, nextCursor };
-}
 
 function normalizeMessageHtml(html: string): string {
   return html.replace(/\s+/g, '').toLowerCase();
@@ -236,30 +153,41 @@ function postedProgress(
   };
 }
 
+function ambiguousProgress(progress: UserDeletionTaskProgress): UserDeletionTaskProgress {
+  return { ...progress, reply_state: UserDeletionPylonReplyState.Ambiguous };
+}
+
 function clearPostingProgress(progress: UserDeletionTaskProgress): UserDeletionTaskProgress {
   const next = { ...progress };
   delete next.reply_state;
   return next;
 }
 
-async function saveProgress(
-  context: DeletionHandlerContext,
-  progress: UserDeletionTaskProgress
-): Promise<DeletionHandlerOutcome | null> {
-  const [updated] = await db
-    .update(user_deletion_steps)
-    .set({ progress_json: progress })
-    .where(
-      and(
-        eq(user_deletion_steps.request_id, context.requestId),
-        eq(user_deletion_steps.step_key, context.stepKey),
-        eq(user_deletion_steps.claim_token, context.claimToken),
-        eq(user_deletion_steps.status, UserDeletionStepStatus.Running)
-      )
-    )
-    .returning({ id: user_deletion_steps.id });
-  if (updated) return null;
-  return { kind: 'retry', errorCode: 'claim_lost', httpStatusClass: 'error' };
+async function resolveReplyPost(
+  progress: UserDeletionTaskProgress,
+  post: { response: Response } | { outcome: DeletionHandlerOutcome }
+): Promise<{ progress: UserDeletionTaskProgress; outcome: DeletionHandlerOutcome }> {
+  if ('outcome' in post) {
+    return { progress: ambiguousProgress(progress), outcome: post.outcome };
+  }
+  if (!post.response.ok) {
+    return {
+      progress: replyDefinitelyRejected(post.response.status)
+        ? clearPostingProgress(progress)
+        : ambiguousProgress(progress),
+      outcome: classifyResponse(post.response),
+    };
+  }
+  const postedData = pylonData(await post.response.json().catch(() => undefined));
+  const replyMessageId = isRecord(postedData) ? asNonEmptyString(postedData.id) : null;
+  if (!replyMessageId) {
+    return {
+      progress: ambiguousProgress(progress),
+      outcome: { kind: 'needs_attention', errorCode: 'pylon_reply_inconclusive' },
+    };
+  }
+  const next = postedProgress(progress, replyMessageId);
+  return { progress: next, outcome: { kind: 'succeeded', progress: next } };
 }
 
 async function fetchAllMessages(
@@ -279,7 +207,7 @@ async function fetchAllMessages(
     if ('outcome' in result) return result;
     const json = await pylonJson(result.response);
     if ('outcome' in json) return json;
-    const page = parseMessagesPage(json.payload);
+    const page = parsePylonMessagesPage(json.payload);
     if (!page) {
       return { outcome: { kind: 'needs_attention', errorCode: 'pylon_messages_unparsed' } };
     }
@@ -295,7 +223,9 @@ function requestNotBefore(createdAt: string): Date {
 }
 
 export const handlePylonReply: DeletionHandler = async ({ request, step, context }) => {
-  if (!request.pylon_ticket_ref) {
+  const ticketRef = request.pylon_ticket_ref;
+  const channel = deletionNotifyChannelForTicket(ticketRef);
+  if (deletionNotifyStepSkipped(context.stepKey, channel) || !ticketRef) {
     return { kind: 'not_applicable' };
   }
 
@@ -308,7 +238,7 @@ export const handlePylonReply: DeletionHandler = async ({ request, step, context
   const config = await pylonConfig();
   if (!('apiKey' in config)) return config;
 
-  const issueId = normalizePylonTicket(request.pylon_ticket_ref);
+  const issueId = normalizePylonTicket(ticketRef);
   if (!issueId) {
     return { kind: 'needs_attention', errorCode: 'pylon_ticket_invalid' };
   }
@@ -321,12 +251,12 @@ export const handlePylonReply: DeletionHandler = async ({ request, step, context
   if ('outcome' in issueResult) return issueResult.outcome;
   const issueJson = await pylonJson(issueResult.response);
   if ('outcome' in issueJson) return issueJson.outcome;
-  const issue = parseIssue(issueJson.payload);
+  const issue = parsePylonIssue(issueJson.payload, issueId);
   if (!issue) {
     return { kind: 'needs_attention', errorCode: 'pylon_issue_unparsed' };
   }
 
-  let progress = step.progress_json;
+  const progress = step.progress_json;
   const notBefore = requestNotBefore(request.created_at);
   const mustReconcile =
     progress.reply_state === UserDeletionPylonReplyState.Posting ||
@@ -353,70 +283,34 @@ export const handlePylonReply: DeletionHandler = async ({ request, step, context
 
     const existing = findMatchingDeletionReply(listed.messages, emailOrOutcome, notBefore);
     if (existing) {
-      progress = postedProgress(progress, existing.id);
-      const lost = await saveProgress(context, progress);
-      if (lost) return lost;
-    } else if (mustReconcile) {
-      return { kind: 'needs_attention', errorCode: 'pylon_reply_inconclusive' };
-    } else {
-      if (!replyTarget) {
-        return { kind: 'needs_attention', errorCode: 'pylon_reply_thread_missing' };
-      }
-
-      const reserve = continueIfLowTime(context);
-      if (reserve) return reserve;
-
-      progress = { ...progress, reply_state: UserDeletionPylonReplyState.Posting };
-      const lostBeforePost = await saveProgress(context, progress);
-      if (lostBeforePost) return lostBeforePost;
-
-      const body: Record<string, unknown> = {
-        body_html: USER_DELETION_PYLON_REPLY_HTML,
-        message_id: replyTarget.id,
-        email_info: { to_emails: [emailOrOutcome] },
-      };
-
-      const post = await pylonRequest(
-        context,
-        config.apiKey,
-        `/issues/${encodeURIComponent(issue.id)}/reply`,
-        {
-          method: 'POST',
-          body: JSON.stringify(body),
-        }
-      );
-      if ('outcome' in post) {
-        progress = { ...progress, reply_state: UserDeletionPylonReplyState.Ambiguous };
-        const lost = await saveProgress(context, progress);
-        if (lost) return lost;
-        return post.outcome;
-      }
-
-      if (post.response.ok) {
-        const posted = await post.response.json().catch(() => undefined);
-        const postedData = isRecord(posted) ? pylonData(posted) : null;
-        const replyMessageId = isRecord(postedData) ? asNonEmptyString(postedData.id) : null;
-        if (!replyMessageId) {
-          progress = { ...progress, reply_state: UserDeletionPylonReplyState.Ambiguous };
-          const lost = await saveProgress(context, progress);
-          if (lost) return lost;
-          return { kind: 'needs_attention', errorCode: 'pylon_reply_inconclusive' };
-        }
-        progress = postedProgress(progress, replyMessageId);
-        const lost = await saveProgress(context, progress);
-        if (lost) return lost;
-      } else if (replyDefinitelyRejected(post.response.status)) {
-        progress = clearPostingProgress(progress);
-        const lost = await saveProgress(context, progress);
-        if (lost) return lost;
-        return classifyResponse(post.response);
-      } else {
-        progress = { ...progress, reply_state: UserDeletionPylonReplyState.Ambiguous };
-        const lost = await saveProgress(context, progress);
-        if (lost) return lost;
-        return classifyResponse(post.response);
-      }
+      const next = postedProgress(progress, existing.id);
+      return (await saveProgress(context, next)) ?? { kind: 'succeeded', progress: next };
     }
+    if (mustReconcile) return { kind: 'needs_attention', errorCode: 'pylon_reply_inconclusive' };
+    if (!replyTarget) return { kind: 'needs_attention', errorCode: 'pylon_reply_thread_missing' };
+
+    const reserve = continueIfLowTime(context);
+    if (reserve) return reserve;
+
+    const posting = { ...progress, reply_state: UserDeletionPylonReplyState.Posting };
+    const lostBeforePost = await saveProgress(context, posting);
+    if (lostBeforePost) return lostBeforePost;
+
+    const post = await pylonRequest(
+      context,
+      config.apiKey,
+      `/issues/${encodeURIComponent(issue.id)}/reply`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          body_html: USER_DELETION_PYLON_REPLY_HTML,
+          message_id: replyTarget.id,
+          email_info: { to_emails: [emailOrOutcome] },
+        }),
+      }
+    );
+    const result = await resolveReplyPost(posting, post);
+    return (await saveProgress(context, result.progress)) ?? result.outcome;
   }
 
   return {

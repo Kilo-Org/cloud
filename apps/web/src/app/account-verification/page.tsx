@@ -1,93 +1,31 @@
 import { redirect } from 'next/navigation';
-import { headers } from 'next/headers';
 import { Suspense } from 'react';
 import { StytchClient } from '@/components/auth/StytchClient';
 import { AccountCreationScreen } from '@/components/auth/AccountCreationScreen';
 import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
-import { getStytchStatus, handleSignupPromotion, type SignupSource } from '@/lib/stytch';
-import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
-import { browserLandingPath } from '@/lib/app-link-safe-redirect';
-import { maybeInterceptWithSurvey } from '@/lib/survey-redirect';
-import { isOpenclawAdvisorCallback } from '@/lib/signup-source';
-import { isCreditCampaignCallback, lookupCampaignBySlug } from '@/lib/credit-campaigns';
+import { resolveAccountVerificationRedirect } from '@/lib/account-verification';
 
 export default async function AccountVerificationPage({ searchParams }: AppPageProps) {
   const user = await getUserFromAuthOrRedirect('/users/sign_in');
-  // Capture whether the user was still unvalidated when they arrived. This
-  // prevents an already-verified user from directly visiting
-  // `/account-verification?callbackPath=/openclaw-advisor?code=...` to self-award
-  // the signup bonus. The bonus must only fire on the transition from
-  // null -> true, which is the real "new-user signup" event.
-  const isFirstValidation = user.has_validation_stytch === null;
   const params = await searchParams;
-  const telemetry_id = typeof params.telemetry_id === 'string' ? params.telemetry_id : null;
-  const stytchStatus = await getStytchStatus(user, telemetry_id, await headers());
-
   const rawCallback = params.callbackPath;
   const callbackStr = typeof rawCallback === 'string' ? rawCallback : null;
-  const isValidCallback = callbackStr !== null && isValidCallbackPath(callbackStr);
 
-  // Resolve signup attribution and strip `/c/<slug>` callbacks. Any credit-
-  // campaign URL is a one-shot signup-entry URL; once the bonus has been
-  // granted (or correctly skipped because the campaign doesn't exist / the
-  // user was already validated) there's nothing useful for the landing page
-  // to show the now-signed-in user beyond the "for new accounts" message. So
-  // we route the user to `/get-started` instead — symmetric with the
-  // dead-callback case and with any other generic signup.
-  //
-  // Attribution (setting `signupSource`) still requires the transition-to-new-
-  // user guard (`isFirstValidation`) plus a DB confirmation that the slug
-  // exists — that prevents a manually crafted `/c/<garbage>` from leaking a
-  // phantom `credit-campaign` PostHog tag or triggering a useless grant call.
-  // The strip decision is independent: it fires for every `/c/<slug>` callback
-  // so the redirect on the post-validation pass (where `isFirstValidation` is
-  // already false) still routes to `/get-started`.
-  let signupSource: SignupSource = null;
-  // Strip on ANY /c/ callback path, not just well-formed ones. Motivation:
-  // isValidCallbackPath only checks `.startsWith('/c/')`, so a manually
-  // crafted `/c/Summit` (uppercase) or `/c/xx` (too short) passes the
-  // callback whitelist but fails the stricter isCreditCampaignCallback
-  // slug-format guard. Without unconditional stripping, the redirect would
-  // bounce the user to the malformed URL post-signup, which then routes to
-  // `/` — a pointless extra hop. Stripping at the prefix level makes the
-  // "all /c/ callbacks resolve to /get-started post-signup" invariant
-  // hold universally.
-  let stripCreditCampaignCallback = callbackStr !== null && callbackStr.startsWith('/c/');
-  if (isValidCallback) {
-    if (isOpenclawAdvisorCallback(callbackStr)) {
-      if (isFirstValidation) signupSource = { kind: 'openclaw-security-advisor' };
-    } else {
-      const campaignMatch = isCreditCampaignCallback(callbackStr);
-      if (campaignMatch) {
-        stripCreditCampaignCallback = true;
-        if (isFirstValidation) {
-          const campaign = await lookupCampaignBySlug(campaignMatch.slug);
-          if (campaign) {
-            signupSource = {
-              kind: 'credit-campaign',
-              slug: campaignMatch.slug,
-            };
-          }
-        }
-      }
-    }
-  }
-
-  await handleSignupPromotion(user, stytchStatus || false, signupSource);
-
-  if (stytchStatus !== null) {
-    const hasUsableCallback = isValidCallback && !stripCreditCampaignCallback;
-    const finalDestination = hasUsableCallback ? callbackStr : '/get-started';
-    redirect(browserLandingPath(maybeInterceptWithSurvey(user, finalDestination)));
+  // Never process telemetry_id or mutate verification state on GET: top-level
+  // cross-site navigations carry the session cookie and would allow an attacker
+  // to bind an attacker-chosen Stytch fingerprint (including BLOCK /
+  // SMART_RATE_LIMIT_BANNED) to the victim's account. Unverified users must
+  // collect a fresh telemetry ID in StytchClient and POST it to
+  // /api/auth/account-verification (which enforces same-origin admission).
+  if (user.has_validation_stytch !== null) {
+    redirect(resolveAccountVerificationRedirect(user, callbackStr));
   }
 
   return (
     <>
-      {stytchStatus === null && (
-        <Suspense fallback={null}>
-          <StytchClient />
-        </Suspense>
-      )}
+      <Suspense fallback={null}>
+        <StytchClient />
+      </Suspense>
       <AccountCreationScreen />
     </>
   );

@@ -1,6 +1,11 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
+import { CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE } from '@kilocode/uts-contracts';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import {
+  canonicalOrganizationIdSchema,
+  normalizeOrganizationId,
+} from '@kilocode/app-shared/organizations';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { mintFromRequestSession } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
@@ -12,11 +17,6 @@ import {
 } from '@/lib/auth/resource-delegation';
 
 const operationSchema = z.literal('sessions.read');
-/** A mixed-case organization id is canonicalized before it is validated. */
-const canonicalOrganizationIdSchema = z
-  .string()
-  .transform(value => value.toLowerCase())
-  .pipe(z.uuid());
 const bearerRequestSchema = z
   .object({ organizationId: canonicalOrganizationIdSchema.optional() })
   .strict();
@@ -91,7 +91,7 @@ async function postUtsTokenHandler(request: Request) {
     return errorResponse(400, 'organizationId does not match the organization header');
   }
   const org = input.data.organizationId ?? headerOrg?.data;
-  const scope = 'cloud-agent-next:sessions.read';
+  const scope = CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE;
   const minted = await mintFromRequestSession({
     session: utsBrowserSession,
     userId: user.id,
@@ -125,13 +125,18 @@ async function postUtsTokenHandler(request: Request) {
 }
 
 async function postBearerTokenHandler(request: Request) {
-  const { user, authFailedResponse, organizationId } = await getUserFromAuth({
+  const auth = await getUserFromAuth({
     adminOnly: false,
+    requestHeaders: request.headers,
+    requestPathname: '/api/cloud-agent-next/token',
+    verifyBearerForPolicy: true,
   });
-  if (authFailedResponse) {
-    authFailedResponse.headers.set('Cache-Control', 'no-store');
-    return authFailedResponse;
+  if (auth.authFailedResponse) {
+    auth.authFailedResponse.headers.set('Cache-Control', 'no-store');
+    return auth.authFailedResponse;
   }
+  const { user, organizationId } = auth;
+  const preverified = auth.verifiedBearer;
 
   let body: unknown;
   try {
@@ -143,7 +148,8 @@ async function postBearerTokenHandler(request: Request) {
   if (!input.success) {
     return errorResponse(400, 'Expected an object with an optional organizationId');
   }
-  const canonicalHeaderOrganizationId = organizationId?.toLowerCase();
+  const canonicalHeaderOrganizationId =
+    organizationId === undefined ? undefined : normalizeOrganizationId(organizationId);
   if (
     canonicalHeaderOrganizationId &&
     input.data.organizationId &&
@@ -158,6 +164,7 @@ async function postBearerTokenHandler(request: Request) {
       organizationId: input.data.organizationId ?? canonicalHeaderOrganizationId,
       tokenSource: 'cloud-agent',
       expiresIn: 15 * 60,
+      verifiedBearer: preverified,
     });
     return NextResponse.json({ token, expiresAt }, { headers: responseHeaders });
   } catch (error) {

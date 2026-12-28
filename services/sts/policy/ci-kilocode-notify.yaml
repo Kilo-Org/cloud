@@ -11,6 +11,7 @@ identity:
   repositoryOwnerId: '201822503'
   legacySubject: true
   environment: automation
+  requireRefProtected: true
   jobWorkflowRefs:
     - Kilo-Org/kilocode/.github/workflows/outdated-kilo-deps.yml@refs/heads/main
     - Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main

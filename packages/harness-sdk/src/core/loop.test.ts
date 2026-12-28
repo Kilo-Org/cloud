@@ -1,7 +1,7 @@
-import { Duration, Effect, Layer, Semaphore, Stream } from 'effect';
+import { Duration, Effect, Layer, Result, Semaphore, Stream } from 'effect';
 import { expect, it } from 'vitest';
-import type { ModelEvent, ModelRequest } from './model.js';
-import { recordingStore, runWith, texts } from './session-fixture.js';
+import { ModelError, type ModelEvent, type ModelRequest } from './model.js';
+import { catalogWindowed, recordingStore, runWith, texts } from './session-fixture.js';
 import { type Tool, type ToolCall, ToolFailure, ToolRegistry } from './tool.js';
 
 /**
@@ -227,6 +227,39 @@ it('counts what every round cost, not only the last', async () => {
   /* A caller reading `usage` to know what a question cost must see every round
      of it. One question is now several billed calls. */
   expect(value).toMatchObject({ inputTokens: 30, outputTokens: 8 });
+});
+
+it('restores the prompted count when a multi-round exchange fails before commit', async () => {
+  /* A later round can fill the window before the exchange commits. Rolling
+     back only the turns would leave that token count pointing at a transcript
+     that no longer exists, so the next question would compact a session with
+     nothing in it. */
+  const { value, calls } = await runWith({
+    options,
+    catalog: catalogWindowed(1000),
+    tools: registry(saying('weather', 'it rains')),
+    replies: [
+      {
+        deltas: [],
+        calls: [call('tc_1', 'weather')],
+        stop: 'tools',
+        usage: { inputTokens: 900, cacheReadTokens: 0 },
+      },
+      { deltas: [], fail: new ModelError({ reason: 'transport', cause: 'the socket died' }) },
+      { deltas: ['the notes'] },
+      { deltas: ['after'] },
+    ],
+    use: session =>
+      Effect.gen(function* () {
+        const failed = yield* Effect.result(Stream.runDrain(session.ask('out?')));
+        yield* Stream.runDrain(session.ask('again'));
+        return { failed, history: yield* session.history };
+      }),
+  });
+
+  expect(Result.isFailure(value.failed)).toBe(true);
+  expect(calls).toHaveLength(3);
+  expect(texts(value.history)).toEqual(['user:again', 'assistant:the notes']);
 });
 
 it('leaves nothing behind when the caller walks away mid-loop', async () => {

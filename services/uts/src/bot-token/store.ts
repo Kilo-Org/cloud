@@ -1,24 +1,24 @@
 import {
+  audienceOfScope,
   gatewayCiBotAccountId,
   INTERNAL_BOT_ORGANIZATION_ROLES,
   isGatewayCiBotAccountId,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+  UtsAudienceSchema,
+  UtsBotAccountSchema,
+  UtsBotTokenLifetimeSchema,
+  UtsScopeSchema,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
-import {
-  IdentityStoreError,
-  type IdentityStore,
-  type UtsDb,
-  type WaitUntil,
-  withIdentityStore,
-} from '../db/client';
-import { accounts, authorityHolds, subjectOperations } from '../db/schema';
+import { type IdentityStore, type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
+import { accounts } from '../db/schema';
 import { roleAllowsScopes } from '../grants/refresh-queries';
+import { dbInputError } from '../signin/identity-settlement';
 import { orgMembershipOf, type OrgsDirectory } from '../sso-authority/ports';
 import { lockSubjectShared } from '../subjects/authority-locks';
-import { orgAuthorityUnavailable } from '../subjects/selected-sso';
+import { authorityFenceSql, orgAuthorityUnavailable } from '../subjects/selected-sso';
 import { botAccountRevoked } from './revocation';
 
 export type BotTokenInput = {
@@ -47,21 +47,12 @@ function botTokenStore(orgs: OrgsDirectory, runTransaction: RunBotTokenTransacti
   return {
     async mint(input) {
       if (
-        !Number.isInteger(input.lifetimeSeconds) ||
-        input.lifetimeSeconds < 60 ||
-        input.lifetimeSeconds > 3600 ||
-        !/^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/.test(input.scope) ||
-        !/^(?:bot-internal-[a-z0-9][a-z0-9-]{0,40}|bot-(?:webhook|ci)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.test(
-          input.accountId
-        ) ||
-        !/^[a-z][a-z0-9-]{0,62}$/.test(input.workload)
+        !UtsBotTokenLifetimeSchema.safeParse(input.lifetimeSeconds).success ||
+        !UtsScopeSchema.safeParse(input.scope).success ||
+        !UtsBotAccountSchema.safeParse(input.accountId).success ||
+        !UtsAudienceSchema.safeParse(input.workload).success
       )
-        throw new IdentityStoreError('permanent', {
-          sqlState: '22023',
-          constraint: undefined,
-          table: undefined,
-          systemCode: undefined,
-        });
+        throw dbInputError('22023');
       const ciBot = isGatewayCiBotAccountId(input.accountId);
       const orgId = input.orgId.toLowerCase();
       // Gateway CI bots have no membership row: their registered workload and payer confer
@@ -85,18 +76,7 @@ function botTokenStore(orgs: OrgsDirectory, runTransaction: RunBotTokenTransacti
         // one round trip: the anchor keeps the row when the account is absent, so a prepared
         // hold still answers the retryable refusal.
         await lockSubjectShared(tx, input.accountId);
-        const preparedHold = sql`EXISTS (
-            SELECT 1 FROM ${authorityHolds} AS h
-            WHERE h.subject = ${input.accountId} AND h.state = 'prepared'
-          )`;
-        const fenced =
-          authorityVersion === undefined
-            ? preparedHold
-            : sql`(${preparedHold} OR EXISTS (
-                SELECT 1 FROM ${subjectOperations} AS so
-                WHERE so.target = ${input.accountId}
-                  AND so.source_version > ${String(authorityVersion)}::bigint
-              ))`;
+        const fenced = authorityFenceSql(input.accountId, authorityVersion);
         const { rows } = await tx.execute<{
           account_status: string | null;
           revoked: boolean;
@@ -140,7 +120,7 @@ function botTokenStore(orgs: OrgsDirectory, runTransaction: RunBotTokenTransacti
             org: orgId,
             orgRole: role,
             scopes: [input.scope],
-            audiences: [input.scope.slice(0, input.scope.indexOf(':'))],
+            audiences: [audienceOfScope(input.scope)],
             ...(issued
               ? {
                   tokenRefs: [result.tokenId],

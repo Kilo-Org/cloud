@@ -2,10 +2,15 @@
 /* eslint-disable import/first */
 // @vitest-environment jsdom
 
+import { getDefaultStore } from 'jotai';
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
-import { ConversationHistoryButton } from './conversation-history-button';
+import {
+  ConversationHistoryButton,
+  ConversationHistoryHeaderSlot,
+} from './conversation-history-button';
+import { conversationHistoryActionsAtom, conversationStoreAtom } from './agent-chat-atoms';
 import type { StoredAgentConversation } from './agent-conversation-storage';
 import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
 
@@ -273,5 +278,51 @@ describe('conversation history button', () => {
 
     expect(onDeleteConversation).toHaveBeenCalledWith('conversation-1');
     expect(screen.getByRole('dialog')).toBeDefined();
+  });
+
+  it('header slot defers reading the conversation store until History opens', () => {
+    const conversations: StoredAgentConversation[] = [
+      {
+        events: [{ id: 'user-1', role: 'user', text: 'hi', type: 'message' }],
+        id: 'conversation-1',
+        title: 'First',
+        updatedAt: '2025-01-02T15:04:00.000Z',
+      },
+    ];
+    const reads = { conversations: 0 };
+    const store: StoredAgentConversationStore = {
+      activeConversationId: 'conversation-1',
+      get conversations() {
+        reads.conversations += 1;
+        return conversations;
+      },
+      openConversationIds: ['conversation-1'],
+    };
+    const jotaiStore = getDefaultStore();
+    const onDeleteConversation = vi.fn();
+    const onOpenConversation = vi.fn();
+    jotaiStore.set(conversationStoreAtom, store);
+    jotaiStore.set(conversationHistoryActionsAtom, {
+      onDeleteConversation,
+      onOpenConversation,
+    });
+
+    try {
+      render(createElement(ConversationHistoryHeaderSlot));
+
+      expect(reads.conversations).toBe(0);
+
+      fireEvent.click(screen.getByRole('button', { name: 'History' }));
+
+      expect(reads.conversations).toBeGreaterThan(0);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Open hi' }));
+
+      expect(onOpenConversation).toHaveBeenCalledWith('conversation-1');
+      expect(screen.queryByRole('dialog')).toBeNull();
+    } finally {
+      jotaiStore.set(conversationHistoryActionsAtom, undefined);
+      jotaiStore.set(conversationStoreAtom, undefined);
+    }
   });
 });

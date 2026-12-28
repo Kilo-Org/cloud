@@ -30,6 +30,7 @@ beforeEach(() => {
   mockedQuery.catalogs = {
     'credits.getMobileStoreProducts': creditCatalog,
   };
+  mockedQuery.catalogRequests = [];
   mockedQuery.completions = [];
   mockedQuery.invalidateQueries.mockResolvedValue(undefined);
 });

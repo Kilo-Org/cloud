@@ -1,5 +1,6 @@
 import {
   getBytePlusSeatUsage,
+  hasBytePlusManagementCredentials,
   listBytePlusSeatsByUsername,
   BytePlusControlPlaneError,
 } from '@/lib/coding-plans/byteplus-control-plane';
@@ -110,6 +111,44 @@ describe('BytePlus control-plane client', () => {
         },
       })
     );
+  });
+
+  it('trims padded credentials from one STS snapshot before signing', async () => {
+    const credentials: Record<string, string> = {
+      BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID: '  test-access  ',
+      BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY: '\ttest-secret\n',
+    };
+    installServerSecretRead(
+      Object.assign(async () => 'wrong-snapshot', {
+        fromSts: (name: string) => Object.hasOwn(credentials, name),
+        many: async (names: readonly string[]) => names.map(name => credentials[name]),
+      })
+    );
+    expect(hasBytePlusManagementCredentials()).toBe(true);
+    const request = jest.spyOn(global, 'fetch').mockResolvedValue(jsonResponse(listPayload()));
+
+    await listBytePlusSeatsByUsername('seat-user', 'Lite');
+
+    expect(request.mock.calls[0]?.[1]?.headers).toEqual(
+      expect.objectContaining({
+        Authorization:
+          'HMAC-SHA256 Credential=test-access/20260806/ap-southeast-1/ark/request, SignedHeaders=content-type;host;x-content-sha256;x-date, Signature=0539a0ec8623bc99f6174cf118671e65a0827b5b024ba359040cd4b98e2a4eda',
+      })
+    );
+  });
+
+  it('rejects whitespace-only environment credentials before readiness or fetch', async () => {
+    globalThis.__kilocodeServerSecretRead = undefined;
+    process.env.BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID = ' \t ';
+    process.env.BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY = 'test-secret';
+    expect(hasBytePlusManagementCredentials()).toBe(false);
+    const request = jest.spyOn(global, 'fetch');
+
+    await expect(getBytePlusSeatUsage('seat-123')).rejects.toMatchObject({
+      code: 'configuration',
+      message: 'BytePlus Coding Plan service is temporarily unavailable.',
+    });
+    expect(request).not.toHaveBeenCalled();
   });
 
   it('post-filters all returned seats by the plain-text IdentityDetail username', async () => {

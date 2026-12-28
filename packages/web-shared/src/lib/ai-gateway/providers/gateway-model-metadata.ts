@@ -21,16 +21,16 @@ import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/defini
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 import { resolveProviderApiKey } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import {
+  LATEST_ALIAS_PREFIX,
+  isLatestAliasId,
+} from '@kilocode/web-shared/lib/ai-gateway/latest-model-aliases';
 
 export type GatewayModelWithEndpoints = GatewayModel & { endpoints: Endpoint[] };
 
 export type GatewayModelMap = Record<string, GatewayModelWithEndpoints>;
 
-export const LATEST_ALIAS_PREFIX = '~';
-
-export function isLatestAliasId(modelId: string): boolean {
-  return modelId.startsWith(LATEST_ALIAS_PREFIX);
-}
+export { LATEST_ALIAS_PREFIX, isLatestAliasId };
 
 /** The model a `~` latest alias resolves to, or `undefined` for a non-alias or unresolvable id. */
 export function getOpenRouterAliasTarget(
@@ -184,6 +184,20 @@ function jsonbArrayOrEmpty(value: SQL) {
   return sql`CASE WHEN jsonb_typeof(${value}) = 'array' THEN ${value} ELSE '[]'::jsonb END`;
 }
 
+// Avoid transferring every endpoint's entire parameter list on a cold cache read.
+function projectEndpoint(endpoint: SQL) {
+  const fields = pickJsonbKeys(
+    endpoint,
+    EndpointSchema.keyof().options.filter(key => key !== 'supports_tools'),
+    { pricing: EndpointPricingSchema.keyof().options },
+    { inference_regions: EndpointInferenceRegionSchema.keyof().options }
+  );
+  const parameters = sql`(${endpoint}->'supported_parameters')`;
+  return sql`CASE WHEN jsonb_typeof(${parameters}) = 'array'
+    THEN ${fields} || jsonb_build_object('supports_tools', ${parameters} ? 'tools')
+    ELSE ${fields} END`;
+}
+
 /** `endpoints` is undefined when the model's endpoints row is missing or unusable. */
 export type ListedGatewayModel = {
   model: GatewayModel;
@@ -246,12 +260,7 @@ export async function readStoredGatewayModels(
           CASE WHEN jsonb_typeof(${endpointsList}) = 'array'
             THEN jsonb_build_object(${STORED_ENDPOINTS_KEY}::text, (
               SELECT coalesce(jsonb_agg(
-                ${pickJsonbKeys(
-                  sql`endpoints.endpoint`,
-                  EndpointSchema.keyof().options,
-                  { pricing: EndpointPricingSchema.keyof().options },
-                  { inference_regions: EndpointInferenceRegionSchema.keyof().options }
-                )}
+                ${projectEndpoint(sql`endpoints.endpoint`)}
                 ORDER BY endpoints.ordinality
               ), '[]'::jsonb)
               FROM jsonb_array_elements(${endpointsList}) WITH ORDINALITY AS endpoints(endpoint, ordinality)

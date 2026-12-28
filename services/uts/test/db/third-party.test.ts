@@ -3,8 +3,11 @@ import { AuditEventSchema } from '@kilocode/sts-contracts';
 import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   type SelectedOrganizationMcpCurrentRequest,
+  UTS_DEVICE_GRANTS_PER_CLIENT_MAX,
+  UTS_ENDPOINTS,
   UTS_GRANT_TYPES,
   UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS,
   UTS_PREREGISTERED_THIRD_PARTY_SCOPES,
@@ -12,11 +15,18 @@ import {
   UTS_SCOPE_REGISTRY,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
+import { eq } from 'drizzle-orm';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { maintainRows } from '../../src/audit/outbox';
-import { createUtsDb, IdentityStore, type UtsDb } from '../../src/db/client';
+import {
+  createUtsDb,
+  IdentityStore,
+  type IdentityStoreTransactionOptions,
+  type UtsDb,
+} from '../../src/db/client';
+import { thirdPartyGrantFamilies } from '../../src/db/schema';
 import { exchangeCode } from '../../src/grants/codes';
 import { maintainThirdPartyClients } from '../../src/grants/maintenance';
 import {
@@ -25,12 +35,25 @@ import {
   type GrantStore,
   identityStoreGrants,
 } from '../../src/grants/store';
+import { grantIssuanceAllowed } from '../../src/grants/limits';
 import { refreshThirdParty } from '../../src/grants/third-party-refresh';
+import { endAllWebSessions, endWebSession, lockReplacedSession } from '../../src/bff/session-end';
+import { endGrant, revokeThirdPartyFamilies } from '../../src/grants/end';
+import { MAX_BACKCHANNEL_LOGOUT_TARGETS } from '../../src/oauth/backchannel-logout-dispatch';
+import { identityStoreBackchannelLogoutOutbox } from '../../src/oauth/backchannel-logout-outbox';
+import type { FeedPublish } from '../../src/revocation/publish';
+import type { SignInDeps } from '../../src/signin/deps';
+import { approvalSession } from '../../src/signin/device/continuation';
+import { handleDeviceSignOut } from '../../src/signin/device/verification';
+import { openBrowserSession } from '../../src/signin/identity-settlement';
+import { SESSION_COOKIE } from '../../src/signin/session';
 import { identityStoreSignIn, type SignInStore } from '../../src/signin/store';
+import { handleSwitchAccount } from '../../src/signin/switch-account';
 import { devOrgsDirectory, setDevOrganizations } from '../../src/sso-authority/dev-resolver';
 import { resolveOrgAuthorityOrNull } from '../../src/sso-authority/ports';
 import { selectedOrganizationMcpCurrent } from '../../src/subjects/selected-organization-mcp';
 import { withdrawConsent } from '../../src/third-party/consent-store';
+import { clientRegistrationBudget, handleClientRegistration } from '../../src/third-party/register';
 import { type ThirdPartyStore, identityStoreThirdParty } from '../../src/third-party/store';
 import {
   TestDatabase,
@@ -188,9 +211,9 @@ async function ageDeviceCode(id: string, minutes: number) {
 }
 
 /**
- * A store whose pre-read answers a missing family, as an approval that commits between the
- * pre-read and the statement does: the statement sees the family and must ask again, not treat it
- * as a personal grant.
+ * A store that approves a pending code just before its first redemption transaction, as an
+ * approval that commits after the polling statement began: the transaction sees the family and
+ * must ask for authority again, not treat it as a personal grant.
  */
 class ApprovalAfterPrefetch extends IdentityStore {
   #raced = false;
@@ -201,13 +224,15 @@ class ApprovalAfterPrefetch extends IdentityStore {
     this.#approve = approve;
   }
 
-  override async drizzle<Result>(work: (db: UtsDb) => PromiseLike<Result>): Promise<Result> {
-    const result = await super.drizzle(work);
-    if (!this.#raced && result === null) {
+  override async transaction<Result>(
+    work: (tx: UtsDb) => PromiseLike<Result>,
+    options?: IdentityStoreTransactionOptions
+  ): Promise<Result> {
+    if (!this.#raced) {
       this.#raced = true;
       await this.#approve();
     }
-    return result;
+    return super.transaction(work, options);
   }
 }
 
@@ -761,7 +786,7 @@ describe('third-party device approval and redemption', () => {
     ).toEqual({ outcome: 'invalid_grant', feedEntries: [] });
   });
 
-  it('resolves the organization of an approval that committed after the pre-read, once', async () => {
+  it('resolves the organization of an approval that committed after the exchange began, once', async () => {
     const accountId = await insertAccount(owner);
     const sessionTokenHash = await browserSession(accountId);
     const clientId = await client(true);
@@ -995,6 +1020,117 @@ it('reads the latest consent for the same account and client as the organization
   );
 });
 
+it('reads a consent view in one statement with the live organization default and reusable consents', async () => {
+  const accountId = await insertAccount(owner);
+  const sessionTokenHash = await browserSession(accountId);
+  const clientId = await client();
+  const org = randomUUID();
+  authorityFixture.member(accountId, org, 'member');
+  for (const orgId of [null, org] as const) {
+    expect(
+      await thirdParty.grantConsent({
+        environment,
+        sessionTokenHash,
+        clientId,
+        orgId,
+        scopes: [SCOPE],
+      })
+    ).toMatchObject({ outcome: 'granted' });
+  }
+  const { rows } = await owner.query<{ id: string }>(
+    'SELECT id FROM uts.browser_sessions WHERE token_hash = $1',
+    [sessionTokenHash]
+  );
+  const browserSessionId = rows[0]?.id;
+  if (browserSessionId === undefined) throw new Error('expected the browser session');
+
+  const view = await thirdParty.readConsentView({
+    accountId,
+    clientId,
+    browserSessionId,
+    rpId: RP_ID,
+    scopes: [SCOPE],
+    organizations: true,
+    freshGateStepUp: true,
+    passkey: true,
+    exactConsentedOrganizations: true,
+  });
+  expect(view.organizations).toEqual(
+    expect.arrayContaining([expect.objectContaining({ id: org, lastConsented: true })])
+  );
+  expect(view.hasFreshGateStepUp).toBe(false);
+  expect(view.hasPasskey).toBe(false);
+  expect(view.exactConsentedOrganizations).toEqual(new Set([null, org]));
+});
+
+it('reads a fresh gate step-up and passkey, then skips the checks it short-circuits', async () => {
+  const accountId = await insertAccount(owner);
+  const sessionTokenHash = await browserSession(accountId);
+  const clientId = await client();
+  const org = randomUUID();
+  authorityFixture.member(accountId, org, 'member');
+  expect(
+    await thirdParty.grantConsent({
+      environment,
+      sessionTokenHash,
+      clientId,
+      orgId: org,
+      scopes: [SCOPE],
+    })
+  ).toMatchObject({ outcome: 'granted' });
+  const { rows } = await owner.query<{ id: string }>(
+    'SELECT id FROM uts.browser_sessions WHERE token_hash = $1',
+    [sessionTokenHash]
+  );
+  const browserSessionId = rows[0]?.id;
+  if (browserSessionId === undefined) throw new Error('expected the browser session');
+  const passkey = await owner.query<{ id: string }>(
+    `INSERT INTO uts.passkey_credentials (account_id, credential_id, public_key, backup_eligible,
+       backed_up, rp_id, name, user_handle, gate_pass_id)
+     VALUES ($1, $2, $3, false, false, 'app.kilo.ai', 'laptop', $4, $5)
+     RETURNING id`,
+    [
+      accountId,
+      randomBytes(32),
+      randomBytes(32),
+      randomBytes(32),
+      await insertGatePass(owner, accountId, 'passkey_add'),
+    ]
+  );
+  const passkeyId = passkey.rows[0]?.id;
+  if (passkeyId === undefined) throw new Error('expected the passkey');
+  const read = () =>
+    thirdParty.readConsentView({
+      accountId,
+      clientId,
+      browserSessionId,
+      rpId: 'app.kilo.ai',
+      scopes: [SCOPE],
+      organizations: true,
+      freshGateStepUp: true,
+      passkey: true,
+      exactConsentedOrganizations: true,
+    });
+
+  const beforeStepUp = await read();
+  expect(beforeStepUp.organizations).toEqual(
+    expect.arrayContaining([expect.objectContaining({ id: org, lastConsented: true })])
+  );
+  expect(beforeStepUp.hasFreshGateStepUp).toBe(false);
+  expect(beforeStepUp.hasPasskey).toBe(true);
+  expect(beforeStepUp.exactConsentedOrganizations).toEqual(new Set([org]));
+
+  await owner.query(
+    `INSERT INTO uts.step_ups (account_id, browser_session_id, purpose, passkey_credential_id, expires_at)
+     VALUES ($1, $2, 'gate', $3, now() + interval '10 minutes')`,
+    [accountId, browserSessionId, passkeyId]
+  );
+  const afterStepUp = await read();
+  expect(afterStepUp.hasFreshGateStepUp).toBe(true);
+  expect(afterStepUp.hasPasskey).toBeUndefined();
+  expect(afterStepUp.exactConsentedOrganizations).toBeUndefined();
+});
+
 it('issues no refresh token when grant_types omits refresh_token, and refuses refresh after the metadata drops it', async () => {
   const accountId = await insertAccount(owner);
   const sessionTokenHash = await browserSession(accountId);
@@ -1100,10 +1236,108 @@ it('counts bearer-only grants only while their access credentials can still affe
   });
 });
 
+it('refuses an OIDC scope at the exchange while the document names an unserved ID Token algorithm, without spending the code', async () => {
+  const accountId = await insertAccount(owner);
+  const sessionTokenHash = await browserSession(accountId);
+  const clientId = `https://client.example.com/${randomUUID()}/client.json`;
+  await thirdParty.saveClient({
+    clientId,
+    metadata: {
+      client_id: clientId,
+      client_name: 'Example OAuth client',
+      redirect_uris: ['https://client.example.com/callback'],
+      id_token_signed_response_alg: 'RS256',
+    },
+    etag: null,
+    cacheSeconds: 600,
+    expectedFetchedAt: null,
+  });
+  const issue = async (granted?: { audiences: string[]; scopes: string[] }) => {
+    const consent = await thirdParty.grantConsent({
+      environment,
+      sessionTokenHash,
+      clientId,
+      orgId: null,
+      scopes: granted?.scopes ?? [SCOPE],
+    });
+    if (consent.outcome !== 'granted') throw new Error('expected a granted consent');
+    return await consentCode(accountId, clientId, consent.consentId, granted);
+  };
+  // The client keeps its plain OAuth grants.
+  expect(await grants.exchangeCode(await issue())).toMatchObject({ outcome: 'issued' });
+
+  const oidc = await issue({ audiences: ['uts'], scopes: ['uts:openid'] });
+  expect(await grants.exchangeCode(oidc)).toEqual({ outcome: 'invalid_scope', feedEntries: [] });
+  // The family would keep the code's OIDC scope, so narrowing it away does not help.
+  const mixed = await issue({ audiences: ['kilo-mcp', 'uts'], scopes: [SCOPE, 'uts:openid'] });
+  expect(await grants.exchangeCode({ ...mixed, scopes: [SCOPE] })).toEqual({
+    outcome: 'invalid_scope',
+    feedEntries: [],
+  });
+  await owner.query(
+    `UPDATE uts.third_party_clients
+     SET document = document - 'id_token_signed_response_alg' WHERE client_id = $1`,
+    [clientId]
+  );
+  expect(await grants.exchangeCode(oidc)).toMatchObject({ outcome: 'issued' });
+});
+
+it('reads the ID Token algorithm from the client document, and narrows openid email to openid on refresh', async () => {
+  const accountId = await insertAccount(owner);
+  const sessionTokenHash = await browserSession(accountId);
+  const exchange = async (alg: 'ES384' | 'ML-DSA-87' | undefined) => {
+    const clientId = `https://client.example.com/${randomUUID()}/client.json`;
+    await thirdParty.saveClient({
+      clientId,
+      metadata: {
+        client_id: clientId,
+        client_name: 'Example OIDC client',
+        redirect_uris: ['https://client.example.com/callback'],
+        id_token_signed_response_alg: alg,
+      },
+      etag: null,
+      cacheSeconds: 600,
+      expectedFetchedAt: null,
+    });
+    const consent = await thirdParty.grantConsent({
+      environment,
+      sessionTokenHash,
+      clientId,
+      orgId: null,
+      scopes: ['uts:openid.email'],
+    });
+    if (consent.outcome !== 'granted') throw new Error('expected a granted consent');
+    const input = await consentCode(accountId, clientId, consent.consentId, {
+      audiences: ['uts'],
+      scopes: ['uts:openid.email'],
+    });
+    const result = await grants.exchangeCode(input);
+    if (result.outcome !== 'issued') throw new Error(`answered ${result.outcome}`);
+    return { clientId, input, oidc: result.oidc };
+  };
+  const optedIn = await exchange('ES384');
+  expect(optedIn.oidc?.signedResponseAlg).toBe('ES384');
+  expect((await exchange('ML-DSA-87')).oidc?.signedResponseAlg).toBe('ML-DSA-87');
+  expect((await exchange(undefined)).oidc).not.toHaveProperty('signedResponseAlg');
+
+  const rotated = sha256(token());
+  expect(
+    await grants.refreshThirdParty({
+      environment,
+      clientId: optedIn.clientId,
+      tokenHash: optedIn.input.refreshTokenHash,
+      newTokenHash: rotated,
+      scopes: ['uts:openid'],
+      resources: null,
+    })
+  ).toMatchObject({ outcome: 'issued', scopes: ['uts:openid'] });
+});
+
 async function consentCode(
   accountId: string,
   clientId: string,
-  consentId: string
+  consentId: string,
+  granted = { audiences: ['kilo-mcp'], scopes: [SCOPE] }
 ): Promise<ExchangeCodeInput> {
   const code = token();
   const verifier = token();
@@ -1116,8 +1350,7 @@ async function consentCode(
       accountId,
       browserSessionId: null,
       redirectUri: 'https://client.example.com/callback',
-      audiences: ['kilo-mcp'],
-      scopes: [SCOPE],
+      ...granted,
       orgId: null,
       codeChallenge: challenge,
       authTime: new Date(),
@@ -1570,19 +1803,39 @@ describe('consent', () => {
       [detailed.consentId]
     );
     expect(stored.rows).toEqual([{ requires_review: true }]);
+    expect(await thirdParty.exactConsentedOrganizations(accountId, clientId, [SCOPE])).toEqual(
+      new Set()
+    );
 
-    // A plain consent the user gives for the same set stays reusable as before.
-    const otherClient = await client();
-    const plain = await thirdParty.grantConsent({ ...input, clientId: otherClient });
-    if (plain.outcome !== 'granted') throw new Error(`expected granted, got ${plain.outcome}`);
+    // A stale session cannot silently reuse the requires_review row for a plain approval on the same client.
+    const staleSession = await browserSession(accountId, 20);
+    expect(await thirdParty.grantConsent({ ...input, sessionTokenHash: staleSession })).toEqual({
+      outcome: 'gate_required',
+    });
+
+    // A fresh plain approval on the same client/scope inserts a reusable consent alongside the
+    // requires_review row without tripping third_party_consents_active_key.
+    const sameClientPlain = await thirdParty.grantConsent(input);
+    if (sameClientPlain.outcome !== 'granted')
+      throw new Error(`expected granted, got ${sameClientPlain.outcome}`);
+    expect(sameClientPlain.consentId).not.toBe(detailed.consentId);
+    expect(await find()).toBe(sameClientPlain.consentId);
+
+    // A subsequent requiresReview approval on the same client still requires Tier B and inserts a
+    // distinct append-only row while keeping the standing plain consent reusable.
     expect(
-      await thirdParty.findConsent({
-        accountId,
-        clientId: otherClient,
-        orgId: null,
-        scopes: [SCOPE],
+      await thirdParty.grantConsent({
+        ...input,
+        sessionTokenHash: staleSession,
+        requiresReview: true,
       })
-    ).toBe(plain.consentId);
+    ).toEqual({ outcome: 'gate_required' });
+    const detailedAgain = await thirdParty.grantConsent({ ...input, requiresReview: true });
+    if (detailedAgain.outcome !== 'granted')
+      throw new Error(`expected granted, got ${detailedAgain.outcome}`);
+    expect(detailedAgain.consentId).not.toBe(sameClientPlain.consentId);
+    expect(detailedAgain.consentId).not.toBe(detailed.consentId);
+    expect(await find()).toBe(sameClientPlain.consentId);
   });
 
   it('accepts only a canonical resource set and keeps one active consent per set', async () => {
@@ -2803,6 +3056,1586 @@ describe('the development organization directory', () => {
       );
     } finally {
       setDevOrganizations([]);
+    }
+  });
+});
+
+describe('dynamic client registration storage and 24h unconsented cleanup', () => {
+  it('persists DCR rows as uts_app, prunes expired unconsented rows, and retains consented rows', async () => {
+    const accountId = await insertAccount(owner);
+    const gatePass = await insertGatePass(owner, accountId, 'third_party_approve');
+    const storeAccess = <R>(work: (store: ThirdPartyStore) => Promise<R>) => work(thirdParty);
+
+    const registerOne = async (name: string) => {
+      const response = await handleClientRegistration(
+        new Request('https://uts.kiloapps.io/register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            client_name: name,
+            redirect_uris: ['http://127.0.0.1:19876/mcp/oauth/callback'],
+          }),
+        }),
+        {
+          store: storeAccess,
+          budget: clientRegistrationBudget(),
+          registerRetryAfter: () => null,
+        }
+      );
+      expect(response.status).toBe(201);
+      const body = (await response.json()) as { client_id: string };
+      return body.client_id;
+    };
+
+    const unconsentedId = await registerOne('Ephemeral Unconsented');
+    const consentedId = await registerOne('Consented Harness');
+
+    // Attach an active consent to consentedId.
+    await owner.query(
+      `INSERT INTO uts.third_party_consents
+         (account_id, client_id, scopes, gate_pass_id)
+       VALUES ($1, $2, ARRAY['kilo-mcp:catalog.invoke']::text[], $3)`,
+      [accountId, consentedId, gatePass]
+    );
+
+    // Age both rows past the 1-day maintenance retention grace period.
+    await owner.query(
+      `UPDATE uts.third_party_clients
+          SET fetched_at = now() - interval '2 days',
+              cache_expires_at = now() - interval '25 hours'
+        WHERE client_id = ANY($1::text[])`,
+      [[unconsentedId, consentedId]]
+    );
+
+    await new IdentityStore(app).drizzle(tx => maintainThirdPartyClients(tx));
+
+    const remaining = await owner.query<{ client_id: string }>(
+      `SELECT client_id FROM uts.third_party_clients WHERE client_id = ANY($1::text[])`,
+      [[unconsentedId, consentedId]]
+    );
+    expect(remaining.rows.map(r => r.client_id)).toEqual([consentedId]);
+  });
+
+  it('persists device_codes resources + authorization_details, returns details on readDeviceCode, and allows scope-only narrowing', async () => {
+    const accountId = await insertAccount(owner);
+    const sessionTokenHash = await browserSession(accountId);
+    const clientId = await client(true);
+
+    const deviceCodeHash = randomBytes(32);
+    const userCodeHash = randomBytes(32);
+    const resources = ['urn:kilo:service:kilo-gateway', 'urn:kilo:service:kilo-mcp'];
+    const authorizationDetails = [
+      {
+        type: 'kilo_mcp_tool' as const,
+        server: 'github',
+        actions: ['read'],
+        repo: 'Kilo-Org/cloud',
+      },
+    ];
+    const scopes = [KILO_GATEWAY_INFERENCE_SCOPE, KILO_MCP_CATALOG_INVOKE_SCOPE];
+
+    const created = await signIn.createDeviceCode({
+      deviceCodeHash,
+      userCodeHash,
+      clientId,
+      scopes,
+      resources,
+      authorizationDetails,
+      orgId: null,
+      network: { clientIp: null, userAgent: 'TestCLI/1.0', asn: null, city: null, country: null },
+    });
+    expect(created).toMatchObject({ outcome: 'created' });
+
+    const pending = await signIn.readDeviceCode({
+      userCodeHash,
+      sessionTokenHash,
+      clientIp: null,
+      rpId: RP_ID,
+    });
+    if (pending.outcome !== 'pending_third_party')
+      throw new Error(`expected pending_third_party, got ${pending.outcome}`);
+    expect(pending.authorizationDetails).toEqual(authorizationDetails);
+
+    expect(
+      await signIn.decideDeviceCode({
+        environment,
+        userCodeHash,
+        sessionTokenHash,
+        source: 'typed',
+        clientIp: null,
+        approve: true,
+        deviceCodeId: pending.deviceCodeId,
+        thirdParty: {
+          orgId: null,
+          consent: scopes,
+          scopes: (name: string) => UTS_SCOPE_REGISTRY[name] ?? null,
+        },
+      })
+    ).toBe('approved');
+
+    const consents = await owner.query<{
+      id: string;
+      requires_review: boolean;
+      resources: string[];
+    }>(
+      `SELECT id, requires_review, resources
+         FROM uts.third_party_consents
+        WHERE account_id = $1 AND client_id = $2`,
+      [accountId, clientId]
+    );
+    expect(consents.rows).toEqual([expect.objectContaining({ requires_review: true, resources })]);
+    expect(
+      await thirdParty.findConsent({
+        accountId,
+        clientId,
+        orgId: null,
+        scopes,
+        resources,
+      })
+    ).toBeNull();
+    expect(
+      await thirdParty.readConsentView({
+        accountId,
+        clientId,
+        browserSessionId: randomUUID(),
+        rpId: RP_ID,
+        scopes,
+        resources,
+        organizations: false,
+        freshGateStepUp: false,
+        passkey: false,
+        exactConsentedOrganizations: false,
+        reusableConsent: { orgId: null },
+      })
+    ).toMatchObject({ reusableConsentId: null });
+
+    // Requesting an unapproved resource audience fails with invalid_target.
+    expect(
+      await signIn.exchangeDeviceCode({
+        environment,
+        clientId,
+        deviceCodeHash,
+        refreshTokenHash: sha256(token()),
+        scopes: null,
+        resources: ['kilo-cloud-agent'],
+      })
+    ).toMatchObject({ outcome: 'invalid_target' });
+
+    // Scope-only narrowing (without repeating resource) succeeds and preserves authorization_details.
+    const issued = await signIn.exchangeDeviceCode({
+      environment,
+      clientId,
+      deviceCodeHash,
+      refreshTokenHash: sha256(token()),
+      scopes: [KILO_MCP_CATALOG_INVOKE_SCOPE],
+      resources: null,
+    });
+    expect(issued).toMatchObject({
+      outcome: 'issued',
+      scopes: [KILO_MCP_CATALOG_INVOKE_SCOPE],
+      authorizationDetails,
+    });
+  });
+
+  it('marks device approval consents with authorization_details for review and keeps plain approvals reusable', async () => {
+    const accountId = await insertAccount(owner);
+    const sessionTokenHash = await browserSession(accountId);
+    const clientId = await client(true);
+    const scopes = [KILO_MCP_CATALOG_INVOKE_SCOPE];
+
+    const approve = async (
+      authorizationDetails?: Array<{
+        type: 'kilo_mcp_tool';
+        server: string;
+        actions: string[];
+      }>
+    ) => {
+      const deviceCodeHash = randomBytes(32);
+      const userCodeHash = randomBytes(32);
+      const created = await signIn.createDeviceCode({
+        deviceCodeHash,
+        userCodeHash,
+        clientId,
+        scopes,
+        resources: null,
+        ...(authorizationDetails !== undefined ? { authorizationDetails } : {}),
+        orgId: null,
+        network: { clientIp: null, userAgent: 'TestCLI/1.0', asn: null, city: null, country: null },
+      });
+      expect(created).toMatchObject({ outcome: 'created' });
+      const pending = await signIn.readDeviceCode({
+        userCodeHash,
+        sessionTokenHash,
+        clientIp: null,
+        rpId: RP_ID,
+      });
+      if (pending.outcome !== 'pending_third_party')
+        throw new Error(`expected pending_third_party, got ${pending.outcome}`);
+      expect(
+        await signIn.decideDeviceCode({
+          environment,
+          userCodeHash,
+          sessionTokenHash,
+          source: 'typed',
+          clientIp: null,
+          approve: true,
+          deviceCodeId: pending.deviceCodeId,
+          thirdParty: {
+            orgId: null,
+            consent: scopes,
+            scopes: (name: string) => UTS_SCOPE_REGISTRY[name] ?? null,
+          },
+        })
+      ).toBe('approved');
+    };
+
+    await approve([{ type: 'kilo_mcp_tool', server: 'github', actions: ['read'] }]);
+    const detailed = await owner.query<{ requires_review: boolean; resources: string[] | null }>(
+      `SELECT requires_review, resources FROM uts.third_party_consents
+        WHERE account_id = $1 AND client_id = $2`,
+      [accountId, clientId]
+    );
+    expect(detailed.rows).toEqual([{ requires_review: true, resources: null }]);
+    expect(await thirdParty.findConsent({ accountId, clientId, orgId: null, scopes })).toBeNull();
+    expect(
+      await thirdParty.readConsentView({
+        accountId,
+        clientId,
+        browserSessionId: randomUUID(),
+        rpId: RP_ID,
+        scopes,
+        organizations: false,
+        freshGateStepUp: false,
+        passkey: false,
+        exactConsentedOrganizations: false,
+        reusableConsent: { orgId: null },
+      })
+    ).toMatchObject({ reusableConsentId: null });
+
+    const plainClientId = await client(true);
+    const plainAccountId = await insertAccount(owner);
+    const plainSessionTokenHash = await browserSession(plainAccountId);
+    const deviceCodeHash = randomBytes(32);
+    const userCodeHash = randomBytes(32);
+    expect(
+      await signIn.createDeviceCode({
+        deviceCodeHash,
+        userCodeHash,
+        clientId: plainClientId,
+        scopes,
+        resources: null,
+        orgId: null,
+        network: { clientIp: null, userAgent: 'TestCLI/1.0', asn: null, city: null, country: null },
+      })
+    ).toMatchObject({ outcome: 'created' });
+    const pendingPlain = await signIn.readDeviceCode({
+      userCodeHash,
+      sessionTokenHash: plainSessionTokenHash,
+      clientIp: null,
+      rpId: RP_ID,
+    });
+    if (pendingPlain.outcome !== 'pending_third_party')
+      throw new Error(`expected pending_third_party, got ${pendingPlain.outcome}`);
+    expect(
+      await signIn.decideDeviceCode({
+        environment,
+        userCodeHash,
+        sessionTokenHash: plainSessionTokenHash,
+        source: 'typed',
+        clientIp: null,
+        approve: true,
+        deviceCodeId: pendingPlain.deviceCodeId,
+        thirdParty: {
+          orgId: null,
+          consent: scopes,
+          scopes: (name: string) => UTS_SCOPE_REGISTRY[name] ?? null,
+        },
+      })
+    ).toBe('approved');
+    const plain = await owner.query<{ id: string; requires_review: boolean }>(
+      `SELECT id, requires_review FROM uts.third_party_consents
+        WHERE account_id = $1 AND client_id = $2`,
+      [plainAccountId, plainClientId]
+    );
+    expect(plain.rows).toEqual([{ id: expect.any(String), requires_review: false }]);
+    expect(
+      await thirdParty.findConsent({
+        accountId: plainAccountId,
+        clientId: plainClientId,
+        orgId: null,
+        scopes,
+      })
+    ).toBe(plain.rows[0]!.id);
+    expect(
+      await thirdParty.readConsentView({
+        accountId: plainAccountId,
+        clientId: plainClientId,
+        browserSessionId: randomUUID(),
+        rpId: RP_ID,
+        scopes,
+        organizations: false,
+        freshGateStepUp: false,
+        passkey: false,
+        exactConsentedOrganizations: false,
+        reusableConsent: { orgId: null },
+      })
+    ).toMatchObject({ reusableConsentId: plain.rows[0]!.id });
+  });
+
+  it('endSession scopes by issuer_browser_session_id even under remembered-consent reuse, revokes OIDC families atomically, and preserves feed entries on retry', async () => {
+    const accountId = await insertAccount(owner);
+    const sessionATokenHash = await browserSession(accountId);
+    const sessionBTokenHash = await browserSession(accountId);
+
+    const { rows: sessionRows } = await owner.query<{ id: string; token_hash: Buffer }>(
+      `SELECT id, token_hash FROM uts.browser_sessions WHERE account_id = $1`,
+      [accountId]
+    );
+    const sessionAId = sessionRows.find(r => r.token_hash.equals(sessionATokenHash))!.id;
+    const sessionBId = sessionRows.find(r => r.token_hash.equals(sessionBTokenHash))!.id;
+
+    const logoutUri = 'https://rp.example.com/oidc/backchannel-logout';
+    const seedClient = async (members: Record<string, unknown> = {}) => {
+      const clientId = `https://rp-${randomUUID().slice(0, 8)}.example.com/client.json`;
+      await owner.query(
+        `INSERT INTO uts.third_party_clients
+           (client_id, client_name, redirect_uris, document, fetched_at, cache_expires_at, cache_seconds, status)
+         VALUES ($1, 'OIDC RP', ARRAY['https://rp.example.com/cb']::text[], $2::jsonb, now(), now() + interval '1 hour', 3600, 'active')`,
+        [
+          clientId,
+          JSON.stringify({
+            client_id: clientId,
+            client_name: 'OIDC RP',
+            redirect_uris: ['https://rp.example.com/cb'],
+            backchannel_logout_uri: logoutUri,
+            backchannel_logout_session_required: true,
+            ...members,
+          }),
+        ]
+      );
+      return clientId;
+    };
+    const seedConsent = async (clientId: string, scopes: string[]) => {
+      const gatePassId = await insertGatePass(owner, accountId, 'third_party_approve');
+      const {
+        rows: [{ id: consentId }],
+      } = await owner.query<{ id: string }>(
+        `INSERT INTO uts.third_party_consents
+           (account_id, client_id, scopes, gate_pass_id)
+         VALUES ($1, $2, $3::text[], $4)
+         RETURNING id`,
+        [accountId, clientId, scopes, gatePassId]
+      );
+      return consentId;
+    };
+    const seedFamily = async (
+      clientId: string,
+      consentId: string,
+      scopes: string[],
+      issuerBrowserSessionId: string
+    ) => {
+      const {
+        rows: [{ id: familyId }],
+      } = await owner.query<{ id: string }>(
+        `INSERT INTO uts.third_party_grant_families
+           (account_id, client_id, consent_id, scopes, auth_time, amr, expires_at, issuer_browser_session_id)
+         VALUES ($1, $2, $3, $4::text[], now(), ARRAY['passkey']::uts.auth_method[], now() + interval '30 days', $5)
+         RETURNING id`,
+        [accountId, clientId, consentId, scopes, issuerBrowserSessionId]
+      );
+      return familyId;
+    };
+
+    // Reuse the SAME consent across Browser Session A and Browser Session B to verify strict
+    // issuer_browser_session_id isolation even under remembered-consent re-authorization.
+    const rpClientA = await seedClient();
+    const sharedOidcConsent = await seedConsent(rpClientA, ['uts:openid', 'uts:openid.email']);
+    const oidcFamilyA = await seedFamily(
+      rpClientA,
+      sharedOidcConsent,
+      ['uts:openid', 'uts:openid.email'],
+      sessionAId
+    );
+    const oidcFamilyB = await seedFamily(
+      rpClientA,
+      sharedOidcConsent,
+      ['uts:openid', 'uts:openid.email'],
+      sessionBId
+    );
+    // Also seed a non-OIDC family on Session A to confirm non-OIDC families are untouched.
+    const nonOidcClient = await seedClient();
+    const nonOidcConsent = await seedConsent(nonOidcClient, [KILO_GATEWAY_INFERENCE_SCOPE]);
+    const nonOidcFamilyA = await seedFamily(
+      nonOidcClient,
+      nonOidcConsent,
+      [KILO_GATEWAY_INFERENCE_SCOPE],
+      sessionAId
+    );
+
+    // A client that asks for an unserved algorithm gets no Logout Token, but its family still ends.
+    const unservedClient = await seedClient({ id_token_signed_response_alg: 'RS256' });
+    const unservedConsent = await seedConsent(unservedClient, ['uts:openid']);
+    const unservedFamily = await seedFamily(
+      unservedClient,
+      unservedConsent,
+      ['uts:openid'],
+      sessionAId
+    );
+
+    const ended = await signIn.endSession(environment, sessionATokenHash);
+    expect(ended.targets).toEqual([
+      {
+        clientId: rpClientA,
+        subject: accountId,
+        sid: oidcFamilyA,
+        backchannelLogoutUri: logoutUri,
+      },
+    ]);
+    // Only oidcFamilyA was revoked; nonOidcFamilyA and oidcFamilyB (same consent, other session) stay active.
+    const { rows: statuses } = await owner.query<{ id: string; status: string }>(
+      `SELECT id, status FROM uts.third_party_grant_families WHERE id = ANY($1::uuid[])`,
+      [[oidcFamilyA, nonOidcFamilyA, oidcFamilyB, unservedFamily]]
+    );
+    const byId = new Map(statuses.map(r => [r.id, r.status]));
+    expect(byId.get(unservedFamily)).toBe('revoked');
+    expect(byId.get(oidcFamilyA)).toBe('revoked');
+    expect(byId.get(nonOidcFamilyA)).toBe('active');
+    expect(byId.get(oidcFamilyB)).toBe('active');
+
+    // Retrying endSession returns no duplicate targets while still returning
+    // live feed entries for the ended session and revoked family.
+    const retry = await signIn.endSession(environment, sessionATokenHash);
+    expect(retry.targets).toEqual([]);
+    expect(
+      retry.feedEntries.some(entry => entry.kind === 'session' && entry.id === sessionAId)
+    ).toBe(true);
+    expect(
+      retry.feedEntries.some(
+        entry => entry.kind === 'third_party_family' && entry.id === oidcFamilyA
+      )
+    ).toBe(true);
+
+    // Durable outbox received the revoked OIDC family atomically inside endSession.
+    const { rows: outboxRows } = await owner.query<{
+      client_id: string;
+      subject_id: string;
+      sid: string;
+      logout_uri: string;
+      status: string;
+    }>(
+      `SELECT client_id, subject_id, sid, logout_uri, status
+         FROM uts.backchannel_logout_outbox
+        WHERE sid = ANY($1::uuid[])`,
+      [[oidcFamilyA, nonOidcFamilyA, oidcFamilyB]]
+    );
+    expect(outboxRows).toEqual([
+      {
+        client_id: rpClientA,
+        subject_id: accountId,
+        sid: oidcFamilyA,
+        logout_uri: logoutUri,
+        status: 'pending',
+      },
+    ]);
+  });
+
+  it('enqueues durable backchannel_logout_outbox rows across BFF endWebSession, endAllWebSessions, /apps withdrawal, and /revoke, and enforces claim/settle/retention invariants', async () => {
+    const accountId = await insertAccount(owner);
+    const seedRpAndFamily = async (browserSessionId: string | null) => {
+      const clientId = `https://rp-ob-${randomUUID().slice(0, 8)}.example.com/client.json`;
+      const logoutUri = new URL('/oidc/backchannel-logout', clientId).href;
+      await owner.query(
+        `INSERT INTO uts.third_party_clients
+           (client_id, client_name, redirect_uris, document, fetched_at, cache_expires_at, cache_seconds, status)
+         VALUES ($1, 'OIDC RP', ARRAY['https://rp.example.com/cb']::text[], $2::jsonb, now(), now() + interval '1 hour', 3600, 'active')`,
+        [
+          clientId,
+          JSON.stringify({
+            client_id: clientId,
+            client_name: 'OIDC RP',
+            redirect_uris: ['https://rp.example.com/cb'],
+            backchannel_logout_uri: logoutUri,
+            backchannel_logout_session_required: true,
+          }),
+        ]
+      );
+      const gatePassId = await insertGatePass(owner, accountId, 'third_party_approve');
+      const {
+        rows: [{ id: consentId }],
+      } = await owner.query<{ id: string }>(
+        `INSERT INTO uts.third_party_consents
+           (account_id, client_id, scopes, gate_pass_id)
+         VALUES ($1, $2, ARRAY['uts:openid']::text[], $3)
+         RETURNING id`,
+        [accountId, clientId, gatePassId]
+      );
+      const {
+        rows: [{ id: familyId }],
+      } = await owner.query<{ id: string }>(
+        `INSERT INTO uts.third_party_grant_families
+           (account_id, client_id, consent_id, scopes, auth_time, amr, expires_at, issuer_browser_session_id)
+         VALUES ($1, $2, $3, ARRAY['uts:openid']::text[], now(), ARRAY['passkey']::uts.auth_method[], now() + interval '30 days', $4)
+         RETURNING id`,
+        [accountId, clientId, consentId, browserSessionId]
+      );
+      return { clientId, consentId, familyId };
+    };
+
+    const seedBffSession = async () => {
+      const tokenHash = randomBytes(32);
+      const handleHash = randomBytes(32);
+      const {
+        rows: [{ id }],
+      } = await owner.query<{ id: string }>(
+        `INSERT INTO uts.browser_sessions
+           (account_id, token_hash, handle_hash, auth_time, amr, idle_expires_at, expires_at, handle_issued_at, handle_auth_time, handle_amr)
+         VALUES ($1, $2, $3, now(), ARRAY['passkey']::uts.auth_method[], now() + interval '1 day', now() + interval '7 days', now(), now(), ARRAY['passkey']::uts.auth_method[])
+         RETURNING id`,
+        [accountId, tokenHash, handleHash]
+      );
+      return { id, handleHash };
+    };
+
+    const bffSession1 = await seedBffSession();
+    const bffSession2 = await seedBffSession();
+    const bffSession3 = await seedBffSession();
+
+    const fEndOne = await seedRpAndFamily(bffSession1.id);
+    const fEndAll = await seedRpAndFamily(bffSession3.id);
+    const fWithdraw = await seedRpAndFamily(null);
+    const fRevoke = await seedRpAndFamily(null);
+
+    const appStore = new IdentityStore(app);
+    const assertion = () => ({
+      jkt: randomBytes(32),
+      jti: `bff-jti-${randomUUID()}`,
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+
+    // 1. BFF endWebSession revokes & enqueues only bffSession1's OIDC family; replay preserves family feed entries.
+    const endedOne = await appStore.transaction(tx =>
+      endWebSession(tx, {
+        environment,
+        handleHash: bffSession1.handleHash,
+        assertion: assertion(),
+      })
+    );
+    expect(endedOne.outcome).toBe('ended');
+    if (endedOne.outcome === 'ended') {
+      expect(
+        endedOne.feedEntries.some(
+          entry => entry.kind === 'third_party_family' && entry.id === fEndOne.familyId
+        )
+      ).toBe(true);
+    }
+    const endedOneReplay = await appStore.transaction(tx =>
+      endWebSession(tx, {
+        environment,
+        handleHash: bffSession1.handleHash,
+        assertion: assertion(),
+      })
+    );
+    expect(endedOneReplay.outcome).toBe('already_ended');
+    if (endedOneReplay.outcome === 'already_ended') {
+      expect(
+        endedOneReplay.feedEntries.some(
+          entry => entry.kind === 'third_party_family' && entry.id === fEndOne.familyId
+        )
+      ).toBe(true);
+    }
+
+    // 2. BFF endAllWebSessions revokes & enqueues remaining sessions' OIDC families (bffSession3); replay preserves family feed entries.
+    const endedAll = await appStore.transaction(tx =>
+      endAllWebSessions(tx, {
+        environment,
+        handleHash: bffSession2.handleHash,
+        assertion: assertion(),
+      })
+    );
+    expect(endedAll.outcome).toBe('ended');
+    const endedAllReplay = await appStore.transaction(tx =>
+      endAllWebSessions(tx, {
+        environment,
+        handleHash: bffSession2.handleHash,
+        assertion: assertion(),
+      })
+    );
+    expect(endedAllReplay.outcome).toBe('ended');
+    if (endedAllReplay.outcome === 'ended') {
+      expect(endedAllReplay.replayed).toBe(true);
+      expect(
+        endedAllReplay.feedEntries.some(
+          entry => entry.kind === 'third_party_family' && entry.id === fEndAll.familyId
+        )
+      ).toBe(true);
+    }
+
+    // 3. /apps consent withdrawal revokes & enqueues fWithdraw.
+    const withdrawTokenHash = await browserSession(accountId);
+    const withdrawn = await thirdParty.withdrawConsent({
+      environment,
+      sessionTokenHash: withdrawTokenHash,
+      consentId: fWithdraw.consentId,
+    });
+    expect(withdrawn.outcome).toBe('withdrawn');
+
+    // 4. /revoke (endGrant) revokes & enqueues fRevoke.
+    await appStore.transaction(tx => endGrant(tx, 'third_party', fRevoke.familyId, 'user_revoke'));
+
+    const allFamilyIds = [fEndOne.familyId, fEndAll.familyId, fWithdraw.familyId, fRevoke.familyId];
+    const { rows: queued } = await owner.query<{ sid: string; status: string }>(
+      `SELECT sid, status FROM uts.backchannel_logout_outbox WHERE sid = ANY($1::uuid[])`,
+      [allFamilyIds]
+    );
+    expect(queued.map(r => r.sid).sort()).toEqual([...allFamilyIds].sort());
+    expect(queued.every(r => r.status === 'pending')).toBe(true);
+
+    // 5. Scoped sids claim returns only the requested sid; global claim enforces per-host fairness
+    //    and reports current clientActive + currentLogoutUri.
+    const outbox = identityStoreBackchannelLogoutOutbox(appStore);
+    const t0 = new Date(Date.now() + 1_000);
+    const scopedClaim = await outbox.claim(10, t0, { sids: [fEndOne.familyId] });
+    expect(scopedClaim.map(r => r.sid)).toEqual([fEndOne.familyId]);
+    expect(scopedClaim[0].clientActive).toBe(true);
+    expect(scopedClaim[0].currentLogoutUri).toBe(scopedClaim[0].backchannelLogoutUri);
+
+    // While scopedClaim is still leased at t0, a global claim skips it and returns the other 3 rows.
+    const fairClaim = await outbox.claim(10, t0, { perHostLimit: 1 });
+    const rest = fairClaim.filter(row => allFamilyIds.includes(row.sid));
+    expect(rest).toHaveLength(3);
+    // After the 120s claim lease elapses, scopedClaim is reclaimable.
+    const tLeaseExpired = new Date(t0.getTime() + 121_000);
+    const reclaimedScoped = await outbox.claim(10, tLeaseExpired, { sids: [fEndOne.familyId] });
+    expect(reclaimedScoped.map(r => r.sid)).toEqual([fEndOne.familyId]);
+    expect(reclaimedScoped[0].claimId).not.toBe(scopedClaim[0].claimId);
+    const mine = [...reclaimedScoped, ...rest];
+    expect(mine).toHaveLength(4);
+
+    // Live pending row cannot be deleted by uts_app (23514 trigger guard).
+    expect(
+      await sqlStateOf(() =>
+        app.query(`DELETE FROM uts.backchannel_logout_outbox WHERE id = $1`, [mine[0].id])
+      )
+    ).toBe('23514');
+
+    // Retryable 503 moves next_attempt_at forward and clears claim.
+    expect(
+      await outbox.settle(
+        mine[0],
+        { clientId: mine[0].clientId, status: 'failed', reason: 'http_503' },
+        t0
+      )
+    ).toEqual({ status: 'pending' });
+    // Stale claim is refused.
+    expect(
+      await outbox.settle(
+        mine[0],
+        { clientId: mine[0].clientId, status: 'sent', httpStatus: 200 },
+        t0
+      )
+    ).toEqual({ status: 'stale_claim' });
+
+    // Reclaim after 60s backoff and settle sent with a signed token jti, writing the issuance audit.
+    const t1 = new Date(t0.getTime() + 61_000);
+    const reclaimed = (await outbox.claim(10, t1)).find(r => r.id === mine[0].id);
+    expect(reclaimed).toBeDefined();
+    const issuedJti = randomUUID();
+    expect(
+      await outbox.settle(
+        reclaimed!,
+        { clientId: reclaimed!.clientId, status: 'sent', httpStatus: 200, tokenJti: issuedJti },
+        t1,
+        environment
+      )
+    ).toEqual({ status: 'sent' });
+    const { rows: issuedAudits } = await owner.query<{
+      event_type: string;
+      account_id: string;
+      attributes: Record<string, unknown>;
+    }>(
+      `SELECT event_type, account_id, event #> '{data,attributes}' AS attributes
+       FROM uts.audit_events
+       WHERE account_id = $1 AND event_type = 'ai.kilo.uts.backchannel_logout.issued'`,
+      [reclaimed!.subject]
+    );
+    expect(issuedAudits).toContainEqual({
+      event_type: 'ai.kilo.uts.backchannel_logout.issued',
+      account_id: reclaimed!.subject,
+      attributes: expect.objectContaining({
+        sid: reclaimed!.sid,
+        jti: issuedJti,
+        httpStatus: 200,
+      }),
+    });
+
+    // Per-host fairness: a receiver cannot crowd out another host by publishing a second client_id
+    // (or by its host's letter case), and an older retry never goes ahead of a first attempt.
+    const [slowSid1, slowSid2, otherSid, retriedSid] = Array.from({ length: 4 }, () =>
+      randomUUID()
+    );
+    await owner.query(
+      `INSERT INTO uts.backchannel_logout_outbox
+         (client_id, subject_id, sid, logout_uri, attempts, next_attempt_at)
+       VALUES
+         ($1, $3, $4, 'https://slow.example.net/bcl', 0, now() - interval '10 minutes'),
+         ($2, $3, $5, 'https://SLOW.example.net/other', 0, now() - interval '9 minutes'),
+         ($1, $3, $6, 'https://other.example.org/bcl', 0, now() - interval '1 minute'),
+         ($1, $3, $7, 'https://retried.example.org/bcl', 1, now() - interval '30 minutes')`,
+      [fEndOne.clientId, fEndAll.clientId, accountId, slowSid1, slowSid2, otherSid, retriedSid]
+    );
+    const fairnessClaim = await outbox.claim(2, t1);
+    expect(fairnessClaim.map(r => r.sid).sort()).toEqual([slowSid1, otherSid].sort());
+    expect((await outbox.claim(1, t1)).map(r => r.sid)).toEqual([slowSid2]);
+    expect((await outbox.claim(1, t1)).map(r => r.sid)).toEqual([retriedSid]);
+
+    // Aged completed row (>7 days) is pruned cleanly by uts_app.
+    await owner.query(
+      `UPDATE uts.backchannel_logout_outbox SET created_at = now() - interval '8 days' WHERE id = $1`,
+      [mine[0].id]
+    );
+    expect(await outbox.prune(100)).toBeGreaterThanOrEqual(1);
+  });
+
+  it('refuses service-account delegated code issue, exchange, and refresh after the approver is demoted or the service account loses standing', async () => {
+    const adminId = await insertAccount(owner);
+    const orgId = randomUUID();
+    const serviceAccountId = `bot-sa-${randomUUID()}`;
+    const clientId = await client(false, [
+      UTS_GRANT_TYPES.authorizationCode,
+      UTS_GRANT_TYPES.refreshToken,
+    ]);
+    authorityFixture.member(adminId, orgId, 'admin');
+    authorityFixture.member(serviceAccountId, orgId, 'member');
+    const redirectUri = 'https://client.example.com/callback';
+    const consentId = (
+      await owner.query<{ id: string }>(
+        `INSERT INTO uts.third_party_consents
+           (account_id, client_id, org_id, scopes, gate_pass_id, service_account_id)
+         VALUES ($1, $2, $3, '{kilo-gateway:inference}', $4, $5)
+         RETURNING id`,
+        [
+          adminId,
+          clientId,
+          orgId,
+          await insertGatePass(owner, adminId, 'third_party_approve'),
+          serviceAccountId,
+        ]
+      )
+    ).rows[0].id;
+
+    // 1. Issue as admin, demote to member before exchange -> invalid_grant with no family row.
+    const demotedCode = token();
+    const demotedChallenge = sha256(token()).toString('base64url');
+    expect(
+      await grants.issueCode({
+        environment,
+        codeHash: sha256(demotedCode),
+        client: { kind: 'third_party', clientId, consentId },
+        accountId: adminId,
+        browserSessionId: null,
+        redirectUri,
+        audiences: ['kilo-gateway'],
+        scopes: ['kilo-gateway:inference'],
+        orgId,
+        serviceAccountId,
+        codeChallenge: demotedChallenge,
+        authTime: new Date(),
+        amr: ['oauth'],
+      })
+    ).toMatchObject({ outcome: 'issued' });
+
+    authorityFixture.member(adminId, orgId, 'member');
+    expect(
+      await grants.exchangeCode({
+        environment,
+        codeHash: sha256(demotedCode),
+        clientId,
+        redirectUri,
+        codeChallenge: demotedChallenge,
+        binding: { kind: 'third_party' },
+        grantId: randomUUID(),
+        refreshTokenHash: sha256(token()),
+        scopes: null,
+        resources: null,
+      })
+    ).toMatchObject({ outcome: 'invalid_grant' });
+    expect(
+      (
+        await owner.query('SELECT 1 FROM uts.third_party_grant_families WHERE consent_id = $1', [
+          consentId,
+        ])
+      ).rowCount
+    ).toBe(0);
+
+    // 2. Issue while demoted -> access_denied.
+    expect(
+      await grants.issueCode({
+        environment,
+        codeHash: sha256(token()),
+        client: { kind: 'third_party', clientId, consentId },
+        accountId: adminId,
+        browserSessionId: null,
+        redirectUri,
+        audiences: ['kilo-gateway'],
+        scopes: ['kilo-gateway:inference'],
+        orgId,
+        serviceAccountId,
+        codeChallenge: sha256(token()).toString('base64url'),
+        authTime: new Date(),
+        amr: ['oauth'],
+      })
+    ).toEqual({ outcome: 'access_denied' });
+
+    // 3. Restore admin, exchange to create family, then remove service account -> refresh refuses.
+    authorityFixture.member(adminId, orgId, 'admin');
+    const liveCode = token();
+    const liveChallenge = sha256(token()).toString('base64url');
+    const refreshToken = token();
+    expect(
+      await grants.issueCode({
+        environment,
+        codeHash: sha256(liveCode),
+        client: { kind: 'third_party', clientId, consentId },
+        accountId: adminId,
+        browserSessionId: null,
+        redirectUri,
+        audiences: ['kilo-gateway'],
+        scopes: ['kilo-gateway:inference'],
+        orgId,
+        serviceAccountId,
+        codeChallenge: liveChallenge,
+        authTime: new Date(),
+        amr: ['oauth'],
+      })
+    ).toMatchObject({ outcome: 'issued' });
+    expect(
+      await grants.exchangeCode({
+        environment,
+        codeHash: sha256(liveCode),
+        clientId,
+        redirectUri,
+        codeChallenge: liveChallenge,
+        binding: { kind: 'third_party' },
+        grantId: randomUUID(),
+        refreshTokenHash: sha256(refreshToken),
+        scopes: null,
+        resources: null,
+      })
+    ).toMatchObject({ outcome: 'issued', subjectId: serviceAccountId });
+
+    authorityFixture.removeMember(serviceAccountId, orgId);
+    expect(
+      await grants.refreshThirdParty({
+        environment,
+        tokenHash: sha256(refreshToken),
+        clientId,
+        newTokenHash: sha256(token()),
+        scopes: null,
+        resources: null,
+      })
+    ).toMatchObject({ outcome: 'invalid_grant' });
+  });
+});
+
+describe('relying-party sessions of an issuer browser session', () => {
+  const network = { userAgent: null, clientIp: null, asn: null, country: null, city: null };
+
+  /** An issuer session, with a web BFF handle when `handleHash` is given. */
+  async function issuerSession(accountId: string, handleHash: Buffer | null = null) {
+    const cookie = token();
+    const { rows } = await owner.query<{ id: string }>(
+      `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at,
+         expires_at, handle_hash, handle_issued_at, handle_auth_time, handle_amr)
+       VALUES ($1, $2, now(), '{passkey}', now() + interval '14 days', now() + interval '29 days',
+         $3::bytea, CASE WHEN $3::bytea IS NOT NULL THEN now() END,
+         CASE WHEN $3::bytea IS NOT NULL THEN now() END,
+         CASE WHEN $3::bytea IS NOT NULL THEN '{passkey}'::uts.auth_method[] END)
+       RETURNING id`,
+      [accountId, sha256(cookie), handleHash]
+    );
+    return { id: rows[0].id, cookie, hash: sha256(cookie) };
+  }
+
+  /**
+   * The family of one sign-in to a new `authorization_code`-only relying party, whose tokens
+   * expired two hours ago while its own session lasts.
+   */
+  async function expiredFamily(accountId: string, issuerSessionId: string) {
+    const clientId = `https://rp-${randomUUID().slice(0, 8)}.example.com/client.json`;
+    await owner.query(
+      `INSERT INTO uts.third_party_clients
+         (client_id, client_name, redirect_uris, document, fetched_at, cache_expires_at, cache_seconds, status)
+       VALUES ($1, 'OIDC RP', ARRAY['https://rp.example.com/cb']::text[], $2::jsonb, now(), now() + interval '1 hour', 3600, 'active')`,
+      [
+        clientId,
+        JSON.stringify({
+          client_id: clientId,
+          client_name: 'OIDC RP',
+          redirect_uris: ['https://rp.example.com/cb'],
+          grant_types: ['authorization_code'],
+          backchannel_logout_uri: new URL('/bcl', clientId).href,
+        }),
+      ]
+    );
+    const gatePassId = await insertGatePass(owner, accountId, 'third_party_approve');
+    const consent = await owner.query<{ id: string }>(
+      `INSERT INTO uts.third_party_consents (account_id, client_id, scopes, gate_pass_id)
+       VALUES ($1, $2, ARRAY['uts:openid']::text[], $3) RETURNING id`,
+      [accountId, clientId, gatePassId]
+    );
+    const family = await owner.query<{ id: string }>(
+      `INSERT INTO uts.third_party_grant_families (account_id, client_id, consent_id, scopes,
+         auth_time, amr, created_at, expires_at, issuer_browser_session_id)
+       VALUES ($1, $2, $3, ARRAY['uts:openid']::text[], now() - interval '2 hours', '{passkey}',
+         now() - interval '2 hours', now() - interval '2 hours' + interval '660 seconds', $4)
+       RETURNING id`,
+      [accountId, clientId, consent.rows[0].id, issuerSessionId]
+    );
+    return { id: family.rows[0].id, clientId, consentId: consent.rows[0].id };
+  }
+
+  const queuedLogouts = async (sids: string[]) =>
+    (
+      await owner.query<{ sid: string }>(
+        'SELECT sid FROM uts.backchannel_logout_outbox WHERE sid = ANY($1::uuid[]) ORDER BY sid',
+        [sids]
+      )
+    ).rows.map(row => row.sid);
+
+  const familyRow = async (id: string) =>
+    (
+      await owner.query<{ status: string; session: string | null }>(
+        `SELECT status, issuer_browser_session_id AS session
+         FROM uts.third_party_grant_families WHERE id = $1`,
+        [id]
+      )
+    ).rows[0];
+
+  const sessionStatus = async (id: string) =>
+    (
+      await owner.query<{ status: string }>(
+        'SELECT status FROM uts.browser_sessions WHERE id = $1',
+        [id]
+      )
+    ).rows[0].status;
+
+  /** A finished sign-in of `accountId` in the browser that still sends `replaced`'s cookie. */
+  async function signInOver(accountId: string, replaced: { hash: Buffer }) {
+    const hash = sha256(token());
+    const opened = await new IdentityStore(app).transaction(tx =>
+      openBrowserSession(
+        tx,
+        {
+          environment,
+          network,
+          sessionTokenHash: hash,
+          replacedSessionTokenHash: replaced.hash,
+        },
+        accountId,
+        'passkey',
+        {}
+      )
+    );
+    return { id: opened.id, hash };
+  }
+
+  it('sends Logout Tokens after the tokens of an authorization_code-only client expired', async () => {
+    const accountId = await insertAccount(owner);
+    const issuer = await issuerSession(accountId);
+    const signedOut = await expiredFamily(accountId, issuer.id);
+    const ended = await signIn.endSession(environment, issuer.hash);
+    expect(ended.targets.map(target => target.sid)).toEqual([signedOut.id]);
+    // No access token of the family is live, so the feed names the browser session alone.
+    expect(ended.feedEntries.map(entry => entry.kind)).toEqual(['session']);
+
+    const handleHash = randomBytes(32);
+    const web = await issuerSession(accountId, handleHash);
+    const webSignedOut = await expiredFamily(accountId, web.id);
+    const webEnded = await new IdentityStore(app).transaction(tx =>
+      endWebSession(tx, {
+        environment,
+        handleHash,
+        assertion: {
+          jkt: randomBytes(32),
+          jti: randomUUID(),
+          expiresAt: new Date(Date.now() + 60_000),
+        },
+      })
+    );
+    expect(webEnded.outcome).toBe('ended');
+
+    for (const family of [signedOut, webSignedOut]) {
+      expect((await familyRow(family.id)).status).toBe('revoked');
+      expect(await queuedLogouts([family.id])).toEqual([family.id]);
+    }
+  });
+
+  async function repeatExpiredFamily(id: string, count: number) {
+    const { rows } = await owner.query<{ id: string }>(
+      `INSERT INTO uts.third_party_grant_families (account_id, client_id, consent_id, scopes,
+         auth_time, amr, created_at, expires_at, issuer_browser_session_id)
+       SELECT account_id, client_id, consent_id, scopes, auth_time, amr,
+         created_at + make_interval(secs => n), expires_at, issuer_browser_session_id
+       FROM uts.third_party_grant_families
+       CROSS JOIN generate_series(1, $2::integer) AS n
+       WHERE id = $1
+       RETURNING id`,
+      [id, count]
+    );
+    return rows.map(row => row.id);
+  }
+
+  it('bounds expired family revocations and logout messages without charging grant slots', async () => {
+    const accountId = await insertAccount(owner);
+    const issuer = await issuerSession(accountId);
+    const old = await expiredFamily(accountId, issuer.id);
+    const extra = await repeatExpiredFamily(old.id, UTS_DEVICE_GRANTS_PER_CLIENT_MAX);
+    const live = await expiredFamily(accountId, issuer.id);
+    await owner.query(
+      `UPDATE uts.third_party_grant_families SET
+         auth_time = now(), created_at = now(), expires_at = now() + interval '660 seconds'
+       WHERE id = $1`,
+      [live.id]
+    );
+    const ended = await signIn.endSession(environment, issuer.hash);
+    expect(ended.feedEntries).toContainEqual(
+      expect.objectContaining({ kind: 'third_party_family', id: live.id })
+    );
+    const ids = [old.id, ...extra, live.id];
+    const { rows: revoked } = await owner.query<{ id: string }>(
+      `SELECT id FROM uts.third_party_grant_families
+       WHERE id = ANY($1::uuid[]) AND status = 'revoked' ORDER BY id`,
+      [ids]
+    );
+    const revokedIds = revoked.map(row => row.id);
+    const expectedIds = [...extra.slice(-MAX_BACKCHANNEL_LOGOUT_TARGETS), live.id].sort();
+    expect(revokedIds).toEqual(expectedIds);
+    expect(await queuedLogouts(ids)).toEqual(expectedIds);
+    expect(
+      await new IdentityStore(app).transaction(tx =>
+        grantIssuanceAllowed(tx, accountId, old.clientId)
+      )
+    ).toBe(true);
+  });
+
+  it('does not let malformed backchannel_logout_uri rows starve valid expired families', async () => {
+    const accountId = await insertAccount(owner);
+    const issuer = await issuerSession(accountId);
+    const valid = await expiredFamily(accountId, issuer.id);
+    const mixedCase = await expiredFamily(accountId, issuer.id);
+    const badHttp = await expiredFamily(accountId, issuer.id);
+    const badLoopback = await expiredFamily(accountId, issuer.id);
+    await owner.query(
+      `UPDATE uts.third_party_clients
+       SET document = jsonb_set(
+         document,
+         '{backchannel_logout_uri}',
+         to_jsonb(' ' || replace(document ->> 'backchannel_logout_uri', 'https://', 'HTTPS://'))
+       )
+       WHERE client_id = $1`,
+      [mixedCase.clientId]
+    );
+    await owner.query(
+      `UPDATE uts.third_party_clients
+       SET document = jsonb_set(document, '{backchannel_logout_uri}', '"http://evil.example/logout"'::jsonb)
+       WHERE client_id = $1`,
+      [badHttp.clientId]
+    );
+    await owner.query(
+      `UPDATE uts.third_party_clients
+       SET document = jsonb_set(document, '{backchannel_logout_uri}', '"https://127.0.0.1/logout"'::jsonb)
+       WHERE client_id = $1`,
+      [badLoopback.clientId]
+    );
+    await owner.query(
+      `UPDATE uts.third_party_grant_families
+       SET created_at = created_at + interval '10 seconds'
+       WHERE id = ANY($1::uuid[])`,
+      [[badHttp.id, badLoopback.id]]
+    );
+    const badHttpClones = await repeatExpiredFamily(badHttp.id, MAX_BACKCHANNEL_LOGOUT_TARGETS);
+    const badLoopbackClones = await repeatExpiredFamily(
+      badLoopback.id,
+      MAX_BACKCHANNEL_LOGOUT_TARGETS * 5
+    );
+
+    await signIn.endSession(environment, issuer.hash);
+    expect((await familyRow(valid.id)).status).toBe('revoked');
+    expect((await familyRow(mixedCase.id)).status).toBe('revoked');
+    expect(await queuedLogouts([valid.id, mixedCase.id])).toEqual([valid.id, mixedCase.id].sort());
+    const invalidIds = [badHttp.id, ...badHttpClones, badLoopback.id, ...badLoopbackClones];
+    expect(await queuedLogouts(invalidIds)).toEqual([]);
+  });
+
+  it('retains the grant slots of expired families while their conservative feed entries live', async () => {
+    const accountId = await insertAccount(owner);
+    const issuer = await issuerSession(accountId);
+    const family = await expiredFamily(accountId, issuer.id);
+    await repeatExpiredFamily(family.id, UTS_DEVICE_GRANTS_PER_CLIENT_MAX - 1);
+    const store = new IdentityStore(app);
+    const allowed = () =>
+      store.transaction(tx => grantIssuanceAllowed(tx, accountId, family.clientId));
+    expect(await allowed()).toBe(true);
+    await store.transaction(tx =>
+      revokeThirdPartyFamilies(
+        tx,
+        eq(thirdPartyGrantFamilies.issuerBrowserSessionId, issuer.id),
+        'account_recovery',
+        'conservative'
+      )
+    );
+    expect(await allowed()).toBe(false);
+  });
+
+  it.each([
+    [
+      'Switch account',
+      '/signin/switch-account',
+      (request: Request, deps: SignInDeps, publish: FeedPublish) =>
+        handleSwitchAccount(request, deps, publish),
+    ],
+    [
+      'Device sign-out',
+      '/device/sign-out',
+      (request: Request, deps: SignInDeps, publish: FeedPublish) =>
+        handleDeviceSignOut(request, deps, publish),
+    ],
+  ] as const)('%s revokes the OIDC families and queues their logouts', async (_, path, handle) => {
+    const accountId = await insertAccount(owner);
+    const issuer = await issuerSession(accountId);
+    const family = await expiredFamily(accountId, issuer.id);
+    const origin = new URL(UTS_ENDPOINTS.development.issuer).origin;
+    const published: string[] = [];
+    const response = await handle(
+      new Request(`${origin}${path}`, {
+        method: 'POST',
+        headers: {
+          Origin: origin,
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Cookie: `${SESSION_COOKIE}=${issuer.cookie}`,
+        },
+        body: new URLSearchParams({
+          return_to: '/authorize?client_id=kilo-cli',
+          approval_session: await approvalSession(issuer.cookie),
+        }).toString(),
+      }),
+      {
+        config: {
+          environment,
+          endpoints: UTS_ENDPOINTS.development,
+          jurisdiction: 'none',
+          relyingParty: { rpId: RP_ID, origins: ['http://localhost:3000'] },
+          managerBaseUrl: null,
+          loginRotation: { status: 'off' },
+        },
+        signIn: work => work(signIn),
+        // Neither route reads the sign-in methods.
+        methods: {} as SignInDeps['methods'],
+      },
+      async entries => {
+        published.push(...entries.map(entry => `${entry.kind}:${entry.id}`));
+        return 'published';
+      }
+    );
+    expect(response.status).toBe(303);
+    expect(response.headers.get('Set-Cookie')).toContain(`${SESSION_COOKIE}=;`);
+    expect(published).toEqual([`session:${issuer.id}`]);
+    expect(await sessionStatus(issuer.id)).toBe('revoked');
+    expect((await familyRow(family.id)).status).toBe('revoked');
+    expect(await queuedLogouts([family.id])).toEqual([family.id]);
+  });
+
+  const endWeb = (handleHash: Buffer) =>
+    new IdentityStore(app).transaction(tx =>
+      endWebSession(tx, {
+        environment,
+        handleHash,
+        assertion: {
+          jkt: randomBytes(32),
+          jti: randomUUID(),
+          expiresAt: new Date(Date.now() + 60_000),
+        },
+      })
+    );
+
+  async function liveOidcFamily(
+    accountId: string,
+    issuerSessionId: string,
+    backchannelLogoutUri: string | null
+  ) {
+    const clientId = `https://rp-live-${randomUUID().slice(0, 8)}.example.com/client.json`;
+    const doc: Record<string, unknown> = {
+      client_id: clientId,
+      client_name: 'OIDC RP',
+      redirect_uris: ['https://rp.example.com/cb'],
+      ...(backchannelLogoutUri === null ? {} : { backchannel_logout_uri: backchannelLogoutUri }),
+    };
+    await owner.query(
+      `INSERT INTO uts.third_party_clients
+         (client_id, client_name, redirect_uris, document, fetched_at, cache_expires_at, cache_seconds, status)
+       VALUES ($1, 'OIDC RP', ARRAY['https://rp.example.com/cb']::text[], $2::jsonb, now(), now() + interval '1 hour', 3600, 'active')`,
+      [clientId, JSON.stringify(doc)]
+    );
+    const gatePassId = await insertGatePass(owner, accountId, 'third_party_approve');
+    const consent = await owner.query<{ id: string }>(
+      `INSERT INTO uts.third_party_consents (account_id, client_id, scopes, gate_pass_id)
+       VALUES ($1, $2, ARRAY['uts:openid']::text[], $3) RETURNING id`,
+      [accountId, clientId, gatePassId]
+    );
+    const family = await owner.query<{ id: string }>(
+      `INSERT INTO uts.third_party_grant_families (account_id, client_id, consent_id, scopes,
+         auth_time, amr, expires_at, issuer_browser_session_id)
+       VALUES ($1, $2, $3, ARRAY['uts:openid']::text[], now(), '{passkey}',
+         now() + interval '30 days', $4)
+       RETURNING id`,
+      [accountId, clientId, consent.rows[0].id, issuerSessionId]
+    );
+    return { id: family.rows[0].id, clientId, consentId: consent.rows[0].id };
+  }
+
+  it('revokes live OIDC families and returns feed entries even when backchannel_logout_uri is absent or invalid across endSession, endWebSession, and endAllWebSessions', async () => {
+    const accountId = await insertAccount(owner);
+
+    // 1. Issuer browser endSession with absent, invalid, and valid backchannel_logout_uri.
+    const issuer = await issuerSession(accountId);
+    const validUri = 'https://valid-rp.example.com/oidc/backchannel-logout';
+    const noUri = await liveOidcFamily(accountId, issuer.id, null);
+    const badHttp = await liveOidcFamily(accountId, issuer.id, 'http://evil.example/logout');
+    const badLoopback = await liveOidcFamily(accountId, issuer.id, 'https://127.0.0.1/logout');
+    const valid = await liveOidcFamily(accountId, issuer.id, validUri);
+
+    const ended = await signIn.endSession(environment, issuer.hash);
+    expect(ended.targets).toEqual([
+      {
+        clientId: valid.clientId,
+        subject: accountId,
+        sid: valid.id,
+        backchannelLogoutUri: validUri,
+      },
+    ]);
+    for (const family of [noUri, badHttp, badLoopback, valid]) {
+      expect((await familyRow(family.id)).status).toBe('revoked');
+      expect(ended.feedEntries).toContainEqual(
+        expect.objectContaining({ kind: 'third_party_family', id: family.id })
+      );
+    }
+    expect(await queuedLogouts([noUri.id, badHttp.id, badLoopback.id, valid.id])).toEqual([
+      valid.id,
+    ]);
+
+    // Retry preserves feed entries for all revoked families (including absent/invalid URI).
+    const retried = await signIn.endSession(environment, issuer.hash);
+    expect(retried.targets).toEqual([]);
+    for (const family of [noUri, badHttp, badLoopback, valid]) {
+      expect(retried.feedEntries).toContainEqual(
+        expect.objectContaining({ kind: 'third_party_family', id: family.id })
+      );
+    }
+
+    // 2. BFF endWebSession with absent, invalid, and valid backchannel_logout_uri.
+    const handleHash1 = randomBytes(32);
+    const web1 = await issuerSession(accountId, handleHash1);
+    const web1NoUri = await liveOidcFamily(accountId, web1.id, null);
+    const web1BadUri = await liveOidcFamily(accountId, web1.id, 'http://evil.example/logout');
+    const web1Valid = await liveOidcFamily(accountId, web1.id, validUri);
+
+    const web1Ended = await endWeb(handleHash1);
+    if (web1Ended.outcome !== 'ended') throw new Error(web1Ended.outcome);
+    for (const family of [web1NoUri, web1BadUri, web1Valid]) {
+      expect((await familyRow(family.id)).status).toBe('revoked');
+      expect(web1Ended.feedEntries).toContainEqual(
+        expect.objectContaining({ kind: 'third_party_family', id: family.id })
+      );
+    }
+    expect(await queuedLogouts([web1NoUri.id, web1BadUri.id, web1Valid.id])).toEqual([
+      web1Valid.id,
+    ]);
+
+    // 3. BFF endAllWebSessions with absent, invalid, and valid backchannel_logout_uri.
+    const handleHash2 = randomBytes(32);
+    const web2 = await issuerSession(accountId, handleHash2);
+    const web2NoUri = await liveOidcFamily(accountId, web2.id, null);
+    const web2BadUri = await liveOidcFamily(accountId, web2.id, 'https://127.0.0.1/logout');
+    const web2Valid = await liveOidcFamily(accountId, web2.id, validUri);
+
+    const web2EndedAll = await new IdentityStore(app).transaction(tx =>
+      endAllWebSessions(tx, {
+        environment,
+        handleHash: handleHash2,
+        assertion: {
+          jkt: randomBytes(32),
+          jti: randomUUID(),
+          expiresAt: new Date(Date.now() + 60_000),
+        },
+      })
+    );
+    if (web2EndedAll.outcome !== 'ended') throw new Error(web2EndedAll.outcome);
+    for (const family of [web2NoUri, web2BadUri, web2Valid]) {
+      expect((await familyRow(family.id)).status).toBe('revoked');
+      expect(web2EndedAll.feedEntries).toContainEqual(
+        expect.objectContaining({ kind: 'third_party_family', id: family.id })
+      );
+    }
+    expect(await queuedLogouts([web2NoUri.id, web2BadUri.id, web2Valid.id])).toEqual([
+      web2Valid.id,
+    ]);
+
+    // 4. More than MAX_BACKCHANNEL_LOGOUT_TARGETS live OIDC families are ALL revoked on endSession
+    // even when some lack backchannel_logout_uri, while immediate targets stay capped.
+    const manySession = await issuerSession(accountId);
+    const manyValid = await Promise.all(
+      Array.from({ length: MAX_BACKCHANNEL_LOGOUT_TARGETS + 2 }, () =>
+        liveOidcFamily(accountId, manySession.id, validUri)
+      )
+    );
+    const manyNoUri = await liveOidcFamily(accountId, manySession.id, null);
+    const manyEnded = await signIn.endSession(environment, manySession.hash);
+    expect(manyEnded.targets).toHaveLength(MAX_BACKCHANNEL_LOGOUT_TARGETS);
+    for (const family of [...manyValid, manyNoUri]) {
+      expect((await familyRow(family.id)).status).toBe('revoked');
+      expect(manyEnded.feedEntries).toContainEqual(
+        expect.objectContaining({ kind: 'third_party_family', id: family.id })
+      );
+    }
+    expect(await queuedLogouts([manyNoUri.id])).toEqual([]);
+  });
+
+  it.each([
+    [
+      'Switch account',
+      '/signin/switch-account',
+      (request: Request, deps: SignInDeps, publish: FeedPublish) =>
+        handleSwitchAccount(request, deps, publish),
+    ],
+    [
+      'Device sign-out',
+      '/device/sign-out',
+      (request: Request, deps: SignInDeps, publish: FeedPublish) =>
+        handleDeviceSignOut(request, deps, publish),
+    ],
+  ] as const)(
+    '%s revokes live OIDC families and publishes feed entries even when backchannel_logout_uri is absent or invalid',
+    async (_, path, handle) => {
+      const accountId = await insertAccount(owner);
+      const issuer = await issuerSession(accountId);
+      const validUri = 'https://valid-signin-rp.example.com/oidc/logout';
+      const noUri = await liveOidcFamily(accountId, issuer.id, null);
+      const badUri = await liveOidcFamily(accountId, issuer.id, 'http://evil.example/logout');
+      const valid = await liveOidcFamily(accountId, issuer.id, validUri);
+
+      const origin = new URL(UTS_ENDPOINTS.development.issuer).origin;
+      const published: string[] = [];
+      const response = await handle(
+        new Request(`${origin}${path}`, {
+          method: 'POST',
+          headers: {
+            Origin: origin,
+            'Content-Type': 'application/x-www-form-urlencoded',
+            Cookie: `${SESSION_COOKIE}=${issuer.cookie}`,
+          },
+          body: new URLSearchParams({
+            return_to: '/authorize?client_id=kilo-cli',
+            approval_session: await approvalSession(issuer.cookie),
+          }).toString(),
+        }),
+        {
+          config: {
+            environment,
+            endpoints: UTS_ENDPOINTS.development,
+            jurisdiction: 'none',
+            relyingParty: { rpId: RP_ID, origins: ['http://localhost:3000'] },
+            managerBaseUrl: null,
+            loginRotation: { status: 'off' },
+          },
+          signIn: work => work(signIn),
+          methods: {} as SignInDeps['methods'],
+        },
+        async entries => {
+          published.push(...entries.map(entry => `${entry.kind}:${entry.id}`));
+          return 'published';
+        }
+      );
+      expect(response.status).toBe(303);
+      expect(response.headers.get('Set-Cookie')).toContain(`${SESSION_COOKIE}=;`);
+      expect(await sessionStatus(issuer.id)).toBe('revoked');
+      expect(published).toContain(`session:${issuer.id}`);
+      for (const family of [noUri, badUri, valid]) {
+        expect((await familyRow(family.id)).status).toBe('revoked');
+        expect(published).toContain(`third_party_family:${family.id}`);
+      }
+      expect(await queuedLogouts([noUri.id, badUri.id, valid.id])).toEqual([valid.id]);
+    }
+  );
+
+  it('moves the families of a repeated sign-in, so one sign-out notifies every relying party', async () => {
+    const accountId = await insertAccount(owner);
+    const first = await issuerSession(accountId);
+    const before = await expiredFamily(accountId, first.id);
+    const elsewhere = await issuerSession(accountId);
+    const otherBrowser = await expiredFamily(accountId, elsewhere.id);
+
+    const second = await signInOver(accountId, first);
+    expect(await familyRow(before.id)).toEqual({ status: 'active', session: second.id });
+    expect(await sessionStatus(first.id)).toBe('revoked');
+    // The user is still signed in at the relying party: nothing is sent yet.
+    expect(await queuedLogouts([before.id])).toEqual([]);
+
+    const after = await expiredFamily(accountId, second.id);
+    await signIn.endSession(environment, second.hash);
+    expect(await queuedLogouts([before.id, after.id, otherBrowser.id])).toEqual(
+      [before.id, after.id].sort()
+    );
+    expect(await familyRow(otherBrowser.id)).toEqual({ status: 'active', session: elsewhere.id });
+  });
+
+  it('keeps a replaced session that still backs the web app or an organization grant', async () => {
+    const accountId = await insertAccount(owner);
+    const web = await issuerSession(accountId, randomBytes(32));
+    const webFamily = await expiredFamily(accountId, web.id);
+    const next = await signInOver(accountId, web);
+    expect(await sessionStatus(web.id)).toBe('active');
+    expect(await familyRow(webFamily.id)).toEqual({ status: 'active', session: next.id });
+
+    const proof = await issuerSession(accountId);
+    const { clientId, consentId } = await expiredFamily(accountId, proof.id);
+    await owner.query(
+      `INSERT INTO uts.third_party_grant_families (account_id, client_id, consent_id, scopes,
+         org_id, auth_time, amr, expires_at, selected_sso_browser_session_id,
+         selected_sso_connection, selected_sso_organization)
+       VALUES ($1, $2, $3, $4::text[], $5, now(), '{sso}', now() + interval '30 days', $6,
+         'conn_1', 'org_1')`,
+      [accountId, clientId, consentId, [SCOPE], randomUUID(), proof.id]
+    );
+    await signInOver(accountId, proof);
+    expect(await sessionStatus(proof.id)).toBe('active');
+  });
+
+  it('notifies the moved relying parties when the user signs out of the web app', async () => {
+    const accountId = await insertAccount(owner);
+    const handleHash = randomBytes(32);
+    const web = await issuerSession(accountId, handleHash);
+    const first = await expiredFamily(accountId, web.id);
+    const second = await signInOver(accountId, web);
+    const afterSecond = await expiredFamily(accountId, second.id);
+    // The session in between ends here; the web session follows to the newest one.
+    const third = await signInOver(accountId, second);
+
+    const ended = await endWeb(handleHash);
+    expect(ended.outcome).toBe('ended');
+    expect(await queuedLogouts([first.id, afterSecond.id])).toEqual(
+      [first.id, afterSecond.id].sort()
+    );
+    expect(await sessionStatus(web.id)).toBe('revoked');
+    expect(await sessionStatus(third.id)).toBe('revoked');
+    // A retry republishes the feed entries of both sessions.
+    const retry = await endWeb(handleHash);
+    if (retry.outcome !== 'already_ended') throw new Error(retry.outcome);
+    expect(retry.feedEntries.map(entry => entry.id).sort()).toEqual([web.id, third.id].sort());
+  });
+
+  it('ends both sets of relying parties after two replacements of the same handle-backed session', async () => {
+    const accountId = await insertAccount(owner);
+    const handleHash = randomBytes(32);
+    const web = await issuerSession(accountId, handleHash);
+    const before = await expiredFamily(accountId, web.id);
+    const first = await signInOver(accountId, web);
+    const during = await expiredFamily(accountId, first.id);
+    const second = await signInOver(accountId, web);
+    expect(await sessionStatus(first.id)).toBe('revoked');
+    expect((await endWeb(handleHash)).outcome).toBe('ended');
+    expect(await sessionStatus(second.id)).toBe('revoked');
+    for (const { id } of [before, during]) {
+      expect(await familyRow(id)).toEqual({ status: 'revoked', session: second.id });
+    }
+    expect(await queuedLogouts([before.id, during.id])).toEqual([before.id, during.id].sort());
+  });
+
+  it('leaves a newer web session alone when the one it replaced signs out', async () => {
+    const accountId = await insertAccount(owner);
+    const handleHash = randomBytes(32);
+    const web = await issuerSession(accountId, handleHash);
+    const family = await expiredFamily(accountId, web.id);
+    const next = await signInOver(accountId, web);
+    await owner.query(
+      `UPDATE uts.browser_sessions SET handle_hash = $2, handle_issued_at = now(),
+         handle_auth_time = now(), handle_amr = '{passkey}' WHERE id = $1`,
+      [next.id, randomBytes(32)]
+    );
+    expect((await endWeb(handleHash)).outcome).toBe('ended');
+    expect(await sessionStatus(next.id)).toBe('active');
+    expect(await familyRow(family.id)).toEqual({ status: 'active', session: next.id });
+    expect(await queuedLogouts([family.id])).toEqual([]);
+  });
+
+  it('ends the moved families when signing out everywhere races a repeated sign-in', async () => {
+    const accountId = await insertAccount(owner);
+    const handleHash = randomBytes(32);
+    const web = await issuerSession(accountId, handleHash);
+    const family = await expiredFamily(accountId, web.id);
+    const signingIn = await db.connect('uts_app_a');
+    const { rows } = await signingIn.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    const locked = Promise.withResolvers<void>();
+    const proceed = Promise.withResolvers<void>();
+    const signedIn = new IdentityStore(signingIn).transaction(async tx => {
+      await lockReplacedSession(tx, web.hash, { checkedAccountId: accountId });
+      locked.resolve();
+      await proceed.promise;
+      return openBrowserSession(
+        tx,
+        {
+          environment,
+          network,
+          sessionTokenHash: randomBytes(32),
+          replacedSessionTokenHash: web.hash,
+        },
+        accountId,
+        'passkey',
+        {}
+      );
+    });
+    await Promise.race([locked.promise, signedIn]);
+    const endedAll = new IdentityStore(app).transaction(tx =>
+      endAllWebSessions(tx, {
+        environment,
+        handleHash,
+        assertion: {
+          jkt: randomBytes(32),
+          jti: randomUUID(),
+          expiresAt: new Date(Date.now() + 60_000),
+        },
+      })
+    );
+    try {
+      await waitForLockWaiters(owner, rows[0].pid, 1);
+    } finally {
+      proceed.resolve();
+      await Promise.allSettled([signedIn, endedAll]);
+    }
+    const next = await signedIn;
+    expect((await endedAll).outcome).toBe('ended');
+    expect(await sessionStatus(next.id)).toBe('revoked');
+    expect(await familyRow(family.id)).toEqual({ status: 'revoked', session: next.id });
+    expect(await queuedLogouts([family.id])).toEqual([family.id]);
+  });
+
+  it("ends another account's replaced session with its Logout Tokens", async () => {
+    const previous = await insertAccount(owner);
+    const next = await insertAccount(owner);
+    const replaced = await issuerSession(previous);
+    const family = await expiredFamily(previous, replaced.id);
+    const signedIn = await signInOver(next, replaced);
+    expect(await sessionStatus(replaced.id)).toBe('revoked');
+    expect(await sessionStatus(signedIn.id)).toBe('active');
+    expect(await familyRow(family.id)).toEqual({ status: 'revoked', session: replaced.id });
+    expect(await queuedLogouts([family.id])).toEqual([family.id]);
+  });
+
+  it('signs in over a cookie that names no live session', async () => {
+    const accountId = await insertAccount(owner);
+    const ended = await issuerSession(accountId);
+    await signIn.endSession(environment, ended.hash);
+    for (const replaced of [ended, { hash: randomBytes(32) }]) {
+      expect(await sessionStatus((await signInOver(accountId, replaced)).id)).toBe('active');
     }
   });
 });

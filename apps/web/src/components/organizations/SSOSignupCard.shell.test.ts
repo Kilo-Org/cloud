@@ -18,7 +18,7 @@ jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     organizations: {
       sso: {
-        getConfig: { queryOptions: () => ({}) },
+        getConfig: { queryOptions: (_input: unknown, options: unknown) => options },
         generateAdminPortalLink: { mutationOptions: () => ({}) },
       },
     },
@@ -159,5 +159,67 @@ describe('SSOSignupCard', () => {
     expect(markup).toContain('Single Sign-On (SSO)');
     expect(markup).toContain('SSO is not configured for this organization.');
     expect(markup).not.toContain('kilo.ai/setup-sso');
+  });
+
+  it('renders a server-loaded false status without querying WorkOS on the client', () => {
+    setStatusQuery({ isLoading: true, error: new Error('client read failed') });
+
+    const markup = renderToStaticMarkup(
+      createElement(SSOSignupCard, {
+        organization,
+        role: 'owner' as const,
+        shell: true,
+        initialSsoConfig: false,
+      })
+    );
+
+    expect(markup).toContain('SSO is not configured for this organization.');
+    expect(markup).not.toContain('Could not load SSO settings');
+    expect(mockUseQuery).toHaveBeenCalledWith(expect.objectContaining({ enabled: false }));
+  });
+
+  it('renders a server-loaded configuration without querying WorkOS on the client', () => {
+    setStatusQuery({ isLoading: true, error: new Error('client read failed') });
+
+    const markup = renderToStaticMarkup(
+      createElement(SSOSignupCard, {
+        organization,
+        role: 'owner' as const,
+        shell: true,
+        initialSsoConfig: {
+          kind: 'status',
+          isDomainVerified: false,
+          hasConnection: true,
+          domain: 'example.com',
+        },
+      })
+    );
+
+    expect(markup).toContain('SSO Configured');
+    expect(markup).not.toContain('Could not load SSO settings');
+    expect(mockUseQuery).toHaveBeenCalledWith(expect.objectContaining({ enabled: false }));
+  });
+
+  it('renders inherited SSO immediately without querying WorkOS', () => {
+    setStatusQuery({ isLoading: true, error: new Error('client read failed') });
+
+    const markup = renderToStaticMarkup(
+      createElement(SSOSignupCard, {
+        organization: {
+          ...organization,
+          effectiveSsoPolicy: {
+            required: true,
+            source: 'direct_parent',
+            domains: ['parent.example.com'],
+            configurationError: false,
+          },
+        },
+        role: 'owner' as const,
+        shell: true,
+      })
+    );
+
+    expect(markup).toContain('Managed by parent organization');
+    expect(mockUseQuery).toHaveBeenCalledWith(expect.objectContaining({ enabled: false }));
   });
 });

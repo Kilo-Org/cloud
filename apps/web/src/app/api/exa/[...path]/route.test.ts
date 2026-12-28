@@ -824,7 +824,7 @@ describe('POST /api/exa/[...path]', () => {
       expect(mockedRecordExaUsage).not.toHaveBeenCalled();
     });
 
-    it('does not record cost when costDollars is missing', async () => {
+    it('reports a completed call whose cost Exa omitted, and records no guess', async () => {
       setUserAuth();
       mockedFetch.mockResolvedValue(makeUpstreamResponse({ results: [] }));
 
@@ -833,7 +833,13 @@ describe('POST /api/exa/[...path]', () => {
       await flushAfterCallbacks();
 
       expect(mockedRecordExaUsage).not.toHaveBeenCalled();
-      expect(mockedCaptureException).not.toHaveBeenCalled();
+      expect(mockedCaptureException).toHaveBeenCalledTimes(1);
+      expect(mockedCaptureException).toHaveBeenCalledWith(
+        expect.any(Error),
+        expect.objectContaining({
+          tags: expect.objectContaining({ usage_failure_stage: 'cost_missing' }),
+        })
+      );
     });
 
     it('does not record cost when costDollars is zero', async () => {

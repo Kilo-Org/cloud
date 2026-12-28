@@ -1,3 +1,4 @@
+import { PatRecordSchema as CanonicalPatRecordSchema } from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   MAX_PENDING_LOOKUPS,
@@ -5,10 +6,12 @@ import {
   PAT_LOOKUPS_PER_SECOND_PER_ADDRESS,
   PAT_LOOKUP_TIMEOUT_MS,
   PAT_MAX_STALE_MS,
+  PAT_SSO_MAX_STALE_MS,
   PAT_NEGATIVE_TTL_MS,
   PAT_POSITIVE_TTL_MS,
   PAT_PREFIX,
   PAT_SHARED_CACHE_TIMEOUT_MS,
+  PatRecordSchema,
   createPatString,
   createVerifier,
   hashPat,
@@ -730,6 +733,46 @@ describe('fail-closed lookups', () => {
     await verify();
     expect(lookup.hashes).toHaveLength(2);
   });
+
+  it('bypasses stale-while-revalidate for SSO-backed PATs so retired connections stop immediately after positive TTL', async () => {
+    expect(PAT_SSO_MAX_STALE_MS).toBe(0);
+    const ssoPat = createPatString();
+    lookup.records.set(await hashPat(ssoPat), record({ org: 'org-1', ssoOrg: 'org_workos_1' }));
+    expect(await verify(ssoPat, { org: 'org-1' })).toMatchObject({ ok: true });
+    await drain(h.background);
+    expect(lookup.hashes).toHaveLength(1);
+
+    // Within the 60 s positive TTL the cached SSO PAT serves normally without a lookup.
+    advance(PAT_POSITIVE_TTL_MS - 1);
+    expect(await verify(ssoPat, { org: 'org-1' })).toMatchObject({ ok: true });
+    expect(lookup.hashes).toHaveLength(1);
+
+    // At 60 s expiry, UTS reports `not_found` (connection retired): must revalidate synchronously
+    // and refuse immediately with 401 instead of serving stale for 10 minutes.
+    lookup.answer = 'not_found';
+    advance(1);
+    expect(await verify(ssoPat, { org: 'org-1' })).toMatchObject({
+      ok: false,
+      status: 401,
+      reason: 'pat_not_found',
+    });
+    expect(lookup.hashes).toHaveLength(2);
+  });
+
+  it('fails closed with 503 for an expired SSO-backed PAT when UTS lookup is unavailable', async () => {
+    const ssoPat = createPatString();
+    lookup.records.set(await hashPat(ssoPat), record({ org: 'org-1', ssoOrg: 'org_workos_1' }));
+    expect(await verify(ssoPat, { org: 'org-1' })).toMatchObject({ ok: true });
+    await drain(h.background);
+
+    lookup.answer = 'throw';
+    advance(PAT_POSITIVE_TTL_MS);
+    expect(await verify(ssoPat, { org: 'org-1' })).toMatchObject({
+      ok: false,
+      status: 503,
+      reason: 'pat_lookup_unavailable',
+    });
+  });
 });
 
 describe('merging and the per-address limit', () => {
@@ -781,6 +824,24 @@ describe('merging and the per-address limit', () => {
     for (let i = 0; i < PAT_LOOKUPS_PER_SECOND_PER_ADDRESS; i++) await verify(createPatString());
     expect(await verify(createPatString())).toMatchObject({ status: 429 });
     expect(await verify()).toMatchObject({ ok: true });
+  });
+});
+
+describe('canonical PAT record schema', () => {
+  it('aliases the sts-contracts schema by reference', () => {
+    expect(PatRecordSchema).toBe(CanonicalPatRecordSchema);
+  });
+
+  it('rejects malformed audience values accepted by the looser STS audience schema', () => {
+    const record = {
+      patId: 'pat-1',
+      subject: 'user-1',
+      audience: '1gateway',
+      scope: '1gateway:inference',
+      org: null,
+      expiresAt: 1_900_000_000,
+    };
+    expect(PatRecordSchema.safeParse(record).success).toBe(false);
   });
 });
 

@@ -71,6 +71,8 @@ export const UTS_CLIENT_ATTESTATION_HEADERS = {
 export const UTS_CLIENT_ATTESTATION_TYP = 'oauth-client-attestation+jwt';
 export const UTS_CLIENT_ATTESTATION_POP_TYP = 'oauth-client-attestation-pop+jwt';
 export const UTS_ATTEST_JWT_CLIENT_AUTH = 'attest_jwt_client_auth';
+export const UTS_CHALLENGE_PATH = '/attestation/challenge';
+export const UTS_CLIENT_ATTESTATION_CHALLENGE_HEADER = 'OAuth-Client-Attestation-Challenge';
 
 export const UTS_EMAIL_START_ATTESTATION_TYPES = [
   'app_attest_key',
@@ -83,6 +85,28 @@ export type UtsEmailStartAttestationType = z.infer<typeof UtsEmailStartAttestati
 export const UTS_ATTESTATION_TYPES = [...UTS_EMAIL_START_ATTESTATION_TYPES, 'e2e_ed25519'] as const;
 export const UtsAttestationTypeSchema = z.enum(UTS_ATTESTATION_TYPES);
 export type UtsAttestationType = z.infer<typeof UtsAttestationTypeSchema>;
+
+/** Whether an attestation type carries no device key id: Play Integrity and the E2E test type. */
+export const UTS_ATTESTATION_KEYLESS = {
+  app_attest_key: false,
+  app_attest_assertion: false,
+  play_integrity: true,
+  e2e_ed25519: true,
+} as const satisfies Record<UtsAttestationType, boolean>;
+
+export type UtsKeylessAttestationType = {
+  [T in UtsAttestationType]: (typeof UTS_ATTESTATION_KEYLESS)[T] extends true ? T : never;
+}[UtsAttestationType];
+
+export const UTS_KEYLESS_ATTESTATION_TYPES = UTS_ATTESTATION_TYPES.filter(
+  (type): type is UtsKeylessAttestationType => UTS_ATTESTATION_KEYLESS[type]
+);
+
+export function isKeylessAttestationType(
+  type: UtsAttestationType
+): type is UtsKeylessAttestationType {
+  return UTS_ATTESTATION_KEYLESS[type];
+}
 
 /**
  * The longest `attestation` value, in characters: an App Attest attestation object with its

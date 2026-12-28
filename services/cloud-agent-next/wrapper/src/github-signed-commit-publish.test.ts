@@ -87,7 +87,7 @@ const run = async ({ remoteUrl, origin, scenario: runScenario = 'new' }) => {
     workspacePath: '/workspace',
     ...(remoteUrl === undefined ? {} : { remoteUrl }),
     branch: 'feature/work',
-    trackingUpstream: false,
+    upstream: undefined,
     env: { GH_TOKEN: 'token' },
     log: () => {},
     fetchImpl: async (url, init) => {

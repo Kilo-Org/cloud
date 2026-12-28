@@ -2,11 +2,15 @@ import 'server-only';
 
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
+  organizationRootIdSql,
+  resolveOrganizationRootId,
+} from '@kilocode/db/organization-entitlement';
+import {
   github_review_repository_assignments,
   organizations,
   platform_integrations,
 } from '@kilocode/db/schema';
-import { and, eq, inArray, isNull, or } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { platformIntegrationHealthSql } from '@/lib/integrations/core/health';
 import type { PlatformIntegration } from '@kilocode/db/schema';
@@ -58,7 +62,7 @@ export async function getGitHubReviewOrganizationFamily(
     .limit(1);
   if (!holder || holder.deleted_at !== null) return null;
 
-  const rootOrganizationId = holder.parent_organization_id ?? holder.id;
+  const rootOrganizationId = resolveOrganizationRootId(holder);
   if (rootOrganizationId !== holder.id) {
     const [root] = await client
       .select({ id: organizations.id })
@@ -117,6 +121,28 @@ export async function listGitHubReviewRepositoryAssignments(
     .where(eq(github_review_repository_assignments.github_installation_id, githubInstallationId));
 }
 
+export async function listGitHubReviewRepositoryAssignmentsForInstallations(
+  githubInstallationIds: readonly string[],
+  client: AssignmentDb = db
+): Promise<GitHubReviewRepositoryAssignmentRow[]> {
+  if (githubInstallationIds.length === 0) return [];
+  return client
+    .select({
+      id: github_review_repository_assignments.id,
+      github_installation_id: github_review_repository_assignments.github_installation_id,
+      repository_id: github_review_repository_assignments.repository_id,
+      organization_id: github_review_repository_assignments.organization_id,
+      created_by: github_review_repository_assignments.created_by,
+      created_at: github_review_repository_assignments.created_at,
+    })
+    .from(github_review_repository_assignments)
+    .where(
+      inArray(github_review_repository_assignments.github_installation_id, [
+        ...githubInstallationIds,
+      ])
+    );
+}
+
 export async function listGitHubReviewRepositoryAssignmentsForOrganization(
   organizationId: string,
   client: AssignmentDb = db
@@ -160,6 +186,87 @@ export async function findGitHubReviewRepositoryAssignment(
 }
 
 /**
+ * Whether the organization is in the review family of the workflow holder. The
+ * predicate mirrors `getGitHubReviewOrganizationFamily`: a live holder belongs
+ * to its own family, and to its live root's family when its parent is live.
+ */
+function organizationInReviewFamilySql(holderOrganizationId: SQL, organizationId: SQL): SQL {
+  return sql`EXISTS (
+    SELECT 1
+    FROM organizations holder
+    WHERE holder.id = ${holderOrganizationId}
+      AND holder.deleted_at IS NULL
+      AND (
+        ${organizationId} = holder.id
+        OR EXISTS (
+          SELECT 1
+          FROM organizations root
+          WHERE root.id = ${organizationRootIdSql(
+            sql`holder.parent_organization_id`,
+            sql`holder.id`
+          )}
+            AND root.deleted_at IS NULL
+            AND (
+              ${organizationId} = root.id
+              OR EXISTS (
+                SELECT 1
+                FROM organizations child
+                WHERE child.id = ${organizationId}
+                  AND child.parent_organization_id = root.id
+                  AND child.deleted_at IS NULL
+              )
+            )
+        )
+      )
+  )`;
+}
+
+function reviewAssignmentWorkflowFamilySql(): SQL {
+  return sql`EXISTS (
+    SELECT 1
+    FROM platform_integrations
+    WHERE platform_integrations.github_installation_id = ${github_review_repository_assignments.github_installation_id}
+      AND platform_integrations.platform = ${PLATFORM.GITHUB}
+      AND platform_integrations.github_connection_role = 'workflow'
+      AND platform_integrations.owned_by_organization_id IS NOT NULL
+      AND ${platformIntegrationHealthSql()}
+      AND ${organizationInReviewFamilySql(
+        sql`platform_integrations.owned_by_organization_id`,
+        sql`${github_review_repository_assignments.organization_id}`
+      )}
+  )`;
+}
+
+/**
+ * Whether the organization has any repository delegated to it on one of these
+ * installations. Runtime authorization uses it to admit an agent-only row for
+ * code review work, and nothing else.
+ */
+export async function hasGitHubReviewRepositoryAssignmentForOrganizationOnInstallations(
+  githubInstallationIds: readonly string[],
+  organizationId: string,
+  repositoryId?: number,
+  client: AssignmentDb = db
+): Promise<boolean> {
+  if (githubInstallationIds.length === 0) return false;
+  const [assignment] = await client
+    .select({ id: github_review_repository_assignments.id })
+    .from(github_review_repository_assignments)
+    .where(
+      and(
+        inArray(github_review_repository_assignments.github_installation_id, githubInstallationIds),
+        eq(github_review_repository_assignments.organization_id, organizationId),
+        repositoryId === undefined
+          ? undefined
+          : eq(github_review_repository_assignments.repository_id, repositoryId),
+        reviewAssignmentWorkflowFamilySql()
+      )
+    )
+    .limit(1);
+  return assignment !== undefined;
+}
+
+/**
  * Whether the organization has any repository delegated to it on this
  * installation. Runtime authorization uses it to admit an agent-only row for
  * code review work, and nothing else.
@@ -170,21 +277,12 @@ export async function hasGitHubReviewRepositoryAssignmentForOrganization(
   repositoryId?: number,
   client: AssignmentDb = db
 ): Promise<boolean> {
-  const [assignment] = await client
-    .select({ id: github_review_repository_assignments.id })
-    .from(github_review_repository_assignments)
-    .where(
-      and(
-        eq(github_review_repository_assignments.github_installation_id, githubInstallationId),
-        eq(github_review_repository_assignments.organization_id, organizationId),
-        repositoryId === undefined
-          ? undefined
-          : eq(github_review_repository_assignments.repository_id, repositoryId)
-      )
-    )
-    .limit(1);
-  if (assignment === undefined) return false;
-  return isOrganizationInGitHubReviewFamily(githubInstallationId, organizationId, client);
+  return hasGitHubReviewRepositoryAssignmentForOrganizationOnInstallations(
+    [githubInstallationId],
+    organizationId,
+    repositoryId,
+    client
+  );
 }
 
 /**
@@ -235,27 +333,53 @@ export async function resolveReviewRoutingIntegration(
   ) {
     return { status: 'workflow' };
   }
-  const assignment = await findGitHubReviewRepositoryAssignment(
-    workflowIntegration.github_installation_id,
-    repositoryId,
-    client
-  );
-  if (!assignment || assignment.organization_id === workflowIntegration.owned_by_organization_id) {
+  const [assignment] = await client
+    .select({
+      assignmentOrganizationId: github_review_repository_assignments.organization_id,
+      inFamily: sql<boolean>`${organizationInReviewFamilySql(
+        sql`${workflowIntegration.owned_by_organization_id}`,
+        sql`${github_review_repository_assignments.organization_id}`
+      )}`,
+      integration: platform_integrations,
+    })
+    .from(github_review_repository_assignments)
+    .leftJoin(
+      platform_integrations,
+      and(
+        eq(
+          platform_integrations.owned_by_organization_id,
+          github_review_repository_assignments.organization_id
+        ),
+        eq(platform_integrations.platform, PLATFORM.GITHUB),
+        eq(
+          platform_integrations.github_installation_id,
+          github_review_repository_assignments.github_installation_id
+        ),
+        inArray(platform_integrations.github_connection_role, ['workflow', 'agent_only']),
+        platformIntegrationHealthSql()
+      )
+    )
+    .where(
+      and(
+        eq(
+          github_review_repository_assignments.github_installation_id,
+          workflowIntegration.github_installation_id
+        ),
+        eq(github_review_repository_assignments.repository_id, repositoryId)
+      )
+    )
+    .limit(1);
+  if (
+    !assignment ||
+    assignment.assignmentOrganizationId === workflowIntegration.owned_by_organization_id
+  ) {
     return { status: 'workflow' };
   }
-  const family = await getGitHubReviewOrganizationFamily(
-    workflowIntegration.owned_by_organization_id,
-    client
-  );
-  if (!family?.organizationIds.includes(assignment.organization_id)) {
+  if (!assignment.inFamily) {
     return { status: 'unavailable' };
   }
-  const integration = await getHealthyOrganizationLinkForInstallation(
-    assignment.organization_id,
-    workflowIntegration.github_installation_id,
-    client
-  );
-  return integration ? { status: 'assigned', integration } : { status: 'unavailable' };
+  const integration = assignment.integration as unknown as PlatformIntegration | null;
+  return integration?.id ? { status: 'assigned', integration } : { status: 'unavailable' };
 }
 
 export async function deleteGitHubReviewRepositoryAssignmentsForInstallation(
@@ -267,16 +391,25 @@ export async function deleteGitHubReviewRepositoryAssignmentsForInstallation(
     .where(eq(github_review_repository_assignments.github_installation_id, githubInstallationId));
 }
 
+function isGitHubRepositoryId(id: unknown): id is number {
+  return typeof id === 'number' && Number.isSafeInteger(id) && id > 0;
+}
+
 /** The numeric repository id a review names, from the integration's cached list. */
 export async function findGitHubRepositoryIdForReview(
   integration: PlatformIntegration,
   repoFullName: string,
   client: AssignmentDb = db
 ): Promise<number | null> {
+  const normalizedRepoFullName = repoFullName.toLowerCase();
+  const matchesRepo = (
+    repository: NonNullable<PlatformIntegration['repositories']>[number] | undefined
+  ) =>
+    isGitHubRepositoryId(repository?.id) &&
+    typeof repository?.full_name === 'string' &&
+    repository.full_name.toLowerCase() === normalizedRepoFullName;
   const cached = Array.isArray(integration.repositories)
-    ? integration.repositories.find(
-        repository => typeof repository?.id === 'number' && repository.full_name === repoFullName
-      )
+    ? integration.repositories.find(matchesRepo)
     : undefined;
   if (cached) return cached.id as number;
   if (!integration.github_installation_id) return null;
@@ -287,14 +420,13 @@ export async function findGitHubRepositoryIdForReview(
       and(
         eq(platform_integrations.platform, PLATFORM.GITHUB),
         eq(platform_integrations.github_installation_id, integration.github_installation_id),
-        eq(platform_integrations.github_connection_role, 'workflow')
+        eq(platform_integrations.github_connection_role, 'workflow'),
+        platformIntegrationHealthSql()
       )
     )
     .limit(1);
   const match = Array.isArray(workflow?.repositories)
-    ? workflow.repositories.find(
-        repository => typeof repository?.id === 'number' && repository.full_name === repoFullName
-      )
+    ? workflow.repositories.find(matchesRepo)
     : undefined;
   return match ? (match.id as number) : null;
 }
@@ -316,13 +448,16 @@ export async function isOrganizationInGitHubReviewFamily(
       and(
         eq(platform_integrations.github_installation_id, githubInstallationId),
         eq(platform_integrations.platform, PLATFORM.GITHUB),
-        eq(platform_integrations.github_connection_role, 'workflow')
+        eq(platform_integrations.github_connection_role, 'workflow'),
+        platformIntegrationHealthSql(),
+        organizationInReviewFamilySql(
+          sql`${platform_integrations.owned_by_organization_id}`,
+          sql`${organizationId}`
+        )
       )
     )
     .limit(1);
-  if (!holder?.organizationId) return false;
-  const family = await getGitHubReviewOrganizationFamily(holder.organizationId, client);
-  return family?.organizationIds.includes(organizationId) ?? false;
+  return holder !== undefined;
 }
 
 export async function assignGitHubReviewRepository(input: {

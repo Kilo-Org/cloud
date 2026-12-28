@@ -1,16 +1,18 @@
 import { beforeEach, describe, expect, it } from '@jest/globals';
-import type { PoolClient } from 'pg';
+import { Client, type PoolClient } from 'pg';
 import {
   organization_sso_domains,
   organizations,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { cleanupDbForTest, db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { linkWorkos } from './link-workos';
 import { linkWorkOsOrganization } from './workos-organization-link';
+import { invalidateAllOrganizationSsoStatus, readOrganizationSsoStatus } from './sso-status';
+import { invalidateAllSsoDiscoveryWorkosFallback } from '@/lib/auth/sso-discovery-workos-fallback';
 
 const mockGetWorkOsClient = jest.fn<Promise<unknown>, [unknown]>();
 jest.mock('@/lib/workos', () => ({
@@ -19,6 +21,11 @@ jest.mock('@/lib/workos', () => ({
 
 const mockGetOrganization = jest.fn<Promise<{ id: string; externalId: string | null }>, [string]>();
 const mockUpdateOrganization = jest.fn<Promise<unknown>, [unknown]>();
+const mockGetOrganizationByExternalId = jest.fn<
+  Promise<{ id: string; name: string; domains: { domain: string; state: string }[] }>,
+  [string]
+>();
+const mockListConnections = jest.fn<Promise<{ data: { id: string }[] }>, [unknown]>();
 
 async function seedOrganization(name: string, ssoDomain: string | null = null) {
   const owner = await insertTestUser();
@@ -80,13 +87,22 @@ describe('linkWorkos', () => {
   beforeEach(cleanupDbForTest);
 
   beforeEach(() => {
-    mockGetOrganization.mockClear();
-    mockUpdateOrganization.mockClear();
+    invalidateAllOrganizationSsoStatus();
+    invalidateAllSsoDiscoveryWorkosFallback();
+    mockGetOrganization.mockReset();
+    mockUpdateOrganization.mockReset();
+    mockGetOrganizationByExternalId.mockReset();
+    mockListConnections.mockReset();
+    mockListConnections.mockResolvedValue({ data: [] });
     mockGetWorkOsClient.mockReset();
     mockGetWorkOsClient.mockResolvedValue({
       organizations: {
         getOrganization: (id: string) => mockGetOrganization(id),
+        getOrganizationByExternalId: (id: string) => mockGetOrganizationByExternalId(id),
         updateOrganization: (input: unknown) => mockUpdateOrganization(input),
+      },
+      sso: {
+        listConnections: (input: unknown) => mockListConnections(input),
       },
     });
   });
@@ -368,9 +384,165 @@ describe('linkWorkos', () => {
     await expect(organizationAuthorityVersion(target.id)).resolves.toBeGreaterThan(targetVersion);
   });
 
+  it('invalidates cached SSO status for the target and predecessor on a successful move', async () => {
+    const workosOrgId = 'org_workos_cache_success';
+    const target = await seedOrganization(`Link cache success ${crypto.randomUUID()}`);
+    const previous = await seedOrganization(`Link cache success previous ${crypto.randomUUID()}`);
+    await db
+      .update(organizations)
+      .set({ external_org_id: workosOrgId })
+      .where(eq(organizations.id, previous.id));
+    mockGetOrganizationByExternalId.mockResolvedValue({
+      id: 'workos_org_cached_success',
+      name: 'Cached Success Organization',
+      domains: [],
+    });
+    await readOrganizationSsoStatus(target.id);
+    await readOrganizationSsoStatus(previous.id);
+    expect(mockGetOrganizationByExternalId).toHaveBeenCalledTimes(2);
+
+    mockGetOrganization.mockResolvedValue({ id: workosOrgId, externalId: previous.id });
+    mockUpdateOrganization.mockResolvedValue({});
+    await linkWorkos(target.id, workosOrgId);
+
+    await readOrganizationSsoStatus(target.id);
+    await readOrganizationSsoStatus(previous.id);
+    expect(mockGetOrganizationByExternalId).toHaveBeenCalledTimes(4);
+    expect(
+      mockGetOrganizationByExternalId.mock.calls.filter(
+        ([organizationId]) => organizationId === previous.id
+      )
+    ).toHaveLength(2);
+  });
+
+  it('invalidates cached SSO status for the target and predecessor when updating the WorkOS organization fails', async () => {
+    const workosOrgId = 'org_workos_cache_failure';
+    const target = await seedOrganization(`Link cache failure ${crypto.randomUUID()}`);
+    const previous = await seedOrganization(`Link cache failure previous ${crypto.randomUUID()}`);
+    await db
+      .update(organizations)
+      .set({ external_org_id: workosOrgId })
+      .where(eq(organizations.id, previous.id));
+    mockGetOrganizationByExternalId.mockResolvedValue({
+      id: 'workos_org_cached_failure',
+      name: 'Cached Failure Organization',
+      domains: [],
+    });
+    await readOrganizationSsoStatus(target.id);
+    await readOrganizationSsoStatus(previous.id);
+    expect(mockGetOrganizationByExternalId).toHaveBeenCalledTimes(2);
+
+    mockGetOrganization.mockResolvedValue({ id: workosOrgId, externalId: previous.id });
+    mockUpdateOrganization.mockRejectedValue(new Error('WorkOS write failed'));
+    await expect(linkWorkos(target.id, workosOrgId)).rejects.toThrow('WorkOS write failed');
+
+    await readOrganizationSsoStatus(target.id);
+    await readOrganizationSsoStatus(previous.id);
+    expect(mockGetOrganizationByExternalId).toHaveBeenCalledTimes(4);
+    expect(
+      mockGetOrganizationByExternalId.mock.calls.filter(
+        ([organizationId]) => organizationId === previous.id
+      )
+    ).toHaveLength(2);
+  });
+
+  it('invalidates cached SSO status for the target and predecessor when the transaction fails after updating WorkOS', async () => {
+    const workosOrgId = `org_workos_cache_commit_${crypto.randomUUID()}`;
+    const target = await seedOrganization(`Link cache commit ${crypto.randomUUID()}`);
+    const previous = await seedOrganization(`Link cache commit previous ${crypto.randomUUID()}`);
+    await db
+      .update(organizations)
+      .set({ external_org_id: workosOrgId })
+      .where(eq(organizations.id, previous.id));
+    mockGetOrganizationByExternalId.mockResolvedValue({
+      id: `workos_org_cached_commit_${crypto.randomUUID()}`,
+      name: 'Cached Commit Organization',
+      domains: [],
+    });
+    await readOrganizationSsoStatus(target.id);
+    await readOrganizationSsoStatus(previous.id);
+    expect(mockGetOrganizationByExternalId).toHaveBeenCalledTimes(2);
+
+    mockGetOrganization.mockResolvedValue({ id: workosOrgId, externalId: previous.id });
+    mockUpdateOrganization.mockResolvedValue({});
+
+    const suffix = crypto.randomUUID().replaceAll('-', '');
+    const failFunction = `fail_workos_commit_${suffix}`;
+    const failTrigger = `trg_workos_commit_${suffix}`;
+    try {
+      await db.execute(
+        sql.raw(
+          `CREATE FUNCTION ${failFunction}() RETURNS trigger LANGUAGE plpgsql AS $$ ` +
+            `BEGIN RAISE EXCEPTION 'simulated commit failure'; END; $$`
+        )
+      );
+      await db.execute(
+        sql.raw(
+          `CREATE CONSTRAINT TRIGGER ${failTrigger} AFTER UPDATE ON organizations ` +
+            `DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION ${failFunction}()`
+        )
+      );
+      // The provider write succeeds inside the transaction before its deferred check fails COMMIT.
+      await expect(linkWorkos(target.id, workosOrgId)).rejects.toMatchObject({
+        cause: { message: 'simulated commit failure' },
+      });
+      expect(mockUpdateOrganization).toHaveBeenCalledWith({
+        organization: workosOrgId,
+        externalId: target.id,
+      });
+      await expect(bindingOf(target.id)).resolves.toBeNull();
+      await expect(bindingOf(previous.id)).resolves.toBe(workosOrgId);
+    } finally {
+      await db.execute(sql.raw(`DROP TRIGGER IF EXISTS ${failTrigger} ON organizations`));
+      await db.execute(sql.raw(`DROP FUNCTION IF EXISTS ${failFunction}()`));
+    }
+
+    await readOrganizationSsoStatus(target.id);
+    await readOrganizationSsoStatus(previous.id);
+    expect(mockGetOrganizationByExternalId).toHaveBeenCalledTimes(4);
+    expect(
+      mockGetOrganizationByExternalId.mock.calls.filter(
+        ([organizationId]) => organizationId === previous.id
+      )
+    ).toHaveLength(2);
+  });
+
   it('changes nothing for an organization that no longer exists', async () => {
     await expect(linkWorkos(crypto.randomUUID(), 'org_workos_orphan')).resolves.toBeNull();
     expect(mockGetOrganization).not.toHaveBeenCalled();
     expect(mockUpdateOrganization).not.toHaveBeenCalled();
+  });
+
+  it('locks organizations without computing SSO domains in the lock select', async () => {
+    const target = await seedOrganization(`Link lock lookup ${crypto.randomUUID()}`);
+    mockGetOrganization.mockResolvedValue({ id: 'org_workos_lock_lookup', externalId: null });
+    const queryTexts: string[] = [];
+    const originalQuery = Client.prototype.query;
+    const querySpy = jest.spyOn(Client.prototype, 'query').mockImplementation(function (
+      this: Client,
+      ...args: unknown[]
+    ) {
+      const [first] = args;
+      if (typeof first === 'string') queryTexts.push(first);
+      else if (
+        first !== null &&
+        typeof first === 'object' &&
+        'text' in first &&
+        typeof first.text === 'string'
+      )
+        queryTexts.push(first.text);
+      return Reflect.apply(originalQuery, this, args) as ReturnType<typeof Client.prototype.query>;
+    });
+    try {
+      await linkWorkos(target.id, 'org_workos_lock_lookup');
+    } finally {
+      querySpy.mockRestore();
+    }
+
+    const lockSelects = queryTexts.filter(
+      query => query.includes('from "organizations"') && query.toLowerCase().includes('for update')
+    );
+    expect(lockSelects.length).toBeGreaterThan(0);
+    for (const query of lockSelects) expect(query).not.toContain('organization_sso_domains');
   });
 });

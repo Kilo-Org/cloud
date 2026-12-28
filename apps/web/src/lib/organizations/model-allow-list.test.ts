@@ -1,52 +1,21 @@
 import { describe, expect, test } from '@jest/globals';
-import type {
-  NormalizedOpenRouterResponse,
-  NormalizedProvider,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 import {
   computeModelAllowList,
   getCatalogModelIds,
   modelAccessListsForUpdate,
   modelDenyListForUpdateWithoutCatalog,
+  preserveModelAccessOnCatalogChange,
 } from '@/lib/organizations/model-allow-list';
+import { getEffectiveModelRestrictions } from '@/lib/organizations/model-restrictions';
+import type { Organization } from '@kilocode/db/schema';
+import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
+  MODEL_RESTRICTIONS_PLAN,
   getEnforcedModelAllowList,
+  hasEnforcedModelRestrictions,
   readModelAllowList,
 } from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
-
-function buildSnapshot(
-  providers: Array<{ slug: string; models: string[]; byokOnly?: boolean }>
-): NormalizedOpenRouterResponse {
-  const mapped: NormalizedProvider[] = providers.map(({ slug, models, byokOnly }) => ({
-    name: slug,
-    displayName: slug,
-    slug,
-    ...(byokOnly ? { byokOnly } : {}),
-    dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
-    models: models.map(modelSlug => ({
-      slug: modelSlug,
-      name: modelSlug,
-      author: slug,
-      description: '',
-      context_length: 0,
-      input_modalities: [],
-      output_modalities: [],
-      group: 'other',
-      updated_at: '',
-      endpoint: {
-        provider_display_name: slug,
-        is_free: false,
-        pricing: { prompt: '0', completion: '0' },
-      },
-    })),
-  }));
-  return {
-    providers: mapped,
-    total_providers: mapped.length,
-    total_models: mapped.reduce((sum, p) => sum + p.models.length, 0),
-    generated_at: '2026-01-01T00:00:00Z',
-  };
-}
+import { buildOpenRouterSnapshot as buildSnapshot } from '@/tests/helpers/openrouter-snapshot.helper';
 
 describe('getCatalogModelIds', () => {
   test('collects normalized model ids across Kilo-route providers only', () => {
@@ -223,5 +192,78 @@ describe('getEnforcedModelAllowList', () => {
     );
     expect(getEnforcedModelAllowList({ plan: 'teams', settings })).toBeUndefined();
     expect(getEnforcedModelAllowList({ plan: 'enterprise', settings: {} })).toBeUndefined();
+  });
+});
+
+describe('hasEnforcedModelRestrictions', () => {
+  test('is true only for the canonical model-restrictions plan', () => {
+    expect(MODEL_RESTRICTIONS_PLAN).toBe('enterprise');
+    expect(hasEnforcedModelRestrictions({ plan: MODEL_RESTRICTIONS_PLAN })).toBe(true);
+    expect(hasEnforcedModelRestrictions({ plan: 'enterprise' })).toBe(true);
+    expect(hasEnforcedModelRestrictions({ plan: 'teams' })).toBe(false);
+    expect(
+      hasEnforcedModelRestrictions({ plan: 'free' } as unknown as Pick<Organization, 'plan'>)
+    ).toBe(false);
+  });
+});
+
+describe('getEffectiveModelRestrictions', () => {
+  function organizationWithPlan(plan: Organization['plan']): Organization {
+    return {
+      id: '00000000-0000-4000-8000-000000000001',
+      plan,
+      settings: {
+        provider_allow_list: ['openai'],
+        model_deny_list: ['a/model'],
+        model_allow_list: ['b/model'],
+      },
+    } as unknown as Organization;
+  }
+
+  test('enforces restrictions for the canonical plan and returns defaults for others', () => {
+    expect(getEffectiveModelRestrictions(organizationWithPlan('enterprise'))).toEqual({
+      requireModelInCurrentSnapshot: true,
+      providerAllowList: ['openai'],
+      modelDenyList: ['a/model'],
+      modelAllowList: new Set(['b/model']),
+      customLlmGrantee: {
+        organizationId: '00000000-0000-4000-8000-000000000001',
+        groupIds: [],
+      },
+    });
+    expect(getEffectiveModelRestrictions(organizationWithPlan('teams'))).toEqual({
+      requireModelInCurrentSnapshot: false,
+      modelDenyList: [],
+    });
+  });
+});
+
+describe('preserveModelAccessOnCatalogChange', () => {
+  function sqlParameters(value: unknown): unknown[] {
+    if (Array.isArray(value)) return value.flatMap(sqlParameters);
+    if (value === null || typeof value !== 'object') return [value];
+    if ('queryChunks' in value && Array.isArray(value.queryChunks)) {
+      return value.queryChunks.flatMap(sqlParameters);
+    }
+    if ('encoder' in value && 'value' in value) return [value.value];
+    return [];
+  }
+
+  test('parameterizes the enforced plan in catalog change SQL', async () => {
+    const executed: unknown[] = [];
+    const tx = {
+      execute: async (query: unknown) => {
+        executed.push(query);
+      },
+    } as unknown as DrizzleTransaction;
+
+    await preserveModelAccessOnCatalogChange(
+      tx,
+      new Set(['a/model', 'b/model']),
+      new Set(['a/model'])
+    );
+
+    const parameters = executed.flatMap(sqlParameters);
+    expect(parameters).toContain('enterprise');
   });
 });

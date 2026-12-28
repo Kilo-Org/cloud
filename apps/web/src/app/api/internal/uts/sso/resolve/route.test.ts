@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { and, eq, inArray } from 'drizzle-orm';
+import { inArray } from 'drizzle-orm';
 import {
   organization_sso_domains,
   organizations,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { Client, db } from '@kilocode/web-shared/lib/drizzle';
 import { UTS_AUTHORITY_VERSION_HEADER, UtsSsoResolveResponseSchema } from '@kilocode/uts-contracts';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import { POST } from './route';
@@ -75,6 +75,32 @@ const callJson = async (body: object, includeAuthorityVersion = true) => {
 };
 const deployment = jest.mocked(verifyInternalServiceCall);
 
+function queryText(call: unknown[]): string {
+  const config: unknown = call[0];
+  if (typeof config === 'string') return config;
+  if (config !== null && typeof config === 'object' && 'text' in config) {
+    const { text } = config;
+    return typeof text === 'string' ? text : '';
+  }
+  return '';
+}
+
+async function recordQueries<T>(
+  run: () => Promise<T>
+): Promise<{ result: T; statements: string[] }> {
+  const query = jest.spyOn(Client.prototype, 'query');
+  const before = query.mock.calls.length;
+  try {
+    const result = await run();
+    return {
+      result,
+      statements: query.mock.calls.slice(before).map(call => queryText(call)),
+    };
+  } finally {
+    query.mockRestore();
+  }
+}
+
 function workosNotFound(): Error {
   return Object.assign(new Error('Not Found'), { status: 404 });
 }
@@ -131,12 +157,7 @@ afterEach(async () => {
   if (organizationIds.length > 0) {
     await db
       .delete(uts_web_authority_versions)
-      .where(
-        and(
-          eq(uts_web_authority_versions.stream, 'organization'),
-          inArray(uts_web_authority_versions.subject, organizationIds)
-        )
-      );
+      .where(inArray(uts_web_authority_versions.subject, organizationIds));
     // A child's `parent_organization_id` is a RESTRICT reference, so break the links first.
     await db
       .update(organizations)
@@ -155,6 +176,7 @@ async function seedOrganization(input: {
   name?: string;
   parentId?: string | null;
   domains?: string[];
+  externalOrgId?: string | null;
   deleted?: boolean;
 }) {
   const id = randomUUID();
@@ -164,6 +186,7 @@ async function seedOrganization(input: {
     name: input.name ?? `Org ${id.slice(0, 8)}`,
     require_seats: false,
     parent_organization_id: input.parentId ?? null,
+    external_org_id: input.externalOrgId ?? null,
     ...(input.deleted ? { deleted_at: new Date().toISOString() } : {}),
   });
   if (input.domains !== undefined && input.domains.length > 0) {
@@ -326,6 +349,88 @@ describe('the domain branch', () => {
 
     expect({ status, body }).toEqual({ status: 400, body: { error: 'invalid_request' } });
   });
+
+  it('resolves an unclaimed domain in one statement', async () => {
+    const { result, statements } = await recordQueries(() =>
+      callJson({ kind: 'domain', domain: uniqueDomain() })
+    );
+
+    expect(result).toEqual({
+      status: 200,
+      cache: 'no-store',
+      body: { outcome: 'not_found' },
+    });
+    expect(mockWorkos).not.toHaveBeenCalled();
+    expect(statements.filter(text => /^\s*select\b/i.test(text))).toHaveLength(1);
+    expect(statements.filter(text => /^\s*(?:begin|commit|rollback)\b/i.test(text))).toHaveLength(
+      0
+    );
+    expect(statements).toHaveLength(1);
+  });
+
+  it('resolves a claimed domain and its version in one statement', async () => {
+    const domain = uniqueDomain();
+    const organizationId = await seedOrganization({ name: 'Versioned Domain', domains: [domain] });
+    const { workosOrganizationId } = seedWorkosOrganization({
+      appOrganizationId: organizationId,
+      domains: [domain],
+      connections: [{ id: 'conn_versioned2' }],
+    });
+    await db.insert(uts_web_authority_versions).values([
+      { stream: 'organization', subject: organizationId, source_version: 424_242 },
+      // Same subject on the user stream must never be read as the organization version.
+      { stream: 'user', subject: organizationId, source_version: 999_999 },
+    ]);
+
+    const { result, statements } = await recordQueries(() => callJson({ kind: 'domain', domain }));
+
+    expect(UtsSsoResolveResponseSchema.parse(result.body)).toEqual({
+      outcome: 'ok',
+      appOrganizationId: organizationId,
+      orgName: 'Versioned Domain',
+      workosOrganizationId,
+      workosConnectionIds: ['conn_versioned2'],
+      workosConnectionId: 'conn_versioned2',
+      verifiedDomains: [domain],
+      enforcement: 'required',
+      organization_authority_version: 424_242,
+    });
+    expect(statements.filter(text => /^\s*select\b/i.test(text))).toHaveLength(1);
+    expect(statements.filter(text => /^\s*(?:begin|commit|rollback)\b/i.test(text))).toHaveLength(
+      0
+    );
+    expect(statements).toHaveLength(1);
+    expect(statements[0]).toMatch(/uts_web_authority_versions/i);
+  });
+
+  it('resolves a legacy claimed domain in one statement without version joins', async () => {
+    const domain = uniqueDomain();
+    const organizationId = await seedOrganization({
+      name: 'Legacy Domain Statement',
+      domains: [domain],
+    });
+    seedWorkosOrganization({
+      appOrganizationId: organizationId,
+      domains: [domain],
+      connections: [{ id: 'conn_legacydomain1' }],
+    });
+
+    const { result, statements } = await recordQueries(() =>
+      callJson({ kind: 'domain', domain }, false)
+    );
+
+    expect(UtsSsoResolveResponseSchema.parse(result.body)).toMatchObject({
+      outcome: 'ok',
+      appOrganizationId: organizationId,
+    });
+    expect(result.body).not.toHaveProperty('organization_authority_version');
+    expect(statements.filter(text => /^\s*select\b/i.test(text))).toHaveLength(1);
+    expect(statements.filter(text => /^\s*(?:begin|commit|rollback)\b/i.test(text))).toHaveLength(
+      0
+    );
+    expect(statements).toHaveLength(1);
+    expect(statements[0]).not.toMatch(/uts_web_authority_versions/i);
+  });
 });
 
 describe('the organization branch', () => {
@@ -412,6 +517,91 @@ describe('the organization branch', () => {
     expect(mockGetOrganizationByExternalId).toHaveBeenCalledWith(parentId);
   });
 
+  it('reads inherited source facts in one statement', async () => {
+    const domain = uniqueDomain();
+    const parentId = await seedOrganization({ name: 'Inherited Parent', domains: [domain] });
+    const childId = await seedOrganization({ name: 'Inheriting Child', parentId });
+    seedWorkosOrganization({
+      appOrganizationId: parentId,
+      domains: [domain],
+      connections: [{ id: 'conn_parent1' }],
+    });
+    await db.insert(uts_web_authority_versions).values([
+      { stream: 'organization', subject: parentId, source_version: 666_000 },
+      { stream: 'organization', subject: childId, source_version: 111_111 },
+    ]);
+
+    const { result, statements } = await recordQueries(() =>
+      callJson({ kind: 'organization', appOrganizationId: childId })
+    );
+
+    expect(UtsSsoResolveResponseSchema.parse(result.body)).toMatchObject({
+      outcome: 'ok',
+      appOrganizationId: parentId,
+      orgName: 'Inherited Parent',
+      enforcement: 'required',
+      organization_authority_version: 666_000,
+    });
+    expect(statements.filter(text => /^\s*select\b/i.test(text))).toHaveLength(1);
+    expect(statements.filter(text => /^\s*(?:begin|commit|rollback)\b/i.test(text))).toHaveLength(
+      0
+    );
+    expect(statements).toHaveLength(1);
+    expect(statements[0]).toMatch(/uts_web_authority_versions/i);
+  });
+
+  it('reads an optional organization in one statement', async () => {
+    const organizationId = await seedOrganization({ name: 'Optional Read' });
+    seedWorkosOrganization({
+      appOrganizationId: organizationId,
+      domains: ['optional-read.example.test'],
+      connections: [{ id: 'conn_optread1' }],
+    });
+
+    const { result, statements } = await recordQueries(() =>
+      callJson({ kind: 'organization', appOrganizationId: organizationId })
+    );
+
+    expect(UtsSsoResolveResponseSchema.parse(result.body)).toMatchObject({
+      outcome: 'ok',
+      appOrganizationId: organizationId,
+      orgName: 'Optional Read',
+      enforcement: 'optional',
+    });
+    expect(statements.filter(text => /^\s*select\b/i.test(text))).toHaveLength(1);
+    expect(statements.filter(text => /^\s*(?:begin|commit|rollback)\b/i.test(text))).toHaveLength(
+      0
+    );
+    expect(statements).toHaveLength(1);
+    expect(statements[0]).toMatch(/uts_web_authority_versions/i);
+  });
+
+  it('reads a legacy organization in one statement without version joins', async () => {
+    const domain = uniqueDomain();
+    const organizationId = await seedOrganization({ name: 'Legacy Organization Statement' });
+    seedWorkosOrganization({
+      appOrganizationId: organizationId,
+      domains: [domain],
+      connections: [{ id: 'conn_legacyorg1' }],
+    });
+
+    const { result, statements } = await recordQueries(() =>
+      callJson({ kind: 'organization', appOrganizationId: organizationId }, false)
+    );
+
+    expect(UtsSsoResolveResponseSchema.parse(result.body)).toMatchObject({
+      outcome: 'ok',
+      appOrganizationId: organizationId,
+    });
+    expect(result.body).not.toHaveProperty('organization_authority_version');
+    expect(statements.filter(text => /^\s*select\b/i.test(text))).toHaveLength(1);
+    expect(statements.filter(text => /^\s*(?:begin|commit|rollback)\b/i.test(text))).toHaveLength(
+      0
+    );
+    expect(statements).toHaveLength(1);
+    expect(statements[0]).not.toMatch(/uts_web_authority_versions/i);
+  });
+
   it('refuses a child organization whose required policy names a deleted parent', async () => {
     const parentId = await seedOrganization({ name: 'Parent', domains: [uniqueDomain()] });
     const childId = await seedOrganization({ name: 'Child', parentId });
@@ -424,6 +614,42 @@ describe('the organization branch', () => {
 
     expect(body).toEqual({ outcome: 'misconfigured', reason: 'deleted_parent' });
     expect(mockWorkos).not.toHaveBeenCalled();
+  });
+
+  it('reports zero for an optional organization without a version row and omits it on a legacy request', async () => {
+    const organizationId = await seedOrganization({ name: 'Unversioned Optional' });
+    const { workosOrganizationId } = seedWorkosOrganization({
+      appOrganizationId: organizationId,
+      domains: ['unversioned.example.test'],
+      connections: [{ id: 'conn_unvers1' }],
+    });
+
+    const optedIn = await callJson({
+      kind: 'organization',
+      appOrganizationId: organizationId,
+    });
+    expect(UtsSsoResolveResponseSchema.parse(optedIn.body)).toEqual({
+      outcome: 'ok',
+      appOrganizationId: organizationId,
+      orgName: 'Unversioned Optional',
+      workosOrganizationId,
+      workosConnectionIds: ['conn_unvers1'],
+      workosConnectionId: 'conn_unvers1',
+      verifiedDomains: ['unversioned.example.test'],
+      enforcement: 'optional',
+      organization_authority_version: 0,
+    });
+
+    const legacy = await callJson(
+      { kind: 'organization', appOrganizationId: organizationId },
+      false
+    );
+    expect(UtsSsoResolveResponseSchema.parse(legacy.body)).toMatchObject({
+      outcome: 'ok',
+      appOrganizationId: organizationId,
+      orgName: 'Unversioned Optional',
+    });
+    expect(legacy.body).not.toHaveProperty('organization_authority_version');
   });
 
   it('answers an organization whose SSO is optional with the provider domains', async () => {
@@ -613,6 +839,286 @@ describe('the connection branch', () => {
     return { organizationId, domain, workosOrganizationId, connectionId: 'conn_abc123' };
   }
 
+  it('answers a linked organization in one statement without getOrganization', async () => {
+    const domain = uniqueDomain();
+    const workosId = workosOrganizationId();
+    const organizationId = await seedOrganization({
+      name: 'Linked',
+      domains: [domain],
+      externalOrgId: workosId,
+    });
+    seedWorkosOrganization({
+      appOrganizationId: organizationId,
+      workosOrganizationId: workosId,
+      domains: [domain],
+      connections: [{ id: 'conn_linked1' }],
+    });
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'organization',
+      subject: organizationId,
+      source_version: 123_456,
+    });
+
+    const { result, statements } = await recordQueries(() =>
+      callJson({ kind: 'connection', workosConnectionId: 'conn_linked1' })
+    );
+
+    expect(UtsSsoResolveResponseSchema.parse(result.body)).toEqual({
+      outcome: 'ok',
+      appOrganizationId: organizationId,
+      orgName: 'Linked',
+      workosOrganizationId: workosId,
+      workosConnectionIds: ['conn_linked1'],
+      workosConnectionId: 'conn_linked1',
+      verifiedDomains: [domain],
+      enforcement: 'required',
+      organization_authority_version: 123_456,
+    });
+    expect(mockGetOrganization).not.toHaveBeenCalled();
+    expect(mockGetOrganizationByExternalId).toHaveBeenCalledWith(organizationId);
+    expect(statements.filter(text => /^\s*select\b/i.test(text))).toHaveLength(1);
+    expect(statements.filter(text => /^\s*(?:begin|commit|rollback)\b/i.test(text))).toHaveLength(
+      0
+    );
+    expect(statements).toHaveLength(1);
+    expect(statements[0]).toMatch(/uts_web_authority_versions/i);
+  });
+
+  it('answers a legacy linked connection in one statement without version joins', async () => {
+    const domain = uniqueDomain();
+    const workosId = workosOrganizationId();
+    const organizationId = await seedOrganization({
+      name: 'Legacy Linked',
+      domains: [domain],
+      externalOrgId: workosId,
+    });
+    seedWorkosOrganization({
+      appOrganizationId: organizationId,
+      workosOrganizationId: workosId,
+      domains: [domain],
+      connections: [{ id: 'conn_legacylinked1' }],
+    });
+
+    const { result, statements } = await recordQueries(() =>
+      callJson({ kind: 'connection', workosConnectionId: 'conn_legacylinked1' }, false)
+    );
+
+    expect(UtsSsoResolveResponseSchema.parse(result.body)).toMatchObject({
+      outcome: 'ok',
+      appOrganizationId: organizationId,
+    });
+    expect(result.body).not.toHaveProperty('organization_authority_version');
+    expect(statements.filter(text => /^\s*select\b/i.test(text))).toHaveLength(1);
+    expect(statements.filter(text => /^\s*(?:begin|commit|rollback)\b/i.test(text))).toHaveLength(
+      0
+    );
+    expect(statements).toHaveLength(1);
+    expect(statements[0]).not.toMatch(/uts_web_authority_versions/i);
+  });
+
+  it('answers not_found when a linked external_org_id names a missing provider organization', async () => {
+    const domain = uniqueDomain();
+    const missingWorkosId = workosOrganizationId();
+    const organizationId = await seedOrganization({
+      name: 'Stale Link',
+      domains: [domain],
+      externalOrgId: missingWorkosId,
+    });
+    seedWorkosOrganization({
+      appOrganizationId: organizationId,
+      domains: [domain],
+      connections: [{ id: 'conn_stale404' }],
+    });
+    provider.connectionsById.set('conn_stale404', {
+      id: 'conn_stale404',
+      state: 'active',
+      organizationId: missingWorkosId,
+    });
+
+    const { body } = await callJson({ kind: 'connection', workosConnectionId: 'conn_stale404' });
+
+    expect(body).toEqual({ outcome: 'not_found' });
+    expect(mockGetOrganization).toHaveBeenCalledWith(missingWorkosId);
+    expect(mockGetOrganizationByExternalId).toHaveBeenCalledWith(organizationId);
+    expect(mockGetOrganizationByExternalId).not.toHaveBeenCalledWith(missingWorkosId);
+  });
+
+  it('falls back when external_org_id moved to another app organization', async () => {
+    const domainA = uniqueDomain();
+    const domainB = uniqueDomain();
+    const staleWorkosId = workosOrganizationId();
+    const aWorkosId = workosOrganizationId();
+    const organizationA = await seedOrganization({
+      name: 'Moved A',
+      domains: [domainA],
+      externalOrgId: staleWorkosId,
+    });
+    seedWorkosOrganization({
+      appOrganizationId: organizationA,
+      workosOrganizationId: aWorkosId,
+      domains: [domainA],
+      connections: [{ id: 'conn_moved1' }],
+    });
+    const organizationB = await seedOrganization({ name: 'Moved B', domains: [domainB] });
+    const staleWorkosOrganization: OrganizationFixture = {
+      id: staleWorkosId,
+      externalId: organizationB,
+      domains: [{ state: 'verified', domain: domainB }],
+    };
+    provider.organizationsById.set(staleWorkosId, staleWorkosOrganization);
+    provider.organizationsByExternalId.set(organizationB, staleWorkosOrganization);
+    provider.connectionsByOrganization.set(staleWorkosId, [
+      { id: 'conn_moved1', state: 'active', organizationId: staleWorkosId },
+    ]);
+    provider.connectionsById.set('conn_moved1', {
+      id: 'conn_moved1',
+      state: 'active',
+      organizationId: staleWorkosId,
+    });
+
+    const { body } = await callJson({ kind: 'connection', workosConnectionId: 'conn_moved1' });
+
+    expect(UtsSsoResolveResponseSchema.parse(body)).toEqual({
+      outcome: 'ok',
+      appOrganizationId: organizationB,
+      orgName: 'Moved B',
+      workosOrganizationId: staleWorkosId,
+      workosConnectionIds: ['conn_moved1'],
+      workosConnectionId: 'conn_moved1',
+      verifiedDomains: [domainB],
+      enforcement: 'required',
+      organization_authority_version: 0,
+    });
+  });
+
+  it('falls back past a misconfigured linked organization without reading its provider binding', async () => {
+    const domainB = uniqueDomain();
+    const staleWorkosId = workosOrganizationId();
+    const deletedParent = await seedOrganization({ name: 'Deleted Parent', deleted: true });
+    const organizationA = await seedOrganization({
+      name: 'Misconfigured Child',
+      parentId: deletedParent,
+      externalOrgId: staleWorkosId,
+    });
+    const organizationB = await seedOrganization({ name: 'Healthy B', domains: [domainB] });
+    const staleWorkosOrganization: OrganizationFixture = {
+      id: staleWorkosId,
+      externalId: organizationB,
+      domains: [{ state: 'verified', domain: domainB }],
+    };
+    provider.organizationsById.set(staleWorkosId, staleWorkosOrganization);
+    provider.organizationsByExternalId.set(organizationB, staleWorkosOrganization);
+    provider.connectionsByOrganization.set(staleWorkosId, [
+      { id: 'conn_misconf1', state: 'active', organizationId: staleWorkosId },
+    ]);
+    provider.connectionsById.set('conn_misconf1', {
+      id: 'conn_misconf1',
+      state: 'active',
+      organizationId: staleWorkosId,
+    });
+
+    const { body } = await callJson({ kind: 'connection', workosConnectionId: 'conn_misconf1' });
+
+    expect(UtsSsoResolveResponseSchema.parse(body)).toMatchObject({
+      outcome: 'ok',
+      appOrganizationId: organizationB,
+      orgName: 'Healthy B',
+      workosOrganizationId: staleWorkosId,
+      workosConnectionIds: ['conn_misconf1'],
+      enforcement: 'required',
+    });
+    expect(mockGetOrganizationByExternalId).toHaveBeenCalledWith(organizationB);
+    expect(mockGetOrganizationByExternalId).not.toHaveBeenCalledWith(organizationA);
+  });
+
+  it('refuses a split-brain provider mapping with one reverse lookup', async () => {
+    const domain = uniqueDomain();
+    const connectionWorkosId = workosOrganizationId();
+    const lookupWorkosId = workosOrganizationId();
+    const organizationId = await seedOrganization({
+      name: 'Split Brain',
+      domains: [domain],
+      externalOrgId: connectionWorkosId,
+    });
+    seedWorkosOrganization({
+      appOrganizationId: organizationId,
+      workosOrganizationId: lookupWorkosId,
+      domains: [domain],
+      connections: [{ id: 'conn_split1' }],
+    });
+    provider.organizationsById.set(connectionWorkosId, {
+      id: connectionWorkosId,
+      externalId: organizationId,
+      domains: [{ state: 'verified', domain }],
+    });
+    provider.connectionsById.set('conn_split1', {
+      id: 'conn_split1',
+      state: 'active',
+      organizationId: connectionWorkosId,
+    });
+
+    const { body } = await callJson({ kind: 'connection', workosConnectionId: 'conn_split1' });
+
+    expect(body).toEqual({
+      outcome: 'misconfigured',
+      reason: 'connection_organization_mismatch',
+    });
+    expect(mockGetOrganizationByExternalId).toHaveBeenCalledTimes(1);
+    expect(mockGetOrganizationByExternalId).toHaveBeenCalledWith(organizationId);
+  });
+
+  it('refuses a linked connection the live organization connection list does not serve', async () => {
+    const domain = uniqueDomain();
+    const workosId = workosOrganizationId();
+    const organizationId = await seedOrganization({
+      name: 'Unserved',
+      domains: [domain],
+      externalOrgId: workosId,
+    });
+    seedWorkosOrganization({
+      appOrganizationId: organizationId,
+      workosOrganizationId: workosId,
+      domains: [domain],
+      connections: [],
+    });
+    provider.connectionsById.set('conn_unserved1', {
+      id: 'conn_unserved1',
+      state: 'active',
+      organizationId: workosId,
+    });
+
+    const { body } = await callJson({ kind: 'connection', workosConnectionId: 'conn_unserved1' });
+
+    expect(body).toEqual({
+      outcome: 'misconfigured',
+      reason: 'connection_organization_mismatch',
+    });
+    expect(mockGetOrganizationByExternalId).toHaveBeenCalledTimes(1);
+    expect(mockGetOrganizationByExternalId).toHaveBeenCalledWith(organizationId);
+  });
+
+  it('answers not_found for a linked optional organization with no verified domain', async () => {
+    const workosId = workosOrganizationId();
+    const organizationId = await seedOrganization({
+      name: 'Optional Linked',
+      externalOrgId: workosId,
+    });
+    seedWorkosOrganization({
+      appOrganizationId: organizationId,
+      workosOrganizationId: workosId,
+      domains: [],
+      connections: [{ id: 'conn_optlinked1' }],
+    });
+
+    const { body } = await callJson({
+      kind: 'connection',
+      workosConnectionId: 'conn_optlinked1',
+    });
+
+    expect(body).toEqual({ outcome: 'not_found' });
+    expect(mockGetOrganization).not.toHaveBeenCalled();
+  });
+
   it('answers the authority of the organization the connection is bound to', async () => {
     const fixture = await seedConnectedOrganization();
     await db.insert(uts_web_authority_versions).values({
@@ -765,6 +1271,35 @@ describe('the connection branch', () => {
 
     expect({ status, body }).toEqual({ status: 503, body: { outcome: 'retry' } });
   });
+
+  it('logs a structured error without request identifiers when a provider lookup fails', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    mockGetConnection.mockRejectedValue(
+      Object.assign(new Error('provider unavailable for conn_abc123'), {
+        status: 503,
+        code: 'E_PROVIDER',
+      })
+    );
+
+    const { status, cache, body } = await callJson({
+      kind: 'connection',
+      workosConnectionId: 'conn_abc123',
+    });
+
+    expect({ status, cache, body }).toEqual({
+      status: 503,
+      cache: 'no-store',
+      body: { outcome: 'retry' },
+    });
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    const logged = JSON.parse(String(errorSpy.mock.calls[0][0]));
+    expect(logged).toEqual({
+      event: 'uts.sso_resolve.error',
+      kind: 'connection',
+      error: { name: 'Error', status: 503, code: 'E_PROVIDER' },
+    });
+    expect(JSON.stringify(logged)).not.toContain('conn_abc123');
+  });
 });
 
 describe('the route itself', () => {
@@ -787,5 +1322,32 @@ describe('the route itself', () => {
     for (const body of [{ kind: 'email' }, {}, { kind: 'domain', domain: 'x' }]) {
       expect((await call(body)).status).toBe(400);
     }
+  });
+
+  it('logs a structured error without request identifiers when a database lookup fails', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const domain = uniqueDomain();
+    const querySpy = jest.spyOn(Client.prototype, 'query');
+    querySpy.mockImplementationOnce(() => {
+      throw Object.assign(new Error(`database unavailable for ${domain}`), { code: '57P01' });
+    });
+
+    const { status, cache, body } = await callJson({ kind: 'domain', domain });
+
+    expect({ status, cache, body }).toEqual({
+      status: 503,
+      cache: 'no-store',
+      body: { outcome: 'retry' },
+    });
+    expect(querySpy).toHaveBeenCalledTimes(1);
+    expect(queryText(querySpy.mock.calls[0])).toMatch(/organization_sso_domains/i);
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    const logged = JSON.parse(String(errorSpy.mock.calls[0][0]));
+    expect(logged).toEqual({
+      event: 'uts.sso_resolve.error',
+      kind: 'domain',
+      error: { name: 'Error', code: '57P01' },
+    });
+    expect(JSON.stringify(logged)).not.toContain(domain);
   });
 });

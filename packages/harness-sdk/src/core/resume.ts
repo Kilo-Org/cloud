@@ -33,13 +33,10 @@ type ResumeError = StoreError | SessionNotFoundError | ToolMissingError;
  * may not change any part of the prefix, so the copy opens as a session of its
  * own with the new names.
  */
-const optionsOf = (stored: StoredSession): SessionOptions => ({
-  system: stored.system,
-  model: stored.model,
-  ...(stored.effort === undefined ? {} : { effort: stored.effort }),
-  ...(stored.maxTokens === undefined ? {} : { maxTokens: stored.maxTokens }),
-  ...(stored.tools === undefined ? {} : { tools: stored.tools }),
-});
+const optionsOf = (stored: StoredSession): SessionOptions => {
+  const { id: _id, prompted: _prompted, ...options } = stored;
+  return options;
+};
 
 /**
  * What a clone may be opened with instead of what the store holds.

@@ -17,14 +17,19 @@ import {
   type SpawnOptions,
   type UpdateSandboxInput,
   type WaitOptions,
+  type WriteOptions,
 } from './types.js';
 
 export function sandboxCleanup(transport: Transport, sandboxId: string) {
   const params = { sandboxId };
   return {
-    stop(options: RequestOptions = {}) {
+    stop(options: WriteOptions = {}) {
       return within(options, op =>
-        transport.json(op, routes.stop, wire.lifecycle, { params, acceptsDeferred: true })
+        transport.json(op, routes.stop, wire.lifecycle, {
+          params,
+          idempotencyKey: options.idempotencyKey,
+          acceptsDeferred: true,
+        })
       );
     },
     delete(options: RequestOptions = {}) {

@@ -43,6 +43,7 @@ import {
 } from '../../sandbox-control/grant-diagnostic.js';
 import { routes as routesTable } from './sqlite-schema.js';
 import type { SyncAcceptedHandleStorage } from './accepted-handles.js';
+import { forgetCommandFailureNoteSync } from './command-failure-note.js';
 import { lastSentHandleKey } from './scope-handle-delivery.js';
 import {
   readScopeGrant,
@@ -285,6 +286,16 @@ export async function readRoute(db: RouteDatabase, sessionId: string): Promise<R
   return row === undefined ? null : routeFromRow(db, row);
 }
 
+export function hasRoute(db: RouteDatabase, sessionId: string): boolean {
+  return (
+    db
+      .select({ sessionId: routesTable.session_id })
+      .from(routesTable)
+      .where(eq(routesTable.session_id, sessionId))
+      .get() !== undefined
+  );
+}
+
 export async function listRoutes(db: RouteDatabase): Promise<RouteRecord[]> {
   const rows = await db.select().from(routesTable);
   const grants = readScopeGrantsByIds(
@@ -317,6 +328,9 @@ export async function deleteRoute(
     // The per-route credentials marker shares this lifecycle; deleting it here
     // keeps every removal path (release, wipe, failed admission) from leaking it.
     acceptedHandles.delete(lastSentHandleKey(sessionId));
+    // The startup failure note belongs to this route too; its key stays owned
+    // by command-failure-note so every removal path drops it with the row.
+    forgetCommandFailureNoteSync(acceptedHandles, sessionId);
     tx.delete(routesTable).where(eq(routesTable.session_id, sessionId)).run();
   });
 }
@@ -871,6 +885,7 @@ export async function failReadyRoutesForScope(
 /** Fail preparing routes whose preparation attempt deadline has passed. */
 export async function failExpiredRoutes(ctx: RouteContext): Promise<void> {
   const now = ctx.now();
+  const expired: RouteRecord[] = [];
   for (const candidate of await listRoutes(ctx.db)) {
     if (candidate.state !== 'preparing' || candidate.attemptDeadlineAt > now) continue;
     const route = await readRoute(ctx.db, candidate.sessionId);
@@ -885,13 +900,26 @@ export async function failExpiredRoutes(ctx: RouteContext): Promise<void> {
       deadlineAt: route.attemptDeadlineAt,
       now,
     });
-    await ctx.notify(route.sessionId, {
-      state: 'failed',
-      attemptId: route.attemptId,
-      reason: 'preparation_timeout',
-    });
-    await notifyWorkspacePreparationSettled(ctx);
+    expired.push(route);
   }
+  const outcomes = await Promise.allSettled(
+    expired.map(route =>
+      ctx.notify(route.sessionId, {
+        state: 'failed',
+        attemptId: route.attemptId,
+        reason: 'preparation_timeout',
+      })
+    )
+  );
+  if (expired.length > 0) {
+    try {
+      await notifyWorkspacePreparationSettled(ctx);
+      outcomes.push({ status: 'fulfilled', value: undefined });
+    } catch (reason) {
+      outcomes.push({ status: 'rejected', reason });
+    }
+  }
+  throwNotificationFailures(outcomes);
 }
 
 /** Whether any preparing route still has attempt time, so a create may retry. */
@@ -1022,7 +1050,18 @@ export async function notifyWorkspacePreparationSettled(
 ): Promise<void> {
   const routes = await listRoutes(ctx.db);
   if (routes.some(route => route.state === 'preparing')) return;
-  for (const route of routes) {
-    await ctx.notify(route.sessionId, { state: 'workspace-preparation-settled' });
+  const outcomes = await Promise.allSettled(
+    routes.map(route => ctx.notify(route.sessionId, { state: 'workspace-preparation-settled' }))
+  );
+  throwNotificationFailures(outcomes);
+}
+
+/** Waits for every notification to settle, then reports any failures. */
+function throwNotificationFailures(outcomes: readonly PromiseSettledResult<unknown>[]): void {
+  const failures: unknown[] = [];
+  for (const outcome of outcomes) {
+    if (outcome.status === 'rejected') failures.push(outcome.reason as unknown);
   }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) throw new AggregateError(failures, 'Route notifications failed');
 }

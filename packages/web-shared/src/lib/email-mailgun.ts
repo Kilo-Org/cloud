@@ -114,7 +114,7 @@ export async function sendViaMailgun(params: OutboundEmailParams): Promise<boole
     to,
     subject,
     html: params.html,
-    ...(params.marketingTag ? { 'o:tag': params.marketingTag } : {}),
+    ...(params.marketingTag ? { 'o:tag': params.marketingTag } : { 'o:tracking-clicks': 'no' }),
   });
 
   return true;

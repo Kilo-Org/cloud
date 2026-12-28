@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { WorkerDb } from '@kilocode/db/client';
 import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
 import type { Env } from './types.js';
 
@@ -15,8 +16,12 @@ vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
   admitsInteractiveOrganizationCredential: admitsOrganizationCredentialMock,
 }));
 
-const { currentInteractiveSessionSso, requireInteractiveSessionSso, withInteractiveSessionSso } =
-  await import('./interactive-session-sso.js');
+const {
+  currentInteractiveSessionSso,
+  filterInteractiveSessionSso,
+  requireInteractiveSessionSso,
+  withInteractiveSessionSso,
+} = await import('./interactive-session-sso.js');
 
 function createEnv(): Pick<Env, 'HYPERDRIVE'> {
   return {
@@ -139,6 +144,75 @@ describe('interactive session SSO request scope', () => {
       await requireInteractiveSessionSso(env, undefined);
     });
 
+    expect(admitsOrganizationCredentialMock).not.toHaveBeenCalled();
+  });
+
+  it('forwards a WorkerDb policy source directly to the live policy check', async () => {
+    const db = { select: vi.fn() } as unknown as WorkerDb;
+
+    admitsOrganizationCredentialMock.mockResolvedValue(false);
+    await expect(
+      withInteractiveSessionSso({ amr: ['oauth'] }, () =>
+        requireInteractiveSessionSso(db, 'org_current')
+      )
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'This organization requires SSO sign-in',
+    });
+    expect(admitsOrganizationCredentialMock).toHaveBeenCalledWith(db, {
+      organizationId: 'org_current',
+      amr: ['oauth'],
+    });
+
+    admitsOrganizationCredentialMock.mockRejectedValue(new Error('policy read failed'));
+    await expect(
+      withInteractiveSessionSso({ amr: ['oauth'] }, () =>
+        requireInteractiveSessionSso(db, 'org_current')
+      )
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+  });
+
+  it('filters items whose organization policy refuses the interactive credential', async () => {
+    const env = createEnv();
+    admitsOrganizationCredentialMock.mockImplementation(
+      async (_db: unknown, params: { organizationId: string }) =>
+        params.organizationId !== 'org_refused'
+    );
+    const items = [
+      { id: 'personal', organizationId: null },
+      { id: 'refused', organizationId: 'ORG_REFUSED' },
+      { id: 'admitted', organizationId: 'org_admitted' },
+    ];
+
+    const filtered = await withInteractiveSessionSso({ amr: ['oauth'] }, () =>
+      filterInteractiveSessionSso(env, items, item => item.organizationId)
+    );
+
+    expect(filtered.map(item => item.id)).toEqual(['personal', 'admitted']);
+  });
+
+  it('refuses the whole list when an organization policy read is unavailable', async () => {
+    const env = createEnv();
+    admitsOrganizationCredentialMock.mockRejectedValue(new Error('policy read failed'));
+
+    await expect(
+      withInteractiveSessionSso({ amr: ['oauth'] }, () =>
+        filterInteractiveSessionSso(
+          env,
+          [{ organizationId: 'org_current' }],
+          item => item.organizationId
+        )
+      )
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+  });
+
+  it('keeps every item unchanged without an interactive request scope', async () => {
+    const env = createEnv();
+    const items = [{ organizationId: 'org_current' }];
+
+    await expect(
+      filterInteractiveSessionSso(env, items, item => item.organizationId)
+    ).resolves.toBe(items);
     expect(admitsOrganizationCredentialMock).not.toHaveBeenCalled();
   });
 });

@@ -4,12 +4,13 @@ import { createMemoryState } from '@chat-adapter/state-memory';
 import { createRedisState } from '@chat-adapter/state-redis';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { botIdentityRedisKey } from '@kilocode/web-shared/lib/redis-keys';
-import { unlinkTeamKiloUsers } from '@/lib/bot-identity';
+import { purgeKiloUserLinks, unlinkTeamKiloUsers } from '@/lib/bot-identity';
 import { createChatState } from './state';
 
 const mockRedisConnect = jest.fn<Promise<void>, []>(async () => {});
 const mockRedisClient = new EventEmitter();
 const mockRedisKeys = new Set<string>();
+const mockRedisValues = new Map<string, string>();
 
 jest.mock(
   '@chat-adapter/state-redis',
@@ -21,14 +22,21 @@ jest.mock(
       return {
         connect: mockRedisConnect,
         disconnect: jest.fn(async () => {}),
-        get: jest.fn(async () => options?.url ?? process.env.REDIS_URL),
+        get: jest.fn(
+          async (key: string) => mockRedisValues.get(key) ?? options?.url ?? process.env.REDIS_URL
+        ),
         getClient: () => ({
           async *scanIterator({ MATCH }: { MATCH: string }) {
             const prefix = MATCH.slice(0, -1);
             for (const key of mockRedisKeys) if (key.startsWith(prefix)) yield key;
           },
           async del(keys: string[]) {
-            for (const key of keys) mockRedisKeys.delete(key);
+            for (const key of keys) {
+              mockRedisKeys.delete(key);
+              if (key.startsWith('chat-sdk:cache:')) {
+                mockRedisValues.delete(key.slice('chat-sdk:cache:'.length));
+              }
+            }
           },
         }),
       };
@@ -53,6 +61,7 @@ afterEach(() => {
   globalThis.__kilocodeServerSecretRead = initialRead;
   mockRedisClient.removeAllListeners('error');
   mockRedisKeys.clear();
+  mockRedisValues.clear();
   jest.clearAllMocks();
   jest.restoreAllMocks();
 });
@@ -81,6 +90,23 @@ it('reads only on use and shares a single adapter across operations', async () =
   expect(createRedisState).toHaveBeenCalledWith(expect.objectContaining({ url: stsUrl }));
   expect(createRedisState).toHaveBeenCalledTimes(1);
   expect(read).toHaveBeenCalledTimes(1);
+});
+
+it('purges only links whose stored value matches the deleted user', async () => {
+  setRedisUrl(envUrl);
+  installServerSecretRead(Object.assign(async () => stsUrl, { fromSts: () => true }));
+  const key = botIdentityRedisKey('slack', 'team', 'member');
+  const otherUserKey = botIdentityRedisKey('slack', 'team', 'other-member');
+  const otherKey = botIdentityRedisKey('slack', 'another-team', 'member');
+  const otherUser = `chat-sdk:cache:${otherUserKey}`;
+  const other = `chat-sdk:cache:${otherKey}`;
+  mockRedisKeys.add(`chat-sdk:cache:${key}`).add(otherUser).add(other);
+  mockRedisValues.set(key, 'synthetic-kilo-user');
+  mockRedisValues.set(otherUserKey, 'other-kilo-user');
+  mockRedisValues.set(otherKey, 'synthetic-kilo-user');
+
+  await expect(purgeKiloUserLinks(createChatState(), 'synthetic-kilo-user')).resolves.toBe(2);
+  expect([...mockRedisKeys]).toEqual([otherUser]);
 });
 
 it('deletes only the selected team’s Redis identity links when the read is enrolled', async () => {

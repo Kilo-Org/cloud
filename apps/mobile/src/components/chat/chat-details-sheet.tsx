@@ -15,6 +15,7 @@ import { Row, TokenRow } from '@/components/agents/session-detail-rows';
 import { SessionPageSheet } from '@/components/agents/session-page-sheet';
 import { SheetHeader } from '@/components/sheet-header';
 import { Text } from '@/components/ui/text';
+import { useSheetHost } from '@/components/ui/use-sheet-host';
 import { i18n } from '@/i18n';
 import { useTargetSupportsImages } from '@/lib/chat/backend-capabilities';
 import { type StoredChatBackend } from '@/lib/chat/backend-store';
@@ -25,7 +26,7 @@ import { formatDate, formatPercent } from '@/lib/format';
 import { thinkingEffortLabel } from '@/lib/hooks/use-available-models';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
-import { cn } from '@/lib/utils';
+import { cn, parseTimestamp } from '@/lib/utils';
 
 import { backendLabel, modelCostLabel, ModelsSection, ToolsSection } from './chat-details-sections';
 import {
@@ -46,6 +47,7 @@ type ChatDetailsSheetProps = {
   modelOptions: readonly SessionModelOption[];
   backends: readonly StoredChatBackend[];
   mcp: McpSettings;
+  organizationId?: string;
 };
 
 const SHEET_RING_SIZE = 96;
@@ -89,7 +91,15 @@ function chatCostNote(cost: ChatCost, t: (key: string) => string): string | null
  * the tools. It is the context sheet the remote sessions have, read from the
  * chat's own count rather than from a server's.
  */
-export function ChatDetailsSheet({
+export function ChatDetailsSheet(props: Readonly<ChatDetailsSheetProps>) {
+  const { mounted, onDismiss } = useSheetHost(props.visible);
+  if (!mounted) {
+    return null;
+  }
+  return <ChatDetailsSheetBody {...props} onDismiss={onDismiss} />;
+}
+
+function ChatDetailsSheetBody({
   visible,
   onClose,
   model,
@@ -97,10 +107,12 @@ export function ChatDetailsSheet({
   modelOptions,
   backends,
   mcp,
-}: Readonly<ChatDetailsSheetProps>) {
+  organizationId,
+  onDismiss,
+}: Readonly<ChatDetailsSheetProps & { onDismiss: () => void }>) {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
-  const imagesSupported = useTargetSupportsImages(model);
+  const imagesSupported = useTargetSupportsImages(model, organizationId);
   const info = chatContextInfo(model, record.prompted, modelOptions);
   const content = getContextSheetContent(info, null);
   const tone = getContextTone(info?.percentage);
@@ -117,7 +129,7 @@ export function ChatDetailsSheet({
   const variants = modelOptions.find(one => one.id === model)?.variants ?? [];
 
   return (
-    <SessionPageSheet visible={visible} onClose={onClose} dismissible>
+    <SessionPageSheet visible={visible} onClose={onClose} onDismiss={onDismiss} dismissible>
       <SheetHeader
         title={t('modelChat.details.title')}
         onDone={onClose}
@@ -267,20 +279,25 @@ export function ChatDetailsSheet({
 
         {usages.length > 0 ? <ModelsSection usages={usages} backends={backends} /> : null}
 
-        <ToolsSection model={model} imagesSupported={imagesSupported} mcp={mcp} />
+        <ToolsSection
+          model={model}
+          imagesSupported={imagesSupported}
+          organizationId={organizationId}
+          mcp={mcp}
+        />
 
         <View className="gap-4">
           {record.createdAt === null ? null : (
             <Row label={t('codeReviewer.reviewDetail.created')}>
               <Text className="text-base font-medium text-foreground">
-                {formatDate(new Date(record.createdAt), i18n.language, DATE_TIME)}
+                {formatDate(parseTimestamp(record.createdAt), i18n.language, DATE_TIME)}
               </Text>
             </Row>
           )}
           {record.updatedAt === null ? null : (
             <Row label={t('common.updated')}>
               <Text className="text-base font-medium text-foreground">
-                {formatDate(new Date(record.updatedAt), i18n.language, DATE_TIME)}
+                {formatDate(parseTimestamp(record.updatedAt), i18n.language, DATE_TIME)}
               </Text>
             </Row>
           )}

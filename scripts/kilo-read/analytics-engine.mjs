@@ -1,4 +1,5 @@
 import { formatOption, integerOption, parseQueryArgs } from './args.mjs';
+import internalReadProxyCliContract from '../../packages/sts-contracts/src/internal-read-proxy-cli.ts';
 
 const USAGE = 'kilo-read ae "SELECT ..." [--max-rows N] [--timeout-ms N] [--json|--csv|--table]';
 
@@ -19,18 +20,24 @@ export const ANALYTICS_ENGINE_COMMANDS = {
         maxRows:
           values['max-rows'] === undefined
             ? undefined
-            : integerOption(values['max-rows'], 'max-rows', { min: 1, max: 1000 }),
+            : integerOption(values['max-rows'], 'max-rows', {
+                min: internalReadProxyCliContract.bounds.analyticsEngine.minMaxRows,
+                max: internalReadProxyCliContract.bounds.maxResultRows,
+              }),
         timeoutMs:
           values['timeout-ms'] === undefined
             ? undefined
-            : integerOption(values['timeout-ms'], 'timeout-ms', { min: 1000, max: 30_000 }),
+            : integerOption(values['timeout-ms'], 'timeout-ms', {
+                min: internalReadProxyCliContract.bounds.analyticsEngine.minTimeoutMs,
+                max: internalReadProxyCliContract.bounds.analyticsEngine.maxTimeoutMs,
+              }),
         file: values.file,
         positional: positionals,
       };
     },
     async run(opts, client, stdout, { readQueryText, writeTabularResult }) {
       const sql = await readQueryText(opts, USAGE);
-      const body = await client.post('/v1/analytics-engine/sql', {
+      const body = await client.post(internalReadProxyCliContract.paths.analyticsEngineSql, {
         sql,
         maxRows: opts.maxRows,
         timeoutMs: opts.timeoutMs,

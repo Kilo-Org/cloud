@@ -14,6 +14,7 @@ import {
 } from './metadata-mutation';
 import {
   deleteStoredProjectCredential,
+  deleteStoredProjectTokenMetadataEntries,
   deleteStoredProjectTokenMetadataEntry,
   markStoredProjectCredentialUnusable,
   ProjectCredentialReplacedError,
@@ -273,28 +274,7 @@ export function requireGitLabProjectId(projectId: string | number): string {
   return value;
 }
 
-/**
- * Encrypted project credential of one project, or null when the integration
- * stores no row for it.
- */
-export async function getStoredProjectCredential(
-  integrationId: string,
-  projectId: string
-): Promise<StoredProjectCredential | null> {
-  const [row] = await db
-    .select()
-    .from(platform_access_token_credentials)
-    .where(
-      and(
-        eq(platform_access_token_credentials.platform_integration_id, integrationId),
-        eq(platform_access_token_credentials.provider_credential_type, 'project_access_token'),
-        eq(platform_access_token_credentials.provider_resource_id, projectId)
-      )
-    )
-    .limit(1);
-
-  if (!row) return null;
-
+function parseStoredProjectCredentialRow(row: unknown): StoredProjectCredential {
   const parsed = GitLabProjectAccessTokenCredentialRowSchema.safeParse(row);
   const tokenId = parsed.success
     ? Number(parsed.data.provider_metadata.providerCredentialId)
@@ -316,6 +296,99 @@ export async function getStoredProjectCredential(
 }
 
 /**
+ * Encrypted project credential of one project, or null when the integration
+ * stores no row for it.
+ */
+export async function getStoredProjectCredential(
+  integrationId: string,
+  projectId: string
+): Promise<StoredProjectCredential | null> {
+  const [row] = await db
+    .select()
+    .from(platform_access_token_credentials)
+    .where(
+      and(
+        eq(platform_access_token_credentials.platform_integration_id, integrationId),
+        eq(platform_access_token_credentials.provider_credential_type, 'project_access_token'),
+        eq(platform_access_token_credentials.provider_resource_id, projectId)
+      )
+    )
+    .limit(1);
+
+  if (!row) return null;
+  return parseStoredProjectCredentialRow(row);
+}
+
+export type StoredProjectTokenCredentialSnapshot =
+  | { status: 'found'; credential: StoredProjectCredential }
+  | { status: 'unreadable'; error: unknown };
+
+export type StoredProjectTokenSnapshot = {
+  projectIds: string[];
+  credentials: Map<string, StoredProjectTokenCredentialSnapshot>;
+};
+
+function addMetadataProjectIds(
+  integration: Pick<PlatformIntegration, 'metadata'>,
+  projectIds: Set<string>
+): void {
+  const parsedMetadata = GitLabProjectTokenMetadataSchema.safeParse(integration.metadata);
+  const storedTokens = parsedMetadata.success ? parsedMetadata.data.project_tokens : undefined;
+  if (typeof storedTokens === 'object' && storedTokens !== null) {
+    for (const projectId of Object.keys(storedTokens)) {
+      if (/^[1-9][0-9]*$/.test(projectId)) projectIds.add(projectId);
+    }
+  }
+  for (const projectId of Object.keys(readRetainedProjectTokenHandleRecord(integration.metadata))) {
+    projectIds.add(projectId);
+  }
+}
+
+/**
+ * Reads every stored project token handle of an integration with one bulk
+ * credential query. Each credential row is parsed on its own, so one row that
+ * cannot be read does not hide or abort the others.
+ */
+export async function loadStoredProjectTokenSnapshot(
+  integration: Pick<PlatformIntegration, 'id' | 'metadata'>
+): Promise<StoredProjectTokenSnapshot> {
+  const projectIds = new Set<string>();
+  addMetadataProjectIds(integration, projectIds);
+
+  const rows = await db
+    .select()
+    .from(platform_access_token_credentials)
+    .where(
+      and(
+        eq(platform_access_token_credentials.platform_integration_id, integration.id),
+        eq(platform_access_token_credentials.provider_credential_type, 'project_access_token')
+      )
+    );
+  const credentials = new Map<string, StoredProjectTokenCredentialSnapshot>();
+  for (const row of rows) {
+    if (row.provider_resource_id === null) continue;
+    if (!/^[1-9][0-9]*$/.test(row.provider_resource_id)) {
+      logExceptInTest(
+        '[loadStoredProjectTokenSnapshot] Ignoring a credential row that names no project id',
+        { integrationId: integration.id }
+      );
+      continue;
+    }
+    projectIds.add(row.provider_resource_id);
+    if (credentials.has(row.provider_resource_id)) continue;
+    try {
+      credentials.set(row.provider_resource_id, {
+        status: 'found',
+        credential: parseStoredProjectCredentialRow(row),
+      });
+    } catch (error) {
+      credentials.set(row.provider_resource_id, { status: 'unreadable', error });
+    }
+  }
+  return { projectIds: [...projectIds], credentials };
+}
+
+/**
  * Project ids whose access token belongs to the integration: the encrypted
  * rows it holds and any legacy metadata entry it still carries. Malformed
  * metadata keys and stored rows whose resource id is not a project id name no
@@ -325,17 +398,7 @@ export async function listProjectIdsWithStoredTokens(
   integration: Pick<PlatformIntegration, 'id' | 'metadata'>
 ): Promise<string[]> {
   const projectIds = new Set<string>();
-  const parsedMetadata = GitLabProjectTokenMetadataSchema.safeParse(integration.metadata);
-  const storedTokens = parsedMetadata.success ? parsedMetadata.data.project_tokens : undefined;
-  if (typeof storedTokens === 'object' && storedTokens !== null) {
-    for (const projectId of Object.keys(storedTokens)) {
-      if (/^[1-9][0-9]*$/.test(projectId)) projectIds.add(projectId);
-    }
-  }
-
-  for (const projectId of Object.keys(readRetainedProjectTokenHandleRecord(integration.metadata))) {
-    projectIds.add(projectId);
-  }
+  addMetadataProjectIds(integration, projectIds);
 
   const rows = await db
     .select({ projectId: platform_access_token_credentials.provider_resource_id })
@@ -379,24 +442,65 @@ export function hasStoredProjectTokenHandle(
 }
 
 /**
- * Drops one stored project token entry that exists and names no revocable
- * token id, which a provider call cannot settle. Returns true when it dropped
- * one, and false when the project still has a handle or has none. Needs no
- * provider credential.
+ * True when the project has a legacy metadata entry that names no revocable
+ * token id and no other stored handle, so a provider call cannot settle it and
+ * dropping the entry settles the project. False when the project still has a
+ * handle or has none.
  */
+export function isUnrevokableProjectTokenEntry(
+  integration: Pick<PlatformIntegration, 'metadata'>,
+  projectId: string,
+  storedCredential: StoredProjectCredential | null
+): boolean {
+  return (
+    storedCredential === null &&
+    readLegacyProjectTokenId(integration.metadata, projectId) === null &&
+    hasLegacyProjectTokenEntry(integration.metadata, projectId) &&
+    readUnrevokedProjectTokenHandles(integration.metadata, projectId).length === 0
+  );
+}
+
 export async function dropUnrevokableProjectTokenEntry(
   integration: Pick<PlatformIntegration, 'id' | 'metadata'>,
   projectId: string,
   storedCredential: StoredProjectCredential | null
 ): Promise<boolean> {
-  if (storedCredential !== null) return false;
-  if (readLegacyProjectTokenId(integration.metadata, projectId) !== null) return false;
-  if (!hasLegacyProjectTokenEntry(integration.metadata, projectId)) return false;
+  if (!isUnrevokableProjectTokenEntry(integration, projectId, storedCredential)) return false;
   await deleteStoredProjectTokenMetadataEntry({ integrationId: integration.id, projectId });
   logExceptInTest('[removeStoredProjectAccessToken] Dropped entry with no revocable token id', {
     projectId,
   });
   return true;
+}
+
+/**
+ * Drops every legacy metadata entry that names no revocable token id in one
+ * advisory-locked transaction and one JSONB update. Opens no transaction when
+ * no project qualifies.
+ */
+export async function dropUnrevokableProjectTokenEntries(input: {
+  integration: Pick<PlatformIntegration, 'id' | 'metadata'>;
+  projectIds: readonly string[];
+  storedCredentials: ReadonlyMap<string, StoredProjectCredential>;
+}): Promise<string[]> {
+  const candidates = input.projectIds.filter(projectId =>
+    isUnrevokableProjectTokenEntry(
+      input.integration,
+      projectId,
+      input.storedCredentials.get(projectId) ?? null
+    )
+  );
+  if (candidates.length === 0) return [];
+  await deleteStoredProjectTokenMetadataEntries({
+    integrationId: input.integration.id,
+    projectIds: candidates,
+  });
+  for (const projectId of candidates) {
+    logExceptInTest('[removeStoredProjectAccessToken] Dropped entry with no revocable token id', {
+      projectId,
+    });
+  }
+  return candidates;
 }
 
 /**
@@ -618,6 +722,11 @@ export function describeProjectTokenReplacementBlocker(
  * a stored row that is absent or differs on its id, version, or token id is
  * reported as retained without a provider call or any write, and the same
  * answer replaces the replacement error of a conditional delete.
+ *
+ * A caller that already read the current stored credential (or null when it
+ * stored none) passes it as `options.storedCredential`, and the removal uses
+ * that snapshot instead of reading the row again. A snapshot does not change
+ * settlement, revocation, or deletion semantics.
  */
 export async function removeStoredProjectAccessToken(
   integration: Pick<PlatformIntegration, 'id' | 'metadata'>,
@@ -626,10 +735,14 @@ export async function removeStoredProjectAccessToken(
     userToken: string;
     signal?: AbortSignal;
     expectedCredential?: StoredProjectCredential;
+    storedCredential?: StoredProjectCredential | null;
   }
 ): Promise<StoredProjectTokenRemoval> {
   const projectIdStr = requireGitLabProjectId(projectId);
-  const storedCredential = await getStoredProjectCredential(integration.id, projectIdStr);
+  const storedCredential =
+    options.storedCredential !== undefined
+      ? options.storedCredential
+      : await getStoredProjectCredential(integration.id, projectIdStr);
   const expectedCredential = options.expectedCredential;
   if (
     expectedCredential !== undefined &&
@@ -832,17 +945,18 @@ export async function retireProjectCredentialsForReplacedAccount(input: {
   let retired = 0;
   let retained = 0;
   for (const projectId of projectIds) {
-    const storedCredential = await getStoredProjectCredential(
-      input.integration.id,
-      projectId
-    ).catch(error => {
+    let storedCredential: StoredProjectCredential | null;
+    try {
+      storedCredential = await getStoredProjectCredential(input.integration.id, projectId);
+    } catch (error) {
       logExceptInTest('[retireProjectCredentialsForReplacedAccount] Stored credential unreadable', {
         integrationId: input.integration.id,
         projectId,
         error: error instanceof Error ? error.message : String(error),
       });
-      return null;
-    });
+      retained += 1;
+      continue;
+    }
     if (
       storedCredential !== null &&
       storedCredential.authorizedAccountId === input.currentAccountId &&
@@ -853,6 +967,7 @@ export async function retireProjectCredentialsForReplacedAccount(input: {
 
     const outcome = await removeStoredProjectAccessToken(input.integration, projectId, {
       userToken: input.userToken,
+      storedCredential,
     }).catch(error => {
       logExceptInTest(
         '[retireProjectCredentialsForReplacedAccount] Row changed during retirement',

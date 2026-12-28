@@ -3,19 +3,23 @@ import { eq } from 'drizzle-orm';
 import * as z from 'zod';
 import { kilocode_users, support_access_grants } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { refreshUtsPasskeyVerifiedAt } from '@kilocode/web-shared/lib/user/server';
 import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { freshUtsSessionStepUpState } from '@kilocode/web-shared/lib/admin/step-up-guard';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
   SUPPORT_READ_MAX_DURATION_SECONDS,
+  SUPPORT_REASON_MAX_LENGTH,
+  SUPPORT_REASON_MIN_LENGTH,
   SUPPORT_WRITE_MAX_DURATION_SECONDS,
+  clampSupportDuration,
+  validateSupportReason,
 } from '@kilocode/web-shared/lib/admin/support-access';
 
 import { supportStepUpPort } from '@kilocode/web-shared/lib/admin/support-step-up';
 import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
-import { userIsSuperadmin } from '@/lib/admin/admin-permissions';
+import { assertPrivilegedPermission } from '@/lib/admin/require-privileged-actor';
+import { superadminProcedure } from '@/lib/trpc/admin-procedures';
 import {
   addAdminAuditMetadata,
   organizationActionTarget,
@@ -41,16 +45,23 @@ import {
   toSupportGrantSummary,
 } from '@/lib/admin/support-access-service';
 
-const ReasonSchema = z.string().trim().min(10).max(2000);
+const ReasonSchema = z
+  .string()
+  .trim()
+  .superRefine((value, ctx) => {
+    const result = validateSupportReason(value);
+    if (!result.valid) {
+      ctx.addIssue({
+        code: 'custom',
+        message:
+          result.error === 'email'
+            ? 'Reason must not contain email addresses'
+            : `Reason must be between ${SUPPORT_REASON_MIN_LENGTH} and ${SUPPORT_REASON_MAX_LENGTH} characters`,
+      });
+    }
+  });
 const TicketReferenceSchema = z.string().trim().max(200).optional();
 const ActionClassSchema = z.enum(['support_read', 'support_write']);
-
-async function dbUserIsSuperadmin(userId: string): Promise<boolean> {
-  const user = await db.query.kilocode_users.findFirst({
-    where: eq(kilocode_users.id, userId),
-  });
-  return user !== undefined && !isBlockedAccount(user) && userIsSuperadmin(user);
-}
 
 export const adminSupportAccessRouter = createTRPCRouter({
   request: adminProcedure
@@ -61,9 +72,9 @@ export const adminSupportAccessRouter = createTRPCRouter({
         actionClass: ActionClassSchema,
         reason: ReasonSchema,
         ticketReference: TicketReferenceSchema,
-        // Both classes share this bound. clampDuration in
-        // support-access-service.ts limits a support_write grant to
-        // SUPPORT_WRITE_MAX_DURATION_SECONDS before it is stored.
+        // Both classes share this bound. clampSupportDuration limits a
+        // support_write grant to SUPPORT_WRITE_MAX_DURATION_SECONDS before it
+        // is stored.
         durationSeconds: z
           .number()
           .int()
@@ -194,9 +205,9 @@ export const adminSupportAccessRouter = createTRPCRouter({
       // The proof names this grant and the window this approval issues, and the approval
       // issues exactly that window, so a proof confirmed for one grant or duration approves
       // no other.
-      durationSeconds = Math.min(
-        input.durationSeconds ?? grant.requested_duration_seconds,
-        SUPPORT_WRITE_MAX_DURATION_SECONDS
+      durationSeconds = clampSupportDuration(
+        'support_write',
+        input.durationSeconds ?? grant.requested_duration_seconds
       );
       await supportStepUpPort.requireFresh({
         userId: ctx.user.id,
@@ -297,15 +308,10 @@ export const adminSupportAccessRouter = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       setAdminAuditTarget(organizationActionTarget(input.organizationId));
-      if (!(await dbUserIsSuperadmin(ctx.user.id))) {
-        throw new TRPCError({ code: 'FORBIDDEN', message: 'Superadmin access required' });
-      }
+      assertPrivilegedPermission('superadmin', ctx.user);
       // The effective duration after the writer's default and cap: the proof
       // binds this exact value and the grant writes it.
-      const effectiveDurationSeconds =
-        input.durationSeconds === undefined
-          ? SUPPORT_WRITE_MAX_DURATION_SECONDS
-          : Math.min(input.durationSeconds, SUPPORT_WRITE_MAX_DURATION_SECONDS);
+      const effectiveDurationSeconds = clampSupportDuration('support_write', input.durationSeconds);
       await supportStepUpPort.requireFresh({
         userId: ctx.user.id,
         action: 'support_emergency_issue',
@@ -335,14 +341,11 @@ export const adminSupportAccessRouter = createTRPCRouter({
       return toSupportGrantSummary(grant);
     }),
 
-  review: adminProcedure
+  review: superadminProcedure
     .meta({ adminAudit: { kind: 'handler', actions: ['support_access.review'] } })
     .input(z.object({ grantId: z.uuid() }))
     .mutation(async ({ ctx, input }) => {
       addAdminAuditMetadata({ grantId: input.grantId });
-      if (!(await dbUserIsSuperadmin(ctx.user.id))) {
-        throw new TRPCError({ code: 'FORBIDDEN', message: 'Superadmin access required' });
-      }
       const grant = await reviewSupportGrant({
         reviewerKiloUserId: ctx.user.id,
         grantId: input.grantId,
@@ -371,10 +374,7 @@ export const adminSupportAccessRouter = createTRPCRouter({
     return toSupportGrantListItems(grants);
   }),
 
-  listUnreviewedEmergency: adminProcedure.query(async ({ ctx }) => {
-    if (!(await dbUserIsSuperadmin(ctx.user.id))) {
-      throw new TRPCError({ code: 'FORBIDDEN', message: 'Superadmin access required' });
-    }
+  listUnreviewedEmergency: superadminProcedure.query(async () => {
     const grants = await listUnreviewedEmergencyGrants();
     return toSupportGrantListItems(grants);
   }),

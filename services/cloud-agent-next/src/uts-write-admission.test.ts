@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { validateUtsWriteAdmission } from './uts-write-admission.js';
+import { validateUtsPrepareAdmission, validateUtsWriteAdmission } from './uts-write-admission.js';
 
 const env = { KILOCODE_BACKEND_BASE_URL: 'https://backend.test' };
 
@@ -47,5 +47,33 @@ describe('validateUtsWriteAdmission', () => {
         requiresBalance: false,
       })
     ).resolves.toEqual({ success: true });
+  });
+
+  it('asks the session-less prepare admission path with the organization and dispatched model', async () => {
+    const http = vi.fn(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', http);
+
+    await expect(
+      validateUtsPrepareAdmission({
+        env,
+        bearer: 'prepare-grant',
+        organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        requiresBalance: true,
+        modelId: 'kilo/vendor/model',
+      })
+    ).resolves.toEqual({ success: true });
+    expect(http).toHaveBeenCalledWith(
+      new URL('https://backend.test/api/cloud-agent-next/write-admission'),
+      expect.objectContaining({
+        method: 'POST',
+        redirect: 'manual',
+        body: JSON.stringify({
+          operation: 'prepare',
+          organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          requiresBalance: true,
+          modelId: 'vendor/model',
+        }),
+      })
+    );
   });
 });

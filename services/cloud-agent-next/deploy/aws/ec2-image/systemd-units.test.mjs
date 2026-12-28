@@ -1,6 +1,18 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { parseSystemdUnits } from './build-bundle.mjs';
 
 const read = name => readFileSync(new URL(name, import.meta.url), 'utf8');
 const section = (text, name) => {
@@ -65,36 +77,106 @@ test('the proxy keeps its claim dependency so the address is owned before it sta
   assert.ok(words('After').includes('kilo-proxy-claim.service'));
 });
 
-test('install adds every unit and enables the timers and services at boot', () => {
-  const install = read('install');
-  const enabled = install.slice(install.indexOf('systemctl enable'));
-  for (const name of [
-    'kilo-proxy-reclaim.service',
-    'kilo-proxy-reclaim.timer',
-    'kilo-proxy-updater.service',
-    'kilo-proxy-updater.timer',
-    'kilo-proxy-signal.service',
-  ])
-    assert.ok(install.includes(name), name);
-  // The reclaim and updater services are timer-triggered, so only their timers are enabled.
-  for (const name of [
-    'kilo-proxy-reclaim.timer',
-    'kilo-proxy-updater.timer',
-    'kilo-proxy-signal.service',
-  ])
-    assert.ok(enabled.includes(name), name);
+test('the manifest lists every unit on disk with [Install] matching its enablement mode', () => {
+  const manifest = parseSystemdUnits(read('systemd-units.manifest'));
+  const onDisk = readdirSync(new URL('./', import.meta.url))
+    .filter(name => /\.(service|timer)$/.test(name))
+    .sort();
+  assert.equal(manifest.length, 11);
+  assert.deepEqual(manifest.map(({ unit }) => unit).sort(), onDisk);
+  assert.deepEqual(
+    manifest.filter(({ mode }) => mode === 'enable').map(({ unit }) => unit),
+    [
+      'kilo-role.service',
+      'kilo-proxy.service',
+      'kilo-proxy-dns.service',
+      'kilo-proxy-resolver.service',
+      'kilo-proxy-claim.service',
+      'kilo-proxy-signal.service',
+      'kilo-proxy-reclaim.timer',
+      'kilo-proxy-updater.timer',
+      'kilo-sandbox.service',
+    ]
+  );
+  for (const { unit, mode } of manifest) {
+    const install = section(read(unit), 'Install').trim();
+    if (mode === 'enable') assert.match(install, /^WantedBy=/m, unit);
+    else assert.equal(install, '', unit);
+  }
 });
 
-test('the release bundle carries the unit files it installs', () => {
-  const bundle = read('build-bundle.mjs');
-  for (const name of [
-    'kilo-proxy-reclaim.timer',
-    'kilo-proxy-reclaim.service',
-    'kilo-proxy-updater.timer',
-    'kilo-proxy-updater.service',
-    'kilo-proxy-signal.service',
-  ])
-    assert.ok(bundle.includes(`'${name}'`), name);
+test('image scripts and bundle builder carry no hardcoded systemd unit filenames', () => {
+  const units = parseSystemdUnits(read('systemd-units.manifest')).map(({ unit }) => unit);
+  for (const source of ['build-bundle.mjs', 'install', 'bake.sh']) {
+    const text = read(source);
+    for (const unit of units) assert.equal(text.includes(unit), false, `${source}: ${unit}`);
+  }
+});
+
+test('parseSystemdUnits rejects malformed, duplicate and incomplete manifests', () => {
+  for (const [input, pattern] of [
+    ['', /no systemd units listed/],
+    ['kilo-proxy.service\n', /expected "<unit> <mode>"/],
+    ['kilo-proxy.service enable extra\n', /expected "<unit> <mode>"/],
+    ['kilo-proxy.service boot\n', /unknown mode/],
+    ['../kilo-proxy.service enable\n', /invalid unit filename/],
+    ['notes.txt enable\n', /invalid unit filename/],
+    ['kilo-proxy.service enable\nkilo-proxy.service enable\n', /duplicate unit/],
+    ['kilo-proxy.service install-only\n', /no enabled systemd units/],
+    ['kilo-proxy.service enable\r\n', /CRLF/],
+    ['kilo-proxy.service enable', /trailing newline/],
+  ]) {
+    assert.throws(() => parseSystemdUnits(input), pattern);
+  }
+});
+
+test('install installs every manifest unit and enables only the enable subset', () => {
+  const manifest = read('systemd-units.manifest');
+  const units = parseSystemdUnits(manifest);
+  const install = read('install');
+  const block = install.match(/^all_units=''\n[\s\S]*?^systemctl enable [^\n]*$/m);
+  assert.ok(block, 'install parses systemd-units.manifest');
+
+  const root = mkdtempSync(join(tmpdir(), 'systemd-units-test-'));
+  try {
+    const systemd = join(root, 'systemd');
+    const bin = join(root, 'bin');
+    mkdirSync(systemd);
+    mkdirSync(bin);
+    const log = join(root, 'calls.log');
+    for (const name of ['install', 'systemctl']) {
+      const path = join(bin, name);
+      writeFileSync(path, `#!/bin/sh\nprintf '%s %s\\n' '${name}' "$*" >> '${log}'\n`);
+      chmodSync(path, 0o755);
+    }
+    writeFileSync(join(root, 'systemd-units.manifest'), manifest);
+    const script = [
+      `PATH='${bin}':"$PATH"`,
+      block[0].replaceAll('/etc/systemd/system/', `${systemd}/`),
+    ].join('\n');
+    execFileSync('sh', ['-eu', '-c', script], { cwd: root });
+    const calls = readFileSync(log, 'utf8').trim().split('\n');
+    const installLine = calls.find(line => line.startsWith('install '));
+    assert.ok(installLine);
+    const installed = installLine
+      .split(' ')
+      .slice(1)
+      .filter(arg => /\.(service|timer)$/.test(arg));
+    assert.deepEqual(installed.sort(), units.map(({ unit }) => unit).sort());
+    assert.ok(calls.includes('systemctl daemon-reload'));
+    const enableLine = calls.find(line => line.startsWith('systemctl enable '));
+    assert.ok(enableLine);
+    assert.deepEqual(
+      enableLine.split(' ').slice(2),
+      units.filter(({ mode }) => mode === 'enable').map(({ unit }) => unit)
+    );
+    for (const unit of ['-t.service enable\n', '_t.service enable\n', '@t.service enable\n']) {
+      writeFileSync(join(root, 'systemd-units.manifest'), unit);
+      assert.throws(() => execFileSync('sh', ['-eu', '-c', script], { cwd: root }));
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('the sandbox unit delegates a runtime subgroup inside its own limits', () => {

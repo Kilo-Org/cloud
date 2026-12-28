@@ -1,6 +1,7 @@
 import { and, eq, inArray } from 'drizzle-orm';
 import {
   cloud_agent_code_reviews,
+  cloud_agent_webhook_triggers,
   user_deletion_activity,
   user_deletion_audit_events,
   user_deletion_requests,
@@ -19,7 +20,10 @@ import {
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { anonymizeCloudUserData } from '@/lib/user';
 import { catalogForVersion, teardownStepKeys } from '@/lib/user/deletion-queue/deletion-catalog';
-import { USER_DELETION_CATALOG_VERSION } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
+import {
+  USER_DELETION_ANONYMIZE_TIMEOUT_BUFFER_MS,
+  USER_DELETION_CATALOG_VERSION,
+} from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import {
   deleteOwnedByUserIdPage,
   OWNED_BY_USER_DELETE_PAGE_SIZE,
@@ -33,6 +37,27 @@ import { handleAnonymize } from '@/lib/user/deletion-queue/handlers/anonymize';
 import type { DeletionHandlerContext } from '@/lib/user/deletion-queue/deletion-types';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import * as ClaudeProfileDeletion from '@/lib/claude-billing/delete';
+
+const mockGetBotState = jest.fn(() => ({}));
+const mockPurgeKiloUserLinks = jest.fn(async (..._args: unknown[]) => 0);
+const mockDeleteWorkerTrigger = jest.fn(async (..._args: unknown[]) => ({ success: true }));
+const mockUpdateWorkerTrigger = jest.fn(async (..._args: unknown[]) => ({
+  success: true,
+  isNotFound: false,
+}));
+
+jest.mock('@/lib/webhook-agent/webhook-agent-client', () => ({
+  deleteWorkerTrigger: (...args: unknown[]) => mockDeleteWorkerTrigger(...args),
+  updateWorkerTrigger: (...args: unknown[]) => mockUpdateWorkerTrigger(...args),
+}));
+
+jest.mock('@/lib/bot/state', () => ({
+  getBotState: () => mockGetBotState(),
+}));
+
+jest.mock('@/lib/bot-identity', () => ({
+  purgeKiloUserLinks: (...args: unknown[]) => mockPurgeKiloUserLinks(...args),
+}));
 
 jest.mock('@/lib/user', () => ({
   anonymizeCloudUserData: jest.fn(async () => undefined),
@@ -72,6 +97,8 @@ describe('handleAnonymize', () => {
       (jest.requireActual('@/lib/user/owned-by-user-batch-delete') as typeof OwnedByUserBatchDelete)
         .deleteOwnedByUserIdPage
     );
+    mockGetBotState.mockClear();
+    mockPurgeKiloUserLinks.mockReset().mockResolvedValue(0);
   });
 
   it.each([true, false])(
@@ -204,6 +231,57 @@ describe('handleAnonymize', () => {
     expect(await countOwnedWebhookEvents(user.id)).toBe(1);
   });
 
+  it('retries with bot_identity_purge_failed when Redis link cleanup fails', async () => {
+    const { user, request, step, claimToken } = await prepareRunningAnonymize(
+      `anon-bot-identity-${crypto.randomUUID()}@example.com`
+    );
+    mockPurgeKiloUserLinks.mockRejectedValueOnce(new Error('synthetic redis failure'));
+
+    const outcome = await handleAnonymize({
+      request,
+      step,
+      context: handlerContext(request.id, claimToken),
+    });
+
+    expect(outcome).toMatchObject({
+      kind: 'retry',
+      errorCode: 'bot_identity_purge_failed',
+      httpStatusClass: 'error',
+    });
+    expect(mockPurgeKiloUserLinks).toHaveBeenCalledWith(
+      mockGetBotState(),
+      user.id,
+      expect.objectContaining({
+        signal: expect.anything(),
+        deadlineMs: expect.any(Number),
+      })
+    );
+  });
+
+  it('passes the handler deadline to bot-identity cleanup after loading modules', async () => {
+    const { user, request, step, claimToken } = await prepareRunningAnonymize(
+      `anon-bot-identity-deadline-${crypto.randomUUID()}@example.com`
+    );
+    const deadlineAt = Date.now() + 60_000;
+    const context = {
+      ...handlerContext(request.id, claimToken),
+      deadlineAt,
+      remainingMs: () => 60 * 60 * 1000,
+    };
+
+    const outcome = await handleAnonymize({ request, step, context });
+
+    expect(outcome).toEqual({ kind: 'succeeded' });
+    expect(mockPurgeKiloUserLinks).toHaveBeenCalledWith(
+      mockGetBotState(),
+      user.id,
+      expect.objectContaining({
+        signal: expect.anything(),
+        deadlineMs: deadlineAt - USER_DELETION_ANONYMIZE_TIMEOUT_BUFFER_MS,
+      })
+    );
+  });
+
   it('retries with anonymize_page_timeout when a page hits statement timeout', async () => {
     const { request, step, claimToken } = await prepareRunningAnonymize(
       `anon-timeout-${crypto.randomUUID()}@example.com`
@@ -319,6 +397,44 @@ describe('anonymize shared persistence', () => {
 
     expect(result).toEqual({ kind: 'stale_claim' });
     expect(anonymizeCloudUserDataMock).not.toHaveBeenCalled();
+  });
+
+  it('does not purge trigger worker state when the anonymize claim is stale', async () => {
+    const { user, request, step, claimToken } = await prepareRunningAnonymize(
+      `anon-stale-trigger-${crypto.randomUUID()}@example.com`
+    );
+    await db.insert(cloud_agent_webhook_triggers).values({
+      trigger_id: 'queued-stale-claim-trigger',
+      user_id: user.id,
+      github_repo: 'owner/repo',
+    });
+    mockDeleteWorkerTrigger.mockClear();
+    mockUpdateWorkerTrigger.mockClear();
+
+    const outcome = await handleAnonymize({
+      request,
+      step,
+      context: handlerContext(request.id, claimToken),
+    });
+    expect(outcome).toEqual({ kind: 'succeeded' });
+    expect(mockDeleteWorkerTrigger).not.toHaveBeenCalled();
+
+    const result = await persistHandlerOutcome({
+      requestId: request.id,
+      stepKey: UserDeletionStepKey.Anonymize,
+      claimToken: crypto.randomUUID(),
+      outcome: { kind: 'succeeded' },
+      handlerDeadlineAt: Date.now() + 60_000,
+    });
+
+    expect(result).toEqual({ kind: 'stale_claim' });
+    expect(mockDeleteWorkerTrigger).not.toHaveBeenCalled();
+    expect(
+      await db
+        .select({ triggerId: cloud_agent_webhook_triggers.trigger_id })
+        .from(cloud_agent_webhook_triggers)
+        .where(eq(cloud_agent_webhook_triggers.user_id, user.id))
+    ).toEqual([{ triggerId: 'queued-stale-claim-trigger' }]);
   });
 
   it('records teardown_incomplete without scrubbing when teardown is no longer complete', async () => {

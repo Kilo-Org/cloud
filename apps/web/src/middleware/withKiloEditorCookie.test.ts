@@ -12,22 +12,37 @@ function run(url: string) {
 }
 
 describe('withKiloEditorCookie', () => {
-  test('sets the editor source cookie on an ordinary page', async () => {
-    const response = await run('http://localhost:3000/profile?source=vscode');
+  test('sets the editor source cookie with canonical attributes', async () => {
+    const response = await run('https://example.test/profile?source=vscode');
     const cookies = response?.headers.getSetCookie() ?? [];
-    expect(cookies.some(cookie => cookie.startsWith(`${EDITOR_SOURCE_COOKIE_NAME}=vscode`))).toBe(
-      true
+    const cookie = cookies.find(cookie => cookie.startsWith(`${EDITOR_SOURCE_COOKIE_NAME}=vscode`));
+
+    expect(cookie).toBeDefined();
+    expect(cookie).toContain('Path=/');
+    expect(cookie).toContain('Max-Age=31536000');
+    expect(cookie).toContain('SameSite=Lax');
+    expect(cookie).not.toContain('HttpOnly');
+  });
+
+  test('encodes the editor source value exactly once', async () => {
+    const response = await run('https://example.test/profile?source=visual%20studio');
+    const cookies = response?.headers.getSetCookie() ?? [];
+    const cookie = cookies.find(cookie =>
+      cookie.startsWith(`${EDITOR_SOURCE_COOKIE_NAME}=visual%20studio`)
     );
+
+    expect(cookie).toBeDefined();
+    expect(cookie).not.toContain('visual%2520studio');
   });
 
   test('writes no cookie on the state-free UTS start and reset-browser routes', async () => {
     for (const url of [
-      'http://localhost:3000/api/auth/uts/start?source=vscode',
-      'http://localhost:3000/api/auth/uts/start/?source=vscode',
-      'http://localhost:3000/api/auth/uts/start?source=vscode&callbackPath=%2Fprofile',
-      'http://localhost:3000/api/auth/uts/start/?source=vscode&callbackPath=%2Fprofile',
-      'http://localhost:3000/api/auth/uts/reset-browser?source=vscode',
-      'http://localhost:3000/api/auth/uts/reset-browser/?source=vscode',
+      'https://example.test/api/auth/uts/start?source=vscode',
+      'https://example.test/api/auth/uts/start/?source=vscode',
+      'https://example.test/api/auth/uts/start?source=vscode&callbackPath=%2Fprofile',
+      'https://example.test/api/auth/uts/start/?source=vscode&callbackPath=%2Fprofile',
+      'https://example.test/api/auth/uts/reset-browser?source=vscode',
+      'https://example.test/api/auth/uts/reset-browser/?source=vscode',
     ]) {
       const response = await run(url);
       expect(response?.headers.getSetCookie() ?? []).toEqual([]);

@@ -1,5 +1,13 @@
-import type { AuditEvent } from '@kilocode/sts-contracts';
+import {
+  MANAGER_LOGIN_PATH,
+  MANAGER_PRODUCTION_BASE_URL,
+  ManagerLoginResponseSchema,
+  normalizeManagerBaseUrl,
+  type AuditEvent,
+} from '@kilocode/sts-contracts';
 import { z } from 'zod';
+import type { AuditEnvironment, OidcTokenBinding } from '../env';
+import { readBoundedResponse } from './bounded-response';
 import { errorName } from './error-name';
 import { timedFetch } from './timed-fetch';
 
@@ -28,7 +36,7 @@ import { timedFetch } from './timed-fetch';
  */
 
 export const INFISICAL_AUDIT_PATH = '/api/v1/organization/audit-logs';
-export const INFISICAL_AUDIT_DEFAULT_URL = 'https://eu.infisical.com';
+export const INFISICAL_AUDIT_DEFAULT_URL = MANAGER_PRODUCTION_BASE_URL;
 export const INFISICAL_AUDIT_ARCHIVE_PREFIX = 'infisical-audit/';
 export const INFISICAL_AUDIT_TOKEN_SECRET = 'INFISICAL_EU_AUDIT_READ_TOKEN';
 
@@ -51,38 +59,125 @@ export const INFISICAL_AUDIT_TIMEOUT_MS = 10_000;
 
 const EVENT_CLASSES = ['management', 'authentication', 'authorization', 'data-access'] as const;
 
+/** Per-field bounds shared by raw sanitization and archive replay validation. */
+const LIMITS = {
+  eventType: 128,
+  actorType: 64,
+  actorId: 128,
+  orgId: 64,
+  projectId: 128,
+  projectName: 256,
+  userAgentType: 64,
+  environment: 64,
+  secretPath: 512,
+  secretKey: 256,
+} as const;
+
 const RequiredLogSchema = z.object({
   id: z.uuid(),
   createdAt: z.iso.datetime(),
   event: z.object({
-    type: z.string().min(1).max(128),
+    type: z.string().min(1).max(LIMITS.eventType),
     class: z.enum(EVENT_CLASSES),
   }),
-  actor: z.object({
-    type: z.string().min(1).max(64),
-  }),
+  actor: z.object({ type: z.string().min(1).max(LIMITS.actorType) }),
 });
 
 const AuditLogsResponseSchema = z.object({ auditLogs: z.array(z.unknown()) });
 
-const MetadataRecordSchema = z.record(z.string(), z.unknown());
+type SanitizeInput = {
+  required: z.infer<typeof RequiredLogSchema>;
+  source: Record<string, unknown>;
+  eventMetadata: Record<string, unknown>;
+  actorMetadata: Record<string, unknown>;
+};
 
-/** One appended JSONL line: only fields an incident responder needs. */
+type SanitizedLogField = {
+  /** Whether the field is forwarded as an Axiom/CloudEvents attribute. */
+  axiom: boolean;
+  /** Replay validation schema for one field of the sanitized archive line. */
+  schema: z.ZodTypeAny;
+  /** Extracts and bounds the field from a raw Infisical entry. */
+  sanitize: (input: SanitizeInput) => unknown;
+};
+
+const nullableString = (max: number) => z.string().max(max).nullable();
+
+const logField = <S extends z.ZodTypeAny>(
+  axiom: boolean,
+  schema: S,
+  sanitize: (input: SanitizeInput) => unknown
+) => ({ axiom, schema, sanitize });
+
+/**
+ * One appended JSONL line: only fields an incident responder needs. This table is the single
+ * source of truth for the field set, its bounds, the sanitized type, archive replay validation,
+ * and the forwarded Axiom attributes.
+ */
+const SANITIZED_LOG_FIELDS = {
+  id: logField(false, z.uuid(), ({ required }) => required.id),
+  createdAt: logField(false, z.iso.datetime(), ({ required }) => required.createdAt),
+  eventType: logField(
+    true,
+    z.string().min(1).max(LIMITS.eventType),
+    ({ required }) => required.event.type
+  ),
+  eventClass: logField(true, z.enum(EVENT_CLASSES), ({ required }) => required.event.class),
+  actorType: logField(true, z.string().min(1).max(LIMITS.actorType), ({ required }) =>
+    canonicalActorType(required.actor.type)
+  ),
+  actorId: logField(
+    false,
+    nullableString(LIMITS.actorId),
+    ({ actorMetadata }) =>
+      canonicalId(actorMetadata.userId, LIMITS.actorId) ??
+      canonicalId(actorMetadata.identityId, LIMITS.actorId)
+  ),
+  orgId: logField(true, nullableString(LIMITS.orgId), ({ source }) =>
+    canonicalId(source.orgId, LIMITS.orgId)
+  ),
+  projectId: logField(true, nullableString(LIMITS.projectId), ({ source }) =>
+    canonicalId(source.projectId, LIMITS.projectId)
+  ),
+  projectName: logField(true, nullableString(LIMITS.projectName), ({ source }) =>
+    optionalString(source.projectName, LIMITS.projectName)
+  ),
+  userAgentType: logField(true, nullableString(LIMITS.userAgentType), ({ source }) =>
+    typeof source.userAgentType === 'string' &&
+    source.userAgentType.length <= LIMITS.userAgentType &&
+    /^[A-Za-z][A-Za-z0-9_-]*$/.test(source.userAgentType)
+      ? source.userAgentType
+      : null
+  ),
+  environment: logField(true, nullableString(LIMITS.environment), ({ eventMetadata }) =>
+    optionalString(eventMetadata.environment, LIMITS.environment)
+  ),
+  secretPath: logField(true, nullableString(LIMITS.secretPath), ({ eventMetadata }) =>
+    optionalString(eventMetadata.secretPath, LIMITS.secretPath)
+  ),
+  secretKey: logField(true, nullableString(LIMITS.secretKey), ({ eventMetadata }) =>
+    optionalString(eventMetadata.secretKey, LIMITS.secretKey)
+  ),
+  secretVersion: logField(
+    true,
+    z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).nullable(),
+    ({ eventMetadata }) => optionalInteger(eventMetadata.secretVersion, Number.MAX_SAFE_INTEGER)
+  ),
+} as const satisfies Record<string, SanitizedLogField>;
+
+type SanitizedLogFieldKey = keyof typeof SANITIZED_LOG_FIELDS;
+
+const SANITIZED_LOG_FIELD_KEYS = Object.keys(SANITIZED_LOG_FIELDS) as SanitizedLogFieldKey[];
+
+/** Canonical ordered field names of one sanitized JSONL archive line. */
+export const INFISICAL_AUDIT_LOG_FIELDS: readonly SanitizedLogFieldKey[] = SANITIZED_LOG_FIELD_KEYS;
+
+/** Canonical field names forwarded as Axiom/CloudEvents attributes. */
+export const INFISICAL_AUDIT_ATTRIBUTE_FIELDS: readonly SanitizedLogFieldKey[] =
+  SANITIZED_LOG_FIELD_KEYS.filter(key => SANITIZED_LOG_FIELDS[key].axiom);
+
 export type SanitizedInfisicalAuditLog = {
-  id: string;
-  createdAt: string;
-  eventType: string;
-  eventClass: (typeof EVENT_CLASSES)[number];
-  actorType: string;
-  actorId: string | null;
-  orgId: string | null;
-  projectId: string | null;
-  projectName: string | null;
-  userAgentType: string | null;
-  environment: string | null;
-  secretPath: string | null;
-  secretKey: string | null;
-  secretVersion: number | null;
+  [K in SanitizedLogFieldKey]: z.infer<(typeof SANITIZED_LOG_FIELDS)[K]['schema']>;
 };
 
 /** An optional string field, bounded; anything else becomes null. */
@@ -119,9 +214,12 @@ function optionalInteger(value: unknown, max: number): number | null {
     : null;
 }
 
+const EMPTY_RECORD: Record<string, unknown> = Object.freeze({});
+
 function recordOf(value: unknown): Record<string, unknown> {
-  const parsed = MetadataRecordSchema.safeParse(value);
-  return parsed.success ? parsed.data : {};
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : EMPTY_RECORD;
 }
 
 export type SanitizeResult =
@@ -136,35 +234,18 @@ export type SanitizeResult =
 export function sanitizeInfisicalAuditLog(raw: unknown): SanitizeResult {
   const required = RequiredLogSchema.safeParse(raw);
   if (!required.success) return { ok: false, reason: 'required_field' };
-  const log = required.data;
   const source = recordOf(raw);
-  const event = recordOf(source.event);
-  const eventMetadata = recordOf(event.metadata);
-  const actorMetadata = recordOf(recordOf(source.actor).metadata);
-  return {
-    ok: true,
-    log: {
-      id: log.id,
-      createdAt: log.createdAt,
-      eventType: log.event.type,
-      eventClass: log.event.class,
-      actorType: canonicalActorType(log.actor.type),
-      // Never the email or username: the machine id is enough to correlate.
-      actorId: canonicalId(actorMetadata.userId, 128) ?? canonicalId(actorMetadata.identityId, 128),
-      orgId: canonicalId(source.orgId, 64),
-      projectId: canonicalId(source.projectId, 128),
-      projectName: optionalString(source.projectName, 256),
-      userAgentType:
-        typeof source.userAgentType === 'string' &&
-        /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(source.userAgentType)
-          ? source.userAgentType
-          : null,
-      environment: optionalString(eventMetadata.environment, 64),
-      secretPath: optionalString(eventMetadata.secretPath, 512),
-      secretKey: optionalString(eventMetadata.secretKey, 256),
-      secretVersion: optionalInteger(eventMetadata.secretVersion, Number.MAX_SAFE_INTEGER),
-    },
+  const input: SanitizeInput = {
+    required: required.data,
+    source,
+    eventMetadata: recordOf(recordOf(source.event).metadata),
+    actorMetadata: recordOf(recordOf(source.actor).metadata),
   };
+  const log = {} as Record<SanitizedLogFieldKey, unknown>;
+  for (const key of SANITIZED_LOG_FIELD_KEYS) {
+    log[key] = SANITIZED_LOG_FIELDS[key].sanitize(input);
+  }
+  return { ok: true, log: log as SanitizedInfisicalAuditLog };
 }
 
 /**
@@ -173,25 +254,15 @@ export function sanitizeInfisicalAuditLog(raw: unknown): SanitizeResult {
  */
 export function infisicalAuditEvent(
   log: SanitizedInfisicalAuditLog,
-  environment: 'development' | 'production'
+  environment: AuditEnvironment
 ): AuditEvent {
   const outcome = log.eventType.includes('failed') ? 'failure' : 'success';
   const attributes: Record<string, string | number> = {};
-  const set = (key: string, value: string | null) => {
-    if (value === null) return;
-    attributes[key] = value.length > 512 ? value.slice(0, 512) : value;
-  };
-  set('eventType', log.eventType);
-  set('eventClass', log.eventClass);
-  set('actorType', log.actorType);
-  set('orgId', log.orgId);
-  set('projectId', log.projectId);
-  set('projectName', log.projectName);
-  set('userAgentType', log.userAgentType);
-  set('environment', log.environment);
-  set('secretPath', log.secretPath);
-  set('secretKey', log.secretKey);
-  if (log.secretVersion !== null) attributes.secretVersion = log.secretVersion;
+  for (const key of INFISICAL_AUDIT_ATTRIBUTE_FIELDS) {
+    const value = log[key];
+    if (value === null) continue;
+    attributes[key] = typeof value === 'number' ? value : value.slice(0, 512);
+  }
   return {
     specversion: '1.0',
     id: log.id,
@@ -267,6 +338,8 @@ export type InfisicalPage = {
 
 export type InfisicalWindow = {
   logs: SanitizedInfisicalAuditLog[];
+  /** The canonical sorted JSONL body of `logs`, assembled once from the retained lines. */
+  jsonl: string;
   bytes: number;
 };
 
@@ -289,6 +362,13 @@ export class InfisicalAuditFetchError extends Error {
     super(`Infisical audit export failed at ${stage}`);
     this.name = 'InfisicalAuditFetchError';
     this.stage = stage;
+  }
+}
+
+/** Cumulative window byte-budget exhaustion: a `size` failure that cannot be fixed by splitting. */
+class WindowByteBudgetError extends InfisicalAuditFetchError {
+  constructor() {
+    super('size');
   }
 }
 
@@ -317,44 +397,12 @@ function spendRequest(budget: FetchBudget): void {
  * the bound is refused before `JSON.parse` can allocate on it.
  */
 async function readBoundedBody(response: Response, limit: number): Promise<Uint8Array> {
-  const declared = response.headers.get('content-length');
-  if (declared !== null && Number(declared) > limit) {
-    await response.body?.cancel().catch(() => undefined);
-    // An oversized (but well-formed) page is split by time; malformed bytes are body errors.
-    throw new InfisicalAuditFetchError('size');
-  }
-  if (response.body === null) return new Uint8Array();
-  // The platform types the body as `ReadableStream<unknown>`; the reader yields
-  // `unknown` and each chunk is checked before use.
-  const stream: ReadableStream<unknown> = response.body;
-  const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!(value instanceof Uint8Array)) {
-        await reader.cancel();
-        throw new InfisicalAuditFetchError('body');
-      }
-      total += value.byteLength;
-      if (total > limit) {
-        await reader.cancel();
-        throw new InfisicalAuditFetchError('size');
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  const joined = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    joined.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return joined;
+  const result = await readBoundedResponse(response, limit);
+  if (result.ok) return result.bytes;
+  if (result.reason === 'failed') throw result.error;
+  // An oversized (but well-formed) page is split by time; malformed bytes are body errors.
+  if (result.reason === 'too_large') throw new InfisicalAuditFetchError('size');
+  throw new InfisicalAuditFetchError('body');
 }
 
 /**
@@ -434,13 +482,29 @@ export async function fetchInfisicalAuditPage(
   return { logs, bytes, more: parsed.data.auditLogs.length >= limit };
 }
 
-type RangeResult = { logs: SanitizedInfisicalAuditLog[]; bytes: number };
+type SerializedLog = { log: SanitizedInfisicalAuditLog; line: string };
+type RangeResult = { entries: SerializedLog[]; bytes: number };
 
-/** The retained-window charge of accepted logs: their sanitized JSONL bytes, never raw pages. */
-function sanitizedBytes(logs: readonly SanitizedInfisicalAuditLog[]): number {
-  const encoder = new TextEncoder();
+/** The UTF-8 byte length of `text`, exactly as `TextEncoder` would encode it, without allocating. */
+function utf8ByteLength(text: string): number {
   let bytes = 0;
-  for (const log of logs) bytes += encoder.encode(`${JSON.stringify(log)}\n`).byteLength;
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = index + 1 < text.length ? text.charCodeAt(index + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        index += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      // A non-BMP pair was handled above; a lone low surrogate encodes as U+FFFD (3 bytes).
+      bytes += 3;
+    }
+  }
   return bytes;
 }
 
@@ -471,15 +535,17 @@ async function fetchRange(
 ): Promise<RangeResult> {
   const rangeStartBytes = retained.bytes;
   let budgetExceeded = false;
-  /** Charges one unique row against the remaining window budget before it is retained. */
-  const charge = (log: SanitizedInfisicalAuditLog): void => {
-    const cost = sanitizedBytes([log]);
+  /** Charges one unique row against the remaining window budget and retains its JSONL line. */
+  const charge = (log: SanitizedInfisicalAuditLog): SerializedLog => {
+    const line = JSON.stringify(log);
+    const cost = utf8ByteLength(line) + 1;
     if (retained.bytes + cost > INFISICAL_AUDIT_MAX_WINDOW_BYTES) {
       retained.bytes = rangeStartBytes;
       budgetExceeded = true;
-      throw new InfisicalAuditFetchError('size');
+      throw new WindowByteBudgetError();
     }
     retained.bytes += cost;
+    return { log, line };
   };
   const pageAt = (offset: number, limit?: number) =>
     fetchInfisicalAuditPage(
@@ -495,14 +561,14 @@ async function fetchRange(
   if (!pageByOffset) {
     const result = await pageAt(0);
     if (result.more) throw new InfisicalAuditFetchError('split');
-    for (const log of result.logs) charge(log);
-    return { logs: result.logs, bytes: retained.bytes - rangeStartBytes };
+    const entries = result.logs.map(log => charge(log));
+    return { entries, bytes: retained.bytes - rangeStartBytes };
   }
   let limit: number = INFISICAL_AUDIT_PAGE_LIMIT;
   let unstableAttempts = 0;
   while (unstableAttempts < 2) {
     retained.bytes = rangeStartBytes;
-    const byId = new Map<string, SanitizedInfisicalAuditLog>();
+    const byId = new Map<string, SerializedLog>();
     let firstPageIds: string[] = [];
     let firstPageMore = false;
     let duplicated = false;
@@ -521,8 +587,7 @@ async function fetchRange(
         for (const log of result.logs) {
           if (byId.has(log.id)) duplicated = true;
           else {
-            charge(log);
-            byId.set(log.id, log);
+            byId.set(log.id, charge(log));
           }
         }
         if (duplicated) break;
@@ -535,8 +600,8 @@ async function fetchRange(
       }
       // One short page: the range is complete as read; no offset walk happened to verify.
       if (pages === 1 && !firstPageMore && !duplicated) {
-        const logs = [...byId.values()];
-        return { logs, bytes: retained.bytes - rangeStartBytes };
+        const entries = [...byId.values()];
+        return { entries, bytes: retained.bytes - rangeStartBytes };
       }
       const again = await pageAt(0, limit);
       const againIds = again.logs.map(log => log.id);
@@ -546,8 +611,8 @@ async function fetchRange(
         againIds.length === firstPageIds.length &&
         againIds.every((id, index) => id === firstPageIds[index]);
       if (stable) {
-        const logs = [...byId.values()];
-        return { logs, bytes: retained.bytes - rangeStartBytes };
+        const entries = [...byId.values()];
+        return { entries, bytes: retained.bytes - rangeStartBytes };
       }
       unstableAttempts++;
     } catch (error) {
@@ -599,7 +664,8 @@ async function fetchAdaptive(
     return result;
   } catch (error) {
     const stage = error instanceof InfisicalAuditFetchError ? error.stage : null;
-    const splittable = stage === 'split' || stage === 'size';
+    const splittable =
+      !(error instanceof WindowByteBudgetError) && (stage === 'split' || stage === 'size');
     if (!splittable) throw error;
     if (spanMs <= INFISICAL_AUDIT_MIN_SPAN_MS) {
       throw new InfisicalAuditFetchError('size');
@@ -625,7 +691,7 @@ async function fetchAdaptive(
       budget,
       retained
     );
-    return { logs: [...left.logs, ...right.logs], bytes: left.bytes + right.bytes };
+    return { entries: [...left.entries, ...right.entries], bytes: left.bytes + right.bytes };
   }
 }
 
@@ -655,27 +721,18 @@ export async function fetchInfisicalAuditWindow(
     budget,
     retained
   );
-  const byId = new Map<string, SanitizedInfisicalAuditLog>();
-  for (const log of fetched.logs) if (!byId.has(log.id)) byId.set(log.id, log);
-  return { logs: [...byId.values()], bytes: retained.bytes };
+  const byId = new Map<string, SerializedLog>();
+  for (const entry of fetched.entries) {
+    if (!byId.has(entry.log.id)) byId.set(entry.log.id, entry);
+  }
+  const entries = [...byId.values()].sort((left, right) => left.log.id.localeCompare(right.log.id));
+  const jsonl = entries.length === 0 ? '' : `${entries.map(entry => entry.line).join('\n')}\n`;
+  return { logs: entries.map(entry => entry.log), jsonl, bytes: retained.bytes };
 }
 
-const SanitizedLogSchema = z.object({
-  id: z.uuid(),
-  createdAt: z.iso.datetime(),
-  eventType: z.string().min(1).max(128),
-  eventClass: z.enum(EVENT_CLASSES),
-  actorType: z.string().min(1).max(64),
-  actorId: z.string().max(128).nullable(),
-  orgId: z.string().max(64).nullable(),
-  projectId: z.string().max(128).nullable(),
-  projectName: z.string().max(256).nullable(),
-  userAgentType: z.string().max(64).nullable(),
-  environment: z.string().max(64).nullable(),
-  secretPath: z.string().max(512).nullable(),
-  secretKey: z.string().max(256).nullable(),
-  secretVersion: z.number().int().min(0).nullable(),
-});
+const SanitizedLogSchema = z.object(
+  Object.fromEntries(SANITIZED_LOG_FIELD_KEYS.map(key => [key, SANITIZED_LOG_FIELDS[key].schema]))
+) as unknown as z.ZodType<SanitizedInfisicalAuditLog>;
 
 /**
  * Parses one of our own JSONL archives; a bad line, or a second row with an id already read,
@@ -705,5 +762,69 @@ export function parseInfisicalJsonl(text: string): SanitizedInfisicalAuditLog[] 
 /** An error class name only; a URL or body could carry tenant data. */
 export function infisicalExportErrorDetail(error: unknown): string {
   if (error instanceof InfisicalAuditFetchError) return `${error.name}:${error.stage}`;
+  if (error instanceof InfisicalAuditAuthError) return error.detail;
   return errorName(error);
+}
+
+export const INFISICAL_JWT_AUTH_LOGIN_PATH = MANAGER_LOGIN_PATH;
+const INFISICAL_JWT_AUTH_MAX_RESPONSE_BYTES = 64 * 1024;
+
+/** `detail` is a fixed code; it never carries a JWT, an access token, or a response body. */
+export class InfisicalAuditAuthError extends Error {
+  readonly detail: string;
+  constructor(detail: string) {
+    super(`Infisical OIDC login failed: ${detail}`);
+    this.name = 'InfisicalAuditAuthError';
+    this.detail = detail;
+  }
+}
+
+/** Exchanges the Worker's OIDC token for a short-lived Infisical access token (JWT Auth). */
+export async function exchangeInfisicalOidcToken(
+  baseUrl: string,
+  identityId: string,
+  oidc: OidcTokenBinding,
+  http: typeof fetch
+): Promise<string> {
+  let jwt: string;
+  try {
+    jwt = await oidc.getToken();
+  } catch {
+    throw new InfisicalAuditAuthError('oidc_get_token_failed');
+  }
+  if (jwt.trim() === '') throw new InfisicalAuditAuthError('oidc_token_empty');
+
+  const url = `${normalizeManagerBaseUrl(baseUrl)}${INFISICAL_JWT_AUTH_LOGIN_PATH}`;
+  try {
+    return await timedFetch(
+      http,
+      url,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({ identityId, jwt }),
+      },
+      INFISICAL_AUDIT_TIMEOUT_MS,
+      'Infisical OIDC login',
+      async response => {
+        if (!response.ok) {
+          await response.body?.cancel().catch(() => undefined);
+          throw new InfisicalAuditAuthError(`oidc_login_http_${response.status}`);
+        }
+        let payload: unknown;
+        try {
+          const bytes = await readBoundedBody(response, INFISICAL_JWT_AUTH_MAX_RESPONSE_BYTES);
+          payload = JSON.parse(new TextDecoder().decode(bytes));
+        } catch {
+          throw new InfisicalAuditAuthError('oidc_login_invalid_response');
+        }
+        const parsed = ManagerLoginResponseSchema.safeParse(payload);
+        if (!parsed.success) throw new InfisicalAuditAuthError('oidc_login_invalid_response');
+        return parsed.data.accessToken;
+      }
+    );
+  } catch (error) {
+    if (error instanceof InfisicalAuditAuthError) throw error;
+    throw new InfisicalAuditAuthError('oidc_login_fetch_failed');
+  }
 }

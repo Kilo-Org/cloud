@@ -3,44 +3,9 @@ import {
   DEFAULT_FAILURE_RESPONSIBILITY_FILTER,
   failureReasonLabel,
   getObservedHealthStats,
-  getOperationalFailureStats,
   hasExhaustiveFailureReasonLabels,
 } from './health-summary';
 import { CLOUD_AGENT_FAILURE_REASONS } from '@kilocode/worker-utils/cloud-agent-failure';
-
-describe('getOperationalFailureStats', () => {
-  it('reports run and setup failure rates over their own populations', () => {
-    const stats = getOperationalFailureStats({
-      completedRuns: 90,
-      failedRuns: 7,
-      setupFailures: 3,
-      interruptedRuns: 25,
-      sessionsObserved: 60,
-    });
-
-    expect(stats.runOutcomes).toBe(97);
-    expect(stats.runFailureRatePercent).toBeCloseTo((7 / 97) * 100);
-    expect(stats.sessionsObserved).toBe(60);
-    expect(stats.setupFailureRatePercent).toBeCloseTo((3 / 60) * 100);
-  });
-
-  it('does not report a percentage when no operational outcomes were assessed', () => {
-    expect(
-      getOperationalFailureStats({
-        completedRuns: 0,
-        failedRuns: 0,
-        setupFailures: 0,
-        interruptedRuns: 4,
-        sessionsObserved: 0,
-      })
-    ).toEqual({
-      runOutcomes: 0,
-      runFailureRatePercent: null,
-      sessionsObserved: 0,
-      setupFailureRatePercent: null,
-    });
-  });
-});
 
 describe('failure responsibility summary', () => {
   it('defaults the operational table to platform failures', () => {

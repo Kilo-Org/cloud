@@ -1,6 +1,15 @@
 import * as z from 'zod';
 
 /**
+ * The dedicated BYOK provider id for a delegated "Sign in with ChatGPT"
+ * connection. It is deliberately NOT added to `UserByokProviderIdSchema`: the
+ * connection store reads the row directly, so leaving the enum alone keeps the
+ * id out of every key-entry provider list. The user-pasted Vercel `openai` key
+ * entry is a separate provider and keeps working untouched.
+ */
+export const OPENAI_CHATGPT_PROVIDER_ID = 'openai-chatgpt';
+
+/**
  * Which providers take a structured credential rather than one API key.
  *
  * The web BYOK form and the mobile key form both read this one table, so the
@@ -17,7 +26,9 @@ const STRUCTURED_CREDENTIAL_KINDS: Readonly<Record<string, StructuredCredentialK
 
 /** The JSON shape a provider's credential takes, or null for a single API key. */
 export function getStructuredCredentialKind(providerId: string): StructuredCredentialKind | null {
-  return STRUCTURED_CREDENTIAL_KINDS[providerId] ?? null;
+  return Object.hasOwn(STRUCTURED_CREDENTIAL_KINDS, providerId)
+    ? (STRUCTURED_CREDENTIAL_KINDS[providerId] ?? null)
+    : null;
 }
 
 /** AWS Bedrock's IAM key pair, which one of its two credential shapes carries. */

@@ -14,8 +14,18 @@ import { sendOrgSSOUserJoinedEmail } from '@kilocode/web-shared/lib/email';
 import { SSO_SIGNIN_PATH } from '@kilocode/web-shared/lib/auth/constants';
 import { authFailureRedirectUrl } from '@/lib/auth/redirect-urls';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { lookupWorkosConnection } from '@/lib/organizations/workos-authority';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+
+function normalizedDomainFromSignInEmail(email: string): string | null {
+  if (/\s/.test(email)) return null;
+  const parts = email.split('@');
+  if (parts.length !== 2) return null;
+  const [localPart, rawDomain] = parts;
+  if (!localPart || !rawDomain) return null;
+  return normalizeSsoDomain(rawDomain);
+}
 
 /**
  * Proves a WorkOS profile belongs to the organization its email domain maps
@@ -35,16 +45,28 @@ import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 export async function verifyWorkOsSignInAuthority(
   args: Pick<CreateOrUpdateUserArgs, 'google_user_email' | 'organization_id' | 'connection_id'>
 ): Promise<{ organizationId: string; workOSOrganizationId: string }> {
-  const userDomain = args.google_user_email.split('@').pop();
+  const userDomain = normalizedDomainFromSignInEmail(args.google_user_email);
   if (!userDomain) {
     throw new Error('Invalid email address ' + args.google_user_email);
   }
+  const rawUserDomain = args.google_user_email
+    .slice(args.google_user_email.lastIndexOf('@') + 1)
+    .toLowerCase();
 
-  const orgs = await (
-    await getWorkOsClient()
-  ).organizations.listOrganizations({
-    domains: [userDomain],
-  });
+  // Both lookups depend only on the email domain. Start the authority lookup
+  // alongside the WorkOS request so the happy path overlaps them, but attach
+  // its rejection handler immediately and await it only after the WorkOS
+  // checks so a failed sign-in does not wait on an unneeded query and a
+  // rejection is never left unhandled.
+  const authorityResult = resolveSsoAuthorityForDomain(rawUserDomain).then(
+    authority => ({ status: 'fulfilled' as const, value: authority }),
+    reason => ({ status: 'rejected' as const, reason })
+  );
+  const orgs = await getWorkOsClient().then(client =>
+    client.organizations.listOrganizations({
+      domains: [userDomain],
+    })
+  );
   if (!orgs.data.length) {
     throw new Error(`No organization found for domain: ${userDomain}`);
   }
@@ -60,8 +82,16 @@ export async function verifyWorkOsSignInAuthority(
     );
   }
 
-  const authority = await resolveSsoAuthorityForDomain(userDomain);
-  if (authority.status !== 'required' || authority.sourceOrganizationId !== orgExternalId) {
+  const authoritySettled = await authorityResult;
+  if (authoritySettled.status === 'rejected') {
+    throw authoritySettled.reason;
+  }
+  const authority = authoritySettled.value;
+  if (
+    authority.status !== 'required' ||
+    authority.sourceOrganizationId !== orgExternalId ||
+    (authority.workosOrganizationId !== null && authority.workosOrganizationId !== workOSOrg.id)
+  ) {
     throw new Error(
       `WorkOS organization does not match the active SSO authority for ${userDomain}`
     );
@@ -76,7 +106,12 @@ export async function verifyWorkOsSignInAuthority(
   const connectionAuthority = await lookupWorkosConnection(orgExternalId, args.connection_id).catch(
     () => null
   );
-  if (!connectionAuthority || !connectionAuthority.connectionIds.includes(args.connection_id)) {
+  if (
+    !connectionAuthority ||
+    connectionAuthority.id !== workOSOrg.id ||
+    !connectionAuthority.connectionIds.includes(args.connection_id) ||
+    !connectionAuthority.verifiedDomains.includes(userDomain)
+  ) {
     throw new Error('SSO sign-in connection does not belong to the domain organization');
   }
 
@@ -135,43 +170,66 @@ async function processSSOInternal(
   const added = await addSsoUserToOrganization(kiloOrg.id, savedUser.id, {
     isNewUser: res.isNew,
     ...(invitationToken ? { invitationToken } : {}),
-  });
-  if (added) {
-    // Users who join through SSO should not be asked how they heard about Kilo.
-    await skipCustomerSourceSurveyForOrgJoin(savedUser.id);
-
-    // get all owners for org
-    const members = await getOrganizationMembers(kiloOrg.id);
-    const owners = members.filter(m => m.role === 'owner');
-    const ownerEmails = owners.map(o => o.email);
-    // send email to all owners
-
-    for (const email of ownerEmails) {
-      await sendOrgSSOUserJoinedEmail(email, {
-        new_user_email: savedUser.google_user_email,
-        organizationId: kiloOrg.id,
+    afterJoin: async tx => {
+      await createAuditLog({
+        action: 'organization.sso.auto_provision',
+        actor_email: savedUser.google_user_email,
+        actor_id: savedUser.id,
+        actor_name: savedUser.google_user_name,
+        message: `User joined organization via SSO`,
+        organization_id: kiloOrg.id,
+        tx,
       });
-    }
-
-    // create an audit log entry to track auto provisioning
-    await createAuditLog({
-      action: 'organization.sso.auto_provision',
+    },
+  });
+  const recordLoginAuditLog = () =>
+    createAuditLog({
+      action: 'organization.user.login',
       actor_email: savedUser.google_user_email,
       actor_id: savedUser.id,
       actor_name: savedUser.google_user_name,
-      message: `User joined organization via SSO`,
+      message: `User logged in via SSO`,
       organization_id: kiloOrg.id,
     });
-  }
 
-  await createAuditLog({
-    action: 'organization.user.login',
-    actor_email: savedUser.google_user_email,
-    actor_id: savedUser.id,
-    actor_name: savedUser.google_user_name,
-    message: `User logged in via SSO`,
-    organization_id: kiloOrg.id,
-  });
+  if (added) {
+    // Settle every follow-up before reporting a failure: provisioning has
+    // already succeeded, so returning early would leave writes and emails in
+    // flight and a retry would skip them because the membership already
+    // exists.
+    const results = await Promise.allSettled([
+      // Users who join through SSO should not be asked how they heard about Kilo.
+      skipCustomerSourceSurveyForOrgJoin(savedUser.id),
+      // get all owners for org and send email to all owners
+      getOrganizationMembers(kiloOrg.id).then(async members => {
+        const emailResults = await Promise.allSettled(
+          members
+            .filter(m => m.role === 'owner')
+            .map(owner =>
+              sendOrgSSOUserJoinedEmail(owner.email, {
+                new_user_email: savedUser.google_user_email,
+                organizationId: kiloOrg.id,
+              })
+            )
+        );
+        const failure = emailResults.find(
+          (result): result is PromiseRejectedResult => result.status === 'rejected'
+        );
+        if (failure) {
+          throw failure.reason;
+        }
+      }),
+    ]);
+    const failure = results.find(
+      (result): result is PromiseRejectedResult => result.status === 'rejected'
+    );
+    if (failure) {
+      throw failure.reason;
+    }
+  }
+  // Recorded only after auto-provisioning succeeds and its audit entry has
+  // settled, so audit readers observe a deterministic order.
+  await recordLoginAuditLog();
 
   return true;
 }

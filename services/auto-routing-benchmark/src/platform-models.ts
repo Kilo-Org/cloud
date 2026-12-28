@@ -1,9 +1,17 @@
 import {
+  ALIAS_MODEL_PREFIX,
   BenchmarkCatalogVariantsSchema,
+  getBenchmarkEffortVariants,
   getReasoningVariantKeys,
+  resolveConcreteCatalogModel,
   type BenchmarkConfig,
   type CandidatePricing,
 } from '@kilocode/auto-routing-contracts';
+import {
+  OpenRouterCatalogOpenCodeSchema,
+  OpenRouterCatalogPricingSchema,
+  OpenRouterClientCatalogModelSchema,
+} from '@kilocode/app-shared/model-variants';
 import * as z from 'zod';
 import { exactPairKey } from './db';
 import type { ProfileFailure } from './profile-failure';
@@ -16,13 +24,47 @@ const CatalogTokenPriceSchema = z
   .nullable()
   .catch(null);
 
+const BenchmarkCatalogOpenCodeSchema = OpenRouterCatalogOpenCodeSchema.extend({
+  variants: BenchmarkCatalogVariantsSchema.optional(),
+  // The OpenRouter-shaped variants the pinned v1 CLI resolves, as the Gateway serves them.
+  reasoning_options: z.array(z.unknown()).nullable().catch(null).optional(),
+  // The CLI's prompt and SDK choices for this model (see probe/family.ts).
+  prompt: z.string().nullish(),
+  ai_sdk_provider: z.string().nullable().catch(null).optional(),
+});
+
+const BenchmarkCatalogPricingSchema = OpenRouterCatalogPricingSchema.pick({
+  prompt: true,
+  completion: true,
+  input_cache_read: true,
+})
+  .extend({
+    prompt: CatalogTokenPriceSchema.optional(),
+    completion: CatalogTokenPriceSchema.optional(),
+    input_cache_read: CatalogTokenPriceSchema.optional(),
+  })
+  .nullable()
+  .catch(null)
+  .optional();
+
+const BenchmarkCatalogArchitectureSchema = z
+  .object({
+    input_modalities: z.array(z.string()).optional(),
+    output_modalities: z.array(z.string()).optional(),
+  })
+  .optional()
+  .catch(undefined);
+
 export const BenchmarkModelCatalogSchema = z.object({
   data: z.array(
-    z.object({
+    OpenRouterClientCatalogModelSchema.pick({
+      id: true,
+      alias_target: true,
+      supported_parameters: true,
+    }).extend({
       id: z.string().trim().min(1),
-      alias_target: z.string().trim().min(1).optional(),
+      architecture: BenchmarkCatalogArchitectureSchema,
       description: z.string().optional(),
-      supported_parameters: z.array(z.string()).optional(),
       context_length: z.number().nullable().catch(null).optional(),
       max_completion_tokens: z.number().nullable().catch(null).optional(),
       top_provider: z
@@ -30,33 +72,29 @@ export const BenchmarkModelCatalogSchema = z.object({
         .nullable()
         .catch(null)
         .optional(),
-      opencode: z
-        .object({
-          variants: BenchmarkCatalogVariantsSchema.optional(),
-          // The OpenRouter-shaped variants the pinned v1 CLI resolves, as the Gateway serves them.
-          reasoning_options: z.array(z.unknown()).nullable().catch(null).optional(),
-          // The CLI's prompt and SDK choices for this model (see probe/family.ts).
-          prompt: z.string().nullish(),
-          ai_sdk_provider: z.string().nullable().catch(null).optional(),
-        })
-        .optional(),
-      pricing: z
-        .object({
-          prompt: CatalogTokenPriceSchema.optional(),
-          completion: CatalogTokenPriceSchema.optional(),
-          input_cache_read: CatalogTokenPriceSchema.optional(),
-        })
-        .nullable()
-        .catch(null)
-        .optional(),
+      opencode: BenchmarkCatalogOpenCodeSchema.optional(),
+      pricing: BenchmarkCatalogPricingSchema,
     })
   ),
 });
 
 export type CatalogModel = z.infer<typeof BenchmarkModelCatalogSchema>['data'][number];
 
-export function catalogModelSupportsTools(model: CatalogModel): boolean {
+export type CatalogCapabilityModel = {
+  supported_parameters?: readonly string[];
+  architecture?: { output_modalities?: readonly string[] } | null;
+};
+
+export function catalogModelSupportsTools(model: CatalogCapabilityModel): boolean {
   return model.supported_parameters?.includes('tools') ?? true;
+}
+
+export function catalogModelSupportsTextOutput(model: CatalogCapabilityModel): boolean {
+  return model.architecture?.output_modalities?.includes('text') ?? true;
+}
+
+export function catalogModelIsBenchmarkEligible(model: CatalogCapabilityModel): boolean {
+  return catalogModelSupportsTools(model) && catalogModelSupportsTextOutput(model);
 }
 
 /**
@@ -77,6 +115,8 @@ export const CATALOG_PAIR_UNAVAILABLE_REASON =
 export const CATALOG_CONTEXT_TOO_SMALL_REASON = `Model context window leaves fewer than ${MIN_BENCHMARK_INPUT_TOKENS} input tokens after the CLI completion reservation.`;
 export const CATALOG_NO_TOOL_SUPPORT_REASON =
   'Model does not support tool calls, which the benchmark CLI requires.';
+export const CATALOG_NO_TEXT_OUTPUT_REASON =
+  'Model does not support text output, which the benchmark CLI requires.';
 
 /**
  * Input room after the completion budget the CLI reserves on every request, derived
@@ -96,7 +136,8 @@ export function catalogSupportsBenchmarkPair(
   pair: { model: string; variant: string | null }
 ): boolean {
   const model = catalog.data.find(model => model.id === pair.model);
-  if (!model || model.id.startsWith('~') || !catalogModelSupportsTools(model)) return false;
+  if (!model || model.id.startsWith(ALIAS_MODEL_PREFIX)) return false;
+  if (!catalogModelIsBenchmarkEligible(model)) return false;
   const variants = getReasoningVariantKeys(model.opencode?.variants);
   return variants.length > 0 ? variants.includes(pair.variant ?? '') : pair.variant === null;
 }
@@ -110,11 +151,14 @@ export function benchmarkPairUnavailability(
   pair: { model: string; variant: string | null }
 ): ProfileFailure | null {
   const model = catalog.data.find(model => model.id === pair.model);
-  if (!model || model.id.startsWith('~')) {
+  if (!model || model.id.startsWith(ALIAS_MODEL_PREFIX)) {
     return { failureClass: 'catalog_absent', reason: CATALOG_PAIR_UNAVAILABLE_REASON };
   }
   if (!catalogModelSupportsTools(model)) {
     return { failureClass: 'catalog_absent', reason: CATALOG_NO_TOOL_SUPPORT_REASON };
+  }
+  if (!catalogModelSupportsTextOutput(model)) {
+    return { failureClass: 'catalog_absent', reason: CATALOG_NO_TEXT_OUTPUT_REASON };
   }
   if (!catalogSupportsBenchmarkPair(catalog, pair)) {
     const requested = (pair.variant ?? 'default').slice(0, 60);
@@ -129,16 +173,6 @@ export function benchmarkPairUnavailability(
     : null;
 }
 
-function resolveCatalogModel(
-  modelId: string,
-  modelsById: ReadonlyMap<string, CatalogModel>
-): CatalogModel | undefined {
-  const model = modelsById.get(modelId);
-  return model?.id.startsWith('~') && model.alias_target
-    ? (modelsById.get(model.alias_target) ?? model)
-    : model;
-}
-
 /** Expand only current catalog-supported reasoning controls, never saved effort aliases. */
 export function platformRegistryEntries(
   config: Pick<BenchmarkConfig, 'deciderModels'>,
@@ -148,13 +182,9 @@ export function platformRegistryEntries(
   const entries: RunModelEntry[] = [];
   const seen = new Set<string>();
   for (const selected of config.deciderModels) {
-    const selectedModel = modelsById.get(selected.id);
-    const model = selectedModel?.id.startsWith('~')
-      ? modelsById.get(selectedModel.alias_target ?? '')
-      : selectedModel;
-    if (!model || model.id.startsWith('~') || !catalogModelSupportsTools(model)) continue;
-    const variants = getReasoningVariantKeys(model.opencode?.variants);
-    for (const variant of variants.length > 0 ? variants : [null]) {
+    const model = resolveConcreteCatalogModel(selected.id, modelsById);
+    if (!model || !catalogModelIsBenchmarkEligible(model)) continue;
+    for (const variant of getBenchmarkEffortVariants(model)) {
       const key = exactPairKey(model.id, variant);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -169,36 +199,35 @@ export function catalogModelVariants(
   catalog: z.infer<typeof BenchmarkModelCatalogSchema>,
   modelId: string
 ): { model: string; variants: (string | null)[] } | null {
-  const model = resolveCatalogModel(modelId, new Map(catalog.data.map(m => [m.id, m])));
+  const modelsById = new Map(catalog.data.map(m => [m.id, m]));
+  const model = resolveConcreteCatalogModel(modelId, modelsById);
   if (!model) return null;
-  const variants = getReasoningVariantKeys(model.opencode?.variants);
-  return { model: model.id, variants: variants.length > 0 ? variants : [null] };
+  return { model: model.id, variants: getBenchmarkEffortVariants(model) };
+}
+
+/** Convert a catalog model's pricing into the candidate pricing contract, or null when unpriced. */
+export function catalogModelCandidatePricing(
+  model: Pick<CatalogModel, 'pricing'>
+): CandidatePricing | null {
+  const pricing = model.pricing;
+  if (pricing?.prompt == null || pricing.completion == null) return null;
+  return {
+    promptUsdPerToken: pricing.prompt,
+    completionUsdPerToken: pricing.completion,
+    cacheReadUsdPerToken: pricing.input_cache_read ?? null,
+  };
 }
 
 export function catalogCandidatePrices(
   catalog: z.infer<typeof BenchmarkModelCatalogSchema>
 ): ReadonlyMap<string, CandidatePricing | null> {
-  return new Map(
-    catalog.data.map(model => {
-      const pricing = model.pricing;
-      return [
-        model.id,
-        pricing?.prompt != null && pricing.completion != null
-          ? {
-              promptUsdPerToken: pricing.prompt,
-              completionUsdPerToken: pricing.completion,
-              cacheReadUsdPerToken: pricing.input_cache_read ?? null,
-            }
-          : null,
-      ];
-    })
-  );
+  return new Map(catalog.data.map(model => [model.id, catalogModelCandidatePricing(model)]));
 }
 
 /**
  * What a reply's tokens cost at the catalog's prices, for a reply that arrives without the
  * gateway's billed cost. Cached input is a subset of the reported input; usage the catalog
- * cannot price returns null instead of a made-up zero.
+ * cannot price, and counts no reply can have, return null instead of a made-up cost.
  */
 export function catalogUsageCostUsd(
   model: CatalogModel,
@@ -208,25 +237,96 @@ export function catalogUsageCostUsd(
     outputTokens: number | null;
   }
 ): number | null {
-  const pricing = model.pricing;
-  if (pricing?.prompt == null || pricing.completion == null) return null;
+  const pricing = catalogModelCandidatePricing(model);
+  if (!pricing) return null;
   if (usage.inputTokens == null && usage.outputTokens == null) return null;
   const input = usage.inputTokens ?? 0;
-  const cached = Math.min(usage.cachedInputTokens ?? 0, input);
-  return (
-    (input - cached) * pricing.prompt +
-    cached * (pricing.input_cache_read ?? pricing.prompt) +
-    (usage.outputTokens ?? 0) * pricing.completion
-  );
+  const cachedInput = usage.cachedInputTokens ?? 0;
+  const output = usage.outputTokens ?? 0;
+  if ([input, cachedInput, output].some(count => !Number.isSafeInteger(count) || count < 0)) {
+    return null;
+  }
+  const cached = Math.min(cachedInput, input);
+  const costUsd =
+    (input - cached) * pricing.promptUsdPerToken +
+    cached * (pricing.cacheReadUsdPerToken ?? pricing.promptUsdPerToken) +
+    output * pricing.completionUsdPerToken;
+  return Number.isFinite(costUsd) && costUsd >= 0 ? costUsd : null;
+}
+
+type CatalogCacheEntry = {
+  catalog: z.infer<typeof BenchmarkModelCatalogSchema>;
+  expiresAt: number;
+};
+
+const CATALOG_CACHE_TTL_MS = 30_000;
+const CATALOG_CACHE_MAX_ENTRIES = 32;
+
+let catalogCacheGeneration = 0;
+let catalogCaches = new WeakMap<typeof fetch, Map<string, CatalogCacheEntry>>();
+
+/**
+ * Drop every cached remote catalog, including preventing in-flight lookups from repopulating.
+ * Resolved plain-data catalogs only are cached; in-flight promises are never shared across calls
+ * because Worker isolates forbid reusing another request's fetch-backed promise.
+ */
+export function invalidateBenchmarkModelCatalogCache(): void {
+  catalogCacheGeneration += 1;
+  catalogCaches = new WeakMap();
+}
+
+function catalogCacheBucket(fetchImpl: typeof fetch): Map<string, CatalogCacheEntry> {
+  let bucket = catalogCaches.get(fetchImpl);
+  if (!bucket) {
+    bucket = new Map();
+    catalogCaches.set(fetchImpl, bucket);
+  }
+  return bucket;
+}
+
+function touchCatalogCacheEntry(
+  bucket: Map<string, CatalogCacheEntry>,
+  key: string,
+  entry: CatalogCacheEntry
+): void {
+  bucket.delete(key);
+  bucket.set(key, entry);
+}
+
+function evictCatalogCacheEntries(bucket: Map<string, CatalogCacheEntry>): void {
+  while (bucket.size > CATALOG_CACHE_MAX_ENTRIES) {
+    const oldest = bucket.keys().next().value;
+    if (oldest === undefined) return;
+    bucket.delete(oldest);
+  }
 }
 
 export async function fetchBenchmarkModelCatalog(
   env: { KILO_WEB_API_BASE_URL: string },
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  options: { bypassCache?: boolean } = {}
 ): Promise<z.infer<typeof BenchmarkModelCatalogSchema>> {
-  const response = await fetchImpl(new URL('/api/openrouter/models', env.KILO_WEB_API_BASE_URL), {
-    signal: AbortSignal.timeout(10_000),
-  });
+  const bucket = catalogCacheBucket(fetchImpl);
+  const url = new URL('/api/openrouter/models', env.KILO_WEB_API_BASE_URL);
+  const key = url.href;
+  if (!options.bypassCache) {
+    const existing = bucket.get(key);
+    if (existing) {
+      if (existing.expiresAt > Date.now()) {
+        touchCatalogCacheEntry(bucket, key, existing);
+        return existing.catalog;
+      }
+      bucket.delete(key);
+    }
+  }
+  const generation = catalogCacheGeneration;
+  const response = await fetchImpl(url, { signal: AbortSignal.timeout(10_000) });
   if (!response.ok) throw new Error(`benchmark model catalog failed: HTTP ${response.status}`);
-  return BenchmarkModelCatalogSchema.parse(await response.json());
+  const catalog = BenchmarkModelCatalogSchema.parse(await response.json());
+  if (generation === catalogCacheGeneration && catalogCaches.get(fetchImpl) === bucket) {
+    bucket.delete(key);
+    bucket.set(key, { catalog, expiresAt: Date.now() + CATALOG_CACHE_TTL_MS });
+    evictCatalogCacheEntries(bucket);
+  }
+  return catalog;
 }

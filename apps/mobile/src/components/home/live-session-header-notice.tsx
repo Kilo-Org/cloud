@@ -1,18 +1,9 @@
-import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 
-import { useUserWebConnection } from '@/components/agents/user-web-connection-provider';
-import {
-  liveSessionContent,
-  type LiveSessionContext,
-  type LiveSessions,
-} from '@/components/home/live-session-state';
+import { type LiveSessionFeedbackState } from '@/components/home/live-session-feedback-state';
 import { Text } from '@/components/ui/text';
 import { LINE_ACTION_BOX_CLASS, LINE_ACTION_HIT_SLOP } from '@/lib/a11y/tap-target';
-import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
-import { useUserWebConnectionHealth } from '@/lib/hooks/use-user-web-connection-state';
-import { createSubmitLock } from '@/lib/submit-lock';
 import { cn } from '@/lib/utils';
 
 export type LiveSessionHeaderNoticeState = Readonly<{
@@ -33,21 +24,12 @@ export type LiveSessionHeaderNoticeState = Readonly<{
  * screen-reader announcements, so the notice text is not a live region.
  */
 export function useLiveSessionHeaderNotice(
-  context: LiveSessionContext,
-  sessions: LiveSessions,
+  state: LiveSessionFeedbackState,
   failureLabel: string
 ): LiveSessionHeaderNoticeState | null {
   const { t } = useTranslation();
-  const internet = useCommittedConnectivityStatus();
-  const { isConnected, reconnectExhausted } = useUserWebConnectionHealth();
-  const connection = useUserWebConnection();
-  const retryLock = useMemo(createSubmitLock, []);
-  const [retrying, setRetrying] = useState(false);
-  const content = liveSessionContent(context, sessions, internet);
-
-  const loadFailed = content === 'rows' && context.isReady && Boolean(sessions.terminalError);
-  const connectionLost =
-    content !== 'error' && context.isReady && !isConnected && reconnectExhausted;
+  const { internet, content, loadFailed, connectionLost, retrying, handleRetry, retryConnection } =
+    state;
   // The offline card is the one statement for the outage. While it owns the
   // surface, a header line beside it would name the same connection loss a
   // second time — and an exhausted socket would add "Connection lost" with no
@@ -68,30 +50,19 @@ export function useLiveSessionHeaderNotice(
     return null;
   }
 
-  const handleRetry = () => {
+  const onRetry = () => {
     if (!loadFailed) {
-      connection.retryConnection();
+      retryConnection();
       return;
     }
-    if (!retryLock.acquire()) {
-      return;
-    }
-    setRetrying(true);
-    void (async () => {
-      try {
-        await sessions.refetch();
-      } finally {
-        retryLock.release();
-        setRetrying(false);
-      }
-    })();
+    handleRetry();
   };
   return {
     message,
     loadFailed,
     canRetry: loadFailed || (internet !== 'offline' && connectionLost),
     retrying,
-    handleRetry,
+    handleRetry: onRetry,
   };
 }
 

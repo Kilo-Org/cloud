@@ -1,7 +1,10 @@
 import type { CaptureResult, Properties } from 'posthog-js';
 import {
+  SENSITIVE_PATHS,
+  SENSITIVE_QUERY_PARAMS,
   sanitizeAnalyticsPathname,
   sanitizeAnalyticsText,
+  sanitizeAnalyticsUrl,
   sanitizeAnalyticsUrlValue,
 } from '@kilocode/web-shared/lib/sanitize-analytics-url';
 
@@ -27,26 +30,846 @@ const PATH_PROPERTY_KEYS = new Set([
 
 const TEXT_PROPERTY_KEYS = new Set(['$elements_chain', '$el_text']);
 
-const ELEMENT_URL_ATTRIBUTE_KEYS = new Set(['attr__href', 'attr__src', 'attr__action']);
+const BARE_ELEMENT_URL_ATTRIBUTE_KEYS = new Set(['href', 'src', 'action']);
 
 const INITIAL_PERSON_INFO_URL_KEYS = new Set(['r', 'u']);
+
+const IDENTITY_PROPERTY_KEYS = new Set(['email', '$email', 'name', '$name']);
+
+const URL_STOP_CHAR = /[\s"'<>`]/;
+const URL_WHITESPACE_CHAR = /[ \t\r\n]/;
+const URL_CONTROL_WHITESPACE_CHAR = /[\t\n\r]/;
+const RELATIVE_URL_BOUNDARY = /[\s"'`<>()[\]{},;:|\\=^]/;
+const RELATIVE_PATH_CHAR = /[^\s"'`<>()[\]{},;|\\/?#:]/;
+const EMBEDDED_URL_DELIMITERS = new Set([',', ';', '|', '\\', '^', ':']);
+const PATH_RELATIVE_URL_PATTERN =
+  /^(?:[^\s"'<>`()[\]{},;|\\/?#:]+(?:\/[^\s"'<>`()[\]{},;|\\/?#:]*)*)?(?:[?#]|$)/;
+const TRAILING_PUNCTUATION = new Set(['.', ',', ';', ':', '!', '?', '|', '\\', '^']);
+const TRAILING_CLOSERS = new Map([
+  [')', '('],
+  [']', '['],
+  ['}', '{'],
+]);
+const NESTED_PATH_QUERY_PARAM = 'callbackpath';
+const MAX_NESTED_PATH_DEPTH = 4;
+const MAX_EMBEDDED_URL_DEPTH = 6;
+const REDACTED_EMAIL = '[redacted-email]';
+// Email scanning stays linear: find `@`/`%40` separators first, then walk the
+// local part backwards and the domain forwards once per candidate. A single
+// unanchored global pattern backtracks quadratically on long non-email tokens
+// (base64, minified code) that autocapture sends as element text or attributes.
+const LOCAL_PART_CHAR = /^[\p{L}\p{N}\p{M}._%+\-!#$%&'*+/?^_`{|}~]$/u;
+const LOCAL_PART_START_CHAR = /^[\p{L}\p{N}]$/u;
+const DOMAIN_LABEL_CHAR = /^[\p{L}\p{N}\p{M}]$/u;
+const LETTER_CHAR = /^\p{L}$/u;
 
 function isRecord(value: unknown): value is Properties {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function isSensitivePath(path: string): boolean {
+  try {
+    const pathname = new URL(path, 'https://example.test').pathname;
+    try {
+      return SENSITIVE_PATHS.has(decodeURIComponent(pathname));
+    } catch {
+      return SENSITIVE_PATHS.has(pathname);
+    }
+  } catch {
+    return false;
+  }
+}
+
+function resolvePathnameForCapabilityMatch(path: string): string {
+  let pathname = path;
+  try {
+    pathname = new URL(path, 'https://example.test').pathname;
+  } catch {
+    pathname = path;
+  }
+  try {
+    pathname = decodeURIComponent(pathname);
+  } catch {
+    // Keep the encoded pathname when it contains malformed escapes.
+  }
+  return pathname.startsWith('/') ? pathname : `/${pathname}`;
+}
+
+function hasCapabilityPathname(pathname: string): boolean {
+  const resolved = resolvePathnameForCapabilityMatch(pathname);
+  return sanitizeAnalyticsText(resolved) !== resolved;
+}
+
+function sanitizeRootPathname(pathname: string): string {
+  const resolved = resolvePathnameForCapabilityMatch(pathname);
+  const redacted = sanitizeAnalyticsText(resolved);
+  return redacted !== resolved ? redacted : sanitizeAnalyticsText(pathname);
+}
+
+function sanitizeRelativePath(path: string): string {
+  const resolved = resolvePathnameForCapabilityMatch(path);
+  const redacted = sanitizeAnalyticsText(resolved);
+  if (redacted !== resolved) {
+    return path.startsWith('/') ? redacted : redacted.replace(/^\/+/, '');
+  }
+  return sanitizeAnalyticsText(path);
+}
+
+function stripUrlControlWhitespace(value: string): string {
+  return value.replace(/[\t\n\r]/g, '');
+}
+
+function hasSensitiveFragment(fragment: string): boolean {
+  if (!fragment.includes('=')) return false;
+  for (const [key] of new URLSearchParams(fragment)) {
+    if (SENSITIVE_QUERY_PARAMS.has(key.toLowerCase())) return true;
+  }
+  return false;
+}
+
+function hasSensitiveNestedPath(value: string, depth: number): boolean {
+  if (depth >= MAX_NESTED_PATH_DEPTH) return true;
+  if (sanitizeAnalyticsText(value) !== value) return true;
+  const fragmentStart = value.indexOf('#');
+  const beforeFragment = fragmentStart === -1 ? value : value.slice(0, fragmentStart);
+  const fragment = fragmentStart === -1 ? '' : value.slice(fragmentStart + 1);
+  const queryStart = beforeFragment.indexOf('?');
+  const path = queryStart === -1 ? beforeFragment : beforeFragment.slice(0, queryStart);
+  const query = queryStart === -1 ? '' : beforeFragment.slice(queryStart + 1);
+
+  if (isSensitivePath(path)) return true;
+  if (query && hasSensitiveQuery(query, depth + 1)) return true;
+  return fragment !== '' && hasSensitiveFragment(fragment);
+}
+
+function hasSensitiveQuery(searchParams: string, depth: number): boolean {
+  for (const [key, value] of new URLSearchParams(searchParams)) {
+    const name = key.toLowerCase();
+    if (SENSITIVE_QUERY_PARAMS.has(name)) return true;
+    if (name === NESTED_PATH_QUERY_PARAM && hasSensitiveNestedPath(value, depth)) return true;
+  }
+  return false;
+}
+
+function hasSensitiveUrlData(value: string): boolean {
+  try {
+    const url = new URL(value, 'https://example.test');
+    if (sanitizeAnalyticsText(url.pathname) !== url.pathname) return true;
+    if (hasCapabilityPathname(url.pathname)) return true;
+    if (isSensitivePath(url.pathname)) return true;
+    if (url.search && hasSensitiveQuery(url.search.slice(1), 0)) return true;
+    const fragment = url.hash.slice(1);
+    return fragment !== '' && hasSensitiveFragment(fragment);
+  } catch {
+    return false;
+  }
+}
+
+function hasUnmatchedCloser(value: string, closer: string, opener: string): boolean {
+  let balance = 0;
+  for (const char of value) {
+    if (char === opener) balance++;
+    else if (char === closer) balance--;
+  }
+  return balance < 0;
+}
+
+function splitTrailingPunctuation(value: string): [string, string] {
+  let end = value.length;
+  while (end > 0) {
+    const char = value.charAt(end - 1);
+    const opener = TRAILING_CLOSERS.get(char);
+    if (
+      TRAILING_PUNCTUATION.has(char) ||
+      (opener && hasUnmatchedCloser(value.slice(0, end), char, opener))
+    ) {
+      end--;
+      continue;
+    }
+    break;
+  }
+  return [value.slice(0, end), value.slice(end)];
+}
+
+function sanitizeEmbeddedUrl(value: string): string {
+  if (!hasSensitiveUrlData(value)) return value;
+
+  const isProtocolRelative = value.startsWith('//');
+  try {
+    const url = new URL(value, 'https://example.test');
+    const origin = isProtocolRelative
+      ? `//${url.host}`
+      : value.startsWith('/')
+        ? ''
+        : `${url.protocol}//${url.host}`;
+    return sanitizeAnalyticsUrl(
+      origin,
+      sanitizeRootPathname(url.pathname),
+      url.searchParams.toString(),
+      url.hash.slice(1)
+    );
+  } catch {
+    return value;
+  }
+}
+
+function sanitizeRelativeUrl(value: string): string {
+  const originalValue = value;
+  const normalizedValue = stripUrlControlWhitespace(value);
+
+  if (normalizedValue.startsWith('?')) {
+    const fragmentStart = normalizedValue.indexOf('#');
+    const searchParams =
+      fragmentStart === -1 ? normalizedValue.slice(1) : normalizedValue.slice(1, fragmentStart);
+    const fragment = fragmentStart === -1 ? '' : normalizedValue.slice(fragmentStart + 1);
+    if (!hasSensitiveQuery(searchParams, 0) && !hasSensitiveFragment(fragment)) {
+      return originalValue;
+    }
+    return sanitizeAnalyticsUrl('', '', searchParams, fragment);
+  }
+
+  if (normalizedValue.startsWith('#')) {
+    const fragment = normalizedValue.slice(1);
+    if (!hasSensitiveFragment(fragment)) return originalValue;
+    return sanitizeAnalyticsUrl('', '', '', fragment);
+  }
+
+  const fragmentStart = normalizedValue.indexOf('#');
+  const beforeFragment =
+    fragmentStart === -1 ? normalizedValue : normalizedValue.slice(0, fragmentStart);
+  const fragment = fragmentStart === -1 ? '' : normalizedValue.slice(fragmentStart + 1);
+  const queryStart = beforeFragment.indexOf('?');
+  const path = queryStart === -1 ? beforeFragment : beforeFragment.slice(0, queryStart);
+  const searchParams = queryStart === -1 ? '' : beforeFragment.slice(queryStart + 1);
+  const sanitizedPath = sanitizeRelativePath(path);
+  const isSensitive = isSensitivePath(path);
+  if (
+    sanitizedPath === path &&
+    !isSensitive &&
+    !hasSensitiveQuery(searchParams, 0) &&
+    !hasSensitiveFragment(fragment)
+  ) {
+    return originalValue;
+  }
+  return sanitizeAnalyticsUrl('', sanitizedPath, searchParams, fragment);
+}
+
+type EmbeddedUrlKind = 'absolute' | 'root' | 'relative';
+
+interface EmbeddedUrlScanContext {
+  nextStop: Int32Array;
+  nextMarker: Int32Array;
+  relativeEnd: Int32Array;
+}
+
+function isLetter(char: string | undefined): boolean {
+  return char !== undefined && /[a-z]/i.test(char);
+}
+
+function isSchemeChar(char: string | undefined): boolean {
+  return char !== undefined && /[a-z0-9+.-]/i.test(char);
+}
+
+function isRootRelativeStart(value: string, index: number): boolean {
+  if (value[index] !== '/') return false;
+  if (index === 0) return true;
+  return !/[a-z0-9]/i.test(value[index - 1]);
+}
+
+function createEmbeddedUrlScanContext(value: string): EmbeddedUrlScanContext {
+  const length = value.length;
+  const nextStop = new Int32Array(length + 1);
+  const nextMarker = new Int32Array(length + 1);
+  const relativeEnd = new Int32Array(length + 1);
+  nextStop[length] = length;
+  nextMarker[length] = length;
+  relativeEnd[length] = length;
+  let runEnd = length;
+
+  for (let index = length - 1; index >= 0; index--) {
+    const char = value[index];
+    nextStop[index] = URL_STOP_CHAR.test(char) ? index : nextStop[index + 1];
+    const isMarker = char === '?' || char === '#' || (char === '/' && value[index + 1] === '/');
+    nextMarker[index] = isMarker ? index : nextMarker[index + 1];
+    if (RELATIVE_PATH_CHAR.test(char) || char === '/') {
+      relativeEnd[index] = runEnd;
+    } else {
+      runEnd = index;
+      relativeEnd[index] = index;
+    }
+  }
+
+  return { nextStop, nextMarker, relativeEnd };
+}
+
+function isRelativeUrlStart(
+  value: string,
+  context: EmbeddedUrlScanContext,
+  start: number
+): boolean {
+  if (value[start] === '?' || value[start] === '#') return true;
+  if (!RELATIVE_PATH_CHAR.test(value[start] ?? '')) return false;
+  const end = context.relativeEnd[start];
+  return value[end] === '?' || value[end] === '#';
+}
+
+function findEmbeddedUrlStart(
+  value: string,
+  context: EmbeddedUrlScanContext,
+  from: number
+): { start: number; kind: EmbeddedUrlKind } | null {
+  const length = value.length;
+
+  for (let index = from; index < length; index++) {
+    if (isLetter(value[index])) {
+      let schemeEnd = index + 1;
+      while (isSchemeChar(value[schemeEnd])) schemeEnd++;
+      if (
+        value[schemeEnd] === ':' &&
+        value[schemeEnd + 1] === '/' &&
+        value[schemeEnd + 2] === '/'
+      ) {
+        return { start: index, kind: 'absolute' };
+      }
+      const boundary = index === 0 || RELATIVE_URL_BOUNDARY.test(value[index - 1]);
+      if (boundary && isRelativeUrlStart(value, context, index)) {
+        return { start: index, kind: 'relative' };
+      }
+      index = schemeEnd - 1;
+      continue;
+    }
+    if (isRootRelativeStart(value, index)) return { start: index, kind: 'root' };
+    const boundary = index === 0 || RELATIVE_URL_BOUNDARY.test(value[index - 1]);
+    if (boundary && isRelativeUrlStart(value, context, index)) {
+      return { start: index, kind: 'relative' };
+    }
+  }
+  return null;
+}
+
+function remainderContainsUrl(context: EmbeddedUrlScanContext, from: number): boolean {
+  return context.nextMarker[from] < context.nextStop[from];
+}
+
+const AUTHORITY_STOP_CHAR = /[/?#\s"'<>`]/;
+
+function skipAuthority(value: string, index: number): number {
+  while (index < value.length && !AUTHORITY_STOP_CHAR.test(value[index])) index++;
+  return index;
+}
+
+function findContinuationTokenEnd(value: string, start: number): number {
+  let end = start;
+  while (end < value.length) {
+    const char = value[end];
+    if (URL_CONTROL_WHITESPACE_CHAR.test(char)) {
+      end++;
+      continue;
+    }
+    if (URL_STOP_CHAR.test(char) || TRAILING_CLOSERS.has(char)) break;
+    end++;
+  }
+  return end;
+}
+
+function isQueryContinuationToken(token: string): boolean {
+  if (token.startsWith('&')) return true;
+  if (token.startsWith('/') || token.startsWith('?') || token.startsWith('#')) return false;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(token)) return false;
+  const separator = token.indexOf('&');
+  if (separator === -1) return false;
+  const head = token.slice(0, separator);
+  return !head.includes('?') && !head.includes('#');
+}
+
+function findWhitespaceQueryContinuation(
+  value: string,
+  spaceIndex: number
+): { start: number; end: number } | null {
+  let tokenStart = spaceIndex;
+  while (tokenStart < value.length && URL_WHITESPACE_CHAR.test(value[tokenStart])) tokenStart++;
+  if (tokenStart >= value.length) return null;
+
+  let cursor = tokenStart;
+  while (cursor < value.length) {
+    const tokenEnd = findContinuationTokenEnd(value, cursor);
+    if (tokenEnd === cursor) return null;
+    const token = value.slice(cursor, tokenEnd);
+    if (isQueryContinuationToken(token)) return { start: cursor, end: tokenEnd };
+    if (
+      token.startsWith('?') ||
+      token.startsWith('#') ||
+      token.startsWith('/') ||
+      /^[a-z][a-z0-9+.-]*:/i.test(token)
+    ) {
+      return null;
+    }
+    if (tokenEnd < value.length && TRAILING_CLOSERS.has(value[tokenEnd])) {
+      let next = tokenEnd;
+      while (
+        next < value.length &&
+        (TRAILING_CLOSERS.has(value[next]) || TRAILING_PUNCTUATION.has(value[next]))
+      ) {
+        next++;
+      }
+      if (next < value.length) {
+        if (URL_WHITESPACE_CHAR.test(value[next])) {
+          while (next < value.length && URL_WHITESPACE_CHAR.test(value[next])) next++;
+          if (next < value.length) {
+            cursor = next;
+            continue;
+          }
+        } else if (!URL_STOP_CHAR.test(value[next])) {
+          cursor = next;
+          continue;
+        }
+      }
+      return null;
+    }
+    if (tokenEnd >= value.length || !URL_WHITESPACE_CHAR.test(value[tokenEnd])) return null;
+    cursor = tokenEnd;
+    while (cursor < value.length && URL_WHITESPACE_CHAR.test(value[cursor])) cursor++;
+    if (cursor >= value.length) return null;
+  }
+  return null;
+}
+
+function findCloserContinuation(
+  value: string,
+  from: number
+): { prefixEnd: number; tokenEnd: number } | null {
+  let index = from;
+  while (
+    index < value.length &&
+    (TRAILING_CLOSERS.has(value[index]) || TRAILING_PUNCTUATION.has(value[index]))
+  ) {
+    index++;
+  }
+
+  while (index < value.length) {
+    const char = value[index];
+    if (URL_CONTROL_WHITESPACE_CHAR.test(char)) {
+      index++;
+      continue;
+    }
+    if (char === ' ') {
+      const continuation = findWhitespaceQueryContinuation(value, index);
+      if (!continuation) return null;
+      const ampIndex = value.indexOf('&', continuation.start);
+      if (ampIndex === -1 || ampIndex >= continuation.end) return null;
+      return { prefixEnd: ampIndex, tokenEnd: continuation.end };
+    }
+    if (URL_STOP_CHAR.test(char)) return null;
+    if (char === '&') {
+      const tokenEnd = findContinuationTokenEnd(value, index);
+      return tokenEnd > index ? { prefixEnd: index, tokenEnd } : null;
+    }
+    if (char === '?' || char === '#') return null;
+    if (char === '/' && value[index + 1] === '/') return null;
+    if (isLetter(char)) {
+      let schemeEnd = index + 1;
+      while (isSchemeChar(value[schemeEnd])) schemeEnd++;
+      if (
+        value[schemeEnd] === ':' &&
+        value[schemeEnd + 1] === '/' &&
+        value[schemeEnd + 2] === '/'
+      ) {
+        return null;
+      }
+      index = schemeEnd;
+      continue;
+    }
+    index++;
+  }
+  return null;
+}
+
+function findEmbeddedUrlEnd(value: string, context: EmbeddedUrlScanContext, start: number): number {
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  let inQueryOrFragment = false;
+  let index = start;
+
+  while (index < value.length) {
+    const char = value[index];
+    if (inQueryOrFragment && URL_CONTROL_WHITESPACE_CHAR.test(char)) {
+      index++;
+      continue;
+    }
+    if (URL_STOP_CHAR.test(char)) {
+      if (inQueryOrFragment && URL_WHITESPACE_CHAR.test(char)) {
+        const continuation = findWhitespaceQueryContinuation(value, index);
+        if (continuation) {
+          index = continuation.end;
+          continue;
+        }
+      }
+      break;
+    }
+    if (char === '(') {
+      parenDepth++;
+    } else if (char === ')') {
+      if (parenDepth === 0) break;
+      parenDepth--;
+    } else if (char === '[') {
+      bracketDepth++;
+    } else if (char === ']') {
+      if (bracketDepth === 0) break;
+      bracketDepth--;
+    } else if (char === '{') {
+      braceDepth++;
+    } else if (char === '}') {
+      if (braceDepth === 0) break;
+      braceDepth--;
+    } else if (char === '?' || char === '#') {
+      inQueryOrFragment = true;
+    } else if (EMBEDDED_URL_DELIMITERS.has(char)) {
+      const isSchemeSeparator =
+        char === ':' && value[index + 1] === '/' && value[index + 2] === '/';
+      if (
+        !isSchemeSeparator &&
+        !inQueryOrFragment &&
+        index > start &&
+        remainderContainsUrl(context, index + 1)
+      ) {
+        break;
+      }
+    }
+    index++;
+  }
+
+  return index;
+}
+
+function findNestedUrlScanStart(value: string, kind: EmbeddedUrlKind): number {
+  if (kind === 'absolute') {
+    const schemeSeparator = value.indexOf('://');
+    if (schemeSeparator !== -1) return skipAuthority(value, schemeSeparator + 3);
+  } else if (kind === 'root' && value.startsWith('//')) {
+    return skipAuthority(value, 2);
+  } else if (kind === 'relative') {
+    const marker = value.search(/[?#]/);
+    return marker === -1 ? value.length : marker + 1;
+  }
+  return 1;
+}
+
+function hasQueryOrFragment(value: string): boolean {
+  return value.includes('?') || value.includes('#');
+}
+
+function sanitizeQueryContinuation(continuation: string): string {
+  const normalized = stripUrlControlWhitespace(continuation);
+  const fragmentStart = normalized.indexOf('#');
+  const querySegment = fragmentStart === -1 ? normalized : normalized.slice(0, fragmentStart);
+  const rawFragment = fragmentStart === -1 ? '' : normalized.slice(fragmentStart + 1);
+  const searchParams = querySegment.startsWith('&') ? querySegment.slice(1) : querySegment;
+  if (!hasSensitiveQuery(searchParams, 0) && !hasSensitiveFragment(rawFragment)) {
+    return continuation;
+  }
+  const sanitizedQuery = sanitizeAnalyticsUrl('', '', searchParams, '');
+  const sanitizedFragment = sanitizeAnalyticsUrl('', '', '', rawFragment);
+  const queryPrefix = sanitizedQuery.startsWith('?') ? `&${sanitizedQuery.slice(1)}` : '';
+  const fragmentSuffix = sanitizedFragment.startsWith('#') ? sanitizedFragment : '';
+  return `${queryPrefix}${fragmentSuffix}`;
+}
+
+function sanitizeEmbeddedUrls(value: string, from = 0, depth = 0): string {
+  const context = createEmbeddedUrlScanContext(value);
+  let result = value.slice(0, from);
+  let cursor = from;
+
+  while (cursor < value.length) {
+    const candidate = findEmbeddedUrlStart(value, context, cursor);
+    if (!candidate) break;
+    const rawEnd = findEmbeddedUrlEnd(value, context, candidate.start);
+    const end = Math.max(rawEnd, candidate.start + 1);
+    const rawSegment = value.slice(candidate.start, rawEnd);
+    const [rawUrl, suffix] = splitTrailingPunctuation(rawSegment);
+    const nestedStart = findNestedUrlScanStart(rawUrl, candidate.kind);
+    let url = rawUrl;
+    if (nestedStart < rawUrl.length) {
+      if (depth < MAX_EMBEDDED_URL_DEPTH) {
+        url = sanitizeEmbeddedUrls(rawUrl, nestedStart, depth + 1);
+      } else {
+        const marker = rawUrl.search(/[?#]/);
+        if (marker !== -1) url = rawUrl.slice(0, marker);
+      }
+    }
+    const sanitized =
+      candidate.kind === 'relative' ? sanitizeRelativeUrl(url) : sanitizeEmbeddedUrl(url);
+    let nextCursor = end;
+    let closerContinuation = '';
+    if (
+      hasQueryOrFragment(rawSegment) &&
+      nextCursor < value.length &&
+      TRAILING_CLOSERS.has(value[nextCursor])
+    ) {
+      while (nextCursor < value.length) {
+        let prefixEnd: number;
+        let tokenEnd: number;
+        if (TRAILING_CLOSERS.has(value[nextCursor])) {
+          const continuation = findCloserContinuation(value, nextCursor);
+          if (!continuation) break;
+          prefixEnd = continuation.prefixEnd;
+          tokenEnd = continuation.tokenEnd;
+        } else if (URL_WHITESPACE_CHAR.test(value[nextCursor])) {
+          const continuation = findWhitespaceQueryContinuation(value, nextCursor);
+          if (!continuation) break;
+          const ampIndex = value.indexOf('&', continuation.start);
+          if (ampIndex === -1 || ampIndex >= continuation.end) break;
+          prefixEnd = ampIndex;
+          tokenEnd = continuation.end;
+        } else {
+          break;
+        }
+        const prefix = value.slice(nextCursor, prefixEnd);
+        const continuationValue = value.slice(prefixEnd, tokenEnd);
+        const nestedContinuation =
+          depth < MAX_EMBEDDED_URL_DEPTH
+            ? sanitizeEmbeddedUrls(continuationValue, 0, depth + 1)
+            : continuationValue;
+        closerContinuation += `${prefix}${sanitizeQueryContinuation(nestedContinuation)}`;
+        nextCursor = tokenEnd;
+      }
+    }
+    result += `${value.slice(cursor, candidate.start)}${sanitized}${suffix}${closerContinuation}`;
+    cursor = nextCursor;
+  }
+
+  return cursor < value.length ? `${result}${value.slice(cursor)}` : result;
+}
+
+function previousCodePointStart(value: string, end: number, floor: number): number {
+  const code = value.charCodeAt(end - 1);
+  if (code >= 0xdc00 && code <= 0xdfff && end - 2 >= floor) {
+    const leading = value.charCodeAt(end - 2);
+    if (leading >= 0xd800 && leading <= 0xdbff) return end - 2;
+  }
+  return end - 1;
+}
+
+function findEmailLocalStart(value: string, floor: number, separator: number): number {
+  let start = separator;
+  while (start > floor) {
+    const previous = previousCodePointStart(value, start, floor);
+    if (!LOCAL_PART_CHAR.test(value.slice(previous, start))) break;
+    start = previous;
+  }
+  // A real local part starts with a letter or digit; reader punctuation such as
+  // an opening quote before a pasted address stays in the text. Everything
+  // after that first character, including apostrophes and combining marks, is
+  // replaced so no fragment of the local part survives.
+  while (start < separator) {
+    const codePoint = value.codePointAt(start) as number;
+    const charLength = codePoint > 0xffff ? 2 : 1;
+    if (LOCAL_PART_START_CHAR.test(value.slice(start, start + charLength))) break;
+    start += charLength;
+  }
+  return start;
+}
+
+function findEmailDomainEnd(value: string, start: number): number {
+  let pos = start;
+  let labelChars = 0;
+  let labelHasLetter = false;
+  let labelStartsHyphen = false;
+  let labelEndsHyphen = false;
+  let dots = 0;
+  let labelsValid = true;
+  let bestEnd = -1;
+
+  while (pos < value.length) {
+    const codePoint = value.codePointAt(pos) as number;
+    if (codePoint === 46) {
+      if (labelChars === 0 || labelStartsHyphen || labelEndsHyphen) labelsValid = false;
+      if (labelsValid && dots > 0 && labelChars >= 2 && labelHasLetter) bestEnd = pos;
+      dots += 1;
+      pos += 1;
+      labelChars = 0;
+      labelHasLetter = false;
+      labelStartsHyphen = false;
+      labelEndsHyphen = false;
+      continue;
+    }
+    if (codePoint === 45) {
+      if (labelChars === 0) labelStartsHyphen = true;
+      labelEndsHyphen = true;
+      labelChars += 1;
+      pos += 1;
+      continue;
+    }
+    const charLength = codePoint > 0xffff ? 2 : 1;
+    const char = value.slice(pos, pos + charLength);
+    if (!DOMAIN_LABEL_CHAR.test(char)) break;
+    if (LETTER_CHAR.test(char)) labelHasLetter = true;
+    labelEndsHyphen = false;
+    labelChars += 1;
+    pos += charLength;
+    if (labelsValid && dots > 0 && labelChars >= 2 && labelHasLetter && !labelStartsHyphen) {
+      bestEnd = pos;
+    }
+  }
+
+  if (
+    labelChars > 0 &&
+    !labelStartsHyphen &&
+    !labelEndsHyphen &&
+    labelsValid &&
+    dots > 0 &&
+    labelChars >= 2 &&
+    labelHasLetter
+  ) {
+    bestEnd = pos;
+  }
+  return bestEnd;
+}
+
+function redactEmailAddresses(value: string): string {
+  if (!value.includes('@') && !value.includes('%40')) return value;
+
+  let output = '';
+  let cursor = 0;
+  let boundary = 0;
+  let scanFrom = 0;
+  let atIndex = value.indexOf('@');
+  let encodedAtIndex = value.indexOf('%40');
+
+  for (;;) {
+    if (atIndex !== -1 && atIndex < scanFrom) {
+      atIndex = value.indexOf('@', scanFrom);
+    }
+    if (encodedAtIndex !== -1 && encodedAtIndex < scanFrom) {
+      encodedAtIndex = value.indexOf('%40', scanFrom);
+    }
+    if (atIndex === -1 && encodedAtIndex === -1) break;
+    const encodedAt = atIndex === -1 || (encodedAtIndex !== -1 && encodedAtIndex < atIndex);
+    const separator = encodedAt ? encodedAtIndex : atIndex;
+    const domainStart = separator + (encodedAt ? 3 : 1);
+
+    const localStart = findEmailLocalStart(value, boundary, separator);
+    if (localStart < separator) {
+      const domainEnd = findEmailDomainEnd(value, domainStart);
+      if (domainEnd !== -1) {
+        output += value.slice(cursor, localStart) + REDACTED_EMAIL;
+        cursor = domainEnd;
+        boundary = domainEnd;
+        scanFrom = domainEnd;
+        continue;
+      }
+    }
+
+    scanFrom = domainStart;
+    boundary = domainStart;
+  }
+
+  return cursor < value.length ? output + value.slice(cursor) : output;
+}
+
+function sanitizeTextString(value: string): string {
+  return sanitizeEmbeddedUrls(sanitizeAnalyticsText(redactEmailAddresses(value)));
+}
+
 function sanitizeTextValue(value: unknown): unknown {
-  return typeof value === 'string' ? sanitizeAnalyticsText(value) : value;
+  return typeof value === 'string' ? sanitizeTextString(value) : value;
+}
+
+function isDirectUrlAttributeValue(value: string): boolean {
+  const normalized = stripUrlControlWhitespace(value);
+  if (normalized.startsWith('/')) return true;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(normalized)) return true;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(normalized)) {
+    return !normalized.includes('://') && !/[()[\]{}|\\]/.test(normalized);
+  }
+  return PATH_RELATIVE_URL_PATTERN.test(normalized);
+}
+
+function isSrcsetAttributeKey(key: string): boolean {
+  return (
+    key === 'srcset' ||
+    key === 'imagesrcset' ||
+    key === 'attr__srcset' ||
+    key === 'attr__imagesrcset'
+  );
+}
+
+function sanitizeSrcsetValue(value: string): string {
+  let result = '';
+  let index = 0;
+
+  while (index < value.length) {
+    const separatorStart = index;
+    while (index < value.length && (value[index] === ',' || /\s/.test(value[index]))) index++;
+    result += value.slice(separatorStart, index);
+    if (index >= value.length) break;
+
+    const urlStart = index;
+    while (index < value.length && !/\s/.test(value[index])) index++;
+    let urlEnd = index;
+    let trailingCommas = '';
+    while (urlEnd > urlStart && value[urlEnd - 1] === ',') {
+      urlEnd--;
+      trailingCommas += ',';
+    }
+    const rawUrl = value.slice(urlStart, urlEnd);
+    result += rawUrl ? sanitizeDirectUrlValue(rawUrl) : '';
+    result += trailingCommas;
+    if (trailingCommas) continue;
+
+    const descriptorStart = index;
+    while (index < value.length && value[index] !== ',') index++;
+    result += value.slice(descriptorStart, index);
+    if (index < value.length) {
+      result += ',';
+      index++;
+    }
+  }
+
+  return result;
+}
+
+function sanitizeDirectUrlValue(value: string): string {
+  const descriptorSuffix = /(?:\s+\d+(?:\.\d+)?[wx])+$/.exec(value);
+  if (descriptorSuffix) {
+    const url = value.slice(0, descriptorSuffix.index);
+    const sanitized = sanitizeDirectUrlValue(url);
+    return `${sanitized}${descriptorSuffix[0]}`;
+  }
+  if (value.startsWith('/') || /^[a-z][a-z0-9+.-]*:/i.test(value)) {
+    const kind: EmbeddedUrlKind = value.startsWith('/') ? 'root' : 'absolute';
+    const nestedStart = findNestedUrlScanStart(value, kind);
+    const withNested =
+      nestedStart < value.length ? sanitizeEmbeddedUrls(value, nestedStart) : value;
+    return sanitizeEmbeddedUrl(withNested);
+  }
+  const nestedStart = findNestedUrlScanStart(value, 'relative');
+  const withNested = nestedStart < value.length ? sanitizeEmbeddedUrls(value, nestedStart) : value;
+  return sanitizeRelativeUrl(withNested);
+}
+
+function sanitizeAttributeValue(key: string, value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  const trimmedStart = value.trimStart();
+  const leading = value.slice(0, value.length - trimmedStart.length);
+  const trimmed = trimmedStart.trimEnd();
+  const trailing = trimmedStart.slice(trimmed.length);
+  if (!trimmed) return sanitizeTextString(value);
+  if (isSrcsetAttributeKey(key)) {
+    return `${leading}${sanitizeTextString(sanitizeSrcsetValue(trimmed))}${trailing}`;
+  }
+  if (!isDirectUrlAttributeValue(trimmed)) return sanitizeTextString(value);
+  return `${leading}${sanitizeTextString(sanitizeDirectUrlValue(trimmed))}${trailing}`;
 }
 
 function sanitizeAttributes(attributes: Properties): Properties {
   let changed = false;
   const sanitized: Properties = { ...attributes };
 
-  for (const key of ELEMENT_URL_ATTRIBUTE_KEYS) {
-    if (!(key in attributes)) continue;
-    const value = sanitizeAnalyticsUrlValue(attributes[key]);
-    if (value !== attributes[key]) {
+  for (const [key, attributeValue] of Object.entries(attributes)) {
+    if (!key.startsWith('attr__')) continue;
+    const value = sanitizeAttributeValue(key, attributeValue);
+    if (value !== attributeValue) {
       sanitized[key] = value;
       changed = true;
     }
@@ -58,28 +881,37 @@ function sanitizeAttributes(attributes: Properties): Properties {
 function sanitizeElement(element: unknown): unknown {
   if (!isRecord(element)) return element;
 
-  const attributes = isRecord(element.attributes)
-    ? sanitizeAttributes(element.attributes)
-    : element.attributes;
+  let changed = false;
+  const sanitized: Properties = { ...element };
 
-  let changed = attributes !== element.attributes;
-  const sanitized: Properties = { ...element, attributes };
-
-  for (const key of ELEMENT_URL_ATTRIBUTE_KEYS) {
-    if (!(key in element)) continue;
-    const value = sanitizeAnalyticsUrlValue(element[key]);
-    if (value !== element[key]) {
-      sanitized[key] = value;
+  if (isRecord(element.attributes)) {
+    const attributes = sanitizeAttributes(element.attributes);
+    if (attributes !== element.attributes) {
+      sanitized.attributes = attributes;
       changed = true;
     }
   }
 
-  for (const key of TEXT_PROPERTY_KEYS) {
-    if (!(key in element)) continue;
-    const value = sanitizeTextValue(element[key]);
-    if (value !== element[key]) {
-      sanitized[key] = value;
-      changed = true;
+  for (const [key, elementValue] of Object.entries(element)) {
+    if (key === 'attributes') continue;
+    if (
+      key.startsWith('attr__') ||
+      BARE_ELEMENT_URL_ATTRIBUTE_KEYS.has(key) ||
+      isSrcsetAttributeKey(key)
+    ) {
+      const value = sanitizeAttributeValue(key, elementValue);
+      if (value !== elementValue) {
+        sanitized[key] = value;
+        changed = true;
+      }
+      continue;
+    }
+    if (TEXT_PROPERTY_KEYS.has(key)) {
+      const value = sanitizeTextValue(elementValue);
+      if (value !== elementValue) {
+        sanitized[key] = value;
+        changed = true;
+      }
     }
   }
 
@@ -88,7 +920,13 @@ function sanitizeElement(element: unknown): unknown {
 
 function sanitizeElements(elements: unknown): unknown {
   if (!Array.isArray(elements)) return elements;
-  return elements.map(sanitizeElement);
+  let changed = false;
+  const sanitized = elements.map(element => {
+    const next = sanitizeElement(element);
+    if (next !== element) changed = true;
+    return next;
+  });
+  return changed ? sanitized : elements;
 }
 
 function decodeValue(value: string): string | null {
@@ -153,28 +991,55 @@ function sanitizeInitialPersonInfo(value: unknown): unknown {
   return sanitizeMaybeEncodedUrl(value);
 }
 
+function isIdentityPropertyKey(key: string): boolean {
+  return IDENTITY_PROPERTY_KEYS.has(key.toLowerCase());
+}
+
+function sanitizePersonPropertyArray(values: unknown[]): unknown {
+  let changed = false;
+  const sanitized = values.map(value => {
+    const next = Array.isArray(value)
+      ? sanitizePersonPropertyArray(value)
+      : isRecord(value)
+        ? sanitizePersonProperties(value)
+        : value;
+    if (next !== value) changed = true;
+    return next;
+  });
+  return changed ? sanitized : values;
+}
+
 function sanitizePersonProperties(properties: Properties): Properties;
 function sanitizePersonProperties(value: unknown): unknown;
 function sanitizePersonProperties(value: unknown): unknown {
   if (!isRecord(value)) return value;
 
   let changed = false;
-  const sanitized: Properties = { ...value };
+  const sanitized: Properties = {};
 
   for (const [key, propertyValue] of Object.entries(value)) {
-    const next = sanitizeProperty(key, propertyValue);
+    if (isIdentityPropertyKey(key)) {
+      changed = true;
+      continue;
+    }
+    let next = sanitizeProperty(key, propertyValue);
+    if (isRecord(next)) next = sanitizePersonProperties(next);
+    else if (Array.isArray(next)) next = sanitizePersonPropertyArray(next);
     if (next !== propertyValue) {
-      sanitized[key] = next;
       changed = true;
     }
+    sanitized[key] = next;
   }
 
   return changed ? sanitized : value;
 }
 
 function sanitizeProperty(key: string, value: unknown): unknown {
-  if (URL_PROPERTY_KEYS.has(key) || key.startsWith('attr__')) {
+  if (URL_PROPERTY_KEYS.has(key)) {
     return sanitizeAnalyticsUrlValue(value);
+  }
+  if (key.startsWith('attr__')) {
+    return sanitizeAttributeValue(key, value);
   }
   if (PATH_PROPERTY_KEYS.has(key)) {
     return typeof value === 'string' ? sanitizeAnalyticsPathname(value) : value;
@@ -196,14 +1061,18 @@ function sanitizeProperty(key: string, value: unknown): unknown {
 
 function sanitizeProperties(properties: Properties): Properties {
   let changed = false;
-  const sanitized: Properties = { ...properties };
+  const sanitized: Properties = {};
 
   for (const [key, value] of Object.entries(properties)) {
+    if (isIdentityPropertyKey(key)) {
+      changed = true;
+      continue;
+    }
     const next = sanitizeProperty(key, value);
     if (next !== value) {
-      sanitized[key] = next;
       changed = true;
     }
+    sanitized[key] = next;
   }
 
   return changed ? sanitized : properties;

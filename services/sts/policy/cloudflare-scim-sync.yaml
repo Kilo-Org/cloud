@@ -10,8 +10,7 @@ environments:
   - production
 identity:
   kind: worker-binding
-secrets:
-  - WORKOS_API_KEY
+secrets: []
 localOnlySecrets: [WORKOS_API_KEY]
 scopes:
   - web:scim.sync

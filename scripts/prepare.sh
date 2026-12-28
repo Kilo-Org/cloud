@@ -12,3 +12,4 @@ husky
 pnpm --filter @kilocode/trpc run build
 pnpm --filter web run copy:swagger-ui-assets
 pnpm --filter web run copy:ghostty-wasm
+pnpm --filter web run copy:monaco-assets

@@ -14,10 +14,23 @@ function useSaveAccess(organizationId: string) {
   const queryClient = useQueryClient();
   return useMutation(
     trpc.organizations.mcpGuardrails.setEnforcement.mutationOptions({
-      onSuccess: async () => {
-        await queryClient.invalidateQueries({
-          queryKey: trpc.organizations.mcpGuardrails.list.queryKey({ organizationId }),
-        });
+      onSuccess: data => {
+        queryClient.setQueryData(
+          trpc.organizations.mcpGuardrails.list.queryKey({ organizationId }),
+          old => {
+            if (!old) return undefined;
+            return {
+              ...old,
+              enforcement:
+                data.type === 'mcp'
+                  ? { ...old.enforcement, mcp: data.enforcement }
+                  : {
+                      ...old.enforcement,
+                      skill: { enabled: data.enabled, scanBeforeUse: data.scanBeforeUse },
+                    },
+            };
+          }
+        );
         toast.success('Access saved.');
       },
       onError: error => {

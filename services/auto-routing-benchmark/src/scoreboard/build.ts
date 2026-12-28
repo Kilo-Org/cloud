@@ -2,6 +2,7 @@ import {
   estimateRequestCostUsd,
   benchmarkPairKey,
   rankCandidates,
+  resolveVariantIdentity,
   type CandidatePricing,
   type ComplexityLabels,
   type ProductionTokenProfile,
@@ -15,7 +16,7 @@ import type {
   ScoreboardRoutingTable,
 } from './schema';
 import { buildEffortByComplexity } from '../routing-table-builder';
-import { summarizeSweep } from './sweep';
+import { normalizeSweep, summarizeSweep } from './sweep-normalize';
 
 type BuildScoreboardInput = {
   label: string;
@@ -58,16 +59,19 @@ export function buildScoreboard({
   }) =>
     benchmarkPairKey({
       model: candidate.model,
-      variant: candidate.variant ?? candidate.reasoningEffort ?? null,
+      variant: resolveVariantIdentity(candidate),
     });
   const storedPricing = new Map(
     Object.values(table.routes).flatMap(candidates =>
       candidates.map(candidate => [candidate.model, candidate.pricing ?? null] as const)
     )
   );
+  const normalizedSweep = sweep ? normalizeSweep(sweep) : null;
+  const sweepPairs = normalizedSweep?.pairs ?? [];
+  const sweepSummaries = normalizedSweep?.summaries ?? [];
   const trainingRoutes: Record<string, OfflineSweepSummary[]> = {};
   if (rebuildFromSweep && sweep) {
-    for (const summary of sweep.summaries) {
+    for (const summary of sweepSummaries) {
       if (summary.split !== 'train') continue;
       (trainingRoutes[summary.routeKey] ??= []).push(summary);
     }
@@ -80,9 +84,6 @@ export function buildScoreboard({
               summary.cases > 0 && summary.accuracy !== null
           );
           if (measured.length === 0) return [];
-          const latencies = new Map(
-            measured.map(summary => [candidateKey(summary), summary.p50LatencyMs])
-          );
           const maxKnownEstimatedCostUsd = measured.reduce<number | null>((maximum, summary) => {
             if (summary.avgCostUsd === null) return maximum;
             const candidatePricing = pricing
@@ -120,24 +121,13 @@ export function buildScoreboard({
             }
           );
           return [
-            [
-              route,
-              rankCandidates(candidates, table.minAccuracy, { profile, accuracyNoiseBand }).map(
-                candidate => ({
-                  ...candidate,
-                  p50LatencyMs: latencies.get(candidateKey(candidate)) ?? null,
-                })
-              ),
-            ],
+            [route, rankCandidates(candidates, table.minAccuracy, { profile, accuracyNoiseBand })],
           ];
         })
       )
     : rerankProfile
       ? Object.fromEntries(
           Object.entries(table.routes).map(([route, candidates]) => {
-            const latencies = Object.fromEntries(
-              candidates.map(candidate => [candidateKey(candidate), candidate.p50LatencyMs])
-            );
             const ranked = rankCandidates(
               candidates.map(candidate => ({
                 ...candidate,
@@ -145,10 +135,7 @@ export function buildScoreboard({
               })),
               table.minAccuracy,
               { profile: rerankProfile, accuracyNoiseBand }
-            ).map(candidate => ({
-              ...candidate,
-              p50LatencyMs: latencies[candidateKey(candidate)],
-            }));
+            );
             return [route, ranked];
           })
         )
@@ -157,7 +144,7 @@ export function buildScoreboard({
     rebuildFromSweep && sweep && complexityLabels
       ? buildEffortByComplexity(
           routes,
-          sweep.pairs,
+          sweepPairs,
           complexityLabels,
           table.minAccuracy,
           profile,
@@ -191,7 +178,7 @@ export function buildScoreboard({
 
   const selectedResults: Record<string, OfflineSweep['pairs'][number]['results']> = {};
   if (sweep && complexityLabels && effortByComplexity) {
-    for (const pair of sweep.pairs) {
+    for (const pair of sweepPairs) {
       for (const result of pair.results) {
         if (result.split !== 'heldOut') continue;
         const pick = routes[result.routeKey]?.[0];
@@ -200,8 +187,7 @@ export function buildScoreboard({
         const mapped = bucket
           ? effortByComplexity[result.routeKey]?.[pick.model]?.[bucket]
           : undefined;
-        const variant =
-          mapped !== undefined ? mapped : (pick.variant ?? pick.reasoningEffort ?? null);
+        const variant = mapped !== undefined ? mapped : resolveVariantIdentity(pick);
         if (pair.variant !== variant) continue;
         (selectedResults[result.routeKey] ??= []).push(result);
       }
@@ -216,14 +202,14 @@ export function buildScoreboard({
               ? [
                   {
                     model: pick.model,
-                    variant: pick.variant ?? pick.reasoningEffort ?? null,
+                    variant: resolveVariantIdentity(pick),
                     results,
                   },
                 ]
               : [];
           })
         )
-      : (sweep?.summaries ?? []);
+      : sweepSummaries;
   const heldOutByRoute = new Map<string, Map<string, OfflineSweepSummary>>();
   for (const summary of heldOutSummaries) {
     if (summary.split !== 'heldOut') continue;

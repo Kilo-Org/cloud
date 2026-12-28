@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { NATIVE_SYNC_RETAINED_WORK_BYTES, NATIVE_SYNC_RETAINED_WORK_FRAMES } from './limits';
+import { nativeCommandOutcomeSchema } from './native-command';
 import type { NativePresenceConnection } from './native-sync';
 
 // A model page leaves room above the runner's 48 KiB entries for its outcome wrapper; the catalog
@@ -26,14 +27,6 @@ const pageSchema = z.object({
   nextCursor: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable(),
   catalogRevision: z.string().regex(/^[a-f0-9]{64}$/),
 });
-const outcomeSchema = z.discriminatedUnion('status', [
-  z.object({ status: z.literal('succeeded'), result: pageSchema }),
-  z.object({
-    status: z.literal('failed'),
-    error: z.object({ message: z.string(), code: z.string().optional() }).optional(),
-  }),
-  z.object({ status: z.literal('unknown') }),
-]);
 
 export type NativeDiscoveredModel = z.infer<typeof modelSchema>;
 
@@ -68,7 +61,7 @@ export async function listNativeModels(
     if (bytes > discoveryLimits.catalogBytes) {
       throw new Error('Model discovery exceeded the catalog byte limit');
     }
-    const outcome = outcomeSchema.parse(reply.body);
+    const outcome = nativeCommandOutcomeSchema.parse(reply.body);
     if (outcome.status === 'failed') {
       if (outcome.error?.code === 'catalog_changed') {
         throw new Error(catalogChangedMessage);
@@ -78,7 +71,7 @@ export async function listNativeModels(
     if (outcome.status === 'unknown') {
       throw new Error('Discovery outcome unknown. Refresh to try again.');
     }
-    const page = outcome.result;
+    const page = pageSchema.parse(outcome.result);
     if (catalogRevision !== undefined && page.catalogRevision !== catalogRevision) {
       throw new Error(catalogChangedMessage);
     }

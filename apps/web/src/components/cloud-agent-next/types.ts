@@ -8,9 +8,19 @@
  * to avoid circular dependencies. It serves as the base types file.
  */
 
-import * as z from 'zod';
+import type { BuiltinAgentMode } from '@kilocode/app-shared/agent-profile';
+import { readTrpcErrorEnvelopeField } from '@kilocode/app-shared/control-plane';
+import {
+  CREATION_IN_PROGRESS_MESSAGE,
+  OPERATION_IN_PROGRESS_MESSAGE,
+  type LatestRunFailureKind,
+} from '@kilocode/session-ingest-contracts';
 
+import type { ToolExecution } from '@/components/cloud-agent/types';
 import type { AssociatedPr } from './utils/github-pr-link';
+
+export type { ToolExecution };
+export { ToolExecutionSchema } from '@/components/cloud-agent/types';
 
 import type {
   Message as OpenCodeMessage,
@@ -88,15 +98,122 @@ export function isReasoningPart(part: Part): part is ReasoningPart {
   return part.type === 'reasoning';
 }
 
+export function stripHtmlComments(value: string): string {
+  let opener = value.indexOf('<!--');
+  if (opener === -1) return value;
+  const parts: string[] = [];
+  let copiedUntil = 0;
+  while (opener !== -1) {
+    const closer = value.indexOf('-->', opener + 4);
+    if (closer === -1) break;
+    parts.push(value.slice(copiedUntil, opener));
+    copiedUntil = closer + 3;
+    opener = value.indexOf('<!--', copiedUntil);
+  }
+  if (parts.length === 0) return value;
+  parts.push(value.slice(copiedUntil));
+  return parts.join('');
+}
+
 function hasVisibleReasoningText(text: string | undefined): boolean {
   if (text == null) return false;
-  return (
-    text
-      .replaceAll('[REDACTED]', '')
-      .replace(/<!--[\s\S]*?-->/g, '')
-      .replace('<!--', '')
-      .trim() !== ''
-  );
+  const redacted = '[REDACTED]';
+  let position = 0;
+  const length = text.length;
+  const skipRedacted = () => {
+    while (text.charCodeAt(position) === 91 && text.startsWith(redacted, position)) {
+      position += redacted.length;
+    }
+  };
+  const peek = (): string | undefined => {
+    skipRedacted();
+    return position < length ? text[position] : undefined;
+  };
+  const advance = (): string | undefined => {
+    const value = peek();
+    if (value !== undefined) position++;
+    return value;
+  };
+  const peekAt = (offset: number): string | undefined => {
+    const saved = position;
+    let value: string | undefined;
+    for (let index = 0; index <= offset; index++) {
+      if (index === offset) {
+        value = peek();
+        break;
+      }
+      if (advance() === undefined) break;
+    }
+    position = saved;
+    return value;
+  };
+  const isWhitespace = (value: string): boolean => /^\s$/.test(value);
+
+  let pending = '';
+  let openerFound = false;
+  const feed = (value: string): boolean => {
+    if (openerFound) return !isWhitespace(value);
+    const combined = pending + value;
+    const opener = combined.indexOf('<!--');
+    if (opener !== -1) {
+      for (let index = 0; index < opener; index++) {
+        if (!isWhitespace(combined[index])) return true;
+      }
+      openerFound = true;
+      pending = '';
+      for (let index = opener + 4; index < combined.length; index++) {
+        if (!isWhitespace(combined[index])) return true;
+      }
+      return false;
+    }
+    let keep = 0;
+    if (combined.endsWith('<!-')) keep = 3;
+    else if (combined.endsWith('<!')) keep = 2;
+    else if (combined.endsWith('<')) keep = 1;
+    const finalizedEnd = combined.length - keep;
+    for (let index = 0; index < finalizedEnd; index++) {
+      if (!isWhitespace(combined[index])) return true;
+    }
+    pending = combined.slice(finalizedEnd);
+    return false;
+  };
+
+  let commentsActive = true;
+  for (;;) {
+    const value = peek();
+    if (value === undefined) return openerFound ? false : pending.length > 0;
+    if (
+      commentsActive &&
+      value === '<' &&
+      peekAt(1) === '!' &&
+      peekAt(2) === '-' &&
+      peekAt(3) === '-'
+    ) {
+      const openerPosition = position;
+      advance();
+      advance();
+      advance();
+      advance();
+      let closerFound = false;
+      for (;;) {
+        const inner = peek();
+        if (inner === undefined) break;
+        if (inner === '-' && peekAt(1) === '-' && peekAt(2) === '>') {
+          advance();
+          advance();
+          advance();
+          closerFound = true;
+          break;
+        }
+        advance();
+      }
+      if (closerFound) continue;
+      position = openerPosition;
+      commentsActive = false;
+    }
+    const next = advance();
+    if (next !== undefined && feed(next)) return true;
+  }
 }
 
 export function shouldRenderReasoningPart(part: Part): boolean {
@@ -158,11 +275,7 @@ export function isMessageStreaming(message: StoredMessage): boolean {
  * accepting custom slugs.
  */
 export type AgentMode =
-  | 'code'
-  | 'plan'
-  | 'debug'
-  | 'orchestrator'
-  | 'ask'
+  | BuiltinAgentMode
   // eslint-disable-next-line @typescript-eslint/no-redundant-type-constituents
   | (string & {});
 
@@ -190,14 +303,6 @@ export type ResumeConfig = {
   model: string;
   envVars?: Record<string, string>;
   setupCommands?: string[];
-};
-
-export type ToolExecution = {
-  toolName: string; // Tool identifier (bash, read, edit, etc.)
-  input: Record<string, unknown>; // Tool input parameters
-  output?: string; // Tool output (when complete)
-  error?: string; // Error message (if failed)
-  timestamp: string; // ISO timestamp
 };
 
 export type SessionConfig = {
@@ -249,26 +354,27 @@ export function getCloudSessionCreationOperation(
 
 /** Another attempt with the same operation key is still running on the server. */
 export function isCloudSessionCreationInProgressError(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null || !('data' in error)) return false;
-  if (typeof error.data !== 'object' || error.data === null || !('code' in error.data)) {
-    return false;
-  }
   return (
-    error.data.code === 'CONFLICT' &&
+    readTrpcErrorEnvelopeField(error, 'code') === 'CONFLICT' &&
+    typeof error === 'object' &&
+    error !== null &&
     'message' in error &&
-    (error.message === 'creation_in_progress' || error.message === 'operation_in_progress')
+    (error.message === CREATION_IN_PROGRESS_MESSAGE ||
+      error.message === OPERATION_IN_PROGRESS_MESSAGE)
   );
 }
 
 export function isAmbiguousCloudSessionCreationError(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null || !('data' in error)) return true;
-  if (typeof error.data !== 'object' || error.data === null || !('code' in error.data)) return true;
-  if (typeof error.data.code !== 'string') return true;
+  const code = readTrpcErrorEnvelopeField(error, 'code');
+  if (typeof code !== 'string') return true;
 
-  if (error.data.code === 'CONFLICT') {
+  if (code === 'CONFLICT') {
     return (
+      typeof error === 'object' &&
+      error !== null &&
       'message' in error &&
-      (error.message === 'creation_in_progress' || error.message === 'operation_in_progress')
+      (error.message === CREATION_IN_PROGRESS_MESSAGE ||
+        error.message === OPERATION_IN_PROGRESS_MESSAGE)
     );
   }
 
@@ -278,7 +384,7 @@ export function isAmbiguousCloudSessionCreationError(error: unknown): boolean {
     'BAD_GATEWAY',
     'SERVICE_UNAVAILABLE',
     'GATEWAY_TIMEOUT',
-  ].includes(error.data.code);
+  ].includes(code);
 }
 
 export type StoredSession = {
@@ -305,7 +411,7 @@ export type StoredSession = {
   worktreeId?: string | null;
   sessionStatus?: string | null;
   sessionStatusUpdatedAt?: string | null;
-  latestRunFailureKind?: 'failed' | 'system_interrupted' | null;
+  latestRunFailureKind?: LatestRunFailureKind | null;
   latestRunTerminalAt?: string | null;
   /**
    * Associated GitHub pull request for this session's own verified link, if
@@ -322,14 +428,6 @@ export type StoredSession = {
   /** Set only for a session this client created and the server does not list yet. */
   localSync?: 'syncing' | 'synced' | 'failed';
 };
-
-export const ToolExecutionSchema = z.object({
-  toolName: z.string(),
-  input: z.record(z.string(), z.unknown()),
-  output: z.string().optional(),
-  error: z.string().optional(),
-  timestamp: z.string(),
-});
 
 export type ParsedStreamEvent =
   | { type: 'message.updated'; data: EventMessageUpdated['properties'] }

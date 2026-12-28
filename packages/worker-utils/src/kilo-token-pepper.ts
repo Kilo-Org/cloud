@@ -1,4 +1,8 @@
 import { decodeJwt } from 'jose';
+import {
+  SESSION_INGEST_AUDIENCE,
+  internalAssertionMaxLifetimeSeconds,
+} from './internal-service-token-audiences';
 import { isKiloResourceAudienceAllowed } from './kilo-token-policy';
 
 /**
@@ -26,7 +30,7 @@ export type KiloInternalAssertionPolicy = {
 };
 
 const SESSION_INGEST_ASSERTION_POLICY: KiloInternalAssertionPolicy = {
-  maxLifetimeSeconds: 60 * 60,
+  maxLifetimeSeconds: internalAssertionMaxLifetimeSeconds(SESSION_INGEST_AUDIENCE),
 };
 const ISSUED_AT_CLOCK_SKEW_SECONDS = 60;
 

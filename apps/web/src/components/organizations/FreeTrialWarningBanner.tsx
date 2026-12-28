@@ -21,50 +21,32 @@ function getStylesForState(state: OrganizationTrialDisplayStatus, planName: stri
   switch (state) {
     case 'trial_active':
       return {
-        bg: 'bg-blue-500/10',
-        border: 'border-blue-500/50',
-        text: 'text-blue-100',
         icon: 'text-blue-400',
         title: `Free Kilo ${planName} Trial Active`,
       };
     case 'trial_ending_soon':
       return {
-        bg: 'bg-orange-500/10',
-        border: 'border-orange-500/50',
-        text: 'text-orange-100',
         icon: 'text-orange-400',
         title: `Free Kilo ${planName} Trial Ending Soon`,
       };
     case 'trial_ending_very_soon':
       return {
-        bg: 'bg-red-500/10',
-        border: 'border-red-500/50',
-        text: 'text-red-100',
         icon: 'text-red-400',
         title: `Free Kilo ${planName} Trial Ending Very Soon`,
       };
     case 'trial_expires_today':
       return {
-        bg: 'bg-red-600/20',
-        border: 'border-red-600',
-        text: 'text-red-100',
         icon: 'text-red-400',
         title: `Free Kilo ${planName} Trial Ends Today`,
       };
     case 'trial_expired_soft':
     case 'trial_expired_hard':
       return {
-        bg: 'bg-red-600/20',
-        border: 'border-red-600',
-        text: 'text-red-100',
         icon: 'text-red-400',
         title: `Free Kilo ${planName} Trial Has Ended`,
       };
     case 'subscribed':
       return {
-        bg: 'bg-gray-500/10',
-        border: 'border-gray-500/50',
-        text: 'text-gray-100',
         icon: 'text-gray-400',
         title: 'Trial Status',
       };
@@ -102,10 +84,12 @@ function getTrialMessage(daysRemaining: number, trialEndsAt: string): string {
     return `Your trial ended ${daysAgo} ${daysText} ago.`;
   }
 
+  // Fixed UTC so server-rendered and hydrated markup always agree.
   const expiryDate = new Date(trialEndsAt).toLocaleDateString('en-US', {
     month: 'long',
     day: 'numeric',
     year: 'numeric',
+    timeZone: 'UTC',
   });
   return `Your trial expires on ${expiryDate}.`;
 }
@@ -125,43 +109,44 @@ export function FreeTrialWarningBanner({
   const shouldShowUpgradeButton = onUpgradeClick && !pathname.endsWith('/subscriptions');
 
   return (
-    <div
-      className={cn(
-        'flex w-full items-center gap-4 border-b p-4',
-        styles.bg,
-        styles.border,
-        styles.text
-      )}
-    >
-      {/* Icon */}
-      <div className={cn('flex shrink-0 items-center', styles.icon)}>
-        {getIconForState(trialStatus, 'h-6 w-6')}
-      </div>
+    <div className="w-full border-b border-border bg-surface-raised">
+      <div className="mx-auto flex w-full max-w-[1140px] flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:gap-4 md:px-6">
+        <div className="flex min-w-0 flex-1 items-start gap-3 sm:items-center sm:gap-4">
+          {/* Icon */}
+          <div className={cn('mt-0.5 flex shrink-0 items-center sm:mt-0', styles.icon)}>
+            {getIconForState(trialStatus, 'h-6 w-6')}
+          </div>
 
-      {/* Content */}
-      <div className="flex-1">
-        <div className="mb-1 flex items-center gap-2 text-sm">
-          <span className="font-bold">{styles.title}</span>
-          {daysRemaining > 0 && (
-            <span className="flex gap-1 opacity-70">
-              <span>•</span>
-              <span>
-                {daysRemaining} {daysRemaining === 1 ? 'day' : 'days'} left
-              </span>
-            </span>
-          )}
+          {/* Content */}
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm">
+              <span className="font-semibold text-foreground">{styles.title}</span>
+              {daysRemaining > 0 && (
+                <span className="flex items-center gap-1 whitespace-nowrap text-muted-foreground tabular-nums">
+                  <span aria-hidden="true">•</span>
+                  <span>
+                    {daysRemaining} {daysRemaining === 1 ? 'day' : 'days'} left
+                  </span>
+                </span>
+              )}
+            </div>
+            <p className="text-sm text-muted-foreground">
+              {message} {!onUpgradeClick && contactBilling}
+            </p>
+          </div>
         </div>
-        <p className="text-sm">
-          {message} {!onUpgradeClick && contactBilling}
-        </p>
-      </div>
 
-      {/* Upgrade button for owners */}
-      {shouldShowUpgradeButton && (
-        <Button onClick={onUpgradeClick} variant={buttonVariant} className="shrink-0">
-          Checkout Now
-        </Button>
-      )}
+        {/* Upgrade button for owners */}
+        {shouldShowUpgradeButton && (
+          <Button
+            onClick={onUpgradeClick}
+            variant={buttonVariant}
+            className="min-h-11 w-full shrink-0 sm:w-auto"
+          >
+            Checkout Now
+          </Button>
+        )}
+      </div>
     </div>
   );
 }

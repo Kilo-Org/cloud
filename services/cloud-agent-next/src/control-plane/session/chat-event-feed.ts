@@ -1,4 +1,5 @@
 import { asc, gt } from 'drizzle-orm';
+import { z } from 'zod';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { serializedJsonByteLength } from '../../callbacks/queue-payload.js';
 import { projectKilocodeEventForDisplay } from '../../shared/tool-display-projection.js';
@@ -28,7 +29,8 @@ export const CHAT_EVENT_MAX_WAITERS = 8;
 export const CHAT_EVENT_DELTA_COALESCE_MS = PART_TEXT_FLUSH_MS;
 export const CHAT_EVENT_EPOCH_KEY = 'chat_event_feed_epoch';
 
-export type ChatFeedStatus = 'idle' | 'running' | 'needs_input';
+export const chatFeedStatusSchema = z.enum(['idle', 'running', 'needs_input']);
+export type ChatFeedStatus = z.infer<typeof chatFeedStatusSchema>;
 /**
  * An opaque cursor. `prunedThrough` is the watermark the cursor was issued against, so a later
  * prune that crosses it is distinguishable from retained durable rows below the watermark.
@@ -38,12 +40,13 @@ export type ChatFeedCursor = {
   prunedThrough: number;
   epoch: string;
 };
-export type ChatEventItem = {
-  entityId: string | null;
-  type: string;
-  timestamp: string;
-  data: unknown;
-};
+export const chatEventItemSchema = z.strictObject({
+  entityId: z.string().nullable(),
+  type: z.string(),
+  timestamp: z.string(),
+  data: z.unknown(),
+});
+export type ChatEventItem = z.infer<typeof chatEventItemSchema>;
 export type ChatEventPage = {
   type: 'page';
   items: ChatEventItem[];
@@ -63,6 +66,9 @@ type WaitOutcome = ChatFeedWake | 'timeout' | 'evicted';
 
 type Waiter = {
   acceptsDelta: boolean;
+  coalescing: boolean;
+  deadline: number;
+  timer: ReturnType<typeof setTimeout> | undefined;
   settle: (outcome: WaitOutcome) => void;
 };
 
@@ -89,32 +95,49 @@ export function createChatEventWaiters(options: {
         }
       }
       let waiter: Waiter | undefined;
-      let timer: ReturnType<typeof setTimeout> | undefined;
       const promise = new Promise<WaitOutcome>(resolve => {
         const current: Waiter = {
           acceptsDelta,
+          coalescing: false,
+          deadline: Date.now() + timeoutMs,
+          timer: undefined,
           settle: outcome => {
-            clearTimeout(timer);
+            clearTimeout(current.timer);
             waiters.delete(current);
             resolve(outcome);
           },
         };
         waiter = current;
         waiters.add(current);
-        timer = setTimeout(() => current.settle('timeout'), Math.max(0, timeoutMs));
+        current.timer = setTimeout(() => current.settle('timeout'), Math.max(0, timeoutMs));
       });
       return {
         promise,
         cancel: () => {
-          clearTimeout(timer);
-          if (waiter !== undefined) waiters.delete(waiter);
+          if (waiter === undefined) return;
+          clearTimeout(waiter.timer);
+          waiters.delete(waiter);
         },
       };
     },
     wake(kind: ChatFeedWake): void {
       wakeGeneration += 1;
       for (const waiter of [...waiters]) {
-        if (kind === 'delta' && !waiter.acceptsDelta) continue;
+        if (kind === 'delta') {
+          if (!waiter.acceptsDelta || waiter.coalescing) continue;
+          waiter.coalescing = true;
+          clearTimeout(waiter.timer);
+          const remaining = waiter.deadline - Date.now();
+          if (remaining <= 0) {
+            waiter.settle('delta');
+            continue;
+          }
+          waiter.timer = setTimeout(
+            () => waiter.settle('delta'),
+            Math.min(CHAT_EVENT_DELTA_COALESCE_MS, remaining)
+          );
+          continue;
+        }
         waiter.settle(kind);
       }
     },
@@ -302,32 +325,29 @@ export async function pollChatEvents(
   if (waitMs === 0) return page();
   const initialStatus = deps.status();
   const deadline = deps.now() + waitMs;
+  let returnAfterRead = false;
   for (;;) {
-    const remaining = deadline - deps.now();
-    // A delta wake's coalesce window can use up the budget; read once more so the buffered text
-    // is flushed instead of returning the page from before it.
-    if (remaining <= 0) return page();
     if (!deps.exists()) return { type: 'not-found' };
+    const remaining = deadline - deps.now();
     const generation = deps.waiters.generation;
     const current = page();
-    if (current.items.length > 0 || current.chatStatus !== initialStatus || current.cursorExpired) {
+    if (
+      returnAfterRead ||
+      remaining <= 0 ||
+      current.items.length > 0 ||
+      current.chatStatus !== initialStatus ||
+      current.cursorExpired
+    ) {
       return current;
     }
     // A wake raced the synchronous read before any waiter existed. Read again so the change is
     // not lost; polls that return immediately never register a waiter (and never evict one).
     if (deps.waiters.generation !== generation) continue;
     if (!deps.exists()) return { type: 'not-found' };
-    const waiter = deps.waiters.register(remaining, true);
-    const outcome = await waiter.promise;
+    const outcome = await deps.waiters.register(remaining, true).promise;
     if (outcome === 'deleted' || !deps.exists()) return { type: 'not-found' };
-    if (outcome === 'timeout' || outcome === 'evicted') return page();
-    if (outcome === 'delta') {
-      const window = Math.min(CHAT_EVENT_DELTA_COALESCE_MS, deadline - deps.now());
-      if (window > 0) {
-        const settled = await deps.waiters.register(window, false).promise;
-        if (settled === 'deleted' || !deps.exists()) return { type: 'not-found' };
-        if (settled === 'evicted') return page();
-      }
-    }
+    // Timeout and eviction both need a fresh read resolved against the current log; everything
+    // else (a changed or coalesced delta wake) also re-reads on the next iteration.
+    returnAfterRead = outcome === 'timeout' || outcome === 'evicted';
   }
 }

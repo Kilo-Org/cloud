@@ -6,11 +6,15 @@ import type { EnkryptUsageTab as EnkryptUsageTabComponent } from './EnkryptUsage
 import type { RequestLogsPage as RequestLogsPageComponent } from './RequestLogsPage';
 
 let mockSearchParams = new URLSearchParams();
+let mockQueryData: unknown[] = [];
 let RequestLogsPage: typeof RequestLogsPageComponent;
 let EnkryptUsageTab: typeof EnkryptUsageTabComponent;
 const mockListQueryOptions = jest.fn<(input: object) => object>(() => ({}));
 const mockPersonalListQueryOptions = jest.fn<(input: object) => object>(() => ({}));
 const mockReplaceState = jest.fn();
+const mockRequestLogDetailsSheet = jest.fn<
+  (props: { row: { id: string; model: string | null } | null }) => null
+>(() => null);
 const { window: testWindow, document: testDocument } = parseHTML(
   '<html><body><div id="root"></div></body></html>'
 );
@@ -21,7 +25,7 @@ jest.mock('next/navigation', () => ({
 
 jest.mock('@tanstack/react-query', () => ({
   useQuery: () => ({
-    data: [],
+    data: mockQueryData,
     dataUpdatedAt: 0,
     isPending: false,
     isFetching: false,
@@ -50,7 +54,10 @@ jest.mock('@/components/SetPageTitle', () => ({
 }));
 
 jest.mock('./RequestLogDetailsSheet', () => ({
-  RequestLogDetailsSheet: () => null,
+  RequestLogDetailsSheet: (props: { row: { id: string; model: string | null } | null }) =>
+    mockRequestLogDetailsSheet(props),
+  userLabel: (user: { name: string; email: string; id: string }) =>
+    user.name || user.email || user.id,
 }));
 
 jest.mock('./detail-primitives', () => ({ ABSENT_CELL: '-' }));
@@ -108,6 +115,7 @@ afterAll(() => {
 
 beforeEach(() => {
   mockSearchParams = new URLSearchParams();
+  mockQueryData = [];
   jest.clearAllMocks();
 });
 
@@ -182,10 +190,13 @@ describe('RequestLogsPage filters', () => {
     jest.useFakeTimers();
     try {
       act(() => root.render(page()));
+      expect(mockRequestLogDetailsSheet).toHaveBeenCalledTimes(1);
       editProject('Team/Repo_% ');
+      expect(mockRequestLogDetailsSheet).toHaveBeenCalledTimes(1);
       act(() => {
         jest.advanceTimersByTime(300);
       });
+      expect(mockRequestLogDetailsSheet).toHaveBeenCalledTimes(2);
 
       expect(mockListQueryOptions).toHaveBeenLastCalledWith(
         expect.objectContaining({ projectId: 'Team/Repo_% ', taskType: 'implementation' })
@@ -204,6 +215,66 @@ describe('RequestLogsPage filters', () => {
       );
       expect(container.querySelector<HTMLInputElement>('#request-logs-project')?.value).toBe('');
       expect(mockReplaceState).not.toHaveBeenCalled();
+    } finally {
+      act(() => root.unmount());
+      jest.useRealTimers();
+    }
+  });
+
+  it('resets the project ID input and query when the scope changes', async () => {
+    const container = testDocument.getElementById('root');
+    if (!container) throw new Error('Test root missing');
+    const { createRoot } = await import('react-dom/client');
+    const root = createRoot(container);
+    const page = (organizationId: string) =>
+      createElement(RequestLogsPage, {
+        scope: { kind: 'organization', organizationId, enkryptEnabled: false },
+      });
+    const editProject = (value: string) => {
+      const input = container.querySelector('#request-logs-project');
+      if (!(input instanceof testWindow.HTMLInputElement))
+        throw new Error('Project filter missing');
+      act(() => {
+        input.value = value;
+        input.dispatchEvent(new testWindow.Event('input', { bubbles: true }));
+      });
+    };
+
+    jest.useFakeTimers();
+    try {
+      act(() => root.render(page('org-1')));
+      editProject('Team/PrivateRepo');
+      act(() => {
+        jest.advanceTimersByTime(300);
+      });
+      expect(mockListQueryOptions).toHaveBeenLastCalledWith(
+        expect.objectContaining({ organizationId: 'org-1', projectId: 'Team/PrivateRepo' })
+      );
+
+      mockListQueryOptions.mockClear();
+      act(() => root.render(page('org-2')));
+      act(() => {
+        jest.advanceTimersByTime(300);
+      });
+
+      expect(container.querySelector<HTMLInputElement>('#request-logs-project')?.value).toBe('');
+      expect(mockListQueryOptions).toHaveBeenLastCalledWith(
+        expect.objectContaining({ organizationId: 'org-2', projectId: undefined })
+      );
+      for (const [input] of mockListQueryOptions.mock.calls) {
+        expect(input).not.toHaveProperty('projectId', 'Team/PrivateRepo');
+      }
+
+      mockListQueryOptions.mockClear();
+      act(() => root.render(page('org-1')));
+      act(() => {
+        jest.advanceTimersByTime(300);
+      });
+
+      expect(container.querySelector<HTMLInputElement>('#request-logs-project')?.value).toBe('');
+      expect(mockListQueryOptions).toHaveBeenLastCalledWith(
+        expect.objectContaining({ organizationId: 'org-1', projectId: undefined })
+      );
     } finally {
       act(() => root.unmount());
       jest.useRealTimers();
@@ -287,6 +358,72 @@ describe('RequestLogsPage personal scope', () => {
       'No requests in the hour before the start time.'
     );
     expect(document.documentElement.textContent).not.toContain('match these filters');
+  });
+});
+
+describe('RequestLogsPage selected row derivation', () => {
+  it('passes refreshed query rows to the open sheet and closes it when the row disappears', async () => {
+    const row = {
+      id: '00000000-0000-4000-8000-000000000001',
+      created_at: '2026-01-01T00:00:00.000Z',
+      user: { id: 'user-1', name: 'Example', email: 'user@example.com' },
+      model: 'example/model-old',
+      provider: 'Example',
+      user_agent_name: 'Kilo Code',
+      cost_microdollars: 0,
+      input_tokens: 0,
+      output_tokens: 0,
+      cache_hit_tokens: 0,
+      is_user_byok: false,
+      has_error: false,
+      project_id: null,
+      feature: null,
+      latency_ms: null,
+      generation_time_ms: null,
+    };
+    mockQueryData = [row];
+    const container = testDocument.getElementById('root');
+    if (!container) throw new Error('Test root missing');
+    const { createRoot } = await import('react-dom/client');
+    const root = createRoot(container);
+    const page = () =>
+      createElement(RequestLogsPage, {
+        scope: { kind: 'organization', organizationId: 'org-1', enkryptEnabled: false },
+      });
+
+    try {
+      act(() => root.render(page()));
+      const tableRow = container.querySelector('tbody tr[tabindex="0"]');
+      if (!tableRow) throw new Error('Request row missing');
+      act(() => {
+        tableRow.dispatchEvent(new testWindow.Event('click', { bubbles: true }));
+      });
+      expect(mockRequestLogDetailsSheet).toHaveBeenLastCalledWith(
+        expect.objectContaining({ row: expect.objectContaining({ model: 'example/model-old' }) })
+      );
+
+      mockQueryData = [{ ...row, model: 'example/model-refreshed' }];
+      act(() => root.render(page()));
+      expect(mockRequestLogDetailsSheet).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          row: expect.objectContaining({ model: 'example/model-refreshed' }),
+        })
+      );
+
+      mockQueryData = [];
+      act(() => root.render(page()));
+      expect(mockRequestLogDetailsSheet).toHaveBeenLastCalledWith(
+        expect.objectContaining({ row: null })
+      );
+
+      mockQueryData = [row];
+      act(() => root.render(page()));
+      expect(mockRequestLogDetailsSheet).toHaveBeenLastCalledWith(
+        expect.objectContaining({ row: null })
+      );
+    } finally {
+      act(() => root.unmount());
+    }
   });
 });
 

@@ -1,4 +1,8 @@
-import type { UtsEnvironment, UtsRecoveryClearRefusal } from '@kilocode/uts-contracts';
+import {
+  UTS_RECOVERY_CLEAR_BLOCK_FLOOR_SECONDS,
+  type UtsEnvironment,
+  type UtsRecoveryClearRefusal,
+} from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
 import { IdentityStoreError, type IdentityStore } from '../db/client';
 import { StatementFeedEntriesSchema, type FeedEntry } from '../revocation/entries';
@@ -34,9 +38,6 @@ type StatementRow = {
   expires_at: number | null;
   replayed: boolean;
 };
-
-/** The block's own 60-second floor, as `uts.clear_credential_recovery` enforces it. */
-const BLOCK_FLOOR_RETRY_SECONDS = 60;
 
 /**
  * Clears one account's credential-recovery quarantine through
@@ -87,7 +88,10 @@ export async function clearCredentialRecovery(
     const refused = REFUSALS[error.constraint ?? ''];
     if (refused !== undefined) return { status: 'refused', error: refused };
     if (error.constraint === 'credential_recovery_block_too_recent') {
-      return { status: 'block_too_recent', retryAfterSeconds: BLOCK_FLOOR_RETRY_SECONDS };
+      return {
+        status: 'block_too_recent',
+        retryAfterSeconds: UTS_RECOVERY_CLEAR_BLOCK_FLOOR_SECONDS,
+      };
     }
     throw error;
   }

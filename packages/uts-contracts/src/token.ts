@@ -1,12 +1,24 @@
 import {
+  ACCESS_TOKEN_TYPE,
+  DpopConfirmationSchema,
+  InternalReadProxyMintDecisionBindingSchema,
+  NumericDateSchema as StsNumericDateSchema,
+  SecretCrudDecisionBindingSchema,
+  StrictActorSchema,
+} from '@kilocode/sts-contracts';
+import {
+  INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
   SECRET_CRUD_APPROVAL_ACTIONS,
-  SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH,
-  SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH,
+  SECRET_CRUD_EXECUTE_WRITE_ACTION,
+  STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVE,
   STS_UTS_RECOVERY_CLEAR,
+  UTS_SCOPE_PATTERN,
+  UTS_SERVICE_NAME_PATTERN,
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { UtsAuthorizationDetailsSchema } from './authorization-details';
+import { KILO_GATEWAY_INFERENCE_SCOPE } from './gateway-scopes';
 import { UtsEnvironmentSchema } from './environment';
 import {
   BotRuntimeClaimFields,
@@ -17,15 +29,30 @@ import {
   isValidSessionIngestRuntimeClaims,
   SessionIngestRootSessionIdSchema,
 } from './session-ingest-runtime';
+import { UTS_KEYS_REVOKE_KID_SCOPE } from './key-revocation';
+import { UtsSignerKidSchema } from './jwks';
 
 /** Design 5.3: a UTS access token lives 10 minutes. */
 export const UTS_ACCESS_TOKEN_LIFETIME_SECONDS = 600;
+
+/** The shortest lifetime a bot-token policy or mint may set. */
+export const UTS_BOT_TOKEN_MIN_LIFETIME_SECONDS = 60;
+
+/** A bot token lives at most 1 hour; each policy sets its own lifetime up to it. */
+export const UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS = 3600;
+
+/** The one lifetime contract shared by bot-token policies and store mint validation. */
+export const UtsBotTokenLifetimeSchema = z
+  .number()
+  .int()
+  .min(UTS_BOT_TOKEN_MIN_LIFETIME_SECONDS)
+  .max(UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS);
 
 /** Design 5.3: one token call mints up to 8 access tokens, each with one audience and one scope. */
 export const UTS_MAX_TOKENS_PER_CALL = 8;
 
 /** The JWS `typ` of every UTS access token (RFC 9068, section 2.1). */
-export const UTS_ACCESS_TOKEN_TYPE = 'at+jwt';
+export const UTS_ACCESS_TOKEN_TYPE = ACCESS_TOKEN_TYPE;
 
 /** Prefix of a first-party refresh grant (design 5.3), fixed so secret scanners can find one. */
 export const UTS_REFRESH_TOKEN_PREFIX = 'kilo_rt_';
@@ -41,8 +68,7 @@ export const FirstPartyRefreshTokenSchema = z
     )
   );
 
-export const UTS_SERVICE_NAME_PATTERN = /^[a-z][a-z0-9-]{0,62}$/;
-export const UTS_SCOPE_PATTERN = /^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/;
+export { UTS_SCOPE_PATTERN, UTS_SERVICE_NAME_PATTERN };
 
 /** A service that accepts tokens, such as `gateway`: the one value of a token's `aud`. */
 export const UtsAudienceSchema = z.string().regex(UTS_SERVICE_NAME_PATTERN);
@@ -69,17 +95,8 @@ export function audienceOfScope(scope: string): string {
   return scope.slice(0, scope.indexOf(':'));
 }
 
-/** RFC 8693 `act`: one entry per delegation hop, the outermost entry is the current actor. */
-type Actor = { sub: string; client_id?: string | undefined; act?: Actor | undefined };
-const ActorSchema: z.ZodType<Actor> = z.strictObject({
-  sub: z.string().min(1),
-  client_id: z.string().min(1).optional(),
-  get act() {
-    return ActorSchema.optional();
-  },
-});
-
-const NumericDateSchema = z.number().int().positive();
+/** UTS numeric dates are whole positive seconds, tighter than the shared non-negative date. */
+const NumericDateSchema = StsNumericDateSchema.positive();
 
 /** The claims `isValidRuntimeDelegationClaim` reads. */
 type RuntimeDelegationClaims = {
@@ -102,7 +119,7 @@ export function isValidRuntimeDelegationClaim(claims: RuntimeDelegationClaims): 
     claims.dlg === undefined ||
     (claims.act?.sub === 'cloud-agent-next' &&
       claims.aud === 'kilo-gateway' &&
-      claims.scope === 'kilo-gateway:inference' &&
+      claims.scope === KILO_GATEWAY_INFERENCE_SCOPE &&
       claims.req === undefined &&
       claims.workflow_root === undefined)
   );
@@ -121,7 +138,8 @@ export function isValidRuntimeDelegationClaim(claims: RuntimeDelegationClaims): 
  * every token minted from a grant, and `acr` (`acr.ts`) beside them while UTS emits it;
  * `grant_exp` and `grant_rev` name a widget grant's deadline and immutable revision, and
  * `cloud_session` names a personal runtime control's Cloud Agent session; `decision_binding`
- * carries an STS secret-CRUD approval decision or a credential-recovery clear; `bot_user` is
+ * carries an STS secret-CRUD approval decision, a credential-recovery clear, or a signing-key
+ * removal bound to its exact kid; `bot_user` is
  * `true` on bot-token policy tokens and on org-bot webhook work-grant/automation runtime tokens
  * and absent otherwise; `sandbox_grant` marks a sandbox-grant destination token;
  * `root_session_id` appears exactly on a runtime Session Ingest token
@@ -152,7 +170,7 @@ const UtsAccessTokenClaimShape = {
    * admission checks, which match it against the credential's `org` authority.
    */
   sso_org: z.string().min(1).max(255).optional(),
-  act: ActorSchema.optional(),
+  act: StrictActorSchema.optional(),
   req: z.string().min(1).optional(),
   sid: z.uuid().optional(),
   /** The widget grant's deadline and immutable revision (see `accessTokenClaims`). */
@@ -161,24 +179,27 @@ const UtsAccessTokenClaimShape = {
   cloud_session: z.string().min(1).max(255).optional(),
   /**
    * The signed approval-decision binding: an STS secret-CRUD decision, only on an
-   * approve-scope token, or one credential-recovery clear, only on a `uts:recovery.clear`
-   * token and bound to that clear's exact subject and operation id.
+   * approve-scope token; an STS secret-CRUD blind write, only on a `sts:secret-crud` token
+   * and bound to that write's exact request id and secret-value SHA-256 digest; one
+   * credential-recovery clear, only on a `uts:recovery.clear` token and bound to that clear's
+   * exact subject and operation id; one signing-key removal, only on a `uts:keys.revoke-kid`
+   * token and bound to that removal's exact kid; or one internal-read-proxy mint, only on an
+   * `internal-read-proxy:staff.manage` token and bound to that mint's exact service, TTL days,
+   * and canonical parameter digest.
    */
   decision_binding: z
     .discriminatedUnion('action', [
-      z.strictObject({
-        action: z.enum(SECRET_CRUD_APPROVAL_ACTIONS),
-        request_id: z.uuid(),
-        nonce: z
-          .string()
-          .min(SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH)
-          .max(SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH),
-      }),
+      ...SecretCrudDecisionBindingSchema.options,
       z.strictObject({
         action: z.literal('recovery_clear'),
         subject: z.string().min(1),
         operation_id: z.string().min(1),
       }),
+      z.strictObject({
+        action: z.literal('revoke_kid'),
+        kid: UtsSignerKidSchema,
+      }),
+      InternalReadProxyMintDecisionBindingSchema,
     ])
     .optional(),
   auth_time: NumericDateSchema.optional(),
@@ -190,6 +211,8 @@ const UtsAccessTokenClaimShape = {
    * answers a lower or unknown one with the RFC 9470 challenge.
    */
   acr: z.string().min(1).max(255).optional(),
+  /** RFC 9449 section 6.1 sender-constrained DPoP key thumbprint (`cnf.jkt`). */
+  cnf: DpopConfirmationSchema.optional(),
   env: UtsEnvironmentSchema,
   bot_user: z.literal(true).optional(),
   sandbox_grant: z.literal(true).optional(),
@@ -232,7 +255,7 @@ function withUtsAccessTokenRefinements<T extends z.ZodObject<typeof UtsAccessTok
           claims.workflow_source !== claims.workflow_root &&
           claims.workflow_source !== claims.sid &&
           claims.aud === 'kilo-gateway' &&
-          claims.scope === 'kilo-gateway:inference' &&
+          claims.scope === KILO_GATEWAY_INFERENCE_SCOPE &&
           claims.act?.sub === 'cloud-agent-next' &&
           claims.req === 'cloud-agent-next'),
       'a runtime lease names a distinct source and root'
@@ -240,16 +263,28 @@ function withUtsAccessTokenRefinements<T extends z.ZodObject<typeof UtsAccessTok
     .refine(isValidBotRuntimeBinding, 'bot runtime claims must identify one bound inference lease')
     .refine(claims => claims.exp > claims.iat, 'exp must be after iat')
     .refine(isValidSessionIngestRuntimeClaims, 'malformed runtime Session Ingest token')
-    .refine(
-      claims =>
-        claims.scope === STS_SECRET_CRUD_APPROVE.scope
-          ? claims.decision_binding !== undefined &&
-            claims.decision_binding.action !== 'recovery_clear'
-          : claims.decision_binding === undefined ||
-            (claims.decision_binding.action === 'recovery_clear' &&
-              claims.scope === STS_UTS_RECOVERY_CLEAR.scope),
-      'a decision binding belongs exactly to its own decision scope'
-    )
+    .refine(claims => {
+      const binding = claims.decision_binding;
+      if (claims.scope === STS_SECRET_CRUD_APPROVE.scope) {
+        return (
+          binding !== undefined &&
+          SECRET_CRUD_APPROVAL_ACTIONS.some(action => action === binding.action)
+        );
+      }
+      if (claims.scope === STS_SECRET_CRUD.scope) {
+        return binding === undefined || binding.action === SECRET_CRUD_EXECUTE_WRITE_ACTION;
+      }
+      if (claims.scope === STS_UTS_RECOVERY_CLEAR.scope) {
+        return binding !== undefined && binding.action === 'recovery_clear';
+      }
+      if (claims.scope === UTS_KEYS_REVOKE_KID_SCOPE) {
+        return binding !== undefined && binding.action === 'revoke_kid';
+      }
+      if (claims.scope === INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE) {
+        return binding === undefined || binding.action === 'read_proxy_mint';
+      }
+      return binding === undefined;
+    }, 'a decision binding belongs exactly to its own decision scope')
     .refine(
       isValidRuntimeDelegationClaim,
       'a delegation id belongs to a personal runtime lease token'
@@ -308,4 +343,51 @@ export function isInteractiveUserUtsGrant(claims: InteractiveGrantClaims): boole
 /** Whether an `amr` claim records the SSO sign-in an SSO-required organization demands. */
 export function amrSatisfiesSso(amr: readonly string[] | undefined): boolean {
   return amr?.includes('sso') === true;
+}
+
+/**
+ * Token sources minted by a service or automation workflow rather than an interactive user
+ * client. A legacy credential that names one of these carries its own admission and does not
+ * follow the organization's live SSO policy.
+ */
+export const NON_INTERACTIVE_LEGACY_TOKEN_SOURCES: ReadonlySet<string> = new Set([
+  'cloud-agent',
+  'webhook-trigger',
+  'code-review',
+  'security-agent',
+  'kilo-bot',
+  'mcp-catalog',
+  'internal-bot',
+  'discord-bot',
+]);
+
+/** Normalized fields from a verified legacy Kilo credential used to classify its origin. */
+export type LegacyCredentialClassificationInput = {
+  deletionAudience?: boolean;
+  botId?: unknown;
+  cloudAgentAuthority?: unknown;
+  internalApiUse?: unknown;
+  tokenPurpose?: string;
+  runtimeAdmissionSource?: 'user' | 'automation';
+  tokenSource?: string;
+};
+
+/**
+ * Whether a verified legacy Kilo credential represents an interactive user rather than a
+ * service, automation or delegated workload. Only those credentials follow the organization's
+ * live SSO policy; every other credential carries its own admission.
+ */
+export function isInteractiveLegacyCredential(input: LegacyCredentialClassificationInput): boolean {
+  if (input.deletionAudience) return false;
+  if (input.botId !== undefined || input.cloudAgentAuthority !== undefined) return false;
+  if (input.internalApiUse === true) return false;
+  if (input.tokenPurpose !== undefined) {
+    return input.tokenPurpose === 'human-api' || input.tokenPurpose === 'device-access';
+  }
+  if (input.runtimeAdmissionSource === 'automation') return false;
+  if (input.runtimeAdmissionSource === 'user') return true;
+  if (input.tokenSource !== undefined) {
+    return !NON_INTERACTIVE_LEGACY_TOKEN_SOURCES.has(input.tokenSource);
+  }
+  return true;
 }

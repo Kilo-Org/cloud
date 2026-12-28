@@ -1,5 +1,6 @@
 import { stubRetryForDeadline, withCallScope, withTimeout } from '@kilocode/worker-utils';
 import type { RuntimeTokenDestination } from '@kilocode/worker-utils/runtime-authorization-contract';
+import type { RuntimeProxyFence } from '../../runtime-credential-proxy.js';
 import { z } from 'zod';
 import { logger } from '../../logger.js';
 import type {
@@ -12,7 +13,11 @@ import {
   type HostedLeaseDecision,
   type SessionSyncLeaseBindResult,
 } from '../../session-sync-hosted-lease.js';
-import type { CloudWakeupCommand, CloudWakeupReply } from '../../shared/cloud-wakeup.js';
+import type {
+  CloudWakeup,
+  CloudWakeupCommand,
+  CloudWakeupReply,
+} from '../../shared/cloud-wakeup.js';
 import {
   CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT,
   codeReviewPublicationResultSchema,
@@ -31,6 +36,7 @@ import {
   type ControlPlaneWrapperFrame,
 } from '../../shared/control-plane-protocol.js';
 import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
+import { boundIngestEvent } from '../../shared/ingest-frame.js';
 import type { Env } from '../../types.js';
 import { sandboxSessionPeerNamespace } from '../peer-bindings.js';
 import type { WorktreeChangesReady } from '../worktree-changes-ready.js';
@@ -42,12 +48,17 @@ import {
   type SandboxNotification,
   type WorkspaceArtifactsChanged,
 } from './notifications.js';
-import { listRouteSessionIds, type RouteDatabase } from './routes.js';
+import { hasRoute, listRouteSessionIds, type RouteDatabase } from './routes.js';
 import type { ScopeGrantView } from './scope-view.js';
 import { worktreeSubscriberKey } from './worktree-changes.js';
 
 const OWNER_KEY = 'control_plane_owner';
 const PENDING_WORKSPACE_STOP_PREFIX = 'control_plane_pending_workspace_stop/';
+
+function absorbLateRejection<T>(promise: Promise<T>): Promise<T> {
+  void promise.catch(() => {});
+  return promise;
+}
 
 const pendingWorkspaceStopRecordSchema = z.object({
   payload: controlPlaneWorkspaceStoppedPayloadSchema,
@@ -65,6 +76,8 @@ export type CloudAgentMcpGrant = { url: string; token: string; expiresAt: number
 
 /** The Sandbox DO -> Session DO notification surface (spec §10); tests inject a fake peer. */
 export type ControlPlaneSessionPeer = HistoryPageSession & {
+  /** The canonical latest wakeup, or null when this chat has none. */
+  getWakeup?(): Promise<CloudWakeup | null>;
   changeWakeup?(
     command: CloudWakeupCommand,
     scope: {
@@ -83,8 +96,12 @@ export type ControlPlaneSessionPeer = HistoryPageSession & {
   /**
    * Binds Session Sync's hosted producer lease to the connected runtime incarnation, so a
    * recreation or wrapper restart fences writes the previous wrapper already had admitted.
+   * `options` is the optional caller budget, ignored by older Session DOs during rollout.
    */
-  ensureHostedLease(input: SessionSyncIncarnation): Promise<HostedLeaseDecision>;
+  ensureHostedLease(
+    input: SessionSyncIncarnation,
+    options?: { timeoutMs?: number }
+  ): Promise<HostedLeaseDecision>;
   /** The whole workspace stopped during preparation; settle this chat. */
   onWorkspaceStopped(payload: ControlPlaneWorkspaceStoppedPayload): Promise<void>;
   /** A wrapper restart replaced the ready attempt; makes the new attempt current first. */
@@ -143,14 +160,7 @@ export type ControlPlaneSessionPeer = HistoryPageSession & {
 };
 
 /** Spec §10: the runtime credential proxy fence returned to the Worker. */
-export type ControlRuntimeCredentialProxyFence = {
-  plane: 'control';
-  allocationId: string;
-  providerInstanceId: string;
-  connectionId: string;
-  connectionOrdinal?: number;
-  wrapperInstanceId: string;
-};
+export type ControlRuntimeCredentialProxyFence = RuntimeProxyFence;
 
 /** Why an adopted handle cannot serve the caller's canonical scope view. */
 export type RuntimeProxyScopeViewUnavailableReason = 'scope_mismatch' | 'missing_canonical_grant';
@@ -313,7 +323,7 @@ export function createSessionPeers(
     frame: Extract<ControlPlaneWrapperFrame, { type: 'session.events' }>,
     current: boolean
   ): void {
-    if (!current) return;
+    if (!current || !hasRoute(db, frame.sessionId)) return;
     for (const event of frame.events) {
       if (event.type !== 'error' || event.properties.fatal !== false) continue;
       const reason = gitLabReviewRecoveryWarningSchema.safeParse(
@@ -353,7 +363,10 @@ export function createSessionPeers(
         logReviewPublicationResult(frame.sessionId, event.properties);
         return false;
       })
-      .map(withoutSummaryWriteTelemetry);
+      .flatMap(event => {
+        const bounded = boundIngestEvent(withoutSummaryWriteTelemetry(event));
+        return bounded === null ? [] : [bounded];
+      });
     if (events.length === 0) return;
     notifications.enqueue(frame.sessionId, {
       kind: 'events',
@@ -399,7 +412,7 @@ export function createSessionPeers(
     frame: Extract<ControlPlaneWrapperFrame, { type: 'session.outcome' }>,
     current: boolean
   ): void {
-    if (!current) return;
+    if (!current || !hasRoute(db, frame.sessionId)) return;
     const { type: _type, ...outcome } = frame;
     notifications.enqueue(outcome.sessionId, { kind: 'outcome', payload: outcome });
   }
@@ -473,7 +486,7 @@ export function createSessionPeers(
     if (peer === null) return { kind: 'unavailable', code: 'peer_unavailable' };
     try {
       const decision = await withTimeout(
-        peer.ensureHostedLease(incarnation),
+        peer.ensureHostedLease(incarnation, { timeoutMs }),
         timeoutMs,
         'Session Sync lease bind timed out'
       );
@@ -644,7 +657,11 @@ export function createSessionPeers(
       const peer = reads.peerFor(ownerId, sessionId);
       if (peer === null) return false;
       try {
-        return await peer.recordWorkspaceReset({ attemptId, detail });
+        return await withTimeout(
+          absorbLateRejection(peer.recordWorkspaceReset({ attemptId, detail })),
+          workspaceStopRetryMs(),
+          'Workspace reset notice timed out'
+        );
       } catch {
         // Keep the marker for the next send; the notice detail stays out of logs.
         logger

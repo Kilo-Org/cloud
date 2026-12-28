@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { sandboxScopes } from '../src/index.js';
+import { configWire } from '../src/config-types.js';
+import { environmentBuildAcceptedSchema } from '../src/environment-build-status.js';
 import {
   chat,
   chatPath,
@@ -170,7 +172,52 @@ void test('strict config and async chat validation reject locally before sending
     code: 'invalid_option',
   });
   await assert.rejects(session.send('fixture', { model: '' }), { code: 'invalid_option' });
+  await assert.rejects(
+    client.environments.update(sandboxId, {
+      requiredHosts: Array.from({ length: 51 }, (_, index) => `h${index}.example.com`),
+    }),
+    { code: 'invalid_option' }
+  );
   assert.equal(calls.length, 2);
+});
+
+void test('profile agent config matches the canonical agent contract', () => {
+  const id = '00000000-0000-4000-8000-000000000010';
+  const time = '2026-01-01T00:00:00.000Z';
+  const profileWithAgentConfig = (config: Record<string, unknown>) => ({
+    id,
+    name: 'Default',
+    description: null,
+    isDefault: false,
+    createdAt: time,
+    updatedAt: time,
+    lastUsedAt: null,
+    vars: [],
+    commands: [],
+    mcpServers: [],
+    skills: [],
+    agents: [
+      {
+        id,
+        slug: 'planner',
+        name: 'Planner',
+        config,
+        createdAt: time,
+        updatedAt: time,
+      },
+    ],
+    kiloCommands: [],
+    instructions: [],
+  });
+  assert.equal(
+    configWire.profile.safeParse(profileWithAgentConfig({ variant: 'fast' })).success,
+    false
+  );
+  assert.equal(
+    configWire.profile.safeParse(profileWithAgentConfig({ model: 'test/model', variant: 'fast' }))
+      .success,
+    true
+  );
 });
 
 void test('an expired chat cursor returns a typed error with the replacement cursor before yielding items', async () => {
@@ -419,6 +466,19 @@ void test('message wake and replay uses the same key and the use scope to check 
     calls
       .slice(1)
       .every(call => call.headers.get('authorization') === `Bearer ${sandboxScopes.use}`)
+  );
+});
+
+void test('environment build status schemas reject unexpected fields', () => {
+  const accepted = {
+    status: 'accepted',
+    buildId: '00000000-0000-4000-8000-0000000000b1',
+    created: true,
+  };
+  assert.deepEqual(environmentBuildAcceptedSchema.parse(accepted), accepted);
+  assert.equal(
+    environmentBuildAcceptedSchema.safeParse({ ...accepted, unexpected: true }).success,
+    false
   );
 });
 

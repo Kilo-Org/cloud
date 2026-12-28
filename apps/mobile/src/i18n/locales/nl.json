@@ -211,7 +211,8 @@
         "links": "Koppelingen",
         "images": "Afbeeldingen"
       }
-    }
+    },
+    "deleteTitle": "{{label}} verwijderen?"
   },
   "language": {
     "restarting": "Opnieuw starten om de taal in te stellen",
@@ -241,10 +242,6 @@
     "codeArrivalHint": "Als dit e-mailadres in aanmerking komt, ontvang je de code binnen een minuut.",
     "verifyCode": "Code controleren",
     "resendCode": "Code opnieuw verzenden",
-    "termsPrefix": "Door verder te gaan ga je akkoord met onze ",
-    "termsInSentence": "Servicevoorwaarden",
-    "termsConnector": " en ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Meer aanmeldopties",
     "passkeyCancelled": "Aanmelden met passkey is geannuleerd. Probeer het opnieuw.",
     "passkeyNotFound": "Er is geen passkey opgeslagen voor dit apparaat. Meld je in plaats daarvan aan met Apple, Google of je e-mail.",
@@ -257,7 +254,8 @@
     "codeSent": "Code verzonden",
     "signInCodeField": "Aanmeldcode",
     "pleaseEnterEmail": "Voer je e-mailadres in.",
-    "or": "of"
+    "or": "of",
+    "termsLeadIn": "Door verder te gaan ga je akkoord met:"
   },
   "pendingLink": {
     "description": "Er is al een account dat {{email}} gebruikt. Meld je aan met een van de methoden van dat account om {{provider}} toe te voegen.",
@@ -265,14 +263,7 @@
     "continueInBrowser": "Doorgaan in de browser",
     "startAgain": "Opnieuw beginnen",
     "expired": "Dit verzoek om {{provider}} toe te voegen is verlopen.",
-    "noMethods": "Dit account heeft geen andere aanmeldmethode, dus {{provider}} kan niet worden toegevoegd.",
-    "linked": "{{provider}} is toegevoegd aan je account.",
-    "failedExpired": "{{provider}} is niet toegevoegd omdat het verzoek is verlopen.",
-    "failedWrongAccount": "{{provider}} is niet toegevoegd omdat je bij een ander account bent aangemeld.",
-    "failedAccountAlreadyLinked": "{{provider}} is niet toegevoegd omdat het al aan een ander account is gekoppeld.",
-    "failedProviderAlreadyLinked": "{{provider}} is niet toegevoegd omdat je account al een andere {{provider}}-aanmelding heeft.",
-    "failedLinking": "{{provider}} kon niet aan je account worden toegevoegd.",
-    "notAdded": "Je bent aangemeld. {{provider}} is niet aan je account toegevoegd."
+    "noMethods": "Dit account heeft geen andere aanmeldmethode, dus {{provider}} kan niet worden toegevoegd."
   },
   "profile": {
     "creditHistorySubtitle": "Aankopen, bonnen en tegoedactiviteit",
@@ -423,7 +414,6 @@
       "testIncomplete": "De provider heeft de test beëindigd voordat deze was voltooid. Probeer het opnieuw.",
       "testUnsupportedProvider": "Deze provider wordt niet meer ondersteund. Verwijder de sleutel.",
       "testUnreadableKey": "De opgeslagen sleutel kon niet worden gelezen. Probeer het later opnieuw.",
-      "testDeprecatedProvider": "Deze provider is verouderd, dus de sleutel kan niet worden getest.",
       "keyManagedByCodingPlan": "Een codeerabonnement beheert de sleutel van deze provider en de sleutel is alleen-lezen. Zeg je codeerabonnement op om je eigen sleutel toe te voegen.",
       "providerUnavailable": "Deze provider is nog niet beschikbaar, dus je kunt er geen sleutel voor toevoegen.",
       "testFailed": "De sleuteltest is mislukt. Probeer het opnieuw.",
@@ -440,7 +430,6 @@
       "privateKeyBlockRequired": "Plak het hele sleutelblok, van de BEGIN-regel tot de END-regel.",
       "privateKeyEncrypted": "Dit sleutelblok is met een wachtwoordzin beveiligd. Plak een serviceaccountsleutel zonder wachtwoordzin.",
       "names": {
-        "codestral": "Alleen verouderde Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Aanmelden met ChatGPT)",
         "xiaomi": "Xiaomi (betalen naar gebruik)",
@@ -452,7 +441,17 @@
       "mappingGatewayModel": "Slug van gatewaymodel",
       "mappingCustomModel": "Deploymentnaam",
       "addMapping": "Koppeling toevoegen",
-      "removeMapping": "Koppeling {{number}} verwijderen"
+      "removeMapping": "Koppeling {{number}} verwijderen",
+      "kiloCreditsFallback": {
+        "title": "Terugvallen op Kilo-tegoed",
+        "descriptionEnabled": "Verzoeken die niet kunnen worden afgehandeld door de BYOK-sleutels van de organisatie, de ChatGPT-verbindingen van leden of de Claude-koppeling (snelheidslimiet, quotum overschreden of storing), worden voortgezet via Kilo's eigen providers en worden afgeschreven van het Kilo-tegoed van de organisatie.",
+        "descriptionDisabled": "Verzoeken die niet kunnen worden afgehandeld door de BYOK-sleutels van de organisatie, de ChatGPT-verbindingen van leden of de Claude-koppeling (snelheidslimiet, quotum overschreden of storing), mislukken in plaats daarvan met een fout. Het Kilo-tegoed van de organisatie wordt er nooit voor gebruikt.",
+        "scopeNote": "Verzoeken voor modellen zonder BYOK-route, of waarvan de sleutels en verbindingen losgekoppeld of allemaal uitgeschakeld zijn, gebruiken altijd Kilo-tegoed. Automatische modellen vallen altijd terug op Kilo-tegoed.",
+        "readOnly": "Alleen eigenaren en beheerders van de organisatie kunnen deze instelling wijzigen.",
+        "loadFailed": "Deze instelling kon niet worden geladen.",
+        "personalDescriptionEnabled": "Verzoeken die je BYOK-sleutels, ChatGPT-verbinding of Claude-koppeling niet kunnen afhandelen (snelheidslimiet, quotum overschreden of storing), worden afgehandeld via Kilo's eigen providers en in rekening gebracht op je Kilo-tegoed.",
+        "personalDescriptionDisabled": "Verzoeken die je BYOK-sleutels, ChatGPT-verbinding of Claude-koppeling niet kunnen afhandelen (snelheidslimiet, quotum overschreden of storing), mislukken in plaats daarvan met een fout. Je Kilo-tegoed wordt er nooit voor gebruikt."
+      }
     },
     "dataExport": {
       "title": "Je gegevens",
@@ -555,6 +554,10 @@
       "chat": "gesprek",
       "notifications": "meldingen",
       "integrations": "integraties"
+    },
+    "personalAccessTokens": {
+      "title": "Persoonlijke toegangstokens",
+      "rowSubtitle": "Opent de pagina voor persoonlijke toegangstokens op kilo.ai"
     }
   },
   "preferences": {
@@ -663,6 +666,7 @@
       "replied": "Antwoord verzonden",
       "empty": "Typ een antwoord en verstuur het daarna.",
       "failed": "Kon niet antwoorden. Tik nogmaals om het opnieuw te proberen.",
+      "locked": "Open Kilo om te ontgrendelen en te antwoorden.",
       "unavailable": "Dit verzoek wacht niet langer."
     }
   },
@@ -1811,9 +1815,6 @@
       "saveAsProfile": "Opslaan als profiel",
       "saveProfileDescription": "Sla de huidige omgevingsvariabelen en installatieopdrachten op als een herbruikbaar profiel.",
       "profileSaved": "Profiel \"{{name}}\" opgeslagen",
-      "organizationProfiles": "Organisatieprofielen",
-      "personalProfiles": "Persoonlijke profielen",
-      "yourProfiles": "Jouw profielen",
       "nameTooLong": "Profielnaam is te lang",
       "descriptionTooLong": "Beschrijving is te lang",
       "secretsEncrypted": "Geheimen worden gecodeerd voordat ze worden opgeslagen.",
@@ -2474,7 +2475,12 @@
       "discardReviewTitle": "Deze review verwijderen?",
       "discardReviewMessage": "Je opmerkingen gaan verloren.",
       "readOnlyReason": "Deze sessie heeft geen Cloud Agent, dus reviewopmerkingen zijn uitgeschakeld.",
-      "noAgentModelReason": "Deze sessie heeft geen agent en model om een review te ontvangen."
+      "noAgentModelReason": "Deze sessie heeft geen agent en model om een review te ontvangen.",
+      "commentVerifying": "Deze opmerking wordt gecontroleerd aan de hand van de nieuwste diff…",
+      "commentUnapplied": "Deze opmerking komt niet meer overeen met de nieuwste diff. Verwijder deze of werk deze bij voordat je verzendt.",
+      "commentUnverified": "Deze opmerking kon niet worden gecontroleerd aan de hand van de nieuwste diff.",
+      "commentsNotApplied": "Verwijder of werk opmerkingen bij die niet meer overeenkomen met de nieuwste diff voordat je verzendt.",
+      "commentsUnverified": "Niet alle opmerkingen konden worden gecontroleerd aan de hand van de nieuwste diff. Probeer het opnieuw voordat je verzendt."
     },
     "autoApprove": {
       "title": "Automatisch goedkeuren",
@@ -2520,6 +2526,9 @@
       "condensedLabel": "{{itemCount}} onderdelen; {{last}}",
       "condensedLabel_one": "{{itemCount}} onderdeel; {{last}}",
       "condensedLabel_other": "{{itemCount}} onderdelen; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Resultaat afgekapt."
     }
   },
   "bootstrap": {
@@ -2735,7 +2744,8 @@
     "couldNotConnectToPlay": "Kan geen verbinding maken met Google Play. Controleer je verbinding en probeer het opnieuw.",
     "productsUnavailablePlay": "Google Play-producten niet beschikbaar",
     "purchaseDifferentAccountPlay": "Deze Google Play-aankoop is niet gekoppeld aan je Kilo-account. Meld je aan bij het Google-account dat voor de aankoop is gebruikt en probeer het opnieuw.",
-    "purchaseMissingPurchaseToken": "De Google Play-aankoop bevatte geen aankooptoken."
+    "purchaseMissingPurchaseToken": "De Google Play-aankoop bevatte geen aankooptoken.",
+    "shareReferral": "Referral delen"
   },
   "consent": {
     "kilo": "Kilo",
@@ -3522,7 +3532,7 @@
         "dataCollection": {
           "allowed": "Toegestaan",
           "denied": "Geweigerd",
-          "followSetting": "Volgt de instelling van de extensie"
+          "followSetting": "Standaard van Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -3744,7 +3754,8 @@
       "ownerAuthority": "Alleen een organisatie-eigenaar kan eigenaren beheren.",
       "ownRoleChange": "Je kunt je eigen rol niet wijzigen.",
       "inviteExpired": "Deze uitnodiging is verlopen.",
-      "inviteAccepted": "Deze uitnodiging is al geaccepteerd."
+      "inviteAccepted": "Deze uitnodiging is al geaccepteerd.",
+      "childTeamsSummary": "Subteams: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Organisatie-instellingen op het web",
@@ -3847,6 +3858,14 @@
       "processingBlocked": "Verwerking geblokkeerd",
       "processingNeedsReview": "Verwerking moet worden beoordeeld",
       "retryHint": "Probeert de Kilo Pass-status opnieuw te laden."
+    },
+    "memberChildOrgs": {
+      "description": "Wijs dit bovenliggende lid toe aan subteams.",
+      "emptyDescription": "Deze organisatie heeft nog geen subteams.",
+      "emptyTitle": "Geen subteams",
+      "permissionDenied": "Alleen een eigenaar, beheerder of factuurbeheerder van een organisatie kan subteams beheren.",
+      "roleInChildTeam": "{{role}} in subteam",
+      "title": "Subteams"
     }
   },
   "feedback": {
@@ -4963,7 +4982,74 @@
     "historyPartialNotice": "Gebruik vóór {{date}} is nog niet beschikbaar, dus deze totalen zijn mogelijk onvolledig.",
     "historyNotBuiltNotice": "De gebruiksgeschiedenis is nog niet beschikbaar.",
     "viewDetails": "Gebruiksdetails bekijken",
-    "orgSelfEntryTitle": "Jouw gebruik"
+    "orgSelfEntryTitle": "Jouw gebruik",
+    "viewPicker": "Gebruiksweergave",
+    "compute": {
+      "title": "Rekenkrachtkosten",
+      "groupPicker": "Rekenkrachtkosten groeperen",
+      "byDay": "Per dag",
+      "bySession": "Per sessie",
+      "payerPersonal": "Persoonlijk account",
+      "payerNotice": "Betaald door: {{payer}}. Modelkosten worden apart weergegeven. Datums zijn in UTC.",
+      "emptyTitle": "Geen rekenkrachtkosten in deze periode.",
+      "truncated": "Er zijn meer kosten beschikbaar. Kies een kortere periode om ze te bekijken.",
+      "sharedSession": "Gedeelde of niet-toegewezen rekenkracht",
+      "unassignedMember": "Niet toegewezen",
+      "page": "Pagina {{page}} · Tot 100 rijen",
+      "previous": "Vorige",
+      "next": "Volgende",
+      "selectOneOrg": "Selecteer één organisatie om de rekenkrachtkosten ervan te bekijken."
+    },
+    "filters": {
+      "title": "Gebruik filteren",
+      "open": "Filter toevoegen",
+      "dimensionPicker": "Filterdimensie",
+      "directionPicker": "Filterrichting",
+      "exclude": "Uitsluiten",
+      "searchPlaceholder": "Waarden zoeken",
+      "emptyTitle": "Geen overeenkomende waarden",
+      "emptyDescription": "Probeer een andere zoekopdracht of dimensie.",
+      "activeFilters": "Actieve filters",
+      "removeFilter": "Filter {{filter}} verwijderen",
+      "chipInclude": "{{dimension}} opnemen: {{value}}",
+      "chipExclude": "{{dimension}} uitsluiten: {{value}}",
+      "dimensions": {
+        "feature": "Functie"
+      }
+    },
+    "breakdown": {
+      "title": "Gedetailleerd overzicht",
+      "entrySubtitle": "Sorteerbare gebruikstabel met CSV-export",
+      "groupBy": "Groeperen op",
+      "groupByNone": "Geen groepering",
+      "tableTitle": "Gebruiksrijen",
+      "exportSuccess": "CSV geëxporteerd",
+      "exportFailed": "Kan CSV niet exporteren. Probeer het opnieuw.",
+      "exportUnavailable": "Delen is niet beschikbaar op dit apparaat.",
+      "exportA11y": "Gebruikstabel exporteren als CSV",
+      "sortBy": "Sorteren op {{column}}",
+      "sortAscending": "Sorteren op {{column}}, oplopend",
+      "sortDescending": "Sorteren op {{column}}, aflopend",
+      "columnDate": "Datum",
+      "columnHour": "Uur",
+      "columnWeek": "Week",
+      "columnMonth": "Maand",
+      "csvCost": "Kosten (USD)",
+      "rowSummary": "{{requests}} verzoeken · {{tokens}}",
+      "emptyTitle": "Geen gebruiksgegevens"
+    },
+    "scope": {
+      "title": "Bereik",
+      "allUsage": "Al het gebruik",
+      "myUsage": "Mijn gebruik",
+      "allOrganizations": "Alle organisaties",
+      "myUsageNotice": "Je bekijkt Mijn gebruik in {{organization}}.",
+      "thisOrganization": "deze organisatie",
+      "viewOrgWide": "Organisatiebreed gebruik bekijken"
+    },
+    "topProjects": "Topprojecten",
+    "topUsers": "Topgebruikers",
+    "unattributed": "Niet toegewezen"
   },
   "integrations": {
     "title": "Integraties",
@@ -5001,7 +5087,9 @@
       "largeSandbox": "Grote sandbox",
       "earlierActivity": "Eerdere activiteit",
       "now": "nu",
-      "loadFailed": "Compute-kosten konden niet worden geladen."
+      "loadFailed": "Compute-kosten konden niet worden geladen.",
+      "noCharge": "Geen kosten",
+      "additionalUncharged": "Aanvullende compute is zonder kosten uitgevoerd."
     },
     "preview": {
       "title": "Preview openen",
@@ -5182,7 +5270,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Functie voor ondernemingen",
-    "enterpriseOnly": "Aanbieders en modellen zijn beschikbaar in het Enterprise-abonnement.",
     "readOnly": "Alleen eigenaren en beheerders van de organisatie kunnen deze instellingen wijzigen.",
     "loadError": "Aanbieders en modellen konden niet worden geladen",
     "tabModels": "Modellen",
@@ -5216,7 +5303,15 @@
       "eu": "Europese Unie",
       "au": "Australië",
       "jp": "Japan"
-    }
+    },
+    "autoRouting": "Automatische routering",
+    "autoRoutingDescription": "Kies hoe Kilo modellen selecteert voor Efficient en Frontier, en beheer aangepaste routers voor deze organisatie.",
+    "autoRoutingReadOnly": "Alleen eigenaren, beheerders en factuurbeheerders van de organisatie kunnen de instellingen voor automatische routering wijzigen. Je kunt ze hier bekijken.",
+    "autoRoutingModeTitle": "Platformrouteringsmodus",
+    "autoRoutingModeDescription": "Kies Beste nauwkeurigheid per dollar, Beste nauwkeurigheid of Goedkoopste, of neem de modus van elk lid over.",
+    "customRoutersTitle": "Aangepaste routers",
+    "customRoutersDescription": "Routeer verzoeken over een pool van modellen die je kiest, met de status van vermeldingen en de voortgang van benchmarks.",
+    "openAutoRouting": "Automatische routering openen"
   },
   "settingsSearch": {
     "placeholder": "Voorkeuren zoeken",
@@ -5231,5 +5326,397 @@
       "notifications": "waarschuwingen|pushmeldingen",
       "privacy": "analyse|volgen|gegevens"
     }
+  },
+  "codingPlans": {
+    "title": "Codingplannen",
+    "profileSubtitle": "Bekijk je abonnementen op Codingplannen",
+    "intro": "Providerplannen betaald met Kilo Credits.",
+    "emptyTitle": "Geen Codingplannen",
+    "emptyDescription": "Codingplannen waarop je bent geabonneerd, verschijnen hier.",
+    "sectionLive": "Actieve plannen",
+    "sectionEnded": "Beëindigde plannen",
+    "statusCanceled": "Geannuleerd",
+    "priceMonthly": "{{amount}} per maand",
+    "priceForDays": "{{amount}} elke {{days}} dagen",
+    "billingDateEndedAt": "Beëindigd op",
+    "billingDateGraceExpires": "Respijttermijn verloopt",
+    "billingDateAccessEnds": "Toegang eindigt",
+    "billingDateRenewsAt": "Wordt verlengd op",
+    "attentionPastDue": "Betaling moet vóór {{date}} worden hersteld.",
+    "attentionPendingCancellation": "Toegang blijft actief tot en met {{date}}.",
+    "staleRefresh": "Kon je Codingplannen niet vernieuwen."
+  },
+  "ssh": {
+    "title": "SSH",
+    "subtitle": "Verbind met je eigen servers.",
+    "storage": {
+      "lockedTitle": "Ontgrendel om SSH te gebruiken",
+      "lockedMessage": "Ontgrendel je apparaat en probeer het opnieuw.",
+      "unavailableTitle": "Opslag niet beschikbaar",
+      "unavailableMessage": "De opslag op dit apparaat kon niet worden geopend. Herstart Kilo en probeer het opnieuw."
+    },
+    "field": {
+      "value": "{{label}}: {{value}}"
+    },
+    "hosts": {
+      "menuTitle": "SSH-opties",
+      "emptyTitle": "Nog geen hosts",
+      "emptyDescription": "Opgeslagen hosts openen een terminal op je server.",
+      "addHost": "Host toevoegen",
+      "importConfig": "Importeren uit SSH-configuratie",
+      "rowActions": "{{label}}, {{target}}. Opent een terminal; lang indrukken voor bewerken en verwijderen.",
+      "viaJump": "via {{label}}",
+      "deleteMessage": "De instellingen en port forwards worden mee verwijderd. Dit kan niet ongedaan worden gemaakt.",
+      "deleteFailed": "De host kon niet worden verwijderd."
+    },
+    "editor": {
+      "newTitle": "Nieuwe host",
+      "editTitle": "Host bewerken",
+      "label": "Label",
+      "labelPlaceholder": "Thuisserver",
+      "hostname": "Hostnaam",
+      "hostnamePlaceholder": "server.example.com",
+      "port": "Poort",
+      "username": "Gebruikersnaam",
+      "password": "Wachtwoord",
+      "key": "SSH-sleutel",
+      "interactive": "Interactief",
+      "passwordPlaceholder": "Wordt bij het verbinden ingevoerd, tenzij opgeslagen",
+      "savePassword": "Wachtwoord opslaan",
+      "savePasswordHint": "Bewaard in de versleutelde opslag op dit apparaat.",
+      "chooseKey": "Sleutel kiezen",
+      "privateKey": "Privésleutel",
+      "noKeys": "Nog geen sleutels",
+      "jumpHost": "Jumphost",
+      "directConnection": "Directe verbinding",
+      "tmuxAttach": "tmux koppelen",
+      "tmuxSession": "Naam tmux-sessie",
+      "saved": "Host opgeslagen.",
+      "saveFailed": "De host kon niet worden opgeslagen.",
+      "fieldRequired": "Dit veld is verplicht"
+    },
+    "errors": {
+      "outputLimit": "De opdracht heeft meer uitvoer geproduceerd dan de app kan verwerken. Leid de uitvoer om naar een bestand of beperk de opdracht",
+      "bindTaken": "Dat adres is al in gebruik door een andere doorschakeling op deze host.",
+      "invalidPort": "Gebruik een poort van 1 tot 65535",
+      "invalidCharacters": "Dit veld bevat tekens die niet kunnen worden gebruikt.",
+      "jumpCycle": "Die host springt al via deze host."
+    },
+    "import": {
+      "title": "SSH-configuratie importeren",
+      "description": "Plak je SSH-configuratie of kies het bestand.",
+      "sourceLabel": "SSH-configuratie",
+      "chooseFile": "Bestand kiezen",
+      "preview": "Voorbeeld",
+      "apply": "Hosts importeren",
+      "imported": "Hosts geïmporteerd.",
+      "importFailed": "Er is niets geïmporteerd.",
+      "nothingDescription": "Deze configuratie bevat geen host die deze app kan importeren.",
+      "notImported": "Niet geïmporteerd",
+      "needsKey": "Sleutel nodig",
+      "warnNeedsKey": "Het sleutelbestand kan niet worden geïmporteerd. Kies een sleutel in de editor.",
+      "warnJumpMissing": "{{target}} zit niet in de import, dus deze host maakt direct verbinding.",
+      "warnJumpMultiHop": "Alleen de eerste jumphost wordt geïmporteerd.",
+      "warnJumpCycle": "{{target}} springt terug via deze host, dus de sprong is weggelaten.",
+      "warnForward": "Een forward-regel in deze host kon niet worden gelezen.",
+      "skippedNoUsername": "{{alias}} heeft geen User-regel.",
+      "skippedInvalidPort": "{{alias}} heeft een poort die geen getal van 1 tot 65535 is.",
+      "unreadableFile": "Dat bestand kon niet worden gelezen."
+    },
+    "knownHosts": {
+      "title": "Bekende hosts",
+      "emptyTitle": "Nog geen vertrouwde hosts",
+      "emptyDescription": "Een hostsleutel wordt vertrouwd zodra je er voor het eerst verbinding mee maakt.",
+      "deleteTitle": "{{pattern}} vergeten?",
+      "deleteMessage": "Bij de volgende verbinding moet je de sleutel opnieuw vertrouwen.",
+      "deleteFailed": "De hostsleutel kon niet worden verwijderd.",
+      "deleteLabel": "{{pattern}} vergeten",
+      "firstTrustedOn": "Vertrouwd sinds {{date}}"
+    },
+    "session": {
+      "keyPrompt": "Ontgrendel om je SSH-sleutel te gebruiken",
+      "connectingStage": "Verbinden met {{target}}…",
+      "reconnectingStage": "Opnieuw verbinden met {{target}}, poging {{attempt}}…",
+      "reconnectingTitle": "Opnieuw verbinden, poging {{attempt}}",
+      "retryNow": "Nu opnieuw proberen",
+      "backToHosts": "Terug naar hosts",
+      "closedTitle": "Sessie beëindigd",
+      "closedDescription": "Deze shell is niet meer open. Start een nieuwe vanuit de hostslijst.",
+      "disconnect": "Verbreken",
+      "switcherTitle": "Sessies",
+      "switchTo": "{{label}}, {{state}}",
+      "paste": "Plakken",
+      "hideKeyboard": "Toetsenbord verbergen",
+      "pasteTitle": "Meerdere regels plakken?",
+      "pasteMultiLine": "Deze tekst bestaat uit meerdere regels en wordt als één opdracht verstuurd.",
+      "hostKeyTitle": "Onbekende hostsleutel",
+      "hostKeyBody": "Eerste verbinding met {{pattern}}. Vergelijk deze vingerafdruk met die je server opgeeft voordat je deze vertrouwt.",
+      "hostKeyChangedTitle": "Hostsleutel gewijzigd",
+      "hostKeyChangedBody": "{{pattern}} bood een andere {{algorithm}}-sleutel aan dan dit apparaat vertrouwt. De server is mogelijk opnieuw opgebouwd, of iets onderschept de verbinding.",
+      "hostKeyTrusted": "Vertrouwd",
+      "hostKeyOffered": "Nu aangeboden",
+      "openKnownHosts": "Bekende hosts openen",
+      "passwordBody": "{{label}} heeft geen opgeslagen wachtwoord voor deze host.",
+      "passphraseTitle": "Wachtwoordzin voor sleutel",
+      "passphrase": "Wachtwoordzin",
+      "passphraseBody": "Ontgrendel {{label}} met de wachtwoordzin.",
+      "unlock": "Ontgrendelen",
+      "promptsSubmit": "Versturen",
+      "promptLabel": "Antwoord {{index}}",
+      "promptTitle": "Aanmelden bij de server",
+      "state": {
+        "connecting": "Verbinden",
+        "hostKey": "Hostsleutel controleren",
+        "reconnecting": "Opnieuw verbinden",
+        "prompt": "Wachten op je antwoord"
+      },
+      "reason": {
+        "network": "De server was niet bereikbaar.",
+        "timeout": "De server antwoordde niet op tijd.",
+        "channelClosed": "De server heeft de sessie gesloten.",
+        "disconnected": "De verbinding is weggevallen.",
+        "authFailed": "De server heeft de aanmelding geweigerd.",
+        "authCancelled": "De aanmelding is geannuleerd.",
+        "hostKeyRejected": "De hostsleutel werd niet vertrouwd.",
+        "unsupportedAlgorithm": "De server en dit apparaat hebben geen gemeenschappelijk ondersteund algoritme.",
+        "keyParse": "Die privésleutel kon niet worden gelezen.",
+        "wrongPassphrase": "Die wachtwoordzin opende de sleutel niet.",
+        "protocol": "De verbinding is mislukt voordat de shell openging.",
+        "keyGeneration": "De sleutel kon niet worden gegenereerd.",
+        "notFound": "De server heeft niets op dat pad.",
+        "cancelled": "De sessie is geannuleerd.",
+        "forwarding": "Een port forward is mislukt, dus de sessie is gesloten.",
+        "localIo": "Dit apparaat kon niet van de verbinding lezen of ernaar schrijven.",
+        "keyMissing": "De sleutel die deze host gebruikt, is niet meer opgeslagen.",
+        "hostMissing": "Deze host is verwijderd.",
+        "unavailable": "Deze versie van de app heeft geen SSH-ondersteuning.",
+        "closed": "De shell is gestopt."
+      },
+      "trustOnce": "Eenmalig vertrouwen",
+      "trustAndSave": "Vertrouwen en opslaan",
+      "menuTitle": "Acties voor de sessie",
+      "notifyWhenIdle": "Melden wanneer uitvoer stopt",
+      "notifyWhenIdleHint": "Stuurt een melding wanneer het commando klaar is terwijl de app op de achtergrond is.",
+      "commandFinished": "Commando voltooid"
+    },
+    "keys": {
+      "generate": "Nieuwe sleutel genereren",
+      "name": "Sleutelnaam",
+      "import": "Sleutel importeren",
+      "generateTitle": "Een sleutel genereren",
+      "generateDescription": "De sleutel wordt op dit apparaat aangemaakt en verlaat het nooit. Voeg de publieke sleutel toe aan de authorized keys van de server.",
+      "importTitle": "Een sleutel importeren",
+      "importDescription": "Plak een OpenSSH- of PEM-privésleutel, of kies het bestand.",
+      "fingerprint": "Vingerafdruk",
+      "publicKey": "Publieke sleutel",
+      "share": "Sleutel delen",
+      "copied": "Publieke sleutel gekopieerd.",
+      "unreadable": "Die sleutel kon niet worden gelezen.",
+      "unsupported": "Het algoritme van deze sleutel wordt niet ondersteund.",
+      "createdTitle": "Sleutel aangemaakt",
+      "createdDescription": "Voeg deze publieke sleutel toe aan de authorized_keys van de server en maak daarna verbinding met deze sleutel.",
+      "copyPublicKey": "Sleutel kopiëren"
+    },
+    "backup": {
+      "exportTitle": "Versleutelde back-up exporteren",
+      "importTitle": "Versleutelde back-up importeren",
+      "exportDescription": "Alles hieronder wordt met je wachtwoordzin versleuteld. Bewaar hem apart; hij kan niet worden hersteld.",
+      "importDescription": "Open een Kilo SSH-back-up om de inhoud te controleren voordat je importeert.",
+      "noFile": "Geen back-upbestand geselecteerd",
+      "confirmPassphrase": "Wachtwoordzin bevestigen",
+      "strengthShort": "Gebruik minstens 8 tekens",
+      "strengthGood": "Goede lengte · 12 of meer tekens is veiliger",
+      "strengthLong": "Lange wachtwoordzin · bewaar hem ergens veilig",
+      "mismatch": "De wachtwoordzinnen komen niet overeen.",
+      "share": "Versleutelen en delen",
+      "unlock": "Back-up ontgrendelen",
+      "apply": "Back-up importeren",
+      "mergeStrategy": "Duplicaten overslaan",
+      "mergeDescription": "Hosts worden behouden wanneer label, hostnaam, poort en gebruiker overeenkomen, sleutels wanneer de vingerafdruk overeenkomt en bekende hosts wanneer patroon en sleutelalgoritme overeenkomen. Overeenkomende snippets en doorschakelkoppelingen worden ook behouden.",
+      "conflicts": "Behouden op dit apparaat",
+      "outcomeTitle": "Resultaat van de import",
+      "toSkip": "Over te slaan",
+      "counts": {
+        "hosts": "SSH-hosts",
+        "keys": "Privésleutels",
+        "snippets": "Commando-snippets"
+      },
+      "wrongPassphrase": "Die wachtwoordzin heeft de back-up niet ontgrendeld. Probeer het opnieuw.",
+      "invalidExport": "Dit bestand is geen Kilo SSH-back-up. Kies een ander bestand.",
+      "fileError": "Het back-upbestand kon niet worden gelezen.",
+      "storageError": "De back-up kon niet worden opgeslagen. Er is niets geïmporteerd.",
+      "unavailable": "De versleutelde back-upbewerking is mislukt. Probeer het opnieuw.",
+      "empty": "Niets om een back-up van te maken",
+      "previewTitle": "Inhoud van de back-up",
+      "imported": "SSH-back-up geïmporteerd.",
+      "nothingNew": "Alles in deze back-up staat al op dit apparaat."
+    },
+    "keyBar": {
+      "title": "Sleutelbalk",
+      "subtitle": "Sleep een sleutel om hem te verplaatsen, of schakel hem uit om hem te verbergen.",
+      "editHint": "Houd ingedrukt om sleutels te kiezen en te herordenen",
+      "restoreDefault": "Standaard herstellen",
+      "moveUp": "{{label}} omhoog verplaatsen",
+      "moveDown": "{{label}} omlaag verplaatsen",
+      "show": "{{label}} tonen",
+      "keepOne": "Er blijft minstens één sleutel op de balk.",
+      "loadFailed": "De sleutelbalk kon niet worden geladen."
+    },
+    "sandbox": {
+      "title": "Terminal",
+      "subtitle": "Cloud-sandbox",
+      "connectingTitle": "Terminal wordt geopend",
+      "connectingMessage": "Verbinden met de shell van de sandbox.",
+      "reconnectingMessage": "De terminalverbinding is verbroken. De sandbox blijft draaien.",
+      "stoppedTitle": "De sandbox is gestopt",
+      "stoppedMessage": "Stuur een bericht in de sessie om de sandbox te wekken en probeer het daarna opnieuw.",
+      "exitedMessage": "De shell is beëindigd. Een nieuwe terminal start een nieuwe shell.",
+      "newTerminal": "Nieuwe terminal",
+      "disconnectedTitle": "De terminal is losgekoppeld",
+      "disconnectedMessage": "De sessie heeft de terminal gesloten. Open hem opnieuw vanuit de sessie.",
+      "unavailableTitle": "Terminal niet beschikbaar",
+      "unavailableMessage": "De sandbox kon geen terminal openen. Probeer het opnieuw vanuit de sessie.",
+      "forbiddenMessage": "Deze sessie staat geen interactieve terminal toe.",
+      "notFoundMessage": "Deze sessie heeft geen sandbox die dit account kan openen."
+    },
+    "sandboxes": {
+      "title": "Kilo-sandboxen",
+      "unnamed": "Naamloze sandbox",
+      "open": "{{title}}, opent een terminal in de sandbox"
+    },
+    "snippets": {
+      "title": "Snippets",
+      "subtitle": "Commando's met één tik beschikbaar in een terminal.",
+      "manage": "Snippets beheren",
+      "emptyTitle": "Nog geen snippets",
+      "emptyDescription": "Sla een commando één keer op en verstuur het daarna vanuit elke terminal.",
+      "add": "Snippet toevoegen",
+      "newTitle": "Nieuwe snippet",
+      "edit": "Snippet bewerken",
+      "name": "Snippetnaam",
+      "namePlaceholder": "De webapp uitrollen",
+      "command": "Shellcommando",
+      "commandPlaceholder": "bijv. docker compose up -d",
+      "host": "Beschikbaar op",
+      "everyHost": "Elke host",
+      "appendNewline": "Direct uitvoeren",
+      "appendNewlineHint": "Stuurt een nieuwe regel na het commando, zodat het wordt uitgevoerd in plaats van bij de prompt te blijven staan.",
+      "send": "{{label}}, verstuurt deze snippet",
+      "rowActions": "{{label}}, snippet bewerken",
+      "moveUp": "Omhoog verplaatsen",
+      "moveDown": "Omlaag verplaatsen",
+      "deleteMessage": "Het opgeslagen commando wordt verwijderd uit elke terminal die het aanbood."
+    },
+    "files": {
+      "title": "Externe bestanden",
+      "openAction": "Bestanden bladeren",
+      "openFolder": "Map openen",
+      "kindFolder": "Map",
+      "openFolderHint": "Opent deze map.",
+      "openFileHint": "Opent een voorbeeld of de bijbehorende acties.",
+      "currentFolder": "{{name}}, huidige map",
+      "goUp": "Een map omhoog",
+      "emptyTitle": "Deze map is leeg",
+      "emptyDescription": "Geüploade bestanden komen hier terecht.",
+      "errorTitle": "Deze map is niet geladen",
+      "waitingTitle": "Verbinden voor bestanden",
+      "waitingDescription": "De bestanden worden geopend zodra de sessie verbinding maakt.",
+      "newFolder": "Nieuwe map",
+      "upload": "Uploaden",
+      "fromFiles": "Bestanden kiezen",
+      "fromPhotos": "Foto's kiezen",
+      "invalidFileName": "Ongeldige bestandsnaam.",
+      "pickFailed": "De kiezer kon niet worden geopend.",
+      "share": "Bestand delen",
+      "shareFailed": "Het bestand kon niet worden gedeeld.",
+      "preview": "Bestand voorvertonen",
+      "previewLoading": "Voorbeeld laden…",
+      "renameTitle": "{{name}} hernoemen",
+      "renameFailed": "Dat item kon niet worden hernoemd.",
+      "create": "Aanmaken",
+      "newNameLabel": "Nieuwe naam",
+      "nameHasSlash": "Een naam mag geen schuine streep bevatten.",
+      "createFolderFailed": "De map kon niet worden aangemaakt.",
+      "deleteTitle": "{{name}} verwijderen?",
+      "deleteFolderMessage": "De map en alles erin worden van de server verwijderd.",
+      "deleteFileMessage": "Het bestand wordt van de server verwijderd.",
+      "deleteFailed": "Dat item kon niet worden verwijderd.",
+      "transfers": {
+        "title": "Overdrachten",
+        "clear": "Voltooide wissen",
+        "cancel": "{{name}} annuleren",
+        "retry": "{{name}} opnieuw proberen",
+        "share": "{{name}} delen",
+        "done": "Opgeslagen ({{size}})",
+        "active": "{{percent}}% · {{transferred}} van {{total}}",
+        "activeUnknown": "{{size}} overgedragen"
+      },
+      "errors": {
+        "network": "De verbinding met de server is weggevallen.",
+        "permission": "De server stond dit niet toe.",
+        "notFound": "Dat bestand staat niet meer op de server.",
+        "local": "Het bestand kon niet worden gelezen of geschreven op dit apparaat.",
+        "cancelled": "De overdracht is geannuleerd.",
+        "other": "De overdracht is gestopt voordat deze klaar was."
+      }
+    },
+    "forwards": {
+      "title": "Poortdoorschakelingen",
+      "add": "Doorschakeling toevoegen",
+      "addTitle": "Nieuwe doorschakeling",
+      "editTitle": "Doorschakeling bewerken",
+      "editAction": "{{name}}, doorschakeling bewerken",
+      "direction": "Richting",
+      "local": "Lokale doorschakeling",
+      "remote": "Externe doorschakeling",
+      "localHint": "Luistert op dit apparaat en bereikt het netwerk van de server.",
+      "remoteHint": "Luistert op de server en levert af op dit apparaat.",
+      "localLine": "Lokaal",
+      "remoteLine": "Op afstand",
+      "bindHost": "Luisteradres",
+      "bindPort": "Luisterpoort",
+      "destinationHost": "Doelhost",
+      "destinationPort": "Doelpoort",
+      "labelPlaceholder": "Webapp",
+      "autoStart": "Starten wanneer de sessie verbinding maakt",
+      "autoStartShort": "Automatisch starten",
+      "hostRequired": "Voer een adres in.",
+      "deleteTitle": "{{name}} verwijderen?",
+      "deleteMessage": "De doorschakeling wordt van deze host verwijderd.",
+      "emptyTitle": "Nog geen doorschakelingen",
+      "emptyDescription": "Een doorschakeling bereikt een poort op de server vanaf dit apparaat.",
+      "saveHostFirst": "Sla de host op om doorschakelingen toe te voegen.",
+      "loadFailed": "De doorschakelingen konden niet worden geladen.",
+      "listening": "Luistert op poort {{port}}",
+      "startAction": "{{name}} starten",
+      "stopAction": "{{name}} stoppen",
+      "stopped": "Niet actief",
+      "openHint": "Opent deze doorschakeling in de browser.",
+      "manage": "Doorschakelingen beheren",
+      "errors": {
+        "portUnavailable": "De server stond die poort niet toe.",
+        "other": "De doorschakeling is gestopt."
+      }
+    },
+    "notification": {
+      "body": "Sessies open: {{sessions}}",
+      "disconnectAll": "Alles verbreken",
+      "sessions": "SSH-sessies"
+    }
+  },
+  "support": {
+    "title": "Ondersteuning",
+    "helpDescription": "Hulp nodig, heb je een functieverzoek of wil je even praten? Stuur ons een e-mail en we nemen contact met je op.",
+    "email": "E-mail ondersteuning",
+    "emailAddress": "Neem contact met ons op via {{email}}",
+    "installTitle": "Kilo installeren",
+    "desktop": "Download Kilo Desktop",
+    "desktopSubtitle": "Gratis te downloaden voor macOS, Windows en Linux.",
+    "vscode": "VS Code-extensie",
+    "vscodeSubtitle": "Installeer de Kilo Code-extensie vanuit de marketplace.",
+    "jetbrains": "JetBrains IDE's",
+    "jetbrainsSubtitle": "Installeer de Kilo Code-plug-in voor JetBrains IDE's.",
+    "cliSubtitle": "Installeer de Kilo CLI.",
+    "allOptions": "Alle installatieopties bekijken"
   }
 }

@@ -7,10 +7,13 @@ import {
   KILO_MCP_CATALOG_CONSENT_TEXT,
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   TokenResponseSchema,
+  UTS_DYNAMIC_THIRD_PARTY_CLIENT_ID_PREFIX,
   UTS_GRANT_TYPES,
   UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS,
   UTS_RESOURCE_PREFIX,
+  isDynamicThirdPartyClientId,
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
@@ -21,7 +24,7 @@ import { handleDeviceAuthorization } from '../../src/signin/device/authorization
 import { plainReturnPath, readDeviceRenewal } from '../../src/signin/device/continuation';
 import { deviceCodeGrant } from '../../src/signin/device/grant';
 import { handleDeviceDecision, handleDevicePage } from '../../src/signin/device/verification';
-import { PERSONAL_ORG_VALUE } from '../../src/signin/pages';
+import { PERSONAL_ORG_VALUE, appsPage, confirmAppPage } from '../../src/signin/pages';
 import { readSignInConfig } from '../../src/signin/providers/config';
 import type { StartFlowInput } from '../../src/signin/providers/store';
 import { authorizationFormBinding } from '../../src/signin/requests';
@@ -32,13 +35,21 @@ import {
   FAILED_FETCH_PAUSE_MS,
   type ThirdPartyClientsDeps,
   publicClientRefusalDescription,
+  publicUnknownClientDescription,
   thirdPartyClients,
 } from '../../src/third-party/clients';
 import { consentStep, handleAppsPage } from '../../src/third-party/consent';
 import {
+  DCR_MAX_REDIRECT_URIS,
+  DCR_MAX_REDIRECT_URI_LENGTH,
+  clientRegistrationBudget,
+  handleClientRegistration,
+} from '../../src/third-party/register';
+import {
   type ClientMetadataFetchBudget,
   type MetadataFetcher,
   CLIENT_ID_MISMATCH_REASON,
+  CLIENT_METADATA_NOT_CACHEABLE_REASON,
   clientMetadataFetchBudget,
 } from '../../src/third-party/metadata';
 import type { CachedClient, ThirdPartyAccess, ThirdPartyStore } from '../../src/third-party/store';
@@ -120,6 +131,59 @@ function fakeStore(implementation: Partial<ThirdPartyStore> = {}) {
     // A stale page reads whether a step-up can run at all; default to a passkey existing, as
     // the pre-existing stale tests assume, and let the no-passkey test override it.
     hasPasskey: recorded('hasPasskey', calls, implementation.hasPasskey ?? (async () => true)),
+    readConsentView: async input => {
+      const reusableConsentId =
+        input.reusableConsent === undefined
+          ? undefined
+          : await store.findConsent({
+              accountId: input.accountId,
+              clientId: input.clientId,
+              orgId: input.reusableConsent.orgId,
+              scopes: input.scopes,
+              ...(input.resources !== undefined && { resources: input.resources }),
+            });
+      if (reusableConsentId) {
+        return {
+          organizations: [],
+          hasFreshGateStepUp: false,
+          hasPasskey: undefined,
+          exactConsentedOrganizations: undefined,
+          reusableConsentId,
+        };
+      }
+      const organizations = input.organizations
+        ? await store.consentOrganizations(input.accountId, input.clientId)
+        : [];
+      const hasFreshGateStepUp = input.freshGateStepUp
+        ? await store.hasFreshGateStepUp(input.accountId, input.browserSessionId)
+        : false;
+      if (hasFreshGateStepUp) {
+        return {
+          organizations,
+          hasFreshGateStepUp,
+          hasPasskey: undefined,
+          exactConsentedOrganizations: undefined,
+        };
+      }
+      const hasPasskey = input.passkey
+        ? await store.hasPasskey(input.accountId, input.rpId)
+        : undefined;
+      const exactConsentedOrganizations = input.exactConsentedOrganizations
+        ? await store.exactConsentedOrganizations(
+            input.accountId,
+            input.clientId,
+            input.scopes,
+            input.resources
+          )
+        : undefined;
+      return {
+        organizations,
+        hasFreshGateStepUp,
+        hasPasskey,
+        exactConsentedOrganizations,
+        ...(reusableConsentId !== undefined && { reusableConsentId: null }),
+      };
+    },
     grantConsent: recorded('grantConsent', calls, implementation.grantConsent),
     listConsents: recorded('listConsents', calls, implementation.listConsents),
     withdrawConsent: recorded('withdrawConsent', calls, implementation.withdrawConsent),
@@ -130,7 +194,7 @@ function fakeStore(implementation: Partial<ThirdPartyStore> = {}) {
     ),
   };
   const access: ThirdPartyAccess = work => work(store);
-  return { access, calls };
+  return { access, calls, store };
 }
 
 const activeClient = (fresh: boolean): Extract<CachedClient, { status: 'active' }> => ({
@@ -143,6 +207,7 @@ const activeClient = (fresh: boolean): Extract<CachedClient, { status: 'active' 
     deviceGrant: false,
   },
   etag: '"v1"',
+  cacheSeconds: 3600,
   fetchedAt: '2026-01-01 00:00:00+00',
   fresh,
 });
@@ -351,7 +416,72 @@ describe('the third-party client resolver', () => {
     expect(
       (await thirdPartyClients(resolverDeps(stale.access, fetcher))(CLIENT_ID, ADDRESS)).kind
     ).toBe('client');
-    expect(revalidated).toEqual(['"v1"', [CLIENT_ID, 3600, '"v1"']]);
+    expect(revalidated).toEqual(['"v1"', [CLIENT_ID, 3600, '"v1"', false]]);
+  });
+
+  it('clears the cached ETag when a 304 private directive names etag', async () => {
+    const extended: unknown[] = [];
+    const stale = fakeStore({
+      readClient: async () => activeClient(false),
+      extendClient: async (...input) => {
+        extended.push(input);
+        return activeClient(true);
+      },
+    });
+    const result = await thirdPartyClients(
+      resolverDeps(
+        stale.access,
+        async () =>
+          new Response(null, {
+            status: 304,
+            headers: { 'Cache-Control': 'private="etag", max-age=900' },
+          })
+      )
+    )(CLIENT_ID, ADDRESS);
+    expect(result.kind).toBe('client');
+    expect(extended).toEqual([[CLIENT_ID, 900, '"v1"', true]]);
+  });
+
+  it('refuses no-store and private metadata documents without saving or extending a client', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      for (const cacheControl of [
+        'no-store',
+        'public, max-age=600, private',
+        'private, max-age=7200',
+      ]) {
+        const store = fakeStore({ readClient: async () => null });
+        const result = await thirdPartyClients(
+          resolverDeps(store.access, async () =>
+            Response.json(metadataDocument, { headers: { 'Cache-Control': cacheControl } })
+          )
+        )(CLIENT_ID, ADDRESS);
+        expect(result).toEqual({
+          kind: 'refused',
+          reason: CLIENT_METADATA_NOT_CACHEABLE_REASON,
+        });
+        expect(
+          store.calls.filter(call => call.method === 'saveClient' || call.method === 'extendClient')
+        ).toEqual([]);
+      }
+
+      const stale = fakeStore({ readClient: async () => activeClient(false) });
+      const revalidated = await thirdPartyClients(
+        resolverDeps(
+          stale.access,
+          async () => new Response(null, { status: 304, headers: { 'Cache-Control': 'no-store' } })
+        )
+      )(CLIENT_ID, ADDRESS);
+      expect(revalidated).toEqual({
+        kind: 'refused',
+        reason: CLIENT_METADATA_NOT_CACHEABLE_REASON,
+      });
+      expect(
+        stale.calls.filter(call => call.method === 'saveClient' || call.method === 'extendClient')
+      ).toEqual([]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('serves the row a 304 extension answered, never the stale reading', async () => {
@@ -368,7 +498,7 @@ describe('the third-party client resolver', () => {
       resolverDeps(stale.access, async () => new Response(null, { status: 304 }))
     );
     expect(await resolve(CLIENT_ID, ADDRESS)).toEqual({ kind: 'refused', reason: 'blocked' });
-    expect(extended).toEqual([[CLIENT_ID, 3600, '"v1"']]);
+    expect(extended).toEqual([[CLIENT_ID, 3600, '"v1"', false]]);
   });
 
   it('keeps a blocked client blocked when a refetch finds its row blocked', async () => {
@@ -1528,13 +1658,15 @@ describe('the RFC 8707 resource set of a third-party authorization (CIMD section
   });
 
   it('refuses more than 16 resources before the hand-off, and hands 16 on', async () => {
-    // Four more services, each named by its URN and its origin, beside the gateway's nine.
+    // Five more services beside the gateway's eight: four named by their URN and their origin, the
+    // fifth by its URN alone.
     const services = ['ai-attribution', 'event-service', 'notifications', 'session-sync'];
+    const urnOnlyService = 'kilo-chat';
     const fixture = testScopes('mcp:tools.read');
     if (fixture === null) throw new Error('expected the fixture scope');
     const registry: ScopeRegistry = scope => {
       const audience = scope.slice(0, scope.indexOf(':'));
-      return services.includes(audience) && scope === `${audience}:probe.read`
+      return [...services, urnOnlyService].includes(audience) && scope === `${audience}:probe.read`
         ? { ...fixture, audience }
         : testScopes(scope);
     };
@@ -1546,11 +1678,12 @@ describe('the RFC 8707 resource set of a third-party authorization (CIMD section
         `${UTS_RESOURCE_PREFIX}${audience}`,
         resourceOriginOf(config.environment, audience) ?? '',
       ]),
+      `${UTS_RESOURCE_PREFIX}${urnOnlyService}`,
     ];
     expect(new Set(resources).size).toBe(17);
     const scope = [
       KILO_GATEWAY_INFERENCE_SCOPE,
-      ...services.map(audience => `${audience}:probe.read`),
+      ...[...services, urnOnlyService].map(audience => `${audience}:probe.read`),
     ].join(' ');
 
     const refused = await authorizeWith(scope, resources, registry);
@@ -1563,6 +1696,20 @@ describe('the RFC 8707 resource set of a third-party authorization (CIMD section
 
     const accepted = await authorizeWith(scope, resources.slice(1), registry);
     expect(accepted.handoff.mock.calls[0]?.[1].resources).toHaveLength(16);
+  });
+
+  it('refuses more than 16 unique resources before parsing them as targets', async () => {
+    const resources = Array.from(
+      { length: 17 },
+      (_, index) => `${UTS_RESOURCE_PREFIX}unregistered-${index}`
+    );
+    const refused = await authorizeWith(KILO_GATEWAY_INFERENCE_SCOPE, resources);
+    expect(refused.response.status).toBe(400);
+    expect(await refused.response.json()).toMatchObject({
+      error: 'invalid_target',
+      error_description: 'the authorization names too many resources',
+    });
+    expect(refused.handoff).not.toHaveBeenCalled();
   });
 });
 
@@ -1699,6 +1846,87 @@ describe('the consent screen', () => {
     expect(shownHtml).toContain('Registered at <code>client.example.com</code>');
   });
 
+  it('requests the reusable consent in the single consent view read on GET', async () => {
+    const fake = fakeStore({
+      findConsent: async () => null,
+      consentOrganizations: async () => [
+        { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', name: 'Acme', lastConsented: false },
+      ],
+    });
+    const reads: Parameters<ThirdPartyStore['readConsentView']>[0][] = [];
+    const access: ThirdPartyAccess = work =>
+      work({
+        ...fake.store,
+        readConsentView: async input => {
+          reads.push(input);
+          return await fake.store.readConsentView(input);
+        },
+      });
+    const result = await step(access)(new Request(authorizeUrl), pending, session);
+    expect(result.status).toBe('interaction');
+    expect(reads).toHaveLength(1);
+    expect(reads[0]?.reusableConsent).toEqual({ orgId: null });
+    expect(fake.calls.map(call => call.method)).toEqual(['findConsent', 'consentOrganizations']);
+  });
+
+  it('approves a reusable consent from the single consent view read without loading organizations', async () => {
+    const fake = fakeStore({ findConsent: async () => CONSENT_ID });
+    const reads: Parameters<ThirdPartyStore['readConsentView']>[0][] = [];
+    const access: ThirdPartyAccess = work =>
+      work({
+        ...fake.store,
+        readConsentView: async input => {
+          reads.push(input);
+          return await fake.store.readConsentView(input);
+        },
+      });
+    const result = await step(access)(new Request(authorizeUrl), pending, session);
+    expect(result).toMatchObject({
+      status: 'approved',
+      approval: { consentId: CONSENT_ID },
+    });
+    expect(reads).toHaveLength(1);
+    expect(reads[0]?.reusableConsent).toEqual({ orgId: null });
+    expect(fake.calls.map(call => call.method)).toEqual(['findConsent']);
+  });
+
+  it('keeps findConsent for the selected-organization scope instead of using the view reusable lookup', async () => {
+    const orgId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const selected: PendingAuthorization = {
+      ...pending,
+      scopes: [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE],
+      orgHint: orgId,
+    };
+    const fake = fakeStore({ findConsent: async () => CONSENT_ID });
+    const access: ThirdPartyAccess = work =>
+      work({
+        ...fake.store,
+        readConsentView: async () => {
+          throw new Error('selected-organization consent must use findConsent');
+        },
+      });
+    const result = await step(access)(new Request(authorizeUrl), selected, session);
+    expect(result).toMatchObject({
+      status: 'approved',
+      approval: { consentId: CONSENT_ID, orgId },
+    });
+    expect(fake.calls).toEqual([
+      {
+        method: 'findConsent',
+        input: {
+          accountId: session.accountId,
+          clientId: CLIENT_ID,
+          orgId,
+          scopes: [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE],
+          selectedOrganizationBrowser: {
+            sessionId: session.sessionId,
+            authTime: session.authTime,
+          },
+        },
+      },
+    ]);
+  });
+
   it('shows a loopback client with a consent the confirm page on GET too, and approves only its same-origin POST', async () => {
     const store = fakeStore({ findConsent: async () => CONSENT_ID });
     const loopback: PendingAuthorization = {
@@ -1823,6 +2051,30 @@ describe('the consent screen', () => {
         }),
       },
     ]);
+  });
+
+  it('keeps the Tier B step-up for a stale RFC 9396 request without reading exact consents', async () => {
+    const prior = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const detailed: PendingAuthorization = {
+      ...pending,
+      authorizationDetails: [{ type: 'kilo_mcp_tool', server: 'github' }],
+    };
+    const store = fakeStore({
+      findConsent: async () => null,
+      hasFreshGateStepUp: async () => false,
+      consentOrganizations: async () => [{ id: prior, name: 'Prior Org', lastConsented: true }],
+      exactConsentedOrganizations: async () => new Set<string | null>([prior, null]),
+      grantConsent: async () => ({ outcome: 'granted', consentId: CONSENT_ID }),
+    });
+    const stale = { ...session, authTime: new Date(NOW - 11 * 60_000) };
+    const shown = await step(store.access, NOW)(new Request(authorizeUrl), detailed, stale);
+    if (shown.status !== 'interaction') throw new Error('expected the consent page');
+    const html = await shown.response.text();
+    expect(html).toContain('data-step-up data-passkey');
+    expect(html).toContain(
+      `<option value="${prior}" selected data-step-up="true">Prior Org</option>`
+    );
+    expect(store.calls.map(call => call.method)).not.toContain('exactConsentedOrganizations');
   });
 
   it('reads, offers and grants consent for exactly the resource set the request named', async () => {
@@ -2782,6 +3034,37 @@ describe('the apps page', () => {
     expect(html).not.toContain(REGISTERED_ID);
   });
 
+  it('overlaps publishing withdrawn families with loading the refreshed app list', async () => {
+    const entries = [entry()];
+    const publishGate = Promise.withResolvers<'published'>();
+    const listingGate = Promise.withResolvers<ReturnType<typeof accountConsents>>();
+    const publishStarted = Promise.withResolvers<void>();
+    const listingStarted = Promise.withResolvers<void>();
+    const store = fakeStore({
+      withdrawConsent: async () => ({
+        outcome: 'withdrawn',
+        remainingForClient: 0,
+        endedFamilies: 1,
+        feedEntries: entries,
+      }),
+      listConsents: async () => {
+        listingStarted.resolve();
+        return await listingGate.promise;
+      },
+    });
+    const publish = async () => {
+      publishStarted.resolve();
+      return await publishGate.promise;
+    };
+    const pending = handleAppsPage(withdrawPost(CONSENT_ID), { ...deps(store.access), publish });
+    await Promise.all([publishStarted.promise, listingStarted.promise]);
+    publishGate.resolve('published');
+    listingGate.resolve(accountConsents([]));
+    const page = await pending;
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain('Access withdrawn');
+  });
+
   it('withdraws a consent, publishes its families feed entries, then lists the rest', async () => {
     const entries = [entry(), entry()];
     const publisher = recordingPublisher();
@@ -3170,7 +3453,12 @@ describe('prompt=consent review-only retries', () => {
     expect(noOrgHtml).not.toContain('id="consent-allow"');
     expect(noOrgHtml).not.toContain('id="consent-sign-in-again"');
     expect(noOrgHtml).toContain('id="consent-deny"');
-    expect(emptyStore.calls.map(call => call.method)).toEqual(['consentOrganizations']);
+    expect(emptyStore.calls.map(call => call.method)).toEqual([
+      'consentOrganizations',
+      'hasFreshGateStepUp',
+      'hasPasskey',
+      'exactConsentedOrganizations',
+    ]);
 
     const oneOrgStore = fakeStore({
       findConsent: async () => CONSENT_ID,
@@ -3209,6 +3497,9 @@ describe('publicClientRefusalDescription and surfaced CIMD refusal details', () 
       'client_id metadata document returned HTTP 204'
     );
     expect(publicClientRefusalDescription('unexpected 304')).toContain('304');
+    expect(publicClientRefusalDescription(CLIENT_METADATA_NOT_CACHEABLE_REASON)).toBe(
+      'client_id metadata document may not be stored by a shared cache'
+    );
     expect(publicClientRefusalDescription('client id has no path')).toContain('non-root path');
     expect(publicClientRefusalDescription('blocked')).toBe('unknown client');
     expect(publicClientRefusalDescription('toString')).toBe('unknown client');
@@ -3369,5 +3660,556 @@ describe('publicClientRefusalDescription and surfaced CIMD refusal details', () 
       kind: 'refused',
       reason: 'unexpected 304',
     });
+  });
+});
+
+describe('loopback-only dynamic client registration (POST /register)', () => {
+  const registerRequest = (
+    body: unknown,
+    options?: { method?: string; contentType?: string; ip?: string }
+  ) =>
+    new Request(`${ORIGIN}/register`, {
+      method: options?.method ?? 'POST',
+      headers: {
+        ...(options?.contentType !== undefined
+          ? { 'Content-Type': options.contentType }
+          : { 'Content-Type': 'application/json' }),
+        'CF-Connecting-IP': options?.ip ?? '198.51.100.10',
+      },
+      body:
+        options?.method === 'GET'
+          ? undefined
+          : typeof body === 'string'
+            ? body
+            : JSON.stringify(body),
+    });
+
+  it('registers a loopback-only public client with defaults, deduped redirects, and 300s cacheSeconds', async () => {
+    const saved: Array<{ clientId: string; cacheSeconds: number; redirectUris: string[] }> = [];
+    const store = fakeStore({
+      saveClient: async input => {
+        saved.push({
+          clientId: input.clientId,
+          cacheSeconds: input.cacheSeconds,
+          redirectUris: input.metadata.redirect_uris,
+        });
+        return {
+          status: 'active',
+          record: {
+            clientId: input.clientId,
+            name: input.metadata.client_name,
+            redirectUris: input.metadata.redirect_uris,
+            authorizationCode: true,
+            deviceGrant: false,
+          },
+          etag: null,
+          cacheSeconds: input.cacheSeconds,
+          fetchedAt: new Date(1_700_000_000_000).toISOString(),
+          fresh: true,
+        };
+      },
+    });
+
+    const response = await handleClientRegistration(
+      registerRequest({
+        client_name: 'My Local MCP',
+        redirect_uris: [
+          'http://127.0.0.1:19876/mcp/oauth/callback',
+          'http://localhost:3000/callback',
+          'http://[::1]:8080/cb',
+          'http://localhost:3000/callback',
+        ],
+        grant_types: ['authorization_code', 'refresh_token'],
+        ignored_extra_field: 'dropped',
+      }),
+      {
+        store: store.access,
+        budget: clientRegistrationBudget(),
+        now: () => 1_700_000_000_500,
+        registerRetryAfter: () => null,
+      }
+    );
+    expect(response.status).toBe(201);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    const json = (await response.json()) as Record<string, unknown>;
+    expect(isDynamicThirdPartyClientId(String(json['client_id']))).toBe(true);
+    expect(json).toMatchObject({
+      client_id_issued_at: 1_700_000_000,
+      client_name: 'My Local MCP',
+      redirect_uris: [
+        'http://127.0.0.1:19876/mcp/oauth/callback',
+        'http://localhost:3000/callback',
+        'http://[::1]:8080/cb',
+      ],
+      grant_types: ['authorization_code', 'refresh_token'],
+      response_types: ['code'],
+      token_endpoint_auth_method: 'none',
+    });
+    expect(json).not.toHaveProperty('client_secret');
+    expect(json).not.toHaveProperty('ignored_extra_field');
+    expect(saved).toEqual([
+      {
+        clientId: String(json['client_id']),
+        cacheSeconds: 300,
+        redirectUris: [
+          'http://127.0.0.1:19876/mcp/oauth/callback',
+          'http://localhost:3000/callback',
+          'http://[::1]:8080/cb',
+        ],
+      },
+    ]);
+
+    const minimal = await handleClientRegistration(
+      registerRequest({ redirect_uris: ['http://127.0.0.1:49152/callback'] }),
+      {
+        store: store.access,
+        budget: clientRegistrationBudget(),
+        now: () => 1_700_000_000_000,
+        registerRetryAfter: () => null,
+      }
+    );
+    expect(minimal.status).toBe(201);
+    expect(await minimal.json()).toMatchObject({
+      client_name: 'Local app',
+      grant_types: ['authorization_code'],
+    });
+  });
+
+  it('rejects non-loopback redirects with invalid_redirect_uri and invalid metadata with invalid_client_metadata', async () => {
+    const saveClient = vi.fn();
+    const store = fakeStore({ saveClient });
+    const deps = {
+      store: store.access,
+      budget: clientRegistrationBudget(100),
+      registerRetryAfter: () => null,
+    };
+
+    for (const badRedirects of [
+      undefined,
+      [],
+      ['https://evil.example.com/callback'],
+      ['https://127.0.0.1/callback'],
+      ['http://example.com/callback'],
+      ['myapp://oauth/callback'],
+      ['javascript:alert(1)'],
+      ['http://127.0.0.1:3000/callback#frag'],
+      ['http://user:pass@127.0.0.1:3000/callback'],
+      ['http://127.0.0.1:3000/callback', 'https://evil.example.com/callback'],
+      Array.from(
+        { length: DCR_MAX_REDIRECT_URIS + 1 },
+        (_, idx) => `http://127.0.0.1:${3000 + idx}/cb`
+      ),
+      [`http://127.0.0.1:3000/${'a'.repeat(DCR_MAX_REDIRECT_URI_LENGTH)}`],
+    ]) {
+      const res = await handleClientRegistration(
+        registerRequest(
+          badRedirects === undefined ? { client_name: 'Bad' } : { redirect_uris: badRedirects }
+        ),
+        deps
+      );
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ error: 'invalid_redirect_uri' });
+    }
+
+    for (const badBody of [
+      {
+        redirect_uris: ['http://127.0.0.1:3000/cb'],
+        token_endpoint_auth_method: 'client_secret_basic',
+      },
+      { redirect_uris: ['http://127.0.0.1:3000/cb'], client_secret: 'secret' },
+      { redirect_uris: ['http://127.0.0.1:3000/cb'], client_secret_expires_at: 0 },
+      {
+        redirect_uris: ['http://127.0.0.1:3000/cb'],
+        grant_types: [UTS_GRANT_TYPES.deviceCode],
+      },
+      {
+        redirect_uris: ['http://127.0.0.1:3000/cb'],
+        grant_types: ['client_credentials'],
+      },
+      {
+        redirect_uris: ['http://127.0.0.1:3000/cb'],
+        grant_types: ['refresh_token'],
+      },
+      { redirect_uris: ['http://127.0.0.1:3000/cb'], response_types: ['token'] },
+      { redirect_uris: ['http://127.0.0.1:3000/cb'], client_name: '' },
+      { redirect_uris: ['http://127.0.0.1:3000/cb'], client_name: 'bad\u0000name' },
+    ]) {
+      const res = await handleClientRegistration(registerRequest(badBody), deps);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ error: 'invalid_client_metadata' });
+    }
+
+    const wrongMethod = await handleClientRegistration(
+      registerRequest('', { method: 'GET' }),
+      deps
+    );
+    expect(wrongMethod.status).toBe(405);
+    expect(wrongMethod.headers.get('Allow')).toBe('POST');
+
+    const wrongType = await handleClientRegistration(
+      registerRequest(
+        { redirect_uris: ['http://127.0.0.1:3000/cb'] },
+        { contentType: 'text/plain' }
+      ),
+      deps
+    );
+    expect(wrongType.status).toBe(400);
+    expect(await wrongType.json()).toMatchObject({ error: 'invalid_client_metadata' });
+
+    const oversized = await handleClientRegistration(
+      registerRequest(
+        JSON.stringify({ redirect_uris: ['http://127.0.0.1:3000/cb'], pad: 'x'.repeat(9000) })
+      ),
+      deps
+    );
+    expect(oversized.status).toBe(400);
+    expect(await oversized.json()).toMatchObject({ error: 'invalid_client_metadata' });
+
+    expect(saveClient).not.toHaveBeenCalled();
+  });
+
+  it('enforces per-network and isolate-wide budgets before DB writes and maps retryable store errors to 503', async () => {
+    const saveClient = vi.fn();
+    const budget = clientRegistrationBudget(2);
+    const limited = await handleClientRegistration(
+      registerRequest({ redirect_uris: ['http://127.0.0.1:3000/cb'] }),
+      { store: fakeStore({ saveClient }).access, budget, registerRetryAfter: () => 42 }
+    );
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get('Retry-After')).toBe('42');
+    expect(saveClient).not.toHaveBeenCalled();
+
+    // Rotating IPs still hit the isolate-wide registration budget (limit = 2).
+    const okStore = fakeStore({
+      saveClient: async input => ({
+        status: 'active',
+        record: {
+          clientId: input.clientId,
+          name: input.metadata.client_name,
+          redirectUris: input.metadata.redirect_uris,
+          authorizationCode: true,
+          deviceGrant: false,
+        },
+        etag: null,
+        cacheSeconds: input.cacheSeconds,
+        fetchedAt: new Date(1_700_000_000_000).toISOString(),
+        fresh: true,
+      }),
+    });
+    const perNetworkSpy = vi.fn(() => null);
+    for (const ip of ['198.51.100.1', '203.0.113.2']) {
+      const ok = await handleClientRegistration(
+        registerRequest({ redirect_uris: ['http://127.0.0.1:3000/cb'] }, { ip }),
+        {
+          store: okStore.access,
+          budget,
+          now: () => 1_700_000_000_000,
+          registerRetryAfter: perNetworkSpy,
+        }
+      );
+      expect(ok.status).toBe(201);
+    }
+    const spent = await handleClientRegistration(
+      registerRequest({ redirect_uris: ['http://127.0.0.1:3000/cb'] }, { ip: '192.0.2.3' }),
+      {
+        store: okStore.access,
+        budget,
+        now: () => 1_700_000_000_500,
+        registerRetryAfter: perNetworkSpy,
+      }
+    );
+    expect(spent.status).toBe(429);
+    expect(spent.headers.get('Retry-After')).toBe('60');
+    // Peeking the spent isolate budget must not burn the caller's per-network bucket.
+    expect(perNetworkSpy).toHaveBeenCalledTimes(2);
+
+    const retryable = await handleClientRegistration(
+      registerRequest({ redirect_uris: ['http://127.0.0.1:3000/cb'] }),
+      {
+        store: fakeStore({
+          saveClient: async () => {
+            throw storeFailure('retryable');
+          },
+        }).access,
+        budget: clientRegistrationBudget(),
+        registerRetryAfter: () => null,
+      }
+    );
+    expect(retryable.status).toBe(503);
+  });
+
+  it('resolves active dynamic clients without HTTP fetch even past cache_expires_at, and refuses missing/blocked/Kilo-host CIMD IDs', async () => {
+    const dcrId = `${UTS_DYNAMIC_THIRD_PARTY_CLIENT_ID_PREFIX}11111111-2222-4333-8444-555555555555`;
+    const fetcher = vi.fn(async () => new Response('should never fetch', { status: 500 }));
+    const staleActive: CachedClient = {
+      status: 'active',
+      record: {
+        clientId: dcrId,
+        name: 'Local MCP',
+        redirectUris: ['http://127.0.0.1:19876/mcp/oauth/callback'],
+        authorizationCode: true,
+        deviceGrant: false,
+      },
+      etag: null,
+      cacheSeconds: 300,
+      fetchedAt: new Date(0).toISOString(),
+      fresh: false,
+    };
+
+    const resolveActive = thirdPartyClients({
+      store: fakeStore({ readClient: async () => staleActive }).access,
+      fetcher,
+      now: () => 1_000_000,
+      failures: new Map(),
+      fetchRetryAfter: () => null,
+      budget: clientMetadataFetchBudget(),
+      publish: recordingPublisher().publish,
+    });
+    expect(await resolveActive(dcrId, '198.51.100.10')).toEqual({
+      kind: 'client',
+      client: staleActive.record,
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+
+    const resolveMissing = thirdPartyClients({
+      store: fakeStore({ readClient: async () => null }).access,
+      fetcher,
+      now: () => 1_000_000,
+      failures: new Map(),
+      fetchRetryAfter: () => null,
+      budget: clientMetadataFetchBudget(),
+      publish: recordingPublisher().publish,
+    });
+    expect(await resolveMissing(dcrId, '198.51.100.10')).toEqual({
+      kind: 'refused',
+      reason: 'registration unavailable',
+    });
+    expect(publicUnknownClientDescription(dcrId)).toBe('unknown client');
+    expect(fetcher).not.toHaveBeenCalled();
+
+    // External Kilo-domain CIMD URLs remain blocked.
+    expect(
+      await resolveMissing('https://kilo.ai/docs/oauth/kilo/client.json', '198.51.100.10')
+    ).toEqual({
+      kind: 'refused',
+      reason: 'client id names a Kilo host',
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('authorizes MCP scopes for dynamic clients with ephemeral loopback ports and labels them unverified on the consent page', async () => {
+    const dcrId = `${UTS_DYNAMIC_THIRD_PARTY_CLIENT_ID_PREFIX}aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee`;
+    const record = {
+      clientId: dcrId,
+      name: 'Local Harness',
+      redirectUris: ['http://127.0.0.1:19876/mcp/oauth/callback'],
+      authorizationCode: true,
+      deviceGrant: false,
+    };
+    const store = fakeStore({
+      findConsent: async () => null,
+      hasFreshGateStepUp: async () => true,
+    });
+    const step = consentStep(
+      {
+        config,
+        thirdParty: store.access,
+        scopes: testScopes,
+      },
+      noSignInMethods
+    );
+    const pending: PendingAuthorization = {
+      client: { kind: 'third_party', clientId: dcrId, name: record.name, redirectKind: 'loopback' },
+      redirectUri: 'http://127.0.0.1:49999/mcp/oauth/callback',
+      scopes: [KILO_MCP_CATALOG_INVOKE_SCOPE, KILO_MCP_CATALOG_READ_SCOPE],
+      audiences: ['kilo-mcp'],
+      orgHint: null,
+    };
+    const handed = await step(
+      new Request(`${ORIGIN}/authorize?client_id=${encodeURIComponent(dcrId)}`),
+      pending,
+      session
+    );
+    expect(handed.status).toBe('interaction');
+    if (handed.status === 'interaction') {
+      const html = await handed.response.text();
+      expect(html).toContain('Unverified local app (dynamically registered)');
+      expect(html).toContain('registered without domain verification');
+      expect(html).not.toContain('<dt>Registered at</dt>');
+      expect(html).toContain(dcrId);
+    }
+
+    // confirmAppPage and appsPage also display the unverified local app warning for dynamic clients.
+    const confirmHtml = await confirmAppPage({
+      appName: record.name,
+      redirectUri: 'http://127.0.0.1:49999/mcp/oauth/callback',
+      clientId: dcrId,
+      scopes: [KILO_MCP_CATALOG_READ_SCOPE],
+      confirmation: 'confirm-token',
+    }).text();
+    expect(confirmHtml).toContain(
+      'Unverified local app (dynamically registered without domain verification)'
+    );
+    expect(confirmHtml).not.toContain('Registered at');
+
+    const appsHtml = await appsPage(
+      [
+        {
+          consentId: CONSENT_ID,
+          clientId: dcrId,
+          clientName: record.name,
+          orgId: null,
+          grantedAt: new Date(1_700_000_000_000),
+          lines: [KILO_MCP_CATALOG_CONSENT_TEXT],
+        },
+      ],
+      null
+    ).text();
+    expect(appsHtml).toContain('(unverified local app)');
+
+    // Verify /authorize admits ephemeral loopback port and MCP scopes for the dynamic client.
+    const authRes = await handleAuthorize(
+      new Request(
+        `${ORIGIN}/authorize?${new URLSearchParams({
+          response_type: 'code',
+          client_id: dcrId,
+          redirect_uri: 'http://127.0.0.1:49999/mcp/oauth/callback',
+          scope: `${KILO_MCP_CATALOG_READ_SCOPE} ${KILO_MCP_CATALOG_INVOKE_SCOPE}`,
+          code_challenge: 'a'.repeat(43),
+          code_challenge_method: 'S256',
+          state: 'st-1',
+        }).toString()}`
+      ),
+      {
+        ...oauthDeps(fakeGrants().access),
+        attestation: { kind: 'refused' as const, problems: [] },
+        clients: async id =>
+          id === dcrId
+            ? { kind: 'client', client: record }
+            : { kind: 'refused', reason: 'unknown' },
+        handoff: async () => ({
+          status: 'interaction',
+          response: new Response('consent-shown', { status: 200 }),
+        }),
+      }
+    );
+    expect(authRes.status).toBe(200);
+    expect(await authRes.text()).toBe('consent-shown');
+
+    // Device grant is refused for dynamic clients.
+    const deviceRes = await handleDeviceAuthorization(
+      new Request(`${ORIGIN}/device_authorization`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: dcrId,
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        }),
+      }),
+      {
+        ...deviceDeps(fakeSignIn().deps),
+        thirdParty: {
+          clients: async () => ({ kind: 'client', client: record }),
+          store: store.access,
+        },
+      }
+    );
+    expect(deviceRes.status).toBe(400);
+    expect(await deviceRes.json()).toMatchObject({ error: 'unauthorized_client' });
+  });
+
+  it('renders RFC 9396 authorization_details on the third-party device approval page and binds them into the page proof', async () => {
+    const deviceClient = {
+      ...metadataDocument,
+      client_name: 'Terminal MCP',
+      grant_types: [UTS_GRANT_TYPES.deviceCode],
+      redirect_uris: [],
+    };
+    const renderWithDetails = async (
+      authorizationDetails: Array<{
+        type: 'kilo_mcp_tool';
+        server: string;
+        actions: string[];
+        repo?: string;
+        max_usd?: number;
+      }>
+    ) => {
+      const signIn = fakeSignIn({
+        readDeviceCode: async () => ({
+          outcome: 'pending_third_party',
+          accountId: session.accountId,
+          deviceCodeId: '11111111-1111-4111-8111-111111111111',
+          accountEmail: 'device-user@example.test',
+          clientId: CLIENT_ID,
+          scopes: [KILO_MCP_CATALOG_INVOKE_SCOPE],
+          authorizationDetails,
+          createdAt: new Date(1_700_000_000_000),
+          expiresAt: new Date(1_700_000_600_000),
+          userAgent: 'TestCLI/1.0',
+          country: null,
+          city: null,
+          recent: true,
+          sso: false,
+          hasPasskey: true,
+          hasFreshStepUp: false,
+          sessionId: '9f0a1f5e-6f5e-4f5e-8f5e-000000000001',
+        }),
+      });
+      const store = fakeStore({
+        readClient: async () => null,
+        saveClient: async ({ metadata }) => ({
+          ...activeClient(true),
+          record: {
+            ...activeClient(true).record,
+            name: metadata.client_name,
+            deviceGrant: metadata.grant_types?.includes(UTS_GRANT_TYPES.deviceCode) ?? false,
+          },
+        }),
+        consentOrganizations: async () => [],
+      });
+      const deps = {
+        ...deviceDeps(signIn.deps),
+        thirdParty: {
+          clients: thirdPartyClients(
+            resolverDeps(store.access, async () => Response.json(deviceClient))
+          ),
+          store: store.access,
+        },
+      };
+      const response = await handleDevicePage(
+        pageForm('/device', { user_code: 'BCDF-GHJK' }, { cookie: COOKIE }),
+        deps
+      );
+      expect(response.status).toBe(200);
+      return response.text();
+    };
+
+    const htmlA = await renderWithDetails([
+      {
+        type: 'kilo_mcp_tool',
+        server: 'github',
+        actions: ['read'],
+        repo: 'Kilo-Org/cloud',
+        max_usd: 5,
+      },
+    ]);
+    expect(htmlA).toContain('How the app says it will use this access');
+    expect(htmlA).toContain('id="device-authorization-details"');
+    expect(htmlA).toContain('github');
+    expect(htmlA).toContain('Kilo-Org/cloud');
+
+    const htmlB = await renderWithDetails([
+      {
+        type: 'kilo_mcp_tool',
+        server: 'linear',
+        actions: ['write'],
+      },
+    ]);
+    const bindingOf = (html: string) => {
+      const match = /data-page-binding="([^"]+)"/.exec(html);
+      expect(match).not.toBeNull();
+      return match![1];
+    };
+    expect(bindingOf(htmlA)).not.toBe(bindingOf(htmlB));
   });
 });

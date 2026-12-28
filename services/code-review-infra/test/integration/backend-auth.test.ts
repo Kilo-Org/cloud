@@ -1,5 +1,5 @@
 import { env } from 'cloudflare:test';
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { CODE_REVIEW_PRODUCTION_ORIGIN, STS_ISSUERS } from '@kilocode/sts-contracts';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import { Hono } from 'hono';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -21,7 +21,7 @@ import {
 const ISSUER = STS_ISSUERS.production;
 const JWKS_URL = `${ISSUER}/.well-known/jwks.json`;
 const SECRET = 'synthetic-backend-token';
-const ORIGIN = 'https://kilo-code-review-worker.engineering-e11.workers.dev';
+const ORIGIN = CODE_REVIEW_PRODUCTION_ORIGIN;
 const METADATA_URL = `${ORIGIN}/.well-known/oauth-protected-resource`;
 const ROUTE_NAMES: readonly ReviewRouteName[] = ['dispatch', 'statusRead', 'cancel', 'retryFresh'];
 
@@ -137,10 +137,27 @@ describe('the review route contract', () => {
     expect(CODE_REVIEW_STS_AUDIENCE).toBe('code-review');
   });
 
+  it('takes each route path from the shared worker route contract', async () => {
+    const canonical = await import('@kilocode/app-shared/code-review');
+    expect(Object.fromEntries(ROUTE_NAMES.map(name => [name, REVIEW_ROUTES[name].path]))).toEqual(
+      canonical.CODE_REVIEW_WORKER_ROUTE_PATHS
+    );
+  });
+
   it('registers each review route in index.ts under its contract method and path', () => {
     const registered = app.routes
       .filter(route => route.method !== 'ALL')
       .map(route => `${route.method} ${route.path}`);
+    expect(
+      Object.fromEntries(
+        ROUTE_NAMES.map(name => [name, `${REVIEW_ROUTES[name].method} ${REVIEW_ROUTES[name].path}`])
+      )
+    ).toEqual({
+      dispatch: 'POST /review',
+      statusRead: 'GET /reviews/:reviewId/status',
+      cancel: 'POST /reviews/:reviewId/cancel',
+      retryFresh: 'POST /reviews/:reviewId/retry-fresh',
+    });
     for (const name of ROUTE_NAMES) {
       expect(registered).toContain(`${REVIEW_ROUTES[name].method} ${REVIEW_ROUTES[name].path}`);
     }

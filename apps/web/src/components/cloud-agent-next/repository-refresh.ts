@@ -1,17 +1,12 @@
+import type { BitbucketRepositoryListStatus } from '@kilocode/app-shared/integrations-errors';
+
 type RefreshSessionRepositoriesInput = {
   refreshGitHubRepositories: () => Promise<void>;
   refreshGitLabRepositories: () => Promise<void>;
   refreshBitbucketRepositories?: () => Promise<void>;
 };
 
-export type BitbucketRepositoryRefreshStatus =
-  | 'available'
-  | 'not_connected'
-  | 'workspace_selection_required'
-  | 'reconnect_required'
-  | 'insufficient_permissions'
-  | 'temporarily_unavailable'
-  | 'invalid_request';
+export type BitbucketRepositoryRefreshStatus = BitbucketRepositoryListStatus;
 
 /**
  * Resolves the connection status a refresh works from: the caller's value

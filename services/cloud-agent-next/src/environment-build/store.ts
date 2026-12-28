@@ -14,6 +14,11 @@ import {
   type BuildState,
 } from './sqlite-schema.js';
 import {
+  ENVIRONMENT_BUILD_ACTIVE_STATES,
+  ENVIRONMENT_BUILD_TERMINAL_STATES,
+  isEnvironmentBuildTerminal,
+} from '../shared/environment-build-status.js';
+import {
   BUILD_HISTORY_RETENTION_MS,
   MAX_BUILD_LOG_BYTES,
   MAX_TERMINAL_BUILDS,
@@ -23,6 +28,7 @@ import {
 } from './policy.js';
 import { environmentBuildTargetSchema } from './target.js';
 import { environmentScopeV1Schema, environmentScopeV2Schema } from './reference.js';
+import { recordedBillingAdmissionSchema } from '../shared/recorded-billing-admission.js';
 
 /**
  * Synchronous Durable SQLite access for one `EnvironmentBuild` DO. Every write
@@ -32,14 +38,8 @@ import { environmentScopeV1Schema, environmentScopeV2Schema } from './reference.
 export type BuildRow = typeof builds.$inferSelect;
 export type BuildPatch = Partial<Omit<BuildRow, 'id' | 'request_id' | 'created_at'>>;
 
-export const buildBillingAdmissionSchema = z
-  .object({
-    admitted: z.literal(true),
-    policy: z.enum(['charged', 'exempt', 'shadow']).optional(),
-    billingGeneration: z.string().min(1),
-  })
-  .strict();
-export type BuildBillingAdmission = z.infer<typeof buildBillingAdmissionSchema>;
+export const buildBillingAdmissionSchema = recordedBillingAdmissionSchema;
+export type BuildBillingAdmission = z.infer<typeof recordedBillingAdmissionSchema>;
 
 export function parseBuildBillingAdmission(value: string | null): BuildBillingAdmission | null {
   if (value === null) return null;
@@ -51,26 +51,15 @@ export function parseBuildBillingAdmission(value: string | null): BuildBillingAd
   }
 }
 
-export const TERMINAL_STATES: readonly BuildState[] = [
-  'succeeded',
-  'failed',
-  'canceled',
-  'obsolete',
-];
-const ACTIVE_STATES: readonly BuildState[] = [
-  'queued',
-  'preparing',
-  'capturing',
-  'publishing',
-  'stopping',
-];
+export const TERMINAL_STATES: readonly BuildState[] = ENVIRONMENT_BUILD_TERMINAL_STATES;
+export const ACTIVE_STATES: readonly BuildState[] = ENVIRONMENT_BUILD_ACTIVE_STATES;
 const snapshotCleanupSchema = z.object({
   snapshot: publishedSnapshotSchema,
   nextAt: z.number().int().nonnegative(),
 });
 
 export function isTerminal(state: BuildState): state is BuildOutcome {
-  return (TERMINAL_STATES as readonly string[]).includes(state);
+  return isEnvironmentBuildTerminal(state);
 }
 
 /**
@@ -107,6 +96,20 @@ export type BuildInputRecord = z.infer<typeof buildInputRecordSchema>;
 
 const LOG_TRUNCATED_MARKER = '[build log truncated: later output was not kept]';
 const LOG_ROWS_PER_INSERT = 30;
+
+/**
+ * Parses a stored provider state value with the same semantics as
+ * {@link BuildStore.providerState}: absent is undefined, and malformed JSON is
+ * returned as its raw text so the provider's own schema rejects it.
+ */
+export function parseProviderState(value: string | null): unknown {
+  if (value == null) return undefined;
+  try {
+    return JSON.parse(value) as unknown;
+  } catch {
+    return value;
+  }
+}
 
 export class BuildStore {
   constructor(private readonly db: DrizzleSqliteDODatabase) {}
@@ -199,12 +202,7 @@ export class BuildStore {
       .from(builds)
       .where(eq(builds.id, buildId))
       .get();
-    if (row?.value == null) return undefined;
-    try {
-      return JSON.parse(row.value) as unknown;
-    } catch {
-      return row.value;
-    }
+    return parseProviderState(row?.value ?? null);
   }
 
   setProviderState(buildId: string, value: unknown): void {

@@ -1,7 +1,7 @@
 import { and, eq, gt, inArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import type { IdentityStore, UtsDb } from '../db/client';
 import { revocations } from '../db/schema';
-import { FEED_MAX_ENTRIES, type FeedEntry, StoredFeedEntrySchema } from './entries';
+import { FEED_MAX_ENTRIES, type FeedEntry, StoredFeedEntryRowSchema } from './entries';
 
 /**
  * The feed objects' backfill read (design 5.6): the live entries of `uts.revocations`, as the app
@@ -20,25 +20,47 @@ export type FeedEntriesResult =
   | { status: 'read'; entries: FeedEntry[]; rev: number }
   | { status: 'too_many'; limit: number };
 
-function epochMillis(column: SQLWrapper) {
+export function epochMillis(column: SQLWrapper) {
   return sql`floor(extract(epoch FROM ${column}) * 1000)::float8`;
 }
 
+/** Drizzle select fields for a feed entry row, with timestamps in epoch milliseconds. */
+export function feedEntrySelection() {
+  return {
+    kind: revocations.kind,
+    id: revocations.subjectId,
+    revoked_before: epochMillis(revocations.revokedBefore),
+    revoked_at: epochMillis(revocations.revokedAt),
+    expires_at: epochMillis(revocations.feedExpiresAt),
+  };
+}
+
+/**
+ * Raw-SQL projection shared by feed reads, producing the aliases parsed by
+ * `StoredFeedEntryRowSchema` and converting timestamps to epoch milliseconds.
+ */
+export function feedEntryProjection(prefix = '') {
+  const column = (name: string) => sql.raw(prefix ? `${prefix}.${name}` : name);
+  return sql`${column('kind')} AS kind,
+    ${column('subject_id')} AS id,
+    ${epochMillis(column('revoked_before'))} AS revoked_before,
+    ${epochMillis(column('revoked_at'))} AS revoked_at,
+    ${epochMillis(column('feed_expires_at'))} AS expires_at`;
+}
+
+/** Live-entry predicate shared by raw and Drizzle feed reads. */
+export function liveFeedEntryPredicate(prefix = '') {
+  const column = sql.raw(prefix ? `${prefix}.feed_expires_at` : 'feed_expires_at');
+  return sql`${column} > now()`;
+}
+
 function selectEntries(db: UtsDb) {
-  return db
-    .select({
-      kind: revocations.kind,
-      id: revocations.subjectId,
-      revoked_before: epochMillis(revocations.revokedBefore),
-      revoked_at: epochMillis(revocations.revokedAt),
-      expires_at: epochMillis(revocations.feedExpiresAt),
-    })
-    .from(revocations);
+  return db.select(feedEntrySelection()).from(revocations);
 }
 
 async function orderedEntries(tx: UtsDb, where: SQL | undefined): Promise<FeedEntry[]> {
   const rows = await selectEntries(tx).where(where).orderBy(revocations.id);
-  return rows.map(row => StoredFeedEntrySchema.parse(row));
+  return rows.map(row => StoredFeedEntryRowSchema.parse(row));
 }
 
 /** Call after the revoking write, before committing that same transaction. */
@@ -97,10 +119,11 @@ export async function readFeedEntries(
 ): Promise<FeedEntriesResult> {
   const limit = FEED_MAX_ENTRIES + 1;
   const afterSeq = read.kind === 'since' ? read.afterSeq : 0;
+  const liveEntry = liveFeedEntryPredicate();
   const where =
     read.kind === 'all'
-      ? sql`feed_expires_at > now()`
-      : sql`feed_expires_at > now() AND feed_seq > ${afterSeq} AND meta.rev > ${afterSeq}`;
+      ? liveEntry
+      : sql`${liveEntry} AND feed_seq > ${afterSeq} AND meta.rev > ${afterSeq}`;
   // One standalone SELECT: PostgreSQL evaluates every table it reads against one MVCC snapshot,
   // so the signed `rev` never claims an entry the read did not see, with no transaction round
   // trips and no Hyperdrive backend held across BEGIN/COMMIT. `rev` is the singleton
@@ -118,11 +141,7 @@ export async function readFeedEntries(
       expires_at: number | null;
     }>(sql`
       SELECT meta.rev::float8 AS rev,
-             entry.kind,
-             entry.subject_id AS id,
-             floor(extract(epoch FROM entry.revoked_before) * 1000)::float8 AS revoked_before,
-             floor(extract(epoch FROM entry.revoked_at) * 1000)::float8 AS revoked_at,
-             floor(extract(epoch FROM entry.feed_expires_at) * 1000)::float8 AS expires_at
+             ${feedEntryProjection('entry')}
         FROM (
           SELECT COALESCE((SELECT rev FROM uts.revocation_feed_meta WHERE id = 1), 0) AS rev
         ) AS meta
@@ -135,19 +154,15 @@ export async function readFeedEntries(
     `)
   );
   const rev = rows[0]?.rev ?? 0;
-  const entries = rows.filter(row => row.kind !== null);
-  if (entries.length > FEED_MAX_ENTRIES) return { status: 'too_many', limit: FEED_MAX_ENTRIES };
-  return {
-    status: 'read',
-    entries: entries.map(row =>
-      StoredFeedEntrySchema.parse({
-        kind: row.kind,
-        id: row.id,
-        revoked_before: row.revoked_before,
-        revoked_at: row.revoked_at,
-        expires_at: row.expires_at,
-      })
-    ),
-    rev,
-  };
+  let count = 0;
+  for (const row of rows) {
+    if (row.kind !== null) count += 1;
+  }
+  if (count > FEED_MAX_ENTRIES) return { status: 'too_many', limit: FEED_MAX_ENTRIES };
+  const entries: FeedEntry[] = [];
+  for (const row of rows) {
+    if (row.kind === null) continue;
+    entries.push(StoredFeedEntryRowSchema.parse(row));
+  }
+  return { status: 'read', entries, rev };
 }

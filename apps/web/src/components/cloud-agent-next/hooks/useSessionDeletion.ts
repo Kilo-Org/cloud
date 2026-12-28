@@ -2,11 +2,10 @@
 
 import { useCallback, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useSetAtom } from 'jotai';
 import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
 import { useConfirm } from '@/components/ui/confirm';
-import { dbSessionsAtom } from '../store/db-session-atoms';
+import { useMarkdownParseCache } from '../markdown-parse-cache';
 import {
   createSessionDeletionFlow,
   invalidateSessionQueries,
@@ -25,7 +24,7 @@ export function useSessionDeletion({ organizationId, onDeleted }: UseSessionDele
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const confirm = useConfirm();
-  const setDbSessions = useSetAtom(dbSessionsAtom);
+  const markdownParseCache = useMarkdownParseCache();
   const { mutateAsync: deleteSessionMutation } = useMutation(
     trpc.cliSessionsV2.delete.mutationOptions()
   );
@@ -91,7 +90,7 @@ export function useSessionDeletion({ organizationId, onDeleted }: UseSessionDele
               sessionIds,
               queryClient,
               trpc,
-              setDbSessions,
+              markdownParseCache,
             }),
           invalidateQueries: () => invalidateSessionQueries({ queryClient, trpc }),
           notifyDeleted: event => onDeletedRef.current?.(event),
@@ -113,9 +112,9 @@ export function useSessionDeletion({ organizationId, onDeleted }: UseSessionDele
       deleteWorktreeMutation,
       dropOperationKey,
       getOperationKey,
+      markdownParseCache,
       organizationId,
       queryClient,
-      setDbSessions,
       setSessionPending,
       setWorktreePending,
       trpc,

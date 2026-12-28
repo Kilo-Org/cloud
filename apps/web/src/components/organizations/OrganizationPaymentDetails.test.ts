@@ -10,6 +10,8 @@ const mockUseOrganizationInvoices = jest.fn();
 const mockUseQuery = jest.fn();
 const mockUseMutation = jest.fn();
 let mockExpiringCreditGroups: Array<{ expiry_date: string; balance_mUsd: number }> = [];
+let mockAssumedRole: OrganizationRole | 'KILO ADMIN' | null = null;
+let mockIsKiloAdmin = false;
 
 jest.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(),
@@ -18,7 +20,10 @@ jest.mock('next/navigation', () => ({
 }));
 
 jest.mock('@/components/auth/UtsSessionProvider', () => ({
-  useBrowserViewer: () => ({ isAdmin: false }),
+  useBrowserViewer: () => ({ isAdmin: mockIsKiloAdmin }),
+}));
+jest.mock('@/contexts/RoleTestingContext', () => ({
+  useRoleTestingSafe: () => ({ assumedRole: mockAssumedRole }),
 }));
 
 jest.mock('@/app/api/organizations/hooks', () => ({
@@ -40,6 +45,11 @@ jest.mock('@/lib/trpc/utils', () => ({
         mutationOptions: () => ({}),
       },
     },
+    organizations: {
+      creditTransactionsPage: {
+        queryOptions: (input: unknown) => ({ input }),
+      },
+    },
   }),
 }));
 
@@ -56,9 +66,18 @@ jest.mock('@/components/SetPageTitle', () => ({ SetPageTitle: () => null }));
 
 jest.mock('@/components/payment/CreditPurchaseOptions', () => {
   const ReactActual = jest.requireActual('react') as typeof React;
+  const actual = jest.requireActual('@/components/payment/CreditPurchaseOptions') as {
+    DEFAULT_ORG_AMOUNTS: number[];
+  };
   return {
     __esModule: true,
-    default: () => ReactActual.createElement('div', null, 'Credit purchase options'),
+    DEFAULT_ORG_AMOUNTS: actual.DEFAULT_ORG_AMOUNTS,
+    default: ({ amounts }: { amounts?: number[] }) =>
+      ReactActual.createElement(
+        'div',
+        { 'data-amounts': JSON.stringify(amounts) },
+        'Credit purchase options'
+      ),
   };
 });
 
@@ -122,6 +141,11 @@ const happyHistory = {
         date: '2026-05-01T00:00:00.000Z',
         amount_mUsd: 5_000_000,
         expiryDate: null,
+        created_at: '2026-05-01T00:00:00.000Z',
+        description: 'Kilo Pass organization base issuance',
+        credit_category: 'kpo:base:test',
+        amount_microdollars: 5_000_000,
+        expiry_date: null,
       },
     ],
     previousCursor: null,
@@ -165,6 +189,8 @@ afterAll(() => {
 beforeEach(() => {
   jest.clearAllMocks();
   mockExpiringCreditGroups = [];
+  mockAssumedRole = null;
+  mockIsKiloAdmin = false;
   mockUseOrganizationWithMembers.mockReturnValue({ data: mockOrganization });
   mockUseMutation.mockReturnValue({
     mutateAsync: jest.fn(),
@@ -202,6 +228,27 @@ function getLockableContents(html: string, locked: boolean): string[] {
   return Array.from(html.matchAll(pattern), match => match[1]);
 }
 
+describe('OrganizationPaymentDetails effective role gates', () => {
+  it('shows credit purchase history to a platform admin without an override', () => {
+    mockIsKiloAdmin = true;
+    const html = renderPaymentDetails({ role: 'member' });
+
+    expect(html).toContain('Credit purchase history');
+    expect(html).toContain('Credit activity');
+    expect(html).not.toContain('Billing details form');
+  });
+
+  it('hides platform-admin credit purchase history while role-testing a member', () => {
+    mockIsKiloAdmin = true;
+    mockAssumedRole = 'member';
+    const html = renderPaymentDetails({ role: 'owner' });
+
+    expect(html).not.toContain('Credit purchase history');
+    expect(html).not.toContain('Credit activity');
+    expect(html).not.toContain('Billing details form');
+  });
+});
+
 describe('OrganizationPaymentDetails read-only mode', () => {
   it('locks mutating controls while leaving balances, receipts, and invoices accessible', () => {
     mockExpiringCreditGroups = [
@@ -233,6 +280,7 @@ describe('OrganizationPaymentDetails read-only mode', () => {
     expect(lockedHtml).not.toContain('Current Balance');
     expect(lockedHtml).not.toContain('in credits expiring at');
     expect(lockedHtml).not.toContain('Credit purchase history');
+    expect(lockedHtml).not.toContain('Credit activity');
     expect(lockedHtml).not.toContain('View invoice');
     expect(lockedHtml).not.toContain('Payment History');
     expect(lockedHtml).not.toContain('Invoices');
@@ -242,6 +290,10 @@ describe('OrganizationPaymentDetails read-only mode', () => {
     expect(html).toContain('Current Balance');
     expect(html).toContain('in credits expiring at');
     expect(html).toContain('Credit purchase history');
+    expect(html).toContain('Credit activity');
+    expect(html).toContain('Kilo Pass organization base issuance');
+    expect(html).toContain('href="/organizations/org_123/subscriptions"');
+    expect(html).toContain('Manage subscriptions');
     expect(html).toContain('View invoice');
     expect(html).toContain('Previous');
     expect(html).toContain('Next');
@@ -250,6 +302,7 @@ describe('OrganizationPaymentDetails read-only mode', () => {
     expect(html).toContain('All Time');
     expect(html).toContain('href="https://stripe.test/invoice"');
     expect(html).toContain('href="https://stripe.test/invoice.pdf"');
+    expect(lockedHtml).toContain('data-amounts="[100,500,1000]"');
   });
 
   it('renders mutating controls unlocked when the organization is not locked', () => {

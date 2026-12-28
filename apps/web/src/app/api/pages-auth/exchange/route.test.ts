@@ -3,7 +3,9 @@ import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { buildModernKiloTokenPayload } from '@kilocode/worker-utils/kilo-token-policy';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import type { EffectiveOrganizationSsoPolicy } from '@kilocode/app-shared/organizations/sso-policy';
 import { getProfileOrganizations } from '@kilocode/web-shared/lib/organizations/organizations';
+import { resolveEffectiveOrganizationSsoPolicies } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import {
@@ -27,7 +29,12 @@ import {
   isPagesMemberSearchProofFor,
   verifyPagesMemberSearchProof,
 } from '@/lib/pages-auth/pages-member-search-proof';
-import { getUserAuthProviders } from '@/lib/user';
+import {
+  loadPagesAuthQuotaSignals,
+  PAGES_KILO_PASS_PAGE_LIMIT,
+  PAGES_PAID_OR_SSO_ORG_PAGE_LIMIT,
+} from '@/lib/pages-auth/pages-auth-quota';
+import { getUserAuthProviders, readAccountMailboxProofQuarantine } from '@/lib/user';
 import { POST } from './route';
 
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
@@ -43,12 +50,17 @@ jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => ({
   getProfileOrganizations: jest.fn(),
 }));
 
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  resolveEffectiveOrganizationSsoPolicies: jest.fn(),
+}));
+
 jest.mock('@kilocode/web-shared/lib/user/uts-environment-transport', () => ({
   utsEnvironmentTransport: jest.fn(),
 }));
 
 jest.mock('@/lib/user', () => ({
   getUserAuthProviders: jest.fn(),
+  readAccountMailboxProofQuarantine: jest.fn(),
 }));
 
 jest.mock('@/lib/internal-api-auth', () => ({
@@ -58,15 +70,26 @@ jest.mock('@/lib/internal-api-auth', () => ({
     `${origin}/.well-known/oauth-protected-resource/api/internal`,
 }));
 
+jest.mock('@/lib/pages-auth/pages-auth-quota', () => ({
+  ...jest.requireActual('@/lib/pages-auth/pages-auth-quota'),
+  loadPagesAuthQuotaSignals: jest.fn(),
+}));
+
 const mockedFindUserById = jest.mocked(findUserById);
 const mockedGetUserAuthProviders = jest.mocked(getUserAuthProviders);
+const mockedReadAccountMailboxProofQuarantine = jest.mocked(readAccountMailboxProofQuarantine);
 const mockedIsUserBlacklistedByDomain = jest.mocked(isUserBlacklistedByDomain);
 const mockedGetProfileOrganizations = jest.mocked(getProfileOrganizations);
+const mockedResolveEffectiveOrganizationSsoPolicies = jest.mocked(
+  resolveEffectiveOrganizationSsoPolicies
+);
+const mockedLoadPagesAuthQuotaSignals = jest.mocked(loadPagesAuthQuotaSignals);
 
 const NEXTAUTH_TEST_SECRET = 'synthetic-pages-auth-exchange-secret';
 const NOW = new Date('2026-03-01T12:00:00.000Z');
-/** The retired production deployment; no longer a client. */
-const PAGES_RETIRED = 'pages';
+/** The production Pages deployment. */
+const PAGES_PROD = 'pages';
+const PAGES_PROD_ORIGIN = 'https://pages.kiloapps.io';
 const PAGES_DEV = 'pages-dev';
 const PAGES_DEV_SCOPE = 'pages-dev:tools.use';
 const SESSION_ID = '22e88d44-944f-40ff-ad96-1effbeeecd25';
@@ -79,6 +102,34 @@ const WRONG_BEARER = 'q'.repeat(40);
 const STS_BEARER = 'synthetic-sts-bearer';
 const STATE = 'S'.repeat(43);
 const organizations = [{ id: 'org-1', name: 'Kilo', role: 'member' }];
+const ssoOrganizations = [
+  { id: 'org-1', name: 'Kilo', role: 'member' },
+  { id: 'org-2', name: 'Acme', role: 'member' },
+];
+
+function requiredSsoPolicy(
+  organizationId: string,
+  overrides: Partial<Extract<EffectiveOrganizationSsoPolicy, { status: 'required' }>> = {}
+): EffectiveOrganizationSsoPolicy {
+  return {
+    status: 'required',
+    organizationId,
+    source: 'self',
+    sourceOrganizationId: organizationId,
+    domains: ['example.com'],
+    ...overrides,
+  };
+}
+
+function mockProfileOrganizationsWithSso() {
+  mockedGetProfileOrganizations.mockResolvedValue(ssoOrganizations as never);
+  mockedResolveEffectiveOrganizationSsoPolicies.mockResolvedValue(
+    new Map<string, EffectiveOrganizationSsoPolicy>([
+      ['org-1', requiredSsoPolicy('org-1', { workosOrganizationId: 'workos-1' })],
+      ['org-2', { status: 'not_required', organizationId: 'org-2' }],
+    ])
+  );
+}
 
 /** Where Pages sends the browser back, and the verifier for the challenge it minted. */
 const ORIGIN = 'https://pages-dev.kiloapps.io';
@@ -98,9 +149,9 @@ const STS_GRANT = {
 /** Accepts only the scoped token, so a wrong bearer is the verifier's refusal. */
 function acceptSts() {
   jest.mocked(webStsDeployment).mockResolvedValue(STS_DEPLOYMENT);
-  jest.mocked(verifyServiceToken).mockImplementation(async request =>
+  jest.mocked(verifyServiceToken).mockImplementation(async (request, _deployment, grants) =>
     extractBearerToken(request.headers.get('authorization')) === STS_BEARER
-      ? { ok: true, grant: STS_GRANT }
+      ? { ok: true, grant: grants[0] ?? STS_GRANT }
       : {
           ok: false,
           response: Response.json({ error: 'invalid_credential' }, { status: 401 }),
@@ -111,12 +162,14 @@ function acceptSts() {
   );
 }
 
-/** Provider rows as the route reads them; `provider`, `email`, and `hosted_domain` matter. */
+/** Provider rows as the route reads them, including the legacy mailbox-proof fields. */
 const providerRows = (...rows: [provider: string, email: string, hostedDomain?: string | null][]) =>
   rows.map(([provider, email, hosted_domain = null]) => ({
     provider,
     email,
     hosted_domain,
+    provider_account_id: `${provider}-${email}`,
+    uts_import_proof: null,
   })) as never;
 
 /**
@@ -206,9 +259,22 @@ beforeEach(() => {
   } as never);
   mockedIsUserBlacklistedByDomain.mockResolvedValue(false);
   mockedGetProfileOrganizations.mockResolvedValue(organizations as never);
+  mockedResolveEffectiveOrganizationSsoPolicies.mockResolvedValue(
+    new Map<string, EffectiveOrganizationSsoPolicy>([
+      ['org-1', { status: 'not_required', organizationId: 'org-1' }],
+    ])
+  );
   mockedGetUserAuthProviders.mockResolvedValue(
     providerRows(['google', 'ada@kilo.test', 'kilo.test'])
   );
+  mockedReadAccountMailboxProofQuarantine.mockResolvedValue({
+    quarantined: false,
+    handoffReceipts: [],
+  });
+  mockedLoadPagesAuthQuotaSignals.mockResolvedValue({
+    hasActiveKiloPass: false,
+    paidOrganizationIds: new Set<string>(),
+  });
 });
 
 afterEach(() => {
@@ -217,6 +283,14 @@ afterEach(() => {
 });
 
 describe('POST /api/pages-auth/exchange', () => {
+  test('refuses an oversized body before authenticating the caller', async () => {
+    const response = await exchange({ token: 'x'.repeat(64 * 1024), audience: PAGES_DEV });
+
+    expect(response.status).toBe(413);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(verifyServiceToken).not.toHaveBeenCalled();
+  });
+
   test('answers with who signed in and their verified address, and nothing else', async () => {
     const response = await exchange({
       code: await codeFor(),
@@ -242,6 +316,18 @@ describe('POST /api/pages-auth/exchange', () => {
       excludeAccessBlocked: true,
     });
     expect(mockedGetUserAuthProviders).toHaveBeenCalledWith('user-1');
+  });
+
+  test('emits Server-Timing only on authenticated 200 responses', async () => {
+    const ok = await exchange({ code: await codeFor(), audience: PAGES_DEV, state: STATE });
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get('server-timing')).toMatch(
+      /^caller;dur=\d+, grant;dur=\d+, user;dur=\d+, profile;dur=\d+, sso;dur=\d+, total;dur=\d+$/
+    );
+
+    const refused = await exchange({ code: 'forged.code', audience: PAGES_DEV, state: STATE });
+    expect(refused.status).toBe(400);
+    expect(refused.headers.get('server-timing')).toBeNull();
   });
 
   describe('member search', () => {
@@ -277,7 +363,7 @@ describe('POST /api/pages-auth/exchange', () => {
           await isPagesMemberSearchProofFor(proof, { userId: 'user-1', audience: PAGES_DEV })
         ).toBe(true);
         expect(
-          await isPagesMemberSearchProofFor(proof, { userId: 'user-1', audience: PAGES_RETIRED })
+          await isPagesMemberSearchProofFor(proof, { userId: 'user-1', audience: PAGES_PROD })
         ).toBe(false);
         expect(
           await isPagesMemberSearchProofFor(proof, { userId: 'user-2', audience: PAGES_DEV })
@@ -328,6 +414,241 @@ describe('POST /api/pages-auth/exchange', () => {
           workosOrganizationId: 'workos-org',
         },
       });
+    });
+  });
+
+  describe('organization SSO policy', () => {
+    beforeEach(() => {
+      mockProfileOrganizationsWithSso();
+    });
+
+    test('excludes mandatory-SSO organizations from a non-SSO code exchange', async () => {
+      const response = await exchange({
+        code: await codeFor(),
+        audience: PAGES_DEV,
+        state: STATE,
+      });
+
+      expect(response.status).toBe(200);
+      expect((await response.json()).organizations).toEqual([ssoOrganizations[1]]);
+      expect(mockedResolveEffectiveOrganizationSsoPolicies).toHaveBeenCalledWith([
+        'org-1',
+        'org-2',
+      ]);
+    });
+
+    test('excludes mandatory-SSO organizations from a legacy Pages token exchange', async () => {
+      const response = await exchange({ token: tokenFor(), audience: PAGES_DEV });
+
+      expect(response.status).toBe(200);
+      expect((await response.json()).organizations).toEqual([ssoOrganizations[1]]);
+    });
+
+    test.each([
+      ['matching Kilo source organization', { ssoSourceOrganizationId: 'org-1' }, true],
+      ['another Kilo source organization', { ssoSourceOrganizationId: 'org-other' }, false],
+      ['matching WorkOS organization', { browserSessionSsoOrganization: 'workos-1' }, true],
+      ['another WorkOS organization', { browserSessionSsoOrganization: 'workos-other' }, false],
+    ] as const)('filters organizations for a code with %s', async (_name, provenance, admitted) => {
+      const code = await createPagesAuthCode({
+        userId: 'user-1',
+        audience: PAGES_DEV,
+        state: STATE,
+        challenge: CHALLENGE,
+        ...provenance,
+      });
+
+      const response = await exchange({ code, audience: PAGES_DEV, state: STATE });
+
+      expect(response.status).toBe(200);
+      expect((await response.json()).organizations).toEqual(
+        admitted ? ssoOrganizations : [ssoOrganizations[1]]
+      );
+    });
+
+    test('admits a required organization when the code signed through its parent source', async () => {
+      mockedResolveEffectiveOrganizationSsoPolicies.mockResolvedValueOnce(
+        new Map<string, EffectiveOrganizationSsoPolicy>([
+          [
+            'org-1',
+            requiredSsoPolicy('org-1', {
+              source: 'direct_parent',
+              sourceOrganizationId: 'org-parent',
+            }),
+          ],
+          ['org-2', { status: 'not_required', organizationId: 'org-2' }],
+        ])
+      );
+      const code = await createPagesAuthCode({
+        userId: 'user-1',
+        audience: PAGES_DEV,
+        state: STATE,
+        challenge: CHALLENGE,
+        ssoSourceOrganizationId: 'org-parent',
+      });
+
+      const response = await exchange({ code, audience: PAGES_DEV, state: STATE });
+
+      expect(response.status).toBe(200);
+      expect((await response.json()).organizations).toEqual(ssoOrganizations);
+    });
+
+    test('excludes misconfigured organizations and organizations missing from the policy map', async () => {
+      for (const policies of [
+        new Map<string, EffectiveOrganizationSsoPolicy>([
+          [
+            'org-1',
+            { status: 'misconfigured', organizationId: 'org-1', reason: 'domain_unclaimed' },
+          ],
+          ['org-2', { status: 'not_required', organizationId: 'org-2' }],
+        ]),
+        new Map<string, EffectiveOrganizationSsoPolicy>([
+          ['org-2', { status: 'not_required', organizationId: 'org-2' }],
+        ]),
+      ]) {
+        mockedResolveEffectiveOrganizationSsoPolicies.mockResolvedValueOnce(policies);
+        const response = await exchange({
+          code: await codeFor(),
+          audience: PAGES_DEV,
+          state: STATE,
+        });
+
+        expect(response.status).toBe(200);
+        expect((await response.json()).organizations).toEqual([ssoOrganizations[1]]);
+      }
+    });
+
+    test('fails closed with 503 when organization SSO policies cannot be read', async () => {
+      mockedResolveEffectiveOrganizationSsoPolicies.mockRejectedValueOnce(
+        new Error('policy lookup failed')
+      );
+
+      const response = await exchange({
+        code: await codeFor(),
+        audience: PAGES_DEV,
+        state: STATE,
+      });
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
+    });
+
+    test('does not resolve policies when the account has no organizations', async () => {
+      mockedGetProfileOrganizations.mockResolvedValueOnce([] as never);
+      mockedResolveEffectiveOrganizationSsoPolicies.mockClear();
+
+      const response = await exchange({
+        code: await codeFor(),
+        audience: PAGES_DEV,
+        state: STATE,
+      });
+
+      expect(response.status).toBe(200);
+      expect((await response.json()).organizations).toEqual([]);
+      expect(mockedResolveEffectiveOrganizationSsoPolicies).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('page_limit', () => {
+    const exchanges = [
+      [
+        'a code',
+        async () => exchange({ code: await codeFor(), audience: PAGES_DEV, state: STATE }),
+      ],
+      ['a token', () => exchange({ token: tokenFor(), audience: PAGES_DEV })],
+    ] as const;
+
+    describe.each(exchanges)('for %s', (_kind, send) => {
+      test('omits page_limit for a free user with no organizations', async () => {
+        mockedGetProfileOrganizations.mockResolvedValueOnce([] as never);
+
+        const response = await send();
+
+        expect(response.status).toBe(200);
+        const body = await response.json();
+        expect('page_limit' in body).toBe(false);
+      });
+
+      test('omits page_limit for a user in only a free, non-SSO organization', async () => {
+        const response = await send();
+
+        expect(response.status).toBe(200);
+        const body = await response.json();
+        expect('page_limit' in body).toBe(false);
+      });
+
+      test('returns 500 for an active Kilo Pass user in a free organization', async () => {
+        mockedLoadPagesAuthQuotaSignals.mockResolvedValueOnce({
+          hasActiveKiloPass: true,
+          paidOrganizationIds: new Set<string>(),
+        });
+
+        const response = await send();
+
+        expect(response.status).toBe(200);
+        expect((await response.json()).page_limit).toBe(PAGES_KILO_PASS_PAGE_LIMIT);
+      });
+
+      test('returns 1000 for a member of an admitted paid organization', async () => {
+        mockedLoadPagesAuthQuotaSignals.mockResolvedValueOnce({
+          hasActiveKiloPass: false,
+          paidOrganizationIds: new Set<string>(['org-1']),
+        });
+
+        const response = await send();
+
+        expect(response.status).toBe(200);
+        expect((await response.json()).page_limit).toBe(PAGES_PAID_OR_SSO_ORG_PAGE_LIMIT);
+      });
+
+      test('returns 1000 when a user has both Kilo Pass and an admitted paid organization', async () => {
+        mockedLoadPagesAuthQuotaSignals.mockResolvedValueOnce({
+          hasActiveKiloPass: true,
+          paidOrganizationIds: new Set<string>(['org-1']),
+        });
+
+        const response = await send();
+
+        expect(response.status).toBe(200);
+        expect((await response.json()).page_limit).toBe(PAGES_PAID_OR_SSO_ORG_PAGE_LIMIT);
+      });
+
+      test('still succeeds without page_limit when quota lookup rejects', async () => {
+        mockedLoadPagesAuthQuotaSignals.mockRejectedValueOnce(new Error('transient db error'));
+
+        const response = await send();
+
+        expect(response.status).toBe(200);
+        const body = await response.json();
+        expect(body.user.id).toBe('user-1');
+        expect('page_limit' in body).toBe(false);
+      });
+    });
+
+    test('returns 1000 for an admitted SSO organization and omits it when the SSO org is excluded', async () => {
+      mockProfileOrganizationsWithSso();
+      const ssoCode = await createPagesAuthCode({
+        userId: 'user-1',
+        audience: PAGES_DEV,
+        state: STATE,
+        challenge: CHALLENGE,
+        ssoSourceOrganizationId: 'org-1',
+      });
+
+      const admittedResponse = await exchange({ code: ssoCode, audience: PAGES_DEV, state: STATE });
+      expect(admittedResponse.status).toBe(200);
+      expect((await admittedResponse.json()).page_limit).toBe(PAGES_PAID_OR_SSO_ORG_PAGE_LIMIT);
+
+      const nonSsoResponse = await exchange({
+        code: await codeFor(),
+        audience: PAGES_DEV,
+        state: STATE,
+      });
+      expect(nonSsoResponse.status).toBe(200);
+      const nonSsoBody = await nonSsoResponse.json();
+      expect(nonSsoBody.organizations).toEqual([ssoOrganizations[1]]);
+      expect('page_limit' in nonSsoBody).toBe(false);
     });
   });
 
@@ -415,6 +736,66 @@ describe('POST /api/pages-auth/exchange', () => {
         expect('verified_email' in user).toBe(false);
       });
     });
+
+    test.each(exchanges)(
+      'omits verified_email while the account is quarantined for %s',
+      async (_kind, send) => {
+        mockedReadAccountMailboxProofQuarantine.mockResolvedValueOnce({
+          quarantined: true,
+          handoffReceipts: [],
+        });
+
+        const response = await send();
+
+        expect(response.status).toBe(200);
+        const { user } = await response.json();
+        expect(user).toEqual({ id: 'user-1', name: 'Ada Lovelace', image_url: null });
+        expect('verified_email' in user).toBe(false);
+      }
+    );
+
+    test.each(exchanges)(
+      'omits verified_email for an untrusted proof observation for %s',
+      async (_kind, send) => {
+        mockedGetUserAuthProviders.mockResolvedValueOnce([
+          {
+            provider: 'google',
+            email: 'ada@kilo.test',
+            hosted_domain: 'kilo.test',
+            provider_account_id: 'google-1',
+            uts_import_proof: { observedAt: '2026-01-01T00:00:00.000Z' },
+          },
+        ] as never);
+
+        const response = await send();
+
+        expect(response.status).toBe(200);
+        const { user } = await response.json();
+        expect('verified_email' in user).toBe(false);
+      }
+    );
+
+    test.each(exchanges)(
+      'omits verified_email while a handoff receipt withdraws proof for %s',
+      async (_kind, send) => {
+        mockedReadAccountMailboxProofQuarantine.mockResolvedValueOnce({
+          quarantined: false,
+          handoffReceipts: [
+            {
+              provider: 'google',
+              providerAccountId: 'google-ada@kilo.test',
+              receiptAt: '2026-01-01T00:05:00.000Z',
+            },
+          ],
+        });
+
+        const response = await send();
+
+        expect(response.status).toBe(200);
+        const { user } = await response.json();
+        expect('verified_email' in user).toBe(false);
+      }
+    );
   });
 
   describe('image_url', () => {
@@ -532,15 +913,25 @@ describe('POST /api/pages-auth/exchange', () => {
     expect(mockedFindUserById).not.toHaveBeenCalled();
   });
 
-  test('refuses the retired production deployment as an audience, whatever it presents', async () => {
-    const response = await exchange({
-      code: await codeFor(PAGES_RETIRED),
-      audience: PAGES_RETIRED,
-      state: STATE,
-    });
+  test('accepts the production Pages deployment with its own origin and STS workload', async () => {
+    const response = await exchange(
+      {
+        code: await codeFor(PAGES_PROD),
+        audience: PAGES_PROD,
+        state: STATE,
+        origin: PAGES_PROD_ORIGIN,
+        verifier: VERIFIER,
+      },
+      STS_BEARER
+    );
 
-    expect(response.status).toBe(401);
-    expect(mockedFindUserById).not.toHaveBeenCalled();
+    expect(response.status).toBe(200);
+    expect(verifyServiceToken).toHaveBeenCalledWith(
+      expect.anything(),
+      STS_DEPLOYMENT,
+      [expect.objectContaining({ scope: 'web:pages-auth.exchange', workload: 'pages' })],
+      expect.stringContaining('/.well-known/oauth-protected-resource/api/pages-auth')
+    );
   });
 
   test('refuses an audience that is not a deployment, whatever it presents', async () => {
@@ -557,7 +948,7 @@ describe('POST /api/pages-auth/exchange', () => {
 
   test('refuses a code minted for another deployment', async () => {
     const response = await exchange({
-      code: await codeFor(PAGES_RETIRED),
+      code: await codeFor(PAGES_PROD),
       audience: PAGES_DEV,
       state: STATE,
     });
@@ -696,7 +1087,7 @@ describe('POST /api/pages-auth/exchange', () => {
     });
 
     test.each([
-      ['a token for the retired production deployment', tokenFor({ audience: PAGES_RETIRED })],
+      ['a token for the production deployment', tokenFor({ audience: PAGES_PROD })],
       ['a token for another audience', tokenFor({ audience: 'kilo-api' })],
     ])('refuses %s', async (_name, token) => {
       const response = await exchange({ token, audience: PAGES_DEV });
@@ -874,7 +1265,8 @@ describe('POST /api/pages-auth/exchange', () => {
         transport: {
           ...issuer.transport(feed),
           scopeRegistry: (audience, scope) =>
-            audience === PAGES_DEV && scope === PAGES_DEV_SCOPE
+            (audience === PAGES_DEV && scope === PAGES_DEV_SCOPE) ||
+            (audience === PAGES_PROD && scope === 'pages:tools.use')
               ? { requiresSession: true, patEligible: false }
               : null,
         },
@@ -938,16 +1330,23 @@ describe('POST /api/pages-auth/exchange', () => {
       expect(codeResponse.status).toBe(200);
     });
 
-    test('does not treat the retired production deployment as a client', async () => {
-      const token = await issuer.token(claims({ aud: PAGES_RETIRED, scope: 'pages:tools.use' }));
-      const response = await exchange({ token, audience: PAGES_RETIRED });
-      expect(response.status).toBe(401);
-      expect(await response.json()).toEqual({ error: 'invalid_client' });
-      expect(mockUtsTransport).not.toHaveBeenCalled();
+    test('accepts a pages:tools.use UTS token for the production Pages deployment', async () => {
+      const token = await issuer.token(claims({ aud: PAGES_PROD, scope: 'pages:tools.use' }));
+      const response = await exchange({ token, audience: PAGES_PROD });
+      expect(response.status).toBe(200);
+      expect(mockedFindUserById).toHaveBeenCalledWith('user-1');
+    });
+
+    test('refuses a UTS token minted for the other Pages deployment', async () => {
+      const prodToken = await issuer.token(claims({ aud: PAGES_PROD, scope: 'pages:tools.use' }));
+      await expectInvalidToken(await exchange({ token: prodToken, audience: PAGES_DEV }));
+
+      const devToken = await issuer.token(claims({ aud: PAGES_DEV, scope: PAGES_DEV_SCOPE }));
+      await expectInvalidToken(await exchange({ token: devToken, audience: PAGES_PROD }));
     });
 
     test.each([
-      ['multiple audiences', { aud: [PAGES_DEV, PAGES_RETIRED] }],
+      ['multiple audiences', { aud: [PAGES_DEV, PAGES_PROD] }],
       ['other issuer', { iss: 'https://untrusted.test' }],
       ['other environment', { env: 'production' }],
       ['no session', { sid: undefined }],
@@ -1055,6 +1454,44 @@ describe('POST /api/pages-auth/exchange', () => {
         browserSso: { amr: ['sso'] },
       });
     });
+
+    test('excludes mandatory-SSO organizations for a non-SSO UTS token', async () => {
+      mockProfileOrganizationsWithSso();
+      const token = await issuer.token(claims({ amr: ['oauth'], sso_org: 'workos-1' }));
+
+      const response = await exchangeUts(token);
+
+      expect(response.status).toBe(200);
+      expect((await response.json()).organizations).toEqual([ssoOrganizations[1]]);
+    });
+
+    test.each([
+      ['matching WorkOS organization', 'workos-1', true],
+      ['another WorkOS organization', 'workos-other', false],
+    ] as const)(
+      'filters organizations for a UTS SSO token with %s',
+      async (_name, ssoOrg, admitted) => {
+        mockProfileOrganizationsWithSso();
+        const token = await issuer.token(claims({ amr: ['sso'], sso_org: ssoOrg }));
+
+        const response = await exchangeUts(token);
+
+        expect(response.status).toBe(200);
+        expect((await response.json()).organizations).toEqual(
+          admitted ? ssoOrganizations : [ssoOrganizations[1]]
+        );
+      }
+    );
+
+    test('admits mandatory-SSO organizations for a legacy amr-only UTS token', async () => {
+      mockProfileOrganizationsWithSso();
+      const token = await issuer.token(claims({ amr: ['sso'] }));
+
+      const response = await exchangeUts(token);
+
+      expect(response.status).toBe(200);
+      expect((await response.json()).organizations).toEqual(ssoOrganizations);
+    });
   });
 });
 
@@ -1134,7 +1571,7 @@ describe('POST /api/pages-auth/exchange pages-auth acceptance', () => {
       expect.anything(),
       STS_DEPLOYMENT,
       [expect.objectContaining({ scope: 'web:pages-auth.exchange', workload: 'pages-dev' })],
-      expect.stringContaining('/.well-known/oauth-protected-resource/api/internal')
+      expect.stringContaining('/.well-known/oauth-protected-resource/api/pages-auth')
     );
   });
 

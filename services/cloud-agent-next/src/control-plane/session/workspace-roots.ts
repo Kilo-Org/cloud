@@ -11,6 +11,7 @@ import {
   ISOLATED_CONTAINER_WORKSPACE_PATH,
 } from '../../shared/environment-workspace.js';
 import { getControlPlaneSessionDirectory } from '../../workspace.js';
+import { encodeBranchMode, type ControlPlaneBranchMode } from '../../shared/branch-selection.js';
 
 /**
  * Whether a root runs on the session's generated `kilo/<slug>` branch, rather
@@ -23,11 +24,8 @@ export function rootBranchMode(
   branch: string | undefined,
   generatedBranch: string | undefined,
   observedBranch?: string
-): 'working' | 'default' | 'observed' | undefined {
-  if (branch === undefined) return 'default';
-  if (observedBranch !== undefined && branch === observedBranch) return 'observed';
-  if (generatedBranch !== undefined && branch === generatedBranch) return 'working';
-  return undefined;
+): ControlPlaneBranchMode | undefined {
+  return encodeBranchMode({ branch, generatedBranch, observedBranch, defaultWhenUnset: true });
 }
 
 /**

@@ -207,7 +207,11 @@ const QuestionCard = ({
     if (!allAnswered) {
       return;
     }
-    const answers = question.questions.map((_unused, index) => [selected[index]!]);
+    const answers = question.questions.flatMap((_unused, index) => {
+      const answer = selected[index];
+
+      return answer === undefined ? [] : [[answer]];
+    });
     void sendAnswer(answers);
   }, [allAnswered, question.questions, selected, sendAnswer]);
 

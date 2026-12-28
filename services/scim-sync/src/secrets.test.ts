@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
-import { readScimSyncSecret, type ScimSyncSecretName } from './secrets';
+import { readScimSyncSecret, stsBrokerProof, type ScimSyncSecretName } from './secrets';
+import { SCIM_SYNC_WORKLOAD } from './util/constants';
 
 const NAMES: ScimSyncSecretName[] = ['WORKOS_API_KEY'];
 const ETAG = '"0123456789abcdef"';
@@ -8,7 +9,7 @@ const ETAG = '"0123456789abcdef"';
 function okBundle(secrets: Record<string, string>, missing: string[] = []) {
   return {
     status: 'ok' as const,
-    workload: 'cloudflare-scim-sync',
+    workload: SCIM_SYNC_WORKLOAD,
     environment: 'production' as const,
     etag: ETAG,
     stale: false,
@@ -27,6 +28,12 @@ function stsBinding(bundle = okBundle({ WORKOS_API_KEY: 'bundle-internal' })) {
 }
 
 describe('readScimSyncSecret', () => {
+  it('proves the canonical workload identity to STS', () => {
+    expect(
+      stsBrokerProof({ STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key' })
+    ).toMatchObject({ caller: SCIM_SYNC_WORKLOAD });
+  });
+
   it.each(NAMES)('reads %s from the bundle', async name => {
     const sts = stsBinding(okBundle({ [name]: 'bundle-value' }));
     expect(

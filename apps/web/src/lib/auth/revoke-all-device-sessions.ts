@@ -7,6 +7,7 @@ import {
 } from '@kilocode/db/device-session-realtime-outbox';
 import { and, count, desc, eq, gt, inArray, isNull, isNotNull, lt, sql } from 'drizzle-orm';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
+import { legacyDeliveryTokenCleanupCtes } from '../user/session-revocation';
 import {
   accumulateUnconfirmedDeviceClosures,
   closeDeviceSessionRealtimeConnections,
@@ -112,25 +113,30 @@ export async function revokeAllLiveDeviceSessions(params: {
   const unconfirmedRealtimeClosures = emptyUnconfirmedDeviceClosures();
   const realtimeClose = params.realtimeClose ?? 'send';
 
-  const revokeBatch = (database: DrizzleConnection) =>
-    database
-      .update(device_sessions)
-      .set({ revoked_at: sql`now()`, revoked_reason: SECRET_ROTATION_REVOKED_REASON })
-      .where(
-        and(
-          isNull(device_sessions.revoked_at),
-          inArray(
-            device_sessions.id,
-            database
-              .select({ id: device_sessions.id })
-              .from(device_sessions)
-              .where(liveBefore(params.createdBefore))
-              .orderBy(device_sessions.id)
-              .limit(batchSize)
-          )
-        )
-      )
-      .returning({ id: device_sessions.id, kiloUserId: device_sessions.kilo_user_id });
+  const revokeBatch = async (database: DrizzleConnection) => {
+    const { rows } = await database.execute(sql`
+      WITH
+        revoked_rows AS (
+          UPDATE device_sessions
+          SET revoked_at = now(), revoked_reason = ${SECRET_ROTATION_REVOKED_REASON}
+          WHERE revoked_at IS NULL
+            AND id IN (
+              SELECT id FROM device_sessions
+              WHERE revoked_at IS NULL
+                AND created_at < ${params.createdBefore.toISOString()}::timestamptz
+              ORDER BY id
+              LIMIT ${batchSize}
+            )
+          RETURNING id, kilo_user_id
+        ),
+        ${legacyDeliveryTokenCleanupCtes(sql`SELECT kilo_user_id FROM revoked_rows`)}
+      SELECT id, kilo_user_id FROM revoked_rows
+    `);
+    return (rows as Array<{ id: string; kilo_user_id: string }>).map(row => ({
+      id: row.id,
+      kiloUserId: row.kilo_user_id,
+    }));
+  };
 
   for (;;) {
     // In enqueue mode the batch revocation and its outbox rows commit in one

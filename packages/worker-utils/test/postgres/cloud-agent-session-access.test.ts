@@ -2,6 +2,7 @@ import { inArray, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDrizzleClient, type DrizzleClient } from '@kilocode/db/client';
 import {
+  cli_sessions_v2,
   cloud_agent_worktrees,
   kilocode_users,
   organization_memberships,
@@ -20,6 +21,8 @@ const PERSONAL_CLOUD_SESSION = `workspace_${crypto.randomUUID()}` as `workspace_
 const ORG_CLOUD_SESSION = `workspace_${crypto.randomUUID()}` as `workspace_${string}`;
 const PERSONAL_WORKTREE = `worktree_${crypto.randomUUID()}`;
 const ORG_WORKTREE = `worktree_${crypto.randomUUID()}`;
+const LEGACY_SESSION = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+const LEGACY_CLOUD_SESSION = `workspace_${crypto.randomUUID()}` as `workspace_${string}`;
 
 let client: DrizzleClient;
 let organizationId: string;
@@ -75,10 +78,19 @@ beforeAll(async () => {
       session_manifest: [manifestEntry(ORG_SESSION, ORG_CLOUD_SESSION)],
     },
   ]);
+  await client.db.insert(cli_sessions_v2).values({
+    session_id: LEGACY_SESSION,
+    kilo_user_id: USER_ID,
+    cloud_agent_session_id: LEGACY_CLOUD_SESSION,
+    cloud_agent_session_scope_id: LEGACY_CLOUD_SESSION,
+  });
 });
 
 afterAll(async () => {
   if (!client) return;
+  await client.db
+    .delete(cli_sessions_v2)
+    .where(inArray(cli_sessions_v2.session_id, [LEGACY_SESSION]));
   await client.db
     .delete(cloud_agent_worktrees)
     .where(inArray(cloud_agent_worktrees.worktree_id, [PERSONAL_WORKTREE, ORG_WORKTREE]));
@@ -123,5 +135,29 @@ describe('manifest-first Cloud Agent session access', () => {
         expectedOrganizationId: null,
       })
     ).resolves.toBeNull();
+  });
+
+  it('falls back to a retired row when no manifest carries the chat', async () => {
+    await expect(
+      queryAccessibleCloudAgentSession(client.db, {
+        kiloUserId: USER_ID,
+        cloudAgentSessionId: LEGACY_CLOUD_SESSION,
+        expectedOrganizationId: null,
+      })
+    ).resolves.toEqual({ kiloSessionId: LEGACY_SESSION, organizationId: null });
+  });
+
+  it('resolves a retired session by its Kilo session id with its scope id', async () => {
+    await expect(
+      queryAccessibleKiloSessionWithSessionScope(client.db, {
+        kiloUserId: USER_ID,
+        kiloSessionId: LEGACY_SESSION,
+        expectedOrganizationId: null,
+      })
+    ).resolves.toEqual({
+      kiloSessionId: LEGACY_SESSION,
+      organizationId: null,
+      cloudAgentSessionScopeId: LEGACY_CLOUD_SESSION,
+    });
   });
 });

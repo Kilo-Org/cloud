@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 
+import { AUTO_ROUTING_SAVINGS_MEASURES } from '@kilocode/db';
 import {
   auto_routing_usage_hourly,
   auto_routing_usage_hourly_hours,
@@ -15,6 +16,7 @@ import {
   parseRoutingHour,
   settledRoutingEnd,
 } from '@/lib/auto-routing-usage-hourly-rollup';
+import { getPostgresErrorCode } from '@/lib/db-errors';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
 import { isAutoRoutingUsageCohort } from '@/lib/usage-analytics/auto-routing-usage-cohort';
 import { usageHourlyRequestSource } from '@/lib/usage-analytics/request-source';
@@ -28,7 +30,7 @@ import {
 const HOUR_MS = 60 * 60 * 1000;
 // The routing writer's per-statement limit.
 const STATEMENT_TIMEOUT_MS = 60_000;
-const SAVINGS_MEASURES = ['auto_answer_count', 'auto_answer_cost_microdollars'] as const;
+const SAVINGS_MEASURES = AUTO_ROUTING_SAVINGS_MEASURES;
 const MEASURES = ['request_count', 'cost_microdollars', ...SAVINGS_MEASURES] as const;
 
 type Totals = Record<(typeof MEASURES)[number], bigint>;
@@ -73,12 +75,7 @@ class VerificationDeadline extends Error {}
 function isTimedOut(error: unknown): boolean {
   if (error instanceof VerificationDeadline) return true;
   // Drizzle wraps SQL errors with the statement and its parameters. Inspect only the code.
-  let current = error;
-  while (current instanceof Error) {
-    if ('code' in current && current.code === '57014') return true;
-    current = current.cause;
-  }
-  return false;
+  return getPostgresErrorCode(error) === '57014';
 }
 
 async function setStatementBudget(tx: Transaction, deadline: number) {

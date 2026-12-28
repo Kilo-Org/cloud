@@ -3,14 +3,24 @@ import { FlashList, type ListRenderItem } from '@shopify/flash-list';
 import { type OlderMessagesError } from '@kilocode/cloud-agent-sdk';
 import { ChevronDown } from '@/components/ui/icons';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
-import { AccessibilityInfo, Pressable, View, type ViewStyle } from 'react-native';
+import {
+  AccessibilityInfo,
+  type LayoutChangeEvent,
+  Pressable,
+  View,
+  type ViewStyle,
+} from 'react-native';
 import { useTranslation } from 'react-i18next';
 import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
 import { useStyleSideInsets } from '@/lib/screen-insets';
 
 import { useSessionListAutoScroll } from '@/components/agents/use-session-list-auto-scroll';
 import { useSessionListAnchorReport } from '@/components/agents/use-session-list-anchor-report';
-import { useSessionListOpenSettle } from '@/components/agents/use-session-list-open-settle';
+import {
+  resolveSessionMessageListOpenMode,
+  type SessionListOpenSettleState,
+  useSessionListOpenSettleState,
+} from '@/components/agents/use-session-list-open-settle';
 import { useSessionListResumeScroll } from '@/components/agents/use-session-list-resume-scroll';
 import { SessionPaginationHeader } from '@/components/agents/session-pagination-header';
 import {
@@ -95,15 +105,12 @@ type SessionMessageListProps<T> = {
    */
   onReachedBottom?: () => void;
   /**
-   * Optional callback that publishes the open gate's verdict, keyed by the
-   * session it belongs to: the rows are still measuring and the skeleton is
-   * what the body paints. A host that owns chrome around the transcript — the
-   * composer slot, the read-only footer, the header pill — must hold that
-   * chrome in its loading shape until this reports settled, or the screen
-   * shows finished controls beside a loading body. Absent keeps every other
-   * caller byte-identical.
+   * Optional host-owned open-settle state. A host that renders chrome around
+   * the transcript owns this state and passes the same object down, so the
+   * gate and that chrome switch in the same commit. Absent keeps every other
+   * caller byte-identical: the list owns its own state.
    */
-  onOpenSettledChange?: (sessionId: string, settled: boolean) => void;
+  openSettle?: SessionListOpenSettleState;
   /**
    * How far the chrome under the transcript has grown past its resting height,
    * in dp. The transcript's content rides up by this amount, so the newest row
@@ -131,7 +138,7 @@ export function SessionMessageList<T>({
   contentBottomInset,
   onReachedBottom,
   onAnchorChange,
-  onOpenSettledChange,
+  openSettle,
   resumeAt,
   followTailNonce,
   chromeGrowthDp,
@@ -142,17 +149,15 @@ export function SessionMessageList<T>({
     () => items.map(item => getSessionTranscriptItemMessageId(item as SessionTranscriptItem)),
     [items]
   );
-  const resumeAnchor =
-    resumeAt !== undefined && resumeAt !== null && resumeAt.trim().length > 0
-      ? resumeAt.trim()
-      : null;
   // Follow the newest message at mount exactly as before UNLESS the resume has
   // work to do: an anchor that is already a row (scroll), or one that may still
   // arrive with an older page (load-older). An anchor the session no longer has
   // and no older history to search keeps the list byte-identical to an
   // anchor-less open — at the bottom, following the tail.
-  const anchorIsRow = resumeAnchor !== null && anchorIds.includes(resumeAnchor);
-  const followTailAtMount = !(anchorIsRow || (resumeAnchor !== null && hasOlderMessages));
+  const { resumeAnchor, followTailAtMount } = useMemo(
+    () => resolveSessionMessageListOpenMode(resumeAt, items, hasOlderMessages),
+    [resumeAt, items, hasOlderMessages]
+  );
   // FlashList v2 renders the list in chronological order (oldest → newest).
   // `startRenderingFromBottom` keeps the viewport anchored at the newest
   // message on first render and after prepended older pages, which is the
@@ -187,22 +192,29 @@ export function SessionMessageList<T>({
   });
   // The transcript stays behind the loading skeleton until its rows stop
   // measuring, so the position it is first seen in is the position it keeps.
-  const {
-    openSettled,
-    handleContentSizeChange: handleContentSizeChangeForOpen,
-    handleListLayout: handleListLayoutForOpen,
-  } = useSessionListOpenSettle({
+  // A host that renders chrome around this list owns the state and passes it
+  // down, so the gate and that chrome switch in the same commit; without one
+  // the list owns its own state.
+  const ownedOpenSettle = useSessionListOpenSettleState({
     sessionId,
     followTailAtMount,
-    onContentSizeChange: handleContentSizeChange,
-    onLayout: handleListLayout,
+    enabled: openSettle === undefined,
   });
-  // The host holds the chrome around this list — the bottom slot and the header
-  // pill — in its loading shape while the gate hides the rows, so it needs the
-  // gate's verdict, keyed by the session it describes.
-  useEffect(() => {
-    onOpenSettledChange?.(sessionId, openSettled);
-  }, [onOpenSettledChange, openSettled, sessionId]);
+  const { openSettled, reportContentSizeChange, reportListLayout } = openSettle ?? ownedOpenSettle;
+  const handleContentSizeChangeForOpen = useCallback(
+    (width: number, height: number) => {
+      reportContentSizeChange(height);
+      handleContentSizeChange(width, height);
+    },
+    [reportContentSizeChange, handleContentSizeChange]
+  );
+  const handleListLayoutForOpen = useCallback(
+    (event: LayoutChangeEvent) => {
+      reportListLayout(event.nativeEvent.layout.height);
+      handleListLayout(event);
+    },
+    [reportListLayout, handleListLayout]
+  );
   const colors = useThemeColors();
   const { t } = useTranslation();
   const { left, right } = useStyleSideInsets();

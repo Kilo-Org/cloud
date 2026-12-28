@@ -51,10 +51,10 @@ const EXPECTED: Expected[] = [
     stsEnvironment: 'production',
     environment: 'production',
     workflow: 'cloud-agent-sentry-sourcemaps.yml',
-    events: CARVE_OUT_EVENTS,
+    events: ['schedule', 'workflow_dispatch'],
     secrets: ['SENTRY_AUTH_TOKEN'],
     callers: ['deploy-production.yml', 'worker-version-deploy.yml', 'deploy-workers.yml'],
-    carveOut: true,
+    carveOut: false,
   },
   {
     workload: 'ci-kilo-mcp-release',
@@ -92,7 +92,7 @@ const EXPECTED: Expected[] = [
     environment: 'release',
     workflow: 'extension-store-release.yml',
     events: ['workflow_dispatch'],
-    secrets: [],
+    secrets: ['AXIOM_ANNOTATION_TOKEN'],
     dynamic: [
       {
         grant: 'github-app-token',
@@ -101,44 +101,6 @@ const EXPECTED: Expected[] = [
         permissions: { contents: 'write', pull_requests: 'write', workflows: 'write' },
         maxPerHour: 6,
         maxPerRun: 4,
-      },
-    ],
-    carveOut: false,
-  },
-  {
-    // o11y's account-wide Workers Scripts Write group is bound to this one job file, so no other
-    // Worker's deploy job can present its identity.
-    workload: 'ci-deploy-o11y',
-    stsEnvironment: 'production',
-    environment: 'production',
-    workflow: 'deploy-o11y.yml',
-    events: CARVE_OUT_EVENTS,
-    secrets: [],
-    callers: ['deploy-production.yml', 'deploy-workers.yml', 'worker-version-deploy.yml'],
-    dynamic: [
-      {
-        grant: 'cloudflare-deploy',
-        permissionSet: 'cloud-o11y-deploy',
-        permissionGroups: [
-          {
-            id: 'e086da7e2179491d91ee5f35b3ca210a',
-            name: 'Workers Scripts Write',
-            scope: 'account',
-          },
-          {
-            id: '28f4b596e7d643029c524985477ae49a',
-            name: 'Workers Routes Write',
-            scope: 'zone',
-          },
-          { id: 'c8fed203ed3043cba015a93ad1616f1f', name: 'Zone Read', scope: 'zone' },
-        ],
-        zones: ['9f7103cbcadbe93a052c120f231e8507'],
-        intendedScripts: ['o11y'],
-        intendedRoutes: [],
-        ttlSeconds: 3600,
-        maxActive: 1,
-        maxPerHour: 6,
-        maxPerRun: 2,
       },
     ],
     carveOut: false,
@@ -214,7 +176,7 @@ const EXPECTED: Expected[] = [
         intendedScripts: ['uts'],
         scriptTags: { uts: 'b9f7077af4ae4addbe235d82385fe75f' },
         intendedRoutes: [],
-        ttlSeconds: 3600,
+        ttlSeconds: 900,
         maxActive: 1,
         maxPerHour: 12,
         maxPerRun: 2,
@@ -251,7 +213,7 @@ const EXPECTED: Expected[] = [
         intendedScripts: ['uts-feed'],
         scriptTags: { 'uts-feed': '944c7e786101476f93d024c78517d17b' },
         intendedRoutes: [],
-        ttlSeconds: 3600,
+        ttlSeconds: 1500,
         maxActive: 1,
         maxPerHour: 12,
         maxPerRun: 2,
@@ -264,7 +226,7 @@ const EXPECTED: Expected[] = [
     stsEnvironment: 'production',
     environment: 'production',
     workflow: 'deploy-audit-relay.yml',
-    events: CARVE_OUT_EVENTS,
+    events: ['schedule', 'workflow_dispatch'],
     secrets: [],
     callers: ['deploy-production.yml', 'deploy-workers.yml', 'worker-version-deploy.yml'],
     dynamic: [
@@ -394,7 +356,7 @@ const EXPECTED: Expected[] = [
     environment: 'release',
     workflow: 'kilo-app-release.yml',
     events: ['schedule', 'workflow_dispatch'],
-    secrets: ['EXPO_TOKEN'],
+    secrets: ['EXPO_TOKEN', 'AXIOM_ANNOTATION_TOKEN'],
     dynamic: [
       {
         grant: 'github-app-token',
@@ -835,7 +797,12 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
     for (const [workload, file, event, environment] of [
       ['ci-vercel-promote', 'promote-vercel-deployment.yml', 'workflow_run', 'production'],
       ['ci-kilo-mcp-release', 'kilo-mcp-release.yml', 'workflow_run', 'release-kilo-mcp'],
-      ['ci-cloud-agent-sentry', 'cloud-agent-sentry-sourcemaps.yml', 'workflow_run', 'production'],
+      [
+        'ci-cloud-agent-sentry',
+        'cloud-agent-sentry-sourcemaps.yml',
+        'workflow_dispatch',
+        'production',
+      ],
       ['ci-uts-migrate', 'uts-production-migrations.yml', 'push', 'uts-production-migrations'],
     ] as const) {
       const base = claims(environment, file, event);

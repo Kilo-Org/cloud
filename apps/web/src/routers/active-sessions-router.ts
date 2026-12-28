@@ -15,14 +15,15 @@ import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signi
 import { controlPlaneReadBudgetMs } from '@/lib/control-plane-read-budget';
 import {
   admitsSsoPolicy,
-  browserSsoProof,
-  interactiveSsoProof,
-  NO_SSO_PROOF,
   personalUtsBearerSsoContext,
-  resolveEffectiveOrganizationSsoPolicies,
   type EffectiveOrganizationSsoPolicy,
   type SsoProof,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  ORGANIZATION_SSO_UNAVAILABLE_MESSAGE,
+  resolveEffectiveOrganizationSsoPoliciesOrThrow,
+  ssoProofFromContext,
+} from '@/lib/organizations/organization-sso-admission';
 import { loadEffectiveMembershipRowsForUser } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
@@ -31,6 +32,7 @@ import {
   SESSION_INGEST_INSTANCES_READ_SCOPE,
   SESSION_INGEST_LIVE_COMMAND_SCOPE,
   SESSION_INGEST_LIVE_CONNECT_SCOPE,
+  amrSatisfiesSso,
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
 import { SessionIngestCredentialUnavailableError } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
@@ -39,13 +41,21 @@ import {
   mintFromRequestSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import type { RequestSessionMintSession } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { gitBranchValueSchema } from '@kilocode/session-ingest-contracts';
+import {
+  connectedInstancesResponseSchema,
+  interruptTicketResponseSchema,
+  rosterSelectionSchema,
+  scopedRosterResponseSchema,
+  webTicketResponseSchema,
+} from '@kilocode/session-ingest-contracts';
 import {
   assertOrganizationSso,
   assertSignedOrganizationScope,
   assertSignedOrganizationTarget,
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
+  settle,
+  signedOrganizationIdFromContext,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import {
   activeSessionSchema,
@@ -67,40 +77,7 @@ export {
   type ActiveSession,
 };
 
-const connectedInstanceSchema = z.object({
-  connectionId: z.string(),
-  name: z.string(),
-  projectName: z.string(),
-  version: z.string().optional(),
-  // Old CLIs and hibernated attachments omit this metadata. Remove these defaults
-  // only after all supported metadata-free producers and attachments have retired.
-  kind: z.enum(['cli', 'remote']).default('cli'),
-  startedAt: z.string().datetime({ precision: 3 }).length(24).nullable().default(null),
-  // The shared contract shortens a long branch to its own bound, so a long
-  // branch cannot fail the snapshot.
-  gitBranch: gitBranchValueSchema.nullable().default(null),
-  /**
-   * Capabilities advertised by this connected CLI instance. Omitted when the
-   * CLI's latest attachment did not include a capabilities object (legacy CLI
-   * or a build that predates the field).
-   */
-  capabilities: z
-    .object({
-      attachments: z.boolean().optional(),
-      // Old form is absent sessionClone; treat missing as incapable until
-      // every shipped CLI advertises it.
-      sessionClone: z.boolean().optional(),
-      // Absent means the CLI cannot clone up to a message (fork from here).
-      sessionCloneAtMessage: z.boolean().optional(),
-    })
-    .optional(),
-});
-
-const connectedInstancesResponseSchema = z.object({
-  instances: z.array(connectedInstanceSchema),
-});
-
-export type ConnectedInstance = z.infer<typeof connectedInstanceSchema>;
+export type { ConnectedInstance } from '@kilocode/session-ingest-contracts';
 
 /** Longest upstream error excerpt this module logs (matches the security Worker clients). */
 const INSTANCE_ERROR_LOG_EXCERPT_CHARS = 200;
@@ -138,17 +115,6 @@ function bodyReadFailureError(error: unknown, malformedMessage: string): TRPCErr
   });
 }
 
-/**
- * Session Ingest `/api/user/web-ticket` mint response. Parsed at runtime so a
- * malformed 200 fails the mutation instead of returning undefined fields.
- */
-const webTicketResponseSchema = z.object({
-  ticket: z.string().min(1),
-  expiresAt: z.number(),
-  scope: z.literal('account').optional(),
-  sid: z.uuid().optional(),
-});
-
 const listInputSchema = z
   .object({
     /**
@@ -164,6 +130,13 @@ const listInputSchema = z
      * stay byte-compatible aside from optional `lastActivityAt`.
      */
     includeCloudAgentSessions: z.boolean().optional(),
+    /**
+     * Restrict the roster to one session id. Trimmed and bounded so an
+     * oversized value cannot reach the upstream query. Optional and ignored by
+     * older deployments, which keep returning the full roster for the caller
+     * to filter.
+     */
+    sessionId: z.string().trim().min(1).max(200).optional(),
   })
   .optional();
 
@@ -203,13 +176,21 @@ async function mintWebTicket(
     deviceSessionId?: string;
     subscriptionOnly?: boolean;
     relayGrant?: { sid: string; issuedAt: number; expiresAt: number; kid?: string };
+    relayGrantSsoAuthenticated?: boolean;
+    relayGrantSsoOrganizationId?: string;
     /** Epoch-ms when the caller's shared upstream budget started. */
     budgetStartedAt?: number;
     /** Shared upstream budget for the mint and its body read. */
     budgetMs?: number;
   } = {}
 ) {
-  const { browser, subscriptionOnly = false, relayGrant } = lane;
+  const {
+    browser,
+    subscriptionOnly = false,
+    relayGrant,
+    relayGrantSsoAuthenticated,
+    relayGrantSsoOrganizationId,
+  } = lane;
   const workerUrl = sessionIngestWorkerUrl();
   const budgetMs = lane.budgetMs ?? CONTROL_PLANE_UPSTREAM_BUDGET_MS;
   const budgetStartedAt = lane.budgetStartedAt ?? Date.now();
@@ -236,6 +217,13 @@ async function mintWebTicket(
             ? Math.min(60 * 60, Math.max(1, relayGrant.expiresAt - Math.floor(Date.now() / 1000)))
             : 60 * 60,
           ...(relayGrant && { relayGrant }),
+          ...(relayGrant &&
+            relayGrantSsoAuthenticated === true && { relayGrantSsoAuthenticated: true }),
+          ...(relayGrant &&
+            relayGrantSsoAuthenticated === true &&
+            relayGrantSsoOrganizationId !== undefined && {
+              relayGrantSsoOrganizationId,
+            }),
           ...(!relayGrant && lane.deviceSessionId ? { deviceSessionId: lane.deviceSessionId } : {}),
         })
       : scoped.token;
@@ -386,34 +374,47 @@ type SessionIngestBrowserContext = {
   utsBrowserSession?: RequestSessionMintSession;
 };
 
-type OrganizationSsoContext = {
+export type OrganizationSsoContext = {
   userBearerFamily?: 'uts';
   utsInteractiveSso?: { amr: readonly string[] | undefined; ssoOrganizationId?: string };
   signedOrganizationId?: string;
+  utsSignedOrganizationId?: string;
   browserSso?: { ssoOrganizationId?: string; workosOrganizationId?: string };
 };
 
-function organizationSsoProof(ctx: OrganizationSsoContext): SsoProof {
-  if (ctx.userBearerFamily === 'uts') {
-    // A UTS bearer never borrows browser-session proof; only an interactive UTS
-    // bearer carries SSO provenance, and its absence is no proof at all.
-    if (ctx.utsInteractiveSso === undefined) return NO_SSO_PROOF;
-    return interactiveSsoProof({
-      amr: ctx.utsInteractiveSso.amr,
-      tokenOrganizationId: ctx.signedOrganizationId,
-      workosOrganizationId: ctx.utsInteractiveSso.ssoOrganizationId,
-    });
-  }
-  if (ctx.browserSso !== undefined) {
-    return browserSsoProof({
-      kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
-      workosOrganizationId: ctx.browserSso.workosOrganizationId,
-    });
-  }
-  return NO_SSO_PROOF;
+/**
+ * Checks organization membership and live SSO policy concurrently. Membership is
+ * awaited first so a denied caller answers with the membership error without
+ * waiting on SSO; the settled SSO rejection is rethrown only after membership
+ * succeeds, and settling it avoids unhandled rejections.
+ */
+async function assertMemberOrganizationAccessAndSso(
+  ctx: { user: { id: string } } & OrganizationSsoContext,
+  organizationId: string,
+  ssoContext: Parameters<typeof assertOrganizationSso>[0] = failClosedOrganizationSsoContext(ctx)
+): Promise<void> {
+  const ssoSettled = settle(assertOrganizationSso(ssoContext, organizationId));
+  await ensureMemberOrganizationAccess(ctx.user, organizationId);
+  const sso = await ssoSettled;
+  if (!sso.ok) throw sso.error;
 }
 
-const ORGANIZATION_SSO_UNAVAILABLE_MESSAGE = 'Organization SSO policy is unavailable';
+/**
+ * Non-UTS credentials without verified browser-session SSO provenance (legacy
+ * bearer tokens and cookies without `webSessionId`) still answer to an
+ * organization's live SSO policy; an empty `browserSso` makes them fail closed
+ * instead of letting `assertOrganizationSso` skip the policy read. UTS
+ * credentials keep their existing bearer-specific provenance rules.
+ */
+function failClosedOrganizationSsoContext<T extends OrganizationSsoContext>(ctx: T): T {
+  if (ctx.userBearerFamily === 'uts') return personalUtsBearerSsoContext(ctx);
+  if (ctx.browserSso !== undefined) return ctx;
+  return { ...ctx, browserSso: {} };
+}
+
+export function organizationSsoProof(ctx: OrganizationSsoContext): SsoProof {
+  return ssoProofFromContext(ctx);
+}
 
 function organizationSsoUnavailable(cause?: unknown): TRPCError {
   return new TRPCError({
@@ -426,13 +427,7 @@ function organizationSsoUnavailable(cause?: unknown): TRPCError {
 async function resolveSsoPolicies(
   organizationIds: readonly string[]
 ): Promise<Map<string, EffectiveOrganizationSsoPolicy>> {
-  const canonicalIds = [...new Set(organizationIds.map(id => id.toLowerCase()))];
-  if (canonicalIds.length === 0) return new Map<string, EffectiveOrganizationSsoPolicy>();
-  try {
-    return await resolveEffectiveOrganizationSsoPolicies(canonicalIds);
-  } catch {
-    throw organizationSsoUnavailable();
-  }
+  return resolveEffectiveOrganizationSsoPoliciesOrThrow(organizationIds);
 }
 
 /**
@@ -674,37 +669,37 @@ async function mintRelayTicket(
   if (ctx.userBearerFamily === 'uts' && relayGrant === undefined) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'A relay ticket needs a revocable grant' });
   }
+  const relayGrantSsoAuthenticated =
+    ctx.utsInteractiveSso !== undefined && amrSatisfiesSso(ctx.utsInteractiveSso.amr);
+  const relayGrantSsoOrganizationId =
+    relayGrantSsoAuthenticated && ctx.utsInteractiveSso?.ssoOrganizationId !== undefined
+      ? ctx.utsInteractiveSso.ssoOrganizationId
+      : undefined;
   // A read-only UTS caller gets a ticket whose socket may subscribe but never command.
   const budget = { budgetStartedAt, budgetMs };
   if (ctx.utsVerifiedScope === KILO_API_UTS_SCOPES.cloudAgentSessionsRead) {
-    return mintWebTicket(ctx.user.id, { subscriptionOnly: true, relayGrant, ...budget });
+    return mintWebTicket(ctx.user.id, {
+      subscriptionOnly: true,
+      relayGrant,
+      relayGrantSsoAuthenticated,
+      relayGrantSsoOrganizationId,
+      ...budget,
+    });
   }
   const selected = ctx.interactiveUtsBrowser;
   return mintWebTicket(
     ctx.user.id,
     selected
       ? { browser: ctx, ...budget }
-      : { relayGrant, deviceSessionId: ctx.deviceSessionId, ...budget }
+      : {
+          relayGrant,
+          relayGrantSsoAuthenticated,
+          relayGrantSsoOrganizationId,
+          deviceSessionId: ctx.deviceSessionId,
+          ...budget,
+        }
   );
 }
-
-const scopedRosterSessionSchema = z.object({
-  sessionId: z.string().min(1),
-  organizationId: z.uuid().nullable(),
-  title: z.string().nullable(),
-  connectionId: z.uuid(),
-  fence: z.uuid(),
-  worktreeId: z.string().nullable(),
-  status: z.string().nullable(),
-  lastActivityAt: z.string().nullable(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-  parentSessionId: z.string().nullable(),
-  createdOnPlatform: z.string().nullable(),
-  leaseExpiresAt: z.string().min(1),
-});
-
-const scopedRosterResponseSchema = z.object({ sessions: z.array(scopedRosterSessionSchema) });
 
 /**
  * Read one exact tenant's live roster. Requires an interactive UTS browser
@@ -810,7 +805,8 @@ export const activeSessionsRouter = createTRPCRouter({
     .query(async ({ ctx, input, signal }): Promise<{ sessions: ActiveSession[] }> => {
       const requestedOrganizationId = input?.organizationId;
       const includeCloudAgentSessions = input?.includeCloudAgentSessions === true;
-      const signedOrganizationId = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+      const sessionId = input?.sessionId;
+      const signedOrganizationId = signedOrganizationIdFromContext(ctx);
       // A tenant-bound credential never reads a personal or foreign context.
       if (signedOrganizationId !== undefined) {
         if (requestedOrganizationId === null) {
@@ -855,70 +851,121 @@ export const activeSessionsRouter = createTRPCRouter({
             throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
           }
           assertSignedOrganizationTarget(ctx, organizationId);
-          await ensureMemberOrganizationAccess(ctx.user, organizationId);
           // A personal token proves SSO only through the interactive sign-in it
           // carries; without one it never reads a roster that requires SSO.
-          await assertOrganizationSso(personalUtsBearerSsoContext(ctx), organizationId);
+          await assertMemberOrganizationAccessAndSso(
+            ctx,
+            organizationId,
+            personalUtsBearerSsoContext(ctx)
+          );
         }
         return listActiveSessions({
           userId: ctx.user.id,
           organizationId: organizationId ?? null,
           includeCloudAgentSessions,
           signal,
+          ...(sessionId === undefined ? {} : { sessionId }),
           ...(deadlineAt === undefined ? {} : { deadlineAt }),
         });
       }
       if (ctx.interactiveUtsBrowser === true) {
         // An omitted organization on an interactive UTS browser read is the
-        // caller's personal scope, never the account-wide roster.
+        // caller's personal scope, never the account-wide roster. Merge the
+        // tenant-scoped roster with the exact-tenant UserConnectionDO/cloud
+        // list so VS Code and CLI hosts that still connect to `/api/user/cli`
+        // remain visible while scoped-roster rows keep precedence (and their
+        // interrupt fence) on ID collision.
         const rosterOrganizationId = organizationId ?? null;
         if (rosterOrganizationId !== null) {
           assertSignedOrganizationTarget(ctx, rosterOrganizationId);
-          await ensureMemberOrganizationAccess(ctx.user, rosterOrganizationId);
-          await assertOrganizationSso(ctx, rosterOrganizationId);
+          await assertMemberOrganizationAccessAndSso(ctx, rosterOrganizationId);
         }
-        const { sessions } = await listScopedRoster(
-          ctx,
-          rosterOrganizationId,
-          AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS)
-        );
+        const [scopedResult, legacyOutcome] = await Promise.all([
+          listScopedRoster(
+            ctx,
+            rosterOrganizationId,
+            AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS)
+          ),
+          listActiveSessions({
+            userId: ctx.user.id,
+            organizationId: rosterOrganizationId,
+            includeCloudAgentSessions,
+            signal,
+            ...(sessionId === undefined ? {} : { sessionId }),
+            ...(deadlineAt === undefined ? {} : { deadlineAt }),
+          }).then(
+            value => ({ ok: true as const, value }),
+            error => ({ ok: false as const, error })
+          ),
+        ]);
+        const scopedSessions: ActiveSession[] = scopedResult.sessions
+          .filter(
+            row =>
+              row.parentSessionId === null &&
+              (sessionId === undefined || row.sessionId === sessionId)
+          )
+          .map(row => ({
+            id: row.sessionId,
+            organizationId: row.organizationId,
+            title: row.title ?? 'Untitled session',
+            status: row.status ?? 'idle',
+            connectionId: row.connectionId,
+            scopedRosterWorktreeId: row.worktreeId,
+            scopedRosterFence: row.fence,
+            createdOnPlatform: row.createdOnPlatform ?? undefined,
+            lastActivityAt: row.lastActivityAt ?? undefined,
+            createdAt: row.createdAt,
+            updatedAt: row.updatedAt,
+          }));
+        if (!legacyOutcome.ok) {
+          if (scopedSessions.length > 0) {
+            console.warn({
+              event: 'active_sessions_legacy_merge_failed',
+              scopedCount: scopedSessions.length,
+              errorClass:
+                legacyOutcome.error instanceof Error ? legacyOutcome.error.name : 'UnknownError',
+            });
+            return { sessions: scopedSessions };
+          }
+          if (
+            legacyOutcome.error instanceof TRPCError &&
+            legacyOutcome.error.code === 'SERVICE_UNAVAILABLE'
+          ) {
+            throw legacyOutcome.error;
+          }
+          // Scoped UTS polling treats non-SERVICE_UNAVAILABLE errors as a terminal refusal that
+          // stops polling; keep transient legacy merge/DB errors retryable instead.
+          throw new TRPCError({
+            code: 'SERVICE_UNAVAILABLE',
+            message: 'Active sessions are temporarily unavailable',
+            cause: legacyOutcome.error,
+          });
+        }
+        const scopedIds = new Set(scopedSessions.map(s => s.id));
         return {
-          sessions: sessions
-            .filter(row => row.parentSessionId === null)
-            .map(row => ({
-              id: row.sessionId,
-              organizationId: row.organizationId,
-              title: row.title ?? 'Untitled session',
-              status: row.status ?? 'idle',
-              connectionId: row.connectionId,
-              scopedRosterWorktreeId: row.worktreeId,
-              scopedRosterFence: row.fence,
-              createdOnPlatform: row.createdOnPlatform ?? undefined,
-              lastActivityAt: row.lastActivityAt ?? undefined,
-              createdAt: row.createdAt,
-              updatedAt: row.updatedAt,
-            })),
+          sessions: [
+            ...scopedSessions,
+            ...legacyOutcome.value.sessions.filter(session => !scopedIds.has(session.id)),
+          ],
         };
       }
       if (typeof organizationId === 'string') {
         assertSignedOrganizationTarget(ctx, organizationId);
-        await ensureOrganizationAccess(ctx, organizationId);
+        await ensureOrganizationAccess(failClosedOrganizationSsoContext(ctx), organizationId);
       }
+      // Keep the filtering read inside the caller's remaining read window.
+      const ssoDeadlineAt = deadlineAt ?? Date.now() + sharedUpstreamBudgetMs(ctx);
       const result = await listActiveSessions({
         userId: ctx.user.id,
         organizationId,
         includeCloudAgentSessions,
         signal,
+        ...(sessionId === undefined ? {} : { sessionId }),
         ...(deadlineAt === undefined ? {} : { deadlineAt }),
       });
       if (organizationId !== undefined) return result;
       return {
-        sessions: await filterActiveSessionsByOrganizationSso(
-          ctx,
-          result.sessions,
-          // Keep the filtering read inside the caller's remaining read window.
-          deadlineAt ?? Date.now() + sharedUpstreamBudgetMs(ctx)
-        ),
+        sessions: await filterActiveSessionsByOrganizationSso(ctx, result.sessions, ssoDeadlineAt),
       };
     }),
 
@@ -933,8 +980,7 @@ export const activeSessionsRouter = createTRPCRouter({
       // organization-bound credential before any data read.
       assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId !== null) {
-        await ensureMemberOrganizationAccess(ctx.user, input.organizationId);
-        await assertOrganizationSso(ctx, input.organizationId);
+        await assertMemberOrganizationAccessAndSso(ctx, input.organizationId);
       }
       return buildHomeWidgetResponseForUser({
         userId: ctx.user.id,
@@ -1107,23 +1153,14 @@ export const activeSessionsRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       if (input.organizationId !== null) {
         assertSignedOrganizationTarget(ctx, input.organizationId);
-        await ensureMemberOrganizationAccess(ctx.user, input.organizationId);
-        await assertOrganizationSso(ctx, input.organizationId);
+        await assertMemberOrganizationAccessAndSso(ctx, input.organizationId);
       }
       const budgetSignal = AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
       return listScopedRoster(ctx, input.organizationId, budgetSignal);
     }),
 
   interruptScopedSession: baseProcedure
-    .input(
-      z.strictObject({
-        organizationId: z.uuid().nullable(),
-        sessionId: z.string().min(1).max(255),
-        worktreeId: z.string().min(1).max(255).nullable(),
-        connectionId: z.uuid(),
-        fence: z.uuid(),
-      })
-    )
+    .input(rosterSelectionSchema)
     .mutation(async ({ ctx, input }) => {
       if (ctx.interactiveUtsBrowser !== true) {
         throw new TRPCError({
@@ -1133,8 +1170,7 @@ export const activeSessionsRouter = createTRPCRouter({
       }
       if (input.organizationId !== null) {
         assertSignedOrganizationTarget(ctx, input.organizationId);
-        await ensureMemberOrganizationAccess(ctx.user, input.organizationId);
-        await assertOrganizationSso(ctx, input.organizationId);
+        await assertMemberOrganizationAccessAndSso(ctx, input.organizationId);
       }
       const signal = AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
       const { token } = await mintSessionIngestBrowserToken(
@@ -1144,10 +1180,9 @@ export const activeSessionsRouter = createTRPCRouter({
         input.organizationId
       );
       const root = `${sessionIngestWorkerUrl()}/api/sessions/active/scoped`;
-      async function post(path: string, input: unknown, status: number) {
-        let response: Response;
+      async function send(path: string, input: unknown): Promise<Response> {
         try {
-          response = await fetchWithinBudget(
+          return await fetchWithinBudget(
             `${root}/${path}`,
             {
               method: 'POST',
@@ -1166,6 +1201,8 @@ export const activeSessionsRouter = createTRPCRouter({
             cause: error,
           });
         }
+      }
+      async function expectStatus(response: Response, status: number): Promise<Response> {
         if (response.status === status) return response;
         await response.body?.cancel().catch(() => undefined);
         if (response.status === 409) {
@@ -1185,22 +1222,32 @@ export const activeSessionsRouter = createTRPCRouter({
           message: 'Could not reach the live CLI session',
         });
       }
-      const minted = await post('interrupt-ticket', { ...input, command: 'interrupt' }, 201);
-      let rawTicket: unknown;
-      try {
-        rawTicket = await readJsonWithinBudget(
-          minted,
-          CONTROL_PLANE_UPSTREAM_BUDGET_MS,
-          CONTROL_PLANE_UPSTREAM_BUDGET_MS
+      let response = await send('interrupt', { ...input, command: 'interrupt' });
+      if (response.status === 400) {
+        // Pre-collapse session-ingest workers reject direct selection bodies. Keep the
+        // two-step ticket flow as a fallback until every worker accepts the single request.
+        await response.body?.cancel().catch(() => undefined);
+        const minted = await expectStatus(
+          await send('interrupt-ticket', { ...input, command: 'interrupt' }),
+          201
         );
-      } catch (error) {
-        if (error instanceof ServiceFetchTimeoutError) logUpstreamTimeout(error, 'instances');
-        throw bodyReadFailureError(error, 'Invalid interrupt ticket');
+        let rawTicket: unknown;
+        try {
+          rawTicket = await readJsonWithinBudget(
+            minted,
+            CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+            CONTROL_PLANE_UPSTREAM_BUDGET_MS
+          );
+        } catch (error) {
+          if (error instanceof ServiceFetchTimeoutError) logUpstreamTimeout(error, 'instances');
+          throw bodyReadFailureError(error, 'Invalid interrupt ticket');
+        }
+        const ticket = interruptTicketResponseSchema.safeParse(rawTicket);
+        if (!ticket.success)
+          throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid interrupt ticket' });
+        response = await send('interrupt', ticket.data);
       }
-      const ticket = z.object({ ticket: z.string().min(1).max(128) }).safeParse(rawTicket);
-      if (!ticket.success)
-        throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid interrupt ticket' });
-      await post('interrupt', ticket.data, 204);
+      await expectStatus(response, 204);
       return { interrupted: true };
     }),
 });

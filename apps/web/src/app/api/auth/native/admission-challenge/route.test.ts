@@ -8,11 +8,14 @@ import { POST } from './route';
 
 const mockIssueAdmissionChallenge = jest.mocked(issueAdmissionChallenge);
 
-function createRequest(headers: Record<string, string>): Request {
+function createRequest(
+  headers: Record<string, string>,
+  body = JSON.stringify({ platform: 'ios' })
+): Request {
   return new Request('http://localhost:3000/api/auth/native/admission-challenge', {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...headers },
-    body: JSON.stringify({ platform: 'ios' }),
+    body,
   });
 }
 
@@ -20,6 +23,44 @@ describe('POST /api/auth/native/admission-challenge', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockIssueAdmissionChallenge.mockResolvedValue({ challenge: 'challenge-1', expiresIn: 120 });
+  });
+
+  it('rejects oversized JSON without issuing a challenge', async () => {
+    const response = await POST(createRequest({}, ' '.repeat(1024) + '{"platform":"ios"}'));
+
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ error: 'PAYLOAD_TOO_LARGE' });
+    expect(mockIssueAdmissionChallenge).not.toHaveBeenCalled();
+  });
+
+  it('refuses a submission a browser declares cross-origin without spending a challenge', async () => {
+    for (const headers of [
+      { 'sec-fetch-site': 'cross-site' },
+      { origin: 'https://evil.example', host: 'localhost:3000' },
+    ] as Record<string, string>[]) {
+      const response = await POST(createRequest(headers));
+      expect(response.status).toBe(403);
+    }
+    expect(mockIssueAdmissionChallenge).not.toHaveBeenCalled();
+  });
+
+  it.each(['ios', 'android'])('accepts the %s platform', async platform => {
+    const response = await POST(createRequest({}, JSON.stringify({ platform })));
+
+    expect(response.status).toBe(200);
+    expect(mockIssueAdmissionChallenge).toHaveBeenCalled();
+  });
+
+  it.each([
+    ['missing', {}],
+    ['empty', { platform: '' }],
+    ['unrecognized', { platform: 'windows' }],
+  ])('rejects %s platform without issuing a challenge', async (_label, body) => {
+    const response = await POST(createRequest({}, JSON.stringify(body)));
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'INVALID_REQUEST' });
+    expect(mockIssueAdmissionChallenge).not.toHaveBeenCalled();
   });
 
   it('issues the challenge for the platform-observed address', async () => {

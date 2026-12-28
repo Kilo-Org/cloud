@@ -1,7 +1,7 @@
 import {
-  MAX_AUDIENCES_PER_MINT,
   MintRequestSchema,
   STS_SCOPE_REGISTRY,
+  TOKEN_SIGNER_DEADLINE_MS,
   isRegisteredStsScope,
   type IssuedToken,
   type MintDeniedReason,
@@ -9,10 +9,9 @@ import {
   type MintResult,
   type StsScopeRegistry,
 } from '@kilocode/sts-contracts';
-import { DENIAL_FIELD_MAX_LENGTH, recordDenial, type TokenDenial } from '../audit/denials';
+import { recordDenial, type TokenDenial } from '../audit/denials';
 import {
   MIN_TOKEN_LIFETIME_SECONDS,
-  TOKEN_SIGNER_DEADLINE_MS,
   TOKEN_SIGNER_RETRY_AFTER_SECONDS,
   TOKEN_SIGNER_SLOW_MS,
 } from '../constants';
@@ -20,7 +19,7 @@ import { mintDoCapability } from '../dos/capability-auth';
 import { getTokenSignerStub, pickTokenSignerShard, tokenSignerObjectName } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 import { policyIndex } from '../policy';
-import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
+import { mintPolicyIdentityDigest, type PolicyIndex } from '../policy/load';
 import type { Policy } from '../policy/schema';
 import { callWithDeadline } from '../rpc';
 
@@ -115,31 +114,15 @@ export async function serveMint(
     request: unknown;
     waitUntil: (promise: Promise<unknown>) => void;
     authority: MintAuthority;
+    /**
+     * Synchronous gate evaluated after the request is valid, allowed by policy, and within the
+     * mint rate limit, immediately before the signer hop. A non-null result refuses the call
+     * without minting; `invalid_request` refusals record no policy denials.
+     */
+    beforeSign?: () => MintResult | null;
   }
 ): Promise<MintResult> {
-  const { caller, request, waitUntil, authority } = input;
-  if (typeof request !== 'object' || request === null || !('tokens' in request)) {
-    return { status: 'invalid_request' };
-  }
-  const { tokens: entries } = request;
-  if (!Array.isArray(entries) || entries.length === 0 || entries.length > MAX_AUDIENCES_PER_MINT) {
-    return { status: 'invalid_request' };
-  }
-  const boundedEntries: readonly unknown[] = entries;
-  for (const entry of boundedEntries) {
-    if (
-      typeof entry !== 'object' ||
-      entry === null ||
-      !('audience' in entry) ||
-      typeof entry.audience !== 'string' ||
-      entry.audience.length > DENIAL_FIELD_MAX_LENGTH ||
-      !('scope' in entry) ||
-      typeof entry.scope !== 'string' ||
-      entry.scope.length > DENIAL_FIELD_MAX_LENGTH
-    ) {
-      return { status: 'invalid_request' };
-    }
-  }
+  const { caller, request, waitUntil, authority, beforeSign } = input;
   const parsed = MintRequestSchema.safeParse(request);
   if (!parsed.success) return { status: 'invalid_request' };
 
@@ -169,26 +152,39 @@ export async function serveMint(
       recordRefusals(env, config, caller, decisions, waitUntil);
       return { status: 'unavailable', retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS };
     }
+    if (beforeSign !== undefined) {
+      const refusal = beforeSign();
+      if (refusal !== null) {
+        if (refusal.status !== 'invalid_request') {
+          recordRefusals(env, config, caller, decisions, waitUntil);
+        }
+        return refusal;
+      }
+    }
     const shard = pickTokenSignerShard();
     const started = performance.now();
-    // Rollout step 2: bind the digest of the exact policy that admitted this caller. The
-    // signer still accepts an absent digest from a draining older isolate (step 3 requires it).
-    const identityDigest = await policyIdentityDigest(policy);
-    const outcome = await callWithDeadline(
-      async () =>
-        await getTokenSignerStub(env, config, shard).mint(
-          {
-            environment: config.environment,
-            workload: caller.workload,
-            identity: caller.identity,
-            attestationExp: caller.attestationExp,
-            request: { tokens: allowed.map(({ audience, scope }) => ({ audience, scope })) },
-            policyIdentityDigest: identityDigest,
+    // Bind the digest of the exact policy that admitted this caller; the signer refuses absent
+    // or mismatched digests.
+    const outcome = await callWithDeadline(async () => {
+      const [identityDigest, capability] = await Promise.all([
+        mintPolicyIdentityDigest(policy),
+        mintDoCapability(env, 'TokenSignerDO', 'mint', tokenSignerObjectName(config, shard)),
+      ]);
+      return await getTokenSignerStub(env, config, shard).mint(
+        {
+          environment: config.environment,
+          workload: caller.workload,
+          identity: caller.identity,
+          attestationExp: caller.attestationExp,
+          request: {
+            tokens: allowed.map(({ audience, scope }) => ({ audience, scope })),
+            ...(parsed.data.dpopJkt !== undefined ? { dpopJkt: parsed.data.dpopJkt } : {}),
           },
-          await mintDoCapability(env, 'TokenSignerDO', 'mint', tokenSignerObjectName(config, shard))
-        ),
-      TOKEN_SIGNER_DEADLINE_MS
-    );
+          policyIdentityDigest: identityDigest,
+        },
+        capability
+      );
+    }, TOKEN_SIGNER_DEADLINE_MS);
     signerElapsedMs = Math.round(performance.now() - started);
     const signerOutcome = outcome.status === 'answered' ? outcome.value.status : outcome.status;
     if (signerElapsedMs >= TOKEN_SIGNER_SLOW_MS) {

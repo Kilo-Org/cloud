@@ -2,6 +2,7 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import type { User } from '@kilocode/db/schema';
 import { captureException } from '@sentry/nextjs';
@@ -20,6 +21,9 @@ import {
   buildIntegrationOAuthConnectErrorPath,
   buildInteractiveOrganizationSsoContext,
   organizationAccessDenialErrorCode,
+  OrganizationIdSchema,
+  invalidOrganizationIdResponse,
+  parseOptionalOrganizationId,
   redirectToSignInForOAuthConnect,
   signedOrganizationScopeMismatchResponse,
   type SignedOrganizationScopeCredential,
@@ -39,7 +43,7 @@ import type { Owner } from '@/lib/integrations/core/types';
 type AuthenticatedOAuthUser = User;
 
 const GitLabOAuthConnectPostBodySchema = z.object({
-  organizationId: z.string().max(128).optional(),
+  organizationId: OrganizationIdSchema.optional(),
   instanceUrl: z.string().max(2048).optional(),
   clientId: z.string().max(512).optional(),
   clientSecret: z.string().max(512).optional(),
@@ -81,6 +85,9 @@ type GitLabConnectCaller = {
  */
 export async function handleGitLabOAuthConnect(request: NextRequest) {
   const searchParams = request.nextUrl.searchParams;
+  const parsed = parseOptionalOrganizationId(searchParams.get('organizationId'));
+  if (!parsed.ok) return invalidOrganizationIdResponse();
+  const { organizationId } = parsed;
 
   try {
     const auth = await getUserFromAuth({ adminOnly: false });
@@ -90,15 +97,10 @@ export async function handleGitLabOAuthConnect(request: NextRequest) {
 
       return redirectToSignInForOAuthConnect(
         request,
-        hasLegacyQueryCredentials
-          ? buildGitLabDetailCallbackPath(searchParams.get('organizationId'))
-          : undefined
+        hasLegacyQueryCredentials ? buildGitLabDetailCallbackPath(organizationId) : undefined
       );
     }
-    const scopeMismatch = signedOrganizationScopeMismatchResponse(
-      auth,
-      searchParams.get('organizationId')
-    );
+    const scopeMismatch = signedOrganizationScopeMismatchResponse(auth, organizationId);
     if (scopeMismatch) return scopeMismatch;
 
     return await startGitLabOAuthConnect(request, {
@@ -120,7 +122,9 @@ export async function startGitLabOAuthConnect(
   { user, shellSession, ssoContext }: GitLabConnectCaller
 ): Promise<Response> {
   const searchParams = request.nextUrl.searchParams;
-  const organizationId = searchParams.get('organizationId');
+  const parsed = parseOptionalOrganizationId(searchParams.get('organizationId'));
+  if (!parsed.ok) return invalidOrganizationIdResponse();
+  const { organizationId } = parsed;
   const instanceUrl = searchParams.get('instanceUrl') || undefined;
   const returnToParam = searchParams.get('returnTo') || undefined;
   const returnTo = shellSession
@@ -153,7 +157,9 @@ export async function startGitLabOAuthConnect(
 
 /** The redirect an aborted connect lands on: the shell page when the shell started it. */
 function gitLabConnectFailure(request: NextRequest, error: unknown): Response {
-  const organizationId = request.nextUrl.searchParams.get('organizationId');
+  const parsed = parseOptionalOrganizationId(request.nextUrl.searchParams.get('organizationId'));
+  if (!parsed.ok) return invalidOrganizationIdResponse();
+  const { organizationId } = parsed;
   console.error('Error initiating GitLab OAuth:', error);
 
   const denialCode = organizationAccessDenialErrorCode(error);
@@ -179,7 +185,7 @@ function gitLabConnectFailure(request: NextRequest, error: unknown): Response {
   return NextResponse.redirect(
     new URL(
       buildIntegrationOAuthConnectErrorPath(PLATFORM.GITLAB, organizationId, errorCode),
-      request.url
+      APP_URL
     )
   );
 }
@@ -197,7 +203,7 @@ export async function handleGitLabOAuthConnectPost(request: NextRequest): Promis
       ssoContext: buildInteractiveOrganizationSsoContext(auth),
     });
   } catch (error) {
-    return gitLabConnectPostFailure(request, error);
+    return gitLabConnectPostFailure(error, { organizationId: null, hasCustomCredentials: false });
   }
 }
 
@@ -217,6 +223,9 @@ export async function startGitLabOAuthConnectPost(
     const parsedBody = GitLabOAuthConnectPostBodySchema.safeParse(rawBody);
 
     if (!parsedBody.success) {
+      if (parsedBody.error.issues.some(issue => issue.path[0] === 'organizationId')) {
+        return invalidOrganizationIdResponse();
+      }
       return NextResponse.json({ error: 'Invalid GitLab OAuth request' }, { status: 400 });
     }
 
@@ -256,20 +265,16 @@ export async function startGitLabOAuthConnectPost(
     }
     return response;
   } catch (error) {
-    return gitLabConnectPostFailure(request, error, {
-      organizationId: organizationId,
+    return gitLabConnectPostFailure(error, {
+      organizationId,
       hasCustomCredentials,
     });
   }
 }
 
 function gitLabConnectPostFailure(
-  request: NextRequest,
   error: unknown,
-  context: { organizationId: string | null; hasCustomCredentials: boolean } = {
-    organizationId: request.nextUrl.searchParams.get('organizationId'),
-    hasCustomCredentials: false,
-  }
+  context: { organizationId: string | null; hasCustomCredentials: boolean }
 ): Response {
   console.error('Error initiating GitLab OAuth:', error);
 
@@ -292,7 +297,7 @@ function gitLabConnectPostFailure(
 }
 
 function buildGitLabDetailCallbackPath(organizationId: string | null): string {
-  if (organizationId) {
+  if (organizationId && OrganizationIdSchema.safeParse(organizationId).success) {
     return `/organizations/${organizationId}/integrations/gitlab`;
   }
 

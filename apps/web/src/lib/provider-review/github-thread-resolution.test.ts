@@ -58,6 +58,7 @@ jest.mock('@/lib/integrations/platforms/github/app-identity', () => {
 });
 
 import {
+  createGitHubThreadResolutionClient,
   readGitHubChangedPaths,
   readGitHubThreadResolutionState,
   recheckGitHubCandidate,
@@ -146,6 +147,8 @@ async function readState() {
     installationId: 'inst-1',
     appType: 'standard',
     repositoryId: 123,
+    integrationId: 'int-1',
+    purpose: 'workflow',
     owner: 'o',
     repo: 'r',
     prNumber: 1,
@@ -158,6 +161,7 @@ beforeEach(() => {
   mockPullsGet.mockResolvedValue({
     data: { state: 'open', merged: false, draft: false, head: { sha: PINNED } },
   });
+  mockGetReviewComment.mockResolvedValue({ data: comment() });
   mockListReviewComments.mockResolvedValue({ data: [comment()] });
   mockListReviews.mockResolvedValue({ data: [review()] });
   mockThreads([thread()]);
@@ -199,6 +203,8 @@ describe('GitHub egress routing', () => {
       installationId: 'inst-1',
       appType: 'standard',
       repositoryId: 123,
+      integrationId: 'int-1',
+      purpose: 'workflow',
       threadId: 'THREAD_1',
     });
 
@@ -207,6 +213,57 @@ describe('GitHub egress routing', () => {
       request: { fetch: egress },
       log: expect.any(Object),
     });
+  });
+
+  it('resolves the egress route while the installation token is minting', async () => {
+    const egress = async () => Response.json({});
+    mockEgressForInstallation.mockResolvedValue(egress);
+    let resolveToken!: (value: unknown) => void;
+    (generateGitHubRepositoryInstallationToken as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveToken = resolve;
+        })
+    );
+
+    const pending = createGitHubThreadResolutionClient({
+      installationId: 'inst-1',
+      appType: 'standard',
+      repositoryId: 123,
+      integrationId: 'int-1',
+      purpose: 'workflow',
+    });
+    await Promise.resolve();
+
+    expect(mockEgressForInstallation).toHaveBeenCalledWith('inst-1');
+    expect(mockConstructed).not.toHaveBeenCalled();
+
+    resolveToken({ token: 'installation-token', expires_at: '2099-01-01T00:00:00Z' });
+    await pending;
+
+    expect(mockConstructed).toHaveBeenCalledWith({
+      auth: 'installation-token',
+      request: { fetch: egress },
+      log: expect.any(Object),
+    });
+  });
+
+  it('binds the repository installation token to the integration and purpose', async () => {
+    await createGitHubThreadResolutionClient({
+      installationId: 'inst-1',
+      appType: 'standard',
+      repositoryId: 123,
+      integrationId: 'int-1',
+      purpose: 'code_review',
+    });
+
+    expect(generateGitHubRepositoryInstallationToken).toHaveBeenCalledWith(
+      'inst-1',
+      123,
+      'standard',
+      'int-1',
+      'code_review'
+    );
   });
 });
 
@@ -374,17 +431,20 @@ describe('recheckGitHubCandidate', () => {
     reviewedHeadSha: PREVIOUS,
   };
 
-  function recheck() {
+  function recheck(overrides: Record<string, unknown> = {}) {
     return recheckGitHubCandidate({
       installationId: 'inst-1',
       appType: 'standard',
       repositoryId: 123,
+      integrationId: 'int-1',
+      purpose: 'workflow',
       owner: 'o',
       repo: 'r',
       prNumber: 1,
       pinnedHeadSha: PINNED,
       candidate,
       expectedBotUserId: '4242',
+      ...overrides,
     });
   }
 
@@ -442,6 +502,92 @@ describe('recheckGitHubCandidate', () => {
     });
     await expect(recheck()).resolves.toEqual({ ok: false, reason: 'not_app_owned' });
   });
+
+  it('reads the thread and root comment concurrently', async () => {
+    let resolveThread: ((value: unknown) => void) | undefined;
+    let resolveComment: ((value: unknown) => void) | undefined;
+    mockRequest.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveThread = resolve;
+        })
+    );
+    mockGetReviewComment.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveComment = resolve;
+        })
+    );
+
+    const pending = recheck();
+    for (let i = 0; i < 100 && (!resolveThread || !resolveComment); i += 1) {
+      await Promise.resolve();
+    }
+
+    expect(resolveThread).toBeDefined();
+    expect(resolveComment).toBeDefined();
+    resolveThread?.({ data: { data: { node: thread() } } });
+    resolveComment?.({ data: comment() });
+    await expect(pending).resolves.toEqual({
+      ok: true,
+      threadId: 'THREAD_1',
+      rootCommentId: '900',
+    });
+  });
+
+  it('returns the thread rejection even when the root comment read fails', async () => {
+    mockGetReviewComment.mockRejectedValue(new Error('404'));
+    mockThreads([thread({ comments: { totalCount: 2, nodes: [{ fullDatabaseId: '900' }] } })]);
+
+    await expect(recheck()).resolves.toEqual({ ok: false, reason: 'thread_replied' });
+  });
+
+  it('reuses a supplied client without minting installation auth', async () => {
+    const client = await createGitHubThreadResolutionClient({
+      installationId: 'inst-1',
+      appType: 'standard',
+      repositoryId: 123,
+      integrationId: 'int-1',
+      purpose: 'workflow',
+    });
+    (generateGitHubRepositoryInstallationToken as jest.Mock).mockClear();
+    mockConstructed.mockClear();
+    mockCompareCommits.mockResolvedValue({
+      data: { status: 'ahead', files: [{ filename: 'src/a.ts' }] },
+    });
+    mockGetReviewComment.mockResolvedValue({ data: comment() });
+    mockThreads([thread()]);
+
+    await readGitHubChangedPaths({
+      installationId: 'inst-1',
+      appType: 'standard',
+      repositoryId: 123,
+      integrationId: 'int-1',
+      purpose: 'workflow',
+      owner: 'o',
+      repo: 'r',
+      baseSha: PREVIOUS,
+      headSha: PINNED,
+      client,
+    });
+    await expect(recheck({ client })).resolves.toEqual({
+      ok: true,
+      threadId: 'THREAD_1',
+      rootCommentId: '900',
+    });
+    await resolveGitHubThread({
+      installationId: 'inst-1',
+      appType: 'standard',
+      repositoryId: 123,
+      integrationId: 'int-1',
+      purpose: 'workflow',
+      threadId: 'THREAD_1',
+      client,
+    });
+
+    expect(generateGitHubRepositoryInstallationToken).not.toHaveBeenCalled();
+    expect(mockConstructed).not.toHaveBeenCalled();
+  });
 });
 
 describe('readGitHubChangedPaths', () => {
@@ -456,6 +602,8 @@ describe('readGitHubChangedPaths', () => {
       installationId: 'inst-1',
       appType: 'standard',
       repositoryId: 123,
+      integrationId: 'int-1',
+      purpose: 'workflow',
       owner: 'o',
       repo: 'r',
       baseSha: PREVIOUS,
@@ -476,6 +624,8 @@ describe('readGitHubChangedPaths', () => {
         installationId: 'inst-1',
         appType: 'standard',
         repositoryId: 123,
+        integrationId: 'int-1',
+        purpose: 'workflow',
         owner: 'o',
         repo: 'r',
         baseSha: PREVIOUS,
@@ -491,6 +641,8 @@ describe('readGitHubChangedPaths', () => {
         installationId: 'inst-1',
         appType: 'standard',
         repositoryId: 123,
+        integrationId: 'int-1',
+        purpose: 'workflow',
         owner: 'o',
         repo: 'r',
         baseSha: PREVIOUS,
@@ -508,6 +660,8 @@ describe('resolveGitHubThread', () => {
         installationId: 'inst-1',
         appType: 'standard',
         repositoryId: 123,
+        integrationId: 'int-1',
+        purpose: 'workflow',
         threadId: 'THREAD_1',
       })
     ).rejects.toThrow('GitHub did not confirm the resolve mutation');

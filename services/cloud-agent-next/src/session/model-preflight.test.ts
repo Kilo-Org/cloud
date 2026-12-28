@@ -420,4 +420,41 @@ describe('modern preflight token renewal', () => {
       expect(assertKiloModelAvailable).not.toHaveBeenCalled();
     }
   );
+
+  it.each([undefined, 'org-1'] as const)(
+    'skips model-catalog preflight for botRuntime sessions (orgId=%s)',
+    async orgId => {
+      const botMetadata: CloudAgentSessionState = {
+        ...metadata,
+        identity: {
+          ...metadata.identity,
+          ...(orgId === undefined ? { orgId: undefined } : { orgId }),
+          createdOnPlatform: 'slack',
+        },
+        auth: { kilocodeToken: 'bot-uts-inference-lease', botRuntime: true },
+      };
+      vi.mocked(fetchSessionMetadata).mockResolvedValue(botMetadata);
+
+      await expect(
+        preflightExistingPromptModel({
+          env,
+          userId: 'user-1',
+          cloudAgentSessionId: botMetadata.identity.sessionId,
+          requestedModel: 'upstage/solar-mini-4-5-free',
+          procedure: 'sendMessageV2',
+        })
+      ).resolves.toBeUndefined();
+      await expect(
+        preflightPreparedInitialPromptModel({
+          env,
+          userId: 'user-1',
+          cloudAgentSessionId: botMetadata.identity.sessionId,
+          procedure: 'initiateFromKilocodeSessionV2',
+        })
+      ).resolves.toBeUndefined();
+
+      expect(getSandboxSessionStub).not.toHaveBeenCalled();
+      expect(assertKiloModelAvailable).not.toHaveBeenCalled();
+    }
+  );
 });

@@ -10,9 +10,15 @@ import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 // says about that capture: it describes the revision the attempt worked
 // against, so a fresher install — in the same response or one that lands while
 // the attempt is pending — retires it without another press.
+type WorktreeCallArgs = {
+  cloudAgentSessionId: string;
+  organizationId?: string;
+};
+
 const requests = vi.hoisted(() => ({
+  getWithRuntimeState: vi.fn(),
   getSession: vi.fn(),
-  getWorktreeChanges: vi.fn(),
+  getWorktreeChanges: vi.fn<(args: WorktreeCallArgs) => Promise<unknown>>(),
   refreshWorktreeChanges: vi.fn(),
 }));
 vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ utsUserId: undefined }) }));
@@ -27,11 +33,10 @@ vi.mock('@/lib/trpc', () => {
     trpcClient: { cloudAgentNext: cloud, organizations: { cloudAgentNext: cloud } },
     useTRPC: () => ({
       cliSessionsV2: {
-        get: {
+        getWithRuntimeState: {
           queryOptions: () => ({
-            queryKey: ['cliSessionsV2', 'get'],
-            queryFn: () =>
-              Promise.resolve({ cloud_agent_session_id: 'ca-1', organization_id: null }),
+            queryKey: ['cliSessionsV2', 'getWithRuntimeState'],
+            queryFn: () => requests.getWithRuntimeState(),
           }),
         },
         getSessionDiff: {
@@ -51,8 +56,19 @@ vi.mock('react-i18next', () => ({
 
 type HookResult = ReturnType<typeof useSessionChangesData>;
 
-function Probe({ holder }: { holder: { current: HookResult | null } }) {
-  holder.current = useSessionChangesData('ses-1');
+type InitialScope = {
+  initialCloudAgentSessionId?: string | null;
+  initialOrganizationId?: string;
+};
+
+function Probe({
+  holder,
+  initialScope,
+}: {
+  holder: { current: HookResult | null };
+  initialScope?: InitialScope;
+}) {
+  holder.current = useSessionChangesData('ses-1', initialScope);
   return null;
 }
 
@@ -76,10 +92,66 @@ async function mount(): Promise<{ holder: { current: HookResult | null } }> {
 
 describe('useSessionChangesData refresh failure', () => {
   beforeEach(() => {
+    requests.getWithRuntimeState.mockReset();
     requests.getSession.mockReset();
     requests.getWorktreeChanges.mockReset();
     requests.refreshWorktreeChanges.mockReset();
-    requests.getSession.mockResolvedValue({ id: 'ca-1' });
+    requests.getWithRuntimeState.mockResolvedValue({
+      cloud_agent_session_id: 'ca-1',
+      organization_id: null,
+      runtimeState: null,
+    });
+  });
+
+  it('starts the worktree read with the initial scope while session metadata is pending', async () => {
+    const metadata = Promise.withResolvers<{
+      cloud_agent_session_id: string | null;
+      organization_id: string | null;
+      runtimeState: null;
+    }>();
+    requests.getWithRuntimeState.mockReturnValue(metadata.promise);
+    requests.getWorktreeChanges.mockResolvedValue({ snapshot: { revision: 1 } });
+
+    const initialOrganizationId = '00000000-0000-4000-8000-000000000001';
+    const authoritativeOrganizationId = '00000000-0000-4000-8000-000000000002';
+    const holder: { current: HookResult | null } = { current: null };
+    await renderWithProviders(
+      createElement(Probe, {
+        holder,
+        initialScope: {
+          initialCloudAgentSessionId: 'cloud-initial',
+          initialOrganizationId,
+        },
+      })
+    );
+
+    // The route already knows the Cloud Agent session, so its capture starts
+    // beside the metadata read instead of waiting behind it.
+    await waitFor(() =>
+      requests.getWorktreeChanges.mock.calls.some(
+        ([args]) =>
+          args.cloudAgentSessionId === 'cloud-initial' &&
+          args.organizationId === initialOrganizationId
+      )
+    );
+    expect(requests.getSession).not.toHaveBeenCalled();
+
+    metadata.resolve({
+      cloud_agent_session_id: 'cloud-resolved',
+      organization_id: authoritativeOrganizationId,
+      runtimeState: null,
+    });
+    await waitFor(() => holder.current?.cloudAgentSessionId === 'cloud-resolved');
+
+    expect(holder.current?.organizationId).toBe(authoritativeOrganizationId);
+    await waitFor(() =>
+      requests.getWorktreeChanges.mock.calls.some(
+        ([args]) =>
+          args.cloudAgentSessionId === 'cloud-resolved' &&
+          args.organizationId === authoritativeOrganizationId
+      )
+    );
+    expect(requests.getSession).not.toHaveBeenCalled();
   });
 
   it('retires the banner when the non-refreshed response carries a newer saved snapshot', async () => {

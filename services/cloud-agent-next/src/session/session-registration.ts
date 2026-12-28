@@ -1,5 +1,7 @@
 import { byocOwnerFields } from '../byoc/owner.js';
+import { formatDefaultSessionTitle } from '../shared/default-session-title.js';
 import { sameOrganizationId } from '../shared/organization-id.js';
+import * as conflicts from './session-conflict.js';
 /**
  * Session creation helpers for the grouped `start` path and retained split
  * `prepareSession` path.
@@ -46,6 +48,7 @@ import {
 } from '../sandbox-selection.js';
 import { assertOrganizationMembership } from '../router/handlers/organization-membership.js';
 import {
+  isOrganizationScopedCredential,
   profileResolutionPolicyForSessionCreateOrigin,
   resolveEffectiveSessionConfiguration,
 } from '../router/handlers/session-creation-preflight.js';
@@ -55,12 +58,15 @@ import {
   recordOperationProgress,
   settleOperation,
   type OutboxEventInput,
+  type SessionOperationIntent,
   type SettleOperationInput,
 } from '@kilocode/db/operation-ledger';
 import type { OperationLedgerRow } from '@kilocode/db/schema';
 import {
   cloudAgentWorktreeProvider,
   cloudAgentWorktreeIdSchema,
+  WORKTREE_ID_PREFIX as WORKTREE_PREFIX,
+  CONTROL_PLANE_SESSION_PREFIX as SESSION_PREFIX,
   type CloudAgentWorktreeId,
   type CreateSessionForCloudAgentParams,
   type CreateSessionForCloudAgentResult,
@@ -79,7 +85,12 @@ import {
 } from '@kilocode/worker-utils/runtime-authorization';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 
-import { agentSandboxProviderSchema, type Env, type SandboxId } from '../types.js';
+import {
+  agentSandboxProviderSchema,
+  type Env,
+  type SandboxId,
+  type TRPCContext,
+} from '../types.js';
 import { sessionIngest } from '../session-ingest-auth.js';
 import { precreateHostedSession } from '../session-sync-hosted-lifecycle.js';
 import {
@@ -300,6 +311,9 @@ export type SessionRegistrationContext = {
   utsPrepareBearer?: string;
   botWorkGrant?: BotWorkGrant;
   botId?: string;
+  hostedTenant?: TRPCContext['hostedTenant'];
+  legacyTokenOrganizationId?: string;
+  utsSessionReaderOrganizationId?: string;
   /** The STS workload that admitted the internal call, when one did. */
   internalServiceWorkload?: string;
 };
@@ -430,12 +444,7 @@ export function assertSessionOperationIdentity(
   row: OperationLedgerRow,
   expected: {
     userId: string;
-    intent:
-      | 'create_cloud'
-      | 'create_worktree_chat'
-      | 'create_workspace_session'
-      | 'continue_workspace_session'
-      | 'delete_workspace_session';
+    intent: SessionOperationIntent;
     organizationId?: string | null;
     resourceKey?: string | null;
   }
@@ -447,7 +456,7 @@ export function assertSessionOperationIdentity(
     !sameOrganizationId(row.organization_id, expected.organizationId) ||
     row.resource_key !== (expected.resourceKey ?? null)
   ) {
-    throw new TRPCError({ code: 'CONFLICT', message: 'operation_key_reuse_mismatch' });
+    throw conflicts.sessionConflict(conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE);
   }
 }
 
@@ -500,11 +509,6 @@ function rethrowAllocationFailure(
   throw error;
 }
 
-/** tRPC CONFLICT with the stable `creation_in_progress` message (plan P1-A-08b). */
-function creationInProgressError(): TRPCError {
-  return new TRPCError({ code: 'CONFLICT', message: 'creation_in_progress' });
-}
-
 /**
  * A ledger row recorded before the plane migration can carry `agent_*`
  * canonical IDs. Those sessions have no control-plane registration path, so a
@@ -512,7 +516,7 @@ function creationInProgressError(): TRPCError {
  */
 function assertStoredControlPlaneSessionId(sessionId: unknown): asserts sessionId is string {
   if (typeof sessionId !== 'string' || !isControlSession(sessionId)) {
-    throw creationInProgressError();
+    throw conflicts.creationInProgress();
   }
 }
 
@@ -781,7 +785,7 @@ function ownershipRequestForCreate(
     cloudAgentSessionId: allocation.cloudAgentSessionId,
     organizationId: input.options?.kilocodeOrganizationId,
     createdOnPlatform: input.options?.createdOnPlatform ?? 'cloud-agent',
-    title: input.ownershipTitle ?? `New session - ${new Date().toISOString()}`,
+    title: input.ownershipTitle ?? formatDefaultSessionTitle(),
     gitUrl: deriveCanonicalRepositoryUrl(input.repository),
     gitBranch:
       input.repository.branch ?? (usesGeneratedBranch ? allocation.generatedBranch : undefined),
@@ -901,7 +905,7 @@ function worktreeEnabledForCreate(
 ): boolean {
   const recorded = row.canonical_result?.[SESSION_CREATE_WORKTREE_ENABLED_KEY];
   if (recorded !== undefined) {
-    if (typeof recorded !== 'boolean') throw creationInProgressError();
+    if (typeof recorded !== 'boolean') throw conflicts.creationInProgress();
     if (recorded && ctx.botId !== undefined) {
       throw new TRPCError({ code: 'BAD_REQUEST', message: 'session_creation_failed' });
     }
@@ -922,7 +926,7 @@ function worktreeEnabledForCreate(
 function finalizationVersionForCreate(row: OperationLedgerRow): 1 | 2 {
   const recorded = row.canonical_result?.[SESSION_CREATE_FINALIZATION_VERSION_KEY];
   if (recorded !== undefined) {
-    if (recorded !== 1 && recorded !== 2) throw creationInProgressError();
+    if (recorded !== 1 && recorded !== 2) throw conflicts.creationInProgress();
     return recorded;
   }
   return canonicalSessionIds(row) ? 1 : 2;
@@ -973,14 +977,13 @@ async function recordParentChildSession(
   }
 }
 
+const worktreeIdOf = (id: string) => `${WORKTREE_PREFIX}${id.slice(SESSION_PREFIX.length)}`;
 function recordedChildWorktreeId(
   row: OperationLedgerRow,
   cloudAgentSessionId: string
 ): CloudAgentWorktreeId | undefined {
   if (row.canonical_result?.[SESSION_CREATE_WORKTREE_ENABLED_KEY] !== true) return undefined;
-  const parsed = cloudAgentWorktreeIdSchema.safeParse(
-    `worktree_${cloudAgentSessionId.slice('workspace_'.length)}`
-  );
+  const parsed = cloudAgentWorktreeIdSchema.safeParse(worktreeIdOf(cloudAgentSessionId));
   return parsed.success ? parsed.data : undefined;
 }
 
@@ -1277,7 +1280,6 @@ async function allocateNewSession(
       ctx.env,
       { userId: ctx.userId, orgId },
       requestedAllocation,
-      input.repository.type,
       capability,
       ctx.executionCtx
     );
@@ -1371,7 +1373,7 @@ async function allocateNewSession(
     rethrowAllocationFailure(ledger, 'sandbox', error);
   }
   const worktreeId = ledger?.worktreeEnabled
-    ? cloudAgentWorktreeIdSchema.parse(`worktree_${cloudAgentSessionId.slice('workspace_'.length)}`)
+    ? cloudAgentWorktreeIdSchema.parse(worktreeIdOf(cloudAgentSessionId))
     : undefined;
   const generatedBranch = `kilo/${await generateBranchSlugFromSeed(worktreeId ?? cloudAgentSessionId)}`;
   const runtimeAuthorization =
@@ -1405,6 +1407,14 @@ async function allocateNewSession(
           input,
           ctx.utsPrepareBearer !== undefined
         ),
+        ...(hasEnvironmentReplayIntentFingerprint(input)
+          ? {
+              [SESSION_CREATE_ENVIRONMENT_REPLAY_FINGERPRINT_KEY]:
+                await sessionCreateIntentFingerprint(input, ctx.utsPrepareBearer !== undefined, {
+                  clientDeclaredProfileOnly: true,
+                }),
+            }
+          : {}),
         ...(isSelectableSandboxAllocation(input.savedSandboxAllocation ?? undefined)
           ? { [SESSION_CREATE_SAVED_ALLOCATION_KEY]: input.savedSandboxAllocation }
           : {}),
@@ -1595,7 +1605,7 @@ async function allocateNewSession(
       if (ledger) {
         await ledger.onTransportFailure();
       }
-      throw creationInProgressError();
+      throw conflicts.creationInProgress();
     }
     // `ready` continues normally.
   } else if (ingestResult !== undefined && ingestResult.status === 'rejected') {
@@ -1675,7 +1685,7 @@ async function rebuildRecordedSessionAllocation(
     typeof sandboxId !== 'string' ||
     !sandboxKindMatchesKey(sandboxId, recordedKind.data)
   ) {
-    throw creationInProgressError();
+    throw conflicts.creationInProgress();
   }
   // A create recorded before shared sandboxes were retired cannot be replayed
   // onto one: every sandbox serves one workspace.
@@ -1693,7 +1703,7 @@ async function rebuildRecordedSessionAllocation(
     !recorded.success ||
     !recordedSandboxAllocationMatchesRequest(recorded.data, requested, replacement)
   ) {
-    throw creationInProgressError();
+    throw conflicts.creationInProgress();
   }
   if (recorded.data !== undefined) {
     const metadata = CurrentSessionMetadataSchema.safeParse({
@@ -1712,7 +1722,7 @@ async function rebuildRecordedSessionAllocation(
       },
       lifecycle: { version: 1, timestamp: Date.now() },
     });
-    if (!metadata.success) throw creationInProgressError();
+    if (!metadata.success) throw conflicts.creationInProgress();
   }
   const worktreeCreate = worktreeEnabledForCreate(input, ctx, row);
   const recordedProvider = agentSandboxProviderSchema.safeParse(sandboxProvider);
@@ -1724,16 +1734,14 @@ async function rebuildRecordedSessionAllocation(
     sandboxId.length === 0 ||
     !recordedProvider.success
   ) {
-    throw creationInProgressError();
+    throw conflicts.creationInProgress();
   }
 
   let worktreeId: CloudAgentWorktreeId | undefined;
   if (worktreeCreate) {
-    const parsed = cloudAgentWorktreeIdSchema.safeParse(
-      `worktree_${cloudAgentSessionId.slice('workspace_'.length)}`
-    );
+    const parsed = cloudAgentWorktreeIdSchema.safeParse(worktreeIdOf(cloudAgentSessionId));
     if (!parsed.success) {
-      throw creationInProgressError();
+      throw conflicts.creationInProgress();
     }
     worktreeId = parsed.data;
   }
@@ -1741,7 +1749,7 @@ async function rebuildRecordedSessionAllocation(
   let initialTurn: AcceptedExecutionTurn | undefined;
   if (input.initialTurn !== undefined) {
     if (typeof initialMessageId !== 'string' || initialMessageId.length === 0) {
-      throw creationInProgressError();
+      throw conflicts.creationInProgress();
     }
     const accepted = acceptInitialTurn(input.initialTurn);
     initialTurn = { ...accepted, messageId: initialMessageId };
@@ -1756,11 +1764,11 @@ async function rebuildRecordedSessionAllocation(
       : sandboxProviderBinding
   );
   if (!parsedBinding.success || parsedBinding.data.kind !== recordedProvider.data) {
-    throw creationInProgressError();
+    throw conflicts.creationInProgress();
   }
   const normalizedBinding = parsedBinding.data;
   const recordedBranch = z.string().min(1).optional().safeParse(canonical.generatedBranch);
-  if (!recordedBranch.success) throw creationInProgressError();
+  if (!recordedBranch.success) throw conflicts.creationInProgress();
   const generatedBranch =
     recordedBranch.data ??
     `kilo/${await generateBranchSlugFromSeed(worktreeId ?? cloudAgentSessionId)}`;
@@ -2065,17 +2073,10 @@ export async function registerNewSession(
   options?: { billingOrigin?: string; signal?: AbortSignal }
 ): Promise<SessionRegistrationResult> {
   assertSupportedSandboxAllocation(rawInput, options, trustedCodeReviewAllocation(ctx));
-  const input = await withTrustedCodeReviewAllocationFallback(rawInput, {
-    env: ctx.env,
-    userId: ctx.userId,
-    repositoryType: rawInput.repository.type,
-    ...(options?.billingOrigin === undefined ? {} : { billingOrigin: options.billingOrigin }),
-    ...(ctx.internalServiceWorkload === undefined
-      ? {}
-      : { internalServiceWorkload: ctx.internalServiceWorkload }),
-    ...(ctx.botWorkGrant === undefined ? {} : { botGrantPlatform: ctx.botWorkGrant.platform }),
-    ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
-  });
+  const input = await withTrustedCodeReviewAllocationFallback(
+    rawInput,
+    trustedCodeReviewFallbackArgs(ctx, options)
+  );
   const reportStore = createCloudAgentReportStore(getPgDb(ctx.env));
   let allocation: NewSessionAllocation;
   try {
@@ -2412,17 +2413,10 @@ export async function startNewSession(
   assertSupportedSandboxAllocation(rawInput, options, trustedCodeReviewAllocation(ctx));
   // A ledger create has resolved the saved allocation already; this is a no-op then.
   const resolved = await withSavedSandboxAllocation(rawInput, savedAllocationArgs(ctx, options));
-  const input = await withTrustedCodeReviewAllocationFallback(resolved, {
-    env: ctx.env,
-    userId: ctx.userId,
-    repositoryType: resolved.repository.type,
-    ...(options?.billingOrigin === undefined ? {} : { billingOrigin: options.billingOrigin }),
-    ...(ctx.internalServiceWorkload === undefined
-      ? {}
-      : { internalServiceWorkload: ctx.internalServiceWorkload }),
-    ...(ctx.botWorkGrant === undefined ? {} : { botGrantPlatform: ctx.botWorkGrant.platform }),
-    ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
-  });
+  const input = await withTrustedCodeReviewAllocationFallback(
+    resolved,
+    trustedCodeReviewFallbackArgs(ctx, options)
+  );
   const reportStore = ledger?.reportStore ?? createCloudAgentReportStore(getPgDb(ctx.env));
   const allocation = await allocateSessionForCreate(input, ctx, reportStore, options, ledger);
   return registerAndAdmitInitialTurn(input, ctx, reportStore, options, allocation, ledger);
@@ -2434,6 +2428,15 @@ export async function startNewSession(
  * its own intent before replaying, takeover, reconciliation, or effect execution.
  */
 export const SESSION_CREATE_INTENT_FINGERPRINT_KEY = 'createIntentFingerprint';
+/**
+ * Client-intent fingerprint recorded alongside the main fingerprint for hosted
+ * environment selections. It excludes server-resolved profile fields so a
+ * stale-revision replay of a completed create does not conflict when an
+ * environment edit changed those fields; the resolved environment is unused
+ * by replay.
+ */
+export const SESSION_CREATE_ENVIRONMENT_REPLAY_FINGERPRINT_KEY =
+  'createIntentEnvironmentReplayFingerprint';
 export const SESSION_CREATE_WORKTREE_ENABLED_KEY = 'worktreeEnabled';
 export const SESSION_CREATE_FINALIZATION_VERSION_KEY = 'finalizationVersion';
 /**
@@ -2459,6 +2462,22 @@ function savedAllocationArgs(
     ctx: ctx.executionCtx,
     userId: ctx.userId,
     ...(options?.billingOrigin ? { billingOrigin: options.billingOrigin } : {}),
+  };
+}
+
+function trustedCodeReviewFallbackArgs(
+  ctx: SessionRegistrationContext,
+  options?: { billingOrigin?: string }
+) {
+  return {
+    env: ctx.env,
+    userId: ctx.userId,
+    ...(options?.billingOrigin === undefined ? {} : { billingOrigin: options.billingOrigin }),
+    ...(ctx.internalServiceWorkload === undefined
+      ? {}
+      : { internalServiceWorkload: ctx.internalServiceWorkload }),
+    ...(ctx.botWorkGrant === undefined ? {} : { botGrantPlatform: ctx.botWorkGrant.platform }),
+    ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
   };
 }
 
@@ -2540,6 +2559,7 @@ function repositoryCreateIntent(repository: SessionRepositoryRequest): Record<st
         allowUserAuthorization: repository.allowUserAuthorization === true ? true : undefined,
         pullRequestNumber: repository.pullRequestNumber,
         expectedHeadSha: repository.expectedHeadSha,
+        reviewBaseBranch: repository.reviewBaseBranch,
         branch: repository.branch,
       };
     case 'gitlab':
@@ -2547,6 +2567,7 @@ function repositoryCreateIntent(repository: SessionRepositoryRequest): Record<st
         type: 'gitlab',
         url: repository.url,
         mergeRequestIid: repository.mergeRequestIid,
+        reviewBaseBranch: repository.reviewBaseBranch,
         branch: repository.branch,
       };
     case 'bitbucket':
@@ -2569,6 +2590,37 @@ function repositoryCreateIntent(repository: SessionRepositoryRequest): Record<st
  * `envVars`, `encryptedSecrets`, and MCP `environment`/`headers` are excluded, so
  * a rotated secret on the same profile is the same create intent.
  */
+type ProfileMcpServers = NonNullable<
+  NonNullable<SessionCreateRequest['profile']>['resolved']
+>['mcpServers'];
+
+function mcpServersCreateIntent(
+  mcpServers: ProfileMcpServers
+): Record<string, unknown> | undefined {
+  if (mcpServers === undefined) return undefined;
+  return Object.fromEntries(
+    Object.entries(mcpServers).map(([name, server]) => {
+      // Credential-only MCP `environment` (local) and `headers` (remote)
+      // blocks are excluded; the remaining keys describe create behavior.
+      const behavior: Record<string, unknown> =
+        server.type === 'local'
+          ? {
+              type: server.type,
+              command: server.command,
+              ...(server.enabled !== undefined ? { enabled: server.enabled } : {}),
+              ...(server.timeout !== undefined ? { timeout: server.timeout } : {}),
+            }
+          : {
+              type: server.type,
+              url: server.url,
+              ...(server.enabled !== undefined ? { enabled: server.enabled } : {}),
+              ...(server.timeout !== undefined ? { timeout: server.timeout } : {}),
+            };
+      return [name, behavior];
+    })
+  );
+}
+
 function profileCreateIntent(
   profile: SessionCreateRequest['profile']
 ): Record<string, unknown> | undefined {
@@ -2576,29 +2628,7 @@ function profileCreateIntent(
   if (!resolved) {
     return profile?.id ? { id: profile.id } : undefined;
   }
-  const mcpServers = resolved.mcpServers
-    ? Object.fromEntries(
-        Object.entries(resolved.mcpServers).map(([name, server]) => {
-          // Credential-only MCP `environment` (local) and `headers` (remote)
-          // blocks are excluded; the remaining keys describe create behavior.
-          const behavior: Record<string, unknown> =
-            server.type === 'local'
-              ? {
-                  type: server.type,
-                  command: server.command,
-                  ...(server.enabled !== undefined ? { enabled: server.enabled } : {}),
-                  ...(server.timeout !== undefined ? { timeout: server.timeout } : {}),
-                }
-              : {
-                  type: server.type,
-                  url: server.url,
-                  ...(server.enabled !== undefined ? { enabled: server.enabled } : {}),
-                  ...(server.timeout !== undefined ? { timeout: server.timeout } : {}),
-                };
-          return [name, behavior];
-        })
-      )
-    : undefined;
+  const mcpServers = mcpServersCreateIntent(resolved.mcpServers);
   return {
     ...(profile?.id ? { id: profile.id } : {}),
     setupCommands: resolved.setupCommands,
@@ -2618,6 +2648,21 @@ function profileCreateIntent(
   };
 }
 
+function clientProfileCreateIntent(
+  profile: SessionCreateRequest['profile']
+): Record<string, unknown> | undefined {
+  const overrides = profile?.overrides;
+  if (!overrides) return profile?.id ? { id: profile.id } : undefined;
+  const mcpServers = mcpServersCreateIntent(overrides.mcpServers);
+  return {
+    ...(profile.id ? { id: profile.id } : {}),
+    setupCommands: overrides.setupCommands,
+    ...(mcpServers ? { mcpServers } : {}),
+    runtimeSkills: overrides.runtimeSkills,
+    runtimeAgents: overrides.runtimeAgents,
+  };
+}
+
 /**
  * Stable fingerprint of the immutable create intent, compared before replay,
  * reconciliation, or effect execution on a same-key retry. It covers every
@@ -2627,7 +2672,8 @@ function profileCreateIntent(
  */
 export async function sessionCreateIntentFingerprint(
   input: SessionRegistrationInput,
-  utsRuntime = false
+  utsRuntime = false,
+  options?: { clientDeclaredProfileOnly?: boolean }
 ): Promise<string> {
   const initialTurn =
     input.initialTurn === undefined
@@ -2678,9 +2724,10 @@ export async function sessionCreateIntentFingerprint(
       requestedEnvironment: canonicalRequestedEnvironment(input.requestedEnvironment),
       requireEnvironmentChoice: input.requireEnvironmentChoice,
       finalization: input.finalization,
-      runtime:
-        input.runtime &&
-        (input.runtime.sandboxAllocation || requestNeedsEgressPolicy(input.runtime))
+      runtime: options?.clientDeclaredProfileOnly
+        ? undefined
+        : input.runtime &&
+            (input.runtime.sandboxAllocation || requestNeedsEgressPolicy(input.runtime))
           ? {
               ...(input.runtime.sandboxAllocation
                 ? { sandboxAllocation: input.runtime.sandboxAllocation }
@@ -2711,7 +2758,9 @@ export async function sessionCreateIntentFingerprint(
               : {}),
           }
         : undefined,
-      profile: profileCreateIntent(input.profile),
+      profile: options?.clientDeclaredProfileOnly
+        ? clientProfileCreateIntent(input.profile)
+        : profileCreateIntent(input.profile),
     })
   );
 }
@@ -2768,11 +2817,15 @@ async function assertCreateIntentUnchanged(
   input: SessionRegistrationInput,
   row: OperationLedgerRow,
   ctx: SessionRegistrationContext,
-  options?: { billingOrigin?: string; freshAdmission?: boolean }
+  options?: {
+    billingOrigin?: string;
+    freshAdmission?: boolean;
+    environmentRevisionStale?: boolean;
+  }
 ): Promise<void> {
   const stored = row.canonical_result?.[SESSION_CREATE_INTENT_FINGERPRINT_KEY];
   if (input.hostedGitHubRepositories && (typeof stored !== 'string' || stored.length === 0)) {
-    throw new TRPCError({ code: 'CONFLICT', message: 'session_create_intent_conflict' });
+    throw conflicts.sessionConflict(conflicts.SESSION_CREATE_INTENT_CONFLICT_MESSAGE);
   }
   if (row.canonical_result === null) return;
   const selectable = isExplicitSandboxAllocationChoice(input.runtime?.sandboxAllocation)
@@ -2803,28 +2856,112 @@ async function assertCreateIntentUnchanged(
   }
   if (typeof stored !== 'string' || stored.length === 0) {
     if (ctx.utsPrepareBearer !== undefined)
-      throw new TRPCError({ code: 'CONFLICT', message: 'session_create_intent_conflict' });
+      throw conflicts.sessionConflict(conflicts.SESSION_CREATE_INTENT_CONFLICT_MESSAGE);
     return;
   }
   const current = await sessionCreateIntentFingerprint(input, ctx.utsPrepareBearer !== undefined);
   if (current === stored) return;
+  if (options?.environmentRevisionStale) {
+    const replayStored = row.canonical_result?.[SESSION_CREATE_ENVIRONMENT_REPLAY_FINGERPRINT_KEY];
+    if (typeof replayStored === 'string' && replayStored.length > 0) {
+      const replayCurrent = await sessionCreateIntentFingerprint(
+        input,
+        ctx.utsPrepareBearer !== undefined,
+        { clientDeclaredProfileOnly: true }
+      );
+      if (replayCurrent === replayStored) return;
+    }
+  }
   // Deployed scoped children used the forced origin's profile policy, without web defaults.
   const scopedChild =
     ctx.cloudAgentAuthority !== undefined &&
     input.parentCloudAgentSessionId === ctx.cloudAgentAuthority.parentSessionId;
-  if (scopedChild) {
+  // Deployed organization-scoped credentials used personal-default precedence.
+  const orgScopedLegacy = isOrganizationScopedCredential(ctx);
+  // A scoped child can also carry an organization-scoped credential, so both
+  // pre-change resolutions must be compared.
+  const legacyOrigins: Array<string | undefined> = [];
+  if (scopedChild) legacyOrigins.push('cloud-agent');
+  if (orgScopedLegacy && !legacyOrigins.includes(input.options?.createdOnPlatform)) {
+    legacyOrigins.push(input.options?.createdOnPlatform);
+  }
+  for (const createdOnPlatform of legacyOrigins) {
     const legacyInput = await resolveEffectiveSessionConfiguration(
-      ctx,
+      { env: ctx.env, userId: ctx.userId },
       {
         ...input,
-        options: { ...input.options, createdOnPlatform: 'cloud-agent' },
+        ...(createdOnPlatform !== undefined || input.options !== undefined
+          ? { options: { ...input.options, createdOnPlatform } }
+          : {}),
         profile: { id: input.profile?.id, overrides: input.profile?.overrides },
       },
-      profileResolutionPolicyForSessionCreateOrigin('cloud-agent')
+      profileResolutionPolicyForSessionCreateOrigin(createdOnPlatform)
     );
-    if ((await sessionCreateIntentFingerprint(legacyInput)) === stored) return;
+    const legacyFingerprint = await sessionCreateIntentFingerprint(
+      legacyInput,
+      Boolean(ctx.utsPrepareBearer)
+    );
+    if (legacyFingerprint === stored) return;
   }
-  throw new TRPCError({ code: 'CONFLICT', message: 'session_create_intent_conflict' });
+  throw conflicts.sessionConflict(conflicts.SESSION_CREATE_INTENT_CONFLICT_MESSAGE);
+}
+
+function hasEnvironmentReplayIntentFingerprint(input: SessionRegistrationInput): boolean {
+  return (
+    input.requestedEnvironment?.configurationRevision !== undefined &&
+    input.environment !== undefined
+  );
+}
+
+function hostedEnvironmentRevisionStale(input: SessionRegistrationInput): boolean {
+  const requestedRevision = input.requestedEnvironment?.configurationRevision;
+  const resolvedRevision = input.environment?.configurationRevision;
+  return (
+    requestedRevision !== undefined &&
+    resolvedRevision !== undefined &&
+    requestedRevision !== resolvedRevision
+  );
+}
+
+function environmentRevisionStaleError(): TRPCError {
+  return new TRPCError({ code: 'CONFLICT', message: 'hosted_workspace_environment_stale' });
+}
+
+/**
+ * A stale environment revision may only replay a terminal completed create:
+ * `replaySettledCreate` returns the recorded session without using the resolved
+ * environment. Fresh creates and takeover/reconcile rows would execute with the
+ * newer environment revision and must reject the stale selection instead.
+ */
+function allowsStaleEnvironmentReplay(
+  row: OperationLedgerRow | undefined,
+  input: SessionRegistrationInput
+): boolean {
+  if (row === undefined) return false;
+  if (row.domain !== 'session' || row.intent !== 'create_cloud' || row.status !== 'completed') {
+    return false;
+  }
+  if (!sameOrganizationId(row.organization_id, input.options?.kilocodeOrganizationId)) return false;
+  return new Date(row.expires_at).getTime() >= Date.now();
+}
+
+async function discardFreshStaleEnvironmentAdmission(
+  db: WorkerDb,
+  row: OperationLedgerRow,
+  ctx: SessionRegistrationContext,
+  operationKey: string
+): Promise<void> {
+  await db
+    .delete(operation_ledgers)
+    .where(
+      and(
+        eq(operation_ledgers.id, row.id),
+        eq(operation_ledgers.kilo_user_id, ctx.userId),
+        eq(operation_ledgers.domain, 'session'),
+        eq(operation_ledgers.operation_key, operationKey),
+        eq(operation_ledgers.status, 'admitted')
+      )
+    );
 }
 
 /**
@@ -2846,6 +2983,13 @@ export async function createSessionWithLedger(
   await assertSandboxAllocationMembership(rawInput, ctx);
   const db = getPgDb(ctx.env);
   const reportStore = createCloudAgentReportStore(db);
+  const environmentRevisionStale = hostedEnvironmentRevisionStale(rawInput);
+  if (environmentRevisionStale) {
+    const existing = await findOperationLedgerRow(db, ctx.userId, options.operationKey);
+    if (!allowsStaleEnvironmentReplay(existing, rawInput)) {
+      throw environmentRevisionStaleError();
+    }
+  }
   let input = options.resolveSavedAllocationBeforeAdmission
     ? await withSavedSandboxAllocation(rawInput, savedAllocationArgs(ctx, options))
     : rawInput;
@@ -2865,7 +3009,6 @@ export async function createSessionWithLedger(
     // so the trusted review drops an unavailable one here instead of failing
     // after admission.
     const capabilities = await getSandboxSelectionCapabilities(ctx.env, owner, {
-      repositoryType: input.repository.type,
       ...(capability ? { capability } : {}),
       ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
     });
@@ -2903,7 +3046,6 @@ export async function createSessionWithLedger(
             ctx.env,
             owner,
             allocation,
-            input.repository.type,
             capability,
             ctx.executionCtx
           );
@@ -2929,11 +3071,14 @@ export async function createSessionWithLedger(
     }
   }
   // A V2 environment that no allocation can serve fails before the ledger admits
-  // the create, so the client sees the reason and no row waits on a lease.
-  assertEnvironmentSupportsSandbox({
-    environment: input.environment,
-    allocation: requestedSandboxAllocation(input),
-  });
+  // the create, so the client sees the reason and no row waits on a lease. A
+  // stale completed replay never uses the resolved environment.
+  if (!environmentRevisionStale) {
+    assertEnvironmentSupportsSandbox({
+      environment: input.environment,
+      allocation: requestedSandboxAllocation(input),
+    });
+  }
   const initialWorktreeEnabled = isEligibleFirstWorktreeSession(input, ctx);
   const initialEffectiveInput = effectiveSessionRegistrationInput(input, initialWorktreeEnabled, 2);
   const savedSandboxAllocation = input.savedSandboxAllocation;
@@ -2954,6 +3099,16 @@ export async function createSessionWithLedger(
         initialEffectiveInput,
         ctx.utsPrepareBearer !== undefined
       ),
+      ...(hasEnvironmentReplayIntentFingerprint(initialEffectiveInput)
+        ? {
+            [SESSION_CREATE_ENVIRONMENT_REPLAY_FINGERPRINT_KEY]:
+              await sessionCreateIntentFingerprint(
+                initialEffectiveInput,
+                ctx.utsPrepareBearer !== undefined,
+                { clientDeclaredProfileOnly: true }
+              ),
+          }
+        : {}),
       [SESSION_CREATE_WORKTREE_ENABLED_KEY]: initialWorktreeEnabled,
       [SESSION_CREATE_FINALIZATION_VERSION_KEY]: 2,
       // Match the replay comparison, which only considers explicit choices.
@@ -2975,7 +3130,7 @@ export async function createSessionWithLedger(
   // A row admitted in another organization scope belongs to a different
   // operation, so it is refused before any stored state is honored.
   if (admission.admission === 'organization_mismatch') {
-    throw new TRPCError({ code: 'CONFLICT', message: 'operation_key_reuse_mismatch' });
+    throw conflicts.sessionConflict(conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE);
   }
   assertSessionOperationIdentity(admission.row, {
     userId: ctx.userId,
@@ -2983,6 +3138,12 @@ export async function createSessionWithLedger(
     organizationId: input.options?.kilocodeOrganizationId,
     resourceKey: null,
   });
+  if (environmentRevisionStale && admission.admission !== 'duplicate_settled') {
+    if (admission.admission === 'admitted') {
+      await discardFreshStaleEnvironmentAdmission(db, admission.row, ctx, options.operationKey);
+    }
+    throw environmentRevisionStaleError();
+  }
   const resolvedInput = await withLedgerSavedAllocation(
     input,
     ctx,
@@ -2999,6 +3160,7 @@ export async function createSessionWithLedger(
   await assertCreateIntentUnchanged(effectiveInput, admission.row, ctx, {
     ...options,
     freshAdmission: admission.admission === 'admitted',
+    ...(environmentRevisionStale ? { environmentRevisionStale: true } : {}),
   });
 
   switch (admission.admission) {
@@ -3013,10 +3175,13 @@ export async function createSessionWithLedger(
         'new'
       );
     case 'duplicate_settled':
-      return replaySettledCreate(db, admission.row, effectiveInput, ctx, options);
+      return replaySettledCreate(db, admission.row, effectiveInput, ctx, {
+        ...options,
+        ...(environmentRevisionStale ? { environmentRevisionStale: true } : {}),
+      });
     case 'duplicate_in_flight':
     case 'duplicate_reconcile_in_progress':
-      throw creationInProgressError();
+      throw conflicts.creationInProgress();
     case 'takeover':
     case 'duplicate_reconcile_pending':
       return reconcileLedgerCreate(effectiveInput, ctx, reportStore, options, db, admission.row);
@@ -3062,7 +3227,11 @@ async function replaySettledCreate(
   row: OperationLedgerRow,
   input: SessionRegistrationInput,
   ctx: SessionRegistrationContext,
-  options?: { billingOrigin?: string; includeInitialMessage?: boolean }
+  options?: {
+    billingOrigin?: string;
+    includeInitialMessage?: boolean;
+    environmentRevisionStale?: boolean;
+  }
 ): Promise<LedgerSessionCreateResult> {
   // Only a `completed` settle may replay a successful create. Failed, no_op,
   // interrupted, and superseded terminal rows must surface the typed
@@ -3316,7 +3485,7 @@ async function resumeCloneCreate(
 ): Promise<LedgerSessionCreateResult> {
   const cloneFromKiloSessionId = input.clone?.cloneFromKiloSessionId;
   if (!cloneFromKiloSessionId) {
-    throw creationInProgressError();
+    throw conflicts.creationInProgress();
   }
   assertStoredControlPlaneSessionId(ids.cloudAgentSessionId);
 
@@ -3368,7 +3537,7 @@ async function resumeCloneCreate(
   }
   if (ingestResult.status === 'in_progress') {
     await hooks.onTransportFailure();
-    throw creationInProgressError();
+    throw conflicts.creationInProgress();
   }
   return resumeAllocatedSession(input, ctx, options, allocation, hooks);
 }
@@ -3385,7 +3554,7 @@ async function resumeFirstWorktreeCreate(
 ): Promise<LedgerSessionCreateResult> {
   const worktreeId = allocation.worktreeId;
   if (!worktreeId) {
-    throw creationInProgressError();
+    throw conflicts.creationInProgress();
   }
 
   const hooks = await buildLedgerHooks(input, ctx, reportStore, options, db, row, 'takeover');
@@ -3432,7 +3601,7 @@ async function resumeFirstWorktreeCreate(
     }
     if (ingestResult.status === 'in_progress') {
       await hooks.onTransportFailure();
-      throw creationInProgressError();
+      throw conflicts.creationInProgress();
     }
   }
 
@@ -3514,13 +3683,13 @@ async function readSessionMetadata(
   try {
     metadata = await readSessionStubMetadata(getSandboxSessionStub(ctx.env, ctx.userId, sessionId));
   } catch {
-    throw creationInProgressError();
+    throw conflicts.creationInProgress();
   }
   if (
     metadata !== null &&
     !sameHostedGitHubRepositories(metadata.hostedGitHubRepositories, input.hostedGitHubRepositories)
   ) {
-    throw new TRPCError({ code: 'CONFLICT', message: 'session_create_intent_conflict' });
+    throw conflicts.sessionConflict(conflicts.SESSION_CREATE_INTENT_CONFLICT_MESSAGE);
   }
   if (
     metadata !== null &&
@@ -3635,7 +3804,7 @@ async function reconcileLedgerCreate(
       !sameOrganizationId(ownership.organizationId, input.options?.kilocodeOrganizationId) ||
       ownership.worktreeId !== worktreeAllocation.worktreeId)
   ) {
-    throw new TRPCError({ code: 'CONFLICT', message: 'operation_key_reuse_mismatch' });
+    throw conflicts.sessionConflict(conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE);
   }
   if (!ownership) {
     // A tombstoned destination must never be resumed: the clone was explicitly
@@ -3737,7 +3906,7 @@ async function reconcileLedgerCreate(
       return resumeAllocatedSession(input, ctx, options, allocation, hooks);
     }
 
-    throw creationInProgressError();
+    throw conflicts.creationInProgress();
   }
 
   // (d) Metadata present → completion requires the recorded initialMessageId.
@@ -3786,7 +3955,7 @@ async function confirmInitialMessageAdmitted(args: {
 }): Promise<LedgerSessionCreateResult> {
   const { ctx, db, row, ids, initialMessageId } = args;
   if (typeof initialMessageId !== 'string' || initialMessageId.length === 0) {
-    throw creationInProgressError();
+    throw conflicts.creationInProgress();
   }
 
   let messageResult: MessageResultRPCResponse;
@@ -3797,12 +3966,12 @@ async function confirmInitialMessageAdmitted(args: {
       ids.cloudAgentSessionId
     ).getMessageResult(initialMessageId);
   } catch {
-    throw creationInProgressError();
+    throw conflicts.creationInProgress();
   }
 
   if (messageResult.type !== 'found') {
     // Not admitted or not determinable.
-    throw creationInProgressError();
+    throw conflicts.creationInProgress();
   }
 
   // Only `queued`, `running`, or `completed` proves admission without a terminal

@@ -22,9 +22,12 @@ import { retireScopeGrants, scopeGrantsRequireColdStartRetirement } from './scop
 import { type SessionPeers } from './session-peers.js';
 import { armSandboxAlarmOnColdStart, type SandboxAlarmOwners } from './sandbox-alarm.js';
 import { type StoredProviderPin } from './provider-adapters.js';
-
-const GENERATION_KEY = 'control_plane_generation';
-const GENERATION = 2;
+import { invalidateAcceptedHandlesCache } from './accepted-handles.js';
+import {
+  CONTROL_PLANE_STORAGE_GENERATION,
+  CONTROL_PLANE_STORAGE_GENERATION_KEY,
+  storageRequiresGenerationWipe,
+} from '../storage-generation.js';
 
 type StorageInitDatabase = ReturnType<typeof drizzle>;
 
@@ -34,10 +37,8 @@ export type StorageInitOwners = SandboxAlarmOwners & {
   provider: {
     /** Builds the adapter for `pin` without adopting it, so a failure leaves storage untouched. */
     build(pin: StoredProviderPin): ProviderAdapter;
-    /** Adopts `pin` and its adapter, built from the pin when none is given. */
-    use(pin: StoredProviderPin, adapter?: ProviderAdapter): void;
-    /** Writes the pin column, which exists once the allocation row does. */
-    store(pin: StoredProviderPin): Promise<void>;
+    /** Stores `pin` and adopts it with its adapter, built from the pin when none is given. */
+    bind(pin: StoredProviderPin, adapter?: ProviderAdapter): Promise<void>;
     /** Adopts the stored pin and returns it. */
     restore(): Promise<StoredProviderPin>;
   };
@@ -55,8 +56,8 @@ export async function initializeStorage(
   db: StorageInitDatabase,
   owners: StorageInitOwners
 ): Promise<void> {
-  const generation = await storage.get<unknown>(GENERATION_KEY);
-  if (generation === undefined) {
+  const generation = await storage.get<unknown>(CONTROL_PLANE_STORAGE_GENERATION_KEY);
+  if (storageRequiresGenerationWipe(generation)) {
     const cutover = await readLegacyCutover(storage);
     const retainedBilling = new Map<string, unknown>();
     for (const prefix of ['container-usage:', 'vercel-billing:']) {
@@ -69,10 +70,10 @@ export async function initializeStorage(
     const pin = cutoverPin(platform.sandboxId, cutover);
     const provider = owners.provider.build(pin);
     await storage.deleteAll();
-    await storage.put(GENERATION_KEY, GENERATION);
+    invalidateAcceptedHandlesCache(storage);
+    await storage.put(CONTROL_PLANE_STORAGE_GENERATION_KEY, CONTROL_PLANE_STORAGE_GENERATION);
     await migrate(db, migrations);
     for (const [key, value] of retainedBilling) await storage.put(key, value);
-    owners.provider.use(pin, provider);
     const state: AllocationState = {
       ...initialAllocationState(),
       ...(cutover.providerRef === null
@@ -86,7 +87,7 @@ export async function initializeStorage(
           }),
     };
     await owners.allocation.adopt(state);
-    await owners.provider.store(pin);
+    await owners.provider.bind(pin, provider);
     await armSandboxAlarmOnColdStart(platform, storage, db, owners, state);
     return;
   }

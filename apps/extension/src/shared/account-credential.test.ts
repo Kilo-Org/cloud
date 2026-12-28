@@ -92,6 +92,10 @@ describe('account credential', () => {
 
   it.each([
     ['organizations.cloudAgentNext.getSession', 'kilo-api:cloud-agent.sessions.read'],
+    [
+      'organizations.cloudAgentNext.getSessionMessagesPage',
+      'kilo-api:cloud-agent.org-session-history.hydrate',
+    ],
     ['activeSessions.list', 'kilo-api:cloud-agent.sessions.read'],
     ['cliSessionsV2.list', 'kilo-api:cloud-agent.sessions.read'],
     ['cliSessionsV2.search', 'kilo-api:cloud-agent.sessions.read'],

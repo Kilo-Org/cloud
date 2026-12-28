@@ -28,6 +28,7 @@ import {
 
 const SANDBOX_ID = 'sbx__wrapper_frames';
 const SESSION = 'workspace_44444444-4444-4444-4444-444444444444';
+const UNROUTED_SESSION = 'workspace_55555555-5555-5555-5555-555555555555';
 
 /**
  * A sandbox with one preparing route and a wrapper bound to it. `hello` adds fields to the
@@ -376,6 +377,82 @@ describe('wrapper frames on the current socket', () => {
     }
     expect(await sandbox.stub.getAllocationState()).toEqual(before);
     expect(await countOpenSockets(sandbox.stub, 'bound')).toBe(1);
+  });
+
+  it('drops session.events for a session that has no route', async () => {
+    const sandbox = await startConnected();
+    const events = [{ type: 'kilo.chunk', properties: { text: 'forged' } }];
+    await deliverFrame(
+      sandbox.stub,
+      'bound',
+      { type: 'session.events', sessionId: UNROUTED_SESSION, events },
+      'none'
+    );
+    // A routed frame afterwards drains the shared notification queue, so an enqueued
+    // forged batch would have reached the Session peer by the time this returns.
+    const sentinel = [{ type: 'kilo.chunk', properties: { text: 'sentinel' } }];
+    await deliverFrame(
+      sandbox.stub,
+      'bound',
+      { type: 'session.events', sessionId: SESSION, events: sentinel },
+      'some'
+    );
+    expect(sandbox.peer.events).toEqual([
+      {
+        sessionId: SESSION,
+        notification: { events: sentinel, delivery: expect.any(Object) },
+      },
+    ]);
+    expect(sandbox.peer.received.filter(entry => entry.sessionId === UNROUTED_SESSION)).toEqual([]);
+  });
+
+  it('drops session.outcome for a session that has no route', async () => {
+    const sandbox = await startConnected();
+    await deliverFrame(
+      sandbox.stub,
+      'bound',
+      {
+        type: 'session.outcome',
+        sessionId: UNROUTED_SESSION,
+        status: 'completed',
+        lastMessageId: 'msg-forged',
+      },
+      'none'
+    );
+    // Drain the notification queue with a routed outcome on the sibling session.
+    const sentinel = { sessionId: SESSION, status: 'completed', lastMessageId: 'msg-sentinel' };
+    await deliverFrame(sandbox.stub, 'bound', { type: 'session.outcome', ...sentinel }, 'some');
+    expect(sandbox.peer.outcomes).toEqual([sentinel]);
+    expect(sandbox.peer.received.filter(entry => entry.sessionId === UNROUTED_SESSION)).toEqual([]);
+  });
+
+  it('drops session.events and session.outcome for a released session', async () => {
+    const sandbox = await startConnected();
+    await sandbox.stub.release({ sessionId: SESSION });
+    const events = [{ type: 'kilo.chunk', properties: { text: 'after release' } }];
+    await deliverFrame(
+      sandbox.stub,
+      'bound',
+      { type: 'session.events', sessionId: SESSION, events },
+      'none'
+    );
+    await deliverFrame(
+      sandbox.stub,
+      'bound',
+      {
+        type: 'session.outcome',
+        sessionId: SESSION,
+        status: 'completed',
+        lastMessageId: 'msg-after-release',
+      },
+      'none'
+    );
+    expect(
+      sandbox.peer.received.filter(
+        entry =>
+          (entry.kind === 'events' || entry.kind === 'outcome') && entry.sessionId === SESSION
+      )
+    ).toEqual([]);
   });
 
   it('reads a binary frame as its JSON text', async () => {

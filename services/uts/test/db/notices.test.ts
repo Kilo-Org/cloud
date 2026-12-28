@@ -4,7 +4,7 @@ import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { applyMigrations, loadMigrations } from '../../scripts/migrator';
 import { IdentityStore, createUtsDb } from '../../src/db/client';
-import { browserSessions, signIns as signInTable } from '../../src/db/schema';
+import { signIns as signInTable } from '../../src/db/schema';
 import { credentialNotices } from '../../src/notices/credential';
 import { type NoticeDeps, dispatchNotice, sweepNotices } from '../../src/notices/dispatch';
 import {
@@ -21,7 +21,8 @@ import {
   noticesAccess,
 } from '../../src/notices/store';
 import { readSecurityView } from '../../src/notices/security-view';
-import { recordBrowserSignIn, recordDeviceSignIn } from '../../src/notices/sign-in';
+import { recordDeviceSignIn } from '../../src/notices/sign-in';
+import { openBrowserSession } from '../../src/signin/identity-settlement';
 import {
   TestDatabase,
   insertAccount,
@@ -88,6 +89,14 @@ async function deviceSignIn(
       deviceSessionId: session.rows[0].id,
       dpopJkt: deviceKey,
       parentGrantId: null,
+      amr: ['passkey'],
+      clientClass: 'desktop',
+      deviceLabel: 'Kilo CLI 1.2.3',
+      platform: 'linux',
+      clientIp: network.ip,
+      asn: network.asn,
+      country: network.country ?? null,
+      city: network.city ?? null,
     });
   }
   return { sessionId: session.rows[0].id, grantId: grant.rows[0].id };
@@ -95,42 +104,27 @@ async function deviceSignIn(
 
 async function browserSignIn(
   accountId: string,
-  deviceKey: Buffer | null,
   network: Network,
   userAgent = 'Mozilla/5.0 (Macintosh) Firefox/140.0'
 ): Promise<string> {
-  const tokenHash = randomHash();
-  const session = await owner.query<{ id: string }>(
-    `INSERT INTO uts.browser_sessions
-       (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at, user_agent, client_ip,
-        asn, country, city, device_key_hash)
-     VALUES ($1, $2, now(), '{oauth}', now() + interval '14 days', now() + interval '30 days',
-             $3, $4, $5, $6, $7, $8)
-     RETURNING id`,
-    [
-      accountId,
-      tokenHash,
-      userAgent,
-      network.ip,
-      network.asn,
-      network.country ?? null,
-      network.city ?? null,
-      deviceKey,
-    ]
-  );
-  await recordBrowserSignIn(createUtsDb(owner), {
-    id: session.rows[0].id,
+  const session = await openBrowserSession(
+    createUtsDb(owner),
+    {
+      environment: 'development',
+      network: {
+        userAgent,
+        clientIp: network.ip,
+        asn: network.asn,
+        country: network.country ?? null,
+        city: network.city ?? null,
+      },
+      sessionTokenHash: randomHash(),
+    },
     accountId,
-    tokenHash,
-    deviceKeyHash: deviceKey,
-    amr: ['oauth'],
-    userAgent,
-    clientIp: network.ip,
-    asn: network.asn,
-    country: network.country ?? null,
-    city: network.city ?? null,
-  });
-  return session.rows[0].id;
+    'oauth',
+    {}
+  );
+  return session.id;
 }
 
 async function signIns(accountId: string) {
@@ -315,12 +309,12 @@ describe('sign-in recording and new-device-and-network detection', () => {
     expect((await noticeRows(accountId)).map(row => row.kind)).toEqual(['new_device_network']);
   });
 
-  it('counts a browser without a device key as a new device every time', async () => {
+  it('records every browser sign-in as a new device', async () => {
     const { accountId } = await accountWithBaseline();
-    await browserSignIn(accountId, null, BERLIN);
+    await browserSignIn(accountId, BERLIN);
     expect(await noticeRows(accountId)).toEqual([]);
-    await browserSignIn(accountId, null, PARIS);
-    await browserSignIn(accountId, null, PARIS);
+    await browserSignIn(accountId, PARIS);
+    await browserSignIn(accountId, PARIS);
     const rows = await signIns(accountId);
     expect(rows.slice(1).map(row => [row.session_kind, row.new_device, row.new_network])).toEqual([
       ['browser', true, false],
@@ -334,7 +328,7 @@ describe('sign-in recording and new-device-and-network detection', () => {
 
   it('records a browser with an empty user agent, without a label', async () => {
     const { accountId } = await accountWithBaseline();
-    await browserSignIn(accountId, null, BERLIN, '');
+    await browserSignIn(accountId, BERLIN, '');
     expect((await signIns(accountId)).at(-1)).toMatchObject({
       session_kind: 'browser',
       device_label: null,
@@ -364,14 +358,6 @@ describe('sign-in recording and new-device-and-network detection', () => {
     expect((await noticeRows(accountId)).map(row => row.kind)).toEqual(['new_device_network']);
   });
 
-  it('recognises a browser by its device key', async () => {
-    const { accountId } = await accountWithBaseline();
-    const browser = randomBytes(32);
-    await browserSignIn(accountId, browser, BERLIN);
-    await browserSignIn(accountId, browser, PARIS);
-    expect(await noticeRows(accountId)).toEqual([]);
-  });
-
   it('fires nothing when the sign-in carries no network', async () => {
     const { accountId } = await accountWithBaseline();
     await deviceSignIn(owner, accountId, randomBytes(32), { ip: null, asn: null });
@@ -382,6 +368,63 @@ describe('sign-in recording and new-device-and-network detection', () => {
     const { accountId, home } = await accountWithBaseline();
     for (let index = 0; index < 52; index += 1) await deviceSignIn(owner, accountId, home, BERLIN);
     expect(await signIns(accountId)).toHaveLength(50);
+  });
+
+  it('prunes sign-ins as the app login at the 50-row cap', async () => {
+    const { accountId, home } = await accountWithBaseline();
+    for (let index = 0; index < 49; index += 1) await deviceSignIn(owner, accountId, home, BERLIN);
+    expect(await signIns(accountId)).toHaveLength(50);
+    const session = await owner.query<{ id: string }>(
+      `INSERT INTO uts.device_sessions
+         (account_id, client_class, device_label, platform, auth_time, amr, client_ip, asn, country, city)
+       VALUES ($1, 'desktop', 'Kilo CLI 1.2.3', 'linux', now(), '{passkey}', $2, $3, $4, $5)
+       RETURNING id`,
+      [accountId, BERLIN.ip, BERLIN.asn, BERLIN.country ?? null, BERLIN.city ?? null]
+    );
+    await recordDeviceSignIn(createUtsDb(app), {
+      accountId,
+      deviceSessionId: session.rows[0].id,
+      dpopJkt: home,
+      parentGrantId: null,
+      amr: ['passkey'],
+      clientClass: 'desktop',
+      deviceLabel: 'Kilo CLI 1.2.3',
+      platform: 'linux',
+      clientIp: BERLIN.ip,
+      asn: BERLIN.asn,
+      country: BERLIN.country ?? null,
+      city: BERLIN.city ?? null,
+    });
+    expect(await signIns(accountId)).toHaveLength(50);
+  });
+
+  it('prunes browser sign-ins as the app login at the 50-row cap', async () => {
+    const { accountId, home } = await accountWithBaseline();
+    for (let index = 0; index < 49; index += 1) await deviceSignIn(owner, accountId, home, BERLIN);
+    expect(await signIns(accountId)).toHaveLength(50);
+    const session = await openBrowserSession(
+      createUtsDb(app),
+      {
+        environment: 'development',
+        network: {
+          userAgent: 'Mozilla/5.0 (Macintosh) Firefox/140.0',
+          clientIp: BERLIN.ip,
+          asn: BERLIN.asn,
+          country: BERLIN.country ?? null,
+          city: BERLIN.city ?? null,
+        },
+        sessionTokenHash: randomHash(),
+      },
+      accountId,
+      'email_code',
+      {}
+    );
+    expect(
+      await owner.query('SELECT 1 FROM uts.browser_sessions WHERE id = $1', [session.id])
+    ).toMatchObject({ rowCount: 1 });
+    const rows = await signIns(accountId);
+    expect(rows).toHaveLength(50);
+    expect(rows.at(-1)?.session_kind).toBe('browser');
   });
 
   it('does not let the app login backdate a sign-in record', async () => {
@@ -791,16 +834,21 @@ describe('notice delivery statements', () => {
 describe('security view', () => {
   it('lists sign-ins, sessions, credentials and notices with their channel attempts', async () => {
     const { accountId } = await accountWithBaseline();
-    // The gate pass's own browser session signs in without a network or device key.
-    const passSession = await insertBrowserSession(owner, accountId);
-    const [passRow] = await createUtsDb(owner)
-      .select()
-      .from(browserSessions)
-      .where(eq(browserSessions.id, passSession));
-    await recordBrowserSignIn(createUtsDb(owner), passRow);
-    const passId = await insertGatePass(owner, accountId, 'pat_create', passSession);
+    // The gate pass's own browser session signs in without a network.
+    const passSession = await openBrowserSession(
+      createUtsDb(owner),
+      {
+        environment: 'development',
+        network: { userAgent: null, clientIp: null, asn: null, country: null, city: null },
+        sessionTokenHash: randomHash(),
+      },
+      accountId,
+      'oauth',
+      {}
+    );
+    const passId = await insertGatePass(owner, accountId, 'pat_create', passSession.id);
     const { grantId } = await deviceSignIn(owner, accountId, randomBytes(32), PARIS);
-    await browserSignIn(accountId, randomBytes(32), BERLIN);
+    await browserSignIn(accountId, BERLIN);
     await owner.query(
       `INSERT INTO uts.personal_access_tokens
          (account_id, name, token_hash, last_four, audience, scope, gate_pass_id, expires_at)

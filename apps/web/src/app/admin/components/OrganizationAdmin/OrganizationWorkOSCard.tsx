@@ -29,9 +29,9 @@ type OrganizationWorkOSCardProps = {
   organizationId: string;
 };
 
-function useOrganizationSSOConfig(organizationId: string) {
+function useOrganizationSSOConfig(organizationId: string, enabled: boolean) {
   const trpc = useTRPC();
-  return useQuery(trpc.organizations.sso.getConfig.queryOptions({ organizationId }));
+  return useQuery(trpc.organizations.sso.getConfig.queryOptions({ organizationId }, { enabled }));
 }
 
 function useCreateSSOConfig() {
@@ -216,7 +216,7 @@ export function OrganizationWorkOSCard({ organizationId }: OrganizationWorkOSCar
     data: ssoConfig,
     isLoading: ssoLoading,
     error,
-  } = useOrganizationSSOConfig(organizationId);
+  } = useOrganizationSSOConfig(organizationId, organization?.plan === 'enterprise');
   const createConfig = useCreateSSOConfig();
   const deleteConfig = useDeleteSSOConfig();
   const confirm = useConfirm();
@@ -239,7 +239,7 @@ export function OrganizationWorkOSCard({ organizationId }: OrganizationWorkOSCar
     }
   };
 
-  // Don't show the card if organization requires seats (not eligible for WorkOS)
+  // Only show the card for enterprise-plan organizations (eligible for WorkOS)
   if (organization?.plan !== 'enterprise') {
     return null;
   }

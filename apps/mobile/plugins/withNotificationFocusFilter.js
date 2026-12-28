@@ -3,6 +3,8 @@ const path = require('path');
 
 const { withDangerousMod, withXcodeProject } = require('expo/config-plugins');
 
+const IOS_APP_CONTRACT = require('./ios-app-contract.json');
+
 // The iOS notification service extension that applies the per-Focus
 // agent-progress choice while the app is not in the foreground.
 //
@@ -23,9 +25,9 @@ const PRINCIPAL_CLASS = 'NotificationService';
 // The app's other extensions use this phase so their products land in PlugIns;
 // the same name keeps one "Embed Foundation Extensions" phase on the app target.
 const EMBED_PHASE_NAME = 'Embed Foundation Extensions';
-// Matches `NotificationFocusFilterStorage.appGroupIdentifier`: the extension
-// reads `UserDefaults(suiteName:)` from the group the Focus filter writes.
-const DEFAULT_APP_GROUP_IDENTIFIER = 'group.com.kilocode.kiloapp';
+// The extension reads `UserDefaults(suiteName:)` from the group the Focus
+// filter writes, and both bundles receive the identifier in their Info.plist.
+const DEFAULT_APP_GROUP_IDENTIFIER = IOS_APP_CONTRACT.appGroupIdentifier;
 
 // Copied into the generated target directory at prebuild. The entry point sits
 // in the extension's own directory; the storage is the module's top-level file
@@ -41,7 +43,7 @@ const EXTENSION_SOURCE_FILES = [
   },
 ];
 
-function infoPlist(marketingVersion, currentProjectVersion) {
+function infoPlist(marketingVersion, currentProjectVersion, appGroupIdentifier) {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -52,6 +54,8 @@ function infoPlist(marketingVersion, currentProjectVersion) {
 \t<string>${marketingVersion}</string>
 \t<key>CFBundleVersion</key>
 \t<string>${currentProjectVersion}</string>
+\t<key>KiloAppGroupIdentifier</key>
+\t<string>${appGroupIdentifier}</string>
 \t<key>NSExtension</key>
 \t<dict>
 \t\t<key>NSExtensionPointIdentifier</key>
@@ -97,7 +101,7 @@ function writeExtensionFiles(config, appGroupIdentifier) {
       const currentProjectVersion = config.ios?.buildNumber ?? '1';
       fs.writeFileSync(
         path.join(targetDirectory, 'Info.plist'),
-        infoPlist(marketingVersion, currentProjectVersion)
+        infoPlist(marketingVersion, currentProjectVersion, appGroupIdentifier)
       );
       fs.writeFileSync(
         path.join(targetDirectory, `${TARGET_NAME}.entitlements`),

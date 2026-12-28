@@ -1,26 +1,32 @@
 import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { NextResponse } from 'next/server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import {
+  readServerSecret,
+  secretUnavailableResponse,
+} from '@kilocode/web-shared/lib/server-secret';
+import { stsSecretReadFailureReason } from '@kilocode/web-shared/lib/sts-secret-read-failure';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { captureException } from '@sentry/nextjs';
 import { parseDatabaseMetrics, type DatabaseMetrics } from '@/lib/supabase-pool-metrics';
+import {
+  databaseLabelFromRef,
+  KNOWN_DATABASE_TARGETS,
+} from '@kilocode/web-shared/lib/read-replicas';
 
 /**
- * Comma-separated Supabase project refs (primary + read replicas).
- * Each entry is a ref that has a Prometheus metrics endpoint at
- * https://{ref}.supabase.co/customer/v1/privileged/metrics
- *
- * Env var: SUPABASE_DATABASE_REFS
- *
- * Update this in Vercel env vars when adding/removing Supabase read replicas.
+ * Supabase project refs to scrape. The canonical read-replica inventory supplies the
+ * default targets; an explicitly set SUPABASE_DATABASE_REFS override is still honored
+ * during rollout.
  */
 function getDatabaseRefs(): string[] {
+  const fallback = KNOWN_DATABASE_TARGETS.map(target => target.ref);
   const raw = getEnvVariable('SUPABASE_DATABASE_REFS');
-  if (!raw) return [];
-  return raw
+  if (!raw) return fallback;
+  const refs = raw
     .split(',')
     .map(ref => ref.trim())
     .filter(Boolean);
+  return refs.length > 0 ? refs : fallback;
 }
 
 type PoolMetrics = DatabaseMetrics & {
@@ -29,18 +35,11 @@ type PoolMetrics = DatabaseMetrics & {
   ref: string;
 };
 
-/** Derive a human-readable label from a Supabase ref, e.g. "nfg...-rr-eu-central-1-cdhuu" → "replica-eu-central-1-cdhuu" */
-function labelFromRef(ref: string): string {
-  const rrIndex = ref.indexOf('-rr-');
-  if (rrIndex === -1) return 'primary';
-  return `replica-${ref.slice(rrIndex + 4)}`;
-}
-
 async function scrapeDatabase(
   ref: string,
   serviceRoleKey: string
 ): Promise<{ metrics: PoolMetrics | null; error: string | null }> {
-  const label = labelFromRef(ref);
+  const label = databaseLabelFromRef(ref);
   const url = `https://${ref}.supabase.co/customer/v1/privileged/metrics`;
   const response = await fetch(url, {
     headers: {
@@ -68,7 +67,21 @@ export async function GET(request: Request) {
   const refusal = await cronAuthorizationRefusal(request);
   if (refusal) return refusal;
 
-  const serviceRoleKey = await readServerSecret('SUPABASE_SERVICE_ROLE_KEY').catch(() => '');
+  let serviceRoleKey: string;
+  try {
+    serviceRoleKey = await readServerSecret('SUPABASE_SERVICE_ROLE_KEY');
+  } catch (error) {
+    const reason = stsSecretReadFailureReason(error);
+    console.error(JSON.stringify({ type: 'db_pool_metrics_secret_read_failed', reason }));
+    captureException(error, {
+      tags: {
+        route: '/api/cron/db-pool-metrics',
+        operation: 'read_supabase_service_role_key',
+        reason,
+      },
+    });
+    return secretUnavailableResponse();
+  }
   if (!serviceRoleKey) {
     return NextResponse.json(
       { error: 'SUPABASE_SERVICE_ROLE_KEY not configured' },
@@ -77,10 +90,6 @@ export async function GET(request: Request) {
   }
 
   const refs = getDatabaseRefs();
-  if (refs.length === 0) {
-    return NextResponse.json({ error: 'SUPABASE_DATABASE_REFS not configured' }, { status: 500 });
-  }
-
   const results = await Promise.allSettled(refs.map(ref => scrapeDatabase(ref, serviceRoleKey)));
 
   const errors: string[] = [];

@@ -1,10 +1,11 @@
 import {
   isOrganizationBot,
-  organizationBotUsageUserId,
+  resolveGatewayPrincipalUserId,
 } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { after, type NextResponse } from 'next/server';
 import {
   AUTO_DECISION_HEADER,
+  AUTO_ROUTING_CLASSIFIER_MODEL,
   customRouterModelId,
   isCustomRouterModelId,
   isVirtualAutoModelId,
@@ -14,6 +15,8 @@ import {
   type redactProviderHints,
 } from '@kilocode/auto-routing-contracts';
 import {
+  AUTO_ROUTING_FALLBACK_MODELS,
+  AUTO_ROUTING_REGIONAL_FALLBACK_ALIASES,
   isKiloAutoModel,
   KILO_AUTO_BALANCED_MODEL,
   KILO_AUTO_EFFICIENT_MODEL,
@@ -54,12 +57,15 @@ import {
   getConfiguredUnavailableModelIdSet,
   isConfiguredUnavailableModel,
 } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
+import { getPermittedClassifiers } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-classifier-policy';
 import { getCachedRoutingTable } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache';
+import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { byokOnlyIneligibleCandidates } from '@kilocode/web-shared/lib/ai-gateway/byok-only-candidates';
 import {
   gatewaySettingsIneligibleCandidates,
   type GatewaySettingsRouting,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates';
+import { createBatchedProviderLookup } from '@kilocode/web-shared/lib/ai-gateway/model-provider-access';
 import { isLatestAliasId } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { isNonTrialEnterpriseOrganization } from '@kilocode/web-shared/lib/organizations/non-trial-enterprise';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
@@ -154,7 +160,7 @@ export type AdmittedModelResolution = Exclude<ModelResolution, { kind: 'rejected
 
 type ModelResolutionContext = {
   request: ValidatedGatewayRequest;
-  requestBodyText: string;
+  requestBodyText?: string;
   autoDecisionToken: string | null;
   ipAddress: string;
   headers: LlmProxyRequestHeaders;
@@ -181,9 +187,7 @@ function rejected(
 
 /** The principal every personal accounting field of this request names. */
 function routingPrincipalKiloUserId(caller: RoutingCaller): string {
-  return isOrganizationBot(caller.botId) && caller.organizationId
-    ? organizationBotUsageUserId(caller.organizationId)
-    : caller.userId;
+  return resolveGatewayPrincipalUserId(caller);
 }
 
 // Custom routers and signed CLI decisions bill an account, so they never fall through to
@@ -244,12 +248,20 @@ async function builtInRouteDenials(
   ctx: ModelResolutionContext,
   routing: GatewaySettingsRouting | null,
   candidateIds: () => Promise<readonly string[]>,
-  free = false
+  free = false,
+  memo?: PolicyEvaluationMemo
 ) {
+  const sharedPolicy = memo
+    ? {
+        getModelDecision: memo.getDecision,
+        ...(memo.providerLookup && { providerLookup: memo.providerLookup }),
+      }
+    : {};
   // With OpenRouter off, the Vercel eligibility check already applies BYOK-only rules.
   if (routing) {
+    const routingWithPolicy = { ...routing, ...sharedPolicy };
     return gatewaySettingsIneligibleCandidates(
-      free ? { ...routing, loadStoredByokKeys: null } : routing,
+      free ? { ...routingWithPolicy, loadStoredByokKeys: null } : routingWithPolicy,
       await candidateIds()
     );
   }
@@ -260,6 +272,7 @@ async function builtInRouteDenials(
       policy: await ctx.organizationGroupPolicyPromise,
       effectivePrivacy: ctx.effectivePrivacy,
       requestProvider: ctx.request.body.provider,
+      ...sharedPolicy,
       caller:
         caller.kind === 'signed-in'
           ? { userId: caller.user.id, organizationId: caller.organizationId, botId: caller.botId }
@@ -277,11 +290,14 @@ async function autoRoutingDenials(
     memo?: PolicyEvaluationMemo
   ) => Promise<string[]>,
   fromPrivacy: (options: PrivacyCandidateOptions) => Promise<string[]>,
-  fromRoutes: () => Promise<string[]>
+  fromRoutes: (memo?: PolicyEvaluationMemo) => Promise<string[]>,
+  candidateIds: () => Promise<readonly string[]>
 ): Promise<string[]> {
   const groupPolicy = await ctx.organizationGroupPolicyPromise;
   const checkPrivacy = isDataCollectionExplicitlyDisallowed(ctx.effectivePrivacy);
-  const memo = groupPolicy && checkPrivacy ? createPolicyEvaluationMemo(groupPolicy) : undefined;
+  const memo = groupPolicy
+    ? createPolicyEvaluationMemo(groupPolicy, createBatchedProviderLookup(candidateIds))
+    : undefined;
   const [deniedFromPolicy, deniedFromPrivacy, deniedFromGatewaySettings, configuredUnavailable] =
     await Promise.all([
       groupPolicy ? fromPolicy(groupPolicy, memo) : [],
@@ -294,7 +310,7 @@ async function autoRoutingDenials(
             memo,
           })
         : [],
-      fromRoutes(),
+      fromRoutes(memo),
       getConfiguredUnavailableModelIdSet(),
     ]);
   return [
@@ -312,7 +328,10 @@ function decisionRequest(ctx: ModelResolutionContext, caller: RoutingCaller) {
     apiKind: ctx.request.kind,
     body: ctx.request.body,
     providerHints: ctx.providerHints,
-    bodyBytes: Buffer.byteLength(ctx.requestBodyText),
+    classifierProvider: ctx.effectivePrivacy,
+    bodyBytes: Buffer.byteLength(
+      ctx.requestBodyText === undefined ? JSON.stringify(ctx.request.body) : ctx.requestBodyText
+    ),
     userId: caller.userId,
     organizationId: caller.organizationId,
     sessionId: ctx.headers.sessionId,
@@ -384,6 +403,28 @@ async function resolveAutoModelId(
   let gatewaySettingsRouting: Promise<GatewaySettingsRouting | null> | undefined;
   const getGatewaySettingsRouting = () =>
     (gatewaySettingsRouting ??= resolveGatewaySettingsRouting(ctx));
+  const routerDenials = new Map<
+    AutoRouter,
+    { deniedModelIds: string[]; tableCandidateIds: Promise<string[]> | undefined }
+  >();
+  const loadPermittedClassifiers = async () => {
+    const [caller, { plan }, policy, routing] = await Promise.all([
+      ctx.callerPromise,
+      ctx.balanceAndSettingsPromise,
+      ctx.organizationGroupPolicyPromise,
+      getGatewaySettingsRouting(),
+    ]);
+    // Settings are not loaded for a member who cannot spend, such as a billing manager.
+    if (caller.kind === 'signed-in' && caller.organizationId && !plan) {
+      return { allowedClassifiers: {} };
+    }
+    return await getPermittedClassifiers({
+      policy,
+      privacy: ctx.effectivePrivacy,
+      openRouterDisabled: routing !== null,
+      dataRegion: routing?.region ?? null,
+    });
+  };
 
   const decisionForRouter = async (router: AutoRouter) => {
     const tier = router === 'frontier' ? KILO_AUTO_FRONTIER_MODEL.id : KILO_AUTO_EFFICIENT_MODEL.id;
@@ -407,25 +448,38 @@ async function resolveAutoModelId(
       (tableCandidateIds ??= getCachedRoutingTable(router)
         .then(candidateModelIdsFromTable)
         .catch(() => []));
-    const deniedModelIds = await autoRoutingDenials(
-      ctx,
-      (policy, memo) => {
-        if (policyNeedsCandidateEvaluation(policy)) void getTableCandidateIds();
-        return memo
-          ? collectDeniedAutoRoutingModelIds(policy, router, memo)
-          : collectDeniedAutoRoutingModelIds(policy, router);
-      },
-      options => {
-        void getTableCandidateIds();
-        return collectDataCollectionRequiredAutoRoutingModelIds(router, options);
-      },
-      async () => builtInRouteDenials(ctx, await getGatewaySettingsRouting(), getTableCandidateIds)
-    );
+    const [deniedModelIds, permittedClassifiers] = await Promise.all([
+      autoRoutingDenials(
+        ctx,
+        (policy, memo) => {
+          if (policyNeedsCandidateEvaluation(policy)) void getTableCandidateIds();
+          return memo
+            ? collectDeniedAutoRoutingModelIds(policy, router, memo)
+            : collectDeniedAutoRoutingModelIds(policy, router);
+        },
+        options => {
+          void getTableCandidateIds();
+          return collectDataCollectionRequiredAutoRoutingModelIds(router, options);
+        },
+        async memo =>
+          builtInRouteDenials(
+            ctx,
+            await getGatewaySettingsRouting(),
+            getTableCandidateIds,
+            false,
+            memo
+          ),
+        getTableCandidateIds
+      ),
+      loadPermittedClassifiers(),
+    ]);
+    routerDenials.set(router, { deniedModelIds, tableCandidateIds });
     const result = await fetchEfficientAutoDecision({
       ...decisionRequest(ctx, owner),
       ...(router === 'frontier' ? { router } : {}),
       requestedModel,
       deniedModelIds,
+      ...permittedClassifiers,
     });
     classifierCostUsd = result?.costUsd ?? 0;
     builtInDecision = { tier, routingUsage: result?.routingUsage ?? null };
@@ -443,10 +497,85 @@ async function resolveAutoModelId(
           ? deniedAutoRoutingCandidates(policy, pick, memo)
           : deniedAutoRoutingCandidates(policy, pick),
       options => dataCollectionRequiredAutoRoutingCandidates(pick, options),
-      async () => builtInRouteDenials(ctx, await getGatewaySettingsRouting(), async () => pick)
+      async memo =>
+        builtInRouteDenials(ctx, await getGatewaySettingsRouting(), async () => pick, false, memo),
+      async () => pick
     );
     // Configured unavailability can include models other than this pick.
     return pickDenied.includes(decision.model) ? null : decision;
+  };
+  const resolveFallbackForRouter = async (router: AutoRouter): Promise<string | null> => {
+    const state = routerDenials.get(router);
+    const [tableCandidateIds, fallbackAlias, regionalAliases] = await Promise.all([
+      state?.tableCandidateIds ??
+        getCachedRoutingTable(router)
+          .then(candidateModelIdsFromTable)
+          .catch(() => []),
+      resolveOpenRouterModelAlias(AUTO_ROUTING_FALLBACK_MODELS[router]),
+      Promise.all(
+        AUTO_ROUTING_REGIONAL_FALLBACK_ALIASES.map(alias => resolveOpenRouterModelAlias(alias))
+      ),
+    ]);
+    const candidates = [
+      ...new Set([fallbackAlias, ...regionalAliases, ...tableCandidateIds]),
+    ].filter(id => !isLatestAliasId(id) && !isVirtualAutoModelId(id));
+    if (candidates.length === 0) return null;
+    const denied = new Set(state?.deniedModelIds ?? []);
+    const tableCandidateSet = state?.tableCandidateIds
+      ? new Set(tableCandidateIds)
+      : new Set<string>();
+    for (const candidate of candidates) {
+      if (denied.has(candidate)) continue;
+      if (tableCandidateSet.has(candidate)) return candidate;
+      const pick = [candidate];
+      const pickDenied = await autoRoutingDenials(
+        ctx,
+        (policy, memo) =>
+          memo
+            ? deniedAutoRoutingCandidates(policy, pick, memo)
+            : deniedAutoRoutingCandidates(policy, pick),
+        options => dataCollectionRequiredAutoRoutingCandidates(pick, options),
+        async memo =>
+          builtInRouteDenials(
+            ctx,
+            await getGatewaySettingsRouting(),
+            async () => pick,
+            false,
+            memo
+          ),
+        async () => pick
+      );
+      if (!pickDenied.includes(candidate)) return candidate;
+      denied.add(candidate);
+    }
+    return null;
+  };
+  const isStaticCandidateAllowed = async (modelId: string, free: boolean) => {
+    const [policy, routing] = await Promise.all([
+      ctx.organizationGroupPolicyPromise,
+      getGatewaySettingsRouting(),
+    ]);
+    if (policy) {
+      const denied = free
+        ? !(await getEffectiveModelDecision(policy, modelId)).allowed
+        : (await deniedAutoRoutingCandidates(policy, [modelId])).length > 0;
+      if (denied) return false;
+    }
+    if (await isConfiguredUnavailableModel(modelId)) return false;
+    if (
+      isDataCollectionExplicitlyDisallowed(ctx.effectivePrivacy) &&
+      (
+        await dataCollectionRequiredAutoRoutingCandidates([modelId], {
+          zdr: ctx.effectivePrivacy.zdr === true,
+          policy,
+          requestProvider: ctx.request.body.provider,
+          apiKind: ctx.request.kind,
+        })
+      ).length > 0
+    ) {
+      return false;
+    }
+    return (await builtInRouteDenials(ctx, routing, async () => [modelId], free)).length === 0;
   };
   const customRouterDecision = async (reference: CustomRouterReference) => {
     const auth = await authenticatedRoutingCaller(ctx.callerPromise);
@@ -474,15 +603,20 @@ async function resolveAutoModelId(
                 ? deniedAutoRoutingCandidates(policy, servedIds, memo)
                 : deniedAutoRoutingCandidates(policy, servedIds),
             options => dataCollectionRequiredAutoRoutingCandidates(servedIds, options),
-            async () => {
+            async memo => {
               const routing = await getGatewaySettingsRouting();
               if (!routing) return [];
               // Check pins and live targets separately; denying an alias would block a usable pin.
               return gatewaySettingsIneligibleCandidates(
-                routing,
+                {
+                  ...routing,
+                  ...(memo && { getModelDecision: memo.getDecision }),
+                  ...(memo?.providerLookup && { providerLookup: memo.providerLookup }),
+                },
                 servedIds.filter(id => !isLatestAliasId(id))
               );
-            }
+            },
+            async () => servedIds
           )
         );
         return candidateIds.filter((_, index) => denied.has(servedIds[index]));
@@ -503,6 +637,7 @@ async function resolveAutoModelId(
           customRouterAliasTargets: aliasTargets,
           requestedModel: customRouterModelId(router.ownerType, router.slug),
           deniedModelIds,
+          ...(await loadPermittedClassifiers()),
         });
         if (outcome.kind === 'ok') classifierCostUsd = outcome.costUsd;
         return outcome;
@@ -514,7 +649,7 @@ async function resolveAutoModelId(
     {
       model: autoModel,
       modeHeader: ctx.headers.mode,
-      sessionId: gatewaySessionId(ctx.request, ctx.headers.taskId),
+      sessionId: gatewaySessionId(ctx.request, ctx.headers.sessionId),
       apiKind: ctx.request.kind,
       clientIp: ctx.ipAddress,
       efficientDecision:
@@ -526,6 +661,7 @@ async function resolveAutoModelId(
           ? () => decisionForRouter('frontier')
           : undefined,
       customRouterDecision,
+      resolveFallback: resolveFallbackForRouter,
       organizationContext: Promise.all([ctx.callerPromise, ctx.balanceAndSettingsPromise]).then(
         ([caller, { settings, plan }]) => ({
           organizationId: caller.kind === 'signed-in' ? caller.organizationId : undefined,
@@ -533,29 +669,8 @@ async function resolveAutoModelId(
           plan,
         })
       ),
-      isAutoFreeCandidateAllowed: async modelId => {
-        const [policy, routing] = await Promise.all([
-          ctx.organizationGroupPolicyPromise,
-          getGatewaySettingsRouting(),
-        ]);
-        if (policy && !(await getEffectiveModelDecision(policy, modelId)).allowed) return false;
-        if (await isConfiguredUnavailableModel(modelId)) return false;
-        if (
-          isDataCollectionExplicitlyDisallowed(ctx.effectivePrivacy) &&
-          (
-            await dataCollectionRequiredAutoRoutingCandidates([modelId], {
-              zdr: ctx.effectivePrivacy.zdr === true,
-              policy,
-              requestProvider: ctx.request.body.provider,
-              apiKind: ctx.request.kind,
-            })
-          ).length > 0
-        ) {
-          return false;
-        }
-        // Free models are served on Kilo's own accounts, so BYOK keys are not considered.
-        return (await builtInRouteDenials(ctx, routing, async () => [modelId], true)).length === 0;
-      },
+      isAutoFreeCandidateAllowed: modelId => isStaticCandidateAllowed(modelId, true),
+      isSmallCandidateAllowed: modelId => isStaticCandidateAllowed(modelId, false),
     },
     ctx.request,
     ctx.callerPromise.then(caller => (caller.kind === 'signed-in' ? caller.user : null)),
@@ -713,7 +828,7 @@ export function billLegacyClassifierCost(
         await logMicrodollarUsage(
           {
             messageId: null,
-            model: 'auto-routing/classifier',
+            model: AUTO_ROUTING_CLASSIFIER_MODEL,
             responseContent: '',
             hasError: false,
             inference_provider: null,

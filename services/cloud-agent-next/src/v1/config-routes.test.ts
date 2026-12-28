@@ -1,13 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Context } from 'hono';
+import { TRPCError } from '@trpc/server';
 import type * as ProfileModule from '@kilocode/cloud-agent-profile';
+import type {
+  AwsNetworkSecretStore,
+  EnvironmentOwner,
+  NetworkSecretWrites,
+} from '@kilocode/cloud-agent-profile';
 import type * as OperationLedgerModule from '@kilocode/db/operation-ledger';
+import type { AwsNetworkSecretRef } from '@kilocode/worker-utils/network-secrets';
 import type * as ConfigSupportModule from './config-support.js';
 import type * as IdempotencyModule from './idempotency.js';
 import type { HonoContext } from '../hono-context.js';
 import type { V1Auth } from './auth.js';
 import { V1Failure } from './errors.js';
-import { rememberAuth } from './http.js';
+import type { V1Handler } from './http.js';
 
 const db = {
   select: vi.fn(),
@@ -55,22 +62,71 @@ vi.mock('../environment-build/access.js', () => ({ environmentActorAccess: acces
 vi.mock('../sandbox-selection.js', () => ({ getSandboxSelectionCapabilities: capabilities }));
 vi.mock('./config-support.js', async importOriginal => ({
   ...(await importOriginal<typeof ConfigSupportModule>()),
-  agentPublicKeyForWrite: publicKey,
+  agentSecretEncryptionForWrite: publicKey,
 }));
 vi.mock('./idempotency.js', async importOriginal => ({
   ...(await importOriginal<typeof IdempotencyModule>()),
   claimIdempotency: (...args: unknown[]) => claimIdempotency(...args),
 }));
 
-const { assertAwsNetworkSecretEnrollment, environmentHandlers } = await import('./environments.js');
-const { profileHandlers } = await import('./profiles.js');
+const {
+  assertAwsNetworkSecretEnrollment,
+  environmentHandlers: rawEnvironmentHandlers,
+  requireEnvironmentAccess,
+} = await import('./environments.js');
+const { profileHandlers: rawProfileHandlers } = await import('./profiles.js');
 const { claimIdempotency: claimIdempotencyActual } =
   await vi.importActual<typeof IdempotencyModule>('./idempotency.js');
+const { networkSecretWrites: networkSecretWritesActual } = await vi.importActual<
+  typeof ProfileModule
+>('@kilocode/cloud-agent-profile');
+
+const AWS_INSTALLATION = '00000000-0000-4000-8000-000000000002';
+
+function installInMemoryAwsNetworkSecrets() {
+  const parameters = new Map<string, { value: string; version: number }>();
+  let nextParameter = 0;
+  const put = vi.fn(
+    async (
+      value: string,
+      previous: AwsNetworkSecretRef | undefined
+    ): Promise<AwsNetworkSecretRef> => {
+      const parameter =
+        previous?.parameter ??
+        `/kilo/${AWS_INSTALLATION}/secrets/00000000-0000-4000-8000-${String(
+          100 + ++nextParameter
+        ).padStart(12, '0')}`;
+      const version = (parameters.get(parameter)?.version ?? 0) + 1;
+      parameters.set(parameter, { value, version });
+      return { installation: AWS_INSTALLATION, parameter, version };
+    }
+  );
+  const remove = vi.fn(async (names: readonly string[]) => {
+    for (const name of names) parameters.delete(name);
+  });
+  const store: AwsNetworkSecretStore = { put, remove };
+  profile.networkSecretWrites.mockImplementation(
+    (_aws: AwsNetworkSecretStore, owner: EnvironmentOwner) =>
+      networkSecretWritesActual(store, owner)
+  );
+  return { store, parameters, put, remove };
+}
+
+function parameterForValue(
+  parameters: ReadonlyMap<string, { value: string; version: number }>,
+  value: string
+): string {
+  const parameter = [...parameters].find(([, stored]) => stored.value === value)?.[0];
+  if (parameter === undefined) throw new Error(`No stored parameter for ${value}`);
+  return parameter;
+}
 
 const personal = { principal: { userId: 'user-1', orgId: null } } as unknown as V1Auth;
 const organization = {
   principal: { userId: 'user-1', orgId: '00000000-0000-4000-8000-00000000000a' },
 } as unknown as V1Auth;
+
+type TestContext = Context<HonoContext> & { v1Auth: V1Auth };
 
 function context(
   url: string,
@@ -79,7 +135,7 @@ function context(
   body?: unknown,
   env: Record<string, unknown> = {},
   headers: Record<string, string> = {}
-): Context<HonoContext> {
+): TestContext {
   const raw = new Request(url, {
     method: 'POST',
     headers: {
@@ -88,7 +144,6 @@ function context(
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
-  rememberAuth(raw, auth);
   return {
     env: {
       ENVIRONMENT_BUILD: {
@@ -96,9 +151,21 @@ function context(
       },
       ...env,
     },
+    v1Auth: auth,
     req: { url, raw, param: (name: string) => params[name], header: () => undefined },
-  } as unknown as Context<HonoContext>;
+  } as unknown as TestContext;
 }
+
+function directHandlers<H extends Readonly<Record<string, V1Handler>>>(
+  handlers: H
+): { [K in keyof H]: (c: TestContext) => Promise<Response> } {
+  return Object.fromEntries(
+    Object.entries(handlers).map(([id, handler]) => [id, (c: TestContext) => handler(c, c.v1Auth)])
+  ) as { [K in keyof H]: (c: TestContext) => Promise<Response> };
+}
+
+const environmentHandlers = directHandlers(rawEnvironmentHandlers);
+const profileHandlers = directHandlers(rawProfileHandlers);
 
 async function failure(promise: Promise<unknown>): Promise<V1Failure> {
   const error = await promise.catch((caught: unknown) => caught);
@@ -128,6 +195,78 @@ function ledgerRow(canonicalResult: Record<string, unknown>) {
     id: '00000000-0000-4000-8000-0000000000d1',
     expires_at: '2026-12-19T00:00:00.000Z',
     canonical_result: canonicalResult,
+  };
+}
+
+type RaceLedgerRow = {
+  id: string;
+  expires_at: string;
+  status: 'admitted' | 'completed' | 'failed';
+  canonical_result: Record<string, unknown>;
+  claimToken: string;
+};
+
+function installRaceLedger() {
+  let row: RaceLedgerRow | null = null;
+  admitOperation.mockReset();
+  settleOperation.mockReset();
+  admitOperation.mockImplementation(
+    async (
+      _database: unknown,
+      input: { claimToken?: string; initialCanonicalResult?: Record<string, unknown> }
+    ) => {
+      const claimToken = input.claimToken ?? '';
+      if (row === null) {
+        row = {
+          id: ledgerRow({}).id,
+          expires_at: '2030-01-01T00:00:00.000Z',
+          status: 'admitted',
+          canonical_result: { ...(input.initialCanonicalResult ?? {}), _claimToken: claimToken },
+          claimToken,
+        };
+        return { admission: 'admitted' as const, row };
+      }
+      if (row.status === 'completed') {
+        return { admission: 'duplicate_settled' as const, row };
+      }
+      row.status = 'admitted';
+      row.claimToken = claimToken;
+      row.canonical_result = { ...row.canonical_result, _claimToken: claimToken };
+      return { admission: 'takeover' as const, row };
+    }
+  );
+  settleOperation.mockImplementation(
+    async (
+      _database: unknown,
+      input: {
+        expectedClaimToken?: string;
+        status: 'completed' | 'failed';
+        canonicalResult?: Record<string, unknown>;
+      }
+    ) => {
+      if (
+        row === null ||
+        row.status !== 'admitted' ||
+        input.expectedClaimToken !== row.claimToken
+      ) {
+        return { settled: false, row };
+      }
+      row.status = input.status;
+      if (input.canonicalResult !== undefined) {
+        row.canonical_result = { ...row.canonical_result, ...input.canonicalResult };
+      }
+      return { settled: true, row };
+    }
+  );
+  return {
+    status: () => row?.status,
+    takeoverToken: () =>
+      (admitOperation.mock.calls[1]?.[1] as { claimToken?: string } | undefined)?.claimToken,
+    settlesForToken: (token: string | undefined) =>
+      settleOperation.mock.calls
+        .map(call => call[1] as { expectedClaimToken?: string; status: string })
+        .filter(input => input.expectedClaimToken === token)
+        .map(input => input.status),
   };
 }
 
@@ -219,11 +358,7 @@ beforeEach(() => {
     complete: vi.fn().mockResolvedValue(undefined),
     fail: vi.fn().mockResolvedValue(undefined),
   });
-  profile.networkSecretWrites.mockReturnValue({
-    put: vi.fn(),
-    retire: vi.fn(),
-    settle: async (_db: unknown, write: () => Promise<unknown>) => write(),
-  });
+  installInMemoryAwsNetworkSecrets();
   profile.readEnvironmentReference.mockResolvedValue({
     environmentId: environmentResponse.id,
     owner: { type: 'user', id: 'user-1' },
@@ -241,6 +376,26 @@ describe('POST /v1/environments', () => {
     );
     expect(error.status).toBe(400);
     expect(error.code).toBe('invalid_repository');
+    expect(profile.createEnvironment).not.toHaveBeenCalled();
+  });
+
+  it('refuses a create carrying more secrets than the variable cap', async () => {
+    const secrets = Object.fromEntries(
+      Array.from({ length: 51 }, (_, index) => [`SECRET_${index}`, 'value'])
+    );
+    const error = await failure(
+      create(
+        context(
+          'https://x.test/v1/environments',
+          {},
+          personal,
+          { name: 'prod', repository: { platform: 'github', fullName: 'o/r' }, secrets },
+          {},
+          { 'idempotency-key': 'k1' }
+        )
+      )
+    );
+    expect(error.status).toBe(400);
     expect(profile.createEnvironment).not.toHaveBeenCalled();
   });
 
@@ -342,13 +497,8 @@ describe('POST /v1/environments', () => {
 });
 
 describe('environment reads and writes', () => {
-  it('refuses another owner before it reads the environment', async () => {
-    profile.readEnvironmentReference.mockResolvedValue({
-      environmentId: environmentResponse.id,
-      owner: { type: 'organization', id: '00000000-0000-4000-8000-00000000000b' },
-      configurationRevision: 2,
-      repository: { platform: 'github', repoFullName: 'o/r' },
-    });
+  it('returns 404 when the environment is missing or owned by someone else', async () => {
+    profile.getEnvironment.mockRejectedValue(notFoundError());
     const error = await failure(
       environmentHandlers['GET /v1/environments/:id'](
         context(`https://x.test/v1/environments/${environmentResponse.id}`, {
@@ -357,7 +507,72 @@ describe('environment reads and writes', () => {
       )
     );
     expect(error.status).toBe(404);
+    expect(error.message).toBe('No such environment');
+    expect(profile.readEnvironmentReference).not.toHaveBeenCalled();
     expect(access).not.toHaveBeenCalled();
+  });
+
+  it('runs organization membership concurrently with the environment read using separate clients', async () => {
+    const accessDb = { select: vi.fn(), transaction: vi.fn() };
+    const environmentDb = { select: vi.fn(), transaction: vi.fn() };
+    getPgDb.mockReset();
+    getPgDb.mockReturnValueOnce(accessDb).mockReturnValueOnce(environmentDb);
+    const accessGate = deferred<'manage'>();
+    const environmentGate = deferred<typeof environmentResponse>();
+    access.mockReturnValue(accessGate.promise);
+    profile.getEnvironment.mockReturnValue(environmentGate.promise);
+    const pending = environmentHandlers['GET /v1/environments/:id'](
+      context(
+        `https://x.test/v1/environments/${environmentResponse.id}`,
+        { id: environmentResponse.id },
+        organization
+      )
+    );
+    expect(access).toHaveBeenCalledTimes(1);
+    expect(profile.getEnvironment).toHaveBeenCalledTimes(1);
+    expect(profile.readEnvironmentReference).not.toHaveBeenCalled();
+    expect(getPgDb).toHaveBeenCalledTimes(2);
+    accessGate.resolve('manage');
+    environmentGate.resolve(environmentResponse);
+    const response = await pending;
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(environmentResponse);
+    expect(access).toHaveBeenCalledWith(
+      accessDb,
+      { type: 'organization', id: organization.principal.orgId },
+      'user-1'
+    );
+    expect(profile.getEnvironment).toHaveBeenCalledWith(environmentDb, environmentResponse.id, {
+      type: 'organization',
+      id: organization.principal.orgId,
+    });
+  });
+
+  it('hides an organization environment when membership is absent', async () => {
+    access.mockResolvedValue('none');
+    profile.getEnvironment.mockResolvedValue(environmentResponse);
+    const error = await failure(
+      environmentHandlers['GET /v1/environments/:id'](
+        context(
+          `https://x.test/v1/environments/${environmentResponse.id}`,
+          { id: environmentResponse.id },
+          organization
+        )
+      )
+    );
+    expect(error.status).toBe(404);
+  });
+
+  it('hides a draft environment with 404', async () => {
+    profile.getEnvironment.mockResolvedValue({ ...environmentResponse, isDraft: true });
+    const error = await failure(
+      environmentHandlers['GET /v1/environments/:id'](
+        context(`https://x.test/v1/environments/${environmentResponse.id}`, {
+          id: environmentResponse.id,
+        })
+      )
+    );
+    expect(error.status).toBe(404);
   });
 
   it('returns secret key names without secret values', async () => {
@@ -407,7 +622,7 @@ describe('environment reads and writes', () => {
     expect(capabilities).toHaveBeenCalledWith(
       expect.anything(),
       expect.anything(),
-      expect.objectContaining({ repositoryType: 'github' })
+      expect.objectContaining({ ctx: undefined })
     );
     expect(profile.updateEnvironment).not.toHaveBeenCalled();
   });
@@ -477,6 +692,93 @@ describe('environment reads and writes', () => {
   });
 });
 
+describe('requireEnvironmentAccess', () => {
+  const env = {} as never;
+  const organizationReference = {
+    environmentId: environmentResponse.id,
+    owner: { type: 'organization' as const, id: organization.principal.orgId! },
+    configurationRevision: 2,
+    repository: { platform: 'github' as const, repoFullName: 'o/r' },
+  };
+
+  it('runs organization reference and membership reads concurrently with separate clients', async () => {
+    const referenceDb = { select: vi.fn(), transaction: vi.fn() };
+    const accessDb = { select: vi.fn(), transaction: vi.fn() };
+    getPgDb.mockReset();
+    getPgDb.mockReturnValueOnce(referenceDb).mockReturnValueOnce(accessDb);
+    const referenceGate = deferred<typeof organizationReference>();
+    const accessGate = deferred<'manage'>();
+    profile.readEnvironmentReference.mockReturnValue(referenceGate.promise);
+    access.mockReturnValue(accessGate.promise);
+    const pending = requireEnvironmentAccess(env, organization, environmentResponse.id, 'manage');
+    expect(profile.readEnvironmentReference).toHaveBeenCalledTimes(1);
+    expect(access).toHaveBeenCalledTimes(1);
+    expect(getPgDb).toHaveBeenCalledTimes(2);
+    referenceGate.resolve(organizationReference);
+    accessGate.resolve('manage');
+    await expect(pending).resolves.toEqual(organizationReference);
+    expect(profile.readEnvironmentReference).toHaveBeenCalledWith(
+      referenceDb,
+      environmentResponse.id
+    );
+    expect(access).toHaveBeenCalledWith(
+      accessDb,
+      { type: 'organization', id: organization.principal.orgId },
+      'user-1'
+    );
+  });
+
+  it('does not query organization membership for personal owners', async () => {
+    const reference = {
+      environmentId: environmentResponse.id,
+      owner: { type: 'user' as const, id: 'user-1' },
+      configurationRevision: 2,
+      repository: { platform: 'github' as const, repoFullName: 'o/r' },
+    };
+    profile.readEnvironmentReference.mockResolvedValue(reference);
+    await expect(
+      requireEnvironmentAccess(env, personal, environmentResponse.id, 'manage')
+    ).resolves.toEqual(reference);
+    expect(access).not.toHaveBeenCalled();
+  });
+
+  it('rejects a non-UUID id before any database call', async () => {
+    const error = await failure(requireEnvironmentAccess(env, organization, 'not-a-uuid', 'read'));
+    expect(error.status).toBe(404);
+    expect(getPgDb).not.toHaveBeenCalled();
+    expect(profile.readEnvironmentReference).not.toHaveBeenCalled();
+    expect(access).not.toHaveBeenCalled();
+  });
+
+  it('hides missing or foreign environments and role refusals in order', async () => {
+    profile.readEnvironmentReference.mockResolvedValue(null);
+    access.mockResolvedValue('none');
+    let error = await failure(
+      requireEnvironmentAccess(env, organization, environmentResponse.id, 'manage')
+    );
+    expect(error.status).toBe(404);
+    expect(error.code).toBe('not_found');
+
+    profile.readEnvironmentReference.mockResolvedValue(organizationReference);
+    access.mockResolvedValue('read');
+    error = await failure(
+      requireEnvironmentAccess(env, organization, environmentResponse.id, 'manage')
+    );
+    expect(error.status).toBe(403);
+    expect(error.code).toBe('insufficient_role');
+
+    profile.readEnvironmentReference.mockResolvedValue({
+      ...organizationReference,
+      owner: { type: 'organization', id: '00000000-0000-4000-8000-00000000000b' },
+    });
+    access.mockResolvedValue('manage');
+    error = await failure(
+      requireEnvironmentAccess(env, organization, environmentResponse.id, 'manage')
+    );
+    expect(error.status).toBe(404);
+  });
+});
+
 describe('/v1/profiles', () => {
   it('refuses an organization member without the management role', async () => {
     access.mockResolvedValue('read');
@@ -543,7 +845,7 @@ describe('/v1/profiles', () => {
       )
     );
     expect(response.status).toBe(201);
-    expect(publicKey).toHaveBeenCalledWith(expect.anything(), undefined, true);
+    expect(publicKey).toHaveBeenCalledWith(expect.anything(), true);
   });
 
   it('masks secret values on read', async () => {
@@ -800,6 +1102,45 @@ describe('idempotent configuration creates', () => {
     expect(profile.getEnvironment).not.toHaveBeenCalled();
     expect(profile.readEnvironmentReference).toHaveBeenCalledWith(db, environmentResponse.id);
     expect(profile.createEnvironment).not.toHaveBeenCalled();
+  });
+
+  it('skips the existence lookup for a newly admitted environment claim', async () => {
+    const complete = vi.fn().mockResolvedValue(undefined);
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: environmentResponse.id,
+      isNew: true,
+      complete,
+      fail: vi.fn(),
+    });
+    profile.readEnvironmentReference.mockResolvedValue({
+      environmentId: environmentResponse.id,
+      owner: { type: 'user', id: 'user-1' },
+      configurationRevision: 2,
+      repository: { platform: 'github', repoFullName: 'o/r' },
+    });
+    profile.createEnvironment.mockResolvedValue({ id: environmentResponse.id });
+    const response = await environmentHandlers['POST /v1/environments'](
+      context(
+        'https://x.test/v1/environments',
+        {},
+        personal,
+        createBody,
+        {},
+        {
+          'idempotency-key': 'k1',
+        }
+      )
+    );
+    expect(response.status).toBe(201);
+    expect(response.headers.get('location')).toBe(`/v1/environments/${environmentResponse.id}`);
+    expect(profile.readEnvironmentReference).not.toHaveBeenCalled();
+    expect(profile.createEnvironment).toHaveBeenCalledTimes(1);
+    expect(complete).toHaveBeenCalledWith({
+      status: 201,
+      body: { id: environmentResponse.id },
+      resourceId: environmentResponse.id,
+    });
   });
 
   it('replays a created profile with its Location', async () => {
@@ -1066,6 +1407,643 @@ describe('idempotent configuration creates', () => {
   });
 });
 
+describe('idempotent create takeover races', () => {
+  const environmentReference = {
+    environmentId: environmentResponse.id,
+    owner: { type: 'user' as const, id: 'user-1' },
+    configurationRevision: 2,
+    repository: { platform: 'github' as const, repoFullName: 'o/r' },
+  };
+
+  function raceContext(path: 'environments' | 'profiles', key = 'race-key', body?: unknown) {
+    return context(
+      `https://x.test/v1/${path}`,
+      {},
+      personal,
+      body ?? (path === 'environments' ? createBody : { name: 'default' }),
+      {},
+      { 'idempotency-key': key }
+    );
+  }
+
+  function useActualIdempotency() {
+    claimIdempotency.mockImplementation((env: unknown, request: unknown) =>
+      claimIdempotencyActual(env as never, request as never)
+    );
+  }
+
+  function uniqueKeyError() {
+    return Object.assign(new Error('duplicate key'), { code: '23505' });
+  }
+
+  function setupEnvironmentRace(options: { networkSecrets?: boolean } = {}) {
+    const ledger = installRaceLedger();
+    useActualIdempotency();
+    const committed = new Map<string, typeof environmentReference>();
+    profile.readEnvironmentReference.mockImplementation(
+      async (_database: unknown, id: string) => committed.get(id) ?? null
+    );
+    profile.createEnvironment.mockReset();
+    const originalGate = deferred<void>();
+    const takeoverGate = deferred<void>();
+    const originalStarted = deferred<string>();
+    const takeoverStarted = deferred<string>();
+    const commitRow = (id: string) => {
+      if (committed.has(id)) throw uniqueKeyError();
+      committed.set(id, { ...environmentReference, environmentId: id });
+      return { id };
+    };
+    profile.createEnvironment
+      .mockImplementationOnce(
+        async (
+          _tx: unknown,
+          _enc: unknown,
+          input: { id?: string },
+          writes: NetworkSecretWrites | undefined
+        ) => {
+          const id = input.id ?? '';
+          if (options.networkSecrets) await writes?.put('original-secret-value', undefined);
+          originalStarted.resolve(id);
+          await originalGate.promise;
+          return commitRow(id);
+        }
+      )
+      .mockImplementationOnce(
+        async (
+          _tx: unknown,
+          _enc: unknown,
+          input: { id?: string },
+          writes: NetworkSecretWrites | undefined
+        ) => {
+          const id = input.id ?? '';
+          if (options.networkSecrets) await writes?.put('takeover-secret-value', undefined);
+          takeoverStarted.resolve(id);
+          await takeoverGate.promise;
+          return commitRow(id);
+        }
+      );
+    return { ledger, originalGate, takeoverGate, originalStarted, takeoverStarted };
+  }
+
+  function setupProfileRace(options: { remainingSlots?: number } = {}) {
+    const ledger = installRaceLedger();
+    useActualIdempotency();
+    const committed = new Set<string>();
+    let remainingSlots = options.remainingSlots ?? Number.POSITIVE_INFINITY;
+    profile.profileExistsForOwner.mockImplementation(
+      async (_database: unknown, id: string, owner: { type: string; id: string }) =>
+        committed.has(id) && owner.type === 'user' && owner.id === 'user-1'
+    );
+    profile.createProfileWithContent.mockReset();
+    const originalGate = deferred<void>();
+    const takeoverGate = deferred<void>();
+    const originalStarted = deferred<string>();
+    const takeoverStarted = deferred<string>();
+    const commitRow = (id: string) => {
+      if (remainingSlots <= 0) {
+        throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Profile limit reached' });
+      }
+      if (committed.has(id)) throw uniqueKeyError();
+      remainingSlots -= 1;
+      committed.add(id);
+      return { id };
+    };
+    profile.createProfileWithContent
+      .mockImplementationOnce(
+        async (
+          _db: unknown,
+          _enc: unknown,
+          _owner: unknown,
+          _userId: unknown,
+          input: { id?: string }
+        ) => {
+          const id = input.id ?? '';
+          originalStarted.resolve(id);
+          await originalGate.promise;
+          return commitRow(id);
+        }
+      )
+      .mockImplementationOnce(
+        async (
+          _db: unknown,
+          _enc: unknown,
+          _owner: unknown,
+          _userId: unknown,
+          input: { id?: string }
+        ) => {
+          const id = input.id ?? '';
+          takeoverStarted.resolve(id);
+          await takeoverGate.promise;
+          return commitRow(id);
+        }
+      );
+    return { ledger, originalGate, takeoverGate, originalStarted, takeoverStarted };
+  }
+
+  it('recovers a takeover environment create when the original commits after the pre-insert check', async () => {
+    const { ledger, originalGate, takeoverGate, originalStarted, takeoverStarted } =
+      setupEnvironmentRace();
+
+    const original = environmentHandlers['POST /v1/environments'](raceContext('environments'));
+    const originalId = await originalStarted.promise;
+    const takeover = environmentHandlers['POST /v1/environments'](raceContext('environments'));
+    const takeoverId = await takeoverStarted.promise;
+    expect(takeoverId).toBe(originalId);
+
+    originalGate.resolve(undefined);
+    const originalError = await failure(original);
+    expect(originalError.status).toBe(409);
+    expect(originalError.code).toBe('idempotency_in_progress');
+    expect(originalError.options.retryable).toBe(true);
+
+    takeoverGate.resolve(undefined);
+    const response = await takeover;
+    expect(response.status).toBe(201);
+    expect(response.headers.get('location')).toBe(`/v1/environments/${originalId}`);
+    expect(await response.json()).toEqual({ id: originalId });
+    expect(ledger.status()).toBe('completed');
+    expect(ledger.settlesForToken(ledger.takeoverToken())).toEqual(['completed']);
+
+    const retry = await environmentHandlers['POST /v1/environments'](raceContext('environments'));
+    expect(retry.status).toBe(201);
+    expect(retry.headers.get('idempotent-replayed')).toBe('true');
+    expect(retry.headers.get('location')).toBe(`/v1/environments/${originalId}`);
+    expect(await retry.json()).toEqual({ id: originalId });
+  });
+
+  it('returns retryable in-progress for a stale environment attempt after takeover commits', async () => {
+    const { ledger, originalGate, takeoverGate, originalStarted, takeoverStarted } =
+      setupEnvironmentRace();
+
+    const original = environmentHandlers['POST /v1/environments'](raceContext('environments'));
+    const originalId = await originalStarted.promise;
+    const takeover = environmentHandlers['POST /v1/environments'](raceContext('environments'));
+    const takeoverId = await takeoverStarted.promise;
+    expect(takeoverId).toBe(originalId);
+
+    takeoverGate.resolve(undefined);
+    const response = await takeover;
+    expect(response.status).toBe(201);
+    expect(response.headers.get('location')).toBe(`/v1/environments/${originalId}`);
+    expect(await response.json()).toEqual({ id: originalId });
+    expect(ledger.status()).toBe('completed');
+    expect(ledger.settlesForToken(ledger.takeoverToken())).toEqual(['completed']);
+
+    originalGate.resolve(undefined);
+    const originalError = await failure(original);
+    expect(originalError.status).toBe(409);
+    expect(originalError.code).toBe('idempotency_in_progress');
+    expect(originalError.options.retryable).toBe(true);
+    expect(ledger.status()).toBe('completed');
+
+    const retry = await environmentHandlers['POST /v1/environments'](raceContext('environments'));
+    expect(retry.status).toBe(201);
+    expect(retry.headers.get('idempotent-replayed')).toBe('true');
+    expect(retry.headers.get('location')).toBe(`/v1/environments/${originalId}`);
+    expect(await retry.json()).toEqual({ id: originalId });
+  });
+
+  const awsEnvironmentBody = {
+    ...createBody,
+    sandboxAllocation: 'aws-ec2-8g',
+    networkSecrets: [
+      {
+        key: 'API_TOKEN',
+        value: 'network-secret-value',
+        allowedHosts: ['api.example.com'],
+        locations: ['header'],
+      },
+    ],
+  };
+
+  it('rolls back the takeover network secret parameter when the original commits first', async () => {
+    capabilities.mockResolvedValue({
+      enabled: true,
+      options: [
+        { allocation: { provider: { id: 'aws-ec2', account: 'byoc' }, instanceType: 'm7i.large' } },
+      ],
+    });
+    const aws = installInMemoryAwsNetworkSecrets();
+    const { ledger, originalGate, takeoverGate, originalStarted, takeoverStarted } =
+      setupEnvironmentRace({ networkSecrets: true });
+
+    const original = environmentHandlers['POST /v1/environments'](
+      raceContext('environments', 'race-key', awsEnvironmentBody)
+    );
+    const originalId = await originalStarted.promise;
+    const takeover = environmentHandlers['POST /v1/environments'](
+      raceContext('environments', 'race-key', awsEnvironmentBody)
+    );
+    const takeoverId = await takeoverStarted.promise;
+    expect(takeoverId).toBe(originalId);
+
+    const originalParameter = parameterForValue(aws.parameters, 'original-secret-value');
+    const takeoverParameter = parameterForValue(aws.parameters, 'takeover-secret-value');
+    expect(originalParameter).not.toBe(takeoverParameter);
+
+    originalGate.resolve(undefined);
+    const originalError = await failure(original);
+    expect(originalError.status).toBe(409);
+    expect(originalError.code).toBe('idempotency_in_progress');
+    expect(originalError.options.retryable).toBe(true);
+
+    takeoverGate.resolve(undefined);
+    const response = await takeover;
+    expect(response.status).toBe(201);
+    expect(response.headers.get('location')).toBe(`/v1/environments/${originalId}`);
+    expect(await response.json()).toEqual({ id: originalId });
+    expect(ledger.status()).toBe('completed');
+    expect(ledger.settlesForToken(ledger.takeoverToken())).toEqual(['completed']);
+    expect(aws.remove).toHaveBeenCalledTimes(1);
+    expect(aws.remove).toHaveBeenCalledWith([takeoverParameter]);
+    expect(aws.parameters.has(takeoverParameter)).toBe(false);
+    expect(aws.parameters.has(originalParameter)).toBe(true);
+
+    const retry = await environmentHandlers['POST /v1/environments'](
+      raceContext('environments', 'race-key', awsEnvironmentBody)
+    );
+    expect(retry.status).toBe(201);
+    expect(retry.headers.get('idempotent-replayed')).toBe('true');
+    expect(retry.headers.get('location')).toBe(`/v1/environments/${originalId}`);
+    expect(await retry.json()).toEqual({ id: originalId });
+  });
+
+  it('rolls back the stale original network secret parameter when the takeover commits first', async () => {
+    capabilities.mockResolvedValue({
+      enabled: true,
+      options: [
+        { allocation: { provider: { id: 'aws-ec2', account: 'byoc' }, instanceType: 'm7i.large' } },
+      ],
+    });
+    const aws = installInMemoryAwsNetworkSecrets();
+    const { ledger, originalGate, takeoverGate, originalStarted, takeoverStarted } =
+      setupEnvironmentRace({ networkSecrets: true });
+
+    const original = environmentHandlers['POST /v1/environments'](
+      raceContext('environments', 'race-key', awsEnvironmentBody)
+    );
+    const originalId = await originalStarted.promise;
+    const takeover = environmentHandlers['POST /v1/environments'](
+      raceContext('environments', 'race-key', awsEnvironmentBody)
+    );
+    const takeoverId = await takeoverStarted.promise;
+    expect(takeoverId).toBe(originalId);
+
+    const originalParameter = parameterForValue(aws.parameters, 'original-secret-value');
+    const takeoverParameter = parameterForValue(aws.parameters, 'takeover-secret-value');
+    expect(originalParameter).not.toBe(takeoverParameter);
+
+    takeoverGate.resolve(undefined);
+    const response = await takeover;
+    expect(response.status).toBe(201);
+    expect(response.headers.get('location')).toBe(`/v1/environments/${originalId}`);
+    expect(await response.json()).toEqual({ id: originalId });
+    expect(ledger.status()).toBe('completed');
+    expect(ledger.settlesForToken(ledger.takeoverToken())).toEqual(['completed']);
+
+    originalGate.resolve(undefined);
+    const originalError = await failure(original);
+    expect(originalError.status).toBe(409);
+    expect(originalError.code).toBe('idempotency_in_progress');
+    expect(originalError.options.retryable).toBe(true);
+    expect(ledger.status()).toBe('completed');
+    expect(aws.remove).toHaveBeenCalledTimes(1);
+    expect(aws.remove).toHaveBeenCalledWith([originalParameter]);
+    expect(aws.parameters.has(originalParameter)).toBe(false);
+    expect(aws.parameters.has(takeoverParameter)).toBe(true);
+
+    const retry = await environmentHandlers['POST /v1/environments'](
+      raceContext('environments', 'race-key', awsEnvironmentBody)
+    );
+    expect(retry.status).toBe(201);
+    expect(retry.headers.get('idempotent-replayed')).toBe('true');
+    expect(retry.headers.get('location')).toBe(`/v1/environments/${originalId}`);
+    expect(await retry.json()).toEqual({ id: originalId });
+  });
+
+  it('keeps a genuine environment duplicate conflict and fails the claim', async () => {
+    const complete = vi.fn().mockResolvedValue(undefined);
+    const fail = vi.fn().mockResolvedValue(undefined);
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: environmentResponse.id,
+      isNew: false,
+      complete,
+      fail,
+    });
+    profile.readEnvironmentReference.mockResolvedValue(null);
+    profile.createEnvironment.mockReset();
+    profile.createEnvironment.mockRejectedValue(uniqueKeyError());
+
+    const error = await failure(
+      environmentHandlers['POST /v1/environments'](raceContext('environments'))
+    );
+    expect(error.status).toBe(409);
+    expect(error.code).toBe('environment_exists');
+    expect(complete).not.toHaveBeenCalled();
+    expect(fail).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects post-unique-violation recovery when the resolved owner id differs', async () => {
+    const complete = vi.fn().mockResolvedValue(undefined);
+    const fail = vi.fn().mockResolvedValue(undefined);
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: environmentReference.environmentId,
+      isNew: false,
+      complete,
+      fail,
+    });
+    profile.readEnvironmentReference.mockResolvedValueOnce(null).mockResolvedValueOnce({
+      ...environmentReference,
+      owner: { type: 'user', id: 'user-2' },
+    });
+    profile.createEnvironment.mockReset();
+    profile.createEnvironment.mockRejectedValue(uniqueKeyError());
+
+    const error = await failure(
+      environmentHandlers['POST /v1/environments'](raceContext('environments'))
+    );
+    expect(error.status).toBe(409);
+    expect(error.code).toBe('environment_exists');
+    expect(complete).not.toHaveBeenCalled();
+    expect(fail).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects post-unique-violation recovery when the resolved owner type differs', async () => {
+    const complete = vi.fn().mockResolvedValue(undefined);
+    const fail = vi.fn().mockResolvedValue(undefined);
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: environmentReference.environmentId,
+      isNew: false,
+      complete,
+      fail,
+    });
+    profile.readEnvironmentReference.mockResolvedValueOnce(null).mockResolvedValueOnce({
+      ...environmentReference,
+      owner: { type: 'organization', id: 'user-1' },
+    });
+    profile.createEnvironment.mockReset();
+    profile.createEnvironment.mockRejectedValue(uniqueKeyError());
+
+    const error = await failure(
+      environmentHandlers['POST /v1/environments'](raceContext('environments'))
+    );
+    expect(error.status).toBe(409);
+    expect(error.code).toBe('environment_exists');
+    expect(complete).not.toHaveBeenCalled();
+    expect(fail).toHaveBeenCalledTimes(1);
+  });
+
+  it('propagates a database error from post-unique-violation recovery without completing the claim', async () => {
+    const complete = vi.fn().mockResolvedValue(undefined);
+    const fail = vi.fn().mockResolvedValue(undefined);
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: environmentReference.environmentId,
+      isNew: false,
+      complete,
+      fail,
+    });
+    profile.readEnvironmentReference
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error('database unavailable'));
+    profile.createEnvironment.mockReset();
+    profile.createEnvironment.mockRejectedValue(uniqueKeyError());
+
+    await expect(
+      environmentHandlers['POST /v1/environments'](raceContext('environments'))
+    ).rejects.toThrow('database unavailable');
+    expect(complete).not.toHaveBeenCalled();
+    expect(fail).toHaveBeenCalledTimes(1);
+  });
+
+  it('recovers a takeover profile create when the original commits after the pre-insert check', async () => {
+    const { ledger, originalGate, takeoverGate, originalStarted, takeoverStarted } =
+      setupProfileRace();
+
+    const original = profileHandlers['POST /v1/profiles'](raceContext('profiles'));
+    const originalId = await originalStarted.promise;
+    const takeover = profileHandlers['POST /v1/profiles'](raceContext('profiles'));
+    const takeoverId = await takeoverStarted.promise;
+    expect(takeoverId).toBe(originalId);
+
+    originalGate.resolve(undefined);
+    const originalError = await failure(original);
+    expect(originalError.status).toBe(409);
+    expect(originalError.code).toBe('idempotency_in_progress');
+    expect(originalError.options.retryable).toBe(true);
+
+    takeoverGate.resolve(undefined);
+    const response = await takeover;
+    expect(response.status).toBe(201);
+    expect(response.headers.get('location')).toBe(`/v1/profiles/${originalId}`);
+    expect(await response.json()).toEqual({ id: originalId });
+    expect(ledger.status()).toBe('completed');
+    expect(ledger.settlesForToken(ledger.takeoverToken())).toEqual(['completed']);
+
+    const retry = await profileHandlers['POST /v1/profiles'](raceContext('profiles'));
+    expect(retry.status).toBe(201);
+    expect(retry.headers.get('idempotent-replayed')).toBe('true');
+    expect(retry.headers.get('location')).toBe(`/v1/profiles/${originalId}`);
+    expect(await retry.json()).toEqual({ id: originalId });
+  });
+
+  it('returns retryable in-progress for a stale profile attempt after takeover commits', async () => {
+    const { ledger, originalGate, takeoverGate, originalStarted, takeoverStarted } =
+      setupProfileRace();
+
+    const original = profileHandlers['POST /v1/profiles'](raceContext('profiles'));
+    const originalId = await originalStarted.promise;
+    const takeover = profileHandlers['POST /v1/profiles'](raceContext('profiles'));
+    const takeoverId = await takeoverStarted.promise;
+    expect(takeoverId).toBe(originalId);
+
+    takeoverGate.resolve(undefined);
+    const response = await takeover;
+    expect(response.status).toBe(201);
+    expect(response.headers.get('location')).toBe(`/v1/profiles/${originalId}`);
+    expect(await response.json()).toEqual({ id: originalId });
+    expect(ledger.status()).toBe('completed');
+    expect(ledger.settlesForToken(ledger.takeoverToken())).toEqual(['completed']);
+
+    originalGate.resolve(undefined);
+    const originalError = await failure(original);
+    expect(originalError.status).toBe(409);
+    expect(originalError.code).toBe('idempotency_in_progress');
+    expect(originalError.options.retryable).toBe(true);
+    expect(ledger.status()).toBe('completed');
+
+    const retry = await profileHandlers['POST /v1/profiles'](raceContext('profiles'));
+    expect(retry.status).toBe(201);
+    expect(retry.headers.get('idempotent-replayed')).toBe('true');
+    expect(retry.headers.get('location')).toBe(`/v1/profiles/${originalId}`);
+    expect(await retry.json()).toEqual({ id: originalId });
+  });
+
+  it('recovers a takeover profile create refused at the owner profile cap', async () => {
+    const { ledger, originalGate, takeoverGate, originalStarted, takeoverStarted } =
+      setupProfileRace({ remainingSlots: 1 });
+
+    const original = profileHandlers['POST /v1/profiles'](raceContext('profiles'));
+    const originalId = await originalStarted.promise;
+    const takeover = profileHandlers['POST /v1/profiles'](raceContext('profiles'));
+    const takeoverId = await takeoverStarted.promise;
+    expect(takeoverId).toBe(originalId);
+
+    originalGate.resolve(undefined);
+    const originalError = await failure(original);
+    expect(originalError.status).toBe(409);
+    expect(originalError.code).toBe('idempotency_in_progress');
+    expect(originalError.options.retryable).toBe(true);
+
+    takeoverGate.resolve(undefined);
+    const response = await takeover;
+    expect(response.status).toBe(201);
+    expect(response.headers.get('location')).toBe(`/v1/profiles/${originalId}`);
+    expect(await response.json()).toEqual({ id: originalId });
+    expect(ledger.status()).toBe('completed');
+    expect(ledger.settlesForToken(ledger.takeoverToken())).toEqual(['completed']);
+
+    const retry = await profileHandlers['POST /v1/profiles'](raceContext('profiles'));
+    expect(retry.status).toBe(201);
+    expect(retry.headers.get('idempotent-replayed')).toBe('true');
+    expect(retry.headers.get('location')).toBe(`/v1/profiles/${originalId}`);
+    expect(await retry.json()).toEqual({ id: originalId });
+  });
+
+  it('returns retryable in-progress for a stale profile attempt after takeover fills the owner cap', async () => {
+    const { ledger, originalGate, takeoverGate, originalStarted, takeoverStarted } =
+      setupProfileRace({ remainingSlots: 1 });
+
+    const original = profileHandlers['POST /v1/profiles'](raceContext('profiles'));
+    const originalId = await originalStarted.promise;
+    const takeover = profileHandlers['POST /v1/profiles'](raceContext('profiles'));
+    const takeoverId = await takeoverStarted.promise;
+    expect(takeoverId).toBe(originalId);
+
+    takeoverGate.resolve(undefined);
+    const response = await takeover;
+    expect(response.status).toBe(201);
+    expect(response.headers.get('location')).toBe(`/v1/profiles/${originalId}`);
+    expect(await response.json()).toEqual({ id: originalId });
+    expect(ledger.status()).toBe('completed');
+    expect(ledger.settlesForToken(ledger.takeoverToken())).toEqual(['completed']);
+
+    originalGate.resolve(undefined);
+    const originalError = await failure(original);
+    expect(originalError.status).toBe(409);
+    expect(originalError.code).toBe('idempotency_in_progress');
+    expect(originalError.options.retryable).toBe(true);
+    expect(ledger.status()).toBe('completed');
+
+    const retry = await profileHandlers['POST /v1/profiles'](raceContext('profiles'));
+    expect(retry.status).toBe(201);
+    expect(retry.headers.get('idempotent-replayed')).toBe('true');
+    expect(retry.headers.get('location')).toBe(`/v1/profiles/${originalId}`);
+    expect(await retry.json()).toEqual({ id: originalId });
+  });
+
+  it('propagates a database error from post-unique-violation profile recovery without completing the claim', async () => {
+    const complete = vi.fn().mockResolvedValue(undefined);
+    const fail = vi.fn().mockResolvedValue(undefined);
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: profileResponse.id,
+      isNew: false,
+      complete,
+      fail,
+    });
+    profile.profileExistsForOwner
+      .mockResolvedValueOnce(false)
+      .mockRejectedValueOnce(new Error('database unavailable'));
+    profile.createProfileWithContent.mockReset();
+    profile.createProfileWithContent.mockRejectedValue(uniqueKeyError());
+
+    await expect(profileHandlers['POST /v1/profiles'](raceContext('profiles'))).rejects.toThrow(
+      'database unavailable'
+    );
+    expect(profile.profileExistsForOwner).toHaveBeenCalledTimes(2);
+    expect(profile.createProfileWithContent).toHaveBeenCalledTimes(1);
+    expect(complete).not.toHaveBeenCalled();
+    expect(fail).toHaveBeenCalledTimes(1);
+  });
+
+  it('propagates a database error from post-precondition-failed profile recovery without completing the claim', async () => {
+    const complete = vi.fn().mockResolvedValue(undefined);
+    const fail = vi.fn().mockResolvedValue(undefined);
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: profileResponse.id,
+      isNew: false,
+      complete,
+      fail,
+    });
+    profile.profileExistsForOwner
+      .mockResolvedValueOnce(false)
+      .mockRejectedValueOnce(new Error('database unavailable'));
+    profile.createProfileWithContent.mockReset();
+    profile.createProfileWithContent.mockRejectedValue(
+      new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Profile limit reached' })
+    );
+
+    await expect(profileHandlers['POST /v1/profiles'](raceContext('profiles'))).rejects.toThrow(
+      'database unavailable'
+    );
+    expect(profile.profileExistsForOwner).toHaveBeenCalledTimes(2);
+    expect(profile.createProfileWithContent).toHaveBeenCalledTimes(1);
+    expect(complete).not.toHaveBeenCalled();
+    expect(fail).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a genuine profile duplicate conflict and fails the claim', async () => {
+    const complete = vi.fn().mockResolvedValue(undefined);
+    const fail = vi.fn().mockResolvedValue(undefined);
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: profileResponse.id,
+      isNew: false,
+      complete,
+      fail,
+    });
+    profile.profileExistsForOwner.mockResolvedValue(false);
+    profile.createProfileWithContent.mockReset();
+    profile.createProfileWithContent.mockRejectedValue(
+      Object.assign(new Error('duplicate key'), { code: '23505' })
+    );
+
+    const error = await failure(profileHandlers['POST /v1/profiles'](raceContext('profiles')));
+    expect(error.status).toBe(409);
+    expect(error.code).toBe('profile_exists');
+    expect(complete).not.toHaveBeenCalled();
+    expect(fail).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a genuine profile cap refusal and fails the claim', async () => {
+    const complete = vi.fn().mockResolvedValue(undefined);
+    const fail = vi.fn().mockResolvedValue(undefined);
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: profileResponse.id,
+      isNew: false,
+      complete,
+      fail,
+    });
+    profile.profileExistsForOwner.mockResolvedValue(false);
+    profile.createProfileWithContent.mockReset();
+    profile.createProfileWithContent.mockRejectedValue(
+      new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Profile limit reached' })
+    );
+
+    const error = await failure(profileHandlers['POST /v1/profiles'](raceContext('profiles')));
+    expect(error.status).toBe(409);
+    expect(error.code).toBe('precondition_failed');
+    expect(complete).not.toHaveBeenCalled();
+    expect(fail).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('AWS network secret enrollment', () => {
   it('refuses a writer when the owner is not enrolled for AWS compute', () => {
     expect(() =>
@@ -1095,6 +2073,8 @@ describe('configuration id validation', () => {
     );
     expect(error.status).toBe(404);
     expect(profile.readEnvironmentReference).not.toHaveBeenCalled();
+    expect(profile.getEnvironment).not.toHaveBeenCalled();
+    expect(access).not.toHaveBeenCalled();
   });
 
   it('refuses a non-UUID profile id before the database', async () => {

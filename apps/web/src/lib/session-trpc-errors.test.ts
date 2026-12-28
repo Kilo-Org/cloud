@@ -4,9 +4,12 @@ import { TRPCError } from '@trpc/server';
 import { ControlPlaneReadBudgetExceededError } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import { SessionReadUnavailableError } from '@kilocode/web-shared/lib/trpc/session-read-unavailable';
 import {
+  isTransientRuntimeError,
   sessionReadNotRegisteredError,
   sessionReadTrpcError,
   sessionReadUnavailableError,
+  sessionTrpcErrorCode,
+  throwIfCallerAborted,
 } from './session-trpc-errors';
 
 const MESSAGES = {
@@ -220,6 +223,81 @@ describe('sessionReadTrpcError', () => {
 
     expect(mapped).toBeInstanceOf(SessionReadUnavailableError);
     expect(logLines).toHaveLength(0);
+  });
+});
+
+describe('throwIfCallerAborted', () => {
+  it('answers a closed caller with CLIENT_CLOSED_REQUEST and keeps the abort as cause', () => {
+    const abort = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+    const controller = new AbortController();
+    controller.abort(abort);
+
+    let caught: unknown;
+    try {
+      throwIfCallerAborted(controller.signal);
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(TRPCError);
+    expect(caught).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
+    expect((caught as TRPCError).cause).toBe(abort);
+  });
+
+  it('keeps the caught failure as cause when a resolver catch sees the caller abort', () => {
+    const controller = new AbortController();
+    const cause = new Error('fetch aborted');
+    controller.abort(Object.assign(new Error('The operation was aborted'), { name: 'AbortError' }));
+
+    let caught: unknown;
+    try {
+      throwIfCallerAborted(controller.signal, cause);
+    } catch (error) {
+      caught = error;
+    }
+
+    expect((caught as TRPCError).cause).toBe(cause);
+  });
+
+  it('does nothing when the caller signal is live or absent', () => {
+    expect(() => throwIfCallerAborted(undefined)).not.toThrow();
+    expect(() => throwIfCallerAborted(new AbortController().signal)).not.toThrow();
+  });
+});
+
+describe('sessionTrpcErrorData', () => {
+  it('ignores wrong-typed worker envelope fields', () => {
+    const malformed = workerClientError('busy', {
+      code: 503,
+      httpStatus: '503',
+    });
+
+    expect(sessionTrpcErrorCode(malformed)).toBeUndefined();
+    expect(isTransientRuntimeError(malformed)).toBe(false);
+  });
+
+  it('does not trust retryability carried beside a numeric code', () => {
+    const malformed = workerClientError('busy', {
+      code: 503,
+      clientError: { retryable: true },
+    });
+
+    expect(isTransientRuntimeError(malformed)).toBe(false);
+  });
+
+  it('ignores a malformed clientError that is not an object', () => {
+    const malformed = workerClientError('busy', {
+      code: 'PRECONDITION_FAILED',
+      clientError: 'retryable',
+    });
+
+    expect(isTransientRuntimeError(malformed)).toBe(false);
+    expect(sessionTrpcErrorCode(malformed)).toBe('PRECONDITION_FAILED');
+  });
+
+  it('returns no envelope for a non-client error or one without data', () => {
+    expect(sessionTrpcErrorCode(new Error('plain'))).toBeUndefined();
+    expect(sessionTrpcErrorCode(TRPCClientError.from(new Error('transport')))).toBeUndefined();
   });
 });
 

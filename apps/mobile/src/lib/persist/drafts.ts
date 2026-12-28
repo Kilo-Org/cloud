@@ -8,6 +8,7 @@ import { forgetShapeMismatch, reportShapeMismatch } from '@/lib/persist/draft-re
 import * as encryptedKv from '@/lib/persist/encrypted-kv';
 import { hasVisibleComposerText } from '@/lib/composer-text';
 import { addTelemetryBreadcrumb } from '@/lib/telemetry/error-sink';
+import { reportableError } from '@/lib/telemetry/reportable-error';
 
 /**
  * Durable high-intent drafts over the encrypted SQLCipher KV store (DEC-01).
@@ -45,6 +46,10 @@ import { addTelemetryBreadcrumb } from '@/lib/telemetry/error-sink';
 export const DRAFT_DEBOUNCE_MS = 500;
 export const DRAFT_MAX_BYTES = 64 * 1024;
 export const DRAFT_MAX_ENTRIES = 100;
+
+// Candidate pages stay bounded so one overflow pass never loads a large scope
+// into JS at once; the partial index keeps the scan to blank-text candidates.
+const BLANK_CANDIDATE_PAGE_SIZE = DRAFT_MAX_ENTRIES;
 
 const DRAFT_SCOPE_PREFIX = 'draft:';
 
@@ -123,6 +128,17 @@ export function prConversationCommentDraftKey(owner: string, repo: string, numbe
   return `pr-conversation-comment:${owner}/${repo}#${number}`;
 }
 
+/**
+ * Session Changes review draft entity key, scoped to the account, active
+ * organization (or `personal`) and session-scoped workspace.
+ */
+export function sessionChangesReviewDraftKey(
+  organizationId: string | null | undefined,
+  workspaceScope: string
+): string {
+  return `session-changes-review:${organizationId ?? 'personal'}:${workspaceScope}`;
+}
+
 /** Inline review-comment draft entity key, unique per diff position. */
 // eslint-disable-next-line eslint/max-params -- the key encodes the full diff position
 export function prCommentDraftKey(
@@ -172,6 +188,15 @@ export function isShareNavigationDraft(value: unknown): value is ShareNavigation
 /** Security dismiss draft entity key, unique per scope and finding. */
 export function securityDismissDraftKey(scope: string, findingId: string): string {
   return `security-dismiss:${scope}:${findingId}`;
+}
+
+/** Extracts the finding id from a security dismiss key in `scope`, or null. */
+export function parseSecurityDismissDraftKey(scope: string, entityKey: string): string | null {
+  const prefix = securityDismissDraftKey(scope, '');
+  if (!entityKey.startsWith(prefix)) {
+    return null;
+  }
+  return entityKey.slice(prefix.length);
 }
 
 /**
@@ -225,10 +250,10 @@ export function resolvePrefillOverDraft(
   prefillText: string | null | undefined,
   draftText: string | null | undefined
 ): string | undefined {
-  if (prefillText !== undefined && prefillText !== null && prefillText.trim().length > 0) {
+  if (prefillText !== undefined && prefillText !== null && hasVisibleComposerText(prefillText)) {
     return prefillText;
   }
-  if (draftText === undefined || draftText === null || draftText.trim().length === 0) {
+  if (draftText === undefined || draftText === null || !hasVisibleComposerText(draftText)) {
     return undefined;
   }
   return draftText;
@@ -256,7 +281,14 @@ function fullKey(userId: string, entityKey: string): string {
   return `${draftScope(userId)}\u0000${entityKey}`;
 }
 
-function reportDraftFailure(
+/**
+ * Reports a draft storage failure at the shared drafts boundary. Device
+ * storage-limit errors repeat on every attempt, so they are demoted to a
+ * breadcrumb instead of filing an event per attempt; every other error is
+ * reported to Sentry. Exported so draft consumers outside this module (the
+ * security dismiss retry list) use the same policy.
+ */
+export function reportDraftFailure(
   error: unknown,
   operation: 'read' | 'write' | 'clear',
   fingerprint?: string
@@ -270,7 +302,9 @@ function reportDraftFailure(
     });
     return;
   }
-  Sentry.captureException(error, {
+  // A storage error quotes the statement and its bound parameters, and one of
+  // those parameters is the draft.
+  Sentry.captureException(reportableError(error), {
     level: 'warning',
     tags: { 'error.subsystem': 'drafts', 'error.operation': operation },
     ...(fingerprint ? { fingerprint: [fingerprint] } : {}),
@@ -382,31 +416,69 @@ function holdsNoVisibleText(raw: string): boolean {
 }
 
 async function evictOldestBeyondCap(scope: string): Promise<void> {
-  // The keys-only read is the cheap check every committed write makes; the
-  // values below are read only once the scope is actually over the cap.
-  const listed = await encryptedKv.listEntries(scope);
-  if (listed.length <= DRAFT_MAX_ENTRIES) {
-    return;
-  }
-  const stored = await encryptedKv.listEntryValues(scope);
-  const overflow = stored.length - DRAFT_MAX_ENTRIES;
+  // One covering-index count answers the common at-cap case without reading
+  // table rows or decrypting any stored draft.
+  const count = await encryptedKv.countEntries(scope);
+  const overflow = count - DRAFT_MAX_ENTRIES;
   if (overflow <= 0) {
     return;
   }
-  // A draft with nothing visible in it goes before any draft that holds text,
-  // then the oldest text draft goes; each group keeps `updated_at` order.
-  const empty: encryptedKv.KVValuePair[] = [];
-  const withText: encryptedKv.KVValuePair[] = [];
-  for (const entry of stored) {
-    (holdsNoVisibleText(entry.v) ? empty : withText).push(entry);
+
+  // A draft with nothing visible in it goes before any draft that holds text;
+  // the partial index bounds these reads to blank-text candidates.
+  const evictedKeys: string[] = [];
+  const evictedSet = new Set<string>();
+  let cursor: { k: string; updatedAt: number } | null = null;
+  while (evictedKeys.length < overflow) {
+    // eslint-disable-next-line no-await-in-loop -- pagination must read each cursor page before seeking the next
+    const candidates = await encryptedKv.listBlankStringCandidates(
+      scope,
+      cursor,
+      BLANK_CANDIDATE_PAGE_SIZE
+    );
+    if (candidates.length === 0) {
+      break;
+    }
+    for (const entry of candidates) {
+      cursor = { k: entry.k, updatedAt: entry.updatedAt };
+      if (holdsNoVisibleText(entry.v)) {
+        evictedKeys.push(entry.k);
+        evictedSet.add(entry.k);
+        if (evictedKeys.length >= overflow) {
+          break;
+        }
+      }
+    }
+    if (candidates.length < BLANK_CANDIDATE_PAGE_SIZE) {
+      break;
+    }
   }
-  const evicted = [...empty, ...withText].slice(0, overflow);
-  await Promise.all(
-    evicted.map(async entry => {
-      await encryptedKv.removeItem(scope, entry.k);
-      forgetShapeMismatch(scope, entry.k);
-    })
-  );
+
+  // Only when fewer blank drafts exist than the overflow do we look at the
+  // oldest keys at all; at most `overflow` keys are read, and the blanks
+  // already chosen are skipped. That is still enough: the remaining need is
+  // exactly `overflow - blanks` and the oldest `overflow` rows contain at
+  // least that many non-blank keys.
+  if (evictedKeys.length < overflow) {
+    const oldest = await encryptedKv.listOldestKeys(scope, overflow);
+    for (const entry of oldest) {
+      if (evictedKeys.length >= overflow) {
+        break;
+      }
+      if (!evictedSet.has(entry.k)) {
+        evictedKeys.push(entry.k);
+        evictedSet.add(entry.k);
+      }
+    }
+  }
+
+  if (evictedKeys.length === 0) {
+    return;
+  }
+  await encryptedKv.removeItems(scope, evictedKeys);
+  for (const key of evictedKeys) {
+    forgetShapeMismatch(scope, key);
+  }
 }
 
 /**

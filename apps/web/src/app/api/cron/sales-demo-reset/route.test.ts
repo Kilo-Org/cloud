@@ -14,10 +14,10 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   compute_usage_charge,
   credit_transactions,
+  exa_monthly_usage,
   exa_usage_log,
   kilocode_users,
   microdollar_usage,
-  microdollar_usage_metadata,
   organization_groups,
   organization_group_memberships,
   organization_memberships,
@@ -29,6 +29,7 @@ import {
 import { eq, inArray, sql } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createSalesDemoOrganization, salesDemoMemberId } from '@/lib/organizations/sales-demo';
+import { deleteUsageRows } from '@kilocode/db/microdollar-usage-v2';
 import type { User } from '@kilocode/db/schema';
 import { GET } from './route';
 
@@ -39,15 +40,8 @@ async function deleteAllSalesDemoOrgs() {
     .where(sql`${organizations.settings}->>'is_sales_demo' = 'true'`);
   const ids = rows.map(row => row.id);
   if (ids.length === 0) return;
-  const usageIds = db
-    .select({ id: microdollar_usage.id })
-    .from(microdollar_usage)
-    .where(inArray(microdollar_usage.organization_id, ids));
-  await db
-    .delete(microdollar_usage_metadata)
-    .where(inArray(microdollar_usage_metadata.id, usageIds));
   await db.delete(credit_transactions).where(inArray(credit_transactions.organization_id, ids));
-  await db.delete(microdollar_usage).where(inArray(microdollar_usage.organization_id, ids));
+  await deleteUsageRows(db, inArray(microdollar_usage.organization_id, ids));
   await db
     .delete(organization_user_usage)
     .where(inArray(organization_user_usage.organization_id, ids));
@@ -55,6 +49,7 @@ async function deleteAllSalesDemoOrgs() {
     .delete(organization_user_limits)
     .where(inArray(organization_user_limits.organization_id, ids));
   await db.delete(exa_usage_log).where(inArray(exa_usage_log.organization_id, ids));
+  await db.delete(exa_monthly_usage).where(inArray(exa_monthly_usage.organization_id, ids));
   await db.delete(compute_usage_charge).where(inArray(compute_usage_charge.organization_id, ids));
   await db
     .delete(organization_memberships)
@@ -165,6 +160,23 @@ describe('GET /api/cron/sales-demo-reset', () => {
       cache_hit_tokens: 0,
       organization_id: org.id,
     });
+    await db.insert(exa_usage_log).values({
+      id: crypto.randomUUID(),
+      kilo_user_id: target.id,
+      organization_id: org.id,
+      path: '/search',
+      cost_microdollars: 1_000_000,
+      created_at: new Date().toISOString(),
+    });
+    await db.insert(exa_monthly_usage).values({
+      kilo_user_id: target.id,
+      organization_id: org.id,
+      month: sql`date_trunc('month', now())::date`.mapWith(String),
+      total_cost_microdollars: 1_000_000,
+      total_charged_microdollars: 0,
+      request_count: 1,
+      free_allowance_microdollars: 10_000_000,
+    });
 
     const response = await GET(
       new NextRequest('http://localhost:3000/api/cron/sales-demo-reset', {
@@ -200,5 +212,16 @@ describe('GET /api/cron/sales-demo-reset', () => {
       25_030_000
     );
     expect(Number(reloaded.microdollars_balance)).toBe(25_030_000);
+
+    const remainingExaLogs = await db
+      .select()
+      .from(exa_usage_log)
+      .where(eq(exa_usage_log.organization_id, org.id));
+    const remainingExaCounters = await db
+      .select()
+      .from(exa_monthly_usage)
+      .where(eq(exa_monthly_usage.organization_id, org.id));
+    expect(remainingExaLogs).toHaveLength(0);
+    expect(remainingExaCounters).toHaveLength(0);
   });
 });

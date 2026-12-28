@@ -4,9 +4,9 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
-// The Worker's awsEc2ImageIdSchema (packages/worker-utils/src/aws-ec2.ts) accepts only these lengths.
-const IMAGE_ID = /^ami-(?:[0-9a-f]{8}|[0-9a-f]{17})$/;
-// The bucket rule of the release manifest (awsBucketSchema); test/unit checks the whole manifest.
+// The BYOC image release jobs check out only this script and the template, so this script cannot
+// import workspace packages. Keep these in sync with packages/worker-utils/src/aws-patterns.ts.
+const IMAGE_ID = /^ami-(?:[a-f0-9]{8}|[a-f0-9]{17})$/;
 const BUCKET = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
 
 /**

@@ -1,7 +1,9 @@
+import { createHmac } from 'node:crypto';
 import { runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DO_CAPABILITY_BUCKET_MS,
+  clearDoCapabilityCache,
   mintDoCapability,
   verifyDoCapability,
   type DoCapabilityEnv,
@@ -60,6 +62,34 @@ async function forged(doClass: string, method: string, objectName: string): Prom
 }
 
 describe('capability verdicts', () => {
+  it('binds v2 HMAC-SHA-384 capabilities to target, key and bucket and refuses legacy v1 tokens', async () => {
+    const now = 7 * DO_CAPABILITY_BUCKET_MS;
+    const args = ['BundleDO', 'get', 'bundle'] as const;
+    const expected = (version: string, hash: string) =>
+      createHmac(hash, configured.STS_DO_CAPABILITY_KEY)
+        .update(`sts-do-${version}\nBundleDO\nget\nbundle\n7`)
+        .digest('base64url');
+    const v1 = expected('v1', 'sha256');
+    const v2 = await mintDoCapability(configured, ...args, now);
+    if (!v2) throw new Error('Missing capability');
+    expect(v2).toBe(`v2.${expected('v2', 'sha384')}`);
+    expect((await verifyDoCapability(configured, ...args, v2, now)).mode).toBe('verified');
+    expect((await verifyDoCapability(ATTACKER_ENV, ...args, v2, now)).mode).toBe('refused');
+    expect((await verifyDoCapability(configured, 'BundleDO', 'get', 'other', v2, now)).mode).toBe(
+      'refused'
+    );
+    for (const proof of [
+      v1,
+      v1.slice(1),
+      `v2.${v1}`,
+      v2.slice(3),
+      v2.slice(0, -1),
+      `v1.${v2.slice(3)}`,
+    ]) {
+      expect((await verifyDoCapability(configured, ...args, proof, now)).mode).toBe('refused');
+    }
+  });
+
   const now = 1_700_000_100_000;
 
   it.each(['http://localhost:8825', 'http://localhost:8825///', 'https://sts.sts-test.invalid'])(
@@ -199,6 +229,109 @@ describe('capability verdicts', () => {
       verifyDoCapability(configured, 'TokenSignerDO', 'mint', 'production:0', token, now)
     ).resolves.toEqual({ mode: 'verified' });
   });
+
+  describe('capability MAC cache', () => {
+    const args = ['BundleDO', 'getBundle', 'production:o11y'] as const;
+
+    beforeEach(() => {
+      clearDoCapabilityCache();
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+      clearDoCapabilityCache();
+    });
+
+    it('reuses cached MACs across mint and verify within a bucket', async () => {
+      const sign = vi.spyOn(crypto.subtle, 'sign');
+      const token = await mintDoCapability(configured, ...args, now);
+      expect(sign).toHaveBeenCalledTimes(1);
+      await expect(mintDoCapability(configured, ...args, now)).resolves.toBe(token);
+      expect(sign).toHaveBeenCalledTimes(1);
+      await expect(verifyDoCapability(configured, ...args, token, now)).resolves.toEqual({
+        mode: 'verified',
+      });
+      expect(sign).toHaveBeenCalledTimes(1);
+      await expect(
+        verifyDoCapability(configured, ...args, token, now + DO_CAPABILITY_BUCKET_MS)
+      ).resolves.toEqual({ mode: 'verified' });
+      expect(sign).toHaveBeenCalledTimes(2);
+    });
+
+    it('checks the current bucket before neighbouring buckets', async () => {
+      const token = await mintDoCapability(configured, ...args, now);
+      clearDoCapabilityCache();
+      const sign = vi.spyOn(crypto.subtle, 'sign');
+      await expect(verifyDoCapability(configured, ...args, token, now)).resolves.toEqual({
+        mode: 'verified',
+      });
+      expect(sign).toHaveBeenCalledTimes(1);
+    });
+
+    it('expires cached MACs after three bucket widths', async () => {
+      let clock = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockImplementation(() => clock);
+      const sign = vi.spyOn(crypto.subtle, 'sign');
+      await mintDoCapability(configured, ...args, now);
+      await mintDoCapability(configured, ...args, now);
+      expect(sign).toHaveBeenCalledTimes(1);
+      clock += 3 * DO_CAPABILITY_BUCKET_MS;
+      await mintDoCapability(configured, ...args, now);
+      expect(sign).toHaveBeenCalledTimes(2);
+    });
+
+    it('bounds cache capacity by evicting the oldest entries', async () => {
+      const sign = vi.spyOn(crypto.subtle, 'sign');
+      for (let index = 0; index < 300; index += 1) {
+        await mintDoCapability(configured, 'BundleDO', 'getBundle', `bounded:${index}`, now);
+      }
+      expect(sign).toHaveBeenCalledTimes(300);
+      sign.mockClear();
+      await mintDoCapability(configured, 'BundleDO', 'getBundle', 'bounded:0', now);
+      expect(sign).toHaveBeenCalledTimes(1);
+      await mintDoCapability(configured, 'BundleDO', 'getBundle', 'bounded:299', now);
+      expect(sign).toHaveBeenCalledTimes(1);
+    });
+
+    it('can be cleared explicitly', async () => {
+      const sign = vi.spyOn(crypto.subtle, 'sign');
+      await mintDoCapability(configured, ...args, now);
+      await mintDoCapability(configured, ...args, now);
+      expect(sign).toHaveBeenCalledTimes(1);
+      clearDoCapabilityCache();
+      await mintDoCapability(configured, ...args, now);
+      expect(sign).toHaveBeenCalledTimes(2);
+    });
+
+    it('applies key rotation and malformed key configs immediately after a cached config', async () => {
+      const token = await mintDoCapability(configured, ...args, now);
+      await expect(verifyDoCapability(configured, ...args, token, now)).resolves.toEqual({
+        mode: 'verified',
+      });
+      const rotated = {
+        STS_DO_CAPABILITY_KEY: 'rotated-key-that-is-long-enough-0123456789abcd',
+      };
+      const rotatedToken = await mintDoCapability(rotated, ...args, now);
+      expect(rotatedToken).not.toBe(token);
+      await expect(verifyDoCapability(rotated, ...args, token, now)).resolves.toEqual({
+        mode: 'refused',
+      });
+      await expect(verifyDoCapability(rotated, ...args, rotatedToken, now)).resolves.toEqual({
+        mode: 'verified',
+      });
+      const malformed = {
+        ...configured,
+        STS_DO_CAPABILITY_KEY_PREVIOUS: 'short',
+      };
+      await expect(mintDoCapability(malformed, ...args, now)).rejects.toThrow('malformed');
+      await expect(verifyDoCapability(malformed, ...args, token, now)).resolves.toEqual({
+        mode: 'refused',
+      });
+      clearDoCapabilityCache();
+      await expect(verifyDoCapability(configured, ...args, token, now)).resolves.toEqual({
+        mode: 'verified',
+      });
+    });
+  });
 });
 
 describe('token signer capability gate', () => {
@@ -209,6 +342,7 @@ describe('token signer capability gate', () => {
     return {
       environment: config.environment,
       workload: 'probe',
+      policyIdentityDigest: workerBindingDigest,
       identity: 'worker-binding',
       attestationExp: null,
       request: { tokens: [{ audience: 'aud-1', scope: 'aud-1:read' }] },
@@ -496,6 +630,25 @@ describe('secret-crud capability gate', () => {
           .one().count
     );
     expect(rows).toBe(0);
+
+    const wrongObjectName = await mintDoCapability(
+      configured,
+      'SecretCrudDO',
+      'submit',
+      config.environment
+    );
+    await expect(stub().submit(params, wrongObjectName)).resolves.toEqual({
+      ok: false,
+      reason: 'not_configured',
+    });
+    const rowsAfterWrongObjectName = await runInDurableObject(
+      stub(),
+      (_instance, state) =>
+        state.storage.sql
+          .exec<{ count: number }>('SELECT count(*) AS count FROM secret_change_requests')
+          .one().count
+    );
+    expect(rowsAfterWrongObjectName).toBe(0);
 
     const valid = await mintDoCapability(configured, 'SecretCrudDO', 'submit', objectName);
     await expect(stub().submit(params, valid)).resolves.toMatchObject({ ok: true });

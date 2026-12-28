@@ -27,6 +27,7 @@ import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/or
 import type { OrganizationAccess } from '@kilocode/web-shared/lib/admin/support-access';
 import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   adminActionsFeedPayload,
@@ -34,7 +35,17 @@ import {
   type AdminActionsFeedInput,
   type AdminActionsFeedStepUp,
 } from '@kilocode/web-shared/lib/admin/admin-actions-feed';
-import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-access';
+import {
+  StepUpRequiredError,
+  type AdminStepUpState,
+} from '@kilocode/web-shared/lib/admin/privileged-access';
+import {
+  MAX_AUDIT_TEXT_CHARS,
+  redactEmailAddressesInAuditText,
+  withoutNul,
+} from '@kilocode/web-shared/lib/redact-email-addresses-in-text';
+
+export { redactEmailAddressesInAuditText };
 
 /**
  * Durable, identity-attributed record of a platform admin action.
@@ -194,25 +205,47 @@ export async function recordAdminActions(
   return writeAdminActions(ctx, entries, undefined, targetIdsResolved);
 }
 
+async function actionAuditWindowOpen(windowKey: string): Promise<boolean> {
+  try {
+    const redis = await getRedisClient();
+    return (await redis.get(windowKey)) !== null;
+  } catch {
+    return false;
+  }
+}
+
+async function openActionAuditWindow(windowKey: string, windowMs: number): Promise<void> {
+  try {
+    const redis = await getRedisClient();
+    await redis.set(windowKey, '1', { px: windowMs });
+  } catch {
+    // The row is durable already; a lost window only records the next action again.
+  }
+}
+
 /**
- * PostgreSQL refuses U+0000 in `jsonb` and `text`, and lone surrogates are
- * invalid JSONB Unicode, so one malformed staff-typed reason would fail the
- * insert and leave the action without its durable row. Every stored string
- * is normalized to well-formed Unicode with control characters dropped
- * (tab and newline survive, as ordinary prose). Normalization runs before
- * any redaction, so removal cannot reconstitute a redacted address.
+ * Records one entry unless the same action was recorded under `windowKey`
+ * inside `windowMs`, e.g. an admin page that refetches its data. A repeat
+ * inside the window writes nothing, feeds nothing, and still counts as
+ * recorded for an enclosing audit scope.
+ *
+ * The window opens only after the row is durable. Two overlapping requests
+ * therefore both audit, and a failed insert never leaves a window that would
+ * suppress its own retry; an unavailable store also records the row.
  */
-function withoutNul(text: string): string {
-  const wellFormed =
-    typeof text.toWellFormed === 'function'
-      ? text.toWellFormed()
-      : text.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '');
-  return (
-    wellFormed
-      .normalize('NFC')
-      // oxlint-disable-next-line no-control-regex -- intentionally stripping C0/C1 control chars before audit storage
-      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, '')
-  );
+export async function recordCoalescedAdminAction(
+  ctx: AdminActionContext,
+  entry: AdminActionEntry,
+  options: { windowKey: string; windowMs: number },
+  targetIdsResolved = false
+): Promise<boolean> {
+  if (await actionAuditWindowOpen(options.windowKey)) {
+    noteAdminAuditRecordCall();
+    return false;
+  }
+  const persisted = await recordAdminActions(ctx, [entry], targetIdsResolved);
+  if (persisted) await openActionAuditWindow(options.windowKey, options.windowMs);
+  return persisted;
 }
 
 /** Metadata nested deeper than this is not a value a handler meant to store; it is cut off. */
@@ -275,25 +308,51 @@ function stripNulDeep(value: unknown, ancestors = new WeakSet<object>(), depth =
 /**
  * The metadata one entry stores and emits. It never throws: an entry whose metadata cannot be
  * read (a throwing getter, say) still records the action, with a marker in place of its metadata.
+ * The serialized form captured by the serializability check is reused for equality comparisons.
  */
-function storedMetadata(entry: AdminActionEntry): Record<string, unknown> | null {
+function storedMetadata(entry: AdminActionEntry): {
+  metadata: Record<string, unknown> | null;
+  json: string;
+} {
   try {
     const metadata =
       entry.outcome === 'failure'
         ? { ...entry.metadata, errorCode: entry.errorCode }
         : (entry.metadata ?? null);
-    if (metadata === null) return null;
+    if (metadata === null) return { metadata: null, json: 'null' };
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(metadata)) {
       if (v === undefined) continue;
       const normalized = stripNulDeep(v);
       if (normalized !== undefined) defineMetadataProperty(out, withoutNul(k), normalized);
     }
-    JSON.stringify(out);
-    return out;
+    return { metadata: out, json: JSON.stringify(out) };
   } catch {
-    return { metadataUnreadable: true };
+    return {
+      metadata: { metadataUnreadable: true },
+      json: '{"metadataUnreadable":true}',
+    };
   }
+}
+
+/** One entry's normalized message, id and metadata, computed once per write call. */
+type PreparedAdminActionEntry = {
+  entry: AdminActionEntry;
+  message: string;
+  targetId: string | null;
+  metadata: Record<string, unknown> | null;
+  metadataJson: string;
+};
+
+function prepareAdminActionEntry(entry: AdminActionEntry): PreparedAdminActionEntry {
+  const stored = storedMetadata(entry);
+  return {
+    entry,
+    message: withoutNul(entry.message).slice(0, MAX_AUDIT_TEXT_CHARS),
+    targetId: entry.target?.id ? withoutNul(entry.target.id).slice(0, 256) : null,
+    metadata: stored.metadata,
+    metadataJson: stored.json,
+  };
 }
 
 function eventAttribution(ctx: AdminActionContext): AdminActionEventAttribution {
@@ -319,23 +378,23 @@ async function writeAdminActions(
 ): Promise<boolean> {
   if (entries.length === 0) return true;
 
+  const preparedEntries = entries.map(prepareAdminActionEntry);
   const insertedIds: string[] = [];
   try {
-    for (let start = 0; start < entries.length; start += INSERT_CHUNK_SIZE) {
+    for (let start = 0; start < preparedEntries.length; start += INSERT_CHUNK_SIZE) {
       const rows = await db
         .insert(admin_action_audit_logs)
         .values(
-          entries.slice(start, start + INSERT_CHUNK_SIZE).map(entry => ({
-            action: entry.action,
-            outcome: entry.outcome ?? 'success',
+          preparedEntries.slice(start, start + INSERT_CHUNK_SIZE).map(prepared => ({
+            action: prepared.entry.action,
+            outcome: prepared.entry.outcome ?? 'success',
             actor_id: ctx.user.id,
             actor_email: ctx.user.google_user_email,
             actor_name: ctx.user.google_user_name,
-            target_type: entry.target?.type ?? null,
-            // An unvalidated target becomes a cleaned, bounded id or null; the row still persists.
-            target_id: entry.target?.id ? withoutNul(entry.target.id).slice(0, 256) : null,
-            message: withoutNul(entry.message).slice(0, MAX_AUDIT_TEXT_CHARS),
-            metadata: storedMetadata(entry),
+            target_type: prepared.entry.target?.type ?? null,
+            target_id: prepared.targetId,
+            message: prepared.message,
+            metadata: prepared.metadata,
           }))
         )
         .returning({ id: admin_action_audit_logs.id });
@@ -349,12 +408,12 @@ async function writeAdminActions(
   }
 
   const attribution = eventAttribution(ctx);
-  if (entries.length === 1) {
-    emit(entryEvent(attribution, entries[0], insertedIds[0] ?? null));
+  if (preparedEntries.length === 1) {
+    emit(entryEvent(attribution, preparedEntries[0], insertedIds[0] ?? null));
     emitAdminActionsFeed(
       ctx,
       attribution,
-      entries,
+      preparedEntries,
       insertedIds.length === 1,
       stepUpOverride,
       targetIdsResolved
@@ -362,56 +421,93 @@ async function writeAdminActions(
     return insertedIds.length === 1;
   }
 
-  for (let start = 0; start < entries.length; start += INSERT_CHUNK_SIZE) {
-    const end = Math.min(start + INSERT_CHUNK_SIZE, entries.length);
+  const feedGroups = new Map<string, { indexes: number[]; persisted: boolean }>();
+  for (let start = 0; start < preparedEntries.length; start += INSERT_CHUNK_SIZE) {
+    const end = Math.min(start + INSERT_CHUNK_SIZE, preparedEntries.length);
     // Chunks are inserted in order and the first failed insert stops the rest,
     // so a chunk is stored exactly when its last entry has a row id.
     const stored = end <= insertedIds.length;
     const groups = new Map<string, number[]>();
     for (let index = start; index < end; index++) {
-      const entry = entries[index];
+      const entry = preparedEntries[index].entry;
       const key = `${entry.action}\u0000${entry.outcome ?? 'success'}`;
       const group = groups.get(key);
       if (group) group.push(index);
       else groups.set(key, [index]);
     }
-    for (const indexes of groups.values()) {
-      emitAdminActionsFeed(
-        ctx,
-        attribution,
-        indexes.map(index => entries[index]),
-        stored,
-        stepUpOverride,
-        targetIdsResolved
-      );
+    for (const [key, indexes] of groups) {
+      const feedGroup = feedGroups.get(key);
+      if (feedGroup) {
+        feedGroup.indexes.push(...indexes);
+        feedGroup.persisted &&= stored;
+      } else {
+        feedGroups.set(key, { indexes: [...indexes], persisted: stored });
+      }
       const lineEntries = stored ? indexes.length : UNSTORED_LINE_ENTRIES;
       for (let offset = 0; offset < indexes.length; offset += lineEntries) {
-        const listed = indexes.slice(offset, offset + lineEntries).map(index => entries[index]);
+        const listed = indexes
+          .slice(offset, offset + lineEntries)
+          .map(index => preparedEntries[index]);
         emit(bulkEvent(attribution, listed, stored));
       }
     }
   }
+  for (const group of feedGroups.values()) {
+    emitAdminActionsFeed(
+      ctx,
+      attribution,
+      group.indexes.map(index => preparedEntries[index]),
+      group.persisted,
+      stepUpOverride,
+      targetIdsResolved
+    );
+  }
   return insertedIds.length === entries.length;
 }
 
+function projectStepUpState(
+  state: AdminStepUpState,
+  actionClass: string | null
+): AdminActionsFeedStepUp {
+  return {
+    status: state.status,
+    verifiedAt: 'verifiedAt' in state ? state.verifiedAt : null,
+    actionClass,
+  };
+}
+
 /**
- * The step-up verdict a refusal measured: the guard's refusal code names why no
- * proof authorized the request, so the feed reports a refused step-up instead of
- * "not applicable". The class comes from the refusal itself; there is no
- * verification time because no proof was accepted.
+ * The step-up verdict a refusal measured: the guard carries the measured state
+ * when it evaluated one, and the refusal code is only the fallback for refusals
+ * that never measured a state. The class comes from the refusal itself.
  */
 function refusedStepUp(error: unknown): AdminActionsFeedStepUp | null {
   if (!(error instanceof Error)) return null;
   const cause = error.cause;
   if (!(cause instanceof StepUpRequiredError)) return null;
-  const status: AdminActionsFeedStepUp['status'] =
-    cause.code === 'MFA_EXPIRED'
-      ? 'expired'
-      : cause.code === 'NOT_ENROLLED'
-        ? 'not_enrolled'
-        : cause.code === 'SESSION_UNBOUND'
-          ? 'session_unbound'
-          : 'required';
+  if (cause.state !== null) return projectStepUpState(cause.state, cause.actionClass);
+  let status: AdminActionsFeedStepUp['status'];
+  switch (cause.code) {
+    case 'MFA_EXPIRED':
+      status = 'expired';
+      break;
+    case 'NOT_ENROLLED':
+      status = 'not_enrolled';
+      break;
+    case 'SESSION_UNBOUND':
+      status = 'session_unbound';
+      break;
+    case 'MFA_REQUIRED':
+    case 'BEARER_NOT_ALLOWED':
+    case 'REAUTH_REQUIRED':
+    case 'STEP_UP_UNAVAILABLE':
+      status = 'required';
+      break;
+    default: {
+      const unreachable: never = cause.code;
+      return unreachable;
+    }
+  }
   return { status, verifiedAt: null, actionClass: cause.actionClass };
 }
 
@@ -423,16 +519,14 @@ function refusedStepUp(error: unknown): AdminActionsFeedStepUp | null {
 function feedStepUp(ctx: AdminActionContext): AdminActionsFeedStepUp | null {
   const state = ctx.adminStepUpState;
   if (state === undefined) return null;
-  return {
-    status: state.status,
-    verifiedAt: 'verifiedAt' in state ? state.verifiedAt : null,
-    actionClass: ctx.adminStepUpDecision?.actionClass ?? null,
-  };
+  return projectStepUpState(state, ctx.adminStepUpDecision?.actionClass ?? null);
 }
 
 /** One stable code for the group, `null` when the group's failures differ. */
-function feedErrorCode(entries: readonly AdminActionEntry[]): string | null {
-  const codes = entries.flatMap(entry => (entry.outcome === 'failure' ? [entry.errorCode] : []));
+function feedErrorCode(entries: readonly PreparedAdminActionEntry[]): string | null {
+  const codes = entries.flatMap(({ entry }) =>
+    entry.outcome === 'failure' ? [entry.errorCode] : []
+  );
   return codes.length > 0 && codes.every(code => code === codes[0]) ? codes[0] : null;
 }
 
@@ -444,14 +538,14 @@ function feedErrorCode(entries: readonly AdminActionEntry[]): string | null {
 function emitAdminActionsFeed(
   ctx: AdminActionContext,
   attribution: AdminActionEventAttribution,
-  entries: readonly AdminActionEntry[],
+  entries: readonly PreparedAdminActionEntry[],
   persisted: boolean,
   stepUpOverride?: AdminActionsFeedStepUp | null,
   targetIdsResolved = false
 ): void {
   const [first] = entries;
-  const firstType = first.target?.type ?? null;
-  const sharedType = entries.every(entry => (entry.target?.type ?? null) === firstType);
+  const firstType = first.entry.target?.type ?? null;
+  const sharedType = entries.every(prepared => (prepared.entry.target?.type ?? null) === firstType);
   const input: AdminActionsFeedInput = {
     actor: {
       id: attribution.kiloUserId,
@@ -460,11 +554,11 @@ function emitAdminActionsFeed(
       authVia: attribution.authVia,
       tokenSource: attribution.tokenSource,
     },
-    action: first.action,
-    outcome: first.outcome ?? 'success',
+    action: first.entry.action,
+    outcome: first.entry.outcome ?? 'success',
     errorCode: feedErrorCode(entries),
     targetType: sharedType ? firstType : null,
-    targetIds: entries.map(entry => entry.target?.id ?? null),
+    targetIds: entries.map(prepared => prepared.entry.target?.id ?? null),
     targetIdsResolved,
     persisted,
     networkDecision: ctx.networkDecision ?? null,
@@ -478,9 +572,10 @@ function emitAdminActionsFeed(
 
 function entryEvent(
   attribution: AdminActionEventAttribution,
-  entry: AdminActionEntry,
+  prepared: PreparedAdminActionEntry,
   auditLogId: string | null
 ): AdminActionEntryEvent {
+  const { entry } = prepared;
   return {
     event: 'admin_action',
     action: entry.action,
@@ -491,44 +586,41 @@ function entryEvent(
     targetType: entry.target?.type ?? null,
     targetId: entry.target?.id ?? null,
     // The event sink carries the exact normalized, bounded value the row stored.
-    message: withoutNul(entry.message).slice(0, MAX_AUDIT_TEXT_CHARS),
-    metadata: storedMetadata(entry),
+    message: prepared.message,
+    metadata: prepared.metadata,
   };
 }
 
 function bulkEvent(
   attribution: AdminActionEventAttribution,
-  listed: readonly AdminActionEntry[],
+  listed: readonly PreparedAdminActionEntry[],
   persisted: boolean
 ): AdminActionBulkEvent {
   const [first] = listed;
-  function allEqual(read: (entry: AdminActionEntry) => unknown): boolean {
-    const key = JSON.stringify(read(first));
-    return listed.every(entry => JSON.stringify(read(entry)) === key);
-  }
-  const sharedTargetType = allEqual(entry => entry.target?.type ?? null);
-  const sharedMessage = allEqual(entry => entry.message);
-  const sharedMetadata = allEqual(storedMetadata);
+  const firstTargetType = first.entry.target?.type ?? null;
+  const sharedTargetType = listed.every(
+    prepared => (prepared.entry.target?.type ?? null) === firstTargetType
+  );
+  const sharedMessage = listed.every(prepared => prepared.entry.message === first.entry.message);
+  const sharedMetadata = listed.every(prepared => prepared.metadataJson === first.metadataJson);
+  const firstEntry = first.entry;
   return {
     event: 'admin_action',
-    action: first.action,
-    outcome: first.outcome ?? 'success',
+    action: firstEntry.action,
+    outcome: firstEntry.outcome ?? 'success',
     entryCount: listed.length,
     persisted,
     ...attribution,
-    targetType: sharedTargetType ? (first.target?.type ?? null) : null,
-    targetIds: listed.map(entry => entry.target?.id ?? null),
+    targetType: sharedTargetType ? firstTargetType : null,
+    targetIds: listed.map(prepared => prepared.entry.target?.id ?? null),
     errorCodes:
-      first.outcome === 'failure'
-        ? listed.flatMap(entry => (entry.outcome === 'failure' ? [entry.errorCode] : []))
+      firstEntry.outcome === 'failure'
+        ? listed.flatMap(({ entry }) => (entry.outcome === 'failure' ? [entry.errorCode] : []))
         : null,
-    message: sharedMessage ? withoutNul(first.message).slice(0, MAX_AUDIT_TEXT_CHARS) : null,
-    metadata: sharedMetadata ? storedMetadata(first) : null,
-    messages:
-      persisted || sharedMessage
-        ? null
-        : listed.map(entry => withoutNul(entry.message).slice(0, MAX_AUDIT_TEXT_CHARS)),
-    metadatas: persisted || sharedMetadata ? null : listed.map(storedMetadata),
+    message: sharedMessage ? first.message : null,
+    metadata: sharedMetadata ? first.metadata : null,
+    messages: persisted || sharedMessage ? null : listed.map(prepared => prepared.message),
+    metadatas: persisted || sharedMetadata ? null : listed.map(prepared => prepared.metadata),
   };
 }
 
@@ -542,54 +634,6 @@ function emit(event: AdminActionEvent): void {
 
 export function userActionTarget(userId: string): AdminActionTarget {
   return { type: 'user', id: userId };
-}
-
-// A local part starts with a letter or a digit, so punctuation that precedes a
-// pasted address in prose stays in the text: brackets, quotes, an ellipsis, a
-// dash, a question or exclamation mark, and a slash. Everything after that first
-// character is replaced, whatever it is, so no fragment of the local part
-// survives.
-const EMAIL_ADDRESS_PATTERN = /[\p{L}\p{N}][^\s@]*@[^\s@]+\.[\p{L}\p{M}]{2,}/gu;
-
-/**
- * Replaces email addresses in operator-typed free text, such as the reason an
- * admin gives for a refund. Apply it at the boundary where operator text enters
- * and use the result for every record written from it: the audit table is
- * browsable by every platform admin, and the target user records hold block
- * reason, admin note and credit transaction description that admins read too.
- *
- * The domain match accepts Unicode letters and combining marks and requires a
- * dotted domain of at least two letters: an intranet host without a dot, and a
- * bracketed IP literal, are not treated as customer addresses and stay in the
- * text.
- */
-/** Operator free text stored in an audit row is bounded before it is scanned or stored. */
-const MAX_AUDIT_TEXT_CHARS = 4096;
-
-export function redactEmailAddressesInAuditText(text: string): string {
-  // Normalize first, then redact BEFORE slicing to the stored bound: an
-  // address straddling the bound must match whole, or the surviving
-  // fragment (too few domain letters for the pattern) would be stored
-  // unredacted. The scan input stays bounded: the stored prefix plus the
-  // rest of the whitespace-delimited token that straddles the bound, capped
-  // at twice the bound so the scan cannot grow with unbounded input.
-  const normalized = withoutNul(text);
-  let scanEnd = Math.min(normalized.length, MAX_AUDIT_TEXT_CHARS);
-  while (
-    scanEnd < normalized.length &&
-    scanEnd < MAX_AUDIT_TEXT_CHARS * 2 &&
-    !/\s/.test(normalized.charAt(scanEnd))
-  ) {
-    scanEnd += 1;
-  }
-  const redacted = normalized.slice(0, scanEnd).replace(EMAIL_ADDRESS_PATTERN, '[redacted-email]');
-  const sliced = redacted.slice(0, MAX_AUDIT_TEXT_CHARS);
-  if (redacted.length <= MAX_AUDIT_TEXT_CHARS) return sliced;
-  // The bound cut inside a token: if that token carries an `@`, it is a
-  // truncated address fragment (its domain was cut too short to match), so
-  // drop the fragment instead of storing part of an address.
-  const tail = /[^\s]*$/.exec(sliced)?.[0] ?? '';
-  return tail.includes('@') ? sliced.slice(0, sliced.length - tail.length) : sliced;
 }
 
 export function organizationActionTarget(organizationId: string): AdminActionTarget {

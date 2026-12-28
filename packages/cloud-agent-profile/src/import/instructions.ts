@@ -1,3 +1,11 @@
+import {
+  INSTRUCTION_NAME_PATTERN,
+  MAX_INSTRUCTION_CONTENT_LENGTH,
+  MAX_INSTRUCTION_COUNT,
+  MAX_INSTRUCTION_NAME_LENGTH,
+  RESERVED_INSTRUCTION_NAMES,
+  validateInstructionName,
+} from '@kilocode/app-shared/agent-profile';
 import * as z from 'zod';
 import { overLimitMessage } from '../contracts/limit-copy';
 
@@ -6,11 +14,11 @@ import { overLimitMessage } from '../contracts/limit-copy';
  * next to the Cloud-Agent-owned `cloud-agent.md`, so the derived name must be
  * a filesystem-safe slug and must not shadow that reserved file.
  */
-export const MAX_IMPORT_INSTRUCTIONS = 50;
-export const MAX_IMPORT_INSTRUCTION_LENGTH = 100_000;
-export const MAX_IMPORT_INSTRUCTION_NAME_LENGTH = 100;
+export const MAX_IMPORT_INSTRUCTIONS = MAX_INSTRUCTION_COUNT;
+export const MAX_IMPORT_INSTRUCTION_LENGTH = MAX_INSTRUCTION_CONTENT_LENGTH;
+export const MAX_IMPORT_INSTRUCTION_NAME_LENGTH = MAX_INSTRUCTION_NAME_LENGTH;
 
-export const RESERVED_INSTRUCTION_NAMES = new Set(['cloud-agent']);
+export { RESERVED_INSTRUCTION_NAMES };
 
 /** Prefix of a derived name whose path has no ASCII letters left to keep. */
 const EMPTY_NAME_PREFIX = 'instruction';
@@ -22,8 +30,8 @@ export const instructionNameSchema = z
   .string()
   .min(1)
   .max(MAX_IMPORT_INSTRUCTION_NAME_LENGTH)
-  .regex(/^[a-z0-9][a-z0-9-]*$/, 'Instruction name must be a lowercase slug')
-  .refine(name => !RESERVED_INSTRUCTION_NAMES.has(name), {
+  .regex(INSTRUCTION_NAME_PATTERN, 'Instruction name must be a lowercase slug')
+  .refine(name => validateInstructionName(name) !== 'reserved', {
     message:
       'Instruction name conflicts with the Cloud-Agent-owned rules file; choose another name',
   });

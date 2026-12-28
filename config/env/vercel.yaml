@@ -23,6 +23,11 @@ vars:
     targets:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
+  APPLE_CLIENT_ID:
+    description: Apple Sign-In service identifier (web client ID) used by NextAuth Apple provider and Apple notification audience validation.
+    production: 'ai.kilo.web'
+    targets:
+      - vercel:kilocode-app
   APPLE_IAP_ENVIRONMENT:
     description: Production non-secret Vercel config for APPLE_IAP_ENVIRONMENT.
     production: Production
@@ -42,12 +47,23 @@ vars:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
     allowPublicName: Public non-secret Vercel configuration (APPLE_IAP_KEY_ID); verified not a secret.
+  APPLE_KEY_ID:
+    description: Apple Sign-In private key ID paired with APPLE_TEAM_ID and APPLE_CLIENT_ID for NextAuth Apple JWT generation.
+    production: 'QKYZS8396R'
+    targets:
+      - vercel:kilocode-app
   APPLE_TEAM_ID:
     description: Production non-secret Vercel config for APPLE_TEAM_ID.
     production: X96D76J65Z
     targets:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
+  AUTO_ROUTING_WORKER_URL:
+    description: Production Auto-Routing Cloudflare Worker base URL.
+    production: 'https://auto-routing.kiloapps.io'
+    targets:
+      - vercel:kilocode-app
+      - vercel:kilocode-ai-gateway
   BITBUCKET_CLIENT_ID:
     description: Production non-secret Vercel config for BITBUCKET_CLIENT_ID.
     production: Jc3XkYW8EsEw8wGIu5j8CE3J0HjFN2V5
@@ -264,8 +280,8 @@ vars:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
   DISCORD_OAUTH_CLIENT_ID:
-    description: Production non-secret Vercel config for DISCORD_OAUTH_CLIENT_ID.
-    production: '1484640207750824058'
+    description: Discord OAuth client ID for NextAuth sign-in; shares Discord Team Kilo's Kilo UTS app.
+    production: '1576007028156006440'
     targets:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
@@ -283,11 +299,21 @@ vars:
     targets:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
+  DOLTHUB_APP_CLIENT_ID:
+    description: DoltHub OAuth application client ID for DoltHub integration.
+    production: 'dhoci.v1.1320r8h7r2baba33m2qhbkcf01l6egorkh2aq18q0c92pdkvtu6g'
+    targets:
+      - vercel:kilocode-app
   EMAIL_SIGNUPS_ENABLED:
     description: Production non-secret Vercel config for EMAIL_SIGNUPS_ENABLED.
     production: 'true'
     targets:
       - vercel:kilocode-ai-gateway
+      - vercel:kilocode-app
+  FACTORY_BLOB_STORE_ID:
+    description: Dedicated Private Vercel Blob store for KFactory on kilocode-app Production.
+    production: store_h6UeJnixliYrL6zC
+    targets:
       - vercel:kilocode-app
   GITHUB_APP_CLIENT_ID:
     description: Production non-secret Vercel config for GITHUB_APP_CLIENT_ID.
@@ -296,11 +322,19 @@ vars:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
   GITHUB_APP_ID:
-    description: Production non-secret Vercel config for GITHUB_APP_ID.
+    description: Standard GitHub App ID shared by the web app and GitHub Workers.
+    dev: '6166630'
     production: '2193792'
     targets:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
+      - worker:git-token-service
+      - target: worker:cloud-agent-next
+        only: [dev]
+      - target: worker:git-token-service-dev
+        only: [dev]
+      - target: worker:cloud-agent-next-dev
+        only: [dev]
   GITHUB_CLIENT_ID:
     description: Production non-secret Vercel config for GITHUB_CLIENT_ID.
     production: Ov23liYC9Sh2k5RDeOML
@@ -318,11 +352,6 @@ vars:
     targets:
       - vercel:kilocode-app
       - worker:git-token-service
-  GITHUB_EGRESS_ORG_IDS:
-    description: Production non-secret Vercel config for GITHUB_EGRESS_ORG_IDS.
-    production: 9d278969-5453-4ae3-a51f-a8d2274a7b56
-    targets:
-      - vercel:kilocode-app
   GITHUB_EGRESS_ORIGIN:
     description: Production non-secret Vercel config for GITHUB_EGRESS_ORIGIN.
     production: https://ghe.kiloapps.io
@@ -335,11 +364,12 @@ vars:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
   GITHUB_LITE_APP_ID:
-    description: Production non-secret Vercel config for GITHUB_LITE_APP_ID.
+    description: Lite GitHub App ID shared by the web app and git-token-service.
     production: '2745442'
     targets:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
+      - worker:git-token-service
   GITHUB_MULTIPLE_INSTALLATION_ORGANIZATION_IDS:
     description: Production non-secret Vercel config for GITHUB_MULTIPLE_INSTALLATION_ORGANIZATION_IDS.
     production: 9d278969-5453-4ae3-a51f-a8d2274a7b56,30f1620a-4aad-4456-bf4d-550f335e6f55
@@ -479,10 +509,12 @@ vars:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
   KILO_AI_GATEWAY_SECURE_PROXY_ORIGIN:
-    description: Production non-secret Vercel config for KILO_AI_GATEWAY_SECURE_PROXY_ORIGIN.
+    description: Production canonical HTTPS origin of the secure-proxy relay, shared by the relay deployment and the AI gateway's expected-forward-origin check.
     production: https://kilocode-ai-gateway-secure-proxy.vercel.app
     targets:
       - vercel:kilocode-ai-gateway-secure-proxy
+      - target: vercel:kilocode-ai-gateway
+        as: SECURE_PROXY_EXPECTED_ORIGIN
   KILO_CHAT_INTERNAL_URL:
     description: Production non-secret Vercel config for KILO_CHAT_INTERNAL_URL.
     production: https://chat.kiloapps.io
@@ -544,11 +576,21 @@ vars:
     targets:
       - target: vercel:kilocode-ai-gateway-secure-proxy
         as: NEXT_PUBLIC_AXIOM_INGEST_ENDPOINT
+  NEXT_PUBLIC_CHURNKEY_APP_ID:
+    description: Public Churnkey application ID for subscription cancellation flows.
+    production: 'a7cyl958k'
+    targets:
+      - vercel:kilocode-app
   NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL:
     description: Production non-secret Vercel config for NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL.
     production: wss://cloud-agent-next.kilosessions.ai
     targets:
       - vercel:kilocode-ai-gateway
+      - vercel:kilocode-app
+  NEXT_PUBLIC_EVENT_SERVICE_URL:
+    description: Public WebSocket URL for the Kilo Event Service used by web browser clients.
+    production: 'wss://events.kiloapps.io'
+    targets:
       - vercel:kilocode-app
   NEXT_PUBLIC_GITHUB_APP_NAME:
     description: Production non-secret Vercel config for NEXT_PUBLIC_GITHUB_APP_NAME.
@@ -573,6 +615,11 @@ vars:
     production: A7138521-9724-4b8f-95f4-1db2fbae81141
     targets:
       - vercel:kilocode-ai-gateway
+      - vercel:kilocode-app
+  NEXT_PUBLIC_KILO_CHAT_URL:
+    description: Public URL for the Kilo Chat Worker used by web browser clients.
+    production: 'https://chat.kiloapps.io'
+    targets:
       - vercel:kilocode-app
   NEXT_PUBLIC_POSTHOG_KEY:
     description: Production non-secret Vercel config for NEXT_PUBLIC_POSTHOG_KEY.
@@ -711,11 +758,6 @@ vars:
     production: 9d278969-5453-4ae3-a51f-a8d2274a7b56
     targets:
       - vercel:kilocode-app
-  SECURE_PROXY_EXPECTED_ORIGIN:
-    description: Production non-secret Vercel config for SECURE_PROXY_EXPECTED_ORIGIN.
-    production: https://kilocode-ai-gateway-secure-proxy.vercel.app
-    targets:
-      - vercel:kilocode-ai-gateway
   SECURITY_AUTO_ANALYSIS_WORKER_URL:
     description: Production non-secret Vercel config for SECURITY_AUTO_ANALYSIS_WORKER_URL.
     production: https://security-auto-analysis.kilosessions.ai
@@ -941,8 +983,13 @@ vars:
     production: apple,claude,openai,anaconda,linkedin
     targets:
       - vercel:kilocode-app
-  UTS_BROWSER_SESSIONS:
-    description: Production non-secret Vercel config for UTS_BROWSER_SESSIONS.
+  UTS_WEB_AUTHORITY_HEARTBEAT:
+    description: Production non-secret Vercel config enabling Web authority readiness heartbeat renewal from cron.
+    production: 'on'
+    targets:
+      - vercel:kilocode-app
+  UTS_WEB_AUTHORITY_HOLD:
+    description: Production non-secret Vercel config enabling Web authority hold draining and readiness renewal.
     production: 'on'
     targets:
       - vercel:kilocode-app

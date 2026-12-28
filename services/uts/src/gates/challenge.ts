@@ -1,4 +1,4 @@
-import type { UtsAcr } from '@kilocode/uts-contracts';
+import { UTS_BROWSER_REAUTH_MAX_AGE_SECONDS, type UtsAcr } from '@kilocode/uts-contracts';
 import { jsonResponse } from '../responses';
 
 /**
@@ -16,7 +16,7 @@ import { jsonResponse } from '../responses';
  */
 
 /** Design 5.11: a gate accepts a sign-in or a passkey check at most this old. */
-export const GATE_WINDOW_SECONDS = 600;
+export const GATE_WINDOW_SECONDS = UTS_BROWSER_REAUTH_MAX_AGE_SECONDS;
 
 const DESCRIPTION = 'sign in again or complete a passkey check, then retry within 10 minutes';
 

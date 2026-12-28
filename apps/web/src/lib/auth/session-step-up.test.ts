@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from '@jest/globals';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { and, eq } from 'drizzle-orm';
 import { isoBase64URL } from '@simplewebauthn/server/helpers';
 
@@ -213,6 +213,38 @@ describe('session step-up ceremony', () => {
       'VERIFICATION_FAILED'
     );
     expect(await proofCount(user.id)).toBe(0);
+  });
+
+  it("refuses an assertion presenting another user's userHandle", async () => {
+    const user = await createAdmin();
+    const authenticator = createTestAuthenticator();
+    await insertCredential(user.id, authenticator, 1);
+    const { challengeId, options } = await createStepUpOptions({
+      userId: user.id,
+      webSessionId,
+      actionClass: 'platform_read',
+    });
+
+    await expectRefusal(
+      verifyStepUp(
+        verifyParams(
+          user,
+          challengeId,
+          buildAuthenticationResponse(authenticator, {
+            challenge: options.challenge,
+            counter: 2,
+            userHandle: createHash('sha256').update('another-user').digest(),
+          })
+        )
+      ),
+      'VERIFICATION_FAILED'
+    );
+    expect(await proofCount(user.id)).toBe(0);
+    const [credential] = await db
+      .select()
+      .from(passkey_credentials)
+      .where(eq(passkey_credentials.credential_id, authenticator.credentialId));
+    expect(credential.sign_count).toBe(1);
   });
 
   it.each([

@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button';
 import Link from 'next/link';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import type { ReactNode } from 'react';
+import { ORGANIZATION_USAGE_WINDOW_DAYS } from '@kilocode/web-shared/lib/organizations/organization-usage-window';
 
 function formatTokenCount(count: number): string {
   if (count >= 1_000_000_000_000) {
@@ -105,9 +106,12 @@ export function OrganizationUsageSummaryCard({ organizationId }: { organizationI
     );
   }
 
-  const averageRequestsPerDay = Math.round((usage_stats.totalRequestCount / 30) * 10) / 10;
-  const averageInputTokensPerDay = Math.round((usage_stats.totalInputTokens / 30) * 10) / 10;
-  const averageOutputTokensPerDay = Math.round((usage_stats.totalOutputTokens / 30) * 10) / 10;
+  const averageRequestsPerDay =
+    Math.round((usage_stats.totalRequestCount / ORGANIZATION_USAGE_WINDOW_DAYS) * 10) / 10;
+  const averageInputTokensPerDay =
+    Math.round((usage_stats.totalInputTokens / ORGANIZATION_USAGE_WINDOW_DAYS) * 10) / 10;
+  const averageOutputTokensPerDay =
+    Math.round((usage_stats.totalOutputTokens / ORGANIZATION_USAGE_WINDOW_DAYS) * 10) / 10;
 
   return (
     <TooltipProvider>
@@ -117,7 +121,9 @@ export function OrganizationUsageSummaryCard({ organizationId }: { organizationI
             <BarChart3 className="mr-2 inline h-5 w-5" />
             Usage Statistics
           </CardTitle>
-          <CardDescription>Organization usage and spending (last 30 days)</CardDescription>
+          <CardDescription>
+            Organization usage and spending (last {ORGANIZATION_USAGE_WINDOW_DAYS} days)
+          </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -192,7 +198,7 @@ export function OrganizationUsageSummaryCard({ organizationId }: { organizationI
 
           <Button variant="outline" asChild>
             <Link
-              href={`/organizations/${organizationId}/usage-details?view=ai-usage&scope=${organizationId}&period=30d`}
+              href={`/organizations/${organizationId}/usage-details?view=ai-usage&scope=${organizationId}&period=${ORGANIZATION_USAGE_WINDOW_DAYS}d`}
               className="whitespace-nowrap"
             >
               <ChartColumnIncreasing className="mr-2 h-4 w-4" />

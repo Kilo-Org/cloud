@@ -1,5 +1,6 @@
 import * as z from 'zod';
 import {
+  ENVIRONMENT_LIMITS,
   isSafeRepositoryLeaf,
   repositoryLeaf,
   environmentRepositoryEntrySchema,
@@ -31,6 +32,7 @@ function identityKey(entry: EnvironmentRepositoryEntry): string {
 export const environmentRepositoriesSchema = z
   .array(environmentRepositoryEntrySchema)
   .min(1, 'An environment needs at least one repository')
+  .max(ENVIRONMENT_LIMITS.MAX_REPOSITORIES)
   .superRefine((entries, ctx) => {
     const seenIdentities = new Map<string, string>();
     const seenLeaves = new Map<string, string>();

@@ -177,7 +177,6 @@ async function runLegacyUpgradePushRetirement(userId: string | null): Promise<bo
           ...(pushToken !== null ? [pushToken] : []),
         ]),
         pushLookupPending: pushLookupFailed || (pending?.pushLookupPending ?? false),
-        needsActivityUnregister: pending?.needsActivityUnregister ?? false,
         activityTokens: pending?.activityTokens ?? [],
         activityRegistrations: pending?.activityRegistrations ?? [],
         failedAt: Date.now(),

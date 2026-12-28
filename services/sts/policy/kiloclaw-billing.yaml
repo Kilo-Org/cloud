@@ -1,12 +1,6 @@
-# The kiloclaw-billing Worker (services/kiloclaw-billing/wrangler.jsonc). Production uses STS on
-# both sender edges (src/sender-auth.ts): both the web billing side-effects call and the KiloClaw
-# platform lifecycle call pin STS on `WORKER_ENV=production`, so production mints scoped tokens
-# over its `STS` SecretsBroker binding and reads no bundle secrets. Local development keeps the
-# legacy shared secret on the web billing side-effects call (Web's receiver is legacy-only outside
-# production) and the `KILOCLAW_PLATFORM_AUTH` switch on the KiloClaw platform call, reading
-# INTERNAL_API_SECRET over the same binding from the loopback broker. A rollback that re-admits the
-# shared key must restore
-# this grant first, because the Worker reads that secret over STS only.
+# The kiloclaw-billing Worker (services/kiloclaw-billing/wrangler.jsonc). Both sender edges
+# (src/sender-auth.ts) — the web billing side-effects call and the KiloClaw platform lifecycle
+# call — mint scoped STS tokens over the `STS` SecretsBroker binding and read no bundle secrets.
 workload: kiloclaw-billing
 environments:
   - production

@@ -7,6 +7,8 @@ import {
   awsEc2InstanceIdSchema,
 } from '@kilocode/worker-utils/aws-ec2';
 import type { AwsEc2Client, AwsEc2Image } from '@kilocode/worker-utils/aws-ec2-client';
+import { awsEc2RequestRejected, awsEc2RetryableRejection } from '../byoc/aws-errors.js';
+import { logger } from '../logger.js';
 import type { SnapshotCaptureResult } from './snapshots.js';
 
 const CAPTURE_SETTLE_MS = 5 * 60_000;
@@ -132,7 +134,31 @@ export function createAwsEc2SnapshotCapture(deps: {
         await accepted(captureId, imageId);
         return 'accepted';
       } catch (error) {
-        if (!(error instanceof AwsRequestError) || error.status === 0 || error.status >= 500)
+        if (awsEc2RequestRejected(error)) {
+          if (!awsEc2RetryableRejection(error)) throw error;
+          // AWS definitively rejected CreateImage without creating an image, and a retry may
+          // succeed. Clear the reservation so the next capture pass can issue CreateImage again.
+          // A permanent rejection keeps the reservation so the next pass reconciles by tag and
+          // fails after settlement instead of reissuing CreateImage every tick until the build
+          // deadline.
+          await deps.storage.delete(captureId).catch(writeError => {
+            logger
+              .withFields({
+                logTag: 'aws_ec2_snapshot_reservation_clear_failed',
+                provider: 'aws-ec2',
+                captureId,
+                errorName: writeError instanceof Error ? writeError.name : 'unknown',
+              })
+              .warn('AWS EC2 snapshot reservation clear failed');
+          });
+          throw error;
+        }
+        if (
+          !(error instanceof AwsRequestError) ||
+          error.status === 0 ||
+          error.status === 408 ||
+          error.status >= 500
+        )
           return 'uncertain';
         throw error;
       }

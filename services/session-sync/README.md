@@ -19,7 +19,7 @@ This document owns service semantics, admission, storage, and rollout gates.
 
 - Local execution never waits for a cloud round trip.
 - Workspace synchronization uses the CLI's configured destination.
-- The service can decrypt stored content and enforces personal or organization access.
+- The service applies no encryption of its own to stored content: it stores and reads plaintext JSON and raw bytes, and enforces personal or organization access.
 - Native v2 supplies the live protocol; old sessions use a separate historical conversion path.
 - Retain current transcript and portable state until deletion or idle expiry, subject to explicit quotas.
 - Keep a bounded replay tail rather than permanent per-token revision history.
@@ -344,7 +344,7 @@ The initial storage policy is explicit:
 | Inline entity bytes per session | 64 MiB |
 | Current entities per session | 100,000 |
 | Retained batch receipts | 256 |
-| Session idle retention | 90 days since the last accepted batch or blob commit |
+| Session idle retention | 90 days since the last accepted batch, blob commit, or status write that changes the status |
 
 Verified uploads without a current entity reference enter `unreferenced` for 15 minutes.
 Replacing or removing the last reference sets its cleanup deadline to the batch commit time.
@@ -493,9 +493,12 @@ anonymization. Its acceptance checkpoint prevents unnecessary requests during la
 ingest retries, while an unacknowledged request is retried at least once. Each user
 alarm handles only a bounded page and checkpoints individual successful sessions.
 
-An idle session expires 90 days after its latest successful batch or blob commit;
-registration anchors an empty session. Reads, repeated registration, and beginning
-or aborting an upload do not refresh that deadline. Retention shares the session's
+An idle session expires 90 days after its latest accepted batch, blob commit, or
+producer status write that changes the status; registration anchors an empty session.
+Reads, repeated registration, beginning or aborting an upload, and a replayed or
+unchanged status write do not refresh that deadline. Hosted sessions
+(`retention_policy = 'hosted_explicit'`) have no idle expiry, and hosted metadata
+status updates do not refresh an idle deadline. Retention shares the session's
 single alarm scheduler with blob sweeping and lease reconciliation, and uses the
 same permanent tombstone and quota-release path as explicit deletion. The service
 had no stored sessions before this retention-enabled cutover, so every session is
@@ -507,9 +510,22 @@ A hosted Cloud Agent session is created before its sandbox exists. The Cloud Age
 control plane call to `POST /internal/sessions/:id/precreate` reserves the tenant
 quota and the creator's summary index entry first, then writes the session with
 `source_id = null`, `producer_epoch` 0 or 1, `retention_policy = 'hosted_explicit'`,
-and its Cloud Agent binding. An identical replay is a no-op; a different creator,
-tenant, allocation, or Cloud Agent session ID fails with `source_conflict`, and a
-tombstone returns `session_deleted`.
+and its Cloud Agent binding. An identical replay is a no-op. A different tenant
+routes to a different session object and never sees this row. For the same tenant,
+visibility is checked first: another creator fails with `creator_mismatch`, a
+tombstone returns `session_deleted`, and a visible live non-identical row fails with
+`source_conflict` unless it is adoptable.
+
+A precreate with `adoptExisting: true` upgrades an eligible live local session in
+place when it has the same creator and tenant, no Cloud Agent session ID, no hosted
+allocation, and `producer_epoch` 0. Adoption preserves transcript entities, blobs,
+revision, lifetime batch count, and creation time. It changes retention to
+`hosted_explicit` and applies the Cloud Agent binding and metadata. A supplied
+`allocationID` becomes the lease owner at epoch 1; otherwise the row stays fenced
+until `advance-lease`. An existing title override is not replaced, and the response
+reports `created: false` with `adopted: true`. Without `adoptExisting`, or when the
+row is not adoptable, a non-identical precreate on a visible live row still fails
+with `source_conflict`.
 
 Hosted write authority is the authenticated runtime allocation, never a null
 `source_id`. The Cloud Agent upload credential carries an optional `allocationID`
@@ -545,9 +561,12 @@ transition, a coalesced activity mark (at most once per 30 seconds), or delete; 
 never writes one per streamed part.
 
 The internal hosted routes admit only STS service tokens, on their own contracts:
-`session-sync:hosted-lifecycle.write` for the `cloud-agent-next` workload, and
-`session-sync:summaries.read` for `web` and `cloud-agent-next`. A mixed credential
-is refused, and there is no legacy arm.
+`session-sync:hosted-lifecycle.write` admits `cloud-agent-next` for precreate,
+advance-lease, metadata, and delete, and `session-ingest` for metadata (`PATCH`) and
+delete only; `session-ingest` is refused with `403 insufficient_scope` on precreate
+and advance-lease. `session-sync:summaries.read` admits `web` and `cloud-agent-next`
+for summaries, list, and lookup, and `session-ingest` for lookup only. A mixed
+credential is refused, and there is no legacy arm.
 
 ### Per-user summary index
 
@@ -596,7 +615,11 @@ request. The per-user ceiling remains at most ten times successful block charges
 within a limiter period/location; it is not a globally coordinated quota.
 Set the block limit to one tenth of the desired read/batch request ceiling.
 The session token bucket resets on object eviction; prepaid credits are never
-persisted or carried to a new instance. Purchases are serialized within an instance.
+persisted or carried to a new instance. Purchases are coalesced per user: concurrent
+requests for one user share one limiter call, while different users purchase
+concurrently. Each admission waits within a bounded purchase timeout (2 seconds by
+default) across all limiter calls, including a repurchase after crossing an aligned
+minute boundary, and fails closed with `service_overloaded` when it times out.
 
 Failed R2 cleanup persists a one-minute retry floor. Later writes cannot pull that alarm
 forward. A retry that encounters an expired, in-flight cleanup claim waits five seconds.
@@ -931,8 +954,8 @@ The development web preview is available at `/native-remote` for personal presen
 and `/organizations/:id/native-remote` for organization presence. Both routes remain
 server-gated to development. Mobile waits for its existing organization selection to
 restore before connecting presence; changing scope closes old presence/session
-connections and resets selections and drafts. Creator-index session discovery still
-spans all tenants and is not an organization authorization check.
+connections and resets selections and drafts. Creator-index session discovery is
+scoped strictly to the authenticated sync grant's tenant.
 
 Runner reply `{type:"reply",commandID,body?}` routes only to the originating
 controller as control `reply {commandID,instanceID,payload}`. Routing metadata
@@ -952,11 +975,14 @@ claiming execution failed. Timeout/transport loss does not prove non-execution.
 Late runner `command_not_found` replies are informational: routing has expired
 or the controller left; do not retry the reply. Live request/reply needs no fake/control session.
 
-Session discovery pages the user's personal creator index across all tenants,
+Session discovery pages the user's creator index filtered strictly to the
+authenticated sync grant's tenant (personal or the grant's active organization),
 newest registration first with stable cursor ties, and merges matching presence
-into `live`. It may show a creator's session IDs after leaving an organization,
-but opening still requires a current grant and session ACL. The index is discovery,
-never authorization. Deletion removes entries and durably retries relay purge:
+from that same tenant into `live`. A former organization member cannot obtain an
+organization grant and therefore cannot enumerate former organization session
+IDs, creation timestamps, or live presence through a personal or other-tenant
+grant. Opening a session still requires a current grant and session ACL.
+Deletion removes entries and durably retries relay purge:
 live sockets, mailbox payloads/statuses, replay state, and presence watches are
 cleared, and a permanent fence prevents old tickets from reopening the relay.
 DELETE/account erasure returns `503 tenant_unavailable` while relay purge is
@@ -1433,10 +1459,15 @@ Production uses the private R2 bucket `session-sync`, the Hyperdrive configurati
 Every runtime secret read uses that STS bundle; there is no source selector and no fallback to
 legacy bindings.
 The Hyperdrive configuration connects as `session_sync_reader`, a read-only role with
-column grants on only the account, device-session, and membership columns that exchange reads.
-It also reads `public.organization_local_session_sync_policy`, which exposes only
+column grants on only the account, device-session, membership, and service-account columns that
+exchange reads. It also reads `public.organization_local_session_sync_policy`, which exposes only
 `organization_id` and the effective `policy`, never `organizations.settings`. Migration 0474
-creates the view and grants `session_sync_reader` SELECT if the role already exists.
+creates the view and grants `session_sync_reader` SELECT if the role already exists. Migration 0566
+grants the service-account columns the membership lookup reads. Migration 0523 revokes all
+privileges on the view from `PUBLIC` and, where those roles exist, from `anon`, `authenticated`,
+and `service_role`. A migration that drops and recreates the view must re-apply these
+revocations and the conditional `session_sync_reader` SELECT grant, because dropping the view
+discards its privileges and the already-applied 0474 and 0523 do not run again.
 A missing grant must be fixed on the view, not by exposing `organizations.settings`.
 Without it, organization credential exchanges return `503 auth_unavailable`, and direct UTS
 organization writes return `503 organization_session_sync_policy_unavailable`.

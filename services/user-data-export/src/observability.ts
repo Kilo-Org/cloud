@@ -1,8 +1,7 @@
 import { tracing } from 'cloudflare:workers';
+import type { ExportFields } from './logging';
 
-type LogLevel = 'info' | 'warn' | 'error';
-
-export type ExportFields = Record<string, boolean | number | string | null | undefined>;
+export { logExportEvent, safeError, type ExportFields } from './logging';
 
 /**
  * The subset of the runtime span we rely on.
@@ -59,22 +58,6 @@ export function setSpanFields(span: ExportSpan, fields: ExportFields): void {
   }
 }
 
-export function safeError(error: unknown): { errorName: string; errorCode?: string | number } {
-  if (!(error instanceof Error)) return { errorName: 'NonErrorThrow' };
-  const code = (error as Error & { code?: unknown }).code;
-  const errorName = /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(error.name) ? error.name : 'Error';
-  const errorCode =
-    typeof code === 'number'
-      ? code
-      : typeof code === 'string' && /^[A-Z0-9_]{1,32}$/.test(code)
-        ? code
-        : undefined;
-  return {
-    errorName,
-    ...(errorCode === undefined ? {} : { errorCode }),
-  };
-}
-
 export type FetchFailureReason = 'timeout' | 'aborted' | 'redirect' | 'connection' | 'unknown';
 
 /**
@@ -103,11 +86,4 @@ export function classifyFetchFailure(error: unknown): FetchFailureReason {
     return 'connection';
   }
   return 'unknown';
-}
-
-export function logExportEvent(level: LogLevel, event: string, fields: ExportFields = {}): void {
-  const value = JSON.stringify({ event, service: 'user-data-export', ...fields });
-  if (level === 'error') console.error(value);
-  else if (level === 'warn') console.warn(value);
-  else console.log(value);
 }

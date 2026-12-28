@@ -21,6 +21,20 @@ export function commitReadTimeoutSubtypeEnabled(env: Record<string, string | und
 }
 
 /**
+ * Workload cgroup environment the launch and wrapper share: the cgroup path
+ * gate, the memory limit override, and the memory reserve override. This is
+ * the one owner of the names and of the runtime-bootstrap inherited allowlist.
+ */
+export const CONTROL_WORKLOAD_CGROUP_ENV = 'CONTROL_WORKLOAD_CGROUP';
+export const CONTROL_WORKLOAD_LIMIT_MB_ENV = 'CONTROL_WORKLOAD_LIMIT_MB';
+export const CONTROL_WORKLOAD_RESERVE_MB_ENV = 'CONTROL_WORKLOAD_RESERVE_MB';
+export const CONTROL_WORKLOAD_ENV_VARS = [
+  CONTROL_WORKLOAD_CGROUP_ENV,
+  CONTROL_WORKLOAD_LIMIT_MB_ENV,
+  CONTROL_WORKLOAD_RESERVE_MB_ENV,
+] as const;
+
+/**
  * Git configuration the platform pins for every sandbox: a read-only credential
  * helper that redeems Kilo capabilities at the outbound interceptor.
  *
@@ -118,6 +132,36 @@ export function isStrippedGitConfigEnvVar(key: string): boolean {
   return key.startsWith('GIT_CONFIG_') && !SYSTEM_GIT_CONFIG_KEYS.has(key);
 }
 
+/**
+ * Git repository-selection and object-store overrides. A caller-supplied value
+ * redirects Git commands away from the prepared worktree, so the runtime and
+ * every hardened Git executor drop them.
+ */
+export const REPOSITORY_SELECTION_GIT_ENV_VARS = [
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_COMMON_DIR',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_EXEC_PATH',
+  'GIT_PREFIX',
+  'GIT_NAMESPACE',
+  'GIT_TEMPLATE_DIR',
+  'GIT_CEILING_DIRECTORIES',
+  'GIT_DISCOVERY_ACROSS_FILESYSTEM',
+  'GIT_SHALLOW_FILE',
+] as const;
+
+const REPOSITORY_SELECTION_GIT_ENV_VAR_SET: ReadonlySet<string> = new Set(
+  REPOSITORY_SELECTION_GIT_ENV_VARS
+);
+
+/** True for a Git variable that redirects repository selection away from the worktree. */
+export function isStrippedRepositorySelectionGitEnvVar(name: string): boolean {
+  return REPOSITORY_SELECTION_GIT_ENV_VAR_SET.has(name);
+}
+
 export const CONTROL_RUNTIME_RESERVED_ENV_VARS = [
   'KILO_RUNTIME_CLI_PATH',
   'KILO_RUNTIME_HARNESS',
@@ -147,20 +191,71 @@ export const SESSION_RESERVED_ENV_VARS = [
 ] as const;
 
 /**
- * Every name the platform sets: the session-identity names above and the
- * control-runtime names.
+ * Runtime-loader, interpreter-startup, and shell-hook variables that can inject
+ * code or hijack command resolution inside privileged wrapper children (such as
+ * `kilo serve`, the pre-placement cgroup gate, and setup runners).
+ */
+export const EXECUTION_RESERVED_ENV_VARS = [
+  'BUN_OPTIONS',
+  'NODE_OPTIONS',
+  'NODE_EXTRA_CA_CERTS',
+  'LD_PRELOAD',
+  'LD_LIBRARY_PATH',
+  'LD_AUDIT',
+  'LD_DEBUG',
+  'LD_DYNAMIC_WEAK',
+  'LD_ORIGIN_PATH',
+  'LD_PROFILE',
+  'ENV',
+  'BASH_ENV',
+  'PROMPT_COMMAND',
+  'IFS',
+  'CDPATH',
+  'SHELLOPTS',
+  'BASHOPTS',
+  'ZDOTDIR',
+  'PYTHONSTARTUP',
+  'PERL5OPT',
+  'RUBYOPT',
+  'GCONV_PATH',
+  'SHINIT',
+  'PS4',
+  'FPATH',
+  'GLOBIGNORE',
+  'PATH',
+] as const;
+
+/** Prefixes for dynamic-linker and exported-function injection variables. */
+export const EXECUTION_RESERVED_ENV_VAR_PREFIXES = ['LD_', 'DYLD_', 'BASH_FUNC_'] as const;
+
+/**
+ * Every name the platform owns or refuses from user profiles: session-identity
+ * names, control-runtime names, and execution-hijacking loader/shell names.
  */
 export const RESERVED_ENV_VARS = [
   ...SESSION_RESERVED_ENV_VARS,
   ...CONTROL_RUNTIME_RESERVED_ENV_VARS,
+  ...EXECUTION_RESERVED_ENV_VARS,
 ] as const;
 
 export const RESERVED_ENV_VARS_MESSAGE = `Cannot set reserved environment variables: ${RESERVED_ENV_VARS.join(', ')}. These are managed by the system.`;
 
+const RESERVED_ENV_VAR_SET: ReadonlySet<string> = new Set(RESERVED_ENV_VARS);
+const PLATFORM_INHERITED_ENV_VARS: Readonly<Record<string, true>> = {
+  PATH: true,
+  NODE_EXTRA_CA_CERTS: true,
+};
+
 /** The first reserved name among `names`, or `undefined` when none is reserved. */
 export function findReservedEnvVarName(names: Iterable<string>): string | undefined {
-  const reserved = new Set<string>(RESERVED_ENV_VARS);
-  for (const name of names) if (reserved.has(name)) return name;
+  for (const name of names) {
+    if (
+      RESERVED_ENV_VAR_SET.has(name) ||
+      EXECUTION_RESERVED_ENV_VAR_PREFIXES.some(prefix => name.startsWith(prefix))
+    ) {
+      return name;
+    }
+  }
   return undefined;
 }
 
@@ -179,7 +274,7 @@ export const MAX_PROFILE_ENV_VARS = 50;
  * the same reason as `MAX_PROFILE_ENV_VARS`; `src/reserved-env-vars.test.ts`
  * holds this count equal to that list.
  */
-const PLATFORM_ATTACH_ENV_KEY_COUNT = 13;
+const PLATFORM_ATTACH_ENV_KEY_COUNT = 14;
 
 /**
  * Cap on an attach env once the credential preparation has added its keys. The
@@ -193,7 +288,31 @@ export const MAX_ATTACH_ENV_KEYS = MAX_PROFILE_ENV_VARS + PLATFORM_ATTACH_ENV_KE
  * from what reaches the Kilo process, and the profile package mirrors them for
  * write-time rejection because it cannot import from this service.
  */
-export const RESERVED_ENV_VAR_PREFIXES = ['XDG_', 'KILO', 'OPENCODE'] as const;
+export const RESERVED_ENV_VAR_PREFIXES = [
+  'XDG_',
+  'KILO',
+  'OPENCODE',
+  ...EXECUTION_RESERVED_ENV_VAR_PREFIXES,
+] as const;
+
+/** True when a user-supplied environment variable name is reserved by the platform. */
+export function isReservedProfileEnvVar(name: string): boolean {
+  return (
+    RESERVED_ENV_VAR_SET.has(name) ||
+    RESERVED_ENV_VAR_PREFIXES.some(prefix => name.startsWith(prefix))
+  );
+}
+
+/**
+ * True when an inherited wrapper process environment variable must not be
+ * forwarded into child runtimes. Container-owned `PATH` and
+ * `NODE_EXTRA_CA_CERTS` stay available from the inherited environment while
+ * remaining blocked from user profiles.
+ */
+export function isStrippedInheritedEnvVar(name: string): boolean {
+  if (Object.hasOwn(PLATFORM_INHERITED_ENV_VARS, name)) return false;
+  return isReservedProfileEnvVar(name);
+}
 export const CLOUD_WEB_SEARCH_DISABLED_ENV = 'KILO_CLOUD_WEB_SEARCH_DISABLED';
 export const CLOUD_WEB_SEARCH_PROVIDER_ENV = 'KILO_CLOUD_WEB_SEARCH_PROVIDER';
 

@@ -3,11 +3,19 @@ import {
   type AutoRouter,
   type BenchmarkPair,
 } from '@kilocode/auto-routing-contracts';
-import { and, eq, sql, type SQL } from 'drizzle-orm';
+import { and, eq, getTableColumns, sql, type SQL } from 'drizzle-orm';
 import type { BatchItem } from 'drizzle-orm/batch';
 import { drizzle, type DrizzleD1Database } from 'drizzle-orm/d1';
-import { benchmarkProfiles, type caseResults, profileAttemptHistory } from './db-schema';
+import { benchmarkProfiles, caseResults, profileAttemptHistory } from './db-schema';
 import {
+  deciderRunScopeSql,
+  isUsableGradedResult,
+  usableGradedResultSql,
+} from './case-reuse-predicates';
+import { liveBenchmarkChunksExistSql } from './profile-entry-claims';
+import {
+  GATEWAY_MISCONFIGURED_FAILURE_CLASS,
+  gatewayMisconfiguredProfileFailureAssignments,
   profileFailureAssignments,
   profileFailureResetAssignments,
   type ProfileFailure,
@@ -37,61 +45,38 @@ import { variantToStorage } from './reasoning-effort';
 export const PROFILE_ATTEMPT_OUTCOMES = ['progress', 'failed', 'reset'] as const;
 export type ProfileAttemptOutcome = (typeof PROFILE_ATTEMPT_OUTCOMES)[number];
 
+export type CaseResultRow = typeof caseResults.$inferSelect;
+
+/** Every `case_results` column in schema declaration order. */
+export const CASE_RESULT_COLUMNS = Object.keys(
+  getTableColumns(caseResults)
+) as readonly (keyof CaseResultRow)[];
+
+const CASE_RESULT_IDENTITY_COLUMNS = new Set<string>([
+  'run_id',
+  'model',
+  'variant',
+  'case_id',
+  'rep',
+]);
+
 /**
  * Every `case_results` column a prior result copy preserves: both reuse paths copy the
  * source row column for column and only replace `run_id`. Identity columns
- * (run_id/model/variant/case_id/rep) are compared separately, so two rows are the same
- * stored measurement exactly when these values are equal. A test pins this list to the
- * schema so a future result column cannot silently escape copy detection.
+ * (run_id/model/variant/case_id/rep) are compared separately, and the copy-provenance
+ * marker `copied_from_prior` is excluded so legacy equality checks compare only the
+ * measurement content. Two rows are the same stored measurement exactly when these
+ * values are equal.
  */
-export const COPIED_CASE_RESULT_COLUMNS = [
-  'route_key',
-  'score',
-  'latency_ms',
-  'cost_usd',
-  'input_tokens',
-  'cached_input_tokens',
-  'output_tokens',
-  'reasoning_tokens',
-  'error',
-  'fallback_reason',
-  'route_hit',
-  'retried',
-  'exit_code',
-  'output_prefix',
-  'event_count',
-  'last_event_types',
-  'tool_calls',
-  'tool_names',
-  'step_count',
-  'final_finish_reason',
-  'timed_out',
-  'prompt_revision',
-] as const;
-
-export type CaseResultRow = typeof caseResults.$inferSelect;
-
-/**
- * Deterministic stored-measurement signature. A row whose signature already exists in
- * an earlier run of the same pair at the same engine is a copy: the copy paths write the
- * source values unchanged, so a genuinely new measurement cannot collide except by
- * reproducing every measured value including latency, tokens and output prefix.
- */
-export function caseResultSignature(
-  row: Pick<CaseResultRow, 'case_id' | 'rep' | (typeof COPIED_CASE_RESULT_COLUMNS)[number]>
-): string {
-  return JSON.stringify([
-    row.case_id,
-    row.rep,
-    ...COPIED_CASE_RESULT_COLUMNS.map(column => row[column] ?? null),
-  ]);
-}
+export const COPIED_CASE_RESULT_COLUMNS = CASE_RESULT_COLUMNS.filter(
+  column => !CASE_RESULT_IDENTITY_COLUMNS.has(column) && column !== 'copied_from_prior'
+);
 
 /** A case result that is a real measurement: a wrong answer (score 0) is still valid. */
 export function isValidNewCaseResult(
   row: Pick<CaseResultRow, 'error' | 'timed_out' | 'exit_code'>
 ) {
-  return row.error === null && row.timed_out === 0 && row.exit_code === 0;
+  return isUsableGradedResult(row);
 }
 
 /** `case_results` identity beyond `run_id`: one measured slot of one pair. */
@@ -107,50 +92,58 @@ const COPIED_COLUMNS_MATCH_SQL = COPIED_CASE_RESULT_COLUMNS.map(
 ).join('\n      AND ');
 
 /**
- * Distinct `(model, variant, case_id, rep)` valid slots of one run that match a stored
- * measurement in a strictly earlier decider run of the same router and engine.
+ * Distinct `(model, variant, case_id, rep)` valid slots of one run that were copied from
+ * a stored measurement in a strictly earlier decider run of the same router and engine.
  *
- * Join order is load-bearing: `run_pairs` derives the run's own pairs with the
- * `run_id` prefix of the `case_results` PK, `prev_run` seeks
- * `IX_benchmark_runs_router_started`, `prev` seeks `(run_id, model, variant)` on the same
- * PK, and `curr` probes the full five-column PK. Comparing the copied columns inside
- * SQLite avoids returning historical result bodies over the wire, and deriving the pairs
- * in SQL keeps the whole answer in one statement for a single-snapshot batch.
+ * Marked rows (`copied_from_prior = 1`) are read directly. Only legacy rows whose marker
+ * is null are compared against history: `run_pairs` derives those rows' pairs with the
+ * `run_id` prefix of the `case_results` PK and drives the join, so an empty `run_pairs`
+ * (a fully marked run) never seeks a historical run; `prev_run` seeks the partial covering
+ * `IX_benchmark_runs_decider_settled_engine_started`, `prev` seeks `(run_id, model, variant)`
+ * on the same PK, and `curr` probes the full five-column PK. The `EXISTS (SELECT 1 FROM
+ * run_pairs)` guard makes the skip explicit, while comparing the copied columns inside
+ * SQLite avoids returning historical result bodies over the wire and keeps the whole
+ * answer in one statement for a single-snapshot batch.
  *
- * Binds, in order: the current `run_id` (pair source), `router`, `engine_identity`, the
- * current `run_id` (comparison anchor), the current `run_id` (current run's rows).
+ * Binds, in order: two current `run_id` values (marked rows and legacy pairs), `router`,
+ * `engine_identity`, the current `run_id` (comparison anchor), the current `run_id`
+ * (current run's rows).
  */
-export const COPIED_VALID_CASE_SLOTS_SQL = `WITH run_pairs(model, variant) AS MATERIALIZED (
+export const COPIED_VALID_CASE_SLOTS_SQL = `WITH marked(model, variant, case_id, rep) AS MATERIALIZED (
+    SELECT DISTINCT model, variant, case_id, rep
+    FROM case_results
+    WHERE case_results.run_id = ? AND ${usableGradedResultSql('case_results')}
+      AND case_results.copied_from_prior = 1
+  ),
+  run_pairs(model, variant) AS MATERIALIZED (
     SELECT DISTINCT model, variant
     FROM case_results
-    WHERE run_id = ? AND error IS NULL AND timed_out = 0 AND exit_code = 0
+    WHERE case_results.run_id = ? AND ${usableGradedResultSql('case_results')}
+      AND case_results.copied_from_prior IS NULL
   )
+  SELECT model, variant, case_id, rep FROM marked
+  UNION
   SELECT DISTINCT curr.model, curr.variant, curr.case_id, curr.rep
-  FROM benchmark_runs AS prev_run
-  CROSS JOIN run_pairs AS pair
+  FROM run_pairs AS pair
+  CROSS JOIN benchmark_runs AS prev_run
   CROSS JOIN case_results AS prev
   CROSS JOIN case_results AS curr
-  WHERE prev_run.router = ?
-    AND prev_run.engine_identity = ?
-    AND prev_run.kind = 'decider'
-    AND prev_run.status IN ('completed', 'failed')
+  WHERE EXISTS (SELECT 1 FROM run_pairs)
+    AND ${deciderRunScopeSql({ runAlias: 'prev_run', routerSql: '?', engineIdentitySql: '?' })}
     AND (prev_run.started_at, prev_run.id) < (
       SELECT started_at, id FROM benchmark_runs WHERE id = ?
     )
     AND prev.run_id = prev_run.id
     AND prev.model = pair.model
     AND prev.variant = pair.variant
-    AND prev.error IS NULL
-    AND prev.timed_out = 0
-    AND prev.exit_code = 0
+    AND ${usableGradedResultSql('prev')}
     AND curr.run_id = ?
     AND curr.model = prev.model
     AND curr.variant = prev.variant
     AND curr.case_id = prev.case_id
     AND curr.rep = prev.rep
-    AND curr.error IS NULL
-    AND curr.timed_out = 0
-    AND curr.exit_code = 0
+    AND curr.copied_from_prior IS NULL
+    AND ${usableGradedResultSql('curr')}
     AND ${COPIED_COLUMNS_MATCH_SQL}`;
 
 /** Dedup key of one measured slot; matches the projection of the slots statement. */
@@ -170,33 +163,12 @@ export function copiedValidCaseSlotsStatement(
 ): D1PreparedStatement {
   return db
     .prepare(COPIED_VALID_CASE_SLOTS_SQL)
-    .bind(input.runId, input.router, input.engineIdentity, input.runId, input.runId);
+    .bind(input.runId, input.runId, input.router, input.engineIdentity, input.runId, input.runId);
 }
 
 /** Set of {@link copiedCaseSlotKey} values from the slots statement's rows. */
 export function parseCopiedValidCaseSlots(rows: readonly CopiedCaseSlotRow[]): Set<string> {
   return new Set(rows.map(row => copiedCaseSlotKey(row.model, row.variant, row.case_id, row.rep)));
-}
-
-export type FreshCaseCount = { freshValid: number; copiedValid: number };
-
-/**
- * Split a run's rows for one exact pair into newly measured valid cases and copies of
- * earlier runs' rows. Only rows with no error, no timeout and a clean exit are valid; the
- * score is irrelevant, so zero accuracy is progress. A copied row is never progress.
- */
-export function splitFreshValidCases(
-  rows: readonly CaseResultRow[],
-  priorSignatures: ReadonlySet<string>
-): FreshCaseCount {
-  let freshValid = 0;
-  let copiedValid = 0;
-  for (const row of rows) {
-    if (!isValidNewCaseResult(row)) continue;
-    if (priorSignatures.has(caseResultSignature(row))) copiedValid += 1;
-    else freshValid += 1;
-  }
-  return { freshValid, copiedValid };
 }
 
 /**
@@ -292,6 +264,20 @@ export type ProfileFailurePair = {
  * failures recorded on a sibling repetition row.
  */
 export function profileFailureStreakExpression(pair: ProfileFailurePair): SQL<number> {
+  const latestMarker = (outcome: 'progress' | 'reset', column: 'attempted_at' | 'run_id') => sql`
+    (SELECT marker.${sql.raw(column)}
+     FROM ${profileAttemptHistory} AS marker
+     WHERE marker.router = attempt.router
+       AND marker.model = attempt.model
+       AND marker.variant = attempt.variant
+       AND marker.engine_identity = attempt.engine_identity
+       AND marker.outcome = '${sql.raw(outcome)}'
+     ORDER BY marker.attempted_at DESC, marker.run_id DESC
+     LIMIT 1)`;
+  // Each marker outcome is a separate DESC LIMIT 1 seek so the covering index
+  // (pair, outcome, attempted_at, run_id) supplies the newest marker for both
+  // without a temp sort, and the row-value predicate keeps the failed-attempt scan
+  // on the same index as a (attempted_at, run_id) range seek.
   return sql<number>`(
     SELECT COUNT(*) FROM ${profileAttemptHistory} AS attempt
     WHERE attempt.router = ${pair.router}
@@ -299,17 +285,32 @@ export function profileFailureStreakExpression(pair: ProfileFailurePair): SQL<nu
       AND attempt.variant = ${pair.variant}
       AND attempt.engine_identity = ${pair.engineIdentity}
       AND attempt.outcome = 'failed'
-      AND (attempt.attempted_at || char(31) || attempt.run_id) > COALESCE((
-        SELECT marker.attempted_at || char(31) || marker.run_id
-        FROM ${profileAttemptHistory} AS marker
-        WHERE marker.router = ${pair.router}
-          AND marker.model = ${pair.model}
-          AND marker.variant = ${pair.variant}
-          AND marker.engine_identity = ${pair.engineIdentity}
-          AND marker.outcome IN ('progress', 'reset')
-        ORDER BY marker.attempted_at DESC, marker.run_id DESC
-        LIMIT 1
-      ), '')
+      AND (attempt.attempted_at, attempt.run_id) > (
+        SELECT
+          CASE
+            WHEN p.progress_at IS NULL AND p.reset_at IS NULL THEN ''
+            WHEN p.reset_at IS NULL THEN p.progress_at
+            WHEN p.progress_at IS NULL THEN p.reset_at
+            WHEN (p.progress_at, p.progress_run_id) >= (p.reset_at, p.reset_run_id)
+              THEN p.progress_at
+            ELSE p.reset_at
+          END,
+          CASE
+            WHEN p.progress_at IS NULL AND p.reset_at IS NULL THEN ''
+            WHEN p.reset_at IS NULL THEN p.progress_run_id
+            WHEN p.progress_at IS NULL THEN p.reset_run_id
+            WHEN (p.progress_at, p.progress_run_id) >= (p.reset_at, p.reset_run_id)
+              THEN p.progress_run_id
+            ELSE p.reset_run_id
+          END
+        FROM (
+          SELECT
+            ${latestMarker('progress', 'attempted_at')} AS progress_at,
+            ${latestMarker('progress', 'run_id')} AS progress_run_id,
+            ${latestMarker('reset', 'attempted_at')} AS reset_at,
+            ${latestMarker('reset', 'run_id')} AS reset_run_id
+        ) AS p
+      )
   )`;
 }
 
@@ -346,101 +347,84 @@ export function profileAttemptInsertStatement(
   return orm.insert(profileAttemptHistory).values(attemptRow(input)).onConflictDoNothing();
 }
 
-/**
- * Explicit re-admission marker: moves the streak's lower bound forward. Not an attempt.
- * It only writes when the same batch's profile UPDATE actually re-admitted the pair: the
- * update sets `status='pending'` and stamps `requested_at`/`updated_at` with the
- * re-admission time, so a pair a concurrent claim kept out of the update gets no marker.
- * The guard deliberately ignores `invalidated_at`: re-admission must not discard
- * compatible prior results, so it no longer invalidates them.
- */
-export const PROFILE_ATTEMPT_RESET_INSERT_SQL = `
-INSERT INTO profile_attempt_history (
-  router, model, variant, engine_identity, run_id, repetitions, outcome,
-  failure_class, failure_reason, attempted_at
-)
-SELECT ?1, ?2, ?3, ?4, ?5, ?6, 'reset', NULL, NULL, ?7
-WHERE EXISTS (
-  SELECT 1 FROM benchmark_profiles
-  WHERE router = ?1 AND model = ?2 AND variant = ?3
-    AND engine_identity = ?4 AND repetitions = ?6
-    AND status = 'pending' AND requested_at = ?7 AND updated_at = ?7
-)
-ON CONFLICT (router, model, variant, engine_identity, run_id) DO NOTHING`;
-
-/**
- * Pre-update form of the reset marker: the row selection the batch's UPDATE will apply is
- * evaluated inside the same transaction BEFORE that UPDATE, so a row a concurrent writer
- * moved out of the selection (e.g. bulk requeue to `pending` in the same millisecond)
- * inserts nothing. `guard.sql` must use numbered parameters ?1..?6 and
- * `guard.availableSql` ?4, matching the selection bindings of its caller; the marker
- * parameters follow as ?7..?13.
- */
-function profileAttemptResetBeforeUpdateSql(guardSql: string, availableSql: string): string {
-  return `
-INSERT INTO profile_attempt_history (
-  router, model, variant, engine_identity, run_id, repetitions, outcome,
-  failure_class, failure_reason, attempted_at
-)
-SELECT ?7, ?8, ?9, ?10, ?11, ?12, 'reset', NULL, NULL, ?13
-WHERE EXISTS (
-  SELECT 1 FROM benchmark_profiles
-  WHERE ${guardSql}
-    AND benchmark_profiles.model = ?8 AND benchmark_profiles.variant = ?9
-    AND (${availableSql})
-)
-ON CONFLICT (router, model, variant, engine_identity, run_id) DO NOTHING`;
+/** Running/queued-chunk guard for requested pairs (`?1` router, `?2` engine, `?3` reps, `?4` selection). */
+export const PROFILE_REFRESH_RUNNING_CONFLICT_SQL = `EXISTS (
+  SELECT 1 FROM json_each(?4) AS checked
+  CROSS JOIN benchmark_profiles AS running ON running.router = ?1
+    AND running.model = json_extract(checked.value, '$.model')
+    AND running.variant = json_extract(checked.value, '$.variant')
+    AND running.engine_identity = ?2 AND running.repetitions = ?3
+  WHERE running.status = 'running' OR ${liveBenchmarkChunksExistSql({
+    router: 'running.router',
+    model: 'running.model',
+    variant: 'running.variant',
+    engineIdentity: 'running.engine_identity',
+    repetitions: 'running.repetitions',
+  })})`;
+/** Shared row-selection predicate; `readmit` only takes failed/unavailable, repair proves `repairRunIdSql`. */
+export function profileAdmissionSelectionWhereSql(repairRunIdSql: string): string {
+  return `CASE WHEN ?5 = 'readmit' THEN +profile.status IN ('failed', 'unavailable')
+      ELSE +profile.status != 'running' END AND NOT (${PROFILE_REFRESH_RUNNING_CONFLICT_SQL})
+    AND (?5 IN ('refresh', 'readmit') OR profile.run_id = ${repairRunIdSql})`;
 }
+/** Shared reset-marker key: `admit:<admittedAt>:<batchId>:<model>:<variant>`. */
+export const profileAdmissionResetRunIdSql = (
+  at: string,
+  batch: string,
+  model: string,
+  variant: string
+): string => `'admit:' || ${at} || ':' || ${batch} || ':' || ${model} || ':' || ${variant}`;
+export type ProfileAdmissionResetBatchInput = {
+  router: AutoRouter;
+  engineIdentity: string;
+  repetitions: number;
+  mode: 'refresh' | 'repair_unavailable' | 'readmit';
+  /** JSON array of requested entries with `model`, `variant`, `available`, `repairRunId`. */
+  selectionJson: string;
+  admittedAt: string;
+  batchId: string;
+};
+
+const PROFILE_ADMISSION_RESET_BATCH_SQL = `
+INSERT INTO profile_attempt_history (
+  router, model, variant, engine_identity, run_id, repetitions, outcome,
+  failure_class, failure_reason, attempted_at
+)
+SELECT profile.router, profile.model, profile.variant, profile.engine_identity,
+  ${profileAdmissionResetRunIdSql('?6', '?7', 'profile.model', 'profile.variant')},
+  profile.repetitions, 'reset', NULL, NULL, ?6
+FROM json_each(?4) AS requested
+CROSS JOIN benchmark_profiles AS profile
+  ON profile.router = ?1
+ AND profile.model = json_extract(requested.value, '$.model')
+ AND profile.variant = json_extract(requested.value, '$.variant')
+ AND profile.engine_identity = ?2
+ AND profile.repetitions = ?3
+WHERE json_extract(requested.value, '$.available') = 1
+  AND ${profileAdmissionSelectionWhereSql("json_extract(requested.value, '$.repairRunId')")}
+ON CONFLICT (router, model, variant, engine_identity, run_id) DO NOTHING`;
 
 /**
- * The one write an explicit re-admission makes to the attempt history. It must be applied
- * in the same batch as the profile UPDATE that clears the failure history: the UPDATE's
- * streak read uses the row's pre-update `first_failed_at`, which the re-admission sets to
- * NULL, so without this marker the next failure would count the pre-admission streak.
- *
- * `guard` selects the pre-update form: applied before the profile UPDATE in the batch, the
- * marker writes only when the UPDATE's own row selection matches, so its existence is
- * positive proof that this batch re-admitted the row.
+ * Pre-update form of the reset markers for a bulk admission: evaluate the same row
+ * selection the batch's UPDATE will apply inside the same transaction BEFORE that UPDATE.
+ * One set-based statement covers every requested pair, so a concurrent writer that moved
+ * any requested row out of the selection (or into a running/chunked state) inserts nothing.
+ * The row's existence is positive proof that THIS batch re-admitted it.
  */
-export function profileAdmissionResetStatement(
+export function profileAdmissionResetBatchStatement(
   db: D1Database,
-  input: ProfileFailurePair & {
-    repetitions: number;
-    /**
-     * The re-admission time. In the post-update form the batch's UPDATE writes it to
-     * `requested_at` and `updated_at`, so the marker only writes for a row carrying this
-     * stamp; the pre-update form checks the row selection instead.
-     */
-    admittedAt: string;
-    /** Distinguishes a re-admission from an earlier one at the same instant. */
-    requestId: string;
-  },
-  guard?: { sql: string; availableSql: string; bindings: readonly unknown[] }
+  input: ProfileAdmissionResetBatchInput
 ): D1PreparedStatement {
-  if (guard) {
-    return db
-      .prepare(profileAttemptResetBeforeUpdateSql(guard.sql, guard.availableSql))
-      .bind(
-        ...guard.bindings,
-        input.router,
-        input.model,
-        input.variant,
-        input.engineIdentity,
-        `admit:${input.admittedAt}:${input.requestId}`,
-        input.repetitions,
-        input.admittedAt
-      );
-  }
   return db
-    .prepare(PROFILE_ATTEMPT_RESET_INSERT_SQL)
+    .prepare(PROFILE_ADMISSION_RESET_BATCH_SQL)
     .bind(
       input.router,
-      input.model,
-      input.variant,
       input.engineIdentity,
-      `admit:${input.admittedAt}:${input.requestId}`,
       input.repetitions,
-      input.admittedAt
+      input.selectionJson,
+      input.mode,
+      input.admittedAt,
+      input.batchId
     );
 }
 
@@ -525,11 +509,22 @@ export async function settleProfileRunAttempts(
   });
 
   // `getCaseResultsWithCopiedSlots` hands over slots read in the same D1 snapshot as
-  // `rows`; only a caller that passed nothing falls back to one read here, and a run with
-  // no valid row asks for none at all.
+  // `rows`; a caller that passed nothing can use the per-row provenance marker when every
+  // valid row carries one, and only legacy rows without a marker fall back to one history
+  // read here. A run with no valid row asks for none at all.
+  const validRows = attemptRows.flatMap(item => item.rows).filter(isValidNewCaseResult);
+  const markedCopiedSlots =
+    validRows.length > 0 && validRows.every(row => row.copied_from_prior !== null)
+      ? new Set(
+          validRows
+            .filter(row => row.copied_from_prior === 1)
+            .map(row => copiedCaseSlotKey(row.model, row.variant, row.case_id, row.rep))
+        )
+      : null;
   const copiedSlots =
     input.copiedSlots ??
-    (attemptRows.some(item => item.rows.some(isValidNewCaseResult))
+    markedCopiedSlots ??
+    (validRows.length > 0
       ? parseCopiedValidCaseSlots(
           (
             await copiedValidCaseSlotsStatement(db, {
@@ -591,24 +586,16 @@ export async function settleProfileRunAttempts(
         updates.push(
           orm
             .update(benchmarkProfiles)
-            .set({
-              status: 'failed',
-              failure_class: 'server_misconfigured',
-              failure_reason: attempt.failure.reason.slice(
-                0,
-                BENCHMARK_PROFILE_FAILURE_REASON_MAX_LENGTH
-              ),
-              completed_at: nowIso,
-              updated_at: nowIso,
-              retry_after: sql`strftime('%Y-%m-%dT%H:%M:%fZ', ${nowIso}, '+1 hour')`,
-            })
+            .set(gatewayMisconfiguredProfileFailureAssignments(attempt.failure, nowIso))
             .where(ownedProfile())
         );
       }
       settled.push({
         entry: attempt.entry,
         outcome: 'skip',
-        reason: attempt.gatewayMisconfigured ? 'server_misconfigured' : classification.reason,
+        reason: attempt.gatewayMisconfigured
+          ? GATEWAY_MISCONFIGURED_FAILURE_CLASS
+          : classification.reason,
         freshValid,
         copiedValid,
         permanent: false,
@@ -641,8 +628,9 @@ export async function settleProfileRunAttempts(
           .update(benchmarkProfiles)
           .set({
             ...profileFailureResetAssignments,
-            ...profileFailureAssignments(attempt.failure, nowIso, 0),
-            ...(attempt.gatewayMisconfigured ? { failure_class: 'server_misconfigured' } : {}),
+            ...(attempt.gatewayMisconfigured
+              ? gatewayMisconfiguredProfileFailureAssignments(attempt.failure, nowIso, 0)
+              : profileFailureAssignments(attempt.failure, nowIso, 0)),
           })
           .where(ownedProfile())
       );
@@ -670,7 +658,10 @@ export async function settleProfileRunAttempts(
       .select({ model: benchmarkProfiles.model, variant: benchmarkProfiles.variant })
       .from(benchmarkProfiles)
       .where(
-        and(eq(benchmarkProfiles.run_id, input.runId), eq(benchmarkProfiles.status, 'unavailable'))
+        and(
+          eq(benchmarkProfiles.run_id, input.runId),
+          sql`${benchmarkProfiles.status} = 'unavailable'`
+        )
       );
     const permanentKeys = new Set(permanent.map(row => JSON.stringify([row.model, row.variant])));
     for (const item of settled) {

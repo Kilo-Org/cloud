@@ -13,6 +13,11 @@ import { createFlexibleAIAttributionTracker } from '@/lib/ai-attribution-service
 import { MilvusIndexStorage } from '@/lib/code-indexing/milvus-storage';
 import { EmbeddingService } from '@/lib/embeddings/embedding-providers';
 
+jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
+  CODE_INDEXING_ENABLED_USER_IDS: 'allowlisted-user',
+}));
+
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/user/server'),
   getUserFromAuth: jest.fn(),
@@ -49,16 +54,39 @@ const mockedGetIndexStorage = jest.mocked(getIndexStorage);
 const ORGANIZATION_ID = '6f1c2b8e-0d3a-4b8e-9a51-1c2d3e4f5a6b';
 const FIXED_FAILURE = 'An error occurred while processing the file';
 
-function upload(organizationId: string | null = ORGANIZATION_ID): NextRequest {
-  const form = new FormData();
-  form.set('file', new File(['export const a = 1;\n'], 'a.ts'));
-  if (organizationId) form.set('organizationId', organizationId);
-  form.set('projectId', 'acme/app');
-  form.set('filePath', 'src/a.ts');
-  form.set('fileHash', 'hash-1');
+function upload(
+  organizationId: string | null = ORGANIZATION_ID,
+  content = 'export const a = 1;\n'
+): NextRequest {
+  // Build the multipart bytes directly instead of passing FormData: cancelling a FormData-backed
+  // Request body mid-stream raises an asynchronous stream-controller error in Node 24.
+  const boundary = '----kilo-upsert-by-file-test';
+  const fields: [string, string][] = [];
+  if (organizationId !== null) fields.push(['organizationId', organizationId]);
+  fields.push(['projectId', 'acme/app'], ['filePath', 'src/a.ts'], ['fileHash', 'hash-1']);
+  const encoder = new TextEncoder();
+  const parts = fields.map(line =>
+    encoder.encode(
+      `--${boundary}\r\nContent-Disposition: form-data; name="${line[0]}"\r\n\r\n${line[1]}\r\n`
+    )
+  );
+  parts.push(
+    encoder.encode(
+      `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="a.ts"\r\nContent-Type: application/octet-stream\r\n\r\n`
+    ),
+    encoder.encode(content),
+    encoder.encode(`\r\n--${boundary}--\r\n`)
+  );
+  const body = new Uint8Array(parts.reduce((total, part) => total + part.byteLength, 0));
+  let offset = 0;
+  for (const part of parts) {
+    body.set(part, offset);
+    offset += part.byteLength;
+  }
   return new NextRequest('http://localhost:3000/api/code-indexing/upsert-by-file', {
     method: 'PUT',
-    body: form,
+    headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+    body,
   });
 }
 
@@ -178,6 +206,72 @@ describe('PUT /api/code-indexing/upsert-by-file', () => {
     expect(mockedGetIndexStorage).not.toHaveBeenCalled();
   });
 
+  test.each([
+    { name: 'omitted', organizationId: null },
+    { name: 'empty', organizationId: '' },
+  ])(
+    'refuses a legacy organization-scoped upload with $name organizationId before touching the index',
+    async ({ organizationId }) => {
+      mockedGetUserFromAuth.mockResolvedValue({
+        authFailedResponse: null,
+        user: { id: 'allowlisted-user', is_admin: false },
+        credential: 'human_bearer',
+        signedOrganizationId: ORGANIZATION_ID,
+      } as never);
+      const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+      try {
+        const response = await PUT(upload(organizationId));
+
+        expect(response.status).toBe(403);
+        expect(consoleError).not.toHaveBeenCalled();
+        expect(captureException).not.toHaveBeenCalled();
+        expect(mockedResolveOrganizationAccessAndFetchOrg).not.toHaveBeenCalled();
+        expect(mockedGetIndexStorage).not.toHaveBeenCalled();
+      } finally {
+        consoleError.mockRestore();
+      }
+    }
+  );
+
+  test('refuses a legacy organization-scoped upload naming another organization before membership lookup', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      authFailedResponse: null,
+      user: { id: 'member-1', is_admin: false },
+      credential: 'human_bearer',
+      signedOrganizationId: ORGANIZATION_ID,
+    } as never);
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const response = await PUT(upload('6f1c2b8e-0d3a-4b8e-9a51-1c2d3e4f5a6c'));
+
+      expect(response.status).toBe(403);
+      expect(consoleError).not.toHaveBeenCalled();
+      expect(captureException).not.toHaveBeenCalled();
+      expect(mockedResolveOrganizationAccessAndFetchOrg).not.toHaveBeenCalled();
+      expect(mockedGetIndexStorage).not.toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  test.each([
+    ['just over the file limit', 1024 * 1024 + 1],
+    ['over the request bound', 2 * 1024 * 1024],
+  ])('refuses a file %s and keeps its indexed chunks', async (_label, size) => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      authFailedResponse: null,
+      user: { id: 'member-1', is_admin: false },
+      credential: 'human_bearer',
+    } as never);
+
+    const response = await PUT(upload(ORGANIZATION_ID, 'x'.repeat(size)));
+
+    expect(response.status).toBe(413);
+    expect(mockedGetIndexStorage).not.toHaveBeenCalled();
+  });
+
   test('keeps 500 for an unexpected failure', async () => {
     mockedGetUserFromAuth.mockResolvedValue({
       authFailedResponse: null,
@@ -220,9 +314,9 @@ describe('PUT /api/code-indexing/upsert-by-file', () => {
       },
     } as never);
     mockedGetIndexStorage.mockReturnValue(storage);
-    jest.mocked(createFlexibleAIAttributionTracker).mockResolvedValue({
+    jest.mocked(createFlexibleAIAttributionTracker).mockReturnValue({
       processChunk: jest.fn(),
-      getStats: () => ({ totalLines: null, totalAiLines: null, retentionScore: null }),
+      getStats: async () => ({ totalLines: null, totalAiLines: null, retentionScore: null }),
     });
 
     const consoleLog = jest.spyOn(console, 'log').mockImplementation(() => {});

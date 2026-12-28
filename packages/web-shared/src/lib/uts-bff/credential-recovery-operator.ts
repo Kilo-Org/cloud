@@ -4,12 +4,13 @@ import {
   ClearCredentialRecoveryAnswerSchema,
   ClearCredentialRecoveryRefusalSchema,
   ClearCredentialRecoveryRequestSchema,
+  UTS_RECOVERY_CLEAR_BLOCK_FLOOR_SECONDS,
   UTS_RECOVERY_CLEAR_BLOCK_TOO_RECENT,
   UTS_RECOVERY_CLEAR_PATH,
   type ClearCredentialRecoveryAnswer,
 } from '@kilocode/uts-contracts';
-import { z } from 'zod';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { classifyAuthorityRefusal, utsAuthorityErrorCode } from './authority-error';
 import { postUtsStaffRequest } from './uts-staff-post';
 import { readBoundedAuthorityJson } from './web-authority-transport';
 
@@ -44,12 +45,8 @@ export type UtsCredentialRecoveryOperator = {
   }): Promise<ClearUtsCredentialRecoveryResult>;
 };
 
-const ErrorBodySchema = z.object({ error: z.string().regex(/^[a-z_]{1,64}$/) });
 /** Clean refusals the operator can act on; every other status is a retryable unavailability. */
 const REFUSAL_STATUSES = new Set([400, 401, 403, 404, 409]);
-/** The wait a block's 60-second floor needs, when the refusal names no other. */
-const DEFAULT_RETRY_SECONDS = 60;
-
 export function createUtsCredentialRecoveryOperator({
   issuer,
   mintServiceToken,
@@ -97,20 +94,20 @@ export function createUtsCredentialRecoveryOperator({
       // Parse the raw refusal: the strict refusal schema carries `retry_after_seconds`, which a
       // narrower error schema would strip before it could read the floor.
       const raw: unknown = await readBoundedAuthorityJson(response);
-      const body = ErrorBodySchema.safeParse(raw);
-      const error = body.success ? body.data.error : 'refused';
+      const refusal = classifyAuthorityRefusal(response.status, REFUSAL_STATUSES, raw);
+      const error = refusal.refused ? refusal.error : (utsAuthorityErrorCode(raw) ?? 'refused');
       if (response.status === 503) {
         // A store failure or a failed feed publish: a retry is safe, but it is never the floor.
         return { outcome: 'unavailable', error };
       }
-      if (REFUSAL_STATUSES.has(response.status)) {
+      if (refusal.refused) {
         if (error === UTS_RECOVERY_CLEAR_BLOCK_TOO_RECENT) {
           const retry = ClearCredentialRecoveryRefusalSchema.safeParse(raw);
           return {
             outcome: 'block_too_recent',
             retryAfterSeconds: retry.success
-              ? (retry.data.retry_after_seconds ?? DEFAULT_RETRY_SECONDS)
-              : DEFAULT_RETRY_SECONDS,
+              ? (retry.data.retry_after_seconds ?? UTS_RECOVERY_CLEAR_BLOCK_FLOOR_SECONDS)
+              : UTS_RECOVERY_CLEAR_BLOCK_FLOOR_SECONDS,
           };
         }
         return { outcome: 'refused', error, httpStatus: response.status };

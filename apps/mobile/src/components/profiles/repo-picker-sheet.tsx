@@ -1,7 +1,8 @@
+import { FlashList, type FlashListRef } from '@shopify/flash-list';
 import { type Href, useRouter } from 'expo-router';
-import { useDeferredValue, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ScrollView, View } from 'react-native';
+import { ScrollView, View, type ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { SessionPageSheet } from '@/components/agents/session-page-sheet';
@@ -24,6 +25,12 @@ import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
 import { CONTROL_TO_STATE_GAP_CLASS } from '@/lib/layout';
 import { dismissSearchPickerKeyboard, SEARCHABLE_PICKER_LIST_PROPS } from '@/lib/picker-list';
+
+// FlashList takes `style`/`contentContainerStyle` (never `className`), and the
+// list fills the sheet's body. The row list owns the padded bottom previously
+// carried by the ScrollView's `pb-4`.
+const listStyle = { flex: 1 } satisfies ViewStyle;
+const listContentStyle = { paddingBottom: 16 } satisfies ViewStyle;
 
 type RepoPickerSheetProps = Readonly<{
   repositories: readonly RepoOption[];
@@ -60,20 +67,23 @@ function RepoPickerSkeleton() {
  * localized privacy qualifier for a private row, because the lock is decorative
  * and a screen reader would otherwise read both kinds of row the same way.
  */
-function RepoOptionRow({
+const RepoOptionRow = memo(function RepoOptionRow({
   repo,
   isSelected,
   onSelect,
-}: Readonly<{ repo: RepoOption; isSelected: boolean; onSelect: () => void }>) {
+}: Readonly<{ repo: RepoOption; isSelected: boolean; onSelect: (repo: RepoOption) => void }>) {
   const { t } = useTranslation();
   const colors = useThemeColors();
+  const select = useCallback(() => {
+    onSelect(repo);
+  }, [onSelect, repo]);
   return (
     <ChoiceRow
       accessibleName={
         repo.private ? t('common.privateRepositoryA11y', { name: repo.fullName }) : repo.fullName
       }
       selected={isSelected}
-      onPress={onSelect}
+      onPress={select}
     >
       <View className="min-w-0 flex-1 flex-row items-center gap-2">
         <View
@@ -94,7 +104,7 @@ function RepoOptionRow({
       </View>
     </ChoiceRow>
   );
-}
+});
 
 /**
  * The repo picker sheet: a search field over the merged GitHub + GitLab options
@@ -136,6 +146,7 @@ export function RepoPickerSheet({
   // sheet the reader cannot see past (`review-memory-proposal-sheet` and
   // `backend-settings-sheet` hand a route over this way too).
   const afterDismissRef = useRef<Href | null>(null);
+  const listRef = useRef<FlashListRef<RepoOption>>(null);
   // `Sheet` forwards its own close edge — the finish of the close asked for
   // here — before the finished-dismissal report, so that edge only withdraws
   // the sheet. Clearing the queued route there would drop the navigation the
@@ -160,6 +171,43 @@ export function RepoPickerSheet({
     [repositories, deferredSearch]
   );
   const isSearching = deferredSearch.trim().length > 0;
+  const handleSelect = useCallback(
+    (repo: RepoOption) => {
+      dismissSearchPickerKeyboard();
+      onSelect(repo);
+    },
+    [onSelect]
+  );
+  // Hoisted so the virtualized list keeps one renderer identity across
+  // unrelated sheet renders; FlashList's memoized cell compares `renderItem`
+  // by identity before re-rendering a mounted row.
+  const keyExtractor = useCallback(
+    (repo: RepoOption | undefined, index: number) =>
+      repo === undefined ? String(index) : repositoryOptionKey(repo),
+    []
+  );
+  const renderItem = useCallback(
+    ({ item }: { item: RepoOption | undefined }) => {
+      // A stale index past the end of the rows when FlashList asks for one.
+      if (item === undefined) {
+        return null;
+      }
+      return (
+        <RepoOptionRow
+          repo={item}
+          isSelected={repositoryOptionKey(item) === selectedKey}
+          onSelect={handleSelect}
+        />
+      );
+    },
+    [handleSelect, selectedKey]
+  );
+
+  // Narrowing a scrolled list can leave the matching rows above the viewport,
+  // so a changed query starts the results at the top.
+  useEffect(() => {
+    listRef.current?.scrollToOffset({ offset: 0, animated: false });
+  }, [deferredSearch]);
 
   let body = null;
   if (isLoading) {
@@ -206,18 +254,6 @@ export function RepoPickerSheet({
         }
       />
     );
-  } else {
-    body = visibleRepos.map(repo => (
-      <RepoOptionRow
-        key={repositoryOptionKey(repo)}
-        repo={repo}
-        isSelected={repositoryOptionKey(repo) === selectedKey}
-        onSelect={() => {
-          dismissSearchPickerKeyboard();
-          onSelect(repo);
-        }}
-      />
-    ));
   }
 
   return (
@@ -240,14 +276,30 @@ export function RepoPickerSheet({
         hasText={search !== ''}
         onChangeText={setSearch}
       />
-      <ScrollView
-        className="flex-1"
-        contentContainerClassName="pb-4"
-        {...SEARCHABLE_PICKER_LIST_PROPS}
-        showsVerticalScrollIndicator={false}
-      >
-        {body}
-      </ScrollView>
+      {body === null ? (
+        <FlashList<RepoOption>
+          ref={listRef}
+          nestedScrollEnabled
+          style={listStyle}
+          contentContainerStyle={listContentStyle}
+          data={visibleRepos}
+          {...SEARCHABLE_PICKER_LIST_PROPS}
+          showsVerticalScrollIndicator={false}
+          maintainVisibleContentPosition={{ disabled: true }}
+          keyExtractor={keyExtractor}
+          renderItem={renderItem}
+        />
+      ) : (
+        <ScrollView
+          nestedScrollEnabled
+          className="flex-1"
+          contentContainerClassName="pb-4"
+          {...SEARCHABLE_PICKER_LIST_PROPS}
+          showsVerticalScrollIndicator={false}
+        >
+          {body}
+        </ScrollView>
+      )}
       <View style={{ height: insets.bottom }} className="bg-background" />
     </SessionPageSheet>
   );

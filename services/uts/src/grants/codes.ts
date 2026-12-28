@@ -1,43 +1,57 @@
 import {
+  KILO_API_AUDIENCE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE as MOBILE_SCOPE,
   KILO_EXTENSION_CLIENT_ID,
+  KILO_MCP_AUDIENCE as MCP_AUDIENCE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE as MCP_SCOPE,
-  KILO_MOBILE_CLIENT_ID,
-  isKiloExtensionRedirect,
-  isKiloExtensionReleaseRedirect,
+  UTS_NATIVE_CODE_LIFETIME_SECONDS,
   isOidcScope,
   oidcClaimsOf,
+  orgPendingInteractionsScopeIssue,
 } from '@kilocode/uts-contracts';
 import { and, eq, gt, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import { subjectNotRevoked } from '../bff/session-queries';
 import type { UtsDb } from '../db/client';
+import { primaryEmailVerified } from '../db/email-verification';
 import {
   accounts,
   authorizationCodes,
   browserSessions,
   deviceSessions,
   refreshGrants,
-  signInMethods,
   thirdPartyClients,
   thirdPartyConsents,
 } from '../db/schema';
 import { recordDeviceSignIn } from '../notices/sign-in';
+import { FIRST_PARTY_CLIENTS, isRegisteredRedirect } from '../oauth/clients';
 import { feedEntriesOfTransaction } from '../revocation/store';
+import { isExtensionOrgAgentScopeSet } from '../scopes/policy';
+import type { OrgBinding } from '../sso-authority/prefetch';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import { lockSubjectShared } from '../subjects/authority-locks';
+import { browserSessionLivenessSql } from '../subjects/predicates';
+import {
+  serviceAccountDelegationAdmitted,
+  type ServiceAccountMembership,
+} from '../subjects/service-account';
 import {
   authorityForBoundRow,
-  browserSessionSatisfiesOrgSsoById,
-  cliOrgAuthorityIsCurrent,
+  browserSessionSatisfiesOrgSsoLocked,
+  cliOrgProofMatches,
+  effectiveSessionSso,
   isCliOrgPermissionPolicy,
+  orgAuthorityIsCurrent,
+  orgProofMatches,
   selectedCliOrgAuthority,
   selectedOrgAuthorityIsCurrent,
+  originalConnectionLive,
   selectedOrgSsoFromBrowser,
+  selectedOrgSsoFromLockedBrowserSession,
   selectedOrgSsoRequirement,
-  type OrgProof,
 } from '../subjects/selected-sso';
+import { servesIdTokenAlg, signedResponseAlgOfDocument } from '../third-party/metadata';
 import { allowsRefreshGrant } from '../third-party/store';
 import { base64url } from '../token/credentials';
 import { accessTokenLifetimeSeconds } from '../token/mint';
@@ -49,9 +63,9 @@ import {
   personalSsoFromBrowser,
   type PersonalGrantSso,
 } from './personal-sso';
+import { FIRST_PARTY_REFRESH_LIFETIMES } from './refresh-lifetimes';
 import {
   consumeProof,
-  FIRST_PARTY_REFRESH_LIFETIMES,
   grantAuthority,
   roleAllowsScopes,
   selectTokenScopes,
@@ -85,7 +99,8 @@ export async function issueCode(
   tx: UtsDb,
   input: IssueCodeInput,
   authority: OrgAuthorityAnswer | null,
-  sessionSso: OrgAuthority | null
+  sessionSso: OrgAuthority | null,
+  serviceAccount: ServiceAccountMembership | null = null
 ): Promise<IssueCodeResult> {
   const { accountId, orgId, client, scopes, audiences, browserSessionId, redirectUri } = input;
   await lockSubjectShared(tx, accountId);
@@ -93,13 +108,24 @@ export async function issueCode(
     return { outcome: 'access_denied' };
   // A browser approval is only as live as the session that rendered it, so an ended or expired
   // session cannot mint a code even where the request needs no organization proof.
+  let browserSession:
+    | {
+        id: string;
+        authTimeMatches: boolean;
+        provenAuthTime: string | null;
+        amr: readonly string[];
+        ssoConnectionId: string | null;
+        ssoOrganizationId: string | null;
+        selectedSsoActivation: string | null;
+      }
+    | undefined;
   let sessionAuthTimeMatches = false;
-  let personalProof: OrgProof | null = null;
   if (browserSessionId !== null) {
     const [session] = await tx
       .select({
         id: browserSessions.id,
         authTimeMatches: sql<boolean>`date_trunc('milliseconds', ${browserSessions.authTime}) = ${input.authTime.toISOString()}::timestamptz`,
+        provenAuthTime: browserSessions.provenAuthTime,
         amr: browserSessions.amr,
         ssoConnectionId: browserSessions.ssoConnectionId,
         ssoOrganizationId: browserSessions.ssoOrganizationId,
@@ -116,13 +142,13 @@ export async function issueCode(
       )
       .for('share');
     if (!session) return { outcome: 'access_denied' };
+    browserSession = session;
     sessionAuthTimeMatches = session.authTimeMatches;
-    if (orgId === null && sessionAuthTimeMatches)
-      personalProof = personalSsoFromBrowser(session, sessionSso);
   }
   const mcp = scopes.includes(MCP_SCOPE);
   const mobile = orgId !== null && scopes.includes(MOBILE_SCOPE);
   const extension = client.clientId === KILO_EXTENSION_CLIENT_ID && orgId !== null;
+  const extensionClient = FIRST_PARTY_CLIENTS.get(KILO_EXTENSION_CLIENT_ID);
   const cliOrg =
     orgId !== null && isCliOrgPermissionPolicy(client.clientId, orgId, scopes)
       ? selectedCliOrgAuthority(authority)
@@ -140,12 +166,16 @@ export async function issueCode(
   const firstParty = client.kind !== 'third_party';
   const clientKind = firstParty ? 'first_party' : 'third_party';
   const consentId = client.kind === 'third_party' ? client.consentId : null;
-  if (
-    mcp &&
-    (firstParty || scopes.length !== 1 || audiences.length !== 1 || audiences[0] !== 'kilo-mcp')
-  ) {
-    return { outcome: 'invalid_scope' };
-  }
+  const pendingIssue = orgPendingInteractionsScopeIssue({
+    scopes,
+    client: { kind: client.kind, clientId: client.clientId },
+    orgId,
+    audiences,
+    redirectUri,
+    mobileAudience: KILO_API_AUDIENCE,
+    mcpAudience: MCP_AUDIENCE,
+  });
+  if (pendingIssue !== null) return { outcome: 'invalid_scope' };
   if (!(await codeIssuanceAllowed(tx, accountId, client.clientId))) {
     return { outcome: 'rate_limited' };
   }
@@ -170,56 +200,54 @@ export async function issueCode(
   if (
     extension &&
     (!firstParty ||
-      scopes.length !== 2 ||
-      scopes[0] !== 'kilo-api:cloud-agent.sessions.read' ||
-      scopes[1] !== 'kilo-api:cloud-agent.sessions.write' ||
+      !isExtensionOrgAgentScopeSet(scopes) ||
       audiences.length !== 1 ||
-      audiences[0] !== 'kilo-api' ||
-      !(input.environment === 'production'
-        ? isKiloExtensionReleaseRedirect(redirectUri)
-        : input.environment === 'development' && isKiloExtensionRedirect(redirectUri)))
+      audiences[0] !== KILO_API_AUDIENCE ||
+      extensionClient === undefined ||
+      !isRegisteredRedirect(extensionClient, redirectUri, {
+        environment: input.environment,
+        extensionRedirectUris: input.extensionRedirectUris,
+      }))
   )
     return { outcome: 'invalid_scope' };
-  if (
-    mobile &&
-    (client.clientId !== KILO_MOBILE_CLIENT_ID ||
-      !firstParty ||
-      scopes.length !== 1 ||
-      audiences.length !== 1 ||
-      audiences[0] !== 'kilo-api' ||
-      redirectUri !== 'com.kilocode.kiloapp:/oauth/callback')
-  ) {
-    return { outcome: 'invalid_scope' };
-  }
   const orgRequired = selectedOrgSsoRequirement(authority) === 'required';
   const requiresProof = mcp || mobile || orgRequired || cliOrg?.kind === 'required';
   if (
     orgRequired &&
-    (browserSessionId === null ||
-      !(await browserSessionSatisfiesOrgSsoById(tx, authority, browserSessionId, accountId)))
+    (browserSession === undefined ||
+      !browserSessionSatisfiesOrgSsoLocked(authority, browserSession))
   )
     return { outcome: 'access_denied' };
   const proof =
-    requiresProof && browserSessionId !== null && orgId !== null
-      ? await selectedOrgSsoFromBrowser(
-          tx,
-          authority,
-          browserSessionId,
-          accountId,
-          input.authTime.toISOString(),
-          orgId
-        )
-      : personalProof;
-  if (requiresProof && (orgId === null || proof === null)) return { outcome: 'access_denied' };
+    requiresProof && browserSession !== undefined && orgId !== null
+      ? selectedOrgSsoFromLockedBrowserSession(authority, browserSession.id, orgId, browserSession)
+      : !requiresProof && browserSession !== undefined && sessionAuthTimeMatches
+        ? personalSsoFromBrowser(browserSession, sessionSso)
+        : null;
+  // An SSO browser session carrying a stored connection must also carry its live approving
+  // proof: when the connection authority resolves to a non-live or non-matching answer (or the
+  // session has no organization to name), personalSsoFromBrowser drops the proof, so refuse here
+  // instead of issuing an SSO-asserted code without the connection it approved.
   if (
-    cliOrg?.kind === 'required' &&
-    (proof?.connection !== cliOrg.connection || proof?.organization !== cliOrg.organization)
+    !requiresProof &&
+    browserSession !== undefined &&
+    browserSession.amr.includes('sso') &&
+    browserSession.ssoConnectionId !== null &&
+    proof === null
   )
+    return { outcome: 'access_denied' };
+  if (requiresProof && (orgId === null || proof === null)) return { outcome: 'access_denied' };
+  if (cliOrg?.kind === 'required' && !cliOrgProofMatches(cliOrg, proof))
     return { outcome: 'access_denied' };
   if (mcp && proof?.activation !== consentActivation) return { outcome: 'consent_required' };
 
   const { active, role } = await grantAuthority(tx, accountId, authority);
   if (!active) return { outcome: 'access_denied' };
+  if (
+    !(await serviceAccountDelegationAdmitted(tx, delegatedServiceAccountId, role, serviceAccount))
+  ) {
+    return { outcome: 'access_denied' };
+  }
   if (!roleAllowsScopes(scopes, role)) return { outcome: 'invalid_scope' };
   // The MCP consent statement above already matched this consent with the exact scope set under
   // `FOR SHARE`, which implies the broader containment read below; only other third-party scope
@@ -247,18 +275,25 @@ export async function issueCode(
   ) {
     return { outcome: 'grant_limit' };
   }
+  const provenAuthTime =
+    browserSessionId === null
+      ? (input.provenAuthTime?.toISOString() ?? null)
+      : (browserSession?.provenAuthTime ?? null);
   await tx.execute(sql`INSERT INTO ${authorizationCodes} (
     code_hash, client_id, client_kind, account_id, browser_session_id, redirect_uri, resources, scopes,
     org_id, code_challenge, dpop_jkt, auth_time, amr, expires_at, consent_id,
     selected_sso_connection, selected_sso_organization, selected_sso_activation, service_account_id,
-    nonce, authorization_details
+    nonce, authorization_details, proven_auth_time
   ) VALUES (${input.codeHash}, ${client.clientId}, ${clientKind}, ${accountId}, ${browserSessionId},
     ${redirectUri}, ${sql.param(audiences)}::uts.audience[], ${sql.param(scopes)}::text[], ${orgId},
     ${input.codeChallenge}, ${client.kind === 'first_party' ? client.dpopJkt : null}, ${input.authTime},
-    ${sql.param(input.amr)}::uts.auth_method[], now() + interval '60 seconds', ${consentId},
+    ${sql.param(input.amr)}::uts.auth_method[], now() + interval '${sql.raw(
+      String(UTS_NATIVE_CODE_LIFETIME_SECONDS)
+    )} seconds', ${consentId},
     ${proof?.connection ?? null}, ${proof?.organization ?? null}, ${proof?.activation ?? null},
     ${delegatedServiceAccountId}, ${oidc ? (input.nonce ?? null) : null},
-    ${authorizationDetails === null ? null : JSON.stringify(authorizationDetails)}::jsonb)`);
+    ${authorizationDetails === null ? null : JSON.stringify(authorizationDetails)}::jsonb,
+    ${provenAuthTime})`);
   await writeAuditEvent(tx, {
     environment: input.environment,
     type: 'ai.kilo.uts.authorization_code.issued',
@@ -278,14 +313,14 @@ export async function issueCode(
   return { outcome: 'issued', orgRole: role };
 }
 
-type BrowserSessionOrigin = {
+export type BrowserSessionOrigin = {
   ssoOrganizationId: string | null;
   providerIssuer: string | null;
   providerClientId: string | null;
   providerSid: string | null;
 };
 
-const EMPTY_BROWSER_ORIGIN: BrowserSessionOrigin = {
+export const EMPTY_BROWSER_ORIGIN: BrowserSessionOrigin = {
   ssoOrganizationId: null,
   providerIssuer: null,
   providerClientId: null,
@@ -293,15 +328,16 @@ const EMPTY_BROWSER_ORIGIN: BrowserSessionOrigin = {
 };
 
 /**
- * The SSO organization and upstream OIDC session binding the browser session behind an
- * authorization code proved. The device session the code creates inherits both so refreshes can
- * emit `sso_org` and an upstream OIDC Back-Channel Logout targeting `sid` revokes derived devices.
+ * The share-locked issuing browser session's WorkOS organization and upstream OIDC session
+ * binding. A code or device approval is only as live as the session that rendered it, so an
+ * ended, expired, or subject-revoked session has no origin (`null`); a null session id has none.
  */
-async function browserSessionOrigin(
+export async function lockedLiveBrowserSessionOrigin(
   tx: UtsDb,
-  browserSessionId: string
-): Promise<BrowserSessionOrigin> {
-  const [session] = await tx
+  browserSessionId: string | null
+): Promise<BrowserSessionOrigin | null> {
+  if (browserSessionId === null) return EMPTY_BROWSER_ORIGIN;
+  const [liveSession] = await tx
     .select({
       ssoOrganizationId: browserSessions.ssoOrganizationId,
       providerIssuer: browserSessions.providerIssuer,
@@ -309,8 +345,20 @@ async function browserSessionOrigin(
       providerSid: browserSessions.providerSid,
     })
     .from(browserSessions)
-    .where(eq(browserSessions.id, browserSessionId));
-  return session ?? EMPTY_BROWSER_ORIGIN;
+    .where(
+      and(
+        eq(browserSessions.id, browserSessionId),
+        browserSessionLivenessSql({
+          status: browserSessions.status,
+          idleExpiresAt: browserSessions.idleExpiresAt,
+          expiresAt: browserSessions.expiresAt,
+          accountId: browserSessions.accountId,
+          issuedAt: browserSessions.createdAt,
+        })
+      )
+    )
+    .for('share');
+  return liveSession ?? null;
 }
 
 async function consumeFreshCode(tx: UtsDb, key: SQL, grantId: string): Promise<boolean> {
@@ -325,40 +373,50 @@ export async function exchangeCode(
   tx: UtsDb,
   input: ExchangeCodeInput,
   authority: OrgAuthorityAnswer | null,
-  personal: PersonalGrantSso = noPersonalGrantSso
+  personal: PersonalGrantSso = noPersonalGrantSso,
+  prefetched?: Pick<OrgBinding, 'accountId' | 'orgId'> | null,
+  sessionSso?: OrgAuthority | null,
+  serviceAccount: ServiceAccountMembership | null = null
 ): Promise<ExchangeResult> {
   const { binding, codeHash, clientId, grantId, refreshTokenHash } = input;
   const key = sql`${authorizationCodes.codeHash} = ${codeHash}`;
-  const [identified] = await tx
-    .select({
-      accountId: authorizationCodes.accountId,
-      authTime: authorizationCodes.authTime,
-      orgId: authorizationCodes.orgId,
-    })
-    .from(authorizationCodes)
-    .where(key);
-  if (!identified) return { outcome: 'invalid_grant', feedEntries: [] };
+  let accountId: string;
+  let orgId: string | null;
+  if (prefetched !== undefined && prefetched !== null) {
+    accountId = prefetched.accountId;
+    orgId = prefetched.orgId;
+  } else {
+    const [identified] = await tx
+      .select({
+        accountId: authorizationCodes.accountId,
+        orgId: authorizationCodes.orgId,
+      })
+      .from(authorizationCodes)
+      .where(key);
+    if (!identified) return { outcome: 'invalid_grant', feedEntries: [] };
+    accountId = identified.accountId;
+    orgId = identified.orgId;
+  }
   // The reset holds the exclusive subject lock and sweeps issued codes; this statement takes the
   // shared half first, so a code whose approval predates the reset cannot redeem after it and
   // cannot be swept while it redeems.
-  await lockSubjectShared(tx, identified.accountId);
-  if (
-    !(await subjectIsUnrevoked(tx, identified.accountId, sql`${identified.authTime}::timestamptz`))
-  )
-    return { outcome: 'invalid_grant', feedEntries: [] };
+  await lockSubjectShared(tx, accountId);
   const [row] = await tx
     .select({
       code: authorizationCodes,
       fresh: sql<boolean>`${gt(authorizationCodes.expiresAt, sql`now()`)}`,
     })
     .from(authorizationCodes)
-    .where(key)
-    .for(
-      'update',
-      binding.kind === 'first_party' && identified.orgId !== null ? { noWait: true } : undefined
-    );
+    .where(
+      and(key, subjectNotRevoked(tx, authorizationCodes.accountId, authorizationCodes.authTime))
+    )
+    .for('update', binding.kind === 'first_party' && orgId !== null ? { noWait: true } : undefined);
   if (!row) return { outcome: 'invalid_grant', feedEntries: [] };
   const { code, fresh } = row;
+  const codeOrg = {
+    connection: code.selectedSsoConnection,
+    organization: code.selectedSsoOrganization,
+  };
   // Reuse detection runs before the authority checks: a consumed code replayed after the org's
   // authority changed must still end its grant and record the reuse, not answer a quiet refusal.
   const retry = code.status === 'consumed';
@@ -397,6 +455,11 @@ export async function exchangeCode(
   // that matches the full binding revokes the issued grant immediately.
   if (retry && !bindingMatches) return { outcome: 'invalid_grant', feedEntries: [] };
   if (retry) {
+    // Reject a replayed HTTP DPoP proof before revoking the grant: an intercepted exact replay
+    // of the original token request proves no private-key misuse and must not DoS the session.
+    if (binding.kind === 'first_party' && !(await consumeProof(tx, binding.proof))) {
+      return { outcome: 'dpop_replay', feedEntries: [] };
+    }
     if (
       code.grantId !== null &&
       (await endGrant(tx, code.clientKind, code.grantId, 'reuse_detected')) !== null
@@ -423,6 +486,7 @@ export async function exchangeCode(
     }
     return { outcome: 'invalid_grant', feedEntries: [] };
   }
+  let sessionLockedBySsoCheck = false;
   if (
     binding.kind === 'third_party' &&
     code.clientId === clientId &&
@@ -440,70 +504,60 @@ export async function exchangeCode(
             code.orgId
           )
         : null;
-    if (
-      !proof ||
-      proof.connection !== code.selectedSsoConnection ||
-      proof.organization !== code.selectedSsoOrganization ||
-      proof.activation !== code.selectedSsoActivation
-    )
-      return { outcome: 'invalid_grant', feedEntries: [] };
+    const codeProof = { ...codeOrg, activation: code.selectedSsoActivation };
+    if (!orgProofMatches(proof, codeProof)) return { outcome: 'invalid_grant', feedEntries: [] };
+    sessionLockedBySsoCheck = true;
   } else if (binding.kind === 'first_party' && code.clientId === clientId && code.orgId !== null) {
     // A CLI permission-policy code keeps the strict predicate it was issued under: one live
     // connection with a verified domain, not merely a proof that names a live one.
-    const current = isCliOrgPermissionPolicy(code.clientId, code.orgId, code.scopes)
-      ? cliOrgAuthorityIsCurrent(authority, {
-          connection: code.selectedSsoConnection,
-          organization: code.selectedSsoOrganization,
-        })
-      : selectedOrgAuthorityIsCurrent(authority, {
-          connection: code.selectedSsoConnection,
-          organization: code.selectedSsoOrganization,
-        });
+    const current = orgAuthorityIsCurrent(
+      code.clientId,
+      code.orgId,
+      code.scopes,
+      authority,
+      codeOrg
+    );
     if (!current) return { outcome: 'invalid_grant', feedEntries: [] };
   }
   if (!same) return { outcome: 'invalid_grant', feedEntries: [] };
   // A code issued just before its browser session ended (sign-out, Apple consent revocation)
-  // must not redeem into a new long-lived grant: the issuing session must still be live.
-  if (code.browserSessionId !== null) {
-    const [liveSession] = await tx
-      .select({ id: browserSessions.id })
-      .from(browserSessions)
-      .where(
-        and(
-          eq(browserSessions.id, code.browserSessionId),
-          eq(browserSessions.status, 'active'),
-          gt(browserSessions.expiresAt, sql`now()`),
-          gt(browserSessions.idleExpiresAt, sql`now()`)
-        )
-      )
-      .for('share');
-    if (!liveSession) return { outcome: 'invalid_grant', feedEntries: [] };
+  // must not redeem into a new long-lived grant: the issuing session must still be live. The
+  // same share-locked row supplies the SSO organization and upstream OIDC session binding the
+  // grant inherits; an MCP code already locked that live row through its SSO proof.
+  let browserOrigin = EMPTY_BROWSER_ORIGIN;
+  if (code.browserSessionId !== null && !sessionLockedBySsoCheck) {
+    const origin = await lockedLiveBrowserSessionOrigin(tx, code.browserSessionId);
+    if (origin === null) return { outcome: 'invalid_grant', feedEntries: [] };
+    browserOrigin = origin;
   }
   // A personal code re-checks its stored proof against the original connection and the
   // account's primary-email domain before copying that proof into the grant.
   if (
     code.orgId === null &&
-    !personalGrantSsoAllows(
-      personal,
-      {
-        connection: code.selectedSsoConnection,
-        organization: code.selectedSsoOrganization,
-      },
-      { flow: 'authorization_code', clientKind: binding.kind, grantId: input.grantId }
-    )
+    !personalGrantSsoAllows(personal, codeOrg, {
+      flow: 'authorization_code',
+      clientKind: binding.kind,
+      grantId: input.grantId,
+    })
   )
     return { outcome: 'invalid_grant', feedEntries: [] };
   authorityForBoundRow(code.orgId, authority);
   if (
     binding.kind === 'third_party' &&
     code.orgId !== null &&
-    !selectedOrgAuthorityIsCurrent(authority, {
-      connection: code.selectedSsoConnection,
-      organization: code.selectedSsoOrganization,
-    })
+    !selectedOrgAuthorityIsCurrent(authority, codeOrg)
   ) {
     return { outcome: 'invalid_grant', feedEntries: [] };
   }
+  // An organization-bound code keeps the approving session's WorkOS connection check even where
+  // the organization's SSO policy is optional. An unavailable session authority stays retryable
+  // inside `originalConnectionLive`; any other non-live session answer falls back to an
+  // organization-resolved authority that proves a live connection, matching device sessions.
+  if (
+    code.orgId !== null &&
+    !originalConnectionLive(effectiveSessionSso(sessionSso, authority), codeOrg)
+  )
+    return { outcome: 'invalid_grant', feedEntries: [] };
   if (binding.kind === 'first_party' && !(await consumeProof(tx, binding.proof))) {
     return { outcome: 'dpop_replay', feedEntries: [] };
   }
@@ -511,14 +565,16 @@ export async function exchangeCode(
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
   const { active, role } = await grantAuthority(tx, code.accountId, authority);
   if (!active) return { outcome: 'invalid_grant', feedEntries: [] };
+  if (!(await serviceAccountDelegationAdmitted(tx, code.serviceAccountId, role, serviceAccount))) {
+    return { outcome: 'invalid_grant', feedEntries: [] };
+  }
 
   if (!roleAllowsScopes(chosen.scopes, role)) return { outcome: 'invalid_scope', feedEntries: [] };
 
   // OIDC Core 3.1.3.3: the ID Token's inputs are read before the code is consumed, so a refusal
   // here leaves nothing written.
   const oidcScope = chosen.scopes.find(isOidcScope);
-  let oidc: { nonce: string | null; email: { address: string; verified: boolean } | null } | null =
-    null;
+  let oidc: Extract<ExchangeResult, { outcome: 'issued' }>['oidc'];
   if (oidcScope !== undefined) {
     if (code.serviceAccountId !== null) return { outcome: 'invalid_scope', feedEntries: [] };
     let email: { address: string; verified: boolean } | null = null;
@@ -526,14 +582,19 @@ export async function exchangeCode(
       const [account] = await tx
         .select({
           address: accounts.primaryEmail,
-          verified: sql<boolean>`EXISTS (SELECT 1 FROM ${signInMethods} WHERE ${signInMethods.accountId} = ${accounts.id} AND ${signInMethods.verifiedEmail} = ${accounts.primaryEmail})`,
+          verified: primaryEmailVerified(),
         })
         .from(accounts)
         .where(eq(accounts.id, code.accountId));
       if (!account) return { outcome: 'invalid_grant', feedEntries: [] };
       email = { address: account.address, verified: account.verified };
     }
-    oidc = { nonce: code.nonce ?? null, email };
+    const { provenAuthTime } = code;
+    oidc = {
+      nonce: code.nonce ?? null,
+      email,
+      ...(provenAuthTime === null ? {} : { provenAuthTime: new Date(provenAuthTime) }),
+    };
   }
   const details = storedAuthorizationDetails(code.authorizationDetails);
 
@@ -549,17 +610,15 @@ export async function exchangeCode(
     }
     const { clientClass, device } = binding;
     const { idleDays, absoluteDays: maxDays } = FIRST_PARTY_REFRESH_LIFETIMES[clientClass];
-    const origin =
-      code.browserSessionId === null
-        ? EMPTY_BROWSER_ORIGIN
-        : await browserSessionOrigin(tx, code.browserSessionId);
+    const origin = code.browserSessionId === null ? EMPTY_BROWSER_ORIGIN : browserOrigin;
     ssoOrganizationId = origin.ssoOrganizationId;
     const { rows } = await tx.execute(sql`INSERT INTO ${deviceSessions} (
         account_id, client_class, device_label, platform, auth_time, amr, client_ip, asn, country, city,
-        sso_organization_id, provider_issuer, provider_client_id, provider_sid
+        sso_organization_id, provider_issuer, provider_client_id, provider_sid, proven_auth_time
       ) VALUES (${code.accountId}, ${clientClass}, ${device.label}, ${device.platform}, ${code.authTime},
         ${sql.param(code.amr)}::uts.auth_method[], ${device.clientIp}, ${device.asn}, ${device.country}, ${device.city},
-        ${ssoOrganizationId}, ${origin.providerIssuer}, ${origin.providerClientId}, ${origin.providerSid})
+        ${ssoOrganizationId}, ${origin.providerIssuer}, ${origin.providerClientId}, ${origin.providerSid},
+        ${code.provenAuthTime})
       RETURNING id`);
     const sessionId: unknown = rows[0]?.id;
     if (typeof sessionId !== 'string') throw new Error('device session insert returned no ID');
@@ -575,6 +634,14 @@ export async function exchangeCode(
       deviceSessionId: sessionId,
       parentGrantId: null,
       dpopJkt: Buffer.from(binding.proof.jkt),
+      amr: code.amr,
+      clientClass,
+      deviceLabel: device.label,
+      platform: device.platform,
+      clientIp: device.clientIp,
+      asn: device.asn,
+      country: device.country,
+      city: device.city,
     });
     const idleExpiry: unknown = inserted.rows[0]?.deadline;
     if (typeof idleExpiry !== 'string')
@@ -591,6 +658,8 @@ export async function exchangeCode(
       .select({
         id: consent.id,
         refreshToken: allowsRefreshGrant,
+        document: client.document,
+        idTokenAlg: sql<unknown>`${client.document} -> 'id_token_signed_response_alg'`,
       })
       .from(consent)
       .innerJoin(client, eq(client.clientId, consent.clientId))
@@ -606,11 +675,20 @@ export async function exchangeCode(
       // re-reads the blocked status, so no family survives under a blocked client.
       .for('share', { of: [consent, client] });
     if (!activeConsent) return { outcome: 'invalid_grant', feedEntries: [] };
+    // The document can change after `/authorize` admitted the scope. The family keeps every scope
+    // of the code, so an exchange that narrows an OIDC scope away is refused too.
+    if (code.scopes.some(isOidcScope) && !servesIdTokenAlg(activeConsent.idTokenAlg)) {
+      return { outcome: 'invalid_scope', feedEntries: [] };
+    }
     if (!(await grantIssuanceAllowed(tx, code.accountId, clientId))) {
       return { outcome: 'grant_limit', feedEntries: [] };
     }
     if (!(await consumeFreshCode(tx, key, grantId))) {
       return { outcome: 'invalid_grant', feedEntries: [] };
+    }
+    const signedResponseAlg = signedResponseAlgOfDocument(activeConsent.document);
+    if (oidc !== undefined && signedResponseAlg !== undefined) {
+      oidc = { ...oidc, signedResponseAlg };
     }
     const hasSelectedSso =
       code.browserSessionId !== null &&
@@ -622,7 +700,7 @@ export async function exchangeCode(
       ? code.selectedSsoOrganization
       : code.browserSessionId === null
         ? null
-        : (await browserSessionOrigin(tx, code.browserSessionId)).ssoOrganizationId;
+        : browserOrigin.ssoOrganizationId;
     await createThirdPartyFamily(tx, {
       refreshable: activeConsent.refreshToken,
       id: grantId,
@@ -638,6 +716,7 @@ export async function exchangeCode(
       selectedSsoConnection: hasSelectedSso ? code.selectedSsoConnection : null,
       selectedSsoOrganization: hasSelectedSso ? code.selectedSsoOrganization : null,
       ssoOrganizationId,
+      issuerBrowserSessionId: code.browserSessionId,
       ...details,
     });
     deadline = activeConsent.refreshToken
@@ -679,7 +758,7 @@ export async function exchangeCode(
     amr: code.amr,
     tokenIds,
     scopes: chosen.scopes,
-    ...(oidc === null ? {} : { oidc }),
+    ...(oidc === undefined ? {} : { oidc }),
     ...details,
   };
 }

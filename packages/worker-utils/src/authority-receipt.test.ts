@@ -1,4 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { GIT_TOKEN_RPC_METHODS } from '@kilocode/sts-contracts';
+import {
+  GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE,
+  GITHUB_INSTALLATION_TOKEN_REJECTED,
+  GITHUB_IP_ALLOW_LIST,
+  githubRepositoryAuthorizationFailureReasonSchema,
+} from './github-authorization';
 import {
   AUTHORITY_RECEIPT_EVENT,
   authorityReceipt,
@@ -119,6 +126,42 @@ describe('authorityReceipt', () => {
     expect(record).not.toHaveProperty('caller');
     expect(record).not.toHaveProperty('permissionScope');
     expect(record).not.toHaveProperty('reason');
+  });
+
+  it('accepts every canonical GitHub authorization failure reason and special reason', async () => {
+    const reasons = [
+      ...githubRepositoryAuthorizationFailureReasonSchema.options,
+      GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE,
+      GITHUB_INSTALLATION_TOKEN_REJECTED,
+      GITHUB_IP_ALLOW_LIST,
+    ];
+    for (const reason of reasons) {
+      const record = await authorityReceipt({
+        operation: 'getTokenForRepositoryId',
+        outcome: 'denied',
+        workload: 'git-token-service',
+        reason,
+        durationMs: 1,
+      });
+      expect(record.reason).toBe(reason);
+    }
+  });
+
+  it('accepts every canonical Git token RPC method and runtime credential proxy operation', async () => {
+    const operations = [
+      ...Object.keys(GIT_TOKEN_RPC_METHODS),
+      'resolveRuntimeCredentialProxyGrant',
+      'getRuntimeCredentialProxyFence',
+    ];
+    for (const operation of operations) {
+      const record = await authorityReceipt({
+        operation,
+        outcome: 'allowed',
+        workload: 'git-token-service',
+        durationMs: 1,
+      });
+      expect(record.operation).toBe(operation);
+    }
   });
 
   it('drops an operation or decision outside its allowlist', async () => {

@@ -33,7 +33,7 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { dispatchedKilocodeModelId } from '../persistence/model-utils.js';
 import { CODE_REVIEW_CONTAINERS_INSTANCE } from '../sandbox-containers/instance-size.js';
 import { createMessageId } from './message-id.js';
-import { isMappedAgentMode } from '../shared/agent-modes.js';
+import { isMappedAgentMode } from '../agent-modes.js';
 import { logger } from '../logger.js';
 import {
   buildSessionMetadataFromRegistration,

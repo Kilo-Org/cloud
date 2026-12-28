@@ -1,19 +1,23 @@
 // Static guard for Vercel Firewall SDK rate-limit rules:
-// 1. Only the two typed wrapper modules may import `@vercel/firewall` or call
-//    `checkRateLimit(...)` in production code.
-// 2. The per-project JSON manifest (`vercel-firewall-rules.json`) and the typed
-//    TS ID lists (`firewall-rate-limit-manifest.ts`) must stay in exact parity.
+// 1. Only the canonical shared firewall module may import `@vercel/firewall`
+//    or call `checkRateLimit(...)` in production code.
+// 2. The typed TS ID lists (`firewall-rate-limit-manifest.ts`) are generated
+//    from the canonical per-project JSON manifest (`vercel-firewall-rules.json`).
+//
+// Regenerate after editing the manifest:
+//   node scripts/firewall-rule-inventory.mjs --write
 
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { posix, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { validateManifest } from './vercel-firewall-rules.mjs';
 
 export const MANIFEST_JSON_PATH = 'packages/web-shared/src/lib/vercel-firewall-rules.json';
 export const MANIFEST_TS_PATH = 'packages/web-shared/src/lib/firewall-rate-limit-manifest.ts';
 
 export const ALLOWED_FIREWALL_WRAPPERS = new Set([
-  'apps/web/src/lib/auth/firewall-rate-limit.ts',
-  'packages/web-shared/src/lib/ai-gateway/firewall-rate-limit.ts',
+  'packages/web-shared/src/lib/firewall-rate-limit.ts',
 ]);
 
 const SOURCE_FILE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs|mdx)$/;
@@ -22,7 +26,7 @@ const NON_PROD_FILE =
 
 // Match static, side-effect, dynamic `import(...)`, and `require(...)` specifiers,
 // then decode JS string escapes (\xHH, \uHHHH, \u{...}, etc.). Zero-dependency so
-// this guard runs inside the no-install `plugin-contract` CI job.
+// this guard runs inside the no-install `repo-guards` CI job.
 // Single-pass left-to-right scanner: matches code-level import/require specifiers
 // first, and consumes any other string/template literal whole so quoted import
 // examples inside diagnostic strings never false-positive.
@@ -130,10 +134,53 @@ export function extractConstStringArray(tsSource, constName) {
   return [...match[1].matchAll(/['"]([^'"]+)['"]/g)].map(m => m[1]);
 }
 
-export function validateManifestParity(repoRoot) {
+export function renderTypedManifest(manifest, source = MANIFEST_JSON_PATH) {
+  validateManifest(manifest, source);
+  const renderIds = (constName, projectName) => {
+    const rules = manifest.projects[projectName]?.rules ?? [];
+    const lines = rules.map(rule => `  '${rule.id}',`).join('\n');
+    return `export const ${constName} = [\n${lines}\n] as const;`;
+  };
+  const renderWindows = (constName, typeName, projectName) => {
+    const rules = manifest.projects[projectName]?.rules ?? [];
+    const lines = rules.map(rule => `  '${rule.id}': ${rule.window},`).join('\n');
+    const header = `export const ${constName}: Record<${typeName}, number> = {`;
+    // Match the 100-column formatter: wrap the generic when the header would overflow.
+    const declaration =
+      header.length > 100
+        ? `export const ${constName}: Record<\n  ${typeName},\n  number\n> = {`
+        : header;
+    return `${declaration}\n${lines}\n};`;
+  };
+  return `/**
+ * Typed Vercel Firewall SDK rate-limit rule IDs per Vercel project.
+ *
+ * GENERATED from \`vercel-firewall-rules.json\` in this directory by
+ * \`node scripts/firewall-rule-inventory.mjs --write\`. Do not edit by hand.
+ */
+
+${renderIds('WEB_FIREWALL_RATE_LIMIT_IDS', 'kilocode-app')}
+
+export type WebFirewallRateLimitId = (typeof WEB_FIREWALL_RATE_LIMIT_IDS)[number];
+
+${renderWindows('WEB_FIREWALL_RATE_LIMIT_WINDOWS_SECONDS', 'WebFirewallRateLimitId', 'kilocode-app')}
+
+${renderIds('AI_GATEWAY_FIREWALL_RATE_LIMIT_IDS', 'kilocode-ai-gateway')}
+
+export type AiGatewayFirewallRateLimitId = (typeof AI_GATEWAY_FIREWALL_RATE_LIMIT_IDS)[number];
+
+${renderWindows('AI_GATEWAY_FIREWALL_RATE_LIMIT_WINDOWS_SECONDS', 'AiGatewayFirewallRateLimitId', 'kilocode-ai-gateway')}
+`;
+}
+
+export function loadManifestJson(repoRoot) {
   const jsonText = readFileSync(resolve(repoRoot, MANIFEST_JSON_PATH), 'utf8');
+  return JSON.parse(jsonText);
+}
+
+export function validateManifestParity(repoRoot) {
+  const manifest = loadManifestJson(repoRoot);
   const tsText = readFileSync(resolve(repoRoot, MANIFEST_TS_PATH), 'utf8');
-  const manifest = JSON.parse(jsonText);
 
   const webJsonIds = (manifest.projects?.['kilocode-app']?.rules ?? []).map(r => r.id);
   const gwJsonIds = (manifest.projects?.['kilocode-ai-gateway']?.rules ?? []).map(r => r.id);
@@ -142,4 +189,26 @@ export function validateManifestParity(repoRoot) {
   const gwTsIds = extractConstStringArray(tsText, 'AI_GATEWAY_FIREWALL_RATE_LIMIT_IDS');
 
   return { webJsonIds, webTsIds, gwJsonIds, gwTsIds, manifest };
+}
+
+function main(argv) {
+  const repoRoot = resolve(import.meta.dirname, '..');
+  const manifest = loadManifestJson(repoRoot);
+  const rendered = renderTypedManifest(manifest);
+  const tsPath = resolve(repoRoot, MANIFEST_TS_PATH);
+  if (argv.includes('--write')) {
+    writeFileSync(tsPath, rendered);
+    return;
+  }
+  const current = readFileSync(tsPath, 'utf8');
+  if (current !== rendered) {
+    process.stderr.write(
+      `${MANIFEST_TS_PATH} is stale. Run: node scripts/firewall-rule-inventory.mjs --write\n`
+    );
+    process.exitCode = 1;
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  main(process.argv.slice(2));
 }

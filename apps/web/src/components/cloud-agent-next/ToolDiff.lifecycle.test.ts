@@ -1,8 +1,28 @@
 import { createRequire } from 'node:module';
-import React, { act } from 'react';
+import React, { act, useMemo } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { DiffEditorProps, DiffOnMount } from '@monaco-editor/react';
+import { cn } from '@/lib/utils';
 import { ToolDiff } from './ToolDiff';
+import { getUnifiedPatch } from './toolDiffUtils';
+import type * as ReactModule from 'react';
+import type * as UtilsModule from '@/lib/utils';
+import type * as ToolDiffUtilsModule from './toolDiffUtils';
+
+jest.mock('react', () => {
+  const actual = jest.requireActual<typeof ReactModule>('react');
+  return { ...actual, useMemo: jest.fn(actual.useMemo) };
+});
+
+jest.mock('@/lib/utils', () => {
+  const actual = jest.requireActual<typeof UtilsModule>('@/lib/utils');
+  return { ...actual, cn: jest.fn(actual.cn) };
+});
+
+jest.mock('./toolDiffUtils', () => {
+  const actual = jest.requireActual<typeof ToolDiffUtilsModule>('./toolDiffUtils');
+  return { ...actual, getUnifiedPatch: jest.fn(actual.getUnifiedPatch) };
+});
 
 type DiffEditorInstance = Parameters<DiffOnMount>[0];
 type DiffModel = NonNullable<ReturnType<DiffEditorInstance['getModel']>>;
@@ -174,4 +194,43 @@ describe('ToolDiff mounted Monaco lifetime', () => {
       expectDisposed();
     }
   );
+
+  it('skips unified patch work on unchanged updates and filePath-only changes without per-line cn calls', () => {
+    const patch = ['--- src/a.ts', '+++ src/a.ts', '@@ -1 +1 @@', '-before', '+after', ''].join(
+      '\n'
+    );
+    const mockUseMemo = jest.mocked(useMemo);
+    const mockParse = jest.mocked(getUnifiedPatch);
+    const mockCn = jest.mocked(cn);
+    mockUseMemo.mockClear();
+    mockParse.mockClear();
+    mockCn.mockClear();
+
+    render({ patch, filePath: '/workspace/src/a.ts' }, false);
+    expect(
+      container.querySelector('[aria-label="Unified patch for /workspace/src/a.ts"]')
+    ).not.toBeNull();
+    expect(container.querySelectorAll('pre span')).toHaveLength(6);
+    expect(mockParse).toHaveBeenCalledTimes(1);
+    expect(mockCn).not.toHaveBeenCalled();
+
+    mockUseMemo.mockClear();
+    mockParse.mockClear();
+    render({ patch, filePath: '/workspace/src/a.ts' }, false);
+    expect(mockUseMemo).not.toHaveBeenCalled();
+    expect(mockParse).not.toHaveBeenCalled();
+
+    render({ patch, filePath: '/workspace/src/renamed.ts' }, false);
+    expect(
+      container.querySelector('[aria-label="Unified patch for /workspace/src/renamed.ts"]')
+    ).not.toBeNull();
+    expect(mockUseMemo).toHaveBeenCalled();
+    expect(mockParse).not.toHaveBeenCalled();
+    expect(mockCn).not.toHaveBeenCalled();
+
+    render({ patch: patch.replace('after', 'next'), filePath: '/workspace/src/renamed.ts' }, false);
+    expect(mockParse).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('pre')?.textContent).toContain('+next');
+    expect(mockCn).not.toHaveBeenCalled();
+  });
 });

@@ -13,7 +13,11 @@ import {
   readKilo2Messages,
   type Kilo2FileReference,
 } from './kilo2-source-messages';
-import { NATIVE_SYNC_REQUEST_DEADLINE_MS } from './limits';
+import {
+  NATIVE_SNAPSHOT_ASSET_MAX_BYTES,
+  NATIVE_SNAPSHOT_ASSET_MAX_COUNT,
+  NATIVE_SYNC_REQUEST_DEADLINE_MS,
+} from './limits';
 import type { NativeSnapshotBlob, NativeSnapshotBlobCache } from './native-snapshot-blobs';
 import type { SessionSnapshot } from './types';
 
@@ -379,9 +383,24 @@ async function resolveSnapshotAssets(
     }
   }
   if (!readAsset) return { assetURLs, unavailable };
+  // Newest attachments first: what does not fit the budget is reported, never downloaded.
+  const accepted = new Set<string>();
+  let acceptedBytes = 0;
+  for (let index = wants.length - 1; index >= 0; index--) {
+    const want = wants[index];
+    if (!want || accepted.has(want.hash)) continue;
+    if (
+      accepted.size >= NATIVE_SNAPSHOT_ASSET_MAX_COUNT ||
+      acceptedBytes + want.bytes > NATIVE_SNAPSHOT_ASSET_MAX_BYTES
+    )
+      continue;
+    accepted.add(want.hash);
+    acceptedBytes += want.bytes;
+  }
+  const readable = missing.filter(item => accepted.has(item.hash));
   await readWithBoundedConcurrency(
     SNAPSHOT_ASSET_READ_CONCURRENCY,
-    missing.map(({ hash, bytes }) => async () => {
+    readable.map(({ hash, bytes }) => async () => {
       const buffer = await readAsset(`${path}/blobs/${hash}`, bytes);
       if (buffer.byteLength !== bytes) {
         throw Object.assign(
@@ -395,10 +414,14 @@ async function resolveSnapshotAssets(
     })
   );
   for (const want of wants) {
+    const key = kilo2AssetKey(want.file.id, want.file.uri, want.file.mime);
+    if (!accepted.has(want.hash)) {
+      unavailable.add(key);
+      continue;
+    }
     const cached = blobs.read(want.hash, want.bytes);
     if (!cached) throw new Error('Native asset read was skipped');
-    assetURLs[kilo2AssetKey(want.file.id, want.file.uri, want.file.mime)] =
-      `data:${want.file.mime};base64,${cached.base64}`;
+    assetURLs[key] = `data:${want.file.mime};base64,${cached.base64}`;
   }
   return { assetURLs, unavailable };
 }

@@ -6,9 +6,16 @@ import {
   type AuditBatch,
   type AuditEvent,
 } from '@kilocode/sts-contracts';
-import { createExecutionContext, createMessageBatch, getQueueResult } from 'cloudflare:test';
+import {
+  createExecutionContext,
+  createMessageBatch,
+  getQueueResult,
+  runInDurableObject,
+} from 'cloudflare:test';
 import { afterEach, expect, it, vi } from 'vitest';
 import worker from '../src';
+import type { Env } from '../src/env';
+import { getStreamDOStub } from '../src/dos/StreamDO';
 import { deadLetterKey } from '../src/relay/archive';
 import { canonicalJson } from '../src/relay/canonical';
 import {
@@ -20,6 +27,7 @@ import { streamRefusal } from '../src/relay/stream-producer';
 import {
   auditEvent,
   axiomOk,
+  captureLogs,
   env,
   eventIds,
   listObjectKeys,
@@ -80,6 +88,19 @@ function utsEvent(seq: number): AuditEvent {
 
 function batch(event: AuditEvent, stream = WEB_STREAM): AuditBatch {
   return { schemaVersion: 1, stream, fromSeq: 1, toSeq: 1, events: [event] };
+}
+
+const SYNTHETIC_CANARY = 'SYNTHETIC_CANARY_CREDENTIAL_ISSUANCE_4b2e';
+
+function wireWithDiscardedCanary(payload: AuditBatch): Uint8Array {
+  const json = `{"stream":"discarded.${SYNTHETIC_CANARY}",${JSON.stringify(payload).slice(1)}`;
+  const gzip = gzipSync(json);
+  gzip[3] |= 0x10;
+  return Buffer.concat([
+    gzip.subarray(0, 10),
+    Buffer.from(`${SYNTHETIC_CANARY}\0`),
+    gzip.subarray(10),
+  ]);
 }
 
 function withDiscardedWireData(payload: AuditBatch): Uint8Array {
@@ -249,6 +270,93 @@ it('quarantines a malformed C4 marker on a legacy queue without retaining its wi
   expect(JSON.parse(storedText)).toEqual(legacy);
   expect(rawStored).not.toEqual(new Uint8Array(wire));
   expect(sink.requests.map(eventIds)).toEqual([[event.id]]);
+});
+
+it('retains only refusal metadata for C4 ack conflicts and final DLQ preservation', async () => {
+  const sink = recordingFetch(request => axiomOk(request));
+  vi.stubGlobal('fetch', sink.impl);
+  const logs = captureLogs();
+
+  const send = async (
+    queue: string,
+    bytes: Uint8Array,
+    id: string,
+    attempts: number,
+    target: Env
+  ) => {
+    const timestamp = new Date();
+    const messages = createMessageBatch(queue, [
+      { id, timestamp, attempts, body: new Uint8Array(bytes).buffer },
+    ]);
+    const ctx = createExecutionContext();
+    await worker.queue(messages, target);
+    const result = await getQueueResult(messages, ctx);
+    expect(result.explicitAcks).toEqual([id]);
+    expect(result.retryMessages).toEqual([]);
+    return timestamp;
+  };
+
+  const first = batch(webEvent(1));
+  await send(WEB_QUEUE, await encodeAuditBatch(first), 'c4-conflict-first', 1, env);
+
+  const conflict = batch({ ...webEvent(1), id: crypto.randomUUID() });
+  const conflictWire = wireWithDiscardedCanary(conflict);
+  await send(WEB_QUEUE, conflictWire, 'c4-conflict-second', 1, env);
+  const conflictKeys = (await listObjectKeys('dead-letter/unknown/')).filter(key =>
+    key.includes('c4-conflict-second')
+  );
+  expect(conflictKeys).toHaveLength(1);
+  const conflictText = await (await env.AUDIT_ARCHIVE.get(conflictKeys[0]))?.text();
+  expect(conflictText).toBe(JSON.stringify({ queue: WEB_QUEUE, reason: 'ack_conflict' }));
+  expect(conflictText).not.toContain(SYNTHETIC_CANARY);
+
+  const final = batch({ ...webEvent(1), id: crypto.randomUUID() });
+  const finalWire = wireWithDiscardedCanary(final);
+  const r2Failing: Env = {
+    ...env,
+    AUDIT_ARCHIVE: {
+      ...env.AUDIT_ARCHIVE,
+      put: async (...args: Parameters<R2Bucket['put']>) => {
+        if (typeof args[0] === 'string' && args[0].startsWith('streams/')) {
+          throw new Error('r2 down');
+        }
+        return env.AUDIT_ARCHIVE.put(...args);
+      },
+    },
+  };
+  const dlq = `${WEB_QUEUE}-dlq`;
+  const r2Timestamp = await send(dlq, finalWire, 'c4-final-r2', 101, r2Failing);
+  const r2Key = deadLetterKey(WEB_STREAM, r2Timestamp, 'c4-final-r2');
+  const r2Text = await (await env.AUDIT_ARCHIVE.get(r2Key))?.text();
+  expect(r2Text).toBe(JSON.stringify({ queue: dlq, reason: 'final_dlq_attempt' }));
+  expect(r2Text).not.toContain(SYNTHETIC_CANARY);
+
+  const allFailing: Env = {
+    ...env,
+    AUDIT_ARCHIVE: {
+      ...env.AUDIT_ARCHIVE,
+      put: async () => {
+        throw new Error('r2 down');
+      },
+    },
+  };
+  await send(dlq, finalWire, 'c4-final-backup', 101, allFailing);
+  const held = await runInDurableObject(
+    getStreamDOStub(env, WEB_STREAM),
+    async (_instance, state) => {
+      const rows = [
+        ...(
+          await state.storage.list<{ bytes: Uint8Array }>({ prefix: 'dead_letter_backup:' })
+        ).values(),
+      ];
+      return rows.map(row => new TextDecoder().decode(row.bytes));
+    }
+  );
+  expect(held).toContain(JSON.stringify({ queue: dlq, reason: 'final_dlq_attempt' }));
+  expect(held.join('\n')).not.toContain(SYNTHETIC_CANARY);
+
+  expect(JSON.stringify(sink.requests)).not.toContain(SYNTHETIC_CANARY);
+  expect(logs.lines.join('\n')).not.toContain(SYNTHETIC_CANARY);
 });
 
 it('admits encoded C4.5/C4.6 device and native Web receipts and refuses cross-arm labels', async () => {

@@ -12,7 +12,6 @@ import {
 import type { createWorkspaceSnapshotState } from './workspace-snapshot.js';
 import {
   consumeCommandFailureNote,
-  forgetCommandFailureNote,
   pendingCommandFailureNote,
   promptWithCommandFailureNote,
 } from './command-failure-note.js';
@@ -36,22 +35,28 @@ import {
   hasRuntimeCredentialProxy,
   type SessionCredentialGrant,
 } from '../../sandbox-control/session-credentials.js';
+import type { BranchSelection } from '../../shared/branch-selection.js';
 import { PROVIDER_DESCRIPTORS } from '../../shared/sandbox-provider.js';
 import { logger } from '../../logger.js';
+import { localCredentialIssuer } from '../../uts-local-credentials.js';
+import { sandboxGrantSelected } from '../../uts-sandbox-grant.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import { getWorktreeCredentialContainment } from '../../sandbox-control/credential-containment.js';
 import { retireAcceptedHandlesSync } from './accepted-handles.js';
 import { clearRuntimeProxyMembers, isWorkspaceProxyScope } from './scope-handle-adoption.js';
-import { MCPServerConfigSchema } from '../../persistence/schemas.js';
+import { StoredMCPServerConfigSchema } from '../../persistence/schemas.js';
 import {
   McpAttachValidationError,
   McpConfigurationError,
   mcpConfigurationFailureReason,
   mcpValidationMessage,
   materializeMcpServers,
+  openMcpServers,
   parseSessionAttachMcpServers,
   type CliMcpServer,
 } from '../../mcp-config.js';
+import type { EnvelopeKeys } from '../../kms-envelope.js';
+import { GcpKmsTransientError } from '@kilocode/encryption';
 import {
   attachmentSpecFromRouteSpec,
   workspaceConfigFromSpec,
@@ -112,7 +117,7 @@ import { buildFrameEnv } from './frame-env.js';
 import { readRepositoryLaunch } from './repository-launch.js';
 import { failWorkspaceRestoreRoutes, type SnapshotStartOwners } from './snapshot-start.js';
 import { type SessionEnvironmentReference } from '../../environment-build/reference.js';
-import { loadWorktreeDeletionJournal } from './worktree-deletion.js';
+import { worktreeDeletionStarted } from './worktree-deletion.js';
 import { type SessionPeers } from './session-peers.js';
 import { runtimeHarnessField, type WrapperLink } from './wrapper-link.js';
 import { type FrameOwners } from './wrapper-frames.js';
@@ -127,11 +132,16 @@ import { matchesActiveEgressPolicy } from '../../sandbox-control/egress-policy.j
 import { type StoredProviderPin } from './provider-adapters.js';
 import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 
-/** Separates an old wrapper from a decrypt/parse failure; both fail the attempt. */
+/**
+ * Separates an old wrapper, a Cloud KMS outage and a decrypt/parse failure; each fails the
+ * attempt. A KMS outage can succeed on the session's next attempt, so it keeps its own stage.
+ */
 type PrepareFrameMaterializationStage =
   | 'wrapper_redaction_unsupported'
   | 'wrapper_skills_sh_unsupported'
   | 'wrapper_auto_git_unsupported'
+  | 'wrapper_fresh_allocation_unsupported'
+  | 'secret_decryption_unavailable'
   | 'frame_materialization_failed';
 
 /**
@@ -140,11 +150,7 @@ type PrepareFrameMaterializationStage =
  * explicit branch and cannot tell it from one the user requested, so its
  * auto-commit must stay off.
  */
-function hasObservedBranch(value: {
-  branch?: string;
-  branchMode?: 'working' | 'default' | 'observed';
-  requestedBranch?: string;
-}): boolean {
+function hasObservedBranch(value: BranchSelection): boolean {
   return (
     value.branchMode === 'observed' ||
     (value.requestedBranch !== undefined &&
@@ -316,7 +322,8 @@ export function createRoutes(
     failCreationNow: (
       allocationId: string,
       retryable: boolean,
-      reason: ControlPlaneFailureReason
+      reason: ControlPlaneFailureReason,
+      subtype?: ControlPlaneWorkspaceFailureSubtype
     ) =>
       failCreationRoutesNow(
         wire.platform(),
@@ -325,7 +332,8 @@ export function createRoutes(
         wire.owners(),
         allocationId,
         retryable,
-        reason
+        reason,
+        subtype
       ),
     /** Fails the routes of a create attempt and ends the attempt; enqueues itself. */
     failCreation: (
@@ -384,16 +392,8 @@ export function createRoutes(
         stage,
         reason
       ),
-    prepareFrame: (route: RouteRecord, socket: WebSocket, privateKey: string | undefined) =>
-      materializePrepareFrame(
-        wire.platform(),
-        storage,
-        db,
-        wire.owners(),
-        route,
-        socket,
-        privateKey
-      ),
+    prepareFrame: (route: RouteRecord, socket: WebSocket, keys: EnvelopeKeys) =>
+      materializePrepareFrame(wire.platform(), storage, db, wire.owners(), route, socket, keys),
   };
 }
 
@@ -511,6 +511,32 @@ export async function runPrepare(
     return { state: 'unknown', stopEpoch: stop.epoch, stopAt: stop.at };
   }
   const workspace = readWorkspaceSpec(db);
+  const freshOnly = workspace?.spec.repositoryPolicy === 'isolated-read-only';
+  if (
+    freshOnly &&
+    (source.billingOrigin !== 'sandbox-v1' ||
+      source.createdOnPlatform !== 'sandbox-v1' ||
+      source.runtimeCredentialKind !== undefined ||
+      localCredentialIssuer(platform.env().RUNTIME_HANDLE_ISSUER) !== 'uts' ||
+      !sandboxGrantSelected(platform.env()) ||
+      source.allowSubagentSessions === true ||
+      source.additionalHostedGitHubRepositories !== undefined ||
+      Object.keys(source.mcpServers ?? {}).length > 0 ||
+      Object.keys(source.encryptedSecrets ?? {}).length > 0 ||
+      Object.keys(source.networkSecrets ?? {}).length > 0 ||
+      source.repository?.type !== 'github' ||
+      source.repository.allowUserAuthorization === true ||
+      source.repository.token !== undefined ||
+      source.repository.repo.toLowerCase() !==
+        workspace.spec.repositories[0]?.fullName.toLowerCase() ||
+      Object.keys(spec.env ?? {}).length > 0 ||
+      Object.keys(spec.mcp ?? {}).length > 0 ||
+      spec.runtimeSkills !== undefined ||
+      spec.githubReviewTarget !== undefined ||
+      spec.reviewPublicationTarget !== undefined)
+  ) {
+    return { state: 'failed', attemptId: spec.attemptId, reason: 'invalid_configuration' };
+  }
   const factoryGrantId = workspace?.spec.factoryGrantId;
   if (factoryGrantId !== undefined) {
     const denied = {
@@ -644,11 +670,7 @@ export async function runPrepare(
   // Worktrees rule 13). Return the failed view without persisting a route row:
   // a stale failed row would make a later exclusive deletion look shared. Any
   // row from an earlier prepare is removed so no route survives the worktree.
-  const deletionJournal = await loadWorktreeDeletionJournal(
-    storage,
-    source.scopeId ?? spec.sessionId
-  );
-  if (deletionJournal !== undefined && !deletionJournal.completed) {
+  if (worktreeDeletionStarted(storage.kv, source.scopeId ?? spec.sessionId)) {
     owners.sessions.retire(spec.sessionId);
     await deleteRoute(db, storage.kv, spec.sessionId);
     return {
@@ -663,6 +685,8 @@ export async function runPrepare(
     if (
       selection !== undefined &&
       (state.kind === 'stopped' ||
+        selection.isolatedReadOnlyRepository !== undefined ||
+        owners.provider.pin()?.isolatedReadOnlyRepository !== undefined ||
         selection.egressMode === 'allowlist' ||
         selection.egressAudit === true ||
         owners.provider.pin()?.egressAllowlist !== undefined ||
@@ -695,7 +719,7 @@ export async function runPrepare(
         selected: selectedPin,
         request: selection,
         env: platform.env(),
-        kiloToken: source.kiloToken,
+        kiloToken: freshOnly ? undefined : source.kiloToken,
         networkSecretHosts,
         cloudAgentMcp: source.allowSubagentSessions,
         repositoryUrl:
@@ -1066,7 +1090,7 @@ async function applyRouteEffects(
     await owners.sessions.bindLeases(next);
     await onWrapperConnected(routeContext(platform, storage, db, owners, next), restarted);
     if (
-      platform.env().RUNTIME_HANDLE_ISSUER === 'uts' &&
+      localCredentialIssuer(platform.env().RUNTIME_HANDLE_ISSUER) === 'uts' &&
       !restarted &&
       previous.connectionId !== null &&
       next.connectionId !== null &&
@@ -1173,16 +1197,18 @@ async function onAllocationStopped(
  * sending a frame the wrapper would drop while the route waits out its
  * preparation timeout.
  */
-function materializeRouteMcp(
+async function materializeRouteMcp(
   route: RouteRecord,
-  privateKey: string | undefined
-): ControlPlaneRouteSpec['mcp'] {
+  keys: EnvelopeKeys
+): Promise<ControlPlaneRouteSpec['mcp']> {
   const encrypted = route.credentialSource?.mcpServers;
   if (encrypted === undefined || Object.keys(encrypted).length === 0) return undefined;
-  const servers = z.record(z.string().min(1).max(100), MCPServerConfigSchema).parse(encrypted);
+  const servers = z
+    .record(z.string().min(1).max(100), StoredMCPServerConfigSchema)
+    .parse(encrypted);
   let materialized: Record<string, CliMcpServer>;
   try {
-    materialized = materializeMcpServers(servers, privateKey);
+    materialized = materializeMcpServers(await openMcpServers(servers, keys));
   } catch (error) {
     if (error instanceof McpConfigurationError) {
       throw new McpAttachValidationError(
@@ -1252,18 +1278,45 @@ function wrapperAcceptsWorkspaceConfiguration(owners: RouteOwners, socket: WebSo
 }
 
 /**
+ * Reads the canonical wakeup identity and lifecycle state from the chat's
+ * Session DO for a wrapper that advertised the capability. Missing peers, older
+ * Session DOs and failed reads omit the field without failing preparation.
+ */
+async function canonicalWakeupState(
+  owners: RouteOwners,
+  route: RouteRecord,
+  socket: WebSocket
+): Promise<ControlPlaneRouteSpec['cloudWakeupState']> {
+  if (owners.wrapper.attachment(socket)?.cloudWakeupState !== true) return undefined;
+  try {
+    const ownerId = await owners.sessions.owner();
+    if (ownerId === null) return undefined;
+    const peer = owners.sessions.peer(ownerId, route.sessionId);
+    if (!peer?.getWakeup) return undefined;
+    const wakeup = await withTimeout(
+      peer.getWakeup(),
+      owners.credentials.issueTimeoutMs(),
+      'Canonical wakeup read timed out'
+    );
+    return wakeup === null ? null : { id: wakeup.id, state: wakeup.state };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * A failure throws rather than sending a frame the wrapper would drop while the
  * route waits out its preparation deadline.
  */
-function materializePrepareFrame(
+async function materializePrepareFrame(
   platform: Platform,
   storage: DurableObjectStorage,
   db: RouteDatabase,
   owners: RouteOwners,
   route: RouteRecord,
   socket: WebSocket,
-  privateKey: string | undefined
-): MaterializedPrepareFrame {
+  keys: EnvelopeKeys
+): Promise<MaterializedPrepareFrame> {
   if (
     route.spec.runtimeSkills?.some(skill => 'source' in skill) &&
     !wrapperInstallsSkillsSh(owners, socket)
@@ -1271,7 +1324,10 @@ function materializePrepareFrame(
     throw new PrepareFrameMaterializationError('wrapper_skills_sh_unsupported');
   }
   const attachment = owners.wrapper.attachment(socket);
-  const snapshotFrame = workspaceSnapshotFrame(db, route, attachment);
+  const freshOnly = readWorkspaceSpec(db)?.spec.repositoryPolicy === 'isolated-read-only';
+  if (freshOnly && attachment?.freshAllocation !== true)
+    throw new PrepareFrameMaterializationError('wrapper_fresh_allocation_unsupported');
+  const snapshotFrame = freshOnly ? {} : workspaceSnapshotFrame(db, route, attachment);
   const wireSpec: ControlPlaneRouteSpec = {
     ...runtimeSpecForContract(
       route.spec,
@@ -1279,10 +1335,23 @@ function materializePrepareFrame(
     ),
     ...snapshotFrame,
   };
-  const wakeup = owners.wakeup.eligibility(route, socket);
-  if (wakeup) wireSpec.cloudWakeup = wakeup;
-  else {
+  if (freshOnly) {
+    wireSpec.freshAllocation = true;
+    wireSpec.webSearchDisabled = true;
+    delete wireSpec.workspaceSnapshot;
+    delete wireSpec.worktreeRecovery;
+    delete wireSpec.capture;
+    delete wireSpec.webSearchProvider;
+  }
+  const wakeup = freshOnly ? undefined : owners.wakeup.eligibility(route, socket);
+  if (wakeup) {
+    wireSpec.cloudWakeup = wakeup;
+    const wakeupState = await canonicalWakeupState(owners, route, socket);
+    if (wakeupState === undefined) delete wireSpec.cloudWakeupState;
+    else wireSpec.cloudWakeupState = wakeupState;
+  } else {
     delete wireSpec.cloudWakeup;
+    delete wireSpec.cloudWakeupState;
     wireSpec.permission = { ...wireSpec.permission, ...NATIVE_WAKEUP_DENIALS };
   }
   // Pre-deploy wrappers reject unknown fields in both prepare and attach frames.
@@ -1299,26 +1368,54 @@ function materializePrepareFrame(
   // and every repreparation after reconnect or credential renewal.
   if (attachment?.reviewPublication !== true) delete wireSpec.reviewPublicationTarget;
   if (attachment?.reviewExpectedHead !== true) delete wireSpec.expectedHeadSha;
+  if (attachment?.reviewBaseBranch !== true) delete wireSpec.reviewBaseBranch;
   // Automatic-git fields are new in strict prepare/attach frames. Without the
   // capability, keep the wrapper's `working` mode (it predates the feature)
   // and drop the default/observed modes plus the admission branch used only by
   // the auto-commit guard. A root keeps its `branch`: every legacy prepare and
   // attach frame requires one, so dropping it would reject the whole frame.
   if (attachment?.autoGit !== true) {
-    if (wireSpec.branchMode === 'observed') delete wireSpec.branch;
-    if (wireSpec.branchMode === 'default' || wireSpec.branchMode === 'observed')
-      delete wireSpec.branchMode;
+    switch (wireSpec.branchMode) {
+      case 'observed':
+        delete wireSpec.branch;
+        delete wireSpec.branchMode;
+        break;
+      case 'default':
+        delete wireSpec.branchMode;
+        break;
+      case 'working':
+      case undefined:
+        break;
+      default: {
+        const _exhaustive: never = wireSpec.branchMode;
+        void _exhaustive;
+        break;
+      }
+    }
     delete wireSpec.requestedBranch;
     if (wireSpec.roots !== undefined) {
       wireSpec.roots = wireSpec.roots.map(root => {
         const { branchMode, requestedBranch: _requestedBranch, ...rest } = root;
-        if (branchMode === 'working') return { ...rest, branchMode };
-        // A legacy root requires a `branch`. A default-mode root without one
-        // has no legacy representation, so fail fast instead of sending a
-        // frame the wrapper rejects while the route waits for its deadline.
-        if (rest.branch === undefined)
-          throw new PrepareFrameMaterializationError('wrapper_auto_git_unsupported');
-        return rest;
+        switch (branchMode) {
+          case 'working':
+            return { ...rest, branchMode };
+          case 'default':
+          case 'observed':
+          case undefined:
+            // A legacy root requires a `branch`. A default-mode root without one
+            // has no legacy representation, so fail fast instead of sending a
+            // frame the wrapper rejects while the route waits for its deadline.
+            if (rest.branch === undefined)
+              throw new PrepareFrameMaterializationError('wrapper_auto_git_unsupported');
+            return rest;
+          default: {
+            const _exhaustive: never = branchMode;
+            void _exhaustive;
+            if (rest.branch === undefined)
+              throw new PrepareFrameMaterializationError('wrapper_auto_git_unsupported');
+            return rest;
+          }
+        }
       });
     }
   }
@@ -1331,10 +1428,10 @@ function materializePrepareFrame(
   }
   const encryptedSecrets = route.credentialSource?.encryptedSecrets;
   try {
-    const frameEnv = buildFrameEnv({
+    const frameEnv = await buildFrameEnv({
       specEnv: route.spec.env,
       encryptedSecrets,
-      privateKey,
+      keys,
     });
     // Fail closed only when a secret value would actually reach the frame and
     // the wrapper cannot redact it by name; a snapshot whose keys are all
@@ -1358,7 +1455,7 @@ function materializePrepareFrame(
       ...(frameEnv.secretEnvKeys.length === 0 ? {} : { secretEnvKeys: frameEnv.secretEnvKeys }),
     });
     if (!wrapperAcceptsWorkspaceConfiguration(owners, socket)) {
-      const mcp = materializeRouteMcp(route, privateKey);
+      const mcp = await materializeRouteMcp(route, keys);
       return {
         type: 'session.prepare',
         spec: controlPlaneRouteSpecSchema.parse({
@@ -1371,10 +1468,16 @@ function materializePrepareFrame(
     return {
       type: 'session.attach',
       spec: attachmentSpecFromRouteSpec(frameSpec),
-      workspace: workspaceConfigFromSpec(frameSpec, materializeRouteMcp(route, privateKey)),
+      workspace: workspaceConfigFromSpec(frameSpec, await materializeRouteMcp(route, keys)),
     };
   } catch (error) {
     if (error instanceof PrepareFrameMaterializationError) throw error;
+    if (error instanceof GcpKmsTransientError) {
+      throw new PrepareFrameMaterializationError(
+        'secret_decryption_unavailable',
+        errorClassName(error)
+      );
+    }
     // Preserve the sanitized, bounded MCP reason for diagnosis.
     if (error instanceof McpAttachValidationError) {
       logger
@@ -1566,7 +1669,6 @@ export async function retireRoute(
   sessionId: string
 ): Promise<boolean> {
   owners.sessions.retire(sessionId);
-  await forgetCommandFailureNote(storage, sessionId);
   owners.snapshots.fence('release', sessionId);
   const released = await readRoute(db, sessionId);
   if (released === null) {

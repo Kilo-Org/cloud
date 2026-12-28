@@ -1446,9 +1446,9 @@ describe('repository environment service', () => {
       expect(secretKeys).toEqual(
         expect.arrayContaining(Array.from({ length: half }, (_, index) => `REPLACEMENT_${index}`))
       );
-      expect(decryptWithPrivateKey(input.encryptedSecrets.REPLACEMENT_0, privateKeyPem)).toBe(
-        'after'
-      );
+      const replacement0 = input.encryptedSecrets.REPLACEMENT_0;
+      if (!('encryptedData' in replacement0)) throw new Error('expected legacy RSA envelope');
+      expect(decryptWithPrivateKey(replacement0, privateKeyPem)).toBe('after');
     });
 
     test('a repeated key in one change list keeps the last entry', async () => {
@@ -1472,7 +1472,9 @@ describe('repository environment service', () => {
       });
       let input = await loadEnvironmentBuildInput(db, id);
       if (!input) throw new Error('expected a stored environment');
-      expect(decryptWithPrivateKey(input.encryptedSecrets.REPEATED, privateKeyPem)).toBe('second');
+      const repeated1 = input.encryptedSecrets.REPEATED;
+      if (!('encryptedData' in repeated1)) throw new Error('expected legacy RSA envelope');
+      expect(decryptWithPrivateKey(repeated1, privateKeyPem)).toBe('second');
 
       await updateEnv({
         owner,
@@ -1484,7 +1486,9 @@ describe('repository environment service', () => {
       });
       input = await loadEnvironmentBuildInput(db, id);
       if (!input) throw new Error('expected a stored environment');
-      expect(decryptWithPrivateKey(input.encryptedSecrets.REPEATED, privateKeyPem)).toBe('third');
+      const repeated2 = input.encryptedSecrets.REPEATED;
+      if (!('encryptedData' in repeated2)) throw new Error('expected legacy RSA envelope');
+      expect(decryptWithPrivateKey(repeated2, privateKeyPem)).toBe('third');
 
       await updateEnv({
         owner,

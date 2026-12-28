@@ -30,7 +30,9 @@ async function callbackToken(): Promise<string> {
   });
 }
 
-async function callbackRequest(options: { token?: string; payload?: unknown } = {}) {
+async function callbackRequest(
+  options: { token?: string; payload?: unknown; rawBody?: string } = {}
+) {
   return new NextRequest(
     `https://web.test/api/internal/security-analysis-callback/${findingId}?attempt=${attemptToken}`,
     {
@@ -39,14 +41,16 @@ async function callbackRequest(options: { token?: string; payload?: unknown } = 
         'content-type': 'application/json',
         'X-Callback-Token': options.token ?? (await callbackToken()),
       },
-      body: JSON.stringify(
-        options.payload ?? {
-          sessionId: 'session-123',
-          cloudAgentSessionId: 'agent-123',
-          executionId: 'exec-123',
-          status: 'completed',
-        }
-      ),
+      body:
+        options.rawBody ??
+        JSON.stringify(
+          options.payload ?? {
+            sessionId: 'session-123',
+            cloudAgentSessionId: 'agent-123',
+            executionId: 'exec-123',
+            status: 'completed',
+          }
+        ),
     }
   );
 }
@@ -74,6 +78,30 @@ describe('security analysis callback rollback ingress', () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['malformed', '{not-json'],
+    ['empty', ''],
+  ])('returns 400 for %s JSON body without calling the Worker', async (_label, rawBody) => {
+    const response = await POST(await callbackRequest({ rawBody }), {
+      params: Promise.resolve({ findingId }),
+    });
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get('content-type')).toContain('application/json');
+    await expect(response.json()).resolves.toEqual({ error: 'Invalid callback payload' });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('authenticates before parsing malformed JSON', async () => {
+    const response = await POST(
+      await callbackRequest({ token: 'wrong-token', rawBody: '{not-json' }),
+      { params: Promise.resolve({ findingId }) }
+    );
+
+    expect(response.status).toBe(401);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
   it('returns success only after durable Worker callback admission succeeds', async () => {
     mockFetch.mockResolvedValue(Response.json({ success: true, accepted: true }, { status: 202 }));
 
@@ -93,6 +121,40 @@ describe('security analysis callback rollback ingress', () => {
         }),
       })
     );
+  });
+
+  it('forwards structured failure and assistant text instead of stripping them', async () => {
+    mockFetch.mockResolvedValue(Response.json({ success: true, accepted: true }, { status: 202 }));
+    const payload = {
+      sessionId: 'session-123',
+      cloudAgentSessionId: 'agent-123',
+      executionId: 'exec-123',
+      messageId: 'msg-123',
+      status: 'failed',
+      errorMessage: 'Repository clone timed out',
+      failure: {
+        stage: 'pre_dispatch',
+        code: 'workspace_setup_failed',
+        subtype: 'git_clone_timeout',
+        message: 'Repository clone timed out',
+      },
+      failureStage: 'pre_dispatch',
+      lastAssistantMessageText: 'Partial analysis',
+      lastAssistantMessageTextTruncation: {
+        originalUtf8ByteLength: 123,
+        retainedUtf8ByteLength: 37,
+      },
+      idempotencyKey: 'msg-123',
+    };
+
+    const response = await POST(await callbackRequest({ payload }), {
+      params: Promise.resolve({ findingId }),
+    });
+
+    expect(response.status).toBe(202);
+    const forwardedBody = mockFetch.mock.calls[0]?.[1]?.body;
+    expect(typeof forwardedBody).toBe('string');
+    expect(JSON.parse(forwardedBody as string)).toEqual(payload);
   });
 
   it('propagates Worker queue admission failure instead of acknowledging work', async () => {

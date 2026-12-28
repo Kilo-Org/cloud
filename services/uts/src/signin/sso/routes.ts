@@ -18,10 +18,12 @@ import {
   readForm,
   returnPathOf,
 } from '../flows';
+import { mailAddress } from '../email/address';
+import { requiresReauthentication } from '../reauthentication';
 import { isSameOriginPost } from '../requests';
 import { appSignInHref, messagePage, unavailablePage } from '../pages';
 import { type SsoConfig, logMisconfigured } from '../providers/config';
-import { normalizeEmail, workosAuthorizationUrl, workosIdentity } from '../providers/exchange';
+import { workosAuthorizationUrl, workosIdentity } from '../providers/exchange';
 import { sessionCookieValue } from '../session';
 
 /**
@@ -60,10 +62,13 @@ export async function startSso(
       clearDeviceCode: deviceRenewal !== null,
       failureReturnTo,
     },
-    ({ state }, connection) =>
+    (flow, connection) =>
       connection === null
         ? null
-        : workosAuthorizationUrl(sso, redirectUri, state, connection, email)
+        : workosAuthorizationUrl(sso, redirectUri, flow, connection, {
+            loginHint: email,
+            reauthenticate: requiresReauthentication(returnTo),
+          })
   );
 }
 
@@ -111,7 +116,7 @@ async function ssoStart(
       deviceRecovery
     );
   }
-  const email = normalizeEmail(form?.get('email'));
+  const email = form === null ? null : mailAddress(form.get('email'));
   if (form === null || email === null) {
     return messagePage(
       'Sign in to Kilo',
@@ -202,7 +207,7 @@ export async function handleSsoRequest(
       recovery
     );
   }
-  return await finishFlow(request, methods, 'workos', params.get('state'), () =>
-    workosIdentity(sso.endpoints.token, sso.clientId, sso.apiKey, code)
+  return await finishFlow(request, methods, 'workos', params.get('state'), ({ verifier }) =>
+    workosIdentity(sso.endpoints.token, sso.clientId, sso.apiKey, code, verifier)
   );
 }

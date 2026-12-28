@@ -1,54 +1,45 @@
 import { TRPCError } from '@trpc/server';
 import type { Organization } from '@kilocode/db/schema';
+import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
-import { getMostRecentSeatPurchase } from './organization-seat-purchases';
-import { getOrganizationById } from './organizations';
 import {
-  classifyOrganizationEntitlement,
-  type OrganizationEntitlementClassification,
-} from './trial-utils';
+  loadOrganizationEntitlement,
+  readCachedOrganizationEntitlement,
+  type EffectiveOrganizationEntitlement,
+} from './organization-entitlement-cache';
 
-type EffectiveOrganizationEntitlement =
-  | (OrganizationEntitlementClassification & { billingOrganization: Organization })
-  | {
-      billingOrganization: null;
-      hasEntitlement: false;
-      isTrialExpiredForEnforcement: true;
-    };
-
-/** The current classification, or null when the organization itself is missing. */
-export async function readOrganizationEntitlementClassification(organizationId: string) {
-  const organization = await getOrganizationById(organizationId);
-  return organization ? classifyOrganizationWithBillingParent(organization) : null;
+/**
+ * The current classification, or null when the organization itself is missing.
+ * Interactive procedures read live state through this uncached single-join query.
+ */
+export async function readOrganizationEntitlementClassification(
+  organizationId: string,
+  fromDb: DrizzleConnection = db
+): Promise<EffectiveOrganizationEntitlement | null> {
+  return (await loadOrganizationEntitlement(organizationId, fromDb)).entitlement;
 }
 
-export async function getBillingOrganization(organization: Organization) {
-  return organization.parent_organization_id
-    ? getOrganizationById(organization.parent_organization_id)
-    : organization;
-}
-
-export async function classifyBillingOrganization(billingOrganization: Organization) {
-  const latestPurchase = await getMostRecentSeatPurchase(billingOrganization.id);
-  return classifyOrganizationEntitlement({
-    organization: billingOrganization,
-    latestSeatPurchaseStatus: latestPurchase?.subscription_status ?? null,
-    now: new Date(),
-  });
+/**
+ * Cached variant read by automated review admission and council checks. Callers
+ * passing a custom connection bypass the process-global cache.
+ */
+export async function readCachedOrganizationEntitlementClassification(
+  organizationId: string,
+  fromDb?: DrizzleConnection
+): Promise<EffectiveOrganizationEntitlement | null> {
+  return readCachedOrganizationEntitlement(organizationId, fromDb);
 }
 
 export async function classifyOrganizationWithBillingParent(
   organization: Organization
 ): Promise<EffectiveOrganizationEntitlement> {
-  const billingOrganization = await getBillingOrganization(organization);
-  if (!billingOrganization) {
-    return {
+  return (
+    (await readOrganizationEntitlementClassification(organization.id)) ?? {
       billingOrganization: null,
       hasEntitlement: false,
       isTrialExpiredForEnforcement: true,
-    };
-  }
-  return { ...(await classifyBillingOrganization(billingOrganization)), billingOrganization };
+    }
+  );
 }
 
 async function getOrganizationEntitlementClassification(organizationId: string) {

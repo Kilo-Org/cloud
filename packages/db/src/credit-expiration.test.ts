@@ -1,15 +1,20 @@
 import { describe, expect, it, jest } from '@jest/globals';
-import type { SQL } from 'drizzle-orm';
+import { and, eq, isNull, type SQL } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/node-postgres';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import {
+  closedCreditGrantIds,
   computeCreditLotAllocations,
   computeExpiration,
+  CREDIT_EXPIRATION_CLOSURE_CATEGORIES,
   earliestUnexpiredExpiry,
+  nextExpirationPointerCondition,
   ORGANIZATION_CREDIT_ACTOR,
   reconcileCreditExpirationsInTransaction,
   type DrizzleTransaction,
   type ExpiringTransaction,
 } from './credit-expiration';
+import { credit_transactions } from './schema';
 
 type Entity = { id: string; microdollars_used: number };
 type LotInit = Partial<ExpiringTransaction> & {
@@ -49,7 +54,12 @@ function refSort(transactions: ExpiringTransaction[]): ExpiringTransaction[] {
     );
 }
 
-function refExposure(transaction: ExpiringTransaction): number {
+function refExposure(
+  transaction: Pick<
+    ExpiringTransaction,
+    'amount_microdollars' | 'consumed_microdollars' | 'retired_microdollars'
+  >
+): number {
   return Math.max(
     0,
     transaction.amount_microdollars -
@@ -124,12 +134,22 @@ function refExpiration(
 }
 
 function refEarliestUnexpiredExpiry(
-  transactions: ReadonlyArray<Pick<ExpiringTransaction, 'id' | 'expiry_date'>>,
+  transactions: ReadonlyArray<
+    Pick<
+      ExpiringTransaction,
+      | 'id'
+      | 'expiry_date'
+      | 'amount_microdollars'
+      | 'consumed_microdollars'
+      | 'retired_microdollars'
+    >
+  >,
   expiredTransactionIds: ReadonlySet<string | null | undefined>
 ): string | null {
   let earliest: string | null = null;
   for (const transaction of transactions) {
     if (expiredTransactionIds.has(transaction.id)) continue;
+    if (refExposure(transaction) === 0) continue;
     const expiry = transaction.expiry_date;
     if (expiry === null) continue;
     if (earliest === null || refExpiryMillis(expiry) < refExpiryMillis(earliest)) earliest = expiry;
@@ -138,6 +158,96 @@ function refEarliestUnexpiredExpiry(
 }
 
 const NOW = new Date('2026-05-01T00:00:00.000Z');
+
+describe('closedCreditGrantIds', () => {
+  it('collects grant ids closed by every shared closure category and ignores open lots', () => {
+    const transactions = [
+      ...CREDIT_EXPIRATION_CLOSURE_CATEGORIES.map((credit_category, index) => ({
+        original_transaction_id: `closed-${index}`,
+        credit_category,
+      })),
+      { original_transaction_id: 'open', credit_category: 'promotional' },
+      { original_transaction_id: null, credit_category: CREDIT_EXPIRATION_CLOSURE_CATEGORIES[0] },
+    ];
+
+    expect(closedCreditGrantIds(transactions)).toEqual(
+      new Set(CREDIT_EXPIRATION_CLOSURE_CATEGORIES.map((_, index) => `closed-${index}`))
+    );
+  });
+});
+
+describe('earliestUnexpiredExpiry', () => {
+  it('ignores fully consumed and retired lots when selecting the next expiration', () => {
+    const lots = [
+      makeLot({
+        id: 'exhausted',
+        amount_microdollars: 100,
+        consumed_microdollars: 40,
+        retired_microdollars: 60,
+        expiry_date: '2026-01-01T00:00:00.000Z',
+      }),
+      makeLot({
+        id: 'live',
+        amount_microdollars: 100,
+        consumed_microdollars: 40,
+        retired_microdollars: 50,
+        expiry_date: '2026-02-01T00:00:00.000Z',
+      }),
+    ];
+
+    expect(earliestUnexpiredExpiry(lots, new Set())).toBe('2026-02-01T00:00:00.000Z');
+  });
+
+  it('excludes lots expired during the current reconciliation', () => {
+    const lots = [
+      makeLot({
+        id: 'expiring-now',
+        amount_microdollars: 100,
+        expiry_date: '2026-01-01T00:00:00.000Z',
+      }),
+      makeLot({
+        id: 'later',
+        amount_microdollars: 100,
+        expiry_date: '2026-02-01T00:00:00.000Z',
+      }),
+    ];
+
+    expect(earliestUnexpiredExpiry(lots, new Set(['expiring-now']))).toBe(
+      '2026-02-01T00:00:00.000Z'
+    );
+  });
+});
+
+describe('nextExpirationPointerCondition', () => {
+  it('selects only open lots with remaining exposure and excludes closed grants', () => {
+    const queryDb = drizzle({ client: {} as never });
+    const condition = nextExpirationPointerCondition(
+      queryDb as unknown as DrizzleTransaction,
+      and(
+        eq(credit_transactions.kilo_user_id, 'user-1'),
+        isNull(credit_transactions.organization_id)
+      )
+    );
+    const rendered = new PgDialect().sqlToQuery(condition);
+    const sql = rendered.sql;
+
+    expect(sql).toContain('"credit_transactions"."kilo_user_id" = $');
+    expect(sql).toContain('"credit_transactions"."organization_id" is null');
+    expect(sql).toContain('"credit_transactions"."amount_microdollars" > $');
+    expect(sql).toContain(
+      '"credit_transactions"."amount_microdollars" > "credit_transactions"."consumed_microdollars" + "credit_transactions"."retired_microdollars"'
+    );
+    expect(sql).toContain('"credit_transactions"."expiry_date" is not null');
+    expect(sql).toContain('not exists');
+    expect(sql).toContain(
+      '"pointer_closures"."original_transaction_id" = "credit_transactions"."id"'
+    );
+    expect(sql).toContain('"pointer_closures"."credit_category" in');
+    expect(rendered.params).toEqual(
+      expect.arrayContaining(['user-1', ...CREDIT_EXPIRATION_CLOSURE_CATEGORIES])
+    );
+  });
+});
 
 describe('credit expiration equivalence with pairwise reference', () => {
   const edgeCases: { name: string; lots: ExpiringTransaction[]; entity: Entity }[] = [
@@ -529,9 +639,9 @@ describe('credit expiration reconciliation scans', () => {
     },
     {
       label: 'organization',
-      owner: { type: 'organization', id: 'org-1' } as Owner,
+      owner: { type: 'organization', id: 'ORG-1' } as Owner,
       expectedActor: ORGANIZATION_CREDIT_ACTOR,
-      expectedOrganizationId: 'org-1',
+      expectedOrganizationId: 'ORG-1',
     },
   ])('loads due and never-expiring positive lots for a $label owner', async scenario => {
     const entity = {
@@ -558,6 +668,15 @@ describe('credit expiration reconciliation scans', () => {
           : '"credit_transactions"."expiry_date" is null'
       );
       expect(lotQuery.params).not.toContain(0);
+      if (scenario.owner.type === 'organization') {
+        expect(lotQuery.sql).toContain('"credit_transactions"."organization_id" = $');
+        expect(lotQuery.sql).not.toContain('"credit_transactions"."kilo_user_id"');
+        expect(lotQuery.params).toContain('ORG-1');
+      } else {
+        expect(lotQuery.sql).toContain('"credit_transactions"."kilo_user_id" = $');
+        expect(lotQuery.sql).toContain('"credit_transactions"."organization_id" is null');
+        expect(lotQuery.params).toContain('user-1');
+      }
     }
     expect(state.selects).toBe(3);
     expect(state.lotScans).toBe(2);

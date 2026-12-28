@@ -76,10 +76,12 @@ function gatewayModelIds(prefix = 'vendor') {
   return Array.from({ length: 100 }, (_, index) => `${prefix}/model-${index}`);
 }
 
+function gatewayModelsForIds(ids: string[]) {
+  return { data: ids.map((id, index) => ({ id, name: `Model ${index}` })) };
+}
+
 function gatewayModels(prefix = 'vendor') {
-  return {
-    data: gatewayModelIds(prefix).map((id, index) => ({ id, name: `Model ${index}` })),
-  };
+  return gatewayModelsForIds(gatewayModelIds(prefix));
 }
 
 function openRouterEndpointsUrl(modelId: string) {
@@ -295,7 +297,7 @@ describe('refreshMetadataCache', () => {
     expect(new Date(row.updated_at).getTime()).toBeGreaterThan(Date.parse(oldUpdatedAt));
   });
 
-  it('finishes every other write before failing the run on a database write error', async () => {
+  it('stops later phases when the first database batch write fails', async () => {
     const insert = db.insert.bind(db);
     let insertCalls = 0;
     jest.spyOn(db, 'insert').mockImplementation(table => {
@@ -309,9 +311,47 @@ describe('refreshMetadataCache', () => {
     const rows = await db
       .select({ url: ai_gateway_metadata_cache.url })
       .from(ai_gateway_metadata_cache);
-    expect(rows).toHaveLength(new Set(fetchedUrls()).size - 1);
+    expect(rows).toHaveLength(0);
     expect(fetchedUrls().some(url => url.startsWith(PROVIDER_MODELS_URL_PREFIX))).toBe(false);
     expect(staleWarnings()).toEqual([]);
+  });
+
+  it('settles every other queued batch write in the phase before rethrowing a write error', async () => {
+    const names = Array.from({ length: 120 }, (_, index) => `Provider ${index}`);
+    respond(openRouterProvidersSource.url, () => Response.json({ data: names.map(provider) }));
+    const insert = db.insert.bind(db);
+    let insertCalls = 0;
+    jest.spyOn(db, 'insert').mockImplementation(table => {
+      insertCalls += 1;
+      if (insertCalls === 2) throw new Error('batch write failed');
+      return insert(table);
+    });
+
+    await expect(refreshMetadataCache()).rejects.toThrow('batch write failed');
+
+    const rows = await db
+      .select({ url: ai_gateway_metadata_cache.url })
+      .from(ai_gateway_metadata_cache);
+    const providerModelRows = rows.filter(row => row.url.startsWith(PROVIDER_MODELS_URL_PREFIX));
+    // 120 provider-model sources split into 50/50/20 batches; the failed batch leaves 70 stored.
+    expect(providerModelRows).toHaveLength(70);
+    expect(fetchedUrls().some(url => MODEL_ENDPOINTS_URL_PATTERN.test(url))).toBe(false);
+  });
+
+  it('writes refreshed sources in bounded multi-row upsert batches', async () => {
+    const insert = db.insert.bind(db);
+    let insertCalls = 0;
+    jest.spyOn(db, 'insert').mockImplementation(table => {
+      insertCalls += 1;
+      return insert(table);
+    });
+
+    const summary = await refreshMetadataCache();
+
+    const uniqueFetched = new Set(fetchedUrls()).size;
+    expect(summary.failed_count).toBe(0);
+    expect(insertCalls).toBeGreaterThan(1);
+    expect(insertCalls * 10).toBeLessThanOrEqual(uniqueFetched);
   });
 
   it('refreshes the model list of each fetched provider', async () => {
@@ -364,8 +404,11 @@ describe('refreshMetadataCache', () => {
     const urls = fetchedUrls().filter(
       url => !url.startsWith(PROVIDER_MODELS_URL_PREFIX) && !MODEL_ENDPOINTS_URL_PATTERN.test(url)
     );
-    expect(urls.at(-1)).toBe(modelsDevCatalogSource.url);
-    expect(urls.at(-2)).toBe(openRouterModelsMetadataSource.url);
+    // The two stored sources are the only ones with a row, and both are scheduled after the
+    // never-stored sources; concurrent fetching does not order the two relative to each other.
+    expect(urls.slice(-2).toSorted()).toEqual(
+      [modelsDevCatalogSource.url, openRouterModelsMetadataSource.url].toSorted()
+    );
   });
 
   it('warns only about failed sources last stored over a day ago or never stored', async () => {
@@ -496,6 +539,149 @@ describe('refreshMetadataCache', () => {
     expect(endpointsUrls).toHaveLength(1);
     expect(summary).toMatchObject({ failed_count: 199, stale_count: 0 });
     expect(staleWarnings()).toEqual([]);
+  });
+
+  it('starts model endpoint fetches from the stored gateway lists while provider-model work is held open', async () => {
+    await storeRow(openRouterGatewayModelsSource.url, gatewayModels(), hoursAgo(1));
+    await storeRow(vercelGatewayModelsSource.url, gatewayModels(), hoursAgo(1));
+    const heldProviderModelsUrl = openRouterProviderModelsSource('Provider 0').url;
+    let releaseProviderModels!: () => void;
+    const providerModelsGate = new Promise<void>(resolve => {
+      releaseProviderModels = resolve;
+    });
+    let signalProviderModelsStarted!: () => void;
+    const providerModelsStarted = new Promise<void>(resolve => {
+      signalProviderModelsStarted = resolve;
+    });
+    const fetchResponse = fetchSpy.getMockImplementation();
+    if (!fetchResponse) throw new Error('fetch mock is missing');
+    fetchSpy.mockImplementation(async (input, init) => {
+      if (String(input) === heldProviderModelsUrl) {
+        signalProviderModelsStarted();
+        await providerModelsGate;
+      }
+      return fetchResponse(input, init);
+    });
+
+    const refresh = refreshMetadataCache();
+    const outcome = refresh.then(
+      () => 'resolved' as const,
+      () => 'rejected' as const
+    );
+    const endpointUrlsWhileHeld = { openRouter: [] as string[], vercel: [] as string[] };
+    try {
+      const started = await Promise.race([
+        providerModelsStarted.then(() => true),
+        outcome.then(() => false),
+      ]);
+      expect(started).toBe(true);
+      endpointUrlsWhileHeld.openRouter = fetchedEndpointsUrls(OPENROUTER.apiUrl);
+      endpointUrlsWhileHeld.vercel = fetchedEndpointsUrls(VERCEL_AI_GATEWAY.apiUrl);
+    } finally {
+      releaseProviderModels();
+    }
+    const summary = await refresh;
+
+    expect(endpointUrlsWhileHeld.openRouter).toContain(openRouterEndpointsUrl('vendor/model-0'));
+    expect(endpointUrlsWhileHeld.vercel).toContain(vercelEndpointsUrl('vendor/model-0'));
+    expect(summary).toMatchObject({ failed_count: 0, stale_count: 0 });
+  });
+
+  it('reconciles speculative endpoints with added and removed models', async () => {
+    const sharedIds = gatewayModelIds().slice(0, 50);
+    const removedIds = gatewayModelIds('removed').slice(0, 50);
+    const addedIds = gatewayModelIds('added').slice(0, 50);
+    await storeRow(
+      openRouterGatewayModelsSource.url,
+      gatewayModelsForIds([...sharedIds, ...removedIds]),
+      hoursAgo(1)
+    );
+    respond(openRouterGatewayModelsSource.url, () =>
+      Response.json(gatewayModelsForIds([...sharedIds, ...addedIds]))
+    );
+
+    const summary = await refreshMetadataCache();
+
+    const removedUrls = removedIds.map(openRouterEndpointsUrl);
+    const currentUrls = [...sharedIds, ...addedIds].map(openRouterEndpointsUrl);
+    const urls = fetchedUrls();
+    const fetchCounts = new Map<string, number>();
+    for (const url of urls) fetchCounts.set(url, (fetchCounts.get(url) ?? 0) + 1);
+    expect(removedUrls.every(url => fetchCounts.get(url) === 1)).toBe(true);
+    expect(currentUrls.every(url => fetchCounts.get(url) === 1)).toBe(true);
+    const rows = await db
+      .select({ url: ai_gateway_metadata_cache.url })
+      .from(ai_gateway_metadata_cache);
+    const storedUrls = new Set(rows.map(row => row.url));
+    expect(removedUrls.some(url => storedUrls.has(url))).toBe(false);
+    expect(currentUrls.every(url => storedUrls.has(url))).toBe(true);
+    expect(summary.source_count).toBe(new Set(urls).size - removedUrls.length);
+    expect(summary).toMatchObject({ failed_count: 0, stale_count: 0 });
+  });
+
+  it('settles speculative endpoint fetches and leaves them uncommitted when a provider-model write fails', async () => {
+    await storeRow(openRouterGatewayModelsSource.url, gatewayModels('stored'), hoursAgo(1));
+    const heldUrl = openRouterEndpointsUrl('stored/model-0');
+    let releaseHeldEndpoint!: () => void;
+    const heldEndpointGate = new Promise<void>(resolve => {
+      releaseHeldEndpoint = resolve;
+    });
+    let signalHeldEndpointStarted!: () => void;
+    const heldEndpointStarted = new Promise<void>(resolve => {
+      signalHeldEndpointStarted = resolve;
+    });
+    const fetchResponse = fetchSpy.getMockImplementation();
+    if (!fetchResponse) throw new Error('fetch mock is missing');
+    fetchSpy.mockImplementation(async (input, init) => {
+      if (String(input) === heldUrl) {
+        signalHeldEndpointStarted();
+        await heldEndpointGate;
+      }
+      return fetchResponse(input, init);
+    });
+
+    const insert = db.insert.bind(db);
+    let insertCalls = 0;
+    let signalWriteFailed!: () => void;
+    const writeFailed = new Promise<void>(resolve => {
+      signalWriteFailed = resolve;
+    });
+    jest.spyOn(db, 'insert').mockImplementation(table => {
+      insertCalls += 1;
+      if (insertCalls === 2) {
+        signalWriteFailed();
+        throw new Error('provider write failed');
+      }
+      return insert(table);
+    });
+
+    const refresh = refreshMetadataCache();
+    const outcome = refresh.then(
+      () => 'resolved' as const,
+      () => 'rejected' as const
+    );
+    try {
+      const endpointStarted = await Promise.race([
+        heldEndpointStarted.then(() => true),
+        outcome.then(() => false),
+      ]);
+      expect(endpointStarted).toBe(true);
+      await writeFailed;
+      const beforeRelease = await Promise.race([
+        outcome,
+        new Promise<'pending'>(resolve => setImmediate(() => resolve('pending'))),
+      ]);
+      expect(beforeRelease).toBe('pending');
+    } finally {
+      releaseHeldEndpoint();
+    }
+    await expect(refresh).rejects.toThrow('provider write failed');
+
+    const rows = await db
+      .select({ url: ai_gateway_metadata_cache.url })
+      .from(ai_gateway_metadata_cache);
+    expect(rows.some(row => row.url === openRouterGatewayModelsSource.url)).toBe(true);
+    expect(rows.some(row => MODEL_ENDPOINTS_URL_PATTERN.test(row.url))).toBe(false);
   });
 });
 

@@ -38,6 +38,7 @@ import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-re
 import { lookupWorkosConnection } from '@/lib/organizations/workos-authority';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
+import { readMailboxProofQuarantineState } from '@/lib/user/mailbox-proof-quarantine';
 import type * as AccountSnapshotModule from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import { POST } from './route';
 
@@ -61,6 +62,7 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () =
 });
 // The route treats an unevaluable deletion fence as retryable; one test queues that answer.
 const mockDeletionFenceVerdict = jest.fn<Promise<unknown>, [unknown]>();
+const mockPrecomputeDeletionHmac = jest.fn<Promise<unknown>, [string]>();
 jest.mock('@/lib/user/deletion-queue/deletion-identity-fence', () => {
   const actual = jest.requireActual<Record<string, unknown>>(
     '@/lib/user/deletion-queue/deletion-identity-fence'
@@ -68,6 +70,7 @@ jest.mock('@/lib/user/deletion-queue/deletion-identity-fence', () => {
   return {
     ...actual,
     deletionFenceVerdict: (params: unknown) => mockDeletionFenceVerdict(params),
+    precomputeDeletionEmailHmac: (email: string) => mockPrecomputeDeletionHmac(email),
   };
 });
 // The route reads the copy snapshot through this one call; the outage cases need it to answer
@@ -144,10 +147,14 @@ beforeEach(() => {
     );
   const fence = jest.requireActual<{
     deletionFenceVerdict: (params: unknown) => Promise<unknown>;
+    precomputeDeletionEmailHmac: (email: string) => Promise<unknown>;
   }>('@/lib/user/deletion-queue/deletion-identity-fence');
   mockDeletionFenceVerdict
     .mockReset()
     .mockImplementation(params => fence.deletionFenceVerdict(params));
+  mockPrecomputeDeletionHmac
+    .mockReset()
+    .mockImplementation(email => fence.precomputeDeletionEmailHmac(email));
   mockEmailReserved.mockReset().mockResolvedValue(false);
   jest.mocked(lookupWorkosConnection).mockReset();
   mockSend.mockReset().mockImplementation(async snapshot => ({
@@ -287,6 +294,23 @@ function recoveryHeaders(fixture: { id: string; email: string }) {
     ).toString('base64url'),
   };
 }
+
+it('reuses an already-enrolled email method without reserving or locking the mailbox again', async () => {
+  const fixture = await seed('google');
+  await db.insert(user_auth_provider).values({
+    provider: 'email',
+    provider_account_id: fixture.email,
+    kilo_user_id: fixture.id,
+    email: fixture.email,
+    avatar_url: '',
+  });
+  expect(await (await call({ provider: 'email', subject: fixture.email })).json()).toEqual({
+    outcome: 'ready',
+    accountId: fixture.id,
+  });
+  expect(mockEmailReserved).not.toHaveBeenCalled();
+  expect(mockSend).toHaveBeenCalledTimes(1);
+});
 
 it('enrolls a mailbox only with its original exact OAuth identity and publishes the email method', async () => {
   const fixture = await seed('linkedin');
@@ -955,6 +979,38 @@ it('refuses a new email method for a hold-enrolled account instead of answering 
   expect(methods).toEqual([{ provider: 'linkedin' }]);
 });
 
+it('refuses email enrollment while a mailbox proof correction is pending', async () => {
+  const fixture = await seed('linkedin');
+  const correctionId = randomUUID();
+  await db.insert(uts_mailbox_proof_corrections).values({
+    id: correctionId,
+    user_id: fixture.id,
+    provider: 'linkedin',
+    provider_account_id: fixture.subject,
+    expected_verified_email: fixture.email,
+    observed_at: new Date().toISOString(),
+  });
+  const quarantine = await readMailboxProofQuarantineState(db, fixture.id);
+  expect(quarantine.correctionPending).toBe(true);
+  expect(quarantine.handoffHold).toBe(false);
+  expect(await (await call({ provider: 'email', subject: fixture.email })).json()).toEqual({
+    outcome: 'refused',
+  });
+  expect(mockSend).not.toHaveBeenCalled();
+  expect(
+    await db
+      .select({ provider: user_auth_provider.provider })
+      .from(user_auth_provider)
+      .where(eq(user_auth_provider.kilo_user_id, fixture.id))
+  ).toEqual([{ provider: 'linkedin' }]);
+  expect(
+    await db.query.uts_mailbox_proof_corrections.findFirst({
+      where: eq(uts_mailbox_proof_corrections.id, correctionId),
+      columns: { id: true },
+    })
+  ).toEqual({ id: correctionId });
+});
+
 it('retries mailbox enrollment during an active import handoff hold and keeps refusing after the receipt withdraws proof', async () => {
   const fixture = await seed('google');
   const handoffId = randomUUID();
@@ -1215,13 +1271,19 @@ async function seedWorkosSignup(domainSuffix = 'example.test') {
   const id = randomUUID();
   const domain = `${id}.${domainSuffix}`;
   organizationIds.push(id);
-  await db.insert(organizations).values({ id, name: 'SSO Fixture', require_seats: false });
+  const organization = `org_${id}`;
+  await db.insert(organizations).values({
+    id,
+    name: 'SSO Fixture',
+    require_seats: false,
+    external_org_id: organization,
+  });
   await db.insert(organization_sso_domains).values({ organization_id: id, domain });
   const input = {
     provider: 'workos' as const,
     subject: randomUUID(),
     connection: 'conn_test',
-    organization: 'org_test',
+    organization,
     clientIp: '203.0.113.91',
     domain,
     email: `member@${domain}`,
@@ -1495,6 +1557,41 @@ it('admits an active WorkOS member even when a stale removal tombstone remains',
   expect(mockSend).toHaveBeenCalledWith(expect.objectContaining({ app_user_id: id }));
 });
 
+it.each([
+  ['unbound', null],
+  ['mismatched', 'superseded'],
+] as const)(
+  'retries a WorkOS mirror settlement when the live WorkOS organization binding is %s',
+  async (_label, binding) => {
+    const { input } = await seedWorkosMember();
+    await db
+      .update(organizations)
+      .set({
+        external_org_id: binding === null ? null : `org_${binding}_${input.appOrganizationId}`,
+      })
+      .where(eq(organizations.id, input.appOrganizationId));
+    expect(await (await call(input)).json()).toEqual({ outcome: 'retry' });
+    expect(mockSend).not.toHaveBeenCalled();
+  }
+);
+
+it('retries a WorkOS mirror settlement when the organization binding rotates during delivery', async () => {
+  const { input } = await seedWorkosMember();
+  mockSend.mockImplementationOnce(async snapshot => {
+    await db
+      .update(organizations)
+      .set({ external_org_id: `org_rotated_${input.appOrganizationId}` })
+      .where(eq(organizations.id, input.appOrganizationId));
+    return {
+      status: 200,
+      retryAfterMs: 0,
+      result: { outcome: 'imported', source_version: snapshot.source_version },
+    };
+  });
+  expect(await (await call(input)).json()).toEqual({ outcome: 'retry' });
+  expect(mockSend).toHaveBeenCalledTimes(1);
+});
+
 async function seedPendingWorkosRestoration() {
   const input = await seedWorkosSignup();
   const id = await seedDomainAccount(input, [{ provider: 'workos', subject: input.subject }]);
@@ -1504,12 +1601,16 @@ async function seedPendingWorkosRestoration() {
     previous_role: 'member',
     removed_at: daysAgo(2),
   });
+  // Acceptance needs an inviter who may still invite an admin.
+  const inviterId = randomUUID();
+  users.push(inviterId);
+  await db.insert(kilocode_users).values(defineTestUserInsert({ id: inviterId, is_admin: true }));
   const token = `tok-${randomUUID()}`;
   await db.insert(organization_invitations).values({
     organization_id: input.appOrganizationId,
     email: input.email,
     role: 'admin',
-    invited_by: id,
+    invited_by: inviterId,
     token,
     expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
     created_at: daysAgo(1),
@@ -1780,7 +1881,7 @@ it('refuses an account with an active deletion request before any write', async 
 it('retries when the deletion fence itself is unavailable', async () => {
   const input = await seedWorkosSignup();
   const id = await seedDomainAccount(input, [{ provider: 'workos', subject: input.subject }]);
-  mockDeletionFenceVerdict.mockResolvedValueOnce('unavailable');
+  mockPrecomputeDeletionHmac.mockResolvedValueOnce({ ok: false, verdict: 'unavailable' });
   expect(await (await call(input)).json()).toEqual({ outcome: 'retry' });
   await expectUntouched(input, id);
 });
@@ -1825,15 +1926,13 @@ it('ignores a dead non-membership effect instead of retrying the sign-in forever
 it('refuses when the domain stops requiring SSO before the settlement writes', async () => {
   const input = await seedWorkosSignup();
   const id = await seedDomainAccount(input, [{ provider: 'workos', subject: input.subject }]);
-  const policy = jest.requireActual<{
-    resolveSsoAuthorityForDomain: (domain: string, executor?: unknown) => Promise<unknown>;
-  }>('@kilocode/web-shared/lib/organizations/organization-sso-policy');
-  // The live proof reads the policy first; the settlement's locked re-read sees it cleared.
-  mockSsoAuthority
-    .mockImplementationOnce((domain, executor) =>
-      policy.resolveSsoAuthorityForDomain(domain, executor)
-    )
-    .mockResolvedValueOnce({ status: 'not_required', domain: input.domain });
+  // The live proof reads the policy first; the settlement's locked read sees it cleared.
+  mockEmailReserved.mockImplementationOnce(async () => {
+    await db
+      .delete(organization_sso_domains)
+      .where(eq(organization_sso_domains.domain, input.domain));
+    return false;
+  });
   expect(await (await call(input)).json()).toEqual({ outcome: 'refused' });
   await expectUntouched(input, id);
 });
@@ -2062,10 +2161,26 @@ it.each([
     } finally {
       warn.mockRestore();
     }
-    expect(mockMirror).not.toHaveBeenCalled();
     expect(mockSend).not.toHaveBeenCalled();
   }
 );
+
+it('answers a blocked account without awaiting a stalled mirror load or refreshing its proof', async () => {
+  const fixture = await seed('github');
+  await db
+    .update(kilocode_users)
+    .set({ blocked_at: '2026-01-01T00:00:00.000Z', blocked_reason: 'abuse' })
+    .where(eq(kilocode_users.id, fixture.id));
+  mockMirror.mockImplementationOnce(() => new Promise(() => {}));
+  expect(
+    await (
+      await call({ provider: 'github', subject: fixture.subject, emailHint: fixture.email })
+    ).json()
+  ).toEqual({ outcome: 'refused', reason: 'account_blocked' });
+  expect(mockMirror).toHaveBeenCalledTimes(1);
+  expect(await proofOf(fixture.id)).toBeNull();
+  expect(mockSend).not.toHaveBeenCalled();
+});
 
 it('answers sso_required without a copy lookup for an active SSO member', async () => {
   const { id, input } = await seedWorkosMember();
@@ -2077,11 +2192,12 @@ it('answers sso_required without a copy lookup for an active SSO member', async 
     email: input.email,
     avatar_url: '',
   });
+  mockMirror.mockImplementationOnce(() => new Promise(() => {}));
   expect(await (await call({ provider: 'google', subject: google })).json()).toEqual({
     outcome: 'sso_required',
   });
-  // A stalled provider-registration lookup would otherwise consume the outer deadline.
-  expect(mockMirror).not.toHaveBeenCalled();
+  // A stalled provider-registration lookup never blocks the SSO answer.
+  expect(mockMirror).toHaveBeenCalledTimes(1);
   expect(mockSend).not.toHaveBeenCalled();
 });
 
@@ -2235,8 +2351,20 @@ it.each([
   const actual = jest.requireActual<typeof AccountSnapshotModule>(
     '@kilocode/web-shared/lib/uts-bff/account-snapshot'
   );
+  const fence = jest.requireActual<{
+    precomputeDeletionEmailHmac: (email: string) => Promise<unknown>;
+  }>('@/lib/user/deletion-queue/deletion-identity-fence');
+  // settleMirror runs loadWebAccountMirror in parallel with the initial owner check; wait until
+  // that owner check has passed (signalled by precomputeDeletionEmailHmac) before mutating the
+  // user row so the mutation deterministically hits deliverSnapshot's post-snapshot recheck.
+  const ownerCheckPassed = Promise.withResolvers<void>();
+  mockPrecomputeDeletionHmac.mockImplementationOnce(email => {
+    ownerCheckPassed.resolve();
+    return fence.precomputeDeletionEmailHmac(email);
+  });
   mockMirror.mockImplementationOnce(async id => {
     const snapshot = await actual.loadWebAccountMirror(id);
+    await ownerCheckPassed.promise;
     if (change === 'pending authority') {
       await db.insert(uts_web_authority_outbox).values({
         operation_id: randomUUID(),
@@ -2259,11 +2387,15 @@ it.each([
     }
     return snapshot;
   });
-  expect(
-    await (
-      await call({ provider: 'github', subject: fixture.subject, emailHint: fixture.email })
-    ).json()
-  ).toEqual({ outcome });
+  try {
+    expect(
+      await (
+        await call({ provider: 'github', subject: fixture.subject, emailHint: fixture.email })
+      ).json()
+    ).toEqual({ outcome });
+  } finally {
+    ownerCheckPassed.resolve();
+  }
   expect(await proofOf(fixture.id)).toBeNull();
   expect(mockSend).not.toHaveBeenCalled();
 });

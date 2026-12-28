@@ -3,7 +3,13 @@ import { BITBUCKET_CODE_REVIEW_SCOPES, SANDBOX_V1_SCOPES, utsScopeEntry } from '
 import {
   FactoryWorkflowBindingSchema,
   FactoryWorkflowManageRequestSchema,
+  UTS_FACTORY_WORKFLOW_PURPOSE,
+  UTS_FACTORY_WORKFLOW_WORKLOAD,
+  UTS_GIT_FORGE_PURPOSE,
+  UTS_GIT_FORGE_WORKLOAD,
+  UTS_DIRECT_WORKFLOW_CLAIM_KEYS,
   UTS_WORKFLOW_PURPOSES,
+  UtsDirectWorkflowTokenClaimsSchema,
   WorkflowGrantRequestSchema,
   WorkflowTokenRequestSchema,
   workflowScopeEligible,
@@ -11,8 +17,14 @@ import {
   WorkflowGrantMigrateGitForgeRevokeRequestSchema,
   deriveMigratedGitForgeGrantId,
   deriveFactoryWorkflowGrantId,
+  hasOnlyDirectWorkflowClaims,
   isCanonicalGitForgeGrantScopeSet,
 } from './workflow-grants';
+import {
+  BOT_RUNTIME_PURPOSES,
+  BOT_SESSION_APPLICATIONS,
+  BotRuntimePurposeSchema,
+} from './work-grants';
 
 const ORG = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
 const GRANT = '12345678-abcd-4567-8abc-123456789abc';
@@ -169,6 +181,18 @@ describe('WorkflowGrantMigrateGitForgeRequestSchema', () => {
     ).toBe(false);
   });
 
+  it('canonicalizes an uppercase organization UUID and preserves null and omission', () => {
+    expect(
+      WorkflowGrantMigrateGitForgeRequestSchema.parse({ ...request, org: ORG.toUpperCase() }).org
+    ).toBe(ORG);
+    expect(
+      WorkflowGrantMigrateGitForgeRequestSchema.parse({ ...request, org: null }).org
+    ).toBeNull();
+    expect(
+      WorkflowGrantMigrateGitForgeRequestSchema.parse({ ...request, org: undefined }).org
+    ).toBeUndefined();
+  });
+
   it('requires the backfill checkpoint key', () => {
     expect(
       WorkflowGrantMigrateGitForgeRequestSchema.safeParse({
@@ -219,6 +243,30 @@ describe('WorkflowGrantMigrateGitForgeRevokeRequestSchema', () => {
         org: ORG,
       }).success
     ).toBe(false);
+  });
+
+  it('canonicalizes uppercase organization and grant UUIDs', () => {
+    const grant = WorkflowGrantMigrateGitForgeRevokeRequestSchema.parse({
+      grant_id: GRANT.toUpperCase(),
+      user_id: 'app-user-42',
+    });
+    expect('grant_id' in grant && grant.grant_id).toBe(GRANT);
+
+    const derived = WorkflowGrantMigrateGitForgeRevokeRequestSchema.parse({
+      idempotency_key: 'backfill:connection-1',
+      user_id: 'app-user-42',
+      scopes: [GITLAB],
+      org: ORG.toUpperCase(),
+    });
+    expect('org' in derived && derived.org).toBe(ORG);
+    expect(
+      WorkflowGrantMigrateGitForgeRevokeRequestSchema.parse({
+        idempotency_key: 'backfill:connection-1',
+        user_id: 'app-user-42',
+        scopes: [GITLAB],
+        org: null,
+      })
+    ).toMatchObject({ org: null });
   });
 
   it('derives the grant id from the same connection fields the mint used', () => {
@@ -285,6 +333,15 @@ describe('deriveMigratedGitForgeGrantId', () => {
     expect(derived.size).toBe(6);
   });
 
+  it('derives the same grant id for uppercase and mixed-case organization UUIDs', async () => {
+    const canonical = await deriveMigratedGitForgeGrantId(input);
+    expect(await deriveMigratedGitForgeGrantId({ ...input, org: ORG.toUpperCase() })).toBe(
+      canonical
+    );
+    const mixed = ORG.slice(0, 8).toUpperCase() + ORG.slice(8);
+    expect(await deriveMigratedGitForgeGrantId({ ...input, org: mixed })).toBe(canonical);
+  });
+
   it('ignores the order of the scope set', async () => {
     const canonical = await deriveMigratedGitForgeGrantId({
       ...input,
@@ -324,5 +381,70 @@ describe('isCanonicalGitForgeGrantScopeSet', () => {
     expect(isCanonicalGitForgeGrantScopeSet([GITHUB, GITHUB], null)).toBe(false);
     expect(isCanonicalGitForgeGrantScopeSet([], null)).toBe(false);
     expect(isCanonicalGitForgeGrantScopeSet(['cloud-agent-next:sessions.read'], null)).toBe(false);
+  });
+});
+
+describe('direct workflow token claims contract', () => {
+  const claims = {
+    iss: 'https://uts.test',
+    exp: 1_700_000_300,
+    aud: 'cloud-agent-next',
+    sub: '11111111-1111-4111-8111-111111111111',
+    client_id: 'kilo-web',
+    iat: 1_700_000_000,
+    jti: '00000000-0000-4000-8000-000000000001',
+    scope: 'cloud-agent-next:slack.session.launch',
+    org: ORG,
+    act: { sub: 'cloud-agent-next' },
+    req: 'cloud-agent-next',
+    sid: '00000000-0000-4000-8000-000000000002',
+    env: 'production',
+    workflow_grant: true as const,
+  };
+
+  it('lists the 14 direct workflow claim keys and accepts the profile with or without org', () => {
+    expect(UTS_DIRECT_WORKFLOW_CLAIM_KEYS).toHaveLength(14);
+    expect(UtsDirectWorkflowTokenClaimsSchema.safeParse(claims).success).toBe(true);
+    const { org: _org, ...withoutOrg } = claims;
+    expect(UtsDirectWorkflowTokenClaimsSchema.safeParse(withoutOrg).success).toBe(true);
+    expect(hasOnlyDirectWorkflowClaims(claims)).toBe(true);
+  });
+
+  it('refuses non-direct and unknown claim keys, including keys present with undefined values', () => {
+    for (const override of [
+      { target: 'installation:00000000-0000-4000-8000-000000000001' },
+      { workflow_root: '00000000-0000-4000-8000-000000000003' },
+      { workflow_source: '00000000-0000-4000-8000-000000000004' },
+      { automation_runtime: true },
+      { sandbox_grant: true },
+      { bot_user: true },
+      { acr: 'aal1' },
+      { sso_org: 'org_01K1V7KF5MXBPGS665QA5JRXSX' },
+      { future_claim: 'v2' },
+    ]) {
+      const payload = { ...claims, ...override };
+      expect(UtsDirectWorkflowTokenClaimsSchema.safeParse(payload).success).toBe(false);
+      expect(hasOnlyDirectWorkflowClaims(payload)).toBe(false);
+    }
+    expect(hasOnlyDirectWorkflowClaims({ ...claims, target: undefined })).toBe(false);
+  });
+});
+
+describe('derived workflow purpose and workload constants', () => {
+  it('pins the exported purpose and workload contract values', () => {
+    expect(UTS_FACTORY_WORKFLOW_PURPOSE).toBe('factory-workflow');
+    expect(UTS_FACTORY_WORKFLOW_WORKLOAD).toBe('factory');
+    expect(UTS_GIT_FORGE_PURPOSE).toBe('git-forge');
+    expect(UTS_GIT_FORGE_WORKLOAD).toBe('web');
+  });
+
+  it('derives bot workflow purposes from the canonical bot runtime purposes', () => {
+    const botPurposes = Object.values(BOT_SESSION_APPLICATIONS).map(({ purpose }) => purpose);
+    expect(BOT_RUNTIME_PURPOSES).toEqual(botPurposes);
+    for (const purpose of botPurposes) {
+      expect(BotRuntimePurposeSchema.safeParse(purpose).success).toBe(true);
+      expect(UTS_WORKFLOW_PURPOSES[purpose]).toBe('web');
+    }
+    expect(Object.keys(UTS_WORKFLOW_PURPOSES)).toHaveLength(6 + botPurposes.length);
   });
 });

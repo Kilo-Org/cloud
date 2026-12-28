@@ -669,6 +669,8 @@ function createAtom(label: string) {
 
 const mockAtoms = {
   messagesList: createAtom('messagesList'),
+  staticMessages: createAtom('staticMessages'),
+  dynamicMessages: createAtom('dynamicMessages'),
   isLoading: createAtom('isLoading'),
   isReadOnly: createAtom('isReadOnly'),
   canSend: createAtom('canSend'),
@@ -740,6 +742,14 @@ let storedAtomValues: Record<string, unknown> = {};
 let storedOrganizationId: string | null = null;
 
 const mockGetKiloApiBaseUrl = vi.fn(() => 'https://app.kilocode.com');
+const mockUseModelPreferences = vi.fn(() => ({
+  favorites: new Set<string>(),
+  lastSelected: null,
+  refetch: () => resolved(),
+  status: 'ready',
+  toggleError: false,
+  toggleFavorite: () => {},
+}));
 
 // A promise-returning stub the mock factories share, so no factory resolves inline.
 function resolved<Value>(value?: Value): Promise<Value | undefined> {
@@ -764,14 +774,7 @@ vi.mock('./use-gateway-models', () => ({
 // The embedded picker's favorites query would otherwise hit the network.
 // eslint-disable-next-line jest/no-untyped-mock-factory, vitest/prefer-import-in-mock -- mock type inference is sufficient; dynamic import changes factory signature
 vi.mock('./use-model-preferences', () => ({
-  useModelPreferences: () => ({
-    favorites: new Set<string>(),
-    lastSelected: null,
-    refetch: () => resolved(),
-    status: 'ready',
-    toggleError: false,
-    toggleFavorite: () => {},
-  }),
+  useModelPreferences: mockUseModelPreferences,
 }));
 
 // eslint-disable-next-line jest/no-untyped-mock-factory, vitest/prefer-import-in-mock -- mock type inference is sufficient; dynamic import changes factory signature
@@ -809,6 +812,9 @@ vi.mock('jotai', async () => {
   };
 });
 
+// Load the view during collection so test timeouts measure its behavior, not its import.
+const agentsSessionView = await import('./agents-session-view');
+
 describe('agents session view integration', () => {
   // eslint-disable-next-line jest/no-hooks -- beforeEach is standard for test setup
   beforeEach(() => {
@@ -816,6 +822,8 @@ describe('agents session view integration', () => {
     storedOrganizationId = null;
     storedAtomValues = {
       messagesList: [],
+      staticMessages: [],
+      dynamicMessages: [],
       isLoading: false,
       isReadOnly: false,
       canSend: false,
@@ -847,12 +855,12 @@ describe('agents session view integration', () => {
     /* eslint-enable unicorn/no-useless-undefined */
   });
 
-  async function renderView(onBack: () => void = () => {}) {
-    const { AgentsSessionView } = await import('./agents-session-view');
+  function renderView(onBack: () => void = () => {}) {
+    const { AgentsSessionView } = agentsSessionView;
     return render(withQueryClient(h(AgentsSessionView, { kiloSessionId: 'ses-test-1', onBack })));
   }
 
-  it('shows Retry button when status indicator type is error', async () => {
+  it('shows Retry button when status indicator type is error', () => {
     storedAtomValues['statusIndicator'] = {
       type: 'error',
       message: 'Failed to load session',
@@ -860,18 +868,18 @@ describe('agents session view integration', () => {
     };
     storedAtomValues['isStreaming'] = false;
 
-    const { container } = await renderView();
+    const { container } = renderView();
     expect(container.textContent).toContain('Failed to load session');
     expect(container.textContent).toContain('Retry');
     expect(container.textContent).toContain('Dismiss');
   });
 
-  it('shows Add credits link when error contains credits message', async () => {
+  it('shows Add credits link when error contains credits message', () => {
     storedAtomValues['error'] =
       'Insufficient credits. Please add at least $1 to continue using Cloud Agent.';
     storedAtomValues['isStreaming'] = false;
 
-    const { container } = await renderView();
+    const { container } = renderView();
     expect(container.textContent).toContain('Insufficient credits');
     expect(container.textContent).toContain('Add credits');
     expect([...container.querySelectorAll('button')].every(b => b.textContent !== 'Retry')).toBe(
@@ -879,17 +887,17 @@ describe('agents session view integration', () => {
     );
   });
 
-  it('shows Retry button for non-credits errors', async () => {
+  it('shows Retry button for non-credits errors', () => {
     storedAtomValues['error'] = 'Connection lost. Please retry in a moment.';
     storedAtomValues['isStreaming'] = false;
 
-    const { container } = await renderView();
+    const { container } = renderView();
     expect(container.textContent).toContain('Connection lost');
     const retryBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Retry');
     expect(retryBtn).not.toBeNull();
   });
 
-  it('shows no Retry button when status indicator is a credits error', async () => {
+  it('shows no Retry button when status indicator is a credits error', () => {
     storedAtomValues['statusIndicator'] = {
       type: 'error',
       message: 'Insufficient credits. Add at least $1.',
@@ -897,18 +905,18 @@ describe('agents session view integration', () => {
     };
     storedAtomValues['isStreaming'] = false;
 
-    const { container } = await renderView();
+    const { container } = renderView();
     expect(container.textContent).toContain('Insufficient credits');
     expect([...container.querySelectorAll('button')].every(b => b.textContent !== 'Retry')).toBe(
       true
     );
   });
 
-  it('uses getKiloApiBaseUrl() for credits link', async () => {
+  it('uses getKiloApiBaseUrl() for credits link', () => {
     mockGetKiloApiBaseUrl.mockReturnValue('https://custom.api.example.com');
     storedAtomValues['error'] = 'Insufficient credits. Please add at least $1 to continue.';
 
-    const { container } = await renderView();
+    const { container } = renderView();
     const link = container.querySelector('a');
     expect(link).not.toBeNull();
     expect(link!.getAttribute('href')).toContain('https://custom.api.example.com/credits');
@@ -927,7 +935,7 @@ describe('agents session view integration', () => {
     storedAtomValues['isStreaming'] = false;
     storedAtomValues['sessionConfig'] = { mode: 'code', model: 'gpt-4' };
 
-    const { container } = await renderView();
+    const { container } = renderView();
     expect(container.textContent).toContain('Message failed to send');
 
     const retryBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Retry');
@@ -950,7 +958,7 @@ describe('agents session view integration', () => {
     storedAtomValues['isStreaming'] = false;
     storedAtomValues['sessionConfig'] = { mode: 'code', model: 'gpt-4' };
 
-    const { container } = await renderView();
+    const { container } = renderView();
     expect(container.textContent).toContain('Message failed to send');
 
     const retryBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Retry');
@@ -971,7 +979,7 @@ describe('agents session view integration', () => {
     storedAtomValues['isStreaming'] = false;
     storedAtomValues['sessionConfig'] = { mode: 'code', model: 'gpt-4' };
 
-    const { container } = await renderView();
+    const { container } = renderView();
     expect(container.textContent).toContain('Message failed to send');
 
     const retryBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Retry');
@@ -1000,7 +1008,7 @@ describe('agents session view integration', () => {
     storedAtomValues['error'] = 'Connection lost.';
     storedAtomValues['isStreaming'] = false;
 
-    const { container } = await renderView();
+    const { container } = renderView();
     const retryBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Retry');
     expect(retryBtn).not.toBeNull();
     fireEvent.click(retryBtn!);
@@ -1028,7 +1036,7 @@ describe('agents session view integration', () => {
       ],
     };
 
-    const { container } = await renderView();
+    const { container } = renderView();
     expect(container.textContent).toContain('File');
 
     // Clicking the option submits the single-question prompt immediately.
@@ -1064,7 +1072,7 @@ describe('agents session view integration', () => {
       ],
     };
 
-    const { container } = await renderView();
+    const { container } = renderView();
     const dismissBtn = [...container.querySelectorAll('button')].find(b =>
       b.textContent?.includes('Dismiss')
     );
@@ -1088,7 +1096,7 @@ describe('agents session view integration', () => {
       always: [],
     };
 
-    const { container } = await renderView();
+    const { container } = renderView();
     const onceBtn = [...container.querySelectorAll('button')].find(b =>
       b.textContent?.includes('Yes, once')
     );
@@ -1101,7 +1109,7 @@ describe('agents session view integration', () => {
     });
   });
 
-  it('hides status error Retry when failedPrompt is set (keeps Dismiss)', async () => {
+  it('hides status error Retry when failedPrompt is set (keeps Dismiss)', () => {
     storedAtomValues['statusIndicator'] = {
       type: 'error',
       message: 'Connection lost. Please retry.',
@@ -1110,7 +1118,7 @@ describe('agents session view integration', () => {
     storedAtomValues['failedPrompt'] = 'hello world';
     storedAtomValues['isStreaming'] = false;
 
-    const { container } = await renderView();
+    const { container } = renderView();
 
     // Dismiss is still present
     expect(container.textContent).toContain('Dismiss');
@@ -1124,7 +1132,7 @@ describe('agents session view integration', () => {
     expect(container.textContent).toContain('Message failed to send');
   });
 
-  it('shows Retry in status error when failedPrompt is null', async () => {
+  it('shows Retry in status error when failedPrompt is null', () => {
     storedAtomValues['statusIndicator'] = {
       type: 'error',
       message: 'Connection lost. Please retry.',
@@ -1133,7 +1141,7 @@ describe('agents session view integration', () => {
     storedAtomValues['failedPrompt'] = null;
     storedAtomValues['isStreaming'] = false;
 
-    const { container } = await renderView();
+    const { container } = renderView();
 
     expect(container.textContent).toContain('Dismiss');
     expect(container.textContent).toContain('Retry');
@@ -1151,7 +1159,7 @@ describe('agents session view integration', () => {
     storedAtomValues['failedPrompt'] = null;
     storedAtomValues['isStreaming'] = false;
 
-    const { container } = await renderView();
+    const { container } = renderView();
     const retryBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Retry');
     expect(retryBtn).not.toBeNull();
 
@@ -1166,7 +1174,7 @@ describe('agents session view integration', () => {
     expect(labels).toContain('Dismiss');
   });
 
-  it('offers the way back instead of Retry when the session is gone', async () => {
+  it('offers the way back instead of Retry when the session is gone', () => {
     storedAtomValues['statusIndicator'] = {
       type: 'error',
       message: 'This session is no longer available.',
@@ -1177,7 +1185,7 @@ describe('agents session view integration', () => {
     storedAtomValues['isStreaming'] = false;
 
     const onBack = vi.fn();
-    const { container } = await renderView(onBack);
+    const { container } = renderView(onBack);
 
     const labels = [...container.querySelectorAll('button')].map(button => button.textContent);
     expect(labels).toContain('Back to sessions');
@@ -1190,12 +1198,12 @@ describe('agents session view integration', () => {
     expect(onBack).toHaveBeenCalledWith();
   });
 
-  it('includes sessionConfig.variant in send payload when present', async () => {
+  it('includes sessionConfig.variant in send payload when present', () => {
     storedAtomValues['sessionConfig'] = { mode: 'code', model: 'gpt-4', variant: 'high' };
     storedAtomValues['canSend'] = true;
     storedAtomValues['isStreaming'] = false;
 
-    const { container } = await renderView();
+    const { container } = renderView();
 
     // Type text and send
     const textarea = container.querySelector('textarea');
@@ -1213,12 +1221,12 @@ describe('agents session view integration', () => {
     });
   });
 
-  it('omits variant from send payload when sessionConfig.variant is absent', async () => {
+  it('omits variant from send payload when sessionConfig.variant is absent', () => {
     storedAtomValues['sessionConfig'] = { mode: 'code', model: 'gpt-4' };
     storedAtomValues['canSend'] = true;
     storedAtomValues['isStreaming'] = false;
 
-    const { container } = await renderView();
+    const { container } = renderView();
 
     const textarea = container.querySelector('textarea');
     fireEvent.change(textarea!, { target: { value: 'hello' } });
@@ -1235,12 +1243,12 @@ describe('agents session view integration', () => {
     expect(payload).not.toHaveProperty('variant');
   });
 
-  it('includes sessionConfig.variant in failed-prompt retry payload when present', async () => {
+  it('includes sessionConfig.variant in failed-prompt retry payload when present', () => {
     storedAtomValues['sessionConfig'] = { mode: 'code', model: 'gpt-4', variant: 'high' };
     storedAtomValues['failedPrompt'] = 'hello world';
     storedAtomValues['isStreaming'] = false;
 
-    const { container } = await renderView();
+    const { container } = renderView();
 
     const retryBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Retry');
     fireEvent.click(retryBtn!);
@@ -1262,7 +1270,7 @@ describe('agents session view integration', () => {
     storedAtomValues['canSend'] = true;
     storedAtomValues['isStreaming'] = false;
 
-    const { container } = await renderView();
+    const { container } = renderView();
 
     // Banner is visible initially
     expect(container.textContent).toContain('Message failed to send');
@@ -1286,7 +1294,7 @@ describe('agents session view integration', () => {
     storedAtomValues['canSend'] = true;
     storedAtomValues['isStreaming'] = false;
 
-    const { container } = await renderView();
+    const { container } = renderView();
     expect(container.textContent).not.toContain('Working');
 
     const textarea = container.querySelector('textarea');
@@ -1309,7 +1317,7 @@ describe('agents session view integration', () => {
     storedAtomValues['canSend'] = true;
     storedAtomValues['isStreaming'] = false;
 
-    const { container } = await renderView();
+    const { container } = renderView();
     const textarea = container.querySelector('textarea');
     fireEvent.change(textarea!, { target: { value: 'run the tests' } });
     fireEvent.click(
@@ -1329,7 +1337,7 @@ describe('agents session view integration', () => {
     storedAtomValues['canSend'] = true;
     storedAtomValues['isStreaming'] = false;
 
-    const { container } = await renderView();
+    const { container } = renderView();
 
     // Banner is visible initially
     expect(container.textContent).toContain('Message failed to send');
@@ -1359,7 +1367,7 @@ describe('agents session view integration', () => {
     storedAtomValues['canSend'] = true;
     storedAtomValues['isStreaming'] = false;
 
-    const { container } = await renderView();
+    const { container } = renderView();
 
     // Banner is visible initially
     expect(container.textContent).toContain('Message failed to send');
@@ -1387,7 +1395,7 @@ describe('agents session view integration', () => {
     storedAtomValues['canSend'] = true;
     storedAtomValues['isStreaming'] = false;
 
-    const { container, rerender } = await renderView();
+    const { container, rerender } = renderView();
     expect(container.textContent).toContain('Message failed to send');
 
     // Send a new message — banner hides
@@ -1404,7 +1412,7 @@ describe('agents session view integration', () => {
 
     // A new failed prompt arrives — banner should reappear
     storedAtomValues['failedPrompt'] = 'another failure';
-    const { AgentsSessionView } = await import('./agents-session-view');
+    const { AgentsSessionView } = agentsSessionView;
     rerender(
       withQueryClient(h(AgentsSessionView, { kiloSessionId: 'ses-test-1', onBack: () => {} }))
     );
@@ -1413,7 +1421,7 @@ describe('agents session view integration', () => {
     });
   });
 
-  it('includes organizationId in status indicator credits link as org route', async () => {
+  it('includes organizationId in status indicator credits link as org route', () => {
     storedOrganizationId = 'org-test-123';
 
     storedAtomValues['statusIndicator'] = {
@@ -1423,13 +1431,13 @@ describe('agents session view integration', () => {
     };
     storedAtomValues['isStreaming'] = false;
 
-    const { container } = await renderView();
+    const { container } = renderView();
     const link = container.querySelector('a');
     expect(link).not.toBeNull();
     expect(link!.getAttribute('href')).toContain('/organizations/org-test-123');
   });
 
-  it('uses /credits route in status indicator link when no org', async () => {
+  it('uses /credits route in status indicator link when no org', () => {
     storedOrganizationId = null;
 
     storedAtomValues['statusIndicator'] = {
@@ -1439,30 +1447,30 @@ describe('agents session view integration', () => {
     };
     storedAtomValues['isStreaming'] = false;
 
-    const { container } = await renderView();
+    const { container } = renderView();
     const link = container.querySelector('a');
     expect(link).not.toBeNull();
     expect(link!.getAttribute('href')).toContain('/credits');
     expect(link!.getAttribute('href')).not.toContain('/organizations/');
   });
 
-  it('includes organizationId in error row credits link as org route', async () => {
+  it('includes organizationId in error row credits link as org route', () => {
     storedOrganizationId = 'org-test-123';
     storedAtomValues['error'] =
       'Insufficient credits. Please add at least $1 to continue using Cloud Agent.';
 
-    const { container } = await renderView();
+    const { container } = renderView();
     const link = container.querySelector('a');
     expect(link).not.toBeNull();
     expect(link!.getAttribute('href')).toContain('/organizations/org-test-123');
   });
 
-  it('uses /credits route in error row credits link when no org', async () => {
+  it('uses /credits route in error row credits link when no org', () => {
     storedOrganizationId = null;
     storedAtomValues['error'] =
       'Insufficient credits. Please add at least $1 to continue using Cloud Agent.';
 
-    const { container } = await renderView();
+    const { container } = renderView();
     const link = container.querySelector('a');
     expect(link).not.toBeNull();
     expect(link!.getAttribute('href')).toContain('/credits');
@@ -1476,7 +1484,7 @@ describe('agents session view integration', () => {
     storedAtomValues['sessionConfig'] = { mode: 'code', model: 'gpt-4' };
     storedAtomValues['canSend'] = true;
 
-    const { container } = await renderView();
+    const { container } = renderView();
     expect(container.textContent).toContain('Message failed to send');
 
     const retryBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Retry');
@@ -1511,7 +1519,7 @@ describe('agents session view integration', () => {
     storedAtomValues['isStreaming'] = false;
     storedAtomValues['sessionConfig'] = { mode: 'code', model: 'gpt-4' };
 
-    const { container } = await renderView();
+    const { container } = renderView();
 
     // Both rows visible: status indicator and failed-prompt banner
     expect(container.textContent).toContain('Connection lost');
@@ -1536,12 +1544,12 @@ describe('agents session view integration', () => {
     expect(container.textContent).toContain('Dismiss');
   });
 
-  it('shows Add credits instead of Retry and suppresses failed-prompt banner for credits errors', async () => {
+  it('shows Add credits instead of Retry and suppresses failed-prompt banner for credits errors', () => {
     storedAtomValues['error'] = 'Insufficient credits. Please add at least $1 to continue.';
     storedAtomValues['failedPrompt'] = 'hello world';
     storedAtomValues['isStreaming'] = false;
 
-    const { container } = await renderView();
+    const { container } = renderView();
 
     expect(container.textContent).toContain('Add credits');
     expect(container.textContent).not.toContain('Message failed to send');
@@ -1550,12 +1558,12 @@ describe('agents session view integration', () => {
     );
   });
 
-  it('suppresses error atom Retry while failed-prompt recovery is active', async () => {
+  it('suppresses error atom Retry while failed-prompt recovery is active', () => {
     storedAtomValues['error'] = 'Connection lost. Please retry in a moment.';
     storedAtomValues['failedPrompt'] = 'hello world';
     storedAtomValues['isStreaming'] = false;
 
-    const { container } = await renderView();
+    const { container } = renderView();
 
     // Both rows visible
     expect(container.textContent).toContain('Connection lost');
@@ -1576,7 +1584,7 @@ describe('agents session view integration', () => {
     storedAtomValues['isStreaming'] = false;
     storedAtomValues['sessionConfig'] = { mode: 'code', model: 'gpt-4' };
 
-    const { container } = await renderView();
+    const { container } = renderView();
 
     // Error Retry is suppressed while failed-prompt recovery row is visible
     let retryBtns = [...container.querySelectorAll('button')].filter(
@@ -1597,12 +1605,12 @@ describe('agents session view integration', () => {
     expect(container.textContent).toContain('Connection lost');
   });
 
-  it('keeps failed-prompt Retry visible even when error atom is also set', async () => {
+  it('keeps failed-prompt Retry visible even when error atom is also set', () => {
     storedAtomValues['error'] = 'Connection lost. Please retry in a moment.';
     storedAtomValues['failedPrompt'] = 'hello world';
     storedAtomValues['isStreaming'] = false;
 
-    const { container } = await renderView();
+    const { container } = renderView();
 
     // The failed-prompt retry row is still shown with its Retry button
     expect(container.textContent).toContain('Message failed to send');
@@ -1612,12 +1620,12 @@ describe('agents session view integration', () => {
     expect(retryBtns).toHaveLength(1);
   });
 
-  it('defaults mode to code when sessionConfig.mode is empty string', async () => {
+  it('defaults mode to code when sessionConfig.mode is empty string', () => {
     storedAtomValues['sessionConfig'] = { mode: '', model: 'gpt-4' };
     storedAtomValues['canSend'] = true;
     storedAtomValues['isStreaming'] = false;
 
-    const { container } = await renderView();
+    const { container } = renderView();
 
     const textarea = container.querySelector('textarea');
     fireEvent.change(textarea!, { target: { value: 'hello' } });
@@ -1632,12 +1640,12 @@ describe('agents session view integration', () => {
     });
   });
 
-  it('defaults mode to code on failed-prompt retry when sessionConfig.mode is empty string', async () => {
+  it('defaults mode to code on failed-prompt retry when sessionConfig.mode is empty string', () => {
     storedAtomValues['sessionConfig'] = { mode: '', model: 'gpt-4' };
     storedAtomValues['failedPrompt'] = 'hello world';
     storedAtomValues['isStreaming'] = false;
 
-    const { container } = await renderView();
+    const { container } = renderView();
 
     const retryBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Retry');
     fireEvent.click(retryBtn!);
@@ -1652,12 +1660,12 @@ describe('agents session view integration', () => {
     });
   });
 
-  it('normalizes a missing sessionConfig for composer send', async () => {
+  it('normalizes a missing sessionConfig for composer send', () => {
     storedAtomValues['sessionConfig'] = null;
     storedAtomValues['canSend'] = true;
     storedAtomValues['isStreaming'] = false;
 
-    const { container } = await renderView();
+    const { container } = renderView();
     const textarea = container.querySelector('textarea');
     fireEvent.change(textarea!, { target: { value: 'hello' } });
     fireEvent.click(
@@ -1669,12 +1677,12 @@ describe('agents session view integration', () => {
     });
   });
 
-  it('normalizes a missing sessionConfig for failed-prompt retry', async () => {
+  it('normalizes a missing sessionConfig for failed-prompt retry', () => {
     storedAtomValues['sessionConfig'] = null;
     storedAtomValues['failedPrompt'] = 'hello world';
     storedAtomValues['isStreaming'] = false;
 
-    const { container } = await renderView();
+    const { container } = renderView();
     const retryBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Retry');
     fireEvent.click(retryBtn!);
 
@@ -1683,18 +1691,18 @@ describe('agents session view integration', () => {
     });
   });
 
-  it('defaults title to Session when fetchedSessionData.title is empty string', async () => {
+  it('defaults title to Session when fetchedSessionData.title is empty string', () => {
     storedAtomValues['fetchedSessionData'] = { title: '', gitUrl: null, gitBranch: null };
 
-    const { container } = await renderView();
+    const { container } = renderView();
     const h1 = container.querySelector('h1');
     expect(h1).not.toBeNull();
     expect(h1!.textContent).toBe('Session');
   });
 
-  it('calls manager.destroy() on unmount', async () => {
+  it('calls manager.destroy() on unmount', () => {
     vi.useFakeTimers();
-    const { unmount } = await renderView();
+    const { unmount } = renderView();
     expect(mockManager.destroy).not.toHaveBeenCalled();
 
     unmount();
@@ -1706,10 +1714,10 @@ describe('agents session view integration', () => {
     vi.useRealTimers();
   });
 
-  it('calls switchSession again after cleanup/re-setup (StrictMode simulation)', async () => {
+  it('calls switchSession again after cleanup/re-setup (StrictMode simulation)', () => {
     vi.useFakeTimers();
 
-    const { unmount } = await renderView();
+    const { unmount } = renderView();
     // eslint-disable-next-line vitest/prefer-called-times -- current linter requires CalledOnce; avoiding contradiction
     expect(mockManager.switchSession).toHaveBeenCalledOnce();
     expect(mockManager.destroy).not.toHaveBeenCalled();
@@ -1725,7 +1733,7 @@ describe('agents session view integration', () => {
     expect(mockManager.destroy).toHaveBeenCalledOnce();
 
     // Re-mount the same session — must reconnect rather than skip via stale guard.
-    const { unmount: unmount2 } = await renderView();
+    const { unmount: unmount2 } = renderView();
     expect(mockManager.switchSession).toHaveBeenCalledTimes(2);
     expect(mockManager.clearError).toHaveBeenCalledTimes(2);
 
@@ -1736,10 +1744,9 @@ describe('agents session view integration', () => {
     vi.useRealTimers();
   });
 
-  it('preserves transport through StrictMode re-mount by cancelling deferred destroy', async () => {
+  it('preserves transport through StrictMode re-mount by cancelling deferred destroy', () => {
     vi.useFakeTimers();
-
-    const { AgentsSessionView } = await import('./agents-session-view');
+    const { AgentsSessionView } = agentsSessionView;
 
     // Wrap in React StrictMode so React double-mounts the component.
     // This simulates the production/dev StrictMode cycle where:
@@ -1780,44 +1787,44 @@ describe('agents session view integration', () => {
     variants: [],
   };
 
-  it('hides the context indicator and reserves its slot before the first assistant reply', async () => {
-    const { container } = await renderView();
+  it('hides the context indicator and reserves its slot before the first assistant reply', () => {
+    const { container } = renderView();
 
     expect(container.querySelector('[aria-label^="Context usage"]')).toBeNull();
     expect(container.querySelector('span[aria-hidden="true"].size-8')).not.toBeNull();
   });
 
-  it('hides the context indicator while the session is loading', async () => {
+  it('hides the context indicator while the session is loading', () => {
     storedAtomValues['isLoading'] = true;
     storedAtomValues['contextUsage'] = usageAtom;
-    const { container } = await renderView();
+    const { container } = renderView();
 
     expect(container.querySelector('[aria-label^="Context usage"]')).toBeNull();
   });
 
-  it('shows the context percentage when the gateway catalog knows the window', async () => {
+  it('shows the context percentage when the gateway catalog knows the window', () => {
     storedAtomValues['contextUsage'] = usageAtom;
     storedModelOptions = [gatewayModel];
-    const { container } = await renderView();
+    const { container } = renderView();
 
     const summary = container.querySelector('[aria-label^="Context usage"]');
     expect(summary?.getAttribute('aria-label')).toBe('Context usage: 12,000 / 200,000 tokens (6%)');
   });
 
-  it('shows tokens only when the context window is unknown', async () => {
+  it('shows tokens only when the context window is unknown', () => {
     storedAtomValues['contextUsage'] = { ...usageAtom, providerID: 'anthropic' };
     storedModelOptions = [gatewayModel];
-    const { container } = await renderView();
+    const { container } = renderView();
 
     const summary = container.querySelector('[aria-label^="Context usage"]');
     expect(summary?.getAttribute('aria-label')).toBe('Context usage: 12,000 tokens');
   });
 
-  it('shows the larger of the persisted and live session cost, with compaction disabled', async () => {
+  it('shows the larger of the persisted and live session cost, with compaction disabled', () => {
     storedAtomValues['contextUsage'] = usageAtom;
     storedAtomValues['totalCost'] = 1.5;
     storedAtomValues['fetchedSessionData'] = { title: 'T', totalCostMicrodollars: 2_500_000 };
-    const { container } = await renderView();
+    const { container } = renderView();
 
     expect(container.textContent).toContain('Session cost $2.5000');
     const compactBtn = [...container.querySelectorAll('button')].find(
@@ -1854,7 +1861,7 @@ describe('agents session view integration', () => {
     restoreProperty(Element.prototype, 'scrollTo', originalScrollTo);
   };
 
-  async function renderWithPicker(sessionType: string, protocol: string) {
+  function renderWithPicker(sessionType: string, protocol: string) {
     // Jsdom has no layout or scrolling; the virtualized picker needs the dialog
     // to report a viewport height before it mounts any rows.
     Element.prototype.scrollIntoView = () => {};
@@ -1877,8 +1884,21 @@ describe('agents session view integration', () => {
       refresh: 'idle',
     };
     storedAtomValues['canSend'] = true;
-    const view = await renderView();
-    return view;
+    const { AgentsSessionView } = agentsSessionView;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const tree = () =>
+      h(
+        QueryClientProvider,
+        { client },
+        h(AgentsSessionView, { kiloSessionId: 'ses-test-1', onBack: () => {} })
+      );
+    const view = render(tree());
+    return {
+      ...view,
+      rerenderView: () => {
+        view.rerender(tree());
+      },
+    };
   }
 
   // eslint-disable-next-line vitest/no-hooks, vitest/prefer-hooks-on-top -- restore DOM stubs after picker tests
@@ -1888,7 +1908,7 @@ describe('agents session view integration', () => {
 
   it('shows the session model in the composer picker for a cloud-agent session', async () => {
     storedAtomValues['sessionConfig'] = { mode: 'code', model: 'a/b' };
-    const { container } = await renderWithPicker('cloud-agent', 'unknown');
+    const { container } = renderWithPicker('cloud-agent', 'unknown');
 
     await vi.waitFor(() => {
       expect(container.querySelector('[aria-label="Model"]')).not.toBeNull();
@@ -1898,10 +1918,27 @@ describe('agents session view integration', () => {
     );
   });
 
+  it('keeps the model picker memoized across unrelated streaming updates', async () => {
+    storedAtomValues['sessionConfig'] = { mode: 'code', model: 'a/b' };
+    const { container, rerenderView } = renderWithPicker('cloud-agent', 'unknown');
+
+    await vi.waitFor(() => {
+      expect(container.querySelector('[aria-label="Model"]')).not.toBeNull();
+    });
+    const pickerRenders = mockUseModelPreferences.mock.calls.length;
+    expect(pickerRenders).toBeGreaterThan(0);
+
+    storedAtomValues['isStreaming'] = true;
+    rerenderView();
+
+    expect(container.textContent).toContain('Stop');
+    expect(mockUseModelPreferences).toHaveBeenCalledTimes(pickerRenders);
+  });
+
   it('shows the in-session override instead of the session model', async () => {
     storedAtomValues['sessionConfig'] = { mode: 'code', model: 'a/b' };
     storedAtomValues['cloudAgentModelOverride'] = { model: 'c/d' };
-    const { container } = await renderWithPicker('cloud-agent', 'unknown');
+    const { container } = renderWithPicker('cloud-agent', 'unknown');
 
     await vi.waitFor(() => {
       expect(container.querySelector<HTMLElement>('[aria-label="Model"]')?.dataset['modelId']).toBe(
@@ -1912,7 +1949,7 @@ describe('agents session view integration', () => {
 
   it('applies a pick to the cloud-agent override and persists it', async () => {
     storedAtomValues['sessionConfig'] = { mode: 'code', model: 'a/b' };
-    const { container } = await renderWithPicker('cloud-agent', 'unknown');
+    const { container } = renderWithPicker('cloud-agent', 'unknown');
 
     await vi.waitFor(() => {
       expect(container.querySelector('[aria-label="Model"]')).not.toBeNull();
@@ -1929,7 +1966,7 @@ describe('agents session view integration', () => {
   });
 
   it('applies a pick to the legacy remote override', async () => {
-    const { container } = await renderWithPicker('remote', 'legacy');
+    const { container } = renderWithPicker('remote', 'legacy');
 
     await vi.waitFor(() => {
       expect(container.querySelector('[aria-label="Model"]')).not.toBeNull();
@@ -1945,7 +1982,7 @@ describe('agents session view integration', () => {
   });
 
   it('waits for the catalog of a remote session whose CLI owns the picker', async () => {
-    const { container } = await renderWithPicker('remote', 'v1');
+    const { container } = renderWithPicker('remote', 'v1');
 
     await vi.waitFor(() => {
       expect(container.textContent).toContain('Send message');
@@ -1959,7 +1996,7 @@ describe('agents session view integration', () => {
   it('renders the picker without a stored legacy session', async () => {
     storedAtomValues['activeSessionType'] = 'cloud-agent';
     storedAtomValues['canSend'] = true;
-    const { container } = await renderView();
+    const { container } = renderView();
 
     await vi.waitFor(() => {
       expect(container.textContent).toContain('Send message');

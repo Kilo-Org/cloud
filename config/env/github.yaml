@@ -1,4 +1,4 @@
-# Non-secret GitHub Actions repository variables for Kilo-Org/cloud.
+# Non-secret GitHub Actions repository and environment variables for Kilo-Org/cloud.
 
 vars:
   AWS_BYOC_RELEASE_BAKE_ROLE_ARN:
@@ -54,6 +54,21 @@ vars:
   AWS_GITHUB_EGRESS_DEPLOY_ROLE_ARN:
     description: IAM deploy role ARN for the GitHub egress CI bootstrap stack.
     production: arn:aws:iam::098250135336:role/github-egress-ci-bootstrap-CiDeployRole-ebBsjBOLIsaE
+    targets:
+      - github:repo
+  BLACKSMITH_TEST_SELECTION:
+    description: Enable Blacksmith Selective Execution test plugins in CI workflows ('0' disables).
+    production: '1'
+    targets:
+      - github:repo
+  CI_DEPLOY_GATE:
+    description: Full-inventory deploy gate mode for CI selection ('off' disables; 'shadow' computes and prints the full inventory only; 'enforce' and 'hold' are reserved).
+    production: 'shadow'
+    targets:
+      - github:repo
+  CI_EXECUTION_RECORDS:
+    description: Emit bounded per-file CI execution records to job logs ('0' disables).
+    production: '1'
     targets:
       - github:repo
   CLOUD_AGENT_RUNTIME_ACCOUNT_ID:
@@ -130,6 +145,11 @@ vars:
     production: projects/1000529458754/locations/global/workloadIdentityPools/github-relay-deploy/providers/github-actions
     targets:
       - github:repo
+  KWF_CI_SEED_PUBLISH:
+    description: Publish the pnpm seed to the regional seed buckets ('0' skips both publish-ci-pnpm-seed jobs; '1' enables the first manual proof and the regular publication).
+    production: '1'
+    targets:
+      - github:repo
   KWF_IOS_UPLOAD_SERVICE_ACCOUNT:
     description: Google service account used by the KWF iOS upload workflow.
     production: kwf-explorer-ios-upload@kilocode.iam.gserviceaccount.com
@@ -140,18 +160,79 @@ vars:
     production: projects/1000529458754/locations/global/workloadIdentityPools/kwf-explorer-ios/providers/github-explorer-ios
     targets:
       - github:repo
+  KWF_FAST_RUNNER_LABEL:
+    description: Dedicated fast-lane scale set runner label for sidecar-free merge_group/main gate and aggregator jobs ('disabled' falls back to KWF_WARM_RUNNER_LABEL).
+    production: kwf-ss-fast-16vcpu
+    targets:
+      - github:repo
+  KWF_PR_FAST_RUNNER_LABEL:
+    description: Dedicated fast-lane scale set runner label for sidecar-free same-repo PR gate and aggregator jobs ('disabled' falls back to KWF_PR_WARM_RUNNER_LABEL).
+    production: kwf-ss-pr-fast-16vcpu
+    targets:
+      - github:repo
+  KWF_PR_WARM_RUNNER_LABEL:
+    description: Warm 16-vCPU scale set runner label for same-repo PR CI jobs ('disabled' falls back to Blacksmith).
+    production: kwf-ss-pr-warm-16vcpu
+    targets:
+      - github:repo
+  KWF_WARM_RUNNER_LABEL:
+    description: Warm 16-vCPU scale set runner label for merge_group and main CI jobs.
+    production: kwf-ss-warm-16vcpu
+    targets:
+      - github:repo
+  PROXY_BASELINE_ORIGIN:
+    description: S3 origin for BYOC proxy baseline release artifacts.
+    production: https://kilo-byoc-release-442116982024.s3.us-east-1.amazonaws.com
+    targets:
+      - github-env:byoc-proxy-production
+  PROXY_KEY_ID:
+    description: Public identifier for the BYOC proxy release signing key.
+    production: prod-2026-12
+    targets:
+      - github-env:byoc-proxy-production
+  PROXY_RELEASE_BUCKET:
+    description: S3 bucket for BYOC proxy release artifacts.
+    production: byoc-proxy-releases-b62f2c8628ebbf70
+    targets:
+      - github-env:byoc-proxy-production
+  PROXY_RELEASE_ROLE:
+    description: IAM role ARN assumed when publishing BYOC proxy releases.
+    production: arn:aws:iam::481448018896:role/byoc-proxy-production-release
+    targets:
+      - github-env:byoc-proxy-production
+  PROXY_SIGNING_KEY:
+    description: Public AWS KMS key ARN used to sign BYOC proxy release manifests in `byoc-proxy-production`.
+    allowPublicName: Public AWS KMS key ARN identifier (not signing key material) used by the BYOC proxy release workflow.
+    production: arn:aws:kms:us-east-1:481448018896:key/7f9f2f1a-76c0-48f0-b8c3-07b5d80558f9
+    targets:
+      - github-env:byoc-proxy-production
+  PROXY_STATE_BUCKET:
+    description: S3 bucket for BYOC proxy release state.
+    production: byoc-proxy-state-b62f2c8628ebbf70
+    targets:
+      - github-env:byoc-proxy-production
+  PROXY_WORKER_ORIGIN:
+    description: Cloud Agent Worker origin used by the BYOC proxy.
+    production: https://cloud-agent-next.kilosessions.ai
+    targets:
+      - github-env:byoc-proxy-production
   RUNNER_DEFAULT_LABEL:
     description: Default GitHub Actions runner label.
-    production: blacksmith-2vcpu-ubuntu-2404
+    production: blacksmith-2vcpu-ubuntu-2404-arm
     targets:
       - github:repo
   RUNNER_LARGE_LABEL:
     description: Large GitHub Actions runner label.
-    production: blacksmith-8vcpu-ubuntu-2404
+    production: blacksmith-8vcpu-ubuntu-2404-arm
     targets:
       - github:repo
   RUNNER_MEDIUM_LABEL:
     description: Medium GitHub Actions runner label.
+    production: blacksmith-4vcpu-ubuntu-2404-arm
+    targets:
+      - github:repo
+  RUNNER_X64_LABEL:
+    description: Linux x64 runner label for jobs that must build x86_64 artifacts such as pnpm seed preparation; production must stay an x64 Blacksmith label. Run the variable sync after merge.
     production: blacksmith-4vcpu-ubuntu-2404
     targets:
       - github:repo

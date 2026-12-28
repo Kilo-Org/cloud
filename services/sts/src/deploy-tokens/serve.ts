@@ -17,8 +17,9 @@ import type { DeployTokenRevokeOutcome } from '../dos/DeployTokenDO';
 import { mintDoCapability } from '../dos/capability-auth';
 import { getDeployTokenStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
-import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
+import { mintPolicyIdentityDigest, type PolicyIndex } from '../policy/load';
 import { cloudflareDeployGrant } from '../policy/schema';
+import { selectDeployTokenScriptTags } from './script-selection';
 
 const UNAVAILABLE = {
   status: 'unavailable',
@@ -82,12 +83,7 @@ export async function serveDeployToken(
     return { status: 'denied', reason: 'identity_rejected' };
   }
   const { script } = parsed.data;
-  if (
-    grant.scriptTags !== undefined &&
-    (script === undefined
-      ? grant.allowAllScripts !== true
-      : !Object.hasOwn(grant.scriptTags, script))
-  ) {
+  if (!selectDeployTokenScriptTags(grant, script).ok) {
     recordDeployTokenDenial(env, config, caller, waitUntil, 'script_not_allowed', 'create');
     return { status: 'denied', reason: 'script_not_allowed' };
   }
@@ -96,7 +92,7 @@ export async function serveDeployToken(
   // stale account-wide Bouncer policy. Grants that do not opt in have no such field.
   const requestedAt = Date.now();
   // Rollout step 2: bind the digest of the exact policy that admitted this caller.
-  const identityDigest = await policyIdentityDigest(policy);
+  const identityDigest = await mintPolicyIdentityDigest(policy);
   const result = await callCiObject({
     label: 'deploy-token',
     workload: caller.workload,
@@ -107,6 +103,8 @@ export async function serveDeployToken(
           caller: auditCaller,
           grant,
           ...(script === undefined ? {} : { script }),
+          ...(caller.attestationJti === undefined ? {} : { attestationJti: caller.attestationJti }),
+          ...(caller.attestationExp === undefined ? {} : { attestationExp: caller.attestationExp }),
           requestedAt,
           policyIdentityDigest: identityDigest,
         },

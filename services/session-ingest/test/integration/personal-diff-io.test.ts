@@ -1,5 +1,8 @@
 import { env, runInDurableObject } from 'cloudflare:test';
+import { drizzle } from 'drizzle-orm/durable-sqlite';
+import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { expect, it, vi } from 'vitest';
+import migrations from '../../drizzle/migrations';
 import { PERSONAL_DIFF_PENDING_MS } from '../../src/dos/SessionIngestDO';
 import type { Env } from '../../src/env';
 import { handleDirectIngestRequest } from '../../src/ingest/direct-ingest';
@@ -10,6 +13,10 @@ import { INGEST_CHUNK_MAX_ITEMS, MAX_INGEST_ITEM_BYTES } from '../../src/util/in
 const sessionId = (variant: string) => `ses_${variant.padEnd(26, '0')}`;
 const kiloUserId = 'fixture-personal-diff-owner';
 
+async function migrateSchema(storage: DurableObjectStorage) {
+  await migrate(drizzle(storage, { logger: false }), migrations);
+}
+
 const policy = vi.hoisted(() => ({ hosted: false, revision: 'first', moveOnPublication: false }));
 vi.mock('@kilocode/db/client', () => {
   const select = () => {
@@ -17,15 +24,35 @@ vi.mock('@kilocode/db/client', () => {
       from: () => chain,
       leftJoin: () => chain,
       where: () => chain,
-      limit: async () => [{ sessionId: sessionId('fixture') }],
-      for: async () => [
-        {
-          revision: policy.revision,
-          cloudAgentSessionId: policy.hosted ? 'hosted' : null,
-          cloudAgentSessionScopeId: null,
-          cloudAgentWorktreeId: null,
-        },
-      ],
+      // Awaited directly this is the registration lookup; the scoped ingest
+      // retirement read continues the same chain with `.for('key share')`, and
+      // `queryAccessibleSession` combines branches with `.unionAll(...)`.
+      limit: () =>
+        Object.assign(Promise.resolve([{ sessionId: sessionId('fixture') }]), {
+          for: chain.for,
+          unionAll: () =>
+            Promise.resolve([
+              {
+                sourcePriority: 1,
+                worktreeId: null,
+                organizationId: null,
+                sessionManifest: null,
+                kiloSessionId: sessionId('fixture'),
+                cloudAgentSessionScopeId: null,
+              },
+            ]),
+        }),
+      for: async (mode?: string) =>
+        mode === 'key share'
+          ? []
+          : [
+              {
+                revision: policy.revision,
+                cloudAgentSessionId: policy.hosted ? 'hosted' : null,
+                cloudAgentSessionScopeId: null,
+                cloudAgentWorktreeId: null,
+              },
+            ],
     };
     return chain;
   };
@@ -37,6 +64,18 @@ vi.mock('@kilocode/db/client', () => {
           if (policy.moveOnPublication) policy.revision = 'moved';
         },
       }),
+    }),
+    execute: async () => ({
+      rows: [
+        {
+          revision: policy.revision,
+          organizationId: null,
+          cloudAgentSessionId: policy.hosted ? 'hosted' : null,
+          cloudAgentSessionScopeId: null,
+          cloudAgentWorktreeId: null,
+          authorized: true,
+        },
+      ],
     }),
   };
   return {
@@ -206,6 +245,7 @@ it('deletes retired replay records past the SQLite bind limit in chunks', async 
   const id = sessionId('retired-chunks');
   const stub = env.SESSION_INGEST_DO.getByName(`${kiloUserId}/${id}`);
   await runInDurableObject(stub, async (instance, state) => {
+    await migrateSchema(state.storage);
     for (let index = 0; index < 150; index++) {
       state.storage.sql.exec(
         'INSERT INTO ingest_meta (key, value) VALUES (?, ?)',
@@ -234,6 +274,7 @@ it('refuses to commit a replay key that cleanup already retired', async () => {
   const key = `items/${kiloUserId}/${id}/session_diff/replayable/retired`;
   await env.SESSION_INGEST_R2.put(key, JSON.stringify([file]));
   await runInDurableObject(stub, async (_instance, state) => {
+    await migrateSchema(state.storage);
     state.storage.sql.exec(
       'INSERT INTO ingest_meta (key, value) VALUES (?, ?)',
       `replayableDiff/${key}`,
@@ -311,6 +352,7 @@ it('stops re-arming the sweep for a live diff whose source expired', async () =>
   const key = `items/${kiloUserId}/${id}/session_diff/replayable/current`;
   await env.SESSION_INGEST_R2.put(key, JSON.stringify([file]));
   await runInDurableObject(stub, async (instance, state) => {
+    await migrateSchema(state.storage);
     state.storage.sql.exec(
       'INSERT INTO ingest_items (item_id, item_type, item_data, item_data_r2_key) VALUES (?, ?, ?, ?)',
       'session_diff',
@@ -362,6 +404,7 @@ it('keeps the sweep armed while a live replay source remains, then reclaims it',
   await env.SESSION_INGEST_R2.put(source, 'source');
   await env.SESSION_INGEST_R2.put(key, 'staged');
   await runInDurableObject(stub, async (instance, state) => {
+    await migrateSchema(state.storage);
     state.storage.sql.exec(
       'INSERT INTO ingest_meta (key, value) VALUES (?, ?)',
       `replayableDiff/${key}`,
@@ -413,6 +456,7 @@ it('does not retire a replay staged inside the materialization grace window', as
   const stub = env.SESSION_INGEST_DO.getByName(`${kiloUserId}/${id}`);
   const key = `items/${kiloUserId}/${id}/session_diff/replayable/fresh`;
   await runInDurableObject(stub, async (instance, state) => {
+    await migrateSchema(state.storage);
     state.storage.sql.exec(
       'INSERT INTO ingest_meta (key, value) VALUES (?, ?)',
       `replayableDiff/${key}`,
@@ -444,6 +488,7 @@ it('retires a replay record whose staging source is gone', async () => {
   const key = `items/${kiloUserId}/${id}/session_diff/replayable/abandoned`;
   await env.SESSION_INGEST_R2.put(key, 'staged');
   await runInDurableObject(stub, async (instance, state) => {
+    await migrateSchema(state.storage);
     state.storage.sql.exec(
       'INSERT INTO ingest_meta (key, value) VALUES (?, ?)',
       `replayableDiff/${key}`,

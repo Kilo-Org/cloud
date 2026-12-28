@@ -1,6 +1,5 @@
 import { createExecutionContext, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { JWKS_PATH } from '@kilocode/sts-contracts';
-import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   TOKEN_JWKS_CACHE_MS,
@@ -8,42 +7,25 @@ import {
   TOKEN_KEY_SET_RETRY_MS,
   TOKEN_SIGNER_SHARDS,
 } from '../../src/constants';
-import { getTokenKeySetStub, getTokenSignerStub } from '../../src/dos/stubs';
 import { DOCUMENT_PREFIX, TokenKeySetDO, documentName } from '../../src/dos/TokenKeySetDO';
 import { TokenSignerDO } from '../../src/dos/TokenSignerDO';
 import { handleRequest } from '../../src/http';
-import { stubOfflineNetwork } from './manager';
-import { resetTokenKeySetObject, resetTokenSignerObject } from './reset';
 import { config, env } from './test-env';
+import {
+  deleteKeySetAlarm,
+  keySet,
+  resetTokenKeySetState,
+  storedAlarm,
+  storedLists,
+  unusedKid,
+} from './token-key-set-support';
 
-const keySet = () => getTokenKeySetStub(env, config);
-
-beforeEach(async () => {
-  stubOfflineNetwork();
-  for (let shard = 0; shard < TOKEN_SIGNER_SHARDS; shard += 1) {
-    await resetTokenSignerObject(getTokenSignerStub(env, config, shard));
-  }
-  await resetTokenKeySetObject(keySet());
-});
+beforeEach(resetTokenKeySetState);
 
 afterEach(async () => {
   vi.restoreAllMocks();
-  await runInDurableObject(keySet(), (_instance, state) => state.storage.deleteAlarm());
+  await deleteKeySetAlarm();
 });
-
-const unusedKid = () => bytesToBase64url(crypto.getRandomValues(new Uint8Array(32)));
-
-function storedLists(): Promise<string[]> {
-  return runInDurableObject(keySet(), async (_instance, state) =>
-    [...(await state.storage.list<{ revokedKids: string }>({ prefix: DOCUMENT_PREFIX })).values()]
-      .map(document => document.revokedKids)
-      .sort()
-  );
-}
-
-function storedAlarm(): Promise<number | null> {
-  return runInDurableObject(keySet(), (_instance, state) => state.storage.getAlarm());
-}
 
 /** Blocks the first `documentName` digest of `message` until the returned release is called. */
 function holdDigest(message: string) {
@@ -140,7 +122,39 @@ it('does not write back a list a newer read pushed out while a read waited on it
   expect(answer).toMatchObject({ status: 'ok', stale: false });
   expect(shardCallsWhileJoined).toBeGreaterThanOrEqual(TOKEN_SIGNER_SHARDS);
   expect(shardCallsWhileJoined).toBeLessThan(2 * TOKEN_SIGNER_SHARDS);
-  expect(await storedLists()).toEqual([second, third].sort());
+  expect(await storedLists({ sort: true })).toEqual([second, third].sort());
+});
+
+it('rebuilds a list invalidated during an alarm run whose own alarm joined that run', async () => {
+  await keySet().read([unusedKid()]);
+  await keySet().read([unusedKid()]);
+
+  // Hold the first list's rebuild, so the invalidation replaces the second one before its turn.
+  const getJwks = TokenSignerDO.prototype.getJwks;
+  let started = false;
+  let released = false;
+  vi.spyOn(TokenSignerDO.prototype, 'getJwks').mockImplementation(async function (
+    this: TokenSignerDO
+  ) {
+    started = true;
+    while (!released) await scheduler.wait(5);
+    return await getJwks.call(this);
+  });
+  const stale = await runInDurableObject(keySet(), async (instance, state) => {
+    await instance.invalidate(0);
+    const running = instance.alarm();
+    while (!started) await scheduler.wait(5);
+    await instance.invalidate(0);
+    // The joined call below stands for this alarm firing; nothing else is left to wake the object.
+    await state.storage.deleteAlarm();
+    const joined = instance.alarm();
+    released = true;
+    await Promise.all([running, joined]);
+    const documents = await state.storage.list<{ stale: boolean }>({ prefix: DOCUMENT_PREFIX });
+    return [...documents.values()].map(document => document.stale);
+  });
+
+  expect(stale).toEqual([false, false]);
 });
 
 it('keeps a due alarm that has not run yet when a read of another list asks for a later one', async () => {
@@ -264,7 +278,7 @@ it('keeps the most recently stored lists across a restart', async () => {
 
   const third = unusedKid();
   await keySet().read([third]);
-  expect(await storedLists()).toEqual([second, third].sort());
+  expect(await storedLists({ sort: true })).toEqual([second, third].sort());
 });
 
 it('writes no read mark for a list a newer read evicted while the mark resolved', async () => {

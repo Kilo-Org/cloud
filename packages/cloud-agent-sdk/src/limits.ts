@@ -1,11 +1,10 @@
 /**
  * Maximum prompt length (in characters) accepted by the cloud agent.
  *
- * Mirrors the server-side cap in `services/cloud-agent-next/src/schema.ts`
- * (`Limits.MAX_PROMPT_LENGTH`). Every client enforces the same limit so a
- * composer never silently drops text the worker would have accepted.
+ * Re-exported from `@kilocode/app-shared/cloud-agent` so the client SDK, the
+ * worktree review serializer, and the worker schema share one source of truth.
  */
-export const CLOUD_AGENT_PROMPT_MAX_LENGTH = 100_000;
+export { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/app-shared/cloud-agent';
 
 /**
  * Longest single preparation step-output delta accepted on the wire, in
@@ -15,11 +14,18 @@ export const CLOUD_AGENT_PROMPT_MAX_LENGTH = 100_000;
 export const PREPARATION_OUTPUT_MAX_LENGTH = 65_536;
 
 /**
- * Most recent step-output bytes a client retains per preparation step. Mirrors
- * the server-side tail in `services/cloud-agent-next/src/session/preparation-history.ts`,
- * which keeps the last 65,536 UTF-8 bytes of a running setup command.
+ * Most recent step-output bytes retained per preparation step. Both the client
+ * SDK schemas and the worker preparation history keep the last 65,536 UTF-8
+ * bytes of a running setup command.
  */
 export const PREPARATION_OUTPUT_TAIL_MAX_BYTES = 65_536;
+
+/**
+ * Largest accepted preparation snapshot capture time, as an integer Unix epoch
+ * millisecond timestamp. Shared by the SDK schemas and worker preparation
+ * history so both reject larger values before storage.
+ */
+export const PREPARATION_SNAPSHOT_TIMESTAMP_MAX = 8_640_000_000_000_000;
 
 /**
  * Retained live-transport work a native session keeps while it awaits parsing and replay, in
@@ -39,6 +45,43 @@ export const NATIVE_SYNC_RETAINED_WORK_FRAMES = 1024;
  * maximum-size blob (the service caps one at 8 MiB) with room to spare.
  */
 export const NATIVE_SNAPSHOT_BLOB_CACHE_BYTES = 32 * 1024 * 1024;
+
+/** Largest JSON body one native sync exchange accepts. The service caps one blob at 8 MiB. */
+export const NATIVE_SYNC_JSON_MAX_BYTES = 16 * 1024 * 1024;
+
+/** Largest error body one native sync exchange reads for its error code. */
+export const NATIVE_SYNC_ERROR_MAX_BYTES = 64 * 1024;
+
+/** Retained memory of the published live-event ring, in UTF-16 bytes of the raw frames. */
+export const NATIVE_SYNC_EVENT_RING_BYTES = 4 * 1024 * 1024;
+
+/**
+ * Commands whose status a native session keeps. Past this the oldest settled ones leave; a
+ * command still in flight never does.
+ */
+export const NATIVE_SYNC_TRACKED_COMMANDS = 256;
+
+/**
+ * Distinct attachment bodies one native snapshot downloads, by count and raw size. The newest
+ * attachments are kept, and the rest are reported unavailable.
+ */
+export const NATIVE_SNAPSHOT_ASSET_MAX_COUNT = 1024;
+export const NATIVE_SNAPSHOT_ASSET_MAX_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Bounds on what live frames may accumulate, in characters: one content part, one message, and
+ * the whole transcript, which drops its oldest messages first. The last two count what live
+ * frames added, not what a snapshot loaded.
+ */
+export const NATIVE_PART_TEXT_MAX_LENGTH = 2 * 1024 * 1024;
+export const NATIVE_MESSAGE_CONTENT_MAX_LENGTH = 16 * 1024 * 1024;
+export const NATIVE_TRANSCRIPT_MAX_LENGTH = 64 * 1024 * 1024;
+
+/** Content parts one message may gain from live events. */
+export const NATIVE_MESSAGE_MAX_PARTS = 4096;
+
+/** Largest inbound WebSocket text frame, in characters, that is parsed. */
+export const INBOUND_FRAME_MAX_LENGTH = 16 * 1024 * 1024;
 
 /**
  * Longest the CLI live transport waits for one snapshot page read before it

@@ -1,8 +1,4 @@
-import {
-  GithubAppTokenRequestSchema,
-  type GithubAppTokenResult,
-  type GithubAppPermissionLevel,
-} from '@kilocode/sts-contracts';
+import { GithubAppTokenRequestSchema, type GithubAppTokenResult } from '@kilocode/sts-contracts';
 import { recordDenial, type GithubAppTokenDenialReason } from '../audit/denials';
 import type { WaitUntil } from '../broker';
 import type { CiCaller } from '../ci-serve';
@@ -14,8 +10,9 @@ import {
 import { mintDoCapability } from '../dos/capability-auth';
 import { getGithubAppTokenStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
-import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
-import { githubAppTokenGrants, type GithubAppTokenGrant } from '../policy/schema';
+import { mintPolicyIdentityDigest, type PolicyIndex } from '../policy/load';
+import { githubAppTokenGrants } from '../policy/schema';
+import { selectGithubAppTokenGrant } from './grants';
 
 const UNAVAILABLE = {
   status: 'unavailable',
@@ -40,71 +37,16 @@ export function recordGithubAppTokenDenial(
 }
 
 /**
- * Narrows a caller's request to its policy's grant. A repository the grant does not list, or a
- * permission the grant does not carry at the asked level, refuses the whole request; nothing is
- * widened. A missing field takes the grant's full list. GitHub repository names compare without
- * case, and the policy's spelling is what STS sends and audits.
- */
-function narrowGrant(
-  grant: GithubAppTokenGrant,
-  request: { repositories?: string[]; permissions?: Record<string, GithubAppPermissionLevel> }
-): { repositories: string[]; permissions: Record<string, GithubAppPermissionLevel> } | null {
-  const listed = new Map(grant.repositories.map(name => [name.toLowerCase(), name]));
-  const repositories: string[] = [];
-  for (const name of request.repositories ?? grant.repositories) {
-    const canonical = listed.get(name.toLowerCase());
-    if (canonical === undefined) return null;
-    repositories.push(canonical);
-  }
-  const allowedPermissions: Readonly<Record<string, GithubAppPermissionLevel | undefined>> =
-    grant.permissions;
-  const permissions: Record<string, GithubAppPermissionLevel> = {};
-  for (const [name, level] of Object.entries(request.permissions ?? grant.permissions)) {
-    const allowed = allowedPermissions[name];
-    if (allowed === undefined) return null;
-    if (level === 'write' && allowed !== 'write') return null;
-    permissions[name] = level;
-  }
-  if (Object.keys(permissions).length === 0) return null;
-  return { repositories, permissions };
-}
-
-/**
- * Matches a request against one `github-app-token` entry of the policy. Never unions repositories
- * or permissions across entries. When a policy lists more than one entry, the caller must name
- * `repositories` explicitly so the request binds to one entry alone.
- */
-function selectGrant(
-  grants: readonly GithubAppTokenGrant[],
-  request: { repositories?: string[]; permissions?: Record<string, GithubAppPermissionLevel> }
-): {
-  grant: GithubAppTokenGrant;
-  repositories: string[];
-  permissions: Record<string, GithubAppPermissionLevel>;
-} | null {
-  if (grants.length === 1) {
-    const only = grants[0];
-    if (only === undefined) return null;
-    const narrowed = narrowGrant(only, request);
-    return narrowed === null ? null : { grant: only, ...narrowed };
-  }
-  if (request.repositories === undefined) return null;
-  for (const grant of grants) {
-    const narrowed = narrowGrant(grant, request);
-    if (narrowed !== null) return { grant, ...narrowed };
-  }
-  return null;
-}
-
-/**
  * A GitHub App installation token for a verified caller: the policy must list at least one
- * `github-app-token` grant (default deny; the loader admits one only on a GitHub policy bound to
- * a protected environment on `main`, or on a production Vercel or GCP policy with strictly
- * read-only permissions). The caller may ask for a subset of one grant entry, never more and never a union
- * across entries. Then one object hop, bounded by
- * `GITHUB_APP_TOKEN_OBJECT_DEADLINE_MS` and never retried (a creation may have made a token),
- * which enforces the workload's limits, signs the App JWT, mints the token and commits its audit
- * row.
+ * `github-app-token` grant (default deny). The loader admits one on a GitHub policy bound to a
+ * protected environment on `main`, or off `main` when the policy is pinned exactly to the grant's
+ * workload, repository, ids, environment, ref, workflow file, events, secrets and permissions.
+ * It also admits one on a production Vercel or GCP policy with strictly read-only permissions,
+ * except for the schema's pinned GCP workload exception, which is capped to its allowed write
+ * permissions. The caller may ask for a subset of one grant entry, never more and never a union
+ * across entries. Then one object hop, bounded by `GITHUB_APP_TOKEN_OBJECT_DEADLINE_MS` and never
+ * retried (a creation may have made a token), which enforces the workload's limits, signs the App
+ * JWT, mints the token and commits its audit row.
  */
 export async function serveGithubAppToken(
   env: Env,
@@ -132,7 +74,7 @@ export async function serveGithubAppToken(
     recordGithubAppTokenDenial(env, config, caller, waitUntil, 'identity_rejected');
     return { status: 'denied', reason: 'identity_rejected' };
   }
-  const matched = selectGrant(grants, parsed.data);
+  const matched = selectGithubAppTokenGrant(grants, parsed.data);
   if (matched === null) {
     recordGithubAppTokenDenial(env, config, caller, waitUntil, 'request_exceeds_grant');
     return { status: 'denied', reason: 'request_exceeds_grant' };
@@ -140,7 +82,7 @@ export async function serveGithubAppToken(
 
   const requestedAt = Date.now();
   // Rollout step 2: bind the digest of the exact policy that admitted this caller.
-  const identityDigest = await policyIdentityDigest(policy);
+  const identityDigest = await mintPolicyIdentityDigest(policy);
   const result = await callCiObject({
     label: 'github app token',
     workload: caller.workload,
@@ -152,6 +94,8 @@ export async function serveGithubAppToken(
           grant: matched.grant,
           repositories: matched.repositories,
           permissions: matched.permissions,
+          ...(caller.attestationJti === undefined ? {} : { attestationJti: caller.attestationJti }),
+          ...(caller.attestationExp === undefined ? {} : { attestationExp: caller.attestationExp }),
           requestedAt,
           policyIdentityDigest: identityDigest,
         },

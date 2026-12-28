@@ -12,6 +12,7 @@ import {
 } from '@kilocode/cloud-agent-profile';
 import {
   CLOUDFLARE_CONTAINERS_DEFAULT_INSTANCE,
+  CLOUDFLARE_CONTAINERS_INSTANCES,
   type CloudflareContainersInstance,
   getSandboxAllocationInstance,
   getSandboxAllocationProvider,
@@ -38,7 +39,7 @@ export const environmentBuildTargetSchema = z.discriminatedUnion('provider', [
   z
     .object({
       provider: z.literal('cloudflare-containers'),
-      instance: z.enum(['standard-3', 'standard-4']),
+      instance: z.enum(CLOUDFLARE_CONTAINERS_INSTANCES),
     })
     .strict(),
   // Legacy decode only: a build admitted on the retired Vercel BYOC compute.

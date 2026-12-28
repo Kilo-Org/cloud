@@ -1,6 +1,7 @@
 import { getUniqueViolationConstraint } from '@/lib/db-errors';
 import { NextResponse } from 'next/server';
 import { addBreadcrumb, captureException } from '@sentry/nextjs';
+import { runAfterResponse } from '@/lib/after-response';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import type { MergeRequestPayload } from '../webhook-schemas';
 import { GITLAB_ACTION, PLATFORM } from '@/lib/integrations/core/constants';
@@ -38,6 +39,7 @@ import { resolveGitLabCommitStatusRef } from '../commit-status-ref';
 import { z } from 'zod';
 import { resolveMergeRequestHeadRef } from './merge-request-checkout-ref';
 import { automatedReviewBranchExclusion } from '@/lib/code-reviews/core/branch-exclusions';
+import { CreateReviewParamsSchema } from '@/lib/code-reviews/core/schemas';
 import { logBranchExclusionSkip } from '@/lib/code-reviews/core/branch-exclusion-log';
 import { codeReviewWorkerClient } from '@/lib/code-reviews/client/code-review-worker-client';
 import {
@@ -53,6 +55,7 @@ import {
   logAutomatedReviewAdmissionSkipped,
   readAutomatedReviewAdmission,
 } from '@/lib/code-reviews/core/organization-admission';
+import { CODE_REVIEW_CANCELLATION_MESSAGES } from '@kilocode/app-shared/code-review';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import {
   isPullRequestClosedCancellation,
@@ -60,14 +63,14 @@ import {
 } from '@/lib/code-reviews/retry-review';
 import type { GitLabCredentialActor } from '../credential-broker-client';
 
-const SUPERSEDED_BY_NEW_PUSH_REASON = 'Superseded by new push';
-const DUPLICATE_MERGE_CONTINUATION_REASON = 'Superseded by duplicate merge-commit continuation';
+const SUPERSEDED_BY_NEW_PUSH_REASON = CODE_REVIEW_CANCELLATION_MESSAGES.supersededByNewPush;
+const DUPLICATE_MERGE_CONTINUATION_REASON =
+  CODE_REVIEW_CANCELLATION_MESSAGES.supersededByDuplicateMergeCommitContinuation;
 
 type ProjectWebhookBinding = {
   integration: PlatformIntegration;
   projectId: number;
   instanceUrl: string;
-  claimDelivery: () => Promise<boolean>;
 };
 
 const gitLabWebhookMergeRequestIdentity = z.object({
@@ -305,6 +308,20 @@ export async function handleMergeRequestCodeReview(
       });
       return NextResponse.json({ message: 'No head commit found' }, { status: 400 });
     }
+    if (!CreateReviewParamsSchema.shape.headSha.safeParse(headSha).success) {
+      logExceptInTest('Invalid head commit SHA in MR payload:', {
+        mr_iid: mr.iid,
+        project: project.path_with_namespace,
+      });
+      return NextResponse.json({ message: 'Invalid head commit SHA' }, { status: 400 });
+    }
+    if (!CreateReviewParamsSchema.shape.prUrl.safeParse(mr.url).success) {
+      logExceptInTest('Invalid merge request URL in MR payload:', {
+        mr_iid: mr.iid,
+        project: project.path_with_namespace,
+      });
+      return NextResponse.json({ message: 'Invalid merge request URL' }, { status: 400 });
+    }
 
     let providerRepositoryId: string | undefined;
     // Recovery runs first: a stored credential that is missing or broken is re-provisioned under
@@ -341,9 +358,6 @@ export async function handleMergeRequestCodeReview(
           { message: 'Merge request no longer matches webhook' },
           { status: 200 }
         );
-      }
-      if (!(await binding.claimDelivery())) {
-        return NextResponse.json({ message: 'Duplicate event' }, { status: 200 });
       }
       providerRepositoryId = buildGitLabPlatformRepositoryId(binding);
     }
@@ -691,29 +705,29 @@ export async function handleMergeRequestCodeReview(
       }
     }
 
-    // Review is created with status='pending' and dispatch will pick it up if slots available
-    try {
-      const dispatchResult = await tryDispatchPendingReviews(owner);
-
-      logExceptInTest(`Dispatch attempt for ${project.path_with_namespace}!${mr.iid}`, {
-        reviewId,
-        dispatched: dispatchResult.dispatched,
-        notDispatched: dispatchResult.notDispatched,
-        activeCount: dispatchResult.activeCount,
-      });
-    } catch (dispatchError) {
-      logExceptInTest('Error during dispatch:', dispatchError);
-      captureException(dispatchError, {
-        tags: { source: 'merge_request_webhook_dispatch' },
-        extra: {
+    await runAfterResponse(
+      async () => {
+        const dispatchResult = await tryDispatchPendingReviews(owner);
+        logExceptInTest(`Dispatch attempt for ${project.path_with_namespace}!${mr.iid}`, {
           reviewId,
-          project: project.path_with_namespace,
-          mrIid: mr.iid,
-          owner,
-        },
-      });
-      // Don't throw - review record created as pending, will be picked up later
-    }
+          dispatched: dispatchResult.dispatched,
+          notDispatched: dispatchResult.notDispatched,
+          activeCount: dispatchResult.activeCount,
+        });
+      },
+      dispatchError => {
+        logExceptInTest('Error during dispatch:', dispatchError);
+        captureException(dispatchError, {
+          tags: { source: 'merge_request_webhook_dispatch' },
+          extra: {
+            reviewId,
+            project: project.path_with_namespace,
+            mrIid: mr.iid,
+            owner,
+          },
+        });
+      }
+    );
 
     return NextResponse.json(
       {

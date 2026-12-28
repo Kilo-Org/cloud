@@ -1,38 +1,133 @@
 export type UploadedGzipPart = { partNumber: number; etag: string; sizeBytes: number };
 
+export const DEFAULT_UPLOAD_CONCURRENCY = 3;
+
 export async function uploadGzipStream(input: {
   stream: ReadableStream<Uint8Array>;
   partBytes: number;
+  maxConcurrency?: number;
   uploadPart: (partNumber: number, value: Uint8Array) => Promise<{ etag: string }>;
 }): Promise<UploadedGzipPart[]> {
-  const reader = input.stream.getReader();
-  const uploaded: UploadedGzipPart[] = [];
-  let partNumber = 1;
-  let buffer = new Uint8Array(input.partBytes);
-  let used = 0;
-
-  const flush = async (size: number) => {
-    const value = size === input.partBytes ? buffer : buffer.slice(0, size);
-    const part = await input.uploadPart(partNumber, value);
-    uploaded.push({ partNumber, etag: part.etag, sizeBytes: size });
-    partNumber += 1;
-    buffer = new Uint8Array(input.partBytes);
-    used = 0;
-  };
-
-  while (true) {
-    const result = await reader.read();
-    if (result.done) break;
-    let offset = 0;
-    while (offset < result.value.byteLength) {
-      const length = Math.min(input.partBytes - used, result.value.byteLength - offset);
-      buffer.set(result.value.subarray(offset, offset + length), used);
-      used += length;
-      offset += length;
-      if (used === input.partBytes) await flush(input.partBytes);
-    }
+  const partBytes = input.partBytes;
+  const maxConcurrency = input.maxConcurrency ?? DEFAULT_UPLOAD_CONCURRENCY;
+  if (!Number.isInteger(partBytes) || partBytes <= 0) {
+    throw new RangeError(`partBytes must be a positive integer, received ${partBytes}`);
+  }
+  if (!Number.isInteger(maxConcurrency) || maxConcurrency <= 0) {
+    throw new RangeError(`maxConcurrency must be a positive integer, received ${maxConcurrency}`);
   }
 
-  if (used > 0) await flush(used);
+  const reader = input.stream.getReader();
+  const uploaded: UploadedGzipPart[] = [];
+  const inFlight = new Set<Promise<void>>();
+  let partNumber = 1;
+  let buffer: Uint8Array | null = null;
+  let used = 0;
+  let hasError = false;
+  let firstError: unknown;
+  let uploadFailed = false;
+  const cancellation: { promise: Promise<void> | null } = { promise: null };
+
+  const failUpload = (error: unknown) => {
+    if (uploadFailed) return;
+    uploadFailed = true;
+    if (!hasError) {
+      hasError = true;
+      firstError = error;
+    }
+    try {
+      cancellation.promise = Promise.resolve(reader.cancel(error)).catch(() => {});
+    } catch {
+      cancellation.promise = null;
+    }
+  };
+
+  const startUpload = (number: number, value: Uint8Array, sizeBytes: number) => {
+    let resolveTracked!: () => void;
+    const tracked = new Promise<void>(resolve => {
+      resolveTracked = resolve;
+    });
+    inFlight.add(tracked);
+    const settle = () => {
+      inFlight.delete(tracked);
+      resolveTracked();
+    };
+    try {
+      void Promise.resolve(input.uploadPart(number, value)).then(
+        part => {
+          uploaded.push({ partNumber: number, etag: part.etag, sizeBytes });
+          settle();
+        },
+        (error: unknown) => {
+          failUpload(error);
+          settle();
+        }
+      );
+    } catch (error) {
+      failUpload(error);
+      settle();
+    }
+  };
+
+  const waitForSlot = async () => {
+    while (inFlight.size >= maxConcurrency && !hasError) {
+      await Promise.race(inFlight);
+    }
+  };
+
+  try {
+    try {
+      while (!hasError) {
+        const result = await reader.read();
+        if (hasError) break;
+        if (result.done) break;
+
+        const chunk = result.value;
+        let offset = 0;
+        while (offset < chunk.byteLength && !hasError) {
+          if (buffer === null) {
+            if (inFlight.size >= maxConcurrency) await waitForSlot();
+            if (hasError) break;
+            buffer = new Uint8Array(partBytes);
+          }
+          const length = Math.min(partBytes - used, chunk.byteLength - offset);
+          buffer.set(chunk.subarray(offset, offset + length), used);
+          used += length;
+          offset += length;
+          if (used === partBytes) {
+            const value = buffer;
+            buffer = null;
+            used = 0;
+            startUpload(partNumber, value, partBytes);
+            partNumber += 1;
+          }
+        }
+      }
+
+      if (!hasError && used > 0 && buffer !== null) {
+        const sizeBytes = used;
+        const value = buffer.slice(0, sizeBytes);
+        buffer = null;
+        used = 0;
+        startUpload(partNumber, value, sizeBytes);
+        partNumber += 1;
+      }
+    } catch (error) {
+      if (!hasError) {
+        hasError = true;
+        firstError = error;
+      }
+    }
+
+    while (inFlight.size > 0) {
+      await Promise.all(inFlight);
+    }
+    if (cancellation.promise !== null) await cancellation.promise;
+    if (hasError) throw firstError;
+  } finally {
+    reader.releaseLock();
+  }
+
+  uploaded.sort((a, b) => a.partNumber - b.partNumber);
   return uploaded;
 }

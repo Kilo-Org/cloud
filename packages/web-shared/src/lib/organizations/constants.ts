@@ -5,7 +5,17 @@ export const TOPUP_STATUS_PENDING = 'pending';
 export const TOPUP_CANCELED_QUERY_STRING_KEY = 'topup-canceled';
 // Default daily usage limit for members when accepting invitations
 export const DEFAULT_MEMBER_DAILY_LIMIT_USD = 25.0;
+export const MAX_DAILY_LIMIT_USD = 2000;
+export const MAX_MONTHLY_LIMIT_USD = 100_000;
 export const STRIPE_SUB_QUERY_STRING_KEY = 'subscription_session_id';
+
+export const MIN_ORGANIZATION_SEATS = 1;
+export const MAX_ORGANIZATION_SEATS = 100;
+export const MAX_ORGANIZATION_SEATS_MESSAGE = `If you want to create more than ${MAX_ORGANIZATION_SEATS} seats please contact our enterprise support team.`;
+
+export function clampOrganizationSeatCount(count: number): number {
+  return Math.min(MAX_ORGANIZATION_SEATS, Math.max(MIN_ORGANIZATION_SEATS, count));
+}
 
 import type {
   BillingCycle,
@@ -26,6 +36,11 @@ export function annualTotal(plan: OrganizationPlan): number {
   return SEAT_PRICING[plan].annual * 12;
 }
 
+export function annualDiscountPercent(plan: OrganizationPlan): number {
+  const { monthly, annual } = SEAT_PRICING[plan];
+  return Math.round(((monthly - annual) / monthly) * 100);
+}
+
 // Legacy aliases — prefer seatPrice(plan, cycle) in new code
 export const TEAM_SEAT_PRICE_MONTHLY_BILLED_MONTHLY_USD = SEAT_PRICING.teams.monthly;
 export const TEAM_SEAT_PRICE_MONTHLY_BILLED_ANNUALLY_USD = SEAT_PRICING.teams.annual;
@@ -35,5 +50,3 @@ export const ENTERPRISE_SEAT_PRICE_MONTHLY_BILLED_ANNUALLY_USD = SEAT_PRICING.en
 export const ENTERPRISE_SEAT_PRICE_YEARLY_BILLED_ANNUALLY_USD = SEAT_PRICING.enterprise.annual * 12;
 export const TEAM_SEAT_PRICE_MONTHLY_USD = SEAT_PRICING.teams.annual;
 export const ENTERPRISE_SEAT_PRICE_MONTHLY_USD = SEAT_PRICING.enterprise.annual;
-
-export const KILO_ORGANIZATION_ID = '9d278969-5453-4ae3-a51f-a8d2274a7b56';

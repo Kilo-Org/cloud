@@ -1,4 +1,5 @@
 import { createSessionCallerForUser } from '@/routers/test-utils';
+import { PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES } from '@kilocode/organization-entitlement';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   admin_action_audit_logs,
@@ -9,6 +10,8 @@ import {
   organization_membership_removals,
   organization_memberships,
   organization_service_fee_exemptions,
+  organization_sso_domains,
+  user_auth_provider,
   platform_integrations,
   kilo_pass_org_agreements,
   kilo_pass_org_allocation_plans,
@@ -16,19 +19,38 @@ import {
   kilo_pass_org_issuance_snapshots,
   kilo_pass_org_term_versions,
   cli_sessions_v2,
+  kiloclaw_instances,
+  shared_cloud_agent_sessions,
+  uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { eq, and, inArray, lt, sql } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
+import { disconnectLeavingFamilyReviewLinks } from '@/lib/integrations/github/review-family-cleanup';
 import {
   addUserToOrganization,
   markOrganizationAsDeleted,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { invalidateOrganizationSessionAccess } from '@/lib/session-ingest-client';
 import { closeCloudAgentOrgStreams } from '@/lib/cloud-agent-next/cloud-agent-internal-api';
+import {
+  getCachedCreditCategoryStats,
+  invalidateCreditCategoryStatsCache,
+  type CreditCategoryAggregateStats,
+} from '@/lib/admin/credit-category-stats';
 
 const mockAfterResponse = jest.fn(async (_work: () => void | Promise<void>) => {});
+const mockDestroy = jest.fn().mockResolvedValue({ ok: true });
+
+jest.mock('@/lib/kiloclaw/kiloclaw-internal-client', () => ({
+  KiloClawInternalClient: jest.fn().mockImplementation(() => ({ destroy: mockDestroy })),
+}));
+
+jest.mock('@/lib/integrations/github/review-family-cleanup', () => ({
+  disconnectLeavingFamilyReviewLinks: jest.fn().mockResolvedValue(undefined),
+}));
 
 jest.mock('@/lib/session-ingest-client', () => ({
   invalidateOrganizationSessionAccess: jest.fn().mockResolvedValue(undefined),
@@ -53,7 +75,7 @@ jest.mock('@/lib/workos', () => {
 const { __getGroup: getWorkOsGroup } = jest.requireMock<{ __getGroup: jest.Mock }>('@/lib/workos');
 
 import { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
-import { KiloPassOrgBonusMode } from '@kilocode/db/schema-types';
+import { KiloPassOrgBonusMode, OrganizationPlanSchema } from '@kilocode/db/schema-types';
 import { fetchExpiringTransactionsForOrganization } from '@kilocode/web-shared/lib/creditExpiration';
 import type { User, Organization } from '@kilocode/db/schema';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
@@ -64,11 +86,69 @@ jest.mock('@/lib/organizations/organization-billing', () => ({
 }));
 
 import { syncOrganizationStripeRootMetadata } from '@/lib/organizations/organization-billing';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 
 async function runScheduledAfterResponse(): Promise<void> {
   const callbacks = mockAfterResponse.mock.calls.map(([callback]) => callback);
   mockAfterResponse.mockClear();
   await Promise.all(callbacks.map(callback => callback()));
+}
+
+type CreditStatsSummary = {
+  credit_count: number;
+  total_dollars: number;
+};
+
+function summarizeCreditStats(stats: CreditCategoryAggregateStats[]): CreditStatsSummary {
+  return stats.reduce(
+    (summary, entry) => ({
+      credit_count: summary.credit_count + entry.credit_count,
+      total_dollars: summary.total_dollars + entry.total_dollars,
+    }),
+    { credit_count: 0, total_dollars: 0 }
+  );
+}
+
+function summarizeCategoryStats(stats: CreditCategoryAggregateStats[]): CreditStatsSummary {
+  const entry = stats.find(row => row.credit_category === 'organization_custom');
+  return {
+    credit_count: entry?.credit_count ?? 0,
+    total_dollars: entry?.total_dollars ?? 0,
+  };
+}
+
+async function waitForLockWaiter(holderPid: number): Promise<void> {
+  for (let attempt = 0; attempt < 2000; attempt++) {
+    const waiting = await db.execute<{ pid: number }>(sql`
+      SELECT pid FROM pg_stat_activity
+      WHERE datname = current_database()
+        AND wait_event_type = 'Lock'
+        AND ${holderPid} = ANY(pg_blocking_pids(pid))
+    `);
+    if (waiting.rows[0]) return;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  throw new Error('No writer queued behind the membership lock holder');
+}
+
+async function cleanupHierarchyFixtures(subjectIds: string[], organizationIds: string[]) {
+  await clearUtsCopyFixtures(subjectIds);
+  await db
+    .delete(uts_web_authority_versions)
+    .where(
+      and(
+        eq(uts_web_authority_versions.stream, 'organization'),
+        inArray(uts_web_authority_versions.subject, organizationIds)
+      )
+    );
+  await db
+    .delete(organization_memberships)
+    .where(inArray(organization_memberships.organization_id, organizationIds));
+  await db
+    .update(organizations)
+    .set({ parent_organization_id: null })
+    .where(inArray(organizations.id, organizationIds));
+  await db.delete(organizations).where(inArray(organizations.id, organizationIds));
 }
 
 let adminUser: User;
@@ -79,8 +159,12 @@ let testOrganization: Organization;
 describe('organization admin router', () => {
   beforeEach(() => {
     mockAfterResponse.mockClear();
+    mockDestroy.mockReset();
+    mockDestroy.mockResolvedValue({ ok: true });
     jest.mocked(invalidateOrganizationSessionAccess).mockClear();
     jest.mocked(closeCloudAgentOrgStreams).mockClear();
+    jest.mocked(disconnectLeavingFamilyReviewLinks).mockReset();
+    jest.mocked(disconnectLeavingFamilyReviewLinks).mockResolvedValue(undefined);
     getWorkOsGroup.mockReset();
     jest.mocked(syncOrganizationStripeRootMetadata).mockClear();
   });
@@ -638,6 +722,46 @@ describe('organization admin router', () => {
       expect(creditTransaction.description).toBe('Admin credit nullification');
     });
 
+    it('invalidates warmed credit category stats caches after nullifying credits', async () => {
+      const caller = await createSessionCallerForUser(adminUser.id);
+      const unrelatedLoader = jest.fn(async () => []);
+
+      invalidateCreditCategoryStatsCache();
+      try {
+        const beforeOrg = summarizeCategoryStats(
+          await getCachedCreditCategoryStats('organization_custom')
+        );
+        const beforeAll = summarizeCreditStats(await getCachedCreditCategoryStats(null));
+        await getCachedCreditCategoryStats(
+          'unrelated_org_credit_mutation_category',
+          unrelatedLoader
+        );
+        expect(unrelatedLoader).toHaveBeenCalledTimes(1);
+
+        await caller.organizations.admin.nullifyCredits({
+          organizationId: testOrganization.id,
+        });
+
+        const afterOrg = summarizeCategoryStats(
+          await getCachedCreditCategoryStats('organization_custom')
+        );
+        const afterAll = summarizeCreditStats(await getCachedCreditCategoryStats(null));
+
+        expect(afterOrg.credit_count - beforeOrg.credit_count).toBe(1);
+        expect(afterOrg.total_dollars - beforeOrg.total_dollars).toBeCloseTo(-5, 6);
+        expect(afterAll.credit_count - beforeAll.credit_count).toBe(1);
+        expect(afterAll.total_dollars - beforeAll.total_dollars).toBeCloseTo(-5, 6);
+
+        await getCachedCreditCategoryStats(
+          'unrelated_org_credit_mutation_category',
+          unrelatedLoader
+        );
+        expect(unrelatedLoader).toHaveBeenCalledTimes(1);
+      } finally {
+        invalidateCreditCategoryStatsCache();
+      }
+    });
+
     it('should reject admins without credit management access', async () => {
       const caller = await createSessionCallerForUser(adminWithoutCreditAccess.id);
 
@@ -810,6 +934,89 @@ describe('organization admin router', () => {
         'organization_custom',
         'organization_custom',
       ]);
+    });
+
+    it('invalidates warmed credit category stats caches after a positive grant', async () => {
+      const caller = await createSessionCallerForUser(adminUser.id);
+      const unrelatedLoader = jest.fn(async () => []);
+
+      invalidateCreditCategoryStatsCache();
+      try {
+        const beforeOrg = summarizeCategoryStats(
+          await getCachedCreditCategoryStats('organization_custom')
+        );
+        const beforeAll = summarizeCreditStats(await getCachedCreditCategoryStats(null));
+        await getCachedCreditCategoryStats(
+          'unrelated_org_credit_mutation_category',
+          unrelatedLoader
+        );
+        expect(unrelatedLoader).toHaveBeenCalledTimes(1);
+
+        await caller.organizations.admin.grantCredit({
+          organizationId: testOrganization.id,
+          amount_usd: 10,
+        });
+
+        const afterOrg = summarizeCategoryStats(
+          await getCachedCreditCategoryStats('organization_custom')
+        );
+        const afterAll = summarizeCreditStats(await getCachedCreditCategoryStats(null));
+
+        expect(afterOrg.credit_count - beforeOrg.credit_count).toBe(1);
+        expect(afterOrg.total_dollars - beforeOrg.total_dollars).toBeCloseTo(10, 6);
+        expect(afterAll.credit_count - beforeAll.credit_count).toBe(1);
+        expect(afterAll.total_dollars - beforeAll.total_dollars).toBeCloseTo(10, 6);
+
+        await getCachedCreditCategoryStats(
+          'unrelated_org_credit_mutation_category',
+          unrelatedLoader
+        );
+        expect(unrelatedLoader).toHaveBeenCalledTimes(1);
+      } finally {
+        invalidateCreditCategoryStatsCache();
+      }
+    });
+
+    it('invalidates warmed credit category stats caches after a negative grant debit', async () => {
+      const caller = await createSessionCallerForUser(adminUser.id);
+      const unrelatedLoader = jest.fn(async () => []);
+
+      invalidateCreditCategoryStatsCache();
+      try {
+        const beforeOrg = summarizeCategoryStats(
+          await getCachedCreditCategoryStats('organization_custom')
+        );
+        const beforeAll = summarizeCreditStats(await getCachedCreditCategoryStats(null));
+        await getCachedCreditCategoryStats(
+          'unrelated_org_credit_mutation_category',
+          unrelatedLoader
+        );
+        expect(unrelatedLoader).toHaveBeenCalledTimes(1);
+
+        await caller.organizations.admin.grantCredit({
+          organizationId: testOrganization.id,
+          amount_usd: -5,
+          description: 'Cache invalidation debit',
+        });
+
+        const afterOrg = summarizeCategoryStats(
+          await getCachedCreditCategoryStats('organization_custom')
+        );
+        const afterAll = summarizeCreditStats(await getCachedCreditCategoryStats(null));
+
+        expect(afterOrg.credit_count - beforeOrg.credit_count).toBe(1);
+        expect(afterOrg.total_dollars - beforeOrg.total_dollars).toBeCloseTo(-5, 6);
+        expect(afterAll.credit_count - beforeAll.credit_count).toBe(1);
+        expect(afterAll.total_dollars - beforeAll.total_dollars).toBeCloseTo(-5, 6);
+
+        await getCachedCreditCategoryStats(
+          'unrelated_org_credit_mutation_category',
+          unrelatedLoader
+        );
+        expect(unrelatedLoader).toHaveBeenCalledTimes(1);
+      } finally {
+        invalidateCreditCategoryStatsCache();
+      }
     });
 
     it('should fail to grant negative credits without description', async () => {
@@ -1391,6 +1598,186 @@ describe('organization admin router', () => {
     }
   });
 
+  it('derives MRR values and subscription_amount_usd sorting from the canonical paid status set', async () => {
+    const caller = await createSessionCallerForUser(adminUser.id);
+    const prefix = 'Admin MRR status fixture';
+    const paidStatuses = PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES as unknown as string[];
+    const transientStatus = 'provider_future_paid_status';
+    paidStatuses.push(transientStatus);
+    const cases = [
+      { name: 'active', status: 'active', amount: 10 },
+      { name: 'trialing', status: 'trialing', amount: 20 },
+      { name: 'past_due', status: 'past_due', amount: 30 },
+      { name: transientStatus, status: transientStatus, amount: 40 },
+      { name: 'canceled', status: 'canceled', amount: 99 },
+    ] as const;
+    const orgIds: string[] = [];
+    const purchaseIds: string[] = [];
+    try {
+      for (const { name, status, amount } of cases) {
+        const org = await createTestOrganization(`${prefix} ${name}`, adminUser.id, 0);
+        orgIds.push(org.id);
+        const [purchase] = await db
+          .insert(organization_seats_purchases)
+          .values({
+            organization_id: org.id,
+            subscription_stripe_id: `sub_test_admin_mrr_${name}`,
+            subscription_status: status,
+            seat_count: 1,
+            amount_usd: amount,
+            starts_at: '2026-04-01T00:00:00.000Z',
+            expires_at: '2027-04-01T00:00:00.000Z',
+            billing_cycle: 'yearly',
+          })
+          .returning();
+        if (purchase) purchaseIds.push(purchase.id);
+      }
+
+      const page = await caller.organizations.admin.list({
+        page: 1,
+        limit: 25,
+        sortBy: 'subscription_amount_usd',
+        sortOrder: 'desc',
+        search: prefix,
+        mode: 'all',
+        include_deleted: false,
+      });
+
+      const byName = new Map(page.organizations.map(org => [org.name, org]));
+      expect(byName.get(`${prefix} active`)?.subscription_amount_usd).toBe(10);
+      expect(byName.get(`${prefix} trialing`)?.subscription_amount_usd).toBe(20);
+      expect(byName.get(`${prefix} past_due`)?.subscription_amount_usd).toBe(30);
+      expect(byName.get(`${prefix} ${transientStatus}`)?.subscription_amount_usd).toBe(40);
+      expect(byName.get(`${prefix} canceled`)?.subscription_amount_usd).toBeNull();
+
+      const paidNamesInOrder = page.organizations
+        .filter(org => org.subscription_amount_usd !== null)
+        .map(org => org.name);
+      expect(paidNamesInOrder).toEqual([
+        `${prefix} ${transientStatus}`,
+        `${prefix} past_due`,
+        `${prefix} trialing`,
+        `${prefix} active`,
+      ]);
+    } finally {
+      paidStatuses.pop();
+      if (purchaseIds.length > 0) {
+        await db
+          .delete(organization_seats_purchases)
+          .where(inArray(organization_seats_purchases.id, purchaseIds));
+      }
+      if (orgIds.length > 0) {
+        await db.delete(organizations).where(inArray(organizations.id, orgIds));
+      }
+    }
+  });
+
+  it('derives plan metrics from the canonical organization plan values', async () => {
+    const caller = await createSessionCallerForUser(adminUser.id);
+    const prefix = 'Admin metrics plan fixture';
+    const suffix = crypto.randomUUID();
+    const before = await caller.organizations.admin.getMetrics();
+    const originalPlanOptions = OrganizationPlanSchema.options;
+    const orgIds: string[] = [];
+    const purchaseIds: string[] = [];
+
+    try {
+      const payingTeams = await createTestOrganization(
+        `${prefix} paying teams ${suffix}`,
+        adminUser.id,
+        0
+      );
+      const payingEnterprise = await createTestOrganization(
+        `${prefix} paying enterprise ${suffix}`,
+        adminUser.id,
+        0
+      );
+      const deletedTeams = await createTestOrganization(
+        `${prefix} deleted teams ${suffix}`,
+        adminUser.id,
+        0
+      );
+      const nonPayingEnterprise = await createTestOrganization(
+        `${prefix} non-paying enterprise ${suffix}`,
+        adminUser.id,
+        0
+      );
+      orgIds.push(payingTeams.id, payingEnterprise.id, deletedTeams.id, nonPayingEnterprise.id);
+
+      await db
+        .update(organizations)
+        .set({ plan: 'teams', seat_count: 3 })
+        .where(eq(organizations.id, payingTeams.id));
+      await db
+        .update(organizations)
+        .set({ plan: 'enterprise', seat_count: 5 })
+        .where(eq(organizations.id, payingEnterprise.id));
+      await db
+        .update(organizations)
+        .set({ plan: 'teams', seat_count: 4, deleted_at: new Date().toISOString() })
+        .where(eq(organizations.id, deletedTeams.id));
+      await db
+        .update(organizations)
+        .set({ plan: 'enterprise', seat_count: 7 })
+        .where(eq(organizations.id, nonPayingEnterprise.id));
+
+      for (const [index, organization] of [payingTeams, payingEnterprise, deletedTeams].entries()) {
+        const [purchase] = await db
+          .insert(organization_seats_purchases)
+          .values({
+            organization_id: organization.id,
+            subscription_stripe_id: `sub_test_admin_metrics_${suffix}_${index}`,
+            subscription_status: 'active',
+            seat_count: 1,
+            amount_usd: 10,
+            starts_at: '2026-04-01T00:00:00.000Z',
+            expires_at: '2027-04-01T00:00:00.000Z',
+            billing_cycle: 'yearly',
+          })
+          .returning();
+        if (purchase) purchaseIds.push(purchase.id);
+      }
+
+      const after = await caller.organizations.admin.getMetrics();
+      expect(after).toEqual({
+        activeOrgCount: before.activeOrgCount + 2,
+        teamsCount: before.teamsCount + 1,
+        enterpriseCount: before.enterpriseCount + 1,
+        totalSeats: before.totalSeats + 8,
+      });
+
+      // Simulate canonical plan drift: if 'enterprise' were removed from the
+      // canonical schema, metrics must stop counting it rather than relying on
+      // a hardcoded literal.
+      Object.defineProperty(OrganizationPlanSchema, 'options', {
+        configurable: true,
+        writable: true,
+        value: ['teams'],
+      });
+      const afterDrift = await caller.organizations.admin.getMetrics();
+      expect(afterDrift).toEqual({
+        activeOrgCount: before.activeOrgCount + 2,
+        teamsCount: before.teamsCount + 1,
+        enterpriseCount: before.enterpriseCount,
+        totalSeats: before.totalSeats + 8,
+      });
+    } finally {
+      Object.defineProperty(OrganizationPlanSchema, 'options', {
+        configurable: true,
+        writable: true,
+        value: originalPlanOptions,
+      });
+      if (purchaseIds.length > 0) {
+        await db
+          .delete(organization_seats_purchases)
+          .where(inArray(organization_seats_purchases.id, purchaseIds));
+      }
+      if (orgIds.length > 0) {
+        await cleanupHierarchyFixtures([], orgIds);
+      }
+    }
+  });
+
   // Regressions for the count query branches:
   //   - the stripe_status branch joins latestSubscriptions; previously the
   //     countQuery omitted that join, so any stripe_status value referenced
@@ -1697,6 +2084,70 @@ describe('organization admin router', () => {
       }
     });
 
+    it('rejects creating a child under an existing child without inserting an organization', async () => {
+      const searchPrefix = `Admin Nested Child ${crypto.randomUUID()}`;
+      const rootOrganization = await createTestOrganization(
+        `${searchPrefix} root`,
+        adminUser.id,
+        0
+      );
+      const childOrganization = await createTestOrganization(
+        `${searchPrefix} child`,
+        adminUser.id,
+        0
+      );
+      const grandchildName = `${searchPrefix} grandchild`;
+
+      let hierarchySelectCount = 0;
+      const commitTransaction = db.transaction.bind(db);
+      const transactionSpy = jest.spyOn(db, 'transaction').mockImplementationOnce(async run => {
+        return commitTransaction(async tx => {
+          const selectSpy = jest.spyOn(tx, 'select');
+          try {
+            return await run(tx);
+          } finally {
+            hierarchySelectCount = selectSpy.mock.calls.length;
+          }
+        });
+      });
+
+      try {
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: rootOrganization.id })
+          .where(eq(organizations.id, childOrganization.id));
+
+        const caller = await createSessionCallerForUser(adminUser.id);
+        await expect(
+          caller.organizations.admin.create({
+            name: grandchildName,
+            parentOrganizationId: childOrganization.id,
+          })
+        ).rejects.toMatchObject({
+          code: 'BAD_REQUEST',
+          message: 'Cannot add child organizations to an organization that is already a child',
+        });
+        expect(hierarchySelectCount).toBe(1);
+
+        const [createdOrganization] = await db
+          .select({ id: organizations.id })
+          .from(organizations)
+          .where(eq(organizations.name, grandchildName))
+          .limit(1);
+        expect(createdOrganization).toBeUndefined();
+      } finally {
+        transactionSpy.mockRestore();
+        await db.delete(organizations).where(eq(organizations.name, grandchildName));
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: null })
+          .where(eq(organizations.id, childOrganization.id));
+        await db
+          .delete(organizations)
+          .where(inArray(organizations.id, [childOrganization.id, rootOrganization.id]));
+      }
+    });
+
     it('sets an existing organization as a child organization', async () => {
       const searchPrefix = `Admin Set Child Org ${crypto.randomUUID()}`;
       const parentOrganization = await createTestOrganization(
@@ -1861,6 +2312,660 @@ describe('organization admin router', () => {
         await db
           .delete(organizations)
           .where(inArray(organizations.id, [childOrganization.id, parentOrganization.id]));
+      }
+    });
+
+    it('revokes inherited UTS access and Cloud Agent streams when detaching a child organization', async () => {
+      const inheritedOnly = await insertTestUser();
+      const demotedDirectMember = await insertTestUser();
+      const retainedDirectOwner = await insertTestUser();
+      const parentOrganization = await createTestOrganization(
+        `Detach parent ${crypto.randomUUID()}`,
+        adminUser.id,
+        0
+      );
+      const childOrganization = await createTestOrganization(
+        `Detach child ${crypto.randomUUID()}`,
+        adminUser.id,
+        0
+      );
+      const previousEnv = process.env;
+
+      try {
+        await addUserToOrganization(parentOrganization.id, inheritedOnly.id, 'admin');
+        await addUserToOrganization(parentOrganization.id, demotedDirectMember.id, 'admin');
+        await addUserToOrganization(childOrganization.id, demotedDirectMember.id, 'member');
+        await addUserToOrganization(parentOrganization.id, retainedDirectOwner.id, 'admin');
+        await addUserToOrganization(childOrganization.id, retainedDirectOwner.id, 'owner');
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: parentOrganization.id })
+          .where(eq(organizations.id, childOrganization.id));
+
+        process.env = { ...previousEnv, VERCEL_ENV: 'development', UTS_BROWSER_SESSIONS: 'on' };
+        delete process.env.VERCEL;
+        delete process.env.VERCEL_TARGET_ENV;
+        const caller = await createSessionCallerForUser(adminUser.id);
+        await caller.organizations.admin.setParent({
+          organizationId: childOrganization.id,
+          parentOrganizationId: null,
+        });
+
+        const rows = await db
+          .select({
+            subject: uts_web_authority_outbox.subject,
+            kind: uts_web_authority_outbox.kind,
+            body: uts_web_authority_outbox.body,
+          })
+          .from(uts_web_authority_outbox)
+          .where(
+            inArray(uts_web_authority_outbox.subject, [
+              inheritedOnly.id,
+              demotedDirectMember.id,
+              retainedDirectOwner.id,
+            ])
+          );
+
+        expect(rows).toEqual(
+          expect.arrayContaining([
+            {
+              subject: inheritedOnly.id,
+              kind: 'membership-removed',
+              body: {
+                actor: `user:${adminUser.id}`,
+                org_id: childOrganization.id,
+                change: 'removed',
+                notify: [adminUser.id, retainedDirectOwner.id].sort(),
+              },
+            },
+            {
+              subject: demotedDirectMember.id,
+              kind: 'membership-removed',
+              body: {
+                actor: `user:${adminUser.id}`,
+                org_id: childOrganization.id,
+                change: 'demoted',
+                notify: [adminUser.id, retainedDirectOwner.id].sort(),
+              },
+            },
+          ])
+        );
+        expect(rows).toHaveLength(2);
+        expect(rows.some(row => row.subject === retainedDirectOwner.id)).toBe(false);
+
+        await runScheduledAfterResponse();
+        expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(
+          inheritedOnly.id,
+          childOrganization.id,
+          { allSessions: true }
+        );
+        expect(closeCloudAgentOrgStreams).toHaveBeenCalledWith(
+          inheritedOnly.id,
+          childOrganization.id
+        );
+        expect(invalidateOrganizationSessionAccess).not.toHaveBeenCalledWith(
+          demotedDirectMember.id,
+          childOrganization.id,
+          expect.anything()
+        );
+        expect(closeCloudAgentOrgStreams).not.toHaveBeenCalledWith(
+          demotedDirectMember.id,
+          childOrganization.id
+        );
+        expect(invalidateOrganizationSessionAccess).not.toHaveBeenCalledWith(
+          retainedDirectOwner.id,
+          childOrganization.id,
+          expect.anything()
+        );
+      } finally {
+        process.env = previousEnv;
+        await cleanupHierarchyFixtures(
+          [inheritedOnly.id, demotedDirectMember.id, retainedDirectOwner.id],
+          [childOrganization.id, parentOrganization.id]
+        );
+      }
+    });
+
+    it('evaluates former parent managers against direct and new-parent authority when reparenting', async () => {
+      const formerParentOnly = await insertTestUser();
+      const demotedBilling = await insertTestUser();
+      const demotedManaging = await insertTestUser();
+      const retainedByNewParent = await insertTestUser();
+      const retainedByDirectMembership = await insertTestUser();
+      const oldParent = await createTestOrganization(
+        `Reparent old ${crypto.randomUUID()}`,
+        adminUser.id,
+        0
+      );
+      const newParent = await createTestOrganization(
+        `Reparent new ${crypto.randomUUID()}`,
+        adminUser.id,
+        0
+      );
+      const childOrganization = await createTestOrganization(
+        `Reparent child ${crypto.randomUUID()}`,
+        adminUser.id,
+        0
+      );
+      const previousEnv = process.env;
+
+      try {
+        await addUserToOrganization(oldParent.id, formerParentOnly.id, 'admin');
+        await addUserToOrganization(oldParent.id, demotedBilling.id, 'billing_manager');
+        await addUserToOrganization(childOrganization.id, demotedBilling.id, 'member');
+        await addUserToOrganization(oldParent.id, demotedManaging.id, 'admin');
+        await addUserToOrganization(newParent.id, demotedManaging.id, 'billing_manager');
+        await addUserToOrganization(oldParent.id, retainedByNewParent.id, 'admin');
+        await addUserToOrganization(newParent.id, retainedByNewParent.id, 'owner');
+        await addUserToOrganization(oldParent.id, retainedByDirectMembership.id, 'admin');
+        await addUserToOrganization(newParent.id, retainedByDirectMembership.id, 'admin');
+        await addUserToOrganization(childOrganization.id, retainedByDirectMembership.id, 'member');
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: oldParent.id })
+          .where(eq(organizations.id, childOrganization.id));
+
+        process.env = { ...previousEnv, VERCEL_ENV: 'development', UTS_BROWSER_SESSIONS: 'on' };
+        delete process.env.VERCEL;
+        delete process.env.VERCEL_TARGET_ENV;
+        const caller = await createSessionCallerForUser(adminUser.id);
+        await caller.organizations.admin.setParent({
+          organizationId: childOrganization.id,
+          parentOrganizationId: newParent.id,
+        });
+
+        const rows = await db
+          .select({
+            subject: uts_web_authority_outbox.subject,
+            kind: uts_web_authority_outbox.kind,
+            body: uts_web_authority_outbox.body,
+          })
+          .from(uts_web_authority_outbox)
+          .where(
+            inArray(uts_web_authority_outbox.subject, [
+              formerParentOnly.id,
+              demotedBilling.id,
+              demotedManaging.id,
+              retainedByNewParent.id,
+              retainedByDirectMembership.id,
+            ])
+          );
+
+        expect(rows).toEqual(
+          expect.arrayContaining([
+            {
+              subject: formerParentOnly.id,
+              kind: 'membership-removed',
+              body: {
+                actor: `user:${adminUser.id}`,
+                org_id: childOrganization.id,
+                change: 'removed',
+                notify: [adminUser.id],
+              },
+            },
+            {
+              subject: demotedBilling.id,
+              kind: 'membership-removed',
+              body: {
+                actor: `user:${adminUser.id}`,
+                org_id: childOrganization.id,
+                change: 'demoted',
+                notify: [adminUser.id],
+              },
+            },
+            {
+              subject: demotedManaging.id,
+              kind: 'membership-removed',
+              body: {
+                actor: `user:${adminUser.id}`,
+                org_id: childOrganization.id,
+                change: 'demoted',
+                notify: [adminUser.id],
+              },
+            },
+          ])
+        );
+        expect(rows).toHaveLength(3);
+
+        await runScheduledAfterResponse();
+        expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(
+          formerParentOnly.id,
+          childOrganization.id,
+          { allSessions: true }
+        );
+        expect(closeCloudAgentOrgStreams).toHaveBeenCalledWith(
+          formerParentOnly.id,
+          childOrganization.id
+        );
+        expect(closeCloudAgentOrgStreams).not.toHaveBeenCalledWith(
+          demotedBilling.id,
+          childOrganization.id
+        );
+        expect(closeCloudAgentOrgStreams).not.toHaveBeenCalledWith(
+          demotedManaging.id,
+          childOrganization.id
+        );
+        expect(closeCloudAgentOrgStreams).not.toHaveBeenCalledWith(
+          retainedByNewParent.id,
+          childOrganization.id
+        );
+        expect(closeCloudAgentOrgStreams).not.toHaveBeenCalledWith(
+          retainedByDirectMembership.id,
+          childOrganization.id
+        );
+      } finally {
+        process.env = previousEnv;
+        await cleanupHierarchyFixtures(
+          [
+            formerParentOnly.id,
+            demotedBilling.id,
+            demotedManaging.id,
+            retainedByNewParent.id,
+            retainedByDirectMembership.id,
+          ],
+          [childOrganization.id, oldParent.id, newParent.id]
+        );
+      }
+    });
+
+    it('does not treat members of a soft-deleted former parent as inherited managers', async () => {
+      const formerParentManager = await insertTestUser();
+      const parentOrganization = await createTestOrganization(
+        `Deleted parent ${crypto.randomUUID()}`,
+        adminUser.id,
+        0
+      );
+      const childOrganization = await createTestOrganization(
+        `Deleted parent child ${crypto.randomUUID()}`,
+        adminUser.id,
+        0
+      );
+      const previousEnv = process.env;
+
+      try {
+        await addUserToOrganization(parentOrganization.id, formerParentManager.id, 'admin');
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: parentOrganization.id })
+          .where(eq(organizations.id, childOrganization.id));
+        await db
+          .update(organizations)
+          .set({ deleted_at: new Date().toISOString() })
+          .where(eq(organizations.id, parentOrganization.id));
+
+        process.env = { ...previousEnv, VERCEL_ENV: 'development', UTS_BROWSER_SESSIONS: 'on' };
+        delete process.env.VERCEL;
+        delete process.env.VERCEL_TARGET_ENV;
+        const caller = await createSessionCallerForUser(adminUser.id);
+        await caller.organizations.admin.setParent({
+          organizationId: childOrganization.id,
+          parentOrganizationId: null,
+        });
+
+        const rows = await db
+          .select({ subject: uts_web_authority_outbox.subject })
+          .from(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, formerParentManager.id));
+        expect(rows).toEqual([]);
+        await runScheduledAfterResponse();
+        expect(invalidateOrganizationSessionAccess).not.toHaveBeenCalledWith(
+          formerParentManager.id,
+          childOrganization.id,
+          expect.anything()
+        );
+      } finally {
+        process.env = previousEnv;
+        await cleanupHierarchyFixtures(
+          [formerParentManager.id],
+          [childOrganization.id, parentOrganization.id]
+        );
+      }
+    });
+
+    it('revokes removed former parent member resources and shares in the child organization', async () => {
+      const removedManager = await insertTestUser();
+      const demotedMember = await insertTestUser();
+      const parentOrganization = await createTestOrganization(
+        `Resources parent ${crypto.randomUUID()}`,
+        adminUser.id,
+        0
+      );
+      const childOrganization = await createTestOrganization(
+        `Resources child ${crypto.randomUUID()}`,
+        adminUser.id,
+        0
+      );
+      const previousEnv = process.env;
+      const instanceIds: string[] = [];
+      const removedSessionId = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+      const demotedSessionId = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+      const removedPublicId = crypto.randomUUID();
+      const demotedPublicId = crypto.randomUUID();
+      const removedShareId = crypto.randomUUID();
+      const demotedShareId = crypto.randomUUID();
+
+      try {
+        await addUserToOrganization(parentOrganization.id, removedManager.id, 'admin');
+        await addUserToOrganization(parentOrganization.id, demotedMember.id, 'admin');
+        await addUserToOrganization(childOrganization.id, demotedMember.id, 'member');
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: parentOrganization.id })
+          .where(eq(organizations.id, childOrganization.id));
+
+        const [removedInstance] = await db
+          .insert(kiloclaw_instances)
+          .values({
+            user_id: removedManager.id,
+            organization_id: childOrganization.id,
+            sandbox_id: `sandbox_${crypto.randomUUID()}`,
+          })
+          .returning({ id: kiloclaw_instances.id });
+        instanceIds.push(removedInstance.id);
+        const [demotedInstance] = await db
+          .insert(kiloclaw_instances)
+          .values({
+            user_id: demotedMember.id,
+            organization_id: childOrganization.id,
+            sandbox_id: `sandbox_${crypto.randomUUID()}`,
+          })
+          .returning({ id: kiloclaw_instances.id });
+        instanceIds.push(demotedInstance.id);
+        await db.insert(cli_sessions_v2).values([
+          {
+            session_id: removedSessionId,
+            kilo_user_id: removedManager.id,
+            organization_id: childOrganization.id,
+            public_id: removedPublicId,
+          },
+          {
+            session_id: demotedSessionId,
+            kilo_user_id: demotedMember.id,
+            organization_id: childOrganization.id,
+            public_id: demotedPublicId,
+          },
+        ]);
+        await db.insert(shared_cloud_agent_sessions).values([
+          {
+            public_id: removedShareId,
+            kilo_user_id: removedManager.id,
+            organization_id: childOrganization.id,
+            session_id: removedSessionId,
+            cloud_agent_session_id: `workspace_${crypto.randomUUID()}`,
+          },
+          {
+            public_id: demotedShareId,
+            kilo_user_id: demotedMember.id,
+            organization_id: childOrganization.id,
+            session_id: demotedSessionId,
+            cloud_agent_session_id: `workspace_${crypto.randomUUID()}`,
+          },
+        ]);
+
+        process.env = { ...previousEnv, VERCEL_ENV: 'development', UTS_BROWSER_SESSIONS: 'on' };
+        delete process.env.VERCEL;
+        delete process.env.VERCEL_TARGET_ENV;
+        const caller = await createSessionCallerForUser(adminUser.id);
+        await caller.organizations.admin.setParent({
+          organizationId: childOrganization.id,
+          parentOrganizationId: null,
+        });
+
+        const instances = await db
+          .select({ id: kiloclaw_instances.id, destroyedAt: kiloclaw_instances.destroyed_at })
+          .from(kiloclaw_instances)
+          .where(inArray(kiloclaw_instances.id, instanceIds));
+        const destroyedAtById = new Map(instances.map(row => [row.id, row.destroyedAt]));
+        expect(destroyedAtById.get(removedInstance.id)).not.toBeNull();
+        expect(destroyedAtById.get(demotedInstance.id)).toBeNull();
+
+        const sessions = await db
+          .select({ sessionId: cli_sessions_v2.session_id, publicId: cli_sessions_v2.public_id })
+          .from(cli_sessions_v2)
+          .where(inArray(cli_sessions_v2.session_id, [removedSessionId, demotedSessionId]));
+        const publicIdBySession = new Map(sessions.map(row => [row.sessionId, row.publicId]));
+        expect(publicIdBySession.get(removedSessionId)).toBeNull();
+        expect(publicIdBySession.get(demotedSessionId)).toBe(demotedPublicId);
+
+        const shares = await db
+          .select({
+            publicId: shared_cloud_agent_sessions.public_id,
+            revokedAt: shared_cloud_agent_sessions.revoked_at,
+          })
+          .from(shared_cloud_agent_sessions)
+          .where(inArray(shared_cloud_agent_sessions.public_id, [removedShareId, demotedShareId]));
+        const revokedAtByShare = new Map(shares.map(row => [row.publicId, row.revokedAt]));
+        expect(revokedAtByShare.get(removedShareId)).not.toBeNull();
+        expect(revokedAtByShare.get(demotedShareId)).toBeNull();
+
+        await runScheduledAfterResponse();
+        expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(
+          removedManager.id,
+          childOrganization.id,
+          { allSessions: true }
+        );
+        expect(mockDestroy).toHaveBeenCalledWith(
+          removedManager.id,
+          removedInstance.id,
+          expect.objectContaining({ reason: 'org_member_cleanup', signal: expect.any(AbortSignal) })
+        );
+        expect(mockDestroy).not.toHaveBeenCalledWith(
+          demotedMember.id,
+          demotedInstance.id,
+          expect.anything()
+        );
+      } finally {
+        process.env = previousEnv;
+        await db
+          .delete(shared_cloud_agent_sessions)
+          .where(inArray(shared_cloud_agent_sessions.public_id, [removedShareId, demotedShareId]));
+        await db
+          .delete(cli_sessions_v2)
+          .where(inArray(cli_sessions_v2.session_id, [removedSessionId, demotedSessionId]));
+        if (instanceIds.length > 0) {
+          await db.delete(kiloclaw_instances).where(inArray(kiloclaw_instances.id, instanceIds));
+        }
+        await cleanupHierarchyFixtures(
+          [removedManager.id, demotedMember.id],
+          [childOrganization.id, parentOrganization.id]
+        );
+      }
+    });
+
+    it('refuses to detach a child when a removed former parent manager requires a hold', async () => {
+      const formerParentManager = await insertTestUser();
+      const parentOrganization = await createTestOrganization(
+        `Hold parent ${crypto.randomUUID()}`,
+        adminUser.id,
+        0
+      );
+      const childOrganization = await createTestOrganization(
+        `Hold child ${crypto.randomUUID()}`,
+        adminUser.id,
+        0
+      );
+      const previousEnv = process.env;
+
+      try {
+        await addUserToOrganization(parentOrganization.id, formerParentManager.id, 'admin');
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: parentOrganization.id })
+          .where(eq(organizations.id, childOrganization.id));
+        await db.insert(uts_web_authority_versions).values({
+          stream: 'user',
+          subject: formerParentManager.id,
+          source_version: 40,
+          hold_required: true,
+        });
+
+        process.env = {
+          ...previousEnv,
+          VERCEL_ENV: 'development',
+          UTS_BROWSER_SESSIONS: 'on',
+          UTS_WEB_AUTHORITY_HOLD: 'on',
+        };
+        delete process.env.VERCEL;
+        delete process.env.VERCEL_TARGET_ENV;
+        const caller = await createSessionCallerForUser(adminUser.id);
+        await expect(
+          caller.organizations.admin.setParent({
+            organizationId: childOrganization.id,
+            parentOrganizationId: null,
+          })
+        ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+
+        const [child] = await db
+          .select({ parent: organizations.parent_organization_id })
+          .from(organizations)
+          .where(eq(organizations.id, childOrganization.id));
+        expect(child?.parent).toBe(parentOrganization.id);
+        const rows = await db
+          .select({ subject: uts_web_authority_outbox.subject })
+          .from(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, formerParentManager.id));
+        expect(rows).toEqual([]);
+      } finally {
+        process.env = previousEnv;
+        await cleanupHierarchyFixtures(
+          [formerParentManager.id],
+          [childOrganization.id, parentOrganization.id]
+        );
+      }
+    });
+
+    it('invalidates removed former parent managers even when review-link cleanup fails', async () => {
+      const formerParentManager = await insertTestUser();
+      const parentOrganization = await createTestOrganization(
+        `Cleanup parent ${crypto.randomUUID()}`,
+        adminUser.id,
+        0
+      );
+      const childOrganization = await createTestOrganization(
+        `Cleanup child ${crypto.randomUUID()}`,
+        adminUser.id,
+        0
+      );
+      const previousEnv = process.env;
+
+      try {
+        await addUserToOrganization(parentOrganization.id, formerParentManager.id, 'admin');
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: parentOrganization.id })
+          .where(eq(organizations.id, childOrganization.id));
+
+        process.env = { ...previousEnv, VERCEL_ENV: 'development', UTS_BROWSER_SESSIONS: 'on' };
+        delete process.env.VERCEL;
+        delete process.env.VERCEL_TARGET_ENV;
+        jest
+          .mocked(disconnectLeavingFamilyReviewLinks)
+          .mockRejectedValueOnce(new Error('review link cleanup failed'));
+        const caller = await createSessionCallerForUser(adminUser.id);
+        await expect(
+          caller.organizations.admin.setParent({
+            organizationId: childOrganization.id,
+            parentOrganizationId: null,
+          })
+        ).rejects.toThrow('review link cleanup failed');
+
+        await runScheduledAfterResponse();
+        expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(
+          formerParentManager.id,
+          childOrganization.id,
+          { allSessions: true }
+        );
+        expect(closeCloudAgentOrgStreams).toHaveBeenCalledWith(
+          formerParentManager.id,
+          childOrganization.id
+        );
+      } finally {
+        process.env = previousEnv;
+        await cleanupHierarchyFixtures(
+          [formerParentManager.id],
+          [childOrganization.id, parentOrganization.id]
+        );
+      }
+    });
+
+    it('classifies former parent managers after a concurrent membership change commits', async () => {
+      const formerParentManager = await insertTestUser();
+      const parentOrganization = await createTestOrganization(
+        `Concurrent parent ${crypto.randomUUID()}`,
+        adminUser.id,
+        0
+      );
+      const childOrganization = await createTestOrganization(
+        `Concurrent child ${crypto.randomUUID()}`,
+        adminUser.id,
+        0
+      );
+      const previousEnv = process.env;
+      const blockerReady = Promise.withResolvers<void>();
+      const releaseBlocker = Promise.withResolvers<void>();
+      let blockerPid = 0;
+      let blocker: Promise<unknown> | undefined;
+
+      try {
+        await addUserToOrganization(parentOrganization.id, formerParentManager.id, 'admin');
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: parentOrganization.id })
+          .where(eq(organizations.id, childOrganization.id));
+
+        process.env = { ...previousEnv, VERCEL_ENV: 'development', UTS_BROWSER_SESSIONS: 'on' };
+        delete process.env.VERCEL;
+        delete process.env.VERCEL_TARGET_ENV;
+        const caller = await createSessionCallerForUser(adminUser.id);
+
+        blocker = db.transaction(async tx => {
+          await tx
+            .update(organization_memberships)
+            .set({ role: 'member' })
+            .where(
+              and(
+                eq(organization_memberships.organization_id, parentOrganization.id),
+                eq(organization_memberships.kilo_user_id, formerParentManager.id)
+              )
+            );
+          const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+          blockerPid = rows[0]!.pid;
+          blockerReady.resolve();
+          await releaseBlocker.promise;
+        });
+        await blockerReady.promise;
+        const moving = caller.organizations.admin.setParent({
+          organizationId: childOrganization.id,
+          parentOrganizationId: null,
+        });
+        void moving.catch(() => undefined);
+        try {
+          await waitForLockWaiter(blockerPid);
+        } finally {
+          releaseBlocker.resolve();
+          await blocker;
+        }
+        await moving;
+
+        const rows = await db
+          .select({ subject: uts_web_authority_outbox.subject })
+          .from(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, formerParentManager.id));
+        expect(rows).toEqual([]);
+        await runScheduledAfterResponse();
+        expect(invalidateOrganizationSessionAccess).not.toHaveBeenCalledWith(
+          formerParentManager.id,
+          childOrganization.id,
+          expect.anything()
+        );
+      } finally {
+        releaseBlocker.resolve();
+        await blocker?.catch(() => undefined);
+        process.env = previousEnv;
+        await cleanupHierarchyFixtures(
+          [formerParentManager.id],
+          [childOrganization.id, parentOrganization.id]
+        );
       }
     });
 
@@ -2614,6 +3719,21 @@ describe('organization admin router', () => {
     });
   });
 
+  describe('clearKiloPassPaymentReview', () => {
+    it('requires credit management access', async () => {
+      const input = { organizationId: testOrganization.id, reason: 'reviewed' };
+      const refused = await createSessionCallerForUser(adminWithoutCreditAccess.id);
+      await expect(
+        refused.organizations.admin.clearKiloPassPaymentReview(input)
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+      const admitted = await createSessionCallerForUser(adminUser.id);
+      await expect(admitted.organizations.admin.clearKiloPassPaymentReview(input)).rejects.toThrow(
+        'Kilo Pass organization agreement not found'
+      );
+    });
+  });
+
   describe('serviceFeeExemption', () => {
     async function createExemptionTestOrganization(name = 'Service fee exemption') {
       return createTestOrganization(`${name} ${crypto.randomUUID()}`, adminUser.id, 0);
@@ -2914,6 +4034,7 @@ describe('organization admin router', () => {
             state: 'active',
             processingCondition: 'ready',
             tier: KiloPassTier.Tier49,
+            tierName: 'Pro',
             cadence: KiloPassCadence.Yearly,
             purchasedPassCapacity: 4,
             providerSubscriptionId: 'sub_admin_summary',
@@ -3001,6 +4122,62 @@ describe('organization admin router', () => {
           and(
             eq(organization_memberships.organization_id, child.id),
             eq(organization_memberships.kilo_user_id, parentMember.id)
+          )
+        );
+      expect(membership?.role).toBe('member');
+    });
+
+    it('requires a WorkOS provider for an IDN member and matches a legacy stored host domain', async () => {
+      const rawDomain = `idn-${crypto.randomUUID()}-münchen.example`;
+      const canonicalDomain = normalizeSsoDomain(rawDomain);
+      if (canonicalDomain === null) throw new Error('expected canonical IDN domain');
+      const organization = await createTestOrganization(
+        `IDN member ${crypto.randomUUID()}`,
+        adminUser.id,
+        0
+      );
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: canonicalDomain,
+      });
+      const member = await insertTestUser({
+        google_user_email: `idn-member-${crypto.randomUUID()}@${rawDomain}`,
+      });
+      const caller = await createSessionCallerForUser(adminUser.id);
+
+      await expect(
+        caller.organizations.admin.addMember({
+          organizationId: organization.id,
+          userId: member.id,
+          role: 'member',
+        })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'User must authenticate through the organization SSO provider first',
+      });
+
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: member.id,
+        provider: 'workos',
+        provider_account_id: `workos_${crypto.randomUUID()}`,
+        email: member.google_user_email,
+        avatar_url: '',
+        hosted_domain: rawDomain,
+      });
+
+      await caller.organizations.admin.addMember({
+        organizationId: organization.id,
+        userId: member.id,
+        role: 'member',
+      });
+
+      const [membership] = await db
+        .select({ role: organization_memberships.role })
+        .from(organization_memberships)
+        .where(
+          and(
+            eq(organization_memberships.organization_id, organization.id),
+            eq(organization_memberships.kilo_user_id, member.id)
           )
         );
       expect(membership?.role).toBe('member');
@@ -3338,6 +4515,100 @@ describe('organization admin router', () => {
         expect(row.directory_group_id).toBeNull();
       } finally {
         await cleanupDirectoryChild([child.id, otherChild.id, parent.id]);
+      }
+    });
+
+    it('refuses to reparent or detach a directory-bound child', async () => {
+      const { parent, child, directoryId } = await createDirectoryChild();
+      const otherParent = await createTestOrganization(
+        `Other directory parent ${crypto.randomUUID()}`,
+        adminUser.id,
+        0
+      );
+      const directoryGroupId = `directory_group_${crypto.randomUUID()}`;
+      getWorkOsGroup.mockResolvedValue({
+        id: directoryGroupId,
+        idpId: `idp_group_${crypto.randomUUID()}`,
+        directoryId,
+        name: 'Kilo users',
+      });
+      const caller = await createSessionCallerForUser(adminUser.id);
+
+      try {
+        await caller.organizations.admin.bindDirectoryGroup({
+          organizationId: child.id,
+          directoryGroupId,
+        });
+
+        await expect(
+          caller.organizations.admin.setParent({
+            organizationId: child.id,
+            parentOrganizationId: otherParent.id,
+          })
+        ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+        await expect(
+          caller.organizations.admin.setParent({
+            organizationId: child.id,
+            parentOrganizationId: null,
+          })
+        ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+
+        const [row] = await db
+          .select({
+            parent_organization_id: organizations.parent_organization_id,
+            directory_id: organizations.directory_id,
+            directory_group_id: organizations.directory_group_id,
+          })
+          .from(organizations)
+          .where(eq(organizations.id, child.id));
+        expect(row).toEqual({
+          parent_organization_id: parent.id,
+          directory_id: directoryId,
+          directory_group_id: directoryGroupId,
+        });
+      } finally {
+        await cleanupDirectoryChild([child.id, parent.id, otherParent.id]);
+      }
+    });
+
+    it('refuses to reparent a directory owner without a group binding', async () => {
+      const suffix = crypto.randomUUID();
+      const owner = await createTestOrganization(`Directory owner ${suffix}`, adminUser.id, 0);
+      const directoryId = `directory_admin_${suffix}`;
+      await db
+        .update(organizations)
+        .set({ directory_id: directoryId })
+        .where(eq(organizations.id, owner.id));
+      const otherParent = await createTestOrganization(
+        `Other directory parent ${suffix}`,
+        adminUser.id,
+        0
+      );
+      const caller = await createSessionCallerForUser(adminUser.id);
+
+      try {
+        await expect(
+          caller.organizations.admin.setParent({
+            organizationId: owner.id,
+            parentOrganizationId: otherParent.id,
+          })
+        ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+
+        const [row] = await db
+          .select({
+            parent_organization_id: organizations.parent_organization_id,
+            directory_id: organizations.directory_id,
+            directory_group_id: organizations.directory_group_id,
+          })
+          .from(organizations)
+          .where(eq(organizations.id, owner.id));
+        expect(row).toEqual({
+          parent_organization_id: null,
+          directory_id: directoryId,
+          directory_group_id: null,
+        });
+      } finally {
+        await cleanupDirectoryChild([owner.id, otherParent.id]);
       }
     });
 

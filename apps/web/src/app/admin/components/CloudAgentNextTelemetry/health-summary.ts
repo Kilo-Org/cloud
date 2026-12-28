@@ -124,16 +124,3 @@ export function getObservedHealthStats(summary: ObservedHealthSummary) {
     })),
   };
 }
-
-export function getOperationalFailureStats(summary: OperationalHealthSummary) {
-  const runOutcomes = summary.failedRuns + summary.completedRuns;
-  return {
-    runOutcomes,
-    runFailureRatePercent: runOutcomes === 0 ? null : (summary.failedRuns / runOutcomes) * 100,
-    sessionsObserved: summary.sessionsObserved,
-    setupFailureRatePercent:
-      summary.sessionsObserved === 0
-        ? null
-        : (summary.setupFailures / summary.sessionsObserved) * 100,
-  };
-}

@@ -25,7 +25,15 @@ import {
   parsePatch,
 } from '@/lib/pr-review/diff/parse-patch';
 import { useDetailScreenBottomPadding } from '@/lib/screen-insets';
-import { type SessionChangesFilePatch } from '@/lib/session-changes-review';
+import {
+  type SessionChangesFilePatch,
+  sessionChangesQuoteLinesForParsedPatch,
+  type SessionChangesResolvedQuoteLine,
+  type SessionChangesReviewLine,
+  sessionChangesReviewLineForParsedLine,
+  sessionChangesReviewLineKey,
+  type SessionChangesReviewSide,
+} from '@/lib/session-changes-review';
 import { type WorktreeReviewComment } from '@kilocode/app-shared/worktree-review';
 
 type FileRow =
@@ -34,31 +42,16 @@ type FileRow =
       kind: 'line';
       key: string;
       line: ParsedDiffLine;
-      reviewSide: 'deletions' | 'additions';
+      reviewSide: SessionChangesReviewSide;
       reviewLine: number;
     };
-
-/** The review side and line a diff row anchors to: a deleted line keeps its old number. */
-function reviewLineFor(
-  line: ParsedDiffLine
-): { side: 'deletions' | 'additions'; lineNumber: number } | null {
-  if (line.type === 'del') {
-    return line.oldLine === undefined ? null : { side: 'deletions', lineNumber: line.oldLine };
-  }
-  const lineNumber = line.newLine ?? line.oldLine;
-  return lineNumber === undefined ? null : { side: 'additions', lineNumber };
-}
-
-function reviewLineKey(side: 'deletions' | 'additions', lineNumber: number): string {
-  return `${side}:${lineNumber}`;
-}
 
 function buildFileRows(parsed: ParsedPatch): FileRow[] {
   const rows: FileRow[] = [];
   for (const [hunkIndex, hunk] of parsed.hunks.entries()) {
     rows.push({ kind: 'hunk', key: `hunk:${hunkIndex}`, header: hunk.header });
     for (const [lineIndex, line] of hunk.lines.entries()) {
-      const review = reviewLineFor(line);
+      const review = sessionChangesReviewLineForParsedLine(line);
       if (review !== null) {
         rows.push({
           kind: 'line',
@@ -137,7 +130,7 @@ export function SessionChangesFileView({
   refreshing: boolean;
   onRefresh: () => void;
   onRetry: () => void;
-  onTapLine: (line: { side: 'deletions' | 'additions'; lineNumber: number }) => void;
+  onTapLine: (line: SessionChangesReviewLine) => void;
   commentsDisabledReason: string | undefined;
 }>) {
   const { t } = useTranslation();
@@ -151,16 +144,26 @@ export function SessionChangesFileView({
   );
   const bottomPadding = useDetailScreenBottomPadding();
   const language = useMemo(() => languageForPath(path), [path]);
-  const parsed = useMemo(
-    () => (patchState?.status === 'available' ? parsePatch(patchState.patch) : null),
-    [patchState]
-  );
-  const rows = useMemo(() => (parsed === null ? [] : buildFileRows(parsed)), [parsed]);
+  const patch = patchState?.status === 'available' ? patchState.patch : null;
+  const parsed = useMemo(() => (patch === null ? null : parsePatch(patch)), [patch]);
+  const parsedView = useMemo(() => {
+    if (parsed === null || patch === null) {
+      return {
+        rows: [] as FileRow[],
+        quoteLines: new Map<string, SessionChangesResolvedQuoteLine>(),
+      };
+    }
+    return {
+      rows: buildFileRows(parsed),
+      quoteLines: sessionChangesQuoteLinesForParsedPatch(patch, parsed),
+    };
+  }, [parsed, patch]);
+  const rows = parsedView.rows;
   const commentedLines = useMemo(
     () =>
       new Set(
         comments.map(comment =>
-          reviewLineKey(comment.anchor.range.side, comment.anchor.range.startLine)
+          sessionChangesReviewLineKey(comment.anchor.range.side, comment.anchor.range.startLine)
         )
       ),
     [comments]
@@ -170,15 +173,22 @@ export function SessionChangesFileView({
   // prop through a ref. Otherwise every state change re-renders every row.
   const tapLineRef = useRef(onTapLine);
   tapLineRef.current = onTapLine;
+  const quoteLinesRef = useRef(parsedView.quoteLines);
+  quoteLinesRef.current = parsedView.quoteLines;
   const tapHandlers = useRef(new Map<string, () => void>());
-  const tapHandlerFor = (side: 'deletions' | 'additions', lineNumber: number): (() => void) => {
-    const key = `${side}:${lineNumber}`;
+  const tapHandlerFor = (side: SessionChangesReviewSide, lineNumber: number): (() => void) => {
+    const key = sessionChangesReviewLineKey(side, lineNumber);
     const existing = tapHandlers.current.get(key);
     if (existing) {
       return existing;
     }
     const handler = () => {
-      tapLineRef.current({ side, lineNumber });
+      const quoteLine = quoteLinesRef.current.get(key);
+      tapLineRef.current({
+        side,
+        lineNumber,
+        ...(quoteLine === undefined ? {} : { quoteLine }),
+      });
     };
     tapHandlers.current.set(key, handler);
     return handler;
@@ -265,7 +275,9 @@ export function SessionChangesFileView({
                 line={item.line}
                 language={language}
                 keyId={item.key}
-                isSelected={commentedLines.has(reviewLineKey(item.reviewSide, item.reviewLine))}
+                isSelected={commentedLines.has(
+                  sessionChangesReviewLineKey(item.reviewSide, item.reviewLine)
+                )}
                 onTap={disabled ? undefined : tapHandlerFor(item.reviewSide, item.reviewLine)}
               />
             );

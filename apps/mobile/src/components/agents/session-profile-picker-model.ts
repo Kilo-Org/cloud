@@ -1,3 +1,5 @@
+import { type ProfileLayerSource, resolveProfileLayers } from '@kilocode/app-shared/agent-profile';
+
 import {
   type ProfileCountCounts,
   type ProfileCountItem,
@@ -8,16 +10,10 @@ import {
  * Pure resolution of the session-start profile picker: which profile is shown,
  * which one is submitted, and which rows the picker offers.
  *
- * Mirrors the shared `resolveProfileLayers` in
- * `@kilocode/cloud-agent-profile` — the same two-layer merge the server and the
- * web picker use. Mobile cannot import that package directly (it is a
- * dev-dependency of `@kilocode/trpc`, and the mobile tRPC entry is type-only),
- * so the rules are restated here with the same outcomes: a repo binding always
- * claims the base slot, the explicit pick fills the top slot and replaces the
- * effective default, and a top that duplicates the base is dropped.
+ * Delegates layer selection to the shared `resolveProfileLayers` in
+ * `@kilocode/app-shared/agent-profile` — the same two-layer merge the server
+ * and the web picker use.
  */
-
-type ProfileLayerSource = 'repo-binding' | 'default' | 'explicit';
 
 /**
  * One profile as the picker and the chip render it. The count fields are the
@@ -100,21 +96,16 @@ export function resolveSessionProfileLayerIds({
   effectiveDefaultProfileId,
   explicitOverrideProfileId,
 }: Readonly<SessionProfileLayerIdsInput>): SessionProfileLayerIds {
-  const baseProfileId = repoBindingProfileId;
-  let topProfileId: string | null = null;
-  let topSource: ProfileLayerSource | null = null;
-  if (explicitOverrideProfileId) {
-    topProfileId = explicitOverrideProfileId;
-    topSource = 'explicit';
-  } else if (effectiveDefaultProfileId) {
-    topProfileId = effectiveDefaultProfileId;
-    topSource = 'default';
-  }
-  if (topProfileId && baseProfileId && topProfileId === baseProfileId) {
-    topProfileId = null;
-    topSource = null;
-  }
-  return { baseProfileId, topProfileId, topSource };
+  const { base, top } = resolveProfileLayers({
+    repoBindingProfileId,
+    effectiveDefaultProfileId,
+    explicitOverrideProfileId,
+  });
+  return {
+    baseProfileId: base?.profileId ?? null,
+    topProfileId: top?.profileId ?? null,
+    topSource: top?.source ?? null,
+  };
 }
 
 /**

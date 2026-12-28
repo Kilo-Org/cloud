@@ -1,7 +1,12 @@
 import { stripPreviewMarkerHeaders } from '../shared/preview-headers.js';
 import { isValidPreviewPort } from './host.js';
 import { previewUpstreamHost, previewUpstreamUrl } from './upstream.js';
-import { bridgeSockets, type PreviewSocketAuthorization } from './websocket-bridge.js';
+import {
+  bridgeSockets,
+  gateResponseBody,
+  utsSocketGate,
+  type PreviewSocketAuthorization,
+} from './websocket-bridge.js';
 import { closeWebSocketQuietly } from '../shared/websocket-close.js';
 
 // Time to response headers. A dev server can compile a page on its first request.
@@ -111,8 +116,16 @@ export async function fetchPreviewPort(
     return previewNotRunningResponse();
   }
 
+  if (expiresAtMs !== undefined && expiresAtMs <= Date.now()) {
+    return fixedResponse(401, 'Preview session expired');
+  }
+
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), PREVIEW_UPSTREAM_TIMEOUT_MS);
+  const timeoutMs =
+    expiresAtMs === undefined
+      ? PREVIEW_UPSTREAM_TIMEOUT_MS
+      : Math.min(PREVIEW_UPSTREAM_TIMEOUT_MS, Math.max(0, expiresAtMs - Date.now()));
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   let response: Response;
   try {
     const incoming = new URL(request.url);
@@ -122,6 +135,9 @@ export async function fetchPreviewPort(
       .fetch(url, buildUpstreamRequest(request, url, port, controller.signal));
   } catch (error) {
     clearTimeout(timer);
+    if (expiresAtMs !== undefined && expiresAtMs <= Date.now()) {
+      return fixedResponse(401, 'Preview session expired');
+    }
     if (isAbortError(error)) {
       return fixedResponse(504, PREVIEW_UPSTREAM_TIMEOUT_TEXT);
     }
@@ -132,5 +148,20 @@ export async function fetchPreviewPort(
   if (response.webSocket !== null && response.webSocket !== undefined) {
     return bridgeWebSocket(response, expiresAtMs, authorization);
   }
-  return new Response(response.body, { status: response.status, headers: response.headers });
+
+  if (expiresAtMs !== undefined && expiresAtMs <= Date.now()) {
+    void response.body?.cancel().catch(() => {});
+    return fixedResponse(401, 'Preview session expired');
+  }
+  const body: ReadableStream<Uint8Array> | null = response.body;
+  if (body === null || (expiresAtMs === undefined && authorization === undefined)) {
+    return new Response(response.body, { status: response.status, headers: response.headers });
+  }
+  return new Response(
+    gateResponseBody(body, {
+      expiresAtMs,
+      ...(authorization === undefined ? {} : { gate: utsSocketGate(authorization) }),
+    }),
+    { status: response.status, headers: response.headers }
+  );
 }

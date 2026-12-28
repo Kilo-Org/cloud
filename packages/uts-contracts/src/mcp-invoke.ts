@@ -1,23 +1,37 @@
 import { z } from 'zod';
 
+// Kilo-admin procedures inside mixed namespaces, matched by exact name. The admin
+// edge network policy re-exports this list, so the MCP guard and edge policy share
+// one registry. `stepUp.getStatus` is deliberately not included: edge policy must
+// allow step-up bootstrap requests even though the MCP issuer guards them.
+export const ADMIN_ONLY_TRPC_PROCEDURES = [
+  'organizations.reviewAgent.triggerBitbucketCodeReview',
+  'organizations.seatPurchases',
+  'organizations.sso.addSsoDomain',
+  'organizations.sso.createConfig',
+  'organizations.sso.deleteConfig',
+  'organizations.sso.generateAdminPortalLink',
+  'organizations.sso.removeSsoDomain',
+  'organizations.updatePlan',
+  'organizations.updateSeatsRequired',
+  'test.adminHello',
+] as const;
+
 // Staff-guarded paths without an admin prefix. The Web router checks the guard middleware
 // independently; its catalog parity test also checks that the issuer refuses these paths.
 const GUARDED_MCP_TARGETS: Record<string, true> = {
-  'organizations.reviewAgent.triggerBitbucketCodeReview': true,
-  'organizations.seatPurchases': true,
-  'organizations.sso.addSsoDomain': true,
-  'organizations.sso.createConfig': true,
-  'organizations.sso.deleteConfig': true,
-  'organizations.sso.generateAdminPortalLink': true,
-  'organizations.sso.removeSsoDomain': true,
-  'organizations.updatePlan': true,
-  'organizations.updateSeatsRequired': true,
+  ...Object.fromEntries(ADMIN_ONLY_TRPC_PROCEDURES.map(name => [name, true] as const)),
   'stepUp.getStatus': true,
+  // Organization and personal audit-log exports disclose full account history.
+  'organizations.securityAuditLog.export': true,
+  'securityAuditLog.export': true,
   // Credentials usable outside the delegated call, and account-wide credential changes.
   // Legacy/native callers keep their existing paths.
   'activeSessions.createWebTicket': true,
   'activeSessions.getToken': true,
   'activeSessions.widgetCredential': true,
+  'activeSessions.scopedRoster': true,
+  'activeSessions.interruptScopedSession': true,
   'appShell.mintHandoff': true,
   'cliSessions.share': true,
   'cliSessionsV2.share': true,
@@ -232,17 +246,56 @@ export type McpInvokeTenant =
   | { kind: 'personal' | 'resource' }
   | { kind: 'org_selector'; selectors: readonly OrganizationSelector[] };
 
+/**
+ * The two global model reads a `kilo-mcp:catalog.read` consent covers. They take no input.
+ */
+export const MCP_DELEGATED_READ_PATHS = {
+  'models.preferred': true,
+  'models.providerNames': true,
+} as const;
+
+export function isMcpDelegatedReadPath(path: string): boolean {
+  return Object.hasOwn(MCP_DELEGATED_READ_PATHS, path);
+}
+
+export const MCP_ORG_PENDING_INTERACTIONS_PATH =
+  'organizations.cloudAgentNext.getPendingInteractions';
+
+export const ORG_PENDING_INTERACTIONS_PROCEDURE = MCP_ORG_PENDING_INTERACTIONS_PATH;
+
 // These targets are global or authorize access using the review's stored owner.
 const RESOURCE_TARGETS: Record<string, true> = {
   'models.list': true,
-  'models.preferred': true,
-  'models.providerNames': true,
+  ...MCP_DELEGATED_READ_PATHS,
+  'publicReports.getLeaderboardModelProviderUsage': true,
+  'publicReports.getLeaderboardModelUsage': true,
+  'publicReports.getLeaderboardProviderRace': true,
+  'publicReports.listOssSponsors': true,
+  'marketplace.listAgents': true,
+  'marketplace.listMcps': true,
+  'marketplace.listModes': true,
+  'marketplace.listPlugins': true,
+  'marketplace.listSkills': true,
   'codeReviews.get': true,
   'codeReviews.getReviewStreamInfo': true,
   'codeReviews.getSessionMessages': true,
   'codeReviews.retrigger': true,
   'codeReviews.cancel': true,
 };
+
+/**
+ * Computes the MCP invoke tenant for a catalog target from its path and published
+ * input schema. The inputless model reads are published with an empty schema object;
+ * normalize that to no schemas so they classify as resource-scoped.
+ */
+export function mcpInvokeTenantForCatalogTarget(
+  path: string,
+  inputSchema: Record<string, unknown>
+): McpInvokeTenant {
+  const inputlessModel = path === 'models.list' || isMcpDelegatedReadPath(path);
+  const schemas = inputlessModel && Object.keys(inputSchema).length === 0 ? [] : [inputSchema];
+  return mcpInvokeTenantForTarget(path, schemas);
+}
 
 const JSON_SCHEMA_COMBINATORS = ['allOf', 'anyOf', 'oneOf'] as const;
 

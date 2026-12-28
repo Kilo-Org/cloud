@@ -1,0 +1,223 @@
+import { afterEach, describe, expect, jest, test } from '@jest/globals';
+import { createRequire } from 'node:module';
+import React, { act, createElement } from 'react';
+
+type ListQueryState = {
+  isPending: boolean;
+  isError: boolean;
+  data?: {
+    enforcement: {
+      mcp: 'off' | 'shadow' | 'enforced';
+      skill: { enabled: boolean; scanBeforeUse: boolean };
+    };
+    guardrails: [];
+  };
+  error?: Error;
+  refetch?: () => Promise<unknown>;
+};
+
+const mockListQuery: { current: ListQueryState } = {
+  current: { isPending: true, isError: false },
+};
+const mockPrefetchCalls: unknown[] = [];
+const mockInfiniteQueryCalls: unknown[] = [];
+const mockPrefetchInfiniteQuery = jest.fn(async (options: unknown) => {
+  mockPrefetchCalls.push(options);
+});
+const mockQueryClient = { prefetchInfiniteQuery: mockPrefetchInfiniteQuery };
+
+const mockListConnectionsInfiniteQueryOptions = jest.fn((input: unknown, options: unknown) => ({
+  kind: 'infinite',
+  queryKey: ['organizations', 'mcpGuardrails', 'listConnections', input],
+  input,
+  options,
+}));
+
+const mockTrpc = {
+  organizations: {
+    mcpGuardrails: {
+      list: {
+        queryOptions: (input: unknown) => ({ kind: 'list', input }),
+      },
+      listConnections: {
+        infiniteQueryOptions: mockListConnectionsInfiniteQueryOptions,
+        pathKey: () => ['organizations', 'mcpGuardrails', 'listConnections'],
+      },
+      approveConnection: {
+        mutationOptions: (options: object) => options,
+      },
+    },
+  },
+};
+
+jest.mock('@tanstack/react-query', () => ({
+  useQuery: () => mockListQuery.current,
+  useQueryClient: () => mockQueryClient,
+  useInfiniteQuery: (options: unknown) => {
+    mockInfiniteQueryCalls.push(options);
+    return {
+      data: { pages: [{ connections: [], nextCursor: null }] },
+      isPending: false,
+      isError: false,
+      hasNextPage: false,
+      isFetchingNextPage: false,
+    };
+  },
+  useMutation: (options: object) => ({ ...options, isPending: false, mutate: jest.fn() }),
+}));
+
+jest.mock('@/lib/trpc/utils', () => ({
+  useTRPC: () => mockTrpc,
+}));
+
+jest.mock('@/components/ui/confirm', () => ({
+  useConfirm: () => jest.fn(async () => true),
+}));
+jest.mock('sonner', () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+jest.mock('@/components/ui/select', () => {
+  const Box = ({ children }: { children?: React.ReactNode }) => children;
+  return {
+    Select: Box,
+    SelectContent: Box,
+    SelectItem: Box,
+    SelectTrigger: Box,
+    SelectValue: () => null,
+  };
+});
+jest.mock('@/components/organizations/guardrails/mcp-and-skills/McpSkillGuardrailsCards', () => {
+  const Box = ({ children }: { children?: React.ReactNode }) =>
+    React.createElement('div', null, children);
+  return { McpGuardrailsCard: Box, SkillGuardrailsCard: Box };
+});
+jest.mock('@/components/organizations/guardrails/mcp-and-skills/McpGuardrailsTable', () => ({
+  McpGuardrailsTable: () => null,
+}));
+jest.mock('@/components/organizations/guardrails/mcp-and-skills/AddMcpGuardrailDialog', () => ({
+  AddMcpGuardrailDialog: () => null,
+}));
+jest.mock('@/components/organizations/guardrails/mcp-and-skills/EditMcpGuardrailDialog', () => ({
+  EditMcpGuardrailDialog: () => null,
+}));
+jest.mock('@/components/organizations/guardrails/mcp-and-skills/McpConnectionUsersDialog', () => ({
+  McpConnectionUsersDialog: () => null,
+}));
+
+async function renderSection(organizationId = 'org-1') {
+  const requireHere = createRequire(__filename);
+  const requireNext = createRequire(requireHere.resolve('next/package.json'));
+  const { parseHTML } = requireNext('linkedom') as {
+    parseHTML: (html: string) => { window: typeof globalThis; document: Document };
+  };
+  const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
+  const globals = {
+    window,
+    document,
+    React,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    Event: window.Event,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const previous = new Map<string, PropertyDescriptor | undefined>();
+  for (const [name, value] of Object.entries(globals)) {
+    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+  }
+
+  const { createRoot } = await import('react-dom/client');
+  const { McpSkillGuardrailsSection } = await import('./McpSkillGuardrailsSection');
+  const container = document.getElementById('root');
+  if (!container) throw new Error('Missing root');
+  const root = createRoot(container);
+  await act(async () => {
+    root.render(createElement(McpSkillGuardrailsSection, { organizationId }));
+  });
+  return {
+    container,
+    async cleanup() {
+      await act(async () => root.unmount());
+      for (const [name, descriptor] of previous) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else Reflect.deleteProperty(globalThis, name);
+      }
+    },
+  };
+}
+
+afterEach(() => {
+  mockListQuery.current = { isPending: true, isError: false };
+  mockPrefetchCalls.length = 0;
+  mockInfiniteQueryCalls.length = 0;
+  mockPrefetchInfiniteQuery.mockClear();
+  mockListConnectionsInfiniteQueryOptions.mockClear();
+});
+
+describe('McpSkillGuardrailsSection audit-log prefetch', () => {
+  test('starts the connections query while the guardrails list is still pending', async () => {
+    const { cleanup } = await renderSection('org-1');
+    try {
+      expect(mockListQuery.current.isPending).toBe(true);
+      expect(mockPrefetchInfiniteQuery).toHaveBeenCalledTimes(1);
+      const [options] = mockPrefetchCalls;
+      expect(options).toMatchObject({
+        kind: 'infinite',
+        input: { organizationId: 'org-1' },
+      });
+      expect(mockInfiniteQueryCalls).toHaveLength(0);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test('shares equivalent infinite query options with the audit log when the list resolves', async () => {
+    mockListQuery.current = {
+      isPending: false,
+      isError: false,
+      data: {
+        enforcement: { mcp: 'shadow', skill: { enabled: false, scanBeforeUse: false } },
+        guardrails: [],
+      },
+    };
+    const { container, cleanup } = await renderSection('org-1');
+    try {
+      expect(mockPrefetchInfiniteQuery).toHaveBeenCalledTimes(1);
+      expect(mockInfiniteQueryCalls).toHaveLength(1);
+      expect(mockInfiniteQueryCalls[0]).toMatchObject({
+        kind: 'infinite',
+        queryKey: [
+          'organizations',
+          'mcpGuardrails',
+          'listConnections',
+          { organizationId: 'org-1' },
+        ],
+        input: { organizationId: 'org-1' },
+      });
+      const prefetched = mockPrefetchCalls[0] as { queryKey: unknown; input: unknown };
+      const mounted = mockInfiniteQueryCalls[0] as { queryKey: unknown; input: unknown };
+      expect(mounted.queryKey).toEqual(prefetched.queryKey);
+      expect(mounted.input).toEqual(prefetched.input);
+      expect(container.textContent).toContain('Allowed MCP servers');
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test('skips prefetching when cached enforcement is already off', async () => {
+    mockListQuery.current = {
+      isPending: false,
+      isError: false,
+      data: {
+        enforcement: { mcp: 'off', skill: { enabled: false, scanBeforeUse: false } },
+        guardrails: [],
+      },
+    };
+    const { container, cleanup } = await renderSection('org-1');
+    try {
+      expect(mockPrefetchInfiniteQuery).not.toHaveBeenCalled();
+      expect(container.textContent).toContain('Allowed MCP servers');
+    } finally {
+      await cleanup();
+    }
+  });
+});

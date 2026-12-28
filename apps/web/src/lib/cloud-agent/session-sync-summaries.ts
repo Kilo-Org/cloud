@@ -1,6 +1,9 @@
 import 'server-only';
 
-import { STS_SESSION_SYNC_SUMMARIES_READ } from '@kilocode/sts-contracts';
+import {
+  SESSION_SYNC_PRODUCTION_ORIGIN,
+  STS_SESSION_SYNC_SUMMARIES_READ,
+} from '@kilocode/sts-contracts';
 import {
   createSessionSyncInternalClient,
   type SessionSyncInternalClient,
@@ -31,7 +34,6 @@ import { SESSION_SYNC_WORKER_URL } from '@/lib/web-config.server';
  * prove, so a Session Sync outage cannot blank the workspace sidebar.
  */
 
-const SESSION_SYNC_PRODUCTION_ORIGIN = 'https://session-sync.kiloapps.io';
 const DEFAULT_READ_TIMEOUT_MS = 5_000;
 const TRANSIENT_RETRY_DELAY_MS = 100;
 /** Only spend a retry when enough caller budget remains for an actual round-trip. */
@@ -42,17 +44,20 @@ export const HOSTED_SUMMARY_LIST_MAX_PAGES = 20;
 /** How many exact-id chunks one caller sends to the tenant Durable Object at a time. */
 const CONCURRENT_SUMMARY_BATCHES = 4;
 
+/** Why a tenant summary read could not answer. A fixed code, never a message. */
+export type HostedSummaryFailureReason =
+  | 'unconfigured'
+  | 'sender_refused'
+  | 'credential_unavailable'
+  | 'transport_error'
+  | 'invalid_response'
+  | 'http_error'
+  | 'rejected'
+  | 'timeout';
+
 /** A tenant read that could not answer. `reason` is a fixed code, never a message. */
 export type HostedSummaryFailure = {
-  reason:
-    | 'unconfigured'
-    | 'sender_refused'
-    | 'credential_unavailable'
-    | 'transport_error'
-    | 'invalid_response'
-    | 'http_error'
-    | 'rejected'
-    | 'timeout';
+  reason: HostedSummaryFailureReason;
   /** The HTTP status when one arrived; null for a transport or configuration failure. */
   status: number | null;
 };
@@ -205,12 +210,25 @@ function failureOf(failure: { status: number | null; code: string }): HostedSumm
   return { reason: 'rejected', status };
 }
 
-function isRetryableSummaryFailure(failure: HostedSummaryFailure): boolean {
-  return (
-    failure.reason === 'transport_error' ||
-    failure.reason === 'timeout' ||
-    failure.reason === 'http_error'
-  );
+/**
+ * Whether a failed hosted summary read is worth retrying. Exhaustive over the reason union so a new
+ * reason cannot silently default to non-retryable: transient dependency, timeout and 5xx failures
+ * retry, while refusals, invalid payloads and configuration errors do not.
+ */
+export function isRetryableSummaryFailure(failure: HostedSummaryFailure): boolean {
+  switch (failure.reason) {
+    case 'credential_unavailable':
+    case 'transport_error':
+    case 'timeout':
+      return true;
+    case 'http_error':
+      return failure.status === null || failure.status >= 500;
+    case 'unconfigured':
+    case 'sender_refused':
+    case 'invalid_response':
+    case 'rejected':
+      return false;
+  }
 }
 
 function delayMs(ms: number): Promise<void> {

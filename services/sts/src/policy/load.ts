@@ -1,25 +1,36 @@
 import {
   STS_ENVIRONMENTS,
+  VERCEL_ISSUER_PREFIX,
   type StsEnvironment,
   type StsScopeRegistry,
 } from '@kilocode/sts-contracts';
 import { parse } from 'yaml';
+import { z } from 'zod';
 import {
+  CLOUDFLARE_DEPLOY_PERMISSION_GROUPS,
   CLOUDFLARE_DEPLOY_PINS,
+  CLOUDFLARE_PRODUCTION_ZONES,
   DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING,
+  FLY_OIDC_ISSUER_PREFIX,
   GCP_OIDC_ISSUER,
+  GITHUB_OIDC_ISSUER,
   type CloudflareDeployPins,
 } from '../constants';
 import { sha256Base64Url } from '../crypto/hash';
+import { deployGrantSnapshotKey } from '../deploy-tokens/grant-coverage';
+import { resolveCloudflareCatalogReferences } from './resolve-cloudflare-catalog.mjs';
 import {
+  BOUNCER_PLAN_WORKLOAD,
+  CLOUDFLARE_DEPLOY_GRANT,
+  CloudflareDeployGrantSchema,
   DB_MIGRATION_LEASE_GRANT,
   GITHUB_APP_TOKEN_GRANT,
   PolicySchema,
-  VERCEL_ISSUER_PREFIX,
   bundleFolder,
   cloudflareDeployGrant,
   effectivePolicy,
   policyFileProblems,
+  rawIssuerForPolicyDocument,
   reservedScriptTagIndex,
   type DynamicGrant,
   type Policy,
@@ -39,16 +50,22 @@ export type PolicySnapshotEntry = {
   audiences?: string[];
   scopes?: string[];
   /**
-   * One `<grant>:<maxTtlSeconds>:<defaultTtlSeconds>:<maxActive>` per lease grant, and one
-   * `cloudflare-deploy:<permissionSet>:<ttlSeconds>:<maxActive>:<maxPerHour>:<groups>:<zones>:<scripts>:<routes>`
-   * with each group's id, scope and name sorted by id, then the sorted zone ids, then the sorted
-   * `intendedScripts` and `intendedRoutes` as JSON arrays, followed by `:run<maxPerRun>` when the
-   * grant sets it, `:tags:<json>` (`[worker, tag]` pairs sorted by worker) when it maps
-   * `scriptTags`, and `:groupsByScript:<json>` (`[worker, group-id]` pairs sorted by worker,
-   * each list sorted) when it narrows groups per script. Every field that changes what the
-   * policy grants or reviews moves the hash.
+   * One key per dynamic grant:
+   * - `db-migration-lease:<target>:<ttlSeconds>:run<maxPerRun>:hour<maxPerHour>`, followed by
+   *   `:defaultTimeout<ms>` and `:maxTimeout<ms>` when the grant sets them;
+   * - `github-app-token:<installation>:<maxPerHour>:<repositories>:<permissions>`, with
+   *   `+`-joined, sorted repository names and `+`-joined, sorted `name:level` permission pairs,
+   *   followed by `:run<maxPerRun>` when the grant sets it;
+   * - `cloudflare-deploy:<permissionSet>:<ttlSeconds>:<maxActive>:<maxPerHour>:<groups>:<zones>:<scripts>:<routes>`
+   *   with `<groups>` as a JSON array of sorted `[id, scope, name]` tuples (sorted by id), then the
+   *   sorted zone ids, then the sorted
+   *   `intendedScripts` and `intendedRoutes` as JSON arrays, followed by `:run<maxPerRun>` when the
+   *   grant sets it, `:tags:<json>` (`[worker, tag]` pairs sorted by worker) when it maps
+   *   `scriptTags`, `:allScripts` when it allows all scripts, then
+   *   `:routesByScript:<json>` and `:groupsByScript:<json>` when those narrow routes or groups per
+   *   script. Every field that changes what the policy grants or reviews moves the hash.
    * Absent when the policy has none, so the snapshot and its hash stay what a reader without
-   * leases expects (a rollback to it then parses the stored snapshot).
+   * dynamic grants expects (a rollback to it then parses the stored snapshot).
    */
   dynamic?: string[];
 };
@@ -74,39 +91,26 @@ function dynamicKey(entry: DynamicGrant): string {
   }
   // The full canonical grant: an id swap, a renamed group, a scope or zone change and the review
   // lists all change what the policy grants or checks, so each moves the hash.
-  const groups = [...entry.permissionGroups]
-    .sort((a, b) => a.id.localeCompare(b.id))
-    .map(group => `${group.id}:${group.scope}:${group.name}`)
-    .join('+');
-  const zones = [...entry.zones].sort().join('+');
-  const perRun = entry.maxPerRun === undefined ? '' : `:run${entry.maxPerRun}`;
-  const scripts = JSON.stringify([...entry.intendedScripts].sort());
-  const routes = JSON.stringify([...entry.intendedRoutes].sort());
-  const tags =
-    entry.scriptTags === undefined
-      ? ''
-      : `:tags:${JSON.stringify(
-          Object.entries(entry.scriptTags).sort(([left], [right]) => left.localeCompare(right))
-        )}`;
-  const allScripts = entry.allowAllScripts === true ? ':allScripts' : '';
-  const routesByScript =
-    entry.intendedRoutesByScript === undefined
-      ? ''
-      : `:routesByScript:${JSON.stringify(
-          Object.entries(entry.intendedRoutesByScript)
-            .sort(([left], [right]) => left.localeCompare(right))
-            .map(([script, patterns]) => [script, [...patterns].sort()])
-        )}`;
-  const groupsByScript =
-    entry.permissionGroupsByScript === undefined
-      ? ''
-      : `:groupsByScript:${JSON.stringify(
-          Object.entries(entry.permissionGroupsByScript)
-            .sort(([left], [right]) => left.localeCompare(right))
-            .map(([script, groupIds]) => [script, [...groupIds].sort()])
-        )}`;
-  return `${entry.grant}:${entry.permissionSet}:${entry.ttlSeconds}:${entry.maxActive}:${entry.maxPerHour}:${groups}:${zones}:${scripts}:${routes}${perRun}${tags}${allScripts}${routesByScript}${groupsByScript}`;
+  return deployGrantSnapshotKey(entry);
 }
+
+/** The verified token claims that select a policy without parsing every sibling policy. */
+export type IssuerClaims = {
+  sub?: string | null;
+  org_id?: string | null;
+  app_id?: string | null;
+  owner_id?: string | null;
+  project_id?: string | null;
+  repository_owner_id?: string | null;
+  repository_id?: string | null;
+  environment?: string | null;
+  /**
+   * Undefined when the token has no `job_workflow_ref`, so a `directWorkflow` policy can fall
+   * back to `workflow_ref`; null when the claim is present but not a string.
+   */
+  job_workflow_ref?: string | null;
+  workflow_ref?: string | null;
+};
 
 /**
  * The loaded policies, each environment's view as STS applies it. `all` returns the files as
@@ -120,6 +124,15 @@ export type PolicyIndex = {
    * `issuer`. On the lazy shipped index only matching files are validated.
    */
   byIssuer(issuer: string): Policy[];
+  /** Whether any raw policy document names `issuer`; never parses a policy file. */
+  hasIssuer(issuer: string): boolean;
+  /**
+   * The parsed policies whose raw identity bindings match the verified token claims. Only the
+   * candidate file(s) are validated, never every policy sharing the issuer.
+   */
+  byIssuerClaims(issuer: string, claims: IssuerClaims): Policy[];
+  /** Whether any raw policy document binds this GitHub repository pair. Never parses a file. */
+  matchedGithubRepository(repositoryOwnerId: string, repositoryId: string): boolean;
   has(workload: string): boolean;
   get(environment: StsEnvironment, workload: string): Policy | null;
   snapshot(environment: StsEnvironment): PolicySnapshotEntry[];
@@ -204,16 +217,30 @@ function sortedAliases(aliases: Policy['aliases']): string[] | undefined {
 }
 
 const identityDigests = new WeakMap<Policy, string>();
+const mintIdentityDigests = new WeakMap<Policy, string>();
 
 export async function policyIdentityDigest(policy: Policy): Promise<string> {
   const cached = identityDigests.get(policy);
   if (cached !== undefined) return cached;
-  const digest = await sha256Base64Url(canonicalIdentity(policy));
+  const digest = await sha256Base64Url(canonicalIdentity(policy, false));
   identityDigests.set(policy, digest);
   return digest;
 }
 
-function canonicalIdentity(policy: Policy): string {
+/**
+ * Service-token mint-fence digest: includes `requireRefProtected` so tightening protected-ref
+ * enforcement immediately fences draining HTTP isolates on `TokenSignerDO.mint`, while leaving
+ * `policyIdentityDigest` stable for live deploy-token / GitHub-app sweeps.
+ */
+export async function mintPolicyIdentityDigest(policy: Policy): Promise<string> {
+  const cached = mintIdentityDigests.get(policy);
+  if (cached !== undefined) return cached;
+  const digest = await sha256Base64Url(canonicalIdentity(policy, true));
+  mintIdentityDigests.set(policy, digest);
+  return digest;
+}
+
+function canonicalIdentity(policy: Policy, includeRequireRefProtected = false): string {
   const identity = policy.identity;
   switch (identity.kind) {
     case 'worker-binding':
@@ -238,12 +265,60 @@ function canonicalIdentity(policy: Policy): string {
         identity.callerWorkflowRefs === undefined
           ? ''
           : `|caller-workflows:${sortedList(identity.callerWorkflowRefs)}`;
-      // `requireRefProtected` is left out: it only narrows new attestations, and a digest change
-      // would revoke every live deploy token minted under the policy (DeployTokenDO's sweep).
-      return `github-oidc|${identity.repository}|${identity.repositoryId}|${identity.repositoryOwnerId}|${identity.environment ?? ''}|${sortedList(identity.refs)}|${sortedList(identity.jobWorkflowRefs)}|${sortedList(identity.events)}${identity.legacySubject === true ? '|legacy-subject' : ''}${identity.directWorkflow === true ? '|direct-workflow' : ''}${repoContextRef}${callerWorkflowRefs}${overrides}`;
+      // `requireRefProtected` is omitted from `policyIdentityDigest` so tightening it does not
+      // revoke live deploy tokens on DeployTokenDO's sweep, but included in `mintPolicyIdentityDigest`
+      // so TokenSignerDO fences draining isolates against a protected-ref tightening.
+      const refProtected =
+        includeRequireRefProtected && identity.requireRefProtected === true ? '|ref-protected' : '';
+      return `github-oidc|${identity.repository}|${identity.repositoryId}|${identity.repositoryOwnerId}|${identity.environment ?? ''}|${sortedList(identity.refs)}|${sortedList(identity.jobWorkflowRefs)}|${sortedList(identity.events)}${identity.legacySubject === true ? '|legacy-subject' : ''}${identity.directWorkflow === true ? '|direct-workflow' : ''}${refProtected}${repoContextRef}${callerWorkflowRefs}${overrides}`;
     }
     case 'vercel-oidc':
       return `vercel-oidc|${identity.teamSlug}|${identity.teamId}|${identity.projectId}|${identity.projectName}|${sortedList(identity.environments)}`;
+  }
+}
+
+/** The one binding-key formatter shared by parsed and raw policy loading paths. */
+function bindingKeysFor(identity: object): string[] | null {
+  const text = (key: string): string | null => {
+    const value: unknown = Reflect.get(identity, key);
+    return typeof value === 'string' ? value : null;
+  };
+  switch (text('kind')) {
+    case 'worker-binding':
+      return [];
+    case 'fly-oidc': {
+      const orgId = text('orgId');
+      const appId = text('appId');
+      return orgId !== null && appId !== null ? [`fly-oidc|${orgId}|${appId}`] : null;
+    }
+    case 'gcp-oidc': {
+      const subject = text('subject');
+      return subject !== null ? [`gcp-oidc|${subject}`] : null;
+    }
+    case 'github-oidc': {
+      const ownerId = text('repositoryOwnerId');
+      const repoId = text('repositoryId');
+      const envRaw: unknown = Reflect.get(identity, 'environment');
+      const env = envRaw === undefined ? '' : typeof envRaw === 'string' ? envRaw : null;
+      const workflowsRaw: unknown = Reflect.get(identity, 'jobWorkflowRefs');
+      if (
+        ownerId === null ||
+        repoId === null ||
+        env === null ||
+        !Array.isArray(workflowsRaw) ||
+        !workflowsRaw.every((item): item is string => typeof item === 'string')
+      ) {
+        return null;
+      }
+      return workflowsRaw.map(workflow => `github-oidc|${ownerId}|${repoId}|${env}|${workflow}`);
+    }
+    case 'vercel-oidc': {
+      const teamId = text('teamId');
+      const projectId = text('projectId');
+      return teamId !== null && projectId !== null ? [`vercel-oidc|${teamId}|${projectId}`] : null;
+    }
+    default:
+      return null;
   }
 }
 
@@ -253,22 +328,7 @@ function canonicalIdentity(policy: Policy): string {
  * policies share a repository, each for its own environment and workflows.
  */
 function bindingKeys(policy: Policy): string[] {
-  const identity = policy.identity;
-  switch (identity.kind) {
-    case 'worker-binding':
-      return [];
-    case 'fly-oidc':
-      return [`fly-oidc|${identity.orgId}|${identity.appId}`];
-    case 'gcp-oidc':
-      return [`gcp-oidc|${identity.subject}`];
-    case 'github-oidc':
-      return identity.jobWorkflowRefs.map(
-        workflow =>
-          `github-oidc|${identity.repositoryOwnerId}|${identity.repositoryId}|${identity.environment ?? ''}|${workflow}`
-      );
-    case 'vercel-oidc':
-      return [`vercel-oidc|${identity.teamId}|${identity.projectId}`];
-  }
+  return bindingKeysFor(policy.identity) ?? [];
 }
 
 /**
@@ -280,7 +340,12 @@ export function parsePolicySources(sources: Record<string, string>): Record<stri
   const documents: Record<string, unknown> = {};
   for (const [file, source] of Object.entries(sources)) {
     try {
-      documents[file] = parse(source) as unknown;
+      const document = parse(source) as unknown;
+      resolveCloudflareCatalogReferences(document, {
+        permissionGroups: CLOUDFLARE_DEPLOY_PERMISSION_GROUPS,
+        productionZones: CLOUDFLARE_PRODUCTION_ZONES,
+      });
+      documents[file] = document;
     } catch (error) {
       const detail = error instanceof Error ? error.message : 'unknown parse error';
       throw new Error(`${file} is not valid YAML: ${detail}`);
@@ -301,41 +366,6 @@ export function loadPolicies(
   return loadPolicyDocuments(parsePolicySources(sources), options);
 }
 
-const RAW_FLY_ISSUER_PREFIX = 'https://oidc.fly.io/';
-const RAW_GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
-
-/**
- * The issuer a raw (unvalidated) policy document names, read from its identity fields
- * only. Returns null for a worker binding or a document whose identity cannot name an
- * issuer; the lazy `byIssuer` lookup then never selects it, and the eager paths still
- * reject the file. Equivalence with `issuerForPolicyIdentity` on every valid policy is
- * pinned by test/repo/policy-files.test.ts.
- */
-function rawIssuerForDocument(document: unknown): string | null {
-  if (typeof document !== 'object' || document === null || Array.isArray(document)) return null;
-  const identity: unknown = Reflect.get(document, 'identity');
-  if (typeof identity !== 'object' || identity === null || Array.isArray(identity)) return null;
-  const kind: unknown = Reflect.get(identity, 'kind');
-  switch (kind) {
-    case 'worker-binding':
-      return null;
-    case 'fly-oidc': {
-      const org: unknown = Reflect.get(identity, 'org');
-      return typeof org === 'string' ? `${RAW_FLY_ISSUER_PREFIX}${org}` : null;
-    }
-    case 'github-oidc':
-      return RAW_GITHUB_ISSUER;
-    case 'gcp-oidc':
-      return GCP_OIDC_ISSUER;
-    case 'vercel-oidc': {
-      const teamSlug: unknown = Reflect.get(identity, 'teamSlug');
-      return typeof teamSlug === 'string' ? `${VERCEL_ISSUER_PREFIX}${teamSlug}` : null;
-    }
-    default:
-      return null;
-  }
-}
-
 function rawString(record: object, key: string): string | null {
   const value: unknown = Reflect.get(record, key);
   return typeof value === 'string' ? value : null;
@@ -349,51 +379,67 @@ function rawString(record: object, key: string): string | null {
 function rawBindingKeys(document: object): string[] | null {
   const identity: unknown = Reflect.get(document, 'identity');
   if (typeof identity !== 'object' || identity === null || Array.isArray(identity)) return null;
-  const kind = rawString(identity, 'kind');
-  switch (kind) {
-    case 'worker-binding':
-      return [];
-    case 'fly-oidc': {
-      const orgId = rawString(identity, 'orgId');
-      const appId = rawString(identity, 'appId');
-      return orgId !== null && appId !== null ? [`fly-oidc|${orgId}|${appId}`] : null;
-    }
-    case 'gcp-oidc': {
-      const subject = rawString(identity, 'subject');
-      return subject !== null ? [`gcp-oidc|${subject}`] : null;
-    }
-    case 'github-oidc': {
-      const ownerId = rawString(identity, 'repositoryOwnerId');
-      const repoId = rawString(identity, 'repositoryId');
-      const envRaw: unknown = Reflect.get(identity, 'environment');
-      const env = envRaw === undefined ? '' : typeof envRaw === 'string' ? envRaw : null;
-      const workflowsRaw: unknown = Reflect.get(identity, 'jobWorkflowRefs');
-      if (
-        ownerId === null ||
-        repoId === null ||
-        env === null ||
-        !Array.isArray(workflowsRaw) ||
-        !workflowsRaw.every((item): item is string => typeof item === 'string')
-      ) {
-        return null;
-      }
-      return workflowsRaw.map(workflow => `github-oidc|${ownerId}|${repoId}|${env}|${workflow}`);
-    }
-    case 'vercel-oidc': {
-      const teamId = rawString(identity, 'teamId');
-      const projectId = rawString(identity, 'projectId');
-      return teamId !== null && projectId !== null ? [`vercel-oidc|${teamId}|${projectId}`] : null;
-    }
-    default:
-      return null;
-  }
+  return bindingKeysFor(identity);
 }
+
+function issuerBindingKey(issuer: string, bindingKey: string): string {
+  return `${issuer}\u0000${bindingKey}`;
+}
+
+function githubRepositoryKey(repositoryOwnerId: string, repositoryId: string): string {
+  return `${repositoryOwnerId}\u0000${repositoryId}`;
+}
+
+/** The raw binding keys a verified token's claims select, matching `bindingKeysFor`. */
+function bindingKeysForClaims(issuer: string, claims: IssuerClaims): string[] {
+  const text = (key: keyof IssuerClaims): string | null => {
+    const value = claims[key];
+    return typeof value === 'string' ? value : null;
+  };
+  if (issuer === GITHUB_OIDC_ISSUER) {
+    const ownerId = text('repository_owner_id');
+    const repositoryId = text('repository_id');
+    const environment =
+      claims.environment === undefined || claims.environment === null ? '' : claims.environment;
+    const jobWorkflowRef =
+      claims.job_workflow_ref === undefined ? text('workflow_ref') : text('job_workflow_ref');
+    if (ownerId === null || repositoryId === null || jobWorkflowRef === null) return [];
+    return [`github-oidc|${ownerId}|${repositoryId}|${environment}|${jobWorkflowRef}`];
+  }
+  if (issuer === GCP_OIDC_ISSUER) {
+    const subject = text('sub');
+    return subject === null ? [] : [`gcp-oidc|${subject}`];
+  }
+  if (issuer.startsWith(FLY_OIDC_ISSUER_PREFIX)) {
+    const orgId = text('org_id');
+    const appId = text('app_id');
+    return orgId === null || appId === null ? [] : [`fly-oidc|${orgId}|${appId}`];
+  }
+  if (issuer.startsWith(VERCEL_ISSUER_PREFIX)) {
+    const teamId = text('owner_id');
+    const projectId = text('project_id');
+    return teamId === null || projectId === null ? [] : [`vercel-oidc|${teamId}|${projectId}`];
+  }
+  return [];
+}
+
+type RawPolicyIndex = {
+  filesByIssuer: Map<string, string[]>;
+  filesByIssuerBinding: Map<string, string[]>;
+  githubRepositories: Set<string>;
+};
 
 type RawCloudflareDeployGrant = {
   maxActive: number;
   maxPerRun?: number;
   scriptTags?: Record<string, string>;
 };
+
+const RawCloudflareDeployGrantSchema = z.object({
+  maxActive: CloudflareDeployGrantSchema.shape.maxActive,
+  maxPerRun: CloudflareDeployGrantSchema.shape.maxPerRun,
+  scriptTags: CloudflareDeployGrantSchema.shape.scriptTags,
+});
 
 /**
  * Reads a `cloudflare-deploy` dynamic grant from a raw policy document. Returns `undefined` when
@@ -406,34 +452,15 @@ function rawCloudflareDeployGrant(document: object): RawCloudflareDeployGrant | 
   let found: RawCloudflareDeployGrant | undefined;
   for (const entry of dynamic) {
     if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return null;
-    if (Reflect.get(entry, 'grant') !== 'cloudflare-deploy') continue;
+    if (Reflect.get(entry, 'grant') !== CLOUDFLARE_DEPLOY_GRANT) continue;
     if (found !== undefined) return null;
-    const maxActive: unknown = Reflect.get(entry, 'maxActive');
-    const maxPerRun: unknown = Reflect.get(entry, 'maxPerRun');
-    const scriptTagsRaw: unknown = Reflect.get(entry, 'scriptTags');
-    if (typeof maxActive !== 'number' || !Number.isInteger(maxActive) || maxActive < 1) return null;
-    if (
-      maxPerRun !== undefined &&
-      (typeof maxPerRun !== 'number' || !Number.isInteger(maxPerRun) || maxPerRun < 1)
-    ) {
-      return null;
-    }
-    let scriptTags: Record<string, string> | undefined;
-    if (scriptTagsRaw !== undefined) {
-      if (
-        typeof scriptTagsRaw !== 'object' ||
-        scriptTagsRaw === null ||
-        Array.isArray(scriptTagsRaw)
-      ) {
-        return null;
-      }
-      scriptTags = {};
-      for (const [script, tag] of Object.entries(scriptTagsRaw)) {
-        if (typeof tag !== 'string') return null;
-        scriptTags[script] = tag;
-      }
-    }
-    found = { maxActive, maxPerRun, scriptTags };
+    const parsed = RawCloudflareDeployGrantSchema.safeParse(entry);
+    if (!parsed.success) return null;
+    found = {
+      maxActive: parsed.data.maxActive,
+      ...(parsed.data.maxPerRun !== undefined ? { maxPerRun: parsed.data.maxPerRun } : {}),
+      ...(parsed.data.scriptTags !== undefined ? { scriptTags: parsed.data.scriptTags } : {}),
+    };
   }
   return found;
 }
@@ -473,6 +500,102 @@ export function loadPolicyDocuments(
       }
     }
   };
+  type CrossFilePolicyEntry = {
+    workload: string;
+    environments: readonly string[];
+    keys: readonly string[];
+    deployGrant: RawCloudflareDeployGrant | undefined;
+  };
+  const crossFileEntryFromPolicy = (policy: Policy): CrossFilePolicyEntry => ({
+    workload: policy.workload,
+    environments: policy.environments,
+    keys: bindingKeys(policy),
+    deployGrant: cloudflareDeployGrant(policy),
+  });
+  const verifyCrossFileInvariants = (entries: readonly CrossFilePolicyEntry[]): void => {
+    const ordered = [...entries].sort((left, right) => left.workload.localeCompare(right.workload));
+
+    const workloads = new Set<string>();
+    const bindings = new Map<string, string>();
+    for (const entry of ordered) {
+      if (workloads.has(entry.workload)) {
+        throw new Error(`more than one policy file declares workload ${entry.workload}`);
+      }
+      workloads.add(entry.workload);
+      for (const key of entry.keys) {
+        const existing = bindings.get(key);
+        if (existing !== undefined) {
+          throw new Error(`workloads ${existing} and ${entry.workload} declare the same identity`);
+        }
+        bindings.set(key, entry.workload);
+      }
+    }
+
+    // Every unexpired deploy token counts against the environment's share. Per-run grants bound
+    // simultaneous active runs (including resumed runs) by maxActive, so the reservation is
+    // maxActive times maxPerRun. The hourly cap alone does not fit the production share.
+    for (const environment of STS_ENVIRONMENTS) {
+      const most = ordered
+        .filter(entry => entry.environments.includes(environment))
+        .reduce(
+          (sum, entry) =>
+            sum +
+            (entry.deployGrant === undefined
+              ? 0
+              : entry.deployGrant.maxActive * (entry.deployGrant.maxPerRun ?? 1)),
+          0
+        );
+      if (most > DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING) {
+        throw new Error(
+          `the ${environment} cloudflare-deploy policies may hold ${String(most)} tokens at once, above the environment's share of ${String(DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING)}`
+        );
+      }
+    }
+
+    const tagOwners = new Map<string, string>();
+    for (const entry of ordered) {
+      if (entry.deployGrant !== undefined) {
+        checkReservedOwnerLockstep(entry.workload, entry.deployGrant.scriptTags);
+      }
+      const scriptTags = entry.deployGrant?.scriptTags;
+      if (scriptTags === undefined) continue;
+      if (entry.workload === BOUNCER_PLAN_WORKLOAD) {
+        // Even a lazy index must validate the read-only grant before sharing the owner's tags.
+        policyForFile(`${BOUNCER_PLAN_WORKLOAD}.yaml`);
+        const owner = ordered.find(other => other.workload === 'ci-deploy-bouncer');
+        for (const script of ['bouncer', 'bouncer-watch']) {
+          if (
+            !scriptTags[script] ||
+            scriptTags[script] !== owner?.deployGrant?.scriptTags?.[script]
+          ) {
+            throw new Error(`${BOUNCER_PLAN_WORKLOAD} must read ci-deploy-bouncer's ${script} tag`);
+          }
+        }
+        continue;
+      }
+      for (const [script, tag] of Object.entries(scriptTags)) {
+        const dedicated = reservedPins.byScript.get(script);
+        if (dedicated !== undefined && entry.workload !== dedicated.ownerWorkload) {
+          throw new Error(
+            `workload ${entry.workload} maps the ${script} script tag; only ${dedicated.ownerWorkload} may`
+          );
+        }
+        const reserved = reservedPins.byTag.get(tag);
+        if (reserved !== undefined && entry.workload !== reserved.ownerWorkload) {
+          throw new Error(
+            `workload ${entry.workload} maps a script tag value reserved for ${reserved.ownerWorkload}`
+          );
+        }
+        const existing = tagOwners.get(tag);
+        if (existing !== undefined && existing !== entry.workload) {
+          throw new Error(
+            `workloads ${existing} and ${entry.workload} map the same Cloudflare script tag`
+          );
+        }
+        tagOwners.set(tag, entry.workload);
+      }
+    }
+  };
   const parsedByFile = new Map<string, Policy>();
   const policyForFile = (file: string): Policy => {
     const cached = parsedByFile.get(file);
@@ -506,69 +629,7 @@ export function loadPolicyDocuments(
     const policies: Policy[] = [];
     for (const file of Object.keys(documentsByFile)) policies.push(policyForFile(file));
     policies.sort((left, right) => left.workload.localeCompare(right.workload));
-
-    const workloads = new Set<string>();
-    const bindings = new Map<string, string>();
-    for (const policy of policies) {
-      if (workloads.has(policy.workload)) {
-        throw new Error(`more than one policy file declares workload ${policy.workload}`);
-      }
-      workloads.add(policy.workload);
-      for (const key of bindingKeys(policy)) {
-        const existing = bindings.get(key);
-        if (existing !== undefined) {
-          throw new Error(`workloads ${existing} and ${policy.workload} declare the same identity`);
-        }
-        bindings.set(key, policy.workload);
-      }
-    }
-
-    // Every unexpired deploy token counts against the environment's share. Per-run grants bound
-    // simultaneous active runs (including resumed runs) by maxActive, so the reservation is
-    // maxActive times maxPerRun. The hourly cap alone does not fit the production share.
-    for (const environment of STS_ENVIRONMENTS) {
-      const most = policies
-        .filter(policy => policy.environments.includes(environment))
-        .map(policy => cloudflareDeployGrant(policy))
-        .reduce(
-          (sum, grant) =>
-            sum + (grant === undefined ? 0 : grant.maxActive * (grant.maxPerRun ?? 1)),
-          0
-        );
-      if (most > DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING) {
-        throw new Error(
-          `the ${environment} cloudflare-deploy policies may hold ${String(most)} tokens at once, above the environment's share of ${String(DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING)}`
-        );
-      }
-    }
-
-    const tagOwners = new Map<string, string>();
-    for (const policy of policies) {
-      const grant = cloudflareDeployGrant(policy);
-      if (grant !== undefined) checkReservedOwnerLockstep(policy.workload, grant.scriptTags);
-      if (grant?.scriptTags === undefined) continue;
-      for (const [script, tag] of Object.entries(grant.scriptTags)) {
-        const dedicated = reservedPins.byScript.get(script);
-        if (dedicated !== undefined && policy.workload !== dedicated.ownerWorkload) {
-          throw new Error(
-            `workload ${policy.workload} maps the ${script} script tag; only ${dedicated.ownerWorkload} may`
-          );
-        }
-        const reserved = reservedPins.byTag.get(tag);
-        if (reserved !== undefined && policy.workload !== reserved.ownerWorkload) {
-          throw new Error(
-            `workload ${policy.workload} maps a script tag value reserved for ${reserved.ownerWorkload}`
-          );
-        }
-        const existing = tagOwners.get(tag);
-        if (existing !== undefined && existing !== policy.workload) {
-          throw new Error(
-            `workloads ${existing} and ${policy.workload} map the same Cloudflare script tag`
-          );
-        }
-        tagOwners.set(tag, policy.workload);
-      }
-    }
+    verifyCrossFileInvariants(policies.map(crossFileEntryFromPolicy));
 
     allPolicies = policies;
     return policies;
@@ -582,13 +643,7 @@ export function loadPolicyDocuments(
   const verifyRawCrossFileInvariants = (): void => {
     const entries = Object.entries(documentsByFile).map(([file, document]) => {
       if (typeof document !== 'object' || document === null || Array.isArray(document)) {
-        const parsed = policyForFile(file);
-        return {
-          workload: parsed.workload,
-          environments: parsed.environments as readonly string[],
-          keys: bindingKeys(parsed),
-          deployGrant: cloudflareDeployGrant(parsed),
-        };
+        return crossFileEntryFromPolicy(policyForFile(file));
       }
       const workload = rawString(document, 'workload');
       const envsRaw: unknown = Reflect.get(document, 'environments');
@@ -602,81 +657,11 @@ export function loadPolicyDocuments(
         keys === null ||
         deployGrant === null
       ) {
-        const parsed = policyForFile(file);
-        return {
-          workload: parsed.workload,
-          environments: parsed.environments as readonly string[],
-          keys: bindingKeys(parsed),
-          deployGrant: cloudflareDeployGrant(parsed),
-        };
+        return crossFileEntryFromPolicy(policyForFile(file));
       }
       return { workload, environments: envsRaw, keys, deployGrant };
     });
-    entries.sort((left, right) => left.workload.localeCompare(right.workload));
-
-    const workloads = new Set<string>();
-    const bindings = new Map<string, string>();
-    for (const entry of entries) {
-      if (workloads.has(entry.workload)) {
-        throw new Error(`more than one policy file declares workload ${entry.workload}`);
-      }
-      workloads.add(entry.workload);
-      for (const key of entry.keys) {
-        const existing = bindings.get(key);
-        if (existing !== undefined) {
-          throw new Error(`workloads ${existing} and ${entry.workload} declare the same identity`);
-        }
-        bindings.set(key, entry.workload);
-      }
-    }
-
-    for (const environment of STS_ENVIRONMENTS) {
-      const most = entries
-        .filter(entry => entry.environments.includes(environment))
-        .reduce(
-          (sum, entry) =>
-            sum +
-            (entry.deployGrant === undefined
-              ? 0
-              : entry.deployGrant.maxActive * (entry.deployGrant.maxPerRun ?? 1)),
-          0
-        );
-      if (most > DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING) {
-        throw new Error(
-          `the ${environment} cloudflare-deploy policies may hold ${String(most)} tokens at once, above the environment's share of ${String(DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING)}`
-        );
-      }
-    }
-
-    const tagOwners = new Map<string, string>();
-    for (const entry of entries) {
-      if (entry.deployGrant !== undefined) {
-        checkReservedOwnerLockstep(entry.workload, entry.deployGrant.scriptTags);
-      }
-      const scriptTags = entry.deployGrant?.scriptTags;
-      if (scriptTags === undefined) continue;
-      for (const [script, tag] of Object.entries(scriptTags)) {
-        const dedicated = reservedPins.byScript.get(script);
-        if (dedicated !== undefined && entry.workload !== dedicated.ownerWorkload) {
-          throw new Error(
-            `workload ${entry.workload} maps the ${script} script tag; only ${dedicated.ownerWorkload} may`
-          );
-        }
-        const reserved = reservedPins.byTag.get(tag);
-        if (reserved !== undefined && entry.workload !== reserved.ownerWorkload) {
-          throw new Error(
-            `workload ${entry.workload} maps a script tag value reserved for ${reserved.ownerWorkload}`
-          );
-        }
-        const existing = tagOwners.get(tag);
-        if (existing !== undefined && existing !== entry.workload) {
-          throw new Error(
-            `workloads ${existing} and ${entry.workload} map the same Cloudflare script tag`
-          );
-        }
-        tagOwners.set(tag, entry.workload);
-      }
-    }
+    verifyCrossFileInvariants(entries);
   };
   if (options.lazy === true) verifyRawCrossFileInvariants();
   else ensureAll();
@@ -743,8 +728,8 @@ export function loadPolicyDocuments(
     const view = viewOf(environment);
     if (view.entries === undefined) {
       // Sorted by workload so the environment policy hash never depends on source file order.
-      view.entries = ensureAll()
-        .map(policy => snapshotEntry(effectivePolicy(policy, environment)))
+      view.entries = servedOf(environment)
+        .map(snapshotEntry)
         .sort((a, b) => (a.workload < b.workload ? -1 : a.workload > b.workload ? 1 : 0));
     }
     return view.entries;
@@ -766,23 +751,55 @@ export function loadPolicyDocuments(
   // Hashes are kept as strings, never promises, so no request awaits a digest another request
   // started (workerd ties a promise to the request that created it).
   const EMPTY_POLICIES: Policy[] = [];
-  // Lazily indexed once from raw documents so warm `byIssuer` lookups are O(1) without scanning
-  // all documents or caching attacker-controlled unknown `iss` claims.
-  let filesByIssuer: Map<string, string[]> | null = null;
-  const policiesByIssuer = new Map<string, Policy[]>();
-  const issuerFiles = (): Map<string, string[]> => {
-    if (filesByIssuer !== null) return filesByIssuer;
-    const index = new Map<string, string[]>();
+  // Lazily indexed once from raw documents so warm issuer lookups are O(1) without scanning all
+  // documents or caching attacker-controlled unknown issuers or token claims.
+  let rawIndex: RawPolicyIndex | null = null;
+  const rawPolicyIndex = (): RawPolicyIndex => {
+    if (rawIndex !== null) return rawIndex;
+    const filesByIssuer = new Map<string, string[]>();
+    const filesByIssuerBinding = new Map<string, string[]>();
+    const githubRepositories = new Set<string>();
     for (const [file, document] of Object.entries(documentsByFile)) {
-      const issuer = rawIssuerForDocument(document);
+      if (typeof document !== 'object' || document === null || Array.isArray(document)) {
+        policyForFile(file);
+        continue;
+      }
+      const issuer = rawIssuerForPolicyDocument(document);
+      if (issuer !== null) {
+        const bucket = filesByIssuer.get(issuer);
+        if (bucket === undefined) filesByIssuer.set(issuer, [file]);
+        else bucket.push(file);
+      }
+      const identity: unknown = Reflect.get(document, 'identity');
+      if (
+        typeof identity === 'object' &&
+        identity !== null &&
+        !Array.isArray(identity) &&
+        Reflect.get(identity, 'kind') === 'github-oidc'
+      ) {
+        const ownerId = rawString(identity, 'repositoryOwnerId');
+        const repositoryId = rawString(identity, 'repositoryId');
+        if (ownerId !== null && repositoryId !== null) {
+          githubRepositories.add(githubRepositoryKey(ownerId, repositoryId));
+        }
+      }
+      const keys = rawBindingKeys(document);
+      if (keys === null) {
+        policyForFile(file);
+        continue;
+      }
       if (issuer === null) continue;
-      const bucket = index.get(issuer);
-      if (bucket === undefined) index.set(issuer, [file]);
-      else bucket.push(file);
+      for (const key of keys) {
+        const bindingKey = issuerBindingKey(issuer, key);
+        const bucket = filesByIssuerBinding.get(bindingKey);
+        if (bucket === undefined) filesByIssuerBinding.set(bindingKey, [file]);
+        else bucket.push(file);
+      }
     }
-    filesByIssuer = index;
-    return index;
+    rawIndex = { filesByIssuer, filesByIssuerBinding, githubRepositories };
+    return rawIndex;
   };
+  const policiesByIssuer = new Map<string, Policy[]>();
   const policyHashes = new Map<StsEnvironment, string>();
   const workloadHashes = new Map<string, string>();
   return {
@@ -791,7 +808,7 @@ export function loadPolicyDocuments(
     byIssuer: issuer => {
       const cached = policiesByIssuer.get(issuer);
       if (cached !== undefined) return cached;
-      const files = issuerFiles().get(issuer);
+      const files = rawPolicyIndex().filesByIssuer.get(issuer);
       if (files === undefined) return EMPTY_POLICIES;
       const matches = files
         .map(file => policyForFile(file))
@@ -799,6 +816,24 @@ export function loadPolicyDocuments(
       policiesByIssuer.set(issuer, matches);
       return matches;
     },
+    hasIssuer: issuer => rawPolicyIndex().filesByIssuer.has(issuer),
+    byIssuerClaims: (issuer, claims) => {
+      const index = rawPolicyIndex();
+      if (!index.filesByIssuer.has(issuer)) return EMPTY_POLICIES;
+      const files = new Set<string>();
+      for (const key of bindingKeysForClaims(issuer, claims)) {
+        const bucket = index.filesByIssuerBinding.get(issuerBindingKey(issuer, key));
+        if (bucket !== undefined) for (const file of bucket) files.add(file);
+      }
+      if (files.size === 0) return EMPTY_POLICIES;
+      return [...files]
+        .map(file => policyForFile(file))
+        .sort((left, right) => left.workload.localeCompare(right.workload));
+    },
+    matchedGithubRepository: (repositoryOwnerId, repositoryId) =>
+      repositoryOwnerId.length > 0 &&
+      repositoryId.length > 0 &&
+      rawPolicyIndex().githubRepositories.has(githubRepositoryKey(repositoryOwnerId, repositoryId)),
     has: workload => policyForWorkload(workload) !== null,
     get: (environment, workload) => effectiveFor(environment, workload),
     snapshot: environment => entriesOf(environment),

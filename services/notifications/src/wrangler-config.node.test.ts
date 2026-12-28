@@ -1,4 +1,8 @@
 import { fileURLToPath } from 'node:url';
+import {
+  INTERNAL_AUTH_ANALYTICS_BINDING,
+  INTERNAL_AUTH_ANALYTICS_DATASET,
+} from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { unstable_readConfig } from 'wrangler';
 
@@ -26,7 +30,7 @@ const COMPATIBILITY = {
   date: '2026-06-03',
   // `unhandled_rejection_after_microtask_checkpoint` is the default from
   // 2026-03-03 on, and workerd refuses the listing there.
-  flags: ['nodejs_compat'],
+  flags: ['nodejs_compat', 'webcrypto_modern_algorithms'],
 };
 
 type Effective = ReturnType<typeof unstable_readConfig>;
@@ -42,6 +46,7 @@ const BINDING_KINDS = [
   'd1_databases',
   'dispatch_namespaces',
   'durable_objects',
+  'federated_credentials',
   'hyperdrive',
   'images',
   'k2',
@@ -118,7 +123,7 @@ describe('notifications wrangler.jsonc', () => {
     ]);
     // The item-9 counter dataset: exactly one, shared with usage-ingest, read back by o11y.
     expect(production.analytics_engine_datasets).toEqual([
-      { binding: 'INTERNAL_AUTH_COUNTER', dataset: 'kilo_internal_auth' },
+      { binding: INTERNAL_AUTH_ANALYTICS_BINDING, dataset: INTERNAL_AUTH_ANALYTICS_DATASET },
     ]);
     expect(production.hyperdrive).toEqual([
       {

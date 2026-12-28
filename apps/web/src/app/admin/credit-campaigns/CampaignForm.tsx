@@ -7,51 +7,36 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Switch } from '@/components/ui/switch';
-import { CREDIT_CAMPAIGN_SLUG_FORMAT } from '@/lib/credit-campaigns-shared';
+import {
+  CREDIT_CAMPAIGN_END_DATE_FUTURE_MESSAGE,
+  CREDIT_CAMPAIGN_LIMITS,
+  createCreditCampaignFieldSchemas,
+  isCampaignEndDateInFuture,
+} from '@/lib/credit-campaigns-shared';
 
 /**
  * Shared schema with the tRPC `create`/`update` inputs. Values that are
  * empty in the UI (blank string for "no end date", blank for "no cap",
- * etc.) normalize to `null` for the server. Matching the server schema
- * close in shape keeps client + server validation from drifting.
+ * etc.) normalize to `null` for the server. Both client and server build
+ * their field schemas from the same definitions so validation can't drift.
  */
-const campaignSharedFields = {
-  slug: z.string().regex(CREDIT_CAMPAIGN_SLUG_FORMAT, {
-    message: 'Slug must be 5-40 lowercase alphanumerics or hyphens',
-  }),
-  amount_usd: z
-    .number({ message: 'Enter an amount' })
-    .min(0.01, 'Amount must be at least $0.01')
-    .max(1000, 'Amount capped at $1000 to prevent typo disasters'),
-  credit_expiry_hours: z
-    .number()
-    .int()
-    .positive()
-    .max(87_600, 'Credit expiry capped at 87,600 hours (~10 years)')
-    .nullable(),
-  // Base campaign_ends_at shape without the future-only refine. Create mode
-  // adds the refine on top; edit mode preserves existing past values so
-  // admins can touch other fields on a naturally-expired campaign.
-  campaign_ends_at: z.string().datetime({ offset: true }).nullable(),
-  total_redemptions_allowed: z
-    .number({ message: 'Max redemptions is required' })
-    .int()
-    .positive('Must be at least 1')
-    .max(1_000_000, 'Max redemptions capped at 1,000,000'),
-  active: z.boolean(),
-  description: z
-    .string()
-    .min(1, 'Notes are required')
-    .max(1000)
-    .refine(v => v.trim().length > 0, 'Notes cannot be whitespace-only'),
-};
+const campaignSharedFields = createCreditCampaignFieldSchemas({
+  amountRequired: 'Enter an amount',
+  amountMin: `Amount must be at least $${CREDIT_CAMPAIGN_LIMITS.amountUsdMin}`,
+  amountMax: `Amount capped at $${CREDIT_CAMPAIGN_LIMITS.amountUsdMax} to prevent typo disasters`,
+  expiryMax: `Credit expiry capped at ${CREDIT_CAMPAIGN_LIMITS.expiryHoursMax.toLocaleString('en-US')} hours (~10 years)`,
+  redemptionsRequired: 'Max redemptions is required',
+  redemptionsMin: 'Must be at least 1',
+  redemptionsMax: `Max redemptions capped at ${CREDIT_CAMPAIGN_LIMITS.totalRedemptionsAllowedMax.toLocaleString('en-US')}`,
+  descriptionRequired: 'Notes are required',
+  descriptionBlank: 'Notes cannot be whitespace-only',
+});
 
 const createFormSchema = z.object({
   ...campaignSharedFields,
-  campaign_ends_at: campaignSharedFields.campaign_ends_at.refine(
-    v => v === null || new Date(v).getTime() > Date.now(),
-    { message: 'Campaign end date must be in the future' }
-  ),
+  campaign_ends_at: campaignSharedFields.campaign_ends_at.refine(isCampaignEndDateInFuture, {
+    message: CREDIT_CAMPAIGN_END_DATE_FUTURE_MESSAGE,
+  }),
 });
 
 const updateFormSchema = z.object(campaignSharedFields);
@@ -161,7 +146,7 @@ export default function CampaignForm({
           <Input
             id="slug"
             value={raw.slug}
-            maxLength={40}
+            maxLength={CREDIT_CAMPAIGN_LIMITS.slugMax}
             disabled={slugReadOnly}
             onChange={e => setRaw(s => ({ ...s, slug: e.target.value }))}
             placeholder="e.g. summit"
@@ -186,9 +171,9 @@ export default function CampaignForm({
             id="amount"
             type="number"
             value={raw.amountUsd}
-            min="0.01"
+            min={String(CREDIT_CAMPAIGN_LIMITS.amountUsdMin)}
             step="0.01"
-            max="1000"
+            max={String(CREDIT_CAMPAIGN_LIMITS.amountUsdMax)}
             onChange={e => setRaw(s => ({ ...s, amountUsd: e.target.value }))}
             placeholder="5.00"
           />
@@ -208,7 +193,7 @@ export default function CampaignForm({
             value={raw.creditExpiryHours}
             min="1"
             step="1"
-            max="87600"
+            max={String(CREDIT_CAMPAIGN_LIMITS.expiryHoursMax)}
             onChange={e => setRaw(s => ({ ...s, creditExpiryHours: e.target.value }))}
             placeholder="48 (or blank for no expiry)"
           />
@@ -267,7 +252,7 @@ export default function CampaignForm({
             value={raw.totalRedemptionsAllowed}
             min="1"
             step="1"
-            max="1000000"
+            max={String(CREDIT_CAMPAIGN_LIMITS.totalRedemptionsAllowedMax)}
             onChange={e => setRaw(s => ({ ...s, totalRedemptionsAllowed: e.target.value }))}
             placeholder="e.g. 100"
           />
@@ -291,7 +276,7 @@ export default function CampaignForm({
         <Textarea
           id="description"
           value={raw.description}
-          maxLength={1000}
+          maxLength={CREDIT_CAMPAIGN_LIMITS.descriptionMax}
           onChange={e => setRaw(s => ({ ...s, description: e.target.value }))}
           placeholder="Who this is for, when it was promoted, etc."
           rows={3}

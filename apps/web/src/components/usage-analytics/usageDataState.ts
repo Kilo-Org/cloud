@@ -12,6 +12,7 @@ export function usageQueryOutcome(query: {
   return 'success';
 }
 
+/** A report is an error only when nothing in it loaded; otherwise each panel shows its own. */
 export type UsageDashboardState = 'error' | 'pending' | 'ready';
 
 export function resolveUsageDashboardState(args: {
@@ -21,7 +22,7 @@ export function resolveUsageDashboardState(args: {
   tableRowCount: number | undefined;
   queries: readonly UsageQueryOutcome[];
 }): UsageDashboardState {
-  if (args.queries.includes('error')) return 'error';
+  if (args.queries.length > 0 && args.queries.every(query => query === 'error')) return 'error';
 
   const usageDataPending =
     args.period === 'today' &&

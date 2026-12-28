@@ -19,6 +19,7 @@ jest.mock('@kilocode/web-shared/lib/web-session-revocation', () => {
   return { ...actual, revokeWebSessions: jest.fn(actual.revokeWebSessions) };
 });
 
+import { inspect } from 'node:util';
 import { NextRequest } from 'next/server';
 import { and, eq, sql } from 'drizzle-orm';
 import type jwt from 'jsonwebtoken';
@@ -403,12 +404,27 @@ describe('POST /api/auth/apple-notifications', () => {
         events: JSON.stringify({ type: 'account-delete', sub: SUB, event_time: 1_700_000_000 }),
       })
     );
-    mockRevokeWebSessions.mockRejectedValueOnce(new Error('boom'));
+    mockRevokeWebSessions.mockRejectedValueOnce(
+      Object.assign(new Error(`Failed query: update users...\nparams: ${SUB},old-web-pepper`), {
+        name: 'DrizzleQueryError',
+        query: 'update users set pepper = $2 where sub = $1',
+        params: [SUB, 'old-web-pepper'],
+        cause: Object.assign(new Error('Key contains private account data'), { code: '23505' }),
+      })
+    );
 
     const response = await POST(applePost());
 
     expect(response.status).toBe(500);
-    expect(mockCaptureException).toHaveBeenCalled();
+    const reported = inspect(mockCaptureException.mock.calls, { depth: null, showHidden: true });
+    expect(reported).toContain('Failed query: update users set pepper');
+    expect(reported).not.toContain(SUB);
+    expect(reported).not.toContain('old-web-pepper');
+    expect(logExceptInTest).toHaveBeenCalledWith('Apple notification error', {
+      errorName: 'DrizzleQueryError',
+      code: '23505',
+    });
+    expect(JSON.stringify(jest.mocked(logExceptInTest).mock.calls)).not.toContain(SUB);
 
     expect(await providerRow(SUB)).toBeDefined();
     expect(await userWebPepper(user.id)).toBe('old-web-pepper');
@@ -602,6 +618,63 @@ describe('POST /api/auth/apple-notifications', () => {
       expect(await response.json()).toEqual({ error: 'Payload too large' });
       expect(mockVerifyAppleJwtWithJwks).not.toHaveBeenCalled();
       expect(mockCaptureException).not.toHaveBeenCalled();
+    });
+
+    it('cancels the request body stream when Content-Length exceeds the limit', async () => {
+      let cancelled = false;
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('payload=short'));
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      const response = await POST(
+        new NextRequest(ROUTE_URL, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/x-www-form-urlencoded',
+            'content-length': String(8 * 1024 * 1024),
+          },
+          body,
+          duplex: 'half',
+        })
+      );
+
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: 'Payload too large' });
+      expect(cancelled).toBe(true);
+      expect(mockVerifyAppleJwtWithJwks).not.toHaveBeenCalled();
+    });
+
+    it('fails closed with 400 Invalid body and cancels the stream when the request aborts', async () => {
+      let cancelled = false;
+      const controller = new AbortController();
+      const body = new ReadableStream<Uint8Array>({
+        start(streamController) {
+          streamController.enqueue(new TextEncoder().encode('payload='));
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      const pending = POST(
+        new NextRequest(ROUTE_URL, {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body,
+          signal: controller.signal,
+          duplex: 'half',
+        })
+      );
+      controller.abort();
+      const response = await pending;
+
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: 'Invalid body' });
+      expect(cancelled).toBe(true);
+      expect(mockVerifyAppleJwtWithJwks).not.toHaveBeenCalled();
     });
 
     it('processes a form payload with a charset parameter', async () => {

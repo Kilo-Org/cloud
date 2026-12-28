@@ -1,19 +1,23 @@
 import {
+  DbMigrationLeaseTargetSchema,
   MANAGER_AUTH_PATH,
   MANAGER_JWKS_PATH,
   StsEnvironmentSchema,
+  buildManagerLoginClaims,
+  type DbMigrationLeaseTarget,
+  type ManagerConfig,
+  type ManagerLoginClaims,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
-import type { DbMigrationLeaseTarget } from '@kilocode/sts-contracts';
 import type { FeedReaderBinding } from '@kilocode/uts-contracts';
 import {
-  DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET,
-  DB_MIGRATION_ISSUER_UTS_PASSWORD_SECRET,
-} from './constants';
-import { isLoopbackHost, type DbMigrationTargetConfig } from './db-migration-leases/postgres';
+  DbMigrationTargetConfigSchema,
+  type DbMigrationTargetConfig,
+} from './db-migration-leases/postgres';
 import type { DbMigrationLeaseDO } from './dos/DbMigrationLeaseDO';
 import { z } from 'zod';
 import type { BundleDO } from './dos/BundleDO';
+import { parseJwksSnapshotPins } from './jwks-snapshot';
 import type { DenialDO } from './dos/DenialDO';
 import type { DeployTokenDO } from './dos/DeployTokenDO';
 import type { GithubAppTokenDO } from './dos/GithubAppTokenDO';
@@ -70,63 +74,10 @@ const GithubAppRelayUrlSchema = z.union([
   z.url({ protocol: /^https$/ }).transform(withoutTrailingSlash),
 ]);
 
-const SUPABASE_POOLER_HOST_PATTERN = /(^|\.)pooler\.supabase\.(com|co)$/i;
-
-const DbMigrationTargetConfigSchema = z
-  .discriminatedUnion('mode', [
-    z.strictObject({
-      mode: z.literal('hyperdrive'),
-      binding: z.string().regex(/^DB_MIGRATION_LEASE_[A-Z0-9_]{1,40}$/),
-      clientHost: z.string().min(1).max(255),
-      clientPort: z.number().int().min(1).max(65535).default(5432),
-      clientDatabase: z.string().min(1).max(63).default('postgres'),
-      sslMode: z.enum(['verify-full', 'require', 'disable']).default('verify-full'),
-    }),
-    z.strictObject({
-      mode: z.literal('direct'),
-      host: z.string().min(1).max(255),
-      port: z.number().int().min(1).max(65535).default(5432),
-      database: z.string().min(1).max(63).default('postgres'),
-      user: z.string().min(1).max(128),
-      passwordSecret: z.enum([
-        DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET,
-        DB_MIGRATION_ISSUER_UTS_PASSWORD_SECRET,
-      ]),
-      clientHost: z.string().min(1).max(255).optional(),
-      clientPort: z.number().int().min(1).max(65535).optional(),
-      sslMode: z.enum(['verify-full', 'require', 'disable']).default('verify-full'),
-    }),
-  ])
-  .refine(
-    target => {
-      const clientHost =
-        target.mode === 'hyperdrive' ? target.clientHost : (target.clientHost ?? target.host);
-      const issuerLoopback = target.mode === 'hyperdrive' ? true : isLoopbackHost(target.host);
-      return target.sslMode === 'verify-full' || (isLoopbackHost(clientHost) && issuerLoopback);
-    },
-    { message: 'sslMode must be verify-full for non-loopback hosts' }
-  )
-  .refine(
-    target => {
-      const clientHost =
-        target.mode === 'hyperdrive' ? target.clientHost : (target.clientHost ?? target.host);
-      const issuerHost = target.mode === 'direct' ? target.host : null;
-      return (
-        !SUPABASE_POOLER_HOST_PATTERN.test(clientHost) &&
-        (issuerHost === null || !SUPABASE_POOLER_HOST_PATTERN.test(issuerHost))
-      );
-    },
-    {
-      message: 'DB migration lease targets must connect directly, not through a Supabase pooler',
-    }
-  );
-
-const DbMigrationTargetsMapSchema = z.strictObject({
-  app: DbMigrationTargetConfigSchema.optional(),
-  uts: DbMigrationTargetConfigSchema.optional(),
-  'app-readonly': DbMigrationTargetConfigSchema.optional(),
-  'app-dml': DbMigrationTargetConfigSchema.optional(),
-});
+const DbMigrationTargetsMapSchema = z.partialRecord(
+  DbMigrationLeaseTargetSchema,
+  DbMigrationTargetConfigSchema
+);
 
 /**
  * JSON map of configured DB migration lease targets (`{ "app": ..., "uts": ... }`), or empty when
@@ -159,7 +110,7 @@ const DbMigrationLeaseTargetsSchema = z
 export const JwksSnapshotKeyVersionSchema = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
 
 /** Every plain var STS reads; each deployed block of `wrangler.jsonc` sets all of them (repo check). */
-export const EnvVarsSchema = z.object({
+const RawEnvVarsSchema = z.object({
   STS_ENVIRONMENT: StsEnvironmentSchema,
   STS_ISSUER: z.url().transform(withoutTrailingSlash),
   MANAGER_BASE_URL: z.url().transform(withoutTrailingSlash),
@@ -246,31 +197,63 @@ export const EnvVarsSchema = z.object({
   JWKS_SNAPSHOT_KEY_VERSION: z.union([z.literal(''), JwksSnapshotKeyVersionSchema]).optional(),
   JWKS_SNAPSHOT_PUBLIC_KEY: z
     .string()
-    .regex(/^[A-Za-z0-9_-]{43}$/)
+    .refine(value => parseJwksSnapshotPins(value) !== null, {
+      message: 'JWKS_SNAPSHOT_PUBLIC_KEY must hold 1 or 2 Ed25519 or ML-DSA-87 public key pins',
+    })
+    .optional(),
+  /** Optional second pin for ML-DSA-87 → ML-DSA-87 rotation within Cloudflare's 5,120-byte var cap. */
+  JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: z
+    .union([
+      z.literal(''),
+      z.string().refine(
+        value => {
+          const pins = parseJwksSnapshotPins(value);
+          return pins !== null && pins.length === 1;
+        },
+        {
+          message: 'JWKS_SNAPSHOT_PUBLIC_KEY_NEXT must hold a single Ed25519 or ML-DSA-87 pin',
+        }
+      ),
+    ])
     .optional(),
 });
 
+export const EnvVarsSchema = RawEnvVarsSchema.superRefine((vars, ctx) => {
+  const next = vars.JWKS_SNAPSHOT_PUBLIC_KEY_NEXT;
+  if (next === undefined || next === '') return;
+  if (vars.JWKS_SNAPSHOT_PUBLIC_KEY === undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['JWKS_SNAPSHOT_PUBLIC_KEY_NEXT'],
+      message: 'JWKS_SNAPSHOT_PUBLIC_KEY_NEXT requires JWKS_SNAPSHOT_PUBLIC_KEY',
+    });
+    return;
+  }
+  if (parseJwksSnapshotPins(vars.JWKS_SNAPSHOT_PUBLIC_KEY, next) === null) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['JWKS_SNAPSHOT_PUBLIC_KEY_NEXT'],
+      message:
+        'JWKS_SNAPSHOT_PUBLIC_KEY and JWKS_SNAPSHOT_PUBLIC_KEY_NEXT together must hold at most 2 distinct pins',
+    });
+  }
+});
+
+/** The manager identities that serve secret CRUD: production `crud` and the `dev`-only `dev-crud`. */
+export const CRUD_MANAGER_PRINCIPALS = ['crud', 'dev-crud'] as const;
+
 /**
- * The two manager identities STS logs in as: `refresher` for every folder read but `/ci/minting`,
- * `minting` for the deploy-token object's `/ci/minting` read alone (README "Cloudflare deploy
- * tokens").
+ * Every manager identity STS logs in as: `refresher` (every folder read but `/ci/minting`),
+ * `minting` (the `/ci/minting` reads of the mint objects `DeployTokenDO`, `GithubAppTokenDO`,
+ * and `DbMigrationLeaseDO`; README "Cloudflare deploy tokens"), plus the secret-CRUD identities
+ * `crud` and `dev-crud` above.
  */
-export type ManagerPrincipal = 'refresher' | 'minting' | 'crud' | 'dev-crud';
+export const MANAGER_PRINCIPALS = ['refresher', 'minting', ...CRUD_MANAGER_PRINCIPALS] as const;
 
-/** The claims Infisical JWT Auth checks on the login JWT; every value is exact (design 4.2). */
-export type ManagerLoginClaims = {
-  issuer: string;
-  audience: string;
-  subject: string;
-};
+export type CrudManagerPrincipal = (typeof CRUD_MANAGER_PRINCIPALS)[number];
+export type ManagerPrincipal = (typeof MANAGER_PRINCIPALS)[number];
 
-export type ManagerConfig = {
-  baseUrl: string;
-  projectId: string;
-  environmentSlug: string;
-  identityId: string;
-  login: ManagerLoginClaims;
-};
+export type { ManagerConfig, ManagerLoginClaims };
 
 export type StsConfig = {
   environment: StsEnvironment;
@@ -316,6 +299,8 @@ export type StsConfig = {
   jwksSnapshotKeyVersion: string | null;
   /** The public half of the snapshot signing key; the object pins a bootstrap import to it. */
   jwksSnapshotPublicKey: string | undefined;
+  /** Optional second snapshot public key pin for ML-DSA-87 → ML-DSA-87 rotation. */
+  jwksSnapshotPublicKeyNext: string | undefined;
   /** Which Worker version, and which git commit when its deploy tag carried one, wrote a row. */
   buildAttribution: BuildAttribution;
 };
@@ -363,6 +348,23 @@ export type Env = z.input<typeof EnvVarsSchema> & {
 
 export { MANAGER_AUTH_PATH, MANAGER_JWKS_PATH };
 
+/** The manager config one identity logs in with, or null when an optional identity is unconfigured. */
+export function managerConfigFor(
+  config: StsConfig,
+  principal: ManagerPrincipal
+): ManagerConfig | null {
+  switch (principal) {
+    case 'refresher':
+      return config.manager;
+    case 'minting':
+      return config.minting;
+    case 'crud':
+      return config.crud;
+    case 'dev-crud':
+      return config.devCrud;
+  }
+}
+
 /** The manager config one identity logs in with; its subject names the principal that signs. */
 function managerConfig(
   vars: z.infer<typeof EnvVarsSchema>,
@@ -374,11 +376,12 @@ function managerConfig(
     projectId: vars.MANAGER_PROJECT_ID,
     environmentSlug: vars.MANAGER_ENVIRONMENT_SLUG,
     identityId,
-    login: {
-      issuer: `${vars.STS_ISSUER}${MANAGER_AUTH_PATH}`,
-      audience: `${vars.MANAGER_BASE_URL}/identities/${identityId}`,
+    login: buildManagerLoginClaims({
+      issuerOrigin: vars.STS_ISSUER,
       subject: `sts:${vars.STS_ENVIRONMENT}:${principal}`,
-    },
+      managerBaseUrl: vars.MANAGER_BASE_URL,
+      identityId,
+    }),
   };
 }
 
@@ -405,6 +408,7 @@ type EnvCacheSnapshot = {
   GITHUB_APP_RELAY_URL: Env['GITHUB_APP_RELAY_URL'];
   JWKS_SNAPSHOT_KEY_VERSION: Env['JWKS_SNAPSHOT_KEY_VERSION'];
   JWKS_SNAPSHOT_PUBLIC_KEY: Env['JWKS_SNAPSHOT_PUBLIC_KEY'];
+  JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: Env['JWKS_SNAPSHOT_PUBLIC_KEY_NEXT'];
   STS_BUILD_GIT_SHA: Env['STS_BUILD_GIT_SHA'];
   versionId: unknown;
   versionTag: unknown;
@@ -441,6 +445,7 @@ function envSnapshot(env: Env): EnvCacheSnapshot {
     GITHUB_APP_RELAY_URL: env.GITHUB_APP_RELAY_URL,
     JWKS_SNAPSHOT_KEY_VERSION: env.JWKS_SNAPSHOT_KEY_VERSION,
     JWKS_SNAPSHOT_PUBLIC_KEY: env.JWKS_SNAPSHOT_PUBLIC_KEY,
+    JWKS_SNAPSHOT_PUBLIC_KEY_NEXT: env.JWKS_SNAPSHOT_PUBLIC_KEY_NEXT,
     STS_BUILD_GIT_SHA: env.STS_BUILD_GIT_SHA,
     versionId: meta?.id,
     versionTag: meta?.tag,
@@ -475,6 +480,7 @@ export function readConfig(env: Env): StsConfig {
       env.GITHUB_APP_RELAY_URL === s.GITHUB_APP_RELAY_URL &&
       env.JWKS_SNAPSHOT_KEY_VERSION === s.JWKS_SNAPSHOT_KEY_VERSION &&
       env.JWKS_SNAPSHOT_PUBLIC_KEY === s.JWKS_SNAPSHOT_PUBLIC_KEY &&
+      env.JWKS_SNAPSHOT_PUBLIC_KEY_NEXT === s.JWKS_SNAPSHOT_PUBLIC_KEY_NEXT &&
       env.STS_BUILD_GIT_SHA === s.STS_BUILD_GIT_SHA &&
       envVersionId(env) === s.versionId &&
       envVersionTag(env) === s.versionTag
@@ -512,6 +518,8 @@ export function readConfig(env: Env): StsConfig {
         ? null
         : vars.JWKS_SNAPSHOT_KEY_VERSION,
     jwksSnapshotPublicKey: vars.JWKS_SNAPSHOT_PUBLIC_KEY,
+    jwksSnapshotPublicKeyNext:
+      vars.JWKS_SNAPSHOT_PUBLIC_KEY_NEXT === '' ? undefined : vars.JWKS_SNAPSHOT_PUBLIC_KEY_NEXT,
     buildAttribution: buildAttribution(env.CF_VERSION_METADATA, env.STS_BUILD_GIT_SHA),
   };
   envConfigCache = { snapshot: envSnapshot(env), config };

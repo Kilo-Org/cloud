@@ -1,7 +1,16 @@
+import { EMAIL_VERIFICATION_CODE_PATTERN } from '@kilocode/app-shared/auth';
 import { z } from 'zod';
-import { UTS_MAX_ATTESTATION_CHARS, UtsEmailStartAttestationTypeSchema } from './attestation';
+import {
+  UTS_MAX_ATTESTATION_CHARS,
+  UtsEmailStartAttestationTypeSchema,
+  isKeylessAttestationType,
+} from './attestation';
 import { KILO_MOBILE_CLIENT_ID } from './clients';
 import { UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES } from './oauth';
+import {
+  UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS,
+  UTS_SIGN_IN_FLOW_LIFETIME_SECONDS,
+} from './signin';
 import { UtsScopeSchema } from './token';
 
 /**
@@ -25,9 +34,9 @@ export const UTS_NATIVE_SIGNIN_TOKEN_PATH = '/signin/native/token';
 export const UTS_NATIVE_EMAIL_START_PATH = '/signin/native/email/start';
 
 /** An OpenID Connect challenge lives as long as the sign-in flow row the pages store. */
-export const UTS_NATIVE_OIDC_CHALLENGE_LIFETIME_SECONDS = 600;
+export const UTS_NATIVE_OIDC_CHALLENGE_LIFETIME_SECONDS = UTS_SIGN_IN_FLOW_LIFETIME_SECONDS;
 /** The passkey challenge lives as long as the sign-in pages' own passkey challenge. */
-export const UTS_NATIVE_PASSKEY_CHALLENGE_LIFETIME_SECONDS = 300;
+export const UTS_NATIVE_PASSKEY_CHALLENGE_LIFETIME_SECONDS = UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS;
 /**
  * The email start's attestation challenge: a single-use row the start consumes before it verifies
  * the app's proof or sends mail, so it never outlives the start it was issued for.
@@ -103,7 +112,8 @@ export const UtsNativeEmailStartAttestationSchema = z
     key_id: z.string().min(1).max(256).optional(),
   })
   .refine(
-    attestation => (attestation.type === 'play_integrity') === (attestation.key_id === undefined),
+    attestation =>
+      isKeylessAttestationType(attestation.type) === (attestation.key_id === undefined),
     'a Play Integrity attestation names no key id, and an App Attest attestation names one'
   );
 export type UtsNativeEmailStartAttestation = z.infer<typeof UtsNativeEmailStartAttestationSchema>;
@@ -161,7 +171,7 @@ const emailOtpToken = z.strictObject({
   ...nativeAuthorization,
   method: z.literal('email_otp'),
   email: z.string().min(3).max(320),
-  code: z.string().regex(/^\d{6}$/u),
+  code: z.string().regex(EMAIL_VERIFICATION_CODE_PATTERN),
 });
 
 const passkeyToken = z.strictObject({
@@ -195,12 +205,15 @@ export const UtsNativeTokenResponseSchema = z.strictObject({
  * `link_required` (no UTS account holds this identity: sign up or link on the web),
  * `sso_required` (the address's organization requires SSO: sign in through the organisation),
  * `email_unverified` (the identity's address is not proved), `account_blocked`,
+ * `method_in_use` (the sign-in method belongs to another account: use another method),
  * `attestation_required` (the device proof is missing or names a key UTS does not hold: attest a
  * new key over a fresh challenge and retry), `invalid_code` (retry the code, or request a new
  * email), `code_locked` (the code's entries are exhausted: request a new email), `codes_stopped`
  * (codes are stopped for the address: use the emailed link or the browser sign-in),
+ * `recipient_not_allowed` (the address cannot receive a sign-in email), `delivery_failed` (the
+ * sign-in email could not be sent), `rate_limited` (retry with `Retry-After`),
  * `invalid_scope`/`invalid_target`/`invalid_request`/`invalid_client`/`invalid_grant` (the request
- * cannot succeed as sent), `method_unavailable` (the method is off in this environment), and
+ * cannot succeed as sent), `method_unavailable` (the method is off in this environment),
  * `grant_limit` (the account hit its active grant cap), and `temporarily_unavailable` (retry with
  * `Retry-After`).
  */

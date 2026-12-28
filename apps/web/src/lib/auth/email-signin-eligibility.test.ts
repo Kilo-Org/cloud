@@ -203,12 +203,12 @@ describe('checkEmailSignInEligibility send budgets', () => {
     });
   });
 
-  it('falls back to the real address when the forwarded header is absent', async () => {
+  it('ignores x-real-ip when the forwarded header is absent', async () => {
     await checkEmailSignInEligibility('user@example.com', request({ 'x-real-ip': '198.51.100.4' }));
 
     expect(mockCheckRateLimit).toHaveBeenNthCalledWith(2, 'sign-in-code-email-ip', {
       headers: { host: 'localhost:3000', 'x-forwarded-for': '', 'x-real-ip': '198.51.100.4' },
-      rateLimitKey: 'sign-in-code-email-ip:198.51.100.4',
+      rateLimitKey: 'sign-in-code-email-ip:unknown',
     });
   });
 

@@ -1,9 +1,7 @@
 import type { ConsentStep } from '../third-party/consent';
 import type { SelectedOrganizationSession } from '../bff/issuer-session';
 import {
-  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_EXTENSION_CLIENT_ID,
-  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_SIGNIN_CHOICE_PARAM,
@@ -13,11 +11,18 @@ import {
   acrSatisfies,
   utsProviderStartPath,
 } from '@kilocode/uts-contracts';
-import type { AuthorizationHandoff, HandoffResult, PendingAuthorization } from '../oauth/authorize';
+import {
+  type AuthorizationHandoff,
+  type HandoffResult,
+  type PendingAuthorization,
+  oidcSignInMs,
+} from '../oauth/authorize';
 import { classifyFailure } from '../oauth/errors';
 import { readBoundedText } from '../request-body';
+import { requiresSelectedOrgProof } from '../sso-authority/prefetch';
 import { isCliOrgPermissionPolicy } from '../subjects/selected-sso';
 import { sha256 } from '../token/credentials';
+import type { OrgAuthority } from '../sso-authority/ports';
 import type { SignInDeps } from './deps';
 import { CLI_ORG_SSO_CONTINUATION, cliOrgSsoContinuation } from './cli-org-continuation';
 import { beginConnectionFlow, cookieHeaderBinder, returnPathOf, signInChoices } from './flows';
@@ -33,7 +38,7 @@ import {
   unavailablePage,
 } from './pages';
 import type { SsoConfig } from './providers/config';
-import type { SsoConnectionCard } from './providers/flow-store';
+import { type SsoConnectionCard, ssoConnectionCardOf } from './providers/flow-store';
 import { authorizationFormBinding, idpConfirmationBinding, isSameOriginPost } from './requests';
 import { sessionCookieValue } from './session';
 import { bindSignupJa4Cookie } from './signup/ja4';
@@ -72,7 +77,12 @@ function needsStepUp(pending: PendingAuthorization, session: BrowserSession): bo
 }
 
 /** The confirmation a browser must post back for an IdP-initiated sign-in's connection. */
-type IdpChoice = { card: SsoConnectionCard; binding: string; alternative: string };
+type IdpChoice = {
+  card: SsoConnectionCard;
+  authority?: OrgAuthority;
+  binding: string;
+  alternative: string;
+};
 
 /**
  * The connection an IdP-initiated sign-in named, with the card that offers it and the binding the
@@ -90,7 +100,18 @@ async function idpChoice(
   session: BrowserSession | null
 ): Promise<IdpChoice | null> {
   try {
-    const card = await deps.methods.ssoConnectionCard?.(connectionId);
+    let authority: OrgAuthority | null = null;
+    let card: SsoConnectionCard | undefined;
+    if (deps.methods.ssoAuthorityOf) {
+      // The authority lookup leaves the Worker for STS: end any held identity-store connection
+      // before it instead of pinning a pooled socket across the external read.
+      deps.releaseStore?.();
+      authority = await deps.methods.ssoAuthorityOf(connectionId);
+      if (authority !== null) card = ssoConnectionCardOf(connectionId, authority);
+    }
+    if (card === undefined && authority === null) {
+      card = await deps.methods.ssoConnectionCard?.(connectionId);
+    }
     if (card === undefined) return null;
     const url = new URL(request.url);
     const alternative = new URL(url);
@@ -99,6 +120,7 @@ async function idpChoice(
     alternative.searchParams.set(UTS_SIGNIN_CHOICE_PARAM, '1');
     return {
       card,
+      ...(authority === null ? {} : { authority }),
       binding: await idpConfirmationBinding(
         {
           connectionId,
@@ -161,7 +183,9 @@ async function idpResponse(
         request,
         deps.methods,
         sso,
-        choice.card,
+        choice.authority === undefined
+          ? choice.card
+          : { ...choice.card, authority: choice.authority },
         returnTo,
         'page'
       );
@@ -221,6 +245,31 @@ async function cliOrgHandoff(
   pending: PendingAuthorization,
   deps: SignInDeps,
   orgId: string
+): Promise<HandoffResult> {
+  // Read the confirmation body before opening the reuse scope: a stalled upload must not hold
+  // a pooled identity-store connection across the request-body read.
+  let body: string | null;
+  try {
+    body = isSameOriginPost(request) ? await readBoundedText(request.body, 256) : null;
+  } catch (error) {
+    return {
+      status: 'refused',
+      error:
+        classifyFailure(error, 'authorize') === 'retryable'
+          ? 'temporarily_unavailable'
+          : 'server_error',
+    };
+  }
+  const work = () => cliOrgHandoffWork(request, pending, deps, orgId, body);
+  return deps.withStoreScope === undefined ? work() : deps.withStoreScope(work);
+}
+
+async function cliOrgHandoffWork(
+  request: Request,
+  pending: PendingAuthorization,
+  deps: SignInDeps,
+  orgId: string,
+  body: string | null
 ): Promise<HandoffResult> {
   const url = new URL(request.url);
   const sessionToken = sessionCookieValue(request);
@@ -301,7 +350,6 @@ async function cliOrgHandoff(
         ? { status: 'refused', error: 'interaction_required' }
         : review();
     }
-    const body = await readBoundedText(request.body, 256);
     const form = new URLSearchParams(body ?? '');
     const confirmations = form.getAll('confirmation');
     const decisions = form.getAll('decision');
@@ -330,7 +378,12 @@ async function cliOrgHandoff(
         request,
         deps.methods,
         sso,
-        { orgId, sessionId: session.sessionId, activation: preflight.activation },
+        {
+          orgId,
+          sessionId: session.sessionId,
+          activation: preflight.activation,
+          ...(preflight.authority === undefined ? {} : { authority: preflight.authority }),
+        },
         returnTo,
         'page'
       );
@@ -346,6 +399,7 @@ async function cliOrgHandoff(
         accountId: session.accountId,
         browserSessionId: session.sessionId,
         authTime: session.authTime,
+        provenAuthTime: session.provenAuthTime,
         amr: session.amr,
         orgId,
       },
@@ -414,7 +468,10 @@ async function signInInteraction(
  * only with its client assertion, so its request never shows the confirm page.
  */
 export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): AuthorizationHandoff {
-  return async (request, pending) => {
+  const handoff = async (
+    request: Request,
+    pending: PendingAuthorization
+  ): Promise<HandoffResult> => {
     if (
       pending.orgHint !== null &&
       isCliOrgPermissionPolicy(pending.client.clientId, pending.orgHint, pending.scopes)
@@ -425,22 +482,30 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     let session: BrowserSession | null;
     // Only the extension and the mobile/MCP pending-interaction scopes name an organization here.
     // The extension accepts a non-SSO organization's membership; the others always prove SSO.
+    const requiresOrgProof = requiresSelectedOrgProof(pending.scopes);
+    const isExtension = pending.client.clientId === KILO_EXTENSION_CLIENT_ID;
     const selectedOrganization: SelectedOrganizationSession | undefined =
-      pending.orgHint !== null &&
-      (pending.client.clientId === KILO_EXTENSION_CLIENT_ID ||
-        pending.scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE) ||
-        pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE))
+      pending.orgHint !== null && (isExtension || requiresOrgProof)
         ? {
             organizationId: pending.orgHint,
-            requireSso:
-              pending.client.clientId !== KILO_EXTENSION_CLIENT_ID ||
-              pending.scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE) ||
-              pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE),
+            requireSso: !isExtension || requiresOrgProof,
           }
         : undefined;
     const promptNone = pending.oidc?.promptNone === true;
+    const url = new URL(request.url);
+    // The card's "Use another sign-in method" link names this signal. Its request always shows
+    // the method picker because the employee is switching away from the session the browser holds.
+    const explicitChoice = url.searchParams.has(UTS_SIGNIN_CHOICE_PARAM);
+    // Explicit-choice GETs and first-party SSO-hint GETs without a named connection always render
+    // the sign-in page: any session the browser holds is not reused there, so skip loading it.
+    const skipSessionRead =
+      request.method === 'GET' &&
+      (explicitChoice ||
+        (pending.ssoConnectionId === undefined &&
+          pending.signInHint?.kind === 'sso' &&
+          pending.client.kind === 'first_party'));
     try {
-      session = await requestSession(request, deps, selectedOrganization);
+      session = skipSessionRead ? null : await requestSession(request, deps, selectedOrganization);
     } catch (error) {
       const retryable = classifyFailure(error, 'authorize') === 'retryable';
       // OIDC Core 3.1.2.6: a `prompt=none` request never shows a page, a retry page included.
@@ -466,28 +531,36 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       };
     }
     const freshAfter = pending.freshAfterMs;
+    // Only a proven authentication counts: a silent provider sign-in opens a new session too.
+    const provenMs = session?.provenAuthTime?.getTime() ?? -Infinity;
     const sessionIsFresh =
       session !== null &&
       (freshAfter === undefined ||
-        (session.authTime.getTime() > freshAfter &&
-          session.authTime.getTime() > Date.now() - UTS_BROWSER_REAUTH_MAX_AGE_SECONDS * 1000));
-    // OIDC `prompt=login` and `max_age` (OIDC Core 3.1.2.1): a session that signed in at or before
-    // `freshAfterMs` signs in again; `prompt=none` answers `login_required` instead of a page.
-    const oidcFreshAfter = pending.oidc?.freshAfterMs;
+        (provenMs > freshAfter &&
+          provenMs > Date.now() - UTS_BROWSER_REAUTH_MAX_AGE_SECONDS * 1000));
+    // OIDC `prompt=login` and `max_age` (OIDC Core 3.1.2.1): a session that authenticated at or
+    // before `freshAfterMs` signs in again; `prompt=none` answers `login_required` instead.
+    const oidc = pending.oidc;
     const oidcFresh =
       session !== null &&
-      (oidcFreshAfter === undefined || session.authTime.getTime() > oidcFreshAfter);
+      (oidc?.freshAfterMs === undefined || oidcSignInMs(oidc, session) > oidc.freshAfterMs);
     const stepUpDue = session !== null && needsStepUp(pending, session);
-    if (promptNone && (!sessionIsFresh || !oidcFresh || stepUpDue)) {
+    // OIDC Core 3.1.2.2: another account's session never answers for the user an `id_token_hint`
+    // names. It signs in again once; a sign-in that ends in yet another account ends the request.
+    const hintedUser = pending.oidc?.hintedUser;
+    const otherUser =
+      session !== null && hintedUser !== undefined && session.accountId !== hintedUser.subject
+        ? { signedInForRequest: session.authTime.getTime() > hintedUser.receivedAtMs }
+        : null;
+    if (promptNone && (!sessionIsFresh || !oidcFresh || stepUpDue || otherUser !== null)) {
       return { status: 'refused', error: 'login_required' };
     }
+    if (otherUser?.signedInForRequest) return { status: 'refused', error: 'access_denied' };
     const sso = deps.methods.settings.sso;
     const ssoOn = sso.status === 'on' ? sso : null;
-    const url = new URL(request.url);
     // The card's "Use another sign-in method" link names this signal. Its request is the named
     // connection's own authorization URL without the hint, and the picker must show even for a
     // browser that holds a live issuer session: the employee is switching away from that account.
-    const explicitChoice = url.searchParams.has(UTS_SIGNIN_CHOICE_PARAM);
     const forceConfirm = url.searchParams.get('prompt')?.split(' ').includes('consent') ?? false;
     const namedConnection = explicitChoice ? undefined : pending.ssoConnectionId;
     // A browser that already holds the named connection's live SSO session verifies its GET return
@@ -585,6 +658,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       !sessionIsFresh ||
       !oidcFresh ||
       stepUpDue ||
+      otherUser !== null ||
       !reuse ||
       (ssoFormHint !== null && pending.client.kind === 'first_party')
     ) {
@@ -603,7 +677,17 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       // explicit choice or the consumed sign-in hint, so completing a sign-in lands on a request
       // that can be approved.
       url.searchParams.delete('connection_id');
-      if (pending.ssoConnectionId !== undefined) url.searchParams.delete('prompt');
+      if (pending.ssoConnectionId !== undefined) {
+        // Only `consent` was for the connection's card. `login` still needs a new authentication,
+        // which the sign-in page reads from its return path.
+        const prompt = url.searchParams
+          .getAll('prompt')
+          .flatMap(value => value.split(' '))
+          .filter(word => word !== '' && word !== 'consent')
+          .join(' ');
+        if (prompt === '') url.searchParams.delete('prompt');
+        else url.searchParams.set('prompt', prompt);
+      }
       url.searchParams.delete(UTS_SIGNIN_CHOICE_PARAM);
       url.searchParams.delete('sso');
       url.searchParams.delete('domain');
@@ -631,6 +715,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       accountId: session.accountId,
       browserSessionId: session.sessionId,
       authTime: session.authTime,
+      provenAuthTime: session.provenAuthTime,
       amr: session.amr,
       orgId: pending.orgHint,
     } as const;
@@ -681,4 +766,10 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     if (decisions.length !== 0) return { status: 'denied' };
     return { status: 'approved', approval };
   };
+  // Only a GET may reuse the request's connection across the session read and the optional
+  // JA4 cookie bind; a POST reads its body and keeps dedicated connections.
+  return (request, pending) =>
+    request.method === 'GET' && deps.withStoreScope !== undefined
+      ? deps.withStoreScope(() => handoff(request, pending))
+      : handoff(request, pending);
 }

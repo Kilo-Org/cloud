@@ -6,6 +6,15 @@
  * entity-upserted message events are slimmed before persist.
  */
 
+import {
+  kilo2ConversationEventSchema,
+  kilo2ConversationMessageSchema,
+  kilo2ConversationSourceSchema,
+} from '@kilocode/session-ingest-contracts';
+import {
+  publicEventProperties,
+  type SandboxControlSessionEventInput,
+} from '../sandbox-session/sandbox-control-event.js';
 import { projectSafeAssistantError } from './assistant-failure.js';
 
 /**
@@ -14,6 +23,40 @@ import { projectSafeAssistantError } from './assistant-failure.js';
  * replay the payload, and SQLite row/string/blob limits are closer to ~2 MB.
  */
 export const MAX_INGEST_EVENT_BYTES = 1 * 1024 * 1024;
+
+function utf8ByteLength(value: string): number {
+  let bytes = 0;
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      index + 1 < value.length &&
+      (value.charCodeAt(index + 1) & 0xfc00) === 0xdc00
+    ) {
+      bytes += 4;
+      index++;
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
+/** Whether a serialized or serializable ingest value fits in the persisted byte cap. */
+export function isWithinIngestEventLimit(value: unknown): boolean {
+  let serialized: string | undefined;
+  if (typeof value === 'string') serialized = value;
+  else {
+    try {
+      serialized = JSON.stringify(value);
+    } catch {
+      return false;
+    }
+  }
+  if (serialized === undefined) return true;
+  return utf8ByteLength(serialized) <= MAX_INGEST_EVENT_BYTES;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -135,4 +178,78 @@ export function slimPersistedKilocodeEvent(data: unknown): unknown {
     ...properties,
     part: omitExpensivePart(properties.part),
   });
+}
+
+function withIngestProperties(
+  event: SandboxControlSessionEventInput,
+  properties: Record<string, unknown>
+): SandboxControlSessionEventInput {
+  return { ...event, properties };
+}
+
+function publicIngestEvent(
+  event: SandboxControlSessionEventInput
+): SandboxControlSessionEventInput {
+  return withIngestProperties(event, publicEventProperties(event));
+}
+
+function normalizedConversationEvent(
+  event: SandboxControlSessionEventInput
+): SandboxControlSessionEventInput | null {
+  if (event.type === 'conversation.source') {
+    const source = kilo2ConversationSourceSchema.safeParse(event.properties.source);
+    if (!source.success || event.properties.sessionID !== source.data.session.id) return null;
+    return withIngestProperties(event, {
+      sessionID: source.data.session.id,
+      source: source.data,
+    });
+  }
+  if (event.type === 'conversation.message.updated') {
+    const parsed = kilo2ConversationMessageSchema.safeParse(event.properties);
+    if (!parsed.success) return null;
+    return publicIngestEvent(withIngestProperties(event, parsed.data));
+  }
+  if (event.type === 'conversation.event') {
+    const parsed = kilo2ConversationEventSchema.safeParse(event.properties);
+    if (!parsed.success) return null;
+    return publicIngestEvent(withIngestProperties(event, parsed.data));
+  }
+  return null;
+}
+
+function withinIngestEventLimit(event: SandboxControlSessionEventInput): boolean {
+  return isWithinIngestEventLimit({
+    type: event.type,
+    event: event.type,
+    properties: event.properties,
+  });
+}
+
+/**
+ * The event to forward within the ingest cap. An event that fits stays as it
+ * is; an oversized one is reduced to the public-projected, schema-normalized,
+ * or slimmed form the Session DO would store and broadcast, so a valid event
+ * is not dropped and an oversized raw event never reaches the notification
+ * queue. Null when no bounded form fits.
+ */
+export function boundIngestEvent(
+  event: SandboxControlSessionEventInput
+): SandboxControlSessionEventInput | null {
+  if (withinIngestEventLimit(event)) return event;
+  const projected = publicIngestEvent(event);
+  if (event.type.startsWith('conversation.')) {
+    const normalized = normalizedConversationEvent(projected);
+    return normalized !== null && withinIngestEventLimit(normalized) ? normalized : null;
+  }
+  if (withinIngestEventLimit(projected)) return projected;
+  const slimmed = slimPersistedKilocodeEvent({
+    type: projected.type,
+    event: projected.type,
+    properties: projected.properties,
+  });
+  if (!isRecord(slimmed)) return null;
+  const slimmedProperties = slimmed.properties;
+  if (!isRecord(slimmedProperties)) return null;
+  const bounded = withIngestProperties(projected, slimmedProperties);
+  return withinIngestEventLimit(bounded) ? bounded : null;
 }

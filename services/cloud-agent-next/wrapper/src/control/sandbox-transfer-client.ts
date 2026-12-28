@@ -5,7 +5,14 @@ const DEFAULT_ATTEMPTS = 3;
 const DEFAULT_BASE_DELAY_MS = 250;
 const DEFAULT_MAX_DELAY_MS = 4_000;
 const RETRYABLE_STATUS_CODES = new Set([429]);
+const NO_BODY_STATUS_CODES = new Set([204, 205, 304]);
 const REQUEST_GRANT_RETRY_DELAY_MS = 30_000;
+const MIN_RENEWAL_DELAY_MS = 1_000;
+const SHORT_RENEWAL_BACKOFF_BASE_MS = 1_000;
+const SHORT_RENEWAL_BACKOFF_MAX_MS = 30_000;
+const MAX_SHORT_RENEWAL_BACKOFF_EXPONENT = 30;
+const CANCELLED = Symbol('sandbox-transfer-cancelled');
+type Cancelled = typeof CANCELLED;
 
 export type SandboxTransferGrant = {
   grant: string;
@@ -116,16 +123,55 @@ function requestHeaders(
   return headers;
 }
 
-async function responseBody(response: Response): Promise<unknown> {
-  const contentType = response.headers.get('content-type') ?? '';
-  if (!contentType.includes('application/json')) {
-    await response.body?.cancel().catch(() => undefined);
+async function cancelBody(response: Response | undefined): Promise<void> {
+  try {
+    await response?.body?.cancel();
+  } catch {
+    // Cancellation is best effort; the response may already be disturbed or closed.
+  }
+}
+
+async function responseBody(
+  response: Response,
+  onReader?: (reader: ReadableStreamDefaultReader<Uint8Array> | undefined) => void
+): Promise<unknown> {
+  if (NO_BODY_STATUS_CODES.has(response.status)) {
+    await cancelBody(response);
     return undefined;
   }
-  try {
-    return await response.json();
-  } catch {
+  const contentType = response.headers.get('content-type') ?? '';
+  if (!contentType.includes('application/json')) {
+    await cancelBody(response);
     return undefined;
+  }
+  const body = response.body;
+  if (body === null) return await response.json();
+  const reader = body.getReader();
+  onReader?.(reader);
+  try {
+    const decoder = new TextDecoder();
+    let text = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value !== undefined) text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+    return JSON.parse(text);
+  } catch (error) {
+    try {
+      await reader.cancel();
+    } catch {
+      // Cancellation is best effort; the stream may already be errored or closed.
+    }
+    throw error;
+  } finally {
+    onReader?.(undefined);
+    try {
+      reader.releaseLock();
+    } catch {
+      // The reader may already be released.
+    }
   }
 }
 
@@ -137,9 +183,7 @@ export function createSandboxTransferClient(
   const attempts = Math.max(1, options.attempts ?? DEFAULT_ATTEMPTS);
   const baseDelayMs = options.baseDelayMs ?? DEFAULT_BASE_DELAY_MS;
   const maxDelayMs = options.maxDelayMs ?? DEFAULT_MAX_DELAY_MS;
-  const sleep =
-    options.sleep ??
-    ((ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms)));
+  const sleepOption = options.sleep;
   const random = options.random ?? Math.random;
   const now = options.now ?? Date.now;
   const setTimer = options.setTimeout ?? setTimeout;
@@ -163,8 +207,94 @@ export function createSandboxTransferClient(
         };
   let connected = false;
   let stopped = false;
+  const stopController = new AbortController();
   let renewalTimer: ReturnType<typeof setTimeout> | undefined;
   let renewing: Promise<boolean> | undefined;
+  let shortRenewalBackoff = 0;
+
+  function isAborted(signal: AbortSignal | undefined): boolean {
+    return stopped || stopController.signal.aborted || signal?.aborted === true;
+  }
+
+  function cancellable<T>(
+    work: () => Promise<T>,
+    signal: AbortSignal | undefined
+  ): Promise<T | Cancelled> {
+    return new Promise((resolve, reject) => {
+      if (isAborted(signal)) {
+        resolve(CANCELLED);
+        return;
+      }
+      let settled = false;
+      const cleanup = (): void => {
+        signal?.removeEventListener('abort', onAbort);
+        stopController.signal.removeEventListener('abort', onAbort);
+      };
+      const onAbort = (): void => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(CANCELLED);
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      stopController.signal.addEventListener('abort', onAbort, { once: true });
+      let pending: Promise<T>;
+      try {
+        pending = work();
+      } catch (error) {
+        settled = true;
+        cleanup();
+        reject(error);
+        return;
+      }
+      pending.then(
+        value => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve(value);
+        },
+        error => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(error);
+        }
+      );
+    });
+  }
+
+  function waitBackoff(ms: number, signal: AbortSignal | undefined): Promise<boolean> {
+    if (sleepOption !== undefined) {
+      return cancellable(() => sleepOption(ms), signal).then(result => result !== CANCELLED);
+    }
+    return new Promise(resolve => {
+      if (isAborted(signal)) {
+        resolve(false);
+        return;
+      }
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const cleanup = (): void => {
+        signal?.removeEventListener('abort', onAbort);
+        stopController.signal.removeEventListener('abort', onAbort);
+      };
+      const finish = (completed: boolean): void => {
+        if (settled) return;
+        settled = true;
+        if (timer !== undefined) {
+          clearTimer(timer);
+          timer = undefined;
+        }
+        cleanup();
+        resolve(completed);
+      };
+      const onAbort = (): void => finish(false);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      stopController.signal.addEventListener('abort', onAbort, { once: true });
+      timer = setTimer(() => finish(true), ms);
+    });
+  }
 
   function clearRenewalTimer(): void {
     if (renewalTimer !== undefined) {
@@ -173,33 +303,61 @@ export function createSandboxTransferClient(
     }
   }
 
-  function scheduleRenewal(): void {
+  function shortRenewalBackoffDelay(): number {
+    const exponent = Math.max(
+      0,
+      Math.min(MAX_SHORT_RENEWAL_BACKOFF_EXPONENT, shortRenewalBackoff - 1)
+    );
+    const baseDelay = Math.min(
+      SHORT_RENEWAL_BACKOFF_MAX_MS,
+      SHORT_RENEWAL_BACKOFF_BASE_MS * 2 ** exponent
+    );
+    return baseDelay + Math.floor(random() * SHORT_RENEWAL_BACKOFF_BASE_MS);
+  }
+
+  function scheduleRenewalAfterDelay(delay: number): void {
+    renewalTimer = setTimer(() => {
+      renewalTimer = undefined;
+      void renew().then(renewed => {
+        if (!renewed && connected) scheduleRenewalRetry();
+      });
+    }, delay);
+    renewalTimer.unref?.();
+  }
+
+  function scheduleRenewal(source: 'connect' | 'renew'): void {
     clearRenewalTimer();
     if (stopped || !connected || options.renewGrant === undefined || renewing !== undefined) return;
     const activeGrant = current;
     if (activeGrant === undefined) {
-      void renew().then(renewed => {
-        if (!renewed && connected) scheduleRenewalRetry();
-      });
-      return;
-    }
-    const remaining = activeGrant.expiresAt - now();
-    if (remaining <= 0) {
-      void renew().then(renewed => {
-        if (!renewed && connected) scheduleRenewalRetry();
-      });
-      return;
-    }
-    renewalTimer = setTimer(
-      () => {
-        renewalTimer = undefined;
+      if (source === 'connect') {
         void renew().then(renewed => {
           if (!renewed && connected) scheduleRenewalRetry();
         });
-      },
-      Math.max(0, Math.floor(remaining / 2))
-    );
-    renewalTimer.unref?.();
+        return;
+      }
+      shortRenewalBackoff = Math.min(shortRenewalBackoff + 1, MAX_SHORT_RENEWAL_BACKOFF_EXPONENT);
+      scheduleRenewalAfterDelay(shortRenewalBackoffDelay());
+      return;
+    }
+    const remaining = activeGrant.expiresAt - now();
+    const halfLife = Math.floor(remaining / 2);
+    const healthy = Number.isFinite(remaining) && remaining > 0 && halfLife >= MIN_RENEWAL_DELAY_MS;
+    if (healthy) {
+      shortRenewalBackoff = 0;
+      scheduleRenewalAfterDelay(halfLife);
+      return;
+    }
+    if (source === 'connect' && shortRenewalBackoff === 0 && remaining <= 0) {
+      void renew().then(renewed => {
+        if (!renewed && connected) scheduleRenewalRetry();
+      });
+      return;
+    }
+    if (source === 'renew' || shortRenewalBackoff === 0) {
+      shortRenewalBackoff = Math.min(shortRenewalBackoff + 1, MAX_SHORT_RENEWAL_BACKOFF_EXPONENT);
+    }
+    scheduleRenewalAfterDelay(shortRenewalBackoffDelay());
   }
 
   function scheduleRenewalRetry(): void {
@@ -247,7 +405,7 @@ export function createSandboxTransferClient(
       )
       .finally(() => {
         renewing = undefined;
-        if (renewed) scheduleRenewal();
+        if (renewed) scheduleRenewal('renew');
       });
     return renewing;
   }
@@ -259,38 +417,72 @@ export function createSandboxTransferClient(
     body: BodyInit | undefined,
     signal: AbortSignal | undefined
   ): Promise<{ result: SandboxTransferResult; hadResponse: boolean }> {
-    if (signal?.aborted) {
+    if (isAborted(signal)) {
       return { result: { status: 'unavailable', reason: 'aborted' }, hadResponse: false };
     }
     const controller = new AbortController();
     let timedOut = false;
+    let activeResponse: Response | undefined;
+    let activeReader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     let rejectInterrupted: ((error: Error) => void) | undefined;
     const interruption = new Promise<never>((_resolve, reject) => {
       rejectInterrupted = reject;
     });
+    const cancelActive = (): void => {
+      const reader = activeReader;
+      activeReader = undefined;
+      if (reader !== undefined) {
+        void reader.cancel().catch(() => undefined);
+      }
+      void cancelBody(activeResponse);
+    };
     const onAbort = (): void => {
       controller.abort();
+      cancelActive();
       rejectInterrupted?.(new Error('Control transfer request aborted'));
     };
-    signal?.addEventListener('abort', onAbort, { once: true });
-    const timer = setTimer(() => {
+    const onTimeout = (): void => {
       timedOut = true;
       controller.abort();
+      cancelActive();
       rejectInterrupted?.(new Error('Control transfer request timed out'));
-    }, timeoutMs);
-    if (signal?.aborted) onAbort();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    stopController.signal.addEventListener('abort', onAbort, { once: true });
+    const timer = setTimer(onTimeout, timeoutMs);
+    if (isAborted(signal)) onAbort();
+    const attemptPromise = (async () => {
+      if (isAborted(signal) || controller.signal.aborted) {
+        throw new Error('Control transfer request interrupted');
+      }
+      const response = await fetchImpl(url, {
+        method,
+        headers,
+        ...(body === undefined ? {} : { body }),
+        redirect: 'error',
+        signal: controller.signal,
+      });
+      activeResponse = response;
+      if (controller.signal.aborted) {
+        await cancelBody(response);
+        throw new Error('Control transfer request interrupted');
+      }
+      let parsed: unknown;
+      try {
+        parsed = await responseBody(response, reader => {
+          activeReader = reader;
+        });
+      } catch (error) {
+        if (!response.ok && !controller.signal.aborted && !isAborted(signal) && !timedOut) {
+          await cancelBody(response);
+          return { response, parsed: undefined };
+        }
+        throw error;
+      }
+      return { response, parsed };
+    })();
     try {
-      const response = await Promise.race([
-        fetchImpl(url, {
-          method,
-          headers,
-          ...(body === undefined ? {} : { body }),
-          redirect: 'error',
-          signal: controller.signal,
-        }),
-        interruption,
-      ]);
-      const parsed = await responseBody(response);
+      const { response, parsed } = await Promise.race([attemptPromise, interruption]);
       const result: SandboxTransferResult = response.ok
         ? {
             status: 'ok',
@@ -304,16 +496,18 @@ export function createSandboxTransferClient(
           };
       return { result, hadResponse: true };
     } catch {
+      cancelActive();
       return {
         result: {
           status: 'unavailable',
-          reason: signal?.aborted ? 'aborted' : timedOut ? 'timeout' : 'network',
+          reason: isAborted(signal) ? 'aborted' : timedOut ? 'timeout' : 'network',
         },
         hadResponse: false,
       };
     } finally {
       clearTimer(timer);
       signal?.removeEventListener('abort', onAbort);
+      stopController.signal.removeEventListener('abort', onAbort);
     }
   }
 
@@ -333,32 +527,55 @@ export function createSandboxTransferClient(
     let attemptsUsed = 0;
     let renewed = false;
     while (true) {
-      if (stopped) return { status: 'unavailable', reason: 'aborted' };
+      if (isAborted(input.signal)) return { status: 'unavailable', reason: 'aborted' };
       let activeGrant: { grant: string } | undefined = current;
       let requestBase = base;
       if (activeGrant === undefined) {
-        if (connected && options.renewGrant !== undefined && (await renew())) {
-          activeGrant = current;
-        } else if (fallback !== undefined) {
-          activeGrant = fallback;
-          requestBase = fallback.baseUrl;
+        if (connected && options.renewGrant !== undefined) {
+          const renewResult = await cancellable(() => renew(), input.signal);
+          if (renewResult === CANCELLED) {
+            return { status: 'unavailable', reason: 'aborted' };
+          }
+          if (renewResult) activeGrant = current;
+        }
+        if (activeGrant === undefined) {
+          if (isAborted(input.signal)) {
+            return { status: 'unavailable', reason: 'aborted' };
+          }
+          if (fallback !== undefined) {
+            activeGrant = fallback;
+            requestBase = fallback.baseUrl;
+          }
         }
         if (activeGrant === undefined) {
           return { status: 'unavailable', reason: 'network' };
         }
       }
-      if (attemptsUsed > 0) await sleep(backoff(attemptsUsed));
+      if (attemptsUsed > 0) {
+        const slept = await waitBackoff(backoff(attemptsUsed), input.signal);
+        if (!slept) return { status: 'unavailable', reason: 'aborted' };
+      }
+      if (isAborted(input.signal)) return { status: 'unavailable', reason: 'aborted' };
       attemptsUsed += 1;
       let body: BodyInit | undefined;
       try {
-        body =
-          input.body === undefined
-            ? undefined
-            : typeof input.body === 'function'
-              ? await input.body()
-              : input.body;
+        if (input.body === undefined) {
+          body = undefined;
+        } else if (typeof input.body === 'function') {
+          const factory = input.body;
+          const produced = await cancellable(async () => factory(), input.signal);
+          if (produced === CANCELLED) {
+            return { status: 'unavailable', reason: 'aborted' };
+          }
+          body = produced;
+        } else {
+          body = input.body;
+        }
       } catch {
-        return { status: 'unavailable', reason: 'network' };
+        return {
+          status: 'unavailable',
+          reason: isAborted(input.signal) ? 'aborted' : 'network',
+        };
       }
       const attempt = await sendAttempt(
         method,
@@ -376,8 +593,15 @@ export function createSandboxTransferClient(
         options.renewGrant !== undefined &&
         reusableBody(input.body ?? '')
       ) {
+        if (isAborted(input.signal)) {
+          return { status: 'unavailable', reason: 'aborted' };
+        }
         renewed = true;
-        if (await renew()) continue;
+        const renewResult = await cancellable(() => renew(), input.signal);
+        if (renewResult === CANCELLED) {
+          return { status: 'unavailable', reason: 'aborted' };
+        }
+        if (renewResult) continue;
       }
       if (result.status === 'rejected') {
         const retryable = RETRYABLE_STATUS_CODES.has(result.statusCode) || result.statusCode >= 500;
@@ -403,15 +627,21 @@ export function createSandboxTransferClient(
       return request('DELETE', path, input);
     },
     setConnected(next) {
-      connected = next;
-      if (connected) scheduleRenewal();
-      else clearRenewalTimer();
+      if (next) {
+        if (connected) return;
+        connected = true;
+        scheduleRenewal('connect');
+      } else {
+        connected = false;
+        clearRenewalTimer();
+      }
     },
     currentGrant() {
       return current;
     },
     stop() {
       stopped = true;
+      if (!stopController.signal.aborted) stopController.abort();
       clearRenewalTimer();
     },
   };

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { inspect } from 'node:util';
 import { SignJWT } from 'jose';
 import { SQL } from 'drizzle-orm';
+import { cli_session_retirements } from '@kilocode/db/schema';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { testSts } from './sts-test-fixture';
 
@@ -89,6 +90,13 @@ function makeDbFakes() {
       return select;
     }),
     limit: vi.fn(() => select),
+    unionAll: vi.fn(async () =>
+      (await selectResult()).map(row => ({
+        sourcePriority: 1,
+        ...(row as Record<string, unknown>),
+      }))
+    ),
+    for: vi.fn(() => select),
     then: vi.fn((resolve: (v: unknown) => unknown) => resolve(selectResult())),
   };
 
@@ -221,18 +229,24 @@ describe('session access invalidation route', () => {
       const cachedOrganizationId = allSessions ? childOrganizationId : organizationId;
       const sessionId = 'ses_12345678901234567890123456';
       let cached = true;
+      let epoch = 0;
       const cache = {
         async getAccess() {
           return cached
             ? { sessionId, organizationId: cachedOrganizationId, cloudAgentSessionScopeId: null }
             : null;
         },
+        async getAccessWithEpoch() {
+          return { access: await this.getAccess(), epoch };
+        },
         invalidateOrganization: vi.fn(async (id: string) => {
           await Promise.resolve();
+          epoch += 1;
           if (id === cachedOrganizationId) cached = false;
         }),
         invalidateAll: vi.fn(async () => {
           await Promise.resolve();
+          epoch += 1;
           cached = false;
         }),
       };
@@ -418,6 +432,104 @@ describe('public session route', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('returns shared metadata with a streamed snapshot from one lookup when requested', async () => {
+    const { db, selectResult } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const publicId = '123e4567-e89b-12d3-a456-426614174000';
+    selectResult.mockResolvedValueOnce([
+      {
+        sessionId: 'ses_12345678901234567890123456',
+        kiloUserId: 'usr_123',
+        title: 'Shared title',
+        ownerName: 'Shared owner',
+        gitUrl: 'https://github.com/owner/repo',
+        gitBranch: 'main',
+        createdAt: '2026-08-19T17:00:00.000Z',
+      },
+    ]);
+    const stub = {
+      getSharedSessionStream: vi.fn(
+        async () => new Response('{"info":{"id":"ses_1"},"messages":[]}').body!
+      ),
+    };
+    vi.mocked(getSessionIngestDO).mockReturnValue(stub as never);
+    const token = await signSessionShareToken(defaultEnv, {
+      sessionId: 'ses_12345678901234567890123456',
+      publicId,
+    });
+
+    const response = await app.request(
+      `/session/${encodeURIComponent(token)}?include_metadata=1`,
+      {},
+      defaultEnv
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({
+      metadata: {
+        success: true,
+        title: 'Shared title',
+        owner_name: 'Shared owner',
+        git_url: 'https://github.com/owner/repo',
+        git_branch: 'main',
+        created_at: '2026-08-19T17:00:00.000Z',
+      },
+      snapshot: { info: { id: 'ses_1' }, messages: [] },
+    });
+    expect(selectResult).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps metadata when reading a pre-cutover snapshot stream fails', async () => {
+    const { db, selectResult } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const publicId = '123e4567-e89b-12d3-a456-426614174000';
+    selectResult.mockResolvedValueOnce([
+      {
+        sessionId: 'ses_12345678901234567890123456',
+        kiloUserId: 'usr_123',
+        title: 'Shared title',
+        ownerName: 'Shared owner',
+        gitUrl: 'https://github.com/owner/repo',
+        gitBranch: 'main',
+        createdAt: '2026-08-19T17:00:00.000Z',
+      },
+    ]);
+    const stub = {
+      getSharedSessionStream: vi.fn(async () => {
+        throw new Error('DO stream unavailable');
+      }),
+    };
+    vi.mocked(getSessionIngestDO).mockReturnValue(stub as never);
+    const token = await signSessionShareToken(defaultEnv, {
+      sessionId: 'ses_12345678901234567890123456',
+      publicId,
+    });
+
+    const response = await app.request(
+      `/session/${encodeURIComponent(token)}?include_metadata=1`,
+      {},
+      defaultEnv
+    );
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({
+      success: false,
+      error: 'transcript_unavailable',
+      reason: 'read_failed',
+      metadata: {
+        success: true,
+        title: 'Shared title',
+        owner_name: 'Shared owner',
+        git_url: 'https://github.com/owner/repo',
+        git_branch: 'main',
+        created_at: '2026-08-19T17:00:00.000Z',
+      },
+    });
+    expect(selectResult).toHaveBeenCalledTimes(1);
   });
 
   it('returns 404 for a superseded capability and serves the current generation', async () => {
@@ -841,6 +953,131 @@ describe('public session route', () => {
     });
   });
 
+  it.each([
+    [
+      'worktree',
+      '/workspace/33c8c114-791f-463c-9f7f-fe74b284cfcf/oauth-google-1234/worktrees/worktree_420ae020-e3c4-4e67-878b-66672c3d997e',
+    ],
+    [
+      'code-review session',
+      '/workspace/33c8c114-791f-463c-9f7f-fe74b284cfcf/bot-code-review-33c8c114-791f-463c-9f7f-fe74b284cfcf/sessions/agent_420ae020-e3c4-4e67-878b-66672c3d997e',
+    ],
+  ])(
+    'redacts private %s workspace directory on direct GET /session/:shareToken?include_metadata=1',
+    async (_kind, privateDir) => {
+      const sessionId = 'ses_12345678901234567890123456';
+      const publicId = '11111111-1111-4111-8111-111111111111';
+      const cloudAgentSessionId = 'agent_420ae020-e3c4-4e67-878b-66672c3d997e';
+      const binding = {
+        fetch: async (input: RequestInfo | URL) => {
+          const url = new URL(String(input instanceof Request ? input.url : input));
+          if (url.pathname === `/v1/sessions/${sessionId}`) {
+            return Response.json({
+              version: 1,
+              sessionID: sessionId,
+              deleted: false,
+              position: 2,
+              revision: 4,
+            });
+          }
+          if (url.pathname === `/v1/sessions/${sessionId}/entities`) {
+            return Response.json({
+              version: 1,
+              sessionID: sessionId,
+              revision: 4,
+              position: 2,
+              next: null,
+              entities: [
+                {
+                  kind: 'session',
+                  id: sessionId,
+                  revision: 1,
+                  value: {
+                    id: sessionId,
+                    origin: { directory: privateDir },
+                    title: 'Hosted chat',
+                    time: { created: 1, updated: 2 },
+                  },
+                },
+                {
+                  kind: 'message',
+                  id: 'msg_1',
+                  revision: 2,
+                  value: {
+                    seq: 0,
+                    message: {
+                      id: 'msg_1',
+                      type: 'assistant',
+                      time: { created: 10 },
+                      content: [{ type: 'text', text: `Edited ${privateDir}/src/app.ts` }],
+                    },
+                  },
+                },
+              ],
+            });
+          }
+          return Response.json({ error: { code: 'not_found' } }, { status: 404 });
+        },
+      } as unknown as Fetcher;
+      const env = { ...defaultEnv, SESSION_SYNC: binding };
+      const sharedRow = {
+        sessionId,
+        kiloUserId: 'usr_123',
+        organizationId: null,
+        cloudAgentSessionId,
+        title: `Inspect ${privateDir}/src/app.ts`,
+        ownerName: 'Shared owner',
+        createdAt: '2026-08-19T09:00:00.000Z',
+      };
+      const token = await signSessionShareToken(defaultEnv, {
+        sessionId,
+        publicId,
+        include_new_messages: true,
+        nativePublication: true,
+      });
+
+      const contentDb = makeDbFakes();
+      vi.mocked(getWorkerDb).mockReturnValue(contentDb.db as never);
+      contentDb.selectResult
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([sharedRow])
+        .mockResolvedValueOnce([]);
+
+      const response = await app.request(
+        `/session/${encodeURIComponent(token)}?include_metadata=1`,
+        {},
+        env
+      );
+      expect(response.status).toBe(200);
+      const raw = await response.text();
+      expect(raw).not.toContain(privateDir);
+      expect(raw).not.toContain('33c8c114-791f-463c-9f7f-fe74b284cfcf');
+      expect(raw).not.toContain('oauth-google-1234');
+      expect(raw).not.toContain('bot-code-review-');
+      expect(raw).toContain('/cloud-agent/workspace/src/app.ts');
+      const parsed = JSON.parse(raw) as {
+        snapshot: {
+          messages: Array<{ info: { path?: { cwd: string; root: string } } }>;
+        };
+      };
+      expect(parsed.snapshot.messages[0]?.info.path).toEqual({
+        cwd: '/cloud-agent/workspace',
+        root: '/cloud-agent/workspace',
+      });
+
+      const metaDb = makeDbFakes();
+      vi.mocked(getWorkerDb).mockReturnValue(metaDb.db as never);
+      metaDb.selectResult
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([sharedRow])
+        .mockResolvedValueOnce([]);
+      const metaRes = await app.request(`/session/${encodeURIComponent(token)}/metadata`, {}, env);
+      expect(metaRes.status).toBe(200);
+      const metaBody = (await metaRes.json()) as { title: string | null };
+      expect(metaBody.title).toBe('Inspect /cloud-agent/workspace/src/app.ts');
+    }
+  );
+
   it('serves a pre-cutover frozen hosted share from its captured ingest snapshot', async () => {
     const { db, selectResult } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
@@ -1013,6 +1250,169 @@ describe('public session route', () => {
     });
     expect(getSessionIngestDO).not.toHaveBeenCalled();
   });
+
+  it('returns shared metadata with a hosted snapshot when requested', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const publicId = '123e4567-e89b-12d3-a456-426614174000';
+    const cloudAgentSessionId = 'workspace_test_hosted_share';
+    const binding = {
+      fetch: async (input: RequestInfo | URL) => {
+        const url = new URL(String(input instanceof Request ? input.url : input));
+        if (url.pathname === `/v1/sessions/${sessionId}`) {
+          return Response.json({
+            version: 1,
+            sessionID: sessionId,
+            deleted: false,
+            position: 2,
+            revision: 4,
+          });
+        }
+        if (url.pathname === `/v1/sessions/${sessionId}/entities`) {
+          return Response.json({
+            version: 1,
+            sessionID: sessionId,
+            revision: 4,
+            position: 2,
+            next: null,
+            entities: [
+              {
+                kind: 'session',
+                id: sessionId,
+                revision: 4,
+                value: {
+                  id: sessionId,
+                  origin: { directory: '/workspace' },
+                  title: 'Published title',
+                  time: { created: 1, updated: 2 },
+                },
+              },
+              {
+                kind: 'message',
+                id: 'msg_published',
+                revision: 4,
+                value: {
+                  seq: 0,
+                  message: {
+                    id: 'msg_published',
+                    type: 'user',
+                    time: { created: 10 },
+                    text: 'published',
+                  },
+                },
+              },
+              {
+                kind: 'message-part',
+                id: 'msg_published/0',
+                revision: 4,
+                value: {
+                  messageID: 'msg_published',
+                  ordinal: 0,
+                  position: 1,
+                  part: { type: 'text', text: 'published' },
+                },
+              },
+            ],
+          });
+        }
+        return Response.json({ error: { code: 'not_found' } }, { status: 404 });
+      },
+    } as unknown as Fetcher;
+    const { db, selectResult } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const sharedRow = {
+      sessionId,
+      kiloUserId: 'usr_123',
+      organizationId: null,
+      cloudAgentSessionId,
+      ownerName: 'Shared owner',
+      createdAt: '2026-08-19T09:00:00.000Z',
+    };
+    selectResult
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([sharedRow])
+      .mockResolvedValueOnce([]);
+    const token = await signSessionShareToken(defaultEnv, {
+      sessionId,
+      publicId,
+      include_new_messages: false,
+      syncRevision: 4,
+      nativePublication: true,
+      frozenTitle: 'Published title',
+    });
+
+    const response = await app.request(
+      `/session/${encodeURIComponent(token)}?include_metadata=1`,
+      {},
+      { ...defaultEnv, SESSION_SYNC: binding }
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    const body = (await response.json()) as {
+      metadata: Record<string, unknown>;
+      snapshot: { info: Record<string, unknown>; messages: { info: { id: string } }[] };
+    };
+    expect(body.metadata).toEqual({
+      success: true,
+      title: 'Published title',
+      owner_name: 'Shared owner',
+      git_url: null,
+      git_branch: null,
+      created_at: '2026-08-19T09:00:00.000Z',
+    });
+    expect(body.snapshot.info).toEqual({ id: sessionId });
+    expect(body.snapshot.messages.map(message => message.info.id)).toEqual(['msg_published']);
+    expect(getSessionIngestDO).not.toHaveBeenCalled();
+  });
+
+  it('returns shared metadata alongside an unavailable hosted transcript when requested', async () => {
+    const { db, selectResult } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const publicId = '123e4567-e89b-12d3-a456-426614174000';
+    selectResult.mockResolvedValueOnce([]).mockResolvedValueOnce([
+      {
+        sessionId: 'ses_12345678901234567890123456',
+        kiloUserId: 'usr_123',
+        organizationId: null,
+        cloudAgentSessionId: 'workspace_test_hosted_share',
+        ownerName: 'Shared owner',
+        createdAt: '2026-08-19T09:00:00.000Z',
+      },
+    ]);
+    const binding = {
+      fetch: async () => Response.json({ error: { code: 'unavailable' } }, { status: 500 }),
+    } as unknown as Fetcher;
+    const token = await signSessionShareToken(defaultEnv, {
+      sessionId: 'ses_12345678901234567890123456',
+      publicId,
+      include_new_messages: false,
+      syncRevision: 4,
+      nativePublication: true,
+      frozenTitle: 'Published title',
+    });
+
+    const response = await app.request(
+      `/session/${encodeURIComponent(token)}?include_metadata=1`,
+      {},
+      { ...defaultEnv, SESSION_SYNC: binding }
+    );
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      success: false,
+      error: 'transcript_unavailable',
+      reason: 'read_failed',
+      metadata: {
+        success: true,
+        title: 'Published title',
+        owner_name: 'Shared owner',
+        git_url: null,
+        git_branch: null,
+        created_at: '2026-08-19T09:00:00.000Z',
+      },
+    });
+    expect(getSessionIngestDO).not.toHaveBeenCalled();
+  });
 });
 
 describe('scheduled session erase sweep', () => {
@@ -1026,6 +1426,144 @@ describe('scheduled session erase sweep', () => {
     });
   }
 
+  function makeDistinctSelect(users: string[]) {
+    const selectDistinct = {
+      from: vi.fn(() => selectDistinct),
+      where: vi.fn(() => selectDistinct),
+      orderBy: vi.fn(async () => users.map(kiloUserId => ({ kiloUserId }))),
+    };
+    return selectDistinct;
+  }
+
+  function makeSweepDb(dueRows: { kiloUserId: string; sessionId: string }[]) {
+    const remaining = dueRows.map(row => ({
+      ...row,
+      rootSessionId: `root_${row.sessionId}`,
+    }));
+    const dialect = new PgDialect();
+    let excludedUsers = new Set<string>();
+    let userEq: string | undefined;
+    let rootCursor: string | undefined;
+    let sessionCursor: string | undefined;
+    let queryLimit = 0;
+    let scannedRows = 0;
+
+    const select = {
+      from: vi.fn((table: unknown) => {
+        if (table === cli_session_retirements) return select;
+        return {
+          where: vi.fn(() => ({
+            orderBy: vi.fn(() => ({ limit: vi.fn(async () => []) })),
+          })),
+        };
+      }),
+      where: vi.fn((condition: SQL | undefined) => {
+        excludedUsers = new Set();
+        userEq = undefined;
+        rootCursor = undefined;
+        sessionCursor = undefined;
+        if (!condition) return select;
+        const { sql, params } = dialect.sqlToQuery(condition);
+        const strings = params.filter((p): p is string => typeof p === 'string');
+        if (sql.includes('"kilo_user_id" =')) {
+          userEq = strings.find(p => p.startsWith('usr_'));
+        } else {
+          excludedUsers = new Set(strings.filter(p => p.startsWith('usr_')));
+        }
+        if (sql.includes('"erase_root_session_id"')) {
+          rootCursor = strings.find(p => p.startsWith('root_'));
+        }
+        if (sql.includes('"session_id"')) {
+          sessionCursor = strings.find(p => p.startsWith('ses_'));
+        }
+        return select;
+      }),
+      orderBy: vi.fn(() => select),
+      limit: vi.fn((limit: number) => {
+        queryLimit = limit;
+        return select;
+      }),
+      for: vi.fn(async () => {
+        if (userEq !== undefined) {
+          const batch = remaining
+            .filter(row => row.kiloUserId === userEq)
+            .filter(
+              row =>
+                rootCursor === undefined ||
+                row.rootSessionId > rootCursor ||
+                (row.rootSessionId === rootCursor &&
+                  sessionCursor !== undefined &&
+                  row.sessionId > sessionCursor)
+            )
+            .sort(
+              (a, b) =>
+                a.rootSessionId.localeCompare(b.rootSessionId) ||
+                a.sessionId.localeCompare(b.sessionId)
+            )
+            .slice(0, queryLimit);
+          scannedRows += batch.length;
+          return batch.map(row => ({ ...row }));
+        }
+        const candidates = remaining.filter(row => !excludedUsers.has(row.kiloUserId));
+        scannedRows += remaining.length;
+        return candidates.slice(0, queryLimit).map(row => ({ ...row }));
+      }),
+    };
+
+    const distinctSelect = {
+      from: vi.fn(() => distinctSelect),
+      where: vi.fn(() => distinctSelect),
+      orderBy: vi.fn(async () => {
+        scannedRows += remaining.length;
+        return Array.from(new Set(remaining.map(row => row.kiloUserId)))
+          .sort()
+          .map(kiloUserId => ({ kiloUserId }));
+      }),
+    };
+
+    const update = {
+      set: vi.fn(() => update),
+      where: vi.fn(async (condition: SQL) => {
+        const { params } = dialect.sqlToQuery(condition);
+        const kiloUserId = params.find(
+          (p): p is string => typeof p === 'string' && p.startsWith('usr_')
+        );
+        const erasedSessionId = params.find(
+          (p): p is string => typeof p === 'string' && p.startsWith('ses_')
+        );
+        const index = remaining.findIndex(
+          row => row.kiloUserId === kiloUserId && row.sessionId === erasedSessionId
+        );
+        if (index >= 0) remaining.splice(index, 1);
+      }),
+    };
+
+    return {
+      db: {
+        select: vi.fn(() => select),
+        selectDistinct: vi.fn(() => distinctSelect),
+        update: vi.fn(() => update),
+      } as unknown as ReturnType<typeof getWorkerDb>,
+      update,
+      scannedRows: () => scannedRows,
+    };
+  }
+
+  function mockSuccessfulClear(cleared: string[]) {
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      remove: vi.fn(async () => undefined),
+    } as unknown as ReturnType<typeof getSessionAccessCacheDO>);
+    vi.mocked(getSessionIngestDO).mockImplementation((_env, params) => {
+      cleared.push(params.sessionId);
+      return { clear: vi.fn(async () => undefined) } as unknown as ReturnType<
+        typeof getSessionIngestDO
+      >;
+    });
+    vi.mocked(getUserConnectionDO).mockReturnValue({
+      clearSession: vi.fn(async () => undefined),
+    } as unknown as ReturnType<typeof getUserConnectionDO>);
+  }
+
   beforeEach(() => {
     vi.resetAllMocks();
   });
@@ -1036,7 +1574,7 @@ describe('scheduled session erase sweep', () => {
 
   it('resolves and logs only the safe event when the pending query fails', async () => {
     vi.mocked(getWorkerDb).mockReturnValue({
-      select: vi.fn(() => {
+      selectDistinct: vi.fn(() => {
         throw eraseError();
       }),
     } as unknown as ReturnType<typeof getWorkerDb>);
@@ -1063,7 +1601,7 @@ describe('scheduled session erase sweep', () => {
   });
 
   it('resolves, retries the row later and logs only the safe event when one erase fails', async () => {
-    const rows = [{ kiloUserId: ownerId, sessionId }];
+    const rows = [{ kiloUserId: ownerId, sessionId, rootSessionId: sessionId }];
     const select = {
       from: vi.fn(() => select),
       where: vi.fn(() => select),
@@ -1074,6 +1612,7 @@ describe('scheduled session erase sweep', () => {
     const update = { set: vi.fn(() => update), where: vi.fn(async () => undefined) };
     vi.mocked(getWorkerDb).mockReturnValue({
       select: vi.fn(() => select),
+      selectDistinct: vi.fn(() => makeDistinctSelect([ownerId])),
       update: vi.fn(() => update),
     } as unknown as ReturnType<typeof getWorkerDb>);
     vi.mocked(getSessionAccessCacheDO).mockReturnValue({
@@ -1121,6 +1660,7 @@ describe('scheduled session erase sweep', () => {
     };
     vi.mocked(getWorkerDb).mockReturnValue({
       select: vi.fn(() => select),
+      selectDistinct: vi.fn(() => makeDistinctSelect([ownerId])),
       update: vi.fn(() => update),
     } as unknown as ReturnType<typeof getWorkerDb>);
     vi.mocked(getSessionAccessCacheDO).mockReturnValue({
@@ -1152,5 +1692,68 @@ describe('scheduled session erase sweep', () => {
     expect(logged).not.toContain(ownerId);
     expect(logged).not.toContain(sessionId);
     expect(logged).not.toContain('erase failed for');
+  });
+
+  it('drains multiple due batches in one scheduled sweep', async () => {
+    const dueRows = Array.from({ length: 12 }, (_, index) => ({
+      kiloUserId: ownerId,
+      sessionId: `ses_sweep_${String(index).padStart(2, '0')}`,
+    }));
+    const { db, update } = makeSweepDb(dueRows);
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const cleared: string[] = [];
+    mockSuccessfulClear(cleared);
+
+    await expect(
+      worker.scheduled({} as ScheduledController, defaultEnv as unknown as Env)
+    ).resolves.toBeUndefined();
+
+    expect(cleared.sort()).toEqual(dueRows.map(row => row.sessionId).sort());
+    expect(update.set).toHaveBeenCalledTimes(dueRows.length);
+    expect(update.set).toHaveBeenCalledWith({ erase_after: null });
+  });
+
+  it('erases other tenants before a backlogged user gets another round', async () => {
+    const backlog = Array.from({ length: 12 }, (_, index) => ({
+      kiloUserId: ownerId,
+      sessionId: `ses_backlog_${String(index).padStart(2, '0')}`,
+    }));
+    const other = { kiloUserId: 'usr_other_tenant', sessionId: 'ses_other_tenant' };
+    const { db } = makeSweepDb([...backlog, other]);
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const cleared: string[] = [];
+    mockSuccessfulClear(cleared);
+
+    await expect(
+      worker.scheduled({} as ScheduledController, defaultEnv as unknown as Env)
+    ).resolves.toBeUndefined();
+
+    expect(cleared).toHaveLength(backlog.length + 1);
+    const otherIndex = cleared.indexOf(other.sessionId);
+    expect(otherIndex).toBeGreaterThanOrEqual(0);
+    for (const deferred of backlog.slice(8)) {
+      expect(otherIndex).toBeLessThan(cleared.indexOf(deferred.sessionId));
+    }
+  });
+
+  it('drains a single-user backlog without re-scanning deferred rows', async () => {
+    const dueRows = Array.from({ length: 40 }, (_, index) => ({
+      kiloUserId: ownerId,
+      sessionId: `ses_sweep_${String(index).padStart(2, '0')}`,
+    }));
+    const { db, scannedRows } = makeSweepDb(dueRows);
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const cleared: string[] = [];
+    mockSuccessfulClear(cleared);
+
+    await expect(
+      worker.scheduled({} as ScheduledController, defaultEnv as unknown as Env)
+    ).resolves.toBeUndefined();
+
+    expect(cleared.sort()).toEqual(dueRows.map(row => row.sessionId).sort());
+    // One distinct-user discovery scan plus one primary-key range batch per batch of rows.
+    expect(scannedRows()).toBeLessThanOrEqual(
+      dueRows.length + Math.ceil(dueRows.length / 8) * 9 + 8
+    );
   });
 });

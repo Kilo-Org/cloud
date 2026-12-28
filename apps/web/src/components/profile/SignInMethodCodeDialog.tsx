@@ -4,6 +4,7 @@ import { useMutation } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
+import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -32,7 +33,7 @@ const CODE_HINT_ID = 'sign-in-method-change-code-hint';
 const CODE_ERROR_ID = 'sign-in-method-change-code-error';
 
 /** The page error code shown when the change fails for a reason this dialog does not explain. */
-const FALLBACK_PAGE_ERROR = 'LINKING-FAILED';
+const FALLBACK_PAGE_ERROR = PENDING_LINK_FAILURES.linkingFailed;
 
 /**
  * Thrown by `onVerified` when confirmation failed transiently (e.g. a network
@@ -81,6 +82,10 @@ export type SignInMethodChallenge = {
   /** Milliseconds since the epoch. */
   expiresAt: number;
 };
+
+/** Shown before a ChatGPT account is linked. */
+export const CHATGPT_LINK_NOTICE =
+  "Once linked, a ChatGPT account can't be used with a different Kilo account.";
 
 export type SignInMethodCodeDialogProps = {
   open: boolean;
@@ -246,6 +251,10 @@ export function SignInMethodCodeDialog({
                 : 'Enter the code we sent to your email.'}
           </DialogDescription>
         </DialogHeader>
+
+        {change === 'link' && provider === 'openai' && (
+          <p className="text-sm">{CHATGPT_LINK_NOTICE}</p>
+        )}
 
         <form className="flex flex-col gap-2" onSubmit={handleSubmit}>
           <Label htmlFor={CODE_INPUT_ID}>Code</Label>

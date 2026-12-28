@@ -36,6 +36,7 @@ jest.mock('./util/admin-auth', () => ({
 
 import type { HonoContext } from './ai-attribution.worker';
 import {
+  ATTRIBUTION_STATUSES,
   AttributionsTrackRequestBody,
   MAX_TRACK_BODY_BYTES,
   MAX_TRACK_LINE_ENTRIES,
@@ -64,6 +65,15 @@ describe('AttributionsTrackRequestBody', () => {
       branch: 'main',
       file_path: 'src/index.ts',
     });
+  });
+
+  it('accepts every canonical attribution status and rejects any other', () => {
+    for (const status of ATTRIBUTION_STATUSES) {
+      expect(AttributionsTrackRequestBody.parse({ ...validPayload(), status }).status).toBe(status);
+    }
+    expect(() =>
+      AttributionsTrackRequestBody.parse({ ...validPayload(), status: 'pending' })
+    ).toThrow();
   });
 
   it('accepts nested relative file paths and a nullable task_id', () => {
@@ -399,6 +409,7 @@ describe('attribution tracking request validation', () => {
     });
 
     expect(response.status).toBe(429);
+    expect(orgLimit).not.toHaveBeenCalled();
     expect(identityChecks).not.toHaveBeenCalled();
     expect(trackAttribution).not.toHaveBeenCalled();
   });
@@ -413,7 +424,25 @@ describe('attribution tracking request validation', () => {
     });
 
     expect(response.status).toBe(429);
-    expect(identityChecks).not.toHaveBeenCalled();
+    expect(identityChecks).toHaveBeenCalledTimes(1);
+    expect(trackAttribution).not.toHaveBeenCalled();
+  });
+
+  it('does not charge the organization counter when identity refuses the caller', async () => {
+    identityChecks.mockImplementationOnce(
+      async () =>
+        new Response(JSON.stringify({ success: false }), { status: 403 }) as unknown as void
+    );
+
+    const response = await trackRequest({
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(validPayload()),
+    });
+
+    expect(response.status).toBe(403);
+    expect(userLimit).toHaveBeenCalledTimes(1);
+    expect(orgLimit).not.toHaveBeenCalled();
     expect(trackAttribution).not.toHaveBeenCalled();
   });
 
@@ -462,6 +491,16 @@ describe('attribution tracking request validation', () => {
     const response = await adminTrackRequest(adminTrackPayload());
 
     expect(response.status).toBe(429);
+    expect(trackAttribution).not.toHaveBeenCalled();
+  });
+
+  it('does not charge the org limiter when the admin user limiter rejects', async () => {
+    userLimit.mockResolvedValue({ success: false });
+
+    const response = await adminTrackRequest(adminTrackPayload());
+
+    expect(response.status).toBe(429);
+    expect(orgLimit).not.toHaveBeenCalled();
     expect(trackAttribution).not.toHaveBeenCalled();
   });
 

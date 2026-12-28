@@ -1,3 +1,4 @@
+import { resolveRequestedBranch } from '../../../src/shared/branch-selection.js';
 import type {
   ControlPlaneRouteSpec,
   ControlPlaneSessionCredentialsPayload,
@@ -166,11 +167,7 @@ export function routeRoots(
         directory: spec.directory,
         repoFullName: undefined,
         gitUrl: spec.git?.url,
-        requestedBranch:
-          spec.requestedBranch ??
-          (spec.branchMode === 'working' || spec.branchMode === 'observed'
-            ? undefined
-            : spec.branch),
+        requestedBranch: resolveRequestedBranch(spec),
       },
     ];
   }
@@ -178,9 +175,7 @@ export function routeRoots(
     directory: root.directory,
     repoFullName: root.repoFullName,
     gitUrl: root.git.url,
-    requestedBranch:
-      root.requestedBranch ??
-      (root.branchMode === 'working' || root.branchMode === 'observed' ? undefined : root.branch),
+    requestedBranch: resolveRequestedBranch(root),
   }));
 }
 

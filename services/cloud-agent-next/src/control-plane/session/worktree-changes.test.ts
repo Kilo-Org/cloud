@@ -9,6 +9,7 @@ import {
 import type { SessionEventQueries } from './event-queries.js';
 import type { SessionMetadata } from '../../persistence/session-metadata.js';
 import {
+  classifyWorktreeChangesEvent,
   WORKTREE_CHANGES_KEY,
   WORKTREE_FILE_PREFIX,
   WORKTREE_RECOVERY_KEY,
@@ -130,6 +131,12 @@ function fixture(options: { metadata?: SessionMetadata | null } = {}) {
   } as unknown as SharedWorktreeChangesPeer;
   const getMetadata = vi.fn(() => (options.metadata === undefined ? metadata : options.metadata));
   const getSharedPeer = vi.fn(() => peer);
+  const waitUntilTasks: Promise<unknown>[] = [];
+  const flush = async () => {
+    while (waitUntilTasks.length > 0) {
+      await Promise.all(waitUntilTasks.splice(0));
+    }
+  };
   const changes = createControlPlaneWorktreeChanges({
     storage,
     sessionId: SESSION_ID,
@@ -142,7 +149,9 @@ function fixture(options: { metadata?: SessionMetadata | null } = {}) {
       ok: false as const,
       error: { code: 'not_ready', message: 'no', retryable: true },
     })),
-    waitUntil: () => undefined,
+    waitUntil: promise => {
+      waitUntilTasks.push(promise);
+    },
   });
   return {
     changes,
@@ -154,6 +163,7 @@ function fixture(options: { metadata?: SessionMetadata | null } = {}) {
     getSharedPeer,
     getWorktreeChanges,
     savedPayloads,
+    flush,
     setSeed: (next: (input: SharedWorktreeChangesInput) => Promise<unknown>) => {
       seed = next;
     },
@@ -174,12 +184,130 @@ describe('control-plane worktree changes', () => {
   it('ignores non-worktree events before reading metadata and handles worktree events', () => {
     const { changes, getMetadata } = fixture({ metadata: null });
 
-    changes.onEvent('session.part.delta', { kiloSessionId: 'kilo_test' });
-    changes.onEvent('session.created', { kiloSessionId: 'kilo_test' });
+    changes.onEvent('session.part.delta', { sessionID: 'kilo_test' });
+    changes.onEvent('session.created', { sessionID: 'kilo_test' });
     expect(getMetadata).not.toHaveBeenCalled();
 
-    changes.onEvent('session.turn.close', { kiloSessionId: 'kilo_test' });
+    changes.onEvent('session.turn.close', { sessionID: 'kilo_test' });
     expect(getMetadata).toHaveBeenCalledTimes(1);
+  });
+
+  it('prefilters exactly the events the manager classifies as triggers', () => {
+    const types = [
+      'session.worktree.changed',
+      'session.turn.close',
+      'session.error',
+      'session.message.outcome',
+      'session.idle',
+      'session.status',
+      'session.part.delta',
+      'session.created',
+    ];
+    for (const type of types) {
+      const { changes, getMetadata } = fixture({ metadata: null });
+      changes.onEvent(type, { sessionID: 'kilo_test' });
+      expect(getMetadata).toHaveBeenCalledTimes(
+        classifyWorktreeChangesEvent(type) === null ? 0 : 1
+      );
+    }
+  });
+
+  it('refreshes for each classified event type with a matching session id', async () => {
+    const directEvents: Array<[string, Record<string, unknown>]> = [
+      ['session.worktree.changed', { sessionID: 'kilo_test' }],
+      ['session.turn.close', { sessionID: 'kilo_test' }],
+      ['session.error', { sessionID: 'kilo_test' }],
+      ['session.message.outcome', { sessionID: 'kilo_test' }],
+    ];
+    for (const [type, properties] of directEvents) {
+      const { changes, refresh, flush } = fixture();
+      changes.onEvent(type, properties);
+      await flush();
+      expect(refresh).toHaveBeenCalledTimes(1);
+    }
+    const interruptionEvents: Array<[string, Record<string, unknown>]> = [
+      ['session.idle', { sessionID: 'kilo_test' }],
+      ['session.status', { sessionID: 'kilo_test', status: { type: 'idle' } }],
+    ];
+    for (const [type, properties] of interruptionEvents) {
+      const { changes, refresh, flush } = fixture();
+      changes.markInterrupted();
+      changes.onEvent(type, properties);
+      await flush();
+      expect(refresh).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('retains a pending interruption across a worktree change and settles it once on idle', async () => {
+    const { changes, refresh, flush } = fixture();
+    changes.markInterrupted();
+
+    changes.onEvent('session.worktree.changed', { sessionID: 'kilo_test' });
+    await flush();
+    expect(refresh).toHaveBeenCalledTimes(1);
+
+    changes.onEvent('session.idle', { sessionID: 'kilo_test' });
+    await flush();
+    expect(refresh).toHaveBeenCalledTimes(2);
+
+    changes.onEvent('session.idle', { sessionID: 'kilo_test' });
+    await flush();
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it('clears a pending interruption on each terminal event', async () => {
+    for (const type of ['session.turn.close', 'session.error', 'session.message.outcome']) {
+      const { changes, refresh, flush } = fixture();
+      changes.markInterrupted();
+
+      changes.onEvent(type, { sessionID: 'kilo_test' });
+      await flush();
+      expect(refresh).toHaveBeenCalledTimes(1);
+
+      changes.onEvent('session.idle', { sessionID: 'kilo_test' });
+      await flush();
+      expect(refresh).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('keeps a pending interruption for invalid status and unrelated, child or missing session ids', async () => {
+    const { changes, refresh, flush } = fixture();
+    changes.markInterrupted();
+
+    changes.onEvent('session.part.delta', { sessionID: 'kilo_test' });
+    changes.onEvent('session.worktree.changed', { sessionID: 'kilo_child' });
+    changes.onEvent('session.idle', {});
+    changes.onEvent('session.status', { sessionID: 'kilo_test', status: { type: 'busy' } });
+    changes.onEvent('session.status', { sessionID: 'kilo_test' });
+    changes.onEvent('session.error', { sessionID: 'kilo_child' });
+    await flush();
+    expect(refresh).not.toHaveBeenCalled();
+
+    changes.onEvent('session.idle', { sessionID: 'kilo_test' });
+    await flush();
+    expect(refresh).toHaveBeenCalledTimes(1);
+
+    changes.onEvent('session.idle', { sessionID: 'kilo_test' });
+    await flush();
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats an id-less wrapper outcome as terminal for this route', async () => {
+    const { changes, refresh, flush } = fixture();
+
+    changes.onOutcome({});
+    await flush();
+    expect(refresh).toHaveBeenCalledTimes(1);
+
+    const second = fixture();
+    second.changes.markInterrupted();
+    second.changes.onOutcome({});
+    await second.flush();
+    expect(second.refresh).toHaveBeenCalledTimes(1);
+
+    second.changes.onEvent('session.idle', { sessionID: 'kilo_test' });
+    await second.flush();
+    expect(second.refresh).toHaveBeenCalledTimes(1);
   });
 
   it('coalesces concurrent legacy seeding and purges Session DO KV once the peer accepts it', async () => {

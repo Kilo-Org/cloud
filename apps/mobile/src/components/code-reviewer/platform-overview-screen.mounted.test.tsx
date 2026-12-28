@@ -15,6 +15,7 @@ import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 import { i18n } from '@/i18n';
 
 import { PlatformOverviewScreen } from './platform-overview-screen';
+import { ProviderConnectState } from './provider-connect-state';
 
 const config = vi.hoisted(() => ({
   isLoading: false,
@@ -26,6 +27,10 @@ const config = vi.hoisted(() => ({
 }));
 
 const provider = vi.hoisted(() => ({ status: 'connected' }));
+const statusHookCalls = vi.hoisted(() => ({
+  github: [] as (readonly [string, { enabled?: boolean } | undefined])[],
+  gitlab: [] as (readonly [string, { enabled?: boolean } | undefined])[],
+}));
 const integrationAccount = vi.hoisted(() => ({ login: 'alice' as string | undefined }));
 const connectivity = vi.hoisted(() => ({ known: true }));
 const platformError = vi.hoisted(() => ({
@@ -52,7 +57,12 @@ const handoffUrl = vi.hoisted(() =>
     Promise.resolve('https://app.kilo.ai/app-shell/handoff?token=handoff-token')
   )
 );
-const launchBrowser = vi.hoisted(() => vi.fn(() => Promise.resolve()));
+const launchBrowser = vi.hoisted(() =>
+  vi.fn((_url: string, _signal?: AbortSignal): Promise<unknown> => Promise.resolve())
+);
+const lateLaunchFailure = vi.hoisted(() => vi.fn());
+const toastError = vi.hoisted(() => vi.fn());
+const announceForA11y = vi.hoisted(() => vi.fn());
 const routerPush = vi.hoisted(() => vi.fn());
 /** Every focus effect the screen registered, in call order; the test re-runs one. */
 const focusEffects = vi.hoisted(() => [] as (() => undefined | (() => void))[]);
@@ -122,9 +132,10 @@ vi.mock('@/lib/app-shell-handoff', () => ({ appShellHandoffUrl: handoffUrl }));
 vi.mock('@/lib/external-link', () => ({ openExternalUrl: openExternal }));
 vi.mock('@/lib/pr-review/connect-gate-platform', () => ({
   openAuthorizationAndWaitForReturn: launchBrowser,
-  reportLateLaunchFailure: vi.fn(),
+  reportLateLaunchFailure: lateLaunchFailure,
 }));
-vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
+vi.mock('sonner-native', () => ({ toast: { error: toastError } }));
+vi.mock('@/lib/a11y/announce', () => ({ announceForA11y }));
 vi.mock('@/components/code-reviewer/bitbucket-overview', () => ({
   BitbucketOverview: () => null,
 }));
@@ -206,20 +217,26 @@ vi.mock('@/lib/hooks/use-reviewer-council', () => ({
 vi.mock('@/lib/hooks/use-code-reviewer', () => ({
   classifyProviderState: () => provider,
   PERSONAL_SCOPE: 'personal',
-  useGitHubStatus: () => ({
-    isLoading: false,
-    isError: false,
-    isFetching: false,
-    data: { connected: true, integration: { accountLogin: integrationAccount.login } },
-    refetch: vi.fn(),
-  }),
-  useGitLabStatus: () => ({
-    isLoading: false,
-    isError: false,
-    isFetching: false,
-    data: { connected: true, integration: { accountLogin: integrationAccount.login } },
-    refetch: vi.fn(),
-  }),
+  useGitHubStatus: (scope: string, options?: { enabled?: boolean }) => {
+    statusHookCalls.github.push([scope, options]);
+    return {
+      isLoading: false,
+      isError: false,
+      isFetching: false,
+      data: { connected: true, integration: { accountLogin: integrationAccount.login } },
+      refetch: vi.fn(),
+    };
+  },
+  useGitLabStatus: (scope: string, options?: { enabled?: boolean }) => {
+    statusHookCalls.gitlab.push([scope, options]);
+    return {
+      isLoading: false,
+      isError: false,
+      isFetching: false,
+      data: { connected: true, integration: { accountLogin: integrationAccount.login } },
+      refetch: vi.fn(),
+    };
+  },
   useGitLabWebhookWarning: () => ({ hasWebhookSyncWarning: webhookWarning.shown }),
   useReviewConfig: () => config,
   useReviewerPermission: () => permission,
@@ -302,7 +319,7 @@ function refusedDescription(platform: 'github' | 'gitlab'): string {
 
 async function render(
   scope = 'personal',
-  platform: 'github' | 'gitlab' = 'github'
+  platform: 'github' | 'gitlab' | 'bitbucket' = 'github'
 ): Promise<TestRenderer.ReactTestRenderer> {
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   await act(async () => {
@@ -345,6 +362,8 @@ async function press(control: TestRenderer.ReactTestInstance): Promise<void> {
 }
 
 beforeEach(() => {
+  statusHookCalls.github.length = 0;
+  statusHookCalls.gitlab.length = 0;
   config.isLoading = false;
   config.isError = false;
   config.isFetching = false;
@@ -369,13 +388,34 @@ beforeEach(() => {
   centeredState.mockClear();
   scrollView.mockClear();
   handoffUrl.mockClear();
-  launchBrowser.mockClear();
+  launchBrowser.mockReset();
+  launchBrowser.mockImplementation(() => Promise.resolve());
+  lateLaunchFailure.mockReset();
+  toastError.mockReset();
+  announceForA11y.mockReset();
   routerPush.mockClear();
   focusEffects.length = 0;
   openExternal.mockClear();
   openPicker.mockClear();
   councilEntry.available = false;
   configureRows.length = 0;
+});
+
+describe('PlatformOverviewScreen provider status gating', () => {
+  it.each([
+    ['github', true, false],
+    ['gitlab', false, true],
+    ['bitbucket', false, false],
+  ] as const)(
+    'enables only the status query matching the %s route',
+    async (platform, githubEnabled, gitlabEnabled) => {
+      const renderer = await render('personal', platform);
+
+      expect(statusHookCalls.github.at(-1)?.[1]?.enabled).toBe(githubEnabled);
+      expect(statusHookCalls.gitlab.at(-1)?.[1]?.enabled).toBe(gitlabEnabled);
+      renderer.unmount();
+    }
+  );
 });
 
 describe('PlatformOverviewScreen disconnected setup', () => {
@@ -886,6 +926,194 @@ describe('PlatformOverviewScreen rows entrance', () => {
     const renderer = await render();
 
     expect(rowsContainer(renderer)?.props.entering).toBeDefined();
+  });
+});
+
+async function renderProviderConnect(onConnected: () => Promise<void>) {
+  const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+  await act(async () => {
+    ref.current = TestRenderer.create(
+      createElement(ProviderConnectState, {
+        scope: 'personal',
+        platform: 'github',
+        onConnected,
+      })
+    );
+    await Promise.resolve();
+  });
+  const renderer = ref.current;
+  if (!renderer) {
+    throw new Error('renderer was not created');
+  }
+  return renderer;
+}
+
+function connectButtonPress(renderer: TestRenderer.ReactTestRenderer): () => void {
+  const control = renderer.root
+    .findAllByType('Pressable')
+    .find(node => node.props.accessibilityLabel === i18n.t('common.connect'));
+  if (!control) {
+    throw new Error('the connect action was not rendered');
+  }
+  return control.props.onPress as () => void;
+}
+
+async function flushPromises(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
+describe('ProviderConnectState lifecycle', () => {
+  it('aborts the connect wait and ignores its result after unmount', async () => {
+    let resolveLaunch: ((value: unknown) => void) | undefined = undefined;
+    launchBrowser.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveLaunch = resolve;
+        })
+    );
+    const onConnected = vi.fn(() => Promise.resolve());
+    const renderer = await renderProviderConnect(onConnected);
+    const triggerConnect = connectButtonPress(renderer);
+
+    await act(async () => {
+      triggerConnect();
+      await flushPromises();
+    });
+
+    const signal = launchBrowser.mock.calls[0]?.[1];
+    expect(launchBrowser).toHaveBeenCalledWith(
+      'https://app.kilo.ai/app-shell/handoff?token=handoff-token',
+      signal
+    );
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(signal?.aborted).toBe(false);
+
+    renderer.unmount();
+    expect(signal?.aborted).toBe(true);
+
+    await act(async () => {
+      resolveLaunch?.({ reported: Promise.resolve(undefined), settledByLaunch: false });
+      await flushPromises();
+    });
+
+    expect(lateLaunchFailure).not.toHaveBeenCalled();
+    expect(onConnected).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
+    expect(announceForA11y).not.toHaveBeenCalled();
+  });
+
+  it('aborts the prior attempt when a retry starts a new wait', async () => {
+    const pending: { signal: AbortSignal | undefined; resolve: (value: unknown) => void }[] = [];
+    launchBrowser.mockImplementation(
+      (_url, signal) =>
+        new Promise(resolve => {
+          pending.push({ signal, resolve });
+        })
+    );
+    const onConnected = vi.fn(() => Promise.resolve());
+    const renderer = await renderProviderConnect(onConnected);
+    const triggerConnect = connectButtonPress(renderer);
+
+    await act(async () => {
+      triggerConnect();
+      await flushPromises();
+    });
+    expect(pending).toHaveLength(1);
+    const firstSignal = pending[0]?.signal;
+    expect(firstSignal?.aborted).toBe(false);
+
+    await act(async () => {
+      triggerConnect();
+      await flushPromises();
+    });
+
+    expect(pending).toHaveLength(2);
+    const secondSignal = pending[1]?.signal;
+    expect(firstSignal?.aborted).toBe(true);
+    expect(secondSignal?.aborted).toBe(false);
+
+    await act(async () => {
+      pending[0]?.resolve({ reported: Promise.resolve(undefined), settledByLaunch: false });
+      await flushPromises();
+    });
+
+    expect(lateLaunchFailure).not.toHaveBeenCalled();
+    expect(onConnected).not.toHaveBeenCalled();
+
+    renderer.unmount();
+    expect(secondSignal?.aborted).toBe(true);
+  });
+
+  it('passes the attempt signal to the late-launch failure report', async () => {
+    const wait = { reported: Promise.resolve(undefined), settledByLaunch: false };
+    launchBrowser.mockImplementationOnce(() => Promise.resolve(wait));
+    const onConnected = vi.fn(() => Promise.resolve());
+    const renderer = await renderProviderConnect(onConnected);
+    const triggerConnect = connectButtonPress(renderer);
+
+    await act(async () => {
+      triggerConnect();
+      await flushPromises();
+    });
+
+    const signal = launchBrowser.mock.calls[0]?.[1];
+    expect(lateLaunchFailure).toHaveBeenCalledWith(wait, expect.objectContaining({ signal }));
+    expect(onConnected).toHaveBeenCalledTimes(1);
+    renderer.unmount();
+  });
+
+  it('shows and announces the translated error when the connect wait rejects', async () => {
+    launchBrowser.mockRejectedValueOnce(new Error('launch failed'));
+    const onConnected = vi.fn(() => Promise.resolve());
+    const renderer = await renderProviderConnect(onConnected);
+    const triggerConnect = connectButtonPress(renderer);
+
+    await act(async () => {
+      triggerConnect();
+      await flushPromises();
+    });
+
+    const message = i18n.t('codeReviewer.providerConnect.githubError');
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(toastError.mock.calls[0]?.[0]).toBe(message);
+    expect(announceForA11y).toHaveBeenCalledTimes(1);
+    expect(announceForA11y).toHaveBeenCalledWith(message);
+    expect(onConnected).not.toHaveBeenCalled();
+    renderer.unmount();
+  });
+
+  it('shows and announces the translated error reported after the launch wait ended', async () => {
+    const wait = { reported: Promise.resolve(undefined), settledByLaunch: false };
+    const failure: { onFailure?: () => void } = {};
+    lateLaunchFailure.mockImplementationOnce(
+      (_wait: unknown, options: { onFailure: () => void }) => {
+        failure.onFailure = options.onFailure;
+      }
+    );
+    launchBrowser.mockImplementationOnce(() => Promise.resolve(wait));
+    const onConnected = vi.fn(() => Promise.resolve());
+    const renderer = await renderProviderConnect(onConnected);
+    const triggerConnect = connectButtonPress(renderer);
+
+    await act(async () => {
+      triggerConnect();
+      await flushPromises();
+    });
+
+    expect(lateLaunchFailure).toHaveBeenCalledTimes(1);
+    expect(onConnected).toHaveBeenCalledTimes(1);
+    failure.onFailure?.();
+
+    const message = i18n.t('codeReviewer.providerConnect.githubError');
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(toastError.mock.calls[0]?.[0]).toBe(message);
+    expect(announceForA11y).toHaveBeenCalledTimes(1);
+    expect(announceForA11y).toHaveBeenCalledWith(message);
+    renderer.unmount();
   });
 });
 

@@ -1,6 +1,7 @@
 import { createExecutionContext } from 'cloudflare:test';
 import type { MintResult } from '@kilocode/sts-contracts';
 import {
+  UTS_SIGN_IN_CREATE_SCOPE,
   UTS_SIGN_IN_LINK_PATH,
   UTS_SIGN_IN_LINK_SCOPE,
   UTS_SIGN_IN_RESOLVE_SCOPE,
@@ -11,6 +12,7 @@ import type { Env } from '../../src/env';
 import {
   signInLinker as createSignInLinker,
   signInResolver as createSignInResolver,
+  signUpCreator as createSignUpCreator,
 } from '../../src/signin/lazy-import';
 import { config } from '../runtime/test-env';
 
@@ -504,5 +506,64 @@ describe('signInLinker', () => {
     expect(lines).toEqual([expect.objectContaining({ event: 'uts.signin.link_failed' })]);
     expect(JSON.stringify(lines)).not.toContain(linkInput.subject);
     expect(JSON.stringify(lines)).not.toContain(linkInput.email);
+  });
+});
+
+describe('signUpCreator', () => {
+  const creator = () =>
+    createSignUpCreator(
+      sts({
+        status: 'ok',
+        tokens: [
+          {
+            status: 'issued',
+            audience: 'web',
+            scope: UTS_SIGN_IN_CREATE_SCOPE,
+            token: 'sts-create-token',
+            jti: 'jti-create',
+            expiresAt: futureSeconds(),
+          },
+        ],
+      }),
+      config,
+      createExecutionContext(),
+      {
+        key: 'synthetic-uts-signin-test-broker-key',
+        caller: 'uts',
+        environment: config.environment,
+      }
+    );
+
+  it('answers retry and logs the status when canceling a refused response body rejects', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    standIn(
+      () =>
+        new Response(
+          new ReadableStream({
+            cancel: () => Promise.reject(new Error('cancel failed')),
+          }),
+          { status: 503 }
+        )
+    );
+    expect(
+      await creator()({
+        provider: 'google',
+        subject: 'provider-subject-1',
+        email: 'person@example.com',
+        emailVerified: true,
+        admissionId: '00000000-0000-4000-8000-000000000001',
+        clientId: 'google-client',
+        clientIp: '192.0.2.1',
+      })
+    ).toEqual({ outcome: 'retry' });
+    const lines = logged(errors);
+    expect(lines).toEqual([
+      expect.objectContaining({
+        event: 'uts.signin.create_failed',
+        stage: 'http',
+        reason: 'status_503',
+      }),
+    ]);
+    expect(JSON.stringify(lines)).not.toContain('provider-subject-1');
   });
 });

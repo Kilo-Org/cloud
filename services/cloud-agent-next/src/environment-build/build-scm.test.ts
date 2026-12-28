@@ -80,14 +80,17 @@ describe('build admission queue', () => {
 describe('build repository authority', () => {
   function target(initial: BuildScmCell) {
     let cell = initial;
+    const writes: Array<BuildScmGrant | 'retired'> = [];
     return {
       issue: {} as never,
       assertActive: () => {},
       read: () => cell,
       write: (value: BuildScmGrant | 'retired') => {
         cell = value;
+        writes.push(value);
       },
       cell: () => cell,
+      writes: () => writes,
     };
   }
   const scm = createBuildScm({ env: {}, transaction: write => write(), now: Date.now });
@@ -159,6 +162,57 @@ describe('build repository authority', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('skips writing an unchanged grant', async () => {
+    const persisted = { preparedAt: 1 } as unknown as BuildScmGrant;
+    const build = target(persisted);
+    const unchanged = JSON.parse(JSON.stringify(persisted)) as BuildScmGrant;
+    await scm.serial(async () => {
+      scm.persist(build, unchanged);
+    });
+    expect(build.writes()).toHaveLength(0);
+    expect(build.cell()).toBe(persisted);
+  });
+
+  it('writes a renewed grant', async () => {
+    const persisted = { preparedAt: 1 } as unknown as BuildScmGrant;
+    const renewed = { preparedAt: 2 } as unknown as BuildScmGrant;
+    const build = target(persisted);
+    await scm.serial(async () => {
+      scm.persist(build, renewed);
+    });
+    expect(build.writes()).toEqual([renewed]);
+    expect(build.cell()).toBe(renewed);
+  });
+
+  it('still refuses a retired build and an inactive build when the grant is unchanged', async () => {
+    const grant = { preparedAt: 1 } as unknown as BuildScmGrant;
+    const retired = target('retired');
+    await scm.serial(async () => {
+      expect(() => scm.persist(retired, JSON.parse(JSON.stringify(grant)))).toThrow(
+        BuildInactiveError
+      );
+    });
+    expect(retired.writes()).toHaveLength(0);
+
+    let writes = 0;
+    const inactive: BuildScmTarget = {
+      issue: {} as never,
+      assertActive: () => {
+        throw new BuildInactiveError();
+      },
+      read: () => grant,
+      write: () => {
+        writes += 1;
+      },
+    };
+    await scm.serial(async () => {
+      expect(() => scm.persist(inactive, JSON.parse(JSON.stringify(grant)))).toThrow(
+        BuildInactiveError
+      );
+    });
+    expect(writes).toBe(0);
   });
 
   it('retires an issued grant once and stays retired', () => {

@@ -63,26 +63,6 @@ export type LocalAgentOutgoingEnvelope =
 
 const protocolSchema = z.array(z.number().int());
 
-const capabilitiesSchema = z.object({
-  console: z.boolean(),
-  dialogs: z.boolean(),
-  fileUpload: z.boolean(),
-  keepalive: z.boolean(),
-  network: z.boolean(),
-  tabGroups: z.boolean(),
-  trustedInput: z.boolean(),
-});
-
-const extensionHelloSchema = z.object({
-  browser: z.object({ name: z.string(), version: z.string() }),
-  capabilities: capabilitiesSchema,
-  contractSha: z.string(),
-  extensionVersion: z.string(),
-  profileLabel: z.string(),
-  protocol: protocolSchema,
-  type: z.literal('ext.hello'),
-});
-
 const hubHelloSchema = z.object({
   hubVersion: z.string(),
   mode: z.enum(['native', 'loopback']),
@@ -110,12 +90,6 @@ const rpcEnvelopeSchema = z.object({
 
 export const parseHubHello = (value: unknown): LocalAgentHubHello | null => {
   const parsed = hubHelloSchema.safeParse(value);
-
-  return parsed.success ? parsed.data : null;
-};
-
-export const parseExtensionHello = (value: unknown): LocalAgentExtensionHello | null => {
-  const parsed = extensionHelloSchema.safeParse(value);
 
   return parsed.success ? parsed.data : null;
 };

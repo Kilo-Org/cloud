@@ -17,8 +17,13 @@ import {
   loadWorkflowSettings,
 } from '@/src/shared/agent-workflows-storage';
 import { runWorkflow } from '@/src/shared/agent-workflow-runner';
-import type { WorkflowRunResult } from '@/src/shared/agent-workflow-runner';
-import type { ApprovalKind, ApprovalOutcome } from './pending-approval';
+import type {
+  WaitForNavigationOptions,
+  WorkflowRunResult,
+} from '@/src/shared/agent-workflow-runner';
+import { sanitizeMemoryPageTitle } from '@/src/shared/agent-memories';
+import { sanitizeTabContextUrl } from '@/src/shared/tab-context-sanitize';
+import type { ApprovalDraft, ApprovalKind, ApprovalOutcome } from './pending-approval';
 
 type MaybePromise<Value> = Promise<Value> | Value;
 
@@ -32,16 +37,14 @@ export interface WorkflowToolContext {
     getItem(key: string): MaybePromise<unknown>;
     setItem(key: string, value: unknown): void | Promise<void>;
     removeItem(key: string): void | Promise<void>;
+    watch?(key: string, callback: () => void): () => void;
   };
   readonly signal: AbortSignal;
-  readonly requestApproval: (
-    kind: ApprovalKind,
-    draft: Record<string, unknown>
-  ) => Promise<ApprovalOutcome>;
+  readonly requestApproval: (kind: ApprovalKind, draft: ApprovalDraft) => Promise<ApprovalOutcome>;
   readonly evalInTab: (
     tabId: number,
     code: string,
-    caller: BrowserCaller
+    options: { readonly caller: BrowserCaller; readonly expectedOrigin: string }
   ) => Promise<EvalTabResult>;
   /**
    * Takes the tab's lease for a run's caller before the run's first command,
@@ -52,6 +55,7 @@ export interface WorkflowToolContext {
   readonly disposeBrowserCaller: (caller: BrowserCaller) => Promise<void>;
   readonly navigateTab: (tabId: number, url: string) => Promise<void>;
   readonly getTabUrl: (tabId: number) => Promise<string>;
+  readonly waitForNavigation: (tabId: number, options: WaitForNavigationOptions) => Promise<void>;
 }
 
 const saveWorkflowArgsSchema = agentWorkflowBaseSchema
@@ -507,9 +511,11 @@ const executeRunWorkflow = async (
       // Sees two different EvalTabResult declarations. Cast through Parameters to reconcile.
       // eslint-disable-next-line typescript-eslint/no-unsafe-type-assertion -- required for tsc project-reference type identity
       {
-        evalInTab: (tabId: number, code: string) => ctx.evalInTab(tabId, code, caller),
+        evalInTab: (tabId: number, code: string, expectedOrigin: string) =>
+          ctx.evalInTab(tabId, code, { caller, expectedOrigin }),
         getTabUrl: ctx.getTabUrl,
         navigateTab: ctx.navigateTab,
+        waitForNavigation: ctx.waitForNavigation,
       } as Parameters<typeof runWorkflow>[0],
       {
         dryRun,
@@ -574,8 +580,8 @@ const executeSaveMemory = async (
 
   const draft = {
     createdAt: Date.now(),
-    pageTitle: ctx.selectedTabTitle,
-    pageUrl: ctx.selectedTabUrl,
+    pageTitle: sanitizeMemoryPageTitle(ctx.selectedTabTitle),
+    pageUrl: ctx.selectedTabUrl === '' ? '' : sanitizeTabContextUrl(ctx.selectedTabUrl),
     text: trimmedText,
     ...(note !== undefined && note.trim().length > 0 ? { note: note.trim() } : {}),
   };

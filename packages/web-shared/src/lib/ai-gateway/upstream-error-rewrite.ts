@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
+import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/app-shared/byok-credentials';
 import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { detectContextOverflow } from '@kilocode/web-shared/lib/ai-gateway/context-overflow';
@@ -9,12 +10,11 @@ import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { readBoundedErrorBody } from '@kilocode/web-shared/lib/ai-gateway/bounded-error-body';
 import { RETRY_HEADERS } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
-
-const BYOK_MODEL_PERMISSION_DENIED_MESSAGE =
-  '[BYOK] Your API key does not have permission to access this model. Please check your API key permissions.';
-
-const OPENCODE_GO_BYOK_MODEL_PERMISSION_DENIED_MESSAGE =
-  '[BYOK] Your API key does not have permission to access this model. Some OpenCode Go models require opting in to data collection or region-specific inference in OpenCode Go.';
+import {
+  BYOK_INVALID_KEY_MESSAGE,
+  BYOK_OPENCODE_GO_PERMISSION_DENIED_MESSAGE,
+  BYOK_PERMISSION_DENIED_MESSAGE,
+} from '@kilocode/app-shared/code-review';
 
 // Vercel's explanation for a rejected key tells developers to set the
 // AI_GATEWAY_API_KEY environment variable, which does not apply to a key saved
@@ -27,9 +27,9 @@ function isRejectedVercelAiGatewayKey(status: number, userByokProviderIds: UserB
 }
 
 const byokErrorMessages: Record<number, string> = {
-  401: '[BYOK] Your API key is invalid or has been revoked. Please check your API key configuration.',
+  401: BYOK_INVALID_KEY_MESSAGE,
   402: '[BYOK] Your API account has insufficient funds. Please check your billing details with your API provider.',
-  403: BYOK_MODEL_PERMISSION_DENIED_MESSAGE,
+  403: BYOK_PERMISSION_DENIED_MESSAGE,
   429: '[BYOK] Your API key has hit its rate limit. Please try again later or check your rate limit settings with your API provider.',
 };
 
@@ -56,7 +56,7 @@ function specificByokErrorMessage(
   userByokProviderIds: UserByokProviderId[]
 ): string | undefined {
   if (status === 403 && userByokProviderIds.includes('opencode-go')) {
-    return OPENCODE_GO_BYOK_MODEL_PERMISSION_DENIED_MESSAGE;
+    return BYOK_OPENCODE_GO_PERMISSION_DENIED_MESSAGE;
   }
   if (isRejectedVercelAiGatewayKey(status, userByokProviderIds)) {
     return VERCEL_AI_GATEWAY_BYOK_KEY_REJECTED_MESSAGE;
@@ -144,11 +144,7 @@ async function zaiCodingConcurrencyResponse(
   ) {
     return undefined;
   }
-  const body: unknown = await response
-    .clone()
-    .json()
-    .catch(() => null);
-  const parsed = zaiCodingErrorSchema.safeParse(body);
+  const parsed = zaiCodingErrorSchema.safeParse(await readBoundedErrorBody(response.clone()));
   if (!parsed.success) return undefined;
   const code = parsed.data.error?.code;
   if (code === undefined || String(code) !== ZAI_CODING_CONCURRENCY_LIMIT_CODE) return undefined;
@@ -232,14 +228,9 @@ const openRouterErrorResponseSchema = z.object({
 async function providerNotAllowedResponse(provider: ProviderType, response: Response) {
   if (provider !== 'openrouter' || response.status !== 404) return undefined;
 
-  let body: unknown;
-  try {
-    body = await response.clone().json();
-  } catch {
-    return undefined;
-  }
-
-  const parsedBody = openRouterErrorResponseSchema.safeParse(body);
+  const parsedBody = openRouterErrorResponseSchema.safeParse(
+    await readBoundedErrorBody(response.clone())
+  );
   if (!parsedBody.success) return undefined;
 
   const upstreamError =
@@ -325,8 +316,8 @@ async function rewriteUpstreamError({
     const byokMessage = await byokErrorMessage(response, userByokProviderIds);
     if (byokMessage) {
       if (specificByokMessage !== undefined) {
-        // Log only the fixed text so this line stays stable to search on;
-        // captureProxyError already logs the upstream body.
+        // Log only the fixed text: it stays stable to search on, and an upstream body can quote
+        // the prompt or a credential.
         warnExceptInTest(`Responding with ${response.status} ${specificByokMessage}`);
       }
       return NextResponse.json(
@@ -363,7 +354,7 @@ const NON_BYOK_REJECTED_CREDENTIAL: Record<
   ProviderType,
   { payer: 'caller' | 'provider'; error: string }
 > = {
-  'openai-chatgpt': {
+  [OPENAI_CHATGPT_PROVIDER_ID]: {
     payer: 'caller',
     error: 'OpenAI rejected your ChatGPT connection. Reconnect it, or choose a different model.',
   },
@@ -380,7 +371,6 @@ const NON_BYOK_REJECTED_CREDENTIAL: Record<
   partner: { payer: 'provider', error: MODEL_CREDENTIAL_REJECTED },
   openrouter: { payer: 'provider', error: KILO_CREDENTIAL_REJECTED },
   vercel: { payer: 'provider', error: KILO_CREDENTIAL_REJECTED },
-  mistral: { payer: 'provider', error: KILO_CREDENTIAL_REJECTED },
   'dev-tools': { payer: 'provider', error: KILO_CREDENTIAL_REJECTED },
 };
 

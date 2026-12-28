@@ -11,6 +11,7 @@ import {
   hostedProducerSchema,
   type HostedProducer,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
+import { boundedSessionTitle } from '@kilocode/session-ingest-contracts';
 import { sha256Hex } from '@kilocode/worker-utils';
 import { DurableObject } from 'cloudflare:workers';
 import { getTableName, sql } from 'drizzle-orm';
@@ -21,7 +22,7 @@ import { z } from 'zod';
 import migrations from '../../drizzle/migrations';
 import type { Env } from '../env';
 import { DataRateLimit } from '../data-rate-limit';
-import { session as sessionTable } from '../db/sqlite-schema';
+import { blobs as blobRows, session as sessionTable } from '../db/sqlite-schema';
 import { toHex } from '../hex';
 import { isOverloaded, overloaded } from '../overload';
 import {
@@ -57,7 +58,7 @@ import * as erase from './session-sync/erase';
 import * as hosted from './session-sync/hosted';
 import * as page from './session-sync/page';
 import * as session from './session-sync/session';
-import type { SessionSummaryFields } from './session-sync/summary';
+import { initialSummaryFields, type SessionSummaryFields } from './session-sync/summary';
 import { leaseBytes } from './session-sync/lease';
 import { migrationsCurrent } from './migrations';
 import { diagnostic, metricsEnabled, phase, syncPhase, type DiagnosticOperation } from '../metrics';
@@ -91,6 +92,11 @@ const pageInput = z.strictObject({
 });
 const blobInput = z.strictObject({ ...target, blob: blobRefSchema });
 const attemptInput = z.strictObject({ ...target, blob: blobRefSchema, attempt: z.uuid() });
+const uploadedBlobSchema = z.strictObject({
+  key: z.string(),
+  size: z.number().int().min(0),
+  sha256: hashSchema.optional(),
+});
 const locateInput = z.strictObject({ ...target, hash: hashSchema });
 const precreateInput = z.strictObject({
   sessionID: sessionIDSchema,
@@ -192,6 +198,7 @@ export class SessionSyncDO extends DurableObject<Env> {
     | { tenant: Tenant; sessionID: string; creatorID?: string }
     | undefined;
   private dataRateLimit = new DataRateLimit();
+  private blobCount = new blob.BlobCountCache();
   private initialized: Promise<void> | undefined;
   private schemaReady = false;
   private pendingNotifications = 0;
@@ -201,6 +208,12 @@ export class SessionSyncDO extends DurableObject<Env> {
   private summaryDueAt: number | undefined;
   /** Counts recorded intents, so an in-flight delivery clears only the intent it covers. */
   private summaryIntent = 0;
+  /** Serializes summary index writes so a background activity summary cannot overtake a forced one. */
+  private summaryChain: Promise<unknown> = Promise.resolve();
+  /** Serializes alarm reads and writes so a stale sweep cannot overwrite a newer earlier deadline. */
+  private alarmChain: Promise<void> = Promise.resolve();
+  /** `undefined` until the stored alarm is read, then its deadline or `null` when none is armed. */
+  private alarmScheduledAt: number | null | undefined = undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -334,7 +347,8 @@ export class SessionSyncDO extends DurableObject<Env> {
     principal: z.infer<typeof principalSchema>,
     sessionID: string,
     operation: DiagnosticOperation,
-    fn: () => T
+    fn: () => T,
+    onRollback?: (error?: unknown) => void
   ): Promise<Result<T>> {
     return this.serial(async () => {
       let reapplying = false;
@@ -349,6 +363,7 @@ export class SessionSyncDO extends DurableObject<Env> {
             }
             return value;
           });
+          if (!result.ok) onRollback?.();
           diagnostic(this.env, {
             operation,
             stage: reapplying ? 'lease_reapply' : 'sql_transaction',
@@ -359,6 +374,7 @@ export class SessionSyncDO extends DurableObject<Env> {
           });
           return result;
         } catch (error) {
+          onRollback?.(error);
           diagnostic(this.env, {
             operation,
             stage: 'sql_transaction',
@@ -484,7 +500,7 @@ export class SessionSyncDO extends DurableObject<Env> {
     this.pendingRegistration = undefined;
     // The sweep only adds deadlines, so clear this intent's wakeup and let the
     // recomputation restore any deadline other state still requires.
-    await this.ctx.storage.deleteAlarm();
+    await this.clearAlarm();
     await this.scheduleSweep();
   }
 
@@ -503,12 +519,21 @@ export class SessionSyncDO extends DurableObject<Env> {
     return this.serial(async () => {
       const now = Date.now();
       const existing = session.load(this.db);
+      const bindsSource = existing !== undefined && existing.source_id === null;
       const prior = existing
         ? this.tx(() =>
             session.register(this.db, principal, sessionID, request.sourceID, now, producer.value)
           )
         : null;
       if (prior && !prior.ok) return prior;
+      if (bindsSource) {
+        // Publish the binding refresh as soon as the source change commits, so a later tenant
+        // failure cannot leave the creator index with the stale pre-bind activity.
+        const meta = session.load(this.db);
+        if (meta && meta.deleted_at === null) {
+          await this.throttleActivitySummary(meta, session.readStatus(this.db));
+        }
+      }
       if (!existing) {
         const pending = { tenant: principal.tenant, sessionID, creatorID: principal.userID };
         await this.ctx.storage.put('pendingRegistration', pending);
@@ -517,15 +542,7 @@ export class SessionSyncDO extends DurableObject<Env> {
       }
       const initialSummary: SessionSummaryFields | undefined = existing
         ? undefined
-        : {
-            title: null,
-            status: null,
-            statusUpdatedAt: null,
-            updatedAt: now,
-            lastActivityAt: now,
-            cloudAgentSessionId: null,
-            createdOnPlatform: null,
-          };
+        : initialSummaryFields(now);
       const indexed = await this.tenantCall(() =>
         getTenantStub(this.env, { type: 'user', id: principal.userID }).trackCreatedSession({
           principal,
@@ -742,20 +759,23 @@ export class SessionSyncDO extends DurableObject<Env> {
       });
       if (!applied.ok) return applied;
       this.notify(principal.userID, applied.value.notification);
+      let scheduled = false;
       if (applied.value.meta) {
-        await this.throttleActivitySummary(
+        scheduled = await this.throttleActivitySummary(
           applied.value.meta,
           applied.value.notification?.session.status ?? null,
           applied.value.touchesSession
         );
       }
-      await phase(
-        this.env,
-        'applyBatch',
-        'schedule',
-        () => this.scheduleSweep(),
-        principal.tenant.type
-      );
+      if (!scheduled) {
+        await phase(
+          this.env,
+          'applyBatch',
+          'schedule',
+          () => this.scheduleSweep(),
+          principal.tenant.type
+        );
+      }
       return ok(applied.value.receipt);
     } finally {
       if (work) {
@@ -813,8 +833,39 @@ export class SessionSyncDO extends DurableObject<Env> {
     const { principal, sessionID, blob: ref } = parsed.value;
     const missing = this.missingSession();
     if (missing) return missing;
-    const begun = await this.leased(principal, sessionID, 'beginBlob', () =>
-      blob.begin(this.db, principal, sessionID, ref, Date.now(), producer.value)
+    let inserted = false;
+    let refreshedUnreferenced = false;
+    const begun = await this.leased(
+      principal,
+      sessionID,
+      'beginBlob',
+      () => {
+        inserted = false;
+        refreshedUnreferenced = false;
+        const value = blob.begin(
+          this.db,
+          principal,
+          sessionID,
+          ref,
+          Date.now(),
+          producer.value,
+          this.blobCount
+        );
+        inserted = value.status === 'upload';
+        if (value.status === 'ready') {
+          refreshedUnreferenced = value.refreshed;
+          return { status: 'ready' as const };
+        }
+        return value;
+      },
+      error => {
+        if (error !== undefined && !(error instanceof LeaseRequired)) {
+          this.blobCount.invalidate();
+        } else if (inserted) {
+          this.blobCount.onDelete(1);
+        }
+        inserted = false;
+      }
     );
     if (
       !begun.ok &&
@@ -823,7 +874,11 @@ export class SessionSyncDO extends DurableObject<Env> {
     ) {
       begun.error.details = { ...begun.error.details, retryAt: this.purgeRetryAt };
     }
-    if (begun.ok || begun.error.code === 'upload_in_progress') {
+    if (begun.ok) {
+      if (begun.value.status === 'upload' || refreshedUnreferenced) {
+        this.scheduleSweepInBackground();
+      }
+    } else if (begun.error.code === 'upload_in_progress') {
       await this.scheduleSweep();
     }
     return begun;
@@ -850,7 +905,11 @@ export class SessionSyncDO extends DurableObject<Env> {
    * its epoch are checked again after R2 I/O, so a replacement transition fences
    * the commit and only this attempt's object is deleted.
    */
-  async commitBlob(input: unknown, producerInput?: unknown): Promise<Result<BlobAck>> {
+  async commitBlob(
+    input: unknown,
+    producerInput?: unknown,
+    uploadedInput?: unknown
+  ): Promise<Result<BlobAck>> {
     const parsed = parse(attemptInput, input);
     if (!parsed.ok) return parsed;
     const producer = parseProducer(producerInput);
@@ -872,11 +931,7 @@ export class SessionSyncDO extends DurableObject<Env> {
       };
     }
 
-    const started = performance.now();
-    const object = await bucket.head(key);
-    r2Ms += performance.now() - started;
-    const checksum = object?.checksums.sha256;
-    if (!object || object.size !== ref.bytes || (checksum && toHex(checksum) !== ref.hash)) {
+    const rejectMissing = async (): Promise<Result<BlobAck>> => {
       const aborted = this.tx(() =>
         blob.abort(this.db, principal, sessionID, ref.hash, attempt, producer.value)
       );
@@ -887,16 +942,61 @@ export class SessionSyncDO extends DurableObject<Env> {
         }),
         r2Ms,
       };
+    };
+
+    let verifiedByPut = false;
+    if (uploadedInput !== undefined) {
+      const uploaded = parse(uploadedBlobSchema, uploadedInput);
+      if (!uploaded.ok) return { ...uploaded, r2Ms };
+      if (uploaded.value.key !== key) {
+        return {
+          ...fail('invalid_request', 'The uploaded object does not match this upload attempt'),
+          r2Ms,
+        };
+      }
+      if (uploaded.value.sha256 !== undefined) {
+        if (uploaded.value.size !== ref.bytes || uploaded.value.sha256 !== ref.hash) {
+          return rejectMissing();
+        }
+        verifiedByPut = true;
+      }
     }
-    const committed = this.tx(() =>
-      blob.commit(this.db, principal, sessionID, ref, attempt, Date.now(), producer.value)
-    );
-    if (committed.ok) await this.scheduleSweep();
+
+    if (!verifiedByPut) {
+      const started = performance.now();
+      const object = await bucket.head(key);
+      r2Ms += performance.now() - started;
+      const checksum = object?.checksums.sha256;
+      if (!object || object.size !== ref.bytes || (checksum && toHex(checksum) !== ref.hash)) {
+        return rejectMissing();
+      }
+    }
+    const committed = this.tx(() => {
+      const ack = blob.commit(
+        this.db,
+        principal,
+        sessionID,
+        ref,
+        attempt,
+        Date.now(),
+        producer.value
+      );
+      const meta = session.load(this.db);
+      const status = meta && meta.deleted_at === null ? session.readStatus(this.db) : null;
+      return { ack, meta, status };
+    });
+    if (committed.ok) {
+      const { ack, meta, status } = committed.value;
+      if (ack.created && meta && meta.deleted_at === null) {
+        await this.throttleActivitySummary(meta, status);
+      }
+      this.scheduleSweepInBackground();
+      return { ...ok(ack), r2Ms };
+    }
     if (
-      !committed.ok &&
-      (committed.error.code === 'session_deleted' ||
-        committed.error.code === 'upload_timeout' ||
-        committed.error.code === 'producer_fenced')
+      committed.error.code === 'session_deleted' ||
+      committed.error.code === 'upload_timeout' ||
+      committed.error.code === 'producer_fenced'
     ) {
       const started = performance.now();
       await bucket.delete(key);
@@ -1026,15 +1126,12 @@ export class SessionSyncDO extends DurableObject<Env> {
       this.pendingRegistration = pending;
       await this.scheduleSweep();
 
-      const initialSummary: SessionSummaryFields = {
-        title: request.title === undefined ? null : hosted.boundedTitle(request.title),
-        status: null,
-        statusUpdatedAt: null,
-        updatedAt: now,
+      const initialSummary: SessionSummaryFields = initialSummaryFields(now, {
+        title: request.title === undefined ? null : boundedSessionTitle(request.title),
         lastActivityAt: request.lastActivityAt ?? now,
         cloudAgentSessionId: request.cloudAgentSessionId ?? null,
         createdOnPlatform: request.createdOnPlatform ?? null,
-      };
+      });
       const indexed = await this.tenantCall(() =>
         getTenantStub(this.env, { type: 'user', id: principal.userID }).trackCreatedSession({
           principal,
@@ -1085,7 +1182,13 @@ export class SessionSyncDO extends DurableObject<Env> {
         hosted.advanceLease(this.db, request.principal, sessionID, request, Date.now())
       );
       if (!advanced.ok) return advanced;
-      if (advanced.value.changed) await this.scheduleSweep();
+      if (advanced.value.changed) {
+        const meta = session.load(this.db);
+        if (meta && meta.deleted_at === null) {
+          await this.throttleActivitySummary(meta, session.readStatus(this.db));
+        }
+        await this.scheduleSweep();
+      }
       return ok({
         producerEpoch: advanced.value.epoch,
         allocationID: advanced.value.allocationID,
@@ -1205,6 +1308,7 @@ export class SessionSyncDO extends DurableObject<Env> {
   }
 
   override async alarm(): Promise<void> {
+    this.alarmScheduledAt = undefined;
     if (!this.hasStoredSchema()) return;
     try {
       await this.serial(async () => {
@@ -1230,9 +1334,9 @@ export class SessionSyncDO extends DurableObject<Env> {
       await this.cleanup();
       if (!purged.ok) return;
       const reconciled = await this.reconcileLease();
-      if (!reconciled.ok) await this.ctx.storage.setAlarm(Date.now() + PURGE_RETRY_MS);
+      if (!reconciled.ok) await this.setAlarm(Date.now() + PURGE_RETRY_MS);
     } catch (error) {
-      await this.ctx.storage.setAlarm(Date.now() + PURGE_RETRY_MS);
+      await this.setAlarm(Date.now() + PURGE_RETRY_MS);
       throw error;
     }
   }
@@ -1243,13 +1347,19 @@ export class SessionSyncDO extends DurableObject<Env> {
    * tombstone commit and the first sweep would leave its creator-index row and tenant admission
    * behind. An earlier alarm is never delayed.
    */
-  private async armDeletionRecovery(): Promise<void> {
-    const now = Date.now();
-    const due = now + PURGE_RETRY_MS;
-    const current = await this.ctx.storage.getAlarm();
-    if (current === null || current <= now || current > due) {
-      await this.ctx.storage.setAlarm(due);
-    }
+  private armDeletionRecovery(): Promise<void> {
+    return this.alarmSerial(async () => {
+      const now = Date.now();
+      const due = now + PURGE_RETRY_MS;
+      const current = await this.ctx.storage.getAlarm();
+      if (current === null || current <= now || current > due) {
+        this.alarmScheduledAt = undefined;
+        await this.ctx.storage.setAlarm(due);
+        this.alarmScheduledAt = due;
+      } else {
+        this.alarmScheduledAt = current;
+      }
+    });
   }
 
   /** Records the tombstone and announces it once; a repeated call reports the same state. */
@@ -1373,15 +1483,23 @@ export class SessionSyncDO extends DurableObject<Env> {
     );
   }
 
+  /** Runs summary index work in call order; the stored chain never stays rejected. */
+  private summarySerial<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.summaryChain.then(task);
+    this.summaryChain = run.catch(() => undefined);
+    return run;
+  }
+
   /** Records that the index is behind, with the earliest time a retry may run. */
-  private async deferSummary(at: number): Promise<void> {
+  private async deferSummary(at: number): Promise<boolean> {
     // Every recorded intent counts, even when an earlier due time already covers it: a delivery
     // that is already waiting on the tenant cannot clear a mutation that arrived after it.
     this.summaryIntent++;
-    if (this.summaryDueAt !== undefined && this.summaryDueAt <= at) return;
+    if (this.summaryDueAt !== undefined && this.summaryDueAt <= at) return false;
     this.summaryDueAt = at;
     await this.ctx.storage.put('summaryDueAt', at);
     await this.scheduleSweep();
+    return true;
   }
 
   /**
@@ -1435,37 +1553,68 @@ export class SessionSyncDO extends DurableObject<Env> {
    */
   private async tombstoneCreatorIndex(meta: session.Meta): Promise<Result<null>> {
     if (meta.deleted_at === null) return ok(null);
-    const result = await this.tenantCall(() =>
-      getTenantStub(this.env, { type: 'user', id: meta.creator_id }).upsertSessionSummary(
-        this.summaryPayload(meta, null, meta.deleted_at)
-      )
-    );
-    if (result.ok || result.error.code === 'session_deleted') return ok(null);
-    this.logSummaryFailure(result.error.code);
-    return result;
+    return this.summarySerial(async () => {
+      const result = await this.tenantCall(() =>
+        getTenantStub(this.env, { type: 'user', id: meta.creator_id }).upsertSessionSummary(
+          this.summaryPayload(meta, null, meta.deleted_at)
+        )
+      );
+      if (result.ok || result.error.code === 'session_deleted') return ok(null);
+      this.logSummaryFailure(result.error.code);
+      return result;
+    });
+  }
+
+  /** Delivers one summary snapshot and records its outcome; returns whether a retry was armed. */
+  private async recordSummaryDelivery(
+    meta: session.Meta,
+    status: SessionStatus | null,
+    deletedAt: number | null,
+    intent: number
+  ): Promise<boolean> {
+    const delivered = await this.deliverSummary(meta, status, deletedAt);
+    if (delivered) {
+      await this.clearSummaryDue(intent);
+      return false;
+    }
+    await this.retrySummary(Date.now() + SUMMARY_RETRY_MS);
+    return true;
   }
 
   /**
    * Publishes the compact summary. A forced publish covers a title or status change and is never
    * throttled; an activity-only publish is coalesced, and the persisted due time makes the alarm
    * deliver the final state without another mutation. A failed delivery is retried by the alarm.
+   * Returns whether it already scheduled the sweep on this turn.
    */
   private async publishSummary(
     meta: session.Meta,
     status: SessionStatus | null,
     options: { force?: boolean; deletedAt?: number | null } = {}
-  ): Promise<void> {
+  ): Promise<boolean> {
     const now = Date.now();
     if (options.force !== true && now - this.summaryActivityAt < SUMMARY_ACTIVITY_MS) {
-      await this.deferSummary(now + SUMMARY_ACTIVITY_MS);
-      return;
+      return this.deferSummary(now + SUMMARY_ACTIVITY_MS);
     }
     this.summaryActivityAt = now;
+    const deletedAt = options.deletedAt ?? null;
+    if (options.force !== true) {
+      // Persist the retry deadline and arm the wakeup before returning, so an eviction after the
+      // success response cannot strand the background delivery without a stored due time.
+      // Start deferral and enqueue on summarySerial synchronously so a later forced summary cannot
+      // overtake this snapshot or steal its intent while storage writes are in flight.
+      const deferred = this.deferSummary(now + SUMMARY_RETRY_MS);
+      const intent = this.summaryIntent;
+      const delivery = this.summarySerial(async () => {
+        await deferred;
+        await this.recordSummaryDelivery(meta, status, deletedAt, intent);
+      });
+      this.ctx.waitUntil(delivery.catch(() => undefined));
+      return deferred;
+    }
     // Only an intent recorded before this delivery started is covered by its snapshot.
     const intent = this.summaryIntent;
-    const delivered = await this.deliverSummary(meta, status, options.deletedAt ?? null);
-    if (delivered) await this.clearSummaryDue(intent);
-    else await this.retrySummary(now + SUMMARY_RETRY_MS);
+    return this.summarySerial(() => this.recordSummaryDelivery(meta, status, deletedAt, intent));
   }
 
   private async pushSummary(meta: session.Meta, status: SessionStatus | null): Promise<void> {
@@ -1488,26 +1637,28 @@ export class SessionSyncDO extends DurableObject<Env> {
     meta: session.Meta,
     status: SessionStatus | null,
     force = false
-  ): Promise<void> {
-    await this.publishSummary(meta, status, { force });
+  ): Promise<boolean> {
+    return this.publishSummary(meta, status, { force });
   }
 
   /** Delivers a summary the throttle or a failed call deferred, without a new mutation. */
   private async deliverPendingSummary(): Promise<void> {
-    if (this.summaryDueAt === undefined || Date.now() < this.summaryDueAt) return;
-    const intent = this.summaryIntent;
-    const meta = session.load(this.db);
-    if (!meta) {
-      await this.clearSummaryDue(intent);
-      return;
-    }
-    const delivered = await this.deliverSummary(
-      meta,
-      meta.deleted_at === null ? session.readStatus(this.db) : null,
-      meta.deleted_at
-    );
-    if (delivered) await this.clearSummaryDue(intent);
-    else await this.retrySummary(Date.now() + SUMMARY_RETRY_MS);
+    await this.summarySerial(async () => {
+      if (this.summaryDueAt === undefined || Date.now() < this.summaryDueAt) return;
+      const intent = this.summaryIntent;
+      const meta = session.load(this.db);
+      if (!meta) {
+        await this.clearSummaryDue(intent);
+        return;
+      }
+      const delivered = await this.deliverSummary(
+        meta,
+        meta.deleted_at === null ? session.readStatus(this.db) : null,
+        meta.deleted_at
+      );
+      if (delivered) await this.clearSummaryDue(intent);
+      else await this.retrySummary(Date.now() + SUMMARY_RETRY_MS);
+    });
   }
 
   /** A used relay's sync tombstone is its purge intent; persist acknowledgement after cleanup. */
@@ -1552,6 +1703,7 @@ export class SessionSyncDO extends DurableObject<Env> {
     const claimed = this.tx(() => blob.claim(this.db, meta, Date.now()));
     if (!claimed.ok) throw new Error(claimed.error.message);
     let r2Ms = 0;
+    let sweepTruncated = false;
     if (claimed.value.length > 0) {
       const started = performance.now();
       try {
@@ -1561,18 +1713,61 @@ export class SessionSyncDO extends DurableObject<Env> {
         this.logPurgeFailure(error);
         this.purgeRetryAt = Date.now() + PURGE_RETRY_MS;
         await this.ctx.storage.put('purgeRetryAt', this.purgeRetryAt);
-        await this.ctx.storage.setAlarm(this.purgeRetryAt);
+        await this.setAlarm(this.purgeRetryAt);
         return performance.now() - started;
       }
       if (this.purgeRetryAt !== 0) {
         this.purgeRetryAt = 0;
         await this.ctx.storage.delete('purgeRetryAt');
       }
-      const finished = this.tx(() => blob.finish(this.db, claimed.value, Date.now()));
-      if (!finished.ok) throw new Error(finished.error.message);
+      let finished: Result<void>;
+      try {
+        finished = this.tx(() => blob.finish(this.db, claimed.value, Date.now(), this.blobCount));
+      } catch (error) {
+        this.blobCount.invalidate();
+        throw error;
+      }
+      if (!finished.ok) {
+        this.blobCount.invalidate();
+        throw new Error(finished.error.message);
+      }
+    }
+    if (meta.deleted_at !== null) {
+      const tracked = this.db.select({ hash: blobRows.hash }).from(blobRows).limit(1).get();
+      if (tracked === undefined) {
+        const started = performance.now();
+        try {
+          sweepTruncated = await this.sweepDeletedPrefix(meta);
+          r2Ms += performance.now() - started;
+          if (this.purgeRetryAt !== 0) {
+            this.purgeRetryAt = 0;
+            await this.ctx.storage.delete('purgeRetryAt');
+          }
+        } catch (error) {
+          r2Ms += performance.now() - started;
+          this.logPurgeFailure(error);
+          this.purgeRetryAt = Date.now() + PURGE_RETRY_MS;
+          await this.ctx.storage.put('purgeRetryAt', this.purgeRetryAt);
+          await this.setAlarm(this.purgeRetryAt);
+          return r2Ms;
+        }
+      }
     }
     await this.scheduleSweep();
+    if (sweepTruncated) await this.setAlarm(Date.now() + 1);
     return r2Ms;
+  }
+
+  /** Lists and deletes at most one bounded page of objects under a deleted session's prefix. */
+  private async sweepDeletedPrefix(meta: session.Meta): Promise<boolean> {
+    const listed = await this.env.SESSION_SYNC_R2.list({
+      prefix: blob.prefix(meta),
+      limit: blob.CLEANUP_ITEMS,
+    });
+    if (listed.objects.length > 0) {
+      await this.env.SESSION_SYNC_R2.delete(listed.objects.map(object => object.key));
+    }
+    return listed.truncated;
   }
 
   /**
@@ -1584,35 +1779,85 @@ export class SessionSyncDO extends DurableObject<Env> {
     return (meta.last_write_at || meta.updated_at) + RETENTION_MS;
   }
 
-  private async scheduleSweep(): Promise<void> {
-    const meta = session.load(this.db);
-    const leaseDue =
-      this.pendingRegistration ||
-      (meta &&
-        (this.leaseReconcilePending ||
-          (meta.deleted_at !== null && meta.tenant_lease >= 0) ||
-          meta.tenant_lease - meta.blob_bytes - meta.inline_bytes >= 2 * LIMITS.tenantLeaseBytes))
-        ? Date.now() + PURGE_RETRY_MS
-        : null;
-    const nextBlobSweep = blob.nextSweep(this.db);
-    const blobDue = nextBlobSweep === null ? null : Math.max(nextBlobSweep, this.purgeRetryAt);
-    const relayDue =
-      meta && meta.deleted_at !== null && this.relayUsed && !this.relayPurged
-        ? Math.max(Date.now() + 1, this.relayPurgeRetryAt)
-        : null;
-    const retentionDue = meta && meta.deleted_at === null ? this.retentionDeadline(meta) : null;
-    const summaryDue =
-      this.summaryDueAt === undefined ? null : Math.max(Date.now() + 1, this.summaryDueAt);
-    const deadlines = [blobDue, leaseDue, retentionDue, relayDue, summaryDue].filter(
-      value => value !== null
+  private scheduleSweep(): Promise<void> {
+    return this.alarmSerial(async () => {
+      const now = Date.now();
+      const meta = session.load(this.db);
+      const leaseDue =
+        this.pendingRegistration ||
+        (meta &&
+          (this.leaseReconcilePending ||
+            (meta.deleted_at !== null && meta.tenant_lease >= 0) ||
+            meta.tenant_lease - meta.blob_bytes - meta.inline_bytes >= 2 * LIMITS.tenantLeaseBytes))
+          ? now + PURGE_RETRY_MS
+          : null;
+      const nextBlobSweep = blob.nextSweep(this.db);
+      const blobDue =
+        nextBlobSweep === null
+          ? this.purgeRetryAt || null
+          : Math.max(nextBlobSweep, this.purgeRetryAt);
+      const relayDue =
+        meta && meta.deleted_at !== null && this.relayUsed && !this.relayPurged
+          ? Math.max(now + 1, this.relayPurgeRetryAt)
+          : null;
+      const retentionDue = meta && meta.deleted_at === null ? this.retentionDeadline(meta) : null;
+      const summaryDue =
+        this.summaryDueAt === undefined ? null : Math.max(now + 1, this.summaryDueAt);
+      const deadlines = [blobDue, leaseDue, retentionDue, relayDue, summaryDue].filter(
+        value => value !== null
+      );
+      if (deadlines.length === 0) return;
+      const due = Math.min(...deadlines);
+      const scheduled = Math.max(now + 1, due);
+      const current = await this.currentAlarm();
+      if (current === null || current <= now || current > scheduled) {
+        await this.ctx.storage.setAlarm(scheduled);
+        this.alarmScheduledAt = scheduled;
+      }
+    });
+  }
+
+  private scheduleSweepInBackground(): void {
+    this.ctx.waitUntil(
+      this.scheduleSweep().catch(error => {
+        console.error('session-sync sweep scheduling failed', {
+          error: error instanceof Error ? error.name : typeof error,
+        });
+      })
     );
-    if (deadlines.length === 0) return;
-    const due = Math.min(...deadlines);
-    const current = await this.ctx.storage.getAlarm();
-    const scheduled = Math.max(Date.now() + 1, due);
-    if (current === null || current <= Date.now() || current > scheduled) {
-      await this.ctx.storage.setAlarm(scheduled);
+  }
+
+  /** Serializes alarm reads and writes; the stored chain never stays rejected. */
+  private alarmSerial<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.alarmChain.then(task);
+    this.alarmChain = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
+
+  private async currentAlarm(): Promise<number | null> {
+    if (this.alarmScheduledAt === undefined) {
+      this.alarmScheduledAt = await this.ctx.storage.getAlarm();
     }
+    return this.alarmScheduledAt;
+  }
+
+  private setAlarm(at: number): Promise<void> {
+    return this.alarmSerial(async () => {
+      this.alarmScheduledAt = undefined;
+      await this.ctx.storage.setAlarm(at);
+      this.alarmScheduledAt = at;
+    });
+  }
+
+  private clearAlarm(): Promise<void> {
+    return this.alarmSerial(async () => {
+      this.alarmScheduledAt = undefined;
+      await this.ctx.storage.deleteAlarm();
+      this.alarmScheduledAt = null;
+    });
   }
 
   private logPurgeFailure(error: unknown): void {

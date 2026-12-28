@@ -114,6 +114,13 @@ describe('handleBenchmarkUsageReceipts', () => {
     expect(response.status).toBe(400);
   });
 
+  it('refuses an oversized body', async () => {
+    const response = await handleBenchmarkUsageReceipts(
+      authorized({ usageIds: ['a'.repeat(2 * 1024 * 1024)] })
+    );
+    expect(response.status).toBe(413);
+  });
+
   it('reports a recorded row and leaves an absent id pending', async () => {
     await insertUsageRow({
       id: RECORDED_ID,

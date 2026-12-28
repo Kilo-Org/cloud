@@ -13,13 +13,14 @@ export async function createCallerForUser(
     deviceSessionId?: string;
     controlPlaneStartedAt?: number;
     headers?: Record<string, string>;
+    signal?: AbortSignal;
   }
 ) {
   const user = await findUserById(userId);
   if (!user) {
     throw new Error(`Test user not found: ${userId}`);
   }
-  return createCaller({
+  const context = {
     user,
     deviceSessionId: opts?.deviceSessionId,
     // Presence of this clock is what marks a caller as mobile in production;
@@ -29,7 +30,10 @@ export async function createCallerForUser(
       ...opts?.headers,
       Authorization: `Bearer ${await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,
     }),
-  });
+  };
+  return opts?.signal === undefined
+    ? createCaller(context)
+    : createCaller(context, { signal: opts.signal });
 }
 
 /** Test-only caller that represents a browser session, not a bearer token. */
@@ -73,6 +77,8 @@ export async function createUtsBearerCallerForUser(
     userBearerClientId?: string;
     utsInteractiveSso?: { amr: readonly string[] | undefined; ssoOrganizationId?: string };
     signedOrganizationId?: string;
+    utsSignedOrganizationId?: string;
+    utsPersonalScopeOnly?: true;
   }
 ) {
   const user = await findUserById(userId);
@@ -90,6 +96,12 @@ export async function createUtsBearerCallerForUser(
     ...(opts?.utsInteractiveSso !== undefined && { utsInteractiveSso: opts.utsInteractiveSso }),
     ...(opts?.signedOrganizationId !== undefined && {
       signedOrganizationId: opts.signedOrganizationId,
+    }),
+    ...(opts?.utsSignedOrganizationId !== undefined && {
+      utsSignedOrganizationId: opts.utsSignedOrganizationId,
+    }),
+    ...(opts?.utsPersonalScopeOnly !== undefined && {
+      utsPersonalScopeOnly: opts.utsPersonalScopeOnly,
     }),
     headersList: new Headers(
       opts?.headers ?? {

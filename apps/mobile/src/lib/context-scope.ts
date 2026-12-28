@@ -74,6 +74,24 @@ export function isCurrentOwner(captured: AuthenticatedOwner): boolean {
   );
 }
 
+/** Whether the captured auth epoch and owner still describe the active account. */
+export function isAuthFenceCurrent(authEpoch: number, captured: AuthenticatedOwner): boolean {
+  return !isSignOutActive() && isCurrentAuthEpoch(authEpoch) && isCurrentOwner(captured);
+}
+
+/**
+ * Whether the active account is consistent with a stored user id. The owner's
+ * confirmed id and the current owner id may be null on a cold headless start;
+ * when present they must match the stored id.
+ */
+export function ownerMatchesUserId(captured: AuthenticatedOwner, userId: string): boolean {
+  if (captured.userId !== null && captured.userId !== userId) {
+    return false;
+  }
+  const currentUserId = getAuthenticatedOwner().userId;
+  return currentUserId === null || currentUserId === userId;
+}
+
 /** Only a getMe response requested under committed credentials can confirm this generation. */
 export function confirmAuthenticatedOwner(captured: AuthenticatedOwner, userId: string): boolean {
   if (!userId || !isCurrentOwner(captured) || (owner.userId !== null && owner.userId !== userId)) {

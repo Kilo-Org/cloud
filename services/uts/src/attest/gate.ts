@@ -5,8 +5,10 @@ import {
   UtsAttestationTypeSchema,
   type UtsAttestationType,
   type UtsEnvironment,
+  type UtsKeylessAttestationType,
   attestationChallengeInput,
   emailStartAttestationChallengeInput,
+  isKeylessAttestationType,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import type { UtsConfig } from '../env';
@@ -29,7 +31,13 @@ import {
   checkPlayVerdict,
   playIntegrityDecoder,
 } from './play-integrity';
-import type { AttestationAccess, SettleInput } from './store';
+import type {
+  AttestationAccess,
+  ClaimInput,
+  ClaimResult,
+  SettleInput,
+  SettleOutcome,
+} from './store';
 
 /**
  * The attestation step of a `kilo-mobile` code exchange (design 5.5, decision Q67), between the
@@ -38,10 +46,13 @@ import type { AttestationAccess, SettleInput } from './store';
  * 1. Read the attestation parameters; a malformed one ends the request before any statement.
  * 2. Claim the code's attestation (`claimCodeAttestation` in `src/attest/statements.ts`), which first checks the code
  *    against the request, so a request without a valid code reaches no verifier and no Google
- *    call. An attested code skips the verification: an exchange retry decodes nothing again.
+ *    call. A Play Integrity claim and its decode reservation commit in one transaction
+ *    (`claimPlayCodeAttestation`); an attested code skips the verification: an exchange retry
+ *    decodes nothing again.
  * 3. Verify: App Attest in the Worker; Play Integrity through one `decodeIntegrityToken` call,
- *    after one decode of the code's account and of the whole exchange is reserved for today's
- *    Pacific day (a spent budget answers `slow_down` and releases the claim).
+ *    after one decode of the code's account, of the client's network (the shared unknown-network
+ *    budget when no connecting address is present), and of the whole exchange is reserved for
+ *    today's Pacific day (a spent budget rolls the claim back and answers `slow_down`).
  * 4. Settle the claim (`settleCodeAttestation` in `src/attest/statements.ts`): attested, refused (the code is then
  *    dead), or released after a retryable failure.
  *
@@ -155,6 +166,12 @@ type Proof =
   | { type: 'app_attest_assertion'; keyId: Uint8Array; payload: Uint8Array }
   | { type: 'play_integrity'; token: string }
   | { type: 'e2e_ed25519'; signature: Uint8Array };
+
+function isKeylessProof(
+  proof: Proof
+): proof is Extract<Proof, { type: UtsKeylessAttestationType }> {
+  return isKeylessAttestationType(proof.type);
+}
 
 const ED25519_SIGNATURE_BYTES = 64;
 const BASE64URL = /^[A-Za-z0-9_-]+={0,2}$/;
@@ -421,32 +438,7 @@ export function secondsUntilPacificMidnight(now: number): number {
   return Math.max(1, Math.ceil((midnight - now) / 1000));
 }
 
-async function runGate(
-  proof: Proof | null,
-  code: AttestedCode,
-  deps: AttestationGateDeps
-): Promise<GateOutcome> {
-  const claimId = crypto.randomUUID();
-  const claim = await deps.store(store =>
-    store.claim({
-      codeHash: code.codeHash,
-      clientId: code.clientId,
-      redirectUri: code.redirectUri,
-      codeChallenge: code.codeChallenge,
-      dpopJkt: code.dpopJkt,
-      claimId,
-      proof:
-        proof === null
-          ? null
-          : {
-              type: proof.type,
-              keyId:
-                proof.type === 'play_integrity' || proof.type === 'e2e_ed25519'
-                  ? null
-                  : proof.keyId,
-            },
-    })
-  );
+function responseForClaim(claim: Exclude<ClaimResult, { outcome: 'claimed' }>): GateOutcome {
   switch (claim.outcome) {
     case 'attested':
     case 'reused':
@@ -460,20 +452,56 @@ async function runGate(
       return oauthError('invalid_grant', 400, 'the device attestation was refused');
     case 'invalid_grant':
       return oauthError('invalid_grant', 400, 'the grant is invalid, expired or revoked');
-    case 'claimed':
-      break;
   }
-  // The claim statement answers `proof_required` for a request without an attestation.
-  if (proof === null) throw new Error('an attestation was claimed without a proof');
+}
 
-  const settle = (result: SettleInput['result']) =>
-    deps.store(store =>
-      store.settle({ environment: deps.environment, codeHash: code.codeHash, claimId, result })
-    );
+function responseForSettle(outcome: SettleOutcome): GateOutcome {
+  switch (outcome) {
+    case 'attested':
+      return { status: 'exchange' };
+    case 'refused':
+      return oauthError('invalid_grant', 400, 'the device attestation was refused');
+    case 'key_known':
+      // An attestation of a key UTS holds already: the app uses that key with assertions, or
+      // attests a new one; this code stays usable.
+      return oauthError('attestation_required', 400, ATTESTATION_REQUIRED);
+    case 'released':
+    case 'stale':
+      return temporarilyUnavailable();
+  }
+}
+
+async function runGate(
+  proof: Proof | null,
+  code: AttestedCode,
+  deps: AttestationGateDeps
+): Promise<GateOutcome> {
+  const claimId = crypto.randomUUID();
+  const claimInput: ClaimInput = {
+    codeHash: code.codeHash,
+    clientId: code.clientId,
+    redirectUri: code.redirectUri,
+    codeChallenge: code.codeChallenge,
+    dpopJkt: code.dpopJkt,
+    claimId,
+    proof:
+      proof === null
+        ? null
+        : {
+            type: proof.type,
+            keyId: isKeylessProof(proof) ? null : proof.keyId,
+          },
+  };
+  const settleInput = (result: SettleInput['result']): SettleInput => ({
+    environment: deps.environment,
+    codeHash: code.codeHash,
+    claimId,
+    result,
+  });
   // Lets a retry verify again; a failed release only logs, since the claim's lease expires.
   const release = async () => {
     try {
-      await settle({ kind: 'released' });
+      await deps.store(store => store.settle(settleInput({ kind: 'released' })));
     } catch (releaseError) {
       console.error(
         JSON.stringify({
@@ -487,22 +515,65 @@ async function runGate(
     deps.releaseStore?.();
     deps.store.release?.();
   };
+  const logRefusal = (type: Proof['type'], result: SettleInput['result']) => {
+    if (result.kind === 'refused') {
+      console.error(
+        JSON.stringify({ event: 'uts.attestation.refused', type, reason: result.reason })
+      );
+    }
+  };
+
+  if (proof === null || proof.type !== 'play_integrity') {
+    // The proof verifies in this isolate, so the claim, verification and settle share one
+    // connection; each statement still runs in its own autocommit statement or short transaction.
+    let claimSucceeded = false;
+    let settling = false;
+    try {
+      return await deps.store(async store => {
+        const claim = await store.claim(claimInput);
+        if (claim.outcome !== 'claimed') return responseForClaim(claim);
+        // The claim statement answers `proof_required` for a request without an attestation.
+        if (proof === null) throw new Error('an attestation was claimed without a proof');
+        claimSucceeded = true;
+        const verdict = await verifyProof(
+          proof,
+          claim.storedKey,
+          await challengeOf(attestationChallengeInput(code.code)),
+          deps,
+          { accountId: claim.accountId, clientId: code.clientId }
+        );
+        const result = settledResult(verdict);
+        logRefusal(proof.type, result);
+        settling = true;
+        return responseForSettle(await store.settle(settleInput(result)));
+      });
+    } catch (error) {
+      if (claimSucceeded && !settling) {
+        // The original error answers, whatever the release does.
+        releaseStore();
+        await release();
+      }
+      throw error;
+    }
+  }
+
+  const claim = await deps.store(store =>
+    store.claimPlayAttestation(claimInput, code.clientIp ?? null)
+  );
+  if (claim.outcome === 'budget_exhausted') {
+    console.error(JSON.stringify({ event: 'uts.attestation.play_decode_budget' }));
+    return oauthError('slow_down', 429, 'the daily device attestation budget is spent', {
+      'Retry-After': String(secondsUntilPacificMidnight(deps.now())),
+    });
+  }
+  if (claim.outcome !== 'claimed') return responseForClaim(claim);
+
   let result: SettleInput['result'];
   try {
-    // The budget is reserved, and its transaction committed, before Google is asked; it is never
-    // refunded, so a decode that fails or is refused still counts.
-    if (
-      proof.type === 'play_integrity' &&
-      !(await deps.store(store => store.reservePlayDecode(claim.accountId, code.clientIp ?? null)))
-    ) {
-      await release();
-      console.error(JSON.stringify({ event: 'uts.attestation.play_decode_budget' }));
-      return oauthError('slow_down', 429, 'the daily device attestation budget is spent', {
-        'Retry-After': String(secondsUntilPacificMidnight(deps.now())),
-      });
-    }
+    // The budget is reserved atomically with the claim, and its transaction committed, before
+    // Google is asked; it is never refunded, so a decode that fails or is refused still counts.
     // Google's decode is an external HTTP call: never hold the store connection across it.
-    if (proof.type === 'play_integrity') releaseStore();
+    releaseStore();
     result = settledResult(
       await verifyProof(
         proof,
@@ -518,24 +589,8 @@ async function runGate(
     await release();
     throw error;
   }
-  if (result.kind === 'refused') {
-    console.error(
-      JSON.stringify({ event: 'uts.attestation.refused', type: proof.type, reason: result.reason })
-    );
-  }
-  switch (await settle(result)) {
-    case 'attested':
-      return { status: 'exchange' };
-    case 'refused':
-      return oauthError('invalid_grant', 400, 'the device attestation was refused');
-    case 'key_known':
-      // An attestation of a key UTS holds already: the app uses that key with assertions, or
-      // attests a new one; this code stays usable.
-      return oauthError('attestation_required', 400, ATTESTATION_REQUIRED);
-    case 'released':
-    case 'stale':
-      return temporarilyUnavailable();
-  }
+  logRefusal(proof.type, result);
+  return responseForSettle(await deps.store(store => store.settle(settleInput(result))));
 }
 
 /** The attestation step of one code exchange: `exchange` once the code is attested. */
@@ -628,6 +683,9 @@ export async function attestEmailStart(input: {
       logEmailStartRefusal(proof.type, 'decode_budget');
       return 'rate_limited';
     }
+    // Google's decode is an external HTTP call: never hold the store connection across it.
+    deps.releaseStore?.();
+    deps.store.release?.();
     const verdict = await verifyProof(proof, null, target, deps);
     if (verdict.kind === 'released') return 'retryable';
     if (verdict.kind !== 'play_integrity') {
@@ -640,19 +698,24 @@ export async function attestEmailStart(input: {
     return 'attested';
   }
   if (proof.type === 'app_attest_assertion') {
-    const storedKey = await deps.store(store => store.appAttestKey(proof.keyId));
-    if (storedKey === null) return 'attestation_required';
-    const verdict = await verifyProof(proof, storedKey, target, deps);
-    if (verdict.kind === 'released') return 'retryable';
-    if (verdict.kind !== 'app_attest_assertion') {
-      logEmailStartRefusal(proof.type, verdict.kind === 'refused' ? verdict.reason : 'mismatch');
-      return 'refused';
-    }
-    const advanced = await deps.store(store =>
-      store.advanceAppAttestKey({ keyId: proof.keyId, signCount: verdict.signCount })
-    );
-    if (!advanced) logEmailStartRefusal(proof.type, 'counter_not_increased');
-    return advanced ? 'attested' : 'refused';
+    // The assertion verifies in this isolate, so the key read, verification and counter advance
+    // share one connection; each statement still runs in its own autocommit statement.
+    return await deps.store(async store => {
+      const storedKey = await store.appAttestKey(proof.keyId);
+      if (storedKey === null) return 'attestation_required';
+      const verdict = await verifyProof(proof, storedKey, target, deps);
+      if (verdict.kind === 'released') return 'retryable';
+      if (verdict.kind !== 'app_attest_assertion') {
+        logEmailStartRefusal(proof.type, verdict.kind === 'refused' ? verdict.reason : 'mismatch');
+        return 'refused';
+      }
+      const advanced = await store.advanceAppAttestKey({
+        keyId: proof.keyId,
+        signCount: verdict.signCount,
+      });
+      if (!advanced) logEmailStartRefusal(proof.type, 'counter_not_increased');
+      return advanced ? 'attested' : 'refused';
+    });
   }
   const verdict = await verifyProof(proof, null, target, deps);
   if (verdict.kind === 'released') return 'retryable';

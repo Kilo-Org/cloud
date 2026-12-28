@@ -60,15 +60,25 @@ describe('networkKey', () => {
   });
 
   test('keeps the prefix when the country is missing or malformed', () => {
-    expect(networkKey(new Headers({ 'x-real-ip': '2001:db8::1' }))).toBe('unknown 2001:db8::/32');
+    expect(networkKey(new Headers({ 'x-vercel-forwarded-for': '2001:db8::1' }))).toBe(
+      'unknown 2001:db8::/32'
+    );
     expect(
-      networkKey(new Headers({ 'x-real-ip': '2001:db8::1', 'x-vercel-ip-country': 'germany' }))
+      networkKey(
+        new Headers({ 'x-vercel-forwarded-for': '2001:db8::1', 'x-vercel-ip-country': 'germany' })
+      )
     ).toBe('unknown 2001:db8::/32');
   });
 
   test('is absent without a usable client address', () => {
     expect(networkKey(new Headers({ 'x-vercel-ip-country': 'DE' }))).toBeNull();
     expect(networkKey(new Headers({ 'x-vercel-forwarded-for': 'not-an-address' }))).toBeNull();
+    expect(networkKey(new Headers({ 'x-real-ip': '2001:db8::1' }))).toBeNull();
+    expect(
+      networkKey(
+        new Headers({ 'x-vercel-forwarded-for': 'not-an-address', 'x-real-ip': '2001:db8::1' })
+      )
+    ).toBeNull();
   });
 });
 
@@ -413,6 +423,19 @@ describe('recordSignInContext', () => {
       .where(eq(kilocode_users.id, user.id));
 
     await expect(signIn(user.id, 'laptop', 'DE 203.0.0.0/16', start)).resolves.toEqual({
+      kind: 'account_inactive',
+    });
+    expect(await rows(user.id)).toEqual([]);
+  });
+
+  test('a check on an account blocked only by timestamp writes nothing', async () => {
+    const user = await insertTestUser();
+    await db
+      .update(kilocode_users)
+      .set({ blocked_at: new Date().toISOString(), blocked_reason: null })
+      .where(eq(kilocode_users.id, user.id));
+
+    await expect(signIn(user.id, 'laptop', 'DE 127.0.0.1/32', start)).resolves.toEqual({
       kind: 'account_inactive',
     });
     expect(await rows(user.id)).toEqual([]);

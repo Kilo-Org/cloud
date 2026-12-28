@@ -3,6 +3,8 @@ import {
   canCurrentUserExportApiRequestLogs,
   canCurrentUserUseInternalReadProxy,
   canCurrentUserViewSessions,
+  getCurrentKFactoryAccessState,
+  userCanAccessKFactory,
   userCanExportApiRequestLogs,
   userCanUseInternalReadProxy,
   userCanViewSessions,
@@ -49,12 +51,26 @@ describe('admin permissions', () => {
     expect(userCanUseInternalReadProxy(defineTestUser(permissions))).toBe(expected);
   });
 
+  it('allows explicit KFactory access without platform admin access', () => {
+    expect(userCanAccessKFactory({ can_access_factory: false })).toBe(false);
+    expect(userCanAccessKFactory({ can_access_factory: true })).toBe(true);
+    expect(
+      userCanAccessKFactory(defineTestUser({ is_admin: false, can_access_factory: true }))
+    ).toBe(true);
+    expect(userCanAccessKFactory(defineTestUser({ is_admin: true, is_super_admin: true }))).toBe(
+      false
+    );
+  });
+
   it('enforces every subordinate permission database invariant', async () => {
     await expect(insertTestUser({ is_admin: false, is_super_admin: true })).rejects.toThrow();
     await expect(insertTestUser({ is_admin: false, can_view_sessions: true })).rejects.toThrow();
     await expect(
       insertTestUser({ is_admin: false, can_export_api_request_logs: true })
     ).rejects.toThrow();
+
+    const nonAdmin = await insertTestUser({ is_admin: false, can_access_factory: true });
+    expect(nonAdmin.can_access_factory).toBe(true);
 
     const admin = await insertTestUser({
       is_admin: true,
@@ -63,25 +79,26 @@ describe('admin permissions', () => {
       can_manage_credits: true,
       can_export_api_request_logs: true,
       can_use_internal_read_proxy: true,
+      can_access_factory: true,
     });
 
     await expect(
       db.update(kilocode_users).set({ is_admin: false }).where(eq(kilocode_users.id, admin.id))
     ).rejects.toThrow();
 
-    await expect(
-      db
-        .update(kilocode_users)
-        .set({
-          is_admin: false,
-          is_super_admin: false,
-          can_view_sessions: false,
-          can_manage_credits: false,
-          can_export_api_request_logs: false,
-          can_use_internal_read_proxy: false,
-        })
-        .where(eq(kilocode_users.id, admin.id))
-    ).resolves.toBeDefined();
+    const [demoted] = await db
+      .update(kilocode_users)
+      .set({
+        is_admin: false,
+        is_super_admin: false,
+        can_view_sessions: false,
+        can_manage_credits: false,
+        can_export_api_request_logs: false,
+        can_use_internal_read_proxy: false,
+      })
+      .where(eq(kilocode_users.id, admin.id))
+      .returning();
+    expect(demoted?.can_access_factory).toBe(true);
   });
 
   describe('canCurrentUserViewSessions', () => {
@@ -196,6 +213,141 @@ describe('admin permissions', () => {
       });
 
       expect(await canCurrentUserExportApiRequestLogs(blocked.id)).toBe(false);
+    });
+  });
+
+  describe('getCurrentKFactoryAccessState', () => {
+    const createdUserIds: string[] = [];
+
+    async function createUser(overrides: Parameters<typeof insertTestUser>[0]) {
+      const user = await insertTestUser(overrides);
+      createdUserIds.push(user.id);
+      return user;
+    }
+
+    afterEach(async () => {
+      if (createdUserIds.length > 0) {
+        await db.delete(kilocode_users).where(inArray(kilocode_users.id, createdUserIds));
+      }
+      createdUserIds.length = 0;
+    });
+
+    it('allows a non-admin with KFactory access and reports Personal account flag', async () => {
+      const enabled = await createUser({
+        is_admin: false,
+        can_access_factory: true,
+        personal_account_disabled: false,
+      });
+      const disabled = await createUser({
+        is_admin: false,
+        can_access_factory: true,
+        personal_account_disabled: true,
+      });
+
+      expect(await getCurrentKFactoryAccessState(enabled.id)).toEqual({
+        status: 'allowed',
+        personalAccountDisabled: false,
+      });
+      expect(await getCurrentKFactoryAccessState(disabled.id)).toEqual({
+        status: 'allowed',
+        personalAccountDisabled: true,
+      });
+    });
+
+    it('denies users without KFactory access, including superadmins', async () => {
+      const nonAdmin = await createUser({ is_admin: false, can_access_factory: false });
+      const superadmin = await createUser({
+        is_admin: true,
+        is_super_admin: true,
+        can_access_factory: false,
+      });
+
+      expect(await getCurrentKFactoryAccessState(nonAdmin.id)).toEqual({ status: 'denied' });
+      expect(await getCurrentKFactoryAccessState(superadmin.id)).toEqual({ status: 'denied' });
+    });
+
+    it('denies a missing user', async () => {
+      expect(await getCurrentKFactoryAccessState('missing-kfactory-user')).toEqual({
+        status: 'denied',
+      });
+    });
+
+    it('denies a KFactory user with a blocked reason or block timestamp', async () => {
+      const blockedByReason = await createUser({
+        is_admin: false,
+        can_access_factory: true,
+        blocked_reason: 'manual block',
+        blocked_at: null,
+      });
+      const blockedByTimestamp = await createUser({
+        is_admin: false,
+        can_access_factory: true,
+        blocked_reason: null,
+        blocked_at: '2026-01-15T12:00:00.000Z',
+      });
+
+      expect(await getCurrentKFactoryAccessState(blockedByReason.id)).toEqual({ status: 'denied' });
+      expect(await getCurrentKFactoryAccessState(blockedByTimestamp.id)).toEqual({
+        status: 'denied',
+      });
+    });
+
+    it('reads live database state across sequential calls', async () => {
+      const user = await createUser({
+        is_admin: false,
+        can_access_factory: true,
+        personal_account_disabled: false,
+      });
+
+      expect(await getCurrentKFactoryAccessState(user.id)).toEqual({
+        status: 'allowed',
+        personalAccountDisabled: false,
+      });
+
+      await db
+        .update(kilocode_users)
+        .set({ can_access_factory: false })
+        .where(eq(kilocode_users.id, user.id));
+      expect(await getCurrentKFactoryAccessState(user.id)).toEqual({ status: 'denied' });
+
+      await db
+        .update(kilocode_users)
+        .set({ can_access_factory: true })
+        .where(eq(kilocode_users.id, user.id));
+      expect(await getCurrentKFactoryAccessState(user.id)).toEqual({
+        status: 'allowed',
+        personalAccountDisabled: false,
+      });
+
+      await db
+        .update(kilocode_users)
+        .set({ personal_account_disabled: true })
+        .where(eq(kilocode_users.id, user.id));
+      expect(await getCurrentKFactoryAccessState(user.id)).toEqual({
+        status: 'allowed',
+        personalAccountDisabled: true,
+      });
+
+      await db
+        .update(kilocode_users)
+        .set({ personal_account_disabled: false })
+        .where(eq(kilocode_users.id, user.id));
+      expect(await getCurrentKFactoryAccessState(user.id)).toEqual({
+        status: 'allowed',
+        personalAccountDisabled: false,
+      });
+
+      await db
+        .update(kilocode_users)
+        .set({ blocked_reason: 'manual block' })
+        .where(eq(kilocode_users.id, user.id));
+      expect(await getCurrentKFactoryAccessState(user.id)).toEqual({ status: 'denied' });
+
+      await db
+        .update(kilocode_users)
+        .set({ blocked_reason: null, blocked_at: '2026-01-15T12:00:00.000Z' })
+        .where(eq(kilocode_users.id, user.id));
+      expect(await getCurrentKFactoryAccessState(user.id)).toEqual({ status: 'denied' });
     });
   });
 

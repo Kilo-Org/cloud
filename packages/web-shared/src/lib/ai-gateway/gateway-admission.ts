@@ -31,6 +31,7 @@ import {
   getEffectiveProviderPrivacy,
 } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { withoutVirtualProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
 import {
   invalidTokenResponse,
@@ -74,7 +75,7 @@ import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-
 import { benchmarkRefusalResponse } from '@kilocode/web-shared/lib/ai-gateway/benchmark-case-admission';
 import {
   isOrganizationBot,
-  organizationBotUsageUserId,
+  resolveGatewayPrincipalUserId as resolveGatewayPrincipal,
 } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import {
   getGatewaySettingsRefusal,
@@ -100,8 +101,6 @@ export type GatewayCaller = SignedInGatewayCaller | AnonymousGatewayCaller | Rej
  * Caps one account's inference request rate across every source address. Routes
  * call this before reading the account. The key comes from the signed legacy
  * token or the verified UTS subject, so a flooded request costs no database query.
- * Autocomplete routes skip it; see `packages/web-shared/AGENTS.md`.
- *
  * A bot grant or bot runtime lease counts against the source address here, not
  * the linked account: its live link is only rechecked during authorization, so
  * until that passes a revoked grant must not spend the account's allowance.
@@ -142,9 +141,23 @@ export async function gatewayAccountRateLimitRejection(
   } catch {
     return temporarilyUnavailableResponse();
   }
-  if (!(await isGatewayAccountRateLimited(request, accountKey))) return null;
+  const rateLimited = await gatewayAccountRateLimitExceeded(request, accountKey);
+  if (rateLimited === null) return temporarilyUnavailableResponse();
+  if (!rateLimited) return null;
   console.warn(`Gateway account rate limit exceeded, user: ${accountKey}`);
   return gatewayAccountRateLimitResponse();
+}
+
+async function gatewayAccountRateLimitExceeded(
+  request: Pick<Request, 'headers' | 'url'>,
+  accountKey: string
+): Promise<boolean | null> {
+  try {
+    return await isGatewayAccountRateLimited(request, accountKey);
+  } catch {
+    console.warn('Gateway account rate limit check failed');
+    return null;
+  }
 }
 
 /**
@@ -158,7 +171,9 @@ export async function gatewayValidatedBotRateLimitRejection(
   gatewayBearer?: GatewayBearer
 ): Promise<NextResponse | null> {
   if (gatewayBearer?.kind !== 'uts-bot' && gatewayBearer?.kind !== 'uts-bot-runtime') return null;
-  if (!(await isGatewayAccountRateLimited(request, gatewayBearer.subject))) return null;
+  const rateLimited = await gatewayAccountRateLimitExceeded(request, gatewayBearer.subject);
+  if (rateLimited === null) return temporarilyUnavailableResponse();
+  if (!rateLimited) return null;
   console.warn(`Gateway account rate limit exceeded, user: ${gatewayBearer.subject}`);
   return gatewayAccountRateLimitResponse();
 }
@@ -190,9 +205,11 @@ export async function freeModelRateLimitRejection(params: {
   // An organization bot key counts against the organization's bot bucket, never a member's.
   const accountId =
     caller.kind === 'signed-in'
-      ? isOrganizationBot(caller.botId) && caller.organizationId
-        ? organizationBotUsageUserId(caller.organizationId)
-        : caller.user.id
+      ? resolveGatewayPrincipal({
+          userId: caller.user.id,
+          organizationId: caller.organizationId,
+          botId: caller.botId,
+        })
       : undefined;
   const subject: FreeModelRateLimitSubject =
     caller.kind === 'signed-in'
@@ -203,7 +220,15 @@ export async function freeModelRateLimitRejection(params: {
   // every free model it measures, and the anti-abuse limit would otherwise
   // throttle the measurement itself. A benchmark user override is not exempt.
   const isExempt = subject.kind === 'account' && subject.kiloUserId === DEFAULT_BENCHMARK_USER_ID;
-  if (isExempt || !(await isFreeModelRateLimited(params.request, subject))) return null;
+  if (isExempt) return null;
+  let rateLimited: boolean;
+  try {
+    rateLimited = await isFreeModelRateLimited(params.request, subject);
+  } catch {
+    console.warn('Free model rate limit check failed');
+    return temporarilyUnavailableResponse();
+  }
+  if (!rateLimited) return null;
   console.warn(
     `Model rate limit exceeded, ${freeModelRateLimitKey(subject)}, model: ${params.model}, feature: ${params.feature ?? 'none'}`
   );
@@ -279,11 +304,7 @@ export async function readGatewayBalance(
   user: User,
   organizationId: string | undefined,
   model: string,
-  /**
-   * `noAutoTopUp`: a benchmark case never initiates a purchase for its payer.
-   * `fresh`: read the primary. A benchmark payer was just debited by another case request in
-   * the same run, and a replica lag would admit the next request on a stale balance.
-   */
+  /** Either benchmark flag selects both protections in `gatewayBalanceRead`. */
   options: { noAutoTopUp?: boolean; fresh?: boolean; organizationBot?: boolean } = {}
 ): Promise<BalanceAndOrgSettings> {
   const read = gatewayBalanceRead({
@@ -404,10 +425,14 @@ export function organizationProviderPreferences(params: {
   return { kind: 'allowed', provider: composed.provider };
 }
 
-/** Rejects a model the effective provider privacy policy rules out; see `isDeniedByProviderPrivacy`. */
+/**
+ * Rejects a model the effective provider privacy policy rules out; see `isDeniedByProviderPrivacy`.
+ * `providerType` is the route that will serve the request, not one the model id suggests.
+ */
 export async function dataCollectionPolicyRejection(
   model: string,
-  effectiveProviderPolicy: OpenRouterProviderConfig | undefined
+  effectiveProviderPolicy: OpenRouterProviderConfig | undefined,
+  providerType: ProviderType
 ): Promise<NextResponse | null> {
   const customLlm = await isCustomLlm(model);
   // Kilo does not vouch for zero data retention on any custom LLM.
@@ -415,8 +440,11 @@ export async function dataCollectionPolicyRejection(
     return zeroDataRetentionUnavailableResponse();
   }
   // An organization's own upstream is not a free model whatever its id ends with, and Kilo has no
-  // data-collection knowledge of it.
-  if (!customLlm && (await isOwnerByokModelId(model))) return null;
+  // data-collection knowledge of it. Without that key an id of the same shape is served by Kilo's
+  // gateways, so the id alone never exempts a request.
+  if (!customLlm && providerType === 'direct-byok' && (await isOwnerByokModelId(model))) {
+    return null;
+  }
   if (await isDeniedByProviderPrivacy(model, effectiveProviderPolicy)) {
     return dataCollectionRequiredResponse();
   }
@@ -438,13 +466,12 @@ export function gatewayUsageContextBase(
   const { fraudHeaders, projectId, xKiloCodeVersion } = extractFraudAndProjectHeaders(request);
   // An organization bot key is not a person: publish under the organization's own bot usage id so
   // the member-allowance upsert finds no membership. The organization row still pays.
-  const organizationBot = caller.kind === 'signed-in' && isOrganizationBot(caller.botId);
+  const organizationId = caller.kind === 'signed-in' ? caller.organizationId : undefined;
+  const botId = caller.kind === 'signed-in' ? caller.botId : undefined;
+  const organizationBot = isOrganizationBot(botId);
   const context = {
-    kiloUserId:
-      organizationBot && caller.kind === 'signed-in' && caller.organizationId
-        ? organizationBotUsageUserId(caller.organizationId)
-        : caller.user.id,
-    organizationId: caller.kind === 'signed-in' ? caller.organizationId : undefined,
+    kiloUserId: resolveGatewayPrincipal({ userId: caller.user.id, organizationId, botId }),
+    organizationId,
     fraudHeaders,
     project_id: projectId,
     editor_name: extractHeaderAndLimitLength(request, 'x-kilocode-editorname'),
@@ -452,7 +479,10 @@ export function gatewayUsageContextBase(
     mode: extractHeaderAndLimitLength(request, 'x-kilocode-mode'),
     session_id:
       extractHeaderAndLimitLength(request, 'x-kilocode-taskid') ??
-      extractHeaderAndLimitLength(request, 'x-kilo-session'),
+      extractHeaderAndLimitLength(request, 'x-kilo-session') ??
+      extractHeaderAndLimitLength(request, 'x-session-id') ??
+      extractHeaderAndLimitLength(request, 'x-session-affinity') ??
+      extractHeaderAndLimitLength(request, 'x-claude-code-session-id'),
     parent_session_id: extractParentSessionId(request),
     posthog_distinct_id:
       caller.kind === 'signed-in' && !organizationBot ? caller.user.google_user_email : undefined,

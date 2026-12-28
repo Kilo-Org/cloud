@@ -1,5 +1,4 @@
 import { Hono } from 'hono';
-import type { Context } from 'hono';
 import { trpcServer } from '@hono/trpc-server';
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -42,7 +41,7 @@ vi.mock('../../logger.js', () => ({
 
 const { authMiddleware } = await import('../../middleware/auth.js');
 const { appRouter } = await import('../../router.js');
-const { requestContext } = await import('../../request-context.js');
+const { createTrpcContext } = await import('../../trpc-context.js');
 
 const fixture = createUtsFixture();
 const subject = 'message-result-owner';
@@ -83,27 +82,7 @@ async function app() {
   server.use('/trpc/*', authMiddleware);
   server.use(
     '/trpc/*',
-    trpcServer({
-      router: appRouter,
-      endpoint: '/trpc',
-      createContext: (_opts: unknown, c: Context<HonoContext>) => ({
-        env: c.env,
-        executionCtx: requestContext(c),
-        userId: c.get('userId'),
-        authToken: c.get('authToken'),
-        cloudAgentAuthority: c.get('cloudAgentAuthority'),
-        utsSessionReaderUserId: c.get('utsSessionReaderUserId'),
-        utsSessionReaderOrganizationId: c.get('utsSessionReaderOrganizationId'),
-        utsWriteBearer: c.get('utsWriteBearer'),
-        utsAdmittedModelId: c.get('utsAdmittedModelId'),
-        utsAllocationOffersUserId: c.get('utsAllocationOffersUserId'),
-        utsAllocationOffersOrganizationId: c.get('utsAllocationOffersOrganizationId'),
-        utsSoleWorktreeDeleteUserId: c.get('utsSoleWorktreeDeleteUserId'),
-        botId: c.get('botId'),
-        validatedSessionAccess: c.get('validatedSessionAccess'),
-        request: c.req.raw,
-      }),
-    })
+    trpcServer({ router: appRouter, endpoint: '/trpc', createContext: createTrpcContext })
   );
   return server;
 }

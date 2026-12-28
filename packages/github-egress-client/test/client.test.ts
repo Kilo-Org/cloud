@@ -1,18 +1,25 @@
-import type {
-  ServiceTokenRequest,
-  ServiceTokens,
-  ServiceTokensExecutionContext,
+import {
+  STS_GITHUB_EGRESS_GIT_AUDIENCE,
+  STS_GITHUB_EGRESS_REST_AUDIENCE,
+  type ServiceTokenRequest,
+  type ServiceTokens,
+  type ServiceTokensExecutionContext,
 } from '@kilocode/service-token-client';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  GITHUB_EGRESS_AUDIENCES,
   GITHUB_EGRESS_AUTHORIZATION_HEADER,
+  GITHUB_EGRESS_CALLER_PATTERN,
   GITHUB_EGRESS_CLIENT_FAILED_EVENT,
   GITHUB_EGRESS_DENIED_EVENT,
+  GITHUB_EGRESS_GIT_AUDIENCE,
   GITHUB_EGRESS_ORGANIZATION_HEADER,
   GITHUB_EGRESS_REASONS,
   GITHUB_EGRESS_REFUSAL_HEADER,
   GITHUB_EGRESS_REQUEST_EVENT,
   GITHUB_EGRESS_REQUEST_ID_HEADER,
+  GITHUB_EGRESS_REST_AUDIENCE,
+  GITHUB_EGRESS_UUID_PATTERN,
   githubEgressAudience,
   isGitHubEgressReason,
   type GitHubEgressLogLine,
@@ -182,6 +189,15 @@ describe('request rewrite', () => {
 });
 
 describe('audience mapping', () => {
+  it('derives the egress audiences from the canonical STS service names', () => {
+    expect(GITHUB_EGRESS_REST_AUDIENCE).toBe(STS_GITHUB_EGRESS_REST_AUDIENCE);
+    expect(GITHUB_EGRESS_GIT_AUDIENCE).toBe(STS_GITHUB_EGRESS_GIT_AUDIENCE);
+    expect(GITHUB_EGRESS_AUDIENCES).toEqual([
+      GITHUB_EGRESS_REST_AUDIENCE,
+      GITHUB_EGRESS_GIT_AUDIENCE,
+    ]);
+  });
+
   it('maps api.github.com to the REST audience and github.com to the git audience', () => {
     expect(githubEgressAudience('api.github.com')).toBe('github-egress-rest');
     expect(githubEgressAudience('github.com')).toBe('github-egress-git');
@@ -826,5 +842,24 @@ describe('configuration', () => {
   it('accepts the documented reason set and rejects anything else', () => {
     for (const reason of GITHUB_EGRESS_REASONS) expect(isGitHubEgressReason(reason)).toBe(true);
     expect(isGitHubEgressReason('egress_other')).toBe(false);
+  });
+
+  it('validates caller slugs with the shared pattern', () => {
+    expect(GITHUB_EGRESS_CALLER_PATTERN.test('git-token-service')).toBe(true);
+    expect(GITHUB_EGRESS_CALLER_PATTERN.test('a')).toBe(true);
+    expect(GITHUB_EGRESS_CALLER_PATTERN.test('')).toBe(false);
+    expect(GITHUB_EGRESS_CALLER_PATTERN.test('-leading')).toBe(false);
+    expect(GITHUB_EGRESS_CALLER_PATTERN.test('GitTokenService')).toBe(false);
+    expect(GITHUB_EGRESS_CALLER_PATTERN.test('git-token-service/x')).toBe(false);
+  });
+
+  it('validates organization and request UUIDs with the shared pattern', () => {
+    expect(GITHUB_EGRESS_UUID_PATTERN.test('00000000-0000-4000-8000-000000000001')).toBe(true);
+    expect(
+      GITHUB_EGRESS_UUID_PATTERN.test('00000000-0000-4000-8000-000000000001'.toUpperCase())
+    ).toBe(true);
+    expect(GITHUB_EGRESS_UUID_PATTERN.test('org-1')).toBe(false);
+    expect(GITHUB_EGRESS_UUID_PATTERN.test('00000000-0000-4000-8000-00000000000')).toBe(false);
+    expect(GITHUB_EGRESS_UUID_PATTERN.test('gggggggg-0000-4000-8000-000000000001')).toBe(false);
   });
 });

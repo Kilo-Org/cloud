@@ -1,4 +1,7 @@
-import { UsageRecordRequestSchema } from '@kilocode/usage-contracts';
+import {
+  BouncerUsageEventEnqueueSchema,
+  UsageRecordRequestSchema,
+} from '@kilocode/usage-contracts';
 
 type ValidationError = Extract<
   ReturnType<typeof UsageRecordRequestSchema.safeParse>,
@@ -11,56 +14,10 @@ const MAX_PATH_DEPTH = 4;
 // Only schema-owned paths may cross the logging boundary. In particular, do not
 // extend this list with keys from bouncer_usage_event.payload's arbitrary record.
 const fieldsByParent: Readonly<Record<string, readonly string[]>> = {
-  '': ['core', 'metadata', 'prior_microdollar_usage', 'posthog_distinct_id', 'bouncer_usage_event'],
-  core: [
-    'id',
-    'kilo_user_id',
-    'cost',
-    'input_tokens',
-    'output_tokens',
-    'cache_write_tokens',
-    'cache_hit_tokens',
-    'created_at',
-    'provider',
-    'model',
-    'requested_model',
-    'has_error',
-    'organization_id',
-    'inference_provider',
-    'project_id',
-  ],
-  metadata: [
-    'id',
-    'created_at',
-    'http_x_forwarded_for',
-    'http_x_vercel_ip_city',
-    'http_x_vercel_ip_country',
-    'http_x_vercel_ja4_digest',
-    'http_user_agent',
-    'status_code',
-    'finish_reason',
-    'latency',
-    'generation_time',
-    'is_byok',
-    'is_user_byok',
-    'streamed',
-    'cancelled',
-    'editor_name',
-    'api_kind',
-    'has_tools',
-    'machine_id',
-    'feature',
-    'session_id',
-    'mode',
-    'auto_model',
-    'reasoning_setting',
-    'inference_region',
-    'market_cost',
-    'non_inference_cost',
-    'is_free',
-    'system_prompt_kind',
-  ],
-  bouncer_usage_event: ['request_id', 'payload'],
+  '': Object.keys(UsageRecordRequestSchema.shape),
+  core: Object.keys(UsageRecordRequestSchema.shape.core.shape),
+  metadata: Object.keys(UsageRecordRequestSchema.shape.metadata.shape),
+  bouncer_usage_event: Object.keys(BouncerUsageEventEnqueueSchema.shape),
 };
 
 function safePath(path: PropertyKey[]): string[] {

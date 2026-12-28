@@ -1,27 +1,37 @@
 import { sql, type SQL } from 'drizzle-orm';
 
+import { USAGE_ROLLUP_COLUMNS, USAGE_ROLLUP_LIVE_TEXT_COLUMNS } from '@kilocode/db';
 import { BENCHMARK_PROJECT_PREFIX } from '@kilocode/auto-routing-contracts';
-import { KILO_AUTO_MODEL_PREFIX } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
-import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import {
-  MODEL_REWRITE_EXEMPT_MODELS,
-  MODEL_REWRITE_EXEMPT_PREFIXES,
-} from '@kilocode/web-shared/lib/ai-gateway/model-rewrite-exempt';
+  BYOK_PRIVATE_PROVIDER_ID_PREFIX,
+  BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE,
+} from '@kilocode/db/schema-types';
+import { PRODUCT_BOT_TYPES, productBotUserId } from '@kilocode/uts-contracts';
+import type { DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
+import { usageModelSql } from '@/lib/reported-model-sql';
 import {
   RENAMED_FEATURES,
   rawFeatureNamesFor,
   UNKNOWN_FEATURE,
 } from '@/lib/usage-analytics/canonical-features';
+import {
+  CANONICAL_INFERENCE_PROVIDER_IDS,
+  canonicalInferenceProviderId,
+  PRIVATE_INFERENCE_PROVIDER,
+  UNKNOWN_INFERENCE_PROVIDER,
+} from '@/lib/public-inference-provider';
 import type { UsageCoverage } from '@/lib/usage-analytics/coverage';
 import { usageHourlyRequestSource } from '@/lib/usage-analytics/request-source';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
 import { USAGE_HOURLY_START } from '@/lib/usage-hourly-rollup';
-import type {
-  BreakdownDimension,
-  CostSource,
-  Granularity,
-  Metric,
-  UsageAnalyticsFilters,
+import {
+  DIMENSION_FILTER_FIELDS,
+  type BreakdownDimension,
+  type CostSource,
+  type Dimension,
+  type Granularity,
+  type Metric,
+  type UsageAnalyticsFilters,
 } from '@/routers/usage-analytics-schemas';
 
 // ---------------------------------------------------------------------------
@@ -246,7 +256,7 @@ export function planRollupSegments(
  * a later rebuild of one of its hours would make the day stale.
  */
 export async function loadDailyDays(
-  db: Pick<DrizzleDatabase, 'execute'>,
+  db: Pick<DrizzleConnection, 'execute'>,
   window: HourWindow
 ): Promise<Set<string>> {
   const firstDayMs = ceilUtcDayMs(Date.parse(window.start));
@@ -271,44 +281,14 @@ export async function loadDailyDays(
   return new Set(result.rows.map(row => row.day));
 }
 
-const ROLLUP_COLUMNS = sql.raw(
-  [
-    'user_numeric_id',
-    'organization_numeric_id',
-    'model_id',
-    'requested_model_id',
-    'auto_model_id',
-    'provider_id',
-    'inference_provider_id',
-    'feature_id',
-    'mode_id',
-    'project_id',
-    'is_user_byok',
-    'is_free',
-    'input_tokens',
-    'output_tokens',
-    'cache_write_tokens',
-    'cache_hit_tokens',
-    'cost_microdollars',
-    'market_cost_microdollars',
-    'latency_ms_sum',
-    'generation_time_ms_sum',
-    'request_count',
-    'error_count',
-    'cancelled_count',
-    'latency_count',
-    'generation_time_count',
-  ]
-    .map(column => `u.${column}`)
-    .join(', ')
-);
+const ROLLUP_COLUMNS = sql.raw(USAGE_ROLLUP_COLUMNS.map(column => `u.${column}`).join(', '));
 
 /**
  * The text dimensions of a live row, which a rollup row stores as lookup ids.
  * Every row source carries them after `ROLLUP_COLUMNS`, as NULL on rollup
  * rows, so rollup and live rows can be read as one union.
  */
-const LIVE_TEXT_COLUMNS = ['model', 'requested_model', 'provider', 'inference_provider', 'project'];
+const LIVE_TEXT_COLUMNS = USAGE_ROLLUP_LIVE_TEXT_COLUMNS;
 const NULL_LIVE_TEXT_COLUMNS = sql.raw(
   LIVE_TEXT_COLUMNS.map(column => `NULL::text AS ${column}`).join(', ')
 );
@@ -450,22 +430,29 @@ export type UsageRowSource = typeof usageSourceSql;
 export type NumericIds = {
   users: ReadonlyMap<string, number>;
   organizations: ReadonlyMap<string, number>;
+  /** The scope's bot accounts, resolved only for a request that filters by account type. */
+  bots?: readonly number[];
 };
 
 /** The text user ids and organization ids a request's scope and filters name. */
 export function scopeIdsToResolve(
   filters: UsageAnalyticsFilters,
-  ctxUserId: string
+  ctxUserId: string,
+  accessibleOrganizationIds: readonly string[] = []
 ): { userIds: string[]; organizationIds: string[] } {
   const userIds = new Set([...(filters.userIds ?? []), ...(filters.excludedUserIds ?? [])]);
   const multiOrg = (filters.organizationIds?.length ?? 0) > 0;
   if (!multiOrg && (!filters.organizationId || filters.viewAs === 'self')) userIds.add(ctxUserId);
-  const organizationIds = multiOrg
-    ? (filters.organizationIds ?? [])
-    : filters.organizationId
-      ? [filters.organizationId]
-      : [];
-  return { userIds: [...userIds], organizationIds: [...new Set(organizationIds)] };
+  const organizationIds = new Set(
+    multiOrg
+      ? (filters.organizationIds ?? [])
+      : filters.organizationId
+        ? [filters.organizationId]
+        : filters.personalScope === 'include-orgs'
+          ? accessibleOrganizationIds
+          : []
+  );
+  return { userIds: [...userIds], organizationIds: [...organizationIds] };
 }
 
 /** The text ids that narrow a live read of a request's scope, as `scopeConditions` scopes it. */
@@ -484,7 +471,7 @@ export function liveScopeOf(filters: UsageAnalyticsFilters, ctxUserId: string): 
 
 /** Maps text user and organization ids to their numeric ids in one query. Unknown ids are left out. */
 export async function resolveNumericIds(
-  db: DrizzleDatabase,
+  db: DrizzleConnection,
   { userIds, organizationIds }: { userIds: string[]; organizationIds: string[] }
 ): Promise<NumericIds> {
   const users = new Map<string, number>();
@@ -509,6 +496,38 @@ export async function resolveNumericIds(
     (row.kind === 'user' ? users : organizations).set(row.id, row.numeric_id);
   }
   return { users, organizations };
+}
+
+/**
+ * The numeric ids of the bot accounts that can have usage in the organizations.
+ * Removed members, deleted service accounts and product bots are included, so
+ * their past usage still counts as bot usage. Retired internal bots are not:
+ * retiring one deletes its membership without a record, and finding them would
+ * scan every blocked account. They only have usage in the Kilo organization.
+ */
+export async function resolveBotNumericIds(
+  db: Pick<DrizzleConnection, 'execute'>,
+  organizationIds: readonly string[]
+): Promise<number[]> {
+  const ids = sql`${sql.param([...organizationIds])}::uuid[]`;
+  const productBotIds = organizationIds.flatMap(id =>
+    PRODUCT_BOT_TYPES.map(type => productBotUserId(id, type))
+  );
+  const result = await db.execute<{ numeric_id: number }>(sql`
+    SELECT user_numeric_id AS numeric_id
+    FROM kilocode_users
+    WHERE is_bot
+      AND id IN (
+        SELECT kilo_user_id FROM organization_memberships WHERE organization_id = ANY(${ids})
+        UNION
+        SELECT kilo_user_id FROM organization_membership_removals WHERE organization_id = ANY(${ids})
+        UNION
+        SELECT kilo_user_id FROM organization_service_accounts WHERE organization_id = ANY(${ids})
+        UNION
+        SELECT unnest(${sql.param(productBotIds)}::text[])
+      )
+  `);
+  return result.rows.map(row => row.numeric_id);
 }
 
 function numericIdsOf(ids: ReadonlyMap<string, number>, values: readonly string[]): number[] {
@@ -539,7 +558,8 @@ const ORGANIZATION_COLUMN = sql.raw('u.organization_numeric_id');
 export function scopeConditions(
   filters: UsageAnalyticsFilters,
   ctxUserId: string,
-  ids: NumericIds
+  ids: NumericIds,
+  accessibleOrganizationIds: readonly string[] = []
 ): SQL[] | null {
   const conditions: SQL[] = [];
   let matchesNothing = false;
@@ -554,6 +574,11 @@ export function scopeConditions(
     }
     if (filters.excludedUserIds && filters.excludedUserIds.length > 0) {
       conditions.push(numericNotIn(USER_COLUMN, numericIdsOf(ids.users, filters.excludedUserIds)));
+    }
+    if (filters.accountType) {
+      if (!ids.bots) throw new Error('An account type filter needs resolved bot accounts');
+      if (filters.accountType === 'bots') requireIn(USER_COLUMN, [...ids.bots]);
+      else conditions.push(numericNotIn(USER_COLUMN, [...ids.bots]));
     }
   };
 
@@ -571,6 +596,15 @@ export function scopeConditions(
     requireIn(USER_COLUMN, numericIdsOf(ids.users, [ctxUserId]));
     if (filters.personalScope === 'personal-only') {
       conditions.push(sql`${ORGANIZATION_COLUMN} IS NULL`);
+    } else {
+      const organizationNumericIds = numericIdsOf(ids.organizations, accessibleOrganizationIds);
+      if (organizationNumericIds.length === 0) {
+        conditions.push(sql`${ORGANIZATION_COLUMN} IS NULL`);
+      } else {
+        conditions.push(
+          sql`(${ORGANIZATION_COLUMN} IS NULL OR ${numericIn(ORGANIZATION_COLUMN, organizationNumericIds)})`
+        );
+      }
     }
   }
   return matchesNothing ? null : conditions;
@@ -596,8 +630,6 @@ export type UsageDimension = {
    * filters on the text.
    */
   liveColumn?: string;
-  /** The dimension's id, or text, on a row, when it is not read from a column as is. */
-  idSql?: (mode: UsageReadMode) => SQL;
   /** The API value of a stored lookup value, when it is not used as stored. */
   canonicalValue?: (value: SQL) => SQL;
 };
@@ -611,9 +643,9 @@ export type UsageDimensionRegistry<D extends string> = Readonly<Record<D, UsageD
 
 /**
  * How each API dimension maps onto `usage_hourly`. `model` is the requested
- * model, or the served one for routed models (see `responseModelSql`), and `provider` the
+ * model, or the served one for routed models (see `usageModelSql`), and `provider` the
  * gateway provider. Placeholders keep the values the Snowflake rollup coalesced
- * missing values to. Feature values are canonicalized.
+ * missing values to. Feature and inference provider values are canonicalized.
  */
 export const USAGE_DIMENSIONS = {
   feature: {
@@ -631,7 +663,6 @@ export const USAGE_DIMENSIONS = {
     tableValue: 'usage_model',
     placeholder: 'unknown',
     liveColumn: 'model',
-    idSql: responseModelSql,
   },
   autoModel: {
     idColumn: 'auto_model_id',
@@ -660,8 +691,9 @@ export const USAGE_DIMENSIONS = {
     table: 'usage_provider',
     tableId: 'usage_provider_id',
     tableValue: 'usage_provider',
-    placeholder: 'unknown',
+    placeholder: UNKNOWN_INFERENCE_PROVIDER,
     liveColumn: 'inference_provider',
+    canonicalValue: canonicalInferenceProviderSql,
   },
   project: {
     idColumn: 'project_id',
@@ -694,49 +726,29 @@ function canonicalFeatureSql(value: SQL): SQL {
   return sql`CASE ${value} ${sql.join(branches, sql` `)} ELSE ${value} END`;
 }
 
+/** The SQL form of `canonicalInferenceProviderId`. */
+function canonicalInferenceProviderSql(value: SQL): SQL {
+  const ids = JSON.stringify(CANONICAL_INFERENCE_PROVIDER_IDS);
+  const privateId = `^\\s*${BYOK_PRIVATE_PROVIDER_ID_PREFIX}${BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE}\\s*$`;
+  return sql`COALESCE(
+    CASE WHEN ${value} ~ ${privateId} THEN ${PRIVATE_INFERENCE_PROVIDER} END,
+    ${ids}::jsonb ->> regexp_replace(lower(${value}), '[^a-z0-9]', '', 'g'),
+    NULLIF(regexp_replace(lower(regexp_replace(${value}, '^\\s+|\\s+$', '', 'g')), '[-_[:space:]]+', '-', 'g'), ''),
+    ${UNKNOWN_INFERENCE_PROVIDER}
+  )`;
+}
+
 /** Raw lookup values an API filter value covers. */
 function rawValuesFor(dimension: BreakdownDimension, value: string): string[] {
   return dimension === 'feature' ? rawFeatureNamesFor(value) : [value];
 }
 
-/** Whether `model` names a model whose gateway responses report the model that served them. */
-function rewriteExemptModelSql(model: SQL): SQL {
-  const servedPrefixes = [...MODEL_REWRITE_EXEMPT_PREFIXES, KILO_AUTO_MODEL_PREFIX];
-  return sql.join(
-    [
-      ...servedPrefixes.map(prefix => sql`starts_with(${model}, ${prefix})`),
-      sql`${model} = ANY(${sql.param([...MODEL_REWRITE_EXEMPT_MODELS])}::text[])`,
-    ],
-    sql` OR `
-  );
-}
-
-/**
- * The reported model: the requested model, except for routed models, which
- * report the model that served them. This follows how
- * `rewriteResponseMetadata` names the model in gateway responses
- * (`isModelRewriteExempt`). Kilo Auto requests are recorded with the model they
- * resolved to, so a `kilo-auto/` requested model only remains on synthetic rows
- * such as classifier overhead, which keep their served name too. Rows recorded
- * without a requested model fall back to the served model, and vice versa.
- * Rollup rows give its `usage_model` id, live rows its text.
- */
-function responseModelSql(mode: UsageReadMode): SQL {
-  if (mode === 'live') {
-    return sql`(CASE
-      WHEN u.requested_model IS NULL OR ${rewriteExemptModelSql(sql.raw('u.requested_model'))}
-      THEN COALESCE(u.model, u.requested_model)
-      ELSE u.requested_model
-    END)`;
-  }
-  const exempt = rewriteExemptModelSql(sql.raw('usage_model'));
-  return sql`(CASE
-    WHEN u.requested_model_id IS NULL
-      OR u.requested_model_id IN (SELECT usage_model_id FROM usage_model WHERE ${exempt})
-    THEN COALESCE(u.model_id, u.requested_model_id)
-    ELSE u.requested_model_id
-  END)`;
-}
+// Keep both IDs until after aggregation so normalization runs once per group.
+const requestedModelDimension: UsageDimension = {
+  ...USAGE_DIMENSIONS.model,
+  idColumn: 'requested_model_id',
+  liveColumn: 'requested_model',
+};
 
 /** The text column a live read groups and filters a dimension on, or undefined when it uses the id. */
 function liveTextColumn(def: UsageDimension, mode: UsageReadMode): string | undefined {
@@ -746,7 +758,6 @@ function liveTextColumn(def: UsageDimension, mode: UsageReadMode): string | unde
 
 /** A dimension's id on a row, or its text for a live read of a text dimension. */
 function idSql(def: UsageDimension, mode: UsageReadMode): SQL {
-  if (def.idSql) return def.idSql(mode);
   const column = liveTextColumn(def, mode) ?? def.idColumn;
   return sql.raw(`u.${column}`);
 }
@@ -792,11 +803,10 @@ function lookupJoin(def: UsageDimension, mode: UsageSource['mode']): SQL {
 }
 
 /**
- * The API value of a dimension in the outer query, with the placeholder for
- * missing values. In a mixed source, a group from rollup rows is labelled by
+ * Raw text for a grouped dimension. In a mixed source, a group from rollup rows is labelled by
  * its id and a group from live rows by its text.
  */
-function labelSql(def: UsageDimension, mode: UsageSource['mode']): SQL {
+function groupedValueSql(def: UsageDimension, mode: UsageSource['mode']): SQL {
   const lookupValue = sql.raw(`${lookupAlias(def)}.${def.tableValue}`);
   let value = lookupValue;
   if (hasLiveText(def) && mode === 'live') {
@@ -804,7 +814,15 @@ function labelSql(def: UsageDimension, mode: UsageSource['mode']): SQL {
   } else if (hasLiveText(def) && mode === 'mixed') {
     value = sql`COALESCE(${lookupValue}, agg.${aggTextColumn(def)})`;
   }
-  const label = def.canonicalValue ? def.canonicalValue(value) : value;
+  return value;
+}
+
+function labelSql(def: UsageDimension, mode: UsageSource['mode']): SQL {
+  const value = groupedValueSql(def, mode);
+  const label =
+    def === USAGE_DIMENSIONS.model
+      ? usageModelSql(groupedValueSql(requestedModelDimension, mode), value)
+      : (def.canonicalValue?.(value) ?? value);
   return sql`COALESCE(${label}, ${def.placeholder})`;
 }
 
@@ -821,11 +839,29 @@ function dimensionFilterSql(
 ): SQL {
   const def: UsageDimension = USAGE_DIMENSIONS[dimension];
   const column = idSql(def, mode);
-  const raw = [...new Set(values.flatMap(value => rawValuesFor(dimension, value)))];
+  if (dimension === 'model') {
+    const matches = usageModelSql(idSql(requestedModelDimension, mode), column, {
+      values,
+      byId: mode === 'rollup',
+    });
+    return exclude ? sql`NOT ${matches}` : matches;
+  }
+  // Inference providers have open-ended raw spellings, so their stored values are canonicalized
+  // instead of expanding the filter to every raw value.
+  const isInferenceProvider = dimension === 'inferenceProvider';
+  const accepted = [
+    ...new Set(
+      isInferenceProvider
+        ? values.map(canonicalInferenceProviderId)
+        : values.flatMap(value => rawValuesFor(dimension, value))
+    ),
+  ];
+  const stored = (value: SQL) =>
+    isInferenceProvider ? canonicalInferenceProviderSql(value) : value;
   const matching = liveTextColumn(def, mode)
-    ? sql`${column} = ANY(${sql.param(raw)}::text[])`
-    : sql`${column} IN (SELECT ${sql.raw(def.tableId)} FROM ${sql.raw(def.table)} WHERE ${sql.raw(def.tableValue)} = ANY(${sql.param(raw)}::text[]))`;
-  const matchesMissing = values.includes(def.placeholder);
+    ? sql`${stored(column)} = ANY(${sql.param(accepted)}::text[])`
+    : sql`${column} IN (SELECT ${sql.raw(def.tableId)} FROM ${sql.raw(def.table)} WHERE ${stored(sql.raw(def.tableValue))} = ANY(${sql.param(accepted)}::text[]))`;
+  const matchesMissing = (isInferenceProvider ? accepted : values).includes(def.placeholder);
   if (exclude) {
     return matchesMissing
       ? sql`(${column} IS NOT NULL AND NOT (${matching}))`
@@ -834,19 +870,14 @@ function dimensionFilterSql(
   return matchesMissing ? sql`(${column} IS NULL OR ${matching})` : matching;
 }
 
-const FILTERED_DIMENSIONS = [
-  ['feature', 'features', 'excludedFeatures'],
-  ['model', 'models', 'excludedModels'],
-  ['autoModel', 'autoModels', 'excludedAutoModels'],
-  ['mode', 'modes', 'excludedModes'],
-  ['provider', 'providers', 'excludedProviders'],
-  ['inferenceProvider', 'inferenceProviders', 'excludedInferenceProviders'],
-  ['project', 'projects', 'excludedProjects'],
-] as const satisfies readonly (readonly [
-  BreakdownDimension,
-  keyof UsageAnalyticsFilters,
-  keyof UsageAnalyticsFilters,
-])[];
+// User filters are enforced by `scopeConditions`, which resolves and authorizes
+// user ids, so they are left out of the dimension filter conditions.
+const FILTERED_DIMENSIONS = (Object.keys(DIMENSION_FILTER_FIELDS) as Dimension[])
+  .filter((dimension): dimension is Exclude<Dimension, 'user'> => dimension !== 'user')
+  .map(dimension => {
+    const { include, exclude } = DIMENSION_FILTER_FIELDS[dimension];
+    return [dimension, include, exclude] as const;
+  });
 
 export function dimensionConditions(filters: UsageAnalyticsFilters, mode: UsageReadMode): SQL[] {
   const conditions: SQL[] = [];
@@ -1002,9 +1033,14 @@ export function groupedUsageSql<D extends string>({
     innerColumns.push(sql.raw(`date_trunc('${unit}', u.hour, 'UTC') AS bucket`));
     outerColumns.push(sql.raw(`to_char(agg.bucket AT TIME ZONE 'UTC', '${format}') AS bucket`));
   }
+  const joins: SQL[] = [];
   for (const dimension of dimensions) {
     const def = registry[dimension];
-    innerColumns.push(...aggColumns(def, source.mode));
+    const inputs = def === USAGE_DIMENSIONS.model ? [def, requestedModelDimension] : [def];
+    for (const input of inputs) {
+      innerColumns.push(...aggColumns(input, source.mode));
+      joins.push(lookupJoin(input, source.mode));
+    }
     outerColumns.push(
       sql`${labelSql(def, source.mode)} AS ${sql.identifier(dimensionColumn(dimension))}`
     );
@@ -1022,10 +1058,7 @@ export function groupedUsageSql<D extends string>({
     )
     SELECT ${sql.join([...outerColumns, select], sql`, `)}
     FROM agg
-    ${sql.join(
-      dimensions.map(dimension => lookupJoin(registry[dimension], source.mode)),
-      sql` `
-    )}
+    ${sql.join(joins, sql` `)}
     ${groupPositions(outerColumns.length)}
     ORDER BY ${orderBy}
     ${limit === undefined ? sql`` : sql`LIMIT ${limit}`}

@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { access, chmod, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { escapeHtml } from '@kilocode/app-shared/email-theme';
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 
 type LocalOutboxEmail = {
@@ -10,15 +11,6 @@ type LocalOutboxEmail = {
   html: string;
   replyTo?: string;
 };
-
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;');
-}
 
 async function findWorkspaceRoot(startDirectory: string): Promise<string> {
   let directory = path.resolve(startDirectory);

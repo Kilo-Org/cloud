@@ -1,4 +1,8 @@
-import { needsPartTextRepair } from '@kilocode/session-ingest-contracts';
+import {
+  repairCompletedToolMetadata,
+  repairPartPatchFiles,
+  repairPartText,
+} from '@kilocode/session-ingest-contracts';
 import type { Part, FilePart, StepFinishPart, ToolPart, ToolState } from './types';
 
 function isFilePart(part: Part): part is FilePart {
@@ -7,6 +11,16 @@ function isFilePart(part: Part): part is FilePart {
 
 function isToolPart(part: Part): part is ToolPart {
   return part.type === 'tool';
+}
+
+/**
+ * CLI snapshot-init progress injected as a synthetic text part. The single
+ * source of truth for web, mobile and extension transcript paths.
+ */
+export function isSnapshotProgressPart(part: Part): boolean {
+  return (
+    part.type === 'text' && part.synthetic === true && part.text.includes('Initializing snapshot')
+  );
 }
 
 /**
@@ -78,6 +92,15 @@ function stripFilePartContent(part: FilePart): FilePart {
 }
 
 /**
+ * Whether a completed tool part's attachment is retained by the chat pipeline
+ * and the surfaces that mirror it: every image, plus non-images from
+ * `send_file`.
+ */
+export function shouldEmitToolAttachment(tool: string, mime: string): boolean {
+  return mime.startsWith('image/') || tool === 'send_file';
+}
+
+/**
  * The attachments of a completed tool part that downstream consumers can use,
  * or an empty list.
  */
@@ -123,16 +146,11 @@ export function stripPartContentIfFile(part: Part): Part {
  * Identity-preserving: when nothing needs fixing the SAME object is returned
  * so memoized stored messages keep their reference. Whitespace-only text is
  * left untouched; only absent or non-string text is filled with `''`. The rule
- * is declared once in `needsPartTextRepair` in
- * `@kilocode/session-ingest-contracts`.
+ * and repair live once in `@kilocode/session-ingest-contracts` (`repairPartText`),
+ * shared with schema preprocessing.
  */
 export function normalizeMissingPartText(part: Part): Part {
-  if (!needsPartTextRepair(part)) return part;
-  // A fresh object literal is excess-property-checked against every `Part`
-  // member, and the predicate does not narrow the union, so build the repaired
-  // value first and return it instead of the literal.
-  const repaired = { ...part, text: '' };
-  return repaired;
+  return repairPartText(part);
 }
 
 /**
@@ -180,13 +198,7 @@ export function partSettledAt(part: Part): number | undefined {
  * so memoized stored messages keep their reference.
  */
 export function normalizeMissingPatchFiles(part: Part): Part {
-  if (part.type !== 'patch') {
-    return part;
-  }
-  if (Array.isArray(part.files)) {
-    return part;
-  }
-  return { ...part, files: [] };
+  return repairPartPatchFiles(part);
 }
 
 /**
@@ -218,18 +230,26 @@ export function normalizeToolPartState(part: Part): Part | null {
   if (state.status !== 'completed') {
     return part;
   }
-  const attachments = state.attachments;
+  // Repair absent/non-record metadata and unreadable attachments together so
+  // live rendering accepts the same malformed completed tool states the schema
+  // preprocessing does.
+  const repaired = repairCompletedToolMetadata(part);
+  const repairedState = toolStateOf(repaired);
+  if (repairedState === null || repairedState.status !== 'completed') {
+    return repaired;
+  }
+  const attachments = repairedState.attachments;
   if (attachments === undefined) {
-    return part;
+    return repaired;
   }
   if (!Array.isArray(attachments)) {
-    return { ...part, state: { ...state, attachments: [] } };
+    return { ...repaired, state: { ...repairedState, attachments: [] } };
   }
   const conforming = attachments.filter(isToolAttachment);
   if (conforming.length === attachments.length) {
-    return part;
+    return repaired;
   }
-  return { ...part, state: { ...state, attachments: conforming } };
+  return { ...repaired, state: { ...repairedState, attachments: conforming } };
 }
 
 /**

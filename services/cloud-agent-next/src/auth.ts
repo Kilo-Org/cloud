@@ -1,5 +1,9 @@
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
+import {
+  CLOUD_AGENT_STREAM_TICKET_AUDIENCE,
+  UTS_PREVIEW_TICKET_AUDIENCE,
+} from '@kilocode/uts-contracts';
 import { previewTargetSchema } from './shared/preview-target.js';
 import { AGENT_SANDBOX_PROVIDERS } from './shared/sandbox-provider.js';
 
@@ -58,8 +62,7 @@ const streamTicketPayloadSchema = z.object({
 
 type StreamTicketPayload = z.infer<typeof streamTicketPayloadSchema>;
 
-export const STREAM_TICKET_AUDIENCE = 'cloud-agent-stream';
-export const PREVIEW_TICKET_AUDIENCE = 'cloud-agent-preview';
+export const STREAM_TICKET_AUDIENCE = CLOUD_AGENT_STREAM_TICKET_AUDIENCE;
 export const PREVIEW_SESSION_AUDIENCE = 'cloud-agent-preview-session';
 
 /** The claims an entry ticket carries: who may open which target on which port. */
@@ -164,7 +167,7 @@ function verificationSecretList(secrets: VerificationSecrets): string[] {
   const list = Array.isArray(secrets) ? secrets : [secrets];
   return list.filter(
     (secret, index): secret is string =>
-      typeof secret === 'string' && secret.length > 0 && list.indexOf(secret) === index
+      typeof secret === 'string' && /\S/.test(secret) && list.indexOf(secret) === index
   );
 }
 
@@ -186,7 +189,7 @@ export function validateStreamTicket(
   for (const candidate of secrets) {
     try {
       const verified: unknown = jwt.verify(ticket, candidate, {
-        algorithms: ['HS256'],
+        algorithms: ['HS384', 'HS256'],
       });
 
       const parsed = streamTicketPayloadSchema.safeParse(verified);
@@ -228,7 +231,7 @@ export function mintPreviewSessionToken(
 ): string {
   const exp = previewSessionExpirySeconds(claims, nowSeconds);
   return jwt.sign({ ...claims, type: 'preview_session', exp }, secret, {
-    algorithm: 'HS256',
+    algorithm: 'HS384',
     noTimestamp: true,
     audience: PREVIEW_SESSION_AUDIENCE,
   });
@@ -263,7 +266,7 @@ export function validatePreviewEntryTicket(
   ticket: string | null,
   secret: VerificationSecrets
 ): PreviewEntryTicketValidation {
-  const validated = validateStreamTicket(ticket, secret, PREVIEW_TICKET_AUDIENCE);
+  const validated = validateStreamTicket(ticket, secret, UTS_PREVIEW_TICKET_AUDIENCE);
   if (!validated.success) return validated;
   if (validated.payload.purpose !== 'preview') {
     return { success: false, error: 'Invalid ticket purpose' };
@@ -289,7 +292,7 @@ export function validatePreviewSessionToken(
     let payload: string | jwt.JwtPayload;
     try {
       payload = jwt.verify(token, candidate, {
-        algorithms: ['HS256'],
+        algorithms: ['HS384', 'HS256'],
         audience: PREVIEW_SESSION_AUDIENCE,
       });
     } catch (error) {

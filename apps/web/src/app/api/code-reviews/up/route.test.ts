@@ -121,6 +121,8 @@ describe('GET /api/code-reviews/up', () => {
     const response = await GET(makeRequest('wrong-key'));
 
     expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe('Bearer');
+    expect(response.headers.get('cache-control')).toBe('no-store');
     await expect(response.json()).resolves.toEqual({ healthy: false });
   });
 
@@ -128,6 +130,8 @@ describe('GET /api/code-reviews/up', () => {
     const response = await GET(makeRequest(null));
 
     expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe('Bearer');
+    expect(response.headers.get('cache-control')).toBe('no-store');
     await expect(response.json()).resolves.toEqual({ healthy: false });
   });
 
@@ -153,6 +157,7 @@ describe('GET /api/code-reviews/up', () => {
       // A retired shared secret keeps the route's own answer, never an STS deployment verdict.
       const stale = await GET(makeRequest('retired-monitor-secret'));
       expect(stale.status).toBe(401);
+      expect(stale.headers.get('www-authenticate')).toBe('Bearer');
       await expect(stale.json()).resolves.toEqual({ healthy: false });
     } finally {
       delete process.env.VERCEL_ENV;
@@ -172,7 +177,6 @@ describe('GET /api/code-reviews/up', () => {
         : nativeFetch(input, init)) as typeof fetch;
     delete process.env.VERCEL_ENV;
     delete process.env.VERCEL_TARGET_ENV;
-    process.env.CODE_REVIEW_HEALTH_RECEIVER_AUTH = 'dual';
 
     try {
       const accepted = await GET(
@@ -195,7 +199,6 @@ describe('GET /api/code-reviews/up', () => {
       else process.env.VERCEL_ENV = vercel;
       if (target === undefined) delete process.env.VERCEL_TARGET_ENV;
       else process.env.VERCEL_TARGET_ENV = target;
-      delete process.env.CODE_REVIEW_HEALTH_RECEIVER_AUTH;
     }
   });
 
@@ -234,6 +237,8 @@ describe('GET /api/code-reviews/up', () => {
     const response = await GET(makeRequest());
 
     expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe('Bearer');
+    await expect(response.json()).resolves.toEqual({ healthy: false });
     expect(transactionSpy).not.toHaveBeenCalled();
   });
 
@@ -271,6 +276,7 @@ describe('GET /api/code-reviews/up', () => {
     const transactionSpy = jest.spyOn(db, 'transaction');
     const response = await GET(makeRequest('different-secret'));
     expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe('Bearer');
     await expect(response.json()).resolves.toEqual({ healthy: false });
     expect(transactionSpy).not.toHaveBeenCalled();
   });

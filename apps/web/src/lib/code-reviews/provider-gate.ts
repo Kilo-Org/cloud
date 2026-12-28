@@ -10,7 +10,6 @@
 
 import type { CloudAgentCodeReview } from '@kilocode/db/schema';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { getIntegrationById } from '@/lib/integrations/db/platform-integrations';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { updateCheckRun } from '@/lib/integrations/platforms/github/adapter';
 import { setCommitStatus } from '@/lib/integrations/platforms/gitlab/adapter';
@@ -18,6 +17,7 @@ import { resolveGitLabCommitStatusRef } from '@/lib/integrations/platforms/gitla
 import { CodeReviewPlatformSchema } from './core/schemas';
 import { shouldPublishCodeReviewToProvider } from './manual-config';
 import { ensureGitLabReviewInstance, resolveGitLabAccessToken } from './platform/gitlab-access';
+import { resolveReviewProviderIntegration, reviewOwnerScope } from './provider-integration';
 
 export type ReviewGateClosure = {
   /** GitHub check conclusion for a review this service stopped. */
@@ -38,7 +38,9 @@ export async function closeReviewProviderGate(
   if (platform === PLATFORM.BITBUCKET) return false;
 
   if (!review.platform_integration_id) return false;
-  const integration = await getIntegrationById(review.platform_integration_id);
+  const owner = reviewOwnerScope(review);
+  if (!owner) return false;
+  const integration = await resolveReviewProviderIntegration(review, owner);
   if (!integration) return false;
 
   const detailsUrl = `${APP_URL}/code-reviews/${review.id}`;
@@ -46,6 +48,8 @@ export async function closeReviewProviderGate(
   if (platform === PLATFORM.GITHUB) {
     if (!review.check_run_id || !integration.platform_installation_id) return false;
     const [repoOwner, repoName] = review.repo_full_name.split('/');
+    const purpose =
+      integration.github_connection_role === 'agent_only' ? 'code_review' : 'workflow';
     await updateCheckRun(
       integration.platform_installation_id,
       repoOwner,
@@ -57,7 +61,9 @@ export async function closeReviewProviderGate(
         detailsUrl,
         output: { title: closure.checkTitle, summary: closure.summary },
       },
-      integration.github_app_type ?? 'standard'
+      integration.github_app_type ?? 'standard',
+      integration.id,
+      purpose
     );
     return true;
   }

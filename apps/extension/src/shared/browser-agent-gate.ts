@@ -3,7 +3,7 @@ import {
   ambiguousSelectorError,
   looksLikeBrowserRef,
   STALE_REF_ERROR,
-  hashBrowserToolArguments,
+  hashStepTokenArguments,
   isOAuthConsentUrl,
   isOriginGranted,
   isUploadCall,
@@ -23,6 +23,8 @@ import type {
   StepTokenTake,
 } from './browser-agent-checks';
 import {
+  frameParentMap,
+  frameSessionIdOf,
   frameWithOwnerNode,
   mainFrameOf,
   readAgentFrameTree,
@@ -47,6 +49,7 @@ import type {
   BrowserToolDownload,
   BrowserToolResolvedTarget,
   BrowserToolSession,
+  BrowserToolUniqueTarget,
 } from './browser-tool-session';
 import type { WebMcpToolDescriptor } from './tab-debugger';
 
@@ -74,6 +77,8 @@ export interface BrowserSensitiveStep {
 export type AgentPreflight =
   | {
       readonly class: 'act' | 'navigate' | 'read';
+      /** Main frame id from the active frame inventory, for debugger-backed pre-dispatch re-checks. */
+      readonly mainFrameId?: string | undefined;
       /** The origin the call was authorized for: the frame's, or the destination's for a navigate. */
       readonly ok: true;
       readonly origin: string;
@@ -95,6 +100,11 @@ export type AgentPreflight =
         | undefined;
       /** The target lives inside a child frame. */
       readonly targetOriginFrame: boolean;
+      /**
+       * Concrete CDP targets resolved and verified during preflight, keyed by argument target text.
+       * Debugger-backed interaction handlers bind to these instead of re-resolving selectors fresh.
+       */
+      readonly verifiedTargets?: ReadonlyMap<string, BrowserToolUniqueTarget> | undefined;
     }
   | {
       readonly failure:
@@ -642,10 +652,15 @@ const sensitiveStepFor = async (input: {
       frame =>
         frame.origin === mainOrigin || isOriginGranted(input.authorized, 'read', frame.origin)
     );
+    const parents = frameParentMap(input.frames);
     // Probe every reachable frame concurrently, then judge the verdicts in frame-tree order.
     const verdicts = await Promise.all(
       reachable.map(frame =>
-        readFrameSensitiveFields(input.session, frame.id, input.childSessions.get(frame.id))
+        readFrameSensitiveFields(
+          input.session,
+          frame.id,
+          frameSessionIdOf(parents, input.childSessions, frame.id)
+        )
       )
     );
 
@@ -732,7 +747,8 @@ const sensitiveStepFor = async (input: {
           target,
           mainFrameId,
           classifiable,
-          readTargetProbe
+          readTargetProbe,
+          { submitsForm: input.toolName === 'browser_type' && input.args['submit'] === true }
         );
       } catch {
         return { cause: 'the target could not be inspected', kind: 'unknown' } as const;
@@ -786,6 +802,12 @@ export interface AgentPreflightInput {
   /** The call's shared frame inventory, so the preflight and the tool read one tree. */
   readonly readFrames?: (() => Promise<AgentFrameInventory>) | undefined;
   /**
+   * The frame inventory the act-time page URL is read from, so a navigation
+   * during preflight cannot hide a consent screen behind the shared inventory.
+   * Defaults to a fresh read; a dialog overrides it with its opening frame.
+   */
+  readonly readActionFrames?: (() => Promise<AgentFrameInventory>) | undefined;
+  /**
    * The WebMCP tools the tab's top-level document registers, or `undefined`
    * when the page cannot report them. Required so no caller can skip the
    * origin check by omission; the session's `discoverWebMcpTools` supplies it.
@@ -810,6 +832,7 @@ export interface AgentPreflightInput {
 export const preflightAgentCall = async (input: AgentPreflightInput): Promise<AgentPreflight> => {
   const grantClass = toolGrantClass(input.toolName);
   const readFrames = input.readFrames ?? (() => readAgentFrames(input.session));
+  const readActionFrames = input.readActionFrames ?? (() => readAgentFrames(input.session));
   const { childSessions, frames } = await readFrames();
   const mainOrigin = mainFrameOf(frames)?.origin ?? OPAQUE_ORIGIN;
   let frameOwnersPromise: Promise<ReadonlyMap<string, number>> | undefined = undefined;
@@ -825,7 +848,7 @@ export const preflightAgentCall = async (input: AgentPreflightInput): Promise<Ag
     targetProbes: new Map(),
   };
 
-  // `browser_tabs` is one tool over four actions: list filters per tab and select/close are checked by the handler against the group and `act`; only `new` navigates, so it needs the destination's `navigate` grant here.
+  // `browser_tabs` is one tool over four actions: list filters per tab, and select/close enforce the session tab group in the handler; only `new` navigates, so it needs the destination's `navigate` grant here.
   if (input.toolName === 'browser_tabs') {
     const destination = navigationDestinationOf(input.args);
     const check = tabsNewDestinationCheck(input.args, input.authorized);
@@ -900,7 +923,7 @@ export const preflightAgentCall = async (input: AgentPreflightInput): Promise<Ag
     grantClass,
     mainOrigin,
     memo,
-    readFrames,
+    readActionFrames,
   });
 };
 
@@ -911,8 +934,29 @@ interface ResolvedPreflightContext {
   readonly grantClass: BrowserGrantClass;
   readonly mainOrigin: string;
   readonly memo: PreflightMemo;
-  readonly readFrames: () => Promise<AgentFrameInventory>;
+  readonly readActionFrames: () => Promise<AgentFrameInventory>;
 }
+
+const collectVerifiedTargets = async (
+  resolvedTargets: ReadonlyMap<string, Promise<BrowserToolResolvedTarget | undefined>>
+): Promise<ReadonlyMap<string, BrowserToolUniqueTarget> | undefined> => {
+  if (resolvedTargets.size === 0) {
+    return undefined;
+  }
+
+  const entries = await Promise.all(
+    [...resolvedTargets.entries()].map(async ([text, pending]) => [text, await pending] as const)
+  );
+  const verified = new Map<string, BrowserToolUniqueTarget>();
+
+  for (const [text, resolved] of entries) {
+    if (resolved !== undefined && resolved.kind !== 'ambiguous') {
+      verified.set(text, resolved);
+    }
+  }
+
+  return verified.size === 0 ? undefined : verified;
+};
 
 /** Runs the target and sensitive-step checks, releasing kept node handles on every outcome. */
 const runResolvedPreflight = async (
@@ -930,7 +974,8 @@ const evaluateResolvedPreflight = async (
   input: AgentPreflightInput,
   context: ResolvedPreflightContext
 ): Promise<AgentPreflight> => {
-  const { childSessions, destination, frames, grantClass, mainOrigin, memo, readFrames } = context;
+  const { childSessions, destination, frames, grantClass, mainOrigin, memo, readActionFrames } =
+    context;
   const targetTexts = grantClass === 'navigate' ? [] : targetTextsOf(input.args);
   const resolvedTargets = new Map<string, Promise<BrowserToolResolvedTarget | undefined>>();
   const resolveTarget: TargetResolver = text => {
@@ -985,9 +1030,16 @@ const evaluateResolvedPreflight = async (
     requiredOrigins.add(origin);
   }
 
-  // Firefox's isolated screenshots always capture the full viewport, so a child-frame target still exposes the tab's top document.
-  if (input.toolName === 'browser_take_screenshot' && input.session.isolatedProbe !== undefined) {
+  // Screenshots capture the tab's compositor surface on every backend, and debugger snapshots of non-iframe targets fall back to the main frame.
+  const needsMainDocumentRead =
+    input.toolName === 'browser_take_screenshot' ||
+    (input.toolName === 'browser_snapshot' &&
+      input.session.isolatedProbe === undefined &&
+      primaryTargetFrame?.owner === undefined);
+
+  if (needsMainDocumentRead) {
     requiredOrigins.add(mainOrigin);
+    frameByOrigin.set(mainOrigin, false);
   }
 
   const missing = [...requiredOrigins].filter(
@@ -1004,7 +1056,7 @@ const evaluateResolvedPreflight = async (
     return { failure: { items, kind: 'needs_permission' }, ok: false };
   }
 
-  // The call is granted: only now spend a DOM read on cardinality. A selector that names several elements, or a ref no snapshot holds any more, cannot run, so it is refused plainly with the tool's own error before any sensitive-step ask instead of prompting for a call that would fail.
+  // The call is granted: a selector that names several elements, or a ref no snapshot holds any more, cannot run, so it is refused plainly with the tool's own error before any sensitive-step ask instead of prompting for a call that would fail. Targets were already resolved and memoized during frame resolution; this pass reuses those resolutions.
   const referenceTexts = targetReferencesOf(input.args);
   const resolvedReferences = await Promise.all(referenceTexts.map(text => resolveTarget(text)));
 
@@ -1027,7 +1079,7 @@ const evaluateResolvedPreflight = async (
     return { class: grantClass, ok: true, origin, targetOriginFrame };
   }
 
-  const pageUrl = await pageUrlFor(targetFrame, readFrames);
+  const pageUrl = await pageUrlFor(targetFrame, readActionFrames);
   const sensitive = await sensitiveStepFor({
     args: input.args,
     authorized: input.authorized,
@@ -1042,9 +1094,18 @@ const evaluateResolvedPreflight = async (
     session: input.session,
     toolName: input.toolName,
   });
+  const isDebuggerSession = input.session.isolatedProbe === undefined;
+  const mainFrameId = isDebuggerSession ? mainFrameOf(frames)?.id : undefined;
+  const verifiedTargets = isDebuggerSession
+    ? await collectVerifiedTargets(resolvedTargets)
+    : undefined;
+  const debuggerBindings = {
+    ...(mainFrameId === undefined ? {} : { mainFrameId }),
+    ...(verifiedTargets === undefined ? {} : { verifiedTargets }),
+  };
 
   if (sensitive === undefined) {
-    return { class: grantClass, ok: true, origin, targetOriginFrame };
+    return { class: grantClass, ok: true, origin, targetOriginFrame, ...debuggerBindings };
   }
 
   if (!isOriginGranted(input.authorized, 'act', sensitive.origin)) {
@@ -1076,7 +1137,7 @@ const evaluateResolvedPreflight = async (
     sensitive.element === undefined ? sensitive.origin : (sensitiveFrame?.origin ?? origin);
   const sensitiveStep = { ...sensitive, origin: sensitiveOrigin };
   const binding: StepTokenBinding = {
-    argumentHash: hashBrowserToolArguments(input.args),
+    argumentHash: hashStepTokenArguments(input.args),
     // The refusal reports the element that probed sensitive; the runtime issues the token for that element, so the retry must bind exactly it.
     element: sensitive.element,
     origin: sensitiveOrigin,
@@ -1103,6 +1164,7 @@ const evaluateResolvedPreflight = async (
           token,
         },
         targetOriginFrame,
+        ...debuggerBindings,
       };
     }
   }

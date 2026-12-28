@@ -3,9 +3,12 @@ import { createScanner } from 'jsonc-parser';
 import * as z from 'zod';
 import {
   AgentPermissionFields,
+  compactJsonByteLength,
   MAX_MEMBER_PERMISSION_POLICY_BYTES,
   MAX_PERMISSION_POLICY_BYTES,
+  PERMISSION_POLICY_EXECUTION_OSES,
   permissionPolicyEnvelope,
+  utf8ByteLength,
 } from './permission-policy.schema';
 import {
   AgentPermissionsV2DocumentSchema,
@@ -21,28 +24,33 @@ export const NamedPolicyKindSchema = z.enum([
 ] satisfies NamedOrganizationPolicyKind[]);
 
 export const NAMED_POLICY_SCHEMA_VERSION = 1;
-export const NAMED_POLICY_EXECUTION_OSES = ['linux', 'macos', 'windows'] as const;
+export const NAMED_POLICY_EXECUTION_OSES = PERMISSION_POLICY_EXECUTION_OSES;
 export const MAX_AUTHORED_POLICY_JSON_BYTES = 2 * MAX_PERMISSION_POLICY_BYTES;
-const utf8 = new TextEncoder();
+export const CLIENT_CONFIGURATION_FLAG_KEYS = [
+  'disable_auto_approve',
+  'disable_telemetry',
+  'hide_session_dollar_values',
+  'disable_client_byok',
+] as const;
+
+type ClientConfigurationFlagKey = (typeof CLIENT_CONFIGURATION_FLAG_KEYS)[number];
+
+function clientConfigurationFlagFields<T extends z.ZodType>(flag: T) {
+  return Object.fromEntries(
+    CLIENT_CONFIGURATION_FLAG_KEYS.map(key => [key, flag.optional()])
+  ) as Record<ClientConfigurationFlagKey, z.ZodOptional<T>>;
+}
 
 const agentPermissionSet = z.strictObject(AgentPermissionFields);
 const agentPermissionsDocument = agentPermissionSet.extend({
   by_os: z.partialRecord(z.enum(NAMED_POLICY_EXECUTION_OSES), agentPermissionSet).optional(),
 });
 // False and omission are neutral; neither overrides a restriction from another policy.
-const clientConfigurationDocument = z.strictObject({
-  disable_auto_approve: z.boolean().optional(),
-  disable_telemetry: z.boolean().optional(),
-  hide_session_dollar_values: z.boolean().optional(),
-  disable_client_byok: z.boolean().optional(),
-});
+const clientConfigurationDocument = z.strictObject(clientConfigurationFlagFields(z.boolean()));
 
-export const EffectiveNamedClientConfigurationSchema = z.strictObject({
-  disable_auto_approve: z.literal(true).optional(),
-  disable_telemetry: z.literal(true).optional(),
-  hide_session_dollar_values: z.literal(true).optional(),
-  disable_client_byok: z.literal(true).optional(),
-});
+export const EffectiveNamedClientConfigurationSchema = z.strictObject(
+  clientConfigurationFlagFields(z.literal(true))
+);
 
 const agentPermissionsV1 = z.strictObject({
   kind: z.literal('agent_permissions'),
@@ -82,7 +90,7 @@ export const StoredNamedPolicyV1DocumentSchema = z
     clientConfigurationV1.extend(v1Version),
   ])
   .refine(
-    ({ document }) => utf8.encode(JSON.stringify(document)).length <= MAX_PERMISSION_POLICY_BYTES,
+    ({ document }) => compactJsonByteLength(document) <= MAX_PERMISSION_POLICY_BYTES,
     'Policy too large'
   );
 
@@ -115,7 +123,7 @@ export const NamedMemberPermissionPolicyV2Schema = z
     }),
   ])
   .refine(
-    response => utf8.encode(JSON.stringify(response)).length <= MAX_MEMBER_PERMISSION_POLICY_BYTES,
+    response => compactJsonByteLength(response) <= MAX_MEMBER_PERMISSION_POLICY_BYTES,
     'Effective policy too large'
   );
 
@@ -168,7 +176,7 @@ const strictPolicyJson = z.string().transform((text, ctx) => {
 function boundedPolicyJson(maxBytes: number, message: string) {
   return z
     .string()
-    .refine(text => text.length <= maxBytes && utf8.encode(text).length <= maxBytes, message)
+    .refine(text => text.length <= maxBytes && utf8ByteLength(text) <= maxBytes, message)
     .pipe(strictPolicyJson);
 }
 

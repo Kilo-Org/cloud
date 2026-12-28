@@ -22,6 +22,7 @@ import type { SecretsEnv } from './secrets';
 import type { SecretCrudChallengeBinding } from './signin/secret-crud-confirm';
 import type { PrincipalMintBinding } from './workflow-grants/security-principal';
 import { DEFAULT_ROTATION_PERIOD_MS } from './rotation/config';
+import * as SsoMode from './grants/personal-domain-sso-mode';
 
 const HostSchema = z
   .string()
@@ -55,15 +56,9 @@ const EnvVarsSchema = z
     /** Each switch reads `on` to serve its route; absent or `off` keeps it off. */
     UTS_MCP_ORG_PENDING_INTERACTIONS_MODE: z.enum(['on', 'off']).optional(),
     UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE: z.enum(['on', 'off']).optional(),
-    /**
-     * Personal grants whose primary-email domain requires SSO they do not prove:
-     * `observe` (the default) only logs the cohort, `enforce` refuses the grant.
-     */
-    UTS_PERSONAL_DOMAIN_SSO_MODE: z.enum(['observe', 'enforce']).optional(),
+    /** Personal grants whose primary-email domain requires SSO they do not prove. */
+    UTS_PERSONAL_DOMAIN_SSO_MODE: SsoMode.PersonalDomainSsoModeSchema.optional(),
     UTS_ACCOUNT_IMPORT_BULK_RECEIVER: z.enum(['on', 'off']).optional(),
-    UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE: z.enum(['on', 'off']).optional(),
-    /** The one app user id production's account import and read admit; the same one Web pins. */
-    UTS_ACCOUNT_IMPORT_CANARY_ID: z.string().min(1).optional(),
     DO_JURISDICTION: z.enum(['eu', 'none']),
     PAT_LOOKUP_CONNECTIONS: z
       .string()
@@ -88,9 +83,10 @@ const EnvVarsSchema = z
       .optional(),
     MANAGER_BASE_URL: OriginSchema.optional(),
     /**
-     * The app accounts on the platform-admin staff list, comma separated. It gates the emergency
-     * signing-key removal (`uts:keys.revoke-kid`); an empty list refuses every staff mint and
-     * every removal, so the break-glass route is armed only by naming its operators.
+     * The app accounts on the platform-admin staff list, comma separated. It gates both staff-only
+     * routes — emergency signing-key removal (`uts:keys.revoke-kid`) and credential-recovery clear
+     * — and minting of staff-only scopes; an absent or empty list refuses every staff mint and
+     * both routes, so the break-glass routes are armed only by naming their operators.
      */
     UTS_STAFF_ACCOUNT_IDS: z
       .string()
@@ -109,10 +105,13 @@ const EnvVarsSchema = z
      */
     UTS_DPOP_NONCE_MODE: z.enum(['expand', 'strict']).optional(),
     /**
-     * `on` admits only a device-bound passkey (created without the backup-eligible flag) to a
-     * passkey step-up. Absent or `off` (the default) admits every passkey of the account.
+     * RFC 9449 section 6.1 sender-constrained access tokens. `on` emits `cnf.jkt` and
+     * `token_type: 'DPoP'` on access tokens minted with a verified DPoP proof; absent or `off`
+     * (default) emits Bearer access tokens. Before enabling `on`, every target resource server
+     * must pass the `Request` (or `ctx.dpop`) into `@kilocode/verify` and accept `Authorization:
+     * DPoP`, and first-party clients must present `Authorization: DPoP` with a `DPoP` proof.
      */
-    UTS_STEP_UP_REQUIRE_HARDWARE_PASSKEY: z.enum(['on', 'off']).optional(),
+    UTS_BIND_DPOP_ACCESS_TOKENS: z.enum(['on', 'off']).optional(),
     CLOUDFLARE_API_BASE_URL: OriginSchema.optional(),
     LOGIN_ROTATION_PERIOD_SECONDS: z
       .string()
@@ -193,14 +192,13 @@ export type UtsConfig = {
   /** Serves the mobile organization pending-interactions scope; absent keeps it unserved. */
   mobileOrgPendingInteractions?: true;
   /** Personal-grant domain-SSO handling; absent means `observe` (log only, never refuse). */
-  personalDomainSsoMode?: 'observe' | 'enforce';
+  personalDomainSsoMode?: SsoMode.PersonalDomainSsoMode;
   /** Admits mirror imports through the bulk writer; absent keeps the on-demand writer. */
   accountImportBulkReceiver?: true;
-  /** Enforces the synced SSO domain policy at the account import boundary. */
-  accountImportSsoPolicy?: true;
-  /** Production's one admitted app user id; absent refuses every id there. */
-  accountImportCanaryId?: string;
-  /** The platform-admin staff accounts the emergency key removal admits; absent refuses all. */
+  /**
+   * The platform-admin staff accounts the staff-only routes (emergency key removal and
+   * credential-recovery clear) and staff-only scope mints admit; absent refuses all.
+   */
   staffAccountIds?: ReadonlySet<string>;
   /**
    * Emits an SSO sign-in's `sso_org` claim on interactive access tokens. Absent keeps it off, so
@@ -212,11 +210,8 @@ export type UtsConfig = {
    * issues nonces where the key is readable and checks only the nonces proofs carry.
    */
   dpopNonceStrict?: true;
-  /**
-   * Admits only device-bound passkeys to every passkey step-up (src/signin/passkey/hardware.ts).
-   * Absent admits every passkey of the account, synced or not.
-   */
-  stepUpRequireHardwarePasskey?: true;
+  /** Emits `cnf.jkt` and `token_type: 'DPoP'` on access tokens minted with a verified DPoP proof. */
+  bindDpopAccessTokens?: true;
   /** Who may mint a `/v1` sandbox PAT; absent or empty admits nobody. */
   sandboxV1EnabledIds?: SandboxV1Allowlist;
   patLookupConnections?: number;
@@ -264,8 +259,8 @@ export type Env = {
   UTS_EMIT_SSO_ORG_CLAIM?: string;
   /** `strict` refuses a DPoP proof without a server nonce; absent or `expand` admits it. */
   UTS_DPOP_NONCE_MODE?: string;
-  /** `on` admits only device-bound passkeys to a step-up; absent or `off` admits every passkey. */
-  UTS_STEP_UP_REQUIRE_HARDWARE_PASSKEY?: string;
+  /** `on` emits `cnf.jkt` + `token_type: 'DPoP'` on DPoP-minted access tokens; absent or `off` emits Bearer. */
+  UTS_BIND_DPOP_ACCESS_TOKENS?: string;
   /** `on` admits the MCP organization pending-interactions scopes; absent keeps them unserved. */
   UTS_MCP_ORG_PENDING_INTERACTIONS_MODE?: string;
   /** `on` admits the mobile organization pending-interactions scope; absent keeps it unserved. */
@@ -293,24 +288,25 @@ export type Env = {
   STS_URL?: string;
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
   UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?: string;
-  /** `on` enforces the synced SSO domain policy at the account import boundary. */
-  UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE?: string;
-  /** Exact production registration pairs with approved owned-account evidence. Unset disables continuity. */
-  UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS?: string;
-  /** Digests of the reviewed registration evidence for the registrations this Worker serves. */
-  UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS?: string;
   /**
-   * The one app user id the production account read and import admit.
-   * This is the same `UTS_ACCOUNT_IMPORT_CANARY_ID` Web uses.
+   * Exact production registration pairs with approved owned-account evidence, inline JSON or the
+   * `bundled:production` selector derived from `import-continuity-evidence.json`. Unset disables
+   * continuity.
    */
-  UTS_ACCOUNT_IMPORT_CANARY_ID?: string;
+  UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS?: string;
+  /**
+   * Digests of the reviewed registration evidence for the registrations this Worker serves, inline
+   * JSON or `bundled:production`.
+   */
+  UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS?: string;
   /** Development only: origin of a stand-in Cloudflare API for the local end-to-end run. */
   CLOUDFLARE_API_BASE_URL?: string;
   /** Development only: the rotation period in seconds. */
   LOGIN_ROTATION_PERIOD_SECONDS?: string;
   /**
    * The identity store's primary Hyperdrive config, bound once the environment's identity store is
-   * provisioned. `identityStoreBinding` (src/grants/binding.ts) is the only reader.
+   * provisioned. `identityStoreBinding` (src/grants/binding.ts) is the shared reader; some modules
+   * also read `env.IDENTITY_STORE` directly.
    */
   IDENTITY_STORE?: Hyperdrive;
   /** Dedicated primary Hyperdrive for the account-import route. Never falls back to IDENTITY_STORE. */
@@ -318,9 +314,11 @@ export type Env = {
   /**
    * The identity store's operator Hyperdrive config (logins `uts_kid_revoker_a`/`_b` inheriting
    * the `uts_kid_revoker` capability role of 0048 — never `uts_owner`, which is NOLOGIN), bound once the
-   * environment provisions it; it serves the emergency signing-key revocation write only
-   * (design 5.7) and never falls back to IDENTITY_STORE. `operatorStoreBinding`
-   * (src/grants/binding.ts) is the only reader.
+   * environment provisions it; it serves the emergency signing-key revocation write
+   * (`uts.revoke_signing_key`) and credential-recovery quarantine clear
+   * (`uts.clear_credential_recovery`) (design 5.7), and never falls back to IDENTITY_STORE.
+   * `operatorStoreBinding` (src/grants/binding.ts) is the only reader; both staff routes fail
+   * closed while it is absent.
    */
   IDENTITY_STORE_OPERATOR?: Hyperdrive;
   /**
@@ -340,7 +338,7 @@ export type Env = {
   /** Development only: origin of a stand-in secrets manager for the local end-to-end run. */
   MANAGER_BASE_URL?: string;
   /**
-   * The public keys of the web BFF `kilo-web` (`KiloWebClientJwksSchema`): one or two Ed25519
+   * The public keys of the web BFF `kilo-web` (`KiloWebClientJwksSchema`): one or two Ed25519 or P-384
    * JWKs as JSON. `kilo-web` is served only where it is set (src/bff/client-auth.ts).
    */
   KILO_WEB_CLIENT_JWKS?: string;
@@ -398,22 +396,16 @@ export function readConfig(env: Env): UtsConfig {
     ...(vars.UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE === 'on'
       ? { mobileOrgPendingInteractions: true as const }
       : {}),
-    personalDomainSsoMode: vars.UTS_PERSONAL_DOMAIN_SSO_MODE ?? 'observe',
+    personalDomainSsoMode: SsoMode.resolvePersonalDomainSsoMode(vars.UTS_PERSONAL_DOMAIN_SSO_MODE),
     ...(vars.UTS_ACCOUNT_IMPORT_BULK_RECEIVER === 'on'
       ? { accountImportBulkReceiver: true as const }
       : {}),
-    ...(vars.UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE === 'on'
-      ? { accountImportSsoPolicy: true as const }
-      : {}),
-    ...(vars.UTS_ACCOUNT_IMPORT_CANARY_ID === undefined
-      ? {}
-      : { accountImportCanaryId: vars.UTS_ACCOUNT_IMPORT_CANARY_ID }),
+
     staffAccountIds: new Set(vars.UTS_STAFF_ACCOUNT_IDS ?? []),
     ...(vars.UTS_EMIT_SSO_ORG_CLAIM === 'on' ? { emitSsoOrgClaim: true as const } : {}),
     ...(vars.UTS_DPOP_NONCE_MODE === 'strict' ? { dpopNonceStrict: true as const } : {}),
-    ...(vars.UTS_STEP_UP_REQUIRE_HARDWARE_PASSKEY === 'on'
-      ? { stepUpRequireHardwarePasskey: true as const }
-      : {}),
+    ...(vars.UTS_BIND_DPOP_ACCESS_TOKENS === 'on' ? { bindDpopAccessTokens: true as const } : {}),
+
     sandboxV1EnabledIds: readSandboxV1Allowlist(vars.SANDBOX_V1_ENABLED_IDS),
     managerBaseUrl: vars.MANAGER_BASE_URL ?? null,
     loginRotation:

@@ -1,7 +1,7 @@
-import { afterEach, describe, expect, it } from '@jest/globals';
-import { db, pool } from '@kilocode/web-shared/lib/drizzle';
+import { afterEach, describe, expect, it, jest } from '@jest/globals';
+import { Client, db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { kilocode_users, security_audit_log } from '@kilocode/db/schema';
+import { kilocode_users, security_audit_log, security_findings } from '@kilocode/db/schema';
 import { SecurityAuditLogAction, SecurityAuditLogActorType } from '@kilocode/db/schema-types';
 import { inArray } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
@@ -216,6 +216,221 @@ describe('normalizeSecurityAgentAuditReportPeriod', () => {
 });
 
 describe('getSecurityAgentAuditReport', () => {
+  it('uses one scan pass and one combined finding-context query for an exact page-size multiple', async () => {
+    const owner = await createIntegrationOwner();
+    const findingId = randomUUID();
+    const occurredAt = new Date(Date.now() - 1_000).toISOString();
+    const eventIds = Array.from({ length: SECURITY_AGENT_AUDIT_REPORT_PAGE_SIZE }, () =>
+      randomUUID()
+    );
+
+    await db.insert(security_audit_log).values(
+      eventIds.map(id => ({
+        id,
+        owned_by_user_id: owner.id,
+        actor_type: SecurityAuditLogActorType.System,
+        action: SecurityAuditLogAction.FindingCreated,
+        resource_type: 'security_finding',
+        resource_id: findingId,
+        finding_id: findingId,
+        occurred_at: occurredAt,
+        finding_snapshot: findingSnapshot(findingId),
+      }))
+    );
+
+    const querySpy = jest.spyOn(Client.prototype, 'query');
+    let report: SecurityAgentAuditReport | undefined;
+    let statements: string[] = [];
+    try {
+      report = await getSecurityAgentAuditReport({
+        owner,
+        input: { startDate: dateOnly(occurredAt), endDate: dateOnly(occurredAt) },
+        isRequestingUserKiloAdmin: false,
+      });
+      statements = querySpy.mock.calls.map((call: unknown[]) => {
+        const first = call[0];
+        if (typeof first === 'string') return first;
+        if (first && typeof first === 'object' && 'text' in first) {
+          const text = (first as { text?: unknown }).text;
+          return typeof text === 'string' ? text : '';
+        }
+        return '';
+      });
+    } finally {
+      querySpy.mockRestore();
+    }
+    if (!report) throw new Error('Audit report was not produced');
+    const selects = statements.filter(statement => /^\s*(select|with)\b/i.test(statement));
+    const setLocalStatements = statements.filter(statement =>
+      /^\s*set\s+local\s+statement_timeout\b/i.test(statement)
+    );
+
+    expect(report.summary.activityCount).toBe(SECURITY_AGENT_AUDIT_REPORT_PAGE_SIZE);
+    expect(selects).toHaveLength(3);
+    expect(setLocalStatements).toHaveLength(1);
+    expect(selects.some(statement => /\bcount\s*\(/i.test(statement))).toBe(false);
+    expect(
+      selects.filter(
+        statement =>
+          /security_audit_log/i.test(statement) &&
+          /order by/i.test(statement) &&
+          !/full outer join/i.test(statement)
+      )
+    ).toHaveLength(1);
+    const findingContextStatements = selects.filter(statement =>
+      /full outer join/i.test(statement)
+    );
+    expect(findingContextStatements).toHaveLength(1);
+    const findingContextSql = findingContextStatements[0] ?? '';
+    expect(findingContextSql.match(/=\s*ANY\(\$\d+::uuid\[\]\)/gi) ?? []).toHaveLength(2);
+    expect(findingContextSql.match(/=\s*ANY\(\$\d+::text\[\]\)/gi) ?? []).toHaveLength(1);
+  }, 20_000);
+
+  it('enforces the event budget at the limit and rejects one event over it', async () => {
+    const owner = await createIntegrationOwner();
+    const findingId = randomUUID();
+    const occurredAt = new Date(Date.now() - 1_000).toISOString();
+    const eventIds = Array.from({ length: SECURITY_AGENT_AUDIT_REPORT_MAX_EVENTS + 1 }, () =>
+      randomUUID()
+    );
+    const input = { startDate: dateOnly(occurredAt), endDate: dateOnly(occurredAt) };
+
+    for (let offset = 0; offset < SECURITY_AGENT_AUDIT_REPORT_MAX_EVENTS; offset += 500) {
+      const chunk = eventIds.slice(
+        offset,
+        Math.min(offset + 500, SECURITY_AGENT_AUDIT_REPORT_MAX_EVENTS)
+      );
+      await db.insert(security_audit_log).values(
+        chunk.map(id => ({
+          id,
+          owned_by_user_id: owner.id,
+          actor_type: SecurityAuditLogActorType.System,
+          action: SecurityAuditLogAction.FindingCreated,
+          resource_type: 'security_finding',
+          resource_id: findingId,
+          finding_id: findingId,
+          occurred_at: occurredAt,
+          finding_snapshot: findingSnapshot(findingId),
+        }))
+      );
+    }
+
+    const atLimitReport = await getSecurityAgentAuditReport({
+      owner,
+      input,
+      isRequestingUserKiloAdmin: false,
+    });
+    expect(atLimitReport.summary.activityCount).toBe(SECURITY_AGENT_AUDIT_REPORT_MAX_EVENTS);
+
+    await db.insert(security_audit_log).values({
+      id: eventIds[SECURITY_AGENT_AUDIT_REPORT_MAX_EVENTS],
+      owned_by_user_id: owner.id,
+      actor_type: SecurityAuditLogActorType.System,
+      action: SecurityAuditLogAction.FindingCreated,
+      resource_type: 'security_finding',
+      resource_id: findingId,
+      finding_id: findingId,
+      occurred_at: occurredAt,
+      finding_snapshot: findingSnapshot(findingId),
+    });
+
+    await expect(
+      getSecurityAgentAuditReport({
+        owner,
+        input,
+        isRequestingUserKiloAdmin: false,
+      })
+    ).rejects.toMatchObject({
+      name: 'SecurityAgentAuditReportQueryError',
+      stage: 'budget',
+    });
+  }, 60_000);
+
+  it('combines current finding metadata with deleted findings that have no current row', async () => {
+    const owner = await createIntegrationOwner();
+    const currentFindingId = randomUUID();
+    const deletedFindingId = randomUUID();
+    const occurredAt = new Date(Date.now() - 1_000).toISOString();
+    const deletedAt = new Date().toISOString();
+
+    await db.insert(security_findings).values({
+      id: currentFindingId,
+      owned_by_user_id: owner.id,
+      repo_full_name: 'kilo/current-finding-test',
+      source: 'dependabot',
+      source_id: `current-${randomUUID()}`,
+      severity: 'medium',
+      package_name: 'lodash',
+      package_ecosystem: 'npm',
+      title: 'Current finding title',
+      status: 'open',
+      cwe_ids: ['improper-neutralization'],
+      cvss_score: '7.5',
+      first_detected_at: occurredAt,
+    });
+    await db.insert(security_audit_log).values([
+      {
+        id: randomUUID(),
+        owned_by_user_id: owner.id,
+        actor_type: SecurityAuditLogActorType.System,
+        action: SecurityAuditLogAction.FindingCreated,
+        resource_type: 'security_finding',
+        resource_id: currentFindingId,
+        finding_id: currentFindingId,
+        occurred_at: occurredAt,
+        finding_snapshot: null,
+      },
+      {
+        id: randomUUID(),
+        owned_by_user_id: owner.id,
+        actor_type: SecurityAuditLogActorType.System,
+        action: SecurityAuditLogAction.FindingCreated,
+        resource_type: 'security_finding',
+        resource_id: deletedFindingId,
+        finding_id: deletedFindingId,
+        occurred_at: occurredAt,
+        finding_snapshot: findingSnapshot(deletedFindingId),
+      },
+      {
+        id: randomUUID(),
+        owned_by_user_id: owner.id,
+        actor_type: SecurityAuditLogActorType.System,
+        action: SecurityAuditLogAction.FindingDeleted,
+        resource_type: 'security_finding',
+        resource_id: deletedFindingId,
+        finding_id: deletedFindingId,
+        occurred_at: deletedAt,
+        finding_snapshot: findingSnapshot(deletedFindingId),
+      },
+    ]);
+
+    const report = await getSecurityAgentAuditReport({
+      owner,
+      input: { startDate: dateOnly(occurredAt), endDate: dateOnly(occurredAt) },
+      isRequestingUserKiloAdmin: false,
+    });
+    const currentFinding = report.findings.find(finding => finding.findingId === currentFindingId);
+    const deletedFinding = report.findings.find(finding => finding.findingId === deletedFindingId);
+
+    expect(currentFinding).toMatchObject({
+      source: 'dependabot',
+      repository: 'kilo/current-finding-test',
+      title: 'Current finding title',
+      severity: 'medium',
+      status: 'open',
+      packageName: 'lodash',
+      packageEcosystem: 'npm',
+      cweIds: ['improper-neutralization'],
+      cvssScore: '7.5',
+      firstDetectedAt: occurredAt,
+      deleted: false,
+    });
+    expect(deletedFinding).toMatchObject({
+      deleted: true,
+      title: 'Snapshot report pagination test',
+    });
+  }, 20_000);
+
   it('scans more than one page of same-timestamp events without gaps or duplicates', async () => {
     const owner = await createIntegrationOwner();
     const findingId = randomUUID();
@@ -238,28 +453,62 @@ describe('getSecurityAgentAuditReport', () => {
       }))
     );
 
-    const report = await getSecurityAgentAuditReport({
-      owner,
-      input: { startDate: dateOnly(occurredAt), endDate: dateOnly(occurredAt) },
-      isRequestingUserKiloAdmin: false,
-    });
+    const querySpy = jest.spyOn(Client.prototype, 'query');
+    let report: SecurityAgentAuditReport | undefined;
+    let statements: string[] = [];
+    try {
+      report = await getSecurityAgentAuditReport({
+        owner,
+        input: { startDate: dateOnly(occurredAt), endDate: dateOnly(occurredAt) },
+        isRequestingUserKiloAdmin: false,
+      });
+      statements = querySpy.mock.calls.map((call: unknown[]) => {
+        const first = call[0];
+        if (typeof first === 'string') return first;
+        if (first && typeof first === 'object' && 'text' in first) {
+          const text = (first as { text?: unknown }).text;
+          return typeof text === 'string' ? text : '';
+        }
+        return '';
+      });
+    } finally {
+      querySpy.mockRestore();
+    }
+    if (!report) throw new Error('Audit report was not produced');
     const scannedEventIds = report.findings.flatMap(finding =>
       finding.events.map(event => event.id)
+    );
+    const orderedAuditScans = statements.filter(
+      statement =>
+        /^\s*(select|with)\b/i.test(statement) &&
+        /security_audit_log/i.test(statement) &&
+        /order by/i.test(statement) &&
+        !/full outer join/i.test(statement)
+    );
+    const setLocalStatements = statements.filter(statement =>
+      /^\s*set\s+local\s+statement_timeout\b/i.test(statement)
     );
 
     expect(report.summary.activityCount).toBe(SECURITY_AGENT_AUDIT_REPORT_PAGE_SIZE + 1);
     expect(scannedEventIds).toEqual([...eventIds].sort());
     expect(new Set(scannedEventIds).size).toBe(SECURITY_AGENT_AUDIT_REPORT_PAGE_SIZE + 1);
+    expect(orderedAuditScans).toHaveLength(1);
+    expect(orderedAuditScans[0]).toMatch(/\blimit\s+\$?\d+/i);
+    expect(statements.some(statement => /\bcount\s*\(/i.test(statement))).toBe(false);
+    expect(setLocalStatements).toHaveLength(1);
   }, 20_000);
 
   it('uses latest recorded state through cutoff without adding out-of-period events', async () => {
     const owner = await createIntegrationOwner();
     const fixedFindingId = randomUUID();
     const deletedFindingId = randomUUID();
+    const nullSnapshotDeletedFindingId = randomUUID();
     const fixedInitialEventId = randomUUID();
     const deletedInitialEventId = randomUUID();
+    const nullSnapshotDeletedInitialEventId = randomUUID();
     const fixedEventId = randomUUID();
     const deletedEventId = randomUUID();
+    const nullSnapshotDeletedEventId = randomUUID();
     const inPeriodAt = new Date();
     inPeriodAt.setUTCDate(inPeriodAt.getUTCDate() - 2);
     inPeriodAt.setUTCHours(10, 0, 0, 0);
@@ -299,6 +548,21 @@ describe('getSecurityAgentAuditReport', () => {
         },
       },
       {
+        id: nullSnapshotDeletedInitialEventId,
+        owned_by_user_id: owner.id,
+        actor_type: SecurityAuditLogActorType.System,
+        action: SecurityAuditLogAction.FindingCreated,
+        resource_type: 'security_finding',
+        resource_id: nullSnapshotDeletedFindingId,
+        finding_id: nullSnapshotDeletedFindingId,
+        occurred_at: inPeriodAt.toISOString(),
+        finding_snapshot: {
+          ...findingSnapshot(nullSnapshotDeletedFindingId),
+          fixed_at: null,
+          sla_due_at: deadline,
+        },
+      },
+      {
         id: fixedEventId,
         owned_by_user_id: owner.id,
         actor_type: SecurityAuditLogActorType.System,
@@ -329,6 +593,17 @@ describe('getSecurityAgentAuditReport', () => {
           sla_due_at: deadline,
         },
       },
+      {
+        id: nullSnapshotDeletedEventId,
+        owned_by_user_id: owner.id,
+        actor_type: SecurityAuditLogActorType.System,
+        action: SecurityAuditLogAction.FindingDeleted,
+        resource_type: 'security_finding',
+        resource_id: nullSnapshotDeletedFindingId,
+        finding_id: nullSnapshotDeletedFindingId,
+        occurred_at: afterPeriodAt.toISOString(),
+        finding_snapshot: null,
+      },
     ]);
 
     const report = await getSecurityAgentAuditReport({
@@ -341,8 +616,11 @@ describe('getSecurityAgentAuditReport', () => {
     });
     const fixedFinding = report.findings.find(finding => finding.findingId === fixedFindingId);
     const deletedFinding = report.findings.find(finding => finding.findingId === deletedFindingId);
+    const nullSnapshotDeletedFinding = report.findings.find(
+      finding => finding.findingId === nullSnapshotDeletedFindingId
+    );
 
-    expect(report.summary.activityCount).toBe(2);
+    expect(report.summary.activityCount).toBe(3);
     expect(fixedFinding).toMatchObject({
       status: 'fixed',
       deleted: false,
@@ -363,6 +641,18 @@ describe('getSecurityAgentAuditReport', () => {
       },
     });
     expect(deletedFinding?.events.map(event => event.id)).toEqual([deletedInitialEventId]);
+    expect(nullSnapshotDeletedFinding).toMatchObject({
+      status: 'open',
+      deleted: true,
+      sla: {
+        status: 'unknown',
+        deadline,
+        reason: 'deleted_without_terminal_timestamp',
+      },
+    });
+    expect(nullSnapshotDeletedFinding?.events.map(event => event.id)).toEqual([
+      nullSnapshotDeletedInitialEventId,
+    ]);
   });
 
   it('excludes an event committed after its snapshot and includes it in a fresh report', async () => {
@@ -539,7 +829,7 @@ describe('getSecurityAgentAuditReport', () => {
         // backstop at the request deadline.
         await expect(reportPromise).rejects.toMatchObject({
           name: 'SecurityAgentAuditReportQueryError',
-          stage: 'count',
+          stage: 'scan',
         });
         const elapsedMs = Date.now() - startedAt;
         expect(elapsedMs).toBeGreaterThanOrEqual(budgetMs - 150);
@@ -606,6 +896,245 @@ describe('buildSecurityAgentAuditReportFromRows', () => {
       byAction: {},
     });
     expect(report.findings).toEqual([]);
+  });
+
+  it('filters findings server-side while preserving period totals and complete timelines', () => {
+    const matchingFindingId = '00000000-0000-4000-8000-000000000011';
+    const otherFindingId = '00000000-0000-4000-8000-000000000012';
+    const thirdFindingId = '00000000-0000-4000-8000-000000000013';
+    const severityMismatchFindingId = '00000000-0000-4000-8000-000000000014';
+    const repositoryMismatchFindingId = '00000000-0000-4000-8000-000000000015';
+    const report = buildSecurityAgentAuditReportFromRows({
+      owner: {
+        type: 'organization',
+        id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        displayName: 'Acme',
+      },
+      period,
+      generatedAt: '2026-06-12T15:00:00.000Z',
+      dataThrough: '2026-06-12T15:00:00.000Z',
+      isRequestingUserKiloAdmin: false,
+      filters: { severity: 'high', state: 'ignored', repoFullName: 'kilo/web' },
+      rows: [
+        row({
+          id: '00000000-0000-4000-8000-000000000003',
+          finding_id: matchingFindingId,
+          resource_id: matchingFindingId,
+          action: SecurityAuditLogAction.FindingDismissed,
+          occurred_at: '2026-06-03T10:00:00.000Z',
+          effective_at: '2026-06-03T10:00:00.000Z',
+          finding_snapshot: {
+            finding_id: matchingFindingId,
+            source: 'dependabot',
+            source_id: '42',
+            repo_full_name: 'kilo/web',
+            title: 'Matching finding',
+            severity: 'high',
+            status: 'ignored',
+          },
+        }),
+        row({
+          id: '00000000-0000-4000-8000-000000000002',
+          finding_id: matchingFindingId,
+          resource_id: matchingFindingId,
+          action: SecurityAuditLogAction.FindingCreated,
+          occurred_at: '2026-06-01T10:00:00.000Z',
+          effective_at: '2026-06-01T10:00:00.000Z',
+          finding_snapshot: null,
+        }),
+        row({
+          id: '00000000-0000-4000-8000-000000000004',
+          finding_id: otherFindingId,
+          resource_id: otherFindingId,
+          occurred_at: '2026-06-02T10:00:00.000Z',
+          effective_at: '2026-06-02T10:00:00.000Z',
+          finding_snapshot: {
+            finding_id: otherFindingId,
+            source: 'dependabot',
+            source_id: '43',
+            repo_full_name: 'kilo/api',
+            title: 'Low severity finding',
+            severity: 'low',
+            status: 'open',
+          },
+        }),
+        row({
+          id: '00000000-0000-4000-8000-000000000005',
+          finding_id: thirdFindingId,
+          resource_id: thirdFindingId,
+          occurred_at: '2026-06-02T11:00:00.000Z',
+          effective_at: '2026-06-02T11:00:00.000Z',
+          finding_snapshot: {
+            finding_id: thirdFindingId,
+            source: 'dependabot',
+            source_id: '44',
+            repo_full_name: 'kilo/web',
+            title: 'Open high severity finding',
+            severity: 'high',
+            status: 'open',
+          },
+        }),
+        row({
+          id: '00000000-0000-4000-8000-000000000006',
+          finding_id: severityMismatchFindingId,
+          resource_id: severityMismatchFindingId,
+          occurred_at: '2026-06-02T12:00:00.000Z',
+          effective_at: '2026-06-02T12:00:00.000Z',
+          finding_snapshot: {
+            finding_id: severityMismatchFindingId,
+            source: 'dependabot',
+            source_id: '45',
+            repo_full_name: 'kilo/web',
+            title: 'Dismissed low severity finding',
+            severity: 'low',
+            status: 'ignored',
+          },
+        }),
+        row({
+          id: '00000000-0000-4000-8000-000000000007',
+          finding_id: repositoryMismatchFindingId,
+          resource_id: repositoryMismatchFindingId,
+          occurred_at: '2026-06-02T13:00:00.000Z',
+          effective_at: '2026-06-02T13:00:00.000Z',
+          finding_snapshot: {
+            finding_id: repositoryMismatchFindingId,
+            source: 'dependabot',
+            source_id: '46',
+            repo_full_name: 'kilo/api',
+            title: 'Dismissed high severity finding',
+            severity: 'high',
+            status: 'ignored',
+          },
+        }),
+      ],
+    });
+
+    expect(report.findings.map(finding => finding.findingId)).toEqual([matchingFindingId]);
+    expect(report.findings[0]?.events.map(event => event.id)).toEqual([
+      '00000000-0000-4000-8000-000000000002',
+      '00000000-0000-4000-8000-000000000003',
+    ]);
+    expect(report.summary).toEqual({
+      findingCount: 1,
+      activityCount: 2,
+      bySeverity: { critical: 0, high: 1, medium: 0, low: 0 },
+      byAction: {
+        'security.finding.created': 1,
+        'security.finding.dismissed': 1,
+      },
+    });
+    expect(report.totalFindingCount).toBe(5);
+    expect(report.availableRepositories).toEqual(['kilo/api', 'kilo/web']);
+  });
+
+  it('matches deleted, superseded, and dismissed display states with precedence', () => {
+    const deletedFindingId = '00000000-0000-4000-8000-000000000021';
+    const supersededFindingId = '00000000-0000-4000-8000-000000000022';
+    const dismissedFindingId = '00000000-0000-4000-8000-000000000023';
+    const openFindingId = '00000000-0000-4000-8000-000000000025';
+    const fixedFindingId = '00000000-0000-4000-8000-000000000026';
+    const rows = [
+      row({
+        id: '00000000-0000-4000-8000-000000000001',
+        finding_id: deletedFindingId,
+        resource_id: deletedFindingId,
+        finding_snapshot: {
+          finding_id: deletedFindingId,
+          repo_full_name: 'kilo/web',
+          title: 'Deleted finding',
+          severity: 'high',
+          status: 'open',
+        },
+      }),
+      row({
+        id: '00000000-0000-4000-8000-000000000002',
+        finding_id: supersededFindingId,
+        resource_id: supersededFindingId,
+        finding_snapshot: {
+          finding_id: supersededFindingId,
+          repo_full_name: 'kilo/web',
+          title: 'Superseded finding',
+          severity: 'high',
+          status: 'ignored',
+          canonical_finding_id: '00000000-0000-4000-8000-000000000024',
+        },
+      }),
+      row({
+        id: '00000000-0000-4000-8000-000000000003',
+        finding_id: dismissedFindingId,
+        resource_id: dismissedFindingId,
+        finding_snapshot: {
+          finding_id: dismissedFindingId,
+          repo_full_name: 'kilo/web',
+          title: 'Dismissed finding',
+          severity: 'high',
+          status: 'ignored',
+        },
+      }),
+      row({
+        id: '00000000-0000-4000-8000-000000000004',
+        finding_id: openFindingId,
+        resource_id: openFindingId,
+        finding_snapshot: {
+          finding_id: openFindingId,
+          repo_full_name: 'kilo/web',
+          title: 'Open finding',
+          severity: 'high',
+          status: 'open',
+        },
+      }),
+      row({
+        id: '00000000-0000-4000-8000-000000000005',
+        finding_id: fixedFindingId,
+        resource_id: fixedFindingId,
+        finding_snapshot: {
+          finding_id: fixedFindingId,
+          repo_full_name: 'kilo/web',
+          title: 'Fixed finding',
+          severity: 'high',
+          status: 'fixed',
+        },
+      }),
+    ];
+    const baseParams = {
+      owner: {
+        type: 'organization' as const,
+        id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        displayName: 'Acme',
+      },
+      period,
+      generatedAt: '2026-06-12T15:00:00.000Z',
+      dataThrough: '2026-06-12T15:00:00.000Z',
+      isRequestingUserKiloAdmin: false,
+      rows,
+      cutoffStates: [
+        {
+          findingId: deletedFindingId,
+          snapshot: {
+            repo_full_name: 'kilo/web',
+            title: 'Deleted finding',
+            severity: 'high',
+            status: 'open',
+          },
+          deleted: true,
+        },
+      ],
+    };
+
+    const findIds = (
+      state: 'deleted' | 'superseded' | 'ignored' | 'dismissed' | 'open' | 'fixed' | 'closed'
+    ) =>
+      buildSecurityAgentAuditReportFromRows({ ...baseParams, filters: { state } }).findings.map(
+        finding => finding.findingId
+      );
+
+    expect(findIds('deleted')).toEqual([deletedFindingId]);
+    expect(findIds('superseded')).toEqual([supersededFindingId]);
+    expect(findIds('ignored')).toEqual([dismissedFindingId]);
+    expect(findIds('dismissed')).toEqual([dismissedFindingId]);
+    expect(findIds('open')).toEqual([openFindingId]);
+    expect(findIds('fixed')).toEqual([fixedFindingId]);
+    expect(findIds('closed').toSorted()).toEqual([dismissedFindingId, fixedFindingId].toSorted());
   });
 
   it('groups events deterministically, masks internal actors, and labels legacy rows', () => {
@@ -1297,6 +1826,131 @@ describe('buildSecurityAgentAuditReportFromRows', () => {
       deadline: '2026-06-08T08:00:00.000Z',
       reason: 'ignored_or_superseded_without_terminal_time',
     });
+  });
+});
+
+describe('securityAgentAuditReportSerializedByteLength', () => {
+  it('matches Buffer.byteLength(JSON.stringify(report)) across JSON edge cases', () => {
+    const report = {
+      ascii: 'plain text',
+      escaped: 'quote " backslash \\ newline\n tab\t carriage\r backspace\b formfeed\f',
+      controls: '\u0000\u0001\u001f',
+      unicode: 'héllo 世界 🚀',
+      surrogatePair: '\ud83d\ude80',
+      loneHighSurrogate: '\ud800',
+      loneLowSurrogate: '\udfff',
+      numbers: [0, -0, 1.5, -1e-7, 1e21, Number.NaN, Infinity, -Infinity],
+      booleans: [true, false, null],
+      omitted: { undefinedValue: undefined, fn: () => 1, symbol: Symbol('x'), kept: 'yes' },
+      arrayValues: [undefined, () => 1, Symbol('x'), null],
+      toJSON: {
+        toJSON(key: string) {
+          return { key, nested: { toJSON: () => 'inner' } };
+        },
+      },
+      keyEscape: { 'a"\\\n\u0001': 'value' },
+    };
+
+    for (const value of [report, 'text', 42, null, true]) {
+      expect(
+        securityAgentAuditReportSerializedByteLength(value as unknown as SecurityAgentAuditReport)
+      ).toBe(Buffer.byteLength(JSON.stringify(value), 'utf8'));
+    }
+  });
+
+  it('enforces byte budget without JSON.stringify or traversing past the limit', () => {
+    let laterReads = 0;
+    const report = {
+      payload: 'x'.repeat(SECURITY_AGENT_AUDIT_REPORT_MAX_SERIALIZED_BYTES),
+      get later() {
+        laterReads += 1;
+        return 'never reached';
+      },
+    } as unknown as SecurityAgentAuditReport;
+
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+    try {
+      let thrown: unknown;
+      try {
+        assertSecurityAgentAuditReportSerializedByteBudget(report);
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(SecurityAgentAuditReportQueryError);
+      expect((thrown as SecurityAgentAuditReportQueryError).stage).toBe('budget');
+      expect(stringifySpy).not.toHaveBeenCalled();
+      expect(laterReads).toBe(0);
+    } finally {
+      stringifySpy.mockRestore();
+    }
+  });
+});
+
+describe('audit report evidence selection', () => {
+  it('does not traverse evidence subtrees for actions without allowed fields', () => {
+    const beforeState = new Proxy({} as Record<string, unknown>, {
+      ownKeys() {
+        throw new Error('before_state should not be traversed');
+      },
+      getOwnPropertyDescriptor() {
+        throw new Error('before_state should not be traversed');
+      },
+      get() {
+        throw new Error('before_state should not be traversed');
+      },
+    });
+
+    const report = buildSecurityAgentAuditReportFromRows({
+      owner: {
+        type: 'organization',
+        id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        displayName: 'Acme',
+      },
+      period,
+      generatedAt: '2026-06-12T15:00:00.000Z',
+      dataThrough: '2026-06-12T15:00:00.000Z',
+      isRequestingUserKiloAdmin: false,
+      rows: [
+        row({
+          action: SecurityAuditLogAction.FindingCreated,
+          before_state: beforeState,
+        }),
+      ],
+    });
+
+    expect(report.findings[0].events[0].beforeState).toBeNull();
+  });
+
+  it('ignores discarded evidence properties when selecting allowed fields', () => {
+    let discardedReads = 0;
+    const beforeState = {
+      status: 'open',
+      get discarded() {
+        discardedReads += 1;
+        return { secret: 'traversed' };
+      },
+    };
+
+    const report = buildSecurityAgentAuditReportFromRows({
+      owner: {
+        type: 'organization',
+        id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        displayName: 'Acme',
+      },
+      period,
+      generatedAt: '2026-06-12T15:00:00.000Z',
+      dataThrough: '2026-06-12T15:00:00.000Z',
+      isRequestingUserKiloAdmin: false,
+      rows: [
+        row({
+          action: SecurityAuditLogAction.FindingStatusChange,
+          before_state: beforeState,
+        }),
+      ],
+    });
+
+    expect(report.findings[0].events[0].beforeState).toEqual({ status: 'open' });
+    expect(discardedReads).toBe(0);
   });
 });
 

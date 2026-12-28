@@ -1,17 +1,21 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { parseEnv } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runCli } from '../cli';
 import { computeReconcilePlan, ProtectedVarConflictError } from '../diff';
 import { loadManifest } from '../load';
-import { reconcileRemoteTargets } from '../reconcile';
+import { reconcileRemoteTargets, selectRemoteTargets, selectWorkerTargets } from '../reconcile';
+import {
+  isRemoteTargetDefinition,
+  isRemoteTargetKind,
+  REMOTE_TARGET_KINDS,
+  TargetDefinitionSchema,
+} from '../schema';
 import { BEGIN_CATALOG_MARKER, END_CATALOG_MARKER, spliceEnvironmentCatalog } from './docs';
 import { applyEasPlan, readEasPlainVars, type EasTargetScope } from './eas';
 import { applyGithubPlan, readGithubVariables } from './github';
 import { RemoteApiError } from './http';
-import { formatDotenvValue, renderLocalDotenv } from './local-dev';
 import { applyVercelPlan, readVercelProductionPlainVars } from './vercel';
 
 const tempDirs: string[] = [];
@@ -22,23 +26,6 @@ afterEach(() => {
     if (dir) fs.rmSync(dir, { recursive: true, force: true });
   }
 });
-
-/** Mirrors dev/local/env-sync/parse.ts `stripEnvQuotes` for true consumer round-trip verification. */
-function parseDevLocalDotenvLine(line: string): [string, string] {
-  const eq = line.indexOf('=');
-  const key = line.slice(0, eq).trim();
-  const raw = line.slice(eq + 1).trim();
-  if (raw.startsWith('"') && raw.endsWith('"')) {
-    return [
-      key,
-      raw.slice(1, -1).replace(/\\(["\\n])/g, (_m, ch: string) => (ch === 'n' ? '\n' : ch)),
-    ];
-  }
-  if (raw.startsWith("'") && raw.endsWith("'")) {
-    return [key, raw.slice(1, -1)];
-  }
-  return [key, raw.startsWith('#') ? '' : raw.replace(/\s+#.*$/, '').trim()];
-}
 
 describe('GitHub adapter & HTTP retry policy', () => {
   it('follows Link pagination with per_page=30, retries 403 rate limits, stops if Retry-After exceeds budget, validates before deleting, and handles quota replacement', async () => {
@@ -247,6 +234,28 @@ describe('GitHub adapter & HTTP retry policy', () => {
       'POST /repos/Kilo-Org/cloud/actions/variables',
     ]);
   });
+
+  it('reports a failed POST create as not retryable without retrying ambiguous 500', async () => {
+    const scope = { kind: 'github-repo' as const, repository: 'Kilo-Org/cloud' };
+    const plan = computeReconcilePlan({
+      targetId: 'github:repo',
+      desired: new Map([['NEW_VAR', 'fresh']]),
+      current: new Map(),
+    });
+    let postCalls = 0;
+    const error = await applyGithubPlan(scope, plan, {
+      token: '',
+      retry: {
+        fetch: async () => {
+          postCalls++;
+          return new Response('server error', { status: 500 });
+        },
+      },
+    }).catch((err: unknown) => err);
+    expect(postCalls).toBe(1);
+    expect(error).toBeInstanceOf(RemoteApiError);
+    expect(error).toMatchObject({ status: 500, retryable: false });
+  });
 });
 
 describe('Vercel adapter', () => {
@@ -423,6 +432,62 @@ describe('Vercel adapter', () => {
       })
     ).rejects.toThrow(/no longer an eligible/);
     expect(reclassifiedCalls).toEqual(['GET']);
+  });
+
+  it('issues one GET per non-empty mutation phase for multi-key batches and aborts the phase before any write if one record is ineligible', async () => {
+    const scope = { projectId: 'prj_batch', projectName: 'kilocode-app' };
+    const makeEnvs = () => [
+      { id: 'env_a', key: 'API_A', value: 'old-a', type: 'plain', target: ['production'] },
+      { id: 'env_b', key: 'API_B', value: 'old-b', type: 'plain', target: ['production'] },
+      { id: 'env_c', key: 'OLD_A', value: 'x', type: 'plain', target: ['production'] },
+      { id: 'env_d', key: 'OLD_B', value: 'y', type: 'plain', target: ['production'] },
+    ];
+    let liveEnvs = makeEnvs();
+    const calls: Array<{ method: string; path: string; body?: unknown }> = [];
+    const fakeFetch = async (url: string, init?: RequestInit): Promise<Response> => {
+      const method = init?.method ?? 'GET';
+      calls.push({
+        method,
+        path: new URL(url).pathname,
+        body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined,
+      });
+      if (method === 'GET') return Response.json({ envs: liveEnvs });
+      return Response.json({});
+    };
+    const deps = { token: 'v_tok', retry: { fetch: fakeFetch, sleep: async () => undefined } };
+    const read = await readVercelProductionPlainVars(scope, deps);
+    calls.length = 0;
+
+    const plan = computeReconcilePlan({
+      targetId: 'vercel:batch',
+      desired: new Map([
+        ['API_A', 'new-a'],
+        ['API_B', 'new-b'],
+      ]),
+      current: read.current,
+      skippedSecrets: read.skippedProtected,
+    });
+    expect(plan.updates.map(op => op.key).sort()).toEqual(['API_A', 'API_B']);
+    expect(plan.deletes.map(op => op.key).sort()).toEqual(['OLD_A', 'OLD_B']);
+
+    await applyVercelPlan(scope, plan, read.records, deps);
+    expect(calls.filter(call => call.method === 'GET')).toHaveLength(2);
+    expect(calls.filter(call => call.method === 'PATCH')).toHaveLength(2);
+    expect(calls.filter(call => call.method === 'DELETE')).toHaveLength(2);
+    expect(calls[0]?.method).toBe('GET');
+    expect(calls.slice(1, 3).every(call => call.method === 'PATCH')).toBe(true);
+    expect(calls[3]?.method).toBe('GET');
+    expect(calls.slice(4, 6).every(call => call.method === 'DELETE')).toBe(true);
+
+    // Make the second update ineligible; no PATCH from that phase may run.
+    liveEnvs = makeEnvs();
+    liveEnvs[1] = { ...liveEnvs[1]!, type: 'encrypted' };
+    calls.length = 0;
+    await expect(applyVercelPlan(scope, plan, read.records, deps)).rejects.toThrow(
+      /no longer an eligible/
+    );
+    expect(calls.filter(call => call.method === 'GET')).toHaveLength(1);
+    expect(calls.filter(call => call.method === 'PATCH')).toHaveLength(0);
   });
 });
 
@@ -663,6 +728,178 @@ describe('EAS GraphQL adapter', () => {
         },
       })
     ).rejects.toThrow(/unverified mutation acknowledgment/);
+  });
+
+  it('batches pre-mutation revalidation to one filtered query per phase and aborts before writes on ineligible records or account mismatch', async () => {
+    const projectId = '2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4';
+    const scope: EasTargetScope = {
+      projectId,
+      scope: 'project',
+      environments: ['production'],
+    };
+    const vars = (recordScope = 'PROJECT') => [
+      {
+        id: 'ev_a',
+        name: 'API_A',
+        value: 'old-a',
+        environments: ['production'],
+        scope: recordScope,
+        visibility: 'PUBLIC',
+        type: 'STRING',
+      },
+      {
+        id: 'ev_b',
+        name: 'API_B',
+        value: 'old-b',
+        environments: ['production'],
+        scope: recordScope,
+        visibility: 'PUBLIC',
+        type: 'STRING',
+      },
+      {
+        id: 'ev_c',
+        name: 'OLD_A',
+        value: 'x',
+        environments: ['production'],
+        scope: recordScope,
+        visibility: 'PUBLIC',
+        type: 'STRING',
+      },
+      {
+        id: 'ev_d',
+        name: 'OLD_B',
+        value: 'y',
+        environments: ['production'],
+        scope: recordScope,
+        visibility: 'PUBLIC',
+        type: 'STRING',
+      },
+    ];
+    let liveVars = vars();
+    let liveOwnerId = 'owner_1';
+    const requests: Array<{ query: string; variables: Record<string, unknown> }> = [];
+    const fakeFetch = async (_url: string, init?: RequestInit): Promise<Response> => {
+      const payload = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as {
+        query: string;
+        variables: Record<string, unknown>;
+      };
+      requests.push(payload);
+      if (payload.query.includes('EnvironmentVariablesByAppId')) {
+        if (payload.variables.shared === true) {
+          return Response.json({
+            data: {
+              app: {
+                byId: {
+                  id: projectId,
+                  ownerAccount: {
+                    id: liveOwnerId,
+                    name: 'kilocode',
+                    environmentVariables: liveVars,
+                  },
+                },
+              },
+            },
+          });
+        }
+        return Response.json({
+          data: { app: { byId: { id: projectId, environmentVariables: liveVars } } },
+        });
+      }
+      if (payload.query.includes('UpdateEnvironmentVariable')) {
+        const input = payload.variables.input as { id: string; value: string };
+        const item = vars().find(v => v.id === input.id)!;
+        return Response.json({
+          data: {
+            environmentVariable: {
+              updateEnvironmentVariable: {
+                id: item.id,
+                name: item.name,
+                visibility: 'PUBLIC',
+                type: 'STRING',
+                scope: 'PROJECT',
+                environments: ['production'],
+              },
+            },
+          },
+        });
+      }
+      if (payload.query.includes('DeleteEnvironmentVariable')) {
+        return Response.json({
+          data: {
+            environmentVariable: {
+              deleteEnvironmentVariable: { id: String(payload.variables.id) },
+            },
+          },
+        });
+      }
+      return Response.json({ data: null });
+    };
+    const deps = {
+      expoToken: 'expo_tok',
+      retry: { fetch: fakeFetch, sleep: async () => undefined },
+    };
+    const read = await readEasPlainVars(scope, deps);
+    requests.length = 0;
+
+    const plan = computeReconcilePlan({
+      targetId: 'eas:batch',
+      desired: new Map([
+        ['API_A', 'new-a'],
+        ['API_B', 'new-b'],
+      ]),
+      current: read.current,
+      skippedSecrets: read.skippedProtected,
+    });
+    await applyEasPlan(scope, plan, read, { ...deps, allowDelete: true });
+
+    const listRequests = requests.filter(r => r.query.includes('EnvironmentVariablesByAppId'));
+    expect(listRequests).toHaveLength(2);
+    expect(listRequests[0]?.variables.filterNames).toEqual(['API_A', 'API_B']);
+    expect(listRequests[1]?.variables.filterNames).toEqual(['OLD_A', 'OLD_B']);
+    expect(requests.filter(r => r.query.includes('UpdateEnvironmentVariable'))).toHaveLength(2);
+    expect(requests.filter(r => r.query.includes('DeleteEnvironmentVariable'))).toHaveLength(2);
+    expect(requests).toHaveLength(6);
+
+    // Ineligible record in the update batch aborts before any update mutation runs.
+    liveVars = vars();
+    liveVars[1] = { ...liveVars[1]!, visibility: 'SECRET' };
+    requests.length = 0;
+    await expect(applyEasPlan(scope, plan, read, { ...deps, allowDelete: true })).rejects.toThrow(
+      /no longer an eligible/
+    );
+    expect(requests.filter(r => r.query.includes('EnvironmentVariablesByAppId'))).toHaveLength(1);
+    expect(requests.filter(r => r.query.includes('UpdateEnvironmentVariable'))).toHaveLength(0);
+    expect(requests.filter(r => r.query.includes('DeleteEnvironmentVariable'))).toHaveLength(0);
+
+    // Account mismatch in a shared batch also aborts before any mutation runs.
+    liveVars = vars('SHARED');
+    liveOwnerId = 'owner_1';
+    const sharedScope: EasTargetScope = {
+      projectId,
+      scope: 'shared',
+      accountName: 'kilocode',
+      environments: ['production'],
+    };
+    const sharedRead = await readEasPlainVars(sharedScope, deps);
+    const sharedPlan = computeReconcilePlan({
+      targetId: 'eas:shared-batch',
+      desired: new Map([
+        ['API_A', 'new-a'],
+        ['API_B', 'new-b'],
+        ['OLD_A', 'x'],
+        ['OLD_B', 'y'],
+      ]),
+      current: sharedRead.current,
+      skippedSecrets: sharedRead.skippedProtected,
+    });
+    liveOwnerId = 'owner_2';
+    requests.length = 0;
+    await expect(applyEasPlan(sharedScope, sharedPlan, sharedRead, deps)).rejects.toThrow(
+      /no longer an eligible/
+    );
+    expect(requests.filter(r => r.query.includes('EnvironmentVariablesByAppId'))).toHaveLength(1);
+    const mutations = requests.filter(r => !r.query.includes('EnvironmentVariablesByAppId'));
+    expect(mutations).toHaveLength(0);
   });
 
   it.each([
@@ -998,13 +1235,10 @@ vars:
     expect(mutations).toHaveLength(0);
 
     // Phase-1 preflight must also block ALL earlier writes when a later GitHub env target exceeds the 100-var quota.
+    // loadManifest rejects over-quota manifests now, so construct the resolved target maps directly to
+    // exercise the remote adapter preflight guard.
     const quotaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-config-quota-preflight-'));
     tempDirs.push(quotaDir);
-    const overQuotaVarsYaml = Array.from(
-      { length: 101 },
-      (_, i) =>
-        `  ENV_V_${String(i)}:\n    description: Var ${String(i)}\n    production: "1"\n    targets: [github:env]`
-    ).join('\n');
     fs.writeFileSync(
       path.join(quotaDir, 'env.yaml'),
       `
@@ -1022,12 +1256,28 @@ vars:
     description: Valid Vercel var appearing before over-quota GitHub env.
     production: val
     targets: [vercel:app]
-${overQuotaVarsYaml}
+  GH_FIRST:
+    description: Valid GitHub var to keep the env target declared.
+    production: "1"
+    targets: [github:env]
 `,
       'utf8'
     );
     const quotaMutations: string[] = [];
     const quotaManifest = loadManifest(path.join(quotaDir, 'env.yaml'));
+    const quotaGithubTarget = quotaManifest.targets.get('github:env');
+    if (!quotaGithubTarget) throw new Error('missing github:env target');
+    for (let i = 0; i < 100; i += 1) {
+      const key = `ENV_V_${String(i)}`;
+      quotaGithubTarget.production.set(key, {
+        key,
+        canonicalKey: key,
+        sourceFile: 'env.yaml',
+        description: `Var ${String(i)}`,
+        value: '1',
+        json: false,
+      });
+    }
     await expect(
       reconcileRemoteTargets({
         manifest: quotaManifest,
@@ -1049,26 +1299,6 @@ ${overQuotaVarsYaml}
       })
     ).rejects.toThrow(/100-variable quota/);
     expect(quotaMutations).toHaveLength(0);
-  });
-
-  it('round-trips dotenv values identically through BOTH Node util.parseEnv and dev/local/env-sync', () => {
-    const cases: Array<[string, string]> = [
-      ['SIMPLE', 'https://app.kilo.ai'],
-      ['WITH_TAB', 'col1\tcol2'],
-      ['WITH_HASH', 'val # not a comment'],
-      ['WITH_DBL_QUOTE', 'say "hi"'],
-      ['WITH_SINGLE_AND_NL', "it's\nmultiline"],
-      ['EMPTY', ''],
-    ];
-    for (const [k, v] of cases) {
-      const line = `${k}=${formatDotenvValue(v)}`;
-      expect(parseDevLocalDotenvLine(line)).toEqual([k, v]);
-      expect(parseEnv(`${line}\n`)[k]).toBe(v);
-    }
-
-    // Combined single-quote + double-quote cannot round-trip identically in Node parseEnv and stripEnvQuotes.
-    expect(() => formatDotenvValue(`both ' and "`)).toThrow();
-    expect(renderLocalDotenv([{ key: 'A', value: '1', description: 'd' }])).toContain('A=1');
   });
 
   it('escapes backticks & empty values in docs, rejects inapplicable --target BEFORE writing docs, and blocks dangling symlinks', async () => {
@@ -1375,5 +1605,320 @@ vars:
     const pagesChange = changes.find(change => change.targetId === 'worker:pages');
     expect(pagesChange?.plan?.updates).toEqual([]);
     expect(pagesChange?.plan?.hasChanges).toBe(false);
+  });
+
+  it('fails closed on duplicate wrangler blocks whose effective vars drifted', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-config-duplicate-blocks-'));
+    tempDirs.push(dir);
+    fs.mkdirSync(path.join(dir, 'config/env'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'services/demo'), { recursive: true });
+    const wranglerSource = `{
+  "name": "demo",
+  "vars": { "APP_URL": "https://app.kilo.ai" },
+  "vars": { "APP_URL": "https://drifted.example" },
+}
+`;
+    const wranglerFile = path.join(dir, 'services/demo/wrangler.jsonc');
+    fs.writeFileSync(wranglerFile, wranglerSource, 'utf8');
+    fs.writeFileSync(
+      path.join(dir, 'config/env/env.yaml'),
+      `
+targets:
+  worker:demo:
+    kind: worker
+    wranglerPath: services/demo/wrangler.jsonc
+vars:
+  APP_URL:
+    description: App URL.
+    production: https://app.kilo.ai
+    targets: [worker:demo]
+`,
+      'utf8'
+    );
+    const io = {
+      stdout: () => undefined,
+      stderr: () => undefined,
+    };
+    await expect(runCli(['check-files', '--repo-root', dir], io)).rejects.toThrow(
+      /wrangler\.jsonc/
+    );
+    await expect(runCli(['sync-files', '--repo-root', dir], io)).rejects.toThrow(/wrangler\.jsonc/);
+    expect(fs.readFileSync(wranglerFile, 'utf8')).toBe(wranglerSource);
+  });
+});
+
+describe('reconcileRemoteTargets bounded parallel remote reads', () => {
+  function writeGithubManifest(dir: string, names: string[]): string {
+    const targetLines = names
+      .map(name => `  github:${name}:\n    kind: github-repo\n    repository: Kilo-Org/${name}`)
+      .join('\n');
+    const manifestPath = path.join(dir, 'env.yaml');
+    fs.writeFileSync(
+      manifestPath,
+      `
+targets:
+${targetLines}
+vars:
+  SHARED:
+    description: Shared var.
+    production: value
+    targets: [${names.map(name => `github:${name}`).join(', ')}]
+`,
+      'utf8'
+    );
+    return manifestPath;
+  }
+
+  it('reads targets concurrently within the concurrency bound and preserves manifest order when reads finish out of order', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-config-parallel-'));
+    tempDirs.push(dir);
+    const names = ['one', 'two', 'three', 'four'];
+    const manifest = loadManifest(writeGithubManifest(dir, names));
+    const delays = new Map([
+      ['one', 40],
+      ['two', 30],
+      ['three', 20],
+      ['four', 10],
+    ]);
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let requested: string[] = [];
+    const fakeFetch = async (url: string): Promise<Response> => {
+      const repo = /\/repos\/Kilo-Org\/([^/]+)\/actions\/variables/.exec(url)?.[1];
+      if (!repo) throw new Error(`unexpected url ${url}`);
+      requested.push(repo);
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        await new Promise(resolve => setTimeout(resolve, delays.get(repo) ?? 0));
+        return Response.json({ total_count: 0, variables: [] });
+      } finally {
+        inFlight -= 1;
+      }
+    };
+    const options = {
+      manifest,
+      repoRoot: dir,
+      apply: false,
+      auth: {
+        githubToken: 'ghs_tok',
+        retry: { fetch: fakeFetch, sleep: async () => undefined },
+      },
+    };
+
+    const plans = await reconcileRemoteTargets(options);
+    expect(plans.map(plan => plan.targetId)).toEqual(names.map(name => `github:${name}`));
+    expect(maxInFlight).toBe(4);
+    expect([...requested].sort()).toEqual([...names].sort());
+
+    inFlight = 0;
+    maxInFlight = 0;
+    requested = [];
+    const boundedPlans = await reconcileRemoteTargets({ ...options, readConcurrency: 2 });
+    expect(boundedPlans.map(plan => plan.targetId)).toEqual(names.map(name => `github:${name}`));
+    expect(maxInFlight).toBe(2);
+    expect(requested).toHaveLength(4);
+  });
+
+  it('stops claiming targets after a read failure, throws the earliest manifest-index error, and performs zero mutations', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-config-fail-closed-'));
+    tempDirs.push(dir);
+    const names = ['one', 'two', 'three', 'four'];
+    const manifest = loadManifest(writeGithubManifest(dir, names));
+    const requested: string[] = [];
+    const mutations: string[] = [];
+
+    const fakeFetch = async (url: string, init?: RequestInit): Promise<Response> => {
+      const method = init?.method ?? 'GET';
+      if (method !== 'GET') mutations.push(`${method} ${url}`);
+      const repo = /\/repos\/Kilo-Org\/([^/]+)\/actions\/variables/.exec(url)?.[1] ?? '';
+      requested.push(repo);
+      if (repo === 'one') {
+        await new Promise(resolve => setTimeout(resolve, 30));
+        return new Response('nope', { status: 400 });
+      }
+      if (repo === 'two') {
+        await new Promise(resolve => setTimeout(resolve, 10));
+        return new Response('nope', { status: 400 });
+      }
+      return Response.json({ total_count: 0, variables: [] });
+    };
+
+    await expect(
+      reconcileRemoteTargets({
+        manifest,
+        repoRoot: dir,
+        apply: true,
+        readConcurrency: 2,
+        auth: {
+          githubToken: 'ghs_tok',
+          retry: { fetch: fakeFetch, sleep: async () => undefined },
+        },
+      })
+    ).rejects.toThrow(/GitHub list variables failed \(400\) for Kilo-Org\/one/);
+    expect(mutations).toHaveLength(0);
+    expect([...requested].sort()).toEqual(['one', 'two']);
+    expect(requested).not.toContain('three');
+    expect(requested).not.toContain('four');
+  });
+
+  it('validates required tokens for all selected targets before any remote read and returns [] for empty selections', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-config-token-preflight-'));
+    tempDirs.push(dir);
+    const manifestPath = path.join(dir, 'env.yaml');
+    fs.writeFileSync(
+      manifestPath,
+      `
+targets:
+  github:one:
+    kind: github-repo
+    repository: Kilo-Org/one
+  vercel:app:
+    kind: vercel
+    projectName: kilocode-app
+    projectId: prj_123
+vars:
+  SHARED:
+    description: Shared var.
+    production: value
+    targets: [github:one, vercel:app]
+`,
+      'utf8'
+    );
+    const manifest = loadManifest(manifestPath);
+    const calls: string[] = [];
+    const retry = {
+      fetch: async (url: string) => {
+        calls.push(url);
+        return Response.json({ total_count: 0, variables: [] });
+      },
+      sleep: async () => undefined,
+    };
+
+    await expect(
+      reconcileRemoteTargets({
+        manifest,
+        repoRoot: dir,
+        apply: false,
+        auth: { githubToken: 'ghs_tok', retry },
+      })
+    ).rejects.toThrow(/VERCEL_TOKEN is required to reconcile target 'vercel:app'/);
+    expect(calls).toHaveLength(0);
+
+    const empty = await reconcileRemoteTargets({
+      manifest,
+      repoRoot: dir,
+      apply: false,
+      auth: { retry },
+      targetFilter: new Set(['no:such-target']),
+    });
+    expect(empty).toEqual([]);
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe('canonical remote target kinds and selection', () => {
+  it('validates remote kinds through the canonical schema guards', () => {
+    expect(REMOTE_TARGET_KINDS).toEqual(['github-repo', 'github-env', 'vercel', 'eas']);
+    for (const kind of REMOTE_TARGET_KINDS) {
+      expect(isRemoteTargetKind(kind)).toBe(true);
+    }
+    expect(isRemoteTargetKind('github')).toBe(false);
+    expect(isRemoteTargetKind('worker')).toBe(false);
+    expect(isRemoteTargetKind('local')).toBe(false);
+
+    const remoteKinds = new Set<string>(REMOTE_TARGET_KINDS);
+    const definitions = [
+      { kind: 'github-repo', repository: 'Kilo-Org/cloud' },
+      { kind: 'github-env', repository: 'Kilo-Org/cloud', environment: 'production' },
+      { kind: 'vercel', projectName: 'app', projectId: 'prj_123' },
+      { kind: 'eas', projectId: '00000000-0000-4000-8000-000000000001' },
+      { kind: 'worker', wranglerPath: 'services/one/wrangler.jsonc' },
+      { kind: 'local', file: '.env.local' },
+    ];
+    for (const raw of definitions) {
+      const parsed = TargetDefinitionSchema.parse(raw);
+      expect(isRemoteTargetDefinition(parsed)).toBe(remoteKinds.has(parsed.kind));
+    }
+  });
+
+  it('selects remote and worker targets in manifest order with shared filter semantics', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-config-target-selection-'));
+    tempDirs.push(dir);
+    fs.writeFileSync(
+      path.join(dir, 'env.yaml'),
+      `
+targets:
+  github:repo:
+    kind: github-repo
+    repository: Kilo-Org/cloud
+  worker:first:
+    kind: worker
+    wranglerPath: services/one/wrangler.jsonc
+  vercel:app:
+    kind: vercel
+    projectName: app
+    projectId: prj_123
+  local:dev:
+    kind: local
+    file: .env.local
+  worker:second:
+    kind: worker
+    wranglerPath: services/two/wrangler.jsonc
+vars:
+  SHARED:
+    description: Shared var.
+    production: value
+    targets: [github:repo, vercel:app, worker:first, worker:second]
+`,
+      'utf8'
+    );
+    const manifest = loadManifest(path.join(dir, 'env.yaml'));
+
+    expect(selectRemoteTargets(manifest).map(target => target.id)).toEqual([
+      'github:repo',
+      'vercel:app',
+    ]);
+    expect(
+      selectRemoteTargets(manifest, { kindFilter: new Set(['vercel']) }).map(target => target.id)
+    ).toEqual(['vercel:app']);
+    expect(
+      selectRemoteTargets(manifest, {
+        targetFilter: new Set(['github:repo', 'vercel:app']),
+        kindFilter: new Set(['github-repo']),
+      }).map(target => target.id)
+    ).toEqual(['github:repo']);
+    expect(
+      selectRemoteTargets(manifest, {
+        targetFilter: new Set(['github:repo']),
+        kindFilter: new Set(['vercel']),
+      })
+    ).toEqual([]);
+
+    expect(selectWorkerTargets(manifest).map(target => target.id)).toEqual([
+      'worker:first',
+      'worker:second',
+    ]);
+    expect(
+      selectWorkerTargets(manifest, {
+        targetFilter: new Set(['worker:second']),
+      }).map(target => target.id)
+    ).toEqual(['worker:second']);
+
+    const fakeFetch = async (): Promise<Response> =>
+      Response.json({ total_count: 0, variables: [] });
+    const plans = await reconcileRemoteTargets({
+      manifest,
+      repoRoot: dir,
+      apply: false,
+      targetFilter: new Set(['github:repo', 'vercel:app']),
+      kindFilter: new Set(['github-repo']),
+      auth: {
+        githubToken: 'example-auth-value',
+        retry: { fetch: fakeFetch, sleep: async () => undefined },
+      },
+    });
+    expect(plans.map(plan => plan.targetId)).toEqual(['github:repo']);
   });
 });

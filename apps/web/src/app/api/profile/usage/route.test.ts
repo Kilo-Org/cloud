@@ -3,7 +3,14 @@ import { randomUUID } from 'crypto';
 import { NextRequest } from 'next/server';
 import { TRPCError } from '@trpc/server';
 import { and, desc, eq, gte, isNull, lt, sql, type SQL } from 'drizzle-orm';
-import { microdollar_usage, type User } from '@kilocode/db/schema';
+import {
+  microdollar_usage,
+  organization_memberships,
+  organization_sso_domains,
+  type User,
+} from '@kilocode/db/schema';
+import type * as EffectiveMembershipModule from '@kilocode/web-shared/lib/organizations/effective-membership';
+import type * as OrganizationSsoPolicyModule from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
@@ -17,7 +24,9 @@ import { clearUsageCoverageCacheForTest, getUsageCoverage } from '@/lib/usage-an
 import { rebuildUsageDailyDay, usageDailyDaysToBuild } from '@/lib/usage-daily-rollup';
 import { rebuildUsageHourlyHour } from '@/lib/usage-hourly-rollup';
 import { recordUsageHours } from '@/tests/helpers/usage-hourly.helper';
-import { getDateThreshold, type Period } from '@/routers/user-router';
+import { TimePeriodSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
+import { getDateThreshold, PeriodSchema, type Period } from '@/routers/user-router';
+import { readProfileUsage } from '@/lib/profile-usage';
 import { GET } from './route';
 
 jest.mock('@kilocode/web-shared/lib/user/server');
@@ -27,7 +36,68 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   logExceptInTest: jest.fn(),
 }));
 
+let mockFailLoadEffectiveMembershipRows: Error | null = null;
+let mockFailLoadEffectiveMembershipRowsForUser: Error | null = null;
+let mockFailResolveEffectiveOrganizationSsoPolicy: Error | null = null;
+let mockFailResolveEffectiveOrganizationSsoPolicies: Error | null = null;
+
+jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => {
+  const actual = jest.requireActual<typeof EffectiveMembershipModule>(
+    '@kilocode/web-shared/lib/organizations/effective-membership'
+  );
+  return {
+    ...actual,
+    loadEffectiveMembershipRows: (
+      ...args: Parameters<typeof actual.loadEffectiveMembershipRows>
+    ) => {
+      if (mockFailLoadEffectiveMembershipRows) {
+        return Promise.reject(mockFailLoadEffectiveMembershipRows);
+      }
+      return actual.loadEffectiveMembershipRows(...args);
+    },
+    loadEffectiveMembershipRowsForUser: (
+      ...args: Parameters<typeof actual.loadEffectiveMembershipRowsForUser>
+    ) => {
+      if (mockFailLoadEffectiveMembershipRowsForUser) {
+        return Promise.reject(mockFailLoadEffectiveMembershipRowsForUser);
+      }
+      return actual.loadEffectiveMembershipRowsForUser(...args);
+    },
+  };
+});
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => {
+  const actual = jest.requireActual<typeof OrganizationSsoPolicyModule>(
+    '@kilocode/web-shared/lib/organizations/organization-sso-policy'
+  );
+  return {
+    ...actual,
+    resolveEffectiveOrganizationSsoPolicy: (
+      ...args: Parameters<typeof actual.resolveEffectiveOrganizationSsoPolicy>
+    ) => {
+      if (mockFailResolveEffectiveOrganizationSsoPolicy) {
+        return Promise.reject(mockFailResolveEffectiveOrganizationSsoPolicy);
+      }
+      return actual.resolveEffectiveOrganizationSsoPolicy(...args);
+    },
+    resolveEffectiveOrganizationSsoPolicies: (
+      ...args: Parameters<typeof actual.resolveEffectiveOrganizationSsoPolicies>
+    ) => {
+      if (mockFailResolveEffectiveOrganizationSsoPolicies) {
+        return Promise.reject(mockFailResolveEffectiveOrganizationSsoPolicies);
+      }
+      return actual.resolveEffectiveOrganizationSsoPolicies(...args);
+    },
+  };
+});
+
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
+
+afterEach(() => {
+  mockFailLoadEffectiveMembershipRows = null;
+  mockFailLoadEffectiveMembershipRowsForUser = null;
+  mockFailResolveEffectiveOrganizationSsoPolicy = null;
+  mockFailResolveEffectiveOrganizationSsoPolicies = null;
+});
 
 let userId: string;
 let organizationA: string;
@@ -64,9 +134,13 @@ function authenticateAs(credential: Credential, id: string = userId) {
   });
 }
 
+async function responseFor(query: string): Promise<Response> {
+  return GET(new NextRequest(`https://example.test/api/profile/usage?${query}`));
+}
+
 async function usageTotal(viewType: string): Promise<number> {
   const response = await GET(
-    new NextRequest(`http://localhost:3000/api/profile/usage?period=all&viewType=${viewType}`)
+    new NextRequest(`https://example.test/api/profile/usage?period=all&viewType=${viewType}`)
   );
   expect(response.status).toBe(200);
   const { usage } = (await response.json()) as { usage: { total_cost: number }[] };
@@ -122,6 +196,316 @@ describe('GET /api/profile/usage', () => {
     }
   );
 
+  it('rejects an organization viewType that is not a UUID before authenticating', async () => {
+    authenticateAs('legacy');
+
+    const response = await responseFor('period=all&viewType=not-a-uuid');
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'Invalid organization ID' });
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+  });
+
+  it.each(['personal', 'all'])(
+    'rejects a signed organization credential requesting the %s view with 403 org_mismatch',
+    async viewType => {
+      authenticateAs('legacy');
+      mockedGetUserFromAuth.mockResolvedValue({
+        user: { id: userId } as User,
+        authFailedResponse: null,
+        signedOrganizationId: organizationA,
+      });
+
+      const response = await responseFor(`period=all&viewType=${viewType}`);
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: 'org_mismatch' });
+    }
+  );
+
+  it('rejects a signed organization credential requesting another organization', async () => {
+    authenticateAs('legacy');
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: userId } as User,
+      authFailedResponse: null,
+      signedOrganizationId: organizationA,
+    });
+
+    const response = await responseFor(`period=all&viewType=${organizationB}`);
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'org_mismatch' });
+  });
+
+  it('rejects a non-member requesting an organization view', async () => {
+    const otherUser = await insertTestUser();
+    const otherOrganization = await createTestOrganization('Other Org', otherUser.id, 0);
+    authenticateAs('legacy');
+
+    const response = await responseFor(`period=all&viewType=${otherOrganization.id}`);
+
+    expect(response.status).toBe(403);
+  });
+
+  it('rejects a member removed from the organization', async () => {
+    await db
+      .delete(organization_memberships)
+      .where(
+        and(
+          eq(organization_memberships.kilo_user_id, userId),
+          eq(organization_memberships.organization_id, organizationA)
+        )
+      );
+    authenticateAs('legacy');
+
+    const response = await responseFor(`period=all&viewType=${organizationA}`);
+
+    expect(response.status).toBe(403);
+  });
+
+  it('rejects a legacy bearer requesting an SSO-required organization with 403 sso_required', async () => {
+    await db
+      .insert(organization_sso_domains)
+      .values({ organization_id: organizationA, domain: `sso-${randomUUID()}.example.com` });
+    authenticateAs('legacy');
+
+    const response = await responseFor(`period=all&viewType=${organizationA}`);
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'sso_required' });
+  });
+
+  it('admits a browser session whose SSO provenance matches a required organization policy', async () => {
+    await db
+      .insert(organization_sso_domains)
+      .values({ organization_id: organizationA, domain: `sso-${randomUUID()}.example.com` });
+    authenticateAs('uts-cookie');
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: userId } as User,
+      authFailedResponse: null,
+      browserSessionFamily: 'uts',
+      webSessionId: randomUUID(),
+      ssoSourceOrganizationId: organizationA,
+    });
+
+    expect(await usageTotal(organizationA)).toBe(ORGANIZATION_A_COST);
+  });
+
+  it('normalizes an uppercase organization UUID before authenticating and authorizing', async () => {
+    await db
+      .insert(organization_sso_domains)
+      .values({ organization_id: organizationA, domain: `sso-${randomUUID()}.example.com` });
+    authenticateAs('uts-cookie');
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: userId } as User,
+      authFailedResponse: null,
+      browserSessionFamily: 'uts',
+      webSessionId: randomUUID(),
+      ssoSourceOrganizationId: organizationA,
+      signedOrganizationId: organizationA.toUpperCase(),
+    });
+
+    const response = await responseFor(`period=all&viewType=${organizationA.toUpperCase()}`);
+
+    expect(response.status).toBe(200);
+    const { usage } = (await response.json()) as { usage: { total_cost: number }[] };
+    expect(usage.reduce((sum, row) => sum + row.total_cost, 0)).toBe(ORGANIZATION_A_COST);
+    expect(mockedGetUserFromAuth).toHaveBeenCalledWith({
+      adminOnly: false,
+      uts: {
+        scope: KILO_API_UTS_SCOPES.profileRead,
+        organizationId: organizationA.toLowerCase(),
+      },
+    });
+  });
+
+  it('rejects a browser session whose SSO provenance is for another organization', async () => {
+    await db
+      .insert(organization_sso_domains)
+      .values({ organization_id: organizationA, domain: `sso-${randomUUID()}.example.com` });
+    authenticateAs('uts-cookie');
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: userId } as User,
+      authFailedResponse: null,
+      browserSessionFamily: 'uts',
+      webSessionId: randomUUID(),
+      ssoSourceOrganizationId: organizationB,
+    });
+
+    const response = await responseFor(`period=all&viewType=${organizationA}`);
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({ error: 'sso_required' });
+  });
+
+  it('excludes SSO-restricted and removed organizations from the all view for legacy credentials', async () => {
+    await db
+      .insert(organization_sso_domains)
+      .values({ organization_id: organizationA, domain: `sso-${randomUUID()}.example.com` });
+    await db
+      .delete(organization_memberships)
+      .where(
+        and(
+          eq(organization_memberships.kilo_user_id, userId),
+          eq(organization_memberships.organization_id, organizationB)
+        )
+      );
+    authenticateAs('legacy');
+
+    expect(await usageTotal('all')).toBe(PERSONAL_COST);
+  });
+
+  it('excludes an SSO-restricted organization from the all view while another organization is admitted', async () => {
+    await db
+      .insert(organization_sso_domains)
+      .values({ organization_id: organizationA, domain: `sso-${randomUUID()}.example.com` });
+    authenticateAs('legacy');
+
+    expect(await usageTotal('all')).toBe(PERSONAL_COST + ORGANIZATION_B_COST);
+  });
+
+  it('excludes a removed organization from the all view while another membership remains admitted', async () => {
+    await db
+      .delete(organization_memberships)
+      .where(
+        and(
+          eq(organization_memberships.kilo_user_id, userId),
+          eq(organization_memberships.organization_id, organizationB)
+        )
+      );
+    authenticateAs('legacy');
+
+    expect(await usageTotal('all')).toBe(PERSONAL_COST + ORGANIZATION_A_COST);
+  });
+
+  it('admits only the SSO-restricted organization matching a browser session provenance in the all view', async () => {
+    await db.insert(organization_sso_domains).values([
+      { organization_id: organizationA, domain: `sso-${randomUUID()}.example.com` },
+      { organization_id: organizationB, domain: `sso-${randomUUID()}.example.com` },
+    ]);
+    authenticateAs('uts-cookie');
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: userId } as User,
+      authFailedResponse: null,
+      browserSessionFamily: 'uts',
+      webSessionId: randomUUID(),
+      ssoSourceOrganizationId: organizationA,
+    });
+
+    expect(await usageTotal('all')).toBe(PERSONAL_COST + ORGANIZATION_A_COST);
+  });
+
+  it('filters a mixed-case duplicate organization subset in readProfileUsage', async () => {
+    const coverage = await getUsageCoverage();
+    const usage = await readProfileUsage(db, {
+      userId,
+      scope: {
+        kind: 'personal_and_organizations',
+        organizationIds: [organizationA.toUpperCase(), organizationA, organizationA.toLowerCase()],
+      },
+      since: null,
+      groupBy: {},
+      coverage,
+    });
+
+    expect(usage.reduce((sum, row) => sum + row.total_cost, 0)).toBe(
+      PERSONAL_COST + ORGANIZATION_A_COST
+    );
+  });
+
+  it.each(['personal', 'all'])(
+    'rejects bot credentials on the %s view with 403',
+    async viewType => {
+      authenticateAs('legacy');
+      mockedGetUserFromAuth.mockResolvedValue({
+        user: { id: userId, is_bot: true } as User,
+        authFailedResponse: null,
+      });
+
+      const response = await responseFor(`period=all&viewType=${viewType}`);
+
+      expect(response.status).toBe(403);
+    }
+  );
+
+  it('admits a bot credential requesting its service-account organization', async () => {
+    authenticateAs('legacy');
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: userId, is_bot: true } as User,
+      authFailedResponse: null,
+      organizationId: organizationA,
+    });
+
+    expect(await usageTotal(organizationA)).toBe(ORGANIZATION_A_COST);
+  });
+
+  it.each<[string, () => string | undefined]>([
+    ['a different organization', () => organizationB],
+    ['no organization', () => undefined],
+  ])(
+    'rejects a bot credential requesting an organization with %s with 403 Access denied',
+    async (_label, getAuthOrganizationId) => {
+      const authOrganizationId = getAuthOrganizationId();
+      authenticateAs('legacy');
+      mockedGetUserFromAuth.mockResolvedValue({
+        user: { id: userId, is_bot: true } as User,
+        authFailedResponse: null,
+        ...(authOrganizationId !== undefined && { organizationId: authOrganizationId }),
+      });
+
+      const response = await responseFor(`period=all&viewType=${organizationA}`);
+
+      expect(response.status).toBe(403);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.json()).toEqual({ error: 'Access denied' });
+    }
+  );
+
+  it('fails closed with 503 when the all-view membership lookup fails', async () => {
+    authenticateAs('legacy');
+    mockFailLoadEffectiveMembershipRowsForUser = new Error('membership lookup failed');
+
+    const response = await responseFor('period=all&viewType=all');
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({ error: 'Organization membership is unavailable' });
+  });
+
+  it('fails closed with 503 when the all-view SSO policy lookup fails', async () => {
+    authenticateAs('legacy');
+    mockFailResolveEffectiveOrganizationSsoPolicies = new Error('policy lookup failed');
+
+    const response = await responseFor('period=all&viewType=all');
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({ error: 'Organization SSO policy is unavailable' });
+  });
+
+  it('fails closed with 503 when the organization membership lookup fails', async () => {
+    authenticateAs('legacy');
+    mockFailLoadEffectiveMembershipRows = new Error('membership lookup failed');
+
+    const response = await responseFor(`period=all&viewType=${organizationA}`);
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({ error: 'Organization membership is unavailable' });
+  });
+
+  it('fails closed with 503 when the organization SSO policy lookup fails', async () => {
+    authenticateAs('legacy');
+    mockFailResolveEffectiveOrganizationSsoPolicy = new Error('policy lookup failed');
+
+    const response = await responseFor(`period=all&viewType=${organizationA}`);
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({ error: 'Organization SSO policy is unavailable' });
+  });
+
   it.each(['uts-bearer', 'legacy', 'uts-cookie'] as const)(
     "reads the named organization's rows for a %s credential",
     async credential => {
@@ -137,18 +521,23 @@ describe('GET /api/profile/usage', () => {
   );
 
   describe('when the usage query fails', () => {
-    // An organization view that is not a UUID makes Postgres refuse the statement; the refused
-    // value carries the account id, as a failed query's bound parameters do.
+    // Renaming a table the rollup read needs makes Postgres refuse the statement; the refused
+    // query's bound parameters carry the account id.
     async function failedQueryLogEntry(credential: Credential): Promise<string> {
-      const failingViewType = `not-a-uuid-${userId}`;
       authenticateAs(credential);
       const log = jest.spyOn(console, 'log').mockImplementation(() => {});
       const error = jest.spyOn(console, 'error').mockImplementation(() => {});
       const request = new NextRequest(
-        `http://localhost:3000/api/profile/usage?period=all&viewType=${failingViewType}`
+        `https://example.test/api/profile/usage?period=all&viewType=${organizationA}`
       );
 
-      const failure: unknown = await GET(request).catch((caught: unknown) => caught);
+      await db.execute(sql`ALTER TABLE usage_hourly RENAME TO usage_hourly_hidden`);
+      let failure: unknown;
+      try {
+        failure = await GET(request).catch((caught: unknown) => caught);
+      } finally {
+        await db.execute(sql`ALTER TABLE usage_hourly_hidden RENAME TO usage_hourly`);
+      }
 
       const errorCalls = error.mock.calls;
       log.mockRestore();
@@ -259,7 +648,7 @@ async function referenceUsage({
 }
 
 async function routeUsage(query: string): Promise<unknown[]> {
-  const response = await GET(new NextRequest(`http://localhost:3000/api/profile/usage?${query}`));
+  const response = await GET(new NextRequest(`https://example.test/api/profile/usage?${query}`));
   expect(response.status).toBe(200);
   const { usage } = (await response.json()) as { usage: unknown[] };
   return usage;
@@ -416,6 +805,9 @@ describe('GET /api/profile/usage over the usage rollups', () => {
       ]) {
         for (const groupByModel of [false, true]) {
           for (const credential of ['legacy', 'uts-bearer'] as const) {
+            // Non-member organization views are refused before the rollup read for non-UTS
+            // credentials; the UTS bearer still reaches the query.
+            if (credential === 'legacy' && viewType === unmappedOrganizationId) continue;
             authenticateAs(credential, rollupUserId);
             const query = `period=${period}&viewType=${viewType}&groupByModel=${groupByModel}`;
             const actual = await routeUsage(query);
@@ -437,7 +829,7 @@ describe('GET /api/profile/usage over the usage rollups', () => {
         }
       }
     }
-    expect(compared).toBe(80);
+    expect(compared).toBe(72);
   }
 
   it('builds the fixture with usage in daily, hourly and unbuilt hours', async () => {
@@ -508,6 +900,7 @@ describe('GET /api/profile/usage over the usage rollups', () => {
       await rawTotal(sql`${builtRange} AND organization_id = ${unmappedOrganizationId}::uuid`)
     ).toBeGreaterThan(0);
     expect(await routeUsage(`period=all&viewType=${salesDemoOrganizationId}`)).toEqual([]);
+    authenticateAs('uts-bearer', rollupUserId);
     expect(await routeUsage(`period=all&viewType=${unmappedOrganizationId}`)).toEqual([]);
   });
 
@@ -547,6 +940,23 @@ describe('GET /api/profile/usage over the usage rollups', () => {
     );
   });
 
+  it('uses each validated period and falls back to week for an unknown one', async () => {
+    authenticateAs('legacy', rollupUserId);
+    const byQuery = async (query: string) => JSON.stringify(await routeUsage(query));
+
+    const week = await byQuery('period=week&viewType=personal');
+    expect(await byQuery('period=month&viewType=personal')).not.toBe(week);
+    expect(await byQuery('period=year&viewType=personal')).not.toBe(week);
+    expect(await byQuery('period=all&viewType=personal')).not.toBe(week);
+    expect(await byQuery('period=unknown&viewType=personal')).toBe(week);
+    expect(await byQuery('period=&viewType=personal')).toBe(week);
+    expect(await byQuery('viewType=personal')).toBe(week);
+  });
+
+  it('shares the canonical time period schema with the user router', () => {
+    expect(PeriodSchema).toBe(TimePeriodSchema);
+  });
+
   it('returns no usage for an account without a user row', async () => {
     const accountlessId = `anon:${randomUUID()}`;
     await db.insert(microdollar_usage).values(
@@ -576,15 +986,19 @@ describe('GET /api/profile/usage over the usage rollups', () => {
   });
 
   it('logs no database error message for a UTS bearer when the rollup read fails', async () => {
-    const failingViewType = `not-a-uuid-${rollupUserId}`;
     authenticateAs('uts-bearer', rollupUserId);
     const error = jest.spyOn(console, 'error').mockImplementation(() => {});
-
-    const failure: unknown = await GET(
-      new NextRequest(
-        `http://localhost:3000/api/profile/usage?period=all&viewType=${failingViewType}`
-      )
-    ).catch((caught: unknown) => caught);
+    await db.execute(sql`ALTER TABLE usage_daily_days RENAME TO usage_daily_days_hidden`);
+    let failure: unknown;
+    try {
+      failure = await GET(
+        new NextRequest(
+          `https://example.test/api/profile/usage?period=all&viewType=${organizationId}`
+        )
+      ).catch((caught: unknown) => caught);
+    } finally {
+      await db.execute(sql`ALTER TABLE usage_daily_days_hidden RENAME TO usage_daily_days`);
+    }
 
     const errorCalls = error.mock.calls;
     error.mockRestore();
@@ -609,7 +1023,7 @@ describe('GET /api/profile/usage over the usage rollups', () => {
       authenticateAs('legacy', rollupUserId);
 
       const failure: unknown = await GET(
-        new NextRequest('http://localhost:3000/api/profile/usage?period=all&viewType=all')
+        new NextRequest('https://example.test/api/profile/usage?period=all&viewType=all')
       ).catch((caught: unknown) => caught);
 
       expect(failure).toBeInstanceOf(TRPCError);

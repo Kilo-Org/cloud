@@ -465,11 +465,11 @@ describe('dolthubRouter', () => {
   describe('getInstallationCredentials credential-organization binding', () => {
     let organizationA: Organization;
     let organizationB: Organization;
-    let billingManager: User;
+    let orgAdmin: User;
 
     beforeAll(async () => {
       const owner = await insertTestUser();
-      billingManager = await insertTestUser();
+      orgAdmin = await insertTestUser();
       organizationA = await createTestOrganization(
         `DoltHub bound A ${crypto.randomUUID()}`,
         owner.id,
@@ -480,17 +480,17 @@ describe('dolthubRouter', () => {
         owner.id,
         0
       );
-      // Billing membership of both organizations: the membership check alone admits either.
+      // Admin membership of both organizations: the membership check alone admits either.
       await db.insert(organization_memberships).values([
         {
           organization_id: organizationA.id,
-          kilo_user_id: billingManager.id,
-          role: 'billing_manager',
+          kilo_user_id: orgAdmin.id,
+          role: 'admin',
         },
         {
           organization_id: organizationB.id,
-          kilo_user_id: billingManager.id,
-          role: 'billing_manager',
+          kilo_user_id: orgAdmin.id,
+          role: 'admin',
         },
       ]);
       await db.insert(platform_integrations).values([
@@ -538,7 +538,7 @@ describe('dolthubRouter', () => {
       await db.delete(organizations).where(eq(organizations.id, organizationB.id));
       await db
         .delete(platform_integrations)
-        .where(eq(platform_integrations.owned_by_user_id, billingManager.id));
+        .where(eq(platform_integrations.owned_by_user_id, orgAdmin.id));
     });
 
     /** A bearer whose own credential signs `signedOrganizationId`. */
@@ -558,7 +558,7 @@ describe('dolthubRouter', () => {
       globalThis.fetch = fetchSpy as unknown as typeof fetch;
 
       await expect(
-        signedCaller(billingManager, organizationA.id).dolthub.getInstallationCredentials({
+        signedCaller(orgAdmin, organizationA.id).dolthub.getInstallationCredentials({
           organizationId: organizationB.id,
         })
       ).rejects.toMatchObject({
@@ -586,7 +586,7 @@ describe('dolthubRouter', () => {
     });
 
     test('reads the token of the organization the credential signs', async () => {
-      const caller = signedCaller(billingManager, organizationA.id);
+      const caller = signedCaller(orgAdmin, organizationA.id);
       const result = await caller.dolthub.getInstallationCredentials({
         organizationId: organizationA.id,
       });
@@ -596,7 +596,7 @@ describe('dolthubRouter', () => {
 
     test('leaves a personal read unchanged', async () => {
       await db.insert(platform_integrations).values({
-        owned_by_user_id: billingManager.id,
+        owned_by_user_id: orgAdmin.id,
         owned_by_organization_id: null,
         platform: PLATFORM.DOLTHUB,
         integration_type: 'oauth',
@@ -606,7 +606,7 @@ describe('dolthubRouter', () => {
         installed_at: new Date().toISOString(),
       });
 
-      const caller = await createCallerForUser(billingManager.id);
+      const caller = await createCallerForUser(orgAdmin.id);
       await expect(caller.dolthub.getInstallationCredentials()).resolves.toEqual({
         token: 'personal-token',
         dolthubUsername: null,
@@ -615,7 +615,7 @@ describe('dolthubRouter', () => {
 
     test('refuses a personal read when the signed credential omits its organization', async () => {
       await db.insert(platform_integrations).values({
-        owned_by_user_id: billingManager.id,
+        owned_by_user_id: orgAdmin.id,
         owned_by_organization_id: null,
         platform: PLATFORM.DOLTHUB,
         integration_type: 'oauth',
@@ -632,7 +632,7 @@ describe('dolthubRouter', () => {
 
       // The omitted target is the personal namespace, which the signed credential never covers.
       await expect(
-        signedCaller(billingManager, organizationA.id).dolthub.getInstallationCredentials()
+        signedCaller(orgAdmin, organizationA.id).dolthub.getInstallationCredentials()
       ).rejects.toMatchObject({
         code: 'FORBIDDEN',
         message: 'Organization does not match the credential',
@@ -767,6 +767,104 @@ describe('dolthubRouter', () => {
           )
         );
       expect(organization).toBeDefined();
+    });
+  });
+
+  describe('organization management roles', () => {
+    let owner: User;
+    let orgAdmin: User;
+    let billingManager: User;
+    let organization: Organization;
+
+    beforeAll(async () => {
+      owner = await insertTestUser();
+      orgAdmin = await insertTestUser();
+      billingManager = await insertTestUser();
+      organization = await createTestOrganization(
+        `DoltHub roles ${crypto.randomUUID()}`,
+        owner.id,
+        0
+      );
+      await db.insert(organization_memberships).values([
+        {
+          organization_id: organization.id,
+          kilo_user_id: orgAdmin.id,
+          role: 'admin',
+        },
+        {
+          organization_id: organization.id,
+          kilo_user_id: billingManager.id,
+          role: 'billing_manager',
+        },
+      ]);
+      await db.insert(platform_integrations).values({
+        owned_by_organization_id: organization.id,
+        platform: PLATFORM.DOLTHUB,
+        integration_type: 'oauth',
+        integration_status: INTEGRATION_STATUS.ACTIVE,
+        scopes: ['api_read_write'],
+        metadata: { access_token: 'org-role-token', dolthub_username: 'org-user' },
+        installed_at: new Date().toISOString(),
+      });
+    });
+
+    afterAll(async () => {
+      await db
+        .delete(platform_integrations)
+        .where(eq(platform_integrations.owned_by_organization_id, organization.id));
+      await db
+        .delete(organization_memberships)
+        .where(eq(organization_memberships.organization_id, organization.id));
+      await db.delete(organizations).where(eq(organizations.id, organization.id));
+    });
+
+    test('refuses billing managers on organization DoltHub procedures', async () => {
+      const caller = await createCallerForUser(billingManager.id);
+      const organizationId = organization.id;
+
+      await expect(
+        caller.dolthub.getInstallationCredentials({ organizationId })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      await expect(
+        caller.dolthub.rememberUsername({ organizationId, username: 'billing-user' })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      await expect(caller.dolthub.resolveUsername({ organizationId })).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      });
+      await expect(
+        caller.dolthub.verifyUpstream({ organizationId, upstream: 'foo/bar' })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      await expect(caller.dolthub.disconnect({ organizationId })).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      });
+    });
+
+    test('admits admins on organization DoltHub procedures', async () => {
+      const caller = await createCallerForUser(orgAdmin.id);
+      const organizationId = organization.id;
+      globalThis.fetch = jest.fn(
+        async () =>
+          new Response(JSON.stringify({ query_execution_status: 'Success', commit_ref: 'main' }), {
+            status: 200,
+          })
+      ) as unknown as typeof fetch;
+
+      await expect(caller.dolthub.getInstallationCredentials({ organizationId })).resolves.toEqual({
+        token: 'org-role-token',
+        dolthubUsername: 'org-user',
+      });
+      await expect(caller.dolthub.resolveUsername({ organizationId })).resolves.toEqual({
+        username: 'org-user',
+      });
+      await expect(
+        caller.dolthub.rememberUsername({ organizationId, username: 'admin-user' })
+      ).resolves.toEqual({ success: true });
+      await expect(
+        caller.dolthub.verifyUpstream({ organizationId, upstream: 'foo/bar' })
+      ).resolves.toEqual({ exists: true, defaultBranch: 'main' });
+      await expect(caller.dolthub.disconnect({ organizationId })).resolves.toEqual({
+        success: true,
+      });
     });
   });
 });

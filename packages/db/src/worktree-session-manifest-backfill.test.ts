@@ -1,5 +1,11 @@
-import type { WorktreeSessionManifestEntry } from '@kilocode/session-ingest-contracts';
+import { describe, expect, it } from '@jest/globals';
 import {
+  worktreeSessionManifestEntriesFromRoots,
+  type WorktreeSessionManifestEntry,
+} from '@kilocode/session-ingest-contracts';
+import { cli_sessions_v2, cloud_agent_worktrees } from './schema';
+import {
+  backfillWorktreeSessionManifest,
   classifyHostedPrecreate,
   classifyHostedPrecreateFailure,
   emptyReconciliationSummary,
@@ -58,6 +64,20 @@ describe('mergeWorktreeSessionManifest', () => {
     const later = { ...second, createdAt: first.createdAt };
     expect(mergeWorktreeSessionManifest([], [later, first])).toEqual([first, later]);
   });
+
+  it('drops extra member properties so the persisted entry stays strict', () => {
+    const wide: WorktreeSessionManifestEntry & { unexpected: string } = {
+      ...first,
+      unexpected: 'drop-me',
+    };
+    const merged = mergeWorktreeSessionManifest([], [wide]);
+    expect(merged).toEqual([first]);
+    expect(Object.keys(merged[0] ?? {}).sort()).toEqual([
+      'cloudAgentSessionId',
+      'createdAt',
+      'sessionId',
+    ]);
+  });
 });
 
 describe('sameSessionManifest', () => {
@@ -66,6 +86,25 @@ describe('sameSessionManifest', () => {
     expect(sameSessionManifest([first, second], [second, first])).toBe(false);
     expect(sameSessionManifest([first], [first, second])).toBe(false);
     expect(sameSessionManifest([first], [{ ...first, createdAt: second.createdAt }])).toBe(false);
+  });
+});
+
+describe('worktreeSessionManifestEntriesFromRoots', () => {
+  it('converts dates to ISO, coerces an invalid date to the epoch, and rejects bad members', () => {
+    expect(
+      worktreeSessionManifestEntriesFromRoots([
+        {
+          sessionId: first.sessionId,
+          cloudAgentSessionId: first.cloudAgentSessionId,
+          createdAt: 'not-a-date',
+        },
+      ])
+    ).toEqual([{ ...first, createdAt: '1970-01-01T00:00:00.000Z' }]);
+    expect(
+      worktreeSessionManifestEntriesFromRoots([
+        { sessionId: first.sessionId, cloudAgentSessionId: '', createdAt: first.createdAt },
+      ])
+    ).toBeNull();
   });
 });
 
@@ -342,4 +381,214 @@ describe('runHostedReconciliation', () => {
       });
     }
   });
+});
+
+type FakeQueryBuilder = {
+  from(table: unknown): FakeQueryBuilder;
+  where(...args: unknown[]): FakeQueryBuilder;
+  limit(...args: unknown[]): FakeQueryBuilder;
+  orderBy(...args: unknown[]): FakeQueryBuilder;
+  for(mode: string): FakeQueryBuilder;
+  then(resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown): void;
+};
+
+type FakeDb = {
+  select(selection?: unknown): FakeQueryBuilder;
+  update(table: unknown): {
+    set(values: unknown): { where(condition?: unknown): Promise<void> };
+  };
+  transaction<T>(callback: (tx: FakeDb) => Promise<T>): Promise<T>;
+};
+
+type StoredWorktreeRow = {
+  session_manifest: unknown;
+  deletion_started_at: string | null;
+  deletion_completed_at: string | null;
+};
+
+type FakeMemberRow = {
+  sessionId: string;
+  cloudAgentSessionId: string | null;
+  createdAt: string;
+};
+
+function createFakeBackfillDb(input: { row: StoredWorktreeRow | null; members?: FakeMemberRow[] }) {
+  const events: string[] = [];
+  const updates: unknown[] = [];
+  const db: FakeDb = {
+    select() {
+      let table: unknown;
+      let lock = false;
+      const builder: FakeQueryBuilder = {
+        from(next) {
+          table = next;
+          return builder;
+        },
+        where() {
+          return builder;
+        },
+        limit() {
+          return builder;
+        },
+        orderBy() {
+          return builder;
+        },
+        for(mode) {
+          if (table !== cloud_agent_worktrees || mode !== 'update') {
+            throw new Error('unexpected lock');
+          }
+          lock = true;
+          events.push('lock');
+          return builder;
+        },
+        then(resolve, reject) {
+          Promise.resolve()
+            .then(() => {
+              if (table === cloud_agent_worktrees) {
+                events.push(lock ? 'locked-worktree-read' : 'worktree-read');
+                return input.row ? [input.row] : [];
+              }
+              if (table === cli_sessions_v2) {
+                events.push('members-read');
+                return input.members ?? [];
+              }
+              throw new Error('unexpected select table');
+            })
+            .then(resolve, reject);
+        },
+      };
+      return builder;
+    },
+    update(table) {
+      if (table !== cloud_agent_worktrees) throw new Error('unexpected update table');
+      return {
+        set(values) {
+          return {
+            where() {
+              events.push('update');
+              updates.push(values);
+              return Promise.resolve();
+            },
+          };
+        },
+      };
+    },
+    transaction(callback) {
+      events.push('transaction');
+      return callback(db);
+    },
+  };
+  return {
+    db: db as unknown as Parameters<typeof backfillWorktreeSessionManifest>[0],
+    events,
+    updates,
+  };
+}
+
+const worktreeId = 'wt_11111111-1111-4111-8111-111111111111';
+const memberRow = (entry: WorktreeSessionManifestEntry): FakeMemberRow => ({
+  sessionId: entry.sessionId,
+  cloudAgentSessionId: entry.cloudAgentSessionId,
+  createdAt: entry.createdAt,
+});
+const activeRow = (sessionManifest: unknown): StoredWorktreeRow => ({
+  session_manifest: sessionManifest,
+  deletion_started_at: null,
+  deletion_completed_at: null,
+});
+
+describe('backfillWorktreeSessionManifest', () => {
+  it('dry-run reads and plans without locking, opening a transaction, or writing', async () => {
+    const fake = createFakeBackfillDb({ row: activeRow([]), members: [memberRow(first)] });
+    await expect(
+      backfillWorktreeSessionManifest(fake.db, { worktreeId, dryRun: true })
+    ).resolves.toEqual({ status: 'updated', entriesAdded: 1 });
+    expect(fake.events).toEqual(['worktree-read', 'members-read']);
+    expect(fake.updates).toEqual([]);
+  });
+
+  it('write mode locks the row before reading members and persists changes', async () => {
+    const fake = createFakeBackfillDb({ row: activeRow([]), members: [memberRow(first)] });
+    await expect(
+      backfillWorktreeSessionManifest(fake.db, { worktreeId, dryRun: false })
+    ).resolves.toEqual({ status: 'updated', entriesAdded: 1 });
+    expect(fake.events).toEqual([
+      'transaction',
+      'lock',
+      'locked-worktree-read',
+      'members-read',
+      'update',
+    ]);
+    expect(fake.updates).toEqual([{ session_manifest: [first] }]);
+  });
+
+  it.each([true, false])(
+    'reports the same terminal results without writing in %s mode',
+    async dryRun => {
+      const scenarios: {
+        input: { row: StoredWorktreeRow | null; members?: FakeMemberRow[] };
+        expected: Awaited<ReturnType<typeof backfillWorktreeSessionManifest>>;
+      }[] = [
+        { input: { row: null }, expected: { status: 'skipped', reason: 'missing' } },
+        {
+          input: {
+            row: { ...activeRow([]), deletion_started_at: '2026-01-02T00:00:00.000Z' },
+          },
+          expected: { status: 'skipped', reason: 'deleting' },
+        },
+        {
+          input: {
+            row: { ...activeRow([]), deletion_completed_at: '2026-01-02T00:00:00.000Z' },
+          },
+          expected: { status: 'skipped', reason: 'deleting' },
+        },
+        {
+          input: { row: activeRow([{ sessionId: first.sessionId }]) },
+          expected: { status: 'invalid' },
+        },
+        {
+          input: {
+            row: activeRow([]),
+            members: [{ ...memberRow(first), cloudAgentSessionId: '' }],
+          },
+          expected: { status: 'invalid' },
+        },
+        {
+          input: { row: activeRow([first]), members: [memberRow(first)] },
+          expected: { status: 'unchanged' },
+        },
+      ];
+      for (const scenario of scenarios) {
+        const fake = createFakeBackfillDb(scenario.input);
+        await expect(
+          backfillWorktreeSessionManifest(fake.db, { worktreeId, dryRun })
+        ).resolves.toEqual(scenario.expected);
+        expect(fake.updates).toEqual([]);
+        if (dryRun) {
+          expect(fake.events).not.toContain('transaction');
+          expect(fake.events).not.toContain('lock');
+        } else {
+          expect(fake.events.slice(0, 2)).toEqual(['transaction', 'lock']);
+        }
+      }
+    }
+  );
+
+  it.each([true, false])(
+    'reports a same-length Cloud Agent id correction as updated with zero added in %s mode',
+    async dryRun => {
+      const stale = {
+        ...first,
+        cloudAgentSessionId: 'workspace_99999999-9999-4999-8999-999999999999',
+      } as WorktreeSessionManifestEntry;
+      const fake = createFakeBackfillDb({
+        row: activeRow([stale]),
+        members: [memberRow(first)],
+      });
+      await expect(
+        backfillWorktreeSessionManifest(fake.db, { worktreeId, dryRun })
+      ).resolves.toEqual({ status: 'updated', entriesAdded: 0 });
+      expect(fake.updates).toEqual(dryRun ? [] : [{ session_manifest: [first] }]);
+    }
+  );
 });

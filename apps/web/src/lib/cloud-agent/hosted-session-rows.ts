@@ -9,9 +9,9 @@ import { isNull } from 'drizzle-orm';
 import type { WorkerDb } from '@kilocode/db/client';
 import type { SessionSummary } from '@kilocode/worker-utils/session-sync-internal-contract';
 import {
-  CLI_SESSION_VERSION_BY_RUNTIME_HARNESS,
   isDefaultSessionTitle,
   sessionIdSchema,
+  type LatestRunFailureKind,
 } from '@kilocode/session-ingest-contracts';
 import { decodePercentEncodedSegments } from '@kilocode/app-shared/percent-encoded-segments';
 import {
@@ -25,9 +25,11 @@ import {
   findManifestWorkspaceForSession,
   readAccessibleOrganizationIds,
   readLatestSessionRuns,
+  readManifestWorkspacesForSessions,
   readWorkspacePullRequests,
   readWorkspaceRegistryRows,
   workspacePullRequestKey,
+  type ManifestWorkspaceRow,
   type SessionRunOutcome,
   type WorkspacePullRequest,
   type WorkspaceScope,
@@ -185,17 +187,22 @@ export async function readHostedSessionCandidates(
       cloudAgentSessionId: string;
     }
   >();
-  const prByWorktree = new Map<string, WorkspacePullRequest>();
+  const registries: ManifestWorkspaceRow[][] = [];
   for (const scope of scopes) {
-    const registry = await readWorkspaceRegistryRows(database, scope);
-    const prs = await readWorkspacePullRequests(
-      database,
-      scope,
-      registry.map(row => ({ gitUrl: row.gitUrl, gitBranch: row.gitBranch }))
-    );
+    const scopeIds = [...summaries.values()]
+      .filter(summary =>
+        summary.tenant.type === 'organization'
+          ? summary.tenant.id === scope.organizationId
+          : scope.organizationId === null
+      )
+      .flatMap(summary =>
+        summary.cloudAgentSessionId === null
+          ? [summary.sessionID]
+          : [summary.sessionID, summary.cloudAgentSessionId]
+      );
+    const registry = await readManifestWorkspacesForSessions(database, scope, scopeIds);
+    registries.push(registry);
     for (const row of registry) {
-      const pr = prs.get(workspacePullRequestKey(row.gitUrl, row.gitBranch));
-      if (pr !== undefined) prByWorktree.set(row.worktreeId, pr);
       for (const entry of row.manifest) {
         const placement = {
           worktreeId: row.worktreeId,
@@ -213,14 +220,46 @@ export async function readHostedSessionCandidates(
     summary.cloudAgentSessionId ??
     indexBySession.get(summary.sessionID)?.cloudAgentSessionId ??
     null;
-  const runs = await readLatestSessionRuns(database, [
+  const runtimeIds = [
     ...new Set(
       [...summaries.values()].flatMap(summary => {
         const runtimeId = runtimeIdOf(summary);
         return runtimeId === null ? [] : [runtimeId];
       })
     ),
+  ];
+
+  // Pull request reads per scope stay sequential so at most two DB connections are held at once
+  // (one for the PR loop, one for the runs read) while overlapping the two independent reads.
+  const [prsByScope, runs] = await Promise.all([
+    (async () => {
+      const out: Map<string, WorkspacePullRequest>[] = [];
+      for (const [i, scope] of scopes.entries()) {
+        const pairs = (registries[i] ?? []).flatMap(row =>
+          row.gitUrl !== null && row.gitBranch !== null
+            ? [{ gitUrl: row.gitUrl, gitBranch: row.gitBranch }]
+            : []
+        );
+        if (pairs.length === 0) {
+          out.push(new Map());
+          continue;
+        }
+        out.push(await readWorkspacePullRequests(database, scope, pairs));
+      }
+      return out;
+    })(),
+    readLatestSessionRuns(database, runtimeIds),
   ]);
+
+  const prByWorktree = new Map<string, WorkspacePullRequest>();
+  for (const [i, registry] of registries.entries()) {
+    const prs = prsByScope[i];
+    if (prs === undefined) continue;
+    for (const row of registry) {
+      const pr = prs.get(workspacePullRequestKey(row.gitUrl, row.gitBranch));
+      if (pr !== undefined) prByWorktree.set(row.worktreeId, pr);
+    }
+  }
 
   return {
     ok: true,
@@ -249,7 +288,7 @@ export async function readHostedSessionCandidates(
 
 export type HostedSessionRow = CliSessionV2 & {
   latest_run_status: CloudAgentSessionRunStatus | null;
-  latest_run_failure_kind: 'failed' | 'system_interrupted' | null;
+  latest_run_failure_kind: LatestRunFailureKind | null;
   latest_run_terminal_at: string | null;
 };
 
@@ -262,23 +301,10 @@ export async function readHostedSessionRow(
   userId: string,
   identity: { sessionId?: string; cloudAgentSessionId?: string }
 ): Promise<{ row: HostedSessionRow; organizationId: string | null } | null> {
+  // The lookup spans every tenant of the user, so one miss answers for all of them.
   const read = await lookupHostedSessionSummary({ userId, organizationId: null }, identity);
   if (!read.ok) return null;
-  let summary = read.value;
-  if (summary === null) {
-    // A hosted chat may live in an organization tenant; try each tenant the caller can reach.
-    for (const organizationId of await readAccessibleOrganizationIds(database, userId)) {
-      const organizationRead = await lookupHostedSessionSummary(
-        { userId, organizationId },
-        identity
-      );
-      if (!organizationRead.ok) return null;
-      if (organizationRead.value !== null) {
-        summary = organizationRead.value;
-        break;
-      }
-    }
-  }
+  const summary = read.value;
   if (summary === null) return null;
   if (summary.cloudAgentSessionId === null) return null;
   const cloudAgentSessionId = summary.cloudAgentSessionId;
@@ -307,6 +333,7 @@ export async function readHostedSessionRow(
   // created before generated titles were mirrored to Session Sync keep their legacy title here.
   const [legacy] = await database
     .select({
+      version: cli_sessions_v2.version,
       totalCostMicrodollars: cli_sessions_v2.total_cost_microdollars,
       title: cli_sessions_v2.title,
     })
@@ -333,7 +360,10 @@ export async function readHostedSessionRow(
     row: {
       session_id: summary.sessionID,
       kilo_user_id: userId,
-      version: CLI_SESSION_VERSION_BY_RUNTIME_HARNESS.kilo2,
+      // A hosted summary has no runtime version of its own. Report the persisted
+      // row's version, or `0` (unknown) when the legacy row is gone, so a v1
+      // hosted session is not reported as v2.
+      version: legacy?.version ?? 0,
       title: resolvedTitle,
       public_id: shared?.publicId ?? null,
       parent_session_id: null,

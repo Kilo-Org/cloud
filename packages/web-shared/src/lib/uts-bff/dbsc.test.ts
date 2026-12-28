@@ -438,6 +438,7 @@ describe('request headers and origins', () => {
     ['https://app.kilo.ai', true],
     ['http://localhost:3000', true],
     ['http://127.0.0.1:3000', true],
+    ['http://[::1]:3000', true],
     ['http://app.example.test', false],
   ])('DBSC applies to %s: %s', (origin, supported) => {
     expect(dbscOriginSupported(origin)).toBe(supported);

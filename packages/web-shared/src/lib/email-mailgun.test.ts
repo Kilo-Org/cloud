@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
 const writeEmailToLocalOutboxMock = jest.fn<Promise<string>, [unknown]>(
   async () => '/repo/dev/logs/emails/message.html'
 );
@@ -88,6 +91,14 @@ const message = {
 };
 
 describe('Mailgun email boundary', () => {
+  it('pins the Mailgun SDK used by the email boundary', () => {
+    const packageJson = JSON.parse(
+      readFileSync(resolve(__dirname, '../../package.json'), 'utf8')
+    ) as { dependencies: Record<string, string> };
+
+    expect(packageJson.dependencies['mailgun.js']).toBe('14.1.2');
+  });
+
   it('defaults production Reply-To to support without changing the sender', async () => {
     restoreEnvironmentVariable('NODE_ENV', 'production');
     process.env.VERCEL_TARGET_ENV = 'production';
@@ -118,6 +129,7 @@ describe('Mailgun email boundary', () => {
       to: 'customer@example.com',
       subject: 'Transactional message',
       html: '<p>Hello</p>',
+      'o:tracking-clicks': 'no',
     });
   });
 
@@ -185,10 +197,23 @@ describe('Mailgun email boundary', () => {
       'mail.example.test',
       expect.objectContaining({ 'o:tag': 'marketing' })
     );
+    expect(latestMessagesCreateMock().mock.calls[0][1]).not.toHaveProperty('o:tracking-clicks');
 
     await sendAccountDeletionCompletedEmail(message.to);
     const transactionalMessage = latestMessagesCreateMock().mock.calls[0][1];
     expect(transactionalMessage).not.toHaveProperty('o:tag');
+    expect(transactionalMessage).toHaveProperty('o:tracking-clicks', 'no');
+  });
+
+  it('disables click tracking for transactional messages with capability links', async () => {
+    restoreEnvironmentVariable('NODE_ENV', 'production');
+    process.env.VERCEL_TARGET_ENV = 'production';
+
+    await expect(sendViaMailgun(message)).resolves.toBe(true);
+    expect(latestMessagesCreateMock()).toHaveBeenCalledWith(
+      'mail.example.test',
+      expect.objectContaining({ 'o:tracking-clicks': 'no' })
+    );
   });
 
   it('renders the pool notice through the real mail boundary without bypassing provider suppressions', async () => {
@@ -233,6 +258,7 @@ describe('Mailgun email boundary', () => {
       to: message.to,
       subject: payload.subject,
       html: payload.html,
+      'o:tracking-clicks': 'no',
     });
   });
 

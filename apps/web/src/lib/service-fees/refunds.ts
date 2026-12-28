@@ -8,11 +8,12 @@ import {
   sendAdminSlackNotification,
 } from '@kilocode/web-shared/lib/slack/admin-notifications';
 import {
+  isServiceFeeTerminalOmittedOutcome,
   observeServiceFeeAssessmentRefunds,
   type ServiceFeeAssessmentRecord,
   type ServiceFeeAssessmentStore,
 } from '@kilocode/web-shared/lib/service-fees/assessments';
-import { calculateCumulativeFeeRefundMinor } from '@kilocode/web-shared/lib/service-fees/calculation';
+import { SERVICE_FEE_REFUND_ALLOCATION_UNRESOLVED } from '@kilocode/web-shared/lib/service-fees/constants';
 import {
   isCountedRefund,
   parseServiceFeeRefundAllocationMetadata,
@@ -39,7 +40,7 @@ export {
   type ServiceFeeRefundPage,
 } from '@kilocode/web-shared/lib/service-fees/refund-allocation';
 
-export const SERVICE_FEE_REFUND_ALLOCATION_UNRESOLVED = 'refund_allocation_unresolved';
+export { SERVICE_FEE_REFUND_ALLOCATION_UNRESOLVED };
 export const SERVICE_FEE_REFUND_ALLOCATION_UNRESOLVED_SENTRY_TAG =
   'service_fee_refund_allocation_unresolved';
 
@@ -95,14 +96,6 @@ export type ServiceFeeRefundStripeClient = {
       params?: Stripe.InvoiceListLineItemsParams
     ): Promise<ServiceFeeRefundPage<Stripe.InvoiceLineItem>>;
   };
-};
-
-export type ServiceFeeRefundIncrement = {
-  cumulativeProductRefundMinor: number;
-  cumulativeFeeRefundMinor: number;
-  incrementalProductRefundMinor: number;
-  incrementalFeeRefundMinor: number;
-  incrementalGrossRefundMinor: number;
 };
 
 export type ServiceFeeChargeRefundObservation = {
@@ -179,53 +172,6 @@ export async function resolveServiceFeeAssessmentFromStripeRefs(params: {
   return null;
 }
 
-export function calculateServiceFeeRefundIncrement(input: {
-  originalProductMinor: number;
-  originalFeeMinor: number;
-  alreadyRefundedProductMinor: number;
-  alreadyRefundedFeeMinor: number;
-  additionalProductRefundMinor: number;
-}): ServiceFeeRefundIncrement {
-  assertNonNegativeSafeInteger(input.originalProductMinor, 'originalProductMinor');
-  assertNonNegativeSafeInteger(input.originalFeeMinor, 'originalFeeMinor');
-  assertNonNegativeSafeInteger(input.alreadyRefundedProductMinor, 'alreadyRefundedProductMinor');
-  assertNonNegativeSafeInteger(input.alreadyRefundedFeeMinor, 'alreadyRefundedFeeMinor');
-  assertNonNegativeSafeInteger(input.additionalProductRefundMinor, 'additionalProductRefundMinor');
-
-  if (input.alreadyRefundedProductMinor > input.originalProductMinor) {
-    throw new Error('alreadyRefundedProductMinor cannot exceed originalProductMinor');
-  }
-  if (input.alreadyRefundedFeeMinor > input.originalFeeMinor) {
-    throw new Error('alreadyRefundedFeeMinor cannot exceed originalFeeMinor');
-  }
-
-  const remainingProductMinor = input.originalProductMinor - input.alreadyRefundedProductMinor;
-  const incrementalProductRefundMinor = Math.min(
-    input.additionalProductRefundMinor,
-    remainingProductMinor
-  );
-  const cumulativeProductRefundMinor =
-    input.alreadyRefundedProductMinor + incrementalProductRefundMinor;
-  const targetFeeMinor = calculateCumulativeFeeRefundMinor({
-    originalProductMinor: input.originalProductMinor,
-    originalFeeMinor: input.originalFeeMinor,
-    cumulativeProductRefundMinor,
-  });
-  const remainingFeeMinor = input.originalFeeMinor - input.alreadyRefundedFeeMinor;
-  const incrementalFeeRefundMinor = Math.max(
-    0,
-    Math.min(targetFeeMinor - input.alreadyRefundedFeeMinor, remainingFeeMinor)
-  );
-
-  return {
-    cumulativeProductRefundMinor,
-    cumulativeFeeRefundMinor: input.alreadyRefundedFeeMinor + incrementalFeeRefundMinor,
-    incrementalProductRefundMinor,
-    incrementalFeeRefundMinor,
-    incrementalGrossRefundMinor: incrementalProductRefundMinor + incrementalFeeRefundMinor,
-  };
-}
-
 /**
  * Observe `charge.refunded`. Never creates a Stripe refund. Full remaining
  * no-amount Kilo refunds are treated as full product+fee once cumulative gross
@@ -255,15 +201,18 @@ export async function observeServiceFeeChargeRefunded(params: {
   if (!assessment.settledAt) {
     const refundedGrossMinor = Math.max(0, params.charge.amount_refunded);
     const isFullRefund = params.charge.amount > 0 && refundedGrossMinor >= params.charge.amount;
-    await persistRefundObservation({
+    const updated = await persistRefundObservation({
       store: params.store,
       assessment,
       refundedGrossMinor,
       refundedProductMinor: assessment.refundedProductMinor,
       refundedFeeMinor: assessment.refundedFeeMinor,
-      unresolved: !isFullRefund,
+      unresolved: !isFullRefund && !isServiceFeeTerminalOmittedOutcome(assessment.outcome),
       now: params.now,
     });
+    if (isServiceFeeTerminalOmittedOutcome(assessment.outcome)) {
+      return ignoredResult(updated, refundedGrossMinor);
+    }
     throw new ServiceFeeObservationNotReadyError(assessment.assessmentKey);
   }
 
@@ -639,21 +588,42 @@ async function collectCreditNoteAllocations(params: {
     return { allocation: { productMinor: 0, feeMinor: 0 }, complete: false };
   }
 
-  const creditNotes = await listInvoiceCreditNotes(
-    params.invoiceId,
-    params.stripe,
-    params.currentCreditNote
-  );
-  const invoiceLines = await listInvoiceLines(params.invoiceId, params.stripe);
+  const { invoiceId, stripe } = params;
+  const creditNotesPromise = listInvoiceCreditNotes(invoiceId, stripe, params.currentCreditNote);
+  const currentActive =
+    params.currentCreditNote !== undefined && params.currentCreditNote.status !== 'void';
+  const invoiceLinesPromise = currentActive ? listInvoiceLines(invoiceId, stripe) : undefined;
+  invoiceLinesPromise?.catch(() => {});
+
+  const creditNotes = await creditNotesPromise;
+
+  const activeCreditNotes = creditNotes.items.filter(creditNote => creditNote.status !== 'void');
+  if (activeCreditNotes.length === 0) {
+    if (!invoiceLinesPromise) {
+      return {
+        allocation: { productMinor: 0, feeMinor: 0 },
+        complete: creditNotes.complete && Boolean(stripe?.invoices),
+      };
+    }
+    const invoiceLines = await invoiceLinesPromise;
+    return {
+      allocation: { productMinor: 0, feeMinor: 0 },
+      complete: creditNotes.complete && invoiceLines.complete,
+    };
+  }
+
+  const invoiceLinesRequest = invoiceLinesPromise ?? listInvoiceLines(invoiceId, stripe);
+  const [invoiceLines, ...creditNoteLines] = await Promise.all([
+    invoiceLinesRequest,
+    ...activeCreditNotes.map(creditNote => listCreditNoteLines(creditNote, stripe)),
+  ]);
   const invoiceLinesById = new Map(invoiceLines.items.map(line => [line.id, line]));
 
   let productMinor = 0;
   let feeMinor = 0;
   let complete = creditNotes.complete && invoiceLines.complete;
 
-  for (const creditNote of creditNotes.items) {
-    if (creditNote.status === 'void') continue;
-    const lines = await listCreditNoteLines(creditNote, params.stripe);
+  for (const lines of creditNoteLines) {
     if (!lines.complete) complete = false;
     for (const line of lines.items) {
       const classified = classifyCreditNoteLine(line, params.assessment, invoiceLinesById);
@@ -802,10 +772,4 @@ function toIsoTimestamp(value: Date | string): string {
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return 'invalid_timestamp';
   return date.toISOString();
-}
-
-function assertNonNegativeSafeInteger(value: number, label: string): void {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
-    throw new Error(`${label} must be a non-negative safe integer`);
-  }
 }

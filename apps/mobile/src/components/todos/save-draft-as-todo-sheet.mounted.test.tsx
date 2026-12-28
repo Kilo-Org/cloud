@@ -87,6 +87,13 @@ vi.mock('@/lib/trpc', () => ({
         create: {
           mutationOptions: (options?: object) => ({ ...options, mutationFn: createTodo }),
         },
+        list: {
+          queryKey: ({ listId }: { listId: string }) => [['todos', 'items', 'list'], { listId }],
+        },
+        upNext: { pathFilter: () => ({ queryKey: [['todos', 'items', 'upNext']] }) },
+        candidatesForSession: {
+          pathFilter: () => ({ queryKey: [['todos', 'items', 'candidatesForSession']] }),
+        },
       },
       lists: {
         list: {
@@ -95,6 +102,11 @@ vi.mock('@/lib/trpc', () => ({
             queryFn: fetchLists,
             retryDelay: 0,
           }),
+          queryKey: ({ organizationId }: { organizationId: string | null }) => [
+            ['todos', 'lists', 'list'],
+            { organizationId, includeArchived: true },
+          ],
+          pathFilter: () => ({ queryKey: [['todos', 'lists', 'list']] }),
         },
       },
     },
@@ -115,6 +127,7 @@ const LIST: TodoList = {
   createdAt: new Date(2026, 0, 1).toISOString(),
   updatedAt: new Date(2026, 0, 1).toISOString(),
   openCount: 0,
+  totalCount: 0,
 };
 
 type ControlProps = {

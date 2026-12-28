@@ -116,6 +116,9 @@ async function dropMirroredRecord(): Promise<void> {
 // in-memory record stays the source of truth. An idle chain still starts its
 // operation synchronously, so a lone write mirrors immediately.
 let mirrorTail: Promise<void> | null = null;
+// The latest delete scheduled by clearLastOpenedSession, so callers can await
+// durability without letting a later write hide or replace it.
+let mirrorClear: Promise<void> | null = null;
 
 function chainMirror(operation: () => Promise<void>): void {
   mirrorTail = runAfterMirror(mirrorTail, operation);
@@ -312,6 +315,14 @@ export function clearLastOpenedSession(): void {
   chainMirror(async () => {
     await dropMirroredRecord();
   });
+  mirrorClear = mirrorTail;
+}
+
+/** Resolve once the durable delete scheduled by clearLastOpenedSession settles. */
+export async function waitForLastOpenedSessionClear(): Promise<void> {
+  if (mirrorClear !== null) {
+    await mirrorClear;
+  }
 }
 
 // ── Injection seams used by the pure suites ────────────────────────────────
@@ -332,6 +343,7 @@ export function _resetLastOpenedSessionForTests(): void {
   epoch = 0;
   hydration = { status: 'idle' };
   mirrorTail = null;
+  mirrorClear = null;
   listeners.clear();
   disarmUnlockRetry();
 }

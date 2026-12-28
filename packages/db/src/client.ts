@@ -3,6 +3,9 @@ import type { Logger } from 'drizzle-orm/logger';
 import pg, { types } from 'pg';
 import * as schema from './schema';
 import { getDatabaseClientConfig } from './database-url';
+import { logPoolError, poolErrorFields, type PoolErrorFields } from './pool-error';
+
+export { logPoolError, poolErrorFields, type PoolErrorFields };
 
 /**
  * Per-pool parsers that hand back `int8` (OID 20) as a `BigInt`.
@@ -44,17 +47,19 @@ export type CreateDrizzleClientOptions = {
    * plaintext, and `DATABASE_CA` in the environment would otherwise force TLS on them.
    */
   ssl?: { ca: string } | false;
+  /**
+   * Handles idle-client errors emitted on the pool. The default logs only the sanitized
+   * error name and SQLSTATE code; the message and connection settings are never logged.
+   */
+  onPoolError?: (error: Error) => void;
 };
 
 export type DrizzleClient = ReturnType<typeof createDrizzleClient>;
 
 export function createDrizzleClient(options: CreateDrizzleClientOptions) {
-  const { connectionString, poolConfig = {}, logger = false, ssl } = options;
+  const { connectionString, poolConfig = {}, logger = false, ssl, onPoolError } = options;
 
-  const baseConfig = getDatabaseClientConfig(connectionString);
-  if (ssl !== undefined) {
-    baseConfig.ssl = ssl;
-  }
+  const baseConfig = getDatabaseClientConfig(connectionString, ssl);
 
   // The option type reserves these keys; a value widened to `pg.PoolConfig` is overridden here.
   // pg applies a `connectionString` after the explicit fields, so keep it undefined.
@@ -64,6 +69,9 @@ export function createDrizzleClient(options: CreateDrizzleClientOptions) {
     types: databaseTypeParsers,
     connectionString: undefined,
   });
+  // Without a listener pg's idle-client `error` event is an uncaught exception that
+  // crashes the whole process, for example on a replica FATAL 40001.
+  pool.on('error', onPoolError ?? (error => logPoolError('database', error)));
 
   const db = drizzle(pool, { schema, logger });
 
@@ -76,10 +84,8 @@ export function createDrizzleClient(options: CreateDrizzleClientOptions) {
  * settings sent at connection startup. So the bounds are `SET LOCAL`
  * statements in the same message as `BEGIN`, and a Worker that stops right after `BEGIN` still
  * leaves a transaction that PostgreSQL ends. `lock_timeout` bounds row-lock and advisory-lock
- * waits. The git-token-service disconnect flow holds the GitHub identity and grant advisory locks
- * across two consecutive 10 s GitHub requests, so a Worker that waits for those locks can fail
- * with `55P03` after 10 s. The idle bound stays above those two requests, the longest awaited
- * non-database step inside a Worker transaction.
+ * waits; `idle_in_transaction_session_timeout` bounds a Worker that stalls between statements
+ * inside an open transaction.
  */
 export const workerTransactionBoundsSql =
   "SET LOCAL lock_timeout = '10s'; SET LOCAL idle_in_transaction_session_timeout = '30s'";
@@ -151,10 +157,15 @@ function reportConnectionErrors(pool: pg.Pool): void {
   pool.on('connect', client => {
     client.on('error', error => {
       if (released.has(client)) return;
-      console.warn('Worker database connection failed', { error: error.message });
+      console.warn('Worker database connection failed', poolErrorFields(error));
     });
   });
-  pool.on('error', () => undefined);
+  pool.on('error', (error: Error, client?: pg.PoolClient) => {
+    // pg-pool emits this when an idle client closes after its single use; that is the
+    // expected `maxUses: 1` teardown, not a connection failure to report.
+    if (client && released.has(client)) return;
+    logPoolError('worker', error);
+  });
 }
 
 /**

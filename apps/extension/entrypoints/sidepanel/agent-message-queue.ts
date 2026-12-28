@@ -35,6 +35,7 @@ export const resolveSendAction = ({
   hasModel,
   hasTargetTab,
   isCompacting,
+  isConversationHydrated = true,
   isRunning,
   isStoreLoaded,
   text,
@@ -42,11 +43,19 @@ export const resolveSendAction = ({
   readonly hasModel: boolean;
   readonly hasTargetTab: boolean;
   readonly isCompacting: boolean;
+  readonly isConversationHydrated?: boolean;
   readonly isRunning: boolean;
   readonly isStoreLoaded: boolean;
   readonly text: string;
 }): 'ignore' | 'queue' | 'send' => {
-  if (!isStoreLoaded || text.trim() === '' || isCompacting || !hasModel || !hasTargetTab) {
+  if (
+    !isStoreLoaded ||
+    !isConversationHydrated ||
+    text.trim() === '' ||
+    isCompacting ||
+    !hasModel ||
+    !hasTargetTab
+  ) {
     return 'ignore';
   }
 

@@ -9,7 +9,6 @@ import {
   organizations,
 } from '@kilocode/db/schema';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
-import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { interactiveSsoProof, patSsoProof } from '@kilocode/app-shared/organizations/sso-policy';
 import {
@@ -25,7 +24,12 @@ import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
+import { presentedBearerToken, readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
+import {
+  KILO_GATEWAY_AUDIENCE,
+  isServiceAccountUserId,
+  type BotRuntimePurpose,
+} from '@kilocode/uts-contracts';
 import {
   RUNTIME_PROXY_ATTESTATION_HEADER,
   verifyRuntimeProxyAttestation,
@@ -65,6 +69,7 @@ export type GatewayBearer =
        * policy decides it. `tokenOrganizationId` is passed only when the credential binds one.
        */
       interactiveSso?: GatewayInteractiveSso;
+      runtimeDelegated?: true;
     }
   | { kind: 'uts-org-bot'; organizationId: string; botUserId?: string }
   | {
@@ -81,7 +86,7 @@ export type GatewayBearer =
       organizationId: string | null;
       leaseId: string;
       target: string;
-      purpose?: 'slack-bot' | 'github-bot' | 'discord-bot';
+      purpose?: BotRuntimePurpose;
     }
   | { kind: 'refused'; auth: RefusedAuth };
 
@@ -142,7 +147,14 @@ function invalidToken(reason: string): GatewayBearer {
 /** The signature/feed decision is request-scoped and can also key the inference account cap. */
 export function resolveGatewayBearer(
   headers: Headers,
-  route?: 'ci-chat' | 'bot-chat' | 'responses' | 'other-chat' | 'system-one'
+  route?:
+    | 'ci-chat'
+    | 'bot-chat'
+    | 'responses'
+    | 'other-chat'
+    | 'system-one'
+    | 'isolated-inference'
+    | 'catalog'
 ): GatewayBearer | Promise<GatewayBearer> {
   const authorization = headers.get('authorization');
   if (authorization === null) return LEGACY;
@@ -159,10 +171,11 @@ export function resolveGatewayBearer(
       allowBotRuntime: route !== 'system-one',
       allowCi: route === 'ci-chat' || route === 'bot-chat',
       // The per-job CI bot grant serves chat, messages and responses.
-      allowCiBot: route !== 'system-one',
-      allowBenchmarkBot: route !== 'system-one',
+      allowCiBot: route !== 'system-one' && route !== 'isolated-inference' && route !== 'catalog',
+      allowBenchmarkBot:
+        route !== 'system-one' && route !== 'isolated-inference' && route !== 'catalog',
       // KWF internal bot grants call System One judge models in addition to chat and responses.
-      allowInternalBot: true,
+      allowInternalBot: route !== 'isolated-inference' && route !== 'catalog',
       proof: headers.get(RUNTIME_PROXY_ATTESTATION_HEADER),
       bearer: token,
       watch: route === 'ci-chat' || route === 'responses',
@@ -197,6 +210,7 @@ function stripGatewayAccountPrivileges<T extends typeof kilocode_users.$inferSel
     can_manage_credits: false,
     can_export_api_request_logs: false,
     can_use_internal_read_proxy: false,
+    can_access_factory: false,
   };
 }
 
@@ -252,7 +266,7 @@ async function getGatewayUtsAccount(
     const validOrgId =
       organizationId !== undefined && ORGANIZATION_ID.safeParse(organizationId).success;
     const saAccessPromise =
-      subject.startsWith('bot-sa-') && validOrgId && interactiveSso === undefined
+      isServiceAccountUserId(subject) && validOrgId && interactiveSso === undefined
         ? readServiceAccountAccess(subject, organizationId)
         : null;
     const [user, saAccess] = await Promise.all([findUserById(subject, readDb), saAccessPromise]);
@@ -325,7 +339,7 @@ async function getGatewayUtsAccount(
         return refuse({ status: 403, error: 'org_mismatch', reason: 'organization_membership' });
       }
     }
-    if (user.is_bot && subject.startsWith('bot-sa-') && saAccess === null) {
+    if (user.is_bot && isServiceAccountUserId(subject) && saAccess === null) {
       if (organizationId === undefined) {
         return refuse({
           status: 403,
@@ -611,13 +625,15 @@ export async function refuseVerifiedLegacyGatewayOrganization(organizationId: st
 
 async function getGatewayLegacyAuth(headers: Headers) {
   const organizationHeader = requestedOrganizationId(headers);
-  const token =
-    organizationHeader === null ? null : extractBearerToken(headers.get('authorization'));
+  const token = extractBearerToken(headers.get('authorization'));
   if (token === null || token === 'anonymous') return getUserFromAuth(LEGACY_AUTH);
 
-  const auth = await getUserFromAuth({ ...LEGACY_AUTH, requestHeaders: headers });
-  if (!auth.user) return auth;
-  // The authorized payer can come from the signed token rather than the header.
+  const auth = await getUserFromAuth(
+    organizationHeader === null ? LEGACY_AUTH : { ...LEGACY_AUTH, requestHeaders: headers }
+  );
+  // The authorized payer can come from the signed token rather than the header, so a token that
+  // names an organization is held to its policy even when the header is omitted.
+  if (!auth.user || (organizationHeader === null && auth.organizationId === undefined)) return auth;
   return (await refuseVerifiedLegacyGatewayOrganization(auth.organizationId)) ?? auth;
 }
 
@@ -627,11 +643,40 @@ export async function getGatewayUserFromAuth(headers: Headers, bearer?: GatewayB
   return authorizePresentedBearer(decision, headers);
 }
 
+export async function getIsolatedGatewayUserFromAuth(headers: Headers, bearer: GatewayBearer) {
+  if (bearer.kind === 'uts' || bearer.kind === 'uts-bot-runtime' || bearer.kind === 'refused') {
+    const auth = await authorizePresentedBearer(bearer, headers);
+    return bearer.kind === 'uts' && bearer.runtimeDelegated && auth.user
+      ? { ...auth, cloudAgentRuntimeProxied: true }
+      : auth;
+  }
+  if (
+    bearer.kind !== 'legacy' ||
+    !headers.has(RUNTIME_PROXY_ATTESTATION_HEADER) ||
+    !extractBearerToken(headers.get('authorization'))
+  ) {
+    return refuse({ status: 401, error: 'invalid_token', reason: 'isolated_runtime_required' });
+  }
+  const auth = await getUserFromAuth({ ...LEGACY_AUTH, requestHeaders: headers });
+  if (!auth.user) return auth;
+  if (!auth.cloudAgentRuntimeProxied) {
+    return refuse({ status: 401, error: 'invalid_token', reason: 'isolated_runtime_required' });
+  }
+  return auth.organizationId === undefined
+    ? auth
+    : ((await refuseVerifiedLegacyGatewayOrganization(auth.organizationId)) ?? auth);
+}
+
 /** Public catalog routes preserve the legacy fallback only for the legacy path. */
 /** The bearer the catalog route resolves; passed in so the route can see its kind too. */
 export async function getGatewayCatalogAuth(headers: Headers, bearer?: GatewayBearer) {
   const decision = bearer ?? (await resolveGatewayBearer(headers));
   if (decision.kind !== 'legacy') return authorizePresentedBearer(decision, headers);
+  // Without a presented bearer or a cookie the account check can only refuse: serve the public
+  // catalog.
+  if (presentedBearerToken(headers.get('authorization')) === null && !headers.get('cookie')) {
+    return null;
+  }
   try {
     const auth = await getGatewayLegacyAuth(headers);
     return auth.user || auth.utsRefusal ? auth : null;

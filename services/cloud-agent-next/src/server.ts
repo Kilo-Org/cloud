@@ -1,7 +1,14 @@
-import { resourceOriginOf, UtsEnvironmentSchema } from '@kilocode/uts-contracts';
+import {
+  DISCORD_RUN_STREAM_TICKET_PREFIX,
+  resourceOriginOf,
+  UTS_PREVIEW_OPEN_PATH,
+  UtsEnvironmentSchema,
+} from '@kilocode/uts-contracts';
 import { registerAwsSetupRoutes } from './byoc/aws-setup-routes.js';
 import { registerAwsStackProxyRoute } from './aws-stack-proxy/route.js';
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
+import { decodeJwt } from 'jose';
 import { billingSubjectSchema, type BillingPolicyAdmission } from '@kilocode/container-usage';
 import { captureCloudAgentException, instrumentCloudAgentWorker } from './sentry.js';
 import type { Context, Next } from 'hono';
@@ -12,12 +19,14 @@ import type { HonoContext } from './hono-context.js';
 import { logger, withLogTags } from './logger.js';
 import { validateStreamTicket, STREAM_TICKET_AUDIENCE } from './auth.js';
 import { validateKiloToken } from './validate-kilo-token.js';
-import { readCloudAgentNextSecret, readOptionalCloudAgentNextSecret } from './secrets.js';
+import { readCloudAgentNextSecret, readCloudAgentStreamTicketSecret } from './secrets.js';
 import { sessionIngestAuthHeaders } from './session-ingest-auth.js';
 import { requestContext } from './request-context.js';
 import { createTrpcContext } from './trpc-context.js';
 import { consumeStreamTicketNonce } from './persistence/StreamTicketNonceDO.js';
+import { FEATURE_HEADER } from '@kilocode/app-shared/platforms';
 import { createNotFoundHandler, isTransientDurableObjectFailure } from '@kilocode/worker-utils';
+import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import { internalResourceMetadata, requireInternalApi } from './internal-route-auth.js';
 import {
   INTERNAL_RESOURCE_METADATA_PATH,
@@ -26,8 +35,8 @@ import {
 import { RESOURCE_METADATA_PATH } from '@kilocode/worker-uts-auth';
 import { createWorkerErrorHandler } from './error-handler.js';
 import { reportTrpcFailure } from './trpc-failure-report.js';
+import { buildTrpcErrorResponse } from './trpc-error.js';
 import { createCallbackQueueConsumer } from './callbacks/index.js';
-import type { CallbackQueueJob } from './callbacks/types.js';
 import {
   CLOUD_AGENT_REPORT_QUEUE_NAMES,
   consumeCloudAgentReportBatch,
@@ -38,7 +47,7 @@ import { runCloudAgentOpenStockCollection } from './telemetry/open-stock.js';
 import { reconcilePersonalSessionDeletes } from './router/handlers/hosted-workspace-mutations.js';
 import { resumePendingWorktreeDeletions } from './router/handlers/worktree-deletion.js';
 import { authMiddleware, sessionReaderResourceMetadata } from './middleware/auth.js';
-import { hostedCliAuth } from './middleware/hosted-cli-auth.js';
+import { bindStream, hostedCliAuth, STREAM_REVALIDATION_MS } from './middleware/hosted-cli-auth.js';
 import { balanceMiddleware } from './middleware/balance.js';
 import { projectSessionAccessHttpError, requireCurrentSessionAccess } from './session-access.js';
 import { and, eq, isNotNull } from 'drizzle-orm';
@@ -60,7 +69,7 @@ import {
   type UtsSocketRecord,
 } from './uts-socket-revocation.js';
 import { isUtsTicket } from '@kilocode/worker-uts-auth/ticket';
-import { PREVIEW_OPEN_PATH, handlePreviewOpen, handlePreviewRequest } from './preview/route.js';
+import { handlePreviewOpen, handlePreviewRequest } from './preview/route.js';
 import { matchPreviewHost } from './preview/host.js';
 import { withoutPreviewMarkers } from './shared/preview-headers.js';
 import { redeemDiscordRunStream } from './bot-work-grant.js';
@@ -79,8 +88,10 @@ import { registerControlLogRoutes } from './sandbox-control/log-routes.js';
 import { registerWorkspaceArtifactRoutes } from './sandbox-control/workspace-artifact-routes.js';
 import { registerEnvironmentBuildRoutes } from './environment-build/routes.js';
 import {
+  resolveRuntimeHandleIssuer,
   runtimeCredentialProxyFacadeBaseUrl,
   runtimeCredentialProxyUpstream,
+  runtimeHandleVerificationMethod,
   type RuntimeProxyHandleClaims,
   verifyRuntimeCredentialProxyHandle,
   isUtsRuntimeHandle,
@@ -90,6 +101,12 @@ import {
   parseRuntimeProxyOriginProof,
   RUNTIME_PROXY_ORIGIN_HEADER,
 } from './runtime-credential-proxy-origin.js';
+import {
+  ISOLATED_REPOSITORY_INFERENCE_PREFIX,
+  isolatedRepositoryGatewayUrl,
+  isolatedRepositoryInferenceOperation,
+} from './kilo/isolated-repository-gateway.js';
+import { isolatedInferenceBody } from './sandbox-containers/isolated-repository-inference.js';
 import {
   logRuntimeProxyRequestFailed,
   readUpstreamFailureEvidence,
@@ -122,22 +139,32 @@ import {
 import { TRPCError } from '@trpc/server';
 import {
   readWidgetApprovalKey,
+  readWidgetApprovalKeys,
   widgetApprovalKeyRequestSchema,
+  widgetApprovalKeysRequestSchema,
   type WidgetApproval,
 } from './widget-approval-key.js';
 import { z } from 'zod';
-import { containersBillingIdentity } from './container-usage-context.js';
+import {
+  CODE_REVIEW_CONTAINERS_BILLING_SERVICE,
+  containersBillingIdentity,
+} from './container-usage-context.js';
+import type {
+  CodeReviewBillingStatus,
+  ContainersBillingStatus,
+} from '@kilocode/worker-utils/cloud-agent-compute';
 import {
   CLOUDFLARE_CONTAINERS_INSTANCES,
   getSandboxAllocationProvider,
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
-import {
-  CODE_REVIEW_CONTAINERS_BILLING_SERVICE,
-  isReviewByocAllocationAvailable,
-} from './sandbox-selection.js';
+import { isReviewByocAllocationAvailable } from './sandbox-selection.js';
 import { isAllowedStreamWebSocketOrigin, isAllowedWebSocketOrigin } from './ws-origin.js';
 import { registerV1Routes } from './v1/routes.js';
+import { TRPC_MAX_BODY_BYTES } from './constants.js';
+
+export { TRPC_MAX_BODY_BYTES };
+
 const app = new Hono<HonoContext>();
 
 function createTerminalForwardRequest(
@@ -256,6 +283,7 @@ async function handleTerminalWebSocket(
       sid: redeemed.sid,
       issuedAt: redeemed.redeemedAt,
       expiresAt: redeemed.sourceExpiresAt,
+      ...(redeemed.organizationId ? { org: redeemed.organizationId } : {}),
     }
   );
   try {
@@ -310,6 +338,25 @@ app.use('*', async (c: Context<HonoContext>, next: Next) => {
   if (path === GIT_SIGN_PATH) {
     if (c.req.method !== 'POST') return c.text('Method not allowed', 405);
     return handleGitCommitSigning(c, handle, claims);
+  }
+  if (path.startsWith(`${ISOLATED_REPOSITORY_INFERENCE_PREFIX}/`)) {
+    const operation = path.slice(ISOLATED_REPOSITORY_INFERENCE_PREFIX.length + 1);
+    if (
+      c.req.method !== 'POST' ||
+      !isUtsRuntimeHandle(handle) ||
+      !parseRuntimeProxyOriginProof(c.req.header(RUNTIME_PROXY_ORIGIN_HEADER)) ||
+      !isolatedRepositoryInferenceOperation(`/api/v1/${operation}`) ||
+      new URL(c.req.url).search !== ''
+    )
+      return c.text('Not found', 404);
+    return forwardRuntimeCredentialProxy(
+      c,
+      handle,
+      claims,
+      'provider',
+      `/api/gateway/${operation}`,
+      operation
+    );
   }
   const route = inferRuntimeCredentialProxyRoute(path);
   if (!route) return c.text('Not found', 404);
@@ -370,9 +417,18 @@ app.get('/internal/code-review/billing/:type/:id', async (c: Context<HonoContext
       ) {
         // BYOC compute is billed by the customer's cloud provider, not by Kilo.
         const policy: BillingPolicyAdmission['policy'] = 'exempt';
-        return c.json({ enabled: false, policy, admitted: true, placement: 'byoc' }, 200, {
-          'Cache-Control': 'no-store',
-        });
+        return c.json(
+          {
+            enabled: false,
+            policy,
+            admitted: true,
+            placement: 'byoc',
+          } satisfies CodeReviewBillingStatus,
+          200,
+          {
+            'Cache-Control': 'no-store',
+          }
+        );
       }
     }
   }
@@ -386,7 +442,7 @@ app.get('/internal/code-review/billing/:type/:id', async (c: Context<HonoContext
       policy: admission.policy,
       admitted: admission.admitted,
       placement: 'dedicated',
-    },
+    } satisfies CodeReviewBillingStatus,
     200,
     { 'Cache-Control': 'no-store' }
   );
@@ -411,7 +467,7 @@ app.get('/internal/containers/billing/:type/:id/:instance', async (c: Context<Ho
       billingMode: admission.policy === 'charged' ? 'paid' : 'shadow',
       policy: admission.policy,
       admitted: admission.admitted,
-    },
+    } satisfies ContainersBillingStatus,
     200,
     { 'Cache-Control': 'no-store' }
   );
@@ -472,6 +528,25 @@ app.get('/sandbox-terminal/:ownerId/:sessionId/:ptyId', async (c: Context<HonoCo
     return c.text('Invalid or missing Authorization header', 401);
   }
 
+  // The session checks the wrapper capability, so an unknown session must be refused here:
+  // addressing one would create a Durable Object for any caller.
+  let known: { id: string }[];
+  try {
+    known = await getPgDb(c.env)
+      .select({ id: cli_sessions_v2.session_id })
+      .from(cli_sessions_v2)
+      .where(
+        and(
+          eq(cli_sessions_v2.kilo_user_id, ownerId),
+          eq(cli_sessions_v2.cloud_agent_session_id, sessionId)
+        )
+      )
+      .limit(1);
+  } catch {
+    return c.text('Terminal temporarily unavailable', 503);
+  }
+  if (known.length === 0) return c.text('Unauthorized', 401);
+
   const stub = getSandboxSessionStub(c.env, ownerId, sessionId);
   return stub.fetch(
     createTerminalForwardRequest(c.req.raw, '/terminal/wrapper', ptyId, authorization)
@@ -526,7 +601,7 @@ function runtimeProxyHeaders(request: Request, token: string, organizationId?: s
     headers.delete(name);
   }
   const attributionHeaders = new Set([
-    'x-kilocode-feature',
+    FEATURE_HEADER,
     'x-kilocode-editorname',
     'x-kilocode-mode',
     'x-kilocode-machineid',
@@ -706,9 +781,12 @@ async function handleGitCommitSigning(
       sandboxId: authorization.sandboxId,
       provider: authorization.provider,
     });
-    return c.text('Signing denied', result.reason === 'signing_unavailable' ? 503 : 403, {
-      'Cache-Control': 'no-store',
-    });
+    const quotaExceeded = result.reason === 'quota_exceeded';
+    return c.text(
+      quotaExceeded ? 'Signing quota exceeded' : 'Signing denied',
+      quotaExceeded ? 429 : result.reason === 'signing_unavailable' ? 503 : 403,
+      { 'Cache-Control': 'no-store' }
+    );
   }
   return c.text(result.signature, 200, {
     'Content-Type': 'text/plain; charset=utf-8',
@@ -721,9 +799,11 @@ async function verifyRuntimeProxyIngress(
   handle: string,
   facadeBase: string | null
 ) {
+  const issuer = resolveRuntimeHandleIssuer(c.env.RUNTIME_HANDLE_ISSUER);
+  const method = runtimeHandleVerificationMethod(issuer, handle);
+  if (method === null) return c.text('Unauthorized', 401);
   if (
-    c.env.RUNTIME_HANDLE_ISSUER === 'uts' &&
-    isUtsRuntimeHandle(handle) &&
+    method === 'uts' &&
     (!facadeBase || new URL(c.req.url).origin !== new URL(facadeBase).origin)
   ) {
     return c.text('Unauthorized', 401);
@@ -761,7 +841,8 @@ async function forwardRuntimeCredentialProxy(
   handle: string,
   claims: RuntimeProxyHandleClaims,
   route: RuntimeCredentialProxyRoute,
-  pathname: string
+  pathname: string,
+  isolatedInference?: string
 ): Promise<Response> {
   if (!claims || !isControlSession(claims.sessionId)) return c.text('Unauthorized', 401);
   const correlation = { sessionId: claims.sessionId, kiloSessionId: claims.kiloSessionId };
@@ -785,7 +866,9 @@ async function forwardRuntimeCredentialProxy(
   };
   // Decode the path once. The destination below and every route allowlist read
   // this decoded path, so the token audience always matches the upstream.
-  const classified = classifyRuntimeCredentialProxyPath(route, pathname);
+  const classified = classifyRuntimeCredentialProxyPath(route, pathname, {
+    botRuntime: 'runtime' in claims && claims.runtime === 'bot',
+  });
   if (!classified) return rejectRoute(undefined);
   const { path, audience: destination } = classified;
   const inferencePath = runtimeProxyGatewayInferencePath(route, c.req.method, path);
@@ -795,6 +878,10 @@ async function forwardRuntimeCredentialProxy(
     path === `/api/session/${claims.kiloSessionId}/export` &&
     new URL(c.req.url).search === '';
   let bodyText: string | undefined;
+  if (isolatedInference !== undefined) {
+    bodyText = (await isolatedInferenceBody(c.req.raw)) ?? undefined;
+    if (bodyText === undefined) return rejectRoute(undefined);
+  }
   // Session creation reads its body only on the literal path, as before. An
   // encoded alias gets no body, so every create allowlist refuses it.
   if (route === 'ingest' && pathname === '/api/session' && c.req.method === 'POST') {
@@ -802,17 +889,26 @@ async function forwardRuntimeCredentialProxy(
     if (bodyText === undefined) return rejectRoute(undefined);
   }
   let credential: RuntimeProxyGrantResolution;
+  const ingressVerified = isUtsRuntimeHandle(handle) && 'fence' in claims ? claims : undefined;
+  const sessionStub = getSandboxSessionStub(c.env, claims.userId, claims.sessionId);
+  const originProof = parseRuntimeProxyOriginProof(c.req.header(RUNTIME_PROXY_ORIGIN_HEADER));
+  const target = rootExport ? 'ingest-binding' : destination;
+  const allowUtsInference = inferencePath !== null;
   try {
-    credential = await getSandboxSessionStub(
-      c.env,
-      claims.userId,
-      claims.sessionId
-    ).resolveRuntimeCredentialProxyGrant(
-      handle,
-      parseRuntimeProxyOriginProof(c.req.header(RUNTIME_PROXY_ORIGIN_HEADER)),
-      rootExport ? 'ingest-binding' : destination,
-      ...(inferencePath === null ? [] : ([true] as const))
-    );
+    credential =
+      ingressVerified !== undefined
+        ? await sessionStub.resolveRuntimeCredentialProxyGrant(
+            handle,
+            originProof,
+            target,
+            allowUtsInference,
+            undefined,
+            undefined,
+            ingressVerified
+          )
+        : allowUtsInference
+          ? await sessionStub.resolveRuntimeCredentialProxyGrant(handle, originProof, target, true)
+          : await sessionStub.resolveRuntimeCredentialProxyGrant(handle, originProof, target);
   } catch {
     return c.text('Credential unavailable', 503);
   }
@@ -827,13 +923,18 @@ async function forwardRuntimeCredentialProxy(
       { 'Cache-Control': 'no-store' }
     );
   }
+  const isolatedUpstream =
+    isolatedInference === undefined
+      ? undefined
+      : isolatedRepositoryGatewayUrl(c.env.ENVIRONMENT, isolatedInference);
+  if (isolatedUpstream === null) return c.text('Credential unavailable', 503);
   if (credential.utsInference) {
     if (!inferencePath || destination !== 'kilo-gateway')
       return rejectRoute(credential.organizationId);
     const environment = UtsEnvironmentSchema.safeParse(c.env.ENVIRONMENT);
     const origin = environment.success && resourceOriginOf(environment.data, destination);
     if (!origin) return c.text('Credential unavailable', 503);
-    const upstream = new URL(inferencePath, origin);
+    const upstream = isolatedUpstream ?? new URL(inferencePath, origin);
     upstream.search = new URL(c.req.url).search;
     const headers = runtimeProxyHeaders(c.req.raw, credential.token, credential.organizationId);
     headers.delete(RUNTIME_PROXY_ATTESTATION_HEADER);
@@ -894,7 +995,7 @@ async function forwardRuntimeCredentialProxy(
       method: c.req.method,
       pathname: path,
       search,
-      memberRootKiloSessionIds: scopeView.memberRootKiloSessionIds,
+      memberRootKiloSessionIds: scopeView.memberRoots.map(root => root.kiloSessionId),
       organizationId: credential.organizationId,
       contentType: c.req.header('content-type'),
       bodyText,
@@ -934,6 +1035,7 @@ async function forwardRuntimeCredentialProxy(
       );
   }
   if (!upstream) return rejectRoute(credential.organizationId);
+  upstream = isolatedUpstream ?? upstream;
   try {
     // The route allowlist is resolved above before a proof is issued.
     const nextAuthSecret = await readCloudAgentNextSecret(
@@ -1009,37 +1111,83 @@ async function routeToUserKiloFacade(
   return stub.fetch(request);
 }
 
+function isKiloEventStreamResponse(pathname: string, response: Response): boolean {
+  if (!response.ok || !response.body) return false;
+  if (
+    pathname === '/kilo/event' ||
+    pathname === '/kilo/global/event' ||
+    pathname === '/kilo/cloud-agent/event'
+  ) {
+    return true;
+  }
+  const contentType = response.headers.get('content-type');
+  return contentType !== null && contentType.toLowerCase().startsWith('text/event-stream');
+}
+
+function legacyTokenExpiresAtMs(token: string): number | undefined {
+  const { exp } = decodeJwt(token);
+  return typeof exp === 'number' && Number.isFinite(exp) ? exp * 1000 : undefined;
+}
+
 async function routeAuthenticatedKiloFacade(c: Context<HonoContext>): Promise<Response> {
-  const hosted = await hostedCliAuth(c, new URL(c.req.url));
+  const url = new URL(c.req.url);
+  const hosted = await hostedCliAuth(c, url);
   if (hosted instanceof Response) return hosted;
   if (hosted) {
     const response = await routeToUserKiloFacade(c, hosted.userId, hosted.token, hosted.tenant);
     return hosted.bindStream ? hosted.bindStream(response) : response;
   }
-  const nextAuthSecret = await readCloudAgentNextSecret(
-    c.env,
-    'NEXTAUTH_SECRET',
-    requestContext(c)
-  ).catch(() => null);
+  const ctx = requestContext(c);
+  const env = c.env;
+  const nextAuthSecret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(
+    () => null
+  );
   const authResult = await validateKiloToken(c.req.header('Authorization') ?? null, {
     secret: nextAuthSecret,
-    connectionString: c.env.HYPERDRIVE.connectionString,
+    connectionString: env.HYPERDRIVE.connectionString,
+    workerEnv: env.ENVIRONMENT,
   });
   if (!authResult.success) {
     return c.text(authResult.error, authResult.unavailable ? 503 : 401);
   }
   if (authResult.cloudAgentAuthority)
     return c.text('Cloud Agent authority only permits preparation', 403);
+  if (authResult.tokenPurpose !== 'internal-service' && authResult.internalApiUse !== true) {
+    observeUserAuth('cloud-agent-next', 'hosted_cli', 'legacy');
+  }
   // A legacy control token that signed an organization keeps that tenant in
   // the facade: dropping it would let the token read personal sessions. A
   // genuinely unbound legacy credential stays unbound (no tenant header).
-  return routeToUserKiloFacade(
+  const response = await routeToUserKiloFacade(
     c,
     authResult.userId,
     authResult.token,
     authResult.organizationId === undefined
       ? undefined
       : { organizationId: authResult.organizationId }
+  );
+  if (!isKiloEventStreamResponse(url.pathname, response)) {
+    return response;
+  }
+  const connectionString = env.HYPERDRIVE.connectionString;
+  const bearer = `Bearer ${authResult.token}`;
+  return bindStream(
+    response,
+    legacyTokenExpiresAtMs(authResult.token),
+    async () => {
+      try {
+        const liveSecret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx);
+        const revalidated = await validateKiloToken(bearer, {
+          secret: liveSecret,
+          connectionString,
+          workerEnv: env.ENVIRONMENT,
+        });
+        return revalidated.success && !revalidated.cloudAgentAuthority;
+      } catch {
+        return false;
+      }
+    },
+    STREAM_REVALIDATION_MS
   );
 }
 
@@ -1106,6 +1254,7 @@ app.get('/stream', async (c: Context<HonoContext>) => {
           sid: redeemed.sid,
           issuedAt: redeemed.redeemedAt,
           expiresAt: redeemed.sourceExpiresAt,
+          ...(redeemed.organizationId ? { org: redeemed.organizationId } : {}),
         })
       );
     } catch (error) {
@@ -1113,7 +1262,7 @@ app.get('/stream', async (c: Context<HonoContext>) => {
     }
   }
 
-  if (ticket.startsWith('ds1.')) {
+  if (ticket.startsWith(DISCORD_RUN_STREAM_TICKET_PREFIX)) {
     let target: DiscordStreamTarget | null;
     try {
       target = await redeemDiscordRunStream(c.env, requestContext(c), cloudAgentSessionId, ticket);
@@ -1143,21 +1292,14 @@ app.get('/stream', async (c: Context<HonoContext>) => {
     }
   }
 
-  const nextAuthSecret = await readCloudAgentNextSecret(
-    c.env,
-    'NEXTAUTH_SECRET',
-    requestContext(c)
-  ).catch(() => null);
-  const streamTicketSecret = await readOptionalCloudAgentNextSecret(
-    c.env,
-    'CLOUD_AGENT_STREAM_TICKET_SECRET',
-    requestContext(c)
-  );
-  const ticketResult = validateStreamTicket(
-    ticket,
-    [streamTicketSecret, nextAuthSecret],
-    STREAM_TICKET_AUDIENCE
-  );
+  const streamTicketSecret = await readCloudAgentStreamTicketSecret(c.env, requestContext(c));
+  if (!streamTicketSecret) {
+    logger
+      .withFields({ cloudAgentSessionId })
+      .warn('/stream: CLOUD_AGENT_STREAM_TICKET_SECRET is not configured on the worker');
+    return c.text('CLOUD_AGENT_STREAM_TICKET_SECRET is not configured on the worker', 401);
+  }
+  const ticketResult = validateStreamTicket(ticket, streamTicketSecret, STREAM_TICKET_AUDIENCE);
   if (!ticketResult.success) {
     logger
       .withFields({ cloudAgentSessionId, error: ticketResult.error })
@@ -1220,6 +1362,7 @@ app.get('/stream', async (c: Context<HonoContext>) => {
       issuedAt,
       expiresAt: utsGrantExpiresAt,
       kid: utsGrantKid,
+      ...(ticketResult.payload.organizationId ? { org: ticketResult.payload.organizationId } : {}),
     };
     const verdict = await checkUtsSocketRevocation(
       c.env,
@@ -1357,7 +1500,40 @@ app.post('/internal/widgets/approval-key', async (c: Context<HonoContext>) => {
   return c.json({ approvalKey: approval.approvalKey, command: approval.command });
 });
 
+// Batched form of the same identity read for followed session cards: every
+// target is checked against the shared user and organization scope in one
+// access read, inaccessible or mispaired entries answer with null fields, and
+// one session's DO failure isolates to that entry.
+app.post('/internal/widgets/approval-keys', async (c: Context<HonoContext>) => {
+  const unauthorized = await requireInternalApi(c, 'widgetApprovalKeyRead');
+  if (unauthorized) return unauthorized;
+
+  const parsed = widgetApprovalKeysRequestSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.text('Invalid request', 400);
+  }
+
+  let approvals: WidgetApproval[];
+  try {
+    approvals = await readWidgetApprovalKeys(c.env, parsed.data);
+  } catch (error) {
+    // A transient access lookup (503) comes from `resolveCurrentSessionsAccess`;
+    // anything else is an unexpected failure (500).
+    if (error instanceof TRPCError) return projectSessionAccessHttpError(error);
+    throw error;
+  }
+  c.header('Cache-Control', 'no-store');
+  return c.json({ approvals });
+});
+
 app.use('/trpc/*', authMiddleware);
+app.use(
+  '/trpc/*',
+  bodyLimit({
+    maxSize: TRPC_MAX_BODY_BYTES,
+    onError: () => buildTrpcErrorResponse(413, 'Request body is too large'),
+  })
+);
 app.use('/trpc/*', balanceMiddleware);
 
 app.use(
@@ -1413,7 +1589,7 @@ function serve(incoming: Request, env: Env, ctx: ExecutionContext): Response | P
   if (matchPreviewHost(url.hostname, env.PREVIEW_HOST_SUFFIX) !== null) {
     return handlePreviewRequest(request, env, undefined, ctx);
   }
-  if (url.pathname === PREVIEW_OPEN_PATH) {
+  if (url.pathname === UTS_PREVIEW_OPEN_PATH) {
     return handlePreviewOpen(request, env, ctx);
   }
   if (
@@ -1431,7 +1607,7 @@ const worker = {
   async queue(batch: MessageBatch<unknown>, env: Env, ctx: ExecutionContext): Promise<void> {
     if (batch.queue.startsWith('cloud-agent-next-callback-queue')) {
       const consumer = createCallbackQueueConsumer(env, ctx);
-      return consumer(batch as MessageBatch<CallbackQueueJob>);
+      return consumer(batch);
     }
     if (CLOUD_AGENT_REPORT_QUEUE_NAMES.has(batch.queue)) {
       return consumeCloudAgentReportBatch(batch, env);

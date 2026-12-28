@@ -158,6 +158,43 @@ describe.each(['analysis', 'remediation'] as const)('%s callback transport', kin
     );
   });
 
+  it.each([
+    ['Error', new Error(`synthetic binding failure ${PROOF}`), 'Error'],
+    ['non-Error', `synthetic non-error ${PROOF}`, 'unknown'],
+  ] as const)(
+    'logs structured error attribution for a binding %s without leaking the proof',
+    async (_label, thrown, expectedErrorName) => {
+      const errorLog = vi.fn();
+      const withFields = vi.spyOn(logger, 'withFields').mockReturnValue({
+        error: errorLog,
+        warn: vi.fn(),
+        info: vi.fn(),
+      } as unknown as ReturnType<typeof logger.withFields>);
+      const prepared = CallbackTargetSchema.parse(JSON.parse(JSON.stringify(target)));
+      const bindingFetch = vi.fn(async () => {
+        throw thrown;
+      });
+
+      const result = await deliverCallbackJob(
+        prepared,
+        { ...payload, messageId: 'msg-security-binding' },
+        1,
+        { env: { SECURITY_AUTO_ANALYSIS: { fetch: bindingFetch } } }
+      );
+
+      expect(result).toEqual({ type: 'retry', delaySeconds: 60 });
+      expect(withFields).toHaveBeenCalledWith({
+        cloudAgentSessionId: payload.cloudAgentSessionId,
+        kiloSessionId: payload.kiloSessionId,
+        messageId: 'msg-security-binding',
+        callbackKind: kind,
+        errorName: expectedErrorName,
+      });
+      expect(errorLog).toHaveBeenCalledWith('Security callback binding failed');
+      expect(JSON.stringify(withFields.mock.calls)).not.toContain(PROOF);
+    }
+  );
+
   it('does not send a typed target when the service binding is missing', async () => {
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);

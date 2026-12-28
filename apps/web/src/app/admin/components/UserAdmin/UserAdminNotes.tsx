@@ -28,7 +28,8 @@ import type { NoteWithAdminUser, UserDetailProps } from '@/types/admin';
 export function UserAdminNotes(user: UserDetailProps) {
   const isBlockLocked =
     isGoneOrDeletingBlockedReason(user.blocked_reason) ||
-    isRetiredInternalBotBlockedReason(user.blocked_reason);
+    isRetiredInternalBotBlockedReason(user.blocked_reason) ||
+    user.blocked_reason === 'service-account-deleted';
   const [notes, setNotes] = useState<NoteWithAdminUser[]>(user.admin_notes || []);
   const [noteToDelete, setNoteToDelete] = useState<UserAdminNote | null>(null);
   const [noteContent, setNoteContent] = useState('');
@@ -224,7 +225,12 @@ export function UserAdminNotes(user: UserDetailProps) {
                     >
                       <ExternalLink className="h-4 w-4" />
                     </Button>
-                    <Button variant="ghost" size="sm" onClick={() => setNoteToDelete(note)}>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      aria-label="Delete note"
+                      onClick={() => setNoteToDelete(note)}
+                    >
                       <Trash2 className="h-4 w-4" />
                     </Button>
                   </div>

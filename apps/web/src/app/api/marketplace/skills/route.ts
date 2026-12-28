@@ -1,7 +1,5 @@
 import { NextResponse } from 'next/server';
-
-const GITHUB_RAW_URL =
-  'https://raw.githubusercontent.com/Kilo-Org/kilo-marketplace/main/skills/marketplace.yaml';
+import { MARKETPLACE_CATALOG_URLS } from '@/lib/marketplace/catalog-urls';
 
 export const dynamic = 'force-static';
 export const revalidate = 3600; // 1 hour
@@ -14,7 +12,7 @@ export const revalidate = 3600; // 1 hour
  */
 export async function GET() {
   try {
-    const response = await fetch(GITHUB_RAW_URL, {
+    const response = await fetch(MARKETPLACE_CATALOG_URLS.skills, {
       next: { revalidate: 3600 },
       signal: AbortSignal.timeout(10_000),
     });

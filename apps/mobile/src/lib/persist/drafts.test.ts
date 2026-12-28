@@ -22,14 +22,45 @@ function isMockStorageEnvironmentError(value: unknown): boolean {
   return false;
 }
 
+function isBlankCandidateValue(raw: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return typeof parsed === 'string' && !/[!-~]/.test(parsed);
+  } catch {
+    return false;
+  }
+}
+
+function compareDraftRows(
+  a: { k: string; updatedAt: number },
+  b: { k: string; updatedAt: number }
+): number {
+  if (a.updatedAt !== b.updatedAt) {
+    return a.updatedAt - b.updatedAt;
+  }
+  if (a.k === b.k) {
+    return 0;
+  }
+  return a.k < b.k ? -1 : 1;
+}
+
 const kvMock = vi.hoisted(() => ({
   isStorageEnvironmentError: vi.fn(isMockStorageEnvironmentError),
   getItem: vi.fn(async (_scope: string, _k: string): Promise<string | null> => null),
   setItem: vi.fn(async (_scope: string, _k: string, _v: string): Promise<void> => undefined),
   removeItem: vi.fn(async (_scope: string, _k: string): Promise<void> => undefined),
+  removeItems: vi.fn(async (_scope: string, _keys: readonly string[]): Promise<void> => undefined),
   listEntries: vi.fn(async (_scope: string): Promise<{ k: string; updatedAt: number }[]> => []),
-  listEntryValues: vi.fn(
-    async (_scope: string): Promise<{ k: string; v: string; updatedAt: number }[]> => []
+  countEntries: vi.fn(async (_scope: string): Promise<number> => 0),
+  listOldestKeys: vi.fn(
+    async (_scope: string, _limit: number): Promise<{ k: string; updatedAt: number }[]> => []
+  ),
+  listBlankStringCandidates: vi.fn(
+    async (
+      _scope: string,
+      _after: { k: string; updatedAt: number } | null,
+      _limit: number
+    ): Promise<{ k: string; v: string; updatedAt: number }[]> => []
   ),
 }));
 
@@ -53,6 +84,7 @@ import {
   loadDraft,
   NEW_SESSION_DRAFT_KEY,
   newSessionRepositoryDraftKey,
+  parseSecurityDismissDraftKey,
   prCommentDraftKey,
   prConversationCommentDraftKey,
   prMergeDraftKey,
@@ -62,6 +94,7 @@ import {
   resolvePrefillOverDraft,
   saveDraft,
   securityDismissDraftKey,
+  sessionChangesReviewDraftKey,
 } from './drafts';
 import { forgetShapeMismatchesForTests } from './draft-read-report';
 import { isMergeDraft } from './merge-draft';
@@ -132,16 +165,32 @@ beforeEach(() => {
   kvMock.removeItem.mockImplementation(async (scope, k) => {
     kvStore.delete(storageKey(scope, k));
   });
+  kvMock.removeItems.mockImplementation(async (scope, keys) => {
+    for (const key of keys) {
+      kvStore.delete(storageKey(scope, key));
+    }
+  });
+  const rowsForScope = (scope: string) =>
+    [...kvStore.values()].filter(entry => entry.scope === scope).toSorted(compareDraftRows);
   kvMock.listEntries.mockImplementation(async scope =>
-    [...kvStore.values()]
-      .filter(entry => entry.scope === scope)
-      .toSorted((a, b) => a.updatedAt - b.updatedAt)
+    rowsForScope(scope).map(entry => ({ k: entry.k, updatedAt: entry.updatedAt }))
+  );
+  kvMock.countEntries.mockImplementation(async scope => rowsForScope(scope).length);
+  kvMock.listOldestKeys.mockImplementation(async (scope, limit) =>
+    rowsForScope(scope)
+      .slice(0, limit)
       .map(entry => ({ k: entry.k, updatedAt: entry.updatedAt }))
   );
-  kvMock.listEntryValues.mockImplementation(async scope =>
-    [...kvStore.values()]
-      .filter(entry => entry.scope === scope)
-      .toSorted((a, b) => a.updatedAt - b.updatedAt)
+  kvMock.listBlankStringCandidates.mockImplementation(async (scope, after, limit) =>
+    rowsForScope(scope)
+      .filter(entry => isBlankCandidateValue(entry.v))
+      .filter(
+        entry =>
+          after === null ||
+          entry.updatedAt > after.updatedAt ||
+          (entry.updatedAt === after.updatedAt && entry.k > after.k)
+      )
+      .slice(0, limit)
       .map(entry => ({ k: entry.k, v: entry.v, updatedAt: entry.updatedAt }))
   );
 });
@@ -162,9 +211,38 @@ describe('draft scope and entity keys', () => {
     );
   });
 
+  it('parses security dismiss keys only for the matching scope', () => {
+    const key = securityDismissDraftKey('personal', 'finding-1');
+    expect(parseSecurityDismissDraftKey('personal', key)).toBe('finding-1');
+    expect(
+      parseSecurityDismissDraftKey('personal', securityDismissDraftKey('org', 'finding-1'))
+    ).toBe(null);
+    expect(parseSecurityDismissDraftKey('org', securityDismissDraftKey('org-1', 'finding-1'))).toBe(
+      null
+    );
+    expect(parseSecurityDismissDraftKey('personal', agentComposerDraftKey('sess-1'))).toBe(null);
+  });
+
+  it('preserves colons inside the parsed security dismiss finding id', () => {
+    const key = securityDismissDraftKey('personal', 'finding:sub:1');
+    expect(parseSecurityDismissDraftKey('personal', key)).toBe('finding:sub:1');
+  });
+
   it('scopes the new-session repository draft to the organization', () => {
     expect(newSessionRepositoryDraftKey(null)).toBe('agent-composer:new:repository:personal');
     expect(newSessionRepositoryDraftKey('org-1')).toBe('agent-composer:new:repository:org-1');
+  });
+
+  it('scopes the session changes review draft to the organization and workspace', () => {
+    expect(sessionChangesReviewDraftKey(undefined, 'worktree:wt-1')).toBe(
+      'session-changes-review:personal:worktree:wt-1'
+    );
+    expect(sessionChangesReviewDraftKey(null, 'session:ca-1')).toBe(
+      'session-changes-review:personal:session:ca-1'
+    );
+    expect(sessionChangesReviewDraftKey('org-1', 'worktree:wt-1')).toBe(
+      'session-changes-review:org-1:worktree:wt-1'
+    );
   });
 
   it('builds the merge, reply, and comment draft entity keys', () => {
@@ -205,6 +283,8 @@ describe('draft scope and entity keys', () => {
     expect(resolvePrefillOverDraft(undefined, 'draft text')).toBe('draft text');
     expect(resolvePrefillOverDraft(null, 'draft text')).toBe('draft text');
     expect(resolvePrefillOverDraft('  ', 'draft text')).toBe('draft text');
+    expect(resolvePrefillOverDraft('\u200B', 'draft text')).toBe('draft text');
+    expect(resolvePrefillOverDraft('\u0001\u200B', 'draft text')).toBe('draft text');
     expect(resolvePrefillOverDraft(null, null)).toBeUndefined();
     expect(resolvePrefillOverDraft('', '')).toBeUndefined();
   });
@@ -214,6 +294,8 @@ describe('draft scope and entity keys', () => {
     expect(resolvePrefillOverDraft(undefined, '   ')).toBeUndefined();
     expect(resolvePrefillOverDraft(null, '\n')).toBeUndefined();
     expect(resolvePrefillOverDraft(null, ' \t\n ')).toBeUndefined();
+    expect(resolvePrefillOverDraft(null, '\u200B')).toBeUndefined();
+    expect(resolvePrefillOverDraft(undefined, '\u200B\u0001')).toBeUndefined();
     // Visible content keeps its surrounding whitespace untouched.
     expect(resolvePrefillOverDraft('  ', ' hi there \n')).toBe(' hi there \n');
   });
@@ -797,8 +879,29 @@ describe('write rejection boundary', () => {
     expect(Sentry.captureException).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the draft text a storage error quotes out of the report', async () => {
+    const driverError = Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+    const queryError = Object.assign(
+      new Error('Failed query: insert into kv\nparams: draft:u1,k,"private words"', {
+        cause: driverError,
+      }),
+      { name: 'DrizzleQueryError', params: ['draft:u1', 'k', '"private words"'] }
+    );
+    // A busy database is not a storage-environment failure, so it is reported.
+    kvMock.setItem.mockRejectedValueOnce(queryError);
+    saveDraft('u1', 'k', 'private words');
+    await flushDraft('u1', 'k');
+
+    expect(Sentry.captureException).toHaveBeenCalledTimes(1);
+    const reported = vi.mocked(Sentry.captureException).mock.calls[0]?.[0] as Error;
+    expect(reported.message).toBe('DrizzleQueryError (SQLITE_BUSY)');
+    expect(reported.cause).toBeUndefined();
+    expect(reported.stack).not.toContain('private words');
+    expect(Object.keys(reported)).not.toContain('params');
+  });
+
   it('flushDraft reports and resolves when eviction fails', async () => {
-    kvMock.listEntries.mockRejectedValueOnce(new Error('list down'));
+    kvMock.countEntries.mockRejectedValueOnce(new Error('count down'));
     saveDraft('u1', 'k', 'v');
     await expect(flushDraft('u1', 'k')).resolves.toBeUndefined();
     expect(Sentry.captureException).toHaveBeenCalledTimes(1);
@@ -838,8 +941,9 @@ describe('eviction at the entry cap', () => {
     expect(entries.some(entry => entry.k === 'old-0')).toBe(false);
     expect(entries.some(entry => entry.k === 'old-1')).toBe(false);
     expect(entries.some(entry => entry.k === 'newest')).toBe(true);
-    expect(kvMock.removeItem).toHaveBeenCalledWith('draft:u1', 'old-0');
-    expect(kvMock.removeItem).toHaveBeenCalledWith('draft:u1', 'old-1');
+    expect(kvMock.removeItems).toHaveBeenCalledTimes(1);
+    expect(kvMock.removeItems).toHaveBeenCalledWith('draft:u1', ['old-0', 'old-1']);
+    expect(kvMock.removeItem).not.toHaveBeenCalled();
   });
 
   it('does not evict when the scope is at or below the cap', async () => {
@@ -851,6 +955,7 @@ describe('eviction at the entry cap', () => {
     const entries = await kvMock.listEntries('draft:u1');
     expect(entries).toHaveLength(DRAFT_MAX_ENTRIES);
     expect(kvMock.removeItem).not.toHaveBeenCalled();
+    expect(kvMock.removeItems).not.toHaveBeenCalled();
   });
 
   it('does not read stored values while the scope is at or below the cap', async () => {
@@ -859,7 +964,9 @@ describe('eviction at the entry cap', () => {
     }
     saveDraft('u1', 'old-0', 'updated');
     await flushDraft('u1', 'old-0');
-    expect(kvMock.listEntryValues).not.toHaveBeenCalled();
+    expect(kvMock.countEntries).toHaveBeenCalledTimes(1);
+    expect(kvMock.listBlankStringCandidates).not.toHaveBeenCalled();
+    expect(kvMock.listOldestKeys).not.toHaveBeenCalled();
   });
 
   it('drops a newer empty text draft instead of much older drafts that hold text', async () => {
@@ -873,9 +980,9 @@ describe('eviction at the entry cap', () => {
     await flushDraft('u1', 'overflow');
 
     await expect(loadDraft('u1', 'text-0', isStringDraft)).resolves.toBe('0');
-    expect(kvMock.removeItem).toHaveBeenCalledTimes(1);
-    expect(kvMock.removeItem).toHaveBeenCalledWith('draft:u1', 'empty-text');
-    expect(kvMock.removeItem).not.toHaveBeenCalledWith('draft:u1', 'text-0');
+    expect(kvMock.removeItems).toHaveBeenCalledTimes(1);
+    expect(kvMock.removeItems).toHaveBeenCalledWith('draft:u1', ['empty-text']);
+    expect(kvMock.removeItem).not.toHaveBeenCalled();
   });
 
   it('keeps another form text draft when a save overflows and an empty draft can go', async () => {
@@ -899,8 +1006,9 @@ describe('eviction at the entry cap', () => {
     await flushDraft('u1', agentComposerDraftKey('other'));
 
     await expect(loadDraft('u1', reviewKey, isReviewDraft)).resolves.toEqual([reviewItem]);
-    expect(kvMock.removeItem).toHaveBeenCalledTimes(1);
-    expect(kvMock.removeItem).toHaveBeenCalledWith('draft:u1', agentComposerDraftKey('idle'));
+    expect(kvMock.removeItems).toHaveBeenCalledTimes(1);
+    expect(kvMock.removeItems).toHaveBeenCalledWith('draft:u1', [agentComposerDraftKey('idle')]);
+    expect(kvMock.removeItem).not.toHaveBeenCalled();
   });
 
   it('falls back to the oldest text drafts when no empty draft is left', async () => {
@@ -911,9 +1019,9 @@ describe('eviction at the entry cap', () => {
     saveDraft('u1', 'overflow', 'v');
     await flushDraft('u1', 'overflow');
 
-    expect(kvMock.removeItem).toHaveBeenCalledWith('draft:u1', 'empty-text');
-    expect(kvMock.removeItem).toHaveBeenCalledWith('draft:u1', 'text-0');
-    expect(kvMock.removeItem).not.toHaveBeenCalledWith('draft:u1', 'text-1');
+    expect(kvMock.removeItems).toHaveBeenCalledTimes(1);
+    expect(kvMock.removeItems).toHaveBeenCalledWith('draft:u1', ['empty-text', 'text-0']);
+    expect(kvMock.removeItem).not.toHaveBeenCalled();
     await expect(loadDraft('u1', 'text-1', isStringDraft)).resolves.toBe('1');
     await expect(loadDraft('u1', 'empty-text', isStringDraft)).resolves.toBeNull();
     const entries = await kvMock.listEntries('draft:u1');
@@ -933,8 +1041,27 @@ describe('eviction at the entry cap', () => {
     await flushDraft('u1', 'overflow');
 
     await expect(loadDraft('u1', mergeKey, isMergeDraft)).resolves.toEqual({ title: '' });
-    expect(kvMock.removeItem).toHaveBeenCalledTimes(1);
-    expect(kvMock.removeItem).toHaveBeenCalledWith('draft:u1', 'empty-text');
-    expect(kvMock.removeItem).not.toHaveBeenCalledWith('draft:u1', mergeKey);
+    expect(kvMock.removeItems).toHaveBeenCalledTimes(1);
+    expect(kvMock.removeItems).toHaveBeenCalledWith('draft:u1', ['empty-text']);
+    expect(kvMock.removeItem).not.toHaveBeenCalled();
+  });
+
+  it('paginates blank candidates with a cursor and evicts the blank on a later page first', async () => {
+    // Non-blank candidates (visible non-ASCII text) fill the first candidate
+    // page, so only cursor pagination reaches the blank draft behind them.
+    for (let index = 0; index < DRAFT_MAX_ENTRIES; index += 1) {
+      seedStoredValue('draft:u1', `visible-${index}`, '"é"');
+    }
+    seedStoredValue('draft:u1', 'empty-late', '""');
+    saveDraft('u1', 'overflow', 'v');
+    await flushDraft('u1', 'overflow');
+
+    expect(kvMock.listBlankStringCandidates).toHaveBeenCalledTimes(2);
+    expect(kvMock.listBlankStringCandidates.mock.calls[1]?.[1]).not.toBeNull();
+    expect(kvMock.removeItems).toHaveBeenCalledTimes(1);
+    const evicted = kvMock.removeItems.mock.calls[0]?.[1] ?? [];
+    expect(evicted).toContain('empty-late');
+    expect(evicted).toHaveLength(2);
+    expect(kvMock.removeItem).not.toHaveBeenCalled();
   });
 });

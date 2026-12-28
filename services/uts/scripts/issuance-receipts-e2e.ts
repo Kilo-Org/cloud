@@ -1,16 +1,28 @@
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
+import {
+  CREDENTIAL_ISSUANCE_TYPE,
+  credentialIssuanceSource,
+  utsCredentialIssuanceReceiptSchema,
+} from '@kilocode/sts-contracts';
 import { TokenResponseSchema, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
-import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import pg from 'pg';
 import { z } from 'zod';
+import { DEV_ACCOUNT_ID, DEV_ISSUANCE_OUTBOX_PATH } from '../src/dev-paths';
+import { developmentScopes } from '../src/scopes/development-fixtures';
 import { isLoopbackHost } from './connection';
+import { dpopKey } from './dpop';
+import { E2E_HYPERDRIVE_BINDINGS, localDatabaseUrl } from './e2e-store';
+import { buildCleanupFailure, finalizeIssuanceRun, portLeftListening } from './issuance-cleanup';
+import { processGroupAlive, stopProcessGroup } from './process-group';
+import { registerStopSignals } from './register-stop-signals';
 
 // Run from services/uts with a migrated local identity store, the local Hyperdrive URLs,
 // UTS_E2E_ADMIN_URL, UTS_E2E_BASE_URL and a free UTS_E2E_INSPECTOR_PORT. Own the database and ports.
@@ -21,25 +33,15 @@ const inspector = z.coerce
   .min(1024)
   .max(65535)
   .parse(process.env.UTS_E2E_INSPECTOR_PORT);
-const adminUrl = z.url().parse(process.env.UTS_E2E_ADMIN_URL);
-const adminEndpoint = new URL(adminUrl);
-assert.ok(isLoopbackHost(adminEndpoint) && adminEndpoint.search === '');
-for (const suffix of ['', '_PAT', '_REPLICA', '_IMPORT']) {
-  const url = new URL(
-    z
-      .url()
-      .parse(process.env[`CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE${suffix}`])
-  );
-  assert.ok(
-    isLoopbackHost(url) &&
-      url.search === '' &&
-      url.host === adminEndpoint.host &&
-      url.pathname === adminEndpoint.pathname
-  );
+const adminEndpoint = localDatabaseUrl('UTS_E2E_ADMIN_URL');
+const adminUrl = adminEndpoint.toString();
+for (const binding of Object.values(E2E_HYPERDRIVE_BINDINGS)) {
+  const url = localDatabaseUrl(`CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_${binding}`);
+  assert.ok(url.host === adminEndpoint.host && url.pathname === adminEndpoint.pathname);
 }
 assert.ok(isLoopbackHost(base) && base.protocol === 'http:' && base.port !== '');
 
-const account = 'dev:uts-local';
+const account = DEV_ACCOUNT_ID;
 const callback = 'http://127.0.0.1:4100/callback';
 const profile = 'kilo-api:profile.read';
 const pats = 'uts:pats.manage';
@@ -49,14 +51,7 @@ const thirdPartyCallback = 'https://client.example.com/callback';
 const cookie = randomBytes(32).toString('base64url');
 const sha256 = (value: string) => createHash('sha256').update(value).digest();
 const verifier = randomBytes(32).toString('base64url');
-const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
-const jwk = await exportJWK(publicKey);
-const jkt = await calculateJwkThumbprint(jwk, 'sha256');
-const proof = () =>
-  new SignJWT({ jti: randomUUID(), htm: 'POST', htu: `${UTS_ENDPOINTS.development.issuer}/token` })
-    .setIssuedAt()
-    .setProtectedHeader({ alg: 'EdDSA', typ: 'dpop+jwt', jwk })
-    .sign(privateKey);
+const { jkt, proof } = await dpopKey({ issuer: UTS_ENDPOINTS.development.issuer });
 
 function request(path: string, init?: RequestInit) {
   return fetch(new URL(path, base), {
@@ -107,23 +102,12 @@ async function refuse(response: Response, status: number, error: string) {
   assert.equal(z.object({ error: z.string() }).parse(await response.json()).error, error);
 }
 
-const readOutbox = () => request('/__dev/credential-issuance');
+const readOutbox = () => request(DEV_ISSUANCE_OUTBOX_PATH);
 let seen = 0;
 const ids = new Set<string>();
-const receipt = z.strictObject({
-  specversion: z.literal('1.0'),
-  id: z.uuid(),
-  source: z.literal('kilo:credential-issuance:development'),
-  type: z.literal('ai.kilo.user_credential.issued'),
-  time: z.iso.datetime(),
-  datacontenttype: z.literal('application/json'),
-  data: z.strictObject({
-    classUid: z.literal(6003),
-    activityId: z.number(),
-    outcome: z.literal('success'),
-    actor: z.strictObject({ kind: z.literal('system'), id: z.literal('uts') }),
-    attributes: z.record(z.string(), z.string()),
-  }),
+const receipt = utsCredentialIssuanceReceiptSchema({
+  isKnownScope: scope => developmentScopes(scope) !== null,
+  environment: 'development',
 });
 
 type ExpectedReceipt = [
@@ -150,9 +134,11 @@ async function expectReceipts(
     `${label}: prior receipts persisted`
   );
   const newEvents = all.slice(seen);
-  const actual = newEvents.map(({ id, data }) => {
+  const actual = newEvents.map(({ id, source, type, data }) => {
     assert.ok(!ids.has(id), `${label}: receipt UUID is unique`);
     ids.add(id);
+    assert.equal(source, credentialIssuanceSource('development'), `${label}: source`);
+    assert.equal(type, CREDENTIAL_ISSUANCE_TYPE, `${label}: type`);
     const { version, kind, change, scope } = data.attributes;
     z.uuid().parse(version);
     assert.deepEqual(
@@ -214,17 +200,32 @@ async function seed(admin: pg.Client) {
 }
 
 const persist = await mkdtemp(join(tmpdir(), 'uts-issuance-receipts-'));
+let stopping = false;
+let cancelled = false;
+let cleanupPromise: Promise<void> | undefined;
 let worker: ChildProcess | undefined;
 let exited: Promise<void> | undefined;
+let stopPromise: Promise<void> | undefined;
 
-async function stopWorker() {
-  if (worker?.pid !== undefined && worker.exitCode === null && worker.signalCode === null) {
-    process.kill(-worker.pid, 'SIGTERM');
-  }
-  await exited;
+function stopWorker(): Promise<void> {
+  if (stopPromise !== undefined) return stopPromise;
+  const current = worker;
+  if (current?.pid === undefined) return Promise.resolve();
+  const exit = exited ?? Promise.resolve();
+  const activeStop = stopProcessGroup(current.pid, exit, {
+    termTimeoutMs: 5_000,
+    killTimeoutMs: 2_000,
+  }).finally(() => {
+    if (worker === current) worker = undefined;
+    if (exited === exit) exited = undefined;
+    if (stopPromise === activeStop) stopPromise = undefined;
+  });
+  stopPromise = activeStop;
+  return activeStop;
 }
 
 async function startWorker(enabled: boolean) {
+  if (stopping) throw new Error('fixture Worker start refused while stopping');
   const args = [
     'dev',
     '--local',
@@ -263,15 +264,64 @@ async function startWorker(enabled: boolean) {
   worker.once('error', () => exit.resolve());
   exited = exit.promise;
   for (let count = 0; count < 100; count += 1) {
-    if (worker.exitCode !== null) break;
+    if (stopping) throw new Error('fixture Worker start interrupted while stopping');
+    if (worker === undefined || worker.exitCode !== null) break;
     const response = await request('/.well-known/oauth-authorization-server').catch(() => null);
-    if (response?.ok) return;
+    if (response?.ok) {
+      if (stopping) throw new Error('fixture Worker start interrupted while stopping');
+      return;
+    }
     await delay(100);
   }
   throw new Error('local receipt fixture Worker did not start');
 }
 
 const admin = new pg.Client({ connectionString: adminUrl });
+admin.on('error', error => {
+  if (!cancelled) console.error(`uts-issuance-e2e admin client error: ${error.message}`);
+});
+
+function beginCleanup(): Promise<void> {
+  stopping = true;
+  if (cleanupPromise === undefined) {
+    cleanupPromise = (async () => {
+      const errors: string[] = [];
+      const workerPid = worker?.pid;
+      try {
+        await stopWorker();
+      } catch (error) {
+        errors.push(error instanceof Error ? error.message : String(error));
+      }
+      try {
+        await admin.end();
+      } catch (error) {
+        errors.push(error instanceof Error ? error.message : String(error));
+      }
+      try {
+        await rm(persist, { recursive: true, force: true });
+      } catch (error) {
+        errors.push(error instanceof Error ? error.message : String(error));
+      }
+      const failure = await buildCleanupFailure({
+        workerPid,
+        ports: [Number(base.port), inspector],
+        persistDir: persist,
+        errors,
+        workerGroupAlive: processGroupAlive,
+        portListening: portLeftListening,
+        directoryExists: existsSync,
+      });
+      if (failure !== undefined) throw failure;
+    })();
+  }
+  return cleanupPromise;
+}
+
+registerStopSignals(() => {
+  cancelled = true;
+  return beginCleanup();
+});
+let runError: unknown;
 try {
   await admin.connect();
   const consent = await seed(admin);
@@ -279,7 +329,9 @@ try {
   const offExchange = await authorize(profile);
   const offMint = await tokens(await form('/token', offExchange, { DPoP: await proof() }));
   assert.equal((await readOutbox()).status, 404);
+  console.log('uts-issuance-e2e: restart 1: stopping worker');
   await stopWorker();
+  console.log('uts-issuance-e2e: restart 1: starting worker');
   await startWorker(true);
   await expectReceipts('default-off mint, then flag on', 'authorization_code', []);
   assert.ok(offMint.refresh_token !== undefined);
@@ -315,7 +367,9 @@ try {
     'initial'
   );
 
+  console.log('uts-issuance-e2e: restart 2: stopping worker');
   await stopWorker();
+  console.log('uts-issuance-e2e: restart 2: starting worker');
   await startWorker(true);
   await refuse(
     await form('/token', { ...exchange, scope: profile }, { DPoP: await proof() }),
@@ -480,8 +534,8 @@ try {
   assert.ok(outageRefresh.length > 0);
   await refuse(await form('/token', outageExchange, { DPoP: await proof() }), 400, 'invalid_grant');
   await expectReceipts('outage replay emits no receipt', 'authorization_code', []);
-} finally {
-  await stopWorker();
-  await admin.end();
-  await rm(persist, { recursive: true, force: true });
+} catch (error) {
+  if (!cancelled) runError = error;
 }
+await finalizeIssuanceRun({ cancelled, runError, cleanup: beginCleanup() });
+if (cancelled) await new Promise(() => {});

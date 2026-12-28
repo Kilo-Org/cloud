@@ -2,6 +2,7 @@ import {
   DEFAULT_BENCHMARK_ORG_ID,
   DEFAULT_BENCHMARK_USER_ID,
 } from '@kilocode/auto-routing-contracts';
+import type * as UtsContractsModule from '@kilocode/uts-contracts';
 import {
   KILO_API_AUDIENCE,
   KILO_API_AUTO_ROUTING_READ_SCOPE,
@@ -9,6 +10,8 @@ import {
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  UTS_BOT_TOKEN_PATH,
+  UTS_ENDPOINTS,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -16,11 +19,13 @@ import {
   DEBUG_CLI_GATEWAY_DESTINATION,
   fetchBenchmarkDestinationToken,
   fetchBenchmarkUserToken,
+  invalidateBenchmarkBotTokenCache,
   type BenchmarkBotTokenEnv,
 } from './benchmark-token';
 import { fetchExecutableBenchmarkModelCatalog } from './executable-models';
 import {
   UTS_MINT_STS_REQUEST,
+  UTS_TEST_ISSUER,
   UTS_TEST_MINT_URL,
   mintingStsBinding,
   utsBotTokenAnswer,
@@ -108,6 +113,46 @@ describe('direct benchmark catalog bot mint', () => {
     }
   });
 
+  it('refuses tokens with delegation, session, or invalid lifetime claims', async () => {
+    const { env } = fixture();
+    const now = Math.floor(Date.now() / 1000);
+    const invalidClaims: Array<Record<string, unknown>> = [
+      { act: { sub: 'cloud-agent-next' } },
+      { sid: '00000000-0000-4000-8000-000000000002' },
+      { auth_time: now },
+      { amr: ['password'] },
+      { iat: now, exp: now + 601 },
+      { iat: now, exp: now },
+      { iat: undefined },
+      { exp: undefined },
+    ];
+    for (const claims of invalidClaims) {
+      const wire = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(
+          Response.json(
+            utsBotTokenAnswer(KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE, claims)
+          )
+        );
+      await expect(
+        fetchBenchmarkUserToken(env, account, org, KILO_API_AUDIENCE, wire)
+      ).rejects.toThrow('Benchmark UTS mint returned unexpected response');
+      expect(wire).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('accepts forward-compatible claims and uppercase organization identifiers', async () => {
+    const { env } = fixture();
+    const answer = utsBotTokenAnswer(KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE, {
+      future_claim: 'kept',
+      org: org.toUpperCase(),
+    });
+    const wire = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(answer));
+    expect(await fetchBenchmarkUserToken(env, account, org, KILO_API_AUDIENCE, wire)).toBe(
+      answer.access_token
+    );
+  });
+
   it('sends only the API catalog token to the exact organization path and stops on a redirect', async () => {
     const { env } = fixture();
     const minted = utsBotTokenAnswer(KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE);
@@ -186,5 +231,254 @@ describe('direct benchmark catalog bot mint', () => {
       wire
     );
     expect(wire.mock.calls[0][0]).toEqual(new URL(UTS_TEST_MINT_URL));
+  });
+
+  it('derives the fixture issuer and mint URL from the canonical development endpoints', async () => {
+    expect(UTS_TEST_ISSUER).toBe(UTS_ENDPOINTS.development.issuer);
+    expect(UTS_TEST_MINT_URL).toBe(`${UTS_ENDPOINTS.development.issuer}${UTS_BOT_TOKEN_PATH}`);
+
+    const customIssuer = 'https://uts-dev.example.test';
+    vi.resetModules();
+    vi.doMock('@kilocode/uts-contracts', async importOriginal => {
+      const actual = await importOriginal<typeof UtsContractsModule>();
+      return {
+        ...actual,
+        UTS_ENDPOINTS: {
+          ...actual.UTS_ENDPOINTS,
+          development: {
+            ...actual.UTS_ENDPOINTS.development,
+            issuer: customIssuer,
+          },
+        },
+      };
+    });
+    try {
+      const [mockedFixture, mockedToken] = await Promise.all([
+        import('./test-support/uts-bot-token'),
+        import('./benchmark-token'),
+      ]);
+      expect(mockedFixture.UTS_TEST_ISSUER).toBe(customIssuer);
+      expect(mockedFixture.UTS_TEST_MINT_URL).toBe(`${customIssuer}${UTS_BOT_TOKEN_PATH}`);
+
+      const answer = mockedFixture.utsBotTokenAnswer(
+        KILO_API_AUDIENCE,
+        KILO_API_BENCHMARK_CATALOG_SCOPE
+      );
+      const wire = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(answer));
+      const { env } = fixture();
+      expect(
+        await mockedToken.fetchBenchmarkUserToken(env, account, org, KILO_API_AUDIENCE, wire)
+      ).toBe(answer.access_token);
+      expect(wire.mock.calls[0][0]).toEqual(new URL(mockedFixture.UTS_TEST_MINT_URL));
+    } finally {
+      vi.doUnmock('@kilocode/uts-contracts');
+      vi.resetModules();
+    }
+  });
+});
+
+describe('minting STS test binding', () => {
+  it.each([
+    ['other-audience', UTS_MINT_STS_REQUEST.scope],
+    [UTS_MINT_STS_REQUEST.audience, 'other-scope'],
+  ])('rejects a %s / %s mint request', async (audience, scope) => {
+    const { mintTokens } = fixture();
+    await expect(mintTokens({ tokens: [{ audience, scope }] })).rejects.toThrow(
+      `unexpected service token mint: audience=${audience} scope=${scope}`
+    );
+  });
+});
+
+describe('benchmark bot token cache', () => {
+  const answer = utsBotTokenAnswer(KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE);
+
+  it('reuses one minted token for repeated requests with the same destination', async () => {
+    const { env, mintTokens } = fixture();
+    const wire = vi.fn<typeof fetch>().mockResolvedValue(Response.json(answer));
+    expect(await fetchBenchmarkUserToken(env, account, org, KILO_GATEWAY_AUDIENCE, wire)).toBe(
+      answer.access_token
+    );
+    expect(await fetchBenchmarkUserToken(env, account, org, KILO_GATEWAY_AUDIENCE, wire)).toBe(
+      answer.access_token
+    );
+    expect(wire).toHaveBeenCalledTimes(1);
+    expect(mintTokens).toHaveBeenCalledTimes(1);
+  });
+
+  it('expires entries at the max TTL and never caches tokens already inside the expiry margin', async () => {
+    const now = Date.parse('2026-12-19T12:00:00.000Z');
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      clock.mockReturnValue(now);
+      const { env } = fixture();
+      const wire = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json(answer))
+        .mockResolvedValueOnce(Response.json(answer))
+        .mockResolvedValueOnce(Response.json(answer));
+      await fetchBenchmarkUserToken(env, account, org, KILO_GATEWAY_AUDIENCE, wire);
+      clock.mockReturnValue(now + 299_999);
+      await fetchBenchmarkUserToken(env, account, org, KILO_GATEWAY_AUDIENCE, wire);
+      expect(wire).toHaveBeenCalledTimes(1);
+      clock.mockReturnValue(now + 300_000);
+      await fetchBenchmarkUserToken(env, account, org, KILO_GATEWAY_AUDIENCE, wire);
+      expect(wire).toHaveBeenCalledTimes(2);
+
+      const shortLived = {
+        ...utsBotTokenAnswer(KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE),
+        expires_in: 30,
+      };
+      const shortWire = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json(shortLived))
+        .mockResolvedValueOnce(Response.json(shortLived));
+      clock.mockReturnValue(now);
+      await fetchBenchmarkUserToken(env, account, org, KILO_GATEWAY_AUDIENCE, shortWire);
+      await fetchBenchmarkUserToken(env, account, org, KILO_GATEWAY_AUDIENCE, shortWire);
+      expect(shortWire).toHaveBeenCalledTimes(2);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('clamps cached lifetime to a numeric JWT exp claim', async () => {
+    const now = Date.parse('2026-12-19T12:00:00.000Z');
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      clock.mockReturnValue(now);
+      const { env } = fixture();
+      const clamped = utsBotTokenAnswer(
+        KILO_GATEWAY_AUDIENCE,
+        KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+        { exp: Math.floor(now / 1000) + 100 }
+      );
+      const wire = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json(clamped))
+        .mockResolvedValueOnce(Response.json(clamped));
+      await fetchBenchmarkUserToken(env, account, org, KILO_GATEWAY_AUDIENCE, wire);
+      clock.mockReturnValue(now + 39_999);
+      await fetchBenchmarkUserToken(env, account, org, KILO_GATEWAY_AUDIENCE, wire);
+      expect(wire).toHaveBeenCalledTimes(1);
+      clock.mockReturnValue(now + 40_000);
+      await fetchBenchmarkUserToken(env, account, org, KILO_GATEWAY_AUDIENCE, wire);
+      expect(wire).toHaveBeenCalledTimes(2);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('bounds each cache with LRU eviction and isolates destinations', async () => {
+    const { env } = fixture();
+    const wire = vi.fn<typeof fetch>().mockImplementation(async (_input, init) => {
+      const body = JSON.parse(init?.body as string) as { audience: string; scope: string };
+      return Response.json(utsBotTokenAnswer(body.audience, body.scope));
+    });
+    const scope = (index: number) => `kilo-gateway:scope-${index}`;
+    for (let index = 0; index < 16; index += 1) {
+      await fetchBenchmarkDestinationToken(
+        env,
+        account,
+        org,
+        { audience: KILO_GATEWAY_AUDIENCE, scope: scope(index) },
+        wire
+      );
+    }
+    await fetchBenchmarkDestinationToken(
+      env,
+      account,
+      org,
+      { audience: KILO_GATEWAY_AUDIENCE, scope: scope(0) },
+      wire
+    );
+    expect(wire).toHaveBeenCalledTimes(16);
+    await fetchBenchmarkDestinationToken(
+      env,
+      account,
+      org,
+      { audience: KILO_GATEWAY_AUDIENCE, scope: scope(16) },
+      wire
+    );
+    expect(wire).toHaveBeenCalledTimes(17);
+    await fetchBenchmarkDestinationToken(
+      env,
+      account,
+      org,
+      { audience: KILO_GATEWAY_AUDIENCE, scope: scope(0) },
+      wire
+    );
+    expect(wire).toHaveBeenCalledTimes(17);
+    await fetchBenchmarkDestinationToken(
+      env,
+      account,
+      org,
+      { audience: KILO_GATEWAY_AUDIENCE, scope: scope(1) },
+      wire
+    );
+    expect(wire).toHaveBeenCalledTimes(18);
+  });
+
+  it('does not share cached tokens across fetch implementations, STS bindings, or broker environments', async () => {
+    const { env } = fixture();
+    const firstWire = vi.fn<typeof fetch>().mockResolvedValue(Response.json(answer));
+    const secondWire = vi.fn<typeof fetch>().mockResolvedValue(Response.json(answer));
+    await fetchBenchmarkUserToken(env, account, org, KILO_GATEWAY_AUDIENCE, firstWire);
+    await fetchBenchmarkUserToken(env, account, org, KILO_GATEWAY_AUDIENCE, secondWire);
+    expect(firstWire).toHaveBeenCalledTimes(1);
+    expect(secondWire).toHaveBeenCalledTimes(1);
+
+    const other = fixture();
+    const sharedWire = vi.fn<typeof fetch>().mockImplementation(async () => Response.json(answer));
+    await fetchBenchmarkUserToken(env, account, org, KILO_GATEWAY_AUDIENCE, sharedWire);
+    await fetchBenchmarkUserToken(other.env, account, org, KILO_GATEWAY_AUDIENCE, sharedWire);
+    expect(sharedWire).toHaveBeenCalledTimes(2);
+
+    const production = fixture();
+    const devWire = vi.fn<typeof fetch>().mockImplementation(async () => Response.json(answer));
+    await fetchBenchmarkUserToken(production.env, account, org, KILO_GATEWAY_AUDIENCE, devWire);
+    // The same binding and fetch implementation reject a second broker environment instead of
+    // serving the production token from cache.
+    await expect(
+      fetchBenchmarkUserToken(
+        { ...production.env, STS_ENVIRONMENT: 'development' },
+        account,
+        org,
+        KILO_GATEWAY_AUDIENCE,
+        devWire
+      )
+    ).rejects.toThrow('Benchmark UTS mint unavailable: token_unavailable');
+    expect(devWire).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears the cache on explicit invalidation and fences in-flight mints', async () => {
+    const { env } = fixture();
+    const wire = vi.fn<typeof fetch>().mockImplementation(async () => Response.json(answer));
+    await fetchBenchmarkUserToken(env, account, org, KILO_GATEWAY_AUDIENCE, wire);
+    invalidateBenchmarkBotTokenCache();
+    await fetchBenchmarkUserToken(env, account, org, KILO_GATEWAY_AUDIENCE, wire);
+    expect(wire).toHaveBeenCalledTimes(2);
+
+    let release!: (response: Response) => void;
+    const gate = new Promise<Response>(resolve => {
+      release = resolve;
+    });
+    let started!: () => void;
+    const startedPromise = new Promise<void>(resolve => {
+      started = resolve;
+    });
+    const inFlightWire = vi
+      .fn<typeof fetch>()
+      .mockImplementationOnce(() => {
+        started();
+        return gate;
+      })
+      .mockResolvedValueOnce(Response.json(answer));
+    const pending = fetchBenchmarkUserToken(env, account, org, KILO_GATEWAY_AUDIENCE, inFlightWire);
+    await startedPromise;
+    invalidateBenchmarkBotTokenCache();
+    release(Response.json(answer));
+    await pending;
+    await fetchBenchmarkUserToken(env, account, org, KILO_GATEWAY_AUDIENCE, inFlightWire);
+    expect(inFlightWire).toHaveBeenCalledTimes(2);
   });
 });

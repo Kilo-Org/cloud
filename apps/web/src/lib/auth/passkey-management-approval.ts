@@ -1,14 +1,44 @@
 import 'server-only';
 
 import { STEP_UP_ENROLLMENT_FRESH_SIGNIN_MS } from '@kilocode/web-shared/lib/admin/step-up-policy';
-import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
-import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 
 import {
   readPasskeyManagementSsoRequestForApproval,
+  resolveRequiredPasskeyManagementSsoOrganization,
   type PasskeyManagementOperation,
 } from './passkey-management';
+
+/** Browser route that renders the approval UI and receives sign-in round trips. */
+export const PASSKEY_APPROVAL_PATH = '/passkey-approval';
+/** Endpoint that accepts the approval form POST. */
+export const PASSKEY_APPROVAL_ACTION_PATH = '/api/auth/passkey/management/approve';
+/** Query/form parameter carrying the pending request id. */
+export const PASSKEY_APPROVAL_REQUEST_PARAM = 'request';
+
+/**
+ * One path segment by design: `isValidCallbackPath` accepts only that shape, so
+ * the sign-in round trip can return here.
+ */
+export function buildPasskeyApprovalPath(requestId: string): string {
+  return `${PASSKEY_APPROVAL_PATH}?${PASSKEY_APPROVAL_REQUEST_PARAM}=${encodeURIComponent(
+    requestId
+  )}`;
+}
+
+export function buildPasskeyApprovalUrl(
+  origin: string,
+  requestId: string,
+  params: Record<string, string> = {}
+): string {
+  const url = new URL(PASSKEY_APPROVAL_PATH, origin);
+  if (requestId) {
+    url.searchParams.set(PASSKEY_APPROVAL_REQUEST_PARAM, requestId);
+  }
+  for (const [key, value] of Object.entries(params)) {
+    url.searchParams.set(key, value);
+  }
+  return url.toString();
+}
 
 /**
  * What the browser half of an SSO management proof may show, decided from the
@@ -62,14 +92,10 @@ export async function evaluatePasskeyManagementApproval(params: {
     return { status: 'expired' };
   }
 
-  const owner = await findUserById(request.userId);
-  if (!owner) {
-    return { status: 'expired' };
-  }
   // Account recovery rotates the pepper, which invalidates the request in the
   // write path. Report the same answer here so the page never offers a form
   // whose approval writes nothing.
-  if ((request.webSessionPepper ?? null) !== (owner.web_session_pepper ?? null)) {
+  if ((request.webSessionPepper ?? null) !== (request.ownerWebSessionPepper ?? null)) {
     return { status: 'expired' };
   }
 
@@ -86,24 +112,16 @@ export async function evaluatePasskeyManagementApproval(params: {
     return {
       status: 'approved',
       operation: request.operation,
-      accountEmail: owner.google_user_email,
+      accountEmail: request.ownerEmail,
     };
   }
 
-  // The account's domain must still require the organization the request was
-  // started for. A policy change between the two legs refuses the approval
-  // rather than approving under an organization that no longer governs it.
-  const domain = getLowerDomainFromEmail(owner.google_user_email);
-  const authority = domain
-    ? await resolveSsoAuthorityForDomain(domain)
-    : ({ status: 'not_required' } as const);
-  if (
-    authority.status !== 'required' ||
-    !request.ssoOrganizationId ||
-    authority.sourceOrganizationId !== request.ssoOrganizationId
-  ) {
-    return { status: 'organization_not_required' };
-  }
+  // The account's domain must still require the organization the request was started for.
+  const requiredOrganizationId = await resolveRequiredPasskeyManagementSsoOrganization(
+    request.ownerEmail,
+    request.ssoOrganizationId
+  );
+  if (!requiredOrganizationId) return { status: 'organization_not_required' };
 
   const signedInAt = params.session.authenticatedAt;
   if (
@@ -114,7 +132,7 @@ export async function evaluatePasskeyManagementApproval(params: {
     return { status: 'stale' };
   }
 
-  if (params.session.ssoSourceOrganizationId !== request.ssoOrganizationId) {
+  if (params.session.ssoSourceOrganizationId !== requiredOrganizationId) {
     return { status: 'sso_required' };
   }
 
@@ -122,7 +140,7 @@ export async function evaluatePasskeyManagementApproval(params: {
     status: 'ready',
     requestId: params.requestId,
     operation: request.operation,
-    accountEmail: owner.google_user_email,
-    requiredOrganizationId: request.ssoOrganizationId,
+    accountEmail: request.ownerEmail,
+    requiredOrganizationId,
   };
 }

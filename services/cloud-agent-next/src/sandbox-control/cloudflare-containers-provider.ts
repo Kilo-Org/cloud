@@ -29,6 +29,50 @@ import type {
   ProviderCreateIntent,
 } from './provider.js';
 import { ProviderCreationError, ProviderSnapshotCreationError } from './provider.js';
+import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
+import type { Env } from '../types.js';
+import { isValidSandboxId } from '../sandbox-id.js';
+import { isolatedRepositoryWorkerOrigin } from './egress-policy.js';
+import { isolatedReadOnlyRepositorySchema } from '../shared/isolated-repository.js';
+import { selectStartup } from './startup-selection.js';
+import { loadFreshAllocationRelease } from './downloaded-startup.js';
+import { supportsIsolatedRepositoryInference } from '../kilo/isolated-repository-gateway.js';
+import { readCloudAgentNextSecret } from '../secrets.js';
+import { localCredentialIssuer } from '../uts-local-credentials.js';
+import { sandboxGrantSelected } from '../uts-sandbox-grant.js';
+import { CONTROL_WORKLOAD_LIMIT_MB_ENV } from '../shared/runtime-environment.js';
+
+export async function supportsIsolatedReadOnlyRepository(
+  env: Env,
+  sandboxId: string
+): Promise<boolean> {
+  if (
+    !isValidSandboxId(sandboxId) ||
+    !isolatedRepositoryWorkerOrigin(env.WORKER_URL) ||
+    !env.RUNTIME_RELEASE_BUCKET ||
+    !env.SESSION_SYNC ||
+    typeof env.STS?.mintTokens !== 'function' ||
+    localCredentialIssuer(env.RUNTIME_HANDLE_ISSUER) !== 'uts' ||
+    !sandboxGrantSelected(env)
+  )
+    return false;
+  try {
+    const release = selectStartup(env, 'cloudflare-containers', undefined, 'kilo2');
+    const deadlineAt = Date.now() + 3_500;
+    const container = env.SANDBOX_CONTAINERS.getByName(sandboxId, {
+      retry: stubRetryForDeadline(deadlineAt),
+    });
+    const [interception, secret, , inferenceReady] = await Promise.all([
+      withCallScope({ deadlineAt }, () => container.supportsIsolatedReadOnlyRepository()),
+      readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET'),
+      loadFreshAllocationRelease(release.descriptor, env.RUNTIME_RELEASE_BUCKET, 'kilo2'),
+      supportsIsolatedRepositoryInference(env.ENVIRONMENT),
+    ]);
+    return interception === true && secret.length > 0 && inferenceReady;
+  } catch {
+    return false;
+  }
+}
 
 const LOG_MAX_BYTES = 1024 * 1024;
 
@@ -64,6 +108,7 @@ export function createCloudflareContainersProviderAdapter(deps: {
   instance?: ContainerInstanceSize;
   egressAllowlist?: string[];
   egressAudit?: boolean;
+  isolatedReadOnlyRepository?: string;
   /** Role recorded on legacy launch records when this adapter renews their lease. */
   credentialTarget?: OutboundCredentialTarget;
   getContainer: (logicalSandboxId: string) => DurableObjectStub<SandboxContainers>;
@@ -72,6 +117,19 @@ export function createCloudflareContainersProviderAdapter(deps: {
    * the baked supervisor selection.
    */
 }): ProviderAdapter {
+  const isolatedRepository = isolatedReadOnlyRepositorySchema
+    .optional()
+    .safeParse(deps.isolatedReadOnlyRepository);
+  if (
+    !isolatedRepository.success ||
+    (isolatedRepository.data !== undefined &&
+      (deps.allocationName !== deps.logicalSandboxId ||
+        deps.credentialTarget !== 'sandbox' ||
+        deps.egressAllowlist !== undefined ||
+        deps.egressAudit === true))
+  )
+    throw new ProviderCreationError('invalid_configuration');
+  const isolatedReadOnlyRepository = isolatedRepository.data;
   const instance = deps.instance ?? CLOUDFLARE_CONTAINERS_DEFAULT_INSTANCE;
   const encodeIntentProviderRef = (intent: ProviderAllocationIntent): string =>
     encodeCloudflareProviderRef({
@@ -159,19 +217,25 @@ export function createCloudflareContainersProviderAdapter(deps: {
 
   return {
     admitStart,
-    environmentSnapshots: { provider: 'cloudflare-containers', phase: 'launch' },
-    workspaceSnapshots: {
-      provider: 'cloudflare-containers',
-      async compatibleBase(_capturedBase, image) {
-        const currentBaseImage = await deps.getContainer(deps.logicalSandboxId).currentImage(image);
-        return { currentBaseImage };
-      },
-      async capture(ref, { captureId }) {
-        if (decodeOwnedProviderRef(ref) === null)
-          throw new ProviderCreationError('invalid_configuration');
-        return deps.getContainer(deps.logicalSandboxId).captureSnapshot(ref, captureId);
-      },
-    },
+    ...(isolatedReadOnlyRepository !== undefined
+      ? {}
+      : ({
+          environmentSnapshots: { provider: 'cloudflare-containers', phase: 'launch' },
+          workspaceSnapshots: {
+            provider: 'cloudflare-containers',
+            async compatibleBase(_capturedBase, image) {
+              const currentBaseImage = await deps
+                .getContainer(deps.logicalSandboxId)
+                .currentImage(image);
+              return { currentBaseImage };
+            },
+            async capture(ref, { captureId }) {
+              if (decodeOwnedProviderRef(ref) === null)
+                throw new ProviderCreationError('invalid_configuration');
+              return deps.getContainer(deps.logicalSandboxId).captureSnapshot(ref, captureId);
+            },
+          },
+        } satisfies Pick<ProviderAdapter, 'environmentSnapshots' | 'workspaceSnapshots'>)),
     ensureBillingAdmission,
     async isBillingBlocked(ref) {
       if (ref === null || decodeOwnedProviderRef(ref) === null) return false;
@@ -191,6 +255,9 @@ export function createCloudflareContainersProviderAdapter(deps: {
       };
     },
     async create(intent: ProviderCreateIntent) {
+      if (isolatedReadOnlyRepository !== undefined && intent.snapshot !== undefined) {
+        throw new ProviderSnapshotCreationError('unsupported');
+      }
       const providerRef = encodeIntentProviderRef(intent);
       await ensureBillingAdmission(providerRef, intent.billing);
       return { providerRef };
@@ -201,11 +268,14 @@ export function createCloudflareContainersProviderAdapter(deps: {
         throw new ProviderCreationError('invalid_configuration');
       }
       const snapshot = options?.snapshot;
+      if (isolatedReadOnlyRepository !== undefined && snapshot !== undefined) {
+        throw new ProviderSnapshotCreationError('unsupported');
+      }
       if (snapshot !== undefined && snapshot.provider !== 'cloudflare-containers')
         throw new ProviderSnapshotCreationError('provenance');
       const container = deps.getContainer(deps.logicalSandboxId);
       const workloadLimitMb =
-        env['CONTROL_WORKLOAD_LIMIT_MB'] ??
+        env[CONTROL_WORKLOAD_LIMIT_MB_ENV] ??
         String(containersBillingIdentity(instance).capacity.memoryMiB);
       // One launch selection (amendment "cold session without a snapshot"): a
       // trusted descriptor installs the verified runtime before the supervisor,
@@ -215,7 +285,11 @@ export function createCloudflareContainersProviderAdapter(deps: {
         command,
         instance,
         containment: owned.containment,
-        ...(deps.egressAllowlist === undefined ? {} : { egressAllowlist: deps.egressAllowlist }),
+        ...(isolatedReadOnlyRepository !== undefined
+          ? { isolatedReadOnlyRepository, egressAllowlist: [] }
+          : deps.egressAllowlist === undefined
+            ? {}
+            : { egressAllowlist: deps.egressAllowlist }),
         // A native snapshot supplies its own base layers. The container launch
         // guard compares the target image with the expected image for this request.
         ...(snapshot === undefined
@@ -234,12 +308,13 @@ export function createCloudflareContainersProviderAdapter(deps: {
           : { snapshotDiagnostic: options.snapshotDiagnostic }),
         env: {
           ...env,
-          CONTROL_WORKLOAD_LIMIT_MB: workloadLimitMb,
+          [CONTROL_WORKLOAD_LIMIT_MB_ENV]: workloadLimitMb,
           PROVIDER_INSTANCE_ID: ref,
           WRAPPER_LOG_PATH: CONTROL_WRAPPER_LOG_PATH,
         },
       });
       const { startSource, snapshotFailed, snapshotFailureReason, startupFailure } = result;
+      if (startupFailure === 'cleanup_required') throw new ProviderCreationError(startupFailure);
       if (startupFailure === 'native_startup_probe_timeout')
         throw new NativeStartupProbeTimeoutError();
       if (snapshotFailed)
@@ -309,6 +384,13 @@ export function createCloudflareContainersProviderAdapter(deps: {
         );
         return 'retryable';
       }
+    },
+    async fenceAndStop(ref, intent) {
+      const resolved = encodeIntentProviderRef(intent);
+      if ((ref !== null && ref !== resolved) || decodeOwnedProviderRef(resolved) === null) {
+        return 'retryable';
+      }
+      return deps.getContainer(deps.logicalSandboxId).stop(resolved, true);
     },
     async ensureLeaseAtLeast(ref, ms) {
       const decoded = decodeCloudflareProviderRef(ref);

@@ -436,8 +436,9 @@ describe('CodeReviewOrchestrator recovery', () => {
     globalThis.fetch = originalFetch;
   });
 
-  it('start arms a fallback alarm for a queued review', async () => {
+  it('start arms a prompt alarm for a queued review', async () => {
     const stub = getReviewStub();
+    const startedAt = Date.now();
 
     await stub.start({
       reviewId: crypto.randomUUID(),
@@ -445,13 +446,19 @@ describe('CodeReviewOrchestrator recovery', () => {
       sessionInput: sessionInput(),
       owner: { type: 'user', id: 'user-id', userId: 'user-id' },
     });
+    const finishedAt = Date.now();
 
     const alarm = await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) =>
       state.storage.getAlarm()
     );
 
     expect(alarm).toEqual(expect.any(Number));
-    expect(alarm).toBeGreaterThan(Date.now());
+    expect(alarm).toBeGreaterThanOrEqual(startedAt);
+    expect(alarm).toBeLessThanOrEqual(finishedAt);
+
+    await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
+      await state.storage.deleteAlarm();
+    });
   });
 
   it('status route returns DO status and 404s when no state exists', async () => {
@@ -481,6 +488,10 @@ describe('CodeReviewOrchestrator recovery', () => {
       reviewId,
       status: expect.stringMatching(/queued|running/),
     });
+
+    await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
+      await state.storage.deleteAlarm();
+    });
   });
 
   it('POST /review uses attempt-specific durable object names and ignores obsolete version input', async () => {
@@ -505,6 +516,10 @@ describe('CodeReviewOrchestrator recovery', () => {
 
     expect(response.status).toBe(202);
     await expect(response.json()).resolves.toMatchObject({ reviewId, attemptId, status: 'queued' });
+
+    await expect(runDurableObjectAlarm(getReviewStub(`${reviewId}:${attemptId}`))).resolves.toBe(
+      true
+    );
 
     const statusResponse = await fetchReview(
       'statusRead',
@@ -552,6 +567,78 @@ describe('CodeReviewOrchestrator recovery', () => {
         repositorySizeKnown: true,
       })
     );
+  });
+
+  it('POST /review returns accepted without starting orchestration on the HTTP context', async () => {
+    const start = vi.fn(async () => ({ status: 'queued' }));
+    const runReview = vi.fn(async () => {});
+    const namespace = {
+      idFromName: vi.fn((name: string) => `fake:${name}`),
+      get: vi.fn(() => ({ start, runReview })),
+    } as unknown as Env['CODE_REVIEW_ORCHESTRATOR'];
+
+    const response = await fetchReviewWithOrchestrator(
+      'dispatch',
+      '/review',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reviewId: crypto.randomUUID(),
+          authToken: 'test-auth-token',
+          sessionInput: sessionInput(),
+          owner: personalOwner(),
+        }),
+      },
+      namespace
+    );
+
+    expect(response.status).toBe(202);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(runReview).not.toHaveBeenCalled();
+  });
+
+  it('POST /review duplicate dispatch keeps the existing alarm and starts once', async () => {
+    const fetchMock = mockSuccessfulCloudAgentNextRun();
+    const reviewId = crypto.randomUUID();
+    const attemptId = crypto.randomUUID();
+    const body = JSON.stringify({
+      reviewId,
+      attemptId,
+      authToken: 'test-auth-token',
+      sessionInput: sessionInput(),
+      owner: personalOwner(),
+    });
+    const dispatch = () =>
+      fetchReview('dispatch', '/review', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+      });
+
+    const first = await dispatch();
+    expect(first.status).toBe(202);
+    await expect(first.json()).resolves.toMatchObject({ reviewId, attemptId, status: 'queued' });
+
+    const stub = getReviewStub(`${reviewId}:${attemptId}`);
+    const existingAlarm = Date.now() + 60_000;
+    await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
+      await state.storage.setAlarm(existingAlarm);
+    });
+
+    const duplicate = await dispatch();
+    expect(duplicate.status).toBe(202);
+    await expect(duplicate.json()).resolves.toMatchObject({
+      reviewId,
+      attemptId,
+      status: 'queued',
+    });
+    await expect(storedAlarm(stub)).resolves.toBe(existingAlarm);
+    expect(fetchCalls(fetchMock, '/trpc/prepareSession')).toHaveLength(0);
+
+    await expect(runDurableObjectAlarm(stub)).resolves.toBe(true);
+    expect(fetchCalls(fetchMock, '/trpc/prepareSession')).toHaveLength(1);
+    expect(fetchCalls(fetchMock, '/trpc/initiateFromKilocodeSessionV2')).toHaveLength(1);
   });
 
   it('sends scoped STS status writes and gives Cloud Agent Next the attempt proof', async () => {
@@ -670,6 +757,9 @@ describe('CodeReviewOrchestrator recovery', () => {
     });
 
     expect(response.status).toBe(202);
+    await expect(runDurableObjectAlarm(getReviewStub(`${reviewId}:${attemptId}`))).resolves.toBe(
+      true
+    );
     await fetchReview('statusRead', `/reviews/${reviewId}/status?attemptId=${attemptId}`);
 
     const prepareCall = getFetchCall(fetchMock, '/trpc/prepareSession');
@@ -738,13 +828,13 @@ describe('CodeReviewOrchestrator recovery', () => {
 
   it('POST /review accepts valid organization-owned Bitbucket context', async () => {
     const fetchMock = mockSuccessfulCloudAgentNextRun();
+    const reviewId = crypto.randomUUID();
 
-    const response = await postReview(bitbucketSessionInput(), organizationOwner());
+    const response = await postReview(bitbucketSessionInput(), organizationOwner(), reviewId);
 
     expect(response.status).toBe(202);
-    await vi.waitFor(() => {
-      expect(fetchCalls(fetchMock, '/trpc/initiateFromKilocodeSessionV2')).toHaveLength(1);
-    });
+    await expect(runDurableObjectAlarm(getReviewStub(reviewId))).resolves.toBe(true);
+    expect(fetchCalls(fetchMock, '/trpc/initiateFromKilocodeSessionV2')).toHaveLength(1);
   });
 
   it('attaches only the trusted Bitbucket Cloud Review skill and managed review context', async () => {
@@ -771,6 +861,9 @@ describe('CodeReviewOrchestrator recovery', () => {
     });
 
     expect(response.status).toBe(202);
+    await expect(runDurableObjectAlarm(getReviewStub(`${reviewId}:${attemptId}`))).resolves.toBe(
+      true
+    );
     await fetchReview('statusRead', `/reviews/${reviewId}/status?attemptId=${attemptId}`);
 
     const prepareCall = getFetchCall(fetchMock, '/trpc/prepareSession');
@@ -888,6 +981,9 @@ describe('CodeReviewOrchestrator recovery', () => {
     });
 
     expect(response.status).toBe(202);
+    await expect(runDurableObjectAlarm(getReviewStub(`${reviewId}:${attemptId}`))).resolves.toBe(
+      true
+    );
     await fetchReview('statusRead', `/reviews/${reviewId}/status?attemptId=${attemptId}`);
     const prepareCall = getFetchCall(fetchMock, '/trpc/prepareSession');
     const prepareBody = JSON.parse(String(prepareCall?.[1]?.body));
@@ -3729,7 +3825,7 @@ describe('CodeReviewOrchestrator recovery', () => {
       cloudAgentSessionId: previousSessionId,
       callbackTarget: {
         url: expect.stringContaining('/api/internal/code-review-status/'),
-        headers: { 'X-Callback-Token': expect.stringMatching(/^[0-9a-f]{64}$/) },
+        headers: { 'X-Callback-Token': expect.stringMatching(/^v2\.[0-9a-f]{96}$/) },
       },
     });
     expect(updateBody.callbackTarget.headers).not.toHaveProperty('X-Internal-Secret');
@@ -4136,6 +4232,239 @@ describe('CodeReviewOrchestrator recovery', () => {
     }
   });
 
+  it('propagates a queued alarm failure for the runtime alarm retry', async () => {
+    const stub = getReviewStub();
+    const review = codeReview();
+
+    await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
+      await state.storage.put('state', review);
+      await state.storage.setAlarm(Date.now());
+    });
+
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await runInDurableObject(stub, async (instance, state) => {
+        const fault = vi
+          .spyOn(state.storage, 'put')
+          .mockRejectedValue(new Error('state write failed'));
+        try {
+          await expect(instance.alarm()).rejects.toThrow('state write failed');
+          expect(await state.storage.get<CodeReview>('state')).toEqual(review);
+        } finally {
+          fault.mockRestore();
+        }
+      });
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('does not propagate a terminal status callback failure from alarm', async () => {
+    const stub = getReviewStub();
+    const fetchMock = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(request);
+      if (url.includes('/api/internal/code-review-status/')) {
+        const body = JSON.parse(String(init?.body)) as { status?: string };
+        if (body.status === 'failed') {
+          return new Response('status unavailable', { status: 500 });
+        }
+        return Response.json({ success: true });
+      }
+      if (url.includes('/trpc/prepareSession')) {
+        return trpcError(400, 'Branch not found: main', 'BAD_REQUEST');
+      }
+      return new Response('unexpected fetch', { status: 500 });
+    });
+    globalThis.fetch = fetchMock;
+
+    await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
+      await state.storage.put('state', codeReview());
+      await state.storage.setAlarm(Date.now());
+    });
+
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(
+        runInDurableObject(stub, async instance => {
+          await instance.alarm();
+        })
+      ).resolves.toBeUndefined();
+
+      await expect(storedReview(stub)).resolves.toMatchObject({
+        status: 'failed',
+        errorMessage: expect.stringContaining('Branch not found: main'),
+      });
+      const alarm = await storedAlarm(stub);
+      expect(alarm).toEqual(expect.any(Number));
+      if (alarm === null) {
+        throw new Error('Expected the cleanup alarm to stay scheduled');
+      }
+      expect(alarm).toBeGreaterThanOrEqual(Date.now() + 6 * 24 * 60 * 60 * 1000);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('re-arms the cleanup alarm when scheduling it fails after the terminal write', async () => {
+    const stub = getReviewStub();
+    const fetchMock = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(request);
+      if (url.includes('/api/internal/code-review-status/')) {
+        const body = JSON.parse(String(init?.body)) as { status?: string };
+        if (body.status === 'failed') {
+          return new Response('status unavailable', { status: 500 });
+        }
+        return Response.json({ success: true });
+      }
+      if (url.includes('/trpc/prepareSession')) {
+        return trpcError(400, 'Branch not found: main', 'BAD_REQUEST');
+      }
+      return new Response('unexpected fetch', { status: 500 });
+    });
+    globalThis.fetch = fetchMock;
+
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const logWarn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await runInDurableObject(stub, async (instance, state) => {
+        await state.storage.put('state', codeReview());
+        const originalSetAlarm = state.storage.setAlarm.bind(state.storage);
+        let failedCleanupAlarm = false;
+        vi.spyOn(state.storage, 'setAlarm').mockImplementation(async scheduledTime => {
+          if (!failedCleanupAlarm && scheduledTime > Date.now() + 60_000) {
+            failedCleanupAlarm = true;
+            throw new Error('alarm scheduling failed');
+          }
+          await originalSetAlarm(scheduledTime);
+        });
+
+        await expect(instance.alarm()).resolves.toBeUndefined();
+      });
+
+      await expect(storedReview(stub)).resolves.toMatchObject({
+        status: 'failed',
+        errorMessage: expect.stringContaining('Branch not found: main'),
+      });
+      const alarm = await storedAlarm(stub);
+      expect(alarm).toEqual(expect.any(Number));
+      if (alarm === null) {
+        throw new Error('Expected the cleanup alarm to be re-armed');
+      }
+      expect(alarm).toBeGreaterThanOrEqual(Date.now() + 6 * 24 * 60 * 60 * 1000);
+    } finally {
+      log.mockRestore();
+      logWarn.mockRestore();
+    }
+  });
+
+  it('retried alarm preserves a terminal review before the cleanup delay elapses', async () => {
+    const stub = getReviewStub();
+    const fetchMock = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(request);
+      if (url.includes('/api/internal/code-review-status/')) {
+        const body = JSON.parse(String(init?.body)) as { status?: string };
+        if (body.status === 'failed') {
+          return new Response('status unavailable', { status: 500 });
+        }
+        return Response.json({ success: true });
+      }
+      if (url.includes('/trpc/prepareSession')) {
+        return trpcError(400, 'Branch not found: main', 'BAD_REQUEST');
+      }
+      return new Response('unexpected fetch', { status: 500 });
+    });
+    globalThis.fetch = fetchMock;
+
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const logWarn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await runInDurableObject(stub, async (instance, state) => {
+        await state.storage.put('state', codeReview());
+        const originalSetAlarm = state.storage.setAlarm.bind(state.storage);
+        const setAlarmSpy = vi
+          .spyOn(state.storage, 'setAlarm')
+          .mockImplementation(async scheduledTime => {
+            if (scheduledTime > Date.now() + 60_000) {
+              throw new Error('alarm scheduling failed');
+            }
+            await originalSetAlarm(scheduledTime);
+          });
+
+        // Both the cleanup alarm and the queued-branch re-arm fail, so the runtime retries
+        // the alarm while storage already holds the terminal review.
+        await expect(instance.alarm()).rejects.toThrow('alarm scheduling failed');
+        setAlarmSpy.mockRestore();
+
+        await expect(instance.alarm()).resolves.toBeUndefined();
+
+        await expect(state.storage.get<CodeReview>('state')).resolves.toMatchObject({
+          status: 'failed',
+          errorMessage: expect.stringContaining('Branch not found: main'),
+        });
+        const alarm = await state.storage.getAlarm();
+        expect(alarm).toEqual(expect.any(Number));
+        if (alarm === null) {
+          throw new Error('Expected the cleanup alarm to be rescheduled');
+        }
+        expect(alarm).toBeGreaterThanOrEqual(Date.now() + 6 * 24 * 60 * 60 * 1000);
+      });
+    } finally {
+      log.mockRestore();
+      logWarn.mockRestore();
+    }
+  });
+
+  it('terminal cleanup alarm derives the deadline from updatedAt when completedAt is missing', async () => {
+    const stub = getReviewStub();
+    const updatedAt = new Date(Date.now() - 60_000).toISOString();
+
+    await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
+      await state.storage.put(
+        'state',
+        codeReview({
+          status: 'failed',
+          updatedAt,
+        })
+      );
+      await state.storage.setAlarm(Date.now() + 60_000);
+    });
+
+    const ran = await runDurableObjectAlarm(stub);
+
+    expect(ran).toBe(true);
+    await expect(storedReview(stub)).resolves.toMatchObject({ status: 'failed' });
+    const alarm = await storedAlarm(stub);
+    expect(alarm).toBe(Date.parse(updatedAt) + 7 * 24 * 60 * 60 * 1000);
+  });
+
+  it('terminal cleanup alarm cleans up immediately when no timestamp parses', async () => {
+    const stub = getReviewStub();
+
+    await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
+      await state.storage.put(
+        'state',
+        codeReview({
+          status: 'completed',
+          completedAt: 'not-a-date',
+          updatedAt: 'also-not-a-date',
+        })
+      );
+      await state.storage.setAlarm(Date.now() + 60_000);
+    });
+
+    const ran = await runDurableObjectAlarm(stub);
+
+    expect(ran).toBe(true);
+    const stored = await runInDurableObject(
+      stub,
+      async (_instance: CodeReviewOrchestrator, state) => ({
+        keys: [...(await state.storage.list()).keys()],
+        alarm: await state.storage.getAlarm(),
+      })
+    );
+    expect(stored).toEqual({ keys: [], alarm: null });
+  });
+
   it('terminal cleanup alarm deletes storage and the warm cache', async () => {
     const stub = getReviewStub();
 
@@ -4144,7 +4473,7 @@ describe('CodeReviewOrchestrator recovery', () => {
         'state',
         codeReview({
           status: 'completed',
-          completedAt: new Date().toISOString(),
+          completedAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString(),
         })
       );
       await state.storage.put('sentinel', 'deleteAll must remove this too');
@@ -4238,7 +4567,7 @@ describe('native Durable Object retry policy', () => {
   ];
 
   function fakeOrchestrator(
-    method: 'start' | 'cancel',
+    method: 'start' | 'cancel' | 'retryFreshAfterInfraFailure',
     failure: { retryable?: boolean; overloaded?: boolean }
   ) {
     const operation = vi
@@ -4340,4 +4669,160 @@ describe('native Durable Object retry policy', () => {
     await expect(response.json()).resolves.toMatchObject({ error: 'Invalid cancel request body' });
     expect(operation).not.toHaveBeenCalled();
   });
+
+  type TestBody = Record<string, unknown>;
+  const withSessionInput = (body: TestBody, overrides: TestBody) => ({
+    ...body,
+    sessionInput: { ...(body.sessionInput as TestBody), ...overrides },
+  });
+
+  it.each([
+    ['null', 'null'],
+    ['an array', '[]'],
+    ['a string', '"review"'],
+  ])(
+    'rejects a dispatch body that is %s without calling the orchestrator',
+    async (_label, body) => {
+      const { namespace, operation } = fakeOrchestrator('start', {});
+
+      const response = await fetchReviewWithOrchestrator(
+        'dispatch',
+        '/review',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body,
+        },
+        namespace
+      );
+
+      expect(response.status).toBe(400);
+      expect(operation).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['a non-object sessionInput', (body: TestBody) => ({ ...body, sessionInput: 'review' })],
+    ['an invalid sessionInput mode', (body: TestBody) => withSessionInput(body, { mode: 'chat' })],
+    [
+      'an invalid sessionInput platform',
+      (body: TestBody) => withSessionInput(body, { platform: 'sourcehut' }),
+    ],
+    [
+      'a non-numeric PR ID',
+      (body: TestBody) => withSessionInput(body, { githubPullRequestNumber: '42' }),
+    ],
+    [
+      'an invalid gate threshold',
+      (body: TestBody) => withSessionInput(body, { gateThreshold: 'strict' }),
+    ],
+    [
+      'an invalid runtime agent',
+      (body: TestBody) =>
+        withSessionInput(body, {
+          runtimeAgents: [{ slug: 'specialist', name: 'Specialist', config: { mode: 'invalid' } }],
+        }),
+    ],
+    [
+      'an invalid sandbox allocation',
+      (body: TestBody) => withSessionInput(body, { sandboxAllocation: 'vercel-custom' }),
+    ],
+    [
+      'malformed mcpServers',
+      (body: TestBody) => withSessionInput(body, { mcpServers: { server: 'invalid' } }),
+    ],
+    [
+      'an invalid owner',
+      (body: TestBody) => ({
+        ...body,
+        owner: { type: 'team', id: 'id', userId: 'user' },
+      }),
+    ],
+    [
+      'invalid review agents',
+      (body: TestBody) => ({
+        ...body,
+        reviewAgents: { reviewType: 'unknown', agents: [] },
+      }),
+    ],
+    ['a numeric repositorySize', (body: TestBody) => ({ ...body, repositorySize: 42 })],
+  ])('rejects dispatch with %s before calling the orchestrator', async (_label, mutate) => {
+    const { namespace, operation } = fakeOrchestrator('start', {});
+    const payload = mutate({
+      reviewId: crypto.randomUUID(),
+      authToken: 'test-auth-token',
+      sessionInput: sessionInput(),
+      owner: personalOwner(),
+    });
+
+    const response = await fetchReviewWithOrchestrator(
+      'dispatch',
+      '/review',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      namespace
+    );
+
+    expect(response.status).toBe(400);
+    expect(operation).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['null', 'null'],
+    ['an array', '[]'],
+    ['a string', '"retry"'],
+  ])(
+    'rejects a retry-fresh body that is %s without calling the orchestrator',
+    async (_label, body) => {
+      const { namespace, operation } = fakeOrchestrator('retryFreshAfterInfraFailure', {});
+
+      const response = await fetchReviewWithOrchestrator(
+        'retryFresh',
+        `/reviews/${crypto.randomUUID()}/retry-fresh`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body,
+        },
+        namespace
+      );
+
+      expect(response.status).toBe(400);
+      expect(operation).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['a non-string sessionId', { sessionId: 42 }],
+    ['a non-string failedAttemptId', { failedAttemptId: 42 }],
+    ['a non-string retryAttemptId', { retryAttemptId: 42 }],
+  ])(
+    'rejects retry-fresh with %s without calling the orchestrator',
+    async (_label, invalidField) => {
+      const { namespace, operation } = fakeOrchestrator('retryFreshAfterInfraFailure', {});
+
+      const response = await fetchReviewWithOrchestrator(
+        'retryFresh',
+        `/reviews/${crypto.randomUUID()}/retry-fresh`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sessionId: 'agent-old',
+            reason: 'Wrapper failed',
+            failedAttemptId: crypto.randomUUID(),
+            retryAttemptId: crypto.randomUUID(),
+            ...invalidField,
+          }),
+        },
+        namespace
+      );
+
+      expect(response.status).toBe(400);
+      expect(operation).not.toHaveBeenCalled();
+    }
+  );
 });

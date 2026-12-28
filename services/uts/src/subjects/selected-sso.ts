@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { KILO_API_UTS_SCOPES, KILO_CLI_CLIENT_ID, type UtsOrgRole } from '@kilocode/uts-contracts';
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { and, eq, gt, sql, type SQL } from 'drizzle-orm';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import { browserSessions, subjectOperations } from '../db/schema';
 import {
@@ -8,6 +8,7 @@ import {
   proofMatches,
   type OrgAuthority,
   type OrgAuthorityAnswer,
+  type OrgMembership,
 } from '../sso-authority/ports';
 import { tryLockSubjectShared, tryLockSubjectsShared } from './authority-locks';
 
@@ -21,6 +22,42 @@ export function isCliOrgPermissionPolicy(
     orgId !== null &&
     scopes.includes(KILO_API_UTS_SCOPES.permissionPolicyRead)
   );
+}
+
+type OrgRef = { connection: string | null; organization: string | null };
+type Proof = OrgRef & { activation: string | null };
+
+export function orgProofMatches<T extends Proof>(
+  proof: T | null | undefined,
+  expected: Proof
+): proof is T {
+  return (
+    proof != null &&
+    proof.connection === expected.connection &&
+    proof.organization === expected.organization &&
+    proof.activation === expected.activation
+  );
+}
+
+export function cliOrgProofMatches(
+  cli: { connection: string; organization: string },
+  proof: OrgRef | null | undefined
+): boolean {
+  return (
+    proof != null && proof.connection === cli.connection && proof.organization === cli.organization
+  );
+}
+
+export function orgAuthorityIsCurrent(
+  clientId: string,
+  orgId: string | null,
+  scopes: readonly string[],
+  answer: OrgAuthorityAnswer | null,
+  proof: OrgRef
+): boolean {
+  return isCliOrgPermissionPolicy(clientId, orgId, scopes)
+    ? cliOrgAuthorityIsCurrent(answer, proof)
+    : selectedOrgAuthorityIsCurrent(answer, proof);
 }
 
 /** A stored WorkOS proof: the connection and organization a grant or session signed in through. */
@@ -41,6 +78,19 @@ export function orgAuthorityUnavailable(): never {
     table: undefined,
     systemCode: undefined,
   });
+}
+
+/**
+ * Whether the live membership admits the bot or principal a workflow token acts as: an active
+ * membership with a role the grant may name. A read that cannot answer refuses to retry.
+ */
+export function membershipAdmits(membership: OrgMembership | null): boolean {
+  if (membership === null) return false;
+  if (membership.kind === 'unavailable') orgAuthorityUnavailable();
+  return (
+    membership.kind === 'ok' &&
+    (membership.organization.role === 'owner' || membership.organization.role === 'member')
+  );
 }
 
 /**
@@ -97,40 +147,98 @@ export async function subjectsAuthorityFenced(
   return rows[0]?.fenced === true;
 }
 
+/** The `authorityVersion` carried by a prefetched answer, when one was checked. */
+export function authorityAnswerVersion(answer: OrgAuthorityAnswer | null): number | undefined {
+  return answer === null || answer.kind === 'unavailable' ? undefined : answer.authorityVersion;
+}
+
+/** The newer-operation predicate for an already locked subject. */
+export function authorityVersionFenceSql(
+  subject: string | SQL,
+  authorityVersion: number | undefined
+): SQL<boolean> {
+  if (authorityVersion === undefined) return sql<boolean>`false`;
+  return sql<boolean>`EXISTS (
+    SELECT 1 FROM uts.subject_operations
+    WHERE target = ${subject} AND source_version > ${String(authorityVersion)}::bigint
+  )`;
+}
+
+export { preparedHoldAccountMaskSql } from './predicates';
+
+/** The prepared-hold predicate for an already locked subject. */
+export function preparedHoldSql(subject: string | SQL): SQL<boolean> {
+  return sql<boolean>`EXISTS (
+    SELECT 1 FROM uts.authority_holds
+    WHERE subject = ${subject} AND state = 'prepared'
+  )`;
+}
+
+/** The prepared-hold (and optional newer-operation) predicate for an already locked subject. */
+export function authorityFenceSql(
+  subject: string | SQL,
+  authorityVersion: number | undefined
+): SQL<boolean> {
+  const preparedHold = preparedHoldSql(subject);
+  if (authorityVersion === undefined) return preparedHold;
+  return sql<boolean>`(${preparedHold} OR ${authorityVersionFenceSql(subject, authorityVersion)})`;
+}
+
 /**
  * The subject's shared advisory lock, followed by its prepared hold and, when an
  * `authorityVersion` is present, the newer-operation check. The lock is a separate statement so
  * the table read takes a fresh `READ COMMITTED` snapshot strictly after acquiring it; both table
- * probes then run in one round trip. A contended lock refuses without reading either table.
+ * probes then run in one round trip. A contended lock refuses without reading either table. A
+ * caller that already holds the shared subject lock in this transaction passes `subjectLocked`
+ * and still runs the probes in their own statement.
  */
 async function authorityFenced(
   tx: UtsDb,
   subject: string,
-  authorityVersion: number | undefined
+  authorityVersion: number | undefined,
+  subjectLocked = false
 ): Promise<boolean> {
-  if (!(await tryLockSubjectShared(tx, subject))) return true;
-  if (authorityVersion === undefined) {
-    const { rows } = await tx.execute<{ fenced: boolean }>(sql`
-      SELECT EXISTS (
-        SELECT 1 FROM uts.authority_holds
-        WHERE subject = ${subject} AND state = 'prepared'
-      ) AS fenced
-    `);
-    return rows[0]?.fenced === true;
-  }
+  if (!subjectLocked && !(await tryLockSubjectShared(tx, subject))) return true;
   const { rows } = await tx.execute<{ fenced: boolean }>(sql`
-    SELECT (
-      EXISTS (
-        SELECT 1 FROM uts.authority_holds
-        WHERE subject = ${subject} AND state = 'prepared'
-      )
-      OR EXISTS (
-        SELECT 1 FROM uts.subject_operations
-        WHERE target = ${subject} AND source_version > ${String(authorityVersion)}::bigint
-      )
-    ) AS fenced
+    SELECT (${authorityFenceSql(subject, authorityVersion)}) AS fenced
   `);
   return rows[0]?.fenced === true;
+}
+
+/**
+ * How the subject's own hold fences a statement right now: `temporary` while a hold transaction
+ * holds the subject's shared lock, or a prepared hold masked an otherwise active account; `held`
+ * for any other prepared hold, which still makes the subject's grants not current; `fenced` when
+ * the caller's `authorityVersion` has been superseded by a newer subject operation; `null` when
+ * clear. The lock is a separate statement so the hold and version probes take a fresh
+ * `READ COMMITTED` snapshot strictly after it, and both probes run in the one query. A `temporary`
+ * hold clears without the account being blocked, so a caller answers a retryable 503 instead of
+ * the terminal refusal that would make a client delete its credentials.
+ */
+export async function subjectHoldState(
+  tx: UtsDb,
+  subject: string,
+  authorityVersion?: number
+): Promise<'temporary' | 'held' | 'fenced' | null> {
+  if (!(await tryLockSubjectShared(tx, subject))) return 'temporary';
+  const versionFenced = authorityVersionFenceSql(subject, authorityVersion);
+  const { rows } = await tx.execute<{
+    savedStatus: string | null;
+    hasHold: boolean;
+    versionFenced: boolean;
+  }>(sql`
+    SELECT
+      h.saved_status AS "savedStatus",
+      (h.intent_id IS NOT NULL) AS "hasHold",
+      ${versionFenced} AS "versionFenced"
+    FROM (SELECT 1) AS probe
+    LEFT JOIN uts.authority_holds AS h
+      ON h.subject = ${subject} AND h.state = 'prepared'
+  `);
+  const row = rows[0];
+  if (row === undefined) return null;
+  if (row.hasHold) return row.savedStatus === 'active' ? 'temporary' : 'held';
+  return row.versionFenced ? 'fenced' : null;
 }
 
 /**
@@ -152,20 +260,22 @@ export async function lockSelectedOrgAuthority(
  * `subject_operations` row for this subject committed at a newer `source_version` than the
  * snapshot the answer was read from. Such a row is a membership/hold/credential change the
  * prefetched answer cannot have seen, so minting on it can mint for a removed member; the
- * caller re-prefetches and observes the new state. `authorityVersion === undefined` (old Web,
- * or no answer) skips the version check cleanly for zero-downtime dual-accept. Pure DB read:
+ * caller re-prefetches and observes the new state. `authorityVersion === undefined` means no
+ * answer: `stsOrgsDirectory` refuses a Web answer that carries no version. Pure DB read:
  * never a network call inside a transaction.
  */
 export async function assertAuthorityFence(
   tx: UtsDb,
   subject: string,
-  answer: OrgAuthorityAnswer | null
+  answer: OrgAuthorityAnswer | null,
+  options: { subjectLocked?: boolean } = {}
 ) {
   if (
     await authorityFenced(
       tx,
       subject,
-      answer === null || answer.kind === 'unavailable' ? undefined : answer.authorityVersion
+      answer === null || answer.kind === 'unavailable' ? undefined : answer.authorityVersion,
+      options.subjectLocked === true
     )
   ) {
     orgAuthorityUnavailable();
@@ -227,7 +337,7 @@ async function authorityVersionFenced(
 
 /**
  * Whether a prefetched answer is fenced by a newer subject operation, for read-only callers
- * that answer `false`/`not current` instead of throwing retryable. Same dual-accept rule.
+ * that answer `false`/`not current` instead of throwing retryable.
  */
 export async function authorityAnswerFenced(
   tx: UtsDb,
@@ -307,7 +417,8 @@ function enforcedSsoOf(answer: OrgAuthorityAnswer | null): OrgAuthority | null {
   if (answer === null) return null;
   if (answer.kind === 'unavailable') orgAuthorityUnavailable();
   if (answer.kind === 'not_member') return null;
-  return answer.sso.kind === 'not_checked' ? null : answer.sso;
+  if (answer.sso.kind !== 'not_checked') return answer.sso;
+  return answer.organization.ssoEnforcement === 'required' ? { kind: 'absent' } : null;
 }
 
 /**
@@ -404,7 +515,7 @@ export function cliOrgAuthorityIsCurrent(
 ): boolean {
   const selected = selectedCliOrgAuthority(answer);
   if (selected.kind !== 'required') return selected.kind === 'open';
-  return proof.connection === selected.connection && proof.organization === selected.organization;
+  return cliOrgProofMatches(selected, proof);
 }
 
 /**
@@ -420,6 +531,21 @@ export function originalConnectionLive(
   if (proof.connection === null || sessionSso === undefined) return true;
   if (sessionSso === null || sessionSso.kind === 'unavailable') orgAuthorityUnavailable();
   return proofMatches(sessionSso, proof);
+}
+
+/**
+ * The session SSO authority an exchange should check against a stored proof. An `ok` or
+ * `unavailable` session answer is kept (the latter stays retryable inside
+ * `originalConnectionLive`); any other non-live answer falls back to an organization-resolved
+ * authority that proves a live connection.
+ */
+export function effectiveSessionSso(
+  sessionSso: OrgAuthority | null | undefined,
+  authority: OrgAuthorityAnswer | null
+): OrgAuthority | null | undefined {
+  if (sessionSso?.kind === 'ok' || sessionSso?.kind === 'unavailable') return sessionSso;
+  if (authority?.kind === 'member' && authority.sso.kind === 'ok') return authority.sso;
+  return sessionSso;
 }
 
 /**
@@ -440,6 +566,21 @@ export function browserSessionSatisfiesOrgSso(
 }
 
 /**
+ * Whether an already share-locked browser session row admits the account to the selected
+ * organization. Same decision as {@link browserSessionSatisfiesOrgSsoById}, for a caller that
+ * read and locked the session row itself within the same transaction.
+ */
+export function browserSessionSatisfiesOrgSsoLocked(
+  answer: OrgAuthorityAnswer | null,
+  session: { ssoConnectionId: string | null; ssoOrganizationId: string | null }
+): boolean {
+  const requirement = selectedOrgSsoRequirement(answer);
+  if (requirement !== 'required') return requirement === 'open';
+  const sso = requiredSsoOf(answer);
+  return sso !== null && browserSessionProofMatches(sso, session);
+}
+
+/**
  * The same browser-session check for a caller that holds only the session id: the session row is
  * UTS's own, so it is read here and its proof compared with the organization's live authority.
  */
@@ -449,8 +590,10 @@ export async function browserSessionSatisfiesOrgSsoById(
   browserSessionId: string,
   accountId: string
 ): Promise<boolean> {
+  const requirement = selectedOrgSsoRequirement(answer);
+  if (requirement !== 'required') return requirement === 'open';
   const sso = requiredSsoOf(answer);
-  if (sso === null) return selectedOrgSsoRequirement(answer) !== 'not_member';
+  if (sso === null) return false;
   const [session] = await tx
     .select({
       ssoConnectionId: browserSessions.ssoConnectionId,
@@ -505,6 +648,42 @@ export async function selectedOrgSsoFromBrowser(
     )
     .for('share', { noWait: true });
   if (!proof || proof.connection === null || proof.organization === null) return null;
+  const sso = enforcedSsoOf(answer);
+  if (sso !== null && !proofMatches(sso, proof)) return null;
+  return {
+    connection: proof.connection,
+    organization: proof.organization,
+    activation: proof.activation ?? localSsoActivation(browserSessionId, orgId),
+  };
+}
+
+/**
+ * The SSO proof an already share-locked browser session row carries, where the organization
+ * admits it. Same decision as {@link selectedOrgSsoFromBrowser}, for a caller that read and
+ * locked the row itself: the auth-time match and `sso` AMR are checked here instead of in the
+ * row's WHERE clause.
+ */
+export function selectedOrgSsoFromLockedBrowserSession(
+  answer: OrgAuthorityAnswer | null,
+  browserSessionId: string,
+  orgId: string,
+  session: {
+    ssoConnectionId: string | null;
+    ssoOrganizationId: string | null;
+    selectedSsoActivation: string | null;
+    authTimeMatches: boolean;
+    amr: readonly string[];
+  }
+): OrgProof | null {
+  if (answer?.kind === 'unavailable') orgAuthorityUnavailable();
+  if (answer?.kind === 'not_member') return null;
+  if (!session.authTimeMatches || !session.amr.includes('sso')) return null;
+  if (session.ssoConnectionId === null || session.ssoOrganizationId === null) return null;
+  const proof = {
+    connection: session.ssoConnectionId,
+    organization: session.ssoOrganizationId,
+    activation: session.selectedSsoActivation,
+  };
   const sso = enforcedSsoOf(answer);
   if (sso !== null && !proofMatches(sso, proof)) return null;
   return {

@@ -1,12 +1,24 @@
 import { describe, it, expect } from 'vitest';
 import type { SessionDataItem } from '../types/session-sync';
 import {
+  MESSAGE_ITEM_ID_PREFIX,
+  MESSAGE_ITEM_ID_RANGE,
+  MESSAGE_ITEM_ID_ROOT,
+  RESERVED_ITEM_ID_ROOTS,
+  getAgentNotificationItemIdentity,
+  getAgentNotificationItemIdentityRange,
   getItemIdentity,
+  getMessageItemIdentity,
+  getMessageItemIdentityRange,
+  getPartItemIdentityPrefixRange,
   getPartItemIdentityRange,
   getPartItemIdentityRanges,
   getPreviousPartItemIdentity,
   getPreviousPartItemIdentityRange,
+  isReservedItemIdRoot,
+  parseMessageItemIdentity,
   parsePartItemIdentity,
+  previousPartLayoutOverlapsPartPrefix,
   streamMessagePartRows,
   type PartItemIdentityRange,
 } from './compaction';
@@ -43,6 +55,52 @@ describe('getPartItemIdentityRange', () => {
     expect(previous).toEqual({ start: 'part/', end: 'part0' });
     const currentLayoutItemId = 'part/part/prt_1';
     expect(currentLayoutItemId >= previous.start && currentLayoutItemId < previous.end).toBe(true);
+  });
+
+  it('returns the prefix range covering every current-layout part', () => {
+    expect(getPartItemIdentityPrefixRange()).toEqual({ start: 'part/', end: 'part0' });
+  });
+
+  it('detects message ids whose previous layout overlaps the current part prefix', () => {
+    expect(previousPartLayoutOverlapsPartPrefix('part')).toBe(true);
+    expect(previousPartLayoutOverlapsPartPrefix('part/msg_a')).toBe(true);
+    expect(previousPartLayoutOverlapsPartPrefix('msg_a')).toBe(false);
+    expect(previousPartLayoutOverlapsPartPrefix('par')).toBe(false);
+  });
+});
+
+describe('message and agent_notification identities', () => {
+  it('builds and parses message identities', () => {
+    expect(getMessageItemIdentity('msg_42')).toBe(`${MESSAGE_ITEM_ID_PREFIX}msg_42`);
+    expect(getMessageItemIdentity('msg_42')).toBe('message/msg_42');
+    expect(parseMessageItemIdentity('message/msg_42')).toBe('msg_42');
+    expect(parseMessageItemIdentity('part/msg_42/prt_1')).toBeNull();
+    expect(parseMessageItemIdentity('message/msg_42/extra')).toBeNull();
+    expect(parseMessageItemIdentity('message/')).toBeNull();
+  });
+
+  it('returns the exact binary prefix range of message identities', () => {
+    expect(MESSAGE_ITEM_ID_ROOT).toBe('message');
+    expect(MESSAGE_ITEM_ID_PREFIX).toBe('message/');
+    expect(MESSAGE_ITEM_ID_RANGE).toEqual({ start: 'message/', end: 'message0' });
+    expect(getMessageItemIdentityRange()).toEqual(MESSAGE_ITEM_ID_RANGE);
+  });
+
+  it('builds agent_notification identities and returns their prefix range', () => {
+    expect(getAgentNotificationItemIdentity('note_1')).toBe('agent_notification/note_1');
+    expect(getAgentNotificationItemIdentityRange()).toEqual({
+      start: 'agent_notification/',
+      end: 'agent_notification0',
+    });
+  });
+
+  it('marks exactly the declared item roots as reserved identity segments', () => {
+    expect(RESERVED_ITEM_ID_ROOTS).toEqual(['message', 'part', 'agent_notification']);
+    for (const root of RESERVED_ITEM_ID_ROOTS) {
+      expect(isReservedItemIdRoot(root)).toBe(true);
+    }
+    expect(isReservedItemIdRoot('session')).toBe(false);
+    expect(isReservedItemIdRoot('toString')).toBe(false);
   });
 });
 
@@ -208,13 +266,15 @@ function collectRows(
   messageId: string,
   order: 'row-id' | 'ingest',
   rows: TestRow[],
-  batchSize: number
+  batchSize: number,
+  includePreviousLayout?: boolean
 ): TestRow[] {
   return [
     ...streamMessagePartRows<TestRow>({
       messageId,
       order,
       batchSize,
+      includePreviousLayout,
       fetchPage: (range, after, limit) => pageRows(rows, order, range, after, limit),
     }),
   ];
@@ -290,6 +350,51 @@ describe('streamMessagePartRows', () => {
       ],
       10
     );
+    expect(rows.map(row => row.item_id)).toEqual(['part/prt_legacy']);
+  });
+
+  it('queries only the current range when the previous layout is excluded', () => {
+    const queried: PartItemIdentityRange[] = [];
+    const rows = [
+      ...streamMessagePartRows<TestRow>({
+        messageId: 'msg_a',
+        order: 'row-id',
+        batchSize: 100,
+        includePreviousLayout: false,
+        fetchPage: (range, after, limit) => {
+          queried.push(range);
+          return pageRows([...previousRows, ...currentRows], 'row-id', range, after, limit);
+        },
+      }),
+    ];
+    expect(queried).toEqual([{ start: 'part/msg_a/', end: 'part/msg_a0' }]);
+    expect(rows.map(row => row.id)).toEqual(currentRows.map(row => row.id));
+  });
+
+  it('keeps the previous layout when the message id overlaps the part prefix', () => {
+    const queried: PartItemIdentityRange[] = [];
+    const rows = [
+      ...streamMessagePartRows<TestRow>({
+        messageId: 'part',
+        order: 'row-id',
+        batchSize: 10,
+        includePreviousLayout: false,
+        fetchPage: (range, after, limit) => {
+          queried.push(range);
+          return pageRows(
+            [{ id: 1, ingested_at: 1000, item_id: 'part/prt_legacy' }],
+            'row-id',
+            range,
+            after,
+            limit
+          );
+        },
+      }),
+    ];
+    expect(queried).toEqual([
+      { start: 'part/part/', end: 'part/part0' },
+      { start: 'part/', end: 'part0' },
+    ]);
     expect(rows.map(row => row.item_id)).toEqual(['part/prt_legacy']);
   });
 });

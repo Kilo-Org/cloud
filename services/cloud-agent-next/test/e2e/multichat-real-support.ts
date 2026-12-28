@@ -20,7 +20,7 @@ import jwt from 'jsonwebtoken';
 import WebSocket from 'ws';
 import { z } from 'zod';
 
-export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
 export const MODEL = 'kilo-auto/efficient';
 export class CheckError extends Error {}
 export class RpcHttpError extends CheckError {

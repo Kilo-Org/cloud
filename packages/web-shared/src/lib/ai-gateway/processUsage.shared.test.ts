@@ -4,6 +4,7 @@ import {
   computeUsageQuote,
   drainSseStream,
   parseUsageWithRecovery,
+  processSseUsageStream,
   readResponseText,
   selectUsageCostFields,
   vercelUsageQuote,
@@ -265,6 +266,121 @@ describe('drainSseStream', () => {
   );
 });
 
+describe('processSseUsageStream', () => {
+  const state = {
+    messageId: null as string | null,
+    model: null as string | null,
+    responseContent: '',
+    reportedError: false,
+    inference_provider: null as string | null,
+    finish_reason: null as unknown,
+    hasUsage: false,
+  };
+  const streamContext = {
+    kiloUserId: 'user-id',
+    provider: 'openrouter' as const,
+    statusCode: 200,
+    requestStartedAt: undefined,
+  };
+
+  beforeEach(() => {
+    Object.assign(state, {
+      messageId: null,
+      model: null,
+      responseContent: '',
+      reportedError: false,
+      inference_provider: null,
+      finish_reason: null,
+      hasUsage: false,
+    });
+    jest.mocked(captureMessage).mockClear();
+  });
+
+  test('warns when the stream carries no usage and returns common core props', async () => {
+    const requestSpan = { end: jest.fn() } as unknown as Span;
+    state.messageId = 'msg-1';
+    state.model = 'test/model';
+
+    const result = await processSseUsageStream(
+      'generate_content',
+      bodyArrivingAt([[100, 'data: {"text":"Hi"}\n\n']]),
+      event => {
+        state.responseContent += (JSON.parse(event.data) as { text: string }).text;
+        return true;
+      },
+      requestSpan,
+      streamContext,
+      state
+    );
+
+    expect(requestSpan.end).toHaveBeenCalled();
+    expect(captureMessage).toHaveBeenCalledWith(
+      'SUSPICIOUS: No usage in Generate Content API stream',
+      {
+        level: 'warning',
+        tags: { source: 'generate_content_usage_processing' },
+        extra: {
+          kiloUserId: 'user-id',
+          provider: 'openrouter',
+          messageId: 'msg-1',
+          model: 'test/model',
+        },
+      }
+    );
+    expect(result).toMatchObject({
+      messageId: 'msg-1',
+      model: 'test/model',
+      responseContent: 'Hi',
+      streamed: true,
+      status_code: 200,
+      hasError: false,
+    });
+  });
+
+  test('flags malformed events as errors even without a reported error', async () => {
+    state.finish_reason = 'stop';
+
+    const result = await processSseUsageStream(
+      'generate_content',
+      bodyArrivingAt([[100, 'data: not-json\n\n']]),
+      () => {
+        throw new Error('malformed event');
+      },
+      undefined,
+      streamContext,
+      state
+    );
+
+    expect(result.hasError).toBe(true);
+    expect(captureMessage).toHaveBeenCalledWith(
+      'Malformed upstream usage SSE events',
+      expect.objectContaining({
+        level: 'error',
+        extra: expect.objectContaining({ malformedEventCount: 1 }),
+      })
+    );
+  });
+
+  test('skips the missing-usage warning when the stream reported an error', async () => {
+    state.reportedError = true;
+
+    const result = await processSseUsageStream(
+      'generate_content',
+      bodyArrivingAt([[100, 'data: {}\n\n']]),
+      () => true,
+      undefined,
+      streamContext,
+      state
+    );
+
+    expect(result.hasError).toBe(true);
+    expect(captureMessage).not.toHaveBeenCalledWith(
+      'SUSPICIOUS: No usage in Generate Content API stream',
+      expect.anything()
+    );
+  });
+});
+
 describe('parseUsageWithRecovery', () => {
   const context = {
     api_kind: 'chat_completions',
@@ -367,6 +483,50 @@ describe('parseUsageWithRecovery', () => {
   });
 });
 
+/** The same bytes are sent repeatedly, so an endless body costs the test little memory. */
+const OVERSIZED_CHUNK = new TextEncoder().encode('a'.repeat(4 * 1024 * 1024));
+
+describe('drainSseStream memory bound', () => {
+  test('aborts on an event that never ends but not on a long stream of events', async () => {
+    let sentChunks = 0;
+    const endless = new ReadableStream<Uint8Array>({
+      start: controller => controller.enqueue(new TextEncoder().encode('data: ')),
+      pull(controller) {
+        sentChunks += 1;
+        controller.enqueue(OVERSIZED_CHUNK);
+      },
+    });
+
+    await expect(drainSseStream(endless, () => true, span, 0, 'ttft')).resolves.toMatchObject({
+      wasAborted: true,
+    });
+    expect(sentChunks).toBeLessThan(40);
+
+    const event = new TextEncoder().encode(`data: ${'a'.repeat(8 * 1024 * 1024)}\n\n`);
+    let sentEvents = 0;
+    const long = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        sentEvents += 1;
+        if (sentEvents > 20) controller.close();
+        else controller.enqueue(event);
+      },
+    });
+    let receivedEvents = 0;
+    const result = await drainSseStream(
+      long,
+      () => {
+        receivedEvents += 1;
+        return true;
+      },
+      span,
+      0,
+      'ttft'
+    );
+    expect(result.wasAborted).toBe(false);
+    expect(receivedEvents).toBe(20);
+  }, 20_000);
+});
+
 describe('readResponseText', () => {
   test('times a JSON body from its first non-whitespace chunk', async () => {
     const result = await readResponseText(
@@ -388,6 +548,21 @@ describe('readResponseText', () => {
     const result = await readResponseText(bodyArrivingAt([]), 0);
 
     expect(result).toEqual({ text: '', timing: { latency: null, generation_time: null } });
+  });
+
+  test('stops reading a body that never ends', async () => {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull: controller => controller.enqueue(OVERSIZED_CHUNK),
+      cancel() {
+        cancelled = true;
+      },
+    });
+
+    await expect(readResponseText(body, 0)).rejects.toMatchObject({
+      name: 'UpstreamResponseTooLargeError',
+    });
+    expect(cancelled).toBe(true);
   });
 
   test('rejects with the body error', async () => {

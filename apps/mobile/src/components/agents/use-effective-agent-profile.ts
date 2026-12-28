@@ -1,11 +1,10 @@
 import { useMemo } from 'react';
-import { useQuery } from '@tanstack/react-query';
 
 import {
   resolveSessionProfilePicker,
   type SessionProfilePickerProfile,
 } from '@/components/agents/session-profile-picker-model';
-import { useTRPC } from '@/lib/trpc';
+import { useAgentProfileList } from '@/lib/hooks/use-agent-profiles';
 import { type AgentProfileListItem } from '@/lib/hooks/agent-profile-types';
 
 /** The read-only capability view the new-session form renders. */
@@ -57,51 +56,24 @@ export function useEffectiveAgentProfile(
    */
   options: { enabled?: boolean } = {}
 ) {
-  const trpc = useTRPC();
   const enabled = options.enabled ?? true;
-
-  const personal = useQuery({
-    ...trpc.agentProfiles.list.queryOptions({}),
-    enabled: enabled && organizationId === undefined,
-  });
-
-  const combined = useQuery({
-    ...trpc.agentProfiles.listCombined.queryOptions({ organizationId: organizationId ?? '' }),
-    enabled: enabled && organizationId !== undefined,
-  });
-
-  const isOrg = organizationId !== undefined;
-  const query = isOrg ? combined : personal;
+  // One canonical read for the context: the hook owns the personal/org query
+  // choice, org+personal bucket split, effective default, and the
+  // offline-tolerant/reconnect-refetch options. The effective-profile layer
+  // only composes the ordered list and resolves the picker on top of it.
+  const list = useAgentProfileList(organizationId, { enabled });
 
   const { allProfiles, effectiveDefaultId, effectiveDefaultProfile } = useMemo(() => {
-    if (isOrg) {
-      const data = combined.data;
-      if (!data || !Array.isArray(data.orgProfiles) || !Array.isArray(data.personalProfiles)) {
-        return {
-          allProfiles: [] as EffectiveAgentProfile[],
-          effectiveDefaultId: null,
-          effectiveDefaultProfile: null as EffectiveAgentProfile | null,
-        };
-      }
-      const profiles = [...data.orgProfiles, ...data.personalProfiles].map(profile =>
-        toEffective(profile)
-      );
-      return {
-        allProfiles: profiles,
-        effectiveDefaultId: data.effectiveDefaultId,
-        effectiveDefaultProfile:
-          profiles.find(profile => profile.id === data.effectiveDefaultId) ?? null,
-      };
-    }
-    const rows = personal.data ?? [];
-    const profiles = rows.map(profile => toEffective(profile));
-    const defaultId = rows.find(profile => profile.isDefault)?.id ?? null;
+    const defaultId = list.effectiveDefaultId;
+    const profiles = [...list.orgProfiles, ...list.personalProfiles].map(profile =>
+      toEffective(profile)
+    );
     return {
       allProfiles: profiles,
       effectiveDefaultId: defaultId,
       effectiveDefaultProfile: profiles.find(profile => profile.id === defaultId) ?? null,
     };
-  }, [isOrg, personal.data, combined.data]);
+  }, [list.orgProfiles, list.personalProfiles, list.effectiveDefaultId]);
 
   const picker = useMemo(
     () =>
@@ -123,8 +95,8 @@ export function useEffectiveAgentProfile(
   // default. With a pick the pick cannot be confirmed, so `overrideNeedsAttention`
   // reports it and the caller's profile gate blocks Start until the retry
   // resolves the read.
-  const profile = query.isError ? null : (picker.topProfile ?? picker.baseProfile);
-  const profileId = query.isError ? null : picker.selectedProfileId;
+  const profile = list.isError ? null : (picker.topProfile ?? picker.baseProfile);
+  const profileId = list.isError ? null : picker.selectedProfileId;
 
   return {
     profile,
@@ -134,8 +106,8 @@ export function useEffectiveAgentProfile(
     effectiveDefaultProfile,
     /** The pick the create will submit, or null when nothing picked resolves. */
     resolvedOverrideProfileId:
-      query.isError || !picker.hasOverride ? null : (picker.topProfile?.id ?? null),
-    overrideNeedsAttention: query.isError
+      list.isError || !picker.hasOverride ? null : (picker.topProfile?.id ?? null),
+    overrideNeedsAttention: list.isError
       ? overrideProfileId != null
       : picker.overrideNeedsAttention,
     // Gate on `isPending`, not `isLoading`: in React Query v5 `isLoading` is
@@ -145,12 +117,12 @@ export function useEffectiveAgentProfile(
     // `profileId` stays unset only after a settled empty or error result.
     // With cached data, a retry keeps error status rather than becoming pending.
     // Keep successful background refreshes visible; only error retries load here.
-    isLoading: query.isPending || (query.isError && query.isFetching),
-    isError: query.isError,
+    isLoading: list.isLoading || (list.isError && list.isRefetching),
+    isError: list.isError,
     // The active query's error, so a screen can name the cause (an access
     // denial is not a server fault) instead of reporting every failure the same
     // way.
-    error: query.error,
-    refetch: query.refetch,
+    error: list.error,
+    refetch: list.refetch,
   };
 }

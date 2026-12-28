@@ -4,13 +4,12 @@
  *
  * Requires:
  *   1. Local Postgres running (postgres://postgres:postgres@localhost:5432/postgres)
- *   2. kiloclaw worker running locally (pnpm start → localhost:8795)
- *
- * The test reads secrets from kiloclaw/.dev.vars so it works without manual env setup.
+ *   2. Local STS broker + kiloclaw worker running (pnpm dev:start local-auth kiloclaw → localhost:8795)
+ *   3. KILOCLAW_STS_TOKEN set to a scoped STS `web` bearer token (`kiloclaw:platform.web.call`)
  *
  * Usage:
- *   node kiloclaw/e2e/google-credentials-integration.mjs
- *   DATABASE_URL=postgres://... WORKER_URL=http://localhost:9000 node kiloclaw/e2e/google-credentials-integration.mjs
+ *   KILOCLAW_STS_TOKEN=<sts-bearer> node kiloclaw/e2e/google-credentials-integration.mjs
+ *   KILOCLAW_STS_TOKEN=<sts-bearer> DATABASE_URL=postgres://... WORKER_URL=http://localhost:9000 node kiloclaw/e2e/google-credentials-integration.mjs
  */
 
 import { SignJWT } from 'jose';
@@ -39,8 +38,11 @@ function loadDevVars() {
 const devVars = loadDevVars();
 
 const WORKER_URL = process.env.WORKER_URL ?? 'http://localhost:8795';
-const INTERNAL_SECRET =
-  process.env.INTERNAL_SECRET ?? devVars.INTERNAL_API_SECRET ?? 'dev-internal-secret';
+const KILOCLAW_STS_TOKEN = process.env.KILOCLAW_STS_TOKEN ?? '';
+if (!KILOCLAW_STS_TOKEN) {
+  console.error('Error: KILOCLAW_STS_TOKEN must be set to a scoped STS bearer token.');
+  process.exit(1);
+}
 const NEXTAUTH_SECRET =
   process.env.NEXTAUTH_SECRET ?? devVars.NEXTAUTH_SECRET ?? 'dev-secret-change-me';
 const DATABASE_URL =
@@ -86,7 +88,8 @@ function assertNotEmpty(label, actual) {
 
 async function internalGet(path) {
   const res = await fetch(`${WORKER_URL}${path}`, {
-    headers: { 'x-internal-api-key': INTERNAL_SECRET },
+    redirect: 'error',
+    headers: { authorization: `Bearer ${KILOCLAW_STS_TOKEN}` },
   });
   return { status: res.status, json: res.ok ? await res.json() : null };
 }
@@ -94,7 +97,11 @@ async function internalGet(path) {
 async function internalPost(path, body) {
   const res = await fetch(`${WORKER_URL}${path}`, {
     method: 'POST',
-    headers: { 'x-internal-api-key': INTERNAL_SECRET, 'content-type': 'application/json' },
+    redirect: 'error',
+    headers: {
+      authorization: `Bearer ${KILOCLAW_STS_TOKEN}`,
+      'content-type': 'application/json',
+    },
     body: JSON.stringify(body),
   });
   return { status: res.status, json: res.ok ? await res.json() : null };
@@ -103,7 +110,8 @@ async function internalPost(path, body) {
 async function internalDelete(path) {
   const res = await fetch(`${WORKER_URL}${path}`, {
     method: 'DELETE',
-    headers: { 'x-internal-api-key': INTERNAL_SECRET },
+    redirect: 'error',
+    headers: { authorization: `Bearer ${KILOCLAW_STS_TOKEN}` },
   });
   return { status: res.status, json: res.ok ? await res.json() : null };
 }
@@ -160,7 +168,9 @@ function createTestUser() {
   cleanupFns.push(() => {
     try {
       sql(`DELETE FROM kilocode_users WHERE id = '${USER_ID}'`);
-    } catch {}
+    } catch {
+      // Best-effort cleanup.
+    }
   });
 }
 
@@ -212,17 +222,15 @@ if (checkDbConnection()) {
   console.log(`   Ensure Postgres is running at ${DATABASE_URL}`);
 }
 
-bold('1. Public key endpoint');
+bold('1. Retired public key endpoint');
 
 if (dbConnected) {
   JWT = await generateJwt(USER_ID);
 
-  const { status: pubKeyStatus, json: pubKeyJson } = await jwtGet('/api/admin/public-key');
-  assertEq('GET /api/admin/public-key returns 200', 200, pubKeyStatus);
-  assertNotEmpty('Response contains a public key', pubKeyJson?.publicKey);
-  assertEq('Public key is valid PEM', true, pubKeyJson?.publicKey?.includes('BEGIN PUBLIC KEY'));
+  const { status: pubKeyStatus } = await jwtGet('/api/admin/public-key');
+  assertEq('GET /api/admin/public-key returns 410 Gone', 410, pubKeyStatus);
 } else {
-  bold('1. Public key endpoint — SKIPPED (no DB for JWT)');
+  bold('1. Retired public key endpoint — SKIPPED (no DB for JWT)');
 }
 
 bold(`2. Provision test instance (userId=${USER_ID})`);
@@ -230,9 +238,13 @@ bold(`2. Provision test instance (userId=${USER_ID})`);
 // Fire off provision without waiting — it can take 60s+ to create Fly app + machine.
 // We only need the DO to exist for google-credentials tests, so poll status instead.
 const provisionController = new AbortController();
-const provisionPromise = fetch(`${WORKER_URL}/api/platform/provision`, {
+void fetch(`${WORKER_URL}/api/platform/provision`, {
   method: 'POST',
-  headers: { 'x-internal-api-key': INTERNAL_SECRET, 'content-type': 'application/json' },
+  redirect: 'error',
+  headers: {
+    authorization: `Bearer ${KILOCLAW_STS_TOKEN}`,
+    'content-type': 'application/json',
+  },
   body: JSON.stringify({ userId: USER_ID }),
   signal: provisionController.signal,
 }).catch(() => {});
@@ -287,45 +299,22 @@ const { json: statusAfterClear } = await internalGet(`/api/platform/status?userI
 assertEq('GET status shows googleConnected=false', false, statusAfterClear?.googleConnected);
 
 if (dbConnected) {
-  bold('5. User-facing routes (JWT auth)');
+  bold('5. Retired user-facing routes (JWT auth -> 410 Gone)');
 
   assertNotEmpty('JWT generated', JWT);
 
-  const { status: authCode, json: authJson } = await jwtGet('/api/admin/google-credentials');
-  assertEq('Auth check returns 200', 200, authCode);
-  assertEq('Auth check returns googleConnected field', false, authJson?.googleConnected);
+  const { status: getStatus } = await jwtGet('/api/admin/google-credentials');
+  assertEq('GET /api/admin/google-credentials returns 410 Gone', 410, getStatus);
 
-  const { json: storeJwt } = await jwtPost('/api/admin/google-credentials', {
+  const { status: postStatus } = await jwtPost('/api/admin/google-credentials', {
     googleCredentials: DUMMY_CREDS,
   });
-  assertEq(
-    'POST /api/admin/google-credentials returns googleConnected=true',
-    true,
-    storeJwt?.googleConnected
-  );
+  assertEq('POST /api/admin/google-credentials returns 410 Gone', 410, postStatus);
 
-  const { json: statusJwt } = await internalGet(`/api/platform/status?userId=${USER_ID}`);
-  assertEq(
-    'Status confirms googleConnected=true after JWT store',
-    true,
-    statusJwt?.googleConnected
-  );
-
-  const { json: clearJwt } = await jwtDelete('/api/admin/google-credentials');
-  assertEq(
-    'DELETE /api/admin/google-credentials returns googleConnected=false',
-    false,
-    clearJwt?.googleConnected
-  );
-
-  const { json: statusJwt2 } = await internalGet(`/api/platform/status?userId=${USER_ID}`);
-  assertEq(
-    'Status confirms googleConnected=false after JWT clear',
-    false,
-    statusJwt2?.googleConnected
-  );
+  const { status: deleteStatus } = await jwtDelete('/api/admin/google-credentials');
+  assertEq('DELETE /api/admin/google-credentials returns 410 Gone', 410, deleteStatus);
 } else {
-  bold('5. User-facing routes (JWT auth) — SKIPPED (no DB)');
+  bold('5. Retired user-facing routes (JWT auth) — SKIPPED (no DB)');
 }
 
 bold('6. Validation: bad input rejected');
@@ -390,7 +379,9 @@ green('Test instance destroyed');
 for (const fn of cleanupFns) {
   try {
     fn();
-  } catch {}
+  } catch {
+    // Best-effort cleanup.
+  }
 }
 green('Test user removed from DB');
 

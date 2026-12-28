@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
+import { describe, it, expect, beforeEach } from '@jest/globals';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { after } from 'next/server';
 import * as sharedUsage from './processUsage.shared';
@@ -8,15 +8,15 @@ import type { Provider } from './providers/types';
 import { createUserOpenRouterProvider } from './providers/definitions/openrouter';
 import { createUserVercelAiGatewayProvider } from './providers/definitions/vercel';
 import {
-  countAndStoreFimUsage,
   countAndStoreEmbeddingUsage,
   countAndStoreTranscriptionUsage,
+  EMBEDDING_RESPONSE_PRICE_WAIT_MS,
   parseEmbeddingUsageFromResponse,
   parseTranscriptionUsageFromResponse,
 } from './usage-accounting';
 import { createControlledClock } from '@kilocode/web-shared/tests/helpers/timed-body.helper';
 
-// `countAndStoreFimUsage` schedules the usage write through `next/server`'s
+// The usage writers schedule the usage write through `next/server`'s
 // `after()` post-response hook, which only works in a request context. Replace
 // it with an immediate invocation so the test can await the work synchronously.
 jest.mock('next/server', () => ({
@@ -39,12 +39,24 @@ const mockedProcessTokenData = jest.fn(
     _servingProvider?: Provider
   ) => {}
 );
+const mockedPrepareTokenData = jest.fn(
+  async (
+    stats: MicrodollarUsageStats | null,
+    _ctx: MicrodollarUsageContext,
+    _servingProvider?: Provider
+  ) => stats
+);
 jest.mock('./processUsage', () => ({
   ...(jest.requireActual('./processUsage') as Record<string, unknown>),
   logMicrodollarUsageAndReportToBouncer: (
     stats: MicrodollarUsageStats,
     ctx: MicrodollarUsageContext
   ) => mockedLogMicrodollarUsage(stats, ctx),
+  prepareTokenData: (
+    stats: MicrodollarUsageStats | null,
+    ctx: MicrodollarUsageContext,
+    servingProvider?: Provider
+  ) => mockedPrepareTokenData(stats, ctx, servingProvider),
   processTokenData: (
     stats: MicrodollarUsageStats | null,
     ctx: MicrodollarUsageContext,
@@ -75,6 +87,7 @@ describe('countAndStoreEmbeddingUsage', () => {
   beforeEach(() => {
     mockedLogMicrodollarUsage.mockClear();
     mockedProcessTokenData.mockClear();
+    mockedPrepareTokenData.mockClear();
     jest.mocked(after).mockClear();
     jest.mocked(sharedUsage.selectUsageCostFields).mockClear();
     jest.mocked(captureException).mockClear();
@@ -161,6 +174,103 @@ describe('countAndStoreEmbeddingUsage', () => {
 
       await expect(jest.mocked(after).mock.calls[0][0]).rejects.toBe(accountingError);
       expect(mockedLogMicrodollarUsage).not.toHaveBeenCalled();
+    });
+
+    it('prices a paid response without inline cost through the generation lookup', async () => {
+      const context: MicrodollarUsageContext = {
+        ...createMockUsageContext('embedding-user', 'unused@example.com', 0),
+        api_kind: 'embeddings',
+        provider,
+        requested_model: 'test/embedding',
+      };
+      const response = Response.json({
+        id: 'embedding-body-id',
+        model: 'test/embedding',
+        usage: { prompt_tokens: 10 },
+      });
+      mockedPrepareTokenData.mockImplementationOnce(async stats => ({
+        ...stats!,
+        cost_mUsd: 2500,
+        market_cost: 2500,
+      }));
+
+      const accounting = countAndStoreEmbeddingUsage(response, context, undefined, servingProvider);
+      await accounting.usagePromise;
+
+      const billed = await accounting.pricedStatsPromise;
+      expect(billed).toMatchObject({ cost_mUsd: 2500, market_cost: 2500 });
+      expect(mockedPrepareTokenData).toHaveBeenCalledTimes(1);
+      expect(mockedPrepareTokenData).toHaveBeenCalledWith(
+        expect.objectContaining({
+          messageId: 'embedding-body-id',
+          inputTokens: 10,
+          cost_mUsd: 0,
+          hasError: false,
+        }),
+        context,
+        servingProvider
+      );
+      expect(mockedProcessTokenData).not.toHaveBeenCalled();
+      expect(mockedLogMicrodollarUsage).toHaveBeenCalledTimes(1);
+      expect(mockedLogMicrodollarUsage.mock.calls[0]?.[0]).toBe(billed);
+      expect(captureException).not.toHaveBeenCalled();
+    });
+
+    it('bounds the response wait on generation pricing while the ledger awaits it', async () => {
+      jest.useFakeTimers();
+      try {
+        const context: MicrodollarUsageContext = {
+          ...createMockUsageContext('embedding-user', 'unused@example.com', 0),
+          api_kind: 'embeddings',
+          provider,
+          requested_model: 'test/embedding',
+        };
+        const response = Response.json({
+          id: 'embedding-body-id',
+          model: 'test/embedding',
+          usage: { prompt_tokens: 10 },
+        });
+        let releaseLookup!: (stats: MicrodollarUsageStats) => void;
+        let lookupStarted!: () => void;
+        const started = new Promise<void>(resolve => {
+          lookupStarted = resolve;
+        });
+        const lookup = new Promise<MicrodollarUsageStats>(resolve => {
+          releaseLookup = resolve;
+        });
+        mockedPrepareTokenData.mockImplementationOnce(() => {
+          lookupStarted();
+          return lookup;
+        });
+
+        const accounting = countAndStoreEmbeddingUsage(
+          response,
+          context,
+          undefined,
+          servingProvider
+        );
+        await started;
+        expect(mockedPrepareTokenData).toHaveBeenCalledTimes(1);
+
+        await jest.advanceTimersByTimeAsync(EMBEDDING_RESPONSE_PRICE_WAIT_MS);
+        let responsePrice: { value: MicrodollarUsageStats | null } | undefined;
+        void accounting.pricedStatsPromise.then(value => {
+          responsePrice = { value };
+        });
+        await jest.advanceTimersByTimeAsync(0);
+        expect(responsePrice).toEqual({ value: null });
+        expect(mockedLogMicrodollarUsage).not.toHaveBeenCalled();
+
+        const [statsArg] = mockedPrepareTokenData.mock.calls[0] ?? [];
+        const prepared = { ...statsArg!, cost_mUsd: 2500, market_cost: 2500 };
+        releaseLookup(prepared);
+        await accounting.usagePromise;
+
+        expect(mockedLogMicrodollarUsage).toHaveBeenCalledTimes(1);
+        expect(mockedLogMicrodollarUsage.mock.calls[0]?.[0]).toBe(prepared);
+      } finally {
+        jest.useRealTimers();
+      }
     });
 
     it('keeps successfully parsed embeddings on the direct pricing path', async () => {
@@ -453,416 +563,10 @@ describe.each(['openrouter', 'vercel'] as const)(
   }
 );
 
-describe('countAndStoreFimUsage', () => {
-  function makeUsageContext(
-    overrides: Partial<MicrodollarUsageContext> = {}
-  ): MicrodollarUsageContext {
-    return {
-      api_kind: 'fim_completions',
-      kiloUserId: 'user-fim-test',
-      provider: 'mistral',
-      requested_model: 'mistralai/codestral-2508',
-      promptInfo: { system_prompt_kind: null },
-      fraudHeaders: {},
-      isStreaming: false,
-      organizationId: undefined,
-      prior_microdollar_usage: 0,
-      posthog_distinct_id: undefined,
-      project_id: null,
-      status_code: 200,
-      editor_name: null,
-      machine_id: null,
-      user_byok: false,
-      is_free: false,
-      has_tools: false,
-      feature: null,
-      session_id: null,
-      mode: null,
-      auto_model: null,
-      reasoning_setting: null,
-      inference_region: null,
-      ttfb_ms: null,
-      ...overrides,
-    } as MicrodollarUsageContext;
-  }
-
-  function makeUpstreamResponse(): Response {
-    return new Response(
-      JSON.stringify({
-        id: 'fim-test',
-        model: 'codestral-2508',
-        usage: {
-          prompt_tokens: 1_000,
-          completion_tokens: 100,
-          total_tokens: 1_100,
-        },
-        choices: [{ text: 'completion' }],
-      }),
-      { status: 200, headers: { 'content-type': 'application/json' } }
-    );
-  }
-
-  beforeEach(() => {
-    mockedLogMicrodollarUsage.mockClear();
-    mockedLogMicrodollarUsage.mockResolvedValue(null);
-  });
-
-  it('bills the Codestral model', async () => {
-    countAndStoreFimUsage(makeUpstreamResponse(), makeUsageContext(), undefined);
-
-    await new Promise(resolve => setImmediate(resolve));
-
-    const [stats] = mockedLogMicrodollarUsage.mock.calls[0];
-    expect(stats.cost_mUsd).toBe(390);
-    expect(stats.market_cost).toBe(390);
-  });
-
-  it.each([
-    { user_byok: true, is_free: false },
-    { user_byok: false, is_free: true },
-  ])('does not bill BYOK or free requests: %j', async overrides => {
-    countAndStoreFimUsage(makeUpstreamResponse(), makeUsageContext(overrides), undefined);
-
-    await new Promise(resolve => setImmediate(resolve));
-
-    const [stats] = mockedLogMicrodollarUsage.mock.calls[0];
-    expect(stats.cost_mUsd).toBe(0);
-    expect(stats.market_cost).toBe(390);
-  });
-
-  it('accounts for a malformed successful response instead of dropping the request', async () => {
-    jest.mocked(captureException).mockClear();
-    const response = new Response('not JSON');
-
-    countAndStoreFimUsage(response, makeUsageContext(), undefined);
-    await waitForUsageWrite();
-
-    expect(captureException).toHaveBeenCalledWith(
-      new Error('Unable to read or parse upstream usage response'),
-      expect.objectContaining({
-        tags: { source: 'usage_response_parsing', api_kind: 'fim_completions' },
-      })
-    );
-    expect(mockedLogMicrodollarUsage).toHaveBeenCalledWith(
-      expect.objectContaining({ hasError: true, cost_mUsd: 0, status_code: 200 }),
-      expect.anything()
-    );
-  });
-
-  const rootZodIssue = { errorName: 'ZodError', issues: [{ path: '', code: 'invalid_type' }] };
-  it.each([
-    ['not JSON containing private-response-content', { errorName: 'SyntaxError' }],
-    ['null', rootZodIssue],
-    ['false', rootZodIssue],
-    ['[]', rootZodIssue],
-    ['42', rootZodIssue],
-    [
-      '{"usage":{"prompt_tokens":"private-response-content","completion_tokens":1}}',
-      { errorName: 'ZodError', issues: [{ path: 'usage.prompt_tokens', code: 'invalid_type' }] },
-    ],
-    [
-      '{"choices":{"text":"private-response-content"}}',
-      { errorName: 'ZodError', issues: [{ path: 'choices', code: 'invalid_type' }] },
-    ],
-    [
-      '{"choices":[{"delta":[]}]}',
-      { errorName: 'ZodError', issues: [{ path: 'choices.0.delta', code: 'invalid_type' }] },
-    ],
-  ])('retains later FIM usage after a malformed event: %s', async (malformedEvent, readError) => {
-    jest.mocked(captureException).mockClear();
-    jest.mocked(captureMessage).mockClear();
-    countAndStoreFimUsage(
-      new Response(
-        `data: ${malformedEvent}\n\n` +
-          'data: {"id":"fim-recovered","model":"codestral-2508","choices":[{"text":"completion"}],"usage":{"prompt_tokens":1000,"completion_tokens":100}}\n\n' +
-          'data: [DONE]\n\n'
-      ),
-      makeUsageContext({ isStreaming: true }),
-      undefined
-    );
-    await waitForUsageWrite();
-
-    expect(mockedLogMicrodollarUsage).toHaveBeenCalledWith(
-      expect.objectContaining({
-        hasError: true,
-        messageId: 'fim-recovered',
-        responseContent: 'completion',
-        inputTokens: 1000,
-        outputTokens: 100,
-        cost_mUsd: 390,
-      }),
-      expect.anything()
-    );
-    expect(captureMessage).toHaveBeenCalledTimes(1);
-    expect(captureMessage).toHaveBeenCalledWith('Malformed upstream usage SSE events', {
-      level: 'error',
-      tags: { source: 'usage_stream_parsing' },
-      extra: {
-        messageId: 'fim-recovered',
-        model: 'codestral-2508',
-        malformedEventCount: 1,
-        ...readError,
-      },
-    });
-    expect(captureException).not.toHaveBeenCalled();
-    expect(JSON.stringify(jest.mocked(captureMessage).mock.calls)).not.toContain(
-      'private-response-content'
-    );
-  });
-
-  it('does not treat a null stream error as a failure', async () => {
-    jest.mocked(captureException).mockClear();
-    jest.mocked(captureMessage).mockClear();
-    countAndStoreFimUsage(
-      new Response(
-        'data: {"error":null}\n\n' +
-          'data: {}\n\n' +
-          'data: {"id":"fim-ok","model":"codestral-2508","error":null,"usage":{"prompt_tokens":1000,"completion_tokens":100},"choices":[]}\n\n'
-      ),
-      makeUsageContext({ isStreaming: true }),
-      undefined
-    );
-    await waitForUsageWrite();
-
-    expect(mockedLogMicrodollarUsage).toHaveBeenCalledWith(
-      expect.objectContaining({ hasError: false, cost_mUsd: 390 }),
-      expect.anything()
-    );
-    expect(captureException).not.toHaveBeenCalled();
-    expect(captureMessage).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    { error: { code: 429, message: 'rate limited' }, userByok: false, captured: false },
-    { error: { code: 503, message: 'overloaded' }, userByok: false, captured: false },
-    { error: { type: 'server_error', message: 'failed' }, userByok: false, captured: false },
-    { error: { code: 401, message: 'invalid key' }, userByok: false, captured: true },
-    { error: { type: 'billing_error', message: 'no credit' }, userByok: false, captured: true },
-    { error: { code: 401, message: 'invalid key' }, userByok: true, captured: false },
-    { error: { type: 'billing_error', message: 'no credit' }, userByok: true, captured: false },
-  ])('filters upstream FIM stream errors: %j', async ({ error, userByok, captured }) => {
-    jest.mocked(captureException).mockClear();
-    jest.mocked(captureMessage).mockClear();
-    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
-    try {
-      countAndStoreFimUsage(
-        new Response(`data: ${JSON.stringify({ error })}\n\ndata: [DONE]\n\n`),
-        makeUsageContext({ isStreaming: true, user_byok: userByok }),
-        undefined
-      );
-      await waitForUsageWrite();
-
-      expect(captureException).toHaveBeenCalledTimes(captured ? 1 : 0);
-      expect(warn).toHaveBeenCalledTimes(captured ? 0 : 1);
-      expect(captureMessage).not.toHaveBeenCalled();
-      expect(mockedLogMicrodollarUsage).toHaveBeenCalledWith(
-        expect.objectContaining({ hasError: true, cost_mUsd: 0, status_code: error.code ?? 200 }),
-        expect.anything()
-      );
-    } finally {
-      warn.mockRestore();
-    }
-  });
-
-  it('preserves partial usage when an upstream FIM stream fails', async () => {
-    jest.mocked(captureException).mockClear();
-    jest.mocked(captureMessage).mockClear();
-    countAndStoreFimUsage(
-      new Response(
-        'data: {"id":"fim-partial","model":"codestral-2508","choices":[{"text":"partial"}],"usage":{"prompt_tokens":1000,"completion_tokens":100,"total_tokens":1100}}\n\n' +
-          'data: {"error":{"code":503,"message":"overloaded"}}\n\n'
-      ),
-      makeUsageContext({ isStreaming: true }),
-      undefined
-    );
-    await waitForUsageWrite();
-
-    expect(mockedLogMicrodollarUsage).toHaveBeenCalledWith(
-      expect.objectContaining({
-        hasError: true,
-        messageId: 'fim-partial',
-        responseContent: 'partial',
-        inputTokens: 1000,
-        outputTokens: 100,
-        cost_mUsd: 390,
-        status_code: 503,
-      }),
-      expect.anything()
-    );
-    expect(captureException).not.toHaveBeenCalled();
-    expect(captureMessage).not.toHaveBeenCalled();
-  });
-
-  it('still reports a successful FIM stream without usage', async () => {
-    jest.mocked(captureMessage).mockClear();
-    countAndStoreFimUsage(
-      new Response('data: {"model":"codestral-2508","choices":[]}\n\n'),
-      makeUsageContext({ isStreaming: true }),
-      undefined
-    );
-    await waitForUsageWrite();
-
-    expect(captureMessage).toHaveBeenCalledWith(
-      'SUSPICIOUS: No usage info in FIM stream',
-      expect.anything()
-    );
-  });
-
-  describe('response timing', () => {
-    let clockSpy: ReturnType<typeof clock.install>;
-
-    beforeEach(() => {
-      clockSpy = clock.install();
-      jest.mocked(captureMessage).mockClear();
-    });
-
-    afterEach(() => {
-      clockSpy.mockRestore();
-    });
-
-    it('measures a JSON response from the request start', async () => {
-      const body = clock.bodyArrivingAt([
-        [400, '{"id":"fim-test","model":"codestral-2508",'],
-        [450, '"usage":{"prompt_tokens":1000,"completion_tokens":100,"total_tokens":1100},'],
-        [460, '"choices":[{"text":"completion"}]}'],
-      ]);
-
-      countAndStoreFimUsage(
-        new Response(body),
-        makeUsageContext({ requestStartedAt: 100 }),
-        undefined
-      );
-      await waitForUsageWrite();
-
-      const [stats] = mockedLogMicrodollarUsage.mock.calls[0];
-      expect(stats).toMatchObject({
-        latency: 300,
-        generation_time: 60,
-        cost_mUsd: 390,
-      });
-    });
-
-    it('measures a streamed response by its SSE events', async () => {
-      const body = clock.bodyArrivingAt([
-        [300, ': keep-alive\n\n'],
-        [
-          350,
-          'data: {"id":"fim-test","model":"codestral-2508","choices":[{"delta":{"content":"comp"}}]}\n\n',
-        ],
-        [
-          700,
-          'data: {"id":"fim-test","model":"codestral-2508","choices":[{"delta":{"content":"letion"}}],"usage":{"prompt_tokens":1000,"completion_tokens":100,"total_tokens":1100}}\n\n',
-        ],
-        [720, 'data: [DONE]\n\n'],
-      ]);
-
-      countAndStoreFimUsage(
-        new Response(body),
-        makeUsageContext({
-          provider: 'mistral',
-          requested_model: 'mistralai/codestral-2508',
-          isStreaming: true,
-          requestStartedAt: 50,
-        }),
-        undefined
-      );
-      await waitForUsageWrite();
-
-      const [stats] = mockedLogMicrodollarUsage.mock.calls[0];
-      expect(stats).toMatchObject({
-        responseContent: 'completion',
-        hasError: false,
-        latency: 300,
-        generation_time: 370,
-        cost_mUsd: 390,
-      });
-    });
-
-    it('times a streamed response from its first generated token', async () => {
-      const body = clock.bodyArrivingAt([
-        [
-          100,
-          'data: {"id":"fim-test","model":"codestral-2508","choices":[{"delta":{"role":"assistant","content":""}}]}\n\n',
-        ],
-        [
-          2_000,
-          'data: {"id":"fim-test","model":"codestral-2508","choices":[{"delta":{"content":"completion"}}]}\n\n',
-        ],
-        [
-          2_100,
-          'data: {"id":"fim-test","model":"codestral-2508","choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1000,"completion_tokens":100,"total_tokens":1100}}\n\n',
-        ],
-      ]);
-
-      countAndStoreFimUsage(
-        new Response(body),
-        makeUsageContext({ provider: 'mistral', isStreaming: true, requestStartedAt: 0 }),
-        undefined
-      );
-      await waitForUsageWrite();
-
-      const [stats] = mockedLogMicrodollarUsage.mock.calls[0];
-      expect(stats).toMatchObject({ latency: 2_000, generation_time: 100 });
-    });
-
-    it('reports no timing for a streamed response without generated tokens', async () => {
-      const body = clock.bodyArrivingAt([
-        [
-          100,
-          'data: {"id":"fim-test","model":"codestral-2508","choices":[{"delta":{"role":"assistant","content":""}}]}\n\n',
-        ],
-        [
-          300,
-          'data: {"id":"fim-test","model":"codestral-2508","choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1000,"completion_tokens":0,"total_tokens":1000}}\n\n',
-        ],
-      ]);
-
-      countAndStoreFimUsage(
-        new Response(body),
-        makeUsageContext({ provider: 'mistral', isStreaming: true, requestStartedAt: 0 }),
-        undefined
-      );
-      await waitForUsageWrite();
-
-      const [stats] = mockedLogMicrodollarUsage.mock.calls[0];
-      expect(stats).toMatchObject({ latency: null, generation_time: null });
-    });
-
-    it('records an interrupted stream as an error', async () => {
-      const body = clock.bodyArrivingAt(
-        [
-          [
-            200,
-            'data: {"id":"fim-test","model":"codestral-2508","choices":[{"delta":{"content":"comp"}}]}\n\n',
-          ],
-        ],
-        new TypeError('terminated')
-      );
-
-      countAndStoreFimUsage(
-        new Response(body),
-        makeUsageContext({ provider: 'mistral', isStreaming: true, requestStartedAt: 0 }),
-        undefined
-      );
-      await waitForUsageWrite();
-
-      const [stats] = mockedLogMicrodollarUsage.mock.calls[0];
-      expect(stats).toMatchObject({
-        hasError: true,
-        latency: 200,
-        generation_time: 0,
-        cost_mUsd: 0,
-      });
-      expect(captureMessage).not.toHaveBeenCalled();
-    });
-  });
-});
-
 describe.each<{
   apiKind: MicrodollarUsageContext['api_kind'];
-  countUsage: typeof countAndStoreFimUsage;
+  countUsage: typeof countAndStoreEmbeddingUsage | typeof countAndStoreTranscriptionUsage;
 }>([
-  { apiKind: 'fim_completions', countUsage: countAndStoreFimUsage },
   { apiKind: 'embeddings', countUsage: countAndStoreEmbeddingUsage },
   { apiKind: 'audio_transcriptions', countUsage: countAndStoreTranscriptionUsage },
 ])('$apiKind upstream error accounting', ({ apiKind, countUsage }) => {
@@ -879,7 +583,7 @@ describe.each<{
       const context = {
         ...createMockUsageContext('user-id', 'user@example.com', 0),
         api_kind: apiKind,
-        provider: 'mistral',
+        provider: 'direct-byok',
         status_code: status,
       } satisfies MicrodollarUsageContext;
 
@@ -964,16 +668,15 @@ describe.each<{
 
 describe.each<{
   apiKind: MicrodollarUsageContext['api_kind'];
-  countUsage: typeof countAndStoreFimUsage;
+  countUsage: typeof countAndStoreEmbeddingUsage | typeof countAndStoreTranscriptionUsage;
 }>([
-  { apiKind: 'fim_completions', countUsage: countAndStoreFimUsage },
   { apiKind: 'embeddings', countUsage: countAndStoreEmbeddingUsage },
   { apiKind: 'audio_transcriptions', countUsage: countAndStoreTranscriptionUsage },
 ])('$apiKind usage recovery', ({ apiKind, countUsage }) => {
   const makeContext = (): MicrodollarUsageContext => ({
     ...createMockUsageContext('usage-user', 'unused@example.com', 0),
     api_kind: apiKind,
-    provider: 'mistral',
+    provider: 'direct-byok',
     status_code: 200,
     usageId: 'usage-recovery-id',
     organizationId: 'usage-organization',
@@ -997,6 +700,7 @@ describe.each<{
   beforeEach(() => {
     mockedLogMicrodollarUsage.mockClear();
     mockedProcessTokenData.mockClear();
+    mockedPrepareTokenData.mockClear();
     jest.mocked(after).mockClear();
     jest.mocked(captureException).mockClear();
     jest.mocked(captureMessage).mockClear();
@@ -1091,7 +795,7 @@ describe.each<{
           usageId: 'usage-recovery-id',
           kiloUserId: context.kiloUserId,
           organizationId: context.organizationId,
-          provider: 'mistral',
+          provider: 'direct-byok',
           messageId: 'generation-recovery',
           ...error,
         },
@@ -1166,9 +870,16 @@ describe.each<{
       jest.mocked(pricing).mockImplementationOnce(() => {
         throw accountingError;
       });
-      countUsage(new Response(JSON.stringify(validPayload)), makeContext(), undefined);
+      const accounting = countUsage(
+        new Response(JSON.stringify(validPayload)),
+        makeContext(),
+        undefined
+      );
 
       await expect(jest.mocked(after).mock.calls[0][0]).rejects.toBe(accountingError);
+      if ('pricedStatsPromise' in accounting) {
+        await expect(accounting.pricedStatsPromise).resolves.toBeNull();
+      }
       expect(captureException).not.toHaveBeenCalled();
       expect(mockedLogMicrodollarUsage).not.toHaveBeenCalled();
       expect(mockedProcessTokenData).not.toHaveBeenCalled();

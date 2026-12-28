@@ -10,6 +10,8 @@ import {
 import type { BundleRequest, BundleResult } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 
+export { WORKER_ATTEMPT_TIMEOUT_MS } from '@kilocode/service-token-client';
+
 /**
  * The one `STS` service binding a Worker holds, typed with both of its RPC surfaces: the bundle
  * reader of `@kilocode/secrets-client`'s `BundleBinding` and the token minter of `MintBinding`.

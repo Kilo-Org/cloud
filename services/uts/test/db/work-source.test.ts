@@ -18,6 +18,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { IdentityStore } from '../../src/db/client';
 import { handleWorkSourceRevoke } from '../../src/workflow-grants/work-source';
+import { identityStoreSubjects } from '../../src/subjects/store';
 import { revokeGitForgeGrant, workSources } from '../../src/workflow-grants/work-source-store';
 import { identityStoreWorkflowGrants } from '../../src/workflow-grants/store';
 
@@ -90,6 +91,23 @@ async function enroll(hash: Buffer, source = review, jti = randomUUID(), jkt = r
     subjectAudience: source.audience,
     target: source.target,
     principal: source.principal,
+  });
+}
+
+/** Web's removal of `subject` from `org`, through the subject store. */
+function removedFrom(org: string, subject: string) {
+  return identityStoreSubjects(new IdentityStore(app)).syncMembershipRemoval({
+    environment,
+    workload: 'web',
+    request: {
+      operation_id: randomUUID(),
+      subject,
+      actor: 'user:owner-1',
+      source_version: 7,
+      org_id: org,
+      change: 'removed',
+      notify: [],
+    },
   });
 }
 
@@ -380,6 +398,11 @@ it('derives the Webhook bot at the issuer from the enrolled organization', async
   authorityFixture.removeMember(bot, org);
   // The removed membership is refused live; no mirror trigger writes a local revocation.
   expect(await exchange(grant, source)).toMatchObject({ outcome: 'invalid_grant' });
+  // Web's removal event ends the bot's grant, which names the human authorizer as its account.
+  expect(await removedFrom(org, bot)).toMatchObject({
+    outcome: 'applied',
+    feedEntries: [expect.objectContaining({ kind: 'workflow_grant', id: grant })],
+  });
 });
 
 it('requires Web resolution of a Security organization principal and rechecks membership', async () => {
@@ -443,6 +466,25 @@ it('requires Web resolution of a Security organization principal and rechecks me
   authorityFixture.removeMember(resolved, org);
   expect(await exchange(grant, source, resolved, true)).toMatchObject({
     outcome: 'invalid_grant',
+  });
+
+  // The removed member's live token names only the grant, so its removal ends that grant. A member
+  // no token was minted for leaves it alone.
+  expect(await removedFrom(org, await insertAccount(owner))).toEqual({
+    outcome: 'already_applied',
+    feedEntries: [],
+  });
+  expect(await removedFrom(org, resolved)).toMatchObject({
+    outcome: 'applied',
+    feedEntries: [expect.objectContaining({ kind: 'workflow_grant', id: grant })],
+  });
+  const { rows } = await owner.query<{ id: string; status: string }>(
+    'SELECT id::text, status::text FROM uts.workflow_grants WHERE id = ANY($1::uuid[])',
+    [[root, grant]]
+  );
+  expect(Object.fromEntries(rows.map(row => [row.id, row.status]))).toEqual({
+    [root]: 'active',
+    [grant]: 'revoked',
   });
 });
 
@@ -807,4 +849,80 @@ it('publishes a Web bot retirement only when its pending installation link is ve
   expect((await revoke(true)).status).toBe(204);
   expect(published).toEqual([id, id]);
   expect(await exchange(id, installation)).toMatchObject({ outcome: 'invalid_grant' });
+});
+
+it('refuses work-source findRoot, derive, and exchange after the original WorkOS SSO connection is disabled (personal and optional-SSO org)', async () => {
+  const store = workSources(
+    db.url('uts_app_a'),
+    { waitUntil: () => undefined },
+    authorityFixture.ports
+  );
+  for (const orgMode of ['personal', 'optional'] as const) {
+    const account = await insertAccount(owner);
+    const ssoOrg = randomUUID();
+    const connection = `conn_${randomUUID()}`;
+    const workosOrganizationId = `org_${randomUUID()}`;
+    authorityFixture.policy(ssoOrg, 'optional');
+    const { selectedSsoActivation } = authorityFixture.connection(ssoOrg, {
+      workosConnectionId: connection,
+      workosOrganizationId,
+    });
+    authorityFixture.domain(ssoOrg, `${ssoOrg.slice(0, 8)}.example.test`);
+    if (orgMode === 'optional') await membership(account, ssoOrg, 'owner');
+    const { hash, session } = await browserAuthority(account);
+    await owner.query(
+      `UPDATE uts.browser_sessions
+       SET amr = '{sso}', handle_amr = '{sso}', sso_connection_id = $2, sso_organization_id = $3,
+           selected_sso_activation = $4
+       WHERE id = $1`,
+      [session, connection, workosOrganizationId, selectedSsoActivation]
+    );
+    const rootSource: typeof review = {
+      ...review,
+      kind: 'root',
+      org: orgMode === 'optional' ? ssoOrg : null,
+      target: `review-root:${orgMode}:${randomUUID()}`,
+    };
+    const childSource: typeof review = {
+      ...review,
+      kind: 'installation',
+      org: orgMode === 'optional' ? ssoOrg : null,
+      target: `review-child:${orgMode}:${randomUUID()}`,
+    };
+    const rule = ruleOf(review.actor, 'installation', review.scope);
+    const root = await enrolled(hash, rootSource);
+    const child = await store.derive({
+      environment,
+      grantId: root,
+      actor: review.actor,
+      rule,
+      target: childSource.target,
+    });
+    expect(child).not.toBeNull();
+    expect(await store.findRoot({ environment, grantId: root, actor: review.actor, rule })).toEqual(
+      {
+        target: rootSource.target,
+        org_id: rootSource.org,
+      }
+    );
+    expect(await exchange(child!, childSource, null, true)).toMatchObject({ outcome: 'issued' });
+
+    authorityFixture.connectionStatus(connection, 'inactive');
+
+    expect(
+      await store.findRoot({ environment, grantId: root, actor: review.actor, rule })
+    ).toBeNull();
+    expect(
+      await store.derive({
+        environment,
+        grantId: root,
+        actor: review.actor,
+        rule,
+        target: `review-child-after:${randomUUID()}`,
+      })
+    ).toBeNull();
+    expect(await exchange(child!, childSource, null, true)).toMatchObject({
+      outcome: 'invalid_grant',
+    });
+  }
 });

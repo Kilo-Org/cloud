@@ -1,12 +1,12 @@
 import { type Href, usePreventRemove, useRouter } from 'expo-router';
-import { type ReactNode, useCallback, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
 import { EmptyState, StateAction } from '@/components/empty-state';
+import { readCommandsDraft, useCommandsDraft } from '@/components/profiles/profile-commands-draft';
 import {
   addCommand,
-  commandRowA11yLabel,
   MAX_SETUP_COMMANDS,
   moveCommand,
   nonBlankCommands,
@@ -15,10 +15,9 @@ import {
   sameCommands,
 } from '@/components/profiles/profile-commands-model';
 import { CommandsSkeleton } from '@/components/profiles/profile-commands-skeleton';
+import { ProfileCommandRow } from '@/components/profiles/profile-command-row';
 import { ProfileManageSlot } from '@/components/profiles/profile-manage-slot';
 import { selectProfileReadErrorView } from '@/components/profiles/profile-read-error-view';
-import { ReorderableItem, ReorderableItemActions } from '@/components/profiles/reorderable-item';
-import { SetupCommandField } from '@/components/profiles/setup-command-field';
 import { ProfileSectionHeader } from '@/components/profiles/profile-section-header';
 import { QueryError } from '@/components/query-error';
 import { TabScreenScrollView } from '@/components/tab-screen';
@@ -31,7 +30,6 @@ import { useAgentProfileCommands } from '@/lib/hooks/use-agent-profiles';
 import { useOrganizationProfilePermission } from '@/lib/hooks/use-can-manage-profiles';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
 import { useProfileCommandsSave } from '@/lib/hooks/use-profile-commands-save';
-import { clearFormDraft, useFormDraftState } from '@/lib/form-draft';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 
 type CommandRow = Readonly<{ sequence: number; command: string }>;
@@ -39,11 +37,7 @@ type CommandRow = Readonly<{ sequence: number; command: string }>;
 /** Stable empty fallback so the derived list is not a new array each render. */
 const NO_COMMAND_ROWS: readonly CommandRow[] = [];
 
-export function ProfileCommandsScreen({
-  profileId,
-  organizationId,
-  backFallback,
-}: Readonly<{
+type ProfileCommandsScreenProps = Readonly<{
   profileId: string;
   organizationId?: string;
   /**
@@ -52,7 +46,21 @@ export function ProfileCommandsScreen({
    * Manage Profiles stack render it.
    */
   backFallback: Href;
-}>) {
+}>;
+
+export function ProfileCommandsScreen(props: ProfileCommandsScreenProps) {
+  // Every piece of state below belongs to one profile in one organization.
+  // Keying the body remounts the save queue, leave guard and uncontrolled
+  // inputs whenever the route's scope changes instead of carrying them over.
+  const key = `${props.organizationId ?? 'personal'}:${props.profileId}`;
+  return <ProfileCommandsScreenContent {...props} key={key} />;
+}
+
+function ProfileCommandsScreenContent({
+  profileId,
+  organizationId,
+  backFallback,
+}: ProfileCommandsScreenProps) {
   const { t } = useTranslation();
   const router = useRouter();
   // A cold link can render this route with nothing beneath it: Back then lands
@@ -77,96 +85,116 @@ export function ProfileCommandsScreen({
   const serverCommands = useMemo(() => serverRows.map(row => row.command), [serverRows]);
 
   // The screen owns the ordered list — `setCommands` replaces the whole list,
-  // so a move/delete/edit works on a local copy. Refetches may replace a clean
-  // list, but must not discard a draft typed after the last submitted payload.
-  // The list itself is a draft (`lib/form-draft`), so the rows a remount would
-  // otherwise drop come back with the text that was typed into them.
-  const draftScope = `profiles:commands:${profileId}`;
-  // The list the draft was last reconciled with travels with the draft, so a
-  // remount can tell a restored copy of server truth from unsaved edits even
-  // when the query has no cached rows yet.
-  const [draftBase, setDraftBase] = useFormDraftState<string[]>(draftScope, 'base', serverCommands);
-  const [commands, setCommands] = useFormDraftState<string[]>(
-    draftScope,
-    'commands',
-    serverCommands
-  );
-  const [syncedCommands, setSyncedCommands] = useState<string[]>(serverCommands);
-  const { save, persistedRef, isSaving } = useProfileCommandsSave({
+  // so a move/delete/edit works on a local copy. The canonical draft record
+  // owns the rows, the last reconciled or persisted baseline, the field
+  // generation and the last observed server snapshot, so edits, the save
+  // queue, reconciliation and remount seeding all read and write one place.
+  const draftScope = `profiles:commands:${organizationId ?? 'personal'}:${profileId}`;
+  const serverList = commandsQuery.data === undefined ? null : serverCommands;
+  const { save, isSaving } = useProfileCommandsSave({
     profileId,
     organizationId,
-    initialCommands: draftBase,
+    draftScope,
   });
-  // The list the screen renders right now. Back reads this, not the state a
-  // handler captured, because the field's last edit may not have re-rendered.
-  const commandsRef = useRef(commands);
-  commandsRef.current = commands;
+  const [draft, updateDraft] = useCommandsDraft(
+    draftScope,
+    serverList,
+    commandsQuery.dataUpdatedAt
+  );
+  const commands = draft.commands;
+  // The list the screen renders right now. Handlers read the canonical record
+  // rather than a render-captured baseline, because a field edit may not have
+  // re-rendered yet and the save queue shares that same record.
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const saveRef = useRef(save);
+  saveRef.current = save;
   const leavingRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   // Latched once the newest list is persisted, so the replay of the blocked
   // navigation action is not intercepted again.
   const [leaveAllowed, setLeaveAllowed] = useState(false);
-  // Remount uncontrolled fields for reorders and accepted server changes;
-  // their text belongs to the position, not the input instance.
-  const [generation, setGeneration] = useFormDraftState(draftScope, 'generation', 0);
-  // The list on screen reseeds from the server only while it still holds the
-  // list it was seeded from: a mount then can never replay an older copy over
-  // a newer one. Unsaved edits are never replaced, and neither is a list whose
-  // save has not been refetched yet, so a query with no rows yet — or the list
-  // a just-settled save replaced — is not server truth here.
-  const serverList = commandsQuery.data === undefined ? null : serverCommands;
-  const reseed =
-    !isSaving &&
-    serverList !== null &&
-    sameCommands(commands, draftBase) &&
-    !sameCommands(draftBase, serverCommands);
-  if (reseed || (serverCommands !== syncedCommands && !isSaving)) {
-    setSyncedCommands(serverCommands);
-    if (reseed) {
-      setCommands(serverCommands);
-      setGeneration(current => current + 1);
-    }
-    if (serverList !== null) {
-      persistedRef.current = serverCommands;
-      setDraftBase(serverCommands);
-    }
-  }
 
-  const commit = (index: number) => {
-    const value = commands[index]?.trim() ?? '';
-    if (value.length === 0) {
-      // A blank draft row is not a command: leave it local until it has text.
-      return;
-    }
-    if (sameCommands(nonBlankCommands(commands), persistedRef.current)) {
-      return;
-    }
-    void save(commands);
-  };
+  // Row callbacks read stores through refs, so their identities stay stable
+  // and memoized rows only reconcile when their own props change.
+  const change = useCallback(
+    (index: number, value: string) => {
+      updateDraft(current => ({
+        ...current,
+        commands: replaceCommand(current.commands, index, value),
+      }));
+    },
+    [updateDraft]
+  );
 
-  const move = (index: number, delta: number) => {
-    const next = moveCommand(commands, index, delta);
-    if (sameCommands(next, commands)) {
-      return;
-    }
-    setCommands(next);
-    setGeneration(current => current + 1);
-    void save(next);
-  };
+  const commit = useCallback(
+    (index: number) => {
+      const current = readCommandsDraft(draftScope, draftRef.current);
+      const value = current.commands[index]?.trim() ?? '';
+      if (value.length === 0) {
+        // A blank draft row is not a command: leave it local until it has text.
+        return;
+      }
+      // While a write is still in flight the baseline has not advanced yet,
+      // so a list matching it may be a revert that must still queue.
+      if (
+        current.pendingSaves === 0 &&
+        sameCommands(nonBlankCommands(current.commands), current.baseline)
+      ) {
+        return;
+      }
+      void saveRef.current(current.commands);
+    },
+    [draftScope]
+  );
 
-  const remove = (index: number) => {
-    const next = removeCommand(commands, index);
-    if (next.length === commands.length) {
-      return;
-    }
-    setCommands(next);
-    setGeneration(current => current + 1);
-    void save(next);
-  };
+  const move = useCallback(
+    (index: number, delta: number) => {
+      const current = readCommandsDraft(draftScope, draftRef.current);
+      const next = moveCommand(current.commands, index, delta);
+      if (sameCommands(next, current.commands)) {
+        return;
+      }
+      updateDraft(record => ({
+        ...record,
+        commands: next,
+        generation: record.generation + 1,
+      }));
+      void saveRef.current(next);
+    },
+    [draftScope, updateDraft]
+  );
 
-  const add = () => {
-    setCommands(addCommand(commands));
-    setGeneration(current => current + 1);
-  };
+  const remove = useCallback(
+    (index: number) => {
+      const current = readCommandsDraft(draftScope, draftRef.current);
+      const next = removeCommand(current.commands, index);
+      if (next.length === current.commands.length) {
+        return;
+      }
+      updateDraft(record => ({
+        ...record,
+        commands: next,
+        generation: record.generation + 1,
+      }));
+      void saveRef.current(next);
+    },
+    [draftScope, updateDraft]
+  );
+
+  const add = useCallback(() => {
+    updateDraft(current => ({
+      ...current,
+      commands: addCommand(current.commands),
+      generation: current.generation + 1,
+    }));
+  }, [updateDraft]);
 
   /**
    * The screen has no save control, so every leave — the header arrow, the
@@ -181,16 +209,22 @@ export function ProfileCommandsScreen({
     }
     leavingRef.current = true;
     for (;;) {
+      const current = readCommandsDraft(draftScope, draftRef.current);
       // eslint-disable-next-line no-await-in-loop -- each pass persists the newest list before the next check
-      const saved = await save(commandsRef.current);
+      const saved = await save(current.commands);
+      if (!mountedRef.current) {
+        // The save queue already advanced or kept the canonical baseline even
+        // though this screen is gone.
+        return;
+      }
       if (!saved) {
         leavingRef.current = false;
         return;
       }
-      if (sameCommands(nonBlankCommands(commandsRef.current), persistedRef.current)) {
-        // The list is server truth now, so the draft's job is done: the next
-        // mount seeds from the refetched list instead of replaying it.
-        clearFormDraft(draftScope);
+      const after = readCommandsDraft(draftScope, draftRef.current);
+      if (sameCommands(nonBlankCommands(after.commands), after.baseline)) {
+        // The canonical record is clean against server truth, so the next
+        // mount knows this list is saved without replaying or resending it.
         setLeaveAllowed(true);
         repeat();
         return;
@@ -205,74 +239,10 @@ export function ProfileCommandsScreen({
    * any blur commit; a write in flight keeps the guard on so a second back
    * waits for it instead of leaving behind an unreported failure.
    */
-  const unsavedCommands = !sameCommands(nonBlankCommands(commands), persistedRef.current);
+  const unsavedCommands = !sameCommands(nonBlankCommands(commands), draft.baseline);
   usePreventRemove(!leaveAllowed && (unsavedCommands || isSaving), ({ repeat }) => {
     void leave(repeat);
   });
-
-  const renderCommandRow = (command: string, index: number) => {
-    const isFirst = index === 0;
-    const isLast = index === commands.length - 1;
-    // Every row is a command slot, so a blank draft row keeps the position it
-    // occupies in the list and its controls name that command, as the saved
-    // rows around it do.
-    const position = index + 1;
-    const upLabel = t('profiles.moveCommandUp', { position });
-    const downLabel = t('profiles.moveCommandDown', { position });
-    const deleteLabel = t('profiles.deleteCommand', { position });
-    // The field's label is also its accessible name, so it carries the same
-    // position the row's move and delete controls announce.
-    const commandLabel = t('profiles.commandLabelPosition', { position });
-    const rowHint = commandRowA11yLabel(index, commands.length);
-    return (
-      <ReorderableItem
-        key={`${generation}-${index}`}
-        actions={
-          canManage ? (
-            <ReorderableItemActions
-              moveUp={{
-                label: upLabel,
-                hint: rowHint,
-                disabled: isFirst,
-                onPress: () => {
-                  move(index, -1);
-                },
-              }}
-              moveDown={{
-                label: downLabel,
-                hint: rowHint,
-                disabled: isLast,
-                onPress: () => {
-                  move(index, 1);
-                },
-              }}
-              remove={{
-                label: deleteLabel,
-                hint: rowHint,
-                onPress: () => {
-                  remove(index);
-                },
-              }}
-            />
-          ) : undefined
-        }
-      >
-        <SetupCommandField
-          command={command}
-          label={commandLabel}
-          multiline
-          accessibilityHint={rowHint}
-          readOnly={!canManage}
-          onChangeText={value => {
-            setCommands(current => replaceCommand(current, index, value));
-          }}
-          onEndEditing={() => {
-            commit(index);
-          }}
-        />
-      </ReorderableItem>
-    );
-  };
 
   let content: ReactNode = null;
   if (commandsQuery.isPending) {
@@ -294,7 +264,21 @@ export function ProfileCommandsScreen({
   } else {
     content = (
       <View className="gap-3">
-        <RowGroup>{commands.map((command, index) => renderCommandRow(command, index))}</RowGroup>
+        <RowGroup>
+          {commands.map((command, index) => (
+            <ProfileCommandRow
+              key={`${draft.generation}-${index}`}
+              command={command}
+              index={index}
+              count={commands.length}
+              canManage={canManage}
+              onChange={change}
+              onCommit={commit}
+              onMove={move}
+              onRemove={remove}
+            />
+          ))}
+        </RowGroup>
         <ProfileManageSlot permission={permission}>
           {commands.length >= MAX_SETUP_COMMANDS ? (
             <AccessibleStatus

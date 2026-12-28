@@ -87,6 +87,47 @@ test('answers a named refusal with its status', async () => {
   ).resolves.toEqual({ outcome: 'refused', error: 'stale_version', httpStatus: 409 });
 });
 
+test('answers a 503 with its error code as unavailable, never the floor', async () => {
+  const fetchImpl = fetchImplFor(
+    Response.json({ error: 'temporarily_unavailable' }, { status: 503 })
+  );
+
+  await expect(
+    operatorWith(fetchImpl).clearCredentialRecovery({
+      subject: SUBJECT,
+      sourceVersion: 7,
+      operationId: OPERATION,
+      staffAccessToken: 'staff-uts-token',
+    })
+  ).resolves.toEqual({ outcome: 'unavailable', error: 'temporarily_unavailable' });
+});
+
+test('keeps a non-refusal status with an error code as unavailable', async () => {
+  const fetchImpl = fetchImplFor(Response.json({ error: 'internal_error' }, { status: 500 }));
+
+  await expect(
+    operatorWith(fetchImpl).clearCredentialRecovery({
+      subject: SUBJECT,
+      sourceVersion: 7,
+      operationId: OPERATION,
+      staffAccessToken: 'staff-uts-token',
+    })
+  ).resolves.toEqual({ outcome: 'unavailable', error: 'internal_error' });
+});
+
+test('maps a malformed refusal body to the refused fallback', async () => {
+  const fetchImpl = fetchImplFor(Response.json({ error: 'Bad Code!' }, { status: 400 }));
+
+  await expect(
+    operatorWith(fetchImpl).clearCredentialRecovery({
+      subject: SUBJECT,
+      sourceVersion: 7,
+      operationId: OPERATION,
+      staffAccessToken: 'staff-uts-token',
+    })
+  ).resolves.toEqual({ outcome: 'refused', error: 'refused', httpStatus: 400 });
+});
+
 test('answers a failed mint and a transport failure as unavailable without a false clear', async () => {
   const fetchImpl = fetchImplFor(Response.json({ subject: SUBJECT, replayed: false }));
   await expect(

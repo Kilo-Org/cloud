@@ -8,6 +8,10 @@ export const KILO_SESSION_ID_RANDOM_LENGTH = 14;
 
 export const KILO_SESSION_ID_LENGTH =
   KILO_SESSION_ID_PREFIX.length + KILO_SESSION_ID_TIME_LENGTH + KILO_SESSION_ID_RANDOM_LENGTH;
+export const sessionIdSchema = z
+  .string()
+  .startsWith(KILO_SESSION_ID_PREFIX)
+  .length(KILO_SESSION_ID_LENGTH);
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -67,6 +71,8 @@ export const workspaceAnchorSessionIdSchema = z.templateLiteral([
   WORKSPACE_SESSION_ID_PREFIX,
   z.uuid(),
 ]);
+
+export const cloudAgentWorktreeIdSchema = z.templateLiteral([WORKTREE_ID_PREFIX, z.uuid()]);
 
 /**
  * The canonical ID of the first chat attached to a workspace. A worktree is

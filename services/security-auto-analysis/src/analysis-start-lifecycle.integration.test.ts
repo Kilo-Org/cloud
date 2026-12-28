@@ -382,48 +382,6 @@ describe('analysis start lifecycle durable transitions', () => {
     expect(queueRows).toEqual([{ status: 'completed', failureCode: 'SKIPPED_NO_LONGER_ELIGIBLE' }]);
   });
 
-  it('heals stale running queue state on retried already-terminal completed callbacks', async () => {
-    const findingId = await insertFinding('callback-partial-completion', 'running');
-    await client.db
-      .update(security_findings)
-      .set({ analysis_status: 'completed' })
-      .where(eq(security_findings.id, findingId));
-    await insertQueueClaim({
-      findingId,
-      claimToken: 'callback-partial-completion-claim',
-      jobId: 'callback-partial-completion-job',
-      queueStatus: 'running',
-    });
-
-    await expect(
-      transitionAnalysisCallbackLifecycle(client.db as never, {
-        findingId,
-        attemptToken: 'callback-partial-completion-claim',
-        outcome: {
-          type: 'already-terminal',
-          findingStatus: 'completed',
-          failureCode: null,
-          errorMessage: null,
-        },
-      })
-    ).resolves.toEqual({ status: 'already-terminal' });
-
-    const findingRows = await client.db
-      .select({ analysisStatus: security_findings.analysis_status })
-      .from(security_findings)
-      .where(eq(security_findings.id, findingId));
-    expect(findingRows).toEqual([{ analysisStatus: 'completed' }]);
-
-    const queueRows = await client.db
-      .select({
-        status: security_analysis_queue.queue_status,
-        failureCode: security_analysis_queue.failure_code,
-      })
-      .from(security_analysis_queue)
-      .where(eq(security_analysis_queue.finding_id, findingId));
-    expect(queueRows).toEqual([{ status: 'completed', failureCode: null }]);
-  });
-
   it('promotes scheduled sandbox starts to running without leaving the queue pending', async () => {
     const findingId = await insertFinding('scheduled-sandbox-running');
     const queueRowId = await insertQueueClaim({
@@ -594,6 +552,63 @@ describe('analysis start lifecycle durable transitions', () => {
       },
     ]);
     expect(await getFindingAuditRows(findingId)).toEqual([]);
+  });
+
+  it('preserves the prior completion time when requeuing a completed triage-only finding', async () => {
+    const findingId = await insertFinding('scheduled-reopened-triage-retry');
+    await client.db
+      .update(security_findings)
+      .set({
+        analysis_status: 'completed',
+        analysis: createAnalysis('scheduled-reopened-triage-retry'),
+        analysis_completed_at: '2026-05-19T08:02:00.000Z',
+      })
+      .where(eq(security_findings.id, findingId));
+    const queueRowId = await insertQueueClaim({
+      findingId,
+      claimToken: 'scheduled-reopened-triage-claim',
+      jobId: 'scheduled-reopened-triage-job',
+    });
+
+    await expect(
+      transitionAnalysisStartLifecycle(client.db as never, {
+        claim: {
+          source: 'scheduled',
+          findingId,
+          queueRowId,
+          claimToken: 'scheduled-reopened-triage-claim',
+        },
+        outcome: {
+          type: 'start-failed',
+          errorMessage: 'credit admission unavailable',
+          queueStatus: 'queued',
+          failureCode: 'INSUFFICIENT_CREDITS',
+          incrementAttempt: false,
+          nextRetryAt: '2026-05-19T08:32:00.000Z',
+        },
+      })
+    ).resolves.toEqual({
+      transitioned: true,
+      fromState: 'pending',
+      attemptCount: 0,
+    });
+
+    const findingRows = await client.db
+      .select({
+        analysisStatus: security_findings.analysis_status,
+        analysisCompletedAt: security_findings.analysis_completed_at,
+      })
+      .from(security_findings)
+      .where(eq(security_findings.id, findingId));
+    expect(findingRows).toEqual([
+      {
+        analysisStatus: null,
+        analysisCompletedAt: expect.any(String),
+      },
+    ]);
+    expect(new Date(String(findingRows[0]?.analysisCompletedAt)).toISOString()).toBe(
+      '2026-05-19T08:02:00.000Z'
+    );
   });
 
   it('requeues a manual start failure that declares a temporary precondition', async () => {

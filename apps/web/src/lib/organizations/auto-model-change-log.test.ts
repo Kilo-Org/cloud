@@ -1,49 +1,49 @@
-import { describe, expect, test } from '@jest/globals';
-import type { Organization } from '@kilocode/db/schema';
-import type {
-  NormalizedOpenRouterResponse,
-  NormalizedProvider,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
+/* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires -- @swc/jest does not hoist `jest.mock` above imports, so the mocked module and the module under test are required after the mock registers. */
+import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import type { AuditLog, Organization } from '@kilocode/db/schema';
+import type * as AuditLogsModule from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import type * as Subject from '@/lib/organizations/auto-model-change-log';
 import { computeSnapshotDiff } from '@/lib/providers/openrouter/snapshot-diff';
-import {
+import { buildOpenRouterSnapshot as buildSnapshot } from '@/tests/helpers/openrouter-snapshot.helper';
+
+jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/organizations/organization-audit-logs', () => ({
+  createAuditLog: jest.fn(),
+  createAuditLogs: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
+  db: { select: jest.fn(), transaction: jest.fn() },
+  readDb: { select: jest.fn() },
+}));
+
+const {
+  captureException,
+}: {
+  captureException: jest.Mock<(err: unknown, context?: unknown) => void>;
+} = require('@sentry/nextjs');
+const {
+  db,
+}: {
+  db: {
+    select: jest.Mock<() => unknown>;
+    transaction: jest.Mock<(run: (tx: unknown) => Promise<boolean>) => Promise<boolean>>;
+  };
+} = require('@kilocode/web-shared/lib/drizzle');
+const {
+  createAuditLog,
+  createAuditLogs,
+}: {
+  createAuditLog: jest.MockedFunction<typeof AuditLogsModule.createAuditLog>;
+  createAuditLogs: jest.MockedFunction<typeof AuditLogsModule.createAuditLogs>;
+} = require('@kilocode/web-shared/lib/organizations/organization-audit-logs');
+
+const {
   buildAutoChangeMessage,
   computeRelevantChangesForOrg,
+  isEligibleOrganizationForAutoModelAudit,
+  logAutoModelChangesForAllOrgs,
   relevantChangesIsEmpty,
-} from '@/lib/organizations/auto-model-change-log';
-
-function buildSnapshot(
-  providers: Array<{ slug: string; models: string[] }>
-): NormalizedOpenRouterResponse {
-  const mapped: NormalizedProvider[] = providers.map(({ slug, models }) => ({
-    name: slug,
-    displayName: slug,
-    slug,
-    dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
-    models: models.map(modelSlug => ({
-      slug: modelSlug,
-      name: modelSlug,
-      author: slug,
-      description: '',
-      context_length: 0,
-      input_modalities: [],
-      output_modalities: [],
-      group: 'other',
-      updated_at: '',
-      endpoint: {
-        provider_display_name: slug,
-        is_free: false,
-        pricing: { prompt: '0', completion: '0' },
-      },
-    })),
-  }));
-
-  return {
-    providers: mapped,
-    total_providers: mapped.length,
-    total_models: mapped.reduce((sum, p) => sum + p.models.length, 0),
-    generated_at: '2026-01-01T00:00:00Z',
-  };
-}
+} = require('@/lib/organizations/auto-model-change-log') as typeof Subject;
 
 function buildEnterpriseOrg(overrides: Partial<Organization> = {}): Organization {
   return {
@@ -76,6 +76,24 @@ function buildEnterpriseOrg(overrides: Partial<Organization> = {}): Organization
     organization_numeric_id: 1,
     ...overrides,
   } satisfies Organization;
+}
+
+type CandidateRow = {
+  organization: Organization;
+  billingOrganization: Organization | null;
+  latestSeatPurchaseStatus: string | null;
+};
+
+function toCandidateRow(
+  organization: Organization,
+  overrides: Partial<Omit<CandidateRow, 'organization'>> = {}
+): CandidateRow {
+  return {
+    organization,
+    billingOrganization: organization,
+    latestSeatPurchaseStatus: null,
+    ...overrides,
+  };
 }
 
 describe('computeRelevantChangesForOrg', () => {
@@ -497,6 +515,354 @@ describe('buildAutoChangeMessage', () => {
     });
 
     expect(message).toBe('');
+  });
+});
+
+describe('isEligibleOrganizationForAutoModelAudit', () => {
+  const now = new Date('2026-06-15T12:00:00.000Z');
+
+  function restrictedOrg(overrides: Partial<Organization> = {}) {
+    return buildEnterpriseOrg({
+      require_seats: true,
+      created_at: '2026-01-01T00:00:00.000Z',
+      free_trial_end_at: '2026-06-01T00:00:00.000Z',
+      settings: { provider_allow_list: ['z-ai'] },
+      ...overrides,
+    });
+  }
+
+  test('uses the billing parent resolved for entitlement instead of the child organization', () => {
+    const child = restrictedOrg();
+    const parent = buildEnterpriseOrg({
+      id: 'billing-parent',
+      require_seats: false,
+      settings: {},
+    });
+
+    expect(
+      isEligibleOrganizationForAutoModelAudit(
+        toCandidateRow(child, { billingOrganization: parent }),
+        now
+      )
+    ).toBe(true);
+  });
+
+  test('treats a missing or deleted billing organization as lacking entitlement', () => {
+    const entitledChild = buildEnterpriseOrg({
+      require_seats: false,
+      settings: { provider_allow_list: ['z-ai'] },
+    });
+    const deletedBillingOrg = buildEnterpriseOrg({
+      deleted_at: '2026-06-01T00:00:00.000Z',
+      require_seats: false,
+      settings: {},
+    });
+
+    for (const billingOrg of [null, deletedBillingOrg]) {
+      expect(
+        isEligibleOrganizationForAutoModelAudit(
+          toCandidateRow(entitledChild, { billingOrganization: billingOrg }),
+          now
+        )
+      ).toBe(false);
+    }
+  });
+
+  test.each(['canceled', 'unpaid'] as const)(
+    'does not treat %s seat status as paying entitlement',
+    latestSeatPurchaseStatus => {
+      expect(
+        isEligibleOrganizationForAutoModelAudit(
+          toCandidateRow(restrictedOrg(), { latestSeatPurchaseStatus }),
+          now
+        )
+      ).toBe(false);
+    }
+  );
+
+  test.each(['active', 'trialing', 'past_due'] as const)(
+    'treats %s seat status as paying entitlement',
+    latestSeatPurchaseStatus => {
+      expect(
+        isEligibleOrganizationForAutoModelAudit(
+          toCandidateRow(restrictedOrg(), { latestSeatPurchaseStatus }),
+          now
+        )
+      ).toBe(true);
+    }
+  );
+
+  test('applies trial grace from the billing organization', () => {
+    const child = restrictedOrg({ free_trial_end_at: '2026-05-01T00:00:00.000Z' });
+    const parentInGrace = buildEnterpriseOrg({
+      id: 'grace-parent',
+      created_at: '2026-06-01T00:00:00.000Z',
+      free_trial_end_at: '2026-06-13T12:00:00.000Z',
+      require_seats: true,
+      settings: {},
+    });
+    const parentHardExpired = buildEnterpriseOrg({
+      id: 'expired-parent',
+      created_at: '2026-06-01T00:00:00.000Z',
+      free_trial_end_at: '2026-06-11T12:00:00.000Z',
+      require_seats: true,
+      settings: {},
+    });
+
+    expect(
+      isEligibleOrganizationForAutoModelAudit(
+        toCandidateRow(child, { billingOrganization: parentInGrace }),
+        now
+      )
+    ).toBe(true);
+    expect(
+      isEligibleOrganizationForAutoModelAudit(
+        toCandidateRow(child, { billingOrganization: parentHardExpired }),
+        now
+      )
+    ).toBe(false);
+  });
+
+  test('uses provider restrictions as an active model policy', () => {
+    const org = restrictedOrg({
+      require_seats: false,
+      settings: { provider_allow_list: ['z-ai'] },
+    });
+
+    expect(isEligibleOrganizationForAutoModelAudit(toCandidateRow(org), now)).toBe(true);
+  });
+
+  test('treats an explicit deny-all allow list as an active model policy', () => {
+    const org = restrictedOrg({
+      require_seats: false,
+      settings: { model_allow_list: [] },
+    });
+
+    expect(isEligibleOrganizationForAutoModelAudit(toCandidateRow(org), now)).toBe(true);
+  });
+
+  test('ignores denials fully overridden by allow-list approvals when deciding policy activity', () => {
+    const org = restrictedOrg({
+      require_seats: false,
+      settings: {
+        model_allow_list: ['z-ai/glm-5'],
+        model_deny_list: ['z-ai/glm-5:free'],
+      },
+    });
+
+    expect(isEligibleOrganizationForAutoModelAudit(toCandidateRow(org), now)).toBe(false);
+  });
+
+  test('always includes disable_new_models organizations regardless of entitlement', () => {
+    const org = restrictedOrg({
+      free_trial_end_at: '2020-01-01T00:00:00.000Z',
+      settings: { disable_new_models: true },
+    });
+
+    expect(
+      isEligibleOrganizationForAutoModelAudit(
+        toCandidateRow(org, { billingOrganization: null }),
+        now
+      )
+    ).toBe(true);
+  });
+
+  test('excludes non-enterprise and soft-deleted organizations', () => {
+    const org = restrictedOrg({ require_seats: false });
+
+    expect(
+      isEligibleOrganizationForAutoModelAudit(toCandidateRow({ ...org, plan: 'teams' }), now)
+    ).toBe(false);
+    expect(
+      isEligibleOrganizationForAutoModelAudit(
+        toCandidateRow({ ...org, deleted_at: '2026-06-01T00:00:00.000Z' }),
+        now
+      )
+    ).toBe(false);
+  });
+});
+
+describe('logAutoModelChangesForAllOrgs batching', () => {
+  const oldSnapshot = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/glm-5'] }]);
+  const newSnapshot = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/glm-5', 'z-ai/glm-5.1'] }]);
+  const diff = computeSnapshotDiff(oldSnapshot, newSnapshot);
+  const selectMock = db.select;
+  const transactionMock = db.transaction;
+  const createAuditLogMock = createAuditLog;
+  const createAuditLogsMock = createAuditLogs;
+  const captureExceptionMock = captureException;
+
+  function mockOrganizationPages(pages: Array<Array<Organization | CandidateRow>>) {
+    let call = 0;
+    selectMock.mockImplementation(() => {
+      const rawPage = pages[call++] ?? [];
+      const page = rawPage.map(row => ('organization' in row ? row : toCandidateRow(row)));
+      const chain = {
+        from: () => chain,
+        leftJoin: () => chain,
+        where: () => chain,
+        orderBy: () => chain,
+        limit: jest.fn(async () => page),
+      };
+      return chain;
+    });
+  }
+
+  function simpleOrg(id: string) {
+    return buildEnterpriseOrg({
+      id,
+      settings: { provider_allow_list: ['z-ai'] },
+    });
+  }
+
+  function guardedOrg(id: string) {
+    return buildEnterpriseOrg({
+      id,
+      settings: { disable_new_models: true },
+    });
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    createAuditLogMock.mockResolvedValue({} as AuditLog);
+    createAuditLogsMock.mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test('batches simple-org audit writes through createAuditLogs', async () => {
+    mockOrganizationPages([[simpleOrg('org-simple-1'), simpleOrg('org-simple-2')]]);
+
+    const result = await logAutoModelChangesForAllOrgs(diff);
+
+    expect(result).toEqual({ orgCount: 2, logCount: 2 });
+    expect(createAuditLogMock).not.toHaveBeenCalled();
+    expect(createAuditLogsMock).toHaveBeenCalledTimes(1);
+    const entries = createAuditLogsMock.mock.calls[0][0];
+    expect(entries).toHaveLength(2);
+    expect(entries.map(entry => entry.organization_id).sort()).toEqual([
+      'org-simple-1',
+      'org-simple-2',
+    ]);
+    expect(entries[0]).toMatchObject({
+      action: 'organization.settings.auto_change',
+      actor_id: null,
+      actor_email: null,
+      actor_name: null,
+      message: 'Added models from provider z-ai: z-ai/glm-5.1',
+      details: {
+        id: 'autoRouting.models',
+        added: [{ provider: 'z-ai', models: ['z-ai/glm-5.1'] }],
+        removed: [],
+      },
+    });
+  });
+
+  test('falls back to per-org inserts when a simple batch fails and reports only failing orgs', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    mockOrganizationPages([[simpleOrg('org-ok'), simpleOrg('org-bad')]]);
+    createAuditLogsMock.mockRejectedValueOnce(new Error('batch insert failed'));
+    createAuditLogMock.mockImplementation(async entry => {
+      if (entry.organization_id === 'org-bad') throw new Error('row insert failed');
+      return {} as AuditLog;
+    });
+
+    const result = await logAutoModelChangesForAllOrgs(diff);
+
+    expect(result).toEqual({ orgCount: 2, logCount: 1 });
+    expect(createAuditLogMock).toHaveBeenCalledTimes(2);
+    expect(captureExceptionMock).toHaveBeenCalledTimes(1);
+    expect(captureExceptionMock.mock.calls[0][1]).toMatchObject({
+      extra: { organization_id: 'org-bad' },
+    });
+  });
+
+  test('runs guarded policy rechecks with bounded concurrency', async () => {
+    const orgs = Array.from({ length: 12 }, (_, index) => guardedOrg(`org-guarded-${index}`));
+    mockOrganizationPages([orgs]);
+    const guardedTemplate = guardedOrg('org-recheck');
+    let active = 0;
+    let maxActive = 0;
+    transactionMock.mockImplementation(async run => {
+      active++;
+      maxActive = Math.max(maxActive, active);
+      try {
+        await new Promise(resolve => setTimeout(resolve, 20));
+        const tx = {
+          select: () => ({
+            from: () => ({
+              leftJoin: () => ({
+                where: () => ({
+                  for: async () => [toCandidateRow(guardedTemplate)],
+                }),
+              }),
+            }),
+          }),
+          update: () => ({ set: () => ({ where: async () => {} }) }),
+        };
+        return await run(tx);
+      } finally {
+        active--;
+      }
+    });
+
+    const result = await logAutoModelChangesForAllOrgs(diff);
+
+    expect(result).toEqual({ orgCount: 12, logCount: 12 });
+    expect(createAuditLogsMock).not.toHaveBeenCalled();
+    expect(createAuditLogMock).toHaveBeenCalledTimes(12);
+    expect(maxActive).toBeGreaterThan(1);
+    expect(maxActive).toBeLessThan(orgs.length);
+  });
+
+  test('counts only eligible organizations and pages past ineligible rows', async () => {
+    const expiredOrg = buildEnterpriseOrg({
+      id: 'org-expired',
+      require_seats: true,
+      free_trial_end_at: '2020-01-01T00:00:00.000Z',
+      settings: { provider_allow_list: ['z-ai'] },
+    });
+    const denyAllOrg = buildEnterpriseOrg({
+      id: 'org-deny-all',
+      require_seats: false,
+      settings: { model_allow_list: [] },
+    });
+    mockOrganizationPages([[expiredOrg, denyAllOrg], [simpleOrg('org-eligible')]]);
+
+    const result = await logAutoModelChangesForAllOrgs(diff);
+
+    expect(result).toEqual({ orgCount: 2, logCount: 1 });
+    const entries = createAuditLogsMock.mock.calls[0][0];
+    expect(entries.map(entry => entry.organization_id)).toEqual(['org-eligible']);
+  });
+
+  test('accounts for mixed simple and guarded organizations on the same page', async () => {
+    mockOrganizationPages([[simpleOrg('org-mixed-simple'), guardedOrg('org-mixed-guarded')]]);
+    const guardedTemplate = guardedOrg('org-recheck');
+    transactionMock.mockImplementation(async run => {
+      const tx = {
+        select: () => ({
+          from: () => ({
+            leftJoin: () => ({
+              where: () => ({
+                for: async () => [toCandidateRow(guardedTemplate)],
+              }),
+            }),
+          }),
+        }),
+        update: () => ({ set: () => ({ where: async () => {} }) }),
+      };
+      return run(tx);
+    });
+
+    const result = await logAutoModelChangesForAllOrgs(diff);
+
+    expect(result).toEqual({ orgCount: 2, logCount: 2 });
+    expect(createAuditLogsMock).toHaveBeenCalledTimes(1);
+    expect(createAuditLogMock).toHaveBeenCalledTimes(1);
+    expect(createAuditLogsMock.mock.calls[0][0]).toHaveLength(1);
   });
 });
 

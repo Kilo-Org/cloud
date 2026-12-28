@@ -10,7 +10,9 @@ import {
   KiloPassAuditLogResult,
   KiloPassScheduledChangeStatus,
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import type Stripe from 'stripe';
 import { appendKiloPassAuditLog } from '@kilocode/web-shared/lib/kilo-pass/issuance';
+import { getKiloPassMetadataFromStripeMetadata } from '@kilocode/web-shared/lib/kilo-pass/stripe-handlers-metadata';
 
 type Db = typeof defaultDb;
 type DbOrTx = Db | DrizzleTransaction;
@@ -21,6 +23,63 @@ export type StripeSubscriptionSchedulesClient = {
     retrieve?: (scheduleId: string) => Promise<{ status: string }>;
   };
 };
+
+export type StripeInvoicesListClient = {
+  invoices: {
+    list: (params: Stripe.InvoiceListParams) => Promise<{
+      data: Stripe.Invoice[];
+      has_more?: boolean;
+    }>;
+  };
+};
+
+export async function listAllStripeSubscriptionInvoicesByStatus(params: {
+  stripe: StripeInvoicesListClient;
+  stripeSubscriptionId: string;
+  status: Stripe.InvoiceListParams.Status;
+}): Promise<Stripe.Invoice[]> {
+  const invoices: Stripe.Invoice[] = [];
+  let startingAfter: string | undefined;
+
+  for (;;) {
+    const page = await params.stripe.invoices.list({
+      subscription: params.stripeSubscriptionId,
+      status: params.status,
+      limit: 100,
+      ...(startingAfter ? { starting_after: startingAfter } : {}),
+    });
+    invoices.push(...page.data);
+
+    const lastInvoiceId = page.data.at(-1)?.id;
+    if (!page.has_more || !lastInvoiceId) {
+      return invoices;
+    }
+    startingAfter = lastInvoiceId;
+  }
+}
+
+export function invoiceMatchesScheduledChangeId(
+  invoice: Pick<Stripe.Invoice, 'metadata' | 'parent'>,
+  scheduledChangeId: string
+): boolean {
+  const invMeta =
+    getKiloPassMetadataFromStripeMetadata(invoice.parent?.subscription_details?.metadata) ??
+    getKiloPassMetadataFromStripeMetadata(invoice.metadata);
+  return invMeta?.kiloPassScheduledChangeId === scheduledChangeId;
+}
+
+export async function hasPaidScheduledChangeInvoice(params: {
+  stripe: StripeInvoicesListClient;
+  stripeSubscriptionId: string;
+  scheduledChangeId: string;
+}): Promise<boolean> {
+  const paidInvoices = await listAllStripeSubscriptionInvoicesByStatus({
+    stripe: params.stripe,
+    stripeSubscriptionId: params.stripeSubscriptionId,
+    status: 'paid',
+  });
+  return paidInvoices.some(inv => invoiceMatchesScheduledChangeId(inv, params.scheduledChangeId));
+}
 
 export const KILO_PASS_TERMINAL_SCHEDULE_STATUSES = [
   KiloPassScheduledChangeStatus.Released,
@@ -121,6 +180,7 @@ export async function releaseScheduledChangeForSubscription(params: {
     | 'cancel_scheduled_change'
     | 'schedule_change_replace'
     | 'invoice_paid'
+    | 'invoice_terminal'
     | 'issue_yearly_remaining_credits'
     | 'schedule_change_creation_failed';
 }): Promise<void> {

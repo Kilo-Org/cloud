@@ -1,4 +1,5 @@
 import { getOutputHeaders } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
+import { isJsonResponseBody } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import {
   rewriteJsonResponse,
   rewriteSseStream,
@@ -41,7 +42,7 @@ export async function rewriteModelResponse_Messages(params: RewriteResponseParam
   } = params;
   const headers = getOutputHeaders(response);
 
-  if (headers.get('content-type')?.includes('application/json')) {
+  if (isJsonResponseBody(headers.get('content-type'), usageContext.isStreaming)) {
     return rewriteJsonResponse<
       Anthropic.Messages.Message & ResponseMetadata & { usage?: MessagesApiUsage }
     >({
@@ -68,8 +69,8 @@ export async function rewriteModelResponse_Messages(params: RewriteResponseParam
     headers,
     kind: 'messages',
     acceptsDone: true,
-    onEvent({ data, event }, { send, captureGenerationId }) {
-      const json = JSON.parse(data) as (
+    onEvent({ event }, { send, captureGenerationId }, parsed) {
+      const json = parsed as (
         | MessagesApiMessageStart
         | MessagesApiMessageDelta
         | MessagesApiError

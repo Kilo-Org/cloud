@@ -8,13 +8,26 @@ function readPositiveInteger(value: string | undefined, fallback: number): numbe
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-function readEnvString(env: unknown, key: string): string | undefined {
+type CommandLifecycleEnv = {
+  [
+    K in keyof Pick<
+      CloudflareEnv,
+      | 'SECURITY_AGENT_COMMAND_ACCEPTED_TIMEOUT_MS'
+      | 'SECURITY_AGENT_COMMAND_RUNNING_TIMEOUT_MS'
+      | 'SECURITY_AGENT_COMMAND_RETENTION_DAYS'
+    >
+  ]?: string;
+};
+
+function readEnvString(env: unknown, key: keyof CommandLifecycleEnv): string | undefined {
   if (typeof env !== 'object' || env === null) return undefined;
   const value = (env as Record<string, unknown>)[key];
   return typeof value === 'string' ? value : undefined;
 }
 
-export function getSecurityAgentCommandLifecycleConfig(env: unknown): {
+export function getSecurityAgentCommandLifecycleConfig(
+  env: CommandLifecycleEnv | null | undefined
+): {
   acceptedCommandTimeoutMs: number;
   runningCommandTimeoutMs: number;
   commandRetentionMs: number;

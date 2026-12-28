@@ -1,9 +1,10 @@
 import { UTS_ACCOUNT_AUDIENCE, isOidcScope, oidcClaimsOf } from '@kilocode/uts-contracts';
-import { and, eq, gt, notExists, sql } from 'drizzle-orm';
+import { and, eq, gt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { type AccessTokenKeys, BEARER, verifyUtsAccessToken } from '../account/bearer';
 import { tokenKidLive } from '../account/credential-reads';
 import {
+  accountError,
   credentialInvalid,
   credentialMissing,
   dependencyUnavailable,
@@ -11,11 +12,16 @@ import {
   methodNotAllowed,
 } from '../account/responses';
 import { type WaitUntil, withIdentityStore } from '../db/client';
-import { accounts, revocations, signInMethods, thirdPartyGrantFamilies } from '../db/schema';
+import { primaryEmailVerified } from '../db/email-verification';
+import { accounts, thirdPartyClients, thirdPartyGrantFamilies } from '../db/schema';
 import type { UtsConfig } from '../env';
 import { jsonResponse } from '../responses';
+import { releaseRefusal, reserveRefusal } from '../signin/limits';
+import { requestNetwork } from '../signin/network';
+import { subjectRevocationFenceSql } from '../subjects/predicates';
+import { type Window, windowRetryAfter } from '../windows';
 import { identifyClient } from './clients';
-import { failureResponse } from './errors';
+import { RETRY_AFTER_SECONDS, failureResponse } from './errors';
 
 /**
  * GET or POST /userinfo (OIDC Core 1.0 section 5.3): the claims of the account an OIDC access
@@ -30,7 +36,21 @@ import { failureResponse } from './errors';
  * active and unexpired, and the token's signing key is not revoked. `email_verified` is true only
  * when a sign-in method proved the account's primary email; the address is released only for
  * `uts:openid.email`. Profile claims stay with the web app, so none are served.
+ *
+ * Two limits per isolate bound the work: one network address gets a number of refused calls a
+ * minute, reserved before the signature check, and one account gets `READS_PER_MINUTE` reads,
+ * counted before the store statement opens its connection.
  */
+
+/** The verified `/userinfo` reads one account may cause in one isolate a minute. */
+const READS_PER_MINUTE = 120;
+const accountReads = new Map<string, Window>();
+
+function tooManyRequests(retryAfterSeconds: number): Response {
+  return accountError('too_many_requests', 429, 'too many requests; retry later', {
+    'Retry-After': String(retryAfterSeconds),
+  });
+}
 
 export type UserinfoQuery = {
   accountId: string;
@@ -53,9 +73,6 @@ export type UserinfoDeps = {
   nowSeconds: () => number;
 };
 
-/** Seconds a client waits before it retries while the signer keys cannot be read. */
-const RETRY_AFTER_SECONDS = 2;
-
 const FamilyIdSchema = z.uuid();
 
 /** Each call opens one primary connection for its one read-only statement. */
@@ -68,31 +85,20 @@ export function identityStoreUserinfo(connectionString: string, context: WaitUnt
         const [row] = await db
           .select({
             email: accounts.primaryEmail,
-            verified: sql<boolean>`EXISTS (SELECT 1 FROM ${signInMethods} WHERE ${signInMethods.accountId} = ${accounts.id} AND ${signInMethods.verifiedEmail} = ${accounts.primaryEmail})`,
+            verified: primaryEmailVerified(),
           })
           .from(accounts)
           .innerJoin(family, eq(family.accountId, accounts.id))
+          .innerJoin(thirdPartyClients, eq(thirdPartyClients.clientId, family.clientId))
           .where(
             and(
               eq(accounts.id, query.accountId),
               eq(accounts.status, 'active'),
-              // A token carries whole seconds, as the feed compares a subject cutoff.
-              sql`(date_trunc('second', ${accounts.revokedBefore}) >= ${issuedAt}) IS NOT TRUE`,
-              notExists(
-                db
-                  .select({ id: revocations.id })
-                  .from(revocations)
-                  .where(
-                    and(
-                      eq(revocations.kind, 'subject'),
-                      eq(revocations.subjectId, query.accountId),
-                      sql`date_trunc('second', ${revocations.revokedBefore}) >= ${issuedAt}`
-                    )
-                  )
-              ),
+              subjectRevocationFenceSql(accounts.id, issuedAt),
               eq(family.id, query.familyId),
               eq(family.clientId, query.clientId),
               eq(family.status, 'active'),
+              eq(thirdPartyClients.status, 'active'),
               gt(family.expiresAt, sql`now()`),
               ...tokenKidLive(db, query.kid)
             )
@@ -114,6 +120,16 @@ export async function handleUserinfo(request: Request, deps: UserinfoDeps): Prom
   if (token === undefined) {
     return credentialInvalid(deps.config, 'the access token is not valid for this route');
   }
+  const slot = reserveRefusal(requestNetwork(request).clientIp, 'userinfo');
+  if (!slot.allowed) return tooManyRequests(slot.retryAfterSeconds);
+  const response = await answerUserinfo(token, deps);
+  // Only a refused token keeps the slot: relying parties share egress addresses, so served
+  // claims, a throttled account and an outage never spend the address's window.
+  if (response.status !== 401 && response.status !== 403) releaseRefusal(slot.reservation);
+  return response;
+}
+
+async function answerUserinfo(token: string, deps: UserinfoDeps): Promise<Response> {
   const verified = await verifyUtsAccessToken(
     token,
     deps.config,
@@ -131,6 +147,8 @@ export async function handleUserinfo(request: Request, deps: UserinfoDeps): Prom
   if (!familyId.success || identifyClient(claims.client_id).kind !== 'third_party') {
     return credentialInvalid(deps.config, 'the access token is not valid for this route');
   }
+  const retryAfter = windowRetryAfter(accountReads, READS_PER_MINUTE, claims.sub, Date.now());
+  if (retryAfter !== null) return tooManyRequests(retryAfter);
   const includeEmail = oidcClaimsOf(claims.scope).email;
   let account: UserinfoAccount;
   try {

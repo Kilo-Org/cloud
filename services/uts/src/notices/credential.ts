@@ -1,9 +1,13 @@
+import {
+  UTS_CREDENTIAL_CREATED_NOTICE_KINDS,
+  type UtsCredentialCreatedNoticeKind,
+} from '@kilocode/uts-contracts';
 import { type NoticeDeps, deliverClaimed } from './dispatch';
 import { credentialCreatedKey } from './store';
 
 /** What a created credential's owner hears about it by push and email (design 5.13). */
 export type CredentialNotice = {
-  kind: 'pat_created' | 'bot_key_created';
+  kind: UtsCredentialCreatedNoticeKind;
   accountId: string;
   credentialId: string;
 };
@@ -22,10 +26,8 @@ export type CredentialNotices = (notice: CredentialNotice) => Promise<void>;
  */
 export function credentialNotices(deps: NoticeDeps): CredentialNotices {
   return async notice => {
-    const key = credentialCreatedKey(
-      notice.kind === 'pat_created' ? 'pat' : 'bot_key',
-      notice.credentialId
-    );
+    const credential = UTS_CREDENTIAL_CREATED_NOTICE_KINDS[notice.kind];
+    const key = credentialCreatedKey(credential, notice.credentialId);
     const claimed = await deps.notices(store => store.claimCredentialNotice(notice.accountId, key));
     if (claimed !== null) await deliverClaimed(deps, claimed);
   };

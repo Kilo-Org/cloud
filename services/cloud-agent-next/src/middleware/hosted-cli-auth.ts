@@ -2,17 +2,18 @@ import type { Context } from 'hono';
 import { decodeJwt, decodeProtectedHeader } from 'jose';
 import { z } from 'zod';
 import { FEED_REFRESH_AFTER_MS, MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
-import { isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
-import { extractBearerToken } from '@kilocode/worker-utils';
-import { getWorkerDb } from '@kilocode/db/client';
 import {
-  admitsInteractiveOrganizationCredential,
-  readInteractiveOrganizationAccess,
-} from '@kilocode/worker-utils/organization-sso';
+  CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE,
+  isInteractiveUserUtsGrant,
+} from '@kilocode/uts-contracts';
+import { extractBearerToken } from '@kilocode/worker-utils';
+import { readInteractiveOrganizationAccess } from '@kilocode/worker-utils/organization-sso';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
+import { ssoOrganizationIdSchema } from '@kilocode/worker-utils/kilo-token';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import { createUtsUserGate, userBearerFamily, type UtsUserRoute } from '@kilocode/worker-uts-auth';
 import type { HonoContext } from '../hono-context.js';
 import { cloudAgentFeedEnv } from '../uts/feed-auth.js';
@@ -20,6 +21,10 @@ import type { HostedTenant } from '../hosted-tenant.js';
 import { logger } from '../logger.js';
 import { requestContext } from '../request-context.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
+import {
+  interactiveOrganizationSsoDb,
+  interactiveOrganizationSsoProof,
+} from '../interactive-session-sso.js';
 
 const CLI_CLIENT = 'kilo-cli';
 const procedures: Readonly<Record<string, 'read' | 'write' | 'delete'>> = {
@@ -27,6 +32,7 @@ const procedures: Readonly<Record<string, 'read' | 'write' | 'delete'>> = {
   'GET /trpc/getHostedWorkspace': 'read',
   'GET /trpc/getHostedWorkspaceStatus': 'read',
   'GET /trpc/listHostedWorkspaceRepositories': 'read',
+  'GET /trpc/listHostedWorkspaceEnvironments': 'read',
   'GET /trpc/getHostedWorkspaceChanges': 'read',
   'GET /trpc/getHostedWorkspaceChangeFile': 'read',
   'GET /trpc/getHostedWorkspacePullRequest': 'read',
@@ -54,7 +60,7 @@ const personalOnlyOperations: ReadonlySet<string> = new Set([
 ]);
 
 const scopes = {
-  read: 'cloud-agent-next:sessions.read',
+  read: CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE,
   write: 'cloud-agent-next:sessions.write',
   delete: 'cloud-agent-next:sessions.delete',
 } as const;
@@ -175,7 +181,8 @@ function operation(
 const headers = { 'Cache-Control': 'no-store' };
 const refusal = (status: number, message: string) => new Response(message, { status, headers });
 const organization = z.uuid();
-const STREAM_REVALIDATION_MS = 30_000;
+export const STREAM_REVALIDATION_MS = 30_000;
+const MAX_TIMEOUT_MS = 2_147_483_647;
 
 /** Starts a lookup immediately while turning a synchronous throw into a rejection. */
 async function lookup<T>(start: () => T | Promise<T>): Promise<T> {
@@ -263,52 +270,23 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
     const interactive = isInteractiveUserUtsGrant(decision.claims);
     // An interactive user token acting for an organization answers to that organization's live
     // SSO policy. The hosted CLI's personal operations carry no organization and are unaffected.
-    const ssoOptions =
-      org !== null && interactive
-        ? {
-            organizationId: org,
-            amr: decision.claims.amr,
-            ...(decision.claims.org !== undefined && {
-              tokenOrganizationId: decision.claims.org,
-            }),
-            ...(decision.claims.sso_org !== undefined && {
-              ssoOrganizationId: decision.claims.sso_org,
-            }),
-          }
-        : undefined;
+    const ssoProof = interactiveOrganizationSsoProof(decision.claims);
     const organizationAdmitted = async (): Promise<boolean> => {
       if (org === null) return true;
-      const db = getWorkerDb(connectionString, { statement_timeout: 2_000 });
+      const db = interactiveOrganizationSsoDb(connectionString);
       if (interactive) {
         return (
           (await readInteractiveOrganizationAccess(db, {
             kiloUserId: userId,
             organizationId: org,
-            amr: decision.claims.amr,
-            ...(decision.claims.org !== undefined && {
-              tokenOrganizationId: decision.claims.org,
-            }),
-            ...(decision.claims.sso_org !== undefined && {
-              ssoOrganizationId: decision.claims.sso_org,
-            }),
+            ...ssoProof,
           })) === 'admitted'
         );
       }
       return await hasEffectiveOrganizationAccess(db, { kiloUserId: userId, organizationId: org });
     };
-    // Streams answer for their whole lifetime, so admission checks live membership and policy too.
-    const organizationLookup =
-      org === null
-        ? undefined
-        : stream
-          ? organizationAdmitted
-          : ssoOptions === undefined
-            ? undefined
-            : async () =>
-                await admitsInteractiveOrganizationCredential(
-                  getWorkerDb(connectionString, { statement_timeout: 2_000 }),
-                  ssoOptions
-                );
+    // Organization-scoped requests check live membership and policy before any token is minted.
+    const organizationLookup = org === null ? undefined : organizationAdmitted;
     // The lookups are independent: overlap their round trips. Each starts through an async
     // boundary, so a synchronous throw settles as that lookup's rejection instead of escaping
     // before allSettled attaches. allSettled keeps each failure as an outcome; the original
@@ -326,17 +304,14 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
     }
     if (organizationLookup !== undefined) {
       if (orgResult.status === 'rejected') {
-        logAuthFailure(
-          route.label,
-          stream ? 'organization_access_unavailable' : 'sso_policy_unavailable'
-        );
+        logAuthFailure(route.label, 'organization_access_unavailable');
         return refusal(
           503,
           'Hosted authentication is temporarily unavailable; retry the operation'
         );
       }
       if (!orgResult.value) {
-        logRefusal(route.label, stream ? 'organization_access_refused' : 'sso_required');
+        logRefusal(route.label, 'organization_access_refused');
         return refusal(403, 'Credential does not permit this hosted operation');
       }
     }
@@ -352,6 +327,10 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
       logAuthFailure(route.label, 'signing_secret_unavailable');
       return refusal(503, 'Hosted authentication is temporarily unavailable; retry the operation');
     }
+    const parsedHostedSsoOrg =
+      interactive && decision.claims.amr?.includes('sso') === true
+        ? ssoOrganizationIdSchema.safeParse(decision.claims.sso_org)
+        : undefined;
     const control = await signModernKiloToken({
       userId,
       pepper: account.pepper,
@@ -364,6 +343,9 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
       now,
       extra: {
         organizationId: org ?? undefined,
+        ...(parsedHostedSsoOrg?.success && {
+          ssoOrganizationId: parsedHostedSsoOrg.data,
+        }),
         tokenSource: 'cloud-agent',
         runtimeAdmission: {
           source: 'user',
@@ -373,7 +355,10 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
       },
     });
     const tenant: HostedTenant = { organizationId: org ?? null };
-    if (!stream) return { userId, token: control.token, tenant, bindStream: undefined };
+    if (!stream) {
+      observeUserAuth('cloud-agent-next', 'hosted_cli', 'uts');
+      return { userId, token: control.token, tenant, bindStream: undefined };
+    }
     const liveAccess = throttledLiveAccess(async () => {
       try {
         const [liveAccount, orgAccess] = await Promise.all([
@@ -396,7 +381,9 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
       sid: decision.caller.sessionId,
       issuedAt: decision.claims.iat,
       kid,
+      ...(org !== null ? { org } : {}),
     };
+    observeUserAuth('cloud-agent-next', 'hosted_cli', 'uts');
     return {
       userId,
       token: control.token,
@@ -437,16 +424,18 @@ function throttledLiveAccess(check: () => Promise<boolean>): () => Promise<boole
   };
 }
 
-function bindStream(
+export function bindStream(
   response: Response,
-  expiresAt: number,
-  active: () => Promise<boolean>
+  expiresAt: number | undefined,
+  active: () => Promise<boolean>,
+  recheckIntervalMs = FEED_REFRESH_AFTER_MS
 ): Response {
   if (!response.ok || !response.body) return response;
+  const deadline = expiresAt ?? Number.POSITIVE_INFINITY;
   const reader: ReadableStreamDefaultReader<unknown> = response.body.getReader();
   let stopped = false;
-  let expiry: ReturnType<typeof setTimeout>;
-  let recheck: ReturnType<typeof setTimeout>;
+  let expiry: ReturnType<typeof setTimeout> | undefined;
+  let recheck: ReturnType<typeof setTimeout> | undefined;
   let recheckInFlight: Promise<boolean> | undefined;
   let lastRecheckAt = Date.now();
   let recheckFailed = false;
@@ -461,7 +450,7 @@ function bindStream(
   function throttledActive(): Promise<boolean> {
     if (recheckFailed) return Promise.resolve(false);
     if (recheckInFlight !== undefined) return recheckInFlight;
-    if (Date.now() - lastRecheckAt < FEED_REFRESH_AFTER_MS) return Promise.resolve(true);
+    if (Date.now() - lastRecheckAt < recheckIntervalMs) return Promise.resolve(true);
     lastRecheckAt = Date.now();
     recheckInFlight = active()
       .catch(() => false)
@@ -481,18 +470,27 @@ function bindStream(
           const close = () => {
             if (stop()) controller.close();
           };
-          const check = async () => {
-            if (!(await throttledActive())) close();
-            if (!stopped) recheck = setTimeout(check, FEED_REFRESH_AFTER_MS);
+          const armExpiry = () => {
+            if (stopped || !Number.isFinite(deadline)) return;
+            const remaining = deadline - Date.now();
+            if (remaining <= 0) {
+              close();
+              return;
+            }
+            expiry = setTimeout(armExpiry, Math.min(remaining, MAX_TIMEOUT_MS));
           };
-          expiry = setTimeout(close, Math.max(0, expiresAt - Date.now()));
-          recheck = setTimeout(check, FEED_REFRESH_AFTER_MS);
+          const check = async () => {
+            if (Date.now() >= deadline || !(await throttledActive())) close();
+            if (!stopped) recheck = setTimeout(check, recheckIntervalMs);
+          };
+          armExpiry();
+          if (!stopped) recheck = setTimeout(check, recheckIntervalMs);
         },
         async pull(controller) {
           try {
             const result = await reader.read();
             if (stopped) return;
-            if (result.done || Date.now() >= expiresAt || !(await throttledActive())) {
+            if (result.done || Date.now() >= deadline || !(await throttledActive())) {
               if (stop()) controller.close();
             } else if (!stopped) {
               if (!(result.value instanceof Uint8Array))

@@ -14,6 +14,7 @@ import tempfile
 # only and never by itself permission for new inference.
 CAP = Decimal("250")
 CANDIDATE_CAP = 10
+MODES = ("efficient", "frontier")
 SCHEMA = "router-campaign-ledger-v2"
 # Programme policy ceiling for cumulative new inference. Historical totals are
 # never constants: they derive from the immutable imported rows (origin snapshot).
@@ -29,8 +30,9 @@ MANIFEST_VERSION = 6
 
 
 def grant_tables(db):
+    mode_check = ",".join(repr(mode) for mode in MODES)
     db.execute("CREATE TABLE IF NOT EXISTS campaign_prospective_grant (id TEXT PRIMARY KEY,approval_json TEXT NOT NULL,approval_bytes BLOB NOT NULL,approval_sha256 TEXT NOT NULL,historical_rows_json TEXT NOT NULL,created REAL NOT NULL)")
-    db.execute("CREATE TABLE IF NOT EXISTS campaign_prospective_candidates (grant_id TEXT NOT NULL,router TEXT NOT NULL CHECK(router IN ('efficient','frontier')),fingerprint TEXT UNIQUE NOT NULL,PRIMARY KEY(grant_id,router))")
+    db.execute(f"CREATE TABLE IF NOT EXISTS campaign_prospective_candidates (grant_id TEXT NOT NULL,router TEXT NOT NULL CHECK(router IN ({mode_check})),fingerprint TEXT UNIQUE NOT NULL,PRIMARY KEY(grant_id,router))")
     db.execute("CREATE TABLE IF NOT EXISTS campaign_prospective_amendments (id TEXT PRIMARY KEY,grant_id TEXT NOT NULL,approval_json TEXT NOT NULL,approval_bytes BLOB NOT NULL,approval_sha256 TEXT NOT NULL,created REAL NOT NULL)")
     for table in ("campaign_prospective_grant", "campaign_prospective_candidates", "campaign_prospective_amendments"):
         for operation in ("UPDATE", "DELETE"):
@@ -44,6 +46,15 @@ def financing_tables(db):
     db.execute("CREATE TABLE IF NOT EXISTS campaign_financing_plans (sha256 TEXT PRIMARY KEY,manifest_sha256 TEXT NOT NULL,authorization_sha256 TEXT NOT NULL,financing_json TEXT NOT NULL,created REAL NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS campaign_financing_rows (plan_sha256 TEXT NOT NULL,run TEXT NOT NULL,phase TEXT NOT NULL,envelope_usd TEXT NOT NULL,PRIMARY KEY(plan_sha256,run))")
     for table in ("campaign_financing_plans", "campaign_financing_rows"):
+        for operation in ("UPDATE", "DELETE"):
+            db.execute(f"CREATE TRIGGER IF NOT EXISTS {table}_no_{operation.lower()} BEFORE {operation} ON {table} BEGIN SELECT RAISE(ABORT,'append-only'); END")
+
+
+def accounting_tables(db):
+    db.execute("CREATE TABLE IF NOT EXISTS router_accounting (request_id TEXT PRIMARY KEY,old_row_json TEXT NOT NULL,new_row_json TEXT NOT NULL,evidence_sha256 TEXT NOT NULL,at REAL NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS router_stop_cleared (stop_reason_rowids TEXT NOT NULL,reason TEXT NOT NULL,at REAL NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS router_dispatches (request_id TEXT PRIMARY KEY,run TEXT NOT NULL,request_sha256 TEXT NOT NULL,created REAL NOT NULL)")
+    for table in ("router_accounting", "router_stop_cleared", "router_dispatches"):
         for operation in ("UPDATE", "DELETE"):
             db.execute(f"CREATE TRIGGER IF NOT EXISTS {table}_no_{operation.lower()} BEFORE {operation} ON {table} BEGIN SELECT RAISE(ABORT,'append-only'); END")
 
@@ -112,11 +123,14 @@ def authorization_summary(authorization):
     return {key: value for key, value in authorization.items() if key not in {"historical_rows", "approval", "amendments"}}
 
 
-def prospective_grant(db, grant_id=None):
-    authorization = effective_authorization(db, grant_id)
+def _grant_view(authorization):
     if authorization is None:
         return None
     return {**authorization["approval"], "approval_sha256": authorization["approval_sha256"], "additional_cap_usd": authorization["additional_cap_usd"], "effective_approval_sha256": authorization["effective_approval_sha256"], "origin_snapshot_sha256": authorization["origin_snapshot_sha256"], "effective_ceiling_usd": authorization["effective_ceiling_usd"], "historical_rows": authorization["historical_rows"]}
+
+
+def prospective_grant(db, grant_id=None):
+    return _grant_view(effective_authorization(db, grant_id))
 
 
 def historical_commitment(db, row):
@@ -132,7 +146,7 @@ def authorize(path, approval_path):
         raise ValueError("Exact parent prospective authorization required")
     if not isinstance(approval["grant_id"], str) or not approval["grant_id"] or any(not isinstance(approval[key], str) or not approval[key].strip() for key in ("accepted_proposal", "user_response")):
         raise ValueError("Grant identity and verbatim accepted proposal/user response required")
-    if approval["candidate_slots"] != {"efficient": 1, "frontier": 1} or any(type(value) is not int for value in approval["candidate_slots"].values()) or approval["historical_unknown_policy"] != "immutable-funded-historical-commitments":
+    if approval["candidate_slots"] != {mode: 1 for mode in MODES} or any(type(value) is not int for value in approval["candidate_slots"].values()) or approval["historical_unknown_policy"] != "immutable-funded-historical-commitments":
         raise ValueError("Authorize exactly one prospective candidate per mode without upgrading history")
     if any(not isinstance(approval[key], str) for key in ("committed_upper_baseline_usd", "additional_cap_usd", "total_cap_usd")):
         raise ValueError("Authorization money fields must be exact decimal strings")
@@ -386,8 +400,6 @@ CREATE TABLE requests (id TEXT PRIMARY KEY,run TEXT NOT NULL,bound TEXT NOT NULL
 CREATE TABLE router_requests (id TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK (kind IN ('solver','classifier')));
 CREATE TABLE router_runs (run TEXT PRIMARY KEY,phase TEXT NOT NULL,state TEXT NOT NULL,created REAL NOT NULL);
 CREATE TABLE router_stop (id TEXT PRIMARY KEY,phase TEXT,reason TEXT NOT NULL,created REAL NOT NULL);
-CREATE TABLE router_accounting (request_id TEXT PRIMARY KEY,old_row_json TEXT NOT NULL,new_row_json TEXT NOT NULL,evidence_sha256 TEXT NOT NULL,at REAL NOT NULL);
-CREATE TABLE router_stop_cleared (stop_reason_rowids TEXT NOT NULL,reason TEXT NOT NULL,at REAL NOT NULL);
 CREATE TABLE campaign_sources (path TEXT PRIMARY KEY,sha256 TEXT NOT NULL,bytes BLOB NOT NULL);
 CREATE TABLE campaign_legacy_rows (request_id TEXT NOT NULL,source TEXT NOT NULL,row_json TEXT NOT NULL,kind TEXT NOT NULL);
 CREATE TABLE campaign_receipt_locations (request_id TEXT NOT NULL,source TEXT NOT NULL,original_path TEXT NOT NULL,evidence_path TEXT NOT NULL,sha256 TEXT NOT NULL);
@@ -396,6 +408,7 @@ CREATE TABLE campaign_candidate_observations (evidence_file TEXT NOT NULL,finger
 CREATE TABLE campaign_manifests (sha256 TEXT PRIMARY KEY,out_root TEXT UNIQUE NOT NULL,manifest_json TEXT NOT NULL);
 CREATE TABLE campaign_admissions (run TEXT PRIMARY KEY,manifest_sha256 TEXT NOT NULL,maximum_usd TEXT NOT NULL,attempt_key TEXT UNIQUE NOT NULL);
 """)
+        accounting_tables(db)
         complete = inventory["historical_candidates_complete"] and not merged and not observations
         values = {"schema": SCHEMA, "campaign_id": inventory["campaign_id"], "inventory_sha256": evidence[str(inventory_path)]["sha256"], "historical_candidates_complete": str(complete).lower(), "total_cap_usd": str(CAP), "study_cap_usd": str(CAP), "candidate_cap": str(CANDIDATE_CAP), "prior_committed_usd": "0", "prior_unknown_bound_usd": "0", "prior_unknown_included": "true"}
         db.executemany("INSERT INTO metadata VALUES (?,?)", values.items())
@@ -407,7 +420,7 @@ CREATE TABLE campaign_admissions (run TEXT PRIMARY KEY,manifest_sha256 TEXT NOT 
         db.executemany("INSERT INTO campaign_candidate_observations VALUES (?,?)", ((str(Path(item["evidence_file"]).resolve()), item["fingerprint"]) for item in observations))
         synthetic_bytes = json.dumps(synthetic, sort_keys=True, separators=(",", ":")).encode()
         db.execute("INSERT INTO campaign_sources VALUES (?,?,?)", ("synthetic-prior-exclusions.json", hashlib.sha256(synthetic_bytes).hexdigest(), synthetic_bytes))
-        for table in ("metadata", "campaign_sources", "campaign_legacy_rows", "campaign_receipt_locations", "campaign_candidates", "campaign_candidate_observations", "campaign_manifests", "campaign_admissions", "router_requests", "router_stop", "router_accounting", "router_stop_cleared"):
+        for table in ("metadata", "campaign_sources", "campaign_legacy_rows", "campaign_receipt_locations", "campaign_candidates", "campaign_candidate_observations", "campaign_manifests", "campaign_admissions", "router_requests", "router_stop"):
             for operation in ("UPDATE", "DELETE"):
                 db.execute(f"CREATE TRIGGER {table}_no_{operation.lower()} BEFORE {operation} ON {table} BEGIN SELECT RAISE(ABORT,'append-only'); END")
         db.execute("CREATE TRIGGER router_runs_no_delete BEFORE DELETE ON router_runs BEGIN SELECT RAISE(ABORT,'attempts are permanent'); END")
@@ -423,10 +436,14 @@ def candidate_state(db):
 
 
 def admission_block(db):
-    grant = prospective_grant(db)
+    return _admission_block(db, effective_authorization(db))
+
+
+def _admission_block(db, authorization):
+    grant = _grant_view(authorization)
     if grant is not None:
         candidates = list(db.execute("SELECT router,fingerprint FROM campaign_prospective_candidates WHERE grant_id=?", (grant["grant_id"],)))
-        return "prospective_candidate_cap" if len(candidates) > 2 else None
+        return "prospective_candidate_cap" if len(candidates) > len(MODES) else None
     state = candidate_state(db)
     if not state["candidate_history_complete"] or state["unverified_candidate_observations"]:
         return "historical_candidate_uncertainty"
@@ -442,7 +459,7 @@ def register(db, manifest, candidates):
     existing = {row[0] for row in db.execute("SELECT fingerprint FROM campaign_candidates")}
     grant = prospective_grant(db)
     if grant is not None:
-        if manifest.get("version") != MANIFEST_VERSION or manifest.get("spec", {}).get("prospective_grant_id") != grant["grant_id"] or len(candidates) != 2 or {item.get("router") for item in candidates} != {"efficient", "frontier"}:
+        if manifest.get("version") != MANIFEST_VERSION or manifest.get("spec", {}).get("prospective_grant_id") != grant["grant_id"] or len(candidates) != len(MODES) or {item.get("router") for item in candidates} != set(MODES):
             raise ValueError("Prospective manifest requires exactly one grant-bound candidate per mode")
         registered = dict(db.execute("SELECT router,fingerprint FROM campaign_prospective_candidates WHERE grant_id=?", (grant["grant_id"],)))
         for fingerprint, identity in new.items():
@@ -494,7 +511,10 @@ def check_financing_fits(db, pending=None):
     Forecast size never decides fit. A request must fit the incurred
     allowance independently of the complete plan's cost forecast.
     """
-    authorization = effective_authorization(db)
+    return _check_financing_fits(db, pending, effective_authorization(db))
+
+
+def _check_financing_fits(db, pending, authorization):
     if authorization is None:
         raise ValueError("Paid dispatch requires a prospective authorization")
     liability = plan_liability(db, pending)
@@ -612,13 +632,14 @@ def register_financing(db, financing):
     return {"financing_sha256": plan_sha, **fits, "forecast_total_usd": str(forecast_total), "forecast_exceeds_allowance": forecast_total > allowance, "forecast_pilot_usd": financing["pilot_envelope_usd"], "funding_guarantee": "none; capped exploration may stop inconclusive"}
 
 
-def _revalidate_financing(db, financing_sha, financing, manifest_sha, authorization_sha):
+def _revalidate_financing(db, financing_sha, financing, manifest_sha, authorization_sha, authorization):
     """Reject stale financing under the caller's transaction.
 
     The stored financing must still bind its hash, its registered manifest,
     its registered rows and the CURRENT effective authorization. Any grant
     amendment after registration makes earlier financing stale here, even
     though the immutable financing record itself is preserved for audit.
+    `authorization` must come from `db` inside the caller's read transaction.
     """
     if financing.get("schema") != FINANCING_SCHEMA or financing.get("forecast_only") is not True:
         raise ValueError("Stored financing evidence is audit-only; register a version6 cost forecast before dispatch")
@@ -632,20 +653,12 @@ def _revalidate_financing(db, financing_sha, financing, manifest_sha, authorizat
     supplied_rows = {row.get("run"): (row.get("phase"), money(row.get("envelope_usd"))) for row in financing.get("rows") or [] if isinstance(row, dict)}
     if stored_rows != supplied_rows or len(stored_rows) != len(financing.get("rows") or []):
         raise ValueError("Registered financing rows no longer match the financing manifest")
-    grant_id = financing.get("authorization", {}).get("grant_id") if isinstance(financing.get("authorization"), dict) else None
-    current = effective_authorization(db, grant_id)
-    if current is None or financing.get("authorization") != authorization_summary(current) or authorization_sha != current["effective_approval_sha256"]:
+    if authorization is None or financing.get("authorization") != authorization_summary(authorization) or authorization_sha != authorization["effective_approval_sha256"]:
         raise ValueError("Registered cost forecast authorization is stale; register a new forecast under the current effective authorization")
     return financing
 
 
-def financing_for(db, financing_sha):
-    """Registered financing by hash, or None if absent. Raises if stale.
-
-    Safe to call inside any claim/reserve/admission transaction: it reads
-    the current effective authorization from the same DB handle and rejects
-    financing bound to any earlier authorization.
-    """
+def _load_financing(db, financing_sha):
     if not _table(db, "campaign_financing_plans"):
         return None
     record = db.execute("SELECT manifest_sha256,authorization_sha256,financing_json FROM campaign_financing_plans WHERE sha256=?", (financing_sha,)).fetchone()
@@ -655,7 +668,30 @@ def financing_for(db, financing_sha):
     financing = json.loads(financing_json)
     if digest(financing) != financing_sha:
         raise ValueError("Registered financing no longer matches its hash")
-    return _revalidate_financing(db, financing_sha, financing, manifest_sha, authorization_sha)
+    return financing, manifest_sha, authorization_sha
+
+
+def _financing_for(db, financing_sha, authorization):
+    loaded = _load_financing(db, financing_sha)
+    if loaded is None:
+        return None
+    financing, manifest_sha, authorization_sha = loaded
+    return _revalidate_financing(db, financing_sha, financing, manifest_sha, authorization_sha, authorization)
+
+
+def financing_for(db, financing_sha):
+    """Registered financing by hash, or None if absent. Raises if stale.
+
+    Safe to call inside any claim/reserve/admission transaction: it reads
+    the current effective authorization from the same DB handle and rejects
+    financing bound to any earlier authorization.
+    """
+    loaded = _load_financing(db, financing_sha)
+    if loaded is None:
+        return None
+    financing, manifest_sha, authorization_sha = loaded
+    grant_id = financing.get("authorization", {}).get("grant_id") if isinstance(financing.get("authorization"), dict) else None
+    return _revalidate_financing(db, financing_sha, financing, manifest_sha, authorization_sha, effective_authorization(db, grant_id))
 
 
 def require_current_financing(db, financing_sha):
@@ -668,19 +704,20 @@ def require_current_financing(db, financing_sha):
 
 def audit(path):
     with readonly(path) as db:
+        db.execute("BEGIN")
         values = metadata(db)
         requests = rows(db)
         candidates = candidate_state(db)
-        block = admission_block(db)
-        grant = prospective_grant(db)
         authorization = effective_authorization(db)
-        liability = None if authorization is None else check_financing_fits(db)
+        block = _admission_block(db, authorization)
+        grant = _grant_view(authorization)
+        liability = None if authorization is None else _check_financing_fits(db, None, authorization)
         forecasts = []
         if _table(db, "campaign_financing_plans"):
             for sha, financing_json in db.execute("SELECT sha256,financing_json FROM campaign_financing_plans ORDER BY created,sha256"):
                 stored = json.loads(financing_json)
                 try:
-                    executable = financing_for(db, sha) is not None
+                    executable = _financing_for(db, sha, authorization) is not None
                 except ValueError:
                     executable = False
                 forecasts.append({"sha256": sha, "schema": stored.get("schema"), "hash_matches": digest(stored) == sha, "total_envelope_usd": stored.get("total_envelope_usd"), "executable_for_current_version": executable})

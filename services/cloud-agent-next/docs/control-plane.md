@@ -518,8 +518,10 @@ credential hash and the current allocation. The DO applies `startup-failed` only
   Late-create/hello fences remain unchanged. A new message starts a fresh
   attempt when the condition clears; failed routes never automatically retry permanent errors.
 - `stopped` is a routing state. When the stop ladder ends without provider confirmation, the stop is
-  logged as unconfirmed and a later `prepare` may create again. Billing and worktree deletion do not
-  read `stopped` as proof of physical stop (see below).
+  logged as unconfirmed and a later `prepare` may create again. The alarm retries the stop every
+  5 minutes for up to 12 attempts (about an hour) while retaining the unconfirmed reference, so a
+  transient provider stop failure self-heals instead of stranding a running instance. Billing and
+  worktree deletion do not read `stopped` as proof of physical stop (see below).
 
 ### Route state (per session)
 
@@ -1150,7 +1152,7 @@ monotonic revision.
 | Table | Columns | Notes |
 |---|---|---|
 | `workspace_artifacts` | `relative_path` (PK), `object_key`, `content_hash`, `size_bytes`, `content_type`, `updated_at` | Normalized `/`-separated path; hash is hex SHA-256 |
-| `workspace_artifact_orphans` | `object_key` (PK), `queued_at` | Objects to delete from R2 |
+| `workspace_artifact_orphans` | `object_key` (PK), `size_bytes`, `queued_at` | Objects to delete from R2; `size_bytes` is the object size still occupying the quota |
 
 `object_key` is `<sandboxId>/<uuid>` in the private `WORKSPACE_ARTIFACTS_BUCKET`. Each upload
 uses a new key. An object carries `contentType` and `customMetadata: { sandboxId, sha256 }`.
@@ -1158,21 +1160,31 @@ A replaced or deleted object becomes an orphan row in the same transaction as th
 change; a rejected upload leaves its reservation's orphan row for the alarm. A KV record
 `workspace_artifact_reservation:<objectKey>` holds `{ sandboxId, expiresAt, sizeBytes }`.
 
-**Reservation lifecycle.** `reserveWorkspaceArtifactUpload` validates the path and size,
-checks file and byte quotas and bounds queued orphan records, then returns a new object
-key. It inserts the orphan row and writes a reservation with a 10-minute TTL
-(`WORKSPACE_ARTIFACT_RESERVATION_TTL_MS`). Expired reservations still count until the sweep removes
-their orphan rows. An unexpired reservation is an upload in flight that already holds bucket
-storage: at most `WORKSPACE_ARTIFACT_MAX_ACTIVE_RESERVATIONS` (8) may exist, and their declared
-bytes count against the byte quota. Exceeding either returns `busy` (route `429`), which the
-wrapper treats as a backoff. The Worker streams the request body to R2 with the declared SHA-256 and
-`onlyIf: { etagDoesNotMatch: '*' }`, verifies the stored size equals `Content-Length`, then calls
+**Reservation lifecycle.** `reserveWorkspaceArtifactUpload` validates the path and size. When the
+request supplies a `contentHash` and `sizeBytes` matching the indexed row's hash and size, it
+returns `unchanged` with the current revision without opening a transaction, checking quotas,
+inserting an orphan row or writing a reservation. Otherwise it checks file and byte quotas and
+bounds queued orphan records, inserts the orphan row, writes a reservation with a 10-minute TTL
+(`WORKSPACE_ARTIFACT_RESERVATION_TTL_MS`) and returns a new object key. Expired reservations still
+count until the sweep removes their orphan rows. Committed bytes plus queued orphan bytes (excluding
+unexpired active reservations, whose declared bytes are charged separately) must fit the byte
+quota. A replacement charges the full new object size whenever pending bytes exist, because the
+replaced object stays in R2 as a queued orphan until swept. Exceeding the byte quota with committed
+bytes alone returns `quota_exceeded` (route `413`), which the wrapper treats as a permanent skip
+until the file changes. Exceeding it only because of queued orphan or in-flight upload bytes, or
+having at least `WORKSPACE_ARTIFACT_MAX_ACTIVE_RESERVATIONS` (8) unexpired uploads in flight, returns
+`busy` (route `429`), which the wrapper treats as a backoff until the sweep frees the orphans. The
+Worker streams exactly `Content-Length` bytes to R2 with the declared SHA-256 and
+`onlyIf: { etagDoesNotMatch: '*' }`; a longer or shorter body fails the upload. It then calls
 `commitWorkspaceArtifact`. A failed stream calls `releaseWorkspaceArtifactReservation`, which frees
 the in-flight slot and leaves the orphan row for the sweep.
 
 - A commit needs the unexpired reservation and its orphan row. It reports an unchanged hash,
   queues the previous object of a replacement, removes the reservation and orphan row, upserts
-  the index row and increments the revision.
+  the index row and increments the revision. A rejected commit returns `quota_exceeded` for
+  committed-only overage or `busy` (route `429`) when only queued orphan bytes block it, frees the
+  reservation and stops charging the rejected upload's bytes while keeping its orphan row for the
+  sweep.
 - A missing or expired reservation returns `reservation_missing` or `reservation_expired`; the
   route maps both to `503`. The alarm claims leftovers after a 60 s minimum and the 10-minute
   reservation grace, and deletes them in batches of 100.
@@ -1230,6 +1242,8 @@ Delivery is best effort; clients also refetch on view open, focus and reconnect.
   on the WebSocket upgrade. The Sandbox DO retains this capability in the socket attachment across
   hibernation and omits `expectedHeadSha` from both `session.prepare` and `session.attach` for older
   wrappers, whose strict schemas reject the field. The stored route spec keeps the expected commit.
+- `x-kilo-review-base-branch: 1` independently enables `reviewBaseBranch` on prepare and attach.
+  Older wrappers receive no hint and keep their ordinary clone behavior.
 - Profile instruction cleanup removes only files tracked in `$HOME/.kilocode/profile-instructions.json`.
   Invalid entries are skipped individually without losing ownership of valid entries. Restored HOMEs
   from wrappers predating this manifest retain untracked rules, including stale profile rules: their
@@ -1351,6 +1365,21 @@ throttled `detail` line within the step (git clone and checkout percentages, clo
 history loading); the detail is display text, not route state. A route already prepared in this
 process (checkout present, Kilo session open) returns `session.ready` at once. A `session.prepare`
 for a failed route starts fresh, including a new Kilo restart budget.
+
+Fresh, single-repository GitHub and GitLab code reviews with a matching provider review ref and
+valid target branch clone the target tip without tags, deepen by 200 commits, then fetch the
+provider ref. If the merge-base is missing and the repository is shallow, deepen only the target
+by another 800 commits and check again. Only a second miss in a still-shallow repository calls
+for the rest of the target's history. These fetches preserve both comparison tips and share the
+existing preparation deadline. A missing target can use a remaining clone attempt for the default branch.
+The narrow review clone sets its local `origin/HEAD` comparison alias to the verified target
+branch so Changes snapshots and `session.diff` can resolve their base without an extra fetch.
+If a GitHub pull ref disappears, a narrow clone can recover the advertised branch heads
+before repeating local verification of the recorded commit. It never fetches an arbitrary SHA.
+For an isolated blobless retry the wrapper transfers filtered history and the verified commit's
+tree separately, so the workload can check out the files without acquiring remote credentials.
+Review diagnostics report clone scope and elapsed clone, review-ref fetch and checkout times;
+timeouts identify the active phase and whether the command or shared budget expired.
 
 Every in-sandbox git process authenticates through the platform's read-only credential helper
 (`scripts/kilo-git-credential`, pinned by `SYSTEM_GIT_CONFIG_ENV`), which reads the per-session
@@ -1813,7 +1842,7 @@ them through one development-only override.
 | Sandbox DO | Credential grant | 4 h; re-issued below 1 h by `deliver` or the Sandbox alarm, which retries a failed renewal every 5 min, once per grant scope | Route `failed` (`workspace_setup_failed`) when the grant expired and re-issue failed |
 | Sandbox DO | Artifact grant | `createDeadlineAt` plus first connect | Downloads are rejected |
 | Bootstrap | Install | Until the first-connect deadline, rendered by the Worker | Report `deadline_exceeded` and exit |
-| Sandbox DO | Provider stop | Existing ladder | Log unconfirmed stop; routing state `stopped` |
+| Sandbox DO | Provider stop | Existing ladder, then 12 slow retries 5 min apart | Log unconfirmed stop; routing state `stopped`, retaining the ref if still unconfirmed |
 | Sandbox DO | Environment snapshot lookup | 15 s, capped by the launch deadline | Start from the image |
 | Sandbox DO | Snapshot launch attempt (workspace or environment) | 5 min per attempt, 2 attempts with a confirmed stop (repeated 30-s stops, up to 4 min) between; the retry moves the create deadline | Route `failed` (`workspace_snapshot_start_failed` or `environment_snapshot_required`) |
 | Wrapper | Preparation steps | Section 7 | Route `failed` with the step reason |
@@ -2005,9 +2034,10 @@ that grant expires.
 | `PUT .../artifacts/objects?path=<p>` with `Content-Length` and `X-Content-SHA256` (content type comes from the path) | `200` `{ status: 'committed' \| 'unchanged', revision }` | `400` path, hash or length, `401`/`403` authorization, `409` stale, `411` missing length, `413` file or quota, `415` content encoding, `422` hash mismatch, `429` too many uploads in flight, `503` storage or missing/expired reservation |
 | `DELETE .../artifacts/objects?path=<p>&hash=<h>` | `200` `{ status: 'deleted' \| 'absent' \| 'hash_mismatch', revision }` | `400` path or hash, `401`/`403` authorization, `409` stale, `503` not connected |
 
-`PUT` validates the path and length, reserves a key, streams to R2, then commits. A rejected
-commit leaves the object queued as an orphan. The Sandbox DO checks the current allocation and
-wrapper at reserve and commit; a replaced wrapper gets `409 stale`.
+`PUT` validates the path and length, reserves a key, streams to R2, then commits. When reserve
+reports `unchanged`, the route returns `200` with the current revision without streaming to R2 or
+calling commit. A rejected commit leaves the object queued as an orphan. The Sandbox DO checks the
+current allocation and wrapper at reserve and commit; a replaced wrapper gets `409 stale`.
 
 **tRPC.** `listWorkspaceArtifacts`, `getWorkspaceArtifactDownloadUrl` and
 `deleteWorkspaceArtifact` are `protectedProcedure` queries or mutations. They call
@@ -3119,7 +3149,8 @@ provider stop reliability, billing or hosted timing; those are checked on a depl
   the session made no progress.
 - A prompt frame lost when the socket breaks stays `accepted` until the next outcome or the backstop.
 - Notifications are best effort; the Session DO backstop bounds a lost one.
-- An unconfirmed provider stop is logged; the container may run until the provider stops it.
+- An unconfirmed provider stop is logged and retried every 5 minutes for about an hour; if every
+  retry fails, the container may still run until the provider stops it.
 - Until the bootstrap execs the supervisor, the artifact grant is in the PID 1 argv and in provider
   start metadata. Its narrow scope and short expiry bound the exposure.
 - A restored snapshot is trusted like its owner's own container. The bootstrap does not defend

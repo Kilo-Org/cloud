@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useState, type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -33,6 +33,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import {
   useCustomLlms,
+  useProviderSlugs,
   useCopyCustomLlm,
   useUpsertCustomLlm,
   useDeleteCustomLlm,
@@ -47,24 +48,24 @@ import type { CustomLlmCredentials, CustomLlmDefinition } from '@kilocode/db/sch
 import { deepStrict } from '@/lib/zod/deep-strict';
 import { formatZodError } from '@/lib/zod/format-zod-error';
 import { toast } from 'sonner';
-import { ChevronRight, Copy as CopyIcon, Globe, Handshake, Lock, Plus, Pencil } from 'lucide-react';
+import {
+  ChevronRight,
+  Copy as CopyIcon,
+  Globe,
+  Handshake,
+  Lock,
+  Plus,
+  Pencil,
+  TriangleAlert,
+} from 'lucide-react';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
-import Editor, { type EditorProps } from '@monaco-editor/react';
+import { JsonConfigEditor } from '@/app/admin/components/JsonConfigEditor';
+import { checkDraftProviders } from './draft-providers';
 
 const StrictCustomLlmDefinitionSchema = deepStrict(CustomLlmDefinitionSchema);
 const StrictCustomLlmCredentialsSchema = deepStrict(CustomLlmCredentialsSchema);
-
-const JSON_EDITOR_OPTIONS = {
-  minimap: { enabled: false },
-  fontSize: 13,
-  lineNumbers: 'on',
-  scrollBeyondLastLine: false,
-  scrollbar: { alwaysConsumeMouseWheel: false },
-  automaticLayout: true,
-  tabSize: 2,
-  formatOnPaste: true,
-} satisfies EditorProps['options'];
 
 const CREDENTIAL_FORMATS: { title: string; description: ReactNode; example: string }[] = [
   {
@@ -201,6 +202,7 @@ const initialEditorState: EditorState = {
 
 export function CustomLlmsContent() {
   const { data, isLoading } = useCustomLlms();
+  const { data: providerSlugs } = useProviderSlugs();
   const upsertMutation = useUpsertCustomLlm();
   const copyMutation = useCopyCustomLlm();
   const deleteMutation = useDeleteCustomLlm();
@@ -208,6 +210,11 @@ export function CustomLlmsContent() {
   const [editor, setEditor] = useState<EditorState>(initialEditorState);
   const [copy, setCopy] = useState<CopyState | null>(null);
   const [pendingChange, setPendingChange] = useState<PendingChange | null>(null);
+
+  const { toCreate: providersToCreate, byokOnly: byokOnlyProviders } = checkDraftProviders(
+    editor.definitionJson,
+    providerSlugs
+  );
 
   const openCreate = useCallback(() => {
     setEditor({
@@ -569,7 +576,15 @@ export function CustomLlmsContent() {
           if (!open) closeEditor();
         }}
       >
-        <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-3xl grid-rows-[auto_minmax(0,1fr)_auto]">
+        <DialogContent
+          className="max-h-[calc(100dvh-2rem)] max-w-3xl grid-rows-[auto_minmax(0,1fr)_auto]"
+          onEscapeKeyDown={event => {
+            // Escape closes Monaco's own popups, such as find, and must not discard the draft.
+            if (event.target instanceof Element && event.target.closest('.monaco-editor')) {
+              event.preventDefault();
+            }
+          }}
+        >
           <DialogHeader>
             <DialogTitle>
               {editor.mode === 'create' ? 'Add Custom LLM' : `Edit: ${editor.publicId}`}
@@ -604,22 +619,19 @@ export function CustomLlmsContent() {
                   </span>
                 )}
               </div>
-              <div className="border-input mt-1 overflow-hidden rounded-md border">
-                <Editor
-                  height="160px"
-                  defaultLanguage="json"
-                  value={editor.credentialsJson}
-                  onChange={(value: string | undefined) =>
-                    setEditor(prev => ({
-                      ...prev,
-                      credentialsJson: value ?? '',
-                      validationError: null,
-                    }))
-                  }
-                  theme="vs-dark"
-                  options={{ ...JSON_EDITOR_OPTIONS, ariaLabel: 'Custom LLM credentials JSON' }}
-                />
-              </div>
+              <JsonConfigEditor
+                value={editor.credentialsJson}
+                onChange={value =>
+                  setEditor(prev => ({
+                    ...prev,
+                    credentialsJson: value,
+                    validationError: null,
+                  }))
+                }
+                height="160px"
+                ariaLabel="Custom LLM credentials JSON"
+                className="mt-1"
+              />
               <details className="group mt-2 text-xs">
                 <summary className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 flex w-fit cursor-pointer list-none items-center gap-1 rounded-sm select-none focus-visible:ring-[3px] focus-visible:outline-none [&::-webkit-details-marker]:hidden">
                   <ChevronRight
@@ -644,22 +656,19 @@ export function CustomLlmsContent() {
 
             <div>
               <Label>Definition (JSON)</Label>
-              <div className="border-input mt-1 overflow-hidden rounded-md border">
-                <Editor
-                  height="340px"
-                  defaultLanguage="json"
-                  value={editor.definitionJson}
-                  onChange={(value: string | undefined) =>
-                    setEditor(prev => ({
-                      ...prev,
-                      definitionJson: value ?? '',
-                      validationError: null,
-                    }))
-                  }
-                  theme="vs-dark"
-                  options={{ ...JSON_EDITOR_OPTIONS, ariaLabel: 'Custom LLM definition JSON' }}
-                />
-              </div>
+              <JsonConfigEditor
+                value={editor.definitionJson}
+                onChange={value =>
+                  setEditor(prev => ({
+                    ...prev,
+                    definitionJson: value,
+                    validationError: null,
+                  }))
+                }
+                height="340px"
+                ariaLabel="Custom LLM definition JSON"
+                className="mt-1"
+              />
               <details className="group mt-2 text-xs">
                 <summary className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 flex w-fit cursor-pointer list-none items-center gap-1 rounded-sm select-none focus-visible:ring-[3px] focus-visible:outline-none [&::-webkit-details-marker]:hidden">
                   <ChevronRight
@@ -688,6 +697,13 @@ export function CustomLlmsContent() {
                     Missing fields are skipped, the last segment must be a field name, and{' '}
                     <code>__proto__</code>, <code>constructor</code>, and <code>prototype</code> are
                     rejected.
+                  </li>
+                  <li>
+                    Free models strip client-supplied paid plugins, server tools, and{' '}
+                    <code>web_search_options</code> before applying <code>extra_body</code>. Other
+                    models forward these by default. Use <code>remove_from_body</code> to block
+                    fields. Removing <code>tools</code> also removes client functions. The upstream
+                    may charge the configured account for enabled features.
                   </li>
                   <li>
                     <code>reasoning_effort_map</code> replaces requested reasoning efforts before
@@ -728,7 +744,7 @@ export function CustomLlmsContent() {
                     and uses the catalog model ID it serves as its public ID. It needs{' '}
                     <code>pricing</code> and must not set grants, <code>public</code>, or{' '}
                     <code>country_deny_list</code>. Kilo-paid requests try it first and fall back to
-                    the gateway on an error.
+                    the gateway on an error. The provider sync lists the model under that provider.
                   </li>
                   <li>
                     Grant access with <code>organization_ids</code> or <code>group_ids</code>, or
@@ -765,6 +781,42 @@ export function CustomLlmsContent() {
                 </ul>
               </details>
             </div>
+
+            {byokOnlyProviders.length > 0 && (
+              <Alert variant="destructive">
+                <TriangleAlert aria-hidden="true" />
+                <AlertTitle>Custom LLMs cannot use BYOK-only providers</AlertTitle>
+                <AlertDescription>
+                  <p>
+                    <code className="font-mono">{byokOnlyProviders.join(', ')}</code> serves only
+                    users&apos; own keys. Enter another provider slug.
+                  </p>
+                </AlertDescription>
+              </Alert>
+            )}
+
+            {providersToCreate.length > 0 && (
+              <Alert variant="warning">
+                <TriangleAlert aria-hidden="true" />
+                <AlertTitle>
+                  {providersToCreate.length === 1
+                    ? 'This provider does not exist'
+                    : 'These providers do not exist'}
+                </AlertTitle>
+                <AlertDescription>
+                  <p>
+                    If the model is available, the next provider sync will create{' '}
+                    {providersToCreate.map((slug, index) => (
+                      <Fragment key={slug}>
+                        {index > 0 && ', '}
+                        <code className="font-mono">{slug}</code>
+                      </Fragment>
+                    ))}
+                    . To use an existing provider, check the slug for typos.
+                  </p>
+                </AlertDescription>
+              </Alert>
+            )}
 
             {editor.validationError && (
               <pre className="bg-destructive/10 text-destructive rounded-md p-3 text-sm whitespace-pre-wrap">

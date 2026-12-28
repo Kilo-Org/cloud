@@ -26,6 +26,12 @@ jest.mock('next/navigation', () => ({
   redirect: (url: string) => mockRedirect(url),
 }));
 
+// Wrapped so a test can prove a request without a credential never reads a signing secret.
+jest.mock('@kilocode/web-shared/lib/tokens', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/tokens');
+  return { ...actual, readKiloBearerSecret: jest.fn(actual.readKiloBearerSecret) };
+});
+
 // Wrapped so one test can present a stale replica row for the token admission read.
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/user/find-user-by-id');
@@ -101,6 +107,7 @@ import {
 } from '@kilocode/web-shared/tests/helpers/api-token.helper';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { readKiloBearerSecret } from '@kilocode/web-shared/lib/tokens';
 import { eq } from 'drizzle-orm';
 import { v5 as uuidv5 } from 'uuid';
 import jwt from 'jsonwebtoken';
@@ -109,6 +116,9 @@ import {
   KILO_GATEWAY_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { resolveGatewayCaller } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
+import { contextAuthRefusal } from '@kilocode/web-shared/lib/trpc/init';
+import { AuthContextError } from '@kilocode/web-shared/lib/trpc/transport';
+import { SessionCheckUnavailableError } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   KILO_TOKEN_MAX_LIFETIME_SECONDS,
@@ -124,6 +134,26 @@ import {
 
 // Same namespace UUID used in user.server.ts
 const USER_UUID_NAMESPACE = '6ba7b810-9dad-11d1-80b4-00c04fd430c8';
+
+const DEPLOYMENT_VARIABLES = ['VERCEL', 'VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
+
+function saveDeployment(): () => void {
+  const vercel = process.env.VERCEL;
+  const env = process.env.VERCEL_ENV;
+  const target = process.env.VERCEL_TARGET_ENV;
+  return () => {
+    if (vercel === '1') process.env.VERCEL = '1';
+    else delete process.env.VERCEL;
+    if (env === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = env;
+    if (target === undefined) delete process.env.VERCEL_TARGET_ENV;
+    else process.env.VERCEL_TARGET_ENV = target;
+  };
+}
+
+function useDevelopmentDeployment(): void {
+  for (const name of DEPLOYMENT_VARIABLES) delete process.env[name];
+}
 
 beforeEach(() => {
   mockHeaders.mockReset();
@@ -581,6 +611,14 @@ describe('getUserFromAuth', () => {
       if (caller.kind !== 'rejected') return;
       expect(caller.response).toBe(auth.authFailedResponse);
       expect(caller.response.status).toBe(503);
+      expect(caller.response.headers.get('retry-after')).toBe('60');
+      expect(auth.authorizationRefused).toBe(true);
+      expect(auth.credentialsRejected).toBe(false);
+      expect(auth.sessionCheckUnavailable).toEqual({ retryAfterSeconds: 60 });
+      const refusal = contextAuthRefusal(auth, null);
+      expect(refusal?.code).toBe('SERVICE_UNAVAILABLE');
+      expect(refusal?.cause).toBeInstanceOf(SessionCheckUnavailableError);
+      expect(refusal?.cause).not.toBeInstanceOf(AuthContextError);
       await expect(caller.response.json()).resolves.toEqual({
         success: false,
         error: 'Token verification unavailable',
@@ -600,6 +638,44 @@ describe('getUserFromAuth', () => {
     expect(result.user).toBeNull();
     expect(result.credentialsRejected).toBe(false);
     expect(result.authorizationRefused).toBe(false);
+  });
+
+  test.each(['Bearer anonymous', 'bEaReR anonymous'])(
+    'answers %j as no credential without decoding it or reading a signing secret',
+    async header => {
+      mockHeaders.mockResolvedValue(
+        new Headers({ authorization: header, cookie: 'next-auth.session-token=session' })
+      );
+      jest.mocked(readKiloBearerSecret).mockClear();
+      const decode = jest.spyOn(jwt, 'decode');
+
+      const result = await getUserFromAuth({
+        adminOnly: false,
+        expectedAudience: KILO_GATEWAY_AUDIENCE,
+      });
+
+      expect(result.user).toBeNull();
+      expect(result.authFailedResponse?.status).toBe(401);
+      await expect(result.authFailedResponse?.json()).resolves.toEqual({
+        success: false,
+        error: 'Unauthorized - authentication required',
+      });
+      expect(result.credentialsRejected).toBe(false);
+      expect(result.authorizationRefused).toBe(false);
+      expect(readKiloBearerSecret).not.toHaveBeenCalled();
+      expect(decode).not.toHaveBeenCalled();
+      expect(mockGetServerSession).not.toHaveBeenCalled();
+    }
+  );
+
+  test('refuses an anonymous bearer padded by an extra space as a presented credential', async () => {
+    mockHeaders.mockResolvedValue(new Headers({ authorization: 'Bearer  anonymous' }));
+
+    const result = await getUserFromAuth({ adminOnly: false });
+
+    expect(result.user).toBeNull();
+    expect(result.authFailedResponse?.status).toBe(401);
+    expect(result.credentialsRejected).toBe(true);
   });
 
   test('returns 401 when the session read throws on malformed cookies', async () => {
@@ -823,6 +899,7 @@ describe('getUserFromAuth', () => {
       const refused = await getUserFromAuth({ adminOnly: false });
       expect(refused.user).toBeNull();
       expect(refused.refusalReason).toBe('email_domain_blocked');
+      expect(refused.refusedAccount).toEqual({ id: user.id, email: user.google_user_email });
 
       const admitted = await getUserFromAuth({
         adminOnly: false,
@@ -853,6 +930,7 @@ describe('getUserFromAuth', () => {
     expect(refused.user).toBeNull();
     expect(refused.authorizationRefused).toBe(true);
     expect(refused.refusalReason).toBe('account_blocked');
+    expect(refused.refusedAccount).toEqual({ id: user.id, email: user.google_user_email });
 
     // The same admission the domain refusal gets: sign-out has to end the
     // session and delete the device's own token rows while the block stands.
@@ -938,6 +1016,7 @@ describe('getUserFromAuth', () => {
       can_manage_credits: false,
       can_export_api_request_logs: false,
       can_use_internal_read_proxy: false,
+      can_access_factory: false,
       api_token_pepper: 'primary-privilege-overlay-pepper',
     });
     mockHeaders.mockResolvedValue(
@@ -946,13 +1025,14 @@ describe('getUserFromAuth', () => {
       })
     );
     // The replica still shows every privilege flag; the primary row (the same
-    // row this fixture inserted) says all four are false.
+    // row this fixture inserted) says all are false.
     jest.mocked(findUserById).mockImplementationOnce(async () => ({
       ...user,
       can_view_sessions: true,
       can_manage_credits: true,
       can_export_api_request_logs: true,
       can_use_internal_read_proxy: true,
+      can_access_factory: true,
     }));
 
     const result = await getUserFromAuth({ adminOnly: false });
@@ -964,6 +1044,7 @@ describe('getUserFromAuth', () => {
       can_manage_credits: false,
       can_export_api_request_logs: false,
       can_use_internal_read_proxy: false,
+      can_access_factory: false,
     });
   });
 
@@ -1594,8 +1675,8 @@ describe('credential issuance authentication guards', () => {
   });
 
   test('treats a retired NextAuth cookie from captured request headers without ambient request APIs', async () => {
-    const originalSetting = process.env.UTS_BROWSER_SESSIONS;
-    process.env.UTS_BROWSER_SESSIONS = 'on';
+    const restoreDeployment = saveDeployment();
+    useDevelopmentDeployment();
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
       const requestHeaders = new Headers({
@@ -1617,14 +1698,13 @@ describe('credential issuance authentication guards', () => {
       expect(mockGetServerSession).not.toHaveBeenCalled();
     } finally {
       warn.mockRestore();
-      if (originalSetting === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-      else process.env.UTS_BROWSER_SESSIONS = originalSetting;
+      restoreDeployment();
     }
   });
 
   test('treats a retired NextAuth cookie from supplied request headers without ambient request APIs', async () => {
-    const originalSetting = process.env.UTS_BROWSER_SESSIONS;
-    process.env.UTS_BROWSER_SESSIONS = 'on';
+    const restoreDeployment = saveDeployment();
+    useDevelopmentDeployment();
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
       const requestHeaders = new Headers({
@@ -1647,8 +1727,7 @@ describe('credential issuance authentication guards', () => {
       expect(mockGetServerSession).not.toHaveBeenCalled();
     } finally {
       warn.mockRestore();
-      if (originalSetting === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-      else process.env.UTS_BROWSER_SESSIONS = originalSetting;
+      restoreDeployment();
     }
   });
 
@@ -3046,8 +3125,8 @@ describe('userOrRedirect', () => {
   });
 
   test('redirects a supplied retired NextAuth cookie to reconnect without reading ambient headers', async () => {
-    const originalSetting = process.env.UTS_BROWSER_SESSIONS;
-    process.env.UTS_BROWSER_SESSIONS = 'on';
+    const restoreDeployment = saveDeployment();
+    useDevelopmentDeployment();
     try {
       const requestHeaders = new Headers({
         'x-pathname': '/profile',
@@ -3063,8 +3142,7 @@ describe('userOrRedirect', () => {
       );
       expect(mockHeaders).not.toHaveBeenCalled();
     } finally {
-      if (originalSetting === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-      else process.env.UTS_BROWSER_SESSIONS = originalSetting;
+      restoreDeployment();
     }
   });
 

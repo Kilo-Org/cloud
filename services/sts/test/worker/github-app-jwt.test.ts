@@ -1,3 +1,7 @@
+import {
+  GITHUB_APP_JWT_BACKDATE_SECONDS,
+  GITHUB_APP_JWT_LIFETIME_SECONDS,
+} from '@kilocode/sts-contracts';
 import { exportPKCS8, generateKeyPair, jwtVerify } from 'jose';
 import { describe, expect, it } from 'vitest';
 import { importAppPrivateKey, signAppJwt } from '../../src/github/app-jwt';
@@ -53,5 +57,25 @@ describe('App private keys', () => {
     await expect(
       jwtVerify(jwt, pair.publicKey, { issuer: CLIENT_ID, algorithms: ['RS256'] })
     ).resolves.toMatchObject({ payload: { iss: CLIENT_ID } });
+  });
+
+  it('backdates iat and caps exp using the shared contract timing constants', async () => {
+    const now = 1_700_000_000_500;
+    const nowSeconds = Math.floor(now / 1000);
+    const pair = await generateKeyPair('RS256', { extractable: true });
+    const key = await importAppPrivateKey(await exportPKCS8(pair.privateKey));
+    const jwt = await signAppJwt(key!, CLIENT_ID, now);
+    const verified = await jwtVerify(jwt, pair.publicKey, {
+      issuer: CLIENT_ID,
+      algorithms: ['RS256'],
+      currentDate: new Date(now),
+    });
+    expect(verified.payload.iat).toBe(nowSeconds - GITHUB_APP_JWT_BACKDATE_SECONDS);
+    expect(verified.payload.iat).toBe(nowSeconds - 60);
+    expect(verified.payload.exp).toBe(nowSeconds + GITHUB_APP_JWT_LIFETIME_SECONDS);
+    expect(verified.payload.exp).toBe(nowSeconds + 540);
+    expect(verified.payload.exp! - verified.payload.iat!).toBe(
+      GITHUB_APP_JWT_BACKDATE_SECONDS + GITHUB_APP_JWT_LIFETIME_SECONDS
+    );
   });
 });

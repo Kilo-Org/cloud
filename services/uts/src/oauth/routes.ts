@@ -1,6 +1,7 @@
 import {
   UTS_APPS_PAGE_PATH,
   UTS_AUTHORIZE_PATH,
+  UTS_CHALLENGE_PATH,
   UTS_DEVICE_AUTHORIZATION_PATH,
   UTS_DEVICE_DECISION_PATH,
   UTS_DEVICE_SIGN_OUT_PATH,
@@ -8,6 +9,7 @@ import {
   UTS_END_SESSION_PATH,
   UTS_INTROSPECT_PATH,
   UTS_PAR_PATH,
+  UTS_REGISTRATION_PATH,
   UTS_PASSKEY_OPTIONS_PATH,
   UTS_PASSKEY_STEP_UP_PATH,
   UTS_PASSKEY_VERIFY_PATH,
@@ -26,12 +28,10 @@ import type { AccessTokenKeys } from '../account/bearer';
 import { shardAccessTokenKeys } from '../signer-keys';
 import { type AttestationService, attestationService } from '../attest/gate';
 import { attestationAccess } from '../attest/store';
+import { handleAttestationChallenge } from '../attest/challenge';
 import { type ClientAttesters, clientAttesters } from '../attest/client-attestation';
-import { webClientKeys } from '../bff/client-auth';
-import type { WebClientDeps } from '../bff/deps';
-import type { HandleWindows } from '../bff/limits';
+import { type WebClientDeps, createWebClientDeps, sealKeyFromStatus } from '../bff/deps';
 import { handleBrowserSessionRequest, isBrowserSessionPath } from '../bff/routes';
-import { webSessionAccess } from '../bff/store';
 import { handleWebClientToken } from '../bff/token';
 import type { Env, UtsConfig } from '../env';
 import type { ExchangeService } from '../exchange/endpoint';
@@ -41,8 +41,10 @@ import type { GrantsAccess } from '../grants/store';
 import { createIdentityStoreSession, withIdentityStore } from '../db/client';
 import { handleHomeWidgetExchange } from '../home-widget/exchange';
 import {
+  handleClientCredentialsGrant,
   handleIdJagGrant,
   handleWorkloadOidcGrant,
+  serviceAccountStatus,
   type WorkloadOidcStoreAccess,
 } from '../oidc-exchange/http-handler';
 import type { MintOptions } from '../http';
@@ -50,11 +52,12 @@ import { delegationPepper, runtimeDelegations } from '../exchange/delegations';
 import { type FeedPublish, feedPublisher } from '../revocation/publish';
 import type { UtsSecrets } from '../secrets';
 import type { ScopeRegistry } from '../scopes/policy';
+import { resolvePersonalDomainSsoMode } from '../grants/personal-domain-sso-mode';
 import type { SignInDeps } from '../signin/deps';
 import type { SignInAccess } from '../signin/store';
 import { type DeviceDeps, handleDeviceAuthorization } from '../signin/device/authorization';
 import { deviceCodeGrant } from '../signin/device/grant';
-import { isDeviceFlow, newContinuation } from '../signin/device/continuation';
+import { DEVICE_FLOW_PARAM, isDeviceFlow, newContinuation } from '../signin/device/continuation';
 import { normalizeUserCode, userCodeSecret } from '../signin/device/user-code';
 import {
   handleDeviceDecision,
@@ -86,7 +89,7 @@ import {
   handleSecretCrudConfirmStart,
 } from '../signin/secret-crud-confirm';
 import { logMisconfigured, signInConfigFor } from '../signin/providers/config';
-import { ssoConnectionCard, ssoConnectionOf, ssoDispatchOf } from '../signin/providers/flow-store';
+import { ssoConnectionOf, ssoDispatchOf } from '../signin/providers/flow-store';
 import { handleProviderRequest } from '../signin/providers/routes';
 import { providerSignInAccess } from '../signin/providers/store';
 import { handleSsoRequest } from '../signin/sso/routes';
@@ -100,6 +103,7 @@ import {
   type ThirdPartyClientsDeps,
   thirdPartyClients,
 } from '../third-party/clients';
+import { clientRegistrationBudget, handleClientRegistration } from '../third-party/register';
 import { consentStep, handleAppsPage } from '../third-party/consent';
 import { clientMetadataFetchBudget } from '../third-party/metadata';
 import { type ThirdPartyAccess, thirdPartyAccess } from '../third-party/store';
@@ -113,9 +117,13 @@ import {
 } from '../sso-authority/sts';
 import {
   type IdTokenSignerAccess,
+  type LogoutTokenSignerAccess,
+  type SignWithIdTokenAccess,
   type SignerAccess,
   idTokenSignerAccess,
+  logoutTokenSignerAccess,
   signerAccess,
+  signerWithIdTokenAccess,
 } from '../token/mint';
 import {
   securityPrincipalResolver,
@@ -124,6 +132,11 @@ import {
 import { workSources } from '../workflow-grants/work-source-store';
 import { classifyFailure, temporarilyUnavailable } from './errors';
 import { type AuthorizationHandoff, handleAuthorize } from './authorize';
+import {
+  type BackchannelLogoutKickDeps,
+  type BackchannelLogoutOutboxAccess,
+  backchannelLogoutOutboxAccess,
+} from './backchannel-logout-outbox';
 import { handleEndSession } from './end-session';
 import { handleIntrospect } from './introspect';
 import { handlePushedAuthorization } from './par';
@@ -179,6 +192,13 @@ export type OAuthDeps = {
    * signer for it: an OIDC code exchange then fails closed.
    */
   signIdToken?: IdTokenSignerAccess;
+  /** Signs the access tokens and OIDC ID token of an authorization_code exchange in one RPC. */
+  signWithIdToken?: SignWithIdTokenAccess;
+  /** Signs OIDC Back-Channel Logout Tokens (`logout+jwt`) on session end. */
+  signLogoutToken?: LogoutTokenSignerAccess;
+  /** Durable outbox access for immediate post-logout delivery kicks. */
+  backchannelOutbox?: BackchannelLogoutOutboxAccess;
+  waitUntil?: (promise: Promise<unknown>) => void;
   /** The signer key set, which checks the `id_token_hint` of `/logout` (src/oauth/end-session). */
   signerKeys: AccessTokenKeys;
   /** The scope registry the endpoints enforce: `UTS_SCOPE_REGISTRY` in every deployed Worker. */
@@ -226,9 +246,6 @@ export type OAuthDeps = {
 /** The OAuth endpoints are served only where the identity store is bound. */
 export type OAuthService = { kind: 'unprovisioned' } | { kind: 'ready'; deps: OAuthDeps };
 
-/** The browser-session API's per-handle call windows, per isolate (src/bff/limits.ts). */
-const handleWindows: HandleWindows = new Map();
-
 /**
  * Turns the sign-in pages' hand-off into the one the authorization endpoint uses. The deployed
  * entry uses it as is; only the development entry wraps it (src/dev.ts).
@@ -241,6 +258,7 @@ export type HandoffChoice = (signInPages: AuthorizationHandoff) => Authorization
  */
 const metadataFailures: ThirdPartyClientsDeps['failures'] = new Map();
 const metadataBudget = clientMetadataFetchBudget();
+const registrationBudget = clientRegistrationBudget();
 const exchangeWindows = newExchangeWindows();
 
 /** Per isolate: the denied-row times of refused token grants (src/oauth/refusals.ts). */
@@ -284,26 +302,33 @@ export function oauthService(
     );
   const orgs = memoizeOrgsDirectory(freshOrgs);
   const ports: AuthorityPorts = { orgs, sso };
-  const thirdParty = thirdPartyAccess(binding.connectionString, ctx, freshOrgs, sso);
+  const thirdParty = thirdPartyAccess(binding.connectionString, ctx, freshOrgs, sso, session);
+  const personalDomainSsoMode = resolvePersonalDomainSsoMode(config.personalDomainSsoMode);
   const signInOptions = {
     freshSso: liveSso,
     freshOrgs,
-    personalDomainSsoMode: config.personalDomainSsoMode ?? 'observe',
+    personalDomainSsoMode,
   };
   const signInStore = signInAccess(binding.connectionString, ctx, sso, signInOptions, session);
-  const methodStore = providerSignInAccess(binding.connectionString, ctx, sso, {
-    freshSso: liveSso,
-    orgs: freshOrgs,
-    ...(options.orgsDirectory === undefined
-      ? {
-          signInOrgAdmission: stsSignInOrgAdmission(env.STS, config, ctx, () =>
-            brokerProofFromEnv(env, 'uts', config.environment)
-          ),
-        }
-      : {}),
-  });
+  const methodStore = providerSignInAccess(
+    binding.connectionString,
+    ctx,
+    sso,
+    {
+      freshSso: liveSso,
+      orgs: freshOrgs,
+      ...(options.orgsDirectory === undefined
+        ? {
+            signInOrgAdmission: stsSignInOrgAdmission(env.STS, config, ctx, () =>
+              brokerProofFromEnv(env, 'uts', config.environment)
+            ),
+          }
+        : {}),
+    },
+    session
+  );
 
-  const signupJa4 = signupJa4Access(binding.connectionString, ctx);
+  const signupJa4 = signupJa4Access(binding.connectionString, ctx, session);
   const handoff = options.authorizationHandoff;
   const publish = feedPublisher(env, config, ctx);
   const buildSecretDeps = async (): Promise<SecretDeps> => {
@@ -322,6 +347,8 @@ export function oauthService(
     const signIn: SignInDeps = {
       config,
       signIn: signInStore,
+      withStoreScope: work => session.scope(work),
+      releaseStore: () => session.release(),
       secretCrudChallenge: secretCrudChallengeLookup(env.STS, () =>
         brokerProofFromEnv(env, 'uts', config.environment)
       ),
@@ -329,6 +356,7 @@ export function oauthService(
         config,
         settings,
         store: methodStore,
+        background: work => ctx.waitUntil(session.track(work)),
         signupJa4,
         resolve,
         create,
@@ -337,7 +365,6 @@ export function oauthService(
         // approval page asks it only where it will offer the SSO recovery.
         ssoStartAvailable: async domain => (await ssoConnectionOf(liveSso, domain)) !== undefined,
         ssoDispatchOf: domain => ssoDispatchOf(sso, domain),
-        ssoConnectionCard: connectionId => ssoConnectionCard(liveSso, connectionId),
         ssoAuthorityOf: connectionId => ssoAuthorityForConnection(liveSso, connectionId),
         ...(geoHashKey === undefined ? {} : { clientGeoHashKey: geoHashKey }),
         ...(settings.mail.status === 'on'
@@ -393,6 +420,9 @@ export function oauthService(
                 userCodeSecret: secret.secret,
                 scopes,
                 thirdParty: { clients: service.deps.clients, store: thirdParty },
+                grants: service.deps.grants,
+                clientAttesters: service.deps.clientAttesters,
+                dpopNonce: service.deps.dpopNonce,
               },
             }
           : { status: secret.status },
@@ -410,7 +440,7 @@ export function oauthService(
     dpopNonceState ??= readDpopNonce(env, config);
     return dpopNonceState;
   };
-  const grantOptions = { personalDomainSsoMode: config.personalDomainSsoMode ?? 'observe' };
+  const grantOptions = { personalDomainSsoMode };
   const service: Extract<OAuthService, { kind: 'ready' }> = {
     kind: 'ready',
     deps: {
@@ -427,28 +457,34 @@ export function oauthService(
       },
       sign: signer,
       signIdToken: idTokenSignerAccess(env, config, ctx),
+      ...(options.signer === null
+        ? { signWithIdToken: signerWithIdTokenAccess(env, config, ctx) }
+        : {}),
+      signLogoutToken: logoutTokenSignerAccess(env, config, ctx),
+      backchannelOutbox: backchannelLogoutOutboxAccess(binding.connectionString, ctx),
+      waitUntil: promise => ctx.waitUntil(promise),
       signerKeys: shardAccessTokenKeys(env, config),
       scopes,
       publish,
       workloadOidc: work => withIdentityStore(binding.connectionString, ctx, work),
       tickets: {
         config,
-        tickets: ticketAccess(binding.connectionString, ctx, ports, config.personalDomainSsoMode),
+        tickets: ticketAccess(binding.connectionString, ctx, ports, personalDomainSsoMode),
         dpopNonce,
       },
       clientAttesters: () => clientAttesters(env),
-      web: {
+      web: createWebClientDeps({
+        env,
         config,
-        keys: () => webClientKeys(env),
-        sessions: webSessionAccess(binding.connectionString, ctx, ports),
+        connectionString: binding.connectionString,
+        ctx,
+        ports,
         sign: signer,
         scopes,
         publish,
-        windows: handleWindows,
-        now: Date.now,
         // Only `method-add` reads it, so every other browser-session call never waits for STS.
         sealKey: async () => sealKeyOf((await service.deps.secretDeps()).signIn.methods),
-      },
+      }),
       clients: thirdPartyClients({
         store: thirdParty,
         fetcher: options.metadataFetcher,
@@ -457,6 +493,7 @@ export function oauthService(
         budget: metadataBudget,
         fetchRetryAfter: address => anonymousWriteRetryAfter(address, 'client_metadata_fetch'),
         publish,
+        releaseStore: () => session.release(),
       }),
       thirdParty,
       exchange:
@@ -473,7 +510,9 @@ export function oauthService(
               now: Date.now,
               get work() {
                 return {
-                  store: workSources(binding.connectionString, ctx, ports),
+                  store: workSources(binding.connectionString, ctx, ports, {
+                    personalDomainSsoMode,
+                  }),
                   resolvePrincipal: securityPrincipalResolver(env.STS, config, ctx, () =>
                     brokerProofFromEnv(env, 'uts', config.environment)
                   ),
@@ -484,7 +523,7 @@ export function oauthService(
               },
               runtime: {
                 store: runtimeDelegations(binding.connectionString, ctx, ports, {
-                  personalDomainSsoMode: config.personalDomainSsoMode ?? 'observe',
+                  personalDomainSsoMode,
                 }),
                 pepper: (id: string) => delegationPepper(secrets, id),
                 publish,
@@ -583,6 +622,8 @@ export function isOAuthPath(pathname: string): boolean {
     pathname === UTS_TOKEN_PATH ||
     pathname === UTS_REVOKE_PATH ||
     pathname === UTS_INTROSPECT_PATH ||
+    pathname === UTS_REGISTRATION_PATH ||
+    pathname === UTS_CHALLENGE_PATH ||
     pathname === UTS_TICKETS_PATH ||
     pathname === UTS_END_SESSION_PATH ||
     isBrowserSessionPath(pathname) ||
@@ -596,10 +637,7 @@ export function isOAuthPath(pathname: string): boolean {
  * retryable 503.
  */
 function sealKeyOf(methods: SignInMethods): SealKey | undefined {
-  if (methods.emailHashKey !== undefined) return { status: 'on', key: methods.emailHashKey };
-  return methods.settings.emailHashKey.status === 'unavailable'
-    ? { status: 'unavailable' }
-    : undefined;
+  return sealKeyFromStatus(methods.settings.emailHashKey.status, methods.emailHashKey);
 }
 
 /** The response for an endpoint, or null when `pathname` names none that is served. */
@@ -630,8 +668,8 @@ async function handleDpopEndpoint(
         ...deps,
         deviceCodeGrant: async () => (await deps.secretDeps()).device,
         attestation: async () => (await deps.secretDeps()).attestation,
-        webClient: (tokenRequest, grantType, params) =>
-          handleWebClientToken(tokenRequest, grantType, params, deps.web),
+        webClient: (tokenRequest, grantType, params, authenticated) =>
+          handleWebClientToken(tokenRequest, grantType, params, deps.web, authenticated),
         homeWidgetGrant: (tokenRequest, params) =>
           handleHomeWidgetExchange(tokenRequest, params, deps),
         ...(deps.workloadOidc
@@ -650,6 +688,17 @@ async function handleDpopEndpoint(
                   deps,
                   deps.workloadOidc as WorkloadOidcStoreAccess
                 ),
+              clientCredentialsGrant: (tokenRequest, params) =>
+                handleClientCredentialsGrant(
+                  tokenRequest,
+                  params,
+                  deps,
+                  deps.workloadOidc as WorkloadOidcStoreAccess
+                ),
+              workloadOidcExchange: {
+                withStore: deps.workloadOidc as WorkloadOidcStoreAccess,
+                isServiceAccountActive: serviceAccountStatus(deps),
+              },
             }
           : {}),
       });
@@ -668,6 +717,23 @@ async function handleOtherOAuthRequest(
   deps: OAuthDeps
 ): Promise<Response | null> {
   if (pathname === UTS_REVOKE_PATH) return await handleRevoke(request, deps);
+  if (pathname === UTS_CHALLENGE_PATH) {
+    return await handleAttestationChallenge(request, {
+      clientAttesters: deps.clientAttesters,
+      dpopNonce: deps.dpopNonce,
+    });
+  }
+  if (pathname === UTS_REGISTRATION_PATH) {
+    return await handleClientRegistration(request, {
+      store: deps.thirdParty,
+      budget: registrationBudget,
+    });
+  }
+  const backchannel: BackchannelLogoutKickDeps = {
+    ...(deps.signLogoutToken !== undefined ? { signLogoutToken: deps.signLogoutToken } : {}),
+    ...(deps.backchannelOutbox !== undefined ? { backchannelOutbox: deps.backchannelOutbox } : {}),
+    ...(deps.waitUntil !== undefined ? { waitUntil: deps.waitUntil } : {}),
+  };
   if (pathname === UTS_END_SESSION_PATH) {
     return await handleEndSession(request, {
       config: deps.config,
@@ -675,6 +741,7 @@ async function handleOtherOAuthRequest(
       clients: deps.clients,
       signInStore: deps.signInStore,
       publish: deps.publish,
+      ...backchannel,
     });
   }
   if (!readsSecrets(pathname)) {
@@ -699,6 +766,8 @@ async function handleOtherOAuthRequest(
     signIn: signIn.signIn,
     methods: signIn.methods,
     attestation: secret.attestation,
+    ...(signIn.withStoreScope === undefined ? {} : { withStoreScope: signIn.withStoreScope }),
+    ...(signIn.releaseStore === undefined ? {} : { releaseStore: signIn.releaseStore }),
   });
   if (native !== null) return native;
   const signInMethod =
@@ -711,23 +780,33 @@ async function handleOtherOAuthRequest(
   switch (pathname) {
     case UTS_SIGNED_IN_PATH:
       return await handleSignedInPage(request, signIn);
-    case UTS_AUTHORIZE_PATH:
-      return await handleAuthorize(request, {
+    case UTS_AUTHORIZE_PATH: {
+      const authorize = () =>
+        handleAuthorize(request, {
+          ...deps,
+          ...secret,
+          ...(sealKey === undefined ? {} : { sealKey }),
+        });
+      // Only a GET may reuse the request's connection across the hand-off and issueCode phases:
+      // a POST consent form makes outbound STS/Web calls (organization membership,
+      // service-account creation, SSO starts) with no release hook, so it keeps dedicated
+      // per-operation connections.
+      return await (request.method === 'GET' && deps.withStoreScope !== undefined
+        ? deps.withStoreScope(authorize)
+        : authorize());
+    }
+    case UTS_PAR_PATH:
+      return await handlePushedAuthorization(request, {
         ...deps,
         ...secret,
         ...(sealKey === undefined ? {} : { sealKey }),
       });
-    case UTS_PAR_PATH:
-      // Served only where pushed requests can be sealed, as the metadata lists it.
-      if (sealKey === undefined) return null;
-      if (sealKey.status === 'unavailable') return temporarilyUnavailable();
-      return await handlePushedAuthorization(request, { ...deps, ...secret }, sealKey.key);
     case UTS_PASSKEY_VERIFY_PATH:
       return await handlePasskeyVerify(request, signIn);
     case UTS_PASSKEY_STEP_UP_PATH:
       return await handlePasskeyStepUpPage(request, signIn);
     case UTS_SWITCH_ACCOUNT_PATH:
-      return await handleSwitchAccount(request, signIn, deps.publish);
+      return await handleSwitchAccount(request, signIn, deps.publish, backchannel);
     case UTS_PASSKEYS_PAGE_PATH:
       return await handlePasskeysPage(request, signIn);
     case UTS_SECRET_CRUD_CONFIRM_PATH:
@@ -776,10 +855,10 @@ async function handleOtherOAuthRequest(
               },
             });
           }
-          const flow = url.searchParams.get('flow');
+          const flow = url.searchParams.get(DEVICE_FLOW_PARAM);
           if (flow !== null && isDeviceFlow(flow)) {
             return withReferrer(
-              unavailablePage(true, `${UTS_DEVICE_VERIFICATION_PATH}?flow=${flow}`)
+              unavailablePage(true, `${UTS_DEVICE_VERIFICATION_PATH}?${DEVICE_FLOW_PARAM}=${flow}`)
             );
           }
           return withReferrer(unavailablePage(true, UTS_DEVICE_VERIFICATION_PATH));
@@ -794,7 +873,7 @@ async function handleOtherOAuthRequest(
       return device === null ? null : await handleDeviceDecision(request, device.pages);
     }
     case UTS_DEVICE_SIGN_OUT_PATH:
-      return await handleDeviceSignOut(request, signIn, deps.publish);
+      return await handleDeviceSignOut(request, signIn, deps.publish, backchannel);
     default:
       return null;
   }

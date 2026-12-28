@@ -664,8 +664,10 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
           org === null ? [ANCHOR_SESSION_ID] : [ANCHOR_SESSION_ID, org]
         )
       );
-      expect(mockLegacyMint.mock.calls).toEqual(
-        Array.from({ length: numLegacyReads }, () => [
+      // All reads share this caller's request headers, so the request-scoped
+      // control-token memo mints once for the canonical tenant.
+      expect(mockLegacyMint.mock.calls).toEqual([
+        [
           user,
           'cloud-agent-next',
           {
@@ -673,8 +675,8 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
             organizationId: org ?? undefined,
             tokenSource: 'cloud-agent',
           },
-        ])
-      );
+        ],
+      ]);
     }
   );
 
@@ -686,7 +688,10 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
     ).resolves.toBeNull();
     await expect(
       caller.getWithRuntimeState({ session_id: ANCHOR_KILO_SESSION_ID })
-    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    ).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+      message: 'You do not have access to this session',
+    });
     await expect(
       caller.getSession({ cloudAgentSessionId: ANCHOR_SESSION_ID })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });

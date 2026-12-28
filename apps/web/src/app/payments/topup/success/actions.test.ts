@@ -12,6 +12,15 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { fetchTopUpTransactionForStripeSession } from './actions';
 import { invalidateTopUpSessionCache } from './session-lookup';
+import type * as CounterRedisModule from '@/tests/helpers/counter-redis.helper';
+import { counterRedis } from '@/tests/helpers/counter-redis.helper';
+
+jest.mock('@kilocode/web-shared/lib/redis', () => ({
+  getRedisClient: () =>
+    jest
+      .requireActual<typeof CounterRedisModule>('@/tests/helpers/counter-redis.helper')
+      .counterRedis.getClient(),
+}));
 
 jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
   const stripeMock = {
@@ -82,6 +91,7 @@ async function insertLedgerRow(params: {
 
 beforeEach(() => {
   invalidateTopUpSessionCache();
+  counterRedis.reset();
   stripeMock.checkout.sessions.retrieve.mockReset();
   mockedGetUserFromAuth.mockReset();
 });
@@ -165,6 +175,129 @@ describe('fetchTopUpTransactionForStripeSession', () => {
 
     await expect(fetchTopUpTransactionForStripeSession('cs_test_1')).resolves.toEqual({
       status: 'unavailable',
+    });
+  });
+
+  it('hides a personal purchase from a credential signed for an organization, cached or not', async () => {
+    const buyer = await insertTestUser();
+    const organization = await createTestOrganization('Signed org', buyer.id, 0);
+    stripeMock.checkout.sessions.retrieve.mockResolvedValue(
+      makeSession({ metadata: { kiloUserId: buyer.id }, paymentIntentId: 'pi_test_signed' })
+    );
+    const lookUpAs = (signedOrganizationId?: string) => {
+      mockedGetUserFromAuth.mockResolvedValue({
+        user: buyer,
+        authFailedResponse: null,
+        ...(signedOrganizationId === undefined ? {} : { signedOrganizationId }),
+      });
+      return fetchTopUpTransactionForStripeSession('cs_test_1');
+    };
+
+    await expect(lookUpAs(organization.id)).resolves.toEqual({ status: 'unavailable' });
+    // The refusal is about the credential, so the buyer's own session still resolves it.
+    await expect(lookUpAs()).resolves.toEqual({ status: 'pending' });
+    await expect(lookUpAs(organization.id)).resolves.toEqual({ status: 'unavailable' });
+  });
+
+  it('asks Stripe once about a checkout the caller can never resolve', async () => {
+    const buyer = await insertTestUser();
+    const caller = await insertTestUser();
+    mockedGetUserFromAuth.mockResolvedValue({ user: caller, authFailedResponse: null });
+    stripeMock.checkout.sessions.retrieve.mockImplementation(async (id: string) => {
+      if (id === 'cs_test_foreign') return makeSession({ id, metadata: { kiloUserId: buyer.id } });
+      throw new Stripe.errors.StripeInvalidRequestError({
+        type: 'invalid_request_error',
+        code: 'resource_missing',
+        message: 'No such checkout.session',
+      });
+    });
+
+    for (const id of ['cs_test_foreign', 'cs_test_missing']) {
+      for (let poll = 0; poll < 3; poll++) {
+        await expect(fetchTopUpTransactionForStripeSession(id)).resolves.toEqual({
+          status: 'unavailable',
+        });
+      }
+    }
+    expect(stripeMock.checkout.sessions.retrieve).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    [
+      'authentication',
+      new Stripe.errors.StripeAuthenticationError({
+        type: 'authentication_error',
+        message: 'Invalid API key provided',
+      }),
+    ],
+    [
+      'permission',
+      new Stripe.errors.StripePermissionError({
+        type: 'invalid_request_error',
+        message: 'The provided key does not have the required permissions',
+      }),
+    ],
+  ])('finds the purchase once a Stripe %s fault on our side recovers', async (_label, fault) => {
+    const buyer = await insertTestUser();
+    mockedGetUserFromAuth.mockResolvedValue({ user: buyer, authFailedResponse: null });
+    const transactionId = await insertLedgerRow({
+      kiloUserId: buyer.id,
+      organizationId: null,
+      stripePaymentId: 'pi_test_recovered',
+    });
+    stripeMock.checkout.sessions.retrieve.mockRejectedValueOnce(fault).mockResolvedValue(
+      makeSession({
+        metadata: { kiloUserId: buyer.id },
+        paymentIntentId: 'pi_test_recovered',
+      })
+    );
+
+    await expect(fetchTopUpTransactionForStripeSession('cs_test_1')).resolves.toEqual({
+      status: 'pending',
+    });
+    await expect(fetchTopUpTransactionForStripeSession('cs_test_1')).resolves.toEqual({
+      status: 'found',
+      transaction: { id: transactionId, organizationId: null, amountMicrodollars: 20_000_000 },
+    });
+  });
+
+  it('caps the Stripe lookups one account can cause, and not another account', async () => {
+    const caller = await insertTestUser();
+    const other = await insertTestUser();
+    mockedGetUserFromAuth.mockResolvedValue({ user: caller, authFailedResponse: null });
+    stripeMock.checkout.sessions.retrieve.mockImplementation(async (id: string) =>
+      makeSession({ id, metadata: { kiloUserId: 'someone-else' } })
+    );
+
+    for (let index = 0; index < 30; index++) {
+      await fetchTopUpTransactionForStripeSession(`cs_test_scan${index}`);
+    }
+    await expect(fetchTopUpTransactionForStripeSession('cs_test_scan30')).resolves.toEqual({
+      status: 'pending',
+    });
+    expect(stripeMock.checkout.sessions.retrieve).toHaveBeenCalledTimes(30);
+
+    mockedGetUserFromAuth.mockResolvedValue({ user: other, authFailedResponse: null });
+    await fetchTopUpTransactionForStripeSession('cs_test_scan30');
+    expect(stripeMock.checkout.sessions.retrieve).toHaveBeenCalledTimes(31);
+  });
+
+  it('still shows a purchase to its buyer while the limiter is down', async () => {
+    counterRedis.takeDown();
+    const buyer = await insertTestUser();
+    mockedGetUserFromAuth.mockResolvedValue({ user: buyer, authFailedResponse: null });
+    const transactionId = await insertLedgerRow({
+      kiloUserId: buyer.id,
+      organizationId: null,
+      stripePaymentId: 'pi_test_limiter_down',
+    });
+    stripeMock.checkout.sessions.retrieve.mockResolvedValue(
+      makeSession({ metadata: { kiloUserId: buyer.id }, paymentIntentId: 'pi_test_limiter_down' })
+    );
+
+    await expect(fetchTopUpTransactionForStripeSession('cs_test_1')).resolves.toEqual({
+      status: 'found',
+      transaction: { id: transactionId, organizationId: null, amountMicrodollars: 20_000_000 },
     });
   });
 

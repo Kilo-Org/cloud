@@ -25,7 +25,21 @@ jest.mock('@/lib/glanceable-agents-snapshot-server', () => ({
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
     query: { kilocode_users: { findFirst: jest.fn() } },
-    select: () => ({ from: () => ({ where: async () => [] }) }),
+    select: () => ({
+      from: () => ({
+        where: async () => [],
+        leftJoin: () => ({
+          leftJoin: () => ({ leftJoinLateral: async () => [] }),
+        }),
+      }),
+    }),
+    selectDistinct: () => ({
+      from: () => ({
+        where: () => ({
+          as: () => ({ sessionId: 'followed_sessions.session_id' }),
+        }),
+      }),
+    }),
   },
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
@@ -34,6 +48,19 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 }));
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
   generateBoundedInternalServiceToken: async () => 'test-token',
+}));
+jest.mock('@/lib/session-ingest-web-request', () => ({
+  assertSessionIngestWebDestination: () => {},
+  sessionIngestWebRequest: async (path: string) => ({
+    url: `https://ingest.example.test${path}`,
+    init: {
+      headers: {
+        Authorization: 'Bearer test-token',
+        'x-kilo-service-authorization': 'Bearer fixture-sts-service',
+      },
+      redirect: 'error' as const,
+    },
+  }),
 }));
 jest.mock('@/lib/bounded-service-fetch', () => ({
   ...jest.requireActual('@/lib/bounded-service-fetch'),
@@ -64,11 +91,11 @@ function ingestResponse(status: number, refusalId?: string, redirected = false):
   return response;
 }
 
-function request(): NextRequest {
+function request(body: unknown = { userId: 'oauth/user-1', organizationId: 'org-1' }): NextRequest {
   return new NextRequest('https://app.example.test/api/internal/glanceable-agents-snapshot', {
     method: 'POST',
     headers: { 'x-internal-secret': 'glanceable-snapshot-secret' },
-    body: JSON.stringify({ userId: 'oauth/user-1', organizationId: 'org-1' }),
+    body: JSON.stringify(body),
   });
 }
 
@@ -111,6 +138,19 @@ describe('POST /api/internal/glanceable-agents-snapshot', () => {
   });
 
   afterEach(() => jest.restoreAllMocks());
+
+  it.each([
+    ['an unknown property', { userId: 'oauth/user-1', organizationId: 'org-1', extra: true }],
+    ['an empty user id', { userId: '', organizationId: 'org-1' }],
+    ['an empty organization id', { userId: 'oauth/user-1', organizationId: '' }],
+  ])('answers 400 for %s', async (_label, body) => {
+    const response = await POST(request(body));
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'Invalid body' });
+    expect(mockedAccess).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
 
   it('publishes a complete snapshot and counts it once', async () => {
     const now = Date.now();
@@ -268,8 +308,10 @@ describe('POST /api/internal/glanceable-agents-snapshot', () => {
 
   it.each([
     { reason: 'http_error' as const, status: 500 },
+    { reason: 'http_error' as const, status: null },
     { reason: 'transport_error' as const, status: null },
     { reason: 'timeout' as const, status: null },
+    { reason: 'credential_unavailable' as const, status: null },
     { reason: 'summaries_unavailable' as const, status: null },
   ])(
     'answers 503 and warns once for a retryable hosted summaries failure ($reason)',
@@ -305,6 +347,8 @@ describe('POST /api/internal/glanceable-agents-snapshot', () => {
     { reason: 'rejected' as const, status: 403 },
     { reason: 'http_error' as const, status: 403 },
     { reason: 'sender_refused' as const, status: null },
+    { reason: 'unconfigured' as const, status: null },
+    { reason: 'invalid_response' as const, status: 200 },
   ])(
     'rethrows a non-retryable hosted summaries failure ($reason) at error level',
     async ({ reason, status }) => {
@@ -324,14 +368,14 @@ describe('POST /api/internal/glanceable-agents-snapshot', () => {
   it.each([
     { blocked_at: new Date(0).toISOString(), blocked_reason: null },
     { blocked_at: null, blocked_reason: 'test block' },
-  ])('returns a generic 500 and warns once for a blocked account (%j)', async account => {
+  ])('returns a generic 403 and warns once for a blocked account (%j)', async account => {
     const refusalId = crypto.randomUUID();
     mockFetch.mockResolvedValue(ingestResponse(401, refusalId));
     mockAccountLookup.mockResolvedValue(account);
 
     const response = await POST(request());
 
-    expect(response.status).toBe(500);
+    expect(response.status).toBe(403);
     expect(await response.text()).toBe('');
     expect([...response.headers]).toEqual([]);
     expect(mockAccountLookup).toHaveBeenCalledTimes(1);
@@ -348,7 +392,7 @@ describe('POST /api/internal/glanceable-agents-snapshot', () => {
         upstreamStatus: 401,
         refusalId,
         classification: 'account_blocked',
-        status: 500,
+        status: 403,
       })
     );
     expect(console.error).not.toHaveBeenCalled();

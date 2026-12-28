@@ -1,5 +1,7 @@
 import * as Sentry from '@sentry/react-native';
 
+import { SENTRY_BASE_OPTIONS } from '@/lib/sentry-dsn';
+
 // Performance tracing (TTID/TTFD, app start) must not run before the user
 // accepts consent. Session replay, JS profiling, error screenshots, and
 // view-hierarchy capture stay disabled even when optional consent is granted
@@ -29,8 +31,8 @@ export function sentryOptionsForConsent(optionalConsented: boolean): SentryConse
       replaysOnErrorSampleRate: 0,
       tracesSampleRate: 0,
       profilesSampleRate: 0,
-      attachScreenshot: false,
-      attachViewHierarchy: false,
+      attachScreenshot: SENTRY_BASE_OPTIONS.attachScreenshot,
+      attachViewHierarchy: SENTRY_BASE_OPTIONS.attachViewHierarchy,
     };
   }
 
@@ -39,8 +41,8 @@ export function sentryOptionsForConsent(optionalConsented: boolean): SentryConse
     replaysOnErrorSampleRate: 0,
     tracesSampleRate: CONSENTED_TRACES_SAMPLE_RATE,
     profilesSampleRate: 0,
-    attachScreenshot: false,
-    attachViewHierarchy: false,
+    attachScreenshot: SENTRY_BASE_OPTIONS.attachScreenshot,
+    attachViewHierarchy: SENTRY_BASE_OPTIONS.attachViewHierarchy,
   };
 }
 

@@ -1,3 +1,4 @@
+import { WEB_SEARCH_MAX_SEARCHES_PER_QUESTION } from '@kilocode/app-shared/tool-detail';
 import { Context } from 'effect';
 
 /**
@@ -13,7 +14,7 @@ import { Context } from 'effect';
  * the exhausted-budget stop for a transient stall. When every search stalls, the
  * attempt cap bounds the question instead.
  */
-export const MAX_SEARCHES_PER_QUESTION = 5;
+export const MAX_SEARCHES_PER_QUESTION = WEB_SEARCH_MAX_SEARCHES_PER_QUESTION;
 
 /**
  * How many web searches one question may send, answered or not. A model whose

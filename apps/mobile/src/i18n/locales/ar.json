@@ -215,7 +215,8 @@
         "links": "الروابط",
         "images": "الصور"
       }
-    }
+    },
+    "deleteTitle": "حذف {{label}}؟"
   },
   "language": {
     "restarting": "جارٍ إعادة التشغيل لتطبيق اللغة",
@@ -245,10 +246,6 @@
     "codeArrivalHint": "إذا كان هذا العنوان مؤهلًا لتسجيل الدخول، فسيصل الرمز خلال دقيقة.",
     "verifyCode": "التحقق من الرمز",
     "resendCode": "إعادة إرسال الرمز",
-    "termsPrefix": "بالمتابعة، توافق على ",
-    "termsInSentence": "شروط الخدمة",
-    "termsConnector": " و",
-    "termsSuffix": ".",
     "moreSignInOptions": "المزيد من خيارات تسجيل الدخول",
     "passkeyCancelled": "تم إلغاء تسجيل الدخول بمفتاح المرور. حاول مرة أخرى.",
     "passkeyNotFound": "لا يوجد مفتاح مرور محفوظ لهذا الجهاز. سجّل الدخول عبر Apple أو Google أو بريدك الإلكتروني بدلاً من ذلك.",
@@ -261,7 +258,8 @@
     "codeSent": "تم إرسال الرمز",
     "signInCodeField": "رمز تسجيل الدخول",
     "pleaseEnterEmail": "أدخل عنوان بريدك الإلكتروني.",
-    "or": "أو"
+    "or": "أو",
+    "termsLeadIn": "بالمتابعة، توافق على:"
   },
   "pendingLink": {
     "description": "يوجد حساب يستخدم {{email}} بالفعل. سجّل الدخول بإحدى طرقه لإضافة {{provider}}.",
@@ -269,14 +267,7 @@
     "continueInBrowser": "المتابعة في المتصفح",
     "startAgain": "البدء من جديد",
     "expired": "انتهت صلاحية طلب إضافة {{provider}}.",
-    "noMethods": "لا يملك هذا الحساب أي طريقة أخرى لتسجيل الدخول، لذا لا يمكن إضافة {{provider}}.",
-    "linked": "تمت إضافة {{provider}} إلى حسابك.",
-    "failedExpired": "لم تتم إضافة {{provider}} لأن صلاحية الطلب انتهت.",
-    "failedWrongAccount": "لم تتم إضافة {{provider}} لأنك سجّلت الدخول إلى حساب مختلف.",
-    "failedAccountAlreadyLinked": "لم تتم إضافة {{provider}} لأنه مرتبط بالفعل بحساب آخر.",
-    "failedProviderAlreadyLinked": "لم تتم إضافة {{provider}} لأن حسابك يحتوي بالفعل على تسجيل دخول مختلف عبر {{provider}}.",
-    "failedLinking": "تعذّرت إضافة {{provider}} إلى حسابك.",
-    "notAdded": "لقد سجّلت الدخول. لم تتم إضافة {{provider}} إلى حسابك."
+    "noMethods": "لا يملك هذا الحساب أي طريقة أخرى لتسجيل الدخول، لذا لا يمكن إضافة {{provider}}."
   },
   "profile": {
     "creditHistorySubtitle": "المشتريات والإيصالات ونشاط الرصيد",
@@ -427,7 +418,6 @@
       "testIncomplete": "أنهى المزوّد الاختبار قبل اكتماله. حاول مرة أخرى.",
       "testUnsupportedProvider": "لم يعد هذا المزوّد مدعومًا. أزل المفتاح.",
       "testUnreadableKey": "تعذّرت قراءة المفتاح المخزَّن. حاول مرة أخرى لاحقًا.",
-      "testDeprecatedProvider": "هذا المزوّد مهجور، لذا لا يمكن اختبار مفتاحه.",
       "keyManagedByCodingPlan": "تتم إدارة مفتاح هذا المزوّد عبر خطة البرمجة، والمفتاح للقراءة فقط. ألغِ خطة البرمجة لإضافة مفتاحك الخاص.",
       "providerUnavailable": "لم يتوفّر هذا المزوّد بعد، لذا لا يمكنك إضافة مفتاح له.",
       "testFailed": "فشل اختبار المفتاح. حاول مرة أخرى.",
@@ -444,7 +434,6 @@
       "privateKeyBlockRequired": "الصق كتلة المفتاح بأكملها، من سطر BEGIN إلى سطر END.",
       "privateKeyEncrypted": "كتلة المفتاح هذه محمية بعبارة مرور. الصق مفتاح حساب خدمة بدون عبارة مرور.",
       "names": {
-        "codestral": "Codestral القديم فقط",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (تسجيل الدخول عبر ChatGPT)",
         "xiaomi": "Xiaomi (الدفع حسب الاستخدام)",
@@ -456,7 +445,17 @@
       "mappingGatewayModel": "المعرّف المختصر لنموذج البوابة",
       "mappingCustomModel": "اسم النشر",
       "addMapping": "إضافة تعيين",
-      "removeMapping": "إزالة التعيين {{number}}"
+      "removeMapping": "إزالة التعيين {{number}}",
+      "kiloCreditsFallback": {
+        "title": "الرجوع إلى رصيد Kilo",
+        "descriptionEnabled": "الطلبات التي لا تستطيع مفاتيح BYOK الخاصة بالمؤسسة أو اتصالات ChatGPT للأعضاء أو ارتباط Claude تقديمها (بسبب تحديد المعدل أو نفاد الحصة أو الفشل) تستمر عبر مزودي Kilo الخاصين وتُحتسب على رصيد Kilo الخاص بالمؤسسة.",
+        "descriptionDisabled": "الطلبات التي لا تستطيع مفاتيح BYOK الخاصة بالمؤسسة أو اتصالات ChatGPT للأعضاء أو ارتباط Claude تقديمها (بسبب تحديد المعدل أو نفاد الحصة أو الفشل) تفشل بخطأ بدلًا من ذلك. ولا يُستخدم رصيد Kilo الخاص بالمؤسسة لها أبدًا.",
+        "scopeNote": "الطلبات للنماذج التي ليس لها مسار BYOK، أو التي تكون مفاتيحها واتصالاتها مفصولة أو مُعطّلة جميعها، تستخدم دائمًا رصيد Kilo. أما النماذج التلقائية فتعود دائمًا إلى رصيد Kilo.",
+        "readOnly": "يمكن لمالكي المؤسسة ومسؤوليها فقط تغيير هذا الإعداد.",
+        "loadFailed": "تعذّر تحميل هذا الإعداد.",
+        "personalDescriptionEnabled": "الطلبات التي لا تستطيع مفاتيح BYOK الخاصة بك أو اتصال ChatGPT أو ربط Claude تلبيتها (بسبب تقييد المعدل، أو نفاد الحصة، أو الفشل) تستمر عبر مزوّدي Kilo الخاصين وتُحتسب على رصيد Kilo الخاص بك.",
+        "personalDescriptionDisabled": "الطلبات التي لا تستطيع مفاتيح BYOK الخاصة بك أو اتصال ChatGPT أو ربط Claude تلبيتها (بسبب تقييد المعدل، أو نفاد الحصة، أو الفشل) تفشل بخطأ بدلاً من ذلك. لا يُستخدم رصيد Kilo الخاص بك لها أبدًا."
+      }
     },
     "dataExport": {
       "title": "بياناتك",
@@ -559,6 +558,10 @@
       "chat": "الدردشة",
       "notifications": "الإشعارات",
       "integrations": "التكاملات"
+    },
+    "personalAccessTokens": {
+      "title": "رموز الوصول الشخصية",
+      "rowSubtitle": "فتح صفحة رموز الوصول الشخصية على kilo.ai"
     }
   },
   "preferences": {
@@ -671,6 +674,7 @@
       "replied": "تم إرسال الرد",
       "empty": "اكتب ردًا ثم أرسله.",
       "failed": "تعذّرت الإجابة. انقر مجددًا لإعادة المحاولة.",
+      "locked": "افتح Kilo لفتح القفل والرد.",
       "unavailable": "لم يعد هذا الطلب قيد الانتظار."
     }
   },
@@ -1903,9 +1907,6 @@
       "saveAsProfile": "حفظ كملف شخصي",
       "saveProfileDescription": "احفظ متغيرات البيئة الحالية وأوامر الإعداد كملف شخصي قابل لإعادة الاستخدام.",
       "profileSaved": "تم حفظ الملف الشخصي \"{{name}}\".",
-      "organizationProfiles": "ملفات المؤسسة الشخصية",
-      "personalProfiles": "الملفات الشخصية",
-      "yourProfiles": "الملفات الشخصية الخاصة بك",
       "nameTooLong": "اسم الملف الشخصي طويل جدًا",
       "descriptionTooLong": "الوصف طويل جدًا",
       "secretsEncrypted": "يتم تشفير الأسرار قبل تخزينها.",
@@ -2610,7 +2611,12 @@
       "discardReviewTitle": "تجاهل هذه المراجعة؟",
       "discardReviewMessage": "ستفقد تعليقاتك.",
       "readOnlyReason": "لا تحتوي هذه الجلسة على Cloud Agent، لذا تعليقات المراجعة معطّلة.",
-      "noAgentModelReason": "لا تحتوي هذه الجلسة على وكيل ونموذج لاستلام المراجعة."
+      "noAgentModelReason": "لا تحتوي هذه الجلسة على وكيل ونموذج لاستلام المراجعة.",
+      "commentVerifying": "جارٍ التحقق من هذا التعليق مقابل أحدث فروقات…",
+      "commentUnapplied": "لم يعد هذا التعليق مطابقًا لأحدث فروقات. أزله أو حدّثه قبل الإرسال.",
+      "commentUnverified": "تعذّر التحقق من هذا التعليق مقابل أحدث فروقات.",
+      "commentsNotApplied": "أزل التعليقات التي لم تعد مطابقة لأحدث فروقات أو حدّثها قبل الإرسال.",
+      "commentsUnverified": "تعذّر التحقق من جميع التعليقات مقابل أحدث فروقات. أعد المحاولة قبل الإرسال."
     },
     "autoApprove": {
       "title": "الموافقة التلقائية",
@@ -2660,6 +2666,9 @@
       "condensedLabel_two": "{{itemCount}} عنصران؛ {{last}}",
       "condensedLabel_few": "{{itemCount}} عناصر؛ {{last}}",
       "condensedLabel_many": "{{itemCount}} عنصرًا؛ {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "تم اقتطاع النتيجة."
     }
   },
   "bootstrap": {
@@ -2883,7 +2892,8 @@
     "couldNotConnectToPlay": "تعذّر الاتصال بـ Google Play. تحقق من اتصالك وحاول مرة أخرى.",
     "productsUnavailablePlay": "منتجات Google Play غير متاحة",
     "purchaseDifferentAccountPlay": "عملية الشراء هذه من Google Play غير مرتبطة بحساب Kilo الخاص بك. سجّل الدخول إلى حساب Google المستخدم للشراء، ثم حاول مرة أخرى.",
-    "purchaseMissingPurchaseToken": "لم تتضمن عملية الشراء من Google Play رمز الشراء."
+    "purchaseMissingPurchaseToken": "لم تتضمن عملية الشراء من Google Play رمز الشراء.",
+    "shareReferral": "مشاركة الإحالة"
   },
   "consent": {
     "kilo": "Kilo",
@@ -3794,7 +3804,7 @@
         "dataCollection": {
           "allowed": "مسموح",
           "denied": "مرفوض",
-          "followSetting": "يتبع إعداد الإضافة"
+          "followSetting": "الإعداد الافتراضي لـ Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -4016,7 +4026,8 @@
       "ownerAuthority": "لا يمكن إلا لمالك المؤسسة إدارة المالكين.",
       "ownRoleChange": "لا يمكنك تغيير دورك.",
       "inviteExpired": "انتهت صلاحية هذه الدعوة.",
-      "inviteAccepted": "تم قبول هذه الدعوة بالفعل."
+      "inviteAccepted": "تم قبول هذه الدعوة بالفعل.",
+      "childTeamsSummary": "الفرق التابعة: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "إعدادات المؤسسة على الويب",
@@ -4127,6 +4138,14 @@
       "paidSeat_two": "مقعدان مدفوعان",
       "paidSeat_few": "{{displayCount}} مقاعد مدفوعة",
       "paidSeat_many": "{{displayCount}} مقعدًا مدفوعًا"
+    },
+    "memberChildOrgs": {
+      "description": "تعيين هذا العضو الرئيسي إلى الفرق التابعة.",
+      "emptyDescription": "لا توجد لدى هذه المؤسسة فرق تابعة بعد.",
+      "emptyTitle": "لا توجد فرق تابعة",
+      "permissionDenied": "يمكن فقط لمالك المؤسسة أو مشرفها أو مدير الفوترة فيها إدارة الفرق التابعة.",
+      "roleInChildTeam": "{{role}} في الفريق التابع",
+      "title": "الفرق التابعة"
     }
   },
   "feedback": {
@@ -5339,7 +5358,74 @@
     "historyPartialNotice": "الاستخدام قبل {{date}} غير متاح بعد، لذا قد تكون هذه الإجماليات غير مكتملة.",
     "historyNotBuiltNotice": "سجل الاستخدام غير متاح بعد.",
     "viewDetails": "عرض تفاصيل الاستخدام",
-    "orgSelfEntryTitle": "استخدامك"
+    "orgSelfEntryTitle": "استخدامك",
+    "viewPicker": "عرض الاستخدام",
+    "compute": {
+      "title": "رسوم الحوسبة",
+      "groupPicker": "تجميع رسوم الحوسبة",
+      "byDay": "حسب اليوم",
+      "bySession": "حسب الجلسة",
+      "payerPersonal": "الحساب الشخصي",
+      "payerNotice": "مدفوع بواسطة: {{payer}}. تُعرض رسوم النماذج بشكل منفصل. تستخدم التواريخ توقيت UTC.",
+      "emptyTitle": "لا توجد رسوم حوسبة في هذه الفترة.",
+      "truncated": "تتوفر رسوم إضافية. اختر نطاقًا زمنيًا أقصر لعرضها.",
+      "sharedSession": "حوسبة مشتركة أو غير معيّنة",
+      "unassignedMember": "غير معيّن",
+      "page": "الصفحة {{page}} · حتى 100 صف",
+      "previous": "السابق",
+      "next": "التالي",
+      "selectOneOrg": "اختر مؤسسة واحدة لفحص رسوم الحوسبة الخاصة بها."
+    },
+    "filters": {
+      "title": "تصفية الاستخدام",
+      "open": "إضافة عامل تصفية",
+      "dimensionPicker": "بعد التصفية",
+      "directionPicker": "اتجاه التصفية",
+      "exclude": "استبعاد",
+      "searchPlaceholder": "ابحث عن القيم",
+      "emptyTitle": "لا توجد قيم مطابقة",
+      "emptyDescription": "جرّب بحثًا أو بعدًا مختلفًا.",
+      "activeFilters": "عوامل التصفية النشطة",
+      "removeFilter": "إزالة عامل التصفية {{filter}}",
+      "chipInclude": "تضمين {{dimension}}: {{value}}",
+      "chipExclude": "استبعاد {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "الميزة"
+      }
+    },
+    "breakdown": {
+      "title": "التفصيل المفصل",
+      "entrySubtitle": "جدول استخدام قابل للفرز مع تصدير CSV",
+      "groupBy": "التجميع حسب",
+      "groupByNone": "بدون تجميع",
+      "tableTitle": "صفوف الاستخدام",
+      "exportSuccess": "تم تصدير CSV",
+      "exportFailed": "تعذر تصدير CSV. حاول مرة أخرى.",
+      "exportUnavailable": "المشاركة غير متاحة على هذا الجهاز.",
+      "exportA11y": "تصدير جدول الاستخدام بصيغة CSV",
+      "sortBy": "الفرز حسب {{column}}",
+      "sortAscending": "الفرز حسب {{column}}، تصاعدي",
+      "sortDescending": "الفرز حسب {{column}}، تنازلي",
+      "columnDate": "التاريخ",
+      "columnHour": "الساعة",
+      "columnWeek": "الأسبوع",
+      "columnMonth": "الشهر",
+      "csvCost": "التكلفة (USD)",
+      "rowSummary": "{{requests}} طلب · {{tokens}}",
+      "emptyTitle": "لا توجد بيانات استخدام"
+    },
+    "scope": {
+      "title": "النطاق",
+      "allUsage": "كل الاستخدام",
+      "myUsage": "استخدامي",
+      "allOrganizations": "جميع المؤسسات",
+      "myUsageNotice": "أنت تشاهد استخدامي في {{organization}}.",
+      "thisOrganization": "هذه المؤسسة",
+      "viewOrgWide": "عرض الاستخدام على مستوى المؤسسة"
+    },
+    "topProjects": "أكثر المشاريع استخدامًا",
+    "topUsers": "أكثر المستخدمين استخدامًا",
+    "unattributed": "غير منسوب"
   },
   "integrations": {
     "title": "التكاملات",
@@ -5377,7 +5463,9 @@
       "largeSandbox": "صندوق رملي كبير",
       "earlierActivity": "النشاط السابق",
       "now": "الآن",
-      "loadFailed": "تعذّر تحميل رسوم الحوسبة."
+      "loadFailed": "تعذّر تحميل رسوم الحوسبة.",
+      "noCharge": "بلا رسوم",
+      "additionalUncharged": "تم تشغيل حوسبة إضافية بلا رسوم."
     },
     "preview": {
       "title": "فتح المعاينة",
@@ -5558,7 +5646,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "ميزة خطة الشركات",
-    "enterpriseOnly": "المزوّدون والنماذج متاحون في خطة Enterprise.",
     "readOnly": "يمكن لمالكي المؤسسة ومشرفيها فقط تغيير هذه الإعدادات.",
     "loadError": "تعذّر تحميل المزوّدين والنماذج",
     "tabModels": "النماذج",
@@ -5592,7 +5679,15 @@
       "eu": "الاتحاد الأوروبي",
       "au": "أستراليا",
       "jp": "اليابان"
-    }
+    },
+    "autoRouting": "التوجيه التلقائي",
+    "autoRoutingDescription": "اختر كيفية اختيار Kilo للنماذج لوضعي Efficient وFrontier، وأدر الموجّهات المخصصة لهذه المؤسسة.",
+    "autoRoutingReadOnly": "يمكن لمالكي المؤسسة ومشرفيها ومديري الفوترة فقط تغيير إعدادات التوجيه التلقائي. يمكنك عرضها هنا.",
+    "autoRoutingModeTitle": "وضع توجيه المنصة",
+    "autoRoutingModeDescription": "اختر Best accuracy per dollar أو Best accuracy أو Cheapest، أو ورّث وضع كل عضو.",
+    "customRoutersTitle": "الموجّهات المخصصة",
+    "customRoutersDescription": "وجّه الطلبات عبر مجموعة من النماذج تختارها، مع حالة الإدخال وتقدّم القياس المرجعي.",
+    "openAutoRouting": "فتح التوجيه التلقائي"
   },
   "settingsSearch": {
     "placeholder": "البحث في الإعدادات",
@@ -5607,5 +5702,397 @@
       "notifications": "تنبيهات|إشعارات",
       "privacy": "تحليلات|تتبع"
     }
+  },
+  "codingPlans": {
+    "title": "خطط البرمجة",
+    "profileSubtitle": "عرض اشتراكاتك في خطط البرمجة",
+    "intro": "خطط المزوّدين المدفوعة باستخدام Kilo Credits.",
+    "emptyTitle": "لا توجد خطط برمجة",
+    "emptyDescription": "ستظهر هنا خطط البرمجة التي تشترك فيها.",
+    "sectionLive": "الخطط النشطة",
+    "sectionEnded": "الخطط المنتهية",
+    "statusCanceled": "ملغاة",
+    "priceMonthly": "{{amount}} شهريًا",
+    "priceForDays": "{{amount}} كل {{days}} يومًا",
+    "billingDateEndedAt": "انتهت في",
+    "billingDateGraceExpires": "تنتهي فترة السماح",
+    "billingDateAccessEnds": "ينتهي الوصول",
+    "billingDateRenewsAt": "يتجدد في",
+    "attentionPastDue": "يلزم استرداد الدفع قبل {{date}}.",
+    "attentionPendingCancellation": "يظل الوصول نشطًا حتى {{date}}.",
+    "staleRefresh": "تعذّر تحديث خطط البرمجة الخاصة بك."
+  },
+  "ssh": {
+    "title": "SSH",
+    "subtitle": "اتصل بخوادمك الخاصة.",
+    "storage": {
+      "lockedTitle": "افتح القفل لاستخدام SSH",
+      "lockedMessage": "افتح قفل جهازك، ثم حاول مرة أخرى.",
+      "unavailableTitle": "التخزين غير متاح",
+      "unavailableMessage": "تعذّر فتح مخزن التطبيق على الجهاز. أعد تشغيل Kilo، ثم حاول مرة أخرى."
+    },
+    "field": {
+      "value": "{{label}}: {{value}}"
+    },
+    "hosts": {
+      "menuTitle": "خيارات SSH",
+      "emptyTitle": "لا توجد مضيفات بعد",
+      "emptyDescription": "تفتح المضيفات المحفوظة طرفية على خادمك.",
+      "addHost": "إضافة مضيف",
+      "importConfig": "استيراد من إعدادات SSH",
+      "rowActions": "{{label}}، {{target}}. الضغط يفتح طرفية؛ والضغط المطول يتيح التعديل والحذف.",
+      "viaJump": "عبر {{label}}",
+      "deleteMessage": "تُزال معه إعداداته وتحويلات المنافذ. لا يمكن التراجع عن هذا.",
+      "deleteFailed": "تعذّر حذف المضيف."
+    },
+    "editor": {
+      "newTitle": "مضيف جديد",
+      "editTitle": "تحرير المضيف",
+      "label": "التسمية",
+      "labelPlaceholder": "خادم المنزل",
+      "hostname": "اسم المضيف",
+      "hostnamePlaceholder": "server.example.com",
+      "port": "المنفذ",
+      "username": "اسم المستخدم",
+      "password": "كلمة المرور",
+      "key": "مفتاح SSH",
+      "interactive": "تفاعلي",
+      "passwordPlaceholder": "يُكتب عند الاتصال، ما لم تُحفظ",
+      "savePassword": "حفظ كلمة المرور",
+      "savePasswordHint": "تُحفظ في المخزن المشفّر على هذا الجهاز.",
+      "chooseKey": "اختيار مفتاح",
+      "privateKey": "مفتاح خاص",
+      "noKeys": "لا توجد مفاتيح بعد",
+      "jumpHost": "مضيف العبور",
+      "directConnection": "اتصال مباشر",
+      "tmuxAttach": "إرفاق tmux",
+      "tmuxSession": "اسم جلسة tmux",
+      "saved": "تم حفظ المضيف.",
+      "saveFailed": "تعذّر حفظ المضيف.",
+      "fieldRequired": "هذا الحقل مطلوب"
+    },
+    "errors": {
+      "outputLimit": "أنتج الأمر مخرجات تتجاوز سعة ذاكرة التطبيق. أعد توجيه المخرجات إلى ملف أو قلّص نطاق الأمر",
+      "bindTaken": "هذا العنوان مُعاد توجيهه بالفعل بواسطة إعادة توجيه أخرى على هذا المضيف.",
+      "invalidPort": "استخدم منفذًا من 1 إلى 65535",
+      "invalidCharacters": "يحتوي هذا الحقل على أحرف لا يمكن استخدامها.",
+      "jumpCycle": "هذا المضيف يعبر بالفعل من خلال هذا المضيف."
+    },
+    "import": {
+      "title": "استيراد إعدادات SSH",
+      "description": "الصق إعدادات SSH، أو اختر الملف.",
+      "sourceLabel": "إعدادات SSH",
+      "chooseFile": "اختيار ملف",
+      "preview": "معاينة",
+      "apply": "استيراد المضيفات",
+      "imported": "تم استيراد المضيفات.",
+      "importFailed": "لم يُستورد أي شيء.",
+      "nothingDescription": "لا تصف هذه الإعدادات أي مضيف يمكن لهذا التطبيق استيراده.",
+      "notImported": "غير مستورد",
+      "needsKey": "يحتاج مفتاحًا",
+      "warnNeedsKey": "لا يمكن استيراد ملف مفتاحه. اختر مفتاحًا في المحرر.",
+      "warnJumpMissing": "{{target}} ليس ضمن الاستيراد، لذا يتصل هذا المضيف مباشرة.",
+      "warnJumpMultiHop": "يُستورد أول مضيف عبور فقط.",
+      "warnJumpCycle": "{{target}} يعبر عائدًا عبر هذا المضيف، لذا أُسقط عبوره.",
+      "warnForward": "تعذّرت قراءة سطر تحويل في هذا المضيف.",
+      "skippedNoUsername": "{{alias}} بلا سطر User.",
+      "skippedInvalidPort": "منفذ {{alias}} ليس رقمًا من 1 إلى 65535.",
+      "unreadableFile": "تعذّرت قراءة ذلك الملف."
+    },
+    "knownHosts": {
+      "title": "المضيفون المعروفون",
+      "emptyTitle": "لا توجد مضيفات موثوقة بعد",
+      "emptyDescription": "يُوثَق مفتاح المضيف عند اتصالك به للمرة الأولى.",
+      "deleteTitle": "نسيان {{pattern}}؟",
+      "deleteMessage": "سيطلب منك الاتصال التالي الوثوق بمفتاحه من جديد.",
+      "deleteFailed": "تعذّرت إزالة مفتاح المضيف.",
+      "deleteLabel": "نسيان {{pattern}}",
+      "firstTrustedOn": "موثوق منذ {{date}}"
+    },
+    "session": {
+      "keyPrompt": "افتح القفل لاستخدام مفتاح SSH",
+      "connectingStage": "جارٍ الاتصال بـ {{target}}…",
+      "reconnectingStage": "جارٍ إعادة الاتصال بـ {{target}}، المحاولة {{attempt}}…",
+      "reconnectingTitle": "جارٍ إعادة الاتصال، المحاولة {{attempt}}",
+      "retryNow": "أعد المحاولة الآن",
+      "backToHosts": "العودة إلى المضيفات",
+      "closedTitle": "انتهت الجلسة",
+      "closedDescription": "لم تعد هذه الصدفة مفتوحة. ابدأ صدفة جديدة من قائمة المضيفات.",
+      "disconnect": "قطع الاتصال",
+      "switcherTitle": "الجلسات",
+      "switchTo": "{{label}}، {{state}}",
+      "paste": "لصق",
+      "hideKeyboard": "إخفاء لوحة المفاتيح",
+      "pasteTitle": "لصق عدة أسطر؟",
+      "pasteMultiLine": "يمتد هذا النص على عدة أسطر ويُرسل كأمر واحد.",
+      "hostKeyTitle": "مفتاح مضيف غير معروف",
+      "hostKeyBody": "أول اتصال بـ {{pattern}}. قارن هذه البصمة بتلك التي يبلّغ بها خادمك قبل أن تثق بها.",
+      "hostKeyChangedTitle": "تغيّر مفتاح المضيف",
+      "hostKeyChangedBody": "قدّم {{pattern}} مفتاح {{algorithm}} مختلفًا عمّا يثق به هذا الجهاز. ربما أُعيد بناء الخادم، أو ربما يعترض شيء ما الاتصال.",
+      "hostKeyTrusted": "موثوق",
+      "hostKeyOffered": "المعروض الآن",
+      "openKnownHosts": "فتح المضيفين المعروفين",
+      "passwordBody": "ليس لدى {{label}} كلمة مرور محفوظة لهذا المضيف.",
+      "passphraseTitle": "عبارة مرور المفتاح",
+      "passphrase": "عبارة المرور",
+      "passphraseBody": "افتح قفل {{label}} بعبارة المرور الخاصة به.",
+      "unlock": "فتح القفل",
+      "promptsSubmit": "إرسال",
+      "promptLabel": "الإجابة {{index}}",
+      "promptTitle": "تسجيل الدخول إلى الخادم",
+      "state": {
+        "connecting": "جارٍ الاتصال",
+        "hostKey": "التحقق من مفتاح المضيف",
+        "reconnecting": "جارٍ إعادة الاتصال",
+        "prompt": "بانتظار إجابتك"
+      },
+      "reason": {
+        "network": "تعذّر الوصول إلى الخادم.",
+        "timeout": "لم يستجب الخادم في الوقت المناسب.",
+        "channelClosed": "أغلق الخادم الجلسة.",
+        "disconnected": "انقطع الاتصال.",
+        "authFailed": "رفض الخادم تسجيل الدخول.",
+        "authCancelled": "أُلغي تسجيل الدخول.",
+        "hostKeyRejected": "لم يُوثق بمفتاح المضيف.",
+        "unsupportedAlgorithm": "لا يشترك الخادم وهذا الجهاز في أي خوارزمية مدعومة.",
+        "keyParse": "تعذّرت قراءة ذلك المفتاح الخاص.",
+        "wrongPassphrase": "لم تفتح عبارة المرور تلك المفتاح.",
+        "protocol": "فشل الاتصال قبل فتح الصدفة.",
+        "keyGeneration": "تعذّر توليد المفتاح.",
+        "notFound": "لا يوجد شيء في ذلك المسار على الخادم.",
+        "cancelled": "أُلغيت الجلسة.",
+        "forwarding": "فشل تمرير المنفذ، فأُغلقت الجلسة.",
+        "localIo": "تعذّر على هذا الجهاز قراءة الاتصال أو الكتابة فيه.",
+        "keyMissing": "المفتاح الذي يستخدمه هذا المضيف لم يعد مخزّنًا.",
+        "hostMissing": "حُذف هذا المضيف.",
+        "unavailable": "لا يدعم هذا الإصدار من التطبيق SSH.",
+        "closed": "انتهت الصدفة."
+      },
+      "trustOnce": "الثقة مرة واحدة",
+      "trustAndSave": "الثقة والحفظ",
+      "menuTitle": "إجراءات الجلسة",
+      "notifyWhenIdle": "إشعار عند توقف الإخراج",
+      "notifyWhenIdleHint": "يرسل إشعارًا عند انتهاء الأمر بينما يكون التطبيق في الخلفية.",
+      "commandFinished": "اكتمل الأمر"
+    },
+    "keys": {
+      "generate": "توليد مفتاح جديد",
+      "name": "اسم المفتاح",
+      "import": "استيراد مفتاح",
+      "generateTitle": "توليد مفتاح",
+      "generateDescription": "يُنشأ المفتاح على هذا الجهاز ولا يغادره أبدًا. أضف المفتاح العام إلى ملف authorized_keys على الخادم.",
+      "importTitle": "استيراد مفتاح",
+      "importDescription": "الصق مفتاحًا خاصًا بصيغة OpenSSH أو PEM، أو اختر ملفه.",
+      "fingerprint": "البصمة",
+      "publicKey": "المفتاح العام",
+      "share": "مشاركة المفتاح",
+      "copied": "تم نسخ المفتاح العام.",
+      "unreadable": "تعذّرت قراءة ذلك المفتاح.",
+      "unsupported": "خوارزمية هذا المفتاح غير مدعومة.",
+      "createdTitle": "تم إنشاء المفتاح",
+      "createdDescription": "أضف هذا المفتاح العام إلى authorized_keys الخاص بالخادم، ثم اتصل باستخدام هذا المفتاح.",
+      "copyPublicKey": "نسخ المفتاح"
+    },
+    "backup": {
+      "exportTitle": "تصدير نسخة احتياطية مشفرة",
+      "importTitle": "استيراد نسخة احتياطية مشفرة",
+      "exportDescription": "كل ما أدناه مشفّر بعبارة المرور الخاصة بك. احتفظ بها في مكان منفصل؛ فلا يمكن استعادتها.",
+      "importDescription": "افتح نسخة احتياطية من Kilo SSH لمراجعة محتوياتها قبل الاستيراد.",
+      "noFile": "لم يتم اختيار ملف نسخة احتياطية",
+      "confirmPassphrase": "تأكيد عبارة المرور",
+      "strengthShort": "استخدم 8 أحرف على الأقل",
+      "strengthGood": "طول جيد · 12 حرفًا أو أكثر يوفر أمانًا أكبر",
+      "strengthLong": "عبارة مرور طويلة · احفظها في مكان آمن",
+      "mismatch": "عبارتا المرور غير متطابقتين.",
+      "share": "تشفير ومشاركة",
+      "unlock": "فتح قفل النسخة الاحتياطية",
+      "apply": "استيراد النسخة الاحتياطية",
+      "mergeStrategy": "تخطي التكرارات",
+      "mergeDescription": "تُحفظ المضيفات عند تطابق التسمية واسم المضيف والمنفذ والمستخدم، والمفاتيح عند تطابق البصمة، والمضيفون المعروفون عند تطابق النمط وخوارزمية المفتاح. تُحفظ أيضًا المقتطفات المطابقة وارتباطات إعادة التوجيه المطابقة.",
+      "conflicts": "المحتفظ به على هذا الجهاز",
+      "outcomeTitle": "نتيجة الاستيراد",
+      "toSkip": "للتخطي",
+      "counts": {
+        "hosts": "مضيفات SSH",
+        "keys": "المفاتيح الخاصة",
+        "snippets": "مقتطفات الأوامر"
+      },
+      "wrongPassphrase": "لم تفتح عبارة المرور هذه النسخة الاحتياطية. حاول مرة أخرى.",
+      "invalidExport": "هذا الملف ليس نسخة احتياطية من Kilo SSH. اختر ملفًا آخر.",
+      "fileError": "تعذّرت قراءة ملف النسخة الاحتياطية.",
+      "storageError": "تعذّر حفظ النسخة الاحتياطية. لم يُستورد أي شيء.",
+      "unavailable": "فشلت عملية النسخة الاحتياطية المشفرة. حاول مرة أخرى.",
+      "empty": "لا يوجد ما يمكن نسخه احتياطيًا",
+      "previewTitle": "محتويات النسخة الاحتياطية",
+      "imported": "تم استيراد نسخة SSH الاحتياطية.",
+      "nothingNew": "كل ما في هذه النسخة الاحتياطية موجود بالفعل على هذا الجهاز."
+    },
+    "keyBar": {
+      "title": "شريط المفاتيح",
+      "subtitle": "اسحب مفتاحًا لتحريكه، أو أوقفه لإخفائه.",
+      "editHint": "اضغط مطولًا لاختيار المفاتيح وإعادة ترتيبها",
+      "restoreDefault": "استعادة الافتراضي",
+      "moveUp": "تحريك {{label}} لأعلى",
+      "moveDown": "تحريك {{label}} لأسفل",
+      "show": "إظهار {{label}}",
+      "keepOne": "يجب أن يبقى مفتاح واحد على الأقل على الشريط.",
+      "loadFailed": "تعذّر تحميل شريط المفاتيح."
+    },
+    "sandbox": {
+      "title": "الطرفية",
+      "subtitle": "بيئة معزولة سحابية",
+      "connectingTitle": "جارٍ فتح طرفية",
+      "connectingMessage": "جارٍ الاتصال بصدفة البيئة المعزولة.",
+      "reconnectingMessage": "انقطع اتصال الطرفية. تظل البيئة المعزولة قيد التشغيل.",
+      "stoppedTitle": "البيئة المعزولة متوقفة",
+      "stoppedMessage": "أرسل رسالة في الجلسة لإيقاظها، ثم أعد المحاولة.",
+      "exitedMessage": "انتهت الصدفة. طرفية جديدة تبدأ صدفة جديدة.",
+      "newTerminal": "طرفية جديدة",
+      "disconnectedTitle": "انقطعت الطرفية",
+      "disconnectedMessage": "أغلقت الجلسة الطرفية. افتحها مجددًا من الجلسة.",
+      "unavailableTitle": "الطرفية غير متاحة",
+      "unavailableMessage": "تعذّر على البيئة المعزولة فتح طرفية. حاول مرة أخرى من الجلسة.",
+      "forbiddenMessage": "لا تسمح هذه الجلسة بطرفية تفاعلية.",
+      "notFoundMessage": "لا تحتوي هذه الجلسة على بيئة معزولة يمكن لهذا الحساب فتحها."
+    },
+    "sandboxes": {
+      "title": "بيئات Kilo المعزولة",
+      "unnamed": "بيئة معزولة بدون عنوان",
+      "open": "{{title}}، يفتح طرفية في بيئته المعزولة"
+    },
+    "snippets": {
+      "title": "المقتطفات",
+      "subtitle": "أوامر على بعد نقرة واحدة في الطرفية.",
+      "manage": "إدارة المقتطفات",
+      "emptyTitle": "لا توجد مقتطفات بعد",
+      "emptyDescription": "احفظ أمرًا مرة واحدة، ثم أرسله من أي طرفية.",
+      "add": "إضافة مقتطف",
+      "newTitle": "مقتطف جديد",
+      "edit": "تعديل المقتطف",
+      "name": "اسم المقتطف",
+      "namePlaceholder": "نشر تطبيق الويب",
+      "command": "أمر الصدفة",
+      "commandPlaceholder": "مثال: docker compose up -d",
+      "host": "متاح على",
+      "everyHost": "كل المضيفات",
+      "appendNewline": "تشغيله فورًا",
+      "appendNewlineHint": "يرسل سطرًا جديدًا بعد الأمر، فيُشغَّل بدلًا من البقاء عند موجه الأوامر.",
+      "send": "{{label}}، يرسل هذا المقتطف",
+      "rowActions": "{{label}}، تعديل المقتطف",
+      "moveUp": "نقل لأعلى",
+      "moveDown": "نقل لأسفل",
+      "deleteMessage": "يُزال الأمر المخزّن من كل طرفية كانت تعرضه."
+    },
+    "files": {
+      "title": "الملفات البعيدة",
+      "openAction": "تصفح الملفات",
+      "openFolder": "فتح مجلد",
+      "kindFolder": "مجلد",
+      "openFolderHint": "يفتح هذا المجلد.",
+      "openFileHint": "يفتح معاينة، أو إجراءاته.",
+      "currentFolder": "{{name}}، المجلد الحالي",
+      "goUp": "انتقل إلى المجلد الأعلى",
+      "emptyTitle": "هذا المجلد فارغ",
+      "emptyDescription": "تظهر الملفات المرفوعة هنا.",
+      "errorTitle": "لم يتم تحميل هذا المجلد",
+      "waitingTitle": "جارٍ الاتصال لجلب الملفات",
+      "waitingDescription": "تُفتح الملفات بمجرد اتصال الجلسة.",
+      "newFolder": "مجلد جديد",
+      "upload": "رفع",
+      "fromFiles": "اختيار ملفات",
+      "fromPhotos": "اختيار صور",
+      "invalidFileName": "اسم الملف غير صالح.",
+      "pickFailed": "تعذر فتح المنتقي.",
+      "share": "مشاركة الملف",
+      "shareFailed": "تعذرت مشاركة الملف.",
+      "preview": "معاينة الملف",
+      "previewLoading": "جارٍ تحميل المعاينة…",
+      "renameTitle": "إعادة تسمية {{name}}",
+      "renameFailed": "تعذرت إعادة تسمية هذا العنصر.",
+      "create": "إنشاء",
+      "newNameLabel": "الاسم الجديد",
+      "nameHasSlash": "لا يمكن أن يحتوي الاسم على شرطة مائلة.",
+      "createFolderFailed": "تعذر إنشاء المجلد.",
+      "deleteTitle": "حذف {{name}}؟",
+      "deleteFolderMessage": "يُزال المجلد وكل ما فيه من الخادم.",
+      "deleteFileMessage": "يُزال الملف من الخادم.",
+      "deleteFailed": "تعذر حذف هذا العنصر.",
+      "transfers": {
+        "title": "عمليات النقل",
+        "clear": "مسح المكتملة",
+        "cancel": "إلغاء {{name}}",
+        "retry": "إعادة محاولة {{name}}",
+        "share": "مشاركة {{name}}",
+        "done": "تم الحفظ ({{size}})",
+        "active": "{{percent}}% · {{transferred}} من {{total}}",
+        "activeUnknown": "تم نقل {{size}}"
+      },
+      "errors": {
+        "network": "انقطع الاتصال بالخادم.",
+        "permission": "لم يسمح الخادم بذلك.",
+        "notFound": "هذا الملف لم يعد موجودًا على الخادم.",
+        "local": "تعذر قراءة الملف أو كتابته على هذا الجهاز.",
+        "cancelled": "أُلغيت عملية النقل.",
+        "other": "توقف النقل قبل أن يكتمل."
+      }
+    },
+    "forwards": {
+      "title": "إعادة توجيه المنافذ",
+      "add": "إضافة إعادة توجيه",
+      "addTitle": "إعادة توجيه جديدة",
+      "editTitle": "تعديل إعادة التوجيه",
+      "editAction": "{{name}}، تعديل إعادة التوجيه",
+      "direction": "الاتجاه",
+      "local": "إعادة توجيه محلية",
+      "remote": "إعادة توجيه بعيدة",
+      "localHint": "يستمع على هذا الجهاز ويصل إلى شبكة الخادم.",
+      "remoteHint": "يستمع على الخادم ويوصل إلى هذا الجهاز.",
+      "localLine": "محلي",
+      "remoteLine": "بعيد",
+      "bindHost": "عنوان الاستماع",
+      "bindPort": "منفذ الاستماع",
+      "destinationHost": "مضيف الوجهة",
+      "destinationPort": "منفذ الوجهة",
+      "labelPlaceholder": "تطبيق ويب",
+      "autoStart": "البدء عند اتصال الجلسة",
+      "autoStartShort": "بدء تلقائي",
+      "hostRequired": "أدخل عنوانًا.",
+      "deleteTitle": "إزالة {{name}}؟",
+      "deleteMessage": "تُزال إعادة التوجيه من هذا المضيف.",
+      "emptyTitle": "لا توجد عمليات إعادة توجيه بعد",
+      "emptyDescription": "تصل إعادة التوجيه إلى منفذ على الخادم من هذا الجهاز.",
+      "saveHostFirst": "احفظ المضيف لإضافة عمليات إعادة توجيه.",
+      "loadFailed": "تعذر تحميل عمليات إعادة التوجيه.",
+      "listening": "يستمع على المنفذ {{port}}",
+      "startAction": "بدء {{name}}",
+      "stopAction": "إيقاف {{name}}",
+      "stopped": "غير قيد التشغيل",
+      "openHint": "يفتح إعادة التوجيه هذه في المتصفح.",
+      "manage": "إدارة عمليات إعادة التوجيه",
+      "errors": {
+        "portUnavailable": "لم يسمح الخادم بذلك المنفذ.",
+        "other": "توقفت إعادة التوجيه."
+      }
+    },
+    "notification": {
+      "body": "الجلسات المفتوحة: {{sessions}}",
+      "disconnectAll": "قطع اتصال الكل",
+      "sessions": "جلسات SSH"
+    }
+  },
+  "support": {
+    "title": "الدعم",
+    "helpDescription": "هل تحتاج إلى مساعدة، أو لديك طلب ميزة، أو ترغب في الدردشة؟ راسلنا عبر البريد الإلكتروني وسنعاود التواصل معك.",
+    "email": "الدعم عبر البريد الإلكتروني",
+    "emailAddress": "تواصل معنا على {{email}}",
+    "installTitle": "تثبيت Kilo",
+    "desktop": "تنزيل Kilo Desktop",
+    "desktopSubtitle": "مجاني للتنزيل على macOS، وWindows، وLinux.",
+    "vscode": "إضافة VS Code",
+    "vscodeSubtitle": "ثبّت إضافة Kilo Code من المتجر.",
+    "jetbrains": "بيئات تطوير JetBrains",
+    "jetbrainsSubtitle": "ثبّت إضافة Kilo Code لبيئات تطوير JetBrains.",
+    "cliSubtitle": "ثبّت Kilo CLI.",
+    "allOptions": "عرض جميع خيارات التثبيت"
   }
 }

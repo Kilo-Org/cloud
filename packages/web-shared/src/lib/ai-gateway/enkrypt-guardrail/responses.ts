@@ -3,6 +3,7 @@ import type { EnkryptGuardrailVerdict } from '@kilocode/web-shared/lib/ai-gatewa
 import type { EnkryptUnavailableReason } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
 import type { GatewayChatApiKind } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import { creditsRequiredResponse } from '@kilocode/web-shared/lib/ai-gateway/credits-blocked-responses';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 
 const UNAVAILABLE_MESSAGES: Record<EnkryptUnavailableReason, string> = {
@@ -119,18 +120,11 @@ export function enkryptOrganizationCreditsRequiredResponse(
   organizationId: string,
   balance: number
 ): NextResponse {
-  return NextResponse.json(
-    {
-      error: {
-        title: 'Organization Credits Required',
-        message:
-          'Your organization needs credits to run Enkrypt guardrails, including on free models and BYOK requests. Ask an organization owner to add credits.',
-        balance,
-        buyCreditsUrl: `${APP_URL}/organizations/${organizationId}`,
-      },
-      error_type: ProxyErrorType.usage_limit_exceeded,
-    },
-    { status: 402 }
+  return creditsRequiredResponse(
+    'Organization Credits Required',
+    'Your organization needs credits to run Enkrypt guardrails, including on free models and BYOK requests. Ask an organization owner to add credits.',
+    balance,
+    `${APP_URL}/organizations/${organizationId}`
   );
 }
 

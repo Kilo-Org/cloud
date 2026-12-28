@@ -27,15 +27,15 @@ import type {
 } from '../shared/protocol.js';
 import { logger } from '../logger.js';
 import { projectKilocodeEventForDisplay } from '../shared/tool-display-projection.js';
-import type { CloudMessageFailedPayload } from '../session/message-settlement-outbox.js';
+import type { CloudMessageFailedPayload } from '@kilocode/cloud-agent-sdk/schemas';
 import {
   revalidateUtsSocket,
   utsSocketAuthorizationExpired,
+  utsSocketHeaderState,
   utsSocketLiveness,
   utsSocketRecheckDue,
   utsSocketUncheckedGap,
   UTS_SOCKET_RETRY_CLOSE_CODE,
-  utsSocketRecordFromHeaders,
   type UtsSocketRevocationChecker,
 } from '../uts-socket-revocation.js';
 
@@ -52,6 +52,34 @@ import {
  * At least one event is always sent per round to guarantee forward progress.
  */
 const REPLAY_BATCH_BYTES = 1_048_576; // 1 MiB
+
+/** Bounds on the live events one socket holds while its replay runs. */
+const MAX_HELD_LIVE_EVENTS = 2_000;
+const MAX_HELD_LIVE_BYTES = 4 * 1_048_576;
+
+type HeldLiveEvents = { events: StoredEvent[]; bytes: number };
+
+/**
+ * Sockets whose replay is running. Replay yields between batches, and a live frame sent then would
+ * advance the client past stored rows it has not received. Keyed by socket because a Session DO
+ * creates a handler for each call.
+ */
+const replayingSockets = new WeakMap<WebSocket, HeldLiveEvents>();
+
+/** Keeps a live event for a replaying socket. Returns false when the socket is not replaying. */
+function holdForReplay(ws: WebSocket, event: StoredEvent): boolean {
+  const held = replayingSockets.get(ws);
+  if (held === undefined) return false;
+  held.bytes += Buffer.byteLength(event.payload, 'utf8');
+  if (held.events.length >= MAX_HELD_LIVE_EVENTS || held.bytes > MAX_HELD_LIVE_BYTES) {
+    // The client reconnects and resumes from the last row it received.
+    held.events = [];
+    closeWebSocketQuietly(ws, UTS_SOCKET_RETRY_CLOSE_CODE, 'Live events outpaced replay');
+    return true;
+  }
+  held.events.push(event);
+  return true;
+}
 
 /**
  * Format a stored event for sending to client.
@@ -213,6 +241,9 @@ export function createStreamHandler(
       if (upgradeHeader !== 'websocket') {
         return new Response('Expected WebSocket upgrade', { status: 426 });
       }
+      const utsHeaders = utsSocketHeaderState(request.headers);
+      if (utsHeaders.kind === 'invalid') return new Response('Unauthorized', { status: 401 });
+      const utsSocket = utsHeaders.kind === 'valid' ? utsHeaders.record : null;
 
       const url = new URL(request.url);
       let filters: StreamFilters;
@@ -239,7 +270,6 @@ export function createStreamHandler(
         const skipReplay = url.searchParams.get('replay') === 'false';
         const bootstrap = url.searchParams.get('bootstrap') === 'true';
 
-        const utsSocket = utsSocketRecordFromHeaders(request.headers);
         const attachment: StreamAttachment = {
           filters,
           connectedAt: Date.now(),
@@ -508,6 +538,9 @@ export function createStreamHandler(
      * always makes forward progress even when a single event exceeds
      * the byte budget.
      *
+     * Live events that arrive between rounds are held and sent after the
+     * last stored row. They are dropped if the socket loses its access.
+     *
      * @param ws - The WebSocket connection to send events to
      * @param filters - The client's filter preferences
      */
@@ -521,26 +554,35 @@ export function createStreamHandler(
       let totalBytesSent = 0;
       let totalEventsSent = 0;
       let replayRounds = 0;
+      const held: HeldLiveEvents = { events: [], bytes: 0 };
+      replayingSockets.set(ws, held);
       try {
         let cursor: EventId | undefined = filters.fromId;
         let afterCursor = throughCursor === undefined ? undefined : filters.afterCursor;
+        let endCursor = throughCursor;
+        let yielded = false;
+        // The replayed revision of each row that changed after this replay started.
+        const changedRows = new Map<EventId, number>();
 
         for (;;) {
           if (ws.readyState !== WebSocket.OPEN) break;
           if (!socketMaySend(ws, authorization)) return false;
-          if (
-            afterCursor !== undefined &&
-            throughCursor !== undefined &&
-            afterCursor >= throughCursor
-          )
-            break;
+          if (afterCursor !== undefined && endCursor !== undefined && afterCursor >= endCursor) {
+            // Flushing streamed text moves its row to a new cursor and sends no frame, so a row
+            // that moved during a yield is only reachable by reading up to the latest cursor.
+            const latest = yielded ? options?.getUpdateCursor?.() : undefined;
+            if (latest === undefined || latest <= endCursor) break;
+            endCursor = latest;
+          }
 
           let bytesSent = 0;
           let batchLimitReached = false;
           replayRounds++;
 
           for (const event of eventQueries.iterateByFilters({
-            ...(afterCursor === undefined ? { fromId: cursor } : { afterCursor, throughCursor }),
+            ...(afterCursor === undefined
+              ? { fromId: cursor }
+              : { afterCursor, throughCursor: endCursor }),
             executionIds: filters.executionIds,
             eventTypes: filters.eventTypes,
             startTime: filters.startTime,
@@ -553,6 +595,12 @@ export function createStreamHandler(
               afterCursor = event.mutation_cursor;
             }
             const mutationCursor = event.mutation_cursor;
+            if (
+              mutationCursor !== undefined &&
+              throughCursor !== undefined &&
+              mutationCursor > throughCursor
+            )
+              changedRows.set(event.id, mutationCursor);
             let serializedData = event.payload;
             // Replay uses the same revisioned preview as history pages, so a
             // reconnect does not redownload the tool bodies a page omitted.
@@ -578,7 +626,36 @@ export function createStreamHandler(
             }
           }
 
-          if (!batchLimitReached) break;
+          if (!batchLimitReached) {
+            if (!yielded || afterCursor === undefined || endCursor === undefined) break;
+            afterCursor = endCursor;
+            continue;
+          }
+          // The clock and the revocation alarm only advance when replay yields to the event loop.
+          yielded = true;
+          const { promise: resumed, resolve: resume } = Promise.withResolvers<void>();
+          setTimeout(resume, 0);
+          await resumed;
+          if (
+            authorization !== undefined &&
+            options?.checkUtsRevoked !== undefined &&
+            ws.readyState === WebSocket.OPEN &&
+            !(await revalidateUtsSocket(ws, authorization, options.checkUtsRevoked, undefined, {
+              persist: patch => {
+                Object.assign(authorization, patch);
+                ws.serializeAttachment(authorization);
+              },
+            }))
+          )
+            return false;
+        }
+        for (const event of held.events) {
+          // A replayed row already contains every change up to its own cursor.
+          const replayedCursor = changedRows.get(event.id) ?? throughCursor ?? 0;
+          if (event.mutation_cursor !== undefined && event.mutation_cursor <= replayedCursor)
+            continue;
+          if (!socketMaySend(ws, authorization)) return false;
+          ws.send(serializeStreamEvent(event, sessionId));
         }
         logger
           .withFields({
@@ -609,6 +686,8 @@ export function createStreamHandler(
           )
         );
         return false;
+      } finally {
+        replayingSockets.delete(ws);
       }
     },
 
@@ -657,6 +736,7 @@ export function createStreamHandler(
           if (!attachment) continue;
           if (!matchesFilters(event, attachment.filters)) continue;
           if (!socketMaySend(ws, attachment)) continue;
+          if (holdForReplay(ws, event)) continue;
           if (
             attachment.utsSid !== undefined &&
             options?.checkUtsRevoked !== undefined &&

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from '@jest/globals';
+import { ORGANIZATION_TRIAL_DURATION_DAYS } from '@kilocode/organization-entitlement';
 import type * as ConstantsModule from './constants';
 
 const ENV_KEYS = [
@@ -27,6 +28,27 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
+describe('TRIAL_DURATION_DAYS', () => {
+  it('equals the organization entitlement trial duration', () => {
+    expect(loadConstants({}).TRIAL_DURATION_DAYS).toBe(ORGANIZATION_TRIAL_DURATION_DAYS);
+  });
+
+  it('tracks the organization entitlement constant instead of hardcoding a copy', () => {
+    let loaded!: typeof ConstantsModule;
+    try {
+      jest.isolateModules(() => {
+        jest.doMock('@kilocode/organization-entitlement', () => ({
+          ORGANIZATION_TRIAL_DURATION_DAYS: 99,
+        }));
+        loaded = jest.requireActual<typeof ConstantsModule>('./constants');
+      });
+    } finally {
+      jest.dontMock('@kilocode/organization-entitlement');
+    }
+    expect(loaded.TRIAL_DURATION_DAYS).toBe(99);
+  });
+});
+
 describe('allow_fake_login', () => {
   it('enables fake login only off Vercel in non-production with DEBUG_SHOW_DEV_UI set', () => {
     expect(
@@ -52,6 +74,15 @@ describe('allow_fake_login', () => {
         VERCEL_TARGET_ENV: 'production',
       }).allow_fake_login
     ).toBe(false);
+  });
+});
+
+describe('resolveAppleAppBundleId', () => {
+  it('falls back to the shipped bundle ID when unset or empty and keeps configured values', () => {
+    const { resolveAppleAppBundleId } = loadConstants({});
+    expect(resolveAppleAppBundleId()).toBe('com.kilocode.kiloapp');
+    expect(resolveAppleAppBundleId('')).toBe('com.kilocode.kiloapp');
+    expect(resolveAppleAppBundleId('com.example.app')).toBe('com.example.app');
   });
 });
 

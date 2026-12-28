@@ -2,18 +2,21 @@ import {
   BundleRequestSchema,
   SecretCrudChallengeLookupRequestSchema,
   WorkloadNameSchema,
+  type BrokerMethod,
   type BundleRequest,
   type BundleResult,
   type MintRequest,
   type MintResult,
   type SecretCrudChallengeLookupResult,
 } from '@kilocode/sts-contracts';
+import { isNetworkConnectionLost } from '@kilocode/worker-utils';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
 import { recordDenial, type BundleDenial } from './audit/denials';
 import { verifyBrokerCaller } from './broker-auth';
 import {
   BUNDLE_OBJECT_DEADLINE_MS,
+  BUNDLE_OBJECT_NETWORK_LOSS_RETRY_AFTER_SECONDS,
   BUNDLE_OBJECT_RETRY_AFTER_SECONDS,
   SECRET_CRUD_CHALLENGE_DEADLINE_MS,
 } from './constants';
@@ -28,7 +31,7 @@ import {
 import { readConfig, type Env, type StsConfig } from './env';
 import type { GithubRun } from './identity/verify';
 import { policyIndex } from './policy';
-import { policyIdentityDigest, type PolicyIndex } from './policy/load';
+import { mintPolicyIdentityDigest, type PolicyIndex } from './policy/load';
 import { callWithDeadline } from './rpc';
 import { defaultMintAuthority, serveMint, type MintAuthority } from './tokens/mint';
 
@@ -78,37 +81,57 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
     this.#authority = new.target.mintAuthority;
   }
 
-  async getBundle(request: unknown, proof?: unknown): Promise<BundleResult> {
+  async #verifyCaller(
+    method: BrokerMethod,
+    proof: unknown,
+    args: readonly unknown[],
+    options: { allowedCaller?: string; warning?: string; denialKind?: 'bundle' | 'token' }
+  ): Promise<{ config: StsConfig; caller: string } | null> {
     const config = readConfig(this.env);
     const props = CallerPropsSchema.safeParse(this.ctx.props);
-    if (!props.success) {
-      // No caller name to audit: a binding without valid props is a deploy error.
-      console.warn('sts: bundle call refused: the binding carries no valid props.caller');
-      return { status: 'denied', reason: 'identity_rejected' };
+    if (
+      !props.success ||
+      (options.allowedCaller !== undefined && props.data.caller !== options.allowedCaller)
+    ) {
+      if (options.warning !== undefined) console.warn(options.warning);
+      return null;
     }
     const callerVerdict = await verifyBrokerCaller(
       this.env,
       config,
-      'getBundle',
+      method,
       props.data.caller,
-      proof
+      proof,
+      Date.now(),
+      args
     );
     if (callerVerdict.mode === 'refused') {
-      recordDenial(this.env, config, promise => this.ctx.waitUntil(promise), {
-        kind: 'bundle',
-        channel: 'worker-binding',
-        reason: 'identity_rejected',
-        actor: props.data.caller,
-        claims: {},
-      });
-      return { status: 'denied', reason: 'identity_rejected' };
+      if (options.denialKind !== undefined) {
+        recordDenial(this.env, config, promise => this.ctx.waitUntil(promise), {
+          kind: options.denialKind,
+          channel: 'worker-binding',
+          reason: 'identity_rejected',
+          actor: props.data.caller,
+          claims: {},
+        });
+      }
+      return null;
     }
+    return { config, caller: props.data.caller };
+  }
+
+  async getBundle(request: unknown, proof?: unknown): Promise<BundleResult> {
     // A Worker binding's request crosses RPC unchecked: the helper reads it after the policy
     // refusal, so an unauthorized caller's malformed body is still a denial, audited as one.
+    const caller = await this.#verifyCaller('getBundle', proof, [request], {
+      warning: 'sts: bundle call refused: the binding carries no valid props.caller',
+      denialKind: 'bundle',
+    });
+    if (caller === null) return { status: 'denied', reason: 'identity_rejected' };
     return await serveWorkerCall(
       this.env,
-      config,
-      props.data.caller,
+      caller.config,
+      caller.caller,
       request,
       promise => this.ctx.waitUntil(promise),
       'worker_rpc',
@@ -121,33 +144,15 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
    * or denied each by policy. One token-signer hop for the whole call.
    */
   async mintTokens(request: MintRequest, proof?: unknown): Promise<MintResult> {
-    const config = readConfig(this.env);
-    const props = CallerPropsSchema.safeParse(this.ctx.props);
-    if (!props.success) {
-      console.warn('sts: mint call refused: the binding carries no valid props.caller');
-      return { status: 'identity_rejected' };
-    }
-    const callerVerdict = await verifyBrokerCaller(
-      this.env,
-      config,
-      'mintTokens',
-      props.data.caller,
-      proof
-    );
-    if (callerVerdict.mode === 'refused') {
-      recordDenial(this.env, config, promise => this.ctx.waitUntil(promise), {
-        kind: 'token',
-        channel: 'worker-binding',
-        reason: 'identity_rejected',
-        actor: props.data.caller,
-        claims: {},
-      });
-      return { status: 'identity_rejected' };
-    }
+    const caller = await this.#verifyCaller('mintTokens', proof, [request], {
+      warning: 'sts: mint call refused: the binding carries no valid props.caller',
+      denialKind: 'token',
+    });
+    if (caller === null) return { status: 'identity_rejected' };
     return await serveWorkerMint(
       this.env,
-      config,
-      props.data.caller,
+      caller.config,
+      caller.caller,
       request,
       promise => this.ctx.waitUntil(promise),
       this.#authority
@@ -166,24 +171,17 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
     options?: unknown,
     proof?: unknown
   ): Promise<SecretCrudChallengeLookupResult> {
-    const config = readConfig(this.env);
-    const props = CallerPropsSchema.safeParse(this.ctx.props);
-    if (!props.success || props.data.caller !== 'uts') return null;
-    const callerVerdict = await verifyBrokerCaller(
-      this.env,
-      config,
-      'secretCrudChallenge',
-      props.data.caller,
-      proof
-    );
-    if (callerVerdict.mode === 'refused') return null;
+    const caller = await this.#verifyCaller('secretCrudChallenge', proof, [request, options], {
+      allowedCaller: 'uts',
+    });
+    if (caller === null) return null;
     const parsed = SecretCrudChallengeLookupRequestSchema.safeParse(request);
     if (!parsed.success) return null;
     const parsedOptions = SecretCrudChallengeOptionsSchema.safeParse(options ?? {});
     const includeContext = parsedOptions.success && parsedOptions.data.includeContext === true;
     const outcome = await callWithDeadline(
       async () =>
-        await getSecretCrudStub(this.env, config).challengeView(
+        await getSecretCrudStub(this.env, caller.config).challengeView(
           {
             requestId: parsed.data.requestId,
             nonceHash: parsed.data.nonceHash,
@@ -194,7 +192,7 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
             this.env,
             'SecretCrudDO',
             'challengeView',
-            secretCrudObjectName(config)
+            secretCrudObjectName(caller.config)
           )
         ),
       SECRET_CRUD_CHALLENGE_DEADLINE_MS
@@ -296,7 +294,10 @@ export async function serveWorkerCall(
 /**
  * One hop to the workload's bundle object. Deliberately not retried: a delivery appends an audit
  * row, so a retry after a committed append would audit the same read twice. A failed hop answers
- * `unavailable`; the caller keeps its copy and retries after 30 seconds.
+ * `unavailable`; the caller keeps its copy and retries after 30 seconds — after 5 seconds when
+ * the hop's connection dropped outright on an unconditional Worker RPC read, where the caller
+ * holds no copy and the lost connection is reconnectable at once. Conditional revalidations
+ * (the caller still holds a bundle), HTTP callers, deadlines and every other failure keep 30 s.
  *
  * The hop is bounded by `BUNDLE_OBJECT_DEADLINE_MS` (`options.deadlineMs` overrides it), after
  * which STS answers `unavailable` (`callWithDeadline`). The bundle object finishes its own work,
@@ -320,24 +321,25 @@ export async function serveBundle(
   // Rollout step 2: bind the digest of the exact policy that admitted this caller. A caller
   // with no policy here sends none; the object denies it on its own policy lookup as before.
   const policy = (options.policies ?? policyIndex).get(config.environment, workload);
-  const identityDigest = policy === null ? undefined : await policyIdentityDigest(policy);
-  const outcome = await callWithDeadline(
-    async () =>
-      await getBundleStub(env, config, workload).getBundle(
-        workload,
-        config.environment,
-        request,
-        options.run ?? null,
-        identityDigest,
-        await mintDoCapability(
-          env,
-          'BundleDO',
-          'getBundle',
-          bundleObjectName(config.environment, workload)
-        )
+  const outcome = await callWithDeadline(async () => {
+    const [identityDigest, capability] = await Promise.all([
+      policy === null ? Promise.resolve(undefined) : mintPolicyIdentityDigest(policy),
+      mintDoCapability(
+        env,
+        'BundleDO',
+        'getBundle',
+        bundleObjectName(config.environment, workload)
       ),
-    options.deadlineMs ?? BUNDLE_OBJECT_DEADLINE_MS
-  );
+    ]);
+    return await getBundleStub(env, config, workload).getBundle(
+      workload,
+      config.environment,
+      request,
+      options.run ?? null,
+      identityDigest,
+      capability
+    );
+  }, options.deadlineMs ?? BUNDLE_OBJECT_DEADLINE_MS);
   if (outcome.status === 'answered') return outcome.value;
   const elapsedMs = Math.round(performance.now() - started);
   if (outcome.status === 'failed') {
@@ -359,9 +361,16 @@ export async function serveBundle(
       elapsedMs,
     });
   }
+  const connectionLost =
+    outcome.status === 'failed' &&
+    options.channel === 'worker_rpc' &&
+    request.ifNoneMatch === undefined &&
+    isNetworkConnectionLost(outcome.error);
   return {
     status: 'unavailable',
     reason: 'internal',
-    retryAfterSeconds: BUNDLE_OBJECT_RETRY_AFTER_SECONDS,
+    retryAfterSeconds: connectionLost
+      ? BUNDLE_OBJECT_NETWORK_LOSS_RETRY_AFTER_SECONDS
+      : BUNDLE_OBJECT_RETRY_AFTER_SECONDS,
   };
 }

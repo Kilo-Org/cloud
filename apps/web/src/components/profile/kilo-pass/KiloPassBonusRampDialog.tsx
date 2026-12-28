@@ -21,8 +21,9 @@ import {
 } from '@kilocode/web-shared/lib/kilo-pass/constants';
 import { formatDollars } from '@/lib/utils';
 
-import { formatPercent, getTierName } from './utils';
+import { formatPercent } from './utils';
 import type { KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import { getKiloPassTierDisplayName } from '@kilocode/app-shared/commerce';
 
 const clampMonth = (month: number) => Math.min(12, Math.max(1, Math.round(month)));
 
@@ -100,7 +101,7 @@ export function KiloPassBonusRampDialog(props: {
       <DialogContent className="border-border/60 overflow-hidden rounded-xl p-0 shadow-sm sm:max-w-[560px]">
         <DialogHeader className="bg-muted/20 border-border/60 border-b px-6 py-3">
           <DialogTitle className="text-base">
-            How bonus ramp works ({getTierName(tier)})
+            How bonus ramp works ({getKiloPassTierDisplayName(tier)})
           </DialogTitle>
         </DialogHeader>
         <DialogDescription asChild>

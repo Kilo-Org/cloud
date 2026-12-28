@@ -7,7 +7,7 @@
     "esModuleInterop": true,
     "skipLibCheck": true,
     "outDir": "./dist",
-    "rootDir": "..",
+    "rootDir": "../../..",
     "declaration": false,
     "noEmit": true,
     "types": ["bun", "node"]

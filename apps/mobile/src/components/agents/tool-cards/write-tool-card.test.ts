@@ -326,6 +326,25 @@ describe('WriteToolCardBody — smart render routing', () => {
     expect(findByType(root, 'CodeBlock')).toHaveLength(0);
   });
 
+  it('bounds an oversized error and says it was cut', () => {
+    const error = 'e'.repeat(1_000_000);
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = WriteToolCardBody({
+      part: makeWritePart({ status: 'error', error, filePath: 'src/new.ts', content: 'hello' }),
+    }) as unknown as React.ReactElement;
+    const shown = findByType(root, 'TextInput')
+      .map(el => (el.props as { value?: string }).value ?? '')
+      .join('');
+    expect(shown.length).toBeGreaterThan(0);
+    expect(shown.length).toBeLessThanOrEqual(20_000);
+    expect(
+      findAll(
+        root,
+        el => el.type === 'Text' && (el.props as { children?: unknown }).children === 'Truncated'
+      )
+    ).toHaveLength(1);
+  });
+
   it('preserves the error block next to a code body', () => {
     // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
     const root = WriteToolCardBody({
@@ -352,5 +371,39 @@ describe('WriteToolCardBody — smart render routing', () => {
     }) as unknown as React.ReactElement;
     expect(findErrorText(root, 'write failed')).toHaveLength(1);
     expect(findByType(root, 'ReadMarkdownBody')).toHaveLength(1);
+  });
+});
+
+describe('WriteToolCardBody — tolerant input projection', () => {
+  it('keeps the valid filePath when content has the wrong type', () => {
+    const base = makeWritePart({ filePath: 'README.md', content: 'hello' });
+    const part: ToolPart = {
+      ...base,
+      state: {
+        ...base.state,
+        input: { filePath: 'README.md', content: 42 },
+      },
+    };
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = WriteToolCardBody({ part }) as unknown as React.ReactElement;
+    const bodies = findByType(root, 'ReadMarkdownBody');
+    expect(bodies).toHaveLength(1);
+    expect((bodies[0] as { props: { body: { text: string } } }).props.body.text).toBe('');
+  });
+
+  it('keeps the valid content when filePath has the wrong type', () => {
+    const base = makeWritePart({ filePath: 'src/new.ts', content: 'hello' });
+    const part: ToolPart = {
+      ...base,
+      state: {
+        ...base.state,
+        input: { filePath: 42, content: 'hello' },
+      },
+    };
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = WriteToolCardBody({ part }) as unknown as React.ReactElement;
+    const blocks = findByType(root, 'CodeBlock');
+    expect(blocks).toHaveLength(1);
+    expect((blocks[0] as { props: { code?: string } }).props.code).toBe('hello');
   });
 });

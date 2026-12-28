@@ -58,6 +58,20 @@ describe('usage trends', () => {
     expect(result.chartData[2]).toMatchObject({ 'model-11': 5, 'model-10': 0, [OTHER_KEY]: 0 });
   });
 
+  it('leaves series out of an average instead of adding them up as Other', () => {
+    const timeseries = Array.from({ length: 12 }, (_, i) => ({
+      datetime: '2026-12-12',
+      label: `model-${i}`,
+      value: (i + 1) / 20,
+    }));
+    const result = buildTrendData({ ...sparse, timeseries }, 'errorRate', range, range);
+
+    expect(result.otherCount).toBe(2);
+    expect(result.seriesKeys).toHaveLength(10);
+    expect(result.seriesKeys).not.toContain(OTHER_KEY);
+    expect(result.chartData[0]).not.toHaveProperty(OTHER_KEY);
+  });
+
   it('matches the API’s UTC hour keys across midnight', () => {
     const hours = { startDate: '2026-12-12T23:00:00Z', endDate: '2026-12-13T02:00:00Z' };
     const data: UsageTimeseries = {

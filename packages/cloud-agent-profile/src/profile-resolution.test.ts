@@ -1,5 +1,12 @@
 import { describe, test, expect } from 'vitest';
-import { appliesRepoBindings, resolveProfileLayers } from './profile-resolution';
+import {
+  appliesRepoBindings,
+  canonicalRepoFullName,
+  canApplyRepoBinding,
+  isSupportedRepoBindingPlatform,
+  resolveProfileLayers,
+  resolveRepoBindingProfileId,
+} from './profile-resolution';
 
 // Short fake UUIDs, only identity matters in this pure-logic test.
 const REPO_P = 'repo-profile';
@@ -145,6 +152,138 @@ describe('resolveProfileLayers', () => {
       base: null,
       top: { profileId: EXPLICIT_P, source: 'explicit' },
     });
+  });
+});
+
+describe('canonicalRepoFullName', () => {
+  test('trims and lowercases repository full names', () => {
+    expect(canonicalRepoFullName('  Org/Repo  ')).toBe('org/repo');
+    expect(canonicalRepoFullName('Org/Repo')).toBe('org/repo');
+  });
+});
+
+describe('isSupportedRepoBindingPlatform', () => {
+  test('accepts only GitHub and GitLab', () => {
+    expect(isSupportedRepoBindingPlatform('github')).toBe(true);
+    expect(isSupportedRepoBindingPlatform('gitlab')).toBe(true);
+    expect(isSupportedRepoBindingPlatform('bitbucket')).toBe(false);
+    expect(isSupportedRepoBindingPlatform(undefined)).toBe(false);
+    expect(isSupportedRepoBindingPlatform(null)).toBe(false);
+  });
+});
+
+describe('canApplyRepoBinding', () => {
+  test('requires a V1 environment, non-empty repo, and supported platform', () => {
+    expect(
+      canApplyRepoBinding({
+        environment: {},
+        repoFullName: 'Org/Repo',
+        platform: 'github',
+      })
+    ).toBe(true);
+    expect(
+      canApplyRepoBinding({
+        repoFullName: 'Org/Repo',
+        platform: 'gitlab',
+      })
+    ).toBe(true);
+    expect(
+      canApplyRepoBinding({
+        environment: { repositories: [] },
+        repoFullName: 'Org/Repo',
+        platform: 'github',
+      })
+    ).toBe(false);
+    expect(
+      canApplyRepoBinding({
+        environment: {},
+        repoFullName: '   ',
+        platform: 'github',
+      })
+    ).toBe(false);
+    expect(
+      canApplyRepoBinding({
+        environment: {},
+        repoFullName: 'Org/Repo',
+        platform: undefined,
+      })
+    ).toBe(false);
+    expect(
+      canApplyRepoBinding({
+        environment: {},
+        repoFullName: 'Org/Repo',
+        platform: 'bitbucket',
+      })
+    ).toBe(false);
+  });
+});
+
+describe('resolveRepoBindingProfileId', () => {
+  const bindings = [
+    { repoFullName: 'Org/Repo', platform: 'github', profileId: 'github-profile' },
+    { repoFullName: 'org/other', platform: 'gitlab', profileId: 'gitlab-profile' },
+  ];
+
+  test('matches supported platforms by exact platform and canonical repo full name', () => {
+    expect(
+      resolveRepoBindingProfileId({
+        bindings,
+        repoFullName: '  org/repo ',
+        platform: 'github',
+      })
+    ).toBe('github-profile');
+    expect(
+      resolveRepoBindingProfileId({
+        bindings: [{ ...bindings[1], repoFullName: '  ORG/OTHER ' }],
+        repoFullName: 'org/other',
+        platform: 'gitlab',
+      })
+    ).toBe('gitlab-profile');
+  });
+
+  test('ignores cached bindings without a supported platform', () => {
+    expect(
+      resolveRepoBindingProfileId({
+        bindings,
+        repoFullName: 'Org/Repo',
+        platform: undefined,
+      })
+    ).toBeNull();
+    expect(
+      resolveRepoBindingProfileId({
+        bindings,
+        repoFullName: 'Org/Repo',
+        platform: 'bitbucket',
+      })
+    ).toBeNull();
+  });
+
+  test('requires exact platform match', () => {
+    expect(
+      resolveRepoBindingProfileId({
+        bindings,
+        repoFullName: 'Org/Repo',
+        platform: 'gitlab',
+      })
+    ).toBeNull();
+  });
+
+  test('ignores cached bindings when bindings cannot apply', () => {
+    expect(
+      resolveRepoBindingProfileId({
+        bindings,
+        environment: { repositories: [{}] },
+        repoFullName: 'Org/Repo',
+        platform: 'github',
+      })
+    ).toBeNull();
+    expect(
+      resolveRepoBindingProfileId({
+        bindings,
+        repoFullName: '   ',
+        platform: 'github',
+      })
+    ).toBeNull();
   });
 });
 

@@ -1,4 +1,18 @@
-import { MAX_GIT_BRANCH_LENGTH, gitBranchValueSchema } from '@kilocode/session-ingest-contracts';
+import {
+  connectedInstanceMetadataSchema,
+  connectionCapabilitiesSchema,
+  MAX_GIT_BRANCH_LENGTH,
+  MAX_GIT_URL_LENGTH,
+  MAX_SESSION_STATUS_LENGTH,
+  gitBranchValueSchema,
+  gitUrlValueSchema,
+  prHeadRefSchema,
+  prHeadShaSchema,
+  prNumberSchema,
+  prPlatformSchema,
+  prUrlSchema,
+  sessionStatusValueSchema,
+} from '@kilocode/session-ingest-contracts';
 import {
   cloudBackgroundActivityChangedEventSchema,
   cloudSandboxStatusEventSchema,
@@ -7,7 +21,7 @@ import {
 import { z } from 'zod';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 
-// Use z.string() for session IDs (not the strict sessionIdSchema from ws-protocol)
+// Use z.string() for session IDs (not the strict sessionIdSchema used by RPC contracts)
 // because the CLI's remote-protocol.ts uses z.string() — the strict ses_ format
 // is enforced by the per-session SessionIngestDO path, not the UserConnectionDO path.
 
@@ -17,18 +31,7 @@ import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 // Newer CLIs include this on every heartbeat; legacy CLIs that predate the
 // `kilo remote` spawner omit it entirely. The DO persists the latest value
 // in the WebSocket attachment and uses it for `getConnectedInstances()`.
-const instanceSchema = z.object({
-  name: z.string().min(1).max(64),
-  projectName: z.string().min(1).max(64),
-  version: z.string().max(32).optional(),
-  // Old producers and hibernated attachments omit this metadata. Keep it optional
-  // until all supported metadata-free producers and attachments have retired.
-  kind: z.enum(['cli', 'remote']).optional(),
-  startedAt: z.string().datetime({ precision: 3 }).length(24).optional(),
-  // A branch longer than MAX_GIT_BRANCH_LENGTH is shortened to that length, not
-  // rejected.
-  gitBranch: gitBranchValueSchema.optional(),
-});
+const instanceSchema = connectedInstanceMetadataSchema;
 
 export type Instance = z.infer<typeof instanceSchema>;
 
@@ -60,12 +63,12 @@ export const MAX_HEARTBEAT_FRAME_SESSIONS = 2048;
 export const MAX_HEARTBEAT_SESSION_ID_LENGTH = 256;
 // Statuses are idle, busy, question, permission, retry and scheduled;
 // `permission` is the longest at 10 characters.
-export const MAX_HEARTBEAT_STATUS_LENGTH = 64;
+export const MAX_HEARTBEAT_STATUS_LENGTH = MAX_SESSION_STATUS_LENGTH;
 // Five times the 200-character titles the web rename route, the VS Code rename
 // helper and the mobile rename dialog allow; a generated title is one line.
 export const MAX_HEARTBEAT_TITLE_LENGTH = 1024;
 // A normalized git remote URL; the sibling `prLink.prUrl` uses the same bound.
-export const MAX_HEARTBEAT_GIT_URL_LENGTH = 2048;
+export const MAX_HEARTBEAT_GIT_URL_LENGTH = MAX_GIT_URL_LENGTH;
 // A per-session branch; the create-session contract caps `gitBranch` and
 // `baseBranch` at 256.
 export const MAX_HEARTBEAT_GIT_BRANCH_LENGTH = MAX_GIT_BRANCH_LENGTH;
@@ -113,16 +116,7 @@ export const CLIOutboundMessageSchema = z.discriminatedUnion('type', [
     // Per-connection capabilities advertised by the CLI. Absent on CLIs that
     // predate the field — treated as a legacy CLI with no opt-in features
     // (e.g. attachment uploads from the mobile viewer).
-    capabilities: z
-      .object({
-        attachments: z.boolean().optional(),
-        // Old form is absent sessionClone; treat missing as incapable until
-        // every shipped CLI advertises it.
-        sessionClone: z.boolean().optional(),
-        // Absent means the CLI cannot clone up to a message (fork from here).
-        sessionCloneAtMessage: z.boolean().optional(),
-      })
-      .optional(),
+    capabilities: connectionCapabilitiesSchema.optional(),
     // Optional identity of the spawning CLI process. Absent on legacy CLIs
     // (which are not spawned by `kilo remote`). When present, the DO
     // persists it in the WebSocket attachment and exposes it via
@@ -133,7 +127,7 @@ export const CLIOutboundMessageSchema = z.discriminatedUnion('type', [
         // Identity fields keep a hard limit: a cut id would name a different
         // session, and a cut status could read as another known status.
         id: z.string().max(MAX_HEARTBEAT_SESSION_ID_LENGTH),
-        status: z.string().max(MAX_HEARTBEAT_STATUS_LENGTH),
+        status: sessionStatusValueSchema,
         // Wake time for a `scheduled` session (ISO-8601). Sent beside `status`;
         // absent for every other status and on legacy CLIs that predate
         // scheduling. A producer that serializes the absent field as an explicit
@@ -143,7 +137,7 @@ export const CLIOutboundMessageSchema = z.discriminatedUnion('type', [
         scheduledAt: z.string().max(MAX_HEARTBEAT_SCHEDULED_AT_LENGTH).optional().catch(undefined),
         // Display metadata is shortened to its limit.
         title: boundedMetadata(MAX_HEARTBEAT_TITLE_LENGTH),
-        gitUrl: boundedMetadata(MAX_HEARTBEAT_GIT_URL_LENGTH).optional(),
+        gitUrl: gitUrlValueSchema.optional(),
         gitBranch: gitBranchValueSchema.optional(),
         parentSessionId: z.string().max(MAX_HEARTBEAT_PARENT_SESSION_ID_LENGTH).optional(),
         // Platform the session is running on (e.g. "darwin", "linux", "vscode").
@@ -154,25 +148,19 @@ export const CLIOutboundMessageSchema = z.discriminatedUnion('type', [
         // CLIs that predate this field.
         prLink: z
           .object({
-            platform: z.string().min(1).max(32),
-            prUrl: z.string().max(2048),
-            prNumber: z.number().int().positive(),
+            platform: prPlatformSchema,
+            prUrl: prUrlSchema,
+            prNumber: prNumberSchema,
             // Branch the session pushed and the commit it pushed to that
             // branch. Optional for older CLIs; these fields supply per-session
             // evidence for verification. Like parallel ingest, null means no
             // evidence; normalize it to the legacy absent form without catching
             // other errors.
-            headRef: z
-              .string()
-              .min(1)
-              .max(256)
+            headRef: prHeadRefSchema
               .nullable()
               .optional()
               .transform(value => value ?? undefined),
-            headSha: z
-              .string()
-              .min(1)
-              .max(64)
+            headSha: prHeadShaSchema
               .nullable()
               .optional()
               .transform(value => value ?? undefined),
@@ -341,7 +329,13 @@ export const SessionEventPayloadSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('session.updated'), data: SessionRowEventPayloadSchema }),
   z.object({ type: z.literal('session.status.updated'), data: SessionStatusUpdatedPayloadSchema }),
   z.object({ type: z.literal('session.deleted'), data: SessionDeletedPayloadSchema }),
-  z.object({ type: z.literal('workspace.updated'), data: z.object({ worktreeId: z.string() }) }),
+  z.object({
+    type: z.literal('workspace.updated'),
+    data: z.object({
+      worktreeId: z.string(),
+      organizationId: z.string().nullable().optional(),
+    }),
+  }),
   z.object({ type: z.literal('cloud.wakeup.updated'), data: cloudWakeupUpdatedEventSchema }),
   z.object({
     type: z.literal('cloud.background.activity.changed'),

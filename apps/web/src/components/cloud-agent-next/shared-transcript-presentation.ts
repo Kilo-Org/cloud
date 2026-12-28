@@ -12,45 +12,17 @@ import {
   isToolPart,
   shouldRenderReasoningPart,
 } from '@/components/cloud-agent-next/types';
-import { sortSessionMessagesForDisplay } from '@/lib/cloud-agent-next/message-ordering';
+export { toSharedTranscriptMessages } from '@/lib/shared-session-transcript';
 import {
   readBackgroundResult,
   type BackgroundResult,
 } from '@kilocode/cloud-agent-sdk/background-result';
-
-type SnapshotMessage = {
-  info: { id: string; role?: unknown; time?: unknown };
-  parts: Array<{ id: string }>;
-};
+import { isSnapshotProgressPart } from '@kilocode/cloud-agent-sdk/part-utils';
+import { NATIVE_PART_ID_FILE_SUFFIX } from '@kilocode/session-ingest-contracts';
 
 export type SharedTranscriptSegment =
   | { type: 'chat'; parts: Part[] }
   | { type: 'agent-work'; parts: Part[]; summary: string };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
-}
-
-function hasCreatedTime(info: SnapshotMessage['info']): boolean {
-  if (!isRecord(info.time)) {
-    return false;
-  }
-  return typeof info.time.created === 'number';
-}
-
-export function toSharedTranscriptMessages(messages: SnapshotMessage[]): StoredMessage[] {
-  const result: StoredMessage[] = [];
-  for (const message of sortSessionMessagesForDisplay(messages)) {
-    if (message.info.role !== 'user' && message.info.role !== 'assistant') {
-      continue;
-    }
-    if (!hasCreatedTime(message.info)) {
-      continue;
-    }
-    result.push(message as StoredMessage);
-  }
-  return result;
-}
 
 export function groupConsecutiveAssistantMessages(messages: StoredMessage[]): StoredMessage[][] {
   const turns: StoredMessage[][] = [];
@@ -108,10 +80,6 @@ export function readKiloV1BackgroundTaskResult(part: Part): BackgroundResult | u
   };
 }
 
-function isSnapshotProgressPart(part: Part): boolean {
-  return isTextPart(part) && part.synthetic === true && part.text.includes('Initializing snapshot');
-}
-
 function isHiddenSharedPart(part: Part): boolean {
   if (isSnapshotProgressPart(part)) {
     return true;
@@ -132,12 +100,10 @@ function isChatPart(part: Part): boolean {
   return isTextPart(part) || isFilePart(part);
 }
 
-const TOOL_FILE_ID_SEPARATOR = '_file_';
-
 /** Native v2 projects files a tool returned as `${toolPartId}_file_${index}` file parts. */
 function producingToolPartId(part: Part): string | undefined {
   if (!isFilePart(part)) return undefined;
-  const separator = part.id.lastIndexOf(TOOL_FILE_ID_SEPARATOR);
+  const separator = part.id.lastIndexOf(NATIVE_PART_ID_FILE_SUFFIX);
   return separator > 0 ? part.id.slice(0, separator) : undefined;
 }
 

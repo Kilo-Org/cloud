@@ -57,6 +57,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-clie
     '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client'
   ),
   getCustomRouterStatus: jest.fn(async () => ({ status: 503, body: {} })),
+  getCustomRouterStatusesBatch: jest.fn(async () => ({ status: 503, body: {} })),
   getPlatformMeasurements: jest.fn(async () => ({
     status: 200,
     body: { baseRouter: 'efficient', models: [] },

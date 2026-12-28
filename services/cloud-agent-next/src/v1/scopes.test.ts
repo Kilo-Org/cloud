@@ -115,6 +115,7 @@ describe('the /v1 route-scope map', () => {
   it('admits use alone for writes, exec, previews and chat turns', () => {
     const writes: V1RouteId[] = [
       'POST /v1/sandboxes',
+      'POST /v1/sandboxes/preflight',
       'PATCH /v1/sandboxes/:id',
       'DELETE /v1/sandboxes/:id',
       'POST /v1/sandboxes/:id/start',

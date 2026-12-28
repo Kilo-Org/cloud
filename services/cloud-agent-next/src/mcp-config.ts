@@ -1,9 +1,17 @@
 import { createHash, createPrivateKey, type KeyObject } from 'node:crypto';
 import { z } from 'zod';
+import {
+  EncryptionConfigurationError,
+  GcpKmsAuthError,
+  GcpKmsConfigurationError,
+  GcpKmsTransientError,
+} from '@kilocode/encryption';
 import type { MCPServerConfig } from './persistence/types.js';
 import type { MCPSecretValue } from './router/schemas.js';
 import { sessionAttachMcpServersSchema } from './shared/sandbox-control-protocol.js';
+import * as mcpLimits from './shared/prepare-session-limits.js';
 import { decryptWithPrivateKey } from './utils/encryption.js';
+import { forEachWithConcurrency, openStoredEnvelope, type EnvelopeKeys } from './kms-envelope.js';
 
 export type CliMcpServer =
   | {
@@ -59,10 +67,6 @@ export class McpAttachValidationError extends Error {
 }
 
 const INVALID_MCP_PAYLOAD = 'Invalid session.attach payload';
-const MCP_SERVER_COUNT_MESSAGE = 'A session can have at most 20 MCP servers';
-const MCP_ENTRY_COUNT_MESSAGE =
-  'An MCP server can have at most 50 environment variables or headers';
-const MCP_SERIALIZED_SIZE_MESSAGE = 'Serialized MCP configuration exceeds the 80 KiB limit';
 export const MAX_MCP_VALIDATION_MESSAGE_LENGTH = 512;
 
 type ValidationIssue = {
@@ -87,53 +91,39 @@ export function sessionAttachMcpValidationReason(
   issues: ReadonlyArray<ValidationIssue>
 ): string | undefined {
   for (const issue of issues) {
-    const [root, _serverName, field] = issue.path;
-    if (root !== 'mcp') continue;
-
-    if (issue.path.length === 1) {
+    const { code, message, path } = issue;
+    if (path[0] !== 'mcp') continue;
+    if (path.length === 1) {
       if (
-        issue.message === MCP_SERVER_COUNT_MESSAGE ||
-        issue.message === MCP_SERIALIZED_SIZE_MESSAGE
+        message === mcpLimits.MAX_MCP_SERVERS_MESSAGE ||
+        message === mcpLimits.MAX_MCP_SERIALIZED_SIZE_MESSAGE
       )
-        return issue.message === MCP_SERVER_COUNT_MESSAGE
-          ? MCP_SERVER_COUNT_MESSAGE
-          : MCP_SERIALIZED_SIZE_MESSAGE;
+        return message;
       continue;
     }
-
-    if (
-      issue.path.length === 2 &&
-      (issue.code === 'too_small' || issue.code === 'too_big' || issue.code === 'invalid_key')
-    ) {
-      return 'MCP server names must be between 1 and 100 characters';
-    }
-
-    if (field === 'timeout') {
-      return 'MCP server timeout must be a positive integer no greater than 3600000 ms';
-    }
-
-    if (field === 'command' && (issue.code === 'too_small' || issue.code === 'too_big')) {
-      return issue.path.length === 3
-        ? 'MCP server commands must contain between 1 and 50 arguments'
-        : 'MCP server command arguments must not exceed 8192 characters';
-    }
-
-    if (field === 'url' && issue.code === 'too_big')
-      return 'MCP server URLs must not exceed 4096 characters';
-
+    if (path.length === 2 && (code === 'too_small' || code === 'too_big' || code === 'invalid_key'))
+      return `MCP server names must be between 1 and ${mcpLimits.MAX_MCP_SERVER_NAME_LENGTH} characters`;
+    const field = path[2];
+    if (field === 'timeout')
+      return `MCP server timeout must be a positive integer no greater than ${mcpLimits.MAX_MCP_TIMEOUT_MS} ms`;
+    if (field === 'command' && (code === 'too_small' || code === 'too_big'))
+      return path.length === 3
+        ? `MCP server commands must contain between 1 and ${mcpLimits.MAX_MCP_COMMAND_ARGS} arguments`
+        : `MCP server command arguments must not exceed ${mcpLimits.MAX_MCP_COMMAND_ARG_LENGTH} characters`;
+    if (field === 'url' && code === 'too_big')
+      return `MCP server URLs must not exceed ${mcpLimits.MAX_MCP_REMOTE_URL_LENGTH} characters`;
     if (field !== 'headers' && field !== 'environment') continue;
-    if (issue.path.length === 3 && issue.message === MCP_ENTRY_COUNT_MESSAGE)
-      return MCP_ENTRY_COUNT_MESSAGE;
-
+    if (path.length === 3 && message === mcpLimits.MAX_MCP_ENTRIES_MESSAGE) return message;
+    const kind = field === 'headers' ? 'header' : 'environment variable';
     const maximum = issueMaximum(issue);
-    if (issue.code === 'invalid_key' || maximum === 256 || issue.code === 'too_small')
-      return field === 'headers'
-        ? 'MCP server header names must be between 1 and 256 characters'
-        : 'MCP server environment variable names must be between 1 and 256 characters';
-    if (maximum === 8192)
-      return field === 'headers'
-        ? 'MCP server header values must not exceed 8192 characters'
-        : 'MCP server environment variable values must not exceed 8192 characters';
+    if (
+      code === 'invalid_key' ||
+      code === 'too_small' ||
+      maximum === mcpLimits.MAX_MCP_ENV_OR_HEADER_KEY_LENGTH
+    )
+      return `MCP server ${kind} names must be between 1 and ${mcpLimits.MAX_MCP_ENV_OR_HEADER_KEY_LENGTH} characters`;
+    if (maximum === mcpLimits.MAX_MCP_SECRET_VALUE_LENGTH)
+      return `MCP server ${kind} values must not exceed ${mcpLimits.MAX_MCP_SECRET_VALUE_LENGTH} characters`;
   }
 }
 
@@ -200,57 +190,109 @@ function resolveMcpPrivateKey(privateKeyPem: string): KeyObject {
   return key;
 }
 
-function createMcpPrivateKeyResolver(privateKeyPem: string): () => KeyObject {
-  let resolved: KeyObject | undefined;
-  return () => {
-    if (resolved === undefined) resolved = resolveMcpPrivateKey(privateKeyPem);
-    return resolved;
-  };
+function keyUnavailable(label: string): McpConfigurationError {
+  return new McpConfigurationError(
+    `${label} cannot be decrypted because the worker decryption key is unavailable`,
+    'key_unavailable'
+  );
+}
+
+function invalidEncryptedValue(label: string): McpConfigurationError {
+  return new McpConfigurationError(
+    `${label} contains an invalid encrypted value`,
+    'invalid_encrypted_value'
+  );
+}
+
+/**
+ * Opens one env or header value. A missing RSA key, KMS binding or KMS permission is
+ * `key_unavailable`; a value that does not open is `invalid_encrypted_value`. A transient KMS
+ * failure keeps its own retryable error.
+ */
+async function openMcpValue(
+  value: MCPSecretValue,
+  keys: EnvelopeKeys,
+  label: string
+): Promise<string> {
+  if (typeof value === 'string') return value;
+  try {
+    return await openStoredEnvelope(value, keys, (envelope, privateKey) => {
+      try {
+        return decryptWithPrivateKey(envelope, resolveMcpPrivateKey(privateKey));
+      } catch {
+        throw invalidEncryptedValue(label);
+      }
+    });
+  } catch (error) {
+    if (error instanceof McpConfigurationError || error instanceof GcpKmsTransientError) {
+      throw error;
+    }
+    if (
+      error instanceof EncryptionConfigurationError ||
+      error instanceof GcpKmsConfigurationError ||
+      error instanceof GcpKmsAuthError
+    ) {
+      throw keyUnavailable(label);
+    }
+    throw invalidEncryptedValue(label);
+  }
+}
+
+/**
+ * Opens every encrypted env and header value of the servers: a legacy RSA envelope with the
+ * Worker's RSA key, a KMS envelope with the leaf AAD it carries. Leaves of every server share
+ * one bounded pool, so a large configuration cannot burst Cloud KMS or the subrequest limit. The
+ * result holds only plaintext, so `materializeMcpServers` can shape it without a key.
+ */
+export async function openMcpServers(
+  mcpServers: Record<string, MCPServerConfig>,
+  keys: EnvelopeKeys
+): Promise<Record<string, MCPServerConfig>> {
+  const opened: Record<string, MCPServerConfig> = {};
+  const leaves: Array<{ target: Record<string, MCPSecretValue>; key: string; label: string }> = [];
+  for (const [name, server] of Object.entries(mcpServers)) {
+    const field = server.type === 'local' ? 'environment' : 'headers';
+    const values = server.type === 'local' ? server.environment : server.headers;
+    if (values === undefined) {
+      opened[name] = server;
+      continue;
+    }
+    const target = { ...values };
+    opened[name] =
+      server.type === 'local' ? { ...server, environment: target } : { ...server, headers: target };
+    for (const key of Object.keys(target)) {
+      leaves.push({ target, key, label: `MCP server "${name}" ${field}` });
+    }
+  }
+  await forEachWithConcurrency(leaves, async ({ target, key, label }) => {
+    target[key] = await openMcpValue(target[key], keys, label);
+  });
+  return opened;
 }
 
 function materializeSecretValueRecord(
   values: Record<string, MCPSecretValue> | undefined,
-  privateKey: string | undefined,
-  resolveKey: (() => KeyObject) | undefined,
   label: string
 ): Record<string, string> | undefined {
   if (!values || Object.keys(values).length === 0) return undefined;
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(values)) {
-    if (typeof value === 'string') {
-      out[key] = value;
-      continue;
-    }
-    if (!privateKey || !resolveKey) {
-      throw new McpConfigurationError(
-        `${label} cannot be decrypted because the worker decryption key is unavailable`,
-        'key_unavailable'
-      );
-    }
-    try {
-      out[key] = decryptWithPrivateKey(value, resolveKey());
-    } catch {
-      throw new McpConfigurationError(
-        `${label} contains an invalid encrypted value`,
-        'invalid_encrypted_value'
-      );
-    }
+    // An envelope left here was never opened, so this caller holds no key for it.
+    if (typeof value !== 'string') throw keyUnavailable(label);
+    out[key] = value;
   }
   return out;
 }
 
+/** Shapes opened servers (see `openMcpServers`) into the CLI configuration. */
 export function materializeMcpServers(
-  mcpServers: Record<string, MCPServerConfig>,
-  privateKey: string | undefined
+  mcpServers: Record<string, MCPServerConfig>
 ): Record<string, CliMcpServer> {
   const out: Record<string, CliMcpServer> = {};
-  const resolveKey = privateKey ? createMcpPrivateKeyResolver(privateKey) : undefined;
   for (const [name, server] of Object.entries(mcpServers)) {
     if (server.type === 'local') {
       const environment = materializeSecretValueRecord(
         server.environment,
-        privateKey,
-        resolveKey,
         `MCP server "${name}" environment`
       );
       out[name] = {
@@ -262,12 +304,7 @@ export function materializeMcpServers(
       };
       continue;
     }
-    const headers = materializeSecretValueRecord(
-      server.headers,
-      privateKey,
-      resolveKey,
-      `MCP server "${name}" headers`
-    );
+    const headers = materializeSecretValueRecord(server.headers, `MCP server "${name}" headers`);
     out[name] = {
       type: 'remote',
       url: server.url,

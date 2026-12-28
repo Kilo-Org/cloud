@@ -59,8 +59,15 @@ export const UTS_RECOVERY_CLEAR_REFUSAL_ERRORS = [
 ] as const;
 export type UtsRecoveryClearRefusal = (typeof UTS_RECOVERY_CLEAR_REFUSAL_ERRORS)[number];
 
-/** The one refusal that carries a wait: the account's block is younger than the 60-second floor. */
+/** The one refusal that carries a wait: the account's block is younger than the block floor. */
 export const UTS_RECOVERY_CLEAR_BLOCK_TOO_RECENT = 'block_too_recent';
+
+/**
+ * The minimum age, in seconds, of a credential-recovery block before a clear may lift it. The
+ * `uts.clear_credential_recovery` routine enforces this floor and the route reports it as the
+ * `block_too_recent` wait; server and Web callers both read the same constant.
+ */
+export const UTS_RECOVERY_CLEAR_BLOCK_FLOOR_SECONDS = 60;
 
 /**
  * The refusal body: one named refusal, and the `retry_after_seconds` the block floor names. The

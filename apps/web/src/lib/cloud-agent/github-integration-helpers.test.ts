@@ -75,7 +75,6 @@ const buildIntegration = (overrides: Partial<PlatformIntegration> = {}): Platfor
 describe('github-integration-helpers', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    jest.resetModules();
   });
 
   describe('fetchGitHubRepositoriesForUser', () => {

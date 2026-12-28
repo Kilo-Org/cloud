@@ -4,6 +4,7 @@ import * as z from 'zod';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { maintenance_window_notifications, maintenance_windows } from '@kilocode/db/schema';
+import { MaintenanceWindowAudience } from '@kilocode/db/schema-types';
 import {
   inputFieldTarget,
   recordAdminAction,
@@ -11,7 +12,7 @@ import {
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { invalidateActiveMaintenanceWindowsCache } from '@/routers/maintenance-router';
 
-const MaintenanceWindowInput = z
+export const MaintenanceWindowInput = z
   .object({
     title: z.string().trim().min(1).max(200),
     body: z.string().trim().max(5_000).default(''),
@@ -19,7 +20,7 @@ const MaintenanceWindowInput = z
     starts_at: z.string().datetime(),
     ends_at: z.string().datetime(),
     notice_lead_hours: z.number().int().min(0).max(336).default(72),
-    audience: z.enum(['all', 'enterprise']).default('all'),
+    audience: MaintenanceWindowAudience.default('all'),
   })
   .refine(input => new Date(input.ends_at).getTime() > new Date(input.starts_at).getTime(), {
     message: 'ends_at must be after starts_at',

@@ -9,18 +9,18 @@ import {
   buildGitLabOAuthCredentialAad,
   buildGitLabPersonalAccessTokenAad,
   buildGitLabProjectAccessTokenAad,
+  type GitLabCredentialBrokerRequest,
   type GitLabCredentialOwner,
   type GitLabOAuthCredentialRow,
   type GitLabForgeGrantBinding,
 } from '@kilocode/worker-utils/gitlab-credential';
 import { normalizeGitLabInstanceUrl } from '@kilocode/worker-utils/gitlab-url';
 import type { GitLabCredentialCrypto } from './gitlab-credential-crypto.js';
+import { isLastUsedAtFresh, lastUsedAtStaleBefore } from './lib/last-used-at.js';
 
 export type GitLabCredentialActor = { userId: string; orgId?: string };
 
-export type GitLabCredentialSelector =
-  | { credential: 'integration'; integrationId: string }
-  | { credential: 'project-exact'; integrationId: string; projectId: string };
+export type GitLabCredentialSelector = GitLabCredentialBrokerRequest;
 
 export type GitLabCredentialParent = {
   integrationId: string;
@@ -35,6 +35,8 @@ export type GitLabCredentialParent = {
   forgeGrant?: GitLabForgeGrantBinding | null;
   /** Whether the integration metadata carries the grant key in any form: live, null or malformed. */
   hasForgeGrantKey?: boolean;
+  /** The shape of the grant key value when the integration carries it. */
+  forgeGrantState?: 'absent' | 'tombstone' | 'live' | 'invalid';
   /** Whether the enabled config allows the requested project; set for project-exact reads. */
   projectSelected?: boolean;
 };
@@ -44,6 +46,7 @@ export type GitLabCredentialFence = {
   integrationId: string;
   credentialId: string;
   credentialVersion: number;
+  actor: GitLabCredentialActor;
   workflow?: { binding: GitLabForgeGrantBinding; ciphertext: string };
   /**
    * Set on an unenrolled STS fallback release: the final last-use update must still see no grant
@@ -54,6 +57,30 @@ export type GitLabCredentialFence = {
     projectId: string;
     ownerUserId: string | null;
     ownerOrgId: string | null;
+  };
+  /**
+   * Set on an enrollment read from an older Web release: the final last-use update must still
+   * see the selected project, the same live binding or retired binding state, and the same
+   * active owner. An enrollment, deselection or binding change that lands after the initial
+   * read updates zero rows, so no credential is released against a stale eligibility check.
+   */
+  enrollmentRead?: {
+    projectId: string;
+    ownerUserId: string | null;
+    ownerOrgId: string | null;
+    providerAccountId: string | null;
+    /** The live binding the read observed, or null for the retired binding tombstone. */
+    binding: GitLabForgeGrantBinding | null;
+  };
+  /**
+   * Set on a non-workflow, non-fallback project-exact release: the final last-use update must
+   * still see the same GitLab account and either no grant key (never enrolled) or the exact live
+   * binding the read observed. A concurrent retirement, enrollment, or account swap updates zero
+   * rows, so no credential is released against a stale eligibility check.
+   */
+  projectExactForgeGrant?: {
+    providerAccountId: string | null;
+    binding: GitLabForgeGrantBinding | null;
   };
 };
 
@@ -67,7 +94,8 @@ export type GitLabCredentialStore = {
     actor: GitLabCredentialActor;
     integrationId: string;
   }): Promise<boolean>;
-  markUsed(fence: GitLabCredentialFence, at: string): Promise<boolean>;
+  verifyFence(fence: GitLabCredentialFence): Promise<boolean>;
+  markUsed(fence: GitLabCredentialFence, at: string, staleBefore?: string): Promise<boolean>;
 };
 
 export type GitLabCredentialResult =
@@ -82,7 +110,6 @@ export type GitLabCredentialResult =
       source: { type: 'integration' } | { type: 'project'; projectId: string };
     }
   | { status: 'not_connected' }
-  | { status: 'credential_absent' }
   | { status: 'reconnect_required' }
   | { status: 'temporarily_unavailable' };
 
@@ -101,6 +128,13 @@ export type GitLabOAuthCredentialRefresher = {
 };
 
 const OAUTH_REFRESH_BUFFER_MS = 5 * 60 * 1000;
+
+/**
+ * The last instant an older Web release may call the canonical non-UTS project-exact route for an
+ * enrollment read while a Worker rollout completes. Newer Web releases reuse a provider-checked
+ * live binding or rotate with the connection credential, so this lane closes on its own.
+ */
+export const GITLAB_ENROLLMENT_READ_COMPAT_UNTIL_MS = Date.parse('2026-12-31T23:59:59.999Z');
 
 function needsOAuthRefresh(expiresAt: string | null): boolean {
   return !expiresAt || new Date(expiresAt).getTime() - Date.now() <= OAUTH_REFRESH_BUFFER_MS;
@@ -132,7 +166,8 @@ export class GitLabCredentialService {
   constructor(
     private store: GitLabCredentialStore,
     private crypto: Pick<GitLabCredentialCrypto, 'decrypt'>,
-    private oauthRefresher?: GitLabOAuthCredentialRefresher
+    private oauthRefresher?: GitLabOAuthCredentialRefresher,
+    private now: () => number = Date.now
   ) {}
 
   hasProjectCredentialCandidates(
@@ -142,11 +177,43 @@ export class GitLabCredentialService {
     return this.store.hasProjectCredentialCandidates({ actor, integrationId });
   }
 
+  private async verifyFenceAndMaybeMarkUsed(
+    fence: GitLabCredentialFence,
+    lastUsedAt: string | null
+  ): Promise<'ok' | 'reconnect_required' | 'temporarily_unavailable'> {
+    let verified: boolean;
+    try {
+      verified = await this.store.verifyFence(fence);
+    } catch {
+      return 'temporarily_unavailable';
+    }
+    if (!verified) return 'reconnect_required';
+
+    const now = Date.now();
+    if (isLastUsedAtFresh(lastUsedAt, now)) return 'ok';
+
+    try {
+      const marked = await this.store.markUsed(
+        fence,
+        new Date(now).toISOString(),
+        lastUsedAtStaleBefore(now)
+      );
+      if (marked) return 'ok';
+      // A zero-row update can also mean a fence predicate changed after verifyFence, so
+      // re-check the fence before releasing the credential instead of assuming a concurrent
+      // timestamp refresh.
+      const stillVerified = await this.store.verifyFence(fence);
+      return stillVerified ? 'ok' : 'reconnect_required';
+    } catch {
+      return 'temporarily_unavailable';
+    }
+  }
+
   async getCredential(
     actor: GitLabCredentialActor,
     selector: GitLabCredentialSelector,
     workflowGrantId?: string,
-    options: { unenrolledFallback?: boolean } = {}
+    options: { unenrolledFallback?: boolean; enrollmentRead?: boolean } = {}
   ): Promise<GitLabCredentialResult> {
     let loaded: Awaited<ReturnType<GitLabCredentialStore['findCredential']>>;
     try {
@@ -169,15 +236,58 @@ export class GitLabCredentialService {
       return { status: 'reconnect_required' };
     }
     const grant = workflowGrantId === undefined ? null : parent.forgeGrant;
+    const forgeGrantState =
+      parent.forgeGrantState ??
+      (parent.hasForgeGrantKey === true
+        ? parent.forgeGrant
+          ? 'live'
+          : 'tombstone'
+        : parent.hasForgeGrantKey === false
+          ? 'absent'
+          : parent.forgeGrant
+            ? 'live'
+            : 'absent');
+    const enrollmentRead =
+      workflowGrantId === undefined &&
+      selector.credential === 'project-exact' &&
+      options.enrollmentRead === true &&
+      parent.hasForgeGrantKey === true &&
+      (forgeGrantState === 'live' || forgeGrantState === 'tombstone') &&
+      this.now() <= GITLAB_ENROLLMENT_READ_COMPAT_UNTIL_MS;
+    const unenrolledFallback =
+      (options.unenrolledFallback === true || options.enrollmentRead === true) && !enrollmentRead;
     if (workflowGrantId === undefined && selector.credential === 'project-exact') {
-      // The pre-enrolment fallback releases a project credential only for a project the enabled
-      // reviewer still allows; a deselected project is final even before the credential is read.
-      if (parent.projectSelected === false) return { status: 'reconnect_required' };
-      // The claimed unenrolled fallback is only valid while the integration carries no grant key.
-      // An enrollment, tombstone or malformed binding that landed between the Web read and this
-      // dispatch refuses here instead of releasing a credential the binding no longer covers.
-      if (options.unenrolledFallback === true && parent.hasForgeGrantKey !== false) {
-        return { status: 'reconnect_required' };
+      if (enrollmentRead) {
+        // An older Web release's enrollment read releases a project credential only for a project
+        // the enabled reviewer allows and only while its short rollout window is open. Its binding
+        // state and account are checked with the credential below.
+        if (parent.projectSelected !== true) return { status: 'reconnect_required' };
+      } else if (unenrolledFallback) {
+        // The pre-enrolment fallback releases a project credential only for a project the enabled
+        // reviewer still allows; a deselected project is final even before the credential is read.
+        if (parent.projectSelected !== true) return { status: 'reconnect_required' };
+        // The claimed unenrolled fallback is only valid while the integration carries no grant key.
+        // An enrollment, tombstone or malformed binding that landed between the Web read and this
+        // dispatch refuses here instead of releasing a credential the binding no longer covers.
+        if (parent.hasForgeGrantKey !== false) return { status: 'reconnect_required' };
+      } else {
+        // Internal non-fallback callers preserve the legacy deselection check.
+        if (parent.projectSelected === false) return { status: 'reconnect_required' };
+        if (
+          forgeGrantState === 'tombstone' ||
+          forgeGrantState === 'invalid' ||
+          (forgeGrantState === 'absent' && parent.hasForgeGrantKey === true)
+        ) {
+          return { status: 'reconnect_required' };
+        }
+        if (
+          forgeGrantState === 'live' &&
+          (!parent.forgeGrant ||
+            parent.forgeGrant.organization_id !== (actor.orgId ?? null) ||
+            parent.forgeGrant.provider_account_id !== parent.providerSubjectId)
+        ) {
+          return { status: 'reconnect_required' };
+        }
       }
     }
     if (
@@ -193,7 +303,13 @@ export class GitLabCredentialService {
       return { status: 'reconnect_required' };
     }
     if (loaded.credential === null || loaded.credential === undefined) {
-      return { status: 'credential_absent' };
+      // No encrypted credential row exists for this selector. All GitLab
+      // credentials have been backfilled to encrypted storage, so this means
+      // there is genuinely no credential to resolve (e.g. no project-specific
+      // token has been created, or the integration needs to be reconnected).
+      return selector.credential === 'project-exact'
+        ? { status: 'not_connected' }
+        : { status: 'reconnect_required' };
     }
 
     if (selector.credential === 'project-exact') {
@@ -217,13 +333,24 @@ export class GitLabCredentialService {
         return { status: 'reconnect_required' };
       }
       if (
-        options.unenrolledFallback === true &&
-        credential.provider_metadata.expiresOn <= new Date().toISOString().slice(0, 10)
+        credential.provider_metadata.expiresOn <= new Date(this.now()).toISOString().slice(0, 10)
       ) {
-        // Direct fallback reads must never release an already-expired credential.
+        // Project credentials must never release once their expiresOn date has passed.
         return { status: 'reconnect_required' };
       }
-      const source = grant?.projects[selector.projectId];
+      if (enrollmentRead) {
+        const binding = parent.forgeGrant ?? null;
+        if (
+          binding !== null &&
+          (binding.organization_id !== (actor.orgId ?? null) ||
+            binding.provider_account_id !== parent.providerSubjectId)
+        ) {
+          return { status: 'reconnect_required' };
+        }
+      }
+      // An older Web release's enrollment read repairs stale or unbound binding entries; the
+      // live workflow and fallback reads keep matching the source entry below.
+      const source = enrollmentRead ? undefined : grant?.projects[selector.projectId];
       if (
         source &&
         (source.credential_id !== credential.id ||
@@ -234,6 +361,7 @@ export class GitLabCredentialService {
 
       const decrypted = await this.crypto.decrypt({
         ciphertext: credential.token_encrypted,
+        credentialId: credential.id,
         scheme: GITLAB_PROJECT_ACCESS_TOKEN_ENVELOPE_SCHEME,
         aad: buildGitLabProjectAccessTokenAad({
           credentialId: credential.id,
@@ -258,8 +386,9 @@ export class GitLabCredentialService {
         integrationId: parent.integrationId,
         credentialId: credential.id,
         credentialVersion: credential.credential_version,
+        actor,
         ...(grant && { workflow: { binding: grant, ciphertext: credential.token_encrypted } }),
-        ...(workflowGrantId === undefined && options.unenrolledFallback === true
+        ...(workflowGrantId === undefined && unenrolledFallback
           ? {
               unenrolledFallback: {
                 projectId: selector.projectId,
@@ -268,14 +397,28 @@ export class GitLabCredentialService {
               },
             }
           : {}),
+        ...(enrollmentRead
+          ? {
+              enrollmentRead: {
+                projectId: selector.projectId,
+                ownerUserId: parent.ownedByUserId,
+                ownerOrgId: parent.ownedByOrganizationId,
+                providerAccountId: parent.providerSubjectId ?? null,
+                binding: parent.forgeGrant ?? null,
+              },
+            }
+          : {}),
+        ...(workflowGrantId === undefined && !unenrolledFallback && !enrollmentRead
+          ? {
+              projectExactForgeGrant: {
+                providerAccountId: parent.providerSubjectId ?? null,
+                binding: forgeGrantState === 'live' ? (parent.forgeGrant ?? null) : null,
+              },
+            }
+          : {}),
       };
-      try {
-        if (!(await this.store.markUsed(fence, new Date().toISOString()))) {
-          return { status: 'reconnect_required' };
-        }
-      } catch {
-        return { status: 'temporarily_unavailable' };
-      }
+      const usage = await this.verifyFenceAndMaybeMarkUsed(fence, credential.last_used_at);
+      if (usage !== 'ok') return { status: usage };
       return {
         status: 'available',
         token: decrypted.token,
@@ -328,6 +471,7 @@ export class GitLabCredentialService {
 
       const decrypted = await this.crypto.decrypt({
         ciphertext: credential.access_token_encrypted,
+        credentialId: credential.id,
         scheme: GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
         aad: buildGitLabOAuthCredentialAad({
           credentialId: credential.id,
@@ -347,14 +491,10 @@ export class GitLabCredentialService {
         integrationId: parent.integrationId,
         credentialId: credential.id,
         credentialVersion: credential.credential_version,
+        actor,
       };
-      try {
-        if (!(await this.store.markUsed(fence, new Date().toISOString()))) {
-          return { status: 'reconnect_required' };
-        }
-      } catch {
-        return { status: 'temporarily_unavailable' };
-      }
+      const usage = await this.verifyFenceAndMaybeMarkUsed(fence, credential.last_used_at);
+      if (usage !== 'ok') return { status: usage };
       return {
         status: 'available',
         token: decrypted.token,
@@ -382,6 +522,7 @@ export class GitLabCredentialService {
 
     const decrypted = await this.crypto.decrypt({
       ciphertext: credential.token_encrypted,
+      credentialId: credential.id,
       scheme: GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME,
       aad: buildGitLabPersonalAccessTokenAad({
         credentialId: credential.id,
@@ -400,14 +541,10 @@ export class GitLabCredentialService {
       integrationId: parent.integrationId,
       credentialId: credential.id,
       credentialVersion: credential.credential_version,
+      actor,
     };
-    try {
-      if (!(await this.store.markUsed(fence, new Date().toISOString()))) {
-        return { status: 'reconnect_required' };
-      }
-    } catch {
-      return { status: 'temporarily_unavailable' };
-    }
+    const usage = await this.verifyFenceAndMaybeMarkUsed(fence, credential.last_used_at);
+    if (usage !== 'ok') return { status: usage };
 
     return {
       status: 'available',

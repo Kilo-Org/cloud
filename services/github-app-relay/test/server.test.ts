@@ -3,7 +3,11 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RelayRequest } from '../src/relay';
 import { BodyTooLargeError } from '../src/sts-github-app';
-import { createRelayServer } from '../src/server';
+import {
+  createRelayServer,
+  type RelayInternalErrorLog,
+  type RelayServerOptions,
+} from '../src/server';
 
 type Answer = {
   status: number;
@@ -21,12 +25,15 @@ afterEach(async () => {
 });
 
 /** Starts the adapter on a loopback port with `handle`, and records what it was given. */
-async function start(handle: (request: RelayRequest) => Promise<Response>) {
+async function start(
+  handle: (request: RelayRequest) => Promise<Response>,
+  options?: RelayServerOptions
+) {
   const seen: RelayRequest[] = [];
   server = createRelayServer(async request => {
     seen.push(request);
     return await handle(request);
-  });
+  }, options);
   const listening = server;
   await new Promise<void>(resolve => listening.listen(0, '127.0.0.1', () => resolve()));
   const { port } = listening.address() as AddressInfo;
@@ -187,5 +194,69 @@ describe('the relay server', () => {
     });
     expect(out).not.toHaveBeenCalled();
     expect(err).not.toHaveBeenCalled();
+  });
+
+  it('emits one bounded structured log when the relay throws, without leaking secrets', async () => {
+    const lines: RelayInternalErrorLog[] = [];
+    let clock = 1000;
+    const { port } = await start(
+      async () => {
+        throw new Error('token ghs_secret in /migration-proxy/x?secret=1');
+      },
+      {
+        onInternalError: line => lines.push(line),
+        now: () => {
+          clock += 25;
+          return clock;
+        },
+      }
+    );
+    const answer = await send(port, {
+      method: 'POST',
+      path: '/sts-github-app/app/installations/109297838/access_tokens',
+      headers: { authorization: 'token ghs_secret' },
+    });
+    expect(answer).toMatchObject({ status: 500, body: '{"error":"internal_error"}' });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({
+      event: 'github_app_relay_internal_error',
+      method: 'POST',
+      route: 'sts-access-tokens',
+      status: 500,
+      reason: 'internal_error',
+      errorName: 'Error',
+    });
+    expect(lines[0].ms).toBeGreaterThanOrEqual(0);
+    expect(JSON.stringify(lines[0])).not.toContain('ghs_secret');
+    expect(JSON.stringify(lines[0])).not.toContain('migration-proxy');
+  });
+
+  it('bounds errorName and route for unknown error subclasses, non-errors and unrelated paths', async () => {
+    const lines: RelayInternalErrorLog[] = [];
+    const thrown: unknown[] = [new (class CustomError extends Error {})(), 'not an error'];
+    let calls = 0;
+    const { port } = await start(
+      async () => {
+        throw thrown[calls++];
+      },
+      { onInternalError: line => lines.push(line) }
+    );
+    expect((await send(port, { path: '/migration-proxy/x?token=ghs_secret' })).status).toBe(500);
+    expect((await send(port, { path: '/sts-github-app/unknown?token=ghs_secret' })).status).toBe(
+      500
+    );
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatchObject({ route: null, errorName: 'UnknownError' });
+    expect(lines[1]).toMatchObject({ route: null, errorName: 'NonError' });
+    expect(JSON.stringify(lines)).not.toContain('ghs_secret');
+  });
+
+  it('does not report internal errors when the relay answers normally', async () => {
+    const lines: RelayInternalErrorLog[] = [];
+    const { port } = await start(async () => new Response('ok'), {
+      onInternalError: line => lines.push(line),
+    });
+    expect((await send(port, { path: '/migration-proxy/x' })).status).toBe(200);
+    expect(lines).toHaveLength(0);
   });
 });

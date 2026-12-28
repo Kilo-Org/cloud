@@ -13,8 +13,11 @@ import type { UserWebSessionEventData, UserWebSessionEventName } from '@kilocode
 import type { WorkspaceSummary } from './useWorkspaceSummaries';
 import { workspaceSummaryFixture } from './workspace-summary-test-fixtures';
 import { useSidebarLiveUpdates } from './useSidebarLiveUpdates';
+import { sidebarUserQueryKey } from './sidebar-queries';
 import { WORKSPACE_REFRESH_TIMEOUT_MS } from './workspace-refresh';
 
+const USER_ID = 'synthetic-user-a';
+const OTHER_USER_ID = 'synthetic-user-b';
 const WORKTREE_A = 'worktree_11111111-1111-4111-8111-111111111111';
 const WORKTREE_B = 'worktree_22222222-2222-4222-8222-222222222222';
 const ORGANIZATION = '33333333-3333-4333-8333-333333333333';
@@ -95,7 +98,11 @@ jest.mock('../CloudAgentProvider', () => ({
   useOptionalManager: () => mockManager,
 }));
 
-function scope(organizationId: string | null = ORGANIZATION, gitUrl = REPOSITORY): Options {
+function scope(
+  organizationId: string | null = ORGANIZATION,
+  gitUrl = REPOSITORY,
+  userId?: string
+): Options {
   const filters = {
     organizationId,
     createdOnPlatform: ['cloud-agent', 'cloud-agent-web'],
@@ -103,6 +110,7 @@ function scope(organizationId: string | null = ORGANIZATION, gitUrl = REPOSITORY
   };
   return {
     organizationId,
+    userId,
     listInput: {
       ...filters,
       updatedSince: TIME,
@@ -293,9 +301,16 @@ describe('useSidebarLiveUpdates', () => {
     });
   }
 
-  function observe(name: ProcedureName, input: unknown, data: unknown, infinite = false) {
+  function observe(
+    name: ProcedureName,
+    input: unknown,
+    data: unknown,
+    infinite = false,
+    userId?: string
+  ) {
     const procedure = mockTrpc.cliSessionsV2[name];
-    const queryKey = infinite ? procedure.infiniteQueryKey(input) : procedure.queryKey(input);
+    const baseKey = infinite ? procedure.infiniteQueryKey(input) : procedure.queryKey(input);
+    const queryKey = sidebarUserQueryKey(baseKey, userId);
     queryClient.setQueryData(queryKey, data);
     const observer = new QueryObserver(queryClient, {
       queryKey,
@@ -1242,6 +1257,152 @@ describe('useSidebarLiveUpdates', () => {
     await advance(300);
     expect(mockNetwork.workspaceSummaries).toHaveBeenCalledTimes(1);
     expect(mockNetwork.workspaceChats).not.toHaveBeenCalled();
+  });
+
+  it('patches session caches only for the current user in the same organization', async () => {
+    const options = scope(ORGANIZATION, REPOSITORY, USER_ID);
+    const listKeyA = observe(
+      'list',
+      options.listInput,
+      { cliSessions: [{ ...loadedSession(), title: 'First user chat' }] },
+      false,
+      USER_ID
+    );
+    const listKeyB = observe(
+      'list',
+      options.listInput,
+      { cliSessions: [{ ...loadedSession(), title: 'Second user chat' }] },
+      false,
+      OTHER_USER_ID
+    );
+    const searchKeyA = observe(
+      'search',
+      options.searchInput,
+      { results: [loadedSession()] },
+      false,
+      USER_ID
+    );
+    const searchKeyB = observe(
+      'search',
+      options.searchInput,
+      { results: [loadedSession()] },
+      false,
+      OTHER_USER_ID
+    );
+    const chatsInput = { organizationId: ORGANIZATION, worktreeId: WORKTREE_A };
+    const chatsKeyA = observe('workspaceChats', chatsInput, chatPages(), true, USER_ID);
+    const chatsKeyB = observe('workspaceChats', chatsInput, chatPages(), true, OTHER_USER_ID);
+    await render(options);
+    await act(async () => emitStatus('full', 'busy', NEWER));
+
+    expect(queryClient.getQueryData(listKeyA)).toMatchObject({
+      cliSessions: [{ status: 'busy' }],
+    });
+    expect(queryClient.getQueryData(listKeyB)).toMatchObject({
+      cliSessions: [{ title: 'Second user chat', status: 'idle' }],
+    });
+    expect(queryClient.getQueryData(searchKeyA)).toMatchObject({
+      results: [{ status: 'busy' }],
+    });
+    expect(queryClient.getQueryData(searchKeyB)).toMatchObject({
+      results: [{ status: 'idle' }],
+    });
+    expect(queryClient.getQueryData(chatsKeyA)).toMatchObject({
+      pages: [{ chats: [{ sessionStatus: 'busy' }] }],
+    });
+    expect(queryClient.getQueryData(chatsKeyB)).toMatchObject({
+      pages: [{ chats: [{ sessionStatus: 'idle' }] }],
+    });
+  });
+
+  it('refreshes workspace caches only for the current user in the same organization', async () => {
+    const options = scope(ORGANIZATION, REPOSITORY, USER_ID);
+    const first = workspace(WORKTREE_A, { name: 'First user workspace' });
+    const foreign = workspace(WORKTREE_A, { name: 'Second user workspace' });
+    options.workspaces = [first];
+    const listKeyA = observe(
+      'listWorkspaces',
+      options.workspaceListInput,
+      workspacePages([first]),
+      true,
+      USER_ID
+    );
+    const listKeyB = observe(
+      'listWorkspaces',
+      options.workspaceListInput,
+      workspacePages([foreign]),
+      true,
+      OTHER_USER_ID
+    );
+    const lookupInput = { organizationId: ORGANIZATION, worktreeIds: [WORKTREE_A] };
+    const summaryKeyA = observe(
+      'workspaceSummaries',
+      lookupInput,
+      { workspaces: [first] },
+      false,
+      USER_ID
+    );
+    const summaryKeyB = observe(
+      'workspaceSummaries',
+      lookupInput,
+      { workspaces: [foreign] },
+      false,
+      OTHER_USER_ID
+    );
+    mockNetwork.workspaceSummaries.mockResolvedValue({
+      workspaces: [{ ...first, name: 'Refreshed workspace' }],
+    });
+    await render(options);
+    await act(async () => emit('workspace.updated', { worktreeId: WORKTREE_A }));
+    await advance(300);
+
+    expect(queryClient.getQueryData(listKeyA)).toMatchObject({
+      pages: [{ workspaces: [{ name: 'Refreshed workspace' }] }],
+    });
+    expect(queryClient.getQueryData(listKeyB)).toMatchObject({
+      pages: [{ workspaces: [{ name: 'Second user workspace' }] }],
+    });
+    expect(queryClient.getQueryData(summaryKeyA)).toMatchObject({
+      workspaces: [{ name: 'Refreshed workspace' }],
+    });
+    expect(queryClient.getQueryData(summaryKeyB)).toMatchObject({
+      workspaces: [{ name: 'Second user workspace' }],
+    });
+    expect(mockNetwork.workspaceSummaries).toHaveBeenCalledTimes(1);
+  });
+
+  it('invalidates recentRepositories only for the current user in the same organization', async () => {
+    const newRepository = 'https://github.com/example/new-repository.git';
+    const options = scope(ORGANIZATION, newRepository, USER_ID);
+    observe(
+      'list',
+      options.listInput,
+      { cliSessions: [{ ...loadedSession(), git_url: REPOSITORY }] },
+      false,
+      USER_ID
+    );
+    const recentInput = { organizationId: ORGANIZATION };
+    const recentKeyA = sidebarUserQueryKey(
+      mockTrpc.cliSessionsV2.recentRepositories.queryKey(recentInput),
+      USER_ID
+    );
+    const recentKeyB = sidebarUserQueryKey(
+      mockTrpc.cliSessionsV2.recentRepositories.queryKey(recentInput),
+      OTHER_USER_ID
+    );
+    queryClient.setQueryData(recentKeyA, { repositories: [REPOSITORY] });
+    queryClient.setQueryData(recentKeyB, { repositories: [REPOSITORY] });
+    await render(options);
+    await act(async () =>
+      emit('session.updated', {
+        source: 'v2',
+        session: session({ gitUrl: newRepository }),
+        changedAt: NEWER,
+      })
+    );
+
+    expect(queryClient.getQueryState(recentKeyA)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(recentKeyB)?.isInvalidated).toBe(false);
   });
 
   it('skips cliSessionsV2.get lookup on short status updates for cached standalone sessions', async () => {

@@ -4,12 +4,16 @@ import {
   agent_environment_profiles,
   type AgentEnvironmentProfileAgent,
 } from '@kilocode/db/schema';
-import { AgentConfigSchema, type AgentConfig } from '@kilocode/db/schema-types';
+import { StoredAgentConfigSchema, type AgentConfig } from '@kilocode/db/schema-types';
 import { isReservedAgentSlug } from '@kilocode/app-shared/agent-profile';
-import { and, eq, count } from 'drizzle-orm';
+import { and, eq, count, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import type { ProfileOwner, ProfileAgentResponse } from './types';
-import { verifyProfileOwnership } from './profile-utils';
+import {
+  buildOwnershipCondition,
+  lockProfileOwnership,
+  verifyProfileOwnership,
+} from './profile-utils';
 import {
   MAX_PROFILE_AGENTS,
   MAX_AGENT_NAME_LENGTH,
@@ -37,10 +41,17 @@ export type { AgentCreateInput, AgentUpdateInput };
 
 type AgentWriteTransaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[0];
 
+// Static join predicate: the two tables never change, so build it once instead
+// of reallocating the same SQL expression on every profile-agents read.
+const profileAgentsJoinCondition = eq(
+  agent_environment_profile_agents.profile_id,
+  agent_environment_profiles.id
+);
+
 function toResponse(row: AgentEnvironmentProfileAgent): ProfileAgentResponse {
   // Parse rather than cast so a malformed stored row surfaces as a clear
   // validation error instead of crashing downstream consumers.
-  const config = AgentConfigSchema.parse(row.config ?? {});
+  const config = StoredAgentConfigSchema.parse(row.config ?? {});
   return {
     id: row.id,
     slug: row.slug,
@@ -64,13 +75,13 @@ async function assertAgentLimit(tx: AgentWriteTransaction, profileId: string): P
   }
 }
 
-async function fetchAgent(
-  db: WorkerDb,
-  agentId: string,
-  profileId: string
-): Promise<AgentEnvironmentProfileAgent> {
+function agentNotFound(): TRPCError {
+  return new TRPCError({ code: 'NOT_FOUND', message: 'Agent not found' });
+}
+
+async function assertAgentExists(db: WorkerDb, agentId: string, profileId: string): Promise<void> {
   const [row] = await db
-    .select()
+    .select({ id: agent_environment_profile_agents.id })
     .from(agent_environment_profile_agents)
     .where(
       and(
@@ -80,9 +91,8 @@ async function fetchAgent(
     )
     .limit(1);
   if (!row) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Agent not found' });
+    throw agentNotFound();
   }
-  return row;
 }
 
 /**
@@ -107,14 +117,48 @@ export async function listAgentsForProfile(
  * The new-session role picker and the session's active-profile chip map custom
  * modes from these agents only; reading the whole profile for them transfers
  * every skill's markdown and companion files for nothing.
+ *
+ * Ownership and the agent rows are resolved by one LEFT JOIN: an accessible
+ * profile with no agents yields a single row with no agent columns, while an
+ * absent or unowned profile yields no rows and throws `NOT_FOUND`. When the
+ * owner is an organization and `personalUserId` is supplied, the profile may
+ * also belong to that user, so an org-context session can read a personal
+ * profile without an extra ownership lookup.
  */
 export async function getProfileAgents(
   db: WorkerDb,
   profileId: string,
-  owner: ProfileOwner
+  owner: ProfileOwner,
+  options: { personalUserId?: string } = {}
 ): Promise<ProfileAgentResponse[]> {
-  await verifyProfileOwnership(db, profileId, owner);
-  return listAgentsForProfile(db, profileId);
+  const ownership =
+    owner.type === 'organization' && options.personalUserId !== undefined
+      ? sql`(${agent_environment_profiles.owned_by_organization_id} = ${owner.id} OR ${agent_environment_profiles.owned_by_user_id} = ${options.personalUserId})`
+      : buildOwnershipCondition(owner);
+  const profileAndOwnership = sql`${agent_environment_profiles.id} = ${profileId} AND ${ownership}`;
+
+  const rows = await db
+    .select()
+    .from(agent_environment_profiles)
+    .leftJoin(agent_environment_profile_agents, profileAgentsJoinCondition)
+    .where(profileAndOwnership)
+    .orderBy(agent_environment_profile_agents.slug);
+
+  if (rows.length === 0) {
+    throw new TRPCError({
+      code: 'NOT_FOUND',
+      message: 'Profile not found',
+    });
+  }
+
+  const agents: ProfileAgentResponse[] = [];
+  for (const row of rows) {
+    const agent = row.agent_environment_profile_agents;
+    if (agent) {
+      agents.push(toResponse(agent));
+    }
+  }
+  return agents;
 }
 
 export async function createAgent(
@@ -123,16 +167,10 @@ export async function createAgent(
   input: AgentCreateInput,
   owner: ProfileOwner
 ): Promise<{ id: string }> {
-  await verifyProfileOwnership(db, profileId, owner);
-
   return await db.transaction(async tx => {
-    // Lock the owning profile row so the cap count and the insert are one
-    // serialized unit, keeping concurrent creates within the per-profile cap.
-    await tx
-      .select({ id: agent_environment_profiles.id })
-      .from(agent_environment_profiles)
-      .where(eq(agent_environment_profiles.id, profileId))
-      .for('update');
+    // Lock the owning profile row so ownership, the cap count and the insert
+    // are one serialized unit, keeping concurrent creates within the cap.
+    await lockProfileOwnership(tx, profileId, owner);
 
     await assertAgentLimit(tx, profileId);
 
@@ -158,19 +196,30 @@ export async function updateAgent(
   owner: ProfileOwner
 ): Promise<void> {
   await verifyProfileOwnership(db, profileId, owner);
-  await fetchAgent(db, agentId, profileId);
 
   const updates: Partial<AgentEnvironmentProfileAgent> = {};
   if (input.slug !== undefined) updates.slug = input.slug;
   if (input.name !== undefined) updates.name = input.name;
   if (input.config !== undefined) updates.config = input.config;
 
-  if (Object.keys(updates).length === 0) return;
+  if (Object.keys(updates).length === 0) {
+    await assertAgentExists(db, agentId, profileId);
+    return;
+  }
 
-  await db
+  const updated = await db
     .update(agent_environment_profile_agents)
     .set(updates)
-    .where(eq(agent_environment_profile_agents.id, agentId));
+    .where(
+      and(
+        eq(agent_environment_profile_agents.id, agentId),
+        eq(agent_environment_profile_agents.profile_id, profileId)
+      )
+    )
+    .returning({ id: agent_environment_profile_agents.id });
+  if (updated.length === 0) {
+    throw agentNotFound();
+  }
 }
 
 export async function deleteAgent(
@@ -180,10 +229,18 @@ export async function deleteAgent(
   owner: ProfileOwner
 ): Promise<void> {
   await verifyProfileOwnership(db, profileId, owner);
-  await fetchAgent(db, agentId, profileId);
-  await db
+  const deleted = await db
     .delete(agent_environment_profile_agents)
-    .where(eq(agent_environment_profile_agents.id, agentId));
+    .where(
+      and(
+        eq(agent_environment_profile_agents.id, agentId),
+        eq(agent_environment_profile_agents.profile_id, profileId)
+      )
+    )
+    .returning({ id: agent_environment_profile_agents.id });
+  if (deleted.length === 0) {
+    throw agentNotFound();
+  }
 }
 
 /**
@@ -227,7 +284,7 @@ export async function getAgentsForSession(db: WorkerDb, profileId: string): Prom
       .map(row => ({
         slug: row.slug,
         name: row.name,
-        config: AgentConfigSchema.parse(row.config ?? {}),
+        config: StoredAgentConfigSchema.parse(row.config ?? {}),
       })),
     skippedSlugs: rows.filter(row => isReservedAgentSlug(row.slug)).map(row => row.slug),
   };

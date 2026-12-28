@@ -9,6 +9,7 @@ import {
   SandboxExec,
   isReservedWorkloadEnvVar,
   workloadEnvironment,
+  type SandboxExecOptions,
   type SandboxProcessExit,
 } from './sandbox-exec.js';
 import {
@@ -16,6 +17,7 @@ import {
   controlPlaneWrapperFrameSchema,
   type ControlPlaneSandboxProcessOutputFrame,
 } from '../../../src/shared/control-plane-protocol.js';
+import { processIdentity } from '../control/owned-processes.js';
 
 let root: string;
 let workspace: string;
@@ -30,6 +32,13 @@ afterEach(async () => {
   await fs.rm(root, { recursive: true, force: true });
 });
 
+/** A leaf backed by plain files: the kernel's member list is what the wrapper wrote. */
+function fakeLeaf(flags = fsSync.constants.O_WRONLY) {
+  const procsPath = path.join(root, 'cgroup.procs');
+  fsSync.writeFileSync(procsPath, '');
+  return { procsPath, procs: fsSync.openSync(procsPath, flags) };
+}
+
 type Harness = {
   exec: SandboxExec;
   output: ControlPlaneSandboxProcessOutputFrame[];
@@ -42,7 +51,10 @@ function harness(
     initialCreditBytes?: number;
     perProcessRingBytes?: number;
     aggregateRingBytes?: number;
+    maxRetainedExits?: number;
+    workloadCgroup?: SandboxExecOptions['workloadCgroup'];
     send?: (frame: ControlPlaneSandboxProcessOutputFrame) => boolean;
+    log?: (message: string) => void;
   } = {}
 ): Harness {
   const output: ControlPlaneSandboxProcessOutputFrame[] = [];
@@ -59,6 +71,9 @@ function harness(
     initialCreditBytes: options.initialCreditBytes ?? 1024 * 1024,
     perProcessRingBytes: options.perProcessRingBytes,
     aggregateRingBytes: options.aggregateRingBytes,
+    maxRetainedExits: options.maxRetainedExits,
+    workloadCgroup: options.workloadCgroup,
+    log: options.log,
     send: frame => {
       if (options.send !== undefined) return options.send(frame);
       output.push(frame);
@@ -134,6 +149,17 @@ async function waitFor(predicate: () => boolean, timeoutMs = 5_000): Promise<voi
     if (Date.now() > deadline) throw new Error('timed out waiting for the process');
     await new Promise(resolve => setTimeout(resolve, 10));
   }
+}
+
+/** A descendant that records its PID, waits for a gate file, then touches a marker. */
+function writeGatedMarkerScript(): string {
+  const script = path.join(workspace, 'gated-marker.sh');
+  fsSync.writeFileSync(
+    script,
+    ['echo $$ > "$1"', 'while [ ! -f "$2" ]; do sleep 0.02; done', 'touch "$3"', ''].join('\n'),
+    { mode: 0o755 }
+  );
+  return script;
 }
 
 describe('workload environment', () => {
@@ -263,11 +289,13 @@ describe('processes', () => {
         signal: 'TERM',
       }).ok
     ).toBe(true);
-    await waitFor(() => test.exits.length === 1);
+    // The product escalates SIGTERM to SIGKILL after its five-second grace, so
+    // wait past that bound before treating the exit wait as timed out.
+    await waitFor(() => test.exits.length === 1, 15_000);
     expect(test.exits[0]?.exit.exitCode).not.toBe(0);
     expect(test.exits[0]?.exit.signal).toBe('SIGTERM');
     await test.exec.abortAll();
-  });
+  }, 20_000);
 
   it('drains stdout and stderr before publishing exit', async () => {
     const test = harness();
@@ -289,10 +317,10 @@ describe('processes', () => {
   it('times out a runaway process', async () => {
     const test = harness();
     expect(start(test, ['sh', '-c', 'sleep 30'], { timeoutMs: 200 }).ok).toBe(true);
-    await waitFor(() => test.exits.length === 1);
+    await waitFor(() => test.exits.length === 1, 15_000);
     expect(test.exits[0]?.exit.timedOut).toBe(true);
     await test.exec.abortAll();
-  });
+  }, 20_000);
 
   it('clears the command timeout when the child exits while output is draining', async () => {
     const test = harness();
@@ -304,13 +332,413 @@ describe('processes', () => {
 
   it('stops background descendants that close their output pipes', async () => {
     const test = harness();
-    expect(
-      start(test, ['sh', '-c', '(sleep 0.6; touch background) </dev/null >/dev/null 2>&1 &']).ok
-    ).toBe(true);
-    await waitFor(() => test.exits.length === 1);
+    const script = writeGatedMarkerScript();
+    const pidFile = path.join(workspace, 'background-pid');
+    const gate = path.join(workspace, 'background-gate');
+    const marker = path.join(workspace, 'background');
+    let descendant: number | undefined;
     try {
-      await new Promise(resolve => setTimeout(resolve, 800));
-      expect(fsSync.existsSync(path.join(workspace, 'background'))).toBe(false);
+      expect(
+        start(test, [
+          'sh',
+          '-c',
+          'sh "$1" "$2" "$3" "$4" </dev/null >/dev/null 2>&1 & while [ ! -s "$2" ]; do sleep 0.01; done; exit 0',
+          'sh',
+          script,
+          pidFile,
+          gate,
+          marker,
+        ]).ok
+      ).toBe(true);
+      await waitFor(() => test.exits.length === 1);
+      const pid = Number(fsSync.readFileSync(pidFile, 'utf8').trim());
+      descendant = pid;
+      expect(pid).toBeGreaterThan(1);
+      await waitFor(() => !processLive(pid), 10_000);
+      fsSync.writeFileSync(gate, '');
+      await Bun.sleep(100);
+      expect(fsSync.existsSync(marker)).toBe(false);
+    } finally {
+      if (descendant !== undefined && processLive(descendant)) {
+        try {
+          process.kill(descendant, 'SIGKILL');
+        } catch {
+          // Already gone.
+        }
+      }
+      await test.exec.abortAll();
+    }
+  }, 15_000);
+
+  it.skipIf(process.platform !== 'linux')(
+    'terminates a new-session descendant on root exit without signaling the root group',
+    async () => {
+      const test = harness();
+      const script = writeGatedMarkerScript();
+      const pidFile = path.join(workspace, 'escaped-pid');
+      const gate = path.join(workspace, 'escaped-gate');
+      const marker = path.join(workspace, 'escaped');
+      const negativeKills: number[] = [];
+      const realKill = process.kill.bind(process);
+      const killSpy = spyOn(process, 'kill').mockImplementation((pid, signal) => {
+        if (typeof pid === 'number' && pid < 0) negativeKills.push(pid);
+        return realKill(pid, signal);
+      });
+      let descendant: number | undefined;
+      try {
+        expect(
+          start(test, [
+            'sh',
+            '-c',
+            'setsid sh "$1" "$2" "$3" "$4" </dev/null >/dev/null 2>&1 & while [ ! -s "$2" ]; do sleep 0.01; done; exit 0',
+            'sh',
+            script,
+            pidFile,
+            gate,
+            marker,
+          ]).ok
+        ).toBe(true);
+        await waitFor(() => test.exits.length === 1);
+        const pid = Number(fsSync.readFileSync(pidFile, 'utf8').trim());
+        descendant = pid;
+        expect(pid).toBeGreaterThan(1);
+        await waitFor(() => !processLive(pid), 10_000);
+        fsSync.writeFileSync(gate, '');
+        await Bun.sleep(100);
+        expect(fsSync.existsSync(marker)).toBe(false);
+        expect(negativeKills).toEqual([]);
+      } finally {
+        if (descendant !== undefined && processLive(descendant)) {
+          try {
+            process.kill(descendant, 'SIGKILL');
+          } catch {
+            // Already gone.
+          }
+        }
+        killSpy.mockRestore();
+        await test.exec.abortAll();
+      }
+    },
+    15_000
+  );
+
+  it.skipIf(process.platform !== 'linux')(
+    'terminates a new-session descendant on a graceful signal',
+    async () => {
+      const test = harness();
+      let descendant: number | undefined;
+      try {
+        expect(start(test, ['sh', '-c', 'setsid sh -c "sleep 30" & echo "$!"; wait']).ok).toBe(
+          true
+        );
+        await waitFor(() => /^\d+\n/.test(test.text()));
+        descendant = Number(test.text().trim().split('\n')[0]);
+        expect(descendant).toBeGreaterThan(1);
+        test.exec.signal({
+          type: 'sandbox.process.signal',
+          requestId: 's',
+          processId: 'p1',
+          signal: 'TERM',
+        });
+        await waitFor(() => test.exits.length === 1, 15_000);
+        expect(test.exits[0]?.exit.signal).toBe('SIGTERM');
+        await waitFor(() => !processLive(descendant as number), 2_000);
+        expect(processLive(descendant)).toBe(false);
+      } finally {
+        if (descendant !== undefined && processLive(descendant)) {
+          try {
+            process.kill(descendant, 'SIGKILL');
+          } catch {
+            // Already gone.
+          }
+        }
+        await test.exec.abortAll();
+      }
+    },
+    20_000
+  );
+
+  it.skipIf(process.platform !== 'linux')(
+    'terminates a new-session descendant on abortAll',
+    async () => {
+      const test = harness();
+      let descendant: number | undefined;
+      try {
+        expect(start(test, ['sh', '-c', 'setsid sh -c "sleep 30" & echo "$!"; wait']).ok).toBe(
+          true
+        );
+        await waitFor(() => /^\d+\n/.test(test.text()));
+        descendant = Number(test.text().trim().split('\n')[0]);
+        expect(processLive(descendant)).toBe(true);
+        await test.exec.abortAll();
+        expect(processLive(descendant)).toBe(false);
+      } finally {
+        if (descendant !== undefined && processLive(descendant)) {
+          try {
+            process.kill(descendant, 'SIGKILL');
+          } catch {
+            // Already gone.
+          }
+        }
+        await test.exec.abortAll();
+      }
+    },
+    15_000
+  );
+
+  it.skipIf(process.platform !== 'linux')(
+    'terminates a descendant that cleared its token in the root group on root exit',
+    async () => {
+      const test = harness();
+      const script = writeGatedMarkerScript();
+      const pidFile = path.join(workspace, 'cleared-pid');
+      const gate = path.join(workspace, 'cleared-gate');
+      const marker = path.join(workspace, 'cleared');
+      let descendant: number | undefined;
+      try {
+        expect(
+          start(test, [
+            'sh',
+            '-c',
+            'env -i PATH=/usr/bin:/bin sh "$1" "$2" "$3" "$4" </dev/null >/dev/null 2>&1 & while [ ! -s "$2" ]; do sleep 0.01; done; exit 0',
+            'sh',
+            script,
+            pidFile,
+            gate,
+            marker,
+          ]).ok
+        ).toBe(true);
+        await waitFor(() => test.exits.length === 1);
+        const pid = Number(fsSync.readFileSync(pidFile, 'utf8').trim());
+        descendant = pid;
+        expect(pid).toBeGreaterThan(1);
+        await waitFor(() => !processLive(pid), 10_000);
+        fsSync.writeFileSync(gate, '');
+        await Bun.sleep(100);
+        expect(fsSync.existsSync(marker)).toBe(false);
+      } finally {
+        if (descendant !== undefined && processLive(descendant)) {
+          try {
+            process.kill(descendant, 'SIGKILL');
+          } catch {
+            // Already gone.
+          }
+        }
+        await test.exec.abortAll();
+      }
+    },
+    15_000
+  );
+
+  it.skipIf(process.platform !== 'linux')(
+    'does not seed an inherited root group or session during fallback signaling',
+    async () => {
+      const test = harness();
+      const outsider = Bun.spawn(['sleep', '30'], {
+        detached: true,
+        stdout: 'ignore',
+        stderr: 'ignore',
+      });
+      try {
+        const readIdentity = () =>
+          processIdentity(outsider.pid, fsSync.readFileSync(`/proc/${outsider.pid}/stat`, 'utf8'));
+        let identity = readIdentity();
+        for (
+          let attempt = 0;
+          attempt < 500 && (identity.group !== outsider.pid || identity.session !== outsider.pid);
+          attempt += 1
+        ) {
+          await Bun.sleep(10);
+          identity = readIdentity();
+        }
+        expect(identity.group).toBe(outsider.pid);
+        expect(identity.session).toBe(outsider.pid);
+        const scan = {
+          entries: new Map([[outsider.pid, identity]]),
+          matchedTokens: new Map<number, string[]>(),
+          tokens: new Set<string>(),
+          ownGroup: 1,
+          ownSession: 1,
+          scannedAt: Date.now(),
+        };
+        const rootPid = 2_147_483_000;
+        const state = {
+          child: { pid: rootPid },
+          execToken: null,
+          rootIdentity: {
+            pid: rootPid + 1,
+            parent: 1,
+            group: outsider.pid,
+            session: outsider.pid,
+            identity: 'fabricated-root',
+            state: 'S',
+            flags: 0,
+          },
+        };
+        const signaled = (
+          test.exec as unknown as {
+            signalFallbackDescendantsFromScan(
+              state: unknown,
+              signal: NodeJS.Signals,
+              scan: unknown
+            ): boolean;
+          }
+        ).signalFallbackDescendantsFromScan(state, 'SIGTERM', scan);
+        expect(signaled).toBe(false);
+        expect(processLive(outsider.pid)).toBe(true);
+      } finally {
+        if (processLive(outsider.pid)) {
+          try {
+            process.kill(outsider.pid, 'SIGKILL');
+          } catch {
+            // Already gone.
+          }
+        }
+        await outsider.exited.catch(() => undefined);
+        await test.exec.abortAll();
+      }
+    },
+    10_000
+  );
+
+  it.skipIf(process.platform !== 'linux')(
+    'retains only active token matches in fallback scans and clears the snapshot when idle',
+    async () => {
+      const test = harness();
+      const access = test.exec as unknown as {
+        processes: Map<string, { execToken: string | null; rootIdentity: { pid: number } | null }>;
+        fallbackScan(
+          tokens: ReadonlySet<string>,
+          fresh: boolean
+        ): Promise<{
+          matchedTokens: Map<number, string[]>;
+          tokens: ReadonlySet<string>;
+        }>;
+        fallbackSnapshot: unknown;
+      };
+      try {
+        expect(start(test, ['sh', '-c', 'sleep 30']).ok).toBe(true);
+        expect(start(test, ['sh', '-c', 'sleep 30'], { processId: 'p2' }).ok).toBe(true);
+        await waitFor(() => test.exec.inventory().length === 2);
+        const first = access.processes.get('p1');
+        const second = access.processes.get('p2');
+        expect(typeof first?.execToken).toBe('string');
+        expect(typeof second?.execToken).toBe('string');
+        expect(first?.rootIdentity).not.toBeNull();
+        expect(second?.rootIdentity).not.toBeNull();
+        const token = first?.execToken as string;
+        const scan = await access.fallbackScan(new Set([token]), true);
+        expect(scan.tokens.has(token)).toBe(true);
+        expect(scan.matchedTokens.get(first?.rootIdentity?.pid as number)).toContain(token);
+        expect(scan.matchedTokens.has(second?.rootIdentity?.pid as number)).toBe(false);
+        for (const matches of scan.matchedTokens.values()) expect(matches).toEqual([token]);
+        expect(access.fallbackSnapshot).toBeNull();
+        expect(
+          test.exec.signal({
+            type: 'sandbox.process.signal',
+            requestId: 'k1',
+            processId: 'p1',
+            signal: 'KILL',
+          }).ok
+        ).toBe(true);
+        expect(
+          test.exec.signal({
+            type: 'sandbox.process.signal',
+            requestId: 'k2',
+            processId: 'p2',
+            signal: 'KILL',
+          }).ok
+        ).toBe(true);
+        await waitFor(() => test.exits.length === 2);
+        expect(access.fallbackSnapshot).toBeNull();
+      } finally {
+        await test.exec.abortAll();
+      }
+    },
+    15_000
+  );
+
+  it.skipIf(process.platform !== 'linux')(
+    'uses a fresh fallback scan before concluding descendants are gone',
+    async () => {
+      const test = harness();
+      const script = writeGatedMarkerScript();
+      const pidFile = path.join(workspace, 'stale-pid');
+      const gate = path.join(workspace, 'stale-gate');
+      const marker = path.join(workspace, 'stale-marker');
+      const go = path.join(workspace, 'go');
+      let descendant: number | undefined;
+      const access = test.exec as unknown as {
+        processes: Map<string, { execToken: string | null }>;
+        fallbackSnapshot: unknown;
+      };
+      try {
+        expect(
+          start(test, [
+            'sh',
+            '-c',
+            'env -i PATH=/usr/bin:/bin sh "$1" "$2" "$3" "$4" </dev/null >/dev/null 2>&1 & while [ ! -s "$2" ]; do sleep 0.01; done; while [ ! -f "$5" ]; do sleep 0.02; done; exit 0',
+            'sh',
+            script,
+            pidFile,
+            gate,
+            marker,
+            go,
+          ]).ok
+        ).toBe(true);
+        await waitFor(() => {
+          try {
+            return fsSync.readFileSync(pidFile, 'utf8').trim() !== '';
+          } catch {
+            return false;
+          }
+        });
+        const pid = Number(fsSync.readFileSync(pidFile, 'utf8').trim());
+        descendant = pid;
+        expect(pid).toBeGreaterThan(1);
+        expect(processLive(pid)).toBe(true);
+        const token = access.processes.get('p1')?.execToken;
+        expect(typeof token).toBe('string');
+        access.fallbackSnapshot = {
+          entries: new Map(),
+          matchedTokens: new Map(),
+          tokens: new Set([token]),
+          ownGroup: -1,
+          ownSession: -1,
+          scannedAt: Date.now() + 60_000,
+        };
+        fsSync.writeFileSync(go, '');
+        await waitFor(() => test.exits.length === 1);
+        await waitFor(() => !processLive(pid), 10_000);
+        fsSync.writeFileSync(gate, '');
+        await Bun.sleep(100);
+        expect(fsSync.existsSync(marker)).toBe(false);
+        expect(access.fallbackSnapshot).toBeNull();
+      } finally {
+        if (descendant !== undefined && processLive(descendant)) {
+          try {
+            process.kill(descendant, 'SIGKILL');
+          } catch {
+            // Already gone.
+          }
+        }
+        await test.exec.abortAll();
+      }
+    },
+    15_000
+  );
+
+  it('sets a per-process token that caller environment cannot override', async () => {
+    const test = harness();
+    try {
+      expect(
+        start(test, ['sh', '-c', 'printf %s "${KILO_SANDBOX_EXEC_TOKEN-}"'], {
+          env: { KILO_SANDBOX_EXEC_TOKEN: 'caller-token' },
+        }).ok
+      ).toBe(true);
+      await waitFor(() => test.exits.length === 1);
+      expect(test.text()).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+      expect(test.text()).not.toBe('caller-token');
     } finally {
       await test.exec.abortAll();
     }
@@ -371,6 +799,244 @@ describe('processes', () => {
       Buffer.concat(replay.map(chunk => Buffer.from(chunk.data, 'base64'))).toString('utf8')
     ).toBe('replay');
     await test.exec.abortAll();
+  });
+});
+
+function processLive(pid: number): boolean {
+  try {
+    const stat = fsSync.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const fields = stat
+      .slice(stat.lastIndexOf(')') + 2)
+      .trim()
+      .split(/\s+/);
+    return fields[0] !== 'Z' && fields[0] !== 'X' && fields[0] !== 'x';
+  } catch {
+    return false;
+  }
+}
+
+describe('workload cgroup placement', () => {
+  it('places the command in the leaf before it runs and keeps its stdin and exit code', async () => {
+    const leaf = fakeLeaf();
+    const test = harness({ workloadCgroup: () => leaf });
+    try {
+      expect(
+        start(test, ['sh', '-c', 'echo "$$"; cat "$1"; echo; cat; exit 3', 'sh', leaf.procsPath], {
+          stdin: 'typed input',
+        }).ok
+      ).toBe(true);
+      await waitFor(() => test.exits.length === 1);
+      const [pid, placed, input] = test.text().split('\n');
+      expect(Number(pid)).toBeGreaterThan(0);
+      expect(placed).toBe(pid);
+      expect(input).toBe('typed input');
+      expect(test.exits[0]?.exit.exitCode).toBe(3);
+    } finally {
+      await test.exec.abortAll();
+      fsSync.closeSync(leaf.procs);
+    }
+  });
+
+  it('gives a placed command /dev/null as stdin unless the caller supplies input', async () => {
+    const leaf = fakeLeaf();
+    const script = 'if [ /dev/stdin -ef /dev/null ]; then echo null; else cat; fi';
+    try {
+      for (const [stdin, expected] of [
+        [undefined, 'null\n'],
+        ['typed input', 'typed input'],
+        ['', ''],
+      ] as const) {
+        const test = harness({ workloadCgroup: () => leaf });
+        expect(start(test, ['sh', '-c', script], { stdin }).ok).toBe(true);
+        await waitFor(() => test.exits.length === 1);
+        expect(test.exits[0]?.exit.exitCode).toBe(0);
+        expect(test.text()).toBe(expected);
+        await test.exec.abortAll();
+      }
+    } finally {
+      fsSync.closeSync(leaf.procs);
+    }
+  });
+
+  it.each([undefined, 'typed input'])(
+    'keeps caller environment names that are not shell identifiers with stdin %p',
+    async stdin => {
+      const leaf = fakeLeaf();
+      const test = harness({ workloadCgroup: () => leaf });
+      const env = { PLAIN: 'one', 'dotted.name': 'two words', '-dash-name': 'a=b' };
+      try {
+        expect(start(test, ['env'], { env, stdin }).ok).toBe(true);
+        await waitFor(() => test.exits.length === 1);
+        expect(test.exits[0]?.exit.exitCode).toBe(0);
+        expect(test.text().split('\n')).toEqual(
+          expect.arrayContaining(['PLAIN=one', 'dotted.name=two words', '-dash-name=a=b'])
+        );
+      } finally {
+        await test.exec.abortAll();
+        fsSync.closeSync(leaf.procs);
+      }
+    }
+  );
+
+  it.each([undefined, 'typed input'])(
+    'never lets an environment name with = replace a protected variable with stdin %p',
+    async stdin => {
+      const leaf = fakeLeaf();
+      const env = { 'HOME=/tmp/other': 'x', 'PATH=/tmp/other': 'x', 'dotted.name': 'kept' };
+      try {
+        for (const workloadCgroup of [() => leaf, undefined]) {
+          const test = harness({ workloadCgroup });
+          expect(start(test, ['env'], { env, stdin }).ok).toBe(true);
+          await waitFor(() => test.exits.length === 1);
+          expect(test.exits[0]?.exit.exitCode).toBe(0);
+          expect(test.text()).toContain('dotted.name=kept');
+          expect(test.text()).toContain(`HOME=${path.join(root, 'workload-home')}\n`);
+          expect(test.text()).not.toContain('/tmp/other');
+          await test.exec.abortAll();
+        }
+      } finally {
+        fsSync.closeSync(leaf.procs);
+      }
+    }
+  );
+
+  it('reports the signal that ended a placed command', async () => {
+    const leaf = fakeLeaf();
+    const test = harness({ workloadCgroup: () => leaf });
+    try {
+      expect(start(test, ['sh', '-c', 'echo ready; sleep 30']).ok).toBe(true);
+      await waitFor(() => test.text().includes('ready'));
+      test.exec.signal({
+        type: 'sandbox.process.signal',
+        requestId: 's',
+        processId: 'p1',
+        signal: 'TERM',
+      });
+      await waitFor(() => test.exits.length === 1);
+      expect(test.exits[0]?.exit.signal).toBe('SIGTERM');
+    } finally {
+      await test.exec.abortAll();
+      fsSync.closeSync(leaf.procs);
+    }
+  });
+
+  it('refuses the command when the placement fails or the cgroup is unavailable', async () => {
+    // A read-only descriptor rejects the member write.
+    const leaf = fakeLeaf(fsSync.constants.O_RDONLY);
+    const marker = path.join(workspace, 'ran');
+    try {
+      for (const admission of [leaf, 'unavailable'] as const) {
+        const test = harness({ workloadCgroup: () => admission });
+        expect(start(test, ['sh', '-c', 'touch "$1"', 'sh', marker])).toEqual({
+          ok: false,
+          code: 'unavailable',
+          message: 'The process could not start',
+        });
+        expect(test.exec.liveProcesses).toBe(0);
+        // A wrongly released command is another process, so only real time can show it.
+        await Bun.sleep(100);
+        expect(fsSync.existsSync(marker)).toBe(false);
+        await test.exec.abortAll();
+      }
+    } finally {
+      fsSync.closeSync(leaf.procs);
+    }
+  });
+
+  it('still names a missing program as the caller’s mistake', async () => {
+    const leaf = fakeLeaf();
+    const test = harness({ workloadCgroup: () => leaf });
+    try {
+      for (const program of ['definitely-not-a-program-7f3a', './missing-script']) {
+        expect(start(test, [program])).toMatchObject({ ok: false, code: 'command_not_found' });
+      }
+    } finally {
+      await test.exec.abortAll();
+      fsSync.closeSync(leaf.procs);
+    }
+  });
+
+  it('runs each command in a private exec leaf and cleans it up after exit', async () => {
+    const setup = fakeLeaf();
+    const execDirectory = path.join(root, 'exec-leaf');
+    const execProcsPath = path.join(root, 'exec-procs');
+    const execKillPath = path.join(root, 'exec-kill');
+    let created = 0;
+    const setupAdmission = {
+      ...setup,
+      createExecLeaf: () => {
+        created += 1;
+        fsSync.mkdirSync(execDirectory);
+        fsSync.writeFileSync(execProcsPath, '');
+        fsSync.writeFileSync(execKillPath, '');
+        const directoryFd = fsSync.openSync(
+          execDirectory,
+          fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY | fsSync.constants.O_NOFOLLOW
+        );
+        const procs = fsSync.openSync(execProcsPath, fsSync.constants.O_WRONLY);
+        const kill = fsSync.openSync(execKillPath, fsSync.constants.O_WRONLY);
+        const stat = fsSync.fstatSync(directoryFd);
+        return {
+          procs,
+          procsPath: execProcsPath,
+          directory: execDirectory,
+          reference: execDirectory,
+          dev: stat.dev,
+          ino: stat.ino,
+          descriptors: [directoryFd, procs, kill],
+          kill,
+        };
+      },
+    };
+    const test = harness({ workloadCgroup: () => setupAdmission });
+    try {
+      expect(start(test, ['sh', '-c', 'echo "$$"']).ok).toBe(true);
+      await waitFor(() => test.exits.length === 1);
+      const pid = Number(test.text().trim());
+      expect(created).toBe(1);
+      expect(fsSync.readFileSync(setup.procsPath, 'utf8')).not.toContain(String(pid));
+      expect(fsSync.readFileSync(execProcsPath, 'utf8')).toContain(String(pid));
+      expect(fsSync.existsSync(execDirectory)).toBe(false);
+    } finally {
+      await test.exec.abortAll();
+      fsSync.closeSync(setup.procs);
+    }
+  });
+
+  it('refuses to start when the managed exec leaf factory fails', async () => {
+    const setup = { ...fakeLeaf(), createExecLeaf: () => undefined };
+    const test = harness({ workloadCgroup: () => setup });
+    try {
+      const marker = path.join(workspace, 'ran');
+      expect(start(test, ['sh', '-c', 'touch "$1"', 'sh', marker])).toMatchObject({
+        ok: false,
+        code: 'unavailable',
+      });
+      await Bun.sleep(100);
+      expect(fsSync.existsSync(marker)).toBe(false);
+    } finally {
+      await test.exec.abortAll();
+      fsSync.closeSync(setup.procs);
+    }
+  });
+});
+
+describe('completed process retention', () => {
+  it('drops the oldest exit over the bound and keeps live processes', async () => {
+    const test = harness({ maxRetainedExits: 2 });
+    try {
+      expect(start(test, ['sh', '-c', 'sleep 30'], { processId: 'live' }).ok).toBe(true);
+      for (const processId of ['first', 'second', 'third']) {
+        expect(start(test, ['printf', processId], { processId }).ok).toBe(true);
+        await waitFor(() => test.exits.some(exit => exit.processId === processId));
+      }
+      await waitFor(() => test.exec.replayTerminal().length === 2);
+      expect(test.exec.replayTerminal().map(entry => entry.processId)).toEqual(['second', 'third']);
+      expect(() => test.exec.readOutput('first', 0, 1024)).toThrow();
+      expect(test.exec.inventory()).toEqual([{ processId: 'live', status: 'running' }]);
+    } finally {
+      await test.exec.abortAll();
+    }
   });
 });
 
@@ -569,6 +1235,47 @@ describe('ring I/O work bounds', () => {
     try {
       await waitFor(() => test.exits.length === 1, 10_000);
       expect(test.exits[0]?.processId).toBe('p1');
+    } finally {
+      readSync.mockRestore();
+      await test.exec.abortAll();
+    }
+  });
+
+  it('keeps recording output when a ring trim read fails', async () => {
+    const perProcessRingBytes = 1_024;
+    const logs: string[] = [];
+    const test = harness({
+      initialCreditBytes: 0,
+      perProcessRingBytes,
+      log: message => logs.push(message),
+    });
+    const readSync = spyOn(fsSync, 'readSync').mockImplementationOnce(() => {
+      throw new Error('Ring unavailable');
+    });
+    try {
+      const chunk = 'a'.repeat(160);
+      expect(
+        start(test, [
+          'sh',
+          '-c',
+          `for i in 1 2 3 4 5; do printf '%s' '${chunk}'; sleep 0.08; done; printf AFTER-TRIM-FAILURE`,
+        ]).ok
+      ).toBe(true);
+      const ringRoot = (test.exec as unknown as { ringRoot: string | null }).ringRoot;
+      expect(ringRoot).not.toBeNull();
+      await waitFor(() => test.exits.length === 1, 10_000);
+      readSync.mockRestore();
+      expect(test.exec.ringBytes).toBeLessThanOrEqual(perProcessRingBytes);
+      const replay = test.exec.readOutput('p1', 0, 1_000_000);
+      const text = Buffer.concat(replay.map(item => Buffer.from(item.data, 'base64'))).toString(
+        'utf8'
+      );
+      expect(text).toContain('AFTER-TRIM-FAILURE');
+      expect(fsSync.readdirSync(ringRoot as string).some(name => name.endsWith('.tmp'))).toBe(
+        false
+      );
+      expect(logs).toContain('sandbox_exec_ring_trim_failed');
+      expect(logs.every(message => !message.includes(ringRoot as string))).toBe(true);
     } finally {
       readSync.mockRestore();
       await test.exec.abortAll();

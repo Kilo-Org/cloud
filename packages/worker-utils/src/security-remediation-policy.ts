@@ -1,4 +1,11 @@
-import type { SecurityFindingAnalysisInput } from '@kilocode/db/schema-types';
+import type {
+  SecurityAutomationMinSeverity,
+  SecurityRemediationAdmissionRejectionReason,
+} from '@kilocode/app-shared/security-agent';
+import type {
+  SandboxSuggestedAction,
+  SecurityFindingAnalysisInput,
+} from '@kilocode/db/schema-types';
 import {
   LOWEST_SECURITY_SEVERITY_RANK,
   getSecuritySeverityRank,
@@ -6,8 +13,23 @@ import {
   type SecuritySeverityRank,
 } from './security-severity';
 
+export {
+  ACTIVE_REMEDIATION_ATTEMPT_STATUSES,
+  AUTOMATIC_REMEDIATION_DEDUPE_STATUSES,
+  PR_OPENED_REMEDIATION_STATUS,
+  RETRYABLE_REMEDIATION_TERMINAL_STATUSES,
+  getEffectiveRemediationStatus,
+  isActiveRemediationStatus,
+  isAutomaticRemediationDedupeStatus,
+  isPrOpenedRemediationStatus,
+  isRetryableRemediationTerminalStatus,
+  type ActiveRemediationAttemptStatus,
+  type AutomaticRemediationDedupeStatus,
+  type RetryableRemediationTerminalStatus,
+} from '@kilocode/app-shared/security-agent';
+
 export type SecurityRemediationOrigin = 'auto_policy' | 'bulk_existing' | 'manual';
-export type SecurityRemediationMinSeverity = 'critical' | 'high' | 'medium' | 'all';
+export type SecurityRemediationMinSeverity = SecurityAutomationMinSeverity;
 export type SecurityRemediationSeverityRank = SecuritySeverityRank;
 
 export type SecurityRemediationConfig = {
@@ -21,7 +43,7 @@ export type SecurityRemediationConfig = {
 
 export type SecurityRemediationSandboxAnalysis = {
   isExploitable: boolean | 'unknown';
-  suggestedAction: 'dismiss' | 'open_pr' | 'manual_review' | 'monitor';
+  suggestedAction: SandboxSuggestedAction;
   suggestedFix?: string | null;
   usageLocations?: string[] | null;
   rawMarkdown?: string | null;
@@ -76,40 +98,12 @@ export type SecurityRemediationBlockState = {
   hasRetryableTerminalForFinding?: boolean;
 };
 
-export const SECURITY_REMEDIATION_REJECTION_REASONS = [
-  'finding_not_open',
-  'repo_not_in_scope',
-  'analysis_required',
-  'sandbox_analysis_required',
-  'stale_analysis',
-  'not_exploitable',
-  'exploitability_unknown',
-  'manual_review_required',
-  'monitor_required',
-  'triage_only',
-  'action_not_concrete',
-  'remediation_active',
-  'pr_already_opened',
-  'duplicate_analysis_result',
-  'retry_not_allowed',
-  'security_agent_disabled',
-  'auto_remediation_disabled',
-  'include_existing_disabled',
-  'below_threshold',
-  'before_enablement',
-] as const;
-
-export type SecurityRemediationRejectionReason =
-  (typeof SECURITY_REMEDIATION_REJECTION_REASONS)[number];
-
-export const SECURITY_REMEDIATION_ADMISSION_REJECTION_REASONS = [
-  ...SECURITY_REMEDIATION_REJECTION_REASONS,
-  'finding_not_found',
-  'approval_required',
-] as const;
-
-export type SecurityRemediationAdmissionRejectionReason =
-  (typeof SECURITY_REMEDIATION_ADMISSION_REJECTION_REASONS)[number];
+export {
+  SECURITY_REMEDIATION_ADMISSION_REJECTION_REASONS,
+  SECURITY_REMEDIATION_REJECTION_REASONS,
+  type SecurityRemediationAdmissionRejectionReason,
+  type SecurityRemediationRejectionReason,
+} from '@kilocode/app-shared/security-agent';
 
 // The capability decision reuses the admission reason set: the approval flag
 // rejects auto admission with `approval_required` (manual start is the
@@ -210,7 +204,7 @@ function serializeSecurityFindingAnalysisInput(
   ]);
 }
 
-function securityFindingAnalysisInputMatches(
+export function securityFindingAnalysisInputMatches(
   analyzedInput: SecurityFindingAnalysisInput,
   finding: SecurityFindingAnalysisInputSource
 ): boolean {

@@ -23,9 +23,9 @@ import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { buildCreditHistoryItems, type CreditHistoryItem } from '@/lib/credits/credit-history';
 import { openExternalUrl } from '@/lib/external-link';
 import {
+  useCreditDeductionHistory,
   useCreditGrantHistory,
   useCreditPurchaseHistory,
-  usePersonalCreditBlocks,
 } from '@/lib/hooks/use-personal-credits';
 import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
 import { trpcErrorVariant } from '@/lib/trpc-error';
@@ -46,9 +46,9 @@ function HistoryRowSkeleton({ last }: Readonly<{ last: boolean }>) {
  * channel allows, and the ledger the web `/credits` page lists — grants,
  * bonuses, expiries, deductions, and adjustments — as one chronological list.
  *
- * Purchases are paged while the ledger and the grants are single reads, so all
- * three are merged by date; the ledger names the grant an expiry closed, which
- * is why both land together.
+ * Purchases and deductions are keyset-paged while the grants are a single
+ * bounded read, so all three are merged by date; the ledger names the grant an
+ * expiry closed, which is why both land together.
  */
 export function PersonalCreditHistoryScreen() {
   const { t } = useTranslation();
@@ -56,7 +56,7 @@ export function PersonalCreditHistoryScreen() {
   const paddingBottom = useTabBarBottomPadding();
 
   const purchases = useCreditPurchaseHistory(true);
-  const blocks = usePersonalCreditBlocks(true);
+  const deductionHistory = useCreditDeductionHistory(true);
   const grantHistory = useCreditGrantHistory(true);
   const receiptMutation = useMutation(
     trpc.user.getCreditPurchaseReceipt.mutationOptions({
@@ -73,10 +73,11 @@ export function PersonalCreditHistoryScreen() {
     })
   );
 
-  const deductions = blocks.data?.deductions;
+  const deductionsQuery = deductionHistory.query;
+  const deductions = deductionHistory.deductions;
   const grants = grantHistory.data?.grants;
   const items = useMemo<CreditHistoryItem[]>(
-    () => buildCreditHistoryItems(purchases.entries, deductions ?? [], grants ?? []),
+    () => buildCreditHistoryItems(purchases.entries, deductions, grants ?? []),
     [purchases.entries, deductions, grants]
   );
 
@@ -115,12 +116,13 @@ export function PersonalCreditHistoryScreen() {
 
   const purchasesFirstPageError = purchases.query.isError && purchases.entries.length === 0;
   const isFirstPageError =
-    purchasesFirstPageError || ((blocks.isError || grantHistory.isError) && items.length === 0);
+    purchasesFirstPageError ||
+    ((deductionsQuery.isError || grantHistory.isError) && items.length === 0);
 
   // NOT_FOUND maps to the not-found state; FORBIDDEN/UNAUTHORIZED map to the
   // permission state, and anything else keeps the retryable neutral copy.
   const classifiedError = trpcErrorVariant(
-    purchases.query.error ?? blocks.error ?? grantHistory.error
+    purchases.query.error ?? deductionsQuery.error ?? grantHistory.error
   );
   const errorVariant: QueryErrorVariant =
     classifiedError === 'not-found' ||
@@ -133,21 +135,48 @@ export function PersonalCreditHistoryScreen() {
   const isPermanentError = errorVariant === 'not-found' || errorVariant === 'permission';
 
   const isLoading =
-    purchases.query.status === 'pending' || blocks.isPending || grantHistory.isPending;
-  const isLaterPageError = purchases.query.isFetchNextPageError;
+    purchases.query.status === 'pending' ||
+    deductionsQuery.status === 'pending' ||
+    grantHistory.isPending;
+  const isLaterPageError =
+    purchases.query.isFetchNextPageError || deductionsQuery.isFetchNextPageError;
   // The ledger and the grants are two more reads feeding this list. When one
   // fails on its own the purchases that already loaded stay on screen, and the
-  // footer names the part that is missing instead of dropping it silently.
-  const ledgerFailed = (blocks.isError || grantHistory.isError) && items.length > 0;
-  // Both reads are bounded, and the caption names the bound once for the merged
-  // list, so a truncated grant history cannot print a second copy of it. The
-  // grants have no next page, so their bound holds even while purchases load on.
+  // footer names the part that is missing instead of dropping it silently. A
+  // later-page deduction failure has its own retry note above.
+  const deductionsFirstPageFailed =
+    deductionsQuery.isError && !deductionsQuery.isFetchNextPageError;
+  const ledgerFailed = (deductionsFirstPageFailed || grantHistory.isError) && items.length > 0;
+  // Every read is bounded, and the caption names the bound once for the merged
+  // list, so a truncated source cannot print a second copy of it. The grants
+  // have no next page, so their bound holds even while the paged reads load on.
+  const hasMore = purchases.hasMore || deductionHistory.hasMore;
   const isRetentionLimited =
-    grantHistory.data?.hasMore === true || (purchases.isRetentionLimited && !purchases.hasMore);
+    grantHistory.data?.hasMore === true ||
+    (purchases.isRetentionLimited && !purchases.hasMore) ||
+    (deductionHistory.isRetentionLimited && !deductionHistory.hasMore);
+
+  const loadMore = () => {
+    if (purchases.hasMore) {
+      void purchases.query.fetchNextPage();
+    }
+    if (deductionHistory.hasMore) {
+      void deductionHistory.query.fetchNextPage();
+    }
+  };
+
+  const retryLaterPage = () => {
+    if (purchases.query.isFetchNextPageError) {
+      void purchases.query.fetchNextPage();
+    }
+    if (deductionsQuery.isFetchNextPageError) {
+      void deductionsQuery.fetchNextPage();
+    }
+  };
 
   const retryAll = () => {
     void purchases.query.refetch();
-    void blocks.refetch();
+    void deductionsQuery.refetch();
     void grantHistory.refetch();
   };
 
@@ -166,7 +195,9 @@ export function PersonalCreditHistoryScreen() {
         <QueryError
           variant={errorVariant}
           onRetry={isPermanentError ? undefined : retryAll}
-          isRetrying={purchases.query.isFetching || blocks.isFetching || grantHistory.isFetching}
+          isRetrying={
+            purchases.query.isFetching || deductionsQuery.isFetching || grantHistory.isFetching
+          }
         />
       </Animated.View>
     );
@@ -188,7 +219,7 @@ export function PersonalCreditHistoryScreen() {
             </Text>
           </View>
         )}
-        {purchases.hasMore && !isLaterPageError && (
+        {hasMore && !isLaterPageError && (
           <View className="items-center gap-3 px-4 py-4">
             <Text variant="caption" className="text-center">
               {t('organization.creditActivity.truncated')}
@@ -196,8 +227,8 @@ export function PersonalCreditHistoryScreen() {
             <Button
               variant="outline"
               size="sm"
-              onPress={() => void purchases.query.fetchNextPage()}
-              loading={purchases.query.isFetchingNextPage}
+              onPress={loadMore}
+              loading={purchases.query.isFetchingNextPage || deductionsQuery.isFetchingNextPage}
               accessibilityLabel={t('common.loadMore')}
             >
               <Text>{t('common.loadMore')}</Text>
@@ -213,8 +244,8 @@ export function PersonalCreditHistoryScreen() {
               variant="outline"
               size="sm"
               className={STATE_ACTION_CLASS}
-              onPress={() => void purchases.query.fetchNextPage()}
-              loading={purchases.query.isFetchingNextPage}
+              onPress={retryLaterPage}
+              loading={purchases.query.isFetchingNextPage || deductionsQuery.isFetchingNextPage}
               accessibilityLabel={t('common.retry')}
             >
               <Text>{t('common.retry')}</Text>
@@ -231,10 +262,10 @@ export function PersonalCreditHistoryScreen() {
               size="sm"
               className={STATE_ACTION_CLASS}
               onPress={() => {
-                void blocks.refetch();
+                void deductionsQuery.refetch();
                 void grantHistory.refetch();
               }}
-              loading={blocks.isFetching || grantHistory.isFetching}
+              loading={deductionsQuery.isFetching || grantHistory.isFetching}
               accessibilityLabel={t('common.retry')}
             >
               <Text>{t('common.retry')}</Text>

@@ -1,5 +1,15 @@
+import {
+  AUDIT_RELAY_ALL_SIGNAL_EVENTS,
+  AUDIT_RELAY_HOLE_SWEEP_EVENT,
+  AUDIT_RELAY_HOLE_SWEEP_ZERO_FIELDS,
+  AUDIT_RELAY_SIGNAL_EVENTS,
+  AUDIT_RELAY_TERMINAL_SIGNAL_EVENTS,
+  type StsEnvironment,
+} from '@kilocode/sts-contracts';
 import { fetchWithTimeout, readBoundedBody } from '@kilocode/worker-utils';
 import { z } from 'zod';
+import { BUNDLE_DELIVERED_EVENT_TYPE, bundleAuditStreamPrefix, stsSource } from '../audit/events';
+import { formatSharedRefSource, NON_OWN_SECRET_SOURCES } from '../types';
 
 /**
  * The delete gate's Axiom half (Step 14, S5): server-side APL over the `kilo-audit` dataset
@@ -45,13 +55,13 @@ export const DELETE_EVIDENCE_WINDOW_HOURS = 744;
 const FRESH_WATERMARK_MS = 15 * 60 * 1000;
 
 /** Each STS deployment's own audit dataset, unless an explicit override names another. */
-export function auditDataset(stsEnvironment: string, override?: string | null): string {
+export function auditDataset(stsEnvironment: StsEnvironment, override?: string | null): string {
   if (override !== undefined && override !== null && override !== '') return override;
   return stsEnvironment === 'production' ? 'kilo-audit' : `kilo-audit-${stsEnvironment}`;
 }
 
 /** Each environment's audit-relay Worker script name, unless explicitly overridden. */
-export function relayScriptName(stsEnvironment: string, override?: string | null): string {
+export function relayScriptName(stsEnvironment: StsEnvironment, override?: string | null): string {
   if (override !== undefined && override !== null && override !== '') return override;
   return stsEnvironment === 'production' ? 'audit-relay' : `audit-relay-${stsEnvironment}`;
 }
@@ -59,15 +69,15 @@ export function relayScriptName(stsEnvironment: string, override?: string | null
 export function deleteGateApl(
   folder: string,
   key: string,
-  stsEnvironment: string,
+  stsEnvironment: StsEnvironment,
   datasetOverride?: string | null,
   ownerWorkload?: string
 ): string {
   const head = [
     `['${auditDataset(stsEnvironment, datasetOverride)}']`,
     `| where _time > ago(${DELETE_EVIDENCE_WINDOW_HOURS}h)`,
-    `| where source == 'kilo:sts:${stsEnvironment}'`,
-    `| where type == 'ai.kilo.sts.bundle.delivered'`,
+    `| where source == '${stsSource(stsEnvironment)}'`,
+    `| where type == '${BUNDLE_DELIVERED_EVENT_TYPE}'`,
   ];
   if (folder !== '/shared' && ownerWorkload !== undefined && ownerWorkload.length > 0) {
     // An own-folder secret can only ever be delivered to its one owning workload. Entries
@@ -76,13 +86,14 @@ export function deleteGateApl(
     // a name the own folder never held) or group delivery (`src == 'group'`) is excluded. A
     // `ref:/shared/...` source on a same-named entry is this folder's local alias row being
     // read, so it counts, as do missing and 'unknown' provenances (fail closed).
+    const nonOwnFilter = NON_OWN_SECRET_SOURCES.map(source => `src != '${source}'`).join(' and ');
     return [
       ...head,
       `| where tostring(column_ifexists('data.attributes.workload', '')) == '${ownerWorkload}'`,
       `| extend secrets_arr = column_ifexists('data.attributes.secrets', dynamic([])), sources_arr = column_ifexists('data.attributes.sources', dynamic([]))`,
       `| mv-expand with_itemindex=idx secrets_arr`,
       `| extend src = tostring(sources_arr[toint(idx)])`,
-      `| where tostring(secrets_arr) startswith '${key}:' and src != 'shared' and src != 'group'`,
+      `| where tostring(secrets_arr) startswith '${key}:' and ${nonOwnFilter}`,
       `| summarize reads = dcount(id)`,
     ].join(' ');
   }
@@ -91,7 +102,7 @@ export function deleteGateApl(
     ...head,
     `| extend named = array_concat(column_ifexists('data.attributes.secrets', dynamic([])), column_ifexists('data.attributes.sources', dynamic([])))`,
     `| mv-expand named`,
-    `| where tostring(named) startswith '${key}:' or tostring(named) == 'ref:/shared/${key}'`,
+    `| where tostring(named) startswith '${key}:' or tostring(named) == '${formatSharedRefSource(key)}'`,
     `| summarize reads = dcount(id)`,
   ].join(' ');
 }
@@ -102,16 +113,23 @@ export function deleteGateApl(
  * 3 h (2 h sweep freshness + 1 h hourly sweep interval, so any invalidated sweep expires
  * before the failure signal clears).
  */
-export function relaySignalsApl(stsEnvironment: string, scriptOverride?: string | null): string {
+export function relaySignalsApl(
+  stsEnvironment: StsEnvironment,
+  scriptOverride?: string | null
+): string {
+  const bundleStreamPrefix = bundleAuditStreamPrefix(stsEnvironment);
   return [
     `['cloudflare-logpush']`,
     `| where _time > ago(${DELETE_EVIDENCE_WINDOW_HOURS}h)`,
     `| where ScriptName == '${relayScriptName(stsEnvironment, scriptOverride)}'`,
     `| project _time, Logs`,
     `| mv-expand Logs`,
-    `| extend event = parse_json(tostring(Logs.Message[0])), log_time = _time`,
-    `| where tostring(event.stream) startswith 'sts:${stsEnvironment}:bundle:'`,
-    `| summarize signals = countif(tostring(event.event) in ('audit_relay.dead_letter_axiom_owed', 'audit_relay.sequence_hole', 'audit_relay.hole_check_failed', 'audit_relay.batch_delivery_dropped') or (tostring(event.event) == 'audit_relay.custody_register_failed' and log_time > ago(3h)))`,
+    `| extend raw_message = tostring(Logs.Message[0]), log_time = _time`,
+    `| where contains_cs(raw_message, '${bundleStreamPrefix}')`,
+    `| where ${AUDIT_RELAY_ALL_SIGNAL_EVENTS.map(event => `contains_cs(raw_message, '${event}')`).join(' or ')}`,
+    `| extend event = parse_json(raw_message)`,
+    `| where tostring(event.stream) startswith '${bundleStreamPrefix}'`,
+    `| summarize signals = countif(tostring(event.event) in (${AUDIT_RELAY_TERMINAL_SIGNAL_EVENTS.map(event => `'${event}'`).join(', ')}) or (tostring(event.event) == '${AUDIT_RELAY_SIGNAL_EVENTS.custodyRegisterFailed}' and log_time > ago(3h)))`,
   ].join(' ');
 }
 
@@ -124,7 +142,7 @@ export function relaySignalsApl(stsEnvironment: string, scriptOverride?: string 
  * key is null), so a sweep that could not read custody never reads as clean.
  */
 export function relaySweepApl(
-  stsEnvironment: string,
+  stsEnvironment: StsEnvironment,
   scriptOverride?: string | null,
   nowMs = Date.now()
 ): string {
@@ -135,11 +153,13 @@ export function relaySweepApl(
     `| where ScriptName == '${relayScriptName(stsEnvironment, scriptOverride)}'`,
     `| project Logs`,
     `| mv-expand Logs`,
-    `| extend event = parse_json(tostring(Logs.Message[0])), sweep_ms = tolong(Logs.TimestampMs)`,
-    `| where tostring(event.event) == 'audit_relay.hole_sweep'`,
+    `| extend raw_message = tostring(Logs.Message[0]), sweep_ms = tolong(Logs.TimestampMs)`,
+    `| where contains_cs(raw_message, '${AUDIT_RELAY_HOLE_SWEEP_EVENT}')`,
+    `| extend event = parse_json(raw_message)`,
+    `| where tostring(event.event) == '${AUDIT_RELAY_HOLE_SWEEP_EVENT}'`,
     `| where isnotnull(sweep_ms)`,
     `| top 1 by sweep_ms desc`,
-    `| extend clean = sweep_ms >= ${minSweepMs} and toint(event.failures) == 0 and toint(event.hot_copy_parked) == 0 and toint(event.dead_letter_axiom_owed) == 0 and toint(event.direct_axiom_pending) == 0 and toint(event.incomplete_scans) == 0 and toint(event.sequence_holes) == 0`,
+    `| extend clean = sweep_ms >= ${minSweepMs} and ${AUDIT_RELAY_HOLE_SWEEP_ZERO_FIELDS.map(field => `toint(event.${field}) == 0`).join(' and ')}`,
     `| summarize fresh_clean_sweeps = countif(clean)`,
   ].join(' ');
 }
@@ -152,20 +172,26 @@ export function relaySweepApl(
  * stamp yet) whose last deliveries predate the window still proves coverage from its
  * full-retention max(seq); the caller queries it over the full dataset window.
  */
-export function axiomMaxSeqApl(stsEnvironment: string, datasetOverride?: string | null): string {
+export function axiomMaxSeqApl(
+  stsEnvironment: StsEnvironment,
+  datasetOverride?: string | null
+): string {
   return [
     `['${auditDataset(stsEnvironment, datasetOverride)}']`,
-    `| where source == 'kilo:sts:${stsEnvironment}'`,
-    `| where type == 'ai.kilo.sts.bundle.delivered'`,
-    `| summarize axiom_max_seq = max(toint(column_ifexists('seq', 0))) by workload = tostring(column_ifexists('data.attributes.workload', ''))`,
+    `| where source == '${stsSource(stsEnvironment)}'`,
+    `| where type == '${BUNDLE_DELIVERED_EVENT_TYPE}'`,
+    `| summarize axiom_max_seq = max(toint(column_ifexists('seq', 0))), latest = max(_time) by workload = tostring(column_ifexists('data.attributes.workload', ''))`,
   ].join(' ');
 }
 
-export function watermarkApl(stsEnvironment: string, datasetOverride?: string | null): string {
+export function watermarkApl(
+  stsEnvironment: StsEnvironment,
+  datasetOverride?: string | null
+): string {
   return [
     `['${auditDataset(stsEnvironment, datasetOverride)}']`,
-    `| where source == 'kilo:sts:${stsEnvironment}'`,
-    `| where type == 'ai.kilo.sts.bundle.delivered'`,
+    `| where source == '${stsSource(stsEnvironment)}'`,
+    `| where type == '${BUNDLE_DELIVERED_EVENT_TYPE}'`,
     `| summarize latest = max(_time)`,
   ].join(' ');
 }
@@ -220,11 +246,39 @@ export function axiomMaxSeqFromAxiomResponse(body: unknown): Record<string, numb
 }
 
 /** The latest ingested audit event time in epoch ms, or null when not provable. */
-export function watermarkFromAxiomResponse(body: unknown): number | null {
-  const latest = scalarRow(body, 'latest');
-  if (typeof latest !== 'string') return null;
-  const ms = Date.parse(latest);
+function parseTimestampMs(value: unknown): number | null {
+  if (typeof value !== 'string') return null;
+  const ms = Date.parse(value);
   return Number.isFinite(ms) ? ms : null;
+}
+
+export function watermarkFromAxiomResponse(body: unknown): number | null {
+  return parseTimestampMs(scalarRow(body, 'latest'));
+}
+
+/**
+ * Combined per-workload max sequence plus the latest ingested audit event time, derived
+ * from the single full-retention aggregation. Fails closed on an empty, partial, or
+ * malformed answer, or any row whose `latest` cannot be parsed.
+ */
+function axiomMaxSeqAndWatermarkFromAxiomResponse(
+  body: unknown
+): { byWorkload: Record<string, number>; watermarkMs: number } | null {
+  const rows = tabularRows(body);
+  if (rows === null || rows.length === 0) return null;
+  const byWorkload: Record<string, number> = {};
+  let watermarkMs = Number.NEGATIVE_INFINITY;
+  for (const row of rows) {
+    const latestMs = parseTimestampMs(row.latest);
+    if (latestMs === null) return null;
+    if (latestMs > watermarkMs) watermarkMs = latestMs;
+    const workload = row.workload;
+    const maxSeq = row.axiom_max_seq;
+    if (typeof workload !== 'string' || workload.length === 0) continue;
+    if (typeof maxSeq !== 'number' || !Number.isFinite(maxSeq) || maxSeq < 0) return null;
+    byWorkload[workload] = maxSeq;
+  }
+  return { byWorkload, watermarkMs };
 }
 
 async function aplQuery(
@@ -265,7 +319,7 @@ export async function checkAxiomZeroReads(params: {
   token: string | null;
   folder: string;
   key: string;
-  stsEnvironment: string;
+  stsEnvironment: StsEnvironment;
   /** Explicit dataset/script overrides (local/test deployments); derived when absent. */
   auditDataset?: string | null;
   relayScript?: string | null;
@@ -290,6 +344,7 @@ export async function checkAxiomZeroReads(params: {
   let signals: number | null;
   let freshCleanSweeps: number | null;
   let axiomMaxSeqByWorkload: Record<string, number> | null;
+  const hasWorkloads = (params.workloads?.length ?? 0) > 0;
   try {
     const [readsBody, watermarkBody, signalsBody, sweepBody, maxSeqBody] = await Promise.all([
       aplQuery(
@@ -306,14 +361,16 @@ export async function checkAxiomZeroReads(params: {
         fetcher,
         params.deadlineMs
       ),
-      aplQuery(
-        params.endpoint,
-        params.token,
-        watermarkApl(params.stsEnvironment, params.auditDataset),
-        window,
-        fetcher,
-        params.deadlineMs
-      ),
+      hasWorkloads
+        ? Promise.resolve(null)
+        : aplQuery(
+            params.endpoint,
+            params.token,
+            watermarkApl(params.stsEnvironment, params.auditDataset),
+            window,
+            fetcher,
+            params.deadlineMs
+          ),
       aplQuery(
         params.endpoint,
         params.token,
@@ -330,7 +387,7 @@ export async function checkAxiomZeroReads(params: {
         fetcher,
         params.deadlineMs
       ),
-      (params.workloads?.length ?? 0) > 0
+      hasWorkloads
         ? aplQuery(
             params.endpoint,
             params.token,
@@ -343,10 +400,17 @@ export async function checkAxiomZeroReads(params: {
         : Promise.resolve(null),
     ]);
     reads = readsFromAxiomResponse(readsBody);
-    watermark = watermarkFromAxiomResponse(watermarkBody);
     signals = countAggregate(signalsBody, 'signals');
     freshCleanSweeps = countAggregate(sweepBody, 'fresh_clean_sweeps');
-    axiomMaxSeqByWorkload = maxSeqBody === null ? {} : axiomMaxSeqFromAxiomResponse(maxSeqBody);
+    if (hasWorkloads) {
+      const combined =
+        maxSeqBody === null ? null : axiomMaxSeqAndWatermarkFromAxiomResponse(maxSeqBody);
+      watermark = combined === null ? null : combined.watermarkMs;
+      axiomMaxSeqByWorkload = combined === null ? null : combined.byWorkload;
+    } else {
+      watermark = watermarkFromAxiomResponse(watermarkBody);
+      axiomMaxSeqByWorkload = {};
+    }
   } catch {
     return { ok: false, reason: 'axiom_unavailable' };
   }

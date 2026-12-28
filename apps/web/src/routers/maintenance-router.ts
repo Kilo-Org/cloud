@@ -1,14 +1,19 @@
 import 'server-only';
-import { and, asc, eq, gt, lte, sql } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 
 import { maintenance_windows } from '@kilocode/db/schema';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
+import {
+  isMaintenanceWindowActiveAt,
+  isMaintenanceWindowVisibleToPlans,
+  maintenanceWindowLeadTimeOpenSql,
+  maintenanceWindowNotEndedSql,
+} from '@kilocode/web-shared/lib/maintenance/audience';
 import { userHasEnterpriseOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 
 const CACHE_TTL_MS = 60_000;
 const CACHE_MAX_ROWS = 100;
-const MILLISECONDS_PER_HOUR = 60 * 60 * 1000;
 
 type MaintenanceWindowFields = Pick<
   typeof maintenance_windows.$inferSelect,
@@ -16,9 +21,7 @@ type MaintenanceWindowFields = Pick<
 >;
 
 type CachedWindow = MaintenanceWindowFields & {
-  startsAtMs: number;
-  endsAtMs: number;
-  noticeLeadMs: number;
+  notice_lead_hours: number;
 };
 
 type MaintenanceWindowsSnapshot = {
@@ -70,11 +73,8 @@ async function fetchMaintenanceWindowsSnapshot(
     .where(
       and(
         eq(maintenance_windows.status, 'scheduled'),
-        gt(maintenance_windows.ends_at, activeFromIso),
-        lte(
-          maintenance_windows.starts_at,
-          sql`${leadHorizonIso}::timestamptz + (${maintenance_windows.notice_lead_hours} * interval '1 hour')`
-        )
+        maintenanceWindowNotEndedSql(maintenance_windows, activeFromIso),
+        maintenanceWindowLeadTimeOpenSql(maintenance_windows, leadHorizonIso)
       )
     )
     .orderBy(asc(maintenance_windows.starts_at))
@@ -90,9 +90,7 @@ async function fetchMaintenanceWindowsSnapshot(
       audience: row.audience,
       starts_at: row.starts_at,
       ends_at: row.ends_at,
-      startsAtMs: new Date(row.starts_at).getTime(),
-      endsAtMs: new Date(row.ends_at).getTime(),
-      noticeLeadMs: row.notice_lead_hours * MILLISECONDS_PER_HOUR,
+      notice_lead_hours: row.notice_lead_hours,
     })),
   };
 }
@@ -151,9 +149,7 @@ export const maintenanceRouter = createTRPCRouter({
   active: baseProcedure.query(async ({ ctx }) => {
     const nowMs = Date.now();
     const cached = await getMaintenanceWindowsSnapshot();
-    const active = cached.windows.filter(
-      window => window.startsAtMs <= nowMs + window.noticeLeadMs && window.endsAtMs > nowMs
-    );
+    const active = cached.windows.filter(window => isMaintenanceWindowActiveAt(window, nowMs));
 
     if (active.length === 0) {
       return [];
@@ -164,8 +160,9 @@ export const maintenanceRouter = createTRPCRouter({
     }
 
     const isEnterprise = await userHasEnterpriseOrganization(ctx.user.id, readDb);
+    const organizationPlans = isEnterprise ? ['enterprise'] : [];
     return active
-      .filter(window => window.audience !== 'enterprise' || isEnterprise)
+      .filter(window => isMaintenanceWindowVisibleToPlans(window.audience, organizationPlans))
       .map(toOutputWindow);
   }),
 });

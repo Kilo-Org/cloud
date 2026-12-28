@@ -6,6 +6,8 @@ import { access, chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { TASK_BENCH_SCENARIOS } from '../src/shared/agent-task-bench-scenarios';
+import { BENCH_SCENARIOS } from '../src/shared/agent-workflow-bench-scenarios';
 import type { BenchEvent } from '../src/shared/agent-workflow-bench-scoring';
 import {
   buildAttemptRecord,
@@ -14,6 +16,7 @@ import {
   CleanupBlockerError,
   createConversationStoreReader,
   launchContext,
+  scenarioMode,
   snapshotTurn,
   StorageParseError,
 } from './workflow-create-benchmark.ts';
@@ -161,6 +164,56 @@ describe('benchmark conversation storage', () => {
       'kiloAgentConversations:user-2',
       'kiloAgentConversations',
       'kiloAgentConversations',
+    ]);
+  });
+
+  it('hydrates the active conversation events from its per-conversation item', async () => {
+    const events = [
+      { id: 'msg-1', type: 'message', role: 'assistant', text: 'hello' },
+      { id: 'call-1', type: 'tool-call', name: 'save_workflow', arguments: { name: 'Workflow' } },
+    ];
+    const metadata = {
+      id: 'conv-1',
+      title: 'Persisted conversation',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const index = {
+      activeConversationId: 'conv-1',
+      conversations: [metadata],
+      openConversationIds: ['conv-1'],
+      version: 2,
+    };
+    const storage = {
+      kiloAccountOwner: { subject: 'user-1' },
+      'kiloAgentConversationItem:user-1::conv-1': { events },
+      'kiloAgentConversations:user-1': index,
+    };
+    const calls: string[] = [];
+    const reader = createConversationStoreReader(storagePage(storage, calls));
+
+    const store = await reader();
+    expect(store).toStrictEqual({
+      ...index,
+      conversations: [{ ...metadata, events }],
+    });
+    await expect(snapshotTurn(snapshotPanel(), reader)).resolves.toMatchObject({
+      eventCount: 2,
+      events: [
+        { id: 'msg-1', type: 'message', role: 'assistant', text: 'hello' },
+        {
+          id: 'call-1',
+          type: 'tool-call',
+          name: 'save_workflow',
+          arguments: { name: 'Workflow' },
+        },
+      ],
+    });
+    expect(calls).toStrictEqual([
+      'kiloAccountOwner',
+      'kiloAgentConversations:user-1',
+      'kiloAgentConversationItem:user-1::conv-1',
+      'kiloAgentConversations:user-1',
+      'kiloAgentConversationItem:user-1::conv-1',
     ]);
   });
 
@@ -567,6 +620,19 @@ describe('benchmark browser launch', () => {
 
     expect(headlessModes).toStrictEqual([false, true]);
     expect(result).toMatchObject({ headless: true, kind: 'ready' });
+  });
+});
+
+describe('benchmark scenario modes', () => {
+  it('runs workflow-create scenarios in danger mode and task scenarios in their pinned mode', () => {
+    expect(
+      Object.values(BENCH_SCENARIOS).every(scenario => scenarioMode(scenario) === 'dangerous')
+    ).toBe(true);
+    expect(
+      Object.values(TASK_BENCH_SCENARIOS).every(
+        scenario => scenarioMode(scenario) === scenario.mode
+      )
+    ).toBe(true);
   });
 });
 

@@ -1,6 +1,8 @@
+import { isReasoningEffort } from '@kilocode/app-shared/model-variants';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { GatewayChatApiKind } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import { getReasoningEffortFromBody } from '@kilocode/web-shared/lib/ai-gateway/providers/reasoning-effort';
 
 /** An input item with a role, as both the chat and the responses APIs use. */
 function isRoleMessage(value: unknown): value is { role?: unknown; content?: unknown } {
@@ -45,26 +47,22 @@ function lastUserTurnText(input: unknown): string | null {
 
 /**
  * The request shapes that carry a user prompt. The body is typed structurally
- * because only the three gateway kinds pass through here, and FIM's `prompt`
- * body is not part of `GatewayRequest`.
+ * because only the gateway kinds pass through here.
  */
 type PromptBearingRequest = {
-  kind: GatewayChatApiKind | 'fim_completions';
-  body: { messages?: unknown; input?: unknown; prompt?: unknown; contents?: unknown };
+  kind: GatewayChatApiKind;
+  body: { messages?: unknown; input?: unknown; contents?: unknown };
 };
 
 /**
  * The last user turn's text, which bouncer hashes into a prompt SimHash.
  * Chat Completions and Messages carry it in `messages`, Responses in `input`
- * (a prompt string or an input-item list), `generateContent` in `contents`, FIM in
- * `prompt`. Null when the request carries no user text.
+ * (a prompt string or an input-item list), `generateContent` in `contents`.
+ * Null when the request carries no user text.
  */
 export function lastUserPromptText(request: PromptBearingRequest): string | null {
   if (request.kind === 'responses') return lastUserTurnText(request.body.input);
   if (request.kind === 'generate_content') return lastUserTurnText(request.body.contents);
-  if (request.kind === 'fim_completions') {
-    return typeof request.body.prompt === 'string' ? request.body.prompt : null;
-  }
   return lastUserTurnText(request.body.messages);
 }
 
@@ -117,11 +115,12 @@ export function extractInferenceRegion(body: GatewayRequest['body']): string | n
 
 /**
  * Bounded labels for requested thinking, effort, and reasoning (in that order).
- * Never persist client-provided strings. When effort aliases coexist, prefer
- * Anthropic output_config, then Chat Completions, then the reasoning object,
- * then `generateContent`'s thinking level.
+ * Never persist client-provided strings. Use the same effort as routing and request logs.
  */
-export function extractReasoningSetting(body: unknown): string | null {
+export function extractReasoningSetting(
+  body: unknown,
+  kind?: GatewayRequest['kind']
+): string | null {
   if (!isRecord(body)) return null;
   const labels: string[] = [];
   const thinking = isRecord(body.thinking) ? body.thinking : undefined;
@@ -145,28 +144,10 @@ export function extractReasoningSetting(body: unknown): string | null {
     );
   }
 
-  const outputConfig = isRecord(body.output_config) ? body.output_config : undefined;
   const reasoning = isRecord(body.reasoning) ? body.reasoning : undefined;
-  const thinkingLevel =
-    typeof thinkingConfig?.thinkingLevel === 'string'
-      ? thinkingConfig.thinkingLevel.toLowerCase()
-      : undefined;
-  const effort =
-    outputConfig?.effort ?? body.reasoning_effort ?? reasoning?.effort ?? thinkingLevel;
-  if (typeof effort === 'string') {
-    switch (effort) {
-      case 'none':
-      case 'minimal':
-      case 'low':
-      case 'medium':
-      case 'high':
-      case 'xhigh':
-      case 'max':
-        labels.push(`effort:${effort}`);
-        break;
-      default:
-        labels.push('effort:other');
-    }
+  const effort = getReasoningEffortFromBody(body, kind);
+  if (effort !== null) {
+    labels.push(isReasoningEffort(effort) ? `effort:${effort}` : 'effort:other');
   }
 
   if (reasoning?.enabled === false) labels.push('reasoning:disabled');

@@ -5,6 +5,23 @@ import { isAutoTopUpInFlight } from '@kilocode/web-shared/lib/autoTopUpInFlight'
 import { type User } from '@kilocode/db/schema';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 
+// Shared 402 low-credit envelope for Kilo clients:
+// https://github.com/Kilo-Org/kilocode/blob/d34b562041b5ef823d9f6b4bd96448750576b340/src/core/task/Task.ts#L2868
+export function creditsRequiredResponse(
+  title: string,
+  message: string,
+  balance: number | undefined,
+  buyCreditsUrl: string
+) {
+  return NextResponse.json(
+    {
+      error: { title, message, balance, buyCreditsUrl },
+      error_type: ProxyErrorType.usage_limit_exceeded,
+    },
+    { status: 402 }
+  );
+}
+
 export async function usageLimitExceededResponse(
   user: User,
   balance?: number,
@@ -26,19 +43,7 @@ export async function usageLimitExceededResponse(
       ? `This is a paid model. To use paid models, you need to add credits. Get $${FIRST_TOPUP_BONUS_AMOUNT} free on your first topup!`
       : 'Add credits to continue, or switch to a free model';
 
-  return NextResponse.json(
-    {
-      error: {
-        // https://github.com/Kilo-Org/kilocode/blob/d34b562041b5ef823d9f6b4bd96448750576b340/src/core/task/Task.ts#L2868
-        title,
-        message,
-        balance,
-        buyCreditsUrl: APP_URL + '/profile',
-      },
-      error_type: ProxyErrorType.usage_limit_exceeded,
-    },
-    { status: 402 }
-  );
+  return creditsRequiredResponse(title, message, balance, APP_URL + '/profile');
 }
 
 /**

@@ -21,8 +21,12 @@ import type {
   BillingSubject,
   BillingPolicyAdmission,
 } from '@kilocode/container-usage';
-import { heartbeatIdempotencyKey } from '@kilocode/container-usage';
+import {
+  DEFAULT_STALE_INTERVAL_GRACE_SECONDS,
+  heartbeatIdempotencyKey,
+} from '@kilocode/container-usage';
 import { computeMemberId } from '@kilocode/worker-utils/compute-member';
+import { isCloudAgentContainersService } from '@kilocode/worker-utils/cloud-agent-compute';
 import { checkContainerCapacity } from './capacity';
 import {
   findOrganizationMemberBalanceRow,
@@ -42,7 +46,7 @@ import {
 } from './billing-config';
 
 const POSTGRES_TIMEOUT_MS = 2_500;
-const STALE_INTERVAL_GRACE_MS = 15 * 60 * 1_000;
+const STALE_INTERVAL_GRACE_MS = DEFAULT_STALE_INTERVAL_GRACE_SECONDS * 1_000;
 const SINGLE_OPEN_INTERVAL_CONSTRAINT = 'UQ_container_usage_interval_single_open';
 
 export class UsageMutationConflictError extends Error {
@@ -120,6 +124,20 @@ function timestamp(receivedAtMs: number): string {
   return new Date(receivedAtMs).toISOString();
 }
 
+/** The interval metadata key that names the workspace a zero-chat interval belongs to. */
+const WORKSPACE_METADATA_KEY = 'billingWorkspaceId';
+
+function intervalMetadata(context: UsageContext): UsageContext['metadata'] {
+  if (context.workspaceId !== undefined) {
+    return { ...context.metadata, [WORKSPACE_METADATA_KEY]: context.workspaceId };
+  }
+  if (!context.metadata || !(WORKSPACE_METADATA_KEY in context.metadata)) {
+    return context.metadata;
+  }
+  const { [WORKSPACE_METADATA_KEY]: _reserved, ...rest } = context.metadata;
+  return rest;
+}
+
 function intervalValues(
   intervalId: string,
   startEpochMs: number,
@@ -141,7 +159,7 @@ function intervalValues(
     actor_type: context.actor.type,
     actor_id: context.actor.id,
     session_id: context.sessionId,
-    metadata: context.metadata,
+    metadata: intervalMetadata(context),
     started_at: receivedAt,
     last_seen_at: receivedAt,
     billing_mode: billingMode,
@@ -154,10 +172,7 @@ function intervalValues(
 type BillingAttribution = Pick<UsageContext, 'service' | 'subject' | 'actor' | 'metadata'>;
 
 function isNativeOrganizationUsage(context: BillingAttribution): boolean {
-  return (
-    context.subject.type === 'org' &&
-    context.service.startsWith('cloud-agent-next-sandbox-containers-')
-  );
+  return context.subject.type === 'org' && isCloudAgentContainersService(context.service);
 }
 
 function organizationMemberId(context: BillingAttribution): string | undefined {
@@ -352,7 +367,10 @@ function assertMatchingContext(
   context: UsageContext,
   contextFingerprint: string
 ): void {
+  // Intervals opened before the workspace was stored carry none, so only a stored one is compared.
+  const workspaceId = row.metadata?.[WORKSPACE_METADATA_KEY];
   if (
+    (workspaceId !== undefined && workspaceId !== context.workspaceId) ||
     row.service !== context.service ||
     row.instance_id !== context.instanceId ||
     row.cloud_billing_sku_id !== context.sku ||

@@ -13,6 +13,10 @@ import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 import {
+  isOpenRouterChatOutput,
+  isOpenRouterSystemOneOutput,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/output-modalities';
+import {
   formatModelIds,
   getOpenRouterAliasTarget,
   isLatestAliasId,
@@ -46,7 +50,7 @@ function createGatewayModelsFetcher(gateway: Provider, source: GatewayModelsSour
       const stored = await readStoredGatewayModels(gateway, source, readDb);
       if (!stored) {
         console.debug(`[getGatewayModels] no ${name} models found in the database`);
-        return {};
+        throw new Error(`No stored ${name} gateway models found`);
       }
       const joined = joinGatewayModelEndpoints(gateway, stored);
       if (joined.withoutStoredEndpoints.length > 0) {
@@ -121,17 +125,12 @@ export function getVercelLanguageModelIds(models: GatewayModelMap): string[] {
 }
 
 /**
- * The ids of models OpenRouter serves on its chat APIs, including those with no endpoints: models
- * that output text or images. Vercel rejects image models on its chat APIs, so this is
- * OpenRouter-only.
+ * OpenRouter chat candidates, including models with no endpoints. Vercel rejects
+ * image models on its chat APIs, so this is OpenRouter-only.
  */
 export function getOpenRouterChatModelIds(models: GatewayModelMap): string[] {
   return Object.values(models)
-    .filter(model =>
-      model.architecture?.output_modalities.some(
-        modality => modality === 'text' || modality === 'image'
-      )
-    )
+    .filter(model => model.architecture?.output_modalities.some(isOpenRouterChatOutput))
     .map(model => model.id);
 }
 
@@ -143,7 +142,8 @@ export function getSystemOneModelIds(models: GatewayModelMap): string[] {
   return Object.values(models)
     .filter(
       model =>
-        model.type === 'evaluation' || model.architecture?.output_modalities.includes('decisions')
+        model.type === 'evaluation' ||
+        model.architecture?.output_modalities.some(isOpenRouterSystemOneOutput)
     )
     .map(model => model.id);
 }
@@ -205,7 +205,8 @@ export function extractVercelEndpointRoutingInfo(
   for (const endpoint of model.endpoints) {
     if (endpoint.provider_name === undefined) continue;
     const regions = new Set<OrganizationDataRegion>();
-    for (const { geo_region } of endpoint.inference_regions ?? []) {
+    for (const { geo_region, scope, provider_region } of endpoint.inference_regions ?? []) {
+      if ((scope !== undefined && scope !== 'zone') || provider_region !== undefined) continue;
       const region = OrganizationDataRegionSchema.safeParse(geo_region);
       if (region.success) regions.add(region.data);
     }
@@ -219,12 +220,57 @@ export function extractVercelEndpointRoutingInfo(
   return endpoints;
 }
 
+export type VercelModelEndpointsWithSource = {
+  endpoints: readonly VercelEndpointRoutingInfo[] | null;
+  coldDefault: boolean;
+};
+
+type VercelModelType = NonNullable<GatewayModelWithEndpoints['type']>;
+
 // Memoized on the metadata snapshot like `vercelInferenceProviderIdsByModel`, so a cold-read
 // failure's empty fallback is replaced as soon as the metadata cache recovers.
-const vercelLanguageModelEndpointsByModel = new WeakMap<
+const vercelModelEndpointsByType = new WeakMap<
   GatewayModelMap,
-  ReadonlyMap<string, readonly VercelEndpointRoutingInfo[]>
+  ReadonlyMap<string, ReadonlyMap<string, readonly VercelEndpointRoutingInfo[]>>
 >();
+
+function projectVercelModelEndpoints(
+  models: GatewayModelMap
+): ReadonlyMap<string, ReadonlyMap<string, readonly VercelEndpointRoutingInfo[]>> {
+  let byType = vercelModelEndpointsByType.get(models);
+  if (byType === undefined) {
+    const mutable = new Map<string, Map<string, readonly VercelEndpointRoutingInfo[]>>();
+    for (const model of Object.values(models)) {
+      if (!model.type) continue;
+      let byId = mutable.get(model.type);
+      if (byId === undefined) {
+        byId = new Map();
+        mutable.set(model.type, byId);
+      }
+      byId.set(model.id, extractVercelEndpointRoutingInfo(model));
+    }
+    byType = mutable;
+    vercelModelEndpointsByType.set(models, byType);
+  }
+  return byType;
+}
+
+/**
+ * Per-endpoint routing and privacy metadata for a Vercel model of `modelType`, with whether the
+ * metadata read served a cold-start default (an outage) rather than a catalog snapshot.
+ */
+export async function getCachedVercelModelEndpointsForModelWithSource(
+  vercelModelId: string,
+  modelType: VercelModelType = 'language'
+): Promise<VercelModelEndpointsWithSource> {
+  const { value: models, coldDefault } = await readCachedWithSource(
+    getVercelModelsMetadataFromDatabase
+  );
+  return {
+    endpoints: projectVercelModelEndpoints(models).get(modelType)?.get(vercelModelId) ?? null,
+    coldDefault,
+  };
+}
 
 /**
  * Per-endpoint routing and privacy metadata for a Vercel language model, or null when Vercel
@@ -233,17 +279,11 @@ const vercelLanguageModelEndpointsByModel = new WeakMap<
 export async function getCachedVercelLanguageModelEndpointsForModel(
   vercelModelId: string
 ): Promise<readonly VercelEndpointRoutingInfo[] | null> {
-  const models = await getVercelModelsMetadataFromDatabase();
-  let endpointsByModel = vercelLanguageModelEndpointsByModel.get(models);
-  if (endpointsByModel === undefined) {
-    endpointsByModel = new Map(
-      Object.values(models)
-        .filter(model => model.type === 'language')
-        .map(model => [model.id, extractVercelEndpointRoutingInfo(model)])
-    );
-    vercelLanguageModelEndpointsByModel.set(models, endpointsByModel);
-  }
-  return endpointsByModel.get(vercelModelId) ?? null;
+  const { endpoints } = await getCachedVercelModelEndpointsForModelWithSource(
+    vercelModelId,
+    'language'
+  );
+  return endpoints;
 }
 
 // Derived per metadata snapshot like `vercelInferenceProviderIdsByModel` so a cold-start failure's

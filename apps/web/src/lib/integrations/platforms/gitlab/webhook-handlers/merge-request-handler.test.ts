@@ -23,6 +23,24 @@ const mockResolveGitLabCommitStatusRef = jest.fn();
 const mockReadAutomatedReviewAdmission = jest.fn();
 const mockLogAutomatedReviewAdmissionSkipped = jest.fn();
 const mockRetryFailedCodeReview = jest.fn();
+const mockCaptureException = jest.fn();
+const afterTasks: Array<Promise<void>> = [];
+const mockRunAfterResponse = jest.fn(
+  (work: () => Promise<void>, onFailure?: (error: unknown) => void) => {
+    afterTasks.push(onFailure ? work().catch(onFailure) : work());
+    return Promise.resolve();
+  }
+);
+
+jest.mock('@/lib/after-response', () => ({
+  runAfterResponse: (work: () => Promise<void>, onFailure?: (error: unknown) => void) =>
+    mockRunAfterResponse(work, onFailure),
+}));
+
+jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual('@sentry/nextjs'),
+  captureException: (...args: unknown[]) => mockCaptureException(...args),
+}));
 
 jest.mock('@/lib/code-reviews/retry-review', () => ({
   retryFailedCodeReview: (...args: unknown[]) => mockRetryFailedCodeReview(...args),
@@ -110,6 +128,8 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq } from 'drizzle-orm';
 import type { GitLabWebhookIntegration } from '@/lib/integrations/db/platform-integrations';
 
+const HEAD_SHA = 'abc1230000000000000000000000000000000000';
+
 function mergeRequestPayload(overrides: Partial<MergeRequestPayload> = {}): MergeRequestPayload {
   return {
     object_kind: 'merge_request',
@@ -145,7 +165,7 @@ function mergeRequestPayload(overrides: Partial<MergeRequestPayload> = {}): Merg
       state: 'opened',
       draft: false,
       work_in_progress: false,
-      last_commit: { id: 'abc123', message: 'Add widgets' },
+      last_commit: { id: HEAD_SHA, message: 'Add widgets' },
     },
     ...overrides,
   } as MergeRequestPayload;
@@ -168,6 +188,7 @@ function platformIntegration(
 
 beforeEach(() => {
   jest.clearAllMocks();
+  afterTasks.length = 0;
   mockGetBotUserId.mockResolvedValue(null);
   mockGetAgentConfigForOwner.mockResolvedValue(null);
   mockCancelActiveCodeReviewsById.mockResolvedValue([]);
@@ -247,10 +268,9 @@ describe('project-bound GitLab webhook reviews', () => {
     target_project_id: 123,
     source_branch: 'feature/widgets',
     target_branch: 'main',
-    sha: 'abc123',
+    sha: HEAD_SHA,
   };
-  const claimDelivery = jest.fn().mockResolvedValue(true);
-  const binding = { projectId: 123, integration, instanceUrl, claimDelivery };
+  const binding = { projectId: 123, integration, instanceUrl };
 
   beforeEach(() => {
     mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, projectSelected: true });
@@ -269,6 +289,52 @@ describe('project-bound GitLab webhook reviews', () => {
         headRef: 'refs/merge-requests/42/head',
       })
     );
+  });
+
+  it('returns 202 without waiting for pending review dispatch', async () => {
+    mockFetchGitLabMergeRequest.mockResolvedValueOnce(provider);
+    const dispatch = Promise.withResolvers<{
+      dispatched: number;
+      notDispatched: number;
+      activeCount: number;
+    }>();
+    let dispatchSettled = false;
+    void dispatch.promise.then(() => {
+      dispatchSettled = true;
+    });
+    mockTryDispatchPendingReviews.mockReturnValueOnce(dispatch.promise);
+
+    const response = await handleMergeRequestCodeReview(payload, row, binding);
+
+    expect(response.status).toBe(202);
+    expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(1);
+    expect(mockRunAfterResponse).toHaveBeenCalledTimes(1);
+    expect(afterTasks).toHaveLength(1);
+    expect(dispatchSettled).toBe(false);
+
+    dispatch.resolve({ dispatched: 0, notDispatched: 1, activeCount: 0 });
+    await Promise.all(afterTasks);
+    expect(dispatchSettled).toBe(true);
+  });
+
+  it('captures a deferred dispatch failure after returning 202', async () => {
+    mockFetchGitLabMergeRequest.mockResolvedValueOnce(provider);
+    const dispatchError = new Error('dispatch failed');
+    mockTryDispatchPendingReviews.mockRejectedValueOnce(dispatchError);
+
+    const response = await handleMergeRequestCodeReview(payload, row, binding);
+
+    expect(response.status).toBe(202);
+    await Promise.all(afterTasks);
+    expect(mockCaptureException).toHaveBeenCalledWith(dispatchError, {
+      tags: { source: 'merge_request_webhook_dispatch' },
+      extra: {
+        reviewId: 'review-1',
+        project: 'acme/widgets',
+        mrIid: 42,
+        owner: expect.anything(),
+      },
+    });
   });
 
   it.each(['retried', 'already_in_flight'] as const)(
@@ -408,12 +474,12 @@ describe('project-bound GitLab webhook reviews', () => {
     // The recovered credential admits the delivery, so the review is queued for the merge-commit
     // head instead of being acknowledged as skipped.
     expect(mockCreateCodeReview).toHaveBeenCalledWith(
-      expect.objectContaining({ headSha: 'abc123', gitLabInstanceUrl: instanceUrl })
+      expect.objectContaining({ headSha: HEAD_SHA, gitLabInstanceUrl: instanceUrl })
     );
     expect(mockSetCommitStatus).toHaveBeenCalledWith(
       'prat-token',
       123,
-      'abc123',
+      HEAD_SHA,
       'pending',
       expect.objectContaining({ targetUrl: expect.stringContaining('review-1') }),
       instanceUrl
@@ -436,7 +502,7 @@ describe('project-bound GitLab webhook reviews', () => {
     const { storedIntegration, legacyReview, webhookIntegration } = await insertLegacyReview(
       instanceUrl,
       123,
-      'abc123'
+      HEAD_SHA
     );
     useDatabaseForAdmission(true, storedIntegration);
 
@@ -457,12 +523,12 @@ describe('project-bound GitLab webhook reviews', () => {
           id: legacyReview.id,
           status: 'cancelled',
           terminal_reason: 'superseded',
-          head_sha: 'abc123',
+          head_sha: HEAD_SHA,
         }),
         expect.objectContaining({
           id: reviewId,
           status: 'pending',
-          head_sha: 'abc123',
+          head_sha: HEAD_SHA,
           gitlab_instance_url: instanceUrl,
           provider_repository_id: `${instanceUrl}/-/projects/123`,
         }),
@@ -509,7 +575,7 @@ describe('project-bound GitLab webhook reviews', () => {
           expect.arrayContaining([
             { id: legacyReview.id, headSha: 'legacy-head', status: expectedStatus, instance: null },
             expect.objectContaining({
-              headSha: 'abc123',
+              headSha: HEAD_SHA,
               status: 'pending',
               instance: instanceUrl,
             }),
@@ -533,7 +599,7 @@ describe('project-bound GitLab webhook reviews', () => {
       scope.platformIntegrationId === row.id &&
       scope.repoFullName === 'acme/widgets' &&
       scope.prNumber === 42 &&
-      excludeSha === 'abc123'
+      excludeSha === HEAD_SHA
         ? [
             {
               id: 'legacy-review',
@@ -584,7 +650,6 @@ describe('project-bound GitLab webhook reviews', () => {
 
     await handleMergeRequestCodeReview(payload, row, binding);
 
-    expect(claimDelivery).not.toHaveBeenCalled();
     expect(mockCreateVerifiedGitLabWebhookReview).not.toHaveBeenCalled();
     expect(mockCancelSupersededReviewsForPR).not.toHaveBeenCalled();
   });
@@ -854,7 +919,7 @@ describe('handleMergeRequestCodeReview', () => {
     expect(mockUpdateReviewHeadShaAndCheckRun).toHaveBeenCalledTimes(1);
     expect(mockUpdateReviewHeadShaAndCheckRun).toHaveBeenCalledWith(
       'review-1',
-      'abc123',
+      HEAD_SHA,
       null,
       expect.objectContaining({ instanceUrl: 'https://gitlab.example.com' })
     );
@@ -908,7 +973,7 @@ describe('handleMergeRequestCodeReview', () => {
     expect(mockSetCommitStatus).not.toHaveBeenCalledWith(
       'prat-token',
       123,
-      'abc123',
+      HEAD_SHA,
       'pending',
       expect.anything(),
       expect.anything()
@@ -991,7 +1056,7 @@ describe('handleMergeRequestCodeReview', () => {
         prNumber: 42,
         repoFullName: 'acme/widgets',
       },
-      'abc123',
+      HEAD_SHA,
       {
         platformIntegrationId: '8b2ff443-8396-4b07-99ae-7015789da7dd',
         platformProjectId: 123,
@@ -1049,7 +1114,7 @@ describe('handleMergeRequestCodeReview', () => {
     expect(mockSetCommitStatus).toHaveBeenCalledWith(
       'prat-token',
       123,
-      'abc123',
+      HEAD_SHA,
       'pending',
       expect.objectContaining({ ref: 'feature/widgets' }),
       'https://gitlab.example.com'
@@ -1127,7 +1192,7 @@ describe('handleMergeRequestCodeReview', () => {
     expect(mockUpdateReviewHeadShaAndCheckRun).toHaveBeenCalledTimes(1);
     expect(mockUpdateReviewHeadShaAndCheckRun).toHaveBeenCalledWith(
       'review-1',
-      'abc123',
+      HEAD_SHA,
       null,
       expect.objectContaining({ instanceUrl: 'https://gitlab.example.com' })
     );
@@ -1145,7 +1210,7 @@ describe('handleMergeRequestCodeReview', () => {
       2,
       'prat-token',
       123,
-      'abc123',
+      HEAD_SHA,
       'pending',
       {
         targetUrl: 'http://localhost:3000/code-reviews/review-1',
@@ -1173,7 +1238,7 @@ describe('handleMergeRequestCodeReview', () => {
     expect(response.status).toBe(200);
     expect(mockUpdateReviewHeadShaAndCheckRun).toHaveBeenCalledWith(
       'review-1',
-      'abc123',
+      HEAD_SHA,
       null,
       expect.objectContaining({ instanceUrl: 'https://gitlab.example.com' })
     );
@@ -1295,6 +1360,42 @@ describe('handleMergeRequestCodeReview', () => {
     expect(mockCreateCodeReview).not.toHaveBeenCalled();
   });
 
+  it('rejects a legacy webhook whose merge request URL is not HTTP(S) before side effects', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, projectSelected: true });
+    const payload = mergeRequestPayload();
+    payload.object_attributes = {
+      ...payload.object_attributes,
+      url: 'javascript:alert(1)',
+    };
+
+    const response = await handleMergeRequestCodeReview(payload, platformIntegration());
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({ message: 'Invalid merge request URL' });
+    expect(mockCancelSupersededReviewsForPR).not.toHaveBeenCalled();
+    expect(mockCreateCodeReview).not.toHaveBeenCalled();
+    expect(mockSetCommitStatus).not.toHaveBeenCalled();
+  });
+
+  it('rejects a legacy webhook whose head SHA is not a commit SHA before side effects', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, projectSelected: true });
+    const payload = mergeRequestPayload();
+    payload.object_attributes = {
+      ...payload.object_attributes,
+      last_commit: { id: 'not-a-valid-sha', message: 'Add widgets' },
+    };
+
+    const response = await handleMergeRequestCodeReview(payload, platformIntegration());
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({ message: 'Invalid head commit SHA' });
+    expect(mockCancelSupersededReviewsForPR).not.toHaveBeenCalled();
+    expect(mockCreateCodeReview).not.toHaveBeenCalled();
+    expect(mockSetCommitStatus).not.toHaveBeenCalled();
+  });
+
   it('creates a review when only the target branch is listed', async () => {
     mockGetBotUserId.mockResolvedValue('bot-user-1');
     mockGetAgentConfigForOwner.mockResolvedValue({
@@ -1331,14 +1432,14 @@ describe('handleMergeRequestCodeReview', () => {
       expect.objectContaining({
         projectId: 123,
         mergeRequestIid: 42,
-        sha: 'abc123',
+        sha: HEAD_SHA,
         fallbackRef: 'feature/widgets',
       })
     );
     expect(mockSetCommitStatus).toHaveBeenCalledWith(
       'prat-token',
       123,
-      'abc123',
+      HEAD_SHA,
       'pending',
       expect.objectContaining({ ref: 'refs/merge-requests/42/head' }),
       'https://gitlab.example.com'

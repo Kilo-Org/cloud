@@ -1,14 +1,19 @@
+import { CLOUD_AGENT_FAILURE_RESPONSIBILITIES as SHARED_FAILURE_RESPONSIBILITIES } from '@kilocode/app-shared/cloud-agent';
 import { describe, expect, it } from 'vitest';
 import {
   CLOUD_AGENT_ADMISSION_FAILURE_CODES,
   CLOUD_AGENT_ASSISTANT_FAILURE_REASONS,
   CLOUD_AGENT_FAILURE_CODES,
+  CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
   CLOUD_AGENT_FAILURE_STAGES,
   CLOUD_AGENT_PROVIDER_OWNERSHIPS,
+  CallbackTextTruncationSchema,
   CloudAgentCallbackFailureSchema,
   CloudAgentFailureReasonSchema,
+  ExecutionCallbackPayloadSchema,
   CloudAgentFailureResponsibilitySchema,
   CloudAgentSafeFailureSchema,
+  CloudAgentSessionFailureSchema,
   classifyCloudAgentFailure,
   isWorkspaceFailureSubtype,
   userVisibleFailureMessage,
@@ -78,6 +83,102 @@ describe('CloudAgentCallbackFailureSchema', () => {
     { message: 'x'.repeat(4_097) },
   ])('discards unsupported or malformed structured failures: %o', failure => {
     expect(CloudAgentCallbackFailureSchema.parse(failure)).toBeUndefined();
+  });
+});
+
+describe('CallbackTextTruncationSchema', () => {
+  it('accepts non-negative integer UTF-8 byte length pairs', () => {
+    const truncation = { originalUtf8ByteLength: 200, retainedUtf8ByteLength: 120 };
+    expect(CallbackTextTruncationSchema.parse(truncation)).toEqual(truncation);
+  });
+
+  it.each([
+    { originalUtf8ByteLength: -1, retainedUtf8ByteLength: 0 },
+    { originalUtf8ByteLength: 10, retainedUtf8ByteLength: 1.5 },
+    { originalUtf8ByteLength: 10 },
+    { originalUtf8ByteLength: 10, retainedUtf8ByteLength: 5, extra: true },
+  ])('rejects malformed truncation metadata: %o', truncation => {
+    expect(CallbackTextTruncationSchema.safeParse(truncation).success).toBe(false);
+  });
+});
+
+describe('ExecutionCallbackPayloadSchema', () => {
+  const canonicalPayload = {
+    sessionId: 'session-1',
+    cloudAgentSessionId: 'agent-1',
+    executionId: 'execution-1',
+    messageId: 'message-1',
+    status: 'failed',
+    errorMessage: 'Repository clone timed out',
+    failure: {
+      stage: 'pre_dispatch',
+      code: 'workspace_setup_failed',
+      subtype: 'git_clone_timeout',
+      attempts: 2,
+      message: 'Repository clone timed out',
+    },
+    modelNotFoundRuntimeDiagnostics: {
+      requestedModel: 'kilo/retired-model',
+      availableModelCount: 0,
+      availableModels: [],
+      suggestedModels: [],
+      suggestionSource: 'none',
+    },
+    failureStage: 'pre_dispatch',
+    clientError: {
+      code: 'WORKSPACE_SETUP_FAILED',
+      message: 'Repository clone timed out',
+      retryable: false,
+    },
+    errorMessageTruncation: { originalUtf8ByteLength: 200, retainedUtf8ByteLength: 100 },
+    lastSeenBranch: 'main',
+    kiloSessionId: 'kilo-session-1',
+    gateResult: 'fail',
+    lastAssistantMessageText: 'Partial analysis',
+    recentActivity: 'Assistant: checking dependencies',
+    lastAssistantMessageTextTruncation: {
+      originalUtf8ByteLength: 400,
+      retainedUtf8ByteLength: 200,
+    },
+    idempotencyKey: 'message-1',
+  };
+
+  it('accepts and preserves every canonical producer field', () => {
+    expect(ExecutionCallbackPayloadSchema.parse(canonicalPayload)).toEqual(canonicalPayload);
+  });
+
+  it('accepts legacy executionId-only payloads without requiring messageId', () => {
+    const legacyPayload = {
+      sessionId: 'session-1',
+      cloudAgentSessionId: 'agent-1',
+      executionId: 'execution-1',
+      status: 'completed',
+    };
+    expect(ExecutionCallbackPayloadSchema.parse(legacyPayload)).toEqual(legacyPayload);
+  });
+
+  it('discards an incompatible structured failure while retaining the legacy payload', () => {
+    const parsed = ExecutionCallbackPayloadSchema.parse({
+      sessionId: 'session-1',
+      cloudAgentSessionId: 'agent-1',
+      executionId: 'execution-1',
+      status: 'failed',
+      errorMessage: 'legacy error',
+      failure: { code: 'future_failure_code' },
+    });
+    expect(parsed.errorMessage).toBe('legacy error');
+    expect(parsed.failure).toBeUndefined();
+  });
+
+  it('rejects payloads with an unsupported terminal status', () => {
+    expect(
+      ExecutionCallbackPayloadSchema.safeParse({
+        sessionId: 'session-1',
+        cloudAgentSessionId: 'agent-1',
+        executionId: 'execution-1',
+        status: 'running',
+      }).success
+    ).toBe(false);
   });
 });
 
@@ -974,9 +1075,56 @@ describe('classifyCloudAgentFailure ownership matrix', () => {
   });
 });
 
+describe('CloudAgentSessionFailureSchema', () => {
+  it('accepts the canonical setup failure stage/code pairs', () => {
+    expect(
+      CloudAgentSessionFailureSchema.parse({
+        stage: 'initial_admission',
+        code: 'initial_queue_full',
+        admissionCode: 'PENDING_QUEUE_FULL',
+      })
+    ).toEqual({
+      stage: 'initial_admission',
+      code: 'initial_queue_full',
+      admissionCode: 'PENDING_QUEUE_FULL',
+    });
+    expect(
+      CloudAgentSessionFailureSchema.parse({
+        stage: 'transport',
+        code: 'do_rpc_outcome_unknown',
+      })
+    ).toEqual({ stage: 'transport', code: 'do_rpc_outcome_unknown' });
+  });
+
+  it('requires an admission code on initial_admission failures', () => {
+    expect(
+      CloudAgentSessionFailureSchema.safeParse({
+        stage: 'initial_admission',
+        code: 'initial_admission_rejected',
+      }).success
+    ).toBe(false);
+  });
+
+  it('rejects mismatched stage/code combinations', () => {
+    expect(
+      CloudAgentSessionFailureSchema.safeParse({
+        stage: 'transport',
+        code: 'initial_admission_rejected',
+      }).success
+    ).toBe(false);
+  });
+});
+
 describe('CloudAgentFailureResponsibilitySchema', () => {
   it('accepts provider alongside the existing responsibilities', () => {
     expect(CloudAgentFailureResponsibilitySchema.parse('provider')).toBe('provider');
+  });
+
+  it('re-exports the canonical responsibility values without drift', () => {
+    expect([...CLOUD_AGENT_FAILURE_RESPONSIBILITIES]).toEqual([...SHARED_FAILURE_RESPONSIBILITIES]);
+    expect(CloudAgentFailureResponsibilitySchema.options).toEqual([
+      ...SHARED_FAILURE_RESPONSIBILITIES,
+    ]);
   });
 });
 

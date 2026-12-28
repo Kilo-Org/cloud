@@ -1,5 +1,9 @@
 import { AwsClient } from 'aws4fetch';
 import { z } from 'zod';
+import { awsRoleArnAccountId, awsRoleArnSchema } from './aws-role-arn';
+import { fetchWithTimeout } from './fetch-timeout';
+
+export { awsRoleArnAccountId, awsRoleArnSchema };
 
 export const awsCredentialsSchema = z.object({
   accessKeyId: z.string().regex(/^[A-Z0-9]{16,128}$/),
@@ -50,14 +54,18 @@ export function createAwsClient(input: {
     async request(url: string | URL, init: RequestInit = {}): Promise<Response> {
       let response: Response;
       try {
-        const request = await signer.sign(url.toString(), {
-          ...init,
-          redirect: 'manual',
-          signal: init.signal
-            ? AbortSignal.any([init.signal, AbortSignal.timeout(15_000)])
-            : AbortSignal.timeout(15_000),
-        });
-        response = await fetcher(request);
+        response = await fetchWithTimeout(
+          async (_input, requestInit) => {
+            const request = await signer.sign(url.toString(), {
+              ...requestInit,
+              redirect: 'manual',
+            });
+            return fetcher(request);
+          },
+          url.toString(),
+          init,
+          15_000
+        );
       } catch {
         throw new AwsRequestError(0, 'TransportError');
       }
@@ -98,7 +106,7 @@ export async function checkAwsResponse(
   const candidate = header ?? (await readErrorCode?.(response).catch(() => undefined));
   const code =
     candidate && /^[A-Za-z][A-Za-z0-9_.-]{0,80}$/.test(candidate) ? candidate : 'RequestRejected';
-  if (!response.bodyUsed) await response.body?.cancel();
+  if (!response.bodyUsed) await response.body?.cancel().catch(() => undefined);
   throw new AwsRequestError(response.status, code);
 }
 
@@ -145,10 +153,7 @@ export async function assumeAwsRole(input: {
   fetch?: AwsFetch;
   signal?: AbortSignal;
 }): Promise<AwsCredentials> {
-  const roleArn = z
-    .string()
-    .regex(/^arn:aws:iam::\d{12}:role\/[A-Za-z0-9+=,.@_/-]+$/)
-    .parse(input.roleArn);
+  const roleArn = awsRoleArnSchema.parse(input.roleArn);
   const client = createAwsClient({ ...input, service: 'sts' });
   const body = new URLSearchParams({
     Action: 'AssumeRole',

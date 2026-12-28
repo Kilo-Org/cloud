@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- cohesive mounted-test suite for the session filter sheet */
+import { PLATFORM_FILTER_METADATA_BY_FILTER } from '@kilocode/app-shared/platforms';
 import { act, type ComponentProps } from 'react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { type Pressable, ScrollView, View } from 'react-native';
@@ -19,6 +20,7 @@ let windowDimensions = { width: 400, height: 700, fontScale: 1, scale: 1 };
 let insets = { top: 0, bottom: 0, left: 0, right: 0 };
 // Mutable so one test can read the rows through iOS's role mapping.
 const platform = vi.hoisted(() => ({ OS: 'android' as 'android' | 'ios' }));
+const useThemeColorsMock = vi.hoisted(() => vi.fn(() => ({ primaryForeground: '#1a1a10' })));
 
 vi.mock('react-native', () => ({
   // Sheet registers the app-level Android Back listener while it is visible.
@@ -38,7 +40,7 @@ vi.mock('@/components/ui/icons', () => ({ Check: 'Check' }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
-  useThemeColors: () => ({ primaryForeground: '#1a1a10' }),
+  useThemeColors: useThemeColorsMock,
 }));
 // Spies around the real derivations: the modal must build them only when the
 // props they read change, so the tests count the builds instead of inspecting
@@ -143,6 +145,7 @@ describe('SessionFilterModal', () => {
     platform.OS = 'android';
     vi.mocked(PlatformFilterRows.mergePlatformOptions).mockClear();
     vi.mocked(PlatformFilterRows.buildProjectRows).mockClear();
+    useThemeColorsMock.mockClear();
   });
 
   afterEach(() => {
@@ -248,6 +251,7 @@ describe('SessionFilterModal', () => {
       i18n.t('agentChat.sessionFilter.platformSlack'),
       i18n.t('common.github'),
       i18n.t('agentChat.sessionFilter.platformLinear'),
+      PLATFORM_FILTER_METADATA_BY_FILTER.gastown.label,
       i18n.t('agentChat.sessionFilter.platformOther'),
       firstProject.displayName,
       secondProject.displayName,
@@ -256,7 +260,7 @@ describe('SessionFilterModal', () => {
       checkboxes.map(
         row => (row.props as ComponentProps<typeof Pressable>).accessibilityState?.checked
       )
-    ).toEqual([true, false, false, false, false, false, false, false, true, false]);
+    ).toEqual([true, false, false, false, false, false, false, false, false, true, false]);
   });
 
   it('exposes every option as a selected button on iOS, where React Native has no checkbox role', async () => {
@@ -274,6 +278,7 @@ describe('SessionFilterModal', () => {
       i18n.t('agentChat.sessionFilter.platformSlack'),
       i18n.t('common.github'),
       i18n.t('agentChat.sessionFilter.platformLinear'),
+      PLATFORM_FILTER_METADATA_BY_FILTER.gastown.label,
       i18n.t('agentChat.sessionFilter.platformOther'),
       firstProject.displayName,
       secondProject.displayName,
@@ -283,6 +288,7 @@ describe('SessionFilterModal', () => {
       { selected: false },
       { selected: false },
       { selected: true },
+      { selected: false },
       { selected: false },
       { selected: false },
       { selected: false },
@@ -631,6 +637,67 @@ describe('SessionFilterModal', () => {
     });
   });
 
+  it('only re-renders the toggled row and keeps untouched row handlers stable', async () => {
+    const { renderer } = await renderModal({
+      selectedPlatforms: [],
+      selectedProjects: [],
+      projectOptions: projects,
+    });
+    const cloudLabel = i18n.t('agentChat.sessionFilter.platformCloud');
+    const desktopLabel = i18n.t('agentChat.sessionFilter.platformDesktop');
+    const desktopOnPress = findRow(renderer, desktopLabel).props.onPress;
+    const secondProjectOnPress = findRow(renderer, secondProject.displayName).props.onPress;
+
+    useThemeColorsMock.mockClear();
+    act(() => {
+      (findRow(renderer, cloudLabel).props.onPress as () => void)();
+    });
+    expect(useThemeColorsMock).toHaveBeenCalledTimes(1);
+    expect(findRow(renderer, cloudLabel).props.accessibilityState).toEqual({ checked: true });
+    expect(findRow(renderer, desktopLabel).props.onPress).toBe(desktopOnPress);
+    expect(findRow(renderer, secondProject.displayName).props.onPress).toBe(secondProjectOnPress);
+
+    useThemeColorsMock.mockClear();
+    act(() => {
+      (findRow(renderer, firstProject.displayName).props.onPress as () => void)();
+    });
+    expect(useThemeColorsMock).toHaveBeenCalledTimes(1);
+    expect(findRow(renderer, firstProject.displayName).props.accessibilityState).toEqual({
+      checked: true,
+    });
+    expect(findRow(renderer, secondProject.displayName).props.onPress).toBe(secondProjectOnPress);
+    expect(findRow(renderer, desktopLabel).props.onPress).toBe(desktopOnPress);
+  });
+
+  it('toggles draft selections without scanning selection arrays', async () => {
+    const { renderer } = await renderModal({
+      selectedPlatforms: ['cli'],
+      selectedProjects: [firstProject.gitUrl],
+      projectOptions: projects,
+    });
+    const checkedValues = new Set([
+      'cli',
+      'cloud-agent',
+      firstProject.gitUrl,
+      secondProject.gitUrl,
+    ]);
+    const includes = vi.spyOn(Array.prototype, 'includes');
+    try {
+      act(() => {
+        (
+          findRow(renderer, i18n.t('agentChat.sessionFilter.platformCloud')).props
+            .onPress as () => void
+        )();
+      });
+      const scans = includes.mock.calls.filter(
+        ([value]) => typeof value === 'string' && checkedValues.has(value)
+      );
+      expect(scans).toHaveLength(0);
+    } finally {
+      includes.mockRestore();
+    }
+  });
+
   // The size audit reads the row node's own rect, so the 48dp selection-row
   // frame must be that node's class — a hitSlop around a smaller box never
   // lifts the audited frame (see the tap-target rules in DESIGN.md).
@@ -640,7 +707,7 @@ describe('SessionFilterModal', () => {
       selectedProjects: [firstProject.gitUrl],
     });
     const rows = renderer.root.findAllByProps({ accessibilityRole: rowRole() });
-    expect(rows).toHaveLength(10);
+    expect(rows).toHaveLength(11);
     for (const row of rows) {
       expect(String(row.props.className).split(' ')).toContain(ROW_TARGET_CLASS);
       expect(row.props.hitSlop).toBeUndefined();

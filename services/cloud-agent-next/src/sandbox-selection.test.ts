@@ -302,13 +302,7 @@ describe('review offer eligibility', () => {
     });
     expect(capabilities).toMatchObject({ enabled: false, options: [] });
     await expect(
-      assertSandboxAllocationAvailable(
-        env,
-        admin,
-        'cloudflare-containers-standard-3',
-        'github',
-        'review'
-      )
+      assertSandboxAllocationAvailable(env, admin, 'cloudflare-containers-standard-3', 'review')
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
     // The same administrator keeps their general Cloud Agent offers.
@@ -353,13 +347,7 @@ describe('review offer eligibility', () => {
       getSandboxSelectionCapabilities(env, admin, { capability: 'review' })
     ).resolves.toMatchObject({ enabled: false, options: [] });
     await expect(
-      assertSandboxAllocationAvailable(
-        env,
-        admin,
-        'cloudflare-containers-standard-3',
-        'github',
-        'review'
-      )
+      assertSandboxAllocationAvailable(env, admin, 'cloudflare-containers-standard-3', 'review')
     ).rejects.toMatchObject({
       code: 'FORBIDDEN',
       message: 'Sandbox selection is not enabled for this owner',

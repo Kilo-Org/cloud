@@ -122,27 +122,10 @@ export type WorkspaceArtifactEntry = {
   updatedAt: number;
 };
 
-export const workspaceArtifactEntrySchema = z
-  .object({
-    relativePath: z.string(),
-    contentHash: workspaceArtifactContentHashSchema,
-    sizeBytes: z.number().int().nonnegative(),
-    contentType: z.string(),
-    updatedAt: z.number().int().nonnegative(),
-  })
-  .strict();
-
 export type WorkspaceArtifactList = {
   revision: number;
   entries: WorkspaceArtifactEntry[];
 };
-
-export const workspaceArtifactListSchema = z
-  .object({
-    revision: z.number().int().nonnegative(),
-    entries: z.array(workspaceArtifactEntrySchema),
-  })
-  .strict();
 
 export type WorkspaceArtifactEntryLookup = {
   objectKey: string;
@@ -167,6 +150,7 @@ export const workspaceArtifactReserveInputSchema = z
   .object({
     relativePath: workspaceArtifactRelativePathSchema,
     sizeBytes: z.number().int().nonnegative().max(WORKSPACE_ARTIFACT_MAX_FILE_BYTES),
+    contentHash: workspaceArtifactContentHashSchema.optional(),
   })
   .strict();
 
@@ -197,6 +181,7 @@ export type WorkspaceArtifactDeleteInput = z.infer<typeof workspaceArtifactDelet
 
 export type ReserveWorkspaceArtifactUploadResult =
   | { status: 'ok'; objectKey: string }
+  | { status: 'unchanged'; revision: number }
   | { status: 'stale' }
   | { status: 'not_connected' }
   | { status: 'busy' }
@@ -210,6 +195,7 @@ export type CommitWorkspaceArtifactResult =
   | { status: 'not_connected' }
   | { status: 'reservation_missing' }
   | { status: 'reservation_expired' }
+  | { status: 'busy' }
   | { status: 'quota_exceeded' }
   | { status: 'invalid_path' };
 

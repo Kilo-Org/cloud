@@ -38,7 +38,14 @@ export async function retainWatchPrCiEvent(input: {
   const redis = await getRedisClient();
   await redis.eval(
     retainReceipt,
-    [watchPrCiInboxRedisKey({ ...input.event, appType: input.appType })],
+    [
+      watchPrCiInboxRedisKey({
+        installationId: receipt.event.installationId,
+        repositoryId: receipt.event.repositoryId,
+        headSha: receipt.event.sha,
+        appType: input.appType,
+      }),
+    ],
     [now, JSON.stringify(receipt), now - retentionSeconds * 1000, maxReceipts, retentionSeconds]
   );
 }
@@ -50,9 +57,10 @@ export async function readWatchPrCiEvents(input: {
   headSha: string;
   createdAt: string;
 }) {
+  const headSha = input.headSha.toLowerCase();
   const redis = await getRedisClient();
   const receipts = await redis.zrange<string[]>(
-    watchPrCiInboxRedisKey(input),
+    watchPrCiInboxRedisKey({ ...input, headSha }),
     Math.max(Date.parse(input.createdAt), Date.now() - retentionSeconds * 1000),
     '+inf',
     { byScore: true, offset: 0, count: maxReceipts }
@@ -70,7 +78,7 @@ export async function readWatchPrCiEvents(input: {
     receipt =>
       receipt.event.installationId === input.installationId &&
       receipt.event.repositoryId === input.repositoryId &&
-      receipt.event.sha === input.headSha
+      receipt.event.sha === headSha
   );
 }
 

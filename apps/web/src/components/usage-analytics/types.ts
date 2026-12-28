@@ -1,11 +1,18 @@
 import type { inferRouterOutputs } from '@trpc/server';
 import type { RootRouter } from '@/routers/root-router';
+import {
+  AccountTypeSchema,
+  CostSourceSchema,
+  type AccountType,
+  type CostSource,
+  type Dimension as RouterDimension,
+  type Granularity,
+  type Metric,
+} from '@/routers/usage-analytics-schemas';
 
 export type PeriodOption = 'today' | 'yesterday' | '7d' | '30d' | '1y';
 
-export type Granularity = 'hour' | 'day' | 'week' | 'month';
-
-export type CostSource = 'cost' | 'market';
+export type { CostSource, Granularity };
 
 /**
  * Tabs of the usage page. `feature-adoption` and `ai-usage` exist only for
@@ -23,21 +30,23 @@ export const VALID_USAGE_VIEWS: readonly UsageView[] = [
   'spend-alerts',
 ];
 
-export type Dimension = 'feature' | 'model' | 'mode' | 'user' | 'provider' | 'project';
+export type Dimension = Exclude<RouterDimension, 'autoModel' | 'provider'>;
 
-export type MetricKey =
-  | 'cost'
-  | 'requests'
-  | 'tokens'
-  | 'inputTokens'
-  | 'outputTokens'
-  | 'errorRate'
-  | 'avgLatencyMs'
-  | 'avgGenerationTimeMs'
-  | 'costPerRequest'
-  | 'tokensPerRequest'
-  | 'cacheHitRatio'
-  | 'outputInputRatio';
+export type MetricKey = Metric;
+
+/** Which accounts organization-wide usage covers. */
+export type AccountFilter = 'all' | AccountType;
+
+export const ACCOUNT_FILTER_LABELS: Record<AccountFilter, string> = {
+  all: 'All Accounts',
+  people: 'People Only',
+  bots: 'Bots Only',
+};
+
+export function parseAccountFilter(value: string | null): AccountFilter {
+  const parsed = AccountTypeSchema.safeParse(value);
+  return parsed.success ? parsed.data : 'all';
+}
 
 export type FilterDirection = 'include' | 'exclude';
 
@@ -74,9 +83,12 @@ export const DIMENSION_LABELS: Record<Dimension, string> = {
   model: 'Model',
   mode: 'Mode',
   user: 'User',
-  provider: 'Provider',
+  inferenceProvider: 'Provider',
   project: 'Project',
 };
+
+/** UI dimensions in display order, derived from the exhaustive label registry. */
+export const USAGE_DIMENSIONS: readonly Dimension[] = Object.keys(DIMENSION_LABELS) as Dimension[];
 
 export const GRANULARITY_LABELS: Record<Granularity, string> = {
   hour: 'Hour',
@@ -86,15 +98,16 @@ export const GRANULARITY_LABELS: Record<Granularity, string> = {
 };
 
 export const COST_SOURCE_LABELS: Record<CostSource, string> = {
-  cost: 'Cost',
-  market: 'Estimated Market Cost',
+  cost: 'Billed Cost',
+  market: 'Market Estimate',
 };
 
 export function parseCostSource(
   value: string | null | undefined,
   fallback: CostSource = 'cost'
 ): CostSource {
-  return value === 'cost' || value === 'market' ? value : fallback;
+  const parsed = CostSourceSchema.safeParse(value);
+  return parsed.success ? parsed.data : fallback;
 }
 
 export const METRIC_LABELS: Record<MetricKey, string> = {

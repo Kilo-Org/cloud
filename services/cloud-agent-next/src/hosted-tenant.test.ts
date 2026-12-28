@@ -39,6 +39,7 @@ vi.mock('@kilocode/worker-utils', async importOriginal => ({
 vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
   ...(await importOriginal<typeof OrganizationSso>()),
   admitsInteractiveOrganizationCredential: vi.fn(async () => true),
+  readInteractiveOrganizationAccess: vi.fn(async () => 'admitted'),
 }));
 vi.mock('@kilocode/cloud-agent-profile', async importOriginal => ({
   ...(await importOriginal<typeof CloudAgentProfile>()),

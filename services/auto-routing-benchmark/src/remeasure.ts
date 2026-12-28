@@ -7,6 +7,7 @@ import {
   type MeasuredCase,
 } from './measurement-revision';
 import { REMEASURE_FRONTIER_INNER_QUOTE_CASES, snapshotPromptTokens } from './prompt-transport';
+import { readyProfileSql } from './profile-readiness';
 import { variantFromStorage, variantToStorage } from './reasoning-effort';
 
 export type RemeasureAction = 'dry-run' | 'request' | 'cancel';
@@ -63,7 +64,7 @@ const REMEASURE_JOIN = `LEFT JOIN profile_remeasures AS r ON r.router = p.router
   AND r.repetitions = p.repetitions`;
 
 const READY_PAIR_FILTER = `p.router = ? AND p.engine_identity = ? AND p.repetitions = ?
-  AND p.status = 'ready' AND (p.platform_requested = 1 OR p.user_requested = 1)`;
+  AND ${readyProfileSql('p')} AND (p.platform_requested = 1 OR p.user_requested = 1)`;
 
 /**
  * Current-identity ready pairs of one router whose provenance run lacks a valid measurement

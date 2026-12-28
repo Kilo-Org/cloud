@@ -3,7 +3,6 @@
 import type React from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
-  Activity,
   Users,
   DollarSign,
   Building2,
@@ -237,6 +236,11 @@ const productEngineeringItems: MenuItem[] = [
     url: '/admin/read-proxy',
     icon: () => <KeyRound />,
   },
+  {
+    title: () => 'Signing Keys',
+    url: '/admin/signing-keys',
+    icon: () => <KeyRound />,
+  },
 ];
 
 const analyticsObservabilityItems: MenuItem[] = [
@@ -244,11 +248,6 @@ const analyticsObservabilityItems: MenuItem[] = [
     title: () => 'Model Stats',
     url: '/admin/model-stats',
     icon: () => <BarChart />,
-  },
-  {
-    title: () => 'Model Traffic',
-    url: '/admin/model-traffic',
-    icon: () => <Activity />,
   },
   {
     title: () => 'Model Benchmarks',
@@ -367,7 +366,7 @@ export function AppSidebarView({
                   .filter(item => item.url !== '/admin/session-traces' || canViewSessions)
                   .filter(item => item.url !== '/admin/read-proxy' || canUseInternalReadProxy)
                   .filter(item => item.url !== '/admin/action-audit-log' || isSuperadmin)
-
+                  .filter(item => item.url !== '/admin/signing-keys' || isSuperadmin)
                   .map(item => {
                     const isActive = isAdminMenuItemActive(pathname, item.url);
 

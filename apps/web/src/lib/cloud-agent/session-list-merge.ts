@@ -11,10 +11,11 @@ export function mergeOrderedSessionPages<T>(
   orderValue: (row: T) => string,
   options: { offset: number; limit: number }
 ): { page: T[]; hasMore: boolean } {
-  const sorted = [...rows].sort((left, right) => orderValue(right).localeCompare(orderValue(left)));
+  const keyed = rows.map(value => ({ row: value, key: orderValue(value) }));
+  keyed.sort((left, right) => (right.key > left.key ? 1 : right.key < left.key ? -1 : 0));
   const end = options.offset + options.limit;
   return {
-    page: sorted.slice(options.offset, end),
-    hasMore: sorted.length > end,
+    page: keyed.slice(options.offset, end).map(entry => entry.row),
+    hasMore: keyed.length > end,
   };
 }

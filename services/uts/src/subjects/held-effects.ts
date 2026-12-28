@@ -1,3 +1,9 @@
+import {
+  UTS_AUTHORITY_KIND_MEMBERSHIP_REMOVED,
+  UTS_REFUSAL_ACCOUNT_DELETED,
+  UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED,
+  type AuthorityHoldEffectKind,
+} from '@kilocode/uts-contracts';
 import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { IdentityStoreError, type UtsDb } from '../db/client';
@@ -39,7 +45,7 @@ export async function beginAuthorityEffect(
     operationId: string;
     subject: string;
     workload: string;
-    kind: string;
+    kind: AuthorityHoldEffectKind;
     body: Record<string, unknown>;
     /**
      * A web-mirror reconciliation sub-operation: it already fenced prepared holds under
@@ -137,7 +143,7 @@ export async function settleAuthorityEffect(
   input: {
     subject: string;
     operationId: string;
-    effectKind: string;
+    effectKind: AuthorityHoldEffectKind;
     hold: { intentId: string; position: number };
     result: EffectResult;
   }
@@ -148,10 +154,10 @@ export async function settleAuthorityEffect(
   if (
     outcome !== 'applied' &&
     outcome !== 'already_applied' &&
-    !(outcome === 'no_subject' && effectKind !== 'membership') &&
+    !(outcome === 'no_subject' && effectKind !== UTS_AUTHORITY_KIND_MEMBERSHIP_REMOVED) &&
     !(
       outcome === 'refused' &&
-      (error === 'credential_recovery_required' || error === 'account_deleted')
+      (error === UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED || error === UTS_REFUSAL_ACCOUNT_DELETED)
     )
   )
     return;

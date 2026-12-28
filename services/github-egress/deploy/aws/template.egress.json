@@ -3,7 +3,9 @@
   "Description": "Kilo GitHub egress: two fixed NAT addresses, an HTTPS load balancer and private proxy instances in us-east-1.",
   "Metadata": {
     "KiloService": "github-egress",
-    "KiloTemplateVersion": 1
+    "KiloTemplateVersion": 1,
+    "KiloEventPrefix": "github_egress_",
+    "KiloImagePurpose": "github-egress"
   },
   "Rules": {
     "Region": {

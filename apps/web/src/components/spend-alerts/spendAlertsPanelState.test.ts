@@ -29,6 +29,7 @@ import {
   type SpendAlertsDraft,
   type SpendAlertsQueryData,
 } from './spendAlertsPanelState';
+import { effectivePushFor as sharedEffectivePushFor } from '../../lib/spend-alerts/push';
 
 function draftRule(
   overrides: Partial<SpendAlertRuleDraft> & { kind: SpendAlertRuleDraft['kind'] }
@@ -57,6 +58,8 @@ function draft(overrides: Partial<SpendAlertsDraft> = {}): SpendAlertsDraft {
 
 function queryData(overrides: Partial<SpendAlertsQueryData> = {}): SpendAlertsQueryData {
   return {
+    scope: 'personal',
+    scopeName: 'Ada Lovelace',
     canManage: true,
     pushCategoryEnabled: true,
     pushChannelBlocked: false,
@@ -119,7 +122,13 @@ describe('derivePanelView states', () => {
       {
         isLoading: false,
         isError: false,
-        data: { canManage: false, pushCategoryEnabled: true, pushChannelBlocked: false },
+        data: {
+          scope: 'personal',
+          scopeName: 'Ada Lovelace',
+          canManage: false,
+          pushCategoryEnabled: true,
+          pushChannelBlocked: false,
+        },
       },
       undefined,
       idleMutation
@@ -132,7 +141,13 @@ describe('derivePanelView states', () => {
       {
         isLoading: false,
         isError: false,
-        data: { canManage: true, pushCategoryEnabled: true, pushChannelBlocked: false },
+        data: {
+          scope: 'personal',
+          scopeName: 'Ada Lovelace',
+          canManage: true,
+          pushCategoryEnabled: true,
+          pushChannelBlocked: false,
+        },
       },
       undefined,
       idleMutation
@@ -244,6 +259,10 @@ describe('channel agreement note', () => {
     expect(effectivePushFor(true, pushRule)).toBe(true);
     expect(effectivePushFor(false, pushRule)).toBe(false);
     expect(effectivePushFor(true, quietRule)).toBe(false);
+  });
+
+  it('re-exports the shared effectivePushFor implementation', () => {
+    expect(effectivePushFor).toBe(sharedEffectivePushFor);
   });
 
   it('offers a browser-resolvable remedy when a rule wants push but the category is off', () => {
@@ -555,6 +574,8 @@ describe('saved settings vs the never-configured empty state', () => {
   ];
 
   const savedButOff: SpendAlertsQueryData = {
+    scope: 'personal',
+    scopeName: 'Ada Lovelace',
     canManage: true,
     pushCategoryEnabled: true,
     pushChannelBlocked: false,
@@ -563,6 +584,8 @@ describe('saved settings vs the never-configured empty state', () => {
   };
 
   const neverConfigured: SpendAlertsQueryData = {
+    scope: 'personal',
+    scopeName: 'Ada Lovelace',
     canManage: true,
     pushCategoryEnabled: true,
     pushChannelBlocked: false,

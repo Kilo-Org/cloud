@@ -6,39 +6,116 @@ import {
   jwtVerify,
   SignJWT,
 } from 'jose';
+import {
+  ACCESS_TOKEN_TYPE as CanonicalAccessTokenType,
+  ActorSchema as CanonicalActorSchema,
+  DPOP_ALGORITHMS as CanonicalDpopAlgorithms,
+  FEED_HEAD_TYPE as CanonicalFeedHeadType,
+  FEED_INLINE_LIST_MAX_BYTES as CanonicalFeedInlineListMaxBytes,
+  FEED_SHARD_COUNT as CanonicalFeedShardCount,
+  NumericDateSchema as CanonicalNumericDateSchema,
+  signerOfTokenKid as canonicalSignerOfTokenKid,
+  StsEnvironmentSchema as CanonicalStsEnvironmentSchema,
+  GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN,
+  PAGES_DEPLOYMENTS,
+  SESSION_SYNC_PRODUCTION_ORIGIN,
+  StrictActorSchema as CanonicalStrictActorSchema,
+  UTS_FEED_KID_PREFIX as CanonicalUtsFeedKidPrefix,
+  UTS_JWKS_INCOMPLETE_SIGNERS_HEADER as CanonicalUtsJwksIncompleteSignersHeader,
+  UTS_JWKS_OLDEST_AGE_HEADER as CanonicalUtsJwksOldestAgeHeader,
+  UTS_JWKS_OLDEST_READ_AT_HEADER as CanonicalUtsJwksOldestReadAtHeader,
+  UTS_SIGNER_COUNT as CanonicalUtsSignerCount,
+  UTS_TOKEN_KID_PREFIX as CanonicalUtsTokenKidPrefix,
+} from '@kilocode/sts-contracts';
+import type * as StsContracts from '@kilocode/sts-contracts';
+import type * as StsServiceNames from '@kilocode/sts-contracts/service-names';
+import {
+  APPROVER_STEP_UP_MAX_AGE_SECONDS as CanonicalApproverStepUpMaxAgeSeconds,
+  BotKeyRecordSchema,
+  CLOUD_AGENT_NEXT_AUDIENCE as CANONICAL_CLOUD_AGENT_NEXT_AUDIENCE,
+  KILO_API_AUDIENCE as CANONICAL_KILO_API_AUDIENCE,
+  KILO_GATEWAY_AUDIENCE as CANONICAL_KILO_GATEWAY_AUDIENCE,
+  PatRecordSchema,
+  STS_SECRET_CRUD,
+  STS_SECRET_CRUD_APPROVE,
+  UTS_SCOPE_PATTERN,
+  UTS_SERVICE_NAME_PATTERN,
+} from '@kilocode/sts-contracts/service-names';
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { z } from 'zod';
+import { CLOUD_AGENT_NEXT_AUDIENCE } from './work-grants';
+import { KILO_MCP_PUBLIC_ORIGIN } from './mcp-discovery';
+import type * as McpDiscovery from './mcp-discovery';
 import {
   UTS_ENDPOINTS,
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
   UTS_JWKS_MAX_AGE_SECONDS,
   UTS_JWKS_OLDEST_AGE_HEADER,
+  UTS_JWKS_OLDEST_READ_AT_HEADER,
   UTS_JWKS_STALE_IF_ERROR_SECONDS,
   UtsEnvironmentSchema,
 } from './environment';
 import {
   feedKid,
   feedOfFeedKid,
+  oidcKid,
+  signerOfOidcKid,
+  signerOfSignerKid,
   signerOfTokenKid,
   tokenKid,
   UTS_FEED_KID_PREFIX,
+  UTS_SIGNER_COUNT,
   UTS_TOKEN_KID_PREFIX,
   UtsJwksSchema,
   UtsTokenKidSchema,
   type UtsPublicJwk,
 } from './jwks';
+import {
+  isDynamicThirdPartyClientId,
+  isPreregisteredThirdPartyClientId,
+  KILO_WEB_CLIENT_ID,
+  UTS_DYNAMIC_THIRD_PARTY_CLIENT_ID_PREFIX,
+  UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS,
+} from './clients';
 import { AuthorizationServerMetadataSchema, OpenIdProviderMetadataSchema } from './metadata';
+import { UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER, UTS_REGISTRATION_PATH } from './oauth';
 import {
   emailStartAttestationChallengeInput,
   UTS_EMAIL_START_ATTESTATION_CHALLENGE_LABEL,
 } from './attestation';
 import {
   UTS_NATIVE_CHALLENGE_METHODS,
+  UTS_NATIVE_CODE_LIFETIME_SECONDS,
   UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS,
+  UTS_NATIVE_OIDC_CHALLENGE_LIFETIME_SECONDS,
+  UTS_NATIVE_PASSKEY_CHALLENGE_LIFETIME_SECONDS,
   UTS_NATIVE_SIGNIN_ERRORS,
   UtsNativeChallengeResponseSchema,
   UtsNativeEmailStartRequestSchema,
 } from './native-signin';
-import { BFF_ATTRIBUTION_RESOURCE_SCOPES, bffAttributionResourceScopes } from './scopes';
+import {
+  AI_ATTRIBUTION_ATTRIBUTIONS_WRITE_SCOPE,
+  AI_ATTRIBUTION_AUDIENCE,
+  AI_ATTRIBUTION_IDENTITY_READ_SCOPE,
+  BFF_ATTRIBUTION_RESOURCE_SCOPES,
+  BFF_RESOURCE_SCOPES,
+  BROWSER_SESSION_COALESCABLE_SCOPES,
+  BROWSER_SESSION_MINT_SCOPES,
+  CLOUD_AGENT_NEXT_SESSIONS_PREVIEW_SCOPE,
+  CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE,
+  EVENT_SERVICE_SUBSCRIBE_SCOPE,
+  KILO_MCP_AUDIENCE,
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
+  KILO_MCP_CATALOG_READ_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  PAGES_DEV_TOOLS_USE_SCOPE,
+  PAGES_TOOLS_USE_SCOPE,
+  SANDBOX_V1_SCOPE_VALUES,
+  UTS_SCOPE_REGISTRY,
+  bffAttributionResourceScopes,
+  isSandboxV1Scope,
+  utsGrantScopesForAudience,
+} from './scopes';
 import {
   GATEWAY_CI_BOTS,
   gatewayCiBotAccountId,
@@ -50,10 +127,23 @@ import {
 import { InternalBotAccountInputSchema } from './bot-token';
 import {
   PatSummarySchema,
+  UtsBotKeyLookupResultSchema,
+  UtsBotKeyRecordSchema,
   UtsPatLookupResultSchema,
   UtsPatRecordSchema,
   utsPatRecordScopes,
 } from './account';
+import {
+  UTS_OPENAI_WEB_CONNECT_CALLBACK_PATH,
+  UTS_OPENAI_WEB_CONNECT_CALLBACK_PARAMS,
+  UTS_OPENAI_WEB_CONNECT_STATE_PREFIX,
+  isUtsOpenAiWebConnectState,
+  utsOpenAiWebConnectRedirectUri,
+} from './signin-methods';
+import {
+  UTS_SCOPE_PATTERN as UTS_SCOPE_PATTERN_FROM_TOKEN,
+  UTS_SERVICE_NAME_PATTERN as UTS_SERVICE_NAME_PATTERN_FROM_TOKEN,
+} from './token';
 import {
   AccountCheckAnswerSchema,
   AccountCheckRequestSchema,
@@ -62,6 +152,10 @@ import {
   aaguidOrNull,
   rfc9562AaguidOrNull,
   CredentialResetRequestSchema,
+  GrantsLiveAnswerSchema,
+  GrantsLiveHeldAnswerSchema,
+  GrantsLiveHeldRequestSchema,
+  GrantsLiveRequestSchema,
   MembershipRemovedRequestSchema,
   reasonAllowed,
   SsoDomainSchema,
@@ -69,21 +163,33 @@ import {
   SubjectOperationRequestSchema,
   UTS_ACCOUNT_CHECK_PATH,
   UTS_ACCOUNT_CHECK_SCOPE,
+  UTS_GRANTS_LIVE_MAX_PAIRS,
   UTS_SUBJECT_OPERATIONS,
   WebMirrorImportRequestSchema,
+  type EndBrowserSessionsReason,
+  webEndBrowserSessionsActorAllowed,
 } from './subjects';
 import { AuthorityHoldPrepareSchema } from './authority-holds';
-import { UtsAccessTokenClaimsSchema, UtsClientAccessTokenClaimsSchema } from './token';
+import {
+  NON_INTERACTIVE_LEGACY_TOKEN_SOURCES,
+  UTS_ACCESS_TOKEN_TYPE,
+  UtsAccessTokenClaimsSchema,
+  UtsClientAccessTokenClaimsSchema,
+  isInteractiveLegacyCredential,
+} from './token';
 import {
   decodeBase64Url,
   disposeRpcResult,
   encodeBase64Url,
   FEED_HEAD_TYPE,
+  FEED_INLINE_LIST_MAX_BYTES,
   FEED_LISTS_MAX_TOTAL_BYTES,
+  FEED_MAX_FUTURE_MS,
   FEED_READS_LIST_MAX_LENGTH,
   FEED_SHARD_COUNT,
   FeedHeadPayloadSchema,
   FeedListHashesSchema,
+  FeedListHashSchema,
   FeedReaderHeadSchema,
   FeedReaderListsSchema,
   FeedReadsHeadSchema,
@@ -92,12 +198,14 @@ import {
   feedListHash,
   feedReaderSources,
   httpsFeedSources,
+  incompleteSignersHeader,
   plainRpcCopy,
   plainRpcResult,
   RevocationListWireSchema,
   UTS_BOOTSTRAP_PATH,
   UTS_FEED_AUDIENCE,
   UTS_FEED_HEAD_AGE_HEADER,
+  UTS_FEED_HEAD_MAX_SERVED_AGE_MS,
   UTS_FEED_HEAD_PATH,
   UTS_FEED_HTTPS_WORKLOADS,
   UTS_FEED_LISTS_PATH,
@@ -115,13 +223,62 @@ import {
 import {
   SignerKeysAnswerSchema,
   SignerKeysReadSchema,
+  UTS_KEY_SET_COPY_MS,
+  UTS_KEY_SET_SHARD_DEADLINE_MS,
   UTS_SIGNER_KEYS_ENTRYPOINT,
   UTS_SIGNER_KEYS_HOLD_MS,
   type FeedKeysEntry,
+  SignerKeysEntrySchema,
   type SignerKeysEntry,
 } from './signer-keys';
 import { UTS_ACCESS_TOKEN_TYPE_URN } from './exchange';
 import { BotTokenRequestSchema } from './bot-token';
+import {
+  CLOUD_AGENT_STREAM_TICKET_AUDIENCE,
+  CLOUD_AGENT_TERMINAL_TICKET_AUDIENCE,
+  cloudAgentEntryTicketScopeAndAudience,
+  ticketMappingOfAudience,
+  UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS,
+  UTS_SIGN_IN_FLOW_LIFETIME_SECONDS,
+  UTS_TICKET_SCOPE_MAPPING,
+} from './signin';
+import {
+  BENCHMARK_BOT,
+  BENCHMARK_BOT_GRANT,
+  BOUNCER_WATCH_BOT,
+  BOUNCER_WATCH_BOT_GRANT,
+  BOT_EMAIL_DOMAIN,
+  CI_BOT_ID_PREFIX,
+  DEFAULT_BENCHMARK_BOT_SLUG,
+  DEFAULT_BENCHMARK_ORG_ID,
+  DEFAULT_BENCHMARK_USER_ID,
+  INTERNAL_BOT_PAYER_ORGANIZATION_ID,
+  INTERNAL_BOT_SLUG_PATTERN,
+  INTERNAL_BOT_USER_ID_PATTERN,
+  INTERNAL_BOT_USER_ID_PREFIX,
+  InternalBotUserIdSchema,
+  PRODUCT_BOTS,
+  PRODUCT_BOT_TYPES,
+  SERVICE_ACCOUNT_EMAIL_DOMAIN,
+  SERVICE_ACCOUNT_USER_ID_PATTERN,
+  SERVICE_ACCOUNT_USER_ID_PREFIX,
+  ServiceAccountUserIdSchema,
+  StoredServiceAccountUserIdSchema,
+  UTS_BOT_ACCOUNT_PATTERN,
+  UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
+  UTS_CI_TOKEN_MAX_LIFETIME_SECONDS,
+  WEBHOOK_BOT_EMAIL_SUFFIX,
+  WEBHOOK_BOT_ID_PREFIX,
+  productBotDisplayName,
+  productBotUserEmail,
+  productBotUserId,
+  internalBotUserEmail,
+  internalBotUserId,
+  isServiceAccountUserId,
+  serviceAccountEmail,
+  serviceAccountUserId,
+  webhookBotUserId,
+} from './index';
 import {
   HomeWidgetGrantResponseSchema,
   UTS_HOME_WIDGET_GRANTS_PER_HOUR,
@@ -135,13 +292,25 @@ import {
   KILO_GATEWAY_PROFILE_PATH,
   OAuthErrorSchema,
   resourceOriginOf,
+  UTS_DPOP_ALGORITHMS,
+  UTS_RESOURCE_ORIGINS,
   TokenResponseSchema,
 } from './oauth';
-import { KILO_PI_CLIENT_ID, firstPartyClient, isKiloWebLoopbackRedirect } from './clients';
 import {
+  KILO_PI_CLIENT_ID,
+  firstPartyClient,
+  isKiloWebLoopbackRedirect,
+  isPrivateUseRedirectUri,
+} from './clients';
+import {
+  BENCHMARK_BOT_SCOPES,
   KILO_API_AUDIENCE,
+  KILO_API_AUTO_ROUTING_READ_SCOPE,
+  KILO_API_BENCHMARK_CATALOG_SCOPE,
   KILO_API_HOME_WIDGET_SCOPE,
+  KILO_API_UTS_SCOPES,
   KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_GATEWAY_PROFILE_READ_SCOPE,
   SESSION_INGEST_INSTANCES_READ_SCOPE,
@@ -150,16 +319,33 @@ import {
   UTS_OPENID_EMAIL_SCOPE,
   UTS_OPENID_SCOPE,
   UTS_PREREGISTERED_THIRD_PARTY_SCOPES,
+  grantCoversScope,
   isOidcScope,
   oidcClaimsOf,
   oidcScopeOfWire,
   utsScopeEntry,
+  wireScopeOf,
 } from './scopes';
-import { UTS_KEYS_REVOKE_KID_SCOPE, UTS_KEYS_STAFF_LIST } from './key-revocation';
+import {
+  RevokeKidRequestSchema,
+  UTS_KEYS_REVOKE_KID_SCOPE,
+  UTS_KEYS_STAFF_LIST,
+} from './key-revocation';
 import { UTS_RECOVERY_CLEAR_SCOPE } from './credential-recovery';
 import {
+  BrowserReadProxyMintTargetSchema,
+  BrowserRecoveryClearTargetSchema,
+  BrowserSecretCrudWriteTargetSchema,
   DeviceGrantSchema,
   DeviceListSchema,
+  SECRET_CRUD_EXECUTE_WRITE_ACTION,
+  STS_SECRET_CRUD_SCOPE,
+  UTS_BROWSER_READ_PROXY_MINT_PARAM,
+  UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
+  UTS_BROWSER_RECOVERY_CLEAR_PARAM,
+  UTS_BROWSER_SECRET_CRUD_WRITE_PARAM,
+  UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS,
+  UTS_CLIENT_ASSERTION_TYPE,
   UTS_DEVICE_LIST_MAX,
   UTS_DEVICE_LIST_PATH,
 } from './browser-sessions';
@@ -169,6 +355,28 @@ const THUMBPRINT = 'A'.repeat(43);
 function jwk(signer: number, x = THUMBPRINT): UtsPublicJwk {
   return { kty: 'OKP', crv: 'Ed25519', x, kid: tokenKid(signer, x), alg: 'EdDSA', use: 'sig' };
 }
+
+describe('the private-use redirect URI', () => {
+  it.each([
+    'com.kilocode.kiloapp:/oauth/callback',
+    'com.example.app:/oauth/callback',
+    'com.example.my-app:/oauth/callback',
+  ])('accepts %s', uri => {
+    expect(isPrivateUseRedirectUri(uri)).toBe(true);
+  });
+
+  it.each([
+    ['a single-label scheme', 'kiloapp:/oauth/callback'],
+    ['a two-slash URI', 'com.kilocode.kiloapp://oauth/callback'],
+    ['a query suffix', 'com.kilocode.kiloapp:/oauth/callback?x=1'],
+    ['a fragment suffix', 'com.kilocode.kiloapp:/oauth/callback#x'],
+    ['an empty path segment', 'com.kilocode.kiloapp:/oauth//callback'],
+    ['a trailing path segment', 'com.kilocode.kiloapp:/oauth/callback/'],
+    ['a missing path', 'com.kilocode.kiloapp:/'],
+  ])('rejects %s', (_name, uri) => {
+    expect(isPrivateUseRedirectUri(uri)).toBe(false);
+  });
+});
 
 describe('the development web loopback redirect', () => {
   it.each([
@@ -213,6 +421,134 @@ describe('BFF attribution resource scopes', () => {
   });
 });
 
+describe('Sandbox v1 scope values', () => {
+  it('derives the full capability list in canonical order and agrees with the guard', () => {
+    expect(SANDBOX_V1_SCOPE_VALUES).toEqual([
+      'cloud-agent-next:sandboxes.v1.read',
+      'cloud-agent-next:sandboxes.v1.use',
+      'cloud-agent-next:sandboxes.v1.config',
+    ]);
+    for (const scope of SANDBOX_V1_SCOPE_VALUES) {
+      expect(isSandboxV1Scope(scope)).toBe(true);
+    }
+    expect(isSandboxV1Scope('cloud-agent-next:sandboxes.v1.unknown')).toBe(false);
+  });
+});
+
+describe('event-service subscribe scope', () => {
+  it('registers the shared constant with browser-session minting metadata', () => {
+    expect(EVENT_SERVICE_SUBSCRIBE_SCOPE).toBe('event-service:events.subscribe');
+    const entry = UTS_SCOPE_REGISTRY[EVENT_SERVICE_SUBSCRIBE_SCOPE];
+    expect(entry?.audience).toBe('event-service');
+    expect(entry?.requiresSession).toBe(true);
+    expect(entry?.browserSessionMint).toBe(true);
+    expect(entry?.browserSessionCoalescable).toBe(true);
+  });
+});
+
+describe('cloud-agent-next sessions.read scope', () => {
+  it('keeps the canonical wire value and registry metadata on the shared constant', () => {
+    expect(CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE).toBe('cloud-agent-next:sessions.read');
+    const entry = UTS_SCOPE_REGISTRY[CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE];
+    expect(entry?.audience).toBe('cloud-agent-next');
+    expect(entry?.requiresSession).toBe(true);
+    expect(entry?.browserSessionMint).toBe(true);
+    expect(entry?.browserSessionCoalescable).toBe(true);
+  });
+});
+
+describe('cloud-agent-next sessions.preview scope', () => {
+  it('keeps the canonical wire value and registry metadata on the shared constant', () => {
+    expect(CLOUD_AGENT_NEXT_SESSIONS_PREVIEW_SCOPE).toBe('cloud-agent-next:sessions.preview');
+    const entry = UTS_SCOPE_REGISTRY[CLOUD_AGENT_NEXT_SESSIONS_PREVIEW_SCOPE];
+    expect(entry?.audience).toBe('cloud-agent-next');
+    expect(entry?.allowedClients).toEqual([KILO_WEB_CLIENT_ID]);
+    expect(entry?.requiresSession).toBe(true);
+    expect(entry?.browserSessionMint).toBe(true);
+  });
+});
+
+describe('Kilo MCP grant scopes', () => {
+  it('derives Kilo MCP scopes from the registry with the gate fail-closed', () => {
+    expect(utsGrantScopesForAudience(KILO_MCP_AUDIENCE)).toEqual([
+      KILO_MCP_CATALOG_READ_SCOPE,
+      KILO_MCP_CATALOG_INVOKE_SCOPE,
+    ]);
+    expect(
+      utsGrantScopesForAudience(KILO_MCP_AUDIENCE, { mcpOrgPendingInteractions: false })
+    ).toEqual([KILO_MCP_CATALOG_READ_SCOPE, KILO_MCP_CATALOG_INVOKE_SCOPE]);
+    expect(
+      utsGrantScopesForAudience(KILO_MCP_AUDIENCE, { mcpOrgPendingInteractions: true })
+    ).toEqual([
+      KILO_MCP_CATALOG_READ_SCOPE,
+      KILO_MCP_CATALOG_INVOKE_SCOPE,
+      KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+    ]);
+    expect(utsGrantScopesForAudience(KILO_MCP_AUDIENCE)).toEqual(
+      Object.entries(UTS_SCOPE_REGISTRY)
+        .filter(
+          ([, entry]) =>
+            entry.audience === KILO_MCP_AUDIENCE &&
+            entry.issuance === 'grant' &&
+            entry.mcpOrgPendingInteractions !== true
+        )
+        .map(([scope]) => scope)
+    );
+  });
+
+  it('keys the production resource origin from KILO_MCP_PUBLIC_ORIGIN', async () => {
+    expect(UTS_RESOURCE_ORIGINS.production[`${KILO_MCP_PUBLIC_ORIGIN}/mcp`]).toBe(
+      KILO_MCP_AUDIENCE
+    );
+    expect(resourceOriginOf('production', KILO_MCP_AUDIENCE)).toBe(`${KILO_MCP_PUBLIC_ORIGIN}/mcp`);
+
+    const sentinelOrigin = 'https://sentinel-mcp.example';
+    vi.resetModules();
+    vi.doMock('./mcp-discovery', async importOriginal => ({
+      ...(await importOriginal<typeof McpDiscovery>()),
+      KILO_MCP_PUBLIC_ORIGIN: sentinelOrigin,
+    }));
+    try {
+      const { UTS_RESOURCE_ORIGINS: mockedOrigins } = await import('./oauth');
+      expect(mockedOrigins.production[`${sentinelOrigin}/mcp`]).toBe(KILO_MCP_AUDIENCE);
+      expect(mockedOrigins.production['https://mcp.kiloapps.io/mcp']).toBeUndefined();
+    } finally {
+      vi.doUnmock('./mcp-discovery');
+      vi.resetModules();
+    }
+  });
+});
+
+describe('browser-session scope metadata', () => {
+  it('derives the mint and coalescing allowlists from the registry', () => {
+    const entries = Object.entries(UTS_SCOPE_REGISTRY);
+    expect([...BROWSER_SESSION_MINT_SCOPES].sort()).toEqual(
+      entries
+        .filter(([, entry]) => entry.browserSessionMint === true)
+        .map(([scope]) => scope)
+        .sort()
+    );
+    expect([...BROWSER_SESSION_COALESCABLE_SCOPES].sort()).toEqual(
+      entries
+        .filter(([, entry]) => entry.browserSessionCoalescable === true)
+        .map(([scope]) => scope)
+        .sort()
+    );
+    for (const scope of BROWSER_SESSION_COALESCABLE_SCOPES) {
+      expect(BROWSER_SESSION_MINT_SCOPES.has(scope), scope).toBe(true);
+      const entry = utsScopeEntry(scope);
+      expect(entry?.stepUp, scope).toBe(false);
+      expect(entry?.privileged, scope).toBe(false);
+      expect(entry?.subjects.kind === 'staff', scope).toBe(false);
+    }
+    for (const scope of BFF_RESOURCE_SCOPES) {
+      expect(BROWSER_SESSION_MINT_SCOPES.has(scope), scope).toBe(true);
+    }
+    expect(BROWSER_SESSION_MINT_SCOPES.has('session-sync:grants.exchange')).toBe(false);
+    expect(BROWSER_SESSION_MINT_SCOPES.has('kilo-api:dev-fixtures.write')).toBe(false);
+  });
+});
+
 describe('UTS endpoints', () => {
   it('fixes the issuer and key set URL of each environment', () => {
     expect(UTS_ENDPOINTS).toEqual({
@@ -237,6 +573,13 @@ describe('UTS endpoints', () => {
 
   it('rejects the removed staging environment', () => {
     expect(UtsEnvironmentSchema.safeParse('staging').success).toBe(false);
+  });
+
+  it('aliases the private-key JWT client assertion type onto the canonical oauth URN', () => {
+    expect(UTS_CLIENT_ASSERTION_TYPE).toBe(UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER);
+    expect(UTS_CLIENT_ASSERTION_TYPE).toBe(
+      'urn:ietf:params:oauth:client-assertion-type:jwt-bearer'
+    );
   });
 });
 
@@ -349,6 +692,48 @@ describe('the AI gateway resource', () => {
   });
 });
 
+describe('the canonical service audiences', () => {
+  it('re-exports the audience identifiers defined once in sts-contracts', () => {
+    expect(KILO_API_AUDIENCE).toBe(CANONICAL_KILO_API_AUDIENCE);
+    expect(KILO_API_AUDIENCE).toBe('kilo-api');
+    expect(KILO_GATEWAY_AUDIENCE).toBe(CANONICAL_KILO_GATEWAY_AUDIENCE);
+    expect(KILO_GATEWAY_AUDIENCE).toBe('kilo-gateway');
+    expect(CLOUD_AGENT_NEXT_AUDIENCE).toBe(CANONICAL_CLOUD_AGENT_NEXT_AUDIENCE);
+    expect(CLOUD_AGENT_NEXT_AUDIENCE).toBe('cloud-agent-next');
+  });
+
+  it('derives the Pages UTS scopes from the canonical Pages deployment registry', () => {
+    expect(PAGES_TOOLS_USE_SCOPE).toBe(PAGES_DEPLOYMENTS.pages.utsScope);
+    expect(PAGES_DEV_TOOLS_USE_SCOPE).toBe(PAGES_DEPLOYMENTS['pages-dev'].utsScope);
+    expect(PAGES_TOOLS_USE_SCOPE).toBe('pages:tools.use');
+    expect(PAGES_DEV_TOOLS_USE_SCOPE).toBe('pages-dev:tools.use');
+  });
+});
+
+describe('the AI attribution resource', () => {
+  it('keeps the audience, scopes and origins on one canonical audience value', () => {
+    expect(AI_ATTRIBUTION_AUDIENCE).toBe('ai-attribution');
+    expect(AI_ATTRIBUTION_IDENTITY_READ_SCOPE).toBe('ai-attribution:identity.read');
+    expect(AI_ATTRIBUTION_ATTRIBUTIONS_WRITE_SCOPE).toBe('ai-attribution:attributions.write');
+    expect(resourceOriginOf('production', AI_ATTRIBUTION_AUDIENCE)).toBe(
+      'https://ai-attribution.kiloapps.io'
+    );
+    const developmentOrigin = resourceOriginOf('development', AI_ATTRIBUTION_AUDIENCE);
+    expect(audienceOfResource('https://ai-attribution.kiloapps.io', 'production')).toBe(
+      AI_ATTRIBUTION_AUDIENCE
+    );
+    if (developmentOrigin === null) throw new Error('expected a development origin');
+    expect(audienceOfResource(developmentOrigin, 'development')).toBe(AI_ATTRIBUTION_AUDIENCE);
+    for (const scope of [
+      AI_ATTRIBUTION_IDENTITY_READ_SCOPE,
+      AI_ATTRIBUTION_ATTRIBUTIONS_WRITE_SCOPE,
+    ]) {
+      expect(utsScopeEntry(scope)?.audience).toBe(AI_ATTRIBUTION_AUDIENCE);
+      expect(BFF_RESOURCE_SCOPES.has(scope)).toBe(true);
+    }
+  });
+});
+
 describe('the account-wide instance roster scope', () => {
   it('is one explicit, session-bound read of the account roster on Session Ingest', () => {
     const entry = utsScopeEntry(SESSION_INGEST_INSTANCES_READ_SCOPE);
@@ -368,6 +753,29 @@ describe('the account-wide instance roster scope', () => {
   });
 });
 
+describe('the session-sync resource origin', () => {
+  it('keys the session-sync audience by the canonical production origin', () => {
+    expect(SESSION_SYNC_PRODUCTION_ORIGIN).toBe('https://session-sync.kiloapps.io');
+    expect(UTS_RESOURCE_ORIGINS.production[SESSION_SYNC_PRODUCTION_ORIGIN]).toBe('session-sync');
+    expect(resourceOriginOf('production', 'session-sync')).toBe('https://session-sync.kiloapps.io');
+  });
+});
+
+describe('the git-token-service resource origin', () => {
+  it('keys the git-token-service audience by the canonical production origin', () => {
+    expect(GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN).toBe('https://git-token-service.kilosessions.ai');
+    expect(UTS_RESOURCE_ORIGINS.production[GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN]).toBe(
+      'git-token-service'
+    );
+    const developmentIssuer = new URL(UTS_ENDPOINTS.development.issuer);
+    const developmentOrigin = `${developmentIssuer.protocol}//${developmentIssuer.hostname}:8802`;
+    expect(UTS_RESOURCE_ORIGINS.development[developmentOrigin]).toBe('git-token-service');
+    expect(resourceOriginOf('production', 'git-token-service')).toBe(
+      'https://git-token-service.kilosessions.ai'
+    );
+  });
+});
+
 describe('token kids', () => {
   it('name the signer and the key thumbprint', () => {
     const kid = tokenKid(7, THUMBPRINT);
@@ -382,6 +790,95 @@ describe('token kids', () => {
     expect(signerOfTokenKid(`uts-token-16-${THUMBPRINT}`)).toBeNull();
     expect(signerOfTokenKid(`uts-feed-00-${THUMBPRINT}`)).toBeNull();
     expect(UtsTokenKidSchema.safeParse(`uts-token-16-${THUMBPRINT}`).success).toBe(false);
+  });
+});
+
+describe('ES384 OIDC keys', () => {
+  const es384 = (signer: number) => ({
+    kty: 'EC' as const,
+    crv: 'P-384' as const,
+    x: 'X'.repeat(64),
+    y: 'Y'.repeat(64),
+    kid: oidcKid(signer, THUMBPRINT),
+    alg: 'ES384' as const,
+    use: 'sig' as const,
+  });
+
+  it('name the signer under their own prefix and never parse as a token or feed kid', () => {
+    const kid = oidcKid(7, THUMBPRINT);
+    expect(kid).toBe(`uts-oidc-07-${THUMBPRINT}`);
+    expect(signerOfOidcKid(kid)).toBe(7);
+    expect(signerOfTokenKid(kid)).toBeNull();
+    expect(feedOfFeedKid(kid)).toBeNull();
+    expect(UtsTokenKidSchema.safeParse(kid).success).toBe(false);
+    expect(signerOfOidcKid(tokenKid(7, THUMBPRINT))).toBeNull();
+    expect(signerOfOidcKid(`uts-oidc-16-${THUMBPRINT}`)).toBeNull();
+    expect(() => oidcKid(16, THUMBPRINT)).toThrow();
+  });
+
+  it('are published only as P-384 public keys under an OIDC kid', () => {
+    expect(UtsJwksSchema.safeParse({ keys: [jwk(0), es384(0)] }).success).toBe(true);
+    for (const broken of [
+      { kid: tokenKid(0, THUMBPRINT) },
+      { kid: feedKid(0, THUMBPRINT) },
+      { crv: 'P-256' },
+      { alg: 'ES256' },
+      { x: 'X'.repeat(43) },
+      { y: undefined },
+      { d: 'D'.repeat(64) },
+    ]) {
+      expect(
+        UtsJwksSchema.safeParse({ keys: [{ ...es384(0), ...broken }] }).success,
+        JSON.stringify(broken)
+      ).toBe(false);
+    }
+  });
+
+  it('can be named in an emergency removal like a token key, and a feed key cannot', () => {
+    for (const [kid, accepted] of [
+      [tokenKid(3, THUMBPRINT), true],
+      [oidcKid(3, THUMBPRINT), true],
+      [feedKid(1, THUMBPRINT), false],
+      [`uts-oidc-16-${THUMBPRINT}`, false],
+    ] as const) {
+      expect(RevokeKidRequestSchema.safeParse({ kid }).success, kid).toBe(accepted);
+      expect(signerOfSignerKid(kid), kid).toBe(accepted ? 3 : null);
+    }
+  });
+
+  it('are accepted in the entry of their own signer only', () => {
+    const entry = (signer: number, key: UtsPublicJwk) =>
+      SignerKeysEntrySchema.safeParse({
+        signer,
+        status: 'ok',
+        keys: [jwk(signer), key],
+        readAt: 1,
+      }).success;
+    expect(entry(3, es384(3))).toBe(true);
+    expect(entry(3, es384(4))).toBe(false);
+    // An Ed25519 key stays bound to the token prefix.
+    expect(entry(3, { ...jwk(3), kid: oidcKid(3, THUMBPRINT) })).toBe(false);
+  });
+
+  it('never make a signer entry on their own: it needs a token key', () => {
+    expect(
+      SignerKeysEntrySchema.safeParse({ signer: 3, status: 'ok', keys: [es384(3)], readAt: 1 })
+        .success
+    ).toBe(false);
+  });
+
+  it('are named as evicted by an OIDC kid only', () => {
+    const answer = (evictedOidcKids: string[]) =>
+      SignerKeysAnswerSchema.safeParse({
+        signers: Array.from({ length: UTS_SIGNER_COUNT }, (_, signer) => ({
+          signer,
+          status: 'unavailable',
+        })),
+        evictedOidcKids,
+      });
+    const kid = oidcKid(3, THUMBPRINT);
+    expect(answer([kid]).data?.evictedOidcKids).toEqual([kid]);
+    expect(answer([tokenKid(3, THUMBPRINT)]).success).toBe(false);
   });
 });
 
@@ -500,6 +997,8 @@ describe('SignerKeysAnswerSchema', () => {
   it('names the signer-keys entrypoint, holds keys 24 hours, and reads its wire results', () => {
     expect(UTS_SIGNER_KEYS_ENTRYPOINT).toBe('SignerKeys');
     expect(UTS_SIGNER_KEYS_HOLD_MS).toBe(24 * 60 * 60 * 1000);
+    expect(UTS_KEY_SET_COPY_MS).toBe(5 * 1000);
+    expect(UTS_KEY_SET_SHARD_DEADLINE_MS).toBe(8 * 1000);
     const answer = { signers: signers(), feeds: feeds() };
     expect(SignerKeysReadSchema.parse({ status: 'answered', answer })).toEqual({
       status: 'answered',
@@ -550,6 +1049,7 @@ describe('revocation feed shapes', () => {
 
   it('fix the head type, paths and entrypoint names', () => {
     expect(FEED_HEAD_TYPE).toBe('kilo-feed-head+jwt');
+    expect(FEED_MAX_FUTURE_MS).toBe(5_000);
     expect(UTS_FEED_HEAD_PATH).toBe('/revocation/head');
     expect(UTS_FEED_LIST_PATH_PREFIX).toBe('/revocation/list/');
     expect(UTS_FEED_LISTS_PATH).toBe('/revocation/lists');
@@ -625,6 +1125,15 @@ describe('revocation feed shapes', () => {
         shards: [...shards.slice(1), 'x'],
       }).success
     ).toBe(false);
+  });
+
+  it('refuses unknown keys on producer schemas and weakened canonical constraints', () => {
+    expect(
+      FeedHeadPayloadSchema.safeParse({ iat: 1, list_hash: THUMBPRINT, extra: true }).success
+    ).toBe(false);
+    expect(RevocationListWireSchema.safeParse({ ...list, extra: true }).success).toBe(false);
+    expect(FeedListHashSchema.safeParse('A'.repeat(42)).success).toBe(false);
+    expect(FeedListHashSchema.safeParse('A'.repeat(43)).success).toBe(true);
   });
 
   it('accept a FeedReads head with no list, with the opt-in list, and nothing beyond the bound', () => {
@@ -792,6 +1301,8 @@ describe('revocation feed shapes', () => {
         ),
     };
     const sources = feedReaderSources(binding);
+    expectTypeOf<Awaited<ReturnType<typeof sources.jwks>>['age']>().toEqualTypeOf<number>();
+    expectTypeOf<Awaited<ReturnType<typeof sources.jwks>>['oldestAge']>().toEqualTypeOf<number>();
     const signal = new AbortController().signal;
     expect(await sources.feed.head(signal)).toBe('a.b.c');
     expect(await sources.feed.list('known', signal)).toEqual(bytes);
@@ -1426,6 +1937,68 @@ describe('revocation feed shapes', () => {
     await expect(failing.feed.lists([THUMBPRINT], signal)).rejects.toThrow('HTTP 503');
   });
 
+  it('splits batched HTTPS list bytes on newlines without UTF-8 round-tripping', async () => {
+    const signal = new AbortController().signal;
+    const otherHash = 'B'.repeat(43);
+    const thirdHash = 'C'.repeat(43);
+    const utf8A = new TextEncoder().encode('{"sign":"café-😀-日本語"}');
+    const utf8B = new TextEncoder().encode('{"n":1}');
+    const joined = new Uint8Array(utf8A.byteLength + 1 + utf8B.byteLength);
+    joined.set(utf8A, 0);
+    joined[utf8A.byteLength] = 0x0a;
+    joined.set(utf8B, utf8A.byteLength + 1);
+
+    const decode = vi.spyOn(TextDecoder.prototype, 'decode');
+    const encode = vi.spyOn(TextEncoder.prototype, 'encode');
+    try {
+      const batch = httpsFeedSources('https://feed.example', async () => new Response(joined));
+      const lists = await batch.feed.lists([THUMBPRINT, otherHash], signal);
+      // Multi-byte UTF-8 payloads are preserved byte-for-byte as zero-copy views over the
+      // single capped response buffer, with no TextDecoder/TextEncoder pass.
+      expect(lists.map(list => Array.from(list))).toEqual([Array.from(utf8A), Array.from(utf8B)]);
+      expect(lists[0]?.buffer).toBe(lists[1]?.buffer);
+      expect(lists[0]?.byteOffset).toBe(0);
+      expect(lists[1]?.byteOffset).toBe(utf8A.byteLength + 1);
+      expect(decode).not.toHaveBeenCalled();
+      expect(encode).not.toHaveBeenCalled();
+    } finally {
+      decode.mockRestore();
+      encode.mockRestore();
+    }
+
+    const listFor = (body: string, hashes: readonly string[] = [THUMBPRINT]) =>
+      httpsFeedSources('https://feed.example', async () => new Response(body)).feed.lists(
+        hashes,
+        signal
+      );
+    // An empty answer for one hash is a malformed list, not a missing one.
+    await expect(listFor('')).rejects.toThrow('feed lists answer is malformed');
+    // Leading and consecutive newlines leave empty segments when the count matches.
+    await expect(listFor('\nfoo', [THUMBPRINT, otherHash])).rejects.toThrow(
+      'feed lists answer is malformed'
+    );
+    await expect(listFor('a\n\nb', [THUMBPRINT, otherHash, thirdHash])).rejects.toThrow(
+      'feed lists answer is malformed'
+    );
+    // A trailing newline adds an excess segment, as do fewer or extra lines.
+    await expect(listFor('foo\nbar\n', [THUMBPRINT, otherHash])).rejects.toThrow(
+      'feed lists answered the wrong number of lists'
+    );
+    await expect(listFor('{}', [THUMBPRINT, otherHash])).rejects.toThrow(
+      'feed lists answered the wrong number of lists'
+    );
+    // The line count check wins over per-line content errors.
+    await expect(listFor('null\nextra')).rejects.toThrow(
+      'feed lists answered the wrong number of lists'
+    );
+    // An exact 4-byte "null" segment is not_found; any other bytes are a list.
+    await expect(listFor('null')).rejects.toThrow('feed list not_found');
+    await expect(listFor('a\nnull', [THUMBPRINT, otherHash])).rejects.toThrow(
+      'feed list not_found'
+    );
+    expect(Array.from((await listFor('nullx'))[0] ?? [])).toEqual([0x6e, 0x75, 0x6c, 0x6c, 0x78]);
+  });
+
   it('cancels sibling HTTPS reads and stops queued reads when a fallback batch fails', async () => {
     const signal = new AbortController().signal;
     const hashes = Array.from({ length: 6 }, (_, index) => `${String(index)}${'A'.repeat(42)}`);
@@ -1617,6 +2190,7 @@ describe('revocation feed shapes', () => {
       development: ['web', 'ai-gateway'],
     });
     expect(UTS_FEED_HEAD_AGE_HEADER).toBe('Kilo-Feed-Head-Age');
+    expect(UTS_FEED_HEAD_MAX_SERVED_AGE_MS).toBe(20_000);
   });
 });
 
@@ -1774,6 +2348,22 @@ describe('the OIDC scopes', () => {
     }
   });
 
+  it('names a granted scope on the wire by the words a client can send back', () => {
+    expect(wireScopeOf(UTS_OPENID_SCOPE)).toBe('openid');
+    expect(wireScopeOf(UTS_OPENID_EMAIL_SCOPE)).toBe('openid email');
+    expect(wireScopeOf('kilo-gateway:inference')).toBe('kilo-gateway:inference');
+    for (const scope of [UTS_OPENID_SCOPE, UTS_OPENID_EMAIL_SCOPE]) {
+      expect(oidcScopeOfWire(wireScopeOf(scope).split(' '))).toBe(scope);
+    }
+  });
+
+  it('covers openid by a grant of openid email, never the reverse', () => {
+    expect(grantCoversScope([UTS_OPENID_EMAIL_SCOPE], UTS_OPENID_SCOPE)).toBe(true);
+    expect(grantCoversScope([UTS_OPENID_SCOPE], UTS_OPENID_EMAIL_SCOPE)).toBe(false);
+    expect(grantCoversScope(['kilo-gateway:inference'], UTS_OPENID_SCOPE)).toBe(false);
+    expect(grantCoversScope(['kilo-gateway:inference'], 'kilo-gateway:inference')).toBe(true);
+  });
+
   it('releases the email claims only under the email scope', () => {
     expect(oidcClaimsOf(UTS_OPENID_SCOPE)).toEqual({ email: false });
     expect(oidcClaimsOf(UTS_OPENID_EMAIL_SCOPE)).toEqual({ email: true });
@@ -1891,6 +2481,25 @@ describe('subject operation contracts', () => {
     expect(reasonAllowed('end-device-sessions', 'staff_signout')).toBe(false);
     expect(reasonAllowed('revoke-api-credentials', 'staff_api_reset')).toBe(true);
     expect(UTS_SUBJECT_OPERATIONS.unblock.scope).toBe(UTS_SUBJECT_OPERATIONS.revoke.scope);
+  });
+
+  it('give every end-browser-sessions reason a Web actor policy', () => {
+    const samples: Record<EndBrowserSessionsReason, [string, string]> = {
+      sign_out: ['user-1', 'user:user-1'],
+      staff_signout: ['user-1', 'admin:staff-1'],
+      workos_relink: ['user-1', 'admin:staff-1'],
+      scim_mailbox_move: ['user-1', 'system:scim-mailbox-move'],
+      apple_consent_revoked: ['user-1', 'system:apple-notification'],
+    };
+    for (const reason of UTS_SUBJECT_OPERATIONS['end-browser-sessions'].reasons) {
+      const [subject, actor] = samples[reason];
+      expect(webEndBrowserSessionsActorAllowed(reason, subject, actor)).toBe(true);
+    }
+    expect(webEndBrowserSessionsActorAllowed('sign_out', 'user-1', 'user:user-2')).toBe(false);
+    expect(webEndBrowserSessionsActorAllowed('staff_signout', 'user-1', 'admin:')).toBe(false);
+    expect(webEndBrowserSessionsActorAllowed('scim_mailbox_move', 'user-1', 'system:scim')).toBe(
+      false
+    );
   });
 
   it('refuse an import of a uts_ id, a repeated identity or a repeated passkey', () => {
@@ -2371,6 +2980,203 @@ describe('the account check contract', () => {
   });
 });
 
+describe('the grant liveness contract', () => {
+  const SID = '0b0e7c1e-4a5c-4f43-9a51-5b3c8f6f0a11';
+  const pair = { user_id: 'user-a', sid: SID };
+
+  it('keeps the base request and answer strict without held', () => {
+    expect(GrantsLiveRequestSchema.parse({ pairs: [pair] })).toEqual({ pairs: [pair] });
+    expect(GrantsLiveAnswerSchema.parse({ live: [pair] })).toEqual({ live: [pair] });
+    expect(GrantsLiveRequestSchema.safeParse({ pairs: [pair], held: true }).success).toBe(false);
+    expect(GrantsLiveAnswerSchema.safeParse({ live: [], held: [] }).success).toBe(false);
+  });
+
+  it('parses held through the canonical extensions and still rejects unknown fields', () => {
+    expect(GrantsLiveHeldRequestSchema.parse({ pairs: [pair], held: true })).toEqual({
+      pairs: [pair],
+      held: true,
+    });
+    expect(GrantsLiveHeldRequestSchema.parse({ pairs: [pair] })).toEqual({ pairs: [pair] });
+    expect(GrantsLiveHeldAnswerSchema.parse({ live: [pair], held: [pair] })).toEqual({
+      live: [pair],
+      held: [pair],
+    });
+    // An earlier producer omits held; its answer remains valid.
+    expect(GrantsLiveHeldAnswerSchema.parse({ live: [] })).toEqual({ live: [] });
+    for (const body of [
+      { pairs: [pair], held: 'yes' },
+      { pairs: [pair], extra: true },
+    ]) {
+      expect(GrantsLiveHeldRequestSchema.safeParse(body).success).toBe(false);
+    }
+    for (const body of [
+      { live: [], held: 'yes' },
+      { live: [], held: [], extra: true },
+      { live: [], held: Array(UTS_GRANTS_LIVE_MAX_PAIRS + 1).fill(pair) },
+    ]) {
+      expect(GrantsLiveHeldAnswerSchema.safeParse(body).success).toBe(false);
+    }
+  });
+});
+
+describe('the benchmark bot scopes', () => {
+  it('lists the four canonical scopes in order', () => {
+    expect(Object.values(BENCHMARK_BOT_SCOPES)).toEqual([
+      KILO_GATEWAY_INFERENCE_SCOPE,
+      KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+      KILO_API_BENCHMARK_CATALOG_SCOPE,
+      KILO_API_AUTO_ROUTING_READ_SCOPE,
+    ]);
+  });
+});
+
+describe('the canonical bot identity contract', () => {
+  const SERVICE_ACCOUNT_UUID = '0196e3a2-7b40-7c1a-9f11-4c28f091f2a1';
+
+  it('derives service account ids and emails from the shared contract', () => {
+    const userId = serviceAccountUserId(SERVICE_ACCOUNT_UUID);
+    expect(userId).toBe(`${SERVICE_ACCOUNT_USER_ID_PREFIX}${SERVICE_ACCOUNT_UUID}`);
+    expect(userId).toBe(`bot-sa-${SERVICE_ACCOUNT_UUID}`);
+    expect(serviceAccountEmail(SERVICE_ACCOUNT_UUID)).toBe(
+      `sa-${SERVICE_ACCOUNT_UUID}@${SERVICE_ACCOUNT_EMAIL_DOMAIN}`
+    );
+    expect(SERVICE_ACCOUNT_EMAIL_DOMAIN).toBe(BOT_EMAIL_DOMAIN);
+    expect(BOT_EMAIL_DOMAIN).toBe('kilocode.internal');
+  });
+
+  it('enforces the canonical lowercase UUID service account id everywhere', () => {
+    const valid = `bot-sa-${SERVICE_ACCOUNT_UUID}`;
+    expect(SERVICE_ACCOUNT_USER_ID_PATTERN.source).toBe(
+      '^bot-sa-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    );
+    expect(isServiceAccountUserId(valid)).toBe(true);
+    expect(ServiceAccountUserIdSchema.parse(valid)).toBe(valid);
+    for (const malformed of [
+      'bot-sa-not-a-uuid',
+      'bot-sa-11111111-1111-4111-8111-11111111111',
+      'bot-sa-11111111-1111-4111-8111-1111111111111',
+      `bot-sa-${SERVICE_ACCOUNT_UUID.toUpperCase()}`,
+      `bot-internal-${SERVICE_ACCOUNT_UUID}`,
+      'oauth/google-12345',
+    ]) {
+      expect(isServiceAccountUserId(malformed)).toBe(false);
+      expect(ServiceAccountUserIdSchema.safeParse(malformed).success).toBe(false);
+    }
+  });
+
+  it('tolerates legacy stored bot user ids on read boundaries but keeps them bounded', () => {
+    expect(StoredServiceAccountUserIdSchema.parse('bot-user-1')).toBe('bot-user-1');
+    const canonical = `bot-sa-${SERVICE_ACCOUNT_UUID}`;
+    expect(StoredServiceAccountUserIdSchema.parse(canonical)).toBe(canonical);
+    expect(StoredServiceAccountUserIdSchema.parse('x'.repeat(128))).toHaveLength(128);
+    expect(StoredServiceAccountUserIdSchema.safeParse('').success).toBe(false);
+    expect(StoredServiceAccountUserIdSchema.safeParse('x'.repeat(129)).success).toBe(false);
+    expect(ServiceAccountUserIdSchema.safeParse('bot-user-1').success).toBe(false);
+  });
+
+  it('derives internal bot ids, emails and patterns from one identity contract', () => {
+    expect(INTERNAL_BOT_USER_ID_PREFIX).toBe('bot-internal-');
+    expect(INTERNAL_BOT_PAYER_ORGANIZATION_ID).toBe(KILO_CI_BOT_PAYER_ORGANIZATION_ID);
+    expect(DEFAULT_BENCHMARK_ORG_ID).toBe(INTERNAL_BOT_PAYER_ORGANIZATION_ID);
+    expect(DEFAULT_BENCHMARK_USER_ID).toBe(internalBotUserId(DEFAULT_BENCHMARK_BOT_SLUG));
+    expect(UTS_CI_TOKEN_MAX_LIFETIME_SECONDS).toBe(UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS);
+    expect(BENCHMARK_BOT).toEqual({
+      workload: 'auto-routing-benchmark',
+      userId: DEFAULT_BENCHMARK_USER_ID,
+      organizationId: DEFAULT_BENCHMARK_ORG_ID,
+      maxLifetimeSeconds: 600,
+    });
+    expect(BENCHMARK_BOT_GRANT).toEqual({
+      workload: BENCHMARK_BOT.workload,
+      organizationId: BENCHMARK_BOT.organizationId,
+      subjects: [BENCHMARK_BOT.userId],
+      maxLifetimeSeconds: 600,
+    });
+    expect(BOUNCER_WATCH_BOT.maxLifetimeSeconds).toBe(600);
+    expect(BOUNCER_WATCH_BOT_GRANT).toEqual({
+      workload: BOUNCER_WATCH_BOT.workload,
+      organizationId: BOUNCER_WATCH_BOT.organizationId,
+      subjects: [BOUNCER_WATCH_BOT.userId],
+      maxLifetimeSeconds: BOUNCER_WATCH_BOT.maxLifetimeSeconds,
+    });
+    expect(INTERNAL_BOT_SLUG_PATTERN.source).toBe('^[a-z0-9][a-z0-9-]{0,40}$');
+    expect(INTERNAL_BOT_USER_ID_PATTERN.source).toBe('^bot-internal-[a-z0-9][a-z0-9-]{0,40}$');
+    expect(UTS_BOT_ACCOUNT_PATTERN.source).toBe(
+      '^(?:bot-internal-[a-z0-9][a-z0-9-]{0,40}|bot-(?:webhook|ci)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$'
+    );
+    expect(internalBotUserId('deploy-bot')).toBe('bot-internal-deploy-bot');
+    expect(internalBotUserEmail('deploy-bot')).toBe('deploy-bot-internal-bot@kilocode.internal');
+    expect(INTERNAL_BOT_SLUG_PATTERN.test('deploy-bot')).toBe(true);
+    expect(INTERNAL_BOT_SLUG_PATTERN.test('-bad')).toBe(false);
+    const userId = internalBotUserId('deploy-bot');
+    expect(INTERNAL_BOT_USER_ID_PATTERN.test(userId)).toBe(true);
+    expect(InternalBotUserIdSchema.parse(userId)).toBe(userId);
+    expect(InternalBotUserIdSchema.safeParse('bot-internal-').success).toBe(false);
+    expect(InternalBotUserIdSchema.safeParse('bot-internal--bad').success).toBe(false);
+  });
+
+  it('derives every product bot id, email and display name from the shared registry', () => {
+    expect(PRODUCT_BOT_TYPES).toEqual([
+      'code-review',
+      'security-scan',
+      'slack-bot',
+      'discord-bot',
+      'webhook-bot',
+    ]);
+    const expected = {
+      'code-review': ['bot-code-review', 'code-review-bot', 'Code Review Bot'],
+      'security-scan': ['bot-security-scan', 'security-scan-bot', 'Security Scan Bot'],
+      'slack-bot': ['bot-slack', 'slack-bot', 'Slack Bot'],
+      'discord-bot': ['bot-discord', 'discord-bot', 'Discord Bot'],
+      'webhook-bot': ['bot-webhook', 'webhook-bot', 'Webhook Bot'],
+    } as const;
+    for (const botType of PRODUCT_BOT_TYPES) {
+      const [idPrefix, emailSuffix, displayName] = expected[botType];
+      expect(PRODUCT_BOTS[botType]).toEqual({ idPrefix, emailSuffix, displayName });
+      expect(productBotUserId('org-1', botType)).toBe(`${idPrefix}-org-1`);
+      expect(productBotUserEmail('org-1', botType)).toBe(
+        `${emailSuffix}-org-1@${BOT_EMAIL_DOMAIN}`
+      );
+      expect(productBotDisplayName(botType)).toBe(displayName);
+    }
+    expect(WEBHOOK_BOT_ID_PREFIX).toBe(`${PRODUCT_BOTS['webhook-bot'].idPrefix}`);
+    expect(WEBHOOK_BOT_EMAIL_SUFFIX).toBe(`${PRODUCT_BOTS['webhook-bot'].emailSuffix}`);
+    expect(webhookBotUserId('org-1')).toBe('bot-webhook-org-1');
+    expect(CI_BOT_ID_PREFIX).toBe('bot-ci');
+  });
+
+  it('accepts internal, webhook and CI bot accounts through the canonical pattern', () => {
+    for (const account of [
+      internalBotUserId('deploy-bot'),
+      `bot-webhook-${SERVICE_ACCOUNT_UUID}`,
+      `bot-ci-${SERVICE_ACCOUNT_UUID}`,
+    ]) {
+      expect(UTS_BOT_ACCOUNT_PATTERN.test(account)).toBe(true);
+      expect(
+        BotTokenRequestSchema.safeParse({
+          account,
+          audience: KILO_GATEWAY_AUDIENCE,
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        }).success
+      ).toBe(true);
+    }
+    for (const account of [
+      'bot-internal-',
+      'bot-webhook-not-a-uuid',
+      `bot-sa-${SERVICE_ACCOUNT_UUID}`,
+    ]) {
+      expect(UTS_BOT_ACCOUNT_PATTERN.test(account)).toBe(false);
+      expect(
+        BotTokenRequestSchema.safeParse({
+          account,
+          audience: KILO_GATEWAY_AUDIENCE,
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        }).success
+      ).toBe(false);
+    }
+  });
+});
+
 describe('the Gateway CI bot workloads', () => {
   const workloads = Object.keys(GATEWAY_CI_BOTS) as Array<keyof typeof GATEWAY_CI_BOTS>;
 
@@ -2387,6 +3193,7 @@ describe('the Gateway CI bot workloads', () => {
       'ci-kilo-bench-smoke',
       'ci-handbook-weekly-digest',
       'ci-handbook-kilo-review',
+      'ci-bouncer-review',
     ]);
     const bench = [
       'ci-kilo-bench-eval',
@@ -2475,6 +3282,17 @@ describe('the native email start', () => {
     expect(parsed.method).toBe('email');
   });
 
+  it('derives the native challenge lifetimes from the shared sign-in contracts', () => {
+    expect(UTS_SIGN_IN_FLOW_LIFETIME_SECONDS).toBe(600);
+    expect(UTS_NATIVE_OIDC_CHALLENGE_LIFETIME_SECONDS).toBe(UTS_SIGN_IN_FLOW_LIFETIME_SECONDS);
+    expect(UTS_NATIVE_PASSKEY_CHALLENGE_LIFETIME_SECONDS).toBe(
+      UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS
+    );
+    expect(UTS_NATIVE_PASSKEY_CHALLENGE_LIFETIME_SECONDS).toBe(300);
+    expect(UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS).toBe(300);
+    expect(UTS_NATIVE_CODE_LIFETIME_SECONDS).toBe(60);
+  });
+
   it('requires the challenge pair, and one key id only for App Attest', () => {
     const start = {
       client_id: 'kilo-mobile',
@@ -2517,6 +3335,26 @@ describe('the native email start', () => {
 });
 
 describe('the staff scope step-up policy', () => {
+  it('derives the staff step-up window from the canonical STS approver window', () => {
+    expect(UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS).toBe(CanonicalApproverStepUpMaxAgeSeconds);
+    expect(UTS_BROWSER_REAUTH_MAX_AGE_SECONDS).toBe(600);
+  });
+
+  it('derives the staff step-up window from the sts service-names module, not a local literal', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/sts-contracts/service-names', async importOriginal => {
+      const actual = await importOriginal<typeof StsServiceNames>();
+      return { ...actual, APPROVER_STEP_UP_MAX_AGE_SECONDS: 4321 };
+    });
+    try {
+      const browserSessions = await import('./browser-sessions');
+      expect(browserSessions.UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS).toBe(4321);
+      expect(browserSessions.UTS_BROWSER_REAUTH_MAX_AGE_SECONDS).toBe(600);
+    } finally {
+      vi.doUnmock('@kilocode/sts-contracts/service-names');
+      vi.resetModules();
+    }
+  });
   it('leaves the recovery clear to the Web target-bound step-up and keeps the UTS mint step-up on the key removal', () => {
     // The Web repair binds its own target-bound passkey step-up to the account before it mints
     // this token, so UTS must not demand a second ceremony from an SSO browser session.
@@ -2539,6 +3377,29 @@ describe('the staff scope step-up policy', () => {
     expect(utsScopeEntry('internal-read-proxy:staff.manage')).toMatchObject({
       allowedClients: ['kilo-web'],
       requiresSession: true,
+      accountOnly: true,
+      stepUp: true,
+      privileged: true,
+      subjects: { kind: 'any_user' },
+    });
+  });
+
+  it('requires a passkey step-up and keeps secret-CRUD scopes account-only', () => {
+    expect(utsScopeEntry(STS_SECRET_CRUD.scope)).toMatchObject({
+      audience: 'sts',
+      allowedClients: ['kilo-web'],
+      requiresSession: true,
+      maxLifetimeSeconds: 300,
+      accountOnly: true,
+      stepUp: true,
+      privileged: true,
+      subjects: { kind: 'any_user' },
+    });
+    expect(utsScopeEntry(STS_SECRET_CRUD_APPROVE.scope)).toMatchObject({
+      audience: 'sts',
+      allowedClients: ['kilo-web'],
+      requiresSession: true,
+      maxLifetimeSeconds: 300,
       accountOnly: true,
       stepUp: true,
       privileged: true,
@@ -2621,7 +3482,7 @@ describe('client vs server UTS access-token claim schemas', () => {
     });
   });
 
-  it('accepts a recovery_clear decision binding only on the recovery-clear scope with its exact target fields', () => {
+  it('requires a recovery_clear decision binding on the recovery-clear scope with its exact target fields', () => {
     const recovery = {
       ...baseClaims,
       aud: 'uts',
@@ -2629,28 +3490,121 @@ describe('client vs server UTS access-token claim schemas', () => {
       scope: 'uts:recovery.clear',
     };
     const binding = { action: 'recovery_clear', subject: 'user-1', operation_id: 'op-1' };
-    expect(UtsAccessTokenClaimsSchema.safeParse(recovery).success).toBe(true);
+    for (const schema of [UtsAccessTokenClaimsSchema, UtsClientAccessTokenClaimsSchema]) {
+      expect(schema.safeParse(recovery).success).toBe(false);
+      expect(schema.safeParse({ ...recovery, decision_binding: binding }).success).toBe(true);
+      for (const decision_binding of [
+        { ...binding, subject: '' },
+        { ...binding, operation_id: '' },
+        { action: 'recovery_clear', subject: 'user-1' },
+        { ...binding, request_id: '00000000-0000-4000-8000-000000000009' },
+        {
+          action: 'secret_crud_approve',
+          request_id: '00000000-0000-4000-8000-000000000009',
+          nonce: 'n'.repeat(32),
+        },
+      ]) {
+        expect(schema.safeParse({ ...recovery, decision_binding }).success).toBe(false);
+      }
+      expect(schema.safeParse({ ...baseClaims, decision_binding: binding }).success).toBe(false);
+    }
+  });
+
+  it('validates the recovery_clear browser-mint target schema strictly', () => {
+    expect(UTS_BROWSER_RECOVERY_CLEAR_PARAM).toBe('recovery_clear');
+    const valid = {
+      subject: 'oauth/quarantined-1',
+      operation_id: '6f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e',
+    };
+    expect(BrowserRecoveryClearTargetSchema.safeParse(valid)).toEqual({
+      success: true,
+      data: valid,
+    });
+    for (const invalid of [
+      { ...valid, subject: '' },
+      { ...valid, subject: '   ' },
+      { ...valid, subject: ' oauth/quarantined-1 ' },
+      { ...valid, subject: 'a'.repeat(256) },
+      { ...valid, operation_id: '' },
+      { ...valid, operation_id: 'not-a-uuid' },
+      { subject: valid.subject },
+      { operation_id: valid.operation_id },
+      { ...valid, action: 'recovery_clear' },
+    ]) {
+      expect(BrowserRecoveryClearTargetSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
+  it('accepts a read_proxy_mint decision binding only on the internal-read-proxy staff scope', () => {
+    const staffManage = {
+      ...baseClaims,
+      aud: 'internal-read-proxy',
+      client_id: 'kilo-web',
+      scope: 'internal-read-proxy:staff.manage',
+    };
+    const binding = {
+      action: 'read_proxy_mint',
+      service: 'db',
+      ttl_days: 7,
+      params_hash: 'a'.repeat(64),
+    };
+    expect(UtsAccessTokenClaimsSchema.safeParse(staffManage).success).toBe(true);
     expect(
-      UtsAccessTokenClaimsSchema.safeParse({ ...recovery, decision_binding: binding }).success
+      UtsAccessTokenClaimsSchema.safeParse({ ...staffManage, decision_binding: binding }).success
     ).toBe(true);
     for (const decision_binding of [
-      { ...binding, subject: '' },
-      { ...binding, operation_id: '' },
-      { action: 'recovery_clear', subject: 'user-1' },
-      { ...binding, request_id: '00000000-0000-4000-8000-000000000009' },
+      { ...binding, service: 'unknown-service' },
+      { ...binding, ttl_days: 14 },
+      { ...binding, params_hash: 'A'.repeat(64) },
+      { ...binding, params_hash: 'a'.repeat(63) },
+      { action: 'read_proxy_mint', service: 'db', ttl_days: 7 },
+      { ...binding, extra: true },
+      { action: 'recovery_clear', subject: 'user-1', operation_id: 'op-1' },
       {
         action: 'secret_crud_approve',
         request_id: '00000000-0000-4000-8000-000000000009',
         nonce: 'n'.repeat(32),
       },
     ]) {
-      expect(UtsAccessTokenClaimsSchema.safeParse({ ...recovery, decision_binding }).success).toBe(
-        false
-      );
+      expect(
+        UtsAccessTokenClaimsSchema.safeParse({ ...staffManage, decision_binding }).success
+      ).toBe(false);
     }
     expect(
       UtsAccessTokenClaimsSchema.safeParse({ ...baseClaims, decision_binding: binding }).success
     ).toBe(false);
+    expect(
+      UtsAccessTokenClaimsSchema.safeParse({
+        ...baseClaims,
+        aud: 'sts',
+        client_id: 'kilo-web',
+        scope: 'sts:secret-crud.approve',
+        decision_binding: binding,
+      }).success
+    ).toBe(false);
+  });
+
+  it('validates the read_proxy_mint browser-mint target schema strictly', () => {
+    expect(UTS_BROWSER_READ_PROXY_MINT_PARAM).toBe('read_proxy_mint');
+    const valid = {
+      service: 'r2',
+      ttl_days: 1,
+      params_hash: '0123456789abcdef'.repeat(4),
+    };
+    expect(BrowserReadProxyMintTargetSchema.safeParse(valid)).toEqual({
+      success: true,
+      data: valid,
+    });
+    for (const invalid of [
+      { ...valid, service: 'not-a-service' },
+      { ...valid, ttl_days: 14 },
+      { ...valid, params_hash: 'not-a-hash' },
+      { ...valid, params_hash: '0123456789ABCDEF'.repeat(4) },
+      { service: valid.service, ttl_days: valid.ttl_days },
+      { ...valid, action: 'read_proxy_mint' },
+    ]) {
+      expect(BrowserReadProxyMintTargetSchema.safeParse(invalid).success).toBe(false);
+    }
   });
 
   it('keeps the secret-CRUD decision binding exactly on the approve scope', () => {
@@ -2679,6 +3633,151 @@ describe('client vs server UTS access-token claim schemas', () => {
       UtsAccessTokenClaimsSchema.safeParse({ ...baseClaims, decision_binding: secretBinding })
         .success
     ).toBe(false);
+    expect(
+      UtsAccessTokenClaimsSchema.safeParse({
+        ...approve,
+        decision_binding: {
+          action: SECRET_CRUD_EXECUTE_WRITE_ACTION,
+          request_id: '00000000-0000-4000-8000-000000000009',
+          value_sha256: 'a'.repeat(64),
+        },
+      }).success
+    ).toBe(false);
+  });
+
+  it('derives the secret-CRUD decision binding branches from sts-contracts', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/sts-contracts', async importOriginal => {
+      const actual = await importOriginal<typeof StsContracts>();
+      return {
+        ...actual,
+        SecretCrudDecisionBindingSchema: z.discriminatedUnion('action', [
+          z.strictObject({
+            action: z.enum(['secret_crud_approve', 'secret_crud_reject']),
+            request_id: z.string().min(1),
+            nonce: z.string().min(1),
+          }),
+          z.strictObject({
+            action: z.literal('secret_crud_execute_write'),
+            request_id: z.string().min(1),
+            value_sha256: z.string().min(1),
+          }),
+        ]),
+      };
+    });
+    try {
+      const { UtsAccessTokenClaimsSchema: tokenSchema } = await import('./token');
+      const approve = {
+        ...baseClaims,
+        aud: 'sts',
+        client_id: 'kilo-web',
+        scope: 'sts:secret-crud.approve',
+        decision_binding: {
+          action: 'secret_crud_approve',
+          request_id: 'relaxed-request-id',
+          nonce: 'n',
+        },
+      };
+      expect(tokenSchema.safeParse(approve).success).toBe(true);
+    } finally {
+      vi.doUnmock('@kilocode/sts-contracts');
+      vi.resetModules();
+    }
+  });
+
+  it('validates the secret_crud_write browser-mint target schema and confines its binding to sts:secret-crud', () => {
+    expect(UTS_BROWSER_SECRET_CRUD_WRITE_PARAM).toBe('secret_crud_write');
+    const valid = {
+      request_id: '6f1d3b1a-6a1f-4c54-9d5e-1f2a3b4c5d6e',
+      value_sha256: '0123456789abcdef'.repeat(4),
+    };
+    expect(BrowserSecretCrudWriteTargetSchema.safeParse(valid)).toEqual({
+      success: true,
+      data: valid,
+    });
+    for (const invalid of [
+      { ...valid, request_id: 'not-a-uuid' },
+      { ...valid, value_sha256: '' },
+      { ...valid, value_sha256: 'a'.repeat(63) },
+      { ...valid, value_sha256: 'a'.repeat(65) },
+      { ...valid, value_sha256: 'A'.repeat(64) },
+      { ...valid, value_sha256: 'g'.repeat(64) },
+      { request_id: valid.request_id },
+      { value_sha256: valid.value_sha256 },
+      { ...valid, action: SECRET_CRUD_EXECUTE_WRITE_ACTION },
+    ]) {
+      expect(BrowserSecretCrudWriteTargetSchema.safeParse(invalid).success).toBe(false);
+    }
+
+    const secretCrud = {
+      ...baseClaims,
+      aud: 'sts',
+      client_id: 'kilo-web',
+      scope: STS_SECRET_CRUD_SCOPE,
+    };
+    const writeBinding = { action: SECRET_CRUD_EXECUTE_WRITE_ACTION, ...valid };
+    for (const schema of [UtsAccessTokenClaimsSchema, UtsClientAccessTokenClaimsSchema]) {
+      expect(schema.safeParse(secretCrud).success).toBe(true);
+      expect(schema.safeParse({ ...secretCrud, decision_binding: writeBinding }).success).toBe(
+        true
+      );
+      for (const decision_binding of [
+        { ...writeBinding, value_sha256: 'A'.repeat(64) },
+        { ...writeBinding, value_sha256: 'a'.repeat(63) },
+        { ...writeBinding, request_id: 'not-a-uuid' },
+        { ...writeBinding, extra: true },
+        {
+          action: 'secret_crud_approve',
+          request_id: valid.request_id,
+          nonce: 'n'.repeat(32),
+        },
+        { action: 'recovery_clear', subject: 'user-1', operation_id: 'op-1' },
+      ]) {
+        expect(schema.safeParse({ ...secretCrud, decision_binding }).success).toBe(false);
+      }
+      expect(schema.safeParse({ ...baseClaims, decision_binding: writeBinding }).success).toBe(
+        false
+      );
+    }
+  });
+
+  it('requires a revoke_kid decision binding on the revoke-kid scope with its exact target kid', () => {
+    const revoke = {
+      ...baseClaims,
+      aud: 'uts',
+      client_id: 'kilo-web',
+      scope: UTS_KEYS_REVOKE_KID_SCOPE,
+    };
+    const kid = `uts-token-07-${'A'.repeat(43)}`;
+    const binding = { action: 'revoke_kid', kid };
+    for (const schema of [UtsAccessTokenClaimsSchema, UtsClientAccessTokenClaimsSchema]) {
+      expect(schema.safeParse(revoke).success).toBe(false);
+      expect(schema.safeParse({ ...revoke, decision_binding: binding }).success).toBe(true);
+      for (const decision_binding of [
+        { action: 'revoke_kid', kid: '' },
+        { action: 'revoke_kid', kid: 'not-a-kid' },
+        { action: 'revoke_kid' },
+        { ...binding, subject: 'user-1' },
+        { action: 'recovery_clear', subject: 'user-1', operation_id: 'op-1' },
+        {
+          action: 'secret_crud_approve',
+          request_id: '00000000-0000-4000-8000-000000000009',
+          nonce: 'n'.repeat(32),
+        },
+      ]) {
+        expect(schema.safeParse({ ...revoke, decision_binding }).success).toBe(false);
+      }
+      expect(schema.safeParse({ ...baseClaims, decision_binding: binding }).success).toBe(false);
+    }
+    expect(
+      UtsAccessTokenClaimsSchema.safeParse({
+        ...baseClaims,
+        aud: 'uts',
+        client_id: 'kilo-web',
+        scope: 'uts:recovery.clear',
+        decision_binding: binding,
+      }).success
+    ).toBe(false);
   });
 
   it('accepts sso_org in both schemas, accepts unknown future claims only on the client schema, and keeps all cross-field refinements', () => {
@@ -2694,6 +3793,45 @@ describe('client vs server UTS access-token claim schemas', () => {
       workflow_root: '00000000-0000-4000-8000-000000000003',
     };
     expect(UtsClientAccessTokenClaimsSchema.safeParse(invalidWorkflowRoot).success).toBe(false);
+  });
+
+  it('keeps the strict actor chain while STS keeps its loose actor parsing', () => {
+    const delegated = {
+      ...baseClaims,
+      act: { sub: 'service:a', client_id: 'kilo-cli', act: { sub: 'service:b' } },
+    };
+    for (const schema of [UtsAccessTokenClaimsSchema, UtsClientAccessTokenClaimsSchema]) {
+      expect(schema.safeParse(delegated).success).toBe(true);
+      expect(
+        schema.safeParse({
+          ...delegated,
+          act: { sub: 'service:a', client_id: 'kilo-cli', extra: 1 },
+        }).success
+      ).toBe(false);
+      expect(
+        schema.safeParse({
+          ...delegated,
+          act: { sub: 'service:a', act: { sub: 'service:b', extra: 1 } },
+        }).success
+      ).toBe(false);
+    }
+    expect(CanonicalActorSchema.safeParse({ sub: 'service:a', extra: 1 }).success).toBe(true);
+    expect(CanonicalStrictActorSchema.safeParse({ sub: 'service:a', extra: 1 }).success).toBe(
+      false
+    );
+  });
+
+  it('requires positive integer numeric dates while STS allows zero', () => {
+    for (const schema of [UtsAccessTokenClaimsSchema, UtsClientAccessTokenClaimsSchema]) {
+      expect(schema.safeParse({ ...baseClaims, iat: 0 }).success).toBe(false);
+      expect(schema.safeParse({ ...baseClaims, exp: 0 }).success).toBe(false);
+      expect(schema.safeParse({ ...baseClaims, grant_exp: 0 }).success).toBe(false);
+      expect(schema.safeParse({ ...baseClaims, auth_time: 0 }).success).toBe(false);
+      expect(schema.safeParse({ ...baseClaims, iat: 2_000_000_000.5 }).success).toBe(false);
+      expect(schema.safeParse({ ...baseClaims, iat: -1 }).success).toBe(false);
+    }
+    expect(CanonicalNumericDateSchema.safeParse(0).success).toBe(true);
+    expect(CanonicalNumericDateSchema.safeParse(-1).success).toBe(false);
   });
 
   it('tolerates both legacy single-scope PAT records and expanded multi-scope + ssoOrg PAT records', () => {
@@ -2719,6 +3857,11 @@ describe('client vs server UTS access-token claim schemas', () => {
       'cloud-agent-next:sandboxes.v1.use',
       'cloud-agent-next:sandboxes.v1.config',
     ]);
+    const readonlyScopes = utsPatRecordScopes({
+      scope: 'cloud-agent-next:sandboxes.v1.use',
+      scopes: ['cloud-agent-next:sandboxes.v1.use'] as const,
+    });
+    expect(readonlyScopes).toEqual(['cloud-agent-next:sandboxes.v1.use']);
     expect(parsedExpanded.ssoOrg).toBe('org_workos_123');
     expect(
       UtsPatLookupResultSchema.safeParse({ status: 'found', record: parsedExpanded }).success
@@ -2743,5 +3886,274 @@ describe('client vs server UTS access-token claim schemas', () => {
     expect(PatSummarySchema.safeParse({ ...summary, sso_org: null }).success).toBe(true);
     const { sso_org: _omitted, ...legacySummary } = summary;
     expect(PatSummarySchema.safeParse(legacySummary).success).toBe(true);
+  });
+});
+
+describe('the canonical PAT lookup record', () => {
+  it('aliases the sts-contracts schema by reference', () => {
+    expect(UtsPatRecordSchema).toBe(PatRecordSchema);
+  });
+
+  it('validates lookup results with the canonical strict record shape', () => {
+    const record = {
+      patId: '22222222-2222-4222-8222-222222222222',
+      subject: 'user-1',
+      audience: 'kilo-gateway',
+      scope: 'kilo-gateway:inference',
+      org: '11111111-1111-4111-8111-111111111111',
+      expiresAt: 1_800_000_000,
+    };
+    expect(UtsPatLookupResultSchema.safeParse({ status: 'found', record }).success).toBe(true);
+    expect(
+      UtsPatLookupResultSchema.safeParse({
+        status: 'found',
+        record: { ...record, audience: '1gateway' },
+      }).success
+    ).toBe(false);
+  });
+});
+
+describe('the canonical org bot-key lookup record', () => {
+  it('aliases the sts-contracts schema by reference', () => {
+    expect(UtsBotKeyRecordSchema).toBe(BotKeyRecordSchema);
+  });
+
+  it('reuses the sts-contracts audience and scope patterns', () => {
+    expect(UTS_SERVICE_NAME_PATTERN_FROM_TOKEN).toBe(UTS_SERVICE_NAME_PATTERN);
+    expect(UTS_SCOPE_PATTERN_FROM_TOKEN).toBe(UTS_SCOPE_PATTERN);
+  });
+
+  it('validates lookup results with the canonical record shape', () => {
+    const record = {
+      botKeyId: '22222222-2222-4222-8222-222222222222',
+      org: '11111111-1111-4111-8111-111111111111',
+      audience: 'kilo-gateway',
+      scope: 'kilo-gateway:inference',
+      validUntil: 1_800_000_000,
+    };
+    expect(UtsBotKeyLookupResultSchema.safeParse({ status: 'found', record }).success).toBe(true);
+    expect(
+      UtsBotKeyLookupResultSchema.safeParse({
+        status: 'found',
+        record: { ...record, audience: 'Invalid Audience' },
+      }).success
+    ).toBe(false);
+  });
+});
+
+describe('the canonical UTS verification contract', () => {
+  it('derives the UTS access-token type and environment schema from sts-contracts', () => {
+    expect(UTS_ACCESS_TOKEN_TYPE).toBe(CanonicalAccessTokenType);
+    expect(UtsEnvironmentSchema).toBe(CanonicalStsEnvironmentSchema);
+    for (const environment of ['production', 'development'] as const) {
+      expect(UtsEnvironmentSchema.safeParse(environment).success).toBe(true);
+    }
+    expect(UtsEnvironmentSchema.safeParse('staging').success).toBe(false);
+  });
+
+  it('derives the UTS access-token type from the canonical STS contract, not a local literal', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/sts-contracts', async importOriginal => {
+      const actual = await importOriginal<typeof StsContracts>();
+      return { ...actual, ACCESS_TOKEN_TYPE: 'mock-at+jwt' };
+    });
+    try {
+      const tokenModule = await import('./token');
+      expect(tokenModule.UTS_ACCESS_TOKEN_TYPE).toBe('mock-at+jwt');
+    } finally {
+      vi.doUnmock('@kilocode/sts-contracts');
+      vi.resetModules();
+    }
+  });
+
+  it('re-exports the sts-contracts constants by identity', () => {
+    expect(UTS_SIGNER_COUNT).toBe(CanonicalUtsSignerCount);
+    expect(UTS_TOKEN_KID_PREFIX).toBe(CanonicalUtsTokenKidPrefix);
+    expect(UTS_FEED_KID_PREFIX).toBe(CanonicalUtsFeedKidPrefix);
+    expect(UTS_JWKS_OLDEST_AGE_HEADER).toBe(CanonicalUtsJwksOldestAgeHeader);
+    expect(UTS_JWKS_OLDEST_READ_AT_HEADER).toBe(CanonicalUtsJwksOldestReadAtHeader);
+    expect(UTS_JWKS_INCOMPLETE_SIGNERS_HEADER).toBe(CanonicalUtsJwksIncompleteSignersHeader);
+    expect(FEED_HEAD_TYPE).toBe(CanonicalFeedHeadType);
+    expect(FEED_SHARD_COUNT).toBe(CanonicalFeedShardCount);
+    expect(FEED_INLINE_LIST_MAX_BYTES).toBe(CanonicalFeedInlineListMaxBytes);
+    expect(signerOfTokenKid).toBe(canonicalSignerOfTokenKid);
+    expect(UTS_DPOP_ALGORITHMS).toBe(CanonicalDpopAlgorithms);
+  });
+
+  it('parses incomplete-signers headers and refuses malformed values', () => {
+    expect(
+      incompleteSignersHeader(new Headers({ [UTS_JWKS_INCOMPLETE_SIGNERS_HEADER]: '7, 3, 7' }))
+    ).toEqual([3, 7]);
+    expect(incompleteSignersHeader(new Headers())).toBeNull();
+    expect(() =>
+      incompleteSignersHeader(new Headers({ [UTS_JWKS_INCOMPLETE_SIGNERS_HEADER]: '16' }))
+    ).toThrow('malformed incomplete-signers header');
+  });
+});
+
+describe('OpenAI Web BYOK connect UTS callback relay contract', () => {
+  it('distinguishes tagged Web connect states from 43-char UTS states and derives UTS callback URIs', () => {
+    const utsState = 'A'.repeat(43);
+    const webState = `${UTS_OPENAI_WEB_CONNECT_STATE_PREFIX}${utsState}`;
+    expect(isUtsOpenAiWebConnectState(webState)).toBe(true);
+    expect(isUtsOpenAiWebConnectState(utsState)).toBe(false);
+    expect(
+      isUtsOpenAiWebConnectState(`${UTS_OPENAI_WEB_CONNECT_STATE_PREFIX}${'A'.repeat(42)}`)
+    ).toBe(false);
+    expect(
+      isUtsOpenAiWebConnectState(`${UTS_OPENAI_WEB_CONNECT_STATE_PREFIX}${'A'.repeat(123)}`)
+    ).toBe(false);
+    expect(
+      isUtsOpenAiWebConnectState(`${UTS_OPENAI_WEB_CONNECT_STATE_PREFIX}${'A'.repeat(42)}!`)
+    ).toBe(false);
+    expect(isUtsOpenAiWebConnectState(null)).toBe(false);
+
+    expect(UTS_OPENAI_WEB_CONNECT_CALLBACK_PATH).toBe('/auth/openai/callback');
+    expect(UTS_OPENAI_WEB_CONNECT_CALLBACK_PARAMS).toEqual([
+      'code',
+      'state',
+      'iss',
+      'error',
+      'error_description',
+    ]);
+    expect(utsOpenAiWebConnectRedirectUri('production')).toBe(
+      'https://uts.kiloapps.io/signin/oauth/openai/callback'
+    );
+    expect(utsOpenAiWebConnectRedirectUri('development')).toBe(
+      'http://localhost:8800/signin/oauth/openai/callback'
+    );
+  });
+});
+
+describe('ticket scope mapping grants', () => {
+  it('lets each listed client mint a ticket only under a registered scope it may hold', () => {
+    for (const mapping of Object.values(UTS_TICKET_SCOPE_MAPPING)) {
+      if (mapping.grant === undefined) continue;
+      const entry = utsScopeEntry(mapping.grant.scope);
+      expect(entry, mapping.grant.scope).not.toBeNull();
+      for (const client of mapping.grant.clients) {
+        expect(entry?.allowedClients, `${client} may hold ${mapping.grant.scope}`).toContain(
+          client
+        );
+      }
+    }
+  });
+
+  it('lets the mobile app mint a terminal ticket under the session write scope it creates the terminal with', () => {
+    expect(ticketMappingOfAudience('cloud-agent-terminal')).toEqual({
+      purpose: 'terminal',
+      audience: 'cloud-agent-terminal',
+      service: 'cloud-agent-next',
+      grant: { clients: ['kilo-mobile'], scope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite },
+    });
+    expect(ticketMappingOfAudience('cloud-agent-preview')?.grant).toBeUndefined();
+  });
+
+  it('derives Cloud Agent entry-ticket audiences from the canonical scope mapping and scopes', () => {
+    expect(CLOUD_AGENT_STREAM_TICKET_AUDIENCE).toBe(
+      UTS_TICKET_SCOPE_MAPPING['cloud-agent-next:stream']?.audience
+    );
+    expect(CLOUD_AGENT_TERMINAL_TICKET_AUDIENCE).toBe(
+      UTS_TICKET_SCOPE_MAPPING['cloud-agent-next:terminal']?.audience
+    );
+    expect(cloudAgentEntryTicketScopeAndAudience('stream')).toEqual({
+      scope: 'cloud-agent-next:stream',
+      audience: CLOUD_AGENT_STREAM_TICKET_AUDIENCE,
+    });
+    expect(cloudAgentEntryTicketScopeAndAudience('terminal')).toEqual({
+      scope: 'cloud-agent-next:terminal',
+      audience: CLOUD_AGENT_TERMINAL_TICKET_AUDIENCE,
+    });
+  });
+});
+
+describe('legacy interactive credential classification', () => {
+  it('treats exactly the non-interactive token sources as non-interactive', () => {
+    expect([...NON_INTERACTIVE_LEGACY_TOKEN_SOURCES].sort()).toEqual(
+      [
+        'cloud-agent',
+        'webhook-trigger',
+        'code-review',
+        'security-agent',
+        'kilo-bot',
+        'mcp-catalog',
+        'internal-bot',
+        'discord-bot',
+      ].sort()
+    );
+    for (const tokenSource of NON_INTERACTIVE_LEGACY_TOKEN_SOURCES) {
+      expect(isInteractiveLegacyCredential({ tokenSource })).toBe(false);
+    }
+    expect(isInteractiveLegacyCredential({ tokenSource: 'kilo-chat' })).toBe(true);
+  });
+
+  it('applies classification precedence in order', () => {
+    expect(
+      isInteractiveLegacyCredential({
+        deletionAudience: true,
+        botId: 'bot',
+        tokenSource: 'kilo-chat',
+      })
+    ).toBe(false);
+    expect(isInteractiveLegacyCredential({ botId: 'bot', tokenPurpose: 'human-api' })).toBe(false);
+    expect(
+      isInteractiveLegacyCredential({ cloudAgentAuthority: {}, tokenPurpose: 'human-api' })
+    ).toBe(false);
+    expect(isInteractiveLegacyCredential({ internalApiUse: true, tokenPurpose: 'human-api' })).toBe(
+      false
+    );
+    expect(isInteractiveLegacyCredential({ tokenPurpose: 'human-api' })).toBe(true);
+    expect(isInteractiveLegacyCredential({ tokenPurpose: 'device-access' })).toBe(true);
+    expect(isInteractiveLegacyCredential({ tokenPurpose: 'delegated-workload' })).toBe(false);
+    expect(
+      isInteractiveLegacyCredential({
+        tokenPurpose: 'human-api',
+        runtimeAdmissionSource: 'automation',
+      })
+    ).toBe(true);
+    expect(
+      isInteractiveLegacyCredential({
+        runtimeAdmissionSource: 'automation',
+        tokenSource: 'kilo-chat',
+      })
+    ).toBe(false);
+    expect(
+      isInteractiveLegacyCredential({
+        runtimeAdmissionSource: 'user',
+        tokenSource: 'cloud-agent',
+      })
+    ).toBe(true);
+    expect(isInteractiveLegacyCredential({ tokenSource: 'webhook-trigger' })).toBe(false);
+    expect(isInteractiveLegacyCredential({})).toBe(true);
+  });
+});
+
+describe('loopback dynamic client registration contract', () => {
+  it('distinguishes UUIDv4 dynamic client IDs from preregistered and external URLs', () => {
+    expect(UTS_REGISTRATION_PATH).toBe('/register');
+    const valid = `${UTS_DYNAMIC_THIRD_PARTY_CLIENT_ID_PREFIX}12345678-1234-4123-8123-123456789abc`;
+    expect(isDynamicThirdPartyClientId(valid)).toBe(true);
+    expect(isPreregisteredThirdPartyClientId(valid)).toBe(false);
+
+    for (const invalid of [
+      ...UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS,
+      `${UTS_DYNAMIC_THIRD_PARTY_CLIENT_ID_PREFIX}12345678-1234-4123-8123-123456789ABC`,
+      `${UTS_DYNAMIC_THIRD_PARTY_CLIENT_ID_PREFIX}12345678-1234-1123-8123-123456789abc`,
+      `${UTS_DYNAMIC_THIRD_PARTY_CLIENT_ID_PREFIX}not-a-uuid`,
+      `${valid}/extra`,
+      `${valid}?x=1`,
+      'https://client.example.com/oauth/dcr/12345678-1234-4123-8123-123456789abc',
+    ]) {
+      expect(isDynamicThirdPartyClientId(invalid)).toBe(false);
+    }
+
+    const parsed = AuthorizationServerMetadataSchema.parse({
+      issuer: 'https://uts.kiloapps.io',
+      jwks_uri: 'https://uts-feed.kiloapps.io/.well-known/jwks.json',
+      response_types_supported: ['code'],
+      grant_types_supported: ['authorization_code'],
+      registration_endpoint: 'https://uts.kiloapps.io/register',
+    });
+    expect(parsed.registration_endpoint).toBe('https://uts.kiloapps.io/register');
   });
 });

@@ -1,16 +1,29 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import type { z } from 'zod';
+import { z } from 'zod';
 
 import { SECURITY_COMMAND_TYPES } from '@kilocode/app-shared/security-agent';
 import { ORGANIZATION_ROLES } from '@kilocode/app-shared/organizations';
 
 import {
+  KILO_PASS_CADENCES,
+  KILO_PASS_PURCHASE_KINDS,
+  KILO_PASS_TIERS,
+} from '../commerce/kilo-pass-literals';
+import {
+  ANALYTICS_DENY_LIST_CARVE_OUTS,
   ANALYTICS_EVENT_SCHEMAS,
   APP_STARTUP_EVENT,
   CLAW_WEATHER_LOCATION_SELECTED_EVENT,
   CLAW_WEATHER_LOCATION_SKIPPED_EVENT,
   CODE_REVIEW_SETTLED_EVENT,
   CONSENT_OUTCOME_EVENT,
+  CONVERSATION_CREATED_EVENT,
+  EXTENSION_ACTIVE_EVENT,
+  EXTENSION_AGENT_MODES,
+  EXTENSION_SIGNED_IN_EVENT,
+  EXTENSION_SIGNED_OUT_EVENT,
+  EXTENSION_SIGN_IN_SOURCES,
+  EXTENSION_SIGN_OUT_REASONS,
   FEEDBACK_SUBMITTED_EVENT,
   KILO_PASS_PURCHASE_COMPLETED_EVENT,
   KILO_PASS_PURCHASE_FAILED_EVENT,
@@ -30,11 +43,28 @@ import {
   SECURITY_COMMAND_SETTLED_EVENT,
   SECURITY_INTENT_FOR_COMMAND_TYPE,
   SECURITY_INTENTS,
+  isSecurityLedgerIntent,
   SESSION_CREATED_EVENT,
   SESSION_CREATE_SETTLED_EVENT,
   SESSION_VIEWED_EVENT,
+  SSH_AUTH_METHODS,
+  SSH_CONNECT_FAILED_EVENT,
+  SSH_CONNECT_SUCCEEDED_EVENT,
+  SSH_EXPORT_EVENT,
+  SSH_FAILURE_CATEGORIES,
+  SSH_FORWARD_DIRECTIONS,
+  SSH_FORWARD_FAILED_EVENT,
+  SSH_FORWARD_STARTED_EVENT,
+  SSH_IMPORT_EVENT,
+  SSH_RECONNECT_EVENT,
+  SSH_RECONNECT_OUTCOMES,
+  SSH_SANDBOX_TERMINAL_EVENT,
+  SSH_SFTP_TRANSFER_EVENT,
   STARTUP_OUTCOMES,
   TERMINAL_PHASE_EVENTS,
+  UX_FAILURE_EVENT,
+  analyticsCarveOutKeys,
+  deriveDenyListCarveOuts,
   type AcceptedPhaseEventName,
   type AnalyticsEventMap,
   type TerminalOutcomeEventName,
@@ -55,12 +85,26 @@ const ALL_EVENT_CONSTANTS = [
   APP_STARTUP_EVENT,
   CLAW_WEATHER_LOCATION_SELECTED_EVENT,
   CLAW_WEATHER_LOCATION_SKIPPED_EVENT,
+  EXTENSION_SIGNED_IN_EVENT,
+  EXTENSION_SIGNED_OUT_EVENT,
+  CONVERSATION_CREATED_EVENT,
+  EXTENSION_ACTIVE_EVENT,
   LOGIN_EVENT,
   LOGOUT_EVENT,
   CONSENT_OUTCOME_EVENT,
   NOTIFICATION_PERMISSION_RESPONDED_EVENT,
   NOTIFICATION_TOKEN_UPDATED_EVENT,
   ORGANIZATION_MEMBER_JOINED_EVENT,
+  SSH_CONNECT_SUCCEEDED_EVENT,
+  SSH_CONNECT_FAILED_EVENT,
+  SSH_RECONNECT_EVENT,
+  SSH_SFTP_TRANSFER_EVENT,
+  SSH_FORWARD_STARTED_EVENT,
+  SSH_FORWARD_FAILED_EVENT,
+  SSH_EXPORT_EVENT,
+  SSH_IMPORT_EVENT,
+  SSH_SANDBOX_TERMINAL_EVENT,
+  UX_FAILURE_EVENT,
   SESSION_CREATE_SETTLED_EVENT,
   PR_OPERATION_SETTLED_EVENT,
   SECURITY_COMMAND_SETTLED_EVENT,
@@ -71,11 +115,21 @@ const ALL_EVENT_CONSTANTS = [
 type ZodDefProbe = {
   type?: string;
   shape?: Record<string, unknown>;
+  options?: readonly z.ZodType[];
   catchall?: { _def?: { type?: string } };
 };
 
 function defOf(schema: z.ZodType): ZodDefProbe {
   return (schema as unknown as { _def: ZodDefProbe })._def;
+}
+
+/** Every strict-object arm of a schema; dual-client schemas are unions of arms. */
+function leafObjectSchemas(schema: z.ZodType): z.ZodType[] {
+  const def = defOf(schema);
+  if (def.type === 'union') {
+    return (def.options ?? []).flatMap(option => leafObjectSchemas(option));
+  }
+  return [schema];
 }
 
 describe('ANALYTICS_EVENT_SCHEMAS', () => {
@@ -88,28 +142,36 @@ describe('ANALYTICS_EVENT_SCHEMAS', () => {
 
   it('defines every schema as a strict object', () => {
     for (const [name, schema] of Object.entries(ANALYTICS_EVENT_SCHEMAS)) {
-      const def = defOf(schema);
-      expect(def.type, `${name} must be an object schema`).toBe('object');
-      // zod v4 represents `.strict()` as a `never` catchall on the object.
-      expect(def.catchall?._def?.type, `${name} must use .strict()`).toBe('never');
+      const leaves = leafObjectSchemas(schema);
+      expect(leaves.length, `${name} must contain an object schema`).toBeGreaterThan(0);
+      for (const leaf of leaves) {
+        const def = defOf(leaf);
+        expect(def.type, `${name} must be an object schema`).toBe('object');
+        // zod v4 represents `.strict()` as a `never` catchall on the object.
+        expect(def.catchall?._def?.type, `${name} must use .strict()`).toBe('never');
+      }
     }
   });
 
   it('rejects unknown keys on every object schema', () => {
     for (const [name, schema] of Object.entries(ANALYTICS_EVENT_SCHEMAS)) {
-      const def = defOf(schema);
-      if (def.type !== 'object' || !def.shape) {
-        continue;
+      const leaves = leafObjectSchemas(schema);
+      expect(leaves.length, `${name} must contain an object schema`).toBeGreaterThan(0);
+      for (const leaf of leaves) {
+        const def = defOf(leaf);
+        if (def.type !== 'object' || !def.shape) {
+          continue;
+        }
+        const shape = def.shape as Record<string, z.ZodType>;
+        const valid = Object.fromEntries(
+          Object.entries(shape).map(([key, value]) => [key, sampleValue(value)])
+        );
+        expect(leaf.safeParse(valid).success, `${name} valid payload`).toBe(true);
+        expect(
+          leaf.safeParse({ ...valid, unexpected_key: 'x' }).success,
+          `${name} must reject unknown keys`
+        ).toBe(false);
       }
-      const shape = def.shape as Record<string, z.ZodType>;
-      const valid = Object.fromEntries(
-        Object.entries(shape).map(([key, value]) => [key, sampleValue(value)])
-      );
-      expect(schema.safeParse(valid).success, `${name} valid payload`).toBe(true);
-      expect(
-        schema.safeParse({ ...valid, unexpected_key: 'x' }).success,
-        `${name} must reject unknown keys`
-      ).toBe(false);
     }
   });
 });
@@ -129,8 +191,15 @@ function sampleValue(schema: z.ZodType): unknown {
       return true;
     case 'number':
       return 0;
-    case 'string':
+    case 'string': {
+      // Prefer the simplest sample that satisfies constraints such as regexes.
+      for (const candidate of ['x', 'usd', 'abc', '']) {
+        if (schema.safeParse(candidate).success) {
+          return candidate;
+        }
+      }
       return 'x';
+    }
     case 'optional': {
       const inner = (schema as unknown as { _def: { innerType: z.ZodType } })._def.innerType;
       return sampleValue(inner);
@@ -182,6 +251,90 @@ describe('phase classification', () => {
   });
 });
 
+describe('message_sent dual-client payload contract', () => {
+  const schema = ANALYTICS_EVENT_SCHEMAS[MESSAGE_SENT_EVENT];
+
+  it('accepts the mobile surface payload', () => {
+    expect(schema.safeParse({ surface: 'cloud-agent' }).success).toBe(true);
+    expect(schema.safeParse({ surface: 'remote-session' }).success).toBe(true);
+  });
+
+  it('accepts the browser extension mode payload', () => {
+    for (const mode of EXTENSION_AGENT_MODES) {
+      expect(schema.safeParse({ mode }).success, `mode=${mode}`).toBe(true);
+    }
+  });
+
+  it('rejects empty, mixed, invalid, unknown, and privacy-prohibited payloads', () => {
+    expect(schema.safeParse({}).success).toBe(false);
+    expect(schema.safeParse({ surface: 'cloud-agent', mode: 'safe' }).success).toBe(false);
+    expect(schema.safeParse({ surface: 'bogus' }).success).toBe(false);
+    expect(schema.safeParse({ mode: 'bogus' }).success).toBe(false);
+    expect(schema.safeParse({ mode: 'safe', unexpected_key: 'x' }).success).toBe(false);
+    expect(schema.safeParse({ surface: 'cloud-agent', email: 'a@b.co' }).success).toBe(false);
+  });
+
+  it('models the payload as a one-of union at the type level', () => {
+    const mobilePayload: AnalyticsEventMap['message_sent'] = { surface: 'cloud-agent' };
+    const extensionPayload: AnalyticsEventMap['message_sent'] = { mode: 'safe' };
+    // @ts-expect-error message_sent requires one client shape, not an empty payload
+    const emptyPayload: AnalyticsEventMap['message_sent'] = {};
+    expect([mobilePayload, extensionPayload, emptyPayload]).toHaveLength(3);
+  });
+});
+
+describe('browser extension event schemas', () => {
+  it('accepts every runtime extension payload', () => {
+    for (const source of EXTENSION_SIGN_IN_SOURCES) {
+      expect(
+        ANALYTICS_EVENT_SCHEMAS[EXTENSION_SIGNED_IN_EVENT].safeParse({ source }).success,
+        `source=${source}`
+      ).toBe(true);
+    }
+    for (const reason of EXTENSION_SIGN_OUT_REASONS) {
+      expect(
+        ANALYTICS_EVENT_SCHEMAS[EXTENSION_SIGNED_OUT_EVENT].safeParse({ reason }).success,
+        `reason=${reason}`
+      ).toBe(true);
+    }
+    expect(ANALYTICS_EVENT_SCHEMAS[CONVERSATION_CREATED_EVENT].safeParse({}).success).toBe(true);
+    expect(
+      ANALYTICS_EVENT_SCHEMAS[CONVERSATION_CREATED_EVENT].safeParse({ mode: 'agents' }).success
+    ).toBe(true);
+    expect(
+      ANALYTICS_EVENT_SCHEMAS[CONVERSATION_CREATED_EVENT].safeParse({ surface: 'cloud-agent' })
+        .success
+    ).toBe(true);
+    expect(ANALYTICS_EVENT_SCHEMAS[EXTENSION_ACTIVE_EVENT].safeParse({}).success).toBe(true);
+  });
+
+  it('rejects invalid enum values, mixed payloads, unknown keys, and privacy keys', () => {
+    const signedInSchema = ANALYTICS_EVENT_SCHEMAS[EXTENSION_SIGNED_IN_EVENT];
+    const signedOutSchema = ANALYTICS_EVENT_SCHEMAS[EXTENSION_SIGNED_OUT_EVENT];
+    const createdSchema = ANALYTICS_EVENT_SCHEMAS[CONVERSATION_CREATED_EVENT];
+    const activeSchema = ANALYTICS_EVENT_SCHEMAS[EXTENSION_ACTIVE_EVENT];
+
+    expect(signedInSchema.safeParse({ source: 'bogus' }).success).toBe(false);
+    expect(signedInSchema.safeParse({ source: 'uts', email: 'a@b.co' }).success).toBe(false);
+    expect(signedOutSchema.safeParse({ reason: 'bogus' }).success).toBe(false);
+    expect(createdSchema.safeParse({ mode: 'bogus' }).success).toBe(false);
+    expect(createdSchema.safeParse({ surface: 'bogus' }).success).toBe(false);
+    expect(createdSchema.safeParse({ surface: 'remote-session' }).success).toBe(false);
+    expect(createdSchema.safeParse({ surface: 'cloud-agent', mode: 'agents' }).success).toBe(false);
+    expect(createdSchema.safeParse({ unexpected_key: 'x' }).success).toBe(false);
+    expect(activeSchema.safeParse({ email: 'a@b.co' }).success).toBe(false);
+  });
+
+  it('keeps conversation_created backward-compatible for both clients at the type level', () => {
+    const mobilePayload: AnalyticsEventMap['conversation_created'] = {
+      surface: 'cloud-agent',
+    };
+    const extensionDefaultPayload: AnalyticsEventMap['conversation_created'] = {};
+    const extensionAgentsPayload: AnalyticsEventMap['conversation_created'] = { mode: 'agents' };
+    expect([mobilePayload, extensionDefaultPayload, extensionAgentsPayload]).toHaveLength(3);
+  });
+});
+
 describe('security intent map', () => {
   it('keys the map by the shared command-type authority', () => {
     expect(new Set(Object.keys(SECURITY_INTENT_FOR_COMMAND_TYPE))).toEqual(
@@ -214,6 +367,15 @@ describe('security intent map', () => {
       start_analysis: 'start_analysis',
       apply_auto_remediation: 'apply_auto_remediation',
     });
+  });
+
+  it('accepts exactly the SECURITY_INTENTS members and rejects other strings', () => {
+    for (const intent of SECURITY_INTENTS) {
+      expect(isSecurityLedgerIntent(intent)).toBe(true);
+    }
+    expect(isSecurityLedgerIntent('manual_sync ')).toBe(false);
+    expect(isSecurityLedgerIntent('unknown')).toBe(false);
+    expect(isSecurityLedgerIntent('')).toBe(false);
   });
 });
 
@@ -298,6 +460,103 @@ describe('organization_member_joined role schema', () => {
   });
 });
 
+describe('SSH client schemas', () => {
+  const sshEvents = [
+    SSH_CONNECT_SUCCEEDED_EVENT,
+    SSH_CONNECT_FAILED_EVENT,
+    SSH_RECONNECT_EVENT,
+    SSH_SFTP_TRANSFER_EVENT,
+    SSH_FORWARD_STARTED_EVENT,
+    SSH_FORWARD_FAILED_EVENT,
+    SSH_EXPORT_EVENT,
+    SSH_IMPORT_EVENT,
+    SSH_SANDBOX_TERMINAL_EVENT,
+  ] as const;
+
+  it('accepts the allowlisted payload for every event', () => {
+    expect(
+      ANALYTICS_EVENT_SCHEMAS[SSH_CONNECT_SUCCEEDED_EVENT].safeParse({
+        category: 'none',
+        authMethod: 'key',
+      }).success
+    ).toBe(true);
+    expect(
+      ANALYTICS_EVENT_SCHEMAS[SSH_CONNECT_FAILED_EVENT].safeParse({
+        category: 'auth_failed',
+        authMethod: 'password',
+      }).success
+    ).toBe(true);
+    expect(
+      ANALYTICS_EVENT_SCHEMAS[SSH_RECONNECT_EVENT].safeParse({ outcome: 'succeeded' }).success
+    ).toBe(true);
+    expect(
+      ANALYTICS_EVENT_SCHEMAS[SSH_SFTP_TRANSFER_EVENT].safeParse({
+        direction: 'upload',
+        outcome: 'failed',
+        category: 'permission_denied',
+      }).success
+    ).toBe(true);
+    expect(
+      ANALYTICS_EVENT_SCHEMAS[SSH_FORWARD_STARTED_EVENT].safeParse({
+        direction: 'local',
+        category: 'none',
+      }).success
+    ).toBe(true);
+    expect(
+      ANALYTICS_EVENT_SCHEMAS[SSH_FORWARD_FAILED_EVENT].safeParse({
+        direction: 'remote',
+        category: 'forwarding',
+      }).success
+    ).toBe(true);
+    expect(
+      ANALYTICS_EVENT_SCHEMAS[SSH_EXPORT_EVENT].safeParse({
+        outcome: 'completed',
+        category: 'none',
+      }).success
+    ).toBe(true);
+    expect(
+      ANALYTICS_EVENT_SCHEMAS[SSH_IMPORT_EVENT].safeParse({
+        outcome: 'failed',
+        category: 'invalid_export',
+      }).success
+    ).toBe(true);
+    expect(
+      ANALYTICS_EVENT_SCHEMAS[SSH_SANDBOX_TERMINAL_EVENT].safeParse({ outcome: 'connected' })
+        .success
+    ).toBe(true);
+  });
+
+  it('cannot carry free text in any property', () => {
+    const freeText = 'user@host:/home/user cat secrets';
+    for (const name of sshEvents) {
+      const schema = ANALYTICS_EVENT_SCHEMAS[name];
+      const shape = (defOf(schema).shape ?? {}) as Record<string, z.ZodType>;
+      const valid = Object.fromEntries(
+        Object.entries(shape).map(([key, value]) => [key, sampleValue(value)])
+      );
+      expect(schema.safeParse(valid).success, `${name} valid payload`).toBe(true);
+      for (const key of Object.keys(shape)) {
+        expect(
+          schema.safeParse({ ...valid, [key]: freeText }).success,
+          `${name}.${key} must reject free text`
+        ).toBe(false);
+      }
+      for (const extra of ['host', 'username', 'path', 'command']) {
+        expect(
+          schema.safeParse({ ...valid, [extra]: freeText }).success,
+          `${name}.${extra} must be unknown`
+        ).toBe(false);
+      }
+    }
+  });
+
+  it('keeps every SSH enum closed to the shared allowlists', () => {
+    expect(new Set(SSH_FAILURE_CATEGORIES).size).toBe(SSH_FAILURE_CATEGORIES.length);
+    expect(new Set(SSH_RECONNECT_OUTCOMES).size).toBe(SSH_RECONNECT_OUTCOMES.length);
+    expect(new Set(SSH_FORWARD_DIRECTIONS)).toEqual(new Set(['local', 'remote']));
+  });
+});
+
 describe('app_startup validation', () => {
   const startupSchema = ANALYTICS_EVENT_SCHEMAS[APP_STARTUP_EVENT];
 
@@ -379,6 +638,108 @@ describe('app_startup validation', () => {
   it('rejects non-numeric timing values', () => {
     expect(startupSchema.safeParse({ outcome: 'app', auth_ready: 'slow' }).success).toBe(false);
     expect(startupSchema.safeParse({ outcome: 'app', splash_hidden: true }).success).toBe(false);
+  });
+});
+
+describe('ux_failure and enriched purchase failure schemas', () => {
+  it('accepts bounded ux_failure and rejects free text / unknown keys', () => {
+    const schema = ANALYTICS_EVENT_SCHEMAS[UX_FAILURE_EVENT];
+    expect(schema.safeParse({ surface: 'web', code: 'save_failed' }).success).toBe(true);
+    expect(
+      schema.safeParse({ surface: 'web', code: 'network', flow: 'checkout', step: 'submit' })
+        .success
+    ).toBe(true);
+    expect(
+      schema.safeParse({ surface: 'web', code: 'network', flow: 'checkout', step: 'submit-1' })
+        .success
+    ).toBe(false);
+    expect(schema.safeParse({ surface: 'web', code: 'user@example.com failed' }).success).toBe(
+      false
+    );
+    expect(schema.safeParse({ surface: 'web', code: 'generic', flow: 'Bad Flow!' }).success).toBe(
+      false
+    );
+    expect(
+      schema.safeParse({ surface: 'web', code: 'generic', message: 'free text' }).success
+    ).toBe(false);
+  });
+
+  it('keeps empty kilo_pass_purchase_failed valid and accepts optional bounded fields', () => {
+    const schema = ANALYTICS_EVENT_SCHEMAS[KILO_PASS_PURCHASE_FAILED_EVENT];
+    expect(schema.safeParse({}).success).toBe(true);
+    expect(
+      schema.safeParse({ reason: 'payment_declined', step: 'payment_sheet', duration_ms: 1200 })
+        .success
+    ).toBe(true);
+    expect(schema.safeParse({ reason: 'card 4242 declined for user@example.com' }).success).toBe(
+      false
+    );
+    expect(schema.safeParse({ duration_ms: -1 }).success).toBe(false);
+  });
+});
+
+describe('kilo_pass_purchase_completed dual-client payload contract', () => {
+  const schema = ANALYTICS_EVENT_SCHEMAS[KILO_PASS_PURCHASE_COMPLETED_EVENT];
+  const stripePayload = {
+    channel: 'stripe',
+    tier: 'tier_19',
+    cadence: 'monthly',
+    purchase_kind: 'initial',
+    amount_paid_usd: 19,
+    currency: 'usd',
+    livemode: true,
+  } as const;
+
+  it('accepts the empty mobile payload and the Stripe web payload', () => {
+    expect(schema.safeParse({}).success).toBe(true);
+    expect(schema.safeParse(stripePayload).success).toBe(true);
+    for (const tier of KILO_PASS_TIERS) {
+      expect(schema.safeParse({ ...stripePayload, tier }).success, `tier=${tier}`).toBe(true);
+    }
+    for (const cadence of KILO_PASS_CADENCES) {
+      expect(schema.safeParse({ ...stripePayload, cadence }).success, `cadence=${cadence}`).toBe(
+        true
+      );
+    }
+    for (const purchaseKind of KILO_PASS_PURCHASE_KINDS) {
+      expect(
+        schema.safeParse({ ...stripePayload, purchase_kind: purchaseKind }).success,
+        `purchase_kind=${purchaseKind}`
+      ).toBe(true);
+    }
+    expect(schema.safeParse({ ...stripePayload, amount_paid_usd: 0 }).success).toBe(true);
+  });
+
+  it('rejects mixed, partial, unknown-key, negative, non-finite, and invalid-currency payloads', () => {
+    expect(schema.safeParse({ ...stripePayload, source: 'browser' }).success).toBe(false);
+    expect(schema.safeParse({ channel: 'stripe' }).success).toBe(false);
+    expect(schema.safeParse({ ...stripePayload, unexpected_key: 'x' }).success).toBe(false);
+    expect(schema.safeParse({ ...stripePayload, amount_paid_usd: -1 }).success).toBe(false);
+    expect(schema.safeParse({ ...stripePayload, amount_paid_usd: Number.NaN }).success).toBe(false);
+    expect(
+      schema.safeParse({ ...stripePayload, amount_paid_usd: Number.POSITIVE_INFINITY }).success
+    ).toBe(false);
+    for (const currency of ['USD', 'us', 'usd1', 'us dollars']) {
+      expect(schema.safeParse({ ...stripePayload, currency }).success, currency).toBe(false);
+    }
+  });
+
+  it('models both client payloads at the type level', () => {
+    const mobilePayload: AnalyticsEventMap['kilo_pass_purchase_completed'] = {};
+    const webPayload: AnalyticsEventMap['kilo_pass_purchase_completed'] = stripePayload;
+    expect([mobilePayload, webPayload]).toHaveLength(2);
+  });
+});
+
+describe('claw_weather_location_selected payload contract', () => {
+  const schema = ANALYTICS_EVENT_SCHEMAS[CLAW_WEATHER_LOCATION_SELECTED_EVENT];
+
+  it('accepts the browser and text source values and rejects drift', () => {
+    expect(schema.safeParse({ source: 'browser' }).success).toBe(true);
+    expect(schema.safeParse({ source: 'text' }).success).toBe(true);
+    expect(schema.safeParse({}).success).toBe(false);
+    expect(schema.safeParse({ source: 'gps' }).success).toBe(false);
+    expect(schema.safeParse({ source: 'browser', location: 'Berlin' }).success).toBe(false);
   });
 });
 
@@ -475,14 +836,60 @@ describe('privacy deny-list', () => {
     }
   });
 
-  it('walks every schema property key and finds none prohibited', () => {
+  it('rejects the SSH credential-kind key unless the event declares it', () => {
+    for (const key of ['auth_method', 'authMethod', 'Auth_Method']) {
+      expect(isProhibitedPropertyKey(key), key).toBe(true);
+      expect(isProhibitedPropertyKey(key, analyticsCarveOutKeys(SSH_CONNECT_SUCCEEDED_EVENT))).toBe(
+        false
+      );
+    }
+  });
+
+  it('derives the carve-outs from the schemas that declare them', () => {
+    expect([...ANALYTICS_DENY_LIST_CARVE_OUTS.keys()]).toEqual([
+      SSH_CONNECT_SUCCEEDED_EVENT,
+      SSH_CONNECT_FAILED_EVENT,
+    ]);
+    for (const name of [SSH_CONNECT_SUCCEEDED_EVENT, SSH_CONNECT_FAILED_EVENT]) {
+      expect([...analyticsCarveOutKeys(name)]).toEqual(['auth_method']);
+    }
+    for (const name of [SESSION_VIEWED_EVENT, SSH_RECONNECT_EVENT, APP_STARTUP_EVENT]) {
+      expect(analyticsCarveOutKeys(name).size).toBe(0);
+    }
+  });
+
+  it('carves out a denied key only when its schema is a closed enum', () => {
+    const open = 'ssh_connect_open_text';
+    const carveOuts = deriveDenyListCarveOuts({
+      [SSH_CONNECT_SUCCEEDED_EVENT]: z
+        .object({
+          category: z.enum(SSH_FAILURE_CATEGORIES),
+          authMethod: z.enum(SSH_AUTH_METHODS),
+        })
+        .strict(),
+      [open]: z.object({ authMethod: z.string() }).strict(),
+    });
+
+    expect([...carveOuts.keys()]).toEqual([SSH_CONNECT_SUCCEEDED_EVENT]);
+    expect([...(carveOuts.get(SSH_CONNECT_SUCCEEDED_EVENT) ?? [])]).toEqual(['auth_method']);
+    expect(carveOuts.has(open)).toBe(false);
+
+    const textPayload = { authMethod: 'free text, not an auth method' };
+    expect(redactProhibitedProperties(textPayload, carveOuts.get(open))).toEqual({});
+  });
+
+  it('walks every schema property key and finds none prohibited beyond its carve-outs', () => {
     for (const [name, schema] of Object.entries(ANALYTICS_EVENT_SCHEMAS)) {
-      const def = defOf(schema);
-      if (def.type !== 'object' || !def.shape) {
-        continue;
-      }
-      for (const key of Object.keys(def.shape)) {
-        expect(isProhibitedPropertyKey(key), `${name}.${key}`).toBe(false);
+      for (const leaf of leafObjectSchemas(schema)) {
+        const def = defOf(leaf);
+        if (def.type !== 'object' || !def.shape) {
+          continue;
+        }
+        for (const key of Object.keys(def.shape)) {
+          expect(isProhibitedPropertyKey(key, analyticsCarveOutKeys(name)), `${name}.${key}`).toBe(
+            false
+          );
+        }
       }
     }
   });
@@ -525,6 +932,8 @@ describe('privacy deny-list', () => {
       repo_count: 3,
       duration_ms: 42,
       event_uuid: 'abc',
+      auth_method: 'password',
+      authMethod: 'password',
     };
     const copy = { ...input };
 
@@ -536,5 +945,17 @@ describe('privacy deny-list', () => {
       event_uuid: 'abc',
     });
     expect(input).toEqual(copy);
+  });
+
+  it('keeps auth_method only for an event whose schema declares it', () => {
+    const payload = { authMethod: 'password' as const, category: 'none' as const };
+
+    expect(
+      redactProhibitedProperties(payload, analyticsCarveOutKeys(SSH_CONNECT_SUCCEEDED_EVENT))
+    ).toEqual(payload);
+    expect(redactProhibitedProperties(payload)).toEqual({ category: 'none' });
+    expect(
+      redactProhibitedProperties(payload, analyticsCarveOutKeys(SESSION_VIEWED_EVENT))
+    ).toEqual({ category: 'none' });
   });
 });

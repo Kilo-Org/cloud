@@ -118,12 +118,16 @@ export async function createOpenAiChatGptSealingKey(
 /** The payload column of a connection write. */
 export function sealOpenAiChatGptConnection(
   connection: OpenAiChatGptConnection,
-  sealingKey: OpenAiChatGptSealingKey
+  sealingKey: OpenAiChatGptSealingKey,
+  options: { terminalFailureForKeyId?: string } = {}
 ): { encrypted_connection_envelope: OpenAiChatGptConnectionEnvelope } {
   return {
     encrypted_connection_envelope: {
       ...encryptByokWithDataKey(JSON.stringify(connection), sealingKey.dataKey),
       key_id: sealingKey.keyId,
+      ...(options.terminalFailureForKeyId === undefined
+        ? {}
+        : { terminal_failure_for_key_id: options.terminalFailureForKeyId }),
     },
   };
 }

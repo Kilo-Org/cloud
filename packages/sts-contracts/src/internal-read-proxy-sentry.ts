@@ -1,7 +1,10 @@
 import { z } from 'zod';
 import { InternalReadProxyServiceErrorSchema } from './internal-read-proxy';
+import internalReadProxyCliContract from './internal-read-proxy-cli';
 
-export const SentryCursorSchema = z.string().regex(/^\d{1,20}:\d{1,20}:[01]$/);
+export const SentryCursorSchema = z
+  .string()
+  .regex(new RegExp(internalReadProxyCliContract.cursors.sentry));
 /**
  * Server-owned Sentry project allowlist for the fixed org: the IRP credential must never act as
  * an org-wide read key for caller-chosen projects. Every caller-supplied slug (issue list
@@ -33,10 +36,15 @@ const Window = {
   start: z.iso.datetime().optional(),
   end: z.iso.datetime().optional(),
 };
-const SENTRY_WINDOW_MAX_MS = 90 * 24 * 60 * 60 * 1000;
+const SENTRY_WINDOW_MAX_DAYS = internalReadProxyCliContract.bounds.sentry.maxWindowDays;
+const SENTRY_WINDOW_MAX_MS = SENTRY_WINDOW_MAX_DAYS * 24 * 60 * 60 * 1000;
 
 function refineSentryWindow(
-  value: { start?: string; end?: string; statsPeriod?: string },
+  value: {
+    start?: string | undefined;
+    end?: string | undefined;
+    statsPeriod?: string | undefined;
+  },
   ctx: z.RefinementCtx
 ): void {
   const hasStart = value.start !== undefined;
@@ -64,7 +72,7 @@ function refineSentryWindow(
     } else if (endMs - startMs > SENTRY_WINDOW_MAX_MS) {
       ctx.addIssue({
         code: 'custom',
-        message: 'start and end window exceeds 90 days',
+        message: `start and end window exceeds ${SENTRY_WINDOW_MAX_DAYS} days`,
         path: ['end'],
       });
     }
@@ -72,7 +80,14 @@ function refineSentryWindow(
 }
 
 const Cursor = { cursor: SentryCursorSchema.optional() };
-const Limit = { limit: z.number().int().min(1).max(100).optional() };
+const Limit = {
+  limit: z
+    .number()
+    .int()
+    .min(internalReadProxyCliContract.bounds.sentry.minLimit)
+    .max(internalReadProxyCliContract.bounds.sentry.maxLimit)
+    .optional(),
+};
 
 const SENTRY_ALLOWED_QUERY_KEYS: Readonly<Record<string, true>> = {
   is: true,
@@ -107,7 +122,8 @@ function readQuotedSegment(
   while (i < query.length) {
     if (query[i] === '"') {
       const nextIndex = i + 1;
-      if (nextIndex < query.length && !/\s/.test(query[nextIndex]) && query[nextIndex] !== ')') {
+      const next = query[nextIndex];
+      if (next !== undefined && !/\s/.test(next) && next !== ')') {
         return null;
       }
       return { segment: query.slice(start, nextIndex), nextIndex };
@@ -121,7 +137,9 @@ function parseSentryQueryTerms(query: string): string[] | null {
   const tokens: string[] = [];
   let i = 0;
   while (i < query.length) {
-    while (i < query.length && (/\s/.test(query[i]) || query[i] === '(' || query[i] === ')')) {
+    while (i < query.length) {
+      const ch = query[i];
+      if (ch === undefined || !(/\s/.test(ch) || ch === '(' || ch === ')')) break;
       i += 1;
     }
     if (i >= query.length) break;
@@ -133,20 +151,19 @@ function parseSentryQueryTerms(query: string): string[] | null {
       continue;
     }
     let token = '';
-    let seenColon = false;
     while (i < query.length) {
       const ch = query[i];
-      if (/\s/.test(ch) || ch === '(' || ch === ')') break;
+      if (ch === undefined || /\s/.test(ch) || ch === '(' || ch === ')') break;
       if (ch === '"') {
-        // Quotes may open ONLY immediately after `key:`; reject mid-value or stray quotes.
-        if (!seenColon || !token.endsWith(':')) return null;
+        // Quotes may open ONLY immediately after the first `key:`; reject mid-value quotes.
+        const firstColon = token.indexOf(':');
+        if (firstColon === -1 || firstColon !== token.length - 1) return null;
         const quoted = readQuotedSegment(query, i);
         if (quoted === null) return null;
         token += quoted.segment;
         i = quoted.nextIndex;
         break;
       }
-      if (ch === ':') seenColon = true;
       token += ch;
       i += 1;
     }
@@ -156,18 +173,41 @@ function parseSentryQueryTerms(query: string): string[] | null {
 }
 
 export function isAllowedSentryQuery(query: string): boolean {
+  // Printable ASCII only: Sentry's Python parser also splits on U+001C-U+001F and U+0085, which
+  // JavaScript's `\s` does not match, so one term here could hide a second key there.
+  if (!/^[\x20-\x7e]*$/.test(query)) return false;
   // Reject backslashes outright so no escape-grammar differential with Sentry's parser can hide a key.
   if (query.includes('\\')) return false;
   const tokens = parseSentryQueryTerms(query);
   if (tokens === null) return false;
-  for (const raw of tokens) {
-    if (raw.startsWith('"')) continue;
+  for (let index = 0; index < tokens.length; index += 1) {
+    const raw = tokens[index];
+    if (raw === undefined) return false;
+    if (raw === 'AND' || raw === 'OR') {
+      const previous = tokens[index - 1];
+      const next = tokens[index + 1];
+      if (
+        previous === undefined ||
+        next === undefined ||
+        previous === 'AND' ||
+        previous === 'OR' ||
+        next === 'AND' ||
+        next === 'OR'
+      ) {
+        return false;
+      }
+      continue;
+    }
+    // Standalone quoted strings and unquoted colon-free terms are free-text searches. Sentry
+    // evaluates them against unredacted issue and event text before response scrubbing.
+    if (raw.startsWith('"')) return false;
     const stripped = raw.replace(/^[!+-]+/, '');
     const colon = stripped.indexOf(':');
-    if (colon === -1) continue;
+    if (colon === -1) return false;
     const key = stripped.slice(0, colon).toLowerCase();
     if (key.length === 0) return false;
     const value = stripped.slice(colon + 1);
+    if (value.length === 0) return false;
     if (
       (value.includes('[') || value.includes(']')) &&
       !/^\[(?:[^[\]":,]+(?:,[^[\]":,]+)*)?\]$/.test(value)

@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  isBootstrapShellReady,
   resolveBootstrapDecision,
   shouldAnnounceContentReady,
   shouldShowBootstrapLoading,
@@ -180,6 +181,37 @@ describe('resolveBootstrapDecision tag', () => {
     expect(resolveBootstrapDecision({ ...ready, languageReloadFailed: true }).tag).toBe(
       'settle-language-error'
     );
+  });
+});
+
+describe('isBootstrapShellReady', () => {
+  it('is true only when the decision settles the app', () => {
+    expect(isBootstrapShellReady(ready)).toBe(true);
+  });
+
+  it('is false for every earlier bootstrap branch', () => {
+    const notReady = [
+      { languageReloadFailed: true },
+      { isLoading: true },
+      { updateRequired: true },
+      { updateRequired: true, inForceUpdate: true },
+      { inForceUpdate: true },
+      { restoreFailed: true },
+      { hasToken: false },
+      { hasToken: false, inAuthGroup: true },
+      { userIdError: true },
+      { consentCheckError: true },
+      { userIdLoading: true },
+      { consentChecked: false },
+      { needsConsent: true },
+      { needsConsent: true, onConsentRoute: true },
+      { needsConsent: true, onLegalRoute: true },
+      { onConsentRoute: true, onConsentReviewRoute: false },
+      { inAuthGroup: true },
+    ];
+    for (const input of notReady) {
+      expect(isBootstrapShellReady({ ...ready, ...input })).toBe(false);
+    }
   });
 });
 

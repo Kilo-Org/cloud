@@ -3,6 +3,7 @@ import { createTRPCClient } from '@trpc/client';
 import { expect, it, vi } from 'vitest';
 
 import { bumpAuthEpoch, currentAuthEpoch } from './auth-epoch';
+import { setSignOutActive } from './sign-out-state';
 import { ORGANIZATIONS_SCOPE, PROFILE_SCOPE } from './uts-config';
 import { createMobileUtsTrpcLink } from './uts-trpc';
 
@@ -82,6 +83,40 @@ it('never batches different scopes or dispatches unsupported tRPC procedures', a
   bumpAuthEpoch();
   await expect(client.user.getMe.query(undefined, { context })).rejects.toThrow();
   expect(deps.fetch).not.toHaveBeenCalled();
+});
+
+it('lets delivery cleanup procedures use the leaving grant during sign-out', async () => {
+  const client = createTRPCClient<MobileRouter>({
+    links: [createMobileUtsTrpcLink(deps.fetch, new Set())],
+  });
+  deps.fetch.mockImplementation(async () => {
+    await Promise.resolve();
+    return Response.json([{ result: { data: { success: true } } }]);
+  });
+  deps.mobileAccessToken.mockResolvedValue('leaving-credential');
+  const epoch = currentAuthEpoch();
+  setSignOutActive(true);
+  try {
+    await client.user.unregisterActivityToken.mutate(
+      { registrations: [{ id: 'row-1', updatedAt: '1' }] },
+      { context: { mobileAuthEpoch: epoch } }
+    );
+    expect(deps.mobileAccessToken).toHaveBeenCalledWith(
+      'kilo-api:delivery.manage',
+      expect.any(String),
+      epoch,
+      { allowSignOutTeardown: true }
+    );
+    expect(deps.fetch).toHaveBeenCalledTimes(1);
+
+    deps.fetch.mockClear();
+    await expect(
+      client.user.getMe.query(undefined, { context: { mobileAuthEpoch: epoch } })
+    ).rejects.toThrow();
+    expect(deps.fetch).not.toHaveBeenCalled();
+  } finally {
+    setSignOutActive(false);
+  }
 });
 
 it('mints a personal token for an organization procedure', async () => {

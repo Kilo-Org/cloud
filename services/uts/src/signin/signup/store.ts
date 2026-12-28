@@ -1,9 +1,13 @@
-import { UtsOAuthProviderSchema } from '@kilocode/uts-contracts';
+import {
+  UTS_PENDING_SIGNUP_LIFETIME_SECONDS,
+  UTS_SIGN_IN_PROVIDERS,
+} from '@kilocode/uts-contracts';
 import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { UtsDb } from '../../db/client';
-import { signInPendingSignups } from '../../db/schema';
+import { SIGN_UP_METHODS, signInPendingSignups } from '../../db/schema';
 import { randomCredential, sha256 } from '../../token/credentials';
+import { loggedOutUpstream } from '../providers/backchannel-logout-markers';
 import {
   type SsoDecision,
   bytes,
@@ -11,6 +15,7 @@ import {
   dbInputError,
   signInWithMethod,
 } from '../identity-settlement';
+import { lockReplacedSession } from '../../bff/session-end';
 import type {
   BeginSignUpInput,
   CompleteSignUpInput,
@@ -24,11 +29,8 @@ const now = sql<string>`now()`;
 const p = signInPendingSignups;
 
 /** The providers the table's enum admits for a pending sign-up. */
-const SignUpProviderSchema = z.union([
-  UtsOAuthProviderSchema,
-  z.literal('workos'),
-  z.literal('email'),
-]);
+const SignUpProviderSchema = z.enum(UTS_SIGN_IN_PROVIDERS);
+const SignUpMethodSchema = z.enum(SIGN_UP_METHODS);
 
 function signUpProvider(value: string): SignUpProvider {
   return SignUpProviderSchema.parse(value);
@@ -36,7 +38,8 @@ function signUpProvider(value: string): SignUpProvider {
 
 /** The three session methods a pending sign-up records; the table's check admits no other. */
 function signUpMethod(value: string): SignUpMethod {
-  if (value === 'oauth' || value === 'email_code' || value === 'email_link') return value;
+  const parsed = SignUpMethodSchema.safeParse(value);
+  if (parsed.success) return parsed.data;
   throw new Error('a pending sign-up holds a sign-up method');
 }
 
@@ -44,12 +47,26 @@ function signUpMethod(value: string): SignUpMethod {
  * Starts a pending sign-up: one row carrying the proven identity the card will create an account
  * for, one admission id (the Web user id the create will make), and the hash of the browser's
  * binder secret. The row lives 10 minutes; the cookie and the row are the only proof of the
- * identity, so a POST cannot choose whose account it creates.
+ * identity, so a POST cannot choose whose account it creates. Null when OpenAI logged this sign-in
+ * out before it could be parked; an OpenAI sign-up needs a transaction, which holds that answer.
  */
 export async function beginSignUp(
   tx: UtsDb,
   input: BeginSignUpInput
-): Promise<{ id: string; secret: string }> {
+): Promise<{ id: string; secret: string } | null> {
+  if (
+    input.provider === 'openai' &&
+    input.providerIssuer != null &&
+    input.clientId !== null &&
+    (await loggedOutUpstream(tx, {
+      issuer: input.providerIssuer,
+      clientId: input.clientId,
+      subject: input.subject,
+      sid: input.providerSid ?? null,
+      startedAt: input.flowStartedAt,
+    }))
+  )
+    return null;
   const secret = randomCredential();
   // Only the app-owned columns: the database's `created_at` keeps its default, and no statement
   // may name it or `consumed_at`, which the app role cannot insert.
@@ -63,13 +80,13 @@ export async function beginSignUp(
       ${col(p.emailProven)}, ${col(p.method)}, ${col(p.turnstilePassed)}, ${col(p.clientId)},
       ${col(p.hostedDomain)}, ${col(p.name)}, ${col(p.imageUrl)}, ${col(p.returnTo)},
       ${col(p.cookieHash)}, ${col(p.vercelJa4)}, ${col(p.providerIssuer)}, ${col(p.providerSid)},
-      ${col(p.expiresAt)})
+      ${col(p.provenAuthTime)}, ${col(p.expiresAt)})
     values (${crypto.randomUUID()}, ${input.provider}, ${input.subject}, ${input.email},
       ${input.emailProven}, ${input.method}, ${input.turnstilePassed}, ${input.clientId},
       ${input.hostedDomain}, ${input.name}, ${input.imageUrl}, ${input.returnTo},
       ${bytes(await sha256(secret))}, ${input.vercelJa4 ?? null},
       ${hasProviderSid ? input.providerIssuer : null}, ${hasProviderSid ? input.providerSid : null},
-      now() + interval '10 minutes')
+      ${input.provenAuthTime?.toISOString() ?? null}, now() + make_interval(secs => ${UTS_PENDING_SIGNUP_LIFETIME_SECONDS}))
     returning ${col(p.id)}
   `);
   const row = inserted.rows[0];
@@ -145,6 +162,8 @@ export async function completeSignUp(
       clientId: p.clientId,
       providerIssuer: p.providerIssuer,
       providerSid: p.providerSid,
+      createdAt: p.createdAt,
+      provenAuthTime: p.provenAuthTime,
     })
     .from(p)
     .where(
@@ -157,7 +176,12 @@ export async function completeSignUp(
     )
     .for('update');
   if (row === undefined) return { outcome: 'expired' };
+  // After locking the parked row FOR UPDATE and before `signInWithMethod` takes account/session
+  // locks: matches `applyBackchannelLogout`'s `sign_in_pending_signups -> subject -> accounts`
+  // order so a concurrent OpenAI logout cannot deadlock against a browser with a live session.
+  await lockReplacedSession(tx, input.replacedSessionTokenHash, sso);
   const method = signUpMethod(row.method);
+  const provenAuthTime = method === 'oauth' ? row.provenAuthTime : row.createdAt;
   const providerSession =
     row.providerIssuer !== null && row.clientId !== null && row.providerSid !== null
       ? { issuer: row.providerIssuer, clientId: row.clientId, sid: row.providerSid }
@@ -168,7 +192,12 @@ export async function completeSignUp(
       environment: input.environment,
       network: input.network,
       sessionTokenHash: input.sessionTokenHash,
+      ...(input.replacedSessionTokenHash === undefined
+        ? {}
+        : { replacedSessionTokenHash: input.replacedSessionTokenHash }),
       ...(providerSession === undefined ? {} : { providerSession }),
+      // The user was proved before the card opened, not when it is submitted.
+      ...(provenAuthTime === null ? {} : { provenAuthTime: new Date(provenAuthTime) }),
     },
     {
       provider: row.provider,

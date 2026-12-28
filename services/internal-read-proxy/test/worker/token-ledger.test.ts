@@ -6,9 +6,20 @@ import {
   type AuditEvent,
 } from '@kilocode/sts-contracts';
 import { env, runInDurableObject } from 'cloudflare:test';
+import { and, desc, eq, gt, isNull } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { describe, expect, it } from 'vitest';
-import { buildTokenHistoryBatchQuery, readAllowedGrants, sha256Hex } from '../../src/token-ledger';
+import auditMigrations from '../../drizzle.audit/migrations';
+import tokenLedgerMigrations from '../../drizzle.token-ledger/migrations';
+import { DB_MAX_HARD_BUDGET_MS } from '../../src/db/query';
+import {
+  buildActiveTokensForRevocationSweepQuery,
+  buildTokenHistoryBatchQuery,
+  IN_FLIGHT_LEASE_TTL_MS,
+  LEASE_HARD_DEADLINE_MARGIN_MS,
+  readAllowedGrants,
+  sha256Hex,
+} from '../../src/token-ledger';
 import * as tokenLedgerSchema from '../../src/token-ledger/sqlite-schema';
 
 function ledgerStub(name: string) {
@@ -203,6 +214,171 @@ describe('TokenLedgerDO', () => {
         })
       ).status
     ).toBe('ok');
+  });
+
+  it('throttles last_used_at updates on authenticated requests but records first use and later intervals', async () => {
+    const stub = ledgerStub('test-ledger-last-used');
+    const now = Date.UTC(2026, 11, 10, 12, 30, 0);
+    const lastUsedAtOf = (tokenId: string) =>
+      runInDurableObject(stub, (_inst, state) => {
+        const rows = state.storage.sql
+          .exec<{ tokenId: string; lastUsedAt: number | null }>(
+            'SELECT token_id AS tokenId, last_used_at AS lastUsedAt FROM read_proxy_token'
+          )
+          .toArray();
+        return rows.find(row => row.tokenId === tokenId)?.lastUsedAt ?? null;
+      });
+
+    const minted = await stub.mint({
+      subject: 'user-last-used',
+      service: 'db',
+      name: 'Last Used',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: now,
+    });
+    if (minted.status !== 'minted') throw new Error('expected minted');
+    const tokenId = minted.summary.tokenId;
+    const tokenHash = await sha256Hex(minted.token);
+    expect(await lastUsedAtOf(tokenId)).toBeNull();
+
+    // Unauthenticated requests do not touch last_used_at.
+    expect(
+      await stub.authenticateAndConsumeRate({
+        tokenHash: '0'.repeat(64),
+        service: 'db',
+        nowMs: now + 500,
+      })
+    ).toEqual({ status: 'unauthorized' });
+    expect(await lastUsedAtOf(tokenId)).toBeNull();
+
+    // First authenticated use persists immediately.
+    expect(
+      (
+        await stub.authenticateAndConsumeRate({
+          tokenHash,
+          service: 'db',
+          nowMs: now + 1_000,
+        })
+      ).status
+    ).toBe('ok');
+    expect(await lastUsedAtOf(tokenId)).toBe(now + 1_000);
+
+    // Subsequent requests inside the throttling interval skip the update.
+    expect(
+      (
+        await stub.authenticateAndConsumeRate({
+          tokenHash,
+          service: 'db',
+          nowMs: now + 10_000,
+        })
+      ).status
+    ).toBe('ok');
+    expect(await lastUsedAtOf(tokenId)).toBe(now + 1_000);
+
+    // A request exactly at lastUsedAt + interval advances it again.
+    expect(
+      (
+        await stub.authenticateAndConsumeRate({
+          tokenHash,
+          service: 'db',
+          nowMs: now + 61_000,
+        })
+      ).status
+    ).toBe('ok');
+    expect(await lastUsedAtOf(tokenId)).toBe(now + 61_000);
+
+    // The warm-path admission RPC throttles identically.
+    const mintedAdmit = await stub.mint({
+      subject: 'user-last-used-admit',
+      service: 'db',
+      name: 'Last Used Admit',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: now,
+    });
+    if (mintedAdmit.status !== 'minted') throw new Error('expected minted');
+    const admitTokenId = mintedAdmit.summary.tokenId;
+    const admitBase = {
+      tokenHash: await sha256Hex(mintedAdmit.token),
+      service: 'db' as const,
+      expectedTokenId: admitTokenId,
+      expectedSubject: 'user-last-used-admit',
+      expectedPermissionGeneration: 1,
+      verifiedPermissionGeneration: 1,
+    };
+    const admitOnce = async (nowMs: number) => {
+      const result = await stub.authenticateAdmitAndConfirm({
+        ...admitBase,
+        nowMs,
+        verifiedAtMs: nowMs,
+      });
+      expect(result.status).toBe('acquired');
+      if (result.status === 'acquired') {
+        await stub.releaseConcurrencyLease({
+          subject: 'user-last-used-admit',
+          leaseId: result.leaseId,
+          service: 'db',
+          nowMs,
+        });
+      }
+    };
+    expect(await lastUsedAtOf(admitTokenId)).toBeNull();
+    await admitOnce(now + 2_000);
+    expect(await lastUsedAtOf(admitTokenId)).toBe(now + 2_000);
+    await admitOnce(now + 20_000);
+    expect(await lastUsedAtOf(admitTokenId)).toBe(now + 2_000);
+    await admitOnce(now + 62_000);
+    expect(await lastUsedAtOf(admitTokenId)).toBe(now + 62_000);
+  });
+
+  it('coalesces feed watermark writes within the interval while preserving coverage-gap enforcement', async () => {
+    const stub = ledgerStub('test-ledger-watermark-coalesce');
+    const now = Date.UTC(2026, 11, 10, 12, 45, 0);
+    const watermarkOf = (tokenId: string) =>
+      runInDurableObject(stub, (_inst, state) =>
+        state.storage.kv.get<number>(`feed_verified:${tokenId}`)
+      );
+    const sweepOk = (tokenId: string, verifiedAtMs: number) =>
+      stub.applyFeedSweepBatch({
+        service: 'db',
+        checks: [{ tokenId, kind: 'ok', verifiedAtMs }],
+        nowMs: verifiedAtMs,
+      });
+
+    const minted = await stub.mint({
+      subject: 'user-wm-coalesce',
+      service: 'db',
+      name: 'WM Coalesce',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: now,
+    });
+    if (minted.status !== 'minted') throw new Error('expected minted');
+    const tokenId = minted.summary.tokenId;
+    expect(await watermarkOf(tokenId)).toBeUndefined();
+
+    // First verified check persists the watermark immediately.
+    expect(await sweepOk(tokenId, now + 5_000)).toEqual({ revoked: 0 });
+    expect(await watermarkOf(tokenId)).toBe(now + 5_000);
+
+    // Checks within the interval skip KV writes.
+    expect(await sweepOk(tokenId, now + 20_000)).toEqual({ revoked: 0 });
+    expect(await watermarkOf(tokenId)).toBe(now + 5_000);
+
+    // A check at stored + interval advances the watermark.
+    expect(await sweepOk(tokenId, now + 65_000)).toEqual({ revoked: 0 });
+    expect(await watermarkOf(tokenId)).toBe(now + 65_000);
+
+    // Coverage gaps remain fail-closed and revoke, even after coalescing.
+    expect(await sweepOk(tokenId, now + 65_000 + 60 * 60 * 1000 + 1)).toEqual({ revoked: 1 });
+    expect(
+      await stub.authenticateAndConsumeRate({
+        tokenHash: await sha256Hex(minted.token),
+        service: 'db',
+        nowMs: now + 65_000,
+      })
+    ).toEqual({ status: 'unauthorized' });
   });
 
   it('deletes feed coverage watermarks on management revocation and alarm expiry pruning', async () => {
@@ -412,12 +588,12 @@ describe('TokenLedgerDO', () => {
         nowMs: now + 3_000,
       })
     ).toEqual({ status: 'rate_limited', retryAfterSeconds: 2 });
-    // Watermark was recorded by the successful admissions.
+    // Watermark is recorded by the first successful admission and coalesced within the interval.
     expect(
       await runInDurableObject(stub, (_inst, state) =>
         state.storage.kv.get<number>(`feed_verified:${m1.summary.tokenId}`)
       )
-    ).toBe(now + 3_000);
+    ).toBe(now + 1_000);
     if (a1.status === 'acquired') {
       await stub.releaseConcurrencyLease({ subject: 'user-admit', leaseId: a1.leaseId });
     }
@@ -572,6 +748,87 @@ describe('TokenLedgerDO', () => {
         nowMs: gapMs,
       })
     ).toEqual({ status: 'unauthorized' });
+  });
+
+  it('admits 8 Axiom executions per subject and keeps DB executions at 2', async () => {
+    const axiomStub = ledgerStub('test-ledger-axiom-limit');
+    const dbStub = ledgerStub('test-ledger-db-limit');
+    const now = Date.UTC(2026, 11, 10, 15, 0, 0);
+    const subject = 'user-inflight-limit';
+
+    const axiomMint = await axiomStub.mint({
+      subject,
+      service: 'axiom',
+      name: 'Axiom limit',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: now,
+    });
+    if (axiomMint.status !== 'minted') throw new Error('expected minted');
+    const admitAxiom = (atMs: number) =>
+      axiomStub.admitExecution({
+        tokenId: axiomMint.summary.tokenId,
+        subject,
+        service: 'axiom',
+        verifiedPermissionGeneration: 1,
+        verifiedAtMs: atMs,
+        nowMs: atMs,
+      });
+    const leases: string[] = [];
+    for (let i = 0; i < 8; i += 1) {
+      const admission = await admitAxiom(now + 1_000 + i);
+      expect(admission.status).toBe('acquired');
+      if (admission.status === 'acquired') leases.push(admission.leaseId);
+    }
+    expect(await admitAxiom(now + 2_000)).toEqual({
+      status: 'rate_limited',
+      retryAfterSeconds: 2,
+    });
+    // A released slot frees up immediately.
+    await axiomStub.releaseConcurrencyLease({
+      subject,
+      leaseId: leases[0] as string,
+      service: 'axiom',
+    });
+    expect((await admitAxiom(now + 2_100)).status).toBe('acquired');
+
+    // Workload executions on the Axiom ledger get the same limit.
+    const admitWorkload = (atMs: number) =>
+      axiomStub.admitWorkloadExecution({
+        workload: 'limit-test-workload',
+        service: 'axiom',
+        nowMs: atMs,
+      });
+    for (let i = 0; i < 8; i += 1) {
+      expect((await admitWorkload(now + 3_000 + i)).status).toBe('acquired');
+    }
+    expect(await admitWorkload(now + 4_000)).toEqual({
+      status: 'rate_limited',
+      retryAfterSeconds: 2,
+    });
+
+    // The DB ledger keeps its limit of 2 for the same subject.
+    const dbMint = await dbStub.mint({
+      subject,
+      service: 'db',
+      name: 'DB limit',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: now,
+    });
+    if (dbMint.status !== 'minted') throw new Error('expected minted');
+    const admitDb = (atMs: number) =>
+      dbStub.admitExecution({
+        tokenId: dbMint.summary.tokenId,
+        subject,
+        service: 'db',
+        verifiedPermissionGeneration: 1,
+        verifiedAtMs: atMs,
+        nowMs: atMs,
+      });
+    expect((await admitDb(now + 1_000)).status).toBe('acquired');
+    expect((await admitDb(now + 1_100)).status).toBe('acquired');
+    expect(await admitDb(now + 1_200)).toEqual({ status: 'rate_limited', retryAfterSeconds: 2 });
   });
 
   it('admitExecution commits the admitted event atomically and rolls back an invalid event', async () => {
@@ -1096,6 +1353,47 @@ describe('TokenLedgerDO', () => {
     expect(auth.status).toBe('unauthorized');
   });
 
+  it('refuses a corrupt R2 storage binding in both authentication flows', async () => {
+    const stub = ledgerStub('test-ledger-r2-binding-corrupt-both');
+    const now = Date.UTC(2026, 11, 10, 12, 0, 0);
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO read_proxy_token
+           (token_id, token_hash, subject, service, name, last_four, permission_generation,
+            created_at, expires_at, last_used_at, revoked_at, revoked_reason, allowed_resources)
+         VALUES (?, ?, 'corrupt-both-user', 'r2', ?, 'wxyz', 1,
+           ?, ?, NULL, NULL, NULL, ?)`,
+        'corrupt-both-token',
+        'hash-corrupt-both',
+        'Corrupt Both R2',
+        now,
+        now + 7 * 24 * 60 * 60 * 1000,
+        ''
+      );
+    });
+
+    expect(
+      await stub.authenticateAndConsumeRate({
+        tokenHash: 'hash-corrupt-both',
+        service: 'r2',
+        nowMs: now + 1000,
+      })
+    ).toEqual({ status: 'unauthorized' });
+
+    expect(
+      await stub.authenticateAdmitAndConfirm({
+        tokenHash: 'hash-corrupt-both',
+        service: 'r2',
+        expectedTokenId: 'corrupt-both-token',
+        expectedSubject: 'corrupt-both-user',
+        expectedPermissionGeneration: 1,
+        verifiedPermissionGeneration: 1,
+        nowMs: now + 1000,
+        verifiedAtMs: now + 1000,
+      })
+    ).toEqual({ status: 'unauthorized' });
+  });
+
   it('returns a valid older history row behind null-summary rows at limit 1 via cursor pagination', async () => {
     const stub = ledgerStub('test-ledger-history-cursor-limit1');
     const now = Date.now();
@@ -1216,6 +1514,148 @@ describe('TokenLedgerDO', () => {
     expect(listed.tokens).toEqual([]);
   });
 
+  it('seeks active tokens for the revocation sweep through the partial active expiry index', async () => {
+    const stub = ledgerStub('test-ledger-revocation-sweep-plan');
+    const now = Date.UTC(2026, 11, 10, 12, 0, 0);
+    const rows: Array<{
+      tokenId: string;
+      service: 'db' | 'r2';
+      revokedAt: number | null;
+      expiresAt: number;
+      createdAt: number;
+    }> = [
+      {
+        tokenId: 'active-db',
+        service: 'db',
+        revokedAt: null,
+        expiresAt: now + 60_000,
+        createdAt: now - 5000,
+      },
+      {
+        tokenId: 'active-r2',
+        service: 'r2',
+        revokedAt: null,
+        expiresAt: now + 120_000,
+        createdAt: now - 4000,
+      },
+      {
+        tokenId: 'revoked-unexpired',
+        service: 'db',
+        revokedAt: now - 1000,
+        expiresAt: now + 60_000,
+        createdAt: now - 3000,
+      },
+      {
+        tokenId: 'expired-unrevoked',
+        service: 'r2',
+        revokedAt: null,
+        expiresAt: now - 1,
+        createdAt: now - 2000,
+      },
+      {
+        tokenId: 'revoked-expired',
+        service: 'db',
+        revokedAt: now - 2000,
+        expiresAt: now - 1,
+        createdAt: now - 1000,
+      },
+    ];
+    await runInDurableObject(stub, (_instance, state) => {
+      for (const row of rows) {
+        state.storage.sql.exec(
+          `INSERT INTO read_proxy_token
+             (token_id, token_hash, subject, service, name, last_four, permission_generation,
+              created_at, expires_at, last_used_at, revoked_at, revoked_reason, allowed_resources)
+           VALUES (?, ?, 'sweep-index-user', ?, ?, 'abcd', 1, ?, ?, NULL, ?, NULL, NULL)`,
+          row.tokenId,
+          `hash-${row.tokenId}`,
+          row.service,
+          row.tokenId,
+          row.createdAt,
+          row.expiresAt,
+          row.revokedAt
+        );
+      }
+    });
+    const plan = await runInDurableObject(stub, (_instance, state) => {
+      const built = buildActiveTokensForRevocationSweepQuery(
+        drizzle(state.storage, { schema: tokenLedgerSchema }),
+        now
+      ).toSQL();
+      return state.storage.sql
+        .exec<{ detail: string }>(
+          `EXPLAIN QUERY PLAN ${built.sql}`,
+          ...(built.params as (string | number | null)[])
+        )
+        .toArray()
+        .map(row => row.detail)
+        .join('\n');
+    });
+    expect(plan).toContain(
+      'SEARCH read_proxy_token USING INDEX idx_read_proxy_token_active_expires_at'
+    );
+    const activePlan = await runInDurableObject(stub, (_instance, state) => {
+      const t = tokenLedgerSchema.readProxyToken;
+      const built = drizzle(state.storage, { schema: tokenLedgerSchema })
+        .select()
+        .from(t)
+        .where(
+          and(
+            eq(t.subject, 'sweep-index-user'),
+            eq(t.service, 'db'),
+            isNull(t.revokedAt),
+            gt(t.expiresAt, now)
+          )
+        )
+        .orderBy(desc(t.createdAt))
+        .toSQL();
+      return state.storage.sql
+        .exec<{ detail: string }>(
+          `EXPLAIN QUERY PLAN ${built.sql}`,
+          ...(built.params as (string | number | null)[])
+        )
+        .toArray()
+        .map(row => row.detail)
+        .join('\n');
+    });
+    expect(activePlan).toContain(
+      'SEARCH read_proxy_token USING INDEX idx_read_proxy_token_active_subject_service_expires_at'
+    );
+    const partialIndexDefinitions = await runInDurableObject(stub, (_instance, state) => {
+      return state.storage.sql
+        .exec<{ sql: string }>(
+          `SELECT sql FROM sqlite_master WHERE type = 'index' AND name IN ('idx_read_proxy_token_active_expires_at', 'idx_read_proxy_token_active_subject_service_expires_at')`
+        )
+        .toArray()
+        .map(row => row.sql);
+    });
+    expect(partialIndexDefinitions).toHaveLength(2);
+    for (const definition of partialIndexDefinitions) {
+      expect(definition).toContain('WHERE "read_proxy_token"."revoked_at" IS NULL');
+    }
+    const active = await stub.listActiveTokensForRevocationSweep({ nowMs: now });
+    expect(active).toHaveLength(2);
+    expect(new Set(active.map(token => token.tokenId))).toEqual(
+      new Set(['active-db', 'active-r2'])
+    );
+    expect(active).toEqual(
+      expect.arrayContaining([
+        {
+          tokenId: 'active-db',
+          subject: 'sweep-index-user',
+          service: 'db',
+          createdAt: now - 5000,
+        },
+        {
+          tokenId: 'active-r2',
+          subject: 'sweep-index-user',
+          service: 'r2',
+          createdAt: now - 4000,
+        },
+      ])
+    );
+  });
+
   it('seeks the history cursor through the composite indexes without sorting', async () => {
     const stub = ledgerStub('test-ledger-history-plan');
     const now = Date.UTC(2026, 11, 10, 12, 0, 0);
@@ -1304,5 +1744,48 @@ describe('TokenLedgerDO', () => {
         expect(detail).toContain('(created_at,token_id)<(?,?)');
       }
     }
+  });
+});
+
+describe('Durable Object schema migrations', () => {
+  it('records applied migrations only in __drizzle_migrations for TokenLedgerDO', async () => {
+    const stub = ledgerStub('test-token-ledger-migration-source');
+    const snapshot = await runInDurableObject(stub, (_instance, state) => {
+      const applied = state.storage.sql
+        .exec<{ count: number }>('SELECT count(*) AS count FROM __drizzle_migrations')
+        .one();
+      return {
+        legacyCounter: state.storage.kv.get<unknown>('schema-migration-count'),
+        appliedMigrations: applied.count,
+      };
+    });
+
+    expect(snapshot.legacyCounter).toBeUndefined();
+    expect(snapshot.appliedMigrations).toBe(tokenLedgerMigrations.journal.entries.length);
+  });
+
+  it('records applied migrations only in __drizzle_migrations for AuditDO', async () => {
+    const stub = env.AUDIT_DO.get(env.AUDIT_DO.idFromName('test-audit-migration-source'));
+    const snapshot = await runInDurableObject(stub, (_instance, state) => {
+      const applied = state.storage.sql
+        .exec<{ count: number }>('SELECT count(*) AS count FROM __drizzle_migrations')
+        .one();
+      return {
+        legacyCounter: state.storage.kv.get<unknown>('schema-migration-count'),
+        appliedMigrations: applied.count,
+      };
+    });
+
+    expect(snapshot.legacyCounter).toBeUndefined();
+    expect(snapshot.appliedMigrations).toBe(auditMigrations.journal.entries.length);
+  });
+});
+
+describe('in-flight DB lease TTL', () => {
+  it('strictly exceeds the worst-case DB hard budget plus deadline margin', () => {
+    expect(IN_FLIGHT_LEASE_TTL_MS).toBe(45_000);
+    expect(IN_FLIGHT_LEASE_TTL_MS).toBeGreaterThan(
+      DB_MAX_HARD_BUDGET_MS + LEASE_HARD_DEADLINE_MARGIN_MS
+    );
   });
 });

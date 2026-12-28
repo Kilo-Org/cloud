@@ -2,7 +2,7 @@ import { isSafeRepositoryLeaf, repositoryLeaf } from '@kilocode/cloud-agent-prof
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { getPgDb } from '../../db/pg.js';
-import { gitTokenRpcAuth } from '../../services/git-token-rpc-auth.js';
+import { gitTokenRpcAuth, type GitTokenRpcMethod } from '../../services/git-token-rpc-auth.js';
 import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.js';
 import { hostedGitHubRepositoriesSchema } from '../../persistence/hosted-github-repositories.js';
 import type { SessionCreateRequest } from '../../session/session-requests.js';
@@ -43,10 +43,11 @@ function catalogUnavailable() {
 /** Reads one `rpc.cloud-agent` broker RPC; `rpcAuth` is its trailing STS token, if minted. */
 async function readRepositoryBroker<T>(
   ctx: Pick<TRPCContext, 'env' | 'executionCtx'>,
+  method: GitTokenRpcMethod,
   read: (rpcAuth: string | undefined) => Promise<T> | undefined
 ): Promise<T> {
   try {
-    const result = await read(await gitTokenRpcAuth(ctx.env, 'cloud-agent', ctx.executionCtx));
+    const result = await read(await gitTokenRpcAuth(ctx.env, method, ctx.executionCtx));
     if (result !== undefined) return result;
   } catch {
     throw catalogUnavailable();
@@ -83,10 +84,13 @@ export const listHostedWorkspaceRepositories = protectedProcedure
     const broker = ctx.env.GIT_TOKEN_SERVICE;
     const page = input.page ?? 1;
     const params = { ...input, userId: ctx.userId, page };
-    const result = await readRepositoryBroker(ctx, rpcAuth =>
-      rpcAuth === undefined
-        ? broker?.listHostedWorkspaceGitHubRepositories?.(params)
-        : broker?.listHostedWorkspaceGitHubRepositories?.(params, rpcAuth)
+    const result = await readRepositoryBroker(
+      ctx,
+      'listHostedWorkspaceGitHubRepositories',
+      rpcAuth =>
+        rpcAuth === undefined
+          ? broker?.listHostedWorkspaceGitHubRepositories?.(params)
+          : broker?.listHostedWorkspaceGitHubRepositories?.(params, rpcAuth)
     );
     if (!result.success) throw repositoryAccessError(result.reason);
     return {
@@ -126,10 +130,13 @@ export async function resolveHostedWorkspaceRepositories(
     primaryRepo: repository.repo,
     additionalRepositoryIds: ids,
   };
-  const result = await readRepositoryBroker(ctx, rpcAuth =>
-    rpcAuth === undefined
-      ? ctx.env.GIT_TOKEN_SERVICE?.resolveHostedWorkspaceGitHubRepositories?.(params)
-      : ctx.env.GIT_TOKEN_SERVICE?.resolveHostedWorkspaceGitHubRepositories?.(params, rpcAuth)
+  const result = await readRepositoryBroker(
+    ctx,
+    'resolveHostedWorkspaceGitHubRepositories',
+    rpcAuth =>
+      rpcAuth === undefined
+        ? ctx.env.GIT_TOKEN_SERVICE?.resolveHostedWorkspaceGitHubRepositories?.(params)
+        : ctx.env.GIT_TOKEN_SERVICE?.resolveHostedWorkspaceGitHubRepositories?.(params, rpcAuth)
   );
   if (!result.success) throw repositoryAccessError(result.reason);
   if (ids.includes(result.primary.id)) {

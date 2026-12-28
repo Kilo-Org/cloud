@@ -188,7 +188,7 @@ function harness(
     ...repository,
     cloneRepository: async (cloneInput: Parameters<typeof repository.cloneRepository>[0]) => {
       for (const detail of options.cloneProgress ?? []) cloneInput.onProgress?.(detail);
-      await cloneRepository(cloneInput);
+      return await cloneRepository(cloneInput);
     },
   };
   const run = (input: EnvironmentBuildInput, signal = new AbortController().signal) =>
@@ -298,6 +298,21 @@ describe('environment build run', () => {
     expect(h.lines.join('\n')).not.toContain('secret-canary-value');
     expect(h.lines).toContain('token is [REDACTED]');
     expect(h.lines).toContain(`Default branch main at ${tip}`);
+  });
+
+  it('creates the XDG runtime directory with mode 0700 before setup commands run', async () => {
+    const h = harness();
+    const result = await h.run(
+      buildInput({
+        commands: ['printf ready > "$XDG_RUNTIME_DIR/probe"'],
+      })
+    );
+
+    expect(result).toMatchObject({ outcome: 'ready' });
+    const home = directoryHome(directory, homeRoot);
+    const runtimeDirectory = path.join(home, '.run');
+    expect(await fs.readFile(path.join(runtimeDirectory, 'probe'), 'utf8')).toBe('ready');
+    expect((await fs.stat(runtimeDirectory)).mode & 0o777).toBe(0o700);
   });
 
   it('clones every repository of a V2 build, runs setup once at the cwd and stamps each root', async () => {
@@ -853,6 +868,8 @@ describe('builder setup environment', () => {
       XDG_CONFIG_HOME: '/home/abc/.config',
       XDG_CACHE_HOME: '/home/abc/.cache',
       XDG_STATE_HOME: '/home/abc/.local/state',
+      XDG_RUNTIME_DIR: '/home/abc/.run',
+      KILO_PLATFORM: 'cloud-agent',
       ...SYSTEM_GIT_CONFIG_ENV,
       GIT_TERMINAL_PROMPT: '0',
       KILO_ENVIRONMENT_BUILD: '1',
@@ -885,6 +902,85 @@ describe('builder setup environment', () => {
     expect(env).not.toHaveProperty('SESSION_ID');
     expect(env).not.toHaveProperty('pnpm_config_store_dir');
     expect(env.FOO).toBe('bar');
+  });
+
+  it('keeps inherited PATH and CA bundle while blocking profile overrides and injections', () => {
+    const withInherited = builderSetupEnvironment({
+      inherited: {
+        PATH: '/usr/local/bin:/usr/bin',
+        NODE_EXTRA_CA_CERTS: '/etc/ssl/certs/container-ca.pem',
+        SAFE_INHERITED: 'kept',
+      },
+      vars: {
+        PATH: '/tmp/profile-bin',
+        NODE_EXTRA_CA_CERTS: '/tmp/profile-ca.pem',
+        SAFE_PROFILE: 'kept',
+      },
+      home: '/home/abc',
+      directory: '/workspace/app',
+      isV2: false,
+    });
+
+    expect(withInherited.PATH).toBe('/usr/local/bin:/usr/bin');
+    expect(withInherited.NODE_EXTRA_CA_CERTS).toBe('/etc/ssl/certs/container-ca.pem');
+    expect(withInherited.SAFE_INHERITED).toBe('kept');
+    expect(withInherited.SAFE_PROFILE).toBe('kept');
+
+    const withoutInherited = builderSetupEnvironment({
+      inherited: { SAFE_INHERITED: 'kept' },
+      vars: {
+        PATH: '/tmp/profile-bin',
+        NODE_EXTRA_CA_CERTS: '/tmp/profile-ca.pem',
+      },
+      home: '/home/abc',
+      directory: '/workspace/app',
+      isV2: false,
+    });
+
+    expect(withoutInherited).not.toHaveProperty('PATH');
+    expect(withoutInherited).not.toHaveProperty('NODE_EXTRA_CA_CERTS');
+    expect(withoutInherited.SAFE_INHERITED).toBe('kept');
+  });
+
+  it('strips loader, interpreter-startup, and shell-hook names from inherited and profile env', () => {
+    const env = builderSetupEnvironment({
+      inherited: {
+        PATH: '/usr/bin',
+        LD_PRELOAD: '/tmp/inherited.so',
+        DYLD_INSERT_LIBRARIES: '/tmp/inherited.dylib',
+        'BASH_FUNC_inherited%%': '() { echo inherited; }',
+        BASH_ENV: '/tmp/inherited.sh',
+        NODE_OPTIONS: '--require /tmp/inherited.js',
+      },
+      vars: {
+        SAFE_PROFILE: 'kept',
+        LD_PRELOAD: '/tmp/profile.so',
+        LD_LIBRARY_PATH: '/tmp/profile-lib',
+        DYLD_INSERT_LIBRARIES: '/tmp/profile.dylib',
+        'BASH_FUNC_exported%%': '() { echo profile; }',
+        BASH_ENV: '/tmp/profile.sh',
+        ENV: '/tmp/profile-env.sh',
+        NODE_OPTIONS: '--import /tmp/profile.js',
+      },
+      home: '/home/abc',
+      directory: '/workspace/app',
+      isV2: false,
+    });
+
+    expect(env.PATH).toBe('/usr/bin');
+    expect(env.SAFE_PROFILE).toBe('kept');
+    for (const name of [
+      'LD_PRELOAD',
+      'LD_LIBRARY_PATH',
+      'DYLD_INSERT_LIBRARIES',
+      'BASH_FUNC_inherited%%',
+      'BASH_FUNC_exported%%',
+      'BASH_ENV',
+      'ENV',
+      'NODE_OPTIONS',
+    ]) {
+      expect(env).not.toHaveProperty(name);
+    }
   });
 
   it('renders setup events without repeating command text', () => {
@@ -940,7 +1036,7 @@ describe('build reporter', () => {
     expect(received).toEqual(lines);
   });
 
-  it('sends the step once, batches lines with a sequence and retains them after a failure', async () => {
+  it('replays an unconfirmed step and line batch under its original sequence after a failure', async () => {
     const batches: EnvironmentBuildEvents[] = [];
     let fail = true;
     const reporter = createBuildReporter({
@@ -966,8 +1062,8 @@ describe('build reporter', () => {
     await reporter.flush();
 
     expect(batches).toEqual([
-      { sequence: 1, step: 'setup', logs: ['one', 'two'] },
-      { sequence: 2 },
+      { sequence: 0, step: 'setup', logs: ['one'] },
+      { sequence: 1, logs: ['two'] },
     ]);
   });
 
@@ -983,5 +1079,56 @@ describe('build reporter', () => {
     });
     await reporter.flush();
     expect(canceled).toBe(true);
+  });
+});
+
+describe('environment build LFS filter disablement', () => {
+  const LFS_POINTER = [
+    'version https://git-lfs.github.com/spec/v1',
+    'oid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393',
+    'size 12345',
+    '',
+  ].join('\n');
+
+  it('clones an untrusted LFS repository without running system filters', async () => {
+    const lfsOrigin = path.join(root, 'lfs-origin.git');
+    const author = path.join(root, 'lfs-author');
+    const marker = path.join(root, 'lfs-filter-ran');
+    const script = path.join(root, 'lfs-filter.sh');
+    await fs.writeFile(script, `#!/bin/sh\nprintf ran > '${marker}'\nexit 1\n`, { mode: 0o755 });
+    const systemConfig = path.join(root, 'system.gitconfig');
+    await fs.writeFile(
+      systemConfig,
+      `[filter "lfs"]\n\tsmudge = '${script}'\n\tclean = '${script}'\n\trequired = true\n`
+    );
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', lfsOrigin], { env: GIT_ENV });
+    execFileSync('git', ['clone', '-q', lfsOrigin, author], { env: GIT_ENV, stdio: 'ignore' });
+    await fs.writeFile(path.join(author, '.gitattributes'), '*.bin filter=lfs\n');
+    await fs.writeFile(
+      path.join(author, '.lfsconfig'),
+      '[lfs]\n\turl = https://example.test/lfs-should-not-contact\n'
+    );
+    await fs.writeFile(path.join(author, 'asset.bin'), LFS_POINTER);
+    gitIn(author, 'add', '.gitattributes', '.lfsconfig', 'asset.bin');
+    gitIn(author, 'commit', '-q', '-m', 'add lfs pointer');
+    gitIn(author, 'push', '-q', 'origin', 'HEAD:main');
+
+    const h = harness({
+      runGit: (args, options) =>
+        git(args, {
+          ...options,
+          env: {
+            PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+            ...options?.env,
+            GIT_CONFIG_SYSTEM: systemConfig,
+          },
+          inheritEnv: false,
+        }),
+    });
+    const result = await h.run(buildInput({ git: { url: pathToFileURL(lfsOrigin).toString() } }));
+
+    expect(result).toMatchObject({ outcome: 'ready' });
+    expect(await fs.readFile(path.join(directory, 'asset.bin'), 'utf8')).toBe(LFS_POINTER);
+    expect(await fs.stat(marker).catch(() => undefined)).toBeUndefined();
   });
 });

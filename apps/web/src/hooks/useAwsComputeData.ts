@@ -1,6 +1,7 @@
 'use client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
+import { useInvalidateCloudAgentSettings } from './useCloudAgentSettings';
 
 export function useAwsComputeData(organizationId?: string) {
   const trpc = useTRPC();
@@ -16,22 +17,9 @@ export function useAwsComputeData(organizationId?: string) {
       ? trpc.organizations.awsCompute.getEnrollment.queryOptions({ organizationId })
       : trpc.awsCompute.getEnrollment.queryOptions()
   );
+  const invalidateSettings = useInvalidateCloudAgentSettings(organizationId);
   const invalidate = () => cache.invalidateQueries({ queryKey: statusOptions.queryKey });
-  const invalidateSandboxAvailability = () =>
-    Promise.all([
-      invalidate(),
-      cache.invalidateQueries({
-        queryKey: trpc.cloudAgentSettings.get.queryKey({ organizationId }),
-      }),
-      cache.invalidateQueries({
-        queryKey:
-          organizationId !== undefined
-            ? trpc.organizations.cloudAgentNext.getSandboxSelectionOptions.queryKey({
-                organizationId,
-              })
-            : trpc.cloudAgentNext.getSandboxSelectionOptions.queryKey(),
-      }),
-    ]);
+  const invalidateSandboxAvailability = () => Promise.all([invalidate(), invalidateSettings()]);
   const prepare = useMutation({
     mutationKey: [...statusOptions.queryKey, 'prepare'],
     gcTime: 0,

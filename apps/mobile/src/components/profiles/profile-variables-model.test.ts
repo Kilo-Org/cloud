@@ -123,7 +123,17 @@ describe('validateVariableInput', () => {
     expect(validateVariableInput({ key: 'HOME', value: 'x' })).toBe('reserved');
     expect(validateVariableInput({ key: 'kilo_token', value: 'x' })).toBe('reserved');
     expect(validateVariableInput({ key: 'xdg_cache', value: 'x' })).toBe('reserved');
+    for (const key of [
+      'CLOUD_AGENT_SENTRY_DSN',
+      'CLOUD_AGENT_SENTRY_ENVIRONMENT',
+      'SANDBOX_TRANSFER_URL',
+      'SANDBOX_TRANSFER_GRANT',
+      'CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE',
+    ]) {
+      expect(validateVariableInput({ key, value: 'x' })).toBe('reserved');
+    }
     expect(validateVariableInput({ key: 'API_KEY', value: 'x' })).toBeNull();
+
     // The package list holds one lower-case name; an upper-cased key is not it.
     expect(validateVariableInput({ key: 'PNPM_CONFIG_STORE_DIR', value: 'x' })).toBeNull();
     // An edit resends the stored key, so the rule applies to a new key only.

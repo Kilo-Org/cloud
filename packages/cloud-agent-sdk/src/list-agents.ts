@@ -14,22 +14,16 @@
  * (`unsupported`) from a transient transport failure worth retrying
  * (`transport`).
  */
-import { runListCommand } from './command-result';
+import {
+  parseListCommandPayload,
+  runListCommand,
+  unsupportedCommandErrors,
+} from './command-result';
 import { listAgentsV1Schema } from './schemas';
 import type { ListAgentsV1 } from './schemas';
 import type { UserWebConnection } from './user-web-connection';
 
 export type { ListAgentsV1 } from './schemas';
-
-/**
- * Delivered error strings that mean the CLI cannot serve this request at all:
- * an old CLI rejects the unknown command, and a newer CLI rejects a malformed
- * request body. Both repeat identically on retry.
- */
-const UNSUPPORTED_DELIVERED_ERRORS = new Set([
-  'unknown command: list_agents',
-  'invalid list_agents command',
-]);
 
 export type ListAgentsTarget =
   | { connectionId: string; directory?: string }
@@ -76,11 +70,8 @@ export async function listAgents(
             },
             expectedConnectionId: target.connectionId,
           }),
-    unsupportedDeliveredErrors: UNSUPPORTED_DELIVERED_ERRORS,
-    parse: raw => {
-      const parsed = listAgentsV1Schema.safeParse(raw);
-      return parsed.success ? { ok: true, value: parsed.data.agents } : { ok: false };
-    },
+    unsupportedDeliveredErrors: unsupportedCommandErrors('list_agents'),
+    parse: parseListCommandPayload(listAgentsV1Schema, data => data.agents),
   });
   if (!outcome.ok) return outcome;
   return { ok: true, agents: outcome.value };

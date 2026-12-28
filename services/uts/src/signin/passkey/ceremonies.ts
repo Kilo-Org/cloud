@@ -1,6 +1,8 @@
 import type * as WebAuthn from '@simplewebauthn/server';
 import type { RegistrationResponseJSON } from '@simplewebauthn/server';
 import {
+  PASSKEY_REGISTRATION_ALGORITHMS,
+  PASSKEY_TRANSPORTS,
   UTS_PASSKEY_STEP_UP_CONTEXT_HEADER,
   aaguidOrNull,
   describePasskeyAuthenticator,
@@ -16,7 +18,7 @@ import { lastMethodCookie } from '../last-method';
 import { anonymousWriteRefusal } from '../limits';
 import { requestNetwork } from '../network';
 import { readSameOriginJson } from '../requests';
-import { sessionCookie } from '../session';
+import { replacedSession, sessionCookie } from '../session';
 import type { SignInDeps } from '../deps';
 import type { SignInMethods } from '../flows';
 import type { PasskeyDescriptor, SignInStore, StepUpPurpose } from '../store';
@@ -31,9 +33,9 @@ import {
   optionalNativeField,
   sessionHashOf,
   signInWithPasskeyAssertion,
-  verifyAssertion,
+  verifyStepUpAssertion,
 } from './assertion';
-import { stepUpPasskeyFilter, stepUpRefusesPasskey } from './hardware';
+import { isStaffStepUpPurpose } from './step-up-purpose';
 
 /**
  * `@simplewebauthn/server` and its ASN.1 parsers load on an isolate's first ceremony, not at its
@@ -50,8 +52,9 @@ const webauthn = () => (library ??= import('@simplewebauthn/server'));
  * * `POST /signin/passkey/options` stores a challenge (one statement) and answers the options.
  * * `POST /signin/passkey/verify` reads the challenge and the passkey (one statement), verifies
  *   the response in the Worker, and records the result (one statement): the session, the
- *   registration or the step-up, which consumes the challenge. Both statements share one
- *   connection.
+ *   registration or the step-up, which consumes the challenge. Local sign-in shares one
+ *   connection across both statements; a lazy-import sign-in releases it before Web resolution
+ *   and re-reads on a fresh lease before completing.
  *
  * Every ceremony requires user verification, as the web app's passkeys do today. The relying
  * party comes from configuration (`WEBAUTHN_RP_ID`, `WEBAUTHN_ORIGINS`), never from the request.
@@ -68,7 +71,8 @@ const RP_NAME = 'Kilo';
 const STEP_UP_CONTEXT = UTS_PASSKEY_STEP_UP_CONTEXT_HEADER;
 
 function stepUpPurposeOf(request: Request): StepUpPurpose {
-  return request.headers.get(STEP_UP_CONTEXT) === 'staff' ? 'staff' : 'generic';
+  const value = request.headers.get(STEP_UP_CONTEXT);
+  return value !== null && isStaffStepUpPurpose(value) ? value : 'generic';
 }
 
 /** A passkey request body holds one authenticator response; a larger body is refused unread. */
@@ -78,7 +82,6 @@ const Base64Url = z
   .string()
   .regex(/^[A-Za-z0-9_-]+$/)
   .max(8192);
-const TRANSPORTS = ['ble', 'hybrid', 'internal', 'nfc', 'usb', 'smart-card', 'cable'] as const;
 
 /** The authenticator's attestation, as the platform's WebAuthn API or a native bridge returns it. */
 export const RegistrationResponseSchema = z.strictObject({
@@ -91,7 +94,7 @@ export const RegistrationResponseSchema = z.strictObject({
     clientDataJSON: Base64Url,
     attestationObject: Base64Url,
     authenticatorData: optionalNativeField(Base64Url),
-    transports: optionalNativeField(z.array(z.enum(TRANSPORTS)).max(8)),
+    transports: optionalNativeField(z.array(z.enum(PASSKEY_TRANSPORTS)).max(8)),
     publicKeyAlgorithm: optionalNativeField(z.number().int()),
     publicKey: optionalNativeField(Base64Url),
   }),
@@ -209,9 +212,8 @@ export async function handlePasskeyOptions(
         : 'passkey_sign_in_challenge'
   );
   if (limited !== null) return limited;
-  const challenge = await newChallenge(
-    ceremony === 'step_up' && stepUpPurposeOf(request) === 'staff' ? 'staff' : undefined
-  );
+  const purpose = ceremony === 'step_up' ? stepUpPurposeOf(request) : 'generic';
+  const challenge = await newChallenge(purpose === 'generic' ? undefined : purpose);
 
   try {
     const created = await deps.signIn(async store =>
@@ -225,7 +227,6 @@ export async function handlePasskeyOptions(
         ...(body.ceremony === 'step_up' && body.expectedSessionId !== undefined
           ? { expectedSessionId: body.expectedSessionId }
           : {}),
-        ...(ceremony === 'step_up' ? stepUpPasskeyFilter(deps.config) : {}),
       })
     );
     // A step-up for an account without a passkey names what the device page can offer: only a
@@ -258,6 +259,7 @@ export async function handlePasskeyOptions(
       if (created.registration === null) throw new Error('a registration challenge without a user');
       const { generateRegistrationOptions } = await webauthn();
       const options = await generateRegistrationOptions({
+        supportedAlgorithmIDs: PASSKEY_REGISTRATION_ALGORITHMS,
         rpName: RP_NAME,
         rpID: rpId,
         userName: created.registration.accountEmail,
@@ -290,17 +292,16 @@ async function verifySignIn(
   request: Request,
   body: Extract<Verified, { ceremony: 'sign_in' }>,
   challenge: ResponseChallenge,
-  deps: SignInDeps,
-  store: SignInStore
+  deps: SignInDeps
 ): Promise<Response> {
   const sessionToken = randomCredential();
   const result = await signInWithPasskeyAssertion(
     body.response,
     challenge,
     deps,
-    store,
     requestNetwork(request),
-    await sha256(sessionToken)
+    await sha256(sessionToken),
+    await replacedSession(request)
   );
   if (result.outcome === 'temporarily_unavailable') {
     return jsonResponse({ error: 'temporarily_unavailable' }, 503);
@@ -343,40 +344,20 @@ async function verifyStepUp(
     ...(body.expectedSessionId === undefined ? {} : { expectedSessionId: body.expectedSessionId }),
   });
   if (local.outcome !== 'ok') return refused(local.outcome);
-  if (stepUpRefusesPasskey(deps.config, local)) {
-    await store.recordPasskeyFailure(
-      deps.config.environment,
-      local.passkeyId,
-      'step_up',
-      'hardware passkey required'
-    );
-    return refused('hardware_passkey_required');
-  }
-  const result = await verifyAssertion(body.response, challenge.challenge, local, deps, 'step_up');
-  if (result === null) {
-    await store.recordPasskeyFailure(
-      deps.config.environment,
-      local.passkeyId,
-      'step_up',
-      'assertion invalid'
-    );
-    return refused('passkey_refused');
-  }
-  if (stepUpRefusesPasskey(deps.config, result)) {
-    await store.recordPasskeyFailure(
-      deps.config.environment,
-      local.passkeyId,
-      'step_up',
-      'hardware passkey required'
-    );
-    return refused('hardware_passkey_required');
-  }
+  const asserted = await verifyStepUpAssertion(
+    body.response,
+    challenge.challenge,
+    local,
+    deps,
+    store
+  );
+  if (asserted.outcome !== 'verified') return refused(asserted.outcome);
   const stepUp = await store.completeStepUp({
     challengeHash: challenge.hash,
     passkeyId: local.passkeyId,
     previousCount: local.signCount,
-    newCount: result.newCount,
-    backedUp: result.backedUp,
+    newCount: asserted.newCount,
+    backedUp: asserted.backedUp,
     environment: deps.config.environment,
     sessionTokenHash,
     expectedSessionId: body.expectedSessionId,
@@ -412,6 +393,7 @@ async function verifyRegistration(
   try {
     const { verifyRegistrationResponse } = await webauthn();
     const verified = await verifyRegistrationResponse({
+      supportedAlgorithmIDs: PASSKEY_REGISTRATION_ALGORITHMS,
       response: json,
       // The registration statement accepts only a challenge this session was given.
       expectedChallenge: challenge.challenge,
@@ -475,14 +457,18 @@ export async function handlePasskeyVerify(request: Request, deps: SignInDeps): P
   if (body.ceremony === 'sign_in') {
     const challenge = await challengeHashOf(body.response.response.clientDataJSON);
     if (challenge === null) return refused('unknown_challenge');
-    return await inStore(deps, store => verifySignIn(request, body, challenge, deps, store));
+    try {
+      return await verifySignIn(request, body, challenge, deps);
+    } catch (error) {
+      return failureResponse(error, 'passkey_verify');
+    }
   }
   const sessionTokenHash = await sessionHashOf(request);
   if (sessionTokenHash === null) return refused('no_session');
   const purpose = body.ceremony === 'step_up' ? stepUpPurposeOf(request) : 'generic';
   const challenge = await challengeHashOf(
     body.response.response.clientDataJSON,
-    purpose === 'staff' ? 'staff' : undefined
+    purpose === 'generic' ? undefined : purpose
   );
   if (challenge === null) return refused('unknown_challenge');
   const session = { sessionTokenHash, challenge };

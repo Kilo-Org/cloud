@@ -9,13 +9,13 @@
  * Kept out of `notification-history` so the notification handler does not pull
  * the push catalogs in just to read this set.
  */
-const RETIRED_PUSH_TYPES = {
-  'chat.message': true,
-  'instance-lifecycle': true,
-  'scheduled-action': true,
-} satisfies Record<string, true>;
+export const RETIRED_PUSH_TYPE_LIST: string[] = [
+  'chat.message',
+  'instance-lifecycle',
+  'scheduled-action',
+];
 
 /** Whether a push or a recorded row belongs to a kind this app has retired. */
 export function isRetiredPushType(pushType: string): boolean {
-  return Object.hasOwn(RETIRED_PUSH_TYPES, pushType);
+  return RETIRED_PUSH_TYPE_LIST.includes(pushType);
 }

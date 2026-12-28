@@ -110,14 +110,26 @@ async function expectRetriedWithoutWrite(
 describe('usage writer credential', () => {
   it('sends only an STS_USAGE_RECORD token, never a shared secret', async () => {
     const sts = binding(issued);
-    const { env, sentHeaders } = setup({
+    const { env, fetch, sentHeaders } = setup({
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       STS: sts,
     });
+    fetch.mockResolvedValue(
+      Response.json({
+        results: [0, 1].map(() => ({
+          status: 'recorded',
+          result: {
+            usageId: usage.core.id,
+            createdAt: usage.core.created_at,
+            newMicrodollarsUsed: 1,
+          },
+        })),
+      })
+    );
     const delivered = [message(), message('queue-2')];
     await worker.queue(batch(delivered), env, context());
     for (const each of delivered) expect(each.ack).toHaveBeenCalledOnce();
-    expect(sentHeaders()).toHaveLength(2);
+    expect(sentHeaders()).toHaveLength(1);
     for (const headers of sentHeaders()) {
       expect(headers).not.toHaveProperty('x-internal-api-key');
       expect(headers).toMatchObject({
@@ -125,7 +137,7 @@ describe('usage writer credential', () => {
         'x-usage-write-source': 'queue',
       });
     }
-    // One mint serves the batch: the second write reuses the isolate's token.
+    // One mint serves the batch write.
     expect(sts.mintTokens).toHaveBeenCalledOnce();
     expect(sts.mintTokens).toHaveBeenCalledWith({ tokens: [STS_USAGE_RECORD] }, expect.any(String));
   });

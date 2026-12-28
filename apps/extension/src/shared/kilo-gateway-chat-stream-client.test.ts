@@ -449,6 +449,70 @@ describe('kilo gateway chat stream client', () => {
     ).rejects.toThrow('Gateway tool call arguments were not an object.');
   });
 
+  it('ignores streamed chunks that fail payload validation', () => {
+    const contentDeltas: string[] = [];
+    const reasoningDeltas: string[] = [];
+    const malformedPayloads = [
+      '{"choices":{"delta":{"content":"leaked-content"}}}',
+      '{"choices":[{"delta":{"content":"leaked-content"}},"bad"]}',
+      '{"choices":[{"delta":{"content":"leaked-content"}},{"delta":"bad","finish_reason":"stop"}]}',
+      '{"choices":[{"delta":{"content":42,"reasoning":"leaked-reasoning"}}]}',
+      '{"choices":[{"delta":{"content":"leaked-content","reasoning":42}}]}',
+      '{"choices":[{"delta":{"content":"leaked-content","reasoning_details":"bad"}}]}',
+      '{"choices":[{"delta":{"content":"leaked-content","tool_calls":"bad"}}]}',
+      '{"choices":[{"finish_reason":1,"delta":{"content":"leaked-content"}}]}',
+      '{"usage":"bad","choices":[{"delta":{"content":"leaked-content"}}]}',
+      '{"usage":{"prompt_tokens":"10"},"choices":[{"delta":{"content":"leaked-content"}}]}',
+      '{"usage":{"cost":"free","prompt_tokens":10},"choices":[{"delta":{"content":"leaked-content"}}]}',
+    ];
+    const sse = [
+      ...malformedPayloads.map(payload => `data: ${payload}\n\n`),
+      'data: {"choices":[{"delta":{"content":"ok","reasoning_details":null}}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"","reasoning":"ok-thought","reasoning_details":null}}]}\n\n',
+      'data: [DONE]\n\n',
+    ].join('');
+
+    const completion = parseKiloGatewayChatCompletionStream(
+      sse,
+      new Set<KiloGatewayToolName>(),
+      delta => {
+        contentDeltas.push(delta);
+      },
+      delta => {
+        reasoningDeltas.push(delta);
+      }
+    );
+
+    expect(completion).toStrictEqual({
+      content: 'ok',
+      reasoning: 'ok-thought',
+      toolCalls: [],
+    });
+    expect(contentDeltas).toStrictEqual(['ok']);
+    expect(reasoningDeltas).toStrictEqual(['ok-thought']);
+  });
+
+  it.each([
+    [
+      'a missing index',
+      '{"id":"call_1","function":{"name":"kilo_browser_snapshot","arguments":"{}"}}',
+    ],
+    [
+      'a non-numeric index',
+      '{"index":"0","id":"call_1","function":{"name":"kilo_browser_snapshot","arguments":"{}"}}',
+    ],
+    ['a non-string id', '{"index":0,"id":7,"function":{"name":"kilo_browser_snapshot"}}'],
+    ['a non-object function', '{"index":0,"function":"bad"}'],
+    ['a non-string function name', '{"index":0,"function":{"name":7}}'],
+    ['non-string function arguments', '{"index":0,"function":{"arguments":7}}'],
+  ])('rejects a tool call delta with %s', (_label, toolCall) => {
+    const sse = `data: {"choices":[{"delta":{"tool_calls":[${toolCall}]}}]}\n\ndata: [DONE]\n\n`;
+
+    expect(() =>
+      parseKiloGatewayChatCompletionStream(sse, new Set<KiloGatewayToolName>(), () => {})
+    ).toThrow(TypeError);
+  });
+
   it('ignores empty content deltas before visible content', async () => {
     const contentDeltas: string[] = [];
     const fetch: FetchLike = () =>
@@ -559,6 +623,86 @@ describe('kilo gateway chat stream client', () => {
 
     expect(contentDeltas.join('')).toBe('Hello');
     expect(completion).toMatchObject({ content: 'Hello' });
+  });
+
+  it('parses multi-line data blocks and CR record separators split across chunks', async () => {
+    const contentDeltas: string[] = [];
+    const fetch: FetchLike = () =>
+      streamResponse([
+        'data: {"choices":',
+        '\ndata: [{"delta":{"content":"multi"}}]}\r',
+        '\rdata: [DONE]\r',
+        '\r',
+      ]);
+
+    const completion = await fetchKiloGatewayChatCompletionStream({
+      apiBaseUrl: 'https://app.kilo.ai',
+      fetch,
+      messages: [{ content: 'Hi', role: 'user' }],
+      model: 'anthropic/claude-sonnet-4',
+      onContentDelta: delta => contentDeltas.push(delta),
+      token: 'token-1',
+      tools: [],
+    });
+
+    expect(contentDeltas).toStrictEqual(['multi']);
+    expect(completion).toMatchObject({ content: 'multi' });
+  });
+
+  it('keeps LF record separators intact when split across chunks', async () => {
+    const contentDeltas: string[] = [];
+    const fetch: FetchLike = () =>
+      streamResponse([
+        'data: {"choices":[{"delta":{"content":"one"}}]}\n',
+        '\ndata: {"choices":[{"delta":{"content":"two"}}]}\n\n',
+        'data: [DONE]\n\n',
+      ]);
+
+    const completion = await fetchKiloGatewayChatCompletionStream({
+      apiBaseUrl: 'https://app.kilo.ai',
+      fetch,
+      messages: [],
+      model: 'anthropic/claude-sonnet-4',
+      onContentDelta: delta => contentDeltas.push(delta),
+      token: 'token-1',
+      tools: [],
+    });
+
+    expect(contentDeltas).toStrictEqual(['one', 'two']);
+    expect(completion).toMatchObject({ content: 'onetwo' });
+  });
+
+  it('does not split the growing pending buffer once per chunk of a multi-chunk record', async () => {
+    const content = 'x'.repeat(40_000);
+    const record = `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`;
+    const payload = `${record}data: [DONE]\n\n`;
+    const chunks: string[] = [];
+    for (let offset = 0; offset < payload.length; offset += 256) {
+      chunks.push(payload.slice(offset, offset + 256));
+    }
+    const splitSpy = vi.spyOn(String.prototype, 'split');
+
+    try {
+      const completion = await fetchKiloGatewayChatCompletionStream({
+        apiBaseUrl: 'https://app.kilo.ai',
+        fetch: () => streamResponse(chunks),
+        messages: [],
+        model: 'anthropic/claude-sonnet-4',
+        onContentDelta: () => {},
+        token: 'token-1',
+        tools: [],
+      });
+
+      const largeRegexSplits = splitSpy.mock.calls.filter((call, index) => {
+        const receiver: unknown = splitSpy.mock.contexts[index];
+        return typeof receiver === 'string' && receiver.length > 2000 && call[0] instanceof RegExp;
+      }).length;
+
+      expect(completion).toMatchObject({ content });
+      expect(largeRegexSplits).toBe(0);
+    } finally {
+      splitSpy.mockRestore();
+    }
   });
 
   it('sends selected thinking effort as gateway reasoning', async () => {

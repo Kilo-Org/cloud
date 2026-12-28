@@ -1,9 +1,16 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { send as sendEmail, RawHtml } from '@kilocode/web-shared/lib/email';
 
 jest.mock('@kilocode/web-shared/lib/email', () => ({
   send: jest.fn(),
   RawHtml: jest.requireActual('@kilocode/web-shared/lib/email').RawHtml,
+}));
+
+const mockAuthorize = jest.fn();
+// The route's admission is STS-only; `internal-api-auth.sts.test.ts` proves its token checks
+// against a real verifier. These tests cover the route's own work after admission.
+jest.mock('@/lib/internal-api-auth', () => ({
+  authorizeInternalStsOnlyRequest: (...args: unknown[]) => mockAuthorize(...args),
 }));
 
 import { POST } from './route';
@@ -46,21 +53,11 @@ function createRequest(body: unknown, headers: Record<string, string> = {}) {
       body: JSON.stringify(body),
       headers: {
         'content-type': 'application/json',
-        'X-Internal-Secret': 'kc-internal-secret',
         ...headers,
       },
     }
   );
 }
-
-beforeEach(() => {
-  jest.replaceProperty(process, 'env', {
-    ...process.env,
-    INTERNAL_API_SECRET: 'kc-internal-secret',
-    VERCEL_ENV: 'preview',
-    VERCEL_TARGET_ENV: 'preview',
-  });
-});
 
 afterEach(() => {
   jest.restoreAllMocks();
@@ -69,24 +66,25 @@ afterEach(() => {
 describe('POST /api/internal/kiloclaw/scheduled-action-side-effects', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockAuthorize.mockResolvedValue({
+      credential: 'sts',
+      scope: 'web:kiloclaw.scheduled-actions.write',
+    });
     mockSendEmail.mockResolvedValue({ sent: true });
   });
 
-  it('returns 401 when X-Internal-Secret is missing', async () => {
-    const res = await POST(
-      new NextRequest('http://localhost:3000/api/internal/kiloclaw/scheduled-action-side-effects', {
-        method: 'POST',
-        body: JSON.stringify(bodyFor()),
-        headers: { 'content-type': 'application/json' },
-      })
+  it('returns the STS admission refusal before reading the body', async () => {
+    mockAuthorize.mockResolvedValueOnce(
+      NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     );
-    expect(res.status).toBe(401);
-    expect(mockSendEmail).not.toHaveBeenCalled();
-  });
 
-  it('returns 401 when X-Internal-Secret is wrong', async () => {
-    const res = await POST(createRequest(bodyFor(), { 'X-Internal-Secret': 'wrong' }));
+    const res = await POST(createRequest(bodyFor()));
     expect(res.status).toBe(401);
+    expect(mockAuthorize).toHaveBeenCalledWith(
+      expect.any(NextRequest),
+      'kiloclaw_scheduled_action_side_effects',
+      'kiloclaw_scheduled_action_side_effects'
+    );
     expect(mockSendEmail).not.toHaveBeenCalled();
   });
 

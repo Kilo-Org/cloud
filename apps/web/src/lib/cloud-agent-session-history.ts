@@ -7,6 +7,7 @@ import {
   type ProcessedMessage,
 } from '@kilocode/cloud-agent-sdk';
 import { cloudSessionMessagesPageSchema } from '@kilocode/cloud-agent-sdk/schemas';
+import { isControlPlaneSessionId } from '@kilocode/session-ingest-contracts';
 import { kilocode_users } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
@@ -41,7 +42,7 @@ export async function fetchCloudAgentSessionHistory(input: {
   kiloSessionId: string;
 }): Promise<CloudAgentSessionHistory | null> {
   const cloudAgentSessionId = input.cloudAgentSessionId;
-  if (!cloudAgentSessionId?.startsWith('workspace_')) return null;
+  if (!cloudAgentSessionId || !isControlPlaneSessionId(cloudAgentSessionId)) return null;
 
   const [owner] = await db
     .select()

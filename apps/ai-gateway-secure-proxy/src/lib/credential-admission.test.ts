@@ -9,12 +9,18 @@ import {
   stsDeployment,
 } from './credential-admission';
 import { createSecureProxyHandler } from './secure-proxy';
+import type {
+  PinnedUpstreamRequest,
+  ResolveHostAddresses,
+  UpstreamTransport,
+} from './upstream-url-policy';
 
 const originalFetch = global.fetch;
 const SHARED_SECRET = 'proxy-secret';
 const KID = 'sts-test-1';
 const JWKS_PATH = '/.well-known/jwks.json';
 const UPSTREAM_URL = 'https://llm.example.com/v1/chat/completions';
+const PUBLIC_IP = '104.18.2.115';
 const UPSTREAM_BODY = {
   model: 'upstream-model',
   kilo_secure_proxy: { url: UPSTREAM_URL, headers: { authorization: 'Bearer upstream-key' } },
@@ -22,7 +28,7 @@ const UPSTREAM_BODY = {
 const FORWARDED = {
   url: UPSTREAM_URL,
   method: 'POST',
-  redirect: 'manual',
+  addresses: [PUBLIC_IP],
   body: JSON.stringify({ model: 'upstream-model' }),
   headers: { authorization: 'Bearer upstream-key', 'content-type': 'application/json' },
 };
@@ -94,6 +100,9 @@ function urlOf(input: RequestInfo | URL): string {
   return input instanceof Request ? input.url : input.toString();
 }
 
+let activeResolve: ResolveHostAddresses | undefined;
+let activeSendUpstream: UpstreamTransport | undefined;
+
 /** Every issuer's key set at its canonical URL; any other URL is the upstream. */
 function mockNetwork(options: { keySetStatus?: number; upstream?: () => Response } = {}) {
   const isKeySet = (input: RequestInfo | URL) => urlOf(input).endsWith(JWKS_PATH);
@@ -101,23 +110,28 @@ function mockNetwork(options: { keySetStatus?: number; upstream?: () => Response
     if (isKeySet(input)) {
       return Response.json({ keys: [trusted.jwk] }, { status: options.keySetStatus ?? 200 });
     }
-    return options.upstream?.() ?? new Response('{"ok":true}', { status: 200 });
+    throw new Error(`Unexpected fetch to non-JWKS URL: ${urlOf(input)}`);
   });
   global.fetch = fetchMock;
+  const resolveHostAddresses = vi.fn<ResolveHostAddresses>(async () => [PUBLIC_IP]);
+  const sendUpstreamRequest = vi.fn<UpstreamTransport>(
+    async (_request: PinnedUpstreamRequest) =>
+      options.upstream?.() ?? new Response('{"ok":true}', { status: 200 })
+  );
+  activeResolve = resolveHostAddresses;
+  activeSendUpstream = sendUpstreamRequest;
   return {
-    count: () => fetchMock.mock.calls.length,
+    count: () => fetchMock.mock.calls.length + sendUpstreamRequest.mock.calls.length,
     keySetUrls: () =>
       fetchMock.mock.calls.filter(([input]) => isKeySet(input)).map(([input]) => urlOf(input)),
     forwarded: () =>
-      fetchMock.mock.calls
-        .filter(([input]) => !isKeySet(input))
-        .map(([input, init]) => ({
-          url: urlOf(input),
-          method: init?.method,
-          redirect: init?.redirect,
-          body: init?.body,
-          headers: Object.fromEntries(new Headers(init?.headers)),
-        })),
+      sendUpstreamRequest.mock.calls.map(([request]) => ({
+        url: request.url.toString(),
+        method: request.method,
+        addresses: [...request.addresses],
+        body: request.body,
+        headers: Object.fromEntries(request.headers),
+      })),
   };
 }
 
@@ -126,7 +140,11 @@ function stubEnv(values: Record<string, string | undefined>) {
 }
 
 function newHandler() {
-  return createSecureProxyHandler({ waitUntil: () => {} });
+  return createSecureProxyHandler({
+    waitUntil: () => {},
+    resolveHostAddresses: activeResolve,
+    sendUpstreamRequest: activeSendUpstream,
+  });
 }
 
 beforeEach(() => {
@@ -138,6 +156,8 @@ beforeEach(() => {
 
 afterEach(() => {
   global.fetch = originalFetch;
+  activeResolve = undefined;
+  activeSendUpstream = undefined;
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });

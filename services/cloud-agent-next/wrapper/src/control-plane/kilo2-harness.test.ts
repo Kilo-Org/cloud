@@ -67,6 +67,34 @@ function createHarness(
   });
 }
 
+it('opens a new Kilo2 session on a fresh allocation without importing native history', async () => {
+  const sessionId = `ses_${'a'.repeat(26)}`;
+  const { url, requests } = startStub(
+    request => new Response(null, { status: request.method === 'GET' ? 404 : 204 })
+  );
+  const harness = createHarness(url);
+  expect(
+    await harness.open({
+      sessionId,
+      directory,
+      env: {},
+      freshAllocation: true,
+      restoreFiles: false,
+      readHistoryPage: async () => {
+        throw new Error('unexpected native history read');
+      },
+      onRestore: () => {
+        throw new Error('unexpected native restore progress');
+      },
+    })
+  ).toBe(true);
+  expect(requests.map(request => [request.method, request.pathname])).toEqual([
+    ['GET', `/api/session/${sessionId}`],
+    ['POST', '/api/session'],
+  ]);
+  expect(requests[1]?.body).toEqual({ id: sessionId, location: { directory } });
+});
+
 describe('Kilo v2 model lookup before native model calls', () => {
   const input = {
     sessionId: `ses_${'a'.repeat(26)}`,

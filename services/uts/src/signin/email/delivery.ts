@@ -1,4 +1,5 @@
-import { UTS_EMAIL_LINK_PATH } from '@kilocode/uts-contracts';
+import { UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS, UTS_EMAIL_LINK_PATH } from '@kilocode/uts-contracts';
+import { errorFields } from '../../audit/maintenance';
 import { type EmailBlock, emailHtml } from '../../notices/email-layout';
 import type { EmailMessage, EmailTransport } from '../../notices/transports';
 import {
@@ -55,7 +56,8 @@ export async function sendSignInEmail(
     linkToken: string;
     code: string;
     recovery?: true;
-  }
+  },
+  background?: (work: Promise<unknown>) => void
 ): Promise<MailResult> {
   const sent = await mailer({
     to: input.email,
@@ -66,14 +68,18 @@ export async function sendSignInEmail(
   });
   // Only a delivered start supersedes the code already in the inbox. If settlement fails,
   // both codes remain valid; do not fail a send the user already received.
-  await access(store =>
+  const settled = access(store =>
     store.settleEmailStart({
       emailHash: input.emailHash,
       sendLimitHash: input.sendLimitHash,
       id: stored.id,
       delivered: sent === 'sent',
     })
-  ).catch(() => console.error(JSON.stringify({ event: 'uts.signin.mail_settle_failed' })));
+  ).catch(error =>
+    console.error(JSON.stringify({ event: 'uts.signin.mail_settle_failed', ...errorFields(error) }))
+  );
+  if (background === undefined) await settled;
+  else background(settled);
   return sent;
 }
 
@@ -147,11 +153,12 @@ export function signInEmail(message: SignInEmail): Omit<EmailMessage, 'to'> {
   const until = `${message.expiresAt.toISOString().slice(11, 16)} UTC`;
   const lead = 'Open this link to sign in to Kilo:';
   const codeLead = 'Or enter this code on the sign-in page:';
+  const minutes = UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS / 60;
   const expiry = message.recovery
     ? `${message.code === null ? 'The link works' : 'The link and the code work'} only in the browser where you started, until ${message.expiresAt.toISOString().slice(11, 19)} UTC.`
     : message.code === null
-      ? `The link works for 10 minutes, until ${until}.`
-      : `The link and the code work for 10 minutes, until ${until}.`;
+      ? `The link works for ${minutes} minutes, until ${until}.`
+      : `The link and the code work for ${minutes} minutes, until ${until}.`;
   const text = [lead, '', message.link, ''];
   const body: EmailBlock[] = [
     { kind: 'paragraph', text: lead },

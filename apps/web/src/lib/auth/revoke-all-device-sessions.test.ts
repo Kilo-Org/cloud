@@ -6,6 +6,8 @@ import {
   device_session_realtime_closes,
   device_sessions,
   kilocode_users,
+  user_activity_tokens,
+  user_push_tokens,
 } from '@kilocode/db/schema';
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import {
@@ -35,7 +37,11 @@ import {
 const mockCloseRealtime = jest.mocked(closeDeviceSessionRealtimeConnections);
 
 const suffix = Date.now();
-const userIds = [`test-revoke-all-a-${suffix}`, `test-revoke-all-b-${suffix}`];
+const userIds = [
+  `test-revoke-all-a-${suffix}`,
+  `test-revoke-all-b-${suffix}`,
+  `test-revoke-all-bystander-${suffix}`,
+];
 
 const cutoff = new Date('2026-11-25T12:00:00.000Z');
 const beforeCutoff = new Date(cutoff.getTime() - 60 * 60 * 1000).toISOString();
@@ -235,6 +241,136 @@ describe('revokeAllLiveDeviceSessions', () => {
     for (const [arg] of mockCloseRealtime.mock.calls) {
       expect(expectedUserBySession.get(arg.deviceSessionId as string)).toBe(arg.kiloUserId);
     }
+  });
+
+  test('clears legacy delivery rows on revocation', async () => {
+    const [userA, _userB, bystander] = userIds;
+    const legacyPush = `rotation-legacy-push-${randomUUID()}`;
+    const utsPush = `rotation-uts-push-${randomUUID()}`;
+    const bystanderPush = `rotation-bystander-push-${randomUUID()}`;
+    const legacyActivity = `rotation-legacy-activity-${randomUUID()}`;
+    const utsActivity = `rotation-uts-activity-${randomUUID()}`;
+    const grantWidget = `rotation-grant-widget-${randomUUID()}`;
+    const retiredWidget = `rotation-retired-widget-${randomUUID()}`;
+    const bystanderActivity = `rotation-bystander-activity-${randomUUID()}`;
+    await db.insert(user_push_tokens).values([
+      { user_id: userA as string, token: legacyPush, platform: 'ios' },
+      { user_id: userA as string, token: utsPush, platform: 'ios', uts_sid: 'uts-session' },
+      { user_id: bystander as string, token: bystanderPush, platform: 'ios' },
+    ]);
+    await db.insert(user_activity_tokens).values([
+      {
+        user_id: userA as string,
+        token: legacyActivity,
+        kind: 'ios_activity',
+        platform: 'ios',
+      },
+      {
+        user_id: userA as string,
+        token: utsActivity,
+        kind: 'ios_push_to_start',
+        platform: 'ios',
+        uts_sid: 'uts-session',
+      },
+      {
+        user_id: userA as string,
+        token: grantWidget,
+        kind: 'ios_widget',
+        platform: 'ios',
+        grant_id: 'grant-1',
+      },
+      {
+        user_id: userA as string,
+        token: retiredWidget,
+        kind: 'ios_widget',
+        platform: 'ios',
+        retired_at: new Date().toISOString(),
+        operation_sequence: 5,
+      },
+      {
+        user_id: bystander as string,
+        token: bystanderActivity,
+        kind: 'ios_activity',
+        platform: 'ios',
+      },
+    ]);
+
+    await revokeAllLiveDeviceSessions({ createdBefore: cutoff, batchSize: 2 });
+
+    const pushes = await db
+      .select({ token: user_push_tokens.token })
+      .from(user_push_tokens)
+      .where(inArray(user_push_tokens.user_id, [userA as string, bystander as string]));
+    expect(pushes.map(row => row.token).sort()).toEqual([utsPush, bystanderPush].sort());
+    const activities = await db
+      .select({ token: user_activity_tokens.token })
+      .from(user_activity_tokens)
+      .where(inArray(user_activity_tokens.user_id, [userA as string, bystander as string]));
+    expect(activities.map(row => row.token).sort()).toEqual(
+      [utsActivity, grantWidget, retiredWidget, bystanderActivity].sort()
+    );
+  });
+
+  test('clears legacy delivery rows when enqueueing revocation closes', async () => {
+    const [userA, _userB, bystander] = userIds;
+    const legacyPush = `enqueue-legacy-push-${randomUUID()}`;
+    const utsPush = `enqueue-uts-push-${randomUUID()}`;
+    const legacyActivity = `enqueue-legacy-activity-${randomUUID()}`;
+    const utsActivity = `enqueue-uts-activity-${randomUUID()}`;
+    const grantWidget = `enqueue-grant-widget-${randomUUID()}`;
+    const retiredWidget = `enqueue-retired-widget-${randomUUID()}`;
+    const bystanderPush = `enqueue-bystander-push-${randomUUID()}`;
+    await db.insert(user_push_tokens).values([
+      { user_id: userA as string, token: legacyPush, platform: 'ios' },
+      { user_id: userA as string, token: utsPush, platform: 'ios', uts_sid: 'uts-session' },
+      { user_id: bystander as string, token: bystanderPush, platform: 'ios' },
+    ]);
+    await db.insert(user_activity_tokens).values([
+      { user_id: userA as string, token: legacyActivity, kind: 'ios_activity', platform: 'ios' },
+      {
+        user_id: userA as string,
+        token: utsActivity,
+        kind: 'ios_push_to_start',
+        platform: 'ios',
+        uts_sid: 'uts-session',
+      },
+      {
+        user_id: userA as string,
+        token: grantWidget,
+        kind: 'ios_widget',
+        platform: 'ios',
+        grant_id: 'grant-1',
+      },
+      {
+        user_id: userA as string,
+        token: retiredWidget,
+        kind: 'ios_widget',
+        platform: 'ios',
+        retired_at: new Date().toISOString(),
+        operation_sequence: 5,
+      },
+    ]);
+
+    const result = await revokeAllLiveDeviceSessions({
+      createdBefore: cutoff,
+      batchSize: 2,
+      realtimeClose: 'enqueue',
+    });
+    expect(result.revoked).toBe(5);
+    expect(result.realtimeClosesEnqueued).toBe(10);
+
+    const pushes = await db
+      .select({ token: user_push_tokens.token })
+      .from(user_push_tokens)
+      .where(inArray(user_push_tokens.user_id, [userA as string, bystander as string]));
+    expect(pushes.map(row => row.token).sort()).toEqual([utsPush, bystanderPush].sort());
+    const activities = await db
+      .select({ token: user_activity_tokens.token })
+      .from(user_activity_tokens)
+      .where(eq(user_activity_tokens.user_id, userA as string));
+    expect(activities.map(row => row.token).sort()).toEqual(
+      [utsActivity, grantWidget, retiredWidget].sort()
+    );
   });
 
   test('counts unconfirmed realtime closes per receiver across revocation batches', async () => {

@@ -4,6 +4,7 @@ import {
   KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MCP_READ_SCOPE,
+  MCP_DELEGATED_READ_PATHS,
   isGuardedMcpTarget,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
@@ -14,6 +15,7 @@ import {
 import type { ControlPlaneRequestInfo } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import { rootRouter } from '@/routers/root-router';
 import { CATALOG_JSON_PATH, collectCatalogLeaves } from '@/scripts/mcp-catalog/catalog';
+import { publicTrpcOpenApiProcedures } from '@/lib/openapi/trpc-registry';
 import { readFileSync } from 'node:fs';
 import {
   KILO_API_UTS_PROCEDURE_SCOPES,
@@ -56,6 +58,64 @@ describe('kiloApiUtsProcedurePolicy', () => {
     expect(kiloApiUtsProcedurePolicy(calls('query', 'user.getMe'))).toEqual({
       scope: KILO_API_UTS_SCOPES.profileRead,
       allowedClients: ['kilo-cli', 'kilo-mobile', 'kilo-extension', 'kilo-pi'],
+    });
+  });
+
+  test('mobile takes the auto-routing read scope for custom routers and blocked models', () => {
+    const organizationId = 'abcdefab-0000-4000-8000-000000000001';
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('query', 'autoRouting.listCustomRouters', 'customRouterBenchmarks.blockedModels'),
+        null,
+        organizationId
+      )
+    ).toEqual({
+      scope: KILO_API_UTS_SCOPES.autoRoutingRead,
+      allowedClients: ['kilo-cli', 'kilo-web', 'kilo-mobile'],
+      organizationId,
+    });
+    expect(KILO_API_UTS_PROCEDURE_SCOPES['customRouterBenchmarks.blockedModels']).toBe(
+      KILO_API_UTS_SCOPES.autoRoutingRead
+    );
+    // Sibling benchmark procedures stay off the UTS transport: no policy is offered for them.
+    expect(
+      kiloApiUtsProcedurePolicy(calls('query', 'customRouterBenchmarks.quote'))
+    ).toBeUndefined();
+    expect(
+      kiloApiUtsProcedurePolicy(calls('mutation', 'customRouterBenchmarks.start'))
+    ).toBeUndefined();
+  });
+
+  test('mobile takes the session-bound auto-routing write scope for custom router edits', () => {
+    expect(kiloApiUtsProcedurePolicy(calls('mutation', 'autoRouting.deleteCustomRouter'))).toEqual({
+      scope: KILO_API_UTS_SCOPES.autoRoutingWrite,
+      allowedClients: ['kilo-cli', 'kilo-web', 'kilo-mobile'],
+      requiresSession: true,
+    });
+  });
+
+  test.each([
+    'autoRouting.customRouterDecide',
+    'autoRouting.customRouterEvalPlan',
+    'autoRouting.customRouterEvalCase',
+    'autoRouting.customRouterEvalResult',
+  ])('%s narrows the write scope to CLI and web, denying mobile', path => {
+    expect(kiloApiUtsProcedurePolicy(calls('mutation', path))).toEqual({
+      scope: KILO_API_UTS_SCOPES.autoRoutingWrite,
+      allowedClients: ['kilo-cli', 'kilo-web'],
+      requiresSession: true,
+    });
+  });
+
+  test('a settings write batched with an execution proxy denies mobile for the whole request', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('mutation', 'autoRouting.createCustomRouter', 'autoRouting.customRouterDecide')
+      )
+    ).toEqual({
+      scope: KILO_API_UTS_SCOPES.autoRoutingWrite,
+      allowedClients: ['kilo-cli', 'kilo-web'],
+      requiresSession: true,
     });
   });
 
@@ -128,6 +188,25 @@ describe('kiloApiUtsProcedurePolicy', () => {
     await expect(policy.acceptsOrganization?.(null)).resolves.toBe(true);
     const org = 'abcdefab-0000-4000-8000-000000000001';
     await expect(policy.acceptsOrganization?.(org)).resolves.toBe(acceptsOrg);
+  });
+
+  test.each([
+    'publicReports.getLeaderboardModelProviderUsage',
+    'publicReports.getLeaderboardModelUsage',
+    'publicReports.getLeaderboardProviderRace',
+    'publicReports.listOssSponsors',
+    'marketplace.listAgents',
+    'marketplace.listMcps',
+    'marketplace.listModes',
+    'marketplace.listPlugins',
+    'marketplace.listSkills',
+  ])('a signed organization can call the global public report %s', async path => {
+    const policy = kiloApiUtsProcedurePolicy(single('query', path, {}), KILO_API_MCP_CALL_SCOPE);
+    if (policy === undefined || !('scope' in policy)) throw new Error('Expected invoke policy');
+    await expect(policy.acceptsOrganization?.(null)).resolves.toBe(true);
+    await expect(
+      policy.acceptsOrganization?.('abcdefab-0000-4000-8000-000000000001')
+    ).resolves.toBe(true);
   });
 
   test.each([
@@ -230,6 +309,14 @@ describe('kiloApiUtsProcedurePolicy', () => {
     ['an internal procedure', single('query', 'admin.users.list')],
     ['a native-only procedure', single('mutation', 'cloudEnvironments.setupRuns.publish', {})],
     ['a staff-guarded non-admin path', single('query', 'organizations.seatPurchases')],
+    [
+      'a paid procedure withheld from the MCP catalog',
+      single('mutation', 'autoRouting.customRouterDecide', {}),
+    ],
+    [
+      'a billed grading procedure withheld from the MCP catalog',
+      single('mutation', 'autoRouting.customRouterEvalResult', {}),
+    ],
     [
       'unlisted procedures',
       {
@@ -352,7 +439,7 @@ describe('kiloApiUtsProcedurePolicy', () => {
     });
   });
 
-  test('the personal history page hydrates under its own scope and the organization page reads passively', () => {
+  test('the personal and organization history pages hydrate under their own scopes', () => {
     expect(
       kiloApiUtsProcedurePolicy(calls('query', 'cloudAgentNext.getSessionMessagesPage'))
     ).toEqual({
@@ -365,9 +452,25 @@ describe('kiloApiUtsProcedurePolicy', () => {
         calls('query', 'organizations.cloudAgentNext.getSessionMessagesPage')
       )
     ).toEqual({
-      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
-      allowedClients: ['kilo-extension', 'kilo-mobile', 'kilo-cli'],
+      scope: KILO_API_UTS_SCOPES.cloudAgentOrgSessionHistoryHydrate,
+      allowedClients: ['kilo-mobile', 'kilo-extension'],
       requiresSession: true,
+    });
+  });
+
+  test('an organization history page binds a signed organization', () => {
+    const organizationId = crypto.randomUUID();
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('query', 'organizations.cloudAgentNext.getSessionMessagesPage'),
+        null,
+        organizationId
+      )
+    ).toEqual({
+      scope: KILO_API_UTS_SCOPES.cloudAgentOrgSessionHistoryHydrate,
+      allowedClients: ['kilo-mobile', 'kilo-extension'],
+      requiresSession: true,
+      organizationId,
     });
   });
 
@@ -462,6 +565,29 @@ describe('kiloApiUtsProcedurePolicy', () => {
     );
     expect(policy).toMatchObject({
       scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      organizationId,
+    });
+  });
+
+  test.each([
+    ['query', 'autoRouting.listCustomRouters', KILO_API_UTS_SCOPES.autoRoutingRead],
+    ['query', 'autoRouting.getCustomRouter', KILO_API_UTS_SCOPES.autoRoutingRead],
+    ['query', 'autoRouting.getMode', KILO_API_UTS_SCOPES.autoRoutingRead],
+    ['query', 'autoRouting.getPlatformMeasurements', KILO_API_UTS_SCOPES.autoRoutingRead],
+    ['mutation', 'autoRouting.createCustomRouter', KILO_API_UTS_SCOPES.autoRoutingWrite],
+    ['mutation', 'autoRouting.updateCustomRouter', KILO_API_UTS_SCOPES.autoRoutingWrite],
+    ['mutation', 'autoRouting.deleteCustomRouter', KILO_API_UTS_SCOPES.autoRoutingWrite],
+    ['mutation', 'autoRouting.registerClientEntry', KILO_API_UTS_SCOPES.autoRoutingWrite],
+    ['mutation', 'autoRouting.removeClientEntry', KILO_API_UTS_SCOPES.autoRoutingWrite],
+    ['mutation', 'autoRouting.setMode', KILO_API_UTS_SCOPES.autoRoutingWrite],
+    ['mutation', 'autoRouting.customRouterDecide', KILO_API_UTS_SCOPES.autoRoutingWrite],
+    ['mutation', 'autoRouting.customRouterEvalPlan', KILO_API_UTS_SCOPES.autoRoutingWrite],
+    ['mutation', 'autoRouting.customRouterEvalCase', KILO_API_UTS_SCOPES.autoRoutingWrite],
+    ['mutation', 'autoRouting.customRouterEvalResult', KILO_API_UTS_SCOPES.autoRoutingWrite],
+  ] as const)('%s %s binds the verified tenant', (kind, path, scope) => {
+    const organizationId = crypto.randomUUID();
+    expect(kiloApiUtsProcedurePolicy(calls(kind, path), null, organizationId)).toMatchObject({
+      scope,
       organizationId,
     });
   });
@@ -586,6 +712,120 @@ describe('repository inventory authorization', () => {
       kiloApiUtsProcedurePolicy(info, KILO_API_UTS_SCOPES.cloudAgentSessionsRead)
     ).toMatchObject({ scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead });
   });
+
+  test('organization hosted workspace repository listing declares no UTS scope', () => {
+    const path = 'organizations.cloudAgentNext.listHostedWorkspaceRepositories';
+    // The handler forwards a control token to cloud-agent-next, whose kilo-api gate does not
+    // admit hosted repository reads, so a UTS procedure scope would admit callers it rejects.
+    expect(KILO_API_UTS_PROCEDURE_SCOPES[path]).toBeUndefined();
+    expect(kiloApiUtsProcedurePolicy(calls('query', path))).toBeUndefined();
+    expect(
+      kiloApiUtsProcedurePolicy(calls('query', path), KILO_API_UTS_SCOPES.hostedRepositoriesRead)
+    ).toBeUndefined();
+  });
+});
+
+describe('published OpenAPI procedures', () => {
+  test.each(publicTrpcOpenApiProcedures.map(procedure => procedure.procedurePath))(
+    '%s declares a UTS procedure scope',
+    path => {
+      expect(KILO_API_UTS_PROCEDURE_SCOPES[path]).toBeDefined();
+    }
+  );
+
+  test('organizations.members.listPublic requires organizations.read', () => {
+    const scope = KILO_API_UTS_SCOPES.organizationsRead;
+    expect(kiloApiUtsProcedurePolicy(calls('query', 'organizations.members.listPublic'))).toEqual({
+      scope,
+      allowedClients: utsScopeEntry(scope)?.allowedClients,
+    });
+  });
+});
+
+describe('mobile organization usage-details and Kilo Pass procedures', () => {
+  const signedOrganizationId = '11111111-1111-4111-8111-111111111111';
+
+  test.each([
+    ['organizations.usageDetails.getFeatureAdoption', KILO_API_UTS_SCOPES.organizationsRead],
+    ['organizations.usageDetails.getAIAdoptionTimeseries', KILO_API_UTS_SCOPES.organizationsRead],
+  ] as const)('%s takes organizations.read bound to the signed organization', (path, scope) => {
+    expect(utsScopeEntry(scope)?.allowedClients).toContain('kilo-mobile');
+    expect(KILO_API_UTS_PROCEDURE_SCOPES[path]).toBe(scope);
+    expect(kiloApiUtsProcedurePolicy(calls('query', path), null, signedOrganizationId)).toEqual({
+      scope,
+      allowedClients: utsScopeEntry(scope)?.allowedClients,
+      organizationId: signedOrganizationId,
+    });
+    // A personal grant carries no signed organization and reaches the procedure's own
+    // membership check without an organization claim in the policy.
+    expect(kiloApiUtsProcedurePolicy(calls('query', path))).toEqual({
+      scope,
+      allowedClients: utsScopeEntry(scope)?.allowedClients,
+    });
+  });
+
+  test('organizations.kiloPass.detail takes organizations.billing.read like summary', () => {
+    const scope = KILO_API_UTS_SCOPES.organizationsBillingRead;
+    expect(utsScopeEntry(scope)?.allowedClients).toContain('kilo-mobile');
+    expect(KILO_API_UTS_PROCEDURE_SCOPES['organizations.kiloPass.detail']).toBe(scope);
+    expect(KILO_API_UTS_PROCEDURE_SCOPES['organizations.kiloPass.summary']).toBe(scope);
+    expect(kiloApiUtsProcedurePolicy(calls('query', 'organizations.kiloPass.detail'))).toEqual({
+      scope,
+      allowedClients: utsScopeEntry(scope)?.allowedClients,
+      requiresSession: true,
+    });
+    // detail is not target-bound (matching summary), so a signed organization adds no
+    // policy claim; the billing-role middleware still compares any signed target.
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('query', 'organizations.kiloPass.detail'),
+        null,
+        signedOrganizationId
+      )
+    ).toEqual({
+      scope,
+      allowedClients: utsScopeEntry(scope)?.allowedClients,
+      requiresSession: true,
+    });
+  });
+
+  test.each([
+    'organizations.kiloPass.cancel',
+    'organizations.kiloPass.resume',
+    'organizations.kiloPass.retryRun',
+  ] as const)('%s takes organizations.billing.write bound to the signed organization', path => {
+    const scope = KILO_API_UTS_SCOPES.organizationsBillingWrite;
+    expect(utsScopeEntry(scope)?.allowedClients).toContain('kilo-mobile');
+    expect(KILO_API_UTS_PROCEDURE_SCOPES[path]).toBe(scope);
+    expect(kiloApiUtsProcedurePolicy(calls('mutation', path), null, signedOrganizationId)).toEqual({
+      scope,
+      allowedClients: utsScopeEntry(scope)?.allowedClients,
+      requiresSession: true,
+      organizationId: signedOrganizationId,
+    });
+  });
+
+  test('a Kilo Pass read batched with a write needs more than one scope', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('mutation', 'organizations.kiloPass.detail', 'organizations.kiloPass.cancel')
+      )
+    ).toBe(KILO_API_UTS_MIXED_SCOPES);
+  });
+
+  test('usage-details procedures without a scope stay unlisted for UTS', () => {
+    for (const path of [
+      'organizations.usageDetails.getRecommendations',
+      'organizations.usageDetails.dismissRecommendation',
+      'organizations.usageDetails.restoreRecommendation',
+      'organizations.kiloPass.createCheckout',
+    ]) {
+      expect(KILO_API_UTS_PROCEDURE_SCOPES[path]).toBeUndefined();
+    }
+    expect(
+      kiloApiUtsProcedurePolicy(calls('query', 'organizations.usageDetails.getRecommendations'))
+    ).toBeUndefined();
+  });
 });
 
 describe('policy table against the router', () => {
@@ -621,11 +861,29 @@ describe('policy table against the router', () => {
         !policy.refuseVerified
       );
     });
+    expect(permitted.map(leaf => leaf.path).sort()).toEqual(
+      Object.keys(MCP_DELEGATED_READ_PATHS).sort()
+    );
     expect(permitted.map(leaf => leaf.path).sort()).toEqual([
       'models.preferred',
       'models.providerNames',
     ]);
     for (const leaf of permitted) expect(leaf.inputs).toEqual([]);
+    expect(KILO_API_UTS_PROCEDURE_SCOPES['models.providerNames']).toBe(
+      KILO_API_UTS_SCOPES.modelsRead
+    );
+    // The mobile detail sheets read the same global catalog under the same
+    // scope as `models.list`, but the whole-catalog payload stays out of the
+    // delegated MCP reads above.
+    expect(KILO_API_UTS_PROCEDURE_SCOPES['models.byProvider']).toBe(KILO_API_UTS_SCOPES.modelsRead);
+    expect(kiloApiUtsProcedurePolicy(calls('query', 'models.byProvider'))).toEqual({
+      scope: KILO_API_UTS_SCOPES.modelsRead,
+      allowedClients: ['kilo-extension', 'kilo-mobile'],
+      requiresSession: true,
+    });
+    // The delegated allowlist is the sole source of the MCP-read admission: the router metadata
+    // must not declare `models.preferred` as a first-party procedure scope.
+    expect(KILO_API_UTS_PROCEDURE_SCOPES['models.preferred']).toBeUndefined();
   });
 
   test('the issuer and Web refuse every guarded catalog row', () => {

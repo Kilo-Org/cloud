@@ -19,6 +19,7 @@ import type {
 } from '../../src/shared/remote-mcp';
 import {
   boundCachedTools,
+  MAX_CACHED_TOOLS_PER_SERVER,
   REMOTE_MCP_STORAGE_KEY,
   updateRemoteMcpServerStatus,
   updateRemoteMcpStore,
@@ -27,6 +28,7 @@ import {
 } from '../../src/shared/remote-mcp-storage';
 import type { RemoteMcpStorageArea } from '../../src/shared/remote-mcp-storage';
 import type { RemoteMcpToolRoute } from '../../src/shared/remote-mcp-tools';
+import { RemoteMcpOAuthRedirectError } from '../../src/shared/remote-mcp-oauth';
 import { assertAllowedRemoteMcpRequestUrl } from '../../src/shared/remote-mcp-url';
 import type { RemoteMcpOAuthProvider } from './remote-mcp-oauth-provider';
 import {
@@ -72,8 +74,11 @@ const describeConnectFailure = (error: unknown) => {
     return { message: NEEDS_CREDENTIALS_MESSAGE, needsAuth };
   }
 
-  // The interactive sign-in opened but never handed back a code: retrying Connect is the next step.
-  if (error instanceof Error && error.message === AUTH_INCOMPLETE_MESSAGE) {
+  // The interactive sign-in opened but was closed, denied, or returned an invalid callback: retrying Connect is the next step.
+  if (
+    error instanceof RemoteMcpOAuthRedirectError ||
+    (error instanceof Error && error.message === AUTH_INCOMPLETE_MESSAGE)
+  ) {
     return { message: AUTH_INCOMPLETE_MESSAGE, needsAuth: true };
   }
 
@@ -105,6 +110,8 @@ const buildAuthHeaders = (auth: RemoteMcpAuth) => {
 const CONNECT_TIMEOUT_MS = 20_000;
 // Interactive OAuth blocks on the user, so the auth-carrying connect gets a far longer budget.
 const AUTH_TIMEOUT_MS = 5 * 60_000;
+// A paginated tools/list can run indefinitely against a misbehaving server; cap the page count.
+const MAX_LIST_TOOLS_PAGES = 64;
 
 const combineSignal = (signal: AbortSignal | undefined, timeoutMs: number): AbortSignal =>
   signal === undefined
@@ -146,6 +153,92 @@ const withoutInteractiveSignIn = (provider: RemoteMcpOAuthProvider): RemoteMcpOA
   },
 });
 
+const hasSameNonOAuthCredentials = (left: RemoteMcpAuth, right: RemoteMcpAuth): boolean => {
+  if (left.type === 'oauth' || right.type === 'oauth') {
+    return left.type === right.type;
+  }
+  switch (left.type) {
+    case 'none': {
+      return right.type === 'none';
+    }
+    case 'bearer': {
+      return right.type === 'bearer' && left.token === right.token;
+    }
+    case 'header': {
+      return (
+        right.type === 'header' &&
+        left.headerName === right.headerName &&
+        left.headerValue === right.headerValue
+      );
+    }
+  }
+};
+
+/*
+ * Every OAuth provider writes state mid-connect, and an interactive connect can
+ * block on the user for minutes. This wrapper keeps those writes out of another
+ * account's store after a scope switch and hides a server that was reconfigured
+ * (URL or auth changed) since the connect snapshot, so credentials issued for
+ * the old configuration are never read or written under the new one.
+ */
+const createConnectStorageArea = (
+  server: RemoteMcpServer,
+  storageArea: RemoteMcpStorageArea
+): RemoteMcpStorageArea => {
+  const generation = accountScopeGeneration();
+  const serverKey = scopedStoreKey(REMOTE_MCP_STORAGE_KEY);
+  const hideReconfiguredServer = (raw: unknown) =>
+    raw === undefined || raw === null
+      ? raw
+      : withoutRemoteMcpServerIf(
+          raw,
+          server.id,
+          current =>
+            current.url !== server.url || !hasSameNonOAuthCredentials(current.auth, server.auth)
+        );
+  return {
+    getItem: async key => {
+      if (accountScopeGeneration() !== generation) {
+        return;
+      }
+      const value = await storageArea.getItem(key);
+      return key === serverKey ? hideReconfiguredServer(value) : value;
+    },
+    setItem: (key, value) => {
+      if (accountScopeGeneration() !== generation) {
+        return;
+      }
+      return storageArea.setItem(key, value);
+    },
+  };
+};
+
+/*
+ * Merge one connection outcome onto the latest persisted record. A server that
+ * was removed or reconfigured since the connect snapshot keeps its current state.
+ */
+const mergeConnectOutcome = (
+  store: RemoteMcpStore,
+  original: RemoteMcpServer,
+  outcome: RemoteMcpServer
+): RemoteMcpStore => {
+  const current = store.servers.find(server => server.id === original.id);
+  if (
+    current === undefined ||
+    current.url !== original.url ||
+    !hasSameNonOAuthCredentials(current.auth, original.auth)
+  ) {
+    return store;
+  }
+  return upsertRemoteMcpServer(store, {
+    ...current,
+    cachedTools: outcome.cachedTools,
+    lastConnectedAt: outcome.lastConnectedAt,
+    lastError: outcome.lastError,
+    status: outcome.status,
+  });
+};
+
 const makeAuthProvider = (
   server: RemoteMcpServer,
   storageArea?: RemoteMcpStorageArea,
@@ -154,7 +247,10 @@ const makeAuthProvider = (
   if (server.auth.type !== 'oauth' || storageArea === undefined) {
     return undefined;
   }
-  const provider = createRemoteMcpOAuthProvider({ server, storageArea });
+  const provider = createRemoteMcpOAuthProvider({
+    server,
+    storageArea: createConnectStorageArea(server, storageArea),
+  });
   return allowInteractiveSignIn ? provider : withoutInteractiveSignIn(provider);
 };
 
@@ -770,6 +866,34 @@ const createTrustedFetch = (server: RemoteMcpServer, fetchFn: FetchLike): FetchL
 };
 
 /*
+ * Short-lived connect-and-list probes never consume server-initiated SSE
+ * notifications. Returning 405 for the SDK's optional background GET SSE
+ * stream prevents an un-awaited GET 401 from racing with tools/list on the
+ * same OAuth provider's PKCE verifier and interactive sign-in flow.
+ */
+const withoutBackgroundSse = (serverUrl: string, fetchFn: FetchLike): FetchLike => {
+  const targetHref = new URL(serverUrl).href;
+  return (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const method = (
+      init?.method ?? (input instanceof Request ? input.method : 'GET')
+    ).toUpperCase();
+    const headers = new Headers(
+      init?.headers ?? (input instanceof Request ? input.headers : undefined)
+    );
+    if (
+      method === 'GET' &&
+      headers.get('accept') === 'text/event-stream' &&
+      !headers.has('last-event-id') &&
+      requestUrl(input).href === targetHref
+    ) {
+      // eslint-disable-next-line promise/prefer-await-to-then -- synthetic 405 short-circuits the optional SSE stream.
+      return Promise.resolve(new Response(null, { status: 405 }));
+    }
+    return fetchFn(input, init);
+  };
+};
+
+/*
  * A fresh transport per connect attempt: the SDK's connect() starts it, and a
  * started transport cannot be reused for the post-auth reconnect.
  */
@@ -783,6 +907,51 @@ const makeTransport = (
     fetch: createTrustedFetch(server, fetchFn),
     requestInit: { headers: buildAuthHeaders(server.auth) },
   });
+
+/*
+ * Follow MCP tools/list cursor pagination until the server stops returning a
+ * nextCursor, repeats a cursor, or a bound is reached. The first request omits
+ * params so single-page servers see the same wire request as before.
+ */
+const listAllTools = async (
+  client: Client,
+  signal: AbortSignal,
+  timeout: number
+): Promise<RemoteMcpCachedTool[]> => {
+  const tools: RemoteMcpCachedTool[] = [];
+  const seenCursors = new Set<string>();
+  // eslint-disable-next-line init-declarations -- the first tools/list request omits the cursor.
+  let cursor: string | undefined;
+
+  for (let page = 0; page < MAX_LIST_TOOLS_PAGES; page += 1) {
+    const params = cursor === undefined ? undefined : { cursor };
+    // eslint-disable-next-line no-await-in-loop -- pages must be fetched in cursor order.
+    const result = await client.listTools(params, { signal, timeout });
+
+    // One page can be arbitrarily large, so the cap bounds the copy and not only the page count.
+    for (const tool of result.tools.slice(0, MAX_CACHED_TOOLS_PER_SERVER - tools.length)) {
+      tools.push({
+        description: tool.description,
+        inputSchema: tool.inputSchema,
+        name: tool.name,
+      });
+    }
+
+    const { nextCursor } = result;
+    if (
+      nextCursor === undefined ||
+      nextCursor === '' ||
+      tools.length >= MAX_CACHED_TOOLS_PER_SERVER ||
+      seenCursors.has(nextCursor)
+    ) {
+      break;
+    }
+    seenCursors.add(nextCursor);
+    cursor = nextCursor;
+  }
+
+  return tools;
+};
 
 export const connectRemoteMcpServer = async ({
   allowInteractiveSignIn = true,
@@ -799,27 +968,29 @@ export const connectRemoteMcpServer = async ({
 }): Promise<RemoteMcpServer> => {
   invalidateRemoteMcpSession(server.id);
   const authProvider = makeAuthProvider(server, storageArea, allowInteractiveSignIn);
-  const client = makeClient();
+  let client = makeClient();
 
   /*
    * Connect and list tools, transparently completing an interactive OAuth flow
-   * once if the SDK reports the connection is unauthorized. Only an interactive
-   * connect gets the longer timeout because it blocks on the user; a background
-   * refresh still refreshes tokens but must not pin a worker waiting on a hung
-   * request. The retry uses a fresh transport because the first one is already
-   * started.
+   * once if the SDK reports either initialization or tools/list is unauthorized.
+   * Only an interactive connect gets the longer timeout because it blocks on
+   * the user; a background refresh still refreshes tokens but must not pin a
+   * worker waiting on a hung request. The retry closes the first client and
+   * uses a fresh client and transport because the first transport is already
+   * started (and the first client may already be connected when initialize
+   * succeeded without auth before tools/list challenged with 401).
    */
   const connectAndList = async () => {
-    const transport = makeTransport(server, fetchFn, authProvider);
+    const connectFetch = withoutBackgroundSse(server.url, fetchFn);
+    const initialTimeoutMs =
+      allowInteractiveSignIn && authProvider !== undefined ? AUTH_TIMEOUT_MS : CONNECT_TIMEOUT_MS;
+    const transport = makeTransport(server, connectFetch, authProvider);
     try {
       await client.connect(asTransport(transport), {
-        signal: combineSignal(
-          signal,
-          allowInteractiveSignIn && authProvider !== undefined
-            ? AUTH_TIMEOUT_MS
-            : CONNECT_TIMEOUT_MS
-        ),
+        signal: combineSignal(signal, initialTimeoutMs),
+        timeout: initialTimeoutMs,
       });
+      return await listAllTools(client, combineSignal(signal, initialTimeoutMs), initialTimeoutMs);
     } catch (error) {
       if (!(error instanceof UnauthorizedError) || authProvider === undefined) {
         throw error;
@@ -829,25 +1000,22 @@ export const connectRemoteMcpServer = async ({
         throw allowInteractiveSignIn ? new Error(AUTH_INCOMPLETE_MESSAGE, { cause: error }) : error;
       }
       await transport.finishAuth(code);
-      await client.connect(asTransport(makeTransport(server, fetchFn, authProvider)), {
-        signal: combineSignal(signal, CONNECT_TIMEOUT_MS),
-      });
+      await closeClientSafely(client);
+      client = makeClient();
+      await client.connect(
+        asTransport(makeTransport(server, connectFetch, withoutInteractiveSignIn(authProvider))),
+        { signal: combineSignal(signal, CONNECT_TIMEOUT_MS), timeout: CONNECT_TIMEOUT_MS }
+      );
+      return listAllTools(client, combineSignal(signal, CONNECT_TIMEOUT_MS), CONNECT_TIMEOUT_MS);
     }
-    return client.listTools(undefined, { signal: combineSignal(signal, CONNECT_TIMEOUT_MS) });
   };
 
   try {
-    const { tools } = await connectAndList();
-
-    const cachedTools: RemoteMcpCachedTool[] = tools.map(tool => ({
-      description: tool.description,
-      inputSchema: tool.inputSchema,
-      name: tool.name,
-    }));
+    const tools = await connectAndList();
 
     return {
       ...server,
-      cachedTools: boundCachedTools(cachedTools),
+      cachedTools: boundCachedTools(tools),
       lastConnectedAt: new Date().toISOString(),
       lastError: undefined,
       status: 'connected',
@@ -862,15 +1030,16 @@ export const connectRemoteMcpServer = async ({
       status: needsAuth ? 'needs_auth' : 'unavailable',
     };
   } finally {
-    await client.close();
+    await closeClientSafely(client);
   }
 };
 
 /*
  * Connect a server and persist the connection results. The merge runs on the
  * store the serialized update loads, so OAuth tokens written by the provider
- * mid-connect survive, and only the connection fields are saved. Returns the
- * saved servers, or undefined when the server was removed mid-connect.
+ * mid-connect survive, and only the connection fields are saved. A server that
+ * was reconfigured mid-connect keeps its current state. Returns the saved
+ * servers, or undefined when the server was removed mid-connect.
  */
 export const connectAndPersistRemoteMcpServer = async ({
   fetch: fetchFn,
@@ -884,17 +1053,10 @@ export const connectAndPersistRemoteMcpServer = async ({
   const updated = await connectRemoteMcpServer({ fetch: fetchFn, server, storageArea });
 
   const outcome = await updateRemoteMcpStore(storageArea, freshStore => {
-    const freshServer = freshStore.servers.find(found => found.id === server.id);
-    if (freshServer === undefined) {
+    if (!freshStore.servers.some(found => found.id === server.id)) {
       return { result: undefined, store: freshStore };
     }
-    const nextStore = upsertRemoteMcpServer(freshStore, {
-      ...freshServer,
-      cachedTools: updated.cachedTools,
-      lastConnectedAt: updated.lastConnectedAt,
-      lastError: updated.lastError,
-      status: updated.status,
-    });
+    const nextStore = mergeConnectOutcome(freshStore, server, updated);
     return { result: nextStore.servers, store: nextStore };
   });
   return outcome.status === 'applied' ? outcome.result : undefined;
@@ -916,91 +1078,6 @@ export const isRemoteMcpServerFresh = (
   }
   const age = now - connectedAt;
   return age >= 0 && age < REMOTE_MCP_MOUNT_REFRESH_TTL_MS;
-};
-
-const hasSameNonOAuthCredentials = (left: RemoteMcpAuth, right: RemoteMcpAuth): boolean => {
-  if (left.type === 'oauth' || right.type === 'oauth') {
-    return left.type === right.type;
-  }
-  switch (left.type) {
-    case 'none': {
-      return right.type === 'none';
-    }
-    case 'bearer': {
-      return right.type === 'bearer' && left.token === right.token;
-    }
-    case 'header': {
-      return (
-        right.type === 'header' &&
-        left.headerName === right.headerName &&
-        left.headerValue === right.headerValue
-      );
-    }
-  }
-};
-
-/*
- * OAuth providers created by a mount refresh may write state mid-connect. This
- * wrapper keeps those writes out of another account's store after a scope
- * switch and drops the write when the server was reconfigured (URL or auth
- * changed) since the refresh snapshot, matching the final merge's skip rule.
- */
-const createRefreshStorageArea = ({
-  generation,
-  server,
-  storageArea,
-}: {
-  readonly generation: number;
-  readonly server: RemoteMcpServer;
-  readonly storageArea: RemoteMcpStorageArea;
-}): RemoteMcpStorageArea => {
-  const serverKey = scopedStoreKey(REMOTE_MCP_STORAGE_KEY);
-  const hideReconfiguredServer = (raw: unknown) =>
-    raw === undefined || raw === null
-      ? raw
-      : withoutRemoteMcpServerIf(
-          raw,
-          server.id,
-          current =>
-            current.url !== server.url || !hasSameNonOAuthCredentials(current.auth, server.auth)
-        );
-  return {
-    getItem: async key => {
-      if (accountScopeGeneration() !== generation) {
-        return;
-      }
-      const value = await storageArea.getItem(key);
-      return key === serverKey ? hideReconfiguredServer(value) : value;
-    },
-    setItem: (key, value) => {
-      if (accountScopeGeneration() !== generation) {
-        return;
-      }
-      return storageArea.setItem(key, value);
-    },
-  };
-};
-
-const mergeRefreshOutcome = (
-  store: RemoteMcpStore,
-  original: RemoteMcpServer,
-  outcome: RemoteMcpServer
-): RemoteMcpStore => {
-  const current = store.servers.find(server => server.id === original.id);
-  if (
-    current === undefined ||
-    current.url !== original.url ||
-    !hasSameNonOAuthCredentials(current.auth, original.auth)
-  ) {
-    return store;
-  }
-  return upsertRemoteMcpServer(store, {
-    ...current,
-    cachedTools: outcome.cachedTools,
-    lastConnectedAt: outcome.lastConnectedAt,
-    lastError: outcome.lastError,
-    status: outcome.status,
-  });
 };
 
 /*
@@ -1054,13 +1131,13 @@ export const refreshRemoteMcpServersOnMount = async ({
         fetch: fetchFn,
         server,
         ...(signal === undefined ? {} : { signal }),
-        storageArea: createRefreshStorageArea({ generation, server, storageArea }),
+        storageArea,
       });
       if (isAborted(signal) || accountScopeGeneration() !== generation) {
         return;
       }
       outcomes.set(server.id, outcome);
-      onProgress?.(current => mergeRefreshOutcome(current, server, outcome));
+      onProgress?.(current => mergeConnectOutcome(current, server, outcome));
     }
   };
 
@@ -1081,7 +1158,7 @@ export const refreshRemoteMcpServersOnMount = async ({
       const outcome = outcomes.get(freshServer.id);
       const original = targetsById.get(freshServer.id);
       if (outcome !== undefined && original !== undefined) {
-        nextStore = mergeRefreshOutcome(nextStore, original, outcome);
+        nextStore = mergeConnectOutcome(nextStore, original, outcome);
       }
     }
     if (nextStore === freshStore) {

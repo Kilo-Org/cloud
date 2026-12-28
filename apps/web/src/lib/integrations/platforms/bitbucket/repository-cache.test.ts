@@ -249,6 +249,45 @@ describe('Bitbucket repository cache', () => {
     expect(updated?.repositories).toEqual([CACHED_REPOSITORY]);
   });
 
+  it.each([
+    ['a workspace mismatch', [{ ...CACHED_REPOSITORY, full_name: 'other/widgets' }]],
+    [
+      'a duplicate id',
+      [
+        { ...CACHED_REPOSITORY },
+        { ...CACHED_REPOSITORY, full_name: 'acme/gadgets', name: 'gadgets' },
+      ],
+    ],
+    [
+      'a duplicate full name',
+      [
+        { ...CACHED_REPOSITORY },
+        {
+          ...CACHED_REPOSITORY,
+          id: '11111111-1111-4111-8111-111111111111',
+          name: 'gadgets',
+        },
+      ],
+    ],
+  ] as const)('refreshes when the stored cache has %s', async (_label, repositories) => {
+    await insertActiveIntegration(user.id, { repositories: [...repositories] });
+    mockFetchBitbucketRepositoriesFromTokenService.mockResolvedValue({
+      status: 'available',
+      repositories: [LIVE_REPOSITORY],
+    });
+
+    await expect(
+      listBitbucketRepositories({
+        owner: { type: 'user', id: user.id },
+        kiloUserId: user.id,
+      })
+    ).resolves.toMatchObject({
+      status: 'available',
+      repositories: [LIVE_REPOSITORY],
+    });
+    expect(mockFetchBitbucketRepositoriesFromTokenService).toHaveBeenCalledTimes(1);
+  });
+
   it('fetches and persists repositories when the cache is uninitialized', async () => {
     const integration = await insertActiveIntegration(user.id, {
       repositories: null,

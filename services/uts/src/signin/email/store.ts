@@ -1,8 +1,15 @@
 import { UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS, UTS_SIGNED_IN_PATH } from '@kilocode/uts-contracts';
-import { and, desc, eq, gt, inArray, isNotNull, lte, sql } from 'drizzle-orm';
+import { type SQL, and, desc, eq, gt, inArray, isNotNull, sql } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import type { UtsDb } from '../../db/client';
-import { EMAIL_SIGN_IN_PURPOSES, emailCodeLimits, emailCodes } from '../../db/schema';
+import {
+  EMAIL_CODE_OPEN_STATUSES,
+  EMAIL_SIGN_IN_PURPOSES,
+  emailCodeLimits,
+  emailCodes,
+} from '../../db/schema';
+import type { EMAIL_SIGN_IN_METHODS } from '../../db/schema';
 import {
   type SsoDecision,
   bytes,
@@ -23,6 +30,14 @@ import type {
   VerifyCodeResult,
 } from '../providers/store';
 import {
+  EMAIL_CODE_MAX_ATTEMPTS,
+  EMAIL_START_MAX_LINKS_PER_HOUR,
+  EMAIL_START_MAX_SENDS_PER_HOUR,
+  RATE_DAY_AGO,
+  RATE_HOUR_AGO,
+  RATE_HOUR_WINDOW,
+} from '../rate-limits';
+import {
   accountOfEmail,
   chargeEmailCodeEntry,
   countEmailCodeFailure,
@@ -31,8 +46,154 @@ import {
 import { writeCodeStopNotice, writeSignInAudit } from '../store-effects';
 
 const now = sql<string>`now()`;
+const sqlDialect = new PgDialect();
+const staticSql = (fragment: SQL) => {
+  const compiled = sqlDialect.sqlToQuery(fragment);
+  if (compiled.params.length !== 0) {
+    throw new Error('Static email sign-in SQL fragment must not contain bound parameters');
+  }
+  return sql.raw(compiled.sql);
+};
 /** The email challenge lifetime in SQL. */
-const emailChallengeInterval = sql`make_interval(secs => ${UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS})`;
+const emailChallengeInterval = sql.raw(
+  `make_interval(secs => ${UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS})`
+);
+const maxSendsPerHour = sql.raw(String(EMAIL_START_MAX_SENDS_PER_HOUR));
+const maxLinksPerHour = sql.raw(String(EMAIL_START_MAX_LINKS_PER_HOUR));
+const maxCodeAttempts = sql.raw(String(EMAIL_CODE_MAX_ATTEMPTS));
+const signInPurposesSql = sql.raw(
+  EMAIL_SIGN_IN_PURPOSES.map(purpose => `'${purpose}'::uts.email_code_purpose`).join(', ')
+);
+
+// Precompile the static SQL skeletons once at module load so each start/settlement only binds its
+// runtime values instead of rebuilding and walking a large Drizzle SQL tree per request.
+const START_LOCK_PREFIX = staticSql(sql`
+  with locked as materialized (
+    select
+      ${emailCodeLimits.sentInHour} as sent_in_hour,
+      ${emailCodeLimits.linksInHour} as links_in_hour,
+      ${emailCodeLimits.failuresInDay} as failures_in_day,
+      (${emailCodeLimits.hourStartedAt} <= ${RATE_HOUR_AGO}) as hour_expired,
+      (${emailCodeLimits.dayStartedAt} <= ${RATE_DAY_AGO}) as day_expired,
+      (${emailCodeLimits.status} = 'stopped' and ${emailCodeLimits.stoppedUntil} > now()) as stopped
+    from ${emailCodeLimits}
+    where ${emailCodeLimits.purpose} = 'sign_in' and ${emailCodeLimits.emailHash} = `);
+const START_UPDATE_MID = staticSql(sql`
+    for update
+  ),
+  computed as (
+    select
+      locked.failures_in_day,
+      locked.hour_expired,
+      locked.day_expired,
+      locked.stopped,
+      case when locked.hour_expired then 0 else locked.sent_in_hour end as sent,
+      case when locked.hour_expired then 0 else locked.links_in_hour end as links,
+      (not locked.stopped
+        and (case when locked.hour_expired then 0 else locked.sent_in_hour end) >= ${maxSendsPerHour}) as stop_started
+    from locked
+  ),
+  decided as (
+    select computed.*, (not computed.stopped and not computed.stop_started) as with_code
+    from computed
+  ),
+  updated as (
+    update ${emailCodeLimits} as stored
+    set
+      ${col(emailCodeLimits.hourStartedAt)} = case when decided.hour_expired then now() else stored.${col(emailCodeLimits.hourStartedAt)} end,
+      ${col(emailCodeLimits.sentInHour)} = case when decided.with_code then decided.sent + 1 else decided.sent end,
+      ${col(emailCodeLimits.linksInHour)} = case when decided.with_code or decided.links >= ${maxLinksPerHour} then decided.links else decided.links + 1 end,
+      ${col(emailCodeLimits.dayStartedAt)} = case when decided.day_expired then now() else stored.${col(emailCodeLimits.dayStartedAt)} end,
+      ${col(emailCodeLimits.failuresInDay)} = case when decided.day_expired then 0 else decided.failures_in_day end,
+      ${col(emailCodeLimits.status)} = case when decided.with_code then 'open'::uts.email_code_limit_status else 'stopped'::uts.email_code_limit_status end,
+      ${col(emailCodeLimits.stoppedUntil)} = case when decided.with_code then null when decided.stop_started then now() + ${RATE_HOUR_WINDOW} else stored.${col(emailCodeLimits.stoppedUntil)} end
+    from decided
+    where stored.${col(emailCodeLimits.purpose)} = 'sign_in' and stored.${col(emailCodeLimits.emailHash)} = `);
+const START_INSERT_PREFIX = staticSql(sql`
+    returning 1
+  ),
+  signed as (
+    select
+      decided.with_code,
+      decided.stop_started,
+      (not decided.with_code and decided.links >= ${maxLinksPerHour}) as capped
+    from updated
+    join decided on true
+  ),
+  inserted as (
+    insert into ${emailCodes} (${col(emailCodes.purpose)}, ${col(emailCodes.emailHash)}, ${col(emailCodes.email)}, ${col(emailCodes.linkHash)},
+      ${col(emailCodes.codeHash)}, ${col(emailCodes.binderHash)}, ${col(emailCodes.returnTo)}, ${col(emailCodes.turnstilePassed)},
+      ${col(emailCodes.expiresAt)}, ${col(emailCodes.mailboxRecovery)})
+    select `);
+const START_INSERT_SUFFIX = staticSql(sql`
+    from signed
+    where not signed.capped
+    returning ${emailCodes.id}, ${emailCodes.expiresAt}
+  )
+  select
+    signed.with_code,
+    signed.stop_started,
+    signed.capped,
+    inserted.id,
+    inserted.expires_at
+  from signed
+  left join inserted on true`);
+const START_COLD_INSERT_PREFIX = staticSql(sql`
+  insert into ${emailCodeLimits} (${col(emailCodeLimits.purpose)}, ${col(emailCodeLimits.emailHash)}, ${col(emailCodeLimits.hourStartedAt)}, ${col(emailCodeLimits.dayStartedAt)})
+  values ('sign_in', `);
+const START_COLD_INSERT_SUFFIX = staticSql(sql`, now(), now())
+  on conflict (${col(emailCodeLimits.purpose)}, ${col(emailCodeLimits.emailHash)}) do nothing`);
+
+// The materialized aggregate CTE always yields one row, so the limit row is locked before the
+// code update even when the mailbox has no limit row yet.
+const SETTLE_LOCK_PREFIX = staticSql(sql`
+  with locked as materialized (
+    select 1
+    from ${emailCodeLimits}
+    where ${emailCodeLimits.purpose} = 'sign_in' and ${emailCodeLimits.emailHash} = `);
+const SETTLE_UNDELIVERED_MID = staticSql(sql`
+    for update
+  ),
+  limit_lock as (select count(*) as n from locked)
+  update ${emailCodes} as code
+  set
+    ${col(emailCodes.status)} = 'exhausted'::uts.email_code_status,
+    ${col(emailCodes.attempts)} = ${maxCodeAttempts}
+  from limit_lock
+  where limit_lock.n >= 0
+    and code.${col(emailCodes.purpose)} in (${signInPurposesSql})
+    and code.${col(emailCodes.emailHash)} = `);
+const SETTLE_UNDELIVERED_ID = staticSql(sql`
+    and code.${col(emailCodes.status)} = 'pending'::uts.email_code_status
+    and code.${col(emailCodes.codeHash)} is not null
+    and code.${col(emailCodes.id)} = `);
+const SETTLE_UNDELIVERED_SUFFIX = sql.raw('::uuid');
+const SETTLE_DELIVERED_MID = staticSql(sql`
+    for update
+  ),
+  limit_lock as (select count(*) as n from locked),
+  settled as (
+    select
+      ${emailCodes.createdAt} as created_at,
+      ${emailCodes.id} as id,
+      ${emailCodes.purpose} as purpose
+    from ${emailCodes}
+    where ${emailCodes.id} = `);
+const SETTLE_DELIVERED_HASH = staticSql(sql`::uuid
+  )
+  update ${emailCodes} as code
+  set
+    ${col(emailCodes.status)} = 'exhausted'::uts.email_code_status,
+    ${col(emailCodes.attempts)} = ${maxCodeAttempts}
+  from limit_lock, settled
+  where limit_lock.n >= 0
+    and code.${col(emailCodes.purpose)} = settled.purpose
+    and code.${col(emailCodes.emailHash)} = `);
+const SETTLE_DELIVERED_SUFFIX = staticSql(sql`
+    and code.${col(emailCodes.status)} = 'pending'::uts.email_code_status
+    and code.${col(emailCodes.codeHash)} is not null
+    and (code.${col(emailCodes.createdAt)}, code.${col(emailCodes.id)}) < (settled.created_at, settled.id)`);
+
 const emailProjection = {
   email: emailCodes.email,
   binderHash: emailCodes.binderHash,
@@ -82,65 +243,41 @@ export async function startEmail(tx: UtsDb, input: StartEmailInput): Promise<Sta
 
   const hash = bytes(input.emailHash);
   const limitHash = bytes(input.sendLimitHash);
-  const l = emailCodeLimits;
-  await tx.execute(sql`
-    insert into ${l} (${col(l.purpose)}, ${col(l.emailHash)}, ${col(l.hourStartedAt)}, ${col(l.dayStartedAt)})
-    values ('sign_in', ${limitHash}, now(), now()) on conflict (${col(l.purpose)}, ${col(l.emailHash)}) do nothing
-  `);
-  const address = and(eq(l.purpose, 'sign_in'), eq(l.emailHash, limitHash));
-  const [limit] = await tx
-    .select({
-      sentInHour: l.sentInHour,
-      linksInHour: l.linksInHour,
-      failuresInDay: l.failuresInDay,
-      hourExpired: lte(l.hourStartedAt, sql`now() - interval '1 hour'`),
-      dayExpired: lte(l.dayStartedAt, sql`now() - interval '1 day'`),
-      stopped: sql<boolean>`(${l.status} = 'stopped' and ${l.stoppedUntil} > now())`,
-    })
-    .from(l)
-    .where(address)
-    .for('update');
-  const sent = limit.hourExpired ? 0 : limit.sentInHour;
-  const links = limit.hourExpired ? 0 : limit.linksInHour;
-  const stopStarted = !limit.stopped && sent >= 5;
-  const withCode = !limit.stopped && !stopStarted;
-  const capped = !withCode && links >= 5;
-  await tx
-    .update(l)
-    .set({
-      hourStartedAt: limit.hourExpired ? now : sql`${l.hourStartedAt}`,
-      sentInHour: withCode ? sent + 1 : sent,
-      linksInHour: withCode || capped ? links : links + 1,
-      dayStartedAt: limit.dayExpired ? now : sql`${l.dayStartedAt}`,
-      failuresInDay: limit.dayExpired ? 0 : limit.failuresInDay,
-      status: withCode ? 'open' : 'stopped',
-      stoppedUntil: withCode
-        ? null
-        : stopStarted
-          ? sql`now() + interval '1 hour'`
-          : sql`${l.stoppedUntil}`,
-    })
-    .where(address);
-  if (stopStarted) {
+  const linkHash = bytes(input.linkHash);
+  const codeHash = bytes(input.codeHash);
+  const binderHash = bytes(input.binderHash);
+  const purpose = recovery ? 'mailbox_recovery' : 'sign_in';
+  const deadline = recovery?.expiresAt.toISOString() ?? null;
+  // One update-first statement locks the limit row, applies its window/stop transition, and
+  // stores the start's code row while the lock is held. The insert only reads the updated
+  // limit row, so `uts_app`'s column-level grants and both mailbox triggers still apply.
+  const statement = sql`${START_LOCK_PREFIX}${limitHash}${START_UPDATE_MID}${limitHash}${START_INSERT_PREFIX}${purpose}::uts.email_code_purpose, ${hash}::bytea, ${input.email}::text, ${linkHash}::bytea, case when signed.with_code then ${codeHash}::bytea else null end, ${binderHash}::bytea, ${input.returnTo}::text, ${input.turnstilePassed}::boolean, least(now() + ${emailChallengeInterval}, ${deadline}::timestamptz), ${recovery?.sealed ?? null}::text${START_INSERT_SUFFIX}`;
+  type StartRow = {
+    with_code: boolean;
+    stop_started: boolean;
+    capped: boolean;
+    id: string | null;
+    expires_at: string | null;
+  };
+  let { rows } = await tx.execute<StartRow>(statement);
+  if (rows.length === 0) {
+    // A mailbox's first start has no limit row to lock yet; create it without overwriting a
+    // concurrent insert, then rerun the update-first statement so the transition still applies.
+    await tx.execute(sql`${START_COLD_INSERT_PREFIX}${limitHash}${START_COLD_INSERT_SUFFIX}`);
+    ({ rows } = await tx.execute<StartRow>(statement));
+  }
+  const row = rows[0];
+  if (row.stop_started) {
     const holder = await accountOfEmail(tx, input.email);
     if (holder) await writeCodeStopNotice(tx, input.environment, holder.id, 'code_cap');
   }
-  if (capped) return { outcome: 'send_limited' };
-
-  const c = emailCodes;
-  const purpose = recovery ? 'mailbox_recovery' : 'sign_in';
-  const deadline = recovery?.expiresAt.toISOString() ?? null;
-  const { rows } = await tx.execute<{ id: string; expires_at: string }>(sql`
-    insert into ${c} (${col(c.purpose)}, ${col(c.emailHash)}, ${col(c.email)}, ${col(c.linkHash)},
-      ${col(c.codeHash)}, ${col(c.binderHash)}, ${col(c.returnTo)}, ${col(c.turnstilePassed)},
-      ${col(c.expiresAt)}, ${col(c.mailboxRecovery)})
-    values (${purpose}, ${hash}, ${input.email}, ${bytes(input.linkHash)},
-      ${withCode ? bytes(input.codeHash) : null}, ${bytes(input.binderHash)}, ${input.returnTo},
-      ${input.turnstilePassed}, least(now() + ${emailChallengeInterval}, ${deadline}::timestamptz),
-      ${recovery?.sealed ?? null})
-    returning ${c.id}, ${c.expiresAt}
-  `);
-  return { outcome: 'stored', id: rows[0].id, withCode, expiresAt: new Date(rows[0].expires_at) };
+  if (row.capped || row.id === null || row.expires_at === null) return { outcome: 'send_limited' };
+  return {
+    outcome: 'stored',
+    id: row.id,
+    withCode: row.with_code,
+    expiresAt: new Date(row.expires_at),
+  };
 }
 
 /**
@@ -156,47 +293,17 @@ export async function settleEmailStart(
 ): Promise<void> {
   const hash = bytes(input.emailHash);
   const limitHash = bytes(input.sendLimitHash);
-  const l = emailCodeLimits;
-  await tx
-    .select({ purpose: l.purpose })
-    .from(l)
-    .where(and(eq(l.purpose, 'sign_in'), eq(l.emailHash, limitHash)))
-    .for('update');
-  const c = emailCodes;
   if (!input.delivered) {
-    await tx
-      .update(c)
-      .set({ status: 'exhausted', attempts: 5 })
-      .where(
-        and(
-          inArray(c.purpose, EMAIL_SIGN_IN_PURPOSES),
-          eq(c.emailHash, hash),
-          eq(c.status, 'pending'),
-          sql`${c.codeHash} is not null`,
-          eq(c.id, input.id)
-        )
-      );
+    await tx.execute(
+      sql`${SETTLE_LOCK_PREFIX}${limitHash}${SETTLE_UNDELIVERED_MID}${hash}${SETTLE_UNDELIVERED_ID}${input.id}${SETTLE_UNDELIVERED_SUFFIX}`
+    );
     return;
   }
-  const [settled] = await tx
-    .select({ createdAt: c.createdAt, id: c.id, purpose: c.purpose })
-    .from(c)
-    .where(eq(c.id, input.id));
-  if (!settled) return;
   // Only rows strictly older than the settled start are superseded: two delivered starts whose
   // settlements overlap must never exhaust each other, whatever order they land in.
-  await tx
-    .update(c)
-    .set({ status: 'exhausted', attempts: 5 })
-    .where(
-      and(
-        eq(c.purpose, settled.purpose),
-        eq(c.emailHash, hash),
-        eq(c.status, 'pending'),
-        sql`${c.codeHash} is not null`,
-        sql`(${c.createdAt}, ${c.id}) < (${settled.createdAt}::timestamptz, ${settled.id}::uuid)`
-      )
-    );
+  await tx.execute(
+    sql`${SETTLE_LOCK_PREFIX}${limitHash}${SETTLE_DELIVERED_MID}${input.id}${SETTLE_DELIVERED_HASH}${hash}${SETTLE_DELIVERED_SUFFIX}`
+  );
 }
 
 export async function readRecoveryDeadline(tx: UtsDb, input: RecoveryDeadlineInput) {
@@ -309,7 +416,7 @@ export async function verifyEmailCode(
   });
   if (!correct) {
     const attempts = row.attempts + 1;
-    const entriesLeft = 5 - attempts;
+    const entriesLeft = EMAIL_CODE_MAX_ATTEMPTS - attempts;
     // The guess was compared with every pending code fetched here, so every one of them spends
     // an attempt: an older code never keeps guesses the newest code's count does not see.
     for (const compared of pending) {
@@ -319,7 +426,7 @@ export async function verifyEmailCode(
         .update(c)
         .set({
           attempts: comparedAttempts,
-          status: comparedAttempts >= 5 ? 'exhausted' : 'pending',
+          status: comparedAttempts >= EMAIL_CODE_MAX_ATTEMPTS ? 'exhausted' : 'pending',
         })
         .where(eq(c.id, compared.id));
     }
@@ -385,7 +492,7 @@ function emailLinkFilter(hash: Uint8Array, includeRecovery: boolean) {
     includeRecovery
       ? inArray(emailCodes.purpose, EMAIL_SIGN_IN_PURPOSES)
       : eq(emailCodes.purpose, 'sign_in'),
-    inArray(emailCodes.status, ['pending', 'exhausted']),
+    inArray(emailCodes.status, EMAIL_CODE_OPEN_STATUSES),
     gt(emailCodes.expiresAt, now)
   );
 }
@@ -417,7 +524,7 @@ export async function completeEmailLink(
   if (proof.mailboxRecovery !== null && (!bound || !input.redeemOnly))
     return { outcome: 'invalid_link' };
   if (!input.otherBrowser && !bound) {
-    return { outcome: 'confirm_other_browser', returnTo: proof.returnTo };
+    return { outcome: 'confirm_other_browser', email: proof.email, returnTo: proof.returnTo };
   }
   // A link confirmed in another browser never follows the starter's stored return path (it may
   // name that browser's device code): it lands on the signed-in path, as an unbound code entry
@@ -443,10 +550,15 @@ export async function finishEmailSignIn(
   tx: UtsDb,
   input: Pick<
     ResolvedEmailSignIn,
-    'environment' | 'sessionTokenHash' | 'network' | 'recoveryObservedAt'
+    | 'environment'
+    | 'sessionTokenHash'
+    | 'replacedSessionTokenHash'
+    | 'network'
+    | 'provenAuthTime'
+    | 'recoveryObservedAt'
   >,
   proof: { email: string; returnTo: string },
-  method: 'email_code' | 'email_link',
+  method: (typeof EMAIL_SIGN_IN_METHODS)[number],
   expectedAccount: string | undefined,
   sso: SsoDecision
 ) {
@@ -473,43 +585,4 @@ export async function finishEmailSignIn(
         returnTo: proof.returnTo,
       }
     : { ...result, returnTo: proof.returnTo };
-}
-
-export async function useTierACode(
-  tx: UtsDb,
-  accountId: string,
-  address: 'current' | 'new',
-  emailHash: Uint8Array | null,
-  codeHash: Uint8Array | null
-) {
-  if (emailHash === null) return null;
-  const c = emailCodes;
-  const [code] = await tx
-    .select({ id: c.id, hash: c.codeHash, attempts: c.attempts })
-    .from(c)
-    .where(
-      and(
-        eq(c.emailHash, bytes(emailHash)),
-        eq(c.purpose, 'tier_a'),
-        eq(c.address, address),
-        eq(c.status, 'pending'),
-        eq(c.accountId, accountId),
-        gt(c.expiresAt, now)
-      )
-    )
-    .orderBy(desc(c.createdAt))
-    .limit(1)
-    .for('update');
-  if (!code) return null;
-  const correct =
-    code.hash === null || codeHash === null ? code.hash === codeHash : code.hash.equals(codeHash);
-  if (!correct) {
-    const attempts = code.attempts + 1;
-    await tx
-      .update(c)
-      .set({ attempts, status: attempts >= 5 ? 'exhausted' : 'pending' })
-      .where(eq(c.id, code.id));
-    return null;
-  }
-  return code.id;
 }

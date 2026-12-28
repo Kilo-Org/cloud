@@ -1,9 +1,7 @@
 import {
-  DB_OPERATOR_STATEMENT_TIMEOUT_DEFAULT_MS,
-  DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS,
   DbMigrationLeaseRequestSchema,
   DbMigrationLeaseRevokeRequestSchema,
-  isDbOperatorLeaseTarget,
+  resolveDbOperatorStatementTimeoutMs,
   type DbMigrationLeaseResult,
   type DbMigrationLeaseRevokeResult,
   type DbMigrationLeaseTarget,
@@ -24,7 +22,7 @@ import type { DbMigrationLeaseRevokeOutcome } from '../dos/DbMigrationLeaseDO';
 import { mintDoCapability } from '../dos/capability-auth';
 import { getDbMigrationLeaseStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
-import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
+import { mintPolicyIdentityDigest, type PolicyIndex } from '../policy/load';
 import { dbMigrationLeaseGrant } from '../policy/schema';
 
 const UNAVAILABLE = {
@@ -57,7 +55,9 @@ export function recordDbMigrationLeaseDenial(
 /**
  * Issues one short-lived Postgres migration login for a verified GitHub Actions job. The policy
  * must list a `db-migration-lease` grant; if the request names `target`, it must match the grant's
- * target. Never retried by STS: creating a Postgres role has a side effect at the database.
+ * target. STS sends the request once; `DbMigrationLeaseDO` retries transient SQLSTATE 08006
+ * connection failures a bounded number of times and schedules defensive cleanup for a create whose
+ * answer may have been lost.
  */
 export async function serveDbMigrationLease(
   env: Env,
@@ -90,18 +90,13 @@ export async function serveDbMigrationLease(
     return { status: 'denied', reason: 'target_mismatch' };
   }
 
-  const operator = isDbOperatorLeaseTarget(grant.target);
-  if (!operator && parsed.data.statementTimeoutMs !== undefined) {
-    return { status: 'invalid_request' };
-  }
-  const statementTimeoutMs = operator
-    ? Math.min(
-        parsed.data.statementTimeoutMs ??
-          grant.defaultStatementTimeoutMs ??
-          DB_OPERATOR_STATEMENT_TIMEOUT_DEFAULT_MS,
-        grant.maxStatementTimeoutMs ?? DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS
-      )
-    : undefined;
+  const resolvedTimeout = resolveDbOperatorStatementTimeoutMs(
+    grant.target,
+    parsed.data.statementTimeoutMs,
+    grant
+  );
+  if (!resolvedTimeout.ok) return { status: 'invalid_request' };
+  const statementTimeoutMs = resolvedTimeout.statementTimeoutMs;
 
   const auditCaller = githubAuditCaller(caller);
   if (auditCaller === null) {
@@ -114,7 +109,7 @@ export async function serveDbMigrationLease(
   const ttlSeconds = Math.min(parsed.data.ttlSeconds ?? grant.ttlSeconds, grant.ttlSeconds);
   const requestedAt = Date.now();
   // Rollout step 2: bind the digest of the exact policy that admitted this caller.
-  const identityDigest = await policyIdentityDigest(policy);
+  const identityDigest = await mintPolicyIdentityDigest(policy);
   const result = await callCiObject({
     label: 'db migration lease',
     workload: caller.workload,
@@ -127,6 +122,8 @@ export async function serveDbMigrationLease(
           grant,
           ttlSeconds,
           ...(statementTimeoutMs === undefined ? {} : { statementTimeoutMs }),
+          ...(caller.attestationJti === undefined ? {} : { attestationJti: caller.attestationJti }),
+          ...(caller.attestationExp === undefined ? {} : { attestationExp: caller.attestationExp }),
           requestedAt,
           policyIdentityDigest: identityDigest,
         },

@@ -1,6 +1,6 @@
 # Cloud Agent alarm diagnostics in Axiom
 
-A logpush alarm record in `cloudflare-logpush` carries the entrypoint, the outcome and `Event.ScheduledTimeMs`, but no Durable Object identity. A canceled delivery runs no handler code, so it cannot report itself either. `alarm_schedule` closes that gap: the `SandboxControl` and `SandboxSession` Durable Objects write one line each time an alarm write changes the instant, with the object name, the chosen instant and the instant the write replaced.
+A logpush alarm record in `cloudflare-logpush` carries the entrypoint, the outcome and `Event.ScheduledTimeMs`, but no Durable Object identity. A canceled delivery runs no handler code, so it cannot report itself either. `alarm_schedule` closes that gap for the writes it covers: `SandboxControl` emits one line from its cold-start and maintenance arming paths and `SandboxSession` emits one line from its main arming path, each time the alarm write changes the instant, with the object name, the chosen instant and the instant the write replaced. Not every alarm write emits the line.
 
 A write replaces the pending alarm. When that delivery is already due, the runtime cancels it, and `replacedAt` equals the `Event.ScheduledTimeMs` of the canceled record. The match identifies a candidate object, not a confirmed one, because the record itself carries no object identity. One line per instant change keeps the volume at the alarm rate: a task that recomputes the same instant writes nothing.
 
@@ -14,7 +14,7 @@ A write replaces the pending alarm. When that delivery is already due, the runti
 | `alarmAt` | The instant the write chose. The runtime clamps an instant in the past to now, so the stored alarm can be later. |
 | `replacedAt` | The instant the write replaced, or null when no alarm was pending. |
 
-Limits: a delete is not recorded, and a write that keeps the instant is not recorded. `SandboxContainers`, the environment and snapshot builds, and the stream-ticket nonce DO do not emit this line.
+Limits: a delete is not recorded, and a write that keeps the instant is not recorded. Several writes in the logging objects bypass `logAlarmSchedule`: `SandboxControl`'s `armSandboxAlarmBy` and both objects' `runSocketOnlyAlarm` re-arm, plus `SandboxSession`'s `armHostedPrecreateRecovery` and `armUtsSocketAlarm`. `PreviewTunnel` arms its browser alarm in `armBrowserAlarmNow` without emitting the line, and the production objects `SandboxContainers`, `EnvironmentBuild`, `PreviewTunnel`, and `StreamTicketNonceDO` never emit it. The retired `VercelSnapshotBuild` is a no-op tombstone that arms no alarm. A canceled delivery caused by an unlogged write has no `alarm_schedule` line and is not counted by either cancellation query.
 
 ## Alarm writes by object
 

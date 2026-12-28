@@ -12,7 +12,6 @@ import { createSessionCallerForUser } from './test-utils';
 
 jest.mock('@kilocode/web-shared/lib/redis', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/redis'),
-  getDeferredRedisClient: async () => ({ get: async () => null, set: async () => 'OK' }),
   getRedisClient: async () => ({ eval: async () => 1 }),
 }));
 
@@ -50,7 +49,7 @@ it('indexes IPs only on authorized runs and resolves every gateway format for ad
   const response = await GET(
     new Request(url, { headers: { authorization: 'Bearer synthetic-cron-secret' } })
   );
-  expect(await response.json()).toEqual({ processed: 2, sweepComplete: true });
+  expect(await response.json()).toEqual({ processed: 2, remaining: false });
 
   for (const ip of ips) {
     const openRouterDownstream = gatewayId(ip, OPENROUTER);

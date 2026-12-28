@@ -2,13 +2,24 @@ import { after, NextResponse, type NextRequest } from 'next/server';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { z } from 'zod';
 import { getGatewayUserFromAuth, resolveGatewayBearer } from '../handlers/gateway-bearer';
+import { primeBouncerDecide } from '@kilocode/web-shared/lib/bouncer/client';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
   resolveOrganizationDefaultModelDecision,
   resolveOrganizationMemberModelDecision,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
-import { providerOptionsNotSupportedResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
-import { inferenceProvidersNotAllowedResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
+import {
+  providerOptionsNotSupportedResponse,
+  requestTooLargeResponse,
+} from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import {
+  INFERENCE_BODY_LIMIT,
+  readRequestJson,
+} from '@kilocode/web-shared/lib/ai-gateway/bounded-request-body';
+import {
+  inferenceProvidersNotAllowedResponse,
+  inferenceRegionRefusedResponse,
+} from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
 import {
   credentialUnreadableResponse,
   byokKiloCreditsFallbackRefusedResponse,
@@ -19,7 +30,7 @@ import { extractHeaderAndLimitLength } from '@kilocode/web-shared/lib/ai-gateway
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import {
   isOrganizationBot,
-  organizationBotUsageUserId,
+  resolveGatewayPrincipalUserId as resolveGatewayPrincipal,
 } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import {
   dataCollectionPolicyRejection,
@@ -39,6 +50,7 @@ import {
 import { resolveEmbeddingOrDecisionRoute } from '@kilocode/web-shared/lib/ai-gateway/providers/non-chat-routes';
 import { resolveByokKiloCreditsFallback } from '@kilocode/web-shared/lib/ai-gateway/byok/kilo-credits-fallback';
 import { mapModelIdToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
+import { parseTraceContext } from '@kilocode/ai-gateway-secure-proxy-contracts';
 import { getNonChatGatewayOptions } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import { generateProviderSpecificHash } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
 import {
@@ -167,6 +179,7 @@ export async function handleSystemOneRequest(request: NextRequest) {
   const startedAt = performance.now();
   const startedAtMs = Date.now();
   const ipAddress = rawClientIp(request);
+  primeBouncerDecide();
   // Resolve the bearer first: the limiter keys a verified UTS subject by account, not by address.
   const gatewayBearer = await resolveGatewayBearer(request.headers, 'system-one');
   const accountRateLimited = await gatewayAccountRateLimitRejection(
@@ -181,14 +194,15 @@ export async function handleSystemOneRequest(request: NextRequest) {
     passThroughAuthFailure: true,
   });
   if (caller.kind === 'rejected') return withGatewayOAuthChallenge(request, caller.response);
-  const { user, organizationId } = caller;
+  const { user, organizationId, botId } = caller;
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return errorResponse('Invalid JSON body', 'invalid_request', 400);
+  const requestBodyRead = await readRequestJson(request, INFERENCE_BODY_LIMIT);
+  if (!requestBodyRead.ok) {
+    return requestBodyRead.reason === 'too_large'
+      ? requestTooLargeResponse()
+      : errorResponse('Invalid JSON body', 'invalid_request', 400);
   }
+  const body = requestBodyRead.value;
   // As on chat, refused instead of silently stripped by the schema.
   if (isRecord(body) && body.providerOptions !== undefined) {
     return providerOptionsNotSupportedResponse();
@@ -211,26 +225,26 @@ export async function handleSystemOneRequest(request: NextRequest) {
   if (rejection) return rejection;
   const { isFree, resolvedModel } = model;
 
-  const organizationBot = caller.kind === 'signed-in' && isOrganizationBot(caller.botId);
-  const providerHashUser =
-    organizationBot && organizationId ? organizationBotUsageUserId(organizationId) : user.id;
+  const organizationBot = isOrganizationBot(botId);
+  const providerHashUser = resolveGatewayPrincipal({ userId: user.id, organizationId, botId });
   const account = await readGatewayBalance(user, organizationId, requestedModel, {
     organizationBot,
   });
   const { balance, settings, plan, payer } = account;
   const gatewaySettings = getOrganizationGatewaySettings({ id: organizationId, plan, settings });
+  // As on chat, model access applies to the requested id, so an alias has its own setting.
   // The member's provider routes decide which of the owner's keys may serve the request.
   const organizationDecision = organizationId
     ? organizationBot
       ? await resolveOrganizationDefaultModelDecision({
           organizationId,
-          modelId: resolvedModel,
+          modelId: requestedModel,
         })
       : (
           await resolveOrganizationMemberModelDecision({
             organizationId,
             kiloUserId: user.id,
-            modelId: resolvedModel,
+            modelId: requestedModel,
             providerLookup: getProviderSlugsForModel,
             fromDb: readDb,
           })
@@ -310,7 +324,8 @@ export async function handleSystemOneRequest(request: NextRequest) {
 
   const dataCollectionRejected = await dataCollectionPolicyRejection(
     resolvedModel,
-    requestedPolicy
+    requestedPolicy,
+    route.provider.type
   );
   if (dataCollectionRejected) return dataCollectionRejected;
   const providerPolicy = await withOpenRouterTrainingPolicy(
@@ -328,8 +343,12 @@ export async function handleSystemOneRequest(request: NextRequest) {
         userByok,
         provider: providerPolicy,
         dataRegion,
+        modelType: 'evaluation',
       })
     : null;
+  if (vercelGatewayOptions?.kind === 'inference-region-refused') {
+    return inferenceRegionRefusedResponse(vercelGatewayOptions.region);
+  }
   if (vercelGatewayOptions?.kind === 'no-eligible-provider') {
     return inferenceProvidersNotAllowedResponse(vercelGatewayOptions.providers);
   }
@@ -535,6 +554,7 @@ export async function handleSystemOneRequest(request: NextRequest) {
   }
 
   const vercelRequestId = extractHeaderAndLimitLength(request, 'x-vercel-id');
+  const traceContext = parseTraceContext(request.headers);
   const upstream = await fetchUpstream({
     provider: isVercelRoute
       ? { ...route.provider, apiUrl: VERCEL_TYPESAFE_API_URL }
@@ -560,6 +580,7 @@ export async function handleSystemOneRequest(request: NextRequest) {
     // Only the duration bound stops the call, so a disconnect still reaches the
     // usage record below instead of discarding it.
     vercelRequestId,
+    ...(traceContext ? { traceContext } : {}),
     // The route's maxDuration matches chat's, and so does the usage work after the response.
     durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
   });
@@ -597,7 +618,10 @@ export async function handleSystemOneRequest(request: NextRequest) {
       userByokProviderIds: userByok?.map(byok => byok.providerId) ?? null,
       responseIds,
     });
-    return readableError ?? (await forwardErrorResponse(response, responseIds));
+    if (!readableError) return await forwardErrorResponse(response, responseIds);
+    // The replacement can come from a bounded prefix, so release the rest of the upstream body.
+    void response.body?.cancel().catch(() => undefined);
+    return readableError;
   }
 
   let responseBody: unknown;

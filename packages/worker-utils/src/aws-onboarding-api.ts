@@ -1,11 +1,12 @@
 import { z } from 'zod';
+import { awsRegionSchema, awsRoleArnSchema, awsStackIdSchema } from './aws-byoc';
 import {
-  awsRegionSchema,
-  awsRoleArnSchema,
-  awsStackIdSchema,
-  awsTemplateVersionSchema,
-} from './aws-byoc';
-import { awsSetupBindingSchema, awsSetupOwnerSchema } from './aws-onboarding';
+  awsSetupAccountIdSchema,
+  awsSetupBindingSchema,
+  awsSetupOwnerSchema,
+  awsSetupStackNameSchema,
+  awsSetupTemplateVersionSchema,
+} from './aws-onboarding';
 import {
   awsEc2ByocConfigurationSchema,
   awsEc2EgressAllocationIdSchema,
@@ -26,7 +27,7 @@ const stored = { ...binding, envelope: z.unknown() };
 export const awsSetupRequestSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('enrollment'), ...provider, owner: awsSetupOwnerSchema }).strict(),
   z
-    .object({ action: z.literal('prepare'), ...binding, accountId: z.string().regex(/^\d{12}$/) })
+    .object({ action: z.literal('prepare'), ...binding, accountId: awsSetupAccountIdSchema })
     .strict(),
   z.object({ action: z.literal('instructions'), ...stored }).strict(),
   z.object({ action: z.literal('validate'), ...stored }).strict(),
@@ -85,9 +86,9 @@ export const awsEnrollmentSchema = z
 export const awsInstructionsSchema = z
   .object({
     launchUrl: z.url(),
-    accountId: z.string().regex(/^\d{12}$/),
-    stackName: z.string().regex(/^kilo-[a-f0-9]{32}$/),
-    templateVersion: z.number().int().positive(),
+    accountId: awsSetupAccountIdSchema,
+    stackName: awsSetupStackNameSchema,
+    templateVersion: awsSetupTemplateVersionSchema,
   })
   .strict();
 /**
@@ -135,17 +136,17 @@ export type AwsVerification = z.infer<typeof awsVerificationSchema>;
 
 export const awsUpdateInstructionsSchema = z
   .object({
-    stackName: z.string().min(1).max(128),
+    stackName: awsSetupStackNameSchema,
     stackId: awsStackIdSchema,
     region: awsRegionSchema,
-    accountId: z.string().regex(/^\d{12}$/),
+    accountId: awsSetupAccountIdSchema,
     stackStatus: z.string().min(1).max(64),
     lastUpdatedTime: z.string().optional(),
     rolledBack: z.boolean(),
     updateAvailable: z.boolean(),
     requiresStagedMigration: z.boolean(),
-    currentTemplateVersion: awsTemplateVersionSchema,
-    latestTemplateVersion: awsTemplateVersionSchema,
+    currentTemplateVersion: awsSetupTemplateVersionSchema,
+    latestTemplateVersion: awsSetupTemplateVersionSchema,
     currentHostAmiId: awsEc2ImageIdSchema,
     latestHostAmiId: awsEc2ImageIdSchema,
     currentProxyAmiId: awsEc2ImageIdSchema.optional(),
@@ -182,8 +183,8 @@ export const awsPublicConfigurationSchema = z
     roleArn: awsRoleArnSchema,
     stackId: awsStackIdSchema,
     region: awsRegionSchema,
-    templateVersion: awsTemplateVersionSchema,
-    accountId: z.string().regex(/^\d{12}$/),
+    templateVersion: awsSetupTemplateVersionSchema,
+    accountId: awsSetupAccountIdSchema,
     egressIp: z.ipv4(),
   })
   .strict();

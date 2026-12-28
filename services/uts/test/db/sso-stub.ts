@@ -245,8 +245,21 @@ export class AuthorityFixture {
       const body = UtsSsoResolveRequestSchema.or(UtsOrgsListRequestSchema).parse(
         JSON.parse(typeof init?.body === 'string' ? init.body : 'null')
       );
-      const answer = 'kind' in body ? await this.#resolve(body) : await this.#directory(body);
-      return Response.json(answer);
+      if ('kind' in body) {
+        const answer = await this.#resolve(body);
+        // Web answers the opt-in version header for every ok authority; the fixture answers its
+        // state as of this call, so no stored operation is newer.
+        return Response.json(
+          answer.outcome === 'ok'
+            ? { ...answer, organization_authority_version: Number.MAX_SAFE_INTEGER }
+            : answer
+        );
+      }
+      // The fixture answers its state as of this call, so no stored operation is newer.
+      return Response.json({
+        ...(await this.#directory(body)),
+        authority_version: Number.MAX_SAFE_INTEGER,
+      });
     };
     return { binding, standIn: standIn as typeof fetch };
   }

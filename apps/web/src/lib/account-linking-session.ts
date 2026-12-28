@@ -55,6 +55,12 @@ export type AccountLinkingSession = Pick<
   | 'createdAt'
 >;
 
+export type AccountLinkingSessionStart = {
+  fingerprint: string;
+  openAiIntentId?: string;
+  bindingCookie?: { name: string; value: string; expires: Date };
+};
+
 export async function createAccountLinkingSession(params: {
   existingUserId: string;
   /** The browser session that starts the link. */
@@ -63,7 +69,7 @@ export async function createAccountLinkingSession(params: {
   organizationId?: string;
   chatGptScope?: 'shared_services';
   openAiIntent?: AccountLinkingSession['openAiIntent'];
-}): Promise<void> {
+}): Promise<AccountLinkingSessionStart> {
   const { existingUserId, targetProvider, organizationId, chatGptScope, openAiIntent } = params;
   const openAiIntentId = openAiIntent === 'connect' ? randomUUID() : undefined;
   const session: AccountLinkingSession = {
@@ -82,8 +88,10 @@ export async function createAccountLinkingSession(params: {
     { ...session, tokenPurpose: LINKING_TOKEN_PURPOSE },
     LINKING_COOKIE_MAX_AGE
   );
+  const fingerprint = createHash('sha256').update(signedToken).digest('hex');
 
   const cookieStore = await cookies();
+  let bindingCookie: AccountLinkingSessionStart['bindingCookie'];
   if (openAiIntentId !== undefined) {
     if (targetProvider !== 'openai') throw new Error('ChatGPT connect is unavailable');
     const secure = (browserSessionSetup()?.appOrigin ?? NEXTAUTH_URL).startsWith('https://');
@@ -113,6 +121,7 @@ export async function createAccountLinkingSession(params: {
     if (binding !== null) {
       const { name, value, expires } = binding;
       cookieStore.set(name, value, { httpOnly: true, sameSite: 'lax', path: '/', secure, expires });
+      bindingCookie = binding;
     }
   }
   // For OAuth round-trips we prefer SameSite=None; Secure so cookies are sent on cross-site redirects.
@@ -125,6 +134,7 @@ export async function createAccountLinkingSession(params: {
     maxAge: LINKING_COOKIE_MAX_AGE,
     path: '/',
   });
+  return { fingerprint, openAiIntentId, bindingCookie };
 }
 
 export async function getAccountLinkingSession(

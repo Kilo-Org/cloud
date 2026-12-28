@@ -9,7 +9,7 @@ import { jsonResponse } from '../responses';
  */
 
 /** Seconds a client waits before it retries after a dependency failure. */
-const RETRY_AFTER_SECONDS = 2;
+export const RETRY_AFTER_SECONDS = 2;
 
 export function oauthError(
   error: OAuthErrorCode,

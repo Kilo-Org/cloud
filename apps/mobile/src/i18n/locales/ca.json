@@ -212,7 +212,8 @@
         "links": "Enllaços",
         "images": "Imatges"
       }
-    }
+    },
+    "deleteTitle": "Vols eliminar {{label}}?"
   },
   "language": {
     "restarting": "S'està reiniciant per aplicar l'idioma",
@@ -242,10 +243,6 @@
     "codeArrivalHint": "Si aquesta adreça compleix els requisits, rebràs el codi en menys d'un minut.",
     "verifyCode": "Verifica el codi",
     "resendCode": "Torna a enviar el codi",
-    "termsPrefix": "En continuar, acceptes les nostres ",
-    "termsInSentence": "Condicions del servei",
-    "termsConnector": " i ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Més opcions d'inici de sessió",
     "passkeyCancelled": "S'ha cancel·lat l'inici de sessió amb clau d'accés. Torna-ho a provar.",
     "passkeyNotFound": "No hi ha cap clau d'accés desada per a aquest dispositiu. Inicia la sessió amb Apple, Google o el teu correu electrònic.",
@@ -258,7 +255,8 @@
     "codeSent": "Codi enviat",
     "pleaseEnterEmail": "Introdueix la teva adreça de correu electrònic.",
     "signInCodeField": "Codi d'inici de sessió",
-    "or": "o"
+    "or": "o",
+    "termsLeadIn": "En continuar, acceptes:"
   },
   "pendingLink": {
     "description": "Ja hi ha un compte que utilitza {{email}}. Inicia la sessió amb un dels seus mètodes per afegir {{provider}}.",
@@ -266,14 +264,7 @@
     "continueInBrowser": "Continua al navegador",
     "startAgain": "Torna a començar",
     "expired": "Aquesta sol·licitud per afegir {{provider}} ha caducat.",
-    "noMethods": "Aquest compte no té cap altre mètode d'inici de sessió, així que no es pot afegir {{provider}}.",
-    "linked": "S'ha afegit {{provider}} al teu compte.",
-    "failedExpired": "No s'ha afegit {{provider}} perquè la sol·licitud ha caducat.",
-    "failedWrongAccount": "No s'ha afegit {{provider}} perquè has iniciat la sessió en un altre compte.",
-    "failedAccountAlreadyLinked": "No s'ha afegit {{provider}} perquè ja està vinculat a un altre compte.",
-    "failedProviderAlreadyLinked": "No s'ha afegit {{provider}} perquè el teu compte ja té un altre inici de sessió amb {{provider}}.",
-    "failedLinking": "No s'ha pogut afegir {{provider}} al teu compte.",
-    "notAdded": "Has iniciat la sessió. No s'ha afegit {{provider}} al teu compte."
+    "noMethods": "Aquest compte no té cap altre mètode d'inici de sessió, així que no es pot afegir {{provider}}."
   },
   "profile": {
     "creditHistorySubtitle": "Compres, rebuts i activitat de crèdits",
@@ -424,7 +415,6 @@
       "testIncomplete": "El proveïdor ha aturat la prova abans que acabés. Torna-ho a provar.",
       "testUnsupportedProvider": "Aquest proveïdor ja no és compatible. Elimina la clau.",
       "testUnreadableKey": "No s'ha pogut llegir la clau desada. Torna-ho a provar més tard.",
-      "testDeprecatedProvider": "Aquest proveïdor està obsolet, així que la seva clau no es pot provar.",
       "keyManagedByCodingPlan": "El teu pla de programació gestiona la clau d'aquest proveïdor i la clau és només de lectura. Cancel·la el pla de programació per afegir la teva pròpia clau.",
       "providerUnavailable": "Aquest proveïdor encara no està disponible, així que no hi pots afegir cap clau.",
       "testFailed": "La prova de la clau ha fallat. Torna-ho a provar.",
@@ -441,7 +431,6 @@
       "privateKeyBlockRequired": "Enganxa tot el bloc de clau, des de la línia BEGIN fins a la línia END.",
       "privateKeyEncrypted": "Aquest bloc de clau està protegit amb una frase de contrasenya. Enganxa una clau del compte de servei que no tingui cap frase de contrasenya.",
       "names": {
-        "codestral": "Només Codestral antic",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Inicia la sessió amb ChatGPT)",
         "xiaomi": "Xiaomi (pagament per ús)",
@@ -453,7 +442,17 @@
       "mappingGatewayModel": "Slug del model de la passarel·la",
       "mappingCustomModel": "Nom del desplegament",
       "addMapping": "Afegeix una assignació",
-      "removeMapping": "Elimina l'assignació {{number}}"
+      "removeMapping": "Elimina l'assignació {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Utilitza els crèdits de Kilo com a alternativa",
+        "descriptionEnabled": "Les sol·licituds que les claus BYOK de l'organització, les connexions de ChatGPT dels membres o l'enllaç de Claude no poden atendre (per límit de freqüència, quota exhaurida o error) continuen amb els proveïdors propis de Kilo i es carreguen als crèdits de Kilo de l'organització.",
+        "descriptionDisabled": "Les sol·licituds que les claus BYOK de l'organització, les connexions de ChatGPT dels membres o l'enllaç de Claude no poden atendre (per límit de freqüència, quota exhaurida o error) fallen amb un error. Els crèdits de Kilo de l'organització no s'utilitzen mai per a aquestes sol·licituds.",
+        "scopeNote": "Les sol·licituds per a models sense ruta BYOK, o les claus i connexions dels quals estan desconnectades o completament desactivades, sempre utilitzen crèdits de Kilo. Els models automàtics sempre utilitzen els crèdits de Kilo com a alternativa.",
+        "readOnly": "Només els propietaris i administradors de l'organització poden canviar aquesta configuració.",
+        "loadFailed": "No s'ha pogut carregar aquesta configuració.",
+        "personalDescriptionEnabled": "Les sol·licituds que les teves claus BYOK, la connexió amb ChatGPT o l'enllaç amb Claude no poden atendre (per límit de freqüència, quota exhaurida o fallades) continuen amb els proveïdors propis de Kilo i es carreguen als teus crèdits de Kilo.",
+        "personalDescriptionDisabled": "Les sol·licituds que les teves claus BYOK, la connexió amb ChatGPT o l'enllaç amb Claude no poden atendre (per límit de freqüència, quota exhaurida o fallades) fallen amb un error. Els teus crèdits de Kilo no s'utilitzen mai per a aquestes sol·licituds."
+      }
     },
     "dataExport": {
       "title": "Les teves dades",
@@ -556,6 +555,10 @@
       "chat": "xat",
       "notifications": "notificacions",
       "integrations": "integracions"
+    },
+    "personalAccessTokens": {
+      "title": "Tokens d'accés personal",
+      "rowSubtitle": "Obre la pàgina de tokens d'accés personal a kilo.ai"
     }
   },
   "preferences": {
@@ -1253,6 +1256,7 @@
       "replied": "Resposta enviada",
       "empty": "Escriu una resposta i després envia-la.",
       "failed": "No s’ha pogut respondre. Torna a tocar-ho per reintentar-ho.",
+      "locked": "Obre Kilo per desbloquejar i respondre.",
       "unavailable": "Aquesta sol·licitud ja no està en espera."
     }
   },
@@ -2422,9 +2426,6 @@
       "saveAsProfile": "Desa com a perfil",
       "saveProfileDescription": "Desa les variables d'entorn actuals i les ordres de configuració com a perfil reutilitzable.",
       "profileSaved": "S'ha desat el perfil \"{{name}}\".",
-      "organizationProfiles": "Perfils de l'organització",
-      "personalProfiles": "Perfils personals",
-      "yourProfiles": "Els teus perfils",
       "nameTooLong": "El nom del perfil és massa llarg",
       "descriptionTooLong": "La descripció és massa llarga",
       "secretsEncrypted": "Els secrets es xifren abans de l'emmagatzematge.",
@@ -3096,7 +3097,12 @@
       "discardReviewTitle": "Vols descartar aquesta revisió?",
       "discardReviewMessage": "Es perdran els teus comentaris.",
       "readOnlyReason": "Aquesta sessió no té cap Cloud Agent, de manera que els comentaris de revisió estan desactivats.",
-      "noAgentModelReason": "Aquesta sessió no té cap agent ni model per rebre una revisió."
+      "noAgentModelReason": "Aquesta sessió no té cap agent ni model per rebre una revisió.",
+      "commentVerifying": "S'està comprovant aquest comentari amb el diff més recent…",
+      "commentUnapplied": "Aquest comentari ja no coincideix amb el diff més recent. Elimina'l o actualitza'l abans d'enviar.",
+      "commentUnverified": "No s'ha pogut comprovar aquest comentari amb el diff més recent.",
+      "commentsNotApplied": "Elimina o actualitza els comentaris que ja no coincideixen amb el diff més recent abans d'enviar.",
+      "commentsUnverified": "No s'han pogut comprovar tots els comentaris amb el diff més recent. Torna-ho a provar abans d'enviar."
     },
     "autoApprove": {
       "title": "Aprovació automàtica",
@@ -3143,6 +3149,9 @@
       "condensedLabel_one": "{{itemCount}} element; {{last}}",
       "condensedLabel_other": "{{itemCount}} elements; {{last}}",
       "condensedLabel_many": "{{itemCount}} elements; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Resultat truncat."
     }
   },
   "bootstrap": {
@@ -3360,7 +3369,8 @@
     "couldNotConnectToPlay": "No s'ha pogut connectar a Google Play. Comprova la connexió i torna-ho a provar.",
     "productsUnavailablePlay": "Productes de Google Play no disponibles",
     "purchaseDifferentAccountPlay": "Aquesta compra de Google Play no està vinculada al teu compte de Kilo. Inicia la sessió amb el compte de Google que s'ha utilitzat per a la compra i torna-ho a provar.",
-    "purchaseMissingPurchaseToken": "La compra de Google Play no incloïa un token de compra."
+    "purchaseMissingPurchaseToken": "La compra de Google Play no incloïa un token de compra.",
+    "shareReferral": "Comparteix la referència"
   },
   "consent": {
     "kilo": "Kilo",
@@ -3598,7 +3608,7 @@
         "dataCollection": {
           "allowed": "Permesa",
           "denied": "Denegada",
-          "followSetting": "Segueix la configuració de l'extensió"
+          "followSetting": "Valor per defecte de Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -3808,7 +3818,8 @@
       "ownerAuthority": "Només un propietari de l'organització pot gestionar propietaris.",
       "ownRoleChange": "No pots canviar el teu propi rol.",
       "inviteExpired": "Aquesta invitació ha caducat.",
-      "inviteAccepted": "Aquesta invitació ja s'ha acceptat."
+      "inviteAccepted": "Aquesta invitació ja s'ha acceptat.",
+      "childTeamsSummary": "Equips filials: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Configuració de l'organització al web",
@@ -3925,6 +3936,14 @@
       "processingNeedsReview": "Cal revisar el processament",
       "retryHint": "Torna a provar de carregar l'estat de Kilo Pass.",
       "paidSeat_many": "{{displayCount}} llicències de pagament"
+    },
+    "memberChildOrgs": {
+      "description": "Assigna aquest membre principal als equips filials.",
+      "emptyDescription": "Aquesta organització encara no té equips filials.",
+      "emptyTitle": "No hi ha equips filials",
+      "permissionDenied": "Només un propietari, administrador o gestor de facturació d'una organització pot gestionar els equips filials.",
+      "roleInChildTeam": "{{role}} a l'equip filial",
+      "title": "Equips filials"
     }
   },
   "authErrors": {
@@ -5057,7 +5076,74 @@
     "historyPartialNotice": "L'ús anterior al {{date}} encara no està disponible, així que aquests totals poden estar incomplets.",
     "historyNotBuiltNotice": "L'historial d'ús encara no està disponible.",
     "viewDetails": "Mostra els detalls d'ús",
-    "orgSelfEntryTitle": "El teu ús"
+    "orgSelfEntryTitle": "El teu ús",
+    "viewPicker": "Vista d'ús",
+    "compute": {
+      "title": "Càrrecs de còmput",
+      "groupPicker": "Agrupa els càrrecs de còmput",
+      "byDay": "Per dia",
+      "bySession": "Per sessió",
+      "payerPersonal": "Compte personal",
+      "payerNotice": "Pagat per: {{payer}}. Els càrrecs dels models es mostren per separat. Les dates utilitzen UTC.",
+      "emptyTitle": "Cap càrrec de còmput en aquest període.",
+      "truncated": "Hi ha més càrrecs disponibles. Tria un interval de dates més curt per veure'ls.",
+      "sharedSession": "Còmput compartit o no assignat",
+      "unassignedMember": "No assignat",
+      "page": "Pàgina {{page}} · Fins a 100 files",
+      "previous": "Anterior",
+      "next": "Següent",
+      "selectOneOrg": "Selecciona una organització per inspeccionar-ne els càrrecs de còmput."
+    },
+    "filters": {
+      "title": "Filtra l'ús",
+      "open": "Afegeix un filtre",
+      "dimensionPicker": "Dimensió del filtre",
+      "directionPicker": "Direcció del filtre",
+      "exclude": "Exclou",
+      "searchPlaceholder": "Cerca valors",
+      "emptyTitle": "Cap valor coincident",
+      "emptyDescription": "Prova una altra cerca o una altra dimensió.",
+      "activeFilters": "Filtres actius",
+      "removeFilter": "Elimina el filtre {{filter}}",
+      "chipInclude": "Inclou {{dimension}}: {{value}}",
+      "chipExclude": "Exclou {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Funció"
+      }
+    },
+    "breakdown": {
+      "title": "Desglossament detallat",
+      "entrySubtitle": "Taula d'ús ordenable amb exportació a CSV",
+      "groupBy": "Agrupa per",
+      "groupByNone": "Sense agrupació",
+      "tableTitle": "Files d'ús",
+      "exportSuccess": "CSV exportat",
+      "exportFailed": "No s'ha pogut exportar el CSV. Torna-ho a provar.",
+      "exportUnavailable": "La compartició no està disponible en aquest dispositiu.",
+      "exportA11y": "Exporta la taula d'ús com a CSV",
+      "sortBy": "Ordena per {{column}}",
+      "sortAscending": "Ordena per {{column}}, ascendent",
+      "sortDescending": "Ordena per {{column}}, descendent",
+      "columnDate": "Data",
+      "columnHour": "Hora",
+      "columnWeek": "Setmana",
+      "columnMonth": "Mes",
+      "csvCost": "Cost (USD)",
+      "rowSummary": "{{requests}} sol·licituds · {{tokens}}",
+      "emptyTitle": "Cap dada d'ús"
+    },
+    "scope": {
+      "title": "Àmbit",
+      "allUsage": "Tot l'ús",
+      "myUsage": "El meu ús",
+      "allOrganizations": "Totes les organitzacions",
+      "myUsageNotice": "Estàs veient el meu ús a {{organization}}.",
+      "thisOrganization": "aquesta organització",
+      "viewOrgWide": "Mostra l'ús de tota l'organització"
+    },
+    "topProjects": "Projectes més usats",
+    "topUsers": "Usuaris més actius",
+    "unattributed": "No atribuït"
   },
   "integrations": {
     "title": "Integracions",
@@ -5095,7 +5181,9 @@
       "largeSandbox": "Entorn aïllat gran",
       "earlierActivity": "Activitat anterior",
       "now": "ara",
-      "loadFailed": "No s'han pogut carregar els càrrecs de computació."
+      "loadFailed": "No s'han pogut carregar els càrrecs de computació.",
+      "noCharge": "Sense càrrec",
+      "additionalUncharged": "La computació addicional es va executar sense càrrec."
     },
     "preview": {
       "title": "Obre la previsualització",
@@ -5276,7 +5364,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Funció per a empreses",
-    "enterpriseOnly": "Els proveïdors i els models estan disponibles al pla Enterprise.",
     "readOnly": "Només els propietaris i els administradors de l'organització poden canviar aquesta configuració.",
     "loadError": "No s'han pogut carregar els proveïdors i els models",
     "tabModels": "Models",
@@ -5310,7 +5397,15 @@
       "eu": "Unió Europea",
       "au": "Austràlia",
       "jp": "Japó"
-    }
+    },
+    "autoRouting": "Encaminament automàtic",
+    "autoRoutingDescription": "Tria com Kilo selecciona els models per a Efficient i Frontier, i gestiona els encaminadors personalitzats d'aquesta organització.",
+    "autoRoutingReadOnly": "Només els propietaris, els administradors i els gestors de facturació de l'organització poden canviar la configuració de l'encaminament automàtic. Aquí la pots veure.",
+    "autoRoutingModeTitle": "Mode d'encaminament de la plataforma",
+    "autoRoutingModeDescription": "Tria Millor precisió per dòlar, Millor precisió o El més barat, o hereta el mode de cada membre.",
+    "customRoutersTitle": "Encaminadors personalitzats",
+    "customRoutersDescription": "Encamina les sol·licituds a través d'un conjunt de models que triïs, amb l'estat de l'entrada i el progrés del benchmark.",
+    "openAutoRouting": "Obre l'encaminament automàtic"
   },
   "settingsSearch": {
     "placeholder": "Cerca a les preferències",
@@ -5325,5 +5420,397 @@
       "notifications": "avisos|alertes|notificacions",
       "privacy": "analítica|seguiment"
     }
+  },
+  "codingPlans": {
+    "title": "Plans de programació",
+    "profileSubtitle": "Consulta les teves subscripcions als plans de programació",
+    "intro": "Plans de proveïdor pagats amb Kilo Credits.",
+    "emptyTitle": "No hi ha plans de programació",
+    "emptyDescription": "Els plans de programació als quals et subscriguis apareixeran aquí.",
+    "sectionLive": "Plans actius",
+    "sectionEnded": "Plans finalitzats",
+    "statusCanceled": "Cancel·lat",
+    "priceMonthly": "{{amount}} al mes",
+    "priceForDays": "{{amount}} cada {{days}} dies",
+    "billingDateEndedAt": "Finalitzat el",
+    "billingDateGraceExpires": "El període de gràcia expira",
+    "billingDateAccessEnds": "L'accés finalitza",
+    "billingDateRenewsAt": "Es renova el",
+    "attentionPastDue": "Cal regularitzar el pagament abans del {{date}}.",
+    "attentionPendingCancellation": "L'accés continua actiu fins al {{date}}.",
+    "staleRefresh": "No s'han pogut actualitzar els teus plans de programació."
+  },
+  "ssh": {
+    "title": "SSH",
+    "subtitle": "Connecta amb els teus propis servidors.",
+    "storage": {
+      "lockedTitle": "Desbloqueja per usar SSH",
+      "lockedMessage": "Desbloqueja el dispositiu i torna-ho a provar.",
+      "unavailableTitle": "Emmagatzematge no disponible",
+      "unavailableMessage": "No s'ha pogut obrir l'emmagatzematge local de l'app. Reinicia Kilo i torna-ho a provar."
+    },
+    "field": {
+      "value": "{{label}}: {{value}}"
+    },
+    "hosts": {
+      "menuTitle": "Opcions SSH",
+      "emptyTitle": "Encara no hi ha cap amfitrió",
+      "emptyDescription": "Els amfitrions desats obren un terminal al teu servidor.",
+      "addHost": "Afegeix amfitrió",
+      "importConfig": "Importa de la configuració SSH",
+      "rowActions": "{{label}}, {{target}}. Obre un terminal; mantén premut per editar i eliminar.",
+      "viaJump": "via {{label}}",
+      "deleteMessage": "Se n'eliminen la configuració i els reenviaments de port. Això no es pot desfer.",
+      "deleteFailed": "No s'ha pogut eliminar l'amfitrió."
+    },
+    "editor": {
+      "newTitle": "Amfitrió nou",
+      "editTitle": "Edita l'amfitrió",
+      "label": "Etiqueta",
+      "labelPlaceholder": "Servidor de casa",
+      "hostname": "Nom d'amfitrió",
+      "hostnamePlaceholder": "server.example.com",
+      "port": "Port",
+      "username": "Nom d'usuari",
+      "password": "Contrasenya",
+      "key": "Clau SSH",
+      "interactive": "Interactiu",
+      "passwordPlaceholder": "S'escriu en connectar, tret que es desi",
+      "savePassword": "Desa la contrasenya",
+      "savePasswordHint": "Es guarda a l'emmagatzematge xifrat d'aquest dispositiu.",
+      "chooseKey": "Tria una clau",
+      "privateKey": "Clau privada",
+      "noKeys": "Encara no hi ha cap clau",
+      "jumpHost": "Amfitrió de salt",
+      "directConnection": "Connexió directa",
+      "tmuxAttach": "Adjunta tmux",
+      "tmuxSession": "Nom de la sessió tmux",
+      "saved": "Amfitrió desat.",
+      "saveFailed": "No s'ha pogut desar l'amfitrió.",
+      "fieldRequired": "Aquest camp és obligatori"
+    },
+    "errors": {
+      "outputLimit": "L'ordre ha generat més sortida de la que l'aplicació pot gestionar. Redirigiu-la a un fitxer o restringiu l'ordre",
+      "bindTaken": "Aquesta adreça ja està redirigida per una altra redirecció en aquest amfitrió.",
+      "invalidPort": "Fes servir un port de l'1 al 65535",
+      "invalidCharacters": "Aquest camp conté caràcters que no es poden utilitzar.",
+      "jumpCycle": "Aquell amfitrió ja passa per aquest."
+    },
+    "import": {
+      "title": "Importa la configuració SSH",
+      "description": "Enganxa la teva configuració SSH o tria el fitxer.",
+      "sourceLabel": "Configuració SSH",
+      "chooseFile": "Tria un fitxer",
+      "preview": "Vista prèvia",
+      "apply": "Importa els amfitrions",
+      "imported": "Amfitrions importats.",
+      "importFailed": "No s'ha importat res.",
+      "nothingDescription": "Aquesta configuració no descriu cap amfitrió que aquesta app pugui importar.",
+      "notImported": "No importat",
+      "needsKey": "Necessita clau",
+      "warnNeedsKey": "El seu fitxer de clau no es pot importar. Tria una clau a l'editor.",
+      "warnJumpMissing": "{{target}} no forma part de la importació, així que aquest amfitrió es connecta directament.",
+      "warnJumpMultiHop": "Només s'importa el primer amfitrió de salt.",
+      "warnJumpCycle": "{{target}} torna a saltar a través d'aquest amfitrió, així que s'ha descartat el seu salt.",
+      "warnForward": "No s'ha pogut llegir una línia de reenviament d'aquest amfitrió.",
+      "skippedNoUsername": "{{alias}} no té cap línia User.",
+      "skippedInvalidPort": "{{alias}} té un port que no és un número de l'1 al 65535.",
+      "unreadableFile": "No s'ha pogut llegir aquest fitxer."
+    },
+    "knownHosts": {
+      "title": "Amfitrions coneguts",
+      "emptyTitle": "Encara no hi ha cap amfitrió de confiança",
+      "emptyDescription": "La clau d'un amfitrió es considera de confiança la primera vegada que t'hi connectes.",
+      "deleteTitle": "Vols oblidar {{pattern}}?",
+      "deleteMessage": "La propera connexió et tornarà a demanar que confiïs en la seva clau.",
+      "deleteFailed": "No s'ha pogut eliminar la clau de l'amfitrió.",
+      "deleteLabel": "Oblida {{pattern}}",
+      "firstTrustedOn": "De confiança des de {{date}}"
+    },
+    "session": {
+      "keyPrompt": "Desbloqueja per utilitzar la teva clau SSH",
+      "connectingStage": "S'està connectant a {{target}}…",
+      "reconnectingStage": "S'està tornant a connectar a {{target}}, intent {{attempt}}…",
+      "reconnectingTitle": "S'està tornant a connectar, intent {{attempt}}",
+      "retryNow": "Torna-ho a provar ara",
+      "backToHosts": "Torna als amfitrions",
+      "closedTitle": "Sessió finalitzada",
+      "closedDescription": "Aquest terminal ja no està obert. Inicia'n un de nou des de la llista d'amfitrions.",
+      "disconnect": "Desconnecta",
+      "switcherTitle": "Sessions",
+      "switchTo": "{{label}}, {{state}}",
+      "paste": "Enganxa",
+      "hideKeyboard": "Amaga el teclat",
+      "pasteTitle": "Vols enganxar diverses línies?",
+      "pasteMultiLine": "Aquest text ocupa diverses línies i s'envia com una sola ordre.",
+      "hostKeyTitle": "Clau d'amfitrió desconeguda",
+      "hostKeyBody": "Primera connexió a {{pattern}}. Compara aquesta empremta amb la que informa el teu servidor abans de confiar-hi.",
+      "hostKeyChangedTitle": "La clau de l'amfitrió ha canviat",
+      "hostKeyChangedBody": "{{pattern}} ha ofert una clau {{algorithm}} diferent de la que aquest dispositiu considera de confiança. És possible que el servidor s'hagi reconstruït o que alguna cosa estigui interceptant la connexió.",
+      "hostKeyTrusted": "De confiança",
+      "hostKeyOffered": "Oferta ara",
+      "openKnownHosts": "Obre els amfitrions coneguts",
+      "passwordBody": "{{label}} no té cap contrasenya desada per a aquest amfitrió.",
+      "passphraseTitle": "Frase de contrasenya de la clau",
+      "passphrase": "Frase de contrasenya",
+      "passphraseBody": "Desbloqueja {{label}} amb la seva frase de contrasenya.",
+      "unlock": "Desbloqueja",
+      "promptsSubmit": "Envia",
+      "promptLabel": "Resposta {{index}}",
+      "promptTitle": "Inicia la sessió al servidor",
+      "state": {
+        "connecting": "Connectant",
+        "hostKey": "Comprovant la clau de l'amfitrió",
+        "reconnecting": "Tornant a connectar",
+        "prompt": "Esperant la teva resposta"
+      },
+      "reason": {
+        "network": "No s'ha pogut contactar amb el servidor.",
+        "timeout": "El servidor no ha respost a temps.",
+        "channelClosed": "El servidor ha tancat la sessió.",
+        "disconnected": "La connexió s'ha perdut.",
+        "authFailed": "El servidor ha rebutjat l'inici de sessió.",
+        "authCancelled": "S'ha cancel·lat l'inici de sessió.",
+        "hostKeyRejected": "No s'ha confiat en la clau de l'amfitrió.",
+        "unsupportedAlgorithm": "El servidor i aquest dispositiu no comparteixen cap algorisme compatible.",
+        "keyParse": "No s'ha pogut llegir aquesta clau privada.",
+        "wrongPassphrase": "Aquesta frase de contrasenya no ha obert la clau.",
+        "protocol": "La connexió ha fallat abans que s'obrís el terminal.",
+        "keyGeneration": "No s'ha pogut generar la clau.",
+        "notFound": "El servidor no té res en aquest camí.",
+        "cancelled": "S'ha cancel·lat la sessió.",
+        "forwarding": "Ha fallat una redirecció de port, així que la sessió s'ha tancat.",
+        "localIo": "Aquest dispositiu no ha pogut llegir ni escriure la connexió.",
+        "keyMissing": "La clau que utilitza aquest amfitrió ja no està desada.",
+        "hostMissing": "S'ha eliminat aquest amfitrió.",
+        "unavailable": "Aquesta versió de l'app no té suport per a SSH.",
+        "closed": "El terminal s'ha tancat."
+      },
+      "trustOnce": "Confia un cop",
+      "trustAndSave": "Confia i desa",
+      "menuTitle": "Accions de la sessió",
+      "notifyWhenIdle": "Notifica quan s'aturi la sortida",
+      "notifyWhenIdleHint": "Envia una notificació quan l'ordre acaba mentre l'aplicació és en segon pla.",
+      "commandFinished": "Ordre acabada"
+    },
+    "keys": {
+      "generate": "Genera una clau nova",
+      "name": "Nom de la clau",
+      "import": "Importa una clau",
+      "generateTitle": "Genera una clau",
+      "generateDescription": "La clau es crea en aquest dispositiu i no en surt mai. Afegeix la clau pública a les claus autoritzades del servidor.",
+      "importTitle": "Importa una clau",
+      "importDescription": "Enganxa una clau privada OpenSSH o PEM, o tria'n el fitxer.",
+      "fingerprint": "Empremta",
+      "publicKey": "Clau pública",
+      "share": "Comparteix la clau",
+      "copied": "S'ha copiat la clau pública.",
+      "unreadable": "No s'ha pogut llegir aquesta clau.",
+      "unsupported": "L'algorisme d'aquesta clau no és compatible.",
+      "createdTitle": "Clau creada",
+      "createdDescription": "Afegeix aquesta clau pública a l'authorized_keys del servidor i, després, connecta't amb aquesta clau.",
+      "copyPublicKey": "Copia la clau"
+    },
+    "backup": {
+      "exportTitle": "Exporta una còpia de seguretat xifrada",
+      "importTitle": "Importa una còpia de seguretat xifrada",
+      "exportDescription": "Tot el que hi ha a continuació es xifra amb la teva frase de contrasenya. Guarda-la a part; no es pot recuperar.",
+      "importDescription": "Obre una còpia de seguretat SSH de Kilo per revisar-ne el contingut abans d'importar-la.",
+      "noFile": "No s'ha seleccionat cap fitxer de còpia de seguretat",
+      "confirmPassphrase": "Confirma la frase de contrasenya",
+      "strengthShort": "Utilitza almenys 8 caràcters.",
+      "strengthGood": "Bona longitud · 12 caràcters o més és més segur",
+      "strengthLong": "Frase de contrasenya llarga · guarda-la en un lloc segur",
+      "mismatch": "Les frases de contrasenya no coincideixen.",
+      "share": "Xifra i comparteix",
+      "unlock": "Desbloqueja la còpia de seguretat",
+      "apply": "Importa la còpia de seguretat",
+      "mergeStrategy": "Omet els duplicats",
+      "mergeDescription": "Conserva els amfitrions que tinguin la mateixa etiqueta, nom d'amfitrió, port i usuari, les claus amb la mateixa empremta i els amfitrions coneguts amb el mateix patró i algorisme de clau. Els fragments i les vinculacions de redirecció coincidents també es conserven.",
+      "conflicts": "Conservats en aquest dispositiu",
+      "outcomeTitle": "Resultat de la importació",
+      "toSkip": "Per ometre",
+      "counts": {
+        "hosts": "Amfitrions SSH",
+        "keys": "Claus privades",
+        "snippets": "Fragments de comandes"
+      },
+      "wrongPassphrase": "Aquesta frase de contrasenya no ha desbloquejat la còpia de seguretat. Torna-ho a provar.",
+      "invalidExport": "Aquest fitxer no és una còpia de seguretat SSH de Kilo. Tria un altre fitxer.",
+      "fileError": "No s'ha pogut llegir el fitxer de còpia de seguretat.",
+      "storageError": "No s'ha pogut desar la còpia de seguretat. No s'ha importat res.",
+      "unavailable": "L'operació de còpia de seguretat xifrada ha fallat. Torna-ho a provar.",
+      "empty": "No hi ha res per fer una còpia de seguretat",
+      "previewTitle": "Contingut de la còpia de seguretat",
+      "imported": "S'ha importat la còpia de seguretat SSH.",
+      "nothingNew": "Tot el que hi ha en aquesta còpia de seguretat ja és en aquest dispositiu."
+    },
+    "keyBar": {
+      "title": "Barra de claus",
+      "subtitle": "Arrossega una clau per moure-la o desactiva-la per amagar-la.",
+      "editHint": "Mantén premut per triar i reordenar les claus",
+      "restoreDefault": "Restaura el valor predeterminat",
+      "moveUp": "Mou {{label}} amunt",
+      "moveDown": "Mou {{label}} avall",
+      "show": "Mostra {{label}}",
+      "keepOne": "Com a mínim una clau es queda a la barra.",
+      "loadFailed": "No s'ha pogut carregar la barra de claus."
+    },
+    "sandbox": {
+      "title": "Terminal",
+      "subtitle": "Entorn aïllat al núvol",
+      "connectingTitle": "S'està obrint un terminal",
+      "connectingMessage": "S'està connectant al shell de l'entorn aïllat.",
+      "reconnectingMessage": "La connexió del terminal s'ha perdut. L'entorn aïllat continua en marxa.",
+      "stoppedTitle": "L'entorn aïllat està aturat",
+      "stoppedMessage": "Envia un missatge a la sessió per despertar-lo i torna-ho a provar.",
+      "exitedMessage": "El shell ha finalitzat. Un terminal nou n'inicia un de nou.",
+      "newTerminal": "Terminal nou",
+      "disconnectedTitle": "El terminal s'ha desconnectat",
+      "disconnectedMessage": "La sessió ha tancat el terminal. Torna-lo a obrir des de la sessió.",
+      "unavailableTitle": "Terminal no disponible",
+      "unavailableMessage": "L'entorn aïllat no ha pogut obrir un terminal. Torna-ho a provar des de la sessió.",
+      "forbiddenMessage": "Aquesta sessió no permet un terminal interactiu.",
+      "notFoundMessage": "Aquesta sessió no té cap entorn aïllat que aquest compte pugui obrir."
+    },
+    "sandboxes": {
+      "title": "Entorns aïllats de Kilo",
+      "unnamed": "Entorn aïllat sense títol",
+      "open": "{{title}}, obre un terminal al seu entorn aïllat"
+    },
+    "snippets": {
+      "title": "Fragments",
+      "subtitle": "Comandes a un sol toc en un terminal.",
+      "manage": "Gestiona els fragments",
+      "emptyTitle": "Encara no hi ha cap fragment",
+      "emptyDescription": "Desa una comanda una vegada i envia-la des de qualsevol terminal.",
+      "add": "Afegeix fragment",
+      "newTitle": "Fragment nou",
+      "edit": "Edita el fragment",
+      "name": "Nom del fragment",
+      "namePlaceholder": "Desplega l'app web",
+      "command": "Comanda de shell",
+      "commandPlaceholder": "p. ex. docker compose up -d",
+      "host": "Disponible a",
+      "everyHost": "Tots els amfitrions",
+      "appendNewline": "Executa-la de seguida",
+      "appendNewlineHint": "Envia un salt de línia després de la comanda, de manera que s'executa en lloc de quedar-se al prompt.",
+      "send": "{{label}}, envia aquest fragment",
+      "rowActions": "{{label}}, edita el fragment",
+      "moveUp": "Mou cap amunt",
+      "moveDown": "Mou cap avall",
+      "deleteMessage": "La comanda desada s'elimina de tots els terminals que l'oferien."
+    },
+    "files": {
+      "title": "Fitxers remots",
+      "openAction": "Navega pels fitxers",
+      "openFolder": "Obre carpeta",
+      "kindFolder": "Directori",
+      "openFolderHint": "Obre aquesta carpeta.",
+      "openFileHint": "Obre una previsualització o les seves accions.",
+      "currentFolder": "{{name}}, carpeta actual",
+      "goUp": "Puja una carpeta",
+      "emptyTitle": "Aquesta carpeta és buida",
+      "emptyDescription": "Els fitxers pujats apareixen aquí.",
+      "errorTitle": "Aquesta carpeta no s'ha pogut carregar",
+      "waitingTitle": "S'està connectant per als fitxers",
+      "waitingDescription": "Els fitxers s'obren tan bon punt es connecta la sessió.",
+      "newFolder": "Carpeta nova",
+      "upload": "Puja",
+      "fromFiles": "Tria fitxers",
+      "fromPhotos": "Tria fotos",
+      "invalidFileName": "Nom de fitxer no vàlid.",
+      "pickFailed": "No s'ha pogut obrir el selector.",
+      "share": "Comparteix el fitxer",
+      "shareFailed": "No s'ha pogut compartir el fitxer.",
+      "preview": "Previsualitza el fitxer",
+      "previewLoading": "S'està carregant la previsualització…",
+      "renameTitle": "Canvia el nom de {{name}}",
+      "renameFailed": "No s'ha pogut canviar el nom d'aquesta entrada.",
+      "create": "Crea",
+      "newNameLabel": "Nom nou",
+      "nameHasSlash": "Un nom no pot contenir una barra.",
+      "createFolderFailed": "No s'ha pogut crear la carpeta.",
+      "deleteTitle": "Vols eliminar {{name}}?",
+      "deleteFolderMessage": "La carpeta i tot el seu contingut s'eliminen del servidor.",
+      "deleteFileMessage": "El fitxer s'elimina del servidor.",
+      "deleteFailed": "No s'ha pogut eliminar aquesta entrada.",
+      "transfers": {
+        "title": "Transferències",
+        "clear": "Esborra les acabades",
+        "cancel": "Cancel·la {{name}}",
+        "retry": "Torna-ho a provar {{name}}",
+        "share": "Comparteix {{name}}",
+        "done": "Desat ({{size}})",
+        "active": "{{percent}}% · {{transferred}} de {{total}}",
+        "activeUnknown": "{{size}} transferits"
+      },
+      "errors": {
+        "network": "La connexió amb el servidor s'ha tallat.",
+        "permission": "El servidor no ho ha permès.",
+        "notFound": "Aquest fitxer ja no és al servidor.",
+        "local": "No s'ha pogut llegir ni escriure el fitxer en aquest dispositiu.",
+        "cancelled": "S'ha cancel·lat la transferència.",
+        "other": "La transferència s'ha aturat abans d'acabar."
+      }
+    },
+    "forwards": {
+      "title": "Redireccions de ports",
+      "add": "Afegeix una redirecció",
+      "addTitle": "Redirecció nova",
+      "editTitle": "Edita la redirecció",
+      "editAction": "{{name}}, edita la redirecció",
+      "direction": "Direcció",
+      "local": "Redirecció local",
+      "remote": "Redirecció remota",
+      "localHint": "Escolta en aquest dispositiu i arriba a la xarxa del servidor.",
+      "remoteHint": "Escolta al servidor i lliura a aquest dispositiu.",
+      "localLine": "Local",
+      "remoteLine": "Remot",
+      "bindHost": "Adreça d'escolta",
+      "bindPort": "Port d'escolta",
+      "destinationHost": "Amfitrió de destinació",
+      "destinationPort": "Port de destinació",
+      "labelPlaceholder": "Aplicació web",
+      "autoStart": "Inicia quan es connecta la sessió",
+      "autoStartShort": "Inici automàtic",
+      "hostRequired": "Introdueix una adreça.",
+      "deleteTitle": "Vols eliminar {{name}}?",
+      "deleteMessage": "La redirecció s'elimina d'aquest amfitrió.",
+      "emptyTitle": "Encara no hi ha redireccions",
+      "emptyDescription": "Una redirecció arriba a un port del servidor des d'aquest dispositiu.",
+      "saveHostFirst": "Desa l'amfitrió per afegir redireccions.",
+      "loadFailed": "No s'han pogut carregar les redireccions.",
+      "listening": "Escoltant al port {{port}}",
+      "startAction": "Inicia {{name}}",
+      "stopAction": "Atura {{name}}",
+      "stopped": "No s'està executant",
+      "openHint": "Obre aquesta redirecció al navegador.",
+      "manage": "Gestiona les redireccions",
+      "errors": {
+        "portUnavailable": "El servidor no ha permès aquest port.",
+        "other": "La redirecció s'ha aturat."
+      }
+    },
+    "notification": {
+      "body": "Sessions obertes: {{sessions}}",
+      "disconnectAll": "Desconnecta-les totes",
+      "sessions": "Sessions SSH"
+    }
+  },
+  "support": {
+    "title": "Suport",
+    "helpDescription": "Necessites ajuda, vols sol·licitar una funció o vols xatejar? Envia'ns un correu i et respondrem.",
+    "email": "Envia un correu al suport",
+    "emailAddress": "Contacta amb nosaltres a {{email}}",
+    "installTitle": "Instal·la Kilo",
+    "desktop": "Descarrega Kilo Desktop",
+    "desktopSubtitle": "Descàrrega gratuïta per a macOS, Windows i Linux.",
+    "vscode": "Extensió de VS Code",
+    "vscodeSubtitle": "Instal·la l'extensió de Kilo Code des del marketplace.",
+    "jetbrains": "IDE de JetBrains",
+    "jetbrainsSubtitle": "Instal·la el connector de Kilo Code per als IDE de JetBrains.",
+    "cliSubtitle": "Instal·la la CLI de Kilo.",
+    "allOptions": "Mostra totes les opcions d'instal·lació"
   }
 }

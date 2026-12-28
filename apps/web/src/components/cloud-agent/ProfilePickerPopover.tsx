@@ -37,6 +37,7 @@ function profileSection(
 
 type ProfilePickerPopoverProps = {
   organizationId?: string;
+  currentUserId?: string;
   selectedOverrideProfileId: string | null;
   onOverrideProfileSelect: (id: string | null) => void;
   repoFullName?: string;
@@ -47,6 +48,7 @@ type ProfilePickerPopoverProps = {
 
 export function ProfilePickerPopover({
   organizationId,
+  currentUserId,
   selectedOverrideProfileId,
   onOverrideProfileSelect,
   repoFullName,
@@ -213,6 +215,7 @@ export function ProfilePickerPopover({
 
       <ProfilesListDialog
         organizationId={organizationId}
+        currentUserId={currentUserId}
         initialSection={targetSection}
         open={showManageProfiles}
         onOpenChange={nextOpen => {
@@ -244,6 +247,8 @@ type PickerRowProps = {
 function PickerRow({ label, meta, isSelected, onClick }: PickerRowProps) {
   return (
     <button
+      type="button"
+      aria-pressed={isSelected}
       className={cn(
         'flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors',
         'hover:bg-accent text-left',
@@ -252,7 +257,7 @@ function PickerRow({ label, meta, isSelected, onClick }: PickerRowProps) {
       onClick={onClick}
     >
       <span className="flex h-4 w-4 shrink-0 items-center justify-center">
-        {isSelected && <Check className="text-primary h-3 w-3" />}
+        {isSelected && <Check className="text-primary h-3 w-3" aria-hidden="true" />}
       </span>
       <span className={cn('flex-1', isSelected ? 'font-medium' : 'text-muted-foreground')}>
         {label}
@@ -403,6 +408,7 @@ function ActiveProfileView({
               onClick={onRemoveOverride}
               className="text-muted-foreground hover:bg-accent hover:text-foreground shrink-0 cursor-pointer rounded p-0.5 transition-colors"
               title={isOverridingBase ? 'Remove override' : 'Clear profile'}
+              aria-label={isOverridingBase ? 'Remove override' : 'Clear profile'}
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -467,6 +473,7 @@ function OverridePickerView({
           onClick={onBack}
           className="text-muted-foreground hover:text-foreground -ml-1 cursor-pointer rounded p-0.5 transition-colors"
           title="Back"
+          aria-label="Back"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
         </button>

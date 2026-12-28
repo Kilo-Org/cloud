@@ -16,6 +16,100 @@ const PG17_SUPER_URL = process.env.DB_MIGRATION_LEASE_PG17_URL;
 const NONSUPER_POSTGRES_PASSWORD = randomBytes(24).toString('base64url');
 const PROXY_PASSWORD = randomBytes(32).toString('base64url');
 
+const excludedTableFixtures = {
+  kiloclaw_inbound_email_aliases: 'alias',
+  kiloclaw_inbound_email_reserved_aliases: 'alias',
+  enrichment_data: 'id',
+  github_signing_key_cleanups: 'id',
+};
+
+const columnExclusionFixtures = [
+  ['platform_integrations', ['id'], ['metadata']],
+  ['bouncer_credit_event_outbox', ['status'], ['payload']],
+  ['bouncer_usage_event_outbox', ['status'], ['payload']],
+  ['organization_audit_logs', ['action'], ['actor_email', 'actor_name', 'message', 'details']],
+  [
+    'security_audit_log',
+    ['action'],
+    ['actor_email', 'actor_name', 'before_state', 'after_state', 'metadata', 'finding_snapshot'],
+  ],
+  ['kiloclaw_admin_audit_logs', ['action'], ['actor_email', 'actor_name', 'message', 'metadata']],
+  ['admin_action_audit_logs', ['action'], ['actor_email', 'actor_name', 'message', 'metadata']],
+  ['analytics_event_outbox', ['event_name', 'status'], ['distinct_id', 'properties']],
+  ['spend_alert_deliveries', ['status'], ['recipients', 'payload']],
+  ['maintenance_window_notifications', ['kind'], ['recipient']],
+  ['kiloclaw_instances', ['instance_type'], ['admin_size_override']],
+  ['contributor_champion_contributors', ['id'], ['manual_email']],
+  ['contributor_champion_events', ['id'], ['github_author_email']],
+  ['model_eval_ingestions', ['model'], ['promoted_by_email', 'promotion_note']],
+  ['blacklisted_domains_settings', ['updated_at'], ['updated_by_email']],
+  ['cloud_agent_feedback', ['model'], ['recent_messages', 'feedback_text']],
+  ['app_reported_messages', ['report_type'], ['message', 'signature']],
+  ['code_review_feedback_events', ['platform'], ['reply_excerpt', 'kilo_comment_excerpt']],
+  [
+    'code_review_memory_proposals',
+    ['status'],
+    ['proposed_markdown', 'evidence', 'rationale', 'change_request_url'],
+  ],
+  ['security_findings', ['severity', 'status'], ['analysis', 'raw_data', 'dependabot_html_url']],
+  [
+    'security_remediation_attempts',
+    ['status'],
+    [
+      'claim_token',
+      'callback_attempt_token_hash',
+      'final_assistant_message',
+      'structured_result',
+      'validation_evidence',
+      'risk_notes',
+      'pr_url',
+    ],
+  ],
+  ['security_remediations', ['status'], ['pr_url', 'outcome_summary']],
+  ['user_feedback', ['source'], ['feedback_text', 'context_json']],
+  ['user_admin_notes', ['id'], ['note_content']],
+  ['agent_environment_profile_instructions', ['enabled'], ['content']],
+  ['agent_environment_profile_skills', ['enabled'], ['raw_markdown', 'files', 'source_url']],
+  ['agent_environment_profile_agents', ['slug'], ['config']],
+  ['agent_environment_profile_kilo_commands', ['enabled'], ['template']],
+  ['kilo_pass_audit_log', ['action'], ['payload_json']],
+  ['kilo_pass_org_audit_records', ['action'], ['before_json', 'after_json']],
+  ['organization_guardrails', ['name'], ['config']],
+  ['organization_modes', ['slug'], ['config']],
+  ['code_indexing_search', ['id'], ['query', 'metadata']],
+  ['agent_configs', ['agent_type'], ['config']],
+  ['ai_gateway_config', ['id'], ['config']],
+  [
+    'cli_sessions',
+    ['session_id', 'title'],
+    [
+      'api_conversation_history_blob_url',
+      'task_metadata_blob_url',
+      'ui_messages_blob_url',
+      'git_state_blob_url',
+      'git_url',
+    ],
+  ],
+  ['cloud_agent_worktrees', ['worktree_id'], ['git_url']],
+  ['cloud_agent_pr_watches', ['pr_number'], ['repo_url']],
+  ['todo_lists', ['name'], ['git_url']],
+  ['todo_items', ['title'], ['notes']],
+  ['cloud_agent_pending_uploads', ['status'], ['object_key']],
+  ['github_branch_pull_requests', ['git_branch'], ['git_url', 'pr_url']],
+  ['security_agent_commands', ['command_type'], ['result_metadata']],
+  ['agent_environment_profile_commands', ['sequence'], ['command']],
+  ['cloud_agent_environments', ['name'], ['gitlab_clone_url', 'commands', 'start_commands']],
+  ['kiloclaw_subscription_change_log', ['action'], ['before_state', 'after_state']],
+  [
+    'user_notification_history',
+    ['category'],
+    ['payload', 'i18n_params', 'fallback_title', 'fallback_body'],
+  ],
+  ['container_usage_interval', ['service'], ['metadata']],
+  ['operation_ledgers', ['operation_key'], ['canonical_result']],
+  ['content_moderation_reports', ['surface'], ['context_json']],
+] as const;
+
 function runSetupSql(
   conn: { host: string; port: number; database: string; user: string; password: string },
   password = PROXY_PASSWORD
@@ -71,7 +165,7 @@ async function ensureNonSuperPostgres(superHref: string): Promise<void> {
 }
 
 describe('setup-internal-read-proxy.sql schema-sync guard', () => {
-  it('excludes every table/column in packages/db/src/schema.ts with secret, credential, or bearer-token column names', () => {
+  it('excludes sensitive columns identified by name and pins known exclusions', () => {
     const schemaText = readFileSync(join(repoRoot, 'packages/db/src/schema.ts'), 'utf8');
     const sqlText = readFileSync(join(serviceRoot, 'sql/setup-internal-read-proxy.sql'), 'utf8');
 
@@ -80,14 +174,28 @@ describe('setup-internal-read-proxy.sql schema-sync guard', () => {
       [...sqlText.matchAll(/\('([a-z0-9_]+)',\s*'([a-z0-9_]+)'\)/g)].map(m => `${m[1]}.${m[2]}`)
     );
 
-    const suspectColumn =
-      /(password|pepper|secret|private_key|encrypted|access_token|refresh_token|auth_token|account_token|api_key|webhook_url|client_secret|signing_key|purchase_token|share_id|public_id|bearer|stripe_payment_method_id|stripe_customer_id|session_id_hash|contact_email|opaque_cookie_value|user_profile_id|safety_identifier|signup_ip)/i;
+    const reviewedNonSensitiveColumns = new Set([
+      'impact_attribution_touches.utm_content',
+      'contributor_champion_events.github_pr_url',
+      'security_advisor_kiloclaw_coverage.summary',
+    ]);
+    const suspectColumn = new RegExp(
+      [
+        'password|pepper|secret|private_key|encrypted|access_token|refresh_token|auth_token|account_token|api_key|webhook_url|client_secret|signing_key|purchase_token|share_id|public_id|bearer|stripe_payment_method_id|stripe_customer_id|session_id_hash|opaque_cookie_value|user_profile_id|safety_identifier|signup_ip|_email$|^(?:actor_name|recipients?|distinct_id)$',
+        '^(?:message|user_message|final_message|final_assistant_message|recent_messages|signature)$',
+        '(?:^|_)(?:content|markdown|excerpt|template|rationale|evidence|notes?|query|commands?|fallback_title|fallback_body|feedback_text)$',
+        '(?:^|_)(?:claim_token|token_hash|object_key|kms_key_arn|public_key|opaque_tracking_value)$',
+        '(?:^|_)(?:linkedin|github|image|avatar|blob|git|pr|repo|clone|instance|source|change_request|html|provider_base)_url$',
+        '(?:^|_)(?:payload|json|raw_data|before_state|after_state|finding_snapshot|details|metadata|settings|config|facts|summary|analysis|properties|files|canonical_result|structured_result|admin_size_override|i18n_params|outcome_summary)$',
+      ].join('|'),
+      'i'
+    );
     // Parse each `pgTable('name', { ... })` block with real brace depth so columns declared after
     // nested option objects (e.g. `timestamp({ withTimezone: true })`) are never skipped.
     const tableHeader = /pgTable\(\s*'([^']+)'\s*,\s*\{/g;
     const unexcluded: string[] = [];
     const schemaTables = new Set<string>();
-    let sawKilocodeUsersPepper = false;
+    const schemaColumns = new Set<string>();
     for (const match of schemaText.matchAll(tableHeader)) {
       const table = match[1];
       schemaTables.add(table);
@@ -106,12 +214,11 @@ describe('setup-internal-read-proxy.sql schema-sync guard', () => {
           const colMatch = /^\s+([a-zA-Z0-9_]+)\s*:/.exec(line);
           if (colMatch) {
             const col = colMatch[1];
-            if (table === 'kilocode_users' && col === 'api_token_pepper') {
-              sawKilocodeUsersPepper = true;
-            }
+            schemaColumns.add(`${table}.${col}`);
             if (
               !excludedTables.has(table) &&
               !excludedColumns.has(`${table}.${col}`) &&
+              !reviewedNonSensitiveColumns.has(`${table}.${col}`) &&
               suspectColumn.test(col)
             ) {
               unexcluded.push(`${table}.${col}`);
@@ -124,8 +231,22 @@ describe('setup-internal-read-proxy.sql schema-sync guard', () => {
         }
       }
     }
-    expect(sawKilocodeUsersPepper).toBe(true);
+    expect(schemaColumns.has('kilocode_users.api_token_pepper')).toBe(true);
     expect(unexcluded).toEqual([]);
+    for (const column of reviewedNonSensitiveColumns) {
+      expect(schemaColumns.has(column), `schema.ts missing ${column}`).toBe(true);
+      expect(excludedColumns.has(column), `${column} must remain readable`).toBe(false);
+    }
+    for (const [table, readable, denied] of columnExclusionFixtures) {
+      for (const column of [...readable, ...denied]) {
+        const name = `${table}.${column}`;
+        expect(schemaColumns.has(name), `schema.ts missing ${name}`).toBe(true);
+      }
+      for (const column of denied) {
+        const name = `${table}.${column}`;
+        expect(excludedColumns.has(name), `${name} must stay excluded`).toBe(true);
+      }
+    }
     // Pin critical sensitive columns (including neutral-named ones like `organizations.settings`)
     // so deleting any of them from `kilo_irp_excluded_columns` fails CI.
     for (const pinned of [
@@ -165,6 +286,7 @@ describe('setup-internal-read-proxy.sql schema-sync guard', () => {
       'impact_conversion_reports.response_payload',
       'auto_top_up_configs.stripe_payment_method_id',
       'cli_sessions_v2.public_id',
+      'cli_sessions_v2.briefing_excerpt',
       'anthropic_user_profile_deletions.user_profile_id',
       'security_advisor_scans.public_ip',
       'security_remediation_attempts.claim_token',
@@ -175,6 +297,57 @@ describe('setup-internal-read-proxy.sql schema-sync guard', () => {
       'security_remediation_attempts.risk_notes',
       'agent_briefing_snapshots.facts',
       'agent_briefing_snapshots.summary',
+      'kilocode_users.linkedin_url',
+      'kilocode_users.github_url',
+      'kilo_pass_audit_log.payload_json',
+      'kilo_pass_org_audit_records.before_json',
+      'kilo_pass_org_audit_records.after_json',
+      'organization_guardrails.config',
+      'organization_modes.config',
+      'code_indexing_search.query',
+      'code_indexing_search.metadata',
+      'agent_configs.config',
+      'ai_gateway_config.config',
+      'model_eval_ingestions.promotion_note',
+      'code_review_memory_proposals.change_request_url',
+      'cli_sessions.api_conversation_history_blob_url',
+      'cli_sessions.task_metadata_blob_url',
+      'cli_sessions.ui_messages_blob_url',
+      'cli_sessions.git_state_blob_url',
+      'cli_sessions.git_url',
+      'cloud_agent_worktrees.git_url',
+      'cli_sessions_v2.git_url',
+      'cli_sessions_v2.pr_url',
+      'cli_sessions_v2.live_summary',
+      'cloud_agent_pr_watches.repo_url',
+      'todo_lists.git_url',
+      'todo_items.notes',
+      'cloud_agent_pending_uploads.object_key',
+      'github_branch_pull_requests.git_url',
+      'github_branch_pull_requests.pr_url',
+      'security_findings.dependabot_html_url',
+      'security_remediations.pr_url',
+      'security_remediations.outcome_summary',
+      'security_remediation_attempts.pr_url',
+      'security_agent_commands.result_metadata',
+      'security_audit_log.finding_snapshot',
+      'agent_environment_profile_commands.command',
+      'cloud_agent_environments.gitlab_clone_url',
+      'cloud_agent_environments.commands',
+      'cloud_agent_environments.start_commands',
+      'agent_environment_profile_skills.source_url',
+      'kiloclaw_subscription_change_log.before_state',
+      'kiloclaw_subscription_change_log.after_state',
+      'user_notification_history.payload',
+      'user_notification_history.i18n_params',
+      'user_notification_history.fallback_title',
+      'user_notification_history.fallback_body',
+      'spend_alert_deliveries.payload',
+      'container_usage_interval.metadata',
+      'operation_ledgers.canonical_result',
+      'analytics_event_outbox.properties',
+      'content_moderation_reports.context_json',
+      'stripe_service_fee_assessments.metadata',
     ]) {
       expect(excludedColumns.has(pinned)).toBe(true);
     }
@@ -196,6 +369,7 @@ describe('setup-internal-read-proxy.sql schema-sync guard', () => {
       'user_deletion_audit_events',
       'user_deletion_activity',
       'internal_read_proxy_revocations',
+      ...Object.keys(excludedTableFixtures),
     ]) {
       expect(schemaTables.has(pinnedTable), `schema.ts missing pinned table ${pinnedTable}`).toBe(
         true
@@ -284,7 +458,9 @@ function suiteFor(label: string, superUrl: string | undefined) {
               web_session_pepper text NOT NULL,
               app_store_account_token text,
               anthropic_user_profile_id text,
-              signup_ip text
+              signup_ip text,
+              linkedin_url text,
+              github_url text
             );
             CREATE TABLE public.security_analysis_queue (id uuid PRIMARY KEY, claim_token text);
             CREATE TABLE public.cloud_agent_code_reviews (id uuid PRIMARY KEY, pr_title text);
@@ -324,7 +500,8 @@ function suiteFor(label: string, superUrl: string | undefined) {
             CREATE TABLE public.stripe_service_fee_assessments (
               assessment_key text PRIMARY KEY,
               currency text,
-              stripe_customer_id text
+              stripe_customer_id text,
+              metadata jsonb
             );
             CREATE TABLE public.impact_advocate_participants (
               id uuid PRIMARY KEY,
@@ -367,9 +544,13 @@ function suiteFor(label: string, superUrl: string | undefined) {
               stripe_payment_method_id text NOT NULL
             );
             CREATE TABLE public.cli_sessions_v2 (
-              id uuid PRIMARY KEY,
+              session_id text PRIMARY KEY,
               title text NOT NULL,
-              public_id uuid
+              public_id uuid,
+              briefing_excerpt jsonb,
+              git_url text,
+              pr_url text,
+              live_summary text
             );
             CREATE TABLE public.usage_daily (
               id serial PRIMARY KEY,
@@ -423,7 +604,9 @@ function suiteFor(label: string, superUrl: string | undefined) {
               'session-pepper',
               'apple-secret',
               'uprof_secret',
-              '203.0.113.10'
+              '203.0.113.10',
+              'https://www.linkedin.com/in/example',
+              'https://github.com/example'
             );
             INSERT INTO public.organizations VALUES (
               '22222222-2222-4222-8222-222222222222',
@@ -445,7 +628,7 @@ function suiteFor(label: string, superUrl: string | undefined) {
               '33333333-3333-4333-8333-333333333334', 200, 'cus_dispute_secret'
             );
             INSERT INTO public.stripe_service_fee_assessments VALUES (
-              'assessment-1', 'usd', 'cus_fee_secret'
+              'assessment-1', 'usd', 'cus_fee_secret', '{"note":"fixture"}'::jsonb
             );
             INSERT INTO public.impact_advocate_participants VALUES (
               '44444444-4444-4444-8444-444444444441', 'advocate-1', 'contact@example.com'
@@ -486,7 +669,11 @@ function suiteFor(label: string, superUrl: string | undefined) {
             INSERT INTO public.cli_sessions_v2 VALUES (
               '55555555-5555-4555-8555-555555555555',
               'debug session',
-              '66666666-6666-4666-8666-666666666666'
+              '66666666-6666-4666-8666-666666666666',
+              '{"text":"private transcript excerpt"}'::jsonb,
+              'https://example.com/repo.git',
+              'https://example.com/pr/1',
+              'internal summary'
             );
             INSERT INTO public.usage_daily (request_count) VALUES (42);
             INSERT INTO public.webhook_events_v2 VALUES (
@@ -495,6 +682,14 @@ function suiteFor(label: string, superUrl: string | undefined) {
               '{"secret":"webhook-payload"}'::jsonb
             );
           `);
+          // ACLs depend on the exact table and column names, not the column types.
+          for (const [table, column] of Object.entries(excludedTableFixtures)) {
+            await admin.query(`CREATE TABLE public.${table} (${column} text)`);
+          }
+          for (const [table, readable, denied] of columnExclusionFixtures) {
+            const columns = [...readable, ...denied].map(column => `${column} text`);
+            await admin.query(`CREATE TABLE public.${table} (${columns.join(', ')})`);
+          }
           await admin.query('COMMIT');
 
           // Confirm fixture ownership really belongs to kilocode_app (not postgres).
@@ -512,8 +707,21 @@ function suiteFor(label: string, superUrl: string | undefined) {
           password: NONSUPER_POSTGRES_PASSWORD,
         };
 
-        // Run twice to prove idempotency, including PG16+ INHERIT FALSE temporary-grant restore.
         runSetupSql(conn);
+
+        // Model the previous deployment's table-wide grants. The rerun must strip them.
+        const staleTableGrants = [
+          ...Object.keys(excludedTableFixtures),
+          ...columnExclusionFixtures.map(([table]) => table),
+        ].map(table => `public.${table}`);
+        await withClient(dbUrlFor('postgres', NONSUPER_POSTGRES_PASSWORD), async admin => {
+          await admin.query(`
+            BEGIN;
+            SET LOCAL ROLE kilocode_app;
+            GRANT SELECT ON TABLE ${staleTableGrants.join(', ')} TO kilocode_internal_read_proxy;
+            COMMIT;
+          `);
+        });
         runSetupSql(conn);
 
         if (serverVersionNum >= 160000) {
@@ -539,7 +747,7 @@ function suiteFor(label: string, superUrl: string | undefined) {
           const topup = await proxy.query('SELECT id, enabled FROM public.auto_top_up_configs');
           expect(topup.rows[0]?.enabled).toBe(true);
 
-          const cli = await proxy.query('SELECT id, title FROM public.cli_sessions_v2');
+          const cli = await proxy.query('SELECT session_id, title FROM public.cli_sessions_v2');
           expect(cli.rows[0]?.title).toBe('debug session');
 
           // Non-sensitive columns of the newly column-excluded tables remain readable.
@@ -557,6 +765,16 @@ function suiteFor(label: string, superUrl: string | undefined) {
             await proxy.query(q);
           }
 
+          for (const [table, readable, denied] of columnExclusionFixtures) {
+            await proxy.query(`SELECT ${readable.join(', ')} FROM public.${table}`);
+            for (const column of denied) {
+              await expect(
+                proxy.query(`SELECT ${column} FROM public.${table}`),
+                `${table}.${column}`
+              ).rejects.toMatchObject({ code: '42501' });
+            }
+          }
+
           // Excluded columns are denied.
           for (const q of [
             'SELECT api_token_pepper FROM public.kilocode_users',
@@ -569,6 +787,13 @@ function suiteFor(label: string, superUrl: string | undefined) {
             'SELECT anthropic_user_profile_id FROM public.organizations',
             'SELECT stripe_payment_method_id FROM public.auto_top_up_configs',
             'SELECT public_id FROM public.cli_sessions_v2',
+            'SELECT briefing_excerpt FROM public.cli_sessions_v2',
+            'SELECT git_url FROM public.cli_sessions_v2',
+            'SELECT pr_url FROM public.cli_sessions_v2',
+            'SELECT live_summary FROM public.cli_sessions_v2',
+            'SELECT linkedin_url FROM public.kilocode_users',
+            'SELECT github_url FROM public.kilocode_users',
+            'SELECT metadata FROM public.stripe_service_fee_assessments',
             'SELECT stripe_customer_id FROM public.organizations',
             'SELECT stripe_customer_id FROM public.stripe_early_fraud_warning_cases',
             'SELECT stripe_customer_id FROM public.stripe_dispute_cases',
@@ -604,6 +829,7 @@ function suiteFor(label: string, superUrl: string | undefined) {
             'webhook_events_v2',
             'webhook_events_v2_2026_12_10',
             'microdollar_usage_view',
+            ...Object.keys(excludedTableFixtures),
           ]) {
             await expect(proxy.query(`SELECT * FROM public.${tbl}`)).rejects.toThrow(
               /permission denied/

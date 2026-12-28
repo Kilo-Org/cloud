@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { BUILTIN_GATEWAY_TOOL_NAMES } from './agent-conversation';
 import type { WebMcpToolDescriptor } from './tab-debugger';
 import { buildWebMcpDefinitionSignature, buildWebMcpToolDefinitions } from './web-mcp-tools';
 
@@ -117,6 +118,14 @@ describe('webMCP tools', () => {
 
     expect(result.tools).toStrictEqual([]);
     expect(result.routes.size).toBe(0);
+  });
+
+  it('omits every canonical built-in gateway tool name', () => {
+    const result = build(BUILTIN_GATEWAY_TOOL_NAMES.map(name => createTool({ name })));
+
+    expect(result.tools).toStrictEqual([]);
+    expect(result.routes.size).toBe(0);
+    expect(result.warning).toContain(`Omitted ${BUILTIN_GATEWAY_TOOL_NAMES.length}`);
   });
 
   it('allows a retired page-tool name now that no gateway tool owns it', () => {

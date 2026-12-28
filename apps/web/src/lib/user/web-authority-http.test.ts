@@ -146,13 +146,26 @@ describe('the membership-removed sender', () => {
 });
 
 proof('Web primary to local UTS receiver', () => {
-  const browser = process.env.UTS_BROWSER_SESSIONS;
+  const browserEnv = {
+    VERCEL: process.env.VERCEL,
+    VERCEL_ENV: process.env.VERCEL_ENV,
+    VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
+  };
+  const restoreBrowserEnv = (env = browserEnv) => {
+    if (env.VERCEL === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = env.VERCEL;
+    if (env.VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = env.VERCEL_ENV;
+    if (env.VERCEL_TARGET_ENV === undefined) delete process.env.VERCEL_TARGET_ENV;
+    else process.env.VERCEL_TARGET_ENV = env.VERCEL_TARGET_ENV;
+  };
   beforeEach(() => {
-    process.env.UTS_BROWSER_SESSIONS = 'on';
+    delete process.env.VERCEL;
+    process.env.VERCEL_ENV = 'development';
+    process.env.VERCEL_TARGET_ENV = 'development';
   });
   afterEach(async () => {
-    if (browser === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-    else process.env.UTS_BROWSER_SESSIONS = browser;
+    restoreBrowserEnv();
     const ids = fixtureIds.splice(0);
     if (ids.length === 0) return;
     await db.delete(uts_web_authority_outbox).where(inArray(uts_web_authority_outbox.subject, ids));
@@ -323,7 +336,14 @@ proof('Web primary to local UTS receiver', () => {
   });
 
   it('retains the exact normalized identity on a copy-off replay of a previously imported account', async () => {
-    process.env.UTS_BROWSER_SESSIONS = 'off';
+    const enabled = {
+      VERCEL: process.env.VERCEL,
+      VERCEL_ENV: process.env.VERCEL_ENV,
+      VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
+    };
+    process.env.VERCEL = '1';
+    process.env.VERCEL_ENV = 'preview';
+    process.env.VERCEL_TARGET_ENV = 'preview';
     const user = await setupUser();
     const mixed = `Local-${randomUUID()}@EXAMPLE.test`;
     await db.insert(user_auth_provider).values({
@@ -347,7 +367,7 @@ proof('Web primary to local UTS receiver', () => {
       status: 200,
       body: { account_id: user.id },
     });
-    process.env.UTS_BROWSER_SESSIONS = 'on';
+    restoreBrowserEnv(enabled);
     const active = await snapshot(user.id);
     expect(active.verified_identities).toEqual(previous);
     await expect(rawImport(active)).resolves.toMatchObject({

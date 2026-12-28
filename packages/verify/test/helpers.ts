@@ -53,11 +53,15 @@ export type Issuer = {
   privateKey: CryptoKey;
 };
 
-export async function createIssuer(issuer: string, kidPrefix = ''): Promise<Issuer> {
-  const { privateKey, publicKey } = await generateKeyPair('EdDSA', { extractable: true });
+export async function createIssuer(
+  issuer: string,
+  kidPrefix = '',
+  alg: 'EdDSA' | 'ML-DSA-87' = 'EdDSA'
+): Promise<Issuer> {
+  const { privateKey, publicKey } = await generateKeyPair(alg, { extractable: true });
   const exported = await exportJWK(publicKey);
   const kid = `${kidPrefix}${await calculateJwkThumbprint(exported)}`;
-  return { issuer, kid, jwk: { ...exported, kid, alg: 'EdDSA', use: 'sig' }, privateKey };
+  return { issuer, kid, jwk: { ...exported, kid, alg, use: 'sig' }, privateKey };
 }
 
 export async function sign(
@@ -65,12 +69,13 @@ export async function sign(
   claims: Record<string, unknown>,
   header: Record<string, unknown> = {}
 ): Promise<string> {
+  const alg = issuer.privateKey.algorithm.name === 'Ed25519' ? 'EdDSA' : 'ML-DSA-87';
   return await new SignJWT(claims)
-    .setProtectedHeader({ typ: 'at+jwt', kid: issuer.kid, ...header, alg: 'EdDSA' })
+    .setProtectedHeader({ typ: 'at+jwt', kid: issuer.kid, ...header, alg })
     .sign(issuer.privateKey);
 }
 
-/** A compact JWS with exactly this header and payload, signed with Ed25519 whatever `alg` says. */
+/** A compact JWS with exactly this header and payload, signed with the key whatever `alg` says. */
 export async function signCompact(
   privateKey: CryptoKey,
   header: Record<string, unknown>,
@@ -79,7 +84,11 @@ export async function signCompact(
   const encode = (value: unknown) => base64url.encode(JSON.stringify(value));
   const encoded = `${encode(header)}.${encode(payload)}`;
   const signature = new Uint8Array(
-    await crypto.subtle.sign('Ed25519', privateKey, new TextEncoder().encode(encoded))
+    await crypto.subtle.sign(
+      privateKey.algorithm.name,
+      privateKey,
+      new TextEncoder().encode(encoded)
+    )
   );
   return `${encoded}.${base64url.encode(signature)}`;
 }
@@ -341,7 +350,7 @@ export function fakeFeed(signer: Issuer): FakeFeed {
       const issuedAtMs = fake.headIssuedAt ?? Date.now() - fake.headAgeMs;
       const head = await signCompact(
         fake.signer.privateKey,
-        { alg: 'EdDSA', typ: FEED_HEAD_TYPE, kid: fake.signer.kid, ...fake.header },
+        { alg: fake.signer.jwk.alg, typ: FEED_HEAD_TYPE, kid: fake.signer.kid, ...fake.header },
         {
           iat: Math.floor(issuedAtMs / 1000),
           list_hash: hash,

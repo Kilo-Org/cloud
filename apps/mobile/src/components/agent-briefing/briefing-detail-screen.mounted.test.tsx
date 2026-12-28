@@ -15,6 +15,9 @@ const state = vi.hoisted(() => ({
       },
   timestamp: vi.fn(() => ({ text: 'formatted source time', timeZone: 'Europe/Berlin' })),
 }));
+const router = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn() }));
+const organization = vi.hoisted(() => ({ setOrganizationId: vi.fn() }));
+const openExternalUrl = vi.hoisted(() => vi.fn());
 const readMark = vi.hoisted(() => ({
   mutate: vi.fn(),
   options: undefined as
@@ -28,7 +31,7 @@ vi.mock('@/lib/format', () => ({ formatNumber }));
 vi.mock('react-native', () => ({ View: 'View', ScrollView: 'ScrollView', Pressable: 'Pressable' }));
 vi.mock('expo-router', () => ({
   useLocalSearchParams: () => ({ 'report-id': 'report-1' }),
-  useRouter: () => ({ push: vi.fn(), back: vi.fn() }),
+  useRouter: () => router,
 }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
@@ -57,7 +60,7 @@ vi.mock('sonner-native', () => ({ toast: sonner }));
 vi.mock('@/lib/agent-briefing', () => ({
   BRIEFING_PATH: '/(app)/agent-briefing',
   useBriefingAccess: () => ({ enabled: true, canRead: () => true }),
-  useBriefingDismissals: () => ({ dismiss: vi.fn() }),
+  useBriefingDismissals: () => ({ dismiss: vi.fn(), isSuccess: true }),
   useBriefingInvalidation: vi.fn(),
 }));
 vi.mock('@/lib/trpc', () => ({
@@ -69,14 +72,10 @@ vi.mock('@/lib/trpc', () => ({
   }),
 }));
 vi.mock('@/lib/hooks/use-offline-banner-state', () => ({ useOfflineBannerState: () => false }));
-vi.mock('@/lib/organization-context', () => ({
-  useOrganization: () => ({ setOrganizationId: vi.fn() }),
-}));
-vi.mock('@/lib/external-link', () => ({ openExternalUrl: vi.fn() }));
+vi.mock('@/lib/organization-context', () => ({ useOrganization: () => organization }));
+vi.mock('@/lib/external-link', () => ({ openExternalUrl }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
-vi.mock('@/lib/utils', () => ({
-  cn: (...classes: unknown[]) => classes.filter(Boolean).join(' '),
-}));
+vi.mock('@/lib/utils', () => ({ cn: (...c: unknown[]) => c.filter(Boolean).join(' ') }));
 
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/card', () => ({ Card: 'Card' }));
@@ -89,7 +88,10 @@ vi.mock('./briefing-period-label', () => ({ BriefingPeriodLabel: 'PeriodLabel' }
 vi.mock('./briefing-session-list', () => ({ BriefingSessionList: 'SessionList' }));
 vi.mock('./briefing-summary', () => ({ BriefingSummary: 'Summary' }));
 vi.mock('./briefing-window', () => ({ formatBriefingTimestamp: state.timestamp }));
-vi.mock('./briefing-session-href', () => ({ briefingSourceHref: () => '/session' }));
+vi.mock('./briefing-session-href', () => ({
+  briefingSourceHref: (_report: unknown, source: { url: string }) =>
+    source.url.startsWith('https://') ? null : '/session',
+}));
 
 const report: BriefingReport = {
   id: 'report-1',
@@ -107,7 +109,7 @@ const report: BriefingReport = {
   expiresAt: '2026-10-28T12:00:00Z',
   readAt: '2026-10-28T09:00:00Z',
   dismissedAt: null,
-  scorecard: { sessions: 0, pullRequests: 0, blockers: 0 },
+  scorecard: { sessions: 1, pullRequests: 0, blockers: 0 },
   coverage: { activity: 'partial', pullRequests: 'partial', blockers: 'partial' },
   sessions: [],
   sources: [],
@@ -143,10 +145,10 @@ function mount() {
 }
 
 it('explains a quiet snapshot without rendering an AI error or empty evidence sections', () => {
+  state.report = { ...report, scorecard: { sessions: 0, pullRequests: 0, blockers: 0 } };
   const mounted = mount();
-  expect(
-    mounted.root.findAllByType('Text' as ElementType).map(node => node.props.children)
-  ).toContain('agentBriefing.quietSnapshot');
+  const texts = mounted.root.findAllByType('Text' as ElementType).map(node => node.props.children);
+  expect(texts).toContain('agentBriefing.quietSnapshot');
   expect(mounted.root.findAllByType('Summary' as ElementType)).toHaveLength(0);
   expect(mounted.root.findAllByType('SessionList' as ElementType)).toHaveLength(0);
 });
@@ -157,17 +159,11 @@ it('polls only until the captured snapshot summary reaches a terminal status', (
   if (!interval) {
     throw new Error('Query interval was not configured');
   }
-  for (const status of [
-    'pending',
-    'running',
-    'ready',
-    'failed',
-    'unavailable',
-    'disabled',
-  ] as const) {
-    expect(
-      interval({ state: { data: { ...report, summary: { ...report.summary, status } } } })
-    ).toBe(status === 'pending' || status === 'running' ? 15_000 : false);
+  const statuses = ['pending', 'running', 'ready', 'failed', 'unavailable', 'disabled'] as const;
+  for (const status of statuses) {
+    const data = { ...report, summary: { ...report.summary, status } };
+    const expected = status === 'pending' || status === 'running' ? 15_000 : false;
+    expect(interval({ state: { data } })).toBe(expected);
   }
 });
 
@@ -185,7 +181,6 @@ it('uses the frozen report timezone and a localized artifact heading for readabl
   };
   state.report = {
     ...report,
-    scorecard: { sessions: 1, pullRequests: 0, blockers: 0 },
     sources: [source],
     sessions: [
       { sessionId: 'session', title: 'Session', url: source.url, status: null, sources: [source] },
@@ -212,12 +207,7 @@ it('renders structured metadata from the typed payload', () => {
       failure: { kind: 'tool' },
     },
   };
-  state.report = {
-    ...report,
-    scorecard: { sessions: 1, pullRequests: 0, blockers: 0 },
-    sources: [source],
-    sessions: [],
-  };
+  state.report = { ...report, sources: [source], sessions: [] };
   const mounted = mount();
   const texts = mounted.root.findAllByType('Text' as ElementType).map(node => node.props.children);
   expect(texts).toContain('agentBriefing.sourceMetadata');
@@ -240,12 +230,7 @@ it('keeps the stored excerpt for a row without structured metadata', () => {
     url: '/cloud/sessions/session',
     occurredAt: '2026-10-28T07:00:00Z',
   };
-  state.report = {
-    ...report,
-    scorecard: { sessions: 1, pullRequests: 0, blockers: 0 },
-    sources: [source],
-    sessions: [],
-  };
+  state.report = { ...report, sources: [source], sessions: [] };
   const mounted = mount();
   const texts = mounted.root.findAllByType('Text' as ElementType).map(node => node.props.children);
   expect(texts).toContain('Plan: one step remaining.');
@@ -285,7 +270,7 @@ it('does not announce the same report again after a later payload fails', () => 
   expect(announce.error).toHaveBeenCalledTimes(1);
 });
 
-it('marks an unread report once per mount and payload', () => {
+it('marks an unread report once per mount and payload, then again after refetch', () => {
   state.report = unreadReport;
   const mounted = mount();
   expect(readMark.mutate).toHaveBeenCalledTimes(1);
@@ -294,15 +279,41 @@ it('marks an unread report once per mount and payload', () => {
     mounted.update(createElement(BriefingDetailScreen));
   });
   expect(readMark.mutate).toHaveBeenCalledTimes(1);
-});
-
-it('tries the mark again when the payload is fetched anew', () => {
-  state.report = unreadReport;
-  const mounted = mount();
-  expect(readMark.mutate).toHaveBeenCalledTimes(1);
   state.dataUpdatedAt = 2;
   act(() => {
     mounted.update(createElement(BriefingDetailScreen));
   });
   expect(readMark.mutate).toHaveBeenCalledTimes(2);
+});
+
+function openSource(source: BriefingReport['sources'][number]) {
+  state.report = { ...report, sources: [source], sessions: [] };
+  const mounted = mount();
+  const row = mounted.root.findByType('Pressable' as ElementType);
+  const press = row.props.onPress as () => void;
+  act(press);
+}
+
+it('opens session and external sources without changing the global organization', () => {
+  openSource({
+    id: 'activity:session',
+    sessionId: 'session',
+    kind: 'activity',
+    title: 'Session state',
+    url: '/cloud/sessions/session',
+    occurredAt: '2026-10-28T07:00:00Z',
+  });
+  expect(router.push).toHaveBeenCalledWith('/session');
+  openSource({
+    id: 'pr:one',
+    sessionId: 'session',
+    kind: 'pull_request',
+    url: 'https://example.com/pr/1',
+    occurredAt: '2026-10-28T07:00:00Z',
+  });
+  expect(openExternalUrl).toHaveBeenCalledWith('https://example.com/pr/1', {
+    label: 'common.pullRequest',
+  });
+  expect(router.push).toHaveBeenCalledTimes(1);
+  expect(organization.setOrganizationId).not.toHaveBeenCalled();
 });

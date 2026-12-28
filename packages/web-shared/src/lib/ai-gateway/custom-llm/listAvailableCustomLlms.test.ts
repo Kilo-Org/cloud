@@ -129,6 +129,16 @@ describe('convertCustomLlmToCatalogModel training', () => {
 
     expect(model.mayTrainOnYourPrompts).toBe(false);
   });
+
+  test('treats a free id as training even when may_train_on_prompts: false', async () => {
+    const model = await convertCustomLlmToCatalogModel(
+      'acme/priced-model-free',
+      customLlmDefinition({ pricing, may_train_on_prompts: false })
+    );
+
+    expect(model.isFree).toBe(true);
+    expect(model.mayTrainOnYourPrompts).toBe(true);
+  });
 });
 
 describe('listAvailableCustomLlms catalog cache', () => {

@@ -22,9 +22,15 @@ const CreateResponseSchema = z.union([
 
 export type ManagerFailure =
   /** A timeout, a transport failure, 429 or 5xx: the next run tries again. */
-  | { status: 'unreachable'; detail: string; retryAfterMs: number | null }
+  | {
+      status: 'unreachable';
+      detail: string;
+      retryAfterMs: number | null;
+      /** The manager may have applied the create POST before the answer was lost. */
+      mayHaveMutated?: true;
+    }
   /** A refused login, a missing permission or a malformed answer: a configuration error. */
-  | { status: 'refused'; detail: string };
+  | { status: 'refused'; detail: string; mayHaveMutated?: true };
 
 export type SecretWrite = { status: 'created' } | { status: 'approval_pending' } | ManagerFailure;
 
@@ -47,14 +53,41 @@ async function cancelBody(response: Response): Promise<void> {
   await response.body?.cancel().catch(() => undefined);
 }
 
-/** A manager JSON answer read to a byte cap, so a faulty upstream cannot exhaust the isolate. */
-async function boundedJson(response: Response): Promise<unknown> {
-  const text = await readBoundedText(response.body, 64 * 1024).catch(() => null);
+/** A timeout or transport failure, preserving whether the request timed out. */
+function transportError(error: unknown, action?: 'login' | 'create'): ManagerError {
+  const timedOut = error instanceof Error && error.name === 'TimeoutError';
+  const source = action === undefined ? 'manager' : `manager ${action}`;
+  return new ManagerError({
+    status: 'unreachable',
+    detail: timedOut ? `${source} request timed out` : `${source} request failed`,
+    retryAfterMs: null,
+    ...(action === 'create' ? { mayHaveMutated: true as const } : {}),
+  });
+}
+
+/**
+ * A manager JSON answer read to a byte cap, so a faulty upstream cannot exhaust the isolate.
+ * A read error after a 2xx means the manager may already have mutated state, so it is
+ * `unreachable`, never a configuration refusal. An oversized body or valid JSON that fails
+ * the caller's schema stays `null` for the caller to refuse.
+ */
+async function boundedJson(response: Response, action: 'login' | 'create'): Promise<unknown> {
+  let text: string | null;
+  try {
+    text = await readBoundedText(response.body, 64 * 1024);
+  } catch (error) {
+    throw transportError(error, action);
+  }
   if (text === null) return null;
   try {
-    return JSON.parse(text) as unknown;
+    return JSON.parse(text);
   } catch {
-    return null;
+    throw new ManagerError({
+      status: 'unreachable',
+      detail: `manager ${action} response truncated`,
+      retryAfterMs: null,
+      ...(action === 'create' ? { mayHaveMutated: true as const } : {}),
+    });
   }
 }
 
@@ -66,6 +99,7 @@ function failureFor(response: Response, action: string): ManagerError {
       status: 'unreachable',
       detail,
       retryAfterMs: response.status === 429 ? retryAfterMs(response) : null,
+      ...(action === 'create' && response.status >= 500 ? { mayHaveMutated: true as const } : {}),
     });
   }
   return new ManagerError({ status: 'refused', detail });
@@ -95,25 +129,33 @@ export class ManagerClient {
     return await this.#guard(async () => {
       const token = await this.#login();
       // https://infisical.com/docs/api-reference/endpoints/secrets/create
-      const response = await this.#fetch(`${this.config.baseUrl}/api/v4/secrets/${secretName}`, {
-        method: 'POST',
-        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-        body: JSON.stringify({
-          projectId: this.config.projectId,
-          environment: this.config.environmentSlug,
-          secretPath: IDENTITY_STORE_FOLDER,
-          secretValue: value,
-          type: 'shared',
-        }),
-      });
+      const response = await this.#fetch(
+        `${this.config.baseUrl}/api/v4/secrets/${secretName}`,
+        {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({
+            projectId: this.config.projectId,
+            environment: this.config.environmentSlug,
+            secretPath: IDENTITY_STORE_FOLDER,
+            secretValue: value,
+            type: 'shared',
+          }),
+        },
+        'create'
+      );
       this.#dropTokenOnAuthFailure(response);
       if (!response.ok) {
         await cancelBody(response);
         throw failureFor(response, 'create');
       }
-      const parsed = CreateResponseSchema.safeParse(await boundedJson(response));
+      const parsed = CreateResponseSchema.safeParse(await boundedJson(response, 'create'));
       if (!parsed.success) {
-        return { status: 'refused', detail: 'manager create response did not match' };
+        return {
+          status: 'refused',
+          detail: 'manager create response did not match',
+          mayHaveMutated: true as const,
+        };
       }
       return 'secret' in parsed.data ? { status: 'created' } : { status: 'approval_pending' };
     });
@@ -165,7 +207,11 @@ export class ManagerClient {
     if (response.status === 401 || response.status === 403) this.#token = null;
   }
 
-  async #fetch(input: URL | string, init: RequestInit): Promise<Response> {
+  async #fetch(
+    input: URL | string,
+    init: RequestInit,
+    action?: 'login' | 'create'
+  ): Promise<Response> {
     try {
       // Workerd rejects the error redirect mode ("Invalid redirect value") before sending. `manual` is
       // the strongest mode it has: a redirect arrives as a 3xx answer, which every caller refuses as
@@ -178,12 +224,7 @@ export class ManagerClient {
         MANAGER_FETCH_TIMEOUT_MS
       );
     } catch (error) {
-      const timedOut = error instanceof Error && error.name === 'TimeoutError';
-      throw new ManagerError({
-        status: 'unreachable',
-        detail: timedOut ? 'manager request timed out' : 'manager request failed',
-        retryAfterMs: null,
-      });
+      throw transportError(error, action);
     }
   }
 
@@ -223,16 +264,20 @@ export class ManagerClient {
       throw new ManagerError({ status: 'refused', detail: 'login key object refused its name' });
     }
     // https://infisical.com/docs/api-reference/endpoints/jwt-auth/login
-    const response = await this.#fetch(`${this.config.baseUrl}${MANAGER_LOGIN_PATH}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ identityId: this.config.identityId, jwt: signed.jwt }),
-    });
+    const response = await this.#fetch(
+      `${this.config.baseUrl}${MANAGER_LOGIN_PATH}`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ identityId: this.config.identityId, jwt: signed.jwt }),
+      },
+      'login'
+    );
     if (!response.ok) {
       await cancelBody(response);
       throw failureFor(response, 'login');
     }
-    const parsed = ManagerLoginResponseSchema.safeParse(await boundedJson(response));
+    const parsed = ManagerLoginResponseSchema.safeParse(await boundedJson(response, 'login'));
     if (!parsed.success) {
       throw new ManagerError({ status: 'refused', detail: 'manager login response did not match' });
     }

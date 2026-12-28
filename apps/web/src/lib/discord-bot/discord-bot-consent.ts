@@ -14,10 +14,21 @@ const state = z.strictObject({
   providerAccountId: snowflake,
 });
 
+function parseDiscordBotConsent(raw: unknown): z.infer<typeof state> | null {
+  if (typeof raw !== 'string') return null;
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  return state.safeParse(decoded).data ?? null;
+}
+
 export async function discordBotConsentUrl(input: z.infer<typeof state>): Promise<string> {
   const token = randomBytes(24).toString('base64url');
   const redis = await getRedisClient();
-  await redis.set(`discord-bot-consent:${token}`, input, { ex: 600 });
+  await redis.set(`discord-bot-consent:${token}`, JSON.stringify(input), { ex: 600 });
   const url = new URL(DISCORD_BOT_CONSENT_PATH, APP_URL);
   url.searchParams.set('state', token);
   return url.toString();
@@ -27,5 +38,6 @@ export async function readDiscordBotConsent(token: string | null, consume = fals
   if (token === null || !/^[A-Za-z0-9_-]{32}$/.test(token)) return null;
   const redis = await getRedisClient();
   const key = `discord-bot-consent:${token}`;
-  return state.safeParse(consume ? await redis.getdel(key) : await redis.get(key)).data ?? null;
+  const raw = consume ? await redis.getdel<string>(key) : await redis.get<string>(key);
+  return parseDiscordBotConsent(raw);
 }

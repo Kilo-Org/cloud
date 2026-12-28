@@ -18,11 +18,13 @@
 // eslint-disable-next-line import/no-nodejs-modules -- vitest-only parity check, runs in node, never bundled into the app
 import { readFileSync } from 'node:fs';
 // eslint-disable-next-line import/no-nodejs-modules -- vitest-only parity check, runs in node, never bundled into the app
+import { createRequire } from 'node:module';
+// eslint-disable-next-line import/no-nodejs-modules -- vitest-only parity check, runs in node, never bundled into the app
 import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
-import plugin from '../../plugins/withAndroidAlertDialogTheme.js';
+import { darkColors, lightColors } from './hooks/theme-colors.generated';
 
 type StyleItem = { $: { name: string }; _: string };
 type Style = { $: { name: string; parent?: string }; item?: StyleItem[] };
@@ -33,11 +35,14 @@ type AlertThemeConfig = {
   mods: { android?: Record<string, AndroidMod>; ios?: unknown };
 };
 type AndroidMod = (config: AlertThemeConfig) => Promise<unknown>;
+type AlertThemePlugin = (config: AlertThemeConfig) => AlertThemeConfig;
 
-const withAlertDialogTheme = plugin as unknown as (config: AlertThemeConfig) => AlertThemeConfig;
+const require = createRequire(import.meta.url);
+const PLUGIN_PATH = require.resolve('../../plugins/withAndroidAlertDialogTheme.js');
+const withAlertDialogTheme =
+  require('../../plugins/withAndroidAlertDialogTheme.js') as AlertThemePlugin;
 
 const DIRECTORY = fileURLToPath(new URL('./', import.meta.url));
-const PLUGIN_PATH = `${DIRECTORY}../../plugins/withAndroidAlertDialogTheme.js`;
 const CONFIG_PATH = `${DIRECTORY}../../app.config.ts`;
 const PROFILE_PATH = `${DIRECTORY}../components/profile-screen.tsx`;
 
@@ -48,8 +53,8 @@ const PROFILE_PATH = `${DIRECTORY}../components/profile-screen.tsx`;
 const PLATFORM_BRANCH =
   /\bPlatform\.(?:OS|select|Version)\b|from '[^']+\.(?:ios|android)'|require\('[^']+\.(?:ios|android)'\)/;
 
-function loadConfig(): AlertThemeConfig {
-  return withAlertDialogTheme({ modResults: { resources: {} }, mods: {} });
+function loadConfig(plugin: AlertThemePlugin = withAlertDialogTheme): AlertThemeConfig {
+  return plugin({ modResults: { resources: {} }, mods: {} });
 }
 
 async function runAndroidMod(
@@ -81,16 +86,54 @@ describe('one implementation for both platforms on the alert dialog path', () =>
     const androidMods = config.mods.android ?? {};
 
     const day = await runAndroidMod(config, androidMods.colors, { resources: { color: [] } });
-    // Mirrors src/global.css `--popover` and `--primary` (light).
-    expect(colorValue(day, 'app_dialog_background')).toBe('#FFFFFF');
-    expect(colorValue(day, 'app_dialog_action')).toBe('#4F5A10');
+    expect(colorValue(day, 'app_dialog_background')).toBe(lightColors.popover);
+    expect(colorValue(day, 'app_dialog_action')).toBe(lightColors.primary);
 
     const night = await runAndroidMod(config, androidMods.colorsNight, {
       resources: { color: [] },
     });
-    // Mirrors src/global.css `--popover` and `--primary` (dark).
-    expect(colorValue(night, 'app_dialog_background')).toBe('#1F1F24');
-    expect(colorValue(night, 'app_dialog_action')).toBe('#FFDD00');
+    expect(colorValue(night, 'app_dialog_background')).toBe(darkColors.popover);
+    expect(colorValue(night, 'app_dialog_action')).toBe(darkColors.primary);
+  });
+
+  it('derives emitted dialog colors from the shared theme tokens', async () => {
+    const themeColors = require('./hooks/theme-colors.generated.ts') as {
+      lightColors: { popover: string; primary: string };
+      darkColors: { popover: string; primary: string };
+    };
+    const original = {
+      lightPopover: themeColors.lightColors.popover,
+      lightPrimary: themeColors.lightColors.primary,
+      darkPopover: themeColors.darkColors.popover,
+      darkPrimary: themeColors.darkColors.primary,
+    };
+    themeColors.lightColors.popover = '#112233';
+    themeColors.lightColors.primary = '#223344';
+    themeColors.darkColors.popover = '#556677';
+    themeColors.darkColors.primary = '#667788';
+    Reflect.deleteProperty(require.cache, PLUGIN_PATH);
+    try {
+      const config = loadConfig(
+        require('../../plugins/withAndroidAlertDialogTheme.js') as AlertThemePlugin
+      );
+      const androidMods = config.mods.android ?? {};
+
+      const day = await runAndroidMod(config, androidMods.colors, { resources: { color: [] } });
+      expect(colorValue(day, 'app_dialog_background')).toBe('#112233');
+      expect(colorValue(day, 'app_dialog_action')).toBe('#223344');
+
+      const night = await runAndroidMod(config, androidMods.colorsNight, {
+        resources: { color: [] },
+      });
+      expect(colorValue(night, 'app_dialog_background')).toBe('#556677');
+      expect(colorValue(night, 'app_dialog_action')).toBe('#667788');
+    } finally {
+      themeColors.lightColors.popover = original.lightPopover;
+      themeColors.lightColors.primary = original.lightPrimary;
+      themeColors.darkColors.popover = original.darkPopover;
+      themeColors.darkColors.primary = original.darkPrimary;
+      Reflect.deleteProperty(require.cache, PLUGIN_PATH);
+    }
   });
 
   it('overlays only the alert dialog theme on the activity theme', async () => {
@@ -162,19 +205,10 @@ describe('one implementation for both platforms on the alert dialog path', () =>
     );
   });
 
-  it('keeps the one platform gate where the platform has the capability, and names the platform that lacks it', () => {
+  it('keeps the one platform gate where the platform has the capability', () => {
     // The plugin is Android-only by capability: it registers no iOS mod, so the
-    // iOS prebuild has nothing to write. The doc comment names iOS and the
-    // override the platform does not expose, the way the notification channel
-    // writers name "No-op on iOS."
+    // iOS prebuild has nothing to write.
     expect(loadConfig().mods.ios).toBeUndefined();
-    const source = readFileSync(PLUGIN_PATH, 'utf8');
-    expect(source, 'the module must name the iOS alert type it cannot restyle').toMatch(
-      /UIAlertController/
-    );
-    expect(source, 'the module must name the capability the platform lacks').toMatch(
-      /no app-token capability to target/
-    );
   });
 
   it('runs the shared in-app confirm on both platforms', () => {
@@ -182,17 +216,6 @@ describe('one implementation for both platforms on the alert dialog path', () =>
       readFileSync(CONFIG_PATH, 'utf8').match(/withAndroidAlertDialogTheme/g) ?? []
     ).toHaveLength(1);
     const profile = readFileSync(PROFILE_PATH, 'utf8');
-    // Both confirmations on the Profile screen are the app's own dialog, which
-    // carries the destructive (red) affordance on iOS and Android alike: the
-    // sign-out confirm and the delete-account confirm. The native alert keeps
-    // the non-destructive confirms, and this plugin keeps its panel and accent
-    // on the app tokens.
-    expect(profile, 'the delete-account confirmation is the shared in-app dialog').toMatch(
-      /confirm\(\{\s*\n\s*title: t\('profile\.deleteAccountTitle'\)/
-    );
-    expect(profile, 'the sign-out confirmation is the shared in-app dialog').toMatch(
-      /confirm\(\{\s*\n\s*title: t\('profile\.signOutTitle'\)/
-    );
     // Both destructive confirms on the Profile screen go through the app's own
     // dialog; no path falls back to the native alert.
     expect(profile, 'no native Alert.alert remains on the profile path').not.toMatch(

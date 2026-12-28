@@ -2,9 +2,15 @@ import { Buffer } from 'node:buffer';
 import { describe, expect, it, vi } from 'vitest';
 import {
   SANDBOX_FILE_CHUNK_BYTES,
+  SANDBOX_FILE_MAX_BYTES,
+  type ControlPlaneControlResult,
   type ControlPlaneSandboxFileWriteChunkFrame,
 } from '../../shared/control-plane-protocol.js';
-import { SandboxFileTransfers, type SandboxFileTransferPorts } from './sandbox-files.js';
+import {
+  SANDBOX_FILE_MAX_IN_FLIGHT_BYTES,
+  SandboxFileTransfers,
+  type SandboxFileTransferPorts,
+} from './sandbox-files.js';
 
 type ReadOptions = {
   /** Pre-encoded base64 frames; bypasses test-side encoding under a work-count spy. */
@@ -76,6 +82,14 @@ function splitChunks(content: Uint8Array): Uint8Array[] {
 function decodeSent(sent: readonly ControlPlaneSandboxFileWriteChunkFrame[]): Uint8Array {
   const parts = sent.map(frame => Buffer.from(frame.data, 'base64'));
   return new Uint8Array(Buffer.concat(parts));
+}
+
+function deferredRequest() {
+  let resolve!: (result: ControlPlaneControlResult) => void;
+  const promise = new Promise<ControlPlaneControlResult>(r => {
+    resolve = r;
+  });
+  return { promise, resolve };
 }
 
 describe('SandboxFileTransfers base64', () => {
@@ -210,4 +224,77 @@ describe('SandboxFileTransfers base64', () => {
     expect(writtenOk).toBe(true);
     expect(indexOf).not.toHaveBeenCalled();
   });
+});
+
+describe('SandboxFileTransfers in-flight budget', () => {
+  it('replaces the read reservation with accepted decoded bytes', async () => {
+    const chunk = Uint8Array.from({ length: SANDBOX_FILE_CHUNK_BYTES }, (_, index) => index & 0xff);
+    let observedActive = -1;
+    let observedBytes = -1;
+    const transfer = new SandboxFileTransfers({
+      send: () => true,
+      request: async frame => {
+        if (frame.type !== 'sandbox.file.op') throw new Error('Unexpected frame');
+        transfer.acceptData({
+          type: 'sandbox.file.data',
+          requestId: frame.requestId,
+          seq: 0,
+          data: Buffer.from(chunk).toString('base64'),
+        });
+        observedActive = transfer.activeTransfers;
+        observedBytes = transfer.inFlightBytes;
+        return { ok: true, result: { size: chunk.byteLength } };
+      },
+    });
+    const result = await transfer.readFile('/file');
+    expect(result.ok).toBe(true);
+    expect(observedActive).toBe(1);
+    expect(observedBytes).toBe(SANDBOX_FILE_CHUNK_BYTES);
+    expect(transfer.activeTransfers).toBe(0);
+    expect(transfer.inFlightBytes).toBe(0);
+  });
+
+  it.each([
+    {
+      refusal: 'busy' as const,
+      size: SANDBOX_FILE_MAX_IN_FLIGHT_BYTES + 1,
+      message: 'Too many file bytes in flight',
+      retryable: true,
+    },
+    {
+      refusal: 'payload_too_large' as const,
+      size: SANDBOX_FILE_MAX_BYTES + 1,
+      message: 'Files are at most 10 MiB',
+      retryable: false,
+    },
+  ])(
+    'releases budget and concurrency immediately on a $refusal refusal',
+    async ({ refusal, size, message, retryable }) => {
+      const gate = deferredRequest();
+      let requestId = '';
+      const transfer = new SandboxFileTransfers({
+        send: () => true,
+        request: frame => {
+          requestId = frame.requestId;
+          return gate.promise;
+        },
+      });
+      const reading = transfer.readFile('/file');
+      transfer.acceptData({
+        type: 'sandbox.file.data',
+        requestId,
+        seq: 0,
+        data: Buffer.alloc(size).toString('base64'),
+      });
+      expect(transfer.activeTransfers).toBe(0);
+      expect(transfer.inFlightBytes).toBe(0);
+      gate.resolve({ ok: true, result: { size: 0 } });
+      await expect(reading).resolves.toEqual({
+        ok: false,
+        error: { code: refusal, message, retryable },
+      });
+      expect(transfer.activeTransfers).toBe(0);
+      expect(transfer.inFlightBytes).toBe(0);
+    }
+  );
 });

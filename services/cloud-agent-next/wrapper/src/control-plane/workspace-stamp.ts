@@ -7,19 +7,17 @@ import { z } from 'zod';
 const STAMP_FILE = 'kilo-workspace.json';
 const MAX_STAMP_BYTES = 8 * 1024;
 
-const workspaceStampSchema = z
-  .object({
-    allocationId: z.string().min(1),
-    commit: z.string(),
-    workspaceId: z.string().min(1).optional(),
-    directory: z.string().min(1).optional(),
-    workspacePrepared: z.literal(false).optional(),
-    // Lineage written by wrappers that captured session snapshots. Read only so
-    // a stamp in an older snapshot still classifies; never written again.
-    capturedAt: z.number().int().nonnegative().optional(),
-    generation: z.number().int().nonnegative().optional(),
-  })
-  .strict();
+const workspaceStampSchema = z.object({
+  allocationId: z.string().min(1),
+  commit: z.string(),
+  workspaceId: z.string().min(1).optional(),
+  directory: z.string().min(1).optional(),
+  workspacePrepared: z.literal(false).optional(),
+  // Lineage written by wrappers that captured session snapshots. Read only so
+  // a stamp in an older snapshot still classifies; never written again.
+  capturedAt: z.number().int().nonnegative().optional(),
+  generation: z.number().int().nonnegative().optional(),
+});
 
 export type WorkspaceStamp = z.infer<typeof workspaceStampSchema>;
 

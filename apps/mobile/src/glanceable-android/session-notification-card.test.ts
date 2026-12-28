@@ -6,11 +6,21 @@ import {
 } from '@kilocode/notifications/schemas';
 
 import { i18n } from '@/i18n';
+import { lightColors } from '@/lib/hooks/theme-colors.generated';
 
 import { formatGlanceableClock } from './count-format';
 import { buildSessionNotificationCard } from './session-notification-card';
 
+type ThemeColorsModule = { lightColors: typeof lightColors };
+
 vi.mock('expo-localization', () => ({ getCalendars: () => [{ uses24hourClock: true }] }));
+vi.mock('@/lib/hooks/theme-colors.generated', async importOriginal => {
+  const actual = await importOriginal<ThemeColorsModule>();
+  return {
+    ...actual,
+    lightColors: { ...actual.lightColors, primary: '#010203', warn: '#040506' },
+  };
+});
 
 const NOW = Date.parse('2026-10-12T10:20:00.000Z');
 const SCOPE = { userId: 'user-1', organizationId: null };
@@ -205,5 +215,13 @@ describe('buildSessionNotificationCard', () => {
 
     expect(card.subText).toBeNull();
     expect(card.expandedText).toBe('\u2066$0.84\u2069');
+  });
+
+  it('uses the warn token for a waiting card and the primary token otherwise', () => {
+    const waiting = buildSessionNotificationCard(content({ statusKind: 'needsInput' }), SCOPE, NOW);
+    const running = buildSessionNotificationCard(content({ statusKind: 'running' }), SCOPE, NOW);
+
+    expect(waiting.color).toBe(lightColors.warn);
+    expect(running.color).toBe(lightColors.primary);
   });
 });

@@ -8,34 +8,19 @@ import { OPENROUTER_CATALOGUE_MINIMUM_COUNTS } from '../../lib/ai-gateway/provid
  * Creates a mock Response object for testing
  */
 export function createMockResponse({
-  ok = true,
   status = 200,
   statusText = 'OK',
   jsonData = {},
 }: {
-  ok?: boolean;
   status?: number;
   statusText?: string;
   jsonData?: unknown;
 } = {}): Response {
-  return {
-    ok,
+  return new Response(JSON.stringify(jsonData), {
     status,
     statusText,
-    json: () => Promise.resolve(jsonData),
-    headers: new Headers(),
-    body: null,
-    bodyUsed: false,
-    redirected: false,
-    type: 'default',
-    url: '',
-    clone: () => ({}) as Response,
-    // These methods must return Promises as per the Response interface
-    arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)),
-    blob: () => Promise.resolve(new Blob()),
-    formData: () => Promise.resolve(new FormData()),
-    text: () => Promise.resolve(''),
-  } as Response;
+    headers: { 'content-type': 'application/json' },
+  });
 }
 
 /** Prefix of the filler entries that pad a fixture catalogue to the live-read floor. */

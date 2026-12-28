@@ -1,6 +1,81 @@
 import { describe, expect, it } from 'vitest';
 
-import { readCloudAgentErrorFields, sessionReadUnavailableMessage } from './cloud-agent-error';
+import {
+  BYOK_INVALID_REQUEST_MESSAGE,
+  CLOUD_AGENT_ASSISTANT_FAILURE_MESSAGES,
+  CLOUD_AGENT_CONTROL_REASON_MESSAGES,
+  CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE,
+  CLOUD_AGENT_SAFE_FAILURE_MESSAGES,
+  CLOUD_AGENT_USER_FAILURE_MESSAGES,
+  CLOUD_AGENT_WORKSPACE_FAILURE_MESSAGES,
+  isCloudAgentModelCatalogUnavailableMessage,
+  isCloudAgentRefusalStatus,
+  isTerminalCloudAgentAccessError,
+  readCloudAgentErrorFields,
+  sessionReadUnavailableMessage,
+} from './cloud-agent-error';
+
+describe('CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE', () => {
+  it.each([
+    [400, 'BAD_REQUEST'],
+    [401, 'UNAUTHORIZED'],
+    [402, 'PAYMENT_REQUIRED'],
+    [403, 'FORBIDDEN'],
+    [404, 'NOT_FOUND'],
+    [405, 'METHOD_NOT_SUPPORTED'],
+    [408, 'TIMEOUT'],
+    [409, 'CONFLICT'],
+    [412, 'PRECONDITION_FAILED'],
+    [413, 'PAYLOAD_TOO_LARGE'],
+    [415, 'UNSUPPORTED_MEDIA_TYPE'],
+    [422, 'UNPROCESSABLE_CONTENT'],
+    [429, 'TOO_MANY_REQUESTS'],
+    [499, 'CLIENT_CLOSED_REQUEST'],
+    [500, 'INTERNAL_SERVER_ERROR'],
+    [501, 'NOT_IMPLEMENTED'],
+    [502, 'BAD_GATEWAY'],
+    [503, 'SERVICE_UNAVAILABLE'],
+    [504, 'GATEWAY_TIMEOUT'],
+  ] as const)('maps %i to %s', (status, code) => {
+    expect(CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE[status]).toBe(code);
+  });
+
+  it('has no entry for an unmapped status', () => {
+    expect(
+      (CLOUD_AGENT_HTTP_STATUS_TO_TRPC_CODE as Record<number, string | undefined>)[418]
+    ).toBeUndefined();
+  });
+});
+
+describe('isCloudAgentRefusalStatus', () => {
+  it.each([
+    [400, true],
+    [401, true],
+    [402, true],
+    [403, true],
+    [404, true],
+    [405, true],
+    [408, false],
+    [409, true],
+    [412, true],
+    [413, true],
+    [415, true],
+    [422, true],
+    [429, true],
+    [499, false],
+    [500, false],
+    [501, false],
+    [502, false],
+    [503, false],
+    [504, false],
+  ] as const)('classifies mapped status %i as refusal=%s', (status, refused) => {
+    expect(isCloudAgentRefusalStatus(status)).toBe(refused);
+  });
+
+  it.each([418, 700])('does not treat unmapped status %i as a refusal', status => {
+    expect(isCloudAgentRefusalStatus(status)).toBe(false);
+  });
+});
 
 describe('readCloudAgentErrorFields', () => {
   it('reads code and httpStatus from data', () => {
@@ -69,6 +144,34 @@ describe('readCloudAgentErrorFields', () => {
   });
 });
 
+describe('isTerminalCloudAgentAccessError', () => {
+  it.each([
+    [{ data: { code: 'FORBIDDEN' } }],
+    [{ data: { code: 'UNAUTHORIZED' } }],
+    [{ data: { code: 'NOT_FOUND' } }],
+    [{ data: { httpStatus: 403 } }],
+    [{ data: { httpStatus: 404 } }],
+    [{ data: {}, shape: { code: 'FORBIDDEN' } }],
+    [{ data: {}, shape: { data: { code: 'NOT_FOUND', httpStatus: 404 } } }],
+    [{ shape: { data: { httpStatus: 403 } } }],
+  ])('treats %j as a terminal access error', error => {
+    expect(isTerminalCloudAgentAccessError(error)).toBe(true);
+  });
+
+  it.each([
+    null,
+    undefined,
+    'boom',
+    new Error('network'),
+    { data: { code: 'BAD_REQUEST', httpStatus: 400 } },
+    { data: { httpStatus: 503 } },
+    { shape: { code: -32000 } },
+    { shape: { data: { httpStatus: 500 } } },
+  ])('does not treat %j as a terminal access error', error => {
+    expect(isTerminalCloudAgentAccessError(error)).toBe(false);
+  });
+});
+
 describe('sessionReadUnavailableMessage', () => {
   function workerError(code: string, message: string): Error {
     return Object.assign(new Error(message), { data: { code, httpStatus: 503 } });
@@ -86,5 +189,45 @@ describe('sessionReadUnavailableMessage', () => {
     expect(sessionReadUnavailableMessage(workerError('NOT_FOUND', 'Session not found'))).toBe(
       undefined
     );
+  });
+});
+
+describe('CLOUD_AGENT_SAFE_FAILURE_MESSAGES', () => {
+  it('derives every canonical server failure message into the safe list', () => {
+    for (const messages of [
+      CLOUD_AGENT_USER_FAILURE_MESSAGES,
+      CLOUD_AGENT_WORKSPACE_FAILURE_MESSAGES,
+      CLOUD_AGENT_ASSISTANT_FAILURE_MESSAGES,
+      CLOUD_AGENT_CONTROL_REASON_MESSAGES,
+    ]) {
+      for (const message of Object.values(messages)) {
+        expect(CLOUD_AGENT_SAFE_FAILURE_MESSAGES).toContain(message);
+      }
+    }
+  });
+
+  it('keeps the BYOK invalid-request message out of the prefix-matching list', () => {
+    expect(CLOUD_AGENT_SAFE_FAILURE_MESSAGES).not.toContain(BYOK_INVALID_REQUEST_MESSAGE);
+  });
+});
+
+describe('isCloudAgentModelCatalogUnavailableMessage', () => {
+  it.each([
+    'The Kilo model catalog could not be loaded',
+    'The Kilo model catalog could not be loaded (network error)',
+    'The Kilo model catalog could not be loaded (unreadable response)',
+    'The Kilo model catalog could not be loaded (HTTP error)',
+    'The Kilo model catalog could not be loaded (HTTP 404)',
+  ])('accepts %s', message => {
+    expect(isCloudAgentModelCatalogUnavailableMessage(message)).toBe(true);
+  });
+
+  it.each([
+    'The Kilo model catalog could not be loaded (unknown)',
+    'The Kilo model catalog could not be loaded (HTTP 40)',
+    'The Kilo model catalog could not be loaded (network error) extra',
+    'The Kilo model catalog could not be loaded: detail',
+  ])('rejects %s', message => {
+    expect(isCloudAgentModelCatalogUnavailableMessage(message)).toBe(false);
   });
 });

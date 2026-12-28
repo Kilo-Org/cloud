@@ -7,6 +7,7 @@ import { formatCents } from '@/lib/utils';
 import {
   DEFAULT_ORG_AUTO_TOP_UP_AMOUNT_CENTS,
   DEFAULT_ORG_AUTO_TOP_UP_THRESHOLD_CENTS,
+  ORG_AUTO_TOP_UP_SETUP_METADATA_TYPE,
 } from '@kilocode/web-shared/lib/autoTopUpConstants';
 import {
   createTopUpCheckoutSession,
@@ -105,7 +106,7 @@ export async function createOrgAutoTopUpSetupCheckoutSession(
       cancel_url: `${APP_URL}/organizations/${organizationId}/payment-details?auto_topup_setup=cancelled`,
       metadata: mergeServiceFeeCommercialMetadata(
         {
-          type: 'org-auto-topup-setup',
+          type: ORG_AUTO_TOP_UP_SETUP_METADATA_TYPE,
           kiloUserId,
           organizationId,
           paid_credit_policy: paidCreditTerms,
@@ -116,7 +117,7 @@ export async function createOrgAutoTopUpSetupCheckoutSession(
       payment_intent_data: {
         metadata: mergeServiceFeeCommercialMetadata(
           {
-            type: 'org-auto-topup-setup',
+            type: ORG_AUTO_TOP_UP_SETUP_METADATA_TYPE,
             kiloUserId,
             organizationId,
             amountCents: String(amountCents),

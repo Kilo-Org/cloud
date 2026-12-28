@@ -22,6 +22,7 @@ import { sessionIngest } from '../../session-ingest-auth';
 import { hasOrganizationAccess } from '@kilocode/worker-utils';
 import { getPgDb } from '../../db/pg';
 import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant';
+import { requireInteractiveSessionSso } from '../../interactive-session-sso';
 import {
   canonicalOrganizationId,
   canonicalOrganizationUuidSchema,
@@ -182,6 +183,11 @@ export type WorktreeDeletionOptions = {
   requireSoleRootProof?: boolean;
 };
 
+type OwnerDeletionOptions = WorktreeDeletionOptions & {
+  /** The sweep continues a journal whose initiation was already authorized. */
+  resumed?: boolean;
+};
+
 export async function deleteWorktreeResources(
   input: z.infer<typeof DeleteWorktreeInput>,
   ctx: TRPCContext,
@@ -212,7 +218,7 @@ export async function deleteWorktreeResources(
 async function deleteWorktreeResourcesForOwner(
   scope: WorktreeDeletionScope,
   env: Env,
-  options: WorktreeDeletionOptions = {}
+  options: OwnerDeletionOptions = {}
 ): Promise<z.infer<typeof DeleteWorktreeOutput>> {
   const ingest = sessionIngest(env);
   const params: CloudAgentWorktreeDeletionParams = {
@@ -241,14 +247,17 @@ async function deleteWorktreeResourcesForOwner(
   let retryable: boolean | undefined;
   logControlDiagnostic('worktree_deletion', { worktreeId: params.worktreeId, phase: 'started' });
   try {
-    if (
-      params.organizationId &&
-      !(await hasOrganizationAccess(getPgDb(env), {
-        kiloUserId: params.kiloUserId,
-        organizationId: params.organizationId,
-      }))
-    ) {
-      throw new TRPCError({ code: 'FORBIDDEN', message: 'Worktree access denied' });
+    // A membership that ended after the deletion started must not strand the runtime.
+    if (params.organizationId && options.resumed !== true) {
+      if (
+        !(await hasOrganizationAccess(getPgDb(env), {
+          kiloUserId: params.kiloUserId,
+          organizationId: params.organizationId,
+        }))
+      ) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Worktree access denied' });
+      }
+      await requireInteractiveSessionSso(env, params.organizationId);
     }
     const beginParams: BeginCloudAgentWorktreeDeletionParams = {
       ...params,
@@ -644,7 +653,9 @@ const WORKTREE_DELETION_RETRY_BATCH = 8;
  * worktree. Before that commit the deletion is not logically final, and a
  * rejected request must keep the workspace instead of being deleted later by a
  * sweep. Every step after that commit is idempotent, so a retry resumes the
- * recorded manifest and skips a location already confirmed.
+ * recorded manifest and skips a location already confirmed. A deletion that
+ * recorded no runtime location asks its sessions for one again; it runs after
+ * the others, because it can stay unresolved until the window ends.
  */
 export async function resumePendingWorktreeDeletions(env: Env): Promise<void> {
   const db = getPgDb(env);
@@ -664,12 +675,14 @@ export async function resumePendingWorktreeDeletions(env: Env): Promise<void> {
           WHERE ${cli_sessions_v2.kilo_user_id} = ${cloud_agent_worktrees.kilo_user_id}
             AND ${cli_sessions_v2.cloud_agent_worktree_id} = ${cloud_agent_worktrees.worktree_id}
         )`,
-        sql`jsonb_array_length(${cloud_agent_worktrees.runtime_locations}) > 0`,
         sql`${cloud_agent_worktrees.deletion_started_at} <= now() - make_interval(secs => ${WORKTREE_DELETION_RETRY_QUIET_MS / 1000})`,
         sql`${cloud_agent_worktrees.deletion_started_at} > now() - make_interval(secs => ${WORKTREE_DELETION_RETRY_WINDOW_MS / 1000})`
       )
     )
-    .orderBy(cloud_agent_worktrees.deletion_started_at)
+    .orderBy(
+      sql`jsonb_array_length(${cloud_agent_worktrees.runtime_locations}) = 0`,
+      cloud_agent_worktrees.deletion_started_at
+    )
     .limit(WORKTREE_DELETION_RETRY_BATCH);
   if (due.length === 0) return;
   let completed = 0;
@@ -684,7 +697,8 @@ export async function resumePendingWorktreeDeletions(env: Env): Promise<void> {
             kiloUserId: row.kiloUserId,
             ...(row.organizationId === null ? {} : { organizationId: row.organizationId }),
           },
-          env
+          env,
+          { resumed: true }
         );
         if (result.cleanup === 'complete') completed += 1;
         else pending += 1;

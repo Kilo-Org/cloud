@@ -1,3 +1,10 @@
+import {
+  prHeadRefSchema,
+  prHeadShaSchema,
+  prNumberSchema,
+  prPlatformSchema,
+  prUrlSchema,
+} from '@kilocode/session-ingest-contracts';
 import { isValidGitUrl, sanitizeGitUrl } from '@kilocode/worker-utils/git-url';
 import type { IngestBatch } from '../types/session-sync';
 
@@ -100,6 +107,41 @@ export type SessionPrLinkExtract =
       prHeadSha: null;
     };
 
+/**
+ * The canonical PR-link change-map keys. Metadata invalidation, the repo-match
+ * evidence gate, and Durable Object extraction all derive from this tuple so a
+ * new PR-link field cannot be added to one path and skipped by another.
+ */
+export const PR_LINK_CHANGE_KEYS = [
+  'prPlatform',
+  'prUrl',
+  'prNumber',
+  'prHeadRef',
+  'prHeadSha',
+] as const;
+
+export type PrLinkChangeKey = (typeof PR_LINK_CHANGE_KEYS)[number];
+
+/** Whether any PR-link key is present in a metadata change map. */
+export function hasPrLinkChange(changes: ReadonlyMap<string, string | null>): boolean {
+  return PR_LINK_CHANGE_KEYS.some(key => changes.has(key));
+}
+
+/** An incoming metadata map with every PR-link key left unset. */
+export function emptyPrLinkIncoming(): Record<PrLinkChangeKey, string | null | undefined> {
+  const incoming = {} as Record<PrLinkChangeKey, string | null | undefined>;
+  for (const key of PR_LINK_CHANGE_KEYS) incoming[key] = undefined;
+  return incoming;
+}
+
+/** Copy an extracted PR link into an incoming metadata map. */
+export function assignExtractedPrLink(
+  target: Record<PrLinkChangeKey, string | null | undefined>,
+  prLink: SessionPrLinkExtract
+): void {
+  for (const key of PR_LINK_CHANGE_KEYS) target[key] = prLink[key];
+}
+
 export function extractSessionPrLink(item: IngestBatch[number]): SessionPrLinkExtract | undefined {
   if (item.type !== 'session_pr_link') return undefined;
 
@@ -110,31 +152,30 @@ export function extractSessionPrLink(item: IngestBatch[number]): SessionPrLinkEx
     return { prPlatform: null, prUrl: null, prNumber: null, prHeadRef: null, prHeadSha: null };
   }
 
-  // A non-null set must be well-formed; otherwise drop all five keys (metadata no-op).
-  if (
-    typeof platform !== 'string' ||
-    platform.length === 0 ||
-    typeof prUrl !== 'string' ||
-    prUrl.length === 0 ||
-    typeof prNumber !== 'number' ||
-    !Number.isInteger(prNumber) ||
-    prNumber <= 0
-  ) {
+  // A non-null set must satisfy the shared field schemas; otherwise drop all
+  // five keys (metadata no-op).
+  const parsedPlatform = prPlatformSchema.safeParse(platform);
+  const parsedUrl = prUrlSchema.safeParse(prUrl);
+  const parsedNumber = prNumberSchema.safeParse(prNumber);
+  if (!parsedPlatform.success || !parsedUrl.success || !parsedNumber.success) {
     return undefined;
   }
 
   // Head evidence is optional: a malformed value reads as absent (null) rather
   // than dropping an otherwise well-formed link, so the repo/head-ref fallback
   // still applies.
-  const normalizedHeadRef =
-    typeof headRef === 'string' && headRef.trim().length > 0 ? headRef.trim() : null;
-  const normalizedHeadSha =
-    typeof headSha === 'string' && headSha.trim().length > 0 ? headSha.trim() : null;
+  const normalizeHead = (value: unknown, schema: typeof prHeadRefSchema): string | null => {
+    if (typeof value !== 'string') return null;
+    const parsed = schema.safeParse(value.trim());
+    return parsed.success ? parsed.data : null;
+  };
+  const normalizedHeadRef = normalizeHead(headRef, prHeadRefSchema);
+  const normalizedHeadSha = normalizeHead(headSha, prHeadShaSchema);
 
   return {
-    prPlatform: platform,
-    prUrl,
-    prNumber: String(prNumber),
+    prPlatform: parsedPlatform.data,
+    prUrl: parsedUrl.data,
+    prNumber: String(parsedNumber.data),
     prHeadRef: normalizedHeadRef,
     prHeadSha: normalizedHeadSha,
   };

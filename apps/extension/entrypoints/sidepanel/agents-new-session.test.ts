@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   buildPrepareSessionInput,
   buildSubmitInput,
+  filterIndexedRepositories,
+  indexRepositories,
   submitBlockedReason,
 } from './agents-new-session';
 
@@ -178,5 +180,51 @@ describe('submitBlockedReason helper', () => {
 
   it('reports pick-repo when repositories exist but none is chosen', () => {
     expect(submitBlockedReason({ ...base, selectedRepo: '' })).toBe('pick-repo');
+  });
+});
+
+describe('repository search index helpers', () => {
+  const repos = [
+    { fullName: 'Alpha/First-Repo', id: 1, name: 'First-Repo', private: false },
+    { fullName: 'Beta/Second', id: 2, name: 'second-name', private: true },
+  ];
+
+  it('returns every repository when the trimmed query is empty', () => {
+    const indexed = indexRepositories(repos);
+    expect(filterIndexedRepositories(indexed, '').map(repo => repo.id)).toStrictEqual([1, 2]);
+    expect(filterIndexedRepositories(indexed, '   ').map(repo => repo.id)).toStrictEqual([1, 2]);
+  });
+
+  it('matches fullName and name case-insensitively after trimming', () => {
+    const indexed = indexRepositories(repos);
+    expect(filterIndexedRepositories(indexed, '  alpha/  ').map(repo => repo.id)).toStrictEqual([
+      1,
+    ]);
+    expect(filterIndexedRepositories(indexed, 'SECOND-NAME').map(repo => repo.id)).toStrictEqual([
+      2,
+    ]);
+  });
+
+  it('returns an empty list when nothing matches', () => {
+    const indexed = indexRepositories(repos);
+    expect(filterIndexedRepositories(indexed, 'missing')).toStrictEqual([]);
+  });
+
+  it('does not lowercase repository fields on each filter call', () => {
+    const manyRepos = Array.from({ length: 100 }, (_unused, index) => ({
+      fullName: `Owner/Repo-${index}`,
+      id: index + 1,
+      name: `Repo-${index}`,
+      private: false,
+    }));
+    const indexed = indexRepositories(manyRepos);
+    const lowerSpy = vi.spyOn(String.prototype, 'toLowerCase');
+    try {
+      const matches = filterIndexedRepositories(indexed, 'REPO-42');
+      expect(matches.map(repo => repo.id)).toStrictEqual([43]);
+      expect(lowerSpy.mock.contexts).toStrictEqual(['REPO-42']);
+    } finally {
+      lowerSpy.mockRestore();
+    }
   });
 });

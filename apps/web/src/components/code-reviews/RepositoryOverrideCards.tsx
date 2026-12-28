@@ -1,17 +1,10 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import {
-  Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-} from '@/components/ui/command';
+import { Command, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
   Select,
@@ -42,6 +35,29 @@ type RepositoryOption = {
   full_name: string;
 };
 
+const REPOSITORY_PICKER_ITEM_HEIGHT = 44;
+const REPOSITORY_PICKER_VIEWPORT_HEIGHT = 256;
+const REPOSITORY_PICKER_OVERSCAN = 4;
+
+/**
+ * Half-open range of repository rows to mount for the fixed-height picker
+ * window. The mounted count stays proportional to the viewport, not the list.
+ */
+export function computeRepositoryPickerWindow(
+  repositoryCount: number,
+  scrollTop: number
+): { start: number; end: number } {
+  if (repositoryCount <= 0) return { start: 0, end: 0 };
+  const visibleCount = Math.ceil(REPOSITORY_PICKER_VIEWPORT_HEIGHT / REPOSITORY_PICKER_ITEM_HEIGHT);
+  const firstVisible = Math.floor(Math.max(0, scrollTop) / REPOSITORY_PICKER_ITEM_HEIGHT);
+  const start = Math.min(
+    Math.max(0, repositoryCount - 1),
+    Math.max(0, firstVisible - REPOSITORY_PICKER_OVERSCAN)
+  );
+  const end = Math.min(repositoryCount, start + visibleCount + REPOSITORY_PICKER_OVERSCAN * 2);
+  return { start, end };
+}
+
 type RepositoryOverrideSectionProps = {
   cards: RepositoryOverrideCardState[];
   /** Every repository the provider picker offers today, for the add control. */
@@ -71,7 +87,7 @@ type RepositoryOverrideSectionProps = {
  * this session. Adding or removing a card never changes the review scope, and a
  * scope change never adds or removes a card.
  */
-export function RepositoryOverrideSection({
+export const RepositoryOverrideSection = memo(function RepositoryOverrideSection({
   cards,
   repositories,
   inheritedModelSlug,
@@ -129,12 +145,10 @@ export function RepositoryOverrideSection({
               councilAvailable={councilAvailable}
               branchEntryCount={branchEntryCount}
               disabled={disabled}
-              onRemove={() => onRemoveRepository(card.repositoryId)}
-              onOverrideChange={value => onOverrideChange(card.repositoryId, value)}
-              onBranchesChange={branches =>
-                onBranchesChange(card.repositoryId, card.repoFullName, branches)
-              }
-              onCouncilChange={enabled => onCouncilChange(card.repositoryId, enabled)}
+              onRemoveRepository={onRemoveRepository}
+              onOverrideChange={onOverrideChange}
+              onBranchesChange={onBranchesChange}
+              onCouncilChange={onCouncilChange}
             />
           ))}
         </div>
@@ -147,22 +161,45 @@ export function RepositoryOverrideSection({
       />
     </section>
   );
+});
+
+function sameOverrideValue(
+  left: RepositoryModelOverrideValue | null,
+  right: RepositoryModelOverrideValue | null
+): boolean {
+  if (left === right) return true;
+  if (left === null || right === null) return false;
+  return (
+    left.repoFullName === right.repoFullName &&
+    left.modelSlug === right.modelSlug &&
+    left.thinkingEffort === right.thinkingEffort
+  );
 }
 
-function RepositoryOverrideCardItem({
-  card,
-  inheritedModelSlug,
-  inheritedThinkingEffort,
-  models,
-  isLoadingModels,
-  councilAvailable,
-  branchEntryCount,
-  disabled,
-  onRemove,
-  onOverrideChange,
-  onBranchesChange,
-  onCouncilChange,
-}: {
+/**
+ * Parents rebuild the whole card list on every per-repository edit, so compare
+ * card values instead of object identities to let unchanged cards skip.
+ */
+function sameOverrideCard(
+  left: RepositoryOverrideCardState,
+  right: RepositoryOverrideCardState
+): boolean {
+  if (left === right) return true;
+  if (
+    left.repositoryId !== right.repositoryId ||
+    left.repoFullName !== right.repoFullName ||
+    left.availability !== right.availability ||
+    left.inScope !== right.inScope ||
+    left.councilEnabled !== right.councilEnabled ||
+    left.branches.length !== right.branches.length ||
+    !sameOverrideValue(left.override, right.override)
+  ) {
+    return false;
+  }
+  return left.branches.every((branch, index) => branch === right.branches[index]);
+}
+
+type RepositoryOverrideCardItemProps = {
   card: RepositoryOverrideCardState;
   inheritedModelSlug: string;
   inheritedThinkingEffort: string | null;
@@ -171,11 +208,29 @@ function RepositoryOverrideCardItem({
   councilAvailable: boolean;
   branchEntryCount: number;
   disabled: boolean;
-  onRemove: () => void;
-  onOverrideChange: (value: RepositoryModelOverrideValue | null) => void;
-  onBranchesChange: (branches: string[]) => void;
-  onCouncilChange: (enabled: boolean) => void;
-}) {
+  onRemoveRepository: (repositoryId: RepositoryId) => void;
+  onOverrideChange: (
+    repositoryId: RepositoryId,
+    value: RepositoryModelOverrideValue | null
+  ) => void;
+  onBranchesChange: (repositoryId: RepositoryId, repoFullName: string, branches: string[]) => void;
+  onCouncilChange: (repositoryId: RepositoryId, enabled: boolean) => void;
+};
+
+function RepositoryOverrideCardItemImpl({
+  card,
+  inheritedModelSlug,
+  inheritedThinkingEffort,
+  models,
+  isLoadingModels,
+  councilAvailable,
+  branchEntryCount,
+  disabled,
+  onRemoveRepository,
+  onOverrideChange,
+  onBranchesChange,
+  onCouncilChange,
+}: RepositoryOverrideCardItemProps) {
   const override = card.override;
   const overrideVariants = useMemo(
     () => models.find(model => model.id === override?.modelSlug)?.variants ?? [],
@@ -202,7 +257,7 @@ function RepositoryOverrideCardItem({
           variant="ghost"
           size="sm"
           className="text-muted-foreground min-h-11 min-w-11 px-2 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9 sm:min-w-9"
-          onClick={onRemove}
+          onClick={() => onRemoveRepository(card.repositoryId)}
           disabled={disabled}
           aria-label={`Remove per-repository settings for ${card.repoFullName}`}
         >
@@ -235,7 +290,7 @@ function RepositoryOverrideCardItem({
               disabled={disabled}
               className="min-h-11 sm:min-h-9"
               onValueChange={modelSlug =>
-                onOverrideChange({
+                onOverrideChange(card.repositoryId, {
                   ...override,
                   modelSlug,
                   // The prior effort may not exist on the newly chosen model.
@@ -247,7 +302,7 @@ function RepositoryOverrideCardItem({
               <Select
                 value={override.thinkingEffort ?? '__default__'}
                 onValueChange={variant =>
-                  onOverrideChange({
+                  onOverrideChange(card.repositoryId, {
                     ...override,
                     thinkingEffort: variant === '__default__' ? null : variant,
                   })
@@ -275,7 +330,7 @@ function RepositoryOverrideCardItem({
               variant="ghost"
               size="sm"
               className="min-h-11 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
-              onClick={() => onOverrideChange(null)}
+              onClick={() => onOverrideChange(card.repositoryId, null)}
               disabled={disabled}
             >
               Use global model
@@ -296,7 +351,7 @@ function RepositoryOverrideCardItem({
               size="sm"
               className="min-h-11 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
               onClick={() =>
-                onOverrideChange({
+                onOverrideChange(card.repositoryId, {
                   repoFullName: card.repoFullName,
                   modelSlug: inheritedModelSlug,
                   thinkingEffort: inheritedThinkingEffort,
@@ -320,7 +375,9 @@ function RepositoryOverrideCardItem({
 
       <RepositorySkipBranchesEditor
         branches={card.branches}
-        onBranchesChange={onBranchesChange}
+        onBranchesChange={branches =>
+          onBranchesChange(card.repositoryId, card.repoFullName, branches)
+        }
         repositoryEntryCount={branchEntryCount}
         disabled={disabled}
       />
@@ -337,7 +394,7 @@ function RepositoryOverrideCardItem({
             <Switch
               id={councilControlId}
               checked={card.councilEnabled}
-              onCheckedChange={onCouncilChange}
+              onCheckedChange={enabled => onCouncilChange(card.repositoryId, enabled)}
               disabled={disabled}
               aria-describedby={`${councilControlId}-description`}
               className="shrink-0"
@@ -356,6 +413,31 @@ function RepositoryOverrideCardItem({
   );
 }
 
+const RepositoryOverrideCardItem = memo(
+  RepositoryOverrideCardItemImpl,
+  areRepositoryOverrideCardItemPropsEqual
+);
+
+function areRepositoryOverrideCardItemPropsEqual(
+  previous: RepositoryOverrideCardItemProps,
+  next: RepositoryOverrideCardItemProps
+): boolean {
+  return (
+    sameOverrideCard(previous.card, next.card) &&
+    previous.inheritedModelSlug === next.inheritedModelSlug &&
+    previous.inheritedThinkingEffort === next.inheritedThinkingEffort &&
+    previous.models === next.models &&
+    previous.isLoadingModels === next.isLoadingModels &&
+    previous.councilAvailable === next.councilAvailable &&
+    previous.branchEntryCount === next.branchEntryCount &&
+    previous.disabled === next.disabled &&
+    previous.onRemoveRepository === next.onRemoveRepository &&
+    previous.onOverrideChange === next.onOverrideChange &&
+    previous.onBranchesChange === next.onBranchesChange &&
+    previous.onCouncilChange === next.onCouncilChange
+  );
+}
+
 function AddRepositoryOverrideButton({
   repositories,
   onSelect,
@@ -367,6 +449,10 @@ function AddRepositoryOverrideButton({
 }) {
   const [open, setOpen] = useState(false);
   const noneLeft = repositories.length === 0;
+
+  useEffect(() => {
+    if (disabled || noneLeft) setOpen(false);
+  }, [disabled, noneLeft]);
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -382,29 +468,101 @@ function AddRepositoryOverrideButton({
           Add repository override
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-[min(24rem,calc(100vw-2rem))] p-0" align="start">
-        <Command>
-          <CommandInput placeholder="Search repositories..." />
-          <CommandEmpty>No repositories match your search</CommandEmpty>
-          <CommandList className="max-h-64 overflow-auto">
-            <CommandGroup>
-              {repositories.map(repository => (
+      {open && !disabled && !noneLeft && (
+        <PopoverContent className="w-[min(24rem,calc(100vw-2rem))] p-0" align="start">
+          <AddRepositoryOverridePicker
+            repositories={repositories}
+            onSelect={onSelect}
+            onClose={() => setOpen(false)}
+          />
+        </PopoverContent>
+      )}
+    </Popover>
+  );
+}
+
+function AddRepositoryOverridePicker({
+  repositories,
+  onSelect,
+  onClose,
+}: {
+  repositories: RepositoryOption[];
+  onSelect: (repository: RepositoryOption) => void;
+  onClose: () => void;
+}) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const [search, setSearch] = useState('');
+  const [scrollTop, setScrollTop] = useState(0);
+
+  const normalizedSearch = search.trim().toLowerCase();
+  const filteredRepositories = useMemo(
+    () =>
+      normalizedSearch.length === 0
+        ? repositories
+        : repositories.filter(repository =>
+            repository.full_name.toLowerCase().includes(normalizedSearch)
+          ),
+    [normalizedSearch, repositories]
+  );
+  const windowRange = computeRepositoryPickerWindow(filteredRepositories.length, scrollTop);
+  const visibleRepositories = filteredRepositories.slice(windowRange.start, windowRange.end);
+
+  const handleSearchChange = useCallback((nextSearch: string) => {
+    setSearch(nextSearch);
+    setScrollTop(0);
+    const list = listRef.current;
+    if (list) list.scrollTop = 0;
+  }, []);
+
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const handleScroll = () => setScrollTop(list.scrollTop);
+    list.addEventListener('scroll', handleScroll, { passive: true });
+    return () => list.removeEventListener('scroll', handleScroll);
+  }, []);
+
+  return (
+    <Command shouldFilter={false}>
+      <CommandInput placeholder="Search repositories..." onValueChange={handleSearchChange} />
+      <CommandList ref={listRef} className="max-h-64 overflow-auto">
+        {filteredRepositories.length === 0 ? (
+          <div className="py-6 text-center text-sm">No repositories match your search</div>
+        ) : (
+          <div
+            style={{
+              position: 'relative',
+              height: filteredRepositories.length * REPOSITORY_PICKER_ITEM_HEIGHT,
+            }}
+          >
+            {visibleRepositories.map((repository, offset) => {
+              const index = windowRange.start + offset;
+              return (
                 <CommandItem
                   key={repositoryIdKey(repository.id)}
                   value={repository.full_name}
                   onSelect={() => {
                     onSelect(repository);
-                    setOpen(false);
+                    onClose();
                   }}
-                  className="min-h-11 font-mono sm:min-h-9"
+                  className="font-mono"
+                  style={{
+                    position: 'absolute',
+                    top: index * REPOSITORY_PICKER_ITEM_HEIGHT,
+                    left: 4,
+                    right: 4,
+                    height: REPOSITORY_PICKER_ITEM_HEIGHT,
+                  }}
                 >
-                  {repository.full_name}
+                  <span className="min-w-0 flex-1 truncate" title={repository.full_name}>
+                    {repository.full_name}
+                  </span>
                 </CommandItem>
-              ))}
-            </CommandGroup>
-          </CommandList>
-        </Command>
-      </PopoverContent>
-    </Popover>
+              );
+            })}
+          </div>
+        )}
+      </CommandList>
+    </Command>
   );
 }

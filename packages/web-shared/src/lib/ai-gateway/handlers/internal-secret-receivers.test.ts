@@ -8,8 +8,8 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy', () => ({
   handleLlmProxyRequest: jest.fn(async () => new Response('{}', { status: 200 })),
 }));
 
-jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models', () => ({
-  deniedAutoRoutingModelIdsForMember: jest.fn(),
+jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-classifier-policy', () => ({
+  autoRoutingPolicyForMember: jest.fn(),
 }));
 
 jest.mock('@vercel/functions', () => ({ waitUntil: jest.fn() }));
@@ -30,7 +30,7 @@ import {
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { NextRequest } from 'next/server';
-import { deniedAutoRoutingModelIdsForMember } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
+import { autoRoutingPolicyForMember } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-classifier-policy';
 import { handleLlmProxyRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
@@ -196,6 +196,26 @@ describe('when the installed read fails', () => {
   });
 });
 
+it('denied-models refuses an oversized body before parsing it', async () => {
+  const response = await deniedModels(`Bearer ${ENV_SECRET}`, `"${'a'.repeat(2 * 1024 * 1024)}"`);
+  expect(response.status).toBe(413);
+});
+
+it('case inference refuses an oversized body before the proxy', async () => {
+  const { url, method, headers, body } = await caseInferenceRequest(ENV_SECRET);
+  const oversized = new Headers(headers);
+  oversized.set('content-length', String(1024 * 1024 * 1024));
+  const init: RequestInit & { duplex: 'half' } = {
+    method,
+    headers: oversized,
+    body,
+    duplex: 'half',
+  };
+  const response = await handleBenchmarkCaseInference(new Request(url, init));
+  expect(response.status).toBe(413);
+  expect(handleLlmProxyRequest).not.toHaveBeenCalled();
+});
+
 it('denied-models refuses a request without a bearer before reading the secret', async () => {
   installServerSecretRead(installedRead);
   const response = await deniedModels();
@@ -212,6 +232,15 @@ it('denied-models refuses every bearer for an empty delivered secret', async () 
   expect(await response.json()).toEqual({ error: 'Unauthorized' });
 });
 
+it('denied-models sends a comma bearer through the legacy check outside production', async () => {
+  installServerSecretRead(installedRead);
+  installedRead.mockRejectedValue(new Error(READ_ERROR));
+  const response = await deniedModels(`Bearer ${DELIVERED}, Bearer other`);
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ error: 'Unavailable' });
+  expect(installedRead).toHaveBeenCalledTimes(1);
+});
+
 it('case inference keeps its not-configured answer for an empty delivered secret', async () => {
   installServerSecretRead(installedRead);
   installedRead.mockResolvedValue('');
@@ -219,6 +248,31 @@ it('case inference keeps its not-configured answer for an empty delivered secret
   expect(response.status).toBe(503);
   expect(await response.json()).toEqual({ error: { code: 'not_configured' } });
   expect(handleLlmProxyRequest).not.toHaveBeenCalled();
+});
+
+it('case inference passes the parsed inner request without rebuilding a body stream', async () => {
+  installServerSecretRead(installedRead);
+  const request = await caseInferenceRequest(DELIVERED);
+  const stringify = jest.spyOn(JSON, 'stringify');
+  let response: Response;
+  try {
+    response = await handleBenchmarkCaseInference(request);
+  } finally {
+    stringify.mockRestore();
+  }
+  expect(response.status).toBe(200);
+  expect(
+    stringify.mock.calls.filter(
+      ([value]) => typeof value === 'object' && value !== null && 'messages' in value
+    )
+  ).toEqual([]);
+
+  const [[rebuilt, options]] = jest.mocked(handleLlmProxyRequest).mock.calls;
+  expect(rebuilt.body).toBeNull();
+  expect(options?.parsedBody).toEqual({
+    model: 'openai/gpt-4o',
+    messages: [{ role: 'user', content: 'hi' }],
+  });
 });
 
 describe('denied-models service-token admission', () => {
@@ -269,13 +323,14 @@ describe('denied-models service-token admission', () => {
   }
 
   it('admits only the scoped workload in production without reading the shared secret', async () => {
-    jest.mocked(deniedAutoRoutingModelIdsForMember).mockResolvedValue(['fixture/model']);
+    const policy = { deniedModelIds: ['fixture/model'], allowedClassifiers: null };
+    jest.mocked(autoRoutingPolicyForMember).mockResolvedValue(policy);
     const body = JSON.stringify(request);
     expect((await deniedModels(`Bearer ${DELIVERED}`, body)).status).toBe(401);
     const response = await deniedModels(await bearer(), body);
     expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({ deniedModelIds: ['fixture/model'] });
-    expect(deniedAutoRoutingModelIdsForMember).toHaveBeenCalledWith(request);
+    await expect(response.json()).resolves.toEqual(policy);
+    expect(autoRoutingPolicyForMember).toHaveBeenCalledWith(request);
     expect(installedRead).not.toHaveBeenCalled();
   });
 
@@ -294,7 +349,7 @@ describe('denied-models service-token admission', () => {
     expect((await deniedModels(await bearer('auto-routing', 'ai-gateway:other'))).status).toBe(403);
     expect((await deniedModels(`${await bearer()}, Bearer ${DELIVERED}`)).status).toBe(400);
     expect(installedRead).not.toHaveBeenCalled();
-    expect(deniedAutoRoutingModelIdsForMember).not.toHaveBeenCalled();
+    expect(autoRoutingPolicyForMember).not.toHaveBeenCalled();
   });
 
   it('authenticates benchmark inference under its own scope and never reads the old secret in strict mode', async () => {

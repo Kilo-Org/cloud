@@ -1,10 +1,11 @@
 import jwt from 'jsonwebtoken';
+import { WORKTREE_ID_PREFIX } from '@kilocode/session-ingest-contracts';
 import { networkSecretProviderError } from '@kilocode/worker-utils/network-secrets';
 import { canShareLegacyRepositoryCredentials, readRuntimeContract } from './runtime-contract.js';
 import { gitCommitSigningFacadeUrl } from '../../runtime-credential-proxy.js';
 import { snapshotRestorePending } from './workspace-snapshot.js';
 import { withTimeout } from '@kilocode/worker-utils';
-import { readCloudAgentNextSecret } from '../../secrets.js';
+import { cloudAgentEnvelopeKeys } from '../../kms-envelope.js';
 import {
   CLOUD_AGENT_MCP_URL_OVERRIDE_KEY,
   INVALID_CLOUD_AGENT_MCP_URL_OVERRIDE,
@@ -26,21 +27,20 @@ import { PROVIDER_DESCRIPTORS } from '../../shared/sandbox-provider.js';
 import { getManagedOutboundContainerId } from '../../sandbox-id.js';
 import { logger } from '../../logger.js';
 import {
+  resolveRuntimeHandleIssuer,
+  runtimeHandleVerificationMethod,
   runtimeProxyHandleGrantId,
   sameRuntimeProxyControlBinding,
   runtimeProxyClaimsMatchFence,
   verifyRuntimeCredentialProxyHandle,
-  verifyRuntimeCredentialProxyHandleExpiresAt,
+  verifyRuntimeCredentialProxyHandleExpiresAtForIssuer,
 } from '../../runtime-credential-proxy.js';
 import {
   ACCEPTED_HANDLES_MAX,
-  addAcceptedHandleSync,
   constantTimeEqual,
   digestRuntimeProxyHandle,
-  hasAcceptedScopeHandle,
-  listAcceptedHandlesForScope,
-  listAcceptedHandlesForScopeIncludingExpired,
-  lookupAcceptedHandle,
+  loadAcceptedHandles,
+  type AcceptedHandleView,
 } from './accepted-handles.js';
 import { markLastSentHandle, readLastSentHandleDigest } from './scope-handle-delivery.js';
 import {
@@ -229,6 +229,8 @@ export type RuntimeProxyHandleBinding = {
 type CredentialSeams = {
   /** A shorter grant issuance bound for tests; undefined in production. */
   grantIssueMs(): number | undefined;
+  /** A shorter bound for the optional workspace MCP grant alone; undefined in production. */
+  mcpGrantIssueMs(): number | undefined;
   membership: OrganizationMembershipReader;
   mcpGrant(ownerId: string, binding: WorkspaceMcpBinding): Promise<CloudAgentMcpGrant | undefined>;
   /** The object's bind RPC, so an internal bind waits for initialization as a caller's does. */
@@ -252,6 +254,15 @@ function createCredentialState(
     /** Earliest retry per grant scope after a failed renewal; in memory, so eviction retries once. */
     renewalRetries: new Map() as CredentialRenewalRetries,
     /**
+     * Single-flight grant re-issues keyed by the route snapshot. The alarm attempts a renewal
+     * off the serial queue, while `deliver` can renew the same ready route on it; joining the
+     * in-flight attempt keeps one issuance instead of discarding the loser's broker work.
+     */
+    renewalFlights: new Map() as Map<
+      string,
+      { grant: SessionCredentialGrant; promise: Promise<RouteGrantReissueAttempt> }
+    >,
+    /**
      * Expiry (seconds) of the newest workspace MCP credential sent to this
      * allocation, per workspace. In memory: after eviction the next delivery
      * offers one fresh credential, which the wrapper keeps only if it is newer.
@@ -268,6 +279,7 @@ function createCredentialState(
     ),
     readyRetry: createReadyRuntimeRetry(kv),
     grantIssueMs: () => seams.grantIssueMs(),
+    mcpGrantIssueMs: () => seams.mcpGrantIssueMs(),
     membership: (userId: string, organizationId: string) =>
       seams.membership(userId, organizationId),
     mcpGrant: (ownerId: string, binding: WorkspaceMcpBinding) => seams.mcpGrant(ownerId, binding),
@@ -290,6 +302,14 @@ function secretsContext(platform: Platform): SecretsExecutionContext {
  */
 function grantIssueTimeoutMs(platform: Platform, cred: CredentialState): number {
   return cred.grantIssueMs() ?? platform.timers().providerStopAttemptMs;
+}
+
+/**
+ * The optional workspace MCP grant has its own bound so a test that shortens it
+ * cannot also shorten the mandatory route grant or runtime-proxy handle mint.
+ */
+function mcpGrantIssueTimeoutMs(platform: Platform, cred: CredentialState): number {
+  return cred.mcpGrantIssueMs() ?? grantIssueTimeoutMs(platform, cred);
 }
 
 /** Bounds one member's scope backing renewal; the Session DO bounds the total. */
@@ -460,11 +480,8 @@ async function issueRouteGrant(
     if (incumbents.length > 0) {
       const fence = runtimeProxyFenceFor(platform, owners, await owners.allocation.read());
       if (fence !== null) {
-        const accepted = await listAcceptedHandlesForScopeIncludingExpired(
-          storage,
-          scopeGrantId(grant),
-          fence
-        );
+        const handles = await loadAcceptedHandles(storage);
+        const accepted = handles.listForScopeIncludingExpired(scopeGrantId(grant), fence);
         if (accepted.length === 0) {
           diagnostic?.record({
             grantPhase: 'compatibility',
@@ -579,6 +596,7 @@ function projectRouteSpec(
     ...(spec.baseBranch === undefined ? {} : { baseBranch: spec.baseBranch }),
     ...(spec.baseSha === undefined ? {} : { baseSha: spec.baseSha }),
     ...(spec.expectedHeadSha === undefined ? {} : { expectedHeadSha: spec.expectedHeadSha }),
+    ...(spec.reviewBaseBranch === undefined ? {} : { reviewBaseBranch: spec.reviewBaseBranch }),
     ...(spec.worktreeRecovery === undefined ? {} : { worktreeRecovery: spec.worktreeRecovery }),
     ...projectRuntimeProfileFields(spec),
     ...(spec.permission === undefined ? {} : { permission: spec.permission }),
@@ -606,6 +624,268 @@ function grantNeedsReissue(platform: Platform, grant: SessionCredentialGrant): b
   return grant.expiresAt - Date.now() < platform.timers().credentialGrantReissueBelowMs;
 }
 
+export type RouteGrantReissueAttempt =
+  | { kind: 'skipped' }
+  | { kind: 'released' }
+  | { kind: 'revoked' }
+  | { kind: 'unavailable' }
+  | { kind: 'failed' }
+  | {
+      kind: 'issued';
+      spec: ControlPlaneRouteSpec;
+      grant: SessionCredentialGrant;
+      cloudAgentMcp: CloudAgentMcpGrant | undefined;
+    };
+
+export type RouteGrantReissueCommit =
+  | { kind: 'issued'; route: RouteRecord }
+  | { kind: 'stale' }
+  | { kind: 'inactive' }
+  | { kind: 'skipped' }
+  | { kind: 'released' }
+  | { kind: 'unavailable' }
+  | { kind: 'failed' };
+
+export type CredentialMcpSentState = { sentMcpExpiresAt: Map<string, number> };
+
+function sameRouteGrantContents(a: SessionCredentialGrant, b: SessionCredentialGrant): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function sameCredentialSourceContents(
+  a: ControlPlaneCredentialSource | null,
+  b: ControlPlaneCredentialSource | null
+): boolean {
+  return a === b || JSON.stringify(a) === JSON.stringify(b);
+}
+
+export function isSameRenewalRoute(
+  snapshot: RouteRecord,
+  current: RouteRecord | null
+): current is RouteRecord {
+  return (
+    current !== null &&
+    current.sessionId === snapshot.sessionId &&
+    current.state === 'ready' &&
+    current.attemptId === snapshot.attemptId &&
+    current.grant !== null &&
+    snapshot.grant !== null &&
+    sameRouteGrantContents(current.grant, snapshot.grant)
+  );
+}
+
+/**
+ * A revocation may still retire a route whose shared scope membership changed or that failed
+ * in the same attempt, but only the attempt and credential source that proved it; a released
+ * (deleted) or replaced (new attempt) route is not touched.
+ */
+function isSameRevocationRoute(
+  snapshot: RouteRecord,
+  current: RouteRecord | null
+): current is RouteRecord {
+  return (
+    current !== null &&
+    current.sessionId === snapshot.sessionId &&
+    current.attemptId === snapshot.attemptId &&
+    sameCredentialSourceContents(current.credentialSource, snapshot.credentialSource)
+  );
+}
+
+/** Carries the issued route projection but keeps the latest recovery saved on the stored route. */
+function withCurrentWorktreeRecovery(
+  issued: ControlPlaneRouteSpec,
+  current: ControlPlaneRouteSpec
+): ControlPlaneRouteSpec {
+  const { worktreeRecovery: _snapshotRecovery, ...rest } = issued;
+  const worktreeRecovery = current.worktreeRecovery;
+  return worktreeRecovery === undefined ? rest : { ...rest, worktreeRecovery };
+}
+
+function routeGrantReissueKey(route: RouteRecord, grant: SessionCredentialGrant): string {
+  return [
+    route.sessionId,
+    route.attemptId,
+    grant.scopeId,
+    String(grant.preparedAt),
+    String(grant.expiresAt),
+  ].join('\0');
+}
+
+/**
+ * Performs the external half of a warm route's grant re-issue: membership, broker and MCP
+ * calls. The caller commits the result on the serial queue. Concurrent callers for the same
+ * route snapshot join one attempt rather than issuing duplicate credentials.
+ */
+async function attemptRouteGrantReissue(
+  platform: Platform,
+  storage: DurableObjectStorage,
+  db: RouteDatabase,
+  cred: CredentialState,
+  owners: CredentialOwners,
+  route: RouteRecord,
+  state: AllocationState
+): Promise<RouteGrantReissueAttempt> {
+  const grant = route.grant;
+  if (grant === null) {
+    return performRouteGrantReissue(platform, storage, db, cred, owners, route, state);
+  }
+  const key = routeGrantReissueKey(route, grant);
+  const inFlight = cred.renewalFlights.get(key);
+  if (inFlight !== undefined && sameRouteGrantContents(inFlight.grant, grant)) {
+    return inFlight.promise;
+  }
+  const flight = {
+    grant,
+    promise: performRouteGrantReissue(platform, storage, db, cred, owners, route, state),
+  };
+  flight.promise = flight.promise.finally(() => {
+    if (cred.renewalFlights.get(key) === flight) cred.renewalFlights.delete(key);
+  });
+  cred.renewalFlights.set(key, flight);
+  return flight.promise;
+}
+
+async function performRouteGrantReissue(
+  platform: Platform,
+  storage: DurableObjectStorage,
+  db: RouteDatabase,
+  cred: CredentialState,
+  owners: CredentialOwners,
+  route: RouteRecord,
+  state: AllocationState
+): Promise<RouteGrantReissueAttempt> {
+  const source = route.credentialSource;
+  if (source === null) return { kind: 'skipped' };
+  const socket = owners.wrapper.bound(state);
+  if (socket === null) return { kind: 'skipped' };
+  let issued: RouteGrantIssue;
+  try {
+    // Bound the token-service round trip so a warm-route `deliver` cannot
+    // hang forever; the grant-issue bound is the provider-stop bound.
+    issued = await withTimeout(
+      issueRouteGrant(platform, storage, db, cred, owners, route.spec, source, route.environment),
+      grantIssueTimeoutMs(platform, cred),
+      'Credential grant re-issue timed out'
+    );
+  } catch (error) {
+    if (error instanceof OrganizationAccessRevokedError) {
+      // The sandbox proved the owner left the organization. The route is
+      // retired on the serial queue, so organization authority ends here
+      // instead of continuing on the grant the route already holds.
+      return { kind: 'revoked' };
+    }
+    if (error instanceof WorkspaceScmUnavailableError) return { kind: 'unavailable' };
+    // An unreadable membership read (or any other failure) keeps the retry
+    // schedule, because it is not evidence that the grant is still allowed.
+    return { kind: 'failed' };
+  }
+  const cloudAgentMcp = await tryIssueCloudAgentMcpGrant(platform, cred, owners, route);
+  return { kind: 'issued', spec: issued.spec, grant: issued.grant, cloudAgentMcp };
+}
+
+/**
+ * Commits a re-issue attempt on the serial queue. An issued grant is published only when the
+ * allocation/connection and stored route grant still match the snapshot the attempt was made for.
+ * A proven revocation still retires the matching route even when sibling membership changed.
+ */
+export async function commitReissuedRouteGrant(
+  platform: Platform,
+  storage: DurableObjectStorage,
+  db: RouteDatabase,
+  cred: CredentialMcpSentState,
+  owners: CredentialOwners,
+  route: RouteRecord,
+  state: AllocationState,
+  attempt: RouteGrantReissueAttempt
+): Promise<RouteGrantReissueCommit> {
+  const currentRoute = await readRoute(db, route.sessionId);
+  if (attempt.kind === 'revoked') {
+    if (!isSameRevocationRoute(route, currentRoute)) return { kind: 'stale' };
+    await owners.routes.retire(route.sessionId);
+    return { kind: 'released' };
+  }
+  if (attempt.kind !== 'issued') {
+    if (!isSameRenewalRoute(route, currentRoute)) return { kind: 'stale' };
+    return { kind: attempt.kind };
+  }
+  if (!isSameRenewalRoute(route, currentRoute)) return { kind: 'stale' };
+  const allocation = await owners.allocation.read();
+  if (
+    allocation.kind !== 'connected' ||
+    allocation.allocationId !== state.allocationId ||
+    allocation.connectionId !== state.connectionId
+  ) {
+    return { kind: 'inactive' };
+  }
+  const repositories = owners.workspaceScm.chatRepositories(allocation);
+  if (repositories.kind === 'unavailable') return { kind: 'unavailable' };
+  const socket = owners.wrapper.bound(allocation);
+  if (socket === null) return { kind: 'inactive' };
+  const next: RouteRecord = {
+    ...currentRoute,
+    grant: attempt.grant,
+    spec: withCurrentWorktreeRecovery(attempt.spec, currentRoute.spec),
+  };
+  publishRouteGrant(db, next);
+  // Git/alias material is independent of the runtime-proxy handle, so a
+  // re-issue still sends the frame even when the handle string did not change.
+  // The canonical handoff runs separately in `runDeliver` maintenance.
+  const payload = controlPlaneSessionCredentialsPayloadSchema.parse({
+    ...sessionCredentialsPayloadFromGrant(
+      wrapperGrant(owners, allocation, attempt.grant),
+      route.sessionId,
+      gitSigningFor(owners, socket, await workspaceGitSigning(platform, db, owners))
+    ),
+    ...(attempt.cloudAgentMcp ? { cloudAgentMcp: attempt.cloudAgentMcp } : {}),
+  });
+  if (owners.wrapper.send(socket, { type: 'session.credentials', ...payload })) {
+    recordCloudAgentMcpSent(cred, next, attempt.cloudAgentMcp);
+    await markRouteCredentialsSent(storage, route.sessionId, attempt.grant);
+  }
+  return { kind: 'issued', route: next };
+}
+
+async function applyRouteRenewalOutcome(
+  platform: Platform,
+  db: RouteDatabase,
+  cred: CredentialState,
+  owners: CredentialOwners,
+  route: RouteRecord,
+  scopeId: string,
+  expiresAt: number,
+  outcome: RouteGrantReissueCommit,
+  state: AllocationState
+): Promise<RouteRenewal> {
+  if (outcome.kind === 'stale') {
+    return { kind: 'ready', route: (await readRoute(db, route.sessionId)) ?? route };
+  }
+  if (outcome.kind === 'released') return { kind: 'released' };
+  if (outcome.kind === 'unavailable') {
+    // Only a preparation or a new wrapper connection issues another workspace grant, so no retry
+    // can help.
+    cred.renewalRetries.delete(scopeId);
+    await onRouteFailed(
+      owners.routes.context(state),
+      route.sessionId,
+      'repository_access_failed',
+      undefined,
+      true
+    );
+    return { kind: 'failed' };
+  }
+  if (outcome.kind === 'issued') {
+    cred.renewalRetries.delete(scopeId);
+    return { kind: 'ready', route: outcome.route };
+  }
+  if (Date.now() >= expiresAt) {
+    cred.renewalRetries.delete(scopeId);
+    await failUnrenewableRoute(owners, route.sessionId, state);
+    return { kind: 'failed' };
+  }
+  cred.renewalRetries.set(scopeId, Date.now() + platform.timers().credentialGrantRenewalRetryMs);
+  return { kind: 'ready', route: (await readRoute(db, route.sessionId)) ?? route };
+}
+
 /**
  * Re-issues a ready route's grant once it is inside the re-issue window. Both
  * `deliver` and the alarm use this, so a long execution without new messages
@@ -629,30 +909,17 @@ async function renewRouteGrant(
   }
   const { scopeId, expiresAt } = route.grant;
   const outcome = await reissueRouteGrant(platform, storage, db, cred, owners, route, state);
-  if (outcome === 'released') return { kind: 'released' };
-  if (outcome === 'unavailable') {
-    // Only a preparation or a new wrapper connection issues another workspace grant, so no retry
-    // can help.
-    cred.renewalRetries.delete(scopeId);
-    await onRouteFailed(
-      owners.routes.context(state),
-      route.sessionId,
-      'repository_access_failed',
-      undefined,
-      true
-    );
-    return { kind: 'failed' };
-  }
-  if (outcome === 'issued') {
-    cred.renewalRetries.delete(scopeId);
-  } else if (Date.now() >= expiresAt) {
-    cred.renewalRetries.delete(scopeId);
-    await failUnrenewableRoute(owners, route.sessionId, state);
-    return { kind: 'failed' };
-  } else {
-    cred.renewalRetries.set(scopeId, Date.now() + platform.timers().credentialGrantRenewalRetryMs);
-  }
-  return { kind: 'ready', route: (await readRoute(db, route.sessionId)) ?? route };
+  return applyRouteRenewalOutcome(
+    platform,
+    db,
+    cred,
+    owners,
+    route,
+    scopeId,
+    expiresAt,
+    outcome,
+    state
+  );
 }
 
 async function failUnrenewableRoute(
@@ -670,11 +937,12 @@ async function failUnrenewableRoute(
 }
 
 /**
- * The alarm half of credential renewal. Runs on the serial queue like
- * `deliver`, so it never races a sibling join or release. A shared worktree
- * scope is attempted once for all of its members: a success renews the shared
- * grant, a failure sets the scope's retry, and a failure at expiry fails the
- * other members without another attempt.
+ * The alarm half of credential renewal. Call it off the serial queue: admission and per-scope
+ * issuance run externally, distinct scopes renew concurrently, and each outcome commits through a
+ * short serialized pass guarded by the allocation, connection, attempt and stored grant snapshot.
+ * A shared worktree scope is attempted once for all of its members: a success renews the shared
+ * grant, a failure sets the scope's retry, and a failure at expiry fails the other members without
+ * another external attempt.
  */
 async function renewDueRouteGrants(
   platform: Platform,
@@ -688,40 +956,149 @@ async function renewDueRouteGrants(
   const retries = cred.renewalRetries;
   pruneCredentialRenewalRetries(retries, routes);
   const threshold = platform.timers().credentialGrantReissueBelowMs;
-  const expiredScopes = new Set<string>();
-  let admission: Awaited<ReturnType<typeof workspaceComputeAdmission>> | undefined;
+  const dueByScope = new Map<string, RouteRecord[]>();
   for (const listed of routes) {
     const dueAt = credentialRenewalDueAt(listed, threshold, retries);
     if (dueAt === null || dueAt > Date.now()) continue;
     const route = await readRoute(db, listed.sessionId);
     if (route?.state !== 'ready' || route.grant === null) continue;
-    const { scopeId, expiresAt } = route.grant;
-    if (requiresSandboxV1(db)) {
-      admission ??= await workspaceComputeAdmission(platform, db, owners, state.allocationId);
-      if (!admission.ok) {
+    const members = dueByScope.get(route.grant.scopeId);
+    if (members === undefined) dueByScope.set(route.grant.scopeId, [route]);
+    else members.push(route);
+  }
+  if (dueByScope.size === 0) return;
+  const admission = requiresSandboxV1(db)
+    ? await workspaceComputeAdmission(platform, db, owners, state.allocationId)
+    : undefined;
+  const entries = [...dueByScope.entries()];
+  const outcomes = await Promise.allSettled(
+    entries.map(([scopeId, members]) =>
+      renewDueScope(
+        platform,
+        storage,
+        db,
+        cred,
+        owners,
+        state,
+        threshold,
+        scopeId,
+        members,
+        admission
+      )
+    )
+  );
+  for (const [index, outcome] of outcomes.entries()) {
+    if (outcome.status !== 'rejected') continue;
+    const entry = entries[index];
+    if (entry === undefined) continue;
+    const [scopeId, members] = entry;
+    // Keep the healthy scopes' commits intact, log the failed scope, and
+    // retry it later instead of backing off the whole alarm obligation.
+    cred.renewalRetries.set(scopeId, Date.now() + platform.timers().credentialGrantRenewalRetryMs);
+    logger
+      .withFields({
+        sandboxId: platform.sandboxId,
+        scopeId,
+        ...errorLogFields(outcome.reason),
+      })
+      .error('Route grant renewal failed for scope');
+    // A retry time cannot defer an already-expired grant: its due time stays
+    // clamped to the past expiry, so re-arming would retry the failing scope in
+    // a tight loop. Fail those members now, as an unrenewable grant does.
+    for (const listed of members) {
+      if (listed.grant === null || Date.now() < listed.grant.expiresAt) continue;
+      await platform.enqueue(async () => {
+        const current = await readRoute(db, listed.sessionId);
+        if (!isSameRenewalRoute(listed, current)) return;
+        await failUnrenewableRoute(owners, listed.sessionId, state);
+      });
+    }
+  }
+}
+
+async function renewDueScope(
+  platform: Platform,
+  storage: DurableObjectStorage,
+  db: RouteDatabase,
+  cred: CredentialState,
+  owners: CredentialOwners,
+  state: AllocationState,
+  threshold: number,
+  scopeId: string,
+  listedMembers: readonly RouteRecord[],
+  admission: Awaited<ReturnType<typeof workspaceComputeAdmission>> | undefined
+): Promise<void> {
+  const retries = cred.renewalRetries;
+  let failedScope = false;
+  for (const listed of listedMembers) {
+    // Re-read each member so a shared scope's first success or retry is seen by its siblings.
+    const route = await readRoute(db, listed.sessionId);
+    if (route?.state !== 'ready' || route.grant === null) continue;
+    if (route.grant.scopeId !== scopeId) continue;
+    const dueAt = credentialRenewalDueAt(route, threshold, retries);
+    if (dueAt === null || dueAt > Date.now()) continue;
+    const { expiresAt } = route.grant;
+    if (admission !== undefined && !admission.ok) {
+      await platform.enqueue(async () => {
+        const current = await readRoute(db, route.sessionId);
+        if (!isSameRenewalRoute(route, current)) return;
         if (admission.retryable && Date.now() < expiresAt) {
           retries.set(scopeId, Date.now() + platform.timers().credentialGrantRenewalRetryMs);
         } else {
           await failUnrenewableRoute(owners, route.sessionId, state);
         }
-        continue;
-      }
+      });
+      continue;
     }
-    if (expiredScopes.has(scopeId) && Date.now() >= route.grant.expiresAt) {
-      await failUnrenewableRoute(owners, route.sessionId, state);
-    } else if (
-      (await renewRouteGrant(platform, storage, db, cred, owners, route, state)).kind === 'failed'
-    ) {
-      // Only a scope whose shared grant could not be renewed fails its other
-      // expired members without another attempt. A released member says
-      // nothing about its siblings' membership, so it never does.
-      expiredScopes.add(scopeId);
+    if (failedScope && Date.now() >= expiresAt) {
+      await platform.enqueue(async () => {
+        const current = await readRoute(db, route.sessionId);
+        if (!isSameRenewalRoute(route, current)) return;
+        await failUnrenewableRoute(owners, route.sessionId, state);
+      });
+      continue;
     }
+    const attempt = await attemptRouteGrantReissue(
+      platform,
+      storage,
+      db,
+      cred,
+      owners,
+      route,
+      state
+    );
+    const renewal = await platform.enqueue(async () => {
+      const outcome = await commitReissuedRouteGrant(
+        platform,
+        storage,
+        db,
+        cred,
+        owners,
+        route,
+        state,
+        attempt
+      );
+      return applyRouteRenewalOutcome(
+        platform,
+        db,
+        cred,
+        owners,
+        route,
+        scopeId,
+        expiresAt,
+        outcome,
+        state
+      );
+    });
+    // Only a scope whose shared grant could not be renewed fails its other
+    // expired members without another attempt. A released member says
+    // nothing about its siblings' membership, so it never does.
+    if (renewal.kind === 'failed') failedScope = true;
   }
 }
 
 /**
- * Re-issues a warm route's grant. Any non-`issued` outcome means the
+ * Re-issues a warm route's grant on the serial queue. Any non-`issued` outcome means the
  * caller must not send `session.credentials`; `renewRouteGrant` keeps the
  * route while the previous grant is still due and fails it once that grant
  * has expired, so the Session DO starts a fresh attempt instead of waiting
@@ -736,52 +1113,9 @@ async function reissueRouteGrant(
   owners: CredentialOwners,
   route: RouteRecord,
   state: AllocationState
-): Promise<'issued' | 'skipped' | 'failed' | 'released' | 'unavailable'> {
-  const source = route.credentialSource;
-  if (source === null) return 'skipped';
-  const socket = owners.wrapper.bound(state);
-  if (socket === null) return 'skipped';
-  let issued: RouteGrantIssue;
-  try {
-    // Bound the token-service round trip so a warm-route `deliver` cannot
-    // hang forever; the grant-issue bound is the provider-stop bound.
-    issued = await withTimeout(
-      issueRouteGrant(platform, storage, db, cred, owners, route.spec, source, route.environment),
-      grantIssueTimeoutMs(platform, cred),
-      'Credential grant re-issue timed out'
-    );
-  } catch (error) {
-    if (error instanceof OrganizationAccessRevokedError) {
-      // The sandbox proved the owner left the organization. Retire the route
-      // on the path that proved it, so organization authority ends here
-      // instead of continuing on the grant the route already holds.
-      await owners.routes.retire(route.sessionId);
-      return 'released';
-    }
-    if (error instanceof WorkspaceScmUnavailableError) return 'unavailable';
-    // An unreadable membership read (or any other failure) keeps the retry
-    // schedule, because it is not evidence that the grant is still allowed.
-    return 'failed';
-  }
-  const cloudAgentMcp = await tryIssueCloudAgentMcpGrant(platform, cred, owners, route);
-  const next: RouteRecord = { ...route, grant: issued.grant, spec: issued.spec };
-  publishRouteGrant(db, next);
-  // Git/alias material is independent of the runtime-proxy handle, so a
-  // re-issue still sends the frame even when the handle string did not change.
-  // The canonical handoff runs separately in `runDeliver` maintenance.
-  const payload = controlPlaneSessionCredentialsPayloadSchema.parse({
-    ...sessionCredentialsPayloadFromGrant(
-      wrapperGrant(owners, state, issued.grant),
-      route.sessionId,
-      gitSigningFor(owners, socket, await workspaceGitSigning(platform, db, owners))
-    ),
-    ...(cloudAgentMcp ? { cloudAgentMcp } : {}),
-  });
-  if (owners.wrapper.send(socket, { type: 'session.credentials', ...payload })) {
-    recordCloudAgentMcpSent(cred, next, cloudAgentMcp);
-    await markRouteCredentialsSent(storage, route.sessionId, issued.grant);
-  }
-  return 'issued';
+): Promise<RouteGrantReissueCommit> {
+  const attempt = await attemptRouteGrantReissue(platform, storage, db, cred, owners, route, state);
+  return commitReissuedRouteGrant(platform, storage, db, cred, owners, route, state, attempt);
 }
 
 /**
@@ -808,18 +1142,21 @@ async function maintainAdoptedScopeHandle(
   owners: CredentialOwners,
   grant: SessionCredentialGrant,
   state: AllocationState,
-  forceRotation = false
+  forceRotation = false,
+  view?: AcceptedHandleView
 ): Promise<{ grant: SessionCredentialGrant; adopted: boolean }> {
   const proxy = grant.kilo.runtimeProxy;
   if (proxy === undefined || proxy.members.length === 0) return { grant, adopted: false };
   const fence = runtimeProxyFenceFor(platform, owners, state);
-  if (fence === null || !(await isAdoptedScopeAtFence(storage, db, grant, fence))) {
+  if (fence === null) return { grant, adopted: false };
+  const handles = view ?? (await loadAcceptedHandles(storage));
+  if (!(await isAdoptedScopeAtFence(storage, db, grant, fence, handles))) {
     return { grant, adopted: false };
   }
   const now = Date.now();
   const scopeKey = scopeGrantId(grant);
-  const canonical = await selectCanonicalForScope(platform, storage, grant, fence, null);
-  const entries = await listAcceptedHandlesForScope(storage, scopeKey, fence, now);
+  const canonical = await selectCanonicalForScope(platform, storage, grant, fence, null, handles);
+  const entries = handles.listForScope(scopeKey, fence, now);
 
   if (canonical !== null && proxy.members.some(member => member.handle !== canonical.handle)) {
     // Only converge onto a canonical a current member can still serve; a
@@ -912,11 +1249,7 @@ async function maintainAdoptedScopeHandle(
     logScopeHandleMaintenance(grant.scopeId, 'mint_failed');
     return { grant, adopted: true };
   }
-  const mintedClaims = await verifyRuntimeCredentialProxyHandle(
-    platform.env(),
-    minted.handle,
-    secretsContext(platform)
-  );
+  const mintedClaims = await verifyRouteRuntimeProxyHandle(platform, minted.handle);
   if (mintedClaims !== null && !runtimeProxyClaimsMatchFence(mintedClaims, fence)) {
     return { grant, adopted: true };
   }
@@ -952,7 +1285,7 @@ async function maintainAdoptedScopeHandle(
   };
   let committed = true;
   storage.transactionSync(() => {
-    const added = addAcceptedHandleSync(storage.kv, scopeKey, entry, now, exactConnection);
+    const added = handles.addSync(storage.kv, scopeKey, entry, now, exactConnection);
     if (added !== 'added' && added !== 'present') {
       committed = false;
       return;
@@ -1048,15 +1381,20 @@ async function ensureRouteCredentialsCurrent(
   cred: CredentialState,
   owners: CredentialOwners,
   sessionId: string,
-  state: AllocationState
+  state: AllocationState,
+  view?: AcceptedHandleView
 ): Promise<void> {
   const route = await readRoute(db, sessionId);
   let grant = route?.grant ?? null;
   if (route === null || grant === null) return;
   const fence = runtimeProxyFenceFor(platform, owners, state);
-  if (!(await isAdoptedScopeAtFence(storage, db, grant, fence))) return;
-  if (platform.env().RUNTIME_HANDLE_ISSUER === 'uts' && fence !== null) {
-    const entries = await listAcceptedHandlesForScope(storage, scopeGrantId(grant), fence);
+  const handles = view ?? (await loadAcceptedHandles(storage));
+  if (!(await isAdoptedScopeAtFence(storage, db, grant, fence, handles))) return;
+  if (
+    resolveRuntimeHandleIssuer(platform.env().RUNTIME_HANDLE_ISSUER) === 'uts' &&
+    fence !== null
+  ) {
+    const entries = handles.listForScope(scopeGrantId(grant), fence);
     if (!entries.some(entry => entry.fence.connectionId === fence.connectionId)) {
       const maintained = await maintainAdoptedScopeHandle(
         platform,
@@ -1066,7 +1404,8 @@ async function ensureRouteCredentialsCurrent(
         owners,
         grant,
         state,
-        true
+        true,
+        handles
       );
       if (maintained.grant === grant) return;
       grant = maintained.grant;
@@ -1094,7 +1433,7 @@ async function ensureRouteCredentialsCurrent(
 }
 
 /** Whether this route's runtime-proxy handle is past its usable lifetime. */
-async function routeRuntimeProxyExpired(
+export async function routeRuntimeProxyExpired(
   platform: Platform,
   grant: SessionCredentialGrant,
   sessionId: string,
@@ -1106,9 +1445,13 @@ async function routeRuntimeProxyExpired(
     return deadline === null || deadline <= Date.now();
   }
   if (handle === null) return false;
-  const expiresAt = await verifyRuntimeCredentialProxyHandleExpiresAt(
+  const issuer = resolveRuntimeHandleIssuer(platform.env().RUNTIME_HANDLE_ISSUER);
+  // A handle the issuer policy refuses cannot be served, so it counts as expired.
+  if (runtimeHandleVerificationMethod(issuer, handle) === null) return true;
+  const expiresAt = await verifyRuntimeCredentialProxyHandleExpiresAtForIssuer(
     platform.env(),
     handle,
+    issuer,
     secretsContext(platform)
   );
   return expiresAt !== null && expiresAt <= Date.now();
@@ -1124,7 +1467,8 @@ async function isAdoptedScopeAtFence(
   storage: DurableObjectStorage,
   db: RouteDatabase,
   grant: SessionCredentialGrant,
-  fence: ControlRuntimeCredentialProxyFence | null
+  fence: ControlRuntimeCredentialProxyFence | null,
+  view?: AcceptedHandleView
 ): Promise<boolean> {
   if (
     fence === null ||
@@ -1132,7 +1476,8 @@ async function isAdoptedScopeAtFence(
     readWorkspaceSpec(db)?.spec.factoryGrantId !== undefined
   )
     return false;
-  const marker = await hasAcceptedScopeHandle(storage, scopeGrantId(grant), fence);
+  const handles = view ?? (await loadAcceptedHandles(storage));
+  const marker = handles.hasForScope(scopeGrantId(grant), fence);
   return isAdoptableWorktreeScope({ grant, acceptedMarker: marker });
 }
 
@@ -1308,7 +1653,8 @@ function readyRuntimeRetryAt(
   state: AllocationState
 ): number | null {
   const readyRetry =
-    platform.env().RUNTIME_HANDLE_ISSUER === 'uts' && state.kind === 'connected'
+    resolveRuntimeHandleIssuer(platform.env().RUNTIME_HANDLE_ISSUER) === 'uts' &&
+    state.kind === 'connected'
       ? cred.readyRetry.read()
       : undefined;
   return readyRetry !== undefined && readyRetry.connectionId === state.connectionId
@@ -1326,7 +1672,11 @@ function launchReadyRuntimeRefresh(
   owners: CredentialOwners,
   state: AllocationState
 ): void {
-  if (platform.env().RUNTIME_HANDLE_ISSUER !== 'uts' || state.kind !== 'connected') return;
+  if (
+    resolveRuntimeHandleIssuer(platform.env().RUNTIME_HANDLE_ISSUER) !== 'uts' ||
+    state.kind !== 'connected'
+  )
+    return;
   const pending = cred.readyRetry.read();
   if (
     pending === undefined ||
@@ -1385,7 +1735,8 @@ async function refreshReadyRuntimeHandles(
     const shared = await platform.enqueue(async () => {
       const current = await owners.allocation.read();
       if (current.kind !== 'connected' || current.connectionId !== fence.connectionId) return true;
-      if (!(await isAdoptedScopeAtFence(storage, db, grant, fence))) return false;
+      const handles = await loadAcceptedHandles(storage);
+      if (!(await isAdoptedScopeAtFence(storage, db, grant, fence, handles))) return false;
       await ensureRouteCredentialsCurrent(
         platform,
         storage,
@@ -1393,7 +1744,8 @@ async function refreshReadyRuntimeHandles(
         cred,
         owners,
         route.sessionId,
-        current
+        current,
+        handles
       ).catch(() => undefined);
       return true;
     });
@@ -1542,7 +1894,8 @@ async function sendSessionPrepareWithPerSessionHandle(
     if (
       member === undefined ||
       runtimeProxyHandleGrantId(member.handle) !== runtimeProxyHandleGrantId(handle) ||
-      (platform.env().RUNTIME_HANDLE_ISSUER === 'uts' && member.handle !== handle)
+      (resolveRuntimeHandleIssuer(platform.env().RUNTIME_HANDLE_ISSUER) === 'uts' &&
+        member.handle !== handle)
     ) {
       try {
         await cred.bind({
@@ -1701,14 +2054,12 @@ async function sendPreparedRouteFrame(
     return;
   }
   const cloudAgentMcp = await tryIssueCloudAgentMcpGrant(platform, cred, owners, latest);
-  const privateKey = await readCloudAgentNextSecret(
-    platform.env(),
-    'AGENT_ENV_VARS_PRIVATE_KEY',
-    secretsContext(platform)
-  ).catch(() => undefined);
+  const keys = cloudAgentEnvelopeKeys(platform.env(), 'cloud-agent-env', {
+    allowLegacyDoSnapshot: true,
+  });
   let frame: MaterializedPrepareFrame;
   try {
-    frame = owners.routes.prepareFrame(latest, socket, privateKey);
+    frame = await owners.routes.prepareFrame(latest, socket, keys);
   } catch (error) {
     logPrepareFrameMaterializationFailure(platform, latest, error);
     await owners.routes.failAttempt(sessionId, attemptId, materializationStage(error));
@@ -1784,9 +2135,10 @@ function claimAdoptedScopeHandle(
     const now = Date.now();
     if (grant.expiresAt <= now) return { kind: 'fail' };
 
-    const entries = await listAcceptedHandlesForScope(storage, scopeKey, fence, now);
+    const handles = await loadAcceptedHandles(storage);
+    const entries = handles.listForScope(scopeKey, fence, now);
     const acceptedDigests = new Set(entries.map(entry => entry.handleDigest));
-    const marker = await hasAcceptedScopeHandle(storage, scopeKey, fence);
+    const marker = handles.hasForScope(scopeKey, fence);
     if (
       readRuntimeContract(storage.kv, fence.allocationId) !== 'worktree' ||
       !isAdoptableWorktreeScope({ grant, acceptedMarker: marker })
@@ -1798,7 +2150,7 @@ function claimAdoptedScopeHandle(
     const staleFence =
       candidate !== null &&
       (!sameRuntimeProxyControlBinding(input.mintFence, fence) ||
-        (platform.env().RUNTIME_HANDLE_ISSUER === 'uts' &&
+        (resolveRuntimeHandleIssuer(platform.env().RUNTIME_HANDLE_ISSUER) === 'uts' &&
           input.mintFence.connectionId !== fence.connectionId));
     if (staleFence) candidate = null;
     const canonical = await selectCanonicalForScope(
@@ -1806,7 +2158,8 @@ function claimAdoptedScopeHandle(
       storage,
       grant,
       fence,
-      input.sessionId
+      input.sessionId,
+      handles
     );
     const choice = decideCanonicalHandle({
       canonical: canonical === null ? null : { handle: canonical.handle, exp: canonical.exp },
@@ -1825,7 +2178,7 @@ function claimAdoptedScopeHandle(
       candidateDigest = await digestRuntimeProxyHandle(candidate.handle);
       const present = acceptedDigests.has(candidateDigest);
       const liveCount =
-        platform.env().RUNTIME_HANDLE_ISSUER === 'uts'
+        resolveRuntimeHandleIssuer(platform.env().RUNTIME_HANDLE_ISSUER) === 'uts'
           ? entries.filter(entry => entry.fence.connectionId === fence.connectionId).length
           : entries.length;
       if (!present && liveCount >= ACCEPTED_HANDLES_MAX) {
@@ -1874,11 +2227,7 @@ function claimAdoptedScopeHandle(
       if (accepted) return { kind: 'handle', handle: finalHandle };
     }
 
-    const claims = await verifyRuntimeCredentialProxyHandle(
-      platform.env(),
-      finalHandle,
-      secretsContext(platform)
-    );
+    const claims = await verifyRouteRuntimeProxyHandle(platform, finalHandle);
     if (
       !claims ||
       claims.userId !== input.ownerId ||
@@ -1891,7 +2240,7 @@ function claimAdoptedScopeHandle(
       return adoptCandidate ? { kind: 'remint' } : { kind: 'fail' };
     }
     if (!adoptCandidate) {
-      const match = await lookupAcceptedHandle(storage, finalHandle, fence, now);
+      const match = await handles.lookup(finalHandle, fence, now);
       if (match === undefined || match.scopeGrantId !== scopeKey) return { kind: 'fail' };
     }
     const entry =
@@ -1908,7 +2257,7 @@ function claimAdoptedScopeHandle(
     let committed = true;
     storage.transactionSync(() => {
       if (entry !== null) {
-        const added = addAcceptedHandleSync(storage.kv, scopeKey, entry, now, 'fence' in claims);
+        const added = handles.addSync(storage.kv, scopeKey, entry, now, 'fence' in claims);
         if (added !== 'added' && added !== 'present') {
           committed = false;
           return;
@@ -1940,11 +2289,13 @@ async function selectCanonicalForScope(
   storage: DurableObjectStorage,
   grant: SessionCredentialGrant,
   fence: ControlRuntimeCredentialProxyFence,
-  requestorSessionId: string | null
+  requestorSessionId: string | null,
+  view?: AcceptedHandleView
 ): Promise<CanonicalHandleState | null> {
   const members = grant.kilo.runtimeProxy?.members ?? [];
   if (members.length === 0) return null;
-  const entries = await listAcceptedHandlesForScope(storage, scopeGrantId(grant), fence);
+  const handles = view ?? (await loadAcceptedHandles(storage));
+  const entries = handles.listForScope(scopeGrantId(grant), fence);
   if (entries.length === 0) return null;
   const handlesByDigest = new Map<string, string>();
   for (const member of members) {
@@ -1955,11 +2306,7 @@ async function selectCanonicalForScope(
   for (const entry of entries) {
     const handle = handlesByDigest.get(entry.handleDigest);
     if (handle === undefined) continue;
-    const claims = await verifyRuntimeCredentialProxyHandle(
-      platform.env(),
-      handle,
-      secretsContext(platform)
-    );
+    const claims = await verifyRouteRuntimeProxyHandle(platform, handle);
     if (claims === null || !runtimeProxyClaimsMatchFence(claims, fence)) continue;
     const requestorHolds =
       requestorSessionId !== null &&
@@ -1981,11 +2328,7 @@ async function runtimeProxyHandleClaims(
   platform: Platform,
   handle: string
 ): Promise<{ exp: number; sessionId: string } | null> {
-  const claims = await verifyRuntimeCredentialProxyHandle(
-    platform.env(),
-    handle,
-    secretsContext(platform)
-  );
+  const claims = await verifyRouteRuntimeProxyHandle(platform, handle);
   return claims === null ? null : { exp: claims.exp, sessionId: claims.sessionId };
 }
 
@@ -1997,7 +2340,7 @@ function workspaceMcpBinding(route: RouteRecord): WorkspaceMcpBinding | null {
   if (workspaceSessionId === undefined) return null;
   return {
     workspaceSessionId,
-    worktreeId: source.scopeId?.startsWith('worktree_') ? source.scopeId : null,
+    worktreeId: source.scopeId?.startsWith(WORKTREE_ID_PREFIX) ? source.scopeId : null,
     ownerId: source.userId,
     organizationId: source.orgId ?? null,
   };
@@ -2016,7 +2359,7 @@ async function tryIssueCloudAgentMcpGrant(
     if (ownerId === null || ownerId !== binding.ownerId) return undefined;
     return await withTimeout(
       cred.mcpGrant(ownerId, binding),
-      grantIssueTimeoutMs(platform, cred),
+      mcpGrantIssueTimeoutMs(platform, cred),
       'Cloud Agent MCP grant issuance timed out'
     );
   } catch {
@@ -2032,7 +2375,7 @@ async function tryIssueCloudAgentMcpGrant(
 }
 
 function recordCloudAgentMcpSent(
-  cred: CredentialState,
+  cred: CredentialMcpSentState,
   route: RouteRecord,
   grant: CloudAgentMcpGrant | undefined
 ): void {
@@ -2109,6 +2452,14 @@ async function mintRuntimeProxyGrant(
   }
 }
 
+/** Verifies a route handle under the deployment's shared issuer policy. */
+async function verifyRouteRuntimeProxyHandle(platform: Platform, handle: string) {
+  const issuer = resolveRuntimeHandleIssuer(platform.env().RUNTIME_HANDLE_ISSUER);
+  return runtimeHandleVerificationMethod(issuer, handle) === null
+    ? null
+    : verifyRuntimeCredentialProxyHandle(platform.env(), handle, secretsContext(platform));
+}
+
 /** The current allocation's runtime credential proxy fence, or null. */
 function runtimeProxyFenceFor(
   platform: Platform,
@@ -2126,7 +2477,7 @@ function runtimeProxyFenceFor(
     return null;
   }
   const connectionOrdinal =
-    platform.env().RUNTIME_HANDLE_ISSUER === 'uts'
+    resolveRuntimeHandleIssuer(platform.env().RUNTIME_HANDLE_ISSUER) === 'uts'
       ? owners.wrapper.connectionOrdinal(connectionId)
       : undefined;
   return {
@@ -2171,11 +2522,7 @@ async function bindRuntimeCredentialProxyHandle(
     ) {
       throw new Error('Session has no matching runtime proxy credential grant');
     }
-    const claims = await verifyRuntimeCredentialProxyHandle(
-      platform.env(),
-      input.handle,
-      secretsContext(platform)
-    );
+    const claims = await verifyRouteRuntimeProxyHandle(platform, input.handle);
     if (
       !claims ||
       !('sessionId' in claims) ||
@@ -2191,26 +2538,13 @@ async function bindRuntimeCredentialProxyHandle(
         throw new Error('Runtime credential proxy member connection changed');
       }
     }
-    const updated: SessionCredentialGrant = {
-      ...grant,
-      kilo: {
-        ...grant.kilo,
-        runtimeProxy: {
-          ...grant.kilo.runtimeProxy,
-          members: [
-            ...grant.kilo.runtimeProxy.members.filter(
-              member => member.sessionId !== input.sessionId
-            ),
-            {
-              sessionId: input.sessionId,
-              kiloSessionId: input.kiloSessionId,
-              handle: input.handle,
-            },
-          ],
-        },
-      },
-    };
-    writeScopeGrant(db, updated);
+    const updated = withMemberHandle(grant, input.handle, {
+      sessionId: input.sessionId,
+      kiloSessionId: input.kiloSessionId,
+    });
+    if (updated !== grant) {
+      writeScopeGrant(db, updated);
+    }
     return { bound: true };
   });
 }

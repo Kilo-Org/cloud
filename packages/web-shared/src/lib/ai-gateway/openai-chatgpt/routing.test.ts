@@ -59,9 +59,25 @@ import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { applyProviderSpecificLogic } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
 import { resolveOpenAiChatGptAccessToken } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/refresh';
 import {
+  openAiChatGptOwnerKey,
   readOpenAiChatGptConnectionState,
   readOpenAiChatGptStoredConnection,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
+import {
+  invalidateOpenAiChatGptByokEligibility,
+  OPENAI_CHATGPT_BYOK_ELIGIBILITY_CACHE_MAX_ENTRIES,
+  OPENAI_CHATGPT_BYOK_ELIGIBILITY_CACHE_TTL_MS,
+  openAiChatGptByokEligibilityCacheGeneration,
+  readOpenAiChatGptByokEligibilityCache,
+  resetOpenAiChatGptByokEligibilityCacheForTest,
+  writeOpenAiChatGptByokEligibilityCache,
+} from './byok-eligibility-cache';
+import {
+  invalidateOpenAiChatGptAccessTokenCache,
+  openAiChatGptAccessTokenCacheGeneration,
+  resetOpenAiChatGptAccessTokenCacheForTest,
+  writeOpenAiChatGptAccessTokenCache,
+} from './access-token-cache';
 import { openAiChatGptConnectorGone } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector';
 import {
   isOpenAiModelServed,
@@ -82,6 +98,7 @@ import {
   getOpenAiChatGptByokModelIds,
   openAiChatGptOwnerCandidates,
   OPENAI_ON_BEHALF_OF_TOKEN_HEADER,
+  prepareOpenAiChatGptByokEligibility,
   tagOpenAiChatGptByokModels,
   type OpenAiChatGptRoutingInput,
 } from './routing';
@@ -208,6 +225,8 @@ async function transformResponsesRequest(
 
 beforeEach(() => {
   jest.mocked(logExceptInTest).mockClear();
+  resetOpenAiChatGptByokEligibilityCacheForTest();
+  resetOpenAiChatGptAccessTokenCacheForTest();
   resetReportWindowsForTest();
   process.env.OPENAI_CHATGPT_API_KEY = PARTNER_KEY;
   jest.mocked(readOpenAiChatGptConnectionState).mockReset().mockResolvedValue('enabled');
@@ -245,8 +264,24 @@ describe('getOpenAiChatGptByokModelIds', () => {
       ])
     ).resolves.toEqual(new Set(['openai/gpt-5-nano']));
     expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledWith(USER_OWNER);
-    expect(isOpenAiModelServed).toHaveBeenCalledWith('gpt-5-nano');
-    expect(isOpenAiModelServed).toHaveBeenCalledWith('gpt-5.6-luna-pro');
+    expect(isOpenAiModelServed).toHaveBeenCalledWith('gpt-5-nano', {
+      partnerKeyVerified: true,
+    });
+    expect(isOpenAiModelServed).toHaveBeenCalledWith('gpt-5.6-luna-pro', {
+      partnerKeyVerified: true,
+    });
+  });
+
+  it('returns an empty set without reading eligibility when no candidate can use ChatGPT', async () => {
+    await expect(
+      getOpenAiChatGptByokModelIds(USER_OWNER, [
+        'anthropic/claude-sonnet-5',
+        'openai/gpt-oss-20b',
+        'moonshotai/kimi-k2.6',
+      ])
+    ).resolves.toEqual(new Set());
+    expect(readOpenAiChatGptStoredConnection).not.toHaveBeenCalled();
+    expect(isOpenAiModelServed).not.toHaveBeenCalled();
   });
 
   it('returns null without a usable connection so the list stays untouched', async () => {
@@ -287,6 +322,124 @@ describe('getOpenAiChatGptByokModelIds', () => {
     );
     expect(isOpenAiModelServed).not.toHaveBeenCalled();
   });
+
+  it('reuses cached eligibility for repeated catalog requests by the same owner', async () => {
+    await expect(getOpenAiChatGptByokModelIds(USER_OWNER, ['openai/gpt-5-nano'])).resolves.toEqual(
+      new Set(['openai/gpt-5-nano'])
+    );
+    await expect(getOpenAiChatGptByokModelIds(USER_OWNER, ['openai/gpt-5-nano'])).resolves.toEqual(
+      new Set(['openai/gpt-5-nano'])
+    );
+
+    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(1);
+  });
+
+  it('caches inactive eligibility for repeated catalog requests', async () => {
+    jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue(null);
+
+    await expect(
+      getOpenAiChatGptByokModelIds(USER_OWNER, ['openai/gpt-5-nano'])
+    ).resolves.toBeNull();
+    await expect(
+      getOpenAiChatGptByokModelIds(USER_OWNER, ['openai/gpt-5-nano'])
+    ).resolves.toBeNull();
+    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads the connection again after explicit invalidation', async () => {
+    await getOpenAiChatGptByokModelIds(USER_OWNER, ['openai/gpt-5-nano']);
+    invalidateOpenAiChatGptByokEligibility(openAiChatGptOwnerKey(USER_OWNER));
+    await getOpenAiChatGptByokModelIds(USER_OWNER, ['openai/gpt-5-nano']);
+
+    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache a transient unreadable KMS result', async () => {
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue({
+        kind: 'unreadable',
+        causeName: 'KmsError',
+        createdBy: CONNECTOR_ID,
+      });
+
+      await expect(prepareOpenAiChatGptByokEligibility(USER_OWNER)).resolves.toEqual({
+        kind: 'inactive',
+      });
+      await expect(prepareOpenAiChatGptByokEligibility(USER_OWNER)).resolves.toEqual({
+        kind: 'inactive',
+      });
+      expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(2);
+
+      jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue(storedConnection());
+      await expect(prepareOpenAiChatGptByokEligibility(USER_OWNER)).resolves.toMatchObject({
+        kind: 'active',
+      });
+      expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(3);
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it('does not write a stale result when a mutation invalidates an in-flight read', async () => {
+    let markReadStarted!: () => void;
+    const readStarted = new Promise<void>(resolve => {
+      markReadStarted = resolve;
+    });
+    let resolveRead!: (value: OpenAiChatGptStoredConnection) => void;
+    const pendingRead = new Promise<OpenAiChatGptStoredConnection>(resolve => {
+      resolveRead = resolve;
+    });
+    jest.mocked(readOpenAiChatGptStoredConnection).mockImplementationOnce(async () => {
+      markReadStarted();
+      return await pendingRead;
+    });
+
+    const inFlight = prepareOpenAiChatGptByokEligibility(USER_OWNER);
+    await readStarted;
+    invalidateOpenAiChatGptByokEligibility(openAiChatGptOwnerKey(USER_OWNER));
+    resolveRead(storedConnection());
+    await expect(inFlight).resolves.toMatchObject({ kind: 'active' });
+    expect(readOpenAiChatGptByokEligibilityCache(openAiChatGptOwnerKey(USER_OWNER))).toBeNull();
+
+    await prepareOpenAiChatGptByokEligibility(USER_OWNER);
+    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('openAiChatGptByokEligibilityCache', () => {
+  it('expires an entry after the TTL', () => {
+    const key = 'user:personal';
+    writeOpenAiChatGptByokEligibilityCache(
+      key,
+      true,
+      openAiChatGptByokEligibilityCacheGeneration(),
+      1_000
+    );
+
+    const expiresAt = 1_000 + OPENAI_CHATGPT_BYOK_ELIGIBILITY_CACHE_TTL_MS;
+    expect(readOpenAiChatGptByokEligibilityCache(key, expiresAt - 1)).toBe(true);
+    expect(readOpenAiChatGptByokEligibilityCache(key, expiresAt)).toBeNull();
+  });
+
+  it('bounds the cache and evicts the least recently used entry', () => {
+    const generation = openAiChatGptByokEligibilityCacheGeneration();
+    const keys = Array.from(
+      { length: OPENAI_CHATGPT_BYOK_ELIGIBILITY_CACHE_MAX_ENTRIES },
+      (_value, index) => `owner-${index}`
+    );
+    for (const key of keys) {
+      writeOpenAiChatGptByokEligibilityCache(key, true, generation, 1_000);
+    }
+
+    // Refreshing the oldest entry moves it behind the others.
+    expect(readOpenAiChatGptByokEligibilityCache(keys[0], 1_000)).toBe(true);
+    writeOpenAiChatGptByokEligibilityCache('owner-extra', true, generation, 1_000);
+
+    expect(readOpenAiChatGptByokEligibilityCache(keys[0], 1_000)).toBe(true);
+    expect(readOpenAiChatGptByokEligibilityCache(keys[1], 1_000)).toBeNull();
+    expect(readOpenAiChatGptByokEligibilityCache('owner-extra', 1_000)).toBe(true);
+  });
 });
 
 describe('openAiChatGptOwnerCandidates', () => {
@@ -322,6 +475,42 @@ describe('openAiChatGptOwnerCandidates', () => {
     expect(
       openAiChatGptOwnerCandidates({ userId: null, organizationId: 'org-1', botId: 'bot-1' })
     ).toEqual([{ organizationId: 'org-1', scope: 'shared_services' }]);
+  });
+});
+
+describe('prepareOpenAiChatGptByokEligibility', () => {
+  it('is inactive before reading the stored connection when the partner key is missing', async () => {
+    process.env.OPENAI_CHATGPT_API_KEY = '';
+
+    await expect(prepareOpenAiChatGptByokEligibility(USER_OWNER)).resolves.toEqual({
+      kind: 'inactive',
+    });
+    expect(readOpenAiChatGptStoredConnection).not.toHaveBeenCalled();
+  });
+
+  it('is inactive without a usable connection', async () => {
+    jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue(null);
+
+    await expect(prepareOpenAiChatGptByokEligibility(USER_OWNER)).resolves.toEqual({
+      kind: 'inactive',
+    });
+  });
+
+  it('tags served models from one prepared connection read', async () => {
+    jest.mocked(isOpenAiModelServed).mockImplementation(async modelId => modelId === 'gpt-5-nano');
+
+    const eligibility = await prepareOpenAiChatGptByokEligibility(USER_OWNER);
+    expect(eligibility.kind).toBe('active');
+    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(1);
+
+    if (eligibility.kind !== 'active') throw new Error('expected active eligibility');
+    await expect(
+      eligibility.tagModels([{ id: 'openai/gpt-5-nano' }, { id: 'anthropic/claude-sonnet-5' }])
+    ).resolves.toEqual([
+      { id: 'openai/gpt-5-nano', hasUserByokAvailable: true, isFree: false },
+      { id: 'anthropic/claude-sonnet-5' },
+    ]);
+    expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -380,7 +569,9 @@ describe('latest-model aliases', () => {
     await expect(checkOpenAiChatGptByok(aliasInput(ALIAS))).resolves.toMatchObject({
       kind: 'provider',
     });
-    expect(isOpenAiModelServed).toHaveBeenCalledWith('gpt-5.6-luna');
+    expect(isOpenAiModelServed).toHaveBeenCalledWith('gpt-5.6-luna', {
+      partnerKeyVerified: true,
+    });
   });
 
   it.each(['~openai/gpt-oss-latest', '~anthropic/claude-sonnet-latest', '~openai/unknown-latest'])(
@@ -881,7 +1072,48 @@ describe('checkOpenAiChatGptByok', () => {
     const result = await checkOpenAiChatGptByok(routingInput({ organizationId: ORG_ID }));
 
     expect(result?.kind).toBe('provider');
-    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(ORG_OWNER);
+    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(
+      ORG_OWNER,
+      expect.any(Object),
+      expect.any(Number)
+    );
+  });
+
+  it('reuses the connection read for routing when resolving the access token', async () => {
+    const stored = storedConnection({ credentialKeyId: 'credential-key-id' });
+    jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue(stored);
+
+    await expect(checkOpenAiChatGptByok(routingInput())).resolves.toMatchObject({
+      kind: 'provider',
+    });
+
+    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(
+      USER_OWNER,
+      stored,
+      expect.any(Number)
+    );
+  });
+
+  it('captures the access-token cache generation before reading the connection', async () => {
+    const stored = storedConnection();
+    let generationAfterRead = -1;
+    jest.mocked(readOpenAiChatGptStoredConnection).mockImplementation(async () => {
+      invalidateOpenAiChatGptAccessTokenCache(openAiChatGptOwnerKey(USER_OWNER));
+      generationAfterRead = openAiChatGptAccessTokenCacheGeneration();
+      return stored;
+    });
+    const generationBeforeRead = openAiChatGptAccessTokenCacheGeneration();
+
+    await expect(checkOpenAiChatGptByok(routingInput())).resolves.toMatchObject({
+      kind: 'provider',
+    });
+
+    expect(generationAfterRead).not.toBe(generationBeforeRead);
+    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(
+      USER_OWNER,
+      stored,
+      generationBeforeRead
+    );
   });
 
   it('reports a credential this request proved terminal as unservable, needing a reconnect', async () => {
@@ -925,7 +1157,11 @@ describe('checkOpenAiChatGptByok', () => {
     );
 
     expect(result?.kind).toBe('provider');
-    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(ORG_OWNER);
+    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(
+      ORG_OWNER,
+      expect.any(Object),
+      expect.any(Number)
+    );
   });
 
   it('returns no provider without the deployment partner key, without touching the stored connection', async () => {
@@ -947,11 +1183,33 @@ describe('checkOpenAiChatGptByok', () => {
       kind: 'unservable',
       reason: 'unsupported-api-kind',
     });
-    expect(lookupOpenAiModelSupport).toHaveBeenCalledWith('gpt-5.6-luna');
+    expect(lookupOpenAiModelSupport).toHaveBeenCalledWith('gpt-5.6-luna', {
+      partnerKeyVerified: true,
+    });
     jest.mocked(lookupOpenAiModelSupport).mockResolvedValue(false);
     await expect(checkOpenAiChatGptByok(input)).resolves.toBeNull();
     expect(readOpenAiChatGptStoredConnection).not.toHaveBeenCalled();
     expect(resolveOpenAiChatGptAccessToken).not.toHaveBeenCalled();
+  });
+
+  it('reuses a valid cached access token without re-reading or decrypting the connection', async () => {
+    const generation = openAiChatGptAccessTokenCacheGeneration();
+    writeOpenAiChatGptAccessTokenCache(
+      openAiChatGptOwnerKey(USER_OWNER),
+      {
+        accessToken: DELEGATED_TOKEN,
+        credentialKeyId: DELEGATED_CREDENTIAL_KEY_ID,
+        createdBy: USER_ID,
+        usableUntilSeconds: Math.floor(Date.now() / 1000) + 300,
+      },
+      generation
+    );
+
+    const result = await checkOpenAiChatGptByok(routingInput());
+
+    expect(result).toMatchObject({ kind: 'provider' });
+    expect(readOpenAiChatGptStoredConnection).not.toHaveBeenCalled();
+    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(USER_OWNER);
   });
 
   it('returns no provider for an anonymous caller', async () => {
@@ -1010,7 +1268,9 @@ describe('checkOpenAiChatGptByok', () => {
     jest.mocked(isOpenAiModelServed).mockResolvedValue(false);
 
     await expect(checkOpenAiChatGptByok(routingInput())).resolves.toBeNull();
-    expect(isOpenAiModelServed).toHaveBeenCalledWith('gpt-5-nano');
+    expect(isOpenAiModelServed).toHaveBeenCalledWith('gpt-5-nano', {
+      partnerKeyVerified: true,
+    });
   });
 
   it('keeps a `-pro` reasoning-mode slug off the delegated route', async () => {
@@ -1026,7 +1286,9 @@ describe('checkOpenAiChatGptByok', () => {
         })
       )
     ).resolves.toBeNull();
-    expect(isOpenAiModelServed).toHaveBeenCalledWith('gpt-5.6-luna-pro');
+    expect(isOpenAiModelServed).toHaveBeenCalledWith('gpt-5.6-luna-pro', {
+      partnerKeyVerified: true,
+    });
   });
 
   it('is not eligible when no connection is stored', async () => {
@@ -1102,7 +1364,11 @@ describe('checkOpenAiChatGptByok', () => {
       );
 
       expect(result?.kind).toBe('provider');
-      expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(ORG_OWNER);
+      expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(
+        ORG_OWNER,
+        expect.any(Object),
+        expect.any(Number)
+      );
     });
 
     it('reports the shared row as not connected when the caller has no connection', async () => {
@@ -1310,6 +1576,41 @@ describe('delegated request normalization', () => {
     expect(body.input).toEqual([message]);
   });
 
+  it('keeps the original input array when no configuration update is promoted', async () => {
+    const input = [
+      'unchanged',
+      null,
+      42,
+      { type: 'message', role: 'user', content: 'Continue.' },
+      { type: 'configuration_update', reasoning: { effort: 'not-a-reasoning-effort' } },
+      { type: 'configuration_update', reasoning: {} },
+    ];
+    const snapshot = structuredClone(input);
+
+    const body = await normalize({ input });
+
+    expect(body.input).toBe(input);
+    expect(body.input).toEqual(snapshot);
+  });
+
+  it('does not inspect non-configuration_update items with the update schema', async () => {
+    let keyEnumerations = 0;
+    const item = new Proxy(
+      { type: 'message', role: 'user', content: 'private content' },
+      {
+        ownKeys(target) {
+          keyEnumerations++;
+          return Reflect.ownKeys(target);
+        },
+      }
+    );
+
+    const body = await normalize({ input: [item] });
+
+    expect(keyEnumerations).toBe(0);
+    expect(body.input).toEqual([{ type: 'message', role: 'user', content: 'private content' }]);
+  });
+
   it.each(['unknown', '', null, 42, {}, false])('drops unknown effort %p only', async effort => {
     const body = await normalize({ reasoning: { effort, summary: 'auto' } });
 
@@ -1376,6 +1677,41 @@ describe('delegated request normalization', () => {
     });
 
     expect(body.input).toEqual([{ type, name: 'read', call_id: 'short', namespace: 'files' }]);
+  });
+
+  it('normalizes remaining items in one pass while promoting an interleaved update', async () => {
+    const input = [
+      { type: 'reasoning', encrypted_content: 'opaque' },
+      { type: 'configuration_update', reasoning: { effort: 'ultra' } },
+      { type: 'function_call', name: 'read', call_id: 'short' },
+    ];
+    const body = await normalize({
+      model: 'openai/gpt-6.1-sol',
+      input,
+      tools: [namespace('files')],
+    });
+
+    expect(body.reasoning).toEqual({ effort: 'max' });
+    expect(body.input).not.toBe(input);
+    expect(body.input).toEqual([
+      { type: 'reasoning', encrypted_content: 'opaque', summary: [] },
+      { type: 'function_call', name: 'read', call_id: 'short', namespace: 'files' },
+    ]);
+    expect(logExceptInTest).toHaveBeenCalledWith(
+      JSON.stringify({
+        type: 'openai_chatgpt_request_normalized',
+        model: 'gpt-6.1-sol',
+        normalizations: [
+          'model_prefix_removed',
+          'store_disabled',
+          'reasoning_effort_ultra_to_max',
+          'reasoning_effort_update_promoted',
+          'reasoning_summary_added',
+          'tool_namespace_added',
+          'traceability_metadata_added',
+        ],
+      })
+    );
   });
 
   it.each([
@@ -1615,7 +1951,67 @@ describe('shared-services routing', () => {
 
     expect(result?.kind).toBe('provider');
     expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledWith(SHARED_OWNER);
+    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(
+      SHARED_OWNER,
+      expect.any(Object),
+      expect.any(Number)
+    );
+  });
+
+  it('reuses a cached shared-services token while still checking the connector', async () => {
+    const generation = openAiChatGptAccessTokenCacheGeneration();
+    writeOpenAiChatGptAccessTokenCache(
+      openAiChatGptOwnerKey(SHARED_OWNER),
+      {
+        accessToken: DELEGATED_TOKEN,
+        credentialKeyId: DELEGATED_CREDENTIAL_KEY_ID,
+        createdBy: CONNECTOR_ID,
+        usableUntilSeconds: Math.floor(Date.now() / 1000) + 300,
+      },
+      generation
+    );
+
+    const result = await checkOpenAiChatGptByok(
+      routingInput({ organizationId: ORG_ID, botId: 'reviewer' })
+    );
+
+    expect(result?.kind).toBe('provider');
+    expect(readOpenAiChatGptStoredConnection).not.toHaveBeenCalled();
+    expect(openAiChatGptConnectorGone).toHaveBeenCalledWith(
+      { createdBy: CONNECTOR_ID },
+      undefined,
+      ORG_ID
+    );
     expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(SHARED_OWNER);
+  });
+
+  it('refuses a cached shared-services token when its connector is gone', async () => {
+    const generation = openAiChatGptAccessTokenCacheGeneration();
+    writeOpenAiChatGptAccessTokenCache(
+      openAiChatGptOwnerKey(SHARED_OWNER),
+      {
+        accessToken: DELEGATED_TOKEN,
+        credentialKeyId: DELEGATED_CREDENTIAL_KEY_ID,
+        createdBy: CONNECTOR_ID,
+        usableUntilSeconds: Math.floor(Date.now() / 1000) + 300,
+      },
+      generation
+    );
+    jest.mocked(openAiChatGptConnectorGone).mockResolvedValue(true);
+
+    await expect(
+      checkOpenAiChatGptByok(
+        routingInput({ organizationId: ORG_ID, botId: 'reviewer', userId: null })
+      )
+    ).resolves.toEqual({ kind: 'unservable', reason: 'connector-gone' });
+
+    expect(readOpenAiChatGptStoredConnection).not.toHaveBeenCalled();
+    expect(openAiChatGptConnectorGone).toHaveBeenCalledWith(
+      { createdBy: CONNECTOR_ID },
+      undefined,
+      ORG_ID
+    );
+    expect(resolveOpenAiChatGptAccessToken).not.toHaveBeenCalled();
   });
 
   it('returns no provider before consulting the shared connection without the deployment partner key', async () => {
@@ -1642,7 +2038,11 @@ describe('shared-services routing', () => {
     expect(result?.kind).toBe('provider');
     expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledWith(SHARED_OWNER);
     expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledWith(ORG_OWNER);
-    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(ORG_OWNER);
+    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(
+      ORG_OWNER,
+      expect.any(Object),
+      expect.any(Number)
+    );
   });
 
   it('falls back to the caller own connection when the shared connection is disabled', async () => {
@@ -1657,7 +2057,11 @@ describe('shared-services routing', () => {
     );
 
     expect(result?.kind).toBe('provider');
-    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(ORG_OWNER);
+    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(
+      ORG_OWNER,
+      expect.any(Object),
+      expect.any(Number)
+    );
   });
 
   it.each([
@@ -1785,7 +2189,11 @@ describe('shared-services routing', () => {
         );
 
         expect(result?.kind).toBe('provider');
-        expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(ORG_OWNER);
+        expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(
+          ORG_OWNER,
+          expect.any(Object),
+          expect.any(Number)
+        );
       }
     });
   });
@@ -1818,8 +2226,16 @@ describe('shared-services routing', () => {
     );
 
     expect(result?.kind).toBe('provider');
-    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(SHARED_OWNER);
-    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(ORG_OWNER);
+    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(
+      SHARED_OWNER,
+      expect.any(Object),
+      expect.any(Number)
+    );
+    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(
+      ORG_OWNER,
+      expect.any(Object),
+      expect.any(Number)
+    );
   });
 
   it('reports a reconnect when the shared connection is terminally dead and the caller has none', async () => {
@@ -1870,7 +2286,9 @@ describe('shared-services routing', () => {
     await expect(
       checkOpenAiChatGptByok(routingInput({ organizationId: ORG_ID, botId: 'reviewer' }))
     ).resolves.toEqual({ kind: 'unreadable' });
-    expect(resolveOpenAiChatGptAccessToken).not.toHaveBeenCalledWith(ORG_OWNER);
+    expect(
+      jest.mocked(resolveOpenAiChatGptAccessToken).mock.calls.map(([owner]) => owner)
+    ).not.toContainEqual(ORG_OWNER);
   });
 
   it('keeps a member request on the member connection', async () => {
@@ -1904,10 +2322,18 @@ describe('shared-services routing', () => {
 
     expect(result?.kind).toBe('provider');
     expect(openAiChatGptConnectorGone).toHaveBeenCalledWith(
-      expect.objectContaining({ createdBy: 'gone-connector' })
+      expect.objectContaining({ createdBy: 'gone-connector' }),
+      undefined,
+      ORG_ID
     );
-    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(ORG_OWNER);
-    expect(resolveOpenAiChatGptAccessToken).not.toHaveBeenCalledWith(SHARED_OWNER);
+    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(
+      ORG_OWNER,
+      expect.any(Object),
+      expect.any(Number)
+    );
+    expect(
+      jest.mocked(resolveOpenAiChatGptAccessToken).mock.calls.map(([owner]) => owner)
+    ).not.toContainEqual(SHARED_OWNER);
   });
 
   it('reports the connector as gone when the caller has no own connection to serve instead', async () => {
@@ -1931,7 +2357,11 @@ describe('shared-services routing', () => {
     );
 
     expect(result?.kind).toBe('provider');
-    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(SHARED_OWNER);
+    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(
+      SHARED_OWNER,
+      expect.any(Object),
+      expect.any(Number)
+    );
   });
 
   it('never consults the connector for a member request', async () => {

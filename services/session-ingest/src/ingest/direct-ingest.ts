@@ -2,12 +2,18 @@ import { and, eq } from 'drizzle-orm';
 import { getWorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 
+import {
+  isDurableObjectRetryDeadline,
+  isTransientDurableObjectFailure,
+  isTransientR2Failure,
+} from '@kilocode/worker-utils';
 import { getSessionIngestDO, type IngestResult } from '../dos/SessionIngestDO';
 import { getUserConnectionDO } from '../dos/UserConnectionDO';
 import type { AttentionSignal } from '../dos/session-ingest-attention';
 import type { Env } from '../env';
 import {
   dispatchRemoteSessionAttentionSignal,
+  type ExcerptAttentionSignal,
   isEligibleForRemoteSessionAttention,
 } from '../remote-session-notifications';
 import { dbFailureFields } from '../util/db-failure';
@@ -46,11 +52,13 @@ export type DirectIngestRequest = {
   executionContext?: DirectIngestContext;
 };
 
-export type DirectIngestResponse =
+export type DirectIngestResponse = { headers?: Record<string, string> } & (
   | { status: 200; body: { success: true } }
   | { status: 400; body: { success: false; error: 'malformed_json' } }
   | { status: 404; body: { success: false; error: 'session_not_found' } }
-  | { status: 413; body: { success: false; error: 'payload_too_large' } };
+  | { status: 413; body: { success: false; error: 'payload_too_large' } }
+  | { status: 503; body: { success: false; error: 'Service temporarily unavailable' } }
+);
 
 type LegacyReason =
   | 'gate_config'
@@ -365,10 +373,11 @@ export async function handleDirectIngestRequest(
   // A close is the only record of its turn, and a later close replaces the DO's close row, so
   // the closed-turn write cannot be best-effort. It runs before the response, after the
   // metadata it reads the organization from. The metadata projection stays best-effort, as on
-  // every direct ingest: the DO does not re-emit a committed change on replay, so a fallback
-  // could not restore it. If the turn insert fails, the post-commit tasks still run (their
-  // signals are not re-emitted either) and the batch then goes to the queue, whose consumer
-  // retries the write; the key records each turn once.
+  // every direct ingest: the DO emits extracted metadata on every delivery and Postgres diffs
+  // it against the locked row, so a fallback replay can still converge a failed projection.
+  // Attention signals are not re-emitted for a committed local status transition, so they
+  // dispatch now. If the turn insert fails, the post-commit tasks still run and the batch then
+  // goes to the queue, whose consumer retries the write; the key records each turn once.
   const closedTurns = closedTurnsFromItems(validation.items, request.ingestedAt);
   let closedTurnFailure: { error: unknown } | undefined;
   if (closedTurns.length > 0) {
@@ -458,11 +467,21 @@ async function legacy(
       });
       return { status: 413, body: { success: false, error: 'payload_too_large' } };
     }
+    const failureStage = error instanceof StageAndEnqueueError ? error.stage : 'staging_upload';
+    const outcome = transientFailureOutcome(error);
+    if (outcome !== null) {
+      console.warn({ event: 'direct_ingest_unavailable', stage: failureStage, outcome });
+      return {
+        status: 503,
+        body: { success: false, error: 'Service temporarily unavailable' },
+        headers: { 'cache-control': 'no-store', 'retry-after': '5' },
+      };
+    }
     logEvent('warn', {
       event: 'direct_ingest_legacy',
       ...eventBase(request, options.startedAt, options.metrics),
       reason: options.reason,
-      failureStage: error instanceof StageAndEnqueueError ? error.stage : 'staging_upload',
+      failureStage,
       error: errorMessage(error),
     });
     throw error;
@@ -489,6 +508,16 @@ async function fallbackAfterDirectFailure(
       return { status: 404, body: { success: false, error: 'session_not_found' } };
     }
   } catch (error) {
+    const failureStage = error instanceof StageAndEnqueueError ? error.stage : 'staging_upload';
+    const outcome = transientFailureOutcome(error);
+    if (outcome !== null) {
+      console.warn({ event: 'direct_ingest_unavailable', stage: failureStage, outcome });
+      return {
+        status: 503,
+        body: { success: false, error: 'Service temporarily unavailable' },
+        headers: { 'cache-control': 'no-store', 'retry-after': '5' },
+      };
+    }
     logFallback(request, metrics, startedAt, error, undefined, directError);
     throw error;
   }
@@ -559,7 +588,9 @@ async function runDirectPostCommitTasks(
     (s): s is Extract<AttentionSignal, { kind: 'agent_notification' }> =>
       s.kind === 'agent_notification'
   );
-  const legacySignals = attentionSignals.filter(s => s.kind !== 'agent_notification');
+  const legacySignals = attentionSignals.filter(
+    (s): s is ExcerptAttentionSignal => s.kind !== 'agent_notification'
+  );
 
   // Dispatch legacy signals first, independently of agent_notification. The legacy
   // per-signal catches keep needs_input/completed dispatch best-effort. A thrown
@@ -596,8 +627,6 @@ async function runDirectPostCommitTasks(
                 hasActiveCliSession: () => userConnection.hasActiveCliSession(request.sessionId),
                 sendPush: pushParams =>
                   request.env.NOTIFICATIONS.sendCloudAgentSessionNotification(pushParams),
-                sendAgentSessionNotification: pushParams =>
-                  request.env.NOTIFICATIONS.sendAgentSessionNotification(pushParams),
               }
             );
           } catch (error) {
@@ -744,6 +773,22 @@ function logFallback(
     error: errorMessage(error),
     ...(directError === undefined ? {} : { directError: errorMessage(directError) }),
   });
+}
+
+type TransientFailureOutcome = 'timeout' | 'transient_failure';
+
+function transientFailureOutcome(error: unknown): TransientFailureOutcome | null {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5; depth += 1) {
+    if (current === null || typeof current !== 'object') return null;
+    if (isDurableObjectRetryDeadline(current)) return 'timeout';
+    if (isTransientDurableObjectFailure(current) || isTransientR2Failure(current)) {
+      return 'transient_failure';
+    }
+    if (!('cause' in current)) return null;
+    current = current.cause;
+  }
+  return null;
 }
 
 function unknownMetrics(): DirectIngestMetrics {

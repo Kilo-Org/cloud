@@ -1,4 +1,6 @@
 import {
+  FRESH_ALLOCATION_HEADER,
+  FRESH_ALLOCATION_VERSION,
   RUNTIME_HARNESS_HEADER,
   RUNTIME_INSTRUCTIONS_HEADER,
   RUNTIME_INSTRUCTIONS_VERSION,
@@ -8,12 +10,19 @@ import {
   REVIEW_PUBLICATION_VERSION,
   REVIEW_EXPECTED_HEAD_HEADER,
   REVIEW_EXPECTED_HEAD_VERSION,
+  REVIEW_BASE_BRANCH_HEADER,
+  REVIEW_BASE_BRANCH_VERSION,
   WORKSPACE_CONFIGURATION_HEADER,
   WORKSPACE_CONFIGURATION_VERSION,
   WORKTREE_RUNTIME_HEADER,
   WORKTREE_RUNTIME_VERSION,
 } from '../../../src/shared/control-plane-runtime-contract.js';
-import { CLOUD_WAKEUP_CAPABILITY, CLOUD_WAKEUP_HEADER } from '../../../src/shared/cloud-wakeup.js';
+import {
+  CLOUD_WAKEUP_CAPABILITY,
+  CLOUD_WAKEUP_HEADER,
+  CLOUD_WAKEUP_STATE_CAPABILITY,
+  CLOUD_WAKEUP_STATE_HEADER,
+} from '../../../src/shared/cloud-wakeup.js';
 import {
   KILO_CLI_VERSION_HEADER,
   WRAPPER_VERSION_HEADER,
@@ -24,6 +33,7 @@ import {
   controlPlaneWrapperFrameSchema,
   type ControlPlaneWrapperFrame,
 } from '../../../src/shared/control-plane-protocol.js';
+import { INTEGRATION_WAIT_TIMEOUT_MS } from '../wait-for.js';
 
 export type FakeWrapperConnectInput = {
   sandboxId: string;
@@ -31,13 +41,16 @@ export type FakeWrapperConnectInput = {
   path?: string;
   runtimeContract?: 'legacy' | 'worktree';
   workspaceConfiguration?: boolean;
+  freshAllocation?: boolean;
   runtimeInstructions?: boolean;
   runtimeWebSearch?: boolean;
   /** Advertise review-publication target support on the upgrade. */
   reviewPublication?: boolean;
   /** Advertise review expected-head commit support on the upgrade. */
   reviewExpectedHead?: boolean;
+  reviewBaseBranch?: boolean;
   cloudWakeups?: boolean;
+  cloudWakeupState?: boolean;
   /** Raw `x-kilo-runtime-harness` value, so a test can also send an unknown one. */
   runtimeHarness?: string;
   kiloCliVersion?: string;
@@ -132,6 +145,7 @@ export class FakeWrapper {
         ...(input.workspaceConfiguration
           ? { [WORKSPACE_CONFIGURATION_HEADER]: WORKSPACE_CONFIGURATION_VERSION }
           : {}),
+        ...(input.freshAllocation ? { [FRESH_ALLOCATION_HEADER]: FRESH_ALLOCATION_VERSION } : {}),
         ...(input.runtimeInstructions
           ? { [RUNTIME_INSTRUCTIONS_HEADER]: RUNTIME_INSTRUCTIONS_VERSION }
           : {}),
@@ -144,7 +158,13 @@ export class FakeWrapper {
         ...(input.reviewExpectedHead
           ? { [REVIEW_EXPECTED_HEAD_HEADER]: REVIEW_EXPECTED_HEAD_VERSION }
           : {}),
+        ...(input.reviewBaseBranch
+          ? { [REVIEW_BASE_BRANCH_HEADER]: REVIEW_BASE_BRANCH_VERSION }
+          : {}),
         ...(input.cloudWakeups ? { [CLOUD_WAKEUP_HEADER]: CLOUD_WAKEUP_CAPABILITY } : {}),
+        ...(input.cloudWakeupState
+          ? { [CLOUD_WAKEUP_STATE_HEADER]: CLOUD_WAKEUP_STATE_CAPABILITY }
+          : {}),
         ...(input.runtimeHarness === undefined
           ? {}
           : { [RUNTIME_HARNESS_HEADER]: input.runtimeHarness }),
@@ -195,7 +215,7 @@ export class FakeWrapper {
   }
 
   /** The next frame, or null when the socket closes or the wait times out. */
-  next(timeoutMs = 2_000): Promise<ControlPlaneWrapperFrame | null> {
+  next(timeoutMs = INTEGRATION_WAIT_TIMEOUT_MS): Promise<ControlPlaneWrapperFrame | null> {
     const queued = this.messages.shift();
     if (queued) return Promise.resolve(queued);
     if (this.closeCode !== null) return Promise.resolve(null);
@@ -220,7 +240,7 @@ export class FakeWrapper {
    */
   async nextSkipping(
     skipped: readonly ControlPlaneWrapperFrame['type'][],
-    timeoutMs = 2_000
+    timeoutMs = INTEGRATION_WAIT_TIMEOUT_MS
   ): Promise<ControlPlaneWrapperFrame | null> {
     const deadline = Date.now() + timeoutMs;
     for (;;) {

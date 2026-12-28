@@ -1,7 +1,7 @@
 import 'server-only';
 
 import assert from 'node:assert';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, or, sql } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import { z } from 'zod';
 import {
@@ -21,13 +21,17 @@ import {
   type AuthErrorType,
 } from '@kilocode/web-shared/lib/auth/constants';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
-import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
+import {
+  ORGANIZATION_MANAGE_ROLES,
+  ORGANIZATION_PARENT_ACCESS_ROLES,
+} from '@kilocode/app-shared/organizations';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { effectiveMembershipRole } from '@kilocode/web-shared/routers/organizations/utils';
 import {
   markOpenAiChatGptNotEligible,
   OpenAiChatGptAuthorizationError,
   openAiChatGptPersonalOwner,
+  openAiChatGptSharedServicesOwner,
   saveOpenAiChatGptConnection,
   type OpenAiChatGptOwner,
   type OpenAiChatGptSealingKey,
@@ -37,7 +41,9 @@ import {
   probeOpenAiChatGptEligibility,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/eligibility';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
+import { runAfterResponse } from '@/lib/after-response';
 import type { CreateOrUpdateUserArgs } from '@/lib/user';
+import { openAiChatGptByokPath, openAiChatGptConnectErrorUrl } from './connect';
 
 const warnInSentry = sentryLogger('user.server', 'warning');
 
@@ -85,6 +91,37 @@ export function parseOpenAiProfile(profile: unknown): ParsedOpenAiProfile {
     name: parsedProfile.name?.trim() || parsedProfile.email.split('@')[0],
     image: parsedProfile.picture ?? null,
   };
+}
+
+export type OpenAiChatGptConnectScope = 'shared_services' | undefined;
+
+/**
+ * The organization roles an organization-scoped ChatGPT connect requires.
+ * Shared-services connects are organization settings that only owners and
+ * admins may change; a member-scoped connect needs only membership.
+ */
+export function openAiChatGptConnectRequiredRoles(
+  scope: OpenAiChatGptConnectScope
+): readonly OrganizationRole[] | undefined {
+  return scope === 'shared_services' ? ORGANIZATION_MANAGE_ROLES : undefined;
+}
+
+/**
+ * The server-derived owner for a ChatGPT connect. Callers supply only the
+ * signed linking session's organization and scope, never provider claims.
+ */
+export function openAiChatGptConnectOwner(params: {
+  kiloUserId: string;
+  organizationId?: string | null;
+  chatGptScope?: OpenAiChatGptConnectScope;
+}): OpenAiChatGptOwner {
+  if (params.organizationId && params.chatGptScope === 'shared_services') {
+    return openAiChatGptSharedServicesOwner(params.organizationId);
+  }
+  if (params.organizationId) {
+    return { kiloUserId: params.kiloUserId, organizationId: params.organizationId };
+  }
+  return openAiChatGptPersonalOwner(params.kiloUserId);
 }
 
 export function buildOpenAiAccountInfo(parsed: ParsedOpenAiProfile): CreateOrUpdateUserArgs {
@@ -143,14 +180,6 @@ export async function assertOpenAiOrganizationConnectAuthorized(
     if (!user || isBlockedAccount(user)) return false;
   }
 
-  const [target] = await tx
-    .select({ parentId: organizations.parent_organization_id })
-    .from(organizations)
-    .where(eq(organizations.id, organizationId))
-    .limit(1);
-  if (!target) return false;
-  const parentId = target.parentId;
-  const organizationIds = [...new Set([organizationId, ...(parentId ? [parentId] : [])])].sort();
   const orgRows = await tx
     .select({
       id: organizations.id,
@@ -158,11 +187,25 @@ export async function assertOpenAiOrganizationConnectAuthorized(
       parentId: organizations.parent_organization_id,
     })
     .from(organizations)
-    .where(inArray(organizations.id, organizationIds))
+    .where(
+      or(
+        eq(organizations.id, organizationId),
+        sql`${organizations.id} = (select parent_organization_id from organizations where id = ${organizationId})`
+      )
+    )
     .orderBy(organizations.id)
     .for('share');
   const targetRow = orgRows.find(row => row.id === organizationId);
-  if (!targetRow || targetRow.deletedAt !== null || targetRow.parentId !== parentId) return false;
+  if (!targetRow || targetRow.deletedAt !== null) return false;
+  const parentId = targetRow.parentId;
+  const parentRow = parentId ? orgRows.find(row => row.id === parentId) : undefined;
+  // The target's parent was changed between building the query snapshot and
+  // locking the rows, so the parent row we locked is no longer the live parent.
+  if (parentId && !parentRow) return false;
+  const liveParentId = parentRow && parentRow.deletedAt === null ? parentId : null;
+  const membershipOrganizationIds = liveParentId
+    ? [organizationId, liveParentId]
+    : [organizationId];
 
   const membershipRows = await tx
     .select({
@@ -171,7 +214,13 @@ export async function assertOpenAiOrganizationConnectAuthorized(
       role: organization_memberships.role,
     })
     .from(organization_memberships)
-    .where(eq(organization_memberships.kilo_user_id, userId))
+    .where(
+      and(
+        eq(organization_memberships.kilo_user_id, userId),
+        inArray(organization_memberships.organization_id, membershipOrganizationIds)
+      )
+    )
+    .orderBy(organization_memberships.id)
     .for('share');
 
   if (providerAccountId) {
@@ -188,17 +237,14 @@ export async function assertOpenAiOrganizationConnectAuthorized(
     if (foreignOwner && foreignOwner.kiloUserId !== userId) return false;
   }
 
-  const rows = await loadEffectiveMembershipRows(userId, organizationId, tx);
-  if (effectiveMembershipRole(rows, requiredRoles) === null) return false;
-  if (parentId) {
-    const admittedDirectly = membershipRows.some(
-      row =>
-        row.organizationId === organizationId &&
-        (requiredRoles === undefined || (requiredRoles as readonly string[]).includes(row.role))
-    );
-    const parentRow = orgRows.find(row => row.id === parentId);
-    if (!admittedDirectly && (!parentRow || parentRow.deletedAt !== null)) return false;
-  }
+  const effectiveRows = membershipRows.filter(
+    row =>
+      row.organizationId === organizationId ||
+      (liveParentId !== null &&
+        row.organizationId === liveParentId &&
+        (ORGANIZATION_PARENT_ACCESS_ROLES as readonly string[]).includes(row.role))
+  );
+  if (effectiveMembershipRole(effectiveRows, requiredRoles) === null) return false;
   return true;
 }
 
@@ -226,8 +272,7 @@ export async function saveOpenAiChatGptConnectionInCallback(
   const email = profile?.email;
   const owner: OpenAiChatGptOwner = scopedOwner ?? openAiChatGptPersonalOwner(userId);
   const organizationId = owner.organizationId;
-  const requiredRoles =
-    owner.scope === 'shared_services' ? (['owner', 'admin'] as const) : undefined;
+  const requiredRoles = openAiChatGptConnectRequiredRoles(owner.scope);
   const { credentialKeyId } = await saveOpenAiChatGptConnection(
     owner,
     {
@@ -271,13 +316,21 @@ export async function probeAndMarkOpenAiChatGptEligibility(saved: {
   accessToken: string;
   credentialKeyId: string;
 }): Promise<void> {
-  if (!(await probeOpenAiChatGptEligibility(saved.accessToken))) {
-    await markOpenAiChatGptNotEligible(saved.owner, {
-      accessToken: saved.accessToken,
-      credentialKeyId: saved.credentialKeyId,
-      message: OPENAI_CHATGPT_NOT_ELIGIBLE_MESSAGE,
-    });
-  }
+  await runAfterResponse(async () => {
+    try {
+      if (!(await probeOpenAiChatGptEligibility(saved.accessToken))) {
+        await markOpenAiChatGptNotEligible(saved.owner, {
+          accessToken: saved.accessToken,
+          credentialKeyId: saved.credentialKeyId,
+          message: OPENAI_CHATGPT_NOT_ELIGIBLE_MESSAGE,
+        });
+      }
+    } catch (error) {
+      captureException(error, {
+        tags: { operation: 'openai_chatgpt_eligibility_probe' },
+      });
+    }
+  });
 }
 
 export async function persistOpenAiChatGptConnection(
@@ -310,13 +363,18 @@ export async function persistOpenAiChatGptConnection(
 }
 
 /**
- * Where a refused shared-services authorization returns: the organization's
- * BYOK page, whose card renders the `openai_error` code.
+ * Where a refused organization authorization returns: the organization's BYOK
+ * page. The shared-services card reads its own error parameter; unscoped
+ * callers keep the legacy personal parameter.
  */
 export function openAiChatGptConnectFailureUrl(
   organizationId: string,
-  error: AuthErrorType
+  error: AuthErrorType,
+  chatGptScope?: OpenAiChatGptConnectScope
 ): string {
-  const query = new URLSearchParams({ openai_error: error });
-  return `/organizations/${organizationId}/byok?${query.toString()}`;
+  return openAiChatGptConnectErrorUrl(
+    openAiChatGptByokPath(organizationId),
+    error,
+    chatGptScope === 'shared_services' ? 'shared_services' : 'personal'
+  );
 }

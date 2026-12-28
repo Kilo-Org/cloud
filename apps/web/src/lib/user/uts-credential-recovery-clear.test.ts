@@ -4,6 +4,7 @@ import { eq, inArray } from 'drizzle-orm';
 import {
   kilocode_users,
   uts_account_import_outbox,
+  uts_web_authority_intents,
   uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
@@ -44,11 +45,29 @@ afterEach(async () => {
   const ids = fixtureIds.splice(0);
   if (ids.length === 0) return;
   await db.delete(uts_account_import_outbox).where(inArray(uts_account_import_outbox.user_id, ids));
+  await db.delete(uts_web_authority_intents).where(inArray(uts_web_authority_intents.subject, ids));
   await db.delete(uts_web_authority_outbox).where(inArray(uts_web_authority_outbox.subject, ids));
   await db
     .delete(uts_web_authority_versions)
     .where(inArray(uts_web_authority_versions.subject, ids));
 });
+
+async function seedIntent(
+  subject: string,
+  phase: 'reserved' | 'prepared' | 'committed' | 'aborted',
+  recoveryRequired: boolean
+) {
+  await db.insert(uts_web_authority_intents).values({
+    subject,
+    intent_id: randomUUID(),
+    phase,
+    request: {},
+    batch_digest: 'recovery-clear-fixture-digest',
+    lease_id: randomUUID(),
+    due_at: new Date().toISOString(),
+    recovery_required: recoveryRequired,
+  });
+}
 
 describe('clearUtsAccountRecoveryInWeb', () => {
   it('drops the dead events, advances the version and reopens the refused and conflicted imports', async () => {
@@ -321,6 +340,119 @@ describe('clearUtsAccountRecoveryInWeb', () => {
       }),
     ]);
   });
+
+  it('clears a committed recovery-required hold intent for a hold-enrolled subject', async () => {
+    const subject = await insertTestUser(`${randomUUID()}@example.com`);
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'user',
+      subject: subject.id,
+      source_version: 30,
+      hold_required: true,
+    });
+    await seedIntent(subject.id, 'committed', true);
+    const version = await clearUtsAccountRecoveryInWeb(subject.id, { replayed: false });
+    expect(version).toBeGreaterThan(30);
+    expect(
+      await db
+        .select()
+        .from(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, subject.id))
+    ).toEqual([]);
+    expect(
+      await db
+        .select({
+          source_version: uts_web_authority_versions.source_version,
+          hold_required: uts_web_authority_versions.hold_required,
+        })
+        .from(uts_web_authority_versions)
+        .where(eq(uts_web_authority_versions.subject, subject.id))
+    ).toEqual([{ source_version: version, hold_required: true }]);
+    const replay = await clearUtsAccountRecoveryInWeb(subject.id, { replayed: true });
+    expect(replay).toBe(version);
+  });
+
+  it('detects and clears a committed recovery-required hold intent on replay', async () => {
+    const subject = await insertTestUser(`${randomUUID()}@example.com`);
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'user',
+      subject: subject.id,
+      source_version: 40,
+      hold_required: true,
+    });
+    await seedIntent(subject.id, 'committed', true);
+    const version = await clearUtsAccountRecoveryInWeb(subject.id, { replayed: true });
+    expect(version).toBeGreaterThan(40);
+    expect(
+      await db
+        .select()
+        .from(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, subject.id))
+    ).toEqual([]);
+  });
+
+  it('re-enforces an access_block revoke for a blocked hold-enrolled subject', async () => {
+    const subject = await insertTestUser(`${randomUUID()}@example.com`);
+    await db
+      .update(kilocode_users)
+      .set({ blocked_at: new Date().toISOString(), blocked_reason: 'abuse' })
+      .where(eq(kilocode_users.id, subject.id));
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'user',
+      subject: subject.id,
+      source_version: 50,
+      hold_required: true,
+    });
+    await seedIntent(subject.id, 'committed', true);
+    const version = await clearUtsAccountRecoveryInWeb(subject.id, { replayed: false });
+    expect(version).toBeGreaterThan(50);
+    expect(
+      await db
+        .select()
+        .from(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, subject.id))
+    ).toEqual([
+      expect.objectContaining({
+        kind: 'revoke',
+        source_version: version,
+        body: { actor: 'system:credential-recovery-clear', reason: 'access_block' },
+      }),
+    ]);
+    expect(
+      await db
+        .select({ hold_required: uts_web_authority_versions.hold_required })
+        .from(uts_web_authority_versions)
+        .where(eq(uts_web_authority_versions.subject, subject.id))
+    ).toEqual([{ hold_required: true }]);
+  });
+
+  it.each([false, true])(
+    'fails closed when a non-quarantined intent remains (replayed: %s)',
+    async replayed => {
+      const subject = await insertTestUser(`${randomUUID()}@example.com`);
+      await db.insert(uts_web_authority_versions).values({
+        stream: 'user',
+        subject: subject.id,
+        source_version: 60,
+        hold_required: true,
+      });
+      await seedIntent(subject.id, 'prepared', true);
+      await expect(clearUtsAccountRecoveryInWeb(subject.id, { replayed })).rejects.toThrow(
+        /Unresolved Web authority intent/
+      );
+      expect(
+        await db
+          .select({ version: uts_web_authority_versions.source_version })
+          .from(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, subject.id))
+      ).toEqual([{ version: 60 }]);
+      expect(
+        await db
+          .select({ phase: uts_web_authority_intents.phase })
+          .from(uts_web_authority_intents)
+          .where(eq(uts_web_authority_intents.subject, subject.id))
+      ).toEqual([{ phase: 'prepared' }]);
+    }
+  );
 
   it('is a no-op on replay: no version bump and no rescheduled import', async () => {
     const subject = await insertTestUser(`${randomUUID()}@example.com`);

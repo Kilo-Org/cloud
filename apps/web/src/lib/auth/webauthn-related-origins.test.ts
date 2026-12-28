@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { NextRequest } from 'next/server';
 import type * as RouteModule from '@/app/.well-known/webauthn/route';
 import { type RelatedOriginsInput, webAuthnRelatedOrigins } from './webauthn-related-origins';
@@ -7,7 +8,7 @@ jest.mock('@kilocode/web-shared/lib/constants', () => ({ APP_URL: 'https://app.k
 
 // This repo's transform does not hoist `jest.mock` above the static imports, so the route, which
 // reads the mocked `APP_URL`, is required here.
-const { GET } = jest.requireActual<typeof RouteModule>('@/app/.well-known/webauthn/route');
+const { GET, OPTIONS } = jest.requireActual<typeof RouteModule>('@/app/.well-known/webauthn/route');
 
 // The production UTS relying-party configuration (`services/uts/wrangler.jsonc`): its
 // `WEBAUTHN_RP_ID` is the app host, and its `WEBAUTHN_ORIGINS` is the issuer origin. Staging UTS
@@ -30,7 +31,10 @@ const staging: RelatedOriginsInput = {
 
 describe('webAuthnRelatedOrigins', () => {
   test('production lists exactly its own UTS origin', () => {
-    expect(webAuthnRelatedOrigins(production)).toEqual({ origins: [UTS_PRODUCTION.origin] });
+    expect(UTS_ENDPOINTS.production.issuer).toBe(UTS_PRODUCTION.origin);
+    expect(webAuthnRelatedOrigins(production)).toEqual({
+      origins: [UTS_ENDPOINTS.production.issuer],
+    });
     expect(production.requestHost).toBe(UTS_PRODUCTION.rpId);
   });
 
@@ -138,6 +142,10 @@ describe('GET /.well-known/webauthn', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')?.split(';')[0]).toBe('application/json');
     expect(response.headers.get('cache-control')).toBe('public, max-age=300');
+    expect(response.headers.get('access-control-allow-origin')).toBe('*');
+    expect(response.headers.get('access-control-allow-methods')).toBe('GET, OPTIONS');
+    expect(response.headers.get('cross-origin-resource-policy')).toBe('cross-origin');
+    expect(response.headers.get('access-control-allow-credentials')).toBeNull();
     expect(await response.text()).toBe('{"origins":["https://uts.kiloapps.io"]}');
   });
 
@@ -146,6 +154,23 @@ describe('GET /.well-known/webauthn', () => {
 
     expect(response.status).toBe(404);
     expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('access-control-allow-origin')).toBe('*');
+    expect(response.headers.get('access-control-allow-methods')).toBe('GET, OPTIONS');
+    expect(response.headers.get('cross-origin-resource-policy')).toBe('cross-origin');
+    expect(await response.text()).toBe('');
+  });
+
+  test('answers OPTIONS preflight with 204 and CORS headers', async () => {
+    const response = OPTIONS();
+
+    expect(response.status).toBe(204);
+    expect(response.headers.get('access-control-allow-origin')).toBe('*');
+    expect(response.headers.get('access-control-allow-methods')).toBe('GET, OPTIONS');
+    expect(response.headers.get('access-control-allow-headers')).toBe('Accept');
+    expect(response.headers.get('access-control-max-age')).toBe('86400');
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('cross-origin-resource-policy')).toBe('cross-origin');
+    expect(response.headers.get('access-control-allow-credentials')).toBeNull();
     expect(await response.text()).toBe('');
   });
 
@@ -161,6 +186,9 @@ describe('GET /.well-known/webauthn', () => {
 
     expect(response.status).toBe(404);
     expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('access-control-allow-origin')).toBe('*');
+    expect(response.headers.get('access-control-allow-methods')).toBe('GET, OPTIONS');
+    expect(response.headers.get('cross-origin-resource-policy')).toBe('cross-origin');
     expect(await response.text()).toBe('');
   });
 });

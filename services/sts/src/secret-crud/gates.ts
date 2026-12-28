@@ -3,7 +3,9 @@ import {
   type SecretChangeOperation,
   type SecretCrudRefusalReason,
 } from '@kilocode/sts-contracts';
+import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import type { ManagerEntry } from '../infisical/client';
+import { hasSecretReferenceSyntax } from '../infisical/reference';
 import { bundleFolder, SHARED_FOLDER_PATH, type Policy } from '../policy/schema';
 
 /**
@@ -24,11 +26,16 @@ export function isReservedSharedFolder(folder: string): boolean {
   return folder === SHARED_FOLDER_PATH;
 }
 
-/** Whether `policy` declares `key` as a granted secret name or an approved alias name/target. */
-function declares(policy: Policy, key: string): boolean {
-  if (policy.secrets.includes(key)) return true;
+/**
+ * Whether `policy` references `key` in `/shared`: an approved alias TARGET, or an unaliased
+ * granted secret name (never an own-folder alias NAME, which resolves to its alias target rather
+ * than `/shared/<aliasName>`).
+ */
+function declaresShared(policy: Policy, key: string): boolean {
   const aliases = policy.aliases ?? {};
-  return Object.hasOwn(aliases, key) || Object.values(aliases).includes(key);
+  if (Object.values(aliases).includes(key)) return true;
+  if (Object.hasOwn(aliases, key)) return false;
+  return policy.secrets.includes(key);
 }
 
 /** The one production policy whose own folder is exactly `folder`, or undefined. */
@@ -50,7 +57,9 @@ export function checkProductionWriteTarget(
   if (isReservedSharedFolder(folder)) return { ok: false, reason: 'folder_not_canonical_owner' };
   if (isMintingFolder(folder)) return { ok: false, reason: 'minting_folder_blocked' };
   if (folder === '/shared') {
-    return policies.some(policy => declares(policy, key) && !policy.localOnlySecrets?.includes(key))
+    return policies.some(
+      policy => declaresShared(policy, key) && !policy.localOnlySecrets?.includes(key)
+    )
       ? OK
       : { ok: false, reason: 'undeclared_in_production_policy' };
   }
@@ -77,7 +86,7 @@ export function checkZeroPolicyRefs(
   // policy: zero references can never be proven, with or without a current member policy.
   if (isReservedSharedFolder(folder)) return { ok: false, reason: 'still_referenced_in_policy' };
   if (folder === '/shared') {
-    return policies.some(policy => declares(policy, key))
+    return policies.some(policy => declaresShared(policy, key))
       ? { ok: false, reason: 'still_referenced_in_policy' }
       : OK;
   }
@@ -96,8 +105,8 @@ export function checkZeroPolicyRefs(
  * reference into the target); the folder segments are normalized the way Infisical's
  * `path.posix.join` normalizes them, so `${production..shared.KEY}` and
  * `${production.workloads..web.KEY}` name `/shared` and `/workloads/web`. The bare forms
- * (`${<key>}`, `${<folder>/<key>}`, `${<folder>.<key>}`) name a secret of the entry's own
- * folder, so they count when the entry sits in the target environment; with
+ * (`${<key>}`, `${<folder>/<key>}`, `${<folder>.<key>}`, with or without the folder's leading
+ * slash) name no environment, so they count when the entry sits in the target environment; with
  * `relativeToTargetFolder` they also count in any environment, for a folder the delete scan
  * proved imports the target folder. Any mention counts: deletion must be safe even where a
  * reference would currently be refused at serve time.
@@ -125,24 +134,22 @@ export function valueReferencesSecret(params: {
   ) {
     return false;
   }
-  if (!entry.value.includes('${')) return false;
-  if (entryEnvironmentSlug === targetEnvironmentSlug || relativeToTargetFolder) {
-    const needles = [
-      `\${${targetKey}}`,
-      `\${${targetFolder}/${targetKey}}`,
-      `\${${targetFolder}.${targetKey}}`,
-    ];
-    if (needles.some(needle => entry.value.includes(needle))) return true;
-  }
+  if (!hasSecretReferenceSyntax(entry.value)) return false;
+  const bareFormsCount = entryEnvironmentSlug === targetEnvironmentSlug || relativeToTargetFolder;
+  const targetFolderSegments = targetFolder.split(/[./]/).filter(Boolean).join('/');
   // `[^{}]*` never spans a `${`, so an unclosed earlier reference cannot swallow a later
   // valid one.
   for (const match of entry.value.matchAll(/\$\{([^{}]*)\}/g)) {
     const token = match[1];
-    if (
-      (entryEnvironmentSlug === targetEnvironmentSlug || relativeToTargetFolder) &&
-      token === targetKey
-    ) {
-      return true;
+    if (bareFormsCount) {
+      const segments = token.split(/[./\\]/);
+      const bareFolder = segments.slice(0, -1).filter(Boolean).join('/');
+      if (
+        segments.at(-1) === targetKey &&
+        (bareFolder === '' || bareFolder === targetFolderSegments)
+      ) {
+        return true;
+      }
     }
     if (!token.startsWith(`${targetEnvironmentSlug}.`)) continue;
     const rawSegments = token.slice(targetEnvironmentSlug.length + 1).split('.');
@@ -205,11 +212,6 @@ export function checkProductionValue(
 ): GateResult {
   if (params.value.includes('${')) return { ok: false, reason: 'reference_not_allowed' };
   return checkLiteralWriteTarget(policies, params.folder, params.key);
-}
-
-export async function sha256Hex(value: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
-  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
 /**

@@ -1,15 +1,28 @@
-/* eslint-disable jest/no-hooks, promise/prefer-await-to-callbacks, require-await, typescript/no-unsafe-type-assertion, typescript/require-await, unicorn/no-useless-undefined, vitest/no-conditional-in-test, vitest/no-hooks, vitest/prefer-describe-function-title, vitest/require-top-level-describe -- The fixture mocks stand in for the store modules and each test drives one retirement pass. */
+/* eslint-disable jest/no-hooks, max-lines, no-await-in-loop, no-continue, no-unmodified-loop-condition, promise/always-return, promise/avoid-new, promise/no-multiple-resolved, promise/prefer-await-to-callbacks, promise/prefer-await-to-then, require-await, typescript/no-unsafe-type-assertion, typescript/require-await, unicorn/no-useless-undefined, vitest/max-expects, vitest/no-conditional-in-test, vitest/no-hooks, vitest/prefer-describe-function-title, vitest/require-top-level-describe -- The fixture mocks stand in for the store modules and each test drives one retirement pass. */
 import { UTS_REFRESH_TOKEN_PREFIX } from '@kilocode/uts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ACCOUNT_STORES_LOCK } from './account-lifecycle';
 import type { MintedTokens, authorize, generateDeviceKey, mintTokens } from './uts-auth-wire';
+import { UtsAuthError } from './uts-auth-wire';
 import type {
   deleteOrgRecord,
   listOrgSessions,
   listRetiringOrgSessions,
+  moveOrgSessionToRetiring,
   readOrgSession,
   writeOrgSession,
+  writeRetiringOrgSession,
 } from './uts-org-session-store';
-import { revokeRetiredUtsOrgSessions, signInUtsOrg } from './uts-org-session';
+import { orgRecordKey, orgSessionChanges, utsOrgSessionStore } from './uts-org-session-store';
+import {
+  checkUtsOrgSession,
+  retireUtsOrgSessions,
+  revokeRetiredUtsOrgSessions,
+  signInUtsOrg,
+  utsOrgAccessToken,
+} from './uts-org-session';
+import type { ExtensionUtsScope } from './uts-scopes';
+import { EXTENSION_ORG_AGENT_SCOPES, EXTENSION_UTS_SCOPES } from './uts-scopes';
 import type { readSession } from './uts-session-store';
 import { UTS_TARGETS } from './uts-target';
 
@@ -17,8 +30,10 @@ const store = vi.hoisted(() => ({
   deleteOrgRecord: vi.fn<typeof deleteOrgRecord>(),
   listOrgSessions: vi.fn<typeof listOrgSessions>(),
   listRetiringOrgSessions: vi.fn<typeof listRetiringOrgSessions>(),
+  moveOrgSessionToRetiring: vi.fn<typeof moveOrgSessionToRetiring>(),
   readOrgSession: vi.fn<typeof readOrgSession>(),
   writeOrgSession: vi.fn<typeof writeOrgSession>(),
+  writeRetiringOrgSession: vi.fn<typeof writeRetiringOrgSession>(),
 }));
 vi.mock(import('./uts-org-session-store'), async original => ({ ...(await original()), ...store }));
 
@@ -37,10 +52,31 @@ vi.mock(import('./uts-session-store'), async original => ({
   ...sessionStore,
 }));
 
+type LockMode = 'exclusive' | 'shared';
+interface LockOptions {
+  readonly mode?: LockMode;
+  readonly signal?: AbortSignal;
+}
+interface LockEntry {
+  readonly cleanup: () => void;
+  readonly mode: LockMode;
+  readonly reject: (reason: Error) => void;
+  readonly resolve: (value: unknown) => void;
+  readonly signal: AbortSignal;
+  readonly work: () => Promise<unknown>;
+}
+
 const harness = vi.hoisted(() => ({
+  activeLocks: new Map<string, { readers: number; writer: boolean }>(),
   deleteSawLock: [] as boolean[],
+  fetchSawAccountLock: [] as boolean[],
   fetchSawLock: [] as boolean[],
+  lockCounts: new Map<string, number>(),
   locks: new Set<string>(),
+  mintSawAccountLock: [] as boolean[],
+  mintSawLock: [] as boolean[],
+  queues: new Map<string, LockEntry[]>(),
+  scheduled: new Set<string>(),
 }));
 
 const { production } = UTS_TARGETS;
@@ -48,23 +84,183 @@ const env = production.environment;
 const accountId = 'synthetic-account';
 const storeLock = `kilo-uts-org-${env}`;
 
-Object.defineProperty(navigator, 'locks', {
-  configurable: true,
-  value: {
-    request: async (name: string, callback: () => Promise<unknown>) => {
-      harness.locks.add(name);
-      try {
-        return await callback();
-      } finally {
-        harness.locks.delete(name);
-      }
-    },
-  },
-});
+function markLockHeld(name: string): void {
+  harness.locks.add(name);
+  harness.lockCounts.set(name, (harness.lockCounts.get(name) ?? 0) + 1);
+}
 
-function activeRecord(organizationId: string, refreshToken: string) {
+function markLockReleased(name: string): void {
+  const remaining = (harness.lockCounts.get(name) ?? 0) - 1;
+  if (remaining > 0) {
+    harness.lockCounts.set(name, remaining);
+    return;
+  }
+  harness.lockCounts.delete(name);
+  harness.locks.delete(name);
+}
+
+function canGrantLock(name: string, mode: LockMode): boolean {
+  const state = harness.activeLocks.get(name);
+  if (state === undefined) {
+    return true;
+  }
+  return mode === 'shared' ? !state.writer : !state.writer && state.readers === 0;
+}
+
+function releaseLock(name: string, mode: LockMode): void {
+  const state = harness.activeLocks.get(name);
+  if (state === undefined) {
+    return;
+  }
+  if (mode === 'shared') {
+    state.readers -= 1;
+  } else {
+    state.writer = false;
+  }
+  if (state.readers === 0 && !state.writer) {
+    harness.activeLocks.delete(name);
+  }
+  markLockReleased(name);
+}
+
+function scheduleLockFlush(name: string): void {
+  if (harness.scheduled.has(name)) {
+    return;
+  }
+  const queue = harness.queues.get(name);
+  if (queue === undefined || queue.length === 0) {
+    harness.queues.delete(name);
+    return;
+  }
+  harness.scheduled.add(name);
+  queueMicrotask(() => {
+    harness.scheduled.delete(name);
+    flushQueuedLocks(name);
+  });
+}
+
+function flushQueuedLocks(name: string): void {
+  const queue = harness.queues.get(name);
+  if (queue === undefined) {
+    return;
+  }
+  while (queue.length > 0) {
+    const [entry] = queue;
+    if (entry === undefined) {
+      break;
+    }
+    if (entry.signal.aborted) {
+      queue.shift();
+      entry.reject(
+        entry.signal.reason instanceof Error ? entry.signal.reason : new Error('aborted')
+      );
+      continue;
+    }
+    if (!canGrantLock(name, entry.mode)) {
+      break;
+    }
+    queue.shift();
+    entry.cleanup();
+    const state = harness.activeLocks.get(name) ?? { readers: 0, writer: false };
+    if (entry.mode === 'shared') {
+      state.readers += 1;
+    } else {
+      state.writer = true;
+    }
+    harness.activeLocks.set(name, state);
+    markLockHeld(name);
+    // eslint-disable-next-line init-declarations -- assigned by the work call before use.
+    let result: Promise<unknown>;
+    try {
+      result = Promise.resolve(entry.work());
+    } catch (error) {
+      releaseLock(name, entry.mode);
+      entry.reject(error instanceof Error ? error : new Error(String(error)));
+      continue;
+    }
+    void result.then(
+      value => {
+        releaseLock(name, entry.mode);
+        entry.resolve(value);
+        scheduleLockFlush(name);
+      },
+      error => {
+        releaseLock(name, entry.mode);
+        entry.reject(error instanceof Error ? error : new Error(String(error)));
+        scheduleLockFlush(name);
+      }
+    );
+  }
+  if (queue.length === 0) {
+    harness.queues.delete(name);
+  }
+}
+
+function requestLock(
+  name: string,
+  input: LockOptions | (() => Promise<unknown>),
+  work?: () => Promise<unknown>
+): Promise<unknown> {
+  const callback = typeof input === 'function' ? input : work;
+  if (callback === undefined) {
+    throw new Error('Expected a lock function');
+  }
+  const mode: LockMode = typeof input === 'function' ? 'exclusive' : (input.mode ?? 'exclusive');
+  const signal =
+    typeof input === 'function'
+      ? new AbortController().signal
+      : (input.signal ?? new AbortController().signal);
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason instanceof Error ? signal.reason : new Error('aborted'));
+      return;
+    }
+    function onAbort(): void {
+      const queue = harness.queues.get(name);
+      const index = queue?.indexOf(entry) ?? -1;
+      if (index === -1) {
+        return;
+      }
+      queue?.splice(index, 1);
+      entry.reject(signal.reason instanceof Error ? signal.reason : new Error('aborted'));
+      scheduleLockFlush(name);
+    }
+    const cleanup = (): void => {
+      signal.removeEventListener('abort', onAbort);
+    };
+    const entry: LockEntry = {
+      cleanup,
+      mode,
+      reject: reason => {
+        cleanup();
+        reject(reason);
+      },
+      resolve: value => {
+        cleanup();
+        resolve(value);
+      },
+      signal,
+      work: callback,
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    const queue = harness.queues.get(name) ?? [];
+    queue.push(entry);
+    harness.queues.set(name, queue);
+    scheduleLockFlush(name);
+  });
+}
+
+Object.defineProperty(navigator, 'locks', { configurable: true, value: { request: requestLock } });
+
+// eslint-disable-next-line max-params -- organization, token, grant and subject are separate fixture inputs.
+function activeRecord(
+  organizationId: string,
+  refreshToken: string,
+  grantId = 'live-grant',
+  subject = accountId
+) {
   return {
-    account: { grantId: 'live-grant', subject: accountId },
+    account: { grantId, subject },
     keys: {} as CryptoKeyPair,
     kind: 'active' as const,
     organizationId,
@@ -82,10 +278,36 @@ function revokingRecord(organizationId: string, refreshToken: string) {
   };
 }
 
+// eslint-disable-next-line max-params -- grant, scopes, token prefix and optional refresh token are separate inputs.
+function mintedResult(
+  grantId: string,
+  scopes: readonly ExtensionUtsScope[],
+  tokenPrefix: string,
+  refreshToken?: string
+): MintedTokens {
+  const expiresAt = Date.now() + 600_000;
+  const tokens = new Map<ExtensionUtsScope, { expiresAt: number; token: string }>();
+  for (const [index, item] of scopes.entries()) {
+    tokens.set(item, { expiresAt, token: `${tokenPrefix}-${String(index)}` });
+  }
+  return {
+    account: { expiresAt, grantId, subject: accountId },
+    refreshToken,
+    tokens,
+  };
+}
+
 beforeEach(() => {
+  harness.activeLocks.clear();
   harness.deleteSawLock = [];
+  harness.fetchSawAccountLock = [];
   harness.fetchSawLock = [];
+  harness.lockCounts.clear();
   harness.locks.clear();
+  harness.mintSawAccountLock = [];
+  harness.mintSawLock = [];
+  harness.queues.clear();
+  harness.scheduled.clear();
   store.deleteOrgRecord.mockReset();
   store.deleteOrgRecord.mockImplementation(async () => {
     harness.deleteSawLock.push(harness.locks.has(storeLock));
@@ -94,10 +316,14 @@ beforeEach(() => {
   store.listOrgSessions.mockResolvedValue([]);
   store.listRetiringOrgSessions.mockReset();
   store.listRetiringOrgSessions.mockResolvedValue([]);
+  store.moveOrgSessionToRetiring.mockReset();
+  store.moveOrgSessionToRetiring.mockResolvedValue(undefined);
   store.readOrgSession.mockReset();
   store.readOrgSession.mockResolvedValue(undefined);
   store.writeOrgSession.mockReset();
   store.writeOrgSession.mockResolvedValue(undefined);
+  store.writeRetiringOrgSession.mockReset();
+  store.writeRetiringOrgSession.mockResolvedValue(undefined);
   authWire.authorize.mockReset();
   authWire.generateDeviceKey.mockReset();
   authWire.mintTokens.mockReset();
@@ -110,20 +336,22 @@ afterEach(() => {
 
 describe('revokeRetiredUtsOrgSessions', () => {
   it('revokes only retired records at retiring keys and holds the store lock only locally', async () => {
+    const retired = {
+      key: `${accountId}:org-live:revoking:retired-grant`,
+      record: revokingRecord('org-live', 'retired-token'),
+    };
     store.listOrgSessions.mockResolvedValue([
       {
         key: `${accountId}:org-active`,
         record: activeRecord('org-active', 'live-token'),
       },
-      {
-        key: `${accountId}:org-live:revoking:retired-grant`,
-        record: revokingRecord('org-live', 'retired-token'),
-      },
+      retired,
       {
         key: `${accountId}:org-active`,
         record: revokingRecord('org-active', 'live-slot-token'),
       },
     ]);
+    store.listRetiringOrgSessions.mockResolvedValue([retired]);
     const revoked: string[] = [];
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = input instanceof Request ? input : new Request(input, init);
@@ -143,16 +371,16 @@ describe('revokeRetiredUtsOrgSessions', () => {
   });
 
   it('keeps a retiring record whose revocation fails and still deletes the successful ones', async () => {
-    store.listOrgSessions.mockResolvedValue([
-      {
-        key: `${accountId}:org-a:revoking:retired-grant`,
-        record: revokingRecord('org-a', 'failing-token'),
-      },
-      {
-        key: `${accountId}:org-b:revoking:retired-grant`,
-        record: revokingRecord('org-b', 'succeeding-token'),
-      },
-    ]);
+    const failing = {
+      key: `${accountId}:org-a:revoking:retired-grant`,
+      record: revokingRecord('org-a', 'failing-token'),
+    };
+    const succeeding = {
+      key: `${accountId}:org-b:revoking:retired-grant`,
+      record: revokingRecord('org-b', 'succeeding-token'),
+    };
+    store.listOrgSessions.mockResolvedValue([failing, succeeding]);
+    store.listRetiringOrgSessions.mockResolvedValue([failing, succeeding]);
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = input instanceof Request ? input : new Request(input, init);
       const token = new URLSearchParams(await request.text()).get('token');
@@ -178,8 +406,15 @@ describe('revokeRetiredUtsOrgSessions', () => {
     const retiredToken = `${UTS_REFRESH_TOKEN_PREFIX}${'A'.repeat(65)}`;
     const personalGrantId = 'personal-grant';
     const retiring = { key: retiringKey, record: revokingRecord(organizationId, retiredToken) };
+    let live: ReturnType<typeof activeRecord> | undefined = undefined;
     store.listOrgSessions.mockResolvedValue([retiring]);
     store.listRetiringOrgSessions.mockResolvedValue([retiring]);
+    store.readOrgSession.mockImplementation(async () => live);
+    store.writeOrgSession.mockImplementation(async (_environment, _identity, record) => {
+      if (record?.kind === 'active') {
+        live = record;
+      }
+    });
     sessionStore.readSession.mockResolvedValue({
       account: { grantId: personalGrantId, subject: accountId },
       keys: {} as CryptoKeyPair,
@@ -237,5 +472,627 @@ describe('revokeRetiredUtsOrgSessions', () => {
       expect.objectContaining({ kind: 'active', organizationId }),
       expect.anything()
     );
+  });
+});
+
+const syntheticId = (sequence: number): string =>
+  `00000000-0000-4000-8000-${String(sequence).padStart(12, '0')}`;
+const refreshTokenFor = (letter: string): string =>
+  `${UTS_REFRESH_TOKEN_PREFIX}${letter.repeat(65)}`;
+
+describe('utsOrgAccessToken', () => {
+  const scopeA = EXTENSION_UTS_SCOPES.gatewayInference;
+  const scopeB = EXTENSION_UTS_SCOPES.cloudAgentRead;
+
+  it('mints without holding the store lock and lets another organization mint in parallel', async () => {
+    const grant = syntheticId(1);
+    const orgA = syntheticId(3);
+    const orgB = syntheticId(4);
+    const expected = { grantId: grant, subject: accountId };
+    store.readOrgSession.mockImplementation((_environment, _account, organizationId) =>
+      Promise.resolve(activeRecord(organizationId, refreshTokenFor('E'), grant))
+    );
+    const releaseFirst = Promise.withResolvers<MintedTokens>();
+    const firstStarted = Promise.withResolvers<void>();
+    let firstPending = true;
+    let secondStartedWhileFirstPending = false;
+    let calls = 0;
+    authWire.mintTokens.mockImplementation(async (_target, _keys, options) => {
+      calls += 1;
+      harness.mintSawLock.push(harness.locks.has(storeLock));
+      harness.mintSawAccountLock.push(harness.locks.has(ACCOUNT_STORES_LOCK));
+      if (options.organizationId === orgA) {
+        firstStarted.resolve();
+        try {
+          return await releaseFirst.promise;
+        } finally {
+          firstPending = false;
+        }
+      }
+      secondStartedWhileFirstPending = firstPending;
+      return mintedResult(grant, options.scopes, 'peer');
+    });
+
+    const first = utsOrgAccessToken(
+      production,
+      accountId,
+      orgA,
+      scopeA,
+      expected,
+      new AbortController().signal
+    );
+    await firstStarted.promise;
+    const second = utsOrgAccessToken(
+      production,
+      accountId,
+      orgB,
+      scopeB,
+      expected,
+      new AbortController().signal
+    );
+    let secondSettled = false;
+    void second.then(
+      () => {
+        secondSettled = true;
+      },
+      () => {
+        secondSettled = true;
+      }
+    );
+    for (let attempt = 0; attempt < 100 && !secondSettled; attempt += 1) {
+      await Promise.resolve();
+    }
+    const overlapped = secondStartedWhileFirstPending;
+    releaseFirst.resolve(mintedResult(grant, [scopeA], 'first'));
+    const [firstToken, secondToken] = await Promise.all([first, second]);
+
+    expect(harness.mintSawLock).toStrictEqual([false, false]);
+    expect(harness.mintSawAccountLock).toStrictEqual([false, false]);
+    expect(overlapped).toBe(true);
+    expect(firstToken).toBe('first-0');
+    expect(secondToken).toBe('peer-0');
+    expect(calls).toBe(2);
+  });
+
+  it('serves a cached token while another organization mint is in flight', async () => {
+    const grant = syntheticId(1);
+    const orgA = syntheticId(5);
+    const orgB = syntheticId(6);
+    const expected = { grantId: grant, subject: accountId };
+    store.readOrgSession.mockImplementation((_environment, _account, organizationId) =>
+      Promise.resolve(activeRecord(organizationId, refreshTokenFor('F'), grant))
+    );
+    const releaseMint = Promise.withResolvers<MintedTokens>();
+    const mintStarted = Promise.withResolvers<void>();
+    let firstPending = true;
+    authWire.mintTokens.mockImplementation(async (_target, _keys, options) => {
+      if (options.organizationId === orgA) {
+        harness.mintSawLock.push(harness.locks.has(storeLock));
+        harness.mintSawAccountLock.push(harness.locks.has(ACCOUNT_STORES_LOCK));
+        mintStarted.resolve();
+        try {
+          return await releaseMint.promise;
+        } finally {
+          firstPending = false;
+        }
+      }
+      return mintedResult(grant, options.scopes, 'cached');
+    });
+
+    const primed = await utsOrgAccessToken(
+      production,
+      accountId,
+      orgB,
+      scopeB,
+      expected,
+      new AbortController().signal
+    );
+    expect(primed).toBe('cached-0');
+    authWire.mintTokens.mockClear();
+    harness.mintSawLock = [];
+    harness.mintSawAccountLock = [];
+
+    const pendingMint = utsOrgAccessToken(
+      production,
+      accountId,
+      orgA,
+      scopeA,
+      expected,
+      new AbortController().signal
+    );
+    await mintStarted.promise;
+    let cacheResolved = false;
+    const cacheHit = utsOrgAccessToken(
+      production,
+      accountId,
+      orgB,
+      scopeB,
+      expected,
+      new AbortController().signal
+    ).then(token => {
+      cacheResolved = true;
+      return token;
+    });
+    for (let attempt = 0; attempt < 100 && !cacheResolved; attempt += 1) {
+      await Promise.resolve();
+    }
+    const servedWhilePending = cacheResolved && firstPending;
+    releaseMint.resolve(mintedResult(grant, [scopeA], 'fresh'));
+    const [freshToken, cachedToken] = await Promise.all([pendingMint, cacheHit]);
+
+    expect(harness.mintSawLock).toStrictEqual([false]);
+    expect(harness.mintSawAccountLock).toStrictEqual([false]);
+    expect(servedWhilePending).toBe(true);
+    expect(freshToken).toBe('fresh-0');
+    expect(cachedToken).toBe('cached-0');
+    // eslint-disable-next-line vitest/prefer-called-once -- the installed linter also requires CalledTimes
+    expect(authWire.mintTokens).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects an in-flight mint after retirement without clearing or caching', async () => {
+    const grant = syntheticId(1);
+    const org = syntheticId(7);
+    const refreshToken = refreshTokenFor('G');
+    const expected = { grantId: grant, subject: accountId };
+    let live: ReturnType<typeof activeRecord> | undefined = activeRecord(org, refreshToken, grant);
+    store.readOrgSession.mockImplementation(async () => live);
+    store.listOrgSessions.mockResolvedValue([
+      { key: orgRecordKey(accountId, org), record: activeRecord(org, refreshToken, grant) },
+    ]);
+    store.moveOrgSessionToRetiring.mockImplementation(async () => {
+      live = undefined;
+    });
+    const releaseMint = Promise.withResolvers<MintedTokens>();
+    const mintStarted = Promise.withResolvers<void>();
+    authWire.mintTokens.mockImplementation(async () => {
+      harness.mintSawLock.push(harness.locks.has(storeLock));
+      harness.mintSawAccountLock.push(harness.locks.has(ACCOUNT_STORES_LOCK));
+      mintStarted.resolve();
+      return releaseMint.promise;
+    });
+
+    const pending = utsOrgAccessToken(
+      production,
+      accountId,
+      org,
+      scopeA,
+      expected,
+      new AbortController().signal
+    );
+    await mintStarted.promise;
+    let retired = false;
+    const retirement = retireUtsOrgSessions(production, accountId).then(() => {
+      retired = true;
+    });
+    for (let attempt = 0; attempt < 100 && !retired; attempt += 1) {
+      await Promise.resolve();
+    }
+    const retiredWhileMintPending = retired;
+    releaseMint.resolve(mintedResult(grant, [scopeA], 'stale'));
+    const outcome = await pending.then(
+      token => ({ ok: true as const, token }),
+      (error: unknown) => ({ error, ok: false as const })
+    );
+    await retirement;
+
+    expect(retiredWhileMintPending).toBe(true);
+    expect(outcome).toMatchObject({ error: { reason: 'expired' }, ok: false });
+    expect(harness.mintSawLock).toStrictEqual([false]);
+    expect(harness.mintSawAccountLock).toStrictEqual([false]);
+    expect(store.moveOrgSessionToRetiring).toHaveBeenCalledWith(
+      env,
+      { accountId, organizationId: org },
+      expect.objectContaining({ kind: 'revoking' })
+    );
+    await expect(
+      utsOrgAccessToken(production, accountId, org, scopeA, expected, new AbortController().signal)
+    ).rejects.toMatchObject({ reason: 'expired' });
+    // eslint-disable-next-line vitest/prefer-called-once -- the installed linter also requires CalledTimes
+    expect(authWire.mintTokens).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects an in-flight mint invalidated by another document without clearing the live grant', async () => {
+    const grant = syntheticId(1);
+    const org = syntheticId(8);
+    const expected = { grantId: grant, subject: accountId };
+    store.readOrgSession.mockResolvedValue(activeRecord(org, refreshTokenFor('H'), grant));
+    const releaseMint = Promise.withResolvers<MintedTokens>();
+    const mintStarted = Promise.withResolvers<void>();
+    let calls = 0;
+    authWire.mintTokens.mockImplementation(async (_target, _keys, options) => {
+      calls += 1;
+      harness.mintSawLock.push(harness.locks.has(storeLock));
+      if (calls === 1) {
+        mintStarted.resolve();
+        return releaseMint.promise;
+      }
+      return mintedResult(grant, options.scopes, 'fresh');
+    });
+
+    const pending = utsOrgAccessToken(
+      production,
+      accountId,
+      org,
+      scopeA,
+      expected,
+      new AbortController().signal
+    );
+    await mintStarted.promise;
+    const delivered = Promise.withResolvers<void>();
+    const relay = (): void => {
+      delivered.resolve();
+    };
+    orgSessionChanges(env).addEventListener('message', relay, { once: true });
+    const otherDocument = new BroadcastChannel(utsOrgSessionStore(env));
+    try {
+      // eslint-disable-next-line unicorn/require-post-message-target-origin -- a BroadcastChannel has no target origin.
+      otherDocument.postMessage({ accountId, organizationId: org });
+      await delivered.promise;
+    } finally {
+      orgSessionChanges(env).removeEventListener('message', relay);
+      otherDocument.close();
+    }
+    releaseMint.resolve(mintedResult(grant, [scopeA], 'stale'));
+    const outcome = await pending.then(
+      token => ({ ok: true as const, token }),
+      (error: unknown) => ({ error, ok: false as const })
+    );
+
+    expect(outcome).toMatchObject({ error: { reason: 'expired' }, ok: false });
+    expect(harness.mintSawLock).toStrictEqual([false]);
+    expect(store.writeOrgSession).not.toHaveBeenCalled();
+    const fresh = await utsOrgAccessToken(
+      production,
+      accountId,
+      org,
+      scopeA,
+      expected,
+      new AbortController().signal
+    );
+    expect(fresh).toBe('fresh-0');
+    expect(calls).toBe(2);
+  });
+
+  it('does not clear a replacement grant when an in-flight mint expires', async () => {
+    const grantA = syntheticId(1);
+    const grantB = syntheticId(2);
+    const org = syntheticId(10);
+    let live = activeRecord(org, refreshTokenFor('J'), grantA);
+    store.readOrgSession.mockImplementation(async () => live);
+    const release = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    authWire.mintTokens.mockImplementation(async () => {
+      started.resolve();
+      await release.promise;
+      throw new UtsAuthError('expired');
+    });
+
+    const pending = utsOrgAccessToken(
+      production,
+      accountId,
+      org,
+      scopeA,
+      { grantId: grantA, subject: accountId },
+      new AbortController().signal
+    );
+    await started.promise;
+    live = activeRecord(org, refreshTokenFor('K'), grantB);
+    release.resolve();
+    const outcome = await pending.then(
+      token => ({ ok: true as const, token }),
+      (error: unknown) => ({ error, ok: false as const })
+    );
+
+    expect(outcome).toMatchObject({ error: { reason: 'expired' }, ok: false });
+    expect(store.writeOrgSession).not.toHaveBeenCalled();
+  });
+
+  it('clears the live slot under the store lock when the same grant expires during mint', async () => {
+    const grant = syntheticId(1);
+    const org = syntheticId(11);
+    let live: ReturnType<typeof activeRecord> | undefined = activeRecord(
+      org,
+      refreshTokenFor('L'),
+      grant
+    );
+    const writeSawLock: boolean[] = [];
+    store.readOrgSession.mockImplementation(async () => live);
+    store.writeOrgSession.mockImplementation(async () => {
+      writeSawLock.push(harness.locks.has(storeLock));
+      live = undefined;
+    });
+    const release = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    authWire.mintTokens.mockImplementation(async () => {
+      started.resolve();
+      await release.promise;
+      throw new UtsAuthError('expired');
+    });
+
+    const pending = utsOrgAccessToken(
+      production,
+      accountId,
+      org,
+      scopeA,
+      { grantId: grant, subject: accountId },
+      new AbortController().signal
+    );
+    await started.promise;
+    release.resolve();
+
+    await expect(pending).rejects.toMatchObject({ reason: 'expired' });
+    expect(writeSawLock).toStrictEqual([true]);
+    expect(store.writeOrgSession).toHaveBeenCalledWith(env, { accountId, organizationId: org });
+    await expect(
+      utsOrgAccessToken(
+        production,
+        accountId,
+        org,
+        scopeA,
+        { grantId: grant, subject: accountId },
+        new AbortController().signal
+      )
+    ).rejects.toMatchObject({ reason: 'expired' });
+    // eslint-disable-next-line vitest/prefer-called-once -- the installed linter also requires CalledTimes
+    expect(authWire.mintTokens).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('checkUtsOrgSession', () => {
+  it('does not return or cache a minted grant when the live record was replaced', async () => {
+    const grantA = syntheticId(1);
+    const grantB = syntheticId(2);
+    const org = syntheticId(9);
+    let live = activeRecord(org, refreshTokenFor('M'), grantA);
+    store.readOrgSession.mockImplementation(async () => live);
+    const release = Promise.withResolvers<MintedTokens>();
+    const started = Promise.withResolvers<void>();
+    authWire.mintTokens.mockImplementation(async () => {
+      started.resolve();
+      return release.promise;
+    });
+
+    const pending = checkUtsOrgSession(production, accountId, org, new AbortController().signal);
+    await started.promise;
+    live = activeRecord(org, refreshTokenFor('N'), grantB);
+    release.resolve(mintedResult(grantA, EXTENSION_ORG_AGENT_SCOPES, 'stale'));
+    const status = await pending;
+
+    expect(status).toStrictEqual({ kind: 'signedOut' });
+    live = activeRecord(org, refreshTokenFor('M'), grantA);
+    authWire.mintTokens.mockImplementation(async (_target, _keys, options) =>
+      mintedResult(grantA, options.scopes, 'fresh')
+    );
+    const token = await utsOrgAccessToken(
+      production,
+      accountId,
+      org,
+      EXTENSION_ORG_AGENT_SCOPES[0],
+      { grantId: grantA, subject: accountId },
+      new AbortController().signal
+    );
+    expect(token).toBe('fresh-0');
+  });
+
+  it('recovers a revoking live record with revocation outside the store lock', async () => {
+    const org = syntheticId(12);
+    const token = refreshTokenFor('O');
+    const retired = revokingRecord(org, token);
+    store.readOrgSession.mockResolvedValue(retired);
+    store.listRetiringOrgSessions.mockResolvedValue([
+      { key: `${accountId}:${org}:revoking:retired-grant`, record: retired },
+    ]);
+    const revoked: string[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      revoked.push(new URLSearchParams(await request.text()).get('token') ?? '');
+      harness.fetchSawLock.push(harness.locks.has(storeLock));
+      harness.fetchSawAccountLock.push(harness.locks.has(ACCOUNT_STORES_LOCK));
+      return new Response(null, { status: 200 });
+    });
+
+    const status = await checkUtsOrgSession(
+      production,
+      accountId,
+      org,
+      new AbortController().signal
+    );
+
+    expect(status).toStrictEqual({ kind: 'signedOut' });
+    expect(revoked).toStrictEqual([token]);
+    expect(harness.fetchSawLock).toStrictEqual([false]);
+    expect(harness.fetchSawAccountLock).toStrictEqual([false]);
+    expect(store.moveOrgSessionToRetiring).toHaveBeenCalledWith(
+      env,
+      { accountId, organizationId: org },
+      expect.objectContaining({ grantId: 'retired-grant', kind: 'revoking' })
+    );
+    expect(store.deleteOrgRecord.mock.calls).toStrictEqual([
+      [env, `${accountId}:${org}:revoking:retired-grant`],
+    ]);
+    expect(harness.deleteSawLock).toStrictEqual([true]);
+  });
+});
+
+describe('signInUtsOrg', () => {
+  it('revokes a retiring record during sign-in cleanup without holding a lock', async () => {
+    const org = syntheticId(13);
+    const newGrantId = syntheticId(1);
+    const retiringToken = refreshTokenFor('P');
+    const retiringKey = `${accountId}:${org}:revoking:retired-grant`;
+    let live: ReturnType<typeof activeRecord> | undefined = undefined;
+    store.readOrgSession.mockImplementation(async () => live);
+    store.writeOrgSession.mockImplementation(async (_environment, _identity, record) => {
+      if (record?.kind === 'active') {
+        live = record;
+      }
+    });
+    store.listRetiringOrgSessions.mockResolvedValue([
+      { key: retiringKey, record: revokingRecord(org, retiringToken) },
+    ]);
+    sessionStore.readSession.mockResolvedValue({
+      account: { grantId: syntheticId(2), subject: accountId },
+      keys: {} as CryptoKeyPair,
+      kind: 'active',
+      refreshToken: refreshTokenFor('Q'),
+    });
+    authWire.generateDeviceKey.mockResolvedValue({} as CryptoKeyPair);
+    authWire.authorize.mockResolvedValue({
+      code: 'C'.repeat(43),
+      code_verifier: 'verifier',
+      redirect_uri: 'https://example.test/callback',
+    });
+    authWire.mintTokens.mockResolvedValue(
+      mintedResult(newGrantId, EXTENSION_ORG_AGENT_SCOPES, 'signin', refreshTokenFor('R'))
+    );
+    const revoked: string[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      revoked.push(new URLSearchParams(await request.text()).get('token') ?? '');
+      harness.fetchSawLock.push(harness.locks.has(storeLock));
+      harness.fetchSawAccountLock.push(harness.locks.has(ACCOUNT_STORES_LOCK));
+      return new Response(null, { status: 200 });
+    });
+
+    const status = await signInUtsOrg(
+      production,
+      {} as Parameters<typeof signInUtsOrg>[1],
+      accountId,
+      syntheticId(2),
+      org,
+      new AbortController().signal,
+      () => Promise.resolve(false)
+    );
+
+    expect(status).toMatchObject({ grantId: newGrantId, kind: 'signedIn', organizationId: org });
+    expect(revoked).toStrictEqual([retiringToken]);
+    expect(harness.fetchSawLock).toStrictEqual([false]);
+    expect(harness.fetchSawAccountLock).toStrictEqual([false]);
+    expect(store.deleteOrgRecord.mock.calls).toStrictEqual([[env, retiringKey]]);
+    expect(harness.deleteSawLock).toStrictEqual([true]);
+    expect(store.writeOrgSession).toHaveBeenCalledWith(
+      env,
+      { accountId, organizationId: org },
+      expect.objectContaining({ kind: 'active', organizationId: org }),
+      expect.anything()
+    );
+  });
+
+  it('returns signed out when sign-out retires the new grant while cleanup is pending', async () => {
+    const org = syntheticId(14);
+    const newGrantId = syntheticId(1);
+    const retiringKey = `${accountId}:${org}:revoking:retired-grant`;
+    const retiring = { key: retiringKey, record: revokingRecord(org, refreshTokenFor('S')) };
+    let durableRetiring: (typeof retiring)[] = [retiring];
+    let live: ReturnType<typeof activeRecord> | undefined = undefined;
+    store.readOrgSession.mockImplementation(async () => live);
+    store.writeOrgSession.mockImplementation(async (_environment, _identity, record) => {
+      if (record?.kind === 'active') {
+        live = record;
+      }
+    });
+    store.listOrgSessions.mockImplementation(async () =>
+      live === undefined ? [] : [{ key: orgRecordKey(accountId, org), record: live }]
+    );
+    store.listRetiringOrgSessions.mockImplementation(async () => durableRetiring);
+    store.moveOrgSessionToRetiring.mockImplementation(async () => {
+      live = undefined;
+    });
+    store.deleteOrgRecord.mockImplementation(async (_environment, key) => {
+      harness.deleteSawLock.push(harness.locks.has(storeLock));
+      durableRetiring = durableRetiring.filter(item => item.key !== key);
+    });
+    sessionStore.readSession.mockResolvedValue({
+      account: { grantId: syntheticId(2), subject: accountId },
+      keys: {} as CryptoKeyPair,
+      kind: 'active',
+      refreshToken: refreshTokenFor('T'),
+    });
+    authWire.generateDeviceKey.mockResolvedValue({} as CryptoKeyPair);
+    authWire.authorize.mockResolvedValue({
+      code: 'C'.repeat(43),
+      code_verifier: 'verifier',
+      redirect_uri: 'https://example.test/callback',
+    });
+    authWire.mintTokens.mockResolvedValue(
+      mintedResult(newGrantId, EXTENSION_ORG_AGENT_SCOPES, 'signin', refreshTokenFor('U'))
+    );
+    const fetchStarted = Promise.withResolvers<void>();
+    const releaseFetch = Promise.withResolvers<Response>();
+    vi.stubGlobal('fetch', async () => {
+      fetchStarted.resolve();
+      return releaseFetch.promise;
+    });
+
+    const signingIn = signInUtsOrg(
+      production,
+      {} as Parameters<typeof signInUtsOrg>[1],
+      accountId,
+      syntheticId(2),
+      org,
+      new AbortController().signal,
+      () => Promise.resolve(false)
+    );
+    await fetchStarted.promise;
+    await retireUtsOrgSessions(production, accountId);
+    const retiredNewGrant = live === undefined;
+    releaseFetch.resolve(new Response(null, { status: 200 }));
+    const status = await signingIn;
+
+    expect(retiredNewGrant).toBe(true);
+    expect(status).toStrictEqual({ kind: 'signedOut' });
+  });
+});
+
+describe('cross-document revocation', () => {
+  it('sends one revocation when two documents process the same retiring record', async () => {
+    const org = syntheticId(15);
+    const token = refreshTokenFor('V');
+    const key = `${accountId}:${org}:revoking:retired-grant`;
+    const retiring = { key, record: revokingRecord(org, token) };
+    let durable: typeof retiring | undefined = retiring;
+    store.listOrgSessions.mockImplementation(async () => (durable === undefined ? [] : [durable]));
+    store.listRetiringOrgSessions.mockImplementation(async () =>
+      durable === undefined ? [] : [durable]
+    );
+    store.deleteOrgRecord.mockImplementation(async (_environment, deletedKey) => {
+      harness.deleteSawLock.push(harness.locks.has(storeLock));
+      if (durable?.key === deletedKey) {
+        durable = undefined;
+      }
+    });
+    const fetchStarted = Promise.withResolvers<void>();
+    const releaseFetch = Promise.withResolvers<Response>();
+    let revocations = 0;
+    vi.stubGlobal('fetch', async () => {
+      revocations += 1;
+      fetchStarted.resolve();
+      return releaseFetch.promise;
+    });
+
+    const firstDocument = revokeRetiredUtsOrgSessions(production, accountId);
+    await fetchStarted.promise;
+    vi.resetModules();
+    const secondDocument = await import('./uts-org-session');
+    const secondPass = secondDocument.revokeRetiredUtsOrgSessions(production, accountId);
+    let secondSettled = false;
+    void secondPass.then(
+      () => {
+        secondSettled = true;
+      },
+      () => {
+        secondSettled = true;
+      }
+    );
+    for (let attempt = 0; attempt < 100 && !secondSettled; attempt += 1) {
+      await Promise.resolve();
+    }
+    const revocationsBeforeFirstFinished = revocations;
+    releaseFetch.resolve(new Response(null, { status: 200 }));
+    await Promise.all([firstDocument, secondPass]);
+
+    expect(revocationsBeforeFirstFinished).toBe(1);
+    expect(revocations).toBe(1);
+    expect(store.deleteOrgRecord.mock.calls).toStrictEqual([[env, key]]);
   });
 });

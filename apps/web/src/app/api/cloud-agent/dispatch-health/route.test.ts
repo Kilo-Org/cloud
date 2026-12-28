@@ -19,7 +19,6 @@ jest.mock('@kilocode/web-shared/lib/constants', () => {
 
 const mockCaptureException = jest.fn();
 const mockEvaluateDispatchHealth = jest.fn();
-const MONITOR_TOKEN = 'test-dispatch-monitor-token';
 
 jest.mock('@sentry/nextjs', () => ({
   captureException: (...args: unknown[]) => mockCaptureException(...args),
@@ -40,25 +39,18 @@ import { GET } from './route';
 
 const ENDPOINT_URL = 'http://localhost:3000/api/cloud-agent/dispatch-health';
 
-function makeRequest(token: string | null = MONITOR_TOKEN): NextRequest {
+const STS_ISSUER = STS_ISSUERS.production;
+const STS_KID = 'web-health-route-test';
+
+function requestWith(authorization: string | null): NextRequest {
   return new NextRequest(ENDPOINT_URL, {
     method: 'GET',
-    headers: token === null ? {} : { Authorization: `Bearer ${token}` },
+    headers: authorization === null ? {} : { Authorization: authorization },
   });
 }
 
 function makeLegacyKeyRequest(key: string): NextRequest {
   return new NextRequest(`${ENDPOINT_URL}?key=${key}`, { method: 'GET' });
-}
-
-const STS_ISSUER = STS_ISSUERS.production;
-const STS_KID = 'web-health-route-test';
-
-function requestWith(authorization: string): NextRequest {
-  return new NextRequest(ENDPOINT_URL, {
-    method: 'GET',
-    headers: { Authorization: authorization },
-  });
 }
 
 async function stsBearer(key: CryptoKey, scope: string): Promise<string> {
@@ -81,37 +73,50 @@ async function stsBearer(key: CryptoKey, scope: string): Promise<string> {
 }
 
 describe('GET /api/cloud-agent/dispatch-health', () => {
+  const nativeFetch = globalThis.fetch;
+  const savedVercelEnv = process.env.VERCEL_ENV;
+  const savedVercelTargetEnv = process.env.VERCEL_TARGET_ENV;
+  let signingKey: CryptoKey;
+
+  async function makeAuthorizedRequest(): Promise<NextRequest> {
+    return requestWith(await stsBearer(signingKey, 'web:dispatch-health.read'));
+  }
+
+  beforeAll(async () => {
+    const pair = await generateKeyPair('EdDSA', { crv: 'Ed25519' });
+    signingKey = pair.privateKey;
+    const jwks = { keys: [{ ...(await exportJWK(pair.publicKey)), kid: STS_KID, alg: 'EdDSA' }] };
+    globalThis.fetch = async input => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url !== `${STS_ISSUER}${JWKS_PATH}`) throw new Error('Unexpected fetch in STS fixture');
+      return Response.json(jwks);
+    };
+  });
+
+  afterAll(() => {
+    globalThis.fetch = nativeFetch;
+    if (savedVercelEnv === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = savedVercelEnv;
+    if (savedVercelTargetEnv === undefined) delete process.env.VERCEL_TARGET_ENV;
+    else process.env.VERCEL_TARGET_ENV = savedVercelTargetEnv;
+  });
+
   beforeEach(() => {
     mockCaptureException.mockReset();
     mockEvaluateDispatchHealth.mockReset();
-    process.env.CLOUD_AGENT_DISPATCH_HEALTH_SECRET = MONITOR_TOKEN;
-  });
-
-  it('refuses every caller when the configured secret is empty', async () => {
-    process.env.CLOUD_AGENT_DISPATCH_HEALTH_SECRET = '';
-    const transactionSpy = jest.spyOn(db, 'transaction');
-
-    try {
-      const response = await GET(makeRequest('any-token'));
-
-      expect(response.status).toBe(401);
-      expect(response.headers.get('Cache-Control')).toBe('no-store');
-      await expect(response.json()).resolves.toEqual({ healthy: false });
-      expect(transactionSpy).not.toHaveBeenCalled();
-    } finally {
-      transactionSpy.mockRestore();
-    }
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
   });
 
   it('rejects requests with no authorization header without querying the database', async () => {
     const transactionSpy = jest.spyOn(db, 'transaction');
 
     try {
-      const response = await GET(makeRequest(null));
+      const response = await GET(requestWith(null));
 
       expect(response.status).toBe(401);
       expect(response.headers.get('Cache-Control')).toBe('no-store');
-      await expect(response.json()).resolves.toEqual({ healthy: false });
+      expect(response.headers.get(WEB_HEALTH_OUTCOME_HEADER)).toBeNull();
       expect(transactionSpy).not.toHaveBeenCalled();
     } finally {
       transactionSpy.mockRestore();
@@ -122,30 +127,18 @@ describe('GET /api/cloud-agent/dispatch-health', () => {
     const transactionSpy = jest.spyOn(db, 'transaction');
 
     try {
-      const response = await GET(makeRequest('wrong-token'));
+      const response = await GET(requestWith('Bearer wrong-token'));
 
       expect(response.status).toBe(401);
-      await expect(response.json()).resolves.toEqual({ healthy: false });
+      expect(response.headers.get(WEB_HEALTH_OUTCOME_HEADER)).toBeNull();
       expect(transactionSpy).not.toHaveBeenCalled();
     } finally {
       transactionSpy.mockRestore();
     }
   });
 
-  it('requires a scoped STS token in production without reading the legacy secret', async () => {
-    const pair = await generateKeyPair('EdDSA', { crv: 'Ed25519' });
-    const jwks = { keys: [{ ...(await exportJWK(pair.publicKey)), kid: STS_KID, alg: 'EdDSA' }] };
-    const vercel = process.env.VERCEL_ENV;
-    const target = process.env.VERCEL_TARGET_ENV;
-    const nativeFetch = globalThis.fetch;
-    globalThis.fetch = async input => {
-      const url = input instanceof Request ? input.url : String(input);
-      if (url !== `${STS_ISSUER}${JWKS_PATH}`) throw new Error('Unexpected fetch in STS fixture');
-      return Response.json(jwks);
-    };
-    process.env.VERCEL_ENV = 'production';
-    process.env.VERCEL_TARGET_ENV = 'production';
-    const readLegacy = jest.fn(async () => MONITOR_TOKEN);
+  it('requires a scoped STS token without reading any legacy secret', async () => {
+    const readLegacy = jest.fn(async () => 'unused-legacy-secret');
     installServerSecretRead(readLegacy);
     mockEvaluateDispatchHealth.mockResolvedValue({ tripped: false });
     const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation(async callback => {
@@ -154,29 +147,21 @@ describe('GET /api/cloud-agent/dispatch-health', () => {
     });
 
     try {
-      const accepted = await GET(
-        requestWith(await stsBearer(pair.privateKey, 'web:dispatch-health.read'))
-      );
+      const accepted = await GET(await makeAuthorizedRequest());
       expect(accepted.status).toBe(200);
       expect(accepted.headers.get(WEB_HEALTH_OUTCOME_HEADER)).toBe('healthy');
 
-      const wrongScope = await GET(
-        requestWith(await stsBearer(pair.privateKey, 'web:uptime.read'))
-      );
+      const wrongScope = await GET(requestWith(await stsBearer(signingKey, 'web:uptime.read')));
       expect(wrongScope.status).toBe(403);
 
       const invalid = await GET(requestWith(`Bearer ${['invalid', 'token', 'value'].join('.')}`));
       expect(invalid.status).toBe(401);
       expect(invalid.headers.get(WEB_HEALTH_OUTCOME_HEADER)).toBeNull();
 
-      const legacy = await GET(makeRequest());
-      expect(legacy.status).toBe(401);
-      expect(legacy.headers.get(WEB_HEALTH_OUTCOME_HEADER)).toBeNull();
-
       const mixed = await GET(
         new NextRequest(ENDPOINT_URL, {
           method: 'GET',
-          headers: { Authorization: `Bearer ${MONITOR_TOKEN}`, 'x-internal-api-key': 'fixture' },
+          headers: { Authorization: 'Bearer fixture-token', 'x-internal-api-key': 'fixture' },
         })
       );
       expect(mixed.status).toBe(400);
@@ -186,11 +171,6 @@ describe('GET /api/cloud-agent/dispatch-health', () => {
     } finally {
       globalThis.__kilocodeServerSecretRead = undefined;
       transactionSpy.mockRestore();
-      globalThis.fetch = nativeFetch;
-      if (vercel === undefined) delete process.env.VERCEL_ENV;
-      else process.env.VERCEL_ENV = vercel;
-      if (target === undefined) delete process.env.VERCEL_TARGET_ENV;
-      else process.env.VERCEL_TARGET_ENV = target;
     }
   });
 
@@ -198,31 +178,12 @@ describe('GET /api/cloud-agent/dispatch-health', () => {
     const transactionSpy = jest.spyOn(db, 'transaction');
 
     try {
-      const response = await GET(makeLegacyKeyRequest(MONITOR_TOKEN));
+      const response = await GET(makeLegacyKeyRequest('query-token'));
 
       expect(response.status).toBe(401);
-      await expect(response.json()).resolves.toEqual({ healthy: false });
       expect(transactionSpy).not.toHaveBeenCalled();
     } finally {
       transactionSpy.mockRestore();
-    }
-  });
-
-  it('accepts the selected dispatch probe key instead of the environment key', async () => {
-    mockEvaluateDispatchHealth.mockResolvedValue({ tripped: false });
-    installServerSecretRead(
-      Object.assign(async () => 'selected-dispatch-key', {
-        fromSts: (name: string) => name === 'CLOUD_AGENT_DISPATCH_HEALTH_SECRET',
-      })
-    );
-    try {
-      expect((await GET(makeRequest())).status).toBe(401);
-      expect(mockEvaluateDispatchHealth).not.toHaveBeenCalled();
-      const response = await GET(makeRequest('selected-dispatch-key'));
-      expect(response.status).toBe(200);
-      expect(mockEvaluateDispatchHealth).toHaveBeenCalledTimes(1);
-    } finally {
-      globalThis.__kilocodeServerSecretRead = undefined;
     }
   });
 
@@ -234,7 +195,7 @@ describe('GET /api/cloud-agent/dispatch-health', () => {
     });
 
     try {
-      const response = await GET(makeRequest());
+      const response = await GET(await makeAuthorizedRequest());
 
       expect(response.status).toBe(200);
       expect(response.headers.get('Cache-Control')).toBe('no-store');
@@ -278,7 +239,7 @@ describe('GET /api/cloud-agent/dispatch-health', () => {
       .mockImplementation(async callback => callback({ execute } as never));
 
     try {
-      const response = await GET(makeRequest());
+      const response = await GET(await makeAuthorizedRequest());
 
       expect(response.status).toBe(200);
       expect(events).toEqual(['execute', 'detector', 'execute']);
@@ -297,7 +258,7 @@ describe('GET /api/cloud-agent/dispatch-health', () => {
     const errorSpy = jest.spyOn(console, 'error').mockImplementation();
 
     try {
-      const response = await GET(makeRequest());
+      const response = await GET(await makeAuthorizedRequest());
       const body = await response.json();
 
       expect(response.status).toBe(200);
@@ -353,7 +314,7 @@ describe('GET /api/cloud-agent/dispatch-health', () => {
     const warnSpy = jest.spyOn(console, 'warn').mockImplementation();
 
     try {
-      const response = await GET(makeRequest());
+      const response = await GET(await makeAuthorizedRequest());
 
       expect(response.status).toBe(503);
       await expect(response.json()).resolves.toEqual({

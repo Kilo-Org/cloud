@@ -10,7 +10,10 @@ import {
 import { getModelDisplayPricing } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
 import { isUnavailableModel } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
 import type { Endpoint } from '@kilocode/db/schema-types';
-import { catalogJsonResponse } from '@kilocode/web-shared/lib/ai-gateway/handlers/catalog-cache-headers';
+import {
+  catalogJsonResponse,
+  catalogRevisionKey,
+} from '@kilocode/web-shared/lib/ai-gateway/handlers/catalog-cache-headers';
 
 export async function handleModelEndpointsRequest(
   request: NextRequest,
@@ -67,7 +70,16 @@ export async function handleModelEndpointsRequest(
         endpoints: [...openRouterEndpoints, ...vercelOnlyEndpoints],
       },
     },
-    { cacheScope: 'shared' }
+    {
+      cacheScope: 'shared',
+      cacheRoute: `openrouter/models/${modelId}/endpoints`,
+      revisionKey: catalogRevisionKey(
+        'openrouter/models/endpoints',
+        storedModel,
+        servingModel,
+        vercelModel
+      ),
+    }
   );
 }
 

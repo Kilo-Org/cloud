@@ -2,6 +2,12 @@ import { NextRequest } from 'next/server';
 import { eq } from 'drizzle-orm';
 import { randomBytes } from 'crypto';
 
+jest.mock('@kilocode/web-shared/lib/redis', () => ({
+  getRedisClient: () =>
+    jest
+      .requireActual<typeof CounterRedisModule>('@/tests/helpers/counter-redis.helper')
+      .counterRedis.getClient(),
+}));
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@/lib/auth/native-admission', () => ({
   ...(jest.requireActual('@/lib/auth/native-admission') as object),
@@ -34,6 +40,8 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import type * as CounterRedisModule from '@/tests/helpers/counter-redis.helper';
+import { counterRedis } from '@/tests/helpers/counter-redis.helper';
 import { POST } from './route';
 
 const mockGetUserFromAuth = jest.mocked(getUserFromAuth);
@@ -103,6 +111,7 @@ async function requestCount(kiloUserId: string): Promise<number> {
 describe('POST /api/auth/passkey/management/sso/start', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    counterRedis.reset();
     mockVerifyAdmissionAsync.mockResolvedValue({ ok: true } as never);
     mockPersistAttestedKey.mockImplementation(realNativeAdmissionModule.persistAttestedKey);
     mockResolveAuthority.mockResolvedValue({
@@ -148,6 +157,22 @@ describe('POST /api/auth/passkey/management/sso/start', () => {
       ssoOrganizationId: ORGANIZATION_ID,
       deviceSessionId,
     });
+  });
+
+  it('limits starts per account before verifying another device proof', async () => {
+    const user = await insertTestUser();
+    authenticate(user, await insertNativeSession(user.id));
+    mockVerifyAdmissionAsync.mockResolvedValue({
+      ok: false,
+      errorCode: 'ADMISSION_REQUIRED',
+    } as never);
+
+    for (let index = 0; index < 20; index++) {
+      expect((await POST(createRequest({ operation: 'enroll', admission }))).status).toBe(403);
+    }
+
+    expect((await POST(createRequest({ operation: 'enroll', admission }))).status).toBe(429);
+    expect(mockVerifyAdmissionAsync).toHaveBeenCalledTimes(20);
   });
 
   it('refuses a device key bound to a different account before starting SSO', async () => {

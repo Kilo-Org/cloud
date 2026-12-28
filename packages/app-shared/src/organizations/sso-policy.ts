@@ -1,13 +1,20 @@
 import { normalizeSsoDomain } from './sso-domain';
 
-export type SsoPolicyMisconfigurationReason =
-  | 'organization_not_found'
-  | 'deleted_parent'
-  | 'conflicting_child_policy'
-  | 'unsupported_nested_parent'
-  | 'invalid_domain'
-  | 'domain_unclaimed'
-  | 'ambiguous_domain';
+/**
+ * The canonical set of app policy misconfiguration reasons, in wire order. Every runtime
+ * consumer (including wire contracts and server output schemas) derives from this list.
+ */
+export const SSO_POLICY_MISCONFIGURATION_REASONS = [
+  'organization_not_found',
+  'deleted_parent',
+  'conflicting_child_policy',
+  'unsupported_nested_parent',
+  'invalid_domain',
+  'domain_unclaimed',
+  'ambiguous_domain',
+] as const;
+
+export type SsoPolicyMisconfigurationReason = (typeof SSO_POLICY_MISCONFIGURATION_REASONS)[number];
 
 export type EffectiveOrganizationSsoPolicy =
   | {
@@ -73,18 +80,20 @@ export type DomainAuthorityMatch =
  * domain. A domain that several organizations claim, or that belongs to a child
  * organization, is a misconfiguration; the remaining match is authoritative
  * only for the organization it was read from, when the caller names one.
+ * Several rows an organization holds for equivalent spellings of one domain are
+ * a single organization's claim.
  */
 export function decideDomainAuthority(
   matches: readonly Pick<SsoAuthorityRow, 'id' | 'parentOrganizationId' | 'workosOrganizationId'>[],
   expectedSourceOrganizationId?: string
 ): DomainAuthorityMatch {
-  if (matches.length > 1) {
-    return { status: 'ambiguous' };
-  }
-
   const [match] = matches;
   if (!match) {
     return { status: 'unmatched' };
+  }
+
+  if (matches.some(other => other.id !== match.id)) {
+    return { status: 'ambiguous' };
   }
 
   if (match.parentOrganizationId) {
@@ -116,6 +125,8 @@ export type OrganizationSsoRow = {
   workosOrganizationId?: string | null;
   /** The WorkOS organization the row's parent binds, when the loader read it. */
   parentWorkosOrganizationId?: string | null;
+  /** The live authorities of every domain this row claims, when the loader preloaded them. */
+  domainAuthorities?: SsoAuthorityRow[];
 };
 
 /**
@@ -143,6 +154,7 @@ export function resolveSourcePolicy(
   workosOrganizationId?: string | null
 ): EffectiveOrganizationSsoPolicy {
   const domains: string[] = [];
+  const seenDomains = new Set<string>();
   let effectiveWorkosOrganizationId: string | null = workosOrganizationId ?? null;
   let workosSnapshotDisagreed = false;
 
@@ -167,7 +179,10 @@ export function resolveSourcePolicy(
       case 'ambiguous':
         return { status: 'misconfigured', organizationId, reason: 'ambiguous_domain' };
       case 'authoritative':
-        domains.push(domain);
+        if (!seenDomains.has(domain)) {
+          seenDomains.add(domain);
+          domains.push(domain);
+        }
         // When both the initial organization read and the live domain-authority read carry a
         // WorkOS binding (or explicit null), a disagreement means the binding rotated or was
         // removed between queries; fail closed by clearing the WorkOS binding so no stale proof
@@ -197,6 +212,27 @@ export function resolveSourcePolicy(
   };
 }
 
+const policySourceOrganizationIds = new WeakMap<EffectiveOrganizationSsoPolicy, string>();
+
+function recordPolicySource(
+  policy: EffectiveOrganizationSsoPolicy,
+  sourceOrganizationId: string
+): EffectiveOrganizationSsoPolicy {
+  policySourceOrganizationIds.set(policy, sourceOrganizationId);
+  return policy;
+}
+
+/**
+ * The organization whose SSO configuration decides `policy`: the organization itself, or the
+ * live parent a child with no SSO domains of its own inherits from. Undefined for a policy built
+ * elsewhere (such as a stored snapshot).
+ */
+export function getPolicySourceOrganizationId(
+  policy: EffectiveOrganizationSsoPolicy
+): string | undefined {
+  return policySourceOrganizationIds.get(policy);
+}
+
 /**
  * The policy of one organization, decided from the rows it was loaded with.
  * Every requested id gets a policy: an id whose row was not loaded is reported
@@ -206,7 +242,11 @@ export function decideOrganizationSsoPolicy(
   { organizationsById, authoritiesByDomain }: OrganizationSsoInput,
   organizationId: string
 ): EffectiveOrganizationSsoPolicy {
-  const organization = organizationsById.get(organizationId);
+  // Kilo organization ids are case-insensitive UUIDs; the loader keys rows by the database's
+  // canonical spelling.
+  const organization =
+    organizationsById.get(organizationId) ??
+    organizationsById.get(kiloOrganizationId(organizationId));
   if (!organization || organization.deletedAt) {
     return {
       status: 'misconfigured',
@@ -224,18 +264,21 @@ export function decideOrganizationSsoPolicy(
   }
 
   if (organization.domains.length > 0) {
-    return resolveSourcePolicy(
-      authoritiesByDomain,
-      organizationId,
-      'self',
-      organization.id,
-      organization.domains,
-      organization.workosOrganizationId
+    return recordPolicySource(
+      resolveSourcePolicy(
+        authoritiesByDomain,
+        organizationId,
+        'self',
+        organization.id,
+        organization.domains,
+        organization.workosOrganizationId
+      ),
+      organization.id
     );
   }
 
   if (!organization.parentOrganizationId) {
-    return { status: 'not_required', organizationId };
+    return recordPolicySource({ status: 'not_required', organizationId }, organization.id);
   }
 
   if (!organization.parentId || organization.parentDeletedAt) {
@@ -255,16 +298,19 @@ export function decideOrganizationSsoPolicy(
   }
 
   if (organization.parentDomains.length === 0) {
-    return { status: 'not_required', organizationId };
+    return recordPolicySource({ status: 'not_required', organizationId }, organization.parentId);
   }
 
-  return resolveSourcePolicy(
-    authoritiesByDomain,
-    organizationId,
-    'direct_parent',
-    organization.parentId,
-    organization.parentDomains,
-    organization.parentWorkosOrganizationId
+  return recordPolicySource(
+    resolveSourcePolicy(
+      authoritiesByDomain,
+      organizationId,
+      'direct_parent',
+      organization.parentId,
+      organization.parentDomains,
+      organization.parentWorkosOrganizationId
+    ),
+    organization.parentId
   );
 }
 
@@ -333,6 +379,43 @@ export type SsoProof =
 
 /** A credential with no verified SSO provenance. */
 export const NO_SSO_PROOF: SsoProof = { kind: 'none' };
+
+/** The verified browser-session SSO provenance fields a credential carries. */
+export type BrowserSessionSsoProvenance = {
+  ssoSourceOrganizationId?: string;
+  browserSessionSsoOrganization?: string;
+};
+
+/** The browser SSO context carried in `InteractiveOrganizationSsoContext`. */
+export type BrowserSsoContext = {
+  ssoOrganizationId?: string;
+  workosOrganizationId?: string;
+};
+
+/**
+ * Maps verified browser-session SSO provenance into the browser SSO context,
+ * omitting each absent field so empty provenance stays `{}` and an SSO-enforced
+ * organization refuses it.
+ */
+export function browserSsoFromProvenance(
+  provenance: BrowserSessionSsoProvenance
+): BrowserSsoContext {
+  return {
+    ...(provenance.ssoSourceOrganizationId !== undefined && {
+      ssoOrganizationId: provenance.ssoSourceOrganizationId,
+    }),
+    ...(provenance.browserSessionSsoOrganization !== undefined && {
+      workosOrganizationId: provenance.browserSessionSsoOrganization,
+    }),
+  };
+}
+
+/** The browser-only SSO context derived from verified browser-session provenance. */
+export function browserSsoContextFromProvenance(provenance: BrowserSessionSsoProvenance): {
+  browserSso: BrowserSsoContext;
+} {
+  return { browserSso: browserSsoFromProvenance(provenance) };
+}
 
 /** Browser-session provenance. `kiloSourceOrganizationId` is a Kilo id; `workosOrganizationId` is a WorkOS id. */
 export function browserSsoProof(provenance: {

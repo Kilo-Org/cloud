@@ -209,7 +209,10 @@ describe('review memory aggregation', () => {
 
     expect(result.draft).toEqual({ status: 'no_change' });
     expect(structuredOutput).toHaveBeenCalledWith(
-      expect.objectContaining({ abortSignal: controller.signal })
+      expect.objectContaining({
+        abortSignal: controller.signal,
+        prompt: expect.stringMatching(/at most 20 ids[\s\S]*under 4,000 characters/),
+      })
     );
   });
 

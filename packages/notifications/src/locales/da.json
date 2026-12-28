@@ -19,11 +19,11 @@
   },
   "internal": {
     "lowBalance": {
-      "title": "Lav saldo-alert",
+      "title": "Advarsel om lav saldo",
       "body": "{{organizationName}}s saldo faldt under ${{minimumBalanceUsd}}"
     },
     "spendAlert": {
-      "title": "Forbrugsalert",
+      "title": "Forbrugsadvarsel",
       "body": "{{scopeName}}s forbrug oversteg ${{amountUsd}}"
     },
     "securityFinding": {

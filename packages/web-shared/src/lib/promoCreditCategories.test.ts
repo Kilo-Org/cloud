@@ -1,5 +1,16 @@
 import { promoCategoriesOld } from '@kilocode/web-shared/lib/promoCreditCategoriesOld';
-import { buildSelfServicePromos, getPromoCreditCategories } from './promoCreditCategories';
+import {
+  has_Payment,
+  has_used1usd_andHoldOrPayment,
+} from '@kilocode/web-shared/lib/promoCustomerRequirement';
+import {
+  buildSelfServicePromos,
+  getFirstTopupMultiplierCategories,
+  getPromoCreditCategories,
+  getRevenueKpiMultiplierCategories,
+  getRevenueKpiMultiplierCategoryLists,
+  inAppSurveyCreditPromo,
+} from './promoCreditCategories';
 import type { PromoCreditCategoryConfig } from './PromoCreditCategoryConfig';
 
 import * as z from 'zod';
@@ -18,6 +29,7 @@ const PromoCreditCategoryConfigCoreSchema = GuiCreditCategorySchema.extend({
   is_idempotent: z.boolean().optional(),
   total_redemptions_allowed: z.number().optional(),
   promotion_ends_at: z.date().optional(),
+  revenue_kpi_multiplier_group: z.enum(['core', 'first-topup']).optional(),
 });
 
 const PromoCreditCategoryConfigSchema = z.discriminatedUnion('is_user_selfservicable', [
@@ -98,6 +110,56 @@ describe('promoCreditCategories', () => {
     for (const promo of promoCreditCategories) {
       expect(PromoCreditCategoryConfigSchema.safeParse(promo).success).toBe(true);
     }
+  });
+
+  it('uses the canonical in-app survey promo in the catalogue', () => {
+    expect(inAppSurveyCreditPromo).toMatchObject({
+      credit_category: 'in-app-5usd',
+      amount_usd: 5,
+      is_idempotent: true,
+      customer_requirement: has_used1usd_andHoldOrPayment,
+    });
+    expect(promoCreditCategories.find(promo => promo.credit_category === 'in-app-5usd')).toBe(
+      inAppSurveyCreditPromo
+    );
+  });
+
+  it('derives revenue KPI multiplier categories from the catalogue', async () => {
+    const coreAndPayment = await getRevenueKpiMultiplierCategories(false);
+    const hasPaymentCategories = promoCreditCategories
+      .filter(promo => promo.customer_requirement === has_Payment)
+      .map(promo => promo.credit_category);
+    const expectedCore = [
+      'multiplier-promo',
+      ...hasPaymentCategories,
+      'payment-tripled',
+      'fibonacci-topup-bonus',
+      'non-card-payment-promotion',
+    ];
+
+    expect(coreAndPayment).toEqual(expectedCore);
+
+    const includingFirstTopup = await getRevenueKpiMultiplierCategories(true);
+    expect(includingFirstTopup).toEqual([
+      'multiplier-promo',
+      ...hasPaymentCategories,
+      'payment-tripled',
+      '20-usd-after-first-top-up',
+      'fibonacci-topup-bonus',
+      'first-topup-bonus',
+      'non-card-payment-promotion',
+    ]);
+    const firstTopup = await getFirstTopupMultiplierCategories();
+    expect(firstTopup).toEqual(['20-usd-after-first-top-up', 'first-topup-bonus']);
+
+    expect(await getRevenueKpiMultiplierCategoryLists(false)).toEqual({
+      multiplierCategories: coreAndPayment,
+      firstTopupMultiplierCategories: firstTopup,
+    });
+    expect(await getRevenueKpiMultiplierCategoryLists(true)).toEqual({
+      multiplierCategories: includingFirstTopup,
+      firstTopupMultiplierCategories: firstTopup,
+    });
   });
 });
 

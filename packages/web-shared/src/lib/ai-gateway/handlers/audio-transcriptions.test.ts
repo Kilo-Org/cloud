@@ -24,6 +24,7 @@ import { getStoredByokKeys } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import type { ByokKeyState } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { UPSTREAM_DURATION_BUDGET_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 import { resolveOrganizationMemberModelDecision } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
+import { decide } from '@kilocode/web-shared/lib/bouncer/client';
 import {
   gatewayRateLimitKey,
   isGatewayAccountRateLimited,
@@ -73,6 +74,11 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server', () => (
   emitApiMetricsForResponse: jest.fn(),
   emitGatewayApiMetrics: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
+  ...(jest.requireActual('@kilocode/web-shared/lib/bouncer/client') as Record<string, unknown>),
+  decide: jest.fn(),
+  releaseDecideLease: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit', () => ({
   gatewayRateLimitKey: jest.fn(),
   isGatewayAccountRateLimited: jest.fn(),
@@ -116,6 +122,7 @@ const mockedIsAutoTopUpInFlight = jest.mocked(isAutoTopUpInFlight);
 const mockedEmitApiMetricsForResponse = jest.mocked(emitApiMetricsForResponse);
 const mockedResolveModelDecision = jest.mocked(resolveOrganizationMemberModelDecision);
 const mockedGetStoredByokKeys = jest.mocked(getStoredByokKeys);
+const mockedDecide = jest.mocked(decide);
 const mockedFetch = jest.fn() as jest.MockedFunction<typeof globalThis.fetch>;
 const originalFetch = globalThis.fetch;
 
@@ -370,6 +377,28 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
   });
 
   describe('owner OpenRouter key', () => {
+    it('releases an upstream error body that a readable error replaces', async () => {
+      setUserAuth();
+      storeKeys({ providerId: 'openrouter', isEnabled: true });
+      const chunk = new TextEncoder().encode('a'.repeat(64 * 1024));
+      const cancel = jest.fn();
+      mockedFetch.mockResolvedValue(
+        new Response(
+          new ReadableStream<Uint8Array>({ pull: controller => controller.enqueue(chunk), cancel }),
+          { status: 401 }
+        )
+      );
+
+      const response = await transcribe();
+
+      expect(await response.json()).toMatchObject({ error_type: 'byok_error' });
+      // The upstream stream ends once accounting has finished with its own copy as well.
+      const accounted = jest.mocked(countAndStoreTranscriptionUsage).mock.calls[0]?.[0];
+      void accounted?.body?.cancel();
+      await new Promise(resolve => setImmediate(resolve));
+      expect(cancel).toHaveBeenCalledTimes(1);
+    });
+
     it('transcribes on the owner’s OpenRouter key', async () => {
       setUserAuth();
       storeKeys({ providerId: 'openrouter', isEnabled: true });
@@ -709,6 +738,47 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
     expect(emitGatewayApiMetrics).not.toHaveBeenCalled();
     expect(mockedEmitApiMetricsForResponse.mock.calls[0]?.[0]).not.toMatchObject({
       feature: 'vscode-extension',
+    });
+  });
+
+  it('strips caller-supplied plugin and tool fields from the upstream request', async () => {
+    setUserAuth();
+    mockedFetch.mockResolvedValue(
+      makeUpstreamResponse({
+        text: 'hello world',
+        model: 'openai/gpt-4o-mini-transcribe',
+        usage: { cost: 0.00002, is_byok: false, input_tokens: 10, output_tokens: 4 },
+      })
+    );
+
+    const { handleAudioTranscriptionsRequest } = await import('./audio-transcriptions');
+    const response = await handleAudioTranscriptionsRequest(
+      makeRequest({
+        model: 'openai/gpt-4o-mini-transcribe',
+        input_audio: { data: 'UklGRiQA', format: 'wav' },
+        language: 'en',
+        temperature: 0,
+        models: ['openai/gpt-4o'],
+        fallbacks: [{ model: 'openai/gpt-4o' }],
+        plugins: [{ id: 'web' }],
+        tools: [{ type: 'web_search' }],
+        tool_choice: 'auto',
+      }) as never
+    );
+
+    expect(response.status).toBe(200);
+    const [, init] = mockedFetch.mock.calls[0];
+    const upstream = JSON.parse(init?.body as string);
+    expect(upstream).not.toHaveProperty('models');
+    expect(upstream).not.toHaveProperty('fallbacks');
+    expect(upstream).not.toHaveProperty('plugins');
+    expect(upstream).not.toHaveProperty('tools');
+    expect(upstream).not.toHaveProperty('tool_choice');
+    expect(upstream).toMatchObject({
+      model: 'openai/gpt-4o-mini-transcribe',
+      input_audio: { data: 'UklGRiQA', format: 'wav' },
+      language: 'en',
+      temperature: 0,
     });
   });
 
@@ -1430,7 +1500,12 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       ) as never
     );
     expect(response.status).toBe(200);
-    expect(withOpenRouterTrainingPolicy).toHaveBeenCalledWith('openrouter', model, undefined);
+    expect(withOpenRouterTrainingPolicy).toHaveBeenCalledWith(
+      'openrouter',
+      model,
+      undefined,
+      undefined
+    );
     const form = mockedFetch.mock.calls[0][1]?.body as FormData;
     expect(form.get('provider')).toBe(JSON.stringify({ data_collection: 'deny' }));
   });
@@ -1536,6 +1611,24 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
     expect(mockedFetch).not.toHaveBeenCalled();
   });
 
+  it.each(['application/json', 'multipart/form-data; boundary=x'])(
+    'refuses an oversized %s body before proxying it',
+    async contentType => {
+      setUserAuth();
+
+      const { handleAudioTranscriptionsRequest } = await import('./audio-transcriptions');
+      const response = await handleAudioTranscriptionsRequest(
+        makeRequest(
+          {},
+          { 'Content-Type': contentType, 'content-length': String(1024 * 1024 * 1024) }
+        ) as never
+      );
+
+      expect(response.status).toBe(413);
+      expect(mockedFetch).not.toHaveBeenCalled();
+    }
+  );
+
   it('rejects a malformed multipart body with a controlled 400', async () => {
     setUserAuth();
 
@@ -1601,6 +1694,34 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
 
     expect(response.status).toBe(404);
     expect(await response.json()).toEqual({ error: 'model not found' });
+  });
+
+  it('starts the bouncer decision before the organization model-policy lookup resolves', async () => {
+    setOrganizationMemberAuth(new Set(['openrouter']));
+    let releasePolicy!: () => void;
+    const policyGate = new Promise<void>(resolve => {
+      releasePolicy = resolve;
+    });
+    mockedResolveModelDecision.mockImplementation(async () => {
+      await policyGate;
+      return {
+        policy: {} as never,
+        decision: { allowed: true, eligibleProviderRoutes: new Set(['openrouter']) },
+      };
+    });
+    mockedDecide.mockResolvedValue(null);
+    mockedFetch.mockResolvedValue(makeUpstreamResponse({ text: 'hello' }));
+
+    const requestPromise = transcribe();
+    await new Promise(resolve => setImmediate(resolve));
+    const decidedWhilePolicyPending = mockedDecide.mock.calls.length;
+
+    releasePolicy();
+    const response = await requestPromise;
+
+    expect(response.status).toBe(200);
+    expect(decidedWhilePolicyPending).toBe(1);
+    expect(mockedDecide).toHaveBeenCalledTimes(1);
   });
 
   describe('upstream fetch failures', () => {

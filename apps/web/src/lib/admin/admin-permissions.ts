@@ -2,6 +2,7 @@ import 'server-only';
 
 import { eq } from 'drizzle-orm';
 import { kilocode_users, type User } from '@kilocode/db/schema';
+import type { InternalReadProxyEligibilityResponse } from '@kilocode/sts-contracts';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 
@@ -23,9 +24,9 @@ export function userCanUseInternalReadProxy(
   return user.is_admin && user.can_use_internal_read_proxy;
 }
 
-export type InternalReadProxyEligibilityResult =
-  | { status: 'eligible'; permissionGeneration: number }
-  | { status: 'denied'; reason: 'not_found' | 'blocked' | 'not_admin' | 'permission_missing' };
+export function userCanAccessKFactory(user: Pick<User, 'can_access_factory'>): boolean {
+  return user.can_access_factory;
+}
 
 export function evaluateInternalReadProxyEligibility(
   user: Pick<
@@ -36,7 +37,7 @@ export function evaluateInternalReadProxyEligibility(
     | 'blocked_reason'
     | 'internal_read_proxy_generation'
   > | null
-): InternalReadProxyEligibilityResult {
+): InternalReadProxyEligibilityResponse {
   if (!user) return { status: 'denied', reason: 'not_found' };
   if (isBlockedAccount(user)) return { status: 'denied', reason: 'blocked' };
   if (userCanUseInternalReadProxy(user)) {
@@ -79,4 +80,37 @@ export function canCurrentUserExportApiRequestLogs(kiloUserId: string): Promise<
 
 export function canCurrentUserUseInternalReadProxy(kiloUserId: string): Promise<boolean> {
   return currentUserHasPermission(kiloUserId, userCanUseInternalReadProxy);
+}
+
+export function canCurrentUserAccessKFactory(kiloUserId: string): Promise<boolean> {
+  return currentUserHasPermission(kiloUserId, userCanAccessKFactory);
+}
+
+export type CurrentKFactoryAccessState =
+  | { status: 'allowed'; personalAccountDisabled: boolean }
+  | { status: 'denied' };
+
+// KFactory reads the acting account from the primary on every request so a grant,
+// revocation, block or disabled Personal account applies to existing sessions.
+export async function getCurrentKFactoryAccessState(
+  kiloUserId: string
+): Promise<CurrentKFactoryAccessState> {
+  const currentUser = await db.query.kilocode_users.findFirst({
+    where: eq(kilocode_users.id, kiloUserId),
+    columns: {
+      can_access_factory: true,
+      blocked_at: true,
+      blocked_reason: true,
+      personal_account_disabled: true,
+    },
+  });
+
+  if (!currentUser || isBlockedAccount(currentUser) || !userCanAccessKFactory(currentUser)) {
+    return { status: 'denied' };
+  }
+
+  return {
+    status: 'allowed',
+    personalAccountDisabled: currentUser.personal_account_disabled === true,
+  };
 }

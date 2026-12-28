@@ -1,7 +1,12 @@
 import { UTS_FIRST_PARTY_CLIENTS, type UtsEnvironment } from '@kilocode/uts-contracts';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../../audit/write';
-import { endBrowserSessionsOf, endDeviceGrantsOf } from '../../bff/session-end';
+import {
+  denyApprovedDeviceCodes,
+  endBrowserSessionsOf,
+  endDeviceGrantsOf,
+  revokeBackchannelOidcFamiliesForSessions,
+} from '../../bff/session-end';
 import { type UtsDb, type WaitUntil, withIdentityStore } from '../../db/client';
 import {
   authorizationCodes,
@@ -11,16 +16,27 @@ import {
   deviceSessions,
   gatePasses,
   refreshGrants,
+  sandboxGrants,
   signInMethods,
+  signInPendingSignups,
   thirdPartyGrantFamilies,
 } from '../../db/schema';
 import type { Env, UtsConfig } from '../../env';
 import { identityStoreBinding } from '../../grants/binding';
-import { endGrant, revokeThirdPartyFamilies } from '../../grants/end';
+import {
+  flushThirdPartyFamilyFeedEntries,
+  revokeFirstPartyGrants,
+  revokeThirdPartyFamilies,
+} from '../../grants/end';
 import { FeedEntriesSchema } from '../../revocation/entries';
 import { feedPublisher } from '../../revocation/publish';
 import { feedEntriesOfTransaction, verifiedFeedEntries } from '../../revocation/store';
 import { lockSubject } from '../../subjects/authority-locks';
+import { endRuntimeLeases } from '../../subjects/revoke-store';
+import {
+  SUBJECT_REVOCATION_RETENTION_MINUTES,
+  writeSubjectRevocationCutoff,
+} from '../../subjects/revocation-cutoff';
 import type { Window } from '../../windows';
 import { lockAccount } from '../identity-settlement';
 import {
@@ -30,6 +46,7 @@ import {
   type OpenAiBackchannelLogoutConfig,
   type VerifiedLogoutToken,
 } from './backchannel-logout';
+import { markLoggedOut } from './backchannel-logout-markers';
 
 const refusals = new Map<string, Window>();
 const now = sql`now()`;
@@ -49,15 +66,46 @@ async function resolveOpenAiAccounts(tx: UtsDb, sub: string): Promise<string[]> 
 }
 
 /**
+ * Consumes the parked OpenAI sign-ups this token logs out, so their card can no longer start a
+ * session: the rows of the `sid` (and of `sub`, when the token names both), or every row of the
+ * `sub` of a user logout. The app role cannot delete a live row (`guard_provider_sign_in_retention`).
+ * An expired row counts too: a completion that began before the expiry can still hold its lock, and
+ * this statement must wait for the session it commits.
+ */
+async function consumeParkedSignUps(tx: UtsDb, token: VerifiedLogoutToken): Promise<void> {
+  await tx
+    .update(signInPendingSignups)
+    // Not `now()`: a row parked after this transaction began would then hold a `consumed_at` before
+    // its `created_at`, which the table refuses.
+    .set({ consumedAt: sql`clock_timestamp()` })
+    .where(
+      and(
+        eq(signInPendingSignups.provider, 'openai'),
+        isNull(signInPendingSignups.consumedAt),
+        token.sub === undefined ? undefined : eq(signInPendingSignups.subject, token.sub),
+        token.sid === undefined
+          ? undefined
+          : and(
+              eq(signInPendingSignups.providerIssuer, token.issuer),
+              eq(signInPendingSignups.clientId, token.clientId),
+              eq(signInPendingSignups.providerSid, token.sid)
+            )
+      )
+    );
+}
+
+/**
  * Applies one verified OpenAI Back-Channel Logout Token atomically in one transaction:
  *
  * 1. Serializes duplicate deliveries for `(issuer, clientId, jti)` with a transaction advisory lock.
  * 2. If `(issuer, clientId, jti)` was already processed, returns `replayed` with its recorded
  *    revocation feed entries without touching any newer sessions.
- * 3. Otherwise executes either session logout (`sid` present, never widening an unknown `sid` to
+ * 3. Otherwise marks the session or user as logged out, for a provider callback that has not
+ *    parked its sign-up yet, and consumes the sign-ups already parked.
+ * 4. Executes either session logout (`sid` present, never widening an unknown `sid` to
  *    user logout; verifies account ownership when `sub` is also present) or user logout (`sub`
  *    present without `sid`, ending every browser and device session and renewable credential).
- * 4. Writes the write-once receipt row (`backchannel_logout_tokens`) with its feed entries so
+ * 5. Writes the write-once receipt row (`backchannel_logout_tokens`) with its feed entries so
  *    retries re-publish missed feed entries and replays are ignored until `exp + 5s`.
  */
 export async function applyBackchannelLogout(
@@ -84,6 +132,12 @@ export async function applyBackchannelLogout(
       feedEntries: await verifiedFeedEntries(tx, FeedEntriesSchema.parse(existing.feedEntries)),
     };
   }
+
+  // Before the account and session reads: `completeSignUp` locks its parked row first, then the
+  // account. Taking the locks in that order avoids a deadlock, and a completion that wins the row
+  // has committed its session by the time the reads below run.
+  await markLoggedOut(tx, token);
+  await consumeParkedSignUps(tx, token);
 
   const subAccounts = token.sub === undefined ? null : await resolveOpenAiAccounts(tx, token.sub);
   const affectedAccounts = new Set<string>();
@@ -130,23 +184,57 @@ export async function applyBackchannelLogout(
         await lockSubject(tx, subject);
       }
 
+      // Revoke bound OIDC families BEFORE updating browser_sessions with deferred feed writes so
+      // `uts.revocation_feed_meta` is never held while acquiring family or browser-session locks
+      // across one or more accounts, and audit counts stay exact.
+      const pendingBrowsers = await tx
+        .select({ id: browserSessions.id, accountId: browserSessions.accountId })
+        .from(browserSessions)
+        .where(browserPredicate)
+        .orderBy(browserSessions.id)
+        .for('update');
+      const revokedFamiliesByAccount = new Map<string, number>();
+      const deferredFamilyFeedIds: string[] = [];
+      if (pendingBrowsers.length > 0) {
+        const browsersByAccount = new Map<string, string[]>();
+        for (const row of pendingBrowsers) {
+          const list = browsersByAccount.get(row.accountId) ?? [];
+          list.push(row.id);
+          browsersByAccount.set(row.accountId, list);
+        }
+        for (const accountId of [...browsersByAccount.keys()].sort()) {
+          const sessionIds = browsersByAccount.get(accountId);
+          if (sessionIds === undefined) continue;
+          const revokedFamilyIds = await revokeBackchannelOidcFamiliesForSessions(
+            tx,
+            accountId,
+            sessionIds,
+            'session_ended',
+            deferredFamilyFeedIds
+          );
+          revokedFamiliesByAccount.set(accountId, revokedFamilyIds.length);
+        }
+      }
+
       const revokedBrowsers = await tx
         .update(browserSessions)
         .set({ status: 'revoked', revokedAt: now, revokeReason: 'session_ended' })
         .where(browserPredicate)
         .returning({ id: browserSessions.id, accountId: browserSessions.accountId });
+      await flushThirdPartyFamilyFeedEntries(tx, deferredFamilyFeedIds);
       browserSessionCount = revokedBrowsers.length;
-      const liveGrants = await tx
-        .select({ id: refreshGrants.id, accountId: refreshGrants.accountId })
-        .from(refreshGrants)
-        .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))
-        .where(and(eq(refreshGrants.status, 'active'), devicePredicate));
-      for (const grant of liveGrants) {
-        if ((await endGrant(tx, 'first_party', grant.id, 'session_ended', 'credential')) !== null) {
-          deviceGrantCount++;
-          affectedAccounts.add(grant.accountId);
-        }
-      }
+      const grantMatches = sql`EXISTS (
+        SELECT 1 FROM ${deviceSessions}
+        WHERE ${devicePredicate} AND ${deviceSessions.id} = ${refreshGrants.deviceSessionId}
+      )`;
+      const revokedGrants = await revokeFirstPartyGrants(
+        tx,
+        grantMatches,
+        'session_ended',
+        'credential'
+      );
+      deviceGrantCount += revokedGrants.filter(grant => grant.root).length;
+      for (const grant of revokedGrants) affectedAccounts.add(grant.accountId);
       const revokedDevices = await tx
         .update(deviceSessions)
         .set({ status: 'revoked', revokedAt: now, revokeReason: 'session_ended' })
@@ -170,38 +258,25 @@ export async function applyBackchannelLogout(
             provider: 'openai',
             scope: 'session',
             browserSessions: revokedBrowsers.filter(row => row.accountId === accountId).length,
-            deviceGrants: liveGrants.filter(row => row.accountId === accountId).length,
+            deviceGrants: revokedGrants.filter(row => row.accountId === accountId && row.root)
+              .length,
+            thirdPartyFamilies: revokedFamiliesByAccount.get(accountId) ?? 0,
           },
         });
       }
 
       if (revokedBrowsers.length > 0) {
         const browserIds = revokedBrowsers.map(row => row.id);
-        await tx
-          .update(deviceCodes)
-          .set({
-            status: 'denied',
-            deniedAt: now,
-            approvedAt: null,
-            gatePassId: null,
-            authTime: null,
-            amr: null,
-            selectedSsoConnection: null,
-            selectedSsoOrganization: null,
-            selectedSsoActivation: null,
-          })
-          .where(
-            and(
-              eq(deviceCodes.status, 'approved'),
-              inArray(
-                deviceCodes.gatePassId,
-                tx
-                  .select({ id: gatePasses.id })
-                  .from(gatePasses)
-                  .where(inArray(gatePasses.browserSessionId, browserIds))
-              )
-            )
-          );
+        await denyApprovedDeviceCodes(
+          tx,
+          inArray(
+            deviceCodes.gatePassId,
+            tx
+              .select({ id: gatePasses.id })
+              .from(gatePasses)
+              .where(inArray(gatePasses.browserSessionId, browserIds))
+          )
+        );
 
         if (NATIVE_FIRST_PARTY_CLIENT_IDS.length > 0) {
           await tx
@@ -222,11 +297,15 @@ export async function applyBackchannelLogout(
       await lockSubject(tx, accountId);
       if (!(await lockAccount(tx, accountId))) continue;
       affectedAccounts.add(accountId);
+      // Account-wide `revokeThirdPartyFamilies` immediately below revokes, counts, and enqueues
+      // all OIDC families for `accountId` with reason `session_ended`.
       const browsersEnded = await endBrowserSessionsOf(
         tx,
         accountId,
         'session_ended',
-        'credential'
+        'credential',
+        undefined,
+        { revokeOidcFamilies: false }
       );
       browserSessionCount += browsersEnded;
       const thirdPartyFamiliesEnded = (
@@ -259,20 +338,22 @@ export async function applyBackchannelLogout(
       // `endDeviceGrantsOf` uses `codeScope = 'first_party'` (filtering out `https://` third-party
       // device codes). Deny any remaining approved third-party device codes for this account too,
       // matching the session-logout branch so no approved device code survives user logout.
+      await denyApprovedDeviceCodes(tx, eq(deviceCodes.accountId, accountId));
+
+      // End active session-ingest runtime parents and runtime delegations and publish each lease's
+      // `runtime_lease` entry so live runtime tokens cannot keep verifying.
+      await endRuntimeLeases(tx, accountId);
+
+      // Ending an active sandbox grant fires `sandbox_grants_feed_end`, which publishes its
+      // `sandbox_grant` feed entry and closes runtime-handle minting and verification.
       await tx
-        .update(deviceCodes)
-        .set({
-          status: 'denied',
-          deniedAt: now,
-          approvedAt: null,
-          gatePassId: null,
-          authTime: null,
-          amr: null,
-          selectedSsoConnection: null,
-          selectedSsoOrganization: null,
-          selectedSsoActivation: null,
-        })
-        .where(and(eq(deviceCodes.accountId, accountId), eq(deviceCodes.status, 'approved')));
+        .update(sandboxGrants)
+        .set({ status: 'ended', endedAt: now })
+        .where(and(eq(sandboxGrants.accountId, accountId), eq(sandboxGrants.status, 'active')));
+
+      // A user logout also advances the account's revocation cutoff and publishes the matching
+      // `subject` feed entry so tokens issued before this logout cannot verify or refresh.
+      await writeSubjectRevocationCutoff(tx, accountId, SUBJECT_REVOCATION_RETENTION_MINUTES);
     }
   }
 

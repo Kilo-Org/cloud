@@ -8,6 +8,7 @@ import { CopyTextButton } from '@/components/admin/CopyEmailButton';
 import { AnthropicUserProfileStatus } from '@/components/admin/AnthropicUserProfileStatus';
 import { useTRPC } from '@/lib/trpc/utils';
 import { formatDate } from '@/lib/admin-utils';
+import { stripeCustomerDashboardUrl } from '@/lib/stripe/dashboard-urls';
 import type { UserDetailProps } from '@/types/admin';
 import ResetAPIKeyButton from './ResetAPIKeyButton';
 import ResetToMagicLinkLoginButton from './ResetToMagicLinkLoginButton';
@@ -19,14 +20,9 @@ import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import Link from 'next/link';
 import { AlertTriangle, Info, SquareArrowOutUpRight, Webhook } from 'lucide-react';
-import { createHash } from 'crypto';
+import { getGravatarUrl } from '@/lib/gravatar';
 import { getProviderById } from '@/lib/auth/provider-metadata';
 import { Badge } from '@/components/ui/badge';
-
-function getGravatarUrl(email: string, size: number = 80): string {
-  const hash = createHash('md5').update(email.toLowerCase().trim()).digest('hex');
-  return `https://www.gravatar.com/avatar/${hash}?s=${size}&d=mp`;
-}
 
 type UserAdminAccountInfoProps = UserDetailProps;
 
@@ -40,8 +36,8 @@ export function UserAdminAccountInfo(user: UserAdminAccountInfoProps) {
       { enabled: false, retry: false }
     )
   );
-  const gravatarUrl = getGravatarUrl(user.google_user_email);
-  const stripeUrl = `https://dashboard.stripe.com/${process.env.NODE_ENV === 'development' ? 'test/' : ''}customers/${user.stripe_customer_id}`;
+  const gravatarUrl = getGravatarUrl(user.google_user_email, 'mp');
+  const stripeUrl = stripeCustomerDashboardUrl(user.stripe_customer_id);
   const hibpUrl = `https://haveibeenpwned.com/account/${encodeURIComponent(user.google_user_email)}`;
 
   return (

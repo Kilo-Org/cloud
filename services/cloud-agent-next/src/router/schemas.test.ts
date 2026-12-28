@@ -11,16 +11,32 @@ import {
   GetSessionOutput,
   InitiateFromPreparedSessionInput,
   LegacyExecutionResponse,
+  Limits,
   PrepareSessionInput,
   SendMessageInput,
   SendMessageV2Input,
   StartSessionOutput,
   StartSessionInput,
   SyncWorktreeBranchInput,
+  TransientErrorResponse,
   branchNameSchema,
+  PtyIdSchema,
+  TerminalSizeSchema,
+  TerminalPtySchema,
+  CreateTerminalInput,
+  CreateTerminalOutput,
+  ResizeTerminalInput,
+  ResizeTerminalOutput,
+  CloseTerminalInput,
+  CloseTerminalOutput,
 } from './schemas.js';
+import { RETRYABLE_RESULT_CODES } from '../shared/retryable-result-codes.js';
 import { parseCanonicalBitbucketCloneUrl } from '../types.js';
 import { SAFE_FAILURE_MESSAGE_MAX_LENGTH } from '../session/safe-failure-projection.js';
+import {
+  CLOUD_AGENT_MESSAGE_RESULT_STATUSES,
+  CloudAgentExecutionStatusProjectionSchema,
+} from '@kilocode/session-ingest-contracts';
 
 const validMessageId = 'msg_018f1e2d3c4bAbCdEfGhIjKlMn';
 const validSessionId = 'workspace_12345678-1234-1234-1234-123456789012';
@@ -70,6 +86,60 @@ describe('GetSessionOutput runtime agents', () => {
     });
 
     expect(response.runtimeAgents).toEqual(runtimeAgents);
+  });
+});
+
+describe('GetSessionOutput shared contract', () => {
+  const baseSession = {
+    sessionId: validSessionId,
+    userId: 'user_test',
+    execution: null,
+    timestamp: 1,
+    version: 1,
+  };
+
+  it('derives execution status from the canonical shared projection', () => {
+    expect(GetSessionOutput.shape.execution).toBe(CloudAgentExecutionStatusProjectionSchema);
+  });
+
+  it('preserves the canonical event-log watermark and worker-only cursor', () => {
+    const response = { ...baseSession, latestEventId: 5, updateCursor: 9 };
+
+    expect(GetSessionOutput.parse(response)).toEqual(response);
+  });
+
+  it.each(['healthy', 'stale', 'unknown'] as const)(
+    'accepts canonical execution health %s',
+    health => {
+      const execution = {
+        id: validMessageId,
+        status: 'running' as const,
+        startedAt: 1,
+        lastHeartbeat: 2,
+        processId: null,
+        error: null,
+        health,
+      };
+
+      expect(GetSessionOutput.parse({ ...baseSession, execution }).execution).toEqual(execution);
+    }
+  );
+
+  it('rejects non-canonical execution health statuses', () => {
+    expect(
+      GetSessionOutput.safeParse({
+        ...baseSession,
+        execution: {
+          id: validMessageId,
+          status: 'running',
+          startedAt: 1,
+          lastHeartbeat: 2,
+          processId: null,
+          error: null,
+          health: 'none',
+        },
+      }).success
+    ).toBe(false);
   });
 });
 
@@ -1028,6 +1098,43 @@ describe('sendMessageV2 input compatibility', () => {
   });
 });
 
+describe('follow-up length bounds', () => {
+  const agent = { mode: basePromptInput.mode, model: basePromptInput.model };
+
+  it.each([
+    [Limits.MAX_PROMPT_LENGTH, true],
+    [Limits.MAX_PROMPT_LENGTH + 1, false],
+  ])('answers %i characters of follow-up text with %s', (length, accepted) => {
+    const text = 'a'.repeat(length);
+    const results = [
+      SendMessageInput.safeParse({
+        cloudAgentSessionId: validSessionId,
+        message: { prompt: text },
+      }),
+      SendMessageV2Input.safeParse({ ...baseSendMessageInput, prompt: text }),
+      SendMessageV2Input.safeParse({
+        cloudAgentSessionId: validSessionId,
+        payload: { type: 'prompt', ...agent, prompt: text },
+      }),
+      SendMessageV2Input.safeParse({
+        cloudAgentSessionId: validSessionId,
+        payload: { type: 'command', command: 'review', arguments: text },
+      }),
+    ];
+    expect(results.map(result => result.success)).toEqual(results.map(() => accepted));
+  });
+
+  it('refuses a command name the turn schema refuses', () => {
+    const send = (command: string) =>
+      SendMessageV2Input.safeParse({
+        cloudAgentSessionId: validSessionId,
+        payload: { type: 'command', command },
+      }).success;
+    expect(send('c'.repeat(256))).toBe(true);
+    expect(send('c'.repeat(257))).toBe(false);
+  });
+});
+
 describe('attachment-only follow-up send', () => {
   it('accepts an empty prompt with document attachments on send and sendMessageV2', () => {
     expect(
@@ -1234,6 +1341,24 @@ describe('getMessageResult contract', () => {
       GetMessageResultInput.safeParse({ cloudAgentSessionId: validSessionId, unknown: true })
         .success
     ).toBe(false);
+  });
+
+  it('accepts every canonical message-result status with its required fields', () => {
+    expect([...CLOUD_AGENT_MESSAGE_RESULT_STATUSES]).toEqual([
+      'queued',
+      'running',
+      'completed',
+      'failed',
+      'interrupted',
+    ]);
+
+    for (const status of ['queued', 'running', 'completed', 'failed', 'interrupted'] as const) {
+      const result =
+        status === 'failed' || status === 'interrupted'
+          ? { ...baseOutput, status, failure }
+          : { ...baseOutput, status };
+      expect(GetMessageResultOutput.safeParse(result).success).toBe(true);
+    }
   });
 
   it('accepts public statuses and allowlisted structured result fields', () => {
@@ -1474,6 +1599,51 @@ describe('stacked workspace inputs', () => {
   });
 });
 
+describe('TransientErrorResponse', () => {
+  it('accepts WRAPPER_FINALIZING as a retryable transient error code', () => {
+    expect(
+      TransientErrorResponse.parse({
+        error: 'WRAPPER_FINALIZING',
+        message: 'finalizing',
+        retryable: true,
+      })
+    ).toEqual({ error: 'WRAPPER_FINALIZING', message: 'finalizing', retryable: true });
+  });
+
+  it.each(RETRYABLE_RESULT_CODES.map(code => [code] as const))(
+    'accepts every canonical retryable code %s',
+    code => {
+      expect(
+        TransientErrorResponse.safeParse({ error: code, message: 'transient', retryable: true })
+          .success
+      ).toBe(true);
+    }
+  );
+
+  it.each([
+    'SANDBOX_CONNECT_FAILED',
+    'WORKSPACE_SETUP_FAILED',
+    'KILO_SERVER_FAILED',
+    'WRAPPER_START_FAILED',
+    'WRAPPER_FINALIZING',
+  ] as const)('accepts canonical literal retryable code %s', code => {
+    expect(
+      TransientErrorResponse.safeParse({ error: code, message: 'transient', retryable: true })
+        .success
+    ).toBe(true);
+  });
+
+  it.each(['INTERNAL', 'PENDING_QUEUE_FULL', 'NOT_A_RETRYABLE_CODE'])(
+    'rejects non-retryable or unknown error code %s',
+    code => {
+      expect(
+        TransientErrorResponse.safeParse({ error: code, message: 'transient', retryable: true })
+          .success
+      ).toBe(false);
+    }
+  );
+});
+
 describe('worktree branch operation additions', () => {
   const baseSha = 'a'.repeat(40);
 
@@ -1514,5 +1684,62 @@ describe('worktree branch operation additions', () => {
     ).toBe(false);
     expect(AdoptWorktreeBaseInput.safeParse({ ...valid, baseSha: 'abc' }).success).toBe(false);
     expect(AdoptWorktreeBaseInput.safeParse({ ...valid, baseBranch: '' }).success).toBe(false);
+  });
+});
+
+describe('terminal PTY schemas', () => {
+  it('validates PTY ids with the shared 1..128 character pattern', () => {
+    expect(PtyIdSchema.safeParse('pty-01_A').success).toBe(true);
+    expect(PtyIdSchema.safeParse('a'.repeat(128)).success).toBe(true);
+    expect(PtyIdSchema.safeParse('').success).toBe(false);
+    expect(PtyIdSchema.safeParse('a'.repeat(129)).success).toBe(false);
+    expect(PtyIdSchema.safeParse('bad id').success).toBe(false);
+    expect(PtyIdSchema.safeParse('bad/id').success).toBe(false);
+  });
+
+  it('enforces the shared terminal dimension bounds', () => {
+    expect(TerminalSizeSchema.safeParse({ cols: 2, rows: 2 }).success).toBe(true);
+    expect(TerminalSizeSchema.safeParse({ cols: 500, rows: 200 }).success).toBe(true);
+    for (const invalid of [
+      { cols: 1, rows: 2 },
+      { cols: 501, rows: 2 },
+      { cols: 2, rows: 1 },
+      { cols: 2, rows: 201 },
+      { cols: 80.5, rows: 24 },
+      { cols: 80, rows: 24.5 },
+    ]) {
+      expect(TerminalSizeSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
+  it('requires cols and rows together on create and resize inputs', () => {
+    const base = { cloudAgentSessionId: validSessionId };
+    expect(CreateTerminalInput.safeParse(base).success).toBe(true);
+    expect(CreateTerminalInput.safeParse({ ...base, cols: 80, rows: 24 }).success).toBe(true);
+    const colsOnly = CreateTerminalInput.safeParse({ ...base, cols: 80 });
+    expect(colsOnly.success).toBe(false);
+    expect(colsOnly.error?.issues[0]?.message).toBe('cols and rows must be provided together');
+    expect(CreateTerminalInput.safeParse({ ...base, rows: 24 }).success).toBe(false);
+    expect(ResizeTerminalInput.safeParse({ ...base, ptyId: 'pty-1', cols: 80 }).success).toBe(
+      false
+    );
+    expect(CloseTerminalInput.safeParse({ ...base, ptyId: 'bad id' }).success).toBe(false);
+  });
+
+  it('validates PTY descriptors and non-strict terminal result outputs', () => {
+    const pty = {
+      id: 'pty-1',
+      title: 'Terminal',
+      command: 'bash',
+      args: [],
+      cwd: '/workspace',
+      status: 'running',
+      pid: 123,
+    };
+    expect(TerminalPtySchema.safeParse(pty).success).toBe(true);
+    expect(TerminalPtySchema.safeParse({ ...pty, status: 'paused' }).success).toBe(false);
+    expect(CreateTerminalOutput.safeParse({ pty, extra: true }).success).toBe(true);
+    expect(ResizeTerminalOutput.safeParse({ pty, extra: true }).success).toBe(true);
+    expect(CloseTerminalOutput.safeParse({ success: true, extra: true }).success).toBe(true);
   });
 });

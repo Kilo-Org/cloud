@@ -1,9 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import catalogJson from '../catalog.json';
-import type { CloudAgentAuthority } from '../../../packages/worker-utils/src/cloud-agent-authority';
+import {
+  cloudAgentAuthorityInputSchema,
+  type CloudAgentAuthority,
+} from '../../../packages/worker-utils/src/cloud-agent-authority';
+import * as cloudAgentAuthorityModule from '../../../packages/worker-utils/src/cloud-agent-authority';
+import { environmentSetupProcedure } from '../../../packages/worker-utils/src/environment-setup-authority';
 import { SETUP_SCRIPT_LIMITS } from '../../../packages/worker-utils/src/setup-script';
 import { childSessionTools, runChildSessionTool } from './child-session-tools';
-import { environmentSetupTools, runEnvironmentSetupTool } from './environment-setup-tools';
+import {
+  clearEnvironmentSetupToolSchemaCache,
+  environmentSetupOperations,
+  environmentSetupTools,
+  runEnvironmentSetupTool,
+} from './environment-setup-tools';
 import { createMcpHandler } from './index';
 import type { Catalog, ForwardedAuth } from './types';
 
@@ -43,6 +53,7 @@ async function rpc(method: string, params: Record<string, unknown>, connection =
   const response = await handler(
     new Request('https://fixture.invalid/mcp', {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
     }),
     connection
@@ -52,13 +63,14 @@ async function rpc(method: string, params: Record<string, unknown>, connection =
       tools: Array<{ name: string }>;
       instructions?: string;
       content: Array<{ text: string }>;
-      truncated?: true;
+      _meta?: Record<string, unknown>;
     };
     error?: { code: number };
   }>;
 }
 
 beforeEach(() => {
+  clearEnvironmentSetupToolSchemaCache();
   fetchImpl.mockReset().mockImplementation(async input => {
     const url = new URL(input instanceof Request ? input.url : input.toString());
     return Response.json({
@@ -215,7 +227,7 @@ describe('environment setup tool execution', () => {
     const result = await rpc('tools/call', { name: 'get_environment_draft', arguments: {} });
     expect(result.error).toBeUndefined();
     expect(JSON.parse(result.result.content[0].text)).toEqual(draft);
-    expect(result.result.truncated).toBeUndefined();
+    expect(result.result._meta?.['ai.kilo/truncated']).toBeUndefined();
   });
   it('rejects supplied run ids rather than letting a caller choose another run', async () => {
     for (const runId of [
@@ -243,6 +255,68 @@ describe('environment setup tool execution', () => {
       runId: authority.environmentSetup?.runId,
     });
   });
+  it('returns identical schemas across scopes and keeps updateDraft without runId or requiredHosts', () => {
+    const organizationAuthority: CloudAgentAuthority = {
+      ...authority,
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      environmentSetup: authority.environmentSetup,
+    };
+    const authorityTools = environmentSetupTools(authority);
+    clearEnvironmentSetupToolSchemaCache();
+    expect(environmentSetupTools(organizationAuthority)).toEqual(authorityTools);
+    for (const tool of authorityTools) {
+      expect(tool.inputSchema.properties).not.toHaveProperty('runId');
+      expect(tool.inputSchema.required).not.toContain('runId');
+      expect(tool.inputSchema.additionalProperties).toBe(false);
+      if (tool.name === 'update_environment_draft') {
+        expect(tool.inputSchema.properties).not.toHaveProperty('requiredHosts');
+      } else {
+        const operation = environmentSetupOperations.find(entry => entry.name === tool.name)!;
+        expect(tool.inputSchema).toEqual(
+          cloudAgentAuthorityInputSchema(authority, environmentSetupProcedure(operation.procedure))
+        );
+      }
+    }
+  });
+
+  it('resolves only the invoked tool schema once while warm and never converts updateDraft through the authority builder', async () => {
+    clearEnvironmentSetupToolSchemaCache();
+    const resolver = vi.spyOn(cloudAgentAuthorityModule, 'cloudAgentAuthorityInputSchema');
+    try {
+      await run('get_environment_draft');
+      expect(resolver).toHaveBeenCalledTimes(1);
+      await run('get_environment_draft');
+      expect(resolver).toHaveBeenCalledTimes(1);
+      resolver.mockClear();
+      await run('update_environment_draft', { expectedRevision: 1, script: 'true' });
+      await run('update_environment_draft', { expectedRevision: 1, script: 'true' });
+      expect(resolver).not.toHaveBeenCalled();
+    } finally {
+      resolver.mockRestore();
+    }
+  });
+
+  it('expires cached setup tool schemas after the TTL and rebuilds them after invalidation', async () => {
+    clearEnvironmentSetupToolSchemaCache();
+    const start = Date.now();
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    const resolver = vi.spyOn(cloudAgentAuthorityModule, 'cloudAgentAuthorityInputSchema');
+    try {
+      await run('get_environment_draft');
+      expect(resolver).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(5 * 60 * 1000 + 1);
+      await run('get_environment_draft');
+      expect(resolver).toHaveBeenCalledTimes(2);
+      clearEnvironmentSetupToolSchemaCache();
+      await run('get_environment_draft');
+      expect(resolver).toHaveBeenCalledTimes(3);
+    } finally {
+      resolver.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it('rejects unknown, expired and mismatched authority tools', async () => {
     const { environmentSetup: _claim, ...normalAuthority } = authority;
     await expect(run('unknown')).rejects.toMatchObject({ code: -32602 });
@@ -259,6 +333,20 @@ describe('environment setup tool execution', () => {
     await expect(
       run('get_environment_draft', {}, { ...auth, kiloUserId: 'other-user' })
     ).rejects.toMatchObject({ code: -32602 });
+    const unpublishedRpc = await rpc(
+      'tools/call',
+      { name: 'get_environment_draft', arguments: {} },
+      { ...auth, cloudAgentAuthority: normalAuthority }
+    );
+    expect(unpublishedRpc.error).toMatchObject({ code: -32602 });
+    expect(unpublishedRpc.result).toBeUndefined();
+    const mismatchRpc = await rpc(
+      'tools/call',
+      { name: 'get_environment_draft', arguments: {} },
+      { ...auth, kiloUserId: 'other-user' }
+    );
+    expect(mismatchRpc.error).toMatchObject({ code: -32602 });
+    expect(mismatchRpc.result).toBeUndefined();
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 });

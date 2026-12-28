@@ -629,7 +629,9 @@ const readProbePayload = <Parsed>(
  * outside the document's scroll area, `aria-hidden`, `display:none`,
  * `visibility:hidden`, or text whose colour equals its background. Returns the
  * hidden text nodes' collapsed text, which the snapshot renderer matches
- * against its lines.
+ * against its lines. Open shadow roots are read too, and so are the attributes
+ * that name a hidden element (`aria-label`, `alt`, `title`, `placeholder`),
+ * unless a visible element carries the same name.
  *
  * Only text equal to one of `candidates` (the names the snapshot is about to
  * print) is checked and returned: the renderer asks about those names and no
@@ -640,6 +642,49 @@ const readProbePayload = <Parsed>(
  */
 export const MAX_HIDDEN_TEXT_NODES = 5000;
 
+/** The most nodes the search for one frame's closed shadow roots may serialize, over all its reads. */
+const MAX_CLOSED_ROOT_SCAN_NODES = 50_000;
+
+/** Takes a tree's nodes, open shadow roots included, off what the search has left, and says whether they fit. */
+const SPEND_SCAN_NODES_FUNCTION = `function (root) {
+  var pending = [root];
+  while (pending.length > 0) {
+    var walker = document.createTreeWalker(pending.pop(), NodeFilter.SHOW_ALL);
+    var node = walker.currentNode;
+    while (node !== null) {
+      globalThis.__kiloScanNodesLeft -= 1;
+      if (globalThis.__kiloScanNodesLeft < 0) { return false; }
+      if (node.shadowRoot) { pending.push(node.shadowRoot); }
+      node = walker.nextNode();
+    }
+  }
+  return true;
+}`;
+
+/** Starts a search with `limit` nodes to spend: the frame's document, or `null` when it alone holds more. */
+export const boundedDocumentExpression = (limit: number): string => `(() => {
+  globalThis.__kiloScanNodesLeft = ${limit};
+  return (${SPEND_SCAN_NODES_FUNCTION})(document) ? document : null;
+})()`;
+
+/**
+ * Hands one closed shadow root to the probe's isolated world, which page script
+ * cannot reach: script never sees a closed root on its own, only the debugger
+ * can name it. The hidden-text probe reads the roots kept here by their host.
+ * Answers whether the search can still afford to read the root.
+ */
+export const KEEP_CLOSED_ROOT_FUNCTION = `function () {
+  globalThis.__kiloClosedRoots = globalThis.__kiloClosedRoots || new WeakMap();
+  globalThis.__kiloClosedRoots.set(this.host, this);
+  return (${SPEND_SCAN_NODES_FUNCTION})(this);
+}`;
+
+/**
+ * `unproven` in its answer says that a candidate was not found hidden. A closed
+ * shadow root can still hide it: around a slot that shows light text, which
+ * nothing in the page's own tree tells, or as text of its own. `truncated` says
+ * that a candidate counts as hidden only because the scan stopped before it.
+ */
 export const hiddenTextProbeExpression = (candidates: readonly string[]): string => `(() => {
   var CANDIDATES = new Set(${JSON.stringify(candidates)});
   var MAX_TEXT_NODES = ${MAX_HIDDEN_TEXT_NODES};
@@ -672,6 +717,25 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
     }
     return out;
   };
+  var CLOSED_ROOTS = globalThis.__kiloClosedRoots;
+  var closedRootOf = function (element) { return (CLOSED_ROOTS && element && CLOSED_ROOTS.get(element)) || null; };
+  var closedSlots = new Map();
+  var closedSlotOf = function (node) {
+    var shadow = closedRootOf(node.parentElement);
+    if (shadow === null) { return null; }
+    var assigned = closedSlots.get(shadow);
+    if (assigned === undefined) {
+      assigned = new Map();
+      closedSlots.set(shadow, assigned);
+      shadow.querySelectorAll('slot').forEach(function (slot) {
+        slot.assignedNodes().forEach(function (shown) { assigned.set(shown, slot); });
+      });
+    }
+    return assigned.get(node) || null;
+  };
+  var renderedParentOf = function (node) {
+    return node.assignedSlot || closedSlotOf(node) || node.parentElement || (node.parentNode && node.parentNode.host) || null;
+  };
   var styles = new Map();
   var styleOf = function (element) {
     var style = styles.get(element);
@@ -689,7 +753,7 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
       chain.push(node);
       var background = styleOf(node).backgroundColor;
       if (!isTransparent(background)) { resolved = background; break; }
-      node = node.parentElement;
+      node = renderedParentOf(node);
     }
     for (var index = 0; index < chain.length; index += 1) { backgrounds.set(chain[index], resolved); }
     return resolved;
@@ -708,7 +772,7 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
       if (cached !== undefined) { hidden = cached; break; }
       chain.push(node);
       if (node.getAttribute('aria-hidden') === 'true') { hidden = true; break; }
-      node = node.parentElement;
+      node = renderedParentOf(node);
     }
     for (var index = 0; index < chain.length; index += 1) { ariaHidden.set(chain[index], hidden); }
     return hidden;
@@ -723,7 +787,7 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
       if (cached !== undefined) { hidden = cached; break; }
       chain.push(node);
       if (styleOf(node).opacity === '0') { hidden = true; break; }
-      node = node.parentElement;
+      node = renderedParentOf(node);
     }
     for (var index = 0; index < chain.length; index += 1) { opacityHidden.set(chain[index], hidden); }
     return hidden;
@@ -786,20 +850,39 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
   if (candidateCount === 0) { return JSON.stringify({ hidden: [] }); }
   var rootHidden = isHiddenRoot(root);
   var nonRendered = { SCRIPT: true, STYLE: true, NOSCRIPT: true, TEMPLATE: true, HEAD: true };
+  var visible = new Set();
+  var hiddenLabels = new Set();
+  var roots = [root];
+  var LABEL_ATTRIBUTES = ['aria-label', 'alt', 'title', 'placeholder'];
+  var visitElement = function (element) {
+    var shadow = element.shadowRoot || closedRootOf(element);
+    if (shadow) { roots.push(shadow); }
+    for (var index = 0; index < LABEL_ATTRIBUTES.length; index += 1) {
+      var raw = element.getAttribute(LABEL_ATTRIBUTES[index]);
+      var text = raw === null || raw.length < minCandidateLength ? null : boundedCollapse(raw, maxCandidateLength);
+      if (text !== null && CANDIDATES.has(text)) {
+        var hidden = rootHidden || isHiddenRoot(element) || styleOf(element).visibility === 'hidden';
+        (hidden ? hiddenLabels : visible).add(text);
+      }
+    }
+  };
   var filter = {
     acceptNode: function (node) {
       if (node.nodeType === 1) {
-        return nonRendered[String(node.nodeName).toUpperCase()] ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+        if (nonRendered[String(node.nodeName).toUpperCase()]) { return NodeFilter.FILTER_REJECT; }
+        visitElement(node);
+        return NodeFilter.FILTER_SKIP;
       }
       return NodeFilter.FILTER_ACCEPT;
     }
   };
   var NO_WHITESPACE = /\\S/;
-  var walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, filter);
-  var node = walker.nextNode();
   var scannedTextNodes = 0;
   var truncated = false;
-  var visible = new Set();
+  visitElement(root);
+  for (var rootIndex = 0; rootIndex < roots.length; rootIndex += 1) {
+  var walker = document.createTreeWalker(roots[rootIndex], NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, filter);
+  var node = truncated || seen.size >= candidateCount ? null : walker.nextNode();
   while (node !== null) {
     if (node.nodeType !== 3) { node = walker.nextNode(); continue; }
     var raw = node.data;
@@ -814,7 +897,7 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
     scannedTextNodes += 1;
     var text = raw.length <= maxCandidateLength && normalizedCandidates.has(raw) ? raw : boundedCollapse(raw, maxCandidateLength);
     if (text !== null && text.length >= minCandidateLength && CANDIDATES.has(text)) {
-      var parent = node.parentElement;
+      var parent = renderedParentOf(node);
       if (rootHidden || (parent !== null && isHiddenElement(parent))) {
         if (!seen.has(text)) {
           seen.add(text);
@@ -827,6 +910,13 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
     }
     node = walker.nextNode();
   }
+  }
+  hiddenLabels.forEach(function (label) {
+    if (visible.has(label) || seen.has(label)) { return; }
+    seen.add(label);
+    HIDDEN.push(label);
+  });
+  var found = HIDDEN.length;
   if (truncated) {
     CANDIDATES.forEach(function (candidate) {
       if (candidate === '' || seen.has(candidate) || visible.has(candidate)) { return; }
@@ -834,11 +924,13 @@ export const hiddenTextProbeExpression = (candidates: readonly string[]): string
       HIDDEN.push(candidate);
     });
   }
-  return JSON.stringify({ hidden: HIDDEN });
+  return JSON.stringify({ hidden: HIDDEN, truncated: HIDDEN.length > found, unproven: seen.size < candidateCount });
 })()`;
 
 interface HiddenTextPayload {
   readonly hidden?: readonly string[] | undefined;
+  readonly truncated: boolean;
+  readonly unproven: boolean;
 }
 
 const parseHiddenTextPayload: PayloadParser<HiddenTextPayload> = value => {
@@ -847,12 +939,256 @@ const parseHiddenTextPayload: PayloadParser<HiddenTextPayload> = value => {
   }
 
   const { hidden } = value;
+  const truncated = value['truncated'] === true;
+  const unproven = value['unproven'] === true;
 
   if (hidden === undefined) {
-    return {};
+    return { truncated, unproven };
   }
 
-  return isStringArray(hidden) ? { hidden } : undefined;
+  return isStringArray(hidden) ? { hidden, truncated, unproven } : undefined;
+};
+
+const recordsIn = (list: unknown): readonly Record<string, unknown>[] =>
+  Array.isArray(list)
+    ? (list as readonly unknown[]).filter((entry): entry is Record<string, unknown> =>
+        isRecord(entry)
+      )
+    : [];
+
+interface DescribedShadowRoot {
+  readonly backendNodeId: number;
+  readonly closed: boolean;
+}
+
+/**
+ * The page's own shadow roots in one tree, from a `DOM.describeNode` that does
+ * not pierce: it names each root and leaves its content out. A hosted frame's
+ * document is left out too, because that frame has a probe of its own.
+ */
+const shadowRootsIn = (tree: unknown): readonly DescribedShadowRoot[] => {
+  const found: DescribedShadowRoot[] = [];
+  const pending = isRecord(tree) ? [tree] : [];
+
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    for (const { backendNodeId, shadowRootType } of recordsIn(node['shadowRoots'])) {
+      if (isNumber(backendNodeId) && (shadowRootType === 'closed' || shadowRootType === 'open')) {
+        found.push({ backendNodeId, closed: shadowRootType === 'closed' });
+      }
+    }
+
+    // One push per child: a spread of a huge child list would exceed the engine's argument limit.
+    for (const child of recordsIn(node['children'])) {
+      pending.push(child);
+    }
+  }
+
+  return found;
+};
+
+const remoteObjectIdOf = (response: unknown, key: 'object' | 'result'): string | undefined => {
+  const remote = isRecord(response) ? response[key] : undefined;
+
+  return isRecord(remote) && isString(remote['objectId']) ? remote['objectId'] : undefined;
+};
+
+interface ClosedRootRead {
+  readonly contextId: number;
+  /** Every handle the read takes is in this group, so one command releases them all. */
+  readonly objectGroup: string;
+  readonly session: Pick<BrowserToolPageSession, 'send'>;
+  readonly sessionId: string | undefined;
+}
+
+/** Hands one closed shadow root to the probe's world. `large` is one the search has too few nodes left to read. */
+const keepClosedRoot = async (
+  { contextId, objectGroup, session, sessionId }: ClosedRootRead,
+  backendNodeId: number
+): Promise<'gone' | 'kept' | 'large'> => {
+  const objectId = remoteObjectIdOf(
+    await session.send(
+      'DOM.resolveNode',
+      { backendNodeId, executionContextId: contextId, objectGroup },
+      sessionId
+    ),
+    'object'
+  );
+
+  if (objectId === undefined) {
+    return 'gone';
+  }
+
+  const answer: unknown = await session.send(
+    'Runtime.callFunctionOn',
+    { functionDeclaration: KEEP_CLOSED_ROOT_FUNCTION, objectId, returnByValue: true },
+    sessionId
+  );
+
+  return evaluateValueOf(answer)?.value === false ? 'large' : 'kept';
+};
+
+/**
+ * Hands the frame's closed shadow roots to the probe's world, one level of
+ * shadow roots at a time: every tree is counted before the debugger serializes
+ * it. `unread` is a frame too large to look for all of them in.
+ */
+const keepClosedRoots = async (read: ClosedRootRead): Promise<'kept' | 'none' | 'unread'> => {
+  const { contextId, objectGroup, session, sessionId } = read;
+  const documentId = remoteObjectIdOf(
+    await session.send(
+      'Runtime.evaluate',
+      {
+        contextId,
+        expression: boundedDocumentExpression(MAX_CLOSED_ROOT_SCAN_NODES),
+        objectGroup,
+      },
+      sessionId
+    ),
+    'result'
+  );
+
+  if (documentId === undefined) {
+    return 'unread';
+  }
+
+  let answer: 'kept' | 'none' = 'none';
+  let trees: readonly Record<string, unknown>[] = [{ objectId: documentId }];
+
+  while (trees.length > 0) {
+    // A host that left the page during the read takes only its own root with it.
+    // eslint-disable-next-line no-await-in-loop -- a level names the shadow roots of the next one
+    const described = await Promise.allSettled(
+      trees.map(async tree => {
+        const response: unknown = await session.send(
+          'DOM.describeNode',
+          { ...tree, depth: -1, pierce: false },
+          sessionId
+        );
+
+        return shadowRootsIn(isRecord(response) ? response['node'] : undefined);
+      })
+    );
+    const roots = described.flatMap(result => (result.status === 'fulfilled' ? result.value : []));
+    // eslint-disable-next-line no-await-in-loop -- a closed root is counted before the next level reads it
+    const counted = await Promise.allSettled(
+      roots.map(async ({ backendNodeId, closed }) => ({
+        backendNodeId,
+        // The count of the tree around an open root included it.
+        state: closed ? await keepClosedRoot(read, backendNodeId) : 'open',
+      }))
+    );
+    const next: Record<string, unknown>[] = [];
+
+    for (const result of counted) {
+      if (result.status === 'fulfilled') {
+        const { backendNodeId, state } = result.value;
+
+        if (state === 'large') {
+          return 'unread';
+        }
+
+        if (state === 'kept') {
+          answer = 'kept';
+        }
+
+        if (state !== 'gone') {
+          next.push({ backendNodeId });
+        }
+      }
+    }
+
+    trees = next;
+  }
+
+  return answer;
+};
+
+const releaseObjectGroup = async ({
+  objectGroup,
+  session,
+  sessionId,
+}: ClosedRootRead): Promise<void> => {
+  try {
+    await session.send('Runtime.releaseObjectGroup', { objectGroup }, sessionId);
+  } catch {
+    // The frame is gone, and its handles with it.
+  }
+};
+
+interface HiddenNames {
+  readonly names: ReadonlySet<string>;
+  /** The frame was too large to check all of it, so names nothing was found out about count as hidden. */
+  readonly unchecked: boolean;
+}
+
+/**
+ * Every candidate the frame hides: the first answer's, and what its closed
+ * shadow roots hide once the probe can read them. The page can change between
+ * the two answers, so a name either one found hidden stays hidden. The roots
+ * are read only when the first answer left a printed name unproven, because
+ * naming them reads the whole document. In a frame too large for that, any
+ * name can be one a closed root hides, so all of them count as hidden.
+ */
+const hiddenNamesOf = async ({
+  candidates,
+  first,
+  frameId,
+  session,
+  sessionId,
+}: {
+  readonly candidates: readonly string[];
+  readonly first: HiddenTextPayload | undefined;
+  readonly frameId: string;
+  readonly session: Pick<BrowserToolPageSession, 'send' | 'probeWorlds'>;
+  readonly sessionId: string | undefined;
+}): Promise<HiddenNames> => {
+  const hidden = new Set((first?.hidden ?? []).filter(text => text !== ''));
+  let unchecked = first?.truncated === true;
+  const contextId =
+    first?.unproven === true ? isolatedWorldCacheOf(session).peek(frameId, sessionId) : undefined;
+
+  if (contextId === undefined) {
+    return { names: hidden, unchecked };
+  }
+
+  const read: ClosedRootRead = {
+    contextId,
+    objectGroup: `kilo-closed-roots-${crypto.randomUUID()}`,
+    session,
+    sessionId,
+  };
+  let found: readonly string[] = [];
+
+  try {
+    const roots = await keepClosedRoots(read);
+
+    if (roots === 'unread') {
+      return { names: new Set(candidates), unchecked: true };
+    }
+
+    if (roots === 'kept') {
+      const second = await readProbePayloadInContext(
+        session,
+        contextId,
+        hiddenTextProbeExpression(candidates),
+        parseHiddenTextPayload,
+        sessionId
+      );
+
+      found = second?.hidden ?? [];
+      unchecked ||= second?.truncated === true;
+    }
+  } catch {
+    // The frame is gone or changed under the read: the first answer stands.
+  } finally {
+    await releaseObjectGroup(read);
+  }
+
+  for (const text of found) {
+    hidden.add(text);
+  }
+
+  return { names: hidden, unchecked };
 };
 
 /**
@@ -871,7 +1207,7 @@ export const readFrameHiddenText = async (
   }
 
   try {
-    const payload = await readProbePayload(
+    const first = await readProbePayload(
       session,
       frameId,
       hiddenTextProbeExpression(candidates),
@@ -879,7 +1215,9 @@ export const readFrameHiddenText = async (
       sessionId
     );
 
-    return new Set((payload?.hidden ?? []).filter(text => text !== ''));
+    const { names } = await hiddenNamesOf({ candidates, first, frameId, session, sessionId });
+
+    return names;
   } catch {
     return new Set();
   }
@@ -934,6 +1272,8 @@ export const readFrameSensitiveValues = async (
 
 export interface FrameAgentProbes {
   readonly hiddenText: ReadonlySet<string>;
+  /** Set when the frame was too large to check all of it, so `hiddenText` holds names that may be visible. */
+  readonly hiddenTextUnchecked?: boolean;
   readonly sensitiveValues: readonly string[];
 }
 
@@ -999,10 +1339,18 @@ export const readFrameAgentProbes = async (
     retryCache,
     retryFrameId
   );
-  const [hidden, sensitive] = await Promise.all([hiddenPromise, sensitivePromise]);
+  const [first, sensitive] = await Promise.all([hiddenPromise, sensitivePromise]);
+  const { names, unchecked } = await hiddenNamesOf({
+    candidates,
+    first,
+    frameId,
+    session,
+    sessionId,
+  });
 
   return {
-    hiddenText: new Set((hidden?.hidden ?? []).filter(text => text !== '')),
+    hiddenText: names,
+    ...(unchecked ? { hiddenTextUnchecked: true } : {}),
     sensitiveValues: (sensitive?.values ?? []).filter(value => value !== ''),
   };
 };
@@ -1031,27 +1379,117 @@ export const SENSITIVE_TARGET_PROBE_FUNCTION = `function () {
   return probe('classify', '', this);
 }`;
 
+const SHADOW_HOSTABLE_NODE_NAMES: ReadonlySet<string> = new Set([
+  'ARTICLE',
+  'ASIDE',
+  'BLOCKQUOTE',
+  'BODY',
+  'DIV',
+  'FOOTER',
+  'H1',
+  'H2',
+  'H3',
+  'H4',
+  'H5',
+  'H6',
+  'HEADER',
+  'MAIN',
+  'NAV',
+  'P',
+  'SECTION',
+  'SPAN',
+]);
+
 /**
- * Reads focus through readable frame documents and classifies the focused
- * element in the same isolated-world evaluation. A frame the page cannot read
- * stays a node handle so its owner can be identified.
+ * Reads focus through readable frame documents and shadow roots, classifying
+ * the deepest focused element in the same isolated-world evaluation. A frame
+ * the page cannot read (or a focusable built-in element that may host a closed
+ * shadow root) stays a node handle for `DOM.describeNode`, while an unreadable
+ * custom element or non-focusable closed shadow host fails closed directly.
  */
 const FOCUSED_ELEMENT_PROBE_EXPRESSION = `(() => {
   var htmlName = function (element) {
     return element.namespaceURI === 'http://www.w3.org/1999/xhtml' ? element.localName : '';
   };
+  var shadowHostable = {
+    article: true, aside: true, blockquote: true, body: true, div: true, footer: true,
+    h1: true, h2: true, h3: true, h4: true, h5: true, h6: true,
+    header: true, main: true, nav: true, p: true, section: true, span: true
+  };
+  var closedReadFailed = false;
+  var readOpenOrClosed = function (element) {
+    try {
+      return element.openOrClosedShadowRoot || null;
+    } catch (error) {
+      closedReadFailed = true;
+      return null;
+    }
+  };
+  var shadowRootOf = function (element) {
+    var openOrClosed = readOpenOrClosed(element);
+    if (openOrClosed) { return openOrClosed; }
+    var chromeDom = globalThis.chrome && globalThis.chrome.dom;
+    if (chromeDom && typeof chromeDom.openOrClosedShadowRoot === 'function') {
+      try {
+        var root = chromeDom.openOrClosedShadowRoot(element);
+        if (root) { return root; }
+      } catch (error) {
+        closedReadFailed = true;
+      }
+    }
+    return element.shadowRoot || null;
+  };
+  var closedRootsReadable = function () {
+    if (closedReadFailed) { return false; }
+    var root = document.documentElement;
+    if (root && 'openOrClosedShadowRoot' in root) {
+      readOpenOrClosed(root);
+      return !closedReadFailed;
+    }
+    var chromeDom = globalThis.chrome && globalThis.chrome.dom;
+    return Boolean(chromeDom && typeof chromeDom.openOrClosedShadowRoot === 'function');
+  };
+  var isEditable = function (element) {
+    if (element.isContentEditable === true) { return true; }
+    var attr = element.getAttribute ? element.getAttribute('contenteditable') : null;
+    return attr === '' || attr === 'true' || attr === 'plaintext-only';
+  };
   var doc = document;
   var element = doc.activeElement;
   while (element) {
     var name = htmlName(element);
-    if (name !== 'iframe' && name !== 'frame') {
+    if (name === 'iframe' || name === 'frame') {
+      var child = null;
+      try { child = element.contentDocument; } catch (error) { child = null; }
+      if (!child) { return element; }
+      doc = child;
+      element = doc.activeElement;
+      continue;
+    }
+    var shadow = shadowRootOf(element);
+    if (shadow) {
+      var inner = shadow.activeElement;
+      if (inner && inner !== element) {
+        element = inner;
+        continue;
+      }
       return (${SENSITIVE_TARGET_PROBE_FUNCTION}).call(element);
     }
-    var child = null;
-    try { child = element.contentDocument; } catch (error) { child = null; }
-    if (!child) { return element; }
-    doc = child;
-    element = doc.activeElement;
+    if (!closedRootsReadable()) {
+      if (name.indexOf('-') !== -1) {
+        return null;
+      }
+      if (shadowHostable[name] === true) {
+        if (name === 'body') {
+          return element;
+        }
+        if (!isEditable(element) && !element.hasAttribute('tabindex')) {
+          return null;
+        }
+        return element;
+      }
+    }
+    return (${SENSITIVE_TARGET_PROBE_FUNCTION}).call(element);
   }
   return null;
 })()`;
@@ -1112,7 +1550,13 @@ type SensitiveFieldKind = BrowserSensitiveField['kind'];
 
 interface SensitiveProbePayload {
   readonly fields: readonly { readonly kind: SensitiveFieldKind }[];
+  readonly inPaymentForm?: boolean | undefined;
   readonly paymentFormSubmit: boolean;
+}
+
+interface ClassifyProbeOptions {
+  /** The call submits the target's owning form, e.g. `browser_type` with `submit: true`. */
+  readonly submitsForm?: boolean | undefined;
 }
 
 const SENSITIVE_FIELD_KINDS: ReadonlySet<string> = new Set([
@@ -1128,7 +1572,8 @@ const parseSensitiveProbePayload: PayloadParser<SensitiveProbePayload> = value =
   if (
     !isRecord(value) ||
     !Array.isArray(value['fields']) ||
-    !isBoolean(value['paymentFormSubmit'])
+    !isBoolean(value['paymentFormSubmit']) ||
+    (value['inPaymentForm'] !== undefined && !isBoolean(value['inPaymentForm']))
   ) {
     return;
   }
@@ -1143,13 +1588,20 @@ const parseSensitiveProbePayload: PayloadParser<SensitiveProbePayload> = value =
     fields.push({ kind: field['kind'] });
   }
 
-  return { fields, paymentFormSubmit: value['paymentFormSubmit'] };
+  return {
+    fields,
+    ...(isBoolean(value['inPaymentForm']) ? { inPaymentForm: value['inPaymentForm'] } : {}),
+    paymentFormSubmit: value['paymentFormSubmit'],
+  };
 };
 
 /**
  * The one sensitive-step classification. `plain` is only returned for a fully
  * parsed, schema-valid probe that positively says the element is an ordinary
- * field; every other outcome is `unknown` and its caller treats it as sensitive.
+ * field; `sensitive` is returned for classified sensitive fields or card-form
+ * submissions (with optional frame identifiers and a `reason`); `unknown`
+ * carries a `cause` when the probe payload or submission state could not be
+ * understood. Callers treat both `sensitive` and `unknown` as sensitive.
  */
 export type SensitiveVerdict =
   | { readonly kind: 'plain' }
@@ -1169,7 +1621,10 @@ const classifyField = (kind: SensitiveFieldKind): SensitiveVerdict => ({
 });
 
 /** Classifies a decoded probe payload; anything not fully understood is unknown. */
-const classifyProbePayload = (parsed: unknown): SensitiveVerdict => {
+const classifyProbePayload = (
+  parsed: unknown,
+  options?: ClassifyProbeOptions
+): SensitiveVerdict => {
   const payload = parseSensitiveProbePayload(parsed);
 
   if (payload === undefined) {
@@ -1178,6 +1633,16 @@ const classifyProbePayload = (parsed: unknown): SensitiveVerdict => {
 
   if (payload.paymentFormSubmit) {
     return { kind: 'sensitive', reason: SENSITIVE_REASON.cardFormSubmit };
+  }
+
+  if (options?.submitsForm === true) {
+    if (payload.inPaymentForm === undefined) {
+      return { cause: 'the probe did not report payment form membership', kind: 'unknown' };
+    }
+
+    if (payload.inPaymentForm) {
+      return { kind: 'sensitive', reason: SENSITIVE_REASON.cardFormSubmit };
+    }
   }
 
   const [field] = payload.fields;
@@ -1190,7 +1655,10 @@ const classifyProbePayload = (parsed: unknown): SensitiveVerdict => {
 };
 
 /** Classifies one probe payload; anything not fully understood is unknown. */
-export const classifyProbeValue = (value: unknown): SensitiveVerdict => {
+export const classifyProbeValue = (
+  value: unknown,
+  options?: ClassifyProbeOptions
+): SensitiveVerdict => {
   if (!isString(value)) {
     return { cause: 'the probe returned no text', kind: 'unknown' };
   }
@@ -1203,7 +1671,7 @@ export const classifyProbeValue = (value: unknown): SensitiveVerdict => {
     return { cause: 'the probe returned malformed JSON', kind: 'unknown' };
   }
 
-  return classifyProbePayload(parsed);
+  return classifyProbePayload(parsed, options);
 };
 
 /** Releases a remote handle after its last use; cleanup failures never change a verdict. */
@@ -1219,18 +1687,22 @@ const releaseObject = async (
 };
 
 /** Classifies one `Runtime.callFunctionOn` reply carrying the target probe payload. */
-const classifyCallFunctionResponse = (response: unknown): SensitiveVerdict => {
+const classifyCallFunctionResponse = (
+  response: unknown,
+  options?: ClassifyProbeOptions
+): SensitiveVerdict => {
   const value = evaluateValueOf(response);
 
   return value === undefined
     ? { cause: 'the probe call returned no value', kind: 'unknown' }
-    : classifyProbeValue(value.value);
+    : classifyProbeValue(value.value, options);
 };
 
 /** Classifies an element held as a remote object; a failed call is unknown. */
 const classifyObject = async (
   session: ProbeSession,
-  objectId: string
+  objectId: string,
+  options?: ClassifyProbeOptions
 ): Promise<SensitiveVerdict> => {
   try {
     return classifyCallFunctionResponse(
@@ -1238,7 +1710,8 @@ const classifyObject = async (
         functionDeclaration: SENSITIVE_TARGET_PROBE_FUNCTION,
         objectId,
         returnByValue: true,
-      })
+      }),
+      options
     );
   } catch {
     return { cause: 'the probe call failed', kind: 'unknown' };
@@ -1247,6 +1720,7 @@ const classifyObject = async (
 
 interface FocusedNodeDescription {
   readonly backendNodeId?: number | undefined;
+  readonly hasClosedShadowRoot?: boolean | undefined;
   readonly nodeName?: string | undefined;
 }
 
@@ -1265,7 +1739,7 @@ const focusedNodeOf = (response: unknown): FocusedNodeDescription | undefined =>
     return;
   }
 
-  const { backendNodeId, nodeName } = node;
+  const { backendNodeId, nodeName, shadowRoots } = node;
 
   if (backendNodeId !== undefined && !isNumber(backendNodeId)) {
     return;
@@ -1275,10 +1749,14 @@ const focusedNodeOf = (response: unknown): FocusedNodeDescription | undefined =>
     return;
   }
 
-  return { backendNodeId, nodeName };
+  const hasClosedShadowRoot =
+    Array.isArray(shadowRoots) &&
+    shadowRoots.some(root => isRecord(root) && root['shadowRootType'] === 'closed');
+
+  return { backendNodeId, hasClosedShadowRoot, nodeName };
 };
 
-/** Classifies a focused frame's node handle and releases it after its last use. */
+/** Classifies a focused frame or potential closed-shadow host handle and releases it after use. */
 const classifyFocusedHandle = async (
   session: ProbeSession,
   objectId: string,
@@ -1289,23 +1767,30 @@ const classifyFocusedHandle = async (
       return { cause: 'the focused element could not be read', kind: 'unknown' };
     }
 
-    // Only a frame the page cannot read stays a node handle; anything else held as an object is not the focused element's probe result.
     const node = focusedNodeOf(await session.send('DOM.describeNode', { objectId }));
     const nodeName = node?.nodeName?.toUpperCase();
 
-    if (nodeName !== 'IFRAME' && nodeName !== 'FRAME') {
-      return { cause: 'the focused node is not a readable element or frame', kind: 'unknown' };
+    if (nodeName === 'IFRAME' || nodeName === 'FRAME') {
+      if (node === undefined || node.backendNodeId === undefined) {
+        return { cause: 'the focused frame has no owner node', kind: 'unknown' };
+      }
+
+      return {
+        frameBackendNodeId: node.backendNodeId,
+        kind: 'sensitive',
+        reason: 'typing into a field inside a frame the page cannot read',
+      };
     }
 
-    if (node === undefined || node.backendNodeId === undefined) {
-      return { cause: 'the focused frame has no owner node', kind: 'unknown' };
+    if (node?.hasClosedShadowRoot === true) {
+      return { cause: 'the focused element hosts a closed shadow root', kind: 'unknown' };
     }
 
-    return {
-      frameBackendNodeId: node.backendNodeId,
-      kind: 'sensitive',
-      reason: 'typing into a field inside a frame the page cannot read',
-    };
+    if (nodeName !== undefined && SHADOW_HOSTABLE_NODE_NAMES.has(nodeName)) {
+      return await classifyObject(session, objectId);
+    }
+
+    return { cause: 'the focused node is not a readable element or frame', kind: 'unknown' };
   } finally {
     await releaseObject(session, objectId);
   }
@@ -1451,7 +1936,8 @@ export const classifyTargetElement = async (
   target: string,
   frameId?: string,
   resolvedTarget?: ClassifiableTarget,
-  readTargetProbe?: () => Promise<IsolatedTargetProbeAnswer | undefined>
+  readTargetProbe?: () => Promise<IsolatedTargetProbeAnswer | undefined>,
+  options?: ClassifyProbeOptions
 ): Promise<SensitiveVerdict> => {
   try {
     if (session.isolatedProbe !== undefined) {
@@ -1479,7 +1965,7 @@ export const classifyTargetElement = async (
             )
           : await readTargetProbe();
 
-      return classifyProbePayload(answer?.probe);
+      return classifyProbePayload(answer?.probe, options);
     }
 
     if (resolvedTarget?.kind === 'ref' && resolvedTarget.objectId !== undefined) {
@@ -1490,7 +1976,8 @@ export const classifyTargetElement = async (
             functionDeclaration: SENSITIVE_TARGET_PROBE_FUNCTION,
             objectId: resolvedTarget.objectId,
             returnByValue: true,
-          })
+          }),
+          options
         );
       } catch {
         // A stale or missing handle falls through to DOM.resolveNode and its fresh-world retry below.
@@ -1620,7 +2107,7 @@ export const classifyTargetElement = async (
       return { cause: 'the target could not be resolved to an object', kind: 'unknown' };
     }
 
-    return await classifyObject(session, objectId);
+    return await classifyObject(session, objectId, options);
   } catch {
     return { cause: 'the target could not be inspected', kind: 'unknown' };
   }
@@ -1636,32 +2123,15 @@ export const argumentStringOf = (
   return isString(value) && value.length > 0 ? value : undefined;
 };
 
-/** A `browser_fill_form` field as the vendored contract carries it: `target` is the element reference. */
-const parseFillFormFields = (value: unknown): readonly Record<string, unknown>[] => {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-
-  const fields: Record<string, unknown>[] = [];
-
-  for (const field of value) {
-    if (!isRecord(field)) {
-      return [];
-    }
-
-    for (const key of ['element', 'name', 'target', 'type', 'value'] as const) {
-      const prop = field[key];
-
-      if (prop !== undefined && !isString(prop)) {
-        return [];
-      }
-    }
-
-    fields.push(field);
-  }
-
-  return fields;
-};
+/**
+ * A `browser_fill_form` field as the vendored contract carries it: `target` is
+ * the element reference. Field values and auxiliary properties may be non-string
+ * or missing, and malformed siblings are skipped rather than hiding the rest.
+ */
+const parseFillFormFields = (value: unknown): readonly Record<string, unknown>[] =>
+  Array.isArray(value)
+    ? value.filter((field): field is Record<string, unknown> => isRecord(field))
+    : [];
 
 /**
  * The element references a call carries under `keys`, plus each
@@ -1703,8 +2173,12 @@ const TARGETED_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * The targets a call will type into or click. `browser_fill_form` carries one
- * target per field; every other targeted tool has a single `element`.
+ * The targets a call will type into or click. For targeted tools this collects
+ * the non-empty `target`, legacy `ref`/`selector`, and `startTarget`/`endTarget`
+ * arguments (the last two used by `browser_drag`), plus one `target` per
+ * `browser_fill_form` field, deduplicated in argument order. `browser_press_key`
+ * declares no target, so it returns an empty list and the gate probes the
+ * focused element instead.
  */
 export const sensitiveTargetsOf = (
   toolName: string,
@@ -1798,6 +2272,11 @@ export const SENSITIVE_FIELD_BOXES_PROBE_EXPRESSION = `(() => {
   return probe('field-boxes', '');
 })()`;
 
+interface SensitiveBoxesViewport {
+  readonly height: number;
+  readonly width: number;
+}
+
 interface SensitiveBoxesPayload {
   readonly boxes?:
     | readonly {
@@ -1811,14 +2290,23 @@ interface SensitiveBoxesPayload {
     | undefined;
   readonly scrollX?: number | undefined;
   readonly scrollY?: number | undefined;
+  readonly viewport?: SensitiveBoxesViewport | undefined;
 }
+
+const parseSensitiveBoxesViewport = (value: unknown): SensitiveBoxesViewport | undefined => {
+  if (!isRecord(value) || !isNumber(value['height']) || !isNumber(value['width'])) {
+    return;
+  }
+
+  return { height: value['height'], width: value['width'] };
+};
 
 const parseSensitiveBoxesPayload: PayloadParser<SensitiveBoxesPayload> = value => {
   if (!isRecord(value)) {
     return;
   }
 
-  const { boxes, scrollX, scrollY } = value;
+  const { boxes, scrollX, scrollY, viewport } = value;
 
   if (scrollX !== undefined && !isNumber(scrollX)) {
     return;
@@ -1828,8 +2316,18 @@ const parseSensitiveBoxesPayload: PayloadParser<SensitiveBoxesPayload> = value =
     return;
   }
 
+  const parsedViewport = viewport === undefined ? undefined : parseSensitiveBoxesViewport(viewport);
+
+  if (viewport !== undefined && parsedViewport === undefined) {
+    return;
+  }
+
   if (boxes === undefined) {
-    return { scrollX, scrollY };
+    return {
+      scrollX,
+      scrollY,
+      ...(parsedViewport === undefined ? {} : { viewport: parsedViewport }),
+    };
   }
 
   if (!Array.isArray(boxes)) {
@@ -1860,7 +2358,12 @@ const parseSensitiveBoxesPayload: PayloadParser<SensitiveBoxesPayload> = value =
     parsed.push({ height: box['height'], width: box['width'], x: box['x'], y: box['y'] });
   }
 
-  return { boxes: parsed, scrollX, scrollY };
+  return {
+    boxes: parsed,
+    scrollX,
+    scrollY,
+    ...(parsedViewport === undefined ? {} : { viewport: parsedViewport }),
+  };
 };
 
 export interface FrameSensitiveBoxes {
@@ -1875,6 +2378,8 @@ export interface FrameSensitiveBoxes {
   }[];
   readonly scrollX: number;
   readonly scrollY: number;
+  /** The frame's own CSS viewport (`window.innerWidth/innerHeight`), used to detect CSS zoom on owners/ancestors. */
+  readonly viewport?: SensitiveBoxesViewport | undefined;
 }
 
 /** The sensitive field boxes of one readable frame; empty when the frame is gone. */
@@ -1896,6 +2401,7 @@ export const readFrameSensitiveBoxes = async (
       boxes: payload?.boxes ?? [],
       scrollX: payload?.scrollX ?? 0,
       scrollY: payload?.scrollY ?? 0,
+      ...(payload?.viewport === undefined ? {} : { viewport: payload.viewport }),
     };
   } catch {
     return { boxes: [], scrollX: 0, scrollY: 0 };

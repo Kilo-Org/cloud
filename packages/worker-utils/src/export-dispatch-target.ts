@@ -1,5 +1,9 @@
 import { SignJWT, jwtVerify } from 'jose';
 import { z } from 'zod';
+import {
+  USER_DATA_EXPORT_ASSERTION_TTL_SECONDS,
+  withinExportAssertionBounds,
+} from './internal-service-token-audiences';
 
 /**
  * The header carries a signed binding of the exact export and generation to the UTS bearer
@@ -12,7 +16,7 @@ export const EXPORT_DISPATCH_TARGET_HEADER = 'x-kilo-export-target';
 export const EXPORT_DISPATCH_TARGET_AUDIENCE = 'user-data-export:dispatch-target';
 
 /** The longest lifetime of a target binding: the assertion it accompanies lives five minutes. */
-export const EXPORT_DISPATCH_TARGET_TTL_SECONDS = 300;
+export const EXPORT_DISPATCH_TARGET_TTL_SECONDS = USER_DATA_EXPORT_ASSERTION_TTL_SECONDS;
 
 export const ExportDispatchTargetClaimsSchema = z.strictObject({
   aud: z.literal(EXPORT_DISPATCH_TARGET_AUDIENCE),
@@ -25,9 +29,6 @@ export const ExportDispatchTargetClaimsSchema = z.strictObject({
 });
 
 export type ExportDispatchTargetClaims = z.infer<typeof ExportDispatchTargetClaimsSchema>;
-
-/** The legacy assertion's clock limit: `iat` at most 30 s ahead. */
-const MAX_FUTURE_IAT_SECONDS = 30;
 
 type DispatchTarget = Pick<
   ExportDispatchTargetClaims,
@@ -90,13 +91,7 @@ async function verifyWithSecret(
     });
     const claims = ExportDispatchTargetClaimsSchema.safeParse(payload).data;
     if (claims === undefined) return false;
-    if (
-      claims.iat > now + MAX_FUTURE_IAT_SECONDS ||
-      claims.exp <= now ||
-      claims.exp - claims.iat > EXPORT_DISPATCH_TARGET_TTL_SECONDS
-    ) {
-      return false;
-    }
+    if (claims.exp <= now || !withinExportAssertionBounds(claims, now)) return false;
     return (
       claims.kiloUserId === input.kiloUserId &&
       claims.utsJti === input.utsJti &&

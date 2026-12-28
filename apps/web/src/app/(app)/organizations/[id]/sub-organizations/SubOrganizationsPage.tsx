@@ -9,15 +9,12 @@ import {
   useSubOrganizationOverview,
   useSubOrganizationPeople,
   useSubOrganizationPermissions,
+  useSubOrganizationUsage,
 } from '@/app/api/organizations/hooks';
 import { OrganizationPageHeader } from '@/components/organizations/OrganizationPageHeader';
-import {
-  defaultGranularityForPeriod,
-  EMPTY_FILTERS,
-  periodToDateRange,
-  useUsageBreakdown,
-} from '@/components/usage-analytics/hooks';
+import { defaultGranularityForPeriod, periodToDateRange } from '@/components/usage-analytics/hooks';
 import { PERIOD_LABELS, type PeriodOption } from '@/components/usage-analytics/types';
+import { parseSubOrganizationPeopleSearchParams } from '@/lib/organizations/sub-organizations/people-filters';
 import {
   Select,
   SelectContent,
@@ -35,15 +32,14 @@ import {
   SectionState,
   UsageSection,
   type UsageDataStatus,
-  type UsageByOrganization,
 } from './SubOrganizationSections';
 import { DistributeFundsPage } from './distribute-funds/DistributeFundsPage';
 import { isSubOrganizationSection, type SubOrganizationSection } from './sections';
 
-function toMetricMap(
-  breakdown: Array<{ key: string; value: number }> | undefined
+function toSpendMap(
+  children: Array<{ id: string; costMicrodollars: number }> | undefined
 ): Map<string, number> {
-  return new Map(breakdown?.map(row => [row.key, row.value]) ?? []);
+  return new Map(children?.map(child => [child.id, child.costMicrodollars]) ?? []);
 }
 
 export function SubOrganizationsPage({
@@ -57,49 +53,20 @@ export function SubOrganizationsPage({
   const searchParams = useSearchParams();
   const [period, setPeriod] = useState<PeriodOption>('30d');
   const [thirtyDayRange] = useState(() => periodToDateRange('30d'));
-  const overview = useSubOrganizationOverview(organizationId);
-  const children = overview.data?.children ?? [];
-  const childIds = useMemo(() => children.map(child => child.id), [children]);
-  const hasChildren = childIds.length > 0;
-
-  const thirtyDaySpend = useUsageBreakdown({
-    organizationId: null,
-    organizationIds: childIds,
+  const overview = useSubOrganizationOverview(organizationId, {
+    enabled: activeSection === 'overview',
+  });
+  const thirtyDaySpend = useSubOrganizationUsage({
+    organizationId,
     dateRange: thirtyDayRange,
     granularity: 'day',
-    costSource: 'cost',
-    filters: EMPTY_FILTERS,
-    dimension: 'organization',
-    metric: 'cost',
-    limit: Math.max(1, childIds.length),
-    enabled: hasChildren,
+    enabled: activeSection === 'overview' || activeSection === 'credits',
   });
 
-  const peopleFilters = useMemo<Parameters<typeof useSubOrganizationPeople>[1]>(() => {
-    const role = searchParams.get('role');
-    const status = searchParams.get('status');
-    const assignment = searchParams.get('assignment');
-    const sort = searchParams.get('sort');
-    const page = Number(searchParams.get('page'));
-    const subOrganizationId = searchParams.get('subOrganization');
-    return {
-      search: searchParams.get('search') || undefined,
-      subOrganizationId:
-        subOrganizationId && /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(subOrganizationId)
-          ? subOrganizationId
-          : undefined,
-      role:
-        role === 'owner' || role === 'admin' || role === 'billing_manager' || role === 'member'
-          ? role
-          : undefined,
-      status: status === 'accepted' || status === 'pending' ? status : undefined,
-      assignment: assignment === 'assigned' || assignment === 'unassigned' ? assignment : undefined,
-      sortBy: sort === 'parentRole' || sort === 'membershipCount' ? sort : ('identity' as const),
-      sortDirection:
-        searchParams.get('direction') === 'desc' ? ('desc' as const) : ('asc' as const),
-      page: Number.isInteger(page) && page > 0 ? page : 1,
-    };
-  }, [searchParams]);
+  const peopleFilters = useMemo(
+    () => parseSubOrganizationPeopleSearchParams(searchParams),
+    [searchParams]
+  );
   const people = useSubOrganizationPeople(organizationId, peopleFilters, {
     enabled: activeSection === 'people',
   });
@@ -115,78 +82,22 @@ export function SubOrganizationsPage({
 
   const selectedDateRange = useMemo(() => periodToDateRange(period), [period]);
   const granularity = defaultGranularityForPeriod(period);
-  const usageEnabled = activeSection === 'usage' && hasChildren;
-  const usageCost = useUsageBreakdown({
-    organizationId: null,
-    organizationIds: childIds,
+  const selectedUsage = useSubOrganizationUsage({
+    organizationId,
     dateRange: selectedDateRange,
     granularity,
-    costSource: 'cost',
-    filters: EMPTY_FILTERS,
-    dimension: 'organization',
-    metric: 'cost',
-    limit: Math.max(1, childIds.length),
-    enabled: usageEnabled,
-  });
-  const usageRequests = useUsageBreakdown({
-    organizationId: null,
-    organizationIds: childIds,
-    dateRange: selectedDateRange,
-    granularity,
-    costSource: 'cost',
-    filters: EMPTY_FILTERS,
-    dimension: 'organization',
-    metric: 'requests',
-    limit: Math.max(1, childIds.length),
-    enabled: usageEnabled,
-  });
-  const usageTokens = useUsageBreakdown({
-    organizationId: null,
-    organizationIds: childIds,
-    dateRange: selectedDateRange,
-    granularity,
-    costSource: 'cost',
-    filters: EMPTY_FILTERS,
-    dimension: 'organization',
-    metric: 'tokens',
-    limit: Math.max(1, childIds.length),
-    enabled: usageEnabled,
+    enabled: activeSection === 'usage',
   });
 
   const thirtyDaySpendByOrganization = useMemo(
-    () => toMetricMap(thirtyDaySpend.data?.breakdown),
-    [thirtyDaySpend.data?.breakdown]
+    () => toSpendMap(thirtyDaySpend.data?.children),
+    [thirtyDaySpend.data?.children]
   );
   const usageDataStatus: UsageDataStatus = thirtyDaySpend.data
     ? 'available'
-    : thirtyDaySpend.error || overview.error
+    : thirtyDaySpend.error
       ? 'unavailable'
-      : overview.data && !hasChildren
-        ? 'available'
-        : 'loading';
-  const selectedUsage = useMemo<UsageByOrganization>(() => {
-    const costs = toMetricMap(usageCost.data?.breakdown);
-    const requests = toMetricMap(usageRequests.data?.breakdown);
-    const tokens = toMetricMap(usageTokens.data?.breakdown);
-    return new Map(
-      childIds.map(id => [
-        id,
-        {
-          costMicrodollars: costs.get(id) ?? 0,
-          requests: requests.get(id) ?? 0,
-          tokens: tokens.get(id) ?? 0,
-        },
-      ])
-    );
-  }, [
-    childIds,
-    usageCost.data?.breakdown,
-    usageRequests.data?.breakdown,
-    usageTokens.data?.breakdown,
-  ]);
-
-  const usageError = usageCost.error ?? usageRequests.error ?? usageTokens.error;
-  const usageLoading = usageCost.isLoading || usageRequests.isLoading || usageTokens.isLoading;
+      : 'loading';
 
   return (
     <div className="flex w-full flex-col gap-y-6">
@@ -248,14 +159,15 @@ export function SubOrganizationsPage({
               </SelectContent>
             </Select>
           </div>
-          <SectionState isLoading={usageLoading} error={usageError}>
-            <UsageSection
-              organizationId={organizationId}
-              children={children}
-              usage={selectedUsage}
-              period={period}
-              granularity={granularity}
-            />
+          <SectionState isLoading={selectedUsage.isLoading} error={selectedUsage.error}>
+            {selectedUsage.data && (
+              <UsageSection
+                organizationId={organizationId}
+                data={selectedUsage.data}
+                period={period}
+                granularity={granularity}
+              />
+            )}
           </SectionState>
         </TabsContent>
 

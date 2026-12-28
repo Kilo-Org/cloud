@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest';
 
+import {
+  CONSENT_ROUTE_HREF,
+  CONSENT_ROUTE_PATHS,
+  FORCE_UPDATE_ROUTE_HREF,
+  GATE_ROUTE_PATHS,
+  isConsentRoutePath,
+  isForceUpdateRoute,
+  isGateRoutePath,
+  isTourRoutePath,
+  TOUR_ROUTE_HREF,
+} from './gate-routes';
 import { PICKER_ROUTE_PATHS } from './picker-routes';
 import {
   isConcreteLastRouteHref,
@@ -21,8 +32,35 @@ describe('isConcreteLastRouteHref', () => {
   });
 });
 
+describe('gate route contract', () => {
+  it('keeps gate, consent, tour, and force-update checks on the canonical paths', () => {
+    for (const path of GATE_ROUTE_PATHS) {
+      expect(isGateRoutePath(path), path).toBe(true);
+      expect(isGateRoutePath(`/(app)${path}?from=boot`), path).toBe(true);
+    }
+    for (const path of CONSENT_ROUTE_PATHS) {
+      expect(GATE_ROUTE_PATHS).toContain(path);
+      expect(isConsentRoutePath(path), path).toBe(true);
+      expect(isConsentRoutePath(`/(app)${path}?mode=review`), path).toBe(true);
+    }
+    expect(isGateRoutePath('/consent-details')).toBe(true);
+    expect(isConsentRoutePath('/consent-details')).toBe(true);
+    expect(isConsentRoutePath('/tour')).toBe(false);
+    expect(isTourRoutePath('/tour')).toBe(true);
+    expect(isTourRoutePath('/(app)/tour')).toBe(true);
+    expect(isTourRoutePath('/tournaments')).toBe(false);
+    expect(isForceUpdateRoute(['force-update'])).toBe(true);
+    expect(isForceUpdateRoute(['(auth)', 'login'])).toBe(false);
+    expect(isGateRoutePath(FORCE_UPDATE_ROUTE_HREF)).toBe(true);
+    expect(isConsentRoutePath(CONSENT_ROUTE_HREF)).toBe(true);
+    expect(isTourRoutePath(TOUR_ROUTE_HREF)).toBe(true);
+  });
+});
+
 describe('isUnrestorableLastRouteHref', () => {
   it('rejects a persisted picker or transient sheet, groups and query included', () => {
+    expect(isUnrestorableLastRouteHref('/(app)/consent')).toBe(true);
+    expect(isUnrestorableLastRouteHref('/(app)/consent-details?mode=review')).toBe(true);
     expect(isUnrestorableLastRouteHref('/(app)/agent-chat/repo-picker')).toBe(true);
     expect(isUnrestorableLastRouteHref('/(app)/agent-chat/model-picker?routeKey=unscoped')).toBe(
       true

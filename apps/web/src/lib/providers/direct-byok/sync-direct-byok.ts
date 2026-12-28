@@ -1,6 +1,11 @@
 import * as z from 'zod';
 import type { DirectByokModel } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
-import { directByokProviderList } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/direct-byok-definitions';
+import {
+  directByokProviderList,
+  directByokRegistry,
+  resolveDirectByokModelsUrl,
+  type DirectByokModelSyncConfig,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/direct-byok-definitions';
 import type { DirectUserByokInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { direct_byok_model_lists } from '@kilocode/db/schema';
@@ -19,7 +24,9 @@ import {
   modelsDevCatalogSource,
   isUsableModelsDevModel,
   normalizeRawModel,
+  preferredCanonicalModelId,
   shortenDisplayName,
+  supportedReasoningOptions,
   toRawModel,
   type ModelsDevCatalog,
   type ModelsDevProvider,
@@ -118,10 +125,14 @@ function getModelsDevId(providerId: DirectUserByokInferenceProviderId): string |
   return directByokProviderList.find(provider => provider.id === providerId)?.models_dev_id;
 }
 
-function isPreferredCatalogModelId(candidate: string, current: string, canonicalId: string) {
-  if (current === canonicalId) return false;
-  return candidate === canonicalId || candidate.length < current.length;
-}
+const CatalogModelIdSchema = z.object({
+  id: z.string(),
+  canonical_model_id: z.string().optional().catch(undefined),
+});
+
+const CatalogMappingProviderSchema = z.object({
+  models: z.record(z.string(), CatalogModelIdSchema),
+});
 
 // models.dev keys its `openrouter` provider by OpenRouter model ID, so its canonical IDs translate
 // the models.dev vendor namespace (`zhipuai/glm-5.2`) into the catalog's (`z-ai/glm-5.2`).
@@ -134,14 +145,14 @@ export function indexCatalogModelIdsByCanonicalId(
     console.warn('[sync-direct-byok-providers] models.dev catalog missing openrouter entry');
     return index;
   }
-  for (const model of Object.values(ModelsDevProviderSchema.parse(entry).models)) {
+  for (const model of Object.values(CatalogMappingProviderSchema.parse(entry).models)) {
     const canonicalId = model.canonical_model_id;
     // Variants such as `:free` are routing options of a catalog model, not separate models.
     if (!canonicalId || model.id.includes(':')) continue;
-    const current = index.get(canonicalId);
-    if (!current || isPreferredCatalogModelId(model.id, current, canonicalId)) {
-      index.set(canonicalId, model.id);
-    }
+    index.set(
+      canonicalId,
+      preferredCanonicalModelId(index.get(canonicalId), model.id, canonicalId)
+    );
   }
   return index;
 }
@@ -162,7 +173,9 @@ export function mapModelsDevModelsToCatalogIds(
 async function getModelsDevMetadata(
   providerId: DirectUserByokInferenceProviderId,
   ctx: SyncContext
-): Promise<ReadonlyMap<string, Pick<DirectByokModel, 'catalog_model_id' | 'pricing'>>> {
+): Promise<
+  ReadonlyMap<string, Pick<DirectByokModel, 'catalog_model_id' | 'pricing' | 'reasoning_options'>>
+> {
   const modelsDevId = getModelsDevId(providerId);
   if (!modelsDevId) return new Map();
   const entry = (await ctx.getModelsDevCatalog())[modelsDevId];
@@ -170,12 +183,16 @@ async function getModelsDevMetadata(
   const provider = ModelsDevProviderSchema.parse(entry);
   applyModelsDevPricing(provider, modelsDevId, await ctx.pricingCatalog);
   const ids = mapModelsDevModelsToCatalogIds(provider, await ctx.getCatalogModelIdsByCanonicalId());
-  // Some providers list available models via their own API. Match their prices by upstream id,
-  // even when the model has no corresponding OpenRouter catalog entry.
+  // Some providers list available models via their own API. Match their prices and reasoning
+  // options by upstream id, even when the model has no corresponding OpenRouter catalog entry.
   return new Map(
     Object.values(provider.models).map(model => [
       model.id,
-      { catalog_model_id: ids.get(model.id), pricing: model.cost },
+      {
+        catalog_model_id: ids.get(model.id),
+        pricing: model.cost,
+        reasoning_options: supportedReasoningOptions(model.reasoning_options),
+      },
     ])
   );
 }
@@ -219,40 +236,31 @@ function modelsDevFetcher(
   };
 }
 
-const FETCHERS: ReadonlyArray<ProviderFetcher> = [
-  openAICompatibleFetcher({
-    providerId: 'neuralwatt',
-    url: 'https://api.neuralwatt.com/v1/models',
-  }),
-  modelsDevFetcher('nvidia-byok', 'https://integrate.api.nvidia.com/v1/models'),
-  openAICompatibleFetcher({
-    providerId: 'chutes-byok',
-    url: 'https://llm.chutes.ai/v1/models',
-  }),
-  openAICompatibleFetcher({
-    providerId: 'orcarouter',
-    url: 'https://api.orcarouter.ai/v1/models',
-  }),
-  openAICompatibleFetcher({
-    providerId: 'inceptron-byok',
-    url: 'https://api.inceptron.io/v1/models',
-  }),
-  openAICompatibleFetcher({
-    providerId: 'synthetic',
-    url: 'https://api.synthetic.new/v1/models',
-  }),
-  openAICompatibleFetcher({
-    providerId: 'morph-byok',
-    url: 'https://www.morphllm.com/api/models/json',
-  }),
-  modelsDevFetcher('alibaba-token-plan'),
-  modelsDevFetcher('edenai', 'https://api.edenai.run/v3/models'),
-  modelsDevFetcher('zai-coding'),
-  modelsDevFetcher('ollama-cloud', 'https://ollama.com/v1/models'),
-  modelsDevFetcher('opencode-go', 'https://opencode.ai/zen/go/v1/models'),
-  modelsDevFetcher('xiaomi-token-plan-ams'),
-  modelsDevFetcher('xiaomi-token-plan-sgp'),
-];
+function filtersByAvailableModels(modelSync: DirectByokModelSyncConfig): boolean {
+  return modelSync.source === 'models-dev' && modelSync.fetchAvailableModels === true;
+}
+
+const FETCHERS: ReadonlyArray<ProviderFetcher> = Object.values(directByokRegistry).flatMap(
+  ({ provider, modelSync }): ProviderFetcher[] => {
+    if (modelSync.source === 'static') return [];
+    if (modelSync.source === 'openai-compatible') {
+      return [
+        openAICompatibleFetcher({
+          providerId: provider.id,
+          url: resolveDirectByokModelsUrl(provider, modelSync),
+        }),
+      ];
+    }
+    return [
+      modelsDevFetcher(
+        provider.id,
+        filtersByAvailableModels(modelSync)
+          ? resolveDirectByokModelsUrl(provider, modelSync)
+          : undefined
+      ),
+    ];
+  }
+);
 
 export const directByokMetadataSources: ReadonlyArray<MetadataSource<unknown>> = [
   modelsDevPricingSource,

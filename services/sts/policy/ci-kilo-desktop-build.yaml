@@ -1,3 +1,5 @@
+# Protected-main Desktop Preview track shares the same app bundle ID and Apple Team ID as Stable,
+# so macOS signing/notarization credentials intentionally resolve from canonical /shared rows.
 workload: ci-kilo-desktop-build
 environments: [production]
 identity:
@@ -7,6 +9,7 @@ identity:
   repositoryOwnerId: '201822503'
   environment: preview
   refs: [refs/heads/main]
+  requireRefProtected: true
   repoContextRef:
     callerWorkflowRef: Kilo-Org/kilo-desktop/.github/workflows/build.yml@refs/heads/main
   jobWorkflowRefs:

@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { shouldAutoFocusNewSessionPrompt } from './new-session-prompt-focus';
+import {
+  latchNewSessionArrivalFocus,
+  shouldAutoFocusNewSessionPrompt,
+} from './new-session-prompt-focus';
 
 /**
  * The rule that keeps the keyboard from hiding the session configuration. The
@@ -51,9 +54,41 @@ describe('shouldAutoFocusNewSessionPrompt', () => {
     );
   });
 
-  it('never takes focus for a share payload, even with a selected repository', () => {
-    // A share payload prefills the composer: raising the keyboard would hide
+  it('never takes focus for a share prefill, even with a selected repository', () => {
+    // A share prefill fills the composer: raising the keyboard would hide
     // the attachment strip and Start, which is why it vetoed focus before.
     expect(decide({ sharePrefilled: true, hasSelectedRepository: true })).toBe(false);
+  });
+});
+
+describe('latchNewSessionArrivalFocus', () => {
+  it('keeps waiting while the mount inputs are unsettled', () => {
+    expect(
+      latchNewSessionArrivalFocus({ latched: null, settled: false, shouldFocus: false })
+    ).toBeNull();
+    expect(
+      latchNewSessionArrivalFocus({ latched: null, settled: false, shouldFocus: true })
+    ).toBeNull();
+  });
+
+  it('holds the first settled decision', () => {
+    expect(latchNewSessionArrivalFocus({ latched: null, settled: true, shouldFocus: true })).toBe(
+      true
+    );
+    expect(latchNewSessionArrivalFocus({ latched: null, settled: true, shouldFocus: false })).toBe(
+      false
+    );
+  });
+
+  it('does not reopen a declined decision when a later pick requests focus', () => {
+    // A fresh entry settles without a repository; selecting one afterwards is a
+    // user-driven configuration change and must not raise the keyboard.
+    const latched = latchNewSessionArrivalFocus({
+      latched: null,
+      settled: true,
+      shouldFocus: false,
+    });
+    expect(latched).toBe(false);
+    expect(latchNewSessionArrivalFocus({ latched, settled: true, shouldFocus: true })).toBe(false);
   });
 });

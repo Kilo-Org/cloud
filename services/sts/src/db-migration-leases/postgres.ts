@@ -2,12 +2,18 @@ import type pg from 'pg';
 import {
   DbMigrationRoleNameSchema,
   dbLeaseRolePrefixForTarget,
+  dbOperatorAccessModeForTarget,
   isDbOperatorLeaseTarget,
+  isValidDbOperatorStatementTimeoutForTarget,
   type DbMigrationLeaseTarget,
 } from '@kilocode/sts-contracts';
 import { SCRAM_VERIFIER_PATTERN } from '@kilocode/worker-utils';
 import { z } from 'zod';
-import { DB_MIGRATION_LEASE_STEP_TIMEOUT_MS } from '../constants';
+import {
+  DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET,
+  DB_MIGRATION_ISSUER_UTS_PASSWORD_SECRET,
+  DB_MIGRATION_LEASE_STEP_TIMEOUT_MS,
+} from '../constants';
 
 /**
  * The bound on one PostgreSQL statement, set on both sides: the client's `query_timeout` never
@@ -16,7 +22,57 @@ import { DB_MIGRATION_LEASE_STEP_TIMEOUT_MS } from '../constants';
  */
 export const DB_LEASE_QUERY_TIMEOUT_MS = DB_MIGRATION_LEASE_STEP_TIMEOUT_MS;
 
-export type DbMigrationSslMode = 'verify-full' | 'require' | 'disable';
+/**
+ * Bound on closing a lease client in the `finally` blocks. A stalled TCP teardown must not wedge a
+ * migration lease slot or stall serial Durable Object alarms after the lease outcome is known.
+ */
+export const DB_LEASE_CLOSE_TIMEOUT_MS = 1_000;
+
+export function isLoopbackHost(host: string): boolean {
+  return host === '127.0.0.1' || host === 'localhost' || host === '::1';
+}
+
+const SUPABASE_POOLER_HOST_PATTERN = /(^|\.)pooler\.supabase\.(com|co)$/i;
+
+function isSupabasePoolerHost(host: string): boolean {
+  return SUPABASE_POOLER_HOST_PATTERN.test(host.replace(/\.+$/, ''));
+}
+
+export const DbMigrationSslModeSchema = z.enum(['verify-full', 'require', 'disable']);
+
+export type DbMigrationSslMode = z.infer<typeof DbMigrationSslModeSchema>;
+
+/** The client-facing endpoint of a target: where the migration job connects and how. */
+export interface DbMigrationClientEndpoint {
+  host: string;
+  port: number;
+  database: string;
+  sslMode: DbMigrationSslMode;
+}
+
+/**
+ * The single source of truth for the endpoint a target exposes to validation and to the CI job's
+ * connection URL. Direct targets may override the client host and port while keeping the issuer
+ * host and database.
+ */
+export function resolveMigrationClientEndpoint(
+  target: DbMigrationTargetConfig
+): DbMigrationClientEndpoint {
+  if (target.mode === 'hyperdrive') {
+    return {
+      host: target.clientHost,
+      port: target.clientPort,
+      database: target.clientDatabase,
+      sslMode: target.sslMode,
+    };
+  }
+  return {
+    host: target.clientHost ?? target.host,
+    port: target.clientPort ?? target.port,
+    database: target.database,
+    sslMode: target.sslMode,
+  };
+}
 
 /**
  * How STS connects to one target database as `kilo_lease_issuer` and how it builds the
@@ -28,26 +84,56 @@ export type DbMigrationSslMode = 'verify-full' | 'require' | 'disable';
  * - `direct`: connects directly via `pg.Client` over `cloudflare:sockets` with a password read from
  *   Infisical `/ci/minting` (used for public-CA Postgres endpoints and loopback integration tests).
  */
-export type DbMigrationTargetConfig =
-  | {
-      mode: 'hyperdrive';
-      binding: string;
-      clientHost: string;
-      clientPort: number;
-      clientDatabase: string;
-      sslMode: DbMigrationSslMode;
+export const DbMigrationTargetConfigSchema = z
+  .discriminatedUnion('mode', [
+    z.strictObject({
+      mode: z.literal('hyperdrive'),
+      binding: z.string().regex(/^DB_MIGRATION_LEASE_[A-Z0-9_]{1,40}$/),
+      clientHost: z.string().min(1).max(255),
+      clientPort: z.number().int().min(1).max(65535).default(5432),
+      clientDatabase: z.string().min(1).max(63).default('postgres'),
+      sslMode: DbMigrationSslModeSchema.default('verify-full'),
+    }),
+    z.strictObject({
+      mode: z.literal('direct'),
+      host: z.string().min(1).max(255),
+      port: z.number().int().min(1).max(65535).default(5432),
+      database: z.string().min(1).max(63).default('postgres'),
+      user: z.string().min(1).max(128),
+      passwordSecret: z.enum([
+        DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET,
+        DB_MIGRATION_ISSUER_UTS_PASSWORD_SECRET,
+      ]),
+      clientHost: z.string().min(1).max(255).optional(),
+      clientPort: z.number().int().min(1).max(65535).optional(),
+      sslMode: DbMigrationSslModeSchema.default('verify-full'),
+    }),
+  ])
+  .refine(
+    target => {
+      const endpoint = resolveMigrationClientEndpoint(target);
+      const issuerLoopback = target.mode === 'hyperdrive' ? true : isLoopbackHost(target.host);
+      return (
+        endpoint.sslMode === 'verify-full' || (isLoopbackHost(endpoint.host) && issuerLoopback)
+      );
+    },
+    { message: 'sslMode must be verify-full for non-loopback hosts' }
+  )
+  .refine(
+    target => {
+      const endpoint = resolveMigrationClientEndpoint(target);
+      const issuerHost = target.mode === 'direct' ? target.host : null;
+      return (
+        !isSupabasePoolerHost(endpoint.host) &&
+        (issuerHost === null || !isSupabasePoolerHost(issuerHost))
+      );
+    },
+    {
+      message: 'DB migration lease targets must connect directly, not through a Supabase pooler',
     }
-  | {
-      mode: 'direct';
-      host: string;
-      port: number;
-      database: string;
-      user: string;
-      passwordSecret: 'DB_MIGRATION_ISSUER_APP_PASSWORD' | 'DB_MIGRATION_ISSUER_UTS_PASSWORD';
-      clientHost?: string;
-      clientPort?: number;
-      sslMode: DbMigrationSslMode;
-    };
+  );
+
+export type DbMigrationTargetConfig = z.infer<typeof DbMigrationTargetConfigSchema>;
 
 /** Resolved connection details handed to `DbMigrationPostgresClient` (memory only). */
 export type DbMigrationIssuerConnection =
@@ -156,10 +242,6 @@ class NotScramError extends Error {
   override readonly name = 'NotScramError';
 }
 
-export function isLoopbackHost(host: string): boolean {
-  return host === '127.0.0.1' || host === 'localhost' || host === '::1';
-}
-
 /**
  * A Node or socket error names its `code` as an errno (`EPIPE`), a Postgres server error as a
  * SQLSTATE; `EPIPE` is five uppercase letters and would otherwise read as a SQLSTATE. A Postgres
@@ -235,11 +317,7 @@ export function buildMigrationConnectionUrl(
   roleName: string,
   password: string
 ): string {
-  const host =
-    target.mode === 'hyperdrive' ? target.clientHost : (target.clientHost ?? target.host);
-  const port =
-    target.mode === 'hyperdrive' ? target.clientPort : (target.clientPort ?? target.port);
-  const database = target.mode === 'hyperdrive' ? target.clientDatabase : target.database;
+  const { host, port, database } = resolveMigrationClientEndpoint(target);
   const formattedHost = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
   return `postgresql://${encodeURIComponent(roleName)}:${encodeURIComponent(password)}@${formattedHost}:${port}/${encodeURIComponent(database)}?sslmode=${target.sslMode}`;
 }
@@ -262,6 +340,51 @@ function stepBudget(deadlineMs?: number): number {
     deadlineMs === undefined ? DB_MIGRATION_LEASE_STEP_TIMEOUT_MS : deadlineMs - Date.now();
   if (remaining <= 0) throw new LeaseDeadlineError();
   return Math.min(remaining, DB_MIGRATION_LEASE_STEP_TIMEOUT_MS);
+}
+
+/** Structural view of the socket stream `pg.Client` holds, independent of `@types/pg` version. */
+type ClosableLeaseClient = pg.Client & {
+  readonly connection?: { readonly stream?: { destroy?: () => void } } | undefined;
+};
+
+/**
+ * Closes a lease client without letting a stalled teardown outlive the lease outcome. If
+ * `client.end()` does not settle within `DB_LEASE_CLOSE_TIMEOUT_MS`, force-destroy the underlying
+ * stream without emitting an error event. Close failures, synchronous or asynchronous, are
+ * swallowed so they cannot mask the already-determined outcome.
+ */
+async function closeClient(client: pg.Client | null): Promise<void> {
+  if (client === null) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  const ending = (() => {
+    try {
+      return Promise.resolve(client.end());
+    } catch {
+      return Promise.resolve();
+    }
+  })();
+  // Attach the rejection handler before racing so a rejection arriving after the timeout is still
+  // observed and cannot surface as an unhandled rejection.
+  const closed = ending.then(
+    () => undefined,
+    () => undefined
+  );
+  const deadline = new Promise<void>(resolve => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      resolve();
+    }, DB_LEASE_CLOSE_TIMEOUT_MS);
+  });
+  await Promise.race([closed, deadline]);
+  if (timer !== undefined) clearTimeout(timer);
+  if (timedOut) {
+    try {
+      (client as ClosableLeaseClient).connection?.stream?.destroy?.();
+    } catch {
+      // Best-effort teardown: the lease outcome has already been determined.
+    }
+  }
 }
 
 /**
@@ -406,6 +529,28 @@ export function classifyDbError(error: unknown): {
   return { status: 'refused', errorClass, sqlState: state, detail };
 }
 
+/**
+ * Shares the client lifecycle: assigned before `connect()` so a refused connect still closes the
+ * socket, `body` rejections are classified, and `closeClient` always waits in `finally`.
+ */
+async function withConnectedClient<T, E = ReturnType<typeof classifyDbError>>(
+  connection: DbMigrationIssuerConnection,
+  deadlineMs: number | undefined,
+  body: (client: pg.Client) => Promise<T>,
+  onError: (classified: ReturnType<typeof classifyDbError>) => E = classified => classified as E
+): Promise<T | E> {
+  let client: pg.Client | null = null;
+  try {
+    client = await PgDbMigrationClient.createClient(connection, deadlineMs);
+    await client.connect();
+    return await body(client);
+  } catch (error) {
+    return onError(classifyDbError(error));
+  } finally {
+    await closeClient(client);
+  }
+}
+
 /** Default Postgres client using `pg` over Hyperdrive or direct `cloudflare:sockets`. */
 export class PgDbMigrationClient implements DbMigrationPostgresClient {
   /** Seam for worker tests, which cannot open a socket; production builds a real `pg.Client`. */
@@ -419,22 +564,19 @@ export class PgDbMigrationClient implements DbMigrationPostgresClient {
     if (!SCRAM_VERIFIER_PATTERN.test(params.passwordVerifier)) {
       return { status: 'refused', detail: 'invalid SCRAM verifier format' };
     }
-    const operator = isDbOperatorLeaseTarget(params.target);
-    if (operator) {
-      if (params.statementTimeoutMs === undefined) {
-        return { status: 'refused', detail: 'operator lease requires a statement timeout' };
-      }
-    } else if (params.statementTimeoutMs !== undefined) {
-      return { status: 'refused', detail: 'migration lease takes no statement timeout' };
+    const operatorTarget = isDbOperatorLeaseTarget(params.target) ? params.target : undefined;
+    if (!isValidDbOperatorStatementTimeoutForTarget(params.target, params.statementTimeoutMs)) {
+      const detail =
+        operatorTarget === undefined
+          ? 'migration lease takes no statement timeout'
+          : params.statementTimeoutMs === undefined
+            ? 'operator lease requires a statement timeout'
+            : 'operator lease statement timeout is out of range';
+      return { status: 'refused', detail };
     }
-    let client: pg.Client | null = null;
-    try {
-      client = await PgDbMigrationClient.createClient(connection, deadlineMs);
-      // Owned before the connect: a refused connect (NotScramError) still closes the socket here.
-      await client.connect();
-      const connected = client;
+    return await withConnectedClient(connection, deadlineMs, async connected => {
       await inTransaction(connected, deadlineMs, () =>
-        operator
+        operatorTarget !== undefined
           ? runQuery(
               connected,
               'SELECT kilo_mig_lease.create_operator_lease($1, $2, $3::timestamptz, $4, $5)',
@@ -442,7 +584,7 @@ export class PgDbMigrationClient implements DbMigrationPostgresClient {
                 params.roleName,
                 params.passwordVerifier,
                 params.validUntil.toISOString(),
-                params.target === 'app-readonly' ? 'readonly' : 'dml',
+                dbOperatorAccessModeForTarget(operatorTarget),
                 String(params.statementTimeoutMs),
               ],
               deadlineMs
@@ -454,68 +596,52 @@ export class PgDbMigrationClient implements DbMigrationPostgresClient {
               deadlineMs
             )
       );
-      return { status: 'ok' };
-    } catch (error) {
-      return classifyDbError(error);
-    } finally {
-      await client?.end().catch(() => undefined);
-    }
+      return { status: 'ok' as const };
+    });
   }
 
   /**
    * Two-transaction safe revocation:
    * 1. Commit `block_lease` (`NOLOGIN`, `VALID UNTIL '-infinity'`, terminate current sessions).
-   * 2. Run `drop_lease` in a fresh transaction (re-terminate any in-flight login, reassign owned
-   *    objects to the migration owner role, revoke direct grants, drop the role).
+   * 2. Run `drop_lease` in a fresh transaction (re-terminate any in-flight login, drop the role).
+   *    Migration targets reassign owned objects to the migration owner role before `DROP OWNED BY`;
+   *    operator targets (`app-readonly`, `app-dml`) use `DROP OWNED BY` without reassignment.
+   *    Roles that still have active sessions or cannot be dropped are kept without login.
    */
   async dropLease(
     connection: DbMigrationIssuerConnection,
     roleName: string,
     deadlineMs?: number
   ): Promise<DropLeaseOutcome> {
-    let client: pg.Client | null = null;
-    try {
-      client = await PgDbMigrationClient.createClient(connection, deadlineMs);
-      // Owned before the connect: a refused connect (NotScramError) still closes the socket here.
-      await client.connect();
-      const connected = client;
-      // Two transactions, each committed on its own: the block holds even when the drop fails.
-      await inTransaction(connected, deadlineMs, () =>
-        runQuery(connected, 'SELECT kilo_mig_lease.block_lease($1)', [roleName], deadlineMs)
-      );
-      const result = await inTransaction(connected, deadlineMs, () =>
-        runQuery(
-          connected,
-          'SELECT kilo_mig_lease.drop_lease($1) AS outcome',
-          [roleName],
-          deadlineMs
-        )
-      );
-      const { outcome } = DropRowSchema.parse(result.rows[0]);
-      if (outcome === 'dropped') return { status: 'dropped' };
-      if (outcome === 'gone') return { status: 'gone' };
-      return { status: 'kept', detail: 'role kept without login; drop failed in database' };
-    } catch (error) {
-      const classified = classifyDbError(error);
-      if (classified.status === 'auth_failed') {
-        return {
-          status: 'auth_failed',
-          errorClass: classified.errorClass,
-          ...(classified.sqlState === undefined ? {} : { sqlState: classified.sqlState }),
-          ...(classified.errno === undefined ? {} : { errno: classified.errno }),
-          detail: classified.detail,
-        };
-      }
-      return {
-        status: 'unavailable',
+    return await withConnectedClient(
+      connection,
+      deadlineMs,
+      async (connected): Promise<DropLeaseOutcome> => {
+        // Two transactions, each committed on its own: the block holds even when the drop fails.
+        await inTransaction(connected, deadlineMs, () =>
+          runQuery(connected, 'SELECT kilo_mig_lease.block_lease($1)', [roleName], deadlineMs)
+        );
+        const result = await inTransaction(connected, deadlineMs, () =>
+          runQuery(
+            connected,
+            'SELECT kilo_mig_lease.drop_lease($1) AS outcome',
+            [roleName],
+            deadlineMs
+          )
+        );
+        const { outcome } = DropRowSchema.parse(result.rows[0]);
+        if (outcome === 'dropped') return { status: 'dropped' };
+        if (outcome === 'gone') return { status: 'gone' };
+        return { status: 'kept', detail: 'role kept without login; drop failed in database' };
+      },
+      (classified): DropLeaseOutcome => ({
+        status: classified.status === 'auth_failed' ? 'auth_failed' : 'unavailable',
         errorClass: classified.errorClass,
+        detail: classified.detail,
         ...(classified.sqlState === undefined ? {} : { sqlState: classified.sqlState }),
         ...(classified.errno === undefined ? {} : { errno: classified.errno }),
-        detail: classified.detail,
-      };
-    } finally {
-      await client?.end().catch(() => undefined);
-    }
+      })
+    );
   }
 }
 

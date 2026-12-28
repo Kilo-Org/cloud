@@ -72,9 +72,14 @@ export function PermissionCard({
     respondToPermission,
   } = usePermissionContext();
 
+  const skillShell = metadata.skillShell === true;
+  const sandboxEscalation = metadata.sandboxEscalation === true;
+  const allowAlways = !skillShell && !sandboxEscalation;
+
   const respond = useCallback(
     async (response: PermissionResponse) => {
       if (pending) return;
+      if (response === 'always' && !allowAlways) return;
 
       setPending(response);
       setError(null);
@@ -101,10 +106,8 @@ export function PermissionCard({
         setPending(null);
       }
     },
-    [sessionId, organizationId, requestId, pending, trpcClient, respondToPermission]
+    [sessionId, organizationId, requestId, pending, trpcClient, respondToPermission, allowAlways]
   );
-
-  const isAlreadyAllowed = always.includes(permission);
 
   const command = typeof metadata.command === 'string' ? metadata.command : null;
 
@@ -142,10 +145,17 @@ export function PermissionCard({
           </div>
         )}
 
-        {/* Already allowed hint */}
-        {isAlreadyAllowed && (
-          <div className="text-muted-foreground text-xs italic">
-            &quot;{permission}&quot; is already in the always-allow list.
+        {/* Always-allow scope */}
+        {allowAlways && always.length > 0 && (
+          <div>
+            <div className="text-muted-foreground mb-1 text-xs font-medium">Always Allow scope</div>
+            <div className="flex flex-wrap gap-1">
+              {always.map((entry, idx) => (
+                <code key={idx} className="bg-muted rounded px-1.5 py-0.5 text-xs">
+                  {displaySafeText(entry)}
+                </code>
+              ))}
+            </div>
           </div>
         )}
 
@@ -164,16 +174,18 @@ export function PermissionCard({
             {pending === 'once' && <Loader2 className="h-3 w-3 animate-spin" />}
             Allow Once
           </Button>
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => respond('always')}
-            disabled={pending !== null}
-            className="gap-1.5"
-          >
-            {pending === 'always' && <Loader2 className="h-3 w-3 animate-spin" />}
-            Always Allow
-          </Button>
+          {allowAlways && (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => respond('always')}
+              disabled={pending !== null}
+              className="gap-1.5"
+            >
+              {pending === 'always' && <Loader2 className="h-3 w-3 animate-spin" />}
+              Always Allow
+            </Button>
+          )}
           <Button
             size="sm"
             variant="destructive"

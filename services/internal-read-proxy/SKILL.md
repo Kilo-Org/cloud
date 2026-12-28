@@ -33,7 +33,7 @@ service (see [`README.md`](./README.md)).
 | `sentry` | `sentry` | `/v1/sentry/projects/list`, `/v1/sentry/issues/list`, `/v1/sentry/issues/get`, `/v1/sentry/issues/events`, `/v1/sentry/events/get`, `/v1/sentry/releases/get` |
 | `r2` | `r2` | `/v1/r2/list`, `/v1/r2/head`, `/v1/r2/get` |
 | `analytics-engine` | `ae` | `/v1/analytics-engine/sql` |
-| `pylon` | `pylon` | `/v1/pylon/issues/search`, `/v1/pylon/issues/messages` |
+| `pylon` | `pylon` | `/v1/pylon/issues/search`, `/v1/pylon/issues/get`, `/v1/pylon/issues/messages` |
 | `posthog` | `posthog` | `/v1/posthog/flags/list`, `/v1/posthog/flags/get`, `/v1/posthog/flags/status`, `/v1/posthog/flags/dependents`, `/v1/posthog/flags/scheduled-changes` |
 
 ## Common CLI Invocations
@@ -66,6 +66,7 @@ node scripts/kilo-read.mjs ae "SHOW TABLES" --json
 
 # Pylon support issues (redacted projections; windows up to 35 days, paged by --cursor)
 node scripts/kilo-read.mjs pylon search --days 30 --time-field updated_at --limit 100 --json
+node scripts/kilo-read.mjs pylon get <issue-id> --json
 node scripts/kilo-read.mjs pylon messages <issue-id> --limit 50 --json
 
 # PostHog feature flags (read-only, privacy-projected metadata of one pinned project)

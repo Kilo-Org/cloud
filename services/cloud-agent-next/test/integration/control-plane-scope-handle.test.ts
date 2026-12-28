@@ -97,7 +97,8 @@ vi.mock('../../src/uts-local-credentials.js', async importOriginal => {
       if (method === 'DELETE') return { status: 'ok', body: {} };
       // The grant is keyed by session so a re-issue keeps its id and expiry: a rotated handle
       // preserves the canonical grant expiry.
-      const key = String((body as { session_id?: unknown }).session_id ?? 'scope');
+      const rawSessionId = (body as { session_id?: unknown }).session_id;
+      const key = typeof rawSessionId === 'string' ? rawSessionId : 'scope';
       let grant = grants.get(key);
       if (grant === undefined) {
         grant = {
@@ -787,7 +788,6 @@ describe('adopted-handle proxy scope view', () => {
     expect(fence?.scopeView).toEqual({
       scopeId: worktreeId,
       expectedOrganizationId: ORG_ID,
-      memberRootKiloSessionIds: [creator.kiloId, sibling.kiloId],
       memberRoots: [
         { kiloSessionId: creator.kiloId, cloudAgentSessionId: creator.sessionId },
         { kiloSessionId: sibling.kiloId, cloudAgentSessionId: sibling.sessionId },
@@ -810,7 +810,9 @@ describe('adopted-handle proxy scope view', () => {
         originProof: origin,
       };
       expect(
-        (await sandbox.getRuntimeCredentialProxyFence(input))?.scopeView?.memberRootKiloSessionIds
+        (await sandbox.getRuntimeCredentialProxyFence(input))?.scopeView?.memberRoots.map(
+          root => root.kiloSessionId
+        )
       ).toEqual([creator.kiloId, sibling.kiloId]);
       await runInDurableObject(sandbox, (_instance, state) => {
         const db = drizzle(state.storage);
@@ -835,7 +837,9 @@ describe('adopted-handle proxy scope view', () => {
         }
       });
       expect(
-        (await sandbox.getRuntimeCredentialProxyFence(input))?.scopeView?.memberRootKiloSessionIds
+        (await sandbox.getRuntimeCredentialProxyFence(input))?.scopeView?.memberRoots.map(
+          root => root.kiloSessionId
+        )
       ).toEqual([creator.kiloId]);
     }
   );
@@ -1750,5 +1754,129 @@ describe('hosted precreate recovery', () => {
     expect(outcome.pending).toBeUndefined();
     expect(outcome.refusal).toBe('tenant_budget_exceeded');
     expect(precreates).toBe(1);
+  });
+
+  it('keeps the 5s recovery deadline on registration and clears every key after precreate succeeds', async () => {
+    const { stub, input } = await hostedRootFixture();
+    const { promise: heldPrecreate, resolve: releasePrecreate } = Promise.withResolvers<void>();
+    const { promise: precreateStarted, resolve: signalPrecreate } = Promise.withResolvers<void>();
+
+    const outcome = await runInDurableObject(stub, async (instance, state) => {
+      (instance as unknown as { hostedPrecreate: unknown }).hostedPrecreate = async () => {
+        signalPrecreate();
+        await heldPrecreate;
+        return 'created';
+      };
+      const before = Date.now();
+      const registered = await instance.registerSessionFromMetadata(input);
+      await precreateStarted;
+      const inFlight = {
+        alarmAt: await state.storage.getAlarm(),
+        recoveryAt: state.storage.kv.get<number>('hosted_precreate_recovery_at'),
+        pending: state.storage.kv.get('hosted_precreate_pending'),
+        retryAt: state.storage.kv.get('hosted_precreate_retry_at'),
+      };
+      releasePrecreate();
+      await waitFor(() => expect(state.storage.kv.get('hosted_precreate_pending')).toBeUndefined());
+      return {
+        registered,
+        before,
+        inFlight,
+        pending: state.storage.kv.get('hosted_precreate_pending'),
+        retryAt: state.storage.kv.get('hosted_precreate_retry_at'),
+        recoveryAt: state.storage.kv.get('hosted_precreate_recovery_at'),
+      };
+    });
+
+    expect(outcome.registered).toEqual({ success: true });
+    expect(outcome.inFlight.pending).toBe(true);
+    expect(outcome.inFlight.retryAt).toBeUndefined();
+    expect(outcome.inFlight.recoveryAt).toBeGreaterThanOrEqual(outcome.before + 4_500);
+    expect(outcome.inFlight.alarmAt).toBe(outcome.inFlight.recoveryAt);
+    expect(outcome.pending).toBeUndefined();
+    expect(outcome.retryAt).toBeUndefined();
+    expect(outcome.recoveryAt).toBeUndefined();
+  });
+
+  it('does not stall an early alarm behind a held precreate and runs once the recovery deadline is due', async () => {
+    const { stub, input } = await hostedRootFixture();
+    const { promise: heldPrecreate, resolve: releasePrecreate } = Promise.withResolvers<void>();
+    const { promise: precreateStarted, resolve: signalPrecreate } = Promise.withResolvers<void>();
+
+    const early = await runInDurableObject(stub, async (instance, state) => {
+      (instance as unknown as { hostedPrecreate: unknown }).hostedPrecreate = async () => {
+        signalPrecreate();
+        await heldPrecreate;
+        return 'created';
+      };
+      const registered = await instance.registerSessionFromMetadata(input);
+      await precreateStarted;
+      const recoveryAt = state.storage.kv.get<number>('hosted_precreate_recovery_at');
+      // Resolves while the eager attempt is still held: the alarm must not queue behind it.
+      await instance.alarm();
+      const alarmAt = await state.storage.getAlarm();
+      releasePrecreate();
+      await waitFor(() => expect(state.storage.kv.get('hosted_precreate_pending')).toBeUndefined());
+      return { registered, alarmAt, recoveryAt };
+    });
+
+    expect(early.registered).toEqual({ success: true });
+    expect(early.alarmAt).toBe(early.recoveryAt);
+
+    const { stub: dueStub, input: dueInput } = await hostedRootFixture();
+    const due = await runInDurableObject(dueStub, async (instance, state) => {
+      const calls: string[] = [];
+      (instance as unknown as { hostedPrecreate: unknown }).hostedPrecreate = async () => {
+        calls.push('precreate');
+        return 'created';
+      };
+      state.storage.kv.put('hosted_precreate_retry_at', Date.now() + 3_600_000);
+      const registered = await instance.registerSessionFromMetadata(dueInput);
+      const pendingAfterRegistration = state.storage.kv.get('hosted_precreate_pending');
+      state.storage.kv.delete('hosted_precreate_retry_at');
+      state.storage.kv.put('hosted_precreate_recovery_at', Date.now() - 1);
+      await instance.alarm();
+      return {
+        registered,
+        pendingAfterRegistration,
+        calls,
+        pending: state.storage.kv.get('hosted_precreate_pending'),
+        recoveryAt: state.storage.kv.get('hosted_precreate_recovery_at'),
+      };
+    });
+
+    expect(due.registered).toEqual({ success: true });
+    expect(due.pendingAfterRegistration).toBe(true);
+    expect(due.calls).toEqual(['precreate']);
+    expect(due.pending).toBeUndefined();
+    expect(due.recoveryAt).toBeUndefined();
+  });
+
+  it('recovers a legacy pending registration with no recovery deadline', async () => {
+    const { stub, input } = await hostedRootFixture();
+    const outcome = await runInDurableObject(stub, async (instance, state) => {
+      const calls: string[] = [];
+      (instance as unknown as { hostedPrecreate: unknown }).hostedPrecreate = async () => {
+        calls.push('precreate');
+        return 'created';
+      };
+      state.storage.kv.put('hosted_precreate_retry_at', Date.now() + 3_600_000);
+      const registered = await instance.registerSessionFromMetadata(input);
+      // A pre-deploy pending row carries neither a retry nor a recovery deadline.
+      state.storage.kv.delete('hosted_precreate_retry_at');
+      state.storage.kv.delete('hosted_precreate_recovery_at');
+      await instance.alarm();
+      return {
+        registered,
+        calls,
+        pending: state.storage.kv.get('hosted_precreate_pending'),
+        recoveryAt: state.storage.kv.get('hosted_precreate_recovery_at'),
+      };
+    });
+
+    expect(outcome.registered).toEqual({ success: true });
+    expect(outcome.calls).toEqual(['precreate']);
+    expect(outcome.pending).toBeUndefined();
+    expect(outcome.recoveryAt).toBeUndefined();
   });
 });

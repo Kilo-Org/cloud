@@ -14,6 +14,10 @@ targets:
     kind: github-env
     repository: Kilo-Org/cloud
     environment: byoc-image-publication
+  github-env:byoc-proxy-production:
+    kind: github-env
+    repository: Kilo-Org/cloud
+    environment: byoc-proxy-production
   vercel:kilocode-app:
     kind: vercel
     projectName: kilocode-app
@@ -120,13 +124,6 @@ targets:
     kind: worker
     wranglerPath: services/kilo-mcp/wrangler.jsonc
     wranglerEnv: dev
-  worker:kilo-ops:
-    kind: worker
-    wranglerPath: services/kilo-ops/wrangler.jsonc
-  worker:kilo-ops-dev:
-    kind: worker
-    wranglerPath: services/kilo-ops/wrangler.jsonc
-    wranglerEnv: dev
   worker:kiloclaw:
     kind: worker
     wranglerPath: services/kiloclaw/wrangler.jsonc
@@ -166,6 +163,9 @@ targets:
   worker:pages:
     kind: worker
     wranglerPath: services/pages/wrangler.jsonc
+  worker:pages-prod:
+    kind: worker
+    wranglerPath: services/pages-prod/wrangler.jsonc
   worker:scim-sync:
     kind: worker
     wranglerPath: services/scim-sync/wrangler.jsonc

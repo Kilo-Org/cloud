@@ -25,6 +25,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import type { SessionCommit } from '@kilocode/cloud-agent-sdk';
 import { WORKSPACE_STOP_RETRY_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { useCloudAgent, useManager } from './CloudAgentProvider';
+import { sidebarQueryInput } from './hooks/sidebar-query-scope';
 import { useWorktreeChatCreation, useWorktreeChatTabs } from './CloudSidebarLayout';
 import { MobileSidebarToggle } from './MobileSidebarToggle';
 import { ChatHeader } from './ChatHeader';
@@ -52,6 +53,7 @@ import {
   resolveSendSelection,
   type CustomModeOption,
 } from './session-config';
+import { resolvePinnedAgentModel } from '@kilocode/app-shared/agent-profile';
 import { useCloudAgentEnvironment } from '@/hooks/useCloudAgentEnvironments';
 import {
   formatSessionTotalCost,
@@ -70,7 +72,7 @@ import { ComposerContextLine } from './ComposerContextLine';
 import { CurrentTaskList } from './CurrentTaskList';
 import { SessionBackgroundActivityStrip } from './BackgroundActivityStrip';
 import { SessionAgentBoard } from './AgentBoardDrawer';
-import { getCurrentTodos } from './current-todos';
+import { getCurrentTodos, invalidateCurrentTodosCache } from './current-todos';
 import { useCloudThreadScroll } from './assistant-ui/use-cloud-thread-scroll';
 import { ChildSessionDrawer } from './ChildSessionDrawer';
 import type { ChildSessionDrawerEntry } from './ChildSessionSection';
@@ -85,7 +87,7 @@ import { environmentBuildRecoveryOffered } from './environment-build-recovery';
 import {
   workspaceSnapshotRecoveryHint,
   workspaceSnapshotRecoveryOffered,
-} from './workspace-snapshot-recovery';
+} from '@kilocode/app-shared/cloud-agent';
 import { failedMessageRetryTarget, type FailedMessageRetryTarget } from './failed-message-retry';
 import { QuestionToolCard } from './QuestionToolCard';
 import { QuestionContextProvider } from './QuestionContext';
@@ -138,12 +140,9 @@ import { useLiveSessionPush } from './hooks/useLiveSessionPush';
 import { PreviewLinksContext } from './use-preview';
 import { ToolDetailScopeProvider } from './ToolPartDetail';
 import { usePreviewController } from './use-preview-controller';
-import {
-  createRemoteModelOverride,
-  useSessionModels,
-  validateRemoteModelOverride,
-} from './hooks/useSessionModels';
-import { resolveContextWindow } from './model-context-lengths';
+import { createRemoteModelOverride, validateRemoteModelOverride } from '@kilocode/cloud-agent-sdk';
+import { useSessionModels } from './hooks/useSessionModels';
+import { resolveContextWindow } from '@kilocode/cloud-agent-sdk/model-context-lengths';
 import type { KnownModel } from './known-models';
 import { useSlashCommandSets } from '@/hooks/useSlashCommandSets';
 import { useCelebrationSound } from '@/hooks/useCelebrationSound';
@@ -356,6 +355,7 @@ export default function CloudChatPage({
   const setupRunQuery = useEnvironmentSetupRunBySession(sessionId, { organizationId });
   const activity = useAtomValue(manager.atoms.activity);
   const cloudStatus = useAtomValue(manager.atoms.cloudStatus);
+  const startFailed = cloudStatus?.type === 'error';
   const preparationAttempts = useAtomValue(manager.atoms.preparationAttempts);
   const commits = useAtomValue(manager.atoms.commits);
   const activeQuestion = useAtomValue(manager.atoms.activeQuestion);
@@ -522,7 +522,7 @@ export default function CloudChatPage({
       : trpc.cloudAgentNext.getWorkspaceSnapshotRecovery.queryOptions({
           sessionId: workspaceCloudSessionId ?? '',
         })),
-    enabled: Boolean(workspaceCloudSessionId) && cloudStatus?.type === 'error',
+    enabled: Boolean(workspaceCloudSessionId) && startFailed,
     staleTime: 0,
     retry: false,
   });
@@ -548,7 +548,7 @@ export default function CloudChatPage({
     },
   });
   const workspaceSnapshotRecoveryState = workspaceSnapshotRecoveryOffered({
-    cloudStatus,
+    startFailed,
     recovery: workspaceSnapshotRecovery.data,
     recoveryIsFresh: workspaceSnapshotRecovery.isSuccess && !workspaceSnapshotRecovery.isFetching,
     isReadOnly,
@@ -617,9 +617,13 @@ export default function CloudChatPage({
       value: commitsAfterMessage,
     });
   }
+  const staticTodos = useMemo(
+    () => (isCurrentSession ? getCurrentTodos(staticMessages) : null),
+    [isCurrentSession, staticMessages]
+  );
   const currentTodos = useMemo(
-    () => (isCurrentSession ? getCurrentTodos([...staticMessages, ...dynamicMessages]) : null),
-    [dynamicMessages, isCurrentSession, staticMessages]
+    () => (isCurrentSession ? (getCurrentTodos(dynamicMessages) ?? staticTodos) : null),
+    [dynamicMessages, isCurrentSession, staticTodos]
   );
   const activeWorkspaceTabId =
     !filesVisible && workspaceTabs.activeTabId.startsWith('file:')
@@ -648,6 +652,10 @@ export default function CloudChatPage({
     });
     setTerminalStatuses({});
   }
+
+  useEffect(() => {
+    return () => invalidateCurrentTodosCache();
+  }, [sessionIdFromParams]);
 
   useEffect(() => {
     const previousSessionId = previousSessionIdRef.current;
@@ -690,13 +698,12 @@ export default function CloudChatPage({
   }, [changesViewOpen]);
 
   const selectedMode = modeControlValue(composerSettings?.mode);
-  const selectedRuntimeAgent = composerSettings?.runtimeAgents?.find(
-    agent => agent.slug === (selectedMode ?? 'code')
-  );
-  const agentModelOverride = selectedRuntimeAgent?.model?.trim() || undefined;
-  const agentVariantOverride = agentModelOverride
-    ? selectedRuntimeAgent?.variant?.trim() || undefined
-    : undefined;
+  const pinnedAgent = resolvePinnedAgentModel({
+    slug: selectedMode ?? 'code',
+    runtimeAgents: composerSettings?.runtimeAgents,
+  });
+  const agentModelOverride = pinnedAgent.model;
+  const agentVariantOverride = pinnedAgent.variant;
   const modelPickerLocked =
     (activeSessionType === 'cloud-agent' || localComposer !== null) && !!agentModelOverride;
 
@@ -764,10 +771,20 @@ export default function CloudChatPage({
   useEffect(() => {
     if (prevActivityRef.current === 'busy' && activity.type === 'idle') {
       playCelebrationSound();
-      void queryClient.invalidateQueries(trpc.cliSessionsV2.list.pathFilter());
+      void queryClient.invalidateQueries({
+        ...trpc.cliSessionsV2.list.pathFilter(),
+        predicate: query => {
+          const input = sidebarQueryInput(query.queryKey);
+          return (
+            !!input &&
+            input.organizationId === (organizationId ?? null) &&
+            input.userId === currentUserId
+          );
+        },
+      });
     }
     prevActivityRef.current = activity.type;
-  }, [activity.type, playCelebrationSound, queryClient, trpc]);
+  }, [activity.type, currentUserId, organizationId, playCelebrationSound, queryClient, trpc]);
 
   const preparationByMessageId = useMemo(() => {
     const byMessageId = new Map<string, readonly PreparationAttempt[]>();
@@ -1440,7 +1457,7 @@ export default function CloudChatPage({
   // time in AgentConfigSchema), so we surface it alongside the locked model.
   const displayModel = modelPickerLocked ? agentModelOverride : sessionModels.selectedValue;
   const lockTooltip = modelPickerLocked
-    ? `Locked by agent "${selectedRuntimeAgent?.name}"`
+    ? `Locked by agent "${pinnedAgent.agentName}"`
     : sessionModels.modelPickerDisabled
       ? 'Model changes are unavailable until this CLI model catalog is loaded.'
       : undefined;
@@ -1684,6 +1701,7 @@ export default function CloudChatPage({
       : (sessionBranch ?? undefined);
   const headerGitUrl = workspaceControlSession ? undefined : fetchedSessionData?.gitUrl;
   const [stackRefreshToken, setStackRefreshToken] = useState(0);
+  const [stackMenuOpen, setStackMenuOpen] = useState(false);
   const chatStackInfo = useChatStackInfo({
     enabled: Boolean(selectedWorktreeId),
     userId: currentUserId,
@@ -1694,6 +1712,7 @@ export default function CloudChatPage({
     branch: headerBranch,
     gitUrl: fetchedSessionData?.gitUrl,
     refreshToken: stackRefreshToken,
+    stackMenuOpen,
     openSession,
   });
   const sessionActions = (
@@ -1748,6 +1767,7 @@ export default function CloudChatPage({
         (!isReadOnly && Boolean(fetchedSessionData?.cloudAgentSessionId))
       }
       stack={chatStackInfo}
+      onStackMenuOpenChange={setStackMenuOpen}
       onSendStackInstruction={handleSendMessage}
       onStackOperationCompleted={() => setStackRefreshToken(token => token + 1)}
       sandboxStatusEligible={isSandboxStatusEligible({
@@ -2064,6 +2084,7 @@ export default function CloudChatPage({
                               {chatTabActive && showScrollButton && (
                                 <button
                                   type="button"
+                                  aria-label="Scroll to bottom"
                                   onClick={scrollToBottom}
                                   className="border-border bg-background absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full border p-2 shadow-md"
                                 >
@@ -2162,7 +2183,6 @@ export default function CloudChatPage({
                                     key={activeQuestion.requestId}
                                     questions={activeQuestion.questions}
                                     requestId={activeQuestion.requestId}
-                                    status="running"
                                   />
                                 </div>
                               )}
@@ -2385,6 +2405,7 @@ export default function CloudChatPage({
                                   cloudAgentSessionId={workspaceCloudSessionId ?? undefined}
                                   organizationId={organizationId}
                                   worktreeId={selectedWorktreeId ?? undefined}
+                                  worktreeChangesOpen={changesViewOpen}
                                   repository={composerRepository}
                                   branch={composerBranch}
                                   environmentName={environment?.name}

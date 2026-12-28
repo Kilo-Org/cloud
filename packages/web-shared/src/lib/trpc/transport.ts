@@ -1,9 +1,10 @@
 import type { TRPCDefaultErrorShape, TRPCErrorFormatter } from '@trpc/server';
 import type { NextResponse } from 'next/server';
+import { type AccountBlockedRefusalReason } from '@kilocode/app-shared/auth';
 import {
-  ACCOUNT_BLOCKED_REFUSAL_REASONS,
-  type AccountBlockedRefusalReason,
-} from '@kilocode/app-shared/auth';
+  TrpcErrorWireBaseSchema,
+  TrpcZodFlattenedErrorSchema,
+} from '@kilocode/app-shared/control-plane';
 import {
   customerBillingFailureSchema,
   parseCustomerBillingFailure,
@@ -13,6 +14,7 @@ import {
   isUnconfirmedInitialAdmission,
   isUnconfirmedMessageSend,
 } from '@kilocode/app-shared/cloud-agent-error';
+import { ClientErrorSchema, PublicErrorCodeSchema } from '@kilocode/worker-utils/client-error';
 import * as z from 'zod';
 
 type JsonSchema = Record<string, unknown>;
@@ -49,7 +51,11 @@ export class UpstreamApiError extends Error {
  *   });
  */
 export class RetryAfterError extends Error {
-  constructor(readonly retryAfterSeconds: number) {
+  constructor(
+    readonly retryAfterSeconds: number | undefined,
+    /** The Worker's absolute reset time, when it names one instead of or beside the wait. */
+    readonly retryAt?: string
+  ) {
     super('retry_after');
     this.name = 'RetryAfterError';
   }
@@ -121,51 +127,36 @@ export class AccountBlockedError extends Error {
   }
 }
 
-export const TrpcZodFlattenedErrorSchema = z.object({
-  formErrors: z.array(z.string()),
-  fieldErrors: z.record(z.string(), z.array(z.string())),
-});
+export { TrpcZodFlattenedErrorSchema };
 
-export const TrpcErrorDataSchema = z
-  .object({
-    code: z.string(),
-    httpStatus: z.number(),
-    stack: z.string().optional(),
-    path: z.string().optional(),
-    zodError: TrpcZodFlattenedErrorSchema.nullable(),
-    upstreamCode: z.string().optional(),
-    retryAfterSeconds: z.number().int().positive().optional(),
-    authRequired: z.boolean().optional(),
-    accountBlocked: z.boolean().optional(),
-    accountBlockedReason: z.enum(ACCOUNT_BLOCKED_REFUSAL_REASONS).optional(),
-    stepUp: z
-      .object({
-        code: z.string(),
-        actionClass: z.string(),
-        purpose: z.string(),
-        maxAgeSeconds: z.number(),
-        binding: z
-          .object({
-            actionClass: z.string(),
-            surface: z.string(),
-            route: z.string(),
-            method: z.string(),
-            targetKind: z.string(),
-            targetId: z.string().nullable(),
-          })
-          .nullable()
-          .optional(),
-      })
-      .optional(),
-    billingFailure: customerBillingFailureSchema.optional(),
-    bearerRefusal: z.object({ error: z.string(), scope: z.string().optional() }).optional(),
-    supportAccessReason: z.string().optional(),
-    retryable: z.boolean().optional(),
-    clientError: z
-      .object({ code: z.string(), message: z.string(), retryable: z.boolean() })
-      .optional(),
-  })
-  .passthrough();
+export const TrpcErrorDataSchema = TrpcErrorWireBaseSchema.extend({
+  retryAfterSeconds: z.number().int().positive().optional(),
+  retryAt: z.string().optional(),
+  stepUp: z
+    .object({
+      code: z.string(),
+      actionClass: z.string(),
+      purpose: z.string(),
+      maxAgeSeconds: z.number(),
+      binding: z
+        .object({
+          actionClass: z.string(),
+          surface: z.string(),
+          route: z.string(),
+          method: z.string(),
+          targetKind: z.string(),
+          targetId: z.string().nullable(),
+        })
+        .nullable()
+        .optional(),
+    })
+    .optional(),
+  billingFailure: customerBillingFailureSchema.optional(),
+  bearerRefusal: z.object({ error: z.string(), scope: z.string().optional() }).optional(),
+  error: PublicErrorCodeSchema.optional(),
+  retryable: z.boolean().optional(),
+  clientError: ClientErrorSchema.optional(),
+}).passthrough();
 
 export const TrpcErrorResponseSchema = z.object({
   error: z.object({
@@ -219,6 +210,10 @@ export const trpcErrorFormatter: TRPCErrorFormatter<unknown, KiloTrpcErrorShape>
   // it through the SDK contract before exposing it at the browser boundary.
   const billingFailure = parseCustomerBillingFailure({ data: error.cause });
   const supportAccessReason = readSupportAccessReason(error.cause);
+  const explicitError = parseExplicitErrorCause(error.cause);
+  const unconfirmedRefusal =
+    isUnconfirmedInitialAdmission(error.code, error.message) ||
+    isUnconfirmedMessageSend(error.code, error.message);
 
   return {
     ...shape,
@@ -230,7 +225,12 @@ export const trpcErrorFormatter: TRPCErrorFormatter<unknown, KiloTrpcErrorShape>
           : null,
       upstreamCode: error.cause instanceof UpstreamApiError ? error.cause.upstreamCode : undefined,
       ...(error.cause instanceof RetryAfterError
-        ? { retryAfterSeconds: error.cause.retryAfterSeconds }
+        ? {
+            ...(error.cause.retryAfterSeconds === undefined
+              ? {}
+              : { retryAfterSeconds: error.cause.retryAfterSeconds }),
+            ...(error.cause.retryAt === undefined ? {} : { retryAt: error.cause.retryAt }),
+          }
         : {}),
       authRequired: error.cause instanceof AuthContextError ? true : undefined,
       accountBlocked: error.cause instanceof AccountBlockedError ? true : undefined,
@@ -249,16 +249,21 @@ export const trpcErrorFormatter: TRPCErrorFormatter<unknown, KiloTrpcErrorShape>
           : undefined,
       ...(billingFailure ? { billingFailure } : {}),
       ...(supportAccessReason ? { supportAccessReason } : {}),
-      ...(isUnconfirmedInitialAdmission(error.code, error.message)
+      ...(explicitError && !unconfirmedRefusal
         ? {
-            retryable: false,
-            clientError: { code: error.code, message: error.message, retryable: false },
+            error: explicitError.error,
+            retryable: explicitError.retryable,
+            clientError: {
+              code: explicitError.error,
+              message: error.message,
+              retryable: explicitError.retryable,
+            },
           }
         : {}),
-      ...(isUnconfirmedMessageSend(error.code, error.message)
+      // Both refusals are not safe to retry (a resend mints a new message id),
+      // so keep the distinct refusal and its matching clientError.
+      ...(unconfirmedRefusal
         ? {
-            // A resend mints a new message id on this path, so the same request
-            // is not safe to retry. Keep the distinct refusal, not a retry.
             retryable: false,
             clientError: { code: error.code, message: error.message, retryable: false },
           }
@@ -271,4 +276,22 @@ function readSupportAccessReason(cause: unknown): string | undefined {
   if (cause === null || typeof cause !== 'object') return undefined;
   const value = (cause as { supportAccessReason?: unknown }).supportAccessReason;
   return typeof value === 'string' ? value : undefined;
+}
+
+/**
+ * Validate the explicit structured cause a worker or router attaches. Only the
+ * public error code and retryability are exposed; arbitrary cause data stays
+ * server-side.
+ */
+function parseExplicitErrorCause(
+  cause: unknown
+): { error: string; retryable: boolean } | undefined {
+  if (cause === null || typeof cause !== 'object') return undefined;
+  if (!('error' in cause) || !('retryable' in cause)) return undefined;
+  const parsedError = PublicErrorCodeSchema.safeParse(cause.error);
+  if (!parsedError.success || typeof cause.retryable !== 'boolean') return undefined;
+  if ('message' in cause && cause.message !== undefined && typeof cause.message !== 'string') {
+    return undefined;
+  }
+  return { error: parsedError.data, retryable: cause.retryable };
 }

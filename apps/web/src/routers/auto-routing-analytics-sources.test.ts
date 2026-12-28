@@ -6,6 +6,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { afterEach, beforeEach, expect, test } from '@jest/globals';
+import { sql } from 'drizzle-orm';
 
 import { microdollar_usage, microdollar_usage_metadata } from '@kilocode/db/schema';
 import { SUBTASK_TYPE_CODES, TASK_TYPE_CODES } from '@kilocode/usage-contracts';
@@ -227,4 +228,42 @@ test('task breakdowns reconcile across live, mixed, and complete daily windows',
     });
     expect(Object.fromEntries(breakdown.map(item => [item.key, item.value]))).toEqual(counts);
   }
+
+  const dailyInput = {
+    startDate: dailyStart,
+    endDate: dailyEnd,
+    granularity: 'day' as const,
+    organizationId: organization.id,
+    models: ['acme/alpha'],
+  };
+  // Once the hourly rows are gone, only a read routed to `usage_daily` still sees the day.
+  await db.execute(sql`DELETE FROM usage_hourly`);
+  await db.execute(sql`DELETE FROM auto_routing_usage_hourly`);
+  const dailyModel = await caller.getBreakdown({
+    ...dailyInput,
+    dimension: 'model',
+    metric: 'requests',
+  });
+  expect(Object.fromEntries(dailyModel.breakdown.map(item => [item.key, item.value]))).toEqual({
+    'acme/alpha': 2,
+  });
+  const dailyTimeseries = await caller.getTimeseries({ ...dailyInput, metric: 'requests' });
+  expect(dailyTimeseries.timeseries).toEqual([
+    { datetime: '2026-12-14', value: 2, label: undefined },
+  ]);
+  const dailyTable = await caller.getTable({ ...dailyInput, groupBy: ['model'] });
+  expect(dailyTable.rows.reduce((sum, row) => sum + row.requestCount, 0)).toBe(2);
+  const dailyTask = await caller.getBreakdown({
+    ...dailyInput,
+    dimension: 'taskType',
+    metric: 'requests',
+  });
+  expect(dailyTask.breakdown).toEqual([]);
+  const filteredTask = await caller.getBreakdown({
+    ...dailyInput,
+    dimension: 'model',
+    metric: 'requests',
+    taskTypes: ['implementation'],
+  });
+  expect(filteredTask.breakdown).toEqual([]);
 });

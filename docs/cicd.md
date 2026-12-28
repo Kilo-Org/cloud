@@ -46,7 +46,7 @@ Rules:
 - The mobile workflow (`kilo-app-ci.yml`) prefixes every job that mirrors a
   context `ci.yml` publishes with `mobile-`: `mobile-typecheck`, `mobile-lint`
   and `mobile-test-result` (the mobile Vitest aggregator). Its shard jobs are
-  already unique as `mobile-test (1/8)` and so on.
+  already unique as `mobile-test (1/6)` and so on.
 - `i18n-leftover` and `check-unused` keep their unprefixed names because
   `kilo-app-ci.yml` is their only publisher. Renaming them would make those
   required contexts unsatisfiable until the ruleset or `ci.yml` gains an
@@ -60,6 +60,80 @@ from the required context list above, asserts each context has exactly one
 publisher, asserts every `mobile-`-prefixed required context belongs to
 `kilo-app-ci.yml`, and asserts the mobile workflow has no bare `test`,
 `typecheck` or `lint` job.
+
+## Merge group diff base
+
+`merge_group` change detection is cumulative over the queue. The diff base is
+the merge base of the group head and the current tip of the target branch
+taken from `github.event.merge_group.base_ref`; `scripts/ci/resolve-base-sha.mjs`
+fetches both and returns it. `github.event.merge_group.base_sha` is only the
+previous queue entry's group commit, so diffing from it would skip the paths
+selected by earlier entries, and under a HEADGREEN queue a later entry could
+merge without re-running those checks.
+
+The resolved base is never newer than the event base, and an event base equal
+to the result is accepted. When the base cannot be resolved (invalid ref,
+failed fetch, HEAD already on the target, or an event base that is neither the
+candidate nor a descendant of it), the resolver returns empty and every
+consumer treats empty as "run the full set": `ci.yml` path filters select
+everything, `scripts/changed-workspaces.sh` selects every workspace with tests
+from the `BASE_SHA` the step passes, mobile detection runs its full suite, and
+the extension workspace matrix selects every workspace while its e2e output
+fails closed (its explicit path filter does not itself select everything).
+Secret scanning falls back to the full-history scan, and its step sets
+`MERGE_GROUP_FETCH_FILTER=` so the resolver fetches without a blob filter,
+because a filtered fetch turns the checkout into a partial clone that the local
+`file://` clone the scanner uses cannot lazily fetch from.
+
+An entry's selection is not guaranteed to be a superset of an earlier entry's.
+Related web-test mode ignores a neutral file unless it matches the
+`kilocode_backend` path filter (`selectsWebTestsAlone`), which is only one of the
+three triggers of the web-test job (the path filter, `affected.packages`
+containing `web`, and `web_test_from_test_only`). A neutral file that starts web
+tests alone through the detector (for example
+`.github/actions/pnpm-store/action.yml`, `scripts/affected-workspaces.mjs`,
+`dev/discord-gateway-cron.ts`, or `scripts/spend-writer-audit.mjs`) is
+therefore still ignored beside a web source file, so a later entry can run fewer
+web shards than an earlier one; the one web Jest suite that reads one of these
+scripts (`apps/web/src/lib/spend-writer-audit.test.ts`) is in the guard list. A
+neutral file that alone matches the filter keeps full mode beside a web source,
+and neutral files outside the filter stay related with the file-reading guard
+suites in `web_test_files`. Graph-verified web-disjoint workspaces remain
+ignored, but `apps/web/src/routers/trpc-parity-manifest.test.ts` reads
+`services/*/src` and `services/*/wrangler.jsonc`; that suite is in the guard
+list, so every narrowed web run includes it. `services/*/wrangler.jsonc` is in
+the web-test gate filter; `services/*/src` is not, and a service source change
+starts web tests only when the path filter or the affected-workspace detector
+selects `web`. The gap is real for `services/auto-routing`, `services/event-service`,
+`services/kilo-chat`, `services/kilo-mcp`, `services/kiloclaw`,
+`services/notifications`, `services/session-sync` and
+`services/webhook-agent-ingest`: a non-test change under the `src` directory of
+one of these services starts no web run. Other directories of a service can
+still select `web` through the detector; for example a web source file imports
+`services/kiloclaw/controller/src/openclaw-import`.
+The gate filter itself lists `services/session-ingest/**`; the detector selects
+`web` for `services/ai-attribution` sources and for most, not all, of the
+`services/cloud-agent-next` sources, so the rest of those belong to the same gap.
+The wiring filter lists `apps/web/jest.config.ts`, so a change to the Jest
+configuration alone runs the list test. The
+list test covers the `dependencies['**']` list of `apps/web/jest.config.ts`,
+every positive `testMatch` entry that points outside `apps/web`, and every `**/`
+pattern under every `roots` directory outside `apps/web` for its direct
+`<root>/...` form and every tracked test file today. The non-empty
+leading-directory form under `apps/ai-gateway` (`apps/ai-gateway/<dir>/src/...`)
+has no filter coverage, but `git ls-files` finds no tracked test file in that
+form, so the guard asserts the tracked-file truth and the filter is not widened.
+It does not cover files a suite reads at runtime; the `dev/local` test entries
+selected only when a local Jest run carries a `/dev/local/` argv path are an
+explicit exception. The outside-`apps/web` suites that another CI
+job already runs (`tools/oxlint/credentialed-fetch/test/*.test.ts` and
+`dev/seed/lib/coding-plan-fingerprint.test.ts` in `test-scripts`, and
+`apps/ai-gateway/vercel.test.mjs` in `build-ai-gateway`) are not in the web Jest
+config. The cloud-agent-next targeted mode similarly runs only the named leaf
+test files beside files in its graph-verified disjoint workspaces; any other
+file fails closed to the full mode. Narrow test modes do not combine, so a
+one-component web entry followed by a `services/cloud-agent-next` entry runs
+all web shards.
 
 ## Aggregators
 

@@ -1,4 +1,9 @@
 import { timingSafeEqual } from 'node:crypto';
+import {
+  UTS_RPC_AUTH_BUCKET_OFFSETS,
+  UTS_RPC_AUTH_V2_PROOF_REGEX,
+  utsRpcAuthBucket,
+} from '@kilocode/uts-contracts';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
 import type { UtsConfig } from '../env';
@@ -9,7 +14,7 @@ import { readUtsSecrets, type SecretsEnv } from '../secrets';
  * `UtsManagerAuthDO`): Workers RPC between bindings carries no caller proof, so every method
  * takes a trailing optional `auth` token. A caller that can read the bundle key
  * `UTS_DO_RPC_HMAC_KEY` sends
- * `base64url(HMAC-SHA256(key, "v1\n<Class>\n<method>\n<objectIdentity>\n<floor(nowMs/30000)>"))`;
+ * `v2.base64url(HMAC-SHA384(key, "v2\n<Class>\n<method>\n<objectIdentity>\n<floor(nowMs/30000)>"))`;
  * verification accepts the current, previous and next 30-second bucket (±30s skew tolerance) and
  * tries the primary key, then the rotation key `UTS_DO_RPC_HMAC_KEY_PREVIOUS`.
  *
@@ -48,6 +53,7 @@ export type DoRpcAuthConfig = Pick<UtsConfig, 'environment' | 'jurisdiction'>;
 export const UTS_SIGNER_DO_CLASS = 'UtsSignerDO';
 export const UTS_FEED_DO_CLASS = 'UtsFeedDO';
 export const UTS_MANAGER_AUTH_DO_CLASS = 'UtsManagerAuthDO';
+export const UTS_KEY_SET_DO_CLASS = 'UtsKeySetDO';
 
 export const signerRpcIdentity = (
   config: Pick<UtsConfig, 'environment' | 'jurisdiction'>,
@@ -57,6 +63,10 @@ export const feedRpcIdentity = (
   config: Pick<UtsConfig, 'environment' | 'jurisdiction'>,
   feed: number
 ): string => `${config.environment}:${config.jurisdiction}:feed:${feed}`;
+export const keySetRpcIdentity = (
+  config: Pick<UtsConfig, 'environment' | 'jurisdiction'>,
+  shard: number
+): string => `${config.environment}:${config.jurisdiction}:keyset:${shard}`;
 export const managerAuthRpcIdentity = (
   config: Pick<UtsConfig, 'environment' | 'jurisdiction'>
 ): string => `${config.environment}:${config.jurisdiction}:manager-auth`;
@@ -68,11 +78,9 @@ export function doRpcAuthParam(mint: DoRpcMintResult): string {
   return mint.status === 'token' ? mint.token : 'unavailable';
 }
 
-const BUCKET_MS = 30_000;
-const BUCKET_OFFSETS = [0, -1, 1] as const;
+type HmacHash = 'SHA-256' | 'SHA-384';
 
-/** A 32-byte HMAC-SHA256 digest is 43 unpadded base64url characters. */
-const AuthTokenSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+const AuthTokenSchema = z.string().regex(UTS_RPC_AUTH_V2_PROOF_REGEX);
 
 /** The key as the bundle holds it: 32 to 512 characters after trimming; its UTF-8 bytes are the HMAC key. */
 const HmacKeySchema = z.string().min(32).max(512);
@@ -98,7 +106,59 @@ type RpcKeys =
  * read never outlives the work it
  * authenticates.
  */
-const KEYS_READ_TIMEOUT_MS = 500;
+export const KEYS_READ_TIMEOUT_MS = 500;
+
+const stsBindingIds = new WeakMap<object, number>();
+let nextStsBindingId = 1;
+
+type DoRpcSecretSourceEnv = Pick<
+  SecretsEnv,
+  'UTS_DO_RPC_HMAC_KEY' | 'UTS_DO_RPC_HMAC_KEY_PREVIOUS' | 'STS' | 'UTS_LOCAL_SECRETS'
+>;
+
+type ResolvedDoRpcSecretSource =
+  | {
+      kind: 'direct';
+      source: string;
+      primary: string | undefined;
+      previous: string | undefined;
+    }
+  | { kind: 'bundle'; source: string };
+
+/**
+ * The single secret-source decision shared by `readRpcKeys` and `doRpcSecretSource`: direct
+ * Worker secrets win when either is non-blank, else the STS bundle binding, else the local
+ * development bundle. Key presence, rotation and precedence changes all produce a different
+ * identity, so both mint/verify and the DO token cache follow the same resolution.
+ */
+function resolveDoRpcSecretSource(env: DoRpcSecretSourceEnv): ResolvedDoRpcSecretSource {
+  const primary = env.UTS_DO_RPC_HMAC_KEY;
+  const previous = env.UTS_DO_RPC_HMAC_KEY_PREVIOUS;
+  if ((primary?.trim() ?? '') !== '' || (previous?.trim() ?? '') !== '') {
+    return {
+      kind: 'direct',
+      source: JSON.stringify(['direct', primary ?? '', previous ?? '']),
+      primary,
+      previous,
+    };
+  }
+  if (env.STS !== undefined) {
+    let id = stsBindingIds.get(env.STS);
+    if (id === undefined) {
+      id = nextStsBindingId++;
+      stsBindingIds.set(env.STS, id);
+    }
+    return { kind: 'bundle', source: JSON.stringify(['sts', String(id)]) };
+  }
+  return { kind: 'bundle', source: JSON.stringify(['local', env.UTS_LOCAL_SECRETS ?? '']) };
+}
+
+/**
+ * The identity of the source `readRpcKeys` consults, derived from the same resolver.
+ */
+export function doRpcSecretSource(env: DoRpcSecretSourceEnv): string {
+  return resolveDoRpcSecretSource(env).source;
+}
 
 /** One mint's options: the clock, and the shorter bundle wait a bounded caller needs. */
 export type DoRpcMintOptions = {
@@ -135,12 +195,13 @@ async function readRpcKeys(
   // Direct Worker secrets first, synchronously: a valid direct key answers with zero STS hops,
   // and a malformed direct key fails closed instead of falling back to the bundle. Only a fully
   // absent direct pair falls through to the bundle read below.
-  const directPrimary = keyValue('UTS_DO_RPC_HMAC_KEY', env.UTS_DO_RPC_HMAC_KEY);
-  const directPrevious = keyValue('UTS_DO_RPC_HMAC_KEY_PREVIOUS', env.UTS_DO_RPC_HMAC_KEY_PREVIOUS);
-  if (directPrimary.state === 'malformed' || directPrevious.state === 'malformed') {
-    return { status: 'misconfigured' };
-  }
-  if (directPrimary.state === 'valid' || directPrevious.state === 'valid') {
+  const source = resolveDoRpcSecretSource(env);
+  if (source.kind === 'direct') {
+    const directPrimary = keyValue('UTS_DO_RPC_HMAC_KEY', source.primary);
+    const directPrevious = keyValue('UTS_DO_RPC_HMAC_KEY_PREVIOUS', source.previous);
+    if (directPrimary.state === 'malformed' || directPrevious.state === 'malformed') {
+      return { status: 'misconfigured' };
+    }
     return {
       status: 'read',
       primary: directPrimary.state === 'valid' ? directPrimary.value : undefined,
@@ -188,35 +249,91 @@ async function readRpcKeysSafe(
   }));
 }
 
+/** Shared encoder for the auth hot path; avoids allocating a TextEncoder on every call. */
+const encoder = new TextEncoder();
+
+/** The memoization bounds for imported HMAC keys. */
+export const DO_RPC_AUTH_KEY_CACHE_MAX_ENTRIES = 8;
+export const DO_RPC_AUTH_KEY_CACHE_TTL_MS = 5 * 60 * 1000;
+
+type Cached<T> = { value: T; expiresAt: number };
+
+/** A bounded, TTL-scoped LRU map: entries expire and the least recently used entry is evicted. */
+class BoundedTtlCache<T> {
+  readonly #entries = new Map<string, Cached<T>>();
+
+  constructor(
+    readonly maxEntries: number,
+    readonly ttlMs: number
+  ) {}
+
+  get(key: string, nowMs: number = Date.now()): T | undefined {
+    const entry = this.#entries.get(key);
+    if (entry === undefined) return undefined;
+    if (entry.expiresAt <= nowMs) {
+      this.#entries.delete(key);
+      return undefined;
+    }
+    this.#entries.delete(key);
+    this.#entries.set(key, entry);
+    return entry.value;
+  }
+
+  set(key: string, value: T, nowMs: number = Date.now()): void {
+    this.#entries.delete(key);
+    this.#entries.set(key, { value, expiresAt: nowMs + this.ttlMs });
+    while (this.#entries.size > this.maxEntries) {
+      const oldest = this.#entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.#entries.delete(oldest);
+    }
+  }
+
+  deleteIf(key: string, value: T): void {
+    if (this.#entries.get(key)?.value === value) this.#entries.delete(key);
+  }
+
+  invalidate(): void {
+    this.#entries.clear();
+  }
+}
+
 /**
  * Imported keys by SHA-256 digest of the secret, never by the plaintext secret: a rotated-out
- * value does not linger as a map key in the isolate heap.
+ * value does not linger as a map key in the isolate heap. The map is bounded and TTL-scoped so
+ * even digests expire, and invalidation clears it explicitly.
  */
-const importedKeys = new Map<string, Promise<CryptoKey>>();
+const importedKeys = new BoundedTtlCache<Promise<CryptoKey>>(
+  DO_RPC_AUTH_KEY_CACHE_MAX_ENTRIES,
+  DO_RPC_AUTH_KEY_CACHE_TTL_MS
+);
 
-async function hmacKey(secret: string): Promise<CryptoKey> {
-  const bytes = new TextEncoder().encode(secret);
+/** Explicit invalidation for the per-isolate auth memoization cache. */
+export function invalidateDoRpcAuthCache(): void {
+  importedKeys.invalidate();
+}
+
+async function hmacKey(secret: string, hash: HmacHash): Promise<CryptoKey> {
+  const bytes = encoder.encode(secret);
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-  const cacheKey = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
-  let held = importedKeys.get(cacheKey);
-  if (held === undefined) {
-    if (importedKeys.size >= 4) importedKeys.clear();
-    held = crypto.subtle.importKey('raw', bytes, { name: 'HMAC', hash: 'SHA-256' }, false, [
-      'sign',
-    ]);
-    importedKeys.set(cacheKey, held);
-  }
+  const cacheKey = `${hash}:${base64UrlEncode(digest)}`;
+  const cached = importedKeys.get(cacheKey);
+  if (cached !== undefined) return await cached;
+  const raw = crypto.subtle.importKey('raw', bytes, { name: 'HMAC', hash }, false, ['sign']);
+  const held: Promise<CryptoKey> = raw.catch((error: unknown) => {
+    importedKeys.deleteIf(cacheKey, held);
+    throw error;
+  });
+  importedKeys.set(cacheKey, held);
   return await held;
 }
 
 function message(target: DoRpcTarget, bucket: number): Uint8Array {
-  return new TextEncoder().encode(
-    `v1\n${target.class}\n${target.method}\n${target.object}\n${bucket}`
-  );
+  return encoder.encode(`v2\n${target.class}\n${target.method}\n${target.object}\n${bucket}`);
 }
 
 async function sign(secret: string, target: DoRpcTarget, bucket: number): Promise<Uint8Array> {
-  const key = await hmacKey(secret);
+  const key = await hmacKey(secret, 'SHA-384');
   return new Uint8Array(await crypto.subtle.sign('HMAC', key, message(target, bucket)));
 }
 
@@ -245,7 +362,7 @@ export async function directDoRpcSigningKey(
   env: Pick<SecretsEnv, 'UTS_DO_RPC_HMAC_KEY'>
 ): Promise<CryptoKey | null> {
   const direct = keyValue('UTS_DO_RPC_HMAC_KEY', env.UTS_DO_RPC_HMAC_KEY);
-  return direct.state === 'valid' ? await hmacKey(direct.value) : null;
+  return direct.state === 'valid' ? await hmacKey(direct.value, 'SHA-256') : null;
 }
 
 /**
@@ -287,8 +404,8 @@ export async function mintDoRpcAuth(
   }
   if (keys.primary === undefined) return { status: 'unavailable' };
   const nowMs = options.nowMs ?? Date.now();
-  const token = base64UrlEncode(await sign(keys.primary, target, Math.floor(nowMs / BUCKET_MS)));
-  return { status: 'token', token };
+  const tag = base64UrlEncode(await sign(keys.primary, target, utsRpcAuthBucket(nowMs)));
+  return { status: 'token', token: `v2.${tag}` };
 }
 
 async function matchesAny(
@@ -298,7 +415,7 @@ async function matchesAny(
   bucket: number
 ): Promise<boolean> {
   for (const secret of candidates) {
-    for (const offset of BUCKET_OFFSETS) {
+    for (const offset of UTS_RPC_AUTH_BUCKET_OFFSETS) {
       const expected = await sign(secret, target, bucket + offset);
       if (timingSafeEqual(presentedBytes, expected)) return true;
     }
@@ -312,19 +429,29 @@ export async function verifyDoRpcAuth(
   ctx: SecretsExecutionContext | undefined,
   target: DoRpcTarget,
   auth: unknown,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  deadlineAt?: number
 ): Promise<DoRpcAuthResult> {
   if (auth === undefined) {
     const result: DoRpcAuthResult = { mode: 'refused' };
     logAuth(target, result);
     return result;
   }
-  let keys = await readRpcKeysSafe(env, config, ctx);
-  if (keys.status === 'unavailable' || keys.status === 'misconfigured') {
+  const boundedDeadlineAt =
+    deadlineAt !== undefined && Number.isFinite(deadlineAt) ? deadlineAt : null;
+  const readKeys = async (): Promise<RpcKeys | null> => {
+    if (boundedDeadlineAt === null) return await readRpcKeysSafe(env, config, ctx);
+    const remainingMs = boundedDeadlineAt - Date.now();
+    if (remainingMs <= 0) return null;
+    return await readRpcKeysSafe(env, config, ctx, Math.min(KEYS_READ_TIMEOUT_MS, remainingMs));
+  };
+  const unavailable = (): DoRpcAuthResult => {
     const result: DoRpcAuthResult = { mode: 'unavailable' };
     logAuth(target, result);
     return result;
-  }
+  };
+  let keys = await readKeys();
+  if (keys === null || keys.status !== 'read') return unavailable();
   let candidates = [keys.primary, keys.previous].filter(
     (value): value is string => value !== undefined
   );
@@ -332,32 +459,25 @@ export async function verifyDoRpcAuth(
     // Presented token, no key in this isolate's cached bundle yet. The secrets client exposes
     // no force-refresh (its reads join any in-flight revalidation and wait past the cache
     // life), so one fresh re-read is the strongest check it supports before deciding.
-    keys = await readRpcKeysSafe(env, config, ctx);
-    if (keys.status === 'unavailable' || keys.status === 'misconfigured') {
-      const result: DoRpcAuthResult = { mode: 'unavailable' };
-      logAuth(target, result);
-      return result;
-    }
+    keys = await readKeys();
+    if (keys === null || keys.status !== 'read') return unavailable();
     candidates = [keys.primary, keys.previous].filter(
       (value): value is string => value !== undefined
     );
-    if (candidates.length === 0) {
-      const result: DoRpcAuthResult = { mode: 'unavailable' };
-      logAuth(target, result);
-      return result;
-    }
+    if (candidates.length === 0) return unavailable();
   }
   const presented = AuthTokenSchema.safeParse(auth);
-  const presentedBytes = presented.success ? base64UrlDecode(presented.data) : null;
-  if (presentedBytes !== null && presentedBytes.length === 32) {
-    const bucket = Math.floor(nowMs / BUCKET_MS);
+  const presentedBytes = presented.success ? base64UrlDecode(presented.data.slice(3)) : null;
+  if (presentedBytes !== null && presentedBytes.length === 48) {
+    const bucket = utsRpcAuthBucket(nowMs);
     if (await matchesAny(candidates, target, presentedBytes, bucket)) {
       return { mode: 'verified' };
     }
     // One fresh re-read before refusing: during a key rotation this isolate may still hold the
     // pre-rotation bundle while the caller already mints under the new primary. Only a changed
     // candidate set earns a second verification; an unchanged set refuses at once.
-    const fresh = await readRpcKeysSafe(env, config, ctx);
+    const fresh = await readKeys();
+    if (fresh === null) return unavailable();
     if (fresh.status === 'read') {
       const freshCandidates = [fresh.primary, fresh.previous].filter(
         (value): value is string => value !== undefined && !candidates.includes(value)
@@ -368,6 +488,8 @@ export async function verifyDoRpcAuth(
       ) {
         return { mode: 'verified' };
       }
+    } else if (boundedDeadlineAt !== null) {
+      return unavailable();
     }
   }
   const result: DoRpcAuthResult = { mode: 'refused' };

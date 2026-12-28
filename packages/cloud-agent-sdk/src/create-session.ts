@@ -197,7 +197,7 @@ export async function executeCreateSessionCommand(
  * `cli-live-transport.ts` (which fences the command to a known Kilo sessionId),
  * this helper targets a specific CLI viewer connection and omits any
  * `sessionId` on the wire — the CLI is expected to provision a fresh
- * `KiloSessionId` for the new cloud-agent session.
+ * `KiloSessionId` for the new remote CLI session.
  *
  * When `input.mutationId` is supplied it is forwarded on the wire as a durable
  * dedupe identity: the extended attempt uses `${key}:ext` and the old-CLI bare

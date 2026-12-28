@@ -1,13 +1,20 @@
-import * as z from 'zod';
-import {
-  DEFAULT_SECURITY_NOTIFICATION_POLICY,
-  SecurityNotificationSeveritySchema,
-  SecurityNotificationWarningDaysSchema,
-} from '@kilocode/worker-utils/security-notification-policy';
+export {
+  SecurityAgentConfigSchema,
+  getSlaForSeverity,
+} from '@kilocode/worker-utils/security-auto-analysis-policy';
+export type {
+  AnalysisMode,
+  AutoAnalysisMinSeverity,
+  AutoRemediationMinSeverity,
+  SecurityAgentConfig,
+  SecurityReviewOwner,
+} from '@kilocode/worker-utils/security-auto-analysis-policy';
 export {
   DependabotAlertState,
-  SecuritySeverity,
+  SANDBOX_SUGGESTED_ACTIONS,
   SandboxSuggestedAction,
+  SandboxSuggestedActionSchema,
+  SecuritySeverity,
 } from '@kilocode/db/schema-types';
 export type {
   DependabotAlertRaw,
@@ -15,11 +22,9 @@ export type {
   SecurityFindingSandboxAnalysis,
   SecurityFindingAnalysis,
 } from '@kilocode/db/schema-types';
-import { DependabotAlertState, SecuritySeverity } from '@kilocode/db/schema-types';
-import type {
-  DependabotAlertRaw,
-  DependabotAlertState as DependabotAlertStateType,
-} from '@kilocode/db/schema-types';
+import type { DependabotAlertRaw, SecuritySeverity } from '@kilocode/db/schema-types';
+import { SecurityFindingStatus } from '@kilocode/app-shared/security-agent';
+export { SecurityFindingStatus };
 
 export const SecurityFindingSource = {
   DEPENDABOT: 'dependabot',
@@ -29,15 +34,6 @@ export const SecurityFindingSource = {
 
 export type SecurityFindingSource =
   (typeof SecurityFindingSource)[keyof typeof SecurityFindingSource];
-
-export const SecurityFindingStatus = {
-  OPEN: 'open',
-  FIXED: 'fixed',
-  IGNORED: 'ignored',
-} as const;
-
-export type SecurityFindingStatus =
-  (typeof SecurityFindingStatus)[keyof typeof SecurityFindingStatus];
 
 export const SecurityFindingAnalysisStatus = {
   PENDING: 'pending',
@@ -49,88 +45,14 @@ export const SecurityFindingAnalysisStatus = {
 export type SecurityFindingAnalysisStatus =
   (typeof SecurityFindingAnalysisStatus)[keyof typeof SecurityFindingAnalysisStatus];
 
-export type AnalysisMode = 'auto' | 'shallow' | 'deep';
+export const SECURITY_FINDING_ANALYSIS_STATUSES = [
+  SecurityFindingAnalysisStatus.PENDING,
+  SecurityFindingAnalysisStatus.RUNNING,
+  SecurityFindingAnalysisStatus.COMPLETED,
+  SecurityFindingAnalysisStatus.FAILED,
+] as const;
+
 export type DependabotAlertsAvailability = 'enabled' | 'disabled' | 'unknown';
-
-export type AutoAnalysisMinSeverity = 'critical' | 'high' | 'medium' | 'all';
-export type AutoRemediationMinSeverity = 'critical' | 'high' | 'medium' | 'all';
-
-export const SecurityAgentConfigSchema = z
-  .object({
-    sla_critical_days: z.number().int().positive().default(15),
-    sla_high_days: z.number().int().positive().default(30),
-    sla_medium_days: z.number().int().positive().default(45),
-    sla_low_days: z.number().int().positive().default(90),
-    sla_enabled: z.boolean().catch(DEFAULT_SECURITY_NOTIFICATION_POLICY.sla_enabled),
-    auto_sync_enabled: z.boolean().default(true),
-    repository_selection_mode: z.enum(['all', 'selected']).default('all'),
-    selected_repository_ids: z.array(z.number()).optional(),
-    model_slug: z.string().optional(),
-    triage_model_slug: z.string().optional(),
-    analysis_model_slug: z.string().optional(),
-    analysis_mode: z.enum(['auto', 'shallow', 'deep']).default('auto'),
-    auto_dismiss_enabled: z.boolean().default(false),
-    auto_dismiss_confidence_threshold: z.enum(['high', 'medium', 'low']).default('high'),
-    auto_analysis_enabled: z.boolean().default(false),
-    auto_analysis_min_severity: z.enum(['critical', 'high', 'medium', 'all']).default('high'),
-    auto_analysis_include_existing: z.boolean().default(false),
-    auto_remediation_enabled: z.boolean().default(false),
-    auto_remediation_min_severity: z.enum(['critical', 'high', 'medium', 'all']).default('high'),
-    auto_remediation_include_existing: z.boolean().default(false),
-    auto_remediation_require_approval: z.boolean().default(false),
-    auto_remediation_enabled_at: z.string().nullable().default(null),
-    remediation_model_slug: z.string().optional(),
-    sla_notifications_enabled: z
-      .boolean()
-      .catch(DEFAULT_SECURITY_NOTIFICATION_POLICY.sla_notifications_enabled),
-    sla_notification_min_severity: SecurityNotificationSeveritySchema.catch(
-      DEFAULT_SECURITY_NOTIFICATION_POLICY.sla_notification_min_severity
-    ),
-    sla_notification_warning_days: SecurityNotificationWarningDaysSchema.catch(
-      DEFAULT_SECURITY_NOTIFICATION_POLICY.sla_notification_warning_days
-    ),
-    new_finding_notifications_enabled: z
-      .boolean()
-      .catch(DEFAULT_SECURITY_NOTIFICATION_POLICY.new_finding_notifications_enabled),
-    new_finding_notification_min_severity: SecurityNotificationSeveritySchema.catch(
-      DEFAULT_SECURITY_NOTIFICATION_POLICY.new_finding_notification_min_severity
-    ),
-  })
-  .passthrough();
-
-export type SecurityAgentConfig = z.infer<typeof SecurityAgentConfigSchema>;
-
-export function mapDependabotStateToStatus(state: DependabotAlertStateType): SecurityFindingStatus {
-  switch (state) {
-    case DependabotAlertState.OPEN:
-      return SecurityFindingStatus.OPEN;
-    case DependabotAlertState.FIXED:
-      return SecurityFindingStatus.FIXED;
-    case DependabotAlertState.DISMISSED:
-    case DependabotAlertState.AUTO_DISMISSED:
-      return SecurityFindingStatus.IGNORED;
-    default:
-      return SecurityFindingStatus.OPEN;
-  }
-}
-
-export function getSlaForSeverity(
-  config: SecurityAgentConfig,
-  severity: (typeof SecuritySeverity)[keyof typeof SecuritySeverity]
-): number {
-  switch (severity) {
-    case SecuritySeverity.CRITICAL:
-      return config.sla_critical_days;
-    case SecuritySeverity.HIGH:
-      return config.sla_high_days;
-    case SecuritySeverity.MEDIUM:
-      return config.sla_medium_days;
-    case SecuritySeverity.LOW:
-      return config.sla_low_days;
-    default:
-      return config.sla_low_days;
-  }
-}
 
 export function calculateSlaDueAt(firstDetectedAt: Date | string, slaDays: number): Date {
   const date = typeof firstDetectedAt === 'string' ? new Date(firstDetectedAt) : firstDetectedAt;
@@ -164,10 +86,6 @@ export type ParsedSecurityFinding = {
   dependency_scope: 'development' | 'runtime' | null;
 };
 
-export type SecurityReviewOwner =
-  | { organizationId: string; userId?: never }
-  | { userId: string; organizationId?: never };
-
 export type SyncResult = {
   synced: number;
   created: number;
@@ -183,6 +101,28 @@ export type SyncResult = {
   reauthRequired: boolean;
   /** Repos that returned 404 or are access-blocked (deleted/transferred/inaccessible) */
   staleRepos: string[];
+};
+
+export type SecurityFindingsSummary = {
+  total: number;
+  critical: number;
+  high: number;
+  medium: number;
+  low: number;
+  open: number;
+  fixed: number;
+  ignored: number;
+};
+
+export const EMPTY_SECURITY_FINDINGS_SUMMARY: SecurityFindingsSummary = {
+  total: 0,
+  critical: 0,
+  high: 0,
+  medium: 0,
+  low: 0,
+  open: 0,
+  fixed: 0,
+  ignored: 0,
 };
 
 /**

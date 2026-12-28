@@ -1,11 +1,15 @@
 import { shellQuote } from '../kilo/utils.js';
 import { CONTROL_PLANE_NATIVE_LOGS_ENV } from '../shared/control-diagnostics.js';
-import { CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV } from '../shared/runtime-environment.js';
+import {
+  CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV,
+  CONTROL_WORKLOAD_ENV_VARS,
+} from '../shared/runtime-environment.js';
 import { CONTROL_SANDBOX_PROVIDER_ENV } from '../shared/sandbox-provider.js';
 import {
   CONTROL_PLANE_SUPERVISOR,
   GIT_CREDENTIAL_HELPER,
   GIT_SIGNING_HELPER,
+  RUNTIME_BUN_PATH,
   RUNTIME_DISTRIBUTION,
   RUNTIME_PROCESS_PATH,
   RUNTIME_RESERVED_ROOT,
@@ -13,6 +17,7 @@ import {
   WRAPPER_BUNDLES,
   runtimeInstallPath,
 } from '../shared/runtime-distribution.js';
+import { CONTROL_SUPERVISOR_PATH, ENVIRONMENT_BUILDER_PATH } from './container-paths.js';
 import type { ProviderStartupCommand } from './provider.js';
 import { RUNTIME_ARCHIVE_SCANNER_SOURCE } from './runtime-archive.js';
 import {
@@ -56,8 +61,7 @@ const inheritedEnv = [
   'CLOUD_AGENT_SENTRY_ENVIRONMENT',
   'SANDBOX_TRANSFER_URL',
   'SANDBOX_TRANSFER_GRANT',
-  'CONTROL_WORKLOAD_CGROUP',
-  'CONTROL_WORKLOAD_LIMIT_MB',
+  ...CONTROL_WORKLOAD_ENV_VARS,
   CONTROL_PLANE_NATIVE_LOGS_ENV,
   CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV,
   'SANDBOX_INTERCEPT_HTTPS',
@@ -140,7 +144,7 @@ function prepare() {
 function compatible() {
   step('compatible');
   const d = C.descriptor;
-  const bun = spawnSync('/usr/local/bin/bun', ['--version'], { encoding: 'utf8', timeout: Math.max(1, C.deadlineAt - Date.now()) });
+  const bun = spawnSync(C.bunPath, ['--version'], { encoding: 'utf8', timeout: Math.max(1, C.deadlineAt - Date.now()) });
   deadline();
   let libc;
   try { libc = process.report.getReport().header.glibcVersionRuntime ? 'glibc' : 'musl'; }
@@ -236,11 +240,12 @@ async function extract(artifact) {
   const namespace = path.join(C.root, artifact.role, artifact.sha256);
   realDirectory(namespace);
   const staging = fs.mkdtempSync(path.join(namespace, '.staging-'));
+  fs.chmodSync(staging, 0o755);
   for (const file of scan.files) {
     deadline();
     const target = safePath(staging, file.path);
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, file.bytes, { flag: 'wx', mode: file.mode & 0o777 });
+    fs.writeFileSync(target, file.bytes, { flag: 'wx', mode: file.mode & 0o755 });
   }
   const target = path.join(namespace, randomUUID());
   fs.renameSync(staging, target);
@@ -318,7 +323,11 @@ async function install() {
   const namespace = path.join(C.root, 'releases', releaseId);
   realDirectory(namespace);
   const staging = fs.mkdtempSync(path.join(namespace, '.staging-'));
-  fs.writeFileSync(path.join(staging, 'descriptor.json'), JSON.stringify(C.descriptor), { flag: 'wx' });
+  fs.chmodSync(staging, 0o755);
+  fs.writeFileSync(path.join(staging, 'descriptor.json'), JSON.stringify(C.descriptor), {
+    flag: 'wx',
+    mode: 0o644,
+  });
   fs.symlinkSync(cli, path.join(staging, 'cli'));
   fs.symlinkSync(control, path.join(staging, 'control'));
   const release = path.join(namespace, randomUUID());
@@ -478,11 +487,11 @@ export function renderRuntimeBootstrap(input: {
   if (!Number.isSafeInteger(input.deadlineAt)) throw new Error('Invalid runtime deadline');
   const mainPath =
     input.mainProcess === 'environment-builder'
-      ? runtimeInstallPath('kilocode-environment-builder.js')
-      : runtimeInstallPath(CONTROL_PLANE_SUPERVISOR.installName);
+      ? ENVIRONMENT_BUILDER_PATH
+      : CONTROL_SUPERVISOR_PATH;
   const mainArgv =
     input.mainProcess === 'environment-builder'
-      ? `/usr/local/bin/bun ${shellQuote(mainPath)}`
+      ? `${RUNTIME_BUN_PATH} ${shellQuote(mainPath)}`
       : `/bin/sh ${shellQuote(mainPath)}`;
   const config = JSON.stringify({
     ...input,
@@ -493,6 +502,7 @@ export function renderRuntimeBootstrap(input: {
     exitCodes,
     nodeMajor: RUNTIME_DISTRIBUTION.nodeMajor,
     bun: RUNTIME_BASE_BUN_VERSION,
+    bunPath: RUNTIME_BUN_PATH,
     baseAbi: RUNTIME_BASE_ABI,
     fetchAttempts: RUNTIME_FETCH_ATTEMPTS,
     fetchRetryDelayMs: RUNTIME_FETCH_RETRY_DELAY_MS,

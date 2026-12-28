@@ -10,7 +10,7 @@ export function OrganizationInvoicesScreen() {
   const { t } = useTranslation();
   const { organizationId, org, isResolving } = useOrgBoundary();
   const { query, entries, hasMore, isRetentionLimited } = useOrgInvoicesPage(organizationId);
-  useRouteForegroundRefresh([[['organizations']]]);
+  useRouteForegroundRefresh([[['organizations', 'invoicesPage']]]);
 
   if (isResolving || organizationId == null || org == null) {
     // Only the transient membership read reserves the subtitle line: the

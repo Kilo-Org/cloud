@@ -4,7 +4,7 @@
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "main": "src/index.ts",
   "compatibility_date": "2026-07-20",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
   "workers_dev": false,
   "preview_urls": false,
   "dev": {
@@ -66,6 +66,13 @@
       "entrypoint": "FeedReader",
       "props": { "caller": "user-data-export" },
     },
+    // Session Ingest serves v2 session transcripts for export reads over its STS-only
+    // `/internal/user-data-export/session-transcript` route. The caller mints the
+    // `session-ingest:user-data-export.read` scope over STS.
+    {
+      "binding": "SESSION_INGEST",
+      "service": "session-ingest",
+    },
   ],
   "triggers": {
     "crons": ["*/5 * * * *"],
@@ -98,6 +105,10 @@
     {
       "binding": "EXPORT_BUCKET",
       "bucket_name": "user-data-export",
+    },
+    {
+      "binding": "API_REQUEST_LOG_BUCKET",
+      "bucket_name": "ai-gateway-api-request-log",
     },
   ],
   "hyperdrive": [

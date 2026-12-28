@@ -13,15 +13,19 @@ import {
   sql,
   type SQLWrapper,
 } from 'drizzle-orm';
+import { issuanceLockSql } from '../db/advisory-locks';
 import type { UtsDb } from '../db/client';
 import {
   authorizationCodes,
   deviceCodes,
   refreshGrants,
+  revocations,
   thirdPartyGrantFamilies,
   thirdPartyRefreshTokens,
 } from '../db/schema';
+import { grantFeedCutoff, grantFeedGrace } from '../revocation/entries';
 import { BEARER_FAMILY_LIFETIME_SECONDS } from './third-party-family';
+export { grantFeedCutoff, grantFeedExpiry } from '../revocation/entries';
 
 const CODES_PER_ACCOUNT = 30;
 const CODES_PER_CLIENT = 10;
@@ -29,7 +33,6 @@ const GRANTS_PER_ACCOUNT = 100;
 const GRANTS_PER_CLIENT = UTS_DEVICE_GRANTS_PER_CLIENT_MAX;
 
 // Longer than any access token: a recently expired refresh credential can still need a feed row.
-export const grantFeedCutoff = sql`now() - interval '20 minutes'`;
 const bearerFeedCutoff = sql`${grantFeedCutoff} - make_interval(secs => ${BEARER_FAMILY_LIFETIME_SECONDS})`;
 const family = thirdPartyGrantFamilies;
 const deviceFamily = sql`'device_grant'::uts.auth_method = any(${family.amr})`;
@@ -63,9 +66,7 @@ export function thirdPartyFamilyFeedEligible(tx: UtsDb) {
 
 // Creation is serialized across clients and isolates. Revocation never needs these locks.
 async function lockIssuance(tx: UtsDb, accountId: string, kind: 'code' | 'grant'): Promise<void> {
-  await tx.execute(
-    sql`select pg_advisory_xact_lock(hashtextextended(${`uts.issuance:${kind}:${accountId}`}, 0))`
-  );
+  await tx.execute(sql`select ${issuanceLockSql(kind, accountId)}`);
 }
 
 async function underLimit(
@@ -164,7 +165,27 @@ export async function grantIssuanceAllowed(
             eq(family.status, 'active'),
             or(and(familyWithinFeedGrace, activeApproval), thirdPartyFamilyFeedEligible(tx))
           ),
-          gt(family.revokedAt, grantFeedCutoff)
+          // A sign-out also revokes OIDC families that expired long ago, for their Logout Tokens.
+          // Those wrote no feed row, so they hold no slot and never block the next sign-in. A
+          // `conservative` revocation feeds even an expired family, which then holds one.
+          and(
+            gt(family.revokedAt, grantFeedCutoff),
+            or(
+              gt(family.expiresAt, sql`${family.revokedAt} - ${grantFeedGrace}`),
+              exists(
+                tx
+                  .select({ id: revocations.id })
+                  .from(revocations)
+                  .where(
+                    and(
+                      eq(revocations.kind, 'third_party_family'),
+                      eq(revocations.subjectId, sql`${family.id}::text`),
+                      gt(revocations.feedExpiresAt, sql`now()`)
+                    )
+                  )
+              )
+            )
+          )
         )
       )
     )

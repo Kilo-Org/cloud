@@ -5,6 +5,9 @@ import { test } from 'node:test';
 const bootstrap = JSON.parse(
   readFileSync(new URL('template.ci-bootstrap.json', import.meta.url), 'utf8')
 );
+const egressTemplate = JSON.parse(
+  readFileSync(new URL('template.egress.json', import.meta.url), 'utf8')
+);
 const stackPolicy = JSON.parse(readFileSync(new URL('stack-policy.json', import.meta.url), 'utf8'));
 const resources = bootstrap.Resources;
 
@@ -52,6 +55,36 @@ test('staging bucket is private, encrypted, TLS-only, and auto-expires staged bu
   assert.equal(policyStatements[0].Condition.Bool['aws:SecureTransport'], 'false');
 });
 
+test('CI log group parameters default to the egress stack values and scope IAM via Fn::Sub', () => {
+  for (const [name, resource] of [
+    ['EgressLogGroupName', 'EgressLogGroup'],
+    ['FlowLogGroupName', 'FlowLogGroup'],
+  ]) {
+    assert.equal(bootstrap.Parameters[name].Type, 'String', name);
+    assert.equal(
+      bootstrap.Parameters[name].Default,
+      egressTemplate.Resources[resource].Properties.LogGroupName,
+      name
+    );
+  }
+  const statements = resources.CiDeployRole.Properties.Policies[0].PolicyDocument.Statement;
+  const bySid = Object.fromEntries(statements.map(statement => [statement.Sid, statement]));
+  assert.deepEqual(bySid.ReadEgressLogs.Resource, {
+    'Fn::Sub':
+      'arn:${AWS::Partition}:logs:us-east-1:${AWS::AccountId}:log-group:${EgressLogGroupName}:*',
+  });
+  assert.deepEqual(bySid.ReadEgressLogGroupTags.Resource, [
+    {
+      'Fn::Sub':
+        'arn:${AWS::Partition}:logs:us-east-1:${AWS::AccountId}:log-group:${EgressLogGroupName}',
+    },
+    {
+      'Fn::Sub':
+        'arn:${AWS::Partition}:logs:us-east-1:${AWS::AccountId}:log-group:${FlowLogGroupName}',
+    },
+  ]);
+});
+
 test('builder instance role only reads from the staging prefix', () => {
   const statements = resources.BuilderInstanceRole.Properties.Policies[0].PolicyDocument.Statement;
   assert.deepEqual(statements, [
@@ -61,6 +94,64 @@ test('builder instance role only reads from the staging prefix', () => {
       Resource: { 'Fn::Sub': '${StagingBucket.Arn}/github-egress/*' },
     },
   ]);
+});
+
+test('CI bootstrap policies share one base AMI parameter, staging prefix, and builder Purpose tag', () => {
+  const ciStatements = Object.fromEntries(
+    resources.CiDeployRole.Properties.Policies[0].PolicyDocument.Statement.map(statement => [
+      statement.Sid,
+      statement,
+    ])
+  );
+
+  const baseAmiResource = ciStatements.ReadBaseAmiParameter.Resource['Fn::Sub'];
+  const baseAmiMatch =
+    /^arn:\$\{AWS::Partition\}:ssm:us-east-1::parameter(\/[A-Za-z0-9._/-]+)$/.exec(baseAmiResource);
+  assert.ok(baseAmiMatch, `malformed ReadBaseAmiParameter resource: ${baseAmiResource}`);
+  assert.match(baseAmiMatch[1], /^\/[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/);
+
+  const stagingPrefixPattern = /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/;
+  const stagingPrefixFromResource = (resource, label) => {
+    const match = /^\$\{StagingBucket\.Arn\}\/(.+)\/\*$/.exec(resource['Fn::Sub']);
+    assert.ok(match, `${label} must target the staging bucket prefix: ${resource['Fn::Sub']}`);
+    assert.match(match[1], stagingPrefixPattern, label);
+    return match[1];
+  };
+  const builderPolicy = resources.BuilderInstanceRole.Properties.Policies.find(
+    policy => policy.PolicyName === 'ReadStagedArtifact'
+  );
+  assert.ok(builderPolicy, 'BuilderInstanceRole must define ReadStagedArtifact');
+  assert.equal(builderPolicy.PolicyDocument.Statement.length, 1);
+  const builderStagingPrefix = stagingPrefixFromResource(
+    builderPolicy.PolicyDocument.Statement[0].Resource,
+    'BuilderInstanceRole ReadStagedArtifact'
+  );
+  const stageArtifactsPrefix = stagingPrefixFromResource(
+    ciStatements.StageArtifacts.Resource,
+    'CiDeployRole StageArtifacts'
+  );
+  assert.equal(stageArtifactsPrefix, builderStagingPrefix);
+  assert.equal(
+    ciStatements.ListStagedArtifacts.Condition.StringLike['s3:prefix'],
+    `${builderStagingPrefix}/*`
+  );
+
+  const builderPurpose =
+    ciStatements.LaunchBuilderInstanceAndVolume.Condition.StringEquals['aws:RequestTag/Purpose'];
+  assert.match(builderPurpose, /^[A-Za-z0-9._-]+$/);
+  assert.equal(
+    ciStatements.ManageTaggedBuilders.Condition.StringEquals['ec2:ResourceTag/Purpose'],
+    builderPurpose
+  );
+  for (const resource of [
+    'BakeVpc',
+    'BakePublicSubnet',
+    'BakeSecurityGroup',
+    'BuilderInstanceRole',
+  ]) {
+    const purposeTag = resources[resource].Properties.Tags.find(tag => tag.Key === 'Purpose');
+    assert.equal(purposeTag?.Value, builderPurpose, `${resource} Purpose tag`);
+  }
 });
 
 test('CI deploy role trust policy pins immutable Kilo-Org/cloud sub, environment, ref, and job_workflow_ref', () => {
@@ -146,8 +237,10 @@ test('CI deploy role restricts writes to tagged builders, change sets, and expli
     'autoscaling:SuspendProcesses',
     'autoscaling:ResumeProcesses',
   ]);
+  const imagePurpose = egressTemplate.Metadata.KiloImagePurpose;
+  assert.equal(imagePurpose, 'github-egress');
   assert.deepEqual(bySid.PruneOldEgressAmis.Condition, {
-    StringEquals: { 'ec2:ResourceTag/Purpose': 'github-egress' },
+    StringEquals: { 'ec2:ResourceTag/Purpose': imagePurpose },
   });
 
   // EC2 image and snapshot ARNs omit the account segment (arn:aws:ec2:region::snapshot/*).

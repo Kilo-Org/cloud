@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   accumulateUnconfirmedDeviceClosures,
   emptyUnconfirmedDeviceClosures,
@@ -7,13 +8,15 @@ import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db/schema';
 import {
   goneOrDeletingBlockedReasonSql,
+  isGoneOrDeletingBlockedReason,
   isRetiredInternalBotBlockedReason,
   retiredInternalBotBlockedReasonSql,
 } from '@kilocode/db/user-soft-delete';
-import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { successResult, type CustomResult } from '@kilocode/web-shared/lib/maybe-result';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { ACCOUNT_BLOCK_BATCH_SIZE, blockUsersAndCloseSockets } from '@/lib/user/block';
+import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import {
   enqueueUserAuthorities,
@@ -41,6 +44,24 @@ export type BulkBlockResponse = CustomResult<
   }
 >;
 
+function normalizeBulkBlockIdentifiers(kilo_user_emails_or_ids: readonly string[]): string[] {
+  return [...new Set(kilo_user_emails_or_ids.map(id => id.trim()).filter(Boolean))];
+}
+
+/**
+ * SHA-256 hex digest of the canonical sorted recipient set `bulkBlockUsers`
+ * acts on, or null when the list holds no non-empty identifiers. Binds the
+ * REST bulk-block step-up proof to the exact recipient set without putting raw
+ * emails or unbounded lists in the binding descriptor.
+ */
+export function bulkBlockRecipientSetDigest(
+  kilo_user_emails_or_ids: readonly string[]
+): string | null {
+  const recipients = normalizeBulkBlockIdentifiers(kilo_user_emails_or_ids).sort();
+  if (recipients.length === 0) return null;
+  return createHash('sha256').update(JSON.stringify(recipients)).digest('hex');
+}
+
 /**
  * `onBlocked` receives the ids actually blocked after each committed batch,
  * even if a later batch's outcome is unknown.
@@ -52,6 +73,13 @@ export async function bulkBlockUsers(
   onBlocked?: (userIds: string[]) => Promise<void>
 ): Promise<BulkBlockResponse> {
   const reason = block_reason.trim();
+  if (isGoneOrDeletingBlockedReason(reason)) {
+    return {
+      success: false,
+      error: 'Block reason prefix is reserved for account deletion',
+      foundIds: [],
+    };
+  }
   if (isRetiredInternalBotBlockedReason(reason)) {
     return {
       success: false,
@@ -59,7 +87,14 @@ export async function bulkBlockUsers(
       foundIds: [],
     };
   }
-  const idsOrEmails = [...new Set(kilo_user_emails_or_ids.map(id => id.trim()).filter(Boolean))];
+  if (reason === 'service-account-deleted') {
+    return {
+      success: false,
+      error: 'Block reason is reserved for service account deletion',
+      foundIds: [],
+    };
+  }
+  const idsOrEmails = normalizeBulkBlockIdentifiers(kilo_user_emails_or_ids);
 
   const existing = await db
     .select({
@@ -149,7 +184,10 @@ export async function unblockBulkBlockedUsers(
   blockedByKiloUserId: string | null
 ) {
   const trimmedReason = blocked_reason.trim();
-  if (isRetiredInternalBotBlockedReason(trimmedReason)) {
+  if (
+    isRetiredInternalBotBlockedReason(trimmedReason) ||
+    trimmedReason === 'service-account-deleted'
+  ) {
     return { updatedCount: 0, unblockedUserIds: [] };
   }
   const blockedByCondition = blockedByKiloUserId
@@ -169,6 +207,9 @@ export async function unblockBulkBlockedUsers(
           eq(kilocode_users.blocked_reason, trimmedReason),
           sql<boolean>`DATE(COALESCE(${kilocode_users.blocked_at}, ${kilocode_users.updated_at})) = ${date}`,
           sql`NOT COALESCE(${retiredInternalBotBlockedReasonSql(kilocode_users.blocked_reason)}, false)`,
+          ne(kilocode_users.blocked_reason, 'service-account-deleted'),
+          eq(kilocode_users.is_admin, false),
+          eq(kilocode_users.is_super_admin, false),
           webAccountCopyEnabled()
             ? sql`NOT COALESCE(${goneOrDeletingBlockedReasonSql(kilocode_users.blocked_reason)}, false)`
             : undefined,
@@ -191,5 +232,6 @@ export async function unblockBulkBlockedUsers(
       })
     : await update(db);
 
+  for (const row of rows) invalidateOpenAiChatGptConnectorCache(row.id);
   return { updatedCount: rows.length, unblockedUserIds: rows.map(row => row.id) };
 }

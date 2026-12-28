@@ -1,7 +1,4 @@
-import { z } from 'zod';
 import type { WorkOS } from '@workos-inc/node';
-import { and, eq, isNull } from 'drizzle-orm';
-import { organizations } from '@kilocode/db/schema';
 import {
   UTS_AUTHORITY_VERSION_HEADER,
   UTS_SSO_MAX_CONNECTIONS,
@@ -14,18 +11,24 @@ import {
   type UtsSsoResolveRequest,
   type UtsSsoResolveResponse,
 } from '@kilocode/uts-contracts';
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
-  resolveEffectiveOrganizationSsoPolicy,
-  resolveSsoAuthorityForDomain,
+  canonicalOrganizationIdSchema,
+  normalizeOrganizationId,
+} from '@kilocode/app-shared/organizations';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  resolveOrganizationSsoSnapshot,
+  resolveOrganizationSsoSnapshotByWorkosOrganizationId,
+  resolveSsoAuthoritySnapshotForDomain,
+  type OrganizationSsoAuthoritySnapshot,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { readAuthoritySourceVersion } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import {
   isWorkosNotFound,
   lookupLiveSso,
   type WorkosAuthority,
 } from '@/lib/organizations/workos-authority';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { getWorkOsClient } from '@/lib/workos';
 
 /**
@@ -37,6 +40,7 @@ import { getWorkOsClient } from '@/lib/workos';
 
 const headers = { 'Cache-Control': 'no-store' };
 const grants = [{ scope: UTS_SSO_RESOLVE_SCOPE, workload: 'uts', caller: 'uts' }];
+const MAX_SSO_RESOLVE_BODY_BYTES = 16 * 1024;
 const notFound = { outcome: 'not_found' } as const;
 const retry = { outcome: 'retry' } as const;
 
@@ -46,11 +50,13 @@ function misconfigured(reason: UtsSsoMisconfiguredReason): UtsSsoResolveResponse
 }
 
 /**
- * The Postgres facts one answer is built from, read in ONE `REPEATABLE READ` snapshot: the
- * effective policy, the source organization's live name, and its organization-stream authority
- * version. `answered` is a verdict Postgres alone decides; the other two still need the live
- * WorkOS read, which runs after the transaction commits so a provider call never holds a
- * snapshot open. The version therefore fences exactly the policy snapshot, never a later one.
+ * The Postgres facts one answer is built from, read in ONE consistent Postgres snapshot (one
+ * primary `SELECT` for every lookup, or one `REPEATABLE READ READ ONLY` transaction only when a
+ * stored domain normalizes differently): the effective policy, the source organization's live
+ * name, and its organization-stream authority version. `answered` is a verdict Postgres alone
+ * decides; the other two still need the live WorkOS read, which runs after the Postgres read
+ * completes so a provider call never holds a snapshot open. The version therefore fences exactly
+ * the policy snapshot, never a later one.
  */
 type PolicySnapshot =
   | { kind: 'answered'; response: UtsSsoResolveResponse }
@@ -68,68 +74,23 @@ type PolicySnapshot =
       organizationAuthorityVersion: number;
     };
 
-/** The name of a live organization, or null when its row is missing or soft-deleted. */
-async function liveOrganizationName(tx: DrizzleTransaction, id: string): Promise<string | null> {
-  const [row] = await tx
-    .select({ name: organizations.name })
-    .from(organizations)
-    .where(and(eq(organizations.id, id), isNull(organizations.deleted_at)))
-    .limit(1);
-  return row?.name ?? null;
-}
-
-async function requiredSnapshot(
-  tx: DrizzleTransaction,
-  sourceOrganizationId: string,
-  policyDomains: readonly string[]
-): Promise<PolicySnapshot> {
-  const orgName = await liveOrganizationName(tx, sourceOrganizationId);
-  if (orgName === null)
-    return { kind: 'answered', response: misconfigured('organization_not_found') };
-  return {
-    kind: 'required',
-    sourceOrganizationId,
-    policyDomains,
-    orgName,
-    organizationAuthorityVersion: await readAuthoritySourceVersion(
-      tx,
-      'organization',
-      sourceOrganizationId
-    ),
-  };
-}
-
-async function organizationSnapshot(
-  tx: DrizzleTransaction,
-  organizationId: string
-): Promise<PolicySnapshot> {
-  const policy = await resolveEffectiveOrganizationSsoPolicy(organizationId, tx);
-  if (policy.status === 'misconfigured')
-    return { kind: 'answered', response: misconfigured(policy.reason) };
-  if (policy.status === 'required')
-    return requiredSnapshot(tx, policy.sourceOrganizationId, policy.domains);
-  // SSO is optional here: the organization needs a live row and its own WorkOS organization, whose
-  // connection a member may use, but no sign-in method is refused.
-  const orgName = await liveOrganizationName(tx, organizationId);
-  if (orgName === null) return { kind: 'answered', response: notFound };
+function toOrganizationPolicySnapshot(snapshot: OrganizationSsoAuthoritySnapshot): PolicySnapshot {
+  if (snapshot.status === 'misconfigured')
+    return { kind: 'answered', response: misconfigured(snapshot.reason) };
+  if (snapshot.status === 'required')
+    return {
+      kind: 'required',
+      sourceOrganizationId: snapshot.sourceOrganizationId,
+      policyDomains: snapshot.domains,
+      orgName: snapshot.orgName,
+      organizationAuthorityVersion: snapshot.organizationAuthorityVersion,
+    };
   return {
     kind: 'optional',
-    organizationId,
-    orgName,
-    organizationAuthorityVersion: await readAuthoritySourceVersion(
-      tx,
-      'organization',
-      organizationId
-    ),
+    organizationId: snapshot.organizationId,
+    orgName: snapshot.orgName,
+    organizationAuthorityVersion: snapshot.organizationAuthorityVersion,
   };
-}
-
-async function domainSnapshot(tx: DrizzleTransaction, domain: string): Promise<PolicySnapshot> {
-  const authorityForDomain = await resolveSsoAuthorityForDomain(domain, tx);
-  if (authorityForDomain.status === 'not_required') return { kind: 'answered', response: notFound };
-  if (authorityForDomain.status === 'misconfigured')
-    return { kind: 'answered', response: misconfigured(authorityForDomain.reason) };
-  return requiredSnapshot(tx, authorityForDomain.sourceOrganizationId, [domain]);
 }
 
 /**
@@ -212,14 +173,21 @@ async function resolveDomain(
   domain: string,
   includeAuthorityVersion = false
 ): Promise<UtsSsoResolveResponse> {
-  return answerSnapshot(
-    await db.transaction(tx => domainSnapshot(tx, domain), {
-      isolationLevel: 'repeatable read',
-      accessMode: 'read only',
-    }),
-    undefined,
-    includeAuthorityVersion
-  );
+  const options = { includeAuthorityVersion };
+  const authorityForDomain = await resolveSsoAuthoritySnapshotForDomain(domain, db, options);
+  const snapshot: PolicySnapshot =
+    authorityForDomain.status === 'not_required'
+      ? { kind: 'answered', response: notFound }
+      : authorityForDomain.status === 'misconfigured'
+        ? { kind: 'answered', response: misconfigured(authorityForDomain.reason) }
+        : {
+            kind: 'required',
+            sourceOrganizationId: authorityForDomain.sourceOrganizationId,
+            policyDomains: [authorityForDomain.domain],
+            orgName: authorityForDomain.orgName,
+            organizationAuthorityVersion: authorityForDomain.organizationAuthorityVersion,
+          };
+  return answerSnapshot(snapshot, undefined, includeAuthorityVersion);
 }
 
 async function resolveOrganization(
@@ -229,15 +197,36 @@ async function resolveOrganization(
 ): Promise<UtsSsoResolveResponse> {
   // Postgres keys its policy map by its own lowercase UUID, and a WorkOS `externalId` is one, so
   // an uppercase request names the same organization without matching either.
-  const organizationId = appOrganizationId.toLowerCase();
-  return answerSnapshot(
-    await db.transaction(tx => organizationSnapshot(tx, organizationId), {
-      isolationLevel: 'repeatable read',
-      accessMode: 'read only',
-    }),
-    workos,
-    includeAuthorityVersion
+  const snapshot = await resolveOrganizationSsoSnapshot(
+    normalizeOrganizationId(appOrganizationId),
+    db,
+    { includeAuthorityVersion }
   );
+  return answerSnapshot(toOrganizationPolicySnapshot(snapshot), workos, includeAuthorityVersion);
+}
+
+/**
+ * The last checks every connection answer passes: the resolved authority must still name the
+ * connection's provider organization and serve the connection, and a connection with no verified
+ * domain proves nothing about the identity's mail domain.
+ */
+function finalizeConnectionResolution(
+  resolved: UtsSsoResolveResponse,
+  workosOrganizationId: string,
+  workosConnectionId: string
+): UtsSsoResolveResponse {
+  if (resolved.outcome !== 'ok') return resolved;
+  // The connection the identity provider named must be one the organization's live policy serves;
+  // a connection bound elsewhere is a stale provider mapping, never a sign-in.
+  if (
+    resolved.workosOrganizationId !== workosOrganizationId ||
+    !resolved.workosConnectionIds.includes(workosConnectionId)
+  )
+    return misconfigured('connection_organization_mismatch');
+  // An IdP-initiated sign-in binds the identity's mail domain to the connection, which needs at
+  // least one verified domain; a connection without one proves nothing about the person.
+  if (resolved.verifiedDomains.length === 0) return notFound;
+  return resolved;
 }
 
 /**
@@ -258,6 +247,32 @@ async function resolveConnection(
   if (connection === null || connection.state !== 'active') return notFound;
   const workosOrganizationId = connection.organizationId;
   if (!workosOrganizationId) return notFound;
+  // The partial unique index on `external_org_id` names the app organization bound to this
+  // provider organization in one statement. Its policy snapshot alone is enough when the live
+  // reverse lookup still proves this exact provider organization serves this exact connection;
+  // every other case falls through to `getOrganization(id)` and the reverse lookup below.
+  const localBinding = await resolveOrganizationSsoSnapshotByWorkosOrganizationId(
+    workosOrganizationId,
+    db,
+    { includeAuthorityVersion }
+  );
+  let localResolved: UtsSsoResolveResponse | undefined;
+  if (localBinding !== null && localBinding.snapshot.status !== 'misconfigured') {
+    localResolved = await answerSnapshot(
+      toOrganizationPolicySnapshot(localBinding.snapshot),
+      workos,
+      includeAuthorityVersion
+    );
+    if (
+      localResolved.outcome === 'ok' &&
+      localResolved.workosOrganizationId === workosOrganizationId &&
+      localResolved.workosConnectionIds.includes(workosConnectionId)
+    ) {
+      // Every live proof is already in hand: the reverse lookup agreed with this provider
+      // organization, the connection list was read after it, and the connection is served.
+      return localResolved.verifiedDomains.length === 0 ? notFound : localResolved;
+    }
+  }
   const organization = await workos.organizations
     .getOrganization(workosOrganizationId)
     .catch((error: unknown) => {
@@ -265,27 +280,29 @@ async function resolveConnection(
       throw error;
     });
   if (organization === null) return notFound;
-  const appOrganizationId = z.uuid().safeParse(organization.externalId);
+  const appOrganizationId = canonicalOrganizationIdSchema.safeParse(organization.externalId);
   if (!appOrganizationId.success) return notFound;
   // The reverse lookup still has to agree with getOrganization(id): reusing that response would
   // accept a stale mapping after the external ID moves to a different provider organization.
+  if (
+    localBinding !== null &&
+    appOrganizationId.data === normalizeOrganizationId(localBinding.organizationId)
+  ) {
+    const resolved =
+      localResolved ??
+      (await answerSnapshot(
+        toOrganizationPolicySnapshot(localBinding.snapshot),
+        workos,
+        includeAuthorityVersion
+      ));
+    return finalizeConnectionResolution(resolved, workosOrganizationId, workosConnectionId);
+  }
   const resolved = await resolveOrganization(
     appOrganizationId.data,
     workos,
     includeAuthorityVersion
   );
-  if (resolved.outcome !== 'ok') return resolved;
-  // The connection the identity provider named must be one the organization's live policy serves;
-  // a connection bound elsewhere is a stale provider mapping, never a sign-in.
-  if (
-    resolved.workosOrganizationId !== workosOrganizationId ||
-    !resolved.workosConnectionIds.includes(workosConnectionId)
-  )
-    return misconfigured('connection_organization_mismatch');
-  // An IdP-initiated sign-in binds the identity's mail domain to the connection, which needs at
-  // least one verified domain; a connection without one proves nothing about the person.
-  if (resolved.verifiedDomains.length === 0) return notFound;
-  return resolved;
+  return finalizeConnectionResolution(resolved, workosOrganizationId, workosConnectionId);
 }
 
 async function resolve(
@@ -298,16 +315,69 @@ async function resolve(
   return resolveOrganization(input.appOrganizationId, undefined, includeAuthorityVersion);
 }
 
+const SAFE_ERROR_CODE = /^[A-Za-z0-9_.-]{1,64}$/;
+
+function errorDetails(error: unknown): {
+  name: string;
+  status?: number;
+  code?: string;
+} {
+  const record =
+    error !== null && typeof error === 'object' ? (error as Record<string, unknown>) : undefined;
+  const rawName =
+    error instanceof Error
+      ? error.name
+      : typeof record?.name === 'string'
+        ? record.name
+        : typeof error;
+  const details: { name: string; status?: number; code?: string } = {
+    name: SAFE_ERROR_CODE.test(rawName) ? rawName : 'Error',
+  };
+  if (typeof record?.status === 'number' && Number.isInteger(record.status)) {
+    details.status = record.status;
+  }
+  const cause =
+    record?.cause !== null && typeof record?.cause === 'object'
+      ? (record.cause as Record<string, unknown>)
+      : undefined;
+  const rawCode =
+    typeof record?.code === 'string'
+      ? record.code
+      : typeof cause?.code === 'string'
+        ? cause.code
+        : undefined;
+  if (rawCode !== undefined && SAFE_ERROR_CODE.test(rawCode)) {
+    details.code = rawCode;
+  }
+  return details;
+}
+
 export async function POST(request: Request): Promise<Response> {
   const admission = await verifyInternalServiceCall(request, grants, retry);
   if (!admission.ok) return admission.response;
-  const parsed = UtsSsoResolveRequestSchema.safeParse(await request.json().catch(() => null));
+  let rawBody: unknown;
+  try {
+    rawBody = await readBoundedJson(request, MAX_SSO_RESOLVE_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof BoundedJsonTooLargeError) {
+      return Response.json({ error: 'payload_too_large' }, { status: 413, headers });
+    }
+    throw error;
+  }
+  const parsed = UtsSsoResolveRequestSchema.safeParse(rawBody);
   if (!parsed.success) return Response.json({ error: 'invalid_request' }, { status: 400, headers });
   // Zero-downtime opt-in: only a caller that understands the new field asks for it.
   const includeAuthorityVersion = request.headers.get(UTS_AUTHORITY_VERSION_HEADER) === '1';
   try {
     return Response.json(await resolve(parsed.data, includeAuthorityVersion), { headers });
-  } catch {
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: 'uts.sso_resolve.error',
+        kind: parsed.data.kind,
+        error: errorDetails(error),
+      })
+    );
     return Response.json(retry, { status: 503, headers });
   }
 }

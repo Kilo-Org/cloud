@@ -3,7 +3,11 @@ import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { digest, release, requireRelease } from './rollout.mjs';
+import {
+  MAX_RELEASE_BYTES,
+  verifyProxyReleaseDigests,
+} from '../../../../sandbox-egress/src/proxy-release.ts';
+import { release, requireRelease } from './rollout.mjs';
 
 // Never propagate provider output, arguments or customer identifiers into Actions logs.
 function aws(args, credentials = {}) {
@@ -101,14 +105,13 @@ const io = {
       // An existing object or a lost response is acceptable only after public digest verification below.
     }
   },
-  async checkArtifact(sha, url = io.url(sha)) {
+  async downloadArtifact(url) {
     const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(15000) });
     requireRelease(
-      response.ok &&
-        Number(response.headers.get('content-length')) <= 16 * 1024 * 1024 &&
-        digest(Buffer.from(await response.arrayBuffer())) === sha,
+      response.ok && Number(response.headers.get('content-length')) <= MAX_RELEASE_BYTES,
       'artifact mismatch'
     );
+    return Buffer.from(await response.arrayBuffer());
   },
   load() {
     const result = aws(['s3api', 'get-object', ...journal, file]);
@@ -176,7 +179,8 @@ try {
   let request;
   if (process.argv[2] === 'promote') {
     const bytes = readFileSync(env.BUNDLE);
-    requireRelease(digest(bytes) === env.DIGEST, 'download mismatch');
+    requireRelease(env.SHA512, 'missing SHA-512 digest');
+    verifyProxyReleaseDigests(bytes, { sha256: env.DIGEST, sha512: env.SHA512 });
     request = {
       bytes,
       protocol: Number(env.PROTOCOL),

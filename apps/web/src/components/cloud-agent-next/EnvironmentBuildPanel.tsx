@@ -2,11 +2,14 @@
 
 import {
   CLOUDFLARE_CONTAINERS_DEFAULT_ALLOCATION,
+  CLOUDFLARE_CONTAINERS_SETUP_ALLOCATION,
   getSandboxAllocationRequest,
 } from '@kilocode/worker-utils/sandbox-allocation';
-import { useComputePrice } from '@/hooks/useComputePrice';
+import { useComputeRatePresentation } from '@/hooks/useComputeRatePresentation';
+import { formatBuildComputePrice } from '@/lib/cloud-agent/compute-price';
 import { useState } from 'react';
 import { toast } from 'sonner';
+import { showErrorToast } from '@/lib/observability/error-toast';
 import { Loader2, RefreshCw, Square, Hammer } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -42,17 +45,15 @@ import {
 } from './environment-build-display';
 
 function BuildComputePrice({ organizationId }: { organizationId?: string }) {
-  const price = useComputePrice(organizationId);
-  const standard = price(getSandboxAllocationRequest(CLOUDFLARE_CONTAINERS_DEFAULT_ALLOCATION));
-  const setup = price(getSandboxAllocationRequest('cloudflare-containers-standard-4'));
-  if (!standard || !setup) return null;
+  const presentationOf = useComputeRatePresentation(organizationId);
+  const price = formatBuildComputePrice(
+    presentationOf(getSandboxAllocationRequest(CLOUDFLARE_CONTAINERS_DEFAULT_ALLOCATION)),
+    presentationOf(getSandboxAllocationRequest(CLOUDFLARE_CONTAINERS_SETUP_ALLOCATION))
+  );
+  if (!price) return null;
   return (
     <p className="text-muted-foreground text-xs">
-      Kilo-hosted builds ·{' '}
-      {standard === setup
-        ? standard
-        : `${standard} without setup commands, ${setup} with setup commands`}
-      . Your provider bills builds in your own cloud.
+      Kilo-hosted builds · {price}. Your provider bills builds in your own cloud.
     </p>
   );
 }
@@ -180,14 +181,23 @@ export function useEnvironmentBuildControl(input: {
       }
       toast.success(result.created ? 'Snapshot build started' : 'A build is already running');
     } catch {
-      toast.error('Could not start the build. Try again.');
+      showErrorToast('save_failed', 'Could not start the build. Try again.', {
+        flow: 'environment_build',
+        step: 'start',
+      });
     }
   };
 
   const cancel = (buildId: string) =>
     cancelBuild.mutate(
       { organizationId, environmentId, buildId },
-      { onError: () => toast.error('Could not cancel the build') }
+      {
+        onError: () =>
+          showErrorToast('save_failed', 'Could not cancel the build', {
+            flow: 'environment_build',
+            step: 'cancel',
+          }),
+      }
     );
 
   return { start, cancel, isPending: isRequesting || cancelBuild.isPending };

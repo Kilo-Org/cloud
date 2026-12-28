@@ -10,5 +10,6 @@ identity:
   jobWorkflowRefs: [Kilo-Org/kilo-bench/.github/workflows/frontier-bench.yml@refs/heads/main]
   events: [workflow_dispatch]
   directWorkflow: true
+  requireRefProtected: true
 scopes: [uts:bot-token.mint]
 secrets: [KILO_BENCH_CF_ACCESS_CLIENT_SECRET]

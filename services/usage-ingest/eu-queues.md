@@ -1,5 +1,11 @@
 # EU usage queues
 
+Queue identities, producer bindings, the Worker name, and the selected production shared pair
+are defined once in `packages/worker-utils/src/usage-ingest-queues.ts` (re-exported from
+`@kilocode/worker-utils`) and consumed by `scripts/provision-queues.mjs`, o11y alerts, and the
+config validation tests. Keep the EU and global pair identities distinct and update
+`USAGE_INGEST_SELECTED_PAIR` alongside `wrangler.jsonc` during cutover or routing rollback.
+
 `wrangler.jsonc` selects one source and matching DLQ per environment:
 
 | Environment | Worker | Source / DLQ | Mode and capacity |
@@ -108,8 +114,10 @@ environment. It reads back detachment. Missing/already-detached obsolete queues
 are no-ops; foreign/unknown ownership, permissions or API errors stop deployment.
 No queue is deleted, purged or assigned a new jurisdiction; both queue pairs and
 messages remain intact. Wrangler then configures the selected consumer normally.
-Native resource auto-creation is disabled only for the selected EU usage-ingest
-deployment; other Workers retain their existing route.
+Native resource auto-creation is disabled (`--experimental-provision=false`) for the
+usage-ingest deployment whenever any declared producer queue name ends in `-eu`. That includes
+the selected EU deployment and the production rollback configuration that retains the dedicated
+tagged EU pair; other Workers retain their existing route.
 
 The helper exports its supported environments. Older selected source revisions
 without a helper, or with only the historical staging helper, keep normal global
@@ -147,10 +155,16 @@ a consumer does not prove drain. Keep publishing paused until deployment and
 verification finish, including on prep or upload failures. Verify a single selected
 source attachment before resuming. Old queues stay inactive and intact.
 
-To return to global, **retain the helper and deployment workflow** and restore
-only the four source/DLQ references for that environment:
+To return to global, **retain the helper and deployment workflow** and update
+`packages/worker-utils/src/usage-ingest-queues.ts` together with the matching
+source/DLQ references in `wrangler.jsonc` for that environment:
 
-- Production: `usage-ingest-processing` / `usage-ingest-processing-dlq` at top-level.
+- Production: set `USAGE_INGEST_SELECTED_PAIR` to `'global'` so
+  `USAGE_INGEST_SELECTED_QUEUES` selects the global
+  `usage-ingest-processing` / `usage-ingest-processing-dlq` pair at top-level, while
+  `USAGE_INGEST_QUEUES.enkrypt` keeps the dedicated EU tagged pair unchanged. Keep
+  `USAGE_INGEST_QUEUES.eu` as the EU identity; overwriting it would conflate the two
+  pairs and break preparation and alert-target selection.
 
 Redeploy with that environment paused/drained. Preparation requires the original
 global pair to exist, detaches the EU consumer, then Wrangler reconnects global. Keep the
@@ -165,8 +179,9 @@ mode/capacity and any later processing/drain ownership; receipt mode is not an
 accounting rollback once processing has been enabled separately.
 
 Update log queue-field filters and GraphQL/queue backlog/DLQ IDs for the selected
-pair, including o11y's `DEAD_LETTER_QUEUE_NAME` (see the
-[dead-letter alert](README.md#dead-letter-alert)); distinguish global/EU during
-transition and restore global targets on rollback.
+pair; o11y's `USAGE_QUEUE_NAME` and `DEAD_LETTER_QUEUE_NAME` derive from
+`USAGE_INGEST_SELECTED_QUEUES` in the canonical topology module (see the
+[dead-letter alert](README.md#dead-letter-alert)).
+Distinguish global/EU during transition and restore global targets on rollback.
 EU jurisdiction restricts queue data location, not Worker placement or measured
 latency. See [Cloudflare's jurisdiction contract](https://developers.cloudflare.com/queues/configuration/data-location/).

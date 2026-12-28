@@ -37,11 +37,11 @@ export async function lookupId(kind: keyof typeof LOOKUPS, value: string | null 
 }
 
 /**
- * One `usage_hourly` row. Dimension fields take the stored lookup value, or
- * null for usage without one. Unset measures default to a single request.
+ * Shared dimension and measure fields for `usage_hourly` and `usage_daily`
+ * fixtures. Dimension fields take the stored lookup value, or null for usage
+ * without one. Unset measures default to a single request.
  */
-export type UsageHourlyFixture = {
-  hour: string;
+export type UsageFixtureFields = {
   userNumericId?: number | null;
   organizationNumericId?: number | null;
   feature?: string | null;
@@ -69,6 +69,11 @@ export type UsageHourlyFixture = {
   generationTimeCount?: number;
 };
 
+/** One `usage_hourly` row. */
+export type UsageHourlyFixture = UsageFixtureFields & {
+  hour: string;
+};
+
 export type RoutingUsageHourlyFixture = UsageHourlyFixture & {
   taskType?: number | null;
   subtaskType?: number | null;
@@ -76,11 +81,10 @@ export type RoutingUsageHourlyFixture = UsageHourlyFixture & {
   autoAnswerCost?: number;
 };
 
-async function hourlyFixtureValues(
-  fixture: UsageHourlyFixture
-): Promise<Omit<typeof usage_hourly.$inferInsert, 'is_free' | 'is_user_byok'>> {
+export async function usageFixtureValues(
+  fixture: UsageFixtureFields
+): Promise<Omit<typeof usage_hourly.$inferInsert, 'hour' | 'is_free' | 'is_user_byok'>> {
   return {
-    hour: fixture.hour,
     user_numeric_id: fixture.userNumericId ?? null,
     organization_numeric_id: fixture.organizationNumericId ?? null,
     feature_id: await lookupId('feature', fixture.feature),
@@ -109,7 +113,8 @@ async function hourlyFixtureValues(
 
 export async function insertUsageHourly(fixture: UsageHourlyFixture): Promise<void> {
   await db.insert(usage_hourly).values({
-    ...(await hourlyFixtureValues(fixture)),
+    hour: fixture.hour,
+    ...(await usageFixtureValues(fixture)),
     is_free: fixture.isFree ?? false,
     is_user_byok: fixture.isUserByok ?? false,
   });
@@ -117,7 +122,8 @@ export async function insertUsageHourly(fixture: UsageHourlyFixture): Promise<vo
 
 export async function insertRoutingUsageHourly(fixture: RoutingUsageHourlyFixture): Promise<void> {
   await db.insert(auto_routing_usage_hourly).values({
-    ...(await hourlyFixtureValues(fixture)),
+    hour: fixture.hour,
+    ...(await usageFixtureValues(fixture)),
     task_type: fixture.taskType,
     subtask_type: fixture.subtaskType,
     auto_answer_count: fixture.autoAnswerCount ?? 0,

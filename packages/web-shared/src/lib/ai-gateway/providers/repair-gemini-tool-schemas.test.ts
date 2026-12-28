@@ -1,9 +1,24 @@
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal', () => {
+  const actual = jest.requireActual<typeof jsonSchemaTraversal>(
+    '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal'
+  );
+  return {
+    ...actual,
+    forEachChildSchema: jest.fn(actual.forEachChildSchema),
+  };
+});
+
 import { describe, expect, it } from '@jest/globals';
+import * as jsonSchemaTraversal from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import {
   repairGeminiJsonSchema,
   repairGeminiToolSchemas,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/repair-gemini-tool-schemas';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+
+const forEachChildSchemaMock = jsonSchemaTraversal.forEachChildSchema as jest.MockedFunction<
+  typeof jsonSchemaTraversal.forEachChildSchema
+>;
 
 function repaired(property: unknown) {
   const schema = { type: 'object', properties: { value: property } };
@@ -527,6 +542,109 @@ describe('repairGeminiJsonSchema', () => {
   it.each([null, 'string', 42, []])('ignores non-object schema %p', schema => {
     expect(repairGeminiJsonSchema(schema)).toBe(0);
   });
+
+  it('walks a clean schema once', () => {
+    const schema = {
+      type: 'object',
+      properties: {
+        a: { type: 'string' },
+        b: { type: 'array', items: { type: 'number' } },
+        c: { type: ['string', 'null'], enum: ['a', null] },
+      },
+    };
+    forEachChildSchemaMock.mockClear();
+    expect(repairGeminiJsonSchema(schema)).toBe(0);
+    expect(forEachChildSchemaMock).toHaveBeenCalledTimes(5);
+  });
+
+  it('walks a missing-items-only schema once', () => {
+    const schema = {
+      type: 'object',
+      properties: {
+        a: { type: 'array' },
+        b: { type: 'object', properties: { inner: { type: 'array' } } },
+      },
+    };
+    forEachChildSchemaMock.mockClear();
+    expect(repairGeminiJsonSchema(schema)).toBe(2);
+    expect(forEachChildSchemaMock).toHaveBeenCalledTimes(4);
+  });
+
+  it('only re-checks missing items inside rewritten subtrees', () => {
+    const clean = { type: 'object', properties: {} } as Record<string, unknown>;
+    for (let i = 0; i < 10; i++) {
+      (clean.properties as Record<string, unknown>)[`p${i}`] = { type: 'string' };
+    }
+    const schema = {
+      type: 'object',
+      properties: {
+        clean,
+        broken: {
+          type: 'array',
+          anyOf: [{ minItems: 1 }, { maxItems: 2 }],
+        },
+      },
+    };
+    forEachChildSchemaMock.mockClear();
+    expect(repairGeminiJsonSchema(schema)).toBe(3);
+    // 15 nodes are collected once, then only the rewritten node and its two
+    // new branches are swept for missing items.
+    expect(forEachChildSchemaMock).toHaveBeenCalledTimes(18);
+  });
+
+  it('does not mutate or count descendants dropped by a structural rewrite', () => {
+    const droppedArray = { type: 'array' };
+    const droppedBranch = { type: 'integer', allOf: [droppedArray] };
+    const schema = {
+      type: 'object',
+      properties: {
+        value: {
+          anyOf: [{ type: 'string' }, droppedBranch],
+          const: 'x',
+        },
+      },
+    };
+    expect(repairGeminiJsonSchema(schema)).toBe(1);
+    expect(schema.properties.value).toEqual({ anyOf: [{ type: 'string', const: 'x' }] });
+    expect(droppedArray).toEqual({ type: 'array' });
+  });
+
+  it('compares equal subschemas structurally without serializing or cloning', () => {
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+    const cloneSpy = jest.spyOn(globalThis, 'structuredClone');
+    let result: unknown = null;
+    let repairs = 0;
+    try {
+      result = repaired({
+        type: 'array',
+        items: { a: 1, b: 2 },
+        anyOf: [{ items: { b: 2, a: 1 } }],
+      });
+      repairs = repairGeminiJsonSchema({ type: 'object', properties: { x: { type: 'array' } } });
+      expect(stringifySpy).not.toHaveBeenCalled();
+      expect(cloneSpy).not.toHaveBeenCalled();
+    } finally {
+      stringifySpy.mockRestore();
+      cloneSpy.mockRestore();
+    }
+    expect(result).toEqual({ anyOf: [{ type: 'array', items: { b: 2, a: 1 } }] });
+    expect(repairs).toBe(1);
+  });
+
+  it('copies a __proto__ sibling safely without prototype mutation', () => {
+    const node = JSON.parse(
+      '{"type":"object","properties":{"a":{"type":"string"}},"anyOf":[{"required":["a"]},{"required":["b"]}],"__proto__":{"polluted":true}}'
+    );
+    const result = repaired(node) as { anyOf: Record<string, unknown>[] };
+
+    expect(Object.prototype).not.toHaveProperty('polluted');
+    expect(Object.getPrototypeOf(result.anyOf[0])).toBe(Object.prototype);
+    expect(Object.hasOwn(result.anyOf[0], '__proto__')).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(result.anyOf[0], '__proto__')?.value).toEqual({
+      polluted: true,
+    });
+    expect(result.anyOf[0].properties).not.toBe(result.anyOf[1].properties);
+  });
 });
 
 describe('repairGeminiToolSchemas', () => {
@@ -586,5 +704,89 @@ describe('repairGeminiToolSchemas', () => {
 
     const tool = request.body.tools?.[0];
     expect(tool && 'input_schema' in tool && tool.input_schema).toEqual(repairedSchema);
+  });
+
+  it('shares the spread copy budget across tool schemas', () => {
+    const payload = 'x'.repeat(300_000);
+    const spreadNode = () => ({
+      type: 'object',
+      properties: { payload: { type: 'string', const: payload } },
+      anyOf: [{ required: ['a'] }, { required: ['b'] }],
+    });
+    const request: GatewayRequest = {
+      kind: 'chat_completions',
+      body: {
+        model: 'google/gemini-3.7-flash',
+        messages: [{ role: 'user', content: 'hello' }],
+        tools: [
+          {
+            type: 'function',
+            function: {
+              name: 'first',
+              parameters: { type: 'object', properties: { spread: spreadNode() } },
+            },
+          },
+          {
+            type: 'function',
+            function: {
+              name: 'second',
+              parameters: {
+                type: 'object',
+                properties: {
+                  spread: spreadNode(),
+                  mixed: { type: ['string', 'integer'], enum: ['a', 1] },
+                  arr: { type: 'array' },
+                },
+              },
+            },
+          },
+        ],
+      },
+    };
+
+    repairGeminiToolSchemas(request);
+
+    const first = request.body.tools?.[0];
+    const second = request.body.tools?.[1];
+    const firstParams =
+      first?.type === 'function' && first.function.parameters
+        ? (first.function.parameters as { properties: Record<string, Record<string, unknown>> })
+        : undefined;
+    const secondParams =
+      second?.type === 'function' && second.function.parameters
+        ? (second.function.parameters as { properties: Record<string, Record<string, unknown>> })
+        : undefined;
+
+    const firstSpread = firstParams?.properties.spread as {
+      anyOf: Record<string, unknown>[];
+    };
+    expect(firstSpread.anyOf).toEqual([
+      {
+        type: 'object',
+        properties: { payload: { type: 'string', const: payload } },
+        required: ['a'],
+      },
+      {
+        type: 'object',
+        properties: { payload: { type: 'string', const: payload } },
+        required: ['b'],
+      },
+    ]);
+
+    const secondSpread = secondParams?.properties.spread as {
+      properties: unknown;
+      anyOf: unknown;
+    };
+    expect(secondSpread.properties).toEqual({
+      payload: { type: 'string', const: payload },
+    });
+    expect(secondSpread.anyOf).toEqual([{ required: ['a'] }, { required: ['b'] }]);
+    expect(secondParams?.properties.mixed).toEqual({
+      anyOf: [
+        { type: 'string', enum: ['a'] },
+        { type: 'integer', enum: [1] },
+      ],
+    });
+    expect(secondParams?.properties.arr).toEqual({ type: 'array', items: {} });
   });
 });

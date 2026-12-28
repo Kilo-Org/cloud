@@ -8,31 +8,30 @@ import {
   cloudAgentWorktreeIdSchema,
   type CloudAgentWorktreeId,
 } from './cloud-agent-worktree-scope';
-import {
-  KILO_SESSION_ID_LENGTH,
-  KILO_SESSION_ID_PREFIX,
-  storedSessionIdSchema,
-} from './kilo-session-id';
-import { storedMessageIdSchema } from './message-id';
+import { sessionIdSchema, storedSessionIdSchema } from './kilo-session-id';
+import { MESSAGE_ID_PREFIX, storedMessageIdSchema } from './message-id';
+import { NATIVE_PART_ID_SUFFIX_PATTERN, NATIVE_PART_ID_TAIL_PATTERN } from './kilo2-conversation';
 import { MAX_GIT_BRANCH_LENGTH } from './git-branch';
+import { fullCommitShaCaseInsensitiveSchema, fullCommitShaSchema } from './git-commit';
+import { MAX_GIT_URL_LENGTH } from './session-fields';
 import { needsPartTextRepair } from './part-text';
 import { sessionLiveSummarySchema } from './session-live-summary';
+import { cloudAgentSandboxIdSchema } from './sandbox-id';
 import { tokenUsageSchema } from './token-usage';
+import { agentPermissionActionSchema } from './agent-permissions';
+import { TOOL_EXECUTION_STATUSES } from './tool-execution-status';
 
 export { cloudAgentSessionIdSchema, cloudAgentWorktreeIdSchema, type CloudAgentWorktreeId };
 
 /**
- * A Kilo session id on the wire. Looser than `KILO_SESSION_ID_PATTERN` on the tail,
- * so ids minted before the canonical shape stay readable.
+ * Longest session title the rename endpoint accepts, in UTF-16 code units.
+ * Shared by the RPC contract, web rename validation, and mobile rename inputs.
  */
-export const sessionIdSchema = z
-  .string()
-  .startsWith(KILO_SESSION_ID_PREFIX)
-  .length(KILO_SESSION_ID_LENGTH);
+export const SESSION_TITLE_MAX_LENGTH = 200;
 
-export const sessionTitleSchema = z.string().trim().min(1).max(200);
+export const sessionTitleSchema = z.string().trim().min(1).max(SESSION_TITLE_MAX_LENGTH);
 
-const statusTransitionIdSchema = z.string().regex(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
+export const statusTransitionIdSchema = z.string().regex(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
 
 /**
  * The Session DO's projection of a Cloud Agent session into its `cli_sessions_v2` row. Kilo v2
@@ -82,12 +81,17 @@ export type PublishCloudAgentSessionStatusParams = z.infer<
   typeof publishCloudAgentSessionStatusSchema
 >;
 
+/** The Kilo runtime that ran a turn; shared by ingest, queue reports, and telemetry. */
+export const RUNTIME_HARNESSES = ['kilo', 'kilo2'] as const;
+export type RuntimeHarness = (typeof RUNTIME_HARNESSES)[number];
+export const runtimeHarnessSchema = z.enum(RUNTIME_HARNESSES);
+
 export const recordCloudAgentSessionHarnessSchema = z
   .object({
     sessionId: sessionIdSchema,
     kiloUserId: z.string().min(1),
     cloudAgentSessionId: cloudAgentSessionIdSchema,
-    runtimeHarness: z.enum(['kilo', 'kilo2']),
+    runtimeHarness: runtimeHarnessSchema,
   })
   .strict();
 export type RecordCloudAgentSessionHarnessParams = z.infer<
@@ -102,7 +106,7 @@ export type RecordCloudAgentSessionHarnessParams = z.infer<
 export const CLI_SESSION_VERSION_BY_RUNTIME_HARNESS = {
   kilo: 1,
   kilo2: 2,
-} as const satisfies Record<RecordCloudAgentSessionHarnessParams['runtimeHarness'], number>;
+} as const satisfies Record<RuntimeHarness, number>;
 
 const cloudAgentSessionTitleTargetSchema = z.object({
   sessionId: sessionIdSchema,
@@ -126,7 +130,7 @@ export type CanGenerateTitleForCloudAgentParams = z.infer<
 
 export const cloudAgentWorktreeLocationSchema = z
   .object({
-    sandboxId: z.string().regex(/^[A-Za-z0-9._:-]{1,256}$/),
+    sandboxId: cloudAgentSandboxIdSchema,
     provider: z.enum(['cloudflare', 'vercel', 'cloudflare-containers', 'aws']),
   })
   .strict();
@@ -145,13 +149,10 @@ export const registerCloudAgentWorkspaceSchema = z
     sandboxId: cloudAgentWorktreeLocationSchema.shape.sandboxId,
     sandboxProvider: cloudAgentWorktreeLocationSchema.shape.provider,
     name: z.string().min(1).max(200).optional(),
-    gitUrl: z.string().min(1).max(2048).optional(),
+    gitUrl: z.string().min(1).max(MAX_GIT_URL_LENGTH).optional(),
     gitBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
     baseBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
-    baseSha: z
-      .string()
-      .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i)
-      .optional(),
+    baseSha: fullCommitShaCaseInsensitiveSchema.optional(),
     parentWorktreeId: cloudAgentWorktreeIdSchema.optional(),
   })
   .strict();
@@ -195,6 +196,23 @@ export function cloudAgentWorktreeProvider(
 ): CloudAgentWorktreeLocation['provider'] {
   return provider === 'aws-ec2' ? 'aws' : provider;
 }
+
+/**
+ * A `create_cloud` operation ledger's workspace allocation. Ledgers persist the
+ * raw sandbox provider (`aws-ec2` for AWS), while runtime locations store the
+ * normalized provider. One schema normalizes both readers of those ledgers so
+ * they cannot drift apart.
+ */
+export const cloudAgentWorktreeLedgerLocationSchema = z.object({
+  cloudAgentSessionId: z.string().min(1),
+  sandboxId: cloudAgentWorktreeLocationSchema.shape.sandboxId,
+  sandboxProvider: z
+    .union([cloudAgentWorktreeLocationSchema.shape.provider, z.literal('aws-ec2')])
+    .transform(cloudAgentWorktreeProvider),
+});
+export type CloudAgentWorktreeLedgerLocation = z.infer<
+  typeof cloudAgentWorktreeLedgerLocationSchema
+>;
 export const WORKTREE_RUNTIME_HISTORY_UNAVAILABLE = 'worktree_runtime_history_unavailable';
 export const WORKTREE_UNREGISTERED_CHILD_SESSIONS = 'worktree_unregistered_child_sessions';
 export const WORKTREE_CHILD_LINEAGE_CONFLICT = 'worktree_child_lineage_conflict';
@@ -388,10 +406,7 @@ export const createSessionForCloudAgentSchema = z.object({
    */
   baseBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
   /** The exact commit the working branch starts from, resolved by the web router. */
-  baseSha: z
-    .string()
-    .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
-    .optional(),
+  baseSha: fullCommitShaSchema.optional(),
   /** Must be an organization the acting user is a live member of. */
   organizationId: z.uuid().optional(),
   createdOnPlatform: z.string().min(1),
@@ -475,14 +490,27 @@ export type DeleteSessionForCloudAgentParams = z.input<typeof deleteSessionForCl
 export const WORKSPACE_REQUIRES_ROOT_SESSION = 'workspace_requires_root_session';
 /** Stable conflict returned while a workspace is being destructively deleted. */
 export const WORKSPACE_DELETING = 'workspace_deleting';
+/** Stable conflict returned when a session creation with the same key is still in flight. */
+export const CREATION_IN_PROGRESS_MESSAGE = 'creation_in_progress';
+/** Stable conflict returned when an operation with the same key is still in flight. */
+export const OPERATION_IN_PROGRESS_MESSAGE = 'operation_in_progress';
+/** Stable conflict returned when an operation key is reused for different intent. */
+export const OPERATION_KEY_REUSE_MISMATCH_MESSAGE = 'operation_key_reuse_mismatch';
+/** Stable rejection returned when a worktree chat source cannot be cloned. */
+export const WORKTREE_SOURCE_NOT_ELIGIBLE_MESSAGE = 'worktree_source_not_eligible';
+/** Stable rejection returned when creating a worktree chat fails. */
+export const WORKTREE_CHAT_CREATION_FAILED_MESSAGE = 'worktree_chat_creation_failed';
+/** Stable rejection returned when registering a worktree chat session fails. */
+export const WORKTREE_CHAT_REGISTRATION_FAILED_MESSAGE = 'worktree_chat_registration_failed';
 /** Stable conflict returned when a workspace cannot serve another root session. */
 export const WORKSPACE_UNAVAILABLE = 'workspace_unavailable';
 /** Stable conflict returned when a workspace's derived identity is inconsistent. */
 export const WORKSPACE_IDENTITY_CONFLICT = 'workspace_identity_conflict';
 export const PERSONAL_SESSION_TENANT_CONFLICT = 'personal_session_tenant_conflict';
 /**
- * Stable retryable conflict returned when a personal session delete lost two
- * write-write races; the caller may retry the same request.
+ * Stable retryable conflict returned when a personal session delete loses a
+ * concurrent write-write race or exhausts serialization retries; the caller may
+ * retry the same request.
  */
 export const SESSION_DELETE_RETRY = 'session_delete_retry';
 
@@ -601,7 +629,7 @@ export const kiloSdkSessionInfoSchema = z.object({
       z.object({
         permission: z.string(),
         pattern: z.string(),
-        action: z.enum(['allow', 'deny', 'ask']),
+        action: agentPermissionActionSchema,
       })
     )
     .optional(),
@@ -954,12 +982,15 @@ export const sdkApiErrorSchema = z.object({
 });
 export type KiloSdkApiError = z.infer<typeof sdkApiErrorSchema>;
 
-export const sdkAssistantErrorSchema = z.discriminatedUnion('name', [
+const knownSdkAssistantErrorSchema = z.discriminatedUnion('name', [
   z.object({
     name: z.literal('ProviderAuthError'),
     data: z.object({ providerID: z.string(), message: z.string() }),
   }),
-  z.object({ name: z.literal('UnknownError'), data: z.object({ message: z.string() }) }),
+  z.object({
+    name: z.literal('UnknownError'),
+    data: z.object({ message: z.string(), originalName: z.string().optional() }),
+  }),
   z.object({ name: z.literal('MessageOutputLengthError'), data: sdkMetadataSchema }),
   z.object({ name: z.literal('MessageAbortedError'), data: z.object({ message: z.string() }) }),
   z.object({
@@ -970,8 +1001,29 @@ export const sdkAssistantErrorSchema = z.discriminatedUnion('name', [
     name: z.literal('ContextOverflowError'),
     data: z.object({ message: z.string(), responseBody: z.string().optional() }),
   }),
+  z.object({ name: z.literal('ContentFilterError'), data: z.object({ message: z.string() }) }),
   sdkApiErrorSchema,
 ]);
+
+const KNOWN_SDK_ASSISTANT_ERROR_NAMES: ReadonlySet<string> = new Set(
+  knownSdkAssistantErrorSchema.options.map(option => option.shape.name.value)
+);
+
+function normalizeUnrecognizedSdkAssistantError(value: unknown): unknown {
+  if (!isRecord(value) || typeof value['name'] !== 'string' || value['name'] === '') {
+    return value;
+  }
+  const name = value['name'];
+  if (KNOWN_SDK_ASSISTANT_ERROR_NAMES.has(name)) return value;
+  const data = isRecord(value['data']) ? value['data'] : {};
+  const message = typeof data['message'] === 'string' ? data['message'] : name;
+  return { name: 'UnknownError', data: { message, originalName: name } };
+}
+
+export const sdkAssistantErrorSchema = z.preprocess(
+  normalizeUnrecognizedSdkAssistantError,
+  knownSdkAssistantErrorSchema
+);
 export type KiloSdkAssistantError = z.infer<typeof sdkAssistantErrorSchema>;
 
 export const sdkSnapshotFileDiffSchema = sdkSnapshotFileDiffBaseSchema
@@ -1098,22 +1150,9 @@ export const kiloSdkMessageSchema = z.discriminatedUnion('role', [
 ]);
 export type KiloSdkMessageInfo = z.infer<typeof kiloSdkMessageSchema>;
 
-/**
- * The native display part-id suffix grammar, declared once so every reader of a
- * native part id — the full-tail check, the sliced-suffix check and the schema —
- * cannot drift apart. A native part id is a stored message id, `_`, then this
- * suffix: six digits, then an optional `_summary` or `_file_<n>` marker.
- */
-const NATIVE_PART_ID_SUFFIX = '[0-9]{6}(?:_summary|_file_[0-9]+)?';
-
-/** The whole-part-id form: the message id, `_`, then the suffix. */
-const NATIVE_PART_ID_TAIL_PATTERN = new RegExp(`_${NATIVE_PART_ID_SUFFIX}$`);
-/** The suffix alone, as it appears once the message id and its `_` are sliced off. */
-const NATIVE_PART_ID_SUFFIX_PATTERN = new RegExp(`^${NATIVE_PART_ID_SUFFIX}$`);
-
 /** A native v2 display part id: a stored message id plus the display suffix. */
 export const nativePartIdSchema = storedMessageIdSchema
-  .startsWith('msg_')
+  .startsWith(MESSAGE_ID_PREFIX)
   .regex(NATIVE_PART_ID_TAIL_PATTERN);
 
 /**
@@ -1135,7 +1174,7 @@ export function sdkPartIdMatchesMessage(part: Pick<KiloSdkPartBase, 'id' | 'mess
   if (part.id.startsWith(PART_ID_PREFIX)) return true;
   const prefix = `${part.messageID}_`;
   return (
-    part.messageID.startsWith('msg_') &&
+    part.messageID.startsWith(MESSAGE_ID_PREFIX) &&
     part.id.startsWith(prefix) &&
     NATIVE_PART_ID_SUFFIX_PATTERN.test(part.id.slice(prefix.length))
   );
@@ -1146,13 +1185,13 @@ export function sdkPartIdMatchesMessage(part: Pick<KiloSdkPartBase, 'id' | 'mess
  * `sessionID`. The ingest seam accepts a part on exactly those two fields
  * (`services/session-ingest/src/types/session-sync.ts`), the storage item id is
  * `messageID/id` (`services/session-ingest/src/util/compaction.ts`), and the
- * Durable Object's own part reader checks the same pair
+ * Durable Object's own part reader validates this same schema
  * (`services/session-ingest/src/dos/kilo-sdk-materialization.ts`,
  * `readPartIdentity`). A stored part that omits `sessionID` is therefore
  * well-formed persisted data whose body this contract's union may still not
  * understand.
  */
-const persistedSdkPartIdentitySchema = z
+export const persistedSdkPartIdentitySchema = z
   .object({
     id: sdkPartIdSchema,
     messageID: sdkPartBaseShape.messageID,
@@ -1201,17 +1240,20 @@ export const sdkFilePartSchema = sdkFilePartObjectSchema.refine(sdkPartIdMatches
 });
 export type KiloSdkFilePart = z.infer<typeof sdkFilePartSchema>;
 
+const [TOOL_STATUS_PENDING, TOOL_STATUS_RUNNING, TOOL_STATUS_COMPLETED, TOOL_STATUS_ERROR] =
+  TOOL_EXECUTION_STATUSES;
+
 export const sdkToolStateSchema = z.discriminatedUnion('status', [
-  z.object({ status: z.literal('pending'), input: sdkMetadataSchema, raw: z.string() }),
+  z.object({ status: z.literal(TOOL_STATUS_PENDING), input: sdkMetadataSchema, raw: z.string() }),
   z.object({
-    status: z.literal('running'),
+    status: z.literal(TOOL_STATUS_RUNNING),
     input: sdkMetadataSchema,
     title: z.string().optional(),
     metadata: sdkMetadataSchema.optional(),
     time: z.object({ start: z.number() }),
   }),
   z.object({
-    status: z.literal('completed'),
+    status: z.literal(TOOL_STATUS_COMPLETED),
     input: sdkMetadataSchema,
     output: z.string(),
     title: z.string(),
@@ -1220,7 +1262,7 @@ export const sdkToolStateSchema = z.discriminatedUnion('status', [
     attachments: z.array(sdkFilePartSchema).optional(),
   }),
   z.object({
-    status: z.literal('error'),
+    status: z.literal(TOOL_STATUS_ERROR),
     input: sdkMetadataSchema,
     error: z.string(),
     metadata: sdkMetadataSchema.optional(),
@@ -1505,17 +1547,56 @@ export type KiloSdkMessageHistory = z.infer<typeof kiloSdkMessageHistorySchema>;
  */
 export const MAX_KILO_SDK_MESSAGES_CURSOR_ID_BYTES = 64;
 
-const utf8Encoder = new TextEncoder();
+const SAFE_JSON_ASCII_STRING = /^[\x20-\x21\x23-\x5b\x5d-\x7e]*$/;
+
+/**
+ * UTF-8 byte length of `JSON.stringify(value).slice(1, -1)`: the JSON-escaped
+ * string content without its surrounding quotes.
+ */
+export function jsonEscapedStringUtf8ByteLength(value: string): number {
+  if (SAFE_JSON_ASCII_STRING.test(value)) return value.length;
+  let bytes = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (
+      code === 0x22 ||
+      code === 0x5c ||
+      code === 0x08 ||
+      code === 0x09 ||
+      code === 0x0a ||
+      code === 0x0c ||
+      code === 0x0d
+    ) {
+      bytes += 2;
+    } else if (code < 0x20) {
+      bytes += 6;
+    } else if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 6;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      bytes += 6;
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
 
 /**
  * True when a message identity fits the cursor id length. Ingest uses the same
  * rule so every stored identity can be encoded back into a cursor.
  */
 export function fitsKiloSdkMessagesCursorId(id: string): boolean {
-  return (
-    utf8Encoder.encode(JSON.stringify(id).slice(1, -1)).length <=
-    MAX_KILO_SDK_MESSAGES_CURSOR_ID_BYTES
-  );
+  return jsonEscapedStringUtf8ByteLength(id) <= MAX_KILO_SDK_MESSAGES_CURSOR_ID_BYTES;
 }
 
 /**

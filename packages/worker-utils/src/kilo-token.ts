@@ -39,15 +39,24 @@ export const RelayGrantClaimSchema = z.strictObject({
 });
 
 /**
+ * Verified WorkOS organization identifier carried on non-exchangeable control tokens.
+ * Rejects empty, whitespace-only, and untrimmed values.
+ */
+export const ssoOrganizationIdSchema = z
+  .string()
+  .min(1)
+  .refine(value => value.trim() === value);
+
+/**
  * All known fields that can appear in a Kilo user JWT, sourced from
- * generateApiToken() / generateOrganizationApiToken() in apps/web/src/lib/auth/kilo-token-signing.ts.
+ * generateApiToken() in apps/web/src/lib/auth/kilo-token-signing.ts.
  * All optional fields beyond version+kiloUserId default to undefined when absent.
  */
 export const kiloTokenPayload = z.object({
   // Core — always present
   version: z.literal(KILO_TOKEN_VERSION),
   kiloUserId: z.string().min(1),
-  // Present in generateApiToken / generateOrganizationApiToken, absent in generateInternalServiceToken
+  // Present in generateApiToken, absent in generateInternalServiceToken
   apiTokenPepper: z.string().nullable().optional(),
   env: z.string().optional(),
   // Optional extras from JWTTokenExtraPayload
@@ -60,6 +69,7 @@ export const kiloTokenPayload = z.object({
   tokenSource: z.string().optional(),
   deviceAuthRequestCode: z.string().optional(),
   deviceSessionId: z.string().optional(),
+  instanceId: z.uuid().optional(),
   // Org memberships (baked into tokens to avoid DB lookups)
   orgMemberships: z.array(z.object({ orgId: z.string(), role: organizationRole })).optional(),
   runtimeAdmission: RuntimeAdmissionSchema.optional(),
@@ -67,6 +77,13 @@ export const kiloTokenPayload = z.object({
   cloudAgentAuthority: CloudAgentAuthoritySchema.optional(),
   relayGrant: RelayGrantClaimSchema.optional(),
   relayGrantKid: z.string().min(1).optional(),
+  relayGrantSsoAuthenticated: z.boolean().optional(),
+  relayGrantSsoOrganizationId: ssoOrganizationIdSchema.optional(),
+  /**
+   * Verified WorkOS organization attested by an interactive SSO sign-in (for example a live
+   * UTS browser session). Minted only by the token policy path on non-exchangeable control tokens.
+   */
+  ssoOrganizationId: ssoOrganizationIdSchema.optional(),
   // Standard JWT claims
   iat: z.number().optional(),
   exp: z.number().optional(),
@@ -78,7 +95,16 @@ export type KiloTokenPayload = z.infer<typeof kiloTokenPayload>;
 // kilo-token-policy.ts), which enforces the delegated-workload binding. The strict
 // parse makes that boundary a runtime refusal, not just a TypeScript one.
 const signKiloTokenPayload = kiloTokenPayload
-  .omit({ iat: true, exp: true, cloudAgentAuthority: true, relayGrant: true, relayGrantKid: true })
+  .omit({
+    iat: true,
+    exp: true,
+    cloudAgentAuthority: true,
+    relayGrant: true,
+    relayGrantKid: true,
+    relayGrantSsoAuthenticated: true,
+    relayGrantSsoOrganizationId: true,
+    ssoOrganizationId: true,
+  })
   .strict();
 
 /**

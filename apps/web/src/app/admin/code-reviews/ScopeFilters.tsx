@@ -1,12 +1,14 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { X, Search, User, Building2 } from 'lucide-react';
 import { useSearchUsers, useSearchOrganizations } from '@/app/admin/api/code-reviews/hooks';
+import { useDebouncedValue } from '@/components/organizations/guardrails/mcp-and-skills/use-debounced-value';
+import type { OwnershipType } from '@/app/admin/api/code-reviews/contracts';
 
-export type OwnershipType = 'all' | 'personal' | 'organization';
+export type { OwnershipType };
 
 export type SelectedUser = {
   id: string;
@@ -71,16 +73,79 @@ export function ScopeFilters({
   const [orgSearchQuery, setOrgSearchQuery] = useState('');
   const [showUserDropdown, setShowUserDropdown] = useState(false);
   const [showOrgDropdown, setShowOrgDropdown] = useState(false);
+  const userBlurTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const orgBlurTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearUserBlurTimeout = () => {
+    if (userBlurTimeoutRef.current !== null) {
+      clearTimeout(userBlurTimeoutRef.current);
+      userBlurTimeoutRef.current = null;
+    }
+  };
+
+  const clearOrgBlurTimeout = () => {
+    if (orgBlurTimeoutRef.current !== null) {
+      clearTimeout(orgBlurTimeoutRef.current);
+      orgBlurTimeoutRef.current = null;
+    }
+  };
+
+  const scheduleUserBlurTimeout = () => {
+    clearUserBlurTimeout();
+    userBlurTimeoutRef.current = setTimeout(() => {
+      userBlurTimeoutRef.current = null;
+      setShowUserDropdown(false);
+    }, 200);
+  };
+
+  const scheduleOrgBlurTimeout = () => {
+    clearOrgBlurTimeout();
+    orgBlurTimeoutRef.current = setTimeout(() => {
+      orgBlurTimeoutRef.current = null;
+      setShowOrgDropdown(false);
+    }, 200);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (userBlurTimeoutRef.current !== null) {
+        clearTimeout(userBlurTimeoutRef.current);
+        userBlurTimeoutRef.current = null;
+      }
+      if (orgBlurTimeoutRef.current !== null) {
+        clearTimeout(orgBlurTimeoutRef.current);
+        orgBlurTimeoutRef.current = null;
+      }
+    };
+  }, []);
+
+  // Trim before debouncing so whitespace-only input never fires a query and
+  // rapid typing collapses into a single request once typing settles.
+  const trimmedUserQuery = userSearchQuery.trim();
+  const trimmedOrgQuery = orgSearchQuery.trim();
+  const debouncedUserQuery = useDebouncedValue(trimmedUserQuery, 300);
+  const debouncedOrgQuery = useDebouncedValue(trimmedOrgQuery, 300);
+  const isUserSearchPending =
+    trimmedUserQuery.length > 0 && trimmedUserQuery !== debouncedUserQuery;
+  const isOrgSearchPending = trimmedOrgQuery.length > 0 && trimmedOrgQuery !== debouncedOrgQuery;
 
   // Both instances issue the same query key, so React Query serves them from a
   // single cache entry rather than duplicating the request.
-  const userSearchResults = useSearchUsers(userSearchQuery, showUserDropdown);
-  const orgSearchResults = useSearchOrganizations(orgSearchQuery, showOrgDropdown);
+  const userSearchResults = useSearchUsers(
+    debouncedUserQuery,
+    showUserDropdown && !isUserSearchPending && trimmedUserQuery.length > 0
+  );
+  const orgSearchResults = useSearchOrganizations(
+    debouncedOrgQuery,
+    showOrgDropdown && !isOrgSearchPending && trimmedOrgQuery.length > 0
+  );
 
   const userInputId = `${instanceId}-user-search`;
   const orgInputId = `${instanceId}-org-search`;
 
   const resetSearchInputs = () => {
+    clearUserBlurTimeout();
+    clearOrgBlurTimeout();
     setUserSearchQuery('');
     setOrgSearchQuery('');
     setShowUserDropdown(false);
@@ -160,16 +225,20 @@ export function ScopeFilters({
               placeholder="Search users..."
               value={userSearchQuery}
               onChange={e => {
+                clearUserBlurTimeout();
                 setUserSearchQuery(e.target.value);
                 setShowUserDropdown(true);
               }}
-              onFocus={() => setShowUserDropdown(true)}
-              onBlur={() => setTimeout(() => setShowUserDropdown(false), 200)}
+              onFocus={() => {
+                clearUserBlurTimeout();
+                setShowUserDropdown(true);
+              }}
+              onBlur={scheduleUserBlurTimeout}
               className="pl-9"
             />
-            {showUserDropdown && userSearchQuery && (
+            {showUserDropdown && trimmedUserQuery.length > 0 && (
               <div className="bg-popover text-popover-foreground absolute z-10 mt-1 max-h-60 w-full overflow-auto rounded-md border shadow-lg">
-                {userSearchResults.isLoading ? (
+                {isUserSearchPending || userSearchResults.isLoading ? (
                   <div className="text-muted-foreground px-3 py-2 text-sm">Searching...</div>
                 ) : userSearchResults.data?.length === 0 ? (
                   <div className="text-muted-foreground px-3 py-2 text-sm">No users found</div>
@@ -226,16 +295,20 @@ export function ScopeFilters({
               placeholder="Search organizations..."
               value={orgSearchQuery}
               onChange={e => {
+                clearOrgBlurTimeout();
                 setOrgSearchQuery(e.target.value);
                 setShowOrgDropdown(true);
               }}
-              onFocus={() => setShowOrgDropdown(true)}
-              onBlur={() => setTimeout(() => setShowOrgDropdown(false), 200)}
+              onFocus={() => {
+                clearOrgBlurTimeout();
+                setShowOrgDropdown(true);
+              }}
+              onBlur={scheduleOrgBlurTimeout}
               className="pl-9"
             />
-            {showOrgDropdown && orgSearchQuery && (
+            {showOrgDropdown && trimmedOrgQuery.length > 0 && (
               <div className="bg-popover text-popover-foreground absolute z-10 mt-1 max-h-60 w-full overflow-auto rounded-md border shadow-lg">
-                {orgSearchResults.isLoading ? (
+                {isOrgSearchPending || orgSearchResults.isLoading ? (
                   <div className="text-muted-foreground px-3 py-2 text-sm">Searching...</div>
                 ) : orgSearchResults.data?.length === 0 ? (
                   <div className="text-muted-foreground px-3 py-2 text-sm">

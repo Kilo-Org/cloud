@@ -1,6 +1,5 @@
 const PRODUCTION_AI_GATEWAY_ORIGIN = 'https://ai-gateway.kilo.ai';
-// Matches AI_GATEWAY_BASE_PORT in dev/local/services.ts.
-const LOCAL_AI_GATEWAY_BASE_PORT = 3010;
+export const LOCAL_AI_GATEWAY_BASE_PORT = 3010;
 
 // apps/ai-gateway serves every route under /api/v1 (see apps/ai-gateway/AGENTS.md).
 // The first matching rewrite wins, so each versioned or more specific source
@@ -11,7 +10,6 @@ export const AI_GATEWAY_PATH_REWRITES = [
   { source: '/api/gateway/:path*', destination: '/api/v1/:path*' },
   { source: '/api/openrouter/v1/:path*', destination: '/api/v1/:path*' },
   { source: '/api/openrouter/:path*', destination: '/api/v1/:path*' },
-  { source: '/api/fim/completions', destination: '/api/v1/fim/completions' },
   { source: '/api/organizations/:id/models', destination: '/api/v1/organizations/:id/models' },
   {
     source: '/api/organizations/:id/models/validate',

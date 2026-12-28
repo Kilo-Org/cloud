@@ -11,7 +11,12 @@ import {
   user_github_app_tokens,
 } from '@kilocode/db/schema';
 import { generateOpenSshEd25519KeyPair } from '@kilocode/encryption';
-import { generateGitHubUserSigningKey, removeGitHubUserSigningKey } from './signing-key';
+import { githubUserSigningKeyGenerationLockRedisKey } from '@kilocode/web-shared/lib/redis-keys';
+import {
+  SIGNING_KEY_GENERATION_RATE_LIMIT,
+  generateGitHubUserSigningKey,
+  removeGitHubUserSigningKey,
+} from './signing-key';
 import { GitHubSigningKeyKmsError } from './signing-key-kms';
 import { getGitHubUserAuthorizationStatus } from './user-authorization';
 import { storeGitHubIdentity } from './identity-store';
@@ -23,6 +28,16 @@ const mockKms = {
   createKey: jest.fn<Promise<{ keyArn: string; publicKey: string }>, []>(),
   scheduleKeyDeletion: jest.fn<Promise<'scheduled' | 'already_unavailable'>, [string]>(),
 };
+const mockRedis = {
+  multi: jest.fn(),
+  set: jest.fn<Promise<'OK' | null>, [string, string, { nx: true; px: number }]>(),
+  eval: jest.fn<Promise<number>, [string, string[], string[]]>(),
+};
+const mockGetRedisClient = jest.fn<Promise<typeof mockRedis>, []>();
+
+jest.mock('@kilocode/web-shared/lib/redis', () => ({
+  getRedisClient: () => mockGetRedisClient(),
+}));
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   IS_IN_AUTOMATED_TEST: true,
@@ -69,6 +84,21 @@ beforeAll(async () => {
   rotatedKey = await generateOpenSshEd25519KeyPair();
 });
 
+let rateCounts = new Map<string, number>();
+const lockOwners = new Map<string, string>();
+const leaseRenewals: Array<{ key: string; token: string; ttlMs: string }> = [];
+
+function mockNextQuotaExec(exec: () => Promise<unknown>) {
+  mockRedis.multi.mockImplementationOnce(() => {
+    const chain = {
+      incr: (_key: string) => chain,
+      expire: (_key: string, _seconds: number) => chain,
+      exec,
+    };
+    return chain;
+  });
+}
+
 beforeEach(() => {
   mockKms.createKey.mockReset();
   mockKms.scheduleKeyDeletion.mockReset();
@@ -77,6 +107,51 @@ beforeEach(() => {
     publicKey: generatedKey.publicKey,
   });
   mockKms.scheduleKeyDeletion.mockResolvedValue('scheduled');
+  rateCounts = new Map();
+  lockOwners.clear();
+  leaseRenewals.length = 0;
+  mockRedis.multi.mockReset();
+  mockRedis.multi.mockImplementation(() => {
+    let key = '';
+    let expiresIn = 0;
+    const chain = {
+      incr: (nextKey: string) => {
+        key = nextKey;
+        return chain;
+      },
+      expire: (nextKey: string, seconds: number) => {
+        key = nextKey;
+        expiresIn = seconds;
+        return chain;
+      },
+      exec: async () => {
+        const count = (rateCounts.get(key) ?? 0) + 1;
+        rateCounts.set(key, count);
+        return [count, expiresIn > 0 ? 1 : 0];
+      },
+    };
+    return chain;
+  });
+  mockRedis.set.mockReset();
+  mockRedis.set.mockImplementation(async (key, token) => {
+    if (lockOwners.has(key)) return null;
+    lockOwners.set(key, token);
+    return 'OK';
+  });
+  mockRedis.eval.mockReset();
+  mockRedis.eval.mockImplementation(async (script, keys, args) => {
+    const [key] = keys;
+    const [token, ttlMs] = args;
+    if (key === undefined || token === undefined || lockOwners.get(key) !== token) return 0;
+    if (script.includes('PEXPIRE')) {
+      leaseRenewals.push({ key, token, ttlMs: ttlMs ?? '' });
+      return 1;
+    }
+    lockOwners.delete(key);
+    return 1;
+  });
+  mockGetRedisClient.mockReset();
+  mockGetRedisClient.mockImplementation(async () => mockRedis);
 });
 
 async function insertAuthorization(
@@ -639,6 +714,261 @@ describe('GitHub user KMS signing key storage (simulated KMS manager)', () => {
         expected: { authorizationId: row.id, signingKeyVersion: 0 },
       })
     ).rejects.toMatchObject({ reason: 'feature_disabled' });
+  });
+
+  it('serializes concurrent generations so only one KMS key is created', async () => {
+    const user = await insertTestUser();
+    const row = await insertAuthorization(user.id);
+    const createStarted = Promise.withResolvers<void>();
+    const releaseCreate = Promise.withResolvers<void>();
+    mockKms.createKey.mockImplementationOnce(async () => {
+      createStarted.resolve();
+      await releaseCreate.promise;
+      return { keyArn: KEY_ARN_1, publicKey: generatedKey.publicKey };
+    });
+
+    const first = generateGitHubUserSigningKey(user.id, {
+      expected: { authorizationId: row.id, signingKeyVersion: 0 },
+    });
+    await createStarted.promise;
+    const second = generateGitHubUserSigningKey(user.id, {
+      expected: { authorizationId: row.id, signingKeyVersion: 0 },
+    });
+    let secondRejection: unknown;
+    try {
+      secondRejection = await second.then(
+        () => undefined,
+        (error: unknown) => error
+      );
+    } finally {
+      releaseCreate.resolve();
+    }
+    await expect(first).resolves.toMatchObject({ signingKeyVersion: 1 });
+    expect(secondRejection).toMatchObject({ reason: 'generation_in_progress' });
+
+    expect(mockKms.createKey).toHaveBeenCalledTimes(1);
+    expect(mockRedis.multi).toHaveBeenCalledTimes(1);
+    expect((await readAuthorization(row.id)).signing_key_version).toBe(1);
+  });
+
+  it('renews the generation lease while generation is still in flight', async () => {
+    const user = await insertTestUser();
+    const row = await insertAuthorization(user.id);
+    const lockKey = githubUserSigningKeyGenerationLockRedisKey(user.id);
+    const createStarted = Promise.withResolvers<void>();
+    const finishCreate = Promise.withResolvers<void>();
+    mockKms.createKey.mockImplementationOnce(async () => {
+      createStarted.resolve();
+      await finishCreate.promise;
+      return { keyArn: KEY_ARN_1, publicKey: generatedKey.publicKey };
+    });
+
+    jest.useFakeTimers({
+      doNotFake: [
+        'Date',
+        'hrtime',
+        'nextTick',
+        'performance',
+        'queueMicrotask',
+        'requestAnimationFrame',
+        'cancelAnimationFrame',
+        'requestIdleCallback',
+        'cancelIdleCallback',
+        'setImmediate',
+        'clearImmediate',
+        'setTimeout',
+        'clearTimeout',
+      ],
+    });
+    let pending: ReturnType<typeof generateGitHubUserSigningKey> | undefined;
+    try {
+      pending = generateGitHubUserSigningKey(user.id, {
+        expected: { authorizationId: row.id, signingKeyVersion: 0 },
+      });
+      await createStarted.promise;
+      await jest.advanceTimersByTimeAsync(120_000);
+      expect(leaseRenewals.length).toBeGreaterThanOrEqual(3);
+      expect(
+        leaseRenewals.every(
+          renewal =>
+            renewal.key === lockKey &&
+            lockOwners.get(renewal.key) === renewal.token &&
+            renewal.ttlMs.length > 0
+        )
+      ).toBe(true);
+      expect(lockOwners.has(lockKey)).toBe(true);
+    } finally {
+      finishCreate.resolve();
+      jest.useRealTimers();
+    }
+    await expect(pending!).resolves.toMatchObject({ signingKeyVersion: 1 });
+    expect(lockOwners.has(lockKey)).toBe(false);
+  });
+
+  it('releases the lease when an acquire reply times out after the write applied', async () => {
+    const user = await insertTestUser();
+    const row = await insertAuthorization(user.id);
+    const lockKey = githubUserSigningKeyGenerationLockRedisKey(user.id);
+    mockRedis.set.mockImplementationOnce(async (key, token) => {
+      lockOwners.set(key, token);
+      throw new Error('redis timeout');
+    });
+
+    await expect(
+      generateGitHubUserSigningKey(user.id, {
+        expected: { authorizationId: row.id, signingKeyVersion: 0 },
+      })
+    ).rejects.toMatchObject({ reason: 'key_service_unavailable' });
+    expect(lockOwners.has(lockKey)).toBe(false);
+    expect(mockRedis.multi).not.toHaveBeenCalled();
+    expect(mockKms.createKey).not.toHaveBeenCalled();
+
+    await expect(
+      generateGitHubUserSigningKey(user.id, {
+        expected: { authorizationId: row.id, signingKeyVersion: 0 },
+      })
+    ).resolves.toMatchObject({ signingKeyVersion: 1 });
+  });
+
+  it('bounds sequential generate and remove loops per user before creating another KMS key', async () => {
+    jest
+      .useFakeTimers({
+        doNotFake: [
+          'hrtime',
+          'nextTick',
+          'performance',
+          'queueMicrotask',
+          'requestAnimationFrame',
+          'cancelAnimationFrame',
+          'requestIdleCallback',
+          'cancelIdleCallback',
+          'setImmediate',
+          'clearImmediate',
+          'setInterval',
+          'clearInterval',
+          'setTimeout',
+          'clearTimeout',
+        ],
+      })
+      .setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    try {
+      const user = await insertTestUser();
+      const row = await insertAuthorization(user.id);
+      let version = 0;
+      for (let index = 0; index < SIGNING_KEY_GENERATION_RATE_LIMIT; index++) {
+        await generateGitHubUserSigningKey(user.id, {
+          expected: { authorizationId: row.id, signingKeyVersion: version },
+        });
+        version += 1;
+        await removeGitHubUserSigningKey(user.id, {
+          expected: { authorizationId: row.id, signingKeyVersion: version },
+        });
+        version += 1;
+      }
+      expect(mockKms.createKey).toHaveBeenCalledTimes(SIGNING_KEY_GENERATION_RATE_LIMIT);
+
+      mockKms.createKey.mockClear();
+      await expect(
+        generateGitHubUserSigningKey(user.id, {
+          expected: { authorizationId: row.id, signingKeyVersion: version },
+        })
+      ).rejects.toMatchObject({ reason: 'rate_limited' });
+      expect(mockKms.createKey).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('runs quota and KMS work outside database transactions', async () => {
+    const user = await insertTestUser();
+    const row = await insertAuthorization(user.id);
+    const transaction = db.transaction.bind(db);
+    let openTransactions = 0;
+    let quotaTransactions = -1;
+    let kmsTransactions = -1;
+    const transactionSpy = jest
+      .spyOn(db, 'transaction')
+      .mockImplementation(async (callback, config) => {
+        openTransactions += 1;
+        try {
+          return await transaction(callback, config);
+        } finally {
+          openTransactions -= 1;
+        }
+      });
+    mockNextQuotaExec(async () => {
+      quotaTransactions = openTransactions;
+      return [1, 1];
+    });
+    mockKms.createKey.mockImplementationOnce(async () => {
+      kmsTransactions = openTransactions;
+      return { keyArn: KEY_ARN_1, publicKey: generatedKey.publicKey };
+    });
+
+    try {
+      await generateGitHubUserSigningKey(user.id, {
+        expected: { authorizationId: row.id, signingKeyVersion: 0 },
+      });
+    } finally {
+      transactionSpy.mockRestore();
+    }
+
+    expect(quotaTransactions).toBe(0);
+    expect(kmsTransactions).toBe(0);
+  });
+
+  it('fails closed without creating a KMS key when Redis is unavailable', async () => {
+    const user = await insertTestUser();
+    const row = await insertAuthorization(user.id);
+    mockGetRedisClient.mockRejectedValueOnce(new Error('redis unavailable'));
+
+    await expect(
+      generateGitHubUserSigningKey(user.id, {
+        expected: { authorizationId: row.id, signingKeyVersion: 0 },
+      })
+    ).rejects.toMatchObject({ reason: 'key_service_unavailable' });
+    expect(mockKms.createKey).not.toHaveBeenCalled();
+  });
+
+  it('fails closed without creating a KMS key when Redis returns an invalid reply', async () => {
+    const user = await insertTestUser();
+    const row = await insertAuthorization(user.id);
+    mockNextQuotaExec(async () => ['not-a-number', 1]);
+
+    await expect(
+      generateGitHubUserSigningKey(user.id, {
+        expected: { authorizationId: row.id, signingKeyVersion: 0 },
+      })
+    ).rejects.toMatchObject({ reason: 'key_service_unavailable' });
+    expect(mockKms.createKey).not.toHaveBeenCalled();
+  });
+
+  it('fails closed without creating a KMS key when the quota transaction rejects', async () => {
+    const user = await insertTestUser();
+    const row = await insertAuthorization(user.id);
+    mockNextQuotaExec(() => Promise.reject(new Error('redis timeout')));
+
+    await expect(
+      generateGitHubUserSigningKey(user.id, {
+        expected: { authorizationId: row.id, signingKeyVersion: 0 },
+      })
+    ).rejects.toMatchObject({ reason: 'key_service_unavailable' });
+    expect(mockKms.createKey).not.toHaveBeenCalled();
+  });
+
+  it('does not consume generation quota before validation rejects a request', async () => {
+    const user = await insertTestUser();
+    const row = await insertAuthorization(user.id);
+
+    await expect(
+      generateGitHubUserSigningKey(user.id, {
+        expected: { authorizationId: crypto.randomUUID(), signingKeyVersion: 0 },
+      })
+    ).rejects.toMatchObject({ reason: 'connection_conflict' });
+    expect(mockRedis.set).not.toHaveBeenCalled();
+    expect(mockRedis.multi).not.toHaveBeenCalled();
+    expect(mockKms.createKey).not.toHaveBeenCalled();
+    expect((await readAuthorization(row.id)).signing_key_version).toBe(0);
   });
 
   it('enforces the all-null, legacy, or KMS signing key database constraint', async () => {

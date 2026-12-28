@@ -1,12 +1,11 @@
-import { STS_ISSUERS, STS_UTS_BOT_KEY_LOOKUP, STS_UTS_PAT_LOOKUP } from '@kilocode/sts-contracts';
+import { STS_ISSUERS, STS_SCOPE_REGISTRY } from '@kilocode/sts-contracts';
 import {
-  DISCORD_RUN_STREAM_PATHS,
   SESSION_INGEST_RUNTIME_MINT_STS_SCOPE,
+  discordRunStreamWorkloadForScope,
   UTS_ACCOUNT_AUDIENCE,
   UTS_ACCOUNT_CHECK_SCOPE,
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_AUTHORITY_SCOPE,
-  UTS_BOT_TOKEN_MINT_SCOPE,
   UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
   UTS_BOT_RUNTIME_ISSUE_SCOPE,
   UTS_FACTORY_WORKFLOW_MANAGE_SCOPE,
@@ -29,7 +28,6 @@ import {
   UTS_RUNTIME_DELEGATION_ACTOR,
   UTS_RUNTIME_DELEGATION_STS_SCOPE,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
-  UTS_WORKFLOW_TOKEN_MINT_SCOPE,
   UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
   UTS_WORK_GRANT_DERIVE_SCOPE,
   UTS_WORK_GRANT_REVOKE_SCOPE,
@@ -77,7 +75,6 @@ const WEB_AUTHORITY_SCOPES: ReadonlySet<string> = new Set([
   UTS_AUTHORITY_SCOPE,
   ...Object.values(UTS_SUBJECT_OPERATIONS).map(operation => operation.scope),
 ]);
-const discordStreamScopes = Object.values(DISCORD_RUN_STREAM_PATHS);
 
 /** The sandbox grant, runtime handle and PAT lookup route scopes: Cloud Agent only. */
 const SANDBOX_SCOPES: ReadonlySet<string> = new Set([
@@ -101,14 +98,9 @@ function internalAdmission(
   ) {
     return workload === PRODUCTION_WEB_WORKLOAD && tokenScope === routeScope;
   }
-  if (discordStreamScopes.some(scope => scope === routeScope)) {
-    return (
-      tokenScope === routeScope &&
-      workload ===
-        (routeScope === DISCORD_RUN_STREAM_PATHS['/internal/discord-stream/issue']
-          ? 'web'
-          : 'cloud-agent-next')
-    );
+  const discordStreamWorkload = discordRunStreamWorkloadForScope(routeScope);
+  if (discordStreamWorkload !== undefined) {
+    return tokenScope === routeScope && workload === discordStreamWorkload;
   }
   if (routeScope === UTS_BOT_RUNTIME_ISSUE_SCOPE) {
     return tokenScope === routeScope && workload === UTS_RUNTIME_DELEGATION_ACTOR;
@@ -170,35 +162,14 @@ function internalAdmission(
   );
 }
 
-/** The STS scopes of audience `uts`: the broker exchange and every `/internal/` route. */
+/**
+ * The STS scopes of audience `uts`: every scope registered for the audience, plus the unregistered
+ * runtime Session Ingest mint scope until it is represented in the registry.
+ */
 const UTS_STS_SCOPES = [
   ...new Set([
-    UTS_TOKEN_EXCHANGE_STS_SCOPE,
-    UTS_RUNTIME_DELEGATION_STS_SCOPE,
-    ...Object.values(UTS_SUBJECT_OPERATIONS).map(operation => operation.scope),
-    UTS_ACCOUNT_IMPORT_SCOPE,
-    UTS_ACCOUNT_CHECK_SCOPE,
-    UTS_AUTHORITY_SCOPE,
-    UTS_BOT_TOKEN_MINT_SCOPE,
-    UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
-    UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE,
-    UTS_SIGNUP_JA4_SCOPE,
-    UTS_BOT_RUNTIME_ISSUE_SCOPE,
-    UTS_GRANTS_LIVE_SCOPE,
-    ...SANDBOX_SCOPES,
-    UTS_FACTORY_WORKFLOW_MANAGE_SCOPE,
-    UTS_PREVIEW_SESSION_ISSUE_SCOPE,
-    UTS_PREVIEW_SESSION_VERIFY_SCOPE,
-    UTS_RECOVERY_CLEAR_SCOPE,
+    ...(STS_SCOPE_REGISTRY[UTS_ACCOUNT_AUDIENCE]?.scopes ?? []),
     SESSION_INGEST_RUNTIME_MINT_STS_SCOPE,
-    ...discordStreamScopes,
-    UTS_WORKFLOW_TOKEN_MINT_SCOPE,
-    UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
-    UTS_WORK_GRANT_DERIVE_SCOPE,
-    UTS_WORK_GRANT_REVOKE_SCOPE,
-    UTS_KEYS_REVOKE_KID_SCOPE,
-    STS_UTS_PAT_LOOKUP.scope,
-    STS_UTS_BOT_KEY_LOOKUP.scope,
   ]),
 ];
 
@@ -208,44 +179,61 @@ const KEY_SET_RETRY_SECONDS = 30;
 /** verify's `Retry-After`: whole seconds, at least 1. */
 const RetryAfterSchema = z.coerce.number().int().positive();
 
-/** One verifier per isolate and environment, so its key-set cache serves every request. */
-let held: { key: string; verifier: Verifier<false> } | null = null;
+type StsVerifierLane = 'exchange' | 'internal' | 'operator';
 
-function verifierFor(config: UtsConfig, jwks: (issuer: string) => JwksSource): Verifier<false> {
-  const environment = config.environment;
-  const issuer = STS_ISSUERS[environment];
-  const key = `${environment}|${issuer}`;
-  if (held?.key !== key) {
-    held = {
-      key,
-      verifier: createVerifier({
-        audience: UTS_ACCOUNT_AUDIENCE,
-        environment,
-        resourceMetadataUrl: `${config.endpoints.issuer}/.well-known/oauth-protected-resource`,
-        sts: {
-          issuer,
-          jwks: jwks(issuer),
-          scopeRegistry: { [UTS_ACCOUNT_AUDIENCE]: { scopes: UTS_STS_SCOPES } },
-        },
-      }),
-    };
-  }
-  return held.verifier;
+/** Break-glass writes get their own trust lane so S2S traffic cannot starve them. */
+function laneForScope(scope: string): StsVerifierLane {
+  return scope === UTS_KEYS_REVOKE_KID_SCOPE || scope === UTS_RECOVERY_CLEAR_SCOPE
+    ? 'operator'
+    : 'internal';
 }
 
-/** Drops the isolate's verifier; tests only. */
+/**
+ * One verifier per isolate, environment, issuer, and trust lane. Each lane gets its own wrapped
+ * `JwksSource`, because verify shares key-set caches by source identity.
+ */
+const held = new Map<string, Verifier<false>>();
+
+function verifierFor(
+  config: UtsConfig,
+  jwks: (issuer: string) => JwksSource,
+  lane: StsVerifierLane
+): Verifier<false> {
+  const environment = config.environment;
+  const issuer = STS_ISSUERS[environment];
+  const key = `${lane}|${environment}|${issuer}`;
+  let verifier = held.get(key);
+  if (verifier === undefined) {
+    const source = jwks(issuer);
+    verifier = createVerifier({
+      audience: UTS_ACCOUNT_AUDIENCE,
+      environment,
+      resourceMetadataUrl: `${config.endpoints.issuer}/.well-known/oauth-protected-resource`,
+      sts: {
+        issuer,
+        jwks: signal => source(signal),
+        scopeRegistry: { [UTS_ACCOUNT_AUDIENCE]: { scopes: UTS_STS_SCOPES } },
+      },
+    });
+    held.set(key, verifier);
+  }
+  return verifier;
+}
+
+/** Drops the isolate's verifiers; tests only. */
 export function resetStsCallerVerifier(): void {
-  held = null;
+  held.clear();
 }
 
 async function verifyBearer(
   config: UtsConfig,
   ctx: WaitUntil,
   jwks: (issuer: string) => JwksSource,
+  lane: StsVerifierLane,
   authorization: string,
   scope: string
 ) {
-  return await verifierFor(config, jwks).verify(
+  return await verifierFor(config, jwks, lane).verify(
     authorization,
     { issuer: 'sts', scope },
     { waitUntil: promise => ctx.waitUntil(promise) }
@@ -291,7 +279,14 @@ export function deployedStsCallers(
     ): ServiceTokenVerifier =>
     async (authorization, scope) => {
       if (authorization === null) return { status: 'missing' };
-      const result = await verifyBearer(config, ctx, jwks, authorization, scope);
+      const result = await verifyBearer(
+        config,
+        ctx,
+        jwks,
+        laneForScope(scope),
+        authorization,
+        scope
+      );
       if (!result.ok) {
         if (isUnavailable(result)) {
           return { status: 'unavailable', retryAfterSeconds: retryAfterOf(result) };
@@ -334,6 +329,7 @@ export function deployedStsCallers(
               config,
               ctx,
               jwks,
+              'exchange',
               `Bearer ${token}`,
               UTS_TOKEN_EXCHANGE_STS_SCOPE
             );

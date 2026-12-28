@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { getWorkerDb } from '@kilocode/db/client';
 import { TRPCError } from '@trpc/server';
 import {
@@ -22,6 +23,26 @@ type ExpectedSessionMatch = Pick<
   CurrentSessionAccessRequest,
   'expectedOrganizationId' | 'expectedKiloSessionId'
 >;
+
+/**
+ * Session access records already validated by this request's middleware, keyed by session ID.
+ * Bound to the request via `withValidatedSessionAccessCache` so nothing outlives the request.
+ */
+const validatedSessionAccessCache = new AsyncLocalStorage<Map<string, ValidatedSessionAccess>>();
+
+/**
+ * Runs a request handler with the session access records the middleware already validated,
+ * letting downstream handlers reuse them without querying Postgres again.
+ */
+export function withValidatedSessionAccessCache<T>(
+  entries: readonly ValidatedSessionAccess[] | undefined,
+  run: () => T
+): T {
+  if (entries === undefined || entries.length === 0) return run();
+  const cache = new Map<string, ValidatedSessionAccess>();
+  for (const entry of entries) cache.set(entry.cloudAgentSessionId, entry);
+  return validatedSessionAccessCache.run(cache, run);
+}
 
 function matchesExpectedSession(
   session: AccessibleCloudAgentSession,
@@ -142,7 +163,9 @@ export async function resolveCurrentSessionsAccess(
 export async function requireCurrentSessionAccess(
   request: CurrentSessionAccessRequest
 ): Promise<AccessibleCloudAgentSession> {
-  const validatedSessionAccess = request.validatedSessionAccess;
+  const validatedSessionAccess =
+    request.validatedSessionAccess ??
+    validatedSessionAccessCache.getStore()?.get(request.cloudAgentSessionId);
   if (
     validatedSessionAccess?.kiloUserId === request.kiloUserId &&
     validatedSessionAccess.cloudAgentSessionId === request.cloudAgentSessionId &&

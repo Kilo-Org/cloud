@@ -12,11 +12,19 @@ import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import pg from 'pg';
 import { chromium, type BrowserContext, type Page } from 'playwright';
 import { z } from 'zod';
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import { UTS_ENDPOINTS, UTS_SIGN_IN_RESOLVE_PATH } from '@kilocode/uts-contracts';
 import { renderLocalWorker } from '../../../dev/local/auth/worker';
 import { localIdentityFiles } from '../../../dev/local/auth/state';
 import { getWranglerRegistryPath } from '../../../dev/local/wrangler-registry';
-import { localDatabaseUrl } from './e2e-store';
+import {
+  E2E_HYPERDRIVE_LOGINS,
+  E2E_HYPERDRIVE_ROLES,
+  e2eHyperdriveEnv,
+  loginUrl,
+  type E2eHyperdriveUrls,
+  localDatabaseUrl,
+} from './e2e-store';
 
 // Run only in an isolated checkout with network egress blocked outside loopback. Provision the
 // Web database with `pnpm test:db` and the identity store with `bash dev/local/auth/identity-db.sh`.
@@ -26,7 +34,7 @@ const service = resolve(root, 'services/uts');
 const app = resolve(root, 'apps/web');
 const web = 'http://localhost:3000';
 const uts = UTS_ENDPOINTS.development.issuer;
-const sts = 'http://localhost:8825';
+const sts = LOCAL_STS_ISSUER;
 const gateway = 'http://localhost:3010';
 const protectedPath = '/organizations/new';
 assert(!process.env.VERCEL && !process.env.VERCEL_ENV && !process.env.VERCEL_TARGET_ENV);
@@ -395,12 +403,12 @@ try {
       },
     })
   );
-  const database = (role: 'app' | 'import' | 'pat' | 'reader') => {
-    const url = new URL(utsDatabase);
-    url.username = role === 'import' ? 'uts_import' : `uts_${role}_a`;
-    url.password = `uts-local-${role}`;
-    return url.href;
-  };
+  const databaseUrls = Object.fromEntries(
+    E2E_HYPERDRIVE_ROLES.map(role => [
+      role,
+      loginUrl(utsDatabase, E2E_HYPERDRIVE_LOGINS[role], `uts-local-${role}`),
+    ])
+  ) as E2eHyperdriveUrls;
   const mailFixtureKey = randomBytes(32).toString('base64url');
   const workerEnvFile = join(scratch, '.dev.vars');
   await writeFile(workerEnvFile, `UTS_DEV_FIXTURE_HANDOFF=${mailFixtureKey}\n`, { mode: 0o600 });
@@ -422,10 +430,7 @@ try {
     ],
     {
       WRANGLER_REGISTRY_PATH: getWranglerRegistryPath(root),
-      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: database('app'),
-      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_IMPORT: database('import'),
-      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: database('pat'),
-      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA: database('reader'),
+      ...e2eHyperdriveEnv(databaseUrls),
     }
   );
   await ready('UTS', `${uts}/.well-known/oauth-authorization-server`);
@@ -461,8 +466,6 @@ try {
       NEXTAUTH_URL: web,
       POSTGRES_URL: webDatabase.href,
       POSTGRES_SCRIPT_URL: webDatabase.href,
-      // Web still gates browserSessionSetup() on its own switch; UTS itself no longer reads it.
-      UTS_BROWSER_SESSIONS: 'on',
       UTS_ACCOUNT_IMPORT_DRAIN: 'all',
       KILO_API_BASE: web,
       KILO_API_BASE_URL: web,

@@ -160,10 +160,23 @@ test('isolates verified Gateway bot grants by workload, subject, route and payer
     { sid: crypto.randomUUID() },
     { auth_time: iat },
     { amr: ['sso'] },
+    { iat, exp: iat + 601 },
     { iat, exp: iat + 3601 },
   ]) {
     expect(await verify(override, route)).toMatchObject({ kind: 'refused', status: 403 });
   }
+  expect(
+    await verify(
+      {
+        sub: 'bot-internal-benchmark',
+        client_id: 'auto-routing-benchmark',
+        req: 'auto-routing-benchmark',
+        iat,
+        exp: iat + 601,
+      },
+      { allowBenchmarkBot: true, requestedOrganizationId: payer }
+    )
+  ).toMatchObject({ kind: 'refused', status: 403 });
   expect(
     await verify({ aud: 'kilo-api', scope: 'kilo-api:usage-analytics.self.read' }, route)
   ).toMatchObject({ kind: 'refused', status: 403, reason: 'audience' });
@@ -309,6 +322,7 @@ describe('the Gateway runtime delegation decision', () => {
       subject,
       boundOrganizationId: organization,
       requireOrganizationHeader: true,
+      runtimeDelegated: true,
     });
   });
 
@@ -319,7 +333,12 @@ describe('the Gateway runtime delegation decision', () => {
       act: { sub: 'cloud-agent-next' },
     });
 
-    expect(decision).toEqual({ kind: 'uts', subject, boundOrganizationId: null });
+    expect(decision).toEqual({
+      kind: 'uts',
+      subject,
+      boundOrganizationId: null,
+      runtimeDelegated: true,
+    });
   });
 
   test('admits the session-bound kilo-web organization inference token', async () => {

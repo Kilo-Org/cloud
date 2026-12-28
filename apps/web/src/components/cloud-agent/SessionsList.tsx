@@ -1,7 +1,8 @@
 'use client';
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Bot, Clock, Cloud, GitBranch, Monitor, Puzzle, Terminal } from 'lucide-react';
+import { Clock, GitBranch } from 'lucide-react';
+import { PlatformBadge } from '@/components/shared/PlatformBadge';
 import type { StoredSession } from './types';
 import { formatDistanceToNow } from 'date-fns';
 import Link from 'next/link';
@@ -48,68 +49,7 @@ export function SessionsList<T extends SessionsListItem>({
         const createdDate = new Date(session.createdAt);
         const timeAgo = formatDistanceToNow(createdDate, { addSuffix: true });
 
-        // Determine badge based on created_on_platform field
-        const platform = session.createdOnPlatform;
-        let badge: React.ReactNode;
-
-        if (platform === 'cloud-agent' || platform === 'cloud-agent-web') {
-          badge = (
-            <span className="inline-flex shrink-0 items-center gap-1 rounded bg-blue-500/20 px-2 py-0.5 text-xs font-medium text-blue-400">
-              <Cloud className="h-3 w-3" />
-              Cloud
-            </span>
-          );
-        } else if (platform === 'cli') {
-          badge = (
-            <span className="inline-flex shrink-0 items-center gap-1 rounded bg-zinc-500/20 px-2 py-0.5 text-xs font-medium text-zinc-400">
-              <Terminal className="h-3 w-3" />
-              CLI
-            </span>
-          );
-        } else if (platform === 'agent-manager') {
-          badge = (
-            <span className="inline-flex shrink-0 items-center gap-1 rounded bg-orange-500/20 px-2 py-0.5 text-xs font-medium text-orange-400">
-              <Bot className="h-3 w-3" />
-              Agent Manager
-            </span>
-          );
-        } else if (platform === 'desktop') {
-          badge = (
-            <span className="inline-flex shrink-0 items-center gap-1 rounded bg-cyan-500/20 px-2 py-0.5 text-xs font-medium text-cyan-400">
-              <Monitor className="h-3 w-3" />
-              Desktop
-            </span>
-          );
-        } else if (platform === 'slack') {
-          badge = (
-            <span className="inline-flex shrink-0 items-center gap-1 rounded bg-emerald-500/20 px-2 py-0.5 text-xs font-medium text-emerald-400">
-              <Bot className="h-3 w-3" />
-              Slack
-            </span>
-          );
-        } else if (platform === 'github') {
-          badge = (
-            <span className="inline-flex shrink-0 items-center gap-1 rounded bg-zinc-500/20 px-2 py-0.5 text-xs font-medium text-zinc-400">
-              <Bot className="h-3 w-3" />
-              GitHub
-            </span>
-          );
-        } else if (platform === 'linear') {
-          badge = (
-            <span className="inline-flex shrink-0 items-center gap-1 rounded bg-indigo-500/20 px-2 py-0.5 text-xs font-medium text-indigo-400">
-              <Bot className="h-3 w-3" />
-              Linear
-            </span>
-          );
-        } else {
-          // Default to Extension badge for unknown, vscode, etc.
-          badge = (
-            <span className="inline-flex shrink-0 items-center gap-1 rounded bg-purple-500/20 px-2 py-0.5 text-xs font-medium text-purple-400">
-              <Puzzle className="h-3 w-3" />
-              Extension
-            </span>
-          );
-        }
+        const badge = <PlatformBadge platform={session.createdOnPlatform} />;
 
         const cardContent = (
           <Card className="hover:bg-accent cursor-pointer transition-colors">

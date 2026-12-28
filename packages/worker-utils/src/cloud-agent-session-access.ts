@@ -44,6 +44,10 @@ export type AccessibleKiloSession = AccessibleSession & {
 /** Established name used by Cloud Agent consumers. */
 export type AccessibleCloudAgentSession = AccessibleSession;
 
+export type AccessibleCloudAgentSessionWithWorktree = AccessibleCloudAgentSession & {
+  worktreeId: string | null;
+};
+
 type SessionAccessDb = Pick<WorkerDb, 'select'>;
 
 type AccessibleCloudAgentSessionQuery = {
@@ -93,10 +97,13 @@ function manifestContains(
   key: string,
   value: string
 ): SQL {
-  return sql`EXISTS (
-    SELECT 1 FROM jsonb_array_elements(${column}) AS entry
-    WHERE entry->>${key} = ${value}
-  )`;
+  // JSONB containment so the partial GIN index on session_manifest serves the lookup. A manifest
+  // that is empty or not an array does not contain the probe and evaluates to false.
+  // PostgreSQL rejects lone UTF-16 surrogates and NUL escapes when casting to jsonb; no stored
+  // manifest value can carry either, so such an id matches nothing instead of raising a DB error.
+  if (!value.isWellFormed() || value.includes('\0')) return sql`false`;
+  const probe = JSON.stringify([{ [key]: value }]);
+  return sql`${column} @> ${probe}::jsonb`;
 }
 
 /** The worktree scope a membership check applies to: personal or one live organization. */
@@ -161,47 +168,52 @@ async function readManifestWorkspaceForCloudAgentSession(
   return row ?? null;
 }
 
-async function readManifestWorkspaceForKiloSession(
-  db: SessionAccessDb,
-  query: { kiloUserId: string; kiloSessionId: string; expectedOrganizationId?: string | null }
-): Promise<ManifestWorkspaceRow | null> {
-  const [row] = await db
-    .select({
-      worktree_id: cloud_agent_worktrees.worktree_id,
-      kilo_user_id: cloud_agent_worktrees.kilo_user_id,
-      organization_id: cloud_agent_worktrees.organization_id,
-      deletion_started_at: cloud_agent_worktrees.deletion_started_at,
-      session_manifest: cloud_agent_worktrees.session_manifest,
-    })
-    .from(cloud_agent_worktrees)
-    .where(
-      and(
-        eq(cloud_agent_worktrees.kilo_user_id, query.kiloUserId),
-        organizationScope(
-          cloud_agent_worktrees.organization_id,
-          query.kiloUserId,
-          query.expectedOrganizationId
-        ),
-        isNull(cloud_agent_worktrees.deletion_started_at),
-        isNull(cloud_agent_worktrees.deletion_completed_at),
-        manifestContains(cloud_agent_worktrees.session_manifest, 'sessionId', query.kiloSessionId)
-      )
-    )
-    .limit(1);
-  return row ?? null;
+/**
+ * The retired row's workspace is not being deleted. The manifest lookups skip such a workspace,
+ * so without this a deleted chat would become accessible again through its retired row.
+ */
+function legacyWorkspaceIsLive(): SQL {
+  return sql`NOT EXISTS (
+    SELECT 1 FROM ${cloud_agent_worktrees}
+    WHERE ${cloud_agent_worktrees.worktree_id} = ${cli_sessions_v2.cloud_agent_worktree_id}
+      AND (${cloud_agent_worktrees.deletion_started_at} IS NOT NULL
+        OR ${cloud_agent_worktrees.deletion_completed_at} IS NOT NULL)
+  )`;
 }
 
-/** The retired-row lookup, kept only for sessions no manifest carries. */
-async function queryLegacyAccessibleSession(
+type SessionAccessRow = {
+  sourcePriority: number;
+  worktreeId: string | null;
+  organizationId: string | null;
+  sessionManifest: unknown;
+  kiloSessionId: string | null;
+  cloudAgentSessionScopeId: string | null;
+};
+
+type ResolvedSessionAccess = {
+  kiloSessionId: string;
+  organizationId: string | null;
+  cloudAgentSessionScopeId: string | null;
+  worktreeId: string | null;
+};
+
+/**
+ * Resolves the manifest workspace and the retired row in one round trip. Each branch keeps its own
+ * scope predicates and `LIMIT 1`, so a manifest hit and a retired row stay independent results.
+ */
+async function querySessionAccessRows(
   db: SessionAccessDb,
   query: AccessibleSessionQuery
-): Promise<AccessibleKiloSession | null> {
-  const membershipJoin = organizationMembershipJoinCondition({
-    kiloUserId: query.kiloUserId,
-    organizationIdColumn: cli_sessions_v2.organization_id,
-  });
-  const organizationJoin = activeOrganizationJoinCondition(cli_sessions_v2.organization_id);
+): Promise<SessionAccessRow[]> {
   const { expectedOrganizationId } = query;
+  const manifestProbe =
+    'cloudAgentSessionId' in query
+      ? { key: 'cloudAgentSessionId', value: query.cloudAgentSessionId }
+      : { key: 'sessionId', value: query.kiloSessionId };
+  const sessionCondition =
+    'cloudAgentSessionId' in query
+      ? eq(cli_sessions_v2.cloud_agent_session_id, query.cloudAgentSessionId)
+      : eq(cli_sessions_v2.session_id, query.kiloSessionId);
   const scopeCondition =
     expectedOrganizationId === null
       ? isNull(cli_sessions_v2.organization_id)
@@ -211,20 +223,56 @@ async function queryLegacyAccessibleSession(
             personalOrInheritedOrganizationCondition(cli_sessions_v2.organization_id)
           )
         : personalOrInheritedOrganizationCondition(cli_sessions_v2.organization_id);
-  const sessionCondition =
-    'cloudAgentSessionId' in query
-      ? eq(cli_sessions_v2.cloud_agent_session_id, query.cloudAgentSessionId)
-      : eq(cli_sessions_v2.session_id, query.kiloSessionId);
 
-  const rows = await db
+  const manifestWorkspace = db
     .select({
-      kiloSessionId: cli_sessions_v2.session_id,
+      sourcePriority: sql<number>`0`.as('source_priority'),
+      worktreeId: sql<string | null>`${cloud_agent_worktrees.worktree_id}`.as('worktree_id'),
+      organizationId: cloud_agent_worktrees.organization_id,
+      sessionManifest: sql<unknown>`${cloud_agent_worktrees.session_manifest}`.as(
+        'session_manifest'
+      ),
+      kiloSessionId: sql<string | null>`NULL::text`.as('kilo_session_id'),
+      cloudAgentSessionScopeId: sql<string | null>`NULL::text`.as('cloud_agent_session_scope_id'),
+    })
+    .from(cloud_agent_worktrees)
+    .where(
+      and(
+        eq(cloud_agent_worktrees.kilo_user_id, query.kiloUserId),
+        organizationScope(
+          cloud_agent_worktrees.organization_id,
+          query.kiloUserId,
+          expectedOrganizationId
+        ),
+        isNull(cloud_agent_worktrees.deletion_started_at),
+        isNull(cloud_agent_worktrees.deletion_completed_at),
+        manifestContains(
+          cloud_agent_worktrees.session_manifest,
+          manifestProbe.key,
+          manifestProbe.value
+        )
+      )
+    )
+    .limit(1);
+
+  const legacySession = db
+    .select({
+      sourcePriority: sql<number>`1`.as('source_priority'),
+      worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
       organizationId: cli_sessions_v2.organization_id,
+      sessionManifest: sql<unknown>`NULL::jsonb`.as('session_manifest'),
+      kiloSessionId: cli_sessions_v2.session_id,
       cloudAgentSessionScopeId: cli_sessions_v2.cloud_agent_session_scope_id,
     })
     .from(cli_sessions_v2)
-    .leftJoin(organization_memberships, membershipJoin)
-    .leftJoin(organizations, organizationJoin)
+    .leftJoin(
+      organization_memberships,
+      organizationMembershipJoinCondition({
+        kiloUserId: query.kiloUserId,
+        organizationIdColumn: cli_sessions_v2.organization_id,
+      })
+    )
+    .leftJoin(organizations, activeOrganizationJoinCondition(cli_sessions_v2.organization_id))
     .leftJoin(parentOrganizationsTable, parentOrganizationJoinCondition())
     .leftJoin(
       parentOrganizationMembershipsTable,
@@ -235,6 +283,7 @@ async function queryLegacyAccessibleSession(
         eq(cli_sessions_v2.kilo_user_id, query.kiloUserId),
         sessionCondition,
         scopeCondition,
+        legacyWorkspaceIsLive(),
         'expectedCloudAgentSessionScopeId' in query &&
           query.expectedCloudAgentSessionScopeId !== undefined
           ? eq(cli_sessions_v2.cloud_agent_session_scope_id, query.expectedCloudAgentSessionScopeId)
@@ -243,23 +292,74 @@ async function queryLegacyAccessibleSession(
     )
     .limit(1);
 
-  return rows[0] ?? null;
+  return manifestWorkspace.unionAll(legacySession);
+}
+
+async function resolveAccessibleSession(
+  db: SessionAccessDb,
+  query: AccessibleSessionQuery
+): Promise<ResolvedSessionAccess | null> {
+  const rows = await querySessionAccessRows(db, query);
+
+  const manifestRow = rows.find(row => row.sourcePriority === 0);
+  if (manifestRow !== undefined) {
+    const members = manifestMembers(manifestRow.sessionManifest);
+    if ('cloudAgentSessionId' in query) {
+      const member = members.find(entry => entry.cloudAgentSessionId === query.cloudAgentSessionId);
+      if (member !== undefined) {
+        return {
+          kiloSessionId: member.sessionId,
+          organizationId: manifestRow.organizationId,
+          cloudAgentSessionScopeId: query.cloudAgentSessionId,
+          worktreeId: manifestRow.worktreeId,
+        };
+      }
+    } else {
+      const member = members.find(entry => entry.sessionId === query.kiloSessionId);
+      if (
+        member !== undefined &&
+        (query.expectedCloudAgentSessionScopeId === undefined ||
+          query.expectedCloudAgentSessionScopeId === member.cloudAgentSessionId)
+      ) {
+        return {
+          kiloSessionId: member.sessionId,
+          organizationId: manifestRow.organizationId,
+          cloudAgentSessionScopeId: member.cloudAgentSessionId,
+          worktreeId: manifestRow.worktreeId,
+        };
+      }
+    }
+  }
+
+  const legacyRow = rows.find(row => row.sourcePriority === 1);
+  if (legacyRow === undefined || legacyRow.kiloSessionId === null) return null;
+  return {
+    kiloSessionId: legacyRow.kiloSessionId,
+    organizationId: legacyRow.organizationId,
+    cloudAgentSessionScopeId: legacyRow.cloudAgentSessionScopeId,
+    worktreeId: legacyRow.worktreeId,
+  };
+}
+
+export async function queryAccessibleCloudAgentSessionWithWorktree(
+  db: SessionAccessDb,
+  query: AccessibleCloudAgentSessionQuery
+): Promise<AccessibleCloudAgentSessionWithWorktree | null> {
+  const session = await resolveAccessibleSession(db, query);
+  return session
+    ? {
+        kiloSessionId: session.kiloSessionId,
+        organizationId: session.organizationId,
+        worktreeId: session.worktreeId,
+      }
+    : null;
 }
 
 export async function queryAccessibleCloudAgentSession(
   db: SessionAccessDb,
   query: AccessibleCloudAgentSessionQuery
 ): Promise<AccessibleCloudAgentSession | null> {
-  const workspace = await readManifestWorkspaceForCloudAgentSession(db, query);
-  if (workspace !== null) {
-    const member = manifestMembers(workspace.session_manifest).find(
-      entry => entry.cloudAgentSessionId === query.cloudAgentSessionId
-    );
-    if (member !== undefined) {
-      return { kiloSessionId: member.sessionId, organizationId: workspace.organization_id };
-    }
-  }
-  const session = await queryLegacyAccessibleSession(db, query);
+  const session = await queryAccessibleCloudAgentSessionWithWorktree(db, query);
   return session
     ? { kiloSessionId: session.kiloSessionId, organizationId: session.organizationId }
     : null;
@@ -427,10 +527,10 @@ export async function queryAccessibleCloudAgentSessions(
     .from(cli_sessions_v2)
     .leftJoin(
       organization_memberships,
-      and(
-        eq(organization_memberships.organization_id, cli_sessions_v2.organization_id),
-        eq(organization_memberships.kilo_user_id, cli_sessions_v2.kilo_user_id)
-      )
+      organizationMembershipJoinCondition({
+        kiloUserId: cli_sessions_v2.kilo_user_id,
+        organizationIdColumn: cli_sessions_v2.organization_id,
+      })
     )
     .leftJoin(organizations, activeOrganizationJoinCondition(cli_sessions_v2.organization_id))
     .leftJoin(parentOrganizationsTable, parentOrganizationJoinCondition())
@@ -439,15 +539,14 @@ export async function queryAccessibleCloudAgentSessions(
       parentOrganizationMembershipJoinCondition(cli_sessions_v2.kilo_user_id)
     )
     .where(
-      assertSql(
+      and(
+        legacyWorkspaceIsLive(),
         or(
           ...legacyGroups.map(group =>
-            assertSql(
-              and(
-                eq(cli_sessions_v2.kilo_user_id, group.kiloUserId),
-                legacyOrganizationScope(group.expectedOrganizationId),
-                inArray(cli_sessions_v2.cloud_agent_session_id, [...group.sessionIds])
-              )
+            and(
+              eq(cli_sessions_v2.kilo_user_id, group.kiloUserId),
+              legacyOrganizationScope(group.expectedOrganizationId),
+              inArray(cli_sessions_v2.cloud_agent_session_id, [...group.sessionIds])
             )
           )
         )
@@ -736,40 +835,12 @@ async function queryAccessibleSession(
   db: SessionAccessDb,
   query: AccessibleSessionQuery
 ): Promise<AccessibleKiloSession | null> {
-  if ('cloudAgentSessionId' in query) {
-    const workspace = await readManifestWorkspaceForCloudAgentSession(db, query);
-    if (workspace !== null) {
-      const member = manifestMembers(workspace.session_manifest).find(
-        entry => entry.cloudAgentSessionId === query.cloudAgentSessionId
-      );
-      if (member !== undefined) {
-        return {
-          kiloSessionId: member.sessionId,
-          organizationId: workspace.organization_id,
-          cloudAgentSessionScopeId: query.cloudAgentSessionId,
-        };
+  const session = await resolveAccessibleSession(db, query);
+  return session
+    ? {
+        kiloSessionId: session.kiloSessionId,
+        organizationId: session.organizationId,
+        cloudAgentSessionScopeId: session.cloudAgentSessionScopeId,
       }
-    }
-    return queryLegacyAccessibleSession(db, query);
-  }
-
-  // A child session is not a manifest member: the legacy row is the only place that records it.
-  const workspace = await readManifestWorkspaceForKiloSession(db, query);
-  if (workspace !== null) {
-    const member = manifestMembers(workspace.session_manifest).find(
-      entry => entry.sessionId === query.kiloSessionId
-    );
-    if (
-      member !== undefined &&
-      (query.expectedCloudAgentSessionScopeId === undefined ||
-        query.expectedCloudAgentSessionScopeId === member.cloudAgentSessionId)
-    ) {
-      return {
-        kiloSessionId: member.sessionId,
-        organizationId: workspace.organization_id,
-        cloudAgentSessionScopeId: member.cloudAgentSessionId,
-      };
-    }
-  }
-  return queryLegacyAccessibleSession(db, query);
+    : null;
 }

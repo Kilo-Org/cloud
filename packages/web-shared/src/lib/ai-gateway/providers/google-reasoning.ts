@@ -104,8 +104,7 @@ export function stripOpenRouterGeminiSignatureSuffixes(
 }
 
 export function applyGeminiReasoningRequestTransform(request: OpenRouterChatCompletionRequest) {
-  // The effort comes as `reasoning_effort` or in OpenRouter's `reasoning` object, which Kilo
-  // clients send and Gemini does not know.
+  // Client conflicts have already been resolved. A configured flat effort takes priority here.
   const reasoningEffort =
     request.reasoning_effort ??
     request.reasoning?.effort ??

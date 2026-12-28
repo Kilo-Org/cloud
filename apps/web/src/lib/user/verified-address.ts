@@ -12,28 +12,9 @@ import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address
 import {
   MAILBOX_OBSERVATION_WINDOW_MS,
   utsAuthMethodProofSchema,
+  type UtsAuthMethodProof,
 } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
 import { verifiedProviderEmail } from '@kilocode/web-shared/lib/user/verified-provider-email';
-
-/**
- * Whether the account holds a sign-in method that verified its primary
- * address. An explicitly linked method verifies only its own address, so a row
- * for a different address does not count. The comparison ignores case only:
- * `normalizeEmail` strips `+` aliases, which can name a different mailbox.
- *
- * An empty `providers` list is false. Callers that also accept an account with
- * no provider rows say so themselves.
- */
-export function hasVerifiedPrimaryAddress(
-  primaryEmail: string,
-  providers: readonly Pick<
-    typeof user_auth_provider.$inferSelect,
-    'provider' | 'email' | 'hosted_domain'
-  >[]
-): boolean {
-  const primary = getDeliveredEmailAddress(primaryEmail);
-  return providers.some(provider => verifiedProviderEmail(provider) === primary);
-}
 
 export type MailboxMethod = Pick<
   typeof user_auth_provider.$inferSelect,
@@ -85,6 +66,39 @@ function withdrawnByHandoff(
 }
 
 /**
+ * The parsed proof of a stored method, or null when it is not a complete, parseable observation
+ * of this exact method, withdrawn by a handoff receipt, non-production while serving production,
+ * or missing the provider-specific evidence it requires. WorkOS proofs carry no verified email;
+ * its domain authority is checked on the row.
+ */
+function trustedObservationProof(
+  method: MailboxMethod,
+  options: MailboxEnrollmentOptions
+): UtsAuthMethodProof | null {
+  const parsed = utsAuthMethodProofSchema.safeParse(method.uts_import_proof);
+  if (!parsed.success) return null;
+  const proof = parsed.data;
+  if (proof.provider !== method.provider) return null;
+  if (proof.providerAccountId !== method.provider_account_id) return null;
+  if (!subjectMatches(method, proof.subject)) return null;
+  if (withdrawnByHandoff(method, proof, options.handoffReceipts ?? [])) return null;
+  if (options.servingProduction && proof.sourceEnvironment !== 'production') return null;
+  if (method.provider === 'workos') {
+    return proof.verifiedEmail === null ? proof : null;
+  }
+  if (proof.verifiedEmail === null) return null;
+  const verified = getDeliveredEmailAddress(proof.verifiedEmail);
+  if (verified !== getDeliveredEmailAddress(method.email)) return null;
+  if (method.provider === 'google') {
+    const hasHostedDomain =
+      !!proof.googleHostedDomain &&
+      proof.googleHostedDomain !== hosted_domain_specials.non_workspace_google_account;
+    if (!googleEmailIsAuthoritative(verified, hasHostedDomain)) return null;
+  }
+  return proof;
+}
+
+/**
  * The delivered mailbox this method proves, or null when it proves none. A legacy row without a
  * proof keeps the provider semantics of `verifiedProviderEmail`. Any non-null observation must be
  * a complete, parseable proof of this exact method and address: a receipt-only observation,
@@ -95,29 +109,13 @@ function provenMethodEmail(
   method: MailboxMethod,
   options: MailboxEnrollmentOptions
 ): string | null {
-  const receipts = options.handoffReceipts ?? [];
   if (method.uts_import_proof === null) {
-    if (withdrawnByHandoff(method, null, receipts)) return null;
+    if (withdrawnByHandoff(method, null, options.handoffReceipts ?? [])) return null;
     return verifiedProviderEmail(method);
   }
-  const parsed = utsAuthMethodProofSchema.safeParse(method.uts_import_proof);
-  if (!parsed.success) return null;
-  const proof = parsed.data;
-  if (proof.provider !== method.provider) return null;
-  if (proof.providerAccountId !== method.provider_account_id) return null;
-  if (!subjectMatches(method, proof.subject)) return null;
-  if (proof.verifiedEmail === null) return null;
-  const verified = getDeliveredEmailAddress(proof.verifiedEmail);
-  if (verified !== getDeliveredEmailAddress(method.email)) return null;
-  if (withdrawnByHandoff(method, proof, receipts)) return null;
-  if (options.servingProduction && proof.sourceEnvironment !== 'production') return null;
-  if (method.provider === 'google') {
-    const hasHostedDomain =
-      !!proof.googleHostedDomain &&
-      proof.googleHostedDomain !== hosted_domain_specials.non_workspace_google_account;
-    if (!googleEmailIsAuthoritative(verified, hasHostedDomain)) return null;
-  }
-  return verified;
+  const proof = trustedObservationProof(method, options);
+  if (proof === null || proof.verifiedEmail === null) return null;
+  return getDeliveredEmailAddress(proof.verifiedEmail);
 }
 
 /**
@@ -131,6 +129,21 @@ export function hasProvenPrimaryAddress(
 ): boolean {
   const primary = getDeliveredEmailAddress(primaryEmail);
   return rows.some(method => provenMethodEmail(method, options) === primary);
+}
+
+/**
+ * Whether a stored method's mailbox proof observation is trusted. A legacy proofless method is
+ * trusted unless a handoff receipt withdraws it; any stored proof must pass every fail-closed
+ * check in `trustedObservationProof`.
+ */
+export function hasTrustedMethodObservation(
+  method: MailboxMethod,
+  options: MailboxEnrollmentOptions = {}
+): boolean {
+  if (method.uts_import_proof === null) {
+    return !withdrawnByHandoff(method, null, options.handoffReceipts ?? []);
+  }
+  return trustedObservationProof(method, options) !== null;
 }
 
 /**

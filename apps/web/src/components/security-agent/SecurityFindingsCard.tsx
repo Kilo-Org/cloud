@@ -16,6 +16,15 @@ import {
   Settings2,
   ShieldCheck,
 } from 'lucide-react';
+import {
+  isStatusImplyingOutcome,
+  OUTCOME_FILTERS,
+  SEVERITY_FILTERS,
+  SORT_OPTIONS,
+  type SecurityFindingSortBy,
+  type SecurityOutcomeFilter,
+  type SecuritySeverityFilter,
+} from '@kilocode/app-shared/security-agent';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -26,6 +35,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
+import type { SecurityFindingsSummary } from '@/lib/security-agent/core/types';
 import type { SecurityFindingWithRemediation } from '@/lib/security-agent/db/security-remediation';
 import { cn } from '@/lib/utils';
 import { RepositoryFilter } from './RepositoryFilter';
@@ -41,17 +51,6 @@ type Repository = {
   private: boolean;
 };
 
-type Stats = {
-  total: number;
-  critical: number;
-  high: number;
-  medium: number;
-  low: number;
-  open: number;
-  fixed: number;
-  ignored: number;
-};
-
 type FindingsViewState = {
   isSyncing: boolean;
   isLoading: boolean;
@@ -62,7 +61,7 @@ type FindingsViewState = {
 type SecurityFindingsCardProps = {
   findings: SecurityFindingWithRemediation[];
   repositories: Repository[];
-  stats: Stats;
+  stats: SecurityFindingsSummary;
   totalCount: number;
   page: number;
   pageSize: number;
@@ -100,19 +99,42 @@ type SecurityFindingsCardProps = {
   runningCount?: number;
   concurrencyLimit?: number;
   showSla?: boolean;
-  sortBy: 'severity_desc' | 'severity_asc' | 'sla_due_at_asc';
-  onSortByChange: (sortBy: 'severity_desc' | 'severity_asc' | 'sla_due_at_asc') => void;
+  sortBy: SecurityFindingSortBy;
+  onSortByChange: (sortBy: SecurityFindingSortBy) => void;
 };
 
-const STATUS_IMPLYING_OUTCOMES = new Set([
-  'exploitable',
-  'not_exploitable',
-  'safe_to_dismiss',
-  'needs_review',
-  'triage_complete',
-  'fixed',
-  'dismissed',
-]);
+const severityFilterLabels = {
+  all: 'All severities',
+  critical: 'Critical',
+  high: 'High',
+  medium: 'Medium',
+  low: 'Low',
+} satisfies Record<SecuritySeverityFilter, string>;
+
+const outcomeFilterLabels = {
+  all: 'All outcomes',
+  not_analyzed: 'Not analyzed',
+  analyzing: 'Analyzing',
+  failed: 'Analysis failed',
+  exploitable: 'Exploitable',
+  not_exploitable: 'Not exploitable',
+  safe_to_dismiss: 'Safe to dismiss',
+  needs_review: 'Needs review',
+  triage_complete: 'Triage complete',
+  fixed: 'Fixed',
+  dismissed: 'Dismissed',
+} satisfies Record<SecurityOutcomeFilter, string>;
+
+type SortOptionPresentation = {
+  label: string;
+  Icon?: typeof ArrowDown;
+};
+
+const sortOptionPresentation = {
+  severity_desc: { label: 'Severity', Icon: ArrowDown },
+  severity_asc: { label: 'Severity', Icon: ArrowUp },
+  sla_due_at_asc: { label: 'SLA due date', Icon: undefined },
+} satisfies Record<SecurityFindingSortBy, SortOptionPresentation>;
 
 const skeletonRowKeys = ['skeleton-1', 'skeleton-2', 'skeleton-3', 'skeleton-4', 'skeleton-5'];
 
@@ -161,7 +183,7 @@ export function SecurityFindingsCard({
       ...filters,
       status,
       outcomeFilter:
-        status && filters.outcomeFilter && STATUS_IMPLYING_OUTCOMES.has(filters.outcomeFilter)
+        status && filters.outcomeFilter && isStatusImplyingOutcome(filters.outcomeFilter)
           ? undefined
           : filters.outcomeFilter,
     });
@@ -172,8 +194,7 @@ export function SecurityFindingsCard({
     onFiltersChange({
       ...filters,
       outcomeFilter,
-      status:
-        outcomeFilter && STATUS_IMPLYING_OUTCOMES.has(outcomeFilter) ? undefined : filters.status,
+      status: outcomeFilter && isStatusImplyingOutcome(outcomeFilter) ? undefined : filters.status,
     });
   };
 
@@ -295,11 +316,11 @@ export function SecurityFindingsCard({
                 <SelectValue placeholder="Severity" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">All severities</SelectItem>
-                <SelectItem value="critical">Critical</SelectItem>
-                <SelectItem value="high">High</SelectItem>
-                <SelectItem value="medium">Medium</SelectItem>
-                <SelectItem value="low">Low</SelectItem>
+                {SEVERITY_FILTERS.map(severity => (
+                  <SelectItem key={severity} value={severity}>
+                    {severityFilterLabels[severity]}
+                  </SelectItem>
+                ))}
               </SelectContent>
             </Select>
           </SecurityAgentActionBarField>
@@ -313,16 +334,11 @@ export function SecurityFindingsCard({
                 <SelectValue placeholder="Outcome" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">All outcomes</SelectItem>
-                <SelectItem value="not_analyzed">Not analyzed</SelectItem>
-                <SelectItem value="failed">Analysis failed</SelectItem>
-                <SelectItem value="exploitable">Exploitable</SelectItem>
-                <SelectItem value="not_exploitable">Not exploitable</SelectItem>
-                <SelectItem value="safe_to_dismiss">Safe to dismiss</SelectItem>
-                <SelectItem value="needs_review">Needs review</SelectItem>
-                <SelectItem value="triage_complete">Triage complete</SelectItem>
-                <SelectItem value="fixed">Fixed</SelectItem>
-                <SelectItem value="dismissed">Dismissed</SelectItem>
+                {OUTCOME_FILTERS.map(outcome => (
+                  <SelectItem key={outcome} value={outcome}>
+                    {outcomeFilterLabels[outcome]}
+                  </SelectItem>
+                ))}
               </SelectContent>
             </Select>
           </SecurityAgentActionBarField>
@@ -334,17 +350,21 @@ export function SecurityFindingsCard({
                 <SelectValue placeholder="Sort findings" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="severity_desc">
-                  <span className="flex items-center gap-1.5">
-                    Severity <ArrowDown className="size-3" aria-hidden="true" />
-                  </span>
-                </SelectItem>
-                <SelectItem value="severity_asc">
-                  <span className="flex items-center gap-1.5">
-                    Severity <ArrowUp className="size-3" aria-hidden="true" />
-                  </span>
-                </SelectItem>
-                {showSla && <SelectItem value="sla_due_at_asc">SLA due date</SelectItem>}
+                {SORT_OPTIONS.map(option => {
+                  if (option === 'sla_due_at_asc' && !showSla) return null;
+                  const { label, Icon } = sortOptionPresentation[option];
+                  return (
+                    <SelectItem key={option} value={option}>
+                      {Icon ? (
+                        <span className="flex items-center gap-1.5">
+                          {label} <Icon className="size-3" aria-hidden="true" />
+                        </span>
+                      ) : (
+                        label
+                      )}
+                    </SelectItem>
+                  );
+                })}
               </SelectContent>
             </Select>
           </SecurityAgentActionBarField>

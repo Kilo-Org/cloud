@@ -2,7 +2,7 @@
 
 import { adminFetch } from '@/lib/admin/admin-fetch';
 
-import { useState, useCallback, useEffect, useMemo } from 'react';
+import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   Table,
@@ -13,17 +13,15 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
-import { ArrowUpDown, ArrowUp, ArrowDown } from 'lucide-react';
-import { UserTablePagination } from '../components/UserTablePagination';
+import { AdminTablePagination } from '../components/AdminTablePagination';
+import { SortableButton } from '../components/SortableButton';
 import { UserSearchInput } from '../components/UserSearchInput';
 import { UserAvatarLink } from '../components/UserAvatarLink';
-import type { SortConfig, SortableField } from '@/types/admin';
-import type { PageSize } from '@kilocode/web-shared/types/pagination';
+import { sortableFields, type SortConfig, type SortableField } from '@/types/admin';
 import {
-  DEFAULT_PAGE_SIZE,
-  MAX_PAGE_NUMBER,
-  PAGE_SIZE_OPTIONS,
+  parsePageNumber,
+  parsePageSize,
+  type PageSize,
 } from '@kilocode/web-shared/types/pagination';
 import { formatMicrodollars } from '@/lib/admin-utils';
 import { formatIsoDateTime_IsoOrderNoSeconds } from '@/lib/utils';
@@ -33,73 +31,98 @@ interface CreditCategoryUsersProps {
   creditCategoryKey: string;
 }
 
-function SortableButton({
-  field,
-  children,
-  sortConfig,
-  onSort,
-}: {
-  field: SortableField;
-  children: React.ReactNode;
-  sortConfig: SortConfig;
-  onSort: (field: SortableField) => void;
-}) {
-  const getSortIcon = (field: SortableField) => {
-    if (!sortConfig || sortConfig.field !== field) {
-      return <ArrowUpDown className="ml-2 h-4 w-4" />;
-    }
-    return sortConfig.direction === 'asc' ? (
-      <ArrowUp className="ml-2 h-4 w-4" />
-    ) : (
-      <ArrowDown className="ml-2 h-4 w-4" />
-    );
-  };
+type CreditCategoryUsersSortOrder = 'asc' | 'desc';
 
-  return (
-    <Button
-      variant="ghost"
-      size="sm"
-      onClick={() => onSort(field)}
-      className={`h-8 pr-2 pl-0 lg:pr-3 ${sortConfig?.field === field ? 'text-primary font-bold' : ''}`}
-    >
-      {children}
-      {getSortIcon(field)}
-    </Button>
-  );
+interface CreditCategoryUsersTableState {
+  page: number;
+  pageSize: PageSize;
+  search: string;
+  sortBy: SortableField;
+  sortOrder: CreditCategoryUsersSortOrder;
+}
+
+const DEFAULT_SORT_BY: SortableField = 'created_at';
+const DEFAULT_SORT_ORDER: CreditCategoryUsersSortOrder = 'desc';
+
+function isSortableField(value: string): value is SortableField {
+  return (sortableFields as readonly string[]).includes(value);
+}
+
+function parseTableState(searchParams: {
+  get(name: string): string | null;
+}): CreditCategoryUsersTableState {
+  const rawSortBy = searchParams.get('sortBy');
+  const rawSortOrder = searchParams.get('sortOrder');
+
+  return {
+    page: parsePageNumber(searchParams.get('page')),
+    pageSize: parsePageSize(searchParams.get('limit')),
+    search: searchParams.get('search') || '',
+    sortBy: rawSortBy && isSortableField(rawSortBy) ? rawSortBy : DEFAULT_SORT_BY,
+    sortOrder:
+      rawSortOrder === 'asc' || rawSortOrder === 'desc' ? rawSortOrder : DEFAULT_SORT_ORDER,
+  };
+}
+
+function toQueryParams(state: CreditCategoryUsersTableState): Record<string, string> {
+  return {
+    search: state.search,
+    page: state.page.toString(),
+    limit: state.pageSize.toString(),
+    sortBy: state.sortBy,
+    sortOrder: state.sortOrder,
+  };
 }
 
 export function CreditCategoryUsersTable({ creditCategoryKey }: CreditCategoryUsersProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const searchParamsString = searchParams.toString();
 
   const [data, setData] = useState<CreditCategoryUsersApiResponse>();
   const [isLoading, setIsLoading] = useState(true);
   const [isSearching, setIsSearching] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [tableStateOverride, setTableStateOverride] = useState<{
+    searchParamsString: string;
+    creditCategoryKey: string;
+    state: CreditCategoryUsersTableState;
+  } | null>(null);
 
-  const requestedPage = Number(searchParams.get('page') ?? '');
-  const currentPage =
-    Number.isInteger(requestedPage) && requestedPage > 0 && requestedPage <= MAX_PAGE_NUMBER
-      ? requestedPage
-      : 1;
-  const currentPageSize: PageSize =
-    PAGE_SIZE_OPTIONS.find(option => option === Number(searchParams.get('limit') ?? '')) ??
-    DEFAULT_PAGE_SIZE;
-  const currentSearch = searchParams.get('search') || '';
-  const currentSortBy = (searchParams.get('sortBy') || 'created_at') as SortableField;
-  const currentSortOrder = searchParams.get('sortOrder') || 'desc';
+  const parsedTableState = parseTableState(searchParams);
+  let activeTableStateOverride = tableStateOverride;
+  if (
+    tableStateOverride &&
+    (tableStateOverride.searchParamsString !== searchParamsString ||
+      tableStateOverride.creditCategoryKey !== creditCategoryKey)
+  ) {
+    // URL-driven navigation or a category change supersedes local interaction state.
+    activeTableStateOverride = null;
+    setTableStateOverride(null);
+  }
+
+  const tableState = activeTableStateOverride?.state ?? parsedTableState;
+  const tableStateRef = useRef(tableState);
+  tableStateRef.current = tableState;
+
+  const {
+    pageSize: currentPageSize,
+    search: currentSearch,
+    sortBy: currentSortBy,
+    sortOrder: currentSortOrder,
+  } = tableState;
 
   const sortConfig: SortConfig = useMemo(
     () => ({
       field: currentSortBy,
-      direction: currentSortOrder as 'asc' | 'desc',
+      direction: currentSortOrder,
     }),
     [currentSortBy, currentSortOrder]
   );
 
   const updateUrl = useCallback(
     (params: Record<string, string>) => {
-      const newSearchParams = new URLSearchParams(searchParams.toString());
+      const newSearchParams = new URLSearchParams(window.location.search);
 
       Object.entries(params).forEach(([key, value]) => {
         if (value) {
@@ -109,84 +132,53 @@ export function CreditCategoryUsersTable({ creditCategoryKey }: CreditCategoryUs
         }
       });
 
-      router.push(
-        `/admin/credit-categories/${encodeURIComponent(creditCategoryKey)}?${newSearchParams.toString()}`
-      );
-    },
-    [router, searchParams, creditCategoryKey]
-  );
-
-  const fetchData = useCallback(
-    async (params: Record<string, string>, isInitialLoad = false) => {
-      if (isInitialLoad) {
-        setIsLoading(true);
-      } else {
-        setIsSearching(true);
-      }
-      setError(null);
+      const queryString = newSearchParams.toString();
+      const nextUrl = `/admin/credit-categories/${encodeURIComponent(creditCategoryKey)}${queryString ? `?${queryString}` : ''}${window.location.hash}`;
 
       try {
-        const queryParams = new URLSearchParams(params);
-        const response = await adminFetch(
-          `/admin/api/credit-categories/${encodeURIComponent(creditCategoryKey)}?${queryParams.toString()}`
-        );
-
-        if (!response.ok) {
-          if (response.status === 404) {
-            throw new Error('Credit category not found: ' + creditCategoryKey);
-          }
-          throw new Error('Failed to fetch credit category details: ' + creditCategoryKey);
-        }
-
-        const newData: CreditCategoryUsersApiResponse = await response.json();
-        setData(newData);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'An error occurred');
-        console.error('Error fetching credit category details:', err);
-      } finally {
-        if (isInitialLoad) {
-          setIsLoading(false);
-        } else {
-          setIsSearching(false);
-        }
+        window.history.replaceState(window.history.state, '', nextUrl);
+      } catch {
+        // Restricted environments can reject history updates; table state still updates.
       }
     },
     [creditCategoryKey]
   );
 
-  const handleSearchChange = useCallback(
-    async (searchTerm: string) => {
-      const params = {
-        search: searchTerm,
-        page: '1', // Reset to first page when searching
-        limit: currentPageSize.toString(),
-        sortBy: currentSortBy,
-        sortOrder: currentSortOrder,
-      };
-
-      updateUrl(params);
-      await fetchData(params, false); // Not initial load, so use search loading
+  const applyTableState = useCallback(
+    (update: (state: CreditCategoryUsersTableState) => CreditCategoryUsersTableState) => {
+      const nextState = update(tableStateRef.current);
+      tableStateRef.current = nextState;
+      updateUrl(toQueryParams(nextState));
+      setTableStateOverride({
+        searchParamsString,
+        creditCategoryKey,
+        state: nextState,
+      });
     },
-    [currentPageSize, currentSortBy, currentSortOrder, updateUrl, fetchData]
+    [updateUrl, searchParamsString, creditCategoryKey]
+  );
+
+  const handleSearchChange = useCallback(
+    (searchTerm: string) => {
+      applyTableState(prev => ({
+        ...prev,
+        search: searchTerm,
+        page: 1, // Reset to first page when searching
+      }));
+    },
+    [applyTableState]
   );
 
   const handleSort = useCallback(
-    async (field: SortableField) => {
-      const newDirection =
-        sortConfig.field === field && sortConfig.direction === 'asc' ? 'desc' : 'asc';
-
-      const params = {
-        search: currentSearch,
-        page: '1', // Reset to first page when sorting
-        limit: currentPageSize.toString(),
+    (field: SortableField) => {
+      applyTableState(prev => ({
+        ...prev,
+        page: 1, // Reset to first page when sorting
         sortBy: field,
-        sortOrder: newDirection,
-      };
-
-      updateUrl(params);
-      await fetchData(params, false); // Not initial load, so use search loading
+        sortOrder: prev.sortBy === field && prev.sortOrder === 'asc' ? 'desc' : 'asc',
+      }));
     },
-    [sortConfig, currentPageSize, currentSearch, updateUrl, fetchData]
+    [applyTableState]
   );
 
   const handleRowClick = useCallback(
@@ -197,58 +189,77 @@ export function CreditCategoryUsersTable({ creditCategoryKey }: CreditCategoryUs
   );
 
   const handlePageChange = useCallback(
-    async (page: number) => {
-      const params = {
-        search: currentSearch,
-        page: page.toString(),
-        limit: currentPageSize.toString(),
-        sortBy: currentSortBy,
-        sortOrder: currentSortOrder,
-      };
-
-      updateUrl(params);
-      await fetchData(params, false);
+    (page: number) => {
+      applyTableState(prev => ({
+        ...prev,
+        page,
+      }));
     },
-    [currentPageSize, currentSearch, currentSortBy, currentSortOrder, updateUrl, fetchData]
+    [applyTableState]
   );
 
   const handlePageSizeChange = useCallback(
-    async (pageSize: PageSize) => {
-      const params = {
-        search: currentSearch,
-        page: '1',
-        limit: pageSize.toString(),
-        sortBy: currentSortBy,
-        sortOrder: currentSortOrder,
-      };
-
-      updateUrl(params);
-      await fetchData(params, false);
+    (pageSize: PageSize) => {
+      applyTableState(prev => ({
+        ...prev,
+        page: 1,
+        pageSize,
+      }));
     },
-    [currentSearch, currentSortBy, currentSortOrder, updateUrl, fetchData]
+    [applyTableState]
   );
 
+  const requestKey = new URLSearchParams(toQueryParams(tableState)).toString();
+
   useEffect(() => {
-    if (data === undefined && !error) {
-      const params = {
-        search: currentSearch,
-        page: currentPage.toString(),
-        limit: currentPageSize.toString(),
-        sortBy: currentSortBy,
-        sortOrder: currentSortOrder,
-      };
-      void fetchData(params, true);
-    }
-  }, [
-    data,
-    error,
-    currentPage,
-    currentPageSize,
-    currentSearch,
-    currentSortBy,
-    currentSortOrder,
-    fetchData,
-  ]);
+    let cancelled = false;
+
+    const load = async () => {
+      const isInitialLoad = data === undefined;
+      if (isInitialLoad) {
+        setIsLoading(true);
+        setIsSearching(false);
+      } else {
+        setIsSearching(true);
+      }
+      setError(null);
+
+      try {
+        const response = await adminFetch(
+          `/admin/api/credit-categories/${encodeURIComponent(creditCategoryKey)}?${requestKey}`
+        );
+
+        if (!response.ok) {
+          if (response.status === 404) {
+            throw new Error('Credit category not found: ' + creditCategoryKey);
+          }
+          throw new Error('Failed to fetch credit category details: ' + creditCategoryKey);
+        }
+
+        const newData: CreditCategoryUsersApiResponse = await response.json();
+        if (cancelled) return;
+        setData(newData);
+      } catch (err) {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : 'An error occurred');
+        console.error('Error fetching credit category details:', err);
+      } finally {
+        if (!cancelled) {
+          if (isInitialLoad) {
+            setIsLoading(false);
+          } else {
+            setIsSearching(false);
+          }
+        }
+      }
+    };
+
+    void load();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [creditCategoryKey, requestKey]);
 
   if (error) {
     return (
@@ -398,7 +409,7 @@ export function CreditCategoryUsersTable({ creditCategoryKey }: CreditCategoryUs
         </Table>
       </div>
 
-      <UserTablePagination
+      <AdminTablePagination
         pagination={data.pagination}
         pageSize={currentPageSize}
         onPageChange={handlePageChange}

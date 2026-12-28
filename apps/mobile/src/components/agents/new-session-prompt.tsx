@@ -22,6 +22,7 @@ import {
   type TextStyle,
   View,
 } from 'react-native';
+import { useAppLockStatus } from '@/lib/app-unlock-status-context';
 import { useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { textActionTargetClass, TOUCH_TARGET_DP } from '@/lib/a11y/tap-target';
 import { CornerDownLeft } from '@/components/ui/icons';
@@ -42,6 +43,7 @@ import { ChatToolbar } from '@/components/agents/chat-toolbar';
 import {
   NEW_SESSION_PROMPT_DEFAULT_LINES,
   NEW_SESSION_PROMPT_LINE_HEIGHT,
+  NEW_SESSION_PROMPT_VERTICAL_INSET,
   resolveNewSessionPromptHeight,
   shouldEnableComposerInputScroll,
 } from '@/components/agents/chat-composer-input-height';
@@ -84,17 +86,12 @@ import {
 const PROMPT_INPUT_FONT_SIZE = 16;
 const PROMPT_INPUT_ANDROID_HORIZONTAL_INSET = 24;
 /**
- * The input's `py-2` in dp: NativeWind's native rem is 14, so the utility is
- * 7, which the design-gate dump reports as `paddingBlock: 7`.
- */
-const PROMPT_INPUT_VERTICAL_INSET = 7;
-/**
  * Where a scrolled field cuts its topmost line, from the field's top. Android's
  * EditText clips scrolled text at its padding, so the cut is at the text box.
  * The iOS text view draws scrolled text through its padding and clips at its
  * own bounds, so the cut is at the field's top edge.
  */
-const PROMPT_TOP_CLIP_EDGE = Platform.OS === 'ios' ? 0 : PROMPT_INPUT_VERTICAL_INSET;
+const PROMPT_TOP_CLIP_EDGE = Platform.OS === 'ios' ? 0 : NEW_SESSION_PROMPT_VERTICAL_INSET;
 /** A sub-pixel scroll is not a hidden line above the field. */
 const PROMPT_SCROLLED_THRESHOLD = 0.5;
 const PROMPT_INPUT_MAX_CHARS = CLOUD_AGENT_PROMPT_MAX_LENGTH;
@@ -204,11 +201,17 @@ export function NewSessionPrompt({
   isCloneEntry = false,
   autoFocusOnMount = true,
 }: Readonly<NewSessionPromptComponentProps>) {
-  // The input never takes focus for a share payload, whatever the host decides:
-  // the payload prefills the composer, and raising the keyboard on arrival hides
-  // the attachment strip and Start. The veto stays here so a host that keeps the
-  // prop's default cannot lose it.
-  const takesFocusOnMount = autoFocusOnMount && (shareId === undefined || shareId === '');
+  const appLockStatus = useAppLockStatus();
+  const appUnlocked = appLockStatus === 'unlocked';
+  // Arrival focus is decided once the lock preference resolves: a share prefill
+  // populates the composer and keeps the field idle, and unlocking later never
+  // raises the keyboard again. The decision stays latched so a lock transition
+  // cannot turn the arrival grant back on. The host's grant is not latched
+  // while it is still false: it depends on data that may load after the lock
+  // preference resolves, and the field may still take focus once when the host
+  // allows it.
+  const shareFocusVetoed = shareId !== undefined && shareId !== '';
+  const arrivalFocusSettledRef = useRef(false);
   const colors = useThemeColors();
   const { t } = useTranslation();
   const accessoryId = useId();
@@ -225,6 +228,22 @@ export function NewSessionPrompt({
   );
   const promptRef = useRef(initialPrompt ?? '');
   const promptInputRef = useRef<TextInput>(null);
+  useEffect(() => {
+    if (!appUnlocked) {
+      promptInputRef.current?.blur();
+    }
+    if (appLockStatus === 'preference-loading' || arrivalFocusSettledRef.current) {
+      return;
+    }
+    if (appLockStatus === 'locked' || shareFocusVetoed) {
+      arrivalFocusSettledRef.current = true;
+      return;
+    }
+    if (autoFocusOnMount) {
+      arrivalFocusSettledRef.current = true;
+      promptInputRef.current?.focus();
+    }
+  }, [appLockStatus, appUnlocked, autoFocusOnMount, shareFocusVetoed]);
   // Last caret the input reported. Paste inserts here so the button behaves
   // like the platform paste.
   const promptSelectionRef = useRef<ComposerSelection | null>(null);
@@ -236,9 +255,6 @@ export function NewSessionPrompt({
   const voiceBaseDraftRef = useRef('');
   const voiceBaseSelectionRef = useRef<VoiceInputSelection | null>(null);
   const voiceExpectedDraftRef = useRef('');
-  // RN 0.86 exposes no IME composition event, so this stays false; the draft
-  // divergence above is what aborts dictation when an IME session edits text.
-  const isComposingRef = useRef(false);
   const abortVoiceInputRef = useRef<(() => Promise<boolean>) | null>(null);
   const promptLineHeight = NEW_SESSION_PROMPT_LINE_HEIGHT * fontScale;
   // The band's extra reach past the hidden part, in points at this font scale.
@@ -297,14 +313,14 @@ export function NewSessionPrompt({
   // gradient is state.
   const promptScrollOffset = useSharedValue(0);
   const [promptFaded, setPromptFaded] = useState(false);
-  // The first line box starts `PROMPT_INPUT_VERTICAL_INSET` below the content's
-  // top, so the offset into the cut line is measured from the clip edge: on iOS
-  // the field scrolls through the padding before it cuts any text.
+  // The first line box starts `NEW_SESSION_PROMPT_VERTICAL_INSET` below the
+  // content's top, so the offset into the cut line is measured from the clip
+  // edge: on iOS the field scrolls through the padding before it cuts any text.
   const promptTopFadeStyle = useAnimatedStyle(() => ({
     height: resolveComposerEdgeFadeHeight({
       clipEdgeOffset: Math.max(
         0,
-        promptScrollOffset.value - (PROMPT_INPUT_VERTICAL_INSET - PROMPT_TOP_CLIP_EDGE)
+        promptScrollOffset.value - (NEW_SESSION_PROMPT_VERTICAL_INSET - PROMPT_TOP_CLIP_EDGE)
       ),
       edge: 'top',
       lineHeight: promptLineHeight,
@@ -328,7 +344,7 @@ export function NewSessionPrompt({
       resolvePromptRenderedHeight(closedPromptHeight, promptHeight, keyboardProgress.value);
     return {
       height: resolveComposerEdgeFadeHeight({
-        clipEdgeOffset: Math.max(0, clipEdge - PROMPT_INPUT_VERTICAL_INSET),
+        clipEdgeOffset: Math.max(0, clipEdge - NEW_SESSION_PROMPT_VERTICAL_INSET),
         edge: 'bottom',
         lineHeight: promptLineHeight,
         ramp: promptEdgeFadeRamp,
@@ -403,14 +419,13 @@ export function NewSessionPrompt({
         currentDraft: promptRef.current,
         expectedDraft: voiceExpectedDraftRef.current,
         mergedDraft: draft,
-        isComposing: isComposingRef.current,
         input: promptInputRef.current,
         maxLength: PROMPT_INPUT_MAX_CHARS,
         onChangeText: handlePromptChange,
       });
       if (result.kind === 'aborted') {
-        // The user edited the live speech range or an IME session is composing:
-        // keep their text, stop recognition, and announce the stop once.
+        // The user edited the live speech range: keep their text, stop
+        // recognition, and announce the stop once.
         AccessibilityInfo.announceForAccessibility(t('voiceInput.listeningStopped'));
         void abortVoiceInputRef.current?.();
         return;
@@ -647,12 +662,6 @@ export function NewSessionPrompt({
               // framework suggestion popup off — it crashes against rewritten
               // text (see REWRITTEN_INPUT_AUTO_CORRECT).
               autoCorrect={REWRITTEN_INPUT_AUTO_CORRECT}
-              // Focus on arrival only when the form has nothing left to configure
-              // (the host resolves this) and no share payload prefills it: the
-              // keyboard it raises would otherwise shrink the frame past the
-              // repository, Environment and Advanced sections the session still
-              // needs before it can start.
-              autoFocus={takesFocusOnMount}
               // Android's IME swaps the app for its full-screen extract editor in a
               // landscape window; IME_FLAG_NO_FULLSCREEN keeps the field in place.
               disableFullscreenUI

@@ -274,6 +274,60 @@ describe('tab debugger helpers', () => {
     ]);
   });
 
+  it('verifies the frame origin before creating an isolated world when an expected origin is given', async () => {
+    const calls: string[] = [];
+    const responses = new Map<string, Record<string, unknown>>([
+      [
+        'Page.getFrameTree',
+        { frameTree: { frame: { id: 'main', url: 'https://other.example/' } } },
+      ],
+      ['Runtime.evaluate', { result: { type: 'number', value: 7 } }],
+    ]);
+    const send = (method: string) => {
+      calls.push(method);
+
+      return Promise.resolve(responses.get(method));
+    };
+
+    await expect(
+      evaluateTabCode({ code: 'return 7;', expectedOrigin: 'https://example.com', send })
+    ).resolves.toStrictEqual({
+      error: 'Origin mismatch: expected https://example.com, got https://other.example.',
+      ok: false,
+    });
+    expect(calls).toStrictEqual(['Page.getFrameTree']);
+  });
+
+  it('guards Chrome eval with a live location origin check when an expected origin is given', async () => {
+    const calls: {
+      readonly method: string;
+      readonly params: Record<string, unknown> | undefined;
+    }[] = [];
+    const responses = new Map<string, Record<string, unknown>>([
+      ['Page.createIsolatedWorld', { executionContextId: 17 }],
+      [
+        'Page.getFrameTree',
+        { frameTree: { frame: { id: 'main', url: 'https://example.com/page' } } },
+      ],
+      ['Runtime.evaluate', { result: { type: 'number', value: 7 } }],
+    ]);
+    const send = (method: string, params?: Record<string, unknown>) => {
+      calls.push({ method, params });
+
+      return Promise.resolve(responses.get(method));
+    };
+
+    await expect(
+      evaluateTabCode({ code: 'return 7;', expectedOrigin: 'https://example.com/', send })
+    ).resolves.toStrictEqual({ ok: true, value: 7 });
+    const evaluateCall = calls.find(call => call.method === 'Runtime.evaluate');
+    const expression = evaluateCall?.params?.['expression'];
+
+    expect(expression).toBeTypeOf('string');
+    expect(expression).toContain('location.origin');
+    expect(expression).toContain('return await (async () => { return 7; })();');
+  });
+
   it('fails closed when the top-level frame cannot be resolved', async () => {
     const methods: string[] = [];
     const send = (method: string) => {
@@ -450,6 +504,61 @@ describe('tab debugger helpers', () => {
       })
     ).resolves.toStrictEqual({
       error: 'Page evaluation failed: missingValue is not defined',
+      ok: false,
+    });
+  });
+
+  it('fails a guarded scripting eval closed when the page origin does not match', async () => {
+    // eslint-disable-next-line typescript-eslint/no-unsafe-type-assertion -- the test reads a page global by name
+    const scope = globalThis as unknown as Record<string, unknown>;
+    scope['__kiloOriginMismatchExecuted'] = false;
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: async details => [{ result: await details.func(...details.args) }],
+    };
+
+    await expect(
+      evalInTabWithScripting({
+        code: 'globalThis.__kiloOriginMismatchExecuted = true; return 1;',
+        expectedOrigin: 'https://expected.example',
+        scriptingApi,
+        tabId: 7,
+      })
+    ).resolves.toMatchObject({
+      error: expect.stringContaining('Origin mismatch') as unknown,
+      ok: false,
+    });
+    expect(scope['__kiloOriginMismatchExecuted']).toBe(false);
+  });
+
+  it('runs a guarded scripting eval when the document origin matches', async () => {
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: async details => [{ result: await details.func(...details.args) }],
+    };
+
+    await expect(
+      evalInTabWithScripting({
+        code: 'return 42;',
+        expectedOrigin: document.location.origin,
+        scriptingApi,
+        tabId: 7,
+      })
+    ).resolves.toStrictEqual({ ok: true, value: 42 });
+  });
+
+  it('fails a guarded scripting eval closed when the page script returns no result', async () => {
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: () => [{ result: undefined }],
+    };
+
+    await expect(
+      evalInTabWithScripting({
+        code: 'return 42;',
+        expectedOrigin: 'https://example.com',
+        scriptingApi,
+        tabId: 7,
+      })
+    ).resolves.toStrictEqual({
+      error: 'Page evaluation failed: the page returned no result.',
       ok: false,
     });
   });
@@ -1257,6 +1366,19 @@ describe('tab debugger helpers', () => {
         toolName: 'missing',
       })
     ).resolves.toStrictEqual({ error: 'WebMCP tool execution failed: Tool not found', ok: false });
+  });
+
+  it('requires a non-empty expectedOrigin on eval tab requests', () => {
+    const base = {
+      caller: { kind: 'workflow', runId: 'run-1' },
+      code: 'return 1;',
+      tabId: 7,
+      type: 'kilo.tabs.eval',
+    };
+
+    expect(isTabDebuggerRequest({ ...base, expectedOrigin: 'https://example.com' })).toBe(true);
+    expect(isTabDebuggerRequest(base)).toBe(false);
+    expect(isTabDebuggerRequest({ ...base, expectedOrigin: '' })).toBe(false);
   });
 
   it('accepts the WebMCP discover and execute request shapes', () => {

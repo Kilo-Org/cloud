@@ -7,16 +7,16 @@ import type { ScopedUtsBrowserSession } from '@kilocode/web-shared/lib/user/serv
 import { isAppShellPath } from './shell-paths';
 
 /**
- * Two minutes is long enough for the app to hand the URL to the in-app browser
- * immediately after minting it, and short enough that a leaked URL is worthless
- * by the time anyone could use it.
+ * Two minutes is long enough for the browser-start route to mint the token and
+ * redirect to the hand-off route, which consumes it immediately, and short
+ * enough that a leaked URL is worthless by the time anyone could use it.
  */
 export const APP_SHELL_HANDOFF_TTL_SECONDS = 120;
 
 /**
- * Mints the one-time token the native app puts in the hand-off URL. The target
- * path is stored with the token, so the consuming request cannot choose where
- * the shell opens.
+ * Mints the one-time token the browser-start route redirects to the hand-off
+ * URL with. The target path is stored with the token, so the consuming request
+ * cannot choose where the shell opens.
  *
  * The row records the account's web-session pepper, read from the primary in
  * the inserting statement; a request's user row may come from a replica that
@@ -58,6 +58,11 @@ export type ConsumedAppShellHandoff = {
   utsSessionId: string;
 };
 
+/** Rows one hand-off token delete statement removes at most. */
+export const APP_SHELL_HANDOFF_TOKEN_CLEANUP_BATCH_SIZE = 1_000;
+/** Delete statements one hand-off token cleanup run issues at most. */
+export const APP_SHELL_HANDOFF_TOKEN_CLEANUP_MAX_BATCHES = 10;
+
 /**
  * Deletes the hand-off rows no request can use again: ones a browser already
  * consumed, and ones whose two-minute window has passed. The mint-then-consume
@@ -66,13 +71,23 @@ export type ConsumedAppShellHandoff = {
  * would only serve an audit the token digest cannot support.
  */
 export async function cleanupExpiredAppShellHandoffTokens(): Promise<number> {
-  const result = await db
-    .delete(app_shell_handoff_tokens)
-    .where(
-      sql`${app_shell_handoff_tokens.expires_at} <= NOW() OR ${app_shell_handoff_tokens.consumed_at} IS NOT NULL`
-    );
-
-  return result.rowCount ?? 0;
+  let deleted = 0;
+  for (let batch = 0; batch < APP_SHELL_HANDOFF_TOKEN_CLEANUP_MAX_BATCHES; batch += 1) {
+    const result = await db.execute(sql`
+      DELETE FROM ${app_shell_handoff_tokens}
+      WHERE id = ANY (ARRAY(
+        SELECT id FROM ${app_shell_handoff_tokens}
+        WHERE expires_at <= NOW() OR consumed_at IS NOT NULL
+        ORDER BY expires_at ASC
+        LIMIT ${APP_SHELL_HANDOFF_TOKEN_CLEANUP_BATCH_SIZE}
+        FOR UPDATE SKIP LOCKED
+      ))
+    `);
+    const batchDeleted = result.rowCount ?? 0;
+    deleted += batchDeleted;
+    if (batchDeleted < APP_SHELL_HANDOFF_TOKEN_CLEANUP_BATCH_SIZE) break;
+  }
+  return deleted;
 }
 
 function tokenHash(token: string): string {

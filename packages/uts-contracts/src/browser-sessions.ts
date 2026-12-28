@@ -1,13 +1,26 @@
-import { STS_SECRET_CRUD_APPROVE } from '@kilocode/sts-contracts/service-names';
+import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
+import {
+  InternalReadProxyMintBindingTargetSchema,
+  type InternalReadProxyMintBindingTarget,
+} from '@kilocode/sts-contracts';
+import { EdDsaPublicJwkSchema, Es384PublicJwkSchema } from '@kilocode/sts-contracts/assertion-keys';
+import {
+  APPROVER_STEP_UP_MAX_AGE_SECONDS,
+  SECRET_CRUD_EXECUTE_WRITE_ACTION,
+  SECRET_CRUD_VALUE_SHA256_PATTERN,
+  STS_SECRET_CRUD,
+  STS_SECRET_CRUD_APPROVE,
+} from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { UTS_MAX_TOKENS_PER_CALL, UtsScopeSchema } from './token';
-import { IssuedTokenSchema } from './oauth';
+import { IssuedTokenSchema, UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER } from './oauth';
 import { TicketResponseSchema } from './signin';
+import { SubjectSchema } from './subjects';
 
 /**
  * The web BFF's browser-session API (design 5.1, 5.3 and 5.5). The BFF is the confidential
  * first-party client `kilo-web`: every call authenticates with a private-key JWT (RFC 7523,
- * `private_key_jwt`) signed with Ed25519 under one of the at most two public keys in the UTS var
+ * `private_key_jwt`) signed with Ed25519 or P-384 under one of up to two keys in the UTS var
  * `KILO_WEB_CLIENT_JWKS`, and names the browser session by the opaque `session_handle` the code
  * exchange returned. The app keeps the handle in an HTTP-only cookie; UTS keeps only its SHA-256.
  * A stolen handle is useless without the client key, and the key is useless without a handle.
@@ -18,6 +31,11 @@ import { TicketResponseSchema } from './signin';
  * it lives at most 300 seconds and its `jti` is accepted once.
  * Every response is `Cache-Control: no-store`. Errors use the RFC 6749 JSON shape, and only 429
  * and 503 carry `Retry-After`; a client retries only those.
+ *
+ * A live session whose active account a prepared authority hold masks answers HTTP 503 with
+ * error `account_held` and `Retry-After`. The hold is temporary: a retry after it aborts succeeds
+ * with a fresh client assertion (new `jti`), so clients keep the session handle and retry rather
+ * than treating the session as ended.
  */
 
 /** `POST <issuer>/account/browser-sessions/read`: the live session a handle names. */
@@ -28,7 +46,10 @@ export const UTS_BROWSER_SESSION_READ_PATH = '/account/browser-sessions/read';
  * that organization (design 5.8); a scope that needs the `org` claim requires it. UTS mints it only
  * while the session's subject is an active member there, in a role the scope allows, whose sign-in
  * meets the organization's SSO rule, all read in the minting statement; otherwise 403
- * `access_denied`. The token's `sub` is always the session's subject.
+ * `access_denied`. The token's `sub` is always the session's subject. An optional JSON-encoded
+ * `inherited_membership` (`BrowserInheritedMembership`) is accepted only with `org` on an
+ * organization resource scope for the `kilo-web` BFF; the live membership, role and SSO checks
+ * still decide, and the issuance audit records the inherited source.
  */
 export const UTS_BROWSER_SESSION_TOKEN_PATH = '/account/browser-sessions/token';
 /**
@@ -45,11 +66,51 @@ export const UTS_BROWSER_SESSION_DEADLINE_PARAM = 'include_session_deadline';
 /** The single-use secret-CRUD confirmation code a browser-session mint redeems. */
 export const UTS_BROWSER_CONFIRMATION_CODE_PARAM = 'confirmation_code';
 
-/** An effective membership in the organization named by the form's `org` field. */
+/** The signing-key kid a `uts:keys.revoke-kid` browser-session mint binds to. */
+export const UTS_BROWSER_REVOKE_KID_PARAM = 'revoke_kid';
+
+/**
+ * The credential-recovery clear target a `uts:recovery.clear` browser-session mint binds to: one
+ * subject and one operation id, JSON-encoded in the `recovery_clear` form field.
+ */
+export const UTS_BROWSER_RECOVERY_CLEAR_PARAM = 'recovery_clear';
+export const BrowserRecoveryClearTargetSchema = z.strictObject({
+  subject: SubjectSchema.refine(value => value.trim() === value, 'subject must be trimmed'),
+  operation_id: z.uuid(),
+});
+export type BrowserRecoveryClearTarget = z.infer<typeof BrowserRecoveryClearTargetSchema>;
+
+/**
+ * The production blind-write target a `sts:secret-crud` browser-session mint binds to: one
+ * request id and the lowercase hex SHA-256 digest of the secret value, JSON-encoded in the
+ * `secret_crud_write` form field.
+ */
+export const UTS_BROWSER_SECRET_CRUD_WRITE_PARAM = 'secret_crud_write';
+export const BrowserSecretCrudWriteTargetSchema = z.strictObject({
+  request_id: z.uuid(),
+  value_sha256: z.string().regex(SECRET_CRUD_VALUE_SHA256_PATTERN),
+});
+export type BrowserSecretCrudWriteTarget = z.infer<typeof BrowserSecretCrudWriteTargetSchema>;
+
+/**
+ * The internal-read-proxy mint target an `internal-read-proxy:staff.manage` browser-session mint
+ * binds to: service, TTL days, and canonical SHA-256 hex digest of the mint parameters, JSON-
+ * encoded in the `read_proxy_mint` form field.
+ */
+export const UTS_BROWSER_READ_PROXY_MINT_PARAM = 'read_proxy_mint';
+export const BrowserReadProxyMintTargetSchema = InternalReadProxyMintBindingTargetSchema;
+export type BrowserReadProxyMintTarget = InternalReadProxyMintBindingTarget;
+
+/**
+ * An effective membership in the organization named by the form's `org` field. The value is a
+ * JSON-encoded `BrowserInheritedMembership`, accepted only with `org` on an organization resource
+ * scope for the `kilo-web` BFF; the live membership, role and SSO proof still decide and the
+ * issuance audit records the inherited source.
+ */
 export const UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM = 'inherited_membership';
 export const BrowserInheritedMembershipSchema = z.strictObject({
   source: z.literal('inherited'),
-  role: z.enum(['owner', 'admin']),
+  role: z.enum(ORGANIZATION_MANAGE_ROLES),
 });
 export type BrowserInheritedMembership = z.infer<typeof BrowserInheritedMembershipSchema>;
 
@@ -63,11 +124,13 @@ export type BrowserInheritedMembership = z.infer<typeof BrowserInheritedMembersh
  * decision and the STS-issued single-use nonce.
  */
 export const UTS_BROWSER_DECISION_BINDING_PARAM = 'decision_binding';
+export const STS_SECRET_CRUD_SCOPE = STS_SECRET_CRUD.scope;
 export const STS_SECRET_CRUD_APPROVE_SCOPE = STS_SECRET_CRUD_APPROVE.scope;
+export { SECRET_CRUD_EXECUTE_WRITE_ACTION };
 /** The recent-sign-in window of the Tier B credential gate. */
 export const UTS_BROWSER_REAUTH_MAX_AGE_SECONDS = 600;
 /** The staff-mint step-up window: a passkey proof this recent, bound to the staff purpose. */
-export const UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS = 600;
+export const UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS = APPROVER_STEP_UP_MAX_AGE_SECONDS;
 /** Design 5.3: a browser session's idle lifetime. */
 export const UTS_BROWSER_SESSION_IDLE_SECONDS = 14 * 24 * 60 * 60;
 /** Design 5.3: a browser session's absolute lifetime, and its cookie's. */
@@ -101,7 +164,7 @@ export const UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER = 'x-uts-end-all-replay
 export const UTS_DEVICE_REVOKE_PATH = '/account/devices/revoke';
 
 /** RFC 7523 section 2.2: the `client_assertion_type` of a private-key JWT. */
-export const UTS_CLIENT_ASSERTION_TYPE = 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer';
+export const UTS_CLIENT_ASSERTION_TYPE = UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER;
 
 /** A `kilo-web` key id: the prefix and the RFC 7638 SHA-256 thumbprint of the public key. */
 export const KILO_WEB_KID_PREFIX = 'kilo-web-';
@@ -132,15 +195,16 @@ export function hasInteractiveBrowserSignIn(amr: readonly string[] | undefined):
 
 const Base64urlKey = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 
-/** One public half of a `kilo-web` signing key, as `KILO_WEB_CLIENT_JWKS` lists it. */
-export const KiloWebPublicJwkSchema = z.strictObject({
-  kty: z.literal('OKP'),
-  crv: z.literal('Ed25519'),
-  alg: z.literal('EdDSA'),
+const webKeyMetadata = {
   use: z.literal('sig'),
   kid: z.string().regex(/^kilo-web-[A-Za-z0-9_-]{43}$/),
-  x: Base64urlKey,
-});
+};
+
+/** One public half of a `kilo-web` signing key, as `KILO_WEB_CLIENT_JWKS` lists it. */
+export const KiloWebPublicJwkSchema = z.discriminatedUnion('alg', [
+  EdDsaPublicJwkSchema.extend(webKeyMetadata),
+  Es384PublicJwkSchema.extend(webKeyMetadata),
+]);
 
 /** The value of the UTS var `KILO_WEB_CLIENT_JWKS`: one or two public keys, distinct kids. */
 export const KiloWebClientJwksSchema = z
@@ -192,7 +256,9 @@ const SSO_RULE = 'sso_connection and sso_organization appear only when amr inclu
  * The `kilo-web` code exchange's answer: the token response (no refresh members; `issued_tokens`
  * lists every token and the RFC 6749 members describe the first) plus the browser session. A retry
  * with the same code, redirect URI and PKCE verifier inside the code's lifetime gets the same
- * `session_id` and `session_handle` and new access tokens.
+ * `session_id` and `session_handle` and new access tokens. A prepared authority hold that masks the
+ * account answers 503 `account_held` with `Retry-After` without consuming the code, so the same
+ * callback completes once the hold aborts.
  */
 export const BrowserSessionGrantSchema = z
   .strictObject({
@@ -204,7 +270,11 @@ export const BrowserSessionGrantSchema = z
     session_handle: SessionHandleSchema,
     ...SessionShape,
   })
-  .refine(ssoOnlyWithSso, SSO_RULE);
+  .refine(ssoOnlyWithSso, SSO_RULE)
+  .refine(
+    grant => grant.issued_tokens.every(token => token.token_type === grant.token_type),
+    'browser session issued tokens must match the Bearer token_type'
+  );
 
 /** `read` (200): only a live session; any other handle answers 401 `invalid_session`. */
 export const BrowserSessionReadSchema = z
@@ -262,12 +332,23 @@ const APP_RETURN_PATH_MAX_LENGTH = 512;
 /**
  * One `/`, then unencoded RFC 3986 path characters not starting with `/`, then an optional query
  * whose every `%` starts a valid escape. A backslash, `//`, a fragment, whitespace and a `%` in
- * the path are refused rather than decoded.
+ * the path are refused rather than decoded. This pattern does not enforce the separate
+ * dot-segment and reserved `/api` namespace rules; `utsAppReturnPath` checks those explicitly.
  */
 const APP_RETURN_PATH_PATTERN =
   /^\/(?:[\w\-.~!$&'()*+,;=:@][\w\-.~!$&'()*+,;=:@/]*)?(?:\?(?:[\w\-.~!$&'()*+,;=:@/?]|%[0-9A-Fa-f]{2})*)?$/;
 
-/** `candidate` when it is a canonical relative page path on the app origin, else null. */
+/**
+ * `candidate` when it is a canonical relative page path on the app origin, else null.
+ *
+ * Beyond the `APP_RETURN_PATH_PATTERN` character-set rules, this validator enforces three
+ * security invariants:
+ * - Rejects `.` and `..` path segments.
+ * - Rejects the reserved `/api` namespace (`/api` and every path under `/api/`), compared
+ *   case-insensitively.
+ * - Requires the candidate to round-trip canonically through `URL` on the app origin, rejecting
+ *   anything whose parsed pathname and search differ from the input.
+ */
 export function utsAppReturnPath(candidate: string): string | null {
   if (candidate.length > APP_RETURN_PATH_MAX_LENGTH || !APP_RETURN_PATH_PATTERN.test(candidate)) {
     return null;

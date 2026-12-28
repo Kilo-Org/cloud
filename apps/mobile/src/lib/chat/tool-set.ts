@@ -24,9 +24,6 @@ import { WEB_SEARCH_TOOL_NAME, webSearchTool } from './web-search';
  * than applied.
  */
 
-/** The one tool every chat has: the clock. */
-const BASE_TOOL_NAME = 'time';
-
 /** The names the settings tools are called by. Fixed: they are part of the cached prefix. */
 const SETTINGS_LIST_TOOL = 'settings_list';
 const SETTINGS_SET_TOOL = 'settings_set';
@@ -67,7 +64,9 @@ export function deviceZone(): string | undefined {
 /** The tools every chat is opened with, in the order the model sees them. */
 function baseTools(): readonly Tool[] {
   const zone = deviceZone();
-  return [timeTool(zone === undefined ? undefined : { zone })];
+  const name = timeTool().definition.name;
+  const options = zone === undefined ? { name } : { name, zone };
+  return [timeTool(options)];
 }
 
 /**
@@ -95,7 +94,7 @@ function settingsToolsFor(organizationId?: string): readonly Tool[] {
  */
 export function toolNamesFor(input: ChatToolSetInput): readonly string[] {
   return [
-    BASE_TOOL_NAME,
+    timeTool().definition.name,
     ...(input.webSearchEnabled ? [WEB_SEARCH_TOOL_NAME] : []),
     ...(input.settingsEnabled ? SETTINGS_TOOL_NAMES : []),
     ...(input.kiloEnabled ? input.kiloNames : []),

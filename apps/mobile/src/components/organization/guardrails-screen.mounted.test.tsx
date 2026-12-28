@@ -9,7 +9,7 @@
 // each gets its own case here.
 
 import { i18n } from '@/i18n';
-import { createElement, type ReactNode } from 'react';
+import { createElement, type ReactNode, useState } from 'react';
 import { act } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -46,15 +46,25 @@ const membership = vi.hoisted(() => ({
   refetch: vi.fn<() => void>(),
 }));
 
+const query = vi.hoisted(() => ({
+  data: null as Record<string, unknown> | null,
+  isPending: false,
+  isError: false,
+  isFetching: false,
+  refetch: vi.fn<() => void>(),
+}));
+const formMounts = vi.hoisted(() => ({ count: 0 }));
+
 const router = vi.hoisted(() => ({ back: vi.fn(), push: vi.fn(), replace: vi.fn() }));
 const openExternal = vi.hoisted(() => vi.fn());
 
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
+  isMoneyRole: () => true,
   useOrgBoundary: () => boundary,
   useOrgWithMembers: () => membership,
 }));
 vi.mock('@/lib/hooks/use-org-settings-queries', () => ({
-  useOrgGuardrails: () => ({ isPending: false, isError: false, data: null }),
+  useOrgGuardrails: () => query,
   useSaveOrgGuardrails: () => ({ mutateAsync: vi.fn() }),
 }));
 vi.mock('expo-router', () => ({ useRouter: () => router }));
@@ -108,6 +118,18 @@ vi.mock('@/components/organization/permission-denied', () => ({
 vi.mock('@/components/organization/guardrails-input-section', () => ({
   InputGuardrailsSection: 'InputGuardrailsSection',
 }));
+vi.mock('@/components/organization/guardrails-form', async () => {
+  const { createElement: h, useState: useMountState } = await import('react');
+  return {
+    GuardrailsForm: (props: { organizationId: string }) => {
+      const [instance] = useMountState(() => {
+        formMounts.count += 1;
+        return formMounts.count;
+      });
+      return h('GuardrailsFormMock', null, `${props.organizationId}:${instance}`);
+    },
+  };
+});
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
 vi.mock('@/components/screen-header', () => ({
   ScreenHeader: (props: { title?: string; subtitle?: string }) =>
@@ -155,8 +177,23 @@ beforeEach(() => {
   boundary.isResolving = false;
   membership.data = null;
   membership.isError = false;
+  query.data = null;
+  query.isPending = false;
+  query.isError = false;
+  query.isFetching = false;
+  formMounts.count = 0;
   openExternal.mockReset();
 });
+
+let rerenderScreen: () => void = () => undefined;
+
+function ScreenHarness() {
+  const [, setTick] = useState(0);
+  rerenderScreen = () => {
+    setTick(tick => tick + 1);
+  };
+  return createElement(OrganizationGuardrailsScreen);
+}
 
 describe('OrganizationGuardrailsScreen not-enabled state', () => {
   it('gives the EmptyState its own heading instead of repeating the header title', async () => {
@@ -211,6 +248,32 @@ describe('OrganizationGuardrailsScreen not-enabled state', () => {
     expect(openExternal).toHaveBeenCalledWith(`mailto:${SUPPORT_EMAIL}`, {
       label: EXPECTED_ACTION,
     });
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('remounts the guardrails form when the organization changes', async () => {
+    membership.data = { settings: { kilo_encrypt: true } };
+    query.data = {};
+
+    const { renderer } = await renderWithProviders(createElement(ScreenHarness));
+    await waitFor(() => collectText(renderer.toJSON()).includes('org-1:1'));
+
+    act(() => {
+      rerenderScreen();
+    });
+    expect(collectText(renderer.toJSON())).toContain('org-1:1');
+
+    boundary.organizationId = 'org-2';
+    boundary.org = { organizationId: 'org-2', organizationName: 'Studio' };
+    act(() => {
+      rerenderScreen();
+    });
+
+    await waitFor(() => collectText(renderer.toJSON()).includes('org-2:2'));
+    expect(collectText(renderer.toJSON())).not.toContain('org-2:1');
 
     act(() => {
       renderer.unmount();

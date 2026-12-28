@@ -1,8 +1,17 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Check, Copy, KeyRound, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { CREDENTIAL_SESSION_HEADER } from '@kilocode/web-shared/lib/uts-bff/credential-wire';
+import {
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  UTS_CREDENTIAL_DEFAULT_LIFETIME_DAYS,
+  UTS_CREDENTIAL_MAX_LIFETIME_DAYS,
+  UTS_MULTI_TENANT_OIDC_PINNING,
+  UTS_OIDC_DEFAULT_TTL_SECONDS,
+  UTS_OIDC_MAX_TTL_SECONDS,
+  UTS_OIDC_MIN_TTL_SECONDS,
+} from '@kilocode/uts-contracts';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -43,7 +52,7 @@ interface OidcPreset {
   starterClaims: ExtraClaimRow[];
 }
 
-const DEFAULT_OIDC_PRESET: OidcPreset = {
+const CUSTOM_OIDC_PRESET: OidcPreset = {
   id: 'custom',
   label: 'Custom HTTPS OIDC Issuer',
   issuer: '',
@@ -53,36 +62,47 @@ const DEFAULT_OIDC_PRESET: OidcPreset = {
   starterClaims: [],
 };
 
-const OIDC_PRESETS: readonly OidcPreset[] = [
+function cloneStarterClaims(preset: OidcPreset): ExtraClaimRow[] {
+  return preset.starterClaims.map(row => ({ ...row }));
+}
+
+function requiredClaimRows(
+  pinning: (typeof UTS_MULTI_TENANT_OIDC_PINNING)[keyof typeof UTS_MULTI_TENANT_OIDC_PINNING]
+): ExtraClaimRow[] {
+  return [...(pinning.requiredNumericClaims ?? []), ...(pinning.requiredNonEmptyClaims ?? [])].map(
+    key => ({ key, value: '' })
+  );
+}
+
+const GITHUB_ACTIONS_PINNING = UTS_MULTI_TENANT_OIDC_PINNING.github;
+const GITLAB_PINNING = UTS_MULTI_TENANT_OIDC_PINNING.gitlab;
+const GOOGLE_PINNING = UTS_MULTI_TENANT_OIDC_PINNING.google;
+const TERRAFORM_CLOUD_PINNING = UTS_MULTI_TENANT_OIDC_PINNING.terraform;
+
+const OIDC_PRESETS: readonly [OidcPreset, ...OidcPreset[]] = [
   {
     id: 'github',
     label: 'GitHub Actions',
-    issuer: 'https://token.actions.githubusercontent.com',
-    issuerPlaceholder: 'https://token.actions.githubusercontent.com',
+    issuer: GITHUB_ACTIONS_PINNING.issuer,
+    issuerPlaceholder: GITHUB_ACTIONS_PINNING.issuer,
     audiencePlaceholder: 'https://uts.kiloapps.io (default)',
-    subjectPlaceholder: 'repo:acme/app:ref:refs/heads/main',
-    starterClaims: [
-      { key: 'repository_id', value: '' },
-      { key: 'repository_owner_id', value: '' },
-    ],
+    subjectPlaceholder: 'repo:acme@<owner-id>/app@<repo-id>:ref:refs/heads/main',
+    starterClaims: requiredClaimRows(GITHUB_ACTIONS_PINNING),
   },
   {
     id: 'gitlab',
     label: 'GitLab CI',
-    issuer: 'https://gitlab.com',
-    issuerPlaceholder: 'https://gitlab.com',
+    issuer: GITLAB_PINNING.issuer,
+    issuerPlaceholder: GITLAB_PINNING.issuer,
     audiencePlaceholder: 'https://uts.kiloapps.io (default)',
     subjectPlaceholder: 'project_path:acme/app:ref_type:branch:ref:main',
-    starterClaims: [
-      { key: 'project_id', value: '' },
-      { key: 'namespace_id', value: '' },
-    ],
+    starterClaims: requiredClaimRows(GITLAB_PINNING),
   },
   {
     id: 'gcp',
     label: 'Google Cloud / GKE',
-    issuer: 'https://accounts.google.com',
-    issuerPlaceholder: 'https://accounts.google.com',
+    issuer: GOOGLE_PINNING.issuer,
+    issuerPlaceholder: GOOGLE_PINNING.issuer,
     audiencePlaceholder: 'https://uts.kiloapps.io (default)',
     subjectPlaceholder: '109876543210987654321',
     starterClaims: [{ key: 'email', value: '' }],
@@ -136,22 +156,16 @@ const OIDC_PRESETS: readonly OidcPreset[] = [
   {
     id: 'terraform',
     label: 'Terraform Cloud',
-    issuer: 'https://app.terraform.io',
-    issuerPlaceholder: 'https://app.terraform.io',
+    issuer: TERRAFORM_CLOUD_PINNING.issuer,
+    issuerPlaceholder: TERRAFORM_CLOUD_PINNING.issuer,
     audiencePlaceholder: 'https://uts.kiloapps.io (default)',
     subjectPlaceholder: 'organization:<org>:project:<proj>:workspace:<ws>:run_phase:*',
-    starterClaims: [{ key: 'terraform_organization_id', value: '' }],
+    starterClaims: requiredClaimRows(TERRAFORM_CLOUD_PINNING),
   },
-  {
-    id: 'custom',
-    label: 'Custom HTTPS OIDC Issuer',
-    issuer: '',
-    issuerPlaceholder: 'https://idp.example.com',
-    audiencePlaceholder: 'https://uts.kiloapps.io (default)',
-    subjectPlaceholder: 'my-service:*',
-    starterClaims: [],
-  },
+  CUSTOM_OIDC_PRESET,
 ];
+
+const INITIAL_OIDC_PRESET = OIDC_PRESETS[0];
 
 interface ServiceAccountCredentialsPanelProps {
   organizationId: string;
@@ -188,7 +202,7 @@ export function ServiceAccountCredentialsPanel({
   const [keysLoading, setKeysLoading] = useState(false);
   const [keysError, setKeysError] = useState<string | null>(null);
   const [keyName, setKeyName] = useState('');
-  const [keyDays, setKeyDays] = useState('90');
+  const [keyDays, setKeyDays] = useState(String(UTS_CREDENTIAL_DEFAULT_LIFETIME_DAYS));
   const [mintedToken, setMintedToken] = useState<string | null>(null);
   const [copiedToken, setCopiedToken] = useState(false);
   const [submittingKey, setSubmittingKey] = useState(false);
@@ -196,18 +210,17 @@ export function ServiceAccountCredentialsPanel({
   const [policies, setPolicies] = useState<OidcPolicyRow[]>([]);
   const [policiesLoading, setPoliciesLoading] = useState(false);
   const [policiesError, setPoliciesError] = useState<string | null>(null);
-  const [presetId, setPresetId] = useState('github');
+  const [presetId, setPresetId] = useState(INITIAL_OIDC_PRESET.id);
   const [policyName, setPolicyName] = useState('');
-  const [issuer, setIssuer] = useState('https://token.actions.githubusercontent.com');
+  const [issuer, setIssuer] = useState(INITIAL_OIDC_PRESET.issuer);
   const [audience, setAudience] = useState('');
   const [subjectPattern, setSubjectPattern] = useState('');
-  const [extraClaimRows, setExtraClaimRows] = useState<ExtraClaimRow[]>([
-    { key: 'repository_id', value: '' },
-    { key: 'repository_owner_id', value: '' },
-  ]);
-  const [maxTtl, setMaxTtl] = useState('600');
+  const [extraClaimRows, setExtraClaimRows] = useState<ExtraClaimRow[]>(() =>
+    cloneStarterClaims(INITIAL_OIDC_PRESET)
+  );
+  const [maxTtl, setMaxTtl] = useState(String(UTS_OIDC_DEFAULT_TTL_SECONDS));
   const [submittingPolicy, setSubmittingPolicy] = useState(false);
-  const activePreset = OIDC_PRESETS.find(preset => preset.id === presetId) ?? DEFAULT_OIDC_PRESET;
+  const activePreset = OIDC_PRESETS.find(preset => preset.id === presetId) ?? CUSTOM_OIDC_PRESET;
 
   function handleSelectPreset(nextId: string) {
     setPresetId(nextId);
@@ -216,7 +229,7 @@ export function ServiceAccountCredentialsPanel({
     setIssuer(preset.issuer);
     setAudience('');
     setSubjectPattern('');
-    setExtraClaimRows(preset.starterClaims.map(row => ({ ...row })));
+    setExtraClaimRows(cloneStarterClaims(preset));
   }
 
   const loadKeys = useCallback(async () => {
@@ -304,8 +317,10 @@ export function ServiceAccountCredentialsPanel({
       return;
     }
     const days = Number(keyDays);
-    if (!Number.isInteger(days) || days < 1 || days > 365) {
-      setKeysError('Expiry must be an integer between 1 and 365 days.');
+    if (!Number.isInteger(days) || days < 1 || days > UTS_CREDENTIAL_MAX_LIFETIME_DAYS) {
+      setKeysError(
+        `Expiry must be an integer between 1 and ${UTS_CREDENTIAL_MAX_LIFETIME_DAYS} days.`
+      );
       return;
     }
     setSubmittingKey(true);
@@ -318,7 +333,7 @@ export function ServiceAccountCredentialsPanel({
         body: JSON.stringify({
           name: keyName.trim(),
           expires_in_days: days,
-          scope: 'kilo-gateway:inference',
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
           bot_user_id: botUserId,
         }),
       });
@@ -371,8 +386,14 @@ export function ServiceAccountCredentialsPanel({
       return;
     }
     const ttl = Number(maxTtl);
-    if (!Number.isInteger(ttl) || ttl < 60 || ttl > 600) {
-      setPoliciesError('Max TTL must be between 60 and 600 seconds.');
+    if (
+      !Number.isInteger(ttl) ||
+      ttl < UTS_OIDC_MIN_TTL_SECONDS ||
+      ttl > UTS_OIDC_MAX_TTL_SECONDS
+    ) {
+      setPoliciesError(
+        `Max TTL must be between ${UTS_OIDC_MIN_TTL_SECONDS} and ${UTS_OIDC_MAX_TTL_SECONDS} seconds.`
+      );
       return;
     }
     const extraClaims: Record<string, string> = {};
@@ -411,7 +432,7 @@ export function ServiceAccountCredentialsPanel({
       setPolicyName('');
       setAudience('');
       setSubjectPattern('');
-      setExtraClaimRows(activePreset.starterClaims.map(row => ({ ...row })));
+      setExtraClaimRows(cloneStarterClaims(activePreset));
       await loadPolicies();
     } catch {
       setPoliciesError('Network error creating OIDC policy.');
@@ -441,9 +462,15 @@ export function ServiceAccountCredentialsPanel({
 
   async function copyMintedToken() {
     if (!mintedToken) return;
-    await navigator.clipboard.writeText(mintedToken);
-    setCopiedToken(true);
-    setTimeout(() => setCopiedToken(false), 2000);
+    try {
+      await navigator.clipboard.writeText(mintedToken);
+      setKeysError(null);
+      setCopiedToken(true);
+      setTimeout(() => setCopiedToken(false), 2000);
+    } catch {
+      setCopiedToken(false);
+      setKeysError('Failed to copy API key to clipboard.');
+    }
   }
 
   return (
@@ -525,7 +552,7 @@ export function ServiceAccountCredentialsPanel({
                 id={`sa-key-days-${botUserId}`}
                 type="number"
                 min={1}
-                max={365}
+                max={UTS_CREDENTIAL_MAX_LIFETIME_DAYS}
                 value={keyDays}
                 onChange={e => setKeyDays(e.target.value)}
               />
@@ -562,6 +589,7 @@ export function ServiceAccountCredentialsPanel({
                     type="button"
                     size="sm"
                     variant="ghost"
+                    aria-label="Revoke bot key"
                     onClick={() => void handleRevokeKey(k.id)}
                   >
                     <Trash2 className="h-3.5 w-3.5 text-destructive" />
@@ -619,13 +647,13 @@ export function ServiceAccountCredentialsPanel({
               </div>
               <div>
                 <Label htmlFor={`sa-oidc-ttl-${botUserId}`} className="text-xs">
-                  Max Token TTL (60–600s)
+                  Max Token TTL ({UTS_OIDC_MIN_TTL_SECONDS}–{UTS_OIDC_MAX_TTL_SECONDS}s)
                 </Label>
                 <Input
                   id={`sa-oidc-ttl-${botUserId}`}
                   type="number"
-                  min={60}
-                  max={600}
+                  min={UTS_OIDC_MIN_TTL_SECONDS}
+                  max={UTS_OIDC_MAX_TTL_SECONDS}
                   value={maxTtl}
                   onChange={e => setMaxTtl(e.target.value)}
                 />
@@ -717,6 +745,7 @@ export function ServiceAccountCredentialsPanel({
                     size="sm"
                     variant="ghost"
                     className="px-2"
+                    aria-label="Remove extra claim"
                     onClick={() => setExtraClaimRows(rows => rows.filter((_, i) => i !== idx))}
                   >
                     <Trash2 className="h-3.5 w-3.5 text-muted-foreground" />
@@ -759,6 +788,7 @@ export function ServiceAccountCredentialsPanel({
                     type="button"
                     size="sm"
                     variant="ghost"
+                    aria-label="Revoke OIDC trust policy"
                     onClick={() => void handleRevokePolicy(p.id)}
                   >
                     <Trash2 className="h-3.5 w-3.5 text-destructive" />

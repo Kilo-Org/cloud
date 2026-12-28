@@ -22,36 +22,23 @@ import {
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { utsAccountOperator } from './account-operator';
 import {
-  isUtsAccountCanary,
   loadUtsAccountSnapshot,
   loadWebAccountMirror,
   loadWebAccountMirrors,
   type WebMirrorAccountRead,
   type WebMirrorSnapshotResult,
 } from './account-snapshot';
-import type { UtsImportContinuityReader } from './account-import-provider-registration';
+import {
+  invalidateUtsImportContinuityCache,
+  type UtsImportContinuityReader,
+} from './account-import-provider-registration';
 
 jest.mock('./account-operator', () => ({
   utsAccountOperator: { readImportContinuity: jest.fn() },
 }));
 
-it('only enables the configured user on the production deployment and target', () => {
-  const env = {
-    VERCEL_ENV: 'production',
-    VERCEL_TARGET_ENV: 'production',
-    UTS_ACCOUNT_IMPORT_CANARY_ID: 'owned-fixture',
-  };
-  expect(isUtsAccountCanary('owned-fixture', env)).toBe(true);
-  expect(isUtsAccountCanary('another-user', env)).toBe(false);
-  expect(isUtsAccountCanary('owned-fixture', { ...env, VERCEL_ENV: 'preview' })).toBe(false);
-  expect(isUtsAccountCanary('owned-fixture', { ...env, VERCEL_TARGET_ENV: 'staging' })).toBe(false);
-  expect(
-    isUtsAccountCanary('owned-fixture', {
-      VERCEL_ENV: 'production',
-      VERCEL_TARGET_ENV: 'production',
-    })
-  ).toBe(false);
-});
+beforeEach(() => invalidateUtsImportContinuityCache());
+afterEach(() => invalidateUtsImportContinuityCache());
 
 it('reads one snapshot from Web and preserves mailbox spelling, verified subjects and passkey fields', async () => {
   const user = await insertTestUserAndGoogleAuth({
@@ -138,6 +125,35 @@ it('reads one snapshot from Web and preserves mailbox spelling, verified subject
       await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, id));
       await db.delete(kilocode_users).where(eq(kilocode_users.id, id));
     }
+  }
+});
+
+it('treats a compatibility-spelled claim as SSO authority for the canonical address', async () => {
+  const suffix = randomUUID();
+  const canonicalDomain = `snapshot-sso-${suffix}.example.com`;
+  const compatibilityDomain = `snapshot-sso-${suffix}.ｅｘａｍｐｌｅ.com`;
+  const user = await insertTestUserAndGoogleAuth({
+    google_user_email: `member@${canonicalDomain}`,
+    normalized_email: `member@${canonicalDomain}`,
+    hosted_domain: canonicalDomain,
+  });
+  const [organization] = await db
+    .insert(organizations)
+    .values({ name: `Compatibility SSO ${suffix}` })
+    .returning({ id: organizations.id });
+  try {
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: compatibilityDomain,
+    });
+    expect(await loadUtsAccountSnapshot(user.id)).toEqual({
+      outcome: 'unsupported_snapshot',
+      reason: 'sso_domain_required',
+    });
+  } finally {
+    await db.delete(organizations).where(eq(organizations.id, organization.id));
+    await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
   }
 });
 
@@ -266,7 +282,6 @@ it('composes live OpenAI registration and production origin with the durable mai
     'VERCEL_TARGET_ENV',
     'UTS_ACCOUNT_IMPORT_PROVIDERS',
     'OPENAI_CLIENT_ID',
-    'UTS_BROWSER_SESSIONS',
     'UTS_ACCOUNT_IMPORT_LAZY',
   ] as const;
   const saved = names.map(name => [name, process.env[name]] as const);
@@ -277,7 +292,6 @@ it('composes live OpenAI registration and production origin with the durable mai
     VERCEL_TARGET_ENV: 'production',
     UTS_ACCOUNT_IMPORT_PROVIDERS: 'openai',
     OPENAI_CLIENT_ID: 'oaiapp_fixture',
-    UTS_BROWSER_SESSIONS: 'off',
     UTS_ACCOUNT_IMPORT_LAZY: 'off',
   });
   const legacy = { issuer: proof.issuer, clientId: proof.clientId, teamId: null };
@@ -311,6 +325,7 @@ it('composes live OpenAI registration and production origin with the durable mai
       },
     });
 
+    invalidateUtsImportContinuityCache();
     read.mockResolvedValueOnce({
       status: 'read',
       registrations: { openai: { status: 'mismatch' } },
@@ -320,11 +335,13 @@ it('composes live OpenAI registration and production origin with the durable mai
       reason: 'uts_registration_mismatch',
     });
 
+    invalidateUtsImportContinuityCache();
     read.mockResolvedValueOnce({ status: 'invalid' });
     expect(await loadUtsAccountSnapshot(user.id)).toEqual({
       outcome: 'unsupported_snapshot',
       reason: 'uts_registration_evidence_invalid',
     });
+    invalidateUtsImportContinuityCache();
     read.mockResolvedValueOnce({ status: 'unavailable', retryAfterMs: 2000 });
     expect(await loadUtsAccountSnapshot(user.id)).toEqual({
       outcome: 'temporarily_unavailable',
@@ -398,6 +415,7 @@ it('composes live OpenAI registration and production origin with the durable mai
       },
     });
 
+    invalidateUtsImportContinuityCache();
     const correction = randomUUID();
     read.mockImplementationOnce(async () => {
       await db.insert(uts_mailbox_proof_corrections).values({
@@ -660,6 +678,7 @@ it('copies Apple and LinkedIn rows without a proof when UTS attests Web registra
       snapshot: { verified_identities: expected },
     });
 
+    invalidateUtsImportContinuityCache();
     read.mockResolvedValueOnce({
       status: 'read',
       registrations: { apple, linkedin: { status: 'unattested' } },
@@ -1102,7 +1121,6 @@ function stageMirrorBatchEnvironment(clientId: string): () => void {
     VERCEL: '1',
     VERCEL_ENV: 'production',
     VERCEL_TARGET_ENV: 'production',
-    UTS_BROWSER_SESSIONS: 'on',
     UTS_ACCOUNT_IMPORT_PROVIDERS: 'openai',
     OPENAI_CLIENT_ID: clientId,
   };
@@ -1480,6 +1498,99 @@ it.each(['budget_exhausted', 'unavailable', 'invalid'] as const)(
     }
   }
 );
+
+it.each(['budget_exhausted', 'unavailable', 'invalid'] as const)(
+  'translates a continuity readback %s identically for legacy and mirror snapshot reads',
+  async status => {
+    const suffix = randomUUID().slice(0, 8);
+    const clientId = `readback-parity-${suffix}`;
+    const restoreEnvironment = stageMirrorBatchEnvironment(clientId);
+    const users: string[] = [];
+    try {
+      const registration = await insertTestUserAndGoogleAuth({
+        google_user_email: `readback-${suffix}@readback-${suffix}.example.test`,
+        hosted_domain: `readback-${suffix}.example.test`,
+      });
+      users.push(registration.id);
+      const { proof } = openaiProofFixture(registration.google_user_email, clientId, suffix);
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: registration.id,
+        provider: 'openai',
+        provider_account_id: proof.providerAccountId,
+        email: registration.google_user_email,
+        avatar_url: '',
+        uts_import_proof: proof,
+      });
+      const readback =
+        status === 'unavailable'
+          ? { status, retryAfterMs: 2_000 }
+          : status === 'invalid'
+            ? { status }
+            : { status };
+      const read: UtsImportContinuityReader = async () => readback;
+      const expected =
+        status === 'unavailable'
+          ? {
+              outcome: 'temporarily_unavailable',
+              reason: 'uts_registration_unavailable',
+              retryAfterMs: 2_000,
+            }
+          : status === 'invalid'
+            ? {
+                outcome: 'unsupported_snapshot',
+                reason: 'uts_registration_evidence_invalid',
+              }
+            : { outcome: 'budget_exhausted' };
+      expect(await loadUtsAccountSnapshot(registration.id, 'manual', read)).toEqual(expected);
+      expect(await loadWebAccountMirror(registration.id, read)).toEqual(expected);
+      expect(await loadWebAccountMirrors([registration.id], read)).toEqual([expected]);
+    } finally {
+      restoreEnvironment();
+      await db.delete(user_auth_provider).where(inArray(user_auth_provider.kilo_user_id, users));
+      await db.delete(kilocode_users).where(inArray(kilocode_users.id, users));
+    }
+  }
+);
+
+it('isolates a continuity readback throw to accounts that need registration', async () => {
+  const suffix = randomUUID().slice(0, 8);
+  const clientId = `readback-throw-${suffix}`;
+  const restoreEnvironment = stageMirrorBatchEnvironment(clientId);
+  const users: string[] = [];
+  try {
+    const plain = await insertTestUserAndGoogleAuth({
+      google_user_email: `plain-${suffix}@plain-${suffix}.example.test`,
+      hosted_domain: `plain-${suffix}.example.test`,
+    });
+    const registration = await insertTestUserAndGoogleAuth({
+      google_user_email: `needs-${suffix}@needs-${suffix}.example.test`,
+      hosted_domain: `needs-${suffix}.example.test`,
+    });
+    users.push(plain.id, registration.id);
+    const { proof } = openaiProofFixture(registration.google_user_email, clientId, suffix);
+    await db.insert(user_auth_provider).values({
+      kilo_user_id: registration.id,
+      provider: 'openai',
+      provider_account_id: proof.providerAccountId,
+      email: registration.google_user_email,
+      avatar_url: '',
+      uts_import_proof: proof,
+    });
+    const error = new Error('continuity readback failed');
+    const read: UtsImportContinuityReader = async () => {
+      throw error;
+    };
+    const batch = await loadWebAccountMirrors([plain.id, registration.id], read);
+    expect(batch[0]).toMatchObject({ outcome: 'snapshot' });
+    expect(batch[1]).toEqual({ outcome: 'read_failed', error });
+    await expect(loadWebAccountMirror(registration.id, read)).rejects.toBe(error);
+    await expect(loadUtsAccountSnapshot(registration.id, 'manual', read)).rejects.toBe(error);
+  } finally {
+    restoreEnvironment();
+    await db.delete(user_auth_provider).where(inArray(user_auth_provider.kilo_user_id, users));
+    await db.delete(kilocode_users).where(inArray(kilocode_users.id, users));
+  }
+});
 
 it('loads ten mirror accounts with a constant number of statements, not one set each', async () => {
   const suffix = randomUUID().slice(0, 8);

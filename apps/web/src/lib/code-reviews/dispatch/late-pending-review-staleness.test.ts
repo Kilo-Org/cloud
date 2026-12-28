@@ -2,9 +2,14 @@ const mockGetIntegrationById = jest.fn();
 const mockEnsureGitLabReviewInstance = jest.fn();
 const mockResolveGitLabAccessToken = jest.fn();
 const mockFetchGitLabMergeRequest = jest.fn();
+const mockFetchPullRequestByNumber = jest.fn();
 
 jest.mock('@/lib/integrations/db/platform-integrations', () => ({
   getIntegrationById: (...args: unknown[]) => mockGetIntegrationById(...args),
+}));
+
+jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
+  fetchPullRequestByNumber: (...args: unknown[]) => mockFetchPullRequestByNumber(...args),
 }));
 
 jest.mock('../platform/gitlab-access', () => ({
@@ -32,6 +37,10 @@ function gitLabIntegration(): PlatformIntegration {
     platform: 'gitlab',
     owned_by_user_id: 'user-1',
     owned_by_organization_id: null,
+    integration_status: 'active',
+    suspended_at: null,
+    auth_invalid_at: null,
+    github_disconnected_at: null,
   } as PlatformIntegration;
 }
 
@@ -59,6 +68,7 @@ describe('readLateReviewHeadStatus', () => {
     mockEnsureGitLabReviewInstance.mockReset();
     mockResolveGitLabAccessToken.mockReset();
     mockFetchGitLabMergeRequest.mockReset();
+    mockFetchPullRequestByNumber.mockReset();
 
     mockGetIntegrationById.mockResolvedValue(gitLabIntegration());
     mockEnsureGitLabReviewInstance.mockResolvedValue('https://gitlab.com');
@@ -157,5 +167,41 @@ describe('readLateReviewHeadStatus', () => {
       status: 'unknown',
     });
     expect(mockFetchGitLabMergeRequest).not.toHaveBeenCalled();
+  });
+
+  it('forwards the expected integration and code-execution purpose for a delegated GitHub review', async () => {
+    mockGetIntegrationById.mockResolvedValue({
+      id: 'integration-1',
+      platform: 'github',
+      platform_installation_id: '123',
+      github_app_type: 'standard',
+      github_connection_role: 'agent_only',
+      owned_by_user_id: 'user-1',
+      owned_by_organization_id: null,
+      integration_status: 'active',
+      suspended_at: null,
+      auth_invalid_at: null,
+      github_disconnected_at: null,
+    } as PlatformIntegration);
+    mockFetchPullRequestByNumber.mockResolvedValue({ state: 'open', headSha: 'sha-1' });
+
+    await expect(
+      readLateReviewHeadStatus(
+        gitLabReview({
+          platform: 'github',
+          platform_integration_id: 'integration-1',
+          platform_project_id: null,
+          gitlab_instance_url: null,
+        }),
+        OWNER
+      )
+    ).resolves.toEqual({ status: 'current' });
+
+    expect(mockFetchPullRequestByNumber).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expectedIntegrationId: 'integration-1',
+        purpose: 'code_review',
+      })
+    );
   });
 });

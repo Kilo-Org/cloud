@@ -1,4 +1,10 @@
 import { z } from 'zod';
+import {
+  grantSubjectSchema as subject,
+  grantUuidSchema as uuid,
+  grantWorkspaceSessionIdSchema as workspace,
+  grantWorktreeIdSchema as worktree,
+} from './grant-schemas';
 
 export const WORKSPACE_PARENT_SCOPE = 'cloud-agent-next:workspaces.parent.register';
 export const SIDEBAR_GRANT_PATH = '/internal/workspace-sidebar-grants';
@@ -8,21 +14,12 @@ export const SIDEBAR_OPERATION_SCOPES = {
   move: 'cloud-agent-next:sidebar.worktree.move',
 } as const;
 
-/**
- * Ids compared as text (JSONB fields, token `sid`s) must be one spelling: a `uuid` column matches
- * either case, so an uppercase id could find a row its revoke then misses.
- */
-const lowercase = (value: string) => value === value.toLowerCase();
-const uuid = z.uuid().refine(lowercase);
-const workspace = z.templateLiteral(['workspace_', z.uuid()]).refine(lowercase);
-const worktree = z.templateLiteral(['worktree_', z.uuid()]).refine(lowercase);
-
 export const WorkspaceParentBindingSchema = z.strictObject({
   grantId: uuid,
   authorizationId: uuid,
   workspaceSessionId: workspace,
   worktreeId: worktree,
-  ownerId: z.string().min(1).max(255),
+  ownerId: subject,
   organizationId: uuid.nullable(),
   deadline: z.number().int().positive().max(253402300799),
 });

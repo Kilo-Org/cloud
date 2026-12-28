@@ -1,7 +1,12 @@
-import { revalidatePreviewCredential } from '../v1/auth.js';
+import { clearOrgRevalidationCache, revalidatePreviewCredential } from '../v1/auth.js';
 import { V1Failure } from '../v1/errors.js';
 import { TRPCError } from '@trpc/server';
-import { PreviewTicketTargetSchema, UTS_PREVIEW_SESSION_PREFIX } from '@kilocode/uts-contracts';
+import {
+  PreviewTicketSchema,
+  PreviewTicketTargetSchema,
+  UTS_PREVIEW_OPEN_PATH,
+  UTS_PREVIEW_SESSION_PREFIX,
+} from '@kilocode/uts-contracts';
 import {
   mintPreviewSessionToken,
   previewSessionExpirySeconds,
@@ -10,7 +15,11 @@ import {
   type PreviewClaims,
   type PreviewEntryClaims,
 } from '../auth.js';
-import { readCloudAgentNextSecret, readOptionalCloudAgentNextSecret } from '../secrets.js';
+import {
+  readCloudAgentNextSecret,
+  readCloudAgentStreamTicketSecret,
+  readOptionalCloudAgentNextSecret,
+} from '../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   withPreviewTransport,
@@ -34,7 +43,7 @@ import { logger } from '../logger.js';
 import type { Env } from '../types.js';
 import type { UtsSocketRecord, UtsSocketRevocationOutcome } from '../uts-socket-revocation.js';
 import { setPreviewParentMarkers } from './socket-auth.js';
-import { previewSocketGate, relaySockets } from './websocket-bridge.js';
+import { gateResponseBody, previewSocketGate, relaySockets } from './websocket-bridge.js';
 import {
   isPreviewEnabled,
   matchPreviewHost,
@@ -61,9 +70,8 @@ import {
 
 export const PREVIEW_ENTER_PATH = '/.kilo-preview/enter';
 const UTS_ENTRY_MARKER = 'uts';
-const OPAQUE_ENTRY_TICKET = /^[A-Za-z0-9_-]{43}$/;
 
-function utsPreviewTransportAllowed(url: URL, environment: string | undefined): boolean {
+function previewTransportAllowed(url: URL, environment: string | undefined): boolean {
   if (url.protocol === 'https:') return true;
   const { hostname } = url;
   return (
@@ -76,7 +84,7 @@ function utsPreviewTransportAllowed(url: URL, environment: string | undefined): 
   );
 }
 /** Worker-host path the web app links to; it redirects to the preview host. */
-export const PREVIEW_OPEN_PATH = '/preview/open';
+export const PREVIEW_OPEN_PATH = UTS_PREVIEW_OPEN_PATH;
 
 export const PREVIEW_TICKET_USED_TEXT =
   'Preview ticket was already used. Open the preview again from the chat.';
@@ -159,23 +167,16 @@ type CachedProxyLookup = {
   targetId: string;
   expiresAtMs: number;
   epoch: number;
-  globalEpoch: number;
-  targetGlobalEpoch: number;
-};
-
-type AccessInflightEntry = {
-  promise: Promise<ProxyLookupOutcome>;
-  targetId: string | null;
-  invalidated: boolean;
-  epoch: number;
+  targetEpoch: number;
   globalEpoch: number;
   targetGlobalEpoch: number;
 };
 
 type PreviewLookupState = {
   cache: Map<string, CachedProxyLookup>;
-  accessInflight: Map<string, AccessInflightEntry>;
-  credentialInflight: Map<string, Promise<CredentialOutcome>>;
+  targetEpochs: Map<string, number>;
+  lookupSequences: Map<string, number>;
+  nextLookupSequence: number;
   epoch: number;
 };
 
@@ -205,13 +206,45 @@ function previewLookupState(deps: PreviewRouteDeps): PreviewLookupState {
   if (state === undefined) {
     state = {
       cache: new Map(),
-      accessInflight: new Map(),
-      credentialInflight: new Map(),
+      targetEpochs: new Map(),
+      lookupSequences: new Map(),
+      nextLookupSequence: 0,
       epoch: 0,
     };
     previewLookupStates.set(deps, state);
   }
   return state;
+}
+
+function stateTargetEpoch(state: PreviewLookupState, targetId: string | null): number {
+  return targetId === null ? 0 : (state.targetEpochs.get(targetId) ?? 0);
+}
+
+function beginLookupSequence(state: PreviewLookupState, key: string): number {
+  const sequence = state.nextLookupSequence + 1;
+  state.nextLookupSequence = sequence;
+  state.lookupSequences.delete(key);
+  while (state.lookupSequences.size >= PREVIEW_PROXY_LOOKUP_MAX_ENTRIES) {
+    const oldest = state.lookupSequences.keys().next().value;
+    if (oldest === undefined) break;
+    state.lookupSequences.delete(oldest);
+  }
+  state.lookupSequences.set(key, sequence);
+  return sequence;
+}
+
+function bumpStateTargetEpoch(state: PreviewLookupState, targetId: string): void {
+  if (
+    !state.targetEpochs.has(targetId) &&
+    state.targetEpochs.size >= PREVIEW_PROXY_LOOKUP_MAX_ENTRIES
+  ) {
+    // Reset under a new state epoch so bounded memory still invalidates every
+    // cached entry and in-flight write-back captured under the old epoch.
+    state.epoch += 1;
+    state.targetEpochs.clear();
+    state.cache.clear();
+  }
+  state.targetEpochs.set(targetId, stateTargetEpoch(state, targetId) + 1);
 }
 
 /**
@@ -220,6 +253,7 @@ function previewLookupState(deps: PreviewRouteDeps): PreviewLookupState {
  */
 export function invalidatePreviewProxyLookup(targetId?: string, deps?: PreviewRouteDeps): void {
   invalidateUtsPreviewSessionCache(targetId);
+  if (targetId === undefined) clearOrgRevalidationCache();
   if (deps === undefined) {
     if (targetId === undefined) {
       previewLookupGlobalEpoch += 1;
@@ -234,19 +268,13 @@ export function invalidatePreviewProxyLookup(targetId?: string, deps?: PreviewRo
   if (targetId === undefined) {
     state.epoch += 1;
     state.cache.clear();
-    for (const entry of state.accessInflight.values()) entry.invalidated = true;
-    state.accessInflight.clear();
+    state.targetEpochs.clear();
     return;
   }
   for (const [key, entry] of state.cache) {
     if (entry.targetId === targetId) state.cache.delete(key);
   }
-  for (const [key, entry] of state.accessInflight) {
-    if (entry.targetId === targetId) {
-      entry.invalidated = true;
-      state.accessInflight.delete(key);
-    }
-  }
+  bumpStateTargetEpoch(state, targetId);
 }
 
 function proxyLookupKey(claims: PreviewEntryClaims | PreviewClaims, env: Env): string {
@@ -268,6 +296,7 @@ function cachedLookupValid(
   return (
     entry.expiresAtMs > now &&
     entry.epoch === state.epoch &&
+    entry.targetEpoch === stateTargetEpoch(state, entry.targetId) &&
     entry.globalEpoch === previewLookupGlobalEpoch &&
     entry.targetGlobalEpoch === previewLookupTargetGlobalEpoch(entry.targetId)
   );
@@ -295,13 +324,21 @@ function writeCachedProxyLookup(
   outcome: { status: 'ok'; target: ResolvedPreviewTarget },
   targetId: string,
   expiresAtMs: number | undefined,
-  captured: { epoch: number; globalEpoch: number; targetGlobalEpoch: number }
+  captured: {
+    epoch: number;
+    targetEpoch: number;
+    globalEpoch: number;
+    targetGlobalEpoch: number;
+    lookupSequence: number;
+  }
 ): void {
   const now = Date.now();
   if (
     captured.epoch !== state.epoch ||
+    captured.targetEpoch !== stateTargetEpoch(state, targetId) ||
     captured.globalEpoch !== previewLookupGlobalEpoch ||
-    captured.targetGlobalEpoch !== previewLookupTargetGlobalEpoch(targetId)
+    captured.targetGlobalEpoch !== previewLookupTargetGlobalEpoch(targetId) ||
+    state.lookupSequences.get(key) !== captured.lookupSequence
   ) {
     return;
   }
@@ -322,6 +359,7 @@ function writeCachedProxyLookup(
     targetId,
     expiresAtMs: expiry,
     epoch: captured.epoch,
+    targetEpoch: captured.targetEpoch,
     globalEpoch: captured.globalEpoch,
     targetGlobalEpoch: captured.targetGlobalEpoch,
   });
@@ -355,97 +393,48 @@ async function resolveProxyAccessAndTarget(
     if (cached !== undefined) return { ...cached.outcome, fromCache: true };
   }
   const targetId = previewTargetId(claims);
+  const lookupSequence = beginLookupSequence(state, key);
   const captured = {
     epoch: state.epoch,
+    targetEpoch: stateTargetEpoch(state, targetId),
     globalEpoch: previewLookupGlobalEpoch,
     targetGlobalEpoch: previewLookupTargetGlobalEpoch(targetId),
+    lookupSequence,
   };
-  let inflight = state.accessInflight.get(key);
-  if (
-    inflight !== undefined &&
-    (inflight.invalidated ||
-      inflight.epoch !== captured.epoch ||
-      inflight.globalEpoch !== captured.globalEpoch ||
-      inflight.targetGlobalEpoch !== captured.targetGlobalEpoch)
-  ) {
-    state.accessInflight.delete(key);
-    inflight = undefined;
+  try {
+    const outcome = await resolveProxyAccessAndTargetLive(claims, env, deps);
+    if (cache && outcome.status === 'ok' && outcome.target.status === 'ok' && targetId !== null) {
+      writeCachedProxyLookup(state, key, outcome, targetId, expiresAtMs, captured);
+    }
+    return { ...outcome, fromCache: false };
+  } finally {
+    if (state.lookupSequences.get(key) === lookupSequence) state.lookupSequences.delete(key);
   }
-  if (inflight === undefined) {
-    const created: AccessInflightEntry = {
-      promise: resolveProxyAccessAndTargetLive(claims, env, deps).then(outcome => {
-        if (
-          cache &&
-          !created.invalidated &&
-          outcome.status === 'ok' &&
-          outcome.target.status === 'ok' &&
-          targetId !== null
-        ) {
-          writeCachedProxyLookup(state, key, outcome, targetId, expiresAtMs, captured);
-        }
-        return outcome;
-      }),
-      targetId,
-      invalidated: false,
-      ...captured,
-    };
-    state.accessInflight.set(key, created);
-    created.promise
-      .finally(() => {
-        if (state.accessInflight.get(key) === created) state.accessInflight.delete(key);
-      })
-      .catch(() => {});
-    inflight = created;
-  }
-  return { ...(await inflight.promise), fromCache: false };
 }
 
-function credentialLookupKey(claims: PreviewEntryClaims | PreviewClaims, env: Env): string {
-  return JSON.stringify({
-    userId: claims.userId,
-    organizationId: claims.organizationId ?? null,
-    credential: claims.credential,
-    hostSuffix: env.PREVIEW_HOST_SUFFIX,
-    environment: env.ENVIRONMENT,
-  });
-}
-
-function revalidatePreviewCredentialCoalesced(
+function revalidatePreviewCredentialOutcome(
   claims: PreviewEntryClaims | PreviewClaims,
   env: Env,
-  deps: PreviewRouteDeps,
+  fresh: boolean,
   ctx?: SecretsExecutionContext
 ): Promise<CredentialOutcome> {
   const credential = claims.credential;
   if (credential === undefined) return Promise.resolve({ status: 'ok' });
-  const state = previewLookupState(deps);
-  const key = credentialLookupKey(claims, env);
-  const existing = state.credentialInflight.get(key);
-  if (existing !== undefined) return existing;
-  const created = (async (): Promise<CredentialOutcome> => {
+  return (async (): Promise<CredentialOutcome> => {
     try {
-      const valid = await revalidatePreviewCredential(
-        env,
-        {
-          userId: claims.userId,
-          orgId: claims.organizationId ?? null,
-        },
-        credential,
-        ctx
-      );
+      const principal = {
+        userId: claims.userId,
+        orgId: claims.organizationId ?? null,
+      };
+      const valid = fresh
+        ? await revalidatePreviewCredential(env, principal, credential, ctx)
+        : await revalidatePreviewCredential(env, principal, credential, ctx, { fresh: false });
       return valid ? { status: 'ok' } : { status: 'denied' };
     } catch (error) {
       if (error instanceof V1Failure && error.status === 403) return { status: 'forbidden' };
       return { status: 'unavailable' };
     }
   })();
-  state.credentialInflight.set(key, created);
-  created
-    .finally(() => {
-      if (state.credentialInflight.get(key) === created) state.credentialInflight.delete(key);
-    })
-    .catch(() => {});
-  return created;
 }
 
 function fixed(status: number, message: string, retryAfter = false): Response {
@@ -607,10 +596,14 @@ function claimsMatchTarget(
 }
 
 /**
- * `GET /preview/open?ticket=[&path=]` on the Worker host. The Worker owns the
- * suffix and the label, so the web app never builds a preview hostname. This hop
- * only verifies the ticket and passes `path` on; the entry on the preview host
- * runs the access check and validates `path` where it redirects.
+ * `GET`/`HEAD /preview/open` on the Worker host. Supports both the legacy signed
+ * `?ticket=[&path=]` form and the selected `?ticket=&target=&port=[&path=]` form.
+ * The Worker owns the suffix and the label, so the web app never builds a preview
+ * hostname. For the selected form this hop only validates the target/port shape
+ * and the opaque ticket format (and adds `issuer=uts`); for the legacy form it
+ * verifies the signed ticket, and a credential-bearing ticket rejects `HEAD`. The
+ * entry on the preview host verifies the ticket or UTS ticket, resolves access and
+ * target, and validates `path` where it redirects.
  */
 export async function handlePreviewOpen(
   request: Request,
@@ -626,24 +619,32 @@ export async function handlePreviewOpen(
     return entryResponse(404, 'Preview is not configured');
   }
   const url = new URL(request.url);
+  if (!previewTransportAllowed(url, env.ENVIRONMENT)) {
+    return entryResponse(401, 'Secure preview transport required');
+  }
+  if (url.protocol !== 'https:') {
+    const derived = new URL(PREVIEW_ENTER_PATH, url);
+    derived.hostname = `preview.${suffix}`;
+    if (!previewTransportAllowed(derived, env.ENVIRONMENT)) {
+      return entryResponse(401, 'Secure preview transport required');
+    }
+  }
   const ticket = url.searchParams.get('ticket');
   const selected = url.searchParams.has('target') || url.searchParams.has('port');
   let label: string | null = null;
   if (selected) {
-    if (!utsPreviewTransportAllowed(url, env.ENVIRONMENT))
-      return entryResponse(401, 'Secure preview transport required');
     const target = PreviewTicketTargetSchema.safeParse({
       targetId: url.searchParams.get('target'),
       port: Number(url.searchParams.get('port')),
     });
-    if (target.success && ticket && OPAQUE_ENTRY_TICKET.test(ticket)) {
+    if (target.success && ticket && PreviewTicketSchema.safeParse(ticket).success) {
       label = previewLabel(target.data.targetId, target.data.port);
     }
   } else {
-    const validated = validatePreviewEntryTicket(ticket, [
-      await readOptionalCloudAgentNextSecret(env, 'CLOUD_AGENT_STREAM_TICKET_SECRET', ctx),
-      await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null),
-    ]);
+    const validated = validatePreviewEntryTicket(
+      ticket,
+      await readCloudAgentStreamTicketSecret(env, ctx)
+    );
     if (validated.success) {
       if (method === 'HEAD' && validated.claims.credential !== undefined)
         return entryResponse(405, 'Method not allowed');
@@ -656,6 +657,9 @@ export async function handlePreviewOpen(
   }
   const entry = new URL(PREVIEW_ENTER_PATH, url);
   entry.hostname = `${label}.${suffix}`;
+  if (!previewTransportAllowed(entry, env.ENVIRONMENT)) {
+    return entryResponse(401, 'Secure preview transport required');
+  }
   const params = new URLSearchParams({ ticket });
   if (selected) params.set('issuer', UTS_ENTRY_MARKER);
   const path = url.searchParams.get('path');
@@ -682,14 +686,15 @@ async function handleEntry(
     return entryResponse(405, 'Method not allowed');
   }
   const url = new URL(request.url);
+  if (!previewTransportAllowed(url, env.ENVIRONMENT)) {
+    return entryResponse(401, 'Secure preview transport required');
+  }
   const selected = url.searchParams.get('issuer');
   const rawTicket = url.searchParams.get('ticket');
   let claims: PreviewEntryClaims;
   let legacy: { secret: string; nonce: string; expiresAtMs: number } | null = null;
   if (selected === UTS_ENTRY_MARKER) {
-    if (!utsPreviewTransportAllowed(url, env.ENVIRONMENT))
-      return entryResponse(401, 'Secure preview transport required');
-    if (!rawTicket || !OPAQUE_ENTRY_TICKET.test(rawTicket)) {
+    if (!rawTicket || !PreviewTicketSchema.safeParse(rawTicket).success) {
       return entryResponse(401, 'Preview ticket is missing or invalid');
     }
     const result = await inspectUtsPreviewEntry(env, match, rawTicket, ctx);
@@ -698,19 +703,14 @@ async function handleEntry(
     claims = result.value;
   } else {
     if (selected !== null) return entryResponse(401, 'Preview ticket is missing or invalid');
-    const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
-    const streamTicketSecret = await readOptionalCloudAgentNextSecret(
-      env,
-      'CLOUD_AGENT_STREAM_TICKET_SECRET',
-      ctx
-    );
-    const ticket = validatePreviewEntryTicket(rawTicket, [streamTicketSecret, secret]);
+    const streamTicketSecret = await readCloudAgentStreamTicketSecret(env, ctx);
+    const ticket = validatePreviewEntryTicket(rawTicket, streamTicketSecret);
     if (!ticket.success || !claimsMatchHost(ticket.claims, match)) {
       return entryResponse(401, 'Preview ticket is missing or invalid');
     }
     const previewSessionSecret =
       (await readOptionalCloudAgentNextSecret(env, 'CLOUD_AGENT_PREVIEW_SESSION_SECRET', ctx)) ??
-      secret;
+      (await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null));
     if (!previewSessionSecret) {
       return entryResponse(401, 'Preview ticket is missing or invalid');
     }
@@ -718,7 +718,7 @@ async function handleEntry(
     if (claims.credential !== undefined) {
       if (claims.worktreeId === undefined || claims.allocationGeneration === undefined)
         return entryResponse(401, 'Preview ticket is missing or invalid');
-      const outcome = await revalidatePreviewCredentialCoalesced(claims, env, deps, ctx);
+      const outcome = await revalidatePreviewCredentialOutcome(claims, env, true, ctx);
       if (outcome.status === 'denied')
         return entryResponse(401, 'Preview ticket is missing or invalid');
       if (outcome.status === 'forbidden') return entryResponse(403, 'Preview access denied');
@@ -913,6 +913,9 @@ async function handleProxy(
     return fixed(431, 'Preview request headers are too large');
   }
   const url = new URL(request.url);
+  if (!previewTransportAllowed(url, env.ENVIRONMENT)) {
+    return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
+  }
   if (isPreviewReservedPath(url.pathname)) {
     return fixed(404, 'Not found');
   }
@@ -957,9 +960,6 @@ async function handleProxy(
   let credentialOutcome: Promise<CredentialOutcome> | null = null;
   let socketCheck: (() => Promise<UtsSocketRevocationOutcome>) | undefined;
   if (credential.startsWith(UTS_PREVIEW_SESSION_PREFIX)) {
-    if (!utsPreviewTransportAllowed(url, env.ENVIRONMENT)) {
-      return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
-    }
     const result = await verifyUtsPreviewSession(env, credential, url.host, match, ctx, {
       bypassCache: websocket,
     });
@@ -968,28 +968,26 @@ async function handleProxy(
     const verifiedClaims = result.value;
     claims = verifiedClaims;
     expiresAtMs = verifiedClaims.expiresAt * 1000;
-    if (websocket) {
-      parentSession = verifiedClaims.parentSession;
-      socketCheck = async () => {
-        const verified = await verifyUtsPreviewSession(env, credential, url.host, match, ctx, {
-          bypassCache: true,
-        });
-        if (verified.status === 'unavailable') return 'unavailable';
-        if (verified.status !== 'ok') return 'revoked';
-        const next = verified.value;
-        if (
-          next.userId !== verifiedClaims.userId ||
-          next.port !== verifiedClaims.port ||
-          (next.organizationId ?? null) !== (verifiedClaims.organizationId ?? null) ||
-          next.worktreeId !== verifiedClaims.worktreeId ||
-          next.cloudAgentSessionId !== verifiedClaims.cloudAgentSessionId ||
-          !claimsMatchTarget(verifiedClaims, next)
-        ) {
-          return 'revoked';
-        }
-        return 'live';
-      };
-    }
+    parentSession = verifiedClaims.parentSession;
+    socketCheck = async () => {
+      const verified = await verifyUtsPreviewSession(env, credential, url.host, match, ctx, {
+        bypassCache: true,
+      });
+      if (verified.status === 'unavailable') return 'unavailable';
+      if (verified.status !== 'ok') return 'revoked';
+      const next = verified.value;
+      if (
+        next.userId !== verifiedClaims.userId ||
+        next.port !== verifiedClaims.port ||
+        (next.organizationId ?? null) !== (verifiedClaims.organizationId ?? null) ||
+        next.worktreeId !== verifiedClaims.worktreeId ||
+        next.cloudAgentSessionId !== verifiedClaims.cloudAgentSessionId ||
+        !claimsMatchTarget(verifiedClaims, next)
+      ) {
+        return 'revoked';
+      }
+      return 'live';
+    };
   } else {
     const [secret, previewSessionSecret] = await Promise.all([
       readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null),
@@ -1012,25 +1010,24 @@ async function handleProxy(
         return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
       }
       expiresAtMs = boundExpiresAtMs;
-      if (websocket && parentCredential.kind === 'access_token') {
+      if (parentCredential.kind === 'access_token') {
         parentSession = {
           sub: tokenClaims.userId,
           sid: parentCredential.sid,
           issuedAt: parentCredential.issuedAt,
           expiresAt: Math.min(session.expiresAt, parentCredential.exp),
           kid: parentCredential.kid,
+          org: tokenClaims.organizationId,
         };
       }
-      credentialOutcome = revalidatePreviewCredentialCoalesced(tokenClaims, env, deps, ctx);
-      if (websocket) {
-        socketCheck = async () => {
-          const outcome = await revalidatePreviewCredentialCoalesced(tokenClaims, env, deps, ctx);
-          if (outcome.status === 'ok') return 'live';
-          if (outcome.status === 'unavailable') return 'unavailable';
-          return 'revoked';
-        };
-      }
-    } else if (websocket && tokenClaims.organizationId !== undefined) {
+      credentialOutcome = revalidatePreviewCredentialOutcome(tokenClaims, env, websocket, ctx);
+      socketCheck = async () => {
+        const outcome = await revalidatePreviewCredentialOutcome(tokenClaims, env, true, ctx);
+        if (outcome.status === 'ok') return 'live';
+        if (outcome.status === 'unavailable') return 'unavailable';
+        return 'revoked';
+      };
+    } else if (tokenClaims.organizationId !== undefined) {
       socketCheck = async () => {
         const outcome = await resolveProxyAccessAndTarget(
           tokenClaims,
@@ -1111,7 +1108,22 @@ async function handleProxy(
     invalidatePreviewProxyLookup(previewTargetId(claims) ?? undefined, deps);
   }
   const sanitized = sanitizedResponse(response, claims.port, url.origin, secure);
-  if (socketCheck === undefined || sanitized.status !== 101 || sanitized.webSocket == null) {
+  if (sanitized.webSocket === null || sanitized.webSocket === undefined) {
+    const body: ReadableStream<Uint8Array> | null = sanitized.body;
+    if (body === null || (expiresAtMs === undefined && socketCheck === undefined)) {
+      return sanitized;
+    }
+    return new Response(
+      gateResponseBody(body, {
+        expiresAtMs,
+        ...(socketCheck === undefined
+          ? {}
+          : { gate: previewSocketGate({ check: socketCheck, expiresAtMs }) }),
+      }),
+      { status: sanitized.status, headers: sanitized.headers }
+    );
+  }
+  if (socketCheck === undefined || sanitized.status !== 101) {
     return sanitized;
   }
   const pair = new WebSocketPair();

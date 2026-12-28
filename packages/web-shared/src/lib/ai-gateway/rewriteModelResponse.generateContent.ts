@@ -1,5 +1,6 @@
 import { getOutputHeaders } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
-import { isModelRewriteExempt } from '@kilocode/web-shared/lib/ai-gateway/model-rewrite-exempt';
+import { isJsonResponseBody } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
+import { reportedModelId } from '@kilocode/web-shared/lib/ai-gateway/reported-model';
 import {
   getGenerateContentTokens,
   type GenerateContentTokenCounts,
@@ -18,7 +19,7 @@ import {
 
 type GenerateContentBody = ResponseMetadata & {
   responseId?: unknown;
-  modelVersion?: unknown;
+  modelVersion?: string;
   usageMetadata?: ResponseUsage & GenerateContentTokenCounts;
   error?: unknown;
 };
@@ -43,8 +44,8 @@ function rewriteGenerateContentBody(
       preferVercelCost: false,
     });
   }
-  if (body.modelVersion !== undefined && !isModelRewriteExempt(usageContext.requested_model)) {
-    body.modelVersion = usageContext.requested_model;
+  if (body.modelVersion !== undefined) {
+    body.modelVersion = reportedModelId(usageContext.requested_model, body.modelVersion);
   }
   rewriteResponseMetadata(body, usageContext);
   rewriteGenerateContentResponseId(body, responseIds);
@@ -62,7 +63,7 @@ export async function rewriteModelResponse_GenerateContent(params: RewriteRespon
   } = params;
   const headers = getOutputHeaders(response);
 
-  if (headers.get('content-type')?.includes('application/json')) {
+  if (isJsonResponseBody(headers.get('content-type'), usageContext.isStreaming)) {
     return rewriteJsonResponse<GenerateContentBody>({
       response,
       headers,
@@ -84,8 +85,8 @@ export async function rewriteModelResponse_GenerateContent(params: RewriteRespon
     kind: 'generate_content',
     // Gemini streams end at EOF or an error event; they have no [DONE] sentinel.
     acceptsDone: false,
-    onEvent({ data }, { send, captureGenerationId }) {
-      const json = JSON.parse(data) as GenerateContentBody;
+    onEvent(_event, { send, captureGenerationId }, parsed) {
+      const json = parsed as GenerateContentBody;
       if (json.error != null) streamObserver?.onError(json.error);
       if (typeof json.responseId === 'string') captureGenerationId(json.responseId);
       rewriteGenerateContentBody(json, usageContext, responseIds);

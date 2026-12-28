@@ -2,8 +2,7 @@ import { useCallback, useRef } from 'react';
 
 import { pickAutoSelectedModel } from '@/lib/hooks/auto-select-model';
 import { type ModelOption, useOrgDefaultModel } from '@/lib/hooks/use-available-models';
-import { useModelPreferences } from '@/lib/hooks/use-model-preferences';
-import { usePersistedAgentModel } from '@/lib/hooks/use-persisted-agent-model';
+import { useModelSelectionPreference } from '@/lib/hooks/use-model-selection-preference';
 
 /**
  * The new-session auto-selection phase. One union, because the form commits the
@@ -19,9 +18,8 @@ export function useAutoSelectModel(
   models: ModelOption[],
   organizationId: string | undefined
 ): AutoSelectModelState {
-  const { lastSelected, isLoading } = useModelPreferences(organizationId);
+  const preference = useModelSelectionPreference(organizationId, { models });
   const orgDefault = useOrgDefaultModel(organizationId);
-  const { stored, hasLoaded } = usePersistedAgentModel();
   // `refetch` answers a result rather than rejecting, and this callback is
   // published to the model row, so the row's retry only starts the attempt.
   const { refetch: refetchOrgDefault } = orgDefault;
@@ -45,14 +43,12 @@ export function useAutoSelectModel(
   // Wait for the server preference and the stored preference too, or the shared
   // value loses the race against the local cache on cold start and is never
   // applied.
-  if (isLoading || !hasLoaded || models.length === 0) {
+  if (preference.isLoading || !preference.hasLoaded || models.length === 0) {
     return { kind: 'waiting' };
   }
   const picked = pickAutoSelectedModel({
     models,
-    lastSelected,
-    stored,
-    organizationId,
+    preference: { selection: preference.lastSelected, source: preference.source },
     orgDefaultModel: orgDefault.defaultModel,
     isDev: __DEV__,
   });

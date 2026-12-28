@@ -1,10 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
+import type { ProviderAdapter } from '../../sandbox-control/provider.js';
 import {
   initialAllocationState,
   type AllocationEvent,
   type AllocationState,
 } from './allocation.js';
+import {
+  factoryProviderCallUnsettled,
+  hasFactoryAllocationStopped,
+  recordFactoryAllocationDispatch,
+  trackFactoryProviderCall,
+} from './factory-allocation-evidence.js';
 import { deleteRoute, listRoutes } from './routes.js';
 import { abandonSandboxProcesses } from './sandbox-processes.js';
 import {
@@ -12,8 +19,15 @@ import {
   deleteWorktree,
   reconcileRetainedWorkspaceRelease,
   resumeWorkspaceTeardown,
+  retryRetainedWorkspaceReleaseSchedule,
+  sameRetainedAllocation,
+  scheduleRetainedWorkspaceDeletion,
+  scheduleRetainedWorkspaceDeletionCleanup,
+  scheduleRetainedWorkspaceRelease,
+  workspaceDeletionRetryAt,
   type WorkspaceTeardownState,
 } from './workspace-teardown.js';
+import { clearWorkspaceArtifactsForDeletion } from './workspace-artifacts.js';
 import { dropWorkspacePrepareGrants } from './workspace-prepare.js';
 import { dropWorkspaceScmGrant } from './workspace-scm.js';
 import {
@@ -22,13 +36,18 @@ import {
   readWorkspaceSpec,
   type WorkspaceSpecRecord,
 } from './workspace-spec.js';
-import { WorktreeDeletionIncompleteError } from './worktree-deletion.js';
+import {
+  loadWorktreeDeletionJournal,
+  type ControlPlaneWorktreeDeletionInput,
+  WorktreeDeletionIncompleteError,
+} from './worktree-deletion.js';
 
 vi.mock('../../sandbox-control/diagnostics.js', () => ({ logControlDiagnostic: vi.fn() }));
 vi.mock('../../workspace.js', () => ({ getWorktreeWorkspacePath: () => '/workspace' }));
 vi.mock('./workspace-spec.js', () => ({
   readWorkspaceSpec: vi.fn(() => null),
   isSandboxV1Workspace: vi.fn(() => false),
+  requiresExactWorkspaceStop: vi.fn(() => false),
   workspaceIdleTimeoutMs: vi.fn(() => null),
   markWorkspaceDeleted: vi.fn(),
 }));
@@ -47,12 +66,17 @@ vi.mock('./workspace-artifacts.js', () => ({
 vi.mock('./workspace-prepare.js', () => ({ dropWorkspacePrepareGrants: vi.fn() }));
 vi.mock('./workspace-scm.js', () => ({ dropWorkspaceScmGrant: vi.fn() }));
 vi.mock('./workspace-stop.js', () => ({ FACTORY_EXPLICIT_STOP_PREFIX: 'factory_stop:' }));
-vi.mock('./sandbox-processes.js', () => ({ abandonSandboxProcesses: vi.fn() }));
+vi.mock('./sandbox-processes.js', () => ({
+  abandonSandboxProcesses: vi.fn(() => ['abandoned-process']),
+}));
 vi.mock('./control-requests.js', () => ({ beginControlRequest: vi.fn() }));
 
 const WORKTREE_ID = 'worktree_11111111-1111-4111-8111-111111111111';
 const GENERATION = 'generation-1';
 const ALLOCATION_ID = 'allocation-1';
+const LIFECYCLE_KEY = 'retained_workspace_lifecycle';
+const LEGACY_DELETION_KEY = 'retained_workspace_deletion';
+const LEGACY_RELEASE_KEY = 'retained_workspace_release';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -62,11 +86,25 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+/** Fails fast instead of hanging the suite when a bounded fault path is unbounded. */
+function settlesWithin<T>(promise: Promise<T>, ms = 2_000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Timed out waiting for a bounded recovery')), ms);
+    }),
+  ]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+}
+
 function createPlatform(
   allocation: AllocationState,
   options?: {
     readAllocation?: () => AllocationState;
     onDispatch?: (event: AllocationEvent, state: AllocationState) => AllocationState;
+    providerStopAttemptMs?: number;
   }
 ) {
   let tail: Promise<unknown> = Promise.resolve();
@@ -74,7 +112,7 @@ function createPlatform(
   return {
     sandboxId: 'sbx_test',
     env: () => ({}) as never,
-    timers: () => ({ providerStopAttemptMs: 1_000 }) as never,
+    timers: () => ({ providerStopAttemptMs: options?.providerStopAttemptMs ?? 1_000 }) as never,
     backgroundTasks,
     waitUntil: (work: Promise<unknown>) => {
       backgroundTasks.push(work);
@@ -98,17 +136,19 @@ function createPlatform(
 
 function createKv() {
   const values = new Map<string, unknown>();
+  const kv = {
+    get: <T>(key: string) => values.get(key) as T | undefined,
+    put: (key: string, value: unknown) => {
+      values.set(key, value);
+    },
+    delete: (key: string) => values.delete(key),
+    list: () => new Map<string, unknown>(),
+  } as unknown as DurableObjectStorage['kv'];
   return {
     values,
-    kv: {
-      get: <T>(key: string) => values.get(key) as T | undefined,
-      put: (key: string, value: unknown) => {
-        values.set(key, value);
-      },
-      delete: (key: string) => values.delete(key),
-      list: () => new Map<string, unknown>() as never,
-    } as unknown as DurableObjectStorage['kv'],
+    kv,
     storage: {
+      kv,
       get: async (key: string) => values.get(key),
       put: async (key: string, value: unknown) => {
         values.set(key, value);
@@ -622,7 +662,6 @@ describe('workspace teardown queue progress', () => {
       },
     };
     const { kv, storage } = createKv();
-    Object.assign(storage, { kv });
     const retire = vi.fn();
     const owners = {
       sessions: { claimOwner: vi.fn(async () => {}), retire },
@@ -838,6 +877,596 @@ describe('workspace teardown queue progress', () => {
   });
 });
 
+describe('retained workspace provider timeout recovery', () => {
+  it('bounds a hung target read while reconciling a release and persists backoff', async () => {
+    const allocation: AllocationState = {
+      ...initialAllocationState(),
+      kind: 'stopped',
+      allocationId: ALLOCATION_ID,
+    };
+    const { kv, storage } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    teardown.putRelease({
+      generation: GENERATION,
+      allocationId: ALLOCATION_ID,
+      scheduledAt: 0,
+      dueAt: 0,
+      retryAt: 0,
+    });
+    const hung = deferred<{ generation: string; allocationId: string; retained: boolean }>();
+    const targetCalled = deferred<void>();
+    const destroy = vi.fn(async () => 'destroyed' as const);
+    const adapter = {
+      retainedWorkspace: {
+        diskSizeGiB: 10,
+        target: vi.fn(() => {
+          targetCalled.resolve();
+          return hung.promise;
+        }),
+        destroy,
+      },
+    };
+    const owners = {
+      allocation: { read: vi.fn(async () => allocation) },
+      teardown,
+      provider: { adapter: vi.fn(() => adapter) },
+    } as never;
+    const platform = createPlatform(allocation, { providerStopAttemptMs: 25 });
+
+    await resumeWorkspaceTeardown(platform, storage, {} as never, owners);
+    await targetCalled.promise;
+    await settlesWithin(Promise.all(platform.backgroundTasks));
+
+    expect(destroy).not.toHaveBeenCalled();
+    expect(teardown.release()).toMatchObject({ attempts: 1, generation: GENERATION });
+    expect(teardown.release()?.startedAt).toBeUndefined();
+    expect(teardown.release()!.retryAt).toBeGreaterThan(Date.now());
+    expect(platform.reschedule).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds a hung destroy while reconciling a started release and keeps backoff', async () => {
+    const allocation: AllocationState = {
+      ...initialAllocationState(),
+      kind: 'stopped',
+      allocationId: ALLOCATION_ID,
+    };
+    const { kv, storage } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    teardown.putRelease({
+      generation: GENERATION,
+      allocationId: ALLOCATION_ID,
+      scheduledAt: 0,
+      dueAt: 0,
+      retryAt: 0,
+      startedAt: 1,
+    });
+    const hung = deferred<'destroyed'>();
+    const destroyCalled = deferred<void>();
+    const target = vi.fn();
+    const adapter = {
+      retainedWorkspace: {
+        diskSizeGiB: 10,
+        target,
+        destroy: vi.fn(() => {
+          destroyCalled.resolve();
+          return hung.promise;
+        }),
+      },
+    };
+    const owners = {
+      allocation: { read: vi.fn(async () => allocation) },
+      teardown,
+      provider: { adapter: vi.fn(() => adapter) },
+    } as never;
+    const platform = createPlatform(allocation, { providerStopAttemptMs: 500 });
+
+    await resumeWorkspaceTeardown(platform, storage, {} as never, owners);
+    await destroyCalled.promise;
+    // The persisted deadline covers the bounded destroy call plus the 15 s backoff.
+    expect(teardown.release()!.retryAt - Date.now()).toBeGreaterThan(15_100);
+    await settlesWithin(Promise.all(platform.backgroundTasks));
+
+    expect(target).not.toHaveBeenCalled();
+    expect(teardown.release()).toMatchObject({ attempts: 1, startedAt: 1 });
+    expect(teardown.release()!.retryAt).toBeGreaterThan(Date.now());
+    expect(platform.reschedule).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds a hung destroy while reconciling retained deletion and persists its deadline', async () => {
+    const allocation: AllocationState = {
+      ...initialAllocationState(),
+      kind: 'stopped',
+      allocationId: ALLOCATION_ID,
+    };
+    const { kv, storage } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    teardown.retain({ generation: GENERATION, allocationId: ALLOCATION_ID, retryAt: 0 });
+    const hung = deferred<'destroyed'>();
+    const destroyCalled = deferred<void>();
+    const destroy = vi.fn(() => {
+      destroyCalled.resolve();
+      return hung.promise;
+    });
+    const owners = {
+      allocation: { read: vi.fn(async () => allocation) },
+      teardown,
+      provider: {
+        adapter: vi.fn(() => ({
+          retainedWorkspace: { diskSizeGiB: 10, target: vi.fn(), destroy },
+        })),
+      },
+    } as never;
+    const platform = createPlatform(allocation, { providerStopAttemptMs: 500 });
+
+    await resumeWorkspaceTeardown(platform, storage, {} as never, owners);
+    await destroyCalled.promise;
+    const deadline = teardown.retained()!.retryAt;
+    // The persisted deadline covers the bounded destroy call plus the 15 s backoff.
+    expect(deadline - Date.now()).toBeGreaterThan(15_100);
+    await settlesWithin(Promise.all(platform.backgroundTasks));
+
+    expect(destroy).toHaveBeenCalledTimes(1);
+    expect(deadline - Date.now()).toBeGreaterThan(14_000);
+    expect(platform.reschedule).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds a hung target read during worktree deletion and settles its flight for retry', async () => {
+    const allocation: AllocationState = {
+      ...initialAllocationState(),
+      allocationId: ALLOCATION_ID,
+    };
+    const hung = deferred<{ generation: string; allocationId: string; retained: boolean }>();
+    const targetCalled = deferred<void>();
+    const target = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        targetCalled.resolve();
+        return hung.promise;
+      })
+      .mockResolvedValue({
+        generation: GENERATION,
+        allocationId: ALLOCATION_ID,
+        retained: true,
+      });
+    const destroy = vi.fn(async () => 'destroyed' as const);
+    const adapter = { retainedWorkspace: { diskSizeGiB: 10, target, destroy } };
+    const { kv, storage } = createKv();
+    const owners = {
+      sessions: { claimOwner: vi.fn(async () => {}), retire: vi.fn() },
+      snapshots: { fence: vi.fn() },
+      status: { broadcast: vi.fn() },
+      wrapper: { bound: vi.fn(() => null) },
+      allocation: { read: vi.fn(async () => allocation) },
+      provider: {
+        adapter: vi.fn(() => adapter),
+        kind: vi.fn(() => 'aws-ec2'),
+        stopConfirmed: vi.fn(async () => true),
+      },
+      worktreeChanges: { purge: vi.fn() },
+      artifacts: {},
+      teardown: createWorkspaceTeardownState(kv),
+    } as never;
+    const platform = createPlatform(allocation, { providerStopAttemptMs: 25 });
+    const input: ControlPlaneWorktreeDeletionInput = {
+      worktreeId: WORKTREE_ID,
+      kiloUserId: 'user-1',
+      location: { sandboxId: platform.sandboxId, provider: 'aws' },
+      sessionIds: [],
+    };
+
+    const first = deleteWorktree(platform, storage, {} as never, owners, input);
+    const outcome = await settlesWithin(
+      first.then(
+        () => null,
+        error => error
+      )
+    );
+    await targetCalled.promise;
+    expect(outcome).toBeInstanceOf(WorktreeDeletionIncompleteError);
+    await expect(deleteWorktree(platform, storage, {} as never, owners, input)).resolves.toEqual({
+      deleted: true,
+      sessionIds: [],
+    });
+    expect(destroy).toHaveBeenCalledWith({ generation: GENERATION });
+  });
+
+  it('propagates a non-timeout retained workspace target error during worktree deletion', async () => {
+    const allocation: AllocationState = {
+      ...initialAllocationState(),
+      allocationId: ALLOCATION_ID,
+    };
+    const failure = new Error('provider unavailable');
+    const target = vi.fn(async () => {
+      throw failure;
+    });
+    const adapter = {
+      retainedWorkspace: { diskSizeGiB: 10, target, destroy: vi.fn() },
+    };
+    const { kv, storage } = createKv();
+    const owners = {
+      sessions: { claimOwner: vi.fn(async () => {}), retire: vi.fn() },
+      snapshots: { fence: vi.fn() },
+      status: { broadcast: vi.fn() },
+      wrapper: { bound: vi.fn(() => null) },
+      allocation: { read: vi.fn(async () => allocation) },
+      provider: {
+        adapter: vi.fn(() => adapter),
+        kind: vi.fn(() => 'aws-ec2'),
+        stopConfirmed: vi.fn(async () => true),
+      },
+      worktreeChanges: { purge: vi.fn() },
+      artifacts: {},
+      teardown: createWorkspaceTeardownState(kv),
+    } as never;
+    const platform = createPlatform(allocation);
+
+    await expect(
+      deleteWorktree(platform, storage, {} as never, owners, {
+        worktreeId: WORKTREE_ID,
+        kiloUserId: 'user-1',
+        location: { sandboxId: platform.sandboxId, provider: 'aws' },
+        sessionIds: [],
+      })
+    ).rejects.toBe(failure);
+    expect(target).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds a hung target read while scheduling immediate deletion', async () => {
+    const allocation: AllocationState = {
+      ...initialAllocationState(),
+      allocationId: ALLOCATION_ID,
+    };
+    const { kv } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    const adapter = {
+      retainedWorkspace: {
+        diskSizeGiB: 10,
+        target: vi.fn(() => new Promise<never>(() => {})),
+        destroy: vi.fn(),
+      },
+    };
+    const owners = {
+      teardown,
+      provider: { adapter: vi.fn(() => adapter) },
+    } as never;
+
+    await expect(
+      settlesWithin(scheduleRetainedWorkspaceDeletion(owners, allocation, 25))
+    ).rejects.toThrow('Retained workspace target read timed out');
+    expect(teardown.retained()).toBeUndefined();
+  });
+
+  it('bounds a hung target read while scheduling an unattended release', async () => {
+    const allocation: AllocationState = {
+      ...initialAllocationState(),
+      kind: 'stopped',
+      allocationId: ALLOCATION_ID,
+    };
+    const { kv } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    const adapter = {
+      retainedWorkspace: {
+        diskSizeGiB: 10,
+        target: vi.fn(() => new Promise<never>(() => {})),
+        destroy: vi.fn(),
+      },
+    };
+    const owners = {
+      allocation: { read: vi.fn(async () => allocation) },
+      teardown,
+      provider: { adapter: vi.fn(() => adapter) },
+    } as never;
+    const platform = createPlatform(allocation, { providerStopAttemptMs: 25 });
+
+    await expect(
+      settlesWithin(scheduleRetainedWorkspaceRelease(platform, {} as never, owners, allocation))
+    ).rejects.toThrow('Retained workspace target read timed out');
+    expect(teardown.release()).toBeUndefined();
+    expect(teardown.releaseScheduleRetry()).toMatchObject({ attempts: 1 });
+    expect(teardown.releaseScheduleRetry()!.retryAt).toBeGreaterThan(Date.now());
+  });
+});
+
+describe('retained workspace lifecycle state', () => {
+  const releaseRecord = {
+    generation: GENERATION,
+    allocationId: ALLOCATION_ID,
+    scheduledAt: 100,
+    dueAt: 200,
+    retryAt: 200,
+  };
+  const deletionRecord = {
+    generation: GENERATION,
+    allocationId: ALLOCATION_ID,
+    retryAt: 300,
+  };
+
+  it('reads legacy release and deletion records when the canonical key is absent', () => {
+    const { kv } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+
+    kv.put(LEGACY_RELEASE_KEY, releaseRecord);
+    expect(teardown.release()).toEqual(releaseRecord);
+    expect(teardown.retained()).toBeUndefined();
+    expect(teardown.releaseStarted()).toBe(false);
+
+    kv.delete(LEGACY_RELEASE_KEY);
+    kv.put(LEGACY_DELETION_KEY, deletionRecord);
+    expect(teardown.retained()).toEqual(deletionRecord);
+    expect(teardown.release()).toBeUndefined();
+  });
+
+  it('prefers a started legacy release over a legacy deletion, and deletion over an unstarted release', () => {
+    const { kv } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    kv.put(LEGACY_RELEASE_KEY, releaseRecord);
+    kv.put(LEGACY_DELETION_KEY, deletionRecord);
+
+    expect(teardown.release()).toBeUndefined();
+    expect(teardown.retained()).toEqual(deletionRecord);
+
+    const started = { ...releaseRecord, startedAt: 150 };
+    kv.put(LEGACY_RELEASE_KEY, started);
+    expect(teardown.release()).toEqual(started);
+    expect(teardown.retained()).toBeUndefined();
+    expect(teardown.releaseStarted()).toBe(true);
+  });
+
+  it('prefers the canonical lifecycle record over legacy records', () => {
+    const { kv } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    kv.put(LEGACY_DELETION_KEY, deletionRecord);
+    kv.put(LEGACY_RELEASE_KEY, { ...releaseRecord, startedAt: 50 });
+    kv.put(LIFECYCLE_KEY, { ...releaseRecord, phase: 'release' });
+
+    expect(teardown.release()).toEqual(releaseRecord);
+    expect(teardown.releaseStarted()).toBe(false);
+    expect(teardown.retained()).toBeUndefined();
+
+    kv.put(LIFECYCLE_KEY, { ...deletionRecord, phase: 'deletion' });
+    expect(teardown.retained()).toEqual(deletionRecord);
+    expect(teardown.release()).toBeUndefined();
+  });
+
+  it('writes only the canonical lifecycle record and clears legacy keys', () => {
+    const { values, kv } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    values.set(LEGACY_RELEASE_KEY, releaseRecord);
+    values.set(LEGACY_DELETION_KEY, deletionRecord);
+
+    teardown.putRelease(releaseRecord);
+    expect(values.get(LIFECYCLE_KEY)).toEqual({ ...releaseRecord, phase: 'release' });
+    expect(values.has(LEGACY_RELEASE_KEY)).toBe(false);
+    expect(values.has(LEGACY_DELETION_KEY)).toBe(false);
+
+    // Clearing one phase never clears the other active phase.
+    teardown.forgetRetained();
+    expect(teardown.release()).toEqual(releaseRecord);
+    expect(values.has(LIFECYCLE_KEY)).toBe(true);
+
+    teardown.forgetRelease();
+    expect(teardown.release()).toBeUndefined();
+    expect(values.has(LIFECYCLE_KEY)).toBe(false);
+    expect(values.has(LEGACY_RELEASE_KEY)).toBe(false);
+    expect(values.has(LEGACY_DELETION_KEY)).toBe(false);
+
+    values.set(LEGACY_RELEASE_KEY, releaseRecord);
+    values.set(LEGACY_DELETION_KEY, deletionRecord);
+    teardown.retain(deletionRecord);
+    expect(values.get(LIFECYCLE_KEY)).toEqual({ ...deletionRecord, phase: 'deletion' });
+    expect(values.has(LEGACY_RELEASE_KEY)).toBe(false);
+    expect(values.has(LEGACY_DELETION_KEY)).toBe(false);
+
+    teardown.forgetRelease();
+    expect(teardown.retained()).toEqual(deletionRecord);
+    expect(values.has(LIFECYCLE_KEY)).toBe(true);
+
+    teardown.forgetRetained();
+    expect(teardown.retained()).toBeUndefined();
+    expect(values.has(LIFECYCLE_KEY)).toBe(false);
+  });
+
+  it('matches a retained allocation across transient kinds and stopped state explicitly', () => {
+    const live = {
+      ...initialAllocationState(),
+      kind: 'creating' as const,
+      allocationId: ALLOCATION_ID,
+    };
+    expect(sameRetainedAllocation(live, { ...live, kind: 'connected' })).toBe(true);
+    expect(sameRetainedAllocation(live, { ...live, kind: 'disconnected' })).toBe(true);
+    expect(sameRetainedAllocation(live, initialAllocationState())).toBe(false);
+    expect(sameRetainedAllocation(initialAllocationState(), initialAllocationState())).toBe(true);
+    expect(sameRetainedAllocation(initialAllocationState(), live)).toBe(false);
+  });
+
+  it('replaces an unstarted release with immediate deletion and preserves a started release', () => {
+    const { values, kv } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+
+    teardown.putRelease(releaseRecord);
+    teardown.retain(deletionRecord);
+    expect(teardown.release()).toBeUndefined();
+    expect(teardown.retained()).toEqual(deletionRecord);
+    expect(values.get(LIFECYCLE_KEY)).toEqual({ ...deletionRecord, phase: 'deletion' });
+
+    teardown.forgetRetained();
+    const started = { ...releaseRecord, startedAt: 123 };
+    values.set(LEGACY_RELEASE_KEY, started);
+    teardown.retain(deletionRecord);
+    expect(teardown.release()).toEqual(started);
+    expect(teardown.retained()).toBeUndefined();
+    expect(values.get(LIFECYCLE_KEY)).toEqual({ ...started, phase: 'release' });
+    expect(values.has(LEGACY_RELEASE_KEY)).toBe(false);
+    expect(values.has(LEGACY_DELETION_KEY)).toBe(false);
+  });
+
+  it('schedules immediate deletion over an unstarted release without letting the release flow destroy', async () => {
+    const allocation: AllocationState = {
+      ...initialAllocationState(),
+      allocationId: ALLOCATION_ID,
+    };
+    const { values, kv } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    teardown.putRelease(releaseRecord);
+    const destroy = vi.fn(async () => 'destroyed' as const);
+    const target = vi.fn(async () => ({
+      generation: GENERATION,
+      allocationId: ALLOCATION_ID,
+      retained: true,
+    }));
+    const adapter = { retainedWorkspace: { diskSizeGiB: 10, target, destroy } };
+    const owners = {
+      allocation: { read: vi.fn(async () => allocation) },
+      teardown,
+      provider: { adapter: vi.fn(() => adapter) },
+    } as never;
+    const platform = createPlatform(allocation);
+
+    await scheduleRetainedWorkspaceDeletion(owners, allocation);
+    expect(target).toHaveBeenCalledTimes(1);
+    expect(teardown.retained()).toMatchObject({
+      generation: GENERATION,
+      allocationId: ALLOCATION_ID,
+    });
+    expect(teardown.release()).toBeUndefined();
+    expect(values.get(LIFECYCLE_KEY)).toMatchObject({ phase: 'deletion', generation: GENERATION });
+    expect(values.has(LEGACY_RELEASE_KEY)).toBe(false);
+    expect(values.has(LEGACY_DELETION_KEY)).toBe(false);
+
+    await reconcileRetainedWorkspaceRelease(platform, {} as never, owners);
+    expect(destroy).not.toHaveBeenCalled();
+  });
+
+  it('does not schedule immediate deletion over a started release or one that starts during the disk read', async () => {
+    const allocation: AllocationState = {
+      ...initialAllocationState(),
+      allocationId: ALLOCATION_ID,
+    };
+    const { kv } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    const target = vi.fn(async () => ({
+      generation: GENERATION,
+      allocationId: ALLOCATION_ID,
+      retained: true,
+    }));
+    const adapter = { retainedWorkspace: { diskSizeGiB: 10, target, destroy: vi.fn() } };
+    const owners = { teardown, provider: { adapter: vi.fn(() => adapter) } } as never;
+
+    const started = { ...releaseRecord, startedAt: 500 };
+    teardown.putRelease(started);
+    await scheduleRetainedWorkspaceDeletion(owners, allocation);
+    expect(target).not.toHaveBeenCalled();
+    expect(teardown.release()).toEqual(started);
+    expect(teardown.retained()).toBeUndefined();
+
+    teardown.forgetRelease();
+    teardown.putRelease(releaseRecord);
+    const disk = deferred<{ generation: string; allocationId: string; retained: boolean }>();
+    const diskCalled = deferred<void>();
+    const deferredTarget = vi.fn(() => {
+      diskCalled.resolve();
+      return disk.promise;
+    });
+    const deferredAdapter = {
+      retainedWorkspace: { diskSizeGiB: 10, target: deferredTarget, destroy: vi.fn() },
+    };
+    const racingOwners = {
+      teardown,
+      provider: { adapter: vi.fn(() => deferredAdapter) },
+    } as never;
+
+    const scheduling = scheduleRetainedWorkspaceDeletion(racingOwners, allocation);
+    await diskCalled.promise;
+    teardown.putRelease(started);
+    disk.resolve({ generation: GENERATION, allocationId: ALLOCATION_ID, retained: true });
+    await scheduling;
+    expect(teardown.release()).toEqual(started);
+    expect(teardown.retained()).toBeUndefined();
+  });
+
+  it('reconciles concurrent deletion passes with a single provider destroy and a persisted deadline', async () => {
+    const allocation: AllocationState = {
+      ...initialAllocationState(),
+      allocationId: ALLOCATION_ID,
+    };
+    const { kv, storage } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    teardown.retain({ ...deletionRecord, retryAt: Date.now() - 1 });
+    const destroyed = deferred<'destroyed' | 'retryable'>();
+    const destroyCalled = deferred<void>();
+    const destroy = vi.fn(() => {
+      destroyCalled.resolve();
+      return destroyed.promise;
+    });
+    const owners = {
+      teardown,
+      allocation: { read: vi.fn(async () => allocation) },
+      provider: {
+        adapter: vi.fn(() => ({
+          retainedWorkspace: { diskSizeGiB: 10, target: vi.fn(), destroy },
+        })),
+      },
+    } as never;
+    const platform = createPlatform(allocation);
+
+    const first = resumeWorkspaceTeardown(platform, storage, {} as never, owners);
+    const second = resumeWorkspaceTeardown(platform, storage, {} as never, owners);
+    await Promise.all([first, second]);
+    expect(platform.backgroundTasks).toHaveLength(2);
+
+    await destroyCalled.promise;
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(destroy).toHaveBeenCalledTimes(1);
+    expect(destroy).toHaveBeenCalledWith({
+      generation: GENERATION,
+      allocationId: ALLOCATION_ID,
+    });
+    expect(teardown.retained()?.retryAt).toBeGreaterThan(Date.now());
+
+    destroyed.resolve('destroyed');
+    await Promise.all(platform.backgroundTasks);
+    expect(teardown.retained()).toBeUndefined();
+    expect(platform.reschedule).toHaveBeenCalled();
+  });
+
+  it('reconciles concurrent started-release passes with a single provider destroy', async () => {
+    const allocation: AllocationState = {
+      ...initialAllocationState(),
+      allocationId: ALLOCATION_ID,
+    };
+    const { kv } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    teardown.putRelease({ ...releaseRecord, startedAt: 1 });
+    const destroyed = deferred<'destroyed' | 'retryable'>();
+    const destroyCalled = deferred<void>();
+    const destroy = vi.fn(() => {
+      destroyCalled.resolve();
+      return destroyed.promise;
+    });
+    const target = vi.fn();
+    const adapter = { retainedWorkspace: { diskSizeGiB: 10, target, destroy } };
+    const owners = {
+      allocation: { read: vi.fn(async () => allocation) },
+      teardown,
+      provider: { adapter: vi.fn(() => adapter) },
+    } as never;
+    const platform = createPlatform(allocation);
+
+    const first = reconcileRetainedWorkspaceRelease(platform, {} as never, owners);
+    const second = reconcileRetainedWorkspaceRelease(platform, {} as never, owners);
+    await destroyCalled.promise;
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(destroy).toHaveBeenCalledTimes(1);
+    expect(target).not.toHaveBeenCalled();
+    expect(teardown.release()?.startedAt).toBe(1);
+    expect(teardown.release()?.retryAt).toBeGreaterThan(Date.now());
+
+    destroyed.resolve('destroyed');
+    await Promise.all([first, second]);
+    expect(teardown.release()).toBeUndefined();
+  });
+});
+
 function adoptedWorkspace(
   desiredState: WorkspaceSpecRecord['desiredState'] = 'stopped'
 ): WorkspaceSpecRecord {
@@ -854,12 +1483,14 @@ function createTeardownOwners(options: {
   teardown: WorkspaceTeardownState;
   claimOwner?: () => Promise<void>;
   stopConfirmed?: () => Promise<boolean>;
+  fenceAndStop?: ProviderAdapter['fenceAndStop'];
 }) {
   const claimOwner = vi.fn(options.claimOwner ?? (async () => {}));
   const retire = vi.fn();
   const fence = vi.fn();
   const stopConfirmed = vi.fn(options.stopConfirmed ?? (async () => true));
-  const adapter = {};
+  const settleProcesses = vi.fn();
+  const adapter = { fenceAndStop: options.fenceAndStop };
   const owners = {
     sessions: { claimOwner, retire },
     snapshots: { fence },
@@ -868,15 +1499,197 @@ function createTeardownOwners(options: {
     allocation: { read: vi.fn(async () => options.allocation) },
     provider: {
       adapter: vi.fn(() => adapter),
-      kind: vi.fn(() => 'aws-ec2'),
+      kind: vi.fn(() => (options.fenceAndStop ? 'cloudflare-containers' : 'aws-ec2')),
       stopConfirmed,
     },
     worktreeChanges: { purge: vi.fn() },
     artifacts: {},
     teardown: options.teardown,
+    processes: { settleProcesses },
   } as never;
-  return { owners, claimOwner, retire, fence, stopConfirmed };
+  return { owners, claimOwner, retire, fence, stopConfirmed, settleProcesses };
 }
+
+describe('Factory worktree teardown', () => {
+  function setup(fenceAndStop?: ProviderAdapter['fenceAndStop']) {
+    const workspace = adoptedWorkspace('deleted');
+    vi.mocked(readWorkspaceSpec).mockReturnValue({
+      ...workspace,
+      spec: { ...workspace.spec, factoryGrantId: 'factory-grant-1' },
+    });
+    vi.mocked(isSandboxV1Workspace).mockReturnValue(true);
+    const sessionId = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';
+    vi.mocked(listRoutes).mockResolvedValue([
+      { sessionId, state: 'ready', spec: { sessionId, kiloSessionId: sessionId } },
+    ] as never);
+    const allocation: AllocationState = {
+      ...initialAllocationState(),
+      allocationId: ALLOCATION_ID,
+      unconfirmedProviderRef: 'provider-ref-1',
+    };
+    const { kv, storage } = createKv();
+    const provider = fenceAndStop ? 'cloudflare-containers' : 'aws';
+    const platform = createPlatform(allocation);
+    recordFactoryAllocationDispatch(kv, ALLOCATION_ID, provider, platform.sandboxId);
+    const teardown = createWorkspaceTeardownState(kv);
+    teardown.scheduleRetry(teardown.nextRetryAt());
+    const { owners, retire, stopConfirmed } = createTeardownOwners({
+      allocation,
+      teardown,
+      fenceAndStop,
+    });
+    return {
+      deleteWorktree: () =>
+        deleteWorktree(platform, storage, {} as never, owners, {
+          worktreeId: WORKTREE_ID,
+          kiloUserId: 'user-1',
+          location: { sandboxId: platform.sandboxId, provider },
+          sessionIds: [sessionId],
+        }),
+      journal: () => loadWorktreeDeletionJournal(storage, WORKTREE_ID),
+      kv,
+      platform,
+      retire,
+      sessionId,
+      stopConfirmed,
+      teardown,
+    };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('accepts a terminal provider fence while a tracked provider call is still pending', async () => {
+    const fenceAndStop = vi.fn<NonNullable<ProviderAdapter['fenceAndStop']>>();
+    fenceAndStop.mockResolvedValue('terminal');
+    const fixture = setup(fenceAndStop);
+    const pending = deferred<void>();
+    const call = trackFactoryProviderCall(fixture.kv, ALLOCATION_ID, () => pending.promise);
+
+    try {
+      expect(factoryProviderCallUnsettled(fixture.kv, ALLOCATION_ID)).toBe(true);
+      await expect(fixture.deleteWorktree()).resolves.toEqual({
+        deleted: true,
+        sessionIds: [fixture.sessionId],
+      });
+      expect(fenceAndStop).toHaveBeenCalledExactlyOnceWith('provider-ref-1', {
+        intentId: ALLOCATION_ID,
+        allocationName: fixture.platform.sandboxId,
+        createdAt: expect.any(Number),
+        containment: undefined,
+      });
+      expect(fixture.stopConfirmed).not.toHaveBeenCalled();
+      expect(hasFactoryAllocationStopped(fixture.kv, ALLOCATION_ID)).toBe(true);
+      expect(factoryProviderCallUnsettled(fixture.kv, ALLOCATION_ID)).toBe(false);
+      expect(fixture.retire).toHaveBeenCalledExactlyOnceWith(fixture.sessionId);
+      expect(fixture.platform.dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'provider-gone' })
+      );
+      expect(fixture.teardown.retryAt()).toBeUndefined();
+      await expect(fixture.journal()).resolves.toMatchObject({
+        resourcesCleaned: true,
+        destroyed: true,
+        completed: true,
+      });
+    } finally {
+      pending.resolve();
+      await call;
+    }
+  });
+
+  it.each(['retryable', 'rejected', 'timed out'] as const)(
+    'leaves deletion incomplete when the Factory fence is %s',
+    async outcome => {
+      vi.useFakeTimers();
+      try {
+        const stop = deferred<'terminal'>();
+        const stopCalled = deferred<void>();
+        const fenceAndStop = vi.fn<NonNullable<ProviderAdapter['fenceAndStop']>>(async () => {
+          stopCalled.resolve();
+          if (outcome === 'rejected') throw new Error('provider transport failure');
+          return outcome === 'retryable' ? 'retryable' : stop.promise;
+        });
+        const fixture = setup(fenceAndStop);
+
+        const deletion = fixture.deleteWorktree();
+        await Promise.all([
+          expect(deletion).rejects.toBeInstanceOf(WorktreeDeletionIncompleteError),
+          stopCalled.promise.then(() => vi.runAllTimersAsync()),
+        ]);
+        await expect(deletion).rejects.toMatchObject({
+          message: 'Worktree provider stop is unconfirmed',
+          retryable: true,
+        });
+        if (outcome === 'timed out') {
+          stop.resolve('terminal');
+          await fenceAndStop.mock.results[0]?.value;
+        }
+
+        expect(fenceAndStop).toHaveBeenCalledTimes(1);
+        expect(fixture.stopConfirmed).not.toHaveBeenCalled();
+        expect(fixture.retire).not.toHaveBeenCalled();
+        expect(fixture.platform.dispatch).not.toHaveBeenCalled();
+        expect(hasFactoryAllocationStopped(fixture.kv, ALLOCATION_ID)).toBe(false);
+        expect(fixture.teardown.retryAt()).toBeDefined();
+        await expect(fixture.journal()).resolves.toMatchObject({
+          resourcesCleaned: false,
+          destroyed: false,
+          completed: false,
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  );
+
+  it('rechecks unsettled provider calls before cleanup and records an unfenced stop on retry', async () => {
+    const fixture = setup();
+    const stop = deferred<boolean>();
+    const stopCalled = deferred<void>();
+    fixture.stopConfirmed.mockImplementationOnce(() => {
+      stopCalled.resolve();
+      return stop.promise;
+    });
+
+    const deletion = fixture.deleteWorktree();
+    await stopCalled.promise;
+    const pending = deferred<void>();
+    const call = trackFactoryProviderCall(fixture.kv, ALLOCATION_ID, () => pending.promise);
+    try {
+      stop.resolve(true);
+      await expect(deletion).rejects.toBeInstanceOf(WorktreeDeletionIncompleteError);
+      await expect(deletion).rejects.toThrow('The Factory provider call is unsettled');
+      expect(fixture.retire).not.toHaveBeenCalled();
+      expect(fixture.platform.dispatch).not.toHaveBeenCalled();
+      expect(hasFactoryAllocationStopped(fixture.kv, ALLOCATION_ID)).toBe(false);
+      expect(fixture.teardown.retryAt()).toBeDefined();
+      await expect(fixture.journal()).resolves.toMatchObject({
+        resourcesCleaned: false,
+        destroyed: false,
+      });
+    } finally {
+      pending.resolve();
+      await call;
+    }
+
+    await expect(fixture.deleteWorktree()).resolves.toEqual({
+      deleted: true,
+      sessionIds: [fixture.sessionId],
+    });
+    expect(fixture.stopConfirmed).toHaveBeenCalledTimes(2);
+    expect(hasFactoryAllocationStopped(fixture.kv, ALLOCATION_ID)).toBe(true);
+    expect(fixture.retire).toHaveBeenCalledExactlyOnceWith(fixture.sessionId);
+    expect(fixture.platform.dispatch).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ type: 'provider-gone' })
+    );
+    expect(fixture.teardown.retryAt()).toBeUndefined();
+    await expect(fixture.journal()).resolves.toMatchObject({
+      resourcesCleaned: true,
+      destroyed: true,
+    });
+  });
+});
 
 describe('workspace teardown adopted workspace tombstone', () => {
   beforeEach(() => {
@@ -908,7 +1721,7 @@ describe('workspace teardown adopted workspace tombstone', () => {
     });
     teardown.markInteractive();
     teardown.writeResetMarker({ graceMs: 60_000 });
-    const { owners, claimOwner, fence, stopConfirmed } = createTeardownOwners({
+    const { owners, claimOwner, fence, stopConfirmed, settleProcesses } = createTeardownOwners({
       allocation,
       teardown,
       stopConfirmed: async () => false,
@@ -928,6 +1741,8 @@ describe('workspace teardown adopted workspace tombstone', () => {
     expect(stopConfirmed).toHaveBeenCalled();
     expect(markWorkspaceDeleted).toHaveBeenCalledTimes(1);
     expect(abandonSandboxProcesses).toHaveBeenCalledTimes(1);
+    expect(settleProcesses).toHaveBeenCalledTimes(1);
+    expect(settleProcesses).toHaveBeenCalledWith(['abandoned-process']);
     expect(dropWorkspacePrepareGrants).toHaveBeenCalledWith(expect.anything(), WORKTREE_ID);
     expect(dropWorkspaceScmGrant).toHaveBeenCalledWith(
       platform,
@@ -943,6 +1758,38 @@ describe('workspace teardown adopted workspace tombstone', () => {
     expect(teardown.release()).toBeUndefined();
     expect(teardown.interactive()).toBe(false);
     expect(teardown.resetMarker()).toBeUndefined();
+  });
+
+  it('does not settle process waiters when the tombstone transaction rolls back', async () => {
+    vi.mocked(isSandboxV1Workspace).mockReturnValue(true);
+    vi.mocked(readWorkspaceSpec).mockReturnValue(adoptedWorkspace());
+    const allocation: AllocationState = {
+      ...initialAllocationState(),
+      allocationId: ALLOCATION_ID,
+    };
+    const { kv, storage: baseStorage } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    const storage = {
+      ...(baseStorage as object),
+      transactionSync: <T>(fn: () => T): T => {
+        fn();
+        throw new Error('injected tombstone rollback');
+      },
+    } as unknown as DurableObjectStorage;
+    const { owners, settleProcesses } = createTeardownOwners({ allocation, teardown });
+    const platform = createPlatform(allocation);
+
+    await expect(
+      deleteWorktree(platform, storage, {} as never, owners, {
+        worktreeId: WORKTREE_ID,
+        kiloUserId: 'user-1',
+        location: { sandboxId: platform.sandboxId, provider: 'aws' },
+        sessionIds: [],
+      })
+    ).rejects.toThrow('injected tombstone rollback');
+
+    expect(abandonSandboxProcesses).toHaveBeenCalledTimes(1);
+    expect(settleProcesses).not.toHaveBeenCalled();
   });
 
   it('refuses to tombstone or arm a retry when owner admission fails', async () => {
@@ -1054,6 +1901,7 @@ describe('workspace teardown adopted workspace tombstone', () => {
     expect(await storage.get(`worktree_deletion/${WORKTREE_ID}`)).toMatchObject({
       destroyed: true,
       exclusiveTeardown: true,
+      completed: true,
     });
   });
 
@@ -1343,7 +2191,44 @@ describe('workspace teardown alarm resume', () => {
     vi.mocked(listRoutes).mockResolvedValue([]);
   });
 
-  it('skips retained deletion and release reconciliation for future retry deadlines', async () => {
+  it('treats finished worktree deletion journals as completed when deciding alarm retries', async () => {
+    vi.mocked(readWorkspaceSpec).mockReturnValue(adoptedWorkspace('deleted'));
+    const { values, kv, storage } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    teardown.scheduleRetry(Date.now() + 60_000);
+    const owners = { teardown } as never;
+
+    values.set(`worktree_deletion/${WORKTREE_ID}`, {
+      sessionIds: [],
+      resourcesCleaned: true,
+      destroyed: true,
+      completed: true,
+      exclusiveTeardown: true,
+    });
+    await expect(workspaceDeletionRetryAt(storage, {} as never, owners)).resolves.toBeNull();
+
+    values.set(`worktree_deletion/${WORKTREE_ID}`, {
+      sessionIds: [],
+      resourcesCleaned: true,
+      destroyed: true,
+      completed: false,
+      exclusiveTeardown: true,
+    });
+    await expect(workspaceDeletionRetryAt(storage, {} as never, owners)).resolves.toBeNull();
+
+    values.set(`worktree_deletion/${WORKTREE_ID}`, {
+      sessionIds: [],
+      resourcesCleaned: false,
+      destroyed: false,
+      completed: false,
+      exclusiveTeardown: true,
+    });
+    await expect(workspaceDeletionRetryAt(storage, {} as never, owners)).resolves.toBe(
+      teardown.retryAt()
+    );
+  });
+
+  it('skips retained deletion reconciliation for a future retry deadline', async () => {
     const allocation: AllocationState = {
       ...initialAllocationState(),
       kind: 'stopped',
@@ -1353,6 +2238,36 @@ describe('workspace teardown alarm resume', () => {
     const teardown = createWorkspaceTeardownState(kv);
     const future = Date.now() + 60_000;
     teardown.retain({ generation: GENERATION, allocationId: ALLOCATION_ID, retryAt: future });
+    const destroy = vi.fn(async () => 'destroyed' as const);
+    const owners = {
+      teardown,
+      allocation: { read: vi.fn(async () => allocation) },
+      provider: {
+        adapter: vi.fn(() => ({
+          retainedWorkspace: { diskSizeGiB: 10, target: vi.fn(), destroy },
+        })),
+      },
+    } as never;
+    const platform = createPlatform(allocation);
+
+    await resumeWorkspaceTeardown(platform, storage, {} as never, owners);
+
+    expect(platform.backgroundTasks).toHaveLength(0);
+    expect(platform.reschedule).not.toHaveBeenCalled();
+    expect(destroy).not.toHaveBeenCalled();
+    expect(teardown.retained()?.retryAt).toBe(future);
+    expect(teardown.release()).toBeUndefined();
+  });
+
+  it('skips retained release reconciliation for a future retry deadline', async () => {
+    const allocation: AllocationState = {
+      ...initialAllocationState(),
+      kind: 'stopped',
+      allocationId: ALLOCATION_ID,
+    };
+    const { kv, storage } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    const future = Date.now() + 60_000;
     teardown.putRelease({
       generation: GENERATION,
       allocationId: ALLOCATION_ID,
@@ -1377,11 +2292,11 @@ describe('workspace teardown alarm resume', () => {
     expect(platform.backgroundTasks).toHaveLength(0);
     expect(platform.reschedule).not.toHaveBeenCalled();
     expect(destroy).not.toHaveBeenCalled();
-    expect(teardown.retained()?.retryAt).toBe(future);
     expect(teardown.release()?.retryAt).toBe(future);
+    expect(teardown.retained()).toBeUndefined();
   });
 
-  it('reconciles due retained deletion and release records when the alarm resumes', async () => {
+  it('reconciles a due retained deletion when the alarm resumes', async () => {
     const allocation: AllocationState = {
       ...initialAllocationState(),
       kind: 'stopped',
@@ -1391,6 +2306,40 @@ describe('workspace teardown alarm resume', () => {
     const teardown = createWorkspaceTeardownState(kv);
     const past = Date.now() - 1;
     teardown.retain({ generation: GENERATION, allocationId: ALLOCATION_ID, retryAt: past });
+    const destroy = vi.fn(async () => 'destroyed' as const);
+    const owners = {
+      teardown,
+      allocation: { read: vi.fn(async () => allocation) },
+      provider: {
+        adapter: vi.fn(() => ({
+          retainedWorkspace: { diskSizeGiB: 10, target: vi.fn(), destroy },
+        })),
+      },
+    } as never;
+    const platform = createPlatform(allocation);
+
+    await resumeWorkspaceTeardown(platform, storage, {} as never, owners);
+
+    expect(platform.backgroundTasks).toHaveLength(1);
+    await Promise.all(platform.backgroundTasks);
+    expect(destroy).toHaveBeenCalledTimes(1);
+    expect(destroy).toHaveBeenCalledWith({
+      generation: GENERATION,
+      allocationId: ALLOCATION_ID,
+    });
+    expect(platform.reschedule).toHaveBeenCalled();
+    expect(teardown.retained()).toBeUndefined();
+  });
+
+  it('reconciles a due retained release when the alarm resumes', async () => {
+    const allocation: AllocationState = {
+      ...initialAllocationState(),
+      kind: 'stopped',
+      allocationId: ALLOCATION_ID,
+    };
+    const { kv, storage } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    const past = Date.now() - 1;
     teardown.putRelease({
       generation: GENERATION,
       allocationId: ALLOCATION_ID,
@@ -1420,15 +2369,319 @@ describe('workspace teardown alarm resume', () => {
 
     await resumeWorkspaceTeardown(platform, storage, {} as never, owners);
 
-    expect(platform.backgroundTasks).toHaveLength(2);
+    expect(platform.backgroundTasks).toHaveLength(1);
     await Promise.all(platform.backgroundTasks);
-    expect(destroy).toHaveBeenCalledWith({ generation: GENERATION });
+    expect(destroy).toHaveBeenCalledTimes(1);
     expect(destroy).toHaveBeenCalledWith({
       generation: GENERATION,
       allocationId: ALLOCATION_ID,
     });
     expect(platform.reschedule).toHaveBeenCalled();
-    expect(teardown.retained()).toBeUndefined();
     expect(teardown.release()).toBeUndefined();
+  });
+});
+
+describe('retained workspace teardown retries', () => {
+  it('retries a fenced deletion refused while the provider disk is not retained yet', async () => {
+    const allocation: AllocationState = {
+      ...initialAllocationState(),
+      allocationId: ALLOCATION_ID,
+    };
+    const { kv, storage } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    teardown.retain({
+      generation: GENERATION,
+      allocationId: ALLOCATION_ID,
+      retryAt: Date.now() - 1,
+    });
+    const destroy = vi.fn(async () => 'refused' as const);
+    const target = vi.fn(async () => ({
+      generation: GENERATION,
+      allocationId: ALLOCATION_ID,
+      retained: false,
+    }));
+    const owners = {
+      teardown,
+      allocation: { read: vi.fn(async () => allocation) },
+      provider: {
+        adapter: vi.fn(() => ({
+          retainedWorkspace: { diskSizeGiB: 10, target, destroy },
+        })),
+      },
+    } as never;
+    const platform = createPlatform(allocation);
+
+    await resumeWorkspaceTeardown(platform, storage, {} as never, owners);
+    await Promise.all(platform.backgroundTasks);
+
+    expect(destroy).toHaveBeenCalledWith({
+      generation: GENERATION,
+      allocationId: ALLOCATION_ID,
+    });
+    expect(target).toHaveBeenCalledTimes(1);
+    expect(teardown.retained()).toMatchObject({
+      generation: GENERATION,
+      allocationId: ALLOCATION_ID,
+    });
+    expect(teardown.retained()!.retryAt).toBeGreaterThan(Date.now());
+    expect(platform.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('budgets the deletion retry lease for the refusal probe after a refused destroy', async () => {
+    const allocation: AllocationState = {
+      ...initialAllocationState(),
+      kind: 'stopped',
+      allocationId: ALLOCATION_ID,
+    };
+    const { kv, storage } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    teardown.retain({ generation: GENERATION, allocationId: ALLOCATION_ID, retryAt: 0 });
+    const probe = deferred<{ generation: string; allocationId: string; retained: boolean }>();
+    const probeCalled = deferred<void>();
+    const destroy = vi.fn(async () => 'refused' as const);
+    const target = vi.fn(() => {
+      probeCalled.resolve();
+      return probe.promise;
+    });
+    const owners = {
+      teardown,
+      allocation: { read: vi.fn(async () => allocation) },
+      provider: {
+        adapter: vi.fn(() => ({
+          retainedWorkspace: { diskSizeGiB: 10, target, destroy },
+        })),
+      },
+    } as never;
+    const platform = createPlatform(allocation, { providerStopAttemptMs: 500 });
+
+    await resumeWorkspaceTeardown(platform, storage, {} as never, owners);
+    await probeCalled.promise;
+    // The persisted lease covers both bounded provider calls, so an alarm at
+    // retryAt cannot start a second attempt while the refusal probe is in flight.
+    expect(teardown.retained()!.retryAt - Date.now()).toBeGreaterThan(15_000 + 500);
+    await settlesWithin(Promise.all(platform.backgroundTasks));
+
+    expect(target).toHaveBeenCalledTimes(1);
+    expect(teardown.retained()).toMatchObject({
+      generation: GENERATION,
+      allocationId: ALLOCATION_ID,
+    });
+    // A timed-out probe still leaves a backoff before the next retry is due.
+    expect(teardown.retained()!.retryAt).toBeGreaterThan(Date.now());
+    expect(platform.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('clears a fenced deletion refused for a different allocation', async () => {
+    const allocation: AllocationState = {
+      ...initialAllocationState(),
+      kind: 'stopped',
+      allocationId: ALLOCATION_ID,
+    };
+    const { kv, storage } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    teardown.retain({
+      generation: GENERATION,
+      allocationId: ALLOCATION_ID,
+      retryAt: Date.now() - 1,
+    });
+    const destroy = vi.fn(async () => 'refused' as const);
+    const target = vi.fn(async () => ({
+      generation: GENERATION,
+      allocationId: 'allocation-2',
+      retained: false,
+    }));
+    const owners = {
+      teardown,
+      allocation: { read: vi.fn(async () => allocation) },
+      provider: {
+        adapter: vi.fn(() => ({
+          retainedWorkspace: { diskSizeGiB: 10, target, destroy },
+        })),
+      },
+    } as never;
+    const platform = createPlatform(allocation);
+
+    await resumeWorkspaceTeardown(platform, storage, {} as never, owners);
+    await Promise.all(platform.backgroundTasks);
+
+    expect(teardown.retained()).toBeUndefined();
+    expect(platform.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('keeps a newer release schedule-retry marker when a stale retry reads no disk', async () => {
+    const allocation: AllocationState = {
+      ...initialAllocationState(),
+      kind: 'stopped',
+      allocationId: ALLOCATION_ID,
+    };
+    const { kv } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    teardown.putReleaseScheduleRetry({ retryAt: Date.now() - 1, attempts: 1 });
+    const target = deferred<
+      { generation: string; allocationId: string; retained: boolean } | undefined
+    >();
+    const targetCalled = deferred<void>();
+    const destroy = vi.fn(async () => 'destroyed' as const);
+    const adapter = {
+      retainedWorkspace: {
+        diskSizeGiB: 10,
+        target: vi.fn(() => {
+          targetCalled.resolve();
+          return target.promise;
+        }),
+        destroy,
+      },
+    };
+    const owners = {
+      allocation: { read: vi.fn(async () => allocation) },
+      teardown,
+      provider: { adapter: vi.fn(() => adapter) },
+    } as never;
+    const platform = createPlatform(allocation);
+
+    const retrying = retryRetainedWorkspaceReleaseSchedule(platform, {} as never, owners);
+    await targetCalled.promise;
+    const newer = { retryAt: Date.now() + 60_000, attempts: 4 };
+    await platform.enqueue(async () => {
+      teardown.putReleaseScheduleRetry(newer);
+    });
+    target.resolve(undefined);
+    await retrying;
+
+    expect(teardown.releaseScheduleRetry()).toEqual(newer);
+    expect(teardown.release()).toBeUndefined();
+    expect(destroy).not.toHaveBeenCalled();
+  });
+
+  it('does not commit a stale release retry when a newer marker was written', async () => {
+    const allocation: AllocationState = {
+      ...initialAllocationState(),
+      kind: 'stopped',
+      allocationId: ALLOCATION_ID,
+    };
+    const { kv } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    teardown.putReleaseScheduleRetry({ retryAt: Date.now() - 1, attempts: 1 });
+    const target = deferred<{ generation: string; allocationId: string; retained: boolean }>();
+    const targetCalled = deferred<void>();
+    const destroy = vi.fn(async () => 'destroyed' as const);
+    const adapter = {
+      retainedWorkspace: {
+        diskSizeGiB: 10,
+        target: vi.fn(() => {
+          targetCalled.resolve();
+          return target.promise;
+        }),
+        destroy,
+      },
+    };
+    const owners = {
+      allocation: { read: vi.fn(async () => allocation) },
+      teardown,
+      provider: { adapter: vi.fn(() => adapter) },
+    } as never;
+    const platform = createPlatform(allocation);
+
+    const retrying = retryRetainedWorkspaceReleaseSchedule(platform, {} as never, owners);
+    await targetCalled.promise;
+    const newer = { retryAt: Date.now() + 60_000, attempts: 3 };
+    await platform.enqueue(async () => {
+      teardown.putReleaseScheduleRetry(newer);
+    });
+    target.resolve({ generation: GENERATION, allocationId: ALLOCATION_ID, retained: true });
+    await retrying;
+
+    expect(teardown.releaseScheduleRetry()).toEqual(newer);
+    expect(teardown.release()).toBeUndefined();
+    expect(destroy).not.toHaveBeenCalled();
+  });
+
+  it('keeps a newer deletion schedule-retry marker when a stale retry resolves', async () => {
+    const allocation: AllocationState = {
+      ...initialAllocationState(),
+      kind: 'stopped',
+      allocationId: null,
+    };
+    const { kv, storage } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    teardown.putDeletionScheduleRetry({ retryAt: Date.now() - 1, attempts: 1 });
+    const target = deferred<
+      { generation: string; allocationId: string; retained: boolean } | undefined
+    >();
+    const targetCalled = deferred<void>();
+    const destroy = vi.fn(async () => 'destroyed' as const);
+    const adapter = {
+      retainedWorkspace: {
+        diskSizeGiB: 10,
+        target: vi.fn(() => {
+          targetCalled.resolve();
+          return target.promise;
+        }),
+        destroy,
+      },
+    };
+    const owners = {
+      allocation: { read: vi.fn(async () => allocation) },
+      teardown,
+      provider: { adapter: vi.fn(() => adapter) },
+    } as never;
+    const platform = createPlatform(allocation);
+
+    await resumeWorkspaceTeardown(platform, storage, {} as never, owners);
+    await targetCalled.promise;
+    const newer = { retryAt: Date.now() + 60_000, attempts: 5 };
+    await platform.enqueue(async () => {
+      teardown.putDeletionScheduleRetry(newer);
+    });
+    target.resolve(undefined);
+    await Promise.all(platform.backgroundTasks);
+
+    expect(teardown.deletionScheduleRetry()).toEqual(newer);
+    expect(platform.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('keeps the deletion schedule retry until stop dispatch and artifact cleanup succeed', async () => {
+    const allocation: AllocationState = {
+      ...initialAllocationState(),
+      kind: 'stopped',
+      allocationId: null,
+    };
+    const { kv, storage } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    const owners = {
+      teardown,
+      allocation: { read: vi.fn(async () => allocation) },
+    } as never;
+    const prepared = {
+      allocation: { kind: 'stopped' as const, allocationId: null },
+      diskAllocationId: null,
+      readTarget: false,
+    };
+    const platform = createPlatform(allocation);
+
+    const marker = { retryAt: Date.now() - 1, attempts: 1 };
+    teardown.putDeletionScheduleRetry(marker);
+    platform.dispatch.mockRejectedValueOnce(new Error('dispatch failed'));
+    await expect(
+      scheduleRetainedWorkspaceDeletionCleanup(platform, storage, {} as never, owners, prepared)
+    ).rejects.toThrow('dispatch failed');
+    expect(teardown.deletionScheduleRetry()).toEqual(marker);
+
+    vi.mocked(clearWorkspaceArtifactsForDeletion).mockRejectedValueOnce(
+      new Error('artifact cleanup failed')
+    );
+    await expect(
+      scheduleRetainedWorkspaceDeletionCleanup(platform, storage, {} as never, owners, prepared)
+    ).rejects.toThrow('artifact cleanup failed');
+    expect(teardown.deletionScheduleRetry()).toEqual(marker);
+
+    await scheduleRetainedWorkspaceDeletionCleanup(
+      platform,
+      storage,
+      {} as never,
+      owners,
+      prepared
+    );
+    expect(teardown.deletionScheduleRetry()).toBeUndefined();
   });
 });

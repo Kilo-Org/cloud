@@ -1,4 +1,5 @@
 import { getLiveActivityEnabled } from '@/lib/glanceable/live-activity-switch';
+import { type SessionRestoreScope } from '@/lib/glanceable/scope';
 import {
   registerSessionActivityToken,
   retrySessionActivityTokens,
@@ -8,24 +9,13 @@ import { getGlanceableDelivery } from '@/lib/glanceable/sink-registry';
 import * as cardScopes from './session-card-scope';
 import {
   discoverSessionCards,
+  dropFollowedSessions,
   endAllSessionCards,
   endCard,
-  forgetFollow,
   isSessionCardDiscoveryReadable,
-  type SessionFollowContext,
 } from './session-follow';
 
-/**
- * What a launch or foreground restore knows about the stored account: the scope
- * it read, a keychain that answered with no account, or a keychain that could
- * not answer at all. Only the first keeps a card, and only the last leaves the
- * cards as they are (`session-stored-context.ts` reads the same three states on
- * Android).
- */
-export type SessionRestoreScope =
-  | { kind: 'account'; ctx: SessionFollowContext }
-  | { kind: 'signedOut' }
-  | { kind: 'unreadable' };
+export type { SessionRestoreScope };
 
 /**
  * The stored-account read. The restore calls it only when a live card needs its
@@ -104,6 +94,7 @@ export async function restoreFollowedSessionCards(
     return;
   }
   const kept: string[] = [];
+  const dropped: string[] = [];
   for (const activity of live) {
     const sessionId = activity.getProps()?.sessionId;
     const scope = sessionId === undefined ? undefined : records.get(sessionId);
@@ -119,14 +110,19 @@ export async function restoreFollowedSessionCards(
     } else {
       // A card no record names (an earlier build kept none), or one followed
       // under another account or organization: it is out of scope.
-      forgetFollow(sessionId);
+      dropped.push(sessionId);
       endCard(activity, 'immediate');
     }
   }
+  dropFollowedSessions(dropped);
   // An unreadable ActivityKit read proves nothing about which cards are live, so
   // its empty result must not prune the records the cards still rely on.
   if (discoveryRead) {
+    // Covers both the dropped cards and stale records of non-live cards in one
+    // serialized read-modify-write.
     cardScopes.pruneSessionCardScopes(kept, records);
+  } else {
+    cardScopes.forgetSessionCardScopes(dropped);
   }
   retrySessionActivityTokens();
 }

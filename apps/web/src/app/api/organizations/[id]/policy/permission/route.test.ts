@@ -41,7 +41,7 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { Client, db } from '@kilocode/web-shared/lib/drizzle';
 import {
   createNamedOrganizationPolicy,
   setNamedOrganizationPolicyLink,
@@ -603,6 +603,282 @@ function requestProfile({
   if (includeContext) url.searchParams.set('client_context', 'v1');
   return getProfile(new NextRequest(url, { headers }));
 }
+
+type CapturedClientProfile = {
+  response: Response;
+  transactionControl: string[];
+  profileStatements: string[];
+  separateStatements: string[];
+};
+
+async function captureClientProfile(
+  token: string,
+  organization?: string
+): Promise<CapturedClientProfile> {
+  const statements: string[] = [];
+  const original = Client.prototype.query as unknown as (
+    this: InstanceType<typeof Client>,
+    ...args: unknown[]
+  ) => unknown;
+  const recordingQuery = function (this: InstanceType<typeof Client>, ...args: unknown[]): unknown {
+    const [config] = args;
+    if (typeof config === 'string') statements.push(config);
+    else if (config && typeof config === 'object' && 'text' in config) {
+      if (typeof config.text === 'string') statements.push(config.text);
+    }
+    return original.apply(this, args);
+  };
+  const spy = jest
+    .spyOn(Client.prototype, 'query')
+    .mockImplementation(recordingQuery as unknown as typeof Client.prototype.query);
+  let response: Response;
+  try {
+    response = await requestProfile({ token, organization });
+  } finally {
+    spy.mockRestore();
+  }
+  const normalized = statements.map(statement => statement.trim().toLowerCase());
+  const transactionControl = normalized.filter(statement =>
+    /^(begin|commit|rollback)\b/.test(statement)
+  );
+  const profileStatements = normalized.filter(statement =>
+    statement.includes('billing_organization')
+  );
+  const separateStatements = normalized.filter(
+    statement =>
+      !statement.includes('billing_organization') &&
+      (statement.includes('ai_gateway_config') || statement.includes('organization_named_policies'))
+  );
+  return { response, transactionControl, profileStatements, separateStatements };
+}
+
+function expectOnePrimarySnapshot(captured: CapturedClientProfile) {
+  expect(captured.transactionControl).toEqual([]);
+  expect(captured.profileStatements).toHaveLength(1);
+  expect(captured.separateStatements).toEqual([]);
+}
+
+test('reads client profile in one primary snapshot', async () => {
+  const emptyUser = await createUser();
+  const empty = await captureClientProfile(await accountToken(emptyUser));
+  expectOnePrimarySnapshot(empty);
+  expect(empty.response.status).toBe(200);
+  expect(empty.response.headers.get('Cache-Control')).toBe('private, no-store');
+  expect(await empty.response.json()).toMatchObject({
+    user: { id: emptyUser.id },
+    hasPersonalAccount: true,
+    clientContext: { status: 'available', organizations: [], lockedOrganizationId: null },
+  });
+
+  const teamsOrganization = await createOrganization('teams');
+  const teamsUser = await createUser();
+  await addMember(teamsUser, teamsOrganization);
+  const teams = await captureClientProfile(await accountToken(teamsUser));
+  expectOnePrimarySnapshot(teams);
+  expect(teams.response.status).toBe(200);
+  expect(await teams.response.json()).toMatchObject({
+    organizations: [{ id: teamsOrganization, name: 'Permission policy route', role: 'member' }],
+    selectedOrganizationId: teamsOrganization,
+    clientContext: {
+      status: 'available',
+      organizations: [{ id: teamsOrganization, managed: false }],
+      lockedOrganizationId: null,
+    },
+  });
+
+  const unmanagedOrganization = await createOrganization();
+  const unmanagedUser = await createUser();
+  await addMember(unmanagedUser, unmanagedOrganization);
+  const unmanagedLock = await seedLegacy(
+    'client_configuration',
+    'Unmanaged invalid lock',
+    { invalid: true },
+    unmanagedOrganization,
+    true
+  );
+  await linkStored(
+    { type: 'default' },
+    'client_configuration',
+    unmanagedLock,
+    unmanagedOrganization
+  );
+  await setAllowlist([organizationId]);
+  const unmanaged = await captureClientProfile(await accountToken(unmanagedUser));
+  expectOnePrimarySnapshot(unmanaged);
+  expect(unmanaged.response.status).toBe(200);
+  expect(await unmanaged.response.json()).toMatchObject({
+    organizations: [{ id: unmanagedOrganization }],
+    clientContext: {
+      status: 'available',
+      organizations: [{ id: unmanagedOrganization, managed: false }],
+      lockedOrganizationId: null,
+    },
+  });
+
+  const defaultLock = await seed(
+    'client_configuration',
+    'Snapshot default lock',
+    { disable_telemetry: true },
+    organizationId,
+    true
+  );
+  await link({ type: 'default' }, 'client_configuration', defaultLock);
+  const managedDefault = await captureClientProfile(await accountToken(member));
+  expectOnePrimarySnapshot(managedDefault);
+  expect(managedDefault.response.status).toBe(200);
+  expect(await managedDefault.response.json()).toMatchObject({
+    organizations: [{ id: organizationId, name: 'Permission policy route', role: 'member' }],
+    clientContext: {
+      status: 'available',
+      organizations: [{ id: organizationId, managed: true }],
+      lockedOrganizationId: organizationId,
+      lockedOrganization: { name: 'Permission policy route', status: 'available' },
+    },
+  });
+
+  const groupOrganization = await createOrganization();
+  await addMember(owner, groupOrganization, 'owner');
+  const groupUser = await createUser();
+  await addMember(groupUser, groupOrganization);
+  const [{ id: groupId }] = await db
+    .insert(organization_groups)
+    .values({ organization_id: groupOrganization, name: 'Snapshot group' })
+    .returning({ id: organization_groups.id });
+  await db.insert(organization_group_memberships).values({
+    organization_id: groupOrganization,
+    group_id: groupId,
+    kilo_user_id: groupUser.id,
+    assigned_by_kilo_user_id: owner.id,
+  });
+  await setAllowlist([organizationId, groupOrganization]);
+  const groupLock = await seed(
+    'client_configuration',
+    'Snapshot group lock',
+    {},
+    groupOrganization,
+    true
+  );
+  await link({ type: 'group', groupId }, 'client_configuration', groupLock, groupOrganization);
+  const groupToken = await accountToken(groupUser);
+  const managedGroup = await captureClientProfile(groupToken);
+  expectOnePrimarySnapshot(managedGroup);
+  expect(managedGroup.response.status).toBe(200);
+  expect(await managedGroup.response.json()).toMatchObject({
+    clientContext: {
+      status: 'available',
+      organizations: [{ id: groupOrganization, managed: true }],
+      lockedOrganizationId: groupOrganization,
+    },
+  });
+
+  await link({ type: 'default' }, 'client_configuration', groupLock, groupOrganization);
+  const duplicatePaths = await captureClientProfile(groupToken);
+  expectOnePrimarySnapshot(duplicatePaths);
+  expect(duplicatePaths.response.status).toBe(200);
+  expect(await duplicatePaths.response.json()).toMatchObject({
+    organizations: [{ id: groupOrganization }],
+    clientContext: { status: 'available', lockedOrganizationId: groupOrganization },
+  });
+
+  const [{ id: secondGroupId }] = await db
+    .insert(organization_groups)
+    .values({ organization_id: groupOrganization, name: 'Snapshot second group' })
+    .returning({ id: organization_groups.id });
+  await db.insert(organization_group_memberships).values({
+    organization_id: groupOrganization,
+    group_id: secondGroupId,
+    kilo_user_id: groupUser.id,
+    assigned_by_kilo_user_id: owner.id,
+  });
+  const secondLock = await seed(
+    'client_configuration',
+    'Snapshot second lock',
+    {},
+    groupOrganization,
+    true
+  );
+  await link(
+    { type: 'group', groupId: secondGroupId },
+    'client_configuration',
+    secondLock,
+    groupOrganization
+  );
+  const multipleLocks = await captureClientProfile(groupToken);
+  expectOnePrimarySnapshot(multipleLocks);
+  expect(multipleLocks.response.status).toBe(200);
+  expect(await multipleLocks.response.json()).toMatchObject({
+    organizations: [{ id: groupOrganization }],
+    clientContext: { status: 'available', lockedOrganizationId: groupOrganization },
+  });
+
+  await addMember(groupUser, organizationId);
+  const conflict = await captureClientProfile(groupToken);
+  expectOnePrimarySnapshot(conflict);
+  expect(conflict.response.status).toBe(409);
+  expect(conflict.response.headers.get('Cache-Control')).toBe('private, no-store');
+  const conflictBody = await conflict.response.json();
+  expect(conflictBody).not.toHaveProperty('user');
+  expect(conflictBody).toMatchObject({ code: 'ORGANIZATION_LOCK_CONFLICT' });
+  expect(conflictBody.organizations).toEqual(
+    expect.arrayContaining([
+      { id: organizationId, name: 'Permission policy route' },
+      { id: groupOrganization, name: 'Permission policy route' },
+    ])
+  );
+  expect(conflictBody.organizations).toHaveLength(2);
+
+  const scopedConflict = await captureClientProfile(await accountToken(groupUser, organizationId));
+  expectOnePrimarySnapshot(scopedConflict);
+  expect(scopedConflict.response.status).toBe(409);
+  expect(await scopedConflict.response.json()).toEqual({
+    code: 'ORGANIZATION_LOCK_CONFLICT',
+    error:
+      'More than one organization restricts this account to exclusive use. Ask an administrator of one of those organizations to remove the restriction or arrange your removal from the organization.',
+  });
+
+  const invalidOrganization = await createOrganization();
+  await addMember(owner, invalidOrganization, 'owner');
+  const invalidUser = await createUser();
+  await addMember(invalidUser, invalidOrganization);
+  await setAllowlist([organizationId, groupOrganization, invalidOrganization]);
+  const invalidLock = await seed(
+    'client_configuration',
+    'Snapshot invalid lock',
+    {},
+    invalidOrganization,
+    true
+  );
+  await link({ type: 'default' }, 'client_configuration', invalidLock, invalidOrganization);
+  await db
+    .update(organization_named_policies)
+    .set({ document: { disable_telemetry: 'true' } })
+    .where(eq(organization_named_policies.id, invalidLock));
+  const invalid = await captureClientProfile(await accountToken(invalidUser, invalidOrganization));
+  expect(invalid.transactionControl).toEqual([]);
+  expect(invalid.separateStatements).toEqual([]);
+  expect(invalid.response.status).toBe(200);
+  expect(invalid.response.headers.get('Cache-Control')).toBe('private, no-store');
+  expect(await invalid.response.json()).toMatchObject({
+    organizations: [{ id: invalidOrganization, name: 'Permission policy route', role: 'member' }],
+    clientContext: { status: 'unavailable' },
+  });
+
+  await db
+    .update(ai_gateway_config)
+    .set({ config: { organization_features: { org_permission_policy: null } } })
+    .where(eq(ai_gateway_config.id, 1));
+  const malformed = await captureClientProfile(await accountToken(member, organizationId));
+  expect(malformed.transactionControl).toEqual([]);
+  expect(malformed.separateStatements).toEqual([]);
+  expect(malformed.response.status).toBe(200);
+  expect(malformed.response.headers.get('Cache-Control')).toBe('private, no-store');
+  const malformedBody = await malformed.response.json();
+  expect(malformedBody).toMatchObject({
+    organizations: [{ id: organizationId, name: 'Permission policy route', role: 'member' }],
+    clientContext: { status: 'unavailable' },
+  });
+  expect(malformedBody.clientContext).toEqual({ status: 'unavailable' });
+});
 
 test('keeps the neutral v1 envelope and matches only the exact opaque tag', async () => {
   const token = await accountToken(member);

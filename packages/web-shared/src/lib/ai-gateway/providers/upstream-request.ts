@@ -1,5 +1,10 @@
 import { fetchWithBackoff } from '../../fetchWithBackoff';
+import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/app-shared/byok-credentials';
 import { captureException, captureMessage } from '@sentry/nextjs';
+import {
+  traceHeaders as buildTraceHeaders,
+  type TraceContext,
+} from '@kilocode/ai-gateway-secure-proxy-contracts';
 import { errorExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type {
   GatewayRequest,
@@ -83,8 +88,7 @@ export const MIN_RETRY_BUDGET_MS = 30_000;
 const POOL_TIER_BY_PROVIDER_TYPE: Readonly<Record<ProviderType, UpstreamPoolTier>> = {
   openrouter: 'platform-primary',
   vercel: 'platform-secondary',
-  mistral: 'default',
-  'openai-chatgpt': 'default',
+  [OPENAI_CHATGPT_PROVIDER_ID]: 'default',
   'claude-billing': 'default',
   'direct-byok': 'default',
   custom: 'default',
@@ -438,7 +442,7 @@ export type UpstreamFetchResult =
 type UpstreamFetchInput = {
   provider: Pick<
     Provider,
-    'type' | 'apiUrl' | 'apiKey' | 'apiKeyHeader' | 'secureProxy' | 'awsBedrock'
+    'type' | 'apiUrl' | 'apiKey' | 'apiKeyHeader' | 'secureProxy' | 'awsBedrock' | 'refuseRedirects'
   >;
   method: string;
   /** Sent as JSON, or as multipart when it is `FormData`, which lets fetch set the boundary. */
@@ -448,6 +452,8 @@ type UpstreamFetchInput = {
   signal?: AbortSignal;
   /** Incoming `x-vercel-id`, used to correlate failures with the platform logs. */
   vercelRequestId?: string | null;
+  /** Validated incoming W3C trace context, propagated to the upstream hop. */
+  traceContext?: TraceContext;
   reasoningEffort?: string | null;
   requestErrorMessage?: string;
   /**
@@ -456,6 +462,11 @@ type UpstreamFetchInput = {
    */
   durationBudgetMs: number;
 };
+
+/** The 32-hex trace id for structured logs and failure metadata, when traced. */
+function traceLogMetadata(traceContext: TraceContext | undefined): { traceId?: string } {
+  return traceContext ? { traceId: traceContext.traceId } : {};
+}
 
 async function sendUpstreamFetch({
   provider,
@@ -467,6 +478,7 @@ async function sendUpstreamFetch({
   extraHeaders = {},
   signal,
   vercelRequestId,
+  traceContext,
   reasoningEffort = null,
   requestErrorMessage,
   durationBudgetMs,
@@ -497,6 +509,7 @@ async function sendUpstreamFetch({
     errorExceptInTest(`[upstreamRequest] ${reason.message}`, {
       vercelRequestId: vercelRequestId ?? '<none>',
       phase: headersReceivedAfterMs === null ? 'headers' : 'stream',
+      ...traceLogMetadata(traceContext),
     });
     timeoutController.abort(reason);
   };
@@ -547,6 +560,9 @@ async function sendUpstreamFetch({
   Object.entries(extraHeaders).forEach(([key, value]) => {
     headers.set(key, value);
   });
+  Object.entries(buildTraceHeaders(traceContext)).forEach(([key, value]) => {
+    headers.set(key, value);
+  });
 
   try {
     const targetUrl = resolveUrl();
@@ -584,6 +600,7 @@ async function sendUpstreamFetch({
         upstreamUrl: targetUrl,
         upstreamHeaders: headers,
         body,
+        traceContext,
       });
     } else if (provider.awsBedrock) {
       outgoing = await buildSignedBedrockRequest({
@@ -620,8 +637,8 @@ async function sendUpstreamFetch({
 
     // The request below dials the hop this process opens, so it connects to the
     // addresses the policy checked for that exact URL. The secure-proxy
-    // `targetUrl` is a body field the relay dials itself, so only the policy
-    // check applies to it.
+    // `targetUrl` is a body field the relay re-validates and DNS-pins on its
+    // own hop before dialing.
     const poolTier: UpstreamPoolTier = provider.secureProxy
       ? 'default'
       : POOL_TIER_BY_PROVIDER_TYPE[provider.type];
@@ -641,7 +658,11 @@ async function sendUpstreamFetch({
       body: outgoing.body,
       // Built deployments handle redirects in the URL policy without forwarding the token.
       // Without that policy, a secure proxy request still refuses redirects.
-      redirect: enforceUrlPolicy ? 'manual' : provider.secureProxy ? 'error' : 'follow',
+      redirect: enforceUrlPolicy
+        ? 'manual'
+        : provider.secureProxy || provider.refuseRedirects
+          ? 'error'
+          : 'follow',
       duplex: 'half',
       signal: combinedSignal,
       ...(dispatcher ? { dispatcher } : {}),
@@ -701,6 +722,7 @@ async function sendUpstreamFetch({
           path,
           code: unverified.code,
           ...(vercelRequestId && { vercelRequestId }),
+          ...traceLogMetadata(traceContext),
         };
         errorExceptInTest('AI gateway upstream connection refused', metadata);
         const reportedError = reportedErrorMessage ? new Error(reportedErrorMessage) : unverified;
@@ -753,6 +775,7 @@ async function sendUpstreamFetch({
         errorName: reportedName,
         errorMessage,
         ...(vercelRequestId && { vercelRequestId }),
+        ...traceLogMetadata(traceContext),
         ...(reportedErrorMessage === undefined && {
           ...(causeCode && { causeCode }),
           ...(causeName && { causeName }),
@@ -821,6 +844,7 @@ export async function upstreamRequest({
   provider,
   signal,
   vercelRequestId,
+  traceContext,
   reasoningEffort,
   durationBudgetMs,
 }: {
@@ -832,6 +856,8 @@ export async function upstreamRequest({
   signal?: AbortSignal;
   /** Incoming `x-vercel-id`, used to correlate failures with the platform logs. */
   vercelRequestId?: string | null;
+  /** Validated incoming W3C trace context, propagated to the upstream hop. */
+  traceContext?: TraceContext;
   reasoningEffort: string | null;
   /** At most `UPSTREAM_DURATION_BUDGET_MS`; less when an earlier attempt of the invocation spent part of it. */
   durationBudgetMs: number;
@@ -850,6 +876,7 @@ export async function upstreamRequest({
     extraHeaders,
     signal,
     vercelRequestId,
+    traceContext,
     reasoningEffort,
     durationBudgetMs,
   });
@@ -884,6 +911,7 @@ export async function fetchGeneration(messageId: string, provider: Provider) {
       `${provider.apiUrl}/generation?id=${encodeURIComponent(messageId)}`,
       {
         method: 'GET',
+        ...(provider.refuseRedirects && { redirect: 'error' }),
         headers: {
           Authorization: authorization,
           ...ATTRIBUTION_HEADERS,
@@ -892,7 +920,10 @@ export async function fetchGeneration(messageId: string, provider: Provider) {
       {
         baseDelayMs: 5_000,
         maxDelayMs: GENERATION_FETCH_MAX_DELAY_MS,
-        retryResponse: r => r.status >= 400,
+        // 404 is retried for OpenRouter eventual consistency; permanent client
+        // errors (400, 401, 403, 405, 422, ...) cannot succeed on retry.
+        retryResponse: r =>
+          r.status === 404 || r.status === 408 || r.status === 429 || r.status >= 500,
         requestErrorMessage: 'Generation lookup request failed',
       }
     );

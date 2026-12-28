@@ -2,7 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type * as InfiniteRetentionModule from '@/lib/query/infinite-retention';
 
-import { useConnectBitbucket, useReplaceBitbucketToken } from './use-bitbucket';
+import {
+  useBitbucketReadiness,
+  useConnectBitbucket,
+  useReplaceBitbucketToken,
+} from './use-bitbucket';
 
 type MutationOptions = {
   onSuccess?: () => Promise<void>;
@@ -18,13 +22,17 @@ const replaceTokenMutateMock = vi.hoisted(() => vi.fn(() => Promise.resolve({ su
 const queryClientMock = { invalidateQueries: invalidateQueriesMock };
 
 let lastCapturedOptions: MutationOptions | null = null;
+let lastQueryOptions: { enabled?: boolean } | null = null;
 
 vi.mock('@tanstack/react-query', () => ({
   useMutation: (opts: MutationOptions) => {
     lastCapturedOptions = opts;
     return { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, isError: false };
   },
-  useQuery: () => ({ data: undefined }),
+  useQuery: (opts: { enabled?: boolean }) => {
+    lastQueryOptions = opts;
+    return { data: undefined };
+  },
   useQueryClient: () => queryClientMock,
 }));
 
@@ -40,7 +48,10 @@ vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     organizations: {
       reviewAgent: {
-        getBitbucketReadiness: { queryKey: (input: unknown) => ['readiness', input] },
+        getBitbucketReadiness: {
+          queryKey: (input: unknown) => ['readiness', input],
+          queryOptions: () => ({ queryKey: ['readiness'] }),
+        },
       },
       cloudAgentNext: {
         listBitbucketRepositories: { queryKey: (input: unknown) => ['repositories', input] },
@@ -73,6 +84,17 @@ function connectOptions(scope: string): MutationOptions {
   return lastCapturedOptions;
 }
 
+function readinessOptions(scope: string, enabled?: boolean): { enabled?: boolean } {
+  lastQueryOptions = null;
+  // eslint-disable-next-line react-hooks/rules-of-hooks
+  useBitbucketReadiness(scope, enabled);
+  // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
+  if (!lastQueryOptions) {
+    throw new Error('query options for useBitbucketReadiness were not captured');
+  }
+  return lastQueryOptions;
+}
+
 function replaceTokenOptions(scope: string): MutationOptions {
   lastCapturedOptions = null;
   // eslint-disable-next-line react-hooks/rules-of-hooks
@@ -86,10 +108,26 @@ function replaceTokenOptions(scope: string): MutationOptions {
 
 beforeEach(() => {
   lastCapturedOptions = null;
+  lastQueryOptions = null;
   invalidateQueriesMock.mockClear();
   reconcileFirstPageMock.mockClear();
   connectMutateMock.mockClear();
   replaceTokenMutateMock.mockClear();
+});
+
+describe('useBitbucketReadiness enablement', () => {
+  it('enables the org readiness query by default', () => {
+    expect(readinessOptions(ORG_ID).enabled).toBe(true);
+  });
+
+  it('disables the query when the caller opts out', () => {
+    expect(readinessOptions(ORG_ID, false).enabled).toBe(false);
+  });
+
+  it('keeps the query disabled for the personal scope', () => {
+    expect(readinessOptions(PERSONAL_SCOPE).enabled).toBe(false);
+    expect(readinessOptions(PERSONAL_SCOPE, true).enabled).toBe(false);
+  });
 });
 
 describe('useConnectBitbucket audit log refresh', () => {

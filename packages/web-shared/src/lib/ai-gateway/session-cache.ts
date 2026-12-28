@@ -9,9 +9,8 @@ import { claimReportWindow } from '@kilocode/web-shared/lib/ai-gateway/report-wi
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 
 /**
- * Best-effort per-session routing memory in Redis, shared by the gateway's session caches. Reads
- * use the local replica within a short deadline and miss on any trouble; writes go to the
- * Frankfurt primary after the response, so neither ever delays or fails a request.
+ * Best-effort routing memory: requests wait only for a bounded replica read. Never wait for
+ * writes or replication here; see packages/web-shared/AGENTS.md, “AI gateway database and Redis access”.
  */
 
 const READ_TIMEOUT_MS = 200;

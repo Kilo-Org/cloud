@@ -1,5 +1,10 @@
-import { ACCOUNT_CLEANUP_KEY, ACCOUNT_OWNER_KEY } from './account-lifecycle';
-import { ACCOUNT_SCOPED_STORE_KEYS, scopedKeyAccount } from './account-scope';
+import { ACCOUNT_CLEANUP_KEY, ACCOUNT_MIGRATION_KEY, ACCOUNT_OWNER_KEY } from './account-lifecycle';
+import {
+  ACCOUNT_SCOPED_STORE_KEYS,
+  AGENT_CONVERSATION_ITEM_STORE_KEY,
+  AGENT_WORKFLOW_ITEM_STORE_KEY,
+  scopedKeyAccount,
+} from './account-scope';
 import { LOCAL_AGENT_ENDPOINTS_STORAGE_KEY } from './local-agents/endpoints';
 import { LOCAL_AGENT_SETTINGS_STORAGE_KEY } from './local-agents/settings';
 
@@ -30,6 +35,7 @@ const DEVICE_OWNED_LOCAL_STORAGE_KEYS: ReadonlySet<string> = new Set([
 const LIFECYCLE_LOCAL_STORAGE_KEYS: ReadonlySet<string> = new Set([
   ACCOUNT_OWNER_KEY,
   ACCOUNT_CLEANUP_KEY,
+  ACCOUNT_MIGRATION_KEY,
 ]);
 
 /** The device-code credential of every build before UTS. Nothing reads it; admission removes it so
@@ -38,7 +44,9 @@ export const RETIRED_AUTH_STORAGE_KEY: LocalStorageKey = 'local:kiloAuth';
 
 /*
  * Set when the entry found the retired credential. Its unkeyed stores belong to that unknown
- * account, so the first UTS admission clears them instead of handing them to the next subject.
+ * account: on first UTS admission, stores whose owner matches the admitted subject are migrated to
+ * that account's keys, and other unowned stores are moved under QUARANTINED_STORAGE_PREFIX, never
+ * deleted, so they are not handed to the next subject.
  */
 export const LEGACY_ACCOUNT_FENCE_KEY: LocalStorageKey = 'local:kiloLegacyAccountFence';
 
@@ -46,8 +54,10 @@ export const LEGACY_ACCOUNT_FENCE_KEY: LocalStorageKey = 'local:kiloLegacyAccoun
 export const QUARANTINED_STORAGE_PREFIX = 'local:kiloQuarantined:';
 
 /*
- * Every `local:` key of the account being cleaned is removed: its scoped stores and the unkeyed
- * stores it migrated from. Other accounts' scoped stores stay.
+ * Removes every non-exempt `local:` key of the account being cleaned: the subject's scoped keys
+ * and all unkeyed keys (owner null, including unlisted keys). Device-owned local-agent keys,
+ * lifecycle markers, quarantined stores, and other accounts' scoped keys stay. When subject is
+ * null, only non-exempt unkeyed keys are removed.
  */
 export const clearAccountStorage = async (
   storageArea: AccountStorageArea,
@@ -76,19 +86,46 @@ export const migrateAccountStorage = async (
   subject: string
 ): Promise<void> => {
   const snapshot = await storageArea.snapshot('local');
-  const moves = ACCOUNT_SCOPED_STORE_KEYS.flatMap((base): [LocalStorageKey, unknown][] => {
-    const name = base.slice('local:'.length);
-    if (!Object.hasOwn(snapshot, name) || Object.hasOwn(snapshot, `${name}:${subject}`)) {
-      return [];
+  const moves = ACCOUNT_SCOPED_STORE_KEYS.flatMap(
+    (base): [LocalStorageKey, LocalStorageKey, unknown][] => {
+      const name = base.slice('local:'.length);
+      if (!Object.hasOwn(snapshot, name) || Object.hasOwn(snapshot, `${name}:${subject}`)) {
+        return [];
+      }
+      return [[base as LocalStorageKey, `${base}:${subject}` as LocalStorageKey, snapshot[name]]];
     }
-    return [[base as LocalStorageKey, snapshot[name]]];
-  });
+  );
+  const itemMoves = [AGENT_CONVERSATION_ITEM_STORE_KEY, AGENT_WORKFLOW_ITEM_STORE_KEY].flatMap(
+    base => {
+      const itemPrefix = `${base.slice('local:'.length)}::`;
+      const itemNamePrefix = `${base.slice('local:'.length)}:${encodeURIComponent(subject)}::`;
+      return Object.keys(snapshot).flatMap(
+        (name): [LocalStorageKey, LocalStorageKey, unknown][] => {
+          if (!name.startsWith(itemPrefix)) {
+            return [];
+          }
+          const suffix = name.slice(itemPrefix.length);
+          if (Object.hasOwn(snapshot, `${itemNamePrefix}${suffix}`)) {
+            return [];
+          }
+          return [
+            [
+              `local:${name}` as LocalStorageKey,
+              `local:${itemNamePrefix}${suffix}` as LocalStorageKey,
+              snapshot[name],
+            ],
+          ];
+        }
+      );
+    }
+  );
+  const allMoves = [...moves, ...itemMoves];
   await Promise.all(
-    moves.map(async ([base, value]) => {
-      await storageArea.setItem(`${base}:${subject}` as LocalStorageKey, value);
+    allMoves.map(async ([, target, value]) => {
+      await storageArea.setItem(target, value);
     })
   );
-  await storageArea.removeItems(moves.map(([base]) => base));
+  await storageArea.removeItems(allMoves.map(([source]) => source));
 };
 
 /*

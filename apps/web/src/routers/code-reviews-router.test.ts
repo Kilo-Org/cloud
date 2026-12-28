@@ -9,6 +9,7 @@ const mockFetchSessionMessagesPage = jest.fn();
 const mockEnsureBitbucketCodeReviewWorkspaceWebhook = jest.fn();
 const mockRepairGitLabForgeGrantEnrollment = jest.fn();
 const mockEnrollBitbucketCodeReviewGrant = jest.fn();
+const mockEnrollSelectedGitLabProjects = jest.fn();
 const mockDeleteBitbucketCodeReviewWorkspaceWebhooksBestEffort = jest.fn();
 const mockEnsureBotUserForOrg = jest.fn();
 const mockFetchBitbucketPullRequest = jest.fn();
@@ -45,6 +46,9 @@ jest.mock('@/lib/code-reviews/dispatch/dispatch-pending-reviews', () => ({
 }));
 
 jest.mock('@/lib/integrations/platforms/gitlab/webhook-sync', () => ({
+  ...jest.requireActual<Record<string, unknown>>(
+    '@/lib/integrations/platforms/gitlab/webhook-sync'
+  ),
   syncWebhooksForRepositories: (...args: unknown[]) => mockSyncWebhooksForRepositories(...args),
 }));
 
@@ -99,7 +103,7 @@ jest.mock('@/lib/bot-users/bot-user-service', () => {
 jest.mock('@/lib/integrations/gitlab-service', () => ({
   getValidGitLabToken: (...args: unknown[]) => mockGetValidGitLabToken(...args),
   isGitLabCredentialConnected: (...args: unknown[]) => mockIsGitLabCredentialConnected(...args),
-  enrollSelectedGitLabProjects: jest.fn(),
+  enrollSelectedGitLabProjects: (...args: unknown[]) => mockEnrollSelectedGitLabProjects(...args),
   repairGitLabForgeGrantEnrollment: (...args: unknown[]) =>
     mockRepairGitLabForgeGrantEnrollment(...args),
 }));
@@ -125,9 +129,15 @@ jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
   updateCheckRun: jest.fn(),
 }));
 
-jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
-  setCommitStatus: jest.fn(),
-}));
+jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => {
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@/lib/integrations/platforms/gitlab/adapter'
+  );
+  return {
+    ...actual,
+    setCommitStatus: jest.fn(),
+  };
+});
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import * as browserSessions from '@kilocode/web-shared/lib/uts-bff/browser-session';
@@ -138,7 +148,15 @@ import type * as BotUserService from '@/lib/bot-users/bot-user-service';
 import { generateBotUserId } from '@/lib/bot-users/types';
 import { BitbucketCodeReviewWebhookConfigurationError } from '@/lib/integrations/platforms/bitbucket/code-review-webhooks';
 import { updateCheckRun } from '@/lib/integrations/platforms/github/adapter';
-import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import {
+  GitLabAuthenticationError,
+  GitLabProjectAccessTokenRequestError,
+} from '@/lib/integrations/platforms/gitlab/adapter';
+import {
+  createCallerForUser,
+  createSessionCallerForUser,
+  createUtsBearerCallerForUser,
+} from '@/routers/test-utils';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
 import { createOrEnableAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import { runWithConcurrentAgentConfigWrite } from '@/lib/agent-config/db/agent-config-lock-waiter';
@@ -609,6 +627,48 @@ describe('codeReviewRouter.listForUser budget', () => {
   });
 });
 
+describe('codeReviewRouter.listForUser organization scope enforcement', () => {
+  it('rejects organization-bound credentials from listing personal code reviews while allowing personal credentials', async () => {
+    const user = await insertTestUser({
+      google_user_email: 'list-for-user-org-scope@example.com',
+      google_user_name: 'List For User Org Scope',
+      is_admin: false,
+    });
+    const org = await createTestOrganization('List For User Scope Org', user.id, 0, {}, false);
+    const [personalReview] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(reviewValues(user.id, 'completed'))
+      .returning();
+
+    try {
+      const orgScopedCaller = await createUtsBearerCallerForUser(user.id, {
+        signedOrganizationId: org.id,
+      });
+
+      await expect(orgScopedCaller.codeReviews.listForUser({})).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+
+      const personalCaller = await createCallerForUser(user.id);
+      const result = await personalCaller.codeReviews.listForUser({});
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.reviews.map(review => review.id)).toContain(personalReview.id);
+      }
+    } finally {
+      await db
+        .delete(cloud_agent_code_reviews)
+        .where(eq(cloud_agent_code_reviews.id, personalReview.id));
+      await db
+        .delete(organization_memberships)
+        .where(eq(organization_memberships.organization_id, org.id));
+      await db.delete(organizations).where(eq(organizations.id, org.id));
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+    }
+  });
+});
+
 describe('codeReviewRouter.get role-gated ids', () => {
   let ownerUser: User;
   let memberUser: User;
@@ -798,7 +858,7 @@ describe('personalReviewAgent.createManualReviewJob', () => {
           draft: false,
           user: { login: 'octocat', id: 583231 },
           base: { ref: 'main', repo: { id: 123, full_name: repo } },
-          head: { ref: 'feature/manual', sha: 'manual-sha' },
+          head: { ref: 'feature/manual', sha: 'a'.repeat(40) },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
@@ -1527,6 +1587,20 @@ describe('review agent config REVIEW.md setting', () => {
   it.each(['github', 'gitlab'] as const)(
     'accepts only numeric repository IDs when saving %s organization config',
     async platform => {
+      if (platform === 'gitlab') {
+        await db.insert(platform_integrations).values({
+          owned_by_organization_id: organization.id,
+          platform: 'gitlab',
+          integration_type: 'oauth',
+          integration_status: 'active',
+          repositories: [
+            { id: 101, name: 'one', full_name: 'group/one', private: true },
+            { id: 202, name: 'two', full_name: 'group/two', private: true },
+          ],
+          repositories_synced_at: new Date().toISOString(),
+          metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
+        });
+      }
       const caller = await createCallerForUser(testUser.id);
       const input = {
         organizationId: organization.id,
@@ -2213,6 +2287,12 @@ describe('review agent config REVIEW.md setting', () => {
       platform: 'gitlab',
       integration_type: 'oauth',
       integration_status: 'active',
+      repositories: [
+        { id: 101, name: 'one', full_name: 'group/one', private: true },
+        { id: 202, name: 'two', full_name: 'group/two', private: true },
+        { id: 303, name: 'three', full_name: 'group/three', private: true },
+      ],
+      repositories_synced_at: new Date().toISOString(),
       metadata: {
         webhook_secret: 'webhook-secret',
         gitlab_instance_url: 'https://gitlab.example.com',
@@ -2585,6 +2665,15 @@ describe('review agent config REVIEW.md setting', () => {
   });
 
   it('forces GitLab repository_selection_mode to selected on a full save with the mode omitted', async () => {
+    await db.insert(platform_integrations).values({
+      owned_by_user_id: testUser.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      repositories: [{ id: 101, name: 'one', full_name: 'group/one', private: true }],
+      repositories_synced_at: new Date().toISOString(),
+      metadata: { gitlab_instance_url: 'https://gitlab.com' },
+    });
     const caller = await createCallerForUser(testUser.id);
 
     await caller.personalReviewAgent.saveReviewConfig({
@@ -2617,6 +2706,8 @@ describe('review agent config REVIEW.md setting', () => {
       platform: 'gitlab',
       integration_type: 'oauth',
       integration_status: 'active',
+      repositories: [{ id: 202, name: 'two', full_name: 'group/two', private: true }],
+      repositories_synced_at: new Date().toISOString(),
       metadata: { webhook_secret: 'webhook-secret' },
     });
     const caller = await createCallerForUser(testUser.id);
@@ -2711,6 +2802,11 @@ describe('review agent config REVIEW.md setting', () => {
         platform: 'gitlab',
         integration_type: 'oauth',
         integration_status: 'active',
+        repositories: [
+          { id: 101, name: 'one', full_name: 'group/one', private: true },
+          { id: 202, name: 'two', full_name: 'group/two', private: true },
+        ],
+        repositories_synced_at: new Date().toISOString(),
         metadata: { webhook_secret: 'fixture-webhook' },
       })
       .returning();
@@ -4649,6 +4745,35 @@ describe('personalReviewAgent.patchReviewConfig', () => {
     expect(stored?.is_enabled).toBe(false);
   });
 
+  it.each([
+    { focusAreas: Array.from({ length: 51 }, () => 'bugs') },
+    { focusAreas: ['x'.repeat(201)] },
+    { customInstructions: 'x'.repeat(50_001) },
+    { modelSlug: 'x'.repeat(513) },
+    {
+      manuallyAddedRepositories: Array.from({ length: 1001 }, (_, id) => ({
+        id,
+        name: 'repo',
+        full_name: 'acme/repo',
+        private: false,
+      })),
+    },
+  ])('refuses an unbounded field %#', async field => {
+    const caller = await createCallerForUser(testUser.id);
+    await expect(
+      caller.personalReviewAgent.patchReviewConfig({ platform: 'github', ...field })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.personalReviewAgent.saveReviewConfig({
+        platform: 'github',
+        reviewStyle: 'balanced',
+        focusAreas: [],
+        modelSlug: 'test-model',
+        ...field,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
   it('persists skipBotPullRequests from a patch and keeps the stored value when a patch omits it', async () => {
     await seedPersonalGithubConfig();
     const caller = await createCallerForUser(testUser.id);
@@ -4849,6 +4974,12 @@ describe('personalReviewAgent.patchReviewConfig', () => {
       platform: 'gitlab',
       integration_type: 'oauth',
       integration_status: 'active',
+      repositories: [
+        { id: 101, name: 'one', full_name: 'group/one', private: true },
+        { id: 202, name: 'two', full_name: 'group/two', private: true },
+        { id: 303, name: 'three', full_name: 'group/three', private: true },
+      ],
+      repositories_synced_at: new Date().toISOString(),
       metadata: {
         webhook_secret: 'webhook-secret',
         gitlab_instance_url: 'https://gitlab.example.com',
@@ -4893,6 +5024,8 @@ describe('personalReviewAgent.patchReviewConfig', () => {
       platform: 'gitlab',
       integration_type: 'oauth',
       integration_status: 'active',
+      repositories: [{ id: 101, name: 'one', full_name: 'group/one', private: true }],
+      repositories_synced_at: new Date().toISOString(),
       metadata: {
         webhook_secret: 'webhook-secret',
         gitlab_instance_url: 'https://gitlab.example.com',
@@ -4948,6 +5081,8 @@ describe('personalReviewAgent.patchReviewConfig', () => {
       platform: 'gitlab',
       integration_type: 'oauth',
       integration_status: 'active',
+      repositories: [{ id: 101, name: 'one', full_name: 'group/one', private: true }],
+      repositories_synced_at: new Date().toISOString(),
       metadata: {
         webhook_secret: 'webhook-secret',
         gitlab_instance_url: 'https://gitlab.example.com',
@@ -5228,6 +5363,12 @@ describe('personalReviewAgent.patchReviewConfig', () => {
       platform: 'gitlab',
       integration_type: 'oauth',
       integration_status: 'active',
+      repositories: [
+        { id: 101, name: 'one', full_name: 'group/one', private: true },
+        { id: 202, name: 'two', full_name: 'group/two', private: true },
+        { id: 303, name: 'three', full_name: 'group/three', private: true },
+      ],
+      repositories_synced_at: new Date().toISOString(),
       metadata: {
         webhook_secret: 'webhook-secret',
         gitlab_instance_url: 'https://gitlab.example.com',
@@ -5249,6 +5390,136 @@ describe('personalReviewAgent.patchReviewConfig', () => {
       [101, 202],
       {},
       'https://gitlab.example.com'
+    );
+  });
+
+  it('rejects a save with more selected repositories than the cap', async () => {
+    const caller = await createCallerForUser(testUser.id);
+    const tooMany = Array.from({ length: 1001 }, (_, index) => index + 1);
+
+    await expect(
+      caller.personalReviewAgent.saveReviewConfig({
+        platform: 'github',
+        reviewStyle: 'balanced',
+        focusAreas: [],
+        modelSlug: 'test-model',
+        selectedRepositoryIds: tooMany,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    const stored = await db.query.agent_configs.findFirst({
+      where: and(
+        eq(agent_configs.agent_type, 'code_review'),
+        eq(agent_configs.owned_by_user_id, testUser.id)
+      ),
+    });
+    expect(stored).toBeUndefined();
+  });
+
+  it('rejects non-integer selected repository ids', async () => {
+    const caller = await createCallerForUser(testUser.id);
+
+    await expect(
+      caller.personalReviewAgent.saveReviewConfig({
+        platform: 'github',
+        reviewStyle: 'balanced',
+        focusAreas: [],
+        modelSlug: 'test-model',
+        selectedRepositoryIds: [101.5],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.personalReviewAgent.patchReviewConfig({
+        platform: 'github',
+        selectedRepositoryDelta: { add: [101.5], remove: [] },
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('deduplicates selectedRepositoryIds before persisting and syncing webhooks', async () => {
+    await db.insert(platform_integrations).values({
+      owned_by_user_id: testUser.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      repositories: [
+        { id: 101, name: 'one', full_name: 'group/one', private: true },
+        { id: 202, name: 'two', full_name: 'group/two', private: true },
+      ],
+      repositories_synced_at: new Date().toISOString(),
+      metadata: { webhook_secret: 'webhook-secret' },
+    });
+    mockGetValidGitLabToken.mockResolvedValue('gitlab-token');
+    const caller = await createCallerForUser(testUser.id);
+
+    await caller.personalReviewAgent.saveReviewConfig({
+      platform: 'gitlab',
+      reviewStyle: 'balanced',
+      focusAreas: [],
+      modelSlug: 'test-model',
+      selectedRepositoryIds: [101, 101, 202, 202],
+    });
+
+    const stored = await db.query.agent_configs.findFirst({
+      where: and(
+        eq(agent_configs.agent_type, 'code_review'),
+        eq(agent_configs.platform, 'gitlab'),
+        eq(agent_configs.owned_by_user_id, testUser.id)
+      ),
+    });
+    expect(stored?.config).toEqual(
+      expect.objectContaining({ selected_repository_ids: [101, 202] })
+    );
+    expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
+      'gitlab-token',
+      { secret: 'webhook-secret', integrationId: expect.any(String) },
+      [101, 202],
+      [],
+      {},
+      'https://gitlab.com'
+    );
+  });
+
+  it('rejects a delta patch whose merged selection exceeds the cap', async () => {
+    const initial = Array.from({ length: 600 }, (_, index) => index + 1);
+    const added = Array.from({ length: 500 }, (_, index) => index + 601);
+    await seedPersonalSelection(initial);
+    const caller = await createCallerForUser(testUser.id);
+
+    await expect(
+      caller.personalReviewAgent.patchReviewConfig({
+        platform: 'github',
+        selectedRepositoryDelta: { add: added, remove: [] },
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    const stored = await db.query.agent_configs.findFirst({
+      where: and(
+        eq(agent_configs.agent_type, 'code_review'),
+        eq(agent_configs.owned_by_user_id, testUser.id)
+      ),
+    });
+    expect(stored?.config).toEqual(expect.objectContaining({ selected_repository_ids: initial }));
+    expect(mockSyncWebhooksForRepositories).not.toHaveBeenCalled();
+  });
+
+  it('deduplicates a full-array selectedRepositoryIds patch before persisting', async () => {
+    await seedPersonalSelection([101, 202]);
+    const caller = await createCallerForUser(testUser.id);
+
+    await caller.personalReviewAgent.patchReviewConfig({
+      platform: 'github',
+      selectedRepositoryIds: [303, 303, 404, 404],
+    });
+
+    const stored = await db.query.agent_configs.findFirst({
+      where: and(
+        eq(agent_configs.agent_type, 'code_review'),
+        eq(agent_configs.owned_by_user_id, testUser.id)
+      ),
+    });
+    expect(stored?.config).toEqual(
+      expect.objectContaining({ selected_repository_ids: [303, 404] })
     );
   });
 
@@ -5762,5 +6033,237 @@ describe('personalReviewAgent.getGitHubStatus connection rule', () => {
         installedAt: '2026-01-01 00:00:00+00',
       },
     });
+  });
+});
+
+describe('personalReviewAgent: GitLab cached repository scope validation', () => {
+  let userId = '';
+
+  beforeEach(async () => {
+    userId = (await insertTestUser()).id;
+  });
+
+  afterEach(async () => {
+    await db.delete(agent_configs).where(eq(agent_configs.owned_by_user_id, userId));
+    await db
+      .delete(platform_integrations)
+      .where(eq(platform_integrations.owned_by_user_id, userId));
+  });
+
+  const basePersonalGitLabSave = {
+    platform: 'gitlab' as const,
+    reviewStyle: 'balanced' as const,
+    focusAreas: [] as string[],
+    modelSlug: 'test-model',
+    repositorySelectionMode: 'selected' as const,
+    autoConfigureWebhooks: false,
+  };
+
+  it('fails closed without an active GitLab integration and rejects uncached selectedRepositoryIds or manuallyAddedRepositories', async () => {
+    const previousIssuer = process.env.CODE_REVIEW_WORK_GRANT_ISSUER;
+    delete process.env.CODE_REVIEW_WORK_GRANT_ISSUER;
+    try {
+      const caller = await createCallerForUser(userId);
+
+      await expect(
+        caller.personalReviewAgent.saveReviewConfig({
+          ...basePersonalGitLabSave,
+          selectedRepositoryIds: [101],
+        })
+      ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+
+      await expect(
+        caller.personalReviewAgent.patchReviewConfig({
+          platform: 'gitlab',
+          manuallyAddedRepositories: [
+            { id: 101, name: 'one', full_name: 'group/one', private: true },
+          ],
+        })
+      ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+
+      await db.insert(platform_integrations).values({
+        owned_by_user_id: userId,
+        platform: 'gitlab',
+        integration_type: 'oauth',
+        integration_status: 'active',
+        repositories: [
+          { id: 101, name: 'one', full_name: 'group/one', private: true },
+          { id: '202', name: 'two', full_name: 'group/two', private: true },
+        ],
+        repositories_synced_at: new Date().toISOString(),
+        metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
+      });
+
+      await caller.personalReviewAgent.saveReviewConfig({
+        ...basePersonalGitLabSave,
+        selectedRepositoryIds: [101, 202],
+        manuallyAddedRepositories: [
+          { id: 202, name: 'two', full_name: 'group/two', private: true },
+        ],
+      });
+
+      await expect(
+        caller.personalReviewAgent.saveReviewConfig({
+          ...basePersonalGitLabSave,
+          selectedRepositoryIds: [101, 999999],
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+      await expect(
+        caller.personalReviewAgent.saveReviewConfig({
+          ...basePersonalGitLabSave,
+          selectedRepositoryIds: [],
+          manuallyAddedRepositories: [
+            { id: 999999, name: 'foreign', full_name: 'victim/foreign', private: true },
+          ],
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+      await expect(
+        caller.personalReviewAgent.patchReviewConfig({
+          platform: 'gitlab',
+          manuallyAddedRepositories: [
+            { id: 999999, name: 'foreign', full_name: 'victim/foreign', private: true },
+          ],
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    } finally {
+      if (previousIssuer !== undefined) process.env.CODE_REVIEW_WORK_GRANT_ISSUER = previousIssuer;
+    }
+  });
+
+  it('surfaces permanent GitLab enrollment refusals as actionable errors and rolls back the patch', async () => {
+    const previousIssuer = process.env.CODE_REVIEW_WORK_GRANT_ISSUER;
+    delete process.env.CODE_REVIEW_WORK_GRANT_ISSUER;
+    try {
+      await db.insert(platform_integrations).values({
+        owned_by_user_id: userId,
+        platform: 'gitlab',
+        integration_type: 'oauth',
+        integration_status: 'active',
+        repositories: [
+          { id: 101, name: 'one', full_name: 'group/one', private: true },
+          { id: 202, name: 'two', full_name: 'group/two', private: true },
+        ],
+        repositories_synced_at: new Date().toISOString(),
+        metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
+      });
+      const [configRow] = await db
+        .insert(agent_configs)
+        .values({
+          owned_by_user_id: userId,
+          agent_type: 'code_review',
+          platform: 'gitlab',
+          config: {
+            review_style: 'balanced',
+            focus_areas: [],
+            model_slug: 'test-model',
+            repository_selection_mode: 'selected',
+            selected_repository_ids: [101],
+          },
+          is_enabled: false,
+          created_by: userId,
+        })
+        .returning({
+          id: agent_configs.id,
+          config: agent_configs.config,
+          config_revision: agent_configs.config_revision,
+        });
+      const caller = await createCallerForUser(userId);
+
+      mockEnrollSelectedGitLabProjects.mockRejectedValueOnce(
+        new GitLabAuthenticationError(202, 403, 'forbidden')
+      );
+      await expect(
+        caller.personalReviewAgent.patchReviewConfig({
+          platform: 'gitlab',
+          selectedRepositoryDelta: { add: [202], remove: [] },
+        })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Missing Maintainer role or higher on this GitLab project.',
+      });
+
+      mockEnrollSelectedGitLabProjects.mockRejectedValueOnce(
+        new GitLabProjectAccessTokenRequestError(202, 404, 'not found')
+      );
+      await expect(
+        caller.personalReviewAgent.patchReviewConfig({
+          platform: 'gitlab',
+          selectedRepositoryDelta: { add: [202], remove: [] },
+        })
+      ).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+        message: 'Project was not found or Project Access Tokens are disabled for this project.',
+      });
+
+      const [stored] = await db
+        .select({
+          id: agent_configs.id,
+          config: agent_configs.config,
+          config_revision: agent_configs.config_revision,
+        })
+        .from(agent_configs)
+        .where(eq(agent_configs.id, configRow.id));
+      expect(stored).toEqual(configRow);
+    } finally {
+      if (previousIssuer !== undefined) process.env.CODE_REVIEW_WORK_GRANT_ISSUER = previousIssuer;
+    }
+  });
+
+  it('rejects uncached decimal-string IDs and unparseable GitLab configs on personal toggleReviewAgent and reconcileGitLabWebhooks', async () => {
+    const previousIssuer = process.env.CODE_REVIEW_WORK_GRANT_ISSUER;
+    delete process.env.CODE_REVIEW_WORK_GRANT_ISSUER;
+    try {
+      await db.insert(platform_integrations).values({
+        owned_by_user_id: userId,
+        platform: 'gitlab',
+        integration_type: 'oauth',
+        integration_status: 'active',
+        repositories: [{ id: 101, name: 'one', full_name: 'group/one', private: true }],
+        repositories_synced_at: new Date().toISOString(),
+        metadata: {
+          webhook_secret: 'webhook-secret',
+          gitlab_instance_url: 'https://gitlab.example.com',
+        },
+      });
+      const [configRow] = await db
+        .insert(agent_configs)
+        .values({
+          owned_by_user_id: userId,
+          agent_type: 'code_review',
+          platform: 'gitlab',
+          config: {
+            review_style: 'balanced',
+            focus_areas: [],
+            model_slug: 'test-model',
+            repository_selection_mode: 'selected',
+            selected_repository_ids: ['999999'],
+          },
+          is_enabled: false,
+          created_by: userId,
+        })
+        .returning({ id: agent_configs.id });
+
+      const caller = await createCallerForUser(userId);
+
+      await expect(
+        caller.personalReviewAgent.toggleReviewAgent({ platform: 'gitlab', isEnabled: true })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      await expect(caller.personalReviewAgent.reconcileGitLabWebhooks()).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+      });
+
+      await db
+        .update(agent_configs)
+        .set({ config: { selected_repository_ids: [999999] } })
+        .where(eq(agent_configs.id, configRow.id));
+
+      await expect(
+        caller.personalReviewAgent.toggleReviewAgent({ platform: 'gitlab', isEnabled: true })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    } finally {
+      if (previousIssuer !== undefined) process.env.CODE_REVIEW_WORK_GRANT_ISSUER = previousIssuer;
+    }
   });
 });

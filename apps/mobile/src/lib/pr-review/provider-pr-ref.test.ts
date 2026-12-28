@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   githubPrRef,
   isProviderPrPlatform,
+  isProviderRecoveryPlatform,
   parseProviderPrRoute,
   providerPrChildRoutePath,
   providerPrRefKey,
@@ -17,6 +18,13 @@ import {
 
 /** A URL whose authority carries userinfo, assembled from parts. */
 const CREDENTIAL_URL = ['https://user', ':secret@', 'gitlab.example.com'].join('');
+
+describe('isProviderRecoveryPlatform', () => {
+  it('accepts GitLab and Bitbucket, rejecting GitHub and a missing platform', () => {
+    const list = ['gitlab', 'bitbucket', 'github', null, undefined] as const;
+    expect(list.map(v => isProviderRecoveryPlatform(v))).toEqual([true, true, false, false, false]);
+  });
+});
 
 describe('isProviderPrPlatform', () => {
   it('accepts the three supported platforms', () => {
@@ -98,6 +106,15 @@ describe('parseProviderPrRoute', () => {
     ).toBeNull();
   });
 
+  it('rejects Bitbucket slugs the pasted-link parser rejects', () => {
+    expect(
+      parseProviderPrRoute({ platform: 'bitbucket', identity: ['-acme', 'api', '42'] })
+    ).toBeNull();
+    expect(
+      parseProviderPrRoute({ platform: 'bitbucket', identity: ['acme', '.api', '42'] })
+    ).toBeNull();
+  });
+
   it('parses a GitHub owner/repo/number triple', () => {
     expect(
       parseProviderPrRoute({ platform: 'github', identity: ['octocat', 'hello', '7'] })
@@ -120,6 +137,15 @@ describe('parseProviderPrRoute', () => {
 
   it('rejects an unknown platform', () => {
     expect(parseProviderPrRoute({ platform: 'gitea', identity: ['a', 'b', '1'] })).toBeNull();
+  });
+
+  it('rejects leading-zero ids the pasted-link parser rejects', () => {
+    expect(
+      parseProviderPrRoute({ platform: 'bitbucket', identity: ['acme', 'api', '042'] })
+    ).toBeNull();
+    expect(
+      parseProviderPrRoute({ platform: 'gitlab', identity: ['group', 'repo', '007'] })
+    ).toBeNull();
   });
 
   it('rejects a non-numeric, zero, or partially numeric trailing segment', () => {

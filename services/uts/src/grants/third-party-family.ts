@@ -6,17 +6,14 @@ import {
 import { sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import { thirdPartyGrantFamilies, thirdPartyRefreshTokens } from '../db/schema';
+import {
+  THIRD_PARTY_GRANT_FAMILY_LIFETIME,
+  THIRD_PARTY_REFRESH_IDLE_DAYS,
+  THIRD_PARTY_REFRESH_IDLE_INTERVAL,
+} from '../third-party/grant-lifetimes';
 
 export const BEARER_FAMILY_LIFETIME_SECONDS = UTS_ACCESS_TOKEN_LIFETIME_SECONDS + 60;
-
-/**
- * The idle window one third-party refresh token lives: family creation stamps it, renewal
- * slides it, always clamped to the family's absolute deadline. The
- * `third_party_refresh_tokens_lifetime` check repeats the bound as an independent storage
- * boundary; changing it here must move that check too.
- */
-export const THIRD_PARTY_REFRESH_IDLE_DAYS = 30;
-export const THIRD_PARTY_REFRESH_IDLE_INTERVAL = sql`make_interval(days => ${THIRD_PARTY_REFRESH_IDLE_DAYS})`;
+export { THIRD_PARTY_REFRESH_IDLE_DAYS, THIRD_PARTY_REFRESH_IDLE_INTERVAL };
 
 type NewFamily = Pick<
   typeof thirdPartyGrantFamilies.$inferInsert,
@@ -39,6 +36,8 @@ type NewFamily = Pick<
   serviceAccountId?: string | null;
   /** The RFC 9396 details the code was approved with; absent for a scope-only grant. */
   authorizationDetails?: UtsAuthorizationDetails;
+  /** The issuer browser session that authorized this family (null for device grants). */
+  issuerBrowserSessionId?: string | null;
 };
 
 /**
@@ -55,13 +54,13 @@ export function storedAuthorizationDetails(value: unknown): {
 export async function createThirdPartyFamily(tx: UtsDb, family: NewFamily) {
   // Signing starts after commit. Leave one minute before the family itself becomes unusable.
   const lifetime = family.refreshable
-    ? sql`interval '90 days'`
+    ? THIRD_PARTY_GRANT_FAMILY_LIFETIME
     : sql`make_interval(secs => ${BEARER_FAMILY_LIFETIME_SECONDS})`;
   await tx.execute(sql`
     INSERT INTO ${thirdPartyGrantFamilies} (
       id, account_id, client_id, consent_id, scopes, org_id, auth_time, amr, expires_at,
       selected_sso_browser_session_id, selected_sso_connection, selected_sso_organization,
-      sso_organization_id, service_account_id, authorization_details
+      sso_organization_id, service_account_id, authorization_details, issuer_browser_session_id
     ) VALUES (
       ${family.id}, ${family.accountId}, ${family.clientId}, ${family.consentId},
       ${sql.param(family.scopes)}::text[], ${family.orgId}, ${family.authTime},
@@ -69,7 +68,8 @@ export async function createThirdPartyFamily(tx: UtsDb, family: NewFamily) {
       now() + ${lifetime}, ${family.selectedSsoBrowserSessionId},
       ${family.selectedSsoConnection}, ${family.selectedSsoOrganization}, ${family.ssoOrganizationId},
       ${family.serviceAccountId ?? null},
-      ${family.authorizationDetails === undefined ? null : JSON.stringify(family.authorizationDetails)}::jsonb
+      ${family.authorizationDetails === undefined ? null : JSON.stringify(family.authorizationDetails)}::jsonb,
+      ${family.issuerBrowserSessionId ?? null}
     )
   `);
 }

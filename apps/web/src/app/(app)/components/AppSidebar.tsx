@@ -9,18 +9,9 @@ import { useUser } from '@/hooks/useUser';
 import { useTRPC } from '@/lib/trpc/utils';
 import PersonalAppSidebar from './PersonalAppSidebar';
 import OrganizationAppSidebar from './OrganizationAppSidebar';
-import { compareOrganizationsForDefault } from '@/lib/organizations/sales-demo-sort';
+import { isSidebarFooterRoute } from './sidebar-footer-routes';
 
 const UUID = '[0-9a-f-]{36}';
-
-// Routes linked from the footer user menu (see SidebarUserFooter). Keep in sync.
-const FOOTER_MENU_ROUTES = [
-  '/account/sessions',
-  '/connected-accounts',
-  '/data-exports',
-  '/factory',
-  '/profile',
-];
 
 function isKiloClawNewPath(pathname: string): boolean {
   return pathname === '/claw/new' || new RegExp(`^/organizations/${UUID}/claw/new$`).test(pathname);
@@ -30,7 +21,9 @@ function isOrganizationSetupStep(pathname: string, step: string | null): boolean
   return new RegExp(`^/organizations/${UUID}/welcome$`).test(pathname) && step !== 'complete';
 }
 
-export default function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
+type AppSidebarProps = React.ComponentProps<typeof Sidebar> & { kfactoryAvailable?: boolean };
+
+export default function AppSidebar({ kfactoryAvailable = false, ...props }: AppSidebarProps) {
   const trpc = useTRPC();
   const currentOrgId = useUrlOrganizationId();
   const { data: user } = useUser();
@@ -43,9 +36,7 @@ export default function AppSidebar(props: React.ComponentProps<typeof Sidebar>) 
   // keep them in their org sidebar instead of switching to the personal one; other
   // personal routes are not linked but remain accessible with the personal sidebar
   // if reached directly.
-  const isFooterMenuRoute = FOOTER_MENU_ROUTES.some(
-    route => pathname === route || pathname.startsWith(route + '/')
-  );
+  const isFooterMenuRoute = isSidebarFooterRoute(pathname);
   const useOrgSidebarForFooterRoute = personalAccountDisabled && !currentOrgId && isFooterMenuRoute;
   const { data: organizations, isPending: isOrganizationsPending } = useQuery(
     trpc.organizations.list.queryOptions(undefined, {
@@ -53,11 +44,9 @@ export default function AppSidebar(props: React.ComponentProps<typeof Sidebar>) 
       trpc: { context: { skipBatch: true } },
     })
   );
-  // Match the server-side default (sales demo org, then oldest org) so the
-  // sidebar org is consistent with getProfileRedirectPath.
-  const defaultOrganizationId = organizations?.length
-    ? [...organizations].sort(compareOrganizationsForDefault)[0].organizationId
-    : null;
+  // organizations.list already returns memberships in defaultOrganizationOrderBy
+  // order, so the first entry is the canonical default used by redirects too.
+  const defaultOrganizationId = organizations?.[0]?.organizationId ?? null;
   const previousSidebarOpen = useRef<boolean | null>(null);
   const currentSidebarOpen = useRef(open);
   const sidebarActions = useRef({ setOpenMobile, setOpenTransient });
@@ -88,7 +77,13 @@ export default function AppSidebar(props: React.ComponentProps<typeof Sidebar>) 
 
   // Render organization sidebar if viewing an organization
   if (currentOrgId) {
-    return <OrganizationAppSidebar organizationId={currentOrgId} {...props} />;
+    return (
+      <OrganizationAppSidebar
+        organizationId={currentOrgId}
+        kfactoryAvailable={kfactoryAvailable}
+        {...props}
+      />
+    );
   }
 
   // On routes we link to from the footer user menu, keep users with a disabled
@@ -96,7 +91,13 @@ export default function AppSidebar(props: React.ComponentProps<typeof Sidebar>) 
   // personal one. Any other personal route falls through to the personal sidebar.
   if (useOrgSidebarForFooterRoute) {
     if (defaultOrganizationId) {
-      return <OrganizationAppSidebar organizationId={defaultOrganizationId} {...props} />;
+      return (
+        <OrganizationAppSidebar
+          organizationId={defaultOrganizationId}
+          kfactoryAvailable={kfactoryAvailable}
+          {...props}
+        />
+      );
     }
     // Avoid flashing the personal sidebar while resolving their default org.
     // Only fall through for the rare case of a user with a disabled personal
@@ -107,5 +108,5 @@ export default function AppSidebar(props: React.ComponentProps<typeof Sidebar>) 
   }
 
   // Otherwise render personal sidebar
-  return <PersonalAppSidebar {...props} />;
+  return <PersonalAppSidebar kfactoryAvailable={kfactoryAvailable} {...props} />;
 }

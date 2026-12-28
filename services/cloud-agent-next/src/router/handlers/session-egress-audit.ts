@@ -1,8 +1,8 @@
-import { egressRequestSupported } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import { TRPCError } from '@trpc/server';
 import { egressAuditStore } from '../../egress/sandbox-egress.js';
 import { withLogTags } from '../../logger.js';
 import type {} from '../../persistence/session-metadata.js';
+import { isEgressEligibleSandbox } from '../../sandbox-placement.js';
 import { readSessionMetadata } from '../../sandbox-session/session-rpc.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
@@ -58,12 +58,14 @@ export function createSessionEgressAuditHandlers() {
             });
           }
           if (
-            workspace.sandboxProvider === undefined ||
-            !egressRequestSupported(workspace.sandboxProvider, workspace) ||
-            workspace.sandboxRoute !== undefined ||
-            (workspace.sandboxKind !== undefined
-              ? workspace.sandboxKind !== 'isolated'
-              : !sandboxId.startsWith('ses-'))
+            !isEgressEligibleSandbox({
+              provider: workspace.sandboxProvider,
+              egressMode: workspace.egressMode,
+              egressAudit: workspace.egressAudit,
+              sandboxId,
+              sandboxKind: workspace.sandboxKind,
+              sandboxRoute: workspace.sandboxRoute,
+            })
           ) {
             throw new TRPCError({
               code: 'PRECONDITION_FAILED',

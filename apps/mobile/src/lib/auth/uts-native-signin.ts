@@ -1,6 +1,9 @@
 import {
+  audienceOfScope,
   KILO_API_HOME_WIDGET_SCOPE,
   KILO_MOBILE_CLIENT_ID,
+  passkeyAuthenticationResponseSchema,
+  resourceOfAudience,
   UTS_MAX_TOKENS_PER_CALL,
   UTS_NATIVE_EMAIL_START_PATH,
   UTS_NATIVE_SIGNIN_CHALLENGE_PATH,
@@ -12,7 +15,6 @@ import {
   type UtsNativeTokenRequest,
   UtsNativeTokenResponseSchema,
 } from '@kilocode/uts-contracts';
-import { z } from 'zod';
 
 import { buildEmailStartAttestation } from './uts-attestation';
 import { exchangeMobileCode } from './uts-code-exchange';
@@ -29,41 +31,12 @@ export type NativeSignInProof =
   | { method: 'email_otp'; email: string; code: string }
   | { method: 'passkey'; response: Record<string, unknown> };
 
-const nullableString = z.string().nullish();
-
 /**
  * The platform's `AuthenticationResponseJSON`, normalized to the WebAuthn shape the issuer
- * verifies. iOS `react-native-passkeys` reports absent fields as `null` (`rawId`,
- * `authenticatorAttachment`, `clientExtensionResults`, `attestationObject`, `userHandle`), so the
- * boundary fills or drops them instead of forwarding the untyped platform shape.
+ * verifies. The canonical schema lives in `@kilocode/uts-contracts` and is shared with the web
+ * sign-in routes; iOS `react-native-passkeys` absent-field normalization stays there.
  */
-export const passkeyResponseSchema = z
-  .object({
-    id: z.string().min(1),
-    rawId: nullableString,
-    type: z.string(),
-    authenticatorAttachment: nullableString,
-    clientExtensionResults: z.record(z.string(), z.unknown()).nullish(),
-    response: z.object({
-      clientDataJSON: z.string(),
-      authenticatorData: z.string(),
-      signature: z.string(),
-      userHandle: nullableString,
-    }),
-  })
-  .transform(({ id, rawId, type, authenticatorAttachment, clientExtensionResults, response }) => ({
-    id,
-    rawId: rawId ?? id,
-    type,
-    ...(authenticatorAttachment ? { authenticatorAttachment } : {}),
-    clientExtensionResults: clientExtensionResults ?? {},
-    response: {
-      clientDataJSON: response.clientDataJSON,
-      authenticatorData: response.authenticatorData,
-      signature: response.signature,
-      ...(response.userHandle ? { userHandle: response.userHandle } : {}),
-    },
-  }));
+export const passkeyResponseSchema = passkeyAuthenticationResponseSchema;
 
 const endpointDeadlineMs = 15_000;
 
@@ -118,7 +91,13 @@ export async function startNativeEmailSignIn(email: string): Promise<{ withCode:
         challenge: challenge.challenge,
         ...(attestation === null ? {} : { attestation: attestation.attestation }),
       },
-      value => UtsNativeEmailStartResponseSchema.parse(value)
+      value => {
+        const parsed = UtsNativeEmailStartResponseSchema.safeParse(value);
+        if (!parsed.success) {
+          throw new MobileUtsError('invalid_response');
+        }
+        return parsed.data;
+      }
     );
     return started;
   };
@@ -151,7 +130,13 @@ export function requestNativeChallenge(
   return postJson(
     UTS_NATIVE_SIGNIN_CHALLENGE_PATH,
     { client_id: KILO_MOBILE_CLIENT_ID, method },
-    value => UtsNativeChallengeResponseSchema.parse(value)
+    value => {
+      const parsed = UtsNativeChallengeResponseSchema.safeParse(value);
+      if (!parsed.success) {
+        throw new MobileUtsError('invalid_response');
+      }
+      return parsed.data;
+    }
   );
 }
 
@@ -172,14 +157,7 @@ function authorizationBody(
     client_id: KILO_MOBILE_CLIENT_ID,
     redirect_uri: MOBILE_UTS_REDIRECT,
     scope: [...scopes],
-    resource: [
-      ...new Set(
-        scopes.map(scope => {
-          const audience = scope.split(':')[0] ?? '';
-          return `urn:kilo:service:${audience}`;
-        })
-      ),
-    ],
+    resource: [...new Set(scopes.map(scope => resourceOfAudience(audienceOfScope(scope))))],
   };
 }
 
@@ -213,30 +191,35 @@ export async function completeNativeSignIn(
   // Match the browser sign-in: a platform that can hold the widget's device-bound key signs in
   // with it and asks for the widget scope, so the home widget can renew without the app open.
   const signer = await createWidgetSigner(environment);
-  const requestedScopes = signer ? [...new Set([...scopes, KILO_API_HOME_WIDGET_SCOPE])] : scopes;
-  const [key, verifier, state] = await Promise.all([
-    signer?.key ?? createDpopKey(),
-    randomOAuthValue(),
-    randomOAuthValue(),
-  ]);
-  const [codeChallenge, jkt] = await Promise.all([
-    sha256Base64url(verifier),
-    signer?.thumbprint ?? dpopThumbprint(key),
-  ]);
-  const common = {
-    ...authorizationBody(proof.method, requestedScopes),
-    code_challenge: codeChallenge,
-    dpop_jkt: jkt,
-    state,
-  };
-  const request = nativeTokenRequest(proof, challenge, common);
   let session: MobileUtsSession | null = null;
   try {
-    // The issuer's refusal is answered inside the guarded region too: a token request it turns
-    // down must not leave the signing key it never bound on the device.
-    const { code } = await postJson(UTS_NATIVE_SIGNIN_TOKEN_PATH, request, value =>
-      UtsNativeTokenResponseSchema.parse(value)
-    );
+    const requestedScopes = signer ? [...new Set([...scopes, KILO_API_HOME_WIDGET_SCOPE])] : scopes;
+    const [key, verifier, state] = await Promise.all([
+      signer?.key ?? createDpopKey(),
+      randomOAuthValue(),
+      randomOAuthValue(),
+    ]);
+    const [codeChallenge, jkt] = await Promise.all([
+      sha256Base64url(verifier),
+      signer?.thumbprint ?? dpopThumbprint(key),
+    ]);
+    const common = {
+      ...authorizationBody(proof.method, requestedScopes),
+      code_challenge: codeChallenge,
+      dpop_jkt: jkt,
+      state,
+    };
+    // Proof validation and the issuer's refusal are answered inside the guarded region too: a
+    // request that never becomes a session must not leave the signing key it never bound on the
+    // device.
+    const request = nativeTokenRequest(proof, challenge, common);
+    const { code } = await postJson(UTS_NATIVE_SIGNIN_TOKEN_PATH, request, value => {
+      const parsed = UtsNativeTokenResponseSchema.safeParse(value);
+      if (!parsed.success) {
+        throw new MobileUtsError('invalid_response');
+      }
+      return parsed.data;
+    });
     // oxlint-disable-next-line typescript/no-unnecessary-condition -- the caller aborts during the awaited token request
     if (signal.aborted) {
       return null;
@@ -279,10 +262,14 @@ function nativeTokenRequest(
   }
 ): UtsNativeTokenRequest {
   if (proof.method === 'passkey') {
+    const parsed = passkeyResponseSchema.safeParse(proof.response);
+    if (!parsed.success) {
+      throw new MobileUtsError('invalid_response');
+    }
     return {
       ...common,
       method: 'passkey',
-      response: passkeyResponseSchema.parse(proof.response),
+      response: parsed.data,
     };
   }
   if (proof.method === 'email_otp') {

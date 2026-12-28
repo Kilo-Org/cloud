@@ -10,6 +10,7 @@ import { alias } from 'drizzle-orm/pg-core';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import {
   computeExpiration,
+  CREDIT_EXPIRATION_CLOSURE_CATEGORIES,
   earliestUnexpiredExpiry,
   ORGANIZATION_CREDIT_ACTOR,
   reconcileCreditExpirationsInTransaction,
@@ -26,19 +27,6 @@ export type CreditExpirationState = {
   total_microdollars_acquired: number;
   next_credit_expiration_at: string | null;
 };
-
-// Categories that close a credit lot: a negative row with one of these categories and
-// `original_transaction_id` set means the original lot has already been expired or voided.
-const EXPIRED_CREDIT_CATEGORIES = [
-  'credits_expired',
-  'orb_credit_expired',
-  'orb_credit_voided',
-] as const;
-
-// The single-organization read accepts only Kilo's own expiration row: it keeps the narrower rule that
-// creditExpirationOrg.test.ts pins. The batch organization loader below and the reconciler in
-// @kilocode/db accept all three categories, so the two organization paths disagree until that is settled.
-const ORGANIZATION_EXPIRED_CREDIT_CATEGORIES = ['credits_expired'] as const;
 
 // Every credit-lot read needs the same columns to feed computeExpiration; a loader adds its own
 // owner column after the spread.
@@ -67,13 +55,11 @@ type CreditLotOwnerColumn = 'kilo_user_id' | 'organization_id';
  * category filters are evaluated per outer row against that row's own closure rather than as a
  * global set.
  *
- * The owner column and the closing categories stay parameters: the user read accepts all closing
- * categories, while `fetchExpiringTransactionsForOrganization` keeps the narrower rule that
- * creditExpirationOrg.test.ts pins. That difference is intentional and is stated at each call site.
+ * The owner column stays a parameter so both reads keep their own owner filter.
  */
 function openCreditLotRead(
   fromDb: DrizzleConnection,
-  owner: { column: CreditLotOwnerColumn; value: string; closedCategories: readonly string[] }
+  owner: { column: CreditLotOwnerColumn; value: string }
 ) {
   const closures = alias(creditTransactionsTable, 'closures');
   // LIMIT keeps owner and category filters outside the unique-link lookup. The projected owner column
@@ -94,7 +80,7 @@ function openCreditLotRead(
     // A closure counts only for its owner and for a category that closes a lot.
     closureOfOwner: and(
       eq(expiredCredits.owner, owner.value),
-      inArray(expiredCredits.credit_category, [...owner.closedCategories])
+      inArray(expiredCredits.credit_category, [...CREDIT_EXPIRATION_CLOSURE_CATEGORIES])
     ),
     // The rule that decides whether the outer lot is still open.
     openLot: isNull(expiredCredits.original_transaction_id),
@@ -105,7 +91,6 @@ export async function fetchExpiringTransactions(userId: string, fromDb: DrizzleC
   const { expiredCredits, closureOfOwner, openLot } = openCreditLotRead(fromDb, {
     column: 'kilo_user_id',
     value: userId,
-    closedCategories: EXPIRED_CREDIT_CATEGORIES,
   });
   return await fromDb
     .select(expiringLotColumns)
@@ -200,12 +185,9 @@ export async function fetchExpiringTransactionsForOrganization(
   organizationId: string,
   fromDb: DrizzleConnection = db
 ) {
-  // This read keeps the narrower organization rule: only Kilo's own expiration row closes a lot here,
-  // while the user read above and the batch loader accept the orb categories too.
   const { expiredCredits, closureOfOwner, openLot } = openCreditLotRead(fromDb, {
     column: 'organization_id',
     value: organizationId,
-    closedCategories: ORGANIZATION_EXPIRED_CREDIT_CATEGORIES,
   });
   return await fromDb
     .select({ ...expiringLotColumns, kilo_user_id: creditTransactionsTable.kilo_user_id })
@@ -254,7 +236,7 @@ async function fetchOpenCreditLotsForOwners(
     .leftJoin(
       expiredCredits,
       and(
-        inArray(expiredCredits.credit_category, [...EXPIRED_CREDIT_CATEGORIES]),
+        inArray(expiredCredits.credit_category, [...CREDIT_EXPIRATION_CLOSURE_CATEGORIES]),
         eq(expiredCredits.original_transaction_id, creditTransactionsTable.id)
       )
     )

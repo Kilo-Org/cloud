@@ -7,8 +7,11 @@ import { randomUUID } from 'crypto';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import type { TurnstileJwtPayload } from '@/lib/auth/verify-turnstile-jwt';
 import { signPurposeJwt } from '@/lib/auth/purpose-jwt-secret';
-import { TURNSTILE_VERIFICATION_TTL_SECONDS } from '@/lib/auth/turnstile-verification';
+import * as turnstile from '@/lib/auth/turnstile-verification';
 import { getTrustedSignupClientIp } from '@/lib/auth/trusted-signup-ip';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
+import { firewallRateLimitRefusal } from '@/lib/auth/firewall-rate-limit';
+import { consumeFixedWindowRateLimit } from '@/lib/fixed-window-rate-limit';
 import * as z from 'zod';
 
 const requestSchema = z.object({ token: z.string().min(1).max(2048) });
@@ -20,8 +23,21 @@ const verificationSchema = z.discriminatedUnion('success', [
 // Cloudflare's public always-pass test key reports example.com, even on loopback.
 const LOCAL_TEST_SECRET = '1x0000000000000000000000000000000AA';
 
+/** Verifications one address may ask for in a minute; offices and carriers share addresses. */
+const VERIFY_LIMIT = 60;
+const VERIFY_WINDOW_SECONDS = 60;
+
 export async function POST(request: NextRequest) {
-  const body = requestSchema.safeParse(await request.json().catch(() => undefined));
+  let payload: unknown;
+  try {
+    payload = await readBoundedJson(request, 8 * 1024);
+  } catch (error) {
+    if (error instanceof BoundedJsonTooLargeError) {
+      return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+    }
+    throw error;
+  }
+  const body = requestSchema.safeParse(payload);
   if (!body.success) {
     return NextResponse.json({ error: 'Token is required' }, { status: 400 });
   }
@@ -36,6 +52,19 @@ export async function POST(request: NextRequest) {
     )('SECURITY: Unable to resolve the client address for Turnstile verification');
     return NextResponse.json({ error: 'Client address unavailable' }, { status: 500 });
   }
+
+  // Sign-in already needs Redis to spend the token this route mints, so a limiter that cannot
+  // answer refuses here instead of opening an uncapped path to Siteverify.
+  const limitRefusal = firewallRateLimitRefusal(
+    await consumeFixedWindowRateLimit({
+      name: 'turnstile-verify',
+      subject: clientIP,
+      limit: VERIFY_LIMIT,
+      windowSeconds: VERIFY_WINDOW_SECONDS,
+    }),
+    { retryAfterSeconds: VERIFY_WINDOW_SECONDS }
+  );
+  if (limitRefusal) return limitRefusal;
 
   const turnstileSecret = requireEnv(
     'TURNSTILE_SECRET_KEY',
@@ -82,19 +111,19 @@ export async function POST(request: NextRequest) {
     guid: randomUUID(), // Unique identifier to prevent reuse, will be used as user id
     ip: clientIP,
     iat: issuedAt,
-    exp: issuedAt + TURNSTILE_VERIFICATION_TTL_SECONDS,
+    exp: issuedAt + turnstile.TURNSTILE_VERIFICATION_TTL_SECONDS,
   };
 
   const verificationJWT = await signPurposeJwt('turnstile-jwt', jwtPayload);
 
   const res = NextResponse.json({ success: true });
   const useSecureCookies = NEXTAUTH_URL?.startsWith('https://') ?? false;
-  res.cookies.set('turnstile_jwt', verificationJWT, {
+  res.cookies.set(turnstile.TURNSTILE_VERIFICATION_COOKIE_NAME, verificationJWT, {
     httpOnly: true,
     sameSite: useSecureCookies ? 'none' : 'lax',
     secure: useSecureCookies,
     path: '/',
-    maxAge: TURNSTILE_VERIFICATION_TTL_SECONDS,
+    maxAge: turnstile.TURNSTILE_VERIFICATION_TTL_SECONDS,
   });
   return res;
 }

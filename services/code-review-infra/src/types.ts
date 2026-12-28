@@ -5,75 +5,29 @@
 import type { BundleBinding } from '@kilocode/secrets-client';
 import type { CodeReviewOrchestrator } from './code-review-orchestrator';
 import type { Owner, MCPServerConfig, CloudAgentTerminalReason } from '@kilocode/worker-utils';
-import type {
-  ReviewAgentSelection,
-  ReviewAgentsConfig,
+import {
+  ReviewAgentsConfigSchema,
+  type ReviewAgentSelection,
+  type ReviewAgentsConfig,
 } from '@kilocode/worker-utils/review-agents';
-import type { RuntimeAgentInput } from '@kilocode/worker-utils/cloud-agent-next-client';
-import type { SandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
 import type { MintBinding } from '@kilocode/service-token-client';
+import type { TraceContext } from './trace';
 import { CLOUD_AGENT_TERMINAL_REASONS } from '@kilocode/worker-utils/cloud-agent-next-client';
-import type { GateThreshold } from '@kilocode/app-shared/code-review';
+import {
+  CodeReviewSessionInputSchema,
+  type CodeReviewSessionInput,
+  type CodeReviewWorkerStatus,
+  type CodeReviewWorkerStatusResponse,
+  type CodeReviewWorkerDispatchResponse,
+} from '@kilocode/app-shared/code-review';
 import * as z from 'zod';
 
 export type { Owner, MCPServerConfig };
 export type { ReviewAgentSelection, ReviewAgentsConfig };
 
-export type CodeReviewStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+export type CodeReviewStatus = CodeReviewWorkerStatus;
 
-export interface SessionInput {
-  /** GitHub repo in format "owner/repo" (for GitHub platform) */
-  githubRepo?: string;
-  /** Full git URL for cloning (for GitLab and other platforms) */
-  gitUrl?: string;
-  kilocodeOrganizationId?: string;
-  prompt: string;
-  mode: 'code';
-  model: string;
-  /** Thinking effort variant name (e.g. "high", "max") — undefined means model default */
-  variant?: string;
-  upstreamBranch: string;
-  /** GitHub installation token (for GitHub platform) */
-  githubToken?: string;
-  /** Generic git token for authentication (for GitLab and other platforms) */
-  gitToken?: string;
-  /** Git platform type for correct token/env var handling */
-  platform?: 'github' | 'gitlab' | 'bitbucket';
-  /** Managed Bitbucket workspace UUID. */
-  bitbucketWorkspaceUuid?: string;
-  /** Managed Bitbucket workspace slug. */
-  bitbucketWorkspaceSlug?: string;
-  /** Managed Bitbucket repository UUID. */
-  bitbucketRepositoryUuid?: string;
-  /** Managed Bitbucket repository slug. */
-  bitbucketRepositorySlug?: string;
-  /** Kilo Bitbucket platform integration ID. */
-  bitbucketIntegrationId?: string;
-  /** Bitbucket pull request ID. */
-  bitbucketPullRequestId?: number;
-  /** Head commit SHA that publication must remain fenced to. */
-  bitbucketExpectedHeadSha?: string;
-  /** GitHub pull request number the review must publish its summary to. */
-  githubPullRequestNumber?: number;
-  /** Exact GitHub pull request head commit recorded for the review. */
-  githubExpectedHeadSha?: string;
-  /** GitHub integration the session must authorize through (delegated reviews). */
-  githubIntegrationId?: string;
-  githubAccessPurpose?: 'workflow' | 'agent';
-  /** GitLab merge request IID the review must publish its summary to. */
-  gitlabMergeRequestIid?: number;
-  envVars?: Record<string, string>;
-  mcpServers?: Record<string, MCPServerConfig>;
-  /** Gate threshold — when not 'off', the agent should report gateResult in its callback */
-  gateThreshold?: GateThreshold;
-  /** Council runs only: inline sub-agents (one per specialist), forwarded to cloud-agent-next. */
-  runtimeAgents?: RuntimeAgentInput[];
-  /**
-   * Organization setting: the Cloud Agent compute allocation this review runs
-   * on. Absent keeps the dedicated Kilo review container.
-   */
-  sandboxAllocation?: SandboxAllocation;
-}
+export type SessionInput = CodeReviewSessionInput;
 
 export interface CodeReview {
   reviewId: string;
@@ -106,27 +60,11 @@ export interface CodeReview {
   repositorySize?: string | null;
   /** Forward-shaped review agent selections (only agents[0] consumed today). */
   reviewAgents?: ReviewAgentsConfig;
+  /** Validated W3C trace context carried across the Durable Object lifecycle. */
+  traceContext?: TraceContext;
 }
 
-export interface CodeReviewStatusResponse {
-  reviewId: string;
-  attemptId?: string;
-  status: CodeReviewStatus;
-  sessionId?: string; // Cloud agent session ID (agent_xxx)
-  cliSessionId?: string; // CLI session UUID
-  startedAt?: string;
-  completedAt?: string;
-  /** LLM model used (captured from first api_req_started event) */
-  model?: string;
-  /** Accumulated input tokens across all LLM calls */
-  totalTokensIn?: number;
-  /** Accumulated output tokens across all LLM calls */
-  totalTokensOut?: number;
-  /** Accumulated cost in dollars across all LLM calls */
-  totalCost?: number;
-  errorMessage?: string;
-  terminalReason?: CloudAgentTerminalReason;
-}
+export type CodeReviewStatusResponse = CodeReviewWorkerStatusResponse;
 
 export type CodeReviewStatusResult = CodeReviewStatusResponse | null;
 
@@ -167,11 +105,42 @@ export interface CodeReviewRequest {
   reviewAgents?: ReviewAgentsConfig;
 }
 
-export interface CodeReviewResponse {
-  reviewId: string;
-  attemptId?: string;
-  status: CodeReviewStatus;
-}
+export const SessionInputSchema = CodeReviewSessionInputSchema;
+
+const OwnerSchema = z.looseObject({
+  type: z.enum(['user', 'org']),
+  id: z.string().min(1),
+  userId: z.string(),
+});
+
+/**
+ * Loose object: callers may carry extra fields (for example an obsolete
+ * `agentVersion` or a caller-supplied `runtimeSkills`) that must keep working
+ * rather than being rejected.
+ */
+export const CodeReviewRequestSchema = z.looseObject({
+  reviewId: z.string().min(1),
+  attemptId: z.string().optional(),
+  authToken: z.string().min(1),
+  sessionInput: SessionInputSchema,
+  owner: OwnerSchema,
+  skipBalanceCheck: z.boolean().optional(),
+  previousCloudAgentSessionId: z.string().optional(),
+  repositorySize: z.string().nullable().optional(),
+  reviewAgents: ReviewAgentsConfigSchema.optional(),
+});
+
+export const RetryFreshRequestSchema = z.looseObject({
+  sessionId: z.string().optional(),
+  reason: z.string().optional(),
+  // Validated by the route so a present-but-invalid token keeps its dedicated
+  // rejection and warning instead of failing as a generic malformed body.
+  authToken: z.unknown().optional(),
+  failedAttemptId: z.string().optional(),
+  retryAttemptId: z.string().optional(),
+});
+
+export type CodeReviewResponse = CodeReviewWorkerDispatchResponse;
 
 /**
  * Environment bindings for the worker

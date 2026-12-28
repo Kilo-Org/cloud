@@ -14,9 +14,11 @@ import type { Wiring } from './wiring.js';
  * ended because a tool did not like its arguments would be a session that gives
  * up where a person would try again.
  *
- * The calls of one turn run at once. The model asks for several because they
- * are independent, and running them one after another spends the wall clock for
- * nothing. Nothing here serialises anything: a tool that holds one thing holds a
+ * The calls of one turn run at once, up to a bound. The model asks for several
+ * because they are independent, and running them one after another spends the
+ * wall clock for nothing. The bound is there because the provider decides how
+ * many calls a turn holds, and that number is not this package's to trust.
+ * Nothing here serialises anything: a tool that holds one thing holds a
  * permit beside it, because the thing is the caller's and the session cannot see
  * it. See "A session is independent of every other" in AGENTS.md.
  */
@@ -24,6 +26,14 @@ import type { Wiring } from './wiring.js';
 /** What the model is told when it names a tool the session does not offer. */
 const noSuchTool = (name: string): string =>
   `There is no tool named ${name} in this session. Use one of the tools you were given.`;
+
+/** How many calls of one turn run, and how many of them run at the same time. */
+const maxCallsPerTurn = 64;
+const maxCallsAtOnce = 16;
+
+const tooManyCalls =
+  `This call did not run: one turn runs at most ${String(maxCallsPerTurn)} tool calls. ` +
+  'Ask for it again if you still need it.';
 
 const refusal = (call: ToolCall, body: string): ToolResult => ({
   callId: call.id,
@@ -93,8 +103,16 @@ const working = (tool: Tool, call: ToolCall): Effect.Effect<ToolResult> =>
 const under = (wiring: Wiring, tool: Tool, asked: ToolCall): Effect.Effect<ToolResult> =>
   Effect.gen(function* () {
     const { wait: wanting, call } = wanted(asked);
-    const release = yield* Deferred.make<boolean>();
     const wait = Duration.fromInputUnsafe(waitFor(wiring, tool, wanting));
+    if (Duration.isZero(wait)) {
+      yield* Effect.forkIn(
+        Effect.flatMap(working(tool, call), result => report(wiring, call, result)),
+        wiring.scope,
+        { startImmediately: true }
+      );
+      return stillRunning(call);
+    }
+    const release = yield* Deferred.make<boolean>();
     /* The call joins `running` before it starts, so a caller who sees it start
        can always send it away, whatever the fork's own scheduling. */
     const { fiber, ended } = yield* whileWaiting(
@@ -124,6 +142,15 @@ const lateText = (call: ToolCall, result: ToolResult): string =>
   `The ${call.name} call you made earlier (id ${call.id}) has ` +
   `${result.failed ? 'failed' : 'finished'}:\n\n${result.body}`;
 
+/** Puts what a call eventually said in the line for a later round. */
+const report = (wiring: Wiring, call: ToolCall, result: ToolResult): Effect.Effect<void> =>
+  Effect.asVoid(
+    enqueue(wiring.pending, {
+      kind: 'toolResult',
+      parts: [{ kind: 'text', body: lateText(call, result) }],
+    })
+  );
+
 /** Hands the model on, and puts what the call says in the line when it says it. */
 const later = (
   wiring: Wiring,
@@ -132,12 +159,7 @@ const later = (
 ): Effect.Effect<ToolResult> =>
   Effect.as(
     Effect.forkIn(
-      Effect.flatMap(Fiber.join(fiber), result =>
-        enqueue(wiring.pending, {
-          kind: 'toolResult',
-          parts: [{ kind: 'text', body: lateText(call, result) }],
-        })
-      ),
+      Effect.flatMap(Fiber.join(fiber), result => report(wiring, call, result)),
       wiring.scope,
       { startImmediately: true }
     ),
@@ -151,12 +173,21 @@ const runOne = (wiring: Wiring, call: ToolCall): Effect.Effect<ToolResult> =>
     onSome: (tool: Tool) => under(wiring, tool, call),
   });
 
-/** Every call of one turn, at once. The permits hold back what must not overlap. */
+/**
+ * Every call of one turn, a bounded number at once. The permits hold back what
+ * must not overlap. A call past the bound is refused rather than dropped,
+ * because every shape refuses a call that has no result.
+ */
 const runCalls = (
   wiring: Wiring,
   calls: readonly ToolCall[]
 ): Effect.Effect<readonly ToolResult[]> =>
-  Effect.forEach(calls, call => runOne(wiring, call), { concurrency: 'unbounded' });
+  Effect.forEach(
+    calls,
+    (call, index) =>
+      index < maxCallsPerTurn ? runOne(wiring, call) : Effect.succeed(refusal(call, tooManyCalls)),
+    { concurrency: maxCallsAtOnce }
+  );
 
 const partOf = (result: ToolResult): PartDraft => ({
   kind: 'toolResult',

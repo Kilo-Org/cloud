@@ -11,6 +11,7 @@ import {
   type ScopedUtsBrowserSession,
 } from '@kilocode/web-shared/lib/user/server';
 import type { InteractiveOrganizationSsoContext } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { browserSsoFromProvenance } from '@kilocode/app-shared/organizations/sso-policy';
 import { createSignedToken, verifySignedToken } from '@/lib/signed-token';
 import { APP_SHELL_PREFIX } from './shell-paths';
 
@@ -178,14 +179,7 @@ export async function loadAppShellUser(
         : { status: 'revoked' };
     }
     user = carried.user;
-    browserSso = {
-      ...(carried.ssoSourceOrganizationId === undefined
-        ? {}
-        : { ssoOrganizationId: carried.ssoSourceOrganizationId }),
-      ...(carried.browserSessionSsoOrganization === undefined
-        ? {}
-        : { workosOrganizationId: carried.browserSessionSsoOrganization }),
-    };
+    browserSso = browserSsoFromProvenance(carried);
   }
   if (session.webSessionBinding !== webSessionBinding(user.web_session_pepper)) {
     return { status: 'revoked' };

@@ -40,10 +40,17 @@ export type EventServiceConfig = {
   url: string;
   getToken: () => Promise<string>;
   /**
-   * Called when the WebSocket upgrade is rejected (typically 401/403, though
-   * browsers do not expose the HTTP status of a failed handshake). Return
-   * 'retry' after clearing cached token state to let the client reconnect with
-   * a fresh token, or 'stop' to permanently stop reconnecting.
+   * Called when the `POST /connect-ticket` request is rejected with 401 or 403.
+   * Browsers do not expose the HTTP status of a failed WebSocket handshake, so
+   * pre-open socket errors are treated as generic reconnectable failures and
+   * never invoke this handler.
+   *
+   * Return `'retry'` (or nothing) after clearing cached token state to let the
+   * client reconnect once with a fresh token, or `'stop'` to permanently stop
+   * reconnecting. Recovery is one-shot per connect() cycle: if the next ticket
+   * request is also rejected, the client stops reconnecting without calling
+   * this handler again. The counter resets when a WebSocket opens or on a new
+   * connect() call.
    *
    * Without this handler a refused connection ticket stops the client from
    * reconnecting, because the client cannot refresh the credential itself.

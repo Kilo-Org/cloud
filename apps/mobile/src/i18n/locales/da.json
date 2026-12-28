@@ -144,7 +144,7 @@
     "noModelsAvailable": "Ingen modeller tilgængelige",
     "modelRetires": "Udfases {{date}}",
     "notFound": "Indholdet blev ikke fundet.",
-    "online": "Forbundet",
+    "online": "Online",
     "open": "Åbn {{name}}",
     "openPullRequest": "Åbn PR",
     "completed": "Afsluttet",
@@ -211,7 +211,8 @@
         "links": "Weblinks",
         "images": "Billeder"
       }
-    }
+    },
+    "deleteTitle": "Slet {{label}}?"
   },
   "language": {
     "restarting": "Genstarter for at skifte sprog",
@@ -241,15 +242,11 @@
     "codeArrivalHint": "Hvis adressen opfylder betingelserne, modtager du koden inden for et minut.",
     "verifyCode": "Bekræft kode",
     "resendCode": "Send kode igen",
-    "termsPrefix": "Ved at fortsætte accepterer du vores ",
-    "termsInSentence": "Servicevilkår",
-    "termsConnector": " og ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Flere muligheder for login",
     "passkeyCancelled": "Logind med adgangsnøgle blev annulleret. Prøv igen.",
     "passkeyNotFound": "Der er ikke gemt nogen adgangsnøgle på denne enhed. Log i stedet ind med Apple, Google eller din e-mail.",
     "passkeyUnsupported": "Adgangsnøgler er ikke tilgængelige på denne enhed. Log i stedet ind med Apple, Google eller din e-mail.",
-    "passkeyFailed": "Kunne ikke logge ind med en adgangsnøgle. Prøv igen.",
+    "passkeyFailed": "Den adgangsnøgle kunne ikke logge dig ind. Log i stedet ind med Apple, Google eller din e-mail.",
     "couldNotCompleteSignIn": "Kunne ikke fuldføre login. Prøv igen.",
     "sessionEnded": "Din session er afsluttet. Log ind igen.",
     "signInCodeExpired": "Din loginkode er udløbet. Prøv igen.",
@@ -257,7 +254,8 @@
     "codeSent": "Kode sendt",
     "pleaseEnterEmail": "Indtast din e-mailadresse.",
     "signInCodeField": "Loginkode",
-    "or": "eller"
+    "or": "eller",
+    "termsLeadIn": "Ved at fortsætte accepterer du:"
   },
   "pendingLink": {
     "description": "Der findes allerede en konto med {{email}}. Log ind med en af dens metoder for at tilføje {{provider}}.",
@@ -265,14 +263,7 @@
     "continueInBrowser": "Fortsæt i browseren",
     "startAgain": "Start forfra",
     "expired": "Denne anmodning om at tilføje {{provider}} er udløbet.",
-    "noMethods": "Denne konto har ingen anden loginmetode, så {{provider}} kan ikke tilføjes.",
-    "linked": "{{provider}} blev føjet til din konto.",
-    "failedExpired": "{{provider}} blev ikke tilføjet, fordi anmodningen udløb.",
-    "failedWrongAccount": "{{provider}} blev ikke tilføjet, fordi du loggede ind på en anden konto.",
-    "failedAccountAlreadyLinked": "{{provider}} blev ikke tilføjet, fordi det allerede er knyttet til en anden konto.",
-    "failedProviderAlreadyLinked": "{{provider}} blev ikke tilføjet, fordi din konto allerede har et andet {{provider}}-login.",
-    "failedLinking": "{{provider}} kunne ikke føjes til din konto.",
-    "notAdded": "Du er logget ind. {{provider}} blev ikke føjet til din konto."
+    "noMethods": "Denne konto har ingen anden loginmetode, så {{provider}} kan ikke tilføjes."
   },
   "profile": {
     "creditHistorySubtitle": "Køb, kvitteringer og kreditaktivitet",
@@ -423,7 +414,6 @@
       "testIncomplete": "Udbyderen afsluttede testen, før den blev færdig. Prøv igen.",
       "testUnsupportedProvider": "Denne udbyder understøttes ikke længere. Fjern nøglen.",
       "testUnreadableKey": "Den gemte nøgle kunne ikke læses. Prøv igen senere.",
-      "testDeprecatedProvider": "Denne udbyder er forældet, så dens nøgle kan ikke testes.",
       "keyManagedByCodingPlan": "Dit kodningsabonnement administrerer denne udbyders nøgle, og nøglen er skrivebeskyttet. Annullér kodningsabonnementet for at tilføje din egen nøgle.",
       "providerUnavailable": "Denne udbyder er endnu ikke tilgængelig, så du kan ikke tilføje en nøgle til den.",
       "testFailed": "Nøgletesten mislykkedes. Prøv igen.",
@@ -438,9 +428,8 @@
       "clientEmail": "Tjenestekontoens e-mailadresse",
       "privateKey": "Tjenestekontoens private nøgle",
       "privateKeyBlockRequired": "Indsæt hele nøgleblokken, fra BEGIN-linjen til END-linjen.",
-      "privateKeyEncrypted": "Denne nøgleblok er beskyttet med en adgangssætning. Indsæt en tjenestekontonøgle uden adgangssætning.",
+      "privateKeyEncrypted": "Denne nøgleblok er beskyttet med en adgangsfrase. Indsæt en tjenestekontonøgle uden adgangsfrase.",
       "names": {
-        "codestral": "Kun ældre Codestral",
         "openai": "OpenAI-API",
         "openaiChatgpt": "OpenAI (Log ind med ChatGPT)",
         "xiaomi": "Xiaomi (betal efter forbrug)",
@@ -452,7 +441,17 @@
       "mappingGatewayModel": "Slug for gateway-model",
       "mappingCustomModel": "Deployment-navn",
       "addMapping": "Tilføj tilknytning",
-      "removeMapping": "Fjern tilknytning {{number}}"
+      "removeMapping": "Fjern tilknytning {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Fald tilbage til Kilo-kreditter",
+        "descriptionEnabled": "Anmodninger, som organisationens BYOK-nøgler, medlemmernes ChatGPT-forbindelser eller Claude-linket ikke kan betjene (ratebegrænsning, opbrugt kvote eller fejl), fortsætter på Kilos egne udbydere og opkræves organisationens Kilo-kreditter.",
+        "descriptionDisabled": "Anmodninger, som organisationens BYOK-nøgler, medlemmernes ChatGPT-forbindelser eller Claude-linket ikke kan betjene (ratebegrænsning, opbrugt kvote eller fejl), mislykkes i stedet med en fejl. Organisationens Kilo-kreditter bruges aldrig til dem.",
+        "scopeNote": "Anmodninger til modeller uden en BYOK-rute, eller hvis nøgler og forbindelser er afbrudt eller alle slået fra, bruger altid Kilo-kreditter. Automodeller falder altid tilbage til Kilo-kreditter.",
+        "readOnly": "Kun organisationsejere og administratorer kan ændre denne indstilling.",
+        "loadFailed": "Denne indstilling kunne ikke indlæses.",
+        "personalDescriptionEnabled": "Forespørgsler, som dine BYOK-nøgler, ChatGPT-forbindelse eller Claude-link ikke kan betjene (ratebegrænset, løbet tør for kvote eller fejler), fortsætter hos Kilos egne udbydere og opkræves på dine Kilo-kreditter.",
+        "personalDescriptionDisabled": "Forespørgsler, som dine BYOK-nøgler, ChatGPT-forbindelse eller Claude-link ikke kan betjene (ratebegrænset, løbet tør for kvote eller fejler), ender i stedet med en fejl. Dine Kilo-kreditter bruges aldrig til dem."
+      }
     },
     "dataExport": {
       "title": "Dine data",
@@ -555,6 +554,10 @@
       "chat": "samtale",
       "notifications": "notifikationer",
       "integrations": "integrationer"
+    },
+    "personalAccessTokens": {
+      "title": "Personlige adgangstokener",
+      "rowSubtitle": "Åbner siden for personlige adgangstokener på kilo.ai"
     }
   },
   "preferences": {
@@ -767,7 +770,7 @@
         "title": "Fletterestriktioner",
         "approvalsRequired_one": "{{displayCount}} godkendelse påkrævet",
         "approvalsRequired_other": "{{displayCount}} godkendelser påkrævet",
-        "pipelineMustSucceed": "Pipelinen skal gennemføres, før der kan flettes."
+        "pipelineMustSucceed": "Pipelinen skal lykkes, før der kan flettes."
       },
       "providerBlocked": {
         "failingPipeline": "Pipelinen fejler ved seneste commit.",
@@ -1005,7 +1008,7 @@
     },
     "screen": {
       "title": "#{{number}}",
-      "shareA11y": "Del pull request"
+      "shareA11y": "Del PR"
     },
     "submit": {
       "loadFailedTitle": "Formularen til at sende gennemgangen kunne ikke indlæses.",
@@ -1106,7 +1109,7 @@
     },
     "linkPasteClipboardEmpty": "Udklipsholderen er tom.",
     "linkPasteDenied": "Adgang til indsættelse blev nægtet. Tillad indsættelse, og prøv igen.",
-    "linkPasteNotAPullRequest": "Linket fører ikke til en pull request eller en fletningsanmodning",
+    "linkPasteNotAPullRequest": "Linket fører ikke til en PR eller en fletningsanmodning",
     "announce": {
       "commentPosted": "Kommentar sendt",
       "commentUpdated": "Kommentar opdateret",
@@ -1116,7 +1119,7 @@
     },
     "mutationError": {
       "commentNotPosted": "Denne kommentar kan ikke sendes. Den valgte linje kan have ændret sig, eller PR'en kan være blevet opdateret.",
-      "reviewNotSubmitted": "Denne gennemgang kan ikke sendes, som den er. PR'en kan være ændret, eller fejlen skyldes, at du ikke kan gennemgå din egen pull request.",
+      "reviewNotSubmitted": "Denne gennemgang kan ikke sendes, som den er. PR'en kan være ændret, eller fejlen skyldes, at du ikke kan gennemgå din egen PR.",
       "reviewNotSubmittedTerm": "Denne gennemgang kan ikke sendes, som den er. {{term}} kan være ændret, eller også kan du ikke gennemgå din egen {{term}}.",
       "couldNotPostComment": "Kunne ikke sende kommentaren.",
       "couldNotSubmitReview": "Gennemgangen kunne ikke sendes. Tjek din forbindelse, og prøv igen.",
@@ -1211,7 +1214,7 @@
       "emptyTitle": "Ingen notifikationer endnu",
       "emptyCategoryTitle": "Ingen notifikationer i denne kategori",
       "emptyBody": "Notifikationer, som denne konto modtager, vises her. De gemmes i {{days}} dage.",
-      "emptyBody_one": "Notifikationer, som denne konto modtager, vises her. De gemmes i {{days}} dage.",
+      "emptyBody_one": "Notifikationer, som denne konto modtager, vises her. De gemmes i {{days}} dag.",
       "emptyBody_other": "Notifikationer, som denne konto modtager, vises her. De gemmes i {{days}} dage.",
       "capped": "Viser de seneste notifikationer.",
       "loadError": "Kunne ikke indlæse notifikationshistorikken.",
@@ -1225,6 +1228,7 @@
       "replied": "Svar sendt",
       "empty": "Skriv et svar, og send det.",
       "failed": "Kunne ikke svare. Tryk igen for at prøve igen.",
+      "locked": "Åbn Kilo for at låse op og svare.",
       "unavailable": "Denne anmodning venter ikke længere."
     }
   },
@@ -1288,7 +1292,7 @@
       "deprecation": "Brugerdefinerede instruktioner bliver fjernet. Flyt i stedet retningslinjerne til en REVIEW.md-fil i dit kodelager.",
       "placeholder": "f.eks. overhold vores regler for fejlhåndtering…",
       "clearTitle": "Fjern brugerdefinerede instruktioner?",
-      "clearMessage": "Når du gemmer et tomt felt, slettes de brugerdefinerede instruktioner, der er gemt for denne anmelder."
+      "clearMessage": "Når du gemmer et tomt felt, slettes de brugerdefinerede instruktioner, der er gemt for denne kodegennemgang."
     },
     "repos": {
       "manageAccess": "Administrér adgang",
@@ -1360,7 +1364,7 @@
       "toolNameError": "Der opstod en fejl i værktøjet {{name}}.",
       "cancelReasonSuperseded": "Der blev pushed et nyere commit, så denne gennemgang blev erstattet.",
       "cancelReasonIntegrationDisconnected": "{{platform}} er afbrudt, så denne gennemgang blev annulleret. Opret forbindelsen igen, og kør gennemgangen igen.",
-      "cancelReasonBitbucketReviewerDisabled": "Code Reviewer blev slået fra for Bitbucket, så denne gennemgang blev annulleret. Slå den til igen, og kør gennemgangen igen.",
+      "cancelReasonBitbucketReviewerDisabled": "Kodegennemgang blev slået fra for Bitbucket, så denne gennemgang blev annulleret. Slå den til igen, og kør gennemgangen igen.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket-pull requesten blev ændret, så denne gennemgang blev erstattet.",
       "cancelReasonCancelled": "Denne gennemgang blev annulleret.",
       "cancelReasonInterrupted": "Denne gennemgang blev afbrudt."
@@ -1471,7 +1475,7 @@
       "title": "Seneste gennemgange",
       "couldNotLoad": "Gennemgangene kunne ikke indlæses.",
       "noReviews": "Ingen gennemgange endnu",
-      "noReviewsDescription": "Gennemgange vises her, når Code Reviewer har gennemgået en pull request.",
+      "noReviewsDescription": "Gennemgange vises her, når Kodegennemgang har kørt på en pull request.",
       "startManualReview": "Start en manuel gennemgang",
       "configureProvider": "Konfigurér udbyder",
       "connectOwnerOnly": "Bed en organisationsejer eller administrator om at oprette forbindelsen til en udbyder."
@@ -1507,7 +1511,7 @@
       "noDecision": "Ingen beslutning",
       "noResult": "Intet resultat"
     },
-    "updateFailed": "Code Reviewer kunne ikke opdateres.",
+    "updateFailed": "Kodegennemgang kunne ikke opdateres.",
     "configSaveFailed": "Indstillingerne for gennemgange kunne ikke gemmes.",
     "status": {
       "interrupted": "Afbrudt"
@@ -1530,26 +1534,26 @@
     },
     "actionRequired": {
       "githubInstallationRequired": {
-        "description": "Code Reviewer blev deaktiveret, fordi Kilo ikke kan få adgang til dette kodelager via en aktiv installation af GitHub-appen. Opdatér installationen af GitHub-appen, og aktivér derefter Code Reviewer igen.",
+        "description": "Kodegennemgang blev deaktiveret, fordi Kilo ikke kan få adgang til dette kodelager via en aktiv installation af GitHub-appen. Opdatér installationen af GitHub-appen, og aktivér derefter Kodegennemgang igen.",
         "recoveryLabel": "Opdatér GitHub-appen"
       },
       "githubIpAllowList": {
-        "description": "Code Reviewer blev deaktiveret, fordi denne GitHub-organisation bruger en liste over tilladte IP-adresser, som blokerer Kilo. Kontakt {{supportEmail}} for at få hjælp, og aktivér derefter Code Reviewer igen."
+        "description": "Kodegennemgang blev deaktiveret, fordi denne GitHub-organisation bruger en liste over tilladte IP-adresser, som blokerer Kilo. Kontakt {{supportEmail}} for at få hjælp, og aktivér derefter Kodegennemgang igen."
       },
       "gitlabProjectAccessRequired": {
-        "description": "Code Reviewer blev deaktiveret, fordi Kilo ikke kan oprette et adgangstoken til dette GitLab-projekt. Giv adgang med rollen Maintainer, eller aktivér adgangstokens til projekter, og aktivér derefter Code Reviewer igen.",
+        "description": "Kodegennemgang blev deaktiveret, fordi Kilo ikke kan oprette et adgangstoken til dette GitLab-projekt. Giv adgang med rollen Maintainer, eller aktivér adgangstokens til projekter, og aktivér derefter Kodegennemgang igen.",
         "recoveryLabel": "Opdatér GitLab-integrationen"
       },
       "byokInvalidKey": {
-        "description": "Code Reviewer blev deaktiveret, fordi den valgte BYOK-API-nøgle er ugyldig, er tilbagekaldt eller mangler tilladelser. Opdatér nøglen, eller vælg en anden model, og aktivér derefter Code Reviewer igen.",
+        "description": "Kodegennemgang blev deaktiveret, fordi den valgte BYOK-API-nøgle er ugyldig, er tilbagekaldt eller mangler tilladelser. Opdatér nøglen, eller vælg en anden model, og aktivér derefter Kodegennemgang igen.",
         "recoveryLabel": "Opdatér BYOK-indstillinger"
       },
       "selectedModelUnavailable": {
-        "description": "Code Reviewer blev deaktiveret, fordi den valgte model ikke er tilgængelig til sessioner med Cloud Agent. Vælg en tilgængelig model, og aktivér derefter Code Reviewer igen.",
-        "recoveryLabel": "Opdatér indstillingerne for Code Reviewer"
+        "description": "Kodegennemgang blev deaktiveret, fordi den valgte model ikke er tilgængelig til sessioner med Cloud Agent. Vælg en tilgængelig model, og aktivér derefter Kodegennemgang igen.",
+        "recoveryLabel": "Opdatér indstillingerne for Kodegennemgang"
       },
       "repeatedRepositoryCloneTimeout": {
-        "description": "Code Reviewer blev deaktiveret, fordi kloning af kodelageret overskred tidsgrænsen tre gange i dag. Kontakt {{supportEmail}} for at få hjælp, og aktivér derefter Code Reviewer igen."
+        "description": "Kodegennemgang blev deaktiveret, fordi kloning af kodelageret overskred tidsgrænsen tre gange i dag. Kontakt {{supportEmail}} for at få hjælp, og aktivér derefter Kodegennemgang igen."
       },
       "title": "Kodegennemgangen kræver din opmærksomhed.",
       "recoveryLabel": "Kontakt support"
@@ -2238,7 +2242,7 @@
       "emptyReadOnlyTitle": "Ingen beskeder i denne session",
       "cloningSession": "Kloner session",
       "couldNotLoadThisSession": "Kunne ikke indlæse denne session.",
-      "historyTooLarge": "Denne sessions transskription er for stor at indlæse.",
+      "historyTooLarge": "Denne sessions transskription er for stor til at indlæse.",
       "historyUnavailable": "Denne sessions transskription kan ikke læses.",
       "historyTemporarilyUnavailable": "Denne sessions transskription er midlertidigt utilgængelig.",
       "cloneFailedRetry": "Kunne ikke klone denne session. Prøv igen.",
@@ -2283,7 +2287,7 @@
       "resume": "Genoptag mål",
       "editPlaceholder": "Beskriv målet",
       "removeConfirmTitle": "Fjern mål?",
-      "removeConfirmMessage": "CLI rydder dette sessions mål.",
+      "removeConfirmMessage": "CLI rydder denne sessions mål.",
       "updateFailed": "Målet kunne ikke opdateres.",
       "sectionAccessibility": "{{status}}. Mål: {{text}}",
       "collapse": "Fold målet sammen",
@@ -2373,9 +2377,6 @@
       "saveAsProfile": "Gem som profil",
       "saveProfileDescription": "Gem de aktuelle miljøvariabler og opsætningskommandoer som en genbrugelig profil.",
       "profileSaved": "Profilen \"{{name}}\" blev gemt",
-      "organizationProfiles": "Organisationsprofiler",
-      "personalProfiles": "Personlige profiler",
-      "yourProfiles": "Dine profiler",
       "nameTooLong": "Profilnavnet er for langt",
       "descriptionTooLong": "Beskrivelsen er for lang",
       "secretsEncrypted": "Hemmeligheder krypteres før opbevaring.",
@@ -2748,8 +2749,8 @@
     "permissionCard": {
       "title": "Tilladelse påkrævet",
       "allowQuestion": "Vil du tillade {{permission}}?",
-      "subjectExternalDirectory": "mappe uden for projektet",
-      "subjectDoomLoop": "gentaget værktøjskald i en løkke",
+      "subjectExternalDirectory": "adgang til en mappe uden for projektet",
+      "subjectDoomLoop": "gentagne værktøjskald",
       "subjectAgentManager": "styring af underagenter",
       "subjectSandboxEscalation": "kommando uden for sandkassen",
       "appliesTo": "Gælder for:",
@@ -2960,7 +2961,7 @@
       "exitSession": "Afslut sessionen",
       "clearSession": "Afslut denne session og start en ny",
       "compactDescription": "komprimér konteksten for den aktuelle session",
-      "goalDescription": "Fortsæt med at arbejde mod et sessionsmål. /goal <objective> eller pause, resume, clear",
+      "goalDescription": "Fortsæt med at arbejde mod et sessionsmål. /goal <objective> eller pause, resume, clear. Et mål kan vente på en planlagt vækning, en cron-opgave eller en baggrundsproces: ventetiden sætter målet på pause, indtil den udløses, og målet genoptages automatisk; /goal pause og /goal clear annullerer de timere, målet har sat. Hvis formålet er at vente på et deploy, build eller CI-job, skal du planlægge ventetiden med det samme; udforsk ikke kodelageret først.",
       "initDescription": "guidet AGENTS.md-opsætning",
       "resumeClaudeDescription": "importér et Claude Code-sessionstranskript",
       "resumeCodexDescription": "importér et OpenAI Codex-sessionstranskript",
@@ -3036,7 +3037,12 @@
       "discardReviewTitle": "Kassér dette review?",
       "discardReviewMessage": "Dine kommentarer går tabt.",
       "readOnlyReason": "Denne session har ingen Cloud Agent, så review-kommentarer er slået fra.",
-      "noAgentModelReason": "Denne session har ingen agent og model, der kan modtage et review."
+      "noAgentModelReason": "Denne session har ingen agent og model, der kan modtage et review.",
+      "commentVerifying": "Kontrollerer denne kommentar mod den nyeste diff…",
+      "commentUnapplied": "Denne kommentar matcher ikke længere den nyeste diff. Fjern den, eller opdatér den, før du sender.",
+      "commentUnverified": "Kunne ikke kontrollere denne kommentar mod den nyeste diff.",
+      "commentsNotApplied": "Fjern eller opdatér kommentarer, der ikke længere matcher den nyeste diff, før du sender.",
+      "commentsUnverified": "Kunne ikke kontrollere alle kommentarer mod den nyeste diff. Prøv igen, før du sender."
     },
     "autoApprove": {
       "title": "Automatisk godkendelse",
@@ -3056,7 +3062,7 @@
       "loadWithHost": "Indlæs {{host}}",
       "httpsOnly": "Kun billeder via HTTPS",
       "trustTitle": "Indlæs billede fra {{host}}?",
-      "trustMessage": "Når du betror {{host}}, indlæses billederne uden at spørge hver gang. Du kan trække det tilbage senere under Betroede domæner.",
+      "trustMessage": "Når du har tillid til {{host}}, indlæses billederne uden at spørge hver gang. Du kan trække tilladelsen tilbage senere under Betroede domæner.",
       "loadOnce": "Indlæs én gang"
     },
     "markdownLink": {
@@ -3082,6 +3088,9 @@
       "condensedLabel": "{{itemCount}} elementer; {{last}}",
       "condensedLabel_one": "{{itemCount}} element; {{last}}",
       "condensedLabel_other": "{{itemCount}} elementer; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Resultatet er afkortet."
     }
   },
   "bootstrap": {
@@ -3192,7 +3201,7 @@
     "busy": "Diktering er optaget. Prøv igen.",
     "stopped": "Dikteringen er stoppet. Tryk på mikrofonen for at prøve igen.",
     "unavailableDevice": "Diktering er ikke tilgængelig på denne enhed.",
-    "unavailableLanguage": "Diktering er ikke tilgængelig på enhedens valgte sprog.",
+    "unavailableLanguage": "Diktering er ikke tilgængelig på enhedens valgte sprog. Installer de offline talefiler, eller brug et andet appsprog.",
     "languageNotInstalledTitle": "Diktering for {{language}} er ikke klar endnu",
     "languageNotInstalledMessage": "De offline talefiler for {{language}} er ikke installeret, og transskription på nettet er slået fra. Download filerne, eller slå transskription på nettet til igen, for at bruge diktering.",
     "downloadOfflineModel": "Download",
@@ -3260,7 +3269,7 @@
       "scheduledChangeSummary": "{{plan}} den {{date}}"
     },
     "title": "Kilo Pass",
-    "unavailable": "Kilo Pass er ikke tilgængeligt.",
+    "unavailable": "Kilo Pass kunne ikke indlæses.",
     "couldNotLoad": "Kilo Pass kunne ikke indlæses. Prøv igen.",
     "retryLoading": "Prøv at indlæse Kilo Pass igen",
     "productsUnavailable": "Produkterne i App Store er ikke tilgængelige.",
@@ -3297,7 +3306,8 @@
     "couldNotConnectToPlay": "Kunne ikke oprette forbindelse til Google Play. Tjek din forbindelse, og prøv igen.",
     "productsUnavailablePlay": "Google Play-produkter er utilgængelige",
     "purchaseDifferentAccountPlay": "Dette Google Play-køb er ikke knyttet til din Kilo-konto. Log ind på den Google-konto, der blev brugt til købet, og prøv igen.",
-    "purchaseMissingPurchaseToken": "Google Play-købet indeholdt ikke en købstoken."
+    "purchaseMissingPurchaseToken": "Google Play-købet indeholdt ikke en købstoken.",
+    "shareReferral": "Del henvisning"
   },
   "consent": {
     "kilo": "Kilo",
@@ -3530,7 +3540,7 @@
         "dataCollection": {
           "allowed": "Tilladt",
           "denied": "Afvist",
-          "followSetting": "Følger udvidelsesindstillingen"
+          "followSetting": "Kilos standard"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -3618,7 +3628,7 @@
       "organizationUnavailable": "Organisationen er ikke tilgængelig.",
       "selectDescriptionWithOrganizations": "Du tilhører en eller flere organisationer. Vælg den konto, som denne skærm skal bruge.",
       "selectOrganization": "Vælg en organisation",
-      "unavailableDescription": "Denne organisation er ikke længere tilgængelig. Vælg en organisation på din profil for at fortsætte.",
+      "unavailableDescription": "Denne organisation er ikke længere tilgængelig. Vælg en anden konto i kontovælgeren for at fortsætte.",
       "unavailableSessionsDescription": "Denne organisation er ikke længere tilgængelig. Dens sessioner kan ikke indlæses.",
       "accessDeniedDescription": "Bed en ejer eller administrator af organisationen om at give dig adgang."
     },
@@ -3740,7 +3750,8 @@
       "ownerAuthority": "Kun en organisationsejer kan administrere ejere.",
       "ownRoleChange": "Du kan ikke ændre din egen rolle.",
       "inviteExpired": "Denne invitation er udløbet.",
-      "inviteAccepted": "Denne invitation er allerede blevet accepteret."
+      "inviteAccepted": "Denne invitation er allerede blevet accepteret.",
+      "childTeamsSummary": "Underteams: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Organisationsindstillinger på nettet",
@@ -3855,6 +3866,14 @@
       "processingBlocked": "Behandling blokeret",
       "processingNeedsReview": "Behandlingen skal gennemgås",
       "retryHint": "Prøver at indlæse status for Kilo Pass igen."
+    },
+    "memberChildOrgs": {
+      "description": "Tildel dette overordnede medlem til underteams.",
+      "emptyDescription": "Denne organisation har ingen underteams endnu.",
+      "emptyTitle": "Ingen underteams",
+      "permissionDenied": "Kun en ejer, administrator eller faktureringsansvarlig i en organisation kan administrere underteams.",
+      "roleInChildTeam": "{{role}} i underteam",
+      "title": "Underteams"
     }
   },
   "authErrors": {
@@ -3910,7 +3929,7 @@
     "title": "Betroede domæner",
     "subtitle": "Domæner, der kan åbnes uden at spørge dig først",
     "emptyTitle": "Ingen betroede domæner",
-    "emptyDescription": "Hvis du har tillid til et domæne, åbnes links til det uden at spørge dig igen.",
+    "emptyDescription": "Hvis du har tillid til et linkdomæne eller et billeddomæne, åbnes det uden at spørge dig igen.",
     "imagesSectionTitle": "Betroede billeddomæner",
     "imagesSectionDescription": "Billeder fra disse domæner indlæses uden at spørge igen.",
     "imagesSectionEmpty": "Ingen betroede billeddomæner",
@@ -4147,7 +4166,7 @@
       "chatCompletions": "Chat Completions",
       "responses": "Responses",
       "messages": "Messages",
-      "apiKey": "API-nøgle (valgfrit)",
+      "apiKey": "API-nøgle (valgfri)",
       "headersHelp": "Brugerdefinerede headere gemmes sikkert og tilsidesætter standardheadere til godkendelse. Kilo-headere, headere styret af transportlaget og omdirigeringer er ikke tilladt.",
       "models": "Serverens modeller",
       "modelId": "Model-ID hos udbyderen",
@@ -4278,7 +4297,7 @@
       "loadingModel": "Indlæser modeldetaljer",
       "couldNotLoadModel": "Kunne ikke indlæse denne model",
       "noFiles": "Ingen filer, som denne app kan køre",
-      "noFilesDescription": "Denne app kører modeller, der består af én GGUF-fil.",
+      "noFilesDescription": "Denne app kører modeller, der består af én komplet GGUF-fil, og dette kodelager har ingen.",
       "tooLargeTitle": "Denne model kører muligvis ikke",
       "tooLargeMessage": "{{name}} kræver sandsynligvis mere hukommelse, end denne enhed har. Appen kan lukke, mens modellen svarer. Vil du downloade den alligevel?",
       "downloadAnyway": "Download alligevel"
@@ -4338,7 +4357,7 @@
   "settingsTools": {
     "confirmTitle": "Bekræft denne ændring?",
     "guarded": {
-      "spendAlertsOff": "Slå forbrugsadvarsler fra? Du vil ikke længere modtage notifikationer om overskridelser af forbrugstærskler og timebaserede stigninger.",
+      "spendAlertsOff": "Slå forbrugsadvarsler fra? Du vil ikke længere modtage notifikationer om overskridelser af forbrugstærskler og spikes pr. time.",
       "balanceAlertsOff": "Slå saldoadvarsler fra? Du vil ikke længere modtage notifikationer, når du er ved at løbe tør for kreditter.",
       "securityFindingsOff": "Slå sikkerhedsfund fra? Du vil ikke længere modtage notifikationer om nye sikkerhedsfund.",
       "hideBalanceOn": "Skjul dine saldi? Kreditsaldi vil ikke længere blive vist på profilskærmene og i organisationshubben."
@@ -4516,7 +4535,7 @@
       "command": "Kommandolinje",
       "url": "URL",
       "environment": "Miljø (JSON)",
-      "headers": "Overskrifter (JSON)",
+      "headers": "Headere (JSON)",
       "timeout": "Timeout",
       "secretCount_one": "{{count}} hemmelighed",
       "secretCount_other": "{{count}} hemmeligheder",
@@ -4566,9 +4585,9 @@
       "namePlaceholder": "Min agent",
       "promptPlaceholder": "Du er en…",
       "tools": "Værktøjer",
-      "wholeToolRule": "Denne agent anvender én regel på alle værktøjer på én gang: {{rule}}. Disse kontakter er skrivebeskyttede.",
+      "wholeToolRule": "Denne agent anvender én regel på alle værktøjer på én gang: {{rule}}. Disse til/fra-knapper er skrivebeskyttede.",
       "toolRule": "Gemt regel: {{rule}}",
-      "visibility": "Sigtbarhed",
+      "visibility": "Synlighed",
       "visibilityPrimary": "Primær — vist i vælgeren",
       "visibilitySubagent": "Subagent — kan kun kaldes fra andre",
       "visibilityAll": "Alle — begge",
@@ -4636,7 +4655,7 @@
       "pinnedToast": "Fastgjort til \"{{repo}}\"",
       "pinFailed": "Repo kunne ikke fastgøres",
       "unboundToast": "Repo ubundet",
-      "unbindFailed": "Repo kunne ikke ophæves",
+      "unbindFailed": "Kodelageret kunne ikke frigøres",
       "repoValue": "Lager: {{name}}",
       "profileValue": "Profil: {{name}}",
       "profileUnavailable": "Denne profil er ikke længere tilgængelig. Vælg en anden.",
@@ -4963,7 +4982,74 @@
     "historyPartialNotice": "Forbrug før {{date}} er ikke tilgængeligt endnu, så disse totaler kan være ufuldstændige.",
     "historyNotBuiltNotice": "Forbrugshistorikken er ikke tilgængelig endnu.",
     "viewDetails": "Se forbrugsdetaljer",
-    "orgSelfEntryTitle": "Dit forbrug"
+    "orgSelfEntryTitle": "Dit forbrug",
+    "viewPicker": "Forbrugsvisning",
+    "compute": {
+      "title": "Beregningsudgifter",
+      "groupPicker": "Gruppér beregningsudgifter",
+      "byDay": "Pr. dag",
+      "bySession": "Pr. session",
+      "payerPersonal": "Personlig konto",
+      "payerNotice": "Betalt af: {{payer}}. Modeludgifter er angivet separat. Datoer er i UTC.",
+      "emptyTitle": "Ingen beregningsudgifter i denne periode.",
+      "truncated": "Flere udgifter er tilgængelige. Vælg en kortere tidsperiode for at se dem.",
+      "sharedSession": "Delt eller ikke-tildelt beregning",
+      "unassignedMember": "Ikke tildelt",
+      "page": "Side {{page}} · Op til 100 rækker",
+      "previous": "Forrige",
+      "next": "Næste",
+      "selectOneOrg": "Vælg én organisation for at se dens beregningsudgifter."
+    },
+    "filters": {
+      "title": "Filtrér forbrug",
+      "open": "Tilføj filter",
+      "dimensionPicker": "Filterdimension",
+      "directionPicker": "Filterretning",
+      "exclude": "Udeluk",
+      "searchPlaceholder": "Søg i værdier",
+      "emptyTitle": "Ingen matchende værdier",
+      "emptyDescription": "Prøv en anden søgning eller dimension.",
+      "activeFilters": "Aktive filtre",
+      "removeFilter": "Fjern filter {{filter}}",
+      "chipInclude": "Medtag {{dimension}}: {{value}}",
+      "chipExclude": "Udeluk {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Funktion"
+      }
+    },
+    "breakdown": {
+      "title": "Detaljeret opdeling",
+      "entrySubtitle": "Sorterbar forbrugstabel med CSV-eksport",
+      "groupBy": "Gruppér efter",
+      "groupByNone": "Ingen gruppering",
+      "tableTitle": "Forbrugsrækker",
+      "exportSuccess": "CSV eksporteret",
+      "exportFailed": "Kunne ikke eksportere CSV. Prøv igen.",
+      "exportUnavailable": "Deling er ikke tilgængelig på denne enhed.",
+      "exportA11y": "Eksportér forbrugstabel som CSV",
+      "sortBy": "Sortér efter {{column}}",
+      "sortAscending": "Sortér efter {{column}}, stigende",
+      "sortDescending": "Sortér efter {{column}}, faldende",
+      "columnDate": "Dato",
+      "columnHour": "Time",
+      "columnWeek": "Uge",
+      "columnMonth": "Måned",
+      "csvCost": "Pris (USD)",
+      "rowSummary": "{{requests}} anmodninger · {{tokens}}",
+      "emptyTitle": "Ingen forbrugsdata"
+    },
+    "scope": {
+      "title": "Omfang",
+      "allUsage": "Alt forbrug",
+      "myUsage": "Mit forbrug",
+      "allOrganizations": "Alle organisationer",
+      "myUsageNotice": "Du ser Mit forbrug i {{organization}}.",
+      "thisOrganization": "denne organisation",
+      "viewOrgWide": "Se forbrug for hele organisationen"
+    },
+    "topProjects": "Mest brugte projekter",
+    "topUsers": "Mest brugte brugere",
+    "unattributed": "Ikke tildelt"
   },
   "integrations": {
     "title": "Integrationer",
@@ -5001,7 +5087,9 @@
       "largeSandbox": "Stor sandbox",
       "earlierActivity": "Tidligere aktivitet",
       "now": "nu",
-      "loadFailed": "Compute-omkostninger kunne ikke indlæses."
+      "loadFailed": "Compute-omkostninger kunne ikke indlæses.",
+      "noCharge": "Ingen omkostninger",
+      "additionalUncharged": "Yderligere compute kørte uden omkostninger."
     },
     "preview": {
       "title": "Åbn forhåndsvisning",
@@ -5182,7 +5270,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Enterprise-funktion",
-    "enterpriseOnly": "Udbydere og modeller er tilgængelige på Enterprise-planen.",
     "readOnly": "Kun organisationens ejere og administratorer kan ændre disse indstillinger.",
     "loadError": "Udbydere og modeller kunne ikke indlæses",
     "tabModels": "Modeller",
@@ -5194,13 +5281,13 @@
     "modelsDeniedEmpty": "Ingen model er afvist.",
     "modelsDeniedSearchEmpty": "Ingen afvist model matcher denne søgning.",
     "providersDescription": "Slå en udbyder fra for at forhindre, at Kilo dirigerer anmodninger til den for denne organisation.",
-    "providersNeedCatalog": "Udbyderkontakterne er skrivebeskyttede, indtil hele modelkataloget er indlæst. Tryk på Prøv igen ovenfor for at redigere dem.",
+    "providersNeedCatalog": "Omskifterne for udbydere er skrivebeskyttede, indtil hele modelkataloget er indlæst. Tryk på Prøv igen ovenfor for at redigere dem.",
     "providersEmpty": "Ingen udbydere matcher denne søgning.",
     "providersNone": "Der er ingen udbydere tilgængelige for denne organisation.",
     "providersUnavailable": "Udbyderlisten kunne ikke indlæses.",
     "allowAllShown": "Tillad alle viste",
     "denyAllShown": "Afvis alle viste",
-    "gatewaysDescription": "Kilo dirigerer modelanmodninger gennem Vercel AI Gateway eller OpenRouter. En deaktiveret gateway får disse anmodninger til at mislykkes.",
+    "gatewaysDescription": "Kilo dirigerer modelanmodninger gennem Vercel AI Gateway eller OpenRouter. Anmodninger, der sendes til en deaktiveret gateway, mislykkes.",
     "emptyProviderList": "Tillad mindst én udbyder. En tom liste blokerer alle Kilo-modelruter.",
     "gatewaysUnavailable": "Gateway-indstillinger er ikke tilgængelige for denne organisation.",
     "openrouter": "OpenRouter",
@@ -5216,7 +5303,15 @@
       "eu": "Den Europæiske Union",
       "au": "Australien",
       "jp": "Japan"
-    }
+    },
+    "autoRouting": "Auto-routing",
+    "autoRoutingDescription": "Vælg, hvordan Kilo vælger modeller til Efficient og Frontier, og administrer brugerdefinerede routere for denne organisation.",
+    "autoRoutingReadOnly": "Kun organisationens ejere, administratorer og faktureringsadministratorer kan ændre indstillinger for auto-routing. Du kan se dem her.",
+    "autoRoutingModeTitle": "Platformens routingtilstand",
+    "autoRoutingModeDescription": "Vælg Bedste nøjagtighed pr. dollar, Bedste nøjagtighed eller Billigste, eller nedarv hvert medlems tilstand.",
+    "customRoutersTitle": "Brugerdefinerede routere",
+    "customRoutersDescription": "Diriger anmodninger på tværs af en pulje af modeller, du vælger, med status for indgange og benchmark-fremskridt.",
+    "openAutoRouting": "Åbn Auto-routing"
   },
   "settingsSearch": {
     "placeholder": "Søg efter indstillinger",
@@ -5231,5 +5326,397 @@
       "notifications": "notifikationer|advarsler|pushbeskeder",
       "privacy": "analyse|sporing"
     }
+  },
+  "codingPlans": {
+    "title": "Kodeplaner",
+    "profileSubtitle": "Se dine abonnementer på kodeplaner",
+    "intro": "Udbyderplaner betalt med Kilo Credits.",
+    "emptyTitle": "Ingen kodeplaner",
+    "emptyDescription": "Kodeplaner, du abonnerer på, vises her.",
+    "sectionLive": "Aktive planer",
+    "sectionEnded": "Afsluttede planer",
+    "statusCanceled": "Annulleret",
+    "priceMonthly": "{{amount}} om måneden",
+    "priceForDays": "{{amount}} hver {{days}} dage",
+    "billingDateEndedAt": "Afsluttet den",
+    "billingDateGraceExpires": "Fristen udløber",
+    "billingDateAccessEnds": "Adgangen slutter",
+    "billingDateRenewsAt": "Fornyes den",
+    "attentionPastDue": "Betaling skal genoprettes før {{date}}.",
+    "attentionPendingCancellation": "Adgangen er fortsat aktiv indtil {{date}}.",
+    "staleRefresh": "Kunne ikke opdatere dine kodeplaner."
+  },
+  "ssh": {
+    "title": "SSH",
+    "subtitle": "Opret forbindelse til dine egne servere.",
+    "storage": {
+      "lockedTitle": "Lås op for at bruge SSH",
+      "lockedMessage": "Lås din enhed op, og prøv igen.",
+      "unavailableTitle": "Lageret er ikke tilgængeligt",
+      "unavailableMessage": "Appens lager på enheden kunne ikke åbnes. Genstart Kilo, og prøv igen."
+    },
+    "field": {
+      "value": "{{label}}: {{value}}"
+    },
+    "hosts": {
+      "menuTitle": "SSH-valgmuligheder",
+      "emptyTitle": "Ingen værter endnu",
+      "emptyDescription": "Gemte værter åbner en terminal på din server.",
+      "addHost": "Tilføj vært",
+      "importConfig": "Importér fra SSH-konfiguration",
+      "rowActions": "{{label}}, {{target}}. Åbner en terminal; langt tryk for at redigere eller slette.",
+      "viaJump": "via {{label}}",
+      "deleteMessage": "Dens opsætning og portvideresendelser fjernes sammen med den. Det kan ikke fortrydes.",
+      "deleteFailed": "Værten kunne ikke slettes."
+    },
+    "editor": {
+      "newTitle": "Ny vært",
+      "editTitle": "Rediger vært",
+      "label": "Navn",
+      "labelPlaceholder": "Hjemmeserver",
+      "hostname": "Værtsnavn",
+      "hostnamePlaceholder": "server.example.com",
+      "port": "Port",
+      "username": "Brugernavn",
+      "password": "Adgangskode",
+      "key": "SSH-nøgle",
+      "interactive": "Interaktiv",
+      "passwordPlaceholder": "Indtastes ved forbindelse, medmindre den er gemt",
+      "savePassword": "Gem adgangskode",
+      "savePasswordHint": "Gemmes i det krypterede lager på denne enhed.",
+      "chooseKey": "Vælg en nøgle",
+      "privateKey": "Privat nøgle",
+      "noKeys": "Ingen nøgler endnu",
+      "jumpHost": "Jump-vært",
+      "directConnection": "Direkte forbindelse",
+      "tmuxAttach": "Vedhæft tmux",
+      "tmuxSession": "Navn på tmux-session",
+      "saved": "Værten er gemt.",
+      "saveFailed": "Værten kunne ikke gemmes.",
+      "fieldRequired": "Dette felt er påkrævet"
+    },
+    "errors": {
+      "outputLimit": "Kommandoen genererede mere output, end appen kan rumme. Omdiriger outputtet til en fil, eller begræns kommandoen",
+      "bindTaken": "Den adresse videresendes allerede af en anden videresendelse på denne vært.",
+      "invalidPort": "Brug en port fra 1 til 65535",
+      "invalidCharacters": "Dette felt indeholder tegn, der ikke kan bruges.",
+      "jumpCycle": "Den vært går allerede gennem denne."
+    },
+    "import": {
+      "title": "Importér SSH-konfiguration",
+      "description": "Indsæt din SSH-konfiguration, eller vælg filen.",
+      "sourceLabel": "SSH-konfiguration",
+      "chooseFile": "Vælg fil",
+      "preview": "Forhåndsvisning",
+      "apply": "Importér værter",
+      "imported": "Værter importeret.",
+      "importFailed": "Intet blev importeret.",
+      "nothingDescription": "Denne konfiguration beskriver ingen vært, som appen kan importere.",
+      "notImported": "Ikke importeret",
+      "needsKey": "Kræver nøgle",
+      "warnNeedsKey": "Dens nøglefil kan ikke importeres. Vælg en nøgle i editoren.",
+      "warnJumpMissing": "{{target}} findes ikke i importen, så denne vært forbinder direkte.",
+      "warnJumpMultiHop": "Kun den første jump-vært importeres.",
+      "warnJumpCycle": "{{target}} går tilbage gennem denne vært, så dens jump blev droppet.",
+      "warnForward": "En videresendelseslinje i denne vært kunne ikke læses.",
+      "skippedNoUsername": "{{alias}} har ingen User-linje.",
+      "skippedInvalidPort": "{{alias}} har en port, som ikke er et tal fra 1 til 65535.",
+      "unreadableFile": "Filen kunne ikke læses."
+    },
+    "knownHosts": {
+      "title": "Kendte værter",
+      "emptyTitle": "Ingen betroede værter endnu",
+      "emptyDescription": "En værtsnøgle betros første gang, du opretter forbindelse til den.",
+      "deleteTitle": "Glem {{pattern}}?",
+      "deleteMessage": "Ved næste forbindelse bliver du bedt om at betro dens nøgle igen.",
+      "deleteFailed": "Værtsnøglen kunne ikke fjernes.",
+      "deleteLabel": "Glem {{pattern}}",
+      "firstTrustedOn": "Betroet siden {{date}}"
+    },
+    "session": {
+      "keyPrompt": "Lås op for at bruge din SSH-nøgle",
+      "connectingStage": "Forbinder til {{target}}…",
+      "reconnectingStage": "Genopretter forbindelsen til {{target}}, forsøg {{attempt}}…",
+      "reconnectingTitle": "Genopretter forbindelsen, forsøg {{attempt}}",
+      "retryNow": "Prøv igen nu",
+      "backToHosts": "Tilbage til værter",
+      "closedTitle": "Sessionen er afsluttet",
+      "closedDescription": "Denne shell er ikke længere åben. Start en ny fra værtslisten.",
+      "disconnect": "Afbryd forbindelsen",
+      "switcherTitle": "Sessioner",
+      "switchTo": "{{label}}, {{state}}",
+      "paste": "Indsæt",
+      "hideKeyboard": "Skjul tastatur",
+      "pasteTitle": "Indsætte flere linjer?",
+      "pasteMultiLine": "Denne tekst spænder over flere linjer og sendes som én kommando.",
+      "hostKeyTitle": "Ukendt værtsnøgle",
+      "hostKeyBody": "Første forbindelse til {{pattern}}. Sammenlign dette fingeraftryk med det, din server rapporterer, før du betror det.",
+      "hostKeyChangedTitle": "Værtsnøglen er ændret",
+      "hostKeyChangedBody": "{{pattern}} tilbød en anden {{algorithm}}-nøgle, end den denne enhed betror. Serveren kan være genopbygget, eller noget kan aflytte forbindelsen.",
+      "hostKeyTrusted": "Betroet",
+      "hostKeyOffered": "Tilbudt nu",
+      "openKnownHosts": "Åbn kendte værter",
+      "passwordBody": "{{label}} har ingen gemt adgangskode til denne vært.",
+      "passphraseTitle": "Nøglens adgangssætning",
+      "passphrase": "Adgangssætning",
+      "passphraseBody": "Lås {{label}} op med dens adgangssætning.",
+      "unlock": "Lås op",
+      "promptsSubmit": "Send",
+      "promptLabel": "Svar {{index}}",
+      "promptTitle": "Log ind på serveren",
+      "state": {
+        "connecting": "Forbinder",
+        "hostKey": "Kontrollerer værtsnøgle",
+        "reconnecting": "Genopretter forbindelsen",
+        "prompt": "Venter på dit svar"
+      },
+      "reason": {
+        "network": "Serveren kunne ikke nås.",
+        "timeout": "Serveren svarede ikke i tide.",
+        "channelClosed": "Serveren lukkede sessionen.",
+        "disconnected": "Forbindelsen blev afbrudt.",
+        "authFailed": "Serveren afviste godkendelsen.",
+        "authCancelled": "Godkendelsen blev annulleret.",
+        "hostKeyRejected": "Værtsnøglen blev ikke betroet.",
+        "unsupportedAlgorithm": "Serveren og denne enhed deler ingen understøttet algoritme.",
+        "keyParse": "Den private nøgle kunne ikke læses.",
+        "wrongPassphrase": "Adgangssætningen åbnede ikke nøglen.",
+        "protocol": "Forbindelsen mislykkedes, før shellen blev åbnet.",
+        "keyGeneration": "Nøglen kunne ikke genereres.",
+        "notFound": "Serveren har intet på den sti.",
+        "cancelled": "Sessionen blev annulleret.",
+        "forwarding": "En portvideresendelse mislykkedes, så sessionen blev lukket.",
+        "localIo": "Denne enhed kunne ikke læse eller skrive forbindelsen.",
+        "keyMissing": "Den nøgle, som denne vært bruger, er ikke længere gemt.",
+        "hostMissing": "Denne vært blev slettet.",
+        "unavailable": "Denne version af appen har ingen SSH-understøttelse.",
+        "closed": "Shellen blev afsluttet."
+      },
+      "trustOnce": "Betro én gang",
+      "trustAndSave": "Betro og gem",
+      "menuTitle": "Handlinger for sessionen",
+      "notifyWhenIdle": "Underret, når output stopper",
+      "notifyWhenIdleHint": "Sender en underretning, når kommandoen er færdig, mens appen er i baggrunden.",
+      "commandFinished": "Kommandoen er færdig"
+    },
+    "keys": {
+      "generate": "Generér ny nøgle",
+      "name": "Nøglenavn",
+      "import": "Importér nøgle",
+      "generateTitle": "Generér en nøgle",
+      "generateDescription": "Nøglen oprettes på denne enhed og forlader den aldrig. Føj den offentlige nøgle til serverens autoriserede nøgler.",
+      "importTitle": "Importér en nøgle",
+      "importDescription": "Indsæt en privat OpenSSH- eller PEM-nøgle, eller vælg dens fil.",
+      "fingerprint": "Fingeraftryk",
+      "publicKey": "Offentlig nøgle",
+      "share": "Del nøgle",
+      "copied": "Offentlig nøgle kopieret.",
+      "unreadable": "Nøglen kunne ikke læses.",
+      "unsupported": "Denne nøgles algoritme understøttes ikke.",
+      "createdTitle": "Nøgle oprettet",
+      "createdDescription": "Tilføj denne offentlige nøgle til serverens authorized_keys, og opret derefter forbindelse med denne nøgle.",
+      "copyPublicKey": "Kopiér nøgle"
+    },
+    "backup": {
+      "exportTitle": "Eksportér krypteret backup",
+      "importTitle": "Importér krypteret backup",
+      "exportDescription": "Alt nedenfor krypteres med din adgangssætning. Opbevar den separat; den kan ikke gendannes.",
+      "importDescription": "Åbn en Kilo SSH-backup for at gennemse indholdet, før du importerer.",
+      "noFile": "Ingen backupfil valgt",
+      "confirmPassphrase": "Bekræft adgangssætning",
+      "strengthShort": "Brug mindst 8 tegn",
+      "strengthGood": "God længde · 12 eller flere tegn er sikrere",
+      "strengthLong": "Lang adgangssætning · opbevar den et sikkert sted",
+      "mismatch": "Adgangssætningerne er ikke ens.",
+      "share": "Kryptér og del",
+      "unlock": "Lås backup op",
+      "apply": "Importér backup",
+      "mergeStrategy": "Spring dubletter over",
+      "mergeDescription": "Behold værter med samme etiket, værtsnavn, port og bruger, nøgler med samme fingeraftryk og kendte værter med samme mønster og nøglealgoritme. Matchende snippets og videresendelsesbindinger beholdes også.",
+      "conflicts": "Beholdt på denne enhed",
+      "outcomeTitle": "Importresultat",
+      "toSkip": "Springes over",
+      "counts": {
+        "hosts": "SSH-værter",
+        "keys": "Private nøgler",
+        "snippets": "Kommandosnippets"
+      },
+      "wrongPassphrase": "Adgangssætningen låste ikke backuppen op. Prøv igen.",
+      "invalidExport": "Denne fil er ikke en Kilo SSH-backup. Vælg en anden fil.",
+      "fileError": "Backupfilen kunne ikke læses.",
+      "storageError": "Backuppen kunne ikke gemmes. Intet blev importeret.",
+      "unavailable": "Den krypterede backup-handling mislykkedes. Prøv igen.",
+      "empty": "Intet at lave backup af",
+      "previewTitle": "Backupindhold",
+      "imported": "SSH-backup importeret.",
+      "nothingNew": "Alt i denne backup findes allerede på denne enhed."
+    },
+    "keyBar": {
+      "title": "Nøglelinje",
+      "subtitle": "Træk en nøgle for at flytte den, eller slå den fra for at skjule den.",
+      "editHint": "Langt tryk for at vælge og omarrangere nøgler",
+      "restoreDefault": "Gendan standard",
+      "moveUp": "Flyt {{label}} op",
+      "moveDown": "Flyt {{label}} ned",
+      "show": "Vis {{label}}",
+      "keepOne": "Mindst én nøgle forbliver på linjen.",
+      "loadFailed": "Nøglelinjen kunne ikke indlæses."
+    },
+    "sandbox": {
+      "title": "Terminal",
+      "subtitle": "Cloud-sandkasse",
+      "connectingTitle": "Åbner en terminal",
+      "connectingMessage": "Opretter forbindelse til sandkassens shell.",
+      "reconnectingMessage": "Terminalforbindelsen blev afbrudt. Sandkassen kører videre.",
+      "stoppedTitle": "Sandkassen er stoppet",
+      "stoppedMessage": "Send en besked i sessionen for at vække den, og prøv derefter igen.",
+      "exitedMessage": "Shellen er afsluttet. En ny terminal starter en ny shell.",
+      "newTerminal": "Ny terminal",
+      "disconnectedTitle": "Terminalen blev afbrudt",
+      "disconnectedMessage": "Sessionen lukkede terminalen. Åbn den igen fra sessionen.",
+      "unavailableTitle": "Terminalen er ikke tilgængelig",
+      "unavailableMessage": "Sandkassen kunne ikke åbne en terminal. Prøv igen fra sessionen.",
+      "forbiddenMessage": "Denne session tillader ikke en interaktiv terminal.",
+      "notFoundMessage": "Denne session har ingen sandkasse, som denne konto kan åbne."
+    },
+    "sandboxes": {
+      "title": "Kilo-sandkasser",
+      "unnamed": "Unavngivet sandkasse",
+      "open": "{{title}}, åbner en terminal i sin sandkasse"
+    },
+    "snippets": {
+      "title": "Snippets",
+      "subtitle": "Kommandoer ét tryk væk i en terminal.",
+      "manage": "Administrer snippets",
+      "emptyTitle": "Ingen snippets endnu",
+      "emptyDescription": "Gem en kommando én gang, og send den derefter fra enhver terminal.",
+      "add": "Tilføj snippet",
+      "newTitle": "Ny snippet",
+      "edit": "Rediger snippet",
+      "name": "Navn på snippet",
+      "namePlaceholder": "Udrul webappen",
+      "command": "Shell-kommando",
+      "commandPlaceholder": "f.eks. docker compose up -d",
+      "host": "Tilgængelig på",
+      "everyHost": "Alle værter",
+      "appendNewline": "Kør den med det samme",
+      "appendNewlineHint": "Sender et linjeskift efter kommandoen, så den kører i stedet for at blive stående ved prompten.",
+      "send": "{{label}}, sender denne snippet",
+      "rowActions": "{{label}}, rediger snippet",
+      "moveUp": "Flyt op",
+      "moveDown": "Flyt ned",
+      "deleteMessage": "Den gemte kommando fjernes fra alle terminaler, der tilbød den."
+    },
+    "files": {
+      "title": "Eksterne filer",
+      "openAction": "Gennemse filer",
+      "openFolder": "Åbn mappe",
+      "kindFolder": "Mappe",
+      "openFolderHint": "Åbner denne mappe.",
+      "openFileHint": "Åbner en forhåndsvisning eller dens handlinger.",
+      "currentFolder": "{{name}}, aktuel mappe",
+      "goUp": "Gå en mappe op",
+      "emptyTitle": "Denne mappe er tom",
+      "emptyDescription": "Uploadede filer ender her.",
+      "errorTitle": "Denne mappe blev ikke indlæst",
+      "waitingTitle": "Opretter forbindelse til filer",
+      "waitingDescription": "Filerne åbnes, så snart sessionen er forbundet.",
+      "newFolder": "Ny mappe",
+      "upload": "Upload",
+      "fromFiles": "Vælg filer",
+      "fromPhotos": "Vælg billeder",
+      "invalidFileName": "Ugyldigt filnavn.",
+      "pickFailed": "Vælgeren kunne ikke åbnes.",
+      "share": "Del fil",
+      "shareFailed": "Filen kunne ikke deles.",
+      "preview": "Forhåndsvis fil",
+      "previewLoading": "Indlæser forhåndsvisning…",
+      "renameTitle": "Omdøb {{name}}",
+      "renameFailed": "Det element kunne ikke omdøbes.",
+      "create": "Opret",
+      "newNameLabel": "Nyt navn",
+      "nameHasSlash": "Et navn må ikke indeholde en skråstreg.",
+      "createFolderFailed": "Mappen kunne ikke oprettes.",
+      "deleteTitle": "Slet {{name}}?",
+      "deleteFolderMessage": "Mappen og alt i den fjernes fra serveren.",
+      "deleteFileMessage": "Filen fjernes fra serveren.",
+      "deleteFailed": "Det element kunne ikke slettes.",
+      "transfers": {
+        "title": "Overførsler",
+        "clear": "Ryd afsluttede",
+        "cancel": "Annuller {{name}}",
+        "retry": "Prøv {{name}} igen",
+        "share": "Del {{name}}",
+        "done": "Gemt ({{size}})",
+        "active": "{{percent}}% · {{transferred}} af {{total}}",
+        "activeUnknown": "{{size}} overført"
+      },
+      "errors": {
+        "network": "Forbindelsen til serveren blev afbrudt.",
+        "permission": "Serveren tillod ikke dette.",
+        "notFound": "Den fil findes ikke længere på serveren.",
+        "local": "Filen kunne ikke læses eller skrives på denne enhed.",
+        "cancelled": "Overførslen blev annulleret.",
+        "other": "Overførslen stoppede, før den blev færdig."
+      }
+    },
+    "forwards": {
+      "title": "Portvideresendelser",
+      "add": "Tilføj videresendelse",
+      "addTitle": "Ny videresendelse",
+      "editTitle": "Rediger videresendelse",
+      "editAction": "{{name}}, rediger videresendelse",
+      "direction": "Retning",
+      "local": "Lokal videresendelse",
+      "remote": "Ekstern videresendelse",
+      "localHint": "Lytter på denne enhed og når serverens netværk.",
+      "remoteHint": "Lytter på serveren og leverer til denne enhed.",
+      "localLine": "Lokal",
+      "remoteLine": "Fjern",
+      "bindHost": "Lytteadresse",
+      "bindPort": "Lytteport",
+      "destinationHost": "Destinationsvært",
+      "destinationPort": "Destinationsport",
+      "labelPlaceholder": "Webapp",
+      "autoStart": "Start, når sessionen opretter forbindelse",
+      "autoStartShort": "Autostart",
+      "hostRequired": "Indtast en adresse.",
+      "deleteTitle": "Fjern {{name}}?",
+      "deleteMessage": "Videresendelsen fjernes fra denne vært.",
+      "emptyTitle": "Ingen videresendelser endnu",
+      "emptyDescription": "En videresendelse når en port på serveren fra denne enhed.",
+      "saveHostFirst": "Gem værten for at tilføje videresendelser.",
+      "loadFailed": "Videresendelserne kunne ikke indlæses.",
+      "listening": "Lytter på port {{port}}",
+      "startAction": "Start {{name}}",
+      "stopAction": "Stop {{name}}",
+      "stopped": "Kører ikke",
+      "openHint": "Åbner denne videresendelse i browseren.",
+      "manage": "Administrer videresendelser",
+      "errors": {
+        "portUnavailable": "Serveren tillod ikke den port.",
+        "other": "Videresendelsen stoppede."
+      }
+    },
+    "notification": {
+      "body": "Åbne sessioner: {{sessions}}",
+      "disconnectAll": "Afbryd alle",
+      "sessions": "SSH-sessioner"
+    }
+  },
+  "support": {
+    "title": "Support",
+    "helpDescription": "Har du brug for hjælp, et funktionsønske eller lyst til at chatte? Send os en e-mail, så vender vi tilbage til dig.",
+    "email": "Send e-mail til support",
+    "emailAddress": "Kontakt os på {{email}}",
+    "installTitle": "Installer Kilo",
+    "desktop": "Download Kilo Desktop",
+    "desktopSubtitle": "Gratis download til macOS, Windows og Linux.",
+    "vscode": "VS Code-udvidelse",
+    "vscodeSubtitle": "Installer Kilo Code-udvidelsen fra markedspladsen.",
+    "jetbrains": "JetBrains IDE'er",
+    "jetbrainsSubtitle": "Installer Kilo Code-plugin'et til JetBrains IDE'er.",
+    "cliSubtitle": "Installer Kilo CLI.",
+    "allOptions": "Se alle installationsmuligheder"
   }
 }

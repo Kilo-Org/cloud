@@ -76,15 +76,23 @@ export const organizationBillingDetailsRouter = createTRPCRouter({
   get: organizationBillingMemberProcedure.query(async ({ input }) => {
     const customerId = await getOrCreateStripeCustomerIdForOrganization(input.organizationId);
     const client = await getStripeClient();
-    const customer = await runStripe(() => client.customers.retrieve(customerId));
+    const [customerResult, taxIdsResult] = await Promise.allSettled([
+      runStripe(() => client.customers.retrieve(customerId)),
+      runStripe(() => client.customers.listTaxIds(customerId, { limit: MAX_TAX_IDS })),
+    ]);
 
+    if (customerResult.status === 'rejected') {
+      throw customerResult.reason;
+    }
+
+    const customer = customerResult.value;
     if (customer.deleted) {
       throw new TRPCError({ code: 'NOT_FOUND', message: 'Stripe customer not found' });
     }
 
-    const taxIds = await runStripe(() =>
-      client.customers.listTaxIds(customerId, { limit: MAX_TAX_IDS })
-    );
+    if (taxIdsResult.status === 'rejected') {
+      throw taxIdsResult.reason;
+    }
 
     return {
       name: customer.name,
@@ -96,7 +104,7 @@ export const organizationBillingDetailsRouter = createTRPCRouter({
         postal_code: customer.address?.postal_code ?? null,
         country: customer.address?.country ?? null,
       },
-      taxIds: taxIds.data.map(toTaxIdView),
+      taxIds: taxIdsResult.value.data.map(toTaxIdView),
     };
   }),
 

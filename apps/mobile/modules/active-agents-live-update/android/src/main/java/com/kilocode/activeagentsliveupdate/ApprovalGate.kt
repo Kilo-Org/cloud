@@ -31,27 +31,39 @@ import androidx.work.WorkManager
  * unlocked device in the first place.
  */
 internal object ApprovalGate {
-  /** The activity intent answering one card's own session, or the recorded ask. */
-  fun intent(context: Context, sessionId: String?, approvalKey: String?): Intent {
+  /**
+   * The activity intent answering one card's request. A followed session card
+   * names its session and approval key; the aggregate card names its session
+   * and permission id instead. Either identity is part of the data URI, so a
+   * newer ask is a different record and cannot rewrite the one a card in the
+   * shade still shows. An unbound legacy intent keeps no data, which is what
+   * dismiss uses to find and cancel it.
+   */
+  fun intent(
+    context: Context,
+    sessionId: String?,
+    approvalKey: String?,
+    permissionId: String? = null
+  ): Intent {
     val intent = Intent(context, ActiveAgentsApprovalActivity::class.java)
-    // A session card answers its own session and the exact request it shows;
-    // the aggregate card passes neither, and the headless body reads the
-    // recorded ask for that case. The data URI is what names the action record,
-    // and for a session card it carries the ask as well as the session
-    // (`SessionNotificationIdentity.askData`), so a newer ask is a different
-    // record and cannot rewrite the one a card in the shade still shows. A
-    // session with no ask keeps the session alone, and the aggregate card,
-    // which passes no session, keeps its single record.
     if (sessionId != null) {
-      intent.data = Uri.parse(
-        if (approvalKey == null) {
-          SessionNotificationIdentity.sessionData(sessionId)
-        } else {
-          SessionNotificationIdentity.askData(sessionId, approvalKey)
-        }
-      )
-      intent.putExtra(ActiveAgentsApproveWorker.KEY_SESSION_ID, sessionId)
-      intent.putExtra(ActiveAgentsApproveWorker.KEY_APPROVAL_KEY, approvalKey)
+      if (permissionId != null) {
+        intent.data = Uri.parse(
+          SessionNotificationIdentity.aggregateAskData(sessionId, permissionId)
+        )
+        intent.putExtra(ActiveAgentsApproveWorker.KEY_SESSION_ID, sessionId)
+        intent.putExtra(ActiveAgentsApproveWorker.KEY_PERMISSION_ID, permissionId)
+      } else {
+        intent.data = Uri.parse(
+          if (approvalKey == null) {
+            SessionNotificationIdentity.sessionData(sessionId)
+          } else {
+            SessionNotificationIdentity.askData(sessionId, approvalKey)
+          }
+        )
+        intent.putExtra(ActiveAgentsApproveWorker.KEY_SESSION_ID, sessionId)
+        intent.putExtra(ActiveAgentsApproveWorker.KEY_APPROVAL_KEY, approvalKey)
+      }
     }
     return intent
   }
@@ -61,12 +73,13 @@ internal object ApprovalGate {
     context: Context,
     requestCode: Int,
     sessionId: String?,
-    approvalKey: String?
+    approvalKey: String?,
+    permissionId: String? = null
   ): PendingIntent =
     PendingIntent.getActivity(
       context,
       requestCode,
-      intent(context, sessionId, approvalKey),
+      intent(context, sessionId, approvalKey, permissionId),
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
     )
 
@@ -76,11 +89,17 @@ internal object ApprovalGate {
    * answers null instead of making one, so a card that was never posted leaves
    * nothing behind.
    */
-  fun cancel(context: Context, requestCode: Int, sessionId: String?, approvalKey: String?) {
+  fun cancel(
+    context: Context,
+    requestCode: Int,
+    sessionId: String?,
+    approvalKey: String?,
+    permissionId: String? = null
+  ) {
     PendingIntent.getActivity(
       context,
       requestCode,
-      intent(context, sessionId, approvalKey),
+      intent(context, sessionId, approvalKey, permissionId),
       PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
     )?.cancel()
   }
@@ -111,6 +130,7 @@ internal object ApprovalGate {
   fun enqueue(context: Context, intent: Intent) {
     val sessionId = intent.getStringExtra(ActiveAgentsApproveWorker.KEY_SESSION_ID)
     val approvalKey = intent.getStringExtra(ActiveAgentsApproveWorker.KEY_APPROVAL_KEY)
+    val permissionId = intent.getStringExtra(ActiveAgentsApproveWorker.KEY_PERMISSION_ID)
     val request = OneTimeWorkRequest.Builder(ActiveAgentsApproveWorker::class.java)
       .setInputData(
         Data.Builder()
@@ -120,11 +140,16 @@ internal object ApprovalGate {
           )
           .putString(ActiveAgentsApproveWorker.KEY_SESSION_ID, sessionId)
           .putString(ActiveAgentsApproveWorker.KEY_APPROVAL_KEY, approvalKey)
+          .putString(ActiveAgentsApproveWorker.KEY_PERMISSION_ID, permissionId)
           .build()
       )
       .build()
     WorkManager.getInstance(context)
-      .enqueueUniqueWork(workName(sessionId, approvalKey), ExistingWorkPolicy.KEEP, request)
+      .enqueueUniqueWork(
+        workName(sessionId, approvalKey, permissionId),
+        ExistingWorkPolicy.KEEP,
+        request
+      )
   }
 
   /**
@@ -138,11 +163,18 @@ internal object ApprovalGate {
    * permission ids, so a length-prefixed pair is unique per ask and cannot be
    * composed by two different pairs.
    *
-   * The aggregate card records its ask in JS instead and passes neither extra,
-   * so it keeps the one name: a second aggregate tap during the answer is
-   * suppressed, which is the same rule for the ask that card shows.
+   * The aggregate card names its session and permission id under its own
+   * prefix, so a repeat of that request is suppressed while a different
+   * session or permission gets its own order.
    */
-  private fun workName(sessionId: String?, approvalKey: String?): String {
+  private fun workName(
+    sessionId: String?,
+    approvalKey: String?,
+    permissionId: String?
+  ): String {
+    if (sessionId != null && permissionId != null) {
+      return "$AGGREGATE_APPROVE_WORK_PREFIX${sessionId.length}:$sessionId$permissionId"
+    }
     if (sessionId == null || approvalKey == null) {
       return ActiveAgentsApproveWorker.UNIQUE_WORK_NAME
     }
@@ -151,4 +183,5 @@ internal object ApprovalGate {
 
   /** Unique work per answered ask; see `workName`. */
   private const val APPROVE_WORK_PREFIX = "active-agents-approve:"
+  private const val AGGREGATE_APPROVE_WORK_PREFIX = "active-agents-approve-permission:"
 }

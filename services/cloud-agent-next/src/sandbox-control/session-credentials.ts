@@ -1,7 +1,10 @@
 import { ScmCapabilityIssueError } from '../scm-broker/failure.js';
 import { networkSecretProviderError } from '@kilocode/worker-utils/network-secrets';
 import { assertAwsScmRepositories } from '../scm-broker/aws-policy.js';
-import { containedKiloSessionIdSchema } from '@kilocode/session-ingest-contracts';
+import {
+  WORKSPACE_SESSION_ID_PREFIX,
+  containedKiloSessionIdSchema,
+} from '@kilocode/session-ingest-contracts';
 import { withTimeout } from '@kilocode/worker-utils';
 import jwt from 'jsonwebtoken';
 import {
@@ -11,8 +14,6 @@ import {
 } from '../network-secrets/grants.js';
 import { z } from 'zod';
 import { deriveKiloSandboxTargets, type KiloTargetEnv } from '../kilo/kilo-targets.js';
-import { readCloudAgentNextSecret } from '../secrets.js';
-import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   getSandboxProvider,
   requiresContainmentSandbox,
@@ -27,7 +28,11 @@ import {
   providerUsesOutboundCredentialProxy,
 } from '../shared/sandbox-provider.js';
 import { isValidSandboxId } from '../sandbox-id.js';
-import { buildSessionAttachPayload } from '../sandbox-session/attach-payload.js';
+import {
+  buildSessionAttachPayload,
+  openSessionMcpServers,
+} from '../sandbox-session/attach-payload.js';
+import { cloudAgentEnvelopeKeys } from '../kms-envelope.js';
 import {
   issueCloudAgentBitbucketSessionCapability,
   issueCloudAgentGitHubSessionCapability,
@@ -42,7 +47,14 @@ import {
   runtimeCredentialProxyFacadeBaseUrl,
 } from '../runtime-credential-proxy.js';
 import { CONTROL_RUNTIME_RESERVED_ENV_VARS } from '../shared/runtime-environment.js';
-import { BITBUCKET_REVIEW_TARGET_ENV } from '../shared/bitbucket-review-target.js';
+import {
+  BITBUCKET_REVIEW_TARGET_ENV,
+  BITBUCKET_TOKEN_ENV,
+  KILO_BITBUCKET_REPOSITORY_SLUG_ENV,
+  KILO_BITBUCKET_REPOSITORY_UUID_ENV,
+  KILO_BITBUCKET_WORKSPACE_SLUG_ENV,
+  KILO_BITBUCKET_WORKSPACE_UUID_ENV,
+} from '../shared/bitbucket-review-target.js';
 import { SESSION_CREDENTIAL_UPGRADE_REQUIRED_MESSAGE } from '../shared/credential-upgrade.js';
 import type { GitHubReviewTarget } from '../shared/github-review-target.js';
 import {
@@ -110,7 +122,7 @@ const scopeIdSchema = z
 const organizationIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
 const memberSchema = z
   .object({
-    sessionId: sessionIdSchema.refine(id => id.startsWith('workspace_')),
+    sessionId: sessionIdSchema.refine(id => id.startsWith(WORKSPACE_SESSION_ID_PREFIX)),
     kiloSessionId: containedKiloSessionIdSchema,
   })
   .strict();
@@ -145,7 +157,9 @@ function cachedCapabilitySchema(hasExpectedPrefix: (credential: string) => boole
     .refine(value => value.expiresAt > value.issuedAt)
     .refine(value => value.expiresAt - value.issuedAt <= CAPABILITY_CACHE_MS);
 }
-const capabilitySchema = cachedCapabilitySchema(hasCurrentCapabilityPrefix);
+const capabilitySchema = cachedCapabilitySchema(hasCurrentCapabilityPrefix).safeExtend({
+  readOnly: z.literal(true).optional(),
+});
 const legacyKiloCapabilitySchema = cachedCapabilitySchema(credential =>
   credential.startsWith(LEGACY_CAPABILITY_PREFIX.kilo)
 );
@@ -176,6 +190,7 @@ export const repositorySchema = z.discriminatedUnion('type', [
       githubRepositoryId: z.number().int().positive().safe().optional(),
       accessPurpose: z.enum(['workflow', 'agent']).optional(),
       allowUserAuthorization: z.boolean(),
+      readOnly: z.literal(true).optional(),
     })
     .strict(),
   z
@@ -287,7 +302,7 @@ const sessionCredentialGrantShape = z
       .object({
         alias: tokenSchema.optional(),
         token: realTokenSchema.optional(),
-        runtimeCredentialKind: z.literal('uts-inference').optional(),
+        runtimeCredentialKind: z.enum(['uts-inference', 'bot-runtime']).optional(),
         tokenSelectedAt: timestampSchema.optional(),
         targets: targetsSchema,
         runtimeProxy: runtimeProxySchema.optional(),
@@ -309,7 +324,7 @@ function refinePersistedSessionCredentialGrant(
   const reject = () => context.addIssue({ code: 'custom', message: 'Invalid credential grant' });
   if (
     (grant.kilo.token === undefined) !== (grant.kilo.runtimeCredentialKind === 'uts-inference') ||
-    (grant.kilo.runtimeCredentialKind === 'uts-inference' &&
+    (grant.kilo.runtimeCredentialKind !== undefined &&
       (grant.members.length !== 1 || Object.keys(grant.kilo.capabilities).length !== 0)) ||
     grant.expiresAt <= grant.preparedAt ||
     grant.expiresAt - grant.preparedAt > WORKTREE_LEASE_MS ||
@@ -574,7 +589,7 @@ export function hasRuntimeCredentialProxy(grant: SessionCredentialGrant): boolea
   return (
     grant.containmentEnabled !== false &&
     grant.kilo.runtimeProxy !== undefined &&
-    (grant.kilo.runtimeCredentialKind === 'uts-inference' ||
+    (grant.kilo.runtimeCredentialKind !== undefined ||
       kiloTokenHasRuntimeAuthorization(grant.kilo.token))
   );
 }
@@ -594,6 +609,7 @@ type CredentialEnv = Pick<Env, 'SANDBOX_CONTAINERS'> &
       | 'GITHUB_APP_BOT_USER_ID'
       | 'GITHUB_LITE_APP_BOT_USER_ID'
       | 'AGENT_ENV_VARS_PRIVATE_KEY'
+      | 'KMS_GCP'
     >
   > &
   KiloTargetEnv;
@@ -897,7 +913,7 @@ async function assertHostedGitHubRepositoryAccess(input: {
   };
   const resolve = async () => {
     try {
-      const rpcAuth = await gitTokenRpcAuth(env, 'cloud-agent');
+      const rpcAuth = await gitTokenRpcAuth(env, 'resolveHostedWorkspaceGitHubRepositories');
       const request =
         rpcAuth === undefined
           ? binding?.resolveHostedWorkspaceGitHubRepositories?.(params)
@@ -1024,6 +1040,19 @@ export async function refreshScmCapability(
   if (repository.type === 'git') {
     throw new Error('A git repository carries no contained capability');
   }
+  const readOnly = repository.type === 'github' ? repository.readOnly : undefined;
+  if (
+    repository.type === 'github' &&
+    readOnly === true &&
+    (!grant.orgId ||
+      grant.provider !== 'cloudflare-containers' ||
+      repository.authentication !== 'managed' ||
+      repository.accessPurpose !== 'workflow' ||
+      repository.allowUserAuthorization ||
+      !repository.expectedIntegrationId ||
+      repository.githubRepositoryId === undefined)
+  )
+    invalidCredentials();
   // Hosted credentials are checked by stable ID before grant preparation or redemption.
   if (
     repository.type === 'github' &&
@@ -1053,6 +1082,7 @@ export async function refreshScmCapability(
   if (
     reviewScopeMatches &&
     isCapabilityCurrent(existingScm?.capability, outboundContainerId, now) &&
+    existingScm.capability.readOnly === readOnly &&
     (repository.type !== 'github' || existingScm?.githubAppType !== undefined)
   )
     return existingScm;
@@ -1070,6 +1100,7 @@ export async function refreshScmCapability(
       githubRepo: repository.repo,
       accessPurpose: repository.accessPurpose ?? 'workflow',
       allowUserAuthorization: repository.allowUserAuthorization,
+      ...(readOnly === true ? { readOnly } : {}),
       ...(repository.expectedIntegrationId
         ? { expectedIntegrationId: repository.expectedIntegrationId }
         : {}),
@@ -1082,6 +1113,7 @@ export async function refreshScmCapability(
     if (
       !issued.success ||
       !('capability' in issued.value) ||
+      issued.value.readOnly !== readOnly ||
       (repository.hostedRepositoryId !== undefined && issued.value.source !== 'installation')
     ) {
       const rejectionProvenance =
@@ -1119,13 +1151,16 @@ export async function refreshScmCapability(
       gitUrl: `https://github.com/${repository.repo}.git`,
       author: issued.value.gitAuthor,
       githubAppType: issued.value.appType,
-      capability: cachedCapability(
-        issued.value.capability,
-        CURRENT_CAPABILITY_PREFIX.github,
-        outboundContainerId,
-        now,
-        diagnostic
-      ),
+      capability: {
+        ...cachedCapability(
+          issued.value.capability,
+          CURRENT_CAPABILITY_PREFIX.github,
+          outboundContainerId,
+          now,
+          diagnostic
+        ),
+        ...(readOnly === true ? { readOnly } : {}),
+      },
       ...(signing === undefined ? {} : { signing }),
     };
   } else if (repository.type === 'gitlab') {
@@ -1220,11 +1255,12 @@ export const ISSUED_CREDENTIAL_ENV_KEYS = [
   'GLAB_IS_OAUTH2',
   'GITLAB_HOST',
   'GITLAB_SUBFOLDER',
-  'BITBUCKET_TOKEN',
-  'KILO_BITBUCKET_WORKSPACE_SLUG',
-  'KILO_BITBUCKET_REPOSITORY_SLUG',
-  'KILO_BITBUCKET_WORKSPACE_UUID',
-  'KILO_BITBUCKET_REPOSITORY_UUID',
+  'GLAB_SEND_TELEMETRY',
+  BITBUCKET_TOKEN_ENV,
+  KILO_BITBUCKET_WORKSPACE_SLUG_ENV,
+  KILO_BITBUCKET_REPOSITORY_SLUG_ENV,
+  KILO_BITBUCKET_WORKSPACE_UUID_ENV,
+  KILO_BITBUCKET_REPOSITORY_UUID_ENV,
   BITBUCKET_REVIEW_TARGET_ENV,
   ...CONTROL_RUNTIME_RESERVED_ENV_VARS,
 ] as const;
@@ -1343,11 +1379,11 @@ function preparedPayload(input: {
     const repository = grant.repository;
     const canonical = parseCanonicalBitbucketCloneUrl(grant.scm.gitUrl);
     if (repository?.type !== 'bitbucket' || !canonical) invalidCredentials();
-    env.BITBUCKET_TOKEN = scmToken;
-    env.KILO_BITBUCKET_WORKSPACE_SLUG = canonical.workspaceSlug;
-    env.KILO_BITBUCKET_REPOSITORY_SLUG = canonical.repositorySlug;
-    env.KILO_BITBUCKET_WORKSPACE_UUID = `{${repository.workspaceUuid}}`;
-    env.KILO_BITBUCKET_REPOSITORY_UUID = `{${repository.repositoryUuid}}`;
+    env[BITBUCKET_TOKEN_ENV] = scmToken;
+    env[KILO_BITBUCKET_WORKSPACE_SLUG_ENV] = canonical.workspaceSlug;
+    env[KILO_BITBUCKET_REPOSITORY_SLUG_ENV] = canonical.repositorySlug;
+    env[KILO_BITBUCKET_WORKSPACE_UUID_ENV] = `{${repository.workspaceUuid}}`;
+    env[KILO_BITBUCKET_REPOSITORY_UUID_ENV] = `{${repository.repositoryUuid}}`;
     if (
       input.source.createdOnPlatform === 'code-review' &&
       reviewRepository?.type === 'bitbucket' &&
@@ -1400,9 +1436,9 @@ function repositoryTokenOf(
 }
 
 /**
- * B3 credentials: `hasModernRuntimeAuthorization` reads only the native Kilo
- * token, so the V2 Sandbox DO derives the same flag from the credential source
- * without needing session metadata.
+ * Checks whether a native Kilo token carries a legacy `runtimeAuthorization`
+ * claim. UTS inference delegations and bot runtime leases carry no such claim
+ * and instead identify themselves via `runtimeCredentialKind`.
  */
 export function kiloTokenHasRuntimeAuthorization(token: string | undefined): boolean {
   if (token === undefined) return false;
@@ -1511,6 +1547,7 @@ export async function prepareCredentialGrant(
     kiloSessionId: source.kiloSessionId,
   });
   const utsInference = source.runtimeCredentialKind === 'uts-inference';
+  const singleMemberRuntimeCredential = source.runtimeCredentialKind !== undefined;
   const token = realTokenSchema.optional().safeParse(source.kiloToken);
   if (!member.success || !token.success || (token.data === undefined) !== utsInference) {
     diagnostic?.record({
@@ -1519,7 +1556,8 @@ export async function prepareCredentialGrant(
     });
     invalidCredentials();
   }
-  const modernRuntimeAuthorization = utsInference || kiloTokenHasRuntimeAuthorization(token.data);
+  const modernRuntimeAuthorization =
+    singleMemberRuntimeCredential || kiloTokenHasRuntimeAuthorization(token.data);
   diagnostic?.fact({
     tokenClass: modernRuntimeAuthorization ? 'runtime_authorized' : 'legacy',
   });
@@ -1614,7 +1652,7 @@ export async function prepareCredentialGrant(
       existing.outboundContainerId !== input.outboundContainerId ||
       existing.preparedAt > now ||
       existing.kilo.runtimeCredentialKind !== source.runtimeCredentialKind ||
-      (utsInference && existing.members[0]?.sessionId !== input.sessionId) ||
+      (singleMemberRuntimeCredential && existing.members[0]?.sessionId !== input.sessionId) ||
       JSON.stringify(existing.kilo.targets) !== JSON.stringify(targets.targets) ||
       JSON.stringify(existing.repository) !== JSON.stringify(repository) ||
       JSON.stringify((existing.additionalRepositories ?? []).map(entry => entry.repository)) !==
@@ -1668,7 +1706,12 @@ export async function prepareCredentialGrant(
       alias: existing?.kilo.alias ?? createControlPlaneCredential(sandboxId, 'kilo'),
       ...(utsInference
         ? { runtimeCredentialKind: 'uts-inference' as const }
-        : { token: kiloToken }),
+        : {
+            token: kiloToken,
+            ...(source.runtimeCredentialKind === 'bot-runtime'
+              ? { runtimeCredentialKind: 'bot-runtime' as const }
+              : {}),
+          }),
       targets: targets.targets,
       runtimeProxy: {
         targets: modernRuntimeProxy,
@@ -1853,10 +1896,11 @@ function credentialRepositoryFromMetadata(
 export function credentialSourceFromMetadata(
   metadata: SessionMetadata
 ): ControlPlaneCredentialSource {
-  const { kilocodeToken: kiloToken, runtimeCredentialKind } = metadata.auth;
+  const { kilocodeToken: kiloToken, runtimeCredentialKind, botRuntime } = metadata.auth;
   const kiloSessionId = metadata.auth.kiloSessionId;
   const userId = metadata.identity.userId;
   if (
+    (runtimeCredentialKind === 'uts-inference' && botRuntime === true) ||
     (kiloToken === undefined) !== (runtimeCredentialKind === 'uts-inference') ||
     typeof kiloSessionId !== 'string' ||
     typeof userId !== 'string'
@@ -1874,7 +1918,12 @@ export function credentialSourceFromMetadata(
       ? {}
       : { workspaceId: metadata.workspace.worktreeId }),
     kiloSessionId,
-    ...(runtimeCredentialKind === 'uts-inference' ? { runtimeCredentialKind } : { kiloToken }),
+    ...(runtimeCredentialKind === 'uts-inference'
+      ? { runtimeCredentialKind }
+      : {
+          kiloToken,
+          ...(botRuntime === true ? { runtimeCredentialKind: 'bot-runtime' as const } : {}),
+        }),
     ...(metadata.identity.orgId === undefined ? {} : { orgId: metadata.identity.orgId }),
     ...(metadata.identity.createdOnPlatform === undefined
       ? {}
@@ -1889,8 +1938,6 @@ export function credentialSourceFromMetadata(
 
 export async function prepareSessionCredentials(input: {
   env: CredentialEnv;
-  /** The invocation's context, for a secret read's bundle revalidation. */
-  ctx?: SecretsExecutionContext;
   metadata: SessionMetadata;
   sandboxId: string;
   outboundContainerId?: string;
@@ -1908,13 +1955,12 @@ export async function prepareSessionCredentials(input: {
   ) {
     invalidCredentials();
   }
-  // A missing key stays optional, as before; the attach payload then carries no decrypted values.
-  const agentEnvVarsPrivateKey = await readCloudAgentNextSecret(
-    env,
-    'AGENT_ENV_VARS_PRIVATE_KEY',
-    input.ctx
-  ).catch(() => undefined);
-  const payload = buildSessionAttachPayload(metadata, undefined, agentEnvVarsPrivateKey);
+  const keys = cloudAgentEnvelopeKeys(env, 'cloud-agent-env', { allowLegacyDoSnapshot: true });
+  const payload = buildSessionAttachPayload(
+    metadata,
+    undefined,
+    await openSessionMcpServers(metadata, keys)
+  );
   return prepareCredentialGrant({
     env,
     source: credentialSourceFromMetadata(metadata),

@@ -7,16 +7,18 @@ import {
   DOWNLOAD_RESPONSE_PATTERNS,
   downloadResponseName,
   downloadResponsePause,
+  isDownloadResponse,
+  needsBodySniff,
+} from './browser-download-intercept';
+import { isDownloadBody } from './browser-download-body-sniff';
+import type { DownloadResponsePause } from './browser-download-intercept';
+import {
   INTERCEPT_POLL_MS,
+  INTERCEPT_START_GRACE_MS,
   INTERCEPT_WAIT_MS,
   interceptWait,
-  isDownloadResponse,
-} from './browser-download-intercept';
-import type {
-  DownloadResponsePause,
-  InterceptWaitReading,
-  InterceptWaitState,
-} from './browser-download-intercept';
+} from './browser-download-intercept-wait';
+import type { InterceptWaitReading, InterceptWaitState } from './browser-download-intercept-wait';
 
 const attachmentPause = (requestId: string) => ({
   documentURL: 'https://app.example/reports/q4.pdf',
@@ -49,6 +51,69 @@ describe('the response pause', () => {
     expect(DOWNLOAD_RESPONSE_PATTERNS).toStrictEqual([
       { requestStage: 'Response', resourceType: 'Document' },
     ]);
+  });
+
+  it('reads the optional network id that matches the Network document request', () => {
+    const paused = pausedOf({ ...attachmentPause('r-network'), networkId: 'net-1' });
+
+    expect(paused.requestId).toBe('r-network');
+    expect(paused.networkId).toBe('net-1');
+    expect(pausedOf(attachmentPause('r-plain')).networkId).toBeUndefined();
+  });
+
+  it('marks a 3xx response with a Location as a redirect whose network id still owes the follow-up', () => {
+    const redirect = pausedOf({
+      documentURL: 'https://app.example/start',
+      networkId: 'net-1',
+      requestId: 'r-redirect',
+      responseHeaders: [
+        { name: 'Content-Type', value: 'text/html' },
+        { name: 'Location', value: 'https://app.example/report.pdf' },
+      ],
+      responseStatusCode: 302,
+    });
+    const terminal = pausedOf({
+      documentURL: 'https://app.example/report.pdf',
+      networkId: 'net-1',
+      requestId: 'r-terminal',
+      responseHeaders: [{ name: 'Content-Type', value: 'application/pdf' }],
+      responseStatusCode: 200,
+    });
+
+    expect(redirect.redirect).toBe(true);
+    expect(terminal.redirect).toBe(false);
+  });
+
+  it('treats only the redirect statuses Chromium follows as redirects', () => {
+    for (const status of [301, 302, 303, 307, 308]) {
+      const followed = pausedOf({
+        documentURL: 'https://app.example/start',
+        requestId: `r-followed-${String(status)}`,
+        responseHeaders: [
+          { name: 'Content-Disposition', value: 'attachment; filename="hop.pdf"' },
+          { name: 'Location', value: 'https://app.example/final.pdf' },
+        ],
+        responseStatusCode: status,
+      });
+
+      expect(followed.redirect).toBe(true);
+    }
+
+    for (const status of [300, 304, 305]) {
+      const terminal = pausedOf({
+        documentURL: 'https://app.example/report.pdf',
+        requestId: `r-terminal-${String(status)}`,
+        responseHeaders: [
+          { name: 'Content-Disposition', value: 'attachment; filename="report.pdf"' },
+          { name: 'Location', value: 'https://app.example/other' },
+          { name: 'Content-Type', value: 'text/html' },
+        ],
+        responseStatusCode: status,
+      });
+
+      expect(terminal.redirect).toBe(false);
+      expect(isDownloadResponse(terminal)).toBe(true);
+    }
   });
 
   it('continues a rendered page and fails a file, with the protocol reason that writes nothing', () => {
@@ -110,6 +175,45 @@ describe('the response pause', () => {
     });
 
     expect(isDownloadResponse(binary)).toBe(true);
+  });
+
+  it('reads the body only where no header decides, and tells a file from a page by its bytes', () => {
+    const plain = { documentURL: 'https://app.example/no-header', requestId: 'r9' };
+
+    expect(needsBodySniff(pausedOf({ ...plain, responseHeaders: [] }))).toBe(true);
+    expect(needsBodySniff(pausedOf(attachmentPause('r10')))).toBe(false);
+    expect(
+      needsBodySniff(
+        pausedOf({
+          ...plain,
+          responseHeaders: [{ name: 'Location', value: '/next' }],
+          responseStatusCode: 302,
+        })
+      )
+    ).toBe(false);
+
+    expect(isDownloadBody(btoa('PK\u0003\u0004'), true)).toBe(true);
+    expect(isDownloadBody('%!PS-Adobe-3.0\n', false)).toBe(true);
+    expect(isDownloadBody('<!doctype html><p>Hi</p>', false)).toBe(false);
+    expect(isDownloadBody('', false)).toBe(false);
+    expect(isDownloadBody(btoa('\u0089PNG\r\n\u001A\n\u0000\u0000'), true)).toBe(false);
+    expect(isDownloadBody(btoa('%PDF-1.7\n\u0000'), true)).toBe(false);
+    expect(isDownloadBody(btoa('RIFF\u0000\u0000\u0000\u0000WEBPVP8 '), true)).toBe(false);
+  });
+
+  it.each([
+    ['an MP4', '\u0000\u0000\u0000\u0018ftypmp42'],
+    ['an Ogg file', 'OggS\u0000\u0002'],
+    ['a FLAC file', 'fLaC\u0000\u0000'],
+    ['an icon', '\u0000\u0000\u0001\u0000\u0001'],
+    ['a WAVE file', 'RIFF\u0000\u0000\u0000\u0000WAVEfmt '],
+    ['a program', 'MZ'],
+    ['a RealMedia file', '.RMF'],
+    ['a TIFF image', 'II*'],
+    ['an old TIFF image', 'I I'],
+    ['a Windows metafile', '\u00D7\u00CD\u00C6\u009A'],
+  ])('reads %s as a file, because Chrome saves it when no header names it', (_name, bytes) => {
+    expect(isDownloadBody(btoa(bytes), true)).toBe(true);
   });
 
   it('resolves duplicate Content-Type headers like Chromium and fails closed on malformed types', () => {
@@ -291,17 +395,20 @@ describe('the settle that keeps the pause armed', () => {
     ...overrides,
   });
 
-  it('releases at once for a call that started no Document, after one confirming poll', () => {
+  it('releases after the start grace for a call that started no Document', () => {
     const start: InterceptWaitState = { kind: 'entered', since: 1000 };
 
-    // The very first read confirms: the call's own navigation request can be recorded after the tool answered.
+    // The call's own navigation request can be recorded after the tool answered: hold for the start grace.
     expect(interceptWait(start, reading({ now: 1000 }))).toStrictEqual({
       state: start,
       step: 'hold',
     });
-    expect(interceptWait(start, reading({ now: 1000 + INTERCEPT_POLL_MS }))).toStrictEqual({
-      state: { kind: 'released' },
-      step: 'release',
+    expect(interceptWait(start, reading({ now: 1000 + INTERCEPT_START_GRACE_MS - 1 })).step).toBe(
+      'hold'
+    );
+    expect(interceptWait(start, reading({ now: 1000 + INTERCEPT_START_GRACE_MS }))).toStrictEqual({
+      state: { kind: 'armed' },
+      step: 'keep_armed',
     });
   });
 
@@ -335,26 +442,23 @@ describe('the settle that keeps the pause armed', () => {
         answeredIds: answered('nav-1'),
         now: first + INTERCEPT_POLL_MS * 6,
       })
-    ).toStrictEqual({ state: { kind: 'released' }, step: 'release' });
+    ).toStrictEqual({ state: { kind: 'armed' }, step: 'keep_armed' });
   });
 
-  it('releases an unanswered Document at the bound rather than holding the page forever', () => {
+  it('stops waiting for an unanswered Document at the bound while keeping the tab armed', () => {
     const documents = [{ requestId: 'nav-1' }];
     const state: InterceptWaitState = { deadline: 2000, kind: 'owed' };
 
     expect(interceptWait(state, reading({ documents, now: 1999 })).step).toBe('hold');
     expect(interceptWait(state, reading({ documents, now: 2000 }))).toStrictEqual({
-      state: { kind: 'released' },
-      step: 'release',
+      state: { kind: 'armed' },
+      step: 'keep_armed',
     });
   });
 
-  it('stays released whatever a later read says', () => {
+  it('stays armed whatever a later read says', () => {
     expect(
-      interceptWait(
-        { kind: 'released' },
-        reading({ documents: [{ requestId: 'nav-1' }], now: 1001 })
-      )
-    ).toStrictEqual({ state: { kind: 'released' }, step: 'release' });
+      interceptWait({ kind: 'armed' }, reading({ documents: [{ requestId: 'nav-1' }], now: 1001 }))
+    ).toStrictEqual({ state: { kind: 'armed' }, step: 'keep_armed' });
   });
 });

@@ -1,3 +1,4 @@
+import { ORGANIZATION_ROLES, type OrganizationRole } from '@kilocode/app-shared/organizations';
 import {
   STS_UTS_ACCOUNTS_IMPORT,
   STS_UTS_ACCOUNTS_READ,
@@ -13,7 +14,7 @@ import {
   ImportContinuityAttestationSchema,
   importContinuityProvider,
 } from './account-import-continuity';
-import { UTS_OAUTH_PROVIDERS } from './signin-methods';
+import { UTS_SIGN_IN_PROVIDERS } from './signin-methods';
 
 /**
  * Subject operations, identity import and authority sync (design 5.2, 5.6). The web app and Workers
@@ -56,14 +57,24 @@ export const SubjectSchema = z.string().min(1).max(255);
 export const UTS_CREATED_ACCOUNT_ID = /^uts_[a-z2-7]{26}$/;
 
 /** The path segment of each subject operation: `POST /internal/subjects/<operation>`. */
-export const SubjectOperationSchema = z.enum([
+export const UTS_SUBJECT_OPERATION_KINDS = [
   'revoke',
   'unblock',
   'end-browser-sessions',
   'end-device-sessions',
   'revoke-api-credentials',
-]);
+] as const;
+export const SubjectOperationSchema = z.enum(UTS_SUBJECT_OPERATION_KINDS);
 export type SubjectOperation = z.infer<typeof SubjectOperationSchema>;
+
+/** The refusal errors shared by subject operations, authority syncs, and their hold effects. */
+export const UTS_REFUSAL_ACCOUNT_DELETED = 'account_deleted' as const;
+export const UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED = 'credential_recovery_required' as const;
+export const UTS_SUBJECT_OPERATION_REFUSAL_ERRORS = [
+  UTS_REFUSAL_ACCOUNT_DELETED,
+  'reason_not_allowed',
+  UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED,
+] as const;
 
 /** Each subject operation's STS scope and the reasons it accepts. */
 export const UTS_SUBJECT_OPERATIONS = {
@@ -105,6 +116,36 @@ export function reasonAllowed(operation: SubjectOperation, reason: string): bool
   return reasons.includes(reason);
 }
 
+/** The reasons `end-browser-sessions` accepts, derived from the contract's canonical list. */
+export type EndBrowserSessionsReason =
+  (typeof UTS_SUBJECT_OPERATIONS)['end-browser-sessions']['reasons'][number];
+
+/**
+ * The Web workload's actor-shape policy for each `end-browser-sessions` reason. The mapped type
+ * requires an entry for every contract reason, so a new reason cannot compile until it is given
+ * a policy here. `actor` narrows the shape only: the trust boundary is the Web workload itself,
+ * not a proof from the end user.
+ */
+const WEB_END_BROWSER_SESSIONS_ACTOR_POLICY: Record<
+  EndBrowserSessionsReason,
+  (subject: string, actor: string) => boolean
+> = {
+  sign_out: (subject, actor) => actor === `user:${subject}`,
+  staff_signout: (_subject, actor) => actor.startsWith('admin:') && actor.length > 'admin:'.length,
+  workos_relink: () => true,
+  scim_mailbox_move: (_subject, actor) => actor === 'system:scim-mailbox-move',
+  apple_consent_revoked: () => true,
+};
+
+/** Whether the Web workload may use `reason` with this subject and actor shape. */
+export function webEndBrowserSessionsActorAllowed(
+  reason: EndBrowserSessionsReason,
+  subject: string,
+  actor: string
+): boolean {
+  return WEB_END_BROWSER_SESSIONS_ACTOR_POLICY[reason](subject, actor);
+}
+
 /**
  * The body of every subject operation over HTTPS. `reason` is checked against the operation after
  * this parse, so an unknown reason is `409 reason_not_allowed`, not `400`.
@@ -134,7 +175,7 @@ export type SubjectOperationResult =
     }
   | {
       outcome: 'refused';
-      error: 'account_deleted' | 'reason_not_allowed' | 'credential_recovery_required';
+      error: (typeof UTS_SUBJECT_OPERATION_REFUSAL_ERRORS)[number];
     }
   | { outcome: 'invalid_request' }
   | { outcome: 'unavailable'; retryAfterSeconds: number };
@@ -151,12 +192,13 @@ export const SubjectOperationAnswerSchema = z.discriminatedUnion('outcome', [
   }),
   z.strictObject({
     outcome: z.literal('refused'),
-    error: z.enum(['account_deleted', 'reason_not_allowed', 'credential_recovery_required']),
+    error: z.enum(UTS_SUBJECT_OPERATION_REFUSAL_ERRORS),
   }),
 ]);
 export type SubjectOperationAnswer = z.infer<typeof SubjectOperationAnswerSchema>;
 
-const ProviderSchema = z.enum([...UTS_OAUTH_PROVIDERS, 'workos', 'email']);
+const IMPORTABLE_PROVIDERS = UTS_SIGN_IN_PROVIDERS;
+const ProviderSchema = z.enum(IMPORTABLE_PROVIDERS);
 
 /**
  * The providers the bulk import admits without an additional-provider setting: the Web fallback
@@ -176,6 +218,24 @@ export type UtsBaseImportProvider = (typeof UTS_BASE_IMPORT_PROVIDERS)[number];
 export function isUtsBaseImportProvider(provider: string): provider is UtsBaseImportProvider {
   return UTS_BASE_IMPORT_PROVIDERS.some(base => base === provider);
 }
+
+/** Every importable provider beyond the base list; derived so new OAuth providers never drift. */
+export type UtsAdditionalImportProvider = Exclude<
+  (typeof IMPORTABLE_PROVIDERS)[number],
+  UtsBaseImportProvider
+>;
+const additionalImportProviders = IMPORTABLE_PROVIDERS.filter(
+  (provider): provider is UtsAdditionalImportProvider => !isUtsBaseImportProvider(provider)
+);
+const [firstAdditionalImportProvider, ...restAdditionalImportProviders] = additionalImportProviders;
+if (firstAdditionalImportProvider === undefined) {
+  throw new Error('there must be at least one additional import provider');
+}
+export const UTS_ADDITIONAL_IMPORT_PROVIDERS: readonly [
+  UtsAdditionalImportProvider,
+  ...UtsAdditionalImportProvider[],
+] = [firstAdditionalImportProvider, ...restAdditionalImportProviders];
+export const UtsAdditionalImportProviderSchema = z.enum(UTS_ADDITIONAL_IMPORT_PROVIDERS);
 const ProviderSubjectSchema = z.string().min(1).max(512);
 const PastTimeSchema = z.iso.datetime({ offset: true });
 const Base64UrlSchema = z.string().regex(/^[A-Za-z0-9_-]+$/);
@@ -186,13 +246,22 @@ const EmailSchema = z
   .regex(/^[^@\s]+@[^@\s]+$/)
   .refine(value => value === value.toLowerCase(), 'a lower-case address');
 const WorkosIdSchema = z.string().min(1).max(255);
-export const OrgRoleSchema = z.enum(['owner', 'admin', 'member', 'billing_manager']);
+/**
+ * The roles of an organization membership (`uts.org_role`), derived from the canonical
+ * `@kilocode/app-shared/organizations` list and shared with the scope registry.
+ */
+export const UTS_ORG_ROLES = ORGANIZATION_ROLES;
+export type UtsOrgRole = OrganizationRole;
+export const OrgRoleSchema = z.enum(UTS_ORG_ROLES);
 
 /**
  * One provider identity the app verified. `workos_connection_id` names the WorkOS connection of a
- * `workos` identity and nothing else; the connection must already be synced
- * (`sso-organization`). `linked_at` is when the app linked it, so the 24-hour cooling-off of a
- * new method (design 5.11) does not start again at import.
+ * `workos` identity and nothing else; the import checks it against the organization's live SSO
+ * authority resolved from Web. When that authority is unknown or unavailable the import answers
+ * `retry_later` (`sso_connection_unknown`); when the connection is not one the live authority
+ * lists for the organization the import refuses it (`sso_authority_mismatch`). `linked_at` is when
+ * the app linked it, so the 24-hour cooling-off of a new method (design 5.11) does not start again
+ * at import.
  */
 export const ImportedIdentitySchema = z
   .strictObject({
@@ -334,12 +403,13 @@ export const WebMirrorImportRequestSchema = z.union([
 export type WebMirrorImportRequest = z.infer<typeof WebMirrorImportRequestSchema>;
 
 /**
- * `imported` and `already_imported` are 200. `retry_later` (409 with `Retry-After`) means the SSO
- * connection is not synced yet. `refused` (409) is final for this snapshot: `deleted` (the subject
+ * `imported` and `already_imported` are 200. `retry_later` (409 with `Retry-After`) means the
+ * organization's live SSO authority resolved from Web is unknown or unavailable
+ * (`sso_connection_unknown`). `refused` (409) is final for this snapshot: `deleted` (the subject
  * was deleted; it never comes back), `stale` (an operation with a newer source version reached
  * UTS first: read the account again and import the new snapshot), or a conflict with another
- * account (`identity_taken`, `email_taken`, `passkey_taken`) or with the synced SSO setup
- * (`sso_authority_mismatch`).
+ * account (`identity_taken`, `email_taken`, `passkey_taken`) or with the organization's live SSO
+ * authority (`sso_authority_mismatch`).
  * `credential_recovery_required` needs a recovery path, not a retry of the same snapshot.
  */
 export const AccountImportAnswerSchema = z.discriminatedUnion('outcome', [
@@ -360,7 +430,7 @@ export const AccountImportAnswerSchema = z.discriminatedUnion('outcome', [
       'deleted',
       'stale',
       'mirror_conflict',
-      'credential_recovery_required',
+      UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED,
       'identity_taken',
       'email_taken',
       'passkey_taken',
@@ -421,6 +491,24 @@ export const GrantsLiveRequestSchema = z.strictObject({
 export const GrantsLiveAnswerSchema = z.strictObject({
   live: z.array(GrantPairSchema).max(UTS_GRANTS_LIVE_MAX_PAIRS),
 });
+
+/**
+ * The request with the request-gated `held` opt-in, so a caller of an earlier release, which
+ * parses strictly, never receives a field it rejects.
+ */
+export const GrantsLiveHeldRequestSchema = GrantsLiveRequestSchema.extend({
+  held: z.boolean().optional(),
+});
+export type GrantsLiveHeldRequest = z.infer<typeof GrantsLiveHeldRequestSchema>;
+
+/**
+ * The answer with the request-gated `held` separation. `held` is optional so an earlier producer
+ * that omits the field still parses; the caller treats its absence as retryable.
+ */
+export const GrantsLiveHeldAnswerSchema = GrantsLiveAnswerSchema.extend({
+  held: z.array(GrantPairSchema).max(UTS_GRANTS_LIVE_MAX_PAIRS).optional(),
+});
+export type GrantsLiveHeldAnswer = z.infer<typeof GrantsLiveHeldAnswerSchema>;
 
 const AuthorityCommon = {
   operation_id: z.uuid(),
@@ -509,7 +597,7 @@ export type MembershipRemovedRequest = z.infer<typeof MembershipRemovedRequestSc
  * A domain an organization verified, as WorkOS lists it: lower-case labels of 1-63 letters, digits
  * and hyphens that neither start nor end with a hyphen, at most 253 characters in all, and a last
  * label of 2-63 letters or a punycode label (`xn--…`). The app lower-cases each domain before it
- * sends it. One domain this refuses refuses the organization's whole sync (`400`).
+ * sends it. A domain this refuses makes a resolve request body malformed (`400`).
  */
 export const SsoDomainSchema = z
   .string()
@@ -547,15 +635,39 @@ export function utsOrganizationDisplayName(name: string, organizationId: string)
   return full.slice(0, splitsPair ? UTS_ORGANIZATION_NAME_MAX - 1 : UTS_ORGANIZATION_NAME_MAX);
 }
 
+export const UTS_AUTHORITY_KIND_EMAIL = 'email' as const;
+export const UTS_AUTHORITY_KIND_CREDENTIAL_REMOVAL = 'credential-removal' as const;
+export const UTS_AUTHORITY_KIND_CREDENTIAL_RESET = 'credential-reset' as const;
+export const UTS_AUTHORITY_KIND_WORKOS_RELINK = 'workos-relink' as const;
+export const UTS_AUTHORITY_KIND_MEMBERSHIP_REMOVED = 'membership-removed' as const;
+
 /** The path segment of each authority sync: `POST /internal/authority/<kind>`. */
-export const AuthorityKindSchema = z.enum([
-  'email',
-  'credential-removal',
-  'credential-reset',
-  'workos-relink',
-  'membership-removed',
-]);
+export const UTS_AUTHORITY_KINDS = [
+  UTS_AUTHORITY_KIND_EMAIL,
+  UTS_AUTHORITY_KIND_CREDENTIAL_REMOVAL,
+  UTS_AUTHORITY_KIND_CREDENTIAL_RESET,
+  UTS_AUTHORITY_KIND_WORKOS_RELINK,
+  UTS_AUTHORITY_KIND_MEMBERSHIP_REMOVED,
+] as const;
+export const AuthorityKindSchema = z.enum(UTS_AUTHORITY_KINDS);
 export type AuthorityKind = z.infer<typeof AuthorityKindSchema>;
+
+/** The request schema of every authority sync, keyed exhaustively by its kind. */
+export const UTS_AUTHORITY_REQUEST_SCHEMAS = {
+  [UTS_AUTHORITY_KIND_EMAIL]: EmailSyncRequestSchema,
+  [UTS_AUTHORITY_KIND_CREDENTIAL_REMOVAL]: CredentialRemovalRequestSchema,
+  [UTS_AUTHORITY_KIND_CREDENTIAL_RESET]: CredentialResetRequestSchema,
+  [UTS_AUTHORITY_KIND_WORKOS_RELINK]: WorkosRelinkRequestSchema,
+  [UTS_AUTHORITY_KIND_MEMBERSHIP_REMOVED]: MembershipRemovedRequestSchema,
+} as const satisfies Record<AuthorityKind, z.ZodObject>;
+
+/** The authority kinds whose effects may leave an account needing credential recovery. */
+export const UTS_CREDENTIAL_AUTHORITY_KINDS = [
+  UTS_AUTHORITY_KIND_EMAIL,
+  UTS_AUTHORITY_KIND_CREDENTIAL_REMOVAL,
+  UTS_AUTHORITY_KIND_CREDENTIAL_RESET,
+  UTS_AUTHORITY_KIND_WORKOS_RELINK,
+] as const;
 
 /**
  * `applied`, `already_applied` (the same `operation_id`, an effect that already holds, or a
@@ -578,7 +690,7 @@ export const AuthorityAnswerSchema = z.discriminatedUnion('outcome', [
   }),
   z.strictObject({
     outcome: z.literal('refused'),
-    error: z.literal('credential_recovery_required'),
+    error: z.literal(UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED),
     operation_id: z.uuid(),
     mailbox_action: z.literal('assisted_recovery').optional(),
     mailbox_move: z.literal('unconfirmed').optional(),
@@ -586,8 +698,8 @@ export const AuthorityAnswerSchema = z.discriminatedUnion('outcome', [
 ]);
 
 /**
- * Seconds an authority sync waits before its retry: for another organization to release a
- * connection or a domain, or for another account to release an address.
+ * Seconds an authority sync waits before its retry: `retry_later` is only `email_taken`, waiting
+ * while another account still holds the address.
  */
 export const UTS_AUTHORITY_CONFLICT_RETRY_SECONDS = 30;
 export type AuthorityAnswer = z.infer<typeof AuthorityAnswerSchema>;

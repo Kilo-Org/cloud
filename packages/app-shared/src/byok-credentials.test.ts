@@ -1,10 +1,17 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  OPENAI_CHATGPT_PROVIDER_ID,
   checkStructuredCredential,
   getStructuredCredentialKind,
   validateStructuredCredential,
 } from './byok-credentials';
+
+describe('OPENAI_CHATGPT_PROVIDER_ID', () => {
+  it('is the delegated ChatGPT provider id', () => {
+    expect(OPENAI_CHATGPT_PROVIDER_ID).toBe('openai-chatgpt');
+  });
+});
 
 describe('structured credentials', () => {
   it.each([
@@ -15,8 +22,15 @@ describe('structured credentials', () => {
     expect(getStructuredCredentialKind(providerId)).toBe(kind);
   });
 
-  it.each(['anthropic', 'cohere', 'openai', 'codestral', ''])(
+  it.each(['anthropic', 'cohere', 'openai', 'mistral', ''])(
     'uses a single API key for %j',
+    providerId => {
+      expect(getStructuredCredentialKind(providerId)).toBeNull();
+    }
+  );
+
+  it.each(['constructor', 'toString', 'hasOwnProperty', '__proto__'])(
+    'uses a single API key for inherited prototype key %j',
     providerId => {
       expect(getStructuredCredentialKind(providerId)).toBeNull();
     }

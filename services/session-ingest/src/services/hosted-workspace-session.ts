@@ -13,6 +13,7 @@ import {
   type CloudAgentWorktreeId,
   type DeleteHostedWorkspaceSessionParams,
 } from '@kilocode/session-ingest-contracts';
+import { hasOrganizationAccess } from '@kilocode/worker-utils';
 import { removeDeletedSessionsFromManifests } from './worktree-session-manifest';
 import { recordHostedDeleteBindings } from './hosted-delete-ledger';
 import { revokeSessionShareGenerations } from './session-share-token';
@@ -96,6 +97,41 @@ export async function removeWorkspaceSessionTabs(
     );
 }
 
+async function removeWorkspaceSessionTabsBatch(
+  tx: SessionTransaction,
+  kiloUserId: string,
+  rows: readonly Pick<SessionDeleteRow, 'session_id' | 'cloud_agent_worktree_id'>[]
+): Promise<void> {
+  const sessionsByWorktree = new Map<string, Set<string>>();
+  for (const row of rows) {
+    if (row.cloud_agent_worktree_id == null) continue;
+    let sessionIds = sessionsByWorktree.get(row.cloud_agent_worktree_id);
+    if (sessionIds === undefined) {
+      sessionIds = new Set();
+      sessionsByWorktree.set(row.cloud_agent_worktree_id, sessionIds);
+    }
+    sessionIds.add(row.session_id);
+  }
+
+  for (const worktreeId of [...sessionsByWorktree.keys()].sort()) {
+    const sessionIds = [...(sessionsByWorktree.get(worktreeId) ?? [])].sort();
+    if (sessionIds.length === 0) continue;
+    await tx
+      .update(cloud_agent_worktrees)
+      .set({
+        closed_session_ids: sql`COALESCE(ARRAY(SELECT tab FROM unnest(${cloud_agent_worktrees.closed_session_ids}) WITH ORDINALITY AS tabs(tab, ord) WHERE tab <> ALL(${sql.param(sessionIds)}::text[]) ORDER BY ord), '{}'::text[])`,
+        tab_order: sql`COALESCE(ARRAY(SELECT tab FROM unnest(${cloud_agent_worktrees.tab_order}) WITH ORDINALITY AS tabs(tab, ord) WHERE tab <> ALL(${sql.param(sessionIds)}::text[]) ORDER BY ord), '{}'::text[])`,
+      })
+      .where(
+        and(
+          eq(cloud_agent_worktrees.worktree_id, worktreeId),
+          eq(cloud_agent_worktrees.kilo_user_id, kiloUserId),
+          sql`(${cloud_agent_worktrees.closed_session_ids} && ${sql.param(sessionIds)}::text[] OR ${cloud_agent_worktrees.tab_order} && ${sql.param(sessionIds)}::text[])`
+        )
+      );
+  }
+}
+
 /**
  * Locks one workspace and its hosted roots, then rejects a destructive delete
  * that would leave an active workspace without a root session.
@@ -111,11 +147,15 @@ export async function lockAndAssertWorkspaceRootSurvives(
     kiloUserId: string;
     row: WorkspaceRootRow;
     requirePersonalSubtree?: true;
+    organizationId?: string | null;
   }
 ): Promise<CloudAgentWorktreeId | null> {
   const workspaceId = (params.row.cloud_agent_worktree_id ?? null) as CloudAgentWorktreeId | null;
   if (workspaceId === null || params.row.parent_session_id !== null) return null;
 
+  const expectedOrganizationId = params.requirePersonalSubtree
+    ? null
+    : (params.organizationId ?? null);
   const [worktree] = await tx
     .select({
       deletionStartedAt: cloud_agent_worktrees.deletion_started_at,
@@ -130,11 +170,16 @@ export async function lockAndAssertWorkspaceRootSurvives(
   if (worktree?.deletionStartedAt != null) {
     throw new HostedWorkspaceSessionDeleteError(WORKSPACE_DELETING);
   }
-  if (
-    params.requirePersonalSubtree &&
-    (worktree?.ownerId !== params.kiloUserId || worktree.organizationId !== null)
-  )
-    throw new HostedWorkspaceSessionDeleteError(PERSONAL_SESSION_TENANT_CONFLICT);
+  if (params.requirePersonalSubtree) {
+    if (worktree?.ownerId !== params.kiloUserId || worktree.organizationId !== null) {
+      throw new HostedWorkspaceSessionDeleteError(PERSONAL_SESSION_TENANT_CONFLICT);
+    }
+  } else if (
+    worktree?.ownerId !== params.kiloUserId ||
+    worktree.organizationId !== expectedOrganizationId
+  ) {
+    throw new HostedWorkspaceSessionDeleteError(WORKSPACE_IDENTITY_CONFLICT);
+  }
 
   const roots = await tx
     .select({
@@ -193,6 +238,7 @@ export async function assertHostedWorkspaceSessionDeletable(
         cloud_agent_session_id: cli_sessions_v2.cloud_agent_session_id,
         cloud_agent_worktree_id: cli_sessions_v2.cloud_agent_worktree_id,
         parent_session_id: cli_sessions_v2.parent_session_id,
+        organization_id: cli_sessions_v2.organization_id,
       })
       .from(cli_sessions_v2)
       .where(
@@ -206,7 +252,13 @@ export async function assertHostedWorkspaceSessionDeletable(
     if (row.cloud_agent_session_id !== params.cloudAgentSessionId) {
       throw new HostedWorkspaceSessionDeleteError(WORKSPACE_IDENTITY_CONFLICT);
     }
-    return { workspaceId: await lockAndAssertWorkspaceRootSurvives(tx, { ...params, row }) };
+    return {
+      workspaceId: await lockAndAssertWorkspaceRootSurvives(tx, {
+        ...params,
+        row,
+        organizationId: row.organization_id,
+      }),
+    };
   });
 }
 
@@ -225,6 +277,19 @@ export async function deleteHostedWorkspaceSessionRows(
   rows: SessionDeleteRow[];
 }> {
   return db.transaction(async tx => {
+    const expectedOrganizationId = params.requirePersonalSubtree
+      ? null
+      : (params.organizationId ?? null);
+    if (params.requirePersonalSubtree && params.organizationId != null) {
+      throw new HostedWorkspaceSessionDeleteError(PERSONAL_SESSION_TENANT_CONFLICT);
+    }
+    if (expectedOrganizationId !== null) {
+      const authorized = await hasOrganizationAccess(tx, {
+        kiloUserId: params.kiloUserId,
+        organizationId: expectedOrganizationId,
+      });
+      if (!authorized) throw new HostedWorkspaceSessionDeleteError(WORKSPACE_IDENTITY_CONFLICT);
+    }
     // Read the immutable workspace identity without taking a row lock. The
     // guard below locks worktree -> roots (including this target) in the same
     // order as every other workspace deletion path.
@@ -268,8 +333,20 @@ export async function deleteHostedWorkspaceSessionRows(
     ) {
       throw new HostedWorkspaceSessionDeleteError(WORKSPACE_IDENTITY_CONFLICT);
     }
-    if (!params.requirePersonalSubtree)
-      await lockAndAssertWorkspaceRootSurvives(tx, { ...params, row });
+    if (params.requirePersonalSubtree) {
+      if (row.organization_id !== null) {
+        throw new HostedWorkspaceSessionDeleteError(PERSONAL_SESSION_TENANT_CONFLICT);
+      }
+    } else if (row.organization_id !== expectedOrganizationId) {
+      throw new HostedWorkspaceSessionDeleteError(WORKSPACE_IDENTITY_CONFLICT);
+    }
+    if (!params.requirePersonalSubtree) {
+      await lockAndAssertWorkspaceRootSurvives(tx, {
+        ...params,
+        row,
+        organizationId: expectedOrganizationId,
+      });
+    }
 
     const readTree = () =>
       tx.execute<{ session_id: string; depth: number }>(sql`
@@ -315,9 +392,7 @@ export async function deleteHostedWorkspaceSessionRows(
           inArray(cli_sessions_v2.session_id, orderedSessionIds)
         )
       );
-    const rows = params.requirePersonalSubtree
-      ? await selected.orderBy(asc(cli_sessions_v2.session_id)).for('update')
-      : await selected;
+    const rows = await selected.orderBy(asc(cli_sessions_v2.session_id)).for('update');
     if (params.requirePersonalSubtree) {
       if (rows.some(candidate => candidate.organization_id !== null)) {
         throw new HostedWorkspaceSessionDeleteError(PERSONAL_SESSION_TENANT_CONFLICT);
@@ -330,21 +405,27 @@ export async function deleteHostedWorkspaceSessionRows(
       ) {
         throw new SessionDeleteRaceError();
       }
+    } else if (
+      rows.length !== orderedSessionIds.length ||
+      rows.some(candidate => candidate.organization_id !== expectedOrganizationId)
+    ) {
+      throw new HostedWorkspaceSessionDeleteError(WORKSPACE_IDENTITY_CONFLICT);
     }
 
-    for (const deletedRow of rows) {
-      await removeWorkspaceSessionTabs(tx, params.kiloUserId, deletedRow);
-    }
-    for (const sessionId of orderedSessionIds) {
-      await tx
-        .delete(cli_sessions_v2)
-        .where(
-          and(
-            eq(cli_sessions_v2.session_id, sessionId),
-            eq(cli_sessions_v2.kilo_user_id, params.kiloUserId)
-          )
-        );
-    }
+    await removeWorkspaceSessionTabsBatch(tx, params.kiloUserId, rows);
+    const tenantCondition =
+      expectedOrganizationId === null
+        ? isNull(cli_sessions_v2.organization_id)
+        : eq(cli_sessions_v2.organization_id, expectedOrganizationId);
+    await tx
+      .delete(cli_sessions_v2)
+      .where(
+        and(
+          eq(cli_sessions_v2.kilo_user_id, params.kiloUserId),
+          tenantCondition,
+          sql`${cli_sessions_v2.session_id} = ANY(${sql.param(orderedSessionIds)}::text[])`
+        )
+      );
     await revokeSessionShareGenerations(tx, {
       kiloUserId: params.kiloUserId,
       sessionIds: orderedSessionIds,
@@ -364,15 +445,14 @@ export async function deleteHostedWorkspaceSessionRows(
         cloud_agent_worktree_id: params.workspaceId,
       }))
     );
-    const organizationId = params.organizationId ?? row.organization_id;
     await recordHostedDeleteBindings(tx, {
       kiloUserId: params.kiloUserId,
       sessionId: params.sessionId,
-      organizationId,
+      organizationId: expectedOrganizationId,
       bindings: [
         {
           kiloSessionId: params.sessionId,
-          organizationId,
+          organizationId: expectedOrganizationId,
           cloudAgentSessionId: params.cloudAgentSessionId,
         },
       ],

@@ -1,11 +1,18 @@
 /* @vitest-environment jsdom */
-/* eslint-disable consistent-type-imports, jsx-no-new-object-as-prop, max-expects, max-lines, max-params, no-useless-undefined, react/globals, require-await, sort-keys, vitest/no-hooks, vitest/prefer-import-in-mock, vitest/prefer-lowercase-title, vitest/require-top-level-describe, jest/no-untyped-mock-factory -- view test fixture records mount lifecycles across mode switches */
+/* eslint-disable consistent-type-imports, import/max-dependencies, jsx-no-new-object-as-prop, max-expects, max-lines, max-params, no-useless-undefined, react/globals, require-await, sort-keys, vitest/no-hooks, vitest/prefer-import-in-mock, vitest/prefer-lowercase-title, vitest/require-top-level-describe, jest/no-untyped-mock-factory -- view test fixture records mount lifecycles across mode switches */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen, waitFor } from '@testing-library/react';
+import { getDefaultStore } from 'jotai';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccountCredential } from '@/src/shared/account-credential';
 import type { SidePanelMode } from '@/src/shared/side-panel-mode';
 import { UTS_TARGETS } from '@/src/shared/uts-target';
+import {
+  clearPerConversationAtoms,
+  conversationHistoryActionsAtom,
+  conversationStoreAtom,
+  streamingAssistantTextAtomFamily,
+} from './agent-chat-atoms';
 import { SignedInView } from './auth-views';
 import type { OrgGrantState } from './use-org-grant';
 import type { ReactNode } from 'react';
@@ -22,6 +29,7 @@ const state = vi.hoisted(() => ({
   chatVisible: [] as boolean[],
   fetchedTokens: [] as string[],
   fetchOrganizations: (): Promise<OrganizationOption[]> => Promise.resolve([]),
+  headerRenders: 0,
   loadMode: (): Promise<SidePanelMode> => Promise.resolve('browser'),
   orgGrantCalls: [] as (string | null)[],
   orgGrantState: 'ready' as OrgGrantState,
@@ -94,30 +102,37 @@ vi.mock('./auth-shell', () => ({
   Shell: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   ShellHeader: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   SignedInHeaderActions: ({
+    beforeSettings,
     organizationOptions,
     onOrganizationChange,
     selectedOrganizationId,
   }: {
+    beforeSettings?: ReactNode;
     organizationOptions: OrganizationOption[];
     onOrganizationChange: (id: string) => void;
     selectedOrganizationId: string;
-  }) => (
-    <div>
-      <span data-testid="selected-organization">{selectedOrganizationId}</span>
-      {organizationOptions.map(option => (
-        <button
-          data-testid={`select-${option.id}`}
-          key={option.id}
-          onClick={() => {
-            onOrganizationChange(option.id);
-          }}
-          type="button"
-        >
-          {option.name}
-        </button>
-      ))}
-    </div>
-  ),
+  }) => {
+    state.headerRenders += 1;
+
+    return (
+      <div>
+        {beforeSettings}
+        <span data-testid="selected-organization">{selectedOrganizationId}</span>
+        {organizationOptions.map(option => (
+          <button
+            data-testid={`select-${option.id}`}
+            key={option.id}
+            onClick={() => {
+              onOrganizationChange(option.id);
+            }}
+            type="button"
+          >
+            {option.name}
+          </button>
+        ))}
+      </div>
+    );
+  },
 }));
 
 vi.mock('./agent-chat-panel', async () => {
@@ -213,7 +228,7 @@ const credential: AccountCredential = {
   tokenFor: () => Promise.resolve('org-token'),
 };
 
-const renderSignedInView = (): void => {
+const renderSignedInView = () =>
   render(
     <QueryClientProvider
       client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
@@ -227,7 +242,6 @@ const renderSignedInView = (): void => {
       />
     </QueryClientProvider>
   );
-};
 
 const flush = async (): Promise<void> => {
   await act(async () => {
@@ -242,6 +256,7 @@ beforeEach(() => {
   state.chatVisible = [];
   state.fetchedTokens = [];
   state.fetchOrganizations = () => Promise.resolve([]);
+  state.headerRenders = 0;
   state.loadMode = () => Promise.resolve('browser');
   state.orgGrantCalls = [];
   state.orgGrantState = 'ready';
@@ -250,6 +265,7 @@ beforeEach(() => {
   state.savedModes = [];
   state.storageRead = () => Promise.resolve(undefined);
   state.storageWritten = [];
+  clearPerConversationAtoms();
 });
 
 describe('SignedInView Agents panel mounting', () => {
@@ -360,5 +376,53 @@ describe('SignedInView Agents panel mounting', () => {
     expect(state.chatMounts).toBe(chatMountsBeforeSwitch);
     expect(screen.queryByTestId('agent-chat-panel')).not.toBeNull();
     expect(state.chatVisible.at(-1)).toBe(true);
+  });
+
+  it('renders the History header slot without re-rendering on conversation store updates', async () => {
+    const store = getDefaultStore();
+    store.set(conversationHistoryActionsAtom, {
+      onDeleteConversation: () => {},
+      onOpenConversation: () => {},
+    });
+
+    const view = renderSignedInView();
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('agent-chat-panel')).not.toBeNull();
+      expect(screen.queryByRole('button', { name: 'History' })).not.toBeNull();
+    });
+    const historyButton = screen.getByRole('button', { name: 'History' });
+    const { headerRenders } = state;
+    const chatRenders = state.chatVisible.length;
+
+    await act(async () => {
+      store.set(conversationStoreAtom, {
+        activeConversationId: 'conversation-1',
+        conversations: [
+          {
+            events: [{ id: 'user-1', role: 'user', text: 'hi', type: 'message' }],
+            id: 'conversation-1',
+            title: 'History Conversation',
+            updatedAt: '2026-01-01T00:00:00.000Z',
+          },
+        ],
+        openConversationIds: ['conversation-1'],
+      });
+      store.set(streamingAssistantTextAtomFamily('conversation-1'), {
+        eventId: 'assistant-1',
+        text: 'delta',
+      });
+    });
+
+    expect({
+      chatRenders: state.chatVisible.length,
+      headerRenders: state.headerRenders,
+      sameHistoryButton: screen.getByRole('button', { name: 'History' }) === historyButton,
+    }).toStrictEqual({
+      chatRenders,
+      headerRenders,
+      sameHistoryButton: true,
+    });
+    view.unmount();
   });
 });

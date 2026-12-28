@@ -21,21 +21,26 @@ import { useTRPC } from '@/lib/trpc';
 // than REST; the 30s staleTime plus this cap keep the inbox inside it).
 const INBOX_MAX_PAGES = 20;
 
-export function buildPrInboxQueryOptions(trpc: ReturnType<typeof useTRPC>, enabled: boolean) {
+export function buildPrInboxQueryOptions(
+  trpc: ReturnType<typeof useTRPC>,
+  enabled: boolean,
+  options: { retry?: boolean } = {}
+) {
   return trpc.githubPrReview.listInbox.infiniteQueryOptions(
     {},
     {
       enabled,
       staleTime: 30_000,
+      ...(options.retry === false ? { retry: false } : {}),
       getNextPageParam: lastPage => lastPage.nextCursor ?? undefined,
       maxPages: INBOX_MAX_PAGES,
     }
   );
 }
 
-export function usePrInbox(enabled: boolean) {
+export function usePrInbox(enabled: boolean, options: { retry?: boolean } = {}) {
   const trpc = useTRPC();
-  const query = useInfiniteQuery(buildPrInboxQueryOptions(trpc, enabled));
+  const query = useInfiniteQuery(buildPrInboxQueryOptions(trpc, enabled, options));
 
   const errorState = query.error ? classifyPrReviewQueryState(query.error) : null;
   // A first-page error is one where NO page has loaded yet. A failure while

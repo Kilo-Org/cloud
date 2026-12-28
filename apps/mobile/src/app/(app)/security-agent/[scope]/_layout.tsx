@@ -32,10 +32,10 @@ function SecurityAgentSceneLayout({
 
 // Mounts exactly one command observer per scope alongside a headerless Stack,
 // so it stays mounted across Dashboard/Findings/Settings navigation without
-// ever running twice for the same scope. Also the single validation point
-// for the `scope` param — every route under `[scope]/` is a descendant of
-// this layout, so rejecting a segment that cannot name a scope here blocks
-// all of them before any query/mutation runs with an invalid owner.
+// ever running twice for the same scope. This layout validates the `scope`
+// param before rendering the Stack; descendant routes separately call
+// `useSecurityAgentScope()` and render `InvalidSecurityScopeRoute` for invalid
+// scopes.
 export default function SecurityAgentScopeLayout() {
   const { scope: rawScope } = useLocalSearchParams<{ scope: string }>();
   const scope = parseSecurityScope(rawScope);

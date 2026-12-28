@@ -3,8 +3,10 @@ import { expect, it } from 'vitest';
 import { layerSeededEntropy } from '../plugins/entropy/seeded.js';
 import { fakeModel } from '../plugins/model/fake.js';
 import { layerAssembler } from '../plugins/prompt/default.js';
+import { ModelCatalog, type ModelFacts } from './catalog.js';
+import { textIn } from './prompt.js';
 import { openSession } from './run.js';
-import { catalogSaying, emptyCatalog, options, run } from './session-fixture.js';
+import { catalogSaying, emptyCatalog, options, run, runWith } from './session-fixture.js';
 
 it('raises the token ceiling for one question only', async () => {
   const { calls } = await run([{ deltas: ['x'] }], session =>
@@ -81,4 +83,33 @@ it('asks anyway when the catalog fails and the caller named a ceiling', async ()
   );
 
   expect(model.calls[0]?.maxTokens).toBe(77);
+});
+
+it('reads catalog facts live as they change after the session opens', async () => {
+  let facts: ModelFacts = { apiKinds: ['messages'] };
+  const catalog = Layer.succeed(ModelCatalog, {
+    facts: () => Effect.succeed(facts),
+  });
+  const { calls } = await runWith({
+    catalog,
+    options: { system: 'sys', model: 'm' },
+    replies: [
+      { deltas: ['answered'], usage: { inputTokens: 900, cacheReadTokens: 0 } },
+      { deltas: ['the notes'] },
+      { deltas: ['after'] },
+    ],
+    use: session =>
+      Effect.andThen(
+        Effect.flatMap(Stream.runDrain(session.ask('one')), () =>
+          Effect.sync(() => {
+            facts = { apiKinds: ['messages'], maxOutputTokens: 2048, contextWindow: 1000 };
+          })
+        ),
+        Effect.andThen(Stream.runDrain(session.ask('two')), session.history)
+      ),
+  });
+
+  expect(calls).toHaveLength(3);
+  expect(calls.map(call => call.maxTokens)).toEqual([4096, 2048, 2048]);
+  expect(calls[2]?.prompt.messages.map(textIn)[0]).toContain('Summary of the conversation');
 });

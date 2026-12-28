@@ -6,8 +6,10 @@ import {
   CLOUD_AGENT_STACK_TARGET_DENIED,
   cloudAgentAuthorityProcedureKind,
   cloudAgentAuthorityProcedures,
+  cloudAgentManagementProcedures,
   validateCloudAgentAuthorityRequest,
   type CloudAgentAuthority,
+  type CloudAgentManagementPath,
 } from '@kilocode/worker-utils/cloud-agent-authority';
 import { workspaceArtifactDownloadPathError } from '@kilocode/worker-utils/cloud-agent-workspace-artifacts';
 import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED } from './cloud-agent-authority.js';
@@ -19,30 +21,10 @@ import { requireCurrentSessionAccess, resolveCurrentSessionsAccess } from './ses
 import { canonicalOrganizationIdSchema, sameOrganizationId } from './shared/organization-id.js';
 import type { Env, ValidatedSessionAccess } from './types.js';
 
-const MANAGEMENT_PROCEDURES = {
-  listChildSessions: { base: 'listChildSessions', kind: 'query' },
-  getSession: { base: 'getSession', kind: 'query' },
-  getMessageResult: { base: 'getMessageResult', kind: 'query' },
-  getEgressAudit: { base: 'getEgressAudit', kind: 'query' },
-  interruptSession: { base: 'interruptSession', kind: 'mutation' },
-  sendMessageV2: { base: 'sendMessage', kind: 'mutation' },
-  getSessionMessagesPage: { base: 'getSessionMessagesPage', kind: 'query' },
-  getSessionToolPartDetail: { base: 'getSessionToolPartDetail', kind: 'query' },
-  getPendingInteractions: { base: 'getPendingInteractions', kind: 'query' },
-  answerQuestion: { base: 'answerQuestion', kind: 'mutation' },
-  rejectQuestion: { base: 'rejectQuestion', kind: 'mutation' },
-  listWorkspaceArtifacts: { base: 'listWorkspaceArtifacts', kind: 'query' },
-  getWorkspaceArtifactDownloadUrl: { base: 'getWorkspaceArtifactDownloadUrl', kind: 'query' },
-  cancelQueuedMessage: { base: 'cancelQueuedMessage', kind: 'mutation' },
-  createWorktreeChat: { base: 'createWorktreeChat', kind: 'mutation' },
-  syncWorktreeBranch: { base: 'syncWorktreeBranch', kind: 'mutation' },
-  restackWorktreeBranch: { base: 'restackWorktreeBranch', kind: 'mutation' },
-} as const;
-
-export type CloudAgentManagementPath = keyof typeof MANAGEMENT_PROCEDURES;
+export type { CloudAgentManagementPath };
 
 export function isCloudAgentManagementPath(path: string): path is CloudAgentManagementPath {
-  return Object.hasOwn(MANAGEMENT_PROCEDURES, path);
+  return Object.hasOwn(cloudAgentManagementProcedures, path);
 }
 
 function forbidden(message: string): TRPCError {
@@ -217,7 +199,7 @@ export async function assertCloudAgentManagementRequest(input: {
   if (!isCloudAgentManagementPath(input.path)) {
     throw forbidden('Cloud Agent authority does not permit this procedure');
   }
-  const spec = MANAGEMENT_PROCEDURES[input.path];
+  const spec = cloudAgentManagementProcedures[input.path];
   const procedure =
     input.authority.organizationId === null
       ? `cloudAgentNext.${spec.base}`

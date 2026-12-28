@@ -9,6 +9,8 @@
     "./organization-sso": "./src/organization-sso.ts",
     "./bitbucket-workspace-access-token": "./src/bitbucket-workspace-access-token.ts",
     "./git-token-assertion": "./src/git-token-assertion.ts",
+    "./git-token-rpc-auth": "./src/git-token-rpc-auth.ts",
+    "./platform-credential": "./src/platform-credential.ts",
     "./gitlab-credential": "./src/gitlab-credential.ts",
     "./slack-credential": "./src/slack-credential.ts",
     "./internal-service-token-audiences": "./src/internal-service-token-audiences.ts",
@@ -18,10 +20,12 @@
     "./ai-attribution-contracts": "./src/ai-attribution-contracts.ts",
     "./device-session-auth": "./src/device-session-auth.ts",
     "./device-session-close": "./src/device-session-close.ts",
+    "./websocket-close": "./src/websocket-close.ts",
     "./kilo-token-auth": "./src/kilo-token-auth.ts",
     "./kilo-token": "./src/kilo-token.ts",
     "./kilo-token-policy": "./src/kilo-token-policy.ts",
     "./internal-auth-observation": "./src/internal-auth-observation.ts",
+    "./user-auth-observation": "./src/user-auth-observation.ts",
     "./kilo-token-pepper": "./src/kilo-token-pepper.ts",
     "./cloud-agent-authority": "./src/cloud-agent-authority.ts",
     "./cloud-agent-attachments": "./src/cloud-agent-attachments.ts",
@@ -83,6 +87,7 @@
     "./security-remediation-policy": "./src/security-remediation-policy.ts",
     "./security-notification-policy": "./src/security-notification-policy.ts",
     "./security-severity": "./src/security-severity.ts",
+    "./security-severity-sql": "./src/security-severity-sql.ts",
     "./security-finding-audit": "./src/security-finding-audit.ts",
     "./dependabot-dismissal-target": "./src/dependabot-dismissal-target.ts",
     "./client-error": "./src/client-error.ts",
@@ -106,6 +111,7 @@
     "./github-task-lfs": "./src/github-task-lfs.ts",
     "./github-authorization": "./src/github-authorization.ts",
     "./pr-observations": "./src/pr-observations.ts",
+    "./binding-caller": "./src/binding-caller.ts",
     "./bounded-stream-reader": "./src/bounded-stream-reader.ts",
     "./postgres-scram": "./src/postgres-scram.ts",
     "./serve-favicon": "./src/serve-favicon.ts",
@@ -124,7 +130,9 @@
     "./aws-onboarding": "./src/aws-onboarding.ts",
     "./aws-onboarding-api": "./src/aws-onboarding-api.ts",
     "./aws-ec2": "./src/aws-ec2.ts",
-    "./aws-ec2-client": "./src/aws-ec2-client.ts"
+    "./aws-ec2-client": "./src/aws-ec2-client.ts",
+    "./llm-usage-record": "./src/llm-usage-record.ts",
+    "./web-internal-llm-usage": "./src/web-internal-llm-usage.ts"
   },
   "scripts": {
     "test": "vitest run",
@@ -154,6 +162,7 @@
   "devDependencies": {
     "@types/node": "catalog:",
     "@typescript/native-preview": "catalog:",
+    "@useblacksmith/vitest": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:vitest5"
   }

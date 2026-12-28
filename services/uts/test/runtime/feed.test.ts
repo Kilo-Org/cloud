@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import {
   createExecutionContext,
   runInDurableObject,
@@ -23,15 +24,22 @@ const feedBackfill = vi.hoisted(() => ({
   mode: 'real' as 'real' | 'succeed' | 'slow',
   delayMs: 0,
   entered: 0,
+  completed: 0,
 }));
 
-const feedAuth = vi.hoisted(() => ({ delayMs: 0 }));
+const feedAuth = vi.hoisted(() => ({
+  delayMs: 0,
+  verifyCalls: 0,
+  deadlines: [] as Array<{ method: string; deadlineAt: number | undefined }>,
+}));
 
 vi.mock('../../src/dos/rpc-auth', async importOriginal => {
   const actual = await importOriginal<typeof rpcAuth>();
   return {
     ...actual,
     verifyDoRpcAuth: (async (...args: Parameters<typeof actual.verifyDoRpcAuth>) => {
+      feedAuth.verifyCalls += 1;
+      feedAuth.deadlines.push({ method: args[3].method, deadlineAt: args[6] });
       if (feedAuth.delayMs > 0) {
         await new Promise(resolve => setTimeout(resolve, feedAuth.delayMs));
       }
@@ -63,17 +71,24 @@ vi.mock('../../src/revocation/store', async importOriginal => {
       if (feedBackfill.mode === 'slow') {
         feedBackfill.entered += 1;
         await new Promise(resolve => setTimeout(resolve, feedBackfill.delayMs));
+        feedBackfill.completed += 1;
         return { status: 'read' as const, entries: [], rev: 0 };
       }
       return await actual.readFeedEntries(...args);
     }) as typeof actual.readFeedEntries,
   };
 });
+import {
+  UTS_FEED_DO_CLASS,
+  feedRpcIdentity,
+  invalidateDoRpcAuthCache,
+} from '../../src/dos/rpc-auth';
 import { FeedLedger } from '../../src/feed/ledger';
 import {
   FEED_HEAD_OBJECT_CALL_DEADLINE_MS,
   FEED_HEAD_TOTAL_CALL_DEADLINE_MS,
   feedCall,
+  invalidateFeedReadsAuthCaches,
 } from '../../src/feed/reads';
 import {
   FEED_ALARM_INTERVAL_MS,
@@ -84,7 +99,8 @@ import {
   feedAlarmIntervalMs,
   type UtsFeedDO,
 } from '../../src/feed/UtsFeedDO';
-import { serializeList, serializeShards } from '../../src/revocation/entries';
+import { serializeList } from '../../src/revocation/entries';
+import { serializeShards } from '../revocation-support';
 import { feedPublisher } from '../../src/revocation/publish';
 import { DO_RPC_FIXTURE_KEY, feedAnswer, resetKeySetShards, fixtureRpcAuth } from './support';
 import { grantEntry } from './oauth-support';
@@ -103,11 +119,70 @@ afterEach(() => {
   feedBackfill.mode = 'real';
   feedBackfill.delayMs = 0;
   feedBackfill.entered = 0;
+  feedBackfill.completed = 0;
   feedAuth.delayMs = 0;
+  feedAuth.verifyCalls = 0;
+  feedAuth.deadlines.length = 0;
   vi.restoreAllMocks();
+  invalidateFeedReadsAuthCaches();
+  invalidateDoRpcAuthCache();
 });
 
 describe('feed objects', () => {
+  it('reuses a verified DO token within its acceptance bucket', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    const previous = feedStub(0);
+    const auth = fixtureRpcAuth('feed', 'publicKeys');
+    // Warm this instance's verified-token cache before restarting it so a call still reaching
+    // the old instance hits its cache, while the reloaded instance's empty cache verifies.
+    expect((await previous.publicKeys(auth)).status).toBe('ok');
+    await runInDurableObject(previous, (_instance, state) => state.abort('test cache reset')).catch(
+      () => undefined
+    );
+    const stub = feedStub(0);
+    // The restart lands asynchronously: poll sequentially until a call reaches the reloaded
+    // instance and verifies its token once. A call racing the abort can reject, so retry it.
+    const baseline = feedAuth.verifyCalls;
+    let verifiedAfterRestart = false;
+    for (let attempt = 0; attempt < 100 && !verifiedAfterRestart; attempt += 1) {
+      try {
+        const result = await stub.publicKeys(auth);
+        verifiedAfterRestart = result.status === 'ok' && feedAuth.verifyCalls > baseline;
+      } catch {
+        // A call racing the restart can fail; retry on the next poll.
+      }
+      if (!verifiedAfterRestart) await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    expect(verifiedAfterRestart).toBe(true);
+    const before = feedAuth.verifyCalls;
+    expect((await stub.publicKeys(auth)).status).toBe('ok');
+    expect(feedAuth.verifyCalls).toBe(before);
+    expect((await stub.publicKeys(auth)).status).toBe('ok');
+    expect(feedAuth.verifyCalls).toBe(before);
+  });
+
+  it('forwards caller deadlines into RPC auth verification for head, list, and lists', async () => {
+    const deadlineToken = (method: string) => {
+      const bucket = Math.floor(Date.now() / 30_000) - 1;
+      const tag = createHmac('sha384', DO_RPC_FIXTURE_KEY)
+        .update(`v2\n${UTS_FEED_DO_CLASS}\n${method}\n${feedRpcIdentity(config, 0)}\n${bucket}`)
+        .digest('base64url');
+      return `v2.${tag}`;
+    };
+    let deadlineAt = 0;
+    await runInDurableObject(feedStub(0), async (instance: UtsFeedDO) => {
+      deadlineAt = Date.now() + 950;
+      await instance.head({ deadlineAt }, deadlineToken('head'));
+      await instance.list('A'.repeat(43), deadlineToken('list'), deadlineAt);
+      await instance.lists(['A'.repeat(43)], deadlineToken('lists'), deadlineAt);
+    });
+    expect(feedAuth.deadlines).toEqual([
+      { method: 'head', deadlineAt },
+      { method: 'list', deadlineAt },
+      { method: 'lists', deadlineAt },
+    ]);
+  });
+
   it('publish two keys each under their own feed kid, kept across a restart', async () => {
     for (const feed of [0, 1]) {
       const first = await feedStub(feed).publicKeys(fixtureRpcAuth('feed', 'publicKeys', feed));
@@ -303,6 +378,30 @@ describe('feed objects', () => {
         expect(await state.storage.getAlarm()).toBe(wanted);
       } finally {
         fail.mockRestore();
+        backfill.mockRestore();
+        await state.storage.setAlarm(Date.now() + FEED_ALARM_INTERVAL_MS);
+      }
+    });
+  });
+
+  it('overwrites a stale past alarm when publish schedules an expedited backfill', async () => {
+    await runInDurableObject(feedStub(1), async (instance, state) => {
+      const wanted = Date.now() + 10_000;
+      const stalePast = Date.now() - 10 * 60 * 1000;
+      const backfill = vi.spyOn(FeedLedger.prototype, 'backfillWantedAt').mockReturnValue(wanted);
+      const getAlarmSpy = vi.spyOn(state.storage, 'getAlarm').mockResolvedValueOnce(stalePast);
+      const setAlarmSpy = vi.spyOn(state.storage, 'setAlarm').mockResolvedValue(undefined);
+      try {
+        expect(
+          await instance.publish([grantEntry()], fixtureRpcAuth('feed', 'publish', 1))
+        ).toEqual({
+          status: 'stored',
+          vouching: false,
+        });
+        expect(setAlarmSpy).toHaveBeenCalledWith(wanted);
+      } finally {
+        setAlarmSpy.mockRestore();
+        getAlarmSpy.mockRestore();
         backfill.mockRestore();
         await state.storage.setAlarm(Date.now() + FEED_ALARM_INTERVAL_MS);
       }
@@ -543,7 +642,7 @@ describe('FeedReads call budget', () => {
     const ctx = createExecutionContext();
     const startedAt = Date.now();
     const answer = await headCall(ctx, 400, async (_stub, auth) => {
-      expect(auth).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      expect(auth).toMatch(/^v2\.[A-Za-z0-9_-]{64}$/);
       await sleep(100);
       return head();
     });
@@ -620,6 +719,7 @@ describe('feed object startup', () => {
     feedBackfill.mode = options.mode;
     feedBackfill.delayMs = options.delayMs ?? 0;
     feedBackfill.entered = 0;
+    feedBackfill.completed = 0;
     await runInDurableObject(stub, (_instance, state) => state.abort('test restart')).catch(
       () => undefined
     );
@@ -698,6 +798,23 @@ describe('feed object startup', () => {
     const logged = errors.mock.calls.map(call => String(call[0])).join('\n');
     expect(logged).toContain('"event":"uts_feed.head.startup_wait_timed_out"');
     await new Promise(resolve => setTimeout(resolve, feedBackfill.delayMs - elapsed + 100));
+  });
+
+  it('stops the head startup wait at a caller deadline before the backfill budget', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await restartFeed({ mode: 'slow', delayMs: HEAD_BACKFILL_WAIT_MS + 400 });
+    const startedAt = Date.now();
+    const answer = await feedStub(0).head(
+      { deadlineAt: startedAt + 150 },
+      fixtureRpcAuth('feed', 'head')
+    );
+    const elapsed = Date.now() - startedAt;
+    expect(answer).toEqual({ status: 'unavailable' });
+    expect(elapsed).toBeGreaterThanOrEqual(50);
+    expect(elapsed).toBeLessThan(HEAD_BACKFILL_WAIT_MS - 100);
+    const logged = errors.mock.calls.map(call => String(call[0])).join('\n');
+    expect(logged).toContain('"event":"uts_feed.head.startup_wait_timed_out"');
+    await vi.waitFor(() => expect(feedBackfill.completed).toBeGreaterThan(0), { timeout: 5000 });
   });
 
   it('returns unavailable through FeedReads when the first backfill exceeds the head budget', async () => {

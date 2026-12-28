@@ -1,6 +1,6 @@
 import 'server-only';
 import { createHash } from 'node:crypto';
-import { and, desc, eq, gt, gte, inArray, isNull, lt, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, gte, inArray, isNull, sql } from 'drizzle-orm';
 import {
   passkey_credentials,
   session_step_up_challenges,
@@ -300,6 +300,11 @@ export async function deleteStepUpRowsForUser(
     .where(eq(session_step_up_challenges.kilo_user_id, userId));
 }
 
+/** Rows one expired step-up delete statement removes at most. */
+export const STEP_UP_CLEANUP_BATCH_SIZE = 1_000;
+/** Delete statements one expired step-up cleanup run issues at most per table. */
+export const STEP_UP_CLEANUP_MAX_BATCHES = 10;
+
 /**
  * Delete challenges and proofs one day past expiry. A row past expiry can no
  * longer authorize anything; the extra day keeps a recent refusal explainable
@@ -310,15 +315,39 @@ export async function cleanupExpiredSessionStepUpRows(
 ): Promise<{ challenges: number; proofs: number }> {
   const cutoff = new Date(now.getTime() - STEP_UP_RETENTION_AFTER_EXPIRY_MS).toISOString();
 
-  const challenges = await db
-    .delete(session_step_up_challenges)
-    .where(lt(session_step_up_challenges.expires_at, cutoff))
-    .returning({ id: session_step_up_challenges.id });
+  let challenges = 0;
+  for (let batch = 0; batch < STEP_UP_CLEANUP_MAX_BATCHES; batch += 1) {
+    const result = await db.execute(sql`
+      DELETE FROM ${session_step_up_challenges}
+      WHERE id = ANY (ARRAY(
+        SELECT id FROM ${session_step_up_challenges}
+        WHERE expires_at < ${cutoff}::timestamptz
+        ORDER BY expires_at ASC
+        LIMIT ${STEP_UP_CLEANUP_BATCH_SIZE}
+        FOR UPDATE SKIP LOCKED
+      ))
+    `);
+    const batchDeleted = result.rowCount ?? 0;
+    challenges += batchDeleted;
+    if (batchDeleted < STEP_UP_CLEANUP_BATCH_SIZE) break;
+  }
 
-  const proofs = await db
-    .delete(session_step_up_proofs)
-    .where(lt(session_step_up_proofs.expires_at, cutoff))
-    .returning({ id: session_step_up_proofs.id });
+  let proofs = 0;
+  for (let batch = 0; batch < STEP_UP_CLEANUP_MAX_BATCHES; batch += 1) {
+    const result = await db.execute(sql`
+      DELETE FROM ${session_step_up_proofs}
+      WHERE id = ANY (ARRAY(
+        SELECT id FROM ${session_step_up_proofs}
+        WHERE expires_at < ${cutoff}::timestamptz
+        ORDER BY expires_at ASC
+        LIMIT ${STEP_UP_CLEANUP_BATCH_SIZE}
+        FOR UPDATE SKIP LOCKED
+      ))
+    `);
+    const batchDeleted = result.rowCount ?? 0;
+    proofs += batchDeleted;
+    if (batchDeleted < STEP_UP_CLEANUP_BATCH_SIZE) break;
+  }
 
-  return { challenges: challenges.length, proofs: proofs.length };
+  return { challenges, proofs };
 }

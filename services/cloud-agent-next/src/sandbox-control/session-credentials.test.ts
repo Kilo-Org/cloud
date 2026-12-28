@@ -1,8 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
+import { GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE } from '@kilocode/worker-utils/github-authorization';
 import { CURRENT_CAPABILITY_PREFIX } from '@kilocode/worker-utils/scm-capability-contract';
 import { BITBUCKET_REVIEW_TARGET_ENV } from '../shared/bitbucket-review-target.js';
+import { controlPlaneCredentialSourceSchema } from '../shared/control-plane-protocol.js';
 import {
+  credentialSourceFromMetadata,
   grantGitSigning,
+  hasRuntimeCredentialProxy,
   prepareCredentialGrant,
   refreshScmCapability,
   sessionCredentialsPayloadFromGrant,
@@ -88,6 +92,88 @@ describe('contained runtime organization projection', () => {
         source: { ...input.source, kiloSessionId: 'ses_bbbbbbbbbbbbbbbbbbbbbb' },
       })
     ).rejects.toThrow();
+  });
+
+  it('propagates botRuntime from metadata through grant preparation without a legacy runtimeAuthorization claim', async () => {
+    // UTS bot runtime lease JWT: workflow_grant + workflow_root, no legacy runtimeAuthorization claim.
+    const botLeaseToken =
+      'eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.' +
+      Buffer.from(
+        JSON.stringify({
+          workflow_grant: true,
+          workflow_root: '11111111-1111-4111-8111-111111111111',
+          sid: '22222222-2222-4222-8222-222222222222',
+          sub: 'user-1',
+          aud: 'kilo-gateway',
+          scope: 'kilo-gateway:inference',
+        })
+      ).toString('base64url') +
+      '.sig';
+    const source = credentialSourceFromMetadata({
+      metadataSchemaVersion: 2,
+      identity: { sessionId, userId: 'user-1', createdOnPlatform: 'slack' },
+      auth: { kilocodeToken: botLeaseToken, kiloSessionId, botRuntime: true },
+      repository: { type: 'git', url: 'https://gitlab.com/hidayahos/hidayahos.gitlab.io.git' },
+      lifecycle: { version: 1, timestamp: 1_000 },
+    });
+
+    expect(source.runtimeCredentialKind).toBe('bot-runtime');
+    expect(source.kiloToken).toBe(botLeaseToken);
+    expect(controlPlaneCredentialSourceSchema.safeParse(source).success).toBe(true);
+    expect(
+      controlPlaneCredentialSourceSchema.safeParse({
+        userId: 'user-1',
+        kiloSessionId,
+        runtimeCredentialKind: 'bot-runtime',
+      }).success
+    ).toBe(false);
+
+    const diagnostic = createGrantDiagnostic();
+    const input = { ...localPreparation(), source };
+    const { grant, payload } = await prepareCredentialGrant(input, diagnostic);
+
+    expect(diagnostic.snapshot().tokenClass).toBe('runtime_authorized');
+    expect(grant.kilo.runtimeCredentialKind).toBe('bot-runtime');
+    expect(grant.kilo.token).toBe(botLeaseToken);
+    expect(hasRuntimeCredentialProxy(grant)).toBe(true);
+    expect(payload.kilo.token).toBe(grant.kilo.alias);
+    expect(JSON.stringify(payload)).not.toContain(botLeaseToken);
+
+    const credentialsPayload = sessionCredentialsPayloadFromGrant(grant, sessionId);
+    expect(credentialsPayload.kilo.token).toBe(grant.kilo.alias);
+    expect(JSON.stringify(credentialsPayload)).not.toContain(botLeaseToken);
+
+    const siblingDiagnostic = createGrantDiagnostic();
+    await expect(
+      prepareCredentialGrant(
+        {
+          ...input,
+          existing: grant,
+          sessionId: 'workspace_22222222-2222-4222-8222-222222222222',
+          source: { ...source, kiloSessionId: 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb' },
+        },
+        siblingDiagnostic
+      )
+    ).rejects.toThrow();
+    expect(siblingDiagnostic.snapshot()).toMatchObject({
+      grantPhase: 'compatibility',
+      grantFailureReason: 'existing_grant_mismatch',
+    });
+  });
+
+  it('refuses metadata that combines uts-inference with botRuntime', () => {
+    expect(() =>
+      credentialSourceFromMetadata({
+        metadataSchemaVersion: 2,
+        identity: { sessionId, userId: 'user-1' },
+        auth: {
+          kiloSessionId,
+          runtimeCredentialKind: 'uts-inference',
+          botRuntime: true,
+        },
+        lifecycle: { version: 1, timestamp: 1_000 },
+      })
+    ).toThrow();
   });
 });
 
@@ -614,7 +700,11 @@ describe('hosted multi-repository grants', () => {
     }
   });
 
-  it.each(['access_denied', 'repository_unavailable'] as const)(
+  it.each([
+    'access_denied',
+    'repository_unavailable',
+    GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE,
+  ] as const)(
     'preserves the hosted authorization failure reason %s in diagnostics',
     async reason => {
       const { input, resolve } = hostedPreparation();

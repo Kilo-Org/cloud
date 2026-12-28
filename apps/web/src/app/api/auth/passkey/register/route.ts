@@ -46,7 +46,12 @@ import {
   authAuditRequestFromHeaders,
   type AuthAuditAttempt,
 } from '@/lib/auth/auth-audit';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { scheduleSecurityNotice, securityNoticeRequestFromHeaders } from '@/lib/security-notices';
+import { PASSKEY_MANAGEMENT_ERROR_CODES } from '@kilocode/app-shared/auth';
+import { PASSKEY_STEP_UP_ERROR_CODES } from '@kilocode/web-shared/lib/auth/passkey-step-up-error-codes';
+
+const MAX_REGISTER_BODY_BYTES = 64 * 1024;
 
 /**
  * Vercel Firewall rate-limit rule applied to `{ action: 'send_code' }` and
@@ -217,12 +222,28 @@ async function recordAdminPasskeyEnrollment(params: {
       }
     );
   } catch (error) {
-    captureException(error, { tags: { source: 'admin_passkey_enrollment_audit' } });
+    captureException(new Error('Admin passkey enrollment audit failed'), {
+      tags: { source: 'admin_passkey_enrollment_audit' },
+      extra: safeFailureMetadata(error),
+    });
   }
 }
 
 function managementAuthorizationInvalid(): NextResponse {
-  return NextResponse.json({ error: 'PASSKEY_MANAGEMENT_AUTHORIZATION_INVALID' }, { status: 401 });
+  return NextResponse.json(
+    { error: PASSKEY_STEP_UP_ERROR_CODES.passkeyManagementAuthorizationInvalid },
+    { status: 401 }
+  );
+}
+
+/** Names the known account an authorization refusal is about on its audit row. */
+function recordRefusedAccount(
+  attempt: AuthAuditAttempt,
+  account: { id: string; email: string | null } | undefined
+): void {
+  if (account === undefined) return;
+  attempt.userId = account.id;
+  attempt.email = account.email;
 }
 
 /**
@@ -243,6 +264,7 @@ async function handleNativeRegistration(
     uts: { scope: KILO_API_UTS_SCOPES.accountSecurityWrite, requiresSession: true },
   });
   if (auth.authFailedResponse) {
+    recordRefusedAccount(attempt, auth.refusedAccount);
     return auth.authFailedResponse;
   }
   attempt.userId = auth.user?.id ?? null;
@@ -251,11 +273,22 @@ async function handleNativeRegistration(
   }
   const binding = passkeyManagementBindingOf(auth);
   if (binding === null) {
-    return NextResponse.json({ error: 'PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED' }, { status: 403 });
+    return NextResponse.json(
+      { error: PASSKEY_MANAGEMENT_ERROR_CODES.deviceUnsupported },
+      { status: 403 }
+    );
   }
   const { user } = auth;
 
-  const body = await request.json().catch(() => undefined);
+  let body: unknown;
+  try {
+    body = await readBoundedJson(request, MAX_REGISTER_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof BoundedJsonTooLargeError) {
+      return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+    }
+    throw error;
+  }
   const parsed = nativeRequestSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 });
@@ -264,7 +297,7 @@ async function handleNativeRegistration(
   attempt.metadata = { step: input.action };
   const authorization = input.managementAuthorization?.trim();
   if (!authorization) {
-    return NextResponse.json({ error: 'PASSKEY_MANAGEMENT_REQUIRED' }, { status: 403 });
+    return NextResponse.json({ error: PASSKEY_MANAGEMENT_ERROR_CODES.required }, { status: 403 });
   }
   const grant = {
     token: authorization,
@@ -379,17 +412,27 @@ async function registerPasskey(request: NextRequest, attempt: AuthAuditAttempt):
   const {
     user,
     authFailedResponse,
+    refusedAccount,
     webSessionId,
     webSessionPepper,
     authenticatedAt,
     authTimeFromStepUp,
   } = await getUserFromSessionForCredentialIssuance();
   if (authFailedResponse) {
+    recordRefusedAccount(attempt, refusedAccount);
     return authFailedResponse;
   }
   attempt.userId = user.id;
 
-  const body = await request.json().catch(() => undefined);
+  let body: unknown;
+  try {
+    body = await readBoundedJson(request, MAX_REGISTER_BODY_BYTES);
+  } catch (error) {
+    if (error instanceof BoundedJsonTooLargeError) {
+      return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+    }
+    throw error;
+  }
   const parsed = requestSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 });
@@ -505,6 +548,33 @@ function emailCodeRefused(refusal: PasskeyEnrollmentCodeRefusal): NextResponse {
   }
 }
 
+const safeErrorIdentifierSchema = z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/);
+const safeHttpStatusSchema = z.number().int().min(100).max(599);
+
+function safeFailureMetadata(error: unknown): {
+  errorName: string;
+  errorCode?: string;
+  statusCode?: number;
+} {
+  const errorName =
+    error instanceof Error && safeErrorIdentifierSchema.safeParse(error.name).success
+      ? error.name
+      : 'Error';
+  if (typeof error !== 'object' || error === null) {
+    return { errorName };
+  }
+  const rawCode = 'code' in error ? error.code : undefined;
+  const rawStatus =
+    'statusCode' in error ? error.statusCode : 'status' in error ? error.status : undefined;
+  const parsedCode = safeErrorIdentifierSchema.safeParse(rawCode);
+  const parsedStatus = safeHttpStatusSchema.safeParse(rawStatus);
+  return {
+    errorName,
+    ...(parsedCode.success ? { errorCode: parsedCode.data } : {}),
+    ...(parsedStatus.success ? { statusCode: parsedStatus.data } : {}),
+  };
+}
+
 /**
  * Emails a new code to the account's address. A code whose email was
  * definitely not sent is deleted. A code whose send threw is expired but kept,
@@ -528,7 +598,10 @@ async function sendEnrollmentCode(
     code: created.code,
     expiresInMinutes: PASSKEY_ENROLLMENT_CODE_EXPIRY_MINUTES,
   }).catch((error: unknown) => {
-    captureException(error, { tags: { source: 'passkey_enrollment_code_email' } });
+    captureException(new Error('Passkey enrollment code email delivery failed'), {
+      tags: { source: 'passkey_enrollment_code_email', phase: 'send' },
+      extra: safeFailureMetadata(error),
+    });
     return { sent: false, reason: 'send_threw' } as const;
   });
 
@@ -540,7 +613,10 @@ async function sendEnrollmentCode(
         await deletePasskeyEnrollmentCode(created.emailCodeId);
       }
     } catch (error) {
-      captureException(error, { tags: { source: 'passkey_enrollment_code_email' } });
+      captureException(new Error('Passkey enrollment code cleanup failed'), {
+        tags: { source: 'passkey_enrollment_code_email', phase: 'cleanup' },
+        extra: safeFailureMetadata(error),
+      });
     }
     return NextResponse.json({ error: 'EMAIL_DELIVERY_FAILED' }, { status: 502 });
   }

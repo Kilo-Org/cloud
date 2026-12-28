@@ -1,4 +1,3 @@
-import * as SecureStore from '@/lib/auth/secure-store';
 import { Platform } from 'react-native';
 
 import {
@@ -10,8 +9,8 @@ import { clearActivityKitDeniedIfAvailable, getActivityKitDenied } from '@/glanc
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { getTerminalBlankEpoch } from '@/lib/glanceable/cleanup';
 import { getLastGlanceableSnapshot, getLocalScopeKey } from '@/lib/glanceable/persist';
+import { readSignedInScope } from '@/lib/glanceable/scope';
 import { forEachSink } from '@/lib/glanceable/sink-registry';
-import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
 /**
  * Recover a once-denied ActivityKit surface after verifying the stored identity
@@ -49,23 +48,18 @@ async function replayVerifiedSnapshot(admit: () => boolean): Promise<void> {
   if (snapshot === null || snapshot.scopeKey !== scopeKey) {
     return;
   }
-  let userId: string | null = null;
-  let organizationId: string | null = null;
-  try {
-    [userId, organizationId] = await Promise.all([
-      SecureStore.getItemAsync(ACTIVE_USER_ID_KEY),
-      SecureStore.getItemAsync(ORGANIZATION_STORAGE_KEY),
-    ]);
-  } catch {
-    // A failed organization read must not be treated as the personal scope.
+  const scope = await readSignedInScope().catch(() => null);
+  // An unreadable or unconfirmed keychain must replay nothing, and an absent
+  // or blank account owns no scope.
+  if (scope?.status !== 'known' || scope.userId.trim().length === 0) {
     return;
   }
+  const { userId, organizationId } = scope;
   if (
     currentAuthEpoch() !== authEpoch ||
     getTerminalBlankEpoch() !== blankEpoch ||
     getLocalScopeKey() !== scopeKey ||
     getLastGlanceableSnapshot() !== snapshot ||
-    userId === null ||
     buildOpaqueScopeKey({ userId, organizationId }) !== scopeKey ||
     !admit()
   ) {

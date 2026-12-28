@@ -8,6 +8,7 @@ import {
   organization_audit_logs,
 } from '@kilocode/db/schema';
 import { and, eq, inArray } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import type { Organization, User } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -17,6 +18,9 @@ import {
   type AdminAccessEvent,
 } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import { rootRouter } from '@/routers/root-router';
+import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import {
   ALLOWED_ADMIN_ADDRESS,
   OFF_NETWORK_ADDRESS,
@@ -54,6 +58,17 @@ const milvusDeletes = () =>
   jest.requireMock<{ __milvusDeletes: MilvusDelete[] }>('@/lib/code-indexing/milvus')
     .__milvusDeletes;
 
+const createRootCaller = createCallerFactory(rootRouter);
+
+/** Test-only caller bound to a real user row and a legacy signed organization claim. */
+async function createSignedCallerForUser(userId: string, signedOrganizationId: string) {
+  const user = await findUserById(userId);
+  if (!user) {
+    throw new Error(`Test user not found: ${userId}`);
+  }
+  return createRootCaller({ user, signedOrganizationId });
+}
+
 const CUTOFF = new Date('2026-01-01T00:00:00.000Z');
 const OLD = '2025-12-01T00:00:00.000Z';
 const RECENT = '2026-06-01T00:00:00.000Z';
@@ -88,6 +103,7 @@ async function manifestFiles(organizationId: string): Promise<string[]> {
 describe('code index delete authorization', () => {
   let owner: User;
   let member: User;
+  let orgAdmin: User;
   let admin: User;
   let organization: Organization;
   let otherOrganization: Organization;
@@ -102,6 +118,10 @@ describe('code index delete authorization', () => {
       id: randomUUID(),
       google_user_email: `code-index-member-${suffix}@example.com`,
     });
+    orgAdmin = await insertTestUser({
+      id: randomUUID(),
+      google_user_email: `code-index-org-admin-${suffix}@example.com`,
+    });
     admin = await insertTestUser({
       id: randomUUID(),
       google_user_email: `code-index-admin-${suffix}@example.com`,
@@ -111,6 +131,7 @@ describe('code index delete authorization', () => {
     organization = await createTestOrganization(`Code Index Org ${suffix}`, owner.id, 0);
     otherOrganization = await createTestOrganization(`Code Index Other ${suffix}`, owner.id, 0);
     await addUserToOrganization(organization.id, member.id, 'member');
+    await addUserToOrganization(organization.id, orgAdmin.id, 'admin');
   });
 
   function auditRows(actorId: string) {
@@ -129,7 +150,14 @@ describe('code index delete authorization', () => {
     milvusDeletes().length = 0;
     await db
       .delete(admin_action_audit_logs)
-      .where(inArray(admin_action_audit_logs.actor_id, [owner.id, member.id, admin.id]));
+      .where(
+        inArray(admin_action_audit_logs.actor_id, [owner.id, member.id, orgAdmin.id, admin.id])
+      );
+    await db
+      .delete(organization_audit_logs)
+      .where(
+        inArray(organization_audit_logs.organization_id, [organization.id, otherOrganization.id])
+      );
     await db
       .delete(code_indexing_manifest)
       .where(
@@ -161,6 +189,7 @@ describe('code index delete authorization', () => {
     { filePaths: ['src/old.ts'] },
     { gitBranch: 'main' },
     { gitBranch: 'main', filePaths: [] },
+    { gitBranch: '   ', filePaths: ['src/old.ts'] },
   ])('refuses a member bulk delete with filters %j', async filters => {
     await insertManifestRow({
       organizationId: organization.id,
@@ -181,7 +210,126 @@ describe('code index delete authorization', () => {
 
     expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
     expect(milvusDeletes()).toHaveLength(0);
+    await expect(
+      db
+        .select()
+        .from(organization_audit_logs)
+        .where(
+          and(
+            eq(organization_audit_logs.organization_id, organization.id),
+            eq(organization_audit_logs.action, 'organization.code_index.delete')
+          )
+        )
+    ).resolves.toHaveLength(0);
   });
+
+  test('refuses a member delete whose filePaths exceed the member limit', async () => {
+    await insertManifestRow({
+      organizationId: organization.id,
+      kiloUserId: owner.id,
+      projectId: 'acme/app',
+      filePath: 'src/old.ts',
+      createdAt: OLD,
+    });
+    const filePaths = [
+      'src/old.ts',
+      ...Array.from({ length: 20 }, (_, index) => `src/file-${index}.ts`),
+    ];
+
+    const caller = await createCallerForUser(member.id);
+    await expect(
+      caller.codeIndexing.delete({
+        organizationId: organization.id,
+        projectId: 'acme/app',
+        gitBranch: 'main',
+        filePaths,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
+    expect(milvusDeletes()).toHaveLength(0);
+    await expect(
+      db
+        .select()
+        .from(organization_audit_logs)
+        .where(
+          and(
+            eq(organization_audit_logs.organization_id, organization.id),
+            eq(organization_audit_logs.action, 'organization.code_index.delete')
+          )
+        )
+    ).resolves.toHaveLength(0);
+  });
+
+  test('rejects filePaths beyond the hard delete cap', async () => {
+    const caller = await createCallerForUser(owner.id);
+    const filePaths = Array.from({ length: 1001 }, (_, index) => `src/file-${index}.ts`);
+
+    await expect(
+      caller.codeIndexing.delete({
+        organizationId: organization.id,
+        projectId: 'acme/app',
+        gitBranch: 'main',
+        filePaths,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  test.each([
+    ['owner', () => owner],
+    ['organization admin', () => orgAdmin],
+  ])(
+    'lets an %s delete more than the member filePaths limit with an audit log',
+    async (_label, actor) => {
+      const actorUser = actor();
+      await insertManifestRow({
+        organizationId: organization.id,
+        kiloUserId: owner.id,
+        projectId: 'acme/large',
+        filePath: 'src/large.ts',
+        createdAt: OLD,
+      });
+      const filePaths = [
+        'src/large.ts',
+        ...Array.from({ length: 20 }, (_, index) => `src/file-${index}.ts`),
+      ];
+
+      const caller = await createCallerForUser(actorUser.id);
+      await expect(
+        caller.codeIndexing.delete({
+          organizationId: organization.id,
+          projectId: 'acme/large',
+          gitBranch: 'main',
+          filePaths,
+        })
+      ).resolves.toEqual({ success: true, deletedFiles: 1 });
+
+      expect(await manifestFiles(organization.id)).toEqual([]);
+      await expect(
+        db
+          .select({
+            actorId: organization_audit_logs.actor_id,
+            details: organization_audit_logs.details,
+          })
+          .from(organization_audit_logs)
+          .where(
+            and(
+              eq(organization_audit_logs.organization_id, organization.id),
+              eq(organization_audit_logs.action, 'organization.code_index.delete')
+            )
+          )
+      ).resolves.toEqual([
+        {
+          actorId: actorUser.id,
+          details: {
+            id: 'codeIndex.deleteRequested',
+            projectId: 'acme/large',
+            gitBranch: 'main',
+          },
+        },
+      ]);
+    }
+  );
 
   test('lets an owner delete a whole project, auditing it and returning the actual row count', async () => {
     for (const [projectId, filePath] of [
@@ -474,6 +622,99 @@ describe('code index delete authorization', () => {
     expect(milvusDeletes()).toHaveLength(0);
   });
 
+  test('refuses a legacy organization-scoped credential when organizationId is omitted or null', async () => {
+    const caller = await createSignedCallerForUser(member.id, organization.id);
+    const refusal = {
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    };
+
+    await expect(
+      caller.codeIndexing.deleteBeforeDate({ beforeDate: CUTOFF })
+    ).rejects.toMatchObject(refusal);
+    await expect(
+      caller.codeIndexing.deleteBeforeDate({ organizationId: null, beforeDate: CUTOFF })
+    ).rejects.toMatchObject(refusal);
+  });
+
+  test('never falls through to the personal code index for a legacy organization-scoped credential', async () => {
+    await insertTestUser({
+      id: ALLOWLISTED_USER_ID,
+      google_user_email: `code-index-signed-allowlisted-${randomUUID().slice(0, 8)}@example.com`,
+    });
+    await insertManifestRow({
+      organizationId: ALLOWLISTED_USER_ID,
+      kiloUserId: ALLOWLISTED_USER_ID,
+      projectId: 'me/local',
+      filePath: 'src/personal.ts',
+      createdAt: OLD,
+    });
+
+    try {
+      const caller = await createSignedCallerForUser(ALLOWLISTED_USER_ID, organization.id);
+      await expect(
+        caller.codeIndexing.deleteBeforeDate({ beforeDate: CUTOFF })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+      expect(await manifestFiles(ALLOWLISTED_USER_ID)).toEqual(['src/personal.ts']);
+      expect(milvusDeletes()).toHaveLength(0);
+    } finally {
+      await db
+        .delete(code_indexing_manifest)
+        .where(eq(code_indexing_manifest.organization_id, ALLOWLISTED_USER_ID));
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, ALLOWLISTED_USER_ID));
+    }
+  });
+
+  test('refuses a legacy organization-scoped credential naming another organization before membership lookup', async () => {
+    await insertManifestRow({
+      organizationId: otherOrganization.id,
+      kiloUserId: owner.id,
+      projectId: 'acme/other',
+      filePath: 'src/other.ts',
+      createdAt: OLD,
+    });
+
+    const caller = await createSignedCallerForUser(member.id, organization.id);
+    await expect(
+      caller.codeIndexing.delete({
+        organizationId: otherOrganization.id,
+        projectId: 'acme/other',
+        filePaths: ['src/other.ts'],
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+
+    expect(await manifestFiles(otherOrganization.id)).toEqual(['src/other.ts']);
+    expect(milvusDeletes()).toHaveLength(0);
+  });
+
+  test('keeps a matching legacy organization-scoped credential working case-insensitively', async () => {
+    await insertManifestRow({
+      organizationId: organization.id,
+      kiloUserId: owner.id,
+      projectId: 'acme/app',
+      filePath: 'src/case.ts',
+      createdAt: OLD,
+    });
+
+    const caller = await createSignedCallerForUser(member.id, organization.id.toUpperCase());
+    await expect(
+      caller.codeIndexing.delete({
+        organizationId: organization.id,
+        projectId: 'acme/app',
+        gitBranch: 'main',
+        filePaths: ['src/case.ts'],
+      })
+    ).resolves.toEqual({ success: true, deletedFiles: 1 });
+
+    expect(await manifestFiles(organization.id)).toEqual([]);
+  });
+
   test('keeps per-file deletes available to organization members', async () => {
     await insertManifestRow({
       organizationId: organization.id,
@@ -670,5 +911,186 @@ describe('codeIndexing overrideUser staff reads', () => {
       setAdminAccessSinkForTest(null);
     }
     expect(events.filter(event => event.kind === 'kilo_admin_elevation')).toEqual([]);
+  });
+});
+
+describe('codeIndexing getOrganizationStats aggregation', () => {
+  let owner: User;
+  let organization: Organization;
+  let otherOrganization: Organization;
+  let zeroOrganization: Organization;
+  let emptyOrganization: Organization;
+
+  const MID = '2026-03-01T00:00:00.000Z';
+
+  beforeAll(async () => {
+    const suffix = randomUUID().slice(0, 8);
+    owner = await insertTestUser({
+      id: randomUUID(),
+      google_user_email: `code-index-stats-owner-${suffix}@example.com`,
+    });
+    organization = await createTestOrganization(`Code Index Stats ${suffix}`, owner.id, 0);
+    otherOrganization = await createTestOrganization(`Code Index Other ${suffix}`, owner.id, 0);
+    zeroOrganization = await createTestOrganization(`Code Index Zero ${suffix}`, owner.id, 0);
+    emptyOrganization = await createTestOrganization(`Code Index Empty ${suffix}`, owner.id, 0);
+
+    await db.insert(code_indexing_manifest).values([
+      {
+        organization_id: organization.id,
+        kilo_user_id: null,
+        project_id: 'acme/app',
+        git_branch: 'main',
+        file_hash: randomUUID(),
+        file_path: 'src/a.ts',
+        chunk_count: 4,
+        created_at: OLD,
+      },
+      {
+        organization_id: organization.id,
+        kilo_user_id: null,
+        project_id: 'acme/app',
+        git_branch: 'main',
+        file_hash: randomUUID(),
+        file_path: 'src/shared.ts',
+        chunk_count: 2,
+        created_at: OLD,
+      },
+      {
+        organization_id: organization.id,
+        kilo_user_id: null,
+        project_id: 'acme/app',
+        git_branch: 'dev',
+        file_hash: randomUUID(),
+        file_path: 'src/shared.ts',
+        chunk_count: 6,
+        created_at: RECENT,
+      },
+      {
+        organization_id: organization.id,
+        kilo_user_id: null,
+        project_id: 'acme/app',
+        git_branch: 'dev',
+        file_hash: randomUUID(),
+        file_path: 'src/b.ts',
+        chunk_count: 3,
+        created_at: RECENT,
+      },
+      {
+        organization_id: organization.id,
+        kilo_user_id: null,
+        project_id: 'acme/lib',
+        git_branch: 'main',
+        file_hash: randomUUID(),
+        file_path: 'src/x.ts',
+        chunk_count: 5,
+        created_at: MID,
+      },
+      {
+        organization_id: otherOrganization.id,
+        kilo_user_id: null,
+        project_id: 'other/app',
+        git_branch: 'main',
+        file_hash: randomUUID(),
+        file_path: 'src/other.ts',
+        chunk_count: 100,
+        created_at: RECENT,
+      },
+      {
+        organization_id: zeroOrganization.id,
+        kilo_user_id: null,
+        project_id: 'zero/app',
+        git_branch: 'main',
+        file_hash: randomUUID(),
+        file_path: 'src/empty.ts',
+        chunk_count: 0,
+        created_at: OLD,
+      },
+    ]);
+  });
+
+  afterAll(async () => {
+    await db
+      .delete(code_indexing_manifest)
+      .where(
+        inArray(code_indexing_manifest.organization_id, [
+          organization.id,
+          otherOrganization.id,
+          zeroOrganization.id,
+          emptyOrganization.id,
+        ])
+      );
+  });
+
+  test('aggregates project file counts across branches in a single manifest scan', async () => {
+    const caller = await createSessionCallerForUser(owner.id);
+    const executeSpy = jest.spyOn(db, 'execute');
+    let stats: Awaited<ReturnType<typeof caller.codeIndexing.getOrganizationStats>>;
+    try {
+      stats = await caller.codeIndexing.getOrganizationStats({ organizationId: organization.id });
+      expect(executeSpy).toHaveBeenCalledTimes(1);
+      const queryText = new PgDialect().sqlToQuery(
+        executeSpy.mock.calls[0]![0] as Parameters<PgDialect['sqlToQuery']>[0]
+      ).sql;
+      expect(queryText.match(/code_indexing_manifest/g) ?? []).toHaveLength(1);
+      expect(queryText).toContain('GROUPING SETS');
+      expect(queryText).not.toContain('org_total');
+    } finally {
+      executeSpy.mockRestore();
+    }
+
+    expect(stats).toHaveLength(2);
+    expect(stats[0]).toMatchObject({
+      project_id: 'acme/app',
+      chunk_count: 15,
+      file_count: 3,
+      percentage_of_org: 75,
+      size_kb: 22.5,
+    });
+    expect(stats[0]!.last_modified).toEqual(expect.any(String));
+    expect(stats[0]!.branches).toEqual([
+      {
+        branch_name: 'dev',
+        last_modified: expect.any(String),
+        file_count: 2,
+        chunk_count: 9,
+        size_kb: 13.5,
+      },
+      {
+        branch_name: 'main',
+        last_modified: expect.any(String),
+        file_count: 2,
+        chunk_count: 6,
+        size_kb: 9,
+      },
+    ]);
+    expect(stats[1]).toMatchObject({
+      project_id: 'acme/lib',
+      chunk_count: 5,
+      file_count: 1,
+      percentage_of_org: 25,
+      size_kb: 7.5,
+    });
+  });
+
+  test('returns an empty list for an organization without manifest rows', async () => {
+    const caller = await createSessionCallerForUser(owner.id);
+    await expect(
+      caller.codeIndexing.getOrganizationStats({ organizationId: emptyOrganization.id })
+    ).resolves.toEqual([]);
+  });
+
+  test('handles zero total chunks without a division error', async () => {
+    const caller = await createSessionCallerForUser(owner.id);
+    const stats = await caller.codeIndexing.getOrganizationStats({
+      organizationId: zeroOrganization.id,
+    });
+    expect(stats).toHaveLength(1);
+    expect(stats[0]).toMatchObject({
+      project_id: 'zero/app',
+      chunk_count: 0,
+      file_count: 1,
+      percentage_of_org: 0,
+      size_kb: 0,
+    });
   });
 });

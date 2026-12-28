@@ -3,7 +3,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
 import { readPendingCleanup } from '@/src/shared/account-lifecycle';
 import type { AccountGrant } from '@/src/shared/account-lifecycle';
-import { onOrgSessionChange, orgSessionChanges } from '@/src/shared/uts-org-session-store';
+import {
+  onOrgSessionChange,
+  orgSessionChanges,
+  readOrgSession,
+} from '@/src/shared/uts-org-session-store';
 import { checkUtsOrgSession, signInUtsOrg } from '@/src/shared/uts-org-session';
 import type { UtsOrgSessionStatus } from '@/src/shared/uts-org-session';
 import type { UtsTarget } from '@/src/shared/uts-target';
@@ -72,7 +76,9 @@ export const useOrgGrant = (
     state: organizationId === null ? 'ready' : 'checking',
   }));
   const operation = useRef<AbortController | null>(null);
+  const operationKind = useRef<'authorize' | 'check' | null>(null);
   const checkedKey = useRef<string | null>(null);
+  const reconcileVersion = useRef(0);
   const current: OrgGrantResult =
     result.key === identityKey
       ? result
@@ -85,7 +91,9 @@ export const useOrgGrant = (
   useEffect(() => {
     operation.current?.abort();
     operation.current = null;
+    operationKind.current = null;
     checkedKey.current = null;
+    reconcileVersion.current++;
     setResult({
       grant: null,
       key: identityKey,
@@ -101,12 +109,17 @@ export const useOrgGrant = (
     operation.current?.abort();
     const capture = new AbortController();
     operation.current = capture;
+    operationKind.current = 'check';
     setResult({ grant: null, key: identityKey, state: 'checking' });
     void (async () => {
       try {
         const status = await checkUtsOrgSession(target, accountId, organizationId, capture.signal);
         if (capture.signal.aborted) {
           return;
+        }
+        if (operation.current === capture) {
+          operation.current = null;
+          operationKind.current = null;
         }
         if (status.kind === 'signedIn') {
           setResult({
@@ -119,6 +132,10 @@ export const useOrgGrant = (
         }
       } catch {
         if (!capture.signal.aborted) {
+          if (operation.current === capture) {
+            operation.current = null;
+            operationKind.current = null;
+          }
           setResult({ grant: null, key: identityKey, state: 'missing' });
         }
       }
@@ -134,7 +151,46 @@ export const useOrgGrant = (
       if (change.accountId !== accountId || change.organizationId !== organizationId) {
         return;
       }
-      setResult({ grant: null, key: identityKey, state: 'missing' });
+      const version = ++reconcileVersion.current;
+      if (operationKind.current === 'check') {
+        operation.current?.abort();
+        operation.current = null;
+        operationKind.current = null;
+      }
+      void (async () => {
+        try {
+          const record = await readOrgSession(target.environment, accountId, organizationId);
+          if (version !== reconcileVersion.current) {
+            return;
+          }
+          if (record?.kind === 'active') {
+            checkedKey.current = identityKey;
+            setResult({
+              grant: { grantId: record.account.grantId, subject: record.account.subject },
+              key: identityKey,
+              state: 'ready',
+            });
+            return;
+          }
+          setResult(previous =>
+            previous.key === identityKey && previous.state === 'authorizing'
+              ? previous
+              : { grant: null, key: identityKey, state: 'missing' }
+          );
+        } catch {
+          if (version !== reconcileVersion.current) {
+            return;
+          }
+          if (operationKind.current !== 'authorize') {
+            checkedKey.current = null;
+          }
+          setResult(previous =>
+            previous.key === identityKey && previous.state === 'authorizing'
+              ? previous
+              : { grant: null, key: identityKey, state: 'missing' }
+          );
+        }
+      })();
     };
     const local = onOrgSessionChange(target.environment, onChange);
     const relay = (event: MessageEvent): void => {
@@ -152,6 +208,7 @@ export const useOrgGrant = (
 
   useEffect(
     () => () => {
+      reconcileVersion.current++;
       operation.current?.abort();
     },
     []
@@ -163,8 +220,10 @@ export const useOrgGrant = (
     }
     checkedKey.current = identityKey;
     operation.current?.abort();
+    reconcileVersion.current++;
     const capture = new AbortController();
     operation.current = capture;
+    operationKind.current = 'authorize';
     setResult(previous => ({
       grant: previous.key === identityKey ? previous.grant : null,
       key: identityKey,
@@ -191,6 +250,11 @@ export const useOrgGrant = (
         if (capture.signal.aborted) {
           return;
         }
+        reconcileVersion.current++;
+        if (operation.current === capture) {
+          operation.current = null;
+          operationKind.current = null;
+        }
         setResult(previous => {
           const { grant: previousGrant, key } = previous;
           if (status.kind === 'signedIn') {
@@ -208,6 +272,11 @@ export const useOrgGrant = (
         });
       } catch {
         if (!capture.signal.aborted) {
+          reconcileVersion.current++;
+          if (operation.current === capture) {
+            operation.current = null;
+            operationKind.current = null;
+          }
           setResult(previous => ({
             grant: previous.key === identityKey ? previous.grant : null,
             key: identityKey,

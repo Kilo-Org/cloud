@@ -15,14 +15,7 @@ identity:
   projectId: prj_j1M0yZxZAzrUrEH7cCK89ifvHmrm
   projectName: community-contributions-dashboard
   environments: [production]
-secrets:
-  [
-    SUPABASE_SECRET_KEY,
-    TRIAGE_PASSWORD,
-    AGENT_API_TOKEN,
-    SYNC_SECRET,
-    COMMUNITY_CONTRIBUTIONS_CRON_SECRET,
-  ]
+secrets: [SUPABASE_SECRET_KEY, COMMUNITY_CONTRIBUTIONS_CRON_SECRET]
 # Transitional, Wave 2 -> 3 only: SUPABASE_SECRET_KEY is left out of localOnlySecrets because a
 # local-only grant with an alias requires its exact local reference (src/bundle/resolve.ts), and the
 # existing Infisical row is still a plain value until Wave 3 rewrites it to

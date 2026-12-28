@@ -1,32 +1,36 @@
 import 'server-only';
-import { decodeJwt } from 'jose';
 import { z } from 'zod';
 import {
+  BOT_INFERENCE_SCOPES,
+  BOT_SESSION_APPLICATIONS,
   KILO_GATEWAY_AUDIENCE,
-  OAuthErrorSchema,
-  resourceOriginOf,
-  TokenExchangeResponseSchema,
-  UTS_ENDPOINTS,
-  UTS_GRANT_TYPES,
-  UTS_TOKEN_EXCHANGE_STS_SCOPE,
-  UTS_TOKEN_PATH,
-  UTS_WORK_GRANT_TOKEN_TYPE,
-  UtsAccessTokenClaimsSchema,
+  type BotRuntimePlatform,
+  type BotSessionApplication,
 } from '@kilocode/uts-contracts';
-import { stsCallerToken } from '@kilocode/web-shared/lib/sts-service-tokens';
-import { utsDeploymentEnvironment } from '@kilocode/web-shared/lib/user/uts-environment-transport';
-import { lookupBotGrant } from '@/lib/bot-grants';
 import {
   CONTROL_PLANE_UPSTREAM_BUDGET_MS,
   readTextWithinBudget,
   untilAborted,
 } from '@/lib/bounded-service-fetch';
+import { exchangeBotWorkGrant, type BotWorkGrantToken } from './work-grant-authorization';
+import {
+  cachedInferenceToken,
+  evictInferenceToken,
+  inFlightInferenceExchange,
+  inferenceBindingKey,
+  startInferenceExchange,
+  type InferenceBinding,
+} from './inference-token-cache';
 
-const inference = {
-  slack: 'kilo-gateway:slack.inference',
-  github: 'kilo-gateway:github-bot.inference',
-} as const;
-const exchangeRequest = { audience: 'uts', scope: UTS_TOKEN_EXCHANGE_STS_SCOPE } as const;
+export { clearBotInferenceTokenCache, evictBotInferenceTokens } from './inference-token-cache';
+
+const inference = Object.fromEntries(
+  (Object.keys(BOT_SESSION_APPLICATIONS) as BotSessionApplication[]).flatMap(application => {
+    const scope = BOT_INFERENCE_SCOPES[application];
+    if (scope === null) return [];
+    return [[BOT_SESSION_APPLICATIONS[application].platform, scope] as const];
+  })
+) as Partial<Record<BotRuntimePlatform, string>>;
 /**
  * The Gateway's refusal body. `access_denied` is the refusal a bot grant gets once its link is no
  * longer live, the only refusal of that class on this route.
@@ -35,8 +39,7 @@ const GatewayRefusalSchema = z.strictObject({
   success: z.literal(false),
   error: z.string().optional(),
 });
-const gatewayPath = '/api/openrouter';
-const refreshMarginSeconds = 15;
+const gatewayPath = '/api/v1';
 
 export class BotInferenceReconnectRequired extends Error {
   constructor() {
@@ -57,136 +60,114 @@ export async function botInferenceAuthorization(input: {
   organizationId: string | null;
 }): Promise<{ baseURL: string; fetch: typeof fetch } | null> {
   const { platform, adapter, integrationId, providerAccountId, subject, organizationId } = input;
-  if (platform !== 'slack' && platform !== 'github') return null;
-  const scope = inference[platform];
-  if (adapter !== platform || (process.env.KILO_STS_WORKLOAD ?? 'web') !== 'web') {
+  const botPlatform = Object.hasOwn(inference, platform)
+    ? (platform as BotRuntimePlatform)
+    : undefined;
+  if (botPlatform === undefined) return null;
+  const scope = inference[botPlatform];
+  if (!scope) return null;
+  if (adapter !== platform) {
     throw unavailable();
   }
-  const deploymentEnvironment = utsDeploymentEnvironment();
-  if (deploymentEnvironment === null) throw unavailable();
-  const environment = deploymentEnvironment;
-  const resource = resourceOriginOf(environment, KILO_GATEWAY_AUDIENCE) ?? '';
-  if (!resource) throw unavailable();
-  const { issuer } = UTS_ENDPOINTS[environment];
-  if (!providerAccountId) throw new BotInferenceReconnectRequired();
-  const binding = { platform, integrationId, providerAccountId, subject, organizationId } as const;
-  const target = `installation:${integrationId}`;
-  const baseURL = `${resource}${gatewayPath}`;
 
-  async function exchange() {
-    const signal = AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
-    try {
-      const grantId = await untilAborted(lookupBotGrant(binding), signal, unavailable);
-      if (!grantId) throw new BotInferenceReconnectRequired();
-      const caller = await untilAborted(
-        stsCallerToken(environment, exchangeRequest),
-        signal,
-        unavailable
-      );
-      const response = await fetch(`${issuer}${UTS_TOKEN_PATH}`, {
-        method: 'POST',
-        redirect: 'error',
-        cache: 'no-store',
-        signal,
-        headers: { authorization: `Bearer ${caller}` },
-        body: new URLSearchParams({
-          grant_type: UTS_GRANT_TYPES.tokenExchange,
-          subject_token: grantId,
-          subject_token_type: UTS_WORK_GRANT_TOKEN_TYPE,
-          resource,
-          scope,
-          target,
-        }),
-      });
-      const body: unknown = JSON.parse(
-        await readTextWithinBudget(
-          response,
-          CONTROL_PLANE_UPSTREAM_BUDGET_MS,
-          CONTROL_PLANE_UPSTREAM_BUDGET_MS,
-          16_384,
-          signal
-        )
-      );
-      if (!response.ok) {
-        if (
-          response.status === 400 &&
-          OAuthErrorSchema.safeParse(body).data?.error === 'invalid_grant'
-        ) {
-          throw new BotInferenceReconnectRequired();
-        }
-        throw unavailable();
-      }
-      const token = TokenExchangeResponseSchema.parse(body);
-      const claims = UtsAccessTokenClaimsSchema.parse(decodeJwt(token.access_token));
-      if (
-        token.scope !== scope ||
-        claims.iss !== issuer ||
-        claims.env !== environment ||
-        claims.aud !== KILO_GATEWAY_AUDIENCE ||
-        claims.scope !== scope ||
-        claims.sub !== subject ||
-        claims.org !== (organizationId ?? undefined) ||
-        claims.sid !== grantId ||
-        claims.target !== target ||
-        claims.workflow_grant !== true ||
-        claims.workflow_root !== undefined ||
-        claims.bot_user !== undefined ||
-        claims.act?.sub !== 'web' ||
-        claims.act.act !== undefined ||
-        claims.req !== 'web' ||
-        claims.exp <= Date.now() / 1000 + refreshMarginSeconds
-      ) {
-        throw unavailable();
-      }
-      return { value: token.access_token, expiresAt: claims.exp };
-    } catch (error) {
-      if (error instanceof BotInferenceReconnectRequired) throw error;
-      // Do not propagate response bodies, form data, or Authorization headers into SDK errors.
-      throw unavailable();
-    }
-  }
+  const binding: InferenceBinding = {
+    platform: botPlatform,
+    integrationId,
+    providerAccountId,
+    subject,
+    organizationId,
+  };
+  const key = inferenceBindingKey(binding);
 
-  let held = await exchange();
-  let renewal: Promise<void> | undefined;
+  const exchange = () =>
+    exchangeBotWorkGrant({
+      platform: botPlatform,
+      integrationId,
+      providerAccountId,
+      subject,
+      organizationId,
+      audience: KILO_GATEWAY_AUDIENCE,
+      scope,
+      reconnectError: BotInferenceReconnectRequired,
+      unavailableError: unavailable,
+    });
+
+  const tokenForBinding = (): Promise<BotWorkGrantToken> => {
+    const cached = cachedInferenceToken(key);
+    if (cached) return Promise.resolve(cached);
+    const inFlight = inFlightInferenceExchange(key);
+    if (inFlight) return inFlight;
+    return startInferenceExchange(key, binding, exchange);
+  };
+
+  const held = await tokenForBinding();
+  const baseURL = `${held.resource}${gatewayPath}`;
   return {
     baseURL,
     async fetch(input, init) {
+      if (input instanceof Request) {
+        const method = (init?.method ?? input.method).toUpperCase();
+        if (input.url !== `${baseURL}/chat/completions` || method !== 'POST') throw unavailable();
+        (init?.signal ?? input.signal).throwIfAborted();
+      }
+      // A caller-supplied Request is disturbed when wrapped below, so keep an untouched copy for
+      // the retry. URL/init callers can reconstruct the request directly.
+      const retrySeed =
+        input instanceof Request && init?.body === undefined ? input.clone() : undefined;
       const request = new Request(input, init);
       if (request.url !== `${baseURL}/chat/completions` || request.method !== 'POST')
         throw unavailable();
       request.signal.throwIfAborted();
-      if (held.expiresAt <= Date.now() / 1000 + refreshMarginSeconds) {
-        renewal ??= exchange()
-          .then(token => {
-            held = token;
-          })
-          .finally(() => {
-            renewal = undefined;
-          });
-        await untilAborted(renewal, request.signal);
-      }
-      request.headers.set('authorization', `Bearer ${held.value}`);
-      const response = await fetch(request, { redirect: 'error', cache: 'no-store' });
-      // A grant retired between the exchange and this request, or during a later step that reuses
-      // the cached credential, is refused here rather than at UTS. Reconnect; never sign legacy.
-      if (response.status === 403) {
-        // Inspect a copy: the caller (and the SDK) must still read the response we return.
+
+      const send = (target: Request, tokenValue: string) => {
+        target.headers.set('authorization', `Bearer ${tokenValue}`);
+        return fetch(target, { redirect: 'error', cache: 'no-store' });
+      };
+
+      // A refusal can mean the link was retired or relinked behind a warm instance's cache.
+      // Inspect a copy so the caller still reads any response we return.
+      const isRefusal = async (response: Response, signal: AbortSignal): Promise<boolean> => {
+        if (response.status === 401) return true;
+        if (response.status !== 403) return false;
         const refusal = GatewayRefusalSchema.safeParse(
           await readTextWithinBudget(
             response.clone(),
             CONTROL_PLANE_UPSTREAM_BUDGET_MS,
             CONTROL_PLANE_UPSTREAM_BUDGET_MS,
             4_096,
-            request.signal
+            signal
           )
             .then(body => JSON.parse(body) as unknown)
             .catch(() => undefined)
         );
-        if (refusal.success && refusal.data.error === 'access_denied') {
-          throw new BotInferenceReconnectRequired();
-        }
+        return (
+          refusal.success &&
+          (refusal.data.error === 'access_denied' || refusal.data.error === 'invalid_token')
+        );
+      };
+
+      const token = await untilAborted(tokenForBinding(), request.signal);
+      const response = await send(request, token.value);
+      if (!(await isRefusal(response, request.signal))) return response;
+
+      // Drop the rejected credential and re-exchange once so a relink behind another warm
+      // instance is picked up transparently. Only a refusal of the fresh credential, or a grant
+      // lookup that no longer resolves, requires the user to reconnect.
+      evictInferenceToken(key, token.value);
+      let retry: Request;
+      try {
+        retry = retrySeed ? new Request(retrySeed, init) : new Request(input, init);
+      } catch {
+        throw new BotInferenceReconnectRequired();
       }
-      return response;
+      retry.signal.throwIfAborted();
+      const fresh = await untilAborted(tokenForBinding(), retry.signal);
+      const retried = await send(retry, fresh.value);
+      if (await isRefusal(retried, retry.signal)) {
+        evictInferenceToken(key, fresh.value);
+        throw new BotInferenceReconnectRequired();
+      }
+      return retried;
     },
   };
 }

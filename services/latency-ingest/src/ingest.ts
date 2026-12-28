@@ -1,24 +1,38 @@
-import { isVersionBelow } from '@kilocode/app-shared/app-version';
+import {
+  APP_PLATFORM_HEADER,
+  APP_VERSION_HEADER,
+  APP_VERSION_MAX_LENGTH,
+  isAppVersion,
+  isKnownPlatform,
+  isVersionBelow,
+} from '@kilocode/app-shared/app-version';
+import {
+  LATENCY_INGEST_PATH,
+  LatencyBatchSchema,
+  MAX_BATCH_SAMPLES,
+  MAX_PAYLOAD_BYTES,
+} from '@kilocode/app-shared/observability';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
+import { readBoundedBody } from '@kilocode/worker-utils';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-policy';
-import { createUtsUserGate, userBearerFamily, type UserBearerEnv } from '@kilocode/worker-uts-auth';
-import * as z from 'zod';
-
-/** Reject a request whose raw body is larger than this before parsing it. */
-export const MAX_PAYLOAD_BYTES = 64 * 1024;
-
-/** Reject a batch with more samples than this. */
-export const MAX_BATCH_SAMPLES = 50;
+import {
+  createUtsUserGate,
+  LATENCY_INGEST_AUDIENCE,
+  LATENCY_INGEST_TELEMETRY_WRITE_SCOPE,
+  userBearerFamily,
+  type UserBearerEnv,
+} from '@kilocode/worker-uts-auth';
+import { LatencyIngestSecretConfigError } from './secrets.js';
+export { MAX_BATCH_SAMPLES, MAX_PAYLOAD_BYTES } from '@kilocode/app-shared/observability';
 
 /**
  * Reject a version header longer than this. Store builds report versions such
  * as `1.0.13`, so the cap only bounds the shape of the caller-supplied value
  * and cannot reject a real build.
  */
-export const MAX_VERSION_LENGTH = 32;
-
-const VERSION_PATTERN = /^\d+(\.\d+)*$/;
+export const MAX_VERSION_LENGTH = APP_VERSION_MAX_LENGTH;
 
 /** Recorded when the platform header is absent or not a known platform. */
 const UNKNOWN_PLATFORM = 'unknown';
@@ -26,39 +40,23 @@ const UNKNOWN_PLATFORM = 'unknown';
 /** Prefix of the limiter key, so the edge-client bucket is never confusable. */
 const CLIENT_KEY_PREFIX = 'client:';
 
-/** The only route this handler serves. */
-const INGEST_ROUTE = '/v1/latency';
-
 /**
- * Route value for a request that did not match `INGEST_ROUTE`. The duration
+ * Route value for a request that did not match `LATENCY_INGEST_PATH`. The duration
  * line logs this fixed value rather than the requested pathname, because an
  * unauthenticated caller controls the pathname and would otherwise place
  * arbitrary text in the line.
  */
 const UNMATCHED_ROUTE = 'unmatched';
 
-const LatencySampleSchema = z
-  .object({
-    requestId: z.string(),
-    procedures: z.array(z.string()),
-    ttfbMs: z.number(),
-    totalMs: z.number(),
-    status: z.number(),
-    ok: z.boolean(),
-  })
-  .strict();
-
-const LatencyBatchSchema = z.object({ samples: z.array(LatencySampleSchema) }).strict();
-
 /**
  * The one user route: one telemetry batch. The token is a session-bound UTS access token; a
  * legacy Kilo JWT is verified against the account's signing secret, exactly as the API routes do.
  */
 const latencyUserGate = createUtsUserGate({
-  audience: 'latency-ingest',
+  audience: LATENCY_INGEST_AUDIENCE,
   routes: {
     telemetryWrite: {
-      scope: 'latency-ingest:telemetry.write',
+      scope: LATENCY_INGEST_TELEMETRY_WRITE_SCOPE,
       requiresSession: true,
       org: 'optional',
     },
@@ -139,7 +137,7 @@ function logIngestDuration(
   dimensions: ClientDimensions | null
 ): void {
   deps.log({
-    route: url.pathname === INGEST_ROUTE ? INGEST_ROUTE : UNMATCHED_ROUTE,
+    route: url.pathname === LATENCY_INGEST_PATH ? LATENCY_INGEST_PATH : UNMATCHED_ROUTE,
     method: request.method,
     status,
     durationMs: Date.now() - startedAt,
@@ -162,6 +160,55 @@ function errorResponse(status: number): Response {
  */
 function clientKey(request: Request): string {
   return `${CLIENT_KEY_PREFIX}${request.headers.get('cf-connecting-ip') ?? 'unknown'}`;
+}
+
+/**
+ * Attribute a failed legacy signing-secret read with bounded fields only: the secret
+ * name, the error class, and for a typed STS refusal its reason, retryability, and
+ * code. Raw error messages and secret values never reach the log.
+ */
+function logSecretReadError(deps: LatencyIngestDeps, error: unknown): void {
+  if (error instanceof SecretUnavailableError) {
+    deps.log({
+      type: 'secret_read_error',
+      secret: 'NEXTAUTH_SECRET',
+      errorClass: 'SecretUnavailableError',
+      secretReason: error.reason,
+      retryable: error.retryable,
+      errorCode: error.code,
+    });
+    return;
+  }
+  if (error instanceof LatencyIngestSecretConfigError) {
+    deps.log({
+      type: 'secret_read_error',
+      secret: 'NEXTAUTH_SECRET',
+      errorClass: 'LatencyIngestSecretConfigError',
+      secretReason: error.reason,
+    });
+    return;
+  }
+  deps.log({
+    type: 'secret_read_error',
+    secret: 'NEXTAUTH_SECRET',
+    errorClass: boundedErrorClass(error),
+  });
+}
+
+/**
+ * Classify an unexpected error from a fixed set of labels. `Error.name` is mutable
+ * and may carry arbitrary text (including a secret), so never copy it into a log.
+ */
+function boundedErrorClass(error: unknown): string {
+  if (error instanceof AggregateError) return 'AggregateError';
+  if (error instanceof TypeError) return 'TypeError';
+  if (error instanceof RangeError) return 'RangeError';
+  if (error instanceof SyntaxError) return 'SyntaxError';
+  if (error instanceof ReferenceError) return 'ReferenceError';
+  if (error instanceof URIError) return 'URIError';
+  if (error instanceof EvalError) return 'EvalError';
+  if (error instanceof Error) return 'Error';
+  return typeof error;
 }
 
 /**
@@ -188,8 +235,21 @@ async function authenticateBearer(
     }
     return 401;
   }
-  const secret = await deps.readNextAuthSecret();
-  if (secret === undefined || secret.length === 0) return 503;
+  let secret: string | undefined;
+  try {
+    secret = await deps.readNextAuthSecret();
+  } catch (error) {
+    logSecretReadError(deps, error);
+    return 503;
+  }
+  if (secret === undefined || secret.length === 0) {
+    deps.log({
+      type: 'secret_read_error',
+      secret: 'NEXTAUTH_SECRET',
+      errorClass: secret === undefined ? 'MissingSecret' : 'EmptySecret',
+    });
+    return 503;
+  }
   try {
     await verifyKiloTokenForResource(token, secret, {
       audience: KILO_API_AUDIENCE,
@@ -198,44 +258,6 @@ async function authenticateBearer(
     return null;
   } catch {
     return 401;
-  }
-}
-
-/**
- * Read the request body, stopping as soon as it exceeds `MAX_PAYLOAD_BYTES`.
- * Returns null when the body is over the cap, so an oversized (or
- * chunked-encoded, content-length-less) payload is never buffered whole in the
- * isolate's memory. A read or cancel that rejects — a client aborting the
- * upload mid-stream — also returns null instead of escaping `handleLatencyIngest`
- * as an unhandled 500, the guard the sibling bounded reader keeps. The chunk
- * normalization mirrors that sibling at services/cloud-agent-next/src/server.ts,
- * because worker-configuration.d.ts types the stream's chunks as `any`.
- */
-async function readBodyWithinCap(request: Request): Promise<string | null> {
-  const body = request.body;
-  if (body === null) {
-    return '';
-  }
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  let text = '';
-  let total = 0;
-  try {
-    for (;;) {
-      const chunk = await reader.read();
-      if (chunk.done) {
-        return text + decoder.decode();
-      }
-      const bytes = new Uint8Array(chunk.value);
-      total += bytes.byteLength;
-      if (total > MAX_PAYLOAD_BYTES) {
-        await reader.cancel();
-        return null;
-      }
-      text += decoder.decode(bytes, { stream: true });
-    }
-  } catch {
-    return null;
   }
 }
 
@@ -262,7 +284,7 @@ async function routeLatencyIngest(
   url: URL,
   deps: LatencyIngestDeps
 ): Promise<RouteResult> {
-  if (request.method !== 'POST' || url.pathname !== INGEST_ROUTE) {
+  if (request.method !== 'POST' || url.pathname !== LATENCY_INGEST_PATH) {
     return { response: errorResponse(404), dimensions: null };
   }
 
@@ -278,20 +300,19 @@ async function routeLatencyIngest(
     return { response: errorResponse(authFailure), dimensions: null };
   }
 
-  const version = request.headers.get('x-kilo-app-version');
+  const version = request.headers.get(APP_VERSION_HEADER);
   if (
     !version ||
     version.length > MAX_VERSION_LENGTH ||
-    !VERSION_PATTERN.test(version) ||
+    !isAppVersion(version) ||
     isVersionBelow(version, deps.minAppVersion)
   ) {
     return { response: errorResponse(403), dimensions: null };
   }
 
-  const platformHeader = request.headers.get('x-kilo-app-platform');
+  const platformHeader = request.headers.get(APP_PLATFORM_HEADER);
   const dimensions: ClientDimensions = {
-    platform:
-      platformHeader === 'ios' || platformHeader === 'android' ? platformHeader : UNKNOWN_PLATFORM,
+    platform: isKnownPlatform(platformHeader) ? platformHeader : UNKNOWN_PLATFORM,
     version,
   };
 
@@ -300,9 +321,15 @@ async function routeLatencyIngest(
     return { response: errorResponse(413), dimensions };
   }
 
-  const rawBody = await readBodyWithinCap(request);
-  if (rawBody === null) {
-    return { response: errorResponse(413), dimensions };
+  let rawBody: string;
+  if (request.body === null) {
+    rawBody = '';
+  } else {
+    const read = await readBoundedBody(request.body, MAX_PAYLOAD_BYTES);
+    if (!read.ok) {
+      return { response: errorResponse(413), dimensions };
+    }
+    rawBody = new TextDecoder().decode(read.bytes);
   }
 
   let body: unknown;

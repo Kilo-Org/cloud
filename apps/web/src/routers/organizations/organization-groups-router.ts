@@ -22,17 +22,23 @@ import {
 import {
   createNamedOrganizationPolicy,
   deleteNamedOrganizationPolicy,
+  getNamedOrganizationPolicy,
   getNamedPolicyDiagnostics,
   listNamedOrganizationPolicies,
   setNamedOrganizationPolicyLink,
   updateNamedOrganizationPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.server';
 import { isBrowserSessionCredential } from '@kilocode/web-shared/lib/admin/privileged-access';
+import {
+  ORG_GROUP_MEMBER_SEARCH_MAX_LIMIT,
+  searchOrganizationGroupMembers,
+} from '@/lib/organizations/organization-group-member-search';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import {
   createOrganizationGroup,
   deleteOrganizationGroup,
+  getOrganizationGroupForManager,
   getOrganizationGroupPolicySettings,
   listOrganizationGroupsForManager,
   listOrganizationGroupsForMember,
@@ -48,11 +54,12 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { createTRPCRouter, type TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import {
-  ensureOrganizationAccess,
   OrganizationIdInputSchema,
+  organizationAccessRole,
   organizationBillingProcedure,
   organizationMemberProcedure,
   organizationAdminMutationProcedure,
+  organizationAdminProcedure,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import {
   getModelAccessPolicyEditorData,
@@ -121,6 +128,12 @@ const SetMemberGroupsInputSchema = OrganizationIdInputSchema.extend({
 
 const SetDefaultPolicyInputSchema = OrganizationIdInputSchema.extend({
   policy: ModelPolicySchema,
+}).strict();
+
+const SearchMembersInputSchema = OrganizationIdInputSchema.extend({
+  query: z.string().trim().max(100).default(''),
+  limit: z.number().int().min(1).max(ORG_GROUP_MEMBER_SEARCH_MAX_LIMIT).optional(),
+  offset: z.number().int().min(0).nullish(),
 }).strict();
 
 const NamedPolicyTargetSchema = OrganizationIdInputSchema.extend({
@@ -205,6 +218,16 @@ export const organizationGroupsRouter = createTRPCRouter({
         return await listNamedOrganizationPolicies(namedPolicyAccess(ctx, input.organizationId));
       }),
 
+    get: organizationBillingProcedure
+      .input(NamedPolicyTargetSchema)
+      .query(async ({ input, ctx }) => {
+        assertPermissionPolicyAdminSession(ctx);
+        return await getNamedOrganizationPolicy(
+          namedPolicyAccess(ctx, input.organizationId),
+          input.policyId
+        );
+      }),
+
     create: organizationAdminMutationProcedure
       .input(NamedPolicyCreateSchema)
       .mutation(async ({ input, ctx }) => {
@@ -273,7 +296,7 @@ export const organizationGroupsRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
     .input(OrganizationIdInputSchema)
     .query(async ({ input, ctx }) => {
-      const role = await ensureOrganizationAccess(ctx, input.organizationId);
+      const role = organizationAccessRole(ctx, ctx.organizationAccess);
       // The manager shape follows the roles the group writes admit: an admin
       // creates, updates and deletes a group like an owner, so it must also see
       // and open the groups it may change. A billing manager reads the same
@@ -294,12 +317,23 @@ export const organizationGroupsRouter = createTRPCRouter({
       };
     }),
 
+  searchMembers: organizationAdminProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
+    .input(SearchMembersInputSchema)
+    .query(async ({ input }) =>
+      searchOrganizationGroupMembers({
+        organizationId: input.organizationId,
+        query: input.query,
+        limit: input.limit,
+        offset: input.offset,
+      })
+    ),
+
   get: organizationBillingProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
     .input(GroupIdInputSchema)
     .query(async ({ input }) => {
-      const groups = await listOrganizationGroupsForManager(input.organizationId);
-      const group = groups.find(candidate => candidate.id === input.groupId);
+      const group = await getOrganizationGroupForManager(input.organizationId, input.groupId);
       if (!group) throw new TRPCError({ code: 'NOT_FOUND', message: 'Group not found' });
       return { group: modelOnlyGroup(group) };
     }),

@@ -106,6 +106,31 @@ describe('native body parsing', () => {
     });
   });
 
+  it('stops reading a chunked body at the cap', async () => {
+    let sentBytes = 0;
+    const chunk = new Uint8Array(64 * 1024).fill(0x20);
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          // 8 MiB, thirty-two times the cap: a buffering reader would consume all of it.
+          if (sentBytes >= 8 * 1024 * 1024) return controller.close();
+          sentBytes += chunk.byteLength;
+          controller.enqueue(chunk);
+        },
+      },
+      { highWaterMark: 0 }
+    );
+    const response = await parseNativeCommandBody(
+      new Request('http://worker.test/kilo/session/ses_1/command', {
+        method: 'POST',
+        body,
+        duplex: 'half',
+      } as RequestInit)
+    );
+    expect(response).toMatchObject({ ok: false, status: 413, code: 'KILO_REQUEST_TOO_LARGE' });
+    expect(sentBytes).toBeLessThanOrEqual(512 * 1024);
+  });
+
   it('bounds the command body', async () => {
     const body = await parseNativeCommandBody(
       new Request('http://worker.test/kilo/session/ses_1/command', {

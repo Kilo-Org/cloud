@@ -4,8 +4,10 @@
  *
  * Requires:
  *   1. Local Postgres running (postgres://postgres:postgres@localhost:5432/postgres)
- *   2. kiloclaw worker running locally (pnpm start → localhost:8795)
- *   3. Docker running
+ *   2. Local STS broker + kiloclaw worker running (pnpm dev:start local-auth kiloclaw → localhost:8795)
+ *   3. Kilo Web running locally against the same DB and worker
+ *   4. Docker running
+ *   5. KILOCLAW_STS_TOKEN set to a scoped STS `web` bearer token (`kiloclaw:platform.web.call`)
  *
  * The test:
  *   1. Creates a temporary user in the DB
@@ -45,8 +47,12 @@ function loadDevVars() {
 const devVars = loadDevVars();
 
 const WORKER_URL = process.env.WORKER_URL ?? 'http://localhost:8795';
-const INTERNAL_SECRET =
-  process.env.INTERNAL_SECRET ?? devVars.INTERNAL_API_SECRET ?? 'dev-internal-secret';
+const APP_URL = process.env.KILO_APP_URL ?? 'http://localhost:3000';
+const KILOCLAW_STS_TOKEN = process.env.KILOCLAW_STS_TOKEN ?? '';
+if (!KILOCLAW_STS_TOKEN) {
+  console.error('Error: KILOCLAW_STS_TOKEN must be set to a scoped STS bearer token.');
+  process.exit(1);
+}
 const NEXTAUTH_SECRET =
   process.env.NEXTAUTH_SECRET ?? devVars.NEXTAUTH_SECRET ?? 'dev-secret-change-me';
 const DATABASE_URL =
@@ -83,7 +89,8 @@ function sql(query) {
 
 async function internalGet(urlPath) {
   const res = await fetch(`${WORKER_URL}${urlPath}`, {
-    headers: { 'x-internal-api-key': INTERNAL_SECRET },
+    redirect: 'error',
+    headers: { authorization: `Bearer ${KILOCLAW_STS_TOKEN}` },
   });
   return { status: res.status, json: res.ok ? await res.json() : null };
 }
@@ -91,7 +98,11 @@ async function internalGet(urlPath) {
 async function internalPost(urlPath, body) {
   const res = await fetch(`${WORKER_URL}${urlPath}`, {
     method: 'POST',
-    headers: { 'x-internal-api-key': INTERNAL_SECRET, 'content-type': 'application/json' },
+    redirect: 'error',
+    headers: {
+      authorization: `Bearer ${KILOCLAW_STS_TOKEN}`,
+      'content-type': 'application/json',
+    },
     body: JSON.stringify(body),
   });
   return { status: res.status, json: res.ok ? await res.json() : null };
@@ -100,7 +111,8 @@ async function internalPost(urlPath, body) {
 async function internalDelete(urlPath) {
   const res = await fetch(`${WORKER_URL}${urlPath}`, {
     method: 'DELETE',
-    headers: { 'x-internal-api-key': INTERNAL_SECRET },
+    redirect: 'error',
+    headers: { authorization: `Bearer ${KILOCLAW_STS_TOKEN}` },
   });
   return { status: res.status, json: res.ok ? await res.json() : null };
 }
@@ -110,7 +122,9 @@ function cleanup() {
   for (const fn of cleanupFns) {
     try {
       fn();
-    } catch {}
+    } catch {
+      // Best-effort cleanup.
+    }
   }
   green('Done');
 }
@@ -151,7 +165,9 @@ sql(
 cleanupFns.push(() => {
   try {
     sql(`DELETE FROM kilocode_users WHERE id = '${USER_ID}'`);
-  } catch {}
+  } catch {
+    // Best-effort cleanup.
+  }
 });
 green('Test user created (id=' + USER_ID + ')');
 
@@ -162,34 +178,47 @@ cleanupFns.push(() => {
 });
 
 const provisionController = new AbortController();
-const provisionPromise = fetch(`${WORKER_URL}/api/platform/provision`, {
+void fetch(`${WORKER_URL}/api/platform/provision`, {
   method: 'POST',
-  headers: { 'x-internal-api-key': INTERNAL_SECRET, 'content-type': 'application/json' },
+  redirect: 'error',
+  headers: {
+    authorization: `Bearer ${KILOCLAW_STS_TOKEN}`,
+    'content-type': 'application/json',
+  },
   body: JSON.stringify({ userId: USER_ID }),
   signal: provisionController.signal,
 }).catch(() => {});
 green('Provision request fired');
 
-let doReachable = false;
+let instanceId = '';
+let statusBefore = null;
 for (let i = 0; i < 60; i++) {
-  const { status } = await internalGet(`/api/platform/status?userId=${USER_ID}`);
-  if (status !== 404) {
-    doReachable = true;
-    break;
+  if (!instanceId) {
+    instanceId = sql(
+      `SELECT id FROM kiloclaw_instances WHERE user_id = '${USER_ID}' AND organization_id IS NULL AND destroyed_at IS NULL ORDER BY created_at LIMIT 1`
+    );
+  }
+  if (instanceId) {
+    const res = await internalGet(
+      `/api/platform/status?userId=${USER_ID}&instanceId=${encodeURIComponent(instanceId)}`
+    );
+    if (res.status === 200 && res.json?.sandboxId) {
+      statusBefore = res.json;
+      break;
+    }
   }
   await new Promise(r => setTimeout(r, 1000));
 }
 provisionController.abort();
-if (!doReachable) {
-  red('Instance DO never became reachable after 60s');
+if (!instanceId || !statusBefore) {
+  red('Active registry instance and DO status never became ready after 60s');
   cleanup();
   process.exit(1);
 }
-green('Instance DO reachable');
+green('Instance registry row and DO reachable');
 
-const { json: statusBefore } = await internalGet(`/api/platform/status?userId=${USER_ID}`);
-if (statusBefore?.googleConnected !== false) {
-  red('Expected googleConnected=false before test, got: ' + statusBefore?.googleConnected);
+if (statusBefore.googleConnected !== false) {
+  red('Expected googleConnected=false before test, got: ' + statusBefore.googleConnected);
   cleanup();
   process.exit(1);
 }
@@ -200,8 +229,12 @@ const jwt = await new SignJWT({
   apiTokenPepper: null,
   version: 3,
   env: 'development',
+  instanceId,
+  tokenPurpose: 'delegated-workload',
+  credentialExchange: false,
 })
   .setProtectedHeader({ alg: 'HS256' })
+  .setAudience('kiloclaw-google-setup')
   .setExpirationTime('30m')
   .setIssuedAt()
   .sign(new TextEncoder().encode(NEXTAUTH_SECRET));
@@ -231,6 +264,8 @@ const dockerArgs = [
   DOCKER_IMAGE,
   `--token=${jwt}`,
   `--worker-url=${DOCKER_WORKER_URL}`,
+  `--app-url=${APP_URL}`,
+  `--instance-id=${instanceId}`,
 ];
 
 const exitCode = await new Promise(resolve => {

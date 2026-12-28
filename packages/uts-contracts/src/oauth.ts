@@ -1,6 +1,22 @@
+import {
+  CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN,
+  DPOP_ALGORITHMS,
+  EVENT_SERVICE_PRODUCTION_ORIGIN,
+  GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN,
+  PAGES_DEPLOYMENTS,
+  SESSION_SYNC_PRODUCTION_ORIGIN,
+  STS_GIT_TOKEN_SERVICE_AUDIENCE,
+} from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import { UTS_ENDPOINTS, type UtsEnvironment } from './environment';
+import { KILO_MCP_PUBLIC_ORIGIN } from './mcp-discovery';
 import {
+  LATENCY_INGEST_AUDIENCE,
+  LATENCY_INGEST_DEVELOPMENT_ORIGIN,
+  LATENCY_INGEST_PRODUCTION_ORIGIN,
+} from './latency-ingest';
+import {
+  AI_ATTRIBUTION_AUDIENCE,
   AUTO_ROUTING_UTS_AUDIENCE,
   KILO_API_AUDIENCE,
   INTERNAL_READ_PROXY_AUDIENCE,
@@ -18,6 +34,8 @@ export const UTS_AUTHORIZE_PATH = '/authorize';
 export const UTS_TOKEN_PATH = '/token';
 export const UTS_REVOKE_PATH = '/revoke';
 export const UTS_INTROSPECT_PATH = '/introspect';
+/** RFC 7591: loopback-only dynamic client registration endpoint, on the issuer origin. */
+export const UTS_REGISTRATION_PATH = '/register';
 /** RFC 9126: the pushed authorization request endpoint, on the issuer origin. */
 export const UTS_PAR_PATH = '/par';
 /** RFC 9126 section 2.2: the URN prefix of every `request_uri` the PAR endpoint issues. */
@@ -54,13 +72,29 @@ export const UTS_GRANT_TYPES = {
    * draft-ietf-oauth-identity-assertion-authz-grant) in `src/oidc-exchange/` of `services/uts`.
    */
   jwtBearer: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+  /**
+   * RFC 6749 §4.4: machine-to-machine grant authenticated via RFC 7523 `private_key_jwt` assertions
+   * the OIDC issuer of an active trust policy signed (never a self-issued assertion or a shared
+   * client secret). Discovery does not list it.
+   */
+  clientCredentials: 'client_credentials',
 } as const;
+
+/** RFC 7523 client assertion type for `private_key_jwt` authentication. */
+export const UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER =
+  'urn:ietf:params:oauth:client-assertion-type:jwt-bearer';
+
+/** Canonical `client_id` claim on tokens minted from workload OIDC / ID-JAG / client credentials. */
+export const WORKLOAD_OIDC_CLIENT_ID = 'workload-oidc';
 
 /** The `typ` header of an Identity Assertion JWT Authorization Grant (ID-JAG). */
 export const UTS_ID_JAG_JWT_TYPE = 'oauth-id-jag+jwt';
 
-/** The DPoP proof algorithms UTS accepts (RFC 9449): asymmetric only. */
-export const UTS_DPOP_ALGORITHMS = ['EdDSA', 'ES256'] as const;
+/** RFC 10070 `typ` header required for `private_key_jwt` client authentication assertions. */
+export const UTS_CLIENT_AUTHENTICATION_JWT_TYPE = 'client-authentication+jwt';
+
+/** The DPoP proof algorithms UTS accepts (RFC 9449), aliased to the canonical STS contract. */
+export const UTS_DPOP_ALGORITHMS = DPOP_ALGORITHMS;
 
 /**
  * RFC 8707 resource indicator of a Kilo service: `urn:kilo:service:<audience>`. A client names
@@ -71,6 +105,12 @@ export const UTS_RESOURCE_PREFIX = 'urn:kilo:service:';
 export function resourceOfAudience(audience: string): string {
   return `${UTS_RESOURCE_PREFIX}${UtsAudienceSchema.parse(audience)}`;
 }
+
+const DEVELOPMENT_ISSUER = new URL(UTS_ENDPOINTS.development.issuer);
+/** Local AI Attribution Worker dev origin, on the loopback host the development issuer uses. */
+const AI_ATTRIBUTION_DEVELOPMENT_ORIGIN = `${DEVELOPMENT_ISSUER.protocol}//${DEVELOPMENT_ISSUER.hostname}:8787`;
+/** Local git-token-service dev origin, on the loopback host the development issuer uses. */
+const GIT_TOKEN_SERVICE_DEVELOPMENT_ORIGIN = `${DEVELOPMENT_ISSUER.protocol}//${DEVELOPMENT_ISSUER.hostname}:8802`;
 
 /**
  * The HTTPS resource origins each environment accepts as RFC 8707 resource indicators, and the
@@ -84,7 +124,7 @@ export function resourceOfAudience(audience: string): string {
  *   Kilo MCP is the one path-bearing entry: its resource is the exact URL
  *   `https://mcp.kiloapps.io/mcp` (RFC 9728 resource of the MCP endpoint), matched exactly like
  *   every other entry, so no other path, prefix or trailing slash of that origin names it.
- *   `pages-dev` is the Pages deployment that authenticates against the production web app.
+ *   `pages` and `pages-dev` are the Pages deployments that authenticate against the production web app.
  * - Development: loopback only: the local web app on its default port (`PORT` unset), the local
  *   AI gateway on its `dev:start` port (`KILO_PORT_OFFSET` unset), the local issuer, each Worker on
  *   its local development port (Session Ingest uses 8821),
@@ -105,18 +145,20 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     'https://app.kilo.ai': KILO_API_AUDIENCE,
     [UTS_ENDPOINTS.production.issuer]: UTS_ACCOUNT_AUDIENCE,
     'https://auto-routing.kiloapps.io': AUTO_ROUTING_UTS_AUDIENCE,
-    'https://ai-attribution.kiloapps.io': 'ai-attribution',
-    'https://session-sync.kiloapps.io': 'session-sync',
+    'https://ai-attribution.kiloapps.io': AI_ATTRIBUTION_AUDIENCE,
+    [SESSION_SYNC_PRODUCTION_ORIGIN]: 'session-sync',
     'https://notifications.kiloapps.io': 'notifications',
-    'https://events.kiloapps.io': 'event-service',
-    'https://latency.kiloapps.io': 'latency-ingest',
+    [EVENT_SERVICE_PRODUCTION_ORIGIN]: 'event-service',
+    [LATENCY_INGEST_PRODUCTION_ORIGIN]: LATENCY_INGEST_AUDIENCE,
     'https://chat.kiloapps.io': 'kilo-chat',
     'https://ingest.kilosessions.ai': 'session-ingest',
     'https://user-data-export.kilosessions.ai': 'user-data-export',
-    'https://git-token-service.kilosessions.ai': 'git-token-service',
-    'https://cloud-agent-next.kilosessions.ai': 'cloud-agent-next',
-    'https://mcp.kiloapps.io/mcp': KILO_MCP_AUDIENCE,
-    'https://pages-dev.kiloapps.io': 'pages-dev',
+    [GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN]: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+    [CLOUD_AGENT_NEXT_PRODUCTION_ORIGIN]: 'cloud-agent-next',
+    [`${KILO_MCP_PUBLIC_ORIGIN}/mcp`]: KILO_MCP_AUDIENCE,
+    ...Object.fromEntries(
+      Object.values(PAGES_DEPLOYMENTS).map(deployment => [deployment.origin, deployment.audience])
+    ),
     'https://ai-gateway.kilo.ai': KILO_GATEWAY_AUDIENCE,
     'https://sts.kilo-sts.dev': 'sts',
     'https://internal-read-proxy.kiloapps.io': INTERNAL_READ_PROXY_AUDIENCE,
@@ -126,15 +168,15 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     'http://localhost:3010': KILO_GATEWAY_AUDIENCE,
     [UTS_ENDPOINTS.development.issuer]: UTS_ACCOUNT_AUDIENCE,
     'http://localhost:8810': AUTO_ROUTING_UTS_AUDIENCE,
-    'http://localhost:8787': 'ai-attribution',
+    [AI_ATTRIBUTION_DEVELOPMENT_ORIGIN]: AI_ATTRIBUTION_AUDIENCE,
     'http://localhost:8817': 'session-sync',
     'http://localhost:8804': 'notifications',
     'http://localhost:8809': 'event-service',
-    'http://localhost:8816': 'latency-ingest',
+    [LATENCY_INGEST_DEVELOPMENT_ORIGIN]: LATENCY_INGEST_AUDIENCE,
     'http://localhost:8808': 'kilo-chat',
     'http://localhost:8821': 'session-ingest',
     'http://localhost:8818': 'user-data-export',
-    'http://localhost:8802': 'git-token-service',
+    [GIT_TOKEN_SERVICE_DEVELOPMENT_ORIGIN]: STS_GIT_TOKEN_SERVICE_AUDIENCE,
     'http://localhost:8794': 'cloud-agent-next',
     'http://localhost:8815/mcp': KILO_MCP_AUDIENCE,
     'http://localhost:8825': 'sts',
@@ -155,7 +197,6 @@ export const KILO_GATEWAY_ENDPOINT_PATHS = [
   '/api/v1/messages',
   '/api/v1/embeddings',
   '/api/v1/audio/transcriptions',
-  '/api/v1/fim/completions',
   '/api/v1/systemone',
 ] as const;
 
@@ -283,6 +324,10 @@ export const OAUTH_ERROR_CODES = [
   'unmet_authentication_requirements',
   /** RFC 9396 section 5: `authorization_details` is malformed or names an unsupported type. */
   'invalid_authorization_details',
+  /** RFC 7591 section 3.2.2: dynamic client registration rejected a redirect URI. */
+  'invalid_redirect_uri',
+  /** RFC 7591 section 3.2.2: dynamic client registration rejected client metadata. */
+  'invalid_client_metadata',
 ] as const;
 export type OAuthErrorCode = (typeof OAUTH_ERROR_CODES)[number];
 
@@ -291,13 +336,22 @@ export const OAuthErrorSchema = z.strictObject({
   error_description: z.string().optional(),
 });
 
+/** RFC 6749 / RFC 9449 token type returned for issued access tokens. */
+export const TokenTypeSchema = z.enum(['Bearer', 'DPoP']);
+
+/** The scope of an issued token on the wire: a UTS scope, or the OIDC words of an OIDC scope. */
+export const TokenResponseScopeSchema = z.union([
+  UtsScopeSchema,
+  z.enum(['openid', 'openid email']),
+]);
+
 /** One access token of a token response: one audience and one scope. */
 export const IssuedTokenSchema = z.strictObject({
   access_token: z.string().min(1),
-  token_type: z.literal('Bearer'),
+  token_type: TokenTypeSchema,
   expires_in: z.number().int().positive(),
   audience: UtsAudienceSchema,
-  scope: UtsScopeSchema,
+  scope: TokenResponseScopeSchema,
 });
 export type IssuedToken = z.infer<typeof IssuedTokenSchema>;
 
@@ -311,9 +365,9 @@ export type IssuedToken = z.infer<typeof IssuedTokenSchema>;
 export const TokenResponseSchema = z
   .strictObject({
     access_token: z.string().min(1),
-    token_type: z.literal('Bearer'),
+    token_type: TokenTypeSchema,
     expires_in: z.number().int().positive(),
-    scope: UtsScopeSchema,
+    scope: TokenResponseScopeSchema,
     issued_tokens: z.array(IssuedTokenSchema).min(1).max(UTS_MAX_TOKENS_PER_CALL),
     refresh_token: z.string().min(1).optional(),
     refresh_token_expires_in: z.number().int().positive().optional(),
@@ -325,6 +379,7 @@ export const TokenResponseSchema = z
   .refine(
     response =>
       response.issued_tokens[0]?.access_token === response.access_token &&
+      response.issued_tokens[0].token_type === response.token_type &&
       response.issued_tokens[0].scope === response.scope,
     'the standard members describe the first issued token'
   )

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import { renderRuntimeBootstrap } from './runtime-bootstrap.js';
+import { RUNTIME_BUN_PATH } from '../shared/runtime-distribution.js';
 import {
   RUNTIME_DESCRIPTOR_MAX_BYTES,
   serializeRuntimeRelease,
@@ -111,6 +112,13 @@ describe('runtime release descriptor', () => {
     expect(launch).toContain(
       'CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE="${CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE:-}"'
     );
+    for (const key of [
+      'CONTROL_WORKLOAD_CGROUP',
+      'CONTROL_WORKLOAD_LIMIT_MB',
+      'CONTROL_WORKLOAD_RESERVE_MB',
+    ]) {
+      expect(launch).toContain(`${key}="\${${key}:-}"`);
+    }
     for (const key of ['CLOUD_AGENT_SENTRY_DSN', 'CLOUD_AGENT_SENTRY_ENVIRONMENT']) {
       expect(script).toContain(`${key}="\${${key}:-}"`);
     }
@@ -149,6 +157,9 @@ describe('runtime release descriptor', () => {
     expect(script).toContain('diag=$preflight_out');
     expect(script).not.toContain('.setup.diagnostic');
     expect(script).toContain('stage=install');
+    expect(script).toContain('spawnSync(C.bunPath,');
+    expect(script).not.toContain("spawnSync('/usr/local/bin/bun'");
+    expect(script).toContain(`"bunPath":${JSON.stringify(RUNTIME_BUN_PATH)}`);
     for (const argument of command.argv)
       expect(new TextEncoder().encode(argument).byteLength).toBeLessThan(128 * 1024);
     const syntax = spawnSync('/bin/sh', ['-n'], { input: script, encoding: 'utf8' });

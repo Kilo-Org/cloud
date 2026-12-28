@@ -27,13 +27,16 @@ import { ensureGitLabReviewInstance } from '@/lib/code-reviews/platform/gitlab-a
 import type { Owner } from '@/lib/code-reviews/core';
 import { manualThreadResolutionRefusal } from './manual-eligibility';
 import {
+  deriveThreadResolutionManifestNonce,
   parseThreadResolutionManifest,
   type ThreadResolutionEvidence,
 } from '@/lib/provider-review/thread-resolution-contract';
 import {
+  createGitHubThreadResolutionClient,
   readGitHubChangedPaths,
   recheckGitHubCandidate,
   resolveGitHubThread,
+  type GitHubThreadResolutionClient,
 } from '@/lib/provider-review/github-thread-resolution';
 import {
   readGitLabChangedPaths,
@@ -84,6 +87,12 @@ export type ResolveConfirmedThreadsParams = {
   owner: Owner;
   /** Total provider-work budget. Defaults to 10 seconds; tests may shorten it. */
   budgetMs?: number;
+  /**
+   * Server-side key used to derive the run-scoped manifest nonce embedded in
+   * the review prompt. Required when a marker is present so an injected or
+   * echoed marker cannot trigger provider writes.
+   */
+  callbackTokenSecret?: string | null;
 };
 
 function logBase(review: CloudAgentCodeReview, attemptId: string) {
@@ -132,6 +141,7 @@ async function resolveGitHubBatch(params: {
   }
 
   const appType = (integration.github_app_type || 'standard') as GitHubAppType;
+  const purpose = integration.github_connection_role === 'agent_only' ? 'code_review' : 'workflow';
   const repositoryId = Number(binding.providerRepositoryId);
   if (!Number.isSafeInteger(repositoryId) || repositoryId <= 0) {
     logExceptInTest(THREAD_RESOLUTION_EVENTS.integrationUnavailable, {
@@ -162,22 +172,54 @@ async function resolveGitHubBatch(params: {
     return;
   }
 
+  // One installation token and egress-aware client serve the whole batch; mint
+  // it lazily on the first candidate that needs a provider read.
+  let clientPromise: Promise<GitHubThreadResolutionClient> | undefined;
+  const clientFor = (): Promise<GitHubThreadResolutionClient> => {
+    if (!clientPromise) {
+      clientPromise = createGitHubThreadResolutionClient({
+        installationId,
+        appType,
+        repositoryId,
+        integrationId: integration.id,
+        purpose,
+      }).catch(error => {
+        clientPromise = undefined;
+        throw error;
+      });
+    }
+    return clientPromise;
+  };
+
   // Each candidate's evidence is compared from the review head that created it,
   // so a finding that survived an intermediate push can still be checked.
   const changedPathsByHead = new Map<string, Set<string> | null>();
   const changedPathsFor = async (baseSha: string): Promise<Set<string> | null> => {
     if (!changedPathsByHead.has(baseSha)) {
       if (signal.aborted) return null;
+      let client: GitHubThreadResolutionClient | null = null;
+      try {
+        client = await clientFor();
+      } catch {
+        client = null;
+      }
+      if (!client) {
+        changedPathsByHead.set(baseSha, null);
+        return null;
+      }
       changedPathsByHead.set(
         baseSha,
         await readGitHubChangedPaths({
           installationId,
           appType,
           repositoryId,
+          integrationId: integration.id,
+          purpose,
           owner,
           repo,
           baseSha,
           headSha: binding.pinnedHeadSha,
+          client,
         })
       );
     }
@@ -238,12 +280,15 @@ async function resolveGitHubBatch(params: {
         installationId,
         appType,
         repositoryId,
+        integrationId: integration.id,
+        purpose,
         owner,
         repo,
         prNumber: review.pr_number,
         pinnedHeadSha: binding.pinnedHeadSha,
         candidate,
         expectedBotUserId: botUserId,
+        client: await clientFor(),
       });
     } catch (error) {
       rejected += 1;
@@ -269,7 +314,10 @@ async function resolveGitHubBatch(params: {
         installationId,
         appType,
         repositoryId,
+        integrationId: integration.id,
+        purpose,
         threadId: recheck.threadId,
+        client: await clientFor(),
       });
       resolved += 1;
       logExceptInTest(THREAD_RESOLUTION_EVENTS.resolved, {
@@ -292,12 +340,15 @@ async function resolveGitHubBatch(params: {
           installationId,
           appType,
           repositoryId,
+          integrationId: integration.id,
+          purpose,
           owner,
           repo,
           prNumber: review.pr_number,
           pinnedHeadSha: binding.pinnedHeadSha,
           candidate,
           expectedBotUserId: botUserId,
+          client: await clientFor(),
         });
         applied = !after.ok && after.reason === 'thread_resolved';
       } catch {
@@ -571,7 +622,14 @@ async function runConfirmedReviewThreads(
   params: ResolveConfirmedThreadsParams,
   signal: AbortSignal
 ): Promise<void> {
-  const { review, attemptId, threadResolution, lastAssistantMessageText, owner } = params;
+  const {
+    review,
+    attemptId,
+    threadResolution,
+    lastAssistantMessageText,
+    owner,
+    callbackTokenSecret,
+  } = params;
 
   try {
     if (signal.aborted) return;
@@ -617,7 +675,9 @@ async function runConfirmedReviewThreads(
     if (
       !integration ||
       integration.integration_status !== 'active' ||
-      integration.auth_invalid_at !== null
+      integration.auth_invalid_at !== null ||
+      integration.suspended_at !== null ||
+      integration.github_disconnected_at !== null
     ) {
       logExceptInTest(THREAD_RESOLUTION_EVENTS.integrationUnavailable, {
         ...logBase(review, attemptId),
@@ -627,10 +687,16 @@ async function runConfirmedReviewThreads(
     }
 
     if (signal.aborted) return;
-    const manifestResult = parseThreadResolutionManifest(lastAssistantMessageText);
+    const expectedNonce = callbackTokenSecret
+      ? deriveThreadResolutionManifestNonce(review.id, callbackTokenSecret)
+      : null;
+    const manifestResult = parseThreadResolutionManifest(lastAssistantMessageText, {
+      expectedNonce,
+    });
     if (manifestResult.status === 'invalid') {
       logExceptInTest(THREAD_RESOLUTION_EVENTS.manifestInvalid, {
         ...logBase(review, attemptId),
+        ...(callbackTokenSecret ? {} : { reason: 'nonce_unavailable' }),
       });
       return;
     }

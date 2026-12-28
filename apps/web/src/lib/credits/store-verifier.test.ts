@@ -9,11 +9,9 @@ import type { AppleStoreDecodedTransaction } from '@/lib/kilo-pass/apple-store-s
 import type * as AppleStoreVerifier from '@/lib/kilo-pass/apple-store-sdk';
 import { KiloPassPaymentProvider } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import type * as PaidCreditPolicyServer from '@kilocode/web-shared/lib/paidCreditPolicy.server';
-import {
-  STORE_PURCHASE_PENDING_MESSAGE,
-  StorePurchasePendingError,
-  StoreVerificationError,
-} from './store-purchase-errors';
+import { STORE_PURCHASE_PENDING_MESSAGE } from '@kilocode/app-shared/commerce';
+
+import { StorePurchasePendingError, StoreVerificationError } from './store-purchase-errors';
 import type * as StoreVerifier from './store-verifier';
 
 jest.mock('@vercel/oidc', () => ({}));

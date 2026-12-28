@@ -19,6 +19,12 @@ const NATIVE_ACCOUNT_QUOTA_TYPES: ReadonlySet<string> = new Set([
   'provider.go-limit',
 ]);
 
+// Locally resolvable mirror of the canonical `@kilocode/app-shared/cloud-agent-error`
+// assistant failure copy. The isolated wrapper build copies only `src/shared`
+// and `wrapper` and does not depend on `@kilocode/app-shared`, so these runtime
+// values cannot be imported from a workspace package. A parity test keeps them
+// equal to the canonical contract, and adding an assistant failure reason
+// forces its copy into this map.
 const ASSISTANT_FAILURE_MESSAGES = {
   insufficient_credits: 'Assistant request failed: insufficient credits',
   rate_limited: 'Assistant request was rate limited',
@@ -751,6 +757,7 @@ export function projectSafeSdkAssistantError(source: unknown): KiloSdkAssistantE
         return { name: source.name, data: { providerID: 'unknown', message } };
       case 'MessageOutputLengthError':
       case 'ContextOverflowError':
+      case 'ContentFilterError':
         return { name: source.name, data: { message } };
       case 'APIError': {
         if (!('isRetryable' in data) || typeof data.isRetryable !== 'boolean') break;

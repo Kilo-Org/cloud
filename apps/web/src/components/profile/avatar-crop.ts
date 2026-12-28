@@ -1,12 +1,10 @@
-export const AVATAR_TARGET_SIZE = 256;
-export const MAX_ENCODED_AVATAR_BYTES = 128 * 1024;
-export const MAX_INPUT_AVATAR_FILE_BYTES = 10 * 1024 * 1024;
+import * as spec from '@/lib/user/avatar-constraints';
 
-const ACCEPTED_AVATAR_MIME_TYPES: ReadonlySet<string> = new Set([
-  'image/png',
-  'image/jpeg',
-  'image/webp',
-]);
+export const AVATAR_TARGET_SIZE = 256;
+export const MAX_INPUT_AVATAR_FILE_BYTES = 10 * 1024 * 1024;
+const ACCEPTED_AVATAR_MIME_TYPES: ReadonlySet<string> = new Set(spec.ALLOWED_AVATAR_CONTENT_TYPES);
+const MAX_KIB = spec.MAX_AVATAR_BYTES / 1024;
+const MIN_DIM = spec.MIN_AVATAR_DIMENSION;
 
 function decodedBase64Length(base64: string): number {
   const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
@@ -80,8 +78,8 @@ export async function cropAndEncodeAvatar(file: File): Promise<string> {
 
   const loaded = await loadImageSource(file);
   try {
-    if (loaded.width < 16 || loaded.height < 16) {
-      throw new Error('Image must be at least 16×16 pixels.');
+    if (loaded.width < MIN_DIM || loaded.height < MIN_DIM) {
+      throw new Error(`Image must be at least ${MIN_DIM}×${MIN_DIM} pixels.`);
     }
 
     const canvas = document.createElement('canvas');
@@ -121,12 +119,12 @@ export async function cropAndEncodeAvatar(file: File): Promise<string> {
       const dataUrl =
         quality === undefined ? canvas.toDataURL(mime) : canvas.toDataURL(mime, quality);
       const base64 = extractBase64ForMime(dataUrl, mime);
-      if (base64 && decodedBase64Length(base64) <= MAX_ENCODED_AVATAR_BYTES) {
+      if (base64 && decodedBase64Length(base64) <= spec.MAX_AVATAR_BYTES) {
         return base64;
       }
     }
 
-    throw new Error('Processed image exceeds the 128 KiB limit. Try a simpler photo.');
+    throw new Error(`Processed image exceeds the ${MAX_KIB} KiB limit. Try a simpler photo.`);
   } finally {
     loaded.cleanup();
   }

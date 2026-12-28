@@ -1,0 +1,11 @@
+kilo-role.service enable
+kilo-proxy.service enable
+kilo-proxy-dns.service enable
+kilo-proxy-resolver.service enable
+kilo-proxy-claim.service enable
+kilo-proxy-signal.service enable
+kilo-proxy-reclaim.service install-only
+kilo-proxy-reclaim.timer enable
+kilo-proxy-updater.service install-only
+kilo-proxy-updater.timer enable
+kilo-sandbox.service enable

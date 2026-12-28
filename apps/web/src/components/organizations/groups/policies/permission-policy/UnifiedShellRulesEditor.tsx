@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { MAX_PERMISSION_POLICY_RULES } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.schema';
 import {
   DefaultRuleRow,
   PermissionPatternRulesTable,
@@ -116,7 +117,7 @@ export function UnifiedShellRulesEditor({
             <h4 className="type-body font-medium">Command rules</h4>
             {displayedShell.rules.length > 80 && (
               <span className="type-label text-muted-foreground tabular-nums">
-                {displayedShell.rules.length}/100 rules
+                {displayedShell.rules.length}/{MAX_PERMISSION_POLICY_RULES} rules
               </span>
             )}
           </div>

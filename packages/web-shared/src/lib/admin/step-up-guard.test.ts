@@ -106,6 +106,7 @@ describe('runStepUpGuard', () => {
     const cause = await refusal(runStepUpGuard(params()));
 
     expect(cause?.code).toBe(code);
+    expect(cause?.state).toEqual(state);
   });
 
   it('allows a fresh proof through', async () => {

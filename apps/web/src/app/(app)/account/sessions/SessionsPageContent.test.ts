@@ -91,6 +91,7 @@ jest.mock('@tanstack/react-query', () => {
 });
 
 let mockAlertDialogOnOpenChange: ((open: boolean) => void) | undefined;
+let mockAlertDialogOnCloseAutoFocus: ((event: { preventDefault: () => void }) => void) | undefined;
 
 jest.mock('@/lib/auth/browser-sign-out', () => ({
   // Mirrors the real hook: onStart for every admitted attempt, and onUnfinished whenever that
@@ -122,13 +123,23 @@ jest.mock('sonner', () => ({
 jest.mock('@/components/ui/alert-dialog', () => {
   function AlertDialog({ open, children, onOpenChange }: any) {
     mockAlertDialogOnOpenChange = onOpenChange;
+    const wasOpen = React.useRef(false);
+    React.useEffect(() => {
+      if (wasOpen.current && !open) {
+        const onCloseAutoFocus = mockAlertDialogOnCloseAutoFocus;
+        mockAlertDialogOnCloseAutoFocus = undefined;
+        onCloseAutoFocus?.({ preventDefault: () => {} });
+      }
+      wasOpen.current = Boolean(open);
+    }, [open]);
     return open ? React.createElement(React.Fragment, null, children) : null;
   }
   const block = (tag: string) =>
     function Block({ children }: any) {
       return React.createElement(tag, null, children);
     };
-  function Content({ children }: any) {
+  function Content({ children, onCloseAutoFocus }: any) {
+    mockAlertDialogOnCloseAutoFocus = onCloseAutoFocus;
     return React.createElement('div', { role: 'alertdialog' }, children);
   }
   function Action({ children, disabled, onClick, 'aria-busy': ariaBusy }: any) {
@@ -139,7 +150,17 @@ jest.mock('@/components/ui/alert-dialog', () => {
     );
   }
   function Cancel({ children, disabled }: any) {
-    return React.createElement('button', { type: 'button', disabled }, children);
+    return React.createElement(
+      'button',
+      {
+        type: 'button',
+        disabled,
+        onClick: () => {
+          if (!disabled) mockAlertDialogOnOpenChange?.(false);
+        },
+      },
+      children
+    );
   }
   return {
     AlertDialog,
@@ -196,6 +217,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockQueryResult = { ...LISTED };
   mockAlertDialogOnOpenChange = undefined;
+  mockAlertDialogOnCloseAutoFocus = undefined;
 });
 
 type LinkedomModule = {
@@ -216,6 +238,17 @@ function installDom(): { container: HTMLElement; cleanup: () => void } {
   const { window, document } = linkedom.parseHTML(
     '<!doctype html><html><body><div id="root"></div></body></html>'
   );
+  const focused: Element[] = [];
+  Object.defineProperty(document, 'activeElement', {
+    configurable: true,
+    get: () => focused.at(-1) ?? document.body,
+  });
+  Object.defineProperty(window.HTMLElement.prototype, 'focus', {
+    configurable: true,
+    value(this: Element) {
+      focused.push(this);
+    },
+  });
   const installed = {
     window,
     document,
@@ -321,13 +354,14 @@ describe('SessionsPageContent', () => {
 
     expect(html).toContain('This browser');
     expect(listQueryOptions).toHaveBeenCalledWith({ expectedUserId: 'user-1' }, { staleTime: 0 });
-    expect(html).toContain('Chrome on macOS · Current session');
+    expect(html).toContain('Chrome on macOS');
+    expect(html).not.toContain('Chrome on macOS · Current session');
     expect(html).toContain('Kilo app on iOS');
     expect(html).toContain('App session');
     expect(html).toContain('Kilo CLI');
     expect(html).toContain('CLI session');
-    expect(html).toContain('This browser and older app sign-ins');
-    expect(html).toContain('3 tracked sessions · ordered by last activity');
+    expect(html).toContain('Active sessions');
+    expect(html).toContain('3 active sessions · ordered by last activity');
     expect(html).toContain('Other browsers are not shown.');
     expect(html).toContain('aria-label="Sign out this browser"');
     expect(html).toContain('aria-label="Sign out Kilo app on iOS, last seen ');
@@ -359,29 +393,29 @@ describe('SessionsPageContent', () => {
     const html = renderContent();
 
     expect(html).not.toContain('Kilo app on iOS');
-    expect(html).toContain('1 tracked session · ordered by last activity');
+    expect(html).toContain('1 active session · ordered by last activity');
   });
 
-  it('says no other tracked sessions when the legacy list is empty', () => {
+  it('says no other active sessions when the legacy list is empty', () => {
     mockQueryResult = { ...LISTED, data: [] };
 
     const html = renderContent();
 
-    expect(html).toContain('No other tracked sessions');
-    expect(html).toContain('1 tracked session · ordered by last activity');
+    expect(html).toContain('No other active sessions');
+    expect(html).toContain('1 active session · ordered by last activity');
   });
 
   it('reserves the list space while loading and offers a retry after an error', () => {
     mockQueryResult = { ...LISTED, isPending: true };
     expect(renderContent()).toContain('data-slot="skeleton"');
-    expect(renderContent()).not.toContain('No other tracked sessions');
+    expect(renderContent()).not.toContain('No other active sessions');
 
     mockQueryResult = { ...LISTED, isError: true };
     const html = renderContent();
-    expect(html).toContain('Could not load your tracked sessions.');
+    expect(html).toContain('Could not load your active sessions.');
     expect(html).toContain('Try again');
     // The count is unknown, not one: the header must not claim an empty list.
-    expect(html).not.toContain('1 tracked session');
+    expect(html).not.toContain('1 active session');
   });
 
   it('signs out only this browser even when the session list could not authenticate', async () => {
@@ -407,7 +441,23 @@ describe('SessionsPageContent', () => {
     const html = renderContent();
     expect(html).toContain('Your sign-in changed. Refresh the page to manage your sessions.');
     expect(html).not.toContain('Kilo app on iOS');
-    expect(html).not.toContain('2 tracked sessions');
+    expect(html).not.toContain('2 active sessions');
+  });
+
+  it('hides cached devices while showing the retryable error for other load failures', () => {
+    mockQueryResult = {
+      ...LISTED,
+      data: [APP_SESSION],
+      isError: true,
+      error: { data: { code: 'INTERNAL_SERVER_ERROR' } },
+    };
+    const html = renderContent();
+    expect(html).toContain('Could not load your active sessions.');
+    expect(html).toContain('Try again');
+    expect(html).not.toContain('Kilo app on iOS');
+    expect(html).not.toContain('2 active sessions');
+    // The current browser stays controllable even when the tracked list failed to load.
+    expect(html).toContain('Sign out this browser');
   });
 
   it('shows its own message and re-enables the button when the sign-out fails unexpectedly', async () => {
@@ -485,6 +535,78 @@ describe('SessionsPageContent', () => {
     expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: LIST_QUERY_KEY });
   });
 
+  it('returns focus to the invoking sign-out button when the confirmation is dismissed', async () => {
+    mockQueryResult = { ...LISTED, data: [APP_SESSION, CLI_SESSION] };
+    const { container } = mountContent(DEFAULT_PROPS);
+
+    const buttons = signOutButtons(container);
+    if (!buttons[1]) throw new Error('tracked session sign-out missing');
+    const opener = buttons[1];
+    await act(async () => opener.click());
+
+    const cancel = Array.from(
+      container.querySelector('[role="alertdialog"]')?.querySelectorAll('button') ?? []
+    ).find(candidate => candidate.textContent?.trim() === 'Cancel');
+    if (!cancel) throw new Error('cancel missing');
+    await act(async () => cancel.click());
+
+    expect(container.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(document.activeElement).toBe(opener);
+
+    await act(async () => opener.click());
+    await act(async () => mockAlertDialogOnOpenChange?.(false));
+
+    expect(container.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it('keeps focus on the opener when a revocation is a no-op', async () => {
+    mockRevokeSession.mockResolvedValueOnce({ success: true, revoked: false });
+    mockQueryResult = { ...LISTED, data: [APP_SESSION] };
+    const { container } = mountContent(DEFAULT_PROPS);
+
+    const [, opener] = signOutButtons(container);
+    if (!opener) throw new Error('tracked session sign-out missing');
+    await act(async () => opener.click());
+    const confirm = Array.from(
+      container.querySelector('[role="alertdialog"]')?.querySelectorAll('button') ?? []
+    ).find(candidate => candidate.textContent?.trim() === 'Sign out');
+    if (!confirm) throw new Error('confirmation missing');
+
+    await act(async () => confirm.click());
+    await flush();
+
+    expect(container.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it('moves focus to a stable page target when a confirmed revocation removes the row', async () => {
+    const pending = deferred<unknown>();
+    mockRevokeSession.mockReturnValueOnce(pending.promise);
+    mockQueryResult = { ...LISTED, data: [APP_SESSION] };
+    const { container } = mountContent(DEFAULT_PROPS);
+
+    const [, opener] = signOutButtons(container);
+    if (!opener) throw new Error('tracked session sign-out missing');
+    await act(async () => opener.click());
+    const confirm = Array.from(
+      container.querySelector('[role="alertdialog"]')?.querySelectorAll('button') ?? []
+    ).find(candidate => candidate.textContent?.trim() === 'Sign out');
+    if (!confirm) throw new Error('confirmation missing');
+    await act(async () => confirm.click());
+
+    // Simulate the list refetch settling without the revoked row before the dialog closes.
+    mockQueryResult = { ...LISTED, data: [] };
+    await act(async () => pending.resolve({ success: true, revoked: true }));
+    await flush();
+
+    expect(container.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(signOutButtons(container)).toHaveLength(1);
+    expect(document.activeElement).toBe(container.firstElementChild);
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement).not.toBe(opener);
+  });
+
   it('revokes a tracked session after confirmation and refreshes the list', async () => {
     mockQueryResult = { ...LISTED, data: [APP_SESSION] };
     const { container } = mountContent(DEFAULT_PROPS);
@@ -540,6 +662,74 @@ describe('SessionsPageContent', () => {
       if (changed) expect(signOutButtons(container)).toHaveLength(1);
     }
   );
+
+  it('stacks session rows responsively without a fixed table width or horizontal clipping', () => {
+    mockQueryResult = { ...LISTED, data: [APP_SESSION] };
+    const { container } = mountContent(DEFAULT_PROPS);
+    const table = container.querySelector('table');
+    expect(table?.className).not.toContain('min-w-[36rem]');
+    expect(table?.className).toContain('md:table');
+    expect(container.querySelector('thead')?.className).toContain('hidden');
+    expect(container.querySelector('thead')?.className).toContain('md:table-header-group');
+
+    const rows = Array.from(container.querySelectorAll('tbody tr'));
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      expect(row.className).toContain('grid');
+      expect(row.className).toContain('md:table-row');
+    }
+
+    const deviceRow = rows[1];
+    expect(deviceRow).toBeDefined();
+    expect(deviceRow?.textContent).toContain('Signed in');
+    expect(deviceRow?.textContent).toContain('Last seen');
+    const cells = Array.from(deviceRow?.querySelectorAll('td') ?? []);
+    expect(cells).toHaveLength(4);
+    for (const cell of cells) {
+      expect(cell.className).toContain('md:table-cell');
+    }
+    expect(cells[0]?.querySelector('.break-words')).not.toBeNull();
+  });
+
+  it('shows one Current session badge, tabular monospace timestamps, and touch targets', () => {
+    mockQueryResult = { ...LISTED, data: [APP_SESSION] };
+    const html = renderContent();
+    expect((html.match(/Current session/g) ?? []).length).toBe(1);
+    expect(html).toContain('font-mono tabular-nums');
+
+    const { container } = mountContent(DEFAULT_PROPS);
+    const timestamp = container.querySelector('tbody tr:nth-child(2) td:nth-child(2) .font-mono');
+    expect(timestamp?.className).toContain('tabular-nums');
+    const buttons = signOutButtons(container);
+    expect(buttons.length).toBeGreaterThanOrEqual(2);
+    for (const button of buttons) {
+      expect(button.className).toContain('pointer-coarse:min-h-11');
+      expect(button.className).toContain('w-full');
+      expect(button.className).toContain('md:w-auto');
+    }
+  });
+
+  it('renders empty, error, and account-changed notices outside the table body', () => {
+    mockQueryResult = { ...LISTED, data: [] };
+    const emptyHtml = renderContent();
+    const emptyIndex = emptyHtml.indexOf('No other active sessions');
+    expect(emptyIndex).toBeGreaterThan(emptyHtml.indexOf('</tbody>'));
+    expect(emptyHtml).toContain('role="status"');
+
+    mockQueryResult = { ...LISTED, isError: true };
+    const errorHtml = renderContent();
+    const errorIndex = errorHtml.indexOf('Could not load your active sessions.');
+    expect(errorIndex).toBeGreaterThan(errorHtml.indexOf('</tbody>'));
+    expect(errorHtml).toContain('role="alert"');
+    expect(errorHtml).toContain('Try again');
+
+    mockQueryResult = { ...LISTED, data: [APP_SESSION], isError: true, error: ACCOUNT_CHANGED };
+    const changedHtml = renderContent();
+    const changedIndex = changedHtml.indexOf(
+      'Your sign-in changed. Refresh the page to manage your sessions.'
+    );
+    expect(changedIndex).toBeGreaterThan(changedHtml.indexOf('</tbody>'));
+  });
 
   it('reports a failed revocation and keeps the session listed', async () => {
     mockRevokeSession.mockRejectedValueOnce(new Error('unavailable'));

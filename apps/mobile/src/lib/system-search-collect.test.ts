@@ -1,15 +1,23 @@
 /* eslint-disable max-lines -- the collector suites for every source shape share one owned file */
 /* eslint-disable require-await, @typescript-eslint/require-await -- the SecureStore mock and the unused query function settle without await because they resolve immediately */
+import { CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
+import type * as CodeReviewModule from '@kilocode/app-shared/code-review';
+import { SECURITY_FINDING_QUERY_NARROWING_KEYS } from '@kilocode/app-shared/security-agent';
 import { QueryClient } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { AGENT_SESSION_LIST_NARROWING_KEYS } from '@/lib/agent-session-input';
 import type * as RecentPrsModule from '@/lib/pr-review/recent-prs';
-import { collectSystemSearchDocuments } from './system-search-collect';
+import {
+  clearRecentPrsCollectionCache,
+  collectSystemSearchDocuments,
+} from './system-search-collect';
 import {
   planSystemSearchUpdate,
   providerInboxSourceScope,
   providerPrSearchDocument,
   recentPrSearchDocument,
+  recentsSourceScope,
   storedSessionSearchDocument,
 } from './system-search-entries';
 
@@ -25,6 +33,20 @@ vi.mock('expo-secure-store', () => ({
   setItemAsync: vi.fn(async () => undefined),
   deleteItemAsync: vi.fn(async () => undefined),
 }));
+
+// Extend the canonical vocabulary with a synthetic provider so a hard-coded
+// provider list cannot pass the drift tests below.
+vi.mock('@kilocode/app-shared/code-review', async importOriginal => {
+  const actual = await importOriginal<typeof CodeReviewModule>();
+  return {
+    ...actual,
+    CODE_REVIEW_PLATFORMS: [...actual.CODE_REVIEW_PLATFORMS, 'forgejo'],
+    CODE_REVIEW_PLATFORM_CAPABILITIES: {
+      ...actual.CODE_REVIEW_PLATFORM_CAPABILITIES,
+      forgejo: { ...actual.CODE_REVIEW_PLATFORM_CAPABILITIES.github, label: 'Forgejo' },
+    },
+  };
+});
 
 vi.mock('@/lib/pr-review/recent-prs', async importOriginal => {
   const actual = await importOriginal<typeof RecentPrsModule>();
@@ -57,11 +79,7 @@ const ORGANIZATIONS_KEY = [['organizations', 'list'], { type: 'query' }];
 
 // The stored recents list is read whole on every collect, so its per-provider
 // scopes are observed alongside whatever the query cache enumerated.
-const RECENTS_SOURCES = [
-  'pullRequests:github:recents',
-  'pullRequests:gitlab:recents',
-  'pullRequests:bitbucket:recents',
-];
+const RECENTS_SOURCES = CODE_REVIEW_PLATFORMS.map(platform => recentsSourceScope(platform));
 
 const sessionRow = {
   session_id: 'sess-1',
@@ -196,6 +214,16 @@ function projection(document: {
 }
 
 describe('collectSystemSearchDocuments', () => {
+  it('uses the query contracts as the source of narrowing filter keys', () => {
+    expect(AGENT_SESSION_LIST_NARROWING_KEYS).toEqual(['createdOnPlatform', 'gitUrl']);
+    expect(SECURITY_FINDING_QUERY_NARROWING_KEYS).toEqual([
+      'status',
+      'severity',
+      'outcomeFilter',
+      'repoFullName',
+      'overdue',
+    ]);
+  });
   beforeEach(() => {
     recentPrs.getRecentPrsForIndex.mockReset();
     recentPrs.getRecentPrsForIndex.mockResolvedValue([]);
@@ -493,6 +521,34 @@ describe('collectSystemSearchDocuments', () => {
     expect(observedSources.has('pullRequests:bitbucket:personal')).toBe(false);
   });
 
+  it('derives accepted provider inbox platforms from the canonical vocabulary', async () => {
+    const results = await Promise.all(
+      CODE_REVIEW_PLATFORMS.map(async platform => {
+        const client = new QueryClient();
+        client.setQueryData(
+          [['providerReview', 'listInbox'], { type: 'infinite', input: { platform } }],
+          { pages: [{ items: [], nextCursor: null }] }
+        );
+
+        const { observedSources } = await collectSystemSearchDocuments(client);
+
+        return { platform, observedSources };
+      })
+    );
+
+    for (const { platform, observedSources } of results) {
+      expect(observedSources.has(`pullRequests:${platform}:personal`)).toBe(platform !== 'github');
+    }
+
+    const client = new QueryClient();
+    client.setQueryData(
+      [['providerReview', 'listInbox'], { type: 'infinite', input: { platform: 'gitea' } }],
+      { pages: [{ items: [], nextCursor: null }] }
+    );
+    const { observedSources } = await collectSystemSearchDocuments(client);
+    expect(observedSources.has('pullRequests:gitea:personal')).toBe(false);
+  });
+
   it('does not claim a provider whose inbox input is not its default', async () => {
     const client = new QueryClient();
     // An input beyond the provider discriminator (and the optional
@@ -693,6 +749,79 @@ describe('collectSystemSearchDocuments', () => {
       '/(app)/agent-chat/sess-1?organizationId=org-1',
     ]);
     expect(queryFn).not.toHaveBeenCalled();
+  });
+
+  it('leaves queries outside the indexed families undecoded', async () => {
+    const client = new QueryClient();
+    const unrelatedData = new Proxy(
+      { id: 'user-1' },
+      {
+        get(_target, property) {
+          throw new Error(`unrelated query decoded (${String(property)})`);
+        },
+      }
+    );
+    client.setQueryData(UNRELATED_KEY, unrelatedData);
+
+    const { documents } = await collectSystemSearchDocuments(client);
+
+    expect(documents).toEqual([]);
+  });
+
+  it('reuses the parsed PR recents across repeated collections for one client', async () => {
+    const client = new QueryClient();
+    recentPrs.getRecentPrsForIndex.mockResolvedValue([
+      {
+        owner: 'octocat',
+        repo: 'hello-world',
+        number: 9,
+        title: 'Cached PR',
+        lastOpenedAt: 1,
+      },
+    ]);
+
+    const first = await collectSystemSearchDocuments(client);
+    const second = await collectSystemSearchDocuments(client);
+
+    expect(recentPrs.getRecentPrsForIndex).toHaveBeenCalledTimes(1);
+    expect(second.documents.map(document => document.id)).toEqual(
+      first.documents.map(document => document.id)
+    );
+    expect(second.observedSources).toEqual(first.observedSources);
+  });
+
+  it('re-reads the PR recents after an explicit cache invalidation', async () => {
+    const client = new QueryClient();
+
+    await collectSystemSearchDocuments(client);
+    clearRecentPrsCollectionCache();
+    await collectSystemSearchDocuments(client);
+
+    expect(recentPrs.getRecentPrsForIndex).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache a recents read that finishes after an invalidation', async () => {
+    const client = new QueryClient();
+    let resolveRead: (value: RecentPrsModule.RecentPr[]) => void = () => undefined;
+    recentPrs.getRecentPrsForIndex.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveRead = resolve;
+        })
+    );
+
+    const pending = collectSystemSearchDocuments(client);
+    await Promise.resolve();
+    clearRecentPrsCollectionCache();
+    resolveRead([
+      { owner: 'octocat', repo: 'hello-world', number: 9, title: 'Stale PR', lastOpenedAt: 1 },
+    ]);
+    await pending;
+
+    recentPrs.getRecentPrsForIndex.mockResolvedValue([]);
+    await collectSystemSearchDocuments(client);
+
+    expect(recentPrs.getRecentPrsForIndex).toHaveBeenCalledTimes(2);
   });
 
   it('reuses a query’s documents while its payload identity is unchanged', async () => {

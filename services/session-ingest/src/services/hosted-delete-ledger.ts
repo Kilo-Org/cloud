@@ -1,5 +1,21 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
+import {
+  HOSTED_DELETE_INTENT,
+  OPERATION_NON_TERMINAL_STATUSES,
+  OPERATION_STATUS_ADMITTED,
+  OPERATION_STATUS_COMPLETED,
+  OPERATION_STATUS_FAILED,
+  OPERATION_STATUS_RECONCILE_PENDING,
+  SESSION_DELETE_CANONICAL_KEYS,
+  hostedDeleteOperationKey,
+  ledgerRetentionExpiresAtSql,
+  mergeHostedDeleteCanonicalResult,
+  parseHostedDeleteBindings,
+  parseHostedDeleteOperationKey,
+  sessionDeleteLeaseExpiresAtSql,
+  type HostedDeleteBinding,
+} from '@kilocode/db/operation-ledger';
 import { operation_ledgers } from '@kilocode/db/schema';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Env } from '../env';
@@ -11,41 +27,17 @@ import { tombstoneSessionSyncSession } from './session-sync-hosted-lifecycle';
  * records the exact binding in the same transaction as the row removal, so the tombstone can run
  * after the authorization and final-root checks, and a retry with no rows still knows the tenant.
  */
-export const HOSTED_DELETE_INTENT = 'delete_hosted_session';
-const HOSTED_DELETE_LEASE_SECONDS = 120;
+export {
+  HOSTED_DELETE_INTENT,
+  hostedDeleteOperationKey,
+  parseHostedDeleteBindings as readHostedBindings,
+  type HostedDeleteBinding,
+} from '@kilocode/db/operation-ledger';
 const HOSTED_DELETE_BATCH = 8;
-
-export type HostedDeleteBinding = {
-  kiloSessionId: string;
-  organizationId: string | null;
-  cloudAgentSessionId: string;
-};
 
 export type HostedDeleteIdentity = { kiloUserId: string; sessionId: string };
 
 type HostedDeleteTransaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[0];
-
-/** The operation key names the deleted chat; it never collides with a create or managed erase. */
-export function hostedDeleteOperationKey(sessionId: string): string {
-  return `delete_hosted:${sessionId}`;
-}
-
-function readBindings(canonical: Record<string, unknown> | null): HostedDeleteBinding[] {
-  const raw = canonical?.hostedBindings;
-  if (!Array.isArray(raw)) return [];
-  return raw.flatMap(value => {
-    if (typeof value !== 'object' || value === null) return [];
-    const { kiloSessionId, organizationId, cloudAgentSessionId } = value as Record<string, unknown>;
-    if (
-      typeof kiloSessionId !== 'string' ||
-      typeof cloudAgentSessionId !== 'string' ||
-      !(organizationId === null || typeof organizationId === 'string')
-    ) {
-      return [];
-    }
-    return [{ kiloSessionId, organizationId: organizationId ?? null, cloudAgentSessionId }];
-  });
-}
 
 /**
  * Writes the committed delete record inside the row-removal transaction. A completed record for
@@ -62,11 +54,10 @@ export async function recordHostedDeleteBindings(
   if (input.bindings.length === 0) return;
   const first = input.bindings[0];
   if (first === undefined) return;
-  const canonical = {
-    kiloSessionId: input.sessionId,
-    eraseCommitted: true,
-    hostedBindings: input.bindings,
-  };
+  const canonical = mergeHostedDeleteCanonicalResult(
+    { [SESSION_DELETE_CANONICAL_KEYS.kiloSessionId]: input.sessionId },
+    input.bindings
+  );
   await tx
     .insert(operation_ledgers)
     .values({
@@ -78,9 +69,9 @@ export async function recordHostedDeleteBindings(
       organization_id: input.organizationId,
       taxonomy: 'safe-retry',
       canonical_result: canonical,
-      status: 'admitted',
-      lease_expires_at: sql`now() + make_interval(secs => ${HOSTED_DELETE_LEASE_SECONDS})`,
-      expires_at: sql`now() + interval '30 days'`,
+      status: OPERATION_STATUS_ADMITTED,
+      lease_expires_at: sessionDeleteLeaseExpiresAtSql(),
+      expires_at: ledgerRetentionExpiresAtSql(),
     })
     .onConflictDoUpdate({
       target: [
@@ -89,16 +80,19 @@ export async function recordHostedDeleteBindings(
         operation_ledgers.operation_key,
       ],
       set: {
-        status: 'admitted',
+        status: OPERATION_STATUS_ADMITTED,
         outcome_code: null,
         settled_at: null,
         resource_key: first.cloudAgentSessionId,
         organization_id: input.organizationId,
         canonical_result: canonical,
-        lease_expires_at: sql`now() + make_interval(secs => ${HOSTED_DELETE_LEASE_SECONDS})`,
-        expires_at: sql`now() + interval '30 days'`,
+        lease_expires_at: sessionDeleteLeaseExpiresAtSql(),
+        expires_at: ledgerRetentionExpiresAtSql(),
       },
-      setWhere: inArray(operation_ledgers.status, ['completed', 'failed']),
+      setWhere: inArray(operation_ledgers.status, [
+        OPERATION_STATUS_COMPLETED,
+        OPERATION_STATUS_FAILED,
+      ]),
     });
 }
 
@@ -122,20 +116,20 @@ export async function loadHostedDeleteRecord(
     )
     .limit(1);
   if (row === undefined) return undefined;
-  return { status: row.status, bindings: readBindings(row.canonical_result) };
+  return { status: row.status, bindings: parseHostedDeleteBindings(row.canonical_result) };
 }
 
 async function settleHostedDelete(db: WorkerDb, identity: HostedDeleteIdentity): Promise<void> {
   await db
     .update(operation_ledgers)
-    .set({ status: 'completed', outcome_code: 'ok', settled_at: sql`now()` })
+    .set({ status: OPERATION_STATUS_COMPLETED, outcome_code: 'ok', settled_at: sql`now()` })
     .where(
       and(
         eq(operation_ledgers.kilo_user_id, identity.kiloUserId),
         eq(operation_ledgers.domain, 'session'),
         eq(operation_ledgers.intent, HOSTED_DELETE_INTENT),
         eq(operation_ledgers.operation_key, hostedDeleteOperationKey(identity.sessionId)),
-        inArray(operation_ledgers.status, ['admitted', 'reconcile_pending'])
+        inArray(operation_ledgers.status, OPERATION_NON_TERMINAL_STATUSES)
       )
     );
 }
@@ -151,7 +145,7 @@ export async function tombstoneHostedDeleteRecord(
   identity: HostedDeleteIdentity
 ): Promise<'settled' | 'pending'> {
   const record = await loadHostedDeleteRecord(db, identity);
-  if (record === undefined || record.status === 'completed') return 'settled';
+  if (record === undefined || record.status === OPERATION_STATUS_COMPLETED) return 'settled';
   for (const binding of record.bindings) {
     const outcome = await tombstoneSessionSyncSession({
       env,
@@ -231,7 +225,7 @@ export async function replayHostedDeletes(env: Env, deadlineAt: number): Promise
           and(
             eq(operation_ledgers.domain, 'session'),
             eq(operation_ledgers.intent, HOSTED_DELETE_INTENT),
-            inArray(operation_ledgers.status, ['admitted', 'reconcile_pending']),
+            inArray(operation_ledgers.status, OPERATION_NON_TERMINAL_STATUSES),
             sql`${operation_ledgers.lease_expires_at} < now()`
           )
         )
@@ -242,14 +236,12 @@ export async function replayHostedDeletes(env: Env, deadlineAt: number): Promise
       for (const row of pending) {
         attempted.add(`${row.kiloUserId}\n${row.operationKey}`);
         try {
-          const sessionId = row.operationKey.startsWith('delete_hosted:')
-            ? row.operationKey.slice('delete_hosted:'.length)
-            : row.operationKey;
+          const sessionId = parseHostedDeleteOperationKey(row.operationKey);
           await db
             .update(operation_ledgers)
             .set({
-              status: 'reconcile_pending',
-              lease_expires_at: sql`now() + make_interval(secs => ${HOSTED_DELETE_LEASE_SECONDS})`,
+              status: OPERATION_STATUS_RECONCILE_PENDING,
+              lease_expires_at: sessionDeleteLeaseExpiresAtSql(),
             })
             .where(
               and(
@@ -257,7 +249,7 @@ export async function replayHostedDeletes(env: Env, deadlineAt: number): Promise
                 eq(operation_ledgers.domain, 'session'),
                 eq(operation_ledgers.intent, HOSTED_DELETE_INTENT),
                 eq(operation_ledgers.operation_key, row.operationKey),
-                inArray(operation_ledgers.status, ['admitted', 'reconcile_pending'])
+                inArray(operation_ledgers.status, OPERATION_NON_TERMINAL_STATUSES)
               )
             );
           await tombstoneHostedDeleteRecord(db, env, undefined, {

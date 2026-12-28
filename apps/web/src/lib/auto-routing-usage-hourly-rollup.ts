@@ -2,6 +2,14 @@ import { and, eq, gte, lt, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 
 import {
+  AUTO_ROUTING_BIGINT_MEASURES,
+  AUTO_ROUTING_COUNT_MEASURES,
+  AUTO_ROUTING_ROLLUP_DIMENSIONS,
+  USAGE_ROLLUP_SHARED_BIGINT_MEASURES,
+  USAGE_ROLLUP_SHARED_COUNT_MEASURES,
+  USAGE_ROLLUP_SHARED_DIMENSIONS,
+} from '@kilocode/db';
+import {
   auto_model,
   auto_routing_usage_hourly,
   auto_routing_usage_hourly_hours,
@@ -23,6 +31,7 @@ import {
   ORG_AUTO_MODEL,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import { ROUTING_OUTCOME_CODES } from '@kilocode/usage-contracts';
+import { getPostgresErrorCode } from '@/lib/db-errors';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
 import type { UsageCoverage } from '@/lib/usage-analytics/coverage';
 import { resolveLookupIds } from '@kilocode/db/lookup-ids';
@@ -48,43 +57,15 @@ const UTC_HOUR_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:00:00(?:\.000)?(?:Z|\+00:00)$
 const INSERT_BATCH_SIZE = 1_000;
 const STATEMENT_TIMEOUT_MS = 60_000;
 
-const ROUTING_DIMENSIONS = [
-  'user_numeric_id',
-  'organization_numeric_id',
-  'model',
-  'requested_model',
-  'auto_model_id',
-  'provider',
-  'inference_provider',
-  'feature_id',
-  'mode_id',
-  'project',
-  'task_type',
-  'subtask_type',
-] as const;
+const ROUTING_DIMENSIONS = AUTO_ROUTING_ROLLUP_DIMENSIONS;
 
-const COUNT_MEASURES = [
-  'request_count',
-  'error_count',
-  'cancelled_count',
-  'latency_count',
-  'generation_time_count',
-] as const;
+const COUNT_MEASURES = USAGE_ROLLUP_SHARED_COUNT_MEASURES;
 
-const BIGINT_MEASURES = [
-  'input_tokens',
-  'output_tokens',
-  'cache_write_tokens',
-  'cache_hit_tokens',
-  'cost_microdollars',
-  'market_cost_microdollars',
-  'latency_ms_sum',
-  'generation_time_ms_sum',
-] as const;
+const BIGINT_MEASURES = USAGE_ROLLUP_SHARED_BIGINT_MEASURES;
 
 // Routing-only measures. General usage has no counterpart, so the parity check skips them.
-const ROUTING_COUNT_MEASURES = [...COUNT_MEASURES, 'auto_answer_count'] as const;
-const ROUTING_BIGINT_MEASURES = [...BIGINT_MEASURES, 'auto_answer_cost_microdollars'] as const;
+const ROUTING_COUNT_MEASURES = AUTO_ROUTING_COUNT_MEASURES;
+const ROUTING_BIGINT_MEASURES = AUTO_ROUTING_BIGINT_MEASURES;
 type BigintMeasure = (typeof ROUTING_BIGINT_MEASURES)[number];
 
 /**
@@ -162,7 +143,7 @@ type SliceAggregate = Omit<
 
 type Aggregate = Omit<SliceAggregate, BigintMeasure> & Record<BigintMeasure, bigint>;
 
-function aggregateRoutingSlice(
+export function aggregateRoutingSlice(
   start: string,
   end: string,
   metadataWindow: { start: string; end: string }
@@ -172,6 +153,40 @@ function aggregateRoutingSlice(
       SELECT source.*
       FROM (${usageHourlyRequestSource(start, end, metadataWindow)}) AS source
       WHERE ${isAutoRoutingUsageCohort(sql`source.auto_model_id`, sql`source.is_classifier`)}
+    ), slice AS (
+      SELECT
+        r.kilo_user_id,
+        r.organization_id,
+        r.model,
+        r.requested_model,
+        r.auto_model_id,
+        r.provider,
+        r.inference_provider,
+        r.feature_id,
+        r.mode_id,
+        r.project,
+        r.task_type,
+        r.subtask_type,
+        COUNT(*)::integer AS request_count,
+        COALESCE(SUM(r.input_tokens), 0)::bigint AS input_tokens,
+        COALESCE(SUM(r.output_tokens), 0)::bigint AS output_tokens,
+        COALESCE(SUM(r.cache_write_tokens), 0)::bigint AS cache_write_tokens,
+        COALESCE(SUM(r.cache_hit_tokens), 0)::bigint AS cache_hit_tokens,
+        SUM(r.cost_microdollars)::bigint AS cost_microdollars,
+        COALESCE(SUM(r.market_cost), 0)::bigint AS market_cost_microdollars,
+        (COUNT(*) FILTER (WHERE r.has_error))::integer AS error_count,
+        (COUNT(*) FILTER (WHERE r.cancelled))::integer AS cancelled_count,
+        COALESCE(SUM(round(r.latency)::bigint), 0)::bigint AS latency_ms_sum,
+        COUNT(r.latency)::integer AS latency_count,
+        COALESCE(SUM(round(r.generation_time)::bigint), 0)::bigint AS generation_time_ms_sum,
+        COUNT(r.generation_time)::integer AS generation_time_count,
+        (COUNT(*) FILTER (WHERE ${IS_AUTO_ANSWER}))::integer AS auto_answer_count,
+        COALESCE(SUM(r.cost_microdollars) FILTER (WHERE ${IS_AUTO_ANSWER}), 0)::bigint
+          AS auto_answer_cost_microdollars
+      FROM requests r
+      GROUP BY r.kilo_user_id, r.organization_id, r.model, r.requested_model, r.auto_model_id,
+        r.provider, r.inference_provider, r.feature_id, r.mode_id, r.project, r.task_type,
+        r.subtask_type
     )
     SELECT
       u.user_numeric_id,
@@ -186,28 +201,26 @@ function aggregateRoutingSlice(
       r.project,
       r.task_type,
       r.subtask_type,
-      COUNT(*)::integer AS request_count,
-      COALESCE(SUM(r.input_tokens), 0)::bigint AS input_tokens,
-      COALESCE(SUM(r.output_tokens), 0)::bigint AS output_tokens,
-      COALESCE(SUM(r.cache_write_tokens), 0)::bigint AS cache_write_tokens,
-      COALESCE(SUM(r.cache_hit_tokens), 0)::bigint AS cache_hit_tokens,
-      SUM(r.cost_microdollars)::bigint AS cost_microdollars,
-      COALESCE(SUM(r.market_cost), 0)::bigint AS market_cost_microdollars,
-      (COUNT(*) FILTER (WHERE r.has_error))::integer AS error_count,
-      (COUNT(*) FILTER (WHERE r.cancelled))::integer AS cancelled_count,
-      COALESCE(SUM(round(r.latency)::bigint), 0)::bigint AS latency_ms_sum,
-      COUNT(r.latency)::integer AS latency_count,
-      COALESCE(SUM(round(r.generation_time)::bigint), 0)::bigint AS generation_time_ms_sum,
-      COUNT(r.generation_time)::integer AS generation_time_count,
-      (COUNT(*) FILTER (WHERE ${IS_AUTO_ANSWER}))::integer AS auto_answer_count,
-      COALESCE(SUM(r.cost_microdollars) FILTER (WHERE ${IS_AUTO_ANSWER}), 0)::bigint
-        AS auto_answer_cost_microdollars
-    FROM requests r
+      r.request_count,
+      r.input_tokens,
+      r.output_tokens,
+      r.cache_write_tokens,
+      r.cache_hit_tokens,
+      r.cost_microdollars,
+      r.market_cost_microdollars,
+      r.error_count,
+      r.cancelled_count,
+      r.latency_ms_sum,
+      r.latency_count,
+      r.generation_time_ms_sum,
+      r.generation_time_count,
+      r.auto_answer_count,
+      r.auto_answer_cost_microdollars
+    FROM slice r
     LEFT JOIN kilocode_users u ON u.id = r.kilo_user_id
     LEFT JOIN organizations o ON o.id = r.organization_id
     WHERE (r.organization_id IS NULL OR o.organization_numeric_id IS NOT NULL)
       AND NOT ${isSalesDemoSettings(sql`o.settings`)}
-    GROUP BY ${sql.raw(ROUTING_DIMENSIONS.map((_, index) => String(index + 1)).join(', '))}
   `;
 }
 
@@ -239,18 +252,7 @@ type Transaction = Parameters<Parameters<DrizzleDatabase['transaction']>[0]>[0];
 
 // The shared reporting grain covers every grouped reader's scope and filter.
 // Compare sums at this grain, ignoring routing-only dimensions and free/BYOK.
-const GENERAL_DIMENSIONS = [
-  'user_numeric_id',
-  'organization_numeric_id',
-  'model_id',
-  'requested_model_id',
-  'auto_model_id',
-  'provider_id',
-  'inference_provider_id',
-  'feature_id',
-  'mode_id',
-  'project_id',
-] as const;
+const GENERAL_DIMENSIONS = USAGE_ROLLUP_SHARED_DIMENSIONS;
 
 function recordRoutingHour(tx: Transaction, hour: string, rows: number) {
   const dimensions = sql.join(
@@ -418,12 +420,7 @@ async function writeAutoRoutingUsageHour(
 function isTimedOut(error: unknown): boolean {
   if (error instanceof RoutingHourDeadline) return true;
   // Drizzle wraps SQL errors with the statement and its parameters. Inspect only the code.
-  let current = error;
-  while (current instanceof Error) {
-    if ('code' in current && current.code === '57014') return true;
-    current = current.cause;
-  }
-  return false;
+  return getPostgresErrorCode(error) === '57014';
 }
 
 // Routing has its own build and verification schedule. Keep its retry-window

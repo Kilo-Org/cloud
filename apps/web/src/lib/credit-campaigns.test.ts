@@ -1,18 +1,47 @@
 /**
- * Unit tests for the pure helpers in credit-campaigns.ts. Pins the
+ * Unit tests for the helpers in credit-campaigns.ts. Pins the
  * monetary attribution decision for admin-managed URL campaigns:
- * which `/c/<slug>` callback paths qualify, and which campaigns are
- * eligible to grant at signup. DB-integrated helpers
- * (lookupCampaignBySlug, grantCreditCampaignBonus) are exercised in
- * integration tests elsewhere.
+ * which `/c/<slug>` callback paths qualify, which campaigns are
+ * eligible to grant at signup, and which fields grant failures report.
+ * DB-integrated lookup helpers are exercised in integration tests
+ * elsewhere.
  */
 
 import {
+  CREDIT_CAMPAIGN_LIMITS,
   CREDIT_CAMPAIGN_SLUG_FORMAT,
+  createCampaignInputSchema,
+  createCreditCampaignFieldSchemas,
   credit_categoryForSlug,
+  grantCreditCampaignBonus,
   isCampaignEligible,
+  isCampaignEndDateInFuture,
   isCreditCampaignCallback,
+  updateCampaignInputSchema,
 } from './credit-campaigns';
+
+const mockLimit = jest.fn();
+const mockWhere = jest.fn();
+const mockFrom = jest.fn();
+const mockSelect = jest.fn();
+const mockGrant = jest.fn();
+const mockCapture = jest.fn();
+
+jest.mock('server-only', () => ({}));
+jest.mock('@sentry/nextjs', () => ({
+  captureException: (...args: unknown[]) => mockCapture(...args),
+}));
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
+  db: { select: (...args: unknown[]) => mockSelect(...args) },
+}));
+jest.mock('@kilocode/web-shared/lib/promotionalCredits', () => ({
+  GRANT_MSG_ALREADY_APPLIED: 'already applied',
+  GRANT_MSG_CAP_REACHED: 'cap reached',
+  grantCreditForCategoryConfig: (...args: unknown[]) => mockGrant(...args),
+}));
+jest.mock('@kilocode/web-shared/lib/promoCreditCategories', () => ({
+  getPromoCreditCategory: jest.fn(),
+}));
 
 describe('CREDIT_CAMPAIGN_SLUG_FORMAT', () => {
   it('accepts 5-40 chars of lowercase alphanumerics and hyphens', () => {
@@ -38,6 +67,27 @@ describe('CREDIT_CAMPAIGN_SLUG_FORMAT', () => {
     expect(CREDIT_CAMPAIGN_SLUG_FORMAT.test('my.slug')).toBe(false);
     expect(CREDIT_CAMPAIGN_SLUG_FORMAT.test('my slug')).toBe(false);
     expect(CREDIT_CAMPAIGN_SLUG_FORMAT.test('my/slug')).toBe(false);
+  });
+
+  it('derives its bounds from CREDIT_CAMPAIGN_LIMITS', () => {
+    expect(CREDIT_CAMPAIGN_SLUG_FORMAT.test('a'.repeat(CREDIT_CAMPAIGN_LIMITS.slugMin - 1))).toBe(
+      false
+    );
+    expect(CREDIT_CAMPAIGN_SLUG_FORMAT.test('a'.repeat(CREDIT_CAMPAIGN_LIMITS.slugMin))).toBe(true);
+    expect(CREDIT_CAMPAIGN_SLUG_FORMAT.test('a'.repeat(CREDIT_CAMPAIGN_LIMITS.slugMax))).toBe(true);
+    expect(CREDIT_CAMPAIGN_SLUG_FORMAT.test('a'.repeat(CREDIT_CAMPAIGN_LIMITS.slugMax + 1))).toBe(
+      false
+    );
+
+    const result = createCreditCampaignFieldSchemas().slug.safeParse(
+      'a'.repeat(CREDIT_CAMPAIGN_LIMITS.slugMax + 1)
+    );
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues[0]?.message).toContain(
+        `${CREDIT_CAMPAIGN_LIMITS.slugMin}-${CREDIT_CAMPAIGN_LIMITS.slugMax}`
+      );
+    }
   });
 });
 
@@ -151,6 +201,12 @@ describe('isCampaignEligible', () => {
         ok: true,
       });
     });
+
+    it('skips only the cap check when redemptionCount is null', () => {
+      expect(isCampaignEligible({ ...baseCampaign, total_redemptions_allowed: 0 }, null)).toEqual({
+        ok: true,
+      });
+    });
   });
 
   describe('not ok', () => {
@@ -173,6 +229,22 @@ describe('isCampaignEligible', () => {
       const now = new Date();
       expect(
         isCampaignEligible({ ...baseCampaign, campaign_ends_at: now.toISOString() }, 0, now)
+      ).toEqual({ ok: false, reason: 'ended' });
+    });
+
+    it('still returns inactive and ended when redemptionCount is null', () => {
+      const past = new Date(Date.now() - 1000).toISOString();
+      expect(
+        isCampaignEligible(
+          { active: false, campaign_ends_at: past, total_redemptions_allowed: 1 },
+          null
+        )
+      ).toEqual({ ok: false, reason: 'inactive' });
+      expect(
+        isCampaignEligible(
+          { active: true, campaign_ends_at: past, total_redemptions_allowed: 1 },
+          null
+        )
       ).toEqual({ ok: false, reason: 'ended' });
     });
 
@@ -206,5 +278,154 @@ describe('isCampaignEligible', () => {
         )
       ).toEqual({ ok: false, reason: 'inactive' });
     });
+  });
+});
+
+describe('grantCreditCampaignBonus error reporting', () => {
+  const CANARY_EMAIL = 'canary-pii-leak@example.invalid';
+  const user = {
+    id: 'user-canary-1',
+    google_user_email: CANARY_EMAIL,
+  } as Parameters<typeof grantCreditCampaignBonus>[0];
+  const campaign = {
+    slug: 'summit',
+    credit_category: 'c-summit',
+    amount_microdollars: 5_000_000,
+    credit_expiry_hours: null,
+    total_redemptions_allowed: 100,
+    campaign_ends_at: null,
+    active: true,
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockSelect.mockReturnValue({ from: mockFrom });
+    mockFrom.mockReturnValue({ where: mockWhere });
+    mockWhere.mockReturnValue({ limit: mockLimit });
+  });
+
+  it('does not attach the user email when a grant fails unexpectedly', async () => {
+    mockLimit.mockResolvedValue([campaign]);
+    mockGrant.mockResolvedValue({ success: false, message: 'unexpected grant failure' });
+
+    const result = await grantCreditCampaignBonus(user, campaign.slug);
+
+    expect(result).toEqual({ granted: false, reason: 'error' });
+    expect(mockCapture).toHaveBeenCalledTimes(1);
+    const [error, options] = mockCapture.mock.calls[0];
+    expect(error).toBeInstanceOf(Error);
+    expect(JSON.stringify(options)).not.toContain(CANARY_EMAIL);
+    expect(options).toMatchObject({
+      tags: { source: 'credit_campaign_grant_fail', slug: campaign.slug },
+      extra: { userId: user.id },
+    });
+  });
+
+  it('does not attach the user email when the grant path throws', async () => {
+    mockLimit.mockRejectedValue(new Error('database unavailable'));
+
+    const result = await grantCreditCampaignBonus(user, campaign.slug);
+
+    expect(result).toEqual({ granted: false, reason: 'error' });
+    expect(mockCapture).toHaveBeenCalledTimes(1);
+    const [error, options] = mockCapture.mock.calls[0];
+    expect(error).toBeInstanceOf(Error);
+    expect(JSON.stringify(options)).not.toContain(CANARY_EMAIL);
+    expect(options).toMatchObject({
+      tags: { source: 'credit_campaign_grant', slug: campaign.slug },
+      extra: { userId: user.id },
+    });
+  });
+});
+
+describe('credit campaign validation schemas', () => {
+  const validCreate = {
+    slug: 'summit-2026',
+    amount_usd: 5,
+    credit_expiry_hours: 48,
+    campaign_ends_at: '2099-01-01T00:00:00.000Z',
+    total_redemptions_allowed: 100,
+    active: true,
+    description: 'Signup bonus for the summit',
+  };
+
+  it('isCampaignEndDateInFuture accepts nullish and future dates and rejects past dates', () => {
+    expect(isCampaignEndDateInFuture(null)).toBe(true);
+    expect(isCampaignEndDateInFuture(undefined)).toBe(true);
+    expect(isCampaignEndDateInFuture('2099-01-01T00:00:00.000Z')).toBe(true);
+    expect(isCampaignEndDateInFuture('2000-01-01T00:00:00.000Z')).toBe(false);
+  });
+
+  it('create schema defaults active to true and preserves nullable field omission/null semantics', () => {
+    const parsed = createCampaignInputSchema.parse({
+      slug: 'summit-2026',
+      amount_usd: 5,
+      total_redemptions_allowed: 100,
+      description: 'Signup bonus for the summit',
+    });
+    expect(parsed).toEqual({
+      slug: 'summit-2026',
+      amount_usd: 5,
+      campaign_ends_at: null,
+      total_redemptions_allowed: 100,
+      active: true,
+      description: 'Signup bonus for the summit',
+    });
+    expect(parsed.credit_expiry_hours).toBeUndefined();
+    expect(
+      createCampaignInputSchema.parse({ ...validCreate, credit_expiry_hours: null })
+        .credit_expiry_hours
+    ).toBeNull();
+  });
+
+  it('create schema rejects past end dates while update schema accepts them', () => {
+    const pastCreate = { ...validCreate, campaign_ends_at: '2000-01-01T00:00:00.000Z' };
+    expect(createCampaignInputSchema.safeParse(pastCreate).success).toBe(false);
+    expect(updateCampaignInputSchema.safeParse({ id: 1, ...pastCreate }).success).toBe(true);
+  });
+
+  it('update schema omits slug, normalizes campaign end date, and defaults active to true', () => {
+    const parsed = updateCampaignInputSchema.parse({
+      id: 1,
+      slug: 'ignored-slug',
+      amount_usd: 5,
+      total_redemptions_allowed: 100,
+      description: 'Signup bonus for the summit',
+    });
+    expect(parsed).toEqual({
+      id: 1,
+      amount_usd: 5,
+      campaign_ends_at: null,
+      total_redemptions_allowed: 100,
+      active: true,
+      description: 'Signup bonus for the summit',
+    });
+    expect(parsed.credit_expiry_hours).toBeUndefined();
+    expect(parsed).not.toHaveProperty('slug');
+  });
+
+  it('enforces canonical field bounds and non-whitespace description', () => {
+    const parse = (overrides: Partial<typeof validCreate>) =>
+      createCampaignInputSchema.safeParse({ ...validCreate, ...overrides }).success;
+
+    expect(parse({ slug: 'abcd' })).toBe(false);
+    expect(parse({ slug: 'abcde' })).toBe(true);
+
+    expect(parse({ amount_usd: 0.01 })).toBe(true);
+    expect(parse({ amount_usd: 0.009 })).toBe(false);
+    expect(parse({ amount_usd: 1000 })).toBe(true);
+    expect(parse({ amount_usd: 1000.01 })).toBe(false);
+
+    expect(parse({ credit_expiry_hours: 87_600 })).toBe(true);
+    expect(parse({ credit_expiry_hours: 87_601 })).toBe(false);
+    expect(parse({ credit_expiry_hours: 0 })).toBe(false);
+
+    expect(parse({ total_redemptions_allowed: 1 })).toBe(true);
+    expect(parse({ total_redemptions_allowed: 1_000_000 })).toBe(true);
+    expect(parse({ total_redemptions_allowed: 1_000_001 })).toBe(false);
+
+    expect(parse({ description: 'x'.repeat(1000) })).toBe(true);
+    expect(parse({ description: 'x'.repeat(1001) })).toBe(false);
+    expect(parse({ description: '   ' })).toBe(false);
   });
 });

@@ -1,10 +1,24 @@
+import { billingSubjectSchema } from '@kilocode/container-usage';
+import { ENVIRONMENT_LIMITS } from '@kilocode/cloud-agent-profile';
+import { MAX_GIT_BRANCH_LENGTH } from '@kilocode/session-ingest-contracts';
 import { and, eq, ne } from 'drizzle-orm';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
 import { environmentReferenceSchema } from '../../environment-build/reference.js';
 import { sandboxKindSchema } from '../../sandbox-placement.js';
+import { STORED_SANDBOX_PROVIDERS } from '../../sandbox-v1-catalog.js';
+import {
+  isolatedReadOnlyRepositorySchema,
+  isolatedRepositoryPolicy,
+} from '../../shared/isolated-repository.js';
+import {
+  WORKSPACE_IDLE_TIMEOUT_MAX_MS,
+  WORKSPACE_IDLE_TIMEOUT_MIN_MS,
+} from '../../shared/sandbox-idle-timeout.js';
 import { environmentSetupCommandCountSchema } from '../../shared/setup-script.js';
 import { workspaceSpec as workspaceSpecTable } from './sqlite-schema.js';
+
+export { WORKSPACE_IDLE_TIMEOUT_MAX_MS, WORKSPACE_IDLE_TIMEOUT_MIN_MS };
 
 export type WorkspaceSpecDatabase = ReturnType<typeof drizzle>;
 
@@ -22,15 +36,20 @@ export const WORKSPACE_MODES = ['blank', 'repository', 'environment'] as const;
 /** The runtime harness a workspace is pinned to. Kilo v2 is the only harness. */
 export const WORKSPACE_HARNESS_KILO2 = 'kilo2';
 
-export const WORKSPACE_IDLE_TIMEOUT_MIN_MS = 60_000;
-export const WORKSPACE_IDLE_TIMEOUT_MAX_MS = 1_800_000;
+/**
+ * The workspace environment identifier. The pinned environment reference is
+ * authoritative; the legacy mirrored field is only a fallback for older rows.
+ */
+type WorkspaceEnvironmentIdentity = {
+  environment?: { environmentId: string } | null;
+  environmentId?: string | null;
+};
 
-const workspacePayerSchema = z
-  .object({
-    type: z.enum(['user', 'org']),
-    id: z.string().min(1).max(128),
-  })
-  .strict();
+export function workspaceEnvironmentId(
+  spec: WorkspaceEnvironmentIdentity | null | undefined
+): string | null {
+  return spec?.environment?.environmentId ?? spec?.environmentId ?? null;
+}
 
 const workspaceOwnerSchema = z
   .object({
@@ -41,7 +60,7 @@ const workspaceOwnerSchema = z
 
 const workspacePlacementSchema = z
   .object({
-    provider: z.enum(['aws-ec2', 'vercel', 'kilo-managed']).optional(),
+    provider: z.enum(STORED_SANDBOX_PROVIDERS).optional(),
     allocationName: z.string().min(1).max(128).optional(),
     sandboxKind: sandboxKindSchema.optional(),
     byoc: z.unknown().optional(),
@@ -57,9 +76,15 @@ const workspacePlacementSchema = z
 const workspaceRepositorySchema = z
   .object({
     fullName: z.string().min(1).max(500),
-    branch: z.string().min(1).max(256).optional(),
+    branch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
   })
   .strict();
+
+const repositoryAuthoritySchema = z.strictObject({
+  integrationId: z.uuid(),
+  repositoryId: z.number().int().positive().safe(),
+});
+export type IsolatedRepositoryAuthority = z.infer<typeof repositoryAuthoritySchema>;
 
 /**
  * The admitted workspace placement and identity. It is written once when the
@@ -74,13 +99,18 @@ export const workspaceSpecPayloadSchema = z
     owner: workspaceOwnerSchema,
     factoryGrantId: z.uuid().optional(),
     /** Public provider; the internal binding stays opaque to this table. */
-    provider: z.enum(['aws-ec2', 'vercel', 'kilo-managed']),
+    provider: z.enum(STORED_SANDBOX_PROVIDERS),
     providerBinding: z.unknown(),
     allocation: z.string().min(1).max(128),
-    payer: workspacePayerSchema,
+    payer: billingSubjectSchema,
     /** The exact input that establishes the provider pin on first launch. */
     placement: workspacePlacementSchema,
-    repositories: z.array(workspaceRepositorySchema).max(100).default([]),
+    repositories: z
+      .array(workspaceRepositorySchema)
+      .max(ENVIRONMENT_LIMITS.MAX_REPOSITORIES)
+      .default([]),
+    repositoryPolicy: isolatedRepositoryPolicy.optional(),
+    repositoryAuthority: repositoryAuthoritySchema.optional(),
     environment: environmentReferenceSchema.nullable().default(null),
     environmentSetupCommandCount: environmentSetupCommandCountSchema.default(0),
     environmentId: z.string().min(1).max(128).nullable().default(null),
@@ -94,7 +124,26 @@ export const workspaceSpecPayloadSchema = z
       .nullable()
       .default(null),
   })
-  .strict();
+  .strict()
+  .refine(spec => {
+    if (spec.repositoryPolicy === undefined) return spec.repositoryAuthority === undefined;
+    return (
+      spec.repositoryAuthority !== undefined &&
+      spec.provider === 'kilo-managed' &&
+      spec.mode === 'repository' &&
+      workspaceEnvironmentId(spec) === null &&
+      spec.profileId === null &&
+      spec.environmentSetupCommandCount === 0 &&
+      spec.owner.orgId !== null &&
+      spec.payer.type === 'org' &&
+      spec.payer.id === spec.owner.orgId &&
+      spec.placement.egressMode === undefined &&
+      spec.placement.egressAllowlist === undefined &&
+      spec.placement.egressAudit === undefined &&
+      spec.repositories.length === 1 &&
+      isolatedReadOnlyRepositorySchema.safeParse(spec.repositories[0]?.fullName).success
+    );
+  }, 'Invalid isolated repository workspace');
 export type WorkspaceSpecPayload = z.infer<typeof workspaceSpecPayloadSchema>;
 
 /**
@@ -104,9 +153,9 @@ export type WorkspaceSpecPayload = z.infer<typeof workspaceSpecPayloadSchema>;
  * therefore cannot prepare a fresh disk from the persisted preparation alone.
  */
 export function hasWorkspaceLayers(
-  spec: Pick<WorkspaceSpecPayload, 'environmentId' | 'profileId'>
+  spec: Pick<WorkspaceSpecPayload, 'environment' | 'environmentId' | 'profileId'>
 ): boolean {
-  return spec.environmentId !== null || spec.profileId !== null;
+  return workspaceEnvironmentId(spec) !== null || spec.profileId !== null;
 }
 
 export type WorkspaceSpecRecord = {
@@ -400,6 +449,16 @@ export function workspaceIdleTimeoutMs(record: WorkspaceSpecRecord | null): numb
 /** True when the workspace holds no chat route and must keep its own identity. */
 export function isSandboxV1Workspace(record: WorkspaceSpecRecord | null): boolean {
   return record?.contract === 'sandbox_v1';
+}
+
+export function requiresExactWorkspaceStop(
+  record: WorkspaceSpecRecord | null
+): record is WorkspaceSpecRecord {
+  return (
+    record?.contract === 'sandbox_v1' &&
+    (record.spec.factoryGrantId !== undefined ||
+      record.spec.repositoryPolicy === 'isolated-read-only')
+  );
 }
 
 /**

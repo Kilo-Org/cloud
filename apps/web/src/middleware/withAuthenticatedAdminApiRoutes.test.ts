@@ -7,6 +7,10 @@ import {
   utsBrowserSessionEnvironment,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { rootRouter } from '@/routers/root-router';
+import {
+  REPO_ROOT,
+  importedRouteFactoryGuardProblem,
+} from '@/routers/privileged-inventory-test-helpers';
 import type { NextFetchEvent, NextMiddleware } from 'next/server';
 import {
   ADMIN_API_ROUTES_WITH_OWN_ADMIN_CHECK,
@@ -137,15 +141,21 @@ const MOUNTED_PROCEDURES = rootRouter._def.procedures as Record<string, MountedP
 
 /**
  * A handler proves admin access either by calling
- * `getUserFromAuth({ adminOnly: true })` itself or by reaching a mounted tRPC
- * procedure that carries a privileged guard. Every privileged guard tier chains
- * on `adminProcedure`, so any tier proves the admin check.
+ * `getUserFromAuth({ adminOnly: true })` itself, by importing a guarded route
+ * factory, or by reaching a mounted tRPC procedure that carries a privileged
+ * guard. Every privileged guard tier chains on `adminProcedure`, so any tier
+ * proves the admin check.
  */
-function hasAdminCheck(handler: Handler): boolean {
+function hasAdminCheck(routeFile: string, handler: Handler): boolean {
   if (/getUserFromAuth\(\s*\{\s*adminOnly:\s*true/.test(handler.body)) return true;
   const calls = handler.body.matchAll(/\bcaller\.([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+)\s*\(/g);
-  return [...calls].some(
-    call => privilegedGuardTiers(MOUNTED_PROCEDURES[call[1]]?._def?.middlewares ?? []).length > 0
+  const factory = /^export\s+const\s+\w+\s*=\s*([A-Za-z_$][\w$]*)/.exec(handler.body);
+  return (
+    importedRouteFactoryGuardProblem(path.relative(REPO_ROOT, routeFile), factory?.[1] ?? '') ===
+      null ||
+    [...calls].some(
+      call => privilegedGuardTiers(MOUNTED_PROCEDURES[call[1]]?._def?.middlewares ?? []).length > 0
+    )
   );
 }
 
@@ -154,7 +164,7 @@ function unguardedHandlerNames(routeFile: string): string[] {
   const handlers = exportedHandlers(fs.readFileSync(routeFile, 'utf8'));
   if (handlers.length === 0) return [`${route} exports no HTTP handler`];
   return handlers
-    .filter(handler => !hasAdminCheck(handler))
+    .filter(handler => !hasAdminCheck(routeFile, handler))
     .map(handler => `${handler.method} ${route}`);
 }
 

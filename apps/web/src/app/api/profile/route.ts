@@ -1,10 +1,9 @@
-import { db } from '@kilocode/web-shared/lib/drizzle';
-import { getNamedPolicyClientContext } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.server';
+import { resolveNamedPolicyClientContext } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.server';
 import {
   getProfileOrganizations,
   isProfileOrganizationAccessBlocked,
   profileOrganizationsFromRows,
-  readProfileOrganizationRows,
+  readClientProfileOrganizationRows,
   type ProfileOrganization,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
@@ -37,55 +36,44 @@ const clientContextHeaders = { 'Cache-Control': 'private, no-store' };
 const profileOptions = { excludeAccessBlocked: true };
 
 async function getClientProfile(userId: string, organizationId?: string): Promise<ClientProfile> {
-  return db.transaction(
-    async tx => {
-      const rows = await readProfileOrganizationRows(userId, profileOptions, tx);
-      const { enrollment, lockedOrganizationIds } = await getNamedPolicyClientContext(
-        tx,
-        userId,
-        rows.map(({ organization }) => organization)
-      );
-      const lockedRows = rows.filter(({ organization }) =>
-        lockedOrganizationIds.has(organization.id)
-      );
-      if (lockedRows.length > 1) {
-        return {
-          conflict: organizationId
-            ? []
-            : lockedRows.map(({ organization: { id, name } }) => ({ id, name })),
-        };
-      }
+  const rows = await readClientProfileOrganizationRows(userId, profileOptions);
+  const { enrollment, lockedOrganizationIds } = resolveNamedPolicyClientContext(rows);
+  const lockedRows = rows.filter(({ organization }) => lockedOrganizationIds.has(organization.id));
+  if (lockedRows.length > 1) {
+    return {
+      conflict: organizationId
+        ? []
+        : lockedRows.map(({ organization: { id, name } }) => ({ id, name })),
+    };
+  }
 
-      const [locked] = lockedRows;
-      const now = new Date();
-      const organizations = profileOrganizationsFromRows(rows, profileOptions, now);
-      if (locked && organizationId && locked.organization.id !== organizationId) {
-        return { organizations, clientContext: { status: 'locked_elsewhere' } };
-      }
+  const [locked] = lockedRows;
+  const now = new Date();
+  const organizations = profileOrganizationsFromRows(rows, profileOptions, now);
+  if (locked && organizationId && locked.organization.id !== organizationId) {
+    return { organizations, clientContext: { status: 'locked_elsewhere' } };
+  }
 
-      return {
-        organizations,
-        clientContext: {
-          status: 'available',
-          organizations: organizationId
-            ? enrollment.filter(org => org.id === organizationId)
-            : enrollment,
-          ...(locked
-            ? {
-                lockedOrganizationId: locked.organization.id,
-                lockedOrganization: {
-                  name: locked.organization.name,
-                  status: isProfileOrganizationAccessBlocked(locked, now)
-                    ? 'access_blocked'
-                    : 'available',
-                },
-              }
-            : { lockedOrganizationId: null }),
-        },
-      };
+  return {
+    organizations,
+    clientContext: {
+      status: 'available',
+      organizations: organizationId
+        ? enrollment.filter(org => org.id === organizationId)
+        : enrollment,
+      ...(locked
+        ? {
+            lockedOrganizationId: locked.organization.id,
+            lockedOrganization: {
+              name: locked.organization.name,
+              status: isProfileOrganizationAccessBlocked(locked, now)
+                ? 'access_blocked'
+                : 'available',
+            },
+          }
+        : { lockedOrganizationId: null }),
     },
-    { isolationLevel: 'repeatable read', accessMode: 'read only' }
-  );
+  };
 }
 
 export async function GET(request: NextRequest): Promise<
@@ -125,7 +113,11 @@ export async function GET(request: NextRequest): Promise<
     );
   }
 
-  const organizationScope = includeClientContext ? auth.organizationId?.toLowerCase() : undefined;
+  const organizationScope = (
+    includeClientContext
+      ? (auth.signedOrganizationId ?? auth.organizationId)
+      : auth.signedOrganizationId
+  )?.toLowerCase();
   const clientProfile = includeClientContext
     ? await getClientProfile(user.id, organizationScope).catch(() => {
         errorExceptInTest('Failed to resolve client account context');
@@ -147,7 +139,7 @@ export async function GET(request: NextRequest): Promise<
   const organizations =
     clientProfile?.organizations ?? (await getProfileOrganizations(user.id, profileOptions));
   const profileOrganizations = organizationScope
-    ? organizations.filter(({ id }) => id === organizationScope)
+    ? organizations.filter(({ id }) => id.toLowerCase() === organizationScope)
     : organizations;
   const clientContext = clientProfile?.clientContext ?? { status: 'unavailable' as const };
 

@@ -1,4 +1,4 @@
-import type { QueryClient } from '@tanstack/react-query';
+import type { QueryClient, QueryFilters } from '@tanstack/react-query';
 import type { CachedSessionSnapshotPage, KiloSessionId } from '@kilocode/cloud-agent-sdk';
 import { removeToolDetailQueries } from './tool-part-detail-state';
 
@@ -23,6 +23,29 @@ function transcriptScopePrefix(scope: TranscriptCacheScope) {
 
 export function transcriptCacheKey(scope: TranscriptCacheScope, sessionId: string) {
   return [...transcriptScopePrefix(scope), sessionId] as const;
+}
+
+/** Every cached transcript page for a session, across all user and account scopes. */
+export function transcriptSessionQueryFilter(sessionId: string): QueryFilters {
+  return {
+    queryKey: [TRANSCRIPT_CACHE_ROOT],
+    predicate: query =>
+      query.queryKey.length === 4 &&
+      query.queryKey[0] === TRANSCRIPT_CACHE_ROOT &&
+      query.queryKey[3] === sessionId,
+  };
+}
+
+/** Drops a deleted session's cached transcript pages across all scopes. */
+export function removeTranscriptSessionQueries(queryClient: QueryClient, sessionId: string): void {
+  queryClient.removeQueries(transcriptSessionQueryFilter(sessionId));
+}
+
+function isTranscriptKeyInScope(queryKey: readonly unknown[], scope: TranscriptCacheScope) {
+  const prefix = transcriptScopePrefix(scope);
+  return (
+    queryKey.length === prefix.length + 1 && prefix.every((part, index) => queryKey[index] === part)
+  );
 }
 
 /** The recent tail of a page; the live page restores pagination when it lands. */
@@ -91,5 +114,19 @@ export function createWebSessionTranscriptCache(
       });
       removeToolDetailQueries(queryClient, sessionId);
     },
+    // Notify when a page for this scope arrives through the query cache, such
+    // as streamed server hydration after the chat open has started.
+    subscribe: (listener: (sessionId: KiloSessionId) => void): (() => void) =>
+      queryClient.getQueryCache().subscribe(event => {
+        if (event.type === 'updated') {
+          if (event.action.type !== 'success' && event.action.type !== 'setState') return;
+        } else if (event.type !== 'added') {
+          return;
+        }
+        if (!isTranscriptKeyInScope(event.query.queryKey, currentScope())) return;
+        if (event.query.state.data === undefined) return;
+        const sessionId = event.query.queryKey.at(-1);
+        if (typeof sessionId === 'string') listener(sessionId as KiloSessionId);
+      }),
   };
 }

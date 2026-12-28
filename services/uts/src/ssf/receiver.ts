@@ -1,22 +1,32 @@
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { IdentityStoreError } from '../db/client';
-import type { JwksDocument } from '../oidc-exchange/ssrf-jwks';
+import type { IssuerJwksResult } from '../oidc-exchange/ssrf-jwks';
 import { decodeUnverifiedOidcIssuer } from '../oidc-exchange/verify-jwt';
 import { type MediaBodyRead, readMediaBody } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
 import { anonymousWriter, requestNetwork } from '../signin/network';
 import { RETRY_AFTER_SECONDS } from '../subjects/operations';
-import { SSF_SIGNAL } from '../subjects/revoke-store';
+import {
+  SSF_REVOKE_OPERATIONS,
+  SSF_SESSION_OPERATIONS,
+  SSF_SIGNAL,
+} from '../subjects/revoke-store';
 import type { OperationInput, OperationRow } from '../subjects/store';
-import { type Window, windowRetryAfter } from '../windows';
+import { peekWindowRetryAfter, type Window, windowRetryAfter } from '../windows';
 import type { SsfTransmitter } from './config';
 import {
   CAEP_ASSURANCE_LEVEL_CHANGE,
   CAEP_CREDENTIAL_CHANGE,
   CAEP_DEVICE_COMPLIANCE_CHANGE,
   CAEP_SESSION_REVOKED,
+  CAEP_TOKEN_CLAIMS_CHANGE,
+  RISC_ACCOUNT_CREDENTIAL_CHANGE_REQUIRED,
+  RISC_ACCOUNT_DISABLED,
+  RISC_ACCOUNT_PURGED,
+  RISC_IDENTIFIER_CHANGED,
+  RISC_SESSIONS_REVOKED,
   type SetErrorCode,
   type SetVerification,
   SSF_VERIFICATION,
@@ -25,14 +35,20 @@ import {
 } from './set';
 
 /**
- * The OpenID Shared Signals Framework 1.0 push receiver (RFC 8935) for CAEP 1.0 events. A trusted
- * transmitter (`SSF_TRANSMITTERS`, src/ssf/config.ts) POSTs one signed SET per request; a CAEP
- * event that lowers trust in a subject ends every browser and device session of the UTS accounts
- * that subject names, through the subject operations and the revocation feed. The answer is
- * `202` for a valid SET, acted on or not, and `400 { err, description }` for an invalid one.
+ * The OpenID Shared Signals Framework 1.0 push receiver (RFC 8935) for CAEP 1.0 and RISC 1.0
+ * events. A trusted transmitter (`SSF_TRANSMITTERS`, src/ssf/config.ts) POSTs one signed SET per
+ * request; an event that lowers trust or revokes/changes an account ends every browser and device
+ * session, and an account-level compromise/disablement/purge/credential/identifier event revokes
+ * every credential of the UTS accounts that subject names, through the subject operations and the
+ * revocation feed. The answer is `202` for a valid SET, acted on or not, and
+ * `400 { err, description }` for an invalid one.
  */
 export const SSF_EVENTS_PATH = '/ssf/events';
-export const SSF_CONFIGURATION_PATH = '/.well-known/ssf-configuration';
+/**
+ * Receiver metadata path. SSF 1.0 §7.1 reserves `/.well-known/ssf-configuration` strictly for
+ * Transmitters, so UTS publishes its receiver stream-setup metadata at `/ssf/receiver` instead.
+ */
+export const SSF_RECEIVER_METADATA_PATH = '/ssf/receiver';
 
 /** The SSF delivery method URN of push delivery. */
 const PUSH_DELIVERY_METHOD = 'urn:ietf:rfc:8935';
@@ -41,11 +57,10 @@ const MAX_SET_BYTES = 64 * 1024;
  * Refused SETs one writer (an IPv4 address or an IPv6 /48, `anonymousWriter`) may send an isolate
  * a minute before every request from it answers `429`: a transmitter sends valid SETs, so only a
  * prober spends this, and its key fetches and signature checks stop with it. Accepted SETs and
- * retryable failures never count.
+ * store failures never count. A SET no cached key verifies does count when the forced key refresh
+ * brings no fresh keys (it is cooling down or failed), though it answers `503`.
  */
 const REFUSALS_PER_MINUTE = 30;
-const WINDOW_MS = 60_000;
-const SESSION_OPERATIONS = ['end-browser-sessions', 'end-device-sessions'] as const;
 
 /** How a subject names its accounts: a provider subject, or a lower-case verified address. */
 export type SubjectLookup = { kind: 'provider_subject' | 'email'; value: string };
@@ -53,8 +68,13 @@ export type SubjectLookup = { kind: 'provider_subject' | 'email'; value: string 
 export type SsfStore = {
   /** The accounts behind the transmitter's own sign-in methods that `lookup` names. */
   accounts(transmitter: SsfTransmitter, lookup: SubjectLookup): Promise<string[]>;
-  /** Applies each subject operation in order, over one identity-store connection. */
+  /** Applies an ordered subject operation batch in bounded transactions, isolating subjects. */
   applyOperations(inputs: readonly OperationInput[]): Promise<OperationRow[]>;
+  /**
+   * Runs sequential store work over one shared connection inside the request's reuse scope,
+   * ending the held connection when the scope settles. Optional for callers that open their own.
+   */
+  scope?<Result>(work: () => Promise<Result>): Promise<Result>;
   publish: FeedPublish;
 };
 
@@ -63,7 +83,7 @@ export type SsfDeps = {
   /** The `aud` every SET names: this UTS issuer. */
   audience: string;
   transmitters: readonly SsfTransmitter[];
-  jwks(issuer: string, forceRefresh: boolean): Promise<JwksDocument>;
+  jwks(issuer: string, forceRefresh: boolean): Promise<IssuerJwksResult>;
   /** Null until the identity store is bound: a SET that would end sessions answers 503. */
   store: SsfStore | null;
   /** Each writer's refused SETs this minute, per isolate (`REFUSALS_PER_MINUTE`). */
@@ -108,51 +128,98 @@ const DeviceComplianceChangeSchema = z.object({
   previous_status: ComplianceStatusSchema,
   current_status: ComplianceStatusSchema,
 });
+const TokenClaimsChangeSchema = z.object({
+  claims: z
+    .record(z.string().min(1), z.unknown())
+    .refine(claims => Object.keys(claims).length > 0, 'claims must be non-empty'),
+});
+const RiscOptionalReasonSchema = z.object({
+  reason: z.string().max(256).optional(),
+});
+const RiscIdentifierChangedSchema = z.object({
+  'new-value': z.string().min(1).max(320).optional(),
+});
+
+const PhoneNumberSubjectSchema = z.union([
+  z.object({ format: z.literal('phone_number') }),
+  z.object({
+    format: z.literal('complex'),
+    user: z.object({ format: z.literal('phone_number') }),
+  }),
+]);
 const VerificationSchema = z.object({ state: z.string().max(1024).optional() });
 
-type Action = { kind: 'end_sessions' } | { kind: 'ignore'; why: string } | { kind: 'invalid' };
+type Action =
+  | { kind: 'revoke' }
+  | { kind: 'end_sessions' }
+  | { kind: 'ignore'; why: string }
+  | { kind: 'invalid' };
 
+const REVOKE: Action = { kind: 'revoke' };
 const END_SESSIONS: Action = { kind: 'end_sessions' };
 const INVALID: Action = { kind: 'invalid' };
 
 /**
- * What an event asks of UTS. A revoked session, a changed or removed credential, a lowered
- * assurance level and a device out of compliance end the subject's sessions; a new credential, a
- * raised level, a compliant device, the stream verification event and any other event type are
- * accepted and change nothing.
+ * What an event asks of UTS. CAEP `session-revoked`, lowered assurance level, non-compliant
+ * devices, `token-claims-change`, and RISC 1.0 `sessions-revoked` end the subject's sessions and
+ * device grants; account compromise, disablement, purge, required credential change, a changed or
+ * removed CAEP credential, and non-phone `identifier-changed` events revoke the subject's whole
+ * credential set. A new credential, a raised level, a compliant device, `phone_number` identifier
+ * changes, the stream verification event, and any other event type are accepted and change nothing.
  */
-function actionOf({ eventType, event }: VerifiedSet): Action {
-  switch (eventType) {
-    case CAEP_SESSION_REVOKED:
-      return END_SESSIONS;
-    case CAEP_CREDENTIAL_CHANGE: {
-      const parsed = CredentialChangeSchema.safeParse(event);
-      if (!parsed.success) return INVALID;
-      return parsed.data.change_type === 'create'
-        ? { kind: 'ignore', why: 'credential_created' }
-        : END_SESSIONS;
-    }
-    case CAEP_ASSURANCE_LEVEL_CHANGE: {
-      const parsed = AssuranceLevelChangeSchema.safeParse(event);
-      if (!parsed.success) return INVALID;
-      return parsed.data.change_direction === 'decrease'
-        ? END_SESSIONS
-        : { kind: 'ignore', why: 'assurance_not_lowered' };
-    }
-    case CAEP_DEVICE_COMPLIANCE_CHANGE: {
-      const parsed = DeviceComplianceChangeSchema.safeParse(event);
-      if (!parsed.success) return INVALID;
-      return parsed.data.current_status === 'not-compliant'
-        ? END_SESSIONS
-        : { kind: 'ignore', why: 'device_compliant' };
-    }
-    case SSF_VERIFICATION:
-      return VerificationSchema.safeParse(event).success
-        ? { kind: 'ignore', why: 'verification' }
-        : INVALID;
-    default:
-      return { kind: 'ignore', why: 'unsupported_event' };
+type EventHandler = (set: VerifiedSet) => Action;
+
+const riscRevoke =
+  (action: Action): EventHandler =>
+  ({ event }) =>
+    RiscOptionalReasonSchema.safeParse(event).success ? action : INVALID;
+
+const EVENT_HANDLERS: Record<string, EventHandler> = {
+  [CAEP_SESSION_REVOKED]: () => END_SESSIONS,
+  [CAEP_CREDENTIAL_CHANGE]: ({ event }) => {
+    const parsed = CredentialChangeSchema.safeParse(event);
+    if (!parsed.success) return INVALID;
+    return parsed.data.change_type === 'create'
+      ? { kind: 'ignore', why: 'credential_created' }
+      : REVOKE;
+  },
+  [CAEP_ASSURANCE_LEVEL_CHANGE]: ({ event }) => {
+    const parsed = AssuranceLevelChangeSchema.safeParse(event);
+    if (!parsed.success) return INVALID;
+    return parsed.data.change_direction === 'decrease'
+      ? END_SESSIONS
+      : { kind: 'ignore', why: 'assurance_not_lowered' };
+  },
+  [CAEP_DEVICE_COMPLIANCE_CHANGE]: ({ event }) => {
+    const parsed = DeviceComplianceChangeSchema.safeParse(event);
+    if (!parsed.success) return INVALID;
+    return parsed.data.current_status === 'not-compliant'
+      ? END_SESSIONS
+      : { kind: 'ignore', why: 'device_compliant' };
+  },
+  [CAEP_TOKEN_CLAIMS_CHANGE]: ({ event }) =>
+    TokenClaimsChangeSchema.safeParse(event).success ? END_SESSIONS : INVALID,
+  [RISC_ACCOUNT_DISABLED]: riscRevoke(REVOKE),
+  [RISC_ACCOUNT_PURGED]: riscRevoke(REVOKE),
+  [RISC_ACCOUNT_CREDENTIAL_CHANGE_REQUIRED]: riscRevoke(REVOKE),
+  [RISC_SESSIONS_REVOKED]: riscRevoke(END_SESSIONS),
+  [RISC_IDENTIFIER_CHANGED]: ({ event, subId }) => {
+    if (!RiscIdentifierChangedSchema.safeParse(event).success) return INVALID;
+    // RISC 1.0 §2.5 permits `phone_number` subjects; UTS only indexes email/provider subjects, so
+    // accept and ignore phone_number subjects with 202 instead of answering 400 invalid_request.
+    return PhoneNumberSubjectSchema.safeParse(subId).success
+      ? { kind: 'ignore', why: 'unsupported_subject_format' }
+      : REVOKE;
+  },
+  [SSF_VERIFICATION]: ({ event }) =>
+    VerificationSchema.safeParse(event).success ? { kind: 'ignore', why: 'verification' } : INVALID,
+};
+
+function actionOf(set: VerifiedSet): Action {
+  if (!Object.hasOwn(EVENT_HANDLERS, set.eventType)) {
+    return { kind: 'ignore', why: 'unsupported_event' };
   }
+  return EVENT_HANDLERS[set.eventType](set);
 }
 
 function normalizedIssuer(raw: string): string | null {
@@ -223,10 +290,11 @@ const BODY_PROBLEMS: Record<Exclude<MediaBodyRead['status'], 'ok'>, string> = {
   unreadable: 'the SET could not be read',
 };
 
-async function endSessions(
+async function applyEvent(
   set: VerifiedSet,
   transmitter: SsfTransmitter,
-  deps: SsfDeps
+  deps: SsfDeps,
+  operations: readonly OperationInput['operation'][]
 ): Promise<Response> {
   const subject = SubjectIdSchema.safeParse(set.subId);
   if (!subject.success) {
@@ -240,27 +308,32 @@ async function endSessions(
   const store = deps.store;
   if (store === null) return unavailable();
   try {
-    const accounts = await store.accounts(transmitter, lookup);
-    const inputs: OperationInput[] = [];
-    for (const account of accounts) {
-      for (const operation of SESSION_OPERATIONS) {
-        inputs.push({
-          environment: deps.environment,
-          workload: SSF_SIGNAL.workload,
-          operation,
-          operationId: await operationIdOf(transmitter.issuer, set.jti, operation, account),
-          subject: account,
-          reason: SSF_SIGNAL.reason,
-          actor: SSF_SIGNAL.actor,
-          sourceVersion: 0,
-        });
+    const apply = async () => {
+      const accounts = await store.accounts(transmitter, lookup);
+      const inputs: OperationInput[] = [];
+      for (const account of accounts) {
+        for (const operation of operations) {
+          inputs.push({
+            environment: deps.environment,
+            workload: SSF_SIGNAL.workload,
+            operation,
+            operationId: await operationIdOf(transmitter.issuer, set.jti, operation, account),
+            subject: account,
+            reason: SSF_SIGNAL.reason,
+            actor: SSF_SIGNAL.actor,
+            sourceVersion: 0,
+          });
+        }
       }
-    }
-    const rows = inputs.length === 0 ? [] : await store.applyOperations(inputs);
+      const rows = inputs.length === 0 ? [] : await store.applyOperations(inputs);
+      return { accounts, rows };
+    };
+    // The scope ends the shared connection when it settles, before any feed Durable Object call.
+    const { accounts, rows } = store.scope === undefined ? await apply() : await store.scope(apply);
     const entries = rows.flatMap(row => ('feedEntries' in row ? row.feedEntries : []));
     if ((await store.publish(entries)) === 'unpublished') return unavailable();
     log({
-      outcome: 'sessions_ended',
+      outcome: operations === SSF_REVOKE_OPERATIONS ? 'subject_revoked' : 'sessions_ended',
       eventType: set.eventType,
       issuer: transmitter.issuer,
       accounts: accounts.length,
@@ -286,24 +359,17 @@ async function endSessions(
   }
 }
 
-/** The seconds until the writer's refusal window ends once it is spent; null while it is not. */
-function refusalRetryAfter(refusals: Map<string, Window>, writer: string, now: number) {
-  const current = refusals.get(writer);
-  if (current === undefined || now - current.startedAt >= WINDOW_MS) return null;
-  if (current.count < REFUSALS_PER_MINUTE) return null;
-  return Math.min(60, Math.max(1, Math.ceil((current.startedAt + WINDOW_MS - now) / 1000)));
-}
-
 /**
  * `POST /ssf/events`: one SET by RFC 8935 push delivery. A writer that spent its refusals waits
- * before its next SET is read; every `400` answer spends one.
+ * before its next SET is read; every `400` answer spends one, and so does a SET that failed
+ * against the cached keys when their refresh brought no fresh ones.
  */
 export async function handleSsfEvents(request: Request, deps: SsfDeps): Promise<Response> {
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
   const writer = anonymousWriter(requestNetwork(request).clientIp) ?? 'unknown';
-  const retryAfter = refusalRetryAfter(deps.refusals, writer, Date.now());
+  const retryAfter = peekWindowRetryAfter(deps.refusals, REFUSALS_PER_MINUTE, writer, Date.now());
   // No log line here: a throttled flood must not become a log flood.
   if (retryAfter !== null) {
     return jsonResponse(
@@ -312,14 +378,15 @@ export async function handleSsfEvents(request: Request, deps: SsfDeps): Promise<
       { 'Retry-After': String(retryAfter) }
     );
   }
-  const response = await receiveSet(request, deps);
-  if (response.status === 400) {
+  const refuse = () => {
     windowRetryAfter(deps.refusals, REFUSALS_PER_MINUTE, writer, Date.now());
-  }
+  };
+  const response = await receiveSet(request, deps, refuse);
+  if (response.status === 400) refuse();
   return response;
 }
 
-async function receiveSet(request: Request, deps: SsfDeps): Promise<Response> {
+async function receiveSet(request: Request, deps: SsfDeps, refuse: () => void): Promise<Response> {
   const body = await readMediaBody(request, 'secevent', MAX_SET_BYTES);
   if (body.status !== 'ok') return setError('invalid_request', BODY_PROBLEMS[body.status]);
   const token = body.text.trim();
@@ -332,16 +399,29 @@ async function receiveSet(request: Request, deps: SsfDeps): Promise<Response> {
   if (transmitter === undefined) {
     return setError('invalid_issuer', 'the SET issuer is not a trusted transmitter');
   }
-  const verify = async (forceRefresh: boolean) =>
-    verifySet(token, await deps.jwks(transmitter.issuer, forceRefresh), {
+  const verify = (jwks: IssuerJwksResult['jwks']) =>
+    verifySet(token, jwks, {
       issuer: transmitter.issuer,
       audience: deps.audience,
       nowSeconds: deps.nowSeconds?.(),
     });
   let verified: SetVerification;
   try {
-    verified = await verify(false);
-    if (!verified.ok && verified.refreshable) verified = await verify(true);
+    const initial = await deps.jwks(transmitter.issuer, false);
+    verified = await verify(initial.jwks);
+    if (!verified.ok && verified.refreshable && !initial.refreshed) {
+      // The loader rejects while an upstream failure backs off, and answers the cached keys while
+      // a forced refresh cools down.
+      const refreshed = await deps.jwks(transmitter.issuer, true).catch(() => null);
+      if (!refreshed?.refreshed) {
+        // The SET may carry a just-rotated key, so the answer stays retryable; the writer still
+        // pays for the check, or forged SETs would verify without limit through either window.
+        refuse();
+        log({ outcome: 'jwks_unavailable', issuer: transmitter.issuer });
+        return unavailable();
+      }
+      verified = await verify(refreshed.jwks);
+    }
   } catch {
     log({ outcome: 'jwks_unavailable', issuer: transmitter.issuer });
     return unavailable();
@@ -357,28 +437,24 @@ async function receiveSet(request: Request, deps: SsfDeps): Promise<Response> {
     case 'ignore':
       log({ outcome: 'ignored', why: action.why, eventType: verified.set.eventType });
       return accepted();
+    case 'revoke':
+      return applyEvent(verified.set, transmitter, deps, SSF_REVOKE_OPERATIONS);
     case 'end_sessions':
-      return endSessions(verified.set, transmitter, deps);
+      return applyEvent(verified.set, transmitter, deps, SSF_SESSION_OPERATIONS);
   }
 }
 
 /**
- * `GET /.well-known/ssf-configuration`: what a transmitter needs to create a push stream to this
- * receiver. `delivery` and `events_supported` reuse the SSF stream configuration member names;
- * every SET names this issuer as its `aud`.
+ * `GET /ssf/receiver`: what a transmitter needs to create a push stream to this SSF Receiver.
+ * Served at `/ssf/receiver` (not `/.well-known/ssf-configuration`, which SSF 1.0 §7.1 reserves
+ * for Transmitters). Every SET names `audience` (the UTS issuer) as its `aud`.
  */
-export function ssfConfiguration(issuer: string) {
+export function ssfReceiverMetadata(issuer: string) {
   return {
     spec_version: '1_0',
-    issuer,
+    audience: issuer,
     delivery_methods_supported: [PUSH_DELIVERY_METHOD],
     delivery: { method: PUSH_DELIVERY_METHOD, endpoint_url: `${issuer}${SSF_EVENTS_PATH}` },
-    events_supported: [
-      CAEP_SESSION_REVOKED,
-      CAEP_CREDENTIAL_CHANGE,
-      CAEP_ASSURANCE_LEVEL_CHANGE,
-      CAEP_DEVICE_COMPLIANCE_CHANGE,
-      SSF_VERIFICATION,
-    ],
+    events_supported: Object.keys(EVENT_HANDLERS),
   };
 }

@@ -1,5 +1,5 @@
 import { env, reset, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
-import { count, eq } from 'drizzle-orm';
+import { count, eq, isNotNull } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
@@ -82,6 +82,13 @@ async function expireReservation(
     if (reservation !== undefined) {
       state.storage.kv.put(key, { ...reservation, expiresAt: Date.now() - 1 });
     }
+    // The orphan queue time backs the reservation TTL, so the sweep only claims it once both
+    // the KV reservation and its queued_at have aged past the TTL.
+    const db = drizzle(state.storage, { logger: false });
+    db.update(workspaceArtifactOrphans)
+      .set({ queued_at: Date.now() - WORKSPACE_ARTIFACT_RESERVATION_TTL_MS - 1 })
+      .where(eq(workspaceArtifactOrphans.object_key, objectKey))
+      .run();
   });
 }
 
@@ -193,6 +200,59 @@ describe('workspace artifact index', () => {
         expectedHash: HASH_A,
       })
     ).toEqual({ status: 'absent', revision: 2 });
+  });
+
+  it('short-circuits an unchanged upload with a matching content hash and size', async () => {
+    const sandboxId = `artifacts_${crypto.randomUUID()}`;
+    const stub = newSandbox(sandboxId);
+    const who = identity(sandboxId);
+    await setAllocation(stub, {
+      state: 'connected',
+      allocationId: 'allocation-1',
+      wrapperId: 'wrapper-1',
+    });
+
+    const reserved = await stub.reserveWorkspaceArtifactUpload(who, {
+      relativePath: 'reports/summary.pdf',
+      sizeBytes: 12,
+    });
+    if (reserved.status !== 'ok') throw new Error('reserve failed');
+    expect(
+      await stub.commitWorkspaceArtifact(who, {
+        relativePath: 'reports/summary.pdf',
+        objectKey: reserved.objectKey,
+        contentHash: HASH_A,
+        sizeBytes: 12,
+        contentType: 'application/pdf',
+      })
+    ).toEqual({ status: 'committed', revision: 1 });
+
+    expect(
+      await stub.reserveWorkspaceArtifactUpload(who, {
+        relativePath: 'reports/summary.pdf',
+        sizeBytes: 12,
+        contentHash: HASH_A,
+      })
+    ).toEqual({ status: 'unchanged', revision: 1 });
+    expect((await rows(stub)).orphans).toEqual([]);
+    const reservationKeys = await runInDurableObject(
+      stub,
+      (_instance, state) =>
+        [...state.storage.kv.list({ prefix: 'workspace_artifact_reservation:' })].length
+    );
+    expect(reservationKeys).toBe(0);
+
+    const sizeMismatch = await stub.reserveWorkspaceArtifactUpload(who, {
+      relativePath: 'reports/summary.pdf',
+      sizeBytes: 11,
+      contentHash: HASH_A,
+    });
+    expect(sizeMismatch.status).toBe('ok');
+    if (sizeMismatch.status === 'ok') {
+      expect((await rows(stub)).orphans.map(row => row.object_key)).toEqual([
+        sizeMismatch.objectKey,
+      ]);
+    }
   });
 
   it('notifies every route in the workspace after a real index change', async () => {
@@ -558,12 +618,7 @@ describe('workspace artifact index', () => {
     });
     if (reserved.status !== 'ok') throw new Error('reserve failed');
     await artifactsBucket.put(reserved.objectKey, 'expired');
-    await runInDurableObject(stub, async (_instance, state) => {
-      const key = `workspace_artifact_reservation:${reserved.objectKey}`;
-      const reservation = state.storage.kv.get<{ expiresAt: number }>(key);
-      if (reservation === undefined) throw new Error('missing reservation');
-      state.storage.kv.put(key, { ...reservation, expiresAt: Date.now() - 1 });
-    });
+    await expireReservation(stub, reserved.objectKey);
 
     expect(
       await stub.commitWorkspaceArtifact(who, {
@@ -769,20 +824,37 @@ describe('workspace artifact index', () => {
       wrapperId: 'wrapper-1',
     });
 
-    const pendingPaths: string[] = [];
-    let firstObjectKey: string | undefined;
-    for (let index = 0; index < WORKSPACE_ARTIFACT_MAX_FILES; index += 1) {
-      const relativePath = `pending/${index}.txt`;
-      pendingPaths.push(relativePath);
-      const reserved = await stub.reserveWorkspaceArtifactUpload(who, {
-        relativePath,
-        sizeBytes: 4,
+    const { pendingPaths, firstObjectKey } = await runInDurableObject(stub, (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      const artifacts = createWorkspaceArtifactIndex({
+        db,
+        storage: state.storage,
+        sandboxId,
       });
-      if (reserved.status !== 'ok') throw new Error(`reserve ${index} failed`);
-      // Abandoned uploads: only the first stays active, so the active cap is not hit.
-      if (firstObjectKey === undefined) firstObjectKey = reserved.objectKey;
-      else await expireReservation(stub, reserved.objectKey);
-    }
+      const paths: string[] = [];
+      let firstKey: string | undefined;
+      for (let index = 0; index < WORKSPACE_ARTIFACT_MAX_FILES; index += 1) {
+        const relativePath = `pending/${index}.txt`;
+        paths.push(relativePath);
+        const reserved = artifacts.reserve({ relativePath, sizeBytes: 4 });
+        if (reserved.status !== 'ok') throw new Error(`reserve ${index} failed`);
+        // Abandoned uploads: only the first stays active, so the active cap is not hit.
+        if (firstKey === undefined) {
+          firstKey = reserved.objectKey;
+          continue;
+        }
+        const key = `workspace_artifact_reservation:${reserved.objectKey}`;
+        const reservation = state.storage.kv.get<Record<string, unknown>>(key);
+        if (reservation !== undefined) {
+          state.storage.kv.put(key, { ...reservation, expiresAt: Date.now() - 1 });
+        }
+        db.update(workspaceArtifactOrphans)
+          .set({ queued_at: Date.now() - WORKSPACE_ARTIFACT_RESERVATION_TTL_MS - 1 })
+          .where(eq(workspaceArtifactOrphans.object_key, reserved.objectKey))
+          .run();
+      }
+      return { pendingPaths: paths, firstObjectKey: firstKey };
+    });
 
     expect(
       await stub.reserveWorkspaceArtifactUpload(who, {
@@ -848,6 +920,10 @@ describe('workspace artifact index', () => {
           state.storage.kv.put(key, { ...reservation, expiresAt: Date.now() - 1 });
         }
       }
+      db.update(workspaceArtifactOrphans)
+        .set({ queued_at: Date.now() - WORKSPACE_ARTIFACT_RESERVATION_TTL_MS - 1 })
+        .where(isNotNull(workspaceArtifactOrphans.object_key))
+        .run();
     });
     expect(
       await stub.reserveWorkspaceArtifactUpload(who, {
@@ -941,14 +1017,14 @@ describe('workspace artifact index', () => {
     expect(await reservationExists(stub, released)).toBe(false);
     expect((await rows(stub)).orphans.map(row => row.object_key)).toContain(released);
 
-    // 7 in-flight uploads hold 350 MiB; after 150 MiB is committed, another 50 MiB
-    // would exceed the 500 MiB quota although committed storage alone has room.
-    for (let index = 0; index < 4; index += 1) {
+    // 7 in-flight uploads hold 350 MiB and the released upload holds a 50 MiB orphan;
+    // after 100 MiB is committed, another 50 MiB would exceed the 500 MiB quota.
+    for (let index = 0; index < 3; index += 1) {
       const reserved = await stub.reserveWorkspaceArtifactUpload(who, {
         relativePath: `committed/${index}.bin`,
         sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
       });
-      if (index < 3) {
+      if (index < 2) {
         if (reserved.status !== 'ok') throw new Error(`reserve committed ${index} failed`);
         expect(
           (
@@ -967,10 +1043,28 @@ describe('workspace artifact index', () => {
     }
 
     for (const objectKey of active) await expireReservation(stub, objectKey);
+    // Expired reservations stay queued as orphans until the sweep frees their bytes, so the
+    // overage is transient and the wrapper backs off instead of skipping the file.
+    expect(
+      await stub.reserveWorkspaceArtifactUpload(who, {
+        relativePath: 'committed/2.bin',
+        sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+      })
+    ).toEqual({ status: 'busy' });
+
+    await runInDurableObject(stub, (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      db.update(workspaceArtifactOrphans)
+        .set({ queued_at: Date.now() - WORKSPACE_ARTIFACT_RESERVATION_TTL_MS - 1 })
+        .where(isNotNull(workspaceArtifactOrphans.object_key))
+        .run();
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await waitFor(async () => expect((await rows(stub)).orphans).toEqual([]));
     expect(
       (
         await stub.reserveWorkspaceArtifactUpload(who, {
-          relativePath: 'committed/3.bin',
+          relativePath: 'committed/2.bin',
           sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
         })
       ).status

@@ -3,7 +3,7 @@
   "name": "cloud-agent-test",
   "main": "test/test-worker.ts",
   "compatibility_date": "2026-10-01",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
   "vars": {
     // Not production: this fixture binds no STS bundle. Only `development` changes a runtime
     // token's env claim, so `test` keeps production semantics while reading the plain secret below.

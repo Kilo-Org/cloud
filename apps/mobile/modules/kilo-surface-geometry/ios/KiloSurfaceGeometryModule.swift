@@ -298,14 +298,44 @@ private final class SurfaceGeometryProbe: UIView {
     guard observingWindow, let window = root.window, height > 0 else { return empty }
     var visible = root.bounds.intersection(root.convert(window.bounds, from: window))
     var ancestor: UIView? = root
+    // Maps the current view's coordinates into root coordinates. One walk up
+    // the chain composes each single-level child-to-parent step, so every
+    // clipping ancestor converts its bounds once instead of re-walking the
+    // chain through UIKit. Becomes nil for 3D or singular steps, which fall
+    // back to UIKit's own conversion.
+    var toRoot: CGAffineTransform? = .identity
     var alpha: CGFloat = 1
     while let view = ancestor {
       alpha *= view.alpha
       if view.isHidden || alpha <= 0.01 { return empty }
       if view.clipsToBounds {
-        visible = visible.intersection(root.convert(view.bounds, from: view))
+        if let toRoot {
+          visible = visible.intersection(view.bounds.applying(toRoot))
+        } else {
+          visible = visible.intersection(root.convert(view.bounds, from: view))
+        }
       }
       ancestor = view.superview
+      if let parent = ancestor, let current = toRoot {
+        if !CATransform3DIsAffine(view.layer.transform)
+          || !CATransform3DIsAffine(parent.layer.sublayerTransform) {
+          toRoot = nil
+          continue
+        }
+        let origin = view.convert(CGPoint.zero, to: parent)
+        let unitX = view.convert(CGPoint(x: 1, y: 0), to: parent)
+        let unitY = view.convert(CGPoint(x: 0, y: 1), to: parent)
+        let a = unitX.x - origin.x
+        let b = unitX.y - origin.y
+        let c = unitY.x - origin.x
+        let d = unitY.y - origin.y
+        guard a * d - b * c != 0 else {
+          toRoot = nil
+          continue
+        }
+        let step = CGAffineTransform(a: a, b: b, c: c, d: d, tx: origin.x, ty: origin.y)
+        toRoot = step.inverted().concatenating(current)
+      }
     }
     guard !visible.isNull, !visible.isEmpty else { return empty }
     let keyboard = root.convert(keyboardLayoutGuide.layoutFrame, from: self)

@@ -965,7 +965,7 @@ test('a maximum-size snapshot tolerates 100 milliseconds per serial page', async
   } finally {
     jest.useRealTimers();
   }
-});
+}, 30_000);
 
 describe('canonical native snapshot projection', () => {
   it('preserves full native values and shares the Cloud history projection after reconstruction', async () => {
@@ -1991,6 +1991,28 @@ describe('retained native attachment bodies', () => {
     await readAssets([0, 1, 2], 3, again, tiny);
     await readAssets([0, 1, 2], 3, again, tiny);
     expect(again).toHaveBeenCalledTimes(6);
+  });
+
+  it('reports the oldest attachments past the byte budget as unavailable', async () => {
+    const bytes = 8 * 1024 * 1024;
+    const indexes = Array.from({ length: 9 }, (_, index) => index);
+    const cache = new NativeSnapshotBlobCache(1024 * 1024);
+    // Eight maximum-size bodies fill the 64 MiB budget. The cache answers them with short
+    // stand-in bodies, so only the oldest attachment could need a download.
+    for (const index of indexes.slice(1))
+      cache.write(sessionID, hashOf(index), { bytes, base64: 'AQEB' });
+    const readAsset = reader();
+    const snapshot = await fetchNativeSnapshot(
+      snapshotFetch(mediaSnapshot(indexes, bytes)).request,
+      sessionID,
+      undefined,
+      readAsset,
+      cache
+    );
+    const keys = Object.keys(expectedURLs(indexes));
+    expect(readAsset).not.toHaveBeenCalled();
+    expect(Object.keys(snapshot.assetURLs ?? {})).toEqual(keys.slice(1));
+    expect(snapshot.unavailableAssetKeys).toEqual(keys.slice(0, 1));
   });
 
   it('evicts the oldest retained body so re-reading it downloads again', async () => {

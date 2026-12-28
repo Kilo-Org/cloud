@@ -6,6 +6,8 @@ import { getCredentialCardReference } from '@kilocode/web-shared/lib/uts-bff/cre
 import { SignedInDevicesCard } from '@/components/auth/SignedInDevicesCard';
 import { PageLayout } from '@/components/PageLayout';
 import { describeUserAgent } from '@/lib/auth/sign-in-method-change-request';
+import { prefetchSignedInDevices } from '@/lib/auth/signed-in-devices-prefetch';
+import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { SessionsPageContent } from './SessionsPageContent';
 
 export default async function SessionsPage() {
@@ -19,12 +21,22 @@ export default async function SessionsPage() {
   });
   const user = await userOrRedirect(auth, '/users/sign_in', { requestHeaders });
   const sessionRef = await getCredentialCardReference(user.id, auth);
-  const memberships = sessionRef
-    ? await loadEffectiveMembershipNames(user.id).catch(() => {
-        console.error('Could not load organization names for signed-in devices');
-        return [];
-      })
-    : [];
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const devicesPrefetch = prefetchSignedInDevices(queryClient, {
+    userId: user.id,
+    auth,
+    sessionRef,
+    cookieHeader: requestHeaders.get('cookie'),
+  });
+  const [memberships] = await Promise.all([
+    sessionRef
+      ? loadEffectiveMembershipNames(user.id).catch(() => {
+          console.error('Could not load organization names for signed-in devices');
+          return [];
+        })
+      : Promise.resolve([]),
+    devicesPrefetch,
+  ]);
   const currentBrowserLabel = describeUserAgent(requestHeaders.get('user-agent'));
 
   return (
@@ -36,15 +48,17 @@ export default async function SessionsPage() {
           currentUserId={user.id}
         />
         {sessionRef ? (
-          <SignedInDevicesCard
-            key={sessionRef}
-            sessionRef={sessionRef}
-            canSignIn={false}
-            organizations={memberships.map(({ organizationId, name }) => ({
-              id: organizationId,
-              name: utsOrganizationDisplayName(name, organizationId),
-            }))}
-          />
+          <HydrationBoundary state={dehydrate(queryClient)}>
+            <SignedInDevicesCard
+              key={sessionRef}
+              sessionRef={sessionRef}
+              canSignIn={false}
+              organizations={memberships.map(({ organizationId, name }) => ({
+                id: organizationId,
+                name: utsOrganizationDisplayName(name, organizationId),
+              }))}
+            />
+          </HydrationBoundary>
         ) : (
           <p role="status" className="text-muted-foreground">
             This browser can’t list devices that use the newer sign-in method.

@@ -1,5 +1,6 @@
 /* eslint-disable max-lines -- One policy module owns grant classes, origin matching, sensitive classification, tokens and masking helpers. */
 import { z } from 'zod';
+import { KILO_BROWSER_TOOL_PREFIX, SAFE_BROWSER_TOOL_NAMES } from './browser-tool-contract';
 
 /**
  * What an agent caller may do with an origin. The CLI holds the matching
@@ -54,13 +55,17 @@ export const webMcpCallArgumentError = (error: z.ZodError): string => {
  * only `data`, or an empty or malformed `paths`, names no file and is not an upload.
  */
 export const isUploadCall = (toolName: string, args: Record<string, unknown> = {}): boolean => {
-  if (toolName === 'browser_file_upload') {
+  const upstreamName = toolName.startsWith(KILO_BROWSER_TOOL_PREFIX)
+    ? toolName.slice(KILO_BROWSER_TOOL_PREFIX.length)
+    : toolName;
+
+  if (upstreamName === 'browser_file_upload') {
     return true;
   }
 
   const paths = dropPathsSchema.safeParse(args['paths']);
 
-  return toolName === 'browser_drop' && paths.success && paths.data.length > 0;
+  return upstreamName === 'browser_drop' && paths.success && paths.data.length > 0;
 };
 
 export interface BrowserGrant {
@@ -75,48 +80,17 @@ export const authorizedGrantsSchema = z.array(
   z.object({ class: grantClassSchema, origin: z.string().min(1) })
 );
 
-/** The browser tools grouped by the grant each one needs. Every contract tool appears exactly once. */
-const READ_TOOL_NAMES: readonly string[] = [
-  'browser_console_messages',
-  'browser_find',
-  'browser_network_request',
-  'browser_network_requests',
-  'browser_snapshot',
-  'browser_take_screenshot',
-  'browser_wait_for',
-  'browser_webmcp_list',
-];
-
 const NAVIGATE_TOOL_NAMES: readonly string[] = ['browser_navigate', 'browser_navigate_back'];
 
 /**
- * Everything that changes the page or the browser, including the two tools
- * that run model-authored code: `browser_evaluate` and
- * `browser_run_code_unsafe` need the `act` grant (D11).
+ * Read-grant classification derives from the generated contract's read-only
+ * tools. Everything else — including the two tools that run model-authored
+ * code, `browser_evaluate` and `browser_run_code_unsafe` (D11) — defaults to
+ * the `act` grant.
  */
-const ACT_TOOL_NAMES: readonly string[] = [
-  'browser_click',
-  'browser_close',
-  'browser_drag',
-  'browser_drop',
-  'browser_evaluate',
-  'browser_file_upload',
-  'browser_fill_form',
-  'browser_handle_dialog',
-  'browser_hover',
-  'browser_press_key',
-  'browser_resize',
-  'browser_run_code_unsafe',
-  'browser_select_option',
-  'browser_tabs',
-  'browser_type',
-  'browser_webmcp_call',
-];
-
 const CLASS_BY_TOOL: ReadonlyMap<string, BrowserGrantClass> = new Map([
-  ...READ_TOOL_NAMES.map((name): [string, BrowserGrantClass] => [name, 'read']),
+  ...SAFE_BROWSER_TOOL_NAMES.map((name): [string, BrowserGrantClass] => [name, 'read']),
   ...NAVIGATE_TOOL_NAMES.map((name): [string, BrowserGrantClass] => [name, 'navigate']),
-  ...ACT_TOOL_NAMES.map((name): [string, BrowserGrantClass] => [name, 'act']),
 ]);
 
 /** The grant one browser tool needs; an unknown tool is treated as `act`, the strictest class. */
@@ -257,6 +231,14 @@ export const DOWNLOAD_PERMISSION_MISSING_ERROR =
   'A download may have been saved: the optional Downloads permission is not granted, so the download guard could not watch it. Turn "Allow local agents" off and on again to grant it, then retry.';
 
 /**
+ * The refusal for a call that can start a download where nothing could stop the
+ * file: the optional permission is missing and this browser cannot pause a
+ * response either. The call did not run.
+ */
+export const DOWNLOAD_PERMISSION_REQUIRED_ERROR =
+  'This action can start a download, and this browser cannot guard downloads without the optional Downloads permission, so it did not run (blocked). Turn "Allow local agents" off and on again to grant it, then retry.';
+
+/**
  * The refusal for an http(s) download the response interceptor stopped: the file
  * is named, and the approval is named as the thing the Downloads permission
  * makes possible. Without that permission a step token cannot be redeemed, so no
@@ -264,6 +246,17 @@ export const DOWNLOAD_PERMISSION_MISSING_ERROR =
  */
 export const downloadStoppedWithoutPermissionError = (filename: string): string =>
   `The download of ${filename} was stopped before it was saved. Granting the optional Downloads permission lets this download be approved and repeated.`;
+
+/** The same refusal when one call or one armed interceptor stopped more than one file: every name is reported. */
+export const downloadsStoppedWithoutPermissionError = (filenames: readonly string[]): string => {
+  const names = [...new Set(filenames)];
+
+  if (names.length <= 1) {
+    return downloadStoppedWithoutPermissionError(names[0] ?? 'the downloaded file');
+  }
+
+  return `The downloads of ${names.join(', ')} were stopped before they were saved. Granting the optional Downloads permission lets these downloads be approved and repeated.`;
+};
 
 /**
  * The line for the files one call started besides the file its approval bought:
@@ -417,8 +410,8 @@ export const UNSERVED_BROWSER_TOOL_NAMES: ReadonlySet<string> = new Set([
 /**
  * The tools that run code in the page: model-authored code (`browser_evaluate`
  * and `browser_run_code_unsafe`) and page-registered code (`browser_webmcp_call`
- * runs a tool the page registered). The D11 `act` grant class is expressed by
- * `ACT_TOOL_NAMES`; this predicate decides which calls probe the page for a
+ * runs a tool the page registered). They all fall through to the D11 `act`
+ * grant class; this predicate decides which calls probe the page for a
  * sensitive field, not which grant class they need.
  */
 export const runsPageCode = (toolName: string): boolean =>
@@ -460,21 +453,20 @@ export const SENSITIVE_REASON = {
   unknownField: 'typing into a field that could not be inspected',
 } as const;
 
-const OAUTH_CONSENT_ROUTES: readonly {
-  readonly host: string;
-  readonly pathPrefixes: readonly string[];
-}[] = [
-  { host: 'accounts.google.com', pathPrefixes: ['/o/oauth2', '/signin/oauth'] },
-  { host: 'appleid.apple.com', pathPrefixes: ['/auth/authorize'] },
-  { host: 'auth.atlassian.com', pathPrefixes: ['/oauth/authorize'] },
-  { host: 'bitbucket.org', pathPrefixes: ['/site/oauth2/authorize'] },
-  { host: 'discord.com', pathPrefixes: ['/oauth2/authorize'] },
-  { host: 'github.com', pathPrefixes: ['/login/oauth/authorize', '/login/device'] },
-  { host: 'gitlab.com', pathPrefixes: ['/oauth/authorize'] },
-  { host: 'login.live.com', pathPrefixes: ['/oauth20_authorize.srf'] },
-  { host: 'login.microsoftonline.com', pathPrefixes: ['/oauth2'] },
-  { host: 'slack.com', pathPrefixes: ['/oauth/authorize'] },
-  { host: 'www.facebook.com', pathPrefixes: ['/dialog/oauth'] },
+/** Matched against the canonical (decoded, lower-cased) path. */
+const OAUTH_CONSENT_ROUTES: readonly { readonly host: string; readonly path: RegExp }[] = [
+  { host: 'accounts.google.com', path: /^\/(?:o\/oauth2|signin\/oauth)/u },
+  { host: 'appleid.apple.com', path: /^\/auth\/authorize/u },
+  { host: 'auth.atlassian.com', path: /^\/(?:oauth\/)?authorize(?:\/|$)/u },
+  { host: 'bitbucket.org', path: /^\/site\/oauth2\/authorize/u },
+  { host: 'discord.com', path: /^\/oauth2\/authorize/u },
+  { host: 'github.com', path: /^\/login\/(?:oauth\/authorize|device)/u },
+  { host: 'gitlab.com', path: /^\/oauth\/authorize/u },
+  { host: 'login.live.com', path: /^\/oauth20_authorize\.srf/u },
+  // The tenant id comes first: `/<tenant>/oauth2/v2.0/authorize`.
+  { host: 'login.microsoftonline.com', path: /\/oauth2/u },
+  { host: 'slack.com', path: /^\/(?:oauth\/(?:v2\/)?|openid\/connect\/)authorize/u },
+  { host: 'www.facebook.com', path: /^\/(?:v\d+(?:\.\d+)?\/)?dialog\/oauth/u },
 ];
 
 const decodeAsciiPercentEscapes = (path: string): string =>
@@ -509,11 +501,7 @@ const canonicalOAuthPath = (pathname: string): string => {
   return resolved.join('/').toLowerCase();
 };
 
-/**
- * True on an OAuth consent screen. `login.microsoftonline.com` puts the tenant
- * id in the path (`/<tenant>/oauth2/v2.0/authorize`), so its prefix is matched
- * anywhere after the host; every other host matches from the path start.
- */
+/** True on an OAuth consent screen. */
 export const isOAuthConsentUrl = (url: string | undefined): boolean => {
   if (url === undefined) {
     return false;
@@ -528,15 +516,7 @@ export const isOAuthConsentUrl = (url: string | undefined): boolean => {
   const host = parsed.hostname.toLowerCase();
   const path = canonicalOAuthPath(parsed.pathname);
 
-  return OAUTH_CONSENT_ROUTES.some(route => {
-    if (host !== route.host) {
-      return false;
-    }
-
-    return route.host === 'login.microsoftonline.com'
-      ? route.pathPrefixes.some(prefix => path.includes(prefix))
-      : route.pathPrefixes.some(prefix => path.startsWith(prefix));
-  });
+  return OAUTH_CONSENT_ROUTES.some(route => host === route.host && route.path.test(path));
 };
 
 export interface BrowserSensitiveField {
@@ -563,18 +543,38 @@ const autocompleteKind = (token: string): BrowserSensitiveField['kind'] | undefi
     return 'one-time-code';
   }
 
+  if (token === 'current-password' || token === 'new-password') {
+    return 'password';
+  }
+
   return AUTOFILL_SENSITIVE_PREFIXES.some(prefix => token.startsWith(prefix))
     ? 'payment'
     : undefined;
 };
 
+/** The input types a person types text into; a `show-password` checkbox or button is not one of them. */
+const TEXT_ENTRY_INPUT_TYPES: ReadonlySet<string> = new Set([
+  '',
+  'email',
+  'number',
+  'search',
+  'tel',
+  'text',
+  'url',
+]);
+
+/** A name or id that spells a password: `password`, `userPassword`, `login_passwd`, `pwd`. */
+const PASSWORD_NAME_PATTERN = /passw(?:or)?d|passphrase|(?:^|[-_.])pwd(?:[-_.]|$)/u;
+
 /**
  * Classifies a form control from its `type`/`autocomplete` attribute values.
  * Payment fields are `cc-*` autocomplete tokens or a `cc-*`/`card` name, which
- * is what real checkout forms that omit autocomplete expose.
+ * is what real checkout forms that omit autocomplete expose. A password field
+ * shown as text keeps its `current-password`/`new-password` token or its name.
  */
 export const classifyFormField = (input: {
   readonly autocomplete?: string | undefined;
+  readonly id?: string | undefined;
   readonly name?: string | undefined;
   readonly type?: string | undefined;
 }): BrowserSensitiveField['kind'] | undefined => {
@@ -597,8 +597,13 @@ export const classifyFormField = (input: {
 
   const name = (input.name ?? '').toLowerCase();
 
-  return /(?:^|[-_])(?:cc|card)(?:[-_]|$)/u.test(name) || name === 'cardnumber'
-    ? 'payment'
+  if (/(?:^|[-_])(?:cc|card)(?:[-_]|$)/u.test(name) || name === 'cardnumber') {
+    return 'payment';
+  }
+
+  return TEXT_ENTRY_INPUT_TYPES.has((input.type ?? '').toLowerCase()) &&
+    [name, (input.id ?? '').toLowerCase()].some(value => PASSWORD_NAME_PATTERN.test(value))
+    ? 'password'
     : undefined;
 };
 
@@ -656,6 +661,8 @@ export interface StepTokenTake {
 }
 
 export interface StepTokenStore {
+  /** Burns every token a session still holds: an ended session's approvals must not outlive it. */
+  readonly clearSession: (session: string) => void;
   /** Issues a single-use token bound to one call; the clock is the store's, not the caller's. */
   readonly issue: (input: StepTokenIssue) => string;
   /**
@@ -686,8 +693,7 @@ export const parseToolArguments = (args: unknown): Record<string, unknown> => {
 };
 
 /**
- * The canonical text of a call's arguments, hashed to the name a step token
- * binds. The form, which a CLI must reproduce to read `step.argumentsHash`:
+ * The canonical text of a call's arguments:
  *
  * - An array is `[` + its items in order, each canonical, joined by `,` + `]`.
  * - A plain object is `{` + its keys sorted by UTF-16 code unit (`toSorted()`)
@@ -695,16 +701,8 @@ export const parseToolArguments = (args: unknown): Record<string, unknown> => {
  * - Every other value is `JSON.stringify(value) ?? 'null'`, so a string keeps
  *   its JSON quotes, `undefined` becomes `null`, and absent arguments hash as
  *   `null`.
- *
- * The hash starts at `2_166_136_261` and walks the canonical text once per
- * UTF-16 index (`index < text.length`): at each index it XORs
- * `text.codePointAt(index) ?? 0` and multiplies by `16_777_619`. An astral
- * character therefore contributes its full code point at its first index and
- * its low surrogate at the second, which a plain code-unit fold would not. The
- * result is `hex:length`: the hash in unpadded lowercase hexadecimal, a colon,
- * and the canonical text's length counted in UTF-16 code units.
  */
-export const hashBrowserToolArguments = (args: unknown): string => {
+export const canonicalizeBrowserToolArguments = (args: unknown): string => {
   const canonical = (value: unknown): string => {
     if (Array.isArray(value)) {
       return `[${value.map(item => canonical(item)).join(',')}]`;
@@ -722,8 +720,25 @@ export const hashBrowserToolArguments = (args: unknown): string => {
       .map(key => `${JSON.stringify(key)}:${canonical(record.data[key])}`)
       .join(',')}}`;
   };
-  const text = canonical(args);
-  // FNV-1a, kept in one 32-bit lane on purpose: the hash guards a local token, not a signature.
+
+  return canonical(args);
+};
+
+/**
+ * The wire correlation hash of a call's arguments, which the CLI must
+ * reproduce to read `step.argumentsHash`:
+ *
+ * The hash starts at `2_166_136_261` and walks the canonical text once per
+ * UTF-16 index (`index < text.length`): at each index it XORs
+ * `text.codePointAt(index) ?? 0` and multiplies by `16_777_619`. An astral
+ * character therefore contributes its full code point at its first index and
+ * its low surrogate at the second, which a plain code-unit fold would not. The
+ * result is `hex:length`: the hash in unpadded lowercase hexadecimal, a colon,
+ * and the canonical text's length counted in UTF-16 code units.
+ */
+export const hashBrowserToolArguments = (args: unknown): string => {
+  const text = canonicalizeBrowserToolArguments(args);
+  // FNV-1a in one 32-bit lane: this is the CLI-compatible wire correlation hash, not the token binding.
   // Decimal 2_166_136_261 and 16_777_619 are the standard 0x811C9DC5 offset basis and 0x01000193 prime.
   let hash = 2_166_136_261;
 
@@ -734,6 +749,109 @@ export const hashBrowserToolArguments = (args: unknown): string => {
 
   return `${hash.toString(16)}:${String(text.length)}`;
 };
+
+/** SHA-256 round constants (first 32 bits of the fractional parts of the cube roots of the first 64 primes). */
+const SHA256_ROUND_CONSTANTS = [
+  1_116_352_408, 1_899_447_441, 3_049_323_471, 3_921_009_573, 961_987_163, 1_508_970_993,
+  2_453_635_748, 2_870_763_221, 3_624_381_080, 310_598_401, 607_225_278, 1_426_881_987,
+  1_925_078_388, 2_162_078_206, 2_614_888_103, 3_248_222_580, 3_835_390_401, 4_022_224_774,
+  264_347_078, 604_807_628, 770_255_983, 1_249_150_122, 1_555_081_692, 1_996_064_986, 2_554_220_882,
+  2_821_834_349, 2_952_996_808, 3_210_313_671, 3_336_571_891, 3_584_528_711, 113_926_993,
+  338_241_895, 666_307_205, 773_529_912, 1_294_757_372, 1_396_182_291, 1_695_183_700, 1_986_661_051,
+  2_177_026_350, 2_456_956_037, 2_730_485_921, 2_820_302_411, 3_259_730_800, 3_345_764_771,
+  3_516_065_817, 3_600_352_804, 4_094_571_909, 275_423_344, 430_227_734, 506_948_616, 659_060_556,
+  883_997_877, 958_139_571, 1_322_822_218, 1_537_002_063, 1_747_873_779, 1_955_562_222,
+  2_024_104_815, 2_227_730_452, 2_361_852_424, 2_428_436_474, 2_756_734_187, 3_204_031_479,
+  3_329_325_298,
+] as const;
+
+/** SHA-256 initial hash values (first 32 bits of the fractional parts of the square roots of the first 8 primes). */
+const SHA256_INITIAL_STATE = [
+  1_779_033_703, 3_144_134_277, 1_013_904_242, 2_773_480_762, 1_359_893_119, 2_600_822_924,
+  528_734_635, 1_541_459_225,
+] as const;
+
+const rotateRight32 = (value: number, bits: number): number =>
+  ((value >>> bits) | (value << (32 - bits))) >>> 0;
+
+/**
+ * SHA-256 over the UTF-8 bytes of a string, as 64 lowercase hexadecimal
+ * characters. Computed synchronously so step binding never inserts an async
+ * event-loop turn before the call's own guards are armed.
+ */
+const sha256Hex = (text: string): string => {
+  const data = new TextEncoder().encode(text);
+  const paddedLength = Math.ceil((data.length + 9) / 64) * 64;
+  const padded = new Uint8Array(paddedLength);
+  padded.set(data);
+  padded[data.length] = 0x80;
+  const bitLength = data.length * 8;
+  const view = new DataView(padded.buffer);
+  view.setUint32(paddedLength - 8, Math.floor(bitLength / 4_294_967_296));
+  view.setUint32(paddedLength - 4, bitLength >>> 0);
+
+  const words = new Uint32Array(64);
+  const state = new Uint32Array(SHA256_INITIAL_STATE);
+
+  for (let offset = 0; offset < paddedLength; offset += 64) {
+    for (let index = 0; index < 16; index += 1) {
+      words[index] = view.getUint32(offset + index * 4);
+    }
+    for (let index = 16; index < 64; index += 1) {
+      const w15 = words[index - 15] ?? 0;
+      const w2 = words[index - 2] ?? 0;
+      const s0 = rotateRight32(w15, 7) ^ rotateRight32(w15, 18) ^ (w15 >>> 3);
+      const s1 = rotateRight32(w2, 17) ^ rotateRight32(w2, 19) ^ (w2 >>> 10);
+      words[index] = ((words[index - 16] ?? 0) + s0 + (words[index - 7] ?? 0) + s1) >>> 0;
+    }
+
+    let workA = state[0] ?? 0;
+    let workB = state[1] ?? 0;
+    let workC = state[2] ?? 0;
+    let workD = state[3] ?? 0;
+    let workE = state[4] ?? 0;
+    let workF = state[5] ?? 0;
+    let workG = state[6] ?? 0;
+    let workH = state[7] ?? 0;
+
+    for (let index = 0; index < 64; index += 1) {
+      const s1 = rotateRight32(workE, 6) ^ rotateRight32(workE, 11) ^ rotateRight32(workE, 25);
+      const ch = (workE & workF) ^ (~workE & workG);
+      const temp1 =
+        (workH + s1 + ch + (SHA256_ROUND_CONSTANTS[index] ?? 0) + (words[index] ?? 0)) >>> 0;
+      const s0 = rotateRight32(workA, 2) ^ rotateRight32(workA, 13) ^ rotateRight32(workA, 22);
+      const maj = (workA & workB) ^ (workA & workC) ^ (workB & workC);
+      const temp2 = (s0 + maj) >>> 0;
+      workH = workG;
+      workG = workF;
+      workF = workE;
+      workE = (workD + temp1) >>> 0;
+      workD = workC;
+      workC = workB;
+      workB = workA;
+      workA = (temp1 + temp2) >>> 0;
+    }
+
+    state[0] = ((state[0] ?? 0) + workA) >>> 0;
+    state[1] = ((state[1] ?? 0) + workB) >>> 0;
+    state[2] = ((state[2] ?? 0) + workC) >>> 0;
+    state[3] = ((state[3] ?? 0) + workD) >>> 0;
+    state[4] = ((state[4] ?? 0) + workE) >>> 0;
+    state[5] = ((state[5] ?? 0) + workF) >>> 0;
+    state[6] = ((state[6] ?? 0) + workG) >>> 0;
+    state[7] = ((state[7] ?? 0) + workH) >>> 0;
+  }
+
+  return Array.from(state, word => word.toString(16).padStart(8, '0')).join('');
+};
+
+/**
+ * The argument digest a step token binds: SHA-256 over the UTF-8 canonical
+ * text, as a 64-character lowercase hexadecimal digest. Distinct argument sets
+ * with the same legacy correlation hash still need their own approval.
+ */
+export const hashStepTokenArguments = (args: unknown): string =>
+  sha256Hex(canonicalizeBrowserToolArguments(args));
 
 export const stepTokenBindingMatches = (
   stored: StepTokenBinding & { readonly expiresAt: number; readonly reason: string },
@@ -802,6 +920,13 @@ export const createStepTokenStore = ({
   };
 
   return {
+    clearSession: session => {
+      for (const [token, stored] of tokens) {
+        if (stored.session === session) {
+          tokens.delete(token);
+        }
+      }
+    },
     issue: input => {
       prune();
 
@@ -833,16 +958,58 @@ export const createStepTokenStore = ({
 /** Replaces a sensitive field's value wherever it leaked into tool text. */
 export const MASKED_VALUE = '[masked]';
 
-export const maskSensitiveValues = (text: string, values: readonly string[]): string =>
-  values
-    .toSorted((left, right) => right.length - left.length)
-    .reduce((masked, value) => {
-      if (value === '') {
-        return masked;
-      }
+const escapeRegExp = (value: string): string =>
+  value.replaceAll(/[.*+?^${}()|[\]\\]/gu, String.raw`\$&`);
 
-      return masked.split(value).join(MASKED_VALUE);
-    }, text);
+/**
+ * Builds one reusable masker for a set of values: the sorted, alternated
+ * pattern is compiled once and can be applied to every field of a snapshot.
+ */
+export const createSensitiveValueMasker = (
+  values: readonly string[]
+): ((text: string) => string) => {
+  const sortedValues = values
+    .filter(value => value !== '')
+    .toSorted((left, right) => right.length - left.length);
+
+  if (sortedValues.length === 0) {
+    return text => text;
+  }
+
+  const pattern = new RegExp(sortedValues.map(value => escapeRegExp(value)).join('|'), 'g');
+
+  return text => {
+    if (text === '') {
+      return text;
+    }
+
+    return text
+      .split(MASKED_VALUE)
+      .map(segment => segment.replace(pattern, MASKED_VALUE))
+      .join(MASKED_VALUE);
+  };
+};
+
+/**
+ * Masks one snapshot line's name. The rendered name drops its double quotes, so the raw name is masked first and then
+ * the quote-stripped form: either spelling can carry a sensitive value.
+ */
+export const maskSnapshotLineName = (
+  line: Pick<AgentSnapshotLine, 'name' | 'textLeaf'>,
+  mask: (text: string) => string
+): string => {
+  const masked = mask(line.name);
+
+  return line.textLeaf === true ? masked : mask(masked.replaceAll('"', ''));
+};
+
+export const maskSensitiveValues = (text: string, values: readonly string[]): string => {
+  if (text === '') {
+    return text;
+  }
+
+  return createSensitiveValueMasker(values)(text);
+};
 
 /** The snapshot line shape the masking and hidden-text filters touch. */
 export interface AgentSnapshotLine {

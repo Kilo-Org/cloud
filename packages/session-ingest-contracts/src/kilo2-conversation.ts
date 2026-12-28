@@ -12,6 +12,12 @@ const model = z.object({ id: z.string(), providerID: z.string(), variant: z.stri
  * schema drops it instead of carrying it.
  */
 export const KILO2_ERROR_BODY_MAX_LENGTH = 4096;
+/**
+ * Upper bound for every Kilo v2 identifier that becomes a storage key segment
+ * or SQLite entity id. Normal ids are far shorter; the bound keeps a hostile
+ * sandbox from minting an unbounded index key.
+ */
+export const KILO2_IDENTIFIER_MAX_LENGTH = 256;
 const error = z.object({
   type: z.string(),
   message: z.string(),
@@ -81,7 +87,7 @@ const content = z
   .passthrough();
 export const kilo2MessageSchema = z
   .object({
-    id: z.string().startsWith(MESSAGE_ID_PREFIX),
+    id: z.string().startsWith(MESSAGE_ID_PREFIX).max(KILO2_IDENTIFIER_MAX_LENGTH),
     type: z.string(),
     time: z.object({ created: timestamp, completed: timestamp.optional() }).passthrough(),
     text: z.string().optional(),
@@ -108,8 +114,8 @@ export type Kilo2Message = z.infer<typeof kilo2MessageSchema>;
  * no workspace packages.
  */
 export const kilo2SessionSchema = z.object({
-  id: z.string().startsWith(KILO_SESSION_ID_PREFIX),
-  parentID: z.string().optional(),
+  id: z.string().startsWith(KILO_SESSION_ID_PREFIX).max(KILO2_IDENTIFIER_MAX_LENGTH),
+  parentID: z.string().max(KILO2_IDENTIFIER_MAX_LENGTH).optional(),
   location: z.object({ directory: z.string() }),
   title: z.string().optional(),
   agent: z.string().optional(),
@@ -150,7 +156,7 @@ export const kilo2PermissionSchema = z.object({
   source: z.object({ type: z.literal('tool'), messageID: z.string(), id: z.string() }).optional(),
 });
 export const kilo2EventSchema = z.object({
-  id: z.string(),
+  id: z.string().max(KILO2_IDENTIFIER_MAX_LENGTH),
   type: z.string(),
   created: timestamp.optional(),
   location: z.object({ directory: z.string() }).optional(),
@@ -164,19 +170,36 @@ export const kilo2ConversationSourceSchema = z.object({
 });
 export const kilo2ConversationMessageSchema = z
   .object({
-    sessionID: z.string(),
+    sessionID: z.string().max(KILO2_IDENTIFIER_MAX_LENGTH),
     source: kilo2ConversationSourceSchema,
     message: kilo2MessageSchema,
-    parentID: z.string().optional(),
+    parentID: z.string().max(KILO2_IDENTIFIER_MAX_LENGTH).optional(),
   })
   .refine(value => value.sessionID === value.source.session.id);
 export const kilo2ConversationEventSchema = z
   .object({
-    sessionID: z.string(),
+    sessionID: z.string().max(KILO2_IDENTIFIER_MAX_LENGTH),
     source: z.object({ version: z.literal('v2') }),
     event: kilo2EventSchema,
   })
   .refine(value => value.event.data['sessionID'] === value.sessionID);
+
+/**
+ * Native display part ids append `_` plus a fixed-width content position and an
+ * optional suffix. This grammar is the single contract shared by the projection
+ * writer, RPC validation, and the SDK decoder.
+ */
+export const NATIVE_PART_ID_POSITION_WIDTH = 6;
+export const NATIVE_PART_ID_SUMMARY_SUFFIX = '_summary';
+export const NATIVE_PART_ID_FILE_SUFFIX = '_file_';
+export const NATIVE_PART_ID_SUFFIX =
+  `[0-9]{${NATIVE_PART_ID_POSITION_WIDTH}}` +
+  `(?:${NATIVE_PART_ID_SUMMARY_SUFFIX}|${NATIVE_PART_ID_FILE_SUFFIX}[0-9]+)?`;
+
+/** The whole-part-id form: the message id, `_`, then the suffix. */
+export const NATIVE_PART_ID_TAIL_PATTERN = new RegExp(`_${NATIVE_PART_ID_SUFFIX}$`);
+/** The suffix alone, as it appears once the message id and its `_` are sliced off. */
+export const NATIVE_PART_ID_SUFFIX_PATTERN = new RegExp(`^${NATIVE_PART_ID_SUFFIX}$`);
 
 /**
  * Display id of the item at `position` in a native message: user text then files, or a
@@ -184,4 +207,12 @@ export const kilo2ConversationEventSchema = z
  * and clients keep parts sorted by id, so the id must sort in that order.
  */
 export const kilo2PartId = (messageId: string, position: number) =>
-  `${messageId}_${String(position).padStart(6, '0')}`;
+  `${messageId}_${String(position).padStart(NATIVE_PART_ID_POSITION_WIDTH, '0')}`;
+
+/** Display id of the compaction summary stored beside position 0. */
+export const kilo2SummaryPartId = (messageId: string) =>
+  `${kilo2PartId(messageId, 0)}${NATIVE_PART_ID_SUMMARY_SUFFIX}`;
+
+/** Display id of a file returned inside the tool content at `position`. */
+export const kilo2PartFileId = (messageId: string, position: number, fileIndex: number) =>
+  `${kilo2PartId(messageId, position)}${NATIVE_PART_ID_FILE_SUFFIX}${fileIndex}`;

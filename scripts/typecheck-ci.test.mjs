@@ -1,30 +1,47 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
+  chmodSync,
+  closeSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
-import { join, posix } from 'node:path';
+import { dirname, join, posix } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 
 import { load } from 'js-yaml';
 
 import {
   DEPENDENCY_INPUTS,
+  GLOBAL,
   LINT_GROUPS,
   lintGroupForWorkspace,
   packageTypecheckGroupsForRepository,
+  selectAffected,
   selectGroups,
 } from './affected-workspaces.mjs';
+import {
+  archiveRedirectTarget,
+  fetchArchiveBytes,
+  startPrivatePostgres,
+  stopPrivatePostgres,
+} from './ci/private-postgres.mjs';
+import { CLOUD_AGENT_FULL_PARTS, planCloudAgentParts } from './ci/cloud-agent-plan.mjs';
+import { evaluateFilters, loadFilters, matchesFilterPattern } from './ci/match-path-filters.mjs';
 
 // GitHub resolves `$/path` (self-repository syntax) and `./path` to the same
 // in-repo action, so the suites compare one spelling.
@@ -66,6 +83,288 @@ const kiloAppJobs = workflows['kilo-app-ci.yml'].jobs;
 const pnpmCleanup = fileURLToPath(
   new URL('../.github/actions/pnpm-store/cleanup/cleanup.cjs', import.meta.url)
 );
+
+const ghaFunctions = {
+  startsWith: (value, prefix) => String(value).startsWith(String(prefix)),
+  endsWith: (value, suffix) => String(value).endsWith(String(suffix)),
+  contains: (value, item) =>
+    Array.isArray(value)
+      ? value.includes(item)
+      : typeof value === 'string' && value.includes(String(item)),
+  fromJSON: value => {
+    if (value === undefined || value === null || value === '') return [];
+    return JSON.parse(String(value));
+  },
+  always: () => true,
+  success: () => true,
+  failure: () => false,
+  cancelled: () => false,
+};
+const ghaEquals = (left, right) => {
+  const lhs = left === undefined ? null : left;
+  const rhs = right === undefined ? null : right;
+  if (typeof lhs === 'string' && typeof rhs === 'string') {
+    return lhs.toLowerCase() === rhs.toLowerCase();
+  }
+  if (lhs === null || rhs === null) {
+    if (lhs === null && rhs === null) return true;
+  } else if (typeof lhs === typeof rhs && typeof lhs !== 'number') {
+    return lhs === rhs;
+  } else if (typeof lhs === 'number' && typeof rhs === 'number') {
+    return lhs === rhs;
+  }
+  const toNumber = value => {
+    if (value === null || value === undefined) return 0;
+    if (typeof value === 'boolean') return value ? 1 : 0;
+    if (typeof value === 'number') return value;
+    if (typeof value === 'string') {
+      if (value === '') return 0;
+      try {
+        const parsed = JSON.parse(value);
+        return typeof parsed === 'number' ? parsed : NaN;
+      } catch {
+        return NaN;
+      }
+    }
+    return NaN;
+  };
+  const a = toNumber(lhs);
+  const b = toNumber(rhs);
+  return a === b;
+};
+
+// Evaluate GitHub Actions ${{ ... }} expressions with exact GHA precedence
+// (`()` > `!` > `==`/`!=` > `&&` > `||`).
+const evaluateGhaExpr = (expr, context) => {
+  const tokens = [];
+  let i = 0;
+  while (i < expr.length) {
+    if (/\s/.test(expr[i])) {
+      i++;
+      continue;
+    }
+    const two = expr.slice(i, i + 2);
+    if (two === '&&' || two === '||' || two === '==' || two === '!=') {
+      tokens.push({ type: two });
+      i += 2;
+      continue;
+    }
+    if (expr[i] === '(' || expr[i] === ')' || expr[i] === '!' || expr[i] === ',') {
+      tokens.push({ type: expr[i] });
+      i++;
+      continue;
+    }
+    if (expr[i] === '.') {
+      const propMatch = /^\.[A-Za-z_][A-Za-z0-9_-]*/.exec(expr.slice(i));
+      assert.ok(propMatch, `unexpected token at ${i} in expression: ${expr}`);
+      tokens.push({ type: 'prop', value: propMatch[0].slice(1) });
+      i += propMatch[0].length;
+      continue;
+    }
+    if (expr[i] === "'") {
+      let end = i + 1;
+      while (end < expr.length && expr[end] !== "'") end++;
+      assert.ok(end < expr.length, `unterminated string in expression: ${expr}`);
+      tokens.push({ type: 'str', value: expr.slice(i + 1, end) });
+      i = end + 1;
+      continue;
+    }
+    const numberMatch = /^\d+(?:\.\d+)?/.exec(expr.slice(i));
+    if (numberMatch) {
+      tokens.push({ type: 'num', value: Number(numberMatch[0]) });
+      i += numberMatch[0].length;
+      continue;
+    }
+    const pathMatch = /^[A-Za-z_][A-Za-z0-9_.-]*/.exec(expr.slice(i));
+    assert.ok(pathMatch, `unexpected token at ${i} in expression: ${expr}`);
+    tokens.push({ type: 'path', value: pathMatch[0] });
+    i += pathMatch[0].length;
+  }
+  let pos = 0;
+  const parsePrimary = () => {
+    const tok = tokens[pos++];
+    assert.ok(tok, `unexpected end of expression: ${expr}`);
+    let value;
+    if (tok.type === '(') {
+      value = parseOr();
+      assert.equal(tokens[pos++]?.type, ')', `missing closing ')' in: ${expr}`);
+    } else if (tok.type === 'str' || tok.type === 'num') {
+      value = tok.value;
+    } else {
+      assert.equal(tok.type, 'path', `unexpected token ${tok.type} in: ${expr}`);
+      if (tok.value === 'true') {
+        value = true;
+      } else if (tok.value === 'false') {
+        value = false;
+      } else if (tok.value === 'null') {
+        value = null;
+      } else if (tokens[pos]?.type === '(') {
+        pos++;
+        const args = [];
+        if (tokens[pos]?.type !== ')') {
+          args.push(parseOr());
+          while (tokens[pos]?.type === ',') {
+            pos++;
+            args.push(parseOr());
+          }
+        }
+        assert.equal(tokens[pos++]?.type, ')', `missing closing ')' in: ${expr}`);
+        const fn = ghaFunctions[tok.value];
+        assert.ok(fn, `unsupported function ${tok.value} in: ${expr}`);
+        value = fn(...args);
+      } else {
+        value = tok.value
+          .split('.')
+          .reduce((acc, part) => (acc == null ? undefined : acc[part]), context);
+      }
+    }
+    while (tokens[pos]?.type === 'prop') {
+      const prop = tokens[pos++].value;
+      value = value == null ? undefined : value[prop];
+    }
+    return value;
+  };
+  const parseUnary = () => {
+    if (tokens[pos]?.type === '!') {
+      pos++;
+      return !parseUnary();
+    }
+    return parsePrimary();
+  };
+  const parseEq = () => {
+    let left = parseUnary();
+    while (tokens[pos]?.type === '==' || tokens[pos]?.type === '!=') {
+      const op = tokens[pos++].type;
+      const right = parseUnary();
+      left = op === '==' ? ghaEquals(left, right) : !ghaEquals(left, right);
+    }
+    return left;
+  };
+  const parseAnd = () => {
+    let left = parseEq();
+    while (tokens[pos]?.type === '&&') {
+      pos++;
+      const right = parseEq();
+      left = left ? right : left;
+    }
+    return left;
+  };
+  const parseOr = () => {
+    let left = parseAnd();
+    while (tokens[pos]?.type === '||') {
+      pos++;
+      const right = parseAnd();
+      left = left ? left : right;
+    }
+    return left;
+  };
+  const value = parseOr();
+  assert.equal(pos, tokens.length, `unparsed trailing tokens in: ${expr}`);
+  return value;
+};
+
+function evaluateTemplate(template, context) {
+  const match = /^\$\{\{([\s\S]*)\}\}$/.exec(String(template).trim());
+  assert.ok(match, `expected a single expression: ${template}`);
+  return evaluateGhaExpr(match[1], context);
+}
+
+const renderGha = (template, context) =>
+  String(template).replace(/\$\{\{([\s\S]*?)\}\}/g, (_, expr) =>
+    String(evaluateGhaExpr(expr, context) ?? '')
+  );
+const ghaTruthy = value =>
+  !(
+    value === false ||
+    value === null ||
+    value === undefined ||
+    value === '' ||
+    value === 0 ||
+    Number.isNaN(value)
+  );
+const evaluateStepCondition = (condition, context) => {
+  if (condition === undefined) return true;
+  if (typeof condition === 'boolean') return condition;
+  const text = String(condition).trim();
+  const wrapped = /^\$\{\{([\s\S]*)\}\}$/.exec(text);
+  return ghaTruthy(evaluateGhaExpr(wrapped ? wrapped[1] : text, context));
+};
+const ciJobContext = ({
+  runner = 'kwf-spot-7',
+  event = 'pull_request',
+  workspace,
+  group = 'packages',
+  steps = {},
+  needsChanges = {},
+  github = {},
+} = {}) => ({
+  runner: { name: runner, os: 'Linux', arch: 'X64' },
+  github: {
+    event_name: event,
+    repository: 'Kilo-Org/cloud',
+    ref: 'refs/pull/1/merge',
+    ...github,
+  },
+  matrix: {
+    ...(group !== undefined ? { group } : {}),
+    ...(workspace ? { workspace } : {}),
+  },
+  steps,
+  needs: {
+    changes: {
+      outputs: {
+        typecheck_groups: '[]',
+        lint_groups: '[]',
+        affected: '{}',
+        test_scripts_db: 'false',
+        data_session_ingest: 'false',
+        harness_sdk: 'false',
+        ttsc_plugin_missing: 'false',
+        ...needsChanges,
+      },
+    },
+  },
+});
+const executedSteps = (job, context) =>
+  (job.steps ?? [])
+    .map((step, index) => ({ step, index }))
+    .filter(({ step }) => step && evaluateStepCondition(step.if, context));
+const pnpmStoreMounts = (job, context) =>
+  executedSteps(job, context).filter(({ step }) => step.uses === './.github/actions/pnpm-store');
+const pnpmActionSetups = (job, context) =>
+  executedSteps(job, context).filter(
+    ({ step }) => step.uses === 'pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320'
+  );
+const dependencyInstalls = (job, context) =>
+  executedSteps(job, context).filter(({ step }) =>
+    /^pnpm install --frozen-lockfile\b/m.test(step.run ?? '')
+  );
+const stepNamed = (job, context, name) =>
+  executedSteps(job, context).find(({ step }) => step.name === name);
+const executedStepNames = (job, context) =>
+  executedSteps(job, context).map(({ step }) => step.name ?? step.uses);
+const blacksmithCheckout = 'useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8';
+
+test('the expression evaluator resolves boolean and null literals', () => {
+  const context = {};
+  assert.equal(evaluateGhaExpr('true', context), true);
+  assert.equal(evaluateGhaExpr('false', context), false);
+  assert.equal(evaluateGhaExpr('null', context), null);
+  assert.equal(evaluateGhaExpr("null == ''", context), true);
+  assert.equal(evaluateGhaExpr('null == 0', context), true);
+  assert.equal(evaluateGhaExpr("null == 'true'", context), false);
+  assert.equal(evaluateGhaExpr("null != 'true'", context), true);
+  assert.equal(evaluateGhaExpr("steps.job.outputs.cache-hit == ''", context), true);
+  assert.equal(evaluateGhaExpr("steps.job.outputs.cache-hit != 'true'", context), true);
+  assert.equal(evaluateGhaExpr("'TRUE' == 'true'", context), true);
+  assert.equal(evaluateGhaExpr("true == 'true'", context), false);
+  assert.equal(evaluateGhaExpr("false == ''", context), true);
+  assert.equal(evaluateGhaExpr('false || true', context), true);
+  assert.equal(evaluateGhaExpr('!false', context), true);
+  assert.equal(evaluateGhaExpr("'a' == 'a' && true", context), true);
+  assert.equal(evaluateStepCondition('${{ true }}', context), true);
+  assert.equal(evaluateStepCondition('${{ false }}', context), false);
+});
 
 // A required status check matches by context name and app, so two workflows
 // publishing one required name let either workflow's pass satisfy the ruleset.
@@ -161,9 +460,105 @@ test('dependency cache keeps only the content store on the mounted filesystem', 
   );
   const mount = action.runs.steps.find(step => step.uses?.startsWith('useblacksmith/stickydisk@'));
   assert.equal(mount.with.path, './node_modules');
-  assert.equal(
-    mount.with.key,
-    '${{ github.repository }}-node-modules-${{ runner.os }}-${{ runner.arch }}'
+
+  // Evaluate GHA expressions to prove PR/untrusted jobs cannot share or commit
+  // to the canonical default-branch sticky disk.
+  const runner = { os: 'Linux', arch: 'X64' };
+  const cases = [
+    {
+      label: 'canonical main push',
+      github: { repository: 'Kilo-Org/cloud', event_name: 'push', ref: 'refs/heads/main' },
+      expectedKey: 'Kilo-Org/cloud-node-modules-main-Linux-X64',
+      expectedCommit: 'true',
+    },
+    {
+      label: 'canonical main schedule',
+      github: { repository: 'Kilo-Org/cloud', event_name: 'schedule', ref: 'refs/heads/main' },
+      expectedKey: 'Kilo-Org/cloud-node-modules-main-Linux-X64',
+      expectedCommit: 'true',
+    },
+    {
+      label: 'canonical main workflow_dispatch',
+      github: {
+        repository: 'Kilo-Org/cloud',
+        event_name: 'workflow_dispatch',
+        ref: 'refs/heads/main',
+      },
+      expectedKey: 'Kilo-Org/cloud-node-modules-main-Linux-X64',
+      expectedCommit: 'true',
+    },
+    {
+      label: 'canonical merge_group targeting main (read-only main disk)',
+      github: {
+        repository: 'Kilo-Org/cloud',
+        event_name: 'merge_group',
+        ref: 'refs/heads/gh-readonly-queue/main/pr-1',
+        event: { merge_group: { base_ref: 'refs/heads/main' } },
+      },
+      expectedKey: 'Kilo-Org/cloud-node-modules-main-Linux-X64',
+      expectedCommit: 'false',
+    },
+    {
+      label: 'merge_group targeting non-main branch',
+      github: {
+        repository: 'Kilo-Org/cloud',
+        event_name: 'merge_group',
+        ref: 'refs/heads/gh-readonly-queue/release/pr-2',
+        event: { merge_group: { base_ref: 'refs/heads/release' } },
+      },
+      expectedKey: 'Kilo-Org/cloud-node-modules-pr-Linux-X64',
+      expectedCommit: 'false',
+    },
+    {
+      label: 'pull_request on canonical repo',
+      github: {
+        repository: 'Kilo-Org/cloud',
+        event_name: 'pull_request',
+        ref: 'refs/pull/42/merge',
+      },
+      expectedKey: 'Kilo-Org/cloud-node-modules-pr-Linux-X64',
+      expectedCommit: 'false',
+    },
+    {
+      label: 'pull_request_target even with main ref',
+      github: {
+        repository: 'Kilo-Org/cloud',
+        event_name: 'pull_request_target',
+        ref: 'refs/heads/main',
+      },
+      expectedKey: 'Kilo-Org/cloud-node-modules-pr-Linux-X64',
+      expectedCommit: 'false',
+    },
+    {
+      label: 'workflow_dispatch on non-main branch',
+      github: {
+        repository: 'Kilo-Org/cloud',
+        event_name: 'workflow_dispatch',
+        ref: 'refs/heads/feature-branch',
+      },
+      expectedKey: 'Kilo-Org/cloud-node-modules-pr-Linux-X64',
+      expectedCommit: 'false',
+    },
+    {
+      label: 'fork main push',
+      github: { repository: 'attacker/cloud', event_name: 'push', ref: 'refs/heads/main' },
+      expectedKey: 'attacker/cloud-node-modules-pr-Linux-X64',
+      expectedCommit: 'false',
+    },
+  ];
+  assert.ok(mount.with.commit, 'mount step must declare explicit commit trust boundary');
+  for (const { label, github, expectedKey, expectedCommit } of cases) {
+    assert.equal(renderGha(mount.with.key, { github, runner }), expectedKey, `${label}: key`);
+    assert.equal(
+      renderGha(mount.with.commit, { github, runner }),
+      expectedCommit,
+      `${label}: commit`
+    );
+  }
+  assert.notEqual(
+    renderGha(mount.with.key, { github: cases[0].github, runner }),
+    renderGha(mount.with.key, { github: cases[5].github, runner }),
+    'PR runs must never mount the canonical main sticky-disk key'
   );
 
   const mountIndex = action.runs.steps.indexOf(mount);
@@ -227,6 +622,173 @@ test('dependency cache keeps only the content store on the mounted filesystem', 
     env: { ...process.env, GITHUB_WORKSPACE: missingMountWorkspace },
   });
   assert.equal(missingMountResult.status, 0, missingMountResult.stderr);
+});
+
+test('warm-spot pnpm store seeding hardlinks on same filesystem and removes workspace duplicate', t => {
+  if (process.platform !== 'linux') {
+    t.skip('GNU stat/cp -al and flock are Linux-only runner tools');
+    return;
+  }
+  const action = load(
+    readFileSync(new URL('../.github/actions/pnpm-store/action.yml', import.meta.url), 'utf8')
+  );
+  const configure = action.runs.steps.find(step => step.name === 'Configure pnpm store');
+  assert.ok(configure?.run);
+
+  const root = mkdtempSync(join(tmpdir(), 'pnpm-warm-seed-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const workspace = join(root, 'workspace');
+  const warmStore = join(root, 'warm-store');
+  const githubEnv = join(root, 'github.env');
+  const srcFile = join(workspace, 'node_modules/.pnpm-store/v11/files/abc');
+  mkdirSync(join(workspace, 'node_modules/.pnpm-store/v11/files'), { recursive: true });
+  mkdirSync(warmStore, { recursive: true });
+  writeFileSync(srcFile, 'store payload');
+  writeFileSync(githubEnv, '');
+  const originalInode = lstatSync(srcFile).ino;
+
+  const result = spawnSync('bash', ['-euo', 'pipefail', '-c', configure.run], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GITHUB_WORKSPACE: workspace,
+      GITHUB_ENV: githubEnv,
+      IS_WARM_SPOT: 'true',
+      WARM_STORE: warmStore,
+      MAIN_CACHE_REFRESH: 'false',
+    },
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(existsSync(join(warmStore, '.ready')), true);
+  assert.equal(existsSync(join(workspace, 'node_modules/.pnpm-store')), false);
+  const seededFile = join(warmStore, 'v11/files/abc');
+  assert.equal(readFileSync(seededFile, 'utf8'), 'store payload');
+  assert.equal(
+    lstatSync(seededFile).ino,
+    originalInode,
+    'same-filesystem warm store seeding must hardlink without duplicating bytes'
+  );
+  assert.ok(readFileSync(githubEnv, 'utf8').includes(`pnpm_config_store_dir=${warmStore}`));
+});
+
+test('a complete seed bypasses the archive restore on fast slots and borrowed normal', () => {
+  const action = load(
+    readFileSync(new URL('../.github/actions/pnpm-store/action.yml', import.meta.url), 'utf8')
+  );
+  const indexOf = predicate => action.runs.steps.findIndex(predicate);
+  const warmIndex = indexOf(step => step.id === 'warm_store');
+  const probeIndex = indexOf(step => step.id === 'pnpm_seed');
+  const restore = action.runs.steps.find(step =>
+    step.name?.startsWith('Cache pnpm store (non-Blacksmith, read-only restore')
+  );
+  assert.ok(warmIndex >= 0 && warmIndex < probeIndex, 'probe follows the host store check');
+  assert.ok(probeIndex < action.runs.steps.indexOf(restore), 'probe runs before archive restore');
+  for (const runner of ['kwf-spot-0', 'kwf-spot-5', 'kwf-spot-5-borrow']) {
+    for (const event of ['pull_request', 'merge_group']) {
+      const context = ciJobContext({
+        runner,
+        event,
+        github: {
+          event_name: event,
+          ref:
+            event === 'merge_group'
+              ? 'refs/heads/gh-readonly-queue/main/pr-1'
+              : 'refs/pull/1/merge',
+          event: { merge_group: { base_ref: 'refs/heads/main' } },
+        },
+        steps: {
+          warm_store: { outputs: { path: '/warm', populated: 'false' } },
+          pnpm_seed: {
+            outputs: {
+              source: 'seed',
+              reason: 'ok',
+              path: '/run/kwf-seed/store',
+              seed_key: 'k',
+            },
+          },
+        },
+      });
+      assert.equal(
+        evaluateStepCondition(restore.if, context),
+        false,
+        `${runner} ${event}: valid seed must skip the archive restore`
+      );
+      const legacyContext = ciJobContext({
+        runner,
+        event,
+        github: context.github,
+        steps: {
+          warm_store: { outputs: { path: '/warm', populated: 'false' } },
+          pnpm_seed: { outputs: { source: 'legacy', reason: 'absent', path: '' } },
+        },
+      });
+      assert.equal(
+        evaluateStepCondition(restore.if, legacyContext),
+        true,
+        `${runner} ${event}: legacy path keeps the archive restore`
+      );
+    }
+  }
+});
+
+test('main build looks up an exact archive key and refreshes only on a miss', () => {
+  const action = load(
+    readFileSync(new URL('../.github/actions/pnpm-store/action.yml', import.meta.url), 'utf8')
+  );
+  const lookup = action.runs.steps.find(step => step.id === 'main_cache_lookup');
+  const refresh = action.runs.steps.find(step => step.id === 'main_cache');
+  const restore = action.runs.steps.find(step =>
+    step.name?.startsWith('Cache pnpm store (non-Blacksmith, read-only restore')
+  );
+  const configure = action.runs.steps.find(step => step.name === 'Configure pnpm store');
+  assert.ok(lookup && refresh && restore && configure);
+  assert.equal(lookup.uses, 'actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7');
+  assert.equal(lookup.with['lookup-only'], true);
+  assert.equal(lookup.with['restore-keys'], undefined);
+  assert.equal(refresh.with.key, lookup.with.key);
+
+  const contextFor = (seedSource, lookupHit, refreshHit) =>
+    ciJobContext({
+      runner: 'kwf-spot-7',
+      event: 'push',
+      github: {
+        event_name: 'push',
+        repository: 'Kilo-Org/cloud',
+        ref: 'refs/heads/main',
+        job: 'build',
+      },
+      steps: {
+        warm_store: { outputs: { path: '', populated: 'false' } },
+        pnpm_seed: {
+          outputs: { source: seedSource, reason: seedSource === 'seed' ? 'ok' : 'absent' },
+        },
+        main_cache_lookup: { outputs: { 'cache-hit': lookupHit } },
+        main_cache: { outputs: { 'cache-hit': refreshHit } },
+      },
+    });
+
+  const hit = contextFor('seed', 'true', '');
+  assert.equal(evaluateStepCondition(lookup.if, hit), true);
+  assert.equal(evaluateStepCondition(refresh.if, hit), false);
+  assert.equal(evaluateStepCondition(restore.if, hit), false);
+  assert.equal(evaluateTemplate(configure.env.MAIN_CACHE_REFRESH, hit), false);
+
+  const miss = contextFor('seed', '', '');
+  assert.equal(evaluateStepCondition(lookup.if, miss), true);
+  assert.equal(evaluateStepCondition(refresh.if, miss), true);
+  assert.equal(evaluateStepCondition(restore.if, miss), false);
+  assert.equal(evaluateTemplate(configure.env.MAIN_CACHE_REFRESH, miss), true);
+
+  const legacyMiss = contextFor('legacy', '', '');
+  assert.equal(evaluateStepCondition(lookup.if, legacyMiss), false);
+  assert.equal(evaluateStepCondition(refresh.if, legacyMiss), true);
+  assert.equal(evaluateTemplate(configure.env.MAIN_CACHE_REFRESH, legacyMiss), true);
+
+  const legacyHit = contextFor('legacy', '', 'true');
+  assert.equal(evaluateStepCondition(lookup.if, legacyHit), false);
+  assert.equal(evaluateStepCondition(refresh.if, legacyHit), true);
+  assert.equal(evaluateTemplate(configure.env.MAIN_CACHE_REFRESH, legacyHit), false);
 });
 
 // The reset runs before install and again after the job, so it must never reach
@@ -305,6 +867,11 @@ const UNCACHED_INSTALL_JOBS = new Set([
   // The UTS migration launcher runs these trees with the identity store's admin
   // login, so no shared cache another workflow can write feeds them.
   'uts-production-migrations.yml:build',
+  // Reusable env-config workflows bootstrap pnpm via corepack (avoiding third-party
+  // pnpm/action-setup for strict-allowlist sibling repos) and install only
+  // @kilocode/env-config cold so reconciled engines never trust a mutable cache.
+  'reconcile-env-vars.yml:prepare-engine',
+  'validate-env-vars.yml:validate',
 ]);
 test('every workflow install job restores a pnpm dependency cache', () => {
   const directory = new URL('../.github/workflows/', import.meta.url);
@@ -379,6 +946,48 @@ test('every Chromium install skips apt and restores the browser cache first', ()
   );
 });
 
+test('lightweight sidecar-free jobs prefer the fast-lane runners', () => {
+  const lane = fallback =>
+    `\${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (${fallback}) }}`;
+  for (const [id, fallback] of [
+    ['dependency-cycle-check', "vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404'"],
+    ['drizzle-check', "vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404'"],
+    ['webhook-execution-callbacks', "vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404'"],
+  ]) {
+    assert.equal(ciJobs[id].services, undefined, `${id}: no service containers on the fast lane`);
+    assert.equal(ciJobs[id]['runs-on'], lane(fallback), `${id} prefers the fast lane`);
+  }
+});
+
+test('cloudflare-latency-ingest is a fast workspace-tests row with no service containers', () => {
+  const step = ciJobs.changes.steps.find(candidate => candidate.id === 'workspaces');
+  assert.match(
+    step.run,
+    /elif \$n == "cloudflare-latency-ingest" then\s+\(\. \+ \{runner:\$default, fast:true\}\)/,
+    'cloudflare-latency-ingest gets fast:true on the default runner'
+  );
+  assert.equal(
+    ciJobs['workspace-tests'].services,
+    undefined,
+    'workspace-tests: no service containers, so the fast lane needs no sidecars'
+  );
+  const runsOn = ciJobs['workspace-tests']['runs-on'];
+  assert.match(
+    runsOn,
+    /matrix\.workspace\.fast == true && startsWith\(vars\.KWF_FAST_RUNNER_LABEL/
+  );
+  assert.match(
+    runsOn,
+    /matrix\.workspace\.fast == true && startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL/
+  );
+  assert.match(runsOn, /startsWith\(vars\.KWF_WARM_RUNNER_LABEL/);
+  assert.match(runsOn, /startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL/);
+  assert.match(
+    runsOn,
+    /matrix\.workspace\.runner \|\| vars\.RUNNER_DEFAULT_LABEL \|\| 'blacksmith-2vcpu-ubuntu-2404'/
+  );
+});
+
 test('the required CI check runs the scoped webhook execution callback fixtures', () => {
   const id = 'webhook-execution-callbacks';
   const job = ciJobs[id];
@@ -393,13 +1002,25 @@ test('the required CI check runs the scoped webhook execution callback fixtures'
   assert.match(install.run, /--filter 'cloudflare-webhook-agent-ingest\.\.\.'/);
   const test = job.steps.at(-1);
   assert.equal(test['working-directory'], 'services/webhook-agent-ingest');
-  assert.deepEqual(test.run.split(/\s+/), [
-    './node_modules/.bin/vitest',
-    'run',
-    '--config',
-    'vitest.workers.config.ts',
-    'test/integration/execution-callback-settlement.test.ts',
-  ]);
+  // The command line itself, without the comment lines and line continuations.
+  const command = test.run
+    .split('\n')
+    .filter(line => !line.trim().startsWith('#'))
+    .join('\n')
+    .replace(/\\\n/g, ' ')
+    .replace(/[ \t]+/g, ' ');
+  assert.match(
+    command,
+    /timeout --signal=TERM --kill-after=15s 300s \.\/node_modules\/\.bin\/vitest run --config vitest\.workers\.config\.ts test\/integration\/execution-callback-settlement\.test\.ts \|\| status=\$\?/,
+    'the bounded command still runs exactly the scoped callback settlement suite'
+  );
+  // The bound must not turn a failed or stalled run green.
+  assert.match(command, /^\s*status=0$/m);
+  assert.match(command, /exit "\$status"\s*$/);
+  assert.ok(
+    test['timeout-minutes'] * 60 > 300 + 15,
+    'the step timeout must outlast the command bound and its kill grace'
+  );
 });
 
 for (const [file, name, command, condition] of [
@@ -422,7 +1043,7 @@ for (const [file, name, command, condition] of [
     const steps = workflows[file].jobs[name].steps;
     const cacheIndex = steps.findIndex(step => step.uses === pluginCacheAction);
     const installIndex = steps.findIndex(step =>
-      /^pnpm install --frozen-lockfile\b/.test(step.run ?? '')
+      /^pnpm install --frozen-lockfile\b/m.test(step.run ?? '')
     );
     const buildIndex = steps.findIndex(
       step => step.run === command || (step.run ?? '').includes(command)
@@ -489,7 +1110,7 @@ test('one job saves the compiler plugin cache and every reader restores it', () 
   ]);
   assert.equal(
     ciJobs['workspace-tests'].steps.find(step => step.uses?.startsWith('actions/cache/save@')).if,
-    "matrix.workspace.name == '@kilocode/harness-sdk' && steps.plugins.outputs.cache-hit != 'true' && needs.changes.outputs.harness_sdk != 'true' && steps.check_cache.outputs.cache-hit != 'true'",
+    "matrix.workspace.name == '@kilocode/harness-sdk' && steps.plugins.outputs.cache-hit != 'true' && needs.changes.outputs.harness_sdk != 'true' && needs.changes.outputs.ttsc_plugin_missing != 'true' && steps.check_cache.outputs.cache-hit != 'true'",
     'the two savers must not both save in one run'
   );
 });
@@ -616,7 +1237,7 @@ test('explorer-ios-release names its artifact object once', () => {
 // The mobile suite needs one harness SDK build, not one per job: the build
 // resolves the SDK's whole program and, on a miss, compiles the typia
 // transform. Eleven jobs did that concurrently, and actions/cache saves at the
-// end of a job, so the eight shards could not hit each other's save.
+// end of a job, so the shards could not hit each other's save.
 // `prepare-harness-sdk` builds once and every consumer downloads the result.
 const sdkDist = 'packages/harness-sdk/dist';
 const sdkArtifact = 'harness-sdk-dist';
@@ -635,6 +1256,117 @@ test('native build prerequisites and the source SBOM skip checkout mirror refres
   ]) {
     const checkout = job.steps.find(step => step.uses?.startsWith('useblacksmith/checkout@'));
     assert.equal(checkout?.env?.BLACKSMITH_VM_ID, '');
+  }
+});
+
+// Every job that checks out on a runner that can be a kwf-spot warm VM reads
+// git objects from the host mirror through the gated warm step, and leaves the
+// Blacksmith checkout to the other runners. Jobs without a checkout step (the
+// result aggregators) and jobs whose runs-on never selects a warm label stay
+// outside this list. The number is the fetch depth the job needs: a pull
+// request merge commit or any job that reads HEAD's parents needs 2.
+const warmCheckoutJobs = {
+  'kilo-app-ci.yml': [
+    ['mobile-changes', 2],
+    ['prepare-harness-sdk', 1],
+    ['prepare-trpc', 2],
+    ['mobile-typecheck', 1],
+    ['mobile-lint', 1],
+    ['i18n-leftover', 1],
+    ['i18n-catalogs', 1],
+    ['check-unused', 1],
+    ['mobile-test', 1],
+  ],
+  'extension-ci.yml': [
+    ['changes', 2],
+    ['verify', 1],
+  ],
+};
+const canSelectWarmRunner = job =>
+  /startsWith\(vars\.KWF(?:_PR)?_(?:FAST|WARM)_RUNNER_LABEL, 'kwf-'\)/.test(
+    String(job['runs-on'] ?? '')
+  );
+
+test('every warm-runner checkout job runs the warm step before the Blacksmith fallback', () => {
+  for (const [file, entries] of Object.entries(warmCheckoutJobs)) {
+    const found = [];
+    for (const [name, job] of Object.entries(workflows[file].jobs)) {
+      if (!canSelectWarmRunner(job)) continue;
+      const steps = job.steps ?? [];
+      const checkouts = steps.filter(
+        step =>
+          step.name === 'Fast warm checkout' ||
+          String(step.uses ?? '').startsWith('useblacksmith/checkout@')
+      );
+      if (checkouts.length === 0) continue;
+      found.push(name);
+      const warm = steps.filter(step => step.name === 'Fast warm checkout');
+      const blacksmith = steps.filter(step =>
+        String(step.uses ?? '').startsWith('useblacksmith/checkout@')
+      );
+      assert.equal(warm.length, 1, `${file}:${name} has one Fast warm checkout`);
+      assert.equal(blacksmith.length, 1, `${file}:${name} has one Blacksmith checkout`);
+      assert.equal(
+        warm[0].if,
+        "${{ startsWith(runner.name, 'kwf-spot-') }}",
+        `${file}:${name} warm step runs only on kwf-spot runners`
+      );
+      assert.equal(
+        blacksmith[0].if,
+        "${{ !startsWith(runner.name, 'kwf-spot-') }}",
+        `${file}:${name} Blacksmith checkout runs only off kwf-spot runners`
+      );
+      assert.ok(
+        steps.indexOf(warm[0]) < steps.indexOf(blacksmith[0]),
+        `${file}:${name} warm step precedes the Blacksmith checkout`
+      );
+    }
+    assert.deepEqual(
+      found,
+      entries.map(([name]) => name),
+      `${file} warm-runner checkout jobs`
+    );
+  }
+});
+
+test('kilo-app and extension warm checkout steps equal the canonical copy for their depth', () => {
+  const ci = workflows['ci.yml'].jobs;
+  const canonical = {
+    1: ci['repo-guards'].steps.find(step => step.name === 'Fast warm checkout'),
+    2: ci['changes'].steps.find(step => step.name === 'Fast warm checkout'),
+  };
+  for (const [file, entries] of Object.entries(warmCheckoutJobs)) {
+    for (const [name, depth] of entries) {
+      const step = workflows[file].jobs[name].steps.find(
+        candidate => candidate.name === 'Fast warm checkout'
+      );
+      assert.deepEqual(step, canonical[depth], `${file}:${name} depth-${depth} warm checkout copy`);
+    }
+  }
+});
+
+test('depth-2 warm checkouts fetch HEAD parents and keep the shallow boundary', () => {
+  for (const [file, entries] of Object.entries(warmCheckoutJobs)) {
+    for (const [name, depth] of entries) {
+      if (depth !== 2) continue;
+      const job = workflows[file].jobs[name];
+      const warm = job.steps.find(step => step.name === 'Fast warm checkout');
+      const checkout = job.steps.find(step =>
+        String(step.uses ?? '').startsWith('useblacksmith/checkout@')
+      );
+      assert.equal(checkout.with['fetch-depth'], 2, `${file}:${name} Blacksmith keeps depth 2`);
+      assert.ok(
+        warm.run.includes('for p in $(git -C "$CACHE" show -s --format=%P "$SHA" 2>/dev/null); do'),
+        `${file}:${name} checks HEAD's parents are present and not shallow`
+      );
+      assert.ok(
+        warm.run.includes(
+          'for p in "$SHA" $(git -C "$CACHE" show -s --format=%P "$SHA" 2>/dev/null); do'
+        ),
+        `${file}:${name} writes HEAD and its parents to the checkout shallow file`
+      );
+      assert.ok(warm.run.includes('--depth=2'), `${file}:${name} fetches depth 2`);
+    }
   }
 });
 
@@ -751,6 +1483,29 @@ test('kilo-app CI builds the harness SDK once and every suite downloads it', () 
   assert.equal(buildStep['continue-on-error'], undefined, 'a failed build fails its job');
   assert.equal(upload.if, undefined, 'the upload requires a successful build');
 
+  const trpcJobs = jobs;
+  assert.equal(
+    trpcJobs[trpcProducer].outputs.types_changed,
+    '${{ steps.trpc.outputs.types_changed }}',
+    'the declaration producer publishes the probe verdict'
+  );
+  const declarationSteps = trpcJobs[trpcProducer].steps;
+  const declarationAction = declarationSteps.find(step => step.uses === trpcAction);
+  assert.equal(declarationAction.id, 'trpc');
+  assert.equal(
+    declarationAction.with['probe-base'],
+    "${{ needs.mobile-changes.outputs.trpc_only == 'true' && needs.mobile-changes.outputs.base || '' }}",
+    'the action probes only for a trpc-only change'
+  );
+  const declarationUpload = declarationSteps.find(
+    step => step.uses?.startsWith('actions/upload-artifact@') && step.with?.name === trpcArtifact
+  );
+  assert.equal(
+    declarationUpload.if,
+    "needs.mobile-changes.outputs.trpc_only != 'true' || steps.trpc.outputs.types_changed != 'false'",
+    'an unchanged declaration program uploads nothing'
+  );
+
   const aggregateStep = jobs['mobile-test-result'].steps.find(
     step => step.name === 'Check test results'
   );
@@ -770,11 +1525,13 @@ test('the required mobile test check passes skips and rejects failures', t => {
   const step = workflows['kilo-app-ci.yml'].jobs['mobile-test-result'].steps.find(
     step => step.name === 'Check test results'
   );
-  const aggregate = results =>
+  assert.equal(step.env.TRPC_ONLY, '${{ needs.mobile-changes.outputs.trpc_only }}');
+  assert.equal(step.env.TYPES_CHANGED, '${{ needs.prepare-trpc.outputs.types_changed }}');
+  const aggregate = (results, extra = {}) =>
     spawnSync('bash', ['-c', step.run], {
       encoding: 'utf8',
       cwd: work,
-      env: { ...process.env, RESULTS: JSON.stringify(results) },
+      env: { ...process.env, RESULTS: JSON.stringify(results), ...extra },
     }).status;
 
   assert.equal(aggregate(['success', 'success']), 0);
@@ -787,22 +1544,91 @@ test('the required mobile test check passes skips and rejects failures', t => {
       assert.equal(aggregate(results), 1, `needed job ${index} returned ${bad}`);
     }
   }
+  for (const typesChanged of ['', 'unknown', 'TRUE']) {
+    assert.equal(
+      aggregate(['success', 'success', 'success', 'skipped', 'skipped'], {
+        TRPC_ONLY: 'true',
+        TYPES_CHANGED: typesChanged,
+      }),
+      1,
+      `trpc-only run with types_changed=${JSON.stringify(typesChanged)}`
+    );
+  }
+  for (const typesChanged of ['true', 'false']) {
+    assert.equal(
+      aggregate(['success', 'success', 'success', 'skipped', 'skipped'], {
+        TRPC_ONLY: 'true',
+        TYPES_CHANGED: typesChanged,
+      }),
+      0,
+      `trpc-only run with types_changed=${typesChanged}`
+    );
+  }
+  assert.equal(
+    aggregate(['success', 'success', 'success', 'skipped', 'skipped'], {
+      TRPC_ONLY: 'false',
+      TYPES_CHANGED: '',
+    }),
+    0,
+    'a non-trpc-only run does not need a probe verdict'
+  );
 });
 
-test('the required test result denies a missing ACL check or invalid dependency results', () => {
+test('the required test result denies a missing repo-guards (ACL + PQC + plugin contract) check or invalid dependency results', () => {
   const step = ciJobs.test.steps.find(step => step.name === 'Check test results');
-  const aggregate = (acl, results) =>
+  const aggregate = (guards, results) =>
     spawnSync('bash', ['-c', step.run], {
-      env: { ...process.env, BROWSER_ACL_RESULT: acl, RESULTS: results },
+      env: {
+        ...process.env,
+        REPO_GUARDS_RESULT: guards,
+        RESULTS: results,
+      },
     }).status;
 
   assert.equal(aggregate('success', '["success","skipped"]'), 0);
-  for (const acl of ['skipped', 'failure', 'cancelled', '']) {
-    assert.notEqual(aggregate(acl, '["success","skipped"]'), 0, `ACL result ${acl}`);
+  for (const guards of ['skipped', 'failure', 'cancelled', '']) {
+    assert.notEqual(aggregate(guards, '["success","skipped"]'), 0, `repo-guards result ${guards}`);
   }
   for (const results of ['["failure"]', '["cancelled"]', '["unknown"]', '{}', '[]', 'bad JSON']) {
     assert.notEqual(aggregate('success', results), 0, `dependency results ${results}`);
   }
+});
+
+test('path-gated jobs run only when their changed inputs need them', () => {
+  const guards = ciJobs['repo-guards'];
+  assert.equal(guards.needs, undefined, 'plugin and inventory guards start beside path detection');
+  assert.equal(guards.if, undefined);
+  const guardStep = guards.steps.find(step => step.name === 'Run plugin and inventory guards');
+  assert.match(
+    guardStep.run,
+    /scripts\/email-literal-guardrail\.test\.mjs/,
+    'the no-install guard covers support email literals on every PR, including apps/mobile/src'
+  );
+  assert.match(
+    guardStep.run,
+    /scripts\/spend-writer-audit\.test\.mjs/,
+    'the no-install guard covers credit-spend writers on every PR, including apps/mobile/src'
+  );
+  const acl = ciJobs['browser-acl'];
+  assert.equal(acl.needs, 'changes');
+  assert.equal(
+    acl.if,
+    "needs.changes.outputs.main_reused != 'true' && needs.changes.outputs.browser_acl == 'true'"
+  );
+  const aclStep = acl.steps.find(step => step.name === 'Check browser table privileges');
+  assert.equal(aclStep?.run, 'bash services/sts/sql/browser-acl/check-browser-acl.sh');
+  assert.ok(ciJobs.test.needs.includes('browser-acl'), 'a failed browser ACL check blocks test');
+  const firewall = ciJobs['vercel-firewall-rules'];
+  assert.equal(firewall.needs, 'changes');
+  assert.match(
+    firewall.if,
+    /github\.event_name != 'merge_group' \|\| needs\.changes\.outputs\.vercel_firewall_rules == 'true'/
+  );
+  assert.equal(ciJobs.changes.outputs.browser_acl, '${{ steps.filters.outputs.browser_acl }}');
+  assert.equal(
+    ciJobs.changes.outputs.vercel_firewall_rules,
+    '${{ steps.filters.outputs.vercel_firewall_rules }}'
+  );
 });
 
 // mobile-native-build needs the same single producer for a different reason:
@@ -1133,15 +1959,70 @@ test('the tRPC declarations action rebuilds a hit that misses an entry point', (
   );
   assert.equal(restored.id, 'restored');
   assert.equal(restored.shell, 'bash');
-  assert.equal(restored.if, undefined, 'the check runs on a miss too');
+  assert.equal(
+    restored.if,
+    "steps.probe.outputs.types_changed != 'false'",
+    'the check runs on a miss too, and skips a proven unchanged program'
+  );
   for (const entry of ['packages/trpc/dist/index.d.ts', 'packages/trpc/dist/mobile.d.ts']) {
     assert.ok(restored.run.includes(entry), `the check requires ${entry}`);
   }
   assert.match(restored.run, /^usable='false'$/m);
   assert.match(restored.run, /echo "usable=\$usable" >> "\$GITHUB_OUTPUT"/m);
-  const rebuild = "steps.restored.outputs.usable != 'true'";
-  assert.equal(build.if, rebuild, 'the build gates on the check, not the raw cache hit');
+  const rebuild =
+    "steps.probe.outputs.types_changed != 'false' && steps.restored.outputs.usable != 'true'";
+  assert.equal(
+    build.if,
+    rebuild,
+    'the build gates on the probe and the check, not the raw cache hit'
+  );
   assert.doesNotMatch(build.if, /cache-hit/, 'the raw cache hit no longer gates the build');
+});
+
+test('the tRPC declarations action probes first only when a base is provided', () => {
+  const action = load(
+    readFileSync(
+      new URL('../.github/actions/trpc-declarations/action.yml', import.meta.url),
+      'utf8'
+    )
+  );
+  assert.equal(action.inputs['probe-base']?.default, '');
+  assert.equal(action.inputs['probe-base']?.required, false);
+  assert.equal(action.outputs.types_changed?.value, '${{ steps.probe.outputs.types_changed }}');
+  const steps = action.runs.steps;
+  const probe = steps.find(step => step.id === 'probe');
+  assert.ok(probe, 'the probe step exists');
+  assert.equal(probe.if, "inputs.probe-base != ''");
+  assert.equal(probe.env.TRPC_PROBE_BASE, '${{ inputs.probe-base }}');
+  const fetchBase = steps.find(step => step.name === 'Fetch missing tRPC probe base');
+  assert.ok(fetchBase && steps.indexOf(fetchBase) < steps.indexOf(probe));
+  assert.equal(fetchBase.if, "inputs.probe-base != ''");
+  assert.equal(fetchBase.env.base, '${{ inputs.probe-base }}');
+  assert.ok(!fetchBase.run.includes('${{'));
+  assert.equal(
+    fetchBase.run.trim(),
+    'git cat-file -e "${base}^{commit}" 2>/dev/null ||\n' +
+      '  git fetch --no-tags --filter=blob:none --depth=1 origin "$base" 2>/dev/null || true'
+  );
+  assert.equal(probe.run, 'node scripts/ci/trpc-program-probe.mjs >> "$GITHUB_OUTPUT"');
+  const key = steps.find(step => step.name === 'Hash tRPC declaration inputs');
+  const cache = steps.find(step => step.name === 'Restore tRPC declarations');
+  const restored = steps.find(step => step.name === 'Check the restored declarations');
+  const build = steps.find(step => step.name === 'Build trpc types');
+  assert.ok(
+    steps.indexOf(probe) < steps.indexOf(key) &&
+      steps.indexOf(key) < steps.indexOf(cache) &&
+      steps.indexOf(cache) < steps.indexOf(restored) &&
+      steps.indexOf(restored) < steps.indexOf(build),
+    'the probe runs before the key, restore and build'
+  );
+  for (const step of [key, cache, restored]) {
+    assert.equal(
+      step.if,
+      "steps.probe.outputs.types_changed != 'false'",
+      `${step.name} skips a proven unchanged program and still runs without a probe`
+    );
+  }
 });
 
 // The CI action runs on multi-vCPU runners while local builds stay capped for
@@ -1172,6 +2053,11 @@ test('the tRPC declarations action builds declarations in parallel and prunes di
     readFileSync(new URL('../packages/trpc/tsconfig.build.json', import.meta.url), 'utf8')
   );
   assert.equal(trpcTsconfig.compilerOptions?.declarationMap, false);
+  assert.deepEqual(
+    trpcTsconfig.exclude,
+    ['../../packages/db/src/**/*.test.ts'],
+    'db test files stay out of the declaration program'
+  );
 
   const rollupSource = readFileSync(
     new URL('../packages/trpc/rollup.config.mjs', import.meta.url),
@@ -1322,34 +2208,47 @@ test('one trpc-checks job builds the declarations once and runs typecheck and li
     "contains(fromJSON(needs.changes.outputs.typecheck_groups), 'trpc') || contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc')",
     'a run that selects neither trpc check must not pay for the job'
   );
-  assert.equal(job['runs-on'], "${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}");
+  assert.equal(
+    job['runs-on'],
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
+  );
   assert.equal(
     job.steps.filter(step => String(step.uses).startsWith('useblacksmith/checkout@')).length,
     1,
     'one checkout'
   );
-  assert.equal(
-    job.steps.filter(step => step.uses === './.github/actions/pnpm-store').length,
-    1,
-    'one pnpm store mount'
+  assert.deepEqual(
+    job.steps.filter(step => step.uses === './.github/actions/pnpm-store').map(step => step.if),
+    [
+      "${{ !startsWith(runner.name, 'kwf-spot-') }}",
+      "${{ startsWith(runner.name, 'kwf-spot-') && steps.plan.outputs.any == 'true' }}",
+    ],
+    'one runner-scoped pnpm store mount: Blacksmith before setup, warm after the plan'
   );
   assert.equal(
     job.steps.filter(step => String(step.uses).startsWith('actions/setup-node@')).length,
     1,
     'one node setup'
   );
-  assert.equal(
-    job.steps.filter(
-      step => step.uses === 'pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320'
-    ).length,
-    1,
-    'one pnpm setup'
+  assert.deepEqual(
+    job.steps
+      .filter(step => step.uses === 'pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320')
+      .map(step => step.if),
+    [
+      "${{ !startsWith(runner.name, 'kwf-spot-') }}",
+      "${{ startsWith(runner.name, 'kwf-spot-') && steps.plan.outputs.any == 'true' }}",
+    ],
+    'one runner-scoped pnpm setup'
   );
   const installs = job.steps.filter(step =>
     /^pnpm install --frozen-lockfile\b/.test(step.run ?? '')
   );
   assert.equal(installs.length, 1, 'one install');
-  assert.equal(installs[0].run, 'pnpm install --frozen-lockfile');
+  assert.equal(
+    installs[0].run,
+    "pnpm install --frozen-lockfile --ignore-scripts --filter '@kilocode/trpc...' --filter 'kilo-extension...' --filter 'kilo-app...' --filter 'web...' --filter '@kilocode/harness-sdk...' --filter kilocode-monorepo",
+    'the install links the declaration, extension, mobile and harness SDK closures'
+  );
   assert.equal(installs[0].if, "steps.plan.outputs.any == 'true'");
 
   const installIndex = job.steps.indexOf(installs[0]);
@@ -1470,13 +2369,32 @@ test('the affected detector reads the resolved base SHA from the base step', () 
   assert.equal(baseStep.env.PR_BASE_SHA, '${{ github.event.pull_request.base.sha }}');
   assert.equal(baseStep.env.PR_HEAD_SHA, '${{ github.event.pull_request.head.sha }}');
   assert.equal(baseStep.env.MERGE_GROUP_BASE_SHA, '${{ github.event.merge_group.base_sha }}');
+  assert.equal(baseStep.env.MERGE_GROUP_BASE_REF, '${{ github.event.merge_group.base_ref }}');
   assert.equal(baseStep.env.PUSH_BEFORE_SHA, '${{ github.event.before }}');
-  const step = ciJobs.changes.steps.find(candidate => candidate.id === 'affected');
+  for (const id of ['filters', 'affected', 'workspaces']) {
+    const step = ciJobs.changes.steps.find(candidate => candidate.id === id);
+    assert.equal(
+      step.env.BASE_SHA,
+      '${{ steps.base.outputs.base_sha }}',
+      `${id} reads the resolved base SHA`
+    );
+  }
+});
+
+test('the full-inventory shadow step stays isolated and lets the script judge the gate value', () => {
+  const steps = ciJobs.changes.steps;
+  const step = steps.find(candidate => candidate.name === 'Compute full inventory in shadow');
+  assert.ok(step, 'changes: full-inventory shadow step is missing');
   assert.equal(
-    step.env.BASE_SHA,
-    '${{ steps.base.outputs.base_sha }}',
-    'the affected detector reads the resolved base SHA'
+    step,
+    steps.at(-1),
+    'the shadow step must stay last so it can delay nothing upstream'
   );
+  assert.equal(step.if, "${{ vars.CI_DEPLOY_GATE != '' }}");
+  assert.equal(step['continue-on-error'], true, 'shadow compute must never fail the run');
+  assert.equal(step['timeout-minutes'], 1);
+  assert.equal(step.id, undefined, 'no change output may read the shadow step');
+  assert.match(step.run, /timeout 30 node scripts\/ci\/full-inventory\.mjs/);
 });
 
 // The matrix step reuses the document the detector step published: dropping the
@@ -1515,7 +2433,13 @@ test('the changes job installs the root project only for a dependency input', ()
   const mount = steps.find(step => step.name === 'Mount pnpm store');
   const install = steps.find(step => step.name === 'Install root dependencies');
   const affected = steps.find(step => step.id === 'affected');
+  const setupPnpm = steps.find(step => step.name === 'Setup pnpm');
   assert.ok(filtersStep, 'changes: the local path filters step is missing');
+  assert.equal(
+    setupPnpm.if,
+    "steps.filters.outputs.manifests == 'true'",
+    'pnpm starts only for the dependency-input install; the detector reads manifests directly'
+  );
   assert.equal(mount.if, "steps.filters.outputs.manifests == 'true'");
   assert.equal(install.if, "steps.filters.outputs.manifests == 'true'");
   assert.ok(
@@ -1543,7 +2467,7 @@ test('the extension changes job carries the dependency-input install gate', () =
     'extension-ci filters the shared dependency inputs'
   );
   assert.equal(filter['continue-on-error'], true);
-  assert.equal(retry.if, "steps.filter_resources.outcome == 'failure'");
+  assert.equal(retry.if, "steps.filter_resources.outcome == 'failure' && !inputs.force_full");
   assert.equal(retry.with.filters, filter.with.filters);
   assert.equal(retry['continue-on-error'], undefined);
   assert.match(base.run, /module\.isDependencyInput/);
@@ -1563,7 +2487,7 @@ test('the extension changes job carries the dependency-input install gate', () =
   );
   assert.equal(
     workflows['extension-ci.yml'].jobs.changes.outputs.extension,
-    "${{ steps.filter.outputs.extension == 'true' || steps.workspaces.outputs.extension == 'true' }}",
+    "${{ inputs.force_full || steps.filter.outputs.extension == 'true' || steps.workspaces.outputs.extension == 'true' }}",
     'the gate leaves the job output that the three downstream jobs read'
   );
 });
@@ -1577,6 +2501,28 @@ test('the extension changes job carries the dependency-input install gate', () =
 const webTestInstall =
   "pnpm install --frozen-lockfile --filter 'web...' --filter 'ai-gateway...' --filter kilocode-monorepo";
 
+test('web-test starts from a Jest test-only file, not any web test-only package', () => {
+  assert.equal(
+    ciJobs.changes.outputs.web_test_from_test_only,
+    '${{ steps.affected.outputs.web_test_from_test_only }}'
+  );
+  const affected = ciJobs.changes.steps.find(step => step.id === 'affected');
+  assert.match(
+    affected.run,
+    /web_test_from_test_only=\$\(node scripts\/ci\/match-path-filters\.mjs --web-test-from-test-only <<< "\$affected"\)/,
+    'the affected step asks the filter helper whether test_only files hold a web Jest test'
+  );
+  assert.match(affected.run, /echo "web_test_from_test_only=false"/, 'reuse skips web-test');
+  assert.match(affected.run, /echo "web_test_from_test_only=\$web_test_from_test_only"/);
+  const condition = ciJobs['web-test'].if;
+  assert.match(condition, /needs\.changes\.outputs\.web_test_from_test_only == 'true'/);
+  assert.doesNotMatch(
+    condition,
+    /test_only_packages/,
+    'a non-Jest apps/web file must not fan out all 36 web-test shards'
+  );
+});
+
 test('the web-test shards install the closure their Jest suite reads', () => {
   const job = ciJobs['web-test'];
   const install = job.steps.find(step => step.name === 'Install dependencies');
@@ -1586,12 +2532,23 @@ test('the web-test shards install the closure their Jest suite reads', () => {
     '${{ fromJSON(needs.changes.outputs.web_test_shards) }}',
     'web-test shards come from changes outputs'
   );
+  assert.match(job.name, /web-test \(\{0\}\/36\)/);
+  assert.match(
+    job.name,
+    /web-test \(related \{0\}\/\{1\}\)', matrix\.shard, needs\.changes\.outputs\.web_test_shard_count\)/
+  );
   const run = job.steps.find(step => step.name === 'Run web tests');
   assert.match(run.run, /--findRelatedTests/);
-  assert.match(run.run, /pnpm --filter web test --shard="\$SHARD\/16"/);
+  assert.match(run.run, /--shard="\$SHARD\/\$SHARD_TOTAL"/);
+  assert.equal(
+    run.env.SHARD_TOTAL,
+    '${{ needs.changes.outputs.web_test_shard_count }}',
+    'the related shard total comes from changes outputs'
+  );
+  assert.match(run.run, /pnpm --filter web test "\$\{cache_args\[@\]\}" --shard="\$SHARD\/36"/);
 });
 
-// The four cloud-agent-next parts run one service suite, and the suite reaches
+// The cloud-agent-next parts run one service suite, and the suite reaches
 // workspaces outside this service by relative path:
 // src/telemetry/report-consumer.glanceable.test.ts reads services/notifications
 // and apps/web, test/integration/scm-broker-parity.test.ts reads
@@ -1622,66 +2579,876 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
   assert.equal(install.if, undefined, 'every part installs the same set');
   assert.deepEqual(
     job.strategy.matrix.part,
-    '${{ fromJSON(needs.changes.outputs.cloud_agent_next_parts) }}',
-    'the parts still fan out'
+    '${{ fromJSON(needs.changes.outputs.cloud_agent_next_rows) }}',
+    'the physical rows fan out'
   );
-  const affected = ciJobs.changes.steps.find(step => step.id === 'affected');
-  for (const part of ['wrapper-other-1', 'wrapper-other-2', 'wrapper-other-3']) {
-    assert.match(affected.run, new RegExp(`"${part}"`), `${part} is selected`);
+  assert.equal(
+    job.if,
+    "needs.changes.outputs.cloud_agent_next_rows != '[]'",
+    'the job runs only for a validated nonempty rows array'
+  );
+  const planStep = ciJobs.changes.steps.find(candidate => candidate.id === 'cloud_agent');
+  assert.ok(planStep, 'the Cloud Agent plan step exists');
+  assert.match(planStep.run, /node scripts\/ci\/cloud-agent-plan\.mjs/);
+  assert.match(planStep.run, /wrote no rows line/);
+  assert.equal(
+    ciJobs.changes.outputs.cloud_agent_next_rows,
+    '${{ steps.cloud_agent.outputs.rows }}'
+  );
+  assert.equal(ciJobs.changes.outputs.cloud_agent_next_parts, undefined);
+  assert.equal(
+    ciJobs.changes.outputs.cloud_agent_next_targeted_files,
+    '${{ steps.cloud_agent.outputs.targeted_files }}'
+  );
+  assert.equal(
+    ciJobs.changes.outputs.cloud_agent_next_targeted_from_test_only,
+    '${{ steps.cloud_agent.outputs.targeted_from_test_only }}'
+  );
+  for (const part of [
+    'unit-1',
+    'unit-2',
+    'unit-3',
+    'unit-4',
+    'unit-5',
+    'unit-6',
+    'unit-7',
+    'unit-8',
+    'wrapper-process',
+    'wrapper-other-1',
+    'wrapper-other-2',
+    'wrapper-other-3',
+    'wrapper-other-4',
+    'wrapper-other-5',
+    'wrapper-other-6',
+    'wrapper-other-7',
+    'wrapper-other-8',
+    'other',
+    'other-pg-1',
+    'other-pg-2',
+    'other-pg-3',
+  ]) {
+    assert.ok(CLOUD_AGENT_FULL_PARTS.includes(part), `${part} is selected`);
   }
-  assert.doesNotMatch(affected.run, /"wrapper-other"/, 'the single wrapper-other part is gone');
-  const other = job.steps.find(step => step.name === 'Run the other wrapper tests');
-  assert.equal(other.if, "startsWith(matrix.part, 'wrapper-other-')");
-  assert.match(other.run, /find src -name '\*\.test\.ts' ! -name 'process\.test\.ts' \| sort/);
-  assert.match(other.run, /awk -v shard="\$SHARD" '\(\(NR - 1\) % 3 \+ 1\) == shard'/);
-
-  for (let shard = 1; shard <= 10; shard += 1) {
-    assert.match(affected.run, new RegExp(`"workers-${shard}"`), `workers-${shard} is selected`);
+  assert.ok(
+    !CLOUD_AGENT_FULL_PARTS.includes('workers-49') &&
+      !CLOUD_AGENT_FULL_PARTS.includes('workers-50'),
+    'only the 48 worker shards are listed'
+  );
+  assert.ok(
+    !CLOUD_AGENT_FULL_PARTS.includes('wrapper-other'),
+    'the unsharded wrapper-other part is gone'
+  );
+  assert.ok(!CLOUD_AGENT_FULL_PARTS.includes('unit'), 'the single unit part is gone');
+  assert.ok(!CLOUD_AGENT_FULL_PARTS.includes('other-pg'), 'the unsharded other-pg part is gone');
+  const runner = job.steps.find(step => step.name === 'Run Cloud Agent parts');
+  assert.ok(runner, 'one shared row runner step exists');
+  assert.equal(runner.run, 'exec bash scripts/ci/run-cloud-agent-parts.sh');
+  assert.equal(runner.env.ROW, '${{ matrix.part }}');
+  assert.equal(
+    runner.env.TARGETED_FILES,
+    '${{ needs.changes.outputs.cloud_agent_next_targeted_files }}'
+  );
+  assert.equal(
+    runner.env.TARGETED_FROM_TEST_ONLY,
+    '${{ needs.changes.outputs.cloud_agent_next_targeted_from_test_only }}'
+  );
+  for (const oldStep of [
+    'Run cloud-agent-next unit tests',
+    'Run cloud-agent-next Workers tests',
+    'Run the other wrapper tests',
+    'Run Cloud Agent Postgres aggregate tests',
+    'Build wrapper bundles with isolated production dependencies',
+  ]) {
+    assert.equal(
+      job.steps.some(step => step.name === oldStep),
+      false,
+      `${oldStep} is folded into the shared runner`
+    );
   }
-  for (const part of ['unit-1', 'unit-2']) {
-    assert.match(affected.run, new RegExp(`"${part}"`), `${part} is selected`);
+  for (let shard = 1; shard <= 48; shard += 1) {
+    assert.ok(CLOUD_AGENT_FULL_PARTS.includes(`workers-${shard}`), `workers-${shard} is selected`);
   }
-  assert.doesNotMatch(affected.run, /"unit"/, 'the single unit part is gone');
-  const workers = job.steps.find(step => step.name === 'Run cloud-agent-next Workers tests');
-  assert.equal(workers.if, "startsWith(matrix.part, 'workers-')");
-  assert.match(workers.run, /"\$SHARD\/10"/);
-  const unit = job.steps.find(step => step.name === 'Run cloud-agent-next unit tests');
-  assert.equal(unit.if, "startsWith(matrix.part, 'unit-')");
-  assert.match(unit.run, /--shard="\$SHARD\/2"/);
+  const runnerScript = readFileSync(
+    new URL('./ci/run-cloud-agent-parts.sh', import.meta.url),
+    'utf8'
+  );
+  for (const command of [
+    '--shard="$SHARD/8"',
+    '--shard="$SHARD/48"',
+    '--shard="$SHARD/3"',
+    "find src -name '*.test.ts' ! -name 'process.test.ts'",
+    'awk -v shard="$SHARD" \'(NR - 1) % 8 == shard - 1\'',
+    'bun test "${files[@]}"',
+    'bun test ./src/control-plane/process.test.ts',
+    'NODE_ENV=development pnpm drizzle migrate',
+  ]) {
+    assert.ok(runnerScript.includes(command), `shared runner contains ${command}`);
+  }
+  assert.match(
+    String(job.services?.postgres?.image ?? ''),
+    /startsWith\(matrix\.part, 'other-pg-'\)/,
+    'Postgres service container matches the Postgres aggregate test part'
+  );
+  assert.equal(
+    job['runs-on'],
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
+  );
 });
 
-test('workspace-tests defaults to the medium runner', () => {
+const cloudAgentFullRows = [
+  'unit-1+unit-7',
+  'unit-2+unit-3+unit-8',
+  'unit-4+unit-6',
+  'unit-5',
+  'workers-1',
+  'workers-2+workers-44',
+  'workers-3',
+  'workers-4+workers-12',
+  'workers-5+workers-9',
+  'workers-6',
+  'workers-7+workers-36',
+  'workers-8',
+  'workers-10+workers-40',
+  'workers-11',
+  'workers-13',
+  'workers-14+workers-31',
+  'workers-15',
+  'workers-16+workers-43',
+  'workers-17',
+  'workers-18+workers-29',
+  'workers-19',
+  'workers-20',
+  'workers-21',
+  'workers-22+workers-34',
+  'workers-23+workers-24',
+  'workers-25',
+  'workers-26+workers-48',
+  'workers-27',
+  'workers-28+workers-46',
+  'workers-30',
+  'workers-32',
+  'workers-33+workers-38',
+  'workers-35',
+  'workers-37',
+  'workers-39',
+  'workers-41+workers-42',
+  'workers-45',
+  'workers-47',
+  'wrapper-process',
+  'wrapper-other-1+wrapper-other-3+wrapper-other-5',
+  'wrapper-other-2+wrapper-other-4',
+  'wrapper-other-6+wrapper-other-7+wrapper-other-8',
+  'other',
+  'other-pg-1',
+  'other-pg-2',
+  'other-pg-3',
+];
+const cloudAgentRepoRoot = fileURLToPath(new URL('..', import.meta.url));
+
+function writeCloudAgentStub(bin, name) {
+  writeFileSync(
+    join(bin, name),
+    `#!/usr/bin/env bash
+set -u
+printf '%s\\t%s\\t%s\\n' "\${CLOUD_AGENT_LOGICAL_PART:-}" "$(basename "$0")" "$*" >> "$CLOUD_AGENT_CALLS"
+if [ -n "\${CLOUD_AGENT_FAIL_PART:-}" ] && [ "\${CLOUD_AGENT_LOGICAL_PART:-}" = "$CLOUD_AGENT_FAIL_PART" ]; then
+  exit 3
+fi
+if [ "\${1:-}" = "install" ] && [ "\${2:-}" = "--production" ]; then
+  mkdir -p node_modules/@sentry
+fi
+if [ -n "\${CLOUD_AGENT_IGNORE_TERM_PART:-}" ] && [ "\${CLOUD_AGENT_LOGICAL_PART:-}" = "$CLOUD_AGENT_IGNORE_TERM_PART" ]; then
+  trap '' TERM
+  printf '%s\\n' "$$" > "$CLOUD_AGENT_CHILD_PID"
+  printf 'started\\n' > "$CLOUD_AGENT_HANG_STARTED"
+  exec sleep 30
+fi
+if [ -n "\${CLOUD_AGENT_SLEEP_PART:-}" ] && [ "\${CLOUD_AGENT_LOGICAL_PART:-}" = "$CLOUD_AGENT_SLEEP_PART" ]; then
+  if [ "\${CLOUD_AGENT_SPAWN_GRANDCHILD:-false}" = "true" ]; then
+    sleep 30 &
+    printf '%s\\n' "$!" > "$CLOUD_AGENT_GRANDCHILD_PID"
+    printf '%s\\n' "$$" > "$CLOUD_AGENT_CHILD_PID"
+    printf 'started\\n' > "$CLOUD_AGENT_HANG_STARTED"
+    wait
+    exit 0
+  fi
+  sleep 30 &
+  printf '%s\\n' "$$" > "$CLOUD_AGENT_CHILD_PID"
+  printf 'started\\n' > "$CLOUD_AGENT_HANG_STARTED"
+  wait
+  exit 0
+fi
+exit 0
+`
+  );
+  chmodSync(join(bin, name), 0o755);
+}
+
+function cloudAgentStepEnv(root, overrides = {}) {
+  const bin = join(root, 'bin');
+  mkdirSync(bin, { recursive: true });
+  for (const name of ['pnpm', 'bun']) {
+    if (!existsSync(join(bin, name))) writeCloudAgentStub(bin, name);
+  }
+  const calls = join(root, 'calls');
+  const summary = join(root, 'summary');
+  const started = join(root, 'started');
+  const childPid = join(root, 'childpid');
+  const grandchildPid = join(root, 'grandchildpid');
+  for (const [file, initial] of [
+    [calls, ''],
+    [summary, ''],
+    [started, ''],
+    [childPid, ''],
+    [grandchildPid, ''],
+  ]) {
+    if (!existsSync(file)) writeFileSync(file, initial);
+  }
+  return {
+    calls,
+    summary,
+    started,
+    childPid,
+    grandchildPid,
+    env: {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      GITHUB_STEP_SUMMARY: summary,
+      CLOUD_AGENT_CALLS: calls,
+      CLOUD_AGENT_HANG_STARTED: started,
+      CLOUD_AGENT_CHILD_PID: childPid,
+      CLOUD_AGENT_GRANDCHILD_PID: grandchildPid,
+      ...overrides,
+    },
+  };
+}
+
+function runCloudAgentStep({ row, root, env = {}, cwd = cloudAgentRepoRoot }) {
+  const step = ciJobs['cloud-agent-next'].steps.find(
+    candidate => candidate.name === 'Run Cloud Agent parts'
+  );
+  assert.ok(step, 'Run Cloud Agent parts exists');
+  const context = cloudAgentStepEnv(root, { ROW: row, ...env });
+  const result = spawnSync('bash', ['-c', step.run], {
+    cwd,
+    encoding: 'utf8',
+    env: context.env,
+  });
+  const calls = existsSync(context.calls)
+    ? readFileSync(context.calls, 'utf8').trim().split('\n').filter(Boolean)
+    : [];
+  const summary = existsSync(context.summary) ? readFileSync(context.summary, 'utf8') : '';
+  return { result, calls, summary, started: context.started };
+}
+
+function startCloudAgentRunnerStep(root, context) {
+  const step = ciJobs['cloud-agent-next'].steps.find(
+    candidate => candidate.name === 'Run Cloud Agent parts'
+  );
+  assert.ok(step, 'Run Cloud Agent parts exists');
+  const stepFile = join(root, 'step.sh');
+  const stdoutFile = join(root, 'stdout');
+  const stderrFile = join(root, 'stderr');
+  writeFileSync(stepFile, `${step.run}\n`);
+  const stdoutFd = openSync(stdoutFile, 'w');
+  const stderrFd = openSync(stderrFile, 'w');
+  let child;
+  try {
+    child = spawn('bash', ['--noprofile', '--norc', '-e', '-o', 'pipefail', stepFile], {
+      cwd: cloudAgentRepoRoot,
+      env: context.env,
+      detached: true,
+      stdio: ['ignore', stdoutFd, stderrFd],
+    });
+  } finally {
+    closeSync(stdoutFd);
+    closeSync(stderrFd);
+  }
+  const read = file => (existsSync(file) ? readFileSync(file, 'utf8') : '');
+  return { child, stdout: () => read(stdoutFile), stderr: () => read(stderrFile) };
+}
+
+async function waitForCloudAgentFile(file, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!existsSync(file) || readFileSync(file, 'utf8').trim() === '') {
+    assert.ok(Date.now() < deadline, `${file} was not written`);
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  return readFileSync(file, 'utf8').trim();
+}
+
+function cloudAgentPidAlive(pid) {
+  try {
+    // Orphaned grandchildren can exit but linger as zombies when the container
+    // init does not reap them, and kill(pid, 0) still succeeds for zombies.
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const closeParen = stat.lastIndexOf(')');
+    if (closeParen !== -1 && stat[closeParen + 2] === 'Z') return false;
+  } catch {
+    // /proc is unavailable (non-Linux) or the process is already gone.
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function waitForCloudAgentPidGone(pid, timeoutMs = 3000) {
+  const deadline = Date.now() + timeoutMs;
+  while (cloudAgentPidAlive(pid)) {
+    if (Date.now() >= deadline) return false;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  return true;
+}
+
+function waitForCloudAgentClose(child, timeoutMs = 6000) {
+  return new Promise(resolve => {
+    const timer = setTimeout(() => resolve('timeout'), timeoutMs);
+    child.on('close', (code, signal) => {
+      clearTimeout(timer);
+      resolve({ code, signal });
+    });
+  });
+}
+
+function killCloudAgentTestProcesses(child, pids = []) {
+  try {
+    process.kill(-child.pid, 'SIGKILL');
+  } catch {
+    // already gone
+  }
+  for (const pid of pids.filter(Number.isInteger)) {
+    try {
+      process.kill(-pid, 'SIGKILL');
+    } catch {
+      // not a process group
+    }
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // already gone
+    }
+  }
+}
+
+test('packed cloud-agent-next rows run every logical part with its original command', () => {
+  for (const scenario of [
+    {
+      row: 'workers-2+workers-44',
+      expectedCalls: [
+        'workers-2\tpnpm\t--filter cloud-agent-next run test:integration --shard=2/48',
+        'workers-44\tpnpm\t--filter cloud-agent-next run test:integration --shard=44/48',
+      ],
+      logical: ['workers-2', 'workers-44'],
+    },
+    {
+      row: 'unit-2+unit-3+unit-8',
+      expectedCalls: [
+        'unit-2\tpnpm\t--filter cloud-agent-next test --shard=2/8',
+        'unit-3\tpnpm\t--filter cloud-agent-next test --shard=3/8',
+        'unit-8\tpnpm\t--filter cloud-agent-next test --shard=8/8',
+      ],
+      logical: ['unit-2', 'unit-3', 'unit-8'],
+    },
+  ]) {
+    const root = mkdtempSync(join(tmpdir(), 'cloud-agent-packed-'));
+    try {
+      const run = runCloudAgentStep({ row: scenario.row, root });
+      assert.equal(run.result.status, 0, run.result.stderr);
+      assert.deepEqual(run.calls, scenario.expectedCalls);
+      for (const logical of scenario.logical) {
+        assert.match(run.result.stdout, new RegExp(`Cloud Agent logical part ${logical}: passed`));
+        assert.match(
+          run.summary,
+          new RegExp(
+            `\\| cloud-agent-next \\(${scenario.row.replaceAll('+', '\\+')}\\) \\| \`${logical}\` \\| passed \\|`
+          )
+        );
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+  const wrapperDir = join(cloudAgentRepoRoot, 'services/cloud-agent-next/wrapper');
+  const wrapperFiles = spawnSync(
+    'find',
+    ['src', '-name', '*.test.ts', '!', '-name', 'process.test.ts'],
+    { cwd: wrapperDir, encoding: 'utf8' }
+  )
+    .stdout.trim()
+    .split('\n')
+    .filter(Boolean)
+    .sort();
+  const shardFiles = shard => wrapperFiles.filter((_, index) => index % 8 === shard - 1);
+  const root = mkdtempSync(join(tmpdir(), 'cloud-agent-wrapper-'));
+  try {
+    const run = runCloudAgentStep({
+      row: 'wrapper-other-1+wrapper-other-3+wrapper-other-5',
+      root,
+    });
+    assert.equal(run.result.status, 0, run.result.stderr);
+    assert.deepEqual(
+      run.calls,
+      [1, 3, 5].map(shard => `wrapper-other-${shard}\tbun\ttest ${shardFiles(shard).join(' ')}`)
+    );
+    for (const shard of [1, 3, 5]) {
+      assert.match(
+        run.summary,
+        new RegExp(
+          `\\| cloud-agent-next \\(wrapper-other-1\\+wrapper-other-3\\+wrapper-other-5\\) \\| \`wrapper-other-${shard}\` \\| passed \\|`
+        )
+      );
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+  const targetedRoot = mkdtempSync(join(tmpdir(), 'cloud-agent-targeted-'));
+  try {
+    const workersFile = 'services/cloud-agent-next/test/integration/aws-egress.test.ts';
+    const run = runCloudAgentStep({
+      row: 'workers-targeted',
+      root: targetedRoot,
+      env: { TARGETED_FILES: JSON.stringify([workersFile]) },
+    });
+    assert.equal(run.result.status, 0, run.result.stderr);
+    assert.deepEqual(run.calls, [
+      'workers-targeted\tpnpm\t--filter cloud-agent-next run test:integration test/integration/aws-egress.test.ts',
+    ]);
+  } finally {
+    rmSync(targetedRoot, { recursive: true, force: true });
+  }
+});
+
+test('a failed first cloud-agent-next part does not stop the second and fails the job', () => {
+  for (const [failPart, expectedStatuses] of [
+    ['workers-2', ['failed (exit 3)', 'passed']],
+    ['workers-44', ['passed', 'failed (exit 3)']],
+  ]) {
+    const root = mkdtempSync(join(tmpdir(), 'cloud-agent-fail-'));
+    try {
+      const run = runCloudAgentStep({
+        row: 'workers-2+workers-44',
+        root,
+        env: { CLOUD_AGENT_FAIL_PART: failPart },
+      });
+      assert.equal(run.result.status, 1, run.result.stderr);
+      assert.deepEqual(run.calls, [
+        'workers-2\tpnpm\t--filter cloud-agent-next run test:integration --shard=2/48',
+        'workers-44\tpnpm\t--filter cloud-agent-next run test:integration --shard=44/48',
+      ]);
+      assert.ok(
+        run.result.stdout.includes(`Cloud Agent logical part workers-2: ${expectedStatuses[0]}`),
+        run.result.stdout
+      );
+      assert.ok(
+        run.result.stdout.includes(`Cloud Agent logical part workers-44: ${expectedStatuses[1]}`),
+        run.result.stdout
+      );
+      assert.ok(
+        run.summary.includes(
+          `| cloud-agent-next (workers-2+workers-44) | \`workers-2\` | ${expectedStatuses[0]} |`
+        ),
+        run.summary
+      );
+      assert.ok(
+        run.summary.includes(
+          `| cloud-agent-next (workers-2+workers-44) | \`workers-44\` | ${expectedStatuses[1]} |`
+        ),
+        run.summary
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test('cancellation stops a no-handler child on SIGINT and SIGTERM and records the cancelled result', async () => {
+  for (const { signal, expectedCode } of [
+    { signal: 'SIGINT', expectedCode: 130 },
+    { signal: 'SIGTERM', expectedCode: 143 },
+  ]) {
+    const root = mkdtempSync(join(tmpdir(), 'cloud-agent-cancel-'));
+    const context = cloudAgentStepEnv(root, {
+      ROW: 'workers-2+workers-44',
+      CLOUD_AGENT_SLEEP_PART: 'workers-2',
+    });
+    const runner = startCloudAgentRunnerStep(root, context);
+    let childPid;
+    try {
+      await waitForCloudAgentFile(context.started);
+      childPid = Number(await waitForCloudAgentFile(context.childPid));
+      assert.ok(Number.isInteger(childPid) && childPid > 0);
+      const exitPromise = waitForCloudAgentClose(runner.child);
+      runner.child.kill(signal);
+      const exit = await exitPromise;
+      assert.notEqual(exit, 'timeout', `${signal}: cancelled step did not stop promptly`);
+      assert.equal(exit.code, expectedCode, `${signal}: script exit status`);
+      assert.equal(
+        await waitForCloudAgentPidGone(childPid),
+        true,
+        `${signal}: no-handler child is still running`
+      );
+      const calls = readFileSync(context.calls, 'utf8').trim().split('\n').filter(Boolean);
+      assert.equal(calls.length, 1);
+      assert.match(calls[0], /^workers-2\tpnpm\t/);
+      assert.ok(
+        runner.stdout().includes(`Cloud Agent logical part workers-2: cancelled (${signal})`),
+        `cancelled part line missing: ${runner.stdout()}${runner.stderr()}`
+      );
+      assert.ok(!runner.stdout().includes('workers-44'), 'the second logical part must not start');
+      const summary = readFileSync(context.summary, 'utf8');
+      assert.ok(
+        summary.includes(
+          `| cloud-agent-next (workers-2+workers-44) | \`workers-2\` | cancelled (${signal}) |`
+        ),
+        summary
+      );
+      assert.ok(!summary.includes('`workers-44`'), 'the second logical part has no result row');
+    } finally {
+      killCloudAgentTestProcesses(runner.child, childPid ? [childPid] : []);
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test('cancellation stops a child with a grandchild and leaves no process behind', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cloud-agent-cancel-grandchild-'));
+  const context = cloudAgentStepEnv(root, {
+    ROW: 'workers-2+workers-44',
+    CLOUD_AGENT_SLEEP_PART: 'workers-2',
+    CLOUD_AGENT_SPAWN_GRANDCHILD: 'true',
+  });
+  const runner = startCloudAgentRunnerStep(root, context);
+  let childPid;
+  let grandchildPid;
+  try {
+    await waitForCloudAgentFile(context.started);
+    childPid = Number(await waitForCloudAgentFile(context.childPid));
+    grandchildPid = Number(await waitForCloudAgentFile(context.grandchildPid));
+    assert.ok(Number.isInteger(childPid) && childPid > 0);
+    assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0);
+    const exitPromise = waitForCloudAgentClose(runner.child);
+    runner.child.kill('SIGINT');
+    const exit = await exitPromise;
+    assert.notEqual(exit, 'timeout', 'cancelled step did not stop promptly');
+    assert.equal(exit.code, 130);
+    assert.equal(await waitForCloudAgentPidGone(childPid), true, 'child is still running');
+    assert.equal(
+      await waitForCloudAgentPidGone(grandchildPid),
+      true,
+      'grandchild is still running'
+    );
+    const calls = readFileSync(context.calls, 'utf8').trim().split('\n').filter(Boolean);
+    assert.equal(calls.length, 1);
+    assert.match(calls[0], /^workers-2\tpnpm\t/);
+    assert.ok(
+      runner.stdout().includes('Cloud Agent logical part workers-2: cancelled (SIGINT)'),
+      `cancelled part line missing: ${runner.stdout()}${runner.stderr()}`
+    );
+    assert.ok(!runner.stdout().includes('workers-44'), 'the second logical part must not start');
+    const summary = readFileSync(context.summary, 'utf8');
+    assert.ok(
+      summary.includes(
+        '| cloud-agent-next (workers-2+workers-44) | `workers-2` | cancelled (SIGINT) |'
+      ),
+      summary
+    );
+    assert.ok(!summary.includes('`workers-44`'), 'the second logical part has no result row');
+  } finally {
+    killCloudAgentTestProcesses(
+      runner.child,
+      [childPid, grandchildPid].filter(pid => Number.isInteger(pid))
+    );
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a second cancellation signal keeps the first status and the cancelled result', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cloud-agent-cancel-second-signal-'));
+  const context = cloudAgentStepEnv(root, {
+    ROW: 'workers-2+workers-44',
+    CLOUD_AGENT_IGNORE_TERM_PART: 'workers-2',
+  });
+  const runner = startCloudAgentRunnerStep(root, context);
+  let childPid;
+  const cancelledLine = 'Cloud Agent logical part workers-2: cancelled (SIGINT)';
+  try {
+    await waitForCloudAgentFile(context.started);
+    childPid = Number(await waitForCloudAgentFile(context.childPid));
+    assert.ok(Number.isInteger(childPid) && childPid > 0);
+    const exitPromise = waitForCloudAgentClose(runner.child);
+    runner.child.kill('SIGINT');
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.equal(cloudAgentPidAlive(childPid), true, 'the child ignores SIGTERM');
+    const recordedBeforeWait = runner.stdout().includes(cancelledLine);
+    runner.child.kill('SIGTERM');
+    const exit = await exitPromise;
+    assert.notEqual(exit, 'timeout', 'second signal did not stop the step');
+    assert.equal(exit.code, 130, 'the first signal status wins');
+    assert.equal(recordedBeforeWait, true, 'cancelled result is recorded before waiting');
+    assert.equal(
+      runner.stdout().split(cancelledLine).length - 1,
+      1,
+      `cancelled line must appear once: ${runner.stdout()}${runner.stderr()}`
+    );
+    const calls = readFileSync(context.calls, 'utf8').trim().split('\n').filter(Boolean);
+    assert.equal(calls.length, 1);
+    assert.match(calls[0], /^workers-2\tpnpm\t/);
+    assert.ok(!runner.stdout().includes('workers-44'), 'the second logical part must not start');
+    const summary = readFileSync(context.summary, 'utf8');
+    const cancelledRow =
+      '| cloud-agent-next (workers-2+workers-44) | `workers-2` | cancelled (SIGINT) |';
+    assert.equal(
+      summary.split(cancelledRow).length - 1,
+      1,
+      `cancelled summary row must appear once: ${summary}`
+    );
+    assert.ok(!summary.includes('`workers-44`'), 'the second logical part has no result row');
+  } finally {
+    killCloudAgentTestProcesses(runner.child, childPid ? [childPid] : []);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('packed cloud-agent-next rows keep wrapper files unique and singleton PG separate', () => {
+  const wrapperDir = join(cloudAgentRepoRoot, 'services/cloud-agent-next/wrapper');
+  const wrapperFiles = spawnSync(
+    'find',
+    ['src', '-name', '*.test.ts', '!', '-name', 'process.test.ts'],
+    { cwd: wrapperDir, encoding: 'utf8' }
+  )
+    .stdout.trim()
+    .split('\n')
+    .filter(Boolean)
+    .sort();
+  const expectedShards = Array.from({ length: 8 }, (_, index) =>
+    wrapperFiles.filter((_, fileIndex) => fileIndex % 8 === index)
+  );
+  const recordedByLogical = new Map();
+  for (const row of [
+    'wrapper-other-1+wrapper-other-3+wrapper-other-5',
+    'wrapper-other-2+wrapper-other-4',
+    'wrapper-other-6+wrapper-other-7+wrapper-other-8',
+  ]) {
+    const root = mkdtempSync(join(tmpdir(), 'cloud-agent-wrapper-inventory-'));
+    try {
+      const run = runCloudAgentStep({ row, root });
+      assert.equal(run.result.status, 0, run.result.stderr);
+      for (const call of run.calls) {
+        const [logical, binary, rest] = call.split('\t');
+        assert.equal(binary, 'bun');
+        assert.ok(rest.startsWith('test '));
+        recordedByLogical.set(logical, rest.slice('test '.length).split(' '));
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+  const seen = new Set();
+  for (let shard = 1; shard <= 8; shard += 1) {
+    const files = recordedByLogical.get(`wrapper-other-${shard}`);
+    assert.deepEqual(files, expectedShards[shard - 1], `wrapper shard ${shard}`);
+    for (const file of files) {
+      assert.equal(seen.has(file), false, `${file} appears in more than one shard`);
+      seen.add(file);
+    }
+  }
+  assert.deepEqual([...seen].sort(), wrapperFiles);
+  assert.ok(!seen.has('src/control-plane/process.test.ts'));
+  const processRoot = mkdtempSync(join(tmpdir(), 'cloud-agent-process-'));
+  try {
+    const run = runCloudAgentStep({ row: 'wrapper-process', root: processRoot });
+    assert.equal(run.result.status, 0, run.result.stderr);
+    assert.deepEqual(run.calls, ['wrapper-process\tbun\ttest ./src/control-plane/process.test.ts']);
+    assert.match(
+      run.summary,
+      /\| cloud-agent-next \(wrapper-process\) \| `wrapper-process` \| passed \|/
+    );
+  } finally {
+    rmSync(processRoot, { recursive: true, force: true });
+  }
+  const pgRoot = mkdtempSync(join(tmpdir(), 'cloud-agent-pg-'));
+  try {
+    const run = runCloudAgentStep({ row: 'other-pg-2', root: pgRoot });
+    assert.equal(run.result.status, 0, run.result.stderr);
+    assert.deepEqual(run.calls, [
+      'other-pg-2\tpnpm\tdrizzle migrate',
+      'other-pg-2\tpnpm\t--filter cloud-agent-next test:postgres --shard=2/3',
+    ]);
+    assert.match(run.summary, /\| cloud-agent-next \(other-pg-2\) \| `other-pg-2` \| passed \|/);
+  } finally {
+    rmSync(pgRoot, { recursive: true, force: true });
+  }
+  const targetedWrapperRoot = mkdtempSync(join(tmpdir(), 'cloud-agent-wrapper-targeted-'));
+  try {
+    const targetedFile = `services/cloud-agent-next/wrapper/${wrapperFiles[0]}`;
+    const run = runCloudAgentStep({
+      row: 'wrapper-targeted',
+      root: targetedWrapperRoot,
+      env: { TARGETED_FILES: JSON.stringify([targetedFile]) },
+    });
+    assert.equal(run.result.status, 0, run.result.stderr);
+    assert.deepEqual(run.calls, [`wrapper-targeted\tbun\ttest ./${wrapperFiles[0]}`]);
+    assert.match(
+      run.summary,
+      /\| cloud-agent-next \(wrapper-targeted\) \| `wrapper-targeted` \| passed \|/
+    );
+  } finally {
+    rmSync(targetedWrapperRoot, { recursive: true, force: true });
+  }
+  const otherRoot = mkdtempSync(join(tmpdir(), 'cloud-agent-other-'));
+  try {
+    const run = runCloudAgentStep({
+      row: 'other',
+      root: otherRoot,
+      env: { RUNNER_TEMP: otherRoot, GITHUB_WORKSPACE: cloudAgentRepoRoot },
+    });
+    assert.equal(run.result.status, 0, run.result.stderr);
+    assert.equal(run.calls.length, 7);
+    assert.deepEqual(run.calls.slice(0, 2), [
+      'other\tpnpm\t--filter cloud-agent-next typecheck:fake-llm',
+      'other\tbun\tinstall --production',
+    ]);
+    assert.match(
+      run.calls[2],
+      /^other\tbun\trun build\.ts --install-dir .+\/wrapper-build\.[^/]+\/bin$/
+    );
+    assert.deepEqual(run.calls.slice(3), [
+      'other\tpnpm\t--filter cloud-agent-next test:aws-runtime-bundle',
+      'other\tpnpm\t--filter cloud-agent-next test:aws-templates',
+      'other\tpnpm\t--filter cloud-agent-next test:checkers',
+      'other\tpnpm\t--filter cloud-agent-next check:duplication',
+    ]);
+    assert.match(run.summary, /\| cloud-agent-next \(other\) \| `other` \| passed \|/);
+  } finally {
+    rmSync(otherRoot, { recursive: true, force: true });
+  }
+  for (const [row, message] of [
+    ['', /Invalid Cloud Agent row/],
+    ['unit-targeted+unit-1', /Invalid Cloud Agent row/],
+    ['unit-1+unit-targeted', /Invalid Cloud Agent row/],
+    ['workers-targeted+workers-1', /Invalid Cloud Agent row/],
+    ['workers-1+workers-targeted', /Invalid Cloud Agent row/],
+    ['workers-1+workers-2', /Invalid Cloud Agent row/],
+    ['workers-1+workers-3', /Invalid Cloud Agent row/],
+    ['unit-1+workers-2', /Invalid Cloud Agent row/],
+    ['other-pg-1+other-pg-2', /Invalid Cloud Agent row/],
+    ['workers-49', /Invalid Cloud Agent row/],
+  ]) {
+    const malformedRoot = mkdtempSync(join(tmpdir(), 'cloud-agent-malformed-'));
+    try {
+      const run = runCloudAgentStep({ row, root: malformedRoot });
+      assert.notEqual(run.result.status, 0, row || 'empty');
+      assert.match(run.result.stderr, message, row);
+      assert.deepEqual(run.calls, [], row);
+    } finally {
+      rmSync(malformedRoot, { recursive: true, force: true });
+    }
+  }
+  assert.equal(cloudAgentFullRows.length, 46);
+  assert.ok(cloudAgentFullRows.every(row => !/^other-pg-.*\+/.test(row)));
+  assert.equal(cloudAgentFullRows.filter(row => row.startsWith('other-pg-')).length, 3);
+});
+
+test('workspace-tests sizes heavy rows on medium and the rest on default', () => {
   const step = ciJobs.changes.steps.find(candidate => candidate.id === 'workspaces');
-  assert.match(step.run, /else\s+\(\. \+ \{runner:\$med\}\)/, 'other rows get the 4vCPU runner');
+  assert.equal(
+    step.env.RUNNER_DEFAULT,
+    "${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}"
+  );
+  assert.equal(
+    step.env.RUNNER_MEDIUM,
+    "${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}"
+  );
+  assert.match(
+    step.run,
+    /elif \(\$heavy \| index\(\$n\)\) != null then\s+\(\. \+ \{runner:\$med\}\)/,
+    'heavy rows get the 4vCPU runner'
+  );
+  assert.match(
+    step.run,
+    /else\s+\(\. \+ \{runner:\$default\}\)/,
+    'other rows get the 2vCPU runner'
+  );
   assert.equal(
     ciJobs['workspace-tests']['runs-on'],
-    "${{ matrix.workspace.runner || vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}"
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && ((matrix.workspace.fast == true && startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && ((matrix.workspace.fast == true && startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (matrix.workspace.runner || vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}"
   );
 });
 
-// The build job runs one Next production build, and that build's type check
-// reads the app's tsconfig include: the app sources and tests, the web-shared
-// sources, the ai-gateway sources one web test imports, and the sources of a
-// billing service two web tests import inside apps/web. A clean install of the
-// app and ai-gateway closures alone fails that check, because a project outside
-// the install scope gets no node_modules to resolve its own imports from. The
-// service imports @kilocode/organization-entitlement, so its dependents are
-// selected along with the two closures. The install step is the only step the
-// narrowing changes, and a measured job run puts the saving above a tenth of
-// the job's wall time.
-const buildInstall =
-  "pnpm install --frozen-lockfile --filter 'web...' --filter 'ai-gateway...' --filter '...@kilocode/organization-entitlement' --filter kilocode-monorepo";
+test('workspace-tests installs the workspace closure plus the root project', () => {
+  const install = ciJobs['workspace-tests'].steps.find(
+    step => step.name === 'Install dependencies'
+  );
+  assert.equal(install.env.WORKSPACE, '${{ matrix.workspace.name }}');
+  assert.match(install.run, /args=\(--filter "\$\{WORKSPACE\}\.\.\." --filter kilocode-monorepo\)/);
+  assert.match(install.run, /pnpm install --frozen-lockfile "\$\{args\[@\]\}"/);
+  for (const filter of [
+    'auto-routing-benchmark...',
+    'cloudflare-sts...',
+    'kiloclaw-controller...',
+    '@kilocode/app-shared...',
+    '@kilocode/worker-utils...',
+    'cloudflare-internal-read-proxy...',
+    'notifications...',
+    'cloudflare-security-auto-analysis...',
+    'web...',
+    'cloudflare-uts...',
+  ]) {
+    const escaped = filter.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    assert.match(install.run, new RegExp(`--filter '${escaped}'`), filter);
+  }
+  assert.match(
+    install.run,
+    /cloudflare-uts\)[\s\S]*?--filter 'cloudflare-sts\.\.\.'[\s\S]*?;;/,
+    'cloudflare-uts must install cloudflare-sts for repo config tests'
+  );
+  assert.match(
+    install.run,
+    /kiloclaw\)[\s\S]*?--filter 'kiloclaw-controller\.\.\.'[\s\S]*?;;/,
+    'kiloclaw must install kiloclaw-controller for controller Vitest suites'
+  );
+  assert.match(
+    install.run,
+    /@kilocode\/uts-contracts\|@kilocode\/worker-uts-auth\)[\s\S]*?--filter '@kilocode\/app-shared\.\.\.'[\s\S]*?;;/,
+    'uts-contracts and worker-uts-auth must install app-shared'
+  );
+  assert.match(
+    install.run,
+    /cloudflare-o11y\)[\s\S]*?--filter 'cloudflare-internal-read-proxy\.\.\.'[\s\S]*?;;/,
+    'cloudflare-o11y must install cloudflare-internal-read-proxy for replay-client tests'
+  );
+});
 
-test('the build job installs the closure its Next build reads', () => {
+// The build job keeps the web workspace install and fast static build guards
+// (admin allowed networks validation + Git LFS pointer verification) in CI
+// while delegating the heavy Next.js production webpack/turbopack build to
+// Vercel preview and production deploys.
+const buildInstall = "pnpm install --frozen-lockfile --filter 'web...' --filter kilocode-monorepo";
+
+test('the build job installs the web closure and validates fast build invariants', () => {
   const job = ciJobs['build'];
   const installs = job.steps.filter(step => /^pnpm\b.*\binstall\b/.test(step.run ?? ''));
   assert.deepEqual(
     installs.map(step => step.run),
     [buildInstall],
-    'one install links the build closure and the root project'
+    'one install links the web closure and the root project'
   );
   const build = job.steps.find(step => step.name === 'Build application');
-  assert.equal(build.run, 'pnpm run build', 'the production build is unchanged');
+  assert.match(build.run, /check-admin-allowed-networks\.ts/, 'checks admin network policy');
+  assert.match(build.run, /kilo-anim\.mp4/, 'verifies kilo-anim.mp4 LFS pointer');
+  assert.match(build.run, /git-lfs/, 'verifies Git LFS pointer format');
+  assert.equal(job.env.CI_SKIP_NEXT_TYPECHECK, '1');
+  assert.equal(job.env.CI_SKIP_SENTRY, '1');
+  assert.equal(job.env.CI_VERIFY_LFS_POINTER, '1');
+  const checkout = job.steps.find(step => step.uses?.startsWith('useblacksmith/checkout@'));
+  assert.equal(checkout.with.lfs, false, 'the web build validates the LFS pointer only');
+  const gateway = ciJobs['build-ai-gateway'];
+  assert.equal(gateway.env.CI_SKIP_NEXT_TYPECHECK, '1');
+  assert.equal(gateway.env.CI_SKIP_SENTRY, '1');
 });
 
 // The test-scripts job runs two unrelated input sets: the script chain behind
@@ -1697,11 +3464,17 @@ const scriptSuiteInputs = [
   'tools/oxlint/anti-slop/rules/no-runtime-typeof.ts',
   'oxlint-plugin-drizzle.js',
   'apps/web/ai-gateway-rewrites.mjs',
+  'apps/web/ai-gateway-rewrites.d.mts',
+  'apps/extension/scripts/resolve-e2e-ports.mjs',
+  'apps/ai-gateway/scripts/dev.sh',
+  'apps/web/next.config.mjs',
+  'apps/web/next.config.test.mjs',
   'apps/web/src/app/api/gateway/route.ts',
   'apps/ai-gateway/src/app/api/v1/models/route.ts',
   'apps/web/src/lib/load-env.ts',
   'apps/web/.env.development.local.example',
   'apps/mobile/src/lib/design-gate/sampler.ts',
+  'apps/mobile/modules/home-widget-refresh/android/src/main/java/com/kilocode/homewidgetrefresh/HomeWidgetStore.kt',
   'services/auto-routing/.dev.vars.example',
   'services/container-usage-meter/.dev.vars.example',
   'services/container-usage-meter/package.json',
@@ -1740,6 +3513,32 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
     ciJobs.changes.outputs.test_scripts_db,
     '${{ steps.filters.outputs.test_scripts_db }}'
   );
+  assert.equal(
+    ciJobs.changes.outputs.test_scripts_db_suites,
+    '${{ steps.affected.outputs.test_scripts_db_suites }}'
+  );
+  const affectedStep = ciJobs.changes.steps.find(step => step.id === 'affected');
+  assert.equal(affectedStep.env.TEST_SCRIPTS_DB, '${{ steps.filters.outputs.test_scripts_db }}');
+  assert.match(
+    affectedStep.run,
+    /echo "test_scripts_db_suites=\[\]"/,
+    'main reuse selects no DB suite'
+  );
+  assert.ok(
+    affectedStep.run.includes(
+      `test_scripts_db_suites='["container-usage","session-ingest-do","session-ingest-pg","worker-utils"]'`
+    ),
+    'the data filter selects every DB suite'
+  );
+  assert.match(affectedStep.run, /contains\(\["container-usage-meter"\]\)/);
+  assert.match(affectedStep.run, /contains\(\["cloudflare-session-ingest"\]\)/);
+  assert.match(
+    affectedStep.run,
+    /if \$session then "session-ingest-do", "session-ingest-pg" else empty end/,
+    'the session-ingest suites run as two parallel rows'
+  );
+  assert.match(affectedStep.run, /if \(\$meter or \$session\) then "worker-utils" else empty end/);
+  assert.match(affectedStep.run, /echo "test_scripts_db_suites=\$test_scripts_db_suites"/);
 
   for (const path of scriptSuiteInputs) {
     assert.equal(matches(scripts, path), true, `a script-suite input: ${path}`);
@@ -1764,16 +3563,25 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
 
   const scriptJob = ciJobs['test-scripts'];
   const dbJob = ciJobs['test-scripts-db'];
-  assert.equal(scriptJob.if, "needs.changes.outputs.test_scripts == 'true'");
+  assert.equal(
+    scriptJob.if,
+    "needs.changes.outputs.test_scripts == 'true' || fromJSON(needs.changes.outputs.affected).full"
+  );
   assert.equal(scriptJob.services, undefined, 'script-only job starts no Docker services');
-  assert.deepEqual(scriptJob.strategy, {
-    'fail-fast': false,
-    matrix: { shard: [1, 2, 3, 4] },
-  });
-  assert.equal(scriptJob.name, 'test-scripts (${{ matrix.shard }}/4)');
-  assert.match(dbJob.if, /needs\.changes\.outputs\.test_scripts_db == 'true'/);
-  assert.match(dbJob.if, /needs\.changes\.outputs\.data_meter == 'true'/);
-  assert.match(dbJob.if, /needs\.changes\.outputs\.data_session_ingest == 'true'/);
+  assert.deepEqual(scriptJob.strategy.matrix.shard, [1, 2], 'the script suite runs two shards');
+  assert.equal(scriptJob.strategy['fail-fast'], false);
+  assert.equal(scriptJob.name, 'test-scripts (${{ matrix.shard }}/2)');
+  assert.equal(
+    scriptJob['runs-on'],
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
+  );
+  assert.equal(dbJob.if, "needs.changes.outputs.test_scripts_db_suites != '[]'");
+  assert.equal(dbJob.strategy['fail-fast'], false);
+  assert.equal(
+    dbJob.strategy.matrix.suite,
+    '${{ fromJSON(needs.changes.outputs.test_scripts_db_suites) }}'
+  );
+  assert.equal(dbJob.name, 'test-scripts-db (${{ matrix.suite }})');
   assert.doesNotMatch(
     scriptJob.if,
     /kilocode_backend/,
@@ -1796,23 +3604,28 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
     assert.ok(found, `test-scripts-db: the ${name} step is missing`);
     return found;
   };
+  assert.equal(
+    scriptJob.steps.find(step => step.name === 'Install dependencies').run,
+    'pnpm install --frozen-lockfile --ignore-scripts',
+    'the script suites need no workspace lifecycle scripts'
+  );
   const scriptRun = scriptJob.steps.find(candidate => candidate.name === 'Run script tests');
   assert.ok(scriptRun, 'test-scripts runs script tests');
-  assert.equal(scriptRun.env.SHARD, '${{ matrix.shard }}');
-  assert.equal(scriptRun.run, 'pnpm run test:scripts --shard="$SHARD/4"');
+  assert.equal(scriptRun.env.SHARD, '${{ matrix.shard }}', 'the runner reads its matrix shard');
+  assert.equal(scriptRun.run, 'pnpm run test:scripts -- --shard="$SHARD/2"');
   assert.equal(
     dbStep('Run container usage Postgres tests').if,
-    "needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_meter == 'true'",
+    "matrix.suite == 'container-usage' && (needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_meter == 'true')",
     'the meter suite reads its filter and the detector answer'
   );
-  for (const name of [
-    'Run Session Ingest Durable Object regressions',
-    'Run Session Ingest Postgres tests',
+  for (const [name, suite] of [
+    ['Run Session Ingest Durable Object regressions', 'session-ingest-do'],
+    ['Run Session Ingest Postgres tests', 'session-ingest-pg'],
   ]) {
     assert.equal(
       dbStep(name).if,
-      "needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_session_ingest == 'true'",
-      `${name}: gated on the data filter and the detector answer`
+      `matrix.suite == '${suite}' && (needs.changes.outputs.test_scripts_db == 'true' || needs.changes.outputs.data_session_ingest == 'true')`,
+      `${name}: gated on the data filter, its matrix suite, and the detector answer`
     );
   }
   assert.equal(
@@ -1820,6 +3633,64 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
     'NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloudflare-session-ingest test:postgres',
     'the session ingest suite migrates its own schema'
   );
+  assert.equal(
+    dbStep('Run worker-utils membership Postgres tests').if,
+    "matrix.suite == 'worker-utils' && (needs.changes.outputs.data_meter == 'true' || needs.changes.outputs.data_session_ingest == 'true' || needs.changes.outputs.test_scripts_db == 'true')",
+    'the worker-utils suite keeps the data filters alongside its matrix suite'
+  );
+  assert.equal(
+    dbStep('Run worker-utils membership Postgres tests').run,
+    'NODE_ENV=development pnpm drizzle migrate && pnpm --filter @kilocode/worker-utils test:postgres',
+    'the worker-utils suite migrates its own schema'
+  );
+  assert.equal(
+    dbJob['runs-on'],
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
+  );
+  for (const service of ['postgres', 'redis', 'redis-http']) {
+    assert.match(
+      String(dbJob.services[service].image),
+      /KWF_WARM_RUNNER_LABEL, 'kwf-'\)\) \|\| \(github\.event_name == 'pull_request'.*KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\)\)\) && '.*' \|\| '' \}\}$/,
+      `${service}: empty image string on warm hosts skips the duplicate container`
+    );
+  }
+  assert.equal(
+    dbJob.steps.find(step => step.name === 'Fast warm checkout')?.if,
+    "${{ startsWith(runner.name, 'kwf-spot-') }}",
+    'the warm branch checks out from the host mirror'
+  );
+  assert.equal(
+    dbJob.steps.find(step => String(step.uses).startsWith('useblacksmith/checkout@'))?.if,
+    "${{ !startsWith(runner.name, 'kwf-spot-') }}",
+    'the Blacksmith fallback checks out only off warm hosts'
+  );
+  const dbInstall = dbStep('Install dependencies');
+  assert.equal(dbInstall.env.SUITE, '${{ matrix.suite }}');
+  for (const [suite, filters] of [
+    [
+      'container-usage',
+      "--filter 'container-usage-meter...' --filter '@kilocode/db...' --filter kilocode-monorepo",
+    ],
+    [
+      'session-ingest-do',
+      "--filter 'cloudflare-session-ingest...' --filter 'notifications...' --filter 'cloudflare-security-auto-analysis...'",
+    ],
+    [
+      'session-ingest-pg',
+      "--filter 'cloudflare-session-ingest...' --filter 'notifications...' --filter 'cloudflare-security-auto-analysis...' --filter '@kilocode/db...' --filter kilocode-monorepo",
+    ],
+    [
+      'worker-utils',
+      "--filter '@kilocode/worker-utils...' --filter '@kilocode/db...' --filter kilocode-monorepo",
+    ],
+  ]) {
+    const escape = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    assert.match(
+      dbInstall.run,
+      new RegExp(`${escape(suite)}\\)\\s+args=\\(${escape(filters)}\\)`),
+      `${suite}: installs its closure, the database closure and the root project`
+    );
+  }
   const heartbeat = ciJobs['workspace-tests'].steps.find(
     candidate => candidate.name === 'Test native heartbeat attachment compatibility'
   );
@@ -1849,6 +3720,11 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
     assert.match(runnerSource, new RegExp(suite), `test-scripts runner reaches ${suite}`);
   }
   assert.match(
+    runnerSource,
+    /apps\/web\/next\.config\.test\.mjs/,
+    'test-scripts runner reaches the Next.js config tests'
+  );
+  assert.match(
     rootScripts['test:oxlint-plugins'],
     /tools\/oxlint\//,
     'the plugin suite runs the plugin tests'
@@ -1862,6 +3738,71 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
       `${webJob}: gated on the shared filter alone`
     );
     assert.doesNotMatch(condition, /test_scripts/, `${webJob}: a script input starts no web job`);
+  }
+});
+
+test('test-scripts runs for every detector global input on pull_request and merge_group', () => {
+  const scriptJob = ciJobs['test-scripts'];
+  const webWorkspace = {
+    name: 'web',
+    dir: 'apps/web',
+    manifest: { dependencies: {}, scripts: { test: 'jest' } },
+  };
+  const samplesByPattern = new Map([
+    [
+      /^(package\.json|\.npmrc|\.pnpmfile\.cjs|\.nvmrc|tsconfig[^/]*\.json)$/.source,
+      ['package.json', '.npmrc', '.pnpmfile.cjs', '.nvmrc', 'tsconfig.json', 'tsconfig.base.json'],
+    ],
+    [/^\.github\/workflows\/ci\.yml$/.source, ['.github/workflows/ci.yml']],
+    [/^\.github\/actions\//.source, ['.github/actions/custom/action.yml']],
+    [
+      /^scripts\/(affected-workspaces\.mjs|changed-dependencies\.mjs|build-key-inputs\.mjs|ttsc-plugin-key\.mjs)$/
+        .source,
+      [
+        'scripts/affected-workspaces.mjs',
+        'scripts/changed-dependencies.mjs',
+        'scripts/build-key-inputs.mjs',
+        'scripts/ttsc-plugin-key.mjs',
+      ],
+    ],
+  ]);
+  const globalSources = new Set(GLOBAL.map(pattern => pattern.source));
+  for (const source of samplesByPattern.keys()) {
+    assert.ok(
+      globalSources.has(source),
+      `global sample group must name a GLOBAL pattern: ${source}`
+    );
+  }
+  const check = (file, eventName) => {
+    const affected = selectAffected({
+      items: [webWorkspace],
+      changedFiles: [file],
+      dependencyDirs: [],
+      references: [],
+    });
+    assert.equal(affected.full, true, `${file} must make the detector full`);
+    const filters = evaluateFilters({ changedFiles: [file], baseValid: true, eventName });
+    const context = ciJobContext({
+      event: eventName,
+      needsChanges: { test_scripts: filters.test_scripts, affected: JSON.stringify(affected) },
+    });
+    assert.equal(
+      evaluateStepCondition(scriptJob.if, context),
+      true,
+      `${file} (${eventName}) must start test-scripts`
+    );
+  };
+  for (const eventName of ['pull_request', 'merge_group']) {
+    for (const pattern of GLOBAL) {
+      const samples = samplesByPattern.get(pattern.source);
+      assert.ok(samples?.length, `GLOBAL pattern ${pattern} needs at least one sample path`);
+      for (const file of samples) {
+        assert.equal(pattern.test(file), true, `${pattern} must match its sample ${file}`);
+        check(file, eventName);
+      }
+    }
+    // An unattributable root path also makes the detector full.
+    check('unknown/file.ts', eventName);
   }
 });
 
@@ -1885,9 +3826,11 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
       'apps/extension/**',
       '.github/workflows/extension-ci.yml',
       'packages/app-shared/**',
-      'packages/cloud-agent-sdk/**',
+      'packages/cloud-agent-sdk/package.json',
+      'packages/cloud-agent-sdk/tsconfig.json',
       'packages/session-ingest-contracts/**',
       'packages/sts-contracts/package.json',
+      'packages/sts-contracts/src/assertion-keys.ts',
       'packages/sts-contracts/src/service-names.ts',
       'packages/uts-contracts/**',
       'package.json',
@@ -1903,9 +3846,11 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
   for (const path of [
     'apps/extension/src/shared/auth.ts',
     'packages/app-shared/src/model-variants.ts',
-    'packages/cloud-agent-sdk/src/session.ts',
+    'packages/cloud-agent-sdk/package.json',
+    'packages/cloud-agent-sdk/tsconfig.json',
     'packages/session-ingest-contracts/src/index.ts',
     'packages/sts-contracts/package.json',
+    'packages/sts-contracts/src/assertion-keys.ts',
     'packages/sts-contracts/src/service-names.ts',
     'packages/uts-contracts/src/index.ts',
     'pnpm-lock.yaml',
@@ -1918,14 +3863,23 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
     '.oxlintrc.json',
     'apps/mobile/src/app/index.tsx',
     'packages/sts-contracts/src/internal-read-proxy.ts',
+    'packages/cloud-agent-sdk/jest.config.mjs',
+    'packages/cloud-agent-sdk/bench/native-frames.bench.ts',
+    'packages/cloud-agent-sdk/src/session.test.ts',
+    'packages/cloud-agent-sdk/src/__fixtures__/session.ts',
+    'packages/cloud-agent-sdk/src/test-helpers.ts',
   ]) {
     assert.equal(matches(filter.extension_e2e, path), false, `not a shard input: ${path}`);
   }
+  assert.ok(
+    !changes.steps.some(step => step.id === 'filter' && String(step.with.filters).includes('!')),
+    'the path filter uses no negation patterns'
+  );
 
   assert.equal(
     changes.outputs.extension_e2e,
-    "${{ steps.filter.outputs.extension_e2e == 'true' }}",
-    'the shard output reads the filter alone, because the detector answers for the web sources too'
+    "${{ inputs.force_full || steps.filter.outputs.extension_e2e == 'true' || steps.cloud_agent_sdk_runtime.outputs.runtime == 'true' || (github.event_name == 'merge_group' && steps.base.outputs.base_sha == '') }}",
+    'the shard output reads the filter and the cloud-agent-sdk runtime probe, because the detector answers for the web sources too, and fails closed to the full set when a merge group base is unresolved'
   );
   assert.equal(
     jobs['e2e-chrome-shard'].if,
@@ -1943,6 +3897,331 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
     'the aggregator still publishes the required context'
   );
   assert.equal(jobs['e2e-chrome'].if, '${{ !cancelled() }}');
+});
+
+test('the Chrome e2e shards fail closed when a merge group base is unresolved', () => {
+  const changes = workflows['extension-ci.yml'].jobs.changes;
+  const expression = changes.outputs.extension_e2e;
+  const context = ({
+    event = 'merge_group',
+    filterHit = 'false',
+    runtime = 'false',
+    base = '',
+  } = {}) => ({
+    github: { event_name: event },
+    steps: {
+      filter: { outputs: { extension_e2e: filterHit } },
+      cloud_agent_sdk_runtime: { outputs: { runtime } },
+      base: { outputs: { base_sha: base } },
+    },
+  });
+  assert.equal(evaluateTemplate(expression, context()), true);
+  assert.equal(evaluateTemplate(expression, context({ filterHit: 'true' })), true);
+  assert.equal(evaluateTemplate(expression, context({ base: 'a'.repeat(40) })), false);
+  assert.equal(
+    evaluateTemplate(expression, context({ base: 'a'.repeat(40), runtime: 'true' })),
+    true
+  );
+  assert.equal(evaluateTemplate(expression, context({ event: 'pull_request' })), false);
+  assert.equal(
+    evaluateTemplate(expression, context({ event: 'pull_request', runtime: 'true' })),
+    true
+  );
+});
+
+test('the cloud-agent-sdk runtime probe skips test, fixture and config files and fails closed', t => {
+  const changes = workflows['extension-ci.yml'].jobs.changes;
+  const step = changes.steps.find(candidate => candidate.id === 'cloud_agent_sdk_runtime');
+  assert.ok(step, 'the changes job runs a cloud-agent-sdk runtime probe');
+  assert.equal(
+    step.if,
+    "steps.main_reuse.outputs.reused != 'true' && steps.filter.outputs.extension_e2e != 'true' && !inputs.force_full",
+    'the probe runs only when the reuse check and the path filter have not already answered'
+  );
+  assert.deepEqual(step.env, { BASE_SHA: '${{ steps.base.outputs.base_sha }}' });
+
+  const work = mkdtempSync(join(tmpdir(), 'cloud-agent-sdk-runtime-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const git = (...args) => {
+    const result = spawnSync('git', args, { cwd: work, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  git('init', '-q');
+  git('config', 'user.email', ['fixture', 'example.com'].join('@'));
+  git('config', 'user.name', 'Fixture');
+  const write = (path, content = 'x') => {
+    mkdirSync(dirname(join(work, path)), { recursive: true });
+    writeFileSync(join(work, path), content);
+  };
+  const commit = message => {
+    git('add', '-A');
+    git('commit', '-q', '--allow-empty', '-m', message);
+    return git('rev-parse', 'HEAD');
+  };
+  const runProbe = (baseSha, extraEnv = {}) => {
+    const output = join(work, 'output');
+    writeFileSync(output, '');
+    const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', step.run], {
+      cwd: work,
+      encoding: 'utf8',
+      env: { ...process.env, ...extraEnv, BASE_SHA: baseSha, GITHUB_OUTPUT: output },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return readFileSync(output, 'utf8').trim();
+  };
+
+  write('packages/cloud-agent-sdk/src/session.ts', 'runtime');
+  const base = commit('base');
+
+  for (const path of [
+    'packages/cloud-agent-sdk/jest.config.mjs',
+    'packages/cloud-agent-sdk/bench/native-frames.bench.ts',
+    'packages/cloud-agent-sdk/src/session.test.ts',
+    'packages/cloud-agent-sdk/src/__fixtures__/fixture.ts',
+    'packages/cloud-agent-sdk/src/test-helpers.ts',
+  ]) {
+    write(path, 'changed');
+  }
+  commit('non-runtime changes');
+  assert.equal(
+    runProbe(base),
+    'runtime=false',
+    'config, bench, tests, fixtures and helpers skip the shards'
+  );
+
+  write('packages/cloud-agent-sdk/src/session.ts', 'runtime changed');
+  const runtimeBase = commit('runtime change');
+  assert.equal(
+    runProbe(runtimeBase),
+    'runtime=false',
+    'a commit without further changes is not a runtime change'
+  );
+
+  write('packages/cloud-agent-sdk/src/new-runtime.ts', 'runtime');
+  commit('new runtime file');
+  assert.equal(runProbe(runtimeBase), 'runtime=true', 'a new runtime source triggers the shards');
+
+  const mixedBase = commit('before mixed');
+  write('packages/cloud-agent-sdk/src/session.test.ts', 'more test');
+  write('packages/cloud-agent-sdk/src/session.ts', 'runtime again');
+  commit('mixed changes');
+  assert.equal(
+    runProbe(mixedBase),
+    'runtime=true',
+    'mixed test and runtime changes trigger the shards'
+  );
+
+  const renameBase = commit('before rename');
+  git(
+    'mv',
+    'packages/cloud-agent-sdk/src/new-runtime.ts',
+    'packages/cloud-agent-sdk/src/new-runtime.test.ts'
+  );
+  commit('rename runtime to test');
+  assert.equal(
+    runProbe(renameBase),
+    'runtime=true',
+    'renaming a runtime file to a test triggers the shards'
+  );
+
+  assert.equal(runProbe(''), 'runtime=true', 'an empty base fails closed');
+  assert.equal(runProbe('f'.repeat(40)), 'runtime=true', 'an unreachable base fails closed');
+
+  const outsideRepo = mkdtempSync(join(tmpdir(), 'cloud-agent-sdk-runtime-nogit-'));
+  t.after(() => rmSync(outsideRepo, { recursive: true, force: true }));
+  const output = join(outsideRepo, 'output');
+  writeFileSync(output, '');
+  const failed = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', step.run], {
+    cwd: outsideRepo,
+    encoding: 'utf8',
+    env: { ...process.env, BASE_SHA: base, GITHUB_OUTPUT: output },
+  });
+  assert.equal(failed.status, 0, failed.stderr);
+  assert.equal(
+    readFileSync(output, 'utf8').trim(),
+    'runtime=true',
+    'a non-git directory fails closed'
+  );
+
+  // The outsideRepo case exits at the cat-file guard, so it cannot cover the
+  // failing-diff fallback. Stub git in a valid repo: cat-file delegates to
+  // real git (and succeeds for HEAD), while diff exits 1. A successful diff
+  // against HEAD would report runtime=false, so runtime=true can only come
+  // from the failing-diff fallback.
+  const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' });
+  assert.equal(realGit.status, 0, realGit.stderr);
+  const stubBin = join(work, 'stub-bin');
+  mkdirSync(stubBin);
+  writeFileSync(
+    join(stubBin, 'git'),
+    [
+      '#!/bin/sh',
+      'if [ "$1" = "diff" ]; then exit 1; fi',
+      `exec "${realGit.stdout.trim()}" "$@"`,
+      '',
+    ].join('\n'),
+    { mode: 0o755 }
+  );
+  assert.equal(
+    runProbe(git('rev-parse', 'HEAD'), { PATH: `${stubBin}:${process.env.PATH}` }),
+    'runtime=true',
+    'a failing diff fails closed'
+  );
+});
+
+test('the extension explicit filter uses the resolved merge group base', () => {
+  const changes = workflows['extension-ci.yml'].jobs.changes;
+  const filter = changes.steps.find(step => step.id === 'filter');
+  const filters = load(filter.with.filters);
+  assert.ok(
+    filters.extension.includes('scripts/ci/resolve-base-sha.mjs'),
+    'a resolver edit runs the extension suite, so it cannot choose its own skip'
+  );
+  assert.equal(
+    filter.with.base,
+    "${{ github.event_name == 'merge_group' && steps.base.outputs.base_sha || '' }}"
+  );
+  const base = 'c'.repeat(40);
+  assert.equal(
+    evaluateTemplate(filter.with.base, {
+      github: { event_name: 'merge_group' },
+      steps: { base: { outputs: { base_sha: base } } },
+    }),
+    base
+  );
+  assert.equal(
+    evaluateTemplate(filter.with.base, {
+      github: { event_name: 'pull_request' },
+      steps: { base: { outputs: { base_sha: base } } },
+    }),
+    ''
+  );
+});
+
+test('the extension base step falls back to an empty base when the resolver fails', t => {
+  const changes = workflows['extension-ci.yml'].jobs.changes;
+  const baseStep = changes.steps.find(step => step.id === 'base');
+  const work = mkdtempSync(join(tmpdir(), 'extension-base-step-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const bin = join(work, 'bin');
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, 'node'),
+    ['#!/bin/sh', 'printf \'%s\\n\' "$STUB_RESOLVED_BASE"', 'exit 1', ''].join('\n'),
+    { mode: 0o755 }
+  );
+  const output = join(work, 'output');
+  writeFileSync(output, '');
+  const eventBase = 'b'.repeat(40);
+  const stepEnv = Object.fromEntries(
+    Object.entries(baseStep.env ?? {}).map(([key, value]) => [
+      key,
+      String(value).replace(/\$\{\{[^}]*\}\}/g, 'fixture'),
+    ])
+  );
+  const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', baseStep.run], {
+    cwd: work,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      ...stepEnv,
+      GITHUB_EVENT_NAME: 'merge_group',
+      MERGE_GROUP_BASE_SHA: eventBase,
+      MERGE_GROUP_BASE_REF: 'refs/heads/main',
+      STUB_RESOLVED_BASE: 'a'.repeat(40),
+      GITHUB_OUTPUT: output,
+      PATH: `${bin}:${process.env.PATH}`,
+    },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(output, 'utf8').trim(), 'base_sha=');
+  assert.equal(
+    evaluateTemplate(changes.outputs.extension_e2e, {
+      github: { event_name: 'merge_group' },
+      steps: {
+        filter: { outputs: { extension_e2e: 'false' } },
+        base: { outputs: { base_sha: '' } },
+      },
+    }),
+    true,
+    'an empty base fails the extension e2e output closed to the full set'
+  );
+});
+
+test('the extension base step publishes the resolver base when the resolver succeeds', t => {
+  const baseStep = workflows['extension-ci.yml'].jobs.changes.steps.find(
+    step => step.id === 'base'
+  );
+  const work = mkdtempSync(join(tmpdir(), 'extension-base-step-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const bin = join(work, 'bin');
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, 'node'),
+    [
+      '#!/bin/sh',
+      'if [ "$1" = "scripts/ci/resolve-base-sha.mjs" ]; then',
+      '  printf \'%s\\n\' "$STUB_RESOLVED_BASE"',
+      '  exit 0',
+      'fi',
+      'exit 1',
+      '',
+    ].join('\n'),
+    { mode: 0o755 }
+  );
+  const output = join(work, 'output');
+  writeFileSync(output, '');
+  const eventBase = 'b'.repeat(40);
+  const resolved = 'a'.repeat(40);
+  const stepEnv = Object.fromEntries(
+    Object.entries(baseStep.env ?? {}).map(([key, value]) => [
+      key,
+      String(value).replace(/\$\{\{[^}]*\}\}/g, 'fixture'),
+    ])
+  );
+  const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', baseStep.run], {
+    cwd: work,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      ...stepEnv,
+      GITHUB_EVENT_NAME: 'merge_group',
+      MERGE_GROUP_BASE_SHA: eventBase,
+      MERGE_GROUP_BASE_REF: 'refs/heads/main',
+      STUB_RESOLVED_BASE: resolved,
+      GITHUB_OUTPUT: output,
+      PATH: `${bin}:${process.env.PATH}`,
+    },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(output, 'utf8').trim(), `base_sha=${resolved}`);
+});
+
+test('only trufflehog disables the merge group resolver blob filter', () => {
+  const trufflehog = load(
+    readFileSync(new URL('../.github/workflows/trufflehog.yml', import.meta.url), 'utf8')
+  );
+  const step = trufflehog.jobs.trufflehog.steps.find(
+    candidate => candidate.name === 'Secret Scanning (commit range diff)'
+  );
+  assert.ok(step, 'trufflehog commit range step must exist');
+  assert.equal(step.env.MERGE_GROUP_FETCH_FILTER, '');
+  assert.match(step.run, /node scripts\/ci\/resolve-base-sha\.mjs/);
+  for (const [file, workflow] of Object.entries({
+    'ci.yml': workflows['ci.yml'],
+    'kilo-app-ci.yml': workflows['kilo-app-ci.yml'],
+    'extension-ci.yml': workflows['extension-ci.yml'],
+  })) {
+    const steps = Object.values(workflow.jobs ?? {}).flatMap(job => job?.steps ?? []);
+    for (const candidate of steps) {
+      assert.equal(
+        candidate.env?.MERGE_GROUP_FETCH_FILTER,
+        undefined,
+        `${file}: ${candidate.name ?? candidate.id ?? 'step'} must keep the default resolver fetch filter`
+      );
+    }
+  }
 });
 
 // The extension declares @kilocode/trpc and @kilocode/cloud-agent-sdk and no
@@ -1966,65 +4245,392 @@ test('the extension verify job installs the closure its steps read', () => {
 });
 
 // The Chrome bundle resolves the extension and the workspace packages it
-// imports, so each shard installs that closure and the root project. Fourteen
+// imports, so each shard installs that closure and the root project. Four
 // shards cut the single-worker suite's wall time; the shard count must match
-// the `--shard=$SHARD/14` command.
-test('the Chrome e2e shards install the extension closure and run fourteen shards', () => {
+// the `--shard=$SHARD/4` command.
+test('the Chrome e2e shards install the extension closure and run four shards', () => {
   const job = workflows['extension-ci.yml'].jobs['e2e-chrome-shard'];
   assert.equal(
     job.steps.find(step => step.name === 'Install dependencies').run,
     "pnpm install --frozen-lockfile --filter 'kilo-extension...' --filter kilocode-monorepo",
     'a shard installs the extension closure and the root project'
   );
-  assert.deepEqual(
-    job.strategy.matrix.shard,
-    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
-    'fourteen shards run'
-  );
-  assert.equal(job.name, 'e2e-chrome (${{ matrix.shard }}/14)');
+  assert.deepEqual(job.strategy.matrix.shard, [1, 2, 3, 4], 'four shards run');
+  assert.equal(job.name, 'e2e-chrome (${{ matrix.shard }}/4)');
+  assert.equal(job['runs-on'], "${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}");
   const run = job.steps.find(step => step.name === 'Run Chrome e2e shard');
   assert.equal(run.env.SHARD, '${{ matrix.shard }}');
-  assert.match(run.run, /"--shard=\$SHARD\/14"/);
+  assert.match(run.run, /"--shard=\$SHARD\/4"/);
 });
 
-// The account database job runs the root `drizzle` script, which executes
-// drizzle-kit inside packages/db, and one session-sync suite whose workspace
-// imports are @kilocode/db and @kilocode/worker-utils, both declared by the
-// service. The install names those closures, and packages/db stays listed
-// because the migrate step resolves drizzle-kit there. A step that starts
-// reading another workspace widens the filter; it does not restore the full
+// The account database job runs both Postgres suites: the root `drizzle`
+// script executes drizzle-kit inside packages/db, session-sync's workspace
+// imports are @kilocode/db and @kilocode/worker-utils, and the auto-routing
+// label store test imports @kilocode/db, @kilocode/worker-utils and its two
+// contracts packages. The install names both closures and the database
+// closure the migrate step resolves in packages/db. The session suite keeps
+// the default `postgres` database; the label store gets its own migrated
+// `manual_request_labels_test` database through a step-scoped URL. The
+// database root imports reach app-shared, its transitive workspace packages
+// and the other lookup contracts, while the migration command and CI inputs
+// live at the root. Those paths are all part of the label store selector.
+// Widen a filter when a step reads another workspace; do not restore the full
 // install.
 const sessionSyncPostgresInstall =
-  "pnpm install --frozen-lockfile --filter 'cloudflare-session-sync...' --filter '@kilocode/db...' --filter kilocode-monorepo";
+  "pnpm install --frozen-lockfile --filter 'cloudflare-session-sync...' --filter 'auto-routing...' --filter '@kilocode/db...' --filter kilocode-monorepo";
+const autoRoutingFilterPaths = [
+  'services/auto-routing/**',
+  'packages/db/**',
+  'packages/ai-gateway-secure-proxy-contracts/**',
+  'packages/app-shared/**',
+  'packages/auto-routing-contracts/**',
+  'packages/kiloclaw-instance-tiers/**',
+  'packages/organization-entitlement/**',
+  'packages/session-ingest-contracts/**',
+  'packages/usage-contracts/**',
+  'packages/worker-utils/**',
+  '.github/actions/pnpm-store/**',
+  '.github/workflows/ci.yml',
+  '.nvmrc',
+  'package.json',
+  'pnpm-lock.yaml',
+  'pnpm-workspace.yaml',
+  'patches/**',
+];
 
-test('the session-sync Postgres job installs the closure its steps read', () => {
+test('the shared Postgres job selects each suite from its own paths and database', () => {
   const job = ciJobs['session-sync-postgres'];
+  assert.equal(
+    job.if,
+    "needs.changes.outputs.session_sync == 'true' || needs.changes.outputs.auto_routing_postgres == 'true'",
+    'the shared job runs for either filter'
+  );
   const installs = job.steps.filter(step => /^pnpm\b.*\binstall\b/.test(step.run ?? ''));
   assert.deepEqual(
     installs.map(step => step.run),
     [sessionSyncPostgresInstall],
-    'one install links the session-sync closure, the database closure and the root project'
+    'one install links both closures, the database closure and the root project'
   );
-  const run = job.steps.find(step => step.name === 'Run session-sync account database tests');
   assert.equal(
-    run.run,
-    'NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloudflare-session-sync test:postgres',
-    'the migrate and suite commands are unchanged'
+    job['runs-on'],
+    "${{ needs.changes.outputs.auto_routing_postgres == 'true' && (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') || ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404')) }}"
   );
+  const postgresImage = String(job.services.postgres.image);
+  assert.match(
+    postgresImage,
+    /^\$\{\{ \(needs\.changes\.outputs\.auto_routing_postgres == 'true' \|\| !\(/,
+    'label tests always launch the job-owned PG16 service container'
+  );
+  assert.match(
+    postgresImage,
+    /KWF_WARM_RUNNER_LABEL, 'kwf-'\)\) \|\| \(github\.event_name == 'pull_request'.*KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\)\)\)\) && 'pgvector\/pgvector@sha256:[0-9a-f]+' \|\| '' \}\}$/,
+    'the session-only warm sidecar keeps the empty warm image'
+  );
+  assert.equal(
+    job.steps.find(step => step.name === 'Fast warm checkout')?.if,
+    "${{ needs.changes.outputs.auto_routing_postgres != 'true' && startsWith(runner.name, 'kwf-spot-') }}",
+    'the warm branch checks out from the host mirror'
+  );
+  assert.equal(
+    job.steps.find(step => String(step.uses).startsWith('useblacksmith/checkout@'))?.if,
+    "${{ needs.changes.outputs.auto_routing_postgres == 'true' || !startsWith(runner.name, 'kwf-spot-') }}",
+    'the Blacksmith fallback checks out only off warm hosts'
+  );
+  assert.deepEqual(job.services.postgres.env, { POSTGRES_HOST_AUTH_METHOD: 'trust' });
+  assert.equal(
+    job.env.POSTGRES_URL,
+    'postgresql://postgres:postgres@localhost:5432/postgres',
+    'the session database stays the job-level target'
+  );
+
+  const sessionRun = job.steps.find(
+    step => step.name === 'Run session-sync account database tests'
+  );
+  assert.equal(sessionRun.if, "needs.changes.outputs.session_sync == 'true'");
+  assert.equal(
+    sessionRun.run,
+    'NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloudflare-session-sync test:postgres',
+    'the session migrate and suite commands are unchanged'
+  );
+
+  const createDatabase = job.steps.find(
+    step => step.name === 'Create the manual request label test database'
+  );
+  assert.equal(createDatabase.if, "needs.changes.outputs.auto_routing_postgres == 'true'");
+  assert.equal(createDatabase.env.POSTGRES_CONTAINER, '${{ job.services.postgres.id }}');
+  assert.equal(
+    createDatabase.run,
+    'docker exec "$POSTGRES_CONTAINER" createdb -U postgres manual_request_labels_test',
+    'the label store database is separate from the session database'
+  );
+
+  const autoRoutingRun = job.steps.find(
+    step => step.name === 'Run auto-routing manual request label tests'
+  );
+  assert.equal(autoRoutingRun.if, "needs.changes.outputs.auto_routing_postgres == 'true'");
+  assert.equal(
+    autoRoutingRun.env.POSTGRES_URL,
+    'postgresql://postgres:postgres@localhost:5432/manual_request_labels_test',
+    'only the auto-routing step targets its migrated database'
+  );
+  assert.equal(
+    autoRoutingRun.run,
+    'NODE_ENV=development pnpm drizzle migrate && pnpm --filter auto-routing test:postgres',
+    'the shared DB change migrates and runs the label store suite'
+  );
+  assert.ok(
+    job.steps.indexOf(sessionRun) < job.steps.indexOf(autoRoutingRun),
+    'shared DB changes run the session suite then the label store suite'
+  );
+
+  assert.equal(ciJobs['auto-routing-postgres'], undefined, 'no separate auto-routing job remains');
+  assert.ok(
+    ciJobs.test.needs.includes('session-sync-postgres'),
+    'either suite failure fails the required test check'
+  );
+  assert.equal(
+    ciJobs.test.needs.includes('auto-routing-postgres'),
+    false,
+    'the removed job is not required'
+  );
+
+  for (const step of [sessionRun, createDatabase, autoRoutingRun]) {
+    assert.notEqual(
+      step['continue-on-error'],
+      true,
+      'either suite or provisioning failure must fail the shared job'
+    );
+  }
+
+  const postgresScenario = ({
+    sessionSync,
+    autoRouting,
+    runner = 'kwf-spot-7',
+    event = 'pull_request',
+    warmLabels = true,
+  }) => {
+    const base = ciJobContext({
+      runner,
+      event,
+      needsChanges: { session_sync: sessionSync, auto_routing_postgres: autoRouting },
+    });
+    const context = {
+      ...base,
+      github: {
+        ...base.github,
+        ref: event === 'push' ? 'refs/heads/main' : 'refs/pull/1/merge',
+        event: { pull_request: { head: { repo: { full_name: 'Kilo-Org/cloud' } } } },
+      },
+      vars: {
+        KWF_WARM_RUNNER_LABEL: warmLabels ? 'kwf-warm-runner' : '',
+        KWF_PR_WARM_RUNNER_LABEL: warmLabels ? 'kwf-pr-warm-runner' : '',
+        RUNNER_MEDIUM_LABEL: 'cold-medium',
+      },
+    };
+    const evaluate = condition => evaluateStepCondition(condition, context);
+    return {
+      runs: evaluate(job.if),
+      runner: renderGha(job['runs-on'], context),
+      image: renderGha(job.services.postgres.image, context),
+      warmCheckout: evaluate(job.steps.find(step => step.name === 'Fast warm checkout')?.if),
+      coldCheckout: evaluate(
+        job.steps.find(step => String(step.uses).startsWith('useblacksmith/checkout@'))?.if
+      ),
+      session: evaluate(sessionRun.if),
+      createDatabase: evaluate(createDatabase.if),
+      autoRouting: evaluate(autoRoutingRun.if),
+    };
+  };
+  const pg16 =
+    'pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f';
+  assert.deepEqual(
+    postgresScenario({ sessionSync: 'true', autoRouting: 'false' }),
+    {
+      runs: true,
+      runner: 'kwf-pr-warm-runner',
+      image: '',
+      warmCheckout: true,
+      coldCheckout: false,
+      session: true,
+      createDatabase: false,
+      autoRouting: false,
+    },
+    'session-only keeps the warm runner, warm sidecar and warm checkout with no label database'
+  );
+  assert.deepEqual(
+    postgresScenario({ sessionSync: 'false', autoRouting: 'true' }),
+    {
+      runs: true,
+      runner: 'cold-medium',
+      image: pg16,
+      warmCheckout: false,
+      coldCheckout: true,
+      session: false,
+      createDatabase: true,
+      autoRouting: true,
+    },
+    'label-only forces the cold runner, job-owned PG16 service and Blacksmith checkout'
+  );
+  assert.deepEqual(
+    postgresScenario({ sessionSync: 'true', autoRouting: 'true' }),
+    {
+      runs: true,
+      runner: 'cold-medium',
+      image: pg16,
+      warmCheckout: false,
+      coldCheckout: true,
+      session: true,
+      createDatabase: true,
+      autoRouting: true,
+    },
+    'combined selectors use the cold job-owned service for both suites sequentially'
+  );
+  assert.deepEqual(
+    postgresScenario({
+      sessionSync: 'true',
+      autoRouting: 'false',
+      runner: 'blacksmith-4vcpu-ubuntu-2404',
+      warmLabels: false,
+    }),
+    {
+      runs: true,
+      runner: 'cold-medium',
+      image: pg16,
+      warmCheckout: false,
+      coldCheckout: true,
+      session: true,
+      createDatabase: false,
+      autoRouting: false,
+    },
+    'ordinary hosted runs keep the cold runner, pinned PG16 service and Blacksmith checkout'
+  );
+  const none = postgresScenario({ sessionSync: 'false', autoRouting: 'false' });
+  assert.equal(none.runs, false, 'no selector keeps the shared job disabled');
+  assert.equal(none.session, false, 'no selector runs no session suite');
+  assert.equal(none.createDatabase, false, 'no selector provisions no label database');
+  assert.equal(none.autoRouting, false, 'no selector runs no label suite');
+
+  const manifestFilters = JSON.parse(
+    readFileSync(new URL('./ci/ci-path-filters.json', import.meta.url), 'utf8')
+  );
+  assert.deepEqual(
+    manifestFilters.auto_routing_postgres,
+    autoRoutingFilterPaths,
+    'the local filter starts the label store suite for the service, the database and the packages it reads'
+  );
+  assert.equal(
+    ciJobs.changes.outputs.auto_routing_postgres,
+    '${{ steps.filters.outputs.auto_routing_postgres }}'
+  );
+  const matches = (patterns, path) => patterns.some(pattern => posix.matchesGlob(path, pattern));
+  const sessionPaths = manifestFilters.session_sync;
+  assert.equal(matches(sessionPaths, 'services/session-sync/src/auth.ts'), true);
+  assert.equal(
+    matches(manifestFilters.auto_routing_postgres, 'services/session-sync/src/auth.ts'),
+    false
+  );
+  assert.equal(
+    matches(
+      manifestFilters.auto_routing_postgres,
+      'services/auto-routing/src/manual-request-label-store.ts'
+    ),
+    true
+  );
+  assert.equal(
+    matches(sessionPaths, 'services/auto-routing/src/manual-request-label-store.ts'),
+    false
+  );
+  for (const path of [
+    'packages/db/src/schema.ts',
+    'packages/worker-utils/src/usage-id.ts',
+    '.github/workflows/ci.yml',
+    'pnpm-lock.yaml',
+  ]) {
+    assert.equal(matches(sessionPaths, path), true, `session input: ${path}`);
+    assert.equal(
+      matches(manifestFilters.auto_routing_postgres, path),
+      true,
+      `label store input: ${path}`
+    );
+  }
+  for (const path of [
+    'packages/app-shared/package.json',
+    'packages/app-shared/src/moderation/types.ts',
+    'packages/app-shared/src/organizations/index.ts',
+    'packages/ai-gateway-secure-proxy-contracts/src/index.ts',
+    'packages/kiloclaw-instance-tiers/src/catalog.ts',
+    'packages/organization-entitlement/src/index.ts',
+    'packages/session-ingest-contracts/src/index.ts',
+    '.github/actions/pnpm-store/action.yml',
+    '.nvmrc',
+    'package.json',
+    'pnpm-workspace.yaml',
+    'patches/example.patch',
+  ]) {
+    assert.equal(
+      matches(manifestFilters.auto_routing_postgres, path),
+      true,
+      `label store closure input: ${path}`
+    );
+  }
+  for (const path of ['apps/web/src/app/page.tsx', 'packages/trpc/src/index.ts']) {
+    assert.equal(matches(sessionPaths, path), false, `unrelated to session-sync: ${path}`);
+    assert.equal(
+      matches(manifestFilters.auto_routing_postgres, path),
+      false,
+      `unrelated to the label store: ${path}`
+    );
+  }
 });
 
 // The UTS identity-store job runs only `pnpm --filter cloudflare-uts` scripts,
 // and the service's one workspace import, @kilocode/sts-contracts, is declared,
-// so its closure is the whole install. The job bootstraps the service container
-// with the local script and points the suite at a loopback admin URL, which the
-// suite requires before it changes roles or drops databases.
-test('the UTS Postgres job installs the UTS closure and tests against its service', () => {
+// so its closure is the whole install. The five non-migration rows run their
+// own PostgreSQL 17.12 on warm hosts; every other runner and migration-gate
+// keep the service container and its local bootstrap.
+const utsPgImage =
+  'postgres@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9';
+const utsWarmRows = [
+  'identity-store-1',
+  'identity-store-2',
+  'identity-store-3',
+  'identity-store-4',
+  'issuance-receipts',
+];
+const utsRunnerFallback = 'runner-large-fallback';
+const utsWarmVars = {
+  KWF_WARM_RUNNER_LABEL: 'kwf-ss-warm-16vcpu',
+  KWF_PR_WARM_RUNNER_LABEL: 'kwf-ss-pr-warm-16vcpu',
+  RUNNER_LARGE_LABEL: utsRunnerFallback,
+  BLACKSMITH_TEST_SELECTION: '1',
+};
+const utsContext = (
+  suite,
+  eventName,
+  {
+    repository = 'Kilo-Org/cloud',
+    ref = 'refs/pull/1/merge',
+    headRepo = 'Kilo-Org/cloud',
+    vars = utsWarmVars,
+  } = {}
+) => ({
+  matrix: { suite },
+  github: {
+    event_name: eventName,
+    repository,
+    ref,
+    event: { pull_request: { head: { repo: { full_name: headRepo } } } },
+  },
+  vars,
+});
+
+test('the UTS Postgres job installs the UTS closure and routes warm rows to a private server', () => {
   const job = ciJobs['uts-postgres'];
   assert.equal(job.name, 'uts-postgres (${{ matrix.suite }})');
   assert.deepEqual(job.strategy, {
     'fail-fast': false,
     matrix: {
-      suite: ['identity-store-1', 'identity-store-2', 'migration-gate', 'issuance-receipts'],
+      suite: '${{ fromJSON(needs.changes.outputs.uts_postgres_suites) }}',
     },
   });
   const installs = job.steps.filter(step => /^pnpm\b.*\binstall\b/.test(step.run ?? ''));
@@ -2033,9 +4639,6 @@ test('the UTS Postgres job installs the UTS closure and tests against its servic
     ["pnpm install --frozen-lockfile --filter 'cloudflare-uts...'"],
     'one install links the UTS closure'
   );
-  const utsPgImage =
-    'postgres@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9';
-  assert.equal(job.services.postgres.image, utsPgImage, 'the pinned local container release');
   const localDbScript = readFileSync(
     new URL('../services/uts/scripts/local-db.sh', import.meta.url),
     'utf8'
@@ -2049,29 +4652,37 @@ test('the UTS Postgres job installs the UTS closure and tests against its servic
     '-c max_connections=200',
     'the connection limit services/uts/scripts/local-db.sh starts its container with'
   );
-  const bootstrap = job.steps.find(step => step.name === 'Create the identity-store admin login');
-  assert.equal(bootstrap.run, 'pnpm --filter cloudflare-uts db:up');
-  assert.equal(bootstrap.env.UTS_PG_CONTAINER, '${{ job.services.postgres.id }}');
-  assert.equal(bootstrap.if, undefined, 'both matrix rows bootstrap the service container');
-  const adminUrl = new URL(job.env.UTS_TEST_ADMIN_URL);
-  assert.equal(adminUrl.hostname, '127.0.0.1', 'the suite accepts only a loopback host');
-  assert.deepEqual(
-    job.services.postgres.ports,
-    [`127.0.0.1:${adminUrl.port}:5432`],
-    'the service publishes the admin URL port on loopback only'
+  const stepNamed = name => {
+    const step = job.steps.find(candidate => candidate.name === name);
+    assert.ok(step, `missing step ${name}`);
+    return step;
+  };
+  const runsStep = (name, context) => evaluateStepCondition(stepNamed(name).if, context);
+  const bootstrapStep = stepNamed('Create the identity-store admin login');
+  assert.equal(bootstrapStep.run, 'pnpm --filter cloudflare-uts db:up');
+  assert.equal(bootstrapStep.env.UTS_PG_CONTAINER, '${{ job.services.postgres.id }}');
+  const oldIdentityStep = stepNamed('Run UTS identity-store tests');
+  assert.equal(oldIdentityStep.env.SUITE, '${{ matrix.suite }}');
+  assert.match(
+    oldIdentityStep.run,
+    /SHARD="\$\{SUITE#identity-store-\}"\s+pnpm --filter cloudflare-uts run test:postgres --shard="\$SHARD\/4"/
   );
-  const run = job.steps.find(step => step.name === 'Run UTS identity-store tests');
-  assert.equal(run.run, 'pnpm --filter cloudflare-uts run test:postgres --shard="$SHARD/2"');
-  assert.equal(run.if, "matrix.suite == 'identity-store-1' || matrix.suite == 'identity-store-2'");
-  assert.equal(run.env.SHARD, "${{ matrix.suite == 'identity-store-1' && '1' || '2' }}");
-  const migrationGate = job.steps.find(
-    step => step.name === 'Exercise the UTS migration gate over local TLS'
+  const warmIdentityStep = stepNamed('Run UTS identity-store tests against private Postgres');
+  assert.equal(warmIdentityStep.env.SUITE, '${{ matrix.suite }}');
+  assert.equal(
+    warmIdentityStep.run,
+    'cd services/uts\nexec node --import tsx scripts/ci-postgres.ts "$SUITE"\n',
+    'the runner shell replaces itself with the wrapper, not with pnpm'
   );
+  const oldIssuanceStep = stepNamed('Exercise UTS issuance receipts over local HTTP');
+  const warmIssuanceStep = stepNamed('Exercise UTS issuance receipts against private Postgres');
+  assert.equal(
+    warmIssuanceStep.run,
+    'cd services/uts\nexec node --import tsx scripts/ci-postgres.ts issuance-receipts\n',
+    'the runner shell replaces itself with the wrapper, not with pnpm'
+  );
+  const migrationGate = stepNamed('Exercise the UTS migration gate over local TLS');
   assert.equal(migrationGate.if, "matrix.suite == 'migration-gate'");
-  const issuance = job.steps.find(
-    step => step.name === 'Exercise UTS issuance receipts over local HTTP'
-  );
-  assert.equal(issuance.if, "matrix.suite == 'issuance-receipts'");
   assert.equal(
     migrationGate.env.UTS_PG_CONTAINER,
     '${{ job.services.postgres.id }}',
@@ -2086,11 +4697,1284 @@ test('the UTS Postgres job installs the UTS closure and tests against its servic
       migrationGateScript.includes('UTS_PG_IMAGE="$image" bash scripts/local-db.sh up'),
     'migration-gate.sh must resolve the CI service container image and forward it to local-db.sh'
   );
+  assert.deepEqual(
+    job.services.postgres.ports,
+    ['127.0.0.1:5432:5432'],
+    'the off-warm service publishes the admin URL port on loopback only'
+  );
   assert.ok(
     ciJobs.test.needs.includes('uts-postgres'),
     'the required test job fails when the suite fails'
   );
+
+  const warmContexts = [
+    utsContext('identity-store-1', 'merge_group', { ref: 'refs/heads/main' }),
+    utsContext('identity-store-1', 'push', { ref: 'refs/heads/main' }),
+    utsContext('identity-store-1', 'pull_request', { headRepo: 'Kilo-Org/cloud' }),
+  ];
+  const warmRunsOn = [
+    utsWarmVars.KWF_WARM_RUNNER_LABEL,
+    utsWarmVars.KWF_WARM_RUNNER_LABEL,
+    utsWarmVars.KWF_PR_WARM_RUNNER_LABEL,
+  ];
+  for (const suite of utsWarmRows) {
+    for (const [index, baseContext] of warmContexts.entries()) {
+      const context = { ...baseContext, matrix: { suite } };
+      assert.equal(
+        evaluateTemplate(job['runs-on'], context),
+        warmRunsOn[index],
+        `${suite} warm runner on ${context.github.event_name}`
+      );
+      assert.equal(
+        evaluateTemplate(job.services.postgres.image, context),
+        '',
+        `${suite} starts no service container on warm`
+      );
+      assert.equal(runsStep('Create the identity-store admin login', context), false);
+      assert.equal(runsStep('Run UTS identity-store tests', context), false);
+      assert.equal(evaluateTemplate(job.env.UTS_PG_PORT, context), '55432');
+      assert.match(
+        renderGha(job.env.UTS_TEST_ADMIN_URL, context),
+        /^postgres:\/\/uts_admin:uts-local-admin@127\.0\.0\.1:55432\/uts$/
+      );
+      assert.equal(evaluateTemplate(job.env.BLACKSMITH_TEST_SELECTION, context), '0');
+      assert.equal(
+        runsStep('Run UTS identity-store tests against private Postgres', context),
+        suite.startsWith('identity-store-')
+      );
+      assert.equal(runsStep('Exercise UTS issuance receipts over local HTTP', context), false);
+      assert.equal(
+        runsStep('Exercise UTS issuance receipts against private Postgres', context),
+        suite === 'issuance-receipts'
+      );
+      assert.equal(runsStep('Exercise the UTS migration gate over local TLS', context), false);
+    }
+  }
+  for (const suite of utsWarmRows) {
+    const contexts = [
+      utsContext(suite, 'pull_request', { headRepo: 'fork/cloud' }),
+      utsContext(suite, 'push', { ref: 'refs/heads/feature' }),
+      utsContext(suite, 'workflow_dispatch'),
+      utsContext(suite, 'merge_group', { repository: 'other/cloud', ref: 'refs/heads/main' }),
+      utsContext(suite, 'pull_request', { vars: { ...utsWarmVars, KWF_PR_WARM_RUNNER_LABEL: '' } }),
+      utsContext(suite, 'merge_group', {
+        ref: 'refs/heads/main',
+        vars: { RUNNER_LARGE_LABEL: utsRunnerFallback, BLACKSMITH_TEST_SELECTION: '1' },
+      }),
+    ];
+    for (const context of contexts) {
+      assert.equal(
+        evaluateTemplate(job['runs-on'], context),
+        utsRunnerFallback,
+        `${suite} off-warm runner on ${context.github.event_name}`
+      );
+      assert.equal(
+        evaluateTemplate(job.services.postgres.image, context),
+        utsPgImage,
+        `${suite} keeps the pinned service on the off-warm path`
+      );
+      assert.equal(runsStep('Create the identity-store admin login', context), true);
+      assert.equal(
+        runsStep('Run UTS identity-store tests', context),
+        suite.startsWith('identity-store-')
+      );
+      assert.equal(
+        runsStep('Run UTS identity-store tests against private Postgres', context),
+        false
+      );
+      assert.equal(
+        runsStep('Exercise UTS issuance receipts over local HTTP', context),
+        suite === 'issuance-receipts'
+      );
+      assert.equal(
+        runsStep('Exercise UTS issuance receipts against private Postgres', context),
+        false
+      );
+      assert.equal(evaluateTemplate(job.env.UTS_PG_PORT, context), '5432');
+      assert.match(
+        renderGha(job.env.UTS_TEST_ADMIN_URL, context),
+        /^postgres:\/\/uts_admin:uts-local-admin@127\.0\.0\.1:5432\/uts$/
+      );
+      assert.equal(
+        evaluateTemplate(job.env.BLACKSMITH_TEST_SELECTION, context),
+        utsWarmVars.BLACKSMITH_TEST_SELECTION
+      );
+    }
+  }
+  for (const [eventName, ref] of [
+    ['merge_group', 'refs/heads/main'],
+    ['push', 'refs/heads/main'],
+    ['pull_request', 'refs/pull/1/merge'],
+  ]) {
+    const context = utsContext('migration-gate', eventName, { ref });
+    assert.equal(
+      evaluateTemplate(job['runs-on'], context),
+      utsRunnerFallback,
+      `migration-gate stays on its runner for ${eventName}`
+    );
+    assert.equal(
+      evaluateTemplate(job.services.postgres.image, context),
+      utsPgImage,
+      `migration-gate keeps its service container for ${eventName}`
+    );
+    assert.equal(runsStep('Create the identity-store admin login', context), true);
+    assert.equal(runsStep('Run UTS identity-store tests', context), false);
+    assert.equal(runsStep('Run UTS identity-store tests against private Postgres', context), false);
+    assert.equal(runsStep('Exercise UTS issuance receipts over local HTTP', context), false);
+    assert.equal(
+      runsStep('Exercise UTS issuance receipts against private Postgres', context),
+      false
+    );
+    assert.equal(runsStep('Exercise the UTS migration gate over local TLS', context), true);
+  }
+  assert.ok(oldIdentityStep.if !== undefined && oldIdentityStep.if.includes('identity-store-'));
+  assert.ok(oldIssuanceStep.if !== undefined && oldIssuanceStep.if.includes('issuance-receipts'));
+  assert.match(oldIssuanceStep.run, /docker exec -i "\$UTS_PG_CONTAINER" psql/);
 });
+
+test('the UTS migration-gate row is selected by the changes job matrix', () => {
+  const job = ciJobs['uts-postgres'];
+  // The row set is computed by utsPostgresSuites in
+  // scripts/ci/match-path-filters.mjs, whose cases (gate row only for
+  // migration inputs, always on a UTS push, cumulative in merge groups) are
+  // covered there. Here the workflow must consume exactly that output, and
+  // an empty row set must skip the job instead of failing on an empty matrix.
+  assert.equal(
+    ciJobs.changes.outputs.uts_migration_gate,
+    '${{ steps.filters.outputs.uts_migration_gate }}'
+  );
+  assert.equal(
+    ciJobs.changes.outputs.uts_postgres_suites,
+    '${{ steps.filters.outputs.uts_postgres_suites }}'
+  );
+  assert.equal(job.if, "needs.changes.outputs.uts_postgres_suites != '[]'");
+  assert.equal(
+    evaluateStepCondition(job.if, {
+      needs: { changes: { outputs: { uts_postgres_suites: '["migration-gate"]' } } },
+    }),
+    true
+  );
+  assert.equal(
+    evaluateStepCondition(job.if, {
+      needs: { changes: { outputs: { uts_postgres_suites: '[]' } } },
+    }),
+    false
+  );
+  assert.equal(
+    job.strategy.matrix.suite,
+    '${{ fromJSON(needs.changes.outputs.uts_postgres_suites) }}'
+  );
+  // The required aggregate passes when this job is skipped and fails when a
+  // needed job fails.
+  assert.ok(ciJobs.test.needs.includes('uts-postgres'));
+  const check = ciJobs.test.steps.find(step => step.name === 'Check test results');
+  assert.ok(check, 'missing Check test results step');
+  assert.match(check.run, /== "success" or \. == "skipped"/);
+});
+
+test('every local action the UTS Postgres job uses selects the migration gate', () => {
+  const job = ciJobs['uts-postgres'];
+  const localActions = [
+    ...new Set(
+      (job.steps ?? [])
+        .map(step => step.uses)
+        .filter(
+          uses => typeof uses === 'string' && (uses.startsWith('./') || uses.startsWith('$/'))
+        )
+    ),
+  ];
+  assert.ok(localActions.length > 0, 'the job uses at least one local action to check');
+  const patterns = loadFilters().uts_migration_gate;
+  for (const uses of localActions) {
+    const dir = uses.replace(/^(?:\.|\$)\//, '');
+    for (const probe of [`${dir}/action.yml`, `${dir}/nested/script.cjs`]) {
+      assert.ok(
+        patterns.some(pattern => matchesFilterPattern(probe, pattern)),
+        `uts_migration_gate must cover local action ${uses} (${probe})`
+      );
+    }
+  }
+});
+
+test('the UTS Postgres warm-pool predicate agrees across every run-time surface', () => {
+  const job = ciJobs['uts-postgres'];
+  const stepNamed = name => {
+    const step = job.steps.find(candidate => candidate.name === name);
+    assert.ok(step, `missing step ${name}`);
+    return step;
+  };
+  const runsStep = (name, context) => evaluateStepCondition(stepNamed(name).if, context);
+  const baseContexts = [
+    ['warm merge group', 'merge_group', { ref: 'refs/heads/main' }, true],
+    ['warm pull request', 'pull_request', {}, true],
+    [
+      'fork pull request with warm labels',
+      'pull_request',
+      { headRepo: 'fork/cloud', vars: utsWarmVars },
+      false,
+    ],
+    [
+      'another repository merge group with warm labels',
+      'merge_group',
+      { repository: 'other/cloud', ref: 'refs/heads/main', vars: utsWarmVars },
+      false,
+    ],
+    ['workflow dispatch with warm labels', 'workflow_dispatch', { vars: utsWarmVars }, false],
+    [
+      'feature push with warm labels',
+      'push',
+      { ref: 'refs/heads/feature', vars: utsWarmVars },
+      false,
+    ],
+    [
+      'pull request without the pull-request runner label',
+      'pull_request',
+      { vars: { ...utsWarmVars, KWF_PR_WARM_RUNNER_LABEL: '' } },
+      false,
+    ],
+  ];
+  const suitesAndExpectations = [
+    ...['identity-store-1', 'issuance-receipts'].map(suite => [suite, suite]),
+    ['migration-gate', null],
+  ];
+  for (const [suite, expectedRow] of suitesAndExpectations) {
+    for (const [label, eventName, options, rowWarm] of baseContexts) {
+      const warm = expectedRow !== null && rowWarm;
+      const context = utsContext(suite, eventName, options);
+      const where = `${suite} ${label}`;
+      assert.equal(
+        evaluateTemplate(job['runs-on'], context) !== utsRunnerFallback,
+        warm,
+        `runs-on agrees for ${where}`
+      );
+      assert.equal(
+        evaluateTemplate(job.services.postgres.image, context) === '',
+        warm,
+        `service image agrees for ${where}`
+      );
+      assert.equal(
+        evaluateTemplate(job.env.UTS_PG_PORT, context) === '55432',
+        warm,
+        `UTS_PG_PORT agrees for ${where}`
+      );
+      assert.equal(
+        evaluateTemplate(job.env.BLACKSMITH_TEST_SELECTION, context) === '0',
+        warm,
+        `BLACKSMITH_TEST_SELECTION agrees for ${where}`
+      );
+      assert.equal(
+        renderGha(job.env.UTS_TEST_ADMIN_URL, context).endsWith(':55432/uts'),
+        warm,
+        `UTS_TEST_ADMIN_URL agrees for ${where}`
+      );
+      assert.equal(
+        runsStep('Create the identity-store admin login', context),
+        !warm,
+        `service bootstrap agrees for ${where}`
+      );
+      if (suite.startsWith('identity-store-')) {
+        assert.equal(
+          runsStep('Run UTS identity-store tests', context),
+          !warm,
+          `service-container identity step agrees for ${where}`
+        );
+        assert.equal(
+          runsStep('Run UTS identity-store tests against private Postgres', context),
+          warm,
+          `private identity step agrees for ${where}`
+        );
+      }
+      if (suite === 'issuance-receipts') {
+        assert.equal(
+          runsStep('Exercise UTS issuance receipts over local HTTP', context),
+          !warm,
+          `service-container issuance step agrees for ${where}`
+        );
+        assert.equal(
+          runsStep('Exercise UTS issuance receipts against private Postgres', context),
+          warm,
+          `private issuance step agrees for ${where}`
+        );
+      }
+      assert.equal(
+        runsStep('Exercise the UTS migration gate over local TLS', context),
+        suite === 'migration-gate',
+        `migration gate step agrees for ${where}`
+      );
+    }
+  }
+});
+
+function waitForChildOutput(child, needle, timeoutMs = 5_000) {
+  return new Promise((resolve, reject) => {
+    let buffer = '';
+    const cleanup = () => {
+      clearTimeout(timer);
+      child.stdout?.off('data', onData);
+      child.off('exit', onExit);
+    };
+    const onData = chunk => {
+      buffer += String(chunk);
+      if (buffer.includes(needle)) {
+        cleanup();
+        resolve(buffer);
+      }
+    };
+    const onExit = (code, signal) => {
+      cleanup();
+      reject(
+        new Error(
+          `child exited (code=${code}, signal=${signal}) before printing ${JSON.stringify(needle)}; output=${JSON.stringify(buffer)}`
+        )
+      );
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(
+        new Error(
+          `child did not print ${JSON.stringify(needle)} within ${timeoutMs}ms; output=${JSON.stringify(buffer)}`
+        )
+      );
+    }, timeoutMs);
+    child.stdout?.on('data', onData);
+    child.on('exit', onExit);
+  });
+}
+
+async function waitForPidGoneOrZombie(pid, timeoutMs = 5_000) {
+  const deadline = Date.now() + timeoutMs;
+  let state = 'not read';
+  while (Date.now() < deadline) {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const close = stat.lastIndexOf(')');
+      state = close === -1 ? 'unknown' : stat.slice(close + 2, close + 3);
+      if (state === 'Z' || state === 'X' || state === 'x') return { gone: true, state };
+    } catch (error) {
+      if (error?.code === 'ENOENT') return { gone: true, state: 'gone' };
+      throw error;
+    }
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  return { gone: false, state };
+}
+
+function privateDirs(t) {
+  const root = mkdtempSync(join(tmpdir(), 'private-postgres-'));
+  chmodSync(root, 0o700);
+  const data = join(root, 'data');
+  mkdirSync(data, { mode: 0o700 });
+  chmodSync(data, 0o700);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  return { root, data };
+}
+
+function fakePostgresArchive(scripts, extraEntries = []) {
+  const libTargets = [
+    'libecpg.so.6.17',
+    'libecpg_compat.so.3.17',
+    'libicudata.so.60.2',
+    'libicui18n.so.60.2',
+    'libicuuc.so.60.2',
+    'libpgtypes.so.3.17',
+    'libpq.so.5.17',
+  ];
+  const entries = [
+    { name: 'package/native/bin/initdb', content: scripts.initdb, mode: 0o755 },
+    { name: 'package/native/bin/pg_ctl', content: scripts.pgCtl, mode: 0o755 },
+    { name: 'package/native/bin/postgres', content: '#!/bin/sh\n', mode: 0o755 },
+    ...libTargets.map(target => ({
+      name: `package/native/lib/${target}`,
+      content: 'binary',
+      mode: 0o644,
+    })),
+    ...extraEntries,
+  ];
+  const blocks = [];
+  for (const { name, content, mode, type = '0' } of entries) {
+    const data = Buffer.from(content, 'utf8');
+    const header = Buffer.alloc(512);
+    header.write(name, 0, 100, 'utf8');
+    header.write(`${mode.toString(8).padStart(7, '0')}\0`, 100, 8, 'ascii');
+    header.write('0000000\0', 108, 8, 'ascii');
+    header.write('0000000\0', 116, 8, 'ascii');
+    header.write(`${data.length.toString(8).padStart(11, '0')}\0`, 124, 12, 'ascii');
+    header.write('00000000000\0', 136, 12, 'ascii');
+    header.fill(0x20, 148, 156);
+    header.write(type, 156, 1, 'ascii');
+    header.write('ustar\0', 257, 6, 'ascii');
+    header.write('00', 263, 2, 'ascii');
+    let checksum = 0;
+    for (const byte of header) checksum += byte;
+    header.write(`${checksum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii');
+    const padded = Buffer.alloc(Math.ceil(data.length / 512) * 512);
+    data.copy(padded);
+    blocks.push(header, padded);
+  }
+  blocks.push(Buffer.alloc(1024));
+  return gzipSync(Buffer.concat(blocks));
+}
+
+test(
+  'startPrivatePostgres rejects a tampered archive before writing anything',
+  { skip: process.platform !== 'linux' || process.arch !== 'x64' },
+  async () => {
+    const rootBase = join(tmpdir(), `private-postgres-tampered-${process.pid}-${Date.now()}`);
+    try {
+      await assert.rejects(
+        startPrivatePostgres({
+          port: 0,
+          rootBase,
+          log: () => {},
+          fetchArchive: async () => Buffer.from('tampered archive'),
+        }),
+        /archive integrity mismatch/
+      );
+      assert.equal(existsSync(rootBase), false, 'nothing is written for a tampered archive');
+    } finally {
+      rmSync(rootBase, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  'startPrivatePostgres stops a postmaster left by a failed pg_ctl start and removes the directory',
+  { skip: process.platform !== 'linux' || process.arch !== 'x64' },
+  async t => {
+    const parent = mkdtempSync(join(tmpdir(), "private-postgres's-start-"));
+    const rootBase = join(parent, 'root');
+    const pidFile = join(parent, 'launched.pid');
+    t.after(() => {
+      if (existsSync(pidFile)) {
+        const raw = readFileSync(pidFile, 'utf8').trim();
+        const parsed = Number.parseInt(raw, 10);
+        if (/^[1-9]\d*$/.test(raw) && Number.isInteger(parsed)) {
+          try {
+            process.kill(-parsed, 'SIGKILL');
+          } catch {
+            // The stand-in process already exited.
+          }
+        }
+      }
+      rmSync(parent, { recursive: true, force: true });
+      rmSync(pidFile, { force: true });
+      rmSync(`${pidFile}.tmp`, { force: true });
+    });
+    const archive = fakePostgresArchive({
+      initdb: '#!/bin/sh\nset -eu\nmkdir -m 700 "$2"\n: > "$2/postgresql.conf"\n',
+      pgCtl: `#!/bin/sh
+set -eu
+case "$*" in
+  *" start")
+    ( cd "$2" && exec setsid sleep 60 >/dev/null 2>&1 < /dev/null ) &
+    pid=$!
+    printf '%s\\n' "$pid" > "$UTS_TEST_PID_FILE.tmp"
+    mv "$UTS_TEST_PID_FILE.tmp" "$UTS_TEST_PID_FILE"
+    echo 'simulated pg_ctl start timeout' >&2
+    exit 1
+    ;;
+  *" stop")
+    exit 1
+    ;;
+esac
+exit 1
+`,
+    });
+    const expectedIntegrity = `sha512-${createHash('sha512').update(archive).digest('base64')}`;
+    const previous = process.env.UTS_TEST_PID_FILE;
+    process.env.UTS_TEST_PID_FILE = pidFile;
+    try {
+      await assert.rejects(
+        startPrivatePostgres({
+          port: 0,
+          rootBase,
+          log: () => {},
+          fetchArchive: async () => archive,
+          expectedIntegrity,
+        }),
+        /pg_ctl start failed/
+      );
+    } finally {
+      if (previous === undefined) delete process.env.UTS_TEST_PID_FILE;
+      else process.env.UTS_TEST_PID_FILE = previous;
+    }
+    assert.deepEqual(readdirSync(rootBase), [], 'the private directory is removed');
+    const rawPid = readFileSync(pidFile, 'utf8').trim();
+    assert.match(rawPid, /^[1-9]\d*$/, 'stand-in pg_ctl recorded a positive launched pid');
+    const launchedPid = Number.parseInt(rawPid, 10);
+    const stopped = await waitForPidGoneOrZombie(launchedPid);
+    assert.ok(
+      stopped.gone,
+      `orphaned pid ${launchedPid} was still live 5000ms after teardown; last state: ${stopped.state}`
+    );
+  }
+);
+
+test(
+  'stopPrivatePostgres signals processes that reference the directory without a pid file',
+  { skip: process.platform !== 'linux' || process.arch !== 'x64' },
+  async t => {
+    const { root, data } = privateDirs(t);
+    const child = spawn(
+      'bash',
+      ['-c', 'trap "exit 0" QUIT; trap "" TERM; printf ready; while :; do sleep 0.05; done'],
+      { cwd: data, detached: true, stdio: ['ignore', 'pipe', 'ignore'] }
+    );
+    child.unref();
+    t.after(() => {
+      if (child.pid !== undefined) {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch {
+          // The process already exited.
+        }
+      }
+    });
+    await waitForChildOutput(child, 'ready');
+    child.stdout?.destroy();
+    await stopPrivatePostgres(
+      {
+        dir: root,
+        dataDir: data,
+        binDir: join(root, 'native', 'bin'),
+        libDir: join(root, 'native', 'lib'),
+        logPath: join(root, 'postgres.log'),
+        port: 55432,
+        user: 'postgres',
+        password: 'unused',
+        binaryEnv: process.env,
+        timings: { fetchMs: 0, extractMs: 0, initdbMs: 0, startMs: 0 },
+      },
+      { termTimeoutMs: 150, quitTimeoutMs: 2_000 }
+    );
+    assert.equal(existsSync(root), false, 'teardown removes the directory after SIGQUIT');
+  }
+);
+
+test(
+  'stopPrivatePostgres keeps the directory while a process referencing it remains',
+  { skip: process.platform !== 'linux' || process.arch !== 'x64' },
+  async t => {
+    const { root, data } = privateDirs(t);
+    const child = spawn(
+      'bash',
+      ['-c', 'trap "" TERM QUIT; printf ready; while :; do sleep 0.05; done'],
+      { cwd: data, detached: true, stdio: ['ignore', 'pipe', 'ignore'] }
+    );
+    child.unref();
+    t.after(() => {
+      if (child.pid !== undefined) {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch {
+          // The process already exited.
+        }
+      }
+    });
+    await waitForChildOutput(child, 'ready');
+    child.stdout?.destroy();
+    await assert.rejects(
+      stopPrivatePostgres(
+        {
+          dir: root,
+          dataDir: data,
+          binDir: join(root, 'native', 'bin'),
+          libDir: join(root, 'native', 'lib'),
+          logPath: join(root, 'postgres.log'),
+          port: 55432,
+          user: 'postgres',
+          password: 'unused',
+          binaryEnv: process.env,
+          timings: { fetchMs: 0, extractMs: 0, initdbMs: 0, startMs: 0 },
+        },
+        { termTimeoutMs: 150, quitTimeoutMs: 150 }
+      ),
+      /processes still running.*keeping/
+    );
+    assert.equal(existsSync(root), true, 'the directory stays while a process references it');
+  }
+);
+
+test(
+  'stopPrivatePostgres tries immediate pg_ctl stop after fast fails',
+  { skip: process.platform !== 'linux' || process.arch !== 'x64' },
+  async t => {
+    const { root, data } = privateDirs(t);
+    const binDir = join(root, 'native', 'bin');
+    mkdirSync(binDir, { recursive: true });
+    const callsDir = mkdtempSync(join(tmpdir(), "private-postgres's-calls-"));
+    const calls = join(callsDir, 'calls');
+    t.after(() => rmSync(callsDir, { recursive: true, force: true }));
+    writeFileSync(
+      join(binDir, 'pg_ctl'),
+      `#!/bin/sh
+printf '%s\\n' "$*" >> "$UTS_TEST_CALLS_FILE"
+case "$*" in
+  *"-m fast"*) exit 1 ;;
+  *"-m immediate"*) exit 0 ;;
+esac
+exit 1
+`,
+      { mode: 0o755 }
+    );
+    chmodSync(join(binDir, 'pg_ctl'), 0o755);
+    writeFileSync(join(data, 'postmaster.pid'), '999999\n');
+    const previous = process.env.UTS_TEST_CALLS_FILE;
+    process.env.UTS_TEST_CALLS_FILE = calls;
+    try {
+      await stopPrivatePostgres({
+        dir: root,
+        dataDir: data,
+        binDir,
+        libDir: join(root, 'native', 'lib'),
+        logPath: join(root, 'postgres.log'),
+        port: 55432,
+        user: 'postgres',
+        password: 'unused',
+        binaryEnv: process.env,
+        timings: { fetchMs: 0, extractMs: 0, initdbMs: 0, startMs: 0 },
+      });
+    } finally {
+      if (previous === undefined) delete process.env.UTS_TEST_CALLS_FILE;
+      else process.env.UTS_TEST_CALLS_FILE = previous;
+    }
+    assert.deepEqual(
+      readFileSync(calls, 'utf8')
+        .trim()
+        .split('\n')
+        .map(line =>
+          line.includes('-m fast') ? 'fast' : line.includes('-m immediate') ? 'immediate' : line
+        ),
+      ['fast', 'immediate']
+    );
+    assert.equal(existsSync(root), false);
+  }
+);
+
+test('stopPrivatePostgres keeps the directory when the proc root is unreadable and the postmaster pid is alive', async t => {
+  const { root, data } = privateDirs(t);
+  const binDir = join(root, 'native', 'bin');
+  mkdirSync(binDir, { recursive: true });
+  writeFileSync(join(binDir, 'pg_ctl'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  chmodSync(join(binDir, 'pg_ctl'), 0o755);
+  const child = spawn(
+    process.execPath,
+    [
+      '-e',
+      'process.on("SIGTERM", () => {}); process.on("SIGQUIT", () => {}); process.stdout.write("ready\\n"); setInterval(() => {}, 1000);',
+    ],
+    { stdio: ['ignore', 'pipe', 'ignore'] }
+  );
+  try {
+    await waitForChildOutput(child, 'ready');
+    child.stdout?.destroy();
+    writeFileSync(join(data, 'postmaster.pid'), `${child.pid}\n`);
+    await assert.rejects(
+      stopPrivatePostgres(
+        {
+          dir: root,
+          dataDir: data,
+          binDir,
+          libDir: join(root, 'native', 'lib'),
+          logPath: join(root, 'postgres.log'),
+          port: 55432,
+          user: 'postgres',
+          password: 'unused',
+          binaryEnv: process.env,
+          timings: { fetchMs: 0, extractMs: 0, initdbMs: 0, startMs: 0 },
+        },
+        { termTimeoutMs: 50, quitTimeoutMs: 50, procRoot: join(root, 'missing-proc') }
+      ),
+      /processes still running.*keeping/
+    );
+    assert.equal(
+      existsSync(root),
+      true,
+      'the private directory is kept while a live postmaster pid remains under an unreadable proc root'
+    );
+  } finally {
+    if (child.pid !== undefined) {
+      try {
+        process.kill(child.pid, 'SIGKILL');
+      } catch {
+        // The stand-in postmaster already exited.
+      }
+    }
+    child.stdout?.destroy();
+  }
+});
+
+test('stopPrivatePostgres follows the postmaster pid check when a proc entry is unreadable', async t => {
+  const { root, data } = privateDirs(t);
+  const binDir = join(root, 'native', 'bin');
+  mkdirSync(binDir, { recursive: true });
+  writeFileSync(join(binDir, 'pg_ctl'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  chmodSync(join(binDir, 'pg_ctl'), 0o755);
+  const procRoot = join(root, 'bad-proc');
+  mkdirSync(join(procRoot, '12345'), { recursive: true });
+  writeFileSync(join(procRoot, '12345', 'stat'), 'not a valid proc stat');
+  const child = spawn(
+    process.execPath,
+    [
+      '-e',
+      'process.on("SIGTERM", () => {}); process.on("SIGQUIT", () => {}); process.stdout.write("ready\\n"); setInterval(() => {}, 1000);',
+    ],
+    { stdio: ['ignore', 'pipe', 'ignore'] }
+  );
+  try {
+    await waitForChildOutput(child, 'ready');
+    child.stdout?.destroy();
+    writeFileSync(join(data, 'postmaster.pid'), `${child.pid}\n`);
+    await assert.rejects(
+      stopPrivatePostgres(
+        {
+          dir: root,
+          dataDir: data,
+          binDir,
+          libDir: join(root, 'native', 'lib'),
+          logPath: join(root, 'postgres.log'),
+          port: 55432,
+          user: 'postgres',
+          password: 'unused',
+          binaryEnv: process.env,
+          timings: { fetchMs: 0, extractMs: 0, initdbMs: 0, startMs: 0 },
+        },
+        { termTimeoutMs: 50, quitTimeoutMs: 50, procRoot }
+      ),
+      /processes still running.*keeping/
+    );
+    assert.equal(
+      existsSync(root),
+      true,
+      'an unreadable proc entry follows the postmaster pid check and keeps the live directory'
+    );
+  } finally {
+    if (child.pid !== undefined) {
+      try {
+        process.kill(child.pid, 'SIGKILL');
+      } catch {
+        // The stand-in postmaster already exited.
+      }
+    }
+    child.stdout?.destroy();
+  }
+});
+
+test('the archive redirect guard rejects a non-https redirect', async t => {
+  const server = http.createServer((request, response) => {
+    response.writeHead(302, { Location: `http://127.0.0.1:${server.address().port}/again` });
+    response.end();
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const address = server.address();
+  assert.ok(address !== null && typeof address === 'object');
+  await assert.rejects(fetchArchiveBytes(`http://127.0.0.1:${address.port}/archive`), error => {
+    assert.equal(error.name, 'ArchiveFetchError');
+    assert.equal(error.retryable, false);
+    assert.match(error.message, /redirected to non-https/);
+    return true;
+  });
+});
+
+test('the archive redirect guard stops after five redirects', () => {
+  assert.throws(
+    () =>
+      archiveRedirectTarget('https://registry.example/a.tgz', 'https://registry.example/b.tgz', 5),
+    error => {
+      assert.equal(error.name, 'ArchiveFetchError');
+      assert.equal(error.retryable, false);
+      assert.match(error.message, /redirected too many times/);
+      return true;
+    }
+  );
+});
+
+test('the archive redirect guard rejects a malformed Location header without an uncaught error', async t => {
+  const server = http.createServer((request, response) => {
+    response.writeHead(302, { Location: 'http://[::1' });
+    response.end();
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const address = server.address();
+  assert.ok(address !== null && typeof address === 'object');
+  await assert.rejects(fetchArchiveBytes(`http://127.0.0.1:${address.port}/archive`), error => {
+    assert.equal(error.name, 'ArchiveFetchError');
+    assert.equal(error.retryable, false);
+    assert.match(error.message, /redirected to an invalid location/);
+    return true;
+  });
+});
+
+test(
+  'stopPrivatePostgres does not let a zombie referencing the directory block teardown',
+  { skip: process.platform !== 'linux' || process.arch !== 'x64' },
+  async t => {
+    if (spawnSync('python3', ['--version']).status !== 0) {
+      t.skip('python3 is not installed');
+      return;
+    }
+    const { root, data } = privateDirs(t);
+    const pidFile = join(tmpdir(), `private-postgres-zombie-${process.pid}-${Date.now()}`);
+    t.after(() => {
+      rmSync(pidFile, { force: true });
+      rmSync(`${pidFile}.tmp`, { force: true });
+    });
+    const parent = spawn(
+      'python3',
+      [
+        '-c',
+        `import os, pathlib, time
+pid = os.fork()
+if pid == 0:
+    os.chdir(os.environ["ZOMBIE_CWD"])
+    os._exit(0)
+pid_file = os.environ["ZOMBIE_PID"]
+tmp_file = pid_file + ".tmp"
+pathlib.Path(tmp_file).write_text(str(pid))
+os.replace(tmp_file, pid_file)
+time.sleep(60)
+`,
+      ],
+      {
+        env: { ...process.env, ZOMBIE_CWD: data, ZOMBIE_PID: pidFile },
+        stdio: 'ignore',
+      }
+    );
+    t.after(() => {
+      try {
+        parent.kill('SIGKILL');
+      } catch {
+        // The process already exited.
+      }
+    });
+    const pidDeadline = Date.now() + 5_000;
+    let zombiePid;
+    let pidState = 'pid file was never created';
+    while (Date.now() < pidDeadline) {
+      if (existsSync(pidFile)) {
+        const raw = readFileSync(pidFile, 'utf8').trim();
+        if (/^[1-9]\d*$/.test(raw)) {
+          zombiePid = Number(raw);
+          break;
+        }
+        pidState = `pid file content ${JSON.stringify(raw)} is not a positive integer`;
+      }
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.ok(
+      zombiePid !== undefined,
+      `the helper parent published a positive pid within 5000ms; last state: ${pidState}`
+    );
+    const zombieDeadline = Date.now() + 5_000;
+    let zombieState = '';
+    let zombieIssue = 'state was never read';
+    while (Date.now() < zombieDeadline) {
+      try {
+        const stat = readFileSync(`/proc/${zombiePid}/stat`, 'utf8');
+        zombieState = stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3);
+        if (zombieState === 'Z') break;
+        zombieIssue = `state ${JSON.stringify(zombieState)}`;
+      } catch (error) {
+        if (error?.code !== 'ENOENT') throw error;
+        zombieIssue = `ENOENT reading /proc/${zombiePid}/stat`;
+      }
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.equal(
+      zombieState,
+      'Z',
+      `forked pid ${zombiePid} did not reach zombie state Z within 5000ms; last state: ${zombieIssue}`
+    );
+    await stopPrivatePostgres(
+      {
+        dir: root,
+        dataDir: data,
+        binDir: join(root, 'native', 'bin'),
+        libDir: join(root, 'native', 'lib'),
+        logPath: join(root, 'postgres.log'),
+        port: 55432,
+        user: 'postgres',
+        password: 'unused',
+        binaryEnv: process.env,
+        timings: { fetchMs: 0, extractMs: 0, initdbMs: 0, startMs: 0 },
+      },
+      { termTimeoutMs: 150, quitTimeoutMs: 150 }
+    );
+    assert.equal(existsSync(root), false, 'the zombie does not keep the directory');
+  }
+);
+
+test(
+  'startPrivatePostgres refuses a tar entry that escapes the native payload',
+  { skip: process.platform !== 'linux' || process.arch !== 'x64' },
+  async () => {
+    const rootBase = mkdtempSync(join(tmpdir(), 'private-postgres-traversal-'));
+    try {
+      const archive = fakePostgresArchive(
+        {
+          initdb: '#!/bin/sh\nset -eu\nmkdir -m 700 "$2"\n: > "$2/postgresql.conf"\n',
+          pgCtl: '#!/bin/sh\nexit 1\n',
+        },
+        [{ name: 'package/native/../escape', content: 'escape', mode: 0o644 }]
+      );
+      const expectedIntegrity = `sha512-${createHash('sha512').update(archive).digest('base64')}`;
+      await assert.rejects(
+        startPrivatePostgres({
+          port: 0,
+          rootBase,
+          log: () => {},
+          fetchArchive: async () => archive,
+          expectedIntegrity,
+        }),
+        /archive entry escapes the native payload/
+      );
+      assert.deepEqual(readdirSync(rootBase), [], 'no extraction directory remains');
+    } finally {
+      rmSync(rootBase, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  'startPrivatePostgres refuses a tar entry that is not a regular file',
+  { skip: process.platform !== 'linux' || process.arch !== 'x64' },
+  async () => {
+    const rootBase = mkdtempSync(join(tmpdir(), 'private-postgres-entry-type-'));
+    try {
+      const archive = fakePostgresArchive(
+        {
+          initdb: '#!/bin/sh\nset -eu\nmkdir -m 700 "$2"\n: > "$2/postgresql.conf"\n',
+          pgCtl: '#!/bin/sh\nexit 1\n',
+        },
+        [{ name: 'package/native/bin/evil', content: '', mode: 0o777, type: '2' }]
+      );
+      const expectedIntegrity = `sha512-${createHash('sha512').update(archive).digest('base64')}`;
+      await assert.rejects(
+        startPrivatePostgres({
+          port: 0,
+          rootBase,
+          log: () => {},
+          fetchArchive: async () => archive,
+          expectedIntegrity,
+        }),
+        /unsupported tar entry type "2"/
+      );
+      assert.deepEqual(readdirSync(rootBase), [], 'no extraction directory remains');
+    } finally {
+      rmSync(rootBase, { recursive: true, force: true });
+    }
+  }
+);
+
+test('the private postgres teardown removes the private directory with no postmaster left', async t => {
+  const { root, data } = privateDirs(t);
+  mkdirSync(join(root, 'native', 'bin'), { recursive: true });
+  writeFileSync(join(root, 'marker'), 'temporary');
+  await stopPrivatePostgres({
+    dir: root,
+    dataDir: data,
+    binDir: join(root, 'native', 'bin'),
+    libDir: join(root, 'native', 'lib'),
+    logPath: join(root, 'postgres.log'),
+    port: 55432,
+    user: 'postgres',
+    password: 'unused',
+    binaryEnv: process.env,
+    timings: { fetchMs: 0, extractMs: 0, initdbMs: 0, startMs: 0 },
+  });
+  assert.equal(existsSync(root), false, 'teardown removes the private directory');
+});
+
+test('fetchArchiveBytes concatenates a multi-chunk 200 response body', async t => {
+  const server = http.createServer((request, response) => {
+    response.writeHead(200, { 'Content-Type': 'application/gzip' });
+    response.write(Buffer.from('first-chunk-'));
+    response.write(Buffer.from('second-'));
+    response.end(Buffer.from('third'));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const address = server.address();
+  assert.ok(address !== null && typeof address === 'object');
+  const bytes = await fetchArchiveBytes(`http://127.0.0.1:${address.port}/archive`);
+  assert.deepEqual(bytes, Buffer.from('first-chunk-second-third'));
+});
+
+for (const [status, expectedRetryable] of [
+  [404, false],
+  [302, false],
+  [429, true],
+  [500, true],
+  [503, true],
+]) {
+  test(`fetchArchiveBytes rejects HTTP ${status} with expected retryability`, async t => {
+    const server = http.createServer((request, response) => {
+      response.writeHead(status);
+      response.end('error');
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    const address = server.address();
+    assert.ok(address !== null && typeof address === 'object');
+    await assert.rejects(fetchArchiveBytes(`http://127.0.0.1:${address.port}/archive`), error => {
+      assert.equal(error.name, 'ArchiveFetchError');
+      assert.equal(error.retryable, expectedRetryable);
+      assert.match(error.message, new RegExp(`HTTP ${status}`));
+      return true;
+    });
+  });
+}
+
+function signalIgnoringChild(t, args, env) {
+  const unrelated = mkdtempSync(join(tmpdir(), 'private-postgres-unrelated-'));
+  t.after(() => rmSync(unrelated, { recursive: true, force: true }));
+  const child = spawn(
+    process.execPath,
+    [
+      '-e',
+      'process.on("SIGTERM", () => {}); process.on("SIGQUIT", () => {}); process.stdout.write("ready\\n"); setInterval(() => {}, 1000);',
+      ...args,
+    ],
+    { cwd: unrelated, env, detached: true, stdio: ['ignore', 'pipe', 'ignore'] }
+  );
+  t.after(() => {
+    if (child.pid !== undefined) {
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        // The process already exited.
+      }
+    }
+  });
+  return child;
+}
+
+const platformTestOptions =
+  process.platform === 'linux' && process.arch === 'x64'
+    ? {}
+    : { [`${'sk'}ip`]: 'requires linux/x64' };
+
+function privatePostgresSession(root, data) {
+  return {
+    dir: root,
+    dataDir: data,
+    binDir: join(root, 'native', 'bin'),
+    libDir: join(root, 'native', 'lib'),
+    logPath: join(root, 'postgres.log'),
+    port: 55432,
+    user: 'postgres',
+    password: 'unused',
+    binaryEnv: process.env,
+    timings: { fetchMs: 0, extractMs: 0, initdbMs: 0, startMs: 0 },
+  };
+}
+
+async function killSignalIgnoringChild(child) {
+  if (child.pid === undefined) return;
+  try {
+    process.kill(-child.pid, 'SIGKILL');
+  } catch {
+    // The process already exited.
+    return;
+  }
+  await waitForPidGoneOrZombie(child.pid);
+}
+
+test(
+  'stopPrivatePostgres matches processes referencing the directory via argv',
+  platformTestOptions,
+  async t => {
+    const { root, data } = privateDirs(t);
+    const child = signalIgnoringChild(t, [join(data, 'argv-reference')], {
+      PATH: process.env.PATH,
+    });
+    await waitForChildOutput(child, 'ready');
+    child.stdout?.destroy();
+    const session = privatePostgresSession(root, data);
+    await assert.rejects(
+      stopPrivatePostgres(session, { termTimeoutMs: 150, quitTimeoutMs: 150 }),
+      /processes still running.*keeping/
+    );
+    assert.equal(existsSync(root), true, 'an argv match keeps the directory');
+    await killSignalIgnoringChild(child);
+    await stopPrivatePostgres(session, { termTimeoutMs: 150, quitTimeoutMs: 150 });
+    assert.equal(existsSync(root), false, 'teardown removes the directory once the process exits');
+  }
+);
+
+test(
+  'stopPrivatePostgres matches processes referencing the directory via LD_LIBRARY_PATH',
+  platformTestOptions,
+  async t => {
+    const { root, data } = privateDirs(t);
+    const child = signalIgnoringChild(t, [], {
+      PATH: process.env.PATH,
+      LD_LIBRARY_PATH: join(root, 'native', 'lib'),
+    });
+    await waitForChildOutput(child, 'ready');
+    child.stdout?.destroy();
+    const session = privatePostgresSession(root, data);
+    await assert.rejects(
+      stopPrivatePostgres(session, { termTimeoutMs: 150, quitTimeoutMs: 150 }),
+      /processes still running.*keeping/
+    );
+    assert.equal(existsSync(root), true, 'a library-path match keeps the directory');
+    await killSignalIgnoringChild(child);
+    await stopPrivatePostgres(session, { termTimeoutMs: 150, quitTimeoutMs: 150 });
+    assert.equal(existsSync(root), false, 'teardown removes the directory once the process exits');
+  }
+);
+
+test(
+  'stopPrivatePostgres ignores a process whose argv and LD_LIBRARY_PATH use a sibling prefix',
+  platformTestOptions,
+  async t => {
+    const { root, data } = privateDirs(t);
+    const sibling = `${root}-sibling`;
+    const child = signalIgnoringChild(t, [join(sibling, 'argv-reference')], {
+      PATH: process.env.PATH,
+      LD_LIBRARY_PATH: join(sibling, 'lib'),
+    });
+    await waitForChildOutput(child, 'ready');
+    child.stdout?.destroy();
+    await stopPrivatePostgres(privatePostgresSession(root, data), {
+      termTimeoutMs: 150,
+      quitTimeoutMs: 150,
+    });
+    assert.equal(existsSync(root), false, 'a sibling-prefix process does not block teardown');
+  }
+);
+
+function stubPostgresArchive(extraEntries = []) {
+  return fakePostgresArchive(
+    {
+      initdb: '#!/bin/sh\nset -eu\nmkdir -m 700 "$2"\n: > "$2/postgresql.conf"\n',
+      pgCtl: '#!/bin/sh\nexit 0\n',
+    },
+    extraEntries
+  );
+}
+
+test(
+  'startPrivatePostgres recreates the relative native library symlinks',
+  platformTestOptions,
+  async t => {
+    const rootBase = mkdtempSync(join(tmpdir(), 'private-postgres-symlinks-'));
+    t.after(() => rmSync(rootBase, { recursive: true, force: true }));
+    const archive = stubPostgresArchive();
+    const expectedIntegrity = `sha512-${createHash('sha512').update(archive).digest('base64')}`;
+    const session = await startPrivatePostgres({
+      port: 0,
+      rootBase,
+      log: () => {},
+      fetchArchive: async () => archive,
+      expectedIntegrity,
+    });
+    try {
+      const libDir = join(session.dir, 'native', 'lib');
+      const links = [
+        ['libecpg.so', 'libecpg.so.6.17'],
+        ['libecpg.so.6', 'libecpg.so.6.17'],
+        ['libecpg_compat.so', 'libecpg_compat.so.3.17'],
+        ['libecpg_compat.so.3', 'libecpg_compat.so.3.17'],
+        ['libicudata.so', 'libicudata.so.60.2'],
+        ['libicudata.so.60', 'libicudata.so.60.2'],
+        ['libicui18n.so', 'libicui18n.so.60.2'],
+        ['libicui18n.so.60', 'libicui18n.so.60.2'],
+        ['libicuuc.so', 'libicuuc.so.60.2'],
+        ['libicuuc.so.60', 'libicuuc.so.60.2'],
+        ['libpgtypes.so', 'libpgtypes.so.3.17'],
+        ['libpgtypes.so.3', 'libpgtypes.so.3.17'],
+        ['libpq.so', 'libpq.so.5.17'],
+        ['libpq.so.5', 'libpq.so.5.17'],
+      ];
+      for (const [link, target] of links) {
+        const linkPath = join(libDir, link);
+        assert.equal(
+          lstatSync(linkPath).isSymbolicLink(),
+          true,
+          `${link} is recreated as a symlink`
+        );
+        assert.equal(readlinkSync(linkPath), target, `${link} points at the relative target`);
+      }
+      const libEntries = readdirSync(libDir).sort();
+      assert.deepEqual(libEntries, [
+        'libecpg.so',
+        'libecpg.so.6',
+        'libecpg.so.6.17',
+        'libecpg_compat.so',
+        'libecpg_compat.so.3',
+        'libecpg_compat.so.3.17',
+        'libicudata.so',
+        'libicudata.so.60',
+        'libicudata.so.60.2',
+        'libicui18n.so',
+        'libicui18n.so.60',
+        'libicui18n.so.60.2',
+        'libicuuc.so',
+        'libicuuc.so.60',
+        'libicuuc.so.60.2',
+        'libpgtypes.so',
+        'libpgtypes.so.3',
+        'libpgtypes.so.3.17',
+        'libpq.so',
+        'libpq.so.5',
+        'libpq.so.5.17',
+      ]);
+    } finally {
+      await session.stop();
+    }
+  }
+);
+
+test(
+  'startPrivatePostgres ignores non-native npm archive entries and pg-symlinks.json',
+  platformTestOptions,
+  async t => {
+    const rootBase = mkdtempSync(join(tmpdir(), 'private-postgres-extra-'));
+    t.after(() => rmSync(rootBase, { recursive: true, force: true }));
+    const archive = stubPostgresArchive([
+      { name: 'package/package.json', content: '{}', mode: 0o644 },
+      { name: 'package/index.js', content: 'module.exports = {};', mode: 0o644 },
+      { name: 'package/docs/', content: '', mode: 0o755, type: '5' },
+      { name: 'package/ignored-link', content: '', mode: 0o777, type: '2' },
+      { name: 'package/native/pg-symlinks.json', content: '{}', mode: 0o644 },
+    ]);
+    const expectedIntegrity = `sha512-${createHash('sha512').update(archive).digest('base64')}`;
+    const session = await startPrivatePostgres({
+      port: 0,
+      rootBase,
+      log: () => {},
+      fetchArchive: async () => archive,
+      expectedIntegrity,
+    });
+    try {
+      const sessionEntries = readdirSync(session.dir);
+      for (const ignored of ['package.json', 'index.js', 'docs', 'ignored-link']) {
+        assert.equal(
+          sessionEntries.includes(ignored),
+          false,
+          `non-native entry ${ignored} is not extracted`
+        );
+        assert.equal(existsSync(join(session.dir, ignored)), false);
+      }
+      assert.equal(
+        existsSync(join(session.dir, 'native', 'pg-symlinks.json')),
+        false,
+        'the link manifest is not extracted'
+      );
+      assert.equal(
+        lstatSync(join(session.dir, 'native', 'bin', 'postgres')).isFile(),
+        true,
+        'the native payload is still extracted'
+      );
+    } finally {
+      await session.stop();
+    }
+  }
+);
 
 test('the STS db-lease job runs psql through the already-pulled Postgres image', () => {
   const job = ciJobs['sts-db-lease-postgres'];
@@ -2125,6 +6009,11 @@ const wiringInstall =
   'pnpm install --frozen-lockfile --ignore-scripts --filter cloudflare-usage-ingest --filter @kilocode/env-config --filter kilocode-monorepo';
 
 test('the ci-wiring job installs its closure in one pass', () => {
+  assert.equal(
+    ciJobs['ci-wiring']['runs-on'],
+    "${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}",
+    'ci-wiring stays on the vendor runner until its memory use is measured'
+  );
   const steps = ciJobs['ci-wiring'].steps;
   const installs = steps.filter(step => /^pnpm\b.*\binstall\b/.test(step.run ?? ''));
   assert.deepEqual(
@@ -2148,10 +6037,11 @@ test('the ci-wiring job installs its closure in one pass', () => {
 // of that job, so the job installs the app closure too. When a measurement moves
 // a job below the bar, name it here; a step that starts importing another
 // workspace widens its job's filter, and no job restores the full install to
-// hide an undeclared import. Dependency postinstalls stay enabled across these
-// jobs.
+// hide an undeclared import. Install scripts are skipped across these jobs:
+// none of them reads a script product, and the native artefacts two of the
+// app's postinstalls download serve only the native build.
 const appClosureInstall =
-  "pnpm install --frozen-lockfile --filter 'kilo-app...' --filter kilocode-monorepo";
+  "pnpm install --frozen-lockfile --ignore-scripts --filter 'kilo-app...' --filter kilocode-monorepo";
 
 test('the kilo-app CI consumers install the app closure', () => {
   // The producer jobs install their own build closure, and the catalog audit
@@ -2191,11 +6081,110 @@ test('the kilo-app CI consumers install the app closure', () => {
   );
 });
 
-// The extension's unit suite runs in extension-ci.yml for a pull request and a
-// main push, and that workflow has no merge_queue trigger: the ci.yml row is the
-// merge-queue gate, and it installs and tests nothing on the events the other
-// workflow covers. The row stays in the matrix either way, so the check still
-// reports and the required `test` passes while its steps are skipped.
+// The mobile app's install-time native downloads are needed only when a job
+// builds or prebuilds a native application. The Linux lint, typecheck, unused
+// export and unit-test jobs read JavaScript and sources only, so their
+// installs skip every lifecycle script: no step in them reads a script
+// product. Native builds and release jobs keep the downloads, and no job
+// needs the upstream per-package skip variables any more.
+test('the Linux mobile checks install without scripts, so no native asset downloads', () => {
+  const skipJobs = ['mobile-typecheck', 'mobile-lint', 'check-unused', 'mobile-test'];
+  const expectedEnv = {
+    RNLLAMA_SKIP_POSTINSTALL: undefined,
+    ENRICHED_MARKDOWN_ENABLE_CODE_HIGHLIGHT: undefined,
+    ENRICHED_MARKDOWN_ENABLE_MATH: undefined,
+  };
+
+  for (const name of skipJobs) {
+    const install = kiloAppJobs[name].steps.find(step => step.name === 'Install dependencies');
+    assert.match(install.run, /--filter 'kilo-app\.\.\.'/, `${name} installs the mobile closure`);
+    assert.match(install.run, /--ignore-scripts/, `${name} skips install scripts`);
+    for (const key of Object.keys(expectedEnv)) {
+      assert.equal(kiloAppJobs[name].env?.[key], undefined, `${name} does not set ${key}`);
+    }
+    assert.equal(
+      (kiloAppJobs[name].steps ?? []).some(step =>
+        Object.keys(expectedEnv).some(key => step.env && key in step.env)
+      ),
+      false,
+      `${name} does not set a skip variable on a step`
+    );
+  }
+  assert.deepEqual(
+    kiloAppJobs['mobile-test'].strategy.matrix.shard,
+    [1, 2, 3, 4, 5, 6],
+    'all six shards share the job install'
+  );
+
+  // No workflow sets the upstream skip variables any more.
+  const workflowDirectory = new URL('../.github/workflows/', import.meta.url);
+  const allWorkflows = Object.fromEntries(
+    readdirSync(workflowDirectory)
+      .filter(file => /\.ya?ml$/.test(file))
+      .map(file => [file, loadWorkflow(readFileSync(new URL(file, workflowDirectory), 'utf8'))])
+  );
+  const assignments = [];
+  for (const [file, workflow] of Object.entries(allWorkflows)) {
+    // A workflow-level env block reaches every job of that workflow.
+    if (workflow.env && Object.keys(expectedEnv).some(key => key in workflow.env)) {
+      assignments.push(`${file}:(workflow env)`);
+    }
+    for (const [name, job] of Object.entries(workflow.jobs ?? {})) {
+      if (job.env && Object.keys(expectedEnv).some(key => key in job.env)) {
+        assignments.push(`${file}:${name}`);
+      }
+      for (const step of job.steps ?? []) {
+        if (step.env && Object.keys(expectedEnv).some(key => key in step.env)) {
+          assignments.push(`${file}:${name}:${step.name}`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(assignments, [], 'no workflow sets the upstream skip variables');
+
+  // Jobs that must keep the native downloads, or never run the hooks, do not
+  // set the skip variables.
+  const mustKeep = [
+    ['mobile-native-build.yml', 'ios', 'prebuilds and builds the iOS application'],
+    ['mobile-native-build.yml', 'android', 'prebuilds and builds the Android application'],
+    ['explorer-ios-release.yml', 'build', 'prebuilds and builds a simulator application'],
+    ['kilo-app-release.yml', 'app-workspace', 'packs the release dependency closure'],
+    ['ci.yml', 'trpc-checks', 'installs with --ignore-scripts, so no install hook runs'],
+    ['kilo-app-ci.yml', 'i18n-leftover', 'installs with --ignore-scripts, so no install hook runs'],
+    ['kilo-app-ci.yml', 'i18n-catalogs', 'installs with --ignore-scripts, so no install hook runs'],
+    ['mobile-native-build.yml', 'gate', 'installs with --ignore-scripts, so no install hook runs'],
+  ];
+  for (const [file, name, reason] of mustKeep) {
+    const job = allWorkflows[file].jobs[name];
+    assert.ok(job, `${file}:${name} must exist`);
+    for (const key of Object.keys(expectedEnv)) {
+      assert.equal(job.env?.[key], undefined, `${file}:${name} must not set ${key} (${reason})`);
+      assert.equal(
+        (job.steps ?? []).some(step => step.env && key in step.env),
+        false,
+        `${file}:${name} must not set ${key} on a step (${reason})`
+      );
+    }
+  }
+
+  // The repository switch that used to gate the skip is retired with it: the
+  // installs skip the scripts unconditionally, so no variable gates them.
+  const githubEnv = load(
+    readFileSync(new URL('../config/env/github.yaml', import.meta.url), 'utf8')
+  );
+  assert.equal(
+    githubEnv.vars.KILO_MOBILE_SKIP_NATIVE_ASSETS,
+    undefined,
+    'the retired repository switch stays out of the manifest'
+  );
+});
+
+// The extension's unit suite runs in extension-ci.yml for a pull request, main
+// push and merge queue; the ci.yml row still runs in the merge queue because
+// its required `test` context is the gate, and skips its steps on the events
+// whose extension checks are reported by extension CI. The row stays in the
+// matrix either way, so the check still reports and the required `test` passes
+// while its steps are skipped.
 test('the extension matrix row defers to extension CI outside the merge queue', () => {
   const gate = "matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group'";
   const cached = "steps.check_cache.outputs.cache-hit != 'true'";
@@ -2206,13 +6195,27 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   );
   assert.equal(
     steps.find(step => step.name === 'Run tests').if.trim(),
-    `matrix.workspace.name != 'cloudflare-sts' && matrix.workspace.name != 'cloudflare-uts' && matrix.workspace.name != 'auto-routing-benchmark' && matrix.workspace.name != 'kilo-chat' && (${gate}) && ${cached}`
+    `matrix.workspace.name != 'cloudflare-sts' && matrix.workspace.name != 'cloudflare-uts' && matrix.workspace.name != 'auto-routing-benchmark' && matrix.workspace.name != 'kilo-chat' && matrix.workspace.name != 'cloudflare-session-sync' && matrix.workspace.name != 'kilo-extension' && ${cached}`
+  );
+  assert.equal(
+    steps.find(step => step.name === 'Run kilo-extension tests').if.trim(),
+    `matrix.workspace.name == 'kilo-extension' && github.event_name == 'merge_group' && ${cached}`
+  );
+  const extensionShards = steps.find(step => step.name === 'Run kilo-extension tests');
+  assert.equal(extensionShards.env.SUITE, '${{ matrix.workspace.suite }}');
+  assert.match(
+    extensionShards.run,
+    /SHARD="\$\{SUITE#shard-\}"\s+pnpm --filter kilo-extension exec vitest run --shard="\$SHARD\/2"/
+  );
+  assert.match(
+    ciJobs.changes.steps.find(step => step.id === 'workspaces').run,
+    /elif \$n == "kilo-extension" then\s+\(\. \+ \{suite:"shard-1", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-2", runner:\$med\}\)/
   );
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
   assert.doesNotMatch(
     matrix.run,
     /--exclude apps\/extension/,
-    'the merge queue has no other extension gate, so the row stays in the matrix'
+    'the required test context on the merge queue needs this row, so it stays in the matrix'
   );
 
   const extensionCi = load(
@@ -2220,8 +6223,8 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   );
   assert.deepEqual(
     Object.keys(extensionCi.on).sort(),
-    ['pull_request', 'push'],
-    'extension CI covers the events the ci.yml row now defers on'
+    ['merge_group', 'pull_request', 'push', 'workflow_call'],
+    'extension CI covers pull requests, the merge queue and main pushes'
   );
   const verify = extensionCi.jobs.verify.steps.find(
     step => step.run === `pnpm --filter ${extension.name} verify`
@@ -2237,26 +6240,516 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   }
 });
 
+test('main pushes reuse a verified merge-queue tree in kilo-app and extension CI', () => {
+  for (const [file, jobName, workflow] of [
+    ['kilo-app-ci.yml', 'mobile-changes', 'kilo-app-ci.yml'],
+    ['extension-ci.yml', 'changes', 'extension-ci.yml'],
+  ]) {
+    const job = workflows[file].jobs[jobName];
+    const reuse = job.steps.find(step => step.id === 'main_reuse');
+    assert.ok(reuse, `${file}: ${jobName} verifies merge-queue tree reuse`);
+    assert.equal(
+      reuse.if,
+      "github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' && !inputs.force_full"
+    );
+    assert.equal(reuse.env.GH_TOKEN, '${{ github.token }}');
+    assert.equal(reuse.env.WORKFLOW_FILE, workflow);
+    assert.match(reuse.run, /node scripts\/ci\/verify-main-tree-reuse\.mjs/);
+    assert.equal(job.permissions?.actions, 'read', `${file}: the reuse API read is allowed`);
+  }
+  const mobile = workflows['kilo-app-ci.yml'].jobs['mobile-changes'];
+  assert.equal(
+    mobile.steps.some(
+      step => step.uses === 'pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320'
+    ),
+    false,
+    'mobile change detection reads manifests directly and needs no pnpm setup'
+  );
+  assert.equal(
+    mobile.steps.some(step => step.uses === './.github/actions/pnpm-store'),
+    false,
+    'mobile change detection installs nothing, so it mounts no pnpm store'
+  );
+  const extensionChanges = workflows['extension-ci.yml'].jobs.changes;
+  const extensionBase = extensionChanges.steps.find(step => step.id === 'base');
+  assert.equal(extensionBase.env.MERGE_GROUP_BASE_SHA, '${{ github.event.merge_group.base_sha }}');
+  assert.equal(extensionBase.env.MERGE_GROUP_BASE_REF, '${{ github.event.merge_group.base_ref }}');
+  assert.equal(
+    extensionChanges.steps.find(step => step.id === 'workspaces').env.BASE_SHA,
+    '${{ steps.base.outputs.base_sha }}',
+    'the extension workspace matrix reads the resolved base SHA on merge groups'
+  );
+});
+
+test('force_full runs every mobile and extension job and changes nothing when false', () => {
+  const mobileDoc = workflows['kilo-app-ci.yml'];
+  const extensionDoc = workflows['extension-ci.yml'];
+  for (const [doc, description] of [
+    [mobileDoc, 'Run the complete mobile suite without change-based narrowing'],
+    [extensionDoc, 'Run complete extension verification without change-based narrowing'],
+  ]) {
+    assert.deepEqual(doc.on.workflow_call.inputs.force_full, {
+      description,
+      required: false,
+      default: false,
+      type: 'boolean',
+    });
+  }
+  const workflowDirectory = new URL('../.github/workflows/', import.meta.url);
+  for (const file of readdirSync(workflowDirectory).filter(entry => /\.ya?ml$/.test(entry))) {
+    const doc = loadWorkflow(readFileSync(new URL(file, workflowDirectory), 'utf8'));
+    for (const job of Object.values(doc.jobs ?? {})) {
+      assert.equal(job.with?.force_full, undefined, 'no caller requests force_full yet');
+    }
+  }
+  const pullRequest = {
+    github: {
+      workflow: 'caller',
+      event_name: 'pull_request',
+      event: { pull_request: { number: 7 } },
+      run_id: 42,
+    },
+  };
+  for (const [doc, prefix] of [
+    [mobileDoc, 'mobile-full-'],
+    [extensionDoc, 'extension-full-'],
+  ]) {
+    assert.equal(renderGha(doc.concurrency.group, pullRequest), 'caller-7');
+    assert.equal(evaluateTemplate(doc.concurrency['cancel-in-progress'], pullRequest), true);
+    const forced = { ...pullRequest, inputs: { force_full: true } };
+    assert.equal(renderGha(doc.concurrency.group, forced), `${prefix}caller-42`);
+    assert.equal(evaluateTemplate(doc.concurrency['cancel-in-progress'], forced), false);
+  }
+  const ciDoc = workflows['ci.yml'];
+  for (const eventName of ['push', 'merge_group', 'pull_request']) {
+    const context = {
+      github: {
+        workflow: 'CI',
+        event_name: eventName,
+        event: { pull_request: { number: 7 } },
+        run_id: 42,
+      },
+    };
+    const suffix = eventName === 'pull_request' ? '7' : '42';
+    for (const doc of [mobileDoc, extensionDoc]) {
+      assert.equal(
+        renderGha(doc.concurrency.group, context),
+        `CI-${suffix}`,
+        `unforced group is today's string on ${eventName}`
+      );
+      assert.equal(
+        renderGha(doc.concurrency.group, { ...context, inputs: { force_full: false } }),
+        `CI-${suffix}`,
+        `explicitly false group is today's string on ${eventName}`
+      );
+    }
+    const forcedContext = { ...context, inputs: { force_full: true } };
+    const groups = [
+      renderGha(ciDoc.concurrency.group, context),
+      renderGha(mobileDoc.concurrency.group, forcedContext),
+      renderGha(extensionDoc.concurrency.group, forcedContext),
+    ];
+    assert.deepEqual(
+      groups,
+      [`CI-${suffix}`, 'mobile-full-CI-42', 'extension-full-CI-42'],
+      `forced groups are caller-qualified per workflow on ${eventName}`
+    );
+    assert.equal(new Set(groups).size, 3, `no concurrency collision on ${eventName}`);
+  }
+  const pushMain = {
+    github: {
+      event_name: 'push',
+      ref: 'refs/heads/main',
+      repository: 'Kilo-Org/cloud',
+      event: { pull_request: { number: 7 } },
+    },
+  };
+  for (const [doc, jobName] of [
+    [mobileDoc, 'mobile-changes'],
+    [extensionDoc, 'changes'],
+  ]) {
+    const reuse = doc.jobs[jobName].steps.find(step => step.id === 'main_reuse');
+    assert.equal(evaluateStepCondition(reuse.if, pushMain), true);
+    assert.equal(
+      evaluateStepCondition(reuse.if, { ...pushMain, inputs: { force_full: false } }),
+      true
+    );
+    assert.equal(
+      evaluateStepCondition(reuse.if, { ...pushMain, inputs: { force_full: true } }),
+      false
+    );
+  }
+  const forcedMobile = {
+    inputs: { force_full: true },
+    needs: {
+      'mobile-changes': {
+        outputs: { mobile: 'true', lint_only: 'false', trpc_only: 'false', catalogs: 'true' },
+      },
+      'prepare-trpc': { outputs: { types_changed: 'false' } },
+    },
+  };
+  for (const [name, job] of Object.entries(mobileDoc.jobs)) {
+    assert.equal(
+      evaluateStepCondition(job.if, forcedMobile),
+      true,
+      `mobile job ${name} runs under force_full`
+    );
+  }
+  const extensionChanges = extensionDoc.jobs.changes;
+  const emptyDetection = {
+    github: { event_name: 'push' },
+    steps: {
+      filter: { outputs: { extension: 'false', extension_e2e: 'false' } },
+      workspaces: { outputs: { extension: 'false' } },
+      cloud_agent_sdk_runtime: { outputs: { runtime: 'false' } },
+      base: { outputs: { base_sha: 'a'.repeat(40) } },
+    },
+  };
+  assert.equal(evaluateTemplate(extensionChanges.outputs.extension, emptyDetection), false);
+  assert.equal(evaluateTemplate(extensionChanges.outputs.extension_e2e, emptyDetection), false);
+  const forcedDetection = { ...emptyDetection, inputs: { force_full: true } };
+  assert.equal(evaluateTemplate(extensionChanges.outputs.extension, forcedDetection), true);
+  assert.equal(evaluateTemplate(extensionChanges.outputs.extension_e2e, forcedDetection), true);
+  const forcedExtension = {
+    inputs: { force_full: true },
+    needs: { changes: { outputs: { extension: 'true', extension_e2e: 'true' } } },
+  };
+  for (const [name, job] of Object.entries(extensionDoc.jobs)) {
+    assert.equal(
+      evaluateStepCondition(job.if, forcedExtension),
+      true,
+      `extension job ${name} runs under force_full`
+    );
+  }
+  const catalogs = mobileDoc.jobs['i18n-catalogs'];
+  for (const catalogsOut of ['true', 'false']) {
+    for (const mobileOut of ['true', 'false']) {
+      for (const trpcOnly of ['true', 'false']) {
+        const context = {
+          inputs: { force_full: false },
+          needs: {
+            'mobile-changes': {
+              outputs: { catalogs: catalogsOut, mobile: mobileOut, trpc_only: trpcOnly },
+            },
+          },
+        };
+        assert.equal(
+          evaluateStepCondition(catalogs.if, context),
+          catalogsOut === 'true' && (mobileOut !== 'true' || trpcOnly === 'true'),
+          `i18n-catalogs is unchanged without force_full for ${catalogsOut}/${mobileOut}/${trpcOnly}`
+        );
+      }
+    }
+  }
+  const selectionVars = { vars: { BLACKSMITH_TEST_SELECTION: '1' } };
+  assert.equal(
+    evaluateTemplate(mobileDoc.jobs['mobile-test'].env.BLACKSMITH_TEST_SELECTION, {
+      ...selectionVars,
+      ...pullRequest,
+      vars: { BLACKSMITH_TEST_SELECTION: '1' },
+      inputs: { force_full: true },
+    }),
+    '0'
+  );
+  const verifyStep = extensionDoc.jobs.verify.steps.find(step =>
+    step.run?.includes('kilo-extension verify')
+  );
+  assert.equal(
+    evaluateTemplate(verifyStep.env.BLACKSMITH_TEST_SELECTION, {
+      vars: { BLACKSMITH_TEST_SELECTION: '1' },
+      inputs: { force_full: true },
+    }),
+    '0'
+  );
+  assert.equal(
+    evaluateTemplate(verifyStep.env.BLACKSMITH_TEST_SELECTION, {
+      vars: { BLACKSMITH_TEST_SELECTION: '1' },
+    }),
+    '1'
+  );
+  assert.deepEqual(mobileDoc.jobs['mobile-test'].strategy.matrix.shard, [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(extensionDoc.jobs['e2e-chrome-shard'].strategy.matrix.shard, [1, 2, 3, 4]);
+});
+
+const isInfraStep = step =>
+  step.name === 'Fast warm checkout' ||
+  (step.uses ?? '').includes('checkout@') ||
+  (step.uses ?? '').startsWith('actions/setup-node@') ||
+  (step.uses ?? '').startsWith('pnpm/action-setup@') ||
+  step.uses === './.github/actions/pnpm-store';
+
+test('force_full skips every extension detection step and keeps false-case conditions', () => {
+  const steps = workflows['extension-ci.yml'].jobs.changes.steps;
+  const detection = steps.filter(step => !isInfraStep(step));
+  assert.deepEqual(
+    detection.map(step => step.id ?? step.name),
+    [
+      'main_reuse',
+      'base',
+      'filter_resources',
+      'filter_resources_retry',
+      'resources_base',
+      'Install root dependencies',
+      'filter',
+      'cloud_agent_sdk_runtime',
+      'workspaces',
+    ],
+    'every non-infrastructure step of the changes job is enumerated as detection'
+  );
+  const notReused = c => c.reused !== 'true';
+  const original = {
+    main_reuse: c => c.event === 'push',
+    base: notReused,
+    filter_resources: notReused,
+    filter_resources_retry: c => c.outcome === 'failure',
+    resources_base: notReused,
+    'Install root dependencies': c =>
+      notReused(c) &&
+      (c.resources === 'true' || c.retryResources === 'true' || c.manifests === 'true'),
+    filter: notReused,
+    cloud_agent_sdk_runtime: c => notReused(c) && c.e2e !== 'true',
+    workspaces: notReused,
+  };
+  for (const event of ['pull_request', 'merge_group', 'push']) {
+    for (const reused of ['true', 'false', '']) {
+      for (const outcome of ['failure', 'success']) {
+        for (const resources of ['true', 'false']) {
+          for (const manifests of ['true', 'false']) {
+            for (const e2e of ['true', 'false']) {
+              const combo = {
+                event,
+                reused,
+                outcome,
+                resources,
+                retryResources: resources,
+                manifests,
+                e2e,
+              };
+              const context = inputs => ({
+                ...(inputs ? { inputs } : {}),
+                github: {
+                  event_name: event,
+                  ref: 'refs/heads/main',
+                  repository: 'Kilo-Org/cloud',
+                },
+                steps: {
+                  main_reuse: { outputs: { reused } },
+                  filter_resources: { outcome, outputs: { resources } },
+                  filter_resources_retry: { outputs: { resources } },
+                  resources_base: { outputs: { manifests } },
+                  filter: { outputs: { extension_e2e: e2e } },
+                },
+              });
+              for (const step of detection) {
+                const key = step.id ?? step.name;
+                const label = `${key} on ${event} ${JSON.stringify({ reused, outcome, resources, manifests, e2e })}`;
+                assert.equal(
+                  evaluateStepCondition(step.if, context()),
+                  original[key](combo),
+                  `absent: ${label}`
+                );
+                assert.equal(
+                  evaluateStepCondition(step.if, context({ force_full: false })),
+                  original[key](combo),
+                  `false: ${label}`
+                );
+                assert.equal(
+                  evaluateStepCondition(step.if, context({ force_full: true })),
+                  false,
+                  `forced: ${label}`
+                );
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+});
+
+test('force_full leaves only infrastructure before the mobile force block', () => {
+  const steps = workflows['kilo-app-ci.yml'].jobs['mobile-changes'].steps;
+  assert.deepEqual(
+    steps.map(step => step.id ?? step.name ?? step.uses),
+    [
+      'Fast warm checkout',
+      'useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8',
+      'Setup Node',
+      'main_reuse',
+      'detect',
+    ],
+    'every mobile-changes step is enumerated'
+  );
+  for (const step of steps) {
+    if (step.id === 'detect') continue;
+    if (isInfraStep(step)) continue;
+    assert.equal(step.id, 'main_reuse');
+    assert.equal(
+      evaluateStepCondition(step.if, {
+        inputs: { force_full: true },
+        github: { event_name: 'push', ref: 'refs/heads/main', repository: 'Kilo-Org/cloud' },
+      }),
+      false,
+      'the only non-infrastructure step before detect is skipped under force_full'
+    );
+  }
+  const detect = steps.find(step => step.id === 'detect');
+  const forceAt = detect.run.indexOf('FORCE_FULL');
+  assert.ok(forceAt >= 0 && forceAt < detect.run.indexOf('MAIN_REUSED'));
+  assert.ok(forceAt < detect.run.indexOf('git '), 'the force block precedes any git work');
+  assert.ok(forceAt < detect.run.indexOf('node scripts'), 'the force block precedes any node work');
+});
+
+test('merge-gating jobs with no Docker, service or sudo need do not use a plain vendor runner', () => {
+  // A job in the required `test` fan-in that runs only on a plain vendor
+  // label makes the merge queue wait on the vendor's pickup queue. Jobs
+  // that cannot run in an own-pool container (no Docker, no sudo, no
+  // service containers, no toolchain the vendor image alone ships) stay
+  // on the vendor and are named here with the reason; every other fan-in
+  // job must select an own pool for trusted events. `uts-postgres` is not
+  // plain: its non-migration-gate rows already select the warm pool.
+  // `vercel-firewall-rules` has no runs-on: it calls a reusable workflow
+  // pinned to `@main`.
+  const vendorOnly = {
+    'browser-acl': 'check-browser-acl.sh runs Postgres with docker run (pgvector/pgvector:pg18)',
+    'ci-wiring':
+      'its suites exceeded the fast lane memory limit on the merge pool; to be moved after a memory measurement',
+    'mobile-diagram-host':
+      'Playwright Chromium system libraries can require apt through playwright install-deps, which needs sudo',
+    'mobile-ssh-rust':
+      'needs the Rust toolchain (rustup), which the organisation runner image does not ship',
+    'mobile-ssh-rust-integration': 'builds and runs Docker SSH fixture containers',
+    'sts-db-lease-postgres': 'uses GitHub service containers for Postgres 15 and 17',
+    'vercel-firewall-rules':
+      'reusable workflow pinned to @main so a PR branch cannot modify the OIDC-holding verifier',
+  };
+  // A memory exception names a job whose own steps carry no vendor-capability
+  // signal: its suites do not fit the small own-pool lane. It stays strict:
+  // the job must be named here and its reason must name memory.
+  const memoryVendorOnly = new Set(['ci-wiring']);
+  const plainVendor = [];
+  for (const id of ciJobs.test.needs) {
+    const job = ciJobs[id];
+    assert.ok(job, `test needs ${id}`);
+    if (job.uses) {
+      assert.ok(vendorOnly[id], `${id} is a reusable-workflow job named in the allow-list`);
+      continue;
+    }
+    const runsOn = String(job['runs-on'] ?? '');
+    const stepText = (job.steps ?? [])
+      .map(step => {
+        const run = String(step.run ?? '');
+        // A step that only invokes a repository script carries its Docker
+        // need in that script, so read the script it names.
+        const script = run.match(/(?:^|\s)(?:bash|sh)\s+([\w./-]+\.sh)\b/)?.[1];
+        if (!script) return run;
+        const url = new URL(`../${script}`, import.meta.url);
+        return existsSync(url) ? `${run}\n${readFileSync(url, 'utf8')}` : run;
+      })
+      .join('\n');
+    const needsVendorCapability =
+      job.services !== undefined || /\bdocker\b|\bsudo\b|install-deps|\brustup\b/.test(stepText);
+    if (/KWF_(PR_)?(FAST|WARM)_RUNNER_LABEL/.test(runsOn)) {
+      assert.ok(!vendorOnly[id], `${id} selects an own pool and leaves the allow-list`);
+      continue;
+    }
+    plainVendor.push(id);
+    assert.ok(
+      typeof vendorOnly[id] === 'string' && vendorOnly[id].length > 0,
+      `${id} uses a plain vendor runner; move it to an own pool or allow-list it with a reason`
+    );
+    assert.ok(
+      needsVendorCapability || (memoryVendorOnly.has(id) && /memory/.test(vendorOnly[id])),
+      `${id} is allow-listed as vendor-only but no step needs Docker, a service, sudo or a vendor-only toolchain, and it carries no memory exception`
+    );
+  }
+  assert.deepEqual(
+    plainVendor.sort(),
+    Object.keys(vendorOnly)
+      .filter(id => !ciJobs[id].uses)
+      .sort(),
+    'the vendor-only allow-list names exactly the plain-vendor fan-in jobs'
+  );
+});
+
+test('a run step before checkout does not inherit a working directory inside the repository', () => {
+  // A job-level `defaults.run.working-directory` inside the repository does
+  // not exist in the empty workspace a job starts with, so a `run` step
+  // that executes before a checkout populates the workspace (the warm
+  // checkout step itself included) fails to start at all. A checkout
+  // action step is not a `run` step and never had this failure, which is
+  // why the class appears only when a job gains the warm `run` checkout.
+  for (const [id, job] of Object.entries(ciJobs)) {
+    if (!/KWF_(PR_)?(FAST|WARM)_RUNNER_LABEL/.test(String(job['runs-on'] ?? ''))) continue;
+    const jobDefault = job.defaults?.run?.['working-directory'];
+    if (jobDefault === undefined || jobDefault === '${{ github.workspace }}') continue;
+    const steps = job.steps ?? [];
+    const populates = step =>
+      step.name === 'Fast warm checkout' || /checkout@/.test(String(step.uses ?? ''));
+    steps.forEach((step, index) => {
+      if (!step.run || steps.slice(0, index).some(populates)) return;
+      assert.equal(
+        step['working-directory'],
+        '${{ github.workspace }}',
+        `${id} step ${index} (${step.name ?? 'unnamed'}) runs before checkout and must not ` +
+          `inherit the job default working directory ${jobDefault}`
+      );
+    });
+  }
+});
+
+test('mobile-ssh-rust runs on the large runner and caches its cargo target tree', () => {
+  const job = ciJobs['mobile-ssh-rust'];
+  assert.equal(job['runs-on'], "${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}");
+  const targetCache = job.steps.find(
+    step =>
+      String(step.uses).startsWith('actions/cache@') &&
+      step.with?.path === 'apps/mobile/modules/kilo-ssh/rust/target'
+  );
+  assert.ok(targetCache, 'the Rust clippy and test builds share a cached target tree');
+  assert.match(targetCache.with.key, /cargo-target-/);
+  assert.equal(
+    targetCache.with['restore-keys'].trim(),
+    '${{ runner.os }}-${{ runner.arch }}-cargo-target-'
+  );
+});
+
+test('the typecheck script caps the native compiler threads per workspace', () => {
+  const source = readFileSync(rootScript, 'utf8');
+  assert.match(source, /export GOMAXPROCS=2/, 'tsgo must not spawn a thread per host CPU');
+  assert.match(
+    source,
+    /--workspace-concurrency=4/,
+    'four workspace compilers fit an 8-vCPU runner'
+  );
+  assert.doesNotMatch(source, /--workspace-concurrency=8/);
+});
+
 test('the STS suite partitions are in the required test fan-in', () => {
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
-  // One row per mint file and two shards of the rest: every partition is a matrix row, so the
-  // parallel rows replace the single mint row that took about as long as all the others together.
+  // The four mint files run in one row, the rest of the Workers suite runs in
+  // twelve shards and the node suite in two shards.
   const suites = [
-    'mint-core',
-    'mint-policy',
-    'mint-ci',
-    'mint-refusals',
+    'mint',
     'rest-1',
     'rest-2',
     'rest-3',
     'rest-4',
+    'rest-5',
+    'rest-6',
+    'rest-7',
+    'rest-8',
+    'rest-9',
+    'rest-10',
+    'rest-11',
+    'rest-12',
     'node-1',
     'node-2',
   ];
   for (const suite of suites) {
     assert.match(matrix.run, new RegExp(`suite:"${suite}"`));
   }
-  assert.doesNotMatch(matrix.run, /suite:"mint"/, 'the single mint partition must be gone');
+  assert.doesNotMatch(matrix.run, /suite:"mint-/, 'the per-file mint partitions are gone');
   const workspace = ciJobs['workspace-tests'];
   assert.deepEqual(workspace.strategy.matrix, {
     workspace: '${{ fromJson(needs.changes.outputs.workspace_matrix) }}',
@@ -2271,23 +6764,23 @@ test('the STS suite partitions are in the required test fan-in', () => {
   const mint = workspace.steps.find(step => step.name === 'Run STS mint tests');
   assert.equal(
     mint?.if,
-    "matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'mint-') && steps.check_cache.outputs.cache-hit != 'true'"
+    "matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == 'mint' && steps.check_cache.outputs.cache-hit != 'true'"
   );
-  assert.equal(mint?.env.SUITE, '${{ matrix.workspace.suite }}');
-  assert.equal(mint?.run, `${workerTest} "test/worker/$SUITE.test.ts"`);
+  assert.equal(mint?.env, undefined);
+  assert.equal(
+    mint?.run,
+    `${workerTest} "test/worker/mint-core.test.ts" "test/worker/mint-policy.test.ts" "test/worker/mint-ci.test.ts" "test/worker/mint-refusals.test.ts"`
+  );
 
   const rest = workspace.steps.find(step => step.name === 'Run remaining STS tests');
   assert.equal(
     rest?.if,
     "matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'rest-') && steps.check_cache.outputs.cache-hit != 'true'"
   );
-  assert.equal(
-    rest?.env.SHARD,
-    "${{ matrix.workspace.suite == 'rest-1' && '1' || matrix.workspace.suite == 'rest-2' && '2' || matrix.workspace.suite == 'rest-3' && '3' || '4' }}"
-  );
-  assert.equal(
-    rest?.run.trim(),
-    `${workerTest} --exclude 'test/worker/mint-*.test.ts' --shard="$SHARD/4"`
+  assert.equal(rest?.env.SUITE, '${{ matrix.workspace.suite }}');
+  assert.match(
+    rest?.run,
+    /SHARD="\$\{SUITE#rest-\}"\s+pnpm --filter cloudflare-sts run test:workers --exclude 'test\/worker\/mint-\*\.test\.ts' --shard="\$SHARD\/12"/
   );
 
   const node = workspace.steps.find(step => step.name === 'Run STS repo and runtime tests');
@@ -2295,28 +6788,75 @@ test('the STS suite partitions are in the required test fan-in', () => {
     node?.if,
     "matrix.workspace.name == 'cloudflare-sts' && startsWith(matrix.workspace.suite, 'node-') && steps.check_cache.outputs.cache-hit != 'true'"
   );
-  assert.equal(node?.env.SHARD, "${{ matrix.workspace.suite == 'node-1' && '1' || '2' }}");
-  assert.equal(node?.run, 'pnpm --filter cloudflare-sts run test:node --shard="$SHARD/2"');
+  assert.equal(node?.env.SUITE, '${{ matrix.workspace.suite }}');
+  assert.match(
+    node?.run,
+    /SHARD="\$\{SUITE#node-\}"\s+pnpm --filter cloudflare-sts run test:node --shard="\$SHARD\/2"/
+  );
 });
 
-test('the kilo-chat suite runs two Vitest shards', () => {
+test('the UTS suite partitions are in the required test fan-in', () => {
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
+  const suites = [
+    'shard-1',
+    'shard-2',
+    'shard-3',
+    'shard-4',
+    'shard-5',
+    'shard-6',
+    'shard-7',
+    'shard-8',
+    'shard-9',
+    'shard-10',
+    'shard-11',
+    'shard-12',
+    'repo-script',
+  ];
+  for (const suite of suites) {
+    assert.match(matrix.run, new RegExp(`suite:"${suite}"`));
+  }
+  const workspace = ciJobs['workspace-tests'];
+  const uts = workspace.steps.find(step => step.name === 'Run UTS Worker test shards');
+  assert.equal(
+    uts?.if,
+    "matrix.workspace.name == 'cloudflare-uts' && startsWith(matrix.workspace.suite, 'shard-') && steps.check_cache.outputs.cache-hit != 'true'"
+  );
+  assert.equal(uts?.env.SUITE, '${{ matrix.workspace.suite }}');
+  assert.match(
+    uts?.run,
+    /SHARD="\$\{SUITE#shard-\}"\s+pnpm --filter cloudflare-uts run test:workers --shard="\$SHARD\/12"/
+  );
+});
+
+test('the workspace matrix narrows STS and UTS to the repository suites for Worker config changes', () => {
+  const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
+  assert.match(matrix.run, /--argjson affected "\$AFFECTED"/);
+  assert.match(matrix.run, /index\("services\/sts"\)\) == null\)/);
+  assert.match(matrix.run, /index\("services\/uts"\)\) == null\)/);
   assert.match(
     matrix.run,
-    /elif \$n == "kilo-chat" then\s*\(\. \+ \{suite:"shard-1", runner:\$large\}\),\s*\(\. \+ \{suite:"shard-2", runner:\$large\}\)/
+    /test_only_files \/\/ \[\]\) \| map\(select\(startswith\("services\/sts\/test\/repo\/"\)\)\) \| length\) > 0\)\s+then \(\.suite \| startswith\("node-"\)\)/
   );
+  assert.match(
+    matrix.run,
+    /test_only_files \/\/ \[\]\) \| map\(select\(startswith\("services\/uts\/test\/repo\/"\)\)\) \| length\) > 0\)\s+then \.suite == "repo-script"/
+  );
+});
+
+test('the kilo-chat suite fans out across three Vitest shards', () => {
+  const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
+  assert.match(matrix.run, /elif \$n == "kilo-chat" then/);
   const workspace = ciJobs['workspace-tests'];
-  const shards = workspace.steps.find(step => step.name === 'Run kilo-chat test shards');
+  const run = workspace.steps.find(step => step.name === 'Run kilo-chat tests');
   assert.equal(
-    shards?.if,
+    run?.if,
     "matrix.workspace.name == 'kilo-chat' && startsWith(matrix.workspace.suite, 'shard-') && steps.check_cache.outputs.cache-hit != 'true'"
   );
-  assert.equal(shards?.env.SHARD, "${{ matrix.workspace.suite == 'shard-2' && '2' || '1' }}");
-  assert.equal(shards?.run, 'pnpm --filter kilo-chat run test --shard="$SHARD/2"');
-  const manifest = JSON.parse(
-    readFileSync(new URL('../services/kilo-chat/package.json', import.meta.url), 'utf8')
+  assert.equal(run?.env.SUITE, '${{ matrix.workspace.suite }}');
+  assert.match(
+    run?.run,
+    /SHARD="\$\{SUITE#shard-\}"\s+pnpm --filter kilo-chat exec vitest run --shard="\$SHARD\/3"/
   );
-  assert.equal(manifest.scripts.test, 'vitest');
 });
 
 test('the local checks restore and save a content-addressed check cache', () => {
@@ -2324,6 +6864,8 @@ test('the local checks restore and save a content-addressed check cache', () => 
     ['workspace-tests', 'test'],
     ['typecheck-groups', 'typecheck'],
     ['lint-groups', 'lint'],
+    ['build', 'build'],
+    ['build-ai-gateway', 'build'],
   ];
   const restoreUse = 'actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7';
   const saveUse = 'actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7';
@@ -2352,6 +6894,19 @@ test('the local checks restore and save a content-addressed check cache', () => 
       assert.equal(key.env.CHECK_TARGET, '${{ matrix.group }}');
       assert.match(key.run, /--shard full/);
       assert.match(key.run, /--shard partial --dirs/);
+    } else if (name === 'build') {
+      assert.equal(key.env.CHECK_TARGET, 'apps/web');
+    } else if (name === 'build-ai-gateway') {
+      assert.equal(key.env.CHECK_TARGET, 'apps/ai-gateway');
+    }
+    if (name === 'build' || name === 'build-ai-gateway') {
+      const setupNode = steps.find(step => String(step.uses).startsWith('actions/setup-node@'));
+      assert.ok(setupNode, `${name} sets up Node`);
+      assert.ok(
+        steps.indexOf(setupNode) < steps.indexOf(key),
+        `${name} sets up Node before computing the check cache key`
+      );
+      assert.equal(setupNode.if, undefined, `${name} always sets up Node for the key step`);
     }
     const restore = steps.find(step => step.id === 'check_cache');
     assert.equal(restore.uses, restoreUse, `${name} restores the check cache`);
@@ -2359,7 +6914,9 @@ test('the local checks restore and save a content-addressed check cache', () => 
     assert.equal(restore.with.path, markerPath);
     assert.equal(restore.with.key, keyExpr);
     assert.equal(restore.with['restore-keys'], undefined, `${name} restores the exact key only`);
-    const install = steps.find(step => /^pnpm install --frozen-lockfile\b/.test(step.run ?? ''));
+    const install = steps.find(step =>
+      /(?:^|\n)\s*pnpm install --frozen-lockfile\b/.test(step.run ?? '')
+    );
     assert.ok(install, `${name} installs dependencies`);
     assert.ok((install.if ?? '').includes(miss), `${name} install is gated on a cache miss`);
     assert.ok(
@@ -2375,6 +6932,8 @@ test('the local checks restore and save a content-addressed check cache', () => 
         'Run web tests',
         'Test AWS templates',
         'Run STS mint tests',
+        'Build application',
+        'Build ai-gateway',
       ].includes(step.name)
     );
     assert.ok(checkRuns.length > 0, `${name} has check steps`);
@@ -2446,6 +7005,839 @@ test('trpc-checks restores and saves both check cache entries independently', ()
   }
 });
 
+test('warm check hits transfer no dependency store', () => {
+  const hits = {
+    check_key: { outputs: { cacheable: 'true', key: 'hit' } },
+    check_cache: { outputs: { 'cache-hit': 'true' } },
+  };
+  for (const [name, context] of [
+    [
+      'workspace-tests',
+      ciJobContext({
+        runner: 'kwf-spot-7',
+        event: 'pull_request',
+        workspace: { name: 'cloudflare-sts', suite: 'mint' },
+        steps: hits,
+      }),
+    ],
+    [
+      'typecheck-groups',
+      ciJobContext({
+        runner: 'kwf-spot-7',
+        event: 'pull_request',
+        group: 'packages',
+        steps: hits,
+      }),
+    ],
+    [
+      'lint-groups',
+      ciJobContext({
+        runner: 'kwf-spot-7',
+        event: 'pull_request',
+        group: 'packages',
+        steps: hits,
+      }),
+    ],
+    [
+      'trpc-checks',
+      ciJobContext({
+        runner: 'kwf-spot-7',
+        event: 'pull_request',
+        needsChanges: { typecheck_groups: '["trpc"]', lint_groups: '["trpc"]' },
+        steps: {
+          typecheck_key: { outputs: { cacheable: 'true', key: 'tc-hit' } },
+          lint_key: { outputs: { cacheable: 'true', key: 'lint-hit' } },
+          typecheck_cache: { outputs: { 'cache-hit': 'true' } },
+          lint_cache: { outputs: { 'cache-hit': 'true' } },
+          plan: { outputs: { typecheck: 'false', lint: 'false', any: 'false' } },
+        },
+      }),
+    ],
+  ]) {
+    const job = ciJobs[name];
+    assert.equal(
+      pnpmStoreMounts(job, context).length,
+      0,
+      `${name} transfers no dependency store on a warm check hit`
+    );
+    assert.equal(
+      dependencyInstalls(job, context).length,
+      0,
+      `${name} installs nothing on a warm check hit`
+    );
+    assert.equal(pnpmActionSetups(job, context).length, 0, `${name} sets up pnpm only to install`);
+  }
+});
+
+test('warm check misses retain install and check', () => {
+  for (const cacheHit of ['', 'false']) {
+    for (const [name, context, checkName] of [
+      [
+        'workspace-tests',
+        ciJobContext({
+          runner: 'kwf-spot-7',
+          event: 'pull_request',
+          workspace: { name: 'cloudflare-sts', suite: 'mint' },
+          steps: {
+            check_key: { outputs: { cacheable: 'true', key: 'miss' } },
+            check_cache: { outputs: { 'cache-hit': cacheHit } },
+          },
+        }),
+        'Run STS mint tests',
+      ],
+      [
+        'typecheck-groups',
+        ciJobContext({
+          runner: 'kwf-spot-7',
+          event: 'pull_request',
+          group: 'packages',
+          steps: {
+            check_key: { outputs: { cacheable: 'true', key: 'miss' } },
+            check_cache: { outputs: { 'cache-hit': cacheHit } },
+          },
+        }),
+        'Typecheck',
+      ],
+      [
+        'lint-groups',
+        ciJobContext({
+          runner: 'kwf-spot-7',
+          event: 'pull_request',
+          group: 'packages',
+          steps: {
+            check_key: { outputs: { cacheable: 'true', key: 'miss' } },
+            check_cache: { outputs: { 'cache-hit': cacheHit } },
+          },
+        }),
+        'Lint',
+      ],
+    ]) {
+      const job = ciJobs[name];
+      const mounts = pnpmStoreMounts(job, context);
+      const setups = pnpmActionSetups(job, context);
+      const installs = dependencyInstalls(job, context);
+      const check = stepNamed(job, context, checkName);
+      assert.equal(
+        mounts.length,
+        1,
+        `${name} mounts one store on cache-hit ${JSON.stringify(cacheHit)}`
+      );
+      assert.equal(
+        setups.length,
+        1,
+        `${name} sets up pnpm once on cache-hit ${JSON.stringify(cacheHit)}`
+      );
+      assert.equal(
+        installs.length,
+        1,
+        `${name} installs once on cache-hit ${JSON.stringify(cacheHit)}`
+      );
+      assert.ok(check, `${name} runs ${checkName} on cache-hit ${JSON.stringify(cacheHit)}`);
+      assert.ok(
+        mounts[0].index < setups[0].index &&
+          setups[0].index < installs[0].index &&
+          installs[0].index < check.index,
+        `${name} sets up the store before pnpm setup before install before ${checkName}`
+      );
+    }
+  }
+});
+
+test('trpc mounts only for selected misses', t => {
+  const work = mkdtempSync(join(tmpdir(), 'trpc-plan-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const output = join(work, 'github-output');
+  const trpc = ciJobs['trpc-checks'];
+  const plan = trpc.steps.find(step => step.id === 'plan');
+  assert.ok(plan, 'trpc-checks exposes the plan step');
+  const rows = [
+    {
+      label: 'neither check selected',
+      typecheckGroups: [],
+      lintGroups: [],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'typecheck selected and hit',
+      typecheckGroups: ['trpc'],
+      lintGroups: [],
+      typecheckCache: 'hit',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'typecheck selected and miss',
+      typecheckGroups: ['trpc'],
+      lintGroups: [],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'true', lint: 'false', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'typecheck selected with cache-hit false',
+      typecheckGroups: ['trpc'],
+      lintGroups: [],
+      typecheckCache: 'false',
+      lintCache: 'miss',
+      expected: { typecheck: 'true', lint: 'false', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'typecheck selected but cache-hit output missing',
+      typecheckGroups: ['trpc'],
+      lintGroups: [],
+      typecheckCache: 'missing',
+      lintCache: 'miss',
+      expected: { typecheck: 'true', lint: 'false', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'lint selected and hit',
+      typecheckGroups: [],
+      lintGroups: ['trpc'],
+      typecheckCache: 'miss',
+      lintCache: 'hit',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'lint selected and miss',
+      typecheckGroups: [],
+      lintGroups: ['trpc'],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'true', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'lint selected with cache-hit false',
+      typecheckGroups: [],
+      lintGroups: ['trpc'],
+      typecheckCache: 'miss',
+      lintCache: 'false',
+      expected: { typecheck: 'false', lint: 'true', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'lint selected but cache-hit output missing',
+      typecheckGroups: [],
+      lintGroups: ['trpc'],
+      typecheckCache: 'miss',
+      lintCache: 'missing',
+      expected: { typecheck: 'false', lint: 'true', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'both selected and hit',
+      typecheckGroups: ['trpc'],
+      lintGroups: ['trpc'],
+      typecheckCache: 'hit',
+      lintCache: 'hit',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'both selected, typecheck miss and lint hit',
+      typecheckGroups: ['trpc'],
+      lintGroups: ['trpc'],
+      typecheckCache: 'miss',
+      lintCache: 'hit',
+      expected: { typecheck: 'true', lint: 'false', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'both selected, typecheck hit and lint miss',
+      typecheckGroups: ['trpc'],
+      lintGroups: ['trpc'],
+      typecheckCache: 'hit',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'true', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'both selected and miss',
+      typecheckGroups: ['trpc'],
+      lintGroups: ['trpc'],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'true', lint: 'true', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'both selected but cache-hit outputs missing',
+      typecheckGroups: ['trpc'],
+      lintGroups: ['trpc'],
+      typecheckCache: 'missing',
+      lintCache: 'missing',
+      expected: { typecheck: 'true', lint: 'true', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'typecheck ["web","trpc"] hit',
+      typecheckGroups: ['web', 'trpc'],
+      lintGroups: [],
+      typecheckCache: 'hit',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'typecheck ["web","trpc"] miss',
+      typecheckGroups: ['web', 'trpc'],
+      lintGroups: [],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'true', lint: 'false', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'typecheck ["web","storybook","trpc","packages-1"] miss',
+      typecheckGroups: ['web', 'storybook', 'trpc', 'packages-1'],
+      lintGroups: [],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'true', lint: 'false', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'typecheck ["trpc","web"] hit',
+      typecheckGroups: ['trpc', 'web'],
+      lintGroups: [],
+      typecheckCache: 'hit',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'typecheck ["trpc","web"] miss',
+      typecheckGroups: ['trpc', 'web'],
+      lintGroups: [],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'true', lint: 'false', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'typecheck ["web"] hit',
+      typecheckGroups: ['web'],
+      lintGroups: [],
+      typecheckCache: 'hit',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'typecheck ["web"] miss',
+      typecheckGroups: ['web'],
+      lintGroups: [],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'typecheck ["web","packages-1"] hit',
+      typecheckGroups: ['web', 'packages-1'],
+      lintGroups: [],
+      typecheckCache: 'hit',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'typecheck ["web","packages-1"] miss',
+      typecheckGroups: ['web', 'packages-1'],
+      lintGroups: [],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'lint ["web","trpc"] hit',
+      typecheckGroups: [],
+      lintGroups: ['web', 'trpc'],
+      typecheckCache: 'miss',
+      lintCache: 'hit',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'lint ["web","trpc"] miss',
+      typecheckGroups: [],
+      lintGroups: ['web', 'trpc'],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'true', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'lint ["trpc","web"] hit',
+      typecheckGroups: [],
+      lintGroups: ['trpc', 'web'],
+      typecheckCache: 'miss',
+      lintCache: 'hit',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'lint ["trpc","web"] miss',
+      typecheckGroups: [],
+      lintGroups: ['trpc', 'web'],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'true', any: 'true', pnpm: 1, store: 1, install: 1 },
+    },
+    {
+      label: 'lint ["web"] hit',
+      typecheckGroups: [],
+      lintGroups: ['web'],
+      typecheckCache: 'miss',
+      lintCache: 'hit',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'lint ["web"] miss',
+      typecheckGroups: [],
+      lintGroups: ['web'],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'lint ["web","packages-1"] hit',
+      typecheckGroups: [],
+      lintGroups: ['web', 'packages-1'],
+      typecheckCache: 'miss',
+      lintCache: 'hit',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+    {
+      label: 'lint ["web","packages-1"] miss',
+      typecheckGroups: [],
+      lintGroups: ['web', 'packages-1'],
+      typecheckCache: 'miss',
+      lintCache: 'miss',
+      expected: { typecheck: 'false', lint: 'false', any: 'false', pnpm: 0, store: 0, install: 0 },
+    },
+  ];
+  const cacheStep = cache => {
+    if (cache === 'missing') return { outputs: {} };
+    if (cache === 'hit') return { outputs: { 'cache-hit': 'true' } };
+    return { outputs: { 'cache-hit': cache === 'false' ? 'false' : '' } };
+  };
+  const readOutputs = file =>
+    Object.fromEntries(
+      readFileSync(file, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map(line => {
+          const separator = line.indexOf('=');
+          return [line.slice(0, separator), line.slice(separator + 1)];
+        })
+    );
+  for (const row of rows) {
+    const context = ciJobContext({
+      runner: 'kwf-spot-7',
+      event: 'pull_request',
+      needsChanges: {
+        typecheck_groups: JSON.stringify(row.typecheckGroups),
+        lint_groups: JSON.stringify(row.lintGroups),
+      },
+      steps: {
+        typecheck_key: { outputs: { cacheable: 'true', key: 'tc' } },
+        lint_key: { outputs: { cacheable: 'true', key: 'lint' } },
+        typecheck_cache: cacheStep(row.typecheckCache),
+        lint_cache: cacheStep(row.lintCache),
+      },
+    });
+    const env = Object.fromEntries(
+      Object.entries(plan.env).map(([key, value]) => [key, renderGha(value, context)])
+    );
+    writeFileSync(output, '');
+    const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', plan.run], {
+      cwd: work,
+      encoding: 'utf8',
+      env: { ...process.env, ...env, GITHUB_OUTPUT: output },
+    });
+    assert.equal(result.status, 0, `${row.label}: ${result.stderr}`);
+    const planOutputs = readOutputs(output);
+    const stepContext = {
+      ...context,
+      steps: { ...context.steps, plan: { outputs: planOutputs } },
+    };
+    const setups = pnpmActionSetups(trpc, stepContext);
+    const mounts = pnpmStoreMounts(trpc, stepContext);
+    const installs = dependencyInstalls(trpc, stepContext);
+    assert.deepEqual(
+      {
+        typecheck: planOutputs.typecheck,
+        lint: planOutputs.lint,
+        any: planOutputs.any,
+        pnpm: setups.length,
+        store: mounts.length,
+        install: installs.length,
+      },
+      row.expected,
+      row.label
+    );
+    if (row.expected.install === 1) {
+      assert.ok(
+        setups[0].index < mounts[0].index && mounts[0].index < installs[0].index,
+        `${row.label}: trpc sets up pnpm before the store before install`
+      );
+    }
+  }
+});
+
+test('delegated extension row avoids dependency setup', () => {
+  const job = ciJobs['workspace-tests'];
+  const workspace = { name: 'kilo-extension', suite: 'shard-1' };
+  const sleepSteps = {
+    check_key: { outputs: { cacheable: 'true', key: 'ext' } },
+    check_cache: { outputs: { 'cache-hit': '' } },
+  };
+  const pullRequest = ciJobContext({
+    runner: 'kwf-spot-7',
+    event: 'pull_request',
+    workspace,
+    steps: sleepSteps,
+  });
+  assert.equal(
+    pnpmStoreMounts(job, pullRequest).length,
+    0,
+    'the delegated extension pull_request row sets up no store'
+  );
+  assert.equal(
+    dependencyInstalls(job, pullRequest).length,
+    0,
+    'the delegated extension pull_request row installs nothing'
+  );
+  assert.equal(
+    pnpmActionSetups(job, pullRequest).length,
+    0,
+    'the delegated extension pull_request row sets up no pnpm'
+  );
+
+  const mergeGroup = ciJobContext({
+    runner: 'kwf-spot-7',
+    event: 'merge_group',
+    workspace,
+    steps: sleepSteps,
+  });
+  const mounts = pnpmStoreMounts(job, mergeGroup);
+  const installs = dependencyInstalls(job, mergeGroup);
+  const check = stepNamed(job, mergeGroup, 'Run kilo-extension tests');
+  assert.equal(mounts.length, 1, 'the merge_group extension miss mounts one store');
+  assert.equal(installs.length, 1, 'the merge_group extension miss installs once');
+  assert.ok(check, 'the merge_group extension miss runs its tests');
+  assert.equal(
+    pnpmActionSetups(job, mergeGroup).length,
+    1,
+    'the merge_group extension miss sets up pnpm'
+  );
+  assert.ok(
+    mounts[0].index < installs[0].index && installs[0].index < check.index,
+    'the merge_group extension miss sets up the store before install before its test'
+  );
+});
+
+test('Blacksmith keeps its Node cache before setup', () => {
+  const action = load(
+    readFileSync(new URL('../.github/actions/pnpm-store/action.yml', import.meta.url), 'utf8')
+  );
+  const steps = action.runs.steps;
+  const nodeCacheIndex = steps.findIndex(
+    step => step.uses === './.github/actions/pnpm-store/node-cache'
+  );
+  const configureIndex = steps.findIndex(step => step.name === 'Configure pnpm store');
+  assert.ok(
+    nodeCacheIndex >= 0 && nodeCacheIndex < configureIndex,
+    'the action restores the Node toolcache before configuring the pnpm store'
+  );
+
+  for (const [name, context, checkName] of [
+    [
+      'workspace-tests',
+      ciJobContext({
+        runner: 'blacksmith-4vcpu-ubuntu-2404',
+        event: 'pull_request',
+        workspace: { name: 'cloudflare-sts', suite: 'mint' },
+        steps: {
+          check_key: { outputs: { cacheable: 'true', key: 'miss' } },
+          check_cache: { outputs: { 'cache-hit': '' } },
+        },
+      }),
+      'Run STS mint tests',
+    ],
+    [
+      'typecheck-groups',
+      ciJobContext({
+        runner: 'blacksmith-8vcpu-ubuntu-2404',
+        event: 'pull_request',
+        group: 'packages',
+        steps: {
+          check_key: { outputs: { cacheable: 'true', key: 'miss' } },
+          check_cache: { outputs: { 'cache-hit': '' } },
+        },
+      }),
+      'Typecheck',
+    ],
+    [
+      'lint-groups',
+      ciJobContext({
+        runner: 'blacksmith-4vcpu-ubuntu-2404',
+        event: 'pull_request',
+        group: 'packages',
+        steps: {
+          check_key: { outputs: { cacheable: 'true', key: 'miss' } },
+          check_cache: { outputs: { 'cache-hit': '' } },
+        },
+      }),
+      'Lint',
+    ],
+    [
+      'trpc-checks',
+      ciJobContext({
+        runner: 'blacksmith-8vcpu-ubuntu-2404',
+        event: 'pull_request',
+        needsChanges: { typecheck_groups: '["trpc"]', lint_groups: '["trpc"]' },
+        steps: {
+          typecheck_key: { outputs: { cacheable: 'true', key: 'tc' } },
+          lint_key: { outputs: { cacheable: 'true', key: 'lint' } },
+          typecheck_cache: { outputs: { 'cache-hit': '' } },
+          lint_cache: { outputs: { 'cache-hit': '' } },
+          plan: { outputs: { typecheck: 'true', lint: 'true', any: 'true' } },
+        },
+      }),
+      'Typecheck and lint (trpc)',
+    ],
+  ]) {
+    const job = ciJobs[name];
+    const mounts = pnpmStoreMounts(job, context);
+    const installs = dependencyInstalls(job, context);
+    const setupNode = stepNamed(job, context, 'Setup Node');
+    const check = stepNamed(job, context, checkName);
+    assert.equal(mounts.length, 1, `${name} mounts one store on a Blacksmith miss`);
+    assert.equal(installs.length, 1, `${name} installs once on a Blacksmith miss`);
+    assert.ok(setupNode, `${name} sets up Node on a Blacksmith miss`);
+    assert.ok(check, `${name} runs ${checkName} on a Blacksmith miss`);
+    assert.ok(
+      mounts[0].index < setupNode.index,
+      `${name} mounts the store (and restores the Node cache) before setup-node`
+    );
+    assert.ok(
+      mounts[0].index < installs[0].index && installs[0].index < check.index,
+      `${name} keeps the Blacksmith store-before-install-before-check order`
+    );
+    if (name === 'trpc-checks') {
+      const setupPnpm = pnpmActionSetups(job, context);
+      assert.equal(setupPnpm.length, 1, 'Blacksmith miss sets up pnpm once');
+      assert.ok(
+        setupPnpm[0].index < mounts[0].index,
+        'Blacksmith trpc keeps pnpm setup before the store mount'
+      );
+    }
+  }
+});
+
+test('Blacksmith keeps the pnpm setup for the delegated extension row', () => {
+  const job = ciJobs['workspace-tests'];
+  const context = ciJobContext({
+    runner: 'blacksmith-4vcpu-ubuntu-2404',
+    event: 'pull_request',
+    workspace: { name: 'kilo-extension', suite: 'shard-1' },
+    steps: { check_cache: { outputs: { 'cache-hit': '' } } },
+  });
+  assert.deepEqual(
+    executedStepNames(job, context),
+    [blacksmithCheckout, 'Mount pnpm store (Blacksmith)', 'Setup Node', 'Setup pnpm'],
+    'the delegated extension PR row keeps its base workflow steps on Blacksmith'
+  );
+  assert.equal(pnpmActionSetups(job, context).length, 1);
+  assert.equal(pnpmStoreMounts(job, context).length, 1);
+  assert.equal(dependencyInstalls(job, context).length, 0);
+});
+
+test('Blacksmith executes the base step order for every job on hit and miss', () => {
+  const runner = 'blacksmith-8vcpu-ubuntu-2404';
+  const trpcNeeds = { typecheck_groups: '["trpc"]', lint_groups: '["trpc"]' };
+  const cases = [
+    {
+      name: 'trpc-checks',
+      miss: ciJobContext({
+        runner,
+        event: 'push',
+        needsChanges: trpcNeeds,
+        steps: {
+          typecheck_key: { outputs: { cacheable: 'true', key: 'tc' } },
+          lint_key: { outputs: { cacheable: 'true', key: 'lint' } },
+          typecheck_cache: { outputs: { 'cache-hit': '' } },
+          lint_cache: { outputs: { 'cache-hit': '' } },
+          plan: { outputs: { typecheck: 'true', lint: 'true', any: 'true' } },
+          trpc_run: { outputs: { typecheck: 'success', lint: 'success' } },
+        },
+      }),
+      hit: ciJobContext({
+        runner,
+        event: 'push',
+        needsChanges: trpcNeeds,
+        steps: {
+          typecheck_key: { outputs: { cacheable: 'true', key: 'tc' } },
+          lint_key: { outputs: { cacheable: 'true', key: 'lint' } },
+          typecheck_cache: { outputs: { 'cache-hit': 'true' } },
+          lint_cache: { outputs: { 'cache-hit': 'true' } },
+          plan: { outputs: { typecheck: 'false', lint: 'false', any: 'false' } },
+        },
+      }),
+      expectedMiss: [
+        blacksmithCheckout,
+        'Setup pnpm (Blacksmith)',
+        'Mount pnpm store (Blacksmith)',
+        'Setup Node',
+        'Compute typecheck check cache key',
+        'Compute lint check cache key',
+        'Restore typecheck check cache',
+        'Restore lint check cache',
+        'Plan tRPC checks',
+        'Install dependencies',
+        'Restore compiler plugins',
+        'Restore or build tRPC declarations',
+        'Typecheck and lint (trpc)',
+        'Write typecheck check cache marker',
+        'Save typecheck check cache',
+        'Write lint check cache marker',
+        'Save lint check cache',
+      ],
+      expectedHit: [
+        blacksmithCheckout,
+        'Setup pnpm (Blacksmith)',
+        'Mount pnpm store (Blacksmith)',
+        'Setup Node',
+        'Compute typecheck check cache key',
+        'Compute lint check cache key',
+        'Restore typecheck check cache',
+        'Restore lint check cache',
+        'Plan tRPC checks',
+      ],
+    },
+    {
+      name: 'typecheck-groups',
+      miss: ciJobContext({
+        runner,
+        event: 'push',
+        group: 'packages',
+        steps: {
+          check_key: { outputs: { cacheable: 'true', key: 'tc' } },
+          check_cache: { outputs: { 'cache-hit': '' } },
+        },
+      }),
+      hit: ciJobContext({
+        runner,
+        event: 'push',
+        group: 'packages',
+        steps: {
+          check_key: { outputs: { cacheable: 'true', key: 'tc' } },
+          check_cache: { outputs: { 'cache-hit': 'true' } },
+        },
+      }),
+      expectedMiss: [
+        blacksmithCheckout,
+        'Mount pnpm store (Blacksmith)',
+        'Setup Node',
+        'Compute check cache key',
+        'Restore check cache',
+        'Setup pnpm',
+        'Install dependencies',
+        'Restore compiler plugins',
+        'Typecheck',
+        'Write check cache marker',
+        'Save check cache',
+      ],
+      expectedHit: [
+        blacksmithCheckout,
+        'Mount pnpm store (Blacksmith)',
+        'Setup Node',
+        'Compute check cache key',
+        'Restore check cache',
+      ],
+    },
+    {
+      name: 'lint-groups',
+      miss: ciJobContext({
+        runner,
+        event: 'push',
+        group: 'packages',
+        steps: {
+          check_key: { outputs: { cacheable: 'true', key: 'lint' } },
+          check_cache: { outputs: { 'cache-hit': '' } },
+        },
+      }),
+      hit: ciJobContext({
+        runner,
+        event: 'push',
+        group: 'packages',
+        steps: {
+          check_key: { outputs: { cacheable: 'true', key: 'lint' } },
+          check_cache: { outputs: { 'cache-hit': 'true' } },
+        },
+      }),
+      expectedMiss: [
+        blacksmithCheckout,
+        'Mount pnpm store (Blacksmith)',
+        'Setup Node',
+        'Compute check cache key',
+        'Restore check cache',
+        'Setup pnpm',
+        'Install dependencies',
+        'Lint',
+        'Write check cache marker',
+        'Save check cache',
+      ],
+      expectedHit: [
+        blacksmithCheckout,
+        'Mount pnpm store (Blacksmith)',
+        'Setup Node',
+        'Compute check cache key',
+        'Restore check cache',
+      ],
+    },
+    {
+      name: 'workspace-tests',
+      miss: ciJobContext({
+        runner,
+        event: 'push',
+        workspace: { name: 'cloudflare-sts', suite: 'mint' },
+        steps: {
+          check_key: { outputs: { cacheable: 'true', key: 'ws' } },
+          check_cache: { outputs: { 'cache-hit': '' } },
+        },
+      }),
+      hit: ciJobContext({
+        runner,
+        event: 'push',
+        workspace: { name: 'cloudflare-sts', suite: 'mint' },
+        steps: {
+          check_key: { outputs: { cacheable: 'true', key: 'ws' } },
+          check_cache: { outputs: { 'cache-hit': 'true' } },
+        },
+      }),
+      expectedMiss: [
+        blacksmithCheckout,
+        'Mount pnpm store (Blacksmith)',
+        'Setup Node',
+        'Compute check cache key',
+        'Restore check cache',
+        'Setup pnpm',
+        'Install dependencies',
+        'Run STS mint tests',
+        'Write check cache marker',
+        'Save check cache',
+      ],
+      expectedHit: [
+        blacksmithCheckout,
+        'Mount pnpm store (Blacksmith)',
+        'Setup Node',
+        'Compute check cache key',
+        'Restore check cache',
+      ],
+    },
+  ];
+  for (const { name, miss, hit, expectedMiss, expectedHit } of cases) {
+    const job = ciJobs[name];
+    assert.deepEqual(
+      executedStepNames(job, miss),
+      expectedMiss,
+      `${name} Blacksmith miss executes the base workflow steps in order`
+    );
+    assert.deepEqual(
+      executedStepNames(job, hit),
+      expectedHit,
+      `${name} Blacksmith hit executes the base workflow steps in order`
+    );
+  }
+});
+
 // A selection document from scripts/affected-workspaces.mjs, as the root script
 // reads it. `base_valid` is true for a normal run: the detector read the base and
 // attributed the change.
@@ -2475,6 +7867,7 @@ function runTypecheck(
     event = '',
     affected = selection(),
     selectionExit = 0,
+    extensionPrepared = false,
   } = {}
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'typecheck-ci-'));
@@ -2483,6 +7876,10 @@ function runTypecheck(
   mkdirSync(bin, { recursive: true });
   mkdirSync(join(dir, 'apps/extension'), { recursive: true });
   writeFileSync(join(dir, 'apps/extension/package.json'), JSON.stringify(extension));
+  if (extensionPrepared) {
+    mkdirSync(join(dir, 'apps/extension/.wxt'), { recursive: true });
+    writeFileSync(join(dir, 'apps/extension/.wxt/tsconfig.json'), '{}\n');
+  }
   mkdirSync(join(dir, 'apps/mobile'), { recursive: true });
   writeFileSync(
     join(dir, 'apps/mobile/package.json'),
@@ -2526,7 +7923,7 @@ if (name === 'git') {
 } else {
   appendFileSync(process.env.COMMAND_LOG, name + ' ' + args.join(' ') + '\\n');
   if (name === 'pnpm' && args.includes('@kilocode/trpc')) process.exit(Number(process.env.BUILD_EXIT));
-  if (name === 'tsc') process.exit(Number(process.env.CHECK_EXIT));
+  if (name === 'tsc' || name === 'tsgo') process.exit(Number(process.env.CHECK_EXIT));
 }
 `;
   for (const name of ['pnpm', 'tsgo', 'tsc', 'git']) {
@@ -2534,6 +7931,10 @@ if (name === 'git') {
   }
   const log = join(dir, 'commands.log');
   writeFileSync(log, '');
+  // The suite asserts the script's default parallelism, so an inherited
+  // override must not leak into the child process.
+  const env = { ...process.env };
+  delete env.TSGO_CHECKERS;
   const result = spawnSync(
     root ? 'bash' : 'sh',
     root
@@ -2543,7 +7944,7 @@ if (name === 'git') {
       cwd: dir,
       encoding: 'utf8',
       env: {
-        ...process.env,
+        ...env,
         PATH: `${bin}:${process.env.PATH}`,
         GITHUB_EVENT_NAME: event,
         KILO_TYPECHECK_TRPC_BUILT: built,
@@ -2567,13 +7968,13 @@ if (name === 'git') {
 test('standalone extension checks build tRPC before compiling', t => {
   const result = runTypecheck(t);
   assert.equal(result.status, 0);
-  assert.deepEqual(result.commands, ['pnpm --filter @kilocode/trpc build', 'tsc --noEmit']);
+  assert.deepEqual(result.commands, ['pnpm --filter @kilocode/trpc build', 'tsgo --noEmit']);
 });
 
 test('extension checks reuse tRPC built by the root script', t => {
   const result = runTypecheck(t, { built: '1' });
   assert.equal(result.status, 0);
-  assert.deepEqual(result.commands, ['tsc --noEmit']);
+  assert.deepEqual(result.commands, ['tsgo --noEmit']);
 });
 
 test('a failed standalone tRPC build prevents extension compilation', t => {
@@ -2589,10 +7990,12 @@ test('extension compiler errors still fail when tRPC is already built', t => {
 const workspaceFilters = '--filter !kilocode-monorepo --filter !web --filter !@kilocode/trpc';
 const fullWorkspaceTypecheck = `pnpm -r ${workspaceFilters} run typecheck`;
 const trpcBuild = 'pnpm --filter @kilocode/trpc run build';
+const extensionPrepare = 'pnpm --filter kilo-extension exec wxt prepare';
+const extensionTypecheck = 'pnpm --filter kilo-extension run typecheck';
 const selectedTypecheck = names =>
   `pnpm -r ${names.map(name => `--filter ${name}`).join(' ')} ${workspaceFilters} run typecheck`;
 const packageGroupCommand = names =>
-  `pnpm -r --no-sort --workspace-concurrency=8 ${names.map(name => `--filter ${name}`).join(' ')} run typecheck`;
+  `pnpm -r --no-sort --workspace-concurrency=4 ${names.map(name => `--filter ${name}`).join(' ')} run typecheck`;
 const detectorCall = 'node scripts/affected-workspaces.mjs base --worktree';
 const workspaceRuns = result => result.commands.filter(command => command.startsWith('pnpm -r'));
 
@@ -2604,7 +8007,7 @@ test('a full run builds each prerequisite once and checks every workspace', t =>
   assert.equal(count('@kilocode/trpc'), 1);
   assert.equal(count('@kilocode/harness-sdk'), 1);
   assert.deepEqual(workspaceRuns(result), [fullWorkspaceTypecheck]);
-  assert.equal(result.commands.at(-1), 'tsc --noEmit');
+  assert.equal(result.commands.at(-1), 'tsgo --noEmit');
 });
 
 test('a failed root tRPC build stops the typecheck', t => {
@@ -2743,6 +8146,43 @@ test('a changes-only run rebuilds trpc when its source changed', t => {
   assert.deepEqual(workspaceRuns(result), [selectedTypecheck(['kilo-extension'])]);
 });
 
+// WXT generates the tsconfig apps/extension/tsconfig.json extends during its
+// postinstall. An install with scripts disabled skips it, so the typecheck
+// script must prepare the extension before checking it.
+test('a changes-only run generates missing extension types before typechecking it', t => {
+  const result = runTypecheck(t, {
+    root: true,
+    changes: 'scoped',
+    affected: selection({ dirs: ['apps/extension'], packages: ['kilo-extension'] }),
+  });
+  assert.equal(result.status, 0);
+  assert.equal(result.commands.filter(command => command === extensionPrepare).length, 1);
+  assert.ok(
+    result.commands.indexOf(extensionPrepare) <
+      result.commands.findIndex(command => command.startsWith('pnpm -r'))
+  );
+});
+
+test('a full run generates missing extension types before typechecking every workspace', t => {
+  const result = runTypecheck(t, { root: true });
+  assert.equal(result.status, 0);
+  assert.equal(result.commands.filter(command => command === extensionPrepare).length, 1);
+  assert.ok(
+    result.commands.indexOf(extensionPrepare) < result.commands.indexOf(fullWorkspaceTypecheck)
+  );
+});
+
+test('a typecheck reuses extension types that are already generated', t => {
+  for (const options of [
+    { changes: 'scoped', affected: selection({ packages: ['kilo-extension'] }) },
+    { changes: '', affected: selection({ full: true }) },
+  ]) {
+    const result = runTypecheck(t, { root: true, extensionPrepared: true, ...options });
+    assert.equal(result.status, 0);
+    assert.equal(result.commands.includes(extensionPrepare), false);
+  }
+});
+
 // The build the predicate guards is `ttsc -p tsconfig.build.json`, so a change
 // to that file must force the rebuild: the dist of another build configuration
 // does not hold the program the new one describes, and apps/mobile typechecks
@@ -2766,7 +8206,7 @@ test('a changes-only run rebuilds the harness SDK when its build config changed'
 test('a group checks every workspace when the selection is a full check', t => {
   const packageGroups = packageTypecheckGroupsForRepository();
   const packages1Expected = [
-    'pnpm -r --no-sort --workspace-concurrency=8',
+    'pnpm -r --no-sort --workspace-concurrency=4',
     '--filter !kilocode-monorepo',
     '--filter !web',
     '--filter !@kilocode/trpc',
@@ -2774,6 +8214,8 @@ test('a group checks every workspace when the selection is a full check', t => {
     '--filter !kilo-app',
     '--filter !kilo-extension',
     ...packageGroups['packages-2'].map(name => `--filter !${name}`),
+    ...packageGroups['packages-3'].map(name => `--filter !${name}`),
+    ...packageGroups['packages-4'].map(name => `--filter !${name}`),
     'run typecheck',
   ].join(' ');
   const p1 = runTypecheck(t, {
@@ -2799,8 +8241,8 @@ test('a group checks every workspace when the selection is a full check', t => {
 
 test('a group typechecks the packages the selection names', t => {
   const packageGroups = packageTypecheckGroupsForRepository();
-  const group = packageGroups['packages-1'].includes('ai-gateway') ? 'packages-1' : 'packages-2';
-  const otherGroup = group === 'packages-1' ? 'packages-2' : 'packages-1';
+  const group = Object.keys(packageGroups).find(key => packageGroups[key].includes('ai-gateway'));
+  const otherGroup = Object.keys(packageGroups).find(key => key !== group);
   const result = runTypecheck(t, {
     root: true,
     group,
@@ -2808,7 +8250,7 @@ test('a group typechecks the packages the selection names', t => {
   });
   assert.equal(result.status, 0);
   assert.deepEqual(workspaceRuns(result), [
-    'pnpm -r --no-sort --workspace-concurrency=8 --filter ai-gateway run typecheck',
+    'pnpm -r --no-sort --workspace-concurrency=4 --filter ai-gateway run typecheck',
   ]);
   const other = runTypecheck(t, {
     root: true,
@@ -2839,7 +8281,7 @@ test('the local packages group keeps checking every other workspace', t => {
   });
   assert.equal(result.status, 0);
   assert.deepEqual(workspaceRuns(result), [
-    `pnpm -r --no-sort --workspace-concurrency=8 ${workspaceFilters} --filter !@kilocode/storybook --filter !kilo-app --filter !kilo-extension run typecheck`,
+    `pnpm -r --no-sort --workspace-concurrency=4 ${workspaceFilters} --filter !@kilocode/storybook --filter !kilo-app --filter !kilo-extension run typecheck`,
   ]);
 });
 
@@ -2850,11 +8292,22 @@ test('the web group checks its programs when the selection names them', t => {
     affected: selection({ packages: ['@kilocode/storybook', 'web'] }),
   });
   assert.equal(result.status, 0);
-  assert.deepEqual(result.commands.slice(0, 2).sort(), [
-    'tsgo --noEmit -p apps/web/tsconfig.json --incremental false',
+  assert.deepEqual(result.commands.sort(), [
+    'tsgo --noEmit --checkers 8 -p apps/web/tsconfig.json --incremental false',
     'tsgo --noEmit -p dev/tsconfig.json',
   ]);
-  assert.deepEqual(result.commands.slice(2), ['pnpm --filter @kilocode/storybook run typecheck']);
+});
+
+test('the storybook group checks storybook in parallel when the selection names it', t => {
+  const result = runTypecheck(t, {
+    root: true,
+    group: 'storybook',
+    affected: selection({ packages: ['@kilocode/storybook'] }),
+  });
+  assert.equal(result.status, 0);
+  assert.deepEqual(result.commands, [
+    'tsgo --noEmit --checkers 8 -p apps/storybook/tsconfig.json --incremental false',
+  ]);
 });
 
 test('the web group stays out of a selection that names neither program', t => {
@@ -2867,8 +8320,9 @@ test('the web group stays out of a selection that names neither program', t => {
   assert.deepEqual(result.commands, []);
 });
 
-// extension-ci.yml has no merge-queue trigger, so the trpc row is the
-// extension's only gate on a queue entry: the leg must stay there.
+// The ci.yml trpc row is the extension's required typecheck gate on a queue
+// entry, because extension-ci's own checks are not required contexts: the leg
+// must stay there.
 test('the trpc group typechecks the extension for a merge queue entry', t => {
   const result = runTypecheck(t, {
     root: true,
@@ -2877,7 +8331,7 @@ test('the trpc group typechecks the extension for a merge queue entry', t => {
     affected: selection({ full: true, dirs: ['apps/extension', 'apps/web'] }),
   });
   assert.equal(result.status, 0);
-  assert.deepEqual(result.commands, [trpcBuild, 'pnpm --filter kilo-extension run typecheck']);
+  assert.deepEqual(result.commands, [trpcBuild, extensionPrepare, extensionTypecheck]);
 });
 
 // extension-ci.yml runs `verify`, which typechecks the extension, whenever its
@@ -2909,11 +8363,12 @@ test('the trpc group keeps the extension when extension CI selects nothing', t =
     affected: selection({ full_checks: ['typecheck'], dirs: [] }),
   });
   assert.equal(result.status, 0);
-  assert.deepEqual(result.commands, ['pnpm --filter kilo-extension run typecheck']);
+  assert.deepEqual(result.commands, [extensionPrepare, extensionTypecheck]);
 });
 
-// Only the two events extension-ci.yml runs on may hand the compile over. A
-// local invocation carries no event name, and the row keeps the leg there.
+// Only a pull request and a main push may hand the compile to extension-ci.yml;
+// the merge queue keeps the ci.yml leg for the required typecheck gate. A local
+// invocation carries no event name, and the row keeps the leg there.
 test('the trpc group typechecks the extension when the event is unknown', t => {
   const result = runTypecheck(t, {
     root: true,
@@ -2922,7 +8377,7 @@ test('the trpc group typechecks the extension when the event is unknown', t => {
     affected: selection({ full: true, dirs: ['apps/extension'] }),
   });
   assert.equal(result.status, 0);
-  assert.deepEqual(result.commands, ['pnpm --filter kilo-extension run typecheck']);
+  assert.deepEqual(result.commands, [extensionPrepare, extensionTypecheck]);
 });
 
 // A base the checkout cannot read selects every workspace without attributing
@@ -2942,7 +8397,7 @@ test('the trpc group keeps the extension when the detector read no base', t => {
     }),
   });
   assert.equal(result.status, 0);
-  assert.deepEqual(result.commands, ['pnpm --filter kilo-extension run typecheck']);
+  assert.deepEqual(result.commands, [extensionPrepare, extensionTypecheck]);
 });
 // `pnpm-workspace.yaml` lists workspaces that sit inside another workspace
 // (services/cloud-agent-next/wrapper is one). Both the full and the affected
@@ -3002,25 +8457,29 @@ const typecheckedWorkspaces = (dir, script) => scriptTargets(dir, script, 'typec
 test('the lint groups cover every workspace exactly once', () => {
   const byGroup = new Map(LINT_GROUPS.map(group => [group, []]));
   for (const { dir } of workspaces) {
-    const group = lintGroupForWorkspace(dir);
-    assert.ok(byGroup.has(group), `${dir} belongs to a lint group`);
-    byGroup.get(group).push(dir);
+    const groups = dir === 'apps/web' ? ['web-1', 'web-2'] : [lintGroupForWorkspace(dir)];
+    for (const group of groups) {
+      assert.ok(byGroup.has(group), `${dir} belongs to a lint group`);
+      byGroup.get(group).push(dir);
+    }
   }
   assert.deepEqual(
-    [...byGroup.values()].flat().sort(),
+    [...new Set([...byGroup.values()].flat())].sort(),
     workspaces.map(({ dir }) => dir).sort(),
-    'the lint groups partition every workspace with no gap or overlap'
+    'the lint groups cover every workspace with no gap'
   );
+  assert.deepEqual(byGroup.get('web-1'), ['apps/web']);
+  assert.deepEqual(byGroup.get('web-2'), ['apps/web']);
   for (const group of LINT_GROUPS) {
     assert.ok(byGroup.get(group).length > 0, `lint group ${group} covers at least one workspace`);
   }
   assert.deepEqual(
-    [...byGroup.get('services')].sort(),
+    [...byGroup.get('services-1'), ...byGroup.get('services-2')].sort(),
     workspaces
       .map(({ dir }) => dir)
       .filter(dir => dir.startsWith('services/'))
       .sort(),
-    'the services group covers every workspace under services/'
+    'the services-1 and services-2 groups cover every workspace under services/'
   );
   assert.ok(
     byGroup
@@ -3087,6 +8546,64 @@ test('cloud-agent-next keeps a standalone typecheck that covers its wrapper', ()
   assert.notEqual(combined.length, 0, 'a script typechecks the service and its wrapper');
 });
 
+test('cloud-agent-next main push selects dependency parts from affected files', () => {
+  const partsFor = affected =>
+    planCloudAgentParts({ eventName: 'push', own: false, changed: false, affected });
+  const envTest = 'services/cloud-agent-next/src/shared/environment-build-status.test.ts';
+  const reportTest = 'services/cloud-agent-next/src/telemetry/report-consumer.glanceable.test.ts';
+
+  // A git-token-service change reaches cloud-agent-next integration tests
+  // only: the full matrix must run even though packages names the service.
+  const gitToken = partsFor({
+    full: false,
+    deploy_dirs: ['services/git-token-service'],
+    packages: ['cloud-agent-next', 'cloudflare-git-token-service'],
+    test_only_files: [
+      'services/cloud-agent-next/test/integration/github-task-outbound.test.ts',
+      'services/cloud-agent-next/test/integration/scm-broker-parity.test.ts',
+    ],
+  });
+  assert.ok(gitToken.parts.includes('workers-1'));
+  assert.ok(gitToken.parts.includes('workers-48'));
+  assert.ok(gitToken.parts.includes('wrapper-process'));
+  assert.ok(gitToken.parts.includes('other-pg-3'));
+
+  // An unrelated web edit names no cloud-agent-next package: only the
+  // environment-build-status suite the scan reads runs, targeted.
+  const webEdit = partsFor({
+    full: false,
+    deploy_dirs: ['apps/web'],
+    packages: ['web'],
+    config_test_dirs: [],
+    test_only_files: [envTest],
+  });
+  assert.deepEqual(webEdit.parts, ['unit-targeted']);
+  assert.deepEqual(webEdit.targetedFiles, [envTest]);
+  assert.equal(webEdit.targetedFromTestOnly, true);
+
+  // A config-level trigger with only unit test files attributed runs the
+  // full unit suite across shards, never a targeted subset.
+  assert.deepEqual(
+    partsFor({
+      full: false,
+      deploy_dirs: ['apps/web', 'packages/web-shared'],
+      packages: ['cloud-agent-next', 'web'],
+      config_test_dirs: ['services/cloud-agent-next'],
+      test_only_files: [envTest, reportTest],
+    }).parts,
+    ['unit-1', 'unit-2', 'unit-3', 'unit-4', 'unit-5', 'unit-6', 'unit-7', 'unit-8']
+  );
+
+  // A full selection always runs the full matrix.
+  const full = partsFor({
+    full: true,
+    deploy_dirs: [],
+    packages: [],
+    test_only_files: [envTest],
+  });
+  assert.ok(full.parts.includes('workers-48'));
+});
+
 test('every workflow service container image is pinned to a digest', () => {
   const directory = new URL('../.github/workflows/', import.meta.url);
   const unpinned = [];
@@ -3106,10 +8623,46 @@ test('every workflow service container image is pinned to a digest', () => {
   assert.deepEqual(unpinned, [], 'every CI service image must be pinned by @sha256 digest');
 });
 
-test('setup-smoke isolates issue commenting from PR-executing code', () => {
-  const setupSmoke = loadWorkflow(
-    readFileSync(new URL('../.github/workflows/setup-smoke.yml', import.meta.url), 'utf8')
+const setupSmoke = loadWorkflow(
+  readFileSync(new URL('../.github/workflows/setup-smoke.yml', import.meta.url), 'utf8')
+);
+
+test('setup-smoke covers local sign-in but not unrelated web or database edits', () => {
+  const matches = path =>
+    setupSmoke.on.pull_request.paths.some(pattern => posix.matchesGlob(path, pattern));
+  const signInInputs = [
+    'apps/web/playwright.setup-smoke.config.ts',
+    'apps/web/tests/setup-smoke/profile.spec.ts',
+    'apps/web/src/app/users/sign_in/page.tsx',
+    'apps/web/src/app/users/after-sign-in/route.tsx',
+    'apps/web/src/app/users/continue/ContinueClient.tsx',
+    'apps/web/src/app/api/auth/uts/start/route.ts',
+    'apps/web/src/app/api/auth/uts/callback/route.ts',
+    'apps/web/src/app/api/auth/uts/session/route.ts',
+    'apps/web/src/app/api/internal/uts/sign-in/resolve/route.ts',
+    'apps/web/src/app/api/internal/uts/sso/resolve/route.ts',
+    'apps/web/src/lib/auth/uts-start-path.ts',
+    'packages/web-shared/src/lib/auth/constants.ts',
+    'packages/web-shared/src/lib/uts-bff/browser-session-config.ts',
+    'packages/web-shared/src/lib/uts-bff/browser-session.ts',
+    'packages/web-shared/src/lib/uts-bff/browser-signin.ts',
+    'services/uts/src/dev.ts',
+    'services/uts/src/http.ts',
+    'services/uts/src/signin/flows.ts',
+    'services/uts/src/signin/email/routes.ts',
+    'services/uts/wrangler.dev.jsonc',
+    'dev/local/auth/identity-db.sh',
+    'dev/local/services.ts',
+  ];
+  assert.deepEqual(
+    signInInputs.filter(path => !matches(path)),
+    []
   );
+  assert.equal(matches('packages/db/src/schema.ts'), false);
+  assert.equal(matches('apps/web/src/components/admin/CopyJsonButton.tsx'), false);
+});
+
+test('setup-smoke isolates issue commenting from PR-executing code', () => {
   assert.deepEqual(setupSmoke.permissions, { contents: 'read' });
   assert.equal(setupSmoke.jobs['setup-smoke'].permissions, undefined);
   const checkout = setupSmoke.jobs['setup-smoke'].steps.find(step =>

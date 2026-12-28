@@ -7,6 +7,7 @@ import {
   reviewComputeChoices,
   savedReviewComputeReason,
 } from './CodeReviewComputeField';
+import { savedReviewComputeChoice } from './review-compute-offers';
 
 Object.assign(globalThis, { React });
 
@@ -27,6 +28,28 @@ describe('reviewComputeChoices', () => {
       'aws-ec2-4g',
     ]);
     expect(reviewComputeChoices(capabilities)[0].unavailableReason).toContain('AWS BYOC');
+  });
+
+  it('prefers the offer unavailability reason over the repository reason', () => {
+    const choices = reviewComputeChoices({
+      enabled: true,
+      options: [
+        {
+          allocation: getSandboxAllocationRequest('aws-ec2-4g'),
+          unavailableReason: 'Connect AWS BYOC in Cloud Agent settings to use AWS compute',
+          repositoryUnavailableReason: 'AWS is not enabled for this repository',
+        },
+        {
+          allocation: getSandboxAllocationRequest('aws-ec2-8g'),
+          repositoryUnavailableReason: 'AWS is not enabled for this repository',
+        },
+      ],
+    });
+
+    expect(choices.map(choice => choice.unavailableReason)).toEqual([
+      'Connect AWS BYOC in Cloud Agent settings to use AWS compute',
+      'AWS is not enabled for this repository',
+    ]);
   });
 
   it('does not offer Kilo-hosted container sizes for reviews', () => {
@@ -61,6 +84,35 @@ describe('savedReviewComputeReason', () => {
 
   it('reports the offer reason for an unavailable saved allocation', () => {
     expect(savedReviewComputeReason(capabilities, 'aws-ec2-4g')).toContain('AWS BYOC');
+  });
+
+  it('keeps a saved ineligible allocation visible with its label and reason', () => {
+    const reason =
+      'Kilo-hosted container sizes are not available for code reviews. Choose Kilo default or a BYOC allocation.';
+    const choice = savedReviewComputeChoice(
+      capabilities,
+      'cloudflare-containers-standard-3',
+      reason
+    );
+
+    expect(choice.label).toContain('Cloudflare Containers ·');
+    expect(choice.unavailableReason).toBe(reason);
+  });
+
+  it('reports the shared reason for a Kilo-hosted container saved allocation', () => {
+    expect(
+      savedReviewComputeReason(
+        {
+          enabled: true,
+          options: [
+            { allocation: getSandboxAllocationRequest('cloudflare-containers-standard-3') },
+          ],
+        },
+        'cloudflare-containers-standard-3'
+      )
+    ).toBe(
+      'Kilo-hosted container sizes are not available for code reviews. Choose Kilo default or a BYOC allocation.'
+    );
   });
 });
 

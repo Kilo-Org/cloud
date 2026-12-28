@@ -1,6 +1,6 @@
-// The module-mock harness for the Profile Overview screen's identity and
-// sections suites. This import MUST stay first in each suite: the helpers
-// register the module mocks while they are evaluated.
+// The shared module-mock harness for the Profile Overview mounted suites. This
+// import MUST stay first in each suite: the helpers register the module mocks
+// while they are evaluated.
 import { vi } from 'vitest';
 
 import {
@@ -14,13 +14,23 @@ const h = vi.hoisted(() => ({
   back: vi.fn(),
   push: vi.fn(),
   replace: vi.fn(),
+  dismissAll: vi.fn(),
   success: vi.fn(),
   error: vi.fn(),
   confirm: vi.fn(),
+  repeat: vi.fn(),
+  repeatSawEnabled: [] as boolean[],
+  guard: {
+    enabled: false as boolean,
+    handler: undefined as
+      | ((options: { data: { action: { type: string } }; repeat: () => void }) => void)
+      | undefined,
+  },
   permission: 'allowed' as 'resolving' | 'allowed' | 'read-only',
   connectivity: 'online' as string,
   query: {
     data: undefined as TestProfileDetail | undefined,
+    error: undefined as unknown,
     isError: false,
     isPending: true,
     isRefetching: false,
@@ -52,8 +62,20 @@ vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
 }));
 vi.mock('sonner-native', () => ({ toast: { success: h.success, error: h.error } }));
 vi.mock('expo-router', () => ({
-  usePreventRemove: () => undefined,
-  useRouter: () => ({ back: h.back, push: h.push, replace: h.replace }),
+  useNavigation: () => ({ isFocused: () => true, addListener: () => () => undefined }),
+  usePreventRemove: (
+    enabled: boolean,
+    handler: (options: { data: { action: { type: string } }; repeat: () => void }) => void
+  ) => {
+    h.guard.enabled = enabled;
+    h.guard.handler = handler;
+  },
+  useRouter: () => ({
+    back: h.back,
+    push: h.push,
+    replace: h.replace,
+    dismissAll: h.dismissAll,
+  }),
 }));
 vi.mock('@/lib/navigation/pop-once', () => ({ usePopOnce: () => h.back }));
 vi.mock('@/lib/trpc', () => ({
@@ -65,7 +87,8 @@ vi.mock('@/lib/trpc', () => ({
   }),
 }));
 vi.mock('@/lib/profile-agent-navigation', () => ({
-  getProfilesPath: () => '/(app)/(tabs)/(3_profile)/profiles',
+  getProfilesPath: (stack: 'app' | 'profileTab' = 'profileTab') =>
+    stack === 'app' ? '/(app)/profile-management' : '/(app)/(tabs)/(3_profile)/profiles',
   getProfileVariablesPath: (id: string, org?: string) =>
     `/profiles/${id}/variables${org ? `?org=${org}` : ''}`,
   getProfileCommandsPath: (id: string, org?: string) =>
@@ -81,6 +104,7 @@ vi.mock('@/lib/profile-agent-navigation', () => ({
     `/profiles/${id}/agents${org ? `?org=${org}` : ''}`,
 }));
 vi.mock('react-native', () => ({
+  BackHandler: { addEventListener: vi.fn(() => ({ remove: vi.fn() })) },
   Platform: { OS: 'ios' },
   useWindowDimensions: () => ({ width: 402, height: 874, fontScale: 1 }),
   View: 'View',
@@ -126,6 +150,18 @@ export function resetProfileOverview(): void {
   vi.clearAllMocks();
   h.connectivity = 'online';
   h.permission = 'allowed';
+  h.guard.enabled = false;
+  h.guard.handler = undefined;
+  h.repeatSawEnabled = [];
+  h.query.data = undefined;
+  h.query.error = undefined;
+  h.query.isError = false;
+  h.query.isPending = true;
+  h.query.isRefetching = false;
+  h.mutations.update.isPending = false;
+  h.mutations.deleteProfile.isPending = false;
+  h.mutations.setAsDefault.isPending = false;
+  h.mutations.clearDefault.isPending = false;
   resetOverviewState(h);
 }
 

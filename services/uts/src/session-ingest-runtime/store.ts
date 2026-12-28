@@ -1,19 +1,19 @@
-import type { UtsEnvironment } from '@kilocode/uts-contracts';
+import {
+  SESSION_INGEST_RUNTIME_ACTOR,
+  SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS,
+  type UtsEnvironment,
+} from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
+import { advisoryLockSql } from '../db/advisory-locks';
 import {
-  IdentityStoreError,
+  createIdentityStoreSession,
   type IdentityStore,
+  IdentityStoreError,
+  identityStoreForSession,
   type WaitUntil,
-  withIdentityStore,
 } from '../db/client';
-import {
-  accounts,
-  authorityHolds,
-  revocations,
-  sessionIngestRuntimeParents,
-  subjectOperations,
-} from '../db/schema';
+import { accounts, revocations, sessionIngestRuntimeParents } from '../db/schema';
 import { runtimeParentBinding } from '../sso-authority/prefetch';
 import {
   orgMembershipOf,
@@ -23,6 +23,7 @@ import {
 } from '../sso-authority/ports';
 import { lockSubjectShared } from '../subjects/authority-locks';
 import {
+  authorityFenceSql,
   authorityForBoundRow,
   orgAuthorityIsMember,
   selectedOrgSsoRequirement,
@@ -83,13 +84,14 @@ export type RuntimeTokenStore = (input: RuntimeTokenInput) => Promise<RuntimeTok
 
 export function identityStoreRuntimeTokens(
   store: IdentityStore,
-  ports: AuthorityPorts
+  ports: AuthorityPorts,
+  release?: () => void
 ): RuntimeTokenStore {
   return async input => {
     if (
       !Number.isInteger(input.maxLifetimeSeconds) ||
       input.maxLifetimeSeconds < 1 ||
-      input.maxLifetimeSeconds > 300
+      input.maxLifetimeSeconds > SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS
     ) {
       throw new IdentityStoreError('permanent', {
         sqlState: '22023',
@@ -116,10 +118,15 @@ export function identityStoreRuntimeTokens(
     // A session-ingest mint never presents an organization SSO proof, so only the membership is
     // read: asking Web for the SSO authority would be unused work (and a needless network
     // dependency) before the transaction answers `membership_denied` for a required policy.
-    const authority =
-      binding === null || binding.orgId === null
-        ? null
-        : authorityAnswerOf(await orgMembershipOf(ports.orgs, binding.accountId, binding.orgId));
+    let authority: OrgAuthorityAnswer | null = null;
+    if (binding !== null && binding.orgId !== null) {
+      // Release the lookup connection before awaiting the outbound membership read; the mint
+      // transaction below opens a fresh one.
+      release?.();
+      authority = authorityAnswerOf(
+        await orgMembershipOf(ports.orgs, binding.accountId, binding.orgId)
+      );
+    }
     const authorityVersion =
       authority === null || authority.kind === 'unavailable'
         ? undefined
@@ -140,9 +147,7 @@ export function identityStoreRuntimeTokens(
             select account_id from ${parents} where id = ${input.parentId}
           )
           select account_id,
-                 pg_advisory_xact_lock_shared(
-                   hashtextextended('uts.subject:' || account_id::text, 0)
-                 )
+                 ${advisoryLockSql('subject', sql`account_id::text`, 'shared')}
           from located
         `);
         const found = located.rows[0];
@@ -150,14 +155,6 @@ export function identityStoreRuntimeTokens(
         accountId = found.account_id;
       }
 
-      const versionFenced =
-        authorityVersion === undefined
-          ? sql`false`
-          : sql`exists (
-              select 1 from ${subjectOperations} as o
-              where o.target = locked.account_id
-                and o.source_version > ${String(authorityVersion)}::bigint
-            )`;
       // One statement runs under the shared subject lock: it takes the row locks first (the
       // materialized join), then evaluates `clock_timestamp()` once, checks the authority fence
       // and standing against that single timestamp, and computes the token's capped expiry.
@@ -170,8 +167,7 @@ export function identityStoreRuntimeTokens(
         ended_at: string | null;
         parent_expired: boolean;
         revoked: boolean;
-        held: boolean;
-        version_fenced: boolean;
+        fenced: boolean;
         issued_at: number;
         expires_at: number;
         deadline_passed: boolean;
@@ -212,11 +208,7 @@ export function identityStoreRuntimeTokens(
               and locked.account_revoked_before >= least(locked.parent_created_at, t.issued_ts)
             )
           ) as revoked,
-          exists (
-            select 1 from ${authorityHolds} as h
-            where h.subject = locked.account_id and h.state = 'prepared'
-          ) as held,
-          ${versionFenced} as version_fenced,
+          ${authorityFenceSql(accountId, authorityVersion)} as fenced,
           extract(epoch from t.issued_ts)::double precision as issued_at,
           extract(epoch from t.deadline)::double precision as expires_at,
           t.deadline <= t.ts as deadline_passed
@@ -234,7 +226,7 @@ export function identityStoreRuntimeTokens(
       `);
       const row = rows[0];
       if (row === undefined) return { outcome: 'unknown_parent' };
-      if (row.held || row.version_fenced)
+      if (row.fenced)
         throw new IdentityStoreError('retryable', {
           sqlState: '40001',
           constraint: undefined,
@@ -246,7 +238,7 @@ export function identityStoreRuntimeTokens(
       if (row.ended_at !== null || row.parent_expired) {
         result = { outcome: 'parent_ended' };
       } else if (
-        input.workload !== 'cloud-agent-next' ||
+        input.workload !== SESSION_INGEST_RUNTIME_ACTOR ||
         row.environment !== input.environment ||
         row.root_session_id !== input.rootSessionId ||
         row.org_id !== requestedOrgId
@@ -297,14 +289,16 @@ export function identityStoreRuntimeTokens(
   };
 }
 
-/** Each call opens one identity-store connection and closes it in the background. */
 export function runtimeTokenStore(
   connectionString: string,
   context: WaitUntil,
   ports: AuthorityPorts
 ): RuntimeTokenStore {
-  return input =>
-    withIdentityStore(connectionString, context, store =>
-      identityStoreRuntimeTokens(store, ports)(input)
+  return input => {
+    const session = createIdentityStoreSession(connectionString, context);
+    const store = identityStoreForSession(session);
+    return session.scope(() =>
+      identityStoreRuntimeTokens(store, ports, () => session.release())(input)
     );
+  };
 }

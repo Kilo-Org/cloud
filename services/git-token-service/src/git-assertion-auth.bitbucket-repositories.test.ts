@@ -19,6 +19,12 @@ vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
 
 import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
 import { admitGitAssertion, type GitAssertionEnv } from './git-assertion-auth';
+import {
+  createEd25519KeyPair,
+  signStsTestToken,
+  stsTestJwks,
+  type Ed25519TestKeyPair,
+} from './sts-test-fixture';
 
 const PATH = '/internal/bitbucket/repositories';
 const ROUTE = STS_GIT_TOKEN_SERVICE_ROUTES[PATH];
@@ -26,24 +32,13 @@ const ORIGIN = 'https://git-token-service.test';
 const ORG_ID = '6f1c1c9e-3b7a-4f7e-8a3c-1f2b3c4d5e6f';
 const SCOPE = 'git-token-service:bitbucket.repositories.read';
 
-let stsKey: CryptoKey;
-let stsKid: string;
+let stsKey: Ed25519TestKeyPair;
 let stsJwks: { keys: Record<string, unknown>[] };
 let uts: UtsFixture;
 
-const b64url = (bytes: Uint8Array) =>
-  Buffer.from(bytes).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-
 beforeAll(async () => {
-  const pair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
-  if (!('privateKey' in pair)) throw new Error('no key pair');
-  stsKey = pair.privateKey;
-  const exported = await crypto.subtle.exportKey('jwk', pair.publicKey);
-  if (!('x' in exported) || typeof exported.x !== 'string') throw new Error('no public key');
-  stsKid = 'sts-test-key';
-  stsJwks = {
-    keys: [{ kty: 'OKP', crv: 'Ed25519', x: exported.x, kid: stsKid, alg: 'EdDSA', use: 'sig' }],
-  };
+  stsKey = await createEd25519KeyPair();
+  stsJwks = stsTestJwks(stsKey.publicJwk, 'sts-test-key');
   uts = await createUtsFixture('development');
 });
 
@@ -66,23 +61,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function stsToken(): Promise<string> {
-  const now = Math.floor(Date.now() / 1000);
-  const encode = (part: object) => b64url(new TextEncoder().encode(JSON.stringify(part)));
-  const input = `${encode({ typ: 'at+jwt', kid: stsKid, alg: 'EdDSA' })}.${encode({
-    iss: STS_ISSUERS.development,
-    exp: now + 300,
-    aud: ROUTE.audience,
-    sub: 'service:web',
-    client_id: 'web',
-    iat: now,
-    jti: crypto.randomUUID(),
+function stsToken(): Promise<string> {
+  return signStsTestToken({
+    privateKey: stsKey.pair.privateKey,
+    kid: 'sts-test-key',
+    audience: ROUTE.audience,
     scope: ROUTE.scope,
-    req: 'web',
-    env: 'development',
-  })}`;
-  const signature = await crypto.subtle.sign('Ed25519', stsKey, new TextEncoder().encode(input));
-  return `${input}.${b64url(new Uint8Array(signature))}`;
+  });
 }
 
 /** The interactive browser proof: an organization-bound UTS user token with no delegation. */

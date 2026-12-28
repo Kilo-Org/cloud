@@ -17,6 +17,29 @@ import {
   verifyRuntimeCredentialProxyHandle,
 } from '../../runtime-credential-proxy.js';
 import { MAINTENANCE_ALARM_AT_KEY } from '../socket-alarm.js';
+import {
+  recordSessionIngestRuntimeParent,
+  type HeldRuntimeTokenContainer,
+  sessionIngestRuntimeToken,
+} from '../../session-ingest-runtime-token.js';
+import {
+  CONTROL_PLANE_SETUP_EVENTS,
+  type ControlPlaneSetupEvent,
+} from '../../shared/control-plane-protocol.js';
+import {
+  createPreparationOutputBuffer,
+  materializePreparationEvent,
+  readPreparationAttempt,
+  readPreparationSteps,
+} from '../../session/preparation-history.js';
+import { createPreparationProgressRecorder } from '../../session/preparation-progress.js';
+import {
+  createMemoryEventQueries,
+  readStep,
+  seedRunningAttempt,
+  storedEvent,
+} from '../../session/preparation-test-helpers.js';
+import { HOSTED_LEASE_BIND_MS } from '../../session-sync-hosted-lease.js';
 import { SandboxSessionV2 } from './session-do.js';
 
 const { UTS_SOCKET_RECHECK_INTERVAL_MS } = utsSocketRevocation;
@@ -101,6 +124,152 @@ it('clears cached UTS handle verifications when runtime delegation revocation re
 
   await expect(verifyRuntimeCredentialProxyHandle(env, handle)).resolves.toEqual(claims);
   expect(verify).toHaveBeenCalledTimes(3);
+});
+
+it('clears cached session-ingest parent state and the held runtime token on storage wipe', async () => {
+  const stored = new Map<string, unknown>();
+  const storage = {
+    get: async <T>(key: string) => stored.get(key) as T | undefined,
+    put: async (key: string, value: unknown) => void stored.set(key, value),
+  };
+  const parent = {
+    parentId: '0f1e2d3c-4b5a-4968-8776-655443322110',
+    rootSessionId: 'ses_0123456789abcdefghijklmnop',
+    orgId: null,
+  };
+  await recordSessionIngestRuntimeParent(storage, parent);
+  const held: HeldRuntimeTokenContainer = {
+    current: {
+      parentId: parent.parentId,
+      token: 'held-token',
+      renewAt: Number.MAX_SAFE_INTEGER,
+    },
+  };
+  // Read the recorded parent once so it is held in the in-memory cache.
+  await expect(sessionIngestRuntimeToken({ env: {} as never, storage, held })).resolves.toBe(
+    'held-token'
+  );
+
+  stored.clear();
+  const invalidate = vi.fn();
+  const cancelPreparationOutput = vi.fn();
+  const setupOutputSteps = new Map([
+    ['stale', { stepId: 'step', triggerMessageId: 'msg-1', step: 'workspace_setup' as const }],
+  ]);
+  const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    ctx: { storage },
+    sessionIngestRuntimeHeld: held,
+    chatEventWaiters: { wake: vi.fn() },
+    botRuntime: { invalidate },
+    reportOutbox: { invalidate },
+    messageCallbacks: { invalidate },
+    historyHydrations: new Map(),
+    preparationRecorders: new Map(),
+    preparationOutputBuffer: { cancel: cancelPreparationOutput },
+    setupOutputSteps,
+  });
+  (instance as unknown as { clearSessionInMemoryState(): void }).clearSessionInMemoryState();
+
+  expect(held.current).toBeNull();
+  expect(invalidate).toHaveBeenCalled();
+  expect(cancelPreparationOutput).toHaveBeenCalledTimes(1);
+  expect(setupOutputSteps.size).toBe(0);
+  await expect(
+    sessionIngestRuntimeToken({ env: {} as never, storage, held, beforeMint: async () => false })
+  ).resolves.toBeUndefined();
+});
+
+it('keeps buffered preparation output when an aborted deletion fails before wiping', async () => {
+  const eventQueries = createMemoryEventQueries();
+  const { attemptId } = seedRunningAttempt(eventQueries);
+  const buffer = createPreparationOutputBuffer({
+    eventQueries,
+    sessionId: 'sess-1',
+    broadcast: () => {},
+    flushDelayMs: 0,
+  });
+  buffer.recordOutput({
+    attemptId,
+    triggerMessageId: 'msg-1',
+    step: 'kilo_server',
+    message: 'Starting Kilo output',
+    stepId: 'phase:kilo_server',
+    output: 'pending output',
+    timestamp: 6000,
+  });
+  const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    registration: { sandboxId: 'sandbox-1' },
+    sessionId: 'sess-1',
+    eventQueries,
+    preparationOutputBuffer: buffer,
+    setupOutputSteps: new Map(),
+    sandboxPeerFor: () => ({
+      getAcceptedHandleIssuerLocator: async () => {
+        throw new Error('transport failed');
+      },
+    }),
+  }) as unknown as { resetSessionStorage(): Promise<void> };
+
+  await expect(instance.resetSessionStorage()).rejects.toThrow('transport failed');
+
+  expect(buffer.entryCount()).toBe(1);
+  buffer.flush();
+  expect(readStep(eventQueries, attemptId, 'phase:kilo_server').outputTail).toBe('pending output');
+});
+
+it('drops cached setup output after a lifecycle transition settles the command step', () => {
+  const eventQueries = createMemoryEventQueries();
+  const { attemptId } = seedRunningAttempt(eventQueries);
+  const broadcasts: string[] = [];
+  const broadcast = (event: { payload: string }) => broadcasts.push(event.payload);
+  const buffer = createPreparationOutputBuffer({
+    eventQueries,
+    sessionId: 'sess-1',
+    broadcast,
+    flushDelayMs: 0,
+  });
+  const setupOutputSteps = new Map();
+  const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    route: { state: 'preparing', attemptId },
+    eventQueries,
+    sessionId: 'sess-1',
+    setupOutputSteps,
+    preparationRecorders: new Map(),
+    preparationOutputBuffer: buffer,
+    broadcast,
+  }) as unknown as { recordSetupEvent(event: ControlPlaneSetupEvent): void };
+
+  instance.recordSetupEvent({
+    type: CONTROL_PLANE_SETUP_EVENTS.started,
+    properties: { command: 1, commandCount: 1 },
+  });
+  instance.recordSetupEvent({
+    type: CONTROL_PLANE_SETUP_EVENTS.output,
+    properties: { command: 1, output: 'first\n' },
+  });
+  expect(setupOutputSteps.size).toBe(1);
+
+  // A new emitter handoff settles the still-running command step at a newer revision.
+  materializePreparationEvent(eventQueries, storedEvent(9000), {
+    version: 2,
+    attemptId,
+    triggerMessageId: 'msg-1',
+    revision: 10,
+    timestamp: 9000,
+    step: 'workspace_setup',
+    message: 'Preparing environment',
+    action: 'attempt_started',
+  });
+  const broadcastsBefore = broadcasts.length;
+  instance.recordSetupEvent({
+    type: CONTROL_PLANE_SETUP_EVENTS.output,
+    properties: { command: 1, output: 'late\n' },
+  });
+
+  expect(broadcasts.length).toBe(broadcastsBefore);
+  const step = readStep(eventQueries, attemptId, 'setup_command:0');
+  expect(step.status).toBe('completed');
+  expect(step.outputTail).toBe('first\n');
 });
 
 it('forwards the Durable Object waitUntil when revoking a runtime delegation', async () => {
@@ -345,4 +514,116 @@ it('checkBotRuntime rethrows unexpected token failures', async () => {
 
 it('does not mark checkBotRuntime retryable', () => {
   expect(retryableMethodNames(SandboxSessionV2.prototype).has('checkBotRuntime')).toBe(false);
+});
+
+it('denies runtime credential proxy grant issuance before reading delegation on an invalid issuer', async () => {
+  const get = vi.fn(async () => {
+    throw new Error('unexpected storage read');
+  });
+  const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    env: { RUNTIME_HANDLE_ISSUER: 'invalid' } as never,
+    ctx: { storage: { get } },
+  }) as {
+    issueRuntimeCredentialProxyGrant(fence: unknown): Promise<unknown>;
+  };
+
+  await expect(instance.issueRuntimeCredentialProxyGrant({})).resolves.toBeNull();
+  expect(get).not.toHaveBeenCalled();
+});
+
+it.each([
+  { name: 'default budget', options: undefined, waitMs: HOSTED_LEASE_BIND_MS + 1 },
+  { name: 'explicit budget', options: { timeoutMs: 100 }, waitMs: 101 },
+])(
+  'does not start a hosted lease bind after initialization outlives the $name',
+  async ({ options, waitMs }) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const initialized = Promise.withResolvers<void>();
+    const bind = vi.fn(async () => ({ kind: 'bound' as const, producerEpoch: 1 }));
+    const announce = vi.fn();
+    const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+      initialized: initialized.promise,
+      hostedLease: { bind },
+      announceHostedSession: announce,
+    }) as {
+      ensureHostedLease(input: unknown, options?: unknown): Promise<unknown>;
+    };
+
+    const pending = instance.ensureHostedLease(
+      { allocationID: 'alloc-a', wrapperInstanceID: 'wrapper-1', incarnationSeq: 1 },
+      options
+    );
+    vi.setSystemTime(1_000 + waitMs);
+    initialized.resolve();
+
+    await expect(pending).resolves.toEqual({ kind: 'unavailable', code: 'timeout' });
+    expect(bind).not.toHaveBeenCalled();
+    expect(announce).not.toHaveBeenCalled();
+  }
+);
+
+it('acknowledges a retried reset notice without settling the attempt when no turn is open', async () => {
+  const eventQueries = createMemoryEventQueries();
+  const { attemptId } = seedRunningAttempt(eventQueries);
+  const detail = 'Your workspace files were reset because the workspace was not used for 14 days.';
+  createPreparationProgressRecorder({
+    attemptId,
+    triggerMessageId: 'msg-1',
+    sessionId: 'sess-1',
+    eventQueries,
+    broadcast: () => {},
+  }).recordNotice('workspace_reset', detail);
+  const invalidateAttempt = vi.fn();
+  const broadcast = vi.fn();
+  const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    initialized: Promise.resolve(),
+    registration: {},
+    sessionId: 'sess-1',
+    eventQueries,
+    messages: [],
+    route: { state: 'ready', attemptId },
+    preparationRecorders: new Map(),
+    preparationOutputBuffer: { invalidateAttempt },
+    setupOutputSteps: new Map(),
+    broadcast,
+  }) as unknown as SandboxSessionV2;
+
+  await expect(instance.recordWorkspaceReset({ attemptId, detail })).resolves.toBe(true);
+  expect(readPreparationAttempt(eventQueries, attemptId)?.status).toBe('running');
+  expect(
+    readPreparationSteps(eventQueries, attemptId).filter(step => step.key === 'workspace_reset')
+  ).toHaveLength(1);
+  expect(invalidateAttempt).not.toHaveBeenCalled();
+  expect(broadcast).not.toHaveBeenCalled();
+});
+
+it('forwards the remaining budget for an omitted-options hosted lease RPC', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  const initialized = Promise.withResolvers<void>();
+  const bind = vi.fn(async () => ({ kind: 'bound' as const, producerEpoch: 2 }));
+  const announce = vi.fn();
+  const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    initialized: initialized.promise,
+    hostedLease: { bind },
+    announceHostedSession: announce,
+  }) as {
+    ensureHostedLease(input: unknown, options?: unknown): Promise<unknown>;
+  };
+
+  const pending = instance.ensureHostedLease({
+    allocationID: 'alloc-a',
+    wrapperInstanceID: 'wrapper-1',
+    incarnationSeq: 1,
+  });
+  vi.setSystemTime(2_000);
+  initialized.resolve();
+
+  await expect(pending).resolves.toEqual({ kind: 'bound', producerEpoch: 2 });
+  expect(bind).toHaveBeenCalledWith(
+    { allocationID: 'alloc-a', wrapperInstanceID: 'wrapper-1', incarnationSeq: 1 },
+    { timeoutMs: HOSTED_LEASE_BIND_MS - 1_000 }
+  );
+  expect(announce).toHaveBeenCalledOnce();
 });

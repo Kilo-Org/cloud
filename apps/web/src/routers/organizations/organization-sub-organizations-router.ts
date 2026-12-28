@@ -15,13 +15,19 @@ import {
 } from '@kilocode/db/schema';
 import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
-import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
+import {
+  ORGANIZATION_BILLING_ROLES,
+  ORGANIZATION_MANAGE_ROLES,
+  inviteConsumesSeat,
+} from '@kilocode/app-shared/organizations';
+import { SSO_POLICY_MISCONFIGURATION_REASONS } from '@kilocode/app-shared/organizations/sso-policy';
 import { and, asc, count, desc, eq, gt, inArray, isNull, ne, or, sql, sum } from 'drizzle-orm';
 import * as z from 'zod';
 
 import { processOrganizationExpirationsBatch } from '@kilocode/web-shared/lib/creditExpiration';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { resolveEffectiveOrganizationSsoPolicies } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { isSeatConsumingRoleSql } from '@kilocode/web-shared/lib/organizations/seat-roles';
 import {
   OrganizationPlanSchema,
   OrganizationRoleSchema,
@@ -30,16 +36,28 @@ import {
   SubOrganizationModelPolicyOutputSchema,
   summarizeSubOrganizationModelPolicies,
 } from '@/lib/organizations/sub-organizations/model-policy';
+import {
+  SubOrganizationPeopleInputSchema,
+  SubOrganizationPeopleStatusSchema,
+} from '@/lib/organizations/sub-organizations/people-filters';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { organizationBillingProcedure } from '@kilocode/web-shared/routers/organizations/utils';
+import { dimensionColumn, groupedUsageSql } from '@/lib/usage-analytics/query';
+import {
+  authorizeAndPlan,
+  queryUsage,
+  stringValue,
+  toSafeNumber,
+} from '@/lib/usage-analytics/read';
+import type { UsageAnalyticsFilters } from '@/routers/usage-analytics-schemas';
 
 const SeatCountSchema = z.object({
   used: z.number().int().nonnegative(),
   total: z.number().int().nonnegative(),
 });
 
-const SubOrganizationManagingRoleSchema = z.enum(['owner', 'admin', 'billing_manager']);
+const SubOrganizationManagingRoleSchema = z.enum(ORGANIZATION_BILLING_ROLES);
 
 const RoleBreakdownSchema = z.object({
   owner: z.number().int().nonnegative(),
@@ -66,6 +84,30 @@ const SubOrganizationOverviewOutputSchema = z.object({
       pendingInvitationCount: z.number().int().nonnegative(),
       seatCount: SeatCountSchema,
       balanceMicrodollars: z.number(),
+    })
+  ),
+});
+
+const SubOrganizationUsageInputSchema = z
+  .object({
+    organizationId: z.uuid(),
+    startDate: z.iso.datetime(),
+    endDate: z.iso.datetime(),
+    granularity: z.enum(['hour', 'day', 'week', 'month']),
+  })
+  .refine(input => new Date(input.startDate).getTime() <= new Date(input.endDate).getTime(), {
+    message: 'Start date must not be after end date',
+    path: ['endDate'],
+  });
+
+const SubOrganizationUsageOutputSchema = z.object({
+  children: z.array(
+    z.object({
+      id: z.uuid(),
+      name: z.string(),
+      costMicrodollars: z.number(),
+      requests: z.number(),
+      tokens: z.number(),
     })
   ),
 });
@@ -112,7 +154,7 @@ const SubOrganizationPeopleOutputSchema = z.object({
           status: z.literal('pending'),
         })
       ),
-      statuses: z.array(z.enum(['accepted', 'pending'])),
+      statuses: z.array(SubOrganizationPeopleStatusSchema),
     })
   ),
   pageInfo: z.object({
@@ -123,23 +165,11 @@ const SubOrganizationPeopleOutputSchema = z.object({
   }),
 });
 
-const SubOrganizationPeopleInputSchema = z.object({
-  search: z.string().trim().max(200).default(''),
-  subOrganizationId: z.uuid().optional(),
-  role: OrganizationRoleSchema.optional(),
-  status: z.enum(['accepted', 'pending']).optional(),
-  assignment: z.enum(['assigned', 'unassigned']).optional(),
-  sortBy: z.enum(['identity', 'parentRole', 'membershipCount']).default('identity'),
-  sortDirection: z.enum(['asc', 'desc']).default('asc'),
-  page: z.number().int().positive().default(1),
-  pageSize: z.number().int().min(10).max(50).default(25),
-});
-
 const PeopleEventRowSchema = z.object({
   organizationId: z.uuid(),
   organizationName: z.string(),
   role: OrganizationRoleSchema,
-  status: z.enum(['accepted', 'pending']),
+  status: SubOrganizationPeopleStatusSchema,
   isParent: z.boolean(),
 });
 
@@ -214,15 +244,7 @@ const EffectiveSsoPolicySchema = z.discriminatedUnion('status', [
   z.object({
     status: z.literal('misconfigured'),
     organizationId: z.uuid(),
-    reason: z.enum([
-      'organization_not_found',
-      'deleted_parent',
-      'conflicting_child_policy',
-      'unsupported_nested_parent',
-      'invalid_domain',
-      'domain_unclaimed',
-      'ambiguous_domain',
-    ]),
+    reason: z.enum(SSO_POLICY_MISCONFIGURATION_REASONS),
   }),
 ]);
 
@@ -313,7 +335,7 @@ function buildInvitationCountMaps(rows: Awaited<ReturnType<typeof getInvitationC
   const seated = new Map<string, number>();
   for (const row of rows) {
     pending.set(row.organizationId, (pending.get(row.organizationId) ?? 0) + row.count);
-    if (row.role !== 'billing_manager') {
+    if (inviteConsumesSeat(row.role)) {
       seated.set(row.organizationId, (seated.get(row.organizationId) ?? 0) + row.count);
     }
   }
@@ -490,7 +512,7 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
           row.organizationId,
           (memberCounts.get(row.organizationId) ?? 0) + row.count
         );
-        if (row.role !== 'billing_manager') {
+        if (inviteConsumesSeat(row.role)) {
           seatedMemberCounts.set(
             row.organizationId,
             (seatedMemberCounts.get(row.organizationId) ?? 0) + row.count
@@ -521,6 +543,76 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
               total: child.seatTotal,
             },
             balanceMicrodollars: acquired - microdollarsUsed,
+          };
+        }),
+      };
+    }),
+
+  usage: subOrganizationManagementProcedure
+    .input(SubOrganizationUsageInputSchema)
+    .output(SubOrganizationUsageOutputSchema)
+    .query(async ({ input, ctx }) => {
+      const children = await db
+        .select({ id: organizations.id, name: organizations.name })
+        .from(organizations)
+        .where(
+          and(
+            eq(organizations.parent_organization_id, input.organizationId),
+            isNull(organizations.deleted_at)
+          )
+        )
+        .orderBy(asc(organizations.name), asc(organizations.id));
+      if (children.length === 0) return { children: [] };
+
+      const filters: UsageAnalyticsFilters = {
+        startDate: input.startDate,
+        endDate: input.endDate,
+        granularity: input.granularity,
+        costSource: 'cost',
+        organizationIds: children.map(child => child.id),
+        personalScope: 'personal-only',
+        viewAs: 'self',
+      };
+      const route = 'organizations.subOrganizations.usage';
+      const plan = await authorizeAndPlan(ctx, filters, route);
+      const rows = plan
+        ? await queryUsage(
+            {
+              ctx,
+              filters,
+              plan,
+              route,
+              queryLabel: 'sub_organizations_usage',
+              groupsByHour: false,
+            },
+            source =>
+              groupedUsageSql({
+                source,
+                costSource: filters.costSource,
+                granularity: null,
+                dimensions: ['organization'],
+                select: sql`
+                  COALESCE(SUM(agg.cost), 0)::float8 AS cost,
+                  COALESCE(SUM(agg.request_count), 0)::float8 AS requests,
+                  COALESCE(SUM(agg.input_tokens + agg.output_tokens), 0)::float8 AS tokens
+                `,
+                orderBy: sql`1`,
+              })
+          )
+        : [];
+
+      const rowsByOrganization = new Map(
+        rows.map(row => [stringValue(row[dimensionColumn('organization')]), row])
+      );
+      return {
+        children: children.map(child => {
+          const row = rowsByOrganization.get(child.id);
+          return {
+            id: child.id,
+            name: child.name,
+            costMicrodollars: toSafeNumber(row?.cost),
+            requests: toSafeNumber(row?.requests),
+            tokens: toSafeNumber(row?.tokens),
           };
         }),
       };
@@ -673,7 +765,7 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
             )::int AS member_count,
             count(*) FILTER (WHERE events.status = 'pending')::int AS pending_invitation_count,
             count(*) FILTER (
-              WHERE events.status = 'pending' AND events.role <> 'billing_manager'
+              WHERE events.status = 'pending' AND ${isSeatConsumingRoleSql(sql`events.role`)}
             )::int AS seated_invitation_count,
             COALESCE(
               jsonb_agg(
@@ -857,7 +949,7 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
             .where(
               and(
                 inArray(organization_memberships.organization_id, childIds),
-                ne(organization_memberships.role, 'billing_manager'),
+                isSeatConsumingRoleSql(organization_memberships.role),
                 eq(kilocode_users.is_bot, false)
               )
             )
@@ -1048,7 +1140,7 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
             .where(
               and(
                 eq(organization_memberships.organization_id, input.organizationId),
-                inArray(organization_memberships.role, ['owner', 'admin', 'billing_manager'])
+                inArray(organization_memberships.role, ORGANIZATION_BILLING_ROLES)
               )
             ),
           childIds.length > 0

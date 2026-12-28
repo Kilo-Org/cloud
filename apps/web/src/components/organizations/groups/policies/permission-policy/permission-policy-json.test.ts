@@ -1,3 +1,4 @@
+import { MAX_PERMISSION_POLICY_RULES } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.schema';
 import {
   applyKiloPermissionsV2,
   createV2ShellBlock,
@@ -5,6 +6,7 @@ import {
   moveV2ShellRule,
   parseAgentPermissionsV2,
   parseKiloPermissions,
+  setV2PermissionScope,
   setV2Shell,
   type AgentPermissionsV2Document,
   type V2ShellBlock,
@@ -77,6 +79,25 @@ describe('schema v2 authoring defaults', () => {
       by_os: { ...document.by_os, windows: { ...document.by_os?.windows, shell } },
     });
     expect(setV2Shell(added, 'windows', undefined)).toEqual(document);
+  });
+
+  it('prunes empty OS scopes and omits by_os when it becomes empty', () => {
+    const document: AgentPermissionsV2Document = {
+      tools: { edit: 'deny' },
+      by_os: {
+        linux: { mcp_tools: { fallback: 'deny', rules: [] } },
+        windows: { tools: { browser_open: 'deny' } },
+      },
+    };
+
+    const prunedLinux = setV2PermissionScope(document, 'linux', {});
+    expect(prunedLinux).toEqual({
+      tools: { edit: 'deny' },
+      by_os: { windows: { tools: { browser_open: 'deny' } } },
+    });
+    expect(setV2PermissionScope(prunedLinux, 'windows', {})).toEqual({
+      tools: { edit: 'deny' },
+    });
   });
 });
 
@@ -218,9 +239,28 @@ describe('moving a schema v2 shell rule between operating systems', () => {
     expect(JSON.stringify(document)).toBe(before);
   });
 
+  it('allows a move into a destination with one open slot at the shared rule limit', () => {
+    const rule = { pattern: 'source', action: 'ask' } as const;
+    const nearFull = Array.from({ length: MAX_PERMISSION_POLICY_RULES - 1 }, (_, index) => ({
+      pattern: `destination-${index}`,
+      action: 'deny' as const,
+    }));
+    const document: AgentPermissionsV2Document = {
+      shell: { ...createV2ShellBlock(), rules: [rule] },
+      by_os: { linux: { shell: { ...createV2ShellBlock(), rules: nearFull } } },
+    };
+
+    const moved = moveV2ShellRule(document, 'all', 'linux', 0, 0);
+    expect(moved.ok).toBe(true);
+    if (!moved.ok) return;
+    expect(getDisplayedV2Shell(moved.value, 'linux').rules).toHaveLength(
+      MAX_PERMISSION_POLICY_RULES
+    );
+  });
+
   it('rejects a move into a full destination without removing the source rule', () => {
     const rule = { pattern: 'source', action: 'ask' } as const;
-    const full = Array.from({ length: 100 }, (_, index) => ({
+    const full = Array.from({ length: MAX_PERMISSION_POLICY_RULES }, (_, index) => ({
       pattern: `destination-${index}`,
       action: 'deny' as const,
     }));

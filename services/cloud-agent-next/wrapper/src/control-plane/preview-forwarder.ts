@@ -1,3 +1,4 @@
+import net from 'node:net';
 import { PREVIEW_MARKER_PREFIX } from '../../../src/shared/preview-headers.js';
 import { PREVIEW_PORT_MAX, PREVIEW_PORT_MIN } from '../../../src/shared/preview-port.js';
 import { previewResponseHasNoBody } from '../../../src/shared/preview-tunnel-protocol.js';
@@ -113,20 +114,38 @@ export function downstreamHeaders(source: Headers): Headers {
 const LOOPBACK_HOSTS = ['127.0.0.1', '::1'] as const;
 type LoopbackHost = (typeof LOOPBACK_HOSTS)[number];
 
-async function accepts(hostname: LoopbackHost, port: number): Promise<boolean> {
-  try {
-    const socket = await Bun.connect({ hostname, port, socket: { data() {}, error() {} } });
-    socket.end();
-    return true;
-  } catch {
-    return false;
-  }
+/** Rejects and closes the pending connect when `signal` aborts. */
+function accepts(host: LoopbackHost, port: number, signal: AbortSignal): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect({ host, port });
+    const finish = (): void => {
+      signal.removeEventListener('abort', onAbort);
+      socket.destroy();
+    };
+    const onAbort = (): void => {
+      finish();
+      reject(new PreviewDeadlineError());
+    };
+    // A connect can end with a close and no error; the first event settles the probe.
+    const onFailure = (): void => {
+      finish();
+      resolve(false);
+    };
+    socket.on('error', onFailure);
+    socket.once('close', onFailure);
+    socket.once('connect', () => {
+      finish();
+      resolve(true);
+    });
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
+  });
 }
 
 /** The loopback address that accepts on `port`. */
-async function listeningHost(port: number): Promise<LoopbackHost | null> {
+async function listeningHost(port: number, signal: AbortSignal): Promise<LoopbackHost | null> {
   for (const hostname of LOOPBACK_HOSTS) {
-    if (await accepts(hostname, port)) return hostname;
+    if (await accepts(hostname, port, signal)) return hostname;
   }
   return null;
 }
@@ -327,7 +346,7 @@ export function createPreviewForwarder(deps: PreviewForwarderDeps): PreviewForwa
         if (streamsBody) {
           let host = cached;
           if (host === null) {
-            host = await listeningHost(request.port);
+            host = await listeningHost(request.port, signal);
             if (host === null) return null;
             cache.set(request.port, host);
           }

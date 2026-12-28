@@ -1,13 +1,15 @@
-import { UserDeletionStepKey } from '@kilocode/db/schema-types';
+import { UserDeletionRequestStatus, UserDeletionStepKey } from '@kilocode/db/schema-types';
 import {
   catalogEntryFor,
   catalogForVersion,
+  isCatalogEntryUnlocked,
   preReplyStepKeys,
   teardownStepKeys,
   USER_DELETION_CATALOG_V1,
   USER_DELETION_CATALOG_V2,
   USER_DELETION_CATALOG_V3,
   USER_DELETION_CATALOG_V4,
+  USER_DELETION_CATALOG_V5,
   validateMaterializedStepKeys,
 } from '@/lib/user/deletion-queue/deletion-catalog';
 import {
@@ -106,7 +108,7 @@ describe('deletion catalog v2', () => {
   });
 
   it('rejects an unknown catalog version', () => {
-    expect(() => catalogForVersion(5)).toThrow(/Unsupported/);
+    expect(() => catalogForVersion(6)).toThrow(/Unsupported/);
   });
 
   it('rejects duplicate and unknown materialized task keys', () => {
@@ -168,11 +170,8 @@ describe('deletion catalog v3', () => {
 });
 
 describe('deletion catalog v4', () => {
-  it('is the default catalog for ordinary requests', () => {
-    expect(USER_DELETION_CATALOG_VERSION).toBe(4);
-    expect(catalogForVersion(USER_DELETION_CATALOG_VERSION)).toBe(USER_DELETION_CATALOG_V4);
-    expect(teardownStepKeys()).toEqual(teardownStepKeys(4));
-    expect(preReplyStepKeys()).toEqual(preReplyStepKeys(4));
+  it('stays frozen for in-flight requests', () => {
+    expect(catalogForVersion(4)).toBe(USER_DELETION_CATALOG_V4);
     expect(USER_DELETION_CATALOG_V4).toHaveLength(13);
     expect(teardownStepKeys(4)).toHaveLength(8);
   });
@@ -201,8 +200,165 @@ describe('deletion catalog v4', () => {
   });
 });
 
+describe('deletion catalog v5', () => {
+  it('is the default catalog for ordinary requests', () => {
+    expect(USER_DELETION_CATALOG_VERSION).toBe(5);
+    expect(catalogForVersion(USER_DELETION_CATALOG_VERSION)).toBe(USER_DELETION_CATALOG_V5);
+    expect(teardownStepKeys()).toEqual(teardownStepKeys(5));
+    expect(preReplyStepKeys()).toEqual(preReplyStepKeys(5));
+    expect(USER_DELETION_CATALOG_V5).toHaveLength(15);
+    expect(teardownStepKeys(5)).toHaveLength(10);
+  });
+
+  it('adds API request log and KFactory teardown steps that cannot be manually verified', () => {
+    for (const stepKey of [UserDeletionStepKey.ApiRequestLogs, UserDeletionStepKey.KfactoryData]) {
+      expect(catalogEntryFor(5, stepKey)).toMatchObject({
+        stepKey,
+        phase: 'teardown',
+        dependsOn: [],
+        allowsManualVerification: false,
+      });
+    }
+  });
+
+  it('keeps every v4 step and gates anonymize, reply, and completion email on both new teardown steps', () => {
+    const expectedTeardown = [
+      ...teardownStepKeys(4),
+      UserDeletionStepKey.ApiRequestLogs,
+      UserDeletionStepKey.KfactoryData,
+    ];
+    expect(teardownStepKeys(5)).toEqual(expectedTeardown);
+    const withoutNewSteps = catalogForVersion(5)
+      .map(entry => entry.stepKey)
+      .filter(
+        stepKey =>
+          stepKey !== UserDeletionStepKey.ApiRequestLogs &&
+          stepKey !== UserDeletionStepKey.KfactoryData
+      );
+    expect(withoutNewSteps).toEqual(catalogForVersion(4).map(entry => entry.stepKey));
+    for (const stepKey of [
+      UserDeletionStepKey.Anonymize,
+      UserDeletionStepKey.PylonReply,
+      UserDeletionStepKey.CompletionEmail,
+    ]) {
+      const dependencies = catalogEntryFor(5, stepKey).dependsOn;
+      expect(dependencies).toEqual(
+        expect.arrayContaining([
+          ...expectedTeardown,
+          ...(stepKey === UserDeletionStepKey.Anonymize ? [] : [UserDeletionStepKey.Anonymize]),
+        ])
+      );
+    }
+  });
+});
+
+describe('isCatalogEntryUnlocked', () => {
+  it('allows teardown while in progress and unlocks finalize only while finalizing', () => {
+    const teardown = catalogEntryFor(4, UserDeletionStepKey.Posthog);
+    const reply = catalogEntryFor(4, UserDeletionStepKey.PylonReply);
+    const materializedStepKeys = new Set([...teardownStepKeys(4), UserDeletionStepKey.Anonymize]);
+    const successfulStepKeys = new Set(materializedStepKeys);
+
+    expect(
+      isCatalogEntryUnlocked({
+        entry: teardown,
+        requestStatus: UserDeletionRequestStatus.InProgress,
+        materializedStepKeys,
+        successfulStepKeys,
+      })
+    ).toBe(true);
+    expect(
+      isCatalogEntryUnlocked({
+        entry: reply,
+        requestStatus: UserDeletionRequestStatus.InProgress,
+        materializedStepKeys,
+        successfulStepKeys,
+      })
+    ).toBe(false);
+    expect(
+      isCatalogEntryUnlocked({
+        entry: reply,
+        requestStatus: UserDeletionRequestStatus.Finalizing,
+        materializedStepKeys,
+        successfulStepKeys,
+      })
+    ).toBe(true);
+    expect(
+      isCatalogEntryUnlocked({
+        entry: teardown,
+        requestStatus: UserDeletionRequestStatus.Finalizing,
+        materializedStepKeys,
+        successfulStepKeys,
+      })
+    ).toBe(false);
+  });
+
+  it('requires materialized dependencies to succeed before unlocking', () => {
+    const finalize = catalogEntryFor(4, UserDeletionStepKey.PylonFinalize);
+    const materializedStepKeys = new Set([
+      ...teardownStepKeys(4),
+      UserDeletionStepKey.Anonymize,
+      UserDeletionStepKey.PylonReply,
+    ]);
+
+    expect(
+      isCatalogEntryUnlocked({
+        entry: finalize,
+        requestStatus: UserDeletionRequestStatus.Finalizing,
+        materializedStepKeys,
+        successfulStepKeys: new Set(),
+      })
+    ).toBe(false);
+    expect(
+      isCatalogEntryUnlocked({
+        entry: finalize,
+        requestStatus: UserDeletionRequestStatus.Finalizing,
+        materializedStepKeys,
+        successfulStepKeys: new Set([UserDeletionStepKey.PylonReply]),
+      })
+    ).toBe(true);
+  });
+
+  it('ignores dependencies that were never materialized', () => {
+    const contact = catalogEntryFor(2, UserDeletionStepKey.PylonContact);
+    const materializedStepKeys = new Set([UserDeletionStepKey.PylonFinalize]);
+
+    expect(
+      isCatalogEntryUnlocked({
+        entry: contact,
+        requestStatus: UserDeletionRequestStatus.Finalizing,
+        materializedStepKeys,
+        successfulStepKeys: new Set([UserDeletionStepKey.PylonFinalize]),
+      })
+    ).toBe(true);
+  });
+
+  it('keeps entries locked for non-active request statuses', () => {
+    const anonymize = catalogEntryFor(4, UserDeletionStepKey.Anonymize);
+    const materializedStepKeys = new Set([...teardownStepKeys(4), UserDeletionStepKey.Anonymize]);
+    const successfulStepKeys = new Set(teardownStepKeys(4));
+
+    expect(
+      isCatalogEntryUnlocked({
+        entry: anonymize,
+        requestStatus: UserDeletionRequestStatus.Pending,
+        materializedStepKeys,
+        successfulStepKeys,
+      })
+    ).toBe(false);
+    expect(
+      isCatalogEntryUnlocked({
+        entry: anonymize,
+        requestStatus: UserDeletionRequestStatus.Completed,
+        materializedStepKeys,
+        successfulStepKeys,
+      })
+    ).toBe(false);
+  });
+});
+
 describe('materialized deletion catalog validation', () => {
-  it.each([1, 2, 3, 4])('accepts complete catalog version %i requests', version => {
+  it.each([1, 2, 3, 4, 5])('accepts complete catalog version %i requests', version => {
     const stepKeys = catalogForVersion(version).map(entry => entry.stepKey);
 
     expect(() => validateMaterializedStepKeys(version, stepKeys)).not.toThrow();

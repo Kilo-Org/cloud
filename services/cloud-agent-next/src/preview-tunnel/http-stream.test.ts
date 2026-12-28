@@ -51,6 +51,49 @@ function bodyOf(...chunks: Uint8Array[]): ReadableStream<Uint8Array> {
   });
 }
 
+function stalledBody() {
+  const cancel = vi.fn();
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({
+    start(source) {
+      controller = source;
+    },
+    cancel,
+  });
+  return {
+    body,
+    cancel,
+    enqueue: (bytes: Uint8Array) => controller.enqueue(bytes),
+  };
+}
+
+async function settleMicrotasks(): Promise<void> {
+  for (let index = 0; index < 20; index += 1) await Promise.resolve();
+}
+
+function dataFrames(stream: number, chunks: readonly Uint8Array[]): PreviewTunnelFrame[] {
+  return chunks.map((bytes): PreviewTunnelFrame => ({ type: 'data', stream, bytes }));
+}
+
+function expectSentFrames(
+  actual: readonly PreviewTunnelFrame[],
+  expected: readonly PreviewTunnelFrame[]
+): void {
+  expect(actual).toHaveLength(expected.length);
+  for (const [index, frame] of actual.entries()) {
+    const wanted = expected[index]!;
+    if (frame.type === 'data' && wanted.type === 'data') {
+      const sameBytes = Buffer.from(frame.bytes).equals(Buffer.from(wanted.bytes));
+      expect({ ...frame, bytes: sameBytes ? 'same' : 'different' }).toEqual({
+        ...wanted,
+        bytes: 'same',
+      });
+    } else {
+      expect(frame).toEqual(wanted);
+    }
+  }
+}
+
 describe('HttpTunnelStream', () => {
   it('treats response data over the credit as a violation while the browser does not read', async () => {
     const { port } = fakePort();
@@ -268,7 +311,7 @@ describe('HttpTunnelStream', () => {
     expect(finished).toEqual([1]);
   });
 
-  it('answers a no-body status without a body and finishes on the end', async () => {
+  it('answers a no-body status without a body and finishes without waiting for an end', async () => {
     const { port, finished } = fakePort();
     const release = vi.fn();
     const stream = new HttpTunnelStream(1, port, 'GET');
@@ -276,12 +319,78 @@ describe('HttpTunnelStream', () => {
     stream.onFrame(head(304));
     const result = await stream.headResult();
     expect(result.ok && result.response.body).toBeNull();
+    expect(stream.finished).toBe(true);
     expect(stream.onFrame({ type: 'data', stream: 1, bytes: chunk })).toBe(
       'Preview tunnel data has no open body'
     );
-    expect(stream.onFrame({ type: 'end', stream: 1 })).toBeNull();
+    expect(stream.onFrame({ type: 'end', stream: 1 })).toBe('Preview tunnel end has no open body');
     expect(release).toHaveBeenCalledTimes(1);
     expect(finished).toEqual([1]);
+  });
+
+  it.each([
+    { method: 'HEAD', status: 200 },
+    { method: 'GET', status: 204 },
+    { method: 'POST', status: 205 },
+    { method: 'GET', status: 304 },
+  ])(
+    'releases bodyless $method $status streams immediately under a fault-injected tunnel that omits end frames',
+    async ({ method, status }) => {
+      vi.useFakeTimers();
+      const slots = new StreamSlots(() => ({ capacity: 3, maxWaiters: 0, waitMs: 1 }));
+      const { port, finished } = fakePort();
+      const releases = Array.from({ length: 6 }, () => vi.fn());
+      for (const [index, release] of releases.entries()) {
+        expect(await slots.acquire()).toBe(true);
+        const stream = new HttpTunnelStream(index + 1, port, method, {
+          expiresAtMs: Date.now() + 1_000,
+        });
+        stream.adoptSlot(() => {
+          release();
+          slots.release();
+        });
+        stream.onFrame({
+          type: 'head',
+          stream: index + 1,
+          head: { status, headers: [] },
+        });
+        const result = await stream.headResult();
+        expect(result.ok).toBe(true);
+        expect(result.ok && result.response.body).toBeNull();
+        expect(stream.finished).toBe(true);
+        stream.startHeadBackstop(1_000);
+        expect(release).toHaveBeenCalledTimes(1);
+        expect(slots.inUse).toBe(0);
+        expect(vi.getTimerCount()).toBe(0);
+      }
+      expect(finished).toEqual([1, 2, 3, 4, 5, 6]);
+      expect(slots.waiting).toBe(0);
+      expect(await slots.acquire()).toBe(true);
+      slots.release();
+    }
+  );
+
+  it('releases the slot synchronously when a bodyless head arrives before adoptSlot', async () => {
+    vi.useFakeTimers();
+    const { port, finished } = fakePort();
+    const stream = new HttpTunnelStream(1, port, 'HEAD');
+    stream.onFrame(head(200));
+    expect(stream.finished).toBe(true);
+    const release = vi.fn();
+    stream.adoptSlot(release);
+    stream.startHeadBackstop(1_000);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(finished).toEqual([1]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('rejects end frames before a head or after a body has already ended', async () => {
+    const { port } = fakePort();
+    const stream = new HttpTunnelStream(1, port, 'GET');
+    expect(stream.onFrame({ type: 'end', stream: 1 })).toBe('Preview tunnel end has no open body');
+    stream.onFrame(head(200));
+    stream.onFrame({ type: 'end', stream: 1 });
+    expect(stream.onFrame({ type: 'end', stream: 1 })).toBe('Preview tunnel end has no open body');
   });
 
   it('cancels the request and answers timeout when no head comes before the backstop', async () => {
@@ -405,7 +514,6 @@ describe('HttpTunnelStream', () => {
     const { port, finished } = fakePort();
     const stream = new HttpTunnelStream(1, port, 'GET', { expiresAtMs: Date.now() + 1_000 });
     stream.onFrame(head(304));
-    stream.onFrame({ type: 'end', stream: 1 });
     expect(finished).toEqual([1]);
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -440,7 +548,7 @@ describe('RequestBodyPipeline', () => {
     const pipeline = new RequestBodyPipeline(bodyOf(...chunks, tail));
     pipeline.attach(first);
     await flush();
-    expect(firstPort.sent).toEqual(chunks.map(bytes => ({ type: 'data', stream: 1, bytes })));
+    expectSentFrames(firstPort.sent, dataFrames(1, chunks));
 
     pipeline.detach();
     first.fail();
@@ -448,12 +556,12 @@ describe('RequestBodyPipeline', () => {
     const second = new HttpTunnelStream(2, secondPort.port, 'POST');
     pipeline.attach(second);
     await flush();
-    expect(secondPort.sent).toEqual(chunks.map(bytes => ({ type: 'data', stream: 2, bytes })));
+    expectSentFrames(secondPort.sent, dataFrames(2, chunks));
 
     second.onFrame({ type: 'credit', stream: 2, bytes: 1 });
     await flush();
-    expect(secondPort.sent).toEqual([
-      ...chunks.map(bytes => ({ type: 'data', stream: 2, bytes })),
+    expectSentFrames(secondPort.sent, [
+      ...dataFrames(2, chunks),
       { type: 'data', stream: 2, bytes: tail },
       { type: 'end', stream: 2 },
     ]);
@@ -591,6 +699,117 @@ describe('RequestBodyPipeline', () => {
     pipeline.abort();
     await flush();
     expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { label: 'a tunnel drop', terminate: (stream: HttpTunnelStream) => stream.fail() },
+    {
+      label: 'a preview server reset',
+      terminate: (stream: HttpTunnelStream) =>
+        stream.onFrame({ type: 'reset', stream: 1, code: 'cancelled' }),
+    },
+  ])('aborts a stalled request body on $label', async ({ terminate }) => {
+    const { body, cancel } = stalledBody();
+    const { port } = fakePort();
+    const stream = new HttpTunnelStream(1, port, 'POST');
+    const pipeline = new RequestBodyPipeline(body);
+    pipeline.attach(stream);
+    await flush();
+    expect(body.locked).toBe(true);
+
+    terminate(stream);
+    await flush();
+
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(body.locked).toBe(false);
+  });
+
+  it('aborts a stalled request body when the head backstop times out', async () => {
+    vi.useFakeTimers();
+    const { body, cancel } = stalledBody();
+    const { port, sent } = fakePort();
+    const stream = new HttpTunnelStream(1, port, 'POST');
+    const pipeline = new RequestBodyPipeline(body);
+    pipeline.attach(stream);
+    await settleMicrotasks();
+    expect(body.locked).toBe(true);
+
+    stream.startHeadBackstop(50);
+    vi.advanceTimersByTime(50);
+    await settleMicrotasks();
+
+    expect(sent).toContainEqual({ type: 'reset', stream: 1, code: 'cancelled' });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(body.locked).toBe(false);
+  });
+
+  it('aborts a stalled request body on a disconnect after the response ended', async () => {
+    const { body, cancel } = stalledBody();
+    const { port } = fakePort();
+    const release = vi.fn();
+    const stream = new HttpTunnelStream(1, port, 'POST');
+    stream.adoptSlot(release);
+    stream.onFrame(head(200));
+    const result = await stream.headResult();
+    if (!result.ok) throw new Error('expected a response');
+    stream.onFrame({ type: 'data', stream: 1, bytes: new Uint8Array([97]) });
+    stream.onFrame({ type: 'end', stream: 1 });
+    const pipeline = new RequestBodyPipeline(body);
+    pipeline.attach(stream);
+    await flush();
+    expect(body.locked).toBe(true);
+
+    stream.fail();
+    await flush();
+
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(body.locked).toBe(false);
+    expect(release).not.toHaveBeenCalled();
+    expect(await result.response.text()).toBe('a');
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts immediately without locking the upload reader when attached to a terminated stream', async () => {
+    const { body, cancel } = stalledBody();
+    const { port } = fakePort();
+    const stream = new HttpTunnelStream(1, port, 'POST');
+    stream.fail();
+    const pipeline = new RequestBodyPipeline(body);
+    pipeline.attach(stream);
+    await flush();
+
+    expect(body.locked).toBe(false);
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
+  it('keeps a stalled upload pipeline alive across a dead-tunnel retry', async () => {
+    const { body, cancel, enqueue } = stalledBody();
+    const firstPort = fakePort();
+    const first = new HttpTunnelStream(1, firstPort.port, 'POST');
+    const pipeline = new RequestBodyPipeline(body);
+    pipeline.attach(first);
+    await flush();
+    expect(body.locked).toBe(true);
+
+    pipeline.detach();
+    first.fail();
+    await flush();
+    expect(cancel).not.toHaveBeenCalled();
+
+    const secondPort = fakePort();
+    const second = new HttpTunnelStream(2, secondPort.port, 'POST');
+    pipeline.attach(second);
+    await flush();
+    enqueue(new Uint8Array([7]));
+    await flush();
+
+    expect(cancel).not.toHaveBeenCalled();
+    expectSentFrames(secondPort.sent, [{ type: 'data', stream: 2, bytes: new Uint8Array([7]) }]);
+
+    second.fail();
+    await flush();
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(body.locked).toBe(false);
   });
 
   it('resets immediately without waiting for acknowledgement when the body errors', async () => {

@@ -61,7 +61,7 @@ jest.mock('@/lib/code-reviews/dispatch/dispatch-pending-reviews', () => ({
 const REPO = 'acme/review-idempotency';
 const INSTALLATION_ID = '887766';
 const PR_NUMBER = 731;
-const HEAD_SHA = 'sha-review-idempotency-head';
+const HEAD_SHA = 'abc1230000000000000000000000000000000000';
 
 function reviewWebhookRequest(deliveryId: string): NextRequest {
   const payload = {

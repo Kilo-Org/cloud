@@ -1,14 +1,15 @@
 import { after } from 'next/server';
 import * as z from 'zod';
 import {
+  countAndStoreChatCompletionsUsage,
   countAndStoreUsage,
   logMicrodollarUsageAndReportToBouncer,
+  prepareTokenData,
   processTokenData,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
-import { startInactiveSpan, captureMessage } from '@sentry/nextjs';
+import { captureMessage } from '@sentry/nextjs';
 import type { Span } from '@sentry/nextjs';
 import { debugSaveProxyResponseStream } from '@kilocode/web-shared/lib/debugUtils';
-import type { EventSourceMessage } from 'eventsource-parser';
 import type {
   MicrodollarUsageContext,
   MicrodollarUsageStats,
@@ -16,18 +17,17 @@ import type {
 import type { Provider, ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import {
   computeOpenRouterCostFields,
-  drainSseStream,
   parseJson,
   parseUsageWithRecovery,
   providerReportsIsByok,
   readResponseText,
-  reportUpstreamStreamError,
   selectUsageCostFields,
   type ParsedJson,
   type ReadResponseBody,
   upstreamStreamErrorSchema,
   usageCostSchema,
   vercelProviderMetadataSchema,
+  vercelUsageQuote,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import { applyUsagePricing } from '@kilocode/web-shared/lib/ai-gateway/usage-cost';
 
@@ -49,211 +49,26 @@ export function accountForMicrodollarUsage(
   return accounting;
 }
 
-export type FimUsage = {
-  prompt_tokens: number;
-  completion_tokens: number;
-  total_tokens: number;
-};
-
-const fimUsageSchema = z.object({
-  prompt_tokens: z.number(),
-  completion_tokens: z.number(),
-  total_tokens: z.number().optional(),
-});
-
-const fimResponseSchema = z.object({
-  id: z.string().nullish(),
-  model: z.string().nullish(),
-  usage: fimUsageSchema.nullish(),
-  choices: z
-    .array(
-      z.object({
-        delta: z.object({ content: z.string().nullish() }).nullish(),
-        text: z.string().nullish(),
-      })
-    )
-    .nullish(),
-  error: upstreamStreamErrorSchema.nullish(),
-});
-
-function computeFimMicrodollarCost(
-  usage: Pick<FimUsage, 'prompt_tokens' | 'completion_tokens'>,
-  provider: ProviderType
-): number {
-  switch (provider) {
-    case 'mistral':
-      return Math.round(usage.prompt_tokens * 0.3 + usage.completion_tokens * 0.9);
-    default:
-      console.error('Unknown provider for FIM cost calculation', provider);
-      return 0;
-  }
-}
-
-function parseMistralFimUsageFromString(
-  response: string,
-  provider: ProviderType,
-  statusCode: number
-): MicrodollarUsageStats {
-  const json = fimResponseSchema.parse(parseUsageResponse(response, statusCode));
-  const usage = json.usage;
-  if (!usage && statusCode < 400) {
-    throw new Error('SUSPICIOUS: No FIM usage information');
-  }
-
-  return {
-    messageId: json.id ?? null,
-    model: json.model ?? null,
-    responseContent: json.choices?.[0]?.text || '',
-    hasError: !json.model || json.error != null || statusCode >= 400,
-    inference_provider: provider,
-    inputTokens: usage?.prompt_tokens ?? 0,
-    outputTokens: usage?.completion_tokens ?? 0,
-    cacheHitTokens: 0,
-    cacheWriteTokens: 0,
-    cost_mUsd: 0,
-    is_byok: null,
-    finish_reason: null,
-    latency: null,
-    generation_time: null,
-    streamed: null,
-    cancelled: null,
-    status_code: statusCode,
-  };
-}
-
-async function parseMistralFimUsageFromStream(
-  stream: ReadableStream<Uint8Array>,
-  requestSpan: Span | undefined,
-  provider: ProviderType,
-  statusCode: number,
-  usesUserCredentials: boolean,
-  requestStartedAt: number | undefined
-): Promise<MicrodollarUsageStats> {
-  requestSpan?.end();
-  const streamProcessingSpan = startInactiveSpan({
-    name: 'fim-stream-processing',
-    op: 'performance',
-  });
-  let messageId: string | null = null;
-  let model: string | null = null;
-  let responseContent = '';
-  let reportedError = statusCode >= 400;
-  let effectiveStatusCode = statusCode;
-  let usage: z.infer<typeof fimUsageSchema> | undefined;
-
-  const onEvent = (event: EventSourceMessage) => {
-    if (event.data === '[DONE]') return false;
-
-    const json = fimResponseSchema.parse(JSON.parse(event.data));
-
-    if (json.error != null) {
-      reportedError = true;
-      if (typeof json.error.code === 'number') effectiveStatusCode = json.error.code;
-      reportUpstreamStreamError({
-        label: 'FIM upstream error',
-        source: 'fim_sse_processing',
-        error: json.error,
-        usesUserCredentials,
-        logContext: { provider, messageId: json.id ?? messageId, model: json.model ?? model },
-        sentryExtra: { provider, messageId: json.id ?? messageId, model: json.model ?? model },
-      });
-    }
-
-    model = json.model ?? model;
-    messageId = json.id ?? messageId;
-    usage = json.usage ?? usage;
-
-    const choice = json.choices?.[0];
-    const contentDelta = choice?.delta?.content ?? choice?.text;
-    if (contentDelta) {
-      responseContent += contentDelta;
-    }
-    return !!contentDelta;
-  };
-
-  const { wasAborted, malformedEventCount, timing } = await drainSseStream(
-    stream,
-    onEvent,
-    streamProcessingSpan,
-    requestStartedAt,
-    'fim.time_to_first_token_ms',
-    () => ({ messageId, model })
-  );
-
-  if (!usage && !reportedError && !wasAborted && malformedEventCount === 0) {
-    captureMessage('SUSPICIOUS: No usage info in FIM stream', {
-      level: 'error',
-      tags: { source: 'fim_usage_processing' },
-      extra: { messageId, model },
-    });
-  }
-
-  return {
-    messageId,
-    model,
-    responseContent,
-    hasError: reportedError || wasAborted || malformedEventCount > 0,
-    inference_provider: provider,
-    inputTokens: usage?.prompt_tokens ?? 0,
-    outputTokens: usage?.completion_tokens ?? 0,
-    cacheHitTokens: 0,
-    cacheWriteTokens: 0,
-    cost_mUsd: 0,
-    is_byok: null,
-    finish_reason: null,
-    latency: timing.latency,
-    generation_time: timing.generation_time,
-    streamed: null,
-    cancelled: null,
-    status_code: effectiveStatusCode,
-  };
-}
-
-export function countAndStoreFimUsage(
-  clonedResponse: Response,
+/**
+ * Starts chat completions usage accounting without cloning the upstream response. The response
+ * rewriter feeds `usageTap` with each upstream body value it decoded and parsed for the client.
+ */
+export function accountForChatCompletionsMicrodollarUsage(
+  response: Response,
   usageContext: MicrodollarUsageContext,
-  requestSpan: Span | undefined
+  openrouterRequestSpan: Span | undefined,
+  servingProvider: Provider
 ) {
   const logFileExtension = usageContext.isStreaming ? '.log.resp.sse' : '.log.resp.json';
-  debugSaveProxyResponseStream(clonedResponse, logFileExtension);
-
-  const statusCode = clonedResponse.status;
-  const { requestStartedAt } = usageContext;
-  const usageStatsPromise = parseUsageWithRecovery(clonedResponse, usageContext, () => {
-    if (!clonedResponse.body) return null;
-    return usageContext.isStreaming
-      ? parseMistralFimUsageFromStream(
-          clonedResponse.body,
-          requestSpan,
-          usageContext.provider,
-          statusCode,
-          usageContext.user_byok,
-          requestStartedAt
-        )
-      : readResponseText(clonedResponse.body, requestStartedAt).then(({ text, timing }) => ({
-          ...parseMistralFimUsageFromString(text, usageContext.provider, statusCode),
-          ...timing,
-        }));
-  });
-
-  const usagePromise = usageStatsPromise.then(usageStats => {
-    usageStats.cost_mUsd =
-      usageStats.inputTokens || usageStats.outputTokens
-        ? computeFimMicrodollarCost(
-            { prompt_tokens: usageStats.inputTokens, completion_tokens: usageStats.outputTokens },
-            usageContext.provider
-          )
-        : 0;
-    usageStats.market_cost = usageStats.cost_mUsd;
-
-    if (usageContext.is_free || usageContext.user_byok) {
-      usageStats.cost_mUsd = 0;
-    }
-
-    return logMicrodollarUsageAndReportToBouncer(usageStats, usageContext);
-  });
-  after(usagePromise);
-  return { statsPromise: usageStatsPromise, usagePromise };
+  debugSaveProxyResponseStream(response, logFileExtension);
+  const accounting = countAndStoreChatCompletionsUsage(
+    response,
+    usageContext,
+    openrouterRequestSpan,
+    servingProvider
+  );
+  after(accounting.usagePromise);
+  return accounting;
 }
 
 const embeddingResponseSchema = z.object({
@@ -431,10 +246,26 @@ function priceTranscriptionUsage(
 }
 
 /**
+ * How long a response waits for the generation lookup before it reports the token-derived cost.
+ * The ledger keeps waiting for the lookup and records its result.
+ */
+export const EMBEDDING_RESPONSE_PRICE_WAIT_MS = 2_000;
+
+function waitForPriceWithin<T>(pricePromise: Promise<T>, waitMs: number): Promise<T | null> {
+  let timer!: ReturnType<typeof setTimeout>;
+  const wait = new Promise<null>(resolve => {
+    timer = setTimeout(() => resolve(null), waitMs);
+  });
+  return Promise.race([pricePromise, wait]).finally(() => clearTimeout(timer));
+}
+
+/**
  * Reads the upstream response body once, for both the ledger and the response: `bodyPromise`
  * hands the body to the response and rejects with the read error. `pricedStatsPromise` resolves
- * to the stats the ledger bills, or null when the body cannot be priced and the ledger falls back
- * to the generation lookup.
+ * to the stats the response reports, waiting at most `EMBEDDING_RESPONSE_PRICE_WAIT_MS` for the
+ * generation lookup when a paid response carries no inline cost, or null when the body cannot be
+ * priced (or the lookup outlasts that wait) and the response prices itself from tokens. The
+ * ledger still waits for the full lookup result and records that.
  */
 export function countAndStoreEmbeddingUsage(
   response: Response,
@@ -461,21 +292,43 @@ export function countAndStoreEmbeddingUsage(
     return { ...stats, ...read.timing };
   });
 
-  const pricedStatsPromise = usageStatsPromise.then(async usageStats => {
+  const ledgerStatsPromise = usageStatsPromise.then(async usageStats => {
     requestSpan?.end();
     if (!json) return null;
-    priceEmbeddingUsage(usageStats, json, usageContext.provider);
+    const provider = usageContext.provider;
+    const hasVercelCost =
+      vercelUsageQuote((json.provider_metadata ?? json.providerMetadata)?.gateway) != null;
+    if (
+      usageStats.status_code < 400 &&
+      !usageStats.hasError &&
+      !usageContext.is_free &&
+      !usageContext.user_byok &&
+      (provider === 'openrouter' || provider === 'vercel') &&
+      json.usage?.cost == null &&
+      !hasVercelCost
+    ) {
+      // The ledger bills the generation-derived cost, and the response reports the same cost
+      // when the lookup finishes within its wait.
+      return prepareTokenData(usageStats, usageContext, servingProvider);
+    }
+    priceEmbeddingUsage(usageStats, json, provider);
 
     // Keeps the real upstream cost as `market_cost`, then applies custom pricing and the free-model
     // or BYOK zeroing, as chat does.
     applyUsagePricing(usageStats, usageContext);
     return usageStats;
   });
+  const pricedStatsPromise = usageStatsPromise.then(() =>
+    waitForPriceWithin(
+      ledgerStatsPromise.catch(() => null),
+      EMBEDDING_RESPONSE_PRICE_WAIT_MS
+    )
+  );
 
-  const usagePromise = Promise.all([usageStatsPromise, pricedStatsPromise]).then(
-    ([usageStats, pricedStats]) =>
-      pricedStats
-        ? logMicrodollarUsageAndReportToBouncer(pricedStats, usageContext)
+  const usagePromise = Promise.all([usageStatsPromise, ledgerStatsPromise]).then(
+    ([usageStats, billedStats]) =>
+      billedStats
+        ? logMicrodollarUsageAndReportToBouncer(billedStats, usageContext)
         : processTokenData(usageStats, usageContext, servingProvider)
   );
   after(usagePromise);

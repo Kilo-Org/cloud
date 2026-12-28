@@ -3,7 +3,11 @@ import { Trash2 } from 'lucide-react';
 import type { JSX } from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { deleteAgentMemory } from '@/src/shared/agent-memories-storage';
-import { loadMemorySettings, saveMemorySettings } from '@/src/shared/agent-memory-settings';
+import {
+  captureMemorySettingsWriteScope,
+  loadMemorySettings,
+  saveMemorySettings,
+} from '@/src/shared/agent-memory-settings';
 import { createSerialAsyncChain } from '@/src/shared/serial-async-chain';
 import {
   deriveMemoriesSettingsViewFromPrepared,
@@ -67,11 +71,12 @@ export const MemorySettings = (): JSX.Element => {
       return;
     }
     const next = !autoApprove;
+    const scope = captureMemorySettingsWriteScope();
     setSaveError(false);
     setAutoApprove(next);
     void saveChainRef.current.enqueue(async () => {
       try {
-        await saveMemorySettings(storage, { autoApproveMemorySaves: next });
+        await saveMemorySettings(storage, { autoApproveMemorySaves: next }, scope);
       } catch {
         /* Keep the stored value visible; toggling again retries the save. */
         setAutoApprove(!next);
@@ -160,6 +165,14 @@ export const MemorySettings = (): JSX.Element => {
                 <p className="type-body truncate font-medium text-foreground" title={item.preview}>
                   {item.preview}
                 </p>
+                {item.pageTitle === '' ? null : (
+                  <p
+                    className="type-label mt-0.5 break-words text-foreground-muted"
+                    title={item.pageTitle}
+                  >
+                    {item.pageTitle}
+                  </p>
+                )}
                 <p className="type-label mt-0.5 text-foreground-muted">
                   {item.domain === undefined
                     ? item.dateLabel

@@ -17,17 +17,18 @@ import {
   UTS_ORGS_PATH,
   UTS_PATS_MANAGE_SCOPE,
   UTS_PATS_PATH,
+  type DeviceGrant,
 } from '@kilocode/uts-contracts';
+import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import { parseBotKey, parsePat } from '@kilocode/verify';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { findEffectiveOrganizationSsoStatus } from '@kilocode/worker-utils/organization-sso';
 import { z } from 'zod';
-import { NEXTAUTH_URL, SANDBOX_V1_ENABLED_IDS } from '@kilocode/web-shared/lib/config.server';
+import { SANDBOX_V1_ENABLED_IDS } from '@kilocode/web-shared/lib/config.server';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
-  loadEffectiveMembershipRowsForUser,
+  loadEffectiveMembershipNames,
   loadEffectiveMembershipRowsWithOrganization,
-  type CallerRoleRowWithOrganization,
 } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import { effectiveMembershipRole } from '@kilocode/web-shared/routers/organizations/utils';
@@ -39,7 +40,11 @@ import {
   isAppOriginSubmission,
   mintFromRequestSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import type { RequestSessionMintSession } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  isLiveRequestSession,
+  isSecureBrowserAuthority,
+  type RequestSessionMintSession,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import type { AccountTokenTarget } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
 import {
@@ -58,12 +63,10 @@ const UUID = z.uuid().regex(/^[0-9a-f-]{36}$/);
 const CREATE_BODY_BYTES = 4 * 1024;
 const ACCOUNT_RESPONSE_BYTES = 128 * 1024;
 const ACCOUNT_API_TIMEOUT_MS = 8_000;
-const ORG_ROLES = ['owner', 'admin'] as const;
 const ErrorSchema = z.object({
   error: z.string(),
   error_description: z.string().optional(),
 });
-const SECURE_BROWSER = NEXTAUTH_URL.startsWith('https://');
 
 type Target = { kind: 'pat' } | { kind: 'bot'; orgId: string };
 type Operation = { action: 'list' | 'create' } | { action: 'revoke' | 'keep'; id: string };
@@ -78,9 +81,9 @@ export function sandboxV1Enabled(userId: string): boolean {
 export async function getSandboxCredentialAccess(userId: string): Promise<SandboxCredentialAccess> {
   const allowlist = readSandboxV1Allowlist(SANDBOX_V1_ENABLED_IDS);
   const personal = sandboxV1AllowlistAdmits(allowlist, userId, null);
-  let rows: CallerRoleRowWithOrganization[];
+  let rows: { organizationId: string; name: string }[];
   try {
-    rows = await loadEffectiveMembershipRowsForUser(userId);
+    rows = await loadEffectiveMembershipNames(userId);
   } catch {
     console.error(JSON.stringify({ event: 'web.uts_bff.sandbox_memberships_unavailable' }));
     return { personal, organizations: [], organizationsUnavailable: true };
@@ -89,7 +92,7 @@ export async function getSandboxCredentialAccess(userId: string): Promise<Sandbo
   for (const row of rows) {
     organizations.set(row.organizationId, {
       id: row.organizationId,
-      name: row.organization.name,
+      name: row.name,
       sandboxEnabled: sandboxV1AllowlistAdmits(allowlist, userId, row.organizationId),
     });
   }
@@ -109,10 +112,11 @@ function unavailable(retryAfterSeconds?: number | null) {
 }
 
 /** The resolved auth facts a credential card needs: the account and its scoped UTS session. */
-type CredentialIssuanceAuth = {
+export type CredentialIssuanceAuth = {
   user: { id: string } | null;
   browserSessionFamily?: 'uts';
   utsBrowserSession?: RequestSessionMintSession;
+  webSessionId?: string;
 };
 
 /**
@@ -127,9 +131,7 @@ export async function getCredentialCardReference(
   const resolved = auth ?? (await getUserFromSessionForCredentialIssuance());
   if (resolved.user?.id !== userId || resolved.browserSessionFamily !== 'uts') return null;
   const session = resolved.utsBrowserSession;
-  return session !== undefined && session.generation !== null && !session.reservationLive
-    ? credentialSessionRef(session.generation)
-    : null;
+  return isLiveRequestSession(session) ? credentialSessionRef(session.generation) : null;
 }
 
 async function boundedJson(
@@ -175,19 +177,41 @@ function rowOf(row: CredentialRow): CredentialRow {
   };
 }
 
-async function accountAnswer(
+function patListRows(body: unknown): CredentialRow[] | null {
+  const parsed = PatListSchema.safeParse(body);
+  return parsed.success ? parsed.data.pats.map(rowOf) : null;
+}
+
+function accountApiRequest(
+  issuer: string,
+  path: string,
+  token: string,
+  {
+    method,
+    body,
+    signal,
+  }: { method: 'GET' | 'POST' | 'DELETE'; body?: string; signal?: AbortSignal }
+): Promise<Response> {
+  const timeout = AbortSignal.timeout(ACCOUNT_API_TIMEOUT_MS);
+  return fetch(`${issuer}${path}`, {
+    method,
+    headers: {
+      authorization: `Bearer ${token}`,
+      accept: 'application/json',
+      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+    },
+    body,
+    cache: 'no-store',
+    redirect: 'error',
+    signal: signal === undefined ? timeout : AbortSignal.any([signal, timeout]),
+  });
+}
+
+async function serviceErrorAnswer(
   response: Response,
-  target: Target,
-  operation: Operation,
-  expectedScopes: readonly string[],
-  expectedOrg: string | null
-) {
-  if (response.status === 204 && (operation.action === 'revoke' || operation.action === 'keep')) {
-    return browserSessionResponse({ status: 204 });
-  }
-  if (!response.ok) {
-    const retry = response.headers.get('retry-after');
-    const retryAfter = retry !== null && RETRY_SECONDS.test(retry) ? Number(retry) : null;
+  endpointSpecific: (status: number) => Response | null
+): Promise<Response> {
+  try {
     if (response.status === 401) {
       const error = ErrorSchema.safeParse(await boundedJson(response.body, CREATE_BODY_BYTES)).data
         ?.error;
@@ -216,23 +240,41 @@ async function accountAnswer(
       }
       return credentialError(404, 'credential_not_found');
     }
-    void response.body?.cancel().catch(() => undefined);
-    switch (response.status) {
-      case 409:
-        return credentialError(409, 'credential_conflict');
-      case 429:
-        return credentialError(429, 'credential_rate_limited', retryAfter);
-      default:
-        return unavailable(retryAfter);
+    const retry = response.headers.get('retry-after');
+    const retryAfter = retry !== null && RETRY_SECONDS.test(retry) ? Number(retry) : null;
+    const specific = endpointSpecific(response.status);
+    if (specific !== null) return specific;
+    if (response.status === 429) {
+      return credentialError(429, 'credential_rate_limited', retryAfter);
     }
+    return unavailable(retryAfter);
+  } finally {
+    void response.body?.cancel().catch(() => undefined);
+  }
+}
+
+async function accountAnswer(
+  response: Response,
+  target: Target,
+  operation: Operation,
+  expectedScopes: readonly string[],
+  expectedOrg: string | null
+) {
+  if (response.status === 204 && (operation.action === 'revoke' || operation.action === 'keep')) {
+    return browserSessionResponse({ status: 204 });
+  }
+  if (!response.ok) {
+    return serviceErrorAnswer(response, status =>
+      status === 409 ? credentialError(409, 'credential_conflict') : null
+    );
   }
   const body = await boundedJson(response.body, ACCOUNT_RESPONSE_BYTES);
   if (operation.action === 'list' && response.status === 200) {
     if (target.kind === 'pat') {
-      const parsed = PatListSchema.safeParse(body);
-      return parsed.success
-        ? browserSessionResponse({ status: 200, json: { keys: parsed.data.pats.map(rowOf) } })
-        : unavailable();
+      const keys = patListRows(body);
+      return keys === null
+        ? unavailable()
+        : browserSessionResponse({ status: 200, json: { keys } });
     }
     const parsed = BotKeyListSchema.safeParse(body);
     return parsed.success && parsed.data.bot_keys.every(key => key.org === target.orgId)
@@ -316,9 +358,7 @@ async function verifiedCardSession(
   if (
     auth.browserSessionFamily !== 'uts' ||
     auth.webSessionId === undefined ||
-    session === undefined ||
-    session.generation === null ||
-    session.reservationLive ||
+    !isLiveRequestSession(session) ||
     reference !== credentialSessionRef(session.generation)
   ) {
     return { ok: false, response: staleSession() };
@@ -340,8 +380,12 @@ async function verifiedCardSession(
 }
 
 async function stillCurrent(session: VerifiedCardSession): Promise<Response | null> {
-  const current = await readBrowserAuthority(session.cookieHeader, SECURE_BROWSER);
+  const current = await readBrowserAuthority(
+    session.cookieHeader,
+    isSecureBrowserAuthority(session.setup)
+  );
   if (current.kind === 'unavailable') return unavailable();
+  if (!isLiveRequestSession(session.session)) return staleSession();
   if (
     current.kind !== 'current' ||
     current.authority.family !== 'uts' ||
@@ -351,6 +395,42 @@ async function stillCurrent(session: VerifiedCardSession): Promise<Response | nu
     return staleSession();
   }
   return null;
+}
+
+async function mintCredentialToken(
+  session: VerifiedCardSession,
+  target: AccountTokenTarget,
+  orgId: string | null,
+  signal?: AbortSignal
+): Promise<{ ok: true; token: string } | { ok: false; response: Response }> {
+  const mint = await mintFromRequestSession({
+    session: session.session,
+    userId: session.userId,
+    webSessionId: session.webSessionId,
+    target,
+    setup: session.setup,
+    signal,
+  });
+  if (mint.kind === 'invalid_session') return { ok: false, response: staleSession() };
+  if (mint.kind === 'retryable') {
+    return { ok: false, response: unavailable(mint.retryAfterSeconds) };
+  }
+  if (mint.kind === 'issued') return { ok: true, token: mint.token };
+  if (mint.reason !== 'denied') return { ok: false, response: unavailable() };
+  if (mint.error === 'org_sso_required' || mint.error === 'sso_required') {
+    return { ok: false, response: credentialError(403, 'org_sso_required') };
+  }
+  // UTS `/token` maps its internal `org_denied` outcome to HTTP 403 `access_denied` on the wire.
+  // Live membership already passed above, so if the bound organization requires SSO we surface
+  // `org_sso_required` for the card's SSO re-authentication CTA (covers both org PATs and org
+  // bot keys).
+  if (orgId !== null && (mint.error === 'access_denied' || mint.error === 'org_denied')) {
+    const ssoStatus = await findEffectiveOrganizationSsoStatus(readDb, orgId).catch(() => null);
+    if (ssoStatus === 'required') {
+      return { ok: false, response: credentialError(403, 'org_sso_required') };
+    }
+  }
+  return { ok: false, response: credentialError(403, 'credential_access_denied') };
 }
 
 export async function manageAccountCredential(
@@ -372,7 +452,7 @@ export async function manageAccountCredential(
 
   if (target.kind === 'bot') {
     const rows = await loadEffectiveMembershipRowsWithOrganization(session.userId, target.orgId);
-    if (!effectiveMembershipRole(rows, ORG_ROLES))
+    if (!canManageOrganization(effectiveMembershipRole(rows) ?? undefined))
       return credentialError(403, 'credential_access_denied');
   }
 
@@ -389,6 +469,7 @@ export async function manageAccountCredential(
       await boundedJson(request.body, CREATE_BODY_BYTES)
     );
     if (!input.success) return credentialError(400, 'invalid_credential');
+    const requestedOrg = input.data.org?.toLowerCase();
     const rawScopes =
       input.data.scopes !== undefined
         ? input.data.scopes
@@ -403,22 +484,19 @@ export async function manageAccountCredential(
     ) {
       return credentialError(403, 'credential_access_denied');
     }
-    if (input.data.org !== undefined) {
+    if (requestedOrg !== undefined) {
       if (target.kind !== 'pat') {
         return credentialError(403, 'credential_access_denied');
       }
       if (hasSandboxScope) {
         const allowlist = readSandboxV1Allowlist(SANDBOX_V1_ENABLED_IDS);
-        if (!sandboxV1AllowlistAdmits(allowlist, session.userId, input.data.org)) {
+        if (!sandboxV1AllowlistAdmits(allowlist, session.userId, requestedOrg)) {
           return credentialError(403, 'credential_access_denied');
         }
       }
-      const rows = await loadEffectiveMembershipRowsWithOrganization(
-        session.userId,
-        input.data.org
-      );
+      const rows = await loadEffectiveMembershipRowsWithOrganization(session.userId, requestedOrg);
       if (rows.length === 0) return credentialError(403, 'credential_access_denied');
-      expectedOrg = input.data.org;
+      expectedOrg = requestedOrg;
     } else if (target.kind === 'pat' && hasSandboxScope && !sandboxV1Enabled(session.userId)) {
       console.error(
         JSON.stringify({
@@ -428,13 +506,14 @@ export async function manageAccountCredential(
       );
       return credentialError(403, 'credential_access_denied');
     }
-    const { scope: _s, scopes: _ss, ...baseInput } = input.data;
+    const { scope: _s, scopes: _ss, org: _org, ...baseInput } = input.data;
+    const orgField = requestedOrg === undefined ? {} : { org: requestedOrg };
     const payload =
       target.kind === 'pat'
         ? expectedScopes.length === 1
-          ? { ...baseInput, scope: expectedScopes[0] }
-          : { ...baseInput, scopes: expectedScopes }
-        : { ...baseInput, scope: expectedScopes[0] };
+          ? { ...baseInput, ...orgField, scope: expectedScopes[0] }
+          : { ...baseInput, ...orgField, scopes: expectedScopes }
+        : { ...baseInput, ...orgField, scope: expectedScopes[0] };
     const schema =
       target.kind === 'pat'
         ? CreatePatRequestSchema
@@ -450,53 +529,24 @@ export async function manageAccountCredential(
     target.kind === 'pat'
       ? { scope: UTS_PATS_MANAGE_SCOPE, ...(expectedOrg === null ? {} : { org: expectedOrg }) }
       : { scope: UTS_BOT_KEYS_MANAGE_SCOPE, org: target.orgId };
-  const mint = await mintFromRequestSession({
-    session: session.session,
-    userId: session.userId,
-    webSessionId: session.webSessionId,
-    target: tokenTarget,
-    setup: session.setup,
-  });
-  if (mint.kind === 'invalid_session') return staleSession();
-  if (mint.kind === 'retryable') return unavailable(mint.retryAfterSeconds);
-  if (mint.kind !== 'issued') {
-    if (mint.reason !== 'denied') return unavailable();
-    if (mint.error === 'org_sso_required' || mint.error === 'sso_required') {
-      return credentialError(403, 'org_sso_required');
-    }
-    // UTS `/token` maps its internal `org_denied` outcome to HTTP 403 `access_denied` on the wire.
-    // Live membership already passed above, so if the bound organization requires SSO we surface
-    // `org_sso_required` for the card's SSO re-authentication CTA (covers both org PATs and org
-    // bot keys).
-    if (expectedOrg !== null && (mint.error === 'access_denied' || mint.error === 'org_denied')) {
-      const ssoStatus = await findEffectiveOrganizationSsoStatus(readDb, expectedOrg).catch(
-        () => null
-      );
-      if (ssoStatus === 'required') {
-        return credentialError(403, 'org_sso_required');
-      }
-    }
-    return credentialError(403, 'credential_access_denied');
-  }
+  const minted = await mintCredentialToken(session, tokenTarget, expectedOrg);
+  if (!minted.ok) return minted.response;
 
   const endpoint =
     target.kind === 'pat' ? UTS_PATS_PATH : `${UTS_ORGS_PATH}/${target.orgId}/bot-keys`;
   const suffix =
     'id' in operation ? `/${operation.id}${operation.action === 'keep' ? '/keep' : ''}` : '';
   try {
-    const response = await fetch(`${session.setup.issuer}${endpoint}${suffix}`, {
-      method:
-        operation.action === 'list' ? 'GET' : operation.action === 'revoke' ? 'DELETE' : 'POST',
-      headers: {
-        authorization: `Bearer ${mint.token}`,
-        accept: 'application/json',
-        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
-      },
-      body,
-      cache: 'no-store',
-      redirect: 'error',
-      signal: AbortSignal.timeout(ACCOUNT_API_TIMEOUT_MS),
-    });
+    const response = await accountApiRequest(
+      session.setup.issuer,
+      `${endpoint}${suffix}`,
+      minted.token,
+      {
+        method:
+          operation.action === 'list' ? 'GET' : operation.action === 'revoke' ? 'DELETE' : 'POST',
+        body,
+      }
+    );
     const answer = await accountAnswer(response, target, operation, expectedScopes, expectedOrg);
     if (answer.ok && (operation.action === 'create' || operation.action === 'list')) {
       const changed = await stillCurrent(session);
@@ -529,8 +579,7 @@ export async function manageOrgOidcPolicies(
   const { session } = verified;
 
   const memberships = await loadEffectiveMembershipRowsWithOrganization(session.userId, orgId);
-  const role = effectiveMembershipRole(memberships);
-  if (role === null || !(ORG_ROLES as readonly string[]).includes(role)) {
+  if (!canManageOrganization(effectiveMembershipRole(memberships) ?? undefined)) {
     return credentialError(403, 'credential_access_denied');
   }
 
@@ -542,28 +591,12 @@ export async function manageOrgOidcPolicies(
     body = JSON.stringify(parsed.data);
   }
 
-  const mint = await mintFromRequestSession({
-    session: session.session,
-    userId: session.userId,
-    webSessionId: session.webSessionId,
-    target: { scope: UTS_BOT_KEYS_MANAGE_SCOPE, org: orgId },
-    setup: session.setup,
-  });
-  if (mint.kind === 'invalid_session') return staleSession();
-  if (mint.kind === 'retryable') return unavailable(mint.retryAfterSeconds);
-  if (mint.kind !== 'issued') {
-    if (mint.reason !== 'denied') return unavailable();
-    if (mint.error === 'org_sso_required' || mint.error === 'sso_required') {
-      return credentialError(403, 'org_sso_required');
-    }
-    if (mint.error === 'access_denied' || mint.error === 'org_denied') {
-      const ssoStatus = await findEffectiveOrganizationSsoStatus(readDb, orgId).catch(() => null);
-      if (ssoStatus === 'required') {
-        return credentialError(403, 'org_sso_required');
-      }
-    }
-    return credentialError(403, 'credential_access_denied');
-  }
+  const minted = await mintCredentialToken(
+    session,
+    { scope: UTS_BOT_KEYS_MANAGE_SCOPE, org: orgId },
+    orgId
+  );
+  if (!minted.ok) return minted.response;
 
   const suffix = operation.action === 'revoke' ? `/${operation.id}` : '';
   try {
@@ -573,7 +606,7 @@ export async function manageOrgOidcPolicies(
         method:
           operation.action === 'list' ? 'GET' : operation.action === 'revoke' ? 'DELETE' : 'POST',
         headers: {
-          authorization: `Bearer ${mint.token}`,
+          authorization: `Bearer ${minted.token}`,
           accept: 'application/json',
           ...(body === undefined ? {} : { 'content-type': 'application/json' }),
         },
@@ -584,44 +617,13 @@ export async function manageOrgOidcPolicies(
       }
     );
     if (operation.action === 'revoke' && response.status === 204) {
+      void response.body?.cancel().catch(() => undefined);
       return browserSessionResponse({ status: 204 });
     }
     if (!response.ok) {
-      const retry = response.headers.get('retry-after');
-      const retryAfter = retry !== null && RETRY_SECONDS.test(retry) ? Number(retry) : null;
-      if (response.status === 401) {
-        const error = ErrorSchema.safeParse(await boundedJson(response.body, CREATE_BODY_BYTES))
-          .data?.error;
-        return error === 'insufficient_user_authentication'
-          ? credentialError(401, error)
-          : staleSession();
-      }
-      if (response.status === 403) {
-        const parsedError = ErrorSchema.safeParse(
-          await boundedJson(response.body, CREATE_BODY_BYTES)
-        ).data;
-        if (
-          parsedError?.error === 'org_sso_required' ||
-          parsedError?.error_description?.toLowerCase().includes('requires sso') === true
-        ) {
-          return credentialError(403, 'org_sso_required');
-        }
-        return credentialError(403, 'credential_access_denied');
-      }
-      if (response.status === 404) {
-        const parsedError = ErrorSchema.safeParse(
-          await boundedJson(response.body, CREATE_BODY_BYTES)
-        ).data;
-        if (parsedError?.error === 'bot_user_not_found') {
-          return credentialError(404, 'bot_user_not_found');
-        }
-        return credentialError(404, 'credential_not_found');
-      }
-      if (response.status === 400) return credentialError(400, 'invalid_credential');
-      if (response.status === 429) {
-        return credentialError(429, 'credential_rate_limited', retryAfter);
-      }
-      return unavailable(retryAfter);
+      return serviceErrorAnswer(response, status =>
+        status === 400 ? credentialError(400, 'invalid_credential') : null
+      );
     }
     const json = await boundedJson(response.body, ACCOUNT_RESPONSE_BYTES);
     if (operation.action === 'list' && response.status === 200) {
@@ -645,6 +647,133 @@ export async function manageOrgOidcPolicies(
 }
 
 type DeviceOperation = { action: 'list' } | { action: 'revoke'; id: string };
+
+type RenderListOptions = {
+  userId: string;
+  auth: CredentialIssuanceAuth;
+  sessionRef: string | null;
+  cookieHeader: string | null;
+  signal?: AbortSignal;
+};
+
+/**
+ * The render-time twin of `verifiedCardSession`: the request's already-resolved auth must be the
+ * account's live UTS session for `sessionRef`, and its browser authority must still be current.
+ */
+async function renderCardSession({
+  userId,
+  auth,
+  sessionRef,
+  cookieHeader,
+  signal,
+}: RenderListOptions): Promise<VerifiedCardSession | null> {
+  if (signal?.aborted) return null;
+  if (sessionRef === null) return null;
+  const setup = existingBrowserSessionSetup();
+  if (setup === null) return null;
+  if (
+    auth.user?.id !== userId ||
+    auth.browserSessionFamily !== 'uts' ||
+    auth.webSessionId === undefined
+  ) {
+    return null;
+  }
+  const session = auth.utsBrowserSession;
+  if (!isLiveRequestSession(session)) return null;
+  if (sessionRef !== credentialSessionRef(session.generation)) return null;
+
+  const verified: VerifiedCardSession = {
+    setup,
+    session,
+    userId,
+    webSessionId: auth.webSessionId,
+    cookieHeader,
+    selectedGeneration: session.generation,
+  };
+  if ((await stillCurrent(verified)) !== null) return null;
+  return signal?.aborted ? null : verified;
+}
+
+async function stillCurrentForRender(
+  verified: VerifiedCardSession,
+  signal: AbortSignal | undefined
+): Promise<boolean> {
+  if (signal?.aborted) return false;
+  if ((await stillCurrent(verified)) !== null) return false;
+  return signal?.aborted !== true;
+}
+
+export type SignedInDeviceListForRender =
+  | { status: 'empty' }
+  | { status: 'ready'; devices: DeviceGrant[] };
+
+/**
+ * Lists the signed-in devices for server rendering, using the request's already-resolved auth.
+ * It enforces the same session liveness and pre/post browser-authority generation checks as
+ * `manageDeviceGrants`, and returns null for any refusal or failure so only successful lists are
+ * ever seeded into the query cache.
+ */
+export async function listSignedInDevicesForRender({
+  userId,
+  auth,
+  sessionRef,
+  cookieHeader,
+  signal,
+}: RenderListOptions): Promise<SignedInDeviceListForRender | null> {
+  const verified = await renderCardSession({ userId, auth, sessionRef, cookieHeader, signal });
+  if (verified === null) return null;
+
+  const { setup, session } = verified;
+  const listed =
+    signal === undefined
+      ? await setup.client.listDevices(session.handle)
+      : await setup.client.listDevices(session.handle, signal);
+  if (signal?.aborted || listed.kind !== 'ok') return null;
+  if (!(await stillCurrentForRender(verified, signal))) return null;
+
+  return listed.value.length === 0
+    ? { status: 'empty' }
+    : { status: 'ready', devices: listed.value };
+}
+
+/**
+ * Lists the personal access tokens for server rendering, using the request's already-resolved
+ * auth. It enforces the same session liveness, pre-mint and post-list browser-authority checks as
+ * the `/api/account/pats` list, and returns null for any refusal or failure so the card only ever
+ * starts from a successful list.
+ */
+export async function listPatsForRender(
+  options: RenderListOptions
+): Promise<CredentialRow[] | null> {
+  const { signal } = options;
+  const verified = await renderCardSession(options);
+  if (verified === null) return null;
+
+  const minted = await mintCredentialToken(
+    verified,
+    { scope: UTS_PATS_MANAGE_SCOPE },
+    null,
+    signal
+  );
+  if (!minted.ok || signal?.aborted) return null;
+
+  let keys: CredentialRow[] | null;
+  try {
+    const response = await accountApiRequest(verified.setup.issuer, UTS_PATS_PATH, minted.token, {
+      method: 'GET',
+      signal,
+    });
+    if (response.status !== 200) {
+      void response.body?.cancel().catch(() => undefined);
+      return null;
+    }
+    keys = patListRows(await boundedJson(response.body, ACCOUNT_RESPONSE_BYTES));
+  } catch {
+    return null;
+  }
+  if (keys === null || signal?.aborted) return null;
+  return (await stillCurrentForRender(verified, signal)) ? keys : null;
+}
 
 export async function manageDeviceGrants(
   request: Request,

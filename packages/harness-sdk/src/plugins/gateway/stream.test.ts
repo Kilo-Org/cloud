@@ -4,7 +4,7 @@ import type { ApiKind } from '../../core/catalog.js';
 import { fakeFetch, type Reply, sampleRequest, sse } from './fake.js';
 import { testGateway } from './test-gateway.js';
 import { ModelClient, type ModelEvent } from '../../core/model.js';
-import { limits } from './indexed-calls.js';
+import { limits } from './stream.js';
 
 const collectOutcome = async (kinds: readonly ApiKind[], chunks: readonly string[]) => {
   const reply: Reply = { ok: true, status: 200, body: '', chunks };
@@ -213,6 +213,19 @@ it('fails the stream when the provider reports an error part way through it', as
   );
 
   expect(outcome).toMatchObject({ failure: { reason: 'stream' } });
+});
+
+it('repeats nothing of a failed or malformed frame in the failure', async () => {
+  const [failed, malformed] = await Promise.all([
+    collectResult(sse({ type: 'error', error: { message: 'SYN_ECHO' } })),
+    collectResult(['data: SYN_ECHO\n\n']),
+  ]);
+  expect(failed).toMatchObject({
+    failure: { reason: 'stream', cause: 'The provider failed during the answer' },
+  });
+  expect(malformed).toMatchObject({
+    failure: { reason: 'body', cause: 'A frame of the answer could not be read' },
+  });
 });
 
 /** The responses shape puts its failure one level down, inside `response`. */

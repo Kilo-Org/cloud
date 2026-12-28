@@ -66,6 +66,30 @@ export async function admitServiceCaller(
   return { workload: check.workload };
 }
 
+/**
+ * One allow-listed line per refusal: the outcome, the route scope and, only for a verified
+ * token, its workload. Never the credential or any request header.
+ */
+function logServiceTokenRefusal(check: ServiceTokenCheck, scope: string | null): void {
+  const status =
+    check.status === 'missing' || check.status === 'invalid'
+      ? 401
+      : check.status === 'unavailable'
+        ? 503
+        : 403;
+  const workload =
+    check.status === 'verified' || check.status === 'workload_refused' ? check.workload : null;
+  console.warn(
+    JSON.stringify({
+      event: 'uts.service_token.refused',
+      reason: check.status,
+      status,
+      scope,
+      workload,
+    })
+  );
+}
+
 /** How long a caller waits while a route cannot serve it (no identity store, a refused caller). */
 export const NO_VERIFIER_RETRY_SECONDS = 60;
 
@@ -76,6 +100,7 @@ export const NO_VERIFIER_RETRY_SECONDS = 60;
  * workload policy and answer a refused caller with `callerFailure`.
  */
 export function serviceTokenFailure(check: ServiceTokenNonCaller, scope: string): Response {
+  logServiceTokenRefusal(check, scope);
   switch (check.status) {
     case 'missing':
       return jsonResponse({ error: 'invalid_token' }, 401, BEARER_CHALLENGE);
@@ -99,6 +124,7 @@ export function serviceTokenFailure(check: ServiceTokenNonCaller, scope: string)
  * for a `workload_refused` or policy-refused caller, which is the same 403.
  */
 export function callerFailure(caller: ServiceTokenCheck): Response {
+  logServiceTokenRefusal(caller, null);
   switch (caller.status) {
     case 'missing':
       return jsonResponse({ error: 'invalid_token' }, 401, BEARER_CHALLENGE);

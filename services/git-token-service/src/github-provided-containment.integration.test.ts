@@ -116,8 +116,8 @@ describe.skipIf(!databaseUrl)(
         STS: testSts({
           GITHUB_APP_CLIENT_SECRET: 'synthetic-secret',
           SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
-          USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(keys.privateKey).toString('base64'),
         }),
+        USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(keys.privateKey).toString('base64'),
         GITHUB_APP_BOT_USER_ID: '123',
         USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID: 'test',
         USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY: Buffer.from(keys.publicKey).toString('base64'),

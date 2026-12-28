@@ -27,6 +27,24 @@ describe('syncHomeWidgetRefresh', () => {
     expect(mocks.configure).not.toHaveBeenCalled();
   });
 
+  it('restores the grant before reading its owner again after an unlock', async () => {
+    const restored = Promise.withResolvers<boolean>();
+    mocks.ensureRestored.mockReturnValueOnce(restored.promise);
+
+    const pending = syncHomeWidgetRefresh(CONTEXT);
+    await vi.waitFor(() => {
+      expect(mocks.ensureRestored).toHaveBeenCalledTimes(1);
+    });
+    expect(mocks.owner).not.toHaveBeenCalled();
+
+    restored.resolve(true);
+    await pending;
+
+    expect(mocks.ensureRestored).toHaveBeenCalledTimes(1);
+    expect(mocks.owner).toHaveBeenCalledTimes(1);
+    expect(mocks.configure).toHaveBeenCalledTimes(1);
+  });
+
   it('releases a native org-loss refusal after an authoritative reconfirmation', async () => {
     mocks.issue.mockResolvedValue({
       token: 't',

@@ -1,5 +1,8 @@
 import type { OpenRouterPricing } from '@kilocode/db/schema-types';
-import { getModelDisplayPricing } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
+import {
+  getModelDisplayPricing,
+  getUndiscountedDisplayRates,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
 import type { OfferingPricing } from '@/components/organizations/providers-and-models/providersAndModels.types';
 import { formatModelPrices } from '@/components/models/util';
 
@@ -13,7 +16,7 @@ export function getOfferingPricing(
 ): OfferingPricing {
   const listPricing = getModelDisplayPricing(endpointPricing) ?? endpointPricing;
   return formatModelPrices(
-    { ...listPricing, display_pricing: endpointPricing.display_pricing },
+    { ...listPricing, display_pricing: getUndiscountedDisplayRates(endpointPricing) },
     outputModalities,
     '/1M'
   );

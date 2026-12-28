@@ -6,6 +6,8 @@ import {
   targetIdFieldForAdminProcedure,
   targetIdFromInput,
 } from '@kilocode/web-shared/lib/admin/privileged-inventory';
+import { isOperationStepUpClass } from '@kilocode/web-shared/lib/admin/step-up-policy';
+import { supportEmergencyIssueTargetId } from '@kilocode/web-shared/lib/admin/support-access';
 
 describe('step-up payload binding', () => {
   test('a secret-write proof for one value never covers another', () => {
@@ -44,9 +46,32 @@ describe('step-up payload binding', () => {
     expect(escalated).not.toBe(grant);
     expect(permissions?.kind).toBe('user');
 
+    const factory = (canAccessFactory: boolean) =>
+      permissions?.id({ userId: 'user-1', permissions: { canAccessFactory } });
+    expect(factory(true)).toContain('user-1/permissions/');
+    expect(factory(false)).not.toBe(factory(true));
+    expect(
+      permissions?.id({
+        userId: 'user-1',
+        permissions: { canManageCredits: true, isSuperadmin: false, canAccessFactory: true },
+      })
+    ).not.toBe(grant);
+
     const access = derivedTargetForAdminProcedure('admin.users.setPlatformAdminAccess');
     expect(access?.id({ userId: 'user-1', isAdmin: true })).not.toBe(
       access?.id({ userId: 'user-1', isAdmin: false })
+    );
+
+    const kfactory = derivedTargetForAdminProcedure('admin.users.setKFactoryAccess');
+    expect(kfactory?.kind).toBe('user');
+    expect(kfactory?.id({ userId: 'user-1', canAccessFactory: true })).toContain(
+      'user-1/canAccessFactory/'
+    );
+    expect(kfactory?.id({ userId: 'user-1', canAccessFactory: true })).not.toBe(
+      kfactory?.id({ userId: 'user-1', canAccessFactory: false })
+    );
+    expect(kfactory?.id({ userId: 'user-1', canAccessFactory: true })).not.toBe(
+      kfactory?.id({ userId: 'user-2', canAccessFactory: true })
     );
   });
 
@@ -98,7 +123,51 @@ describe('step-up payload binding', () => {
     expect(derived?.id(null)).toBeNull();
   });
 
-  test('every sensitive and support write in the inventory binds a payload or a target field', () => {
+  test('fieldless worker_admin mutations bind a canonical payload digest without leaking secret values', () => {
+    const devWrite = derivedTargetForAdminProcedure('admin.secrets.devWrite');
+    const writeBase = {
+      operation: 'update',
+      folder: '/workloads/web',
+      key: 'API_KEY',
+      value: 'super-secret-value',
+    };
+    const writeDigest = devWrite?.id(writeBase);
+    expect(devWrite?.kind).toBe('none');
+    expect(writeDigest).not.toBeNull();
+    expect(writeDigest).not.toContain('super-secret-value');
+    expect(
+      devWrite?.id({
+        value: 'super-secret-value',
+        key: 'API_KEY',
+        folder: '/workloads/web',
+        operation: 'update',
+      })
+    ).toBe(writeDigest);
+    expect(devWrite?.id({ ...writeBase, value: 'different-secret-value' })).not.toBe(writeDigest);
+    expect(devWrite?.id({ ...writeBase, key: 'OTHER_KEY' })).not.toBe(writeDigest);
+    expect(devWrite?.id({})).toBeNull();
+
+    const devDelete = derivedTargetForAdminProcedure('admin.secrets.devDelete');
+    const deleteDigest = devDelete?.id({ folder: '/workloads/web', key: 'API_KEY' });
+    expect(devDelete?.kind).toBe('none');
+    expect(deleteDigest).not.toBeNull();
+    expect(devDelete?.id({ folder: '/workloads/web', key: 'OTHER_KEY' })).not.toBe(deleteDigest);
+
+    const submitRequest = derivedTargetForAdminProcedure('admin.secrets.submitRequest');
+    const submitBase = {
+      operation: 'update',
+      folder: '/workloads/web',
+      key: 'API_KEY',
+      reasonCode: 'config_fix',
+      ticketRef: 'PR#1',
+    };
+    const submitDigest = submitRequest?.id(submitBase);
+    expect(submitRequest?.kind).toBe('none');
+    expect(submitDigest).not.toBeNull();
+    expect(submitRequest?.id({ ...submitBase, key: 'OTHER_KEY' })).not.toBe(submitDigest);
+  });
+
+  test('every operation-class write in the inventory binds a payload or a target field', () => {
     const payload = {
       userId: 'user-1',
       organizationId: 'org-1',
@@ -115,8 +184,7 @@ describe('step-up payload binding', () => {
     };
     const operationEntries = privilegedInventory.filter(
       entry =>
-        entry.surface === 'trpc' &&
-        (entry.write === 'sensitive_write' || entry.write === 'support_write')
+        entry.surface === 'trpc' && entry.write !== undefined && isOperationStepUpClass(entry.write)
     );
     expect(operationEntries.length).toBeGreaterThan(0);
 
@@ -132,6 +200,23 @@ describe('step-up payload binding', () => {
       if (derivedId === null && fieldId === null) unbound.push(path);
     }
     expect(unbound).toEqual([]);
+  });
+
+  test('emergency-issue derived target matches the shared proof target for default, explicit, and capped durations', () => {
+    const derived = derivedTargetForAdminProcedure('admin.supportAccess.emergencyIssue');
+
+    expect(supportEmergencyIssueTargetId('org-1')).toBe('org-1/duration/900s');
+    expect(supportEmergencyIssueTargetId('org-1', 300)).toBe('org-1/duration/300s');
+    expect(supportEmergencyIssueTargetId('org-1', 99999)).toBe('org-1/duration/900s');
+
+    expect(derived?.id({ organizationId: 'org-1' })).toBe(supportEmergencyIssueTargetId('org-1'));
+    expect(derived?.id({ organizationId: 'org-1', durationSeconds: 300 })).toBe(
+      supportEmergencyIssueTargetId('org-1', 300)
+    );
+    expect(derived?.id({ organizationId: 'org-1', durationSeconds: 99999 })).toBe(
+      supportEmergencyIssueTargetId('org-1', 99999)
+    );
+    expect(derived?.id({ organizationId: 'org-1', durationSeconds: 0 })).toBeNull();
   });
 
   test('malformed payloads name no target', () => {

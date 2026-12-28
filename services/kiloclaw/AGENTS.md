@@ -162,7 +162,7 @@ The alarm runs for ALL statuses (not just `running`). `destroying` short-circuit
 | `FLY_REGISTRY_APP` | Shared app for Docker image registry (e.g., `kiloclaw-machines`) |
 | `FLY_APP_NAME` | Legacy fallback for existing instances without per-user apps |
 | `NEXTAUTH_SECRET` | JWT verification secret (shared with Next.js) |
-| `INTERNAL_API_SECRET` | Local development only: platform API `x-internal-api-key` and outbound Web calls. No other deployment reads it. |
+| `INTERNAL_API_SECRET` | Local development only: outbound Web calls (`src/web-internal-auth.ts`). Platform routes admit only STS in every environment. |
 | `GATEWAY_TOKEN_SECRET` | HMAC secret for per-user gateway tokens |
 
 ### Shared core secrets and their exit path
@@ -170,13 +170,13 @@ The alarm runs for ALL statuses (not just `running`). `destroying` short-circuit
 `kiloclaw` binds the STS `SecretsBroker` (`services/sts/policy/kiloclaw.yaml`) only to mint its web
 internal scopes; that policy grants no secrets (`secrets: []`), so `NEXTAUTH_SECRET` still arrives
 as a plain `wrangler secret put` copy of the core Kilo Cloud secret and has live production readers.
-`INTERNAL_API_SECRET` has none: platform routes admit only STS outside local development, and
+`INTERNAL_API_SECRET` has none: platform routes admit only STS in every environment, and
 outbound Web calls mint STS tokens. The exact paths:
 
 | Secret | Production readers |
 |---|---|
 | `NEXTAUTH_SECRET` | `authMiddleware` verifies the user's HS256 Kilo JWT, then the account's `api_token_pepper` against Postgres (`src/auth/middleware.ts:23`); `access-gateway` verifies the same family for instance access (`src/routes/access-gateway.ts:335,433`) and signs the legacy auth cookie in `redeemCodeAndSetCookie`; `validateRequiredEnv` refuses to serve without it (`src/index.ts:128`). It is also the signer for every per-user `KILOCODE_API_KEY`: `mintFreshApiKey` signs a Kilo token for the machine (`src/durable-objects/kiloclaw-instance/config.ts:91-124`), `buildUserEnvVars` mints at startup and on every config rebuild (`config.ts:131-190`), `gateway/env.ts:178-180` injects it as `KILOCODE_API_KEY`, and the reconciler mints a fresh key when one approaches expiry (`reconcile.ts:282-303`). |
-| `INTERNAL_API_SECRET` | None. `internalApiMiddleware` refuses `x-internal-api-key` on every `/api/platform/*` route unless `WORKER_ENV=development` (`src/auth/middleware.ts`), and the controller check-in and scheduled action notices go through `webInternalHeaders`, which sends the secret only in development and mints an STS token otherwise (`src/web-internal-auth.ts`). The inbound senders `gmail-push`, `kiloclaw-billing`, `kiloclaw-inbound-email` and Web's `KiloClawInternalClient` send scoped STS tokens. |
+| `INTERNAL_API_SECRET` | None. `internalApiMiddleware` admits only scoped STS tokens via `admitSts` and refuses `x-internal-api-key` on every `/api/platform/*` route in every environment (`src/auth/middleware.ts`), and the controller check-in and scheduled action notices go through `webInternalHeaders`, which sends the secret only in development and mints an STS token otherwise (`src/web-internal-auth.ts`). The inbound senders `gmail-push`, `kiloclaw-billing`, `kiloclaw-inbound-email` and Web's `KiloClawInternalClient` send scoped STS tokens. |
 
 Cutover, in the order that keeps every caller working:
 
@@ -192,14 +192,11 @@ Cutover, in the order that keeps every caller working:
    machine identity is cut over). The **access-gateway** legacy cookie mint is a third reader that
    must migrate with them. Do not delete the signer while any of `config.ts`, `env.ts`,
    `reconcile.ts` or `routes/access-gateway.ts` still calls it.
-2. `INTERNAL_API_SECRET` track (done): `internalApiMiddleware` admits through
-   `createInternalServiceReceiver` (STS service tokens, one scope per route family), and the
-   outbound backend calls mint STS service tokens. `kiloclawServiceReceiver` is pinned with
-   `production: env => env.WORKER_ENV !== 'development'`, so every deployment but local
-   development admits only scoped STS tokens (an unset or unexpected `WORKER_ENV` fails closed)
-   and `x-internal-api-key` is refused on every platform route, mapped or not. No deployment sets
-   `INTERNAL_CREDENTIAL_ACCEPT`; in local development the selector (default `legacy-only`) keeps
-   the `x-internal-api-key` check. The production `INTERNAL_API_SECRET` binding has no reader.
+2. `INTERNAL_API_SECRET` track (done): `internalApiMiddleware` admits only scoped STS tokens
+   through `kiloclawServiceReceiver.admitSts` (one scope per route family), and refuses
+   `x-internal-api-key` on every platform route, mapped or not, in every environment. Outbound
+   backend calls mint STS service tokens. The production `INTERNAL_API_SECRET` binding has no
+   reader.
 3. `validateRequiredEnv` (`src/index.ts:126-138`) and the platform branch of `requireEnvVars`
    (`src/index.ts:327-356`) must check the STS binding instead of `NEXTAUTH_SECRET` once track 1
    lands; the platform branch already requires `INTERNAL_API_SECRET` only in local development.

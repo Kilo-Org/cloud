@@ -2,6 +2,7 @@ import {
   BundleRequestSchema,
   JWKS_PATH,
   SECRET_CRUD_MAX_BODY_BYTES,
+  STS_AUTHORIZATION_SERVER_METADATA_PATH,
   STS_BUNDLE_HTTP_PATH,
   STS_CLOUDFLARE_DEPLOY_TOKEN_HTTP_PATH,
   STS_CLOUDFLARE_DEPLOY_TOKEN_REVOKE_HTTP_PATH,
@@ -9,6 +10,8 @@ import {
   STS_DB_MIGRATION_LEASE_REVOKE_HTTP_PATH,
   STS_FETCHED_AT_HEADER,
   STS_GITHUB_APP_TOKEN_HTTP_PATH,
+  STS_OAUTH_TOKEN_HTTP_PATH,
+  STS_PROTECTED_RESOURCE_METADATA_PATH,
   STS_STALE_HEADER,
   STS_TOKEN_HTTP_PATH,
   bundleResultHttpStatus,
@@ -17,6 +20,7 @@ import {
   dbMigrationLeaseResultHttpStatus,
   dbMigrationLeaseRevokeResultHttpStatus,
   githubAppTokenResultHttpStatus,
+  MintRequestSchema,
   mintResultHttpStatus,
   type BundleRequest,
   type BundleResult,
@@ -41,9 +45,12 @@ import {
   TOKEN_JWKS_CACHE_MS,
   TOKEN_KEY_SET_DEADLINE_MS,
   TOKEN_REQUEST_MAX_BODY_BYTES,
+  TOKEN_SIGNER_RETRY_AFTER_SECONDS,
   VERIFIER_RETRY_AFTER_SECONDS,
   WEBHOOK_MAX_BODY_BYTES,
+  WEBHOOK_REFRESHER_DEADLINE_MS,
 } from './constants';
+import { DPOP_REPLAY_LIFETIME_SECONDS, verifyDpopProof } from '@kilocode/verify';
 import {
   recordDbMigrationLeaseDenial,
   serveDbMigrationLease,
@@ -62,6 +69,8 @@ import type { ManagerJwks } from './dos/SignerDO';
 import type { TokenKeySetRead } from './dos/TokenKeySetDO';
 import { MANAGER_JWKS_PATH, readConfig, type Env, type StsConfig } from './env';
 import { JWKS_SNAPSHOT_PATH } from './jwks-snapshot';
+import { stsAuthorizationServerMetadata, stsProtectedResourceMetadata } from './metadata';
+import { handleOAuthTokenExchange } from './oauth-token-exchange';
 import {
   IdentityVerifier,
   attestationExpired,
@@ -71,7 +80,7 @@ import {
 } from './identity/verify';
 import { WebhookGate, type WebhookOutcome } from './infisical/webhook';
 import type { PolicyIndex } from './policy/load';
-import { callWithDeadline, deadlineFailureReason } from './rpc';
+import { callWithDeadline, deadlineFailureReason, type DeadlineOutcome } from './rpc';
 import { defaultMintAuthority, serveMint, type MintAuthority } from './tokens/mint';
 import type { TokenJwk } from './tokens/key-ring';
 import { handleSecretCrudRequest, isSecretCrudPath } from './secret-crud/http';
@@ -105,6 +114,11 @@ let tokenJwksCache: {
 } | null = null;
 
 let gateCache: { environment: string; gate: WebhookGate } | null = null;
+
+/** Test seam: drops the isolate's cached webhook gate so each test starts cold. */
+export function clearWebhookGateCache(): void {
+  gateCache = null;
+}
 
 /**
  * Provider discovery and key sets are cached in the verifier, so one instance serves the isolate.
@@ -143,7 +157,7 @@ function identityVerifier(config: StsConfig, policies: PolicyIndex): IdentityVer
     return cached.instance;
   }
   const instance = new IdentityVerifier({
-    policiesForIssuer: issuer => policies.byIssuer(issuer),
+    policyIndex: policies,
     environment: config.environment,
     audience: config.issuer,
     fetch: (input, init) => fetch(input, init),
@@ -152,11 +166,13 @@ function identityVerifier(config: StsConfig, policies: PolicyIndex): IdentityVer
   return instance;
 }
 
+/** RFC 6750 section 2.1: `Bearer` (case-insensitive, RFC 9110 §11.1), 1*SP, and a b64token. */
+const BEARER_HEADER = /^Bearer +([A-Za-z0-9\-._~+/]+=*)$/i;
+
 function bearerToken(request: Request): string {
   const authorization = request.headers.get('authorization');
   if (authorization === null) return '';
-  const match = /^Bearer\s+(.+)$/i.exec(authorization.trim());
-  return match?.[1]?.trim() ?? '';
+  return BEARER_HEADER.exec(authorization)?.[1] ?? '';
 }
 
 /** Maps a mint result to its HTTP response; exported for the response-shape tests. */
@@ -194,92 +210,189 @@ export async function readCappedText(
 /** A route body read as JSON and left unchecked: the route's serve validates it itself. */
 const ANY_JSON = z.unknown();
 
-/**
- * The body a route hands its serve: a JSON document its schema accepts, or `invalid_request`. A
- * blank body reads as `{}` where the route allows it, and is refused elsewhere.
- */
-function parseBody<Body>(
-  text: string,
-  emptyBody: 'blank' | 'empty' | false,
-  schema: z.ZodType<Body>
-): { status: 'ok'; body: Body } | { status: 'invalid_request' } {
-  const isEmpty = emptyBody === 'blank' ? text.trim() === '' : text === '';
-  const source = isEmpty ? (emptyBody === false ? null : '{}') : text;
-  if (source === null) return { status: 'invalid_request' };
+export type JsonHttpRoute<Body> = {
+  readonly maxBodyBytes: number;
+  readonly schema: z.ZodType<Body>;
+  readonly emptyBody?: 'blank' | 'empty';
+  readonly refused?: (status: 400 | 413) => Response;
+};
+export const TOKEN_HTTP_ROUTE = {
+  maxBodyBytes: TOKEN_REQUEST_MAX_BODY_BYTES,
+  schema: ANY_JSON,
+} satisfies JsonHttpRoute<unknown>;
+export const BUNDLE_HTTP_ROUTE = {
+  maxBodyBytes: BUNDLE_REQUEST_MAX_BODY_BYTES,
+  emptyBody: 'blank',
+  schema: BundleRequestSchema,
+  refused: (status: 400 | 413) =>
+    jsonResponse({ error: status === 413 ? 'too_large' : 'invalid_request' }, status, 'no-store'),
+} satisfies JsonHttpRoute<BundleRequest>;
+
+export async function serveJsonRoute<Body>(
+  request: Request,
+  route: JsonHttpRoute<Body>,
+  serve: (body: Body) => Promise<Response>,
+  hooks?: { onTimeout?: () => void; afterRead?: () => Response | null }
+): Promise<Response> {
+  const refuse = (status: 400 | 413) =>
+    route.refused?.(status) ?? jsonResponse({ status: 'invalid_request' }, status, 'no-store');
+  const raw = await readCappedText(request, route.maxBodyBytes);
+  if (raw.status === 'timed_out') {
+    hooks?.onTimeout?.();
+    return jsonResponse({ error: 'request_timeout' }, 408, 'no-store');
+  }
+  if (raw.status === 'too_large') return refuse(413);
+  const refused = hooks?.afterRead?.();
+  if (refused) return refused;
+  const empty = route.emptyBody === 'blank' ? raw.text.trim() === '' : raw.text === '';
   let document: unknown;
   try {
-    document = JSON.parse(source);
+    document = JSON.parse(empty && route.emptyBody ? '{}' : raw.text);
   } catch {
-    return { status: 'invalid_request' };
+    return refuse(400);
   }
-  const parsed = schema.safeParse(document);
-  return parsed.success ? { status: 'ok', body: parsed.data } : { status: 'invalid_request' };
+  const parsed = route.schema.safeParse(document);
+  return parsed.success ? await serve(parsed.data) : refuse(400);
 }
 
-/** Plain-data in-flight markers for public key-set fills (never a promise; see `jwksSnapshot`). */
-let keySetInFlight: { key: string; startedAt: number; takeover: boolean } | null = null;
-let tokenKeySetInFlight: { key: string; startedAt: number; takeover: boolean } | null = null;
+/**
+ * Plain-data in-flight marker for a public key cache fill (never a promise: workerd ties a
+ * promise to the request that created it, so a follower awaiting another request's pending
+ * call stalls when that request ends first). The first miss for a key stamps the marker;
+ * followers poll briefly for the cache the owner fills. If the owner fails or outlives the
+ * poll window, one follower takes over and the rest answer retryable 503 instead of each
+ * making their own call.
+ */
+type SingleFlightMarker = {
+  key: string;
+  startedAt: number;
+  ownerDone: boolean;
+  takeover: boolean;
+};
 
-/** Follower poll delays between cache checks while an owner fills a key set (465 ms max). */
-const KEY_SET_FOLLOWER_DELAYS_MS = [15, 30, 60, 120, 240] as const;
+type SingleFlightSlot = { current: SingleFlightMarker | null };
 
-async function pollForFill(filled: () => boolean): Promise<boolean> {
-  for (const pollMs of KEY_SET_FOLLOWER_DELAYS_MS) {
-    const { promise, resolve } = Promise.withResolvers<void>();
-    setTimeout(resolve, pollMs);
-    await promise;
-    if (filled()) return true;
+/** Follower poll delays between cache checks while an owner fills a public key cache (465 ms max). */
+const SINGLE_FLIGHT_FOLLOWER_DELAYS_MS = [15, 30, 60, 120, 240] as const;
+
+const keySetFlight: SingleFlightSlot = { current: null };
+const tokenKeySetFlight: SingleFlightSlot = { current: null };
+
+/**
+ * Serves a cached public key value or fills it through one plain-data single-flight marker:
+ * concurrent misses poll the cache on a bounded timer (never the owner's promise), exit early
+ * when the owner finishes or a replacement owner appears, and allow at most one follower per
+ * polling cohort to take over. Failed or uncacheable fills return null without writing the cache.
+ * A slot a failed owner cleared only lets one follower take over when the caller passes
+ * `takeoverAfterOwnerFailure`; otherwise waiting followers answer retryable unavailable.
+ */
+async function loadSingleFlight<T>(
+  slot: SingleFlightSlot,
+  key: string,
+  readCache: () => T | null,
+  load: () => Promise<T | null>,
+  options: { takeoverAfterOwnerFailure: boolean }
+): Promise<T | null> {
+  const hit = readCache();
+  if (hit !== null) return hit;
+
+  const inFlightAtArrival = slot.current;
+  if (
+    inFlightAtArrival?.key === key &&
+    !inFlightAtArrival.ownerDone &&
+    Date.now() - inFlightAtArrival.startedAt < TOKEN_KEY_SET_DEADLINE_MS
+  ) {
+    for (const pollMs of SINGLE_FLIGHT_FOLLOWER_DELAYS_MS) {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, pollMs);
+      await promise;
+      const filled = readCache();
+      if (filled !== null) return filled;
+      const marker = slot.current;
+      // A replacement owner took over the same key: keep polling for its fill, but remember
+      // this cohort already spent its one takeover so it cannot fan out if the replacement fails.
+      if (
+        marker !== null &&
+        marker !== inFlightAtArrival &&
+        marker.key === key &&
+        !marker.ownerDone
+      ) {
+        inFlightAtArrival.takeover = true;
+      }
+      if (
+        marker?.key !== key ||
+        marker.ownerDone ||
+        Date.now() - marker.startedAt >= TOKEN_KEY_SET_DEADLINE_MS
+      ) {
+        break;
+      }
+    }
+    const filled = readCache();
+    if (filled !== null) return filled;
+    // At most one follower per polling cohort takes over; leave a different active owner
+    // alone rather than overwrite its marker, and send the rest to retryable 503. A failed
+    // owner's cleared slot only permits a takeover where the caller opts in.
+    if (
+      inFlightAtArrival.takeover ||
+      (slot.current === null && !options.takeoverAfterOwnerFailure) ||
+      (slot.current !== null && slot.current !== inFlightAtArrival)
+    ) {
+      return null;
+    }
+    inFlightAtArrival.takeover = true;
   }
-  return filled();
+
+  // Owner path: stamp the marker before the first await so concurrent followers see it.
+  // A stalled predecessor's marker is replaced; its `finally` clears only its own stamp.
+  const marker: SingleFlightMarker = {
+    key,
+    startedAt: Date.now(),
+    ownerDone: false,
+    takeover: false,
+  };
+  slot.current = marker;
+  try {
+    return await load();
+  } finally {
+    marker.ownerDone = true;
+    if (slot.current === marker) slot.current = null;
+  }
 }
 
 /**
  * A request that finds no fresh copy makes its own SignerDO call and stores the key set when it
- * lands. Concurrent misses coalesce on the plain-data marker: followers poll briefly for the
+ * lands. Concurrent misses coalesce through `loadSingleFlight`: followers poll briefly for the
  * owner's fill and answer retryable 503 past the poll window instead of each making a call.
  * A failed call is not cached.
  */
 async function keySet(env: Env, config: StsConfig): Promise<Response> {
-  const fresh = (): Response | null => {
-    const cached = jwksCache;
-    return cached !== null &&
-      cached.environment === config.environment &&
-      cached.expiresAt > Date.now()
-      ? jsonResponse(cached.jwks, 200, JWKS_CACHE_CONTROL)
-      : null;
-  };
-  const hit = fresh();
-  if (hit !== null) return hit;
-  const markerKey = config.environment;
-  const inFlight = keySetInFlight;
-  if (inFlight?.key === markerKey && Date.now() - inFlight.startedAt < TOKEN_KEY_SET_DEADLINE_MS) {
-    if (await pollForFill(() => fresh() !== null)) return fresh() ?? unavailableResponse();
-    const filled = fresh();
-    if (filled !== null) return filled;
-    // Allow at most one follower to take over when an earlier request was cancelled mid-fill
-    // (Workers tear down a cancelled request without running its `finally`); every other
-    // follower in the polling cohort (including those waking after the takeover replaced
-    // `keySetInFlight`) answers retryable 503 instead of fanning out.
-    if (keySetInFlight !== inFlight || inFlight.takeover) return unavailableResponse();
-    inFlight.takeover = true;
-  }
-  const marker = { key: markerKey, startedAt: Date.now(), takeover: false };
-  keySetInFlight = marker;
-  try {
-    const outcome = await callWithDeadline(
-      async () =>
-        await getSignerStub(env, config).getJwks(
-          await mintDoCapability(env, 'SignerDO', 'getJwks', config.environment)
-        ),
-      TOKEN_KEY_SET_DEADLINE_MS
-    );
-    if (outcome.status !== 'answered') return unavailableResponse();
-    const jwks = outcome.value;
-    jwksCache = { environment: config.environment, jwks, expiresAt: Date.now() + JWKS_CACHE_MS };
-    return jsonResponse(jwks, 200, JWKS_CACHE_CONTROL);
-  } finally {
-    if (keySetInFlight === marker) keySetInFlight = null;
-  }
+  const jwks = await loadSingleFlight(
+    keySetFlight,
+    config.environment,
+    () => {
+      const cached = jwksCache;
+      return cached !== null &&
+        cached.environment === config.environment &&
+        cached.expiresAt > Date.now()
+        ? cached.jwks
+        : null;
+    },
+    async () => {
+      const outcome = await callWithDeadline(
+        async () =>
+          await getSignerStub(env, config).getJwks(
+            await mintDoCapability(env, 'SignerDO', 'getJwks', config.environment)
+          ),
+        TOKEN_KEY_SET_DEADLINE_MS
+      );
+      if (outcome.status !== 'answered') return null;
+      const jwks = outcome.value;
+      jwksCache = { environment: config.environment, jwks, expiresAt: Date.now() + JWKS_CACHE_MS };
+      return jwks;
+    },
+    { takeoverAfterOwnerFailure: false }
+  );
+  return jwks === null ? unavailableResponse() : jsonResponse(jwks, 200, JWKS_CACHE_CONTROL);
 }
 
 /**
@@ -303,46 +416,19 @@ async function keySet(env: Env, config: StsConfig): Promise<Response> {
  */
 async function tokenKeySetKeys(env: Env, config: StsConfig): Promise<TokenJwk[] | null> {
   const revokedKids = config.revokedTokenKids.join(',');
-  const cachedKeys = (): TokenJwk[] | null => {
-    const cached = tokenJwksCache;
-    return cached !== null &&
-      cached.environment === config.environment &&
-      cached.revokedKids === revokedKids &&
-      cached.expiresAt > Date.now()
-      ? cached.keys
-      : null;
-  };
-  let keys = cachedKeys();
-  if (keys === null) {
-    const markerKey = `${config.environment}\0${revokedKids}`;
-    const inFlight = tokenKeySetInFlight;
-    if (
-      inFlight?.key === markerKey &&
-      Date.now() - inFlight.startedAt < TOKEN_KEY_SET_DEADLINE_MS
-    ) {
-      // Followers share the owner's fill; past the poll window they answer retryable
-      // unavailable rather than each fanning out to the key-set object.
-      if (await pollForFill(() => cachedKeys() !== null)) {
-        keys = cachedKeys();
-      } else {
-        const filled = cachedKeys();
-        if (filled !== null) {
-          keys = filled;
-        } else {
-          if (tokenKeySetInFlight !== inFlight || inFlight.takeover) return null;
-          inFlight.takeover = true;
-        }
-      }
-    }
-  }
-  if (keys === null) {
-    const marker = {
-      key: `${config.environment}\0${revokedKids}`,
-      startedAt: Date.now(),
-      takeover: false,
-    };
-    tokenKeySetInFlight = marker;
-    try {
+  const keys = await loadSingleFlight(
+    tokenKeySetFlight,
+    `${config.environment}\0${revokedKids}`,
+    () => {
+      const cached = tokenJwksCache;
+      return cached !== null &&
+        cached.environment === config.environment &&
+        cached.revokedKids === revokedKids &&
+        cached.expiresAt > Date.now()
+        ? cached.keys
+        : null;
+    },
+    async () => {
       const outcome = await callWithDeadline(
         async (): Promise<TokenKeySetRead> =>
           await getTokenKeySetStub(env, config).read(
@@ -367,22 +453,22 @@ async function tokenKeySetKeys(env: Env, config: StsConfig): Promise<TokenJwk[] 
         });
         return null;
       }
-      keys = outcome.value.keys.map(key => ({ ...key }));
+      const builtKeys = outcome.value.keys.map(key => ({ ...key }));
       // A stale set answers this request only; whatever copy the isolate holds stays as it is.
       if (!stale) {
         tokenJwksCache = {
           environment: config.environment,
           revokedKids,
-          keys,
+          keys: builtKeys,
           // On a clock behind the object's, the copy still expires one period after this call.
           expiresAt: Math.min(builtAt, Date.now()) + TOKEN_JWKS_CACHE_MS,
         };
       }
-    } finally {
-      if (tokenKeySetInFlight === marker) tokenKeySetInFlight = null;
-    }
-  }
-  return keys.filter(key => !config.revokedTokenKids.includes(key.kid));
+      return builtKeys;
+    },
+    { takeoverAfterOwnerFailure: false }
+  );
+  return keys === null ? null : keys.filter(key => !config.revokedTokenKids.includes(key.kid));
 }
 
 /**
@@ -398,17 +484,7 @@ let signedSnapshotCache:
   | { issuer: string; version: string; revokedKids: string; jws: string; expiresAt: number }
   | undefined;
 
-/**
- * Plain-data in-flight marker for a cache-miss `signSnapshot` call, never a promise:
- * workerd ties a promise to the request that created it, so a follower awaiting the
- * owner's promise stalls when the owner ends first. The first miss for a key stamps the
- * marker and makes the DO call; concurrent followers for the same key poll briefly for
- * the cache the owner fills, then make their own call rather than strand.
- */
-let signedSnapshotInFlight: { key: string; startedAt: number; ownerDone: boolean } | null = null;
-
-/** Follower poll delays between cache checks while an owner builds the snapshot (465 ms max). */
-const JWKS_SNAPSHOT_FOLLOWER_DELAYS_MS = [15, 30, 60, 120, 240] as const;
+const signedSnapshotFlight: SingleFlightSlot = { current: null };
 
 /**
  * `GET /.well-known/jwks-snapshot`: the same filtered key set the ordinary route serves, signed
@@ -424,81 +500,47 @@ async function jwksSnapshot(env: Env, config: StsConfig): Promise<Response> {
   }
 
   const revokedKids = config.revokedTokenKids.join(',');
-  const cacheKey = `${config.issuer}\0${keyVersion}\0${revokedKids}`;
-  const readCache = (): string | null => {
-    const cached = signedSnapshotCache;
-    return cached?.issuer === config.issuer &&
-      cached.version === keyVersion &&
-      cached.revokedKids === revokedKids &&
-      cached.expiresAt > Date.now()
-      ? cached.jws
-      : null;
-  };
-  const hit = readCache();
-  if (hit !== null) return snapshotResponse(hit);
-
-  // Follower path: an owner for this key is already building. Poll the plain-data marker
-  // on a short bounded timer; the cache the owner fills is the only thing a follower
-  // waits on, never the owner's promise. Owner failure, a cleared marker, or the wait
-  // cap ends the poll and this request makes its own call below.
-  const inFlightAtArrival = signedSnapshotInFlight;
-  if (
-    inFlightAtArrival?.key === cacheKey &&
-    !inFlightAtArrival.ownerDone &&
-    Date.now() - inFlightAtArrival.startedAt < TOKEN_KEY_SET_DEADLINE_MS
-  ) {
-    for (const pollMs of JWKS_SNAPSHOT_FOLLOWER_DELAYS_MS) {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, pollMs);
-      await promise;
-      const filled = readCache();
-      if (filled !== null) return snapshotResponse(filled);
-      const marker = signedSnapshotInFlight;
-      if (
-        marker?.key !== cacheKey ||
-        marker.ownerDone ||
-        Date.now() - marker.startedAt >= TOKEN_KEY_SET_DEADLINE_MS
-      ) {
-        break;
+  const jws = await loadSingleFlight(
+    signedSnapshotFlight,
+    `${config.issuer}\0${keyVersion}\0${revokedKids}`,
+    () => {
+      const cached = signedSnapshotCache;
+      return cached?.issuer === config.issuer &&
+        cached.version === keyVersion &&
+        cached.revokedKids === revokedKids &&
+        cached.expiresAt > Date.now()
+        ? cached.jws
+        : null;
+    },
+    async () => {
+      const result = await callWithDeadline(
+        async () =>
+          await getTokenKeySetStub(env, config).signSnapshot(
+            keyVersion,
+            config.revokedTokenKids,
+            await mintDoCapability(env, 'TokenKeySetDO', 'signSnapshot', config.environment)
+          ),
+        TOKEN_KEY_SET_DEADLINE_MS
+      );
+      if (result.status !== 'answered' || typeof result.value?.jws !== 'string') {
+        console.warn('sts: jwks snapshot is unavailable');
+        return null;
       }
-    }
-    const filled = readCache();
-    if (filled !== null) return snapshotResponse(filled);
-  }
-
-  // Owner path: stamp the marker before the first await so concurrent followers see it.
-  // A stalled predecessor's marker is replaced; its `finally` clears only its own stamp.
-  const marker = { key: cacheKey, startedAt: Date.now(), ownerDone: false };
-  signedSnapshotInFlight = marker;
-  try {
-    const result = await callWithDeadline(
-      async () =>
-        await getTokenKeySetStub(env, config).signSnapshot(
-          keyVersion,
-          config.revokedTokenKids,
-          await mintDoCapability(env, 'TokenKeySetDO', 'signSnapshot', config.environment)
-        ),
-      TOKEN_KEY_SET_DEADLINE_MS
-    );
-    if (result.status !== 'answered' || typeof result.value?.jws !== 'string') {
-      console.warn('sts: jwks snapshot is unavailable');
-      return unavailableResponse();
-    }
-    const { jws, cacheUntil } = result.value;
-    if (cacheUntil !== undefined && cacheUntil > Date.now()) {
-      signedSnapshotCache = {
-        issuer: config.issuer,
-        version: keyVersion,
-        revokedKids,
-        jws,
-        expiresAt: Math.min(cacheUntil, Date.now() + JWKS_SNAPSHOT_HTTP_CACHE_MS),
-      };
-    }
-    return snapshotResponse(jws);
-  } finally {
-    marker.ownerDone = true;
-    if (signedSnapshotInFlight === marker) signedSnapshotInFlight = null;
-  }
+      const { jws, cacheUntil } = result.value;
+      if (cacheUntil !== undefined && cacheUntil > Date.now()) {
+        signedSnapshotCache = {
+          issuer: config.issuer,
+          version: keyVersion,
+          revokedKids,
+          jws,
+          expiresAt: Math.min(cacheUntil, Date.now() + JWKS_SNAPSHOT_HTTP_CACHE_MS),
+        };
+      }
+      return jws;
+    },
+    { takeoverAfterOwnerFailure: true }
+  );
+  return jws === null ? unavailableResponse() : snapshotResponse(jws);
 }
 
 function snapshotResponse(jws: string): Response {
@@ -540,6 +582,69 @@ function bundleRouteResponse(result: BundleResult | RouteRefusal): Response {
   }
 }
 
+export type DpopReplayOutcome = 'accepted' | 'replayed' | 'workload_capacity' | 'isolate_capacity';
+
+export type PartitionedDpopReplayCache = {
+  consume(workloadKey: string, jti: string, jkt: string): DpopReplayOutcome;
+};
+
+function decrementWorkloadCount(counts: Map<string, number>, workloadKey: string): void {
+  const remaining = (counts.get(workloadKey) ?? 0) - 1;
+  if (remaining <= 0) counts.delete(workloadKey);
+  else counts.set(workloadKey, remaining);
+}
+
+/**
+ * Per-isolate bounded DPoP `(jkt, jti)` replay cache for `POST /v1/token` (RFC 9449 §11.1).
+ * Replay uniqueness is isolate-wide, while each workload key (`environment:workload`) has its own
+ * live-entry quota so one workload cannot saturate the shared cache for the others. Entries are
+ * pruned in insertion order, and an expired entry releases its owning workload's quota.
+ */
+export function createPartitionedDpopReplayCache(
+  maxEntries = 50_000,
+  maxEntriesPerWorkload = 10_000
+): PartitionedDpopReplayCache {
+  const seen = new Map<string, { expiresAt: number; workloadKey: string }>();
+  const workloadCounts = new Map<string, number>();
+  return {
+    consume(workloadKey, jti, jkt) {
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const entryKey = `${jkt}.${jti}`;
+      const existing = seen.get(entryKey);
+      if (existing !== undefined) {
+        if (existing.expiresAt > nowSeconds) return 'replayed';
+        seen.delete(entryKey);
+        decrementWorkloadCount(workloadCounts, existing.workloadKey);
+      }
+      for (const [key, entry] of seen) {
+        if (entry.expiresAt > nowSeconds) break;
+        seen.delete(key);
+        decrementWorkloadCount(workloadCounts, entry.workloadKey);
+      }
+      if (seen.size >= maxEntries) return 'isolate_capacity';
+      if ((workloadCounts.get(workloadKey) ?? 0) >= maxEntriesPerWorkload) {
+        return 'workload_capacity';
+      }
+      seen.set(entryKey, {
+        expiresAt: nowSeconds + DPOP_REPLAY_LIFETIME_SECONDS,
+        workloadKey,
+      });
+      workloadCounts.set(workloadKey, (workloadCounts.get(workloadKey) ?? 0) + 1);
+      return 'accepted';
+    },
+  };
+}
+
+let stsDpopReplay = createPartitionedDpopReplayCache();
+
+/**
+ * Test seam: drops the isolate's DPoP replay cache so each test starts cold. Optional capacities
+ * let a test reach the capacity refusal paths without filling the default bounds.
+ */
+export function clearDpopReplayCache(maxEntries?: number, maxEntriesPerWorkload?: number): void {
+  stsDpopReplay = createPartitionedDpopReplayCache(maxEntries, maxEntriesPerWorkload);
+}
+
 /**
  * `POST /v1/token`: a provider OIDC token in `Authorization`, a mint request as the body. A verified
  * identity the verifier refused is refused whole and audited as one token denial with the
@@ -555,8 +660,7 @@ async function tokenRequest(
 ): Promise<Response> {
   return await oidcRoute<unknown, MintResult>(request, ctx, config, authority.policies, {
     route: 'token',
-    maxBodyBytes: TOKEN_REQUEST_MAX_BODY_BYTES,
-    schema: ANY_JSON,
+    ...TOKEN_HTTP_ROUTE,
     denyIdentity: (subject, reason, waitUntil) =>
       recordDenial(env, config, waitUntil, {
         kind: 'token',
@@ -565,8 +669,85 @@ async function tokenRequest(
         actor: subject.workload,
         claims: subject.claims,
       }),
-    serve: (caller, body, waitUntil) =>
-      serveMint(env, config, {
+    serve: async (caller, body, waitUntil) => {
+      const dpopHeader = request.headers.get('dpop');
+      let mintBody = body;
+      let beforeSign: (() => MintResult | null) | undefined;
+      if (dpopHeader !== null) {
+        if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+          return { status: 'invalid_request' };
+        }
+        const record = body as Record<string, unknown>;
+        const parsed = MintRequestSchema.safeParse(record);
+        if (!parsed.success) return { status: 'invalid_request' };
+        const checked = await verifyDpopProof({
+          proof: dpopHeader,
+          method: request.method,
+          url: `${config.issuer}${STS_TOKEN_HTTP_PATH}`,
+        });
+        if (!checked.ok) {
+          console.warn(
+            JSON.stringify({
+              event: 'sts.token.dpop_refused',
+              reason: checked.reason,
+              workload: caller.workload,
+            })
+          );
+          recordDenial(env, config, waitUntil, {
+            kind: 'token',
+            channel: 'http',
+            reason: 'identity_rejected',
+            actor: caller.workload,
+            claims: caller.claims,
+          });
+          return { status: 'invalid_request' };
+        }
+        if (parsed.data.dpopJkt !== undefined && parsed.data.dpopJkt !== checked.jkt) {
+          return { status: 'invalid_request' };
+        }
+        mintBody = { ...parsed.data, dpopJkt: checked.jkt };
+        const workloadKey = `${config.environment}:${caller.workload}`;
+        beforeSign = () => {
+          const outcome = stsDpopReplay.consume(workloadKey, checked.jti, checked.jkt);
+          if (outcome === 'accepted') return null;
+          if (outcome === 'replayed') {
+            console.warn(
+              JSON.stringify({
+                event: 'sts.token.dpop_refused',
+                reason: 'dpop_replayed',
+                workload: caller.workload,
+              })
+            );
+            recordDenial(env, config, waitUntil, {
+              kind: 'token',
+              channel: 'http',
+              reason: 'identity_rejected',
+              actor: caller.workload,
+              claims: caller.claims,
+            });
+            return { status: 'invalid_request' };
+          }
+          console.warn(
+            JSON.stringify({
+              event: 'sts.token.dpop_refused',
+              reason: 'replay_cache_full',
+              scope: outcome === 'workload_capacity' ? 'workload' : 'isolate',
+              workload: caller.workload,
+            })
+          );
+          return { status: 'unavailable', retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS };
+        };
+      } else if (
+        typeof body === 'object' &&
+        body !== null &&
+        !Array.isArray(body) &&
+        'dpopJkt' in body
+      ) {
+        // HTTP callers must prove possession of the DPoP key via a `DPoP` header; bare `dpopJkt`
+        // in JSON is permitted only on trusted Worker service bindings.
+        return { status: 'invalid_request' };
+      }
+      return await serveMint(env, config, {
         caller: {
           channel: 'http',
           workload: caller.workload,
@@ -574,10 +755,12 @@ async function tokenRequest(
           attestationExp: caller.attestationExp,
           claims: caller.claims,
         },
-        request: body,
+        request: mintBody,
         waitUntil,
         authority,
-      }),
+        ...(beforeSign === undefined ? {} : { beforeSign }),
+      });
+    },
     respond: mintRouteResponse,
   });
 }
@@ -595,10 +778,7 @@ async function bundleRequest(
 ): Promise<Response> {
   return await oidcRoute<BundleRequest, BundleResult>(request, ctx, config, authority.policies, {
     route: 'bundle',
-    maxBodyBytes: BUNDLE_REQUEST_MAX_BODY_BYTES,
-    tooLargeResponse: () => jsonResponse({ error: 'too_large' }, 413, 'no-store'),
-    emptyBody: 'blank',
-    schema: BundleRequestSchema,
+    ...BUNDLE_HTTP_ROUTE,
     denyIdentity: (subject, reason, waitUntil) =>
       recordDenial(env, config, waitUntil, {
         kind: 'bundle',
@@ -661,6 +841,7 @@ type VerifiedHttpCaller = {
   identity: IdentityProvider;
   run: GithubRun | null;
   attestationExp: number;
+  attestationJti?: string;
   claims: Record<string, string>;
 };
 
@@ -679,12 +860,8 @@ async function oidcRoute<Body, Result>(
   policies: PolicyIndex,
   route: {
     route: string;
-    maxBodyBytes: number;
-    /** A body above `maxBodyBytes`; the default is the CI routes' 413 shape. */
-    tooLargeResponse?: () => Response;
-    /** `'blank'` treats whitespace-only as `{}`, `'empty'` treats only `''` as `{}`; default rejects empty. */
-    emptyBody?: 'blank' | 'empty';
-    schema: z.ZodType<Body>;
+    /** Fail closed when a verified GitHub OIDC token lacks a `jti` on single-use CI mint routes. */
+    requireGithubJti?: boolean;
     denyIdentity: (
       subject: { workload: string; claims: Record<string, string> },
       reason: DeniedReason,
@@ -696,7 +873,7 @@ async function oidcRoute<Body, Result>(
       waitUntil: (promise: Promise<unknown>) => void
     ) => Promise<Result>;
     respond: (result: Result | RouteRefusal) => Response;
-  }
+  } & JsonHttpRoute<Body>
 ): Promise<Response> {
   const waitUntil = (promise: Promise<unknown>) => ctx.waitUntil(promise);
   const { respond } = route;
@@ -739,45 +916,52 @@ async function oidcRoute<Body, Result>(
     }
     return respond({ status: 'denied', reason: outcome.reason });
   }
-  const caller: VerifiedHttpCaller = {
-    workload: outcome.workload,
-    identity: outcome.provider,
-    run: outcome.run,
-    attestationExp: outcome.attestationExp,
-    claims: { provider: outcome.provider },
-  };
-
-  const body = await readCappedText(request, route.maxBodyBytes);
-  if (body.status === 'timed_out') {
-    // The body never finished arriving: the caller may retry the whole request.
-    console.warn(`sts: ${route.route} request refused: body read timed out`, {
-      stage: 'body',
-      outcome: 'timed_out',
-    });
-    return jsonResponse({ error: 'request_timeout' }, 408, 'no-store');
-  }
-  if (body.status === 'too_large') {
-    return route.tooLargeResponse === undefined
-      ? jsonResponse({ status: 'invalid_request' }, 413, 'no-store')
-      : route.tooLargeResponse();
-  }
-  // The attestation can age out during the upload. Apply its provider's expiry rule again.
-  if (attestationExpired(caller.identity, caller.attestationExp, Math.floor(Date.now() / 1000))) {
-    console.warn(`sts: ${route.route} request refused: attestation expired during the read`, {
-      stage: 'attestation',
-      outcome: 'expired',
-      environment: config.environment,
-    });
+  if (
+    route.requireGithubJti === true &&
+    outcome.provider === 'github' &&
+    outcome.attestationJti === undefined
+  ) {
     route.denyIdentity(
-      { workload: caller.workload, claims: caller.claims },
+      { workload: outcome.workload, claims: { provider: outcome.provider } },
       'identity_rejected',
       waitUntil
     );
     return respond({ status: 'denied', reason: 'identity_rejected' });
   }
-  const parsed = parseBody(body.text, route.emptyBody ?? false, route.schema);
-  if (parsed.status !== 'ok') return respond(parsed);
-  return respond(await route.serve(caller, parsed.body, waitUntil));
+  const caller: VerifiedHttpCaller = {
+    workload: outcome.workload,
+    identity: outcome.provider,
+    run: outcome.run,
+    attestationExp: outcome.attestationExp,
+    ...(outcome.attestationJti === undefined ? {} : { attestationJti: outcome.attestationJti }),
+    claims: { provider: outcome.provider },
+  };
+
+  return await serveJsonRoute(
+    request,
+    route,
+    async body => respond(await route.serve(caller, body, waitUntil)),
+    {
+      onTimeout: () =>
+        console.warn(`sts: ${route.route} request refused: body read timed out`, {
+          stage: 'body',
+          outcome: 'timed_out',
+        }),
+      afterRead: () =>
+        attestationExpired(caller.identity, caller.attestationExp, Math.floor(Date.now() / 1000))
+          ? (console.warn(
+              `sts: ${route.route} request refused: attestation expired during the read`,
+              { stage: 'attestation', outcome: 'expired', environment: config.environment }
+            ),
+            route.denyIdentity(
+              { workload: caller.workload, claims: caller.claims },
+              'identity_rejected',
+              waitUntil
+            ),
+            route.respond({ status: 'denied', reason: 'identity_rejected' }))
+          : null,
+    }
+  );
 }
 
 function webhookGate(config: StsConfig): WebhookGate {
@@ -786,6 +970,29 @@ function webhookGate(config: StsConfig): WebhookGate {
   const gate = new WebhookGate({ now: () => Date.now() });
   gateCache = { environment: config.environment, gate };
   return gate;
+}
+
+/** Marks a webhook secret load failure already logged with its structured outcome. */
+class LoggedWebhookRefresherFailure extends Error {
+  constructor() {
+    super('refresher RPC did not answer before its deadline or failed');
+    this.name = 'LoggedWebhookRefresherFailure';
+  }
+}
+
+function logWebhookRefresherFailure(
+  rpc: 'webhookSecret' | 'requestWebhookRefresh',
+  outcome: Exclude<DeadlineOutcome<unknown>, { status: 'answered' }>
+): void {
+  console.warn(
+    rpc === 'webhookSecret'
+      ? 'sts: manager webhook secret could not be loaded'
+      : 'sts: manager webhook refresh request failed',
+    {
+      outcome: outcome.status,
+      reason: deadlineFailureReason(outcome),
+    }
+  );
 }
 
 /**
@@ -807,31 +1014,45 @@ async function managerWebhook(request: Request, env: Env, config: StsConfig): Pr
   let outcome: WebhookOutcome;
   try {
     outcome = await webhookGate(config).verify(body.text, signature, {
-      loadSecret: async () =>
-        await getRefresherStub(env, config).webhookSecret(
-          await mintDoCapability(env, 'RefresherDO', 'webhookSecret', config.environment)
-        ),
+      loadSecret: async () => {
+        const result = await callWithDeadline(
+          async () =>
+            await getRefresherStub(env, config).webhookSecret(
+              await mintDoCapability(env, 'RefresherDO', 'webhookSecret', config.environment)
+            ),
+          WEBHOOK_REFRESHER_DEADLINE_MS
+        );
+        if (result.status !== 'answered') {
+          logWebhookRefresherFailure('webhookSecret', result);
+          throw new LoggedWebhookRefresherFailure();
+        }
+        return result.value;
+      },
       projectId: config.manager.projectId,
       environmentSlug: config.manager.environmentSlug,
     });
   } catch (error) {
-    console.warn('sts: manager webhook secret could not be loaded', {
-      reason: errorName(error),
-    });
+    if (!(error instanceof LoggedWebhookRefresherFailure)) {
+      console.warn('sts: manager webhook secret could not be loaded', {
+        outcome: 'failed',
+        reason: errorName(error),
+      });
+    }
     return unavailableResponse();
   }
   if (outcome.status === 'rejected') {
     return jsonResponse({ error: 'invalid_signature' }, 401, 'no-store');
   }
   if (outcome.status === 'refresh') {
-    try {
-      await getRefresherStub(env, config).requestWebhookRefresh(
-        await mintDoCapability(env, 'RefresherDO', 'requestWebhookRefresh', config.environment)
-      );
-    } catch (error) {
-      console.warn('sts: manager webhook refresh request failed', {
-        reason: errorName(error),
-      });
+    const result = await callWithDeadline(
+      async () =>
+        await getRefresherStub(env, config).requestWebhookRefresh(
+          await mintDoCapability(env, 'RefresherDO', 'requestWebhookRefresh', config.environment)
+        ),
+      WEBHOOK_REFRESHER_DEADLINE_MS
+    );
+    if (result.status !== 'answered') {
+      logWebhookRefresherFailure('requestWebhookRefresh', result);
       return unavailableResponse();
     }
   }
@@ -865,14 +1086,42 @@ export async function handleRequest(
   const favicon = serveStsFavicon(request.method, pathname);
   if (favicon !== null) return favicon;
 
-  if (request.method === 'GET' && pathname === MANAGER_JWKS_PATH) {
-    return await keySet(env, config);
+  const isMetadataMethod = request.method === 'GET' || request.method === 'HEAD';
+  if (isMetadataMethod && pathname === MANAGER_JWKS_PATH) {
+    return headlessResponse(request, await keySet(env, config));
   }
-  if (request.method === 'GET' && pathname === JWKS_PATH) {
-    return await tokenKeySet(env, config);
+  if (isMetadataMethod && pathname === JWKS_PATH) {
+    return headlessResponse(request, await tokenKeySet(env, config));
   }
-  if (request.method === 'GET' && pathname === JWKS_SNAPSHOT_PATH) {
-    return await jwksSnapshot(env, config);
+  if (isMetadataMethod && pathname === JWKS_SNAPSHOT_PATH) {
+    return headlessResponse(request, await jwksSnapshot(env, config));
+  }
+  if (
+    pathname === STS_AUTHORIZATION_SERVER_METADATA_PATH ||
+    pathname === STS_PROTECTED_RESOURCE_METADATA_PATH
+  ) {
+    if (!isMetadataMethod) {
+      return new Response(null, {
+        status: 405,
+        headers: { allow: 'GET, HEAD', 'cache-control': 'no-store' },
+      });
+    }
+    const metadata =
+      pathname === STS_AUTHORIZATION_SERVER_METADATA_PATH
+        ? stsAuthorizationServerMetadata(config)
+        : stsProtectedResourceMetadata(config);
+    return headlessResponse(request, jsonResponse(metadata, 200, JWKS_CACHE_CONTROL));
+  }
+  if (pathname === STS_OAUTH_TOKEN_HTTP_PATH) {
+    return await handleOAuthTokenExchange({
+      request,
+      env,
+      ctx,
+      config,
+      authority,
+      verifier: identityVerifier(config, authority.policies),
+      readBody: (req, limit) => readCappedText(req, limit),
+    });
   }
   if (request.method === 'POST' && pathname === STS_TOKEN_HTTP_PATH) {
     return await tokenRequest(request, env, ctx, config, authority);
@@ -884,6 +1133,7 @@ export async function handleRequest(
     const { policies } = authority;
     return await oidcRoute<unknown, CloudflareDeployTokenResult>(request, ctx, config, policies, {
       route: 'deploy token',
+      requireGithubJti: true,
       maxBodyBytes: DEPLOY_TOKEN_REQUEST_MAX_BODY_BYTES,
       emptyBody: 'empty',
       schema: ANY_JSON,
@@ -921,6 +1171,7 @@ export async function handleRequest(
     const { policies } = authority;
     return await oidcRoute<unknown, GithubAppTokenResult>(request, ctx, config, policies, {
       route: 'github app token',
+      requireGithubJti: true,
       maxBodyBytes: GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES,
       emptyBody: 'empty',
       schema: ANY_JSON,
@@ -940,6 +1191,7 @@ export async function handleRequest(
     const { policies } = authority;
     return await oidcRoute<unknown, DbMigrationLeaseResult>(request, ctx, config, policies, {
       route: 'db migration lease',
+      requireGithubJti: true,
       maxBodyBytes: DB_MIGRATION_LEASE_REQUEST_MAX_BODY_BYTES,
       emptyBody: 'empty',
       schema: ANY_JSON,
@@ -987,5 +1239,31 @@ export async function handleRequest(
   if (request.method === 'POST' && pathname === MANAGER_WEBHOOK_PATH) {
     return await managerWebhook(request, env, config);
   }
+  if (pathname === MANAGER_JWKS_PATH || pathname === JWKS_PATH || pathname === JWKS_SNAPSHOT_PATH) {
+    return new Response(null, { status: 405, headers: { allow: 'GET, HEAD' } });
+  }
+  if (
+    pathname === STS_TOKEN_HTTP_PATH ||
+    pathname === STS_BUNDLE_HTTP_PATH ||
+    pathname === STS_CLOUDFLARE_DEPLOY_TOKEN_HTTP_PATH ||
+    pathname === STS_CLOUDFLARE_DEPLOY_TOKEN_REVOKE_HTTP_PATH ||
+    pathname === STS_GITHUB_APP_TOKEN_HTTP_PATH ||
+    pathname === STS_DB_MIGRATION_LEASE_HTTP_PATH ||
+    pathname === STS_DB_MIGRATION_LEASE_REVOKE_HTTP_PATH ||
+    pathname === MANAGER_WEBHOOK_PATH ||
+    isSecretCrudPath(pathname)
+  ) {
+    return new Response(null, { status: 405, headers: { allow: 'POST' } });
+  }
   return new Response('not found', { status: 404 });
+}
+
+/** HEAD mirrors a GET response's status and headers without a body. */
+function headlessResponse(request: Request, response: Response): Response {
+  if (request.method !== 'HEAD') return response;
+  return new Response(null, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
 }

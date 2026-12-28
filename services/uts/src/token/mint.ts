@@ -1,4 +1,5 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { decodeProtectedHeader } from 'jose';
 import {
   type IssuedToken,
   type TokenResponse,
@@ -11,6 +12,7 @@ import {
   audienceOfScope,
   plainRpcResult,
   utsScopeEntry,
+  wireScopeOf,
 } from '@kilocode/uts-contracts';
 import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import {
@@ -20,14 +22,22 @@ import {
   signerRpcIdentity,
 } from '../dos/rpc-auth';
 import { getSignerStub } from '../dos/stubs';
-import type { SignManyResult, SignResult } from '../dos/UtsSignerDO';
+import type {
+  RelyingPartySignOptions,
+  SignManyResult,
+  SignManyWithIdTokenResult,
+  SignResult,
+} from '../dos/UtsSignerDO';
 import type { Env, UtsConfig } from '../env';
 import type { Minted } from '../grants/store';
 import { rfc8176AmrOf } from '../keys/amr';
+import { type IdTokenSigningAlg, isIdTokenSigningAlg } from '../keys/ed25519';
+import { shake256 } from '../keys/shake256';
 import {
+  type SignableIdTokenBaseClaims,
   type SignableIdTokenClaims,
   type SignableLogoutTokenClaims,
-  SignableIdTokenClaimsSchema,
+  SignableIdTokenBaseClaimsSchema,
   SignableLogoutTokenClaimsSchema,
   UTS_MAX_ID_TOKEN_LIFETIME_SECONDS,
   UTS_MAX_LOGOUT_TOKEN_LIFETIME_SECONDS,
@@ -61,8 +71,13 @@ export function accessTokenClaims(
   grantId: string,
   minted: Minted,
   nowSeconds: number,
-  expiresAtSeconds = Infinity
+  expiresAtSeconds = Infinity,
+  dpopJkt?: Uint8Array
 ): UtsAccessTokenClaims[] {
+  const cnf =
+    config.bindDpopAccessTokens === true && dpopJkt !== undefined
+      ? { jkt: base64url(dpopJkt) }
+      : undefined;
   return minted.scopes.map((scope, index) =>
     UtsAccessTokenClaimsSchema.parse({
       iss: config.endpoints.issuer,
@@ -96,6 +111,7 @@ export function accessTokenClaims(
       auth_time: Math.floor(minted.authTime.getTime() / 1000),
       amr: minted.amr,
       acr: acrOfAmr(minted.amr),
+      ...(cnf === undefined ? {} : { cnf }),
       env: config.environment,
     })
   );
@@ -159,40 +175,153 @@ export function signerAccess(
   };
 }
 
+export type SignWithIdTokenOutcome =
+  | { status: 'signed'; tokens: string[]; idToken: string }
+  | { status: 'unavailable' }
+  | { status: 'misconfigured'; reason?: string };
+
+export type SignWithIdTokenAccess = (
+  grantId: string,
+  claims: readonly UtsAccessTokenClaims[],
+  idClaims: SignableIdTokenBaseClaims,
+  options?: RelyingPartySignOptions
+) => Promise<SignWithIdTokenOutcome>;
+
+/** Reads the signing algorithm from a compact JWS header, falling back to `EdDSA` if unparsable. */
+export function signingAlgOfJwt(jwt: string): IdTokenSigningAlg {
+  try {
+    const header = decodeProtectedHeader(jwt);
+    if (isIdTokenSigningAlg(header.alg)) return header.alg;
+  } catch {
+    // Non-JWT synthetic inputs in unit tests fall back to EdDSA.
+  }
+  return 'EdDSA';
+}
+
+/**
+ * Computes OIDC `at_hash` per *OpenID Connect Token Hash Algorithms 1.0* Table 1, and OIDC Core
+ * 3.1.3.6 for `ES384`:
+ * - `ML-DSA-87`: left 32 octets of `SHAKE256(ASCII(accessToken), 64)` base64url-encoded (43 chars).
+ * - `EdDSA` (Ed25519): left 32 octets of `SHA-512(ASCII(accessToken))` base64url-encoded (43 chars).
+ * - `ES384`: left 24 octets of `SHA-384(ASCII(accessToken))` base64url-encoded (32 chars).
+ */
+export async function computeAtHash(accessToken: string, alg: IdTokenSigningAlg): Promise<string> {
+  const bytes = new TextEncoder().encode(accessToken);
+  if (alg === 'ML-DSA-87') {
+    return base64url(shake256(bytes, 64).subarray(0, 32));
+  }
+  const hash = alg === 'ES384' ? 'SHA-384' : 'SHA-512';
+  const digest = new Uint8Array(await crypto.subtle.digest(hash, bytes));
+  return base64url(digest.subarray(0, digest.length / 2));
+}
+
 /**
  * The ID Token claims of an authorization code exchange that chose an OIDC scope (OIDC Core 2 and
- * 3.1.3.6): `aud` is the client, and `at_hash` binds `accessToken`, the response's first token. For
- * EdDSA over Ed25519 that hash is the base64url left half of the SHA-512 digest of its ASCII
- * octets (OpenID Connect Token Hash Algorithms, table 1). `amr` carries the sign-in's RFC 8176
- * values, never the UTS method names access tokens carry.
+ * 3.1.3.6): `aud` is the client, and `at_hash` binds `accessToken`, the response's first token,
+ * using the hash paired with the ID Token's signing algorithm (`computeAtHash`). `amr` carries the
+ * sign-in's RFC 8176 values, never the UTS method names access tokens carry.
  */
 export async function idTokenClaims(
   config: UtsConfig,
   clientId: string,
   minted: Minted,
   accessToken: string,
-  nowSeconds: number
+  nowSeconds: number,
+  alg: IdTokenSigningAlg
 ): Promise<SignableIdTokenClaims> {
-  const digest = new Uint8Array(
-    await crypto.subtle.digest('SHA-512', new TextEncoder().encode(accessToken))
-  );
+  const base = idTokenBaseClaims(config, clientId, minted, nowSeconds);
+  return { ...base, at_hash: await computeAtHash(accessToken, alg) };
+}
+
+/**
+ * The ID Token base claims of an authorization code exchange that chose an OIDC scope (per OpenID
+ * Connect Core), before the signer binds `at_hash` to the access token. `amr` carries the sign-in's
+ * RFC 8176 values, never the UTS method names access tokens carry.
+ */
+export function idTokenBaseClaims(
+  config: UtsConfig,
+  clientId: string,
+  minted: Minted,
+  nowSeconds: number
+): SignableIdTokenBaseClaims {
   const oidc = minted.oidc;
   const amr = rfc8176AmrOf(minted.amr);
-  return SignableIdTokenClaimsSchema.parse({
+  return SignableIdTokenBaseClaimsSchema.parse({
     iss: config.endpoints.issuer,
     sub: minted.subjectId,
     aud: clientId,
     iat: nowSeconds,
     exp: nowSeconds + UTS_MAX_ID_TOKEN_LIFETIME_SECONDS,
-    auth_time: Math.floor(minted.authTime.getTime() / 1000),
+    auth_time: Math.floor((oidc?.provenAuthTime ?? minted.authTime).getTime() / 1000),
     ...(amr.length === 0 ? {} : { amr }),
     acr: acrOfAmr(minted.amr),
     ...(oidc?.nonce == null ? {} : { nonce: oidc.nonce }),
-    at_hash: base64url(digest.subarray(0, 32)),
+    ...(oidc?.sid == null ? {} : { sid: oidc.sid }),
     ...(oidc?.email == null
       ? {}
       : { email: oidc.email.address, email_verified: oidc.email.verified }),
   });
+}
+
+/** Signs one access-token batch and its OIDC ID token in one signer RPC. */
+export function signerWithIdTokenAccess(
+  env: Env,
+  config: UtsConfig,
+  ctx?: SecretsExecutionContext
+): SignWithIdTokenAccess {
+  return async (grantId, claims, idClaims, options) => {
+    const signer = signerForGrant(grantId);
+    let result: SignManyWithIdTokenResult;
+    try {
+      const deadlineAt = Date.now() + SIGNER_SIGN_DEADLINE_MS;
+      const auth = doRpcAuthParam(
+        await mintDoRpcAuth(env, config, ctx, {
+          class: UTS_SIGNER_DO_CLASS,
+          method: 'signManyWithIdToken',
+          object: signerRpcIdentity(config, signer),
+        })
+      );
+      if (auth === 'unavailable') return { status: 'unavailable' };
+      result = await withCallScope({ deadlineAt }, () =>
+        plainRpcResult(
+          getSignerStub(env, config, signer, {
+            retry: stubRetryForDeadline(deadlineAt),
+          }).signManyWithIdToken(claims, idClaims, auth, options)
+        )
+      );
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: 'uts.mint.sign_with_id_token_failed',
+          signer,
+          error: String(error),
+        })
+      );
+      return { status: 'unavailable' };
+    }
+    if (result.status === 'signed') {
+      if (options?.alg !== undefined && signingAlgOfJwt(result.idToken) !== options.alg) {
+        console.error(
+          JSON.stringify({ event: 'uts.mint.sign_with_id_token_alg_mismatch', signer })
+        );
+        return { status: 'unavailable' };
+      }
+      return { status: 'signed', tokens: result.tokens, idToken: result.idToken };
+    }
+    if (result.status === 'unavailable') return result;
+    if (result.status === 'refused' && result.reason === 'alg_mismatch') {
+      console.error(JSON.stringify({ event: 'uts.mint.sign_with_id_token_alg_mismatch', signer }));
+      return { status: 'unavailable' };
+    }
+    console.error(
+      JSON.stringify({
+        event: 'uts.mint.sign_with_id_token_refused',
+        signer,
+        reason: result.reason,
+      })
+    );
+    return { status: 'misconfigured', reason: result.reason };
+  };
 }
 
 /**
@@ -227,17 +356,32 @@ export type IdTokenSignOutcome =
 
 export type IdTokenSignerAccess = (
   grantId: string,
-  claims: SignableIdTokenClaims
+  claims: SignableIdTokenClaims,
+  options?: RelyingPartySignOptions
 ) => Promise<IdTokenSignOutcome>;
 
 /** Signs one Logout Token with the signer object its `sid` picks. */
 export type LogoutTokenSignerAccess = (
-  claims: SignableLogoutTokenClaims
+  claims: SignableLogoutTokenClaims,
+  options?: RelyingPartySignOptions
 ) => Promise<IdTokenSignOutcome>;
 
 /**
+ * Records each token signed with the CNSA 1.0 `ES384` algorithm, which NSA PP-26-4956 allows only
+ * until its clients move to `ML-DSA-87`, so the clients that still ask for it stay visible.
+ */
+export function logLegacyAlgUsed(tokenKind: 'id_token' | 'logout_token', clientId: string): void {
+  console.log(
+    JSON.stringify({ event: 'uts.oidc.legacy_alg_used', tokenKind, alg: 'ES384', clientId })
+  );
+}
+
+/**
  * One relying-party token signed by `signer` through `method`; a failed call is `unavailable`, a
- * refused claim set `misconfigured`, as `signerAccess` answers.
+ * refused claim set `misconfigured`, as `signerAccess` answers. A signer whose current key does not
+ * have the algorithm `options` names refuses, and one still on the release before `options` signs
+ * with that key, which the client refuses, or refuses the shorter `ES384` `at_hash`; each of these
+ * answers is `unavailable` too.
  */
 async function signRelyingPartyToken(
   env: Env,
@@ -245,7 +389,8 @@ async function signRelyingPartyToken(
   ctx: SecretsExecutionContext | undefined,
   method: 'signIdToken' | 'signLogoutToken',
   signer: number,
-  claims: SignableIdTokenClaims | SignableLogoutTokenClaims
+  claims: SignableIdTokenClaims | SignableLogoutTokenClaims,
+  options: RelyingPartySignOptions | undefined
 ): Promise<IdTokenSignOutcome> {
   const event = method === 'signIdToken' ? 'uts.mint.id_token_sign' : 'uts.mint.logout_token_sign';
   let result: SignResult;
@@ -263,17 +408,31 @@ async function signRelyingPartyToken(
       const stub = getSignerStub(env, config, signer, { retry: stubRetryForDeadline(deadlineAt) });
       return plainRpcResult(
         method === 'signIdToken'
-          ? stub.signIdToken(claims, auth)
-          : stub.signLogoutToken(claims, auth)
+          ? stub.signIdToken(claims, auth, options)
+          : stub.signLogoutToken(claims, auth, options)
       );
     });
   } catch (error) {
     console.error(JSON.stringify({ event: `${event}_failed`, signer, error: String(error) }));
     return { status: 'unavailable' };
   }
-  if (result.status === 'signed') return { status: 'signed', token: result.token };
+  if (result.status === 'signed') {
+    if (options?.alg !== undefined && signingAlgOfJwt(result.token) !== options.alg) {
+      console.error(JSON.stringify({ event: `${event}_alg_mismatch`, signer }));
+      return { status: 'unavailable' };
+    }
+    return { status: 'signed', token: result.token };
+  }
   if (result.status === 'unavailable') return result;
+  if (result.status === 'refused' && result.reason === 'alg_mismatch') {
+    console.error(JSON.stringify({ event: `${event}_alg_mismatch`, signer }));
+    return { status: 'unavailable' };
+  }
   console.error(JSON.stringify({ event: `${event}_refused`, signer, reason: result.reason }));
+  if (method === 'signIdToken' && options?.alg === 'ES384' && result.reason === 'invalid_claims') {
+    // These claims passed the same schema here, so the signer is on the release before `ES384`.
+    return { status: 'unavailable' };
+  }
   return { status: 'misconfigured', reason: result.reason };
 }
 
@@ -283,8 +442,16 @@ export function idTokenSignerAccess(
   config: UtsConfig,
   ctx?: SecretsExecutionContext
 ): IdTokenSignerAccess {
-  return async (grantId, claims) =>
-    await signRelyingPartyToken(env, config, ctx, 'signIdToken', signerForGrant(grantId), claims);
+  return async (grantId, claims, options) =>
+    await signRelyingPartyToken(
+      env,
+      config,
+      ctx,
+      'signIdToken',
+      signerForGrant(grantId),
+      claims,
+      options
+    );
 }
 
 /** Signs one Logout Token with the signer object its `sid` picks, as `signerAccess` does. */
@@ -293,14 +460,15 @@ export function logoutTokenSignerAccess(
   config: UtsConfig,
   ctx?: SecretsExecutionContext
 ): LogoutTokenSignerAccess {
-  return async claims =>
+  return async (claims, options) =>
     await signRelyingPartyToken(
       env,
       config,
       ctx,
       'signLogoutToken',
       signerForGrant(claims.sid),
-      claims
+      claims,
+      options
     );
 }
 
@@ -309,6 +477,8 @@ export function logoutTokenSignerAccess(
  * credential when the call created a grant or rotated a third-party token. `idToken` is the OIDC
  * ID Token of an authorization code exchange that chose an OIDC scope. Every token of one mint
  * carries the grant's `authorization_details`, which the response returns once (RFC 9396 section 7).
+ * `scope` names an OIDC scope by the wire words the client asked for, so the client can send the
+ * value back; the token's own `scope` claim keeps the UTS scope.
  */
 export function tokenResponseBody(
   claims: readonly UtsAccessTokenClaims[],
@@ -320,15 +490,15 @@ export function tokenResponseBody(
 ): TokenResponse {
   const issued: IssuedToken[] = claims.map((claimSet, index) => ({
     access_token: tokens[index],
-    token_type: 'Bearer',
+    token_type: claimSet.cnf !== undefined ? 'DPoP' : 'Bearer',
     expires_in: claimSet.exp - (accessLifetimeFromSeconds ?? claimSet.iat),
     audience: claimSet.aud,
-    scope: claimSet.scope,
+    scope: wireScopeOf(claimSet.scope),
   }));
   const [first] = issued;
   return {
     access_token: first.access_token,
-    token_type: 'Bearer',
+    token_type: first.token_type,
     expires_in: first.expires_in,
     scope: first.scope,
     issued_tokens: issued,

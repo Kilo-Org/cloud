@@ -7,14 +7,16 @@ import {
   type WaitUntil,
   withIdentityStore,
 } from '../db/client';
+import { bytes } from '../signin/identity-settlement';
 import { countEmailStartPlayDecode } from '../signin/rate-store';
 
 import {
+  PlayDecodeBudgetExhausted,
   advanceAppAttestKey,
   claimCodeAttestation,
+  claimPlayCodeAttestation,
   readAppAttestKey,
   registerAppAttestKey,
-  reservePlayDecode,
   settleCodeAttestation,
 } from './statements';
 
@@ -47,6 +49,8 @@ export type ClaimResult =
         | 'invalid_grant';
     };
 
+export type ClaimPlayResult = ClaimResult | { outcome: 'budget_exhausted' };
+
 export type SettleInput = {
   environment: UtsEnvironment;
   codeHash: Uint8Array;
@@ -64,13 +68,14 @@ export type AppAttestKey = { publicKey: Uint8Array; signCount: number };
 
 export type AttestationStore = {
   claim(input: ClaimInput): Promise<ClaimResult>;
-  settle(input: SettleInput): Promise<SettleOutcome>;
   /**
-   * Reserves one Play Integrity decode of a claimed code exchange against its account's and the
-   * exchange's daily budgets (migration `wave2_audit_schema`), both or neither; false once either
-   * is spent. Its transaction commits before Google is asked.
+   * Claims one Play Integrity code exchange and reserves its decode against the account's, its
+   * client network's and the whole exchange's daily budgets in one bounded transaction. The
+   * claim and reservation commit together; a spent budget rolls the claim back and answers
+   * `budget_exhausted`.
    */
-  reservePlayDecode(accountId: string, clientIp?: string | null): Promise<boolean>;
+  claimPlayAttestation(input: ClaimInput, clientIp?: string | null): Promise<ClaimPlayResult>;
+  settle(input: SettleInput): Promise<SettleOutcome>;
   /**
    * Development without attestation config only: marks the code exempt, so the exchange
    * statement's backstop lets it through. The statement refuses every other environment.
@@ -105,9 +110,18 @@ const ExemptRowSchema = z.object({ outcome: z.literal('exempt') });
 export function identityStoreAttestations(store: IdentityStore): AttestationStore {
   return {
     claim: input => store.transaction(tx => claimCodeAttestation(tx, input)),
-    settle: input => store.transaction(tx => settleCodeAttestation(tx, input)),
-    reservePlayDecode: (accountId, clientIp) =>
-      store.transaction(tx => reservePlayDecode(tx, accountId, clientIp)),
+    claimPlayAttestation: async (input, clientIp) => {
+      try {
+        return await store.transaction(tx => claimPlayCodeAttestation(tx, input, clientIp));
+      } catch (error) {
+        if (error instanceof PlayDecodeBudgetExhausted) return { outcome: 'budget_exhausted' };
+        throw error;
+      }
+    },
+    settle: input =>
+      input.result.kind === 'released'
+        ? store.drizzle(db => settleCodeAttestation(db, input))
+        : store.transaction(tx => settleCodeAttestation(tx, input)),
     appAttestKey: keyId => store.drizzle(db => readAppAttestKey(db, keyId)),
     registerAppAttestKey: input => store.drizzle(db => registerAppAttestKey(db, input)),
     advanceAppAttestKey: input => store.drizzle(db => advanceAppAttestKey(db, input)),
@@ -117,7 +131,7 @@ export function identityStoreAttestations(store: IdentityStore): AttestationStor
       const row = await store.maybeOne(
         {
           text: 'SELECT * FROM uts.exempt_code_attestation($1, $2)',
-          values: [input.environment, input.codeHash],
+          values: [input.environment, bytes(input.codeHash)],
         },
         ExemptRowSchema
       );

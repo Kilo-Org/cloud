@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "decompositionStrategy": "single_unit",
+  "consumerChangePolicy": "notify",
+  "documentRoles": [],
+  "contextSelectors": [],
+  "taskMachine": {
+    "name": "quick-task",
+    "version": 1,
+    "states": ["open", "done"],
+    "initial": "open",
+    "terminal": ["done"],
+    "conditions": [],
+    "transitions": [
+      { "id": "complete", "from": "open", "to": "done", "conditions": [], "priority": 1 }
+    ]
+  },
+  "unitMachine": {
+    "name": "quick-unit",
+    "version": 1,
+    "states": ["todo", "done"],
+    "initial": "todo",
+    "terminal": ["done"],
+    "conditions": [],
+    "transitions": [
+      { "id": "complete", "from": "todo", "to": "done", "conditions": [], "priority": 1 }
+    ]
+  }
+}

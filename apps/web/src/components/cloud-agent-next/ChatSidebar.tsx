@@ -24,7 +24,7 @@ import {
   FolderPlus,
   Layers,
 } from 'lucide-react';
-import { useSetAtom } from 'jotai';
+import { useAtomValue, useSetAtom } from 'jotai';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { TimeAgo } from '@/components/shared/TimeAgo';
 import {
@@ -66,6 +66,8 @@ import {
 } from '@/components/ui/dropdown-menu';
 import type { WorkspaceFolder } from '@/lib/cloud-agent/workspace-folders';
 import {
+  isWorkspaceActiveStatus,
+  workspaceStatusKind,
   UNGROUPED_WORKSPACE_LIMIT,
   WORKSPACE_FOLDER_LIMIT,
 } from '@/lib/cloud-agent/workspace-activity';
@@ -75,6 +77,7 @@ import { WorkspaceFolderSection } from './WorkspaceFolderSection';
 import { WorkspaceFolderDialog } from './WorkspaceFolderDialog';
 import { SidebarListSkeleton } from './SidebarListSkeleton';
 import { stackedWorkspaceTargetAtom } from './store/stacked-workspace-atoms';
+import { repositoryProviderOnboardingActiveAtom } from './store/new-session-availability-atom';
 import { getMostUrgentStackStatus } from './workspace-stacks';
 import {
   WorkspaceStackGroup,
@@ -98,6 +101,7 @@ import {
   type WorkspaceFolderDragItem,
   type WorkspaceFolderDropTarget,
 } from './workspace-folders';
+import { PLATFORM_FILTERS, platformFilterLabel } from '@kilocode/app-shared/platforms';
 import { filterLiveSidebarSessions } from './live-sidebar-sessions';
 import type { ActiveSession } from './hooks/useActiveSessions';
 
@@ -153,7 +157,6 @@ function sidebarWorkspaceRow(
   activity: SidebarWorktreeActivity,
   sortPins: SidebarSortPins
 ): SidebarWorkspaceRow {
-  const prSession = getSidebarWorktreePrSession(group);
   return {
     worktreeId: group.worktreeId,
     createdAt: group.details?.createdAt ?? group.latestSession.createdAt,
@@ -161,13 +164,7 @@ function sidebarWorkspaceRow(
       sortPins.get(group.worktreeId) ?? getStoredSessionActivityTime(group.latestSession)
     ).toISOString(),
     sidebarPosition: group.details?.sidebarPosition ?? null,
-    folderId: group.details?.folderId ?? null,
-    parentWorktreeId: group.details?.parentWorktreeId ?? null,
-    prState: prSession?.associatedPr?.state ?? null,
-    status: activity.status,
     statusUpdatedAt: activity.statusUpdatedAt,
-    hasPendingQuestion: activity.status === 'question' || activity.status === 'permission',
-    lastTurnFailed: activity.status === 'failed' || activity.status === 'system_interrupted',
     destination: group.summary?.destination ?? { kind: 'ungrouped' },
   };
 }
@@ -253,12 +250,9 @@ const SessionRow = memo(function SessionRow({
     }
   };
 
-  const isV2 = session.sessionId.startsWith('ses_');
+  const isV2 = isNewSession(session.sessionId);
   const sidebarStatus = getSidebarSessionStatus(session);
-  const sessionActivityIndicatorKind = getSessionActivityIndicatorKind(
-    sidebarStatus,
-    session.sessionStatusUpdatedAt ?? null
-  );
+  const sessionActivityIndicatorKind = getSessionActivityIndicatorKind(sidebarStatus);
   const shouldReplaceTime = isLive || sessionActivityIndicatorKind !== null;
 
   return (
@@ -308,10 +302,7 @@ const SessionRow = memo(function SessionRow({
                   )}
                 >
                   {sessionActivityIndicatorKind ? (
-                    <SessionStatusIndicator
-                      status={sidebarStatus}
-                      statusUpdatedAt={session.sessionStatusUpdatedAt ?? null}
-                    />
+                    <SessionStatusIndicator status={sidebarStatus} />
                   ) : null}
                 </span>
               ) : (
@@ -874,12 +865,7 @@ const MemoizedWorktreeGroupRow = memo(function WorktreeGroupRowContent({
                       '[@media(any-pointer:coarse)]:invisible [@media(hover:none)]:invisible'
                   )}
                 >
-                  {activity.status && (
-                    <SessionStatusIndicator
-                      status={activity.status}
-                      statusUpdatedAt={activity.statusUpdatedAt}
-                    />
-                  )}
+                  {activity.status && <SessionStatusIndicator status={activity.status} />}
                 </span>
               ) : (
                 <span
@@ -959,40 +945,6 @@ const MemoizedWorktreeGroupRow = memo(function WorktreeGroupRowContent({
     </div>
   );
 }, sameWorktreeRow);
-
-const PLATFORM_FILTERS = [
-  'cloud-agent',
-  'extension',
-  'desktop',
-  'cli',
-  'slack',
-  'github',
-  'linear',
-  'other',
-] as const;
-
-function platformFilterLabel(p: string): string {
-  switch (p) {
-    case 'cloud-agent':
-      return 'Cloud';
-    case 'extension':
-      return 'Extension';
-    case 'desktop':
-      return 'Desktop';
-    case 'cli':
-      return 'CLI';
-    case 'slack':
-      return 'Slack';
-    case 'github':
-      return 'GitHub';
-    case 'linear':
-      return 'Linear';
-    case 'other':
-      return 'Other';
-    default:
-      return p;
-  }
-}
 
 export function ChatSidebar({
   sessions,
@@ -1088,11 +1040,13 @@ export function ChatSidebar({
 
   const basePath = organizationId ? `/organizations/${organizationId}/cloud` : '/cloud';
   const chatPath = `${basePath}/chat`;
+  const isRepositoryProviderOnboardingActive = useAtomValue(repositoryProviderOnboardingActiveAtom);
 
   const handleNewSession = useCallback(() => {
+    if (isRepositoryProviderOnboardingActive) return;
     router.push(basePath);
     onMobileSheetOpenChange?.(false);
-  }, [router, basePath, onMobileSheetOpenChange]);
+  }, [isRepositoryProviderOnboardingActive, router, basePath, onMobileSheetOpenChange]);
 
   const setStackedWorkspaceTarget = useSetAtom(stackedWorkspaceTargetAtom);
   const handleNewStackedWorkspace = useCallback(
@@ -1164,6 +1118,19 @@ export function ChatSidebar({
     () => new Set(activeSessions.map(session => session.id)),
     [activeSessions]
   );
+  const interruptibleSessionIds = useMemo(() => {
+    const scopeOrganizationId = organizationId ?? null;
+    return new Set(
+      activeSessions
+        .filter(
+          session =>
+            Boolean(session.scopedRosterFence) &&
+            session.scopedRosterWorktreeId !== undefined &&
+            session.organizationId === scopeOrganizationId
+        )
+        .map(session => session.id)
+    );
+  }, [activeSessions, organizationId]);
   const activeSessionStatuses = useMemo(
     () => new Map(activeSessions.map(session => [session.id, session.status])),
     [activeSessions]
@@ -1174,13 +1141,19 @@ export function ChatSidebar({
   // selections here or the sidebar shows rows the filters exclude.
   const liveOnlySessions = useMemo(() => {
     // The merge order is per-connection and changes on every heartbeat, so the
-    // rendered order is decided here: attention first, then working, id last.
-    const remotePriority = (status: string) =>
-      status === 'question' || status === 'permission'
-        ? 2
-        : status === 'busy' || status === 'retry'
-          ? 1
-          : 0;
+    // rendered order is decided here: attention first, then working, then the
+    // rest (failed and idle stay tied), then session id.
+    const livePriority = (status: string) => {
+      switch (workspaceStatusKind(status)) {
+        case 'attention':
+          return 2;
+        case 'running':
+          return 1;
+        case 'failed':
+        case 'idle':
+          return 0;
+      }
+    };
     return filterLiveSidebarSessions(
       activeSessions.filter(
         activeS =>
@@ -1201,9 +1174,7 @@ export function ChatSidebar({
         // `null` means personal. Match it, or the personal view keeps org rows.
         organizationId: organizationId ?? null,
       }
-    ).sort(
-      (a, b) => remotePriority(b.status) - remotePriority(a.status) || a.id.localeCompare(b.id)
-    );
+    ).sort((a, b) => livePriority(b.status) - livePriority(a.status) || a.id.localeCompare(b.id));
   }, [
     activeSessions,
     sessions,
@@ -1222,10 +1193,9 @@ export function ChatSidebar({
     const pins = new Map<string, number>();
     for (const session of sessions) {
       const liveStatus = activeSessionStatuses.get(session.sessionId) ?? null;
-      const isRunning = [liveStatus, getSidebarSessionStatus(session)].some(status => {
-        const kind = getSessionActivityIndicatorKind(status, null);
-        return kind === 'working' || kind === 'attention';
-      });
+      const isRunning = [liveStatus, getSidebarSessionStatus(session)].some(status =>
+        isWorkspaceActiveStatus(status)
+      );
       if (isRunning) pins.set(session.sessionId, getRunningSessionSortTime(session, true));
     }
     for (const group of workspaceGroups) {
@@ -1235,7 +1205,7 @@ export function ChatSidebar({
           activeSessionStatuses,
           foregroundSession
         ).status;
-        if (status === 'busy' || status === 'retry')
+        if (workspaceStatusKind(status) === 'running')
           pins.set(member.worktreeId, getRunningSessionSortTime(member.latestSession, true));
       }
     }
@@ -1597,7 +1567,7 @@ export function ChatSidebar({
         key={group.worktreeId}
         worktreeId={group.worktreeId}
         title={getSidebarWorktreeLabel(group)}
-        urgency={getMostUrgentStackStatus(
+        status={getMostUrgentStackStatus(
           members.map(
             member =>
               getSidebarWorktreeActivity(member, activeSessionStatuses, foregroundSession).status
@@ -1635,7 +1605,7 @@ export function ChatSidebar({
           isActive={session.sessionId === currentSessionId}
           isLive={activeSessionIds.has(session.sessionId)}
           onInterruptSession={
-            activeSessionIds.has(session.sessionId) ? onInterruptSession : undefined
+            interruptibleSessionIds.has(session.sessionId) ? onInterruptSession : undefined
           }
           isInterruptingSession={isInterruptingSession}
           onDeleteSession={onDeleteSession}
@@ -1664,6 +1634,7 @@ export function ChatSidebar({
     },
     [
       activeSessionIds,
+      interruptibleSessionIds,
       canEditFolders,
       clearDrag,
       currentSessionId,
@@ -1690,15 +1661,37 @@ export function ChatSidebar({
       <div className={cn('flex items-center gap-2 border-b px-3 py-2.5', isInSheet && 'pt-14')}>
         <Tooltip>
           <TooltipTrigger asChild>
-            <button
-              onClick={handleNewSession}
-              className="hover:bg-accent rounded-md p-1.5 transition-colors"
-              aria-label="New session"
-            >
-              <SquarePen className="text-muted-foreground h-4 w-4" />
-            </button>
+            {isRepositoryProviderOnboardingActive ? (
+              <span
+                tabIndex={0}
+                className="focus-visible:ring-ring inline-flex rounded-md focus-visible:ring-2 focus-visible:outline-none"
+              >
+                <button
+                  type="button"
+                  onClick={handleNewSession}
+                  disabled
+                  className="text-muted-foreground cursor-not-allowed rounded-md p-1.5 opacity-50 transition-colors"
+                  aria-label="New session"
+                >
+                  <SquarePen className="h-4 w-4" />
+                </button>
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={handleNewSession}
+                className="hover:bg-accent rounded-md p-1.5 transition-colors"
+                aria-label="New session"
+              >
+                <SquarePen className="text-muted-foreground h-4 w-4" />
+              </button>
+            )}
           </TooltipTrigger>
-          <TooltipContent side="bottom">New session</TooltipContent>
+          <TooltipContent side="bottom">
+            {isRepositoryProviderOnboardingActive
+              ? 'Connect a repository provider to start a new session'
+              : 'New session'}
+          </TooltipContent>
         </Tooltip>
         {workspaceFolders && (
           <Tooltip>
@@ -1976,10 +1969,7 @@ export function ChatSidebar({
                   Remote
                 </div>
                 {liveOnlySessions.map(activeS => {
-                  const activityIndicatorKind = getSessionActivityIndicatorKind(
-                    activeS.status,
-                    null
-                  );
+                  const activityIndicatorKind = getSessionActivityIndicatorKind(activeS.status);
 
                   return (
                     <div
@@ -1996,7 +1986,7 @@ export function ChatSidebar({
                       >
                         {activeS.title}
                       </span>
-                      {onInterruptSession && (
+                      {onInterruptSession && interruptibleSessionIds.has(activeS.id) && (
                         <button
                           type="button"
                           className="text-muted-foreground hover:text-foreground shrink-0"
@@ -2011,7 +2001,7 @@ export function ChatSidebar({
                       )}
                       <span className="flex h-4 w-4 shrink-0 items-center justify-center">
                         {activityIndicatorKind ? (
-                          <SessionStatusIndicator status={activeS.status} statusUpdatedAt={null} />
+                          <SessionStatusIndicator status={activeS.status} />
                         ) : null}
                       </span>
                     </div>

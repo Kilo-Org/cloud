@@ -17,6 +17,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { queryOrgPendingInteractionsTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
+import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-error';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { stsEnvironmentOfRuntime } from '@kilocode/web-shared/lib/sts-deployment';
 import { stsCallerToken, stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
@@ -69,6 +70,20 @@ export async function queryOrgPendingInteractions(
       token => ({ ok: true as const, token }),
       (error: unknown) => ({ ok: false as const, error })
     );
+    // The session ownership read is independent of the UTS `current` grant check. Start it
+    // beside the mint and settle it into a result so a database rejection neither triggers an
+    // unhandled rejection nor preempts the UTS `current` outcome below.
+    const sessionResultPromise = untilAborted(
+      queryOrgPendingInteractionsTarget(db, {
+        kiloUserId: userId,
+        cloudAgentSessionId: input.cloudAgentSessionId,
+        organizationId: grant.organizationId,
+      }),
+      signal
+    ).then(
+      session => ({ ok: true as const, session }),
+      (error: unknown) => ({ ok: false as const, error })
+    );
     const lookupProof = await untilAborted(
       mint(STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT),
       signal
@@ -92,14 +107,9 @@ export async function queryOrgPendingInteractions(
         message: 'Organization sign-in is no longer current',
       });
     }
-    const session = await untilAborted(
-      queryOrgPendingInteractionsTarget(db, {
-        kiloUserId: userId,
-        cloudAgentSessionId: input.cloudAgentSessionId,
-        organizationId: grant.organizationId,
-      }),
-      signal
-    );
+    const sessionResult = await sessionResultPromise;
+    if (!sessionResult.ok) throw sessionResult.error;
+    const session = sessionResult.session;
     if (!session) throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
     const forwardResult = await untilAborted(forwardResultPromise, signal);
     if (!forwardResult.ok) throw forwardResult.error;
@@ -133,10 +143,11 @@ export async function queryOrgPendingInteractions(
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     if (error instanceof TRPCClientError) {
-      if (error.data?.code === 'UNAUTHORIZED') {
+      const { code } = readCloudAgentErrorFields(error);
+      if (code === 'UNAUTHORIZED') {
         throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Credential is no longer current' });
       }
-      if (error.data?.code === 'FORBIDDEN') {
+      if (code === 'FORBIDDEN') {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
       }
     }

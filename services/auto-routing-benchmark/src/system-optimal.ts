@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import {
   estimateRequestCostUsd,
   benchmarkPairKey,
@@ -24,20 +23,22 @@ import {
   listReadyCurrentProfilesForEntries,
   savePolicyComputed,
 } from './db';
+import { formatError } from './error-log';
 import { catalogCandidatePrices, fetchBenchmarkModelCatalog } from './platform-models';
+import { hasMeasuringRun } from './profile-readiness';
 import { variantFromStorage } from './reasoning-effort';
-import { computeEngineIdentity } from './run';
+import { currentProfileContextFromConfig } from './profiles';
 import {
   PLATFORM_SUBSCRIPTION_OWNER,
   loadSubscriptionSnapshot,
   snapshotPairs,
 } from './subscriptions';
-import { isGradedSweepResult, summarizeSweep } from './scoreboard/sweep';
+import { caseSplitForId, isGradedSweepResult, summarizeSweep } from './scoreboard/sweep';
 import type { OfflineSweep, OfflineSweepSummary } from './scoreboard/schema';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { ACTIVE_MEASUREMENT_REVISION, PROBE_REVISION } from './measurement-revision';
 import { dropIneligibleAgenticResults, pairsMissingProbeResults } from './probe/eligibility';
-import { shrinkRouteAccuracy } from './routing-table-builder';
+import { routingTablePolicyKnobs, shrinkRouteAccuracy } from './routing-table-builder';
 import { stsBrokerProof, readAutoRoutingBenchmarkSecret } from './secrets';
 
 export const MIN_ACCURACY_GRID = [0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9] as const;
@@ -57,11 +58,6 @@ export type ThresholdOptimization = {
   routes: number;
   evidence: string;
 };
-
-/** Same deterministic train/held-out split the offline sweep uses. */
-export function caseSplitForId(caseId: string): 'train' | 'heldOut' {
-  return createHash('sha256').update(caseId).digest().readUInt8(0) % 2 === 0 ? 'train' : 'heldOut';
-}
 
 type GridPoint = {
   minAccuracy: number;
@@ -328,7 +324,7 @@ export async function fetchProductionAutoMetrics(
     console.warn(
       JSON.stringify({
         event: 'production_auto_metrics_failed',
-        error: error instanceof Error ? error.message : String(error),
+        error: formatError(error).error,
       })
     );
     return null;
@@ -383,7 +379,7 @@ export async function reevaluateSystemOptimalSettings(
         JSON.stringify({
           event: 'system_optimal_thresholds_skipped',
           router,
-          error: error instanceof Error ? error.message : String(error),
+          error: formatError(error).error,
         })
       );
       return null;
@@ -416,11 +412,7 @@ async function optimizeRegistryThresholds(
   router: AutoRouter,
   profile: ProductionTokenProfile | null
 ): Promise<ThresholdOptimization | null> {
-  const current = {
-    router,
-    engineIdentity: computeEngineIdentity('decider', router),
-    repetitions: resolveEffectivePolicy(config).deciderRepetitions,
-  };
+  const current = currentProfileContextFromConfig(config);
   const catalog = await fetchBenchmarkModelCatalog(env);
   const desired = snapshotPairs(
     await loadSubscriptionSnapshot(env.BENCH_DB, router, PLATFORM_SUBSCRIPTION_OWNER),
@@ -428,32 +420,30 @@ async function optimizeRegistryThresholds(
   );
   const readyRows = await listReadyCurrentProfilesForEntries(env.BENCH_DB, current, desired);
   const readyEntries = readyRows
-    .filter((row): row is typeof row & { run_id: string } => Boolean(row.run_id))
+    .filter((row): row is typeof row & { run_id: string } => hasMeasuringRun(row.run_id))
     .map(row => ({
       entry: { model: row.model, variant: variantFromStorage(row.variant) },
       runId: row.run_id,
     }));
   if (readyEntries.length === 0) return null;
   const policy = resolveEffectivePolicy(config);
+  const knobs = routingTablePolicyKnobs(config, router);
   const probesActive = router === 'efficient' && ACTIVE_MEASUREMENT_REVISION >= PROBE_REVISION;
-  const ineligible = probesActive
-    ? await pairsMissingProbeResults(env.BENCH_DB, {
-        entries: readyEntries,
-        revision: PROBE_REVISION,
-      })
-    : new Set<string>();
-  const pairs = dropIneligibleAgenticResults(
-    await getRoutingCaseResultsForEntries(env.BENCH_DB, readyEntries),
-    ineligible
-  );
+  const [ineligible, results] = await Promise.all([
+    probesActive
+      ? pairsMissingProbeResults(env.BENCH_DB, {
+          entries: readyEntries,
+          revision: PROBE_REVISION,
+        })
+      : Promise.resolve(new Set<string>()),
+    getRoutingCaseResultsForEntries(env.BENCH_DB, readyEntries),
+  ]);
+  const pairs = dropIneligibleAgenticResults(results, ineligible);
   return optimizeThresholdPolicy({
     router,
     referencePolicy: {
-      minAccuracy: Math.min(
-        1,
-        policy.minAccuracy + (router === 'frontier' ? policy.frontierMinAccuracyDelta : 0)
-      ),
-      accuracyNoiseBand: policy.accuracyNoiseBand,
+      minAccuracy: knobs.minAccuracy,
+      accuracyNoiseBand: knobs.accuracyNoiseBand,
     },
     accuracyShrinkK: policy.accuracyShrinkK,
     pairs,

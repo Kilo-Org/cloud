@@ -1,5 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import type { WorkerDb } from '@kilocode/db/client';
+import { hasLegacyRsaProfileEnvelope } from '../../kms-envelope.js';
 import {
   awsNetworkSecretReferences,
   recordEnvironmentSecretRead,
@@ -11,7 +12,9 @@ import {
   hasModelContextLimits,
   isAgentWritableSetupRunStatus,
   loadEnvironmentForSession,
+  loadHostedEnvironmentForSession,
   loadSetupRunForSession,
+  mergeExplicitProfileConfiguration,
   mergeProfileConfiguration,
   mergeRequiredHosts,
   profileMcpServersToClientRecord,
@@ -51,8 +54,13 @@ import {
   assertRepositoryAccessBeforeSessionCreation,
 } from '../../session/validate-repository-access.js';
 import type { Env, TRPCContext } from '../../types.js';
-import { isBuiltinMode } from '../schemas.js';
+import {
+  allowsRepositoryAgentMode,
+  isModeAvailableForRuntimeAgents,
+  validateModeForRuntimeAgents,
+} from '../../agent-modes.js';
 import { resolveHostedWorkspaceRepositories } from './hosted-workspace-repositories.js';
+import { hostedEnvironmentError } from './hosted-workspace-environments.js';
 import { assertOrganizationMembership } from './organization-membership.js';
 import { assertRequestedRepositories } from './requested-environment-repositories.js';
 import { getWorkspaceStub } from '../../control-plane/workspace/workspace-stub.js';
@@ -67,7 +75,6 @@ import {
 } from '../../session/organization-admission.js';
 import { SKIP_BALANCE_CHECK_HEADER, decideBalanceBypass } from '../../internal-service-auth.js';
 import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
-import { isRepositoryAgentOrigin } from '../../shared/agent-modes.js';
 import { logger } from '../../logger.js';
 import { NETWORK_SECRET_LIMITS } from '@kilocode/worker-utils/network-secrets';
 
@@ -119,6 +126,21 @@ function environmentOwnerForSession(
   return organizationId
     ? { type: 'organization', id: organizationId }
     : { type: 'user', id: ctx.userId };
+}
+
+export type CredentialScopeContext = Pick<
+  TRPCContext,
+  'hostedTenant' | 'legacyTokenOrganizationId' | 'utsSessionReaderOrganizationId' | 'botWorkGrant'
+>;
+
+/** Credentials bound to one organization never apply the user's personal default. */
+export function isOrganizationScopedCredential(ctx: CredentialScopeContext): boolean {
+  return (
+    (ctx.hostedTenant !== undefined && ctx.hostedTenant.organizationId !== null) ||
+    ctx.legacyTokenOrganizationId !== undefined ||
+    ctx.utsSessionReaderOrganizationId !== undefined ||
+    (ctx.botWorkGrant !== undefined && ctx.botWorkGrant.binding.organizationId != null)
+  );
 }
 
 /**
@@ -178,13 +200,43 @@ async function protectAwsSecretReferences(
   }
 }
 
+async function resolveHostedEnvironment(
+  ctx: Pick<TRPCContext, 'env' | 'userId'>,
+  input: SessionCreateRequest,
+  db: WorkerDb | undefined
+): Promise<EnvironmentForSession> {
+  const requested = input.requestedEnvironment;
+  if (requested === undefined) throw hostedEnvironmentError('unsupported');
+  const repository = launchRepositoryIdentity(input.repository);
+  if (!repository) throw hostedEnvironmentError('unsupported');
+  const database = db ?? getPgDb(ctx.env);
+  const owner = environmentOwnerForSession(ctx, input);
+  const resolution = await loadHostedEnvironmentForSession(database, {
+    owner,
+    repository,
+    environmentId: requested.id,
+  });
+  if (resolution.status !== 'match') throw hostedEnvironmentError(resolution.status);
+  const lookup: EnvironmentLookup = {
+    owner,
+    repository,
+    environmentId: requested.id,
+  };
+  await protectAwsSecretReferences(ctx.env, database, resolution.environment, lookup);
+  return resolution.environment;
+}
+
 async function resolveEnvironment(
   ctx: Pick<TRPCContext, 'env' | 'userId'>,
   input: SessionCreateRequest,
   policy: ProfileResolutionPolicy,
   db?: WorkerDb,
-  binding?: EnvironmentSetupBinding
+  binding?: EnvironmentSetupBinding,
+  hostedSelection?: boolean
 ): Promise<EnvironmentForSession | null> {
+  if (hostedSelection === true) {
+    return resolveHostedEnvironment(ctx, input, db);
+  }
   if (
     policy.defaultProfileResolution !== 'include-web-defaults' &&
     input.requestedEnvironment === undefined &&
@@ -254,19 +306,25 @@ function shouldResolveProfile(
 }
 
 async function resolveProfileForSessionCreateRequest(
-  ctx: Pick<TRPCContext, 'env' | 'userId'>,
+  ctx: Pick<TRPCContext, 'env' | 'userId'> & CredentialScopeContext,
   input: SessionCreateRequest,
   environment: EnvironmentSessionLayer | undefined,
+  policy: ProfileResolutionPolicy,
   db?: WorkerDb
 ): Promise<MergeProfileConfigurationResult> {
   const owner: ProfileOwner = environmentOwnerForSession(ctx, input);
   const userId = input.options?.kilocodeOrganizationId ? ctx.userId : undefined;
 
   try {
-    return await mergeProfileConfiguration(db ?? getPgDb(ctx.env), {
+    const merge =
+      policy.defaultProfileResolution === 'explicit-profile-only'
+        ? mergeExplicitProfileConfiguration
+        : mergeProfileConfiguration;
+    return await merge(db ?? getPgDb(ctx.env), {
       profileId: input.profile?.id,
       owner,
       userId,
+      includePersonalDefault: !isOrganizationScopedCredential(ctx),
       repoFullName: repoFullNameForBindingLookup(input),
       platform:
         input.repository.type === 'gitlab'
@@ -440,13 +498,21 @@ async function loadUserSettingsForSession(
 }
 
 export async function resolveEffectiveSessionConfiguration(
-  ctx: Pick<TRPCContext, 'env' | 'userId'>,
+  ctx: Pick<TRPCContext, 'env' | 'userId'> & CredentialScopeContext,
   input: SessionCreateRequest,
   policy: ProfileResolutionPolicy,
   db?: WorkerDb,
-  binding?: EnvironmentSetupBinding
+  binding?: EnvironmentSetupBinding,
+  hostedEnvironmentSelection?: boolean
 ): Promise<SessionCreateRequest> {
-  const environment = await resolveEnvironment(ctx, input, policy, db, binding);
+  const environment = await resolveEnvironment(
+    ctx,
+    input,
+    policy,
+    db,
+    binding,
+    hostedEnvironmentSelection
+  );
   // The binding is only valid for the environment it names: a run's draft that
   // did not resolve must never run as an unbound session.
   if (
@@ -463,7 +529,7 @@ export async function resolveEffectiveSessionConfiguration(
   const createdOnPlatform = input.options?.createdOnPlatform;
   const [resolved, userSettings] = await Promise.all([
     environment !== null || shouldResolveProfile(input, policy)
-      ? resolveProfileForSessionCreateRequest(ctx, input, environment?.layer, db)
+      ? resolveProfileForSessionCreateRequest(ctx, input, environment?.layer, policy, db)
       : Promise.resolve(null),
     loadUserSettingsForSession(
       ctx,
@@ -498,6 +564,12 @@ export async function resolveEffectiveSessionConfiguration(
       .warn('Stored profile agents omitted from the session: their ids belong to the CLI');
   }
   assertResolvedConfigurationWithinSessionLimits(resolvedRequest.profile?.resolved);
+  if (ctx.env.KMS_GCP && hasLegacyRsaProfileEnvelope(resolvedRequest.profile?.resolved)) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: 'Legacy RSA credential envelopes are not accepted for new sessions',
+    });
+  }
   // The reference, the allocation and the setup binding travel beside the
   // merged configuration; a client cannot set them.
   const {
@@ -614,14 +686,12 @@ export function assertModeAvailableForProfile(
   allowRepositoryAgent: boolean
 ): void {
   // Automation repositories are cloned later; Kilo resolves their agent files at execution.
-  if (isBuiltinMode(mode) || allowRepositoryAgent) return;
-  const slugs = new Set((profile.runtimeAgents ?? []).map(a => a.slug));
-  if (slugs.has(mode)) return;
-
-  throw new TRPCError({
-    code: 'BAD_REQUEST',
-    message: `Mode "${mode}" is not a built-in slug and does not match any runtimeAgents on this session`,
+  const error = validateModeForRuntimeAgents(mode, profile.runtimeAgents, {
+    allowRepositoryAgent,
   });
+  if (!error) return;
+
+  throw new TRPCError({ code: 'BAD_REQUEST', message: error });
 }
 
 /**
@@ -635,9 +705,9 @@ export function resolveContinuationMode(
   requestedMode: string,
   resolvedProfile: SessionProfileBundle
 ): { mode: string; modeFallback: boolean } {
-  if (isBuiltinMode(requestedMode)) return { mode: requestedMode, modeFallback: false };
-  const slugs = new Set((resolvedProfile.runtimeAgents ?? []).map(a => a.slug));
-  if (slugs.has(requestedMode)) return { mode: requestedMode, modeFallback: false };
+  if (isModeAvailableForRuntimeAgents(requestedMode, resolvedProfile.runtimeAgents)) {
+    return { mode: requestedMode, modeFallback: false };
+  }
   return { mode: 'code', modeFallback: true };
 }
 
@@ -654,6 +724,7 @@ export type SessionCreationPolicyOptions = {
   includeWebDefaults?: boolean;
   continuationModeResolution?: boolean;
   hostedAdditionalRepositoryIds?: number[] | undefined;
+  hostedEnvironmentSelection?: boolean | undefined;
 };
 
 type SessionCreationContext = Pick<
@@ -666,6 +737,8 @@ type SessionCreationContext = Pick<
   | 'executionCtx'
   | 'internalServiceWorkload'
   | 'hostedTenant'
+  | 'legacyTokenOrganizationId'
+  | 'utsSessionReaderOrganizationId'
 > &
   Partial<Pick<TRPCContext, 'request' | 'utsPrepareBearer'>>;
 type EndpointValidator = (request: SessionCreateRequest) => void | Promise<void>;
@@ -878,7 +951,14 @@ export async function preflightSessionCreation(
     binding === undefined ? inheritSpawnConfiguration(request, inheritedConfiguration) : undefined;
   let resolvedRequest =
     inheritedRequest ??
-    (await resolveEffectiveSessionConfiguration(ctx, request, policy, db, binding));
+    (await resolveEffectiveSessionConfiguration(
+      ctx,
+      request,
+      policy,
+      db,
+      binding,
+      policyOptions?.hostedEnvironmentSelection
+    ));
   if (policyOptions?.continuationModeResolution) {
     // Replace the agent object instead of mutating it: the resolution result
     // shares the caller's `agent` reference, and the continuation handler derives
@@ -930,11 +1010,15 @@ export async function preflightSessionCreation(
       runtime: { ...resolvedRequest.runtime, egressAudit: true },
     };
   }
+  const createdOnPlatform = resolvedRequest.options?.createdOnPlatform;
   assertModeAvailableForProfile(
     resolvedRequest.agent.mode,
     resolvedRequest.profile?.resolved ?? {},
     procedure === 'prepareSession' &&
-      isRepositoryAgentOrigin(resolvedRequest.options?.createdOnPlatform)
+      allowsRepositoryAgentMode({
+        createdOnPlatform,
+        billingOrigin: ctx.cloudAgentAuthority ? 'cloud-agent' : createdOnPlatform,
+      })
   );
   await validateEndpoint?.(resolvedRequest);
 

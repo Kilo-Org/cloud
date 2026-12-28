@@ -20,14 +20,17 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 
 const mockedErrorExceptInTest = jest.fn();
+const mockedWarnExceptInTest = jest.fn();
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   ...(jest.requireActual('@kilocode/web-shared/lib/utils.server') as Record<string, unknown>),
   errorExceptInTest: (...args: unknown[]) => mockedErrorExceptInTest(...args),
+  warnExceptInTest: (...args: unknown[]) => mockedWarnExceptInTest(...args),
 }));
 
 describe('captureProxyError', () => {
   beforeEach(() => {
     mockedErrorExceptInTest.mockClear();
+    mockedWarnExceptInTest.mockClear();
     jest.mocked(captureMessage).mockClear();
     jest.mocked(captureException).mockClear();
   });
@@ -43,6 +46,54 @@ describe('captureProxyError', () => {
     expect(mockedErrorExceptInTest).toHaveBeenCalledTimes(1);
     return mockedErrorExceptInTest.mock.calls[0][1] as Record<string, unknown>;
   }
+
+  async function capturedWarnData() {
+    for (
+      let attempt = 0;
+      attempt < 20 && mockedWarnExceptInTest.mock.calls.length === 0;
+      attempt++
+    ) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    expect(mockedWarnExceptInTest).toHaveBeenCalledTimes(1);
+    return mockedWarnExceptInTest.mock.calls[0][1] as Record<string, unknown>;
+  }
+
+  it.each([400, 401, 402, 403, 404, 429])(
+    'logs untracked upstream %s at warn level without cloning the response body',
+    async status => {
+      const response = Response.json({ error: 'upstream rejected request' }, { status });
+      const cloneSpy = jest.spyOn(response, 'clone');
+
+      const replacement = await applyUpstreamErrorPolicy({
+        response,
+        providerId: 'openrouter',
+        isUserByok: true,
+        user: { id: 'synthetic-user' },
+        request: { model: 'vendor/model', messages: [{ role: 'user', content: 'synthetic' }] },
+        organizationId: undefined,
+        model: 'vendor/model',
+      });
+
+      const data = await capturedWarnData();
+      expect(data).toMatchObject({
+        status,
+        model: 'vendor/model',
+        requestFields: 'messages,model',
+        messageFields: 'content,role',
+      });
+      expect(data).not.toHaveProperty('responseBodyReadLength');
+      expect(cloneSpy).not.toHaveBeenCalled();
+      expect(mockedErrorExceptInTest).not.toHaveBeenCalled();
+      expect(mockedWarnExceptInTest).toHaveBeenCalledWith(
+        `openrouter returned error ${status}`,
+        expect.anything()
+      );
+      expect(captureMessage).not.toHaveBeenCalled();
+      expect(replacement).toBeUndefined();
+      expect(await response.json()).toEqual({ error: 'upstream rejected request' });
+    }
+  );
 
   it.each(
     [500, 502, 503, 504].flatMap(status =>
@@ -68,7 +119,6 @@ describe('captureProxyError', () => {
         model: 'vendor/model',
         responseBodyReadLength: JSON.stringify({ error: 'upstream unavailable' }).length,
       });
-      expect(data.first4kOfResponse).toBe('{"error":"upstream unavailable"}');
       expect(mockedErrorExceptInTest).toHaveBeenCalledWith(
         `openrouter returned error ${status}`,
         expect.anything()
@@ -82,7 +132,7 @@ describe('captureProxyError', () => {
 
   it('logs the gateway model, BYOK providers, and request field names', async () => {
     await captureProxyError({
-      errorMessage: 'direct-byok returned error 400',
+      errorMessage: 'direct-byok returned error 500',
       user: { id: 'user-1' },
       request: {
         model: 'glm-5.3-flash',
@@ -93,7 +143,7 @@ describe('captureProxyError', () => {
         ],
       },
       response: new Response('{"error":"unknown field"}', {
-        status: 400,
+        status: 500,
         statusText: 'Bad Request',
         headers: { 'content-type': 'application/json' },
       }),
@@ -118,7 +168,7 @@ describe('captureProxyError', () => {
 
   async function captureResponsesError(
     request: unknown,
-    response = Response.json({ error: {} }, { status: 400 })
+    response = Response.json({ error: {} }, { status: 500 })
   ) {
     await captureProxyError({
       errorMessage: 'openai-chatgpt returned error 400',
@@ -231,7 +281,7 @@ describe('captureProxyError', () => {
           code: 'string_above_max_length',
         },
       },
-      { status: 400 }
+      { status: 500 }
     );
     const data = await captureResponsesError({ input: [] }, response);
 
@@ -251,7 +301,7 @@ describe('captureProxyError', () => {
           padding: 'x'.repeat(4096),
           error: { param: 'a'.repeat(600), code: 'b'.repeat(600) },
         },
-        { status: 400 }
+        { status: 500 }
       )
     );
 
@@ -294,12 +344,12 @@ describe('captureProxyError', () => {
       { upstreamErrorCode: '429', upstreamErrorStatus: 'RESOURCE_EXHAUSTED' },
     ],
   ])('extracts the %s error schema fields', async (_provider, body, expected) => {
-    const data = await captureResponsesError({}, Response.json(body, { status: 400 }));
+    const data = await captureResponsesError({}, Response.json(body, { status: 500 }));
 
     expect(data).toMatchObject(expected);
   });
 
-  it('sends Sentry no upstream response text and logs only a redacted prefix', async () => {
+  it('sends no upstream response text to Sentry or the server log', async () => {
     const fakeKey = ['sk', '-proj-', 'fake'.repeat(8)].join('');
     const body = {
       error: {
@@ -319,10 +369,9 @@ describe('captureProxyError', () => {
     });
 
     const logged = await capturedErrorData();
-    expect(logged.first4kOfResponse).toBe(
-      '{"error":{"message":"invalid key [Filtered] for user","echo":"Bearer [Filtered]","code":"invalid_api_key"}}'
-    );
+    expect(logged).toMatchObject({ upstreamErrorCode: 'invalid_api_key' });
     expect(JSON.stringify(logged)).not.toContain(fakeKey);
+    expect(JSON.stringify(logged)).not.toContain('invalid key');
 
     expect(captureMessage).toHaveBeenCalledTimes(1);
     const sentExtra = jest.mocked(captureMessage).mock.calls[0]?.[1];
@@ -333,7 +382,6 @@ describe('captureProxyError', () => {
       },
     });
     const sent = JSON.stringify(sentExtra);
-    expect(sent).not.toContain('first4kOfResponse');
     expect(sent).not.toContain(fakeKey);
     expect(sent).not.toContain('invalid key');
   });
@@ -357,7 +405,7 @@ describe('captureProxyError', () => {
     const data = await captureResponsesError({}, response);
     await response.body?.cancel();
 
-    expect(String(data.first4kOfResponse)).toBe(`${'x '.repeat(2048)}[Truncated]`);
+    expect(data).not.toHaveProperty('first4kOfResponse');
     expect(pulledChunks).toBeLessThan(8);
     expect(cancelled).toBe(true);
   });
@@ -365,7 +413,7 @@ describe('captureProxyError', () => {
   it('does not parse error JSON beyond the 16 KiB diagnostic limit', async () => {
     const response = Response.json(
       { padding: 'x'.repeat(16 * 1024), error: { param: 'input', code: 'unknown_parameter' } },
-      { status: 400 }
+      { status: 500 }
     );
     const data = await captureResponsesError({}, response);
 
@@ -377,7 +425,7 @@ describe('captureProxyError', () => {
   it.each(['not JSON', 'null', '[]', '{"error":null}', '{"error":{"param":null,"code":{}}}'])(
     'does not extract malformed error fields from %s',
     async body => {
-      const data = await captureResponsesError({}, new Response(body, { status: 400 }));
+      const data = await captureResponsesError({}, new Response(body, { status: 500 }));
 
       expect(data).not.toHaveProperty('upstreamErrorParam');
       expect(data).not.toHaveProperty('upstreamErrorCode');
@@ -389,7 +437,7 @@ describe('captureProxyError', () => {
       errorMessage: 'openrouter returned error 400',
       user: { id: 'user-1' },
       request: null,
-      response: new Response('', { status: 400 }),
+      response: new Response('', { status: 500 }),
       organizationId: undefined,
       model: 'vendor/model',
       gatewayModel: 'vendor/model',

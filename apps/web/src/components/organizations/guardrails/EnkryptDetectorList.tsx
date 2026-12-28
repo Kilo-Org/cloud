@@ -2,11 +2,13 @@
 
 import { useId, type ReactNode } from 'react';
 import {
+  detectorChoice,
+  ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS,
   ENKRYPT_PII_GROUPS,
-  type EnkryptDetectorId,
-  type EnkryptPiiGroup,
-} from '@kilocode/db/schema-types';
-import { ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
+  withInputDetectorChoice,
+  type EnkryptDetectorChoice,
+} from '@kilocode/app-shared/organizations';
+import type { EnkryptDetectorId, EnkryptPiiGroup } from '@kilocode/db/schema-types';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
 import { cn } from '@/lib/utils';
@@ -79,22 +81,13 @@ export const PII_GROUP_DETAILS: Record<EnkryptPiiGroup, DetectorDetails> = {
   contact_info: { label: 'Contact information', description: 'Email addresses and phone numbers.' },
 };
 
-type DetectorChoice = 'off' | 'log' | 'block';
+type DetectorChoice = EnkryptDetectorChoice;
 
 const DETECTOR_CHOICES: { value: DetectorChoice; label: string }[] = [
   { value: 'off', label: 'Off' },
   { value: 'log', label: 'Log only' },
   { value: 'block', label: 'Block' },
 ];
-
-function choicePatch(choice: DetectorChoice) {
-  return choice === 'off' ? { enabled: false } : { enabled: true, action: choice };
-}
-
-/** An input detector turned off is saved without its action, so it resumes at Block. */
-function inputChoicePatch(choice: DetectorChoice) {
-  return choice === 'off' ? { enabled: false, action: 'block' as const } : choicePatch(choice);
-}
 
 /** Only the configurable detectors are shown; the gateway turns the others off. */
 export function EnkryptDetectorList({
@@ -126,7 +119,10 @@ export function EnkryptDetectorList({
               labelId={labelId}
               descriptionId={descriptionId}
               value={detectorChoice(detectors[id])}
-              onChange={choice => onUpdate(id, inputChoicePatch(choice))}
+              onChange={choice => {
+                const next = withInputDetectorChoice(detectors, id, choice);
+                onUpdate(id, next[id]);
+              }}
             />
           )}
         >
@@ -135,10 +131,6 @@ export function EnkryptDetectorList({
       ))}
     </DetectorSection>
   );
-}
-
-function detectorChoice(detector: { enabled: boolean; action: 'log' | 'block' }): DetectorChoice {
-  return detector.enabled ? detector.action : 'off';
 }
 
 function DetectorSection({

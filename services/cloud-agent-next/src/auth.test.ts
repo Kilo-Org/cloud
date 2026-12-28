@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type * as UtsContracts from '@kilocode/uts-contracts';
 import jwt from 'jsonwebtoken';
 import {
   mintPreviewSessionToken,
@@ -211,6 +212,37 @@ describe('preview entry ticket', () => {
     expect(validatePreviewEntryTicket(entryTicket({ port: undefined }), secret)).toMatchObject({
       success: false,
     });
+  });
+
+  it('derives the stream ticket audience from the shared UTS contract', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/uts-contracts', async importOriginal => ({
+      ...(await importOriginal<typeof UtsContracts>()),
+      CLOUD_AGENT_STREAM_TICKET_AUDIENCE: 'sentinel-stream-audience',
+    }));
+    try {
+      const freshAuth = await import('./auth.js');
+      expect(freshAuth.STREAM_TICKET_AUDIENCE).toBe('sentinel-stream-audience');
+    } finally {
+      vi.doUnmock('@kilocode/uts-contracts');
+      vi.resetModules();
+    }
+  });
+
+  it('validates the preview entry audience from the shared preview contract', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/uts-contracts', async importOriginal => ({
+      ...(await importOriginal<typeof UtsContracts>()),
+      UTS_PREVIEW_TICKET_AUDIENCE: 'sentinel-preview-audience',
+    }));
+    try {
+      const freshAuth = await import('./auth.js');
+      const ticket = entryTicket({}, 'sentinel-preview-audience');
+      expect(freshAuth.validatePreviewEntryTicket(ticket, secret)).toMatchObject({ success: true });
+    } finally {
+      vi.doUnmock('@kilocode/uts-contracts');
+      vi.resetModules();
+    }
   });
 
   it('rejects the preview session token presented as an entry ticket', () => {

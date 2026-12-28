@@ -56,7 +56,7 @@ export function useNativeInventory(client: NativeRemoteClient, organizationID?: 
       setLoading(true);
       setError('');
       try {
-        const page = await client.listSessions(next);
+        const page = await client.listSessions(next, organizationID);
         if (
           owner.current !== client ||
           lifetime.current !== generation ||
@@ -93,7 +93,7 @@ export function useNativeInventory(client: NativeRemoteClient, organizationID?: 
         }
       }
     },
-    [client]
+    [client, organizationID]
   );
 
   useEffect(() => {

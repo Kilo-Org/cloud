@@ -1,3 +1,7 @@
+import {
+  hostedWorkspacePullRequestRefreshRequestSchema,
+  hostedWorkspacePullRequestRefreshResultSchema,
+} from '@kilocode/session-ingest-contracts';
 import type { MintRequest } from '@kilocode/sts-contracts';
 import * as stsSender from '@kilocode/worker-utils/sts-sender';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -86,6 +90,7 @@ function fixture(
     summary?: unknown;
     env?: Record<string, unknown>;
     executionCtx?: { waitUntil(promise: Promise<unknown>): void };
+    requestHeaders?: Record<string, string>;
   } = {}
 ) {
   const getCloudAgentWorkspace = vi.fn(async () =>
@@ -105,7 +110,9 @@ function fixture(
     } as unknown as Env,
     userId,
     authToken: 'authenticated-user-token',
-    request: new Request('https://worker.test/trpc/refreshHostedWorkspacePullRequest'),
+    request: new Request('https://worker.test/trpc/refreshHostedWorkspacePullRequest', {
+      ...(options.requestHeaders === undefined ? {} : { headers: options.requestHeaders }),
+    }),
     ...(options.executionCtx === undefined ? {} : { executionCtx: options.executionCtx }),
   } satisfies TRPCContext;
 
@@ -129,6 +136,30 @@ function backendResponse(body: unknown, status = 200) {
     status,
     headers: { 'content-type': 'application/json' },
   });
+}
+
+function streamedBackendResponse(bytes: Uint8Array, chunkCount: number) {
+  const chunkSize = Math.ceil(bytes.byteLength / chunkCount);
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (let offset = 0; offset < bytes.byteLength; offset += chunkSize) {
+        controller.enqueue(bytes.slice(offset, offset + chunkSize));
+      }
+      controller.close();
+    },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+function paddedRefreshJson(targetBytes: number): Uint8Array {
+  const json = JSON.stringify({ status: 'refreshed', retryAt: null });
+  const bytes = new Uint8Array(targetBytes);
+  bytes.fill(0x20, json.length);
+  bytes.set(new TextEncoder().encode(json), 0);
+  return bytes;
 }
 
 const fetchMock = vi.fn();
@@ -164,6 +195,65 @@ describe('refreshHostedWorkspacePullRequest', () => {
       }
     );
     expect(test.durableObjectAccess).not.toHaveBeenCalled();
+  });
+
+  it('forwards valid W3C trace context to the internal refresh request', async () => {
+    fetchMock.mockResolvedValueOnce(backendResponse({ status: 'refreshed', retryAt: null }));
+    const traceparent = `00-${'4'.repeat(32)}-${'5'.repeat(16)}-01`;
+    const test = fixture({
+      summary: pullRequest(),
+      requestHeaders: {
+        traceparent,
+        tracestate: 'congo=t61rcWkgMzE',
+      },
+    });
+
+    await test.caller.refreshHostedWorkspacePullRequest({ workspaceId });
+
+    expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({
+      traceparent,
+      tracestate: 'congo=t61rcWkgMzE',
+      'content-type': 'application/json',
+      'x-internal-api-key': 'internal-secret',
+    });
+  });
+
+  it('drops the entire trace context when traceparent is malformed', async () => {
+    fetchMock.mockResolvedValueOnce(backendResponse({ status: 'refreshed', retryAt: null }));
+    const test = fixture({
+      summary: pullRequest(),
+      requestHeaders: {
+        traceparent: `ff-${'4'.repeat(32)}-${'5'.repeat(16)}-01`,
+        tracestate: 'congo=t61rcWkgMzE',
+      },
+    });
+
+    await test.caller.refreshHostedWorkspacePullRequest({ workspaceId });
+
+    expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({
+      'content-type': 'application/json',
+      'x-internal-api-key': 'internal-secret',
+    });
+  });
+
+  it('drops an oversized tracestate while preserving a valid traceparent', async () => {
+    fetchMock.mockResolvedValueOnce(backendResponse({ status: 'refreshed', retryAt: null }));
+    const traceparent = `00-${'4'.repeat(32)}-${'5'.repeat(16)}-01`;
+    const test = fixture({
+      summary: pullRequest(),
+      requestHeaders: {
+        traceparent,
+        tracestate: 'a'.repeat(513),
+      },
+    });
+
+    await test.caller.refreshHostedWorkspacePullRequest({ workspaceId });
+
+    expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({
+      traceparent,
+      'content-type': 'application/json',
+      'x-internal-api-key': 'internal-secret',
+    });
   });
 
   it('preserves a path-prefixed backend base URL', async () => {
@@ -223,6 +313,26 @@ describe('refreshHostedWorkspacePullRequest', () => {
 
     expect(result.refresh).toEqual({ status: 'failed', retryAt: null });
     expect(result.pullRequest).toMatchObject({ number: 142 });
+  });
+
+  it('accepts a streamed valid refresh response of exactly 256 KiB', async () => {
+    fetchMock.mockResolvedValueOnce(streamedBackendResponse(paddedRefreshJson(256 * 1024), 3));
+    const test = fixture({ summary: pullRequest() });
+
+    const result = await test.caller.refreshHostedWorkspacePullRequest({ workspaceId });
+
+    expect(result.refresh).toEqual({ status: 'refreshed', retryAt: null });
+    expect(result.pullRequest).toEqual(pullRequest());
+  });
+
+  it('keeps cached data when a streamed valid refresh response exceeds 256 KiB', async () => {
+    fetchMock.mockResolvedValueOnce(streamedBackendResponse(paddedRefreshJson(256 * 1024 + 1), 3));
+    const test = fixture({ summary: pullRequest() });
+
+    const result = await test.caller.refreshHostedWorkspacePullRequest({ workspaceId });
+
+    expect(result.refresh).toEqual({ status: 'failed', retryAt: null });
+    expect(result.pullRequest).toEqual(pullRequest());
   });
 
   it('keeps cached data when the backend is unreachable', async () => {
@@ -428,5 +538,35 @@ describe('refreshHostedWorkspacePullRequest', () => {
       test.caller.refreshHostedWorkspacePullRequest({ workspaceId: 'not-a-workspace' } as never)
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('uses the shared strict refresh request and result contracts', () => {
+    expect(
+      hostedWorkspacePullRequestRefreshRequestSchema.safeParse({
+        workspaceId,
+        userId,
+        organizationId: null,
+      }).success
+    ).toBe(true);
+    expect(
+      hostedWorkspacePullRequestRefreshRequestSchema.safeParse({
+        workspaceId,
+        userId,
+        organizationId: null,
+        extra: true,
+      }).success
+    ).toBe(false);
+    expect(
+      hostedWorkspacePullRequestRefreshResultSchema.safeParse({
+        status: 'no_integration',
+        retryAt: null,
+      }).success
+    ).toBe(true);
+    expect(
+      hostedWorkspacePullRequestRefreshResultSchema.safeParse({
+        status: 'no_integration',
+        retryAt: '',
+      }).success
+    ).toBe(false);
   });
 });

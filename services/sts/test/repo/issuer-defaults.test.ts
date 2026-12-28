@@ -1,11 +1,22 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
+import {
+  CODE_REVIEW_PRODUCTION_ORIGIN,
+  EVENT_SERVICE_PRODUCTION_ORIGIN,
+  LOCAL_STS_ISSUER,
+  MANAGER_PRODUCTION_BASE_URL,
+  MANAGER_PRODUCTION_PROJECT_ID,
+  O11Y_LOCAL_ORIGIN,
+  O11Y_PRODUCTION_ORIGIN,
+  STS_ISSUERS,
+  USAGE_INGEST_PRODUCTION_ORIGIN,
+} from '@kilocode/sts-contracts';
 import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
+import { usageIngestPublishUrl } from '../../../../packages/usage-contracts/src/index';
 import { feedOrigin, managerOrigin, stsOrigin, utsOrigin } from '../../../../dev/local/auth/paths';
 import { repoRoot } from './repo';
 
@@ -18,6 +29,8 @@ const StsManifestSchema = z.looseObject({
   vars: z.looseObject({
     STS_ISSUER: z.string(),
     STS_ISSUER_SECONDARY: z.string().optional(),
+    MANAGER_BASE_URL: z.string(),
+    MANAGER_PROJECT_ID: z.string(),
   }),
   env: z.looseObject({
     local: z.looseObject({
@@ -83,6 +96,31 @@ const receiverManifest = (path: string) =>
     experimental_readRawConfig({ config: join(repoRoot, path) }).rawConfig
   );
 
+const UsageIngestManifestSchema = z.looseObject({
+  name: z.string(),
+  workers_dev: z.boolean().optional(),
+  routes: z.array(z.looseObject({ pattern: z.string() })).optional(),
+});
+
+const usageIngestManifest = () =>
+  UsageIngestManifestSchema.parse(
+    experimental_readRawConfig({ config: join(repoRoot, 'services/usage-ingest/wrangler.jsonc') })
+      .rawConfig
+  );
+
+const CodeReviewWorkerManifestSchema = z.looseObject({
+  name: z.string(),
+  workers_dev: z.boolean().optional(),
+  routes: z.array(z.looseObject({ pattern: z.string() })).optional(),
+});
+
+const codeReviewWorkerManifest = () =>
+  CodeReviewWorkerManifestSchema.parse(
+    experimental_readRawConfig({
+      config: join(repoRoot, 'services/code-review-infra/wrangler.jsonc'),
+    }).rawConfig
+  );
+
 const ActionSchema = z.looseObject({
   inputs: z.looseObject({
     'sts-url': z.looseObject({ default: z.string() }),
@@ -109,6 +147,12 @@ describe('checked-in issuer and development-port defaults', () => {
     expect(manifest.vars.STS_ISSUER).toBe(STS_ISSUERS.production);
     expect(manifest.env.local.vars.STS_ISSUER).toBe(STS_ISSUERS.development);
     expect(manifest.env.local.vars.MANAGER_BASE_URL).toBe(managerOrigin);
+  });
+
+  it('pins production manager coordinates to the shared contracts', () => {
+    const manifest = stsManifest();
+    expect(manifest.vars.MANAGER_BASE_URL).toBe(MANAGER_PRODUCTION_BASE_URL);
+    expect(manifest.vars.MANAGER_PROJECT_ID).toBe(MANAGER_PRODUCTION_PROJECT_ID);
   });
 
   it('sets no secondary issuer on STS (the dedicated-zone cutover is complete)', () => {
@@ -154,7 +198,71 @@ describe('checked-in issuer and development-port defaults', () => {
       join(repoRoot, 'services/github-egress/deploy/aws/verify-bundle.mjs'),
       'utf8'
     );
-    expect(verifierSource).toContain(`'${STS_ISSUERS.production}'`);
+    expect(verifierSource).toContain('packages/sts-contracts/src/issuers.ts');
+    expect(verifierSource).toContain('STS_ISSUERS.production');
+    expect(verifierSource).not.toContain(`'${STS_ISSUERS.production}'`);
+  });
+
+  it('pins the event-service resource origin in the Worker env manifest', () => {
+    const workers = parseYaml(readFileSync(join(repoRoot, 'config/env/workers.yaml'), 'utf8')) as {
+      vars: Record<string, { production: string }>;
+    };
+    expect(workers.vars.STS_RESOURCE_ORIGIN_EVENT_SERVICE?.production).toBe(
+      EVENT_SERVICE_PRODUCTION_ORIGIN
+    );
+  });
+
+  it('pins the production usage-ingest URL in the Vercel env manifest', () => {
+    const vercel = parseYaml(readFileSync(join(repoRoot, 'config/env/vercel.yaml'), 'utf8')) as {
+      vars: Record<string, { production: string }>;
+    };
+    const url = vercel.vars.USAGE_INGEST_URL?.production;
+    expect(url).toBe(usageIngestPublishUrl(USAGE_INGEST_PRODUCTION_ORIGIN));
+    expect(new URL(url).origin).toBe(USAGE_INGEST_PRODUCTION_ORIGIN);
+  });
+
+  it('serves the canonical usage-ingest origin from the Worker ingress', () => {
+    const manifest = usageIngestManifest();
+    const hostname = new URL(USAGE_INGEST_PRODUCTION_ORIGIN).hostname;
+    const viaWorkersDev =
+      manifest.workers_dev === true &&
+      hostname.endsWith('.workers.dev') &&
+      hostname.split('.')[0] === manifest.name;
+    const viaCustomDomain = (manifest.routes ?? []).some(route => route.pattern === hostname);
+    expect(viaWorkersDev || viaCustomDomain).toBe(true);
+  });
+
+  it('pins the production code review worker URL in the Vercel env manifest', () => {
+    const vercel = parseYaml(readFileSync(join(repoRoot, 'config/env/vercel.yaml'), 'utf8')) as {
+      vars: Record<string, { production: string }>;
+    };
+    expect(vercel.vars.CODE_REVIEW_WORKER_URL?.production).toBe(CODE_REVIEW_PRODUCTION_ORIGIN);
+  });
+
+  it('serves the canonical code review worker origin from the Worker ingress', () => {
+    const manifest = codeReviewWorkerManifest();
+    const hostname = new URL(CODE_REVIEW_PRODUCTION_ORIGIN).hostname;
+    const viaWorkersDev =
+      manifest.workers_dev === true &&
+      hostname.endsWith('.workers.dev') &&
+      hostname.split('.')[0] === manifest.name;
+    const viaCustomDomain = (manifest.routes ?? []).some(route => route.pattern === hostname);
+    expect(viaWorkersDev || viaCustomDomain).toBe(true);
+  });
+
+  it('pins the production o11y origin in the Vercel env manifest', () => {
+    const vercel = parseYaml(readFileSync(join(repoRoot, 'config/env/vercel.yaml'), 'utf8')) as {
+      vars: Record<string, { production: string }>;
+    };
+    expect(vercel.vars.O11Y_SERVICE_URL_AI_GATEWAY?.production.trim()).toBe(O11Y_PRODUCTION_ORIGIN);
+    expect(vercel.vars.O11Y_SERVICE_URL_APP?.production.trim()).toBe(O11Y_PRODUCTION_ORIGIN);
+  });
+
+  it('pins the local o11y origin in the local env manifest', () => {
+    const local = parseYaml(readFileSync(join(repoRoot, 'config/env/local.yaml'), 'utf8')) as {
+      vars: Record<string, { dev: string }>;
+    };
+    expect(local.vars.LOCAL_WEB_O11Y_SERVICE_URL?.dev).toBe(O11Y_LOCAL_ORIGIN);
   });
 
   it('points the local stack paths at the development catalog entries', () => {

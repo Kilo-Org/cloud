@@ -311,7 +311,7 @@ describe('AWS BYOC enrollment and paid container billing', () => {
     expect(availableAllocations(review)).toEqual(awsAllocations);
     expect(getBillingPolicy).not.toHaveBeenCalled();
     await expect(
-      assertSandboxAllocationAvailable(env, owner, 'aws-ec2-16g', 'github', 'review')
+      assertSandboxAllocationAvailable(env, owner, 'aws-ec2-16g', 'review')
     ).resolves.toBeUndefined();
   });
 

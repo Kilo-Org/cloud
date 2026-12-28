@@ -24,6 +24,7 @@
  * and the recorded mode-fallback results, without reading destination metadata.
  */
 import { TRPCError } from '@trpc/server';
+import * as conflicts from '../../session/session-conflict.js';
 import { and, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 
@@ -37,6 +38,7 @@ import {
 } from '@kilocode/db/operation-ledger';
 import { cli_sessions_v2, type OperationLedgerRow } from '@kilocode/db/schema';
 import {
+  WORKSPACE_SESSION_ID_PREFIX,
   cloudAgentWorktreeIdSchema,
   sessionIdSchema as kiloSessionIdSchema,
   type CloudAgentWorktreeId,
@@ -55,6 +57,7 @@ import { protectedProcedure } from '../auth.js';
 import { Limits, modelIdSchema, RepositoryInputSchema, type RepositoryInput } from '../schemas.js';
 import { verifyWorkspaceIdentity, workspaceIdForSession } from './hosted-workspace-mutations.js';
 import { assertOrganizationMembership } from './organization-membership.js';
+import { formatDefaultSessionTitle } from '../../shared/default-session-title.js';
 import { sameOrganizationId } from '../../shared/organization-id.js';
 import { preflightSessionCreation, resolveContinuationMode } from './session-creation-preflight.js';
 import { createContinuedWorkspaceSibling, loadWorkspaceSource } from './session-worktree.js';
@@ -139,7 +142,7 @@ const ContinuationSourceOutput = z
   .object({
     sourceKiloSessionId: z.string(),
     kiloSessionId: z.string(),
-    cloudAgentSessionId: z.string().startsWith('workspace_'),
+    cloudAgentSessionId: z.string().startsWith(WORKSPACE_SESSION_ID_PREFIX),
     agent: ContinuationAgentOutput,
     modeFallback: z.boolean(),
   })
@@ -184,17 +187,18 @@ const completedResultSchema = z
   })
   .strict();
 
+const CONTINUATION_HTTP_CODES: Record<string, TRPCError['code']> = Object.assign(
+  Object.create(null) as Record<string, TRPCError['code']>,
+  {
+    insufficient_balance: 'PAYMENT_REQUIRED',
+    organization_mismatch: 'FORBIDDEN',
+    continuation_incomplete: 'CONFLICT',
+    [conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE]: 'CONFLICT',
+    [conflicts.CREATION_IN_PROGRESS_MESSAGE]: 'CONFLICT',
+  }
+);
 export function continuationError(code: string, retryable: boolean): TRPCError {
-  const httpCode =
-    code === 'insufficient_balance'
-      ? 'PAYMENT_REQUIRED'
-      : code === 'organization_mismatch'
-        ? 'FORBIDDEN'
-        : code === 'operation_key_reuse_mismatch' ||
-            code === 'continuation_incomplete' ||
-            code === 'creation_in_progress'
-          ? 'CONFLICT'
-          : 'BAD_REQUEST';
+  const httpCode = CONTINUATION_HTTP_CODES[code] ?? 'BAD_REQUEST';
   return new TRPCError({ code: httpCode, message: code, cause: { code, retryable } });
 }
 
@@ -292,7 +296,7 @@ async function loadContinuationSources(
     }
     sources.push({
       sourceKiloSessionId: session.sourceKiloSessionId,
-      title: row.title ?? `New session - ${new Date().toISOString()}`,
+      title: row.title ?? formatDefaultSessionTitle(),
     });
   }
   return { organizationId: organizationId ?? null, sources };
@@ -323,7 +327,7 @@ function assertParentIdentity(row: OperationLedgerRow, userId: string): void {
     row.domain !== CONTINUATION_DOMAIN ||
     row.intent !== CONTINUATION_INTENT
   ) {
-    throw continuationError('operation_key_reuse_mismatch', false);
+    throw continuationError(conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE, false);
   }
 }
 
@@ -331,7 +335,7 @@ function assertParentIdentity(row: OperationLedgerRow, userId: string): void {
 function assertDigestMatches(row: OperationLedgerRow, digest: string): void {
   const stored = row.canonical_result?.[continuationDigestKey];
   if (typeof stored !== 'string' || stored !== digest) {
-    throw continuationError('operation_key_reuse_mismatch', false);
+    throw continuationError(conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE, false);
   }
 }
 
@@ -390,7 +394,7 @@ async function resolveContinuationPlan(args: {
     const mode = resolveContinuationMode(session.agent.mode, resolvedProfile);
     return {
       sourceKiloSessionId: session.sourceKiloSessionId,
-      title: args.sources[index]?.title ?? `New session - ${new Date().toISOString()}`,
+      title: args.sources[index]?.title ?? formatDefaultSessionTitle(),
       agent: {
         mode: mode.mode,
         model: session.agent.model,
@@ -528,9 +532,12 @@ async function classifyChildFailure(args: {
 }): Promise<TRPCError> {
   const { db, userId, parentRowId, childKey, error } = args;
   const message = error instanceof TRPCError ? error.message : undefined;
-  if (message === 'operation_key_reuse_mismatch' || message === 'session_create_intent_conflict') {
+  if (
+    message === conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE ||
+    message === conflicts.SESSION_CREATE_INTENT_CONFLICT_MESSAGE
+  ) {
     await releaseParentForRetry(db, parentRowId);
-    return continuationError('operation_key_reuse_mismatch', false);
+    return continuationError(conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE, false);
   }
 
   let childStatus: string | undefined;
@@ -606,6 +613,9 @@ async function runContinuationEffects(args: {
         userId: ctx.userId,
         authToken: ctx.authToken,
         botId: ctx.botId,
+        hostedTenant: ctx.hostedTenant,
+        legacyTokenOrganizationId: ctx.legacyTokenOrganizationId,
+        utsSessionReaderOrganizationId: ctx.utsSessionReaderOrganizationId,
       },
       {
         billingOrigin: 'agent-manager',
@@ -818,21 +828,22 @@ const continueHostedWorkspaceHandler = protectedProcedure
       if (existing.status !== 'admitted' && existing.status !== 'reconcile_pending') {
         throw continuationError('session_creation_failed', false);
       }
-    } else {
-      // Balance is deferred from the middleware to here, after source
-      // authorization. The payer is the single derived organization, or the
-      // personal balance when every source is personal.
-      const balance = await validateBalanceOnly(
-        ctx.authToken,
-        organizationId ?? undefined,
-        ctx.env,
-        ctx.executionCtx
-      );
-      if (!balance.success) {
-        throw balance.status === 402
-          ? continuationError('insufficient_balance', false)
-          : continuationError('balance_unavailable', true);
-      }
+    }
+
+    // Balance is deferred from the middleware to here, after source
+    // authorization. The payer is the single derived organization, or the
+    // personal balance when every source is personal. A retry of an unfinished
+    // operation still creates sessions, so it needs a balance too.
+    const balance = await validateBalanceOnly(
+      ctx.authToken,
+      organizationId ?? undefined,
+      ctx.env,
+      ctx.executionCtx
+    );
+    if (!balance.success) {
+      throw balance.status === 402
+        ? continuationError('insufficient_balance', false)
+        : continuationError('balance_unavailable', true);
     }
 
     const plan = await resolveContinuationPlan({ ctx, input, organizationId, sources });
@@ -848,7 +859,7 @@ const continueHostedWorkspaceHandler = protectedProcedure
     });
 
     if (admission.admission === 'organization_mismatch') {
-      throw continuationError('operation_key_reuse_mismatch', false);
+      throw continuationError(conflicts.OPERATION_KEY_REUSE_MISMATCH_MESSAGE, false);
     }
     if (admission.admission === 'duplicate_settled') {
       return replayCompletedParent({ db, ctx, input, row: admission.row });
@@ -861,7 +872,7 @@ const continueHostedWorkspaceHandler = protectedProcedure
       // so the client retries and reuses the same key; a loser with a different
       // request B fails immediately instead.
       assertDigestMatches(admission.row, digest);
-      throw continuationError('creation_in_progress', true);
+      throw continuationError(conflicts.CREATION_IN_PROGRESS_MESSAGE, true);
     }
     if (
       admission.admission === 'takeover' ||

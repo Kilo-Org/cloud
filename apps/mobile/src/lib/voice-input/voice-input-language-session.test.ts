@@ -5,6 +5,7 @@ import { SUPPORTED_LANGUAGES } from '@/i18n/languages';
 import {
   __resetVoiceInputLanguageTagCacheForTests,
   reconcileVoiceInputLanguageTag,
+  resolveVoiceInputLanguageSelection,
   resolveVoiceInputSessionLanguageTag,
 } from './voice-input-language';
 
@@ -51,6 +52,48 @@ describe('reconcileVoiceInputLanguageTag', () => {
   });
 });
 
+describe('resolveVoiceInputLanguageSelection', () => {
+  it('always selects Automatic for the Automatic stored choice in every list state', () => {
+    expect(resolveVoiceInputLanguageSelection(null, { status: 'loading' })).toEqual({
+      status: 'automatic',
+    });
+    expect(resolveVoiceInputLanguageSelection(null, { status: 'unavailable' })).toEqual({
+      status: 'automatic',
+    });
+    expect(resolveVoiceInputLanguageSelection(null, { status: 'ready', tags: ['de-DE'] })).toEqual({
+      status: 'automatic',
+    });
+  });
+
+  it('reports loading for an explicit choice while the option list is still loading', () => {
+    expect(resolveVoiceInputLanguageSelection('zh-Hans', { status: 'loading' })).toEqual({
+      status: 'loading',
+    });
+  });
+
+  it('keeps an explicit stored tag when the option list is unavailable', () => {
+    expect(resolveVoiceInputLanguageSelection('zh-Hans', { status: 'unavailable' })).toEqual({
+      status: 'language',
+      tag: 'zh-Hans',
+    });
+  });
+
+  it('reconciles an explicit choice onto a ready option list', () => {
+    expect(
+      resolveVoiceInputLanguageSelection('zh-Hans', {
+        status: 'ready',
+        tags: ['cmn-Hant-TW'],
+      })
+    ).toEqual({ status: 'language', tag: 'cmn-Hant-TW' });
+  });
+
+  it('selects Automatic when a ready option list has no matching language', () => {
+    expect(
+      resolveVoiceInputLanguageSelection('tl-PH', { status: 'ready', tags: ['de-DE'] })
+    ).toEqual({ status: 'automatic' });
+  });
+});
+
 describe('resolveVoiceInputSessionLanguageTag', () => {
   beforeEach(() => {
     __resetVoiceInputLanguageTagCacheForTests();
@@ -61,29 +104,49 @@ describe('resolveVoiceInputSessionLanguageTag', () => {
     expect(await resolveVoiceInputSessionLanguageTag('de-DE', 'gateway', 'en')).toBe('de');
   });
 
-  it('does not fetch device locales for a gateway-mode resolve', async () => {
+  it('does not fetch device locales for the gateway engine', async () => {
     await resolveVoiceInputSessionLanguageTag('de-DE', 'gateway', 'en');
 
     expect(getSupportedLocalesMock).not.toHaveBeenCalled();
   });
 
-  it('reconciles a gateway tag onto the device locale in device mode (zh-Hans → zh-CN)', async () => {
+  it('resolves automatic gateway language to the app language without fetching device locales', async () => {
+    getSupportedLocalesMock.mockResolvedValue({
+      locales: ['en-US', 'de-DE'],
+      installedLocales: [],
+    });
+
+    expect(await resolveVoiceInputSessionLanguageTag(null, 'gateway', 'en')).toBe('en');
+    expect(getSupportedLocalesMock).not.toHaveBeenCalled();
+  });
+
+  it('resolves an unmatched gateway tag to the app language without fetching device locales', async () => {
+    getSupportedLocalesMock.mockResolvedValue({
+      locales: ['en-US', 'de-DE'],
+      installedLocales: [],
+    });
+
+    expect(await resolveVoiceInputSessionLanguageTag('tl-PH', 'gateway', 'de')).toBe('de');
+    expect(getSupportedLocalesMock).not.toHaveBeenCalled();
+  });
+
+  it('reconciles a gateway tag onto the device locale with the OS engine (zh-Hans → zh-CN)', async () => {
     getSupportedLocalesMock.mockResolvedValue({
       locales: ['zh-CN', 'de-DE'],
       installedLocales: [],
     });
 
-    expect(await resolveVoiceInputSessionLanguageTag('zh-Hans', 'device', 'en')).toBe('zh-CN');
+    expect(await resolveVoiceInputSessionLanguageTag('zh-Hans', 'os', 'en')).toBe('zh-CN');
   });
 
-  it('falls back to the app/device resolution when the stored tag has no option in the mode', async () => {
+  it('falls back to the app/device resolution when the stored tag has no option for the engine', async () => {
     localizationMock.getLocales.mockReturnValue([{ languageTag: 'de-DE' }]);
     getSupportedLocalesMock.mockResolvedValue({
       locales: ['de-DE', 'en-US'],
       installedLocales: [],
     });
 
-    expect(await resolveVoiceInputSessionLanguageTag('fil-PH', 'device', 'de')).toBe('de-DE');
+    expect(await resolveVoiceInputSessionLanguageTag('fil-PH', 'os', 'de')).toBe('de-DE');
   });
 
   it('resolves fresh for the Automatic choice', async () => {
@@ -93,18 +156,18 @@ describe('resolveVoiceInputSessionLanguageTag', () => {
       installedLocales: [],
     });
 
-    expect(await resolveVoiceInputSessionLanguageTag(null, 'device', 'nl')).toBe('nl-NL');
+    expect(await resolveVoiceInputSessionLanguageTag(null, 'os', 'nl')).toBe('nl-NL');
   });
 
   it('keeps the stored tag when the device locale probe fails', async () => {
     getSupportedLocalesMock.mockRejectedValueOnce(new Error('service unavailable'));
 
-    expect(await resolveVoiceInputSessionLanguageTag('nl-NL', 'device', 'en')).toBe('nl-NL');
+    expect(await resolveVoiceInputSessionLanguageTag('nl-NL', 'os', 'en')).toBe('nl-NL');
   });
 
   it('keeps the stored tag when the service reports no locales', async () => {
     getSupportedLocalesMock.mockResolvedValue({ locales: [], installedLocales: [] });
 
-    expect(await resolveVoiceInputSessionLanguageTag('nl-NL', 'device', 'en')).toBe('nl-NL');
+    expect(await resolveVoiceInputSessionLanguageTag('nl-NL', 'os', 'en')).toBe('nl-NL');
   });
 });

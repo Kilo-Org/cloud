@@ -14,14 +14,10 @@ identity:
   repositoryOwnerId: '201822503'
   environment: community-dashboard-cron
   refs: [refs/heads/main]
+  requireRefProtected: true
   jobWorkflowRefs:
     [Kilo-Org/community-contributions-dashboard/.github/workflows/cron-sync.yml@refs/heads/main]
   events: [schedule, workflow_dispatch]
   directWorkflow: true
-secrets:
-  [
-    COMMUNITY_CONTRIBUTIONS_APP_KEY,
-    COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY,
-    COMMUNITY_CONTRIBUTIONS_CRON_SECRET,
-  ]
+secrets: [COMMUNITY_CONTRIBUTIONS_SUPABASE_SECRET_KEY, COMMUNITY_CONTRIBUTIONS_CRON_SECRET]
 localOnlySecrets: [COMMUNITY_CONTRIBUTIONS_APP_KEY]

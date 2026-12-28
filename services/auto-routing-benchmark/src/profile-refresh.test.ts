@@ -1,8 +1,10 @@
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
+import { recordedCaseError } from './cli-runner';
 import { reuseDeciderCaseResults } from './db';
 import { BenchmarkModelCatalogSchema } from './platform-models';
+import { profileFailureResetAssignments } from './profile-failure';
 import { ProfileRefreshConflictError, refreshCurrentProfiles } from './profile-refresh';
 
 const measuredAt = '2026-01-01T00:00:00.000Z';
@@ -13,6 +15,21 @@ const catalog = BenchmarkModelCatalogSchema.parse({
 });
 let sqlite: DatabaseSync;
 let db: D1Database;
+
+function countingBatchDb(base: D1Database) {
+  const batchSizes: number[] = [];
+  return {
+    db: {
+      prepare: (sql: string) => base.prepare(sql),
+      batch: async (statements: D1PreparedStatement[]) => {
+        batchSizes.push(statements.length);
+        return base.batch(statements);
+      },
+      exec: (sql: string) => base.exec(sql),
+    } as D1Database,
+    batchSizes,
+  };
+}
 
 function seedRun(id: string, startedAt = measuredAt) {
   sqlite
@@ -61,6 +78,45 @@ beforeEach(() => {
 afterEach(() => sqlite.close());
 
 describe('targeted benchmark refresh', () => {
+  it('returns an empty response without touching D1 for empty entries', async () => {
+    let calls = 0;
+    const countedDb = sqliteD1(sqlite, () => {
+      calls += 1;
+    });
+    const result = await refreshCurrentProfiles(
+      countedDb,
+      { ...current, mode: 'refresh', entries: [] },
+      catalog,
+      refreshedAt
+    );
+    expect(result).toEqual({ refreshed: [], unavailable: [], skipped: [], refusals: [] });
+    expect(calls).toBe(0);
+  });
+
+  it('executes bulk refresh as a constant-size batch and deduplicates entries', async () => {
+    const models = Array.from({ length: 6 }, (_, index) => `vendor/model-${index}`);
+    const bulkCatalog = BenchmarkModelCatalogSchema.parse({
+      data: models.map(id => ({ id })),
+    });
+    for (const model of models) seedProfile(model);
+    const { db: countedDb, batchSizes } = countingBatchDb(db);
+    const pairs = models.map(model => ({ model, variant: null }));
+    const result = await refreshCurrentProfiles(
+      countedDb,
+      { ...current, mode: 'refresh', entries: [...pairs, ...pairs] },
+      bulkCatalog,
+      refreshedAt
+    );
+    expect(result.refreshed.map(row => row.model).sort()).toEqual([...models].sort());
+    expect(result.skipped).toEqual([]);
+    expect(batchSizes).toEqual([4]);
+    expect(
+      sqlite
+        .prepare(`SELECT COUNT(*) AS count FROM profile_attempt_history WHERE outcome = 'reset'`)
+        .get()
+    ).toEqual({ count: models.length });
+  });
+
   it('invalidates only selected current pairs and fails unavailable models permanently', async () => {
     seedProfile('vendor/selected');
     seedProfile('vendor/removed');
@@ -171,6 +227,18 @@ describe('targeted benchmark refresh', () => {
     { error: 'Model not found: kilo/vendor/selected', timedOut: true },
     { error: 'Model not found: kilo/vendor/selected', outputPrefix: 'measured answer' },
     { error: 'Provider API failed: resource not found' },
+    {
+      error: recordedCaseError(
+        {
+          text: '',
+          costUsd: 0,
+          timedOut: false,
+          stderrTail: 'Error: Model not found: kilo/vendor/selected.',
+          inferenceAttempted: true,
+        },
+        'vendor/selected'
+      ),
+    },
   ])(
     'does not repair catalog failures or unrelated measurements: %j',
     async ({ error, ...measured }) => {
@@ -205,7 +273,7 @@ describe('targeted benchmark refresh', () => {
     let calls = 0;
     const racingDb = sqliteD1(sqlite, () => {
       calls += 1;
-      if (calls === 3)
+      if (calls === 2)
         sqlite
           .prepare(`UPDATE benchmark_profiles SET run_id='replacement'
         WHERE model='vendor/selected'`)
@@ -225,6 +293,28 @@ describe('targeted benchmark refresh', () => {
     expect(
       sqlite.prepare(`SELECT status, run_id, invalidated_at FROM benchmark_profiles`).get()
     ).toEqual({ status: 'ready', run_id: 'replacement', invalidated_at: null });
+  });
+
+  it('refuses repair_unavailable when a requested profile is running', async () => {
+    seedProfile('vendor/selected', 'running');
+    await expect(
+      refreshCurrentProfiles(
+        db,
+        {
+          ...current,
+          mode: 'repair_unavailable',
+          entries: [{ model: 'vendor/selected', variant: null }],
+        },
+        catalog,
+        refreshedAt
+      )
+    ).rejects.toBeInstanceOf(ProfileRefreshConflictError);
+    expect(
+      sqlite
+        .prepare(`SELECT status, run_id, invalidated_at FROM benchmark_profiles
+      WHERE model='vendor/selected'`)
+        .get()
+    ).toEqual({ status: 'running', run_id: 'source', invalidated_at: null });
   });
 
   it('refuses a selection containing an active measurement without partial changes', async () => {
@@ -278,12 +368,38 @@ describe('targeted benchmark refresh', () => {
     });
   });
 
+  it('refuses a failed entry with a live decider chunk owned by a different run id', async () => {
+    seedProfile('vendor/selected', 'failed');
+    seedRun('other-run');
+    sqlite
+      .prepare(`INSERT INTO scheduler_chunks (
+      id,run_id,model,variant,providers,rep,chunk,case_ids,status,slot
+    ) VALUES ('active-case','other-run','vendor/selected','','[]',0,0,'["case-a"]','active',0)`)
+      .run();
+    await expect(
+      refreshCurrentProfiles(
+        db,
+        {
+          ...current,
+          mode: 'refresh',
+          entries: [{ model: 'vendor/selected', variant: null }],
+        },
+        catalog,
+        refreshedAt
+      )
+    ).rejects.toBeInstanceOf(ProfileRefreshConflictError);
+    expect(sqlite.prepare(`SELECT status, invalidated_at FROM benchmark_profiles`).get()).toEqual({
+      status: 'failed',
+      invalidated_at: null,
+    });
+  });
+
   it('does not reset an entry claimed between the initial check and update', async () => {
     seedProfile('vendor/selected');
     let calls = 0;
     const racingDb = sqliteD1(sqlite, () => {
       calls += 1;
-      if (calls === 2)
+      if (calls === 1)
         sqlite
           .prepare(`UPDATE benchmark_profiles SET status='running'
         WHERE model='vendor/selected'`)
@@ -305,6 +421,45 @@ describe('targeted benchmark refresh', () => {
       status: 'running',
       invalidated_at: null,
     });
+    expect(
+      sqlite
+        .prepare(`SELECT COUNT(*) AS count FROM profile_attempt_history WHERE outcome = 'reset'`)
+        .get()
+    ).toEqual({ count: 0 });
+  });
+
+  it('inserts no reset marker when a requested entry acquires a live chunk before the batch', async () => {
+    seedProfile('vendor/selected', 'failed');
+    let calls = 0;
+    const racingDb = sqliteD1(sqlite, () => {
+      calls += 1;
+      if (calls === 1)
+        sqlite
+          .prepare(`INSERT INTO scheduler_chunks (
+          id, run_id, model, variant, providers, rep, chunk, case_ids, status, slot
+        ) VALUES ('active-case', 'source', 'vendor/selected', '', '[]', 0, 0, '["case-a"]', 'active', 0)`)
+          .run();
+    });
+    await expect(
+      refreshCurrentProfiles(
+        racingDb,
+        {
+          ...current,
+          mode: 'refresh',
+          entries: [{ model: 'vendor/selected', variant: null }],
+        },
+        catalog,
+        refreshedAt
+      )
+    ).rejects.toBeInstanceOf(ProfileRefreshConflictError);
+    expect(
+      sqlite.prepare(`SELECT status FROM benchmark_profiles WHERE model = 'vendor/selected'`).get()
+    ).toEqual({ status: 'failed' });
+    expect(
+      sqlite
+        .prepare(`SELECT COUNT(*) AS count FROM profile_attempt_history WHERE outcome = 'reset'`)
+        .get()
+    ).toEqual({ count: 0 });
   });
 
   it('re-admits a permanent failure without invalidating or discarding compatible results', async () => {
@@ -315,11 +470,12 @@ describe('targeted benchmark refresh', () => {
     const olderInvalidation = '2025-12-31T00:00:00.000Z';
     sqlite
       .prepare(
-        `UPDATE benchmark_profiles SET status = 'unavailable', failure_class = 'provider_unavailable',
-          failure_attempts = 6, first_failed_at = ?, completed_at = ?, invalidated_at = ?
+        `UPDATE benchmark_profiles SET status = 'unavailable', failure_reason = 'stale',
+          failure_class = 'provider_unavailable', failure_attempts = 6, model_failure_attempts = 4,
+          first_failed_at = ?, retry_after = ?, completed_at = ?, invalidated_at = ?
          WHERE model = 'vendor/selected'`
       )
-      .run(measuredAt, measuredAt, olderInvalidation);
+      .run(measuredAt, measuredAt, measuredAt, olderInvalidation);
     const result = await refreshCurrentProfiles(
       db,
       { ...current, mode: 'refresh', entries: [{ model: 'vendor/selected', variant: null }] },
@@ -330,14 +486,19 @@ describe('targeted benchmark refresh', () => {
     expect(
       sqlite
         .prepare(
-          `SELECT status, failure_attempts, first_failed_at, requested_at, invalidated_at
+          `SELECT status, failure_reason, failure_class, failure_attempts,
+            model_failure_attempts, first_failed_at, retry_after, requested_at, invalidated_at
            FROM benchmark_profiles WHERE model = 'vendor/selected'`
         )
         .get()
     ).toEqual({
       status: 'pending',
+      failure_reason: null,
+      failure_class: null,
       failure_attempts: 0,
+      model_failure_attempts: 0,
       first_failed_at: null,
+      retry_after: null,
       requested_at: refreshedAt,
       invalidated_at: olderInvalidation,
     });
@@ -371,9 +532,8 @@ describe('targeted benchmark refresh', () => {
   it('clears a permanent verdict at another repetition count of this engine on re-admit', async () => {
     seedProfile('vendor/selected');
     // A previous config measured this pair at another repetition count and marked it
-    // permanently unavailable. Current config selects repetitions=1, so that row is not
-    // current and cannot veto today's plan — but it must not return as a veto if the
-    // repetition count changes back after an explicit re-admission.
+    // permanently unavailable. The pair-level verdict blocks today's plan until an explicit
+    // re-admission clears it, and it must stay cleared at every repetition count afterward.
     sqlite
       .prepare(
         `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions,
@@ -412,6 +572,47 @@ describe('targeted benchmark refresh', () => {
     ]);
   });
 
+  it('derives reset columns from the canonical reset assignments', async () => {
+    seedProfile('vendor/selected');
+    sqlite
+      .prepare(
+        `UPDATE benchmark_profiles SET failure_reason = 'stale', failure_class = 'unknown',
+          failure_attempts = 4, model_failure_attempts = 2, first_failed_at = ?, retry_after = ?
+         WHERE model = 'vendor/selected'`
+      )
+      .run(measuredAt, measuredAt);
+    const canonical = profileFailureResetAssignments as unknown as Record<string, unknown>;
+    const saved = canonical.failure_reason;
+    delete canonical.failure_reason;
+    try {
+      await refreshCurrentProfiles(
+        db,
+        { ...current, mode: 'refresh', entries: [{ model: 'vendor/selected', variant: null }] },
+        catalog,
+        refreshedAt
+      );
+    } finally {
+      canonical.failure_reason = saved;
+    }
+    expect(
+      sqlite
+        .prepare(
+          `SELECT status, failure_reason, failure_class, failure_attempts,
+            model_failure_attempts, first_failed_at, retry_after
+           FROM benchmark_profiles WHERE model = 'vendor/selected'`
+        )
+        .get()
+    ).toEqual({
+      status: 'pending',
+      failure_reason: 'stale',
+      failure_class: null,
+      failure_attempts: 0,
+      model_failure_attempts: 0,
+      first_failed_at: null,
+      retry_after: null,
+    });
+  });
+
   it('leaves another router and another engine alone when re-admitting', async () => {
     seedProfile('vendor/selected');
     sqlite
@@ -440,6 +641,54 @@ describe('targeted benchmark refresh', () => {
       { router: 'efficient', engine_identity: current.engineIdentity, status: 'pending' },
       { router: 'frontier', engine_identity: current.engineIdentity, status: 'unavailable' },
     ]);
+  });
+
+  it('overwrites stale failure state when a catalog refusal marks a ready profile unavailable', async () => {
+    seedProfile('vendor/removed');
+    sqlite
+      .prepare(
+        `UPDATE benchmark_profiles SET failure_reason = 'stale', failure_class = 'unknown',
+          failure_attempts = 4, model_failure_attempts = 2, first_failed_at = ?, retry_after = ?,
+          completed_at = ?
+         WHERE model = 'vendor/removed'`
+      )
+      .run(measuredAt, measuredAt, measuredAt);
+    const result = await refreshCurrentProfiles(
+      db,
+      {
+        ...current,
+        mode: 'refresh',
+        entries: [{ model: 'vendor/removed', variant: null }],
+      },
+      catalog,
+      refreshedAt
+    );
+    expect(result.refusals).toEqual([
+      {
+        entry: { model: 'vendor/removed', variant: null },
+        failureClass: 'catalog_absent',
+        reason: 'Model or variant is unavailable in the executable benchmark catalog.',
+      },
+    ]);
+    expect(
+      sqlite
+        .prepare(
+          `SELECT status, failure_reason, failure_class, failure_attempts,
+            model_failure_attempts, first_failed_at, retry_after, completed_at, updated_at
+           FROM benchmark_profiles WHERE model = 'vendor/removed'`
+        )
+        .get()
+    ).toEqual({
+      status: 'unavailable',
+      failure_reason: 'Model or variant is unavailable in the executable benchmark catalog.',
+      failure_class: 'catalog_absent',
+      failure_attempts: 1,
+      model_failure_attempts: 0,
+      first_failed_at: refreshedAt,
+      retry_after: null,
+      completed_at: refreshedAt,
+      updated_at: refreshedAt,
+    });
   });
 
   it('repair_unavailable preserves invalidation so the repaired pair keeps its past results', async () => {

@@ -4,8 +4,8 @@ The Web app pushes a mirror snapshot of each account to UTS on the runtime paths
 backfill scanner is gone: every account that existed when the backfill ran has been imported, so
 the mirror now follows live user activity only. The `uts-account-import` cron stays as the
 scheduled drain for the live account-copy outbox rows that activity queues: with
-`UTS_ACCOUNT_IMPORT_DRAIN=all` (or `canary` for the one pinned account) it dispatches queued
-snapshots, and with the drain off it returns without reading secrets or doing work. It never
+`UTS_ACCOUNT_IMPORT_DRAIN=all` it dispatches queued snapshots, and with the drain off it returns
+without reading secrets or doing work. It never
 scans accounts and never takes a user selector or mode from a request.
 
 ## When a snapshot is sent
@@ -14,13 +14,18 @@ In production, Web sends mirror snapshots even when browser sign-in rolls back t
 Outside production, mirroring requires UTS browser sessions. The on-demand sign-in copy
 (`POST /api/internal/uts/sign-in/resolve`) and the drain (`account-import-drain.ts`) both branch
 on `webAccountCopyEnabled()`, so mirror snapshots go out whenever account copy is enabled. The
-on-demand copy never checks readiness. The snapshot's
+on-demand copy never checks readiness. Its capability and mailbox-recovery headers, and the
+provider observation needed to prove a mailbox recovery, are described in
+`services/uts/README.md` under "Lazy import resolve". The snapshot's
 `source_version` is `web_uts_authority.uts_web_authority_versions.source_version` when that row
 exists.
 
-Live account creation, sign-in, membership reconciliation and account deletion mark the account for
-a mirror snapshot when account import is enabled. A confirmed
-deletion erases the raw queue ID if a row exists and leaves a keyed fence.
+Live account creation, sign-in and membership reconciliation mark the account for a mirror
+snapshot when account import is enabled. Account deletion does not queue a snapshot: it fences
+the import row as deleted, scrubs the raw account ID, and the drain only claims pending rows, so
+it skips that row. A deleted-status snapshot can still be sent through the snapshot builder if a
+row is pending while the account is being deleted. A confirmed deletion erases the raw queue ID
+if a row exists and leaves a keyed fence.
 
 ## Receiver behavior
 
@@ -29,9 +34,9 @@ With `UTS_ACCOUNT_IMPORT_BULK_RECEIVER` unset, UTS writes those snapshots throug
 Only the readiness check is missing: provider continuity admission and the mirror's own checks
 still run, including stale versions, prepared holds, mailbox conflicts, the SSO authority match and
 deletion revocation. Setting the receiver to `on` selects the bulk writer for every mirror import;
-that writer needs a parseable provider list and a fresh `web_authority_readiness` row before the
-statement, and after it only when the statement returns `imported` (an `already_imported` replay is
-not rechecked).
+that writer needs a parseable provider list and a fresh `web_authority_readiness` row both before
+and after reconciliation regardless of outcome, including `already_imported` replays. If readiness
+expires after reconciliation, it rolls back and returns `not_ready`.
 
 An unresolved provider receipt defers export from the primary. If its observation deadline passes
 without a usable assertion, import cannot reuse that method's older mailbox proof. When receipts
@@ -59,9 +64,9 @@ run answers `401` without the cron secret. A run that does not publish
 (`UTS_WEB_AUTHORITY_HEARTBEAT` not `on`) answers `200` with `ready: false` whatever the drain
 counts, and an accepted renewal answers `200` with `ready: true`. With publishing on and readiness
 not established, the run answers `503` with `ready: false`: it fails on a disabled drain, a dead,
-retry or expired row, an unsettled hold, or a refused renewal. Hold draining, readiness renewal,
-and writer fencing still require `UTS_WEB_AUTHORITY_HOLD=on`; without it they stay disabled even
-when account copy is enabled.
+retry or expired row, an unsettled hold, or a refused renewal. Hold draining, non-blocking readiness
+renewal, and writer transaction validation still require `UTS_WEB_AUTHORITY_HOLD=on`; without it
+they stay disabled even when account copy is enabled.
 
 Confirmed deletion erases the raw queue ID if a row exists and leaves a keyed fence, even after
 producers are paused. Only a genuinely absent import table permits deletion to continue without

@@ -6,7 +6,13 @@ import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { protectedProcedure } from '../auth.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
-import { SANDBOX_STATUS_DETAIL_MESSAGES } from '../../shared/sandbox-status.js';
+import {
+  TERMINAL_ERROR_CODES,
+  classifyTerminalLegacyError,
+  isTerminalErrorCode,
+  terminalErrorCause,
+  terminalErrorMetadata,
+} from '../../shared/terminal-errors.js';
 import {
   CloseTerminalInput,
   CloseTerminalOutput,
@@ -16,20 +22,20 @@ import {
   ResizeTerminalOutput,
 } from '../schemas.js';
 
-function throwTerminalError(result: OperationResult<unknown>): never {
-  const message = result.error ?? 'Terminal is unavailable';
-  const code =
-    message === 'Session not found'
-      ? 'NOT_FOUND'
-      : message.startsWith('Terminal access denied:') || message.includes('interactive Cloud Agent')
-        ? 'FORBIDDEN'
-        : message.includes('workspace is prepared') ||
-            message.includes('session wrapper is not running') ||
-            message === SANDBOX_STATUS_DETAIL_MESSAGES.sandbox_stopped
-          ? 'PRECONDITION_FAILED'
-          : 'SERVICE_UNAVAILABLE';
+const DEFAULT_TERMINAL_ERROR_MESSAGE = 'Terminal is unavailable';
 
-  throw new TRPCError({ code, message });
+function throwTerminalError(result: OperationResult<unknown>): never {
+  const message = result.error ?? DEFAULT_TERMINAL_ERROR_MESSAGE;
+  const errorCode =
+    (isTerminalErrorCode(result.errorCode) ? result.errorCode : undefined) ??
+    classifyTerminalLegacyError({ message, answeredByServer: true }) ??
+    TERMINAL_ERROR_CODES.REQUEST_FAILED;
+
+  throw new TRPCError({
+    code: terminalErrorMetadata(errorCode).trpcCode,
+    message,
+    cause: terminalErrorCause(errorCode),
+  });
 }
 
 export function createSessionTerminalHandlers() {

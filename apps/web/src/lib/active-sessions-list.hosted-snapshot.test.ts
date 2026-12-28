@@ -14,6 +14,20 @@ jest.mock('@/lib/auth/kilo-token-signing', () => ({
   generateBoundedInternalServiceToken: async () => 'test-token',
 }));
 
+jest.mock('@/lib/session-ingest-web-request', () => ({
+  assertSessionIngestWebDestination: () => {},
+  sessionIngestWebRequest: async (path: string) => ({
+    url: `https://session-ingest.test${path}`,
+    init: {
+      headers: {
+        Authorization: 'Bearer test-token',
+        'x-kilo-service-authorization': 'Bearer fixture-sts-service',
+      },
+      redirect: 'error' as const,
+    },
+  }),
+}));
+
 const hostedState = { configured: false };
 jest.mock('@/lib/cloud-agent/session-sync-summaries', () => ({
   hostedSummariesConfigured: () => hostedState.configured,

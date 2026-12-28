@@ -10,15 +10,27 @@ import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/i
 import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { user_terms_acceptances, type OperationLedgerRow } from '@kilocode/db/schema';
-import { PR_OPERATION_SETTLED_EVENT } from '@kilocode/app-shared/analytics';
-import { prIntentFingerprint, type PrLedgerIntent } from '@kilocode/app-shared/pr-review';
+import { buildPrOperationSettledOutboxEvent } from '@kilocode/app-shared/analytics';
+import {
+  OPERATION_IN_PROGRESS_MESSAGE,
+  OPERATION_KEY_REUSE_MISMATCH_MESSAGE as PR_OPERATION_KEY_REUSE_MISMATCH_MESSAGE,
+  OPERATION_PERSISTENCE_FAILED_MESSAGE as PR_LEDGER_PERSISTENCE_FAILED_MESSAGE,
+  OPERATION_REPLAY_FAILED_MESSAGE as PR_REPLAY_FAILED_MESSAGE,
+  OPERATION_RESULT_UNREADABLE_MESSAGE as PR_LEDGER_RESULT_UNREADABLE_MESSAGE,
+  OPERATION_SETTLE_FAILED_MESSAGE as PR_LEDGER_SETTLE_FAILED_MESSAGE,
+  PR_AMBIGUOUS_MESSAGE,
+  PR_CONFLICT_MESSAGE,
+  TERMS_REQUIRED_MESSAGE,
+  prIntentFingerprint,
+  type PrLedgerIntent,
+  type ReviewSide,
+} from '@kilocode/app-shared/pr-review';
 import { CURRENT_UGC_TERMS_VERSION } from '@kilocode/app-shared/moderation';
 import {
   admitOperation,
   markReconcilePending,
   recordOperationAcceptance,
   settleOperation,
-  type OutboxEventInput,
 } from '@kilocode/db/operation-ledger';
 import type { createGitHubPrReviewOctokit } from '@/lib/github-pr-review/client';
 import { withControlPlaneReadBudget } from '@/lib/control-plane-read-budget';
@@ -47,6 +59,7 @@ import {
   REVIEW_THREAD_COMMENTS_BATCH_SIZE,
   REVIEW_THREAD_COMMENTS_MAX_PAGES,
   REVIEW_THREAD_COMMENTS_PAGE_SIZE,
+  REVIEW_THREAD_INITIAL_COMMENTS_PAGE_SIZE,
   REVIEW_THREADS_MAX_BYTES,
   REVIEW_THREADS_PAGE_SIZE,
   REVIEW_THREADS_READ_TIMEOUT_MS,
@@ -54,13 +67,13 @@ import {
 import { throwTrpcFromGraphQlErrors, withGitHubUserTokenRetry } from '@/lib/github-pr-review/retry';
 import { classifyGitHubHttpError } from '@/lib/github-pr-review/errors';
 import { getGitHubUserAccessToken } from '@/lib/integrations/platforms/github/user-token-client';
+import { lastLinkedPage } from '@/lib/integrations/platforms/github/link-header';
 import {
   AutoMergeMethodSchema,
   CommentPositionSchema,
   MergeMethodSchema,
   ReactionContentSchema,
   ReviewEventSchema,
-  ReviewSideSchema,
   buildAddReactionVariables,
   buildCreateReviewCommentParams,
   buildDeleteCommentParams,
@@ -139,27 +152,13 @@ const ListInboxInput = z
   })
   .strict();
 
-const CreateReviewCommentInput = ownerRepoSchema
-  .extend({
-    number: prNumberSchema,
-    body: z.string().min(1).max(65_535),
-    path: z.string().min(1).max(1024),
-    line: z.number().int().positive(),
-    side: ReviewSideSchema,
-    startLine: z.number().int().positive().optional(),
-    startSide: ReviewSideSchema.optional(),
-    commitSha: z.string().min(40).max(64),
-    operationKey: operationKeySchema,
-  })
-  .strict()
-  .refine(v => v.startLine === undefined || v.startLine <= v.line, {
-    message: 'startLine must be <= line',
-    path: ['startLine'],
-  })
-  .refine(v => (v.startLine === undefined) === (v.startSide === undefined), {
-    message: 'startLine and startSide must be provided together',
-    path: ['startSide'],
-  });
+const CreateReviewCommentInput = CommentPositionSchema.extend({
+  ...ownerRepoSchema.shape,
+  number: prNumberSchema,
+  body: z.string().min(1).max(65_535),
+  commitSha: z.string().min(40).max(64),
+  operationKey: operationKeySchema,
+}).strict();
 
 const ReplyToCommentInput = ownerRepoSchema
   .extend({
@@ -279,6 +278,7 @@ const EnableAutoMergeInput = AutoMergeNodeInput.extend({
   method: AutoMergeMethodSchema.optional(),
   commitTitle: z.string().min(1).max(255).optional(),
   commitMessage: z.string().min(1).max(65_535).optional(),
+  expectedHeadOid: z.string().min(40).max(64).optional(),
 }).strict();
 
 // Overview enrichment: the aggregate review decision plus the three sidebar
@@ -377,7 +377,7 @@ const REVIEW_THREADS_QUERY = /* GraphQL */ `
             originalLine
             originalStartLine
             diffSide
-            comments(first: 100) {
+            comments(first: ${REVIEW_THREAD_INITIAL_COMMENTS_PAGE_SIZE}) {
               pageInfo {
                 hasNextPage
                 endCursor
@@ -674,7 +674,7 @@ type GraphQlReviewThreadNode = {
   startLine: number | null;
   originalLine: number | null;
   originalStartLine: number | null;
-  diffSide: 'LEFT' | 'RIGHT' | null;
+  diffSide: ReviewSide | null;
   comments: GraphQlCommentConnection;
 };
 
@@ -1083,7 +1083,7 @@ export async function fetchAllThreadComments(args: {
   const budget = createCommentByteBudget(args.maxBytes ?? REVIEW_THREADS_MAX_BYTES);
   const state = initialThreadCommentsState(initialConnection, budget);
   // Follow the comment cursor until GitHub reports no next page, the
-  // REVIEW_THREAD_COMMENTS_MAX_PAGES ceiling (500 comments), or the byte cap.
+  // REVIEW_THREAD_COMMENTS_MAX_PAGES ceiling (410 comments), or the byte cap.
   while (
     state.hasNext &&
     state.cursor &&
@@ -1385,30 +1385,6 @@ const PR_LEDGER_DOMAIN = 'pr' as const;
 // `operation_in_progress` instead of re-executing.
 const PR_LEDGER_LEASE_SECONDS = 120;
 
-// Client-facing CONFLICT markers. `operation_in_progress` keeps the existing
-// mobile pending/retry UI; `operation_key_reuse_mismatch` refuses a key reused
-// for a DIFFERENT intent/resource/request without any effect or replay.
-const OPERATION_IN_PROGRESS_MESSAGE = 'operation_in_progress';
-const PR_AMBIGUOUS_MESSAGE = "Couldn't confirm — check the PR before retrying.";
-const PR_REPLAY_FAILED_MESSAGE = 'This action did not complete. Please try again.';
-const PR_CONFLICT_MESSAGE = 'GitHub reported a conflict for this PR';
-const PR_OPERATION_KEY_REUSE_MISMATCH_MESSAGE = 'operation_key_reuse_mismatch';
-// The GitHub effect committed but the settle failed: the row is still
-// non-terminal, so a success receipt would falsely claim a retry-safe replay.
-// Surface a retryable server error; a same-key retry reconciles and settles.
-const PR_LEDGER_SETTLE_FAILED_MESSAGE =
-  'The action completed, but we could not record the result. Please try again.';
-// The `reconcile_pending` write failed, so the ambiguous marker's promise (a
-// same-key retry reconciles instead of re-executing) does not hold. Return a
-// distinct non-retryable error so the client cannot blind-retry the same key.
-const PR_LEDGER_PERSISTENCE_FAILED_MESSAGE =
-  'We could not record this action. Please try again later.';
-// A settled row whose stored canonical result does not match its intent's
-// result shape cannot be replayed. Reporting a partial object as a success
-// would tell the client an action completed with fields the provider never
-// confirmed, so the row is surfaced as an unreadable result instead.
-const PR_LEDGER_RESULT_UNREADABLE_MESSAGE =
-  'We could not read the recorded result of this action. Please try again.';
 // Retryable copy for an inbox page GitHub did not answer inside the mobile
 // procedure budget. Fixed text: never GitHub's own message.
 const INBOX_UNAVAILABLE_MESSAGE = 'Your review inbox took too long to load. Try again.';
@@ -1485,7 +1461,7 @@ async function settleCompletedPrRow(args: {
       status: 'completed',
       outcomeCode: 'ok',
       canonicalResult: args.canonicalResult,
-      outboxEvent: prSettledOutboxEvent({
+      outboxEvent: buildPrOperationSettledOutboxEvent({
         distinctId: args.distinctId,
         intent: args.intent,
         outcome: 'completed',
@@ -1526,7 +1502,7 @@ async function settleFailedPrRow(args: {
       rowId: args.row.id,
       status: 'failed',
       outcomeCode: args.outcomeCode,
-      outboxEvent: prSettledOutboxEvent({
+      outboxEvent: buildPrOperationSettledOutboxEvent({
         distinctId: args.distinctId,
         intent: args.intent,
         outcome: 'failed',
@@ -1556,7 +1532,7 @@ async function failPrRowAmbiguous(args: {
   try {
     const updated = await markReconcilePending(db, {
       rowId: args.row.id,
-      outboxEvent: prSettledOutboxEvent({
+      outboxEvent: buildPrOperationSettledOutboxEvent({
         distinctId: args.distinctId,
         intent: args.intent,
         outcome: 'ambiguous',
@@ -1578,29 +1554,6 @@ async function failPrRowAmbiguous(args: {
     });
   }
   throw ambiguousPrError();
-}
-
-/** `pr_operation_settled` outbox payload (DEC-05): no free text, no resource keys. */
-function prSettledOutboxEvent(params: {
-  distinctId: string;
-  intent: PrLedgerIntent;
-  outcome: 'completed' | 'failed' | 'ambiguous';
-  reconcileResult?: 'confirmed_completed' | 'confirmed_absent' | 'unresolved';
-  startedAt: number;
-}): OutboxEventInput {
-  return {
-    eventName: PR_OPERATION_SETTLED_EVENT,
-    distinctId: params.distinctId,
-    properties: {
-      source: 'web',
-      surface: 'pr',
-      phase: 'terminal',
-      intent: params.intent,
-      outcome: params.outcome,
-      ...(params.reconcileResult !== undefined ? { reconcile_result: params.reconcileResult } : {}),
-      duration_ms: Math.max(0, Date.now() - params.startedAt),
-    },
-  };
 }
 
 /**
@@ -1671,7 +1624,7 @@ export async function assertTermsAccepted(userId: string): Promise<void> {
     )
     .limit(1);
   if (!row) {
-    throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'terms_required' });
+    throw new TRPCError({ code: 'PRECONDITION_FAILED', message: TERMS_REQUIRED_MESSAGE });
   }
 }
 
@@ -2268,17 +2221,8 @@ function readLinkHasNext(headers: { link?: string } | undefined): boolean | unde
 }
 
 function readLinkLastPage(headers: { link?: string } | undefined): number | undefined {
-  const link = headers?.link;
-  if (typeof link !== 'string') return undefined;
-  for (const part of link.split(',')) {
-    if (!part.includes('rel="last"')) continue;
-    const url = /<([^>]+)>/.exec(part)?.[1];
-    const page = url ? /[?&]page=(\d+)/.exec(url)?.[1] : undefined;
-    if (!page) continue;
-    const parsed = Number(page);
-    if (Number.isInteger(parsed) && parsed >= 1) return parsed;
-  }
-  return undefined;
+  const parsed = lastLinkedPage(headers?.link);
+  return parsed !== null && Number.isInteger(parsed) && parsed >= 1 ? parsed : undefined;
 }
 
 function advertisedCheckListLastPage(page: CheckListPage): number | undefined {
@@ -2776,6 +2720,7 @@ export const githubPrReviewRouter = createTRPCRouter({
       withControlPlaneReadBudget({
         clock: ctx,
         message: INBOX_UNAVAILABLE_MESSAGE,
+        fallbackTimeoutMs: REVIEW_THREADS_READ_TIMEOUT_MS,
         read: signal =>
           withGitHubUserTokenRetry({
             kiloUserId: ctx.user.id,
@@ -3272,6 +3217,7 @@ export const githubPrReviewRouter = createTRPCRouter({
             method: input.method ?? 'MERGE',
             commitTitle: input.commitTitle,
             commitMessage: input.commitMessage,
+            expectedHeadOid: input.expectedHeadOid,
           });
           const payload = await runGraphQlMutation<{
             enablePullRequestAutoMerge: { pullRequest: { id: string } } | null;

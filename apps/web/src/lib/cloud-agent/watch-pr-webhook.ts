@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { and, eq, inArray, ne, or } from 'drizzle-orm';
+import { and, eq, inArray, ne, or, sql } from 'drizzle-orm';
 import {
   cloud_agent_pr_watch_activity,
   cloud_agent_pr_watches,
@@ -12,14 +12,30 @@ import {
   GitHubRuntimeAuthorizationError,
 } from '@/lib/integrations/github/runtime-authorization';
 import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
-import { getDevelopmentGitHubAppBotUserId } from '@/lib/integrations/platforms/github/app-identity';
+import { getStandardGitHubAppBotUserIdForEnv } from '@/lib/integrations/platforms/github/app-identity';
 import {
   normalizeWatchPrEvent,
   projectWatchPrEvent,
   watchPrEventMatches,
   watchPrProjectionSchema,
+  type WatchPrEvent,
 } from './watch-pr-events';
 import { replayWatchPrCiEvents, retainWatchPrCiEvent } from './watch-pr-ci-inbox';
+
+function eventTargetsWatch(
+  watch: Pick<
+    typeof cloud_agent_pr_watches.$inferSelect,
+    'pr_number' | 'head_ref' | 'base_ref' | 'head_sha'
+  >,
+  event: WatchPrEvent
+) {
+  if (event.kind === 'pull_request' || event.kind === 'feedback')
+    return watch.pr_number === event.prNumber;
+  if (event.kind === 'push') return watch.head_ref === event.ref || watch.base_ref === event.ref;
+  if (event.kind === 'check' && event.prNumbers.length > 0)
+    return watch.head_sha === event.sha || event.prNumbers.includes(watch.pr_number);
+  return watch.head_sha === event.sha;
+}
 
 export async function observeWatchPrWebhook(input: {
   eventType: string;
@@ -29,9 +45,7 @@ export async function observeWatchPrWebhook(input: {
 }): Promise<void> {
   const event = normalizeWatchPrEvent(input.eventType, input.payload);
   if (!event) return;
-  if (event.kind === 'check' || event.kind === 'status') {
-    await retainWatchPrCiEvent({ event, deliveryId: input.deliveryId, appType: input.appType });
-  }
+  const isCiEvent = event.kind === 'check' || event.kind === 'status';
   const target =
     event.kind === 'pull_request' || event.kind === 'feedback'
       ? eq(cloud_agent_pr_watches.pr_number, event.prNumber)
@@ -48,7 +62,17 @@ export async function observeWatchPrWebhook(input: {
           : eq(cloud_agent_pr_watches.head_sha, event.sha);
   const candidates = await db
     .select({
-      watch: cloud_agent_pr_watches,
+      watch: {
+        id: cloud_agent_pr_watches.id,
+        kilo_user_id: cloud_agent_pr_watches.kilo_user_id,
+        organization_id: cloud_agent_pr_watches.organization_id,
+        integration_id: cloud_agent_pr_watches.integration_id,
+        pr_number: cloud_agent_pr_watches.pr_number,
+        head_ref: cloud_agent_pr_watches.head_ref,
+        base_ref: cloud_agent_pr_watches.base_ref,
+        head_sha: cloud_agent_pr_watches.head_sha,
+        expires_at: cloud_agent_pr_watches.expires_at,
+      },
       userId: platform_integrations.owned_by_user_id,
       organizationId: platform_integrations.owned_by_organization_id,
       repositoryAccess: platform_integrations.repository_access,
@@ -65,11 +89,11 @@ export async function observeWatchPrWebhook(input: {
         eq(cloud_agent_pr_watches.github_app_type, input.appType),
         eq(cloud_agent_pr_watches.repository_id, event.repositoryId),
         ne(cloud_agent_pr_watches.status, 'finished'),
-        target
+        isCiEvent ? or(target, sql`${cloud_agent_pr_watches.expires_at} > now()`) : target
       )
     );
 
-  for (const candidate of candidates) {
+  const eligible = candidates.filter(candidate => {
     const { watch } = candidate;
     const ownerMatches = watch.organization_id
       ? candidate.organizationId === watch.organization_id && candidate.userId === null
@@ -78,18 +102,42 @@ export async function observeWatchPrWebhook(input: {
       candidate.repositoryAccess === 'all' ||
       (candidate.repositoryAccess === 'selected' &&
         candidate.repositories?.some(repo => String(repo.id) === event.repositoryId));
-    if (!ownerMatches || !repositoryAllowed) continue;
-    try {
-      await assertGitHubInstallationRuntimeAuthorized(
-        event.installationId,
-        input.appType,
-        watch.integration_id,
-        'agent'
-      );
-    } catch (error) {
-      if (error instanceof GitHubRuntimeAuthorizationError) continue;
-      throw error;
+    return ownerMatches && repositoryAllowed;
+  });
+
+  // CI receipts are only replayable for repositories with an active watch:
+  // replay ignores receipts older than the watch's creation timestamp. Expired
+  // watches are only finished lazily when targeted, so don't keep retaining
+  // receipts for a repository whose watches have all expired.
+  const now = Date.now();
+  const hasUnexpiredWatch = eligible.some(
+    candidate => new Date(candidate.watch.expires_at).getTime() > now
+  );
+  if (isCiEvent && hasUnexpiredWatch) {
+    await retainWatchPrCiEvent({ event, deliveryId: input.deliveryId, appType: input.appType });
+  }
+
+  const authorizedIntegrations = new Map<string, boolean>();
+  for (const candidate of eligible) {
+    const { watch } = candidate;
+    if (!eventTargetsWatch(watch, event)) continue;
+    let authorized = authorizedIntegrations.get(watch.integration_id);
+    if (authorized === undefined) {
+      try {
+        await assertGitHubInstallationRuntimeAuthorized(
+          event.installationId,
+          input.appType,
+          watch.integration_id,
+          'agent'
+        );
+        authorized = true;
+      } catch (error) {
+        if (!(error instanceof GitHubRuntimeAuthorizationError)) throw error;
+        authorized = false;
+      }
+      authorizedIntegrations.set(watch.integration_id, authorized);
     }
+    if (!authorized) continue;
     await db.transaction(async tx => {
       const [current] = await tx
         .select()
@@ -115,13 +163,7 @@ export async function observeWatchPrWebhook(input: {
       if (receipt) return;
       const now = new Date().toISOString();
       const selfActorIds =
-        input.appType === 'standard'
-          ? [
-              process.env.NODE_ENV === 'development'
-                ? (getDevelopmentGitHubAppBotUserId('standard') ?? '367816113')
-                : '240665456',
-            ]
-          : [];
+        input.appType === 'standard' ? [getStandardGitHubAppBotUserIdForEnv()] : [];
       let next =
         new Date(current.expires_at).getTime() <= Date.now()
           ? {

@@ -117,7 +117,6 @@ function fixture(
     auth?: unknown;
     userAuth?: unknown;
     egressEnabled?: boolean;
-    egressLegacyOrganizationIds?: string;
     egressLookupError?: boolean | 'query_failed' | 'wrapped_query_failed';
   } = {}
 ) {
@@ -195,7 +194,6 @@ function fixture(
     env: {
       SESSION_INGEST: { getCloudAgentWorkspace },
       GIT_TOKEN_SERVICE: {},
-      GITHUB_EGRESS_ORG_IDS: options.egressLegacyOrganizationIds,
     } as never,
     userId,
     authToken: 'test-token',
@@ -686,26 +684,6 @@ describe('hosted workspace pull request egress route', () => {
     expect(egressFetch.mock.calls[0]?.[0]).toEqual(expect.stringContaining('/pulls/145'));
     expect(directFetch).not.toHaveBeenCalled();
     expect(refusals()).toEqual([]);
-  });
-
-  it('routes a legacy allowlisted organization without reading the admin setting', async () => {
-    const egressFetch = egressFetchChain();
-    egressMocks.create.mockReturnValue(egressFetch);
-    const directFetch = fetchMock();
-    const test = fixture({
-      rows: [cachedRow],
-      workspace: enrolledWorkspace,
-      egressLegacyOrganizationIds: ORGANIZATION,
-      auth: installationAuth(ORGANIZATION),
-    });
-
-    await expect(test.caller.getHostedWorkspacePullRequest({ workspaceId })).resolves.toMatchObject(
-      { status: 'linked' }
-    );
-    expect(egressMocks.create).toHaveBeenCalledTimes(1);
-    expect(egressMocks.create.mock.calls[0]?.[1]).toBe(ORGANIZATION);
-    expect(egressFetch).toHaveBeenCalledTimes(3);
-    expect(directFetch).not.toHaveBeenCalled();
   });
 
   it('keeps a disabled organization on the direct transport', async () => {

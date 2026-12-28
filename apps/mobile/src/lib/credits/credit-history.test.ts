@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { parseTimestamp } from '@/lib/utils';
+import type * as UtilsModule from '@/lib/utils';
+
 import {
   buildCreditHistoryItems,
   type CreditDeduction,
@@ -8,6 +11,11 @@ import {
   creditPurchaseChannel,
   type CreditPurchaseEntry,
 } from './credit-history';
+
+vi.mock('@/lib/utils', async importOriginal => {
+  const actual = await importOriginal<typeof UtilsModule>();
+  return { ...actual, parseTimestamp: vi.fn(actual.parseTimestamp) };
+});
 
 function purchase(overrides: Partial<CreditPurchaseEntry>): CreditPurchaseEntry {
   return {
@@ -254,5 +262,47 @@ describe('buildCreditHistoryItems', () => {
     );
 
     expect(items.map(item => item.key)).toEqual(['ledger:d1', 'grant:g1', 'purchase:p1']);
+  });
+
+  it('parses each emitted row timestamp once while sorting', () => {
+    const parseSpy = vi.mocked(parseTimestamp);
+    parseSpy.mockClear();
+
+    const purchases = Array.from({ length: 8 }, (_, index) =>
+      purchase({
+        id: `p${index}`,
+        date: `2026-01-${String(index + 1).padStart(2, '0')}T00:00:00.000Z`,
+      })
+    );
+    const grants = Array.from({ length: 6 }, (_, index) =>
+      creditGrant({
+        id: `g${index}`,
+        date: `2026-02-${String(index + 1).padStart(2, '0')} 12:00:00+00`,
+      })
+    );
+    const deductions = Array.from({ length: 6 }, (_, index) =>
+      deduction({
+        id: `d${index}`,
+        date:
+          index === 5
+            ? 'not a time'
+            : `2026-03-${String(index + 1).padStart(2, '0')}T00:00:00.000Z`,
+      })
+    );
+
+    const items = buildCreditHistoryItems(purchases, deductions, grants);
+
+    expect(items).toHaveLength(20);
+    expect(parseSpy).toHaveBeenCalledTimes(items.length);
+    expect(items[0]?.key).toBe('ledger:d4');
+    expect(items[1]?.key).toBe('ledger:d3');
+    expect(items.at(-1)?.key).toBe('ledger:d5');
+    expect(Object.keys(items[0] ?? {}).sort()).toEqual([
+      'deduction',
+      'grantListed',
+      'key',
+      'kind',
+      'sortDate',
+    ]);
   });
 });

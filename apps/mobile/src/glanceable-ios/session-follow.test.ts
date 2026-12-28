@@ -2,7 +2,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { GLANCEABLE_STALE_MS } from '@kilocode/app-shared/glanceable-agents-snapshot';
-import { sessionLiveActivityRelevance } from '@kilocode/notifications/schemas';
+import {
+  SESSION_CARD_QUIET_AFTER_MS,
+  sessionLiveActivityRelevance,
+} from '@kilocode/notifications/schemas';
 
 import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
 import {
@@ -17,6 +20,8 @@ import {
   _resetSessionCardScopeStoreForTests,
   _setSessionCardScopeStoreForTests,
   _settleSessionCardScopeWritesForTests,
+  clearSessionCardScopes,
+  forgetSessionCardScopes,
   pruneSessionCardScopes,
   readSessionCardScopes,
   rememberSessionCardScope,
@@ -143,6 +148,33 @@ const scopeStore = {
   },
 };
 
+function countingStore(): {
+  reads: { count: number };
+  writes: { count: number };
+  store: typeof scopeStore;
+} {
+  const reads = { count: 0 };
+  const writes = { count: 0 };
+  return {
+    reads,
+    writes,
+    store: {
+      getItemAsync: (key: string) => {
+        if (key === SESSION_CARD_SCOPE_KEY) {
+          reads.count += 1;
+        }
+        return scopeStore.getItemAsync(key);
+      },
+      setItemAsync: (key: string, value: string) => {
+        if (key === SESSION_CARD_SCOPE_KEY) {
+          writes.count += 1;
+        }
+        return scopeStore.setItemAsync(key, value);
+      },
+    },
+  };
+}
+
 const RUNNING = {
   id: 'session-1',
   title: 'Migrate the billing webhooks',
@@ -249,6 +281,9 @@ describe('followSession', () => {
     // A finished session is never followed.
     mocks.systemAllowed = true;
     expect(followSession({ ...RUNNING, status: 'idle' }, CTX, NOW)).toBe('refused');
+    expect(followSession({ ...RUNNING, status: 'idle', failure: 'provider' }, CTX, NOW)).toBe(
+      'refused'
+    );
 
     expect(mocks.start).not.toHaveBeenCalled();
   });
@@ -499,6 +534,224 @@ describe('discoverSessionCards', () => {
   });
 });
 
+describe('restore cleanup batching', () => {
+  const OUT_OF_SCOPE_USER = 'user-2';
+
+  function seededOutOfScopeCards(count: number): FakeActivity[] {
+    const cards: FakeActivity[] = [];
+    const records: Record<string, object> = {};
+    for (let index = 0; index < count; index += 1) {
+      const sessionId = `session-${index}`;
+      cards.push(fakeActivity(`native-${index}`, { sessionId, statusKind: 'running' }));
+      records[sessionId] = {
+        userId: OUT_OF_SCOPE_USER,
+        organizationId: CTX.organizationId,
+        revision: 1,
+      };
+    }
+    mocks.instances = cards;
+    storedScopes.set(SESSION_CARD_SCOPE_KEY, JSON.stringify({ version: 1, cards: records }));
+    return cards;
+  }
+
+  it('ends many out-of-scope cards with one scope store read-modify-write', async () => {
+    const cards = seededOutOfScopeCards(6);
+    discoverSessionCards();
+    const listener = vi.fn<() => void>();
+    subscribeSessionFollows(listener);
+    const { reads, writes, store } = countingStore();
+    _setSessionCardScopeStoreForTests(store);
+
+    await restoreFollowedSessionCards(storedScope({ kind: 'account', ctx: CTX }));
+    await _settleSessionCardScopeWritesForTests();
+
+    for (const card of cards) {
+      expect(card.end).toHaveBeenCalledWith('immediate', undefined, expect.any(Date), undefined);
+    }
+    for (let index = 0; index < cards.length; index += 1) {
+      expect(isSessionFollowed(`session-${index}`)).toBe(false);
+    }
+    expect(listener).toHaveBeenCalledTimes(1);
+    // The initial snapshot read plus one prune read-modify-write, not N+1.
+    expect(reads.count).toBe(2);
+    expect(writes.count).toBe(1);
+    const remaining = await readSessionCardScopes();
+    expect(remaining?.size).toBe(0);
+  });
+
+  it('batches out-of-scope record cleanup when ActivityKit is unreadable', async () => {
+    const cards = seededOutOfScopeCards(6);
+    // Known live cards from an earlier read, plus a record for a session this
+    // process never discovered.
+    discoverSessionCards();
+    const records = JSON.parse(storedScopes.get(SESSION_CARD_SCOPE_KEY) ?? '{}') as {
+      cards: Record<string, object>;
+    };
+    records.cards['session-undiscovered'] = {
+      userId: CTX.userId,
+      organizationId: CTX.organizationId,
+      revision: 2,
+    };
+    storedScopes.set(SESSION_CARD_SCOPE_KEY, JSON.stringify({ version: 1, cards: records.cards }));
+    mocks.getInstances.mockImplementation(() => {
+      throw new Error('ActivityKit unavailable');
+    });
+    const { reads, writes, store } = countingStore();
+    _setSessionCardScopeStoreForTests(store);
+
+    await restoreFollowedSessionCards(storedScope({ kind: 'account', ctx: CTX }));
+    await _settleSessionCardScopeWritesForTests();
+
+    for (const card of cards) {
+      expect(card.end).toHaveBeenCalledWith('immediate', undefined, expect.any(Date), undefined);
+    }
+    // The initial snapshot read plus one forget read-modify-write, not N+1.
+    expect(reads.count).toBe(2);
+    expect(writes.count).toBe(1);
+    const stored = await readSessionCardScopes();
+    expect(stored?.has('session-undiscovered')).toBe(true);
+    expect(stored?.has('session-0')).toBe(false);
+  });
+
+  it('skips a prune pass when the snapshot has nothing to drop', async () => {
+    rememberSessionCardScope('session-1', CTX);
+    await _settleSessionCardScopeWritesForTests();
+    const { reads, writes, store } = countingStore();
+    _setSessionCardScopeStoreForTests(store);
+    const snapshot = new Map([['session-1', { ...CTX, revision: 1 }]]);
+
+    pruneSessionCardScopes(['session-1'], snapshot);
+    await _settleSessionCardScopeWritesForTests();
+
+    expect(reads.count).toBe(0);
+    expect(writes.count).toBe(0);
+  });
+});
+
+describe('coalesced scope writes', () => {
+  it('applies a burst of queued mutations with one read and one write in FIFO order', async () => {
+    const { reads, writes, store } = countingStore();
+    _setSessionCardScopeStoreForTests(store);
+
+    rememberSessionCardScope('session-1', CTX);
+    rememberSessionCardScope('session-2', { userId: CTX.userId, organizationId: null });
+    rememberSessionCardScope('session-3', { userId: 'user-2', organizationId: 'org-2' });
+    forgetSessionCardScopes(['session-1', 'session-missing']);
+
+    await _settleSessionCardScopeWritesForTests();
+
+    expect(reads.count).toBe(1);
+    expect(writes.count).toBe(1);
+    const stored = await readSessionCardScopes();
+    expect(stored?.size).toBe(2);
+    expect(stored?.has('session-1')).toBe(false);
+    expect(stored?.has('session-2')).toBe(true);
+    expect(stored?.has('session-3')).toBe(true);
+    expect(stored?.get('session-2')).toMatchObject({ userId: CTX.userId, organizationId: null });
+  });
+
+  it('issues a newer revision when a prune and a re-follow share one batch', async () => {
+    storedScopes.set(
+      SESSION_CARD_SCOPE_KEY,
+      JSON.stringify({
+        version: 1,
+        cards: {
+          'session-1': { userId: CTX.userId, organizationId: CTX.organizationId, revision: 7 },
+        },
+      })
+    );
+    const snapshot = new Map([['session-1', { ...CTX, revision: 7 }]]);
+    const { reads, writes, store } = countingStore();
+    _setSessionCardScopeStoreForTests(store);
+
+    pruneSessionCardScopes([], snapshot);
+    rememberSessionCardScope('session-1', CTX);
+    await _settleSessionCardScopeWritesForTests();
+
+    expect(reads.count).toBe(1);
+    expect(writes.count).toBe(1);
+    const stored = await readSessionCardScopes();
+    expect(stored?.get('session-1')).toMatchObject({ ...CTX, revision: 8 });
+  });
+
+  it('skips the write when a coalesced batch changes nothing', async () => {
+    const { reads, writes, store } = countingStore();
+    _setSessionCardScopeStoreForTests(store);
+
+    forgetSessionCardScopes(['session-missing']);
+    clearSessionCardScopes();
+    await _settleSessionCardScopeWritesForTests();
+
+    expect(reads.count).toBe(1);
+    expect(writes.count).toBe(0);
+  });
+
+  it('queues no read for an empty forget or a prune with nothing to drop', async () => {
+    const { reads, writes, store } = countingStore();
+    _setSessionCardScopeStoreForTests(store);
+
+    forgetSessionCardScopes([]);
+    pruneSessionCardScopes(['session-1'], new Map([['session-1', { ...CTX, revision: 1 }]]));
+    await _settleSessionCardScopeWritesForTests();
+
+    expect(reads.count).toBe(0);
+    expect(writes.count).toBe(0);
+  });
+
+  it('drops a coalesced batch once when the store cannot be read', async () => {
+    storedScopes.delete(WIDGET_STORE_CLASS_MARKER.key);
+    const { reads, writes, store } = countingStore();
+    _setSessionCardScopeStoreForTests(store);
+
+    rememberSessionCardScope('session-1', CTX);
+    rememberSessionCardScope('session-2', CTX);
+    await _settleSessionCardScopeWritesForTests();
+
+    expect(reads.count).toBe(1);
+    expect(writes.count).toBe(0);
+    expect(storedScopes.has(SESSION_CARD_SCOPE_KEY)).toBe(false);
+  });
+
+  it('drains mutations queued while a write is in flight', async () => {
+    const writing = Promise.withResolvers<undefined>();
+    const release = Promise.withResolvers<undefined>();
+    let pendingWrites = 0;
+    const reads = { count: 0 };
+    const writes = { count: 0 };
+    _setSessionCardScopeStoreForTests({
+      getItemAsync: (key: string) => {
+        if (key === SESSION_CARD_SCOPE_KEY) {
+          reads.count += 1;
+        }
+        return scopeStore.getItemAsync(key);
+      },
+      setItemAsync: async (key: string, value: string) => {
+        if (key === SESSION_CARD_SCOPE_KEY) {
+          writes.count += 1;
+          pendingWrites += 1;
+          if (pendingWrites === 1) {
+            writing.resolve(undefined);
+            await release.promise;
+          }
+        }
+        return scopeStore.setItemAsync(key, value);
+      },
+    });
+
+    rememberSessionCardScope('session-1', CTX);
+    await writing.promise;
+    rememberSessionCardScope('session-2', CTX);
+    release.resolve(undefined);
+    await _settleSessionCardScopeWritesForTests();
+
+    expect(reads.count).toBe(2);
+    expect(writes.count).toBe(2);
+    const stored = await readSessionCardScopes();
+    expect(stored?.has('session-1')).toBe(true);
+    expect(stored?.has('session-2')).toBe(true);
+  });
+});
+
 describe('syncFollowedSessionCards', () => {
   it('updates a card only when what it draws changes', () => {
     followSession(RUNNING, CTX, NOW);
@@ -517,6 +770,23 @@ describe('syncFollowedSessionCards', () => {
       expect.objectContaining({ statusKind: 'needsInput', statusSince: waiting.statusUpdatedAt }),
       GLANCEABLE_STALE_MS / 1000,
       sessionLiveActivityRelevance('needsInput', waiting.statusUpdatedAt)
+    );
+  });
+
+  it('redraws when a shared content-state field changes', () => {
+    followSession(RUNNING, CTX, NOW);
+    const [card] = mocks.instances;
+    if (card === undefined) {
+      throw new Error('expected a card');
+    }
+    card.props = { ...card.props, sessionId: 'session-stale' };
+
+    syncFollowedSessionCards([RUNNING], NOW + 60_000);
+
+    expect(card.update).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'session-1' }),
+      expect.anything(),
+      expect.anything()
     );
   });
 
@@ -615,6 +885,17 @@ describe('dismissFinishedSessionCard', () => {
 
     expect(live.end).not.toHaveBeenCalled();
     expect(finished.end).toHaveBeenCalledWith('immediate', undefined, expect.any(Date), undefined);
+  });
+
+  it('dismisses an active failed card at once when its session opens', () => {
+    const failed = fakeActivity('native-5', { sessionId: 'session-5', statusKind: 'failed' });
+    mocks.instances = [failed];
+    discoverSessionCards();
+
+    dismissFinishedSessionCard('session-5');
+
+    expect(failed.end).toHaveBeenCalledWith('immediate', undefined, expect.any(Date), undefined);
+    expect(isSessionFollowed('session-5')).toBe(false);
   });
 
   it('drops the press state of the dismissed card', async () => {
@@ -941,11 +1222,18 @@ describe('follow revision and card freshness', () => {
     expect(sessionCardStaleAfterSeconds({ statusKind: 'running' }, NOW)).toBe(
       SESSION_CARD_STALE_AFTER_SECONDS
     );
+    expect(
+      sessionCardStaleAfterSeconds({ statusKind: 'running', lastActivityAt: 'not a date' }, NOW)
+    ).toBe(SESSION_CARD_STALE_AFTER_SECONDS);
     // Just active: the card may not claim to be current past its quiet window.
     const active = { statusKind: 'running' as const, lastActivityAt: new Date(NOW).toISOString() };
-    expect(sessionCardStaleAfterSeconds(active, NOW)).toBeLessThanOrEqual(
-      SESSION_CARD_STALE_AFTER_SECONDS
-    );
+    expect(sessionCardStaleAfterSeconds(active, NOW)).toBe(SESSION_CARD_QUIET_AFTER_MS / 1000);
+    // Activity far enough ahead is capped by the shared stale window.
+    const future = {
+      statusKind: 'running' as const,
+      lastActivityAt: new Date(NOW + 60 * 60_000).toISOString(),
+    };
+    expect(sessionCardStaleAfterSeconds(future, NOW)).toBe(SESSION_CARD_STALE_AFTER_SECONDS);
     // Quiet long ago: it is stale now.
     expect(sessionCardStaleAfterSeconds(active, NOW + 60 * 60_000)).toBe(0);
   });

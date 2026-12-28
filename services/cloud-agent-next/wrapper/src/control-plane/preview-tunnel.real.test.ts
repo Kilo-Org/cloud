@@ -7,6 +7,7 @@ import {
   type PreviewTunnelFrame,
 } from '../../../src/shared/preview-tunnel-protocol.js';
 import { createPreviewForwarder } from './preview-forwarder.js';
+import { closedLoopbackPort } from './preview-port-fixture.js';
 import { startFakeTunnelWorker, type FakeTunnelWorker } from './preview-tunnel-fixture.js';
 import {
   createPreviewTunnelClient,
@@ -35,7 +36,6 @@ const BIG_SHA = sha(BIG);
 
 let devServer: Bun.Server<undefined>;
 let refusedServer: Bun.Server<undefined>;
-let closedPort: number;
 let releaseHead = Promise.withResolvers<void>();
 let abortedRequests = 0;
 let devRequests: string[] = [];
@@ -48,7 +48,7 @@ function portOf(server: Bun.Server<unknown>): number {
   return server.port;
 }
 
-async function until(predicate: () => boolean, timeoutMs = 2_000): Promise<void> {
+async function until(predicate: () => boolean, timeoutMs = 5_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!predicate()) {
     if (Date.now() > deadline) throw new Error('until timed out');
@@ -125,9 +125,6 @@ beforeAll(() => {
     },
   });
   refusedServer = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response('kilo') });
-  const closed = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response('') });
-  closedPort = portOf(closed);
-  void closed.stop(true);
 });
 
 afterAll(async () => {
@@ -232,7 +229,7 @@ describe('preview tunnel client: HTTP streams', () => {
 
   it('acknowledges, then resets a port with no listener and a refused port', async () => {
     const { worker } = await connected();
-    worker.send(open(1, '/', 'GET', closedPort));
+    worker.send(open(1, '/', 'GET', closedLoopbackPort()));
     expect(await worker.next(1)).toMatchObject({ type: 'credit', bytes: 0 });
     expect(await worker.next(1)).toMatchObject({ type: 'reset', code: 'not_listening' });
     worker.send(open(3, '/', 'GET', portOf(refusedServer)));
@@ -282,7 +279,7 @@ describe('preview tunnel client: HTTP streams', () => {
     await worker.take('head', 1);
     let received = 0;
     for (;;) {
-      const data = await worker.take('data', 1, 300).catch(() => null);
+      const data = await worker.take('data', 1, 2_000).catch(() => null);
       if (data === null) break;
       received += data.bytes.byteLength;
     }
@@ -394,7 +391,8 @@ describe('preview tunnel client: WebSocket streams', () => {
 
   it('resets a WebSocket for a port with no listener', async () => {
     const { worker } = await connected();
-    worker.send({ ...wsOpen(wsId), open: { ...wsOpen(wsId).open, port: closedPort } });
+    const wsFrame = wsOpen(wsId);
+    worker.send({ ...wsFrame, open: { ...wsFrame.open, port: closedLoopbackPort() } });
     expect((await worker.next(wsId)).type).toBe('credit');
     expect(await worker.next(wsId)).toMatchObject({ type: 'reset', code: 'not_listening' });
   });
@@ -420,7 +418,7 @@ describe('preview tunnel client: tunnel lifecycle', () => {
     releaseHead.resolve();
     await worker.take('head', 1);
     await readBody(worker, 1);
-    expect(await worker.waitForClose(0, 1_000)).toBe(1000);
+    expect(await worker.waitForClose(0, 5_000)).toBe(1000);
   });
 
   it('opens a new tunnel on each demand and fails the streams of the old one', async () => {

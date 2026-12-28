@@ -20,6 +20,10 @@ import { GET } from './route';
 
 jest.mock('@kilocode/web-shared/lib/user/server');
 
+// The exhaustive grouping matrix runs hundreds of rollup reads against Postgres and seeds
+// hourly and daily rollups in the hook, which can exceed the default 5s budget under CI load.
+jest.setTimeout(30_000);
+
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 
 const HOUR_MS = 60 * 60 * 1000;

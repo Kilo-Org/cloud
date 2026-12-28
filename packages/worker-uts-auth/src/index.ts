@@ -1,13 +1,11 @@
 import {
   KILO_WEB_CLIENT_ID,
   UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
-  UTS_ENDPOINTS,
   WidgetGrantRevocationsSchema,
   ProtectedResourceMetadataSchema,
   type WidgetGrantRevocations,
-  feedReaderSources,
-  resourceOriginOf,
-  rpcCall,
+  hasOnlyDirectWorkflowClaims,
+  raceRpcCall,
   utsScopeEntry,
   utsVerifierScopeRegistry,
   workflowScopeEligible,
@@ -16,24 +14,25 @@ import {
 } from '@kilocode/uts-contracts';
 import {
   MAX_AUTHORIZATION_LENGTH,
-  BOT_KEY_PREFIX,
-  PAT_PREFIX,
-  createVerifier,
   failureResponse,
-  inspectBearerScope,
-  type BearerInspection,
   type BrowserSessionCheckContext,
   type BrowserSessionRecord,
   type RecordCheckResult,
-  type UtsScopeRegistry,
   type UtsTokenRecord,
   type Verifier,
   type WaitUntil,
 } from '@kilocode/verify';
 import {
+  NO_STORE_HEADERS,
   RESOURCE_METADATA_PATH,
+  bearerChallenge,
+  createUtsOriginResolver,
+  createUtsVerifierCache,
+  metadataUrl as resourceMetadataUrl,
+  runUtsRecordCheck,
   userBearerFamily,
   utsEnvironmentOf,
+  utsMetadataResponse,
   type UserBearerEnv,
   type UtsAccessTokenClaims,
   type UtsFeedBinding,
@@ -47,6 +46,45 @@ export {
   type UtsAccessTokenClaims,
   type UtsFeedBinding,
 };
+export {
+  LATENCY_INGEST_AUDIENCE,
+  LATENCY_INGEST_DEVELOPMENT_ORIGIN,
+  LATENCY_INGEST_DEVELOPMENT_PORT,
+  LATENCY_INGEST_LOCAL_SERVICE_NAME,
+  LATENCY_INGEST_PRODUCTION_HOST,
+  LATENCY_INGEST_PRODUCTION_ORIGIN,
+  LATENCY_INGEST_SERVICE_NAME,
+  LATENCY_INGEST_TELEMETRY_WRITE_SCOPE,
+} from '@kilocode/uts-contracts';
+export {
+  EVENT_SERVICE_SUBSCRIBE_SCOPE,
+  exportIdFromUserDataExportObjectKey,
+  USER_DATA_EXPORT_ACTIVE_STATUSES,
+  USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
+  USER_DATA_EXPORT_ARCHIVE_CONTENT_DISPOSITION,
+  USER_DATA_EXPORT_ARCHIVE_CONTENT_TYPE,
+  USER_DATA_EXPORT_ARCHIVE_FILENAME,
+  USER_DATA_EXPORT_AUDIENCE,
+  USER_DATA_EXPORT_DISPATCH_SCOPE,
+  USER_DATA_EXPORT_DOWNLOAD_CODE_LENGTH,
+  USER_DATA_EXPORT_DOWNLOAD_CODE_PATTERN,
+  USER_DATA_EXPORT_DOWNLOAD_SCOPE,
+  USER_DATA_EXPORT_LEASED_STATUSES,
+  USER_DATA_EXPORT_LEASED_STATUS_SQL,
+  USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS,
+  USER_DATA_EXPORT_MAX_LEASE_ATTEMPTS,
+  USER_DATA_EXPORT_OBJECT_KEY_PREFIX,
+  USER_DATA_EXPORT_STATUS_SQL,
+  USER_DATA_EXPORT_STATUSES,
+  USER_DATA_EXPORT_UTS_ROUTES,
+  isActiveUserDataExportStatus,
+  isLeasedUserDataExportStatus,
+  userDataExportObjectKey,
+  type UserDataExportActiveStatus,
+  type UserDataExportLeasedStatus,
+  type UserDataExportStatus,
+  type UserDataExportUtsRouteName,
+} from '@kilocode/uts-contracts';
 
 import { runWithFeedAuthWaitUntil } from './feed-auth';
 export {
@@ -72,8 +110,9 @@ type UtsConfig = UserBearerEnv & {
  *
  * `runtimeActor` names the one workload of a runtime-lease scope (registry issuance
  * `runtime_lease`): the route then accepts only a token that this workload holds for the user,
- * with `client_id`, `req` and the single `act.sub` all naming it. A route without it refuses every
- * delegated token.
+ * with `client_id`, `req` and the single `act.sub` all naming it. A route without `runtimeActor`
+ * may still admit delegated tokens through `actorWorkloads` (when `authorizeCaller` is absent) or
+ * `authorizeCaller`; only a route with none of the three refuses delegated tokens.
  */
 export type UtsUserRoute = {
   scope: string;
@@ -83,9 +122,11 @@ export type UtsUserRoute = {
   runtimeActor?: string;
   /**
    * The STS workloads whose durable workflow grants (`POST /internal/workflow-tokens`) may mint a
-   * token for this route, from a fixed per-service list. A delegated token is accepted only when
-   * its one `act.sub` is on this list; every other route refuses a token that acts for a user on
-   * another party's behalf.
+   * token for this route, from a fixed per-service list. It applies only when the route has no
+   * `runtimeActor` and no `authorizeCaller`: a delegated token is then accepted only with a
+   * `workflow_grant`, `req` equal to its single `act.sub`, no nested `act`, and `act.sub` listed
+   * here. A `runtimeActor` or `authorizeCaller` route decides delegated admission through its own
+   * contract; a route with none of the three refuses delegated tokens.
    */
   actorWorkloads?: readonly string[];
   authorizeCaller?: (claims: UtsAccessTokenClaims) => boolean;
@@ -187,15 +228,21 @@ export async function mergeProtectedResourceMetadata(
     if (!internal.success || !user.success || internal.data.resource !== user.data.resource) {
       return sts;
     }
+    const authorizationServers = unionPresent(
+      internal.data.authorization_servers,
+      user.data.authorization_servers
+    );
+    const scopesSupported = unionPresent(
+      internal.data.scopes_supported,
+      user.data.scopes_supported
+    );
     return Response.json(
       {
         ...internal.data,
-        authorization_servers: [
-          ...new Set([...internal.data.authorization_servers, ...user.data.authorization_servers]),
-        ],
-        scopes_supported: [
-          ...new Set([...internal.data.scopes_supported, ...user.data.scopes_supported]),
-        ],
+        ...(authorizationServers === undefined
+          ? {}
+          : { authorization_servers: authorizationServers }),
+        ...(scopesSupported === undefined ? {} : { scopes_supported: scopesSupported }),
       },
       { headers: { 'cache-control': 'public, max-age=300' } }
     );
@@ -204,7 +251,17 @@ export async function mergeProtectedResourceMetadata(
   }
 }
 
-const NO_STORE = { 'cache-control': 'no-store' };
+/**
+ * The union of the lists that are present, in first-seen order, or undefined when neither
+ * document supplied the member.
+ */
+function unionPresent<T>(
+  first: readonly T[] | undefined,
+  second: readonly T[] | undefined
+): T[] | undefined {
+  if (first === undefined && second === undefined) return undefined;
+  return [...new Set([...(first ?? []), ...(second ?? [])])];
+}
 
 /** A refusal without a challenge: the organization refusals and the configuration errors. */
 function refused(status: number, error: string, reason: string): UserBearerDecision {
@@ -212,7 +269,7 @@ function refused(status: number, error: string, reason: string): UserBearerDecis
     kind: 'refused',
     reason,
     code: error,
-    response: Response.json({ error }, { status, headers: NO_STORE }),
+    response: Response.json({ error }, { status, headers: NO_STORE_HEADERS }),
   };
 }
 
@@ -226,23 +283,15 @@ function challenged(
   metadataUrl: string | null,
   insufficientScope?: string
 ): UserBearerDecision {
-  const error = insufficientScope === undefined ? 'invalid_token' : 'insufficient_scope';
-  const params = [
-    `error="${error}"`,
-    ...(insufficientScope === undefined ? [] : [`scope="${insufficientScope}"`]),
-    ...(metadataUrl === null ? [] : [`resource_metadata="${metadataUrl}"`]),
-  ];
+  const { status, code, header, body } = bearerChallenge(metadataUrl, insufficientScope);
   return {
     kind: 'refused',
     reason,
-    code: error,
-    response: Response.json(
-      insufficientScope === undefined ? { error } : { error, scope: insufficientScope },
-      {
-        status: insufficientScope === undefined ? 401 : 403,
-        headers: { ...NO_STORE, 'www-authenticate': `Bearer ${params.join(', ')}` },
-      }
-    ),
+    code,
+    response: Response.json(body, {
+      status,
+      headers: { ...NO_STORE_HEADERS, 'www-authenticate': header },
+    }),
   };
 }
 
@@ -265,62 +314,20 @@ export function createUtsUserGate<Route extends string>(
       throw new Error(`route scope ${route.scope} is not a scope of ${config.audience}`);
     }
   }
-  const resolveOrigin =
-    config.resourceOriginOf ??
-    ((environment: UtsEnvironment) => resourceOriginOf(environment, config.audience));
-  /**
-   * The audience's resource origin per environment. The origins are fixed in the contracts table,
-   * so the reverse lookup runs once per environment instead of on every request.
-   */
-  const resourceOrigins = new Map<UtsEnvironment, string | null>();
-  function originOf(environment: UtsEnvironment): string | null {
-    if (!resourceOrigins.has(environment)) {
-      resourceOrigins.set(environment, resolveOrigin(environment));
-    }
-    return resourceOrigins.get(environment) ?? null;
-  }
   const registry = config.scopeRegistry ?? utsScopeEntry;
-  const scopeRegistry: UtsScopeRegistry = utsVerifierScopeRegistry(registry);
-  const verifiers = new WeakMap<
-    ReturnType<typeof feedReaderSources>,
-    Map<UtsEnvironment, Verifier<false>>
-  >();
+  const originOf = createUtsOriginResolver(config.audience, config.resourceOriginOf);
+  const cachedVerifier = createUtsVerifierCache({
+    audience: config.audience,
+    scopeRegistry: utsVerifierScopeRegistry(registry),
+  });
 
-  /**
-   * The environment's verifier. The first request of the isolate supplies the feed binding; the
-   * binding is the Worker's own, so every later request would supply the same one.
-   */
-  function verifierFor(configured: UtsConfig): Verifier<false> {
-    const sources = feedReaderSources(configured.feed, configured.feedAuth);
-    let byEnvironment = verifiers.get(sources);
-    if (byEnvironment === undefined) {
-      byEnvironment = new Map();
-      verifiers.set(sources, byEnvironment);
-    }
-    const held = byEnvironment.get(configured.environment);
-    if (held !== undefined) return held;
-    // UTS issuer only and no PAT port: an STS token fails its issuer check and a PAT gets 401.
-    // The library refuses a token whose `env` claim is not this environment.
-    const verifier = createVerifier({
-      audience: config.audience,
-      environment: configured.environment,
-      resourceMetadataUrl: `${configured.resourceOrigin}${RESOURCE_METADATA_PATH}`,
-      uts: {
-        issuer: UTS_ENDPOINTS[configured.environment].issuer,
-        // The key-set refresh reads only the key set; the cold-start bootstrap reads all three.
-        jwks: sources.jwks,
-        revocation: sources.feed,
-        bootstrap: sources.bootstrap,
-        scopeRegistry,
-      },
-    });
-    byEnvironment.set(configured.environment, verifier);
-    return verifier;
+  /** The environment's verifier, built once per isolate from the Worker's own feed binding. */
+  function verifierFor(configured: UtsConfig): Verifier<boolean> {
+    return cachedVerifier(configured, configured.environment);
   }
 
   async function verifyUts(
     authorization: string,
-    inspection: BearerInspection | null,
     configured: UtsConfig,
     route: UtsUserRoute,
     waitUntil: WaitUntil,
@@ -340,8 +347,7 @@ export function createUtsUserGate<Route extends string>(
           ...(route.feed === 'refresh' && { feed: route.feed }),
           ...(requestOrg !== undefined && { org: requestOrg }),
         },
-        { waitUntil },
-        inspection ?? undefined
+        { waitUntil }
       )
     );
     if (!result.ok) {
@@ -381,7 +387,9 @@ export function createUtsUserGate<Route extends string>(
         result.claims.req !== actor.sub ||
         route.actorWorkloads === undefined ||
         actor.act !== undefined ||
-        !route.actorWorkloads.includes(actor.sub)
+        actor.client_id !== undefined ||
+        !route.actorWorkloads.includes(actor.sub) ||
+        !hasOnlyDirectWorkflowClaims(result.claims)
       ) {
         return challenged('delegation', metadataUrl, route.scope);
       }
@@ -453,7 +461,9 @@ export function createUtsUserGate<Route extends string>(
    */
   function servedMetadataUrl(env: UserBearerEnv): string | null {
     const configured = utsConfig(env);
-    return 'error' in configured ? null : `${configured.resourceOrigin}${RESOURCE_METADATA_PATH}`;
+    return 'error' in configured
+      ? null
+      : resourceMetadataUrl(configured.resourceOrigin, configured.feed);
   }
 
   return {
@@ -465,21 +475,9 @@ export function createUtsUserGate<Route extends string>(
       }
       // The legacy path answers a missing bearer as it always has.
       if (token === null) return { kind: 'legacy' };
-      // Classify the long-lived UTS prefixes before inspecting the bearer, so a `kilo_pat_` or
-      // `kilo_bot_` bearer containing whitespace can never fall through to the legacy path when
-      // `inspectBearerScope` returns null for it.
-      const longLivedCredential = token.startsWith(PAT_PREFIX) || token.startsWith(BOT_KEY_PREFIX);
-      // One inspection of the bearer serves both its classification and, for a UTS bearer, the
-      // verifier's own decode: a compact JWS is decoded once, not once per reader. Passing
-      // `inspection?.header ?? undefined` keeps that single decode on the valid-JWT happy path
-      // (a non-null header), while a null inspection or header (a malformed payload) makes
-      // `userBearerFamily` decode the header segment on its own, so an EdDSA/at+jwt bearer routes
-      // to UTS refusal and never to legacy.
-      const authorization = `Bearer ${token}`;
-      const inspection = inspectBearerScope(authorization);
-      const family = longLivedCredential
-        ? 'uts'
-        : userBearerFamily(token, inspection?.header ?? undefined);
+      // Classify from the token's header alone: a legacy JWT never needs its payload decoded or
+      // parsed, and the verifier decodes a UTS bearer in full only after it is selected.
+      const family = userBearerFamily(token);
       if (family === 'legacy') {
         if (config.legacyAccept !== undefined) {
           const environment = utsEnvironmentOf(env.environment);
@@ -492,8 +490,7 @@ export function createUtsUserGate<Route extends string>(
       const configured = utsConfig(env);
       if ('error' in configured) return misconfigured(configured.error);
       return await verifyUts(
-        authorization,
-        inspection,
+        `Bearer ${token}`,
         configured,
         config.routes[routeName],
         waitUntil,
@@ -502,44 +499,26 @@ export function createUtsUserGate<Route extends string>(
     },
     async checkTokenRecord(record, env, waitUntil, feed) {
       const configured = utsConfig(env);
-      if ('error' in configured) {
-        return { ok: false, status: 503, reason: 'revocation_unavailable' };
-      }
-      return await runWithFeedAuthWaitUntil(configured.feedAuth, waitUntil, () =>
+      return runUtsRecordCheck('error' in configured ? null : configured, waitUntil, configured =>
         verifierFor(configured).checkUtsTokenRecord(record, { waitUntil, feed })
       );
     },
 
     async checkSession(record, env, ctx) {
       const configured = utsConfig(env);
-      if ('error' in configured) {
-        return { ok: false, status: 503, reason: 'revocation_unavailable' };
-      }
-      return await runWithFeedAuthWaitUntil(configured.feedAuth, ctx.waitUntil, () =>
-        verifierFor(configured).checkBrowserSession(record, ctx)
+      return runUtsRecordCheck(
+        'error' in configured ? null : configured,
+        ctx.waitUntil,
+        configured => verifierFor(configured).checkBrowserSession(record, ctx)
       );
     },
 
     metadata(env) {
-      const configured = utsConfig(env);
-      if ('error' in configured) {
-        return Response.json({ error: 'not_found' }, { status: 404, headers: NO_STORE });
-      }
-      return Response.json(
-        {
-          resource: configured.resourceOrigin,
-          authorization_servers: [UTS_ENDPOINTS[configured.environment].issuer],
-          bearer_methods_supported: ['header'],
-          // A runtime-lease scope is minted for its workload, never requested by a client.
-          scopes_supported: [
-            ...new Set(
-              Object.values<UtsUserRoute>(config.routes)
-                .filter(route => route.runtimeActor === undefined)
-                .map(route => route.scope)
-            ),
-          ],
-        },
-        { headers: { 'cache-control': 'public, max-age=300' } }
+      return utsMetadataResponse(env, originOf, () =>
+        // A runtime-lease scope is minted for its workload, never requested by a client.
+        Object.values<UtsUserRoute>(config.routes)
+          .filter(route => route.runtimeActor === undefined)
+          .map(route => route.scope)
       );
     },
   };
@@ -571,27 +550,23 @@ export async function readWidgetGrantRevocations(
   if (feed?.widgetRevocations === undefined || sids.length === 0) {
     return WIDGET_REVOCATIONS_UNAVAILABLE;
   }
-  const controller = new AbortController();
-  const handle = setTimeout(() => controller.abort(), WIDGET_GRANT_REVOCATIONS_TIMEOUT_MS);
-  try {
-    return await rpcCall(
-      auth === undefined
-        ? () => feed.widgetRevocations?.(sids, options) ?? Promise.resolve(undefined)
-        : async () => {
-            const token = await auth(controller.signal);
-            controller.signal.throwIfAborted();
-            if (token === undefined) throw new Error('STS widget feed token is missing');
-            return feed.widgetRevocations?.(sids, options, token);
-          },
-      WidgetGrantRevocationsSchema,
-      controller.signal
-    );
-  } catch {
-    return WIDGET_REVOCATIONS_UNAVAILABLE;
-  } finally {
-    clearTimeout(handle);
-  }
+  const raced = await raceRpcCall(
+    async signal => {
+      if (auth === undefined) {
+        return feed.widgetRevocations?.(sids, options) ?? Promise.resolve(undefined);
+      }
+      const token = await auth(signal);
+      signal.throwIfAborted();
+      if (token === undefined) throw new Error('STS widget feed token is missing');
+      return feed.widgetRevocations?.(sids, options, token);
+    },
+    WidgetGrantRevocationsSchema,
+    WIDGET_GRANT_REVOCATIONS_TIMEOUT_MS
+  );
+  return raced.status === 'ok' ? raced.data : WIDGET_REVOCATIONS_UNAVAILABLE;
 }
+
+export * from './uts-socket';
 
 export {
   createUtsAuthGate,

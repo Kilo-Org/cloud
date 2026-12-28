@@ -4,7 +4,6 @@ import {
   SANDBOX_STATUS_DETAIL_MESSAGES,
   type SandboxLifecycleStatus,
   type SandboxProviderLabel,
-  type SandboxStatusSnapshot,
 } from '@/routers/cloud-agent-next-schemas';
 import {
   containerCapacityForService,
@@ -12,6 +11,11 @@ import {
 } from '@/lib/cloudflare/container-capacity';
 import { AWS_EC2_INSTANCE_CAPACITY } from '@kilocode/worker-utils/aws-ec2';
 import type { ResolvedSession } from '@kilocode/cloud-agent-sdk';
+import {
+  sandboxDescriptorForObservedType,
+  type ObservedSandboxType,
+  type SandboxComputeInstance,
+} from './sandbox-descriptor';
 
 export const SANDBOX_STATUS_FRESHNESS_MS = 15_000;
 export const SANDBOX_SLEEP_ESTIMATE_DELAY_MS = 120_000;
@@ -48,23 +52,10 @@ export function sandboxObservationState({
 }
 
 /** Use the observed allocation, which can differ from the requested sandbox after a fallback. */
-export function sandboxComputeInstance(data: unknown): 'standard-3' | 'standard-4' | null {
+export function sandboxComputeInstance(data: unknown): SandboxComputeInstance | null {
   const parsed = baseGetSandboxStatusNextOutputSchema.safeParse(data);
   if (!parsed.success || parsed.data.provider !== 'Cloudflare Containers') return null;
-  switch (parsed.data.runtime?.sandboxType) {
-    case 'containers-standard-3':
-      return 'standard-3';
-    case 'containers-standard-4':
-      return 'standard-4';
-    default:
-      return null;
-  }
-}
-
-export async function observeSandboxStatus(read: () => Promise<unknown>) {
-  const requestedAt = Date.now();
-  const snapshot = await read();
-  return { snapshot, requestedAt, receivedAt: Date.now() };
+  return sandboxDescriptorForObservedType(parsed.data.runtime?.sandboxType).computeInstance;
 }
 
 export function isSandboxStatusEligible({
@@ -110,42 +101,11 @@ const statusLabels = {
   unknown: 'Unknown',
 } satisfies Record<SandboxLifecycleStatus, string>;
 
-type SandboxType = NonNullable<NonNullable<SandboxStatusSnapshot['runtime']>['sandboxType']>;
-
-const sandboxTypes = {
-  shared: 'Large · Shared',
-  'isolated-small': 'Small',
-  'isolated-standard': 'Large',
-  'code-review': 'Code review',
-  devcontainer: 'Retired devcontainer',
-  'containers-standard-3': 'Medium',
-  'containers-standard-4': 'Large',
-  unknown: 'Unknown',
-} satisfies Record<SandboxType, string>;
-
-/**
- * The container class each observed sandbox type runs on, mirroring
- * `expectedSandboxClassName` in the Worker. Containment variants share their base
- * class's capacity, so the classification alone fixes the vCPU and memory.
- *
- * `sandbox-selection.ts` keys a similar map off a requested destination instead;
- * the two stay separate because a request and an observed sandbox can disagree
- * after a fallback. `sandbox-status.test.ts` locks the values they share.
- */
-const sandboxTypeServices: Record<SandboxType, string | null> = {
-  shared: 'cloud-agent-next-sandbox',
-  'isolated-small': 'cloud-agent-next-sandbox-small',
-  'isolated-standard': 'cloud-agent-next-sandbox',
-  'code-review': 'cloud-agent-next-sandbox-code-review',
-  devcontainer: 'cloud-agent-next-sandbox-dind',
-  'containers-standard-3': 'cloud-agent-next-sandbox-containers-standard3',
-  'containers-standard-4': 'cloud-agent-next-sandbox-containers-standard4',
-  unknown: null,
-};
-
 /** The vCPU and memory an observed sandbox type runs with, or null when unknown. */
-export function sandboxTypeCapacity(sandboxType: SandboxType | null | undefined): string | null {
-  const service = sandboxTypeServices[sandboxType ?? 'unknown'];
+export function sandboxTypeCapacity(
+  sandboxType: ObservedSandboxType | null | undefined
+): string | null {
+  const { service } = sandboxDescriptorForObservedType(sandboxType);
   const capacity = service ? containerCapacityForService(service) : null;
   return capacity ? formatContainerCapacity(capacity) : null;
 }
@@ -289,7 +249,7 @@ export function sandboxStatusPresentation({
         ? 'Send a message to resume.'
         : SANDBOX_STATUS_DETAIL_MESSAGES[snapshot.detailCode],
     provider: snapshot.provider,
-    sandboxType: sandboxTypes[runtime?.sandboxType ?? 'unknown'],
+    sandboxType: sandboxDescriptorForObservedType(runtime?.sandboxType).label,
     instanceType,
     capacity: fixedCapacity ?? sandboxTypeCapacity(runtime?.sandboxType),
     kiloCliVersion: runtime?.kiloCliVersion ?? null,

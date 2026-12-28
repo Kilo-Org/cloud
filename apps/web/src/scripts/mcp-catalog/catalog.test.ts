@@ -151,9 +151,20 @@ describe('mcp-catalog catalog', () => {
       expect(isDenylistedPath('githubApps.generateUserSigningKey')).toBe(true);
       expect(isDenylistedPath('githubApps.removeUserSigningKey')).toBe(true);
       expect(isDenylistedPath('agentBriefing.estimateSummary')).toBe(false);
+      // The consolidated web dashboard fans out every shared widget; MCP uses the
+      // individual published usageAnalytics reads.
+      expect(isDenylistedPath('usageAnalytics.getDashboard')).toBe(true);
       expect(isDenylistedPath('agentBriefing.dismiss')).toBe(false);
       expect(isDenylistedPath('activeSessions.getToken')).toBe(true);
       expect(isDenylistedPath('appShell.mintHandoff')).toBe(true);
+      // Webhook request details carry raw captured headers/body, so they stay web-internal.
+      expect(isDenylistedPath('webhookTriggers.listRequestSummaries')).toBe(true);
+      expect(isDenylistedPath('webhookTriggers.getRequestDetails')).toBe(true);
+      // The mobile group member picker's typeahead stays out of MCP; groups and
+      // full rosters are already exposed through the group list/get and
+      // withMembers reads.
+      expect(isDenylistedPath('organizations.groups.searchMembers')).toBe(true);
+      expect(isDenylistedPath('organizations.groups.list')).toBe(false);
       // Start fresh discards workspace changes behind an in-app confirmation.
       expect(isDenylistedPath('cloudAgentNext.removeWorkspaceSnapshot')).toBe(true);
       expect(isDenylistedPath('organizations.cloudAgentNext.removeWorkspaceSnapshot')).toBe(true);
@@ -169,6 +180,12 @@ describe('mcp-catalog catalog', () => {
       expect(isDenylistedPath('organizations.cloudAgentNext.getWorkspaceArtifactDownloadUrl')).toBe(
         false
       );
+      // Bulk profile variable writes stay out of MCP; the single-variable path is already exposed.
+      expect(isDenylistedPath('agentProfiles.setVars')).toBe(true);
+      expect(isDenylistedPath('agentProfiles.setVar')).toBe(false);
+      // Native new-session batching stays out of MCP; the single-environment read remains exposed.
+      expect(isDenylistedPath('cloudEnvironments.buildStatuses')).toBe(true);
+      expect(isDenylistedPath('cloudEnvironments.buildStatus')).toBe(false);
       // Org admins set browser control in the app only: an agent must not widen its own access.
       expect(isDenylistedPath('organizations.settings.updateBrowserControl')).toBe(true);
       expect(isDenylistedPath('organizations.settings.updateLocalSessionSync')).toBe(true);
@@ -181,6 +198,7 @@ describe('mcp-catalog catalog', () => {
       );
       expect(mutations.map(leaf => leaf.path).sort()).toEqual([
         'organizations.mcpGuardrails.add',
+        'organizations.mcpGuardrails.addMany',
         'organizations.mcpGuardrails.approveConnection',
         'organizations.mcpGuardrails.delete',
         'organizations.mcpGuardrails.setEnforcement',
@@ -251,6 +269,26 @@ describe('mcp-catalog catalog', () => {
         expect(leaves.some(leaf => leaf.path === path)).toBe(true);
         expect(paths).not.toContain(path);
       }
+    });
+
+    it('withholds paid auto-routing decide and eval-result from the MCP catalog', () => {
+      const withheld = ['autoRouting.customRouterDecide', 'autoRouting.customRouterEvalResult'];
+      const leaves = collectCatalogLeaves(rootRouter);
+      for (const path of withheld) {
+        expect(leaves).toContainEqual(expect.objectContaining({ path, mcpExcluded: true }));
+      }
+      const { rows, missing } = buildCatalogRows(
+        leaves,
+        new Map(leaves.map(leaf => [leaf.path, 'Auto-routing procedure.']))
+      );
+      const paths = [...rows, ...missing].map(row => row.path);
+      for (const path of withheld) expect(paths).not.toContain(path);
+      expect(paths).toEqual(
+        expect.arrayContaining([
+          'autoRouting.customRouterEvalPlan',
+          'autoRouting.customRouterEvalCase',
+        ])
+      );
     });
 
     it('withholds paid benchmark confirmation while keeping reads and pause', () => {
@@ -637,7 +675,10 @@ describe('mcp-catalog catalog', () => {
         { kind?: string; searchBlob?: string } | undefined
       >;
       const expected = collectCatalogLeaves(rootRouter)
-        .filter(leaf => leaf.type === 'mutation' && !isDenylistedPath(leaf.path))
+        .filter(
+          leaf =>
+            leaf.type === 'mutation' && !isDenylistedPath(leaf.path) && leaf.mcpExcluded !== true
+        )
         .map(leaf => leaf.path);
       expect(expected.length).toBeGreaterThan(0);
       for (const path of expected) {
@@ -659,6 +700,62 @@ describe('mcp-catalog catalog', () => {
       const properties = Object.keys((schema?.['properties'] as object) ?? {});
       expect(required).toEqual(expect.arrayContaining(['organizationId', 'name', 'color']));
       expect(properties).toEqual(expect.arrayContaining(['organizationId', 'name', 'color']));
+    });
+
+    it('publishes the bounded activeSessions.list sessionId contract', () => {
+      const catalog = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8')) as Record<
+        string,
+        { inputSchema?: { properties?: Record<string, unknown> } } | undefined
+      >;
+      expect(catalog['activeSessions.list']?.inputSchema?.properties?.['sessionId']).toMatchObject({
+        type: 'string',
+        minLength: 1,
+        maxLength: 200,
+      });
+    });
+
+    it('publishes the optional profileId filter for agentProfiles.listRepoBindings', () => {
+      const catalog = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8')) as Record<
+        string,
+        | {
+            inputSchema?: { properties?: Record<string, unknown>; required?: string[] };
+            tags?: string[];
+            searchBlob?: string;
+          }
+        | undefined
+      >;
+      const row = catalog['agentProfiles.listRepoBindings'];
+      expect(row?.inputSchema?.properties?.['profileId']).toMatchObject({
+        type: 'string',
+        format: 'uuid',
+      });
+      expect(row?.inputSchema?.required ?? []).not.toContain('profileId');
+      expect(row?.tags).toContain('profileid');
+      expect(row?.searchBlob).toContain('profileId');
+    });
+
+    it('publishes the bounded excludePushTypes notification-history contract', () => {
+      const catalog = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8')) as Record<
+        string,
+        | {
+            inputSchema?: {
+              properties?: Record<string, unknown>;
+              required?: string[];
+            };
+          }
+        | undefined
+      >;
+      const schema = catalog['user.getNotificationHistory']?.inputSchema;
+      expect(schema?.properties?.['excludePushTypes']).toMatchObject({
+        type: 'array',
+        maxItems: 50,
+        items: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 64,
+        },
+      });
+      expect(schema?.required ?? []).not.toContain('excludePushTypes');
     });
   });
 

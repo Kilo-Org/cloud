@@ -16,6 +16,9 @@ import { cloudWakeups } from './sqlite-schema.js';
 
 type Row = typeof cloudWakeups.$inferSelect;
 
+/** Rows kept per chat, the pending one included: enough to answer a replayed call. */
+export const CLOUD_WAKEUP_HISTORY_LIMIT = 50;
+
 function refuse(reason: string, error: string): CloudWakeupReply {
   logControlDiagnostic('cloud_wakeup_rejected', { reason });
   return { ok: false, error };
@@ -37,7 +40,11 @@ export function wakeupDelayMs(delay: string): number | null {
 
 export function createCloudWakeups(db: DrizzleSqliteDODatabase) {
   const pending = () =>
-    db.select().from(cloudWakeups).where(eq(cloudWakeups.state, 'pending')).get();
+    db
+      .select()
+      .from(cloudWakeups)
+      .where(sql`${cloudWakeups.state} = 'pending'`)
+      .get();
   function settle(
     row: Row,
     state: 'cancelled' | 'failed' | 'fired',
@@ -99,6 +106,12 @@ export function createCloudWakeups(db: DrizzleSqliteDODatabase) {
       })
       .returning()
       .get();
+    // The new row is the newest, so only settled rows fall outside the kept history.
+    db.delete(cloudWakeups)
+      .where(
+        sql`rowid NOT IN (SELECT rowid FROM ${cloudWakeups} ORDER BY rowid DESC LIMIT ${CLOUD_WAKEUP_HISTORY_LIMIT})`
+      )
+      .run();
     return { ok: true, wakeup: summary(row) };
   }
   function cancel(id: string): CloudWakeupReply {
@@ -151,7 +164,7 @@ export function createCloudWakeups(db: DrizzleSqliteDODatabase) {
         .get() !== undefined,
     nextAt: () => pending()?.nextAttemptAt ?? null,
     latest: () => {
-      // Rows are not deleted individually, so rowid orders schedules even when due times cross.
+      // Only the oldest rows are pruned, so rowid orders schedules even when due times cross.
       const row = db
         .select()
         .from(cloudWakeups)

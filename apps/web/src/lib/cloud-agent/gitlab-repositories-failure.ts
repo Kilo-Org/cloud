@@ -9,7 +9,8 @@ import type { GitLabCredentialBrokerStatus } from '@/lib/integrations/platforms/
  * alone.
  *
  * `reason` on `other` keeps the causes a caller can act on: a listing that was
- * not a project list, transient instance-host resolution, or a timeout.
+ * not a project list, a permanently invalid instance URL, transient
+ * instance-host resolution, or a timeout.
  */
 export type GitLabRepositoriesFailure =
   | { kind: 'gitlab_status'; gitlabStatus: number }
@@ -17,7 +18,7 @@ export type GitLabRepositoriesFailure =
   | {
       kind: 'other';
       errorName: string;
-      reason?: 'invalid_response' | 'transient_network' | 'timeout';
+      reason?: 'invalid_response' | 'invalid_instance_url' | 'transient_network' | 'timeout';
     };
 
 const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
@@ -65,6 +66,8 @@ function describeGitLabRepositoriesFailure(failure: GitLabRepositoriesFailure): 
       switch (failure.reason) {
         case 'invalid_response':
           return 'GitLab project listing returned an invalid response';
+        case 'invalid_instance_url':
+          return 'GitLab instance URL is invalid';
         case 'transient_network':
           return 'GitLab project listing could not resolve the instance host';
         case 'timeout':

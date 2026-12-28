@@ -3,9 +3,9 @@ import { hostedGitHubRepositoriesSchema } from './hosted-github-repositories.js'
 import * as z from 'zod';
 import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
 import { RuntimeTokensSchema } from '@kilocode/worker-utils/runtime-authorization-contract';
-import { egressRequestSupported } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import {
   cloudAgentWorktreeIdSchema,
+  fullCommitShaSchema,
   sessionIdSchema as kiloSessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
 import {
@@ -22,17 +22,21 @@ import {
   type SandboxIdClass,
 } from '../sandbox-id.js';
 import {
+  isEgressEligibleSandbox,
+  isIsolatedSandboxPlacement,
   sandboxKindMatchesKey,
   sandboxKindSchema,
   type SandboxKind,
 } from '../sandbox-placement.js';
 import { isControlSession } from '../session-identity.js';
 import { bitbucketReviewTargetSchema } from '../shared/bitbucket-review-target.js';
+import { optionalReviewBaseBranchSchema } from '../shared/git-branch.js';
 import {
   isRetiredSandboxProvider,
   type RetiredSandboxProvider,
 } from '../shared/sandbox-provider.js';
 import { MESSAGE_ID_FORMAT_DESCRIPTION, MESSAGE_ID_PATTERN } from '../session/message-id.js';
+import { environmentSetupBindingSchema } from '../shared/environment-setup.js';
 import { agentSandboxProviderSchema, type AgentSandboxProvider } from '../types.js';
 import {
   bindingFromLegacyProvider,
@@ -123,10 +127,7 @@ const RepositoryCommonSchema = {
   /** Branch a stacked workspace was created from; null/absent means the default branch. */
   baseBranch: branchNameSchema.optional(),
   /** Parent tip the working branch was last created or restacked onto. */
-  baseSha: z
-    .string()
-    .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
-    .optional(),
+  baseSha: fullCommitShaSchema.optional(),
 };
 
 const repositoryTypes = new Set(['github', 'gitlab', 'bitbucket', 'git']);
@@ -184,11 +185,9 @@ const MetadataRepositorySchema = z.preprocess(
           githubInstallationId: z.string().optional(),
           githubAppType: z.enum(['standard', 'lite']).optional(),
           pullRequestNumber: z.number().int().positive().optional(),
+          reviewBaseBranch: optionalReviewBaseBranchSchema,
           /** Exact pull-request head commit recorded for a synthetic review checkout. */
-          expectedHeadSha: z
-            .string()
-            .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
-            .optional(),
+          expectedHeadSha: fullCommitShaSchema.optional(),
           ...RepositoryCommonSchema,
         })
         .strip(),
@@ -200,6 +199,7 @@ const MetadataRepositorySchema = z.preprocess(
           gitlabTokenManaged: z.boolean().optional(),
           /** GitLab merge request IID a code review publishes its summary to. */
           mergeRequestIid: z.number().int().positive().optional(),
+          reviewBaseBranch: optionalReviewBaseBranchSchema,
           ...RepositoryCommonSchema,
         })
         .strip(),
@@ -215,10 +215,7 @@ const MetadataRepositorySchema = z.preprocess(
           reviewTarget: bitbucketReviewTargetSchema.optional(),
           upstreamBranch: branchNameSchema.optional(),
           baseBranch: branchNameSchema.optional(),
-          baseSha: z
-            .string()
-            .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
-            .optional(),
+          baseSha: fullCommitShaSchema.optional(),
         })
         .strip(),
       z
@@ -345,16 +342,6 @@ function sandboxIdentityMatchesAllocation(
     : classifySandboxId(sandboxId) === SANDBOX_ALLOCATION_ID_CLASS[allocation];
 }
 
-/** Vercel and Cloudflare Containers serve only a single-session sandbox. */
-function isIsolatedProviderWorkspace(workspace: {
-  sandboxId?: string;
-  sandboxKind?: SandboxKind;
-}): boolean {
-  return workspace.sandboxKind !== undefined
-    ? workspace.sandboxKind === 'isolated'
-    : workspace.sandboxId?.startsWith('ses-') === true;
-}
-
 const MetadataWorkspaceSchema = egressPolicySchema
   .safeExtend({
     sandboxId: SandboxIdSchema.optional(),
@@ -446,21 +433,24 @@ const MetadataWorkspaceSchema = egressPolicySchema
   })
   .refine(
     workspace =>
-      (workspace.egressMode !== 'allowlist' && workspace.egressAudit !== true) ||
-      (workspace.sandboxProvider !== undefined &&
-        egressRequestSupported(workspace.sandboxProvider, workspace) &&
-        isIsolatedProviderWorkspace(workspace) &&
-        workspace.sandboxRoute === undefined),
+      isEgressEligibleSandbox({
+        provider: workspace.sandboxProvider,
+        egressMode: workspace.egressMode,
+        egressAudit: workspace.egressAudit,
+        sandboxId: workspace.sandboxId,
+        sandboxKind: workspace.sandboxKind,
+        sandboxRoute: workspace.sandboxRoute,
+      }),
     'Egress policy requires an isolated sandbox whose provider enforces it'
   )
   .refine(
-    workspace => workspace.sandboxProvider !== 'vercel' || isIsolatedProviderWorkspace(workspace),
+    workspace => workspace.sandboxProvider !== 'vercel' || isIsolatedSandboxPlacement(workspace),
     'Vercel sandbox metadata requires an isolated sandbox'
   )
   .refine(
     workspace =>
       workspace.sandboxProvider !== 'cloudflare-containers' ||
-      isIsolatedProviderWorkspace(workspace) ||
+      isIsolatedSandboxPlacement(workspace) ||
       workspace.sandboxKind === 'code-review',
     'Cloudflare containers sandbox metadata requires an isolated sandbox'
   )
@@ -512,14 +502,6 @@ const MetadataCloneSchema = z
   })
   .strip();
 
-const MetadataEnvironmentSetupSchema = z
-  .object({
-    runId: z.string().uuid(),
-    environmentId: z.string().uuid(),
-    role: z.enum(['setup', 'verification']),
-  })
-  .strict();
-
 export const CurrentSessionMetadataSchema = z
   .object({
     metadataSchemaVersion: z.literal(2),
@@ -542,7 +524,7 @@ export const CurrentSessionMetadataSchema = z
     profile: SessionProfileBundleSchema.optional(),
     /** The repository environment this session admitted, for snapshot selection. */
     environment: environmentReferenceSchema.optional(),
-    environmentSetup: MetadataEnvironmentSetupSchema.optional(),
+    environmentSetup: environmentSetupBindingSchema.optional(),
     hostedGitHubRepositories: hostedGitHubRepositoriesSchema.optional(),
     callback: MetadataCallbackSchema.optional(),
     workspace: MetadataWorkspaceSchema.optional(),

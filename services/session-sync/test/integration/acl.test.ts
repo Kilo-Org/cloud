@@ -12,8 +12,9 @@ import { describe, expect, it } from 'vitest';
 
 import migrations from '../../drizzle/migrations';
 import { AUTH_CLOCK_SKEW_SECONDS } from '../../src/auth';
-import { sessionRoles } from '../../src/db/sqlite-schema';
+import { session, sessionRoles } from '../../src/db/sqlite-schema';
 import { getSessionSyncDOStub, type SessionSyncDO } from '../../src/dos/SessionSyncDO';
+import { createSession } from '../../src/dos/session-sync/session';
 import { errorBodySchema, sessionStateSchema, type Principal } from '../../src/protocol';
 import { batch, client, member, newSessionID, personal, sha256, testEnv } from '../helpers';
 import { sessionSyncTestSecrets } from '../sts-secrets';
@@ -162,6 +163,49 @@ describe('session creator ACL', () => {
     expect((await api.remove(id)).status).toBe(200);
     expect(sessionStateSchema.parse(await (await api.state(id)).json())).toMatchObject({
       deleted: true,
+    });
+  });
+
+  it('persists canonical defaults, flow overrides and one owner grant through the shared builder', async () => {
+    const { owner, stub } = await setup();
+    const sessionID = newSessionID();
+    const now = 1_700_000_000_000;
+    await runInDurableObject(stub, (_instance: SessionSyncDO, ctx) => {
+      const db = drizzle(ctx.storage);
+      // eslint-disable-next-line drizzle/enforce-delete-with-where
+      db.delete(sessionRoles).run();
+      // eslint-disable-next-line drizzle/enforce-delete-with-where
+      db.delete(session).run();
+      const created = createSession(db, owner, sessionID, now, {
+        retention_policy: 'hosted_explicit',
+        tenant_lease: -1,
+      });
+      expect(created).toMatchObject({
+        key: 1,
+        session_id: sessionID,
+        tenant_type: owner.tenant.type,
+        tenant_id: owner.tenant.id,
+        creator_id: owner.userID,
+        source_id: null,
+        producer_epoch: 0,
+        retention_policy: 'hosted_explicit',
+        tenant_lease: -1,
+        position: 0,
+        revision: 0,
+        batches: 0,
+        run_batches: 0,
+        entity_count: 0,
+        inline_bytes: 0,
+        blob_bytes: 0,
+        created_at: now,
+        updated_at: now,
+        last_write_at: now,
+        deleted_at: null,
+      });
+      expect(db.select().from(session).get()).toEqual(created);
+      expect(db.select().from(sessionRoles).all()).toEqual([
+        { principal_id: owner.userID, role: 'owner' },
+      ]);
     });
   });
 

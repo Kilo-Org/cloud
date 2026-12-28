@@ -2,29 +2,25 @@
  * HTTP response shapes for the OpenRouter `/api/v1/models` and `/providers` endpoints.
  */
 import * as z from 'zod';
-import { EnkryptPublishedBenchmarkSchema, OpenCodeSettingsSchema } from '@kilocode/db/schema-types';
+import {
+  OpenRouterCatalogPricingSchema,
+  OpenRouterClientCatalogModelSchema,
+} from '@kilocode/app-shared/model-variants';
+import {
+  CatalogProviderDataPolicy,
+  EnkryptPublishedBenchmarkSchema,
+  NormalizedProvider,
+  OpenCodeSettingsSchema,
+  OpenRouterProvider as CanonicalOpenRouterProvider,
+} from '@kilocode/db/schema-types';
 
-const OpenRouterProviderSchema = z.object({
-  name: z.string(),
-  displayName: z.string(),
-  slug: z.string(),
+const OpenRouterProviderSchema = CanonicalOpenRouterProvider.extend({
   baseUrl: z.string().optional(),
-  dataPolicy: z
-    .object({
-      /** Stores prompts for feedback or training; governed by `data_collection`. */
-      training: z.boolean().optional(),
-      /**
-       * Routinely stores prompts, including for compliance; governed by `zdr`. False still allows
-       * retention for abuse prevention.
-       */
-      retainsPrompts: z.boolean().optional(),
-      canPublish: z.boolean().optional(),
-      termsOfServiceURL: z.string().optional(),
-      privacyPolicyURL: z.string().optional(),
-    })
-    .optional(),
-  headquarters: z.string().optional(),
-  datacenters: z.array(z.string()).optional(),
+  /**
+   * Upstream optional fields; the canonical schema requires them on stored snapshots. Keeps the
+   * public OpenRouter names, where `true` is a risk. Code uses `noTraining` and `zdr` instead.
+   */
+  dataPolicy: CatalogProviderDataPolicy.partial().optional(),
   hasChatCompletions: z.boolean().optional(),
   hasCompletions: z.boolean().optional(),
   isAbortable: z.boolean().optional(),
@@ -35,12 +31,7 @@ const OpenRouterProviderSchema = z.object({
   isMultipartSupported: z.boolean().optional(),
   statusPageUrl: z.string().nullable().optional(),
   byokEnabled: z.boolean().optional(),
-  icon: z
-    .object({
-      url: z.string(),
-      className: z.string().optional(),
-    })
-    .optional(),
+  byokOnly: NormalizedProvider.shape.byokOnly,
   ignoredProviderModels: z.array(z.string()).optional(),
 });
 
@@ -48,12 +39,18 @@ export const OpenRouterProvidersResponseSchema = z.object({
   data: z.array(OpenRouterProviderSchema),
 });
 
-const OpenRouterModelSchema = z.object({
+const OpenRouterModelPricingSchema = OpenRouterCatalogPricingSchema.extend({
+  prompt: z.string(),
+  completion: z.string(),
+  image: z.string().optional(),
+  request: z.string().optional(),
+  web_search: z.string().optional(),
+  internal_reasoning: z.string().optional(),
+  discount: z.number().optional(),
+});
+
+const OpenRouterModelSchema = OpenRouterClientCatalogModelSchema.extend({
   // kilocode additions:
-  preferredIndex: z.number().optional(),
-  isFree: z.boolean().optional(),
-  mayTrainOnYourPrompts: z.boolean().optional(),
-  hasUserByokAvailable: z.boolean().optional(),
   /** A custom LLM (`custom_llm2`) configured by a Kilo admin. */
   isCustomLlm: z.boolean().optional(),
   autoRouting: z
@@ -69,20 +66,12 @@ const OpenRouterModelSchema = z.object({
     .optional(),
   enkrypt: EnkryptPublishedBenchmarkSchema.optional(),
   opencode: OpenCodeSettingsSchema.optional(),
-  // OpenRouter has been seen to send this as an object (`{ name, slug }`) rather than a string, and
-  // the whole catalogue is parsed as one document, so an unparseable field would reject every model
-  // in the response. Absent is the safe reading: every consumer optional-chains `alias_target?.slug`.
-  alias_target: z.string().optional().catch(undefined),
   inference_provider_ids: z.array(z.string()).optional(),
-  /**
-   * The date this entry retires, as the note date (`yyyy-MM-dd`), set only while the note applies.
-   * The note words it in the reader's own language, so the name carries no English copy.
-   */
-  retires_on: z.string().optional(),
 
-  id: z.string(),
-  name: z.string(),
+  // Server-required fields (the client schema leaves these optional):
   created: z.number(),
+  // Strict server-side validation: malformed values reject the catalogue (the client schema drops them).
+  retires_on: z.string().optional(),
   description: z.string(),
   architecture: z.object({
     modality: z.string().nullable().optional(),
@@ -95,20 +84,9 @@ const OpenRouterModelSchema = z.object({
     context_length: z.number().nullable().optional(),
     max_completion_tokens: z.number().nullable().optional(),
   }),
-  pricing: z.object({
-    prompt: z.string(),
-    completion: z.string(),
-    image: z.string().optional(),
-    request: z.string().optional(),
-    input_cache_read: z.string().optional(),
-    input_cache_write: z.string().optional(),
-    web_search: z.string().optional(),
-    internal_reasoning: z.string().optional(),
-    discount: z.number().optional(),
-  }),
+  pricing: OpenRouterModelPricingSchema,
   context_length: z.number(),
   per_request_limits: z.record(z.string(), z.unknown()).nullable().optional(),
-  supported_parameters: z.array(z.string()).optional(),
   expiration_date: z.string().nullable().optional(), // format: yyyy-MM-dd
 });
 

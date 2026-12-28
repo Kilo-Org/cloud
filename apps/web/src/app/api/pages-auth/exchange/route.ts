@@ -4,24 +4,42 @@ import { z } from 'zod';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import { getProfileOrganizations } from '@kilocode/web-shared/lib/organizations/organizations';
+import { resolveEffectiveOrganizationSsoPolicies } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  admitsSsoPolicy,
+  browserSsoFromProvenance,
+  browserSsoProof,
+  interactiveSsoProof,
+  NO_SSO_PROOF,
+  type EffectiveOrganizationSsoPolicy,
+  type SsoProof,
+} from '@kilocode/app-shared/organizations/sso-policy';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { validHttpsImageUrl } from '@/lib/user/profile-image-url';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
-import { PAGES_DEV_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
-import { PAGES_AUTH_EXCHANGE_GRANT, pagesAuthCaller } from '@/lib/pages-auth/pages-auth-caller';
+import { PAGES_AUTH_EXCHANGE_SCOPE, pagesAuthCaller } from '@/lib/pages-auth/pages-auth-caller';
 import { pagesAuthDeployment } from '@/lib/pages-auth/pages-auth-clients';
 import { PAGES_AUTH_STATE_PATTERN, verifyPagesAuthCode } from '@/lib/pages-auth/pages-auth-code';
-import { verifyPagesDevUtsToken } from '@/lib/pages-auth/pages-auth-uts';
+import { verifyPagesUtsToken } from '@/lib/pages-auth/pages-auth-uts';
 import { pagesDirectoryCapabilities } from '@/lib/pages-auth/pages-directory';
+import {
+  EMPTY_PAGES_AUTH_QUOTA_SIGNALS,
+  loadPagesAuthQuotaSignals,
+  resolvePagesAuthPageLimit,
+} from '@/lib/pages-auth/pages-auth-quota';
 import {
   createPagesMemberSearchProof,
   type PagesMemberSearchBrowserSso,
 } from '@/lib/pages-auth/pages-member-search-proof';
 import { hasPagesVerifiedPrimaryAddress } from '@/lib/pages-auth/pages-verified-email';
-import { getUserAuthProviders } from '@/lib/user';
+import { getUserAuthProviders, readAccountMailboxProofQuarantine } from '@/lib/user';
+import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+
+const MAX_EXCHANGE_BODY_BYTES = 64 * 1024;
 
 const CodeExchangeSchema = z.object({
   code: z.string().min(1).max(2048),
@@ -78,6 +96,23 @@ function parseExchange(body: unknown): Exchange | null {
   return parsed.success ? { kind: 'token', ...parsed.data } : null;
 }
 
+/** Verified SSO provenance carried by the exchange, in the space `admitsSsoPolicy` reads. */
+function ssoProofFromBrowserSso(browserSso: PagesMemberSearchBrowserSso): SsoProof {
+  if (browserSso.amr !== undefined) {
+    return interactiveSsoProof({
+      amr: browserSso.amr,
+      workosOrganizationId: browserSso.workosOrganizationId,
+    });
+  }
+  if (browserSso.ssoOrganizationId !== undefined || browserSso.workosOrganizationId !== undefined) {
+    return browserSsoProof({
+      kiloSourceOrganizationId: browserSso.ssoOrganizationId,
+      workosOrganizationId: browserSso.workosOrganizationId,
+    });
+  }
+  return NO_SSO_PROOF;
+}
+
 /** The user a Pages token names, or null when it is not a valid, unexpired token for `audience`. */
 async function userIdFromPagesToken(token: string, audience: string): Promise<string | null> {
   try {
@@ -105,17 +140,22 @@ async function userIdFromPagesToken(token: string, audience: string): Promise<st
  * Trades a Pages sign-in code, or a Pages-audience token, for the person it
  * names.
  *
- * The Pages dev deployment calls this from its server with its `audience`
- * (`pages-dev`) and a scoped STS token for the `pages-dev` workload, plus one of:
+ * A Pages deployment calls this from its server with its `audience` (`pages`
+ * or `pages-dev`) and a scoped STS token for that deployment's workload, plus one of:
  * - the code its callback received and the `state` it started the sign-in with
  *   (browser flow; its request also sends `origin` and `verifier`), or
  * - a Pages agent token minted for it at `POST /api/auth/resource-token`, or a scoped UTS access
- *   token for `pages-dev` when enabled. A token is only valid for its own deployment.
+ *   token for that deployment when enabled. A token is only valid for its own deployment.
  *
  * The answer is identity only, and no Kilo token is issued:
  *
  *     { "user": { "id", "name", "verified_email"?, "image_url" }, "organizations": [...],
- *       "directory": { "capabilities": [...] }, "member_search_proof"? }
+ *       "directory": { "capabilities": [...] }, "member_search_proof"?, "page_limit"? }
+ *
+ * `page_limit` is an optional positive integer reflecting the user's highest
+ * applicable Pages quota tier (`1000` for members of an admitted paid or SSO
+ * organization, `500` for active Kilo Pass subscribers, omitted on the free
+ * tier so Pages applies its own default quota).
  *
  * `image_url` is a validated HTTPS profile picture URL (credential-free, public
  * host), or `null` when the account has none or the stored value is invalid.
@@ -128,21 +168,24 @@ async function userIdFromPagesToken(token: string, audience: string): Promise<st
  * session.
  *
  * `verified_email` is the account's primary address, present only when a
- * sign-in method that verifies addresses carries it
+ * sign-in method that verifies addresses carries a trusted proof
  * (`hasPagesVerifiedPrimaryAddress`): Google, Anaconda, Email, or a
  * domain-verified WorkOS SSO row whose `hosted_domain` matches the address's
- * domain. SCIM-only WorkOS rows (`hosted_domain: null`) and unverified
- * providers do not count. Without that proof the key is absent, never null or
- * empty: Pages honors an invitation by email only for a verified address. An
- * account with no provider rows has no proof, so it gets no key. The address
- * is in the response body only; nothing here logs it.
+ * domain. Stored proof observations, unresolved handoff receipts, and mailbox
+ * quarantine are enforced fail-closed. SCIM-only WorkOS rows
+ * (`hosted_domain: null`) and unverified providers do not count. Without that
+ * proof the key is absent, never null or empty: Pages honors an invitation by
+ * email only for a verified address. An account with no provider rows has no
+ * proof, so it gets no key. The address is in the response body only; nothing
+ * here logs it.
  *
  * Each status has one meaning, and Pages reads the status to decide what failed. A caller that is
  * not a configured deployment gets 401 `invalid_client` before the code or token is checked; no
  * other answer is a 401. A code that is forged, stale, or minted for another deployment or another
  * `state` gets 400 `invalid_code`. A token refused for any reason, Pages or UTS, gets 400
  * `invalid_token`. A UTS check that can't run right now gets 503 `temporarily_unavailable` with
- * `Retry-After`. A body with both or neither of `code` and `token` gets 400 `invalid_request`.
+ * `Retry-After`. A body with both or neither of `code` and `token` gets 400 `invalid_request`, and
+ * one over the byte bound 413 `invalid_request`.
  *
  * A code exchange carries its fixed deployment `origin` and a `verifier`, and the code must carry
  * the matching challenge; a missing one is 400 `invalid_request`, a mismatched one 400
@@ -155,13 +198,24 @@ async function userIdFromPagesToken(token: string, audience: string): Promise<st
  * revocation feed. Sign-in codes and Pages tokens do not carry a UTS session.
  */
 export const POST = withRestTiming('/api/pages-auth/exchange', async (request: Request) => {
-  const body: unknown = await request.json().catch(() => null);
+  const startedAt = performance.now();
+  let body: unknown;
+  try {
+    body = await readBoundedJson(request, MAX_EXCHANGE_BODY_BYTES);
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    return refuse(413, 'invalid_request');
+  }
   const exchange = parseExchange(body);
   if (!exchange) return refuse(400, 'invalid_request');
   const { audience } = exchange;
 
-  const caller = await pagesAuthCaller(request, audience, PAGES_AUTH_EXCHANGE_GRANT);
+  const callerStartedAt = performance.now();
+  const caller = await pagesAuthCaller(request, audience, PAGES_AUTH_EXCHANGE_SCOPE);
+  const callerMs = Math.max(0, Math.round(performance.now() - callerStartedAt));
   if ('refusal' in caller) return caller.refusal;
+  const deployment = pagesAuthDeployment(audience);
+  if (!deployment) return refuse(401, 'invalid_client');
 
   // A scoped code exchange names its own origin and proves the browser binding Kilo recorded. A
   // Pages agent token is already audience-bound and needs neither.
@@ -169,12 +223,12 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
     if (exchange.origin === undefined || exchange.verifier === undefined) {
       return refuse(400, 'invalid_request');
     }
-    const deployment = pagesAuthDeployment(audience);
-    if (!deployment || exchange.origin !== deployment.baseUrl) {
+    if (exchange.origin !== deployment.baseUrl) {
       return refuse(400, 'invalid_request');
     }
   }
 
+  const grantStartedAt = performance.now();
   let userId: string;
   let browserSso: PagesMemberSearchBrowserSso = {};
   if (exchange.kind === 'code') {
@@ -193,17 +247,9 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
       return refuse(400, 'invalid_code');
     }
     userId = grant.userId;
-    browserSso = {
-      ...(grant.ssoSourceOrganizationId === undefined
-        ? {}
-        : { ssoOrganizationId: grant.ssoSourceOrganizationId }),
-      ...(grant.browserSessionSsoOrganization === undefined
-        ? {}
-        : { workosOrganizationId: grant.browserSessionSsoOrganization }),
-    };
+    browserSso = browserSsoFromProvenance(grant);
   } else {
-    const uts =
-      audience === PAGES_DEV_AUDIENCE ? await verifyPagesDevUtsToken(exchange.token) : null;
+    const uts = await verifyPagesUtsToken(exchange.token, deployment);
     if (uts?.kind === 'invalid') return refuse(400, 'invalid_token');
     if (uts?.kind === 'unavailable') {
       return NextResponse.json(
@@ -226,24 +272,68 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
     }
   }
 
+  const grantMs = Math.max(0, Math.round(performance.now() - grantStartedAt));
   // The credential and the code/token both validated: this is an accepted caller.
   observeInternalAuth('web', 'pages_auth_exchange', caller.auth, caller.caller);
 
+  const userStartedAt = performance.now();
   const user = await findUserById(userId);
   if (!user || isBlockedAccount(user) || (await isUserBlacklistedByDomain(user))) {
     return refuse(403, 'account_unavailable');
   }
+  const userMs = Math.max(0, Math.round(performance.now() - userStartedAt));
 
-  const [organizations, providers] = await Promise.all([
+  const profileStartedAt = performance.now();
+  const [organizations, providers, quarantine, quotaSignals] = await Promise.all([
     getProfileOrganizations(user.id, { excludeAccessBlocked: true }),
     getUserAuthProviders(user.id),
+    readAccountMailboxProofQuarantine(user.id),
+    loadPagesAuthQuotaSignals(user.id).catch(() => EMPTY_PAGES_AUTH_QUOTA_SIGNALS),
   ]);
-  const verified = hasPagesVerifiedPrimaryAddress(user.google_user_email, providers);
+  const profileMs = Math.max(0, Math.round(performance.now() - profileStartedAt));
+  const ssoStartedAt = performance.now();
+  let ssoPolicies = new Map<string, EffectiveOrganizationSsoPolicy>();
+  try {
+    if (organizations.length > 0) {
+      const organizationIds = [
+        ...new Set(organizations.map(organization => organization.id.toLowerCase())),
+      ];
+      ssoPolicies = await resolveEffectiveOrganizationSsoPolicies(organizationIds);
+    }
+  } catch {
+    return refuse(503, 'temporarily_unavailable');
+  }
+  const ssoMs = Math.max(0, Math.round(performance.now() - ssoStartedAt));
+  const proof = ssoProofFromBrowserSso(browserSso);
+  const admittedOrganizations = organizations.filter(organization => {
+    const policy = ssoPolicies.get(organization.id.toLowerCase());
+    return policy !== undefined && admitsSsoPolicy(policy, proof);
+  });
+  const pageLimit = resolvePagesAuthPageLimit({
+    admittedOrganizations,
+    ssoPolicies,
+    signals: quotaSignals,
+  });
+  const verified =
+    !quarantine.quarantined &&
+    hasPagesVerifiedPrimaryAddress(user.google_user_email, providers, {
+      servingProduction: utsBrowserSessionServingEnvironment() === 'production',
+      handoffReceipts: quarantine.handoffReceipts,
+    });
   const imageUrl = validHttpsImageUrl(user.google_user_image_url);
   const capabilities = pagesDirectoryCapabilities();
   const memberSearchProof = capabilities.includes('member_search')
     ? await createPagesMemberSearchProof({ userId: user.id, audience, browserSso })
     : null;
+  const totalMs = Math.max(0, Math.round(performance.now() - startedAt));
+  const serverTiming = [
+    `caller;dur=${callerMs}`,
+    `grant;dur=${grantMs}`,
+    `user;dur=${userMs}`,
+    `profile;dur=${profileMs}`,
+    `sso;dur=${ssoMs}`,
+    `total;dur=${totalMs}`,
+  ].join(', ');
 
   return NextResponse.json(
     {
@@ -253,10 +343,11 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
         ...(verified ? { verified_email: user.google_user_email } : {}),
         image_url: imageUrl,
       },
-      organizations,
+      organizations: admittedOrganizations,
       directory: { capabilities },
       ...(memberSearchProof === null ? {} : { member_search_proof: memberSearchProof }),
+      ...(pageLimit !== undefined ? { page_limit: pageLimit } : {}),
     },
-    { headers: { 'Cache-Control': 'no-store' } }
+    { headers: { 'Cache-Control': 'no-store', 'Server-Timing': serverTiming } }
   );
 });

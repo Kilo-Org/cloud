@@ -1,7 +1,8 @@
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
-import { admitsSsoPolicy, NO_SSO_PROOF } from '@kilocode/app-shared/organizations/sso-policy';
-import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { normalizeOrganizationId } from '@kilocode/app-shared/organizations';
+import { meetsCloudAgentMinimumBalance } from '@kilocode/app-shared/cloud-agent';
+import { interactiveSsoProof, NO_SSO_PROOF } from '@kilocode/app-shared/organizations/sso-policy';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
@@ -16,6 +17,10 @@ import {
 } from '@kilocode/uts-contracts';
 import { utsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
+import { enforceOrganizationSsoPolicy } from '@/lib/organizations/organization-sso-admission';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { queryPersonalRuntimeControlTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
 
@@ -23,6 +28,8 @@ const continuationSchema = z.strictObject({
   operation: z.enum(['answerQuestion', 'rejectQuestion', 'answerPermission']),
   sessionId: z.string().min(1).max(255),
 });
+
+const MAX_CONTINUATION_BODY_BYTES = 4 * 1024;
 
 let verifier: Verifier<false> | undefined;
 
@@ -48,10 +55,36 @@ function status(code: number, headers?: HeadersInit) {
   return response;
 }
 
+function unauthorized(error?: 'invalid_token') {
+  const config = utsEnvironmentTransport();
+  const origin =
+    config.status === 'configured'
+      ? resourceOriginOf(config.transport.environment, CLOUD_AGENT_NEXT_AUDIENCE)
+      : null;
+  const metadata =
+    origin === null ? '' : `resource_metadata="${origin}/.well-known/oauth-protected-resource"`;
+  const challenge =
+    error === undefined
+      ? metadata === ''
+        ? 'Bearer'
+        : `Bearer ${metadata}`
+      : metadata === ''
+        ? `Bearer error="${error}"`
+        : `Bearer error="${error}", ${metadata}`;
+  return status(401, { 'www-authenticate': challenge });
+}
+
 export async function POST(request: Request): Promise<Response> {
   const authorization = request.headers.get('authorization');
-  if (!authorization) return status(401);
-  const parsed = continuationSchema.safeParse(await request.json().catch(() => null));
+  if (!authorization) return unauthorized();
+  let body: unknown;
+  try {
+    body = await readBoundedJson(request, MAX_CONTINUATION_BODY_BYTES);
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    return status(413);
+  }
+  const parsed = continuationSchema.safeParse(body);
   if (!parsed.success) return status(400);
   const currentVerifier = balanceVerifier();
   if (!currentVerifier) return status(503);
@@ -66,7 +99,9 @@ export async function POST(request: Request): Promise<Response> {
     { waitUntil }
   );
   if (!result.ok) return status(result.status, result.headers);
-  if (result.credential !== 'access_token' || result.caller.kind !== 'user') return status(401);
+  if (result.credential !== 'access_token' || result.caller.kind !== 'user') {
+    return unauthorized('invalid_token');
+  }
   const { caller, claims } = result;
   if (
     caller.clientId !== KILO_WEB_CLIENT_ID ||
@@ -84,14 +119,12 @@ export async function POST(request: Request): Promise<Response> {
     findUserById(caller.subject),
     queryPersonalRuntimeControlTarget(db, caller.subject, sessionId),
   ]);
-  if (!user || user.blocked_at || user.blocked_reason) return status(401);
+  if (!user || isBlockedAccount(user) || (await isUserBlacklistedByDomain(user))) {
+    return unauthorized('invalid_token');
+  }
   if (!session) return status(403);
   const { balance } = await getBalanceAndOrgSettings(undefined, user);
-  return status(balance >= 1 ? 204 : 402);
-}
-
-function balanceRefusal(error: string, code: number) {
-  return NextResponse.json({ error }, { status: code, headers: { 'cache-control': 'no-store' } });
+  return status(meetsCloudAgentMinimumBalance(balance) ? 204 : 402);
 }
 
 export async function GET(): Promise<
@@ -106,23 +139,28 @@ export async function GET(): Promise<
   if (authFailedResponse) return authFailedResponse;
 
   if (organizationId !== undefined) {
-    const canonicalOrganizationId = organizationId.toLowerCase();
+    const canonicalOrganizationId = normalizeOrganizationId(organizationId);
     const isSignedOrganization =
-      auth.signedOrganizationId?.toLowerCase() === canonicalOrganizationId;
+      auth.signedOrganizationId !== undefined &&
+      normalizeOrganizationId(auth.signedOrganizationId) === canonicalOrganizationId;
     // This route authenticates control credentials without a UTS policy, and a
     // browser session carries no organization context here. A signed organization
-    // binds the credential; any other organization context must satisfy the live
-    // policy with no SSO proof.
+    // binds the credential; an unbound control token must satisfy the live policy
+    // with its verified WorkOS SSO provenance (or no proof if it carries none).
     if (!isSignedOrganization) {
-      let policy: Awaited<ReturnType<typeof resolveEffectiveOrganizationSsoPolicy>>;
-      try {
-        policy = await resolveEffectiveOrganizationSsoPolicy(canonicalOrganizationId);
-      } catch {
-        return balanceRefusal('Organization SSO policy is unavailable', 503);
-      }
-      if (!admitsSsoPolicy(policy, NO_SSO_PROOF)) {
-        return balanceRefusal('This organization requires SSO sign-in', 403);
-      }
+      const ssoProof =
+        auth.controlTokenSsoOrganizationId !== undefined
+          ? interactiveSsoProof({
+              amr: ['sso'],
+              workosOrganizationId: auth.controlTokenSsoOrganizationId,
+            })
+          : NO_SSO_PROOF;
+      const refusal = await enforceOrganizationSsoPolicy({
+        organizationId: canonicalOrganizationId,
+        proof: ssoProof,
+        deniedError: 'This organization requires SSO sign-in',
+      });
+      if (refusal) return refusal;
     }
   }
 

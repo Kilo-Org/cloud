@@ -22,6 +22,7 @@ import type { TRPCContext } from '../../types.js';
 import { collectEnvironmentSecretPins } from '../../v1/environment-secret-pins.js';
 import { personalEnvironmentBuildReadProcedure, protectedProcedure } from '../auth.js';
 import { canonicalOrganizationUuidSchema } from '../../shared/organization-id.js';
+import { requireInteractiveSessionSso } from '../../interactive-session-sso.js';
 
 /**
  * Environment build operations (plan "Build admission and execution"). Every
@@ -78,6 +79,7 @@ async function authorize(
       message: 'Managing environment builds requires an organization owner or admin',
     });
   }
+  await requireInteractiveSessionSso(ctx.env, scope.kilocodeOrganizationId);
   return reference;
 }
 
@@ -128,8 +130,15 @@ export const buildEnvironment = protectedProcedure
         ctx.env,
         ctx.executionCtx
       );
-      if (!balance.success && balance.status === 402) {
-        return { status: 'rejected' as const, reason: 'billing_blocked' as const };
+      if (!balance.success) {
+        if (balance.status === 402) {
+          return { status: 'rejected' as const, reason: 'billing_blocked' as const };
+        }
+        // A manual build has no later balance check, so an unknown balance must not start one.
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'The account balance is unavailable. Try again.',
+        });
       }
     }
     return coordinator(ctx, input.environmentId)().requestBuild({
@@ -214,6 +223,7 @@ export const getEnvironmentNetworkSecretPins = protectedProcedure
           message: 'Managing environment builds requires an organization owner or admin',
         });
       }
+      await requireInteractiveSessionSso(ctx.env, input.kilocodeOrganizationId);
     }
     const reference = await readEnvironmentReference(getPgDb(ctx.env), input.environmentId);
     if (
@@ -232,7 +242,7 @@ export const getEnvironmentNetworkSecretPins = protectedProcedure
 
 /**
  * Prompt cleanup after an environment was deleted. The coordinator acts only
- * when PostgreSQL no longer has the environment, so the call grants nothing;
+ * when PostgreSQL no longer has the row (a draft still counts), so the call grants nothing;
  * correctness never depends on it arriving.
  */
 export const notifyEnvironmentDeleted = protectedProcedure

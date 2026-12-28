@@ -5,6 +5,7 @@
  * Snapshots seed the transcript; WebSocket replay closes the snapshot gap while
  * service-state notifications are batched until bootstrap completes.
  */
+import { isControlPlaneSessionId } from '@kilocode/session-ingest-contracts';
 import type { ToolDisplayMode } from './tool-detail-marker';
 import { createAgentBoardReader } from './agent-board';
 import { createBackgroundActivityReader } from './background-activity';
@@ -31,7 +32,6 @@ import {
   cloudMessageInfoSchema,
   cloudMessagePartSchema,
   cloudSessionMessagesPageSchema,
-  customerBillingFailureSchema,
 } from './schemas';
 import type {
   CloudAgentSessionId,
@@ -165,7 +165,7 @@ const MAX_SESSION_INFO_VERSIONS = 1024;
 
 function createCloudAgentTransport(config: CloudAgentTransportConfig): TransportFactory {
   const websocketBaseUrl = config.websocketBaseUrl;
-  const workspaceSession = config.sessionId.startsWith('workspace_');
+  const workspaceSession = isControlPlaneSessionId(config.sessionId);
   if (workspaceSession && !config.fetchCloudSnapshotPage) {
     throw new Error('Cloud Agent workspace sessions require fetchCloudSnapshotPage');
   }
@@ -338,7 +338,7 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
           if (part.success) {
             const textOmitted =
               (event.part.type === 'text' || event.part.type === 'reasoning') &&
-              !('text' in event.part);
+              typeof event.part.text !== 'string';
             sink.onChatEvent({
               ...event,
               part: part.data,
@@ -461,10 +461,6 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
           content: queued.content,
           createdAt: queued.timestamp,
         });
-        const billingFailure =
-          failure.billingFailure === undefined
-            ? undefined
-            : customerBillingFailureSchema.safeParse(failure.billingFailure);
         sink.onServiceEvent({
           type: 'cloud.message.failed',
           messageId: queued.messageId,
@@ -475,7 +471,9 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
             failure.status === 'interrupted' || failure.reason === 'interrupted'
               ? 'interrupted'
               : 'execution',
-          ...(billingFailure?.success === true ? { billingFailure: billingFailure.data } : {}),
+          ...(failure.billingFailure === undefined
+            ? {}
+            : { billingFailure: failure.billingFailure }),
         });
       }
     }
@@ -972,5 +970,5 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
   };
 }
 
-export { createCloudAgentTransport, readCloudSnapshotPage };
+export { createCloudAgentTransport, normalizeCloudAgentPayload, readCloudSnapshotPage };
 export type { CloudAgentTransportConfig, SnapshotRead };

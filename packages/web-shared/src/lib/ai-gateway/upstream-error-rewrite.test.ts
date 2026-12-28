@@ -773,6 +773,38 @@ describe('makeErrorReadable', () => {
     }
   );
 
+  it.each([
+    { provider: 'openrouter', status: 404, userByokProviderIds: null },
+    { provider: 'direct-byok', status: 429, userByokProviderIds: ['zai-coding'] },
+  ] as const)(
+    'reads only a bounded prefix of a large $provider $status body',
+    async ({ provider, status, userByokProviderIds }) => {
+      const chunk = new TextEncoder().encode('a'.repeat(64 * 1024));
+      let sentChunks = 0;
+      const response = new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            sentChunks += 1;
+            if (sentChunks > 1024) controller.close();
+            else controller.enqueue(chunk);
+          },
+        }),
+        { status }
+      );
+
+      await makeErrorReadable({
+        provider,
+        requestedModel: 'zai-coding/glm-5.4',
+        request,
+        response,
+        userByokProviderIds: userByokProviderIds && [...userByokProviderIds],
+      });
+      await response.body?.cancel().catch(() => undefined);
+
+      expect(sentChunks).toBeLessThan(16);
+    }
+  );
+
   it('recognizes the wrapped OpenRouter error response', async () => {
     const response = Response.json(
       {

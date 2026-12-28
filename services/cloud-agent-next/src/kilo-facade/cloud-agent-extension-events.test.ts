@@ -109,7 +109,15 @@ describe('projectPublicCloudAgentExtensionEvent', () => {
         cloudStatus: { type: 'preparing', step: 'sandbox_provision' },
       },
     });
-    for (const step of ['session_setup_commands', 'start_commands'] as const) {
+    for (const step of [
+      'session_setup_commands',
+      'start_commands',
+      'workspace_restore',
+      'environment_snapshot',
+      'snapshot_fallback',
+      'workspace_reset',
+      'restore_incomplete',
+    ] as const) {
       expect(
         projectPublicCloudAgentExtensionEvent(
           source('cloud.status', { cloudStatus: { type: 'preparing', step } }),

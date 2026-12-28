@@ -1,5 +1,4 @@
 'use client';
-import { useMemo } from 'react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -13,17 +12,22 @@ import { X } from 'lucide-react';
 import { FilterGeneratorPopover } from './FilterGeneratorPopover';
 import { formatUtcDateTime } from './format';
 import { ORG_SCOPE_ALL_ORGS, ORG_SCOPE_SELF } from './useUsageDashboardState';
+import { PERSONAL_VIEW_ALL_USAGE, PERSONAL_VIEW_PERSONAL_ONLY } from './dashboard-state';
 import {
+  deriveUsageScopeControls,
+  type OrganizationSummary,
+  type PersonalView,
+} from './control-derivations';
+import {
+  ACCOUNT_FILTER_LABELS,
   COST_SOURCE_LABELS,
   DIMENSION_LABELS,
-  GRANULARITY_LABELS,
   PERIOD_LABELS,
-  metricLabelForCostSource,
+  type AccountFilter,
   type CostSource,
   type Dimension,
   type FilterDirection,
   type Granularity,
-  type MetricKey,
   type PeriodOption,
 } from './types';
 import { type DateRange, type PersonalScope, type UsageCoverage, type UsageFilters } from './hooks';
@@ -34,47 +38,18 @@ type ActiveFilter = {
   value: string;
 };
 
-export type OrganizationSummary = {
-  organizationId: string;
-  organizationName: string;
-};
-
-export const PERSONAL_VIEW_PERSONAL_ONLY = 'personal-only';
-export const PERSONAL_VIEW_ALL_USAGE = 'all-usage';
-
-/**
- * Personal-scope selector value. Semantically it is one of:
- *   - `'personal-only'` — personal usage only (default)
- *   - `'all-usage'` — personal + all org memberships
- *   - any other string — treated as an organization id
- *
- * This is modeled as plain `string` because a `'personal-only' | 'all-usage' | string`
- * union collapses to `string` in TypeScript and adds no narrowing. Callers
- * should compare against the exported constants first and treat any other
- * value as an org id.
- */
-export type PersonalView = string;
-
-/**
- * Clamp a personal-view selection to an option the caller can actually pick.
- * Unknown organization ids (for example from a stale or hand-edited deep link)
- * fall back to personal-only so the selector label and scoped queries match.
- */
-export function resolvePersonalView(
-  personalView: PersonalView,
-  organizations: readonly OrganizationSummary[]
-): PersonalView {
-  if (personalView === PERSONAL_VIEW_PERSONAL_ONLY || personalView === PERSONAL_VIEW_ALL_USAGE) {
-    return personalView;
-  }
-  return organizations.some(o => o.organizationId === personalView)
-    ? personalView
-    : PERSONAL_VIEW_PERSONAL_ONLY;
-}
+export { PERSONAL_VIEW_ALL_USAGE, PERSONAL_VIEW_PERSONAL_ONLY } from './dashboard-state';
+export {
+  orgScopeLabelFor,
+  personalViewLabelFor,
+  resolvePersonalView,
+  type OrganizationSummary,
+  type PersonalView,
+} from './control-derivations';
 
 export type ViewAs = 'self' | 'org-wide';
 
-type UsageAnalyticsSidebarProps = {
+export type UsageAnalyticsSidebarProps = {
   context: 'personal' | 'organization';
   organizationId: string | null;
   /** Multi-org aggregate scope (parent + children) for value-suggestion queries. */
@@ -118,28 +93,25 @@ type UsageAnalyticsSidebarProps = {
   onPeriodChange: (value: PeriodOption) => void;
   /**
    * Whether to show the controls that only shape usage data: coverage,
-   * granularity, cost source, metric, dimension, and filters. Other tabs, such
+   * accounts, cost source, and filters. Other tabs, such
    * as compute charges, follow just the scope and period.
    */
   showUsageControls: boolean;
   /** Built usage history; undefined while loading, null when nothing is built. */
   coverage: UsageCoverage | null | undefined;
 
-  // Granularity
+  /** Granularity of the report, reused by the filter value suggestions. */
   granularity: Granularity;
-  onGranularityChange: (value: Granularity) => void;
-  granularityOptions: Granularity[];
+
+  // Accounts (organization-wide views only)
+  /** False when the scope has no bot accounts to tell apart. */
+  showAccountFilter: boolean;
+  accountFilter: AccountFilter;
+  onAccountFilterChange: (value: AccountFilter) => void;
 
   // Cost source
   costSource: CostSource;
   onCostSourceChange: (value: CostSource) => void;
-
-  // Trends controls
-  chartMetric: MetricKey;
-  onChartMetricChange: (value: MetricKey) => void;
-  metricOptions: MetricKey[];
-  groupBy: Dimension | 'none';
-  onGroupByChange: (value: Dimension | 'none') => void;
 
   // Filters
   filters: UsageFilters;
@@ -173,15 +145,11 @@ export function UsageAnalyticsSidebar({
   showUsageControls,
   coverage,
   granularity,
-  onGranularityChange,
-  granularityOptions,
+  showAccountFilter,
+  accountFilter,
+  onAccountFilterChange,
   costSource,
   onCostSourceChange,
-  chartMetric,
-  onChartMetricChange,
-  metricOptions,
-  groupBy,
-  onGroupByChange,
   filters,
   activeFilters,
   onAddFilter,
@@ -189,45 +157,23 @@ export function UsageAnalyticsSidebar({
   onClearAllFilters,
   labelForDimensionValue,
 }: UsageAnalyticsSidebarProps) {
-  const isOrgContext = context === 'organization';
-  const showPersonalViewSelector = context === 'personal' && organizations.length > 0;
-  // The org-context Scope selector is only rendered on the organization usage
-  // page and only when the caller may view org-wide usage.
-  const showOrgScopeSelector = isOrgContext && canViewAllOrgUsers && !!pageOrganizationId;
-  const pageOrgLabel = pageOrganizationName ?? 'Organization';
-  const resolvedPersonalView = resolvePersonalView(personalView, organizations);
-
-  const personalViewLabel =
-    resolvedPersonalView === PERSONAL_VIEW_PERSONAL_ONLY
-      ? 'Personal'
-      : resolvedPersonalView === PERSONAL_VIEW_ALL_USAGE
-        ? 'All Usage'
-        : (organizations.find(o => o.organizationId === resolvedPersonalView)?.organizationName ??
-          'Organization');
-  const orgScopeLabel =
-    orgScope === ORG_SCOPE_SELF
-      ? 'My Usage'
-      : orgScope === ORG_SCOPE_ALL_ORGS
-        ? 'All Organizations'
-        : orgScope === pageOrganizationId
-          ? pageOrgLabel
-          : (childOrganizations.find(o => o.organizationId === orgScope)?.organizationName ??
-            'Organization');
-  const groupByLabel = groupBy === 'none' ? 'Date' : DIMENSION_LABELS[groupBy];
-
-  const groupByOptions: (Dimension | 'none')[] = useMemo(() => {
-    const opts: (Dimension | 'none')[] = [
-      'none',
-      'feature',
-      'model',
-      'mode',
-      'provider',
-      'project',
-    ];
-    // Only surface the User dimension when the view actually spans users.
-    if (isOrgWideView) opts.push('user');
-    return opts;
-  }, [isOrgWideView]);
+  const {
+    showPersonalViewSelector,
+    showOrgScopeSelector,
+    resolvedPersonalView,
+    personalViewLabel,
+    orgScopeLabel,
+    pageOrgLabel,
+  } = deriveUsageScopeControls({
+    context,
+    personalView,
+    organizations,
+    orgScope,
+    pageOrganizationId,
+    pageOrganizationName,
+    childOrganizations,
+    canViewAllOrgUsers,
+  });
 
   return (
     <aside className="bg-background flex h-full w-full flex-col overflow-y-auto">
@@ -240,7 +186,7 @@ export function UsageAnalyticsSidebar({
         {showPersonalViewSelector && (
           <Section title="Scope">
             <Select value={resolvedPersonalView} onValueChange={onPersonalViewChange}>
-              <SelectTrigger className="w-full">
+              <SelectTrigger className="w-full pointer-coarse:min-h-11" aria-label="Scope">
                 <SelectValue>{personalViewLabel}</SelectValue>
               </SelectTrigger>
               <SelectContent>
@@ -259,7 +205,7 @@ export function UsageAnalyticsSidebar({
         {showOrgScopeSelector && pageOrganizationId && (
           <Section title="Scope">
             <Select value={orgScope} onValueChange={onOrgScopeChange}>
-              <SelectTrigger className="w-full">
+              <SelectTrigger className="w-full pointer-coarse:min-h-11" aria-label="Scope">
                 <SelectValue>{orgScopeLabel}</SelectValue>
               </SelectTrigger>
               <SelectContent>
@@ -280,7 +226,7 @@ export function UsageAnalyticsSidebar({
 
         <Section title="Period">
           <Select value={period} onValueChange={v => onPeriodChange(v as PeriodOption)}>
-            <SelectTrigger className="w-full">
+            <SelectTrigger className="w-full pointer-coarse:min-h-11" aria-label="Period">
               <SelectValue>{PERIOD_LABELS[period]}</SelectValue>
             </SelectTrigger>
             <SelectContent>
@@ -302,27 +248,29 @@ export function UsageAnalyticsSidebar({
 
         {showUsageControls && (
           <>
-            <Section title="Granularity">
-              <Select
-                value={granularity}
-                onValueChange={v => onGranularityChange(v as Granularity)}
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue>{GRANULARITY_LABELS[granularity]}</SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  {granularityOptions.map(g => (
-                    <SelectItem key={g} value={g}>
-                      {GRANULARITY_LABELS[g]}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </Section>
+            {showAccountFilter && (
+              <Section title="Accounts">
+                <Select
+                  value={accountFilter}
+                  onValueChange={v => onAccountFilterChange(v as AccountFilter)}
+                >
+                  <SelectTrigger className="w-full pointer-coarse:min-h-11" aria-label="Accounts">
+                    <SelectValue>{ACCOUNT_FILTER_LABELS[accountFilter]}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {(Object.keys(ACCOUNT_FILTER_LABELS) as AccountFilter[]).map(filter => (
+                      <SelectItem key={filter} value={filter}>
+                        {ACCOUNT_FILTER_LABELS[filter]}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Section>
+            )}
 
-            <Section title="Cost">
+            <Section title="Cost Basis">
               <Select value={costSource} onValueChange={v => onCostSourceChange(v as CostSource)}>
-                <SelectTrigger className="w-full">
+                <SelectTrigger className="w-full pointer-coarse:min-h-11" aria-label="Cost Basis">
                   <SelectValue>{COST_SOURCE_LABELS[costSource]}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
@@ -335,45 +283,6 @@ export function UsageAnalyticsSidebar({
               </Select>
             </Section>
 
-            <Section title="View">
-              <div className="flex flex-col gap-2">
-                <LabeledRow label="Metric">
-                  <Select
-                    value={chartMetric}
-                    onValueChange={v => onChartMetricChange(v as MetricKey)}
-                  >
-                    <SelectTrigger className="w-full">
-                      <SelectValue>{metricLabelForCostSource(chartMetric, costSource)}</SelectValue>
-                    </SelectTrigger>
-                    <SelectContent>
-                      {metricOptions.map(o => (
-                        <SelectItem key={o} value={o}>
-                          {metricLabelForCostSource(o, costSource)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </LabeledRow>
-                <LabeledRow label="Dimension">
-                  <Select
-                    value={groupBy}
-                    onValueChange={v => onGroupByChange(v as Dimension | 'none')}
-                  >
-                    <SelectTrigger className="w-full">
-                      <SelectValue>{groupByLabel}</SelectValue>
-                    </SelectTrigger>
-                    <SelectContent>
-                      {groupByOptions.map(o => (
-                        <SelectItem key={o} value={o}>
-                          {o === 'none' ? 'Date' : DIMENSION_LABELS[o]}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </LabeledRow>
-              </div>
-            </Section>
-
             <Section
               title="Filters"
               trailing={
@@ -381,7 +290,7 @@ export function UsageAnalyticsSidebar({
                   <Button
                     variant="ghost"
                     size="sm"
-                    className="h-6 px-2 text-xs"
+                    className="h-6 px-2 text-xs pointer-coarse:min-h-11 pointer-coarse:px-3"
                     onClick={onClearAllFilters}
                   >
                     Clear all
@@ -397,6 +306,7 @@ export function UsageAnalyticsSidebar({
                   personalScope={personalScope}
                   viewAs={viewAs}
                   canFilterByUser={isOrgWideView}
+                  accountFilter={accountFilter}
                   activeFilters={filters}
                   onAdd={onAddFilter}
                   labelForDimensionValue={labelForDimensionValue}
@@ -428,9 +338,9 @@ export function UsageAnalyticsSidebar({
                         <Button
                           variant="ghost"
                           size="sm"
-                          className="h-6 w-6 shrink-0 p-0"
+                          className="h-6 w-6 shrink-0 p-0 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                           onClick={() => onRemoveFilter(f)}
-                          aria-label="Remove filter"
+                          aria-label={`Remove ${f.direction === 'exclude' ? 'excluded ' : ''}${DIMENSION_LABELS[f.dimension]} filter ${labelForDimensionValue(f.dimension, f.value)}`}
                         >
                           <X className="h-3 w-3" />
                         </Button>
@@ -466,14 +376,5 @@ function Section({
       </div>
       {children}
     </div>
-  );
-}
-
-function LabeledRow({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <label className="flex flex-col gap-1">
-      <span className="text-muted-foreground text-xs">{label}</span>
-      {children}
-    </label>
   );
 }

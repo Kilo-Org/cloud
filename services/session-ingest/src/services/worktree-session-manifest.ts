@@ -1,11 +1,11 @@
 import type { WorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
 import {
-  worktreeSessionManifestEntrySchema,
-  type WorktreeSessionManifestEntry,
+  appendWorktreeSessionManifestEntry,
+  parseWorktreeSessionManifest as readWorktreeSessionManifest,
+  removeWorktreeSessionManifestSessions,
 } from '@kilocode/session-ingest-contracts';
-import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm';
-import { z } from 'zod';
+import { and, eq, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
 
 import type { WorktreeTransaction } from './worktree-deletion.js';
 
@@ -14,39 +14,30 @@ import type { WorktreeTransaction } from './worktree-deletion.js';
  * `cloud_agent_worktrees.session_manifest`. An entry is immutable once written: creating a chat
  * appends exactly one entry, and only deleting that chat or the workspace removes it.
  */
-const worktreeSessionManifestSchema = z.array(worktreeSessionManifestEntrySchema);
-
 /**
  * Reads a stored manifest defensively. A value this code did not write is reported empty rather
  * than failing the session operation it guards, and the caller logs the repair it then performs.
  */
-export function readWorktreeSessionManifest(value: unknown): {
-  entries: WorktreeSessionManifestEntry[];
-  valid: boolean;
-} {
-  const parsed = worktreeSessionManifestSchema.safeParse(value);
-  return parsed.success ? { entries: parsed.data, valid: true } : { entries: [], valid: false };
-}
+export {
+  appendWorktreeSessionManifestEntry,
+  readWorktreeSessionManifest,
+  removeWorktreeSessionManifestSessions,
+};
 
 /**
- * Appends one entry, keeping an existing entry for the same session unchanged. A create replay
- * therefore converges on the same manifest without rewriting the first entry's creation time.
+ * Whether a live workspace manifest carries a chat with the given field value. Written as JSONB
+ * containment so the partial GIN index on session_manifest serves the lookup. A manifest that is
+ * empty or not an array simply does not contain the probe and evaluates to false.
  */
-export function appendWorktreeSessionManifestEntry(
-  entries: readonly WorktreeSessionManifestEntry[],
-  entry: WorktreeSessionManifestEntry
-): WorktreeSessionManifestEntry[] {
-  if (entries.some(existing => existing.sessionId === entry.sessionId)) return [...entries];
-  return [...entries, entry];
-}
-
-/** Removes the named sessions, leaving every other entry in its original order. */
-export function removeWorktreeSessionManifestSessions(
-  entries: readonly WorktreeSessionManifestEntry[],
-  sessionIds: readonly string[]
-): WorktreeSessionManifestEntry[] {
-  const removed = new Set(sessionIds);
-  return entries.filter(entry => !removed.has(entry.sessionId));
+export function sessionManifestContainsSession(
+  field: 'sessionId' | 'cloudAgentSessionId',
+  value: string
+): SQL {
+  // PostgreSQL rejects lone UTF-16 surrogates and NUL escapes when casting to jsonb; no stored
+  // manifest value can carry either, so such an id matches nothing instead of raising a DB error.
+  if (!value.isWellFormed() || value.includes('\0')) return sql`false`;
+  const probe = JSON.stringify([{ [field]: value }]);
+  return sql`${cloud_agent_worktrees.session_manifest} @> ${probe}::jsonb`;
 }
 
 /** One row an ownership delete removed, named by its session and workspace. */
@@ -134,10 +125,7 @@ export async function findHostedSessionBinding(
         eq(cloud_agent_worktrees.kilo_user_id, params.kiloUserId),
         isNull(cloud_agent_worktrees.deletion_started_at),
         isNull(cloud_agent_worktrees.deletion_completed_at),
-        sql`EXISTS (
-          SELECT 1 FROM jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS entry
-          WHERE entry->>'sessionId' = ${params.kiloSessionId}
-        )`
+        sessionManifestContainsSession('sessionId', params.kiloSessionId)
       )
     )
     .limit(1);
@@ -176,10 +164,7 @@ export async function findHostedShareIdentity(
         eq(cloud_agent_worktrees.kilo_user_id, params.kiloUserId),
         isNull(cloud_agent_worktrees.deletion_started_at),
         isNull(cloud_agent_worktrees.deletion_completed_at),
-        sql`EXISTS (
-          SELECT 1 FROM jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS entry
-          WHERE entry->>'sessionId' = ${params.kiloSessionId}
-        )`
+        sessionManifestContainsSession('sessionId', params.kiloSessionId)
       )
     )
     .limit(1);
@@ -234,10 +219,7 @@ export async function findHostedSessionRepository(
       and(
         eq(cloud_agent_worktrees.kilo_user_id, params.kiloUserId),
         isNull(cloud_agent_worktrees.deletion_started_at),
-        sql`EXISTS (
-          SELECT 1 FROM jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS entry
-          WHERE entry->>'cloudAgentSessionId' = ${params.cloudAgentSessionId}
-        )`
+        sessionManifestContainsSession('cloudAgentSessionId', params.cloudAgentSessionId)
       )
     )
     .limit(1);

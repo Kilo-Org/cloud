@@ -2,7 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { DECIDER_CASES, FRONTIER_CASES } from '../datasets/decider-cases';
 import { OfflineSweepSchema, type OfflineSweep } from './schema';
 import {
+  SWEEP_ERRORS,
+  caseSplitForId,
   containerTtftMs,
+  isGradedSweepResult,
   readSweepCompletion,
   requestDirectSweepCompletion,
   selectSweepCases,
@@ -23,6 +26,35 @@ const result: SweepResult = {
   ttftMs: 25,
 };
 const pair = { model: 'fixture/model', variant: null };
+
+describe('SWEEP_ERRORS', () => {
+  it('keeps serialized sweep error strings stable and grades only usage-affected answers', () => {
+    expect(SWEEP_ERRORS).toEqual({
+      budgetExhaustedBeforeRequest: 'Sweep budget exhausted before request',
+      usageMissing: 'usage_missing',
+      openRouterMissingAnswer: 'OpenRouter response is missing answer content',
+      openRouterTransportFailed: 'OpenRouter transport or body read failed',
+      containerMissingAnswer: 'Container response is missing answer content',
+      containerTransportFailed: 'Container transport or body read failed',
+      graderFailed: 'grader_failed',
+    });
+    for (const error of [
+      SWEEP_ERRORS.usageMissing,
+      SWEEP_ERRORS.openRouterMissingAnswer,
+      SWEEP_ERRORS.containerMissingAnswer,
+    ]) {
+      expect(isGradedSweepResult({ ...result, error })).toBe(true);
+    }
+    for (const error of [
+      SWEEP_ERRORS.budgetExhaustedBeforeRequest,
+      SWEEP_ERRORS.openRouterTransportFailed,
+      SWEEP_ERRORS.containerTransportFailed,
+      SWEEP_ERRORS.graderFailed,
+    ]) {
+      expect(isGradedSweepResult({ ...result, error })).toBe(false);
+    }
+  });
+});
 
 describe('summarizeSweep', () => {
   it.each([
@@ -157,6 +189,109 @@ describe('summarizeSweep', () => {
     });
     expect(legacy.pairs[0].results[0].score).toBeNull();
     expect(summarizeSweep(legacy.pairs)[0].cases).toBe(0);
+  });
+
+  it('derives result splits and summaries when parsing legacy artifacts', () => {
+    const parsed = OfflineSweepSchema.parse({
+      startedAt: '2026-01-01T00:00:00.000Z',
+      truncated: false,
+      costUsd: 0.03,
+      graderCostUsd: 0,
+      pairs: [
+        {
+          ...pair,
+          results: [
+            {
+              caseId: 'fixture-case',
+              rep: 0,
+              routeKey: result.routeKey,
+              score: 1,
+              costUsd: 0.02,
+              graderCostUsd: 0,
+              latencyMs: 100,
+              error: null,
+            },
+            {
+              caseId: 'usage-missing',
+              rep: 0,
+              routeKey: result.routeKey,
+              score: 0,
+              costUsd: 0.01,
+              graderCostUsd: 0,
+              latencyMs: 300,
+              error: null,
+            },
+          ],
+        },
+      ],
+    });
+    expect(parsed.pairs[0].results.map(row => row.split)).toEqual([
+      caseSplitForId('fixture-case'),
+      caseSplitForId('usage-missing'),
+    ]);
+    expect(parsed.summaries).toEqual(summarizeSweep(parsed.pairs));
+  });
+
+  it('overwrites stale stored splits and summaries from raw pairs on parse', () => {
+    const staleSummary = {
+      ...pair,
+      routeKey: result.routeKey,
+      split: 'train' as const,
+      accuracy: 0,
+      cases: 9,
+      avgCostUsd: null,
+      p50LatencyMs: null,
+    };
+    const parsed = OfflineSweepSchema.parse({
+      startedAt: '2026-01-01T00:00:00.000Z',
+      truncated: false,
+      costUsd: 0.02,
+      graderCostUsd: 0,
+      pairs: [
+        {
+          ...pair,
+          results: [
+            {
+              ...result,
+              caseId: 'fixture-case',
+              split: 'train',
+              score: 1,
+              costUsd: 0.02,
+              graderCostUsd: 0,
+              latencyMs: 100,
+              error: null,
+            },
+          ],
+        },
+      ],
+      summaries: [staleSummary],
+    });
+    expect(parsed.pairs[0].results[0].split).toBe('heldOut');
+    expect(parsed.summaries).toEqual(summarizeSweep(parsed.pairs));
+    expect(parsed.summaries[0]).toMatchObject({ split: 'heldOut', accuracy: 1, cases: 1 });
+  });
+
+  it('preserves stored summaries for legacy summary-only sweeps without raw results', () => {
+    const summaries = [
+      {
+        ...pair,
+        routeKey: result.routeKey,
+        split: 'heldOut' as const,
+        accuracy: 0.5,
+        cases: 2,
+        avgCostUsd: 0.01,
+        p50LatencyMs: 200,
+      },
+    ];
+    const parsed = OfflineSweepSchema.parse({
+      startedAt: '2026-01-01T00:00:00.000Z',
+      truncated: false,
+      costUsd: 0.02,
+      graderCostUsd: 0,
+      pairs: [],
+      summaries,
+    });
+    expect(parsed.summaries).toEqual(summaries);
   });
 
   it('takes TTFT medians only from graded rows with measured first tokens', () => {

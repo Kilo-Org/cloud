@@ -54,6 +54,9 @@ describe('GET /api/cron/cleanup-pr-watches', () => {
       cutoff: '2026-09-20T00:00:00.000Z',
       deletedActivityCount: 3,
       deletedWatchCount: 2,
+      batchesRun: 2,
+      hasMore: false,
+      timedOut: false,
     });
 
     const response = await GET(makeRequest({ authorization: 'Bearer cron-secret' }));
@@ -64,16 +67,87 @@ describe('GET /api/cron/cleanup-pr-watches', () => {
         cutoff: '2026-09-20T00:00:00.000Z',
         deletedActivityCount: 3,
         deletedWatchCount: 2,
+        batchesRun: 2,
+        hasMore: false,
+        timedOut: false,
         retentionDays: 30,
       })
     );
     expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith(
       expect.objectContaining({
+        outcome: 'succeeded',
         deleted_pr_watch_activity_count: 3,
         deleted_pr_watch_count: 2,
         retention_days: 30,
+        batches_run: 2,
+        has_more: false,
+        timed_out: false,
       })
     );
+  });
+
+  it('returns partial progress when a batch times out after deletions', async () => {
+    mockCleanupWatchPrData.mockResolvedValue({
+      cutoff: '2026-09-20T00:00:00.000Z',
+      deletedActivityCount: 4,
+      deletedWatchCount: 1,
+      batchesRun: 3,
+      hasMore: true,
+      timedOut: true,
+    });
+
+    const response = await GET(makeRequest({ authorization: 'Bearer cron-secret' }));
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual(
+      expect.objectContaining({
+        deletedActivityCount: 4,
+        deletedWatchCount: 1,
+        batchesRun: 3,
+        hasMore: true,
+        timedOut: true,
+        retentionDays: 30,
+      })
+    );
+    expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        outcome: 'succeeded',
+        deleted_pr_watch_activity_count: 4,
+        deleted_pr_watch_count: 1,
+        batches_run: 3,
+        has_more: true,
+        timed_out: true,
+      })
+    );
+  });
+
+  it('returns 500 and emits a failure when the run times out without deletions', async () => {
+    mockCleanupWatchPrData.mockResolvedValue({
+      cutoff: '2026-09-20T00:00:00.000Z',
+      deletedActivityCount: 0,
+      deletedWatchCount: 0,
+      batchesRun: 1,
+      hasMore: true,
+      timedOut: true,
+    });
+
+    const response = await GET(makeRequest({ authorization: 'Bearer cron-secret' }));
+
+    expect(response.status).toBe(500);
+    await expect(response.json()).resolves.toEqual(
+      expect.objectContaining({
+        deletedActivityCount: 0,
+        deletedWatchCount: 0,
+        batchesRun: 1,
+        hasMore: true,
+        timedOut: true,
+        retentionDays: 30,
+      })
+    );
+    expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith({
+      outcome: 'failed',
+      exception_name: 'Error',
+    });
   });
 
   it('reports cleanup failures without treating them as successful', async () => {

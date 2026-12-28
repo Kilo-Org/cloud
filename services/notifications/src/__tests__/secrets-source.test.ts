@@ -19,6 +19,7 @@ import { queue } from '../queue-consumer';
 import {
   readNotificationsSecret,
   secretsSource,
+  secretsSourceLabel,
   type NotificationsSecretName,
   type NotificationsSecretsEnv,
 } from '../secrets';
@@ -97,6 +98,41 @@ describe('secretsSource', () => {
       expect(secretsSource({ WORKER_ENV: workerEnv })).toBeUndefined();
     }
   );
+
+  it('fails closed for an unknown SECRETS_SOURCE in development', () => {
+    expect(secretsSource({ WORKER_ENV: 'development', SECRETS_SOURCE: 'legacy' })).toBeUndefined();
+    expect(secretsSourceLabel({ WORKER_ENV: 'development', SECRETS_SOURCE: 'legacy' })).toBe(
+      'invalid'
+    );
+  });
+
+  it('accepts valid SECRETS_SOURCE values in development', () => {
+    expect(secretsSource({ WORKER_ENV: 'development', SECRETS_SOURCE: 'secrets-store' })).toBe(
+      'secrets-store'
+    );
+    expect(secretsSource({ WORKER_ENV: 'development', SECRETS_SOURCE: 'sts' })).toBe('sts');
+  });
+
+  it('ignores SECRETS_SOURCE in production', () => {
+    expect(secretsSource({ WORKER_ENV: 'production', SECRETS_SOURCE: 'legacy' })).toBe('sts');
+    expect(secretsSourceLabel({ WORKER_ENV: 'production', SECRETS_SOURCE: 'secrets-store' })).toBe(
+      'sts'
+    );
+  });
+
+  it.each([
+    [undefined, 'sts'],
+    [undefined, 'secrets-store'],
+    ['staging', 'sts'],
+    ['', 'secrets-store'],
+  ] as const)('fails closed for WORKER_ENV %j with SECRETS_SOURCE %s', (workerEnv, selector) => {
+    expect(secretsSource({ WORKER_ENV: workerEnv, SECRETS_SOURCE: selector })).toBeUndefined();
+    expect(secretsSourceLabel({ WORKER_ENV: workerEnv, SECRETS_SOURCE: selector })).toBe('invalid');
+  });
+
+  it('labels a missing WORKER_ENV as invalid', () => {
+    expect(secretsSourceLabel({ WORKER_ENV: undefined })).toBe('invalid');
+  });
 });
 
 describe('readNotificationsSecret', () => {
@@ -391,6 +427,7 @@ describe('receipt queue secrets source', () => {
 
 describe('glanceable delivery secrets source', () => {
   const NOW_SECONDS = 1_790_000_000;
+  const LIVE_ACTIVITY_TOKEN = 'a1'.repeat(16);
 
   async function signingKey() {
     const pair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
@@ -454,7 +491,7 @@ describe('glanceable delivery secrets source', () => {
     // A Live Activity goes only to a target a registration read returned: one legacy row here.
     const rows = [
       {
-        token: 'activity-fixture',
+        token: LIVE_ACTIVITY_TOKEN,
         kind: 'ios_activity',
         id: 'row-fixture',
         updated_at: '2026-12-03T00:00:00.000Z',
@@ -468,7 +505,7 @@ describe('glanceable delivery secrets source', () => {
     await deps.listIosActivityTokens('user-fixture', null);
     read.mockRestore();
     await deps.sendIosLiveActivity(
-      [{ token: 'activity-fixture', event: 'update' }],
+      [{ token: LIVE_ACTIVITY_TOKEN, event: 'update' }],
       { status: 'happy' },
       undefined,
       NOW_SECONDS

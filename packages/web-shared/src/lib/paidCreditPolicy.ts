@@ -1,4 +1,5 @@
-export type PaidCreditTerms = 'legacy' | 'one_year' | 'apple_exempt';
+export const PAID_CREDIT_TERMS = ['legacy', 'one_year', 'apple_exempt'] as const;
+export type PaidCreditTerms = (typeof PAID_CREDIT_TERMS)[number];
 export type PaidCreditSource = 'stripe' | 'google_play' | 'apple' | 'pass' | 'admin' | 'settlement';
 export type PaidCreditGrant = {
   source: PaidCreditSource;

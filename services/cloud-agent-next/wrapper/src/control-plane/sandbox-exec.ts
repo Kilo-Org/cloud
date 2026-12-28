@@ -1,7 +1,29 @@
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import type { Readable } from 'node:stream';
+import { spawnGated } from '../control/gated-spawn.js';
+import {
+  acquireChildSubreaper,
+  isKernelThread,
+  processIdentity,
+  releaseChildSubreaper,
+  type ProcessIdentity,
+} from '../control/owned-processes.js';
+import {
+  closeExecCgroupLeaf,
+  execCgroupHasLiveMembers,
+  killExecCgroupLeaf,
+  releaseIntoCgroup,
+  removeExecCgroupLeaf,
+  signalExecCgroupMembers,
+  type ExecCgroupLeaf,
+  type SetupCgroup,
+  type SetupCgroupAdmission,
+} from '../control/setup-cgroup.js';
+import { isCredentialFreeProxy } from './proxy-url.js';
 import { separatesFromWrapper, type WorkloadIdentity } from './workload-identity.js';
 import { SANDBOX_PROCESS_INVENTORY_MAX } from '../../../src/shared/control-plane-protocol.js';
 import type {
@@ -11,9 +33,9 @@ import type {
   ControlPlaneSandboxProcessSignalFrame,
   ControlPlaneSandboxProcessStartFrame,
 } from '../../../src/shared/control-plane-protocol.js';
+import { BITBUCKET_TOKEN_ENV } from '../../../src/shared/bitbucket-review-target.js';
 import {
-  RESERVED_ENV_VARS,
-  RESERVED_ENV_VAR_PREFIXES,
+  isReservedProfileEnvVar,
   isStrippedGitConfigEnvVar,
 } from '../../../src/shared/runtime-environment.js';
 
@@ -29,13 +51,15 @@ export const SANDBOX_EXEC_KILL_GRACE_MS = 5_000;
 export const SANDBOX_EXEC_DETACHED_MAX_LIFETIME_MS = 24 * 60 * 60_000;
 /** Bound on draining the output streams after the child exits. */
 export const SANDBOX_EXEC_DRAIN_MS = 5_000;
+/** Completed processes kept for replay; a newer exit drops the oldest one. */
+export const SANDBOX_EXEC_MAX_RETAINED_EXITS = 256;
 
 const INHERITED_GIT_CREDENTIALS = new Set([
   'GH_TOKEN',
   'GITHUB_TOKEN',
   'GITLAB_TOKEN',
   'GITLAB_OAUTH_TOKEN',
-  'BITBUCKET_TOKEN',
+  BITBUCKET_TOKEN_ENV,
   'BITBUCKET_APP_PASSWORD',
 ]);
 
@@ -65,6 +89,8 @@ export type SandboxExecOptions = {
   workspaceRoot: string;
   /** The unprivileged identity every command runs under. Null refuses execution. */
   workload: WorkloadIdentity | null;
+  /** The cgroup leaf every command runs in; `unavailable` refuses execution. */
+  workloadCgroup?: () => SetupCgroupAdmission;
   /** HOME the workload processes see. Defaults to the identity's home. */
   home?: string;
   /** Test-only: allow the current uid as a workload stand-in. */
@@ -73,6 +99,7 @@ export type SandboxExecOptions = {
   initialCreditBytes?: number;
   perProcessRingBytes?: number;
   aggregateRingBytes?: number;
+  maxRetainedExits?: number;
   defaultTimeoutMs?: number;
   /**
    * Resolves a cwd to an already-pinned directory and a path the runtime can
@@ -86,9 +113,37 @@ type RingRecord = { seq: number; stream: 'stdout' | 'stderr'; data: string };
 
 type RingIndexEntry = { seq: number; offset: number; lineBytes: number; rawBytes: number };
 
+type SandboxChild = {
+  readonly pid: number;
+  readonly exited: Promise<number | null>;
+  readonly signalCode: NodeJS.Signals | null;
+  kill(signal: NodeJS.Signals): void;
+};
+
+type SandboxSpawn = {
+  child: SandboxChild;
+  stdout: ReadableStream<Uint8Array>;
+  stderr: ReadableStream<Uint8Array>;
+  rootIdentity: ProcessIdentity | null;
+  execLeaf: ExecCgroupLeaf | null;
+  execToken: string | null;
+  subreaperHeld: boolean;
+};
+
+type FallbackScan = {
+  entries: Map<number, ProcessIdentity>;
+  /** Only PIDs whose environment matched one of the scanned exec tokens. */
+  matchedTokens: Map<number, string[]>;
+  /** The exec tokens this scan searched for. */
+  tokens: ReadonlySet<string>;
+  ownGroup: number;
+  ownSession: number;
+  scannedAt: number;
+};
+
 type ProcessState = {
   processId: string;
-  child: ReturnType<typeof Bun.spawn>;
+  child: SandboxChild;
   ringPath: string;
   ringFd: number;
   ringBytes: number;
@@ -103,6 +158,15 @@ type ProcessState = {
   exit: SandboxProcessExit | null;
   timer: ReturnType<typeof setTimeout> | null;
   killTimer: ReturnType<typeof setTimeout> | null;
+  reaped: boolean;
+  rootIdentity: ProcessIdentity | null;
+  execLeaf: ExecCgroupLeaf | null;
+  execToken: string | null;
+  subreaperHeld: boolean;
+  teardownTask: Promise<void> | null;
+  teardownDone: boolean;
+  /** Forgets the completed process; it holds this state until it is cleared. */
+  forgetTimer: ReturnType<typeof setTimeout> | null;
   detached: boolean;
   pumps: Promise<void>[];
   outputAbort: AbortController;
@@ -146,24 +210,19 @@ export function networkEnvironment(inherited: NodeJS.ProcessEnv): {
     const value = inherited[key];
     if (value === undefined) continue;
     wrapper[key] = value;
-    const url = URL.parse(value);
-    if (
-      (url?.protocol === 'http:' || url?.protocol === 'https:') &&
-      url.hostname !== '' &&
-      url.username === '' &&
-      url.password === ''
-    ) {
-      workload[key] = value;
-    }
+    if (isCredentialFreeProxy(value)) workload[key] = value;
   }
   return { wrapper, workload };
 }
 
-/** True when one workload name is platform-owned and must never be passed through. */
+/**
+ * True when one workload name is platform-owned and must never be passed through.
+ * A name with `=` is too: the process would read `HOME=/x` as the variable `HOME`.
+ */
 export function isReservedWorkloadEnvVar(name: string): boolean {
   return (
-    (RESERVED_ENV_VARS as readonly string[]).includes(name) ||
-    RESERVED_ENV_VAR_PREFIXES.some(prefix => name.startsWith(prefix)) ||
+    name.includes('=') ||
+    isReservedProfileEnvVar(name) ||
     INHERITED_GIT_CREDENTIALS.has(name) ||
     isStrippedGitConfigEnvVar(name)
   );
@@ -212,6 +271,190 @@ function spawnRefusal(
   return { ok: false, code: 'unavailable', message: 'The process could not start' };
 }
 
+/** The gate shell would report a missing program as exit code 127; refuse it before the spawn. */
+function assertProgramExists(program: string, cwd: string, searchPath: string | undefined): void {
+  const found = program.includes('/')
+    ? fs.existsSync(path.resolve(cwd, program))
+    : Bun.which(program, { PATH: searchPath ?? '' }) !== null;
+  if (!found) throw Object.assign(new Error('Command not found'), { code: 'ENOENT' });
+}
+
+/**
+ * The command the gate shell runs, so that a placed process starts as an
+ * unmanaged one does. The gate is a socket on stdin: without caller input the
+ * command gets `/dev/null` instead, because tools such as `rg` read a socket.
+ * `dash` drops environment names that are not shell identifiers, so `env` sets
+ * those again.
+ */
+function placedCommand(argv: string[], env: Record<string, string>, hasStdin: boolean): string[] {
+  const program = argv[0] ?? '';
+  const assignments = Object.entries(env)
+    .filter(([name]) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && /^[^=]+$/.test(name))
+    .map(([name, value]) => `${name}=${value}`);
+  // `exec` and `env` would read such a name as an option or an assignment.
+  if (program.startsWith('-') || (assignments.length > 0 && program.includes('='))) {
+    throw new Error('The program name is not supported');
+  }
+  const command = assignments.length > 0 ? ['/usr/bin/env', '--', ...assignments, ...argv] : argv;
+  return hasStdin ? command : ['/bin/sh', '-c', 'exec "$@" </dev/null', 'kilo-exec', ...command];
+}
+
+function captureRootIdentity(pid: number): ProcessIdentity | null {
+  if (process.platform !== 'linux') return null;
+  try {
+    return processIdentity(pid, fs.readFileSync(`/proc/${pid}/stat`, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function scheduleFailedExecLeafCleanup(leaf: ExecCgroupLeaf): void {
+  const deadline = Date.now() + 1_000;
+  const step = (): void => {
+    killExecCgroupLeaf(leaf, 'SIGKILL');
+    if (removeExecCgroupLeaf(leaf)) return;
+    if (Date.now() >= deadline) {
+      closeExecCgroupLeaf(leaf);
+      return;
+    }
+    const timer = setTimeout(step, 20);
+    timer.unref?.();
+  };
+  step();
+}
+
+function liveProcessState(state: string): boolean {
+  return state !== 'Z' && state !== 'X' && state !== 'x';
+}
+
+const FALLBACK_SCAN_CONCURRENCY = 16;
+
+async function mapConcurrent<T>(
+  items: readonly T[],
+  run: (item: T) => Promise<void>
+): Promise<void> {
+  let next = 0;
+  const workers = Array.from(
+    { length: Math.min(FALLBACK_SCAN_CONCURRENCY, items.length) },
+    async () => {
+      for (;;) {
+        const index = next;
+        next += 1;
+        if (index >= items.length) return;
+        const item = items[index];
+        if (item === undefined) continue;
+        await run(item);
+      }
+    }
+  );
+  await Promise.all(workers);
+}
+
+const EXEC_TOKEN_ENV_PREFIX = Buffer.from('KILO_SANDBOX_EXEC_TOKEN=', 'utf8');
+
+async function readFallbackScan(tokens: ReadonlySet<string>): Promise<FallbackScan> {
+  let own: ProcessIdentity | undefined;
+  try {
+    own = processIdentity(process.pid, await fsp.readFile(`/proc/${process.pid}/stat`, 'utf8'));
+  } catch {
+    // The wrapper's own identity is unavailable; scans still run without exclusions.
+  }
+  const ownGroup = own?.group ?? -1;
+  const ownSession = own?.session ?? -1;
+  const empty = (): FallbackScan => ({
+    entries: new Map(),
+    matchedTokens: new Map(),
+    tokens,
+    ownGroup,
+    ownSession,
+    scannedAt: Date.now(),
+  });
+  let names: string[];
+  try {
+    names = await fsp.readdir('/proc');
+  } catch {
+    return empty();
+  }
+  const pids = names
+    .filter(name => /^\d+$/.test(name))
+    .map(Number)
+    .filter(pid => pid > 1);
+  const entries = new Map<number, ProcessIdentity>();
+  await mapConcurrent(pids, async pid => {
+    try {
+      entries.set(pid, processIdentity(pid, await fsp.readFile(`/proc/${pid}/stat`, 'utf8')));
+    } catch {
+      // Processes come and go while scanning.
+    }
+  });
+  const matchedTokens = new Map<number, string[]>();
+  if (tokens.size > 0) {
+    const maxTokenBytes = Math.max(
+      ...Array.from(tokens, token => Buffer.byteLength(token, 'utf8'))
+    );
+    const readablePids = [...entries.values()]
+      .filter(
+        identity =>
+          identity.pid !== process.pid &&
+          !isKernelThread(identity) &&
+          liveProcessState(identity.state) &&
+          identity.group !== ownGroup &&
+          identity.session !== ownSession
+      )
+      .map(identity => identity.pid);
+    await mapConcurrent(readablePids, async pid => {
+      try {
+        const environ = await fsp.readFile(`/proc/${pid}/environ`);
+        const matches = matchingEnvironTokens(environ, tokens, maxTokenBytes);
+        if (matches.length > 0) matchedTokens.set(pid, matches);
+      } catch {
+        // An unreadable environment never counts as a match.
+      }
+    });
+  }
+  return { entries, matchedTokens, tokens, ownGroup, ownSession, scannedAt: Date.now() };
+}
+
+function matchingEnvironTokens(
+  environ: Buffer,
+  tokens: ReadonlySet<string>,
+  maxTokenBytes: number
+): string[] {
+  const matches: string[] = [];
+  let start = 0;
+  for (let index = 0; index <= environ.length; index += 1) {
+    if (index !== environ.length && environ[index] !== 0) continue;
+    const entryLength = index - start;
+    if (entryLength > EXEC_TOKEN_ENV_PREFIX.length) {
+      if (
+        environ.subarray(start, start + EXEC_TOKEN_ENV_PREFIX.length).equals(EXEC_TOKEN_ENV_PREFIX)
+      ) {
+        const valueLength = entryLength - EXEC_TOKEN_ENV_PREFIX.length;
+        if (valueLength <= maxTokenBytes) {
+          const value = environ.toString('utf8', start + EXEC_TOKEN_ENV_PREFIX.length, index);
+          if (tokens.has(value) && !matches.includes(value)) matches.push(value);
+        }
+      }
+    }
+    start = index + 1;
+  }
+  return matches;
+}
+
+function webStream(readable: Readable): ReadableStream<Uint8Array> {
+  const chunks: AsyncIterator<Uint8Array> = readable[Symbol.asyncIterator]();
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const next = await chunks.next();
+      if (next.done) controller.close();
+      else controller.enqueue(next.value);
+    },
+    cancel() {
+      readable.destroy();
+    },
+  });
+}
+
 /**
  * Runs workspace commands as the wrapper's workload identity.
  *
@@ -225,6 +468,9 @@ export class SandboxExec {
   private readonly options: SandboxExecOptions;
   private ringRoot: string | null = null;
   private totalRingBytes = 0;
+  private fallbackSnapshot: FallbackScan | null = null;
+  private fallbackScanTask: { tokens: ReadonlySet<string>; promise: Promise<FallbackScan> } | null =
+    null;
 
   constructor(options: SandboxExecOptions) {
     this.options = options;
@@ -359,19 +605,9 @@ export class SandboxExec {
       this.options.log?.('sandbox_exec_ring_unavailable');
       return { ok: false, code: 'unavailable', message: 'The output ring is unavailable' };
     }
-    let child: ReturnType<typeof Bun.spawn>;
+    let spawned: SandboxSpawn;
     try {
-      child = Bun.spawn({
-        cmd: frame.argv,
-        cwd: resolved.cwd,
-        env: workloadEnvironment(frame.env, process.env, home),
-        stdin: frame.stdin === undefined ? 'ignore' : new Blob([frame.stdin]),
-        stdout: 'pipe',
-        stderr: 'pipe',
-        detached: true,
-        uid: identity.uid,
-        gid: identity.gid,
-      });
+      spawned = this.spawn(frame, resolved.cwd, home, identity);
     } catch (error) {
       fs.closeSync(ringFd);
       fs.rmSync(ringPath, { force: true });
@@ -382,7 +618,7 @@ export class SandboxExec {
     }
     const state: ProcessState = {
       processId: frame.processId,
-      child,
+      child: spawned.child,
       ringPath,
       ringFd,
       ringBytes: 0,
@@ -397,6 +633,14 @@ export class SandboxExec {
       exit: null,
       timer: null,
       killTimer: null,
+      reaped: false,
+      rootIdentity: spawned.rootIdentity,
+      execLeaf: spawned.execLeaf,
+      execToken: spawned.execToken,
+      subreaperHeld: spawned.subreaperHeld,
+      teardownTask: null,
+      teardownDone: false,
+      forgetTimer: null,
       detached: frame.detached === true,
       pumps: [],
       outputAbort: new AbortController(),
@@ -404,6 +648,11 @@ export class SandboxExec {
       outputGaps: [],
     };
     this.processes.set(frame.processId, state);
+    const onReaped = () => {
+      state.reaped = true;
+      this.clearTimers(state);
+    };
+    void state.child.exited.then(onReaped, onReaped);
     if (timeoutMs > 0) {
       state.timer = setTimeout(() => {
         state.exit = { exitCode: null, signal: 'SIGTERM', timedOut: true };
@@ -411,11 +660,129 @@ export class SandboxExec {
       }, timeoutMs);
     }
     state.pumps.push(
-      this.pump(state, 'stdout', child.stdout as ReadableStream<Uint8Array>),
-      this.pump(state, 'stderr', child.stderr as ReadableStream<Uint8Array>)
+      this.pump(state, 'stdout', spawned.stdout),
+      this.pump(state, 'stderr', spawned.stderr)
     );
     void this.awaitExit(state);
     return { ok: true, processId: frame.processId };
+  }
+
+  /**
+   * Starts the child inside the workload cgroup, so its memory counts against
+   * the workload cap and not the wrapper's reserve. A host without a workload
+   * cgroup starts it directly; a failed placement throws and nothing runs.
+   */
+  private spawn(
+    frame: ControlPlaneSandboxProcessStartFrame,
+    cwd: string,
+    home: string,
+    identity: WorkloadIdentity
+  ): SandboxSpawn {
+    const env = workloadEnvironment(frame.env, process.env, home);
+    const admission = this.options.workloadCgroup?.() ?? 'unmanaged';
+    if (admission === 'unavailable') throw new Error('The workload cgroup is unavailable');
+    let placementLeaf: SetupCgroup | null = null;
+    let execLeaf: ExecCgroupLeaf | null = null;
+    if (admission !== 'unmanaged') {
+      assertProgramExists(frame.argv[0] ?? '', cwd, env.PATH);
+      if (admission.createExecLeaf !== undefined) {
+        execLeaf = admission.createExecLeaf() ?? null;
+        if (execLeaf === null) throw new Error('The per-command cgroup is unavailable');
+        placementLeaf = execLeaf;
+      } else {
+        placementLeaf = admission;
+      }
+    }
+    let execToken: string | null = null;
+    if (execLeaf === null) {
+      execToken = crypto.randomUUID();
+      // Reserved by the KILO* prefix, so caller environment cannot displace it.
+      env.KILO_SANDBOX_EXEC_TOKEN = execToken;
+    }
+    const subreaperHeld =
+      execLeaf === null && process.platform === 'linux' ? acquireChildSubreaper() : false;
+    if (admission === 'unmanaged') {
+      try {
+        const child = Bun.spawn({
+          cmd: frame.argv,
+          cwd,
+          env,
+          stdin: frame.stdin === undefined ? 'ignore' : new Blob([frame.stdin]),
+          stdout: 'pipe',
+          stderr: 'pipe',
+          detached: true,
+          uid: identity.uid,
+          gid: identity.gid,
+        });
+        return {
+          child: {
+            pid: child.pid,
+            exited: child.exited,
+            get signalCode() {
+              return typeof child.signalCode === 'string' ? child.signalCode : null;
+            },
+            kill(signal) {
+              child.kill(signal);
+            },
+          },
+          stdout: child.stdout,
+          stderr: child.stderr,
+          rootIdentity: captureRootIdentity(child.pid),
+          execLeaf: null,
+          execToken,
+          subreaperHeld,
+        };
+      } catch (error) {
+        if (subreaperHeld) releaseChildSubreaper();
+        throw error;
+      }
+    }
+    if (placementLeaf === null) {
+      if (subreaperHeld) releaseChildSubreaper();
+      throw new Error('The workload cgroup is unavailable');
+    }
+    let child: ChildProcessWithoutNullStreams | undefined;
+    try {
+      const [command = '', ...args] = placedCommand(frame.argv, env, frame.stdin !== undefined);
+      child = spawnGated(command, args, {
+        cwd,
+        env,
+        stdio: 'pipe',
+        detached: true,
+        uid: identity.uid,
+        gid: identity.gid,
+      });
+      const spawnedChild = child;
+      const exited = Promise.withResolvers<number | null>();
+      spawnedChild.once('exit', code => exited.resolve(code));
+      spawnedChild.once('error', () => exited.resolve(null));
+      const { pid } = spawnedChild;
+      if (pid === undefined) throw new Error('The process has no pid');
+      const rootIdentity = captureRootIdentity(pid);
+      releaseIntoCgroup(placementLeaf, spawnedChild, frame.stdin);
+      return {
+        child: {
+          pid,
+          exited: exited.promise,
+          get signalCode() {
+            return spawnedChild.signalCode;
+          },
+          kill: signal => {
+            spawnedChild.kill(signal);
+          },
+        },
+        stdout: webStream(spawnedChild.stdout),
+        stderr: webStream(spawnedChild.stderr),
+        rootIdentity,
+        execLeaf,
+        execToken,
+        subreaperHeld,
+      };
+    } catch (error) {
+      if (execLeaf !== null) scheduleFailedExecLeafCleanup(execLeaf);
+      if (subreaperHeld) releaseChildSubreaper();
+      throw error;
+    }
   }
 
   private async pump(
@@ -585,15 +952,6 @@ export class SandboxExec {
     }
     if (keepStart === 0) return;
     const keep = index.slice(keepStart);
-    for (let droppedIndex = 0; droppedIndex < keepStart; droppedIndex += 1) {
-      const entry = index[droppedIndex];
-      if (entry === undefined) continue;
-      state.droppedBytes += entry.lineBytes;
-      const last = state.outputGaps.at(-1);
-      if (last !== undefined && entry.seq === last.toSeq + 1) last.toSeq = entry.seq;
-      else if (state.outputGaps.length < 16)
-        state.outputGaps.push({ fromSeq: entry.seq, toSeq: entry.seq, reason: 'ring_trim' });
-    }
     const oldBytes = state.ringBytes;
     const sourceOffset = keep[0]?.offset ?? oldBytes;
     const retainedBytes = oldBytes - sourceOffset;
@@ -602,9 +960,10 @@ export class SandboxExec {
       if (entry.seq < state.sentSeq) sentOffset += entry.lineBytes;
     }
     const temporary = `${state.ringPath}.tmp`;
-    const targetFd = fs.openSync(temporary, 'w+', 0o600);
+    let targetFd = -1;
     let sourceFd = -1;
     try {
+      targetFd = fs.openSync(temporary, 'w+', 0o600);
       if (retainedBytes > 0) {
         sourceFd = state.ringFd < 0 ? fs.openSync(state.ringPath, 'r') : state.ringFd;
         const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, retainedBytes));
@@ -620,15 +979,72 @@ export class SandboxExec {
           copied += count;
         }
       }
-    } finally {
       fs.closeSync(targetFd);
-      if (sourceFd >= 0 && state.ringFd < 0) fs.closeSync(sourceFd);
+      targetFd = -1;
+      if (sourceFd >= 0 && state.ringFd < 0) {
+        fs.closeSync(sourceFd);
+        sourceFd = -1;
+      }
+    } catch {
+      if (targetFd >= 0) {
+        try {
+          fs.closeSync(targetFd);
+        } catch {
+          // Best-effort cleanup of the failed copy.
+        }
+      }
+      if (sourceFd >= 0 && state.ringFd < 0) {
+        try {
+          fs.closeSync(sourceFd);
+        } catch {
+          // Best-effort cleanup of the failed copy.
+        }
+      }
+      try {
+        fs.unlinkSync(temporary);
+      } catch {
+        // The temporary ring was never created.
+      }
+      this.options.log?.('sandbox_exec_ring_trim_failed');
+      return;
     }
-    this.closeRing(state);
-    fs.renameSync(temporary, state.ringPath);
+    try {
+      this.closeRing(state);
+      fs.renameSync(temporary, state.ringPath);
+    } catch {
+      try {
+        fs.unlinkSync(temporary);
+      } catch {
+        // The temporary ring is already gone.
+      }
+      if (!state.exited && state.ringFd < 0) {
+        try {
+          state.ringFd = fs.openSync(state.ringPath, 'a+', 0o600);
+        } catch {
+          // Leave the descriptor closed; the next append reports the failure.
+        }
+      }
+      this.options.log?.('sandbox_exec_ring_trim_failed');
+      return;
+    }
     // A finished process keeps its descriptor closed; the ring path is enough
     // for a later replay or aggregate trim.
-    if (!state.exited) state.ringFd = fs.openSync(state.ringPath, 'a+', 0o600);
+    if (!state.exited) {
+      try {
+        state.ringFd = fs.openSync(state.ringPath, 'a+', 0o600);
+      } catch {
+        // The ring file was replaced; commit bookkeeping to match it.
+      }
+    }
+    for (let droppedIndex = 0; droppedIndex < keepStart; droppedIndex += 1) {
+      const entry = index[droppedIndex];
+      if (entry === undefined) continue;
+      state.droppedBytes += entry.lineBytes;
+      const last = state.outputGaps.at(-1);
+      if (last !== undefined && entry.seq === last.toSeq + 1) last.toSeq = entry.seq;
+      else if (state.outputGaps.length < 16)
+        state.outputGaps.push({ fromSeq: entry.seq, toSeq: entry.seq, reason: 'ring_trim' });
+    }
     for (const entry of keep) entry.offset -= sourceOffset;
     state.ringIndex = keep;
     state.ringBytes = retainedBytes;
@@ -771,28 +1187,292 @@ export class SandboxExec {
     return { ok: true };
   }
 
-  private terminate(state: ProcessState, signal: 'TERM' | 'KILL' | 'INT'): void {
-    this.signalGroup(
-      state,
-      signal === 'INT' ? 'SIGINT' : signal === 'KILL' ? 'SIGKILL' : 'SIGTERM'
-    );
-    if (signal === 'KILL' || state.killTimer !== null) return;
-    state.killTimer = setTimeout(
-      () => this.signalGroup(state, 'SIGKILL'),
-      SANDBOX_EXEC_KILL_GRACE_MS
-    );
+  private clearTimers(state: ProcessState): void {
+    if (state.timer !== null) clearTimeout(state.timer);
+    state.timer = null;
+    if (state.killTimer !== null) clearTimeout(state.killTimer);
+    state.killTimer = null;
   }
 
-  private signalGroup(state: ProcessState, signal: NodeJS.Signals): void {
-    try {
-      process.kill(-state.child.pid, signal);
-    } catch {
+  private terminate(state: ProcessState, signal: 'TERM' | 'KILL' | 'INT'): void {
+    const mapped = signal === 'INT' ? 'SIGINT' : signal === 'KILL' ? 'SIGKILL' : 'SIGTERM';
+    if (!state.reaped) this.signalProcessTree(state, mapped);
+    if (signal === 'KILL') {
+      this.clearTimers(state);
+      void this.ensureTeardown(state);
+      return;
+    }
+    if (state.reaped || state.killTimer !== null) return;
+    state.killTimer = setTimeout(() => {
+      state.killTimer = null;
+      if (state.reaped) return;
+      this.signalProcessTree(state, 'SIGKILL');
+      void this.ensureTeardown(state);
+    }, SANDBOX_EXEC_KILL_GRACE_MS);
+    state.killTimer.unref?.();
+  }
+
+  private signalProcessTree(state: ProcessState, signal: NodeJS.Signals): void {
+    this.signalRoot(state, signal);
+    if (state.execLeaf !== null) {
+      if (signal === 'SIGKILL') killExecCgroupLeaf(state.execLeaf, signal);
+      else signalExecCgroupMembers(state.execLeaf, signal);
+    } else if (!state.reaped) {
+      void this.signalFallbackDescendants(state, signal);
+    }
+  }
+
+  /**
+   * Signals the root only while it is unreaped and its recorded start time
+   * still matches; after reap the PID may belong to an unrelated process.
+   */
+  private signalRoot(state: ProcessState, signal: NodeJS.Signals): boolean {
+    if (state.reaped) return false;
+    const pid = state.child.pid;
+    if (process.platform === 'linux') {
+      if (state.rootIdentity === null) {
+        try {
+          state.child.kill(signal);
+          return true;
+        } catch {
+          return false;
+        }
+      }
       try {
-        state.child.kill(signal);
+        const fresh = processIdentity(pid, fs.readFileSync(`/proc/${pid}/stat`, 'utf8'));
+        if (
+          fresh.identity !== state.rootIdentity.identity ||
+          isKernelThread(fresh) ||
+          !liveProcessState(fresh.state)
+        ) {
+          return false;
+        }
+        if (fresh.group === pid) process.kill(-pid, signal);
+        else process.kill(pid, signal);
+        return true;
       } catch {
-        // The process has already exited.
+        return false;
       }
     }
+    try {
+      process.kill(-pid, signal);
+      return true;
+    } catch {
+      try {
+        if (state.reaped) return false;
+        state.child.kill(signal);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  }
+
+  private fallbackTokensFor(state: ProcessState): Set<string> {
+    const tokens = new Set<string>();
+    if (state.execToken !== null) tokens.add(state.execToken);
+    for (const process of this.processes.values()) {
+      if (!process.teardownDone && process.execToken !== null) tokens.add(process.execToken);
+    }
+    return tokens;
+  }
+
+  private hasActiveTeardown(): boolean {
+    for (const state of this.processes.values()) {
+      if (state.teardownTask !== null) return true;
+    }
+    return false;
+  }
+
+  private clearIdleFallbackSnapshot(): void {
+    if (this.fallbackScanTask !== null || this.hasActiveTeardown()) return;
+    this.fallbackSnapshot = null;
+  }
+
+  /**
+   * A fresh scan bypasses both the short-lived cache and any in-flight shared
+   * task, so teardown never decides descendants are gone from a stale snapshot.
+   */
+  private fallbackScan(tokens: ReadonlySet<string>, fresh: boolean): Promise<FallbackScan> {
+    const covers = (scanned: ReadonlySet<string>): boolean => {
+      for (const token of tokens) if (!scanned.has(token)) return false;
+      return true;
+    };
+    if (!fresh) {
+      const cached = this.fallbackSnapshot;
+      if (cached !== null && Date.now() - cached.scannedAt < 20 && covers(cached.tokens)) {
+        return Promise.resolve(cached);
+      }
+      const inFlight = this.fallbackScanTask;
+      if (inFlight !== null && covers(inFlight.tokens)) return inFlight.promise;
+    }
+    const scanTokens = new Set(tokens);
+    const promise: Promise<FallbackScan> = readFallbackScan(scanTokens)
+      .then(scan => {
+        if (this.hasActiveTeardown()) {
+          const current = this.fallbackSnapshot;
+          if (current === null || scan.scannedAt >= current.scannedAt) {
+            this.fallbackSnapshot = scan;
+          }
+        }
+        return scan;
+      })
+      .finally(() => {
+        if (this.fallbackScanTask?.promise === promise) this.fallbackScanTask = null;
+        this.clearIdleFallbackSnapshot();
+      });
+    if (!fresh) this.fallbackScanTask = { tokens: scanTokens, promise };
+    return promise;
+  }
+
+  private async signalFallbackDescendants(
+    state: ProcessState,
+    signal: NodeJS.Signals,
+    fresh = false
+  ): Promise<boolean> {
+    if (process.platform !== 'linux') return false;
+    if (state.execToken === null && state.rootIdentity === null) return false;
+    let scan: FallbackScan;
+    try {
+      scan = await this.fallbackScan(this.fallbackTokensFor(state), fresh);
+    } catch {
+      return false;
+    }
+    return this.signalFallbackDescendantsFromScan(state, signal, scan);
+  }
+
+  private signalFallbackDescendantsFromScan(
+    state: ProcessState,
+    signal: NodeJS.Signals,
+    scan: FallbackScan
+  ): boolean {
+    const token = state.execToken;
+    const excluded = new Set<number>([1, process.pid, state.child.pid]);
+    if (scan.ownGroup > 1) excluded.add(scan.ownGroup);
+    if (scan.ownSession > 1) excluded.add(scan.ownSession);
+    const targets = new Set<number>();
+    const knownPids = new Set<number>();
+    const knownGroups = new Set<number>();
+    const knownSessions = new Set<number>();
+    const seed = (identity: ProcessIdentity): void => {
+      if (excluded.has(identity.pid)) return;
+      targets.add(identity.pid);
+      knownPids.add(identity.pid);
+      if (identity.group > 1 && identity.group !== scan.ownGroup) knownGroups.add(identity.group);
+      const session = identity.session ?? 0;
+      if (session > 1 && session !== scan.ownSession) knownSessions.add(session);
+    };
+    if (token !== null) {
+      for (const identity of scan.entries.values()) {
+        if (
+          excluded.has(identity.pid) ||
+          isKernelThread(identity) ||
+          !liveProcessState(identity.state)
+        ) {
+          continue;
+        }
+        if (scan.matchedTokens.get(identity.pid)?.includes(token) === true) seed(identity);
+      }
+    }
+    const rootIdentity = state.rootIdentity;
+    if (rootIdentity !== null) {
+      const leader = scan.entries.get(rootIdentity.pid);
+      const rootReused = leader !== undefined && leader.identity !== rootIdentity.identity;
+      if (!rootReused) {
+        // The recorded root group and session remain valid while its PID is free or still the
+        // same process, so token-cleared descendants in that scope are still reachable after reap.
+        // Only a root that led its own group or session owns that scope; an inherited group or
+        // session can belong to unrelated processes and must not be seeded.
+        if (rootIdentity.pid > 1) knownPids.add(rootIdentity.pid);
+        if (
+          rootIdentity.group === rootIdentity.pid &&
+          rootIdentity.group > 1 &&
+          rootIdentity.group !== scan.ownGroup
+        ) {
+          knownGroups.add(rootIdentity.group);
+        }
+        const session = rootIdentity.session ?? 0;
+        if (session === rootIdentity.pid && session > 1 && session !== scan.ownSession) {
+          knownSessions.add(session);
+        }
+      }
+    }
+    let expanded = true;
+    while (expanded) {
+      expanded = false;
+      for (const identity of scan.entries.values()) {
+        if (targets.has(identity.pid) || excluded.has(identity.pid)) continue;
+        if (isKernelThread(identity) || !liveProcessState(identity.state)) continue;
+        const session = identity.session ?? 0;
+        if (
+          knownPids.has(identity.parent) ||
+          knownGroups.has(identity.group) ||
+          knownSessions.has(session)
+        ) {
+          seed(identity);
+          expanded = true;
+        }
+      }
+    }
+    let signaled = false;
+    for (const pid of targets) {
+      const entry = scan.entries.get(pid);
+      if (entry === undefined || excluded.has(pid)) continue;
+      try {
+        const fresh = processIdentity(pid, fs.readFileSync(`/proc/${pid}/stat`, 'utf8'));
+        if (
+          fresh.identity !== entry.identity ||
+          isKernelThread(fresh) ||
+          !liveProcessState(fresh.state)
+        ) {
+          continue;
+        }
+        process.kill(pid, signal);
+        signaled = true;
+      } catch {
+        // The descendant exited or changed identity before its signal.
+      }
+    }
+    return signaled;
+  }
+
+  private ensureTeardown(state: ProcessState): Promise<void> {
+    if (state.teardownTask !== null) return state.teardownTask;
+    if (state.teardownDone) return Promise.resolve();
+    const task = this.runTeardown(state)
+      .catch(() => undefined)
+      .finally(() => {
+        state.teardownDone = true;
+        state.teardownTask = null;
+        if (state.subreaperHeld) {
+          state.subreaperHeld = false;
+          releaseChildSubreaper();
+        }
+        this.clearIdleFallbackSnapshot();
+      });
+    state.teardownTask = task;
+    return task;
+  }
+
+  private async runTeardown(state: ProcessState): Promise<void> {
+    const deadline = Date.now() + 2_000;
+    for (;;) {
+      if (state.execLeaf !== null) {
+        if (!execCgroupHasLiveMembers(state.execLeaf)) {
+          if (removeExecCgroupLeaf(state.execLeaf)) break;
+        } else {
+          killExecCgroupLeaf(state.execLeaf, 'SIGKILL');
+        }
+      } else {
+        const found = await this.signalFallbackDescendants(state, 'SIGKILL', true);
+        if (!found) break;
+      }
+      if (Date.now() >= deadline) break;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    if (state.execLeaf !== null) removeExecCgroupLeaf(state.execLeaf);
+    // A leaf that could not be removed stays open: its descriptors resolve to the still-existing
+    // directory, and closing them would leave procsPath pointing at a reusable descriptor number.
   }
 
   private async awaitExit(state: ProcessState): Promise<void> {
@@ -802,8 +1482,13 @@ export class SandboxExec {
     } catch {
       exitCode = null;
     }
-    if (state.timer !== null) clearTimeout(state.timer);
-    state.timer = null;
+    if (!state.reaped) {
+      state.reaped = true;
+      this.clearTimers(state);
+    }
+    // Descendants begin teardown immediately, before output drain, so they
+    // cannot keep mutating the workspace or hold the pipes open.
+    const teardown = this.ensureTeardown(state);
     // The child's exit does not mean its pipes are drained: a large final write
     // can still be in flight. Drain with a bound, then flush what the current
     // credit allows before the terminal frame.
@@ -816,13 +1501,13 @@ export class SandboxExec {
       }),
     ]);
     if (drainTimer !== undefined) clearTimeout(drainTimer);
+    await teardown;
     state.exited = true;
-    if (state.killTimer !== null) clearTimeout(state.killTimer);
-    this.signalGroup(state, 'SIGKILL');
-    const signaled = state.child.signalCode ?? null;
+    this.clearIdleFallbackSnapshot();
+    const signaled = state.child.signalCode;
     const exit: SandboxProcessExit = state.exit ?? {
       exitCode,
-      signal: signaled === null ? null : typeof signaled === 'string' ? signaled : String(signaled),
+      signal: signaled,
       timedOut: false,
     };
     if (!drained) {
@@ -839,8 +1524,20 @@ export class SandboxExec {
     if (withheldBytes > 0) exit.withheldBytes = withheldBytes;
     this.options.sendExit(state.processId, exit);
     this.closeRing(state);
-    const cleanup = setTimeout(() => this.forget(state.processId), 5 * 60_000);
-    cleanup.unref?.();
+    if (this.processes.get(state.processId) !== state) return;
+    // Move the entry to the end, so completed entries stay in exit order.
+    this.processes.delete(state.processId);
+    this.processes.set(state.processId, state);
+    state.forgetTimer = setTimeout(() => this.forget(state.processId), 5 * 60_000);
+    state.forgetTimer.unref?.();
+    this.dropOldestExits();
+  }
+
+  private dropOldestExits(): void {
+    const exited = [...this.processes.values()].filter(state => state.exited);
+    const excess =
+      exited.length - (this.options.maxRetainedExits ?? SANDBOX_EXEC_MAX_RETAINED_EXITS);
+    for (const state of exited.slice(0, Math.max(0, excess))) this.forget(state.processId);
   }
 
   /** Ring bytes the peer never received because no credit covered them. */
@@ -895,8 +1592,11 @@ export class SandboxExec {
   forget(processId: string): void {
     const state = this.processes.get(processId);
     if (state === undefined || !state.exited) return;
+    if (state.forgetTimer !== null) clearTimeout(state.forgetTimer);
     this.processes.delete(processId);
     this.totalRingBytes -= state.ringBytes;
+    if (state.execLeaf !== null) closeExecCgroupLeaf(state.execLeaf);
+    this.clearIdleFallbackSnapshot();
     try {
       fs.unlinkSync(state.ringPath);
     } catch {
@@ -906,20 +1606,40 @@ export class SandboxExec {
 
   /** Terminates every process and removes the ring directory. */
   async abortAll(): Promise<void> {
-    for (const state of this.processes.values()) {
-      if (state.exited) continue;
-      this.terminate(state, 'KILL');
-    }
     const deadline = Date.now() + 2_000;
-    while (this.liveProcesses > 0 && Date.now() < deadline) {
+    for (const state of this.processes.values()) {
+      this.clearTimers(state);
+      if (state.reaped && !state.exited) state.outputAbort.abort();
+      if (!state.reaped) this.terminate(state, 'KILL');
+      else if (!state.teardownDone) void this.ensureTeardown(state);
+    }
+    while (Date.now() < deadline) {
+      for (const state of this.processes.values()) {
+        if (state.reaped && !state.exited) state.outputAbort.abort();
+        if (!state.reaped) this.signalProcessTree(state, 'SIGKILL');
+        if (!state.teardownDone) void this.ensureTeardown(state);
+      }
+      if (this.liveProcesses === 0 && this.teardownsSettled()) break;
       await new Promise(resolve => setTimeout(resolve, 25));
     }
-    for (const state of this.processes.values()) this.closeRing(state);
+    for (const state of this.processes.values()) {
+      if (state.forgetTimer !== null) clearTimeout(state.forgetTimer);
+      this.closeRing(state);
+      if (state.execLeaf !== null) closeExecCgroupLeaf(state.execLeaf);
+    }
     this.processes.clear();
     this.totalRingBytes = 0;
+    this.fallbackSnapshot = null;
     if (this.ringRoot !== null) {
       await fsp.rm(this.ringRoot, { recursive: true, force: true }).catch(() => undefined);
       this.ringRoot = null;
     }
+  }
+
+  private teardownsSettled(): boolean {
+    for (const state of this.processes.values()) {
+      if (!state.teardownDone) return false;
+    }
+    return true;
   }
 }

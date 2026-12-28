@@ -1,14 +1,7 @@
 'use client';
 
 import { useQuery } from '@tanstack/react-query';
-import {
-  getSandboxAllocation,
-  getSandboxAllocationProvider,
-  isSelectableSandboxAllocation,
-  type SelectableSandboxAllocation,
-  type SandboxSelectionCapabilities,
-} from '@kilocode/worker-utils/sandbox-allocation';
-import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
+import type { SelectableSandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
 import { Label } from '@/components/ui/label';
 import {
   Select,
@@ -19,19 +12,17 @@ import {
 } from '@/components/ui/select';
 import { useTRPC } from '@/lib/trpc/utils';
 import {
-  formatSandboxCapacity,
-  formatSandboxProviderName,
-} from '@/components/cloud-agent-next/sandbox-selection';
+  reviewComputeChoices,
+  savedReviewComputeChoice,
+  savedReviewComputeReason,
+  type ReviewComputeChoice,
+} from './review-compute-offers';
+
+export { reviewComputeChoices, savedReviewComputeReason };
+export type { ReviewComputeChoice };
 
 /** Select value that means "no choice": the dedicated Kilo review container. */
 export const DEFAULT_REVIEW_COMPUTE_VALUE = '__kilo_default__';
-
-export type ReviewComputeChoice = {
-  allocation: SelectableSandboxAllocation;
-  label: string;
-  /** Present when the offer exists but the owner cannot use it right now. */
-  unavailableReason?: string;
-};
 
 /** How the section sits among the rest of the form's settings. */
 export type ReviewComputeSectionVariant = 'card' | 'divider';
@@ -47,54 +38,6 @@ export type ReviewComputeSectionProps = {
   /** `card` is a self-contained box; `divider` separates stacked flat sections. */
   variant?: ReviewComputeSectionVariant;
 };
-
-/**
- * The allocations an organization can pick for code reviews: the customer's
- * own compute (BYOC) offered by Cloud Agent sandbox selection and runnable by a
- * provider that ships the code-review publishing tools. Kilo-hosted container
- * sizes are not review choices; "Kilo default" covers the dedicated review
- * container. Unavailable offers stay in the list so their reason shows.
- */
-export function reviewComputeChoices(
-  capabilities: SandboxSelectionCapabilities | undefined
-): ReviewComputeChoice[] {
-  if (!capabilities?.enabled) return [];
-  return capabilities.options.flatMap(option => {
-    const allocation = getSandboxAllocation(option.allocation);
-    // Reviews run on the dedicated Kilo review container or the customer's own
-    // BYOC compute. Kilo-hosted container sizes are not a review choice.
-    if (
-      allocation === undefined ||
-      !isSelectableSandboxAllocation(allocation) ||
-      getSandboxAllocationProvider(allocation) === 'cloudflare-containers' ||
-      !providerSupports(getSandboxAllocationProvider(allocation), 'scmCliTools')
-    ) {
-      return [];
-    }
-    const unavailableReason = option.unavailableReason ?? option.repositoryUnavailableReason;
-    return [
-      {
-        allocation,
-        label: `${formatSandboxProviderName(option.allocation.provider)} · ${formatSandboxCapacity(option.allocation)}`,
-        ...(unavailableReason === undefined ? {} : { unavailableReason }),
-      },
-    ];
-  });
-}
-
-/** Why a saved value is not a usable offer, when it is not. */
-export function savedReviewComputeReason(
-  capabilities: SandboxSelectionCapabilities | undefined,
-  savedAllocation: string
-): string | undefined {
-  if (capabilities === undefined) return undefined;
-  if (!capabilities.enabled) return 'Compute selection is not enabled for this organization';
-  const option = capabilities.options.find(
-    candidate => getSandboxAllocation(candidate.allocation) === savedAllocation
-  );
-  if (option === undefined) return 'This compute allocation is no longer offered';
-  return option.unavailableReason ?? option.repositoryUnavailableReason;
-}
 
 /**
  * The one Compute control for organization review settings. It renders nothing
@@ -221,17 +164,14 @@ export function CodeReviewComputeField({
   const capabilities = offers.data;
   const choices = reviewComputeChoices(capabilities);
 
-  if (savedAllocation !== null) {
-    const savedOption = capabilities.options.find(
-      candidate => getSandboxAllocation(candidate.allocation) === savedAllocation
+  if (savedAllocation !== null && !choices.some(choice => choice.allocation === savedAllocation)) {
+    choices.push(
+      savedReviewComputeChoice(
+        capabilities,
+        savedAllocation,
+        savedReviewComputeReason(capabilities, savedAllocation)
+      )
     );
-    if (savedOption === undefined) {
-      choices.push({
-        allocation: savedAllocation as SelectableSandboxAllocation,
-        label: savedAllocation,
-        unavailableReason: savedReviewComputeReason(capabilities, savedAllocation),
-      });
-    }
   }
 
   return (

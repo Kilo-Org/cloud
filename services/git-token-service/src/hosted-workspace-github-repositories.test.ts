@@ -57,6 +57,10 @@ function inventory(repositories: ReturnType<typeof repo>[], total_count = reposi
   return Response.json({ repositories, total_count });
 }
 
+async function flushMicrotasks() {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+}
+
 const githubFetch = vi.fn<typeof fetch>();
 
 function createEntrypoint() {
@@ -143,6 +147,224 @@ describe('hosted workspace GitHub repository RPCs', () => {
     expect(GitHubTokenService.prototype.getFreshTokenForRepositorySelection).not.toHaveBeenCalled();
   });
 
+  it('starts later-page listing and primary verification before either upstream call settles', async () => {
+    const pageToken = Promise.withResolvers<string>();
+    const primaryToken = Promise.withResolvers<string>();
+    const tokenStarts: string[] = [];
+    const pending: { url: URL; resolve: (response: Response) => void }[] = [];
+    let releaseDirect = false;
+    githubFetch.mockImplementation(input => {
+      if (releaseDirect) return Promise.resolve(inventory([primary]));
+      const url =
+        input instanceof URL ? input : new URL(typeof input === 'string' ? input : input.url);
+      return new Promise<Response>(resolve => pending.push({ url, resolve }));
+    });
+    const service = new HostedWorkspaceGitHubRepositories(
+      async () => installation,
+      {
+        getToken: async () => {
+          tokenStarts.push('page');
+          return pageToken.promise;
+        },
+        getFreshTokenForRepositorySelection: async (_installationId, _appType, selection) => {
+          if (!('repositoryNames' in selection)) throw new Error('unexpected repository selection');
+          tokenStarts.push('primary');
+          return primaryToken.promise;
+        },
+      },
+      { forInstallation: async () => null }
+    );
+
+    const request = service.list({ ...scope, page: 2 });
+    await flushMicrotasks();
+    const tokenStartsBeforeRelease = tokenStarts.length;
+    pageToken.resolve('installation-token');
+    primaryToken.resolve('primary-token');
+    await flushMicrotasks();
+    const fetchStartsBeforeRelease = pending.length;
+    if (pending.length === 2) {
+      for (const call of pending) {
+        call.resolve(
+          call.url.searchParams.get('page') === '2'
+            ? inventory([additional], 300)
+            : inventory([primary])
+        );
+      }
+      await expect(request).resolves.toEqual({
+        success: true,
+        repositories: [{ id: 202, fullName: 'Org/Tools', private: true }],
+        nextPage: 3,
+      });
+    } else {
+      releaseDirect = true;
+      for (const call of pending) call.resolve(inventory([additional], 10));
+      await request.catch(() => undefined);
+    }
+
+    expect(tokenStartsBeforeRelease).toBe(2);
+    expect(fetchStartsBeforeRelease).toBe(2);
+  });
+
+  it('starts primary and additional repository resolution before either upstream call settles', async () => {
+    const primaryToken = Promise.withResolvers<string>();
+    const additionalToken = Promise.withResolvers<string>();
+    const tokenStarts: string[] = [];
+    const pending: { init: RequestInit | undefined; resolve: (response: Response) => void }[] = [];
+    let releaseDirect = false;
+    githubFetch.mockImplementation((_input, init) => {
+      if (releaseDirect) return Promise.resolve(inventory([additional]));
+      return new Promise<Response>(resolve => pending.push({ init, resolve }));
+    });
+    const service = new HostedWorkspaceGitHubRepositories(
+      async () => installation,
+      {
+        getToken: async () => {
+          throw new Error('unexpected installation token');
+        },
+        getFreshTokenForRepositorySelection: async (_installationId, _appType, selection) => {
+          if ('repositoryNames' in selection) {
+            tokenStarts.push('primary');
+            return primaryToken.promise;
+          }
+          tokenStarts.push('additional');
+          return additionalToken.promise;
+        },
+      },
+      { forInstallation: async () => null }
+    );
+
+    const request = service.resolve({ ...scope, additionalRepositoryIds: [202] });
+    await flushMicrotasks();
+    const tokenStartsBeforeRelease = tokenStarts.length;
+    primaryToken.resolve('primary-token');
+    additionalToken.resolve('ids-token');
+    await flushMicrotasks();
+    const fetchStartsBeforeRelease = pending.length;
+    for (const call of pending) {
+      const headers = call.init?.headers as Record<string, string> | undefined;
+      call.resolve(
+        headers?.Authorization === 'Bearer primary-token'
+          ? inventory([primary])
+          : inventory([additional])
+      );
+    }
+    if (pending.length === 2) {
+      await expect(request).resolves.toEqual({
+        success: true,
+        primary: { id: 101, fullName: 'Org/Main' },
+        additional: [{ id: 202, fullName: 'Org/Tools' }],
+      });
+    } else {
+      releaseDirect = true;
+      await request.catch(() => undefined);
+    }
+
+    expect(tokenStartsBeforeRelease).toBe(2);
+    expect(fetchStartsBeforeRelease).toBe(2);
+  });
+
+  it('lists a later page without waiting for a pending primary verification', async () => {
+    const primaryToken = Promise.withResolvers<string>();
+    const service = new HostedWorkspaceGitHubRepositories(
+      async () => installation,
+      {
+        getToken: async () => 'installation-token',
+        getFreshTokenForRepositorySelection: async () => primaryToken.promise,
+      },
+      { forInstallation: async () => null }
+    );
+    githubFetch.mockImplementation(async input => {
+      const url =
+        input instanceof URL ? input : new URL(typeof input === 'string' ? input : input.url);
+      if (url.searchParams.get('page') === '2') return inventory([primary], 201);
+      return inventory([primary]);
+    });
+
+    await expect(service.list({ ...scope, page: 2 })).resolves.toEqual({
+      success: true,
+      repositories: [],
+      nextPage: 3,
+    });
+    primaryToken.resolve('primary-token');
+    await flushMicrotasks();
+  });
+
+  it('fails a later page without waiting for a pending primary verification', async () => {
+    const primaryToken = Promise.withResolvers<string>();
+    const service = new HostedWorkspaceGitHubRepositories(
+      async () => installation,
+      {
+        getToken: async () => 'installation-token',
+        getFreshTokenForRepositorySelection: async () => primaryToken.promise,
+      },
+      { forInstallation: async () => null }
+    );
+    githubFetch.mockImplementation(async input => {
+      const url =
+        input instanceof URL ? input : new URL(typeof input === 'string' ? input : input.url);
+      if (url.searchParams.get('page') === '2') throw new Error('page failed');
+      return inventory([primary]);
+    });
+
+    await expect(service.list({ ...scope, page: 2 })).resolves.toEqual({
+      success: false,
+      reason: 'temporarily_unavailable',
+    });
+    primaryToken.resolve('primary-token');
+    await flushMicrotasks();
+  });
+
+  it('rejects an unavailable primary without waiting for a pending additional lookup', async () => {
+    const additionalToken = Promise.withResolvers<string>();
+    const service = new HostedWorkspaceGitHubRepositories(
+      async () => installation,
+      {
+        getToken: async () => {
+          throw new Error('unexpected installation token');
+        },
+        getFreshTokenForRepositorySelection: async (_installationId, _appType, selection) =>
+          'repositoryNames' in selection ? 'primary-token' : additionalToken.promise,
+      },
+      { forInstallation: async () => null }
+    );
+    githubFetch
+      .mockResolvedValueOnce(inventory([repo(101, 'Org/Main', { archived: true })]))
+      .mockResolvedValueOnce(inventory([additional]));
+
+    await expect(service.resolve({ ...scope, additionalRepositoryIds: [202] })).resolves.toEqual({
+      success: false,
+      reason: 'repository_unavailable',
+    });
+    additionalToken.resolve('ids-token');
+    await flushMicrotasks();
+  });
+
+  it('resolves the primary as its own additional ID without waiting for a pending lookup', async () => {
+    const additionalToken = Promise.withResolvers<string>();
+    const service = new HostedWorkspaceGitHubRepositories(
+      async () => installation,
+      {
+        getToken: async () => {
+          throw new Error('unexpected installation token');
+        },
+        getFreshTokenForRepositorySelection: async (_installationId, _appType, selection) =>
+          'repositoryNames' in selection ? 'primary-token' : additionalToken.promise,
+      },
+      { forInstallation: async () => null }
+    );
+    githubFetch
+      .mockResolvedValueOnce(inventory([primary]))
+      .mockResolvedValueOnce(inventory([primary]));
+
+    await expect(service.resolve({ ...scope, additionalRepositoryIds: [101] })).resolves.toEqual({
+      success: true,
+      primary: { id: 101, fullName: 'Org/Main' },
+      additional: [{ id: 101, fullName: 'Org/Main' }],
+    });
+    additionalToken.resolve('ids-token');
+    await flushMicrotasks();
+  });
+
   it('proves the primary is installed even on a later page with no eligible choices', async () => {
     githubFetch.mockResolvedValueOnce(
       inventory([repo(204, 'Org/Frozen', { archived: true })], 201)
@@ -219,9 +441,10 @@ describe('hosted workspace GitHub repository RPCs', () => {
   });
 
   it.each([{ archived: true }, { disabled: true }])(
-    'rejects an unavailable primary before verifying additional IDs (%j)',
+    'runs additional verification concurrently but ignores its result when the primary is unavailable (%j)',
     async flags => {
       githubFetch.mockResolvedValueOnce(inventory([repo(101, 'Org/Main', flags)]));
+      githubFetch.mockResolvedValueOnce(inventory([additional]));
       await expect(
         createEntrypoint().resolveHostedWorkspaceGitHubRepositories({
           ...scope,
@@ -233,7 +456,7 @@ describe('hosted workspace GitHub repository RPCs', () => {
       });
       expect(
         GitHubTokenService.prototype.getFreshTokenForRepositorySelection
-      ).toHaveBeenCalledTimes(1);
+      ).toHaveBeenCalledTimes(2);
     }
   );
 
@@ -390,7 +613,7 @@ describe('hosted workspace GitHub repository RPCs', () => {
       2,
       '123',
       'lite',
-      { repositoryIds: [303, 202] },
+      { repositoryIds: [303, 101, 202] },
       expect.any(AbortSignal)
     );
   });

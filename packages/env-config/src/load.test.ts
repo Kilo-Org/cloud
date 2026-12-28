@@ -513,4 +513,94 @@ vars:
       /must not contain non-finite JSON numbers or -0/
     );
   });
+
+  it('enforces GitHub variable name and quota limits at load time using the shared provider limits', () => {
+    const maxName = `A${'B'.repeat(99)}`;
+    const overLongName = `A${'B'.repeat(100)}`;
+
+    const maxNameDir = createTempDir({
+      'env.yaml': `
+targets:
+  github:repo:
+    kind: github-repo
+    repository: Kilo-Org/cloud
+vars:
+  ${maxName}:
+    description: Boundary-length GitHub variable name.
+    production: "1"
+    targets: [github:repo]
+`,
+    });
+    const maxNameManifest = loadManifest(path.join(maxNameDir, 'env.yaml'));
+    expect(maxNameManifest.targets.get('github:repo')?.production.has(maxName)).toBe(true);
+
+    for (const targetYaml of [
+      '  github:repo:\n    kind: github-repo\n    repository: Kilo-Org/cloud',
+      '  github:env:\n    kind: github-env\n    repository: Kilo-Org/cloud\n    environment: production',
+    ]) {
+      const overLongDir = createTempDir({
+        'env.yaml': `
+targets:
+${targetYaml}
+vars:
+  ${overLongName}:
+    description: Over-long GitHub variable name.
+    production: "1"
+    targets: [${targetYaml.includes('github-repo') ? 'github:repo' : 'github:env'}]
+`,
+      });
+      expect(() => loadManifest(path.join(overLongDir, 'env.yaml'))).toThrow(
+        /Invalid GitHub Actions variable name/
+      );
+    }
+
+    const workerLongNameDir = createTempDir({
+      'env.yaml': `
+targets:
+  worker:pages:
+    kind: worker
+    wranglerPath: services/pages/wrangler.jsonc
+vars:
+  ${overLongName}:
+    description: Long key on non-GitHub target remains valid.
+    production: "1"
+    targets: [worker:pages]
+`,
+    });
+    const workerLongNameManifest = loadManifest(path.join(workerLongNameDir, 'env.yaml'));
+    expect(workerLongNameManifest.targets.get('worker:pages')?.production.has(overLongName)).toBe(
+      true
+    );
+
+    const makeQuotaManifest = (count: number, kind: 'github-env' | 'github-repo'): string => {
+      const targetYaml =
+        kind === 'github-env'
+          ? '  github:target:\n    kind: github-env\n    repository: Kilo-Org/cloud\n    environment: production'
+          : '  github:target:\n    kind: github-repo\n    repository: Kilo-Org/cloud';
+      const vars = Array.from(
+        { length: count },
+        (_, i) =>
+          `  QUOTA_V_${String(i)}:\n    description: Quota var ${String(i)}.\n    production: "1"\n    targets: [github:target]`
+      ).join('\n');
+      return `targets:\n${targetYaml}\nvars:\n${vars}\n`;
+    };
+
+    const envAtLimitDir = createTempDir({ 'env.yaml': makeQuotaManifest(100, 'github-env') });
+    const envAtLimit = loadManifest(path.join(envAtLimitDir, 'env.yaml'));
+    expect(envAtLimit.targets.get('github:target')?.production.size).toBe(100);
+
+    const envOverLimitDir = createTempDir({ 'env.yaml': makeQuotaManifest(101, 'github-env') });
+    expect(() => loadManifest(path.join(envOverLimitDir, 'env.yaml'))).toThrow(
+      /100-variable quota/
+    );
+
+    const repoAtLimitDir = createTempDir({ 'env.yaml': makeQuotaManifest(500, 'github-repo') });
+    const repoAtLimit = loadManifest(path.join(repoAtLimitDir, 'env.yaml'));
+    expect(repoAtLimit.targets.get('github:target')?.production.size).toBe(500);
+
+    const repoOverLimitDir = createTempDir({ 'env.yaml': makeQuotaManifest(501, 'github-repo') });
+    expect(() => loadManifest(path.join(repoOverLimitDir, 'env.yaml'))).toThrow(
+      /500-variable quota/
+    );
+  });
 });

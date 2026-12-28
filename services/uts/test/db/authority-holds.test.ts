@@ -5,6 +5,7 @@ import {
   type AuthorityHoldPrepare,
   type AuthorityHoldReference,
   AuthorityHoldRefusalSchema,
+  orgMembershipRevocationKey,
 } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
@@ -315,7 +316,7 @@ it('answers every refusal in the strict contract shape Web parses, intent id lef
   expect(unknown).toEqual({ outcome: 'refused', error: 'intent_unknown' });
   expect(await act('abort', ref)).toMatchObject({ outcome: 'aborted' });
 
-  // A store that needs a fresh Web heartbeat and finds none refuses a new intent as stale.
+  // A store that needs a fresh Web heartbeat and sees only an expired row refuses a new intent.
   const fresh = identityStoreSubjects(
     new IdentityStore(await db.connect('uts_app_a')),
     undefined,
@@ -323,7 +324,11 @@ it('answers every refusal in the strict contract shape Web parses, intent id lef
     true,
     { sso: authorityFixture.sso }
   );
-  await owner.query('DELETE FROM uts.web_authority_readiness');
+  await owner.query(
+    `INSERT INTO uts.web_authority_readiness (environment, fresh_until)
+     VALUES ('development', '-infinity')
+     ON CONFLICT (environment) DO UPDATE SET fresh_until = '-infinity'`
+  );
   const stale = await fresh.authorityHold({
     ...caller,
     action: 'prepare',
@@ -514,7 +519,13 @@ it('settles a held membership removal and replays it after the hold commits', as
   });
   expect(await deliver(removal.body)).toEqual({
     outcome: 'applied',
-    feedEntries: [expect.objectContaining({ kind: 'pat', id: orgPat.id })],
+    feedEntries: [
+      expect.objectContaining({ kind: 'pat', id: orgPat.id }),
+      expect.objectContaining({
+        kind: 'subject',
+        id: await orgMembershipRevocationKey(subject, orgId),
+      }),
+    ],
   });
   expect(await act('status', ref)).toMatchObject({ outcome: 'prepared', applied_count: 1 });
   // The account stays held until the hold commits.

@@ -31,9 +31,19 @@ import {
   ISOLATED_CONTAINER_WORKSPACE_PATH,
 } from '../shared/environment-workspace.js';
 import { isRetiredSandboxAllocation } from '../sandbox-selection.js';
-import type { V1Provider, V1ResolvedPlacement, V1Size } from './admission.js';
-import { PROVIDER_SIZES } from './admission.js';
+import {
+  internalProviderOf,
+  placementOfAllocation,
+  type V1Provider,
+  type V1Size,
+} from '../sandbox-v1-catalog.js';
+import type { V1ResolvedPlacement } from './admission.js';
 import { conflict, forbidden, invalid, unavailable } from './errors.js';
+import {
+  aadBoundGcpKmsEnvelopeSchema,
+  GcpKmsIntegrityError,
+  GcpKmsRejectedError,
+} from '@kilocode/encryption';
 import type { Env } from '../types.js';
 import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
 import { getWorktreeWorkspacePath } from '../workspace.js';
@@ -72,6 +82,7 @@ export type SandboxLayerDeps = {
    * branch). The token never leaves the Worker: the Sandbox DO issues the clone's placeholder.
    */
   resolveGitCredential(repository: SandboxRepositoryRequest): Promise<SandboxGitCredential>;
+  repositoryAlreadyAuthorized?: true;
   resolveDefaultBranch(
     repository: SandboxRepositoryRequest,
     credential: SandboxGitCredential
@@ -175,11 +186,8 @@ function placementOfSavedAllocation(
 ): { provider: V1Provider; size: V1Size } | undefined {
   const allocation = sandboxAllocationSchema.safeParse(saved);
   if (allocation.success && isRetiredSandboxAllocation(allocation.data)) return undefined;
-  for (const provider of Object.keys(PROVIDER_SIZES) as V1Provider[]) {
-    for (const [size, allocation] of Object.entries(PROVIDER_SIZES[provider])) {
-      if (allocation === saved) return { provider, size: size as V1Size };
-    }
-  }
+  const placement = placementOfAllocation(saved);
+  if (placement !== null) return placement;
   throw invalid(
     'unsupported_environment_allocation',
     'The environment uses a sandbox allocation this API cannot request; specify provider and size'
@@ -298,8 +306,12 @@ async function resolveRepositories(
       cloneUrl: source.cloneUrl,
       ...(source.branch === undefined ? {} : { branch: source.branch }),
     };
-    const resolvedCredential = await deps.resolveGitCredential(request);
-    const branch = source.branch ?? (await deps.resolveDefaultBranch(request, resolvedCredential));
+    const branch =
+      deps.repositoryAlreadyAuthorized && source.branch !== undefined
+        ? source.branch
+        : await deps
+            .resolveGitCredential(request)
+            .then(credential => source.branch ?? deps.resolveDefaultBranch(request, credential));
     resolved.push({
       platform,
       fullName: source.fullName,
@@ -338,10 +350,23 @@ async function resolveProfile(
     throw error;
   }
   const encrypted = merged.encryptedSecrets ?? {};
+  for (const envelope of Object.values(encrypted)) {
+    if ('scheme' in envelope && !aadBoundGcpKmsEnvelopeSchema.safeParse(envelope).success) {
+      throw conflict('secrets_unreadable', 'The stored secrets cannot be read. Save them again.');
+    }
+  }
   let secrets: Record<string, string>;
   try {
     secrets = Object.keys(encrypted).length === 0 ? {} : await deps.decryptSecrets(encrypted);
-  } catch {
+  } catch (error) {
+    // Only proven stored-envelope/AAD authentication failures are permanent 409s; upstream
+    // Cloud KMS response format/CRC/redirect/404/408 failures stay retryable 503s.
+    if (
+      (error instanceof GcpKmsRejectedError && error.status === 400) ||
+      (error instanceof GcpKmsIntegrityError && error.reason === 'envelope_auth')
+    ) {
+      throw conflict('secrets_unreadable', 'The stored secrets cannot be read. Save them again.');
+    }
     throw unavailable(
       'environment_secrets_unavailable',
       'The environment secrets are unavailable',
@@ -543,7 +568,7 @@ export async function resolveSandboxLayers(
   // The provider stores the final merged secrets: a profile may add a secret or
   // override the environment's representation. Validate before any registration.
   const secretError = networkSecretProviderError(
-    placement.provider === 'kilo-managed' ? 'cloudflare-containers' : 'aws-ec2',
+    internalProviderOf(placement.provider),
     profile?.networkSecrets
   );
   if (secretError !== null) throw invalid('invalid_network_secrets', secretError);

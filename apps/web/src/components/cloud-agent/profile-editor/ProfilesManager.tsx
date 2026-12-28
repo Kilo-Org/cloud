@@ -10,12 +10,12 @@ import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 import { useCloudAgentSettings } from '@/hooks/useCloudAgentSettings';
 import {
-  useProfiles,
-  useCombinedProfiles,
+  useProfileMetadata,
+  useCombinedProfileMetadata,
   useProfileMutations,
   useCombinedProfileMutations,
   type ProfileOwnerType,
-  type ProfileSummaryWithOwner,
+  type ProfileMetadataWithOwner,
 } from '@/hooks/useCloudAgentProfiles';
 import { ProfileDetailPane } from './ProfileDetailPane';
 import { TRPCClientError } from '@trpc/client';
@@ -51,11 +51,11 @@ export function ProfilesManager({
       : permissionsQuery.data?.canManage === false
         ? 'Only organization owners and admins can create organization profiles.'
         : 'Checking organization permissions...';
-  const combinedQuery = useCombinedProfiles({
+  const combinedQuery = useCombinedProfileMetadata({
     organizationId: organizationId ?? '',
     enabled: !!organizationId,
   });
-  const regularQuery = useProfiles({
+  const regularQuery = useProfileMetadata({
     organizationId: undefined,
     enabled: !organizationId,
   });
@@ -91,7 +91,7 @@ export function ProfilesManager({
     }
   }, [firstProfileId, selectedId, isCreating]);
 
-  const handleDelete = async (profile: ProfileSummaryWithOwner) => {
+  const handleDelete = async (profile: ProfileMetadataWithOwner) => {
     setDeletingId(profile.id);
     try {
       await mutations.deleteProfile.mutateAsync({
@@ -141,7 +141,7 @@ export function ProfilesManager({
     }
   };
 
-  const isEffectiveDefault = (profile: ProfileSummaryWithOwner) =>
+  const isEffectiveDefault = (profile: ProfileMetadataWithOwner) =>
     organizationId ? profile.id === effectiveDefaultId : profile.isDefault;
 
   return (
@@ -268,7 +268,7 @@ export function ProfilesManager({
 // -------------------------------------------------------------------
 
 type ProfileListItemProps = {
-  profile: ProfileSummaryWithOwner;
+  profile: ProfileMetadataWithOwner;
   isSelected: boolean;
   isEffectiveDefault: boolean;
   onSelect: () => void;

@@ -2,6 +2,7 @@ import { type Href } from 'expo-router';
 
 import { getAgentSessionPath } from '@/components/agents/session-detail-routes';
 import { type AgentSessionPushRouterLike } from '@/components/agents/session-router-like';
+import { insideBurstWindow } from '@/lib/hooks/burst-window';
 
 /**
  * Guard window for agent navigation. Two taps inside this window would push
@@ -26,7 +27,7 @@ export type AgentSessionNavGuardState = {
  * staging entries) need this same lockstep rule.
  */
 export function claimAgentPush(state: AgentSessionNavGuardState, now: number): boolean {
-  if (now - state.lastPushAt < AGENT_SESSION_NAV_GUARD_MS) {
+  if (insideBurstWindow(state.lastPushAt, now, AGENT_SESSION_NAV_GUARD_MS)) {
     return false;
   }
   state.lastPushAt = now;

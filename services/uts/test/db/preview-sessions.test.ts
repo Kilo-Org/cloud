@@ -171,8 +171,41 @@ it('inspects without consuming and issues only once', async () => {
   expect(await read(binding.host)).toBeNull();
 });
 
+it('rejects a parent session whose account was revoked after the session handle was issued', async () => {
+  const { userId, browserId, ticket: revokedTicket, resource: revokedResource } = await entry();
+  const store = new IdentityStore(app);
+  expect(
+    await store.drizzle(db => inspectPreviewEntry(db, revokedTicket, revokedResource, null))
+  ).toEqual({
+    userId,
+  });
+  await owner.query(
+    'UPDATE uts.accounts SET revoked_before = (SELECT handle_issued_at FROM uts.browser_sessions WHERE id = $1) WHERE id = $2',
+    [browserId, userId]
+  );
+  expect(
+    await store.drizzle(db => inspectPreviewEntry(db, revokedTicket, revokedResource, null))
+  ).toBeNull();
+
+  const {
+    userId: retainedUserId,
+    browserId: retainedBrowserId,
+    ticket: retainedTicket,
+    resource: retainedResource,
+  } = await entry();
+  await owner.query(
+    `UPDATE uts.accounts
+     SET revoked_before = (SELECT handle_issued_at - interval '1 second' FROM uts.browser_sessions WHERE id = $1)
+     WHERE id = $2`,
+    [retainedBrowserId, retainedUserId]
+  );
+  expect(
+    await store.drizzle(db => inspectPreviewEntry(db, retainedTicket, retainedResource, null))
+  ).toEqual({ userId: retainedUserId });
+});
+
 it('redeems the ticket once and bounds the deadline at the parent session and one hour', async () => {
-  const { ticket, binding, browserId } = await entry();
+  const { userId, ticket, binding, browserId } = await entry();
   await owner.query(
     `UPDATE uts.browser_sessions
      SET expires_at = now() + interval '2 hours', idle_expires_at = now() + interval '2 hours'
@@ -191,4 +224,22 @@ it('redeems the ticket once and bounds the deadline at the parent session and on
       issuePreviewSession(tx, 'development', ticket, randomHash(), binding, null)
     )
   ).toBeNull();
+  const { rows: audits } = await owner.query<{ event_type: string }>(
+    `SELECT event_type FROM uts.audit_events
+     WHERE account_id = $1
+       AND event_type IN ('ai.kilo.uts.ticket.redeemed', 'ai.kilo.uts.preview_session.issued')
+     ORDER BY id`,
+    [userId]
+  );
+  expect(audits.map(row => row.event_type)).toEqual([
+    'ai.kilo.uts.ticket.redeemed',
+    'ai.kilo.uts.preview_session.issued',
+  ]);
+  const {
+    rows: [consumed],
+  } = await owner.query<{ status: string }>(
+    'SELECT status FROM uts.tickets WHERE ticket_hash = $1',
+    [ticket]
+  );
+  expect(consumed.status).toBe('consumed');
 });

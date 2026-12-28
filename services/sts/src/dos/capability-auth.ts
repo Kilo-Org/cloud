@@ -1,4 +1,10 @@
 import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
+import {
+  UTS_RPC_AUTH_BUCKET_MS,
+  UTS_RPC_AUTH_BUCKET_OFFSETS,
+  UTS_RPC_AUTH_V2_PROOF_REGEX,
+  utsRpcAuthBucket,
+} from '@kilocode/uts-contracts';
 import { base64urlToBytes, bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { z } from 'zod';
 
@@ -9,10 +15,11 @@ import { z } from 'zod';
  * `script_name: "sts"`, bypassing every HTTP/broker identity check. Each STS-internal RPC
  * call therefore carries a short-lived HMAC token keyed by STS's own Worker secret
  * `STS_DO_CAPABILITY_KEY` (a plain Worker secret, never stored in an Infisical bundle, so no
- * workload can read it): `base64url(HMAC-SHA256(key, "sts-do-v1\n<Class>\n<method>\n` +
- * `<objectName>\n<floor(nowMs/30000)>"))`. The token binds the object class, the method and
- * the object's own name, so a token minted for one object or method never verifies for
- * another, and it lives at most three 30-second buckets.
+ * workload can read it): `base64url(HMAC-SHA384(key, "sts-do-v2\n<Class>\n<method>\n` +
+ * `<objectName>\n<floor(nowMs/30000)>"))` prefixed with `v2.`.
+ * The token binds the object class, the method and the object's own name, so a token minted
+ * for one object or method never verifies for another, and it lives at most three 30-second
+ * buckets.
  *
  * A secret write ships a new Worker version, but callers and object instances can run
  * different versions for minutes, so a key change is zero-downtime only through the staged
@@ -38,12 +45,13 @@ export type DoCapabilityVerdict =
   | { mode: 'legacy'; reason: 'unconfigured' }
   | { mode: 'refused' };
 
-export const DO_CAPABILITY_BUCKET_MS = 30_000;
+export const DO_CAPABILITY_BUCKET_MS = UTS_RPC_AUTH_BUCKET_MS;
 
-/** A configured key: opaque secret text; its UTF-8 bytes are the HMAC key. */
-const CapabilityKeySchema = z.string().min(32).max(512);
-/** One presented token: exactly one base64url HMAC-SHA256 (32 bytes, unpadded). */
-const PresentedCapabilitySchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+/** Capability keys are opaque strings whose UTF-8 bytes are the HMAC key. */
+const CAPABILITY_KEY_MIN_LENGTH = 32;
+const CAPABILITY_KEY_MAX_LENGTH = 512;
+
+const PresentedCapabilitySchema = z.string().regex(UTS_RPC_AUTH_V2_PROOF_REGEX);
 
 const TEXT_ENCODER = new TextEncoder();
 
@@ -51,26 +59,106 @@ const TEXT_ENCODER = new TextEncoder();
 const importedKeys = new Map<string, Promise<CryptoKey>>();
 let warnedInvalidKey = false;
 
+/** Per-bucket capability MACs; a bucket stays usable for three bucket widths. */
+const CAPABILITY_CACHE_MAX_ENTRIES = 256;
+const CAPABILITY_CACHE_TTL_MS = 3 * DO_CAPABILITY_BUCKET_MS;
+
+type CapabilityCacheEntry = { mac: Uint8Array; token: string; expiresAt: number };
+
+const capabilityCache = new Map<string, CapabilityCacheEntry>();
+
+function capabilityCacheKey(
+  secret: string,
+  doClass: string,
+  method: string,
+  objectName: string,
+  bucket: number
+): string {
+  // Length-prefix every component so no separator can appear inside a field and collide.
+  const prefix = `${secret.length}:${secret}|${doClass.length}:${doClass}|`;
+  return `${prefix}${method.length}:${method}|${objectName.length}:${objectName}|${bucket}`;
+}
+
+/** Clears cached capability key configuration and per-bucket capability MACs and tokens. */
+export function clearDoCapabilityCache(): void {
+  capabilityConfigCache.clear();
+  lastCapabilityConfig = undefined;
+  capabilityCache.clear();
+}
+
+function cachedCapability(key: string, now: number): CapabilityCacheEntry | undefined {
+  const entry = capabilityCache.get(key);
+  if (entry === undefined) return undefined;
+  if (entry.expiresAt <= now) {
+    capabilityCache.delete(key);
+    return undefined;
+  }
+  // Refresh recency so hot buckets survive capacity eviction.
+  capabilityCache.delete(key);
+  capabilityCache.set(key, entry);
+  return entry;
+}
+
+function storeCapability(key: string, entry: CapabilityCacheEntry, now: number): void {
+  if (capabilityCache.has(key)) capabilityCache.delete(key);
+  for (const [cachedKey, cached] of capabilityCache) {
+    if (cached.expiresAt <= now) capabilityCache.delete(cachedKey);
+  }
+  while (capabilityCache.size >= CAPABILITY_CACHE_MAX_ENTRIES) {
+    const oldest = capabilityCache.keys().next().value;
+    if (oldest === undefined) break;
+    capabilityCache.delete(oldest);
+  }
+  capabilityCache.set(key, entry);
+}
+
 type CapabilityConfig =
   | { kind: 'unconfigured' }
   | { kind: 'malformed' }
   | { kind: 'configured'; current: string | null; secrets: string[] };
 
-function capabilityConfig(env: DoCapabilityEnv): CapabilityConfig {
+const CAPABILITY_CONFIG_CACHE_MAX_ENTRIES = 16;
+
+type CapabilityConfigCacheEntry = { config: CapabilityConfig; expiresAt: number };
+
+const capabilityConfigCache = new Map<string, CapabilityConfigCacheEntry>();
+type CapabilityConfigFields = {
+  current: string | undefined;
+  previous: string | undefined;
+  environment: string | undefined;
+  issuer: string | undefined;
+  entry: CapabilityConfigCacheEntry;
+};
+let lastCapabilityConfig: CapabilityConfigFields | undefined;
+
+function lengthPrefixed(value: string | undefined): string {
+  return value === undefined ? '-:' : `${value.length}:${value}`;
+}
+
+function capabilityConfigCacheKey(env: DoCapabilityEnv): string {
+  const current = lengthPrefixed(env.STS_DO_CAPABILITY_KEY);
+  const previous = lengthPrefixed(env.STS_DO_CAPABILITY_KEY_PREVIOUS);
+  const environment = lengthPrefixed(env.STS_ENVIRONMENT);
+  const issuer = lengthPrefixed(env.STS_ISSUER);
+  return `${current}|${previous}|${environment}|${issuer}`;
+}
+
+function validCapabilityKey(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length >= CAPABILITY_KEY_MIN_LENGTH &&
+    value.length <= CAPABILITY_KEY_MAX_LENGTH
+  );
+}
+
+function computeCapabilityConfig(env: DoCapabilityEnv): CapabilityConfig {
+  const current = env.STS_DO_CAPABILITY_KEY;
+  const previous = env.STS_DO_CAPABILITY_KEY_PREVIOUS;
+  if (current !== undefined && !validCapabilityKey(current)) return { kind: 'malformed' };
+  if (previous !== undefined && !validCapabilityKey(previous)) return { kind: 'malformed' };
   const secrets: string[] = [];
-  let current: string | null = null;
-  for (const [index, raw] of [
-    env.STS_DO_CAPABILITY_KEY,
-    env.STS_DO_CAPABILITY_KEY_PREVIOUS,
-  ].entries()) {
-    if (raw === undefined) continue;
-    const parsed = CapabilityKeySchema.safeParse(raw);
-    // Present but unusable is a failed provisioning, never the pre-provisioning state:
-    // refusing (and refusing to mint) makes the breakage loud instead of unauthenticated.
-    if (!parsed.success) return { kind: 'malformed' };
-    secrets.push(parsed.data);
-    if (index === 0) current = parsed.data;
-  }
+  if (current !== undefined) secrets.push(current);
+  if (previous !== undefined) secrets.push(previous);
   if (secrets.length === 0) {
     const issuer = env.STS_ISSUER?.replace(/\/+$/, '');
     return env.STS_ENVIRONMENT === 'development' &&
@@ -78,7 +166,51 @@ function capabilityConfig(env: DoCapabilityEnv): CapabilityConfig {
       ? { kind: 'unconfigured' }
       : { kind: 'malformed' };
   }
-  return { kind: 'configured', current, secrets };
+  return { kind: 'configured', current: current ?? null, secrets };
+}
+
+function capabilityConfig(env: DoCapabilityEnv): CapabilityConfig {
+  const current = env.STS_DO_CAPABILITY_KEY;
+  const previous = env.STS_DO_CAPABILITY_KEY_PREVIOUS;
+  const environment = env.STS_ENVIRONMENT;
+  const issuer = env.STS_ISSUER;
+  const now = Date.now();
+  const last = lastCapabilityConfig;
+  if (
+    last !== undefined &&
+    last.current === current &&
+    last.previous === previous &&
+    last.environment === environment &&
+    last.issuer === issuer
+  ) {
+    if (last.entry.expiresAt > now) return last.entry.config;
+    lastCapabilityConfig = undefined;
+  }
+  const cacheKey = capabilityConfigCacheKey(env);
+  const cached = capabilityConfigCache.get(cacheKey);
+  if (cached !== undefined) {
+    if (cached.expiresAt > now) {
+      // Refresh recency so hot configurations survive capacity eviction.
+      capabilityConfigCache.delete(cacheKey);
+      capabilityConfigCache.set(cacheKey, cached);
+      lastCapabilityConfig = { current, previous, environment, issuer, entry: cached };
+      return cached.config;
+    }
+    capabilityConfigCache.delete(cacheKey);
+  }
+  const config = computeCapabilityConfig(env);
+  for (const [key, entry] of capabilityConfigCache) {
+    if (entry.expiresAt <= now) capabilityConfigCache.delete(key);
+  }
+  while (capabilityConfigCache.size >= CAPABILITY_CONFIG_CACHE_MAX_ENTRIES) {
+    const oldest = capabilityConfigCache.keys().next().value;
+    if (oldest === undefined) break;
+    capabilityConfigCache.delete(oldest);
+  }
+  const entry = { config, expiresAt: now + CAPABILITY_CACHE_TTL_MS };
+  capabilityConfigCache.set(cacheKey, entry);
+  lastCapabilityConfig = { current, previous, environment, issuer, entry };
+  return config;
 }
 
 function logMalformedConfig(): void {
@@ -97,7 +229,7 @@ function importCapabilityKey(secret: string): Promise<CryptoKey> {
     imported = crypto.subtle.importKey(
       'raw',
       TEXT_ENCODER.encode(secret),
-      { name: 'HMAC', hash: 'SHA-256' },
+      { name: 'HMAC', hash: 'SHA-384' },
       false,
       ['sign']
     );
@@ -112,14 +244,26 @@ async function capabilityMac(
   method: string,
   objectName: string,
   bucket: number
-): Promise<Uint8Array> {
+): Promise<CapabilityCacheEntry> {
+  const cacheKey = capabilityCacheKey(secret, doClass, method, objectName, bucket);
+  const now = Date.now();
+  const cached = cachedCapability(cacheKey, now);
+  if (cached !== undefined) return cached;
   const key = await importCapabilityKey(secret);
-  const mac = await crypto.subtle.sign(
-    'HMAC',
-    key,
-    TEXT_ENCODER.encode(`sts-do-v1\n${doClass}\n${method}\n${objectName}\n${bucket}`)
+  const mac = new Uint8Array(
+    await crypto.subtle.sign(
+      'HMAC',
+      key,
+      TEXT_ENCODER.encode(`sts-do-v2\n${doClass}\n${method}\n${objectName}\n${bucket}`)
+    )
   );
-  return new Uint8Array(mac);
+  const entry: CapabilityCacheEntry = {
+    mac,
+    token: `v2.${bytesToBase64url(mac)}`,
+    expiresAt: now + CAPABILITY_CACHE_TTL_MS,
+  };
+  storeCapability(cacheKey, entry, now);
+  return entry;
 }
 
 /**
@@ -140,8 +284,8 @@ export async function mintDoCapability(
     throw new Error('sts do capability key is missing or malformed');
   }
   if (config.kind === 'unconfigured' || config.current === null) return undefined;
-  const bucket = Math.floor(nowMs / DO_CAPABILITY_BUCKET_MS);
-  return bytesToBase64url(await capabilityMac(config.current, doClass, method, objectName, bucket));
+  const bucket = utsRpcAuthBucket(nowMs);
+  return (await capabilityMac(config.current, doClass, method, objectName, bucket)).token;
 }
 
 /** Verifies one presented capability token at a Durable Object's public RPC boundary. */
@@ -180,11 +324,18 @@ export async function verifyDoCapability(
   }
   const parsed = PresentedCapabilitySchema.safeParse(presented);
   if (parsed.success) {
-    const presentedBytes = new Uint8Array(base64urlToBytes(parsed.data));
-    const bucket = Math.floor(nowMs / DO_CAPABILITY_BUCKET_MS);
+    const presentedBytes = new Uint8Array(base64urlToBytes(parsed.data.slice(3)));
+    const bucket = utsRpcAuthBucket(nowMs);
     for (const secret of config.secrets) {
-      for (const candidate of [bucket - 1, bucket, bucket + 1]) {
-        const expected = await capabilityMac(secret, doClass, method, objectName, candidate);
+      for (const offset of UTS_RPC_AUTH_BUCKET_OFFSETS) {
+        const candidate = bucket + offset;
+        const { mac: expected } = await capabilityMac(
+          secret,
+          doClass,
+          method,
+          objectName,
+          candidate
+        );
         if (
           expected.byteLength === presentedBytes.byteLength &&
           crypto.subtle.timingSafeEqual(expected, presentedBytes)

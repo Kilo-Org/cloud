@@ -1,3 +1,4 @@
+import { KILO_BRAND, escapeHtml } from '@kilocode/app-shared/auth';
 import {
   AUTO_ROUTING_UTS_SCOPES,
   KILO_API_AUTO_ROUTING_READ_SCOPE,
@@ -5,6 +6,9 @@ import {
   KILO_API_PROFILE_READ_SCOPE,
   KILO_API_UTS_SCOPES,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  SESSION_SYNC_GRANTS_EXCHANGE_SCOPE,
+  ADMIN_SECRETS_PRODUCTION_PATH,
+  PRODUCTION_SECRETS_REAUTH_PATH,
   UTS_APPS_PAGE_PATH,
   UTS_DEVICE_SIGN_OUT_PATH,
   UTS_DEVICE_VERIFICATION_PATH,
@@ -14,6 +18,7 @@ import {
   UTS_SIGNUP_PATH,
   UTS_SSO_START_PATH,
   UTS_SWITCH_ACCOUNT_PATH,
+  isDynamicThirdPartyClientId,
   isPreregisteredThirdPartyClientId,
   resourceOriginOf,
   type UtsOAuthProvider,
@@ -24,12 +29,18 @@ import {
   TURNSTILE_CREATE_ACTION,
   TURNSTILE_RESPONSE_FIELD,
 } from './email/turnstile';
+import { RETRY_AFTER_SECONDS } from '../oauth/errors';
 import { maskedAddress } from './email/address';
 import { CHEVRON_MARK, EMAIL_MARK, PASSKEY_MARK, PROVIDER_MARKS, SSO_MARK } from './icons';
 import type { LastMethod } from './last-method';
+import { STAFF_STEP_UP_PURPOSE_METADATA, type StaffStepUpPurpose } from './passkey/step-up-purpose';
+import { PERSONAL_ORG_VALUE, SERVICE_ACCOUNT_CREATE_VALUE } from './consent-form';
 import { SIGNIN_SCRIPT_URL } from './script';
+import { USER_CODE_GROUP_SIZE, USER_CODE_LENGTH } from './device/user-code';
 import type { PasskeySignal, PendingDevice, UserCodeSource } from './store';
 import { SIGNIN_NOSCRIPT_STYLE_URL, SIGNIN_STYLE_URL } from './style';
+
+export { escapeHtml };
 
 /**
  * The sign-in pages on the issuer origin (design 5.14). They are plain HTML with one same-origin
@@ -40,22 +51,14 @@ import { SIGNIN_NOSCRIPT_STYLE_URL, SIGNIN_STYLE_URL } from './style';
  */
 
 /** Shared Web admin secrets destination and re-auth fallback path. */
-export const PRODUCTION_SECRETS_PATH = '/admin/secrets?tab=production';
-export const PRODUCTION_SECRETS_REAUTH_PATH = `${PRODUCTION_SECRETS_PATH}&reauth_required=1`;
+export const PRODUCTION_SECRETS_PATH = ADMIN_SECRETS_PRODUCTION_PATH;
+export { PRODUCTION_SECRETS_REAUTH_PATH };
 
 /** Turnstile's script; Cloudflare requires this exact URL, never a proxied or cached copy. */
 const TURNSTILE_ORIGIN = 'https://challenges.cloudflare.com';
 // Explicit rendering: the page's script renders the widgets, so it can follow the card's width
 // (src/signin/script.ts). `onload` names the global it defines, called once the API is ready.
 const TURNSTILE_SCRIPT = `${TURNSTILE_ORIGIN}/turnstile/v0/api.js?render=explicit&onload=utsTurnstileReady`;
-
-// The static mark from apps/web/src/components/KiloLogo.tsx.
-const KILO_BRAND = `<div class="brand">
-<svg aria-hidden="true" focusable="false" width="36" height="36" viewBox="0 0 100 100">
-<path fill="currentColor" d="M0,0v100h100V0H0ZM92.5925926,92.5925926H7.4074074V7.4074074h85.1851852v85.1851852ZM61.1111044,71.9096084h9.2592593v7.4074074h-11.6402116l-5.026455-5.026455v-11.6402116h7.4074074v9.2592593ZM77.7777711,71.9096084h-7.4074074v-9.2592593h-9.2592593v-7.4074074h11.6402116l5.026455,5.026455v11.6402116ZM46.2962963,61.1114207h-7.4074074v-7.4074074h7.4074074v7.4074074ZM22.2222222,53.7040133h7.4074074v16.6666667h16.6666667v7.4074074h-19.047619l-5.026455-5.026455v-19.047619ZM77.7777711,38.8888889v7.4074074h-24.0740741v-7.4074074h8.2781918v-9.2592593h-8.2781918v-7.4074074h10.6591442l5.026455,5.026455v11.6402116h8.3884749ZM29.6296296,30.5555556h9.2592593l7.4074074,7.4074074v8.3333333h-7.4074074v-8.3333333h-9.2592593v8.3333333h-7.4074074v-24.0740741h7.4074074v8.3333333ZM46.2962963,30.5555556h-7.4074074v-8.3333333h7.4074074v8.3333333Z"/>
-</svg>
-<span>Kilo</span>
-</div>`;
 
 /**
  * `form-action` also governs where a form submission redirects, so a page whose form ends in an
@@ -102,18 +105,6 @@ function securityHeaders(rpId: string | null, turnstile: boolean, clientOrigin: 
     // its opener: no client opens the issuer in a popup, so nothing relies on `window.opener`.
     'Cross-Origin-Opener-Policy': 'same-origin',
   };
-}
-
-const ESCAPES: Record<string, string> = {
-  '&': '&amp;',
-  '<': '&lt;',
-  '>': '&gt;',
-  '"': '&quot;',
-  "'": '&#39;',
-};
-
-export function escapeHtml(value: string): string {
-  return value.replace(/[&<>"']/g, character => ESCAPES[character] ?? character);
 }
 
 /** The app (Web) origin of an environment, or null where the table names none. */
@@ -273,15 +264,22 @@ export function passkeyStepUpPage(
   returnTo: string,
   rpId: string,
   recoveryHref: string,
-  sessionId: string
+  sessionId: string,
+  stepUpPurpose: StaffStepUpPurpose | null = null
 ): Response {
+  const prompt =
+    stepUpPurpose === null
+      ? 'Confirm with your passkey to continue to the admin page.'
+      : STAFF_STEP_UP_PURPOSE_METADATA[stepUpPurpose].prompt;
+  const purposeAttribute =
+    stepUpPurpose === null ? '' : ` data-step-up-purpose="${escapeHtml(stepUpPurpose)}"`;
   return render(
     'Verify your identity',
     'passkey-step-up',
-    `<p>Confirm with your passkey to continue to the admin page.</p>
-<div id="passkey-step-up" data-return-to="${escapeHtml(returnTo)}" data-session-id="${escapeHtml(sessionId)}" hidden></div>
+    `<p>${prompt}</p>
+<div id="passkey-step-up" data-return-to="${escapeHtml(returnTo)}" data-session-id="${escapeHtml(sessionId)}"${purposeAttribute} hidden></div>
 <p id="passkey-step-up-failed" class="notice notice-error" role="alert" hidden>This sign-in cannot complete the passkey step-up. <a href="${escapeHtml(recoveryHref)}">Sign in again through Kilo</a>.</p>
-<button type="button" id="passkey-step-up-button" data-passkey>Verify with your passkey</button>`,
+<button type="button" id="passkey-step-up-button" data-passkey>${marked(PASSKEY_MARK, 'Verify with your passkey')}</button>`,
     200,
     {
       rpId,
@@ -498,11 +496,15 @@ export function signUpCardPage(view: {
     view.siteKey === null
       ? ''
       : turnstileWidget(view.siteKey, 'interaction-only', TURNSTILE_CREATE_ACTION);
+  const chatGptNote =
+    view.provider === 'openai'
+      ? `<p class="hint">You can't use this ChatGPT account with a different Kilo account later.</p>\n`
+      : '';
   return render(
     'Create your Kilo account',
     'signup',
     `${notice}<p>Create your Kilo account with <strong>${escapeHtml(provider)}</strong> as ${escapeHtml(maskedAddress(view.email))}.</p>
-<form method="post" action="${UTS_SIGNUP_PATH}" id="signup-form" data-turnstile="required">
+${chatGptNote}<form method="post" action="${UTS_SIGNUP_PATH}" id="signup-form" data-turnstile="required">
 <input type="hidden" name="id" value="${escapeHtml(view.id)}">
 ${widget}<button type="submit">Create account and continue</button>
 </form>
@@ -618,7 +620,7 @@ export function signInPage(choices: SignInChoices): Response {
 </div>
 <div class="provider-views-control">
 <input type="checkbox" id="other-providers-state" class="provider-views-state" aria-controls="provider-view-other"${checked}>
-<label for="other-providers-state" class="button button-outline provider-views-toggle" id="other-providers-toggle">
+<label for="other-providers-state" class="button button-ghost provider-views-toggle" id="other-providers-toggle">
 <span class="provider-views-open-label"><span>Other sign-in options</span>${CHEVRON_MARK}</span>
 <span class="provider-views-close-label">${CHEVRON_MARK}<span>Back to main options</span></span>
 </label>
@@ -630,13 +632,17 @@ export function signInPage(choices: SignInChoices): Response {
       `<ul class="providers" role="list">${providerTiles(only, returnQuery, lastUsed)}</ul>`
     );
   }
-  if (form !== null && choices.ssoHint === undefined) parts.push(form);
+  if (form !== null && choices.ssoHint === undefined) {
+    if (parts.length > 0) parts.push('<div class="divider"><span>or</span></div>');
+    parts.push(form);
+  }
   // After a passkey sign-in the script navigates to this page's return path, not the page itself:
   // a picker shown on the way to an unusable connection, or from "Use another sign-in method",
   // must not come back after the sign-in completes. `returnTo` is already the request without
   // those hints; the script accepts only a same-origin relative path.
+  const passkeyDivider = parts.length > 0 ? '<div class="divider"><span>or</span></div>\n' : '';
   parts.push(`<div class="stack" data-passkey>
-<button type="button" id="passkey-sign-in" data-return-to="${returnTo}"${form === null ? '' : ' class="button-outline"'}>${marked(PASSKEY_MARK, 'Sign in with a passkey', lastUsed === 'passkey')}</button>
+${passkeyDivider}<button type="button" id="passkey-sign-in" data-return-to="${returnTo}"${form === null ? '' : ' class="button-outline"'}>${marked(PASSKEY_MARK, 'Sign in with a passkey', lastUsed === 'passkey')}</button>
 </div>`);
   const otherMethods = parts.length > 1;
   const turnstile = choices.email !== null && choices.email.turnstileSiteKey !== null;
@@ -958,7 +964,7 @@ export function passkeysPage(
 <label for="passkey-name">Passkey name (optional)</label>
 <input id="passkey-name" name="name" maxlength="100" autocomplete="off">
 </div>
-<button type="submit" id="passkey-register">Add a passkey</button>
+<button type="submit" id="passkey-register">${marked(PASSKEY_MARK, 'Add a passkey')}</button>
 </div>
 </form>${passkeySignalMarkup(signal)}${profileHref === null ? '' : `\n<p><a href="${escapeHtml(profileHref)}" class="back-link">Return to account settings</a></p>`}`,
     200,
@@ -1013,16 +1019,16 @@ export function deviceCodeEntryPage(
  * these boxes. The dash is decoration, so a screen reader reads the eight boxes in order.
  */
 function deviceCodeSlots(invalid: string): string {
-  const boxes = Array.from({ length: 8 }, (_, index) => {
+  const boxes = Array.from({ length: USER_CODE_LENGTH }, (_, index) => {
     const character = index + 1;
     // The first box accepts a code from a browser's one-time-code autofill; the script spreads
     // the whole code over the boxes.
     const autocomplete = index === 0 ? 'one-time-code' : 'off';
-    return `<input class="code-slot" id="user-code-${character}" type="text" inputmode="text" autocomplete="${autocomplete}" autocapitalize="characters" spellcheck="false" aria-label="Code character ${character} of 8"${invalid}>`;
+    return `<input class="code-slot" id="user-code-${character}" type="text" inputmode="text" autocomplete="${autocomplete}" autocapitalize="characters" spellcheck="false" aria-label="Code character ${character} of ${USER_CODE_LENGTH}"${invalid}>`;
   });
-  return `${boxes.slice(0, 4).join('\n')}
+  return `${boxes.slice(0, USER_CODE_GROUP_SIZE).join('\n')}
 <span class="code-dash" aria-hidden="true">-</span>
-${boxes.slice(4).join('\n')}`;
+${boxes.slice(USER_CODE_GROUP_SIZE).join('\n')}`;
 }
 
 /**
@@ -1091,6 +1097,7 @@ export function deviceApprovalPage(
     organizations: ReadonlyMap<string, string>;
     lines: ConsentView['lines'];
     picker: OrganizationPicker;
+    authorizationDetails?: readonly string[];
   },
   /** The first-party page's proof of the code, source and browser it showed (src/signin/script.ts). */
   approvalBinding?: string,
@@ -1145,6 +1152,15 @@ export function deviceApprovalPage(
     thirdParty === undefined || cannotApprove
       ? device.scopes.map(scope => `<li><code>${escapeHtml(scope)}</code></li>`).join('')
       : '';
+  // RFC 9396 section 5: surface authorization_details alongside the scope list before approval.
+  const requestedDetails =
+    thirdParty?.authorizationDetails === undefined || thirdParty.authorizationDetails.length === 0
+      ? ''
+      : `\n<dt>How the app says it will use this access</dt><dd><ul id="device-authorization-details">${thirdParty.authorizationDetails
+          .map(line => `<li>${escapeHtml(line)}</li>`)
+          .join(
+            ''
+          )}</ul><p class="hint">The app sent these details. Kilo records them with the access but does not limit the access to them: allowing grants all the access requested above.</p></dd>`;
   const linkNotice =
     source === 'link' && !noPasskeyBlocked
       ? `\n<p id="device-link-notice">This code came in a link, so approving asks for your passkey. No passkey? <a id="type-code" href="${UTS_DEVICE_VERIFICATION_PATH}">Type the code from your device</a> instead.</p>`
@@ -1224,18 +1240,23 @@ ${
 <button type="submit" id="device-sign-out">Not you? Sign out</button>
 </form>
 </div>
-<dl class="details">
-<dt>Code</dt><dd id="device-user-code" data-user-code="${escapeHtml(userCode)}" data-code-source="${source}" data-approval-session="${escapedApprovalSession}" data-device-code-id="${escapeHtml(device.deviceCodeId)}" data-session-id="${escapeHtml(device.sessionId)}"${
+<div class="details-panel">
+<div class="code-hero">
+<span class="code-hero-label">Confirm code matches your device</span>
+<span class="code-hero-value" id="device-user-code" data-user-code="${escapeHtml(userCode)}" data-code-source="${source}" data-approval-session="${escapedApprovalSession}" data-device-code-id="${escapeHtml(device.deviceCodeId)}" data-session-id="${escapeHtml(device.sessionId)}"${
       approvalBinding === undefined ? '' : ` data-approval-binding="${escapeHtml(approvalBinding)}"`
-    }>${escapeHtml(userCode)}</dd>
+    }>${escapeHtml(userCode)}</span>
+</div>
+<dl class="details">
 <dt>Application</dt><dd>${escapeHtml(clientName)}</dd>
 ${thirdParty === undefined ? '' : thirdPartyClientDetails(device.clientId)}
 ${organizationDetails}
 <dt>Requested</dt><dd>${escapeHtml(device.createdAt.toISOString())}</dd>
 <dt>From</dt><dd>${escapeHtml(place === '' ? 'unknown location' : place)}</dd>
 <dt>Device</dt><dd>${escapeHtml(device.userAgent ?? 'unknown')}</dd>
-${thirdParty === undefined || cannotApprove ? `<dt>Access</dt><dd><ul>${scopes}</ul></dd>` : ''}
+${thirdParty === undefined || cannotApprove ? `<dt>Access</dt><dd><ul>${scopes}</ul></dd>` : ''}${requestedDetails}
 </dl>
+</div>
 ${organizationNotice}
 ${noOrganization}
 ${
@@ -1301,7 +1322,7 @@ function confirmationField(binding: string | undefined): string {
 /** Plain-English lines for the first-party scopes a sign-in most often asks for. */
 const SCOPE_LABELS: ReadonlyMap<string, string> = new Map([
   [KILO_API_UTS_SCOPES.permissionPolicyRead, 'Read organization rules and settings'],
-  ['session-sync:grants.exchange', 'Sync chat sessions across your devices'],
+  [SESSION_SYNC_GRANTS_EXCHANGE_SCOPE, 'Sync chat sessions across your devices'],
   [KILO_API_PROFILE_READ_SCOPE, 'Read your Kilo profile and organizations'],
   [KILO_GATEWAY_INFERENCE_SCOPE, 'Send AI model requests through Kilo Gateway'],
   [KILO_API_AUTO_ROUTING_READ_SCOPE, 'Read Kilo Auto Routing settings'],
@@ -1318,9 +1339,11 @@ function scopeLabel(scope: string): string {
   return label === undefined ? `<code>${escapeHtml(scope)}</code>` : escapeHtml(label);
 }
 
-/** The host of a Client ID Metadata Document URL client id; null for a pre-registered id. */
+/** The host of a Client ID Metadata Document URL client id; null for pre-registered or dynamic ids. */
 function metadataDocumentHost(clientId: string): string | null {
-  if (isPreregisteredThirdPartyClientId(clientId)) return null;
+  if (isPreregisteredThirdPartyClientId(clientId) || isDynamicThirdPartyClientId(clientId)) {
+    return null;
+  }
   try {
     const { protocol, hostname } = new URL(clientId);
     return protocol === 'https:' && hostname !== '' ? hostname : null;
@@ -1357,9 +1380,9 @@ export function switchAccountForm(switchAccount: SwitchAccount, label = 'Switch 
 /** "Signed in as" with, when given, the form to switch to another account. */
 function signedInLine(email: string | null | undefined, switchAccount?: SwitchAccount): string {
   if (email === undefined || email === null) return '';
-  return `<p>Signed in as <strong>${escapeHtml(email)}</strong></p>\n${
-    switchAccount === undefined ? '' : switchAccountForm(switchAccount)
-  }`;
+  return `<div class="account">
+<p>Signed in as <strong>${escapeHtml(email)}</strong></p>
+${switchAccount === undefined ? '' : switchAccountForm(switchAccount)}</div>\n`;
 }
 
 /**
@@ -1420,7 +1443,11 @@ export function confirmAppPage({
   const signedIn = signedInLine(signedInAs, switchAccount);
   const clientHost = clientId === undefined ? null : metadataDocumentHost(clientId);
   const registeredAt =
-    clientHost === null ? '' : `\n<p>Registered at <code>${escapeHtml(clientHost)}</code></p>`;
+    clientId !== undefined && isDynamicThirdPartyClientId(clientId)
+      ? '\n<p>Unverified local app (dynamically registered without domain verification)</p>'
+      : clientHost === null
+        ? ''
+        : `\n<p>Registered at <code>${escapeHtml(clientHost)}</code></p>`;
   const response = page(
     'Continue to the app',
     'confirm-app',
@@ -1522,7 +1549,7 @@ export function unavailablePage(
     `<p class="notice notice-error" role="alert">${escapeHtml(copy)}</p>${deviceSignInAgainForm(deviceRecoveryApprovalSession)}${link}`,
     retryable ? 503 : 500
   );
-  if (retryable) response.headers.set('Retry-After', '2');
+  if (retryable) response.headers.set('Retry-After', String(RETRY_AFTER_SECONDS));
   return response;
 }
 
@@ -1561,10 +1588,13 @@ export function ipv6LoopbackRedirectPage(location: URL): Response {
 <link rel="stylesheet" href="${SIGNIN_STYLE_URL}">
 </head>
 <body data-page="loopback-redirect">
-<main>
-<h1>Returning to app</h1>
+<main class="auth-shell">
+${KILO_BRAND}
+<section class="card" aria-labelledby="page-title">
+<h1 id="page-title">Returning to app</h1>
 <p>If the app does not open automatically, select Continue below.</p>
-<p><a class="button" href="${href}">Continue</a></p>
+<a class="button" href="${href}">Continue</a>
+</section>
 </main>
 </body>
 </html>
@@ -1619,7 +1649,7 @@ export function logoutConfirmPage(view: {
 </form>`,
     view.retry ? 503 : 200
   );
-  if (view.retry) response.headers.set('Retry-After', '2');
+  if (view.retry) response.headers.set('Retry-After', String(RETRY_AFTER_SECONDS));
   if (view.postLogoutRedirectUri !== null) {
     response.headers.set(
       'Content-Security-Policy',
@@ -1630,6 +1660,9 @@ export function logoutConfirmPage(view: {
 }
 
 function thirdPartyClientDetails(clientId: string): string {
+  if (isDynamicThirdPartyClientId(clientId)) {
+    return `<dt>Registration</dt><dd>Unverified local app (dynamically registered)</dd><dt>Client ID</dt><dd><code>${escapeHtml(clientId)}</code></dd>`;
+  }
   const label = isPreregisteredThirdPartyClientId(clientId) ? 'Client ID' : 'Registered at';
   return `<dt>${label}</dt><dd><code>${escapeHtml(clientId)}</code></dd>`;
 }
@@ -1651,12 +1684,7 @@ export type OrganizationPicker = {
   requireExplicitChoice?: boolean;
 };
 
-/**
- * The picker's non-empty value for the account itself. An empty value counts as absent in a form
- * read (RFC 6749 section 3.1), which would fall back to the request's organization hint; a form
- * submission therefore names the personal choice explicitly.
- */
-export const PERSONAL_ORG_VALUE = 'personal';
+export { PERSONAL_ORG_VALUE } from './consent-form';
 
 function organizationPicker(
   picker: OrganizationPicker,
@@ -1670,7 +1698,7 @@ function organizationPicker(
 ): string {
   if (picker.organizations.length === 0) {
     if (picker.requireExplicitChoice === true && picker.allowPersonal && personalValue !== '') {
-      return `<label for="consent-organization">Organization</label><select name="organization" id="consent-organization" required><option value="" disabled selected>Select where to grant access</option><option value="${escapeHtml(personalValue)}"${stepUp?.required === true && stepUp.consentedOrgs?.has(null) !== true ? ' data-step-up="true"' : ''}>Personal account</option></select>`;
+      return `<div class="field"><label for="consent-organization">Organization</label><div class="select-wrap"><select name="organization" id="consent-organization" required><option value="" disabled selected>Select where to grant access</option><option value="${escapeHtml(personalValue)}"${stepUp?.required === true && stepUp.consentedOrgs?.has(null) !== true ? ' data-step-up="true"' : ''}>Personal account</option></select></div></div>`;
     }
     // A form with no picker would post no `organization`, and the hand-off would fall back to the
     // request's organization hint. A personal-capable request names its choice explicitly instead.
@@ -1694,7 +1722,7 @@ function organizationPicker(
     : picker.allowPersonal
       ? personal
       : `<option value="" disabled${personalSelected}>Select an organization</option>`;
-  return `<label for="consent-organization">Organization</label><select name="organization" id="consent-organization"${explicit || !picker.allowPersonal ? ' required' : ''}>${empty}${options}</select>`;
+  return `<div class="field"><label for="consent-organization">Organization</label><div class="select-wrap"><select name="organization" id="consent-organization"${explicit || !picker.allowPersonal ? ' required' : ''}>${empty}${options}</select></div></div>`;
 }
 
 export type ConsentView = {
@@ -1877,17 +1905,19 @@ export function consentPage(view: ConsentView): Response {
     })
     .join('');
   const createOption = hasAnyManageableOrg
-    ? `<option value="__create__"${view.serviceAccountId === '__create__' ? ' selected' : ''}>+ Create new Service Account…</option>`
+    ? `<option value="${SERVICE_ACCOUNT_CREATE_VALUE}"${view.serviceAccountId === SERVICE_ACCOUNT_CREATE_VALUE ? ' selected' : ''}>+ Create new Service Account…</option>`
     : '';
-  const showNewNameInitially = view.serviceAccountId === '__create__';
+  const showNewNameInitially = view.serviceAccountId === SERVICE_ACCOUNT_CREATE_VALUE;
   const serviceAccountField =
     view.allowServiceAccount && (orgsWithServiceAccounts.length > 0 || hasAnyManageableOrg)
       ? `<fieldset id="consent-service-account-fieldset" class="picker">
 <legend>Act as Organization Service Account (optional)</legend>
+<div class="field">
 <label for="consent-service-account">Account</label>
-<select id="consent-service-account" name="service_account_id" aria-describedby="consent-service-account-hint"${requiresStepUp ? ' data-session-stale="true"' : ''}>
+<div class="select-wrap"><select id="consent-service-account" name="service_account_id" aria-describedby="consent-service-account-hint"${requiresStepUp ? ' data-session-stale="true"' : ''}>
 <option value="">My own account</option>${serviceAccountOptions}${createOption}
-</select>
+</select></div>
+</div>
 ${
   hasAnyManageableOrg
     ? `<div id="consent-new-service-account-row"${showNewNameInitially ? '' : ' hidden'}>
@@ -1908,10 +1938,13 @@ ${
 ${allowAction}
 <button type="submit" class="button-outline" name="decision" value="deny" id="consent-deny" formnovalidate>Deny</button>
 </div>`;
+  const intro = isDynamicThirdPartyClientId(view.clientId)
+    ? `<p><strong>${escapeHtml(view.clientName)}</strong> is an unverified local app registered without domain verification. Only allow it if you just started sign-in on this device.</p>`
+    : `<p><strong>${escapeHtml(view.clientName)}</strong> asks for access to your Kilo account. Only allow apps you trust.</p>`;
   const response = render(
     `Allow ${view.clientName}?`,
     'consent',
-    `${warning}${noEligibleOrganization ? '' : notices[view.state]}${signedInAs}<p><strong>${escapeHtml(view.clientName)}</strong> asks for access to your Kilo account. Only allow apps you trust.</p>
+    `${warning}${noEligibleOrganization ? '' : notices[view.state]}${signedInAs}${intro}
 <dl class="details">
 <dt>App</dt><dd>${escapeHtml(view.clientName)}</dd>
 ${thirdPartyClientDetails(view.clientId)}${org}
@@ -1977,11 +2010,12 @@ export function appsPage(
       : `<input type="hidden" name="expected_account" value="${escapeHtml(account.accountId)}">\n`;
   const items = apps
     .map((app, index) => {
+      const unverified = isDynamicThirdPartyClientId(app.clientId) ? ' (unverified local app)' : '';
       const org =
         app.orgId === null ? '' : ` for organization <code>${escapeHtml(app.orgId)}</code>`;
       const lines = app.lines.map(line => `<li>${escapeHtml(line)}</li>`).join('');
       return `<li>
-<p><strong>${escapeHtml(app.clientName)}</strong>${org}, allowed ${escapeHtml(app.grantedAt.toISOString())}</p>
+<p><strong>${escapeHtml(app.clientName)}</strong>${unverified}${org}, allowed ${escapeHtml(app.grantedAt.toISOString())}</p>
 <p><code>${escapeHtml(app.clientId)}</code></p>
 <ul>${lines}</ul>
 <form method="post" action="${escapeHtml(actionPath)}" id="withdraw-${index}">

@@ -1,6 +1,6 @@
 import * as z from 'zod';
 import { captureException } from '@sentry/nextjs';
-import { and, count, eq, gte, lt, type SQL } from 'drizzle-orm';
+import { and, eq, type SQL } from 'drizzle-orm';
 import { agent_configs, cloud_agent_code_reviews } from '@kilocode/db/schema';
 import { db, sql, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
@@ -8,8 +8,27 @@ import { sendCodeReviewDisabledEmail } from '@kilocode/web-shared/lib/email';
 import { getOrganizationMembers } from '@kilocode/web-shared/lib/organizations/organizations';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import {
+  GITLAB_FORGE_GRANT_METADATA_KEY,
+  readGitLabForgeGrantBinding,
+} from '@kilocode/worker-utils/gitlab-credential';
+import { lockAgentConfigForOwner } from '@/lib/agent-config/db/agent-config-lock';
+import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrations';
+import {
+  mutateGitLabMetadataInTransaction,
+  readGitLabMetadataInTransaction,
+} from '@/lib/integrations/platforms/gitlab/metadata-mutation';
+import { cleanupManagedGitLabWebhooksForOwner } from '@/lib/integrations/platforms/gitlab/reconcile-stored-webhooks';
 import type { Owner } from '@/lib/code-reviews/core';
 import type { CodeReviewPlatform } from '@/lib/code-reviews/core/schemas';
+import {
+  parseGitLabManualRepositoryId,
+  parseLegacyGitLabProjectId,
+} from '@/lib/code-reviews/core/repository-selection';
+import {
+  classifyCodeReviewActionRequiredFailure,
+  isRepositoryCloneTimeoutMessage,
+} from '@kilocode/app-shared/code-review';
 import {
   CODE_REVIEW_ACTION_REQUIRED_REASONS,
   CODE_REVIEW_ACTION_REQUIRED_RUNTIME_STATE_KEY,
@@ -26,6 +45,7 @@ export {
   getCodeReviewActionRequiredRecoveryHref,
   isCodeReviewActionRequiredReason,
 };
+export { classifyCodeReviewActionRequiredFailure };
 
 const CodeReviewActionRequiredStateSchema = z.object({
   reason: z.enum(CODE_REVIEW_ACTION_REQUIRED_REASONS),
@@ -36,20 +56,6 @@ const CodeReviewActionRequiredStateSchema = z.object({
   emailSentAt: z.string().optional(),
 });
 
-const SELECTED_MODEL_UNAVAILABLE_MESSAGE =
-  'selected model is not available for this cloud agent session';
-const REQUESTED_MODEL_NOT_ALLOWED_FOR_TEAM_MESSAGE =
-  'the requested model is not allowed for your team';
-const BYOK_INVALID_KEY_MESSAGE =
-  '[byok] your api key is invalid or has been revoked. please check your api key configuration.';
-const BYOK_PERMISSION_DENIED_MESSAGE =
-  '[byok] your api key does not have permission to access this ';
-const REPEATED_REPOSITORY_CLONE_TIMEOUT_REASON =
-  'repeated_repository_clone_timeout' satisfies CodeReviewActionRequiredReason;
-const REPOSITORY_CLONE_TIMEOUT_MESSAGE_FRAGMENT = 'repository clone timed out';
-const REPEATED_REPOSITORY_CLONE_TIMEOUT_THRESHOLD = 3;
-const DAY_MS = 24 * 60 * 60 * 1000;
-
 type AgentConfigWithRuntimeState = {
   runtime_state?: Record<string, unknown> | null;
 };
@@ -58,6 +64,7 @@ type DisableCodeReviewForActionRequiredFailureArgs = {
   owner: Owner;
   platform: CodeReviewPlatform;
   reviewId?: string;
+  platformProjectId?: number | string | null;
   reason: CodeReviewActionRequiredReason;
   errorMessage: string;
 };
@@ -67,11 +74,6 @@ type DisableCodeReviewForRepeatedCloneTimeoutsTodayArgs = {
   platform: CodeReviewPlatform;
   reviewId: string;
   errorMessage?: string | null;
-};
-
-type ClearCodeReviewActionRequiredStateArgs = {
-  owner: Owner;
-  platform: CodeReviewPlatform;
 };
 
 type MarkActionRequiredEmailSentArgs = {
@@ -85,79 +87,124 @@ type PersistActionRequiredDisableArgs = {
   owner: Owner;
   platform: CodeReviewPlatform;
   reviewId?: string;
+  platformProjectId?: number | string | null;
   reason: CodeReviewActionRequiredReason;
 };
 
-type PersistActionRequiredBeforeUpdate = (tx: DrizzleTransaction) => Promise<boolean>;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function stripKnownErrorPrefixes(errorMessage: string): string {
-  let message = errorMessage.trim();
-  let next = message.replace(/^dispatch failed:\s*/i, '').trim();
+function removeProjectFromGitLabSelection(
+  config: unknown,
+  projectId: number
+): { nextConfig: Record<string, unknown>; removed: boolean } | null {
+  if (typeof config !== 'object' || config === null || Array.isArray(config)) return null;
+  const record = config as Record<string, unknown>;
+  const selected = Array.isArray(record.selected_repository_ids)
+    ? record.selected_repository_ids
+    : null;
+  const manuallyAdded = Array.isArray(record.manually_added_repositories)
+    ? record.manually_added_repositories
+    : null;
 
-  while (next !== message) {
-    message = next;
-    next = message.replace(/^dispatch failed:\s*/i, '').trim();
-  }
+  const remainingProjectIds = new Set<number>();
+  let removed = false;
 
-  return message;
+  const nextSelected = selected?.filter(entry => {
+    const id = parseLegacyGitLabProjectId(entry);
+    if (id === projectId) {
+      removed = true;
+      return false;
+    }
+    if (id !== null) remainingProjectIds.add(id);
+    return true;
+  });
+
+  const nextManuallyAdded = manuallyAdded?.filter(entry => {
+    const id = parseGitLabManualRepositoryId(entry);
+    if (id === projectId) {
+      removed = true;
+      return false;
+    }
+    if (id !== null) remainingProjectIds.add(id);
+    return true;
+  });
+
+  if (remainingProjectIds.size === 0) return null;
+
+  return {
+    nextConfig: {
+      ...record,
+      ...(nextSelected ? { selected_repository_ids: nextSelected } : {}),
+      ...(nextManuallyAdded ? { manually_added_repositories: nextManuallyAdded } : {}),
+    },
+    removed,
+  };
 }
 
-export function classifyCodeReviewActionRequiredFailure(
-  errorMessage?: string | null
-): CodeReviewActionRequiredReason | null {
-  if (!errorMessage) return null;
-
-  const stripped = stripKnownErrorPrefixes(errorMessage);
-  const normalized = stripped.toLowerCase();
-
+async function updateGitLabForgeGrantBindingForProjectRemoval(
+  tx: DrizzleTransaction,
+  owner: Owner,
+  input: {
+    configId: string;
+    previousRevision: number;
+    nextRevision: number;
+    removedProjectId: number;
+  }
+): Promise<void> {
+  const integration = await getIntegrationForOwner(owner, 'gitlab', 'active', tx);
+  if (!integration) return;
+  const metadata = await readGitLabMetadataInTransaction(tx, integration.id);
+  const binding = readGitLabForgeGrantBinding(metadata);
   if (
-    normalized.includes('github token or active app installation required for this repository') &&
-    (normalized.includes('no_installation_found') ||
-      normalized.includes('repository_not_installed'))
+    !binding ||
+    binding.config_id !== input.configId ||
+    binding.config_revision !== input.previousRevision
   ) {
-    return 'github_installation_required';
+    return;
+  }
+  const projects = { ...binding.projects };
+  delete projects[String(input.removedProjectId)];
+  await mutateGitLabMetadataInTransaction(tx, integration.id, {
+    set: {
+      [GITLAB_FORGE_GRANT_METADATA_KEY]: {
+        ...binding,
+        config_revision: input.nextRevision,
+        projects,
+      },
+    },
+  });
+}
+
+type RemovedGitLabProjectCleanup = {
+  projectId: number;
+  agentConfigId: string;
+  configRevision: number;
+};
+
+async function resolveGitLabProjectId(
+  args: Pick<
+    PersistActionRequiredDisableArgs,
+    'platform' | 'reason' | 'reviewId' | 'platformProjectId'
+  >
+): Promise<number | null> {
+  if (args.platform !== 'gitlab' || args.reason !== 'gitlab_project_access_required') {
+    return null;
   }
 
-  if (
-    normalized.includes(BYOK_INVALID_KEY_MESSAGE) ||
-    normalized.includes(BYOK_PERMISSION_DENIED_MESSAGE)
-  ) {
-    return 'byok_invalid_key';
+  if (args.platformProjectId !== undefined && args.platformProjectId !== null) {
+    return parseLegacyGitLabProjectId(args.platformProjectId);
   }
 
-  if (
-    normalized.includes('project access token') &&
-    (normalized.includes('cannot create project access token for gitlab code review') ||
-      normalized.includes('insufficient permissions to create project access token') ||
-      normalized.includes('requires maintainer role or higher') ||
-      normalized.includes('you need maintainer role or higher') ||
-      normalized.includes('project access tokens are disabled for this project') ||
-      normalized.includes('user does not have permission') ||
-      normalized.includes('check that the group plan and settings allow project access tokens'))
-  ) {
-    return 'gitlab_project_access_required';
-  }
+  const reviewId = args.reviewId;
+  if (!reviewId || !UUID_PATTERN.test(reviewId)) return null;
 
-  if (
-    normalized.includes('although you appear to have the correct authorization credentials') &&
-    normalized.includes('organization has an ip allow list enabled')
-  ) {
-    return 'github_ip_allow_list';
-  }
+  const [review] = await db
+    .select({ platformProjectId: cloud_agent_code_reviews.platform_project_id })
+    .from(cloud_agent_code_reviews)
+    .where(eq(cloud_agent_code_reviews.id, reviewId))
+    .limit(1);
 
-  if (
-    normalized.includes(SELECTED_MODEL_UNAVAILABLE_MESSAGE) ||
-    normalized.includes(REQUESTED_MODEL_NOT_ALLOWED_FOR_TEAM_MESSAGE) ||
-    normalized.includes('provider_not_allowed') ||
-    normalized.includes('no eligible provider can serve the selected model.') ||
-    normalized.includes('no allowed providers are specified.') ||
-    normalized.includes('no allowed providers are available for the selected model.') ||
-    normalized.includes('no endpoints found matching your data policy')
-  ) {
-    return 'selected_model_unavailable';
-  }
-
-  return null;
+  return parseLegacyGitLabProjectId(review?.platformProjectId);
 }
 
 export function getCodeReviewActionRequiredState(
@@ -181,54 +228,6 @@ function ownerConditions(owner: Pick<Owner, 'type' | 'id'>, platform: CodeReview
       ? eq(agent_configs.owned_by_organization_id, owner.id)
       : eq(agent_configs.owned_by_user_id, owner.id),
   ];
-}
-
-function reviewOwnerConditions(
-  owner: Pick<Owner, 'type' | 'id'>,
-  platform: CodeReviewPlatform
-): SQL[] {
-  return [
-    eq(cloud_agent_code_reviews.platform, platform),
-    owner.type === 'org'
-      ? eq(cloud_agent_code_reviews.owned_by_organization_id, owner.id)
-      : eq(cloud_agent_code_reviews.owned_by_user_id, owner.id),
-  ];
-}
-
-function getUtcDayBounds(now = new Date()): { start: string; end: string } {
-  const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-  return {
-    start: start.toISOString(),
-    end: new Date(start.getTime() + DAY_MS).toISOString(),
-  };
-}
-
-function isRepositoryCloneTimeoutMessage(errorMessage?: string | null): boolean {
-  return errorMessage
-    ? errorMessage.toLowerCase().includes(REPOSITORY_CLONE_TIMEOUT_MESSAGE_FRAGMENT)
-    : false;
-}
-
-async function countRepositoryCloneTimeoutFailuresToday(
-  tx: DrizzleTransaction,
-  owner: Owner,
-  platform: CodeReviewPlatform
-): Promise<number> {
-  const dayBounds = getUtcDayBounds();
-  const [row] = await tx
-    .select({ timeoutCount: count() })
-    .from(cloud_agent_code_reviews)
-    .where(
-      and(
-        ...reviewOwnerConditions(owner, platform),
-        eq(cloud_agent_code_reviews.status, 'failed'),
-        gte(cloud_agent_code_reviews.completed_at, dayBounds.start),
-        lt(cloud_agent_code_reviews.completed_at, dayBounds.end),
-        sql`LOWER(${cloud_agent_code_reviews.error_message}) LIKE ${`%${REPOSITORY_CLONE_TIMEOUT_MESSAGE_FRAGMENT}%`}`
-      )
-    );
-
-  return row?.timeoutCount ?? 0;
 }
 
 async function updateActionRequiredRuntimeState(
@@ -330,9 +329,7 @@ async function sendActionRequiredEmailNotifications(
 
 async function markActionRequiredEmailSent(args: MarkActionRequiredEmailSentArgs): Promise<void> {
   await db.transaction(async tx => {
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext(${`code-review-action-required:${args.owner.type}:${args.owner.id}:${args.platform}`}))`
-    );
+    await lockAgentConfigForOwner(tx, args.owner, 'code_review', args.platform);
 
     const conditions = ownerConditions(args.owner, args.platform);
     const [config] = await tx
@@ -359,15 +356,14 @@ async function markActionRequiredEmailSent(args: MarkActionRequiredEmailSentArgs
 }
 
 async function persistActionRequiredDisable(
-  args: PersistActionRequiredDisableArgs,
-  beforeUpdate?: PersistActionRequiredBeforeUpdate
-): Promise<boolean | null> {
+  args: PersistActionRequiredDisableArgs
+): Promise<boolean> {
   const copy = getCodeReviewActionRequiredCopy(args.reason);
+  const gitLabProjectId = await resolveGitLabProjectId(args);
+  const removedGitLabProjectCleanups: RemovedGitLabProjectCleanup[] = [];
 
-  return await db.transaction(async tx => {
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext(${`code-review-action-required:${args.owner.type}:${args.owner.id}:${args.platform}`}))`
-    );
+  const shouldSendEmail = await db.transaction(async tx => {
+    await lockAgentConfigForOwner(tx, args.owner, 'code_review', args.platform);
 
     const conditions = ownerConditions(args.owner, args.platform);
     const [config] = await tx
@@ -390,9 +386,37 @@ async function persistActionRequiredDisable(
       );
     }
 
-    if (beforeUpdate) {
-      const shouldPersist = await beforeUpdate(tx);
-      if (!shouldPersist) return null;
+    if (
+      args.platform === 'gitlab' &&
+      args.reason === 'gitlab_project_access_required' &&
+      gitLabProjectId !== null
+    ) {
+      const scopedSelection = removeProjectFromGitLabSelection(config.config, gitLabProjectId);
+      if (scopedSelection) {
+        if (scopedSelection.removed) {
+          const nextRevision = config.config_revision + 1;
+          await tx
+            .update(agent_configs)
+            .set({
+              config: scopedSelection.nextConfig,
+              config_revision: nextRevision,
+              updated_at: new Date().toISOString(),
+            })
+            .where(and(...conditions));
+          await updateGitLabForgeGrantBindingForProjectRemoval(tx, args.owner, {
+            configId: config.id,
+            previousRevision: config.config_revision,
+            nextRevision,
+            removedProjectId: gitLabProjectId,
+          });
+          removedGitLabProjectCleanups.push({
+            projectId: gitLabProjectId,
+            agentConfigId: config.id,
+            configRevision: nextRevision,
+          });
+        }
+        return false;
+      }
     }
 
     const now = new Date().toISOString();
@@ -418,6 +442,27 @@ async function persistActionRequiredDisable(
 
     return shouldSendEmail;
   });
+
+  for (const cleanup of removedGitLabProjectCleanups) {
+    try {
+      await cleanupManagedGitLabWebhooksForOwner({
+        owner: args.owner,
+        userId: args.owner.userId,
+        agentConfigId: cleanup.agentConfigId,
+        expectedConfigRevision: cleanup.configRevision,
+        projectIds: [cleanup.projectId],
+      });
+    } catch (error) {
+      logExceptInTest('[code-review-action-required] Failed to clean up removed GitLab webhook', {
+        ownerType: args.owner.type,
+        ownerId: args.owner.id,
+        projectId: cleanup.projectId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  return shouldSendEmail;
 }
 
 async function sendAndMarkActionRequiredEmailNotifications(
@@ -461,7 +506,6 @@ export async function disableCodeReviewForActionRequiredFailure(
   args: DisableCodeReviewForActionRequiredFailureArgs
 ): Promise<void> {
   const shouldSendEmail = await persistActionRequiredDisable(args);
-  if (shouldSendEmail === null) return;
   await sendAndMarkActionRequiredEmailNotifications(args, shouldSendEmail);
 }
 
@@ -470,57 +514,7 @@ export async function disableCodeReviewForRepeatedCloneTimeoutsToday(
 ): Promise<CodeReviewActionRequiredReason | null> {
   if (!isRepositoryCloneTimeoutMessage(args.errorMessage)) return null;
 
-  const shouldSendEmail = await persistActionRequiredDisable(
-    {
-      owner: args.owner,
-      platform: args.platform,
-      reviewId: args.reviewId,
-      reason: REPEATED_REPOSITORY_CLONE_TIMEOUT_REASON,
-    },
-    async tx => {
-      const timeoutCount = await countRepositoryCloneTimeoutFailuresToday(
-        tx,
-        args.owner,
-        args.platform
-      );
-      if (timeoutCount < REPEATED_REPOSITORY_CLONE_TIMEOUT_THRESHOLD) return false;
-
-      // Temporarily disabled until after focus week: this is too sensitive to
-      // GitHub clone outages and could disable many cloud reviews at once.
-      // await tx
-      //   .update(cloud_agent_code_reviews)
-      //   .set({
-      //     terminal_reason: REPEATED_REPOSITORY_CLONE_TIMEOUT_REASON,
-      //     updated_at: new Date().toISOString(),
-      //   })
-      //   .where(eq(cloud_agent_code_reviews.id, args.reviewId));
-      // return true;
-      return false;
-    }
-  );
-
-  if (shouldSendEmail === null) return null;
-  await sendAndMarkActionRequiredEmailNotifications(
-    {
-      owner: args.owner,
-      platform: args.platform,
-      reviewId: args.reviewId,
-      reason: REPEATED_REPOSITORY_CLONE_TIMEOUT_REASON,
-    },
-    shouldSendEmail
-  );
-  return REPEATED_REPOSITORY_CLONE_TIMEOUT_REASON;
-}
-
-export async function clearCodeReviewActionRequiredState(
-  args: ClearCodeReviewActionRequiredStateArgs
-): Promise<void> {
-  const conditions = ownerConditions(args.owner, args.platform);
-  await db
-    .update(agent_configs)
-    .set({
-      runtime_state: sql`COALESCE(${agent_configs.runtime_state}, '{}'::jsonb) - ${CODE_REVIEW_ACTION_REQUIRED_RUNTIME_STATE_KEY}`,
-      updated_at: new Date().toISOString(),
-    })
-    .where(and(...conditions));
+  // Temporarily disabled until after focus week: this is too sensitive to
+  // GitHub clone outages and could disable many cloud reviews at once.
+  return null;
 }

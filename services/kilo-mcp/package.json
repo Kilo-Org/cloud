@@ -11,7 +11,8 @@
     "catalog:embed": "node scripts/embed-catalog.ts",
     "typecheck": "tsgo --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/kilo-mcp/src",
-    "test": "vitest run"
+    "test": "vitest run",
+    "conformance": "node scripts/conformance.mjs"
   },
   "dependencies": {
     "@cfworker/json-schema": "catalog:",
@@ -21,12 +22,15 @@
     "@kilocode/verify": "workspace:*",
     "@kilocode/worker-uts-auth": "workspace:*",
     "drizzle-orm": "catalog:",
+    "yaml": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:",
+    "@modelcontextprotocol/conformance": "0.2.0-alpha.12",
     "@types/node": "catalog:",
     "@typescript/native-preview": "catalog:",
+    "@useblacksmith/vitest": "catalog:",
     "drizzle-kit": "catalog:",
     "jsonc-parser": "3.3.1",
     "typescript": "catalog:",

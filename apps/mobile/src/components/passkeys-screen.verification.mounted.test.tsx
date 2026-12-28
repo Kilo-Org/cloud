@@ -312,7 +312,7 @@ describe('PasskeysScreen verification', () => {
     // The bearer alone is not proof: the credential is created with the
     // authorization the proof minted, which the server consumes.
     expect(list.register).toHaveBeenCalledWith({ managementAuthorization: 'auth-1' });
-    expect(toastSuccess).toHaveBeenCalledWith('Passkey added.');
+    expect(toastSuccess).toHaveBeenCalledWith('Passkey added.', undefined);
     expect(list.queryFn.mock.calls.length).toBeGreaterThan(1);
     view.unmount();
   });
@@ -388,7 +388,7 @@ describe('PasskeysScreen verification', () => {
     await verifyWithCode(view);
     await waitFor(() => toastError.mock.calls.length > 0);
 
-    expect(toastError).toHaveBeenCalledWith('Passkey creation was cancelled.');
+    expect(toastError).toHaveBeenCalledWith('Passkey creation was cancelled.', undefined);
     expect(texts(view)).toContain('MacBook');
     expect(texts(view)).toContain('Passkey');
     expect(nodes(view, 'KeyRound')).toHaveLength(2);

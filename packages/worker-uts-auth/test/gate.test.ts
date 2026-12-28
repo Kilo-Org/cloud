@@ -112,11 +112,72 @@ describe('bearer family', () => {
     expect(userBearerFamily('_w.e30.c2ln')).toBe('legacy');
     expect(userBearerFamily(utsToken)).toBe('uts');
   });
+
+  it('routes truncated and delimiter-less UTS headers to the UTS verifier', async () => {
+    const header = btoa(JSON.stringify({ alg: 'EdDSA', typ: 'at+jwt' }))
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
+    expect(userBearerFamily(`${header}.`)).toBe('uts');
+    expect(userBearerFamily(header)).toBe('uts');
+    expect(userBearerFamily('.e30.c2ln')).toBe('legacy');
+    expect(userBearerFamily(`${header}.e30.c2ln`, { alg: 'EdDSA', typ: 'at+jwt' })).toBe('uts');
+  });
+});
+
+describe('legacy bearer classification work', () => {
+  it('parses only the JWS header of a legacy bearer, never its payload', async () => {
+    const { decide } = await setup();
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      expect(await decide(LEGACY_TOKEN)).toEqual({ kind: 'legacy' });
+      expect(parse).toHaveBeenCalledTimes(1);
+      expect(parse.mock.calls[0]?.[0]).toContain('HS256');
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it('returns legacy without coercing the token to build a request header', async () => {
+    const { decide } = await setup();
+    let coercions = 0;
+    const token = {
+      length: LEGACY_TOKEN.length,
+      startsWith: () => false,
+      slice: () => 'not-a-jwt',
+      [Symbol.toPrimitive]: () => {
+        coercions++;
+        return LEGACY_TOKEN;
+      },
+    } as unknown as string;
+    expect(await decide(token)).toEqual({ kind: 'legacy' });
+    expect(coercions).toBe(0);
+  });
+
+  it('refuses a misconfigured UTS credential without coercing the token into a header', async () => {
+    const { decide } = await setup();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let coercions = 0;
+    const token = {
+      length: 8,
+      startsWith: (prefix: string) => prefix === 'kilo_pat_',
+      [Symbol.toPrimitive]: () => {
+        coercions++;
+        return `kilo_pat_${'A'.repeat(49)}`;
+      },
+    } as unknown as string;
+    try {
+      const decision = await decide(token, 'read', { feed: undefined });
+      expect(decision.kind).toBe('refused');
+      expect(coercions).toBe(0);
+    } finally {
+      error.mockRestore();
+    }
+  });
 });
 
 describe('authorization length', () => {
-  // Two header-sized segments and a signature: classification would decode the first one.
-  const OVERSIZED = `${'a'.repeat(4_096)}.${'b'.repeat(4_096)}.c`;
+  const OVERSIZED = `e30.${'b'.repeat(MAX_AUTHORIZATION_LENGTH)}.c`;
 
   it('refuses an oversized bearer before it reads the token header', async () => {
     const { decide } = await setup();
@@ -137,7 +198,6 @@ describe('authorization length', () => {
 
   it('counts the Bearer prefix toward the shared header limit', async () => {
     const { decide } = await setup();
-    // The limit covers `Bearer ` plus the token: 8,192 characters passes, 8,193 is refused.
     const atLimit = 'a'.repeat(MAX_AUTHORIZATION_LENGTH - 'Bearer '.length);
     expect(atLimit.length + 'Bearer '.length).toBe(MAX_AUTHORIZATION_LENGTH);
     expect(await decide(atLimit)).toEqual({ kind: 'legacy' });
@@ -431,6 +491,32 @@ describe('a UTS user token', () => {
     expect([twoHops.status, twoHops.reason]).toEqual([403, 'delegation']);
   });
 
+  it.each([
+    ['targeted work grant', { target: 'workspace_123' }],
+    ['child workflow', { workflow_root: '11111111-1111-4111-8111-111111111111' }],
+    ['automation runtime', { automation_runtime: true }],
+    ['sandbox grant', { sandbox_grant: true }],
+    ['bot grant', { bot_user: true }],
+    ['actor client_id', { act: { sub: 'web', client_id: 'other' } }],
+  ] as const)(
+    'refuses a workflow token carrying %s on an actorWorkloads route',
+    async (_name, overrides) => {
+      const { fixture, decide } = await setup();
+      const now = Math.floor(Date.now() / 1000);
+      const token = await read(fixture, {
+        workflow_grant: true,
+        client_id: 'kilo-web',
+        act: { sub: 'web' },
+        req: 'web',
+        iat: now,
+        exp: now + 300,
+        ...overrides,
+      });
+      const refused = await refusal(decide(token, 'workflow'));
+      expect([refused.status, refused.reason]).toEqual([403, 'delegation']);
+    }
+  );
+
   it('refuses a token that outlives the scope registry lifetime', async () => {
     const { fixture, decide } = await setup();
     const now = Math.floor(Date.now() / 1000);
@@ -655,7 +741,7 @@ describe('the RFC 9728 metadata merge', () => {
   it('keeps the STS document when either document leaves the published shape', async () => {
     const sts = Response.json({ resource: RESOURCE });
     expect(await mergeProtectedResourceMetadata(sts, Response.json({}))).toBe(sts);
-    const malformedSts = Response.json({ resource: RESOURCE });
+    const malformedSts = Response.json({ resource: RESOURCE, authorization_servers: [] });
     const uts = Response.json({
       resource: RESOURCE,
       authorization_servers: ['https://uts.kiloapps.io'],
@@ -663,6 +749,28 @@ describe('the RFC 9728 metadata merge', () => {
       scopes_supported: ['example-service:things.read'],
     });
     expect(await mergeProtectedResourceMetadata(malformedSts, uts)).toBe(malformedSts);
+  });
+
+  it('merges documents that omit optional members without fabricating arrays', async () => {
+    const bareSts = Response.json({ resource: RESOURCE });
+    const bareUts = Response.json({ resource: RESOURCE });
+    const bare = await mergeProtectedResourceMetadata(bareSts, bareUts);
+    expect(await bare?.json()).toEqual({ resource: RESOURCE });
+
+    const sts = Response.json({
+      resource: RESOURCE,
+      authorization_servers: ['https://sts.kilo-sts.dev'],
+    });
+    const uts = Response.json({
+      resource: RESOURCE,
+      scopes_supported: ['example-service:things.read'],
+    });
+    const merged = await mergeProtectedResourceMetadata(sts, uts);
+    expect(await merged?.json()).toEqual({
+      resource: RESOURCE,
+      authorization_servers: ['https://sts.kilo-sts.dev'],
+      scopes_supported: ['example-service:things.read'],
+    });
   });
 
   it('keeps the STS document when either body is not JSON', async () => {
@@ -776,6 +884,45 @@ describe('readWidgetGrantRevocations', () => {
       expect(await pending).toEqual(UNAVAILABLE);
       late.resolve({ status: 'ok', revoked: [], [Symbol.dispose]: dispose });
       await vi.waitFor(() => expect(dispose).toHaveBeenCalledOnce());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('passes the race abort signal to feed auth and the token to the feed', async () => {
+    const widgetRevocations = vi.fn(async () => ({ status: 'ok', revoked: [SID] }));
+    const auth = vi.fn(async (signal: AbortSignal) => {
+      expect(signal).toBeInstanceOf(AbortSignal);
+      expect(signal.aborted).toBe(false);
+      return 'feed-token';
+    });
+    expect(
+      await readWidgetGrantRevocations(feedWith(widgetRevocations), [SID], { held: true }, auth)
+    ).toEqual({ status: 'ok', revoked: [SID] });
+    expect(widgetRevocations).toHaveBeenCalledWith([SID], { held: true }, 'feed-token');
+  });
+
+  it('aborts feed auth at the timeout and never calls the feed', async () => {
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      let received: AbortSignal | undefined;
+      const auth = vi.fn(
+        async (signal: AbortSignal) =>
+          await new Promise<string | undefined>(() => {
+            received = signal;
+          })
+      );
+      const widgetRevocations = vi.fn(async () => ({ status: 'ok', revoked: [] }));
+      const pending = readWidgetGrantRevocations(
+        feedWith(widgetRevocations),
+        [SID],
+        undefined,
+        auth
+      );
+      await vi.advanceTimersByTimeAsync(WIDGET_GRANT_REVOCATIONS_TIMEOUT_MS);
+      expect(await pending).toEqual(UNAVAILABLE);
+      expect(received?.aborted).toBe(true);
+      expect(widgetRevocations).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }

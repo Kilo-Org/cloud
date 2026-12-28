@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type KeyboardEvent } from 'react';
+import { useEffect, useState, type KeyboardEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -14,12 +14,12 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { ENKRYPT_GUARDRAIL_DIRECTIONS } from '@kilocode/usage-contracts';
 import {
   ENKRYPT_USAGE_OUTCOMES,
   ENKRYPT_USAGE_WINDOW_HOURS,
   REQUEST_LOGS_LIMIT,
-  REQUEST_LOGS_START_TIME_MAX_AGE_DAYS,
-  isRequestLogStartTimeInBounds,
+  getRequestLogStartTimeError,
   type EnkryptUsageOutcome,
 } from '@/lib/request-logs/filters';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -54,7 +54,7 @@ const OUTCOME_OPTIONS = ENKRYPT_USAGE_OUTCOMES.map(outcome => ({
   label: OUTCOMES[outcome].label,
 }));
 
-const GUARDRAIL_OPTIONS = (['input', 'output'] as const).map(guardrail => ({
+const GUARDRAIL_OPTIONS = ENKRYPT_GUARDRAIL_DIRECTIONS.map(guardrail => ({
   value: guardrail,
   label: GUARDRAIL_LABELS[guardrail],
 }));
@@ -80,7 +80,7 @@ export function parseEnkryptFilters(params: {
     startTime: parseStartParam(params.get('start')),
     userId: params.get('user') || null,
     outcome: ENKRYPT_USAGE_OUTCOMES.find(value => value === outcome) ?? null,
-    guardrail: guardrail === 'input' || guardrail === 'output' ? guardrail : null,
+    guardrail: ENKRYPT_GUARDRAIL_DIRECTIONS.find(value => value === guardrail) ?? null,
   };
 }
 
@@ -172,12 +172,9 @@ export function EnkryptUsageTab({
   onFiltersChange: (update: EnkryptFilterParamUpdate) => void;
 }) {
   const trpc = useTRPC();
-  const [selectedRow, setSelectedRow] = useState<EnkryptUsageRow | null>(null);
+  const [selectedRowId, setSelectedRowId] = useState<string | null>(null);
   const [mountedAt] = useState(() => Date.now());
-  const startTimeError =
-    filters.startTime && !isRequestLogStartTimeInBounds(Date.parse(filters.startTime), mountedAt)
-      ? `Choose a start time within the past ${REQUEST_LOGS_START_TIME_MAX_AGE_DAYS} days.`
-      : null;
+  const startTimeError = getRequestLogStartTimeError(filters.startTime, mountedAt);
   const usageQuery = useQuery({
     ...trpc.organizations.requestLogs.listEnkryptUsage.queryOptions({
       organizationId,
@@ -189,6 +186,10 @@ export function EnkryptUsageTab({
     enabled: startTimeError === null,
   });
   const rows = usageQuery.data ?? [];
+  const selectedRow = rows.find(row => row.id === selectedRowId) ?? null;
+  useEffect(() => {
+    if (selectedRowId !== null && selectedRow === null) setSelectedRowId(null);
+  }, [selectedRowId, selectedRow]);
   const isFiltered =
     filters.userId !== null || filters.outcome !== null || filters.guardrail !== null;
 
@@ -298,8 +299,8 @@ export function EnkryptUsageTab({
                   <EnkryptUsageTableRow
                     key={row.id}
                     row={row}
-                    selected={selectedRow?.id === row.id}
-                    onSelect={setSelectedRow}
+                    selected={selectedRowId === row.id}
+                    onSelect={row => setSelectedRowId(row.id)}
                   />
                 ))
               )}
@@ -312,7 +313,7 @@ export function EnkryptUsageTab({
         organizationId={organizationId}
         call={selectedRow}
         onOpenChange={open => {
-          if (!open) setSelectedRow(null);
+          if (!open) setSelectedRowId(null);
         }}
       />
     </div>

@@ -1,0 +1,27 @@
+# Kilo-Org/bouncer GitHub Actions repository variable reconciler: the `reconcile` job of
+# `Kilo-Org/cloud`'s `reconcile-env-vars.yml` called by `Kilo-Org/bouncer`'s `sync-env-vars.yml` in
+# GitHub environment `production-env-sync`. Mints a short-lived `kilo-env-sync` installation token
+# scoped solely to `actions_variables: write` on `Kilo-Org/bouncer` (zero code/PR/secret/workflow
+# permissions).
+workload: ci-bouncer-env-sync-github
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/bouncer
+  repositoryId: '1395255492'
+  repositoryOwnerId: '201822503'
+  environment: production-env-sync
+  refs: [refs/heads/main]
+  requireRefProtected: true
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/reconcile-env-vars.yml@refs/heads/main]
+  callerWorkflowRefs: [Kilo-Org/bouncer/.github/workflows/sync-env-vars.yml@refs/heads/main]
+  events: [push, schedule, workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-env-sync
+    repositories: [Kilo-Org/bouncer]
+    permissions:
+      actions_variables: write
+    maxPerHour: 12
+    maxPerRun: 2

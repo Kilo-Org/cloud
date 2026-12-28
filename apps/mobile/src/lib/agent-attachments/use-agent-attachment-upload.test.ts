@@ -3,7 +3,6 @@ import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { type ImageResult } from 'expo-image-manipulator';
-import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
 import { AGENT_ATTACHMENT_MAX_BYTES } from './constants';
@@ -54,6 +53,7 @@ const hoisted = vi.hoisted(() => {
     releasePendingUploads: vi.fn(() => undefined),
     announceForA11y: vi.fn(),
     announcingToastError: vi.fn(),
+    announcingToastWarning: vi.fn(),
     measureLocalSize: vi.fn(),
     // Contextual image API: `manipulate` records the decode request and hands
     // back the context whose `renderAsync` resolves `rendered`; every rendered
@@ -86,7 +86,11 @@ vi.mock('sonner-native', () => ({
 }));
 vi.mock('@/lib/a11y/announce', () => ({ announceForA11y: hoisted.announceForA11y }));
 vi.mock('@/lib/a11y/announcing-toast', () => ({
-  announcingToast: { error: hoisted.announcingToastError, success: vi.fn(), warning: vi.fn() },
+  announcingToast: {
+    error: hoisted.announcingToastError,
+    success: vi.fn(),
+    warning: hoisted.announcingToastWarning,
+  },
 }));
 vi.mock('@/lib/agent-attachments/upload-task', () => ({
   normalizeFilename: (name: string) => name,
@@ -191,6 +195,23 @@ describe('classifyUploadFailure — terminal (presign policy rejections)', () =>
       reason: 'gone',
     });
   });
+
+  it('marks CONFLICT as terminal', () => {
+    expect(classifyUploadFailure({ data: { code: 'CONFLICT', message: 'name taken' } })).toEqual({
+      retryable: false,
+      reason: 'name taken',
+    });
+  });
+
+  it('reads shaped envelopes and falls back to the generic reason without a message', () => {
+    expect(
+      classifyUploadFailure({ shape: { data: { code: 'BAD_REQUEST', message: 'too large' } } })
+    ).toEqual({ retryable: false, reason: 'too large' });
+    expect(classifyUploadFailure({ shape: { data: { code: 'CONFLICT' } } })).toEqual({
+      retryable: false,
+      reason: i18n.t('chat.attachment.cantUpload'),
+    });
+  });
 });
 
 describe('classifyUploadFailure — retryable (network/timeout/408/429/5xx/PUT)', () => {
@@ -198,6 +219,24 @@ describe('classifyUploadFailure — retryable (network/timeout/408/429/5xx/PUT)'
     expect(classifyUploadFailure(new TypeError('Network request failed'))).toEqual({
       retryable: true,
       reason: 'Network error',
+    });
+  });
+
+  it('marks a non-terminal tRPC code as retryable', () => {
+    expect(
+      classifyUploadFailure({ data: { code: 'TOO_MANY_REQUESTS', message: 'slow down' } })
+    ).toEqual({ retryable: true, reason: 'Upload failed' });
+  });
+
+  it('treats a bare top-level terminal code outside a tRPC envelope as retryable', () => {
+    expect(classifyUploadFailure({ code: 'NOT_FOUND', message: 'file missing' })).toEqual({
+      retryable: true,
+      reason: 'Upload failed',
+    });
+    const nativeError = Object.assign(new Error('file missing'), { code: 'CONFLICT' });
+    expect(classifyUploadFailure(nativeError)).toEqual({
+      retryable: true,
+      reason: 'Upload failed',
     });
   });
 
@@ -541,7 +580,7 @@ describe('addCandidates uploads documents at selection (Step 2)', () => {
       );
       await settle();
     });
-    vi.mocked(toast.warning).mockClear();
+    hoisted.announcingToastWarning.mockClear();
     const translate = vi.spyOn(i18n, 't');
     await act(async () => {
       await hookApi().addCandidates([
@@ -558,7 +597,7 @@ describe('addCandidates uploads documents at selection (Step 2)', () => {
       'agentChat.attachmentPicker.onlyAddingFiles',
       expect.objectContaining({ count: 1 })
     );
-    expect(toast.warning).toHaveBeenCalledWith('Only adding 1 of 2 files (max 5)');
+    expect(hoisted.announcingToastWarning).toHaveBeenCalledWith('Only adding 1 of 2 files (max 5)');
     translate.mockRestore();
     renderer.unmount();
   });
@@ -570,13 +609,12 @@ describe('addCandidates — capacity and stored names', () => {
     hoisted.releasePendingUploads.mockClear();
     hoisted.announceForA11y.mockReset();
     hoisted.announcingToastError.mockReset();
+    hoisted.announcingToastWarning.mockReset();
     hoisted.measureLocalSize.mockReset();
     hoisted.measureLocalSize.mockResolvedValue(1024);
     hoisted.cancel.mockReset();
     hoisted.fileDelete.mockReset();
     hoisted.deletedUris.clear();
-    vi.mocked(toast.error).mockClear();
-    vi.mocked(toast.warning).mockClear();
     resolveUpload = undefined;
     rejectUpload = undefined;
     const controlled = new Promise<{ key: string }>((resolve, reject) => {
@@ -603,7 +641,7 @@ describe('addCandidates — capacity and stored names', () => {
       await hookApi().addCandidates(documentCandidates(3, 'b'));
     });
     expect(hookApi().attachments).toHaveLength(2);
-    expect(toast.warning).toHaveBeenCalledWith('Only adding 2 of 3 files (max 5)');
+    expect(hoisted.announcingToastWarning).toHaveBeenCalledWith('Only adding 2 of 3 files (max 5)');
 
     await act(async () => {
       firstMeasure.resolve(1024);
@@ -668,7 +706,7 @@ describe('addCandidates — capacity and stored names', () => {
     // The chip that never reached the strip releases its copied file, and the
     // user is told how many of the selection fit.
     expect(hoisted.fileDelete).toHaveBeenCalledWith('file:///cache/a1.pdf');
-    expect(toast.warning).toHaveBeenCalledWith('Only adding 1 of 2 files (max 5)');
+    expect(hoisted.announcingToastWarning).toHaveBeenCalledWith('Only adding 1 of 2 files (max 5)');
     renderer.unmount();
   });
 
@@ -709,7 +747,7 @@ describe('addCandidates — capacity and stored names', () => {
     expect(hoisted.uploadOne).not.toHaveBeenCalled();
     expect(hoisted.fileDelete).toHaveBeenCalledWith('file:///cache/a0.pdf');
     expect(hoisted.fileDelete).toHaveBeenCalledWith('file:///cache/a1.pdf');
-    expect(toast.error).toHaveBeenCalledWith('Maximum 5 files allowed');
+    expect(hoisted.announcingToastError).toHaveBeenCalledWith('Maximum 5 files allowed');
     renderer.unmount();
   });
 
@@ -739,7 +777,7 @@ describe('addCandidates — capacity and stored names', () => {
       await hookApi().addCandidates(documentCandidates(5, 'b'));
     });
     expect(hookApi().attachments).toHaveLength(5);
-    expect(toast.warning).not.toHaveBeenCalled();
+    expect(hoisted.announcingToastWarning).not.toHaveBeenCalled();
     renderer.unmount();
   });
 
@@ -1108,6 +1146,28 @@ describe('restoreFileParts — cancel/restore re-send admission', () => {
     // The re-send must reuse the canceled message's path, not the rotated one.
     expect(result.wire?.path).toBe(messageUuid);
     expect(result.submission?.files.map(file => file.remoteName)).toEqual([remoteName]);
+    renderer.unmount();
+  });
+
+  it('derives restored chip kinds from the filename extension instead of the part MIME', async () => {
+    const renderer = await mountHook();
+    await act(async () => {
+      hookApi().restoreFileParts([
+        {
+          filename: 'photo.png',
+          mime: '',
+          url: 'cloud-agent://00000000-0000-4000-8000-000000000001/photo.png',
+        },
+        {
+          filename: 'doc.pdf',
+          mime: 'image/png',
+          url: 'cloud-agent://00000000-0000-4000-8000-000000000001/doc.pdf',
+        },
+      ]);
+      await settle();
+    });
+
+    expect(hookApi().attachments.map(chip => chip.kind)).toEqual(['image', 'document']);
     renderer.unmount();
   });
 
@@ -2082,6 +2142,251 @@ describe('useAgentAttachmentUpload — release of admitted keys (Steps 4/5)', ()
   });
 });
 
+describe('selection-time image metadata strip pool', () => {
+  type PendingStrip = {
+    resolve: (uri: string) => void;
+    reject: (error: unknown) => void;
+  };
+
+  function holdStrips(): PendingStrip[] {
+    const pending: PendingStrip[] = [];
+    hoisted.saveAsync.mockImplementation(() => {
+      const { promise, resolve, reject } = Promise.withResolvers<ImageResult>();
+      pending.push({
+        resolve: uri => {
+          resolve({ uri, width: 100, height: 100 });
+        },
+        reject,
+      });
+      return promise;
+    });
+    return pending;
+  }
+
+  beforeEach(() => {
+    hoisted.uploadOne.mockReset();
+    hoisted.uploadOne.mockReturnValue(new Promise<{ key: string }>(() => undefined));
+    hoisted.announceForA11y.mockReset();
+    hoisted.announcingToastError.mockReset();
+    hoisted.announcingToastWarning.mockReset();
+    hoisted.measureLocalSize.mockReset();
+    hoisted.measureLocalSize.mockResolvedValue(1024);
+    hoisted.cancel.mockReset();
+    hoisted.fileDelete.mockReset();
+    hoisted.captureException.mockReset();
+    hoisted.deletedUris.clear();
+    armStrip();
+  });
+
+  it('limits strips to two at once and keeps chip order when they finish out of order', async () => {
+    const pending = holdStrips();
+    const renderer = await mountHook();
+    let addPromise: Promise<void> | undefined = undefined;
+    await act(async () => {
+      addPromise = hookApi().addCandidates([
+        { name: 'a.png', uri: 'file:///cache/a.png' },
+        { name: 'b.png', uri: 'file:///cache/b.png' },
+        { name: 'c.png', uri: 'file:///cache/c.png' },
+      ]);
+      await settle();
+    });
+
+    // Two native strips are in flight; the third waits for a free slot.
+    expect(hoisted.manipulate).toHaveBeenCalledTimes(2);
+    expect(pending).toHaveLength(2);
+
+    // Finish the second image first: the third image starts as its slot frees,
+    // while the first image is still pending.
+    await act(async () => {
+      pending[1]?.resolve('file:///cache/stripped-b.png');
+      await settle();
+      await settle();
+    });
+    expect(hoisted.manipulate).toHaveBeenCalledTimes(3);
+    expect(pending).toHaveLength(3);
+
+    await act(async () => {
+      pending[2]?.resolve('file:///cache/stripped-c.png');
+      pending[0]?.resolve('file:///cache/stripped-a.png');
+      await addPromise;
+      await settle();
+    });
+
+    expect(hoisted.manipulate.mock.calls.map(call => call[0])).toEqual([
+      'file:///cache/a.png',
+      'file:///cache/b.png',
+      'file:///cache/c.png',
+    ]);
+    expect(hookApi().attachments.map(chip => chip.localUri)).toEqual([
+      'file:///cache/stripped-a.png',
+      'file:///cache/stripped-b.png',
+      'file:///cache/stripped-c.png',
+    ]);
+    renderer.unmount();
+  });
+
+  it('keeps mixed image and document chips in selection order', async () => {
+    const pending = holdStrips();
+    const renderer = await mountHook();
+    let addPromise: Promise<void> | undefined = undefined;
+    await act(async () => {
+      addPromise = hookApi().addCandidates([
+        { name: 'a.png', uri: 'file:///cache/a.png' },
+        { name: 'note.pdf', uri: 'file:///cache/note.pdf' },
+        { name: 'b.png', uri: 'file:///cache/b.png' },
+      ]);
+      await settle();
+    });
+    expect(pending).toHaveLength(2);
+
+    await act(async () => {
+      pending[1]?.resolve('file:///cache/stripped-b.png');
+      pending[0]?.resolve('file:///cache/stripped-a.png');
+      await addPromise;
+      await settle();
+    });
+
+    expect(hookApi().attachments.map(chip => [chip.filename, chip.kind, chip.localUri])).toEqual([
+      ['a.png', 'image', 'file:///cache/stripped-a.png'],
+      ['note.pdf', 'document', 'file:///cache/note.pdf'],
+      ['b.png', 'image', 'file:///cache/stripped-b.png'],
+    ]);
+    renderer.unmount();
+  });
+
+  it('isolates a strip failure to its image without affecting sibling strips', async () => {
+    const pending = holdStrips();
+    const renderer = await mountHook();
+    let addPromise: Promise<void> | undefined = undefined;
+    await act(async () => {
+      addPromise = hookApi().addCandidates([
+        { name: 'a.jpg', uri: 'file:///cache/a.jpg' },
+        { name: 'b.jpg', uri: 'file:///cache/b.jpg' },
+        { name: 'c.jpg', uri: 'file:///cache/c.jpg' },
+      ]);
+      await settle();
+    });
+    expect(pending).toHaveLength(2);
+
+    // Fail the first image; its worker picks up the third image, and the
+    // remaining two strips still succeed.
+    await act(async () => {
+      pending[0]?.reject(new Error('re-encode failed'));
+      await settle();
+      await settle();
+    });
+    expect(hoisted.manipulate).toHaveBeenCalledTimes(3);
+    expect(pending).toHaveLength(3);
+
+    await act(async () => {
+      pending[1]?.resolve('file:///cache/stripped-b.jpg');
+      pending[2]?.resolve('file:///cache/stripped-c.jpg');
+      await addPromise;
+      await settle();
+    });
+
+    const chips = hookApi().attachments;
+    expect(chips.map(chip => [chip.filename, chip.status])).toEqual([
+      ['a.jpg', 'error'],
+      ['b.jpg', 'uploading'],
+      ['c.jpg', 'uploading'],
+    ]);
+    expect(chips[0]).toMatchObject({
+      terminal: true,
+      metadataStripFailed: true,
+      localFileOwned: false,
+      localUri: 'file:///cache/a.jpg',
+    });
+    expect(chips[1]).toMatchObject({
+      localFileOwned: true,
+      localUri: 'file:///cache/stripped-b.jpg',
+    });
+    expect(chips[2]).toMatchObject({
+      localFileOwned: true,
+      localUri: 'file:///cache/stripped-c.jpg',
+    });
+    expect(hoisted.uploadOne).toHaveBeenCalledTimes(2);
+    renderer.unmount();
+  });
+
+  it('stops dequeuing queued images on reset and deletes in-flight stripped copies', async () => {
+    const pending = holdStrips();
+    const renderer = await mountHook();
+    let addPromise: Promise<void> | undefined = undefined;
+    await act(async () => {
+      addPromise = hookApi().addCandidates([
+        { name: 'a.jpg', uri: 'file:///cache/a.jpg' },
+        { name: 'b.jpg', uri: 'file:///cache/b.jpg' },
+        { name: 'c.jpg', uri: 'file:///cache/c.jpg' },
+      ]);
+      await settle();
+    });
+    expect(pending).toHaveLength(2);
+
+    await act(async () => {
+      hookApi().reset();
+      await settle();
+      pending[0]?.resolve('file:///cache/stripped-a.jpg');
+      await settle();
+      await settle();
+    });
+    // The retired session starts no third strip.
+    expect(hoisted.manipulate).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      pending[1]?.resolve('file:///cache/stripped-b.jpg');
+      await addPromise;
+      await settle();
+    });
+
+    expect(hoisted.fileDelete).toHaveBeenCalledWith('file:///cache/stripped-a.jpg');
+    expect(hoisted.fileDelete).toHaveBeenCalledWith('file:///cache/stripped-b.jpg');
+    expect(hoisted.fileDelete).not.toHaveBeenCalledWith('file:///cache/a.jpg');
+    expect(hoisted.fileDelete).not.toHaveBeenCalledWith('file:///cache/b.jpg');
+    expect(hookApi().attachments).toHaveLength(0);
+    expect(hoisted.uploadOne).not.toHaveBeenCalled();
+    renderer.unmount();
+  });
+
+  it('stops dequeuing queued images on unmount and deletes in-flight stripped copies', async () => {
+    const pending = holdStrips();
+    const renderer = await mountHook();
+    let addPromise: Promise<void> | undefined = undefined;
+    await act(async () => {
+      addPromise = hookApi().addCandidates([
+        { name: 'a.jpg', uri: 'file:///cache/a.jpg' },
+        { name: 'b.jpg', uri: 'file:///cache/b.jpg' },
+        { name: 'c.jpg', uri: 'file:///cache/c.jpg' },
+      ]);
+      await settle();
+    });
+    expect(pending).toHaveLength(2);
+
+    await act(() => {
+      renderer.unmount();
+    });
+
+    await act(async () => {
+      pending[0]?.resolve('file:///cache/stripped-a.jpg');
+      await settle();
+      await settle();
+    });
+    expect(hoisted.manipulate).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      pending[1]?.resolve('file:///cache/stripped-b.jpg');
+      await addPromise;
+      await settle();
+    });
+
+    expect(hoisted.fileDelete).toHaveBeenCalledWith('file:///cache/stripped-a.jpg');
+    expect(hoisted.fileDelete).toHaveBeenCalledWith('file:///cache/stripped-b.jpg');
+    expect(hoisted.fileDelete).not.toHaveBeenCalledWith('file:///cache/a.jpg');
+    expect(hoisted.fileDelete).not.toHaveBeenCalledWith('file:///cache/b.jpg');
+    expect(hoisted.uploadOne).not.toHaveBeenCalled();
+  });
+});
+
 describe('local delivery', () => {
   const localRef: { current: HookApi | undefined } = { current: undefined };
   function LocalHarness() {
@@ -2120,7 +2425,6 @@ describe('local delivery', () => {
     hoisted.measureLocalSize.mockResolvedValue(1024);
     armStrip();
     hoisted.encodeLocalImage.mockReset();
-    vi.mocked(toast.error).mockClear();
   });
 
   it('keeps a picked image on the device and reads it at send time', async () => {
@@ -2202,7 +2506,9 @@ describe('local delivery', () => {
     });
 
     expect(local().attachments).toEqual([]);
-    expect(toast.error).toHaveBeenCalledWith(i18n.t('agentChat.composer.imagesOnly'));
+    expect(hoisted.announcingToastError).toHaveBeenCalledWith(
+      i18n.t('agentChat.composer.imagesOnly')
+    );
     expect(hoisted.uploadOne).not.toHaveBeenCalled();
     renderer.unmount();
   });

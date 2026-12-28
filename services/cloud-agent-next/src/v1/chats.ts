@@ -4,6 +4,7 @@ import {
   RuntimeAuthorizationRevokedError,
 } from '@kilocode/worker-utils/runtime-authorization';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
+import { hasLegacyRsaProfileEnvelope } from '../kms-envelope.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
 import { sessionIngest } from '../session-ingest-auth.js';
 import { runtimeAuthorizationLifetime } from '../session/runtime-authorization-lifetime.js';
@@ -12,6 +13,7 @@ import {
   generateKiloSessionId,
   workspaceAnchorSessionId,
   cloudAgentWorktreeIdSchema,
+  type CloudAgentMessageResultStatus,
 } from '@kilocode/session-ingest-contracts';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
@@ -30,6 +32,7 @@ import {
 import type { SessionMetadata } from '../persistence/session-metadata.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { Env } from '../types.js';
+import { internalProviderOf } from '../sandbox-v1-catalog.js';
 import {
   adoptedProvider,
   internalWorktreeProvider,
@@ -54,7 +57,7 @@ import {
   notFound,
   unavailable,
 } from './errors.js';
-import type { ChatInfo } from './schemas.js';
+import type { ChatInfo, SendMessageResponse } from './schemas.js';
 import type { V1Auth } from './auth.js';
 import type { SessionEnvironmentReference } from '../environment-build/reference.js';
 import type { SessionProfileBundle } from '../session-profile.js';
@@ -68,6 +71,7 @@ import {
 } from '@kilocode/cloud-agent-profile';
 import { environmentOwner, loadChatEnvironment } from './sandbox-layers.js';
 import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
+import { CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE } from '@kilocode/app-shared/cloud-agent';
 import { assertFactoryRequestLive } from './factory-workflow.js';
 
 type SessionStub = ReturnType<typeof getSandboxSessionStub>;
@@ -164,7 +168,7 @@ export function chatMetadata(input: {
 }): SessionMetadata {
   const row = input.handle.row;
   const spec = input.spec;
-  const provider = spec.provider === 'kilo-managed' ? 'cloudflare-containers' : spec.provider;
+  const provider = internalProviderOf(spec.provider);
   const allocation = sandboxAllocationSchema.parse(spec.allocation);
   const binding = SandboxProviderBindingSchema.parse(spec.providerBinding);
   const repository = metadataRepository(spec, row);
@@ -273,9 +277,17 @@ export async function resolveChatLayers(
     }
     throw error;
   }
+  const profile = chatProfileBundle(merged);
+  if (env.KMS_GCP && hasLegacyRsaProfileEnvelope(profile)) {
+    throw new V1Failure(
+      400,
+      'invalid_configuration',
+      'Legacy RSA credential envelopes are not accepted for new chats'
+    );
+  }
   return {
     ...(spec.environment === null ? {} : { environment: spec.environment }),
-    profile: chatProfileBundle(merged),
+    profile,
   };
 }
 
@@ -543,7 +555,7 @@ export async function getChat(chat: ChatHandle): Promise<ChatInfo> {
 
 export type TurnInfo = {
   messageId: string;
-  status: 'queued' | 'running' | 'completed' | 'failed' | 'interrupted';
+  status: CloudAgentMessageResultStatus;
   createdAt: number;
   terminalAt: number | null;
   failure: { stage: string; code: string } | null;
@@ -657,11 +669,7 @@ function interactionRefusal(
       });
     case 'balance':
       if (outcome.status === 402)
-        return new V1Failure(
-          402,
-          'insufficient_credits',
-          'Insufficient credits: $1 minimum required'
-        );
+        return new V1Failure(402, 'insufficient_credits', CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE);
       if (outcome.status === 404) return notFound('No such chat');
       // A balance read that failed is retryable, exactly like the /v1 balance gate; the
       // interaction is still pending and the same reply can be sent again.
@@ -797,7 +805,7 @@ export async function sendMessage(
   chat: ChatHandle,
   input: CreateChatInput,
   executionCtx?: SecretsExecutionContext
-): Promise<{ messageId: string | null; delivery: string }> {
+): Promise<SendMessageResponse> {
   const queued = await preflightAndQueuePromptMessage(
     {
       cloudAgentSessionId: chat.cloudAgentSessionId,

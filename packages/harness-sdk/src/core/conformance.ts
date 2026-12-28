@@ -100,7 +100,11 @@ const sessionFor = (id: string): StoredSession => ({
   model: 'anthropic/claude-haiku-4.5',
   effort: 'medium',
   maxTokens: 512,
+  compactAt: 0.7,
+  summaryTokens: 1024,
   tools: ['weather', 'question'],
+  inlineFor: 5000,
+  maxRounds: 8,
 });
 
 /** Runs one store call and reports a refusal rather than raising it. */

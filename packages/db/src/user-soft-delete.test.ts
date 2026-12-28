@@ -1,11 +1,15 @@
 import { describe, expect, it } from '@jest/globals';
 import {
+  ANONYMIZED_DELETED_USER_ID,
   DELETION_IN_PROGRESS_BLOCK_REASON_PREFIX,
   RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX,
   SOFT_DELETED_BLOCK_REASON_PREFIX,
+  SOFT_DELETED_EMAIL_PREFIX,
+  SOFT_DELETED_EMAIL_SUFFIX,
   createDeletionInProgressBlockedReason,
   createRetiredInternalBotBlockedReason,
   createSoftDeletedBlockedReason,
+  createSoftDeletedEmail,
   isDeletionInProgressBlockedReason,
   isGoneOrDeletingBlockedReason,
   isRetiredInternalBotBlockedReason,
@@ -14,6 +18,19 @@ import {
 
 describe('user-soft-delete blocked-reason helpers', () => {
   const at = new Date('2026-08-11T12:00:00.000Z');
+
+  it('pins the canonical anonymized deleted-user sentinel', () => {
+    expect(ANONYMIZED_DELETED_USER_ID).toBe('deleted-user');
+  });
+
+  it('pins the canonical soft-deleted tombstone email format', () => {
+    expect(SOFT_DELETED_EMAIL_PREFIX).toBe('deleted+');
+    expect(SOFT_DELETED_EMAIL_SUFFIX).toBe('@deleted.invalid');
+    expect(createSoftDeletedEmail('user-123')).toBe('deleted+user-123@deleted.invalid');
+    expect(createSoftDeletedEmail('OAuth.Style-User_ID')).toBe(
+      'deleted+OAuth.Style-User_ID@deleted.invalid'
+    );
+  });
 
   it('creates and detects fully-gone soft-deleted reasons only', () => {
     const reason = createSoftDeletedBlockedReason(at);

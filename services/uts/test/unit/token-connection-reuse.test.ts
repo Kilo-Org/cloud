@@ -17,6 +17,7 @@ import type {
   AttestationAccess,
   AttestationStore,
   ClaimInput,
+  ClaimPlayResult,
   ClaimResult,
   SettleInput,
   SettleOutcome,
@@ -173,6 +174,8 @@ function grantsAccessFor(
     exchangeDelegated: unexpected('exchangeDelegated'),
     exchangeHomeWidget: unexpected('exchangeHomeWidget'),
     consumeJti: unexpected('consumeJti'),
+    storePushedRequest: unexpected('storePushedRequest'),
+    consumePushedRequest: unexpected('consumePushedRequest'),
     ...handlers,
   };
   return work =>
@@ -184,8 +187,11 @@ function grantsAccessFor(
 
 type AttestationHandlers = {
   claim?: (input: ClaimInput) => ClaimResult;
+  claimPlayAttestation?: (
+    input: ClaimInput,
+    clientIp?: string | null
+  ) => ClaimPlayResult | Promise<ClaimPlayResult>;
   settle?: (input: SettleInput) => SettleOutcome;
-  reservePlayDecode?: (accountId: string, clientIp?: string | null) => boolean | Promise<boolean>;
   exempt?: (input: { environment: UtsEnvironment; codeHash: Uint8Array }) => void | Promise<void>;
 };
 
@@ -201,17 +207,17 @@ function attestationAccessFor(
           if (handlers.claim === undefined) throw new Error('unexpected claim');
           return handlers.claim(input);
         },
+        claimPlayAttestation: async (input, clientIp) => {
+          await probe(identityStore, 'claimPlay');
+          if (handlers.claimPlayAttestation === undefined) {
+            throw new Error('unexpected claimPlayAttestation');
+          }
+          return await handlers.claimPlayAttestation(input, clientIp);
+        },
         settle: async input => {
           await probe(identityStore, 'settle');
           if (handlers.settle === undefined) throw new Error('unexpected settle');
           return handlers.settle(input);
-        },
-        reservePlayDecode: async (accountId, clientIp) => {
-          await probe(identityStore, 'reserve');
-          if (handlers.reservePlayDecode === undefined) {
-            throw new Error('unexpected reservePlayDecode');
-          }
-          return await handlers.reservePlayDecode(accountId, clientIp);
         },
         exempt: async input => {
           await probe(identityStore, 'exempt');
@@ -771,12 +777,11 @@ describe('POST /token identity-store connection reuse', () => {
     expect(events.indexOf('releaseStore')).toBeLessThan(signAt);
   });
 
-  it('uses one connection for an exhausted Play Integrity budget claim, reserve and release', async () => {
+  it('uses one statement for an exhausted Play Integrity claim without a compensating release', async () => {
     const { context, promises } = waitUntilCollector();
     const session = createIdentityStoreSession('unused', context);
     const store = attestationAccessFor(session, {
-      claim: () => ({ outcome: 'claimed', accountId: ALLOWED_ACCOUNT, storedKey: null }),
-      reservePlayDecode: () => false,
+      claimPlayAttestation: () => ({ outcome: 'budget_exhausted' }),
       settle: () => 'released',
     });
     const deps = tokenDepsFor({
@@ -792,11 +797,7 @@ describe('POST /token identity-store connection reuse', () => {
     await drain(promises);
     expect(clients.map(client => client.id)).toEqual([1]);
     expect(queries.every(query => query.clientId === 1)).toBe(true);
-    expect(queries.map(query => query.text)).toEqual([
-      "SELECT 'claim'",
-      "SELECT 'reserve'",
-      "SELECT 'settle'",
-    ]);
+    expect(queries.map(query => query.text)).toEqual(["SELECT 'claimPlay'"]);
     expect(clients[0]?.ended).toBe(true);
   });
 
@@ -806,8 +807,11 @@ describe('POST /token identity-store connection reuse', () => {
     const code = randomCredential();
     const requestHash = await playRequestHashOf(code);
     const store = attestationAccessFor(session, {
-      claim: () => ({ outcome: 'claimed', accountId: ALLOWED_ACCOUNT, storedKey: null }),
-      reservePlayDecode: () => true,
+      claimPlayAttestation: () => ({
+        outcome: 'claimed',
+        accountId: ALLOWED_ACCOUNT,
+        storedKey: null,
+      }),
       settle: () => 'attested',
     });
     const deps = tokenDepsFor({
@@ -842,10 +846,9 @@ describe('POST /token identity-store connection reuse', () => {
     expect(response.status).toBe(200);
     await drain(promises);
     expect(clients.map(client => client.id)).toEqual([1, 2]);
-    expect(queries.map(query => query.clientId)).toEqual([1, 1, 2, 2]);
+    expect(queries.map(query => query.clientId)).toEqual([1, 2, 2]);
     expect(queries.map(query => query.text)).toEqual([
-      "SELECT 'claim'",
-      "SELECT 'reserve'",
+      "SELECT 'claimPlay'",
       "SELECT 'settle'",
       "SELECT 'grant'",
     ]);
@@ -890,7 +893,7 @@ describe('POST /token identity-store connection reuse', () => {
     expect(clients.every(client => client.ended)).toBe(true);
   });
 
-  it('discards a failed connection so the attestation claim release starts fresh', async () => {
+  it('discards a failed claim connection without opening a compensating release transaction', async () => {
     const { context, promises } = waitUntilCollector();
     const session = createIdentityStoreSession('unused', context);
     const failure = new IdentityStoreError('retryable', {
@@ -900,8 +903,7 @@ describe('POST /token identity-store connection reuse', () => {
       systemCode: undefined,
     });
     const store = attestationAccessFor(session, {
-      claim: () => ({ outcome: 'claimed', accountId: ALLOWED_ACCOUNT, storedKey: null }),
-      reservePlayDecode: () => {
+      claimPlayAttestation: () => {
         throw failure;
       },
       settle: () => 'released',
@@ -917,13 +919,9 @@ describe('POST /token identity-store connection reuse', () => {
     const response = await handleToken(await mobileExchangeRequest(code, attestation), deps);
     expect(response.status).toBe(503);
     await drain(promises);
-    expect(clients.map(client => client.id)).toEqual([1, 2]);
-    expect(queries.map(query => query.clientId)).toEqual([1, 1, 2]);
-    expect(queries.map(query => query.text)).toEqual([
-      "SELECT 'claim'",
-      "SELECT 'reserve'",
-      "SELECT 'settle'",
-    ]);
+    expect(clients.map(client => client.id)).toEqual([1]);
+    expect(queries.map(query => query.clientId)).toEqual([1]);
+    expect(queries.map(query => query.text)).toEqual(["SELECT 'claimPlay'"]);
     expect(clients.every(client => client.ended)).toBe(true);
   });
 

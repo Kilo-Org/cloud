@@ -30,68 +30,107 @@ export function exportLocalTargetVars(manifest: LoadedManifest, targetId: string
     }));
 }
 
-/**
- * Formats a dotenv value so it round-trips identically through BOTH Node's `util.parseEnv`
- * (`--env-file`) and `dev/local/env-sync/parse.ts` (`stripEnvQuotes`):
- * - Safe bare tokens are emitted unquoted.
- * - Single-line values without `'` use `'...'` (verbatim in both parsers: preserves tabs, `#`, `"`, `\`).
- * - Values containing `'` or `\n` (without `"` or `\`) use `"..."` with `\n` escaped (identical in both parsers).
- * - Rejects values with `\r`, or combinations (`"` or `\` alongside `'` or `\n`) where Node's
- *   `util.parseEnv` and `stripEnvQuotes` diverge on backslash/quote unescaping.
- */
-export function formatDotenvValue(value: string): string {
-  if (value.includes('\r')) {
-    throw new Error('Dotenv values cannot contain carriage-return (\\r) characters');
+const ENV_VALUE_NEEDS_QUOTING = /[\s"'#]/;
+
+function decodeDoubleQuoted(value: string): string {
+  let decoded = '';
+  for (let index = 0; index < value.length; index++) {
+    const char = value.charAt(index);
+    if (char !== '\\' || index + 1 >= value.length) {
+      decoded += char;
+      continue;
+    }
+    const next = value.charAt(index + 1);
+    switch (next) {
+      case '"':
+      case '\\':
+        decoded += next;
+        index++;
+        break;
+      case 'n':
+        decoded += '\n';
+        index++;
+        break;
+      case 'r':
+        decoded += '\r';
+        index++;
+        break;
+      default:
+        // Unknown escapes stay literal for backward compatibility with legacy
+        // env files that contain plain backslashes (for example Windows paths).
+        decoded += char;
+        break;
+    }
   }
-  if (value === '') return '';
-  const hasEdgeWhitespace = value.trim() !== value;
-  const needsQuoting = hasEdgeWhitespace || /[\s"'#\\`$]/.test(value) || value.includes('\n');
-  if (!needsQuoting) {
-    return value;
+  return decoded;
+}
+
+function findClosingQuote(value: string, quote: '"' | "'"): number {
+  for (let index = 1; index < value.length; index++) {
+    const char = value.charAt(index);
+    if (quote === '"' && char === '\\') {
+      index++;
+      continue;
+    }
+    if (char === quote) return index;
   }
-  if (!value.includes("'") && !value.includes('\n')) {
-    return `'${value}'`;
-  }
-  if (value.includes('"') || value.includes('\\')) {
-    throw new Error(
-      'Dotenv value combines single-quote/newline with double-quote or backslash, which cannot round-trip identically in Node parseEnv and dev/local/env-sync'
-    );
-  }
-  return `"${value.replaceAll('\n', '\\n')}"`;
+  return -1;
 }
 
 /**
- * Renders a deterministic `.env` block for a local target, applying optional untracked developer
- * overrides on top so local workstation tweaks always win over manifest defaults.
+ * Decodes the raw value part of a dotenv assignment.
+ *
+ * Double-quoted values decode `\"`, `\\`, `\n`, and `\r`; unknown escapes stay
+ * literal. Single-quoted values are literal. A quoted value may be followed by
+ * a trailing ` # comment`. Unquoted values follow dotenv semantics: a trailing
+ * ` # comment` is stripped and a leading `#` produces an empty value.
  */
-export function renderLocalDotenv(
-  entries: readonly LocalEnvEntry[],
-  overrides: ReadonlyMap<string, string> = new Map()
-): string {
-  const lines: string[] = [
-    '# Auto-generated from config/env manifest — do not edit defaults here.',
-    '# Add personal overrides in your untracked local override file.',
-  ];
-  const seen = new Set<string>();
-
-  for (const entry of entries) {
-    seen.add(entry.key);
-    const effective = overrides.get(entry.key) ?? entry.value;
-    lines.push(`${entry.key}=${formatDotenvValue(effective)}`);
-  }
-
-  const extraOverrideKeys = [...overrides.keys()]
-    .filter(key => !seen.has(key))
-    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  if (extraOverrideKeys.length > 0) {
-    lines.push('', '# Local developer overrides');
-    for (const key of extraOverrideKeys) {
-      const value = overrides.get(key);
-      if (value !== undefined) {
-        lines.push(`${key}=${formatDotenvValue(value)}`);
+export function parseEnvValue(rawValue: string): string {
+  const value = rawValue.trim();
+  const quote = value.charAt(0);
+  if (quote === '"' || quote === "'") {
+    const closing = findClosingQuote(value, quote);
+    if (closing !== -1) {
+      const remainder = value.slice(closing + 1).trim();
+      if (remainder === '' || remainder.startsWith('#')) {
+        const inner = value.slice(1, closing);
+        return quote === '"' ? decodeDoubleQuoted(inner) : inner;
       }
     }
   }
+  if (value.startsWith('#')) return '';
+  return value.replace(/\s+#.*$/, '').trim();
+}
 
-  return `${lines.join('\n')}\n`;
+/** Serializes a value as a double-quoted dotenv scalar, escaping line breaks. */
+export function quoteEnvValue(value: string): string {
+  const escaped = value
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\n/g, '\\n')
+    .replace(/\r/g, '\\r');
+  return `"${escaped}"`;
+}
+
+/** Formats a dotenv value, leaving simple tokens and URLs unquoted. */
+export function formatEnvValue(value: string): string {
+  return ENV_VALUE_NEEDS_QUOTING.test(value) ? quoteEnvValue(value) : value;
+}
+
+/** Parses dotenv content into ordered key/value pairs; later assignments win. */
+export function parseEnvFile(content: string): Map<string, string> {
+  const vars = new Map<string, string>();
+
+  for (const rawLine of content.split('\n')) {
+    const line = rawLine.trim();
+    if (line === '' || line.startsWith('#')) continue;
+
+    const eqIdx = line.indexOf('=');
+    if (eqIdx === -1) continue;
+
+    const key = line.slice(0, eqIdx).trim();
+    vars.set(key, parseEnvValue(line.slice(eqIdx + 1)));
+  }
+
+  return vars;
 }

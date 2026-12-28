@@ -40,6 +40,7 @@ function createCloudAgentNextRepo(options: {
   devScript?: string;
   wranglerJsonc: string;
   devVars?: string;
+  devVarsExample?: string;
 }): TestRepo {
   const files: Record<string, string> = {
     '.env.local': options.envLocal ?? '',
@@ -49,7 +50,7 @@ function createCloudAgentNextRepo(options: {
       2
     ),
     [`${workerDir}/wrangler.jsonc`]: options.wranglerJsonc,
-    [`${workerDir}/.dev.vars.example`]: 'R2_ATTACHMENTS_BUCKET=""\n',
+    [`${workerDir}/.dev.vars.example`]: options.devVarsExample ?? 'R2_ATTACHMENTS_BUCKET=""\n',
   };
   if (options.devVars !== undefined) {
     files[`${workerDir}/.dev.vars`] = options.devVars;
@@ -110,10 +111,10 @@ test('local webhook dispatch mints only against the loopback broker and calls th
   assert.deepEqual(secrets_store_secrets, []);
 });
 
-// `kiloclaw` is not migrated to the strict local profile, so the generic
+// `cloudflare-o11y` is not migrated to the strict local profile, so the generic
 // Secrets Store plan paths still provision it from its Wrangler config.
-const annotatedSecretWorkerDir = 'services/kiloclaw';
-const annotatedSecretService = 'kiloclaw';
+const annotatedSecretWorkerDir = 'services/o11y';
+const annotatedSecretService = 'cloudflare-o11y';
 const annotatedCapabilitySecretBinding = `{
   "binding": "SCM_SESSION_CAPABILITY_ENCRYPTION_KEY",
   "store_id": "store-id",
@@ -668,6 +669,104 @@ test('writes example defaults to .dev.vars when they override wrangler vars', ()
   }
 });
 
+test('parses wrangler vars with a UTF-8 BOM', () => {
+  const repo = createCloudAgentNextRepo({
+    devScript: 'wrangler dev',
+    devVarsExample: 'R2_ATTACHMENTS_BUCKET=cloud-agent-attachments\n',
+    wranglerJsonc: `\uFEFF{
+      "vars": {
+        "R2_ATTACHMENTS_BUCKET": "cloud-agent-attachments"
+      }
+    }`,
+  });
+  try {
+    const plan = computeCloudAgentNextPlan(repo.root);
+    assert.deepEqual(plan.devVarsChanges, []);
+  } finally {
+    repo.cleanup();
+  }
+});
+
+test('preserves commas inside wrangler var strings', () => {
+  const repo = createCloudAgentNextRepo({
+    devScript: 'wrangler dev',
+    devVarsExample: 'R2_ATTACHMENTS_BUCKET=attachments,}\n',
+    wranglerJsonc: `{
+      "vars": {
+        "R2_ATTACHMENTS_BUCKET": "attachments,}"
+      }
+    }`,
+  });
+  try {
+    const plan = computeCloudAgentNextPlan(repo.root);
+    assert.deepEqual(plan.devVarsChanges, []);
+  } finally {
+    repo.cleanup();
+  }
+});
+
+test('stringifies structured wrangler var values', () => {
+  const repo = createCloudAgentNextRepo({
+    devScript: 'wrangler dev',
+    devVarsExample: [
+      'OBJECT_VAR={"enabled":true}',
+      'ARRAY_VAR=["a","b"]',
+      'NULL_VAR=null',
+      '',
+    ].join('\n'),
+    wranglerJsonc: `{
+      "vars": {
+        "OBJECT_VAR": { "enabled": true },
+        "ARRAY_VAR": ["a", "b"],
+        "NULL_VAR": null
+      }
+    }`,
+  });
+  try {
+    const plan = computeCloudAgentNextPlan(repo.root);
+    assert.deepEqual(plan.devVarsChanges, []);
+  } finally {
+    repo.cleanup();
+  }
+});
+
+test('falls back to top-level wrangler vars when the selected environment omits vars', () => {
+  const repo = createCloudAgentNextRepo({
+    wranglerJsonc: `{
+      "vars": {
+        "R2_ATTACHMENTS_BUCKET": "cloud-agent-attachments"
+      },
+      "env": {
+        "dev": {
+          "name": "cloud-agent-next-dev"
+        }
+      }
+    }`,
+  });
+  try {
+    const plan = computeCloudAgentNextPlan(repo.root);
+    assert.deepEqual(plan.devVarsChanges, []);
+  } finally {
+    repo.cleanup();
+  }
+});
+
+test('falls back to top-level wrangler vars when the selected environment is missing', () => {
+  const repo = createCloudAgentNextRepo({
+    wranglerJsonc: `{
+      "vars": {
+        "R2_ATTACHMENTS_BUCKET": "cloud-agent-attachments"
+      }
+    }`,
+  });
+  try {
+    const plan = computeCloudAgentNextPlan(repo.root);
+    assert.deepEqual(plan.devVarsChanges, []);
+  } finally {
+    repo.cleanup();
+  }
+});
+
 test('generates an annotated missing secret directly into the local Secrets Store', () => {
   const repo = createAnnotatedSecretRepo({});
   try {
@@ -1015,7 +1114,8 @@ test('renders kilo-chat without local Secrets Store bindings', () => {
   const kiloChatDir = 'services/kilo-chat';
   const repo = createRepo({
     '.env.local': 'NEXTAUTH_SECRET=local-nextauth-secret\n',
-    'services/kiloclaw/.dev.vars.example': 'GATEWAY_TOKEN_SECRET=dev-gateway-secret-kiloclaw\n',
+    [`${annotatedSecretWorkerDir}/.dev.vars.example`]:
+      'GATEWAY_TOKEN_SECRET=dev-gateway-secret-kiloclaw\n',
     [`${kiloChatDir}/package.json`]: fs.readFileSync(
       new URL(`../../../${kiloChatDir}/package.json`, import.meta.url),
       'utf-8'
@@ -1040,7 +1140,7 @@ test('renders kilo-chat without local Secrets Store bindings', () => {
 test('only provisions the selected local binding, not the production binding', () => {
   const repo = createRepo({
     '.env.local': 'GATEWAY_TOKEN_SECRET=base-secret\n',
-    'services/kiloclaw/.dev.vars.example': [
+    [`${annotatedSecretWorkerDir}/.dev.vars.example`]: [
       'GATEWAY_TOKEN_SECRET=dev-gateway-secret-kiloclaw',
       'GATEWAY_TOKEN_SECRET_DEV=dev-gateway-secret-kiloclaw-dev',
       '',
@@ -1082,7 +1182,7 @@ test('only provisions the selected local binding, not the production binding', (
             store_id: 'store-id',
             secret_name: 'GATEWAY_TOKEN_SECRET_DEV',
           },
-          sourceKey: 'services/kiloclaw/.dev.vars.example:GATEWAY_TOKEN_SECRET_DEV',
+          sourceKey: `${annotatedSecretWorkerDir}/.dev.vars.example:GATEWAY_TOKEN_SECRET_DEV`,
           value: 'dev-gateway-secret-kiloclaw-dev',
         },
       ]);
@@ -1323,7 +1423,10 @@ test('emits only localhost origins for ORIGINS keys when lanIp is unset', () => 
 
 test('generates the meter alert URL from the local web service', () => {
   const meterDir = 'services/container-usage-meter';
-  const example = fs.readFileSync(path.resolve(meterDir, '.dev.vars.example'), 'utf8');
+  const example = fs.readFileSync(
+    new URL(`../../../${meterDir}/.dev.vars.example`, import.meta.url),
+    'utf8'
+  );
   const repo = createRepo({
     '.env.local': '',
     [`${meterDir}/package.json`]: JSON.stringify({ scripts: { dev: 'wrangler dev' } }),

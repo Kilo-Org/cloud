@@ -7,6 +7,7 @@ import {
 import { z } from 'zod';
 import { cookieHeaderBinder, flowCookieName } from '../src/signin/flows';
 import { PROVIDER_SPECS, usesPkce } from '../src/signin/providers/specs';
+import { readBoundedText as readBoundedBodyText } from '../src/request-body';
 import { sha256 } from '../src/token/credentials';
 
 /**
@@ -65,33 +66,7 @@ export const MAX_PROOF_PAGE_BYTES = 64 * 1024;
  * reader is cancelled, so an unbounded issuer cannot stream forever into CI memory).
  */
 export async function readBoundedText(response: Response): Promise<string | null> {
-  const body = response.body;
-  if (body === null) {
-    const text = await response.text();
-    return new TextEncoder().encode(text).byteLength > MAX_PROOF_PAGE_BYTES ? null : text;
-  }
-  const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const step = await reader.read();
-    if (step.done) break;
-    const chunk: unknown = step.value;
-    if (!(chunk instanceof Uint8Array)) continue;
-    total += chunk.byteLength;
-    if (total > MAX_PROOF_PAGE_BYTES) {
-      await reader.cancel();
-      return null;
-    }
-    chunks.push(chunk);
-  }
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder().decode(bytes);
+  return readBoundedBodyText(response.body, MAX_PROOF_PAGE_BYTES);
 }
 
 /** The providers whose start the sign-in page links to, each once, in page order. */

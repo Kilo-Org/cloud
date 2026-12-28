@@ -16,7 +16,11 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { formatMicrodollars } from '@/lib/cloud-billing-sku';
+import {
+  formatMicrodollars,
+  validateChargeFilterExclusivity,
+  validateUsageWindowBounds,
+} from '@/lib/cloud-billing-sku';
 import { useTRPC } from '@/lib/trpc/utils';
 
 type ChargeFilters = {
@@ -39,16 +43,15 @@ export function validateChargeFilters(filters: ChargeFilters): {
   value?: ChargeFilters & { startIso: string; endIso: string };
   error?: string;
 } {
-  if (filters.userId.trim() && filters.organizationId.trim())
-    return { error: 'Filter by either a user or an organization, not both.' };
+  const exclusivityError = validateChargeFilterExclusivity(filters.userId, filters.organizationId);
+  if (exclusivityError) return { error: exclusivityError };
   if (!filters.start || !filters.end) return { error: 'Choose both a From and To date.' };
   const start = new Date(filters.start);
   const end = new Date(filters.end);
   if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()))
     return { error: 'Choose valid From and To dates.' };
-  if (end <= start) return { error: 'To must be after From.' };
-  if (end.getTime() - start.getTime() > 31 * 24 * 60 * 60 * 1_000)
-    return { error: 'Charge windows may not exceed 31 days.' };
+  const windowError = validateUsageWindowBounds(start.getTime(), end.getTime());
+  if (windowError) return { error: windowError };
   return { value: { ...filters, startIso: start.toISOString(), endIso: end.toISOString() } };
 }
 

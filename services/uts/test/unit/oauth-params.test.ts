@@ -7,6 +7,9 @@ import {
   KILO_EXTENSION_RELEASE_REDIRECT_URIS,
   UTS_ACR_AAL1,
   UTS_ACR_AAL2,
+  UTS_ENDPOINTS,
+  UTS_OPENID_EMAIL_SCOPE,
+  UTS_OPENID_SCOPE,
   UTS_RESOURCE_ORIGINS,
   UTS_SCOPE_REGISTRY,
   UTS_THIRD_PARTY_OAUTH_DOCS_URL,
@@ -17,8 +20,15 @@ import {
   protectedResourceMetadataFor,
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
-import { describe, expect, it } from 'vitest';
-import { clientServedIn, identifyClient, isRegisteredRedirect } from '../../src/oauth/clients';
+import type * as UtsContracts from '@kilocode/uts-contracts';
+import type * as StsContracts from '@kilocode/sts-contracts';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  clientServedIn,
+  identifyClient,
+  isRegisteredRedirect,
+  resolveWebRedirect,
+} from '../../src/oauth/clients';
 import {
   acrRequestOf,
   audiencesOfResources,
@@ -37,6 +47,31 @@ import {
   isRandomCredential,
   randomCredential,
 } from '../../src/token/credentials';
+
+const work = vi.hoisted(() => ({
+  audienceOfResource: 0,
+  endpointScopesOfResource: 0,
+  audienceOfScope: 0,
+}));
+
+vi.mock('@kilocode/uts-contracts', async importOriginal => {
+  const actual = await importOriginal<typeof UtsContracts>();
+  return {
+    ...actual,
+    audienceOfResource: (...args: Parameters<typeof actual.audienceOfResource>) => {
+      work.audienceOfResource++;
+      return actual.audienceOfResource(...args);
+    },
+    endpointScopesOfResource: (...args: Parameters<typeof actual.endpointScopesOfResource>) => {
+      work.endpointScopesOfResource++;
+      return actual.endpointScopesOfResource(...args);
+    },
+    audienceOfScope: (...args: Parameters<typeof actual.audienceOfScope>) => {
+      work.audienceOfScope++;
+      return actual.audienceOfScope(...args);
+    },
+  };
+});
 
 describe('request parameters', () => {
   it('read acr_values as the weakest offered level, unmet when none is offered, invalid when malformed', () => {
@@ -108,8 +143,9 @@ describe('request parameters', () => {
     const request = new Request('http://localhost/token', {
       method: 'POST',
       body: endless,
+      duplex: 'half',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    });
+    } as RequestInit);
     expect(request.headers.get('Content-Length')).toBeNull();
     expect(await readForm(request)).toEqual({
       status: 'invalid',
@@ -131,8 +167,9 @@ describe('request parameters', () => {
           controller.close();
         },
       }),
+      duplex: 'half',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    });
+    } as RequestInit);
     expect(await readForm(request)).toMatchObject({ status: 'invalid' });
   });
 
@@ -161,6 +198,92 @@ describe('request parameters', () => {
     expect(targetMismatch(['gateway:models.read'], ['gateway'])).toBe(false);
     expect(targetMismatch(['gateway:models.read'], ['gateway', 'mcp'])).toBe(true);
     expect(targetMismatch(['gateway:models.read', 'mcp:tools.call'], ['gateway'])).toBe(true);
+  });
+
+  it('accept OIDC scopes with the advertised issuer resource but not other mismatches', () => {
+    expect(targetMismatch([UTS_OPENID_SCOPE], ['uts'])).toBe(false);
+    expect(targetMismatch([UTS_OPENID_EMAIL_SCOPE], ['uts'])).toBe(false);
+    expect(targetMismatch([UTS_OPENID_SCOPE], ['gateway'])).toBe(true);
+    expect(targetMismatch([KILO_GATEWAY_INFERENCE_SCOPE], ['uts'])).toBe(true);
+
+    expect(
+      resourceTargetMismatch(
+        [UTS_OPENID_EMAIL_SCOPE],
+        ['https://uts.kiloapps.io', 'urn:kilo:service:uts'],
+        'production'
+      )
+    ).toBe(false);
+    expect(
+      resourceTargetMismatch([UTS_OPENID_SCOPE], [UTS_ENDPOINTS.development.issuer], 'development')
+    ).toBe(false);
+    expect(
+      resourceTargetMismatch([UTS_OPENID_EMAIL_SCOPE], ['https://ai-gateway.kilo.ai'], 'production')
+    ).toBe(true);
+    expect(
+      resourceTargetMismatch(
+        [UTS_OPENID_EMAIL_SCOPE, KILO_GATEWAY_INFERENCE_SCOPE],
+        ['https://ai-gateway.kilo.ai'],
+        'production'
+      )
+    ).toBe(false);
+    expect(
+      resourceTargetMismatch(
+        [UTS_OPENID_EMAIL_SCOPE, KILO_GATEWAY_INFERENCE_SCOPE],
+        ['https://uts.kiloapps.io'],
+        'production'
+      )
+    ).toBe(true);
+  });
+
+  it('parse each unique resource once and stop once distinct audiences exceed the cap', () => {
+    work.audienceOfResource = 0;
+    expect(
+      audiencesOfResources(['urn:kilo:service:gateway', 'urn:kilo:service:gateway'], 'development')
+    ).toEqual(['gateway']);
+    expect(work.audienceOfResource).toBe(1);
+
+    work.audienceOfResource = 0;
+    const many = Array.from({ length: 20 }, (_, index) => `urn:kilo:service:s${index}`);
+    expect(audiencesOfResources(many, 'development')).toBeNull();
+    expect(work.audienceOfResource).toBeLessThanOrEqual(9);
+  });
+
+  it('resolve target audiences in linear work without repeated audience lookups', () => {
+    work.audienceOfScope = 0;
+    expect(
+      targetMismatch(
+        [KILO_GATEWAY_INFERENCE_SCOPE, KILO_GATEWAY_INFERENCE_SCOPE, UTS_OPENID_SCOPE],
+        [KILO_GATEWAY_AUDIENCE]
+      )
+    ).toBe(false);
+    expect(work.audienceOfScope).toBe(1);
+  });
+
+  it('parse each unique resource at most once during target validation', () => {
+    work.audienceOfScope = 0;
+    work.audienceOfResource = 0;
+    work.endpointScopesOfResource = 0;
+    const origin = 'https://ai-gateway.kilo.ai';
+    expect(
+      resourceTargetMismatch(
+        [KILO_GATEWAY_INFERENCE_SCOPE, KILO_GATEWAY_PROFILE_READ_SCOPE],
+        Array.from({ length: 8 }, () => origin),
+        'production'
+      )
+    ).toBe(false);
+    expect(work.audienceOfScope).toBe(2);
+    expect(work.audienceOfResource).toBe(1);
+    expect(work.endpointScopesOfResource).toBe(1);
+  });
+
+  it('reject a requested scope that no resource admits even when every resource admits another', () => {
+    expect(
+      resourceTargetMismatch(
+        [KILO_GATEWAY_INFERENCE_SCOPE, KILO_GATEWAY_PROFILE_READ_SCOPE],
+        ['https://ai-gateway.kilo.ai/api/v1/chat/completions'],
+        'production'
+      )
+    ).toBe(true);
   });
 
   it.each([
@@ -210,6 +333,25 @@ describe('request parameters', () => {
     expect(audienceOfResource(origin, 'development')).toBeNull();
   });
 
+  it('derive the event-service production origin from the shared STS contract', async () => {
+    const mockedOrigin = 'https://events.rehearsal.kiloapps.io';
+    vi.resetModules();
+    vi.doMock('@kilocode/sts-contracts', async importOriginal => {
+      const actual = await importOriginal<typeof StsContracts>();
+      return { ...actual, EVENT_SERVICE_PRODUCTION_ORIGIN: mockedOrigin };
+    });
+    try {
+      const contracts = await import('../../../../packages/uts-contracts/src/oauth');
+      expect(contracts.UTS_RESOURCE_ORIGINS.production[mockedOrigin]).toBe('event-service');
+      expect(contracts.audienceOfResource(mockedOrigin, 'production')).toBe('event-service');
+      expect(
+        contracts.UTS_RESOURCE_ORIGINS.production['https://events.kiloapps.io']
+      ).toBeUndefined();
+    } finally {
+      vi.doUnmock('@kilocode/sts-contracts');
+      vi.resetModules();
+    }
+  });
   it.each([
     ['http://localhost:3000', 'kilo-api'],
     ['http://localhost:8800', 'uts'],
@@ -297,6 +439,7 @@ describe('request parameters', () => {
         'https://git-token-service.kilosessions.ai': 'git-token-service',
         'https://cloud-agent-next.kilosessions.ai': 'cloud-agent-next',
         'https://mcp.kiloapps.io/mcp': 'kilo-mcp',
+        'https://pages.kiloapps.io': 'pages',
         'https://pages-dev.kiloapps.io': 'pages-dev',
         'https://ai-gateway.kilo.ai': 'kilo-gateway',
         'https://sts.kilo-sts.dev': 'sts',
@@ -433,6 +576,121 @@ describe('request parameters', () => {
   });
 });
 
+type WebClient = Extract<UtsContracts.UtsFirstPartyClient, { kind: 'confidential_web' }>;
+
+function webClient(
+  redirectUris: Partial<Record<UtsContracts.UtsEnvironment, readonly string[]>> = {}
+): WebClient {
+  return {
+    kind: 'confidential_web',
+    clientId: 'test-web',
+    name: 'Test web',
+    tokenEndpointAuthMethod: 'private_key_jwt',
+    redirectUris: {
+      production: redirectUris.production ?? [],
+      development: redirectUris.development ?? [],
+    },
+  };
+}
+
+describe('resolveWebRedirect', () => {
+  const productionCallback = 'https://example.test/api/auth/uts/callback';
+  const secondProductionCallback = 'https://preview.example.test/api/auth/uts/callback';
+  const developmentCallback = 'http://127.0.0.1:3000/api/auth/uts/callback';
+
+  function redirectParam(query: string) {
+    return paramsOf(new URLSearchParams(query)).one('redirect_uri');
+  }
+
+  it('require an omitted redirect_uri when the environment has no registered URI', () => {
+    const client = webClient({ development: [developmentCallback] });
+    expect(resolveWebRedirect(client, 'production', redirectParam(''))).toEqual({
+      status: 'required',
+    });
+    expect(resolveWebRedirect(webClient(), 'development', redirectParam(''))).toEqual({
+      status: 'required',
+    });
+  });
+
+  it('resolve an omitted redirect_uri only when the environment has exactly one registered URI', () => {
+    const client = webClient({
+      production: [productionCallback],
+      development: [developmentCallback],
+    });
+    expect(resolveWebRedirect(client, 'production', redirectParam(''))).toEqual({
+      status: 'resolved',
+      redirectUri: productionCallback,
+    });
+    expect(resolveWebRedirect(client, 'development', redirectParam(''))).toEqual({
+      status: 'resolved',
+      redirectUri: developmentCallback,
+    });
+  });
+
+  it('require an omitted redirect_uri when the environment has multiple registered URIs', () => {
+    const client = webClient({
+      production: [productionCallback, secondProductionCallback],
+      development: [developmentCallback],
+    });
+    expect(resolveWebRedirect(client, 'production', redirectParam(''))).toEqual({
+      status: 'required',
+    });
+    // Multiple URIs in another environment do not affect the omitted parameter here.
+    expect(resolveWebRedirect(client, 'development', redirectParam(''))).toEqual({
+      status: 'resolved',
+      redirectUri: developmentCallback,
+    });
+  });
+
+  it('require a repeated redirect_uri regardless of how many URIs are registered', () => {
+    const repeated = redirectParam(
+      `redirect_uri=${productionCallback}&redirect_uri=${secondProductionCallback}`
+    );
+    for (const client of [
+      webClient(),
+      webClient({ production: [productionCallback] }),
+      webClient({ production: [productionCallback, secondProductionCallback] }),
+    ]) {
+      expect(resolveWebRedirect(client, 'production', repeated)).toEqual({ status: 'required' });
+    }
+  });
+
+  it('resolve only registered explicit redirect_uri values, with loopback allowed in development only', () => {
+    const client = webClient({
+      production: [productionCallback],
+      development: [developmentCallback],
+    });
+    const loopback = 'http://127.0.0.1:4000/api/auth/uts/callback';
+
+    expect(
+      resolveWebRedirect(client, 'production', redirectParam(`redirect_uri=${productionCallback}`))
+    ).toEqual({ status: 'resolved', redirectUri: productionCallback });
+    expect(
+      resolveWebRedirect(
+        client,
+        'development',
+        redirectParam(`redirect_uri=${developmentCallback}`)
+      )
+    ).toEqual({ status: 'resolved', redirectUri: developmentCallback });
+    expect(
+      resolveWebRedirect(client, 'development', redirectParam(`redirect_uri=${loopback}`))
+    ).toEqual({ status: 'resolved', redirectUri: loopback });
+    expect(
+      resolveWebRedirect(client, 'production', redirectParam(`redirect_uri=${developmentCallback}`))
+    ).toEqual({ status: 'unregistered' });
+    expect(
+      resolveWebRedirect(client, 'production', redirectParam(`redirect_uri=${loopback}`))
+    ).toEqual({ status: 'unregistered' });
+    expect(
+      resolveWebRedirect(
+        client,
+        'production',
+        redirectParam(`redirect_uri=${secondProductionCallback}`)
+      )
+    ).toEqual({ status: 'unregistered' });
+  });
+});
+
 describe('clients', () => {
   it('know the CLI as a desktop client, the mobile app as a mobile client and a metadata URL as a third-party client', () => {
     expect(identifyClient('kilo-cli')).toMatchObject({
@@ -475,6 +733,20 @@ describe('clients', () => {
     expect(allowed('https://127.0.0.1:4100/callback')).toBe(false);
     expect(allowed('http://127.0.0.1:4100/other')).toBe(false);
     expect(allowed('http://127.0.0.1:4100/callback?next=x')).toBe(false);
+    expect(allowed('http://127.0.0.1:4100/callback?')).toBe(false);
+    expect(allowed('http://127.0.0.1:4100/callback#')).toBe(false);
+    expect(allowed('http://127.0.0.1:4100/callback?#')).toBe(false);
+    expect(allowed('http://[::1]:61000/callback?')).toBe(false);
+    expect(allowed('http://[::1]:61000/callback#')).toBe(false);
+    expect(allowed('http://[::1]:61000/callback?#')).toBe(false);
+    expect(allowed('http://127.0.0.1:80/callback')).toBe(true);
+    expect(allowed('http://127.0.0.1:80/callback?')).toBe(false);
+    expect(allowed('http://127.0.0.1:80/callback#')).toBe(false);
+    expect(allowed('http://127.0.0.1:80/callback?#')).toBe(false);
+    expect(allowed('http://[::1]:80/callback')).toBe(true);
+    expect(allowed('http://[::1]:80/callback?')).toBe(false);
+    expect(allowed('http://[::1]:80/callback#')).toBe(false);
+    expect(allowed('http://[::1]:80/callback?#')).toBe(false);
     expect(allowed('http://user@127.0.0.1:4100/callback')).toBe(false);
     expect(allowed('http://127.0.0.1:4100/a/../callback')).toBe(false);
     expect(allowed('not a url')).toBe(false);

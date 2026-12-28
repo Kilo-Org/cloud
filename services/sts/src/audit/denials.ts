@@ -15,10 +15,12 @@ import {
   type DbMigrationLeaseTarget,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
+import { DENIAL_DISPATCH_LEASE_MS, DENIAL_OBJECT_DEADLINE_MS } from '../constants';
 import { errorName } from '../dos/common';
 import { mintDoCapability } from '../dos/capability-auth';
 import { getDenialStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
+import { callWithDeadline } from '../rpc';
 
 /**
  * Why STS refused a token request: a per-token reason, or a whole call whose identity verified but
@@ -79,9 +81,16 @@ export type CiCredentialOperation = 'create' | 'revoke';
 export function denialOperation(
   denial: DeployTokenDenial | DbMigrationLeaseDenial
 ): CiCredentialOperation {
-  if (denial.operation !== undefined) return denial.operation;
-  const id = denial.kind === 'deploy_token' ? denial.tokenId : denial.leaseId;
-  return id === undefined ? 'create' : 'revoke';
+  switch (denial.kind) {
+    case 'deploy_token':
+      return denial.operation ?? (denial.tokenId === undefined ? 'create' : 'revoke');
+    case 'db_migration_lease':
+      return denial.operation ?? (denial.leaseId === undefined ? 'create' : 'revoke');
+    default: {
+      const exhaustive: never = denial;
+      throw new Error(`sts: unknown denial kind: ${String(exhaustive)}`);
+    }
+  }
 }
 
 type DenialBase = {
@@ -139,12 +148,47 @@ export type DbMigrationLeaseDenial = DenialBase & {
   target?: DbMigrationLeaseTarget;
   leaseId?: string;
 };
-export type Denial =
-  | BundleDenial
-  | TokenDenial
-  | DeployTokenDenial
-  | GithubAppTokenDenial
-  | DbMigrationLeaseDenial;
+export type DenialByKind = {
+  bundle: BundleDenial;
+  token: TokenDenial;
+  deploy_token: DeployTokenDenial;
+  github_app_token: GithubAppTokenDenial;
+  db_migration_lease: DbMigrationLeaseDenial;
+};
+export type DenialKind = keyof DenialByKind;
+export type Denial = DenialByKind[DenialKind];
+export type DenialReason = DenialByKind[DenialKind]['reason'];
+
+/** Typed handlers for every denial kind, including the legacy kind-less bundle row. */
+export type DenialKindHandlers<T> = {
+  [K in DenialKind]: (denial: DenialByKind[K]) => T;
+};
+
+/** Dispatches a denial by kind and fails closed on an unrecognized runtime kind. */
+export function withDenialKind<T>(denial: Denial, handlers: DenialKindHandlers<T>): T {
+  const kind: unknown = (denial as { kind?: unknown }).kind;
+  switch (denial.kind) {
+    case undefined:
+    case 'bundle':
+      return handlers.bundle(denial as BundleDenial);
+    case 'token':
+      return handlers.token(denial as TokenDenial);
+    case 'deploy_token':
+      return handlers.deploy_token(denial as DeployTokenDenial);
+    case 'github_app_token':
+      return handlers.github_app_token(denial as GithubAppTokenDenial);
+    case 'db_migration_lease':
+      return handlers.db_migration_lease(denial as DbMigrationLeaseDenial);
+    default: {
+      const exhaustive: never = denial;
+      throw new Error(`sts: unknown denial kind: ${denialKindLabel(kind ?? exhaustive)}`);
+    }
+  }
+}
+
+function denialKindLabel(kind: unknown): string {
+  return typeof kind === 'string' ? kind : Object.prototype.toString.call(kind);
+}
 
 /** The longest actor, claim value, audience or scope a denial row holds. */
 export const DENIAL_FIELD_MAX_LENGTH = 256;
@@ -157,79 +201,141 @@ const DenialBaseSchema = {
     .refine(claims => Object.keys(claims).length <= 16, { message: 'at most 16 claims' }),
 };
 
-export const DenialSchema: z.ZodType<Denial> = z.union([
-  z.strictObject({
-    ...DenialBaseSchema,
-    kind: z.literal('bundle').optional(),
-    reason: z.enum(BUNDLE_DENIED_REASONS),
-  }),
-  z.strictObject({
-    ...DenialBaseSchema,
-    kind: z.literal('token'),
-    reason: z.enum(TOKEN_DENIED_REASONS),
-    audience: AudienceSchema.max(DENIAL_FIELD_MAX_LENGTH).optional(),
-    scope: ScopeSchema.max(DENIAL_FIELD_MAX_LENGTH).optional(),
-  }),
-  z.strictObject({
-    ...DenialBaseSchema,
-    kind: z.literal('deploy_token'),
-    reason: z.enum(DEPLOY_TOKEN_DENIAL_REASONS),
-    operation: z.enum(['create', 'revoke']).optional(),
-    tokenId: CloudflareTokenIdSchema.optional(),
-  }),
-  z.strictObject({
-    ...DenialBaseSchema,
-    kind: z.literal('github_app_token'),
-    reason: z.enum(GITHUB_APP_TOKEN_DENIAL_REASONS),
-  }),
-  z.strictObject({
-    ...DenialBaseSchema,
-    kind: z.literal('db_migration_lease'),
-    reason: z.enum(DB_MIGRATION_LEASE_DENIAL_REASONS),
-    operation: z.enum(['create', 'revoke']).optional(),
-    target: DbMigrationLeaseTargetSchema.optional(),
-    leaseId: DbMigrationLeaseIdSchema.optional(),
-  }),
-]);
+/** Persisted overflow row key contract shared by isolate buffering and the Durable Object. */
+export const OVERFLOW_KEY_PREFIX = 'overflow:';
+export const OVERFLOW_KEY_GLOB = `${OVERFLOW_KEY_PREFIX}*`;
+export const OVERFLOW_ACTOR = 'overflow';
+export const isOverflowKey = (key: string): boolean => key.startsWith(OVERFLOW_KEY_PREFIX);
 
-/** Identical denials in one minute merge into one row; this is the identity they merge on. */
-export function denialKey(denial: Denial): string {
-  const claims = Object.keys(denial.claims)
+const claimsKey = (denial: DenialBase): string[][] =>
+  Object.keys(denial.claims)
     .sort()
     .map(name => [name, denial.claims[name]]);
-  if (denial.kind === 'token') {
-    return JSON.stringify([
+
+const overflowBase = (denial: DenialBase) => ({
+  channel: denial.channel,
+  actor: denial.actor,
+  claims: {},
+});
+
+type DenialKindContract<K extends DenialKind> = {
+  schema: z.ZodType<DenialByKind[K]>;
+  reasons: readonly DenialByKind[K]['reason'][];
+  highCardinalityReasons: readonly DenialByKind[K]['reason'][];
+  carriesOperation: boolean;
+  key: (denial: DenialByKind[K]) => unknown[];
+  overflowBucketPrefix: (denial: DenialByKind[K]) => string;
+  overflowDenial: (denial: DenialByKind[K]) => DenialByKind[K];
+};
+
+/**
+ * The single contract for every denial kind: validation, merge key, overflow bucket, overflow
+ * payload, high-cardinality reasons and overflow capacity all derive from this registry.
+ */
+export const DENIAL_KIND_CONTRACTS = {
+  bundle: {
+    schema: z.strictObject({
+      ...DenialBaseSchema,
+      kind: z.literal('bundle').optional(),
+      reason: z.enum(BUNDLE_DENIED_REASONS),
+    }),
+    reasons: BUNDLE_DENIED_REASONS,
+    highCardinalityReasons: ['unknown_workload'],
+    carriesOperation: false,
+    key: denial => [denial.channel, denial.reason, denial.actor, claimsKey(denial)],
+    overflowBucketPrefix: denial => `${OVERFLOW_KEY_PREFIX}${denial.channel}:${denial.reason}:`,
+    overflowDenial: denial => ({ ...overflowBase(denial), reason: denial.reason }),
+  },
+  token: {
+    schema: z.strictObject({
+      ...DenialBaseSchema,
+      kind: z.literal('token'),
+      reason: z.enum(TOKEN_DENIED_REASONS),
+      audience: AudienceSchema.max(DENIAL_FIELD_MAX_LENGTH).optional(),
+      scope: ScopeSchema.max(DENIAL_FIELD_MAX_LENGTH).optional(),
+    }),
+    reasons: TOKEN_DENIED_REASONS,
+    highCardinalityReasons: ['unknown_workload', 'unknown_scope'],
+    carriesOperation: false,
+    key: denial => [
       'token',
       denial.channel,
       denial.reason,
       denial.actor,
       denial.audience ?? null,
       denial.scope ?? null,
-      claims,
-    ]);
-  }
-  if (denial.kind === 'deploy_token') {
-    return JSON.stringify([
+      claimsKey(denial),
+    ],
+    overflowBucketPrefix: denial =>
+      `${OVERFLOW_KEY_PREFIX}${denial.channel}:token:${denial.reason}:`,
+    overflowDenial: denial => ({ ...overflowBase(denial), kind: 'token', reason: denial.reason }),
+  },
+  deploy_token: {
+    schema: z.strictObject({
+      ...DenialBaseSchema,
+      kind: z.literal('deploy_token'),
+      reason: z.enum(DEPLOY_TOKEN_DENIAL_REASONS),
+      operation: z.enum(['create', 'revoke']).optional(),
+      tokenId: CloudflareTokenIdSchema.optional(),
+    }),
+    reasons: DEPLOY_TOKEN_DENIAL_REASONS,
+    highCardinalityReasons: ['unknown_workload', 'unknown_token', 'not_owner', 'other_run'],
+    carriesOperation: true,
+    key: denial => [
       'deploy_token',
       denial.channel,
       denial.reason,
       denial.actor,
       denialOperation(denial),
       denial.tokenId ?? null,
-      claims,
-    ]);
-  }
-  if (denial.kind === 'github_app_token') {
-    return JSON.stringify([
+      claimsKey(denial),
+    ],
+    overflowBucketPrefix: denial =>
+      `${OVERFLOW_KEY_PREFIX}${denial.channel}:deploy_token:${denialOperation(denial)}:${denial.reason}:`,
+    overflowDenial: denial => ({
+      ...overflowBase(denial),
+      kind: 'deploy_token',
+      reason: denial.reason,
+      operation: denialOperation(denial),
+    }),
+  },
+  github_app_token: {
+    schema: z.strictObject({
+      ...DenialBaseSchema,
+      kind: z.literal('github_app_token'),
+      reason: z.enum(GITHUB_APP_TOKEN_DENIAL_REASONS),
+    }),
+    reasons: GITHUB_APP_TOKEN_DENIAL_REASONS,
+    highCardinalityReasons: ['unknown_workload'],
+    carriesOperation: false,
+    key: denial => [
       'github_app_token',
       denial.channel,
       denial.reason,
       denial.actor,
-      claims,
-    ]);
-  }
-  if (denial.kind === 'db_migration_lease') {
-    return JSON.stringify([
+      claimsKey(denial),
+    ],
+    overflowBucketPrefix: denial =>
+      `${OVERFLOW_KEY_PREFIX}${denial.channel}:github_app_token:${denial.reason}:`,
+    overflowDenial: denial => ({
+      ...overflowBase(denial),
+      kind: 'github_app_token',
+      reason: denial.reason,
+    }),
+  },
+  db_migration_lease: {
+    schema: z.strictObject({
+      ...DenialBaseSchema,
+      kind: z.literal('db_migration_lease'),
+      reason: z.enum(DB_MIGRATION_LEASE_DENIAL_REASONS),
+      operation: z.enum(['create', 'revoke']).optional(),
+      target: DbMigrationLeaseTargetSchema.optional(),
+      leaseId: DbMigrationLeaseIdSchema.optional(),
+    }),
+    reasons: DB_MIGRATION_LEASE_DENIAL_REASONS,
+    highCardinalityReasons: ['unknown_workload', 'unknown_lease', 'not_owner', 'other_run'],
+    carriesOperation: true,
+    key: denial => [
       'db_migration_lease',
       denial.channel,
       denial.reason,
@@ -237,10 +343,45 @@ export function denialKey(denial: Denial): string {
       denialOperation(denial),
       denial.target ?? null,
       denial.leaseId ?? null,
-      claims,
-    ]);
+      claimsKey(denial),
+    ],
+    overflowBucketPrefix: denial =>
+      `${OVERFLOW_KEY_PREFIX}${denial.channel}:db_migration_lease:${denialOperation(denial)}:${denial.reason}:`,
+    overflowDenial: denial => ({
+      ...overflowBase(denial),
+      kind: 'db_migration_lease',
+      reason: denial.reason,
+      operation: denialOperation(denial),
+    }),
+  },
+} satisfies { [K in DenialKind]: DenialKindContract<K> };
+
+const DENIAL_SCHEMAS = Object.values(DENIAL_KIND_CONTRACTS).map(
+  contract => contract.schema
+) as unknown as [z.ZodType<Denial>, ...z.ZodType<Denial>[]];
+
+export const DenialSchema: z.ZodType<Denial> = z.union(DENIAL_SCHEMAS);
+
+type DenialContractView = {
+  highCardinalityReasons: readonly string[];
+  key: (denial: Denial) => unknown[];
+  overflowBucketPrefix: (denial: Denial) => string;
+  overflowDenial: (denial: Denial) => Denial;
+};
+
+/** Looks up the contract for a denial, mapping legacy kind-less rows to `bundle`. */
+function denialContractFor(denial: Denial): DenialContractView {
+  const kind: unknown = (denial as { kind?: unknown }).kind;
+  const resolved = kind === undefined ? 'bundle' : kind;
+  if (typeof resolved !== 'string' || !Object.hasOwn(DENIAL_KIND_CONTRACTS, resolved)) {
+    throw new Error(`sts: unknown denial kind: ${denialKindLabel(kind)}`);
   }
-  return JSON.stringify([denial.channel, denial.reason, denial.actor, claims]);
+  return DENIAL_KIND_CONTRACTS[resolved as DenialKind] as unknown as DenialContractView;
+}
+
+/** Identical denials in one minute merge into one row; this is the identity they merge on. */
+export function denialKey(denial: Denial): string {
+  return JSON.stringify(denialContractFor(denial).key(denial));
 }
 
 /**
@@ -248,14 +389,16 @@ export function denialKey(denial: Denial): string {
  * invented, or a revoke probe against another owner's id): one actor can mint unlimited
  * distinct keys from them, so they always count as per-actor overflow, never as named rows.
  */
-export const HIGH_CARDINALITY_DENIAL_REASONS: Record<string, true> = {
-  unknown_workload: true,
-  unknown_scope: true,
-  unknown_token: true,
-  unknown_lease: true,
-  not_owner: true,
-  other_run: true,
-};
+export const HIGH_CARDINALITY_DENIAL_REASONS: Record<string, true> = Object.fromEntries(
+  Object.values(DENIAL_KIND_CONTRACTS).flatMap(contract =>
+    (contract.highCardinalityReasons as readonly string[]).map(reason => [reason, true] as const)
+  )
+);
+
+/** Whether this denial's reason carries a caller-chosen id and must never take a named row. */
+export function isHighCardinalityDenial(denial: Denial): boolean {
+  return denialContractFor(denial).highCardinalityReasons.includes(denial.reason);
+}
 
 /** Distinct named denials one actor may file per channel per minute before overflow. */
 export const MAX_DISTINCT_PER_ACTOR_PER_MINUTE = 20;
@@ -269,56 +412,31 @@ export const MAX_DISTINCT_PER_ACTOR_PER_MINUTE = 20;
  */
 export const MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE = 20;
 
-/** The row that counts a reason's denials past the per-minute distinct limit, per channel+actor. */
-export function overflowKey(denial: Denial): string {
-  const channel = denial.channel;
-  if (denial.kind === 'deploy_token' || denial.kind === 'db_migration_lease') {
-    return `overflow:${channel}:${denial.kind}:${denialOperation(denial)}:${denial.reason}:${denial.actor}`;
-  }
-  return denial.kind === undefined || denial.kind === 'bundle'
-    ? `overflow:${channel}:${denial.reason}:${denial.actor}`
-    : `overflow:${channel}:${denial.kind}:${denial.reason}:${denial.actor}`;
-}
-
 /** The prefix shared by every overflow row key of one bucket, ending at the actor segment. */
-function overflowBucketPrefix(denial: Denial): string {
-  const key = overflowKey(denial);
-  return key.slice(0, key.length - denial.actor.length);
+export function overflowBucketPrefix(denial: Denial): string {
+  return denialContractFor(denial).overflowBucketPrefix(denial);
 }
 
-/**
- * The buffer's own key for a bucket's actor-less row. It carries its own prefix so that it can
- * never coincide with the per-actor row of a caller named `overflow`.
- */
+export function overflowBucketRange(denial: Denial): { start: string; end: string } {
+  const start = overflowBucketPrefix(denial);
+  return { start, end: `${start.slice(0, -1)};` };
+}
+
+/** The row that counts a reason's denials past the per-minute distinct limit, per channel+actor. */
+export const overflowKey = (denial: Denial): string =>
+  `${overflowBucketPrefix(denial)}${denial.actor}`;
+
+/** The buffer's own actor-less row key, distinct from a caller named `overflow`. */
 function collapsedOverflowKey(denial: Denial): string {
   return `collapsed:${overflowBucketPrefix(denial)}`;
 }
 
+export const collapsedOverflowDenial = (denial: Denial): Denial =>
+  overflowDenial({ ...denial, actor: OVERFLOW_ACTOR });
+
 /** What an overflow row records: kind, channel, reason and the verified actor, no caller ids. */
 export function overflowDenial(denial: Denial): Denial {
-  const base = { channel: denial.channel, actor: denial.actor, claims: {} };
-  switch (denial.kind) {
-    case 'token':
-      return { ...base, kind: 'token', reason: denial.reason };
-    case 'deploy_token':
-      return {
-        ...base,
-        kind: 'deploy_token',
-        reason: denial.reason,
-        operation: denialOperation(denial),
-      };
-    case 'github_app_token':
-      return { ...base, kind: 'github_app_token', reason: denial.reason };
-    case 'db_migration_lease':
-      return {
-        ...base,
-        kind: 'db_migration_lease',
-        reason: denial.reason,
-        operation: denialOperation(denial),
-      };
-    default:
-      return { ...base, reason: denial.reason };
-  }
+  return denialContractFor(denial).overflowDenial(denial);
 }
 
 /** Distinct denials one isolate sends per minute before it counts the rest as overflow. */
@@ -330,12 +448,10 @@ export const MAX_ISOLATE_DISTINCT_PER_MINUTE = 100;
  * overflow entries past the distinct ones, so the denial object's validation accepts every batch
  * the buffer can build.
  */
-export const MAX_OVERFLOW_KEYS =
-  (BUNDLE_DENIED_REASONS.length +
-    TOKEN_DENIED_REASONS.length +
-    GITHUB_APP_TOKEN_DENIAL_REASONS.length) *
-    2 +
-  (DEPLOY_TOKEN_DENIAL_REASONS.length + DB_MIGRATION_LEASE_DENIAL_REASONS.length) * 4;
+export const MAX_OVERFLOW_KEYS = Object.values(DENIAL_KIND_CONTRACTS).reduce(
+  (total, contract) => total + contract.reasons.length * 2 * (contract.carriesOperation ? 2 : 1),
+  0
+);
 
 /**
  * Denials sent in one record call: `count` occurrences of `denial` (or of its reason when
@@ -414,15 +530,25 @@ export class DenialBuffer {
   private readonly pending = new Map<string, Pending>();
   private pendingNamed = 0;
   private pendingOverflow = 0;
+  /** The single UTC minute every pending entry belongs to, or undefined while pending is empty. */
+  private pendingMinute: string | undefined;
+  /** Non-overflow pending entries per (channel, actor). */
+  private readonly namedByActor = new Map<string, number>();
+  /** Per bucket's actor-less key, the set of its active per-actor overflow keys in pending. */
+  private readonly overflowPerActorByBucket = new Map<string, Set<string>>();
+  /** Pending keys whose entries are not yet sent (or restored after a failed send). */
+  private readonly unsentKeys = new Set<string>();
   /** Ended or returned counts for the next hop, keyed by minute and denial. */
   private retry = new Map<string, DenialCount>();
   private failures = 0;
   private holdUntil = 0;
-  private dispatching = false;
+  /** The single dispatch in flight, or an abandoned hop waiting for its lease to expire. */
+  private activeDispatch: { startedAt: number; items: InFlight[] } | undefined;
 
   constructor(
     private readonly now: () => number,
-    private readonly onFailure: (error: unknown, counts: DenialCount[]) => void = () => {}
+    private readonly onFailure: (error: unknown, counts: DenialCount[]) => void = () => {},
+    private readonly dispatchLeaseMs: number = DENIAL_DISPATCH_LEASE_MS
   ) {}
 
   /**
@@ -432,24 +558,42 @@ export class DenialBuffer {
    */
   add(send: DenialSend, ...denials: Denial[]): Promise<void> | null {
     const now = this.now();
+    // Workers can tear down a cancelled waitUntil context without running the hop's finally
+    // block, leaving activeDispatch set forever. Once its lease expires, reclaim the abandoned
+    // hop, restore its counts, and let a later call take over.
+    if (
+      this.activeDispatch !== undefined &&
+      now - this.activeDispatch.startedAt >= this.dispatchLeaseMs
+    ) {
+      const stale = this.activeDispatch;
+      this.activeDispatch = undefined;
+      const batch = stale.items.map(item => item.count);
+      this.failures += 1;
+      this.onFailure(new Error('sts: denial dispatch lease expired'), batch);
+      for (const item of stale.items) this.restore(item);
+      // One isolated teardown recovers immediately; consecutive stalled hops back off so they
+      // cannot amplify retries across the isolate.
+      if (this.failures > 1) {
+        this.holdUntil = now + Math.min(BACKOFF_CAP_MS, BACKOFF_BASE_MS * 2 ** (this.failures - 2));
+      }
+    }
     const minute = utcMinute(now);
-    for (const [key, entry] of this.pending) {
-      if (entry.minute === minute) continue;
-      if (entry.unsent > 0) this.keep(this.countOf(entry));
-      this.pending.delete(key);
-      if (!entry.overflow) this.pendingNamed -= 1;
-      else this.pendingOverflow -= 1;
+    if (this.pendingMinute !== undefined && this.pendingMinute !== minute) {
+      for (const entry of this.pending.values()) {
+        if (entry.unsent > 0) this.keep(this.countOf(entry));
+      }
+      this.pending.clear();
+      this.pendingNamed = 0;
+      this.pendingOverflow = 0;
+      this.pendingMinute = undefined;
+      this.namedByActor.clear();
+      this.overflowPerActorByBucket.clear();
+      this.unsentKeys.clear();
     }
 
     for (const denial of denials) {
-      const namedKey =
-        HIGH_CARDINALITY_DENIAL_REASONS[denial.reason] === true ? null : denialKey(denial);
-      const actorNamed = [...this.pending.values()].filter(
-        entry =>
-          !entry.overflow &&
-          entry.denial.actor === denial.actor &&
-          entry.denial.channel === denial.channel
-      ).length;
+      const namedKey = isHighCardinalityDenial(denial) ? null : denialKey(denial);
+      const actorNamed = this.namedByActor.get(`${denial.channel}:${denial.actor}`) ?? 0;
       const overflow =
         namedKey === null ||
         (!this.pending.has(namedKey) &&
@@ -465,15 +609,9 @@ export class DenialBuffer {
         // independent named budget even when every overflow slot is spent. Per bucket, at
         // most `MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE` per-actor rows are held;
         // further actors use that bucket's own actor-less row.
-        const collapsedDenial = overflowDenial({ ...denial, actor: 'overflow' });
+        const collapsedDenial = collapsedOverflowDenial(denial);
         const collapsedKey = collapsedOverflowKey(denial);
-        const bucketPrefix = overflowBucketPrefix(denial);
-        let perActorCount = 0;
-        for (const [heldKey, held] of this.pending) {
-          if (held.overflow && !held.collapsed && heldKey.startsWith(bucketPrefix)) {
-            perActorCount += 1;
-          }
-        }
+        const perActorCount = this.overflowPerActorByBucket.get(collapsedKey)?.size ?? 0;
         const overBucketCap = perActorCount >= MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE;
         const collapsed = this.pending.get(collapsedKey);
         const capsHit =
@@ -533,25 +671,48 @@ export class DenialBuffer {
           sent: false,
         };
         this.pending.set(key, entry);
-        if (!overflow) this.pendingNamed += 1;
-        else this.pendingOverflow += 1;
+        this.pendingMinute = minute;
+        this.unsentKeys.add(key);
+        if (!overflow) {
+          this.pendingNamed += 1;
+          const actorKey = `${denial.channel}:${denial.actor}`;
+          this.namedByActor.set(actorKey, (this.namedByActor.get(actorKey) ?? 0) + 1);
+        } else {
+          this.pendingOverflow += 1;
+          if (!collapsedRow) {
+            const collapsedKey = collapsedOverflowKey(denial);
+            let keys = this.overflowPerActorByBucket.get(collapsedKey);
+            if (keys === undefined) {
+              keys = new Set();
+              this.overflowPerActorByBucket.set(collapsedKey, keys);
+            }
+            keys.add(key);
+          }
+        }
       }
       // A row just collapsed for this denial may have sent=true with unsent=0 (its
       // predecessor entries were already sent); this increment makes it unsent, so the
       // next dispatch check must include it rather than skip it as already sent.
-      if (collapsedForIncoming && entry.unsent === 0) entry.sent = false;
+      if (collapsedForIncoming && entry.unsent === 0) {
+        entry.sent = false;
+        this.unsentKeys.add(collapsedOverflowKey(denial));
+      }
       entry.unsent += 1;
     }
-    if (now < this.holdUntil || this.dispatching) return null;
+    if (now < this.holdUntil || this.activeDispatch !== undefined) return null;
+    if (this.retry.size === 0 && this.unsentKeys.size === 0) return null;
 
     // Ended counts, the new entries, and any a failed send gave back go out with this hop.
-    const batch: InFlight[] = [...this.retry.values()].map(count => ({ count }));
+    const batch: InFlight[] = [];
+    for (const count of this.retry.values()) batch.push({ count });
     this.retry.clear();
-    for (const [key, waiting] of this.pending) {
-      if (waiting.sent) continue;
+    for (const key of this.unsentKeys) {
+      const waiting = this.pending.get(key);
+      if (waiting === undefined || waiting.sent) continue;
       batch.push({ count: this.countOf(waiting), pendingKey: key });
       waiting.sent = true;
     }
+    this.unsentKeys.clear();
     return batch.length > 0 ? this.dispatch(send, batch) : null;
   }
 
@@ -561,36 +722,44 @@ export class DenialBuffer {
    * count is invented for rows already handed to the denial object.
    */
   private collapseOverflowBucket(collapsedKey: string): Pending | undefined {
-    const bucketPrefix = collapsedKey.slice('collapsed:'.length);
-    const perActor = [...this.pending.entries()].filter(
-      ([heldKey, held]) => held.overflow && !held.collapsed && heldKey.startsWith(bucketPrefix)
-    );
+    const perActorKeys = this.overflowPerActorByBucket.get(collapsedKey);
     const existing = this.pending.get(collapsedKey);
-    if (perActor.length === 0) return existing;
-    const unsent = saturate(perActor.reduce((total, [, held]) => total + held.unsent, 0));
-    const hasUnsent = perActor.some(([, held]) => held.unsent > 0);
-    const first = perActor[0][1];
-    for (const [heldKey] of perActor) {
+    if (perActorKeys === undefined || perActorKeys.size === 0) return existing;
+    let first: Pending | undefined;
+    let total = 0;
+    let hasUnsent = false;
+    for (const heldKey of perActorKeys) {
+      const held = this.pending.get(heldKey);
+      if (held === undefined) continue;
+      if (first === undefined) first = held;
+      total += held.unsent;
+      if (held.unsent > 0) hasUnsent = true;
       this.pending.delete(heldKey);
+      this.unsentKeys.delete(heldKey);
       this.pendingOverflow -= 1;
     }
+    this.overflowPerActorByBucket.delete(collapsedKey);
+    if (first === undefined) return existing;
+    const unsent = hasUnsent ? saturate(total) : 0;
     if (existing !== undefined) {
       if (hasUnsent) {
         existing.unsent = saturate(existing.unsent + unsent);
         existing.sent = false;
+        this.unsentKeys.add(collapsedKey);
       }
       return existing;
     }
     const collapsed: Pending = {
       minute: first.minute,
-      denial: overflowDenial({ ...first.denial, actor: 'overflow' }),
+      denial: collapsedOverflowDenial(first.denial),
       overflow: true,
       collapsed: true,
-      unsent: hasUnsent ? unsent : 0,
+      unsent,
       sent: !hasUnsent,
     };
     this.pending.set(collapsedKey, collapsed);
     this.pendingOverflow += 1;
+    if (hasUnsent) this.unsentKeys.add(collapsedKey);
     return collapsed;
   }
 
@@ -600,15 +769,10 @@ export class DenialBuffer {
    * when every bucket holds at most one entry.
    */
   private collapseLargestOverflowBucket(): string | undefined {
-    const buckets = new Map<string, number>();
-    for (const held of this.pending.values()) {
-      if (!held.overflow) continue;
-      const collapsedKey = collapsedOverflowKey(held.denial);
-      buckets.set(collapsedKey, (buckets.get(collapsedKey) ?? 0) + 1);
-    }
     let largestKey: string | undefined;
     let largestSize = 1;
-    for (const [collapsedKey, size] of buckets) {
+    for (const [collapsedKey, perActorKeys] of this.overflowPerActorByBucket) {
+      const size = perActorKeys.size + (this.pending.has(collapsedKey) ? 1 : 0);
       if (size > largestSize) {
         largestSize = size;
         largestKey = collapsedKey;
@@ -633,21 +797,26 @@ export class DenialBuffer {
 
   private async dispatch(send: DenialSend, items: InFlight[]): Promise<void> {
     const batch = items.map(item => item.count);
-    this.dispatching = true;
+    const active = { startedAt: this.now(), items };
+    this.activeDispatch = active;
     try {
       await send(batch);
+      // A late settlement after the lease was reclaimed belongs to a superseded hop: it must
+      // not reset a newer dispatch's backoff or failure state.
+      if (this.activeDispatch !== active) return;
       if (this.now() >= this.holdUntil) {
         this.failures = 0;
         this.holdUntil = 0;
       }
     } catch (error) {
+      if (this.activeDispatch !== active) return;
       this.failures += 1;
       this.holdUntil =
         this.now() + Math.min(BACKOFF_CAP_MS, BACKOFF_BASE_MS * 2 ** (this.failures - 1));
       this.onFailure(error, batch);
       for (const item of items) this.restore(item);
     } finally {
-      this.dispatching = false;
+      if (this.activeDispatch === active) this.activeDispatch = undefined;
     }
   }
 
@@ -667,14 +836,18 @@ export class DenialBuffer {
   private restore(item: InFlight): void {
     const { count, pendingKey } = item;
     let entry = pendingKey === undefined ? undefined : this.pending.get(pendingKey);
+    let entryKey = pendingKey;
     if (entry === undefined && count.overflow && pendingKey !== undefined) {
       // The row may have collapsed into its bucket's actor-less row while the send was in
       // flight; return its count there instead of recreating a per-actor row.
-      entry = this.pending.get(collapsedOverflowKey(count.denial));
+      const collapsedKey = collapsedOverflowKey(count.denial);
+      entry = this.pending.get(collapsedKey);
+      if (entry !== undefined) entryKey = collapsedKey;
     }
-    if (entry !== undefined && entry.minute === count.minute) {
+    if (entry !== undefined && entryKey !== undefined && entry.minute === count.minute) {
       entry.unsent = saturate(entry.unsent + count.count);
       entry.sent = false;
+      this.unsentKeys.add(entryKey);
       return;
     }
     this.keep(count);
@@ -720,11 +893,20 @@ export function recordDenial(
   }
   const hop = buffer.add(
     async counts => {
-      const result = await getDenialStub(env, config).record(
-        counts,
-        await mintDoCapability(env, 'DenialDO', 'record', config.environment)
-      );
-      if (!result.ok) throw new Error(`sts do capability refused: ${result.reason}`);
+      const outcome = await callWithDeadline(async () => {
+        const result = await getDenialStub(env, config).record(
+          counts,
+          await mintDoCapability(env, 'DenialDO', 'record', config.environment)
+        );
+        return result;
+      }, DENIAL_OBJECT_DEADLINE_MS);
+      if (outcome.status === 'failed') throw outcome.error;
+      if (outcome.status === 'deadline') {
+        throw new Error('sts: denial record deadline exceeded');
+      }
+      if (!outcome.value.ok) {
+        throw new Error(`sts do capability refused: ${outcome.value.reason}`);
+      }
     },
     ...recordable
   );

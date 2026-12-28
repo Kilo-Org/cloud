@@ -2,7 +2,7 @@
 
 import { adminFetch } from '@/lib/admin/admin-fetch';
 
-import { useCallback } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams, useRouter, usePathname } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -21,20 +21,23 @@ import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { formatRelativeTime, formatMicrodollars } from '@/lib/admin-utils';
 import { CopyTextButton } from '@/components/admin/CopyEmailButton';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import type { AccountDeduplicationResponse } from '../api/account-deduplication/route';
 
 const PAGE_SIZE = 20;
 const DEFAULT_MIN_ACCOUNTS = 2;
+const MIN_ACCOUNTS_DEBOUNCE_MS = 300;
 
 export function AccountDeduplicationTable() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
 
-  const page = Math.max(1, parseInt(searchParams.get('page') ?? '1', 10));
+  const page = Math.max(1, parseInt(searchParams.get('page') ?? '1', 10) || 1);
   const minAccounts = Math.max(
     2,
-    parseInt(searchParams.get('minAccounts') ?? String(DEFAULT_MIN_ACCOUNTS), 10)
+    parseInt(searchParams.get('minAccounts') ?? String(DEFAULT_MIN_ACCOUNTS), 10) ||
+      DEFAULT_MIN_ACCOUNTS
   );
   const hideAllBlocked = searchParams.get('hideAllBlocked') === 'true';
 
@@ -49,16 +52,42 @@ export function AccountDeduplicationTable() {
     [searchParams, router, pathname]
   );
 
+  const [minAccountsInput, setMinAccountsInput] = useState(() => String(minAccounts));
+  const minAccountsInputRef = useRef(minAccountsInput);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const minAccountsRef = useRef(minAccounts);
+  const updateParamsRef = useRef(updateParams);
+  minAccountsRef.current = minAccounts;
+  updateParamsRef.current = updateParams;
+
+  const clearDebounceTimer = useCallback(() => {
+    if (debounceTimerRef.current !== null) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    // Sync external URL changes (e.g. back/forward navigation) unless a newer
+    // edit is still waiting to be committed.
+    if (debounceTimerRef.current !== null) return;
+    const next = String(minAccounts);
+    minAccountsInputRef.current = next;
+    setMinAccountsInput(next);
+  }, [minAccounts]);
+
+  useEffect(() => clearDebounceTimer, [clearDebounceTimer]);
+
   const { data, isLoading, isError } = useQuery<AccountDeduplicationResponse>({
     queryKey: ['account-deduplication', page, minAccounts, hideAllBlocked],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const params = new URLSearchParams({
         page: String(page),
         limit: String(PAGE_SIZE),
         minAccounts: String(minAccounts),
         hideAllBlocked: String(hideAllBlocked),
       });
-      const res = await adminFetch(`/admin/api/account-deduplication?${params}`);
+      const res = await adminFetch(`/admin/api/account-deduplication?${params}`, { signal });
       if (!res.ok) {
         throw new Error(`Failed to load duplicate accounts (${res.status})`);
       }
@@ -92,12 +121,27 @@ export function AccountDeduplicationTable() {
             id="min-accounts"
             type="number"
             min={2}
-            value={minAccounts}
+            value={minAccountsInput}
             onChange={e => {
-              const val = parseInt(e.target.value, 10);
-              if (val >= 2) {
-                updateParams({ minAccounts: String(val), page: '1' });
-              }
+              const raw = e.target.value;
+              minAccountsInputRef.current = raw;
+              setMinAccountsInput(raw);
+              clearDebounceTimer();
+              const parsed = parseInt(raw, 10);
+              if (!Number.isInteger(parsed) || parsed < 2) return;
+              debounceTimerRef.current = setTimeout(() => {
+                debounceTimerRef.current = null;
+                if (parsed === minAccountsRef.current) return;
+                updateParamsRef.current({ minAccounts: String(parsed), page: '1' });
+              }, MIN_ACCOUNTS_DEBOUNCE_MS);
+            }}
+            onBlur={() => {
+              const parsed = parseInt(minAccountsInputRef.current, 10);
+              if (Number.isInteger(parsed) && parsed >= 2) return;
+              clearDebounceTimer();
+              const restored = String(minAccountsRef.current);
+              minAccountsInputRef.current = restored;
+              setMinAccountsInput(restored);
             }}
             className="w-28"
           />
@@ -210,7 +254,7 @@ function DuplicateGroupRows({
       {users.map((user, i) => (
         <TableRow
           key={user.id}
-          className={`${user.blocked_reason ? 'bg-red-950/30' : ''} ${i === users.length - 1 ? 'border-b-2 border-b-border' : ''}`}
+          className={`${isBlockedAccount(user) ? 'bg-red-950/30' : ''} ${i === users.length - 1 ? 'border-b-2 border-b-border' : ''}`}
         >
           {i === 0 ? (
             <TableCell rowSpan={users.length} className="align-top font-mono text-xs">
@@ -267,7 +311,7 @@ function DuplicateGroupRows({
             {formatMicrodollars(user.microdollars_used)}
           </TableCell>
           <TableCell>
-            {user.blocked_reason ? (
+            {isBlockedAccount(user) ? (
               <Badge variant="destructive">Blocked</Badge>
             ) : (
               <Badge variant="default" className="bg-green-600">

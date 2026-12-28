@@ -1,11 +1,13 @@
 import { afterEach, beforeAll, describe, expect, jest, test } from '@jest/globals';
-import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { renderToStaticMarkup } from 'react-dom/server';
 import type {
   PendingLinkForm as PendingLinkFormComponent,
+  PendingLinkInitialView,
   pendingLinkErrorMessage as PendingLinkErrorMessageFn,
 } from './PendingLinkForm';
+import { installLinkedom } from '@/tests/setup/installLinkedom';
 
 // @swc/jest compiles JSX with the classic runtime, so React must be global
 // for the component and these mock factories.
@@ -38,14 +40,6 @@ jest.mock('@/components/auth/SigninButton', () => ({
     onClick?: () => void;
     disabled?: boolean;
   }) => createElement('button', { type: 'button', onClick, disabled }, children),
-}));
-
-jest.mock('@/components/auth/sign-in/PasskeySignInButton', () => ({
-  PasskeySignInButton: () => createElement('button', { type: 'button' }, 'Sign in with a passkey'),
-}));
-
-jest.mock('@/components/auth/sign-in/TurnstileView', () => ({
-  TurnstileView: () => null,
 }));
 
 jest.mock('@/components/profile/SignInMethodCodeDialog', () => {
@@ -84,69 +78,12 @@ const provenSummary = {
   methods: ['google'],
 };
 
-type LinkedomModule = {
-  parseHTML: (html: string) => { window: Record<string, any>; document: Document };
+type Mounted = {
+  container: HTMLElement;
+  root?: Root;
+  fetchMock: jest.Mock;
+  cleanup: () => void;
 };
-
-function installDom(): { container: HTMLElement; cleanup: () => void } {
-  const requireFromHere = createRequire(__filename);
-  let linkedom: LinkedomModule | undefined;
-  const candidates = [
-    'linkedom',
-    '../../../node_modules/.pnpm/linkedom@0.18.12/node_modules/linkedom',
-    '../../../../node_modules/.pnpm/linkedom@0.18.12/node_modules/linkedom',
-  ];
-  for (const candidate of candidates) {
-    try {
-      linkedom = requireFromHere(candidate) as LinkedomModule;
-      break;
-    } catch {
-      // Try the next resolution path.
-    }
-  }
-  if (!linkedom) throw new Error('linkedom root missing');
-
-  const { window, document } = linkedom.parseHTML(
-    '<!doctype html><html><body><div id="root"></div></body></html>'
-  );
-  const installed = {
-    window,
-    document,
-    HTMLElement: window.HTMLElement,
-    Element: window.Element,
-    Node: window.Node,
-    Text: window.Text,
-    Comment: window.Comment,
-    DocumentFragment: window.DocumentFragment,
-    Document: window.Document,
-    SVGElement: window.SVGElement,
-    Event: window.Event,
-    CustomEvent: window.CustomEvent,
-    navigator: window.navigator,
-    requestAnimationFrame: (callback: FrameRequestCallback) =>
-      setTimeout(() => callback(Date.now()), 0),
-    cancelAnimationFrame: (id: number) => clearTimeout(id),
-    IS_REACT_ACT_ENVIRONMENT: true,
-  };
-  const saved = Object.keys(installed).map(
-    name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
-  );
-  Object.assign(globalThis, installed);
-
-  const container = document.getElementById('root');
-  if (!container) throw new Error('linkedom root missing');
-  return {
-    container: container as unknown as HTMLElement,
-    cleanup: () => {
-      for (const [name, descriptor] of saved) {
-        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
-        else Reflect.deleteProperty(globalThis, name);
-      }
-    },
-  };
-}
-
-type Mounted = { container: HTMLElement; root?: Root; cleanup: () => void };
 
 let mounted: Mounted | undefined;
 
@@ -160,7 +97,11 @@ async function flush() {
 
 async function mountForm(
   summary: Record<string, unknown>,
-  props: { initialError?: string; confirm?: boolean } = {}
+  props: {
+    initialError?: string;
+    confirm?: boolean;
+    initialView?: PendingLinkInitialView;
+  } = {}
 ) {
   const fetchMock = jest.fn(async () => ({
     ok: true,
@@ -169,9 +110,16 @@ async function mountForm(
   }));
   globalThis.fetch = fetchMock as unknown as typeof fetch;
 
-  const dom = installDom();
+  const dom = installLinkedom({
+    globals: {
+      requestAnimationFrame: (callback: FrameRequestCallback) =>
+        setTimeout(() => callback(Date.now()), 0),
+      cancelAnimationFrame: (id: number) => clearTimeout(id),
+    },
+  });
   const entry: Mounted = {
     container: dom.container,
+    fetchMock,
     cleanup: () => {
       if (entry.root) act(() => entry.root?.unmount());
       dom.cleanup();
@@ -238,11 +186,9 @@ describe('PendingLinkForm proof gating', () => {
     expect(text).not.toContain('owner@example.com');
     expect(text).not.toContain('Continue with Google');
     expect(text).not.toContain('Or sign in with a method this account already has');
-    expect(
-      linkHrefs(container).some(href =>
-        href.includes('callbackPath=%2Fapi%2Fauth%2Fpending-link%2Fcomplete')
-      )
-    ).toBe(true);
+    expect(linkHrefs(container)).toContain(
+      '/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3FcallbackPath%3D%252Fapi%252Fauth%252Fpending-link%252Fcomplete'
+    );
   });
 
   test('pre-proof wrong-account banner does not reveal the account email', async () => {
@@ -276,13 +222,15 @@ describe('PendingLinkForm proof gating', () => {
     expect(text).not.toContain('Sign in with an existing method');
   });
 
-  test('proven non-confirm view keeps the per-method sign-in buttons', async () => {
+  test('proven non-confirm view returns from UTS to the pending link', async () => {
     const { container } = await mountForm(provenSummary);
     const text = container.textContent ?? '';
 
     expect(text).toContain('owner@example.com');
-    expect(text).toContain('Continue with Google');
-    expect(text).not.toContain('Sign in with an existing method');
+    expect(text).toContain('Sign in with an existing method');
+    expect(linkHrefs(container)).toContain(
+      '/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3FcallbackPath%3D%252Fapi%252Fauth%252Fpending-link%252Fcomplete'
+    );
   });
 
   test('proven explicit_link confirm view needs no emailed code', async () => {
@@ -295,5 +243,109 @@ describe('PendingLinkForm proof gating', () => {
     expect(text).toContain('Add GitHub (Claimed Name) to owner@example.com?');
     expect(text).toContain('Add GitHub');
     expect(text).not.toContain('We will email a code to');
+  });
+});
+
+describe('PendingLinkForm server-prefetched initialView', () => {
+  test('renders a proven initialView immediately without fetching', async () => {
+    const { container, fetchMock } = await mountForm(stagedSummary, {
+      initialView: { kind: 'ready', summary: provenSummary as never },
+    });
+    const text = container.textContent ?? '';
+
+    expect(text).toContain('owner@example.com');
+    expect(text).toContain('Sign in with an existing method');
+    expect(text).not.toContain('Loading...');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test('renders an expired initialView immediately without fetching', async () => {
+    const { container, fetchMock } = await mountForm(stagedSummary, {
+      initialView: { kind: 'expired' },
+    });
+
+    expect(container.textContent ?? '').toContain('This request has expired');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test('renders a ready initialView regardless of clock during the initial render', () => {
+    // The server renders before hydration, and the first client render must
+    // produce the same markup even if the link expires in between.
+    const html = renderToStaticMarkup(
+      createElement(PendingLinkForm, {
+        initialView: {
+          kind: 'ready',
+          summary: {
+            ...provenSummary,
+            expiresAt: new Date(Date.now() - 1000).toISOString(),
+          } as never,
+        },
+      })
+    );
+
+    expect(html).toContain('owner@example.com');
+    expect(html).not.toContain('This request has expired');
+  });
+
+  test('treats an expired ready initialView as expired without fetching', async () => {
+    const { container, fetchMock } = await mountForm(stagedSummary, {
+      initialView: {
+        kind: 'ready',
+        summary: {
+          ...stagedSummary,
+          expiresAt: new Date(Date.now() - 1000).toISOString(),
+        } as never,
+      },
+    });
+
+    expect(container.textContent ?? '').toContain('This request has expired');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test('load-error initialView retries through the client fetch', async () => {
+    const { container, fetchMock } = await mountForm(provenSummary, {
+      initialView: { kind: 'load-error' },
+    });
+    expect(container.textContent ?? '').toContain('Something went wrong');
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const retry = Array.from(container.querySelectorAll('button')).find(button =>
+      (button.textContent ?? '').includes('Try again')
+    );
+    if (!retry) throw new Error('missing Try again button');
+    await act(async () => {
+      retry.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(container.textContent ?? '').toContain('owner@example.com');
+  });
+
+  test('syncs to a new initialView on soft navigation without fetching', async () => {
+    const entry = await mountForm(stagedSummary, {
+      initialView: { kind: 'ready', summary: stagedSummary as never },
+    });
+    expect(entry.container.textContent ?? '').not.toContain('owner@example.com');
+
+    act(() => {
+      entry.root?.render(
+        createElement(PendingLinkForm, {
+          initialView: { kind: 'ready', summary: provenSummary as never },
+        })
+      );
+    });
+    await flush();
+
+    expect(entry.container.textContent ?? '').toContain('owner@example.com');
+    expect(entry.fetchMock).not.toHaveBeenCalled();
+  });
+
+  test('without initialView still fetches on mount for compatibility', async () => {
+    const { container, fetchMock } = await mountForm(provenSummary);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith('/api/auth/pending-link');
+    expect(container.textContent ?? '').toContain('owner@example.com');
   });
 });

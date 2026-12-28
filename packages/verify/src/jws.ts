@@ -1,3 +1,4 @@
+import { ACCESS_TOKEN_ALGORITHMS } from '@kilocode/sts-contracts/service-names';
 import { base64url } from 'jose';
 
 /**
@@ -7,7 +8,7 @@ import { base64url } from 'jose';
  */
 
 /** One decoder and one encoder for the isolate: both are stateless after construction. */
-const TEXT_DECODER = new TextDecoder();
+const TEXT_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
 const TEXT_ENCODER = new TextEncoder();
 
 type JwsHeader = Record<string, unknown>;
@@ -100,10 +101,23 @@ export function hasJwsExtension(header: Record<string, unknown>): boolean {
   return Object.hasOwn(header, 'crit') || Object.hasOwn(header, 'b64');
 }
 
-/** Ed25519 verification of `jws` under `key`; false for a bad signature of any length. */
-export async function verifyEd25519(key: CryptoKey, jws: DecodedJws): Promise<boolean> {
+/** Each allowlisted JWS `alg` bound to its own WebCrypto algorithm; a new entry must be mapped here. */
+const ACCESS_TOKEN_ALGORITHM_NAMES: Record<(typeof ACCESS_TOKEN_ALGORITHMS)[number], string> = {
+  EdDSA: 'Ed25519',
+  'ML-DSA-87': 'ML-DSA-87',
+};
+
+/** Bind the protected algorithm to the imported key before verifying the signed bytes. */
+export async function verifySignature(key: CryptoKey, jws: DecodedJws): Promise<boolean> {
   try {
-    return await crypto.subtle.verify('Ed25519', key, jws.signature, jws.signingInput);
+    const { alg } = jws.header;
+    if (typeof alg !== 'string' || !(ACCESS_TOKEN_ALGORITHMS as readonly string[]).includes(alg)) {
+      return false;
+    }
+    const algorithm =
+      ACCESS_TOKEN_ALGORITHM_NAMES[alg as keyof typeof ACCESS_TOKEN_ALGORITHM_NAMES];
+    if (key.algorithm.name !== algorithm) return false;
+    return await crypto.subtle.verify(algorithm, key, jws.signature, jws.signingInput);
   } catch {
     return false;
   }

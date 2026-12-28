@@ -29,6 +29,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       digest: ${{ steps.bundle.outputs.digest }}
+      sha512: ${{ steps.bundle.outputs.sha512 }}
       protocol: ${{ steps.bundle.outputs.protocol }}
     steps:
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
@@ -52,6 +53,7 @@ jobs:
           file=services/sandbox-egress/dist/stack-proxy.mjs
           node --check "$file"
           echo "digest=$(sha256sum "$file" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "sha512=$(sha512sum "$file" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           protocol=$(pnpm --filter @kilocode/sandbox-egress exec bun -e "import {AWS_STACK_PROXY_PROTOCOL_VERSION} from '@kilocode/worker-utils/aws-stack-proxy';console.log(AWS_STACK_PROXY_PROTOCOL_VERSION)")
           echo "protocol=$protocol" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -86,7 +88,12 @@ jobs:
           BLACKSMITH_VM_ID: ''
         with:
           persist-credentials: false
-          sparse-checkout: services/cloud-agent-next/deploy/aws/ec2-image
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.nvmrc
+            /services/cloud-agent-next/deploy/aws/ec2-image/
+            /services/sandbox-egress/package.json
+            /services/sandbox-egress/src/proxy-release.ts
       - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f
         with:
           node-version-file: .nvmrc
@@ -101,6 +108,7 @@ jobs:
           MODE: ${{ needs.build.result == 'success' && 'promote' || 'recover' }}
           BUNDLE: ${{ runner.temp }}/bundle/stack-proxy.mjs
           DIGEST: ${{ needs.build.outputs.digest }}
+          SHA512: ${{ needs.build.outputs.sha512 }}
           PROTOCOL: ${{ needs.build.outputs.protocol }}
           AWS_REGION: us-east-1
           ROLE: ${{ vars.PROXY_RELEASE_ROLE }}

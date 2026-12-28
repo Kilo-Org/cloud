@@ -2,12 +2,13 @@ import {
   agent_environment_profiles,
   agent_environment_profile_repo_bindings,
 } from '@kilocode/db/schema';
-import { eq, and, sql, isNotNull } from 'drizzle-orm';
-import type { ProfileDatabase, ProfileOwner, RepositoryPlatform } from './types';
-
-export function canonicalRepoFullName(repoFullName: string): string {
-  return repoFullName.trim().toLowerCase();
-}
+import { eq, and, count, sql, isNotNull } from 'drizzle-orm';
+import type {
+  ProfileDatabase,
+  ProfileOwner,
+  ProfileTransaction,
+  RepositoryPlatform,
+} from './types';
 
 function buildBindingOwnerCondition(owner: ProfileOwner) {
   return owner.type === 'user'
@@ -72,6 +73,29 @@ export async function upsertBinding(
 }
 
 /**
+ * Serialize the bindings of one owner until the transaction ends, so a binding count cannot
+ * move before the insert it guards. Takes a transaction for that reason.
+ */
+export async function lockOwnerBindings(
+  db: ProfileTransaction,
+  owner: ProfileOwner
+): Promise<void> {
+  const ownerId = owner.type === 'organization' ? owner.id.toLowerCase() : owner.id;
+  const key = `agent-environment-profile-repo-bindings:${owner.type}:${ownerId}`;
+  await db.execute(
+    sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${key}, 0))`
+  );
+}
+
+export async function countBindings(db: ProfileDatabase, owner: ProfileOwner): Promise<number> {
+  const [row] = await db
+    .select({ n: count() })
+    .from(agent_environment_profile_repo_bindings)
+    .where(buildBindingOwnerCondition(owner));
+  return Number(row.n);
+}
+
+/**
  * Find a binding by repo+platform+owner.
  */
 export async function findBinding(
@@ -121,9 +145,19 @@ export async function deleteBindingForRepo(
 }
 
 /**
- * List all bindings for an owner, joined with profile names.
+ * List all bindings for an owner, joined with profile names. When `profileId` is
+ * supplied, only bindings for that profile are returned.
  */
-export async function selectBindingsWithProfiles(db: ProfileDatabase, owner: ProfileOwner) {
+export async function selectBindingsWithProfiles(
+  db: ProfileDatabase,
+  owner: ProfileOwner,
+  profileId?: string
+) {
+  const ownerCondition = buildBindingOwnerCondition(owner);
+  const condition =
+    profileId === undefined
+      ? ownerCondition
+      : and(ownerCondition, eq(agent_environment_profile_repo_bindings.profile_id, profileId));
   return db
     .select({
       repoFullName: agent_environment_profile_repo_bindings.repo_full_name,
@@ -136,6 +170,6 @@ export async function selectBindingsWithProfiles(db: ProfileDatabase, owner: Pro
       agent_environment_profiles,
       eq(agent_environment_profile_repo_bindings.profile_id, agent_environment_profiles.id)
     )
-    .where(buildBindingOwnerCondition(owner))
+    .where(condition)
     .orderBy(agent_environment_profile_repo_bindings.repo_full_name);
 }

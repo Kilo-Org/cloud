@@ -9,6 +9,7 @@ import { cli_sessions_v2, cloud_agent_worktrees, kilocode_users } from '@kilocod
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { app } from './app';
+import { invalidateKiloUserPepperCache } from './services/kilo-user-pepper';
 import { getUserConnectionDO, type UserConnectionDO } from './dos/UserConnectionDO';
 import { getSessionAccessCacheDO, type SessionAccessCacheDO } from './dos/SessionAccessCacheDO';
 import { createUtsFixture, type UtsFixture } from '@kilocode/worker-uts-auth/testing';
@@ -44,7 +45,6 @@ const ISSUER = STS_ISSUERS.production;
 const ORIGIN = 'https://ingest.kilosessions.ai';
 const fixtureKey = 'fixture-user-assertion-hmac-key';
 const activeSession = { id: SESSION_ID, title: 'Heartbeat title' };
-const overlay = { session_id: SESSION_ID, title: 'Persisted title' };
 const getActiveSessions = vi.fn(async () => [{ ...activeSession }]);
 const notifyPersonalSessionRenamed = vi.fn(async () => ({ delivered: true }));
 const notifyOrganizationSessionRenamed = vi.fn(async () => ({ delivered: true }));
@@ -89,16 +89,20 @@ beforeAll(async () => {
 
 const dialect = new PgDialect();
 
-function sessionPredicate(predicate: SQL): string {
-  const { sql, params } = dialect.sqlToQuery(predicate);
-  expect(sql).toContain('"cli_sessions_v2"."kilo_user_id"');
-  expect(sql).toContain('"cli_sessions_v2"."session_id"');
-  expect(params).toEqual([USER_ID, SESSION_ID]);
-  return sql;
+function makeUnionBranch(rows: object[], priority: 0 | 1) {
+  const unionRows = () => rows.map(row => ({ sourcePriority: priority, ...row }));
+  return {
+    unionRows,
+    then: (resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) =>
+      Promise.resolve(rows).then(resolve, reject),
+    unionAll: (right: { unionRows: () => object[] }) =>
+      Promise.resolve([...unionRows(), ...right.unionRows()]),
+  };
 }
 
 beforeEach(() => {
   clearSecretCacheForTest();
+  invalidateKiloUserPepperCache();
   vi.clearAllMocks();
   vi.stubGlobal('fetch', jwksFetch);
   accountBlocked = false;
@@ -117,11 +121,10 @@ beforeEach(() => {
           const rows = [{ worktreeId: WORKTREE_ID }];
           const query = {
             leftJoin: () => query,
-            // The manifest-first access read chains `.limit(1)`; other reads await the rows.
-            where: () => ({
-              limit: async () => rows,
-              then: (resolve: (value: unknown) => unknown) => resolve(rows),
-            }),
+            where: () => query,
+            // The access read chains `.limit(1).unionAll(...)`; other reads await the rows.
+            limit: () => makeUnionBranch(rows, 0),
+            then: (resolve: (value: unknown) => unknown) => Promise.resolve(rows).then(resolve),
           };
           return query;
         }
@@ -130,22 +133,17 @@ beforeEach(() => {
           // The rename cutover's primary tenant read.
           return { where: () => ({ limit: async () => authorizedSessions }) };
         }
-        if ('title' in columns) {
-          return {
-            where: async (predicate: SQL) => {
-              sessionPredicate(predicate);
-              return [overlay];
-            },
-          };
-        }
         const query = {
           leftJoin: () => query,
           where: (predicate: SQL) => {
             // The expected-tenant access query varies with the tenant being authorized.
             const { sql } = dialect.sqlToQuery(predicate);
             expect(sql).toContain('"cli_sessions_v2"');
-            return { limit: async () => authorizedSessions };
+            return query;
           },
+          limit: () => makeUnionBranch(authorizedSessions, 1),
+          then: (resolve: (value: unknown) => unknown) =>
+            Promise.resolve(authorizedSessions).then(resolve),
         };
         return query;
       },
@@ -159,6 +157,10 @@ beforeEach(() => {
   } as unknown as DurableObjectStub<UserConnectionDO>);
   vi.mocked(getSessionAccessCacheDO).mockReturnValue({
     getAccess: sessionAccess,
+    getAccessWithEpoch: vi.fn(async (sessionId: string) => ({
+      access: await sessionAccess(sessionId),
+      epoch: 0,
+    })),
     putValidated: vi.fn(async () => undefined),
     invalidateOrganization,
   } as unknown as DurableObjectStub<SessionAccessCacheDO>);
@@ -400,7 +402,7 @@ describe.each(routes)('$method $path', route => {
   });
 });
 
-it('returns the same user-keyed active list and title overlay in every credential arm', async () => {
+it('returns the same user-keyed active list in every credential arm', async () => {
   const service = await serviceBearer(ACTIVE_SCOPE);
   for (const options of [{ env: { STS_ENVIRONMENT: 'development' } }, { service }]) {
     const response = await request(`${ACTIVE_PATH}?userId=usr_untrusted`, {
@@ -410,7 +412,7 @@ it('returns the same user-keyed active list and title overlay in every credentia
     });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
-      sessions: [{ ...activeSession, title: overlay.title }],
+      sessions: [activeSession],
     });
   }
   expect(getUserConnectionDO).toHaveBeenCalledTimes(2);

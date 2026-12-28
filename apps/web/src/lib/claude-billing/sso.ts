@@ -1,4 +1,5 @@
 import 'server-only';
+import { browserSsoContextFromProvenance } from '@kilocode/app-shared/organizations/sso-policy';
 import type { InteractiveOrganizationSsoContext } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import type { GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
 
@@ -11,14 +12,5 @@ type AuthorizedAuth = Extract<GetAuthResponse, { authFailedResponse: null }>;
  * refuses it.
  */
 export function claudeBillingSsoContext(auth: AuthorizedAuth): InteractiveOrganizationSsoContext {
-  return {
-    browserSso: {
-      ...(auth.ssoSourceOrganizationId !== undefined && {
-        ssoOrganizationId: auth.ssoSourceOrganizationId,
-      }),
-      ...(auth.browserSessionSsoOrganization !== undefined && {
-        workosOrganizationId: auth.browserSessionSsoOrganization,
-      }),
-    },
-  };
+  return browserSsoContextFromProvenance(auth);
 }

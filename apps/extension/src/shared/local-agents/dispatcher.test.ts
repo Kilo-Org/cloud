@@ -11,6 +11,7 @@ import type { JsonRpcParams } from './jsonrpc';
 import {
   LOCAL_AGENT_CONTROLLERS_STORAGE_KEY,
   createLocalAgentControllerRegistry,
+  createRegistryTabGroupPersistence,
 } from './registry';
 import type { LocalAgentControllerRegistry } from './registry';
 import type { LocalAgentStorageArea } from './storage';
@@ -146,6 +147,49 @@ describe('local agent dispatcher', () => {
       'no runtime'
     );
     await expect(openSessions(registry)).resolves.toStrictEqual([]);
+    // A failed open leaves no phantom adoptable ended session behind.
+    await expect(registry.readTabGroupSessions()).resolves.toStrictEqual([]);
+  });
+
+  it('rolls back a failed open after the controller was removed while it was pending', async () => {
+    const { dispatcher, fake, registry } = await createHarness();
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    fake.openSession.mockImplementationOnce(async () => {
+      started.resolve();
+      await finish.promise;
+      throw new Error('open failed');
+    });
+
+    const pending = dispatcher.handle(CONTROLLER, 'session.open', sessionInput);
+    await started.promise;
+    const pendingSessions = await openSessions(registry);
+    const sessionHandle = String(pendingSessions[0]?.sessionHandle);
+    expect(sessionHandle).toMatch(/^[\da-f-]{36}$/u);
+
+    await registry.removeController(CONTROLLER);
+    await expect(registry.readTabGroupSessions()).resolves.toStrictEqual([
+      expect.objectContaining({ ended: true, sessionHandle }),
+    ]);
+
+    finish.resolve();
+    await expect(pending).rejects.toThrow('open failed');
+
+    // The pending open's stale browser snapshot must not recreate the discarded handle.
+    await createRegistryTabGroupPersistence(registry).write([
+      {
+        ended: true,
+        endedAt: 5,
+        groupId: 3,
+        sessionHandle,
+        tabs: [9],
+        title: 'Work',
+      },
+    ]);
+    await expect(registry.readTabGroupSessions()).resolves.toStrictEqual([]);
+    await expect(registry.lookupSession(sessionHandle)).resolves.toStrictEqual({
+      kind: 'missing',
+    });
   });
 
   it('routes a call only for the controller that opened the session', async () => {
@@ -190,6 +234,9 @@ describe('local agent dispatcher', () => {
     ).resolves.toStrictEqual({});
     expect(fake.closeSession).toHaveBeenCalledWith({ controllerId: CONTROLLER, sessionHandle });
     await expect(openSessions(registry)).resolves.toStrictEqual([]);
+    await expect(registry.readTabGroupSessions()).resolves.toStrictEqual([
+      expect.objectContaining({ ended: true, sessionHandle }),
+    ]);
 
     await expect(
       dispatcher.handle(CONTROLLER, 'session.close', { sessionHandle })

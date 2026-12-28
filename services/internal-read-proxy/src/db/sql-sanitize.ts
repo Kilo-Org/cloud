@@ -1,8 +1,18 @@
-import { INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS } from '@kilocode/sts-contracts';
+import {
+  INTERNAL_READ_PROXY_AUTH_HEADER_PATTERN,
+  INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS,
+  INTERNAL_READ_PROXY_TOKEN_PREFIX,
+} from '@kilocode/sts-contracts';
+import { hasCredentialPrefix } from '../upstream';
+
+function escapeRegExpLiteral(literal: string): string {
+  return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 // Reject PostgreSQL catalog/system routines and views that:
 // - execute dynamic/inner SQL strings (`query_to_xml*`, `table_to_xml*`, `cursor_to_xml*`,
-//   `schema_to_xml*`, `database_to_xml*`, `ts_stat`, `dblink*`),
+//   `schema_to_xml*`, `database_to_xml*`, `ts_stat`, `dblink*`, tablefunc's `crosstab*` and
+//   `connectby`, xml2's `xpath_table`),
 // - expose other proxy principals' active SQL text or server internals (`pg_stat_*`,
 //   `pg_locks`, `pg_lock_status`, `pg_prepared_statements`, `pg_cursors`, `pg_settings`,
 //   `pg_file_settings`, `pg_hba_file_rules`),
@@ -50,10 +60,12 @@ const FORBIDDEN_META_KEYWORDS = new Set([
   'current_schema',
 ]);
 const FORBIDDEN_IDENT_PATTERN =
-  /^(?:current_setting$|lo_|dblink|query_to_xml|table_to_xml|cursor_to_xml|schema_to_xml|database_to_xml|ts_stat$|ts_rewrite$|set_config$|has_[a-z_]+_privilege$|reg(?:class|namespace|role|type|proc|procedure|oper|operator|collation|config|dictionary)$|to_reg(?:class|namespace|oper|operator|proc|procedure|role|type|collation)$)/;
+  /^(?:current_setting$|lo_|dblink|query_to_xml|table_to_xml|cursor_to_xml|schema_to_xml|database_to_xml|crosstab|connectby$|xpath_table$|ts_stat$|ts_rewrite$|set_config$|has_[a-z_]+_privilege$|reg(?:class|namespace|role|type|proc|procedure|oper|operator|collation|config|dictionary)$|to_reg(?:class|namespace|oper|operator|proc|procedure|role|type|collation)$)/;
 const SAFE_QUOTED_IDENT = /^[A-Za-z_][A-Za-z0-9_$]*$/;
-const FULL_TOKEN_OR_DSN =
-  /kilo_irp_[A-Za-z0-9_]+(?:\s*-\s*[A-Za-z0-9_]+)*|postgres(?:ql)?\s*:\s*\/\s*\/\s*[^\s,;)]+(?:\s*[:/@._-]\s*[^\s,;)]+)*/gi;
+const FULL_TOKEN_OR_DSN = new RegExp(
+  `${escapeRegExpLiteral(INTERNAL_READ_PROXY_TOKEN_PREFIX)}[A-Za-z0-9_]+(?:\\s*-\\s*[A-Za-z0-9_]+)*|postgres(?:ql)?\\s*:\\s*\\/\\s*\\/\\s*[^\\s,;)]+(?:\\s*[:/@._-]\\s*[^\\s,;)]+)*`,
+  'gi'
+);
 
 type SqlToken =
   | { kind: 'word'; text: string; lower: string; start: number; end: number }
@@ -530,7 +542,7 @@ export function normalizeSingleStatementSql(rawSql: string): NormalizedSqlResult
   }
   // Never execute SQL containing raw bearer token or Postgres URI prefixes (prevents credential
   // exposure and blocks using credential markers inside comments to suppress audit previews).
-  if (RAW_CREDENTIAL_PREFIX.test(trimmed)) {
+  if (hasCredentialPrefix(trimmed)) {
     return {
       ok: false,
       message: 'Credential prefixes (kilo_irp_ / postgres://) are not allowed in SQL',
@@ -541,7 +553,6 @@ export function normalizeSingleStatementSql(rawSql: string): NormalizedSqlResult
   return normalizeLexedTokens(trimmed, lexed.tokens);
 }
 
-const RAW_CREDENTIAL_PREFIX = /kilo_irp_|postgres(?:ql)?:\/\//i;
 const MAX_AUDIT_RELATIONS = 12;
 const MAX_PAREN_UNWRAP = 16;
 const FROM_CLAUSE_ENDERS = new Set([
@@ -691,13 +702,15 @@ function formatRelationSuffix(rels: { names: string[]; overflow: number }): stri
 }
 
 /**
- * Produces a deterministic, literal-redacted SQL preview capped at 512 characters for audit logs.
- * - Suppresses the preview completely if raw SQL contains any `kilo_irp_` token or `postgres(ql)://`
- *   URI prefix so punctuation inside passwords (commas, semicolons) can never leak fragments.
- * - Strips comments and replaces all string/dollar-quoted/numeric literals with `?`.
- * - Replaces non-simple double-quoted strings (e.g. `"alice@example.com"`) with `"?"`.
- * - Captures referenced FROM/JOIN relations (including ONLY and comma-separated lists) without
- *   ever truncating the `+N` overflow marker.
+ * Produces a deterministic, shape-only SQL preview capped at
+ * `INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS` characters for audit logs.
+ * - Returns `[redacted credential in sql]` without lexing or echoing SQL when the input contains a
+ *   credential prefix or matches the Authorization-header pattern.
+ * - Strips comments and preserves only the allowlisted SQL keywords, parameters, and punctuation
+ *   verbatim; every other word, quoted identifier, and string/dollar-quoted/number literal becomes
+ *   `?`, so sensitive text can never reach the preview.
+ * - When the preview is truncated, keeps a bounded head and tail around ` ... ` and appends only
+ *   ` [tables: N]` with the referenced relation count; relation names are never emitted.
  */
 // Shape-only previews: only this safe SQL keyword inventory survives verbatim; every other
 // word, quoted identifier, and literal becomes `?`, so sensitive identifier text (credential-
@@ -774,9 +787,6 @@ const PREVIEW_KEYWORDS = new Set([
   'primary',
   'key',
 ]);
-const SQL_AUTH_HEADER_RE =
-  /(?<![.$\w])authorization\s*:\s*(?:bearer|basic)\s+(?!(?:and|or|is|in|as|from|where|then|else|end|null|true|false|collate)(?![A-Za-z0-9._~+/=-]))[A-Za-z0-9][A-Za-z0-9._~+/=-]{5,}/i;
-
 function formatRedactedPreviewFromTokens(tokens: SqlToken[]): string {
   const parts: string[] = [];
   for (const tok of tokens) {
@@ -828,7 +838,7 @@ function formatRedactedPreviewFromTokens(tokens: SqlToken[]): string {
 }
 
 export function redactSqlPreview(sql: string): string {
-  if (RAW_CREDENTIAL_PREFIX.test(sql) || SQL_AUTH_HEADER_RE.test(sql)) {
+  if (hasCredentialPrefix(sql) || INTERNAL_READ_PROXY_AUTH_HEADER_PATTERN.test(sql)) {
     // Never lex or echo any identifier from credential-bearing SQL (a hyphenless bearer token or
     // pasted Authorization header is itself lexable as identifiers); execution is already rejected.
     return '[redacted credential in sql]';
@@ -846,8 +856,8 @@ export function redactSqlPreview(sql: string): string {
  * precedence of `normalizeSingleStatementSql` and `redactSqlPreview`.
  */
 export function analyzeSingleStatementSql(rawSql: string): AnalyzedSql {
-  const hasRawCred = RAW_CREDENTIAL_PREFIX.test(rawSql);
-  const hasAuthHeader = !hasRawCred && SQL_AUTH_HEADER_RE.test(rawSql);
+  const hasRawCred = hasCredentialPrefix(rawSql);
+  const hasAuthHeader = !hasRawCred && INTERNAL_READ_PROXY_AUTH_HEADER_PATTERN.test(rawSql);
   const trimmed = rawSql.trim();
   if (trimmed.length === 0) {
     return {

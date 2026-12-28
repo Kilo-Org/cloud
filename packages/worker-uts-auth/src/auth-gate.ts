@@ -1,16 +1,15 @@
 import {
   KILO_WEB_CLIENT_ID,
   THIRD_PARTY_CLIENTS,
-  UTS_ENDPOINTS,
   UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   UtsAudienceSchema,
   UtsPatLookupResultSchema,
   UtsScopeSchema,
   WorkflowGrantResponseSchema,
   audienceOfScope,
-  feedReaderSources,
+  hasOnlyDirectWorkflowClaims,
+  isClientIdMetadataDocumentUrl,
   isInteractiveUserUtsGrant,
-  resourceOriginOf,
   utsScopeEntry,
   utsVerifierScopeRegistry,
   workflowScopeEligible,
@@ -21,49 +20,31 @@ import {
   BOT_KEY_PREFIX,
   MAX_AUTHORIZATION_LENGTH,
   PAT_PREFIX,
-  createVerifier,
   failureResponse,
   inspectBearerScope,
   type PatLookup,
   type PatRecord,
   type RecordCheckResult,
-  type UtsScopeRegistry,
   type UtsTokenRecord,
-  type Verifier,
   type VerifyFailure,
   type WaitUntil,
 } from '@kilocode/verify';
 import { runWithFeedAuthWaitUntil } from './feed-auth';
 import {
-  RESOURCE_METADATA_PATH,
+  NO_STORE_HEADERS,
+  bearerChallenge,
+  createUtsOriginResolver,
+  createUtsVerifierCache,
+  metadataUrl as resourceMetadataUrl,
+  runUtsRecordCheck,
   userBearerFamily,
   utsEnvironmentOf,
+  utsMetadataResponse,
   type UserBearerEnv,
   type UtsAccessTokenClaims,
-  type UtsFeedBinding,
 } from './shared';
 
-const NO_STORE = { 'cache-control': 'no-store' };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const MAX_AUTHORITY_PARTITIONS = 16;
-
-// Only the direct workflow mint profile, never a child, targeted or runtime grant.
-const WORKFLOW_CLAIMS = new Set([
-  'iss',
-  'exp',
-  'aud',
-  'sub',
-  'client_id',
-  'iat',
-  'jti',
-  'scope',
-  'org',
-  'act',
-  'req',
-  'sid',
-  'env',
-  'workflow_grant',
-]);
 
 /** What live organization membership + SSO policy authorization answers. */
 export type UtsAuthOrgDecision = 'admitted' | 'not_member' | 'sso_required' | 'unavailable';
@@ -238,7 +219,8 @@ function refused(
   code: string,
   reason: string,
   extraHeaders: Record<string, string> = {},
-  retryAfterSeconds?: number
+  retryAfterSeconds?: number,
+  body: Record<string, string> = { error: code }
 ): Extract<UtsAuthDecision, { kind: 'refused' }> {
   return {
     kind: 'refused',
@@ -246,7 +228,7 @@ function refused(
     code,
     reason,
     ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
-    response: Response.json({ error: code }, { status, headers: { ...NO_STORE, ...extraHeaders } }),
+    response: Response.json(body, { status, headers: { ...NO_STORE_HEADERS, ...extraHeaders } }),
   };
 }
 
@@ -255,15 +237,8 @@ function challenged(
   metadataUrl: string | null,
   insufficientScope?: string
 ): Extract<UtsAuthDecision, { kind: 'refused' }> {
-  const code = insufficientScope === undefined ? 'invalid_token' : 'insufficient_scope';
-  const params = [
-    `error="${code}"`,
-    ...(insufficientScope === undefined ? [] : [`scope="${insufficientScope}"`]),
-    ...(metadataUrl === null ? [] : [`resource_metadata="${metadataUrl}"`]),
-  ];
-  return refused(insufficientScope === undefined ? 401 : 403, code, reason, {
-    'www-authenticate': `Bearer ${params.join(', ')}`,
-  });
+  const { status, code, header, body } = bearerChallenge(metadataUrl, insufficientScope);
+  return refused(status, code, reason, { 'www-authenticate': header }, undefined, body);
 }
 
 function refusalFromFailure(failure: VerifyFailure): Extract<UtsAuthDecision, { kind: 'refused' }> {
@@ -328,18 +303,7 @@ export function createUtsAuthGate<
 >(config: UtsAuthGateConfig<Routes, Env>): UtsAuthGate<Routes, Env> {
   const audience = resolveAudience(config.audience, config.routes);
   const registry = config.scopeRegistry ?? utsScopeEntry;
-  const scopeRegistry: UtsScopeRegistry = utsVerifierScopeRegistry(registry);
-  const resolveOrigin =
-    config.resourceOriginOf ??
-    ((environment: UtsEnvironment) => resourceOriginOf(environment, audience));
-
-  const resourceOrigins = new Map<UtsEnvironment, string | null>();
-  function originOf(environment: UtsEnvironment): string | null {
-    if (!resourceOrigins.has(environment)) {
-      resourceOrigins.set(environment, resolveOrigin(environment));
-    }
-    return resourceOrigins.get(environment) ?? null;
-  }
+  const originOf = createUtsOriginResolver(audience, config.resourceOriginOf);
 
   function validatedPatLookup(env: Env): PatLookup {
     const patConfig = config.pat;
@@ -355,55 +319,11 @@ export function createUtsAuthGate<
     };
   }
 
-  const verifiersByFeed = new WeakMap<
-    ReturnType<typeof feedReaderSources>,
-    Map<string, Verifier<boolean>>
-  >();
-
-  function verifierFor(
-    environment: UtsEnvironment,
-    feed: UtsFeedBinding,
-    auth: UserBearerEnv['feedAuth'],
-    authority = 'default'
-  ): Verifier<boolean> {
-    const sources = feedReaderSources(feed, auth);
-    const partitionKey = `${environment}|${authority}`;
-    let byPartition = verifiersByFeed.get(sources);
-    const held = byPartition?.get(partitionKey);
-    if (held !== undefined) return held;
-    const origin = originOf(environment);
-    const patConfig = config.pat;
-    const pat: { workload: string; lookup: PatLookup } | undefined =
-      patConfig === undefined
-        ? undefined
-        : {
-            workload: patConfig.workload ?? audience,
-            // Default fallback; every `decide()` call passes its own request-bound `patLookup`.
-            lookup: async () => ({ status: 'unavailable', retryAfterSeconds: 2 }),
-          };
-    const verifier = createVerifier({
-      audience,
-      environment,
-      ...(origin === null ? {} : { resourceMetadataUrl: `${origin}${RESOURCE_METADATA_PATH}` }),
-      uts: {
-        issuer: UTS_ENDPOINTS[environment].issuer,
-        jwks: sources.jwks,
-        revocation: sources.feed,
-        bootstrap: sources.bootstrap,
-        scopeRegistry,
-        ...(pat === undefined ? {} : { pat }),
-      },
-    }) as Verifier<boolean>;
-    if (byPartition === undefined) {
-      byPartition = new Map();
-      verifiersByFeed.set(sources, byPartition);
-    } else if (byPartition.size >= MAX_AUTHORITY_PARTITIONS) {
-      const oldest = byPartition.keys().next();
-      if (oldest.done !== true) byPartition.delete(oldest.value);
-    }
-    byPartition.set(partitionKey, verifier);
-    return verifier;
-  }
+  const cachedVerifier = createUtsVerifierCache({
+    audience,
+    scopeRegistry: utsVerifierScopeRegistry(registry),
+    pat: config.pat,
+  });
 
   function resolveContext(
     tenant: UtsAuthRoute['tenant'],
@@ -465,6 +385,20 @@ export function createUtsAuthGate<
     );
   }
 
+  function recordTarget(env: Env) {
+    const environment = utsEnvironmentOf(env.environment);
+    const feed = env.feed;
+    if (environment === null || feed === undefined) return null;
+    const authority = config.pat?.authorityKey?.(env) ?? 'default';
+    return {
+      feedAuth: env.feedAuth,
+      verifier: cachedVerifier(
+        { environment, resourceOrigin: originOf(environment), feed, feedAuth: env.feedAuth },
+        `${environment}|${authority}`
+      ),
+    };
+  }
+
   return {
     audience,
 
@@ -477,10 +411,7 @@ export function createUtsAuthGate<
       const route = config.routes[routeName];
       const environment = utsEnvironmentOf(env.environment);
       const origin = environment === null ? null : originOf(environment);
-      const metadataUrl =
-        environment !== null && origin !== null && env.feed !== undefined
-          ? `${origin}${RESOURCE_METADATA_PATH}`
-          : null;
+      const metadataUrl = resourceMetadataUrl(origin, env.feed);
 
       const rawAuth = input.authorization;
       if (rawAuth === null || rawAuth.trim() === '') {
@@ -520,7 +451,10 @@ export function createUtsAuthGate<
       }
 
       const authority = config.pat?.authorityKey?.(env) ?? 'default';
-      const verifier = verifierFor(environment, env.feed, env.feedAuth, authority);
+      const verifier = cachedVerifier(
+        { environment, resourceOrigin: origin, feed: env.feed, feedAuth: env.feedAuth },
+        `${environment}|${authority}`
+      );
 
       return await runWithFeedAuthWaitUntil(env.feedAuth, waitUntil, async () => {
         if (isPat) {
@@ -529,7 +463,7 @@ export function createUtsAuthGate<
           }
           const address = input.clientAddress ?? null;
           if (address === null || address.trim() === '') {
-            return refused(401, 'invalid_token', 'pat_client_address_missing');
+            return challenged('pat_client_address_missing', metadataUrl);
           }
           const patLookup = validatedPatLookup(env);
           let lastFailure: VerifyFailure | null = null;
@@ -630,7 +564,7 @@ export function createUtsAuthGate<
             caller.actor.act !== undefined ||
             caller.actor.client_id !== undefined ||
             claims.req !== workflow.workload ||
-            Object.keys(claims).some(key => !WORKFLOW_CLAIMS.has(key))
+            !hasOnlyDirectWorkflowClaims(claims)
           ) {
             return challenged('delegation', metadataUrl, candidate);
           }
@@ -639,10 +573,11 @@ export function createUtsAuthGate<
         }
         const clientAllowed =
           entry !== null &&
-          caller.clientId !== THIRD_PARTY_CLIENTS &&
-          entry.allowedClients.includes(
-            caller.clientId.startsWith('https://') ? THIRD_PARTY_CLIENTS : caller.clientId
-          );
+          ((caller.clientId !== THIRD_PARTY_CLIENTS &&
+            entry.allowedClients.includes(caller.clientId)) ||
+            (entry.thirdPartySafe &&
+              entry.allowedClients.includes(THIRD_PARTY_CLIENTS) &&
+              isClientIdMetadataDocumentUrl(caller.clientId)));
         if (!clientAllowed) {
           return challenged('client_not_allowed', metadataUrl, candidate);
         }
@@ -698,49 +633,20 @@ export function createUtsAuthGate<
     },
 
     async checkTokenRecord(record, env, waitUntil, feed) {
-      const environment = utsEnvironmentOf(env.environment);
-      const feedBinding = env.feed;
-      if (environment === null || feedBinding === undefined) {
-        return { ok: false, status: 503, reason: 'revocation_unavailable' };
-      }
-      const authority = config.pat?.authorityKey?.(env) ?? 'default';
-      return await runWithFeedAuthWaitUntil(env.feedAuth, waitUntil, () =>
-        verifierFor(environment, feedBinding, env.feedAuth, authority).checkUtsTokenRecord(record, {
-          waitUntil,
-          feed,
-        })
+      return runUtsRecordCheck(recordTarget(env), waitUntil, target =>
+        target.verifier.checkUtsTokenRecord(record, { waitUntil, feed })
       );
     },
 
     async checkPatRecord(record, env, waitUntil, feed) {
-      const environment = utsEnvironmentOf(env.environment);
-      const feedBinding = env.feed;
-      if (environment === null || feedBinding === undefined) {
-        return { ok: false, status: 503, reason: 'revocation_unavailable' };
-      }
-      const authority = config.pat?.authorityKey?.(env) ?? 'default';
-      return await runWithFeedAuthWaitUntil(env.feedAuth, waitUntil, () =>
-        verifierFor(environment, feedBinding, env.feedAuth, authority).checkUtsPatRecord(record, {
-          waitUntil,
-          feed,
-        })
+      return runUtsRecordCheck(recordTarget(env), waitUntil, target =>
+        target.verifier.checkUtsPatRecord(record, { waitUntil, feed })
       );
     },
 
     metadata(env) {
-      const environment = utsEnvironmentOf(env.environment);
-      const origin = environment === null ? null : originOf(environment);
-      if (environment === null || origin === null || env.feed === undefined) {
-        return Response.json({ error: 'not_found' }, { status: 404, headers: NO_STORE });
-      }
-      return Response.json(
-        {
-          resource: origin,
-          authorization_servers: [UTS_ENDPOINTS[environment].issuer],
-          bearer_methods_supported: ['header'],
-          scopes_supported: [...new Set(Object.values(config.routes).flatMap(r => r.scopes))],
-        },
-        { headers: { 'cache-control': 'public, max-age=300' } }
+      return utsMetadataResponse(env, originOf, () =>
+        Object.values(config.routes).flatMap(route => route.scopes)
       );
     },
   };

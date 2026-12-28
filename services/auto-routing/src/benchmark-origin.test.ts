@@ -6,6 +6,7 @@ import {
   type MintRequest,
   type MintResult,
 } from '@kilocode/sts-contracts';
+import type * as AutoRoutingContracts from '@kilocode/auto-routing-contracts';
 import { forwardClientEval } from './benchmark-origin';
 import type * as BenchmarkOrigin from './benchmark-origin';
 import { INTERNAL_TOKEN_WAIT_MS } from './internal-authorization';
@@ -175,6 +176,47 @@ describe('routing-table reads over BENCHMARK_SERVICE', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(sentAuthorization(fetch)).toBe('Bearer minted-token-1');
     expect(readSecret).not.toHaveBeenCalled();
+  });
+
+  it('calls the benchmark admin read routes at their exact paths', async () => {
+    const { env, fetch } = routingTablesEnv();
+    await origin.fetchRoutingTableFromOrigin(env);
+    await origin.fetchRoutingTableFromOrigin(env, 'frontier');
+    await origin.fetchClassifierWinnerFromOrigin(env);
+
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      'https://auto-routing-benchmark/admin/routing-table',
+      'https://auto-routing-benchmark/admin/routing-table?router=frontier',
+      'https://auto-routing-benchmark/admin/classifier-winner',
+    ]);
+  });
+
+  it('follows the shared contract paths for both admin reads', async () => {
+    const actual = await vi.importActual<typeof AutoRoutingContracts>(
+      '@kilocode/auto-routing-contracts'
+    );
+    vi.doMock('@kilocode/auto-routing-contracts', () => ({
+      ...actual,
+      BENCHMARK_ROUTING_TABLE_PATH: '/admin/shared-routing-table',
+      BENCHMARK_CLASSIFIER_WINNER_PATH: '/admin/shared-classifier-winner',
+    }));
+    try {
+      vi.resetModules();
+      const mockedOrigin = await import('./benchmark-origin');
+      const { env, fetch } = routingTablesEnv();
+      await mockedOrigin.fetchRoutingTableFromOrigin(env);
+      await mockedOrigin.fetchRoutingTableFromOrigin(env, 'frontier');
+      await mockedOrigin.fetchClassifierWinnerFromOrigin(env);
+
+      expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+        'https://auto-routing-benchmark/admin/shared-routing-table',
+        'https://auto-routing-benchmark/admin/shared-routing-table?router=frontier',
+        'https://auto-routing-benchmark/admin/shared-classifier-winner',
+      ]);
+    } finally {
+      vi.doUnmock('@kilocode/auto-routing-contracts');
+      vi.resetModules();
+    }
   });
 
   it('holds the token across reads: two reads, one mint', async () => {

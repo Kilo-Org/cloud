@@ -20,7 +20,6 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/find-vercel-only-models';
 import {
   effortOptions,
-  getFallbackReasoningOptions,
   REASONING_TOGGLE,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/reasoning-options';
 import { toLegacyVariants } from '@kilocode/web-shared/lib/ai-gateway/providers/legacy-variants';
@@ -40,7 +39,7 @@ function reasoningOptionsFor(
   models: GatewayModelMap,
   model: string
 ): ReasoningOption[] | undefined {
-  // A suffixed id such as `:free` has no metadata of its own and resolves to its base id.
+  // Prefer the variant's own metadata; only fall back to the base ID on a miss.
   const resolvedModelId = resolveCatalogModelId(models, model);
   const reasoning = models[resolvedModelId]?.reasoning;
   if (!reasoning) {
@@ -95,22 +94,17 @@ async function getVercelOnlyReasoningOptions(
 }
 
 export async function getModelReasoningOptions(
-  model: string,
-  allowFallback: boolean
+  model: string
 ): Promise<ReasoningOption[] | undefined> {
   const openRouterModels = await getOpenRouterModelsMetadataFromDatabase();
   return (
     reasoningOptionsFor(openRouterModels, model) ??
-    (await getVercelOnlyReasoningOptions(openRouterModels, model)) ??
-    (allowFallback ? getFallbackReasoningOptions(model) : undefined)
+    (await getVercelOnlyReasoningOptions(openRouterModels, model))
   );
 }
 
-export async function getModelVariants(
-  model: string,
-  allowFallback: boolean
-): Promise<OpenCodeSettings['variants']> {
-  return (await getGatewayOpenCodeSettings(model, allowFallback)).variants;
+export async function getModelVariants(model: string): Promise<OpenCodeSettings['variants']> {
+  return (await getGatewayOpenCodeSettings(model)).variants;
 }
 
 // OpenRouter is the default, so a model with no AI SDK provider of its own gets `undefined`.
@@ -133,12 +127,9 @@ function getOpenCodePrompt(model: string): OpenCodePrompt | undefined {
   return undefined;
 }
 
-export async function getGatewayOpenCodeSettings(
-  model: string,
-  allowFallback: boolean
-): Promise<OpenCodeSettings> {
+export async function getGatewayOpenCodeSettings(model: string): Promise<OpenCodeSettings> {
   const ai_sdk_provider = getAiSdkProvider(model);
-  const reasoning_options = await getModelReasoningOptions(model, allowFallback);
+  const reasoning_options = await getModelReasoningOptions(model);
   const variants = toLegacyVariants(reasoning_options, ai_sdk_provider);
   const prompt = getOpenCodePrompt(model);
   return { ai_sdk_provider, variants, reasoning_options, prompt };

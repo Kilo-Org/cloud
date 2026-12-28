@@ -1,6 +1,7 @@
-// Test support for pr-review-inbox-list.mounted.test.tsx and
-// pr-review-inbox-list.states.mounted.test.tsx: the module-mock harness, the
-// shared inbox state, and the render/query helpers. The vi.mock registrations
+// Test support for pr-review-inbox-list.mounted.test.tsx,
+// pr-review-inbox-list.states.mounted.test.tsx, and
+// pr-review-inbox-list.access-state.mounted.test.tsx: the module-mock harness,
+// the shared inbox state, and the render/query helpers. The vi.mock registrations
 // in this module body run while it is evaluated — which is why the test files
 // must import this module FIRST, before the list or any other module that has
 // to resolve against these mocks.
@@ -34,6 +35,9 @@ const hoisted = vi.hoisted(() => ({
     firstPageErrorPlatform: null as 'github' | 'gitlab' | 'bitbucket' | null,
     organizationId: null as string | null,
     laterPageError: false,
+    organizationScopeAccess: 'granted' as 'granted' | 'denied' | 'not-found',
+    githubNeedsReconnect: false,
+    setOrganizationId: vi.fn(),
   },
 }));
 
@@ -96,8 +100,10 @@ vi.mock('@/components/ui/icons', () => ({
   Clock: 'Clock',
   GitPullRequest: 'GitPullRequest',
   Inbox: 'Inbox',
+  ArrowRight: 'ArrowRight',
 }));
 vi.mock('@/components/ui/directional-icons', () => ({
+  DirectionalArrowRight: 'DirectionalArrowRight',
   DirectionalChevronRight: 'DirectionalChevronRight',
 }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
@@ -106,7 +112,10 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ mutedForeground: '#6F6A61' }),
 }));
 vi.mock('@/lib/organization-context', () => ({
-  useOrganization: () => ({ organizationId: inboxState.organizationId }),
+  useOrganization: () => ({
+    organizationId: inboxState.organizationId,
+    setOrganizationId: inboxState.setOrganizationId,
+  }),
 }));
 vi.mock('@/lib/profile-agent-navigation', () => ({
   getPrReviewPath: (owner: string, repo: string, number: number) => `/${owner}/${repo}/${number}`,
@@ -116,7 +125,7 @@ vi.mock('@/lib/profile-agent-navigation', () => ({
 vi.mock('@/lib/pr-review/use-provider-inbox', () => ({
   useProviderInbox: () => ({
     ...inboxState.query,
-    githubNeedsReconnect: false,
+    githubNeedsReconnect: inboxState.githubNeedsReconnect,
     retryFailedPages: vi.fn(),
     items: inboxState.items.map(item => ({
       ref: { platform: 'github' as const, owner: item.owner, repo: item.repo, number: item.number },
@@ -128,7 +137,7 @@ vi.mock('@/lib/pr-review/use-provider-inbox', () => ({
     firstPageErrorState: inboxState.firstPageErrorState,
     firstPageErrorPlatform: inboxState.firstPageErrorPlatform,
     laterPageError: inboxState.laterPageError,
-    organizationScopeAccess: 'granted' as const,
+    organizationScopeAccess: inboxState.organizationScopeAccess,
   }),
 }));
 // `@/lib/utils` initializes real i18n; the row only needs timestamp shaping

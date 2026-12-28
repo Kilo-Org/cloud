@@ -1,12 +1,14 @@
+import { isBlockedAccount } from '@kilocode/worker-utils/account-access';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
+import { WEBHOOK_BOT_TYPE } from '@kilocode/uts-contracts';
 import {
   getWorkerDb,
   findUserForToken,
+  findCreatorExecutionAuthorization,
   organizationExists,
   ensureBotUserForOrg,
-  isDirectOrgMember,
   type WorkerDb,
 } from '../db/queries.js';
 import { logger } from '../util/logger.js';
@@ -30,9 +32,6 @@ type MintTokenResult = {
   userId: string;
   isBot: boolean;
 };
-
-// Fixed botId for webhook tokens - used for attribution/analytics
-const WEBHOOK_BOT_ID = 'webhook-bot';
 
 export class CreatorExecutionAuthorizationError extends Error {}
 export class PersonalExecutionAuthorizationError extends Error {}
@@ -76,21 +75,26 @@ export class TokenMintingService {
           'Creator execution requires an organization trigger'
         );
       }
-      if (!(await organizationExists(db, params.orgId))) {
+      const authorization = await findCreatorExecutionAuthorization(
+        db,
+        params.orgId,
+        params.executionUserId
+      );
+      if (!authorization) {
         throw new CreatorExecutionAuthorizationError(
           'Creator execution organization not found or deleted'
         );
       }
-      const user = await findUserForToken(db, params.executionUserId);
+      const user = authorization.user;
       if (!user) {
         throw new CreatorExecutionAuthorizationError('Creator execution user not found');
       }
-      if (user.blocked_at || user.blocked_reason) {
+      if (isBlockedAccount(user)) {
         throw new CreatorExecutionAuthorizationError(
           'Creator execution user is blocked or deleted'
         );
       }
-      if (!(await isDirectOrgMember(db, params.orgId, user.id))) {
+      if (!authorization.isDirectMember) {
         throw new CreatorExecutionAuthorizationError(
           'Creator execution user is no longer a direct organization member'
         );
@@ -113,7 +117,7 @@ export class TokenMintingService {
         throw new PersonalExecutionAuthorizationError(`User not found: ${params.userId}`);
       }
 
-      if (user.blocked_at || user.blocked_reason) {
+      if (isBlockedAccount(user)) {
         throw new PersonalExecutionAuthorizationError('User is blocked');
       }
 
@@ -143,14 +147,14 @@ export class TokenMintingService {
 
       logger.info('Token minting: ensuring bot user', { orgId: params.orgId });
       const botUser = await ensureBotUserForOrg(db, params.orgId);
-      if (botUser.blocked_at || botUser.blocked_reason) {
+      if (isBlockedAccount(botUser)) {
         throw new Error('Webhook bot user is blocked');
       }
 
       const token = await this.signToken({
         kiloUserId: botUser.id,
         apiTokenPepper: botUser.api_token_pepper,
-        botId: WEBHOOK_BOT_ID,
+        botId: WEBHOOK_BOT_TYPE,
         organizationId: params.orgId,
         internalApiUse: true,
         createdOnPlatform: 'webhook',

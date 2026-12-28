@@ -8,10 +8,7 @@ import {
   assertOrganizationSso,
   resolveOrganizationAccessWithRoles,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import {
-  MODE_SLUG_MAX_LENGTH,
-  ORGANIZATION_MANAGE_ROLES,
-} from '@kilocode/app-shared/organizations';
+import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import {
@@ -25,6 +22,8 @@ import {
 } from '@/lib/organizations/organization-modes';
 import {
   OrganizationModeConfigSchema,
+  OrganizationModeNameSchema,
+  OrganizationModeSlugSchema,
   type OrganizationModeConfig,
   type OrganizationSettings,
 } from '@kilocode/web-shared/lib/organizations/organization-types';
@@ -41,6 +40,7 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import {
   canonicalSettingsFrom,
@@ -66,32 +66,16 @@ const RouteModelInputSchema = z
   .optional();
 
 const CreateModeInputSchema = OrganizationIdInputSchema.extend({
-  name: z
-    .string()
-    .min(1, 'Mode name is required')
-    .max(100, 'Mode name must be 100 characters or fewer'),
-  slug: z
-    .string()
-    .min(1, 'Mode slug is required')
-    .max(MODE_SLUG_MAX_LENGTH, `Mode slug must be ${MODE_SLUG_MAX_LENGTH} characters or fewer`)
-    .regex(/^[a-z0-9-]+$/, 'Mode slug must contain only lowercase letters, numbers, and hyphens'),
+  name: OrganizationModeNameSchema,
+  slug: OrganizationModeSlugSchema,
   config: ModeConfigInputSchema.optional(),
   route_model: RouteModelInputSchema,
 });
 
 const UpdateModeInputSchema = OrganizationIdInputSchema.extend({
   modeId: z.uuid(),
-  name: z
-    .string()
-    .min(1, 'Mode name is required')
-    .max(100, 'Mode name must be 100 characters or fewer')
-    .optional(),
-  slug: z
-    .string()
-    .min(1, 'Mode slug is required')
-    .max(MODE_SLUG_MAX_LENGTH, `Mode slug must be ${MODE_SLUG_MAX_LENGTH} characters or fewer`)
-    .regex(/^[a-z0-9-]+$/, 'Mode slug must contain only lowercase letters, numbers, and hyphens')
-    .optional(),
+  name: OrganizationModeNameSchema.optional(),
+  slug: OrganizationModeSlugSchema.optional(),
   config: ModeConfigInputSchema.optional(),
   route_model: RouteModelInputSchema,
 });
@@ -408,6 +392,15 @@ function modeUpdateFields(
   return fields;
 }
 
+async function withOrganizationEntitlementInvalidation<T>(
+  organizationId: string,
+  run: (tx: DrizzleTransaction) => Promise<T>
+): Promise<T> {
+  const result = await db.transaction(run);
+  invalidateOrganizationEntitlementCache(organizationId);
+  return result;
+}
+
 export const organizationModesRouter = createTRPCRouter({
   create: organizationMemberMutationProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
@@ -466,7 +459,7 @@ export const organizationModesRouter = createTRPCRouter({
             }
           }
 
-          await db.transaction(async tx => {
+          await withOrganizationEntitlementInvalidation(organizationId, async tx => {
             if (route_model === undefined) {
               createdMode = await createOrganizationMode(
                 organizationId,
@@ -748,7 +741,7 @@ export const organizationModesRouter = createTRPCRouter({
             }
           }
 
-          await db.transaction(async tx => {
+          await withOrganizationEntitlementInvalidation(organizationId, async tx => {
             if (!useOrganizationLock) {
               const lockedMode = await getOrganizationModeById(organizationId, modeId, tx, true);
               if (!lockedMode) {
@@ -1076,7 +1069,7 @@ export const organizationModesRouter = createTRPCRouter({
             }
           }
 
-          await db.transaction(async tx => {
+          await withOrganizationEntitlementInvalidation(organizationId, async tx => {
             if (!useOrganizationLock) {
               const [lockedOrganization] = await tx
                 .select()

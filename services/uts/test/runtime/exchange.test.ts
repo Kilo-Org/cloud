@@ -3,6 +3,7 @@ import {
   KILO_API_MCP_READ_SCOPE,
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
+  SecurityPrincipalRequestSchema,
   TokenExchangeResponseSchema,
   TokenExchangeSlowDownSchema,
   UTS_ACCESS_TOKEN_TYPE_URN,
@@ -11,6 +12,7 @@ import {
   UTS_WORK_GRANT_TOKEN_TYPE,
   UtsAccessTokenClaimsSchema,
   UtsPublicJwkSchema,
+  WorkGrantLinkSchema,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { createExecutionContext } from 'cloudflare:test';
@@ -34,6 +36,7 @@ import { newExchangeWindows } from '../../src/exchange/limits';
 import type { DelegatedExchangeInput } from '../../src/grants/store';
 import { handleOAuthRequest } from '../../src/oauth/routes';
 import type { SignerAccess } from '../../src/token/mint';
+import type { WorkSources } from '../../src/workflow-grants/work-source-store';
 import { errorOf, fakeGrants, formRequest, oauthDeps, storeFailure } from './oauth-support';
 import { keySet, utsFeed } from './support';
 import { config } from './test-env';
@@ -152,8 +155,46 @@ describe('work source exchange', () => {
   const org = crypto.randomUUID();
   const resolved = 'exchange/resolved-owner';
 
-  function workExchange(): ExchangeService {
-    return exchangeService({
+  function workExchange() {
+    const exchange = vi.fn(async (input: Parameters<WorkSources['exchange']>[0]) => {
+      if (input.grantId !== grant || input.target !== target)
+        return { outcome: 'invalid_grant' as const };
+      if (!input.linkValidated) {
+        if (input.validateLink === undefined)
+          return {
+            outcome: 'validate_link' as const,
+            parent_grant_id: parent,
+            org_id: org,
+            root,
+          };
+        const validation = await input.validateLink(
+          WorkGrantLinkSchema.parse({ grant_id: parent, target, scope, root, org })
+        );
+        if (validation === 'unavailable') return { outcome: 'unavailable' as const };
+        if (validation !== 'valid') return { outcome: 'invalid_grant' as const };
+      }
+      let resolvedSubject = input.resolvedSubject;
+      if (resolvedSubject === null) {
+        if (input.resolvePrincipal === undefined)
+          return { outcome: 'resolve_principal' as const, org_id: org };
+        const resolvedPrincipal = await input.resolvePrincipal(
+          SecurityPrincipalRequestSchema.parse({ org, target: finding, grant_id: grant })
+        );
+        if (resolvedPrincipal.status === 'unavailable') return { outcome: 'unavailable' as const };
+        if (resolvedPrincipal.status !== 'resolved') return { outcome: 'invalid_grant' as const };
+        resolvedSubject = resolvedPrincipal.subject;
+      }
+      return resolvedSubject === resolved
+        ? {
+            outcome: 'issued' as const,
+            token_id: crypto.randomUUID(),
+            org_id: org,
+            subject_id: resolved,
+            parent_grant_id: parent,
+          }
+        : { outcome: 'invalid_grant' as const };
+    });
+    const service = exchangeService({
       callers: async () => ({
         status: 'verified',
         caller: { workload: actor, scope: 'uts:token-exchange' },
@@ -163,22 +204,7 @@ describe('work source exchange', () => {
           create: async () => ({ outcome: 'invalid_session' }),
           findRoot: async () => null,
           derive: async () => null,
-          exchange: async input => {
-            if (input.grantId !== grant || input.target !== target)
-              return { outcome: 'invalid_grant' };
-            if (!input.linkValidated) {
-              return { outcome: 'validate_link', parent_grant_id: parent, org_id: org, root };
-            }
-            return input.resolvedSubject === resolved
-              ? {
-                  outcome: 'issued',
-                  token_id: crypto.randomUUID(),
-                  org_id: org,
-                  subject_id: resolved,
-                  parent_grant_id: parent,
-                }
-              : { outcome: 'resolve_principal', org_id: org };
-          },
+          exchange,
           revoke: async () => ({ outcome: 'not_found', feed_entries: [] }),
         },
         validateLink: async input =>
@@ -195,9 +221,14 @@ describe('work source exchange', () => {
             : { status: 'not_found' },
       },
     });
+    return { exchange, service };
   }
 
-  async function exchangeBound(subject: string, fields: Record<string, string> = {}) {
+  async function exchangeBound(
+    subject: string,
+    fields: Record<string, string> = {},
+    work = workExchange()
+  ) {
     return call(
       await exchangeRequest(subject, {
         resource: 'http://localhost:8794',
@@ -207,13 +238,15 @@ describe('work source exchange', () => {
         ...fields,
       }),
       issuedStore(),
-      workExchange()
+      work.service
     );
   }
 
   it('binds the selected principal, actor and grant target, and refuses exchanging the issued JWT', async () => {
-    const response = await exchangeBound(grant.toUpperCase());
+    const work = workExchange();
+    const response = await exchangeBound(grant.toUpperCase(), {}, work);
     expect(response.status).toBe(200);
+    expect(work.exchange).toHaveBeenCalledTimes(1);
     const body = TokenExchangeResponseSchema.parse(await response.json());
     const { payload } = await jwtVerify(body.access_token, createLocalJWKSet(await keySet()), {
       issuer: config.endpoints.issuer,

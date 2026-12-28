@@ -9,11 +9,31 @@ import {
 } from '@kilocode/session-ingest-contracts';
 export { customerBillingFailureSchema, type CustomerBillingFailure };
 import type { QuestionInfo } from '@kilocode/app-shared/opencode';
-import { PREPARATION_OUTPUT_MAX_LENGTH } from './limits';
-import { PREPARATION_MAX_DETAIL_LENGTH, preparationStepSchema } from './preparation-step';
-import { mutationCursorSchema } from './cloud-conversation-schemas';
+import { PREPARATION_OUTPUT_MAX_LENGTH, PREPARATION_SNAPSHOT_TIMESTAMP_MAX } from './limits';
+import {
+  PREPARATION_MAX_DETAIL_LENGTH,
+  preparationStepKindSchema,
+  preparationStepSchema,
+} from './preparation-step';
+import {
+  cloudMessageFailedPayloadSchema,
+  mutationCursorSchema,
+  preparationAttemptBaseSchema,
+} from './cloud-conversation-schemas';
 import { sortRemoteModelCatalogProviders } from './remote-model-order';
+import {
+  SLASH_COMMAND_CATALOG_MAX_COMMANDS,
+  SLASH_COMMAND_CATALOG_MAX_HINTS,
+  SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES,
+  SLASH_COMMAND_CATALOG_MAX_STRING_LENGTH,
+  activeSessionCapabilitiesSchema,
+  activeSessionWireFields,
+  autoCommitRecordSchema,
+  type ActiveSessionCapabilities,
+} from '@kilocode/app-shared/cloud-agent';
 import type { KiloSessionId, SlashCommandCatalogStatus } from './types';
+export { activeSessionCapabilitiesSchema, type ActiveSessionCapabilities };
+export type { SlashCommandInfo } from './types';
 
 export * from './cloud-conversation-schemas';
 export { PREPARATION_MAX_DETAIL_LENGTH, preparationStepSchema } from './preparation-step';
@@ -378,10 +398,11 @@ export const remoteModelCatalogV1Schema = remoteModelCatalogWireV1Schema.transfo
 });
 export type RemoteModelCatalogV1 = z.output<typeof remoteModelCatalogV1Schema>;
 
-export const REMOTE_COMMAND_MAX_COMMANDS = 256;
-export const REMOTE_COMMAND_MAX_STRING_LENGTH = 2_000;
-export const REMOTE_COMMAND_MAX_HINTS = 32;
-export const REMOTE_COMMAND_CATALOG_MAX_SERIALIZED_BYTES = 512 * 1024;
+export const REMOTE_COMMAND_MAX_COMMANDS = SLASH_COMMAND_CATALOG_MAX_COMMANDS;
+export const REMOTE_COMMAND_MAX_STRING_LENGTH = SLASH_COMMAND_CATALOG_MAX_STRING_LENGTH;
+export const REMOTE_COMMAND_MAX_HINTS = SLASH_COMMAND_CATALOG_MAX_HINTS;
+export const REMOTE_COMMAND_CATALOG_MAX_SERIALIZED_BYTES =
+  SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES;
 
 export const PREPARATION_MAX_MESSAGE_LENGTH = 16_384;
 export const PREPARATION_MAX_SETUP_LOG_ENTRIES = 100;
@@ -497,13 +518,6 @@ export const webInboundMessageSchema = z.discriminatedUnion('type', [
 ]);
 export type WebInboundMessage = z.infer<typeof webInboundMessageSchema>;
 
-export const activeSessionCapabilitiesSchema = z
-  .object({
-    attachments: z.boolean().optional(),
-  })
-  .optional();
-export type ActiveSessionCapabilities = z.infer<typeof activeSessionCapabilitiesSchema>;
-
 export const activeSessionSchema = z
   .object({
     id: z.string(),
@@ -512,29 +526,10 @@ export const activeSessionSchema = z
     gitUrl: z.string().optional(),
     gitBranch: z.string().optional(),
     parentSessionId: z.string().optional(),
-    /**
-     * ISO-8601 wake time for a `scheduled` session, as advertised by the
-     * owning CLI in its `sessions.list` / `sessions.heartbeat` payload. Absent
-     * when the CLI reports `scheduled` without a wake time, and an explicit
-     * null from a producer that serializes the absent field reads the same way.
-     * Declared here so typed consumers (the mobile session list) can read it
-     * without a cast.
-     */
-    scheduledAt: z.string().optional().catch(undefined),
-    /**
-     * Per-session capabilities advertised by the owning CLI in its
-     * `sessions.heartbeat` / `sessions.list` payload. Only an explicit
-     * `attachments: false` closes the remote-CLI attachment path; absent
-     * (the CLI predates the capability or has not yet reported it) is
-     * treated as supported.
-     *
-     * Declared here (rather than relying on `.passthrough()`) so typed
-     * consumers can reason about the shape without an extra `as` cast. The
-     * surrounding `activeSessionSchema` is `.passthrough()` so older
-     * forward-compatible fields continue to be preserved verbatim.
-     */
-    capabilities: activeSessionCapabilitiesSchema,
   })
+  // Shared wire fields keep scheduledAt normalization and capabilities parsing
+  // aligned with the web response schema; passthrough preserves forward fields.
+  .extend(activeSessionWireFields)
   .passthrough();
 export type ActiveSessionData = z.infer<typeof activeSessionSchema>;
 
@@ -584,19 +579,21 @@ export type CreateSessionResponseV1 = z.infer<typeof createSessionResponseV1Sche
 const REMOTE_DIRECTORY_MAX_ENTRIES = 256;
 const REMOTE_DIRECTORY_MAX_STRING_LENGTH = 2_000;
 
+/**
+ * Whether a path stays below the CLI's launch directory. A CLI on Windows may separate
+ * segments with `\`, so both separators count: a leading one is a filesystem or UNC root, a
+ * drive letter is absolute, and a `..` segment climbs above the launch directory.
+ */
+function isBelowLaunchDirectory(path: string): boolean {
+  return !/^(?:[\\/]|[A-Za-z]:)/.test(path) && !path.split(/[\\/]/).includes('..');
+}
+
 const remoteDirectoryEntrySchema = z
   .object({
     name: z.string().min(1).max(REMOTE_DIRECTORY_MAX_STRING_LENGTH),
-    path: z
-      .string()
-      .min(1)
-      .max(REMOTE_DIRECTORY_MAX_STRING_LENGTH)
-      // The CLI emits entry paths relative to its launch directory, so a
-      // leading `/` (filesystem root) or a `..` segment (above the launch
-      // directory) is never a valid entry.
-      .refine(value => !value.startsWith('/') && !value.split('/').includes('..'), {
-        message: 'directory path must be relative to the launch directory',
-      }),
+    path: z.string().min(1).max(REMOTE_DIRECTORY_MAX_STRING_LENGTH).refine(isBelowLaunchDirectory, {
+      message: 'directory path must be relative to the launch directory',
+    }),
   })
   .strict();
 
@@ -611,7 +608,9 @@ const remoteDirectoryEntrySchema = z
 export const listDirectoriesV1Schema = z
   .object({
     protocolVersion: z.literal(1),
-    path: z.string(),
+    path: z.string().max(REMOTE_DIRECTORY_MAX_STRING_LENGTH).refine(isBelowLaunchDirectory, {
+      message: 'listing path must be relative to the launch directory',
+    }),
     directories: z.array(remoteDirectoryEntrySchema).max(REMOTE_DIRECTORY_MAX_ENTRIES),
   })
   .strict();
@@ -966,6 +965,16 @@ export const questionRejectedDataSchema = z.object({
 });
 export type QuestionRejectedData = z.infer<typeof questionRejectedDataSchema>;
 
+// Far above what a real request carries: a pattern can be a whole shell script, and the
+// metadata of an edit holds its diff.
+const PERMISSION_MAX_NAME_LENGTH = 1_024;
+const PERMISSION_MAX_PATTERNS = 1_024;
+const PERMISSION_MAX_PATTERN_LENGTH = 256 * 1024;
+const PERMISSION_MAX_METADATA_LENGTH = 4 * 1024 * 1024;
+const permissionPatternsSchema = z
+  .array(z.string().max(PERMISSION_MAX_PATTERN_LENGTH))
+  .max(PERMISSION_MAX_PATTERNS);
+
 /**
  * A permission request as it arrives from the wire or a pending-interaction
  * replay. `id` and `permission` identify the request; `patterns`, `metadata`
@@ -973,15 +982,17 @@ export type QuestionRejectedData = z.infer<typeof questionRejectedDataSchema>;
  * decision, so each is required and kept only when it parses. A request whose
  * scope is not the declared shape fails here and is never forwarded with an
  * empty or partial scope — an approval must never be offered for a scope the
- * app could not read.
+ * app could not read. The same holds for a scope too large to show.
  */
 export const permissionAskedDataSchema = z.object({
   id: z.string().min(1),
-  permission: z.string(),
+  permission: z.string().max(PERMISSION_MAX_NAME_LENGTH),
   tool: z.object({ callID: z.string() }).optional(),
-  patterns: z.array(z.string()),
-  metadata: z.record(z.string(), z.unknown()),
-  always: z.array(z.string()),
+  patterns: permissionPatternsSchema,
+  metadata: z
+    .record(z.string(), z.unknown())
+    .refine(metadata => JSON.stringify(metadata).length <= PERMISSION_MAX_METADATA_LENGTH),
+  always: permissionPatternsSchema,
 });
 export type PermissionAskedData = z.infer<typeof permissionAskedDataSchema>;
 
@@ -1054,16 +1065,6 @@ export type ErrorData = z.infer<typeof errorDataSchema>;
 export const wrapperDisconnectedDataSchema = z.unknown();
 export type WrapperDisconnectedData = z.infer<typeof wrapperDisconnectedDataSchema>;
 
-const preparationAttemptSchema = z.object({
-  id: z.string(),
-  triggerMessageId: z.string(),
-  status: z.enum(['running', 'completed', 'failed']),
-  startedAt: z.number(),
-  completedAt: z.number().optional(),
-  safeError: z.string().optional(),
-  revision: z.number(),
-});
-
 export const preparingDataSchema = z
   .object({
     step: z.string(),
@@ -1090,17 +1091,22 @@ export const preparingDataSchema = z
       .optional(),
     stepId: z.string().optional(),
     parentStepId: z.string().optional(),
-    kind: z.enum(['phase', 'setup_command']).optional(),
+    kind: preparationStepKindSchema.optional(),
     label: z.string().optional(),
     command: z.string().optional(),
     commandIndex: z.number().optional(),
     commandCount: z.number().optional(),
     detail: z.string().max(PREPARATION_MAX_DETAIL_LENGTH).optional(),
-    snapshotCapturedAt: z.number().int().nonnegative().max(8_640_000_000_000_000).optional(),
+    snapshotCapturedAt: z
+      .number()
+      .int()
+      .nonnegative()
+      .max(PREPARATION_SNAPSHOT_TIMESTAMP_MAX)
+      .optional(),
     output: z.string().max(PREPARATION_OUTPUT_MAX_LENGTH).optional(),
     safeError: z.string().optional(),
     exitCode: z.number().optional(),
-    attempt: preparationAttemptSchema.optional(),
+    attempt: preparationAttemptBaseSchema.optional(),
     stepSnapshot: preparationStepSchema.optional(),
   })
   .passthrough();
@@ -1112,28 +1118,13 @@ export const autocommitStartedDataSchema = z.object({
 });
 export type AutocommitStartedData = z.infer<typeof autocommitStartedDataSchema>;
 
-const commitPushStatusSchema = z.enum(['pushed', 'failed', 'not_attempted', 'unknown']);
-const maxCommitMessageBytes = 16 * 1024;
-
 /**
- * The commit record, declared once. `sessionCommitDataSchema` is the strict
- * record the SDK stores; `autocommitCompletedDataSchema` carries the same
- * fields on the wire, so a new field reaches both paths instead of needing two
- * synchronized declarations.
+ * The commit record, declared once in `@kilocode/app-shared/cloud-agent`.
+ * `sessionCommitDataSchema` is the strict record the SDK stores;
+ * `autocommitCompletedDataSchema` carries the same fields on the wire, so a new
+ * field reaches both paths instead of needing two synchronized declarations.
  */
-const commitRecordShape = {
-  repository: z.string().min(1).max(500).optional(),
-  commitHash: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
-  commitMessage: z
-    .string()
-    .max(maxCommitMessageBytes)
-    .refine(value => new TextEncoder().encode(value).byteLength <= maxCommitMessageBytes),
-  messageId: z.string().min(1).max(256),
-  userMessageId: z.string().min(1).max(256),
-  committedAt: z.iso.datetime({ offset: true }),
-  pushStatus: commitPushStatusSchema,
-  commitMessageTruncated: z.literal(true).optional(),
-};
+const commitRecordShape = autoCommitRecordSchema.shape;
 
 export const sessionCommitDataSchema = z.object(commitRecordShape);
 
@@ -1182,28 +1173,76 @@ export type ConnectedData = z.infer<typeof connectedDataSchema>;
  * Slash command catalog item — the trimmed `Command.Info` we get over the wire.
  * The wrapper strips `template` server-side because kilo handles substitution.
  */
-export const slashCommandInfoSchema = z.object({
+const slashCommandInfoShape = {
   name: z.string(),
   description: z.string().optional(),
   agent: z.string().optional(),
   model: z.string().optional(),
   source: z.enum(['command', 'mcp', 'skill']).optional(),
-  hints: z.array(z.string()).max(REMOTE_COMMAND_MAX_HINTS).default([]),
+  hints: z.array(z.string()).default([]),
   subtask: z.boolean().optional(),
+};
+
+const slashCommandInfoBaseSchema = z.object(slashCommandInfoShape);
+
+export const slashCommandInfoSchema = z.object({
+  ...slashCommandInfoShape,
+  hints: z.array(z.string()).max(REMOTE_COMMAND_MAX_HINTS).default([]),
 });
-export type SlashCommandInfo = z.infer<typeof slashCommandInfoSchema>;
 
 export const slashCommandCatalogStatusSchema: z.ZodType<SlashCommandCatalogStatus> = z.object({
   dropped: z.number().int().nonnegative(),
   overLimit: z.boolean(),
 });
 
-export const commandsAvailableDataSchema = z.object({
-  commands: z.array(slashCommandInfoSchema).max(REMOTE_COMMAND_MAX_COMMANDS),
+const commandsAvailableDataBaseSchema = z.object({
+  commands: z.array(slashCommandInfoBaseSchema),
   // The notice is a nicety and the catalog is essential, so a malformed status
   // is dropped instead of failing the whole event and losing the catalog.
   catalogStatus: slashCommandCatalogStatusSchema.optional().catch(undefined),
 });
+
+// Bounds no catalog may exceed, whatever its status claims. The wrapper keeps every skill row
+// of an `overLimit` catalog, so these are far above the per-catalog caps.
+const COMMAND_CATALOG_HARD_MAX_COMMANDS = 4_096;
+const COMMAND_CATALOG_HARD_MAX_HINTS = 256;
+const COMMAND_CATALOG_HARD_MAX_LENGTH = 4 * 1024 * 1024;
+
+export const commandsAvailableDataSchema = commandsAvailableDataBaseSchema.superRefine(
+  (data, context) => {
+    if (
+      data.commands.length > COMMAND_CATALOG_HARD_MAX_COMMANDS ||
+      data.commands.some(command => command.hints.length > COMMAND_CATALOG_HARD_MAX_HINTS) ||
+      JSON.stringify(data.commands).length > COMMAND_CATALOG_HARD_MAX_LENGTH
+    ) {
+      context.addIssue({
+        code: 'custom',
+        message: 'Catalog exceeds the absolute size limit',
+        path: ['commands'],
+      });
+      return;
+    }
+    // The wrapper keeps every skill row even when the skill rows alone exceed a
+    // bound, marking that catalog `overLimit`; per-catalog caps do not apply.
+    if (data.catalogStatus?.overLimit === true) return;
+    if (data.commands.length > REMOTE_COMMAND_MAX_COMMANDS) {
+      context.addIssue({
+        code: 'custom',
+        message: `Catalog cannot exceed ${REMOTE_COMMAND_MAX_COMMANDS} commands`,
+        path: ['commands'],
+      });
+    }
+    for (const [index, command] of data.commands.entries()) {
+      if (command.hints.length > REMOTE_COMMAND_MAX_HINTS) {
+        context.addIssue({
+          code: 'custom',
+          message: `Command cannot exceed ${REMOTE_COMMAND_MAX_HINTS} hints`,
+          path: ['commands', index, 'hints'],
+        });
+      }
+    }
+  }
+);
 export type CommandsAvailableData = z.infer<typeof commandsAvailableDataSchema>;
 
 export const cloudMessageQueuedDataSchema = z.object({
@@ -1232,16 +1271,12 @@ export const cloudMessageCompletedDataSchema = z
   .passthrough();
 export type CloudMessageCompletedData = z.infer<typeof cloudMessageCompletedDataSchema>;
 
-export const cloudMessageFailedDataSchema = z
-  .object({
-    messageId: z.string(),
-    executionId: z.string().optional(),
+export const cloudMessageFailedDataSchema = cloudMessageFailedPayloadSchema
+  .extend({
+    // Live events still accept legacy structured error objects, and a malformed
+    // acceptance value drops instead of rejecting the whole event.
     error: z.unknown().optional(),
-    reason: z.string().optional(),
-    delivery: z.enum(['queued', 'sent']).optional(),
-    attempts: z.number().optional(),
-    status: z.string().optional(),
-    billingFailure: customerBillingFailureSchema.optional().catch(undefined),
+    accepted: z.boolean().optional().catch(undefined),
   })
   .passthrough();
 export type CloudMessageFailedData = z.infer<typeof cloudMessageFailedDataSchema>;

@@ -1,9 +1,11 @@
 import {
-  worktreeSessionManifestEntrySchema,
+  mergeWorktreeSessionManifest,
+  parseWorktreeSessionManifest,
+  sameSessionManifest,
+  worktreeSessionManifestEntriesFromRoots,
   type WorktreeSessionManifestEntry,
 } from '@kilocode/session-ingest-contracts';
 import { asc, and, eq, isNotNull, isNull } from 'drizzle-orm';
-import { z } from 'zod';
 
 import type { WorkerDb } from './client';
 import { cli_sessions_v2, cloud_agent_worktrees } from './schema';
@@ -20,54 +22,7 @@ export type WorktreeManifestCandidate = {
   createdAt: string;
 };
 
-/** Stable serialization for a value comparison of two manifests. */
-export function sameSessionManifest(
-  left: readonly WorktreeSessionManifestEntry[],
-  right: readonly WorktreeSessionManifestEntry[]
-): boolean {
-  if (left.length !== right.length) return false;
-  return left.every((entry, index) => {
-    const other = right[index];
-    return (
-      other !== undefined &&
-      entry.sessionId === other.sessionId &&
-      entry.cloudAgentSessionId === other.cloudAgentSessionId &&
-      entry.createdAt === other.createdAt
-    );
-  });
-}
-
-/**
- * Merges the PostgreSQL-derived members into the stored manifest.
- *
- * - Every member PostgreSQL reports is present, ordered by `(createdAt, sessionId)`.
- * - An entry already stored keeps its immutable `createdAt`; a mismatched Cloud Agent id is
- *   corrected to PostgreSQL's value.
- * - An entry PostgreSQL does not report is kept, because a chat created after the page was read
- *   must never be dropped by a backfill.
- */
-export function mergeWorktreeSessionManifest(
-  stored: readonly WorktreeSessionManifestEntry[],
-  members: readonly WorktreeManifestCandidate[]
-): WorktreeSessionManifestEntry[] {
-  const bySession = new Map(stored.map(entry => [entry.sessionId, entry]));
-  const merged = new Map<string, WorktreeSessionManifestEntry>();
-  for (const member of members) {
-    const existing = bySession.get(member.sessionId);
-    merged.set(member.sessionId, {
-      sessionId: member.sessionId,
-      cloudAgentSessionId: member.cloudAgentSessionId,
-      createdAt: existing?.createdAt ?? member.createdAt,
-    });
-  }
-  for (const entry of stored) {
-    if (!merged.has(entry.sessionId)) merged.set(entry.sessionId, entry);
-  }
-  return [...merged.values()].sort((left, right) => {
-    if (left.createdAt !== right.createdAt) return left.createdAt < right.createdAt ? -1 : 1;
-    return left.sessionId < right.sessionId ? -1 : left.sessionId > right.sessionId ? 1 : 0;
-  });
-}
+export { mergeWorktreeSessionManifest, sameSessionManifest };
 
 /**
  * Totals the backfill reports. `failed` counts rows that need an operator before rollout.
@@ -275,8 +230,6 @@ export async function runHostedReconciliation(input: {
   }
 }
 
-const worktreeManifestSchema = z.array(worktreeSessionManifestEntrySchema);
-
 export type WorktreeManifestBackfillResult =
   | { status: 'updated'; entriesAdded: number }
   | { status: 'unchanged' }
@@ -284,11 +237,14 @@ export type WorktreeManifestBackfillResult =
   | { status: 'invalid' };
 
 type WorktreeRow = {
-  kilo_user_id: string;
   session_manifest: unknown;
   deletion_started_at: string | null;
   deletion_completed_at: string | null;
 };
+
+type WorktreeManifestPlan =
+  | { kind: 'terminal'; result: WorktreeManifestBackfillResult }
+  | { kind: 'update'; merged: WorktreeSessionManifestEntry[]; entriesAdded: number };
 
 function planManifest(
   stored: unknown,
@@ -296,12 +252,60 @@ function planManifest(
 ):
   | { kind: 'plan'; stored: WorktreeSessionManifestEntry[]; merged: WorktreeSessionManifestEntry[] }
   | { kind: 'invalid' } {
-  const parsed = worktreeManifestSchema.safeParse(stored);
-  if (!parsed.success || members === null) return { kind: 'invalid' };
+  const parsed = parseWorktreeSessionManifest(stored);
+  if (!parsed.valid || members === null) return { kind: 'invalid' };
   return {
     kind: 'plan',
-    stored: parsed.data,
-    merged: mergeWorktreeSessionManifest(parsed.data, members),
+    stored: parsed.entries,
+    merged: mergeWorktreeSessionManifest(parsed.entries, members),
+  };
+}
+
+async function planWorktreeManifestBackfill(
+  db: Pick<WorkerDb, 'select'>,
+  worktreeId: string,
+  options: { lock: boolean }
+): Promise<WorktreeManifestPlan> {
+  const rowQuery = db
+    .select({
+      session_manifest: cloud_agent_worktrees.session_manifest,
+      deletion_started_at: cloud_agent_worktrees.deletion_started_at,
+      deletion_completed_at: cloud_agent_worktrees.deletion_completed_at,
+    })
+    .from(cloud_agent_worktrees)
+    .where(eq(cloud_agent_worktrees.worktree_id, worktreeId))
+    .limit(1);
+  const rows = await (options.lock ? rowQuery.for('update') : rowQuery);
+  const [row] = rows as unknown as WorktreeRow[];
+  if (!row) return { kind: 'terminal', result: { status: 'skipped', reason: 'missing' } };
+  if (row.deletion_started_at !== null || row.deletion_completed_at !== null)
+    return { kind: 'terminal', result: { status: 'skipped', reason: 'deleting' } };
+
+  const memberRows = await db
+    .select({
+      sessionId: cli_sessions_v2.session_id,
+      cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
+      createdAt: cli_sessions_v2.created_at,
+    })
+    .from(cli_sessions_v2)
+    .where(
+      and(
+        eq(cli_sessions_v2.cloud_agent_worktree_id, worktreeId),
+        isNull(cli_sessions_v2.parent_session_id),
+        isNotNull(cli_sessions_v2.cloud_agent_session_id)
+      )
+    )
+    .orderBy(asc(cli_sessions_v2.created_at), asc(cli_sessions_v2.session_id));
+  const members = worktreeSessionManifestEntriesFromRoots(memberRows);
+  const planned = planManifest(row.session_manifest, members);
+  if (planned.kind === 'invalid') return { kind: 'terminal', result: { status: 'invalid' } };
+  // Compare content, not length: a corrected Cloud Agent id keeps the length and is still a write.
+  if (sameSessionManifest(planned.stored, planned.merged))
+    return { kind: 'terminal', result: { status: 'unchanged' } };
+  return {
+    kind: 'update',
+    merged: planned.merged,
+    entriesAdded: planned.merged.length - planned.stored.length,
   };
 }
 
@@ -318,86 +322,20 @@ export async function backfillWorktreeSessionManifest(
   db: WorkerDb,
   input: { worktreeId: string; dryRun: boolean }
 ): Promise<WorktreeManifestBackfillResult> {
-  type ReadDb = Pick<WorkerDb, 'select'>;
-  const readMembers = (tx: ReadDb) =>
-    tx
-      .select({
-        sessionId: cli_sessions_v2.session_id,
-        cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
-        createdAt: cli_sessions_v2.created_at,
-      })
-      .from(cli_sessions_v2)
-      .where(
-        and(
-          eq(cli_sessions_v2.cloud_agent_worktree_id, input.worktreeId),
-          isNull(cli_sessions_v2.parent_session_id),
-          isNotNull(cli_sessions_v2.cloud_agent_session_id)
-        )
-      )
-      .orderBy(asc(cli_sessions_v2.created_at), asc(cli_sessions_v2.session_id));
-
-  function candidates(
-    rows: { sessionId: string; cloudAgentSessionId: string | null; createdAt: string }[]
-  ) {
-    const entries: WorktreeSessionManifestEntry[] = [];
-    for (const row of rows) {
-      const createdAt = new Date(row.createdAt);
-      const entry = worktreeSessionManifestEntrySchema.safeParse({
-        sessionId: row.sessionId,
-        cloudAgentSessionId: row.cloudAgentSessionId,
-        createdAt: Number.isNaN(createdAt.getTime())
-          ? new Date(0).toISOString()
-          : createdAt.toISOString(),
-      });
-      if (!entry.success) return null;
-      entries.push(entry.data);
-    }
-    return entries;
-  }
-
   if (input.dryRun) {
-    const [row] = await db
-      .select({
-        kilo_user_id: cloud_agent_worktrees.kilo_user_id,
-        session_manifest: cloud_agent_worktrees.session_manifest,
-        deletion_started_at: cloud_agent_worktrees.deletion_started_at,
-        deletion_completed_at: cloud_agent_worktrees.deletion_completed_at,
-      })
-      .from(cloud_agent_worktrees)
-      .where(eq(cloud_agent_worktrees.worktree_id, input.worktreeId))
-      .limit(1);
-    if (!row) return { status: 'skipped', reason: 'missing' };
-    if (row.deletion_started_at !== null || row.deletion_completed_at !== null)
-      return { status: 'skipped', reason: 'deleting' };
-    const planned = planManifest(row.session_manifest, candidates(await readMembers(db)));
-    if (planned.kind === 'invalid') return { status: 'invalid' };
-    // Compare content, not length: a corrected Cloud Agent id keeps the length and is still a write.
-    if (sameSessionManifest(planned.stored, planned.merged)) return { status: 'unchanged' };
-    return { status: 'updated', entriesAdded: planned.merged.length - planned.stored.length };
+    const planned = await planWorktreeManifestBackfill(db, input.worktreeId, { lock: false });
+    return planned.kind === 'terminal'
+      ? planned.result
+      : { status: 'updated', entriesAdded: planned.entriesAdded };
   }
 
   return db.transaction(async tx => {
-    const [row] = (await tx
-      .select({
-        kilo_user_id: cloud_agent_worktrees.kilo_user_id,
-        session_manifest: cloud_agent_worktrees.session_manifest,
-        deletion_started_at: cloud_agent_worktrees.deletion_started_at,
-        deletion_completed_at: cloud_agent_worktrees.deletion_completed_at,
-      })
-      .from(cloud_agent_worktrees)
-      .where(eq(cloud_agent_worktrees.worktree_id, input.worktreeId))
-      .limit(1)
-      .for('update')) as unknown as WorktreeRow[];
-    if (!row) return { status: 'skipped', reason: 'missing' };
-    if (row.deletion_started_at !== null || row.deletion_completed_at !== null)
-      return { status: 'skipped', reason: 'deleting' };
-    const planned = planManifest(row.session_manifest, candidates(await readMembers(tx)));
-    if (planned.kind === 'invalid') return { status: 'invalid' };
-    if (sameSessionManifest(planned.stored, planned.merged)) return { status: 'unchanged' };
+    const planned = await planWorktreeManifestBackfill(tx, input.worktreeId, { lock: true });
+    if (planned.kind === 'terminal') return planned.result;
     await tx
       .update(cloud_agent_worktrees)
       .set({ session_manifest: planned.merged })
       .where(eq(cloud_agent_worktrees.worktree_id, input.worktreeId));
-    return { status: 'updated', entriesAdded: planned.merged.length - planned.stored.length };
+    return { status: 'updated', entriesAdded: planned.entriesAdded };
   });
 }

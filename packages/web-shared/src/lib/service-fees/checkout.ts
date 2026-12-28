@@ -13,9 +13,10 @@ import {
   markServiceFeeAssessmentCharged,
   markServiceFeeAssessmentMissed,
   prepareServiceFeeAssessmentDecision,
-  settleServiceFeeAssessment,
+  settleLoadedServiceFeeAssessment,
   upsertServiceFeeAssessment,
   type EffectiveExemptionLookup,
+  type PendingServiceFeeSettlementTransition,
   type PreparedServiceFeeDecision,
   type ServiceFeeAssessmentRecord,
   type ServiceFeeAssessmentStore,
@@ -25,6 +26,10 @@ import { calculateServiceFeeMinor } from '@kilocode/web-shared/lib/service-fees/
 import {
   SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
   SERVICE_FEE_DESCRIPTION,
+  SERVICE_FEE_FAILURE_ACTIVATION_BOUNDARY,
+  SERVICE_FEE_FAILURE_APPLICATION,
+  SERVICE_FEE_FAILURE_MISSING_ASSESSMENT,
+  SERVICE_FEE_FAILURE_PRINCIPAL_UNTRUSTED,
   SERVICE_FEE_VERSION,
 } from '@kilocode/web-shared/lib/service-fees/constants';
 import {
@@ -46,19 +51,31 @@ import {
   type ServiceFeeOutcome,
 } from '@kilocode/web-shared/lib/service-fees/types';
 import {
-  isServiceFeeFailureCode,
+  customerId,
+  failureCodeFromUnknown,
   toIsoTimestamp,
   trimToNull,
+  unixToDate,
 } from '@kilocode/web-shared/lib/service-fees/values';
+import {
+  AUTO_TOP_UP_METADATA_TYPE,
+  AUTO_TOP_UP_SETUP_METADATA_TYPE,
+  ORG_AUTO_TOP_UP_METADATA_TYPE,
+  ORG_AUTO_TOP_UP_SETUP_METADATA_TYPE,
+} from '@kilocode/web-shared/lib/autoTopUpConstants';
 
 export const SERVICE_FEE_ACTIVATION_BOUNDARY_WINDOW_SECONDS = 60;
-export const KILO_OWNED_AUTO_TOP_UP_INVOICE_TYPES = ['auto-topup', 'org-auto-topup'] as const;
+export const KILO_OWNED_AUTO_TOP_UP_INVOICE_TYPES = [
+  AUTO_TOP_UP_METADATA_TYPE,
+  ORG_AUTO_TOP_UP_METADATA_TYPE,
+] as const;
 
-export const SERVICE_FEE_FAILURE_APPLICATION = 'fee_application_failed' as const;
-export const SERVICE_FEE_FAILURE_ACTIVATION_BOUNDARY =
-  'activation_boundary_replace_failed' as const;
-export const SERVICE_FEE_FAILURE_MISSING_ASSESSMENT = 'missing_assessment' as const;
-export const SERVICE_FEE_FAILURE_PRINCIPAL_UNTRUSTED = 'principal_untrusted' as const;
+export {
+  SERVICE_FEE_FAILURE_ACTIVATION_BOUNDARY,
+  SERVICE_FEE_FAILURE_APPLICATION,
+  SERVICE_FEE_FAILURE_MISSING_ASSESSMENT,
+  SERVICE_FEE_FAILURE_PRINCIPAL_UNTRUSTED,
+};
 
 export type KiloOwnedAutoTopUpInvoiceType = (typeof KILO_OWNED_AUTO_TOP_UP_INVOICE_TYPES)[number];
 
@@ -193,10 +210,15 @@ export function checkoutFeeDecisionDisagreesWithSessionCreated(params: {
   return false;
 }
 
-export async function resolveFixedUsdPriceUnitAmount(params: {
+export type FixedUsdPriceDetails = {
+  unitAmount: number;
+  taxBehavior: Stripe.Price.TaxBehavior | null;
+};
+
+export async function resolveFixedUsdPriceDetails(params: {
   stripe: TopUpPriceReader;
   priceId: string;
-}): Promise<number> {
+}): Promise<FixedUsdPriceDetails> {
   const price = await params.stripe.prices.retrieve(params.priceId);
   if (price.currency !== SERVICE_FEE_SUPPORTED_CURRENCY) {
     throw new Error(`top-up price ${params.priceId} must be usd, received ${price.currency}`);
@@ -207,7 +229,15 @@ export async function resolveFixedUsdPriceUnitAmount(params: {
   if (price.unit_amount <= 0) {
     throw new Error(`top-up price ${params.priceId} unit_amount must be positive`);
   }
-  return price.unit_amount;
+  return { unitAmount: price.unit_amount, taxBehavior: price.tax_behavior ?? null };
+}
+
+export async function resolveFixedUsdPriceUnitAmount(params: {
+  stripe: TopUpPriceReader;
+  priceId: string;
+}): Promise<number> {
+  const details = await resolveFixedUsdPriceDetails(params);
+  return details.unitAmount;
 }
 
 export function buildTopUpServiceFeeCheckoutLineItem(params: {
@@ -577,8 +607,39 @@ export async function settleTrustedTopUpCharge(params: {
   const paidCredit = stripePaidCreditGrant(metadata, params.charge.created);
 
   if (assessmentKey) {
-    const assessment = await params.deps.store.findByAssessmentKey(assessmentKey);
-    if (!assessment) {
+    const settledOutcome = await params.deps.store.transact(async store => {
+      const assessment = await store.findByAssessmentKey(assessmentKey);
+      if (!assessment) return null;
+
+      assertAssessmentMatchesCharge({
+        assessment,
+        paymentIntentId: params.paymentIntent.id,
+        kiloUserId: params.kiloUserId,
+        organizationId: params.organizationId,
+        principalMinor: metadataPrincipal ?? assessment.eligibleSubtotalMinor,
+      });
+
+      const principalMinor = metadataPrincipal ?? assessment.eligibleSubtotalMinor;
+      const plan = planPendingSettlement(assessment);
+      const settled = await settleLoadedServiceFeeAssessment({
+        store,
+        assessment,
+        settledAt: unixToDate(params.charge.created) ?? now,
+        settledProductMinor: principalMinor,
+        grossPaidMinor,
+        chargedFeeMinor: plan.chargedFeeMinor,
+        pendingTransition: plan.transition,
+        stripeIds: {
+          stripePaymentIntentId: params.paymentIntent.id,
+          stripeChargeId: params.charge.id,
+          stripeCustomerId: customerId(params.charge.customer) ?? assessment.stripeCustomerId,
+        },
+        now,
+      });
+      return { principalMinor, settled, alertOnCommit: plan.alertOnCommit };
+    });
+
+    if (!settledOutcome) {
       await alertMissed({
         assessmentKey,
         flow: params.flowHint ?? inferFlowFromMetadata(metadata, params.organizationId),
@@ -602,34 +663,16 @@ export async function settleTrustedTopUpCharge(params: {
       };
     }
 
-    assertAssessmentMatchesCharge({
-      assessment,
-      paymentIntentId: params.paymentIntent.id,
-      kiloUserId: params.kiloUserId,
-      organizationId: params.organizationId,
-      principalMinor: metadataPrincipal ?? assessment.eligibleSubtotalMinor,
-    });
-
-    const principalMinor = metadataPrincipal ?? assessment.eligibleSubtotalMinor;
-    const settled = await settleLoadedAssessment({
-      assessment,
-      principalMinor,
-      grossPaidMinor,
-      stripeIds: {
-        stripePaymentIntentId: params.paymentIntent.id,
-        stripeChargeId: params.charge.id,
-        stripeCustomerId: customerId(params.charge.customer) ?? assessment.stripeCustomerId,
-      },
-      settledAt: unixToDate(params.charge.created) ?? now,
-      deps: params.deps,
-    });
+    if (settledOutcome.alertOnCommit) {
+      await alertForRecord(settledOutcome.settled, params.deps);
+    }
 
     return {
-      principalMinor,
+      principalMinor: settledOutcome.principalMinor,
       paidCredit,
-      chargedFeeMinor: settled.chargedFeeMinor,
-      grossPaidMinor: settled.grossPaidMinor,
-      assessment: settled,
+      chargedFeeMinor: settledOutcome.settled.chargedFeeMinor,
+      grossPaidMinor: settledOutcome.settled.grossPaidMinor,
+      assessment: settledOutcome.settled,
       shouldCredit: true,
     };
   }
@@ -731,27 +774,40 @@ export async function settleTrustedAutoTopUpInvoice(params: {
   const paidCredit = stripePaidCreditGrant(metadata, paidAt.getTime() / 1000);
 
   if (assessmentKey) {
-    const assessment = await params.deps.store.findByAssessmentKey(assessmentKey);
-    if (assessment) {
+    const settledOutcome = await params.deps.store.transact(async store => {
+      const assessment = await store.findByAssessmentKey(assessmentKey);
+      if (!assessment) return null;
+
       const principalMinor = metadataPrincipal ?? assessment.eligibleSubtotalMinor;
-      const settled = await settleLoadedAssessment({
+      const plan = planPendingSettlement(assessment);
+      const settled = await settleLoadedServiceFeeAssessment({
+        store,
         assessment,
-        principalMinor,
+        settledAt: paidAt,
+        settledProductMinor: principalMinor,
         grossPaidMinor,
+        chargedFeeMinor: plan.chargedFeeMinor,
+        pendingTransition: plan.transition,
         stripeIds: {
           stripeInvoiceId: params.invoice.id,
           stripeChargeId: params.chargeId,
           stripeCustomerId: customerId(params.invoice.customer) ?? assessment.stripeCustomerId,
         },
-        settledAt: paidAt,
-        deps: params.deps,
+        now,
       });
+      return { principalMinor, settled, alertOnCommit: plan.alertOnCommit };
+    });
+
+    if (settledOutcome) {
+      if (settledOutcome.alertOnCommit) {
+        await alertForRecord(settledOutcome.settled, params.deps);
+      }
       return {
-        principalMinor,
+        principalMinor: settledOutcome.principalMinor,
         paidCredit,
-        chargedFeeMinor: settled.chargedFeeMinor,
-        grossPaidMinor: settled.grossPaidMinor,
-        assessment: settled,
+        chargedFeeMinor: settledOutcome.settled.chargedFeeMinor,
+        grossPaidMinor: settledOutcome.settled.grossPaidMinor,
+        assessment: settledOutcome.settled,
         shouldCredit: true,
       };
     }
@@ -1223,47 +1279,34 @@ function trustedObservedFeeMinor(assessment: ServiceFeeAssessmentRecord): number
       : 0;
 }
 
-async function settleLoadedAssessment(params: {
-  assessment: ServiceFeeAssessmentRecord;
-  principalMinor: number;
-  grossPaidMinor: number;
-  stripeIds: ServiceFeeStripeIds;
-  settledAt: Date;
-  deps: ServiceFeeCheckoutDependencies;
-}): Promise<ServiceFeeAssessmentRecord> {
-  let assessment = params.assessment;
-  if (assessment.outcome === 'pending') {
-    const trustedObservedFee = trustedObservedFeeMinor(assessment);
-    if (trustedObservedFee > 0) {
-      assessment = await markServiceFeeAssessmentCharged({
-        store: params.deps.store,
-        assessmentKey: assessment.assessmentKey,
-        chargedFeeMinor: trustedObservedFee,
-        stripeIds: params.stripeIds,
-        now: params.deps.now,
-      });
-    } else if (assessment.expectedFeeMinor > 0) {
-      assessment = await markServiceFeeAssessmentMissed({
-        store: params.deps.store,
-        assessmentKey: assessment.assessmentKey,
-        failureCode: SERVICE_FEE_FAILURE_APPLICATION,
-        stripeIds: params.stripeIds,
-        now: params.deps.now,
-      });
-      await alertForRecord(assessment, params.deps);
-    }
+function planPendingSettlement(assessment: ServiceFeeAssessmentRecord): {
+  transition: PendingServiceFeeSettlementTransition | undefined;
+  alertOnCommit: boolean;
+  chargedFeeMinor: number;
+} {
+  if (assessment.outcome !== 'pending') {
+    return {
+      transition: undefined,
+      alertOnCommit: false,
+      chargedFeeMinor: assessment.outcome === 'charged' ? trustedObservedFeeMinor(assessment) : 0,
+    };
   }
-
-  return settleServiceFeeAssessment({
-    store: params.deps.store,
-    assessmentKey: assessment.assessmentKey,
-    settledAt: params.settledAt,
-    settledProductMinor: params.principalMinor,
-    grossPaidMinor: params.grossPaidMinor,
-    chargedFeeMinor: assessment.outcome === 'charged' ? trustedObservedFeeMinor(assessment) : 0,
-    stripeIds: params.stripeIds,
-    now: params.deps.now,
-  });
+  const trustedObservedFee = trustedObservedFeeMinor(assessment);
+  if (trustedObservedFee > 0) {
+    return {
+      transition: { outcome: 'charged', chargedFeeMinor: trustedObservedFee },
+      alertOnCommit: false,
+      chargedFeeMinor: trustedObservedFee,
+    };
+  }
+  if (assessment.expectedFeeMinor > 0) {
+    return {
+      transition: { outcome: 'missed', failureCode: SERVICE_FEE_FAILURE_APPLICATION },
+      alertOnCommit: true,
+      chargedFeeMinor: 0,
+    };
+  }
+  return { transition: undefined, alertOnCommit: false, chargedFeeMinor: 0 };
 }
 
 function assertAssessmentMatchesCharge(params: {
@@ -1300,10 +1343,10 @@ function assertAssessmentMatchesCharge(params: {
 
 function inferFlowFromMetadata(metadata: Stripe.Metadata, organizationId?: string): ServiceFeeFlow {
   const type = metadata.type;
-  if (type === 'org-auto-topup-setup') return 'organization_auto_top_up_setup';
-  if (type === 'auto-topup-setup') return 'personal_auto_top_up_setup';
-  if (type === 'org-auto-topup') return 'organization_auto_top_up';
-  if (type === 'auto-topup') return 'personal_auto_top_up';
+  if (type === ORG_AUTO_TOP_UP_SETUP_METADATA_TYPE) return 'organization_auto_top_up_setup';
+  if (type === AUTO_TOP_UP_SETUP_METADATA_TYPE) return 'personal_auto_top_up_setup';
+  if (type === ORG_AUTO_TOP_UP_METADATA_TYPE) return 'organization_auto_top_up';
+  if (type === AUTO_TOP_UP_METADATA_TYPE) return 'personal_auto_top_up';
   return organizationId ? 'organization_top_up' : 'personal_top_up';
 }
 
@@ -1351,13 +1394,6 @@ async function alertMissed(params: MissedServiceFeeAlertPayload): Promise<void> 
   });
 }
 
-function failureCodeFromUnknown(error: unknown, fallback: string): string {
-  if (error instanceof Error && isServiceFeeFailureCode(error.message)) {
-    return error.message;
-  }
-  return fallback;
-}
-
 function parseMinor(value: string | null | undefined): number | null {
   const raw = trimToNull(value);
   if (!raw) return null;
@@ -1365,19 +1401,6 @@ function parseMinor(value: string | null | undefined): number | null {
   const parsed = Number(raw);
   if (!Number.isSafeInteger(parsed) || parsed < 0) return null;
   return parsed;
-}
-
-function unixToDate(value: number | null | undefined): Date | null {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null;
-  return new Date(value * 1000);
-}
-
-function customerId(
-  customer: string | Stripe.Customer | Stripe.DeletedCustomer | null | undefined
-): string | null {
-  if (typeof customer === 'string') return customer;
-  if (customer && typeof customer === 'object' && 'id' in customer) return customer.id;
-  return null;
 }
 
 export type { ServiceFeeLineMetadata };

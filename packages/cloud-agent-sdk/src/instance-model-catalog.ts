@@ -14,23 +14,18 @@
  * (`unsupported`) from a transient transport failure worth retrying
  * (`transport`).
  */
-import { runListCommand, RETRYABLE_RELAY_CODES } from './command-result';
+import {
+  parseListCommandPayload,
+  runListCommand,
+  unsupportedCommandErrors,
+  RETRYABLE_RELAY_CODES,
+} from './command-result';
 import { remoteModelCatalogV1Schema } from './schemas';
 import type { RemoteModelCatalogV1 } from './schemas';
 import type { UserWebConnection } from './user-web-connection';
 
 export type { RemoteModelCatalogV1 } from './schemas';
 export { RETRYABLE_RELAY_CODES };
-
-/**
- * Delivered error strings that mean the CLI cannot serve `list_models` at all:
- * an old CLI rejects the unknown command, and a newer CLI rejects a malformed
- * request body. Both repeat identically on retry.
- */
-const UNSUPPORTED_DELIVERED_ERRORS = new Set([
-  'unknown command: list_models',
-  'invalid list_models command',
-]);
 
 export type InstanceModelCatalogResult =
   | { ok: true; catalog: RemoteModelCatalogV1 }
@@ -70,11 +65,8 @@ export async function listInstanceModels(
         data: { protocolVersion: 1 },
         expectedConnectionId: connectionId,
       }),
-    unsupportedDeliveredErrors: UNSUPPORTED_DELIVERED_ERRORS,
-    parse: raw => {
-      const parsed = remoteModelCatalogV1Schema.safeParse(raw);
-      return parsed.success ? { ok: true, value: parsed.data } : { ok: false };
-    },
+    unsupportedDeliveredErrors: unsupportedCommandErrors('list_models'),
+    parse: parseListCommandPayload(remoteModelCatalogV1Schema, data => data),
   });
   if (!outcome.ok) return outcome;
   return { ok: true, catalog: outcome.value };

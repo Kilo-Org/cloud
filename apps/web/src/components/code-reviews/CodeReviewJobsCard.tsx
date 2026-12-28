@@ -1,6 +1,6 @@
 'use client';
 
-import { type FormEvent, type ReactNode, useEffect, useState } from 'react';
+import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -78,14 +78,18 @@ import {
   getCodeReviewDetailHref,
   type CodeReviewUiPlatform,
 } from '@/lib/code-reviews/code-review-links';
+import { toSafeHttpUrl } from '@/lib/safe-http-url';
 import { getCodeReviewCancellationCopy } from '@/lib/code-reviews/cancellation-copy';
+import { getCodeReviewFailureRecovery } from '@/lib/code-reviews/error-recovery';
 import { getCodeReviewTerminalReasonCopy } from '@/lib/code-reviews/terminal-reason-copy';
 import {
+  CODE_REVIEW_PLATFORM_CAPABILITIES,
   CODE_REVIEW_STATUS_LABELS,
   MANUAL_REVIEW_INSTRUCTIONS_MAX_LENGTH,
   canRetriggerReview,
   hasInFlightReview,
   isCancellableReviewStatus,
+  isManualReviewPlatform,
   type CodeReviewStatus,
 } from '@kilocode/app-shared/code-review';
 
@@ -174,10 +178,12 @@ export function CodeReviewJobsCard({
   const [manualJobSubmitted, setManualJobSubmitted] = useState(false);
   const [manualJobSubmitError, setManualJobSubmitError] = useState<string | null>(null);
 
+  const capabilities = CODE_REVIEW_PLATFORM_CAPABILITIES[platform];
   // Council UI shows in local dev, or for entitled enterprise orgs with the rollout flag.
   const councilFlagEnabled = useFeatureFlagEnabled(CODE_REVIEW_COUNCIL_FLAG);
   const councilUiEnabled =
-    localCodeReviewDevelopmentEnabled || (councilEntitled && !!councilFlagEnabled);
+    capabilities.council &&
+    (localCodeReviewDevelopmentEnabled || (councilEntitled && !!councilFlagEnabled));
   const manualJobCouncilEnabledCount = countEnabledSelections(manualJobCouncilSelections);
   const manualJobCouncilBelowMin =
     manualJobCouncilEnabled && manualJobCouncilEnabledCount < COUNCIL_MIN_SPECIALISTS;
@@ -193,19 +199,17 @@ export function CodeReviewJobsCard({
   const offset = (currentPage - 1) * PAGE_SIZE;
   const prLabel = platform === 'gitlab' ? 'merge requests' : 'pull requests';
   const changeLabel = platform === 'gitlab' ? 'merge request' : 'pull request';
-  const platformLabel = platform === 'gitlab' ? 'GitLab' : 'GitHub';
-  const manualJobSupported = platform !== 'bitbucket';
+  const platformLabel = capabilities.label;
+  const manualJobSupported = capabilities.manualReview;
   const urlPlaceholder =
     platform === 'gitlab'
       ? 'https://gitlab.com/group/project/-/merge_requests/123'
       : 'https://github.com/owner/repo/pull/123';
   const manualJobAvailableThinkingEfforts =
     modelOptions.find(model => model.id === manualJobModelSlug)?.variants ?? [];
-  const manualJobUrlError = getManualJobUrlError(
-    manualJobUrl,
-    platform,
-    localCodeReviewDevelopmentEnabled
-  );
+  const manualJobUrlError = isManualReviewPlatform(platform)
+    ? getManualJobUrlError(manualJobUrl, platform, localCodeReviewDevelopmentEnabled)
+    : null;
   const showManualJobUrlError = (manualJobUrlTouched || manualJobSubmitted) && manualJobUrlError;
   const manualJobModelAllowed = modelOptions.some(model => model.id === manualJobModelSlug);
   const manualJobModelError =
@@ -348,7 +352,7 @@ export function CodeReviewJobsCard({
     }
   }
 
-  async function invalidateJobsList() {
+  const invalidateJobsList = useCallback(async () => {
     await queryClient.invalidateQueries({
       queryKey: organizationId
         ? trpc.codeReviews.listForOrganization.queryKey({
@@ -359,7 +363,11 @@ export function CodeReviewJobsCard({
           })
         : trpc.codeReviews.listForUser.queryKey({ limit: PAGE_SIZE, offset, platform }),
     });
-  }
+  }, [queryClient, organizationId, trpc, offset, platform]);
+
+  const handleStreamComplete = useCallback(() => {
+    void invalidateJobsList();
+  }, [invalidateJobsList]);
 
   async function handleManualJobCreated(data: {
     reviewId: string;
@@ -391,8 +399,8 @@ export function CodeReviewJobsCard({
       return;
     }
 
-    if (platform === 'bitbucket') {
-      setManualJobSubmitError('Manual Code Reviewer jobs are not supported for Bitbucket.');
+    if (!isManualReviewPlatform(platform)) {
+      setManualJobSubmitError(`Manual Code Reviewer jobs are not supported for ${platformLabel}.`);
       return;
     }
 
@@ -801,6 +809,13 @@ export function CodeReviewJobsCard({
                     platform
                   )
                 : null;
+              const failureRecovery = actionRequiredReason
+                ? null
+                : getCodeReviewFailureRecovery(review.error_message, organizationId);
+              const repositoryUrl = toSafeHttpUrl(
+                getCodeReviewRepositoryUrl(platform, review.pr_url)
+              );
+              const prUrl = toSafeHttpUrl(review.pr_url);
 
               return (
                 <div key={review.id} className="space-y-2">
@@ -829,24 +844,32 @@ export function CodeReviewJobsCard({
                             {review.pr_title}
                           </Link>
                           <div className="text-muted-foreground mt-0.5 flex items-center gap-2 text-xs">
-                            <a
-                              href={getCodeReviewRepositoryUrl(platform, review.pr_url)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="hover:text-primary transition-colors hover:underline"
-                            >
-                              {review.repo_full_name}
-                            </a>
+                            {repositoryUrl ? (
+                              <a
+                                href={repositoryUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="hover:text-primary transition-colors hover:underline"
+                              >
+                                {review.repo_full_name}
+                              </a>
+                            ) : (
+                              <span>{review.repo_full_name}</span>
+                            )}
                             <span>&middot;</span>
-                            <a
-                              href={review.pr_url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="hover:text-primary inline-flex items-center gap-1 transition-colors hover:underline"
-                            >
-                              #{review.pr_number}
-                              <ExternalLink className="h-3 w-3" />
-                            </a>
+                            {prUrl ? (
+                              <a
+                                href={prUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="hover:text-primary inline-flex items-center gap-1 transition-colors hover:underline"
+                              >
+                                #{review.pr_number}
+                                <ExternalLink className="h-3 w-3" />
+                              </a>
+                            ) : (
+                              <span>#{review.pr_number}</span>
+                            )}
                             <span>&middot;</span>
                             <span>by @{review.pr_author}</span>
                           </div>
@@ -1004,19 +1027,21 @@ export function CodeReviewJobsCard({
                               : 'Retry'}
                           </Button>
                         )}
+                        {canRetriggerReview(review) && failureRecovery && (
+                          <Button variant="outline" size="sm" asChild className="gap-2">
+                            <Link href={failureRecovery.href}>
+                              {failureRecovery.label}
+                              <ExternalLink className="h-3 w-3" />
+                            </Link>
+                          </Button>
+                        )}
                       </div>
                     </div>
                   </div>
 
                   {/* Streaming View (Expanded) */}
                   {isExpanded && canShowStream && (
-                    <CodeReviewStreamView
-                      reviewId={review.id}
-                      onComplete={() => {
-                        // Refetch reviews when complete
-                        window.location.reload();
-                      }}
-                    />
+                    <CodeReviewStreamView reviewId={review.id} onComplete={handleStreamComplete} />
                   )}
                 </div>
               );

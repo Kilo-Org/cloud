@@ -14,20 +14,20 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
 import { parseEnv } from 'node:util';
 import { z } from 'zod';
 import { generateEnvelopeKeypair, LOCAL_ENVELOPE_KEY_SPECS } from '../envelope-keys';
 import { authDir } from './paths';
 
-export const nodeWorkloads = ['web', 'ai-gateway', 'dev-stack', 'cloud-agent-next'] as const;
+const httpWorkloads = ['web', 'ai-gateway', 'dev-stack', 'cloud-agent-next', 'factory'] as const;
 
-export function privateFile(name: string, create: () => string): string {
-  mkdirSync(authDir, { recursive: true, mode: 0o700 });
-  const path = join(authDir, name);
+export function privateFile(name: string, create: () => string, directory = authDir): string {
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const path = join(directory, name);
   if (!existsSync(path)) {
-    const temporary = join(authDir, `.${randomBytes(16).toString('hex')}`);
+    const temporary = join(directory, `.${randomBytes(16).toString('hex')}`);
     try {
       writeFileSync(temporary, create(), { flag: 'wx', mode: 0o600 });
       linkSync(temporary, path);
@@ -44,12 +44,26 @@ export function privateFile(name: string, create: () => string): string {
   return path;
 }
 
-export function localIdentityFiles() {
+export function localIdentityFiles(directory = authDir) {
   return Object.fromEntries(
-    nodeWorkloads.map(workload => [
+    httpWorkloads.map(workload => [
       workload,
-      privateFile(`${workload}.identity`, () => randomBytes(32).toString('base64url')),
+      privateFile(`${workload}.identity`, () => randomBytes(32).toString('base64url'), directory),
     ])
+  );
+}
+
+export function localIdentityProofs(directory = authDir) {
+  return Object.fromEntries(
+    Object.entries(localIdentityFiles(directory)).map(([workload, file]) => {
+      const proof = readFileSync(file, 'utf8');
+      if (!/^[A-Za-z0-9_-]{43}$/.test(proof)) {
+        throw new Error(
+          `Invalid local STS proof: ${basename(file)}. Stop the stack, remove that file and restart.`
+        );
+      }
+      return [workload, proof];
+    })
   );
 }
 
@@ -115,6 +129,18 @@ export function localGitEnvelopeVars(includePublicKey: boolean): Record<string, 
     const privateKey = Buffer.from(readFileSync(path, 'utf8'), 'base64').toString('utf8');
     const publicKey = createPublicKey(privateKey).export({ type: 'spki', format: 'pem' });
     vars[spec.publicKeyEnv] = Buffer.from(publicKey).toString('base64');
+  }
+  return vars;
+}
+
+export function localGitEnvelopePrivateVars(): Record<string, string> {
+  const vars: Record<string, string> = {};
+  for (const spec of LOCAL_ENVELOPE_KEY_SPECS) {
+    const path = privateFile(
+      `git-token-service-dev.${spec.privateKeyEnv}`,
+      () => generateEnvelopeKeypair().privateKey
+    );
+    vars[spec.privateKeyEnv] = readFileSync(path, 'utf8');
   }
   return vars;
 }
@@ -315,6 +341,8 @@ function localAppSecrets(): Record<string, string | undefined> {
     ),
     OPENROUTER_API_KEY:
       openRouterKey === 'sk-or-v1-your-openrouter-key' ? undefined : openRouterKey,
+    AI_GATEWAY_PROVIDER_API_KEY:
+      process.env.VERCEL_AI_GATEWAY_API_KEY ?? vars.VERCEL_AI_GATEWAY_API_KEY,
     ...resolveLocalGitHubAppSecrets(vars, process.env),
   };
 }
@@ -329,6 +357,9 @@ export function localSharedAppSecret(
   return localAppSecrets()[name];
 }
 
+// A synthetic value would make the Worker call the provider with a key that cannot work.
+const OPTIONAL_PROVIDER_KEYS = new Set(['OPENROUTER_API_KEY', 'AI_GATEWAY_PROVIDER_API_KEY']);
+
 export function localFixtureValues(
   workloads: Record<string, { secrets: string[] }>
 ): Record<string, Record<string, string>> {
@@ -338,7 +369,7 @@ export function localFixtureValues(
       workload,
       Object.fromEntries(
         secrets
-          .filter(name => name !== 'OPENROUTER_API_KEY' || shared[name])
+          .filter(name => !OPTIONAL_PROVIDER_KEYS.has(name) || shared[name])
           .map(name => [
             name,
             name === 'UTS_KILO_WEB_CLIENT_KEY'

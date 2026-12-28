@@ -1,9 +1,10 @@
-import type {
-  PosthogDependentFlagProjection,
-  PosthogFlagProjection,
-  PosthogFlagStatusProjection,
-  PosthogFlagStatusValue,
-  PosthogScheduledChangeProjection,
+import {
+  PosthogFlagStatusValueSchema,
+  type PosthogDependentFlagProjection,
+  type PosthogFlagProjection,
+  type PosthogFlagStatusProjection,
+  type PosthogFlagStatusValue,
+  type PosthogScheduledChangeProjection,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import { redactSensitive } from '../upstream';
@@ -12,16 +13,15 @@ const MAX_PROJECTED_TEXT_CHARS = 120;
 const MAX_PROJECTED_LIST_ITEMS = 100;
 
 function normalizePosthogStatus(raw: string): PosthogFlagStatusValue {
-  const upper = raw.trim().toUpperCase();
-  if (upper === 'ACTIVE' || upper === 'STALE' || upper === 'DELETED') {
-    return upper;
-  }
-  return 'UNKNOWN';
+  const parsed = PosthogFlagStatusValueSchema.safeParse(raw.trim().toUpperCase());
+  return parsed.success ? parsed.data : 'UNKNOWN';
 }
 
 /**
  * Free-text PostHog fields (names, tags, contexts, payload keys, variant keys) can hold emails or
- * pasted credentials: every projected string except the identifier `key` is redacted and capped.
+ * pasted credentials: fields passed through `sanitizeText` are redacted and capped. Only the
+ * top-level flag `key` and dependent flag `key` are passed through unchanged; multivariate variant
+ * keys are passed through `sanitizeText`.
  */
 function sanitizeText(raw: string): string {
   return redactSensitive(raw).trim().slice(0, MAX_PROJECTED_TEXT_CHARS);
@@ -33,8 +33,9 @@ function sanitizeList(raw: readonly string[]): string[] {
 
 /**
  * Upstream PostHog response schemas that project straight to the privacy-preserving contract
- * shapes. `z.object` drops every undeclared upstream key, and the transforms keep only counts,
- * keys, and booleans: property filter values, payload values, creator/person data, and the
+ * shapes. `z.object` drops every undeclared upstream key, and the transforms retain only counts,
+ * keys, booleans, bounded redacted text, timestamps, normalized status, and the unredacted
+ * `evaluationRuntime` text: property filter values, payload values, creator/person data, and the
  * free-text status reason never leave this module.
  */
 
@@ -155,6 +156,16 @@ export const PosthogUpstreamFlagListSchema = z.object({
   count: z.number().int().nonnegative(),
   results: z.array(PosthogUpstreamFlagSchema),
 });
+
+/** Matches only the fields that survive projection, so redacted/dropped data is never probed. */
+export function matchesProjectedFlagSearch(flag: PosthogFlagProjection, search: string): boolean {
+  const needle = search.toLowerCase();
+  return (
+    flag.key.toLowerCase().includes(needle) ||
+    (flag.name !== null && flag.name.toLowerCase().includes(needle)) ||
+    flag.tags.some(tag => tag.toLowerCase().includes(needle))
+  );
+}
 
 /** `reason` is free text and is deliberately not declared, so it is dropped. */
 export const PosthogUpstreamFlagStatusSchema = z

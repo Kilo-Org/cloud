@@ -1,5 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { z } from 'zod';
+import { cloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
+import { CONTROL_PLANE_SESSION_PREFIX } from '@kilocode/session-ingest-contracts';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import {
   checkRuntimeAuthorization,
@@ -38,7 +40,6 @@ import {
   workspaceAuthorityUnavailableReason,
   workspacePrincipalSchema,
   workspaceSessionIdForScope,
-  workspaceSessionIdSchema,
   type WorkspaceAuthorityRecord,
   type WorkspaceIdentityRecord,
   type WorkspacePrincipal,
@@ -60,7 +61,7 @@ import {
 import { sessionIdFromDoName } from '../../session-identity.js';
 import { sameOrganizationId } from '../../shared/organization-id.js';
 import type { Env } from '../../types.js';
-import { callWorkspaceUtsGrant } from '../../workspace-uts-grants.js';
+import { callWorkspaceUtsGrant, discardResponseBody } from '../../workspace-uts-grants.js';
 
 const RECORD_KEY = 'authority';
 const DELETED_KEY = 'deleted';
@@ -73,11 +74,9 @@ const CHILD_WORKTREE_PREFIX = 'child_worktree:';
 const CHILD_WORKTREE_INDEX_READY_KEY = 'child_worktree_index_ready';
 export const STACK_TARGET_PROBE_CONCURRENCY = 8;
 
-const childSessionIdSchema = workspaceSessionIdSchema;
-
 /** A session id this Worker allocated; an RPC caller never chooses one. */
 function serverAllocatedSessionId(candidate: string): string {
-  const parsed = childSessionIdSchema.safeParse(candidate);
+  const parsed = cloudAgentSessionIdSchema.safeParse(candidate);
   if (!parsed.success) {
     throw new Error('Cloud Agent delegation requires a server-allocated session id');
   }
@@ -93,7 +92,7 @@ const childEntrySchema = z
   .strict();
 const childRegistrationSchema = z
   .object({
-    cloudAgentSessionId: childSessionIdSchema,
+    cloudAgentSessionId: cloudAgentSessionIdSchema,
     initialMessageId: z.string().min(1).optional(),
     worktreeId: z.string().min(1).optional(),
   })
@@ -167,7 +166,7 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     const name = ctx.id.name ?? '';
-    const workspaceSessionId = workspaceSessionIdSchema.safeParse(sessionIdFromDoName(name));
+    const workspaceSessionId = cloudAgentSessionIdSchema.safeParse(sessionIdFromDoName(name));
     const ownerId = name.slice(0, Math.max(0, name.lastIndexOf(':')));
     this.workspaceSessionId = workspaceSessionId.success ? workspaceSessionId.data : null;
     this.ownerId = workspaceSessionId.success && ownerId.length > 0 ? ownerId : null;
@@ -237,8 +236,13 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
       action: 'status',
       parent,
     });
-    assertWorkspaceAuthority(await this.requireUnchanged(record), authority);
-    return SidebarGrantStatusSchema.parse(await response.json());
+    try {
+      assertWorkspaceAuthority(await this.requireUnchanged(record), authority);
+      return SidebarGrantStatusSchema.parse(await response.json());
+    } catch (error) {
+      discardResponseBody(response);
+      throw error;
+    }
   }
 
   async authorizeSidebar(input: {
@@ -270,10 +274,17 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
         ? { action: 'derive', parent, operation }
         : { action: 'verify', parent, operation, proof: input.proof }
     );
-    assertWorkspaceAuthority(await this.requireUnchanged(record), input.authority);
-    return input.proof === undefined
-      ? { proof: SidebarGrantProofSchema.parse(await response.json()).token }
-      : { verified: true };
+    try {
+      assertWorkspaceAuthority(await this.requireUnchanged(record), input.authority);
+      if (input.proof === undefined) {
+        return { proof: SidebarGrantProofSchema.parse(await response.json()).token };
+      }
+      discardResponseBody(response);
+      return { verified: true };
+    } catch (error) {
+      discardResponseBody(response);
+      throw error;
+    }
   }
 
   /** Authority check for a launch, plus the workspace policy the child inherits. */
@@ -398,23 +409,13 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
         const childId = key.slice(CHILD_PREFIX.length);
         entries[`${CHILD_WORKTREE_PREFIX}${entry.data.worktreeId}:${childId}`] = entry.data;
       }
-      const indexKeys = Object.keys(entries);
-      if (indexKeys.length > 0) {
-        if (await this.isDeleted()) return;
-        for (let index = 0; index < indexKeys.length; index += 127) {
-          const batch = Object.fromEntries(
-            indexKeys.slice(index, index + 127).map(indexKey => [indexKey, entries[indexKey]])
-          );
-          await this.ctx.storage.put(batch);
-        }
-      }
+      if (!this.putUnlessDeleted(entries)) return;
       if (page.size < 128) break;
       const lastKey = [...page.keys()].at(-1);
       if (lastKey === undefined || lastKey === cursor) break;
       cursor = lastKey;
     }
-    if (await this.isDeleted()) return;
-    await this.ctx.storage.put(CHILD_WORKTREE_INDEX_READY_KEY, true);
+    this.putUnlessDeleted({ [CHILD_WORKTREE_INDEX_READY_KEY]: true });
   }
 
   private async readChildMetadata(authority: CloudAgentAuthority, childSessionId: string) {
@@ -564,7 +565,9 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     ) {
       return this.refuseEstablishment('workspace_identity_mismatch');
     }
-    await this.ctx.storage.put(IDENTITY_KEY, identity);
+    if (!this.putUnlessDeleted({ [IDENTITY_KEY]: identity })) {
+      return this.refuseEstablishment('workspace_identity_mismatch');
+    }
     this.lifecycleDiagnostic('workspace_identity_established');
     return 'established';
   }
@@ -612,7 +615,7 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
       authorization: fresh,
       sidebarParent: undefined,
     });
-    await this.ctx.storage.put(RECORD_KEY, next);
+    if (!this.putUnlessDeleted({ [RECORD_KEY]: next })) return { status: 'denied' };
     logger
       .withFields({ workspaceSessionId: current.workspaceSessionId })
       .info('Workspace Cloud Agent authority renewed');
@@ -635,20 +638,21 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
         ...(child.worktreeId === undefined ? {} : { worktreeId: child.worktreeId }),
         createdAt: Date.now(),
       });
-      if (entry.worktreeId === undefined) {
-        await this.ctx.storage.put(key, entry);
-      } else {
-        await this.ctx.storage.put({
-          [key]: entry,
-          [`${CHILD_WORKTREE_PREFIX}${entry.worktreeId}:${child.cloudAgentSessionId}`]: entry,
-        });
-      }
+      const recorded = this.putUnlessDeleted({
+        [key]: entry,
+        ...(entry.worktreeId === undefined
+          ? {}
+          : {
+              [`${CHILD_WORKTREE_PREFIX}${entry.worktreeId}:${child.cloudAgentSessionId}`]: entry,
+            }),
+      });
+      if (!recorded) throw new Error('Cloud Agent child registry denied');
     }
     return { success: true };
   }
 
   async forgetChild(input: unknown): Promise<{ success: true }> {
-    const childSessionId = childSessionIdSchema.parse(input);
+    const childSessionId = cloudAgentSessionIdSchema.parse(input);
     const key = `${CHILD_PREFIX}${childSessionId}`;
     const keys = [key];
     const entry = childEntrySchema.safeParse(await this.ctx.storage.get(key));
@@ -666,7 +670,7 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
       prefix: CHILD_PREFIX,
       ...(page.cursor === undefined
         ? {}
-        : { startAfter: `${CHILD_PREFIX}workspace_${page.cursor}` }),
+        : { startAfter: `${CHILD_PREFIX}${CONTROL_PLANE_SESSION_PREFIX}${page.cursor}` }),
       limit: page.limit + 1,
     });
     const sessions: WorkspaceChildEntry[] = [];
@@ -686,7 +690,7 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     return {
       sessions: visible,
       ...(entries.size > page.limit && last !== undefined
-        ? { nextCursor: last.cloudAgentSessionId.slice('workspace_'.length) }
+        ? { nextCursor: last.cloudAgentSessionId.slice(CONTROL_PLANE_SESSION_PREFIX.length) }
         : {}),
     };
   }
@@ -816,13 +820,11 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     if (current?.authorization.id !== authorizationId || current.authorization.state !== 'active') {
       return;
     }
-    await this.ctx.storage.put(
-      RECORD_KEY,
-      WorkspaceAuthorityRecordSchema.parse({
-        ...current,
-        authorization: { ...current.authorization, state: 'revoked' },
-      })
-    );
+    const revoked = WorkspaceAuthorityRecordSchema.parse({
+      ...current,
+      authorization: { ...current.authorization, state: 'revoked' },
+    });
+    if (!this.putUnlessDeleted({ [RECORD_KEY]: revoked })) return;
     this.diagnostic('workspace_authority', 'revocation_persisted');
   }
 
@@ -859,7 +861,7 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
       record.ownerId !== ownerId
     ) {
       this.diagnostic('workspace_authority', 'workspace_unestablished');
-      await this.ctx.storage.put(UNADOPTABLE_UNTIL_KEY, Date.now() + UNADOPTABLE_RECHECK_MS);
+      this.putUnlessDeleted({ [UNADOPTABLE_UNTIL_KEY]: Date.now() + UNADOPTABLE_RECHECK_MS });
       return undefined;
     }
     if (await this.isDeleted()) return undefined;
@@ -876,7 +878,7 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
         identity.worktreeId !== record.worktreeId)
     ) {
       this.lifecycleDiagnostic('workspace_identity_mismatch');
-      await this.ctx.storage.put(UNADOPTABLE_UNTIL_KEY, Date.now() + UNADOPTABLE_RECHECK_MS);
+      this.putUnlessDeleted({ [UNADOPTABLE_UNTIL_KEY]: Date.now() + UNADOPTABLE_RECHECK_MS });
       return undefined;
     }
     const entries: Record<string, unknown> = {};
@@ -898,15 +900,9 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
           entry;
       }
     }
-    const keys = Object.keys(entries);
-    for (let index = 0; index < keys.length; index += 127) {
-      const batch = Object.fromEntries(
-        keys.slice(index, index + 127).map(key => [key, entries[key]])
-      );
-      await this.ctx.storage.put(batch);
-    }
-    await this.ctx.storage.put(RECORD_KEY, record);
-    await this.ctx.storage.put(CHILD_WORKTREE_INDEX_READY_KEY, true);
+    entries[RECORD_KEY] = record;
+    entries[CHILD_WORKTREE_INDEX_READY_KEY] = true;
+    if (!this.putUnlessDeleted(entries)) return undefined;
     await this.ctx.storage.delete(UNADOPTABLE_UNTIL_KEY);
     logger
       .withFields({ workspaceSessionId, children: childCount })
@@ -953,6 +949,18 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     } catch {
       // Logging must not change lifecycle decisions.
     }
+  }
+
+  /**
+   * Writes every entry, or none once the workspace is deleted. The check and
+   * the writes are one synchronous step, so a deletion running at the same time
+   * either refuses them or sweeps them.
+   */
+  private putUnlessDeleted(entries: Record<string, unknown>): boolean {
+    const { kv } = this.ctx.storage;
+    if (kv.get(DELETED_KEY) !== undefined) return false;
+    for (const [key, value] of Object.entries(entries)) kv.put(key, value);
+    return true;
   }
 
   private async isDeleted(): Promise<boolean> {

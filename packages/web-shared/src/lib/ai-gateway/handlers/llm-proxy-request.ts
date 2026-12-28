@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest, type NextResponse as NextResponseType } from 'next/server';
+import { parseTraceContext } from '@kilocode/ai-gateway-secure-proxy-contracts';
 import type { z } from 'zod';
 import type {
   GatewayGenerateContentRequest,
@@ -8,6 +9,7 @@ import type {
   OpenRouterChatCompletionRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { generateContentMethod } from '@kilocode/web-shared/lib/ai-gateway/providers/chat-api-paths';
+import { isWellFormedModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import {
   isValidGenerateContentBody,
   normalizeGenerateContentBody,
@@ -40,6 +42,20 @@ export type LlmProxyPath =
   | { kind: 'generate_content'; model: string; stream: boolean };
 
 const API_PREFIX = '/api/v1/';
+
+/** Canonical paths for the fixed gateway proxy API routes. */
+export const LLM_PROXY_API_PATHS = {
+  chat_completions: `${API_PREFIX}chat/completions`,
+  responses: `${API_PREFIX}responses`,
+  messages: `${API_PREFIX}messages`,
+} as const;
+
+type FixedLlmProxyKind = keyof typeof LLM_PROXY_API_PATHS;
+
+const FIXED_LLM_PROXY_PATHS = new Map<string, FixedLlmProxyKind>(
+  Object.entries(LLM_PROXY_API_PATHS).map(([kind, path]) => [path, kind as FixedLlmProxyKind])
+);
+
 // Google's SDKs call `<base URL>/<apiVersion>/models/<model>:generateContent` and default the API
 // version to `v1beta`, so Gemini requests are also served under that prefix.
 const GENERATE_CONTENT_PREFIXES = [API_PREFIX, '/api/v1beta/'];
@@ -60,14 +76,8 @@ const GENERATE_CONTENT_PATH = /^(?:models\/)?(.+):(generateContent|streamGenerat
  * (`?alt=sse`), the only stream format the gateway reads.
  */
 export function parseLlmProxyPath(url: URL): LlmProxyPath | null {
-  switch (url.pathname) {
-    case '/api/v1/chat/completions':
-      return { kind: 'chat_completions' };
-    case '/api/v1/responses':
-      return { kind: 'responses' };
-    case '/api/v1/messages':
-      return { kind: 'messages' };
-  }
+  const fixedKind = FIXED_LLM_PROXY_PATHS.get(url.pathname);
+  if (fixedKind) return { kind: fixedKind };
   const prefix = GENERATE_CONTENT_PREFIXES.find(candidate => url.pathname.startsWith(candidate));
   if (!prefix) return null;
   const match = GENERATE_CONTENT_PATH.exec(url.pathname.slice(prefix.length));
@@ -104,9 +114,14 @@ export function readLlmProxyHeaders(request: NextRequest) {
   return {
     mode: extractHeaderAndLimitLength(request, 'x-kilocode-mode'),
     taskId,
-    // `x-kilo-session` is the fallback session id for clients that send no
-    // `x-kilocode-taskid` (e.g. non-kilocode clients).
-    sessionId: taskId ?? extractHeaderAndLimitLength(request, 'x-kilo-session'),
+    // Fallback session ids for 3rd-party clients that send no `x-kilocode-taskid`
+    // (e.g. Kilo SDKs, Vercel/OpenAI SDKs, Claude Code, omp, pi, opencode).
+    sessionId:
+      taskId ??
+      extractHeaderAndLimitLength(request, 'x-kilo-session') ??
+      extractHeaderAndLimitLength(request, 'x-session-id') ??
+      extractHeaderAndLimitLength(request, 'x-session-affinity') ??
+      extractHeaderAndLimitLength(request, 'x-claude-code-session-id'),
     parentSessionId: extractParentSessionId(request),
     // Per-message id from the kilocode client. Joinable to PostHog
     // `Feedback Submitted.parentMessageID`.
@@ -117,16 +132,17 @@ export function readLlmProxyHeaders(request: NextRequest) {
     // failure paths so a client disconnect can be correlated with the upstream
     // error it causes, and with the platform logs for the same invocation.
     vercelRequestId: extractHeaderAndLimitLength(request, 'x-vercel-id'),
+    traceContext: parseTraceContext(request.headers),
   };
 }
 
 function hasModelId(request: GatewayRequest): request is ValidatedGatewayRequest {
-  return typeof request.body.model === 'string' && request.body.model.trim().length > 0;
+  return typeof request.body.model === 'string' && isWellFormedModelId(request.body.model.trim());
 }
 
-function parseBody(path: LlmProxyPath, bodyText: string): GatewayRequest {
+function normalizeGatewayBody(path: LlmProxyPath, rawBody: unknown): GatewayRequest {
   if (path.kind === 'chat_completions') {
-    const body = JSON.parse(bodyText) as OpenRouterChatCompletionRequest;
+    const body = rawBody as OpenRouterChatCompletionRequest;
     // Inject or merge stream_options.include_usage = true (only when streaming)
     if (body.stream) {
       body.stream_options = { ...(body.stream_options || {}), include_usage: true };
@@ -134,38 +150,42 @@ function parseBody(path: LlmProxyPath, bodyText: string): GatewayRequest {
     return { kind: 'chat_completions', body };
   }
   if (path.kind === 'messages') {
-    return { kind: 'messages', body: JSON.parse(bodyText) as GatewayMessagesRequest };
+    return { kind: 'messages', body: rawBody as GatewayMessagesRequest };
   }
   if (path.kind === 'generate_content') {
-    const body = normalizeGenerateContentBody(
-      JSON.parse(bodyText)
-    ) as GatewayGenerateContentRequest;
+    const body = normalizeGenerateContentBody(rawBody) as GatewayGenerateContentRequest;
     // The path names them; a body that also names them would be ignored upstream.
     return {
       kind: 'generate_content',
       body: { ...body, model: path.model, stream: path.stream },
     };
   }
-  return { kind: 'responses', body: JSON.parse(bodyText) as GatewayResponsesRequest };
+  return { kind: 'responses', body: rawBody as GatewayResponsesRequest };
 }
 
-/** Parses and validates the request body without I/O, so invalid requests fail before any work. */
-export function parseLlmProxyRequest(
-  path: LlmProxyPath,
-  bodyText: string,
+function parseGatewayBody(path: LlmProxyPath, bodyText: string): GatewayRequest {
+  const request = normalizeGatewayBody(path, JSON.parse(bodyText));
+  // Usage accounting parses the response as SSE only when `stream` is exactly true.
+  if (request.body.stream) {
+    request.body.stream = true;
+  }
+  return request;
+}
+
+function parseGatewayBodyValue(path: LlmProxyPath, rawBody: unknown): GatewayRequest {
+  const request = normalizeGatewayBody(path, rawBody);
+  // Usage accounting parses the response as SSE only when `stream` is exactly true.
+  if (request.body.stream) {
+    request.body.stream = true;
+  }
+  return request;
+}
+
+function validateLlmProxyRequest(
+  request: GatewayRequest,
   ipAddress: string | undefined
 ): ParsedLlmProxyRequest {
   const reject = (response: NextResponseType<unknown>) => ({ ok: false, response }) as const;
-  let request: GatewayRequest;
-  try {
-    request = parseBody(path, bodyText);
-    // Usage accounting parses the response as SSE only when `stream` is exactly true.
-    if (request.body.stream) {
-      request.body.stream = true;
-    }
-  } catch (e) {
-    return reject(malformedJsonResponse(e));
-  }
 
   if (request.body.providerOptions !== undefined) {
     return reject(providerOptionsNotSupportedResponse());
@@ -215,4 +235,97 @@ export function parseLlmProxyRequest(
   // Canonicalize once so routing, policy, and the upstream request all see the same id.
   request.body.model = request.body.model.trim();
   return { ok: true, request, requestPrivacy: requestPrivacy.data, ipAddress };
+}
+
+/** Parses and validates the request body without I/O, so invalid requests fail before any work. */
+export function parseLlmProxyRequest(
+  path: LlmProxyPath,
+  bodyText: string,
+  ipAddress: string | undefined
+): ParsedLlmProxyRequest {
+  let request: GatewayRequest;
+  try {
+    request = parseGatewayBody(path, bodyText);
+  } catch (e) {
+    return { ok: false, response: malformedJsonResponse(e) };
+  }
+  return validateLlmProxyRequest(request, ipAddress);
+}
+
+/** Normalizes and validates an already-parsed request body identically to `parseLlmProxyRequest`. */
+export function parseLlmProxyRequestBody(
+  path: LlmProxyPath,
+  rawBody: unknown,
+  ipAddress: string | undefined
+): ParsedLlmProxyRequest {
+  let request: GatewayRequest;
+  try {
+    request = parseGatewayBodyValue(path, rawBody);
+  } catch (e) {
+    return { ok: false, response: malformedJsonResponse(e) };
+  }
+  return validateLlmProxyRequest(request, ipAddress);
+}
+
+const FAILOVER_OVERRIDE_KEYS = [
+  'model',
+  'provider',
+  'thinking',
+  'generationConfig',
+  'reasoning',
+  'reasoning_effort',
+  'output_config',
+  'text',
+  'verbosity',
+] as const;
+
+function cloneOverrideValue(value: unknown): unknown {
+  return typeof value === 'object' && value !== null ? structuredClone(value) : value;
+}
+
+/**
+ * Builds a lazy factory for fresh copies of a validated request as it stands after pre-failover
+ * normalization, model resolution, and provider policy, which only rewrite these top-level fields.
+ * Re-parsing the raw body happens only when a failover attempt actually needs a copy. When the
+ * caller already parsed the body, it is snapshotted eagerly because provider transforms mutate
+ * the live request in place during the first attempt.
+ */
+export function createFailoverRequestCloner(
+  path: LlmProxyPath,
+  bodyText: string,
+  request: ValidatedGatewayRequest
+): () => GatewayRequest;
+export function createFailoverRequestCloner(
+  path: LlmProxyPath,
+  bodyText: undefined,
+  request: ValidatedGatewayRequest,
+  parsedBody: NonNullable<unknown> | null
+): () => GatewayRequest;
+export function createFailoverRequestCloner(
+  path: LlmProxyPath,
+  bodyText: string | undefined,
+  request: ValidatedGatewayRequest,
+  parsedBody?: NonNullable<unknown> | null
+): () => GatewayRequest {
+  const source = request.body as unknown as Record<string, unknown>;
+  const overrides: Record<string, unknown> = {};
+  for (const key of FAILOVER_OVERRIDE_KEYS) {
+    if (Object.hasOwn(source, key)) overrides[key] = cloneOverrideValue(source[key]);
+  }
+  const parsedSnapshot = bodyText === undefined ? structuredClone(parsedBody) : undefined;
+  return () => {
+    const clone =
+      bodyText === undefined
+        ? parseGatewayBodyValue(path, structuredClone(parsedSnapshot))
+        : parseGatewayBody(path, bodyText);
+    const body = clone.body as unknown as Record<string, unknown>;
+    for (const key of FAILOVER_OVERRIDE_KEYS) {
+      if (Object.hasOwn(overrides, key)) {
+        body[key] = cloneOverrideValue(overrides[key]);
+      } else {
+        delete body[key];
+      }
+    }
+    return clone;
+  };
 }

@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { EnvironmentSummary } from '@kilocode/cloud-agent-profile';
+import type { toast as SonnerToast } from 'sonner';
 import {
   getSandboxAllocationRequest,
   type SandboxAllocation,
@@ -27,6 +28,7 @@ jest.mock('sonner', () => ({ toast: { error: jest.fn(), success: jest.fn() } }))
 jest.mock('@/components/auth/UtsSessionProvider', () => ({
   useBrowserViewer: () => ({
     id: 'oauth/github/creator',
+    kiloUserId: 'kilo-user-creator',
     name: 'test-creator',
     email: 'creator@example.com',
   }),
@@ -156,10 +158,20 @@ jest.mock('@/components/ui/dialog', () => ({
   DialogTitle: ({ children }: { children: React.ReactNode }) => createElement('h2', {}, children),
 }));
 jest.mock('@/components/cloud-agent/ProfileSelector', () => ({
-  ProfileSelector: ({ onProfileSelect }: { onProfileSelect: (profileId: string) => void }) =>
+  ProfileSelector: ({
+    currentUserId,
+    onProfileSelect,
+  }: {
+    currentUserId?: string;
+    onProfileSelect: (profileId: string) => void;
+  }) =>
     createElement(
       'button',
-      { type: 'button', onClick: () => onProfileSelect('replacement-profile') },
+      {
+        type: 'button',
+        'data-current-user-id': currentUserId ?? '',
+        onClick: () => onProfileSelect('replacement-profile'),
+      },
       'select-profile'
     ),
 }));
@@ -503,9 +515,11 @@ function expectSubmittedSandboxAllocationToBeOmitted(
 }
 
 let TriggerForm!: typeof TriggerFormComponent;
+let toast!: typeof SonnerToast;
 
 beforeAll(async () => {
   ({ TriggerForm } = await import('./TriggerForm'));
+  ({ toast } = await import('sonner'));
 });
 
 describe('TriggerForm variants', () => {
@@ -707,12 +721,20 @@ describe('TriggerForm variants', () => {
     );
   });
 
+  it('passes the canonical Kilo user id, not the provider id, to profile management', () => {
+    const { container } = render({ mode: 'create', organizationId: 'org-1' });
+
+    const selector = container.querySelector('[data-current-user-id]');
+    expect(selector?.getAttribute('data-current-user-id')).toBe('kilo-user-creator');
+    expect(selector?.getAttribute('data-current-user-id')).not.toBe('oauth/github/creator');
+  });
+
   it('shows saved creator mode as immutable when editing', () => {
     const { container, onSubmit } = render({
       organizationId: 'org-1',
       initialData: {
         ...initialData('high', 'scheduled'),
-        executionUserId: 'oauth/github/creator',
+        executionUserId: 'kilo-user-creator',
       },
     });
     expect(
@@ -753,7 +775,7 @@ describe('TriggerForm variants', () => {
       organizationId: 'org-1',
       initialData: {
         ...initialData('high', 'scheduled'),
-        executionUserId: 'oauth/github/creator',
+        executionUserId: 'kilo-user-creator',
       },
     });
 
@@ -1637,5 +1659,42 @@ describe('TriggerForm save and invoke', () => {
     act(() => root?.unmount());
     const create = render({ mode: 'create', initialData: initialData('high', 'scheduled') });
     expect(create.container.textContent).not.toContain('Save and invoke now');
+  });
+
+  it('flushes a pending body schema edit and submits the latest valid schema', () => {
+    const updatedSchema = {
+      type: 'object',
+      properties: { name: { type: 'string' } },
+      required: ['name'],
+      additionalProperties: false,
+    };
+    const mounted = render({
+      initialData: { ...initialData('high', 'webhook'), bodySchema: { type: 'object' } },
+    });
+    const bodySchema = mounted.container.querySelector('#bodySchema');
+    if (bodySchema?.tagName !== 'TEXTAREA') throw new Error('body schema field missing');
+
+    changeValue(bodySchema as HTMLTextAreaElement, JSON.stringify(updatedSchema));
+    submit(mounted.container);
+
+    expect(mounted.onSubmit).toHaveBeenCalledTimes(1);
+    expect(mounted.onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ bodySchema: updatedSchema })
+    );
+  });
+
+  it('blocks submission when a pending body schema edit is invalid', () => {
+    jest.mocked(toast.error).mockClear();
+    const mounted = render({
+      initialData: { ...initialData('high', 'webhook'), bodySchema: { type: 'object' } },
+    });
+    const bodySchema = mounted.container.querySelector('#bodySchema');
+    if (bodySchema?.tagName !== 'TEXTAREA') throw new Error('body schema field missing');
+
+    changeValue(bodySchema as HTMLTextAreaElement, '{ invalid');
+    submit(mounted.container);
+
+    expect(mounted.onSubmit).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith('Please fix form errors before submitting');
   });
 });

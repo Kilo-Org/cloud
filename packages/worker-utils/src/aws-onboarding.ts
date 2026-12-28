@@ -1,9 +1,11 @@
 import { z } from 'zod';
+import { buildAwsEc2PutSecretAad } from '@kilocode/encryption/gcp-kms';
 import {
   AWS_BYOC_ENVELOPE_KEY_ID,
   awsBucketSchema,
   awsExternalIdSchema,
   awsRoleArnSchema,
+  awsTemplateVersionSchema,
 } from './aws-byoc';
 import {
   AWS_EC2_BYOC_ENVELOPE_SCHEME,
@@ -11,7 +13,9 @@ import {
   awsEc2TemplateVersionSchema,
 } from './aws-ec2';
 
-const accountId = z.string().regex(/^\d{12}$/);
+export const awsSetupAccountIdSchema = z.string().regex(/^\d{12}$/);
+export const awsSetupStackNameSchema = z.string().regex(/^kilo-[a-f0-9]{32}$/);
+export const awsSetupTemplateVersionSchema = awsTemplateVersionSchema;
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const key = z
   .string()
@@ -24,11 +28,21 @@ const template = z
   .object({ bucket: awsBucketSchema, key, sha256: digest })
   .strict()
   .refine(value => value.key.includes(value.sha256) && value.key.endsWith('.json'));
+const awsSetupOwnerVariants = {
+  organization: { organizationId: z.uuid(), userId: z.never().optional() },
+  user: { organizationId: z.never().optional(), userId: z.string().min(1) },
+};
 export const awsSetupOwnerSchema = z.union([
-  z.object({ organizationId: z.uuid(), userId: z.never().optional() }).strict(),
-  z.object({ userId: z.string().min(1), organizationId: z.never().optional() }).strict(),
+  z.object(awsSetupOwnerVariants.organization).strict(),
+  z.object(awsSetupOwnerVariants.user).strict(),
 ]);
 export type AwsSetupOwner = z.infer<typeof awsSetupOwnerSchema>;
+export function withAwsSetupOwner<T extends z.ZodRawShape>(shape: T) {
+  return z.union([
+    z.object({ ...shape, ...awsSetupOwnerVariants.organization }),
+    z.object({ ...shape, ...awsSetupOwnerVariants.user }),
+  ]);
+}
 export const awsSetupBindingSchema = z
   .object({
     owner: awsSetupOwnerSchema,
@@ -40,8 +54,8 @@ export type AwsSetupBinding = z.infer<typeof awsSetupBindingSchema>;
 
 const setupIntentFields = {
   format: z.literal(1),
-  accountId,
-  stackName: z.string().regex(/^kilo-[a-f0-9]{32}$/),
+  accountId: awsSetupAccountIdSchema,
+  stackName: awsSetupStackNameSchema,
   externalId: awsExternalIdSchema,
   kiloRoleArn: awsRoleArnSchema,
 };
@@ -55,7 +69,7 @@ export const awsEc2ByocReleaseSchema = z
     proxyRelease: z.string().min(1).max(2048).optional(),
     template,
     customerAccounts: z
-      .array(accountId)
+      .array(awsSetupAccountIdSchema)
       .min(1)
       .max(500)
       .refine(value => new Set(value).size === value.length)
@@ -78,7 +92,7 @@ export const awsEc2SetupIntentSchema = z
   .strict();
 export type AwsEc2SetupIntent = z.infer<typeof awsEc2SetupIntentSchema>;
 
-function ownerKey(owner: AwsSetupOwner): string {
+export function awsSetupOwnerKey(owner: AwsSetupOwner): string {
   return owner.organizationId ?? `user:${owner.userId}`;
 }
 
@@ -87,15 +101,35 @@ export function awsEc2SetupEnvelope(binding: AwsSetupBinding) {
   const value = awsSetupBindingSchema.parse(binding);
   return {
     scheme: 'byoc-aws-ec2-setup-rsa-aes-256-gcm',
-    aad: `byoc-aws-ec2-setup:v1:${ownerKey(value.owner)}:${value.credentialId}:${value.generation}`,
+    aad: `byoc-aws-ec2-setup:v1:${awsSetupOwnerKey(value.owner)}:${value.credentialId}:${value.generation}`,
     keyId: AWS_BYOC_ENVELOPE_KEY_ID,
   };
+}
+
+/**
+ * The parameter segment of a `put_secret` AAD for a secret with no SSM parameter yet. The Worker
+ * names a new parameter only after it opens the value; a real name always starts with `/kilo/`.
+ */
+export const AWS_EC2_PUT_SECRET_NEW_PARAMETER = 'new';
+
+/**
+ * The AAD of one `put_secret` value, from the request's own owner and previous reference. Web
+ * seals under it and the Worker opens under it, so a value cannot move to another owner or secret.
+ */
+export function awsEc2PutSecretAad(
+  owner: AwsSetupOwner,
+  previous: { parameter: string } | undefined
+): string {
+  return buildAwsEc2PutSecretAad(
+    awsSetupOwnerKey(awsSetupOwnerSchema.parse(owner)),
+    previous?.parameter ?? AWS_EC2_PUT_SECRET_NEW_PARAMETER
+  );
 }
 
 export function awsEc2ConfigurationEnvelope(owner: AwsSetupOwner, credentialId: string) {
   return {
     scheme: AWS_EC2_BYOC_ENVELOPE_SCHEME,
-    aad: `byoc-aws-ec2-configuration:v1:${ownerKey(awsSetupOwnerSchema.parse(owner))}:${z.uuid().parse(credentialId)}`,
+    aad: `byoc-aws-ec2-configuration:v1:${awsSetupOwnerKey(awsSetupOwnerSchema.parse(owner))}:${z.uuid().parse(credentialId)}`,
     keyId: AWS_BYOC_ENVELOPE_KEY_ID,
   };
 }

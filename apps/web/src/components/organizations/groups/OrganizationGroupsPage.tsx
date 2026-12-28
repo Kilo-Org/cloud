@@ -1,6 +1,9 @@
 'use client';
 
-import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
+import type {
+  OrganizationRole,
+  OrganizationPlan,
+} from '@kilocode/web-shared/lib/organizations/organization-types';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Monitor, Plus, ShieldCheck, Trash2, UsersRound } from 'lucide-react';
 import { createElement, type ElementType, type ReactNode } from 'react';
@@ -11,6 +14,7 @@ import {
 } from '@/components/organizations/groups/drawer/OrganizationGroupsDrawerStack';
 import { modelAccessPolicyClientDefinition as modelAccessDefinition } from './policies/model-access/model-access.definition.client';
 import {
+  NAMED_POLICY_KINDS,
   namedPolicyKindLabels,
   type NamedPolicyKind,
 } from '@/components/organizations/groups/policies/permission-policy/named-policy-ui';
@@ -33,7 +37,11 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useTRPC } from '@/lib/trpc/utils';
-import { canManageOrganization } from '@kilocode/app-shared/organizations';
+import {
+  canManageOrganization,
+  isOrganizationGroupsEnabled,
+} from '@kilocode/app-shared/organizations';
+import { useEffectiveOrganizationRole } from '../OrganizationContextWrapper';
 import { findOrganizationGroupPolicy } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies';
 
 const namedPolicyKindIcons = {
@@ -130,29 +138,37 @@ function DefaultPolicyRow({
 function GroupsPageContent({
   organizationId,
   role,
+  plan,
 }: {
   organizationId: string;
   role: OrganizationRole;
+  plan?: OrganizationPlan;
 }) {
+  const { userRole: currentRole } = useEffectiveOrganizationRole(role);
   const trpc = useTRPC();
   const drawer = useOrganizationGroupsDrawerStack();
   const queryClient = useQueryClient();
-  const canManage = canManageOrganization(role);
-  const canViewSettings = canManageOrganization(role) || role === 'billing_manager';
+  const canManage = canManageOrganization(currentRole);
+  const canViewSettings = canManageOrganization(currentRole) || currentRole === 'billing_manager';
   const groupsQuery = useQuery(trpc.organizations.groups.list.queryOptions({ organizationId }));
   const settingsQuery = useQuery({
     ...trpc.organizations.groups.getPolicySettings.queryOptions({ organizationId }),
     enabled: canViewSettings,
   });
-  const organizationQuery = useOrganizationWithMembers(organizationId);
-  const isEnterprise = organizationQuery.data?.plan === 'enterprise';
+  const organizationQuery = useOrganizationWithMembers(organizationId, {
+    enabled: plan === undefined,
+  });
+  const isEnterprise = isOrganizationGroupsEnabled(plan ?? organizationQuery.data?.plan);
   const namedPolicies = useQuery({
     ...trpc.organizations.groups.adminPermissionPolicy.list.queryOptions({ organizationId }),
     enabled: canViewSettings && isEnterprise,
   });
   const showNamedPolicies = canViewSettings && isEnterprise && namedPolicies.data?.managed === true;
   async function invalidate() {
-    await queryClient.invalidateQueries({ queryKey: trpc.organizations.groups.pathKey() });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: trpc.organizations.groups.pathKey() }),
+      queryClient.invalidateQueries({ queryKey: trpc.models.selectorList.pathKey() }),
+    ]);
   }
 
   const deleteMutation = useMutation(
@@ -231,11 +247,13 @@ function GroupsPageContent({
             <DefaultPolicyRow
               Icon={modelAccessDefinition.Icon}
               label={modelAccessDefinition.label}
-              summary={defaultModelPolicy && modelAccessDefinition.summarize(defaultModelPolicy)}
+              summary={
+                defaultModelPolicy && modelAccessDefinition.summarize(defaultModelPolicy, 'default')
+              }
               onSelect={openDefaults}
             />
             {showNamedPolicies &&
-              (['agent_permissions', 'client_configuration'] as const).map(kind => (
+              NAMED_POLICY_KINDS.map(kind => (
                 <DefaultPolicyRow
                   key={kind}
                   Icon={namedPolicyKindIcons[kind]}
@@ -346,7 +364,7 @@ function GroupsPageContent({
                             <PolicyBadge
                               Icon={modelAccessDefinition.Icon}
                               tooltip={`${modelAccessDefinition.label} policy`}
-                              text={modelAccessDefinition.summarize(modelPolicy)}
+                              text={modelAccessDefinition.summarize(modelPolicy, 'group')}
                               onSelect={canManage ? openGroup : undefined}
                             />
                           )}
@@ -549,7 +567,11 @@ function SectionHeader({
   );
 }
 
-export function OrganizationGroupsPage(props: { organizationId: string; role: OrganizationRole }) {
+export function OrganizationGroupsPage(props: {
+  organizationId: string;
+  role: OrganizationRole;
+  plan?: OrganizationPlan;
+}) {
   return (
     <OrganizationGroupsDrawerStackProvider organizationId={props.organizationId}>
       <GroupsPageContent {...props} />

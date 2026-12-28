@@ -65,5 +65,8 @@ export async function handleEmbeddingModelsRequest(request: Request): Promise<Ne
   }
   const cacheScope: CatalogCacheScope =
     auth?.user || hasNonAnonymousAuthorization(request.headers) ? 'perCaller' : 'shared';
-  return catalogJsonResponse(request, catalog, { cacheScope });
+  return catalogJsonResponse(request, catalog, {
+    cacheScope,
+    cacheRoute: 'embedding-models',
+  });
 }

@@ -3,6 +3,7 @@ import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import {
   agent_briefing_snapshots,
   agent_briefing_preferences,
+  agent_briefing_context_preferences,
   cli_sessions_v2,
   organization_memberships,
 } from '@kilocode/db/schema';
@@ -10,10 +11,12 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { buildBriefingSnapshot } from './evidence';
 import {
+  briefingContextSettings,
   emptySummary,
   getBriefingPreferences,
   getBriefingReport,
   listBriefings,
+  requireBriefingContext,
   saveBriefingPreferences,
 } from './store';
 
@@ -215,4 +218,134 @@ it('excludes quiet snapshots before limiting current reports while retaining qui
     quiet.id,
     row.id,
   ]);
+});
+it('reads context settings by primary key and reuses preloaded contexts', async () => {
+  const { user, org } = await fixture(true);
+  if (!org) throw new Error('Missing organization fixture');
+  await db.insert(agent_briefing_context_preferences).values([
+    {
+      kilo_user_id: user.id,
+      context_key: 'personal',
+      enabled: false,
+      model: 'personal-model',
+    },
+    {
+      kilo_user_id: user.id,
+      context_key: org.id,
+      organization_id: org.id,
+      enabled: true,
+      model: 'organization-model',
+    },
+  ]);
+  const select = jest.spyOn(db, 'select');
+  try {
+    const settings = await briefingContextSettings(user.id, org.id);
+    expect(select).toHaveBeenCalledTimes(2);
+    expect(settings).toEqual(
+      expect.objectContaining({
+        context: { id: org.id, organizationId: org.id, name: org.name },
+        enabled: true,
+        model: 'organization-model',
+      })
+    );
+    select.mockClear();
+    const contexts = [
+      { id: 'personal', organizationId: null, name: 'Personal' },
+      { id: org.id, organizationId: org.id, name: org.name },
+    ];
+    const reused = await briefingContextSettings(user.id, org.id, { contexts });
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(reused).toEqual(
+      expect.objectContaining({
+        context: contexts[1],
+        enabled: true,
+        model: 'organization-model',
+      })
+    );
+    select.mockClear();
+    await expect(requireBriefingContext(user.id, org.id, { contexts })).resolves.toEqual(
+      contexts[1]
+    );
+    expect(select).not.toHaveBeenCalled();
+  } finally {
+    select.mockRestore();
+  }
+});
+
+it('normalizes uppercase organization IDs in tenant-scoped reads and context settings', async () => {
+  const { user, org, row } = await fixture(true);
+  if (!org) throw new Error('Missing organization fixture');
+  const upper = org.id.toUpperCase();
+  await db.insert(agent_briefing_context_preferences).values({
+    kilo_user_id: user.id,
+    context_key: org.id,
+    organization_id: org.id,
+    enabled: true,
+    model: 'organization-model',
+  });
+  const preferences = await getBriefingPreferences(user.id, 'UTC', 'en', {
+    kind: 'organization',
+    organizationId: upper,
+  });
+  expect(preferences.contexts).toEqual([
+    expect.objectContaining({
+      context: { id: org.id, organizationId: org.id, name: org.name },
+      enabled: true,
+      model: 'organization-model',
+    }),
+  ]);
+  await expect(briefingContextSettings(user.id, upper)).resolves.toMatchObject({
+    context: { id: org.id, organizationId: org.id },
+    enabled: true,
+    model: 'organization-model',
+  });
+  await expect(requireBriefingContext(user.id, upper)).resolves.toMatchObject({ id: org.id });
+  const listed = await listBriefings(user.id, { organizationId: upper });
+  expect(listed.reports.map(report => report.id)).toEqual([row.id]);
+});
+it('dispatches preference queries concurrently and indexes context settings by key', async () => {
+  const { user, org } = await fixture(true);
+  if (!org) throw new Error('Missing organization fixture');
+  await db.insert(agent_briefing_preferences).values({
+    kilo_user_id: user.id,
+    timezone: 'Europe/Berlin',
+    language: 'de',
+    next_run_at: new Date().toISOString(),
+  });
+  await db.insert(agent_briefing_context_preferences).values([
+    {
+      kilo_user_id: user.id,
+      context_key: 'personal',
+      enabled: true,
+      model: 'personal-model',
+    },
+    {
+      kilo_user_id: user.id,
+      context_key: org.id,
+      organization_id: org.id,
+      enabled: true,
+      model: 'organization-model',
+    },
+  ]);
+  const select = jest.spyOn(db, 'select');
+  try {
+    const pending = getBriefingPreferences(user.id, 'UTC', 'en', {
+      kind: 'organization',
+      organizationId: org.id,
+    });
+    const dispatched = select.mock.calls.length;
+    const preferences = await pending;
+    expect(dispatched).toBe(3);
+    expect(preferences.timezone).toBe('Europe/Berlin');
+    expect(preferences.language).toBe('de');
+    expect(preferences.contexts).toEqual([
+      expect.objectContaining({
+        context: { id: org.id, organizationId: org.id, name: org.name },
+        enabled: true,
+        model: 'organization-model',
+      }),
+    ]);
+  } finally {
+    select.mockRestore();
+  }
 });

@@ -1,15 +1,18 @@
 import 'server-only';
 import type { User } from '@kilocode/db/schema';
-import { cli_sessions_v2, organization_memberships, organizations } from '@kilocode/db/schema';
 import {
-  activeOrganizationJoinCondition,
-  organizationMembershipJoinCondition,
-} from '@kilocode/worker-utils/organization-membership';
-import { cloudAgentWorktreeIdSchema, WORKSPACE_DELETING } from '@kilocode/session-ingest-contracts';
+  cloudAgentSessionIdSchema,
+  cloudAgentWorktreeIdSchema,
+  CREATION_IN_PROGRESS_MESSAGE,
+  OPERATION_KEY_REUSE_MISMATCH_MESSAGE,
+  WORKSPACE_DELETING,
+  WORKTREE_CHAT_CREATION_FAILED_MESSAGE,
+  WORKTREE_CHAT_REGISTRATION_FAILED_MESSAGE,
+  WORKTREE_SOURCE_NOT_ELIGIBLE_MESSAGE,
+} from '@kilocode/session-ingest-contracts';
 import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
 import type { TRPC_ERROR_CODE_KEY } from '@trpc/server/rpc';
-import { and, eq, isNotNull, isNull } from 'drizzle-orm';
 import * as z from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
@@ -20,8 +23,8 @@ import { createCloudAgentNextClient, type CreateWorktreeChatOutput } from './clo
 import { readCloudAgentErrorCode } from './cloud-agent-error';
 import { mintWorkspaceBrowserAdmission } from './workspace-browser-admission';
 import {
-  findManifestWorkspaceForCloudAgentSession,
-  findManifestWorkspaceForSession,
+  findWorkspaceSessionPlacement,
+  type WorkspaceSessionPlacement,
 } from '@/lib/cloud-agent/worktree-session-manifest';
 
 /** The current browser session a UTS-scoped create mints its exact admission from. */
@@ -68,12 +71,12 @@ const WORKTREE_TRPC_CODES = new Set<TRPC_ERROR_CODE_KEY>([
 ]);
 
 const safeWorktreeErrorMessages = new Set([
-  'creation_in_progress',
+  CREATION_IN_PROGRESS_MESSAGE,
   WORKSPACE_DELETING,
-  'operation_key_reuse_mismatch',
-  'worktree_source_not_eligible',
-  'worktree_chat_creation_failed',
-  'worktree_chat_registration_failed',
+  OPERATION_KEY_REUSE_MISMATCH_MESSAGE,
+  WORKTREE_SOURCE_NOT_ELIGIBLE_MESSAGE,
+  WORKTREE_CHAT_CREATION_FAILED_MESSAGE,
+  WORKTREE_CHAT_REGISTRATION_FAILED_MESSAGE,
 ]);
 
 function rejectsProposedSessionId(error: unknown): boolean {
@@ -118,76 +121,23 @@ export async function createWorktreeChat({
     });
   }
 
-  const organizationCondition = organizationId
-    ? and(
-        eq(cli_sessions_v2.organization_id, organizationId),
-        isNotNull(organization_memberships.id),
-        isNotNull(organizations.id)
-      )
-    : isNull(cli_sessions_v2.organization_id);
-
-  // The workspace manifest names the source chat and its workspace without the retired row. A
-  // chat that is not in any manifest of this scope falls back to the legacy row below.
+  // The shared resolver names the source chat and its workspace from the manifest first and
+  // falls back to a live legacy row under the same owner, tenant, and organization-access rules.
   const scope = { userId: user.id, organizationId: organizationId ?? null };
-  let source:
-    | { kiloSessionId: string; cloudAgentSessionId: string | null; worktreeId: string | null }
-    | undefined;
-
+  let placement: WorkspaceSessionPlacement | null = null;
   if (sourceKiloSessionId !== undefined) {
-    const placement = await findManifestWorkspaceForSession(db, scope, sourceKiloSessionId);
-    if (placement !== null) {
-      source = {
-        kiloSessionId: sourceKiloSessionId,
-        cloudAgentSessionId: placement.cloudAgentSessionId,
-        worktreeId: placement.worktreeId,
-      };
-    }
+    placement = await findWorkspaceSessionPlacement(db, scope, { sessionId: sourceKiloSessionId });
   } else if (cloudAgentSessionId !== undefined) {
-    const placement = await findManifestWorkspaceForCloudAgentSession(
-      db,
-      scope,
-      cloudAgentSessionId
-    );
-    if (placement !== null) {
-      source = {
-        kiloSessionId: placement.sessionId,
-        cloudAgentSessionId,
-        worktreeId: placement.worktreeId,
-      };
-    }
+    placement = await findWorkspaceSessionPlacement(db, scope, { cloudAgentSessionId });
   }
-
-  if (source === undefined) {
-    const [row] = await db
-      .select({
-        kiloSessionId: cli_sessions_v2.session_id,
-        cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
-        worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
-      })
-      .from(cli_sessions_v2)
-      .leftJoin(
-        organization_memberships,
-        organizationMembershipJoinCondition({
-          kiloUserId: user.id,
-          organizationIdColumn: cli_sessions_v2.organization_id,
-        })
-      )
-      .leftJoin(organizations, activeOrganizationJoinCondition(cli_sessions_v2.organization_id))
-      .where(
-        and(
-          sourceKiloSessionId === undefined
-            ? undefined
-            : eq(cli_sessions_v2.session_id, sourceKiloSessionId),
-          cloudAgentSessionId === undefined
-            ? undefined
-            : eq(cli_sessions_v2.cloud_agent_session_id, cloudAgentSessionId),
-          eq(cli_sessions_v2.kilo_user_id, user.id),
-          organizationCondition
-        )
-      )
-      .limit(1);
-    source = row;
-  }
+  const source =
+    placement === null
+      ? undefined
+      : {
+          kiloSessionId: placement.sessionId,
+          cloudAgentSessionId: placement.cloudAgentSessionId,
+          worktreeId: placement.worktreeId,
+        };
 
   if (!source) {
     throw new TRPCError({
@@ -196,9 +146,10 @@ export async function createWorktreeChat({
     });
   }
 
+  const sourceCloudAgentSessionId = source.cloudAgentSessionId;
   if (
-    !source.cloudAgentSessionId?.startsWith('workspace_') ||
-    !z.uuid().safeParse(source.cloudAgentSessionId.slice('workspace_'.length)).success ||
+    sourceCloudAgentSessionId === null ||
+    !cloudAgentSessionIdSchema.safeParse(sourceCloudAgentSessionId).success ||
     !cloudAgentWorktreeIdSchema.safeParse(source.worktreeId).success
   ) {
     throw new TRPCError({
@@ -245,7 +196,7 @@ export async function createWorktreeChat({
     );
     const input = {
       sourceKiloSessionId: source.kiloSessionId,
-      sourceCloudAgentSessionId: source.cloudAgentSessionId,
+      sourceCloudAgentSessionId,
       operationKey,
       ...(organizationId ? { kilocodeOrganizationId: organizationId } : {}),
       clientProvenance: 'browser' as const,

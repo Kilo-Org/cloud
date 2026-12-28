@@ -77,6 +77,11 @@ describe('allowlisted support read call sites', () => {
     await expect(usageAnalytics.resolveOrgUsers(labels)).resolves.toMatchObject({
       users: [{ id: owner.id }],
     });
+    await expect(
+      usageAnalytics.resolveOrgUsers({ organizationIds: [organization.id] })
+    ).resolves.toMatchObject({
+      users: [{ id: owner.id }],
+    });
 
     await expect(
       usageAnalytics.getScopeOrganizations({ organizationId: organization.id })
@@ -86,6 +91,9 @@ describe('allowlisted support read call sites', () => {
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(
       usageAnalytics.resolveOrgUsers({ ...labels, organizationIds: [organization.id, other.id] })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(
+      usageAnalytics.resolveOrgUsers({ organizationIds: [organization.id, other.id] })
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     await expect(
       usageAnalytics.getSummary({
@@ -107,6 +115,7 @@ describe('allowlisted support read call sites', () => {
       () => usageAnalytics.getTable({ ...input, groupBy: ['user'] }),
       () => usageAnalytics.getBenchmarkCharges(input),
       () => usageAnalytics.resolveOrgUsers(labels),
+      () => usageAnalytics.resolveOrgUsers({ organizationIds: [organization.id] }),
     ]) {
       await expect(read()).rejects.toMatchObject({ code: 'FORBIDDEN' });
     }

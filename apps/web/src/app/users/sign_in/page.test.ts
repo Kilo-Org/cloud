@@ -38,7 +38,6 @@ beforeEach(() => {
   mockRedirect.mockClear();
   jest.replaceProperty(process, 'env', {
     ...process.env,
-    UTS_BROWSER_SESSIONS: 'on',
     VERCEL: undefined,
     VERCEL_ENV: undefined,
     VERCEL_TARGET_ENV: undefined,
@@ -77,8 +76,19 @@ describe('SignInPage', () => {
       await SignInPage({ searchParams: Promise.resolve({ error: 'access_denied' }) })
     );
     expect(html).toContain('The sign-in did not finish.');
+    expect(html).toContain('Access Denied');
     expect(html).toContain('Start the sign-in again');
     expect(html).toContain(`href="${START_PATH}"`);
+  });
+
+  it('shows specific guidance for a standard OAuth callback error', async () => {
+    const html = renderToStaticMarkup(
+      await SignInPage({ searchParams: Promise.resolve({ error: 'OAuthCallback' }) })
+    );
+    expect(html).toContain('Sign-In Could Not Be Completed');
+    expect(html).toContain('We could not complete sign-in with your provider.');
+    expect(html).toContain('Try again');
+    expect(html).not.toContain('Oops! Something went wrong trying to log in.');
   });
 
   it('offers Try again for a retryable UTS error', async () => {
@@ -95,6 +105,7 @@ describe('SignInPage', () => {
     const html = renderToStaticMarkup(
       await SignInPage({ searchParams: Promise.resolve({ error: 'Configuration' }) })
     );
+    expect(html).toContain('Sign-In Unavailable');
     expect(html).toContain('cannot continue');
     expect(html).toContain('different');
     expect(html).toContain('organization admin');

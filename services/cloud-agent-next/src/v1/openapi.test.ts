@@ -1,13 +1,30 @@
+import { ENVIRONMENT_LIMITS } from '@kilocode/cloud-agent-profile';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
+import { z } from 'zod';
+import { environmentBuildAcceptedSchema } from '../../../../packages/sandbox-sdk/src/environment-build-status';
 import { registerV1Routes } from './routes.js';
 import { invalidateV1OpenApiCache, v1OpenApiDocument, v1OpenApiJson } from './openapi.js';
+import {
+  factoryQuestionAcceptedSchema,
+  rejectInteractionResponseSchema,
+  replyInteractionResponseSchema,
+  sendMessageResponseSchema,
+  turnSchema,
+} from './schemas.js';
+import {
+  CLOUD_AGENT_MESSAGE_RESULT_STATUSES,
+  CloudAgentMessageResultStatusSchema,
+} from '@kilocode/session-ingest-contracts';
 import type { HonoContext } from '../hono-context.js';
 import type { Env } from '../types.js';
 
 const env = (values: Record<string, string | undefined>): Env => values as unknown as Env;
 
 type OperationDocument = {
+  parameters?: Array<{ in: string; name: string; description?: string }>;
+  security?: Array<Record<string, string[]>>;
+  requestBody?: { content?: Record<string, { schema?: Record<string, unknown> }> };
   responses: Record<string, { content?: Record<string, { schema?: Record<string, unknown> }> }>;
 };
 
@@ -59,6 +76,98 @@ describe('the cached /v1 OpenAPI document', () => {
     const accepted = responseSchema(document, '/v1/sandboxes/{id}', 'delete', '202');
     expect(accepted).toBeDefined();
     expect(responseSchema(document, '/v1/sandboxes/{id}/start', 'post', '202')).toBe(accepted);
+  });
+
+  it('publishes the canonical strict accepted schema in the /v1 OpenAPI document', () => {
+    const document = v1OpenApiDocument() as unknown as OpenApiDocument;
+    const schema = responseSchema(document, '/v1/environments/{id}/builds', 'post', '202');
+    expect(schema).toEqual(
+      z.toJSONSchema(environmentBuildAcceptedSchema, {
+        io: 'input',
+        unrepresentable: 'any',
+      })
+    );
+    expect(schema).toMatchObject({ additionalProperties: false });
+  });
+
+  it('derives chat response schemas from their canonical contracts', () => {
+    const document = v1OpenApiDocument() as unknown as OpenApiDocument;
+    const canonical = (schema: z.ZodType) =>
+      z.toJSONSchema(schema, { io: 'input', unrepresentable: 'any' });
+
+    expect(responseSchema(document, '/v1/chats/{id}/messages', 'post', '200')).toEqual(
+      canonical(sendMessageResponseSchema)
+    );
+    expect(
+      responseSchema(document, '/v1/chats/{id}/interactions/{iid}/reply', 'post', '200')
+    ).toEqual(canonical(replyInteractionResponseSchema));
+    expect(
+      responseSchema(document, '/v1/chats/{id}/interactions/{iid}/reject', 'post', '200')
+    ).toEqual(canonical(rejectInteractionResponseSchema));
+    for (const action of ['reply', 'reject']) {
+      expect(
+        responseSchema(document, `/v1/chats/{id}/interactions/{iid}/${action}`, 'post', '202')
+      ).toEqual(canonical(factoryQuestionAcceptedSchema));
+    }
+  });
+
+  it('reuses the canonical message result status schema for turns', () => {
+    expect(turnSchema.shape.status).toBe(CloudAgentMessageResultStatusSchema);
+  });
+
+  it('validates turn statuses against the canonical message result contract', () => {
+    for (const status of CLOUD_AGENT_MESSAGE_RESULT_STATUSES) {
+      expect(
+        turnSchema.safeParse({
+          messageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMn',
+          status,
+          createdAt: 1,
+          terminalAt: null,
+          failure: null,
+          assistant: null,
+          chatTotalCostMicrodollars: null,
+          pendingInteractionsCount: 0,
+        }).success
+      ).toBe(true);
+    }
+    expect(
+      turnSchema.safeParse({
+        messageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMn',
+        status: 'canceled',
+        createdAt: 1,
+        terminalAt: null,
+        failure: null,
+        assistant: null,
+        chatTotalCostMicrodollars: null,
+        pendingInteractionsCount: 0,
+      }).success
+    ).toBe(false);
+  });
+
+  it('documents Factory preflight authentication without a mutation idempotency key', () => {
+    const document = v1OpenApiDocument() as unknown as OpenApiDocument;
+    const preflight = document.paths['/v1/sandboxes/preflight']?.post;
+    expect(preflight?.security).toContainEqual({ utsFactoryWorkflowToken: [] });
+    expect(preflight?.parameters).toContainEqual(
+      expect.objectContaining({ in: 'header', name: 'X-Kilocode-OrganizationId' })
+    );
+    expect(preflight?.parameters).not.toContainEqual(
+      expect.objectContaining({ in: 'header', name: 'Idempotency-Key' })
+    );
+    expect(document.paths['/v1/sandboxes']?.post?.parameters).toContainEqual(
+      expect.objectContaining({
+        in: 'header',
+        name: 'Idempotency-Key',
+        description: expect.stringContaining('Required for Factory workflow tokens'),
+      })
+    );
+  });
+
+  it('publishes the environment repository limit on the sandbox create request', () => {
+    const document = v1OpenApiDocument() as unknown as OpenApiDocument;
+    const schema = document.paths['/v1/sandboxes']?.post?.requestBody?.content?.['application/json']
+      ?.schema as { properties?: { repositories?: { maxItems?: number } } } | undefined;
+    expect(schema?.properties?.repositories?.maxItems).toBe(ENVIRONMENT_LIMITS.MAX_REPOSITORIES);
   });
 
   it('freezes the cached document so callers cannot mutate shared state', () => {

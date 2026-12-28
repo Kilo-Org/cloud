@@ -68,7 +68,7 @@ async function call(request: Request, deps: OAuthDeps) {
 function recordingStore(
   claim: (input: ClaimInput) => ClaimResult,
   settle: SettleOutcome = 'attested',
-  reserve: () => Promise<boolean> = async () => true
+  reserve: (clientIp?: string | null) => Promise<boolean> = async () => true
 ) {
   const claims: ClaimInput[] = [];
   const settles: SettleInput[] = [];
@@ -78,13 +78,16 @@ function recordingStore(
       claims.push(input);
       return claim(input);
     },
+    async claimPlayAttestation(input, clientIp) {
+      claims.push(input);
+      const result = claim(input);
+      if (result.outcome !== 'claimed') return result;
+      reservations.push(result.accountId);
+      return (await reserve(clientIp)) ? result : { outcome: 'budget_exhausted' };
+    },
     async settle(input) {
       settles.push(input);
       return input.result.kind === 'released' ? 'released' : settle;
-    },
-    async reservePlayDecode(accountId) {
-      reservations.push(accountId);
-      return await reserve();
     },
     async exempt() {
       throw new Error('unexpected exempt');
@@ -191,13 +194,13 @@ describe('authorization endpoint', () => {
     const response = await call(
       authorize,
       oauthDeps(fakeGrants().access, {
-        attestation: { kind: 'refused', problems: ['ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY'] },
+        attestation: { kind: 'refused', problems: ['PLAY_INTEGRITY_GCP'] },
       })
     );
     expect(response.status).toBe(302);
     const location = new URL(response.headers.get('Location') ?? '');
     expect(location.searchParams.get('error')).toBe('unauthorized_client');
-    expect(location.searchParams.get('error_description')).not.toContain('ATTEST_PLAY_INTEGRITY');
+    expect(location.searchParams.get('error_description')).not.toContain('PLAY_INTEGRITY');
   });
 
   it('hands kilo-mobile to the sign-in where attestation is verified', async () => {
@@ -495,7 +498,7 @@ describe('token endpoint: kilo-mobile code exchange', () => {
     expect(reservedAtDecode).toEqual([[ACCOUNT_ID]]);
   });
 
-  it('B3-29: answers slow_down until Pacific midnight on a spent budget and releases the claim', async () => {
+  it('B3-29: answers slow_down until Pacific midnight on a spent budget without releasing the claim', async () => {
     let decodes = 0;
     const store = recordingStore(claimed, 'attested', async () => false);
     const { attestation, gate } = await service(store.access, async () => {
@@ -517,12 +520,12 @@ describe('token endpoint: kilo-mobile code exchange', () => {
     expect(await errorOf(response)).toBe('slow_down');
     expect(response.headers.get('Retry-After')).toBe(String(90 * 60));
     expect(store.reservations).toEqual([ACCOUNT_ID]);
-    expect(store.settles.map(settle => settle.result)).toEqual([{ kind: 'released' }]);
+    expect(store.settles).toEqual([]);
     expect(decodes).toBe(0);
     expect(grants.calls).toEqual([]);
   });
 
-  it('B3-29: releases the claim and never decodes when the reservation fails', async () => {
+  it('B3-29: never decodes or releases the claim when the reservation fails', async () => {
     let decodes = 0;
     const store = recordingStore(claimed, 'attested', async () => {
       throw new IdentityStoreError('retryable', {
@@ -545,7 +548,7 @@ describe('token endpoint: kilo-mobile code exchange', () => {
     );
     expect(response.status).toBe(503);
     expect(await errorOf(response)).toBe('temporarily_unavailable');
-    expect(store.settles.map(settle => settle.result)).toEqual([{ kind: 'released' }]);
+    expect(store.settles).toEqual([]);
     expect(decodes).toBe(0);
   });
 
@@ -725,11 +728,12 @@ describe('token endpoint: kilo-mobile code exchange', () => {
           claims.push(input);
           return { outcome: 'claimed', accountId: ACCOUNT_ID, storedKey: null };
         },
+        async claimPlayAttestation(input) {
+          claims.push(input);
+          return { outcome: 'claimed', accountId: ACCOUNT_ID, storedKey: null };
+        },
         async settle() {
           throw new Error('the store is down');
-        },
-        async reservePlayDecode() {
-          return true;
         },
         async exempt() {
           throw new Error('unexpected exempt');
@@ -777,11 +781,11 @@ describe('token endpoint: kilo-mobile code exchange', () => {
         claim: async () => {
           throw new Error('unexpected claim');
         },
+        claimPlayAttestation: async () => {
+          throw new Error('unexpected claimPlayAttestation');
+        },
         settle: async () => {
           throw new Error('unexpected settle');
-        },
-        reservePlayDecode: async () => {
-          throw new Error('unexpected reservePlayDecode');
         },
         exempt: async input => {
           exempted.push(input.codeHash);

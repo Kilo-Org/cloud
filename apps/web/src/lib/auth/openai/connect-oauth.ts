@@ -4,27 +4,38 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from 'jose';
 import { z } from 'zod';
 import {
+  UTS_OPENAI_WEB_CONNECT_STATE_PREFIX,
+  utsOpenAiWebConnectRedirectUri,
+} from '@kilocode/uts-contracts';
+import {
   OPENAI_DISCOVERY_URL,
   OPENAI_ISSUER,
   OPENAI_REDIRECT_URI,
   OPENAI_RESOURCE,
   OPENAI_TOKEN_SHARING_SCOPE,
+  openAiConnectIntentSchema,
 } from '@kilocode/web-shared/lib/auth/openai/config';
 import { OPENAI_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  cookieValues,
+  utsBrowserSessionServingEnvironment,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
   parseOpenAiProfile,
   type OpenAiTokenGrant,
   type OpenAiVerifiedProfile,
   type ParsedOpenAiProfile,
 } from './chatgpt-connection';
+import { isOpenAiChatGptByokReturnPath } from './connect';
 
 const DISCOVERY_TTL_MS = 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 10_000;
 const MAX_RESPONSE_BYTES = 64 * 1024;
 const STATE_COOKIE_MAX_AGE_SECONDS = 15 * 60;
 const BASE_CONNECT_COOKIE_NAME = 'kilo-openai-connect';
+const SCOPED_CONNECT_COOKIE_HASH_LENGTH = 16;
+const CONNECT_STATE_PATTERN = /^[A-Za-z0-9_-]{32,128}$/;
 
 export const STANDALONE_OPENAI_CONNECT_LIFETIME_SECONDS = STATE_COOKIE_MAX_AGE_SECONDS;
 
@@ -44,21 +55,37 @@ const tokenResponseSchema = z.object({
   token_type: z.string().optional(),
 });
 
+const ALLOWED_OPENAI_CONNECT_REDIRECT_URIS: ReadonlySet<string> = new Set([
+  OPENAI_REDIRECT_URI,
+  utsOpenAiWebConnectRedirectUri('production'),
+]);
+
+export function resolveOpenAiConnectRedirectTarget(): {
+  redirectUri: string;
+  statePrefix: string;
+} {
+  if (utsBrowserSessionServingEnvironment() === 'production') {
+    return {
+      redirectUri: utsOpenAiWebConnectRedirectUri('production'),
+      statePrefix: UTS_OPENAI_WEB_CONNECT_STATE_PREFIX,
+    };
+  }
+  return { redirectUri: OPENAI_REDIRECT_URI, statePrefix: '' };
+}
+
 export const standaloneOpenAiConnectFactsSchema = z.strictObject({
   standaloneConnect: z.literal(true),
   codeVerifier: z.string().min(43).max(128),
   nonce: z.string().min(16).max(128),
-  returnPath: z
+  redirectUri: z
     .string()
     .refine(
-      value => value === '/byok' || /^\/organizations\/[A-Za-z0-9_-]+\/byok$/.test(value),
-      'Invalid ChatGPT BYOK return path'
-    ),
-  openAiLink: z.strictObject({
-    kind: z.literal('connect'),
-    fingerprint: z.string().min(1),
-    intentId: z.string().uuid(),
-  }),
+      value => ALLOWED_OPENAI_CONNECT_REDIRECT_URIS.has(value),
+      'Invalid OpenAI connect redirect URI'
+    )
+    .optional(),
+  returnPath: z.string().refine(isOpenAiChatGptByokReturnPath, 'Invalid ChatGPT BYOK return path'),
+  openAiLink: openAiConnectIntentSchema,
 });
 
 export type StandaloneOpenAiConnectFacts = z.infer<typeof standaloneOpenAiConnectFactsSchema>;
@@ -175,22 +202,59 @@ export function resetOpenAiOidcDiscoveryCacheForTest(): void {
   remoteKeySets.clear();
 }
 
-export function openAiConnectCookieName(secure: boolean): string {
-  return secure ? `__Host-${BASE_CONNECT_COOKIE_NAME}` : BASE_CONNECT_COOKIE_NAME;
+export function openAiConnectCookieName(secure: boolean, state?: string | null): string {
+  const baseName = secure ? `__Host-${BASE_CONNECT_COOKIE_NAME}` : BASE_CONNECT_COOKIE_NAME;
+  if (state === undefined || state === null || state === '') return baseName;
+  const stateHash = createHash('sha256')
+    .update(state)
+    .digest('base64url')
+    .slice(0, SCOPED_CONNECT_COOKIE_HASH_LENGTH);
+  return `${baseName}-${stateHash}`;
 }
 
 export function openAiConnectCorrelationKey(state: string): string {
   return `openai-connect:${state}`;
 }
 
-export function readStandaloneOpenAiConnectCookie(
-  cookieHeader: string | null,
-  secure: boolean
-): string | null {
-  const values = cookieValues(cookieHeader, openAiConnectCookieName(secure));
+export type StandaloneOpenAiConnectCookieMatch = {
+  state: string;
+  cookieName: string;
+};
+
+function readSingleCookieState(cookieHeader: string | null, cookieName: string): string | null {
+  const values = cookieValues(cookieHeader, cookieName);
   if (values.length !== 1) return null;
   const value = values[0];
-  return /^[A-Za-z0-9_-]{32,128}$/.test(value) ? value : null;
+  return CONNECT_STATE_PATTERN.test(value) ? value : null;
+}
+
+export function findStandaloneOpenAiConnectCookie(
+  cookieHeader: string | null,
+  secure: boolean,
+  queryState: string | null
+): StandaloneOpenAiConnectCookieMatch | null {
+  if (queryState === null || queryState === '') return null;
+  const scopedName = openAiConnectCookieName(secure, queryState);
+  if (cookieValues(cookieHeader, scopedName).length > 0) {
+    const state = readSingleCookieState(cookieHeader, scopedName);
+    if (state === null || !constantTimeStringEqual(state, queryState)) return null;
+    return { state, cookieName: scopedName };
+  }
+  const legacyName = openAiConnectCookieName(secure);
+  const legacyState = readSingleCookieState(cookieHeader, legacyName);
+  if (legacyState === null || !constantTimeStringEqual(legacyState, queryState)) return null;
+  return { state: legacyState, cookieName: legacyName };
+}
+
+export function readStandaloneOpenAiConnectCookie(
+  cookieHeader: string | null,
+  secure: boolean,
+  queryState?: string | null
+): string | null {
+  if (queryState !== undefined) {
+    return findStandaloneOpenAiConnectCookie(cookieHeader, secure, queryState)?.state ?? null;
+  }
+  return readSingleCookieState(cookieHeader, openAiConnectCookieName(secure));
 }
 
 export function isMatchingStandaloneOpenAiConnectCallback(
@@ -198,14 +262,12 @@ export function isMatchingStandaloneOpenAiConnectCallback(
   queryState: string | null,
   secure: boolean
 ): boolean {
-  if (queryState === null) return false;
-  const cookieState = readStandaloneOpenAiConnectCookie(cookieHeader, secure);
-  return cookieState !== null && constantTimeStringEqual(cookieState, queryState);
+  return findStandaloneOpenAiConnectCookie(cookieHeader, secure, queryState) !== null;
 }
 
 export function setStandaloneOpenAiConnectCookie(state: string, secure: boolean): string {
   const parts = [
-    `${openAiConnectCookieName(secure)}=${state}`,
+    `${openAiConnectCookieName(secure, state)}=${state}`,
     'Path=/',
     'HttpOnly',
     'SameSite=Lax',
@@ -215,9 +277,9 @@ export function setStandaloneOpenAiConnectCookie(state: string, secure: boolean)
   return parts.join('; ');
 }
 
-export function clearStandaloneOpenAiConnectCookie(secure: boolean): string {
+export function clearStandaloneOpenAiConnectCookie(secure: boolean, cookieName?: string): string {
   const parts = [
-    `${openAiConnectCookieName(secure)}=`,
+    `${cookieName ?? openAiConnectCookieName(secure)}=`,
     'Path=/',
     'HttpOnly',
     'SameSite=Lax',
@@ -239,6 +301,7 @@ export type OpenAiConnectAuthorization = {
   state: string;
   nonce: string;
   codeVerifier: string;
+  redirectUri: string;
 };
 
 export async function buildOpenAiConnectAuthorization(): Promise<OpenAiConnectAuthorization> {
@@ -246,7 +309,8 @@ export async function buildOpenAiConnectAuthorization(): Promise<OpenAiConnectAu
     throw new OpenAiConnectOAuthError('OAuthCallback', 'OPENAI_CLIENT_ID is not configured');
   }
   const metadata = await resolveOpenAiOidcMetadata();
-  const state = randomBytes(32).toString('base64url');
+  const { redirectUri, statePrefix } = resolveOpenAiConnectRedirectTarget();
+  const state = `${statePrefix}${randomBytes(32).toString('base64url')}`;
   const nonce = randomBytes(32).toString('base64url');
   const codeVerifier = randomBytes(32).toString('base64url');
   const codeChallenge = createHash('sha256').update(codeVerifier).digest('base64url');
@@ -254,7 +318,7 @@ export async function buildOpenAiConnectAuthorization(): Promise<OpenAiConnectAu
   const url = new URL(metadata.authorization_endpoint);
   url.searchParams.set('response_type', 'code');
   url.searchParams.set('client_id', OPENAI_CLIENT_ID);
-  url.searchParams.set('redirect_uri', OPENAI_REDIRECT_URI);
+  url.searchParams.set('redirect_uri', redirectUri);
   url.searchParams.set('scope', OPENAI_TOKEN_SHARING_SCOPE);
   url.searchParams.set('resource', OPENAI_RESOURCE);
   url.searchParams.set('force_reconsent', 'true');
@@ -263,7 +327,7 @@ export async function buildOpenAiConnectAuthorization(): Promise<OpenAiConnectAu
   url.searchParams.set('code_challenge', codeChallenge);
   url.searchParams.set('code_challenge_method', 'S256');
 
-  return { url: url.toString(), state, nonce, codeVerifier };
+  return { url: url.toString(), state, nonce, codeVerifier, redirectUri };
 }
 
 function getRemoteJwks(jwksUri: string): JWTVerifyGetKey {
@@ -285,9 +349,14 @@ export async function exchangeOpenAiConnectCode(params: {
   code: string;
   codeVerifier: string;
   expectedNonce: string;
+  redirectUri?: string;
 }): Promise<OpenAiConnectExchangeResult> {
   if (!OPENAI_CLIENT_ID) {
     throw new OpenAiConnectOAuthError('OAuthCallback', 'OPENAI_CLIENT_ID is not configured');
+  }
+  const redirectUri = params.redirectUri ?? OPENAI_REDIRECT_URI;
+  if (!ALLOWED_OPENAI_CONNECT_REDIRECT_URIS.has(redirectUri)) {
+    throw new OpenAiConnectOAuthError('OAuthCallback', 'OpenAI connect redirect URI is invalid');
   }
   const clientSecret = await readServerSecret('OPENAI_CLIENT_SECRET');
   if (!clientSecret) {
@@ -302,7 +371,7 @@ export async function exchangeOpenAiConnectCode(params: {
   const form = new URLSearchParams({
     grant_type: 'authorization_code',
     code: params.code,
-    redirect_uri: OPENAI_REDIRECT_URI,
+    redirect_uri: redirectUri,
     code_verifier: params.codeVerifier,
     resource: OPENAI_RESOURCE,
   });

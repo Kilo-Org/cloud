@@ -1,25 +1,35 @@
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
+import { pushRegistrationVersionSql } from '@kilocode/db';
 import { getWorkerDb } from '@kilocode/db/client';
 import { user_notification_preferences, user_push_tokens } from '@kilocode/db/schema';
 import {
+  NOTIFICATION_PREFERENCE_DEFAULTS,
   androidChannelIdForPushData,
   androidChannelIdForPushDataToAppVersion,
-  genericPushContentForPushData,
   iosInterruptionLevelForPushData,
   iosMutableContentForPushData,
-  localizedPushParams,
   pushBodyCatalogKey,
   pushTitleCatalogKey,
-  resolvePushLocale,
-  translatePush,
   type DispatchPushInput,
   type DispatchPushOutcome,
+  type NotificationPreviews,
 } from '@kilocode/notifications';
-import { eq, sql } from 'drizzle-orm';
+import {
+  genericPushContentForPushData,
+  localizedPushParams,
+  resolvePushLocale,
+  translatePush,
+} from '@kilocode/notifications/i18n';
+import { eq } from 'drizzle-orm';
 
 import { isPushSinkEnabled } from '../lib/push-sink';
-import type { ExpoPushMessage, SendResult, TicketTokenPair } from '../lib/expo-push';
+import type {
+  ExpoPushMessage,
+  ReceiptCheckMessage,
+  SendResult,
+  TicketTokenPair,
+} from '../lib/expo-push';
 import { sendPushNotifications } from '../lib/expo-push';
 import { deleteStalePushRegistrations, type StalePushRegistration } from '../lib/stale-push-tokens';
 import { glanceableDeliveryDeps } from '../lib/glanceable-delivery-deps';
@@ -30,12 +40,22 @@ import {
   refreshGlanceableSnapshot,
 } from '../lib/glanceable-refresh';
 import { expoPushExtrasForPushData } from '../lib/push-message-extras';
-import { agentBriefingDispatchGate, pushIdempotencyTtlMs } from '../lib/agent-briefing-push';
+import { agentBriefingDispatchGate } from '../lib/agent-briefing-push';
+import {
+  ORDINARY_PUSH_IDEMPOTENCY_TTL_MS,
+  PUSH_IDEMPOTENCY_STORAGE_PREFIX,
+  pushIdempotencyStorageKey,
+  pushIdempotencyTtlMs,
+} from '../lib/push-idempotency';
 import { recordNotificationHistory } from '../lib/notification-history';
 import { toDiagnosticError, withDiagnosticStage } from '../lib/diagnostic-error';
+import {
+  DISPATCH_ERROR_MESSAGES,
+  formatAcceptedBookkeepingFailedError,
+  formatExpoTicketRejectedError,
+} from '../lib/dispatch-error';
+import { isStalePastAlarm, shouldReplaceAlarm } from '@kilocode/worker-utils';
 import { readNotificationsSecret } from '../secrets';
-
-type ReceiptCheckMessage = { ticketTokenPairs: TicketTokenPair[] };
 
 // `pending` means badge mutation happened before an Expo attempt and must not
 // repeat. `accepted` means Expo accepted at least one push and only post-send
@@ -64,11 +84,10 @@ type RateLimitRecord = {
   timestamps: number[];
 };
 
-const IDEM_PREFIX = 'idem:';
+const IDEM_PREFIX = PUSH_IDEMPOTENCY_STORAGE_PREFIX;
 const BUCKET_PREFIX = 'bucket:';
 const RL_PREFIX = 'rl:';
 const TOTAL_KEY = 'total';
-const IDEM_TTL_MS = 60 * 60 * 1000; // 1 hour
 /** How long an alarm sweep waits before retrying work a transient failure left undone. */
 const RETRY_AFTER_MS = 30_000;
 /** `storage.delete(keys)` and `put(entries)` accept at most this many entries per call. */
@@ -262,7 +281,7 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
    */
   protected async requestAlarmAt(deadline: number): Promise<void> {
     const current = await this.ctx.storage.getAlarm();
-    if (current === null || deadline < current) {
+    if (shouldReplaceAlarm(current, deadline)) {
       await this.ctx.storage.setAlarm(deadline);
     }
   }
@@ -351,7 +370,7 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
     //    user serialize on this instance. Retryable send failures leave the
     //    record at `pending` so upstream can retry the send without
     //    re-incrementing the badge.
-    const idemKey = `${IDEM_PREFIX}${input.idempotencyKey}`;
+    const idemKey = pushIdempotencyStorageKey(input.idempotencyKey);
     const existing = await this.ctx.storage.get<IdemRecord>(idemKey);
     if (existing?.stage === 'accepted') {
       const bookkeepingError = await this.completeAcceptedDelivery(idemKey, existing);
@@ -440,7 +459,7 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
           app_version: user_push_tokens.app_version,
           locale: user_push_tokens.locale,
           utsSid: user_push_tokens.uts_sid,
-          updatedAt: sql<string>`extract(epoch from ${user_push_tokens.updated_at})::text`,
+          updatedAt: pushRegistrationVersionSql,
         })
         .from(user_push_tokens)
         .where(eq(user_push_tokens.user_id, input.userId))
@@ -476,15 +495,16 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
     const pushExtras = await expoPushExtrasForPushData(input.push.data, input.userId);
     const interruptionLevel = iosInterruptionLevelForPushData(input.push.data);
     const mutableContent = iosMutableContentForPushData(input.push.data);
-    let previews: 'generic' | 'full' = 'generic';
+    let previews: NotificationPreviews = NOTIFICATION_PREFERENCE_DEFAULTS.notificationPreviews;
     try {
       const [prefRow] = await db
         .select({ notification_previews: user_notification_preferences.notification_previews })
         .from(user_notification_preferences)
         .where(eq(user_notification_preferences.user_id, input.userId));
-      previews = prefRow?.notification_previews ?? 'generic';
+      previews =
+        prefRow?.notification_previews ?? NOTIFICATION_PREFERENCE_DEFAULTS.notificationPreviews;
     } catch {
-      previews = 'generic';
+      previews = NOTIFICATION_PREFERENCE_DEFAULTS.notificationPreviews;
     }
 
     if (tokens.length === 0) {
@@ -548,7 +568,10 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
 
       let title: string;
       let body: string;
-      if (previews === 'generic' || input.push.data.type === 'agent_briefing') {
+      if (
+        previews === NOTIFICATION_PREFERENCE_DEFAULTS.notificationPreviews ||
+        input.push.data.type === 'agent_briefing'
+      ) {
         ({ title, body } = genericPushContentForPushData(input.push.data, resolvedLocale));
       } else if (input.push.i18nKey !== undefined) {
         // Per-token translation of the system copy. User-authored fields
@@ -691,12 +714,11 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
     }
 
     if (result.ticketTokenPairs.length > 0) {
-      const plural = result.ticketErrors.length === 1 ? '' : 's';
       const deliveryOutcome: DispatchPushOutcome =
         result.ticketErrors.length > 0
           ? {
               kind: 'failed',
-              error: `Expo rejected ${result.ticketErrors.length} push ticket${plural}`,
+              error: formatExpoTicketRejectedError(result.ticketErrors.length),
             }
           : { kind: 'delivered', tokenCount: result.ticketTokenPairs.length };
       const acceptedDelivery = {
@@ -770,10 +792,9 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
         await this.ensureCleanupAlarm(ts);
       }
 
-      const plural = result.ticketErrors.length === 1 ? '' : 's';
       return {
         kind: 'failed',
-        error: `Expo rejected ${result.ticketErrors.length} push ticket${plural}`,
+        error: formatExpoTicketRejectedError(result.ticketErrors.length),
       };
     }
 
@@ -798,7 +819,7 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
       tokenCount: tokens.length,
       hasBadge: input.badge !== null,
     });
-    return { kind: 'failed', error: 'Expo returned no classified push ticket outcomes' };
+    return { kind: 'failed', error: DISPATCH_ERROR_MESSAGES.unclassifiedTicketOutcome };
   }
 
   private async completeAcceptedDelivery(
@@ -836,14 +857,16 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
     } catch (error) {
       // The fixed prefix is what `classifyDispatchError` reports; the rest is a
       // bounded label, never the database or queue message.
-      return `Accepted push bookkeeping failed: ${toDiagnosticError('accepted_bookkeeping', error).message}`;
+      return formatAcceptedBookkeepingFailedError(
+        toDiagnosticError('accepted_bookkeeping', error).message
+      );
     }
   }
 
   private async requestAcceptedBookkeepingRepair(): Promise<void> {
     const repairAt = Date.now() + RETRY_AFTER_MS;
     const currentAlarm = await this.ctx.storage.getAlarm();
-    if (currentAlarm === null || currentAlarm > repairAt) {
+    if (shouldReplaceAlarm(currentAlarm, repairAt)) {
       await this.ctx.storage.setAlarm(repairAt);
     }
   }
@@ -1035,14 +1058,16 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
     }
   }
 
-  // Schedule cleanup `IDEM_TTL_MS` from `refTs` only if no alarm is pending.
+  // Schedule ordinary cleanup `ORDINARY_PUSH_IDEMPOTENCY_TTL_MS` from `refTs`
+  // only if no alarm is pending.
   // `setAlarm` replaces any existing alarm; calling it unconditionally would
   // push cleanup forward indefinitely on a busy user. The alarm sweep
   // (`alarm()`) reschedules to the earliest unexpired record across both
   // `idem:` and `rl:` prefixes.
   protected async ensureCleanupAlarm(refTs: number): Promise<void> {
-    if ((await this.ctx.storage.getAlarm()) === null) {
-      await this.ctx.storage.setAlarm(refTs + IDEM_TTL_MS);
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || isStalePastAlarm(current)) {
+      await this.ctx.storage.setAlarm(refTs + ORDINARY_PUSH_IDEMPOTENCY_TTL_MS);
     }
   }
 

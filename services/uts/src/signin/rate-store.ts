@@ -13,7 +13,6 @@ import {
 import type { UtsDb } from '../db/client';
 import {
   accounts,
-  accountUserCodeFailures,
   browserSessions,
   emailCodeLimits,
   emailCodes,
@@ -22,31 +21,30 @@ import {
   networkEmailCodeFailures,
   networkEmailSignInStarts,
   networkEmailStartAttestations,
-  networkUserCodeFailures,
 } from '../db/schema';
+import {
+  ACCOUNT_USER_CODE_MAX_FAILURES,
+  EMAIL_CODE_MAX_ATTEMPTS,
+  EMAIL_MAILBOX_MAX_FAILURES_PER_DAY,
+  EMAIL_START_PLAY_DAILY_BUDGET,
+  NETWORK_EMAIL_ATTESTATION_MAX_ATTEMPTS,
+  NETWORK_EMAIL_ATTESTATION_MAX_DAY_ATTEMPTS,
+  NETWORK_EMAIL_CODE_MAX_FAILURES,
+  NETWORK_EMAIL_START_MAX_STARTS,
+  NETWORK_USER_CODE_MAX_FAILURES,
+  RATE_ATTESTATION_DAY_AGO,
+  RATE_ATTESTATION_DAY_WINDOW,
+  RATE_DAY_AGO,
+  RATE_DAY_WINDOW,
+  RATE_HOUR_AGO,
+  RATE_HOUR_WINDOW,
+} from './rate-limits';
 import { writeCodeStopNotice } from './store-effects';
+
+export * from './rate-limits';
 
 const now = sql<string>`now()`;
 const minuteAgo = sql<string>`now() - interval '1 minute'`;
-const hourAgo = sql<string>`now() - interval '1 hour'`;
-const dayAgo = sql<string>`now() - interval '1 day'`;
-const accountCodeLimit = 10;
-const networkCodeLimit = 30;
-const networkStartLimit = 30;
-// Six attempts per fixed one-hour window, and 3 per fixed 24-hour day window, bound what one
-// network spends of the project's 5,000 daily email-start decodes.
-const networkAttestationLimit = 6;
-/**
- * Three decode-spending device proofs per network per fixed day window (the window starts at
- * the day's first attempt and ends 24 hours later, it does not roll per attempt): cheap IPv4
- * /24 or IPv6 /48 networks must not drain the project-wide 5,000 email-start decodes.
- */
-const networkAttestationDailyLimit = 3;
-/**
- * The unauthenticated email start's Play Integrity decodes a day, project-wide: half of Google's
- * default 10,000, so the start can never spend the quota `POST /token`'s own decodes need.
- */
-const EMAIL_START_PLAY_DAILY_BUDGET = 5000;
 
 export function clientNetwork(clientIp: string | null, v4Mask = 24) {
   const ip = sql`${clientIp}::inet`;
@@ -104,38 +102,75 @@ function nextWindow(expired: SQL, startedAt: SQLWrapper) {
   return sql`case when ${expired} then ${now} else ${startedAt} end`;
 }
 
-async function reserveUserCodeAttempt(tx: UtsDb, accountId: string, clientIp: string | null) {
-  const account = accountUserCodeFailures;
-  const expired = lte(account.windowStartedAt, hourAgo);
-  const [reserved] = await tx
-    .insert(account)
-    .values({ accountId, failures: 1, windowStartedAt: now })
-    .onConflictDoUpdate({
-      target: account.accountId,
-      set: {
-        failures: sql`case when ${expired} then 1 else ${account.failures} + 1 end`,
-        windowStartedAt: nextWindow(expired, account.windowStartedAt),
-      },
-      setWhere: or(expired, sql`${account.failures} < ${accountCodeLimit}`),
-    })
-    .returning({ failures: account.failures });
-  if (reserved === undefined) return false;
+const USER_CODE_LIMITS = {
+  account: { table: 'uts.account_user_code_failures', max: ACCOUNT_USER_CODE_MAX_FAILURES },
+  network: { table: 'uts.network_user_code_failures', max: NETWORK_USER_CODE_MAX_FAILURES },
+} as const;
 
-  const network = networkUserCodeFailures;
-  const networkExpired = lte(network.windowStartedAt, hourAgo);
-  const [networkAttempt] = await tx
-    .insert(network)
-    .values({ clientNetwork: networkKey(clientIp), failures: 1, windowStartedAt: now })
-    .onConflictDoUpdate({
-      target: network.clientNetwork,
-      set: {
-        failures: sql`case when ${networkExpired} then 1 else ${network.failures} + 1 end`,
-        windowStartedAt: nextWindow(networkExpired, network.windowStartedAt),
-      },
-      setWhere: or(networkExpired, sql`${network.failures} < ${networkCodeLimit}`),
-    })
-    .returning({ failures: network.failures });
-  return networkAttempt !== undefined;
+type UserCodeCounter = keyof typeof USER_CODE_LIMITS;
+
+/** The single failure-cap predicate shared by the reservation and the prefetch check. */
+function userCodeWithinCap(counter: UserCodeCounter, alias?: string) {
+  const { table, max } = USER_CODE_LIMITS[counter];
+  const ref = sql.raw(alias ?? table);
+  return sql`${ref}.window_started_at <= ${RATE_HOUR_AGO} or ${ref}.failures < ${max}`;
+}
+
+/** Both failure-cap predicates that let a user-code attempt proceed, keyed by the request network. */
+export function userCodeAttemptPredicates(accountId: string | SQLWrapper, clientIp: string | null) {
+  const key = networkKey(clientIp);
+  return [
+    sql`not exists (select 1 from uts.account_user_code_failures as f
+      where f.account_id = ${accountId} and not (${userCodeWithinCap('account', 'f')}))`,
+    sql`not exists (select 1 from uts.network_user_code_failures as n
+      where n.client_network = ${key}::inet and not (${userCodeWithinCap('network', 'n')}))`,
+  ] as const;
+}
+
+/**
+ * Reserves one user-code attempt against both counters in one statement: conditionally upserts
+ * the account counter, then the network counter only if the account charge succeeded. Inserting
+ * an absent row before the lookup serializes concurrent bursts on the primary keys, and the
+ * caller rolls the savepoint back on a hit or refusal so neither counter is consumed or locked.
+ */
+async function reserveUserCodeAttempt(tx: UtsDb, accountId: string, clientIp: string | null) {
+  const key = networkKey(clientIp);
+  const { rows } = await tx.execute(sql`
+    with account_charged as (
+      insert into uts.account_user_code_failures (account_id, failures, window_started_at)
+      values (${accountId}, 1, now())
+      on conflict (account_id) do update set
+        failures = case
+          when uts.account_user_code_failures.window_started_at <= ${RATE_HOUR_AGO} then 1
+          else uts.account_user_code_failures.failures + 1
+        end,
+        window_started_at = case
+          when uts.account_user_code_failures.window_started_at <= ${RATE_HOUR_AGO} then now()
+          else uts.account_user_code_failures.window_started_at
+        end
+      where ${userCodeWithinCap('account')}
+      returning failures
+    ), network_charged as (
+      insert into uts.network_user_code_failures (client_network, failures, window_started_at)
+      select ${key}::inet, 1, now() from account_charged
+      on conflict (client_network) do update set
+        failures = case
+          when uts.network_user_code_failures.window_started_at <= ${RATE_HOUR_AGO} then 1
+          else uts.network_user_code_failures.failures + 1
+        end,
+        window_started_at = case
+          when uts.network_user_code_failures.window_started_at <= ${RATE_HOUR_AGO} then now()
+          else uts.network_user_code_failures.window_started_at
+        end
+      where ${userCodeWithinCap('network')}
+      returning failures
+    )
+    select (
+      (select count(*) from account_charged) = 1
+      and (select count(*) from network_charged) = 1
+    ) as reserved
+  `);
+  return rows[0]?.reserved === true;
 }
 
 export async function checkUserCode<Row>(
@@ -144,12 +179,16 @@ export async function checkUserCode<Row>(
   clientIp: string | null,
   lookup: () => Promise<Row[]>
 ): Promise<{ outcome: 'found'; row: Row } | { outcome: 'unknown_code' | 'too_many_attempts' }> {
-  // Reserve both counters before checking. A hit (or a refusal from either limit) must not
-  // consume an attempt or reset a window, which the counter tables do not let the app undo by UPDATE.
+  // Reserve both counters in a savepoint before checking the code. The reservation takes both
+  // row locks (and inserts missing rows) before the lookup, so concurrent guesses serialize and
+  // cannot pass either cap. A hit (or a refusal from either limit) rolls the savepoint back so it
+  // neither consumes an attempt nor keeps the counter locks held for the rest of the transaction.
   await tx.execute(sql`SAVEPOINT user_code_attempt`);
   const allowed = await reserveUserCodeAttempt(tx, accountId, clientIp);
   const row = allowed ? (await lookup())[0] : undefined;
-  if (!allowed || row !== undefined) await tx.execute(sql`ROLLBACK TO SAVEPOINT user_code_attempt`);
+  if (!allowed || row !== undefined) {
+    await tx.execute(sql`ROLLBACK TO SAVEPOINT user_code_attempt`);
+  }
   await tx.execute(sql`RELEASE SAVEPOINT user_code_attempt`);
   if (!allowed) return { outcome: 'too_many_attempts' };
   return row === undefined ? { outcome: 'unknown_code' } : { outcome: 'found', row };
@@ -171,7 +210,7 @@ export async function countEmailNetworkStart(
 ): Promise<EmailNetworkStartCount> {
   const key = networkKey(clientIp);
   const network = networkEmailSignInStarts;
-  const expired = lte(network.windowStartedAt, hourAgo);
+  const expired = lte(network.windowStartedAt, RATE_HOUR_AGO);
   const rows = await tx
     .insert(network)
     .values({ clientNetwork: key, starts: 1, windowStartedAt: now })
@@ -181,13 +220,13 @@ export async function countEmailNetworkStart(
         starts: sql`case when ${expired} then 1 else ${network.starts} + 1 end`,
         windowStartedAt: nextWindow(expired, network.windowStartedAt),
       },
-      setWhere: sql`${expired} or ${network.starts} < ${networkStartLimit}`,
+      setWhere: sql`${expired} or ${network.starts} < ${NETWORK_EMAIL_START_MAX_STARTS}`,
     })
     .returning({ starts: network.starts });
   if (rows.length !== 0) return { allowed: true };
   const [window] = await tx
     .select({
-      retryAfter: sql<number>`greatest(1, ceil(extract(epoch from ${network.windowStartedAt} + interval '1 hour' - now())))::int`,
+      retryAfter: sql<number>`greatest(1, ceil(extract(epoch from ${network.windowStartedAt} + ${RATE_HOUR_WINDOW} - now())))::int`,
     })
     .from(network)
     .where(eq(network.clientNetwork, key));
@@ -209,10 +248,10 @@ export async function countEmailStartAttestationAttempt(
 ): Promise<EmailNetworkStartCount> {
   const key = networkKey(clientIp);
   const network = networkEmailStartAttestations;
-  const hourExpired = lte(network.windowStartedAt, hourAgo);
+  const hourExpired = lte(network.windowStartedAt, RATE_HOUR_AGO);
   // A row from before the daily window (NULL start, zero attempts) has not started its day.
   const dayExpired = sql`(${network.dayStartedAt} is null
-    or ${network.dayStartedAt} <= now() - interval '24 hours')`;
+    or ${network.dayStartedAt} <= ${RATE_ATTESTATION_DAY_AGO})`;
   const rows = await tx
     .insert(network)
     .values({
@@ -230,15 +269,15 @@ export async function countEmailStartAttestationAttempt(
         dayAttempts: sql`case when ${dayExpired} then 1 else ${network.dayAttempts} + 1 end`,
         dayStartedAt: nextWindow(dayExpired, network.dayStartedAt),
       },
-      setWhere: sql`(${hourExpired} or ${network.attempts} < ${networkAttestationLimit})
-        and (${dayExpired} or ${network.dayAttempts} < ${networkAttestationDailyLimit})`,
+      setWhere: sql`(${hourExpired} or ${network.attempts} < ${NETWORK_EMAIL_ATTESTATION_MAX_ATTEMPTS})
+        and (${dayExpired} or ${network.dayAttempts} < ${NETWORK_EMAIL_ATTESTATION_MAX_DAY_ATTEMPTS})`,
     })
     .returning({ attempts: network.attempts });
   if (rows.length !== 0) return { allowed: true };
-  const hourWait = sql`case when ${network.attempts} >= ${networkAttestationLimit}
-    then ${network.windowStartedAt} + interval '1 hour' - now() else interval '0' end`;
-  const dayWait = sql`case when ${network.dayAttempts} >= ${networkAttestationDailyLimit}
-    then ${network.dayStartedAt} + interval '24 hours' - now() else interval '0' end`;
+  const hourWait = sql`case when ${network.attempts} >= ${NETWORK_EMAIL_ATTESTATION_MAX_ATTEMPTS}
+    then ${network.windowStartedAt} + ${RATE_HOUR_WINDOW} - now() else interval '0' end`;
+  const dayWait = sql`case when ${network.dayAttempts} >= ${NETWORK_EMAIL_ATTESTATION_MAX_DAY_ATTEMPTS}
+    then ${network.dayStartedAt} + ${RATE_ATTESTATION_DAY_WINDOW} - now() else interval '0' end`;
   const [window] = await tx
     .select({
       retryAfter: sql<number>`greatest(1, ceil(extract(epoch from greatest(${hourWait}, ${dayWait}))))::int`,
@@ -250,7 +289,7 @@ export async function countEmailStartAttestationAttempt(
 
 /**
  * Counts one Play Integrity decode of the unauthenticated native email start against the
- * project-wide daily budget; false once the day's 5000 are spent, whatever isolate asks. The
+ * project-wide daily budget; false once the day's allocation is spent, whatever isolate asks. The
  * budget day is the database's Pacific date, the day Google's quota resets on, so every isolate
  * shares one count.
  */
@@ -271,9 +310,10 @@ export async function countEmailStartPlayDecode(tx: UtsDb): Promise<boolean> {
 /**
  * Charges one email code entry to its network; false when the network already entered 30 wrong
  * codes this hour, and the entry must not be compared at all. A correct entry only proves the
- * network is under its cap: its charge runs in a savepoint it rolls back, which keeps the row
- * locks the caller took before it. The charge holds the counter row's lock until the caller
- * commits, so a concurrent entry waits for this one's outcome instead of reading a stale count.
+ * network is under its cap: it takes a single `FOR SHARE` read of the counter row by primary key,
+ * which keeps the row locks the caller took before it without writing. The lock is held until
+ * the caller commits, so a concurrent wrong entry waits for this one's outcome instead of reading
+ * a stale count, while concurrent correct entries do not contend.
  */
 export async function chargeEmailCodeEntry(
   tx: UtsDb,
@@ -281,16 +321,27 @@ export async function chargeEmailCodeEntry(
   correct: boolean
 ): Promise<boolean> {
   if (!correct) return await countEmailNetworkFailure(tx, clientIp);
-  await tx.execute(sql`SAVEPOINT email_code_entry`);
-  const allowed = await countEmailNetworkFailure(tx, clientIp);
-  await tx.execute(sql`ROLLBACK TO SAVEPOINT email_code_entry`);
-  await tx.execute(sql`RELEASE SAVEPOINT email_code_entry`);
-  return allowed;
+  const { rows } = await tx.execute(sql`
+    with failure as materialized (
+      select failures, window_started_at
+      from uts.network_email_code_failures
+      where client_network = ${networkKey(clientIp)}::inet
+      for share
+    )
+    select coalesce(
+      (
+        select window_started_at <= ${RATE_HOUR_AGO} or failures < ${NETWORK_EMAIL_CODE_MAX_FAILURES}
+        from failure
+      ),
+      true
+    ) as allowed
+  `);
+  return rows[0]?.allowed === true;
 }
 
 async function countEmailNetworkFailure(tx: UtsDb, clientIp: string | null) {
   const network = networkEmailCodeFailures;
-  const expired = lte(network.windowStartedAt, hourAgo);
+  const expired = lte(network.windowStartedAt, RATE_HOUR_AGO);
   const rows = await tx
     .insert(network)
     .values({ clientNetwork: networkKey(clientIp), failures: 1, windowStartedAt: now })
@@ -300,7 +351,7 @@ async function countEmailNetworkFailure(tx: UtsDb, clientIp: string | null) {
         failures: sql`case when ${expired} then 1 else ${network.failures} + 1 end`,
         windowStartedAt: nextWindow(expired, network.windowStartedAt),
       },
-      setWhere: sql`${expired} or ${network.failures} < ${networkCodeLimit}`,
+      setWhere: sql`${expired} or ${network.failures} < ${NETWORK_EMAIL_CODE_MAX_FAILURES}`,
     })
     .returning({ failures: network.failures });
   return rows.length !== 0;
@@ -309,7 +360,7 @@ async function countEmailNetworkFailure(tx: UtsDb, clientIp: string | null) {
 export function exhaustSignInCodes(tx: UtsDb, emailHash: Buffer) {
   return tx
     .update(emailCodes)
-    .set({ status: 'exhausted', attempts: 5 })
+    .set({ status: 'exhausted', attempts: EMAIL_CODE_MAX_ATTEMPTS })
     .where(
       and(
         inArray(emailCodes.purpose, EMAIL_SIGN_IN_PURPOSES),
@@ -335,7 +386,7 @@ export async function countEmailCodeFailure(
 ) {
   const limits = emailCodeLimits;
   const address = and(eq(limits.purpose, 'sign_in'), eq(limits.emailHash, limitHash));
-  const dayExpired = lte(limits.dayStartedAt, dayAgo);
+  const dayExpired = lte(limits.dayStartedAt, RATE_DAY_AGO);
   const [count] = await tx
     .update(limits)
     .set({
@@ -344,13 +395,13 @@ export async function countEmailCodeFailure(
     })
     .where(address)
     .returning({ failures: limits.failuresInDay });
-  if (!count || count.failures < 20) return false;
+  if (!count || count.failures < EMAIL_MAILBOX_MAX_FAILURES_PER_DAY) return false;
 
   const stopped = await tx
     .update(limits)
     .set({
       status: 'stopped',
-      stoppedUntil: sql`${limits.dayStartedAt} + interval '1 day'`,
+      stoppedUntil: sql`${limits.dayStartedAt} + ${RATE_DAY_WINDOW}`,
     })
     .where(and(address, or(eq(limits.status, 'open'), lte(limits.stoppedUntil, now))))
     .returning({ purpose: limits.purpose });

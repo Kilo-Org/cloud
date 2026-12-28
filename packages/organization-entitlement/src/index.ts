@@ -14,8 +14,11 @@ export {
   isPaidOrganizationSeatSubscriptionStatus,
   ORGANIZATION_SEAT_PURCHASE_SUBSCRIPTION_STATUSES,
   PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES,
+  STRIPE_SUBSCRIPTION_STATUSES,
+  TERMINAL_ORGANIZATION_SEAT_PURCHASE_STATUSES,
   toOrganizationSeatPurchaseSubscriptionStatus,
   UNRECOGNIZED_ORGANIZATION_SEAT_PURCHASE_STATUS,
+  isTerminalOrganizationSeatPurchaseStatus,
 } from './types';
 export type {
   KnownOrganizationSeatPurchaseSubscriptionStatus,
@@ -28,4 +31,6 @@ export type {
   OrganizationTrialDisplayStatus,
   OrganizationTrialStage,
   PaidOrganizationSeatSubscriptionStatus,
+  StripeSubscriptionStatus,
+  TerminalOrganizationSeatPurchaseStatus,
 } from './types';

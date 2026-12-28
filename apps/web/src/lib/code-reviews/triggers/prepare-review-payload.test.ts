@@ -99,6 +99,7 @@ import {
   GitLabAuthenticationError,
   GitLabProjectAccessTokenPermissionError,
 } from '@/lib/integrations/platforms/gitlab/adapter';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { prepareReviewPayload } from './prepare-review-payload';
 import { GitLabReviewCredentialRejectedError } from '../errors';
 
@@ -248,7 +249,7 @@ describe('prepareReviewPayload', () => {
           repository_access: 'selected',
           repositories: [
             {
-              id: BITBUCKET_REPOSITORY_UUID,
+              id: BITBUCKET_REPOSITORY_UUID.toUpperCase(),
               name: 'Review repository',
               full_name: BITBUCKET_REPO,
               private: true,
@@ -352,6 +353,59 @@ describe('prepareReviewPayload', () => {
     await db.delete(organizations).where(eq(organizations.id, testOrganizationId));
     await db.delete(kilocode_users).where(eq(kilocode_users.id, otherUser.id));
     await db.delete(kilocode_users).where(eq(kilocode_users.id, testUser.id));
+  });
+
+  it('rejects preparation when the derivation value cannot be read for a council review', async () => {
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(defineReview(testUser.id, integration.id, { review_type: 'council' }))
+      .returning();
+    const councilAgentConfig = {
+      ...baseAgentConfig,
+      council: {
+        enabled: true,
+        aggregation_strategy: 'advisory' as const,
+        specialists: [
+          {
+            id: 'security',
+            role: 'security',
+            name: 'Security',
+            enabled: true,
+            required: false,
+            lens: 'security',
+          },
+          {
+            id: 'performance',
+            role: 'performance',
+            name: 'Performance',
+            enabled: true,
+            required: false,
+            lens: 'performance',
+          },
+        ],
+      },
+    };
+    const previousRead = globalThis.__kilocodeServerSecretRead;
+    const unavailable = Object.assign(new Error('synthetic secret outage'), {
+      name: 'SecretUnavailableError',
+    });
+    installServerSecretRead(async (name, fallback) => {
+      if (name === 'CALLBACK_TOKEN_SECRET') throw unavailable;
+      return fallback;
+    });
+    try {
+      await expect(
+        prepareReviewPayload({
+          reviewId: review.id,
+          owner: { type: 'user', id: testUser.id, userId: testUser.id },
+          agentConfig: { config: councilAgentConfig },
+          platform: 'github',
+        })
+      ).rejects.toBe(unavailable);
+      expect(mockGenerateReviewPrompt).toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = previousRead;
+    }
   });
 
   it('captures explicit runtime rejection diagnostics alongside the review ID', async () => {
@@ -815,6 +869,68 @@ describe('prepareReviewPayload', () => {
     expect(payload.reviewAgents.agents[0].thinkingEffort).toBe(payload.sessionInput.variant);
   });
 
+  it('forwards council specialist model and thinking-effort fallback exactly like runtime dispatch', async () => {
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        defineReview(testUser.id, gitlabIntegration.id, {
+          platform: 'gitlab',
+          platform_project_id: 456,
+          pr_url: `https://gitlab.example.com/${REPO}/-/merge_requests/123`,
+          review_type: 'council',
+        })
+      )
+      .returning();
+
+    const payload = await prepareReviewPayload({
+      reviewId: review.id,
+      owner: { type: 'user', id: testUser.id, userId: testUser.id },
+      agentConfig: {
+        config: {
+          ...baseAgentConfig,
+          thinking_effort: 'high',
+          council: {
+            enabled: true,
+            aggregation_strategy: 'advisory' as const,
+            specialists: [
+              {
+                id: 'security',
+                role: 'security',
+                name: 'Security',
+                enabled: true,
+                required: false,
+                lens: 'security',
+                model_slug: 'anthropic/x',
+              },
+              {
+                id: 'performance',
+                role: 'performance',
+                name: 'Performance',
+                enabled: true,
+                required: false,
+                lens: 'performance',
+              },
+            ],
+          },
+        },
+      },
+      platform: 'gitlab',
+    });
+
+    expect(payload.reviewAgents).toEqual({
+      reviewType: 'council',
+      aggregationStrategy: 'advisory',
+      agents: [
+        { role: 'security', model: 'anthropic/x', thinkingEffort: null },
+        { role: 'performance', model: 'test-model', thinkingEffort: 'high' },
+      ],
+    });
+    const runtimeAgents = payload.sessionInput.runtimeAgents ?? [];
+    expect(runtimeAgents[0]?.config).toMatchObject({ model: 'anthropic/x' });
+    expect(runtimeAgents[0]?.config).not.toHaveProperty('variant');
+    expect(runtimeAgents[1]?.config).toMatchObject({ model: 'test-model', variant: 'high' });
+  });
+
   it('refuses a historical GitLab review whose canonical MR URL belongs to the previous instance', async () => {
     const [review] = await db
       .insert(cloud_agent_code_reviews)
@@ -1042,7 +1158,7 @@ describe('prepareReviewPayload', () => {
     const bitbucketConfig = {
       ...baseAgentConfig,
       repository_selection_mode: 'selected' as const,
-      selected_repository_ids: [BITBUCKET_REPOSITORY_UUID],
+      selected_repository_ids: [BITBUCKET_REPOSITORY_UUID.toUpperCase()],
       gate_threshold: 'critical' as const,
       disable_review_md: false,
       review_memory_enabled: true,
@@ -1087,6 +1203,7 @@ describe('prepareReviewPayload', () => {
     expect(payload.sessionInput).not.toHaveProperty('githubToken');
     expect(payload.sessionInput).not.toHaveProperty('gitToken');
     expect(payload.sessionInput).not.toHaveProperty('gateThreshold');
+    expect(payload.sessionInput).not.toHaveProperty('reviewBaseBranch');
     expect(mockGenerateReviewPrompt).toHaveBeenCalledWith(bitbucketConfig, BITBUCKET_REPO, 123, {
       platform: 'bitbucket',
       expectedHeadSha: BITBUCKET_HEAD_SHA,
@@ -1583,7 +1700,9 @@ describe('prepareReviewPayload', () => {
     const prNumber = 1234;
     const [review] = await db
       .insert(cloud_agent_code_reviews)
-      .values(defineReview(testUser.id, integration.id, { pr_number: prNumber }))
+      .values(
+        defineReview(testUser.id, integration.id, { pr_number: prNumber, base_ref: 'release/2.x' })
+      )
       .returning({ id: cloud_agent_code_reviews.id });
 
     if (!review) {
@@ -1607,11 +1726,26 @@ describe('prepareReviewPayload', () => {
       githubRepo: REPO,
       platform: 'github',
       upstreamBranch: 'refs/pull/1234/head',
+      reviewBaseBranch: 'release/2.x',
       githubPullRequestNumber: 1234,
     });
     expect(payload.sessionInput).not.toHaveProperty('envVars');
     expect(payload.sessionInput).not.toHaveProperty('gitlabCodeReviewTokenRef');
     expect(payload.sessionInput).not.toHaveProperty('gitlabMergeRequestIid');
+  });
+
+  it('omits an unusable review base without failing the review', async () => {
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(defineReview(testUser.id, integration.id, { base_ref: 'refs/pull/47/head' }))
+      .returning();
+    const payload = await prepareReviewPayload({
+      reviewId: review.id,
+      owner: { type: 'user', id: testUser.id, userId: testUser.id },
+      agentConfig: { config: baseAgentConfig },
+    });
+    expect(payload.sessionInput.upstreamBranch).toBe('refs/pull/123/head');
+    expect(payload.sessionInput).not.toHaveProperty('reviewBaseBranch');
   });
 
   it('carries a valid GitHub head SHA and omits an invalid one', async () => {
@@ -1691,6 +1825,7 @@ describe('prepareReviewPayload', () => {
           platform: 'gitlab',
           platform_project_id: 456,
           pr_number: prNumber,
+          base_ref: 'integration/next',
           pr_url: `https://gitlab.example.com/${REPO}/-/merge_requests/${prNumber}`,
         })
       )
@@ -1716,6 +1851,7 @@ describe('prepareReviewPayload', () => {
     expect(payload.sessionInput).toMatchObject({
       platform: 'gitlab',
       upstreamBranch: 'refs/merge-requests/1238/head',
+      reviewBaseBranch: 'integration/next',
       gitlabMergeRequestIid: prNumber,
     });
   });
@@ -2059,6 +2195,7 @@ describe('prepareReviewPayload', () => {
     });
 
     expect(payload.threadResolution).toBeUndefined();
+    expect(payload.sessionInput).not.toHaveProperty('reviewBaseBranch');
     expect(mockFindPreviousCompletedReview).not.toHaveBeenCalled();
     expect(mockReadGitHubThreadResolutionState).not.toHaveBeenCalled();
     expect(mockSelectGitHubCandidates).not.toHaveBeenCalled();

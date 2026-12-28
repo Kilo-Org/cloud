@@ -2,11 +2,13 @@ import { Buffer } from 'node:buffer';
 import { validateGitCommitForSigning } from '@kilocode/encryption';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
+  AWS_STACK_PROXY_SCM_METHOD_OVERRIDE_HEADERS,
   awsStackProxyWorkerMessageSchema,
   type AwsStackProxyGrant,
   type AwsStackProxyMessage,
   type AwsStackProxyWorkerMessage,
 } from '@kilocode/worker-utils/aws-stack-proxy';
+import { GIT_TOKEN_RPC_SCM_REDEMPTION_METHODS } from '@kilocode/sts-contracts';
 import type { AwsEgressProof } from '../egress/aws-egress-identity.js';
 import type { AwsScmAdmission } from '../egress/aws-scm-admission.js';
 import type {
@@ -14,7 +16,11 @@ import type {
   AwsNetworkSecretRequest,
 } from '../egress/aws-network-secret-admission.js';
 import { logger } from '../logger.js';
-import { verifyRuntimeCredentialProxyHandle } from '../runtime-credential-proxy.js';
+import {
+  resolveRuntimeHandleIssuer,
+  runtimeHandleVerificationMethod,
+  verifyRuntimeCredentialProxyHandle,
+} from '../runtime-credential-proxy.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import { redeemScmCapabilityHeaders } from '../scm-broker/managed-forwarding.js';
 import { gitTokenRpcAuth } from '../services/git-token-rpc-auth.js';
@@ -41,6 +47,25 @@ const PUBLIC_SCM_DOWNLOAD_HEADERS: [string, string][] = [
   ['deploy-token', ''],
   ['x-gitlab-static-object-token', ''],
 ];
+
+const METHOD_OVERRIDE_HEADER_NAMES = new Set<string>(AWS_STACK_PROXY_SCM_METHOD_OVERRIDE_HEADERS);
+const METHOD_OVERRIDE_CLEARING_HEADERS: [string, string][] =
+  AWS_STACK_PROXY_SCM_METHOD_OVERRIDE_HEADERS.map((name): [string, string] => [name, '']);
+
+/**
+ * Clears HTTP method-override headers on every forward decision. Admission and capability
+ * redemption see only the request's real method, so upstream hosts must not see an override.
+ */
+function withMethodOverrideClearing(
+  headers: readonly (readonly [string, string])[]
+): [string, string][] {
+  return [
+    ...headers
+      .filter(([name]) => !METHOD_OVERRIDE_HEADER_NAMES.has(name.toLowerCase()))
+      .map(([name, value]) => [name, value] as [string, string]),
+    ...METHOD_OVERRIDE_CLEARING_HEADERS,
+  ];
+}
 
 /** The grant's owner decides; the stack proxy DO only routes. Builds own their builder's grant. */
 function owner(env: Env, grant: AwsStackProxyGrant) {
@@ -140,10 +165,11 @@ async function decideScm(
   if (admission.authority.type === 'unmanaged')
     return {
       kind: 'forward',
-      headers:
+      headers: withMethodOverrideClearing(
         admission.authority.exception === 'public-scm-download'
           ? PUBLIC_SCM_DOWNLOAD_HEADERS
-          : message.headers,
+          : message.headers
+      ),
     };
   let body: { contentType: string; body: Uint8Array } | undefined;
   if (message.body !== undefined) {
@@ -152,7 +178,11 @@ async function decideScm(
     message.body.base64 = '';
     body = { contentType: message.body.contentType, body: decoded };
   }
-  const rpcAuth = await gitTokenRpcAuth(env, 'cloud-agent', ctx);
+  const rpcAuth = await gitTokenRpcAuth(
+    env,
+    GIT_TOKEN_RPC_SCM_REDEMPTION_METHODS[admission.authority.provider],
+    ctx
+  );
   const redeemed = await redeemScmCapabilityHeaders(
     {
       method: message.method,
@@ -167,8 +197,10 @@ async function decideScm(
   if (!redeemed) return { kind: 'deny', status: 502 };
   return {
     kind: 'forward',
-    headers: Object.entries(redeemed.headers).flatMap(([name, value]) =>
-      value === undefined ? [] : [[name.toLowerCase(), value] as [string, string]]
+    headers: withMethodOverrideClearing(
+      Object.entries(redeemed.headers).flatMap(([name, value]) =>
+        value === undefined ? [] : [[name.toLowerCase(), value] as [string, string]]
+      )
     ),
   };
 }
@@ -240,6 +272,10 @@ async function answerGitSign(
   // A malformed commit or a tag object must cost no session read and no quota.
   const validation = validateGitCommitForSigning(commitBytes);
   if (!validation.ok) return deny(400, validation.reason);
+  const issuer = resolveRuntimeHandleIssuer(env.RUNTIME_HANDLE_ISSUER);
+  if (runtimeHandleVerificationMethod(issuer, message.handle) === null) {
+    return deny(401, 'handle_invalid');
+  }
   let claims;
   try {
     claims = await verifyRuntimeCredentialProxyHandle(env, message.handle, ctx);
@@ -293,7 +329,11 @@ async function answerGitSign(
   }
   if (!result.success) {
     return deny(
-      result.reason === 'signing_unavailable' ? 503 : 403,
+      result.reason === 'quota_exceeded'
+        ? 429
+        : result.reason === 'signing_unavailable'
+          ? 503
+          : 403,
       result.reason,
       claims.sessionId
     );

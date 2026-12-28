@@ -90,7 +90,7 @@ function characters(definitions: RequestToolDefinition[]): number {
   return definitions.reduce((total, definition) => total + toolText(definition).length, 0);
 }
 
-/** Scans start longest text first; where that order does not matter, compare sorted texts. */
+/** Compare scan contents independently of dispatch order. */
 function sorted(texts: string[]): string[] {
   return [...texts].sort();
 }
@@ -444,6 +444,51 @@ describe('verdictCacheKey', () => {
 });
 
 describe('scanRequestWithVerdictCache', () => {
+  it('hashes the detector config once per request across every part', async () => {
+    const stringify = jest.spyOn(JSON, 'stringify');
+    const store = memoryStore();
+    const request = makeRequest(conversation, {}, { tools, system });
+
+    const results = await scanRequestWithVerdictCache(request, deps(store));
+
+    const configSerializations = stringify.mock.calls.filter(
+      ([value]) =>
+        typeof value === 'object' &&
+        value !== null &&
+        'detectors' in value &&
+        'blockingDetectors' in value
+    );
+    expect(configSerializations).toHaveLength(1);
+    const keys = results.flatMap(result => result.cacheEntries.map(entry => entry.key));
+    const segmentsByPart: Record<Part, RequestSegment[]> = {
+      tools: tools.flatMap(definition => definition.segments),
+      system,
+      conversation,
+    };
+    for (const part of parts) {
+      for (const key of keysFor(segmentsByPart[part], {}, part)) expect(keys).toContain(key);
+    }
+  });
+
+  it('does not hash the detector config when the cache is off', async () => {
+    const stringify = jest.spyOn(JSON, 'stringify');
+    const request = makeRequest(conversation, {}, { tools, system });
+
+    const results = await scanRequestWithVerdictCache(request, deps(null));
+
+    const configSerializations = stringify.mock.calls.filter(
+      ([value]) =>
+        typeof value === 'object' &&
+        value !== null &&
+        'detectors' in value &&
+        'blockingDetectors' in value
+    );
+    expect(configSerializations).toHaveLength(0);
+    for (const result of results) {
+      expect(result.cacheEntries).toEqual([]);
+    }
+  });
+
   it('scans each segment in a call of its own on a miss and returns an allow entry for each', async () => {
     const store = memoryStore();
     const dependencies = deps(store);
@@ -2163,8 +2208,11 @@ describe('scanRequestWithVerdictCache', () => {
         dependencies
       );
 
-      expect(store.mget).toHaveBeenCalledWith(systemKeys);
-      expect(store.mget).toHaveBeenCalledWith(keysFor(conversation));
+      expect(store.mget.mock.calls).toEqual([
+        [[...tools.flatMap(each => toolKeys(each)), ...systemKeys, ...keysFor(conversation)]],
+      ]);
+      expect(resultByPart(results, 'tools').report).toMatchObject({ verdict_cache: 'miss' });
+      expect(resultByPart(results, 'conversation').report).toMatchObject({ verdict_cache: 'miss' });
       expect(resultByPart(results, 'system')).toMatchObject({
         report: {
           verdict_cache: 'hit',
@@ -2177,7 +2225,7 @@ describe('scanRequestWithVerdictCache', () => {
       expect(scannedTexts(dependencies)).toContain(renderSegment(system[1]));
     });
 
-    it('looks up every tool and response format in a single call, each by its segments', async () => {
+    it('looks up every tool, response format, system prompt, and message in a single call', async () => {
       const definitions = [...tools, responseFormat('{"type":"object"}')];
       const store = memoryStore();
 
@@ -2186,8 +2234,42 @@ describe('scanRequestWithVerdictCache', () => {
         deps(store)
       );
 
-      expect(store.mget).toHaveBeenCalledTimes(3);
-      expect(store.mget).toHaveBeenCalledWith(definitions.map(each => toolKey(each)));
+      expect(store.mget.mock.calls).toEqual([
+        [
+          [
+            ...definitions.flatMap(each => toolKeys(each)),
+            ...keysFor(system, {}, 'system'),
+            ...keysFor(conversation),
+          ],
+        ],
+      ]);
+    });
+
+    it('batches one lookup across parts while keeping each part cache status', async () => {
+      const conversationKeys = keysFor(conversation);
+      const firstKey = conversationKeys[0]!;
+      const store = memoryStore([firstKey]);
+      const dependencies = deps(store);
+
+      const results = await scanRequestWithVerdictCache(
+        makeRequest([...conversation, conversation[0]!], {}, { tools, system }),
+        dependencies
+      );
+
+      expect(store.mget.mock.calls).toEqual([
+        [
+          [
+            ...tools.flatMap(each => toolKeys(each)),
+            ...keysFor(system, {}, 'system'),
+            ...conversationKeys,
+            firstKey,
+          ],
+        ],
+      ]);
+      expect(resultByPart(results, 'tools').report).toMatchObject({ verdict_cache: 'miss' });
+      expect(resultByPart(results, 'system').report).toMatchObject({ verdict_cache: 'miss' });
+      expect(resultByPart(results, 'conversation').report).toMatchObject({ verdict_cache: 'hit' });
+      expect(dependencies.fetch).toHaveBeenCalled();
     });
 
     it('scans only the uncached segments of a partially cached tool', async () => {

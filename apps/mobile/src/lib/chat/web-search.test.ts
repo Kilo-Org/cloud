@@ -48,7 +48,7 @@ vi.mock('@/lib/auth/uts-api', async () => {
         throw new Error('keystore read failed');
       }
       if (world.token === null) {
-        throw new MobileUtsError('not_authenticated');
+        throw new MobileUtsError('resource_not_available');
       }
       return world.token;
     },
@@ -195,6 +195,41 @@ describe('a web search', () => {
     };
     expect(body.results).toHaveLength(5);
     expect(body.results.every(result => result.text.length === 1200)).toBe(true);
+  });
+
+  it('accepts nullable result fields and omits them from the result body', async () => {
+    world.response = {
+      status: 200,
+      body: JSON.stringify({
+        results: [
+          {
+            url: 'https://news.example/nullable',
+            title: null,
+            publishedDate: null,
+            text: null,
+          },
+          {
+            url: 'https://news.example/empty-title',
+            title: '',
+            publishedDate: '2024-01-01',
+            text: 'short',
+          },
+        ],
+      }),
+    };
+
+    const answer = await searched();
+
+    expect(JSON.parse(Result.getOrThrow(answer))).toStrictEqual({
+      results: [
+        { url: 'https://news.example/nullable' },
+        {
+          url: 'https://news.example/empty-title',
+          publishedDate: '2024-01-01',
+          text: 'short',
+        },
+      ],
+    });
   });
 
   it('fails at once with no request while the device is offline', async () => {
@@ -527,6 +562,9 @@ describe('whether a chat offers web search', () => {
     expect(webSearchDefault(localTargetId('gguf', 'qwen.gguf'))).toBe(false);
     expect(webSearchDefault(localTargetId('apple'))).toBe(false);
     expect(webSearchDefault(backendTargetId(backend, 'llama'))).toBe(false);
+    // Classification follows the target prefix without decoding malformed targets.
+    expect(webSearchDefault('local:invalid')).toBe(false);
+    expect(webSearchDefault('backend:invalid')).toBe(false);
   });
 
   it('follows the person once they choose, and moves with the chat', async () => {

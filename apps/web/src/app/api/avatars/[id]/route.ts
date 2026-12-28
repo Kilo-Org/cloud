@@ -1,6 +1,7 @@
+import { unblockedAccountSql } from '@kilocode/db';
 import { kilocode_users, user_avatars } from '@kilocode/db/schema';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { type NextRequest, NextResponse } from 'next/server';
 import { isAllowedAvatarContentType, isValidAvatarId } from '@/lib/user/avatar';
 
@@ -23,13 +24,7 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
     })
     .from(user_avatars)
     .innerJoin(kilocode_users, eq(user_avatars.user_id, kilocode_users.id))
-    .where(
-      and(
-        eq(user_avatars.id, id),
-        isNull(kilocode_users.blocked_at),
-        isNull(kilocode_users.blocked_reason)
-      )
-    )
+    .where(and(eq(user_avatars.id, id), unblockedAccountSql()))
     .limit(1);
 
   if (!avatar || !isAllowedAvatarContentType(avatar.content_type)) {

@@ -5,7 +5,7 @@ import {
   type GitHubEgressTransport,
 } from '@kilocode/github-egress-client';
 import type { ServiceTokens } from '@kilocode/service-token-client';
-import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
+import { KILO_ORGANIZATION_ID } from '@kilocode/app-shared/organizations';
 import { stsIssuerOfDeployment } from '@kilocode/web-shared/lib/sts-deployment';
 import {
   resolveGitHubEgressInstallationRoute,
@@ -25,7 +25,6 @@ export type GitHubEgressRouteFailureCode =
 
 /** The deployment values the web egress client reads. */
 export type GitHubEgressWebEnv = {
-  GITHUB_EGRESS_ORG_IDS?: string;
   GITHUB_EGRESS_ORIGIN?: string;
   STS_URL?: string;
 };
@@ -155,7 +154,6 @@ export function createGitHubEgressWeb(options: GitHubEgressWebOptions = {}): Git
       try {
         resolution = await resolveGitHubEgressInstallationRoute({
           installationId,
-          legacyOrganizationIds: env().GITHUB_EGRESS_ORG_IDS,
           db: databaseHandle,
         });
       } catch (error) {

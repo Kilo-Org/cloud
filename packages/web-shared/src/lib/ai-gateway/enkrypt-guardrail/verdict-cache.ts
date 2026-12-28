@@ -48,10 +48,8 @@ import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 const VERDICT_CACHE_VERSION = 6;
 
 /**
- * How long a genuine verdict stays cached. An allow stays cached this long after it was last used:
- * each request that finds it renews it to this TTL; see `refreshRequestVerdicts`. A block is never
- * renewed and expires this long after its scan, so a false positive lapses even while the content
- * keeps being sent, which is exactly what hits a block.
+ * `refreshRequestVerdicts` renews allows only above the failed-scan TTL, so a hit cannot
+ * promote a short-lived failure to a full allow. Blocks expire even on repeated hits.
  */
 export const ENKRYPT_VERDICT_CACHE_TTL_SECONDS = 24 * 60 * 60;
 
@@ -109,6 +107,11 @@ type ReadyConfig = Extract<EnkryptGuardrailConfig, { status: 'ready' }>;
 type ScanDependencies = EnkryptDetectDependencies & {
   store: EnkryptVerdictCacheStore | null;
   /**
+   * Called with a call's usage records as soon as the call finishes, so they survive a later call
+   * that throws. The same records are also in the part's result, so account for only one of them.
+   */
+  onUsage?: (usageRecords: EnkryptGuardrailScanResult['usageRecords']) => void;
+  /**
    * Called with a call's cache entry as soon as the call finishes, before the next call starts, so
    * the entry can be written while the scan goes on. The same object is also in the part's result.
    */
@@ -152,10 +155,19 @@ export function verdictCacheKey(
   part: RequestPart,
   text: string
 ): string {
+  return unitVerdictCacheKey(organizationId, part, configHash(config), text);
+}
+
+function unitVerdictCacheKey(
+  organizationId: string,
+  part: RequestPart,
+  configDigest: Buffer,
+  text: string
+): string {
   const keyPrefix = `enkrypt-guardrail:verdict:v${VERDICT_CACHE_VERSION}:${organizationId}:${part}:`;
   const hash = createHash('sha256')
     .update(keyPrefix)
-    .update(configHash(config))
+    .update(configDigest)
     .update(`${text.length}:`)
     .update(text, 'utf16le')
     .digest('hex');
@@ -191,13 +203,24 @@ type CachedVerdict = EnkryptVerdictCacheEntry['verdict'];
  * The verdict cache of a request, when it is used: with a store and a ready configuration. `hits`
  * collects the keys of the allows its lookups found.
  */
-type VerdictCache = { store: EnkryptVerdictCacheStore; config: ReadyConfig; hits: Set<string> };
+type VerdictCache = {
+  store: EnkryptVerdictCacheStore;
+  config: ReadyConfig;
+  configDigest: Buffer;
+  hits: Set<string>;
+};
 
 /** A unit and its verdict cache key, or null when the cache is not used. */
 type KeyedUnit = ScanUnit & { key: string | null };
 
 /** A unit and its cached verdict, or null for none. */
 type LookedUpUnit = KeyedUnit & { verdict: CachedVerdict | null };
+
+/** The rendered segments and keyed units of a request part, prepared for the shared lookup. */
+type PartUnits = { rendered: string[]; units: KeyedUnit[] };
+
+/** A tool definition and the units of its segments, prepared for the shared lookup. */
+type ToolUnits = PartUnits & { tool: RequestToolDefinition };
 
 function keyedUnits(
   request: EnkryptScanContext,
@@ -208,23 +231,27 @@ function keyedUnits(
 ): KeyedUnit[] {
   return scanUnits(segments, maxScanCharacters).map(unit => ({
     ...unit,
-    key: cache ? verdictCacheKey(request, cache.config, part, unit.text) : null,
+    key: cache
+      ? unitVerdictCacheKey(request.organizationId, part, cache.configDigest, unit.text)
+      : null,
   }));
 }
 
+type VerdictLookup = { failed: boolean; verdicts: Map<string, CachedVerdict> };
+
 /**
- * The cached verdicts of `units`, by key, looked up in one call, and the cache status: `off` when
- * the cache is not used or there is nothing to look up. A failed lookup finds no verdict, so every
- * unit is scanned.
+ * The cached verdicts of `units`, by key, looked up in one call, and whether the lookup failed: a
+ * failed lookup finds no verdict, so every unit is scanned. The cache status of a part is derived
+ * from its own units with `cacheStatus`.
  */
 async function lookup(
   organizationId: string,
   units: KeyedUnit[],
   cache: VerdictCache | null
-): Promise<{ status: EnkryptScanCoverage['cache']; verdicts: Map<string, CachedVerdict> }> {
+): Promise<VerdictLookup> {
   const verdicts = new Map<string, CachedVerdict>();
   const keys = units.flatMap(unit => (unit.key ? [unit.key] : []));
-  if (!cache || keys.length === 0) return { status: 'off', verdicts };
+  if (!cache || keys.length === 0) return { failed: false, verdicts };
   try {
     const values = await cache.store.mget(keys);
     keys.forEach((key, index) => {
@@ -233,14 +260,30 @@ async function lookup(
       verdicts.set(key, verdict);
       if (verdict === 'allow') cache.hits.add(key);
     });
-    return { status: verdicts.size > 0 ? 'hit' : 'miss', verdicts };
+    return { failed: false, verdicts };
   } catch (error) {
     warnExceptInTest('[enkrypt-guardrail] verdict cache lookup failed; scanning in full', {
       organization_id: organizationId,
       error: error instanceof Error ? error.message : String(error),
     });
-    return { status: 'error', verdicts };
+    return { failed: true, verdicts };
   }
+}
+
+/**
+ * The cache status of one part: `off` when the cache is not used or the part has nothing to look
+ * up, `error` when the shared lookup failed, `hit` when any of its own units has a cached verdict,
+ * otherwise `miss`. A part does not inherit another part's hit.
+ */
+function cacheStatus(
+  units: KeyedUnit[],
+  cache: VerdictCache | null,
+  { failed, verdicts }: VerdictLookup
+): EnkryptScanCoverage['cache'] {
+  const keys = units.flatMap(unit => (unit.key ? [unit.key] : []));
+  if (!cache || keys.length === 0) return 'off';
+  if (failed) return 'error';
+  return keys.some(key => verdicts.has(key)) ? 'hit' : 'miss';
 }
 
 function withVerdicts(units: KeyedUnit[], verdicts: Map<string, CachedVerdict>): LookedUpUnit[] {
@@ -297,8 +340,8 @@ type CallUnit = KeyedUnit & { last: number };
 /**
  * The units without a cached verdict, each once and each scanned by its own Enkrypt call, so
  * different segments, such as a user message and a tool result, are never judged together. A unit
- * that appears more than once, such as a repeated message, is scanned once, in the order of its
- * first occurrence, and scheduled by its last; see `newestFirst`.
+ * that repeats keeps its first position in the result but runs at its last occurrence; see
+ * `newestFirst`.
  */
 function uncachedUnits(units: LookedUpUnit[]): CallUnit[] {
   const calls = new Map<string, CallUnit>();
@@ -374,11 +417,7 @@ function cacheableVerdict(
 }
 
 /**
- * What to cache for a call, the scan of one unit: an allow or a genuine block, or for a failed call
- * a short-lived allow, so the next request rescans only the units without a verdict, and a failed
- * unit only once its allow expired. A call that was skipped, because the request was blocked
- * first, caches nothing. The caller writes each entry as its call finishes, and an allow is never
- * overwritten.
+ * A skipped unit has no result, and a unit without a cache key cannot be remembered.
  */
 function callCacheEntry(
   { key }: KeyedUnit,
@@ -565,17 +604,16 @@ function scanUnitEntries(
  * each by its own call. A cached block of any unit rejects the request. A cache failure scans the
  * part in full. A failed scan is cached as allowed only briefly; see `isFailedAllow`.
  */
-async function planSegmentsPart(
+function planSegmentsPart(
   part: EnkryptSegmentsPart,
   segments: RequestSegment[],
+  { rendered, units: keyed }: PartUnits,
   request: EnkryptScanContext,
   cache: VerdictCache | null,
-  maxScanCharacters: number
-): Promise<PartPlan> {
-  const rendered = segments.map(renderSegment);
-  const keyed = keyedUnits(request, part, segments, cache, maxScanCharacters);
-  const { status, verdicts } = await lookup(request.organizationId, keyed, cache);
-  const units = withVerdicts(keyed, verdicts);
+  lookupResult: VerdictLookup
+): PartPlan {
+  const status = cacheStatus(keyed, cache, lookupResult);
+  const units = withVerdicts(keyed, lookupResult.verdicts);
   const totalCharacters = joinSegments(rendered).length;
   const coverage: EnkryptScanCoverage = {
     part,
@@ -788,26 +826,21 @@ type ToolPlan = {
  * the part: it blocks when any tool blocks, and is otherwise unavailable or fails open when any
  * tool's scan is or does.
  */
-async function planTools(
-  tools: RequestToolDefinition[],
+function planTools(
+  toolUnits: ToolUnits[],
   request: EnkryptScanContext,
   cache: VerdictCache | null,
-  maxScanCharacters: number
-): Promise<PartPlan> {
+  lookupResult: VerdictLookup
+): PartPlan {
   const { config } = request;
-  const toolUnits = tools.map(tool => ({
-    tool,
-    rendered: tool.segments.map(renderSegment),
-    units: keyedUnits(request, 'tools', tool.segments, cache, maxScanCharacters),
-  }));
-  const { status, verdicts } = await lookup(
-    request.organizationId,
+  const status = cacheStatus(
     toolUnits.flatMap(each => each.units),
-    cache
+    cache,
+    lookupResult
   );
   const plans = toolUnits.map(({ tool, rendered, units: keyed }): ToolPlan => {
     const characters = joinSegments(rendered).length;
-    const units = withVerdicts(keyed, verdicts);
+    const units = withVerdicts(keyed, lookupResult.verdicts);
     const unitCounts = {
       totalUnits: units.length,
       cachedUnits: units.filter(unit => unit.verdict).length,
@@ -922,43 +955,15 @@ async function planTools(
 }
 
 /**
- * Scans the request's tool definitions, each on its own, its system prompt, when it has any, and
- * its conversation, each with its own verdict cache entries. Returns one result per scanned part,
- * in tools, system, conversation order.
- *
- * Every verdict cache lookup finishes before any scan starts. The calls then run strictly one at a
- * time: Enkrypt is shared by every request of every organization, and one request holding several
- * calls in flight at once only slows the others down. They run in this order:
- *
- * 1. The conversation, last unit first: earlier content was usually scanned by an earlier step of
- *    the conversation and is cached, so what is left is mostly the newest content, which is where
- *    new injected instructions arrive. Scanning it first rejects such a request after the fewest
- *    calls. The slices of a long segment go last slice first too, for one rule.
- * 2. The system prompt, then the tool definitions, each last unit first as well: they rarely change
- *    between the steps of a conversation, so they are usually cached and cost no call, and when
- *    uncached they are scanned once for every member of the organization.
- *
- * Only the order of the calls changes: each part's chunk indices and cache entries follow its
- * units.
- *
- * The first call that blocks, and any cached block, stops the scan: the remaining calls are
- * skipped, neither scanned nor cached, since they cannot change the outcome. Only blocking scans
- * block. A scan the guardrail cannot run, for an invalid configuration or a missing API key, makes
- * no call, so it does not stop the others.
- *
- * Each finished call is cached on its own, so when the deadline cuts a long conversation short, the
- * next request rescans only the calls that did not finish. Its entry goes to `deps.onCacheEntry` as
- * soon as it finishes, so a concurrent request of the organization, such as a parallel subagent
- * with the same system prompt and tools, can already use it while this scan goes on; the part's
- * result holds the same entry object. A call the deadline leaves no time to start is not made, and
- * fails like one that ran out of time, but caches nothing, so the next request tries it again; see
- * `isFailedAllow`. They all share one deadline, started
- * before the lookups unless `deps.deadline` is given, so the part results arrive within
- * `deps.timeoutMs` plus the lookup.
+ * Finish all lookups before dispatch: a cached block anywhere can save every call.
+ * Follow the serial order in this directory's AGENTS.md. New instructions usually arrive
+ * at the end of the conversation, so scanning there first can reject with fewer calls.
+ * Return results in tools, system, conversation order regardless of execution order.
+ * `onCacheEntry` receives the same entry object as the result, as soon as it is ready.
  */
 export async function scanRequestWithVerdictCache(
   { parts, ...request }: EnkryptGuardrailRequest,
-  { store, onCacheEntry, onCacheHits, ...deps }: ScanDependencies
+  { store, onUsage, onCacheEntry, onCacheHits, ...deps }: ScanDependencies
 ): Promise<EnkryptCachedScanResult[]> {
   const scanDeps: EnkryptDetectDependencies = {
     ...deps,
@@ -966,14 +971,48 @@ export async function scanRequestWithVerdictCache(
   };
   const { config } = request;
   const cache =
-    store && config.status === 'ready' ? { store, config, hits: new Set<string>() } : null;
-  const [tools, system, conversation] = await Promise.all([
-    parts.tools.length > 0 ? planTools(parts.tools, request, cache, deps.maxScanCharacters) : null,
+    store && config.status === 'ready'
+      ? { store, config, configDigest: configHash(config), hits: new Set<string>() }
+      : null;
+  const toolUnits: ToolUnits[] = parts.tools.map(tool => ({
+    tool,
+    rendered: tool.segments.map(renderSegment),
+    units: keyedUnits(request, 'tools', tool.segments, cache, deps.maxScanCharacters),
+  }));
+  const systemUnits: PartUnits | null =
     parts.system.length > 0
-      ? planSegmentsPart('system', parts.system, request, cache, deps.maxScanCharacters)
+      ? {
+          rendered: parts.system.map(renderSegment),
+          units: keyedUnits(request, 'system', parts.system, cache, deps.maxScanCharacters),
+        }
+      : null;
+  const conversationUnits: PartUnits = {
+    rendered: parts.conversation.map(renderSegment),
+    units: keyedUnits(request, 'conversation', parts.conversation, cache, deps.maxScanCharacters),
+  };
+  const lookupResult = await lookup(
+    request.organizationId,
+    [
+      ...toolUnits.flatMap(each => each.units),
+      ...(systemUnits?.units ?? []),
+      ...conversationUnits.units,
+    ],
+    cache
+  );
+  const [tools, system, conversation] = [
+    parts.tools.length > 0 ? planTools(toolUnits, request, cache, lookupResult) : null,
+    systemUnits
+      ? planSegmentsPart('system', parts.system, systemUnits, request, cache, lookupResult)
       : null,
-    planSegmentsPart('conversation', parts.conversation, request, cache, deps.maxScanCharacters),
-  ]);
+    planSegmentsPart(
+      'conversation',
+      parts.conversation,
+      conversationUnits,
+      request,
+      cache,
+      lookupResult
+    ),
+  ];
   if (cache && cache.hits.size > 0) onCacheHits?.([...cache.hits]);
   const plans = [tools, system, conversation].filter(plan => plan !== null);
   const scanOrder = [conversation, system, tools].flatMap(plan => plan?.scanOrder ?? []);
@@ -988,6 +1027,7 @@ export async function scanRequestWithVerdictCache(
       continue;
     }
     const result = await scanRequest(scan, scanDeps);
+    onUsage?.(result.usageRecords);
     results.set(scan, result);
     blocked ||= result.verdict.action === 'block';
     const unit = unitOfScan.get(scan);

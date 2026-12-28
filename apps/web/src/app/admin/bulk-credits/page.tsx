@@ -34,6 +34,7 @@ import AdminPage from '@/app/admin/components/AdminPage';
 import { BreadcrumbItem, BreadcrumbPage } from '@/components/ui/breadcrumb';
 import { KiloclawExtendTrial } from '@/app/admin/components/KiloclawExtendTrial';
 import { downloadCsv } from '@/lib/admin-csv';
+import { parseCsvEmails } from './csv';
 import { useAdminCreditManagementPermission } from '@/app/admin/useAdminCreditManagementPermission';
 import { CreditManagementAccessOverlay } from '@/app/admin/components/CreditManagementAccessOverlay';
 
@@ -53,41 +54,6 @@ type CreditResult = {
   success: boolean;
   error?: string;
 };
-
-function parseCsvEmails(text: string): { emails: string[]; skippedLines: string[] } {
-  const lines = text.trim().split('\n');
-  const emails: string[] = [];
-  const skippedLines: string[] = [];
-  const seenEmails = new Set<string>();
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].trim();
-    if (!line) continue;
-
-    if (i === 0 && line.toLowerCase().includes('email')) {
-      continue;
-    }
-
-    const parts = line.split(',').map(p => p.trim().replace(/^["']|["']$/g, ''));
-    const email = parts.find(p => p.includes('@')) || parts[0];
-
-    if (!email || !email.includes('@') || !email.includes('.')) {
-      skippedLines.push(`Line ${i + 1}: Invalid email "${line}"`);
-      continue;
-    }
-
-    const normalizedEmail = email.toLowerCase();
-    if (seenEmails.has(normalizedEmail)) {
-      skippedLines.push(`Line ${i + 1}: Duplicate email "${email}"`);
-      continue;
-    }
-
-    seenEmails.add(normalizedEmail);
-    emails.push(normalizedEmail);
-  }
-
-  return { emails, skippedLines };
-}
 
 function generateEmailsCsv(emails: string[]): string {
   return 'email\n' + emails.join('\n');

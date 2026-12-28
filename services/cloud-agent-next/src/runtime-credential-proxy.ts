@@ -4,13 +4,27 @@ import { Buffer } from 'node:buffer';
 import { z } from 'zod';
 import {
   RuntimeHandleClaimsSchema,
+  RuntimeHandleControlFenceSchema,
+  runtimeHandleClaimsMatchControlFence,
+  UTS_RUNTIME_HANDLE_ALG,
+  UTS_RUNTIME_HANDLE_TYP,
   UTS_RUNTIME_HANDLE_VERIFY_PATH,
   UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
   type RuntimeHandleClaims,
 } from '@kilocode/uts-contracts';
-import { requestUtsLocalCredential, type UtsLocalCredentialsEnv } from './uts-local-credentials.js';
-import { readCloudAgentNextSecret, type CloudAgentNextSecretsEnv } from './secrets.js';
+import {
+  localCredentialIssuer,
+  requestUtsLocalCredential,
+  type UtsLocalCredentialsEnv,
+} from './uts-local-credentials.js';
+import {
+  readCloudAgentNextSecret,
+  secretReadFailure,
+  type CloudAgentNextSecretsEnv,
+} from './secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { redactErrorForLog } from '@kilocode/worker-utils';
+import { logger } from './logger.js';
 import {
   resolveRuntimeCredentialProxyRoute,
   type RuntimeCredentialProxyRoute,
@@ -57,26 +71,20 @@ const runtimeProxyGrantBaseSchema = z
   })
   .strict();
 
+export const runtimeProxyFenceSchema = RuntimeHandleControlFenceSchema.extend({
+  allocationId: z.string().min(1).max(256),
+  connectionOrdinal: z.number().int().nonnegative().optional(),
+});
+
 const controlRuntimeProxyGrantV2Schema = runtimeProxyGrantBaseSchema.extend({
   version: z.literal(2),
-  plane: z.literal('control'),
-  providerInstanceId: z.string().min(1),
-  connectionId: z.string().min(1),
-  connectionOrdinal: z.number().int().nonnegative().optional(),
-  wrapperInstanceId: z.string().min(1),
+  ...runtimeProxyFenceSchema.shape,
 });
 
 /** Persisted grants always name the live control-plane allocation, provider, and wrapper. */
 export const runtimeProxyGrantSchema = controlRuntimeProxyGrantV2Schema;
 export type RuntimeProxyGrant = z.infer<typeof runtimeProxyGrantSchema>;
-export type RuntimeProxyFence = {
-  plane: 'control';
-  allocationId: string;
-  providerInstanceId: string;
-  connectionId: string;
-  connectionOrdinal?: number;
-  wrapperInstanceId: string;
-};
+export type RuntimeProxyFence = z.infer<typeof runtimeProxyFenceSchema>;
 type RuntimeProxyGrantInput = Omit<
   z.infer<typeof controlRuntimeProxyGrantV2Schema>,
   'version' | 'grantId' | 'nonce'
@@ -137,21 +145,52 @@ export async function issueRuntimeCredentialProxyHandle(
       exp,
     },
     secret,
-    { algorithm: 'HS256' }
+    { algorithm: 'HS384' }
   );
 }
 
 export class RuntimeHandleVerificationUnavailable extends Error {}
 
+const RUNTIME_HANDLE_SECRET_READ_FAILED_LOG_TAG = 'runtime_handle_secret_read_failed';
+
+function errorClassName(error: unknown): string {
+  return error instanceof Error ? error.name : typeof error;
+}
+
+async function readRuntimeHandleSigningSecret(
+  env: UtsLocalCredentialsEnv,
+  ctx: SecretsExecutionContext | undefined,
+  operation: 'verify' | 'verify_expiry'
+): Promise<string | null> {
+  try {
+    return await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx);
+  } catch (error) {
+    const failure = secretReadFailure(error);
+    const retryable = failure?.retryable ?? false;
+    logger
+      .withFields({
+        logTag: RUNTIME_HANDLE_SECRET_READ_FAILED_LOG_TAG,
+        operation,
+        secretReason: failure?.reason ?? 'unclassified',
+        retryable,
+        errorClass: errorClassName(error),
+        error: redactErrorForLog(error).error,
+      })
+      .warn('Runtime handle secret read failed');
+    if (retryable) {
+      throw new RuntimeHandleVerificationUnavailable('Runtime handle verification unavailable');
+    }
+    return null;
+  }
+}
+
 const UTS_RUNTIME_HANDLE_VERIFY_CACHE_MAX_ENTRIES = 512;
 /**
- * Full verification enforces live authorization at UTS (account, sandbox grant, organization
- * membership, SSO and authority fencing). The positive cache is module-local, so another
- * isolate's revocation cannot clear it; keep the window short enough that a revocation written
- * elsewhere reaches every isolate promptly.
+ * `expiryOnly` bypasses liveness by contract and only diagnoses handle expiry, so only it is
+ * cached. Full verification enforces live authorization at UTS (account, sandbox grant,
+ * organization membership, SSO and authority fencing); another isolate's revocation cannot clear
+ * a module-local entry, so every request asks UTS.
  */
-const UTS_RUNTIME_HANDLE_VERIFY_FULL_CACHE_TTL_MS = 2_000;
-/** `expiryOnly` bypasses liveness by contract and only diagnoses handle expiry. */
 const UTS_RUNTIME_HANDLE_VERIFY_EXPIRY_ONLY_CACHE_TTL_MS = 15_000;
 const UTS_RUNTIME_HANDLE_VERIFY_INFLIGHT_MAX_ENTRIES = 512;
 /** Above the longest legitimate STS mint plus UTS fetch, so a cancelled caller cannot leak. */
@@ -302,7 +341,7 @@ export function isUtsRuntimeHandle(value: string): boolean {
   if (typeof value !== 'string' || value.length > 4096) return false;
   try {
     const { typ, alg } = decodeProtectedHeader(value);
-    return typ === 'uts-runtime-handle' && alg === 'UTS-opaque';
+    return typ === UTS_RUNTIME_HANDLE_TYP && alg === UTS_RUNTIME_HANDLE_ALG;
   } catch {
     return false;
   }
@@ -319,6 +358,38 @@ export function backingTokenGrantScope(
   return admittedIssuer === 'legacy' ? null : grantScope;
 }
 
+export type RuntimeHandleIssuer = 'legacy' | 'uts';
+
+/**
+ * The one runtime-handle issuer resolver. The deployment selector stays authoritative: an invalid
+ * RUNTIME_HANDLE_ISSUER resolves to null even when a session-level issuer is supplied, so issuance,
+ * verification, and denial confirmation fail closed everywhere.
+ */
+export function resolveRuntimeHandleIssuer(
+  deploymentValue: string | undefined,
+  sessionIssuer?: RuntimeHandleIssuer | null
+): RuntimeHandleIssuer | null {
+  const deployment = localCredentialIssuer(deploymentValue);
+  if (deployment === null) return null;
+  return sessionIssuer === undefined ? deployment : sessionIssuer;
+}
+
+export type RuntimeHandleVerificationMethod = 'legacy' | 'uts';
+
+/**
+ * The one legacy-vs-UTS verification policy. UTS-selected sessions verify UTS handles at UTS and
+ * still admit unexpired Worker-signed draining handles; legacy-selected sessions verify only
+ * Worker-signed handles; every null issuer admits nothing.
+ */
+export function runtimeHandleVerificationMethod(
+  issuer: RuntimeHandleIssuer | null,
+  handle: string
+): RuntimeHandleVerificationMethod | null {
+  if (issuer === null) return null;
+  if (isUtsRuntimeHandle(handle)) return issuer === 'uts' ? 'uts' : null;
+  return 'legacy';
+}
+
 /**
  * A UTS handle verifies at UTS; a Worker-signed handle verifies with this Worker's key. Both stay
  * valid until their own expiry, so a wrapper draining through the issuer flip can finish on the
@@ -331,7 +402,7 @@ export async function verifyRuntimeCredentialProxyHandle(
 ): Promise<RuntimeProxyHandleClaims | null> {
   if (isUtsRuntimeHandle(value)) return verifyUtsRuntimeHandle(env, value, ctx);
   return verifyRuntimeCredentialProxyHandleWithSecretReader(value, () =>
-    readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null)
+    readRuntimeHandleSigningSecret(env, ctx, 'verify')
   );
 }
 
@@ -345,9 +416,9 @@ async function verifyUtsRuntimeHandle(
   const environment = utsRuntimeHandleEnvironmentKey(env);
   const key = utsRuntimeHandleVerificationKey(environment, expiryOnly, value);
   const now = Date.now();
-  const cached = utsRuntimeHandleVerificationCache.get(key);
+  const cached = expiryOnly ? utsRuntimeHandleVerificationCache.get(key) : undefined;
   if (cached) {
-    if (cached.expiresAt > now && (expiryOnly || cached.claims.exp * 1000 > now)) {
+    if (cached.expiresAt > now) {
       // Refresh recency for LRU eviction.
       utsRuntimeHandleVerificationCache.delete(key);
       utsRuntimeHandleVerificationCache.set(key, cached);
@@ -393,28 +464,18 @@ async function verifyUtsRuntimeHandle(
     }
     const verifiedAt = Date.now();
     if (!expiryOnly && claims.data.exp * 1000 <= verifiedAt) return null;
-    if (utsRuntimeHandleVerificationInvalidationEpoch === epoch) {
-      const expiresAt = expiryOnly
-        ? verifiedAt + UTS_RUNTIME_HANDLE_VERIFY_EXPIRY_ONLY_CACHE_TTL_MS
-        : Math.min(
-            verifiedAt + UTS_RUNTIME_HANDLE_VERIFY_FULL_CACHE_TTL_MS,
-            claims.data.exp * 1000
-          );
-      if (expiresAt > verifiedAt) {
-        utsRuntimeHandleVerificationCache.delete(key);
-        utsRuntimeHandleVerificationCache.set(key, {
-          claims: claims.data,
-          expiresAt,
-          handle: value,
-          sessionId: claims.data.sessionId,
-        });
-        while (
-          utsRuntimeHandleVerificationCache.size > UTS_RUNTIME_HANDLE_VERIFY_CACHE_MAX_ENTRIES
-        ) {
-          const oldest = utsRuntimeHandleVerificationCache.keys().next().value;
-          if (oldest === undefined) break;
-          utsRuntimeHandleVerificationCache.delete(oldest);
-        }
+    if (expiryOnly && utsRuntimeHandleVerificationInvalidationEpoch === epoch) {
+      utsRuntimeHandleVerificationCache.delete(key);
+      utsRuntimeHandleVerificationCache.set(key, {
+        claims: claims.data,
+        expiresAt: verifiedAt + UTS_RUNTIME_HANDLE_VERIFY_EXPIRY_ONLY_CACHE_TTL_MS,
+        handle: value,
+        sessionId: claims.data.sessionId,
+      });
+      while (utsRuntimeHandleVerificationCache.size > UTS_RUNTIME_HANDLE_VERIFY_CACHE_MAX_ENTRIES) {
+        const oldest = utsRuntimeHandleVerificationCache.keys().next().value;
+        if (oldest === undefined) break;
+        utsRuntimeHandleVerificationCache.delete(oldest);
       }
     }
     return claims.data;
@@ -440,7 +501,8 @@ export async function verifyRuntimeCredentialProxyHandleWithSecretReader(
   if (value.length > 4096) return null;
   try {
     // Only reject by the unauthenticated header; a runtime handle still needs signature verification.
-    if (decodeProtectedHeader(value).alg !== 'HS256') return null;
+    const alg = decodeProtectedHeader(value).alg;
+    if (alg !== 'HS384' && alg !== 'HS256') return null;
   } catch {
     return null;
   }
@@ -453,7 +515,7 @@ export function verifyRuntimeCredentialProxyHandleWithSecret(
 ): RuntimeProxyHandleClaims | null {
   if (!secret || value.length > 4096) return null;
   try {
-    const verified = jwt.verify(value, secret, { algorithms: ['HS256'] });
+    const verified = jwt.verify(value, secret, { algorithms: ['HS384', 'HS256'] });
     const claims = sessionClaimsSchema.safeParse(verified);
     return claims.success ? claims.data : null;
   } catch {
@@ -472,14 +534,37 @@ export async function verifyRuntimeCredentialProxyHandleExpiresAt(
   value: string,
   ctx?: SecretsExecutionContext
 ): Promise<number | null> {
-  if (isUtsRuntimeHandle(value)) {
+  return verifyRuntimeCredentialProxyHandleExpiresAtForIssuer(
+    env,
+    value,
+    isUtsRuntimeHandle(value) ? 'uts' : 'legacy',
+    ctx
+  );
+}
+
+/**
+ * Verifies a handle's tolerated expiry under the shared issuer policy, so an invalid issuer or a
+ * UTS handle selected under legacy admits nothing.
+ */
+export async function verifyRuntimeCredentialProxyHandleExpiresAtForIssuer(
+  env: UtsLocalCredentialsEnv,
+  value: string,
+  issuer: RuntimeHandleIssuer | null,
+  ctx?: SecretsExecutionContext
+): Promise<number | null> {
+  const method = runtimeHandleVerificationMethod(issuer, value);
+  if (method === null) return null;
+  if (method === 'uts') {
     const claims = await verifyUtsRuntimeHandle(env, value, ctx, true);
     return claims === null ? null : claims.exp * 1000;
   }
-  const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
+  const secret = await readRuntimeHandleSigningSecret(env, ctx, 'verify_expiry');
   if (!secret || value.length > 4096) return null;
   try {
-    const verified = jwt.verify(value, secret, { algorithms: ['HS256'], ignoreExpiration: true });
+    const verified = jwt.verify(value, secret, {
+      algorithms: ['HS384', 'HS256'],
+      ignoreExpiration: true,
+    });
     const claims = sessionClaimsSchema.safeParse(verified);
     return claims.success ? claims.data.exp * 1000 : null;
   } catch {
@@ -508,14 +593,7 @@ export function runtimeProxyClaimsMatchFence(
   fence: RuntimeProxyFence
 ): boolean {
   if (!('fence' in claims)) return true;
-  if (claims.allocationId !== fence.allocationId) return false;
-  const issued = claims.fence;
-  return (
-    issued.plane === 'control' &&
-    issued.connectionId === fence.connectionId &&
-    issued.providerInstanceId === fence.providerInstanceId &&
-    issued.wrapperInstanceId === fence.wrapperInstanceId
-  );
+  return runtimeHandleClaimsMatchControlFence(claims, fence);
 }
 
 export function matchesRuntimeProxyGrantHandle(

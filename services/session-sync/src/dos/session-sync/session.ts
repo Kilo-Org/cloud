@@ -1,3 +1,5 @@
+import { boundedSessionTitle } from '@kilocode/session-ingest-contracts';
+import { isDefaultSessionTitle } from '@kilocode/session-ingest-contracts/session-live-summary';
 import type { HostedProducer } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import type { HostedSessionBinding } from '@kilocode/worker-utils/session-sync-internal-contract';
 import { and, desc, eq } from 'drizzle-orm';
@@ -184,14 +186,8 @@ export function writable(
   return meta;
 }
 
-const DEFAULT_SESSION_TITLE_PATTERN =
-  /^(New session - |Child session - )\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
-
-export function isPlaceholderTitle(title: string | null): boolean {
-  if (title === null) return true;
-  const trimmed = title.trim();
-  return trimmed === '' || DEFAULT_SESSION_TITLE_PATTERN.test(trimmed);
-}
+export const isPlaceholderTitle = (title: string | null): boolean =>
+  !title?.trim() || isDefaultSessionTitle(title?.trim());
 
 function readEntityTitle(db: Db, sessionID: string): string | null | undefined {
   const entity = db
@@ -202,9 +198,10 @@ function readEntityTitle(db: Db, sessionID: string): string | null | undefined {
   if (entity?.value === null || entity?.value === undefined) return undefined;
   try {
     const parsed: unknown = JSON.parse(entity.value);
-    if (parsed !== null && typeof parsed === 'object' && 'title' in parsed) {
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      if (!('title' in parsed)) return null;
       const title = (parsed as { title?: unknown }).title;
-      if (typeof title === 'string') return title.slice(0, 1024).replace(/[\uD800-\uDBFF]$/, '');
+      if (typeof title === 'string') return boundedSessionTitle(title);
       if (title === null) return null;
     }
   } catch {
@@ -214,18 +211,23 @@ function readEntityTitle(db: Db, sessionID: string): string | null | undefined {
 }
 
 /**
- * Effective display title precedence: user rename (`title_override`) -> real CLI entity title ->
- * control-plane generated fallback (`generated_title`) -> placeholder CLI entity title.
+ * The single display title resolver. Precedence: deleted session (`null`) -> user rename
+ * (`title_override`) -> real CLI entity title -> control-plane `generated_title` -> placeholder
+ * CLI entity title. An absent, blob-stored, or unreadable session entity with no generated
+ * fallback returns `undefined` (no canonical title) so callers can map it to their wire contract.
  */
-export function effectiveTitle(db: Db, meta: Meta): string | null {
+export function resolveTitle(db: Db, meta: Meta): string | null | undefined {
   if (meta.deleted_at !== null) return null;
-  if (meta.title_override !== null) return meta.title_override;
+  if (meta.title_override !== null) return boundedSessionTitle(meta.title_override);
   const entityTitle = readEntityTitle(db, meta.session_id);
-  if (entityTitle !== undefined && entityTitle !== null && !isPlaceholderTitle(entityTitle)) {
-    return entityTitle;
-  }
-  if (meta.generated_title !== null) return meta.generated_title;
-  return entityTitle ?? null;
+  if (typeof entityTitle === 'string' && !isPlaceholderTitle(entityTitle)) return entityTitle;
+  if (meta.generated_title !== null) return boundedSessionTitle(meta.generated_title);
+  return entityTitle;
+}
+
+/** Effective display title as a nullable string, mapping a missing title to `null`. */
+export function effectiveTitle(db: Db, meta: Meta): string | null {
+  return resolveTitle(db, meta) ?? null;
 }
 
 /** The compact hosted binding the internal lifecycle routes return. */
@@ -324,11 +326,12 @@ export function register(
     }
     assertHostedProducer(meta, producer, 'register');
     if (meta.source_id === null) {
+      const next = { ...meta, source_id: sourceID, last_activity_at: now, updated_at: now };
       db.update(session)
-        .set({ source_id: sourceID, last_activity_at: now })
+        .set({ source_id: sourceID, last_activity_at: now, updated_at: now })
         .where(eq(session.key, KEY))
         .run();
-      return { created: false, state: toState(db, { ...meta, source_id: sourceID }) };
+      return { created: false, state: toState(db, next) };
     }
     if (meta.source_id !== sourceID) {
       raise('source_conflict', 'The session is bound to another source');
@@ -339,18 +342,37 @@ export function register(
     logHostedRefusal('register', 'source_unbound');
     raise('session_not_found', 'The hosted session was not precreated');
   }
-  const row = {
+  const row = createSession(db, principal, sessionID, now, { source_id: sourceID });
+  return { created: true, state: toState(db, row) };
+}
+
+export type SessionRowOverrides = Partial<
+  Omit<Meta, 'key' | 'session_id' | 'tenant_type' | 'tenant_id' | 'creator_id'>
+>;
+
+/**
+ * The single persisted shape for every new session row, plus the creator's owner grant.
+ * Each creation flow supplies only its flow-specific overrides.
+ */
+export function createSession(
+  db: Db,
+  principal: Principal,
+  sessionID: string,
+  now: number,
+  overrides: SessionRowOverrides = {}
+): Meta {
+  const row: Meta = {
     key: KEY,
     session_id: sessionID,
     tenant_type: principal.tenant.type,
     tenant_id: principal.tenant.id,
     creator_id: principal.userID,
-    source_id: sourceID,
+    source_id: null,
     producer_epoch: 0,
     hosted_allocation_id: null,
     last_transition_id: null,
     run_batches: 0,
-    retention_policy: 'idle_90d' as const,
+    retention_policy: 'idle_90d',
     cloud_agent_session_id: null,
     created_on_platform: null,
     title_override: null,
@@ -367,10 +389,11 @@ export function register(
     last_write_at: now,
     last_activity_at: now,
     deleted_at: null,
+    ...overrides,
   };
   db.insert(session).values(row).run();
   db.insert(sessionRoles).values({ principal_id: principal.userID, role: 'owner' }).run();
-  return { created: true, state: toState(db, row) };
+  return row;
 }
 
 /**

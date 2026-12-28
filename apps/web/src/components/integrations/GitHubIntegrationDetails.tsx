@@ -24,6 +24,7 @@ import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import { buildGitHubInstallState } from './github-install-state';
+import { getGitHubAppName } from '@/lib/integrations/platforms/github/github-app-name';
 import { useConfirm } from '@/components/ui/confirm';
 import { OrganizationGitHubInstallations } from './OrganizationGitHubInstallations';
 import { GitHubIdentityCard } from './GitHubIdentityCard';
@@ -162,6 +163,35 @@ function GitHubIntegrationOutcomeToasts({
   return null;
 }
 
+type SelectedRepository = { id: number; full_name: string };
+
+export function SelectedRepositoryBadges({ repositories }: { repositories: SelectedRepository[] }) {
+  const [isExpanded, setIsExpanded] = useState(false);
+  const hasMore = repositories.length > 10;
+  const visibleRepositories = isExpanded ? repositories : repositories.slice(0, 10);
+
+  return (
+    <>
+      {visibleRepositories.map(repo => (
+        <Badge key={repo.id} variant="secondary">
+          {repo.full_name}
+        </Badge>
+      ))}
+      {hasMore && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-expanded={isExpanded}
+          onClick={() => setIsExpanded(expanded => !expanded)}
+        >
+          {isExpanded ? 'Show less' : `+${repositories.length - 10} more`}
+        </Button>
+      )}
+    </>
+  );
+}
+
 export function GitHubIntegrationDetails(props: GitHubIntegrationDetailsProps) {
   if (props.error === 'install_state_invalid') {
     return (
@@ -256,10 +286,30 @@ function GitHubIntegrationDetailsContent({
     enabled: !!organizationId && !appReturnPath,
   });
 
-  // Fetch models for the model selector
+  // Fetch GitHub App installation status
+  const {
+    data: installationData,
+    isLoading,
+    refetch,
+  } = useQuery(trpc.githubApps.getInstallation.queryOptions(input));
+
+  const installation = installationData?.installation;
+  const isInstalled = installationData?.installed;
+  const status = installation?.status;
+  const isPendingApproval = status === 'awaiting_installation';
+  const isMismatchLanding = error === 'install_state_user_mismatch' && !fromApp;
+  const isFromAppOutcomeLanding = Boolean(fromApp && hasAppOutcome);
+
+  // Fetch models for the model selector only when the installed management card renders.
   const { data: openRouterModels, isLoading: isLoadingModels } = useModelSelectorList(
     organizationId,
-    !appReturnPath
+    Boolean(
+      !isMismatchLanding &&
+      !isFromAppOutcomeLanding &&
+      isInstalled &&
+      installation &&
+      !isPendingApproval
+    )
   );
 
   const modelOptions = useMemo<ModelOption[]>(() => {
@@ -274,8 +324,7 @@ function GitHubIntegrationDetailsContent({
     );
   }, [openRouterModels]);
 
-  // Track selected model
-  const [selectedModel, setSelectedModel] = useState<string>('');
+  const displayedModel = installationData?.installation?.modelSlug ?? '';
   const installationDetectedRef = useRef(false);
   const launchedInstallStates = useRef(new Set<string>());
 
@@ -289,23 +338,20 @@ function GitHubIntegrationDetailsContent({
     const isLiteApp = appReturnPath
       ? onboardingAppType === 'lite'
       : organizationData?.settings?.github_app_type === 'lite';
-    if (isLiteApp) {
-      return process.env.NEXT_PUBLIC_GITHUB_LITE_APP_NAME || 'KiloConnect-Lite';
-    }
-    return process.env.NEXT_PUBLIC_GITHUB_APP_NAME || 'KiloConnect';
+    return getGitHubAppName(isLiteApp ? 'lite' : 'standard');
   }, [appReturnPath, onboardingAppType, organizationData?.settings?.github_app_type]);
 
-  // Fetch GitHub App installation status
-  const {
-    data: installationData,
-    isLoading,
-    refetch,
-  } = useQuery(trpc.githubApps.getInstallation.queryOptions(input));
-
-  // Check if user has pending installation in another org
-  const { data: pendingCheck } = useQuery(
-    trpc.githubApps.checkUserPendingInstallation.queryOptions(input)
-  );
+  // Check if user has pending installation in another org.
+  const { data: pendingCheck } = useQuery({
+    ...trpc.githubApps.checkUserPendingInstallation.queryOptions(input),
+    enabled: Boolean(
+      installationData &&
+      !isMismatchLanding &&
+      !isFromAppOutcomeLanding &&
+      !isPendingApproval &&
+      !(isInstalled && installation)
+    ),
+  });
 
   const uninstallApp = useMutation(
     trpc.githubApps.uninstallApp.mutationOptions({
@@ -358,13 +404,6 @@ function GitHubIntegrationDetailsContent({
 
   const mintInstallState = useMutation(trpc.githubApps.mintInstallState.mutationOptions());
 
-  // Initialize selected model from installation data
-  useEffect(() => {
-    if (installationData?.installation?.modelSlug) {
-      setSelectedModel(installationData.installation.modelSlug);
-    }
-  }, [installationData?.installation?.modelSlug]);
-
   useEffect(() => {
     if (!appReturnPath) return;
 
@@ -382,7 +421,6 @@ function GitHubIntegrationDetailsContent({
     };
   }, [appReturnPath, refetch]);
 
-  const isInstalled = installationData?.installed;
   useEffect(() => {
     if (!appReturnPath || !isInstalled || installationDetectedRef.current) return;
     installationDetectedRef.current = true;
@@ -390,7 +428,6 @@ function GitHubIntegrationDetailsContent({
   }, [appReturnPath, isInstalled, onInstallationDetected]);
 
   const handleModelChange = (modelSlug: string) => {
-    setSelectedModel(modelSlug);
     updateModel.mutate(
       { modelSlug, organizationId, integrationId: installationData?.installation?.id },
       {
@@ -559,13 +596,16 @@ function GitHubIntegrationDetailsContent({
   };
 
   if (isLoading && !hasAppOutcome) {
-    return appReturnPath ? (
-      <div className="animate-pulse space-y-4 rounded-xl border border-border bg-surface-background p-6">
-        <div className="h-5 w-40 rounded bg-surface-hover" />
-        <div className="h-16 rounded-lg bg-surface-raised" />
-        <div className="h-10 rounded-md bg-surface-hover" />
-      </div>
-    ) : (
+    if (appReturnPath) {
+      return (
+        <div className="animate-pulse space-y-4 rounded-xl border border-border bg-surface-background p-6">
+          <div className="h-5 w-40 rounded bg-surface-hover" />
+          <div className="h-16 rounded-lg bg-surface-raised" />
+          <div className="h-10 rounded-md bg-surface-hover" />
+        </div>
+      );
+    }
+    const loadingCard = (
       <Card>
         <CardContent className="pt-6">
           <div className="animate-pulse space-y-4">
@@ -575,12 +615,16 @@ function GitHubIntegrationDetailsContent({
         </CardContent>
       </Card>
     );
+    if (organizationId) return loadingCard;
+    return (
+      <div className="space-y-6">
+        {loadingCard}
+        <GitHubIdentityCard key="github-identity" />
+      </div>
+    );
   }
 
-  const installation = installationData?.installation;
   const managementInput = buildGitHubManagementInput(organizationId, installation?.id);
-  const status = installation?.status;
-  const isPendingApproval = status === 'awaiting_installation';
 
   // Non-app mismatch landing: show corrective copy when the callback
   // detected a user mismatch and redirects without fromApp=1.  The
@@ -830,13 +874,10 @@ function GitHubIntegrationDetailsContent({
                     <div className="space-y-2">
                       <span className="text-sm font-medium">Selected Repositories:</span>
                       <div className="flex flex-wrap gap-2">
-                        {installation.repositories.map(
-                          (repo: { id: number; full_name: string }) => (
-                            <Badge key={repo.id} variant="secondary">
-                              {repo.full_name}
-                            </Badge>
-                          )
-                        )}
+                        <SelectedRepositoryBadges
+                          key={installation.installationId}
+                          repositories={installation.repositories}
+                        />
                       </div>
                     </div>
                   )}
@@ -854,7 +895,7 @@ function GitHubIntegrationDetailsContent({
                   label="AI Model"
                   helperText="Select the AI model to use when responding to GitHub bot mentions"
                   models={modelOptions}
-                  value={selectedModel}
+                  value={displayedModel}
                   onValueChange={handleModelChange}
                   isLoading={isLoadingModels}
                   placeholder="Select a model"
@@ -950,38 +991,10 @@ function GitHubIntegrationDetailsContent({
         </CardContent>
       </Card>
 
-      {!organizationId ? (
+      {!organizationId && !appReturnPath && (
         // The identity link round trip completes on the full web app (its
         // callback requires a web session), so the shell does not offer it.
-        appReturnPath ? null : (
-          <GitHubIdentityCard isInstalled={Boolean(isInstalled)} />
-        )
-      ) : (
-        !appReturnPath && (
-          <Card>
-            <CardHeader>
-              <div className="space-y-1.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <CardTitle className="flex items-center gap-2">
-                    <UserRound className="h-5 w-5" />
-                    Use your GitHub identity
-                  </CardTitle>
-                  <Badge variant="outline">Optional</Badge>
-                </div>
-                <CardDescription>
-                  Your GitHub identity is personal, not owned by this organization. Manage it from
-                  your personal integration to let eligible Cloud Agent sessions act as you where
-                  supported repository access is available.
-                </CardDescription>
-              </div>
-            </CardHeader>
-            <CardContent>
-              <Button asChild variant="outline">
-                <Link href="/integrations/github#github-identity">Manage GitHub identity</Link>
-              </Button>
-            </CardContent>
-          </Card>
-        )
+        <GitHubIdentityCard key="github-identity" isInstalled={Boolean(isInstalled)} />
       )}
 
       {/* App-initiated flow: show outcome and "Return to Kilo App" after install
@@ -989,11 +1002,11 @@ function GitHubIntegrationDetailsContent({
           route) but a server redirect does not always open the app.  This fallback
           stays visible so the user can tap the button — a user-initiated navigation
           reliably triggers the universal link. */}
-      {fromApp && (isInstalled || isPendingApproval || hasAppOutcome) && (
+      {fromApp && (isInstalled || isPendingApproval) && (
         <Card className="border-primary/30 bg-primary/5">
           <CardContent className="pt-6">
             <div className="flex flex-col items-center gap-4 text-center">
-              {success || isInstalled ? (
+              {isInstalled ? (
                 <>
                   <CheckCircle2 className="h-8 w-8 text-green-500" />
                   <div className="space-y-1">
@@ -1014,7 +1027,7 @@ function GitHubIntegrationDetailsContent({
                     </Link>
                   </Button>
                 </>
-              ) : pendingApproval || isPendingApproval ? (
+              ) : (
                 <>
                   <RefreshCw className="h-8 w-8 text-amber-500" />
                   <div className="space-y-1">
@@ -1035,77 +1048,6 @@ function GitHubIntegrationDetailsContent({
                       Done
                     </Link>
                   </Button>
-                </>
-              ) : error === 'install_state_user_mismatch' ? (
-                <>
-                  <UserRound className="h-8 w-8 text-amber-500" />
-                  <div className="space-y-1">
-                    <h3 className="text-lg font-semibold">Account mismatch</h3>
-                    <p className="text-muted-foreground text-sm">
-                      This connection was started from the Kilo App signed in as a different
-                      account. Sign in to the web with that account, or start again from the app.
-                    </p>
-                  </div>
-                  <Button asChild variant="outline" className="mt-2">
-                    <Link
-                      href={buildAppReturnHref(
-                        'error=install_state_user_mismatch',
-                        organizationId,
-                        appBasePath
-                      )}
-                    >
-                      Back
-                    </Link>
-                  </Button>
-                </>
-              ) : error === 'not_installation_admin' || error === 'installation_already_claimed' ? (
-                <>
-                  <XCircle className="h-8 w-8 text-destructive" />
-                  <div className="space-y-1">
-                    <h3 className="text-lg font-semibold">Cannot complete installation</h3>
-                    <p className="text-muted-foreground text-sm">
-                      {error === 'not_installation_admin'
-                        ? 'Only a GitHub admin of that account can connect it. Ask an organization admin to install Kilo.'
-                        : 'That GitHub installation is already connected to another Kilo account. Disconnect it there first.'}
-                    </p>
-                  </div>
-                  <Button asChild variant="outline" className="mt-2">
-                    <Link
-                      href={buildAppReturnHref(
-                        `error=${encodeURIComponent(error)}`,
-                        organizationId,
-                        appBasePath
-                      )}
-                    >
-                      Back
-                    </Link>
-                  </Button>
-                </>
-              ) : (
-                <>
-                  <XCircle className="h-8 w-8 text-destructive" />
-                  <div className="space-y-1">
-                    <h3 className="text-lg font-semibold">Installation failed</h3>
-                    <p className="text-muted-foreground text-sm">
-                      The installation did not complete. Try again or return to the Kilo App.
-                    </p>
-                  </div>
-                  <div className="flex gap-2">
-                    <Button variant="outline" asChild>
-                      <Link
-                        href={buildAppReturnHref(
-                          `error=${encodeURIComponent(error ?? 'installation_failed')}`,
-                          organizationId,
-                          appBasePath
-                        )}
-                      >
-                        Back
-                      </Link>
-                    </Button>
-                    <Button onClick={handleAppRetry} disabled={mintInstallState.isPending}>
-                      Try again
-                    </Button>
-                  </div>
                 </>
               )}
             </div>

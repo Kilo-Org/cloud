@@ -2,9 +2,11 @@ import { type GlanceableStatusKind } from '@kilocode/app-shared/glanceable-agent
 
 import { i18n } from '@/i18n';
 import { formatNumber } from '@/lib/format';
+import { selectSessionRowStatusKind } from '@/lib/session-row-status';
 import { listFormat } from '@/lib/intl-cache';
 import { platformLabel } from '@/lib/platform-label';
 import { parseTimestamp, timeAgo } from '@/lib/utils';
+import { classifySessionCostShape } from './session-cost-shape';
 
 /**
  * Speech-friendly relative-time formatter.
@@ -29,32 +31,24 @@ export function formatSpokenTimeAgo(timestamp: string | null | undefined, nowMs?
  * caller can omit the cost phrase from the spoken meta entirely (matching
  * the visible surface, which omits cost when there is none).
  *
- * Spoken and visible agree on the omit band (1..49 µ$ → null). Branching
- * uses the same half-cent threshold as the visible formatter (`>= 5000` µ$):
- *   - `>= 5000` µ$: whole-cent rounding, then
+ * Spoken and visible agree on the omit band and the half-cent boundary because
+ * both branch on the shared `classifySessionCostShape`:
+ *   - whole cents: whole-cent rounding, then
  *       under $1 → `"<N> cent(s)"`
  *       $1+     → `"<N> dollar(s)"` plus `" <N> cent(s)"` only when the
  *                 cents component is non-zero
- *   - below 5000 µ$: fractional cents to 2 decimal places with trailing
+ *   - fractional cents: fractional cents to 2 decimal places with trailing
  *     zeros trimmed (e.g. `0.4 cents` for 4000 µ$), always plural `cents`.
  *     Below half a cent the spoken form is the exact humanized reading of
  *     the visible 4-decimal string.
  */
 export function formatSpokenCost(microdollars: number | null | undefined): string | null {
-  if (microdollars === null || microdollars === undefined) {
+  const shape = classifySessionCostShape(microdollars);
+  if (shape.kind === 'omit') {
     return null;
   }
-  if (!Number.isFinite(microdollars)) {
-    return null;
-  }
-  if (microdollars <= 0) {
-    return null;
-  }
-  if (microdollars >= 5000) {
-    const cents = Math.round(microdollars / 10_000);
-    if (cents <= 0) {
-      return null;
-    }
+  if (shape.kind === 'whole-cents') {
+    const cents = Math.round(shape.microdollars / 10_000);
     if (cents < 100) {
       return `${formatNumber(cents, i18n.language)} ${i18n.t('agents.sessionRow.cent', {
         count: cents,
@@ -75,11 +69,8 @@ export function formatSpokenCost(microdollars: number | null | undefined): strin
     )}`;
   }
   // Sub-half-cent: fractional cents, 2 dp, trim trailing zeros.
-  const fractional = microdollars / 10_000;
+  const fractional = shape.microdollars / 10_000;
   const rounded = Math.round(fractional * 100) / 100;
-  if (rounded <= 0) {
-    return null;
-  }
   return `${formatNumber(rounded, i18n.language, { maximumFractionDigits: 2 })} ${i18n.t(
     'agents.sessionRow.cent',
     { count: rounded }
@@ -174,15 +165,16 @@ export function sessionRowAccessibilityLabel({
   platform,
 }: SessionRowAccessibilityLabelInputs): string {
   const parts: string[] = [title];
-  if (needsInput) {
+  const status = selectSessionRowStatusKind({ needsInput, statusKind, live });
+  if (status === 'needsInput') {
     parts.push(i18n.t('agents.sessionRow.needsInput'));
-  } else if (statusKind === 'scheduled') {
+  } else if (status === 'scheduled') {
     // A scheduled row draws the Clock and the SCHEDULED label whether or not
     // it is live (a stored history row reads SCHEDULED too), so the state word
     // is spoken without the live gate. The wake time, when known, rides in
     // `meta` and is appended below.
     parts.push(i18n.t('common.scheduled'));
-  } else if (live) {
+  } else if (status === 'live') {
     if (statusKind != null) {
       // Name the state the glyph draws. The ui row renders the running glyph
       // for any set kind but idle, so a `needsInput` kind with the attention

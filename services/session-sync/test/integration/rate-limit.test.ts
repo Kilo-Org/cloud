@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { app } from '../../src/app';
 import { getSessionSyncDOStub } from '../../src/dos/SessionSyncDO';
 import type { Env } from '../../src/env';
-import { batch, client, grant, newSessionID, personal, testEnv } from '../helpers';
+import { batch, client, grant, member, newSessionID, personal, testEnv } from '../helpers';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -131,6 +131,113 @@ it('calls the user block binding once per ten admitted batch requests', async ()
   });
 });
 
+it('fails fast when the data block limiter hangs, releases reserved batch capacity, and recovers', async () => {
+  const principal = personal(`hung-data-limit-${crypto.randomUUID()}`);
+  const id = newSessionID();
+  const sourceID = crypto.randomUUID();
+  const api = client(principal);
+  expect((await api.register(id, sourceID)).status).toBe(201);
+  const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID: id });
+  const hung = vi.fn<RateLimit['limit']>(() => new Promise<never>(() => {}));
+  await runInDurableObject(stub, instance => {
+    const exposed = instance as unknown as { env: Env };
+    exposed.env = { ...exposed.env, USER_DATA_BLOCK_LIMITER: { limit: hung } };
+  });
+  const responses = await Promise.all(
+    Array.from({ length: 3 }, (_, index) =>
+      api.apply(
+        id,
+        batch(sourceID, index, index + 1, [
+          { op: 'put', kind: 'message', id: `m${index}`, value: index },
+        ])
+      )
+    )
+  );
+  expect(hung).toHaveBeenCalledTimes(1);
+  for (const response of responses) {
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('3');
+    expect(await response.json()).toMatchObject({
+      error: { code: 'service_overloaded' },
+    });
+  }
+  await runInDurableObject(stub, instance => {
+    const exposed = instance as unknown as { pendingBatchBytes: number; pendingBatches: number };
+    expect(exposed.pendingBatchBytes).toBe(0);
+    expect(exposed.pendingBatches).toBe(0);
+  });
+  await runInDurableObject(stub, instance => {
+    const exposed = instance as unknown as { env: Env };
+    exposed.env = {
+      ...exposed.env,
+      USER_DATA_BLOCK_LIMITER: { limit: async () => ({ success: true }) },
+    };
+  });
+  const recovered = await api.apply(
+    id,
+    batch(sourceID, 0, 1, [{ op: 'put', kind: 'message', id: 'recovered', value: 0 }])
+  );
+  expect(recovered.status).toBe(200);
+}, 8_000);
+
+it('keeps another user with prepaid credits unblocked while a purchase hangs', async () => {
+  const organizationID = crypto.randomUUID();
+  const owner = member(`owner-${crypto.randomUUID()}`, organizationID);
+  const other = member(`other-${crypto.randomUUID()}`, organizationID);
+  const id = newSessionID();
+  const api = client(owner);
+  expect((await api.register(id, crypto.randomUUID())).status).toBe(201);
+  const stub = getSessionSyncDOStub(testEnv, { tenant: owner.tenant, sessionID: id });
+  const outcomes = await runInDurableObject(stub, async instance => {
+    const started = Promise.withResolvers<void>();
+    let calls = 0;
+    const exposed = instance as unknown as {
+      env: Env;
+      dataRateLimit: {
+        credits: Map<string, number>;
+        windowEnd: number;
+        tokens: number;
+        updatedAt: number;
+      };
+    };
+    exposed.env = {
+      ...exposed.env,
+      USER_DATA_BLOCK_LIMITER: {
+        limit: () => {
+          calls++;
+          started.resolve();
+          return new Promise<never>(() => {});
+        },
+      },
+    };
+    exposed.dataRateLimit.credits.set(owner.userID, 5);
+    exposed.dataRateLimit.windowEnd = Date.now() + 600_000;
+    exposed.dataRateLimit.tokens = 1200;
+    exposed.dataRateLimit.updatedAt = Date.now();
+    let hungSettled = false;
+    const hungRequest = instance.getState({ principal: other, sessionID: id });
+    void hungRequest.then(
+      () => {
+        hungSettled = true;
+      },
+      () => {
+        hungSettled = true;
+      }
+    );
+    await started.promise;
+    const ownerState = await instance.getState({ principal: owner, sessionID: id });
+    expect(hungSettled).toBe(false);
+    const hungState = await hungRequest;
+    return { calls, ownerState, hungState };
+  });
+  expect(outcomes.ownerState.ok).toBe(true);
+  expect(outcomes.calls).toBe(1);
+  expect(outcomes.hungState).toMatchObject({
+    ok: false,
+    error: { code: 'service_overloaded', details: { retryAt: expect.any(Number) } },
+  });
+}, 8_000);
+
 it('keeps one user within its aggregate prepaid ceiling across many session objects', async () => {
   const principal = personal(`aggregate-limit-${crypto.randomUUID()}`);
   const api = client(principal);
@@ -183,3 +290,130 @@ it('keeps one user within its aggregate prepaid ceiling across many session obje
     await check(response);
   }
 }, 15_000);
+
+const OVERLOADED_MESSAGE = 'Session synchronization is temporarily overloaded';
+const LIMITER_TARGETS = ['exchange', 'request', 'blob'] as const;
+type LimiterTarget = (typeof LIMITER_TARGETS)[number];
+
+let exchangeIP = 1;
+const healthyLimiter: RateLimit = { limit: async () => ({ success: true }) };
+
+async function requestThroughLimiter(target: LimiterTarget, limiter: RateLimit): Promise<Response> {
+  const principal = personal(`route-limit-${target}-${crypto.randomUUID()}`);
+  const id = newSessionID();
+  if (target === 'exchange') {
+    const ip = `198.51.100.${exchangeIP++}`;
+    return app.request(
+      'https://session-sync.test/v1/auth/exchange',
+      {
+        method: 'POST',
+        headers: { 'CF-Connecting-IP': ip, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ version: 1 }),
+      },
+      { ...testEnv, EXCHANGE_IP_LIMITER: limiter }
+    );
+  }
+  const authorization = `Bearer ${await grant(principal)}`;
+  if (target === 'blob') {
+    return app.request(
+      `https://session-sync.test/v1/sessions/${id}/blobs/${'a'.repeat(64)}`,
+      {
+        method: 'PUT',
+        headers: {
+          authorization,
+          'content-type': 'application/octet-stream',
+          'content-length': '3',
+        },
+        body: new Uint8Array([1, 2, 3]),
+      },
+      {
+        ...testEnv,
+        USER_REQUEST_LIMITER: healthyLimiter,
+        USER_BLOB_LIMITER: limiter,
+      }
+    );
+  }
+  return app.request(
+    `https://session-sync.test/v1/sessions/${id}`,
+    {
+      method: 'PUT',
+      headers: { authorization, 'content-type': 'application/json' },
+      body: JSON.stringify({ version: 1, sourceID: crypto.randomUUID() }),
+    },
+    { ...testEnv, USER_REQUEST_LIMITER: limiter }
+  );
+}
+
+async function expectOverloaded(response: Response): Promise<void> {
+  expect(response.status).toBe(503);
+  expect(response.headers.get('Retry-After')).toBe('3');
+  expect(response.headers.get('Cache-Control')).toBe('no-store');
+  const body = (await response.json()) as {
+    error: { retryAt: number };
+  };
+  expect(body).toMatchObject({
+    error: {
+      code: 'service_overloaded',
+      message: OVERLOADED_MESSAGE,
+      retryAt: expect.any(Number),
+      details: { retryAt: body.error.retryAt },
+    },
+  });
+}
+
+async function expectHealthyRecovery(target: LimiterTarget): Promise<void> {
+  const response = await requestThroughLimiter(target, healthyLimiter);
+  expect(response.status).toBe(target === 'exchange' ? 401 : target === 'request' ? 201 : 404);
+  expect(response.status).not.toBe(503);
+  expect(response.status).not.toBe(500);
+}
+
+it.each(LIMITER_TARGETS)(
+  'fails closed with 503 for the %s limiter rejection without returning 500',
+  async target => {
+    const response = await requestThroughLimiter(target, {
+      limit: async () => Promise.reject(new Error('synthetic binding rejection')),
+    });
+    await expectOverloaded(response);
+    await expectHealthyRecovery(target);
+  }
+);
+
+it.each(LIMITER_TARGETS)(
+  'fails closed with 503 for a synchronous throw from the %s limiter',
+  async target => {
+    const response = await requestThroughLimiter(target, {
+      limit: () => {
+        throw new Error('synthetic binding throw');
+      },
+    });
+    await expectOverloaded(response);
+    await expectHealthyRecovery(target);
+  }
+);
+
+it('fails closed with 503 when a limiter returns a malformed outcome', async () => {
+  for (const target of LIMITER_TARGETS) {
+    const response = await requestThroughLimiter(target, {
+      limit: async () => ({ success: 'yes' }),
+    } as unknown as RateLimit);
+    await expectOverloaded(response);
+    await expectHealthyRecovery(target);
+  }
+});
+
+it('bounds hung limiter bindings, suppresses late rejections, and recovers', async () => {
+  const late: Array<(reason?: unknown) => void> = [];
+  const responses = await Promise.all(
+    LIMITER_TARGETS.map(target => {
+      const deferred = Promise.withResolvers<{ success: boolean }>();
+      late.push(deferred.reject);
+      return requestThroughLimiter(target, { limit: () => deferred.promise });
+    })
+  );
+  for (const response of responses) await expectOverloaded(response);
+  for (const reject of late) reject(new Error('synthetic late rejection'));
+  await Promise.resolve();
+  await Promise.resolve();
+  for (const target of LIMITER_TARGETS) await expectHealthyRecovery(target);
+}, 8_000);

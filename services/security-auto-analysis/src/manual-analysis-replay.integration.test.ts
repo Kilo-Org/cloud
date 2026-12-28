@@ -20,7 +20,8 @@ import {
   prepareActiveAnalysisRestart,
   setFindingPending,
 } from './db/queries.js';
-import { consumeManualAnalysisBatch, type ManualAnalysisStartCommand } from './manual-analysis.js';
+import type { ManualAnalysisStartCommand } from '@kilocode/worker-utils/security-auto-analysis-policy';
+import { consumeManualAnalysisBatch } from './manual-analysis.js';
 import { transitionAnalysisStartLifecycle } from './analysis-start-lifecycle.js';
 import { STS_CLOUD_AGENT_NEXT_SESSION_PREPARE, type MintRequest } from '@kilocode/sts-contracts';
 import { mintPrepareToken } from './sts-token.test-fixture.js';
@@ -142,11 +143,17 @@ beforeAll(async () => {
   });
 
   backend = createServer((request, response) => {
+    const { pathname } = new URL(request.url ?? '/', 'http://127.0.0.1');
     let body = '';
     request.on('data', chunk => {
       body += String(chunk);
     });
     request.on('end', async () => {
+      if (pathname === '/api/openrouter/models') {
+        response.writeHead(200, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ data: [] }));
+        return;
+      }
       const parsed = JSON.parse(body || '{}') as { model?: string };
       triageRequests.push({ model: parsed.model ?? '' });
       await beforeTriage?.();
@@ -304,6 +311,7 @@ async function insertCommand(params: {
     origin: 'manual',
     owned_by_user_id: testUserId,
     finding_id: params.findingId,
+    result_metadata: { actorUserId: testUserId },
     status: 'accepted',
   });
   return command;
@@ -723,7 +731,7 @@ describe('manual analysis command replay', () => {
           ? expect.objectContaining({ status: 'ready' })
           : operation === 'reserve'
             ? 'written'
-            : { transitioned: true }
+            : { transitioned: true, fromState: 'pending', attemptCount: 0 }
       );
     }
   );

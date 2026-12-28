@@ -4,6 +4,7 @@ import { BITBUCKET_CODE_REVIEW_SCOPES } from '@kilocode/uts-contracts';
 import {
   agent_configs,
   bitbucket_code_review_grants,
+  organizations,
   platform_integrations,
 } from '@kilocode/db/schema';
 import {
@@ -13,6 +14,7 @@ import {
 } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, exists, inArray, isNull, sql } from 'drizzle-orm';
 import { bitbucketCodeReviewerLifecycleLockKey } from '@/lib/code-reviews/db/code-reviews';
+import { platformIntegrationHealthSql } from '@/lib/integrations/core/health';
 import { createGitForgeGrant, endBitbucketCodeReviewWorkflowGrant } from '../git-forge-grants';
 import {
   BitbucketWorkspaceAccessTokenOrganizationAuthorizationError,
@@ -94,6 +96,12 @@ export async function resolveBitbucketCodeReviewGrant(input: {
   workspace: BitbucketCodeReviewWorkspaceIdentity;
   repository?: BitbucketCodeReviewGrantRepository;
 }): Promise<BitbucketCodeReviewGrantResolution> {
+  const [organization] = await db
+    .select({ id: organizations.id })
+    .from(organizations)
+    .where(and(eq(organizations.id, input.organizationId), isNull(organizations.deleted_at)))
+    .limit(1);
+  if (!organization) return { kind: 'refused' };
   const rows = await db
     .select({
       grantId: bitbucket_code_review_grants.grant_id,
@@ -138,8 +146,7 @@ export async function resolveBitbucketCodeReviewGrant(input: {
         eq(platform_integrations.owned_by_organization_id, input.organizationId),
         eq(platform_integrations.platform, 'bitbucket'),
         eq(platform_integrations.integration_type, 'workspace_access_token'),
-        eq(platform_integrations.integration_status, 'active'),
-        isNull(platform_integrations.auth_invalid_at),
+        platformIntegrationHealthSql(),
         eq(platform_integrations.platform_account_id, input.workspace.workspaceUuid),
         eq(platform_integrations.platform_account_login, input.workspace.workspaceSlug),
         repository &&
@@ -385,8 +392,7 @@ export async function enrollUnenrolledBitbucketCodeReviewGrant(input: {
         and(
           eq(platform_integrations.id, input.integrationId),
           eq(platform_integrations.owned_by_organization_id, input.organizationId),
-          eq(platform_integrations.integration_status, 'active'),
-          isNull(platform_integrations.auth_invalid_at),
+          platformIntegrationHealthSql(),
           sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_DISCONNECTING_KEY})`
         )
       )

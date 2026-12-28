@@ -249,6 +249,8 @@ describe('createManualCodeReviewJob connected GitHub source', () => {
     github_app_type: 'standard',
     platform_installation_id: 'installation-1',
     suspended_at: null,
+    auth_invalid_at: null,
+    github_disconnected_at: null,
     owned_by_user_id: OWNER.id,
     owned_by_organization_id: null,
   };
@@ -351,6 +353,9 @@ describe('createManualCodeReviewJob connected GitLab source', () => {
       id: 'gitlab-integration-1',
       platform: 'gitlab',
       integration_status: 'active',
+      suspended_at: null,
+      auth_invalid_at: null,
+      github_disconnected_at: null,
       owned_by_user_id: OWNER.id,
       owned_by_organization_id: null,
       repositories: [
@@ -773,6 +778,38 @@ describe('createManualCodeReviewJob operation key', () => {
 describe('createManualCodeReviewJob happy path', () => {
   afterEach(() => {
     jest.restoreAllMocks();
+  });
+
+  it('uses the canonical default config when no saved config is valid', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValue(
+      providerResponse(200, {
+        number: 123,
+        html_url: GITHUB_PR_URL,
+        title: 'Fix the thing',
+        state: 'open',
+        draft: false,
+        user: { login: 'octocat', id: 1 },
+        base: { ref: 'main', repo: { id: 101, full_name: 'owner/repo' } },
+        head: { ref: 'feature', sha: 'abc123' },
+      })
+    );
+    mockCreateCodeReview.mockResolvedValue('review-default-config');
+
+    await createManualCodeReviewJob({
+      owner: OWNER,
+      input: taskInput({ modelSlug: 'request/model', thinkingEffort: 'high' }),
+    });
+
+    const created = mockCreateCodeReview.mock.calls.at(-1)?.[0] as {
+      manualConfig: { agentConfig: Record<string, unknown> };
+    };
+    expect(created.manualConfig.agentConfig).toMatchObject({
+      review_style: 'balanced',
+      model_slug: 'request/model',
+      thinking_effort: 'high',
+      review_guideline_source_repositories: [],
+      review_analytics_enabled: false,
+    });
   });
 
   it('creates the job from a public pull request and dispatches pending reviews', async () => {

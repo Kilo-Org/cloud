@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => {
   return {
     captureException: vi.fn(),
     addBreadcrumb: vi.fn(),
+    ensureRestored: vi.fn(),
     issue: vi.fn(),
     owner: vi.fn(),
     revoke: vi.fn(),
@@ -55,6 +56,7 @@ vi.mock('@/lib/auth/uts-config', () => ({
   mobileUtsConfig: () => ({ environment: 'development' }),
 }));
 vi.mock('@/lib/auth/uts-session', () => ({
+  ensureMobileGrantRestored: mocks.ensureRestored,
   issueMobileWidgetGrant: mocks.issue,
   widgetGrantOwner: mocks.owner,
 }));
@@ -65,7 +67,10 @@ vi.mock('@/glanceable-android/live-update', () => ({
   end: vi.fn(),
 }));
 
-vi.mock('@/lib/auth/token-owner', () => ({ isSignOutTeardownActive: () => false }));
+vi.mock('@/lib/auth/sign-out-state', () => ({
+  isSignOutActive: () => false,
+  subscribeSignOutActive: () => () => undefined,
+}));
 vi.mock('@/lib/auth/trpc-unauthorized', () => ({ isExpectedAuthFailure: () => false }));
 vi.mock('@/lib/trpc-error', () => ({
   isTrpcClientError: () => false,
@@ -114,6 +119,7 @@ function configuredPayload(index: number): NativePayload {
 
 beforeEach(() => {
   _resetHomeWidgetRefreshForTests();
+  mocks.ensureRestored.mockReset().mockResolvedValue(true);
   mocks.issue.mockReset();
   mocks.revoke.mockReset().mockResolvedValue(undefined);
   mocks.owner.mockReset().mockReturnValue('native:development:widget-reference');

@@ -1,13 +1,23 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as BalanceValidationModule from '../../balance-validation.js';
+import type * as WorkerUtils from '@kilocode/worker-utils';
 import type { Env, TRPCContext } from '../../types.js';
 
-const { validateBalanceOnly } = vi.hoisted(() => ({ validateBalanceOnly: vi.fn() }));
+const { validateBalanceOnly, hasOrganizationAccess, getPgDb } = vi.hoisted(() => ({
+  validateBalanceOnly: vi.fn(),
+  hasOrganizationAccess: vi.fn(),
+  getPgDb: vi.fn(),
+}));
 
 vi.mock('../../balance-validation.js', async importOriginal => ({
   ...(await importOriginal<typeof BalanceValidationModule>()),
   validateBalanceOnly,
 }));
+vi.mock('@kilocode/worker-utils', async importOriginal => ({
+  ...(await importOriginal<typeof WorkerUtils>()),
+  hasOrganizationAccess,
+}));
+vi.mock('../../db/pg.js', () => ({ getPgDb }));
 
 import { router } from '../auth.js';
 import { getAnalysisCreditAdmission } from './analysis-credit-admission.js';
@@ -28,6 +38,8 @@ function callerFor(overrides: Partial<TRPCContext> = {}) {
 describe('getAnalysisCreditAdmission', () => {
   beforeEach(() => {
     validateBalanceOnly.mockReset();
+    hasOrganizationAccess.mockReset().mockResolvedValue(true);
+    getPgDb.mockReset().mockReturnValue({});
   });
 
   it('admits when the balance check succeeds', async () => {
@@ -93,6 +105,18 @@ describe('getAnalysisCreditAdmission', () => {
         code: 'FORBIDDEN',
       });
     }
+    expect(validateBalanceOnly).not.toHaveBeenCalled();
+  });
+
+  it('rejects an organization non-member before reading the balance', async () => {
+    hasOrganizationAccess.mockResolvedValue(false);
+
+    await expect(
+      callerFor().getAnalysisCreditAdmission({ organizationId: ORGANIZATION_ID })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'You do not have access to this organization',
+    });
     expect(validateBalanceOnly).not.toHaveBeenCalled();
   });
 

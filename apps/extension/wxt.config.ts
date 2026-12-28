@@ -58,7 +58,7 @@ export default defineConfig({
     name: 'Kilo Code',
     // Optional permissions never disable installs; Chrome prompts when the switch turns on.
     // `downloads` is optional on purpose: a required permission that adds a warning disables the extension for every existing user until they accept it.
-    optional_permissions: ['downloads', 'nativeMessaging'],
+    optional_permissions: ['downloads', 'nativeMessaging', 'webNavigation'],
     permissions:
       browser === 'firefox'
         ? ['alarms', 'contextMenus', 'identity', 'scripting', 'storage', 'tabGroups', 'tabs']
@@ -109,6 +109,7 @@ export default defineConfig({
       'packages/app-shared/src/**',
       'packages/cloud-agent-sdk/src/**',
       'packages/session-ingest-contracts/src/**',
+      'packages/sts-contracts/src/assertion-keys.ts',
       'packages/sts-contracts/src/service-names.ts',
       'packages/uts-contracts/src/**',
     ],

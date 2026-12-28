@@ -1,5 +1,5 @@
 'use client';
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
@@ -48,21 +48,99 @@ const SERIES_COLORS = {
 export interface AIAdoptionChartProps {
   adoption: OrganizationAIAdoptionProps;
   organizationId: string;
+  periodControl?: ReactNode;
+}
+
+type AdoptionChartDataPoint = {
+  date: string;
+  timestamp: number;
+  Frequency: number | null;
+  Depth: number | null;
+  Coverage: number | null;
+  total: number | null;
+};
+
+type TooltipPayload = {
+  payload?: AdoptionChartDataPoint;
+};
+
+type CustomTooltipProps = {
+  active?: boolean;
+  payload?: TooltipPayload[];
+};
+
+function CustomTooltip({ active, payload }: CustomTooltipProps) {
+  if (!active || !payload || !payload.length) return null;
+
+  const dataPoint = payload[0]?.payload;
+  const total = dataPoint?.total;
+
+  return (
+    <div
+      className="rounded-lg border border-gray-700 p-3 shadow-lg backdrop-blur-sm"
+      style={{
+        backgroundColor: 'rgba(17, 24, 39, 0.95)',
+        backdropFilter: 'blur(8px)',
+      }}
+    >
+      <p className="mb-2 text-xs font-medium text-gray-400">{dataPoint?.date}</p>
+      {total === null || total === undefined ? (
+        <p className="text-sm text-gray-100">No AI activity</p>
+      ) : (
+        <div className="space-y-1">
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center gap-2">
+              <div
+                className="h-2 w-2 rounded-full"
+                style={{ backgroundColor: SERIES_COLORS.coverage }}
+              />
+              <span className="text-sm text-gray-100">Coverage:</span>
+            </div>
+            <span className="text-sm font-medium text-gray-100">{dataPoint?.Coverage}</span>
+          </div>
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center gap-2">
+              <div
+                className="h-2 w-2 rounded-full"
+                style={{ backgroundColor: SERIES_COLORS.depth }}
+              />
+              <span className="text-sm text-gray-100">Depth:</span>
+            </div>
+            <span className="text-sm font-medium text-gray-100">{dataPoint?.Depth}</span>
+          </div>
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center gap-2">
+              <div
+                className="h-2 w-2 rounded-full"
+                style={{ backgroundColor: SERIES_COLORS.frequency }}
+              />
+              <span className="text-sm text-gray-100">Frequency:</span>
+            </div>
+            <span className="text-sm font-medium text-gray-100">{dataPoint?.Frequency}</span>
+          </div>
+          <div className="mt-2 border-t border-gray-700 pt-2">
+            <div className="flex items-center justify-between gap-4">
+              <span className="text-sm font-medium text-gray-100">Total Score:</span>
+              <span className="text-sm font-bold text-gray-100">{total}%</span>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function AIAdoptionChart({
   adoption: { timeseries, weeklyTrends, userScores, isNewOrganization, isLoading, unavailable },
   organizationId,
+  periodControl,
 }: AIAdoptionChartProps) {
   const [activeTab, setActiveTab] = useState<'timeline' | 'distribution'>('timeline');
   const activeTabLabel = activeTab === 'timeline' ? 'Timeline' : 'Distribution';
-  const [hoveredMetric, setHoveredMetric] = useState<'frequency' | 'depth' | 'coverage' | null>(
-    null
-  );
   const [drawerMetric, setDrawerMetric] = useState<'frequency' | 'depth' | 'coverage' | null>(null);
 
   // Process data for the chart
-  const chartData = useMemo(() => {
+  const chartData = useMemo<AdoptionChartDataPoint[]>(() => {
     if (!timeseries || timeseries.length === 0) return [];
 
     return timeseries.map(point => {
@@ -119,6 +197,7 @@ export function AIAdoptionChart({
         frequency: [[], []] as [number[], number[]],
         depth: [[], []] as [number[], number[]],
         coverage: [[], []] as [number[], number[]],
+        total: [[], []] as [number[], number[]],
       };
     }
 
@@ -127,76 +206,25 @@ export function AIAdoptionChart({
       frequency: [timestamps, last7ScoredDays.map(d => d.Frequency)] as [number[], number[]],
       depth: [timestamps, last7ScoredDays.map(d => d.Depth)] as [number[], number[]],
       coverage: [timestamps, last7ScoredDays.map(d => d.Coverage)] as [number[], number[]],
+      total: [timestamps, last7ScoredDays.map(d => d.total)] as [number[], number[]],
     };
   }, [chartData, last7ScoredDays]);
 
-  // Custom tooltip
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const CustomTooltip = ({ active, payload }: any) => {
-    if (!active || !payload || !payload.length) return null;
-
-    const dataPoint = payload[0]?.payload;
-    const total = dataPoint?.total;
-
-    return (
-      <div
-        className="rounded-lg border border-gray-700 p-3 shadow-lg backdrop-blur-sm"
-        style={{
-          backgroundColor: 'rgba(17, 24, 39, 0.95)',
-          backdropFilter: 'blur(8px)',
-        }}
-      >
-        <p className="mb-2 text-xs font-medium text-gray-400">{dataPoint?.date}</p>
-        {total === null || total === undefined ? (
-          <p className="text-sm text-gray-100">No AI activity</p>
-        ) : (
-          <div className="space-y-1">
-            <div className="flex items-center justify-between gap-4">
-              <div className="flex items-center gap-2">
-                <div
-                  className="h-2 w-2 rounded-full"
-                  style={{ backgroundColor: SERIES_COLORS.coverage }}
-                />
-                <span className="text-sm text-gray-100">Coverage:</span>
-              </div>
-              <span className="text-sm font-medium text-gray-100">{dataPoint?.Coverage}</span>
-            </div>
-            <div className="flex items-center justify-between gap-4">
-              <div className="flex items-center gap-2">
-                <div
-                  className="h-2 w-2 rounded-full"
-                  style={{ backgroundColor: SERIES_COLORS.depth }}
-                />
-                <span className="text-sm text-gray-100">Depth:</span>
-              </div>
-              <span className="text-sm font-medium text-gray-100">{dataPoint?.Depth}</span>
-            </div>
-            <div className="flex items-center justify-between gap-4">
-              <div className="flex items-center gap-2">
-                <div
-                  className="h-2 w-2 rounded-full"
-                  style={{ backgroundColor: SERIES_COLORS.frequency }}
-                />
-                <span className="text-sm text-gray-100">Frequency:</span>
-              </div>
-              <span className="text-sm font-medium text-gray-100">{dataPoint?.Frequency}</span>
-            </div>
-            <div className="mt-2 border-t border-gray-700 pt-2">
-              <div className="flex items-center justify-between gap-4">
-                <span className="text-sm font-medium text-gray-100">Total Score:</span>
-                <span className="text-sm font-bold text-gray-100">{total}%</span>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-    );
-  };
+  const drawerCardProps = (metric: 'frequency' | 'depth' | 'coverage') => ({
+    role: 'button',
+    tabIndex: 0,
+    onClick: () => setDrawerMetric(metric),
+    onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      setDrawerMetric(metric);
+    },
+  });
 
   return (
     <Card className="w-full">
       <CardHeader className="pb-3">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center space-x-3">
             <div
               className="flex h-10 w-10 items-center justify-center rounded-lg"
@@ -211,48 +239,51 @@ export function AIAdoptionChart({
               </p>
             </div>
           </div>
-          {!isLoading && !unavailable && (
-            <div className="flex items-center gap-4">
-              <Select
-                value={activeTab}
-                onValueChange={value => setActiveTab(value as 'timeline' | 'distribution')}
-              >
-                <SelectTrigger className="w-[160px]">
-                  <SelectValue>{activeTabLabel}</SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="timeline">
-                    <div className="flex items-center gap-2">
-                      <BarChart3 className="h-4 w-4" />
-                      Timeline
-                    </div>
-                  </SelectItem>
-                  <SelectItem value="distribution">
-                    <div className="flex items-center gap-2">
-                      <Users2 className="h-4 w-4" />
-                      Distribution
-                    </div>
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-              <div className="flex flex-col gap-1">
-                <div className="flex w-32 items-center justify-between">
-                  <span className="text-muted-foreground text-xs">Current</span>
-                  <span className="text-sm font-medium text-gray-300">
-                    {hasActivity ? `${currentScore}%` : '—'}
-                  </span>
+          <div className="flex flex-wrap items-center gap-4">
+            {periodControl}
+            {!isLoading && !unavailable && (
+              <>
+                <Select
+                  value={activeTab}
+                  onValueChange={value => setActiveTab(value as 'timeline' | 'distribution')}
+                >
+                  <SelectTrigger className="w-[160px]">
+                    <SelectValue>{activeTabLabel}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="timeline">
+                      <div className="flex items-center gap-2">
+                        <BarChart3 className="h-4 w-4" />
+                        Timeline
+                      </div>
+                    </SelectItem>
+                    <SelectItem value="distribution">
+                      <div className="flex items-center gap-2">
+                        <Users2 className="h-4 w-4" />
+                        Distribution
+                      </div>
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+                <div className="flex flex-col gap-1">
+                  <div className="flex w-32 items-center justify-between">
+                    <span className="text-muted-foreground text-xs">Current</span>
+                    <span className="text-sm font-medium text-gray-300">
+                      {hasActivity ? `${currentScore}%` : '—'}
+                    </span>
+                  </div>
+                  <div className="relative h-2 w-32 overflow-hidden rounded-full bg-gray-800">
+                    <div
+                      className="h-full bg-gradient-to-r from-blue-600 via-blue-500 to-green-500 transition-all duration-500 ease-out"
+                      style={{
+                        width: `${currentScore ?? 0}%`,
+                      }}
+                    />
+                  </div>
                 </div>
-                <div className="relative h-2 w-32 overflow-hidden rounded-full bg-gray-800">
-                  <div
-                    className="h-full bg-gradient-to-r from-blue-600 via-blue-500 to-green-500 transition-all duration-500 ease-out"
-                    style={{
-                      width: `${currentScore ?? 0}%`,
-                    }}
-                  />
-                </div>
-              </div>
-            </div>
-          )}
+              </>
+            )}
+          </div>
         </div>
       </CardHeader>
       <CardContent className="pt-0">
@@ -267,7 +298,17 @@ export function AIAdoptionChart({
         ) : isNewOrganization ? (
           <AIAdoptionEmptyState />
         ) : activeTab === 'timeline' ? (
-          <>
+          <div
+            className={cn(
+              'ai-adoption-timeline',
+              '[&:has(.metric-card-frequency:hover)_.ai-adoption-bar-depth]:[fill-opacity:0.5]',
+              '[&:has(.metric-card-frequency:hover)_.ai-adoption-bar-coverage]:[fill-opacity:0.5]',
+              '[&:has(.metric-card-depth:hover)_.ai-adoption-bar-frequency]:[fill-opacity:0.5]',
+              '[&:has(.metric-card-depth:hover)_.ai-adoption-bar-coverage]:[fill-opacity:0.5]',
+              '[&:has(.metric-card-coverage:hover)_.ai-adoption-bar-frequency]:[fill-opacity:0.5]',
+              '[&:has(.metric-card-coverage:hover)_.ai-adoption-bar-depth]:[fill-opacity:0.5]'
+            )}
+          >
             <div className="relative h-[180px] w-full">
               {isLoading ? (
                 <Skeleton className="h-full w-full" />
@@ -307,30 +348,25 @@ export function AIAdoptionChart({
                       dataKey="Frequency"
                       stackId="a"
                       fill={SERIES_COLORS.frequency}
-                      fillOpacity={
-                        hoveredMetric === null || hoveredMetric === 'frequency' ? 1 : 0.5
-                      }
+                      className="ai-adoption-bar-frequency transition-[fill-opacity] duration-200 ease-in-out"
                       radius={[0, 0, 0, 0]}
                       isAnimationActive={false}
-                      style={{ transition: 'fill-opacity 200ms ease-in-out' }}
                     />
                     <Bar
                       dataKey="Depth"
                       stackId="a"
                       fill={SERIES_COLORS.depth}
-                      fillOpacity={hoveredMetric === null || hoveredMetric === 'depth' ? 1 : 0.5}
+                      className="ai-adoption-bar-depth transition-[fill-opacity] duration-200 ease-in-out"
                       radius={[0, 0, 0, 0]}
                       isAnimationActive={false}
-                      style={{ transition: 'fill-opacity 200ms ease-in-out' }}
                     />
                     <Bar
                       dataKey="Coverage"
                       stackId="a"
                       fill={SERIES_COLORS.coverage}
-                      fillOpacity={hoveredMetric === null || hoveredMetric === 'coverage' ? 1 : 0.5}
+                      className="ai-adoption-bar-coverage transition-[fill-opacity] duration-200 ease-in-out"
                       radius={[4, 4, 0, 0]}
                       isAnimationActive={false}
-                      style={{ transition: 'fill-opacity 200ms ease-in-out' }}
                     />
                   </BarChart>
                 </ResponsiveContainer>
@@ -338,7 +374,7 @@ export function AIAdoptionChart({
             </div>
             {/* Weekly Trend Blocks */}
             {isLoading ? (
-              <div className="grid grid-cols-4 gap-4 pt-4">
+              <div className="grid grid-cols-2 gap-4 pt-4 lg:grid-cols-4">
                 {[...Array(4)].map((_, i) => (
                   <div key={i} className="rounded-lg border border-gray-800 bg-gray-900/50 p-4">
                     <Skeleton className="h-16 w-full" />
@@ -346,15 +382,12 @@ export function AIAdoptionChart({
                 ))}
               </div>
             ) : weeklyTrends && chartData.length >= 7 ? (
-              <div className="grid grid-cols-4 gap-4 pt-4">
+              <div className="grid grid-cols-2 gap-4 pt-4 lg:grid-cols-4">
                 {/* Total Score Trend */}
                 <div className="relative overflow-hidden rounded-lg border border-gray-800 bg-gray-900/50 p-4">
                   <div className="pointer-events-none">
                     <BackgroundChart
-                      data={[
-                        last7ScoredDays.map(d => d.timestamp),
-                        last7ScoredDays.map(d => d.total),
-                      ]}
+                      data={sparklineData.total}
                       color="#9ca3af"
                       className="opacity-40"
                     />
@@ -393,10 +426,8 @@ export function AIAdoptionChart({
 
                 {/* Frequency Trend */}
                 <div
-                  className="relative cursor-pointer overflow-hidden rounded-lg border border-gray-800 bg-gray-900/50 p-4 transition-all hover:border-gray-700 hover:bg-gray-900/70 hover:shadow-md"
-                  onMouseEnter={() => setHoveredMetric('frequency')}
-                  onMouseLeave={() => setHoveredMetric(null)}
-                  onClick={() => setDrawerMetric('frequency')}
+                  className="metric-card-frequency relative cursor-pointer overflow-hidden rounded-lg border border-gray-800 bg-gray-900/50 p-4 transition-all hover:border-gray-700 hover:bg-gray-900/70 hover:shadow-md focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  {...drawerCardProps('frequency')}
                 >
                   <div className="pointer-events-none">
                     <BackgroundChart
@@ -441,10 +472,8 @@ export function AIAdoptionChart({
 
                 {/* Depth Trend */}
                 <div
-                  className="relative cursor-pointer overflow-hidden rounded-lg border border-gray-800 bg-gray-900/50 p-4 transition-all hover:border-gray-700 hover:bg-gray-900/70 hover:shadow-md"
-                  onMouseEnter={() => setHoveredMetric('depth')}
-                  onMouseLeave={() => setHoveredMetric(null)}
-                  onClick={() => setDrawerMetric('depth')}
+                  className="metric-card-depth relative cursor-pointer overflow-hidden rounded-lg border border-gray-800 bg-gray-900/50 p-4 transition-all hover:border-gray-700 hover:bg-gray-900/70 hover:shadow-md focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  {...drawerCardProps('depth')}
                 >
                   <div className="pointer-events-none">
                     <BackgroundChart
@@ -487,10 +516,8 @@ export function AIAdoptionChart({
 
                 {/* Coverage Trend */}
                 <div
-                  className="relative cursor-pointer overflow-hidden rounded-lg border border-gray-800 bg-gray-900/50 p-4 transition-all hover:border-gray-700 hover:bg-gray-900/70 hover:shadow-md"
-                  onMouseEnter={() => setHoveredMetric('coverage')}
-                  onMouseLeave={() => setHoveredMetric(null)}
-                  onClick={() => setDrawerMetric('coverage')}
+                  className="metric-card-coverage relative cursor-pointer overflow-hidden rounded-lg border border-gray-800 bg-gray-900/50 p-4 transition-all hover:border-gray-700 hover:bg-gray-900/70 hover:shadow-md focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  {...drawerCardProps('coverage')}
                 >
                   <div className="pointer-events-none">
                     <BackgroundChart
@@ -534,7 +561,7 @@ export function AIAdoptionChart({
                 </div>
               </div>
             ) : null}
-          </>
+          </div>
         ) : (
           <AIAdoptionDistribution userScores={userScores || []} isLoading={isLoading} />
         )}

@@ -7,11 +7,13 @@ import type { SecretsEnv } from '../secrets';
 /**
  * Stateless DPoP server nonces (RFC 9449, section 8). A nonce is `<bucket>.<tag>`: the 5-minute
  * time bucket it was issued in and an HMAC-SHA256 tag over a domain-separated message, so any
- * isolate verifies it without a database write. A nonce of the current or the previous bucket is
- * accepted, so a nonce lives 5 to 10 minutes.
+ * isolate verifies it without a database write. A nonce of the current bucket or one of the
+ * previous three buckets is accepted, so a nonce lives 15 to 20 minutes, covering the 10-minute
+ * access-token lifetime between refreshes.
  */
 
 export const DPOP_NONCE_BUCKET_SECONDS = 300;
+export const DPOP_NONCE_ACCEPTED_PAST_BUCKETS = 3;
 const DOMAIN = 'uts-dpop-nonce-v1';
 const NONCE_PATTERN = /^([0-9]{1,12})\.([A-Za-z0-9_-]{43})$/;
 
@@ -59,7 +61,7 @@ export async function issueDpopNonce(config: DpopNonceConfig, nowSeconds: number
   return `${bucket}.${Buffer.from(await tagOf(config.key, bucket)).toString('base64url')}`;
 }
 
-/** True for an untampered nonce of the current or the previous bucket. */
+/** True for an untampered nonce of the current or one of the previous three buckets. */
 export async function dpopNonceIsValid(
   config: DpopNonceConfig,
   nonce: string,
@@ -69,7 +71,7 @@ export async function dpopNonceIsValid(
   if (match === null) return false;
   const bucket = Number(match[1]);
   const current = Math.floor(nowSeconds / DPOP_NONCE_BUCKET_SECONDS);
-  if (bucket !== current && bucket !== current - 1) return false;
+  if (bucket > current || current - bucket > DPOP_NONCE_ACCEPTED_PAST_BUCKETS) return false;
   const presented = Buffer.from(match[2], 'base64url');
   const expected = await tagOf(config.key, bucket);
   return presented.length === expected.length && timingSafeEqual(presented, expected);

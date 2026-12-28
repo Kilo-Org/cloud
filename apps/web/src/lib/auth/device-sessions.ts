@@ -3,7 +3,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { device_sessions, device_refresh_tokens, kilocode_users } from '@kilocode/db/schema';
 import type { User } from '@kilocode/db/schema';
-import { eq, and, isNull, gte, lt, ne, inArray, desc, sql, getTableColumns } from 'drizzle-orm';
+import { eq, and, isNull, gte, ne, sql, getTableColumns } from 'drizzle-orm';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
@@ -13,12 +13,14 @@ import { checkDomainSignInEligibility } from './email-signin-eligibility';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { scheduleDeviceSessionRealtimeClose } from './device-session-realtime';
 import type { SsoDomainAuthority } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { legacyDeliveryTokenCleanupCtes } from '@/lib/user/session-revocation';
 import {
   ssoAuthorityForUser,
   ssoClaimsJoinCondition,
   ssoClaimsLateral,
   userEmailDomain,
 } from '@kilocode/web-shared/lib/uts-bff/user-sso-authority';
+import type { RefreshRefusalCode } from '@kilocode/app-shared/auth';
 import * as z from 'zod';
 
 const REFRESH_TOKEN_BYTES = 32;
@@ -193,29 +195,26 @@ async function enforceLiveAppSessionLimit(
   executor: typeof db | DrizzleTransaction,
   userId: string
 ): Promise<string[]> {
-  const evicted = await executor
-    .update(device_sessions)
-    .set({ revoked_at: new Date().toISOString(), revoked_reason: 'session_limit' })
-    .where(
-      inArray(
-        device_sessions.id,
-        executor
-          .select({ id: device_sessions.id })
-          .from(device_sessions)
-          .where(
-            and(
-              eq(device_sessions.kilo_user_id, userId),
-              isNull(device_sessions.revoked_at),
-              isNull(device_sessions.device_auth_request_id)
-            )
-          )
-          .orderBy(desc(device_sessions.last_seen_at), desc(device_sessions.created_at))
-          .offset(MAX_LIVE_APP_SESSIONS)
-      )
-    )
-    .returning({ id: device_sessions.id });
+  const result = await executor.execute(sql`
+    WITH
+      evicted_sessions AS (
+        UPDATE device_sessions
+        SET revoked_at = now(), revoked_reason = 'session_limit'
+        WHERE id IN (
+          SELECT id FROM device_sessions
+          WHERE kilo_user_id = ${userId}
+            AND revoked_at IS NULL
+            AND device_auth_request_id IS NULL
+          ORDER BY last_seen_at DESC, created_at DESC
+          OFFSET ${MAX_LIVE_APP_SESSIONS}
+        )
+        RETURNING id, kilo_user_id
+      ),
+      ${legacyDeliveryTokenCleanupCtes(sql`SELECT kilo_user_id FROM evicted_sessions`)}
+    SELECT id FROM evicted_sessions
+  `);
 
-  return evicted.map(row => row.id);
+  return (result.rows as Array<{ id: string }>).map(row => row.id);
 }
 
 type DeviceSessionOwnerPeppers = {
@@ -249,7 +248,7 @@ async function lockDeviceSessionOwner(
     .for('update')
     .limit(1);
   if (!owner) throw new DeviceSessionOwnerUnavailableError();
-  if (owner.blockedAt || owner.blockedReason) throw new DeviceSessionOwnerUnavailableError();
+  if (isBlockedAccount(owner)) throw new DeviceSessionOwnerUnavailableError();
   if (
     (expectedPeppers?.webSessionPepper !== undefined &&
       expectedPeppers.webSessionPepper !== owner.webSessionPepper) ||
@@ -442,10 +441,7 @@ async function mintSessionCredentials(
  */
 export async function rotateRefreshToken(
   refreshToken: string
-): Promise<
-  | ({ ok: true } & SessionCredentialPair)
-  | { ok: false; error: 'INVALID_REFRESH_TOKEN' | 'SESSION_REVOKED' | 'USER_BLOCKED' }
-> {
+): Promise<({ ok: true } & SessionCredentialPair) | { ok: false; error: RefreshRefusalCode }> {
   const tokenHash = hashToken(refreshToken);
   const now = new Date().toISOString();
 
@@ -928,37 +924,67 @@ export async function revokeDeviceSession(
   reason: string,
   revokedAt?: string
 ): Promise<boolean> {
+  // An abandoned sign-in never delivered its credentials, so discarding that
+  // new session must not clear the legacy delivery rows of the account's
+  // other live sessions.
+  const deliveryCleanup =
+    reason === 'sign_in_not_completed'
+      ? sql``
+      : sql`,
+      ${legacyDeliveryTokenCleanupCtes(sql`SELECT kilo_user_id FROM revoked_sessions`)}`;
   // Only the live-to-revoked transition writes: a repeated revocation never
   // rewrites an already-revoked row's timestamp or reason, and dispatches
   // close work only for the row that changed.
-  const revoked = await db
-    .update(device_sessions)
-    .set({
-      revoked_at: revokedAt ?? new Date().toISOString(),
-      revoked_reason: reason,
-    })
-    .where(and(eq(device_sessions.id, sessionId), isNull(device_sessions.revoked_at)))
-    .returning({ kiloUserId: device_sessions.kilo_user_id });
-  if (!revoked[0]) return false;
+  const result = await db.execute(sql`
+    WITH
+      revoked_sessions AS (
+        UPDATE device_sessions
+        SET revoked_at = ${revokedAt ?? new Date().toISOString()},
+            revoked_reason = ${reason}
+        WHERE id = ${sessionId} AND revoked_at IS NULL
+        RETURNING kilo_user_id
+      )${deliveryCleanup}
+    SELECT kilo_user_id FROM revoked_sessions
+  `);
+  const revoked = (result.rows as Array<{ kilo_user_id: string }>)[0];
+  if (!revoked) return false;
   invalidateDeviceSession(sessionId);
 
   await scheduleDeviceSessionRealtimeClose({
-    kiloUserId: revoked[0].kiloUserId,
+    kiloUserId: revoked.kilo_user_id,
     deviceSessionId: sessionId,
   });
   return true;
 }
 
+/** Rows one expired refresh-token delete statement removes at most. */
+export const DEVICE_REFRESH_TOKEN_CLEANUP_BATCH_SIZE = 1_000;
+/** Delete statements one refresh-token cleanup run issues at most. */
+export const DEVICE_REFRESH_TOKEN_CLEANUP_MAX_BATCHES = 10;
+
 /**
- * Delete refresh tokens whose expiry has passed. Expired tokens are refused
- * before any other check, so removing them changes no rotation outcome.
+ * Delete refresh tokens whose expiry has passed in bounded, indexed batches.
+ * Expired tokens are refused before any other check, so removing them changes
+ * no rotation outcome.
  * @returns the number of deleted rows.
  */
 export async function cleanupExpiredDeviceRefreshTokens(): Promise<number> {
-  const deleted = await db
-    .delete(device_refresh_tokens)
-    .where(lt(device_refresh_tokens.expires_at, new Date().toISOString()))
-    .returning({ token_hash: device_refresh_tokens.token_hash });
-
-  return deleted.length;
+  const cutoff = new Date().toISOString();
+  let deleted = 0;
+  for (let batch = 0; batch < DEVICE_REFRESH_TOKEN_CLEANUP_MAX_BATCHES; batch += 1) {
+    const result = await db.execute(sql`
+      DELETE FROM ${device_refresh_tokens}
+      WHERE token_hash = ANY (ARRAY(
+        SELECT token_hash FROM ${device_refresh_tokens}
+        WHERE expires_at < ${cutoff}::timestamptz
+        ORDER BY expires_at ASC
+        LIMIT ${DEVICE_REFRESH_TOKEN_CLEANUP_BATCH_SIZE}
+        FOR UPDATE SKIP LOCKED
+      ))
+    `);
+    const batchDeleted = result.rowCount ?? 0;
+    deleted += batchDeleted;
+    if (batchDeleted < DEVICE_REFRESH_TOKEN_CLEANUP_BATCH_SIZE) break;
+  }
+  return deleted;
 }

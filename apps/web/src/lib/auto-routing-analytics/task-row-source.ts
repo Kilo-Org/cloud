@@ -1,6 +1,12 @@
 import { sql, type SQL } from 'drizzle-orm';
 
 import {
+  AUTO_ROUTING_TASK_DIMENSIONS,
+  USAGE_ROLLUP_GENERAL_ONLY_DIMENSIONS,
+  USAGE_ROLLUP_LIVE_TEXT_COLUMNS,
+  USAGE_SOURCE_COLUMNS,
+} from '@kilocode/db';
+import {
   auto_routing_usage_hourly,
   auto_routing_usage_hourly_hours,
   usage_hourly_hours,
@@ -25,58 +31,25 @@ import {
 // The columns of `usageSourceSql`, in its order, then the task columns. Every
 // branch selects them by name in this order, so a union never pairs columns by
 // position alone.
-const ROLLUP_COLUMN_NAMES = [
-  'user_numeric_id',
-  'organization_numeric_id',
-  'model_id',
-  'requested_model_id',
-  'auto_model_id',
-  'provider_id',
-  'inference_provider_id',
-  'feature_id',
-  'mode_id',
-  'project_id',
-  'is_user_byok',
-  'is_free',
-  'input_tokens',
-  'output_tokens',
-  'cache_write_tokens',
-  'cache_hit_tokens',
-  'cost_microdollars',
-  'market_cost_microdollars',
-  'latency_ms_sum',
-  'generation_time_ms_sum',
-  'request_count',
-  'error_count',
-  'cancelled_count',
-  'latency_count',
-  'generation_time_count',
-] as const;
-const LIVE_TEXT_COLUMN_NAMES = [
-  'model',
-  'requested_model',
-  'provider',
-  'inference_provider',
-  'project',
-] as const;
-const USAGE_COLUMN_NAMES = ['hour', ...ROLLUP_COLUMN_NAMES, ...LIVE_TEXT_COLUMN_NAMES];
+const USAGE_COLUMN_NAMES = USAGE_SOURCE_COLUMNS;
+const GENERAL_ONLY_DIMENSIONS: readonly string[] = USAGE_ROLLUP_GENERAL_ONLY_DIMENSIONS;
+const LIVE_TEXT_COLUMN_NAMES: readonly string[] = USAGE_ROLLUP_LIVE_TEXT_COLUMNS;
 
 const USAGE_COLUMNS = sql.raw(USAGE_COLUMN_NAMES.map(column => `u.${column}`).join(', '));
-const UNKNOWN_TASK_COLUMNS = sql`NULL::smallint AS task_type, NULL::smallint AS subtask_type`;
+const UNKNOWN_TASK_COLUMNS = sql.raw(
+  AUTO_ROUTING_TASK_DIMENSIONS.map(column => `NULL::smallint AS ${column}`).join(', ')
+);
 
 // The routing rollup has no free or BYOK flags, which only the general summary
 // reads, and no live text.
 const ROUTING_COLUMNS = sql.raw(
   [
     ...USAGE_COLUMN_NAMES.map(column => {
-      if (column === 'is_user_byok' || column === 'is_free') return `NULL::boolean AS ${column}`;
-      if ((LIVE_TEXT_COLUMN_NAMES as readonly string[]).includes(column)) {
-        return `NULL::text AS ${column}`;
-      }
+      if (GENERAL_ONLY_DIMENSIONS.includes(column)) return `NULL::boolean AS ${column}`;
+      if (LIVE_TEXT_COLUMN_NAMES.includes(column)) return `NULL::text AS ${column}`;
       return `r.${column}`;
     }),
-    'r.task_type',
-    'r.subtask_type',
+    ...AUTO_ROUTING_TASK_DIMENSIONS.map(column => `r.${column}`),
   ].join(', ')
 );
 

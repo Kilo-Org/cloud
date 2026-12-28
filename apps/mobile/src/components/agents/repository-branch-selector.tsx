@@ -54,6 +54,12 @@ type RepositoryBranchSelectorProps = {
   /** The route's organization scope; `undefined` is a personal session. */
   organizationId: string | undefined;
   disabled: boolean;
+  /**
+   * Whether the row is painted. It stays mounted while hidden so its branch
+   * query starts before the repository region settles, but contributes no
+   * height until the row is visible.
+   */
+  visible?: boolean;
 };
 
 /**
@@ -79,6 +85,7 @@ export function RepositoryBranchSelector({
   repository,
   organizationId,
   disabled,
+  visible = true,
 }: Readonly<RepositoryBranchSelectorProps>) {
   const { t } = useTranslation();
   const pushOnce = useSinglePushRoute();
@@ -90,7 +97,7 @@ export function RepositoryBranchSelector({
   );
   const handleRetry = branches.retry;
 
-  if (!repository) {
+  if (!repository || !visible) {
     return null;
   }
 

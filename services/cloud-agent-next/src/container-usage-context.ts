@@ -12,70 +12,38 @@ import { z } from 'zod';
 import type { CloudflareContainersInstance } from '@kilocode/worker-utils/sandbox-allocation';
 import { isIsolatedSandboxId, isValidSandboxId, type SandboxIdClass } from './sandbox-id.js';
 import { resolveSandboxIdClass, sandboxKindSchema, type SandboxKind } from './sandbox-placement.js';
-import {
-  CODE_REVIEW_CONTAINERS_INSTANCE,
-  CODE_REVIEW_CONTAINERS_RESOURCES,
-} from './sandbox-containers/instance-size.js';
+import { SECURITY_AGENT_PLATFORM } from '@kilocode/worker-utils/security-auto-analysis-policy';
+import { CODE_REVIEW_CONTAINERS_INSTANCE } from './sandbox-containers/instance-size.js';
 import type { SessionMetadata } from './persistence/session-metadata.js';
 import type { SandboxId } from './types.js';
 import {
   CLOUD_AGENT_CONTAINER_CLASSES,
+  CLOUD_AGENT_SERVICE,
+  CODE_REVIEW_CONTAINERS_BILLING_SERVICE,
+  CONTAINERS_BILLING_CAPACITIES,
+  SANDBOX_CAPACITIES,
   SANDBOX_USAGE_SKUS,
+  billingCapacityForSandboxClass,
+  isContainersBillingClassName,
+  usageServiceForSandboxClass,
+  type ContainersBillingClassName,
+  type LegacySandboxClassName,
+  type SandboxCapacity,
+  type SandboxClassName,
 } from '@kilocode/worker-utils/cloud-agent-compute';
-export { SANDBOX_USAGE_SKUS };
-
-export type SandboxClassName = keyof typeof SANDBOX_USAGE_SKUS;
-
-export type SandboxCapacity = { vcpu: number; memoryMiB: number; diskMB: number };
-
-export type ContainersBillingClassName =
-  | 'SandboxContainersStandard3'
-  | 'SandboxContainersStandard4'
-  | 'SandboxContainersCodeReview';
-
-export type LegacySandboxClassName = Exclude<SandboxClassName, ContainersBillingClassName>;
-
-// Production values mirror this service's top-level wrangler.jsonc entries and
-// apps/web/src/lib/cloudflare/container-capacity.ts. Keep all three in sync manually.
-// Development intentionally uses different named instance types and does not query Analytics.
-export const SANDBOX_CAPACITIES: Record<LegacySandboxClassName, SandboxCapacity> = {
-  SandboxContainment: { vcpu: 4, memoryMiB: 12_288, diskMB: 20_000 },
-  SandboxSmallContainment: { vcpu: 2, memoryMiB: 6_144, diskMB: 20_000 },
+export {
+  CONTAINERS_BILLING_CAPACITIES,
+  CODE_REVIEW_CONTAINERS_BILLING_SERVICE,
+  SANDBOX_CAPACITIES,
+  SANDBOX_USAGE_SKUS,
+  billingCapacityForSandboxClass,
+  isContainersBillingClassName,
+  usageServiceForSandboxClass,
+  type ContainersBillingClassName,
+  type LegacySandboxClassName,
+  type SandboxCapacity,
+  type SandboxClassName,
 };
-
-// One `SandboxContainers` Durable Object serves every instance size, so there is no per-size
-// wrangler class; these billing classes carry the instance-keyed metering capacity.
-export const CONTAINERS_BILLING_CAPACITIES: Record<ContainersBillingClassName, SandboxCapacity> = {
-  SandboxContainersStandard3: { vcpu: 2, memoryMiB: 8_192, diskMB: 16_000 },
-  SandboxContainersStandard4: { vcpu: 4, memoryMiB: 12_288, diskMB: 20_000 },
-  SandboxContainersCodeReview: {
-    vcpu: CODE_REVIEW_CONTAINERS_RESOURCES.vcpu,
-    memoryMiB: CODE_REVIEW_CONTAINERS_RESOURCES.memoryMib,
-    diskMB: CODE_REVIEW_CONTAINERS_RESOURCES.diskMb,
-  },
-};
-
-const USAGE_SERVICE_ROOT = 'cloud-agent-next';
-
-export function usageServiceForSandboxClass(sandboxClassName: SandboxClassName): string {
-  const suffix = sandboxClassName.replace(/([a-z])([A-Z])/g, '$1-$2').toLowerCase();
-  return `${USAGE_SERVICE_ROOT}-${suffix}`;
-}
-
-export function isContainersBillingClassName(
-  sandboxClassName: SandboxClassName
-): sandboxClassName is ContainersBillingClassName {
-  return Object.hasOwn(CONTAINERS_BILLING_CAPACITIES, sandboxClassName);
-}
-
-export function billingCapacityForSandboxClass(
-  sandboxClassName: SandboxClassName
-): SandboxCapacity {
-  if (isContainersBillingClassName(sandboxClassName)) {
-    return CONTAINERS_BILLING_CAPACITIES[sandboxClassName];
-  }
-  return SANDBOX_CAPACITIES[sandboxClassName];
-}
 
 export type ContainersBillingIdentity = {
   className: ContainersBillingClassName;
@@ -185,7 +153,7 @@ const KNOWN_ORIGINS = new Set([
   'linear',
   'scheduled',
   'sandbox-v1',
-  'security-agent',
+  SECURITY_AGENT_PLATFORM,
   'security-remediation',
   'slack',
   'webhook',
@@ -240,7 +208,7 @@ export function parseSandboxBillingInput(input: unknown): SandboxBillingInput {
     throw new Error('Usage is attributed to a session or a workspace, never both');
   const { sandboxId, sandboxKind, workspaceId, ...usageInput } = parsed;
   const validated = usageContextSchema.parse({
-    service: USAGE_SERVICE_ROOT,
+    service: CLOUD_AGENT_SERVICE,
     instanceId: 'validation',
     sku: 'validation',
     ...usageInput,

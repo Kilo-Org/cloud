@@ -167,6 +167,27 @@ describe('impact', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('passes a timeout signal to Impact requests and classifies aborts as network failures', async () => {
+    const timeoutSpy = jest.spyOn(AbortSignal, 'timeout');
+    const fetchMock = jest
+      .fn<typeof fetch>()
+      .mockRejectedValue(
+        new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+      );
+    global.fetch = fetchMock;
+
+    const { reverseImpactAction } = await import('@/lib/impact');
+    const result = await reverseImpactAction({ actionId: '1000.2000.3000' });
+
+    expect(timeoutSpy).toHaveBeenCalledWith(expect.any(Number));
+    expect(fetchMock.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
+    expect(result).toEqual({
+      ok: false,
+      failureKind: 'network',
+      error: 'The operation was aborted due to timeout',
+    });
+  });
+
   it('builds reversal request with REJECTED disposition code', async () => {
     const fetchMock = jest.fn<typeof fetch>().mockResolvedValue(
       new Response(

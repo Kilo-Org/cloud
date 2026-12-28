@@ -9,6 +9,8 @@ import { ensureGitLabReviewInstance } from '@/lib/code-reviews/platform/gitlab-a
  */
 
 import { captureException } from '@sentry/nextjs';
+import { fullCommitShaSchema } from '@kilocode/session-ingest-contracts';
+import { optionalReviewBaseBranchSchema } from '@cloud-agent-shared/git-branch';
 import { GitHubRuntimeAuthorizationError } from '@/lib/integrations/github/runtime-authorization';
 import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -29,13 +31,19 @@ import type {
   ReviewAgentSelection,
   ReviewAgentsConfig,
 } from '@kilocode/worker-utils/review-agents';
-import type { RuntimeAgentInput } from '@kilocode/worker-utils/cloud-agent-next-client';
 import {
   sandboxAllocationSchema,
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
-import type { GateThreshold } from '@kilocode/app-shared/code-review';
-import { enabledSpecialists, isCouncilActive } from '@kilocode/worker-utils/code-review-council';
+import {
+  buildGitLabReviewProjectAccessTokenMaintainerRoleMessage,
+  type CodeReviewSessionInput,
+} from '@kilocode/app-shared/code-review';
+import {
+  enabledSpecialists,
+  isCouncilActive,
+  resolveCouncilSpecialistSelection,
+} from '@kilocode/worker-utils/code-review-council';
 import {
   CODE_REVIEW_SANDBOX_ALLOCATIONS,
   DEFAULT_COUNCIL_AGGREGATION_STRATEGY,
@@ -44,6 +52,8 @@ import {
   buildCouncilOrchestratorPrompt,
   buildCouncilRuntimeAgents,
 } from '@/lib/code-reviews/prompts/council-prompt';
+import { deriveCouncilManifestNonce } from '@/lib/code-reviews/council/finalize-council-result';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   findKiloReviewNote,
   fetchMRInlineComments,
@@ -93,11 +103,15 @@ import {
 } from '../resolve-review-guidelines';
 import { ReviewGuidelineSourceRepositoriesSchema } from '@kilocode/db/schema-types';
 import { getCurrentReviewSummaryForContext } from '../summary/history';
-import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
+import { PLATFORM } from '@/lib/integrations/core/constants';
 import {
-  BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE,
-  BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
+  CachedBitbucketRepositoryListSchema,
+  normalizeBitbucketUuid,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import {
+  getBitbucketWorkspaceIdentity,
+  isEligibleBitbucketWorkspaceIntegration,
+} from '@/lib/integrations/platforms/bitbucket/workspace-integration-eligibility';
 import { getGitHubPullRequestCheckoutRef } from '@/lib/integrations/platforms/github/webhook-handlers/pull-request-checkout-ref';
 import { getGitLabMergeRequestCheckoutRef } from '@/lib/integrations/platforms/gitlab/webhook-handlers/merge-request-checkout-ref';
 import { getManualCodeReviewConfig } from '../manual-config';
@@ -108,22 +122,11 @@ import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import type { PlatformIntegration } from '@kilocode/db/schema';
 import type { CodeReviewThreadResolutionBinding } from '@kilocode/db/schema-types';
 import { buildThreadResolutionBinding } from '../thread-resolution/binding';
+import { deriveThreadResolutionManifestNonce } from '@/lib/provider-review/thread-resolution-contract';
 
-const BitbucketWorkspaceSlugSchema = z.string().regex(/^[a-z0-9][a-z0-9_.-]*$/);
 const BitbucketRepositorySlugSchema = z.string().regex(/^[A-Za-z0-9_.-]+$/);
 const BitbucketHeadShaSchema = z.string().regex(/^[0-9a-f]{40}$/);
-const GitHubHeadShaSchema = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
-const BitbucketCachedRepositoriesSchema = z.array(
-  z
-    .object({
-      id: z.string().uuid(),
-      name: z.string().min(1),
-      full_name: z.string().min(3),
-      private: z.boolean(),
-      default_branch: z.string().min(1).optional(),
-    })
-    .passthrough()
-);
+const GitHubHeadShaSchema = fullCommitShaSchema;
 
 export type PreparePayloadParams = {
   reviewId: string;
@@ -136,52 +139,7 @@ export type PreparePayloadParams = {
   platform?: CodeReviewPlatform;
 };
 
-export type SessionInput = {
-  /** GitHub repo in format "owner/repo" (for GitHub platform) */
-  githubRepo?: string;
-  /** Full git URL for cloning (for GitLab and other platforms) */
-  gitUrl?: string;
-  kilocodeOrganizationId?: string;
-  prompt: string;
-  mode: 'code';
-  model: string;
-  /** Thinking effort variant name (e.g. "high", "max") — undefined means model default */
-  variant?: string;
-  upstreamBranch: string;
-  /** GitHub installation token (for GitHub platform) */
-  githubToken?: string;
-  /** GitHub pull request number the review must publish its summary to. */
-  githubPullRequestNumber?: number;
-  /** Exact GitHub pull request head commit recorded for the review. */
-  githubExpectedHeadSha?: string;
-  /** GitHub integration the session must authorize through (delegated reviews). */
-  githubIntegrationId?: string;
-  githubAccessPurpose?: 'workflow' | 'agent';
-  /** GitLab merge request IID the review must publish its summary to. */
-  gitlabMergeRequestIid?: number;
-  /** Generic git token for authentication (for GitLab and other platforms) */
-  gitToken?: string;
-  /** Git platform type for correct token/env var handling */
-  platform?: 'github' | 'gitlab' | 'bitbucket';
-  bitbucketWorkspaceUuid?: string;
-  bitbucketWorkspaceSlug?: string;
-  bitbucketRepositoryUuid?: string;
-  bitbucketRepositorySlug?: string;
-  bitbucketIntegrationId?: string;
-  bitbucketPullRequestId?: number;
-  bitbucketExpectedHeadSha?: string;
-  /** Gate threshold — when not 'off', the agent should report gateResult in its callback */
-  gateThreshold?: GateThreshold;
-  /** Council runs only: one inline sub-agent per specialist, each pinned to its own model. */
-  runtimeAgents?: RuntimeAgentInput[];
-  /** Session environment variables, e.g. the publication self-check opt-in. */
-  envVars?: Record<string, string>;
-  /**
-   * Organization only: the compute allocation this review runs on. Absent means
-   * the dedicated Kilo review container.
-   */
-  sandboxAllocation?: SandboxAllocation;
-};
+export type SessionInput = CodeReviewSessionInput;
 
 /**
  * The organization setting this review dispatches with. Personal owners never
@@ -321,26 +279,14 @@ export async function prepareReviewPayload(
         }
 
         const integration = await getIntegrationById(review.platform_integration_id, owner.id);
-        if (
-          !integration ||
-          integration.platform !== BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM ||
-          integration.integration_type !== BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE ||
-          integration.integration_status !== INTEGRATION_STATUS.ACTIVE ||
-          integration.auth_invalid_at !== null ||
-          integration.owned_by_organization_id !== owner.id ||
-          integration.owned_by_user_id !== null ||
-          integration.platform_installation_id !== null
-        ) {
+        if (!isEligibleBitbucketWorkspaceIntegration(integration, owner.id)) {
           throw new Error(
             'Bitbucket review requires its exact active organization Workspace Access Token integration'
           );
         }
 
-        const workspaceUuid = z.string().uuid().safeParse(integration.platform_account_id);
-        const workspaceSlug = BitbucketWorkspaceSlugSchema.safeParse(
-          integration.platform_account_login
-        );
-        if (!workspaceUuid.success || !workspaceSlug.success) {
+        const workspace = getBitbucketWorkspaceIdentity(integration);
+        if (!workspace) {
           throw new Error('Bitbucket integration has invalid typed workspace identity');
         }
         if (
@@ -350,7 +296,7 @@ export async function prepareReviewPayload(
           throw new Error('Bitbucket review integration identity does not match its integration');
         }
 
-        const cachedRepositories = BitbucketCachedRepositoriesSchema.safeParse(
+        const cachedRepositories = CachedBitbucketRepositoryListSchema.safeParse(
           integration.repositories
         );
         const selectedRepositoryIds = config.selected_repository_ids ?? [];
@@ -361,15 +307,17 @@ export async function prepareReviewPayload(
         const cachedRepository = cachedRepositories.data.find(
           repository => repository.full_name === review.repo_full_name
         );
-        const repositoryUuid = z.string().uuid().safeParse(cachedRepository?.id);
+        const repositoryUuid = normalizeBitbucketUuid(cachedRepository?.id);
         const repositorySegments = cachedRepository?.full_name.split('/') ?? [];
         const repositorySlug = BitbucketRepositorySlugSchema.safeParse(repositorySegments[1]);
         if (
           !cachedRepository ||
-          !repositoryUuid.success ||
-          !selectedRepositoryIds.includes(repositoryUuid.data) ||
+          !repositoryUuid ||
+          !selectedRepositoryIds.some(
+            id => typeof id === 'string' && normalizeBitbucketUuid(id) === repositoryUuid
+          ) ||
           repositorySegments.length !== 2 ||
-          repositorySegments[0] !== workspaceSlug.data ||
+          repositorySegments[0] !== workspace.slug ||
           !repositorySlug.success ||
           review.repo_full_name !== cachedRepository.full_name
         ) {
@@ -397,7 +345,7 @@ export async function prepareReviewPayload(
         // forward-shaped `reviewAgents[0]` can never drift apart.
         const standardModel = config.model_slug || DEFAULT_CODE_REVIEW_MODEL;
         const sessionInput: SessionInput = {
-          gitUrl: `https://bitbucket.org/${workspaceSlug.data}/${repositorySlug.data}.git`,
+          gitUrl: `https://bitbucket.org/${workspace.slug}/${repositorySlug.data}.git`,
           kilocodeOrganizationId: owner.id,
           prompt,
           mode: DEFAULT_CODE_REVIEW_MODE as 'code',
@@ -405,9 +353,9 @@ export async function prepareReviewPayload(
           variant: config.thinking_effort ?? undefined,
           upstreamBranch: review.head_ref,
           platform: PLATFORM.BITBUCKET,
-          bitbucketWorkspaceUuid: workspaceUuid.data,
-          bitbucketWorkspaceSlug: workspaceSlug.data,
-          bitbucketRepositoryUuid: repositoryUuid.data,
+          bitbucketWorkspaceUuid: workspace.uuid,
+          bitbucketWorkspaceSlug: workspace.slug,
+          bitbucketRepositoryUuid: repositoryUuid,
           bitbucketRepositorySlug: repositorySlug.data,
           bitbucketIntegrationId: integration.id,
           bitbucketPullRequestId: review.pr_number,
@@ -434,8 +382,8 @@ export async function prepareReviewPayload(
           version,
           organizationId: owner.id,
           integrationId: integration.id,
-          workspaceUuid: workspaceUuid.data,
-          repositoryUuid: repositoryUuid.data,
+          workspaceUuid: workspace.uuid,
+          repositoryUuid,
           pullRequestId: review.pr_number,
         });
 
@@ -646,9 +594,10 @@ export async function prepareReviewPayload(
           }
           if (pratError instanceof GitLabProjectAccessTokenPermissionError) {
             throw new Error(
-              `Cannot create Project Access Token for GitLab code review. ` +
-                `You need Maintainer role or higher on project ${review.repo_full_name}. ` +
-                `Error: ${pratError.message}`
+              buildGitLabReviewProjectAccessTokenMaintainerRoleMessage(
+                review.repo_full_name,
+                pratError.message
+              )
             );
           }
           throw new Error(
@@ -898,7 +847,7 @@ export async function prepareReviewPayload(
       }
     }
 
-    const threadResolution =
+    let threadResolution =
       providerIntegration && threadResolutionPreviousHeadSha && threadResolutionConfig
         ? await buildThreadResolutionBinding({
             review,
@@ -912,6 +861,24 @@ export async function prepareReviewPayload(
                 : undefined,
           })
         : null;
+
+    // Bind the resolution marker to this review run. If the key cannot be
+    // read, fail closed: drop the binding so the review still runs without
+    // unauthenticated thread resolution.
+    let threadResolutionNonce: string | null = null;
+    if (threadResolution) {
+      const callbackTokenSecret = await readServerSecret('CALLBACK_TOKEN_SECRET').catch(() => null);
+      if (callbackTokenSecret) {
+        threadResolutionNonce = deriveThreadResolutionManifestNonce(reviewId, callbackTokenSecret);
+      } else {
+        threadResolution = null;
+        logExceptInTest(THREAD_RESOLUTION_EVENTS.bindingSkipped, {
+          reviewId,
+          platform,
+          reason: 'callback_secret_unavailable',
+        });
+      }
+    }
 
     await Promise.all([
       updatePreviousReviewSummary(reviewId, {
@@ -955,6 +922,7 @@ export async function prepareReviewPayload(
         expectedHeadSha: review.head_sha,
         omitSubAgentGuidance: councilActive,
         threadResolutionCandidates: threadResolution?.candidates ?? null,
+        threadResolutionNonce: threadResolution ? threadResolutionNonce : null,
       }
     );
 
@@ -977,6 +945,7 @@ export async function prepareReviewPayload(
     // GitLab keeps the merge-request ref after the source branch is deleted, so a
     // review still checks out when the branch disappeared before dispatch.
     const gitlabCheckoutRef = getGitLabMergeRequestCheckoutRef(review.pr_number);
+    const reviewBaseBranch = optionalReviewBaseBranchSchema.parse(review.base_ref);
     const sessionInput: SessionInput =
       outputMode === 'kilo'
         ? {
@@ -1006,6 +975,7 @@ export async function prepareReviewPayload(
               model: standardModel,
               variant,
               upstreamBranch: gitlabCheckoutRef,
+              ...(reviewBaseBranch ? { reviewBaseBranch } : {}),
               ...(gateThreshold !== 'off' ? { gateThreshold } : {}),
               ...(sandboxAllocation ? { sandboxAllocation } : {}),
             }
@@ -1029,6 +999,7 @@ export async function prepareReviewPayload(
               model: standardModel,
               variant,
               upstreamBranch: githubCheckoutRef,
+              ...(reviewBaseBranch ? { reviewBaseBranch } : {}),
               ...(gateThreshold !== 'off' ? { gateThreshold } : {}),
               ...(sandboxAllocation ? { sandboxAllocation } : {}),
             };
@@ -1050,8 +1021,11 @@ export async function prepareReviewPayload(
           aggregationStrategy,
           agents: councilMembers.map(specialist => ({
             role: specialist.role,
-            model: specialist.model_slug ?? standardModel,
-            thinkingEffort: specialist.thinking_effort ?? null,
+            ...resolveCouncilSpecialistSelection({
+              specialist,
+              baseModel: standardModel,
+              baseThinkingEffort: config.thinking_effort ?? null,
+            }),
           })),
         }
       : {
@@ -1068,11 +1042,18 @@ export async function prepareReviewPayload(
     if (councilActive) {
       // The primary agent coordinates; specialists run as inline sub-agents on their own
       // models. Override the prompt and attach runtimeAgents on whichever sessionInput
-      // variant was built above.
+      // variant was built above. The manifest nonce binds the coordinator's final marker to
+      // this specific review run so a marker injected by untrusted PR content is rejected.
+      const callbackTokenSecret = await readServerSecret('CALLBACK_TOKEN_SECRET');
+      if (!callbackTokenSecret) {
+        throw new Error('CALLBACK_TOKEN_SECRET is not configured');
+      }
+      const manifestNonce = deriveCouncilManifestNonce(reviewId, callbackTokenSecret);
       sessionInput.prompt = buildCouncilOrchestratorPrompt({
         basePrompt: prompt,
         specialists: councilMembers,
         aggregationStrategy,
+        manifestNonce,
       });
       sessionInput.runtimeAgents = buildCouncilRuntimeAgents({
         specialists: councilMembers,

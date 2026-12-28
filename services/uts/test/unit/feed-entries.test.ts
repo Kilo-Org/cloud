@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import { RevocationListWireSchema } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import {
-  dropExpired,
   FeedEntriesSchema,
   FeedEntrySchema,
   mergeEntry,
@@ -96,6 +95,32 @@ describe('feed entry schemas', () => {
       ]).success
     ).toBe(false);
   });
+
+  it('applies every stored column rule once, keeping strict objects strict', () => {
+    const row = { kind: 'grant', id: 'g-1', revoked_before: null, revoked_at: T0, expires_at: T0 };
+    expect(StatementFeedEntriesSchema.safeParse([row]).success).toBe(true);
+    expect(StatementFeedEntriesSchema.safeParse([{ ...row, extra: true }]).success).toBe(false);
+    expect(StatementFeedEntriesSchema.safeParse([{ ...row, id: 'a'.repeat(256) }]).success).toBe(
+      false
+    );
+    expect(StatementFeedEntriesSchema.safeParse([{ ...row, id: '𐀀'.repeat(256) }]).success).toBe(
+      false
+    );
+    expect(StatementFeedEntriesSchema.safeParse([{ ...row, revoked_at: 0 }]).success).toBe(false);
+    expect(StatementFeedEntriesSchema.safeParse([{ ...row, revoked_before: T0 }]).success).toBe(
+      false
+    );
+    expect(
+      StatementFeedEntriesSchema.safeParse([
+        { ...row, kind: 'subject', id: 'u-1', revoked_before: null },
+      ]).success
+    ).toBe(false);
+    expect(
+      StatementFeedEntriesSchema.safeParse([
+        { ...row, kind: 'subject', id: 'u-1', revoked_before: 0 },
+      ]).success
+    ).toBe(false);
+  });
 });
 
 describe('mergeEntry', () => {
@@ -182,17 +207,6 @@ describe('mergeEntry', () => {
     mergeEntry(otherOrder, again);
     mergeEntry(otherOrder, block);
     expect(serializeList(otherOrder.values()).hash).toBe(serializeList(entries.values()).hash);
-  });
-});
-
-describe('dropExpired', () => {
-  it('drops entries whose feed time ended and reports whether any left', () => {
-    const entries: FeedEntries = new Map();
-    mergeEntry(entries, entry({ kind: 'pat', id: 'p', expiresAt: T0 + 15 * MINUTE }));
-    mergeEntry(entries, entry({ kind: 'grant', id: 'g', expiresAt: T0 + 20 * MINUTE }));
-    expect(dropExpired(entries, T0 + 15 * MINUTE - 1)).toBe(false);
-    expect(dropExpired(entries, T0 + 15 * MINUTE)).toBe(true);
-    expect([...entries.values()].map(held => held.id)).toEqual(['g']);
   });
 });
 

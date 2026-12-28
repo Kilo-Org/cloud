@@ -270,6 +270,52 @@ describe('Android model download', () => {
     expect(refresh).toHaveBeenCalledOnce();
   });
 
+  it('coalesces unchanged displayed progress while reporting percentage and total changes', async () => {
+    const { bridge, emit, finish } = fakeDownload();
+    const refresh = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    const download = modelDownload(bridge, refresh);
+    const states: string[] = [];
+    download.subscribe(() => {
+      states.push(JSON.stringify(download.current()));
+    });
+
+    const done = download.start();
+    expect(states).toHaveLength(1);
+
+    emit({ status: 'downloading', bytesDownloaded: 0, bytesToDownload: 400 });
+    emit({ status: 'downloading', bytesDownloaded: 1, bytesToDownload: 400 });
+    expect(states).toHaveLength(2);
+    expect(download.current()).toEqual({
+      kind: 'downloading',
+      bytesDownloaded: 0,
+      bytesToDownload: 400,
+    });
+
+    emit({ status: 'downloading', bytesDownloaded: 4, bytesToDownload: 400 });
+    emit({ status: 'downloading', bytesDownloaded: 399, bytesToDownload: 400 });
+    emit({ status: 'downloading', bytesDownloaded: 400, bytesToDownload: 400 });
+    expect(states).toHaveLength(5);
+
+    emit({ status: 'downloading', bytesDownloaded: 10, bytesToDownload: 0 });
+    emit({ status: 'downloading', bytesDownloaded: 20 });
+    expect(states).toHaveLength(6);
+
+    emit({ status: 'downloading', bytesDownloaded: 200, bytesToDownload: 400 });
+    emit({ status: 'downloading', bytesDownloaded: 400, bytesToDownload: 800 });
+    expect(states).toHaveLength(8);
+    expect(download.current()).toEqual({
+      kind: 'downloading',
+      bytesDownloaded: 400,
+      bytesToDownload: 800,
+    });
+
+    finish.resolve(undefined);
+    await done;
+    expect(states).toHaveLength(9);
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(download.current()).toEqual({ kind: 'idle' });
+  });
+
   it('never starts the system download on its own', () => {
     expect(android.download).not.toHaveBeenCalled();
   });

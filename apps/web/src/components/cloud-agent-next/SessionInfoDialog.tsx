@@ -12,7 +12,11 @@ import {
 import { Button } from '@/components/ui/button';
 import { ChevronDown, Share2 } from 'lucide-react';
 import { ShareSessionDialog } from './ShareSessionDialog';
-import { isTerminalAccessError, SessionFailureHistory } from './SessionFailureHistory';
+import {
+  isTerminalAccessError,
+  shouldRetryFailureQuery,
+  SessionFailureHistory,
+} from './SessionFailureHistory';
 import {
   formatSessionCost,
   formatSessionTotalCost,
@@ -37,6 +41,7 @@ type SessionInfoDialogProps = {
   organizationId?: string;
 
   computeBillingEnabled: boolean;
+  sessionActive?: boolean;
   /** The Kilo session ID (UUID from cliSessions.session_id) */
   kiloSessionId?: string;
   model: string;
@@ -55,6 +60,8 @@ export function SessionInfoDialog({
   organizationId,
 
   computeBillingEnabled,
+  sessionActive = false,
+
   model,
   modelDisplayName,
   sessionCostBreakdown,
@@ -79,9 +86,17 @@ export function SessionInfoDialog({
       {
         enabled: query =>
           open && computeBillingEnabled && !isTerminalAccessError(query.state.error),
-        refetchInterval: query =>
-          open && !isTerminalAccessError(query.state.error) ? 15_000 : false,
-        retry: (failureCount, error) => failureCount < 2 && !isTerminalAccessError(error),
+        refetchInterval: query => {
+          if (!open || !computeBillingEnabled || isTerminalAccessError(query.state.error)) {
+            return false;
+          }
+          if (sessionActive) return 15_000;
+          const charges = query.state.data;
+          if (!charges) return false;
+          const hasActiveRun = charges.runs.some(run => run.running || run.stoppedAt === null);
+          return hasActiveRun ? 15_000 : false;
+        },
+        retry: shouldRetryFailureQuery,
       }
     )
   );

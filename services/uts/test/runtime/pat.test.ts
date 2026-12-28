@@ -1,10 +1,20 @@
 import { createExecutionContext } from 'cloudflare:test';
-import { KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_INFERENCE_SCOPE } from '@kilocode/uts-contracts';
+import {
+  KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  UTS_SANDBOX_WORKLOAD,
+  type UtsSsoResolveResponse,
+} from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { type Env, MAX_PAT_LOOKUPS_IN_FLIGHT, patLookupsInFlight, readConfig } from '../../src/env';
 import { handleRequest } from '../../src/http';
 import { createSecret, secretHash } from '../../src/pat/format';
-import { INFERENCE_TARGET, SANDBOX_V1_PAT_TARGET, handlePatLookup } from '../../src/pat/http';
+import {
+  INFERENCE_TARGET,
+  SANDBOX_V1_PAT_TARGET,
+  UNIFIED_PAT_LOOKUP_TARGETS,
+  handlePatLookup,
+} from '../../src/pat/http';
 import { hexOfHash } from '../pat-format-support';
 import {
   PAT_LOOKUP_DEADLINE_MS,
@@ -15,6 +25,7 @@ import {
   lookupPatHash,
   patTargetKey,
 } from '../../src/pat/lookup';
+import type { SsoAuthority } from '../../src/sso-authority/ports';
 import { storeFailure } from './oauth-support';
 import { config, env } from './test-env';
 
@@ -241,12 +252,17 @@ describe('the PAT lookup', () => {
       ...env,
       UTS_ENVIRONMENT: 'production',
       DO_JURISDICTION: 'eu',
+      WEBAUTHN_RP_ID: 'app.kilo.ai',
+      WEBAUTHN_ORIGINS: 'https://uts.kiloapps.io',
       PAT_LOOKUP_CONNECTIONS: undefined,
     };
     expect(() => readConfig(missing)).toThrow(/PAT_LOOKUP_CONNECTIONS/);
     for (const invalid of ['0', '-3', '12.5', 'twelve', '']) {
-      expect(() => readConfig({ ...missing, PAT_LOOKUP_CONNECTIONS: invalid })).toThrow();
+      expect(() => readConfig({ ...missing, PAT_LOOKUP_CONNECTIONS: invalid })).toThrow(
+        /PAT_LOOKUP_CONNECTIONS/
+      );
     }
+    expect(() => readConfig({ ...missing, PAT_LOOKUP_CONNECTIONS: '32' })).not.toThrow();
     const development: Env = { ...env, PAT_LOOKUP_CONNECTIONS: undefined };
     const config = readConfig(development);
     expect(config.environment).toBe('development');
@@ -265,7 +281,7 @@ describe('the account protected resource', () => {
     expect(await metadata.json()).toEqual({
       resource: config.endpoints.issuer,
       authorization_servers: [config.endpoints.issuer],
-      scopes_supported: ['uts:pats.manage', 'uts:bot-keys.manage'],
+      scopes_supported: ['uts:pats.manage', 'uts:bot-keys.manage', 'openid', 'email'],
       bearer_methods_supported: ['header'],
       resource_name: 'Kilo account API',
     });
@@ -323,7 +339,93 @@ describe('unified POST /internal/pats/lookup workload dispatch', () => {
 
     expect((await callAs('ai-gateway')).status).toBe(200);
     expect((await callAs('cloud-agent-next')).status).toBe(200);
-    expect((await callAs('other-worker')).status).toBe(403);
+    const refused = await callAs('other-worker');
+    expect(refused.status).toBe(403);
+    expect(refused.headers.get('WWW-Authenticate')).toBe(
+      'Bearer realm="uts", error="insufficient_scope"'
+    );
+    await expect(refused.json()).resolves.toEqual({ error: 'insufficient_scope' });
     expect(seenTargets).toEqual([INFERENCE_TARGET, SANDBOX_V1_PAT_TARGET]);
+    // The sandbox target and its workload dispatch share the canonical workload contract.
+    expect(SANDBOX_V1_PAT_TARGET.audience).toBe(UTS_SANDBOX_WORKLOAD);
+    expect(UNIFIED_PAT_LOOKUP_TARGETS[UTS_SANDBOX_WORKLOAD]).toBe(SANDBOX_V1_PAT_TARGET);
+  });
+});
+
+describe('PAT lookup WorkOS SSO connection liveness', () => {
+  it('denies org-bound PATs whose original connection is dead and fails closed on authority errors', async () => {
+    const organization = 'org_workos_runtime';
+    const connection = 'conn_workos_runtime';
+    const pat = row({
+      orgId: crypto.randomUUID(),
+      ssoOrg: organization,
+      ssoConnectionId: connection,
+    });
+    let response: UtsSsoResolveResponse = {
+      outcome: 'ok',
+      appOrganizationId: '00000000-0000-4000-8000-000000000001',
+      orgName: 'Org',
+      workosOrganizationId: organization,
+      workosConnectionIds: [connection],
+      workosConnectionId: connection,
+      verifiedDomains: [],
+      enforcement: 'required',
+    };
+    const calls: unknown[] = [];
+    const sso: SsoAuthority = async input => {
+      calls.push(input);
+      return response;
+    };
+    const hash = await hashOf(createSecret('pat'));
+    const lookup = () =>
+      lookupPatHash(
+        hash,
+        async () => pat,
+        MAX_PAT_LOOKUPS_IN_FLIGHT,
+        lookupLimiter(),
+        Date.now(),
+        '',
+        sso
+      );
+
+    expect((await lookup()).status).toBe('found');
+    expect(calls).toEqual([{ kind: 'connection', workosConnectionId: connection }]);
+
+    response = {
+      outcome: 'ok',
+      appOrganizationId: '00000000-0000-4000-8000-000000000001',
+      orgName: 'Org',
+      workosOrganizationId: organization,
+      workosConnectionIds: ['conn_rotated'],
+      workosConnectionId: connection,
+      verifiedDomains: [],
+      enforcement: 'required',
+    };
+    expect(await lookup()).toEqual({ status: 'not_found' });
+    response = { outcome: 'not_found' };
+    expect(await lookup()).toEqual({ status: 'not_found' });
+    response = { outcome: 'retry' };
+    expect(await lookup()).toEqual({ status: 'unavailable', retryAfterSeconds: 2 });
+
+    const personal = row();
+    const personalCalls: unknown[] = [];
+    const personalSso: SsoAuthority = async input => {
+      personalCalls.push(input);
+      return { outcome: 'retry' };
+    };
+    expect(
+      (
+        await lookupPatHash(
+          hash,
+          async () => personal,
+          MAX_PAT_LOOKUPS_IN_FLIGHT,
+          lookupLimiter(),
+          Date.now(),
+          '',
+          personalSso
+        )
+      ).status
+    ).toBe('found');
+    expect(personalCalls).toEqual([]);
   });
 });

@@ -1,0 +1,108 @@
+import type { User } from '@kilocode/db/schema';
+import { getStytchStatus, handleSignupPromotion, type SignupSource } from '@/lib/stytch';
+import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
+import { browserLandingPath } from '@/lib/app-link-safe-redirect';
+import { maybeInterceptWithSurvey } from '@/lib/survey-redirect';
+import { isCreditCampaignCallback } from '@/lib/credit-campaigns';
+
+export type CompleteAccountVerificationOptions = {
+  telemetryId: string;
+  callbackPath: string | null;
+  headers: Headers;
+};
+
+export type CompleteAccountVerificationResult = {
+  status: boolean | null;
+  redirectUrl: string | null;
+};
+
+/**
+ * Resolves the post-verification redirect destination for an already-validated
+ * user without mutating state.
+ */
+export function resolveAccountVerificationRedirect(
+  user: Pick<User, 'customer_source'>,
+  callbackPath: string | null
+): string {
+  const isValidCallback = callbackPath !== null && isValidCallbackPath(callbackPath);
+  // Strip on ANY /c/ callback path, not just well-formed ones. Motivation:
+  // isValidCallbackPath only checks `.startsWith('/c/')`, so a manually
+  // crafted `/c/Summit` (uppercase) or `/c/xx` (too short) passes the
+  // callback whitelist but fails the stricter isCreditCampaignCallback
+  // slug-format guard. Without unconditional stripping, the redirect would
+  // bounce the user to the malformed URL post-signup, which then routes to
+  // `/` — a pointless extra hop. Stripping at the prefix level makes the
+  // "all /c/ callbacks resolve to /get-started post-signup" invariant
+  // hold universally.
+  const stripCreditCampaignCallback = callbackPath !== null && callbackPath.startsWith('/c/');
+  const hasUsableCallback = isValidCallback && !stripCreditCampaignCallback;
+  const finalDestination = hasUsableCallback ? callbackPath : '/get-started';
+  return browserLandingPath(maybeInterceptWithSurvey(user, finalDestination));
+}
+
+/**
+ * Single post-authentication destination rule for routes handing an
+ * authenticated user onward. Unverified users must finish account verification
+ * while keeping any valid callback; verified users follow the canonical
+ * account-verification destination rules.
+ */
+export function resolvePostAuthRedirect(
+  user: Pick<User, 'customer_source' | 'has_validation_stytch'>,
+  callbackPath: string | null
+): string {
+  if (user.has_validation_stytch === null) {
+    const validCallbackPath =
+      callbackPath !== null && isValidCallbackPath(callbackPath) ? callbackPath : null;
+    return validCallbackPath
+      ? `/account-verification?callbackPath=${encodeURIComponent(validCallbackPath)}`
+      : '/account-verification';
+  }
+  return resolveAccountVerificationRedirect(user, callbackPath);
+}
+
+/**
+ * Runs Stytch verification, signup attribution and promotion, and resolves the
+ * post-verification destination. Invoked only by the same-origin POST API route
+ * after client-side telemetry collection — never from GET /account-verification.
+ */
+export async function completeAccountVerification(
+  user: User,
+  { telemetryId, callbackPath, headers }: CompleteAccountVerificationOptions
+): Promise<CompleteAccountVerificationResult> {
+  // The bonus must only fire on the atomic transition from
+  // has_validation_stytch=null to non-null. Taking this from the conditional
+  // UPDATE result (instead of the pre-request user snapshot) ensures at most
+  // one concurrent request can attribute a signup promotion.
+  const { status: stytchStatus, isFirstValidation } = await getStytchStatus(
+    user,
+    telemetryId,
+    headers
+  );
+
+  const isValidCallback = callbackPath !== null && isValidCallbackPath(callbackPath);
+
+  // Attribution (setting `signupSource`) still requires the transition-to-new-
+  // user guard (`isFirstValidation`). Campaign existence and eligibility are
+  // enforced by `handleSignupPromotion`/`grantCreditCampaignBonus`.
+  let signupSource: SignupSource = null;
+  if (isValidCallback && isFirstValidation) {
+    const campaignMatch = isCreditCampaignCallback(callbackPath);
+    if (campaignMatch) {
+      signupSource = {
+        kind: 'credit-campaign',
+        slug: campaignMatch.slug,
+      };
+    }
+  }
+
+  await handleSignupPromotion(user, stytchStatus || false, signupSource);
+
+  if (stytchStatus === null) {
+    return { status: stytchStatus, redirectUrl: null };
+  }
+
+  return {
+    status: stytchStatus,
+    redirectUrl: resolveAccountVerificationRedirect(user, callbackPath),
+  };
+}

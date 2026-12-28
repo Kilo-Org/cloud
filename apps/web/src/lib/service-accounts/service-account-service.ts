@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   kilocode_users,
   organization_memberships,
@@ -17,28 +17,36 @@ import {
   generateVercelDownstreamSafetyIdentifier,
 } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
+import {
+  SERVICE_ACCOUNT_EMAIL_DOMAIN,
+  SERVICE_ACCOUNT_USER_ID_PREFIX,
+  isServiceAccountUserId,
+  serviceAccountEmail,
+  serviceAccountUserId,
+} from '@kilocode/uts-contracts';
 import { updateOrganizationUserLimit } from '@kilocode/web-shared/lib/organizations/organization-usage';
+import {
+  lockLiveOrganizationForServiceAccountMutation,
+  teardownOrganizationServiceAccounts,
+} from '@kilocode/web-shared/lib/organizations/service-account-teardown';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { and, count, desc, eq, isNull, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
-export const SERVICE_ACCOUNT_USER_ID_PREFIX = 'bot-sa-';
-export const SERVICE_ACCOUNT_EMAIL_DOMAIN = 'kilocode.internal';
+export {
+  SERVICE_ACCOUNT_EMAIL_DOMAIN,
+  SERVICE_ACCOUNT_USER_ID_PREFIX,
+  isServiceAccountUserId,
+  serviceAccountEmail,
+  serviceAccountUserId,
+};
+export {
+  SERVICE_ACCOUNT_DELETED_REASON,
+  SERVICE_ACCOUNT_SUSPENDED_REASON,
+} from '@kilocode/web-shared/lib/organizations/service-account-teardown';
 export const DEFAULT_MAX_SERVICE_ACCOUNTS_PER_ORG = 100;
-export const SERVICE_ACCOUNT_SUSPENDED_REASON = 'service-account-suspended';
-export const SERVICE_ACCOUNT_DELETED_REASON = 'service-account-deleted';
-
-export function serviceAccountUserId(serviceAccountId: string): string {
-  return `${SERVICE_ACCOUNT_USER_ID_PREFIX}${serviceAccountId}`;
-}
-
-export function serviceAccountEmail(serviceAccountId: string): string {
-  return `sa-${serviceAccountId}@${SERVICE_ACCOUNT_EMAIL_DOMAIN}`;
-}
-
-export function isServiceAccountUserId(userId: string): boolean {
-  return userId.startsWith(SERVICE_ACCOUNT_USER_ID_PREFIX);
-}
 
 export type ServiceAccountSummary = {
   id: string;
@@ -73,6 +81,30 @@ export class ServiceAccountNotFoundError extends Error {
 const monthlyLimits = alias(organization_user_limits, 'sa_monthly_limits');
 const monthlyUsage = alias(organization_user_usage, 'sa_monthly_usage');
 
+const SERVICE_ACCOUNT_ID_DOMAIN = 'kilocode:service-account:v1';
+
+/** Deterministic RFC 9562 version-8 UUID for (canonicalOrgId, idempotencyKey). */
+function serviceAccountIdFor(organizationId: string, idempotencyKey: string): string {
+  const digest = createHash('sha256')
+    .update(SERVICE_ACCOUNT_ID_DOMAIN, 'utf8')
+    .update('\0', 'utf8')
+    .update(organizationId, 'utf8')
+    .update('\0', 'utf8')
+    .update(idempotencyKey, 'utf8')
+    .digest()
+    .subarray(0, 16);
+  digest[6] = ((digest[6] ?? 0) & 0x0f) | 0x80;
+  digest[8] = ((digest[8] ?? 0) & 0x3f) | 0x80;
+  const hex = digest.toString('hex');
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    hex.slice(12, 16),
+    hex.slice(16, 20),
+    hex.slice(20),
+  ].join('-');
+}
+
 export async function listOrganizationServiceAccounts(
   organizationId: string
 ): Promise<ServiceAccountSummary[]> {
@@ -93,6 +125,7 @@ export async function listOrganizationServiceAccounts(
       monthlyUsageMicrodollars: monthlyUsage.microdollar_usage,
     })
     .from(organization_service_accounts)
+    .innerJoin(organizations, eq(organizations.id, organization_service_accounts.organization_id))
     .leftJoin(
       organization_user_limits,
       and(
@@ -130,7 +163,8 @@ export async function listOrganizationServiceAccounts(
     .where(
       and(
         eq(organization_service_accounts.organization_id, organizationId),
-        isNull(organization_service_accounts.deleted_at)
+        isNull(organization_service_accounts.deleted_at),
+        isNull(organizations.deleted_at)
       )
     )
     .orderBy(desc(organization_service_accounts.created_at));
@@ -162,6 +196,7 @@ export async function createOrganizationServiceAccount(input: {
   dailyLimitUsd?: number | null;
   monthlyLimitUsd?: number | null;
   maxAccountsPerOrg?: number;
+  idempotencyKey?: string;
 }): Promise<OrganizationServiceAccount> {
   const maxAccounts = input.maxAccountsPerOrg ?? DEFAULT_MAX_SERVICE_ACCOUNTS_PER_ORG;
   const trimmedName = input.name.trim();
@@ -170,18 +205,30 @@ export async function createOrganizationServiceAccount(input: {
   const canonicalOrgId = input.organizationId.toLowerCase();
 
   return db.transaction(async tx => {
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtextextended('org_service_accounts:' || ${canonicalOrgId}, 0))`
-    );
-
-    const [liveOrg] = await tx
-      .select({ id: organizations.id })
-      .from(organizations)
-      .where(and(eq(organizations.id, input.organizationId), isNull(organizations.deleted_at)))
-      .for('share')
-      .limit(1);
-    if (!liveOrg) {
+    if (!(await lockLiveOrganizationForServiceAccountMutation(tx, input.organizationId))) {
       throw new ServiceAccountNotFoundError();
+    }
+
+    const deterministicId =
+      input.idempotencyKey === undefined
+        ? null
+        : serviceAccountIdFor(canonicalOrgId, input.idempotencyKey);
+    if (deterministicId !== null) {
+      const [existing] = await tx
+        .select()
+        .from(organization_service_accounts)
+        .where(eq(organization_service_accounts.id, deterministicId))
+        .limit(1);
+      if (existing) {
+        if (
+          existing.deleted_at !== null ||
+          existing.status !== 'active' ||
+          existing.organization_id.toLowerCase() !== canonicalOrgId
+        ) {
+          throw new ServiceAccountNotFoundError();
+        }
+        return existing;
+      }
     }
 
     const [active] = await tx
@@ -197,7 +244,7 @@ export async function createOrganizationServiceAccount(input: {
       throw new ServiceAccountLimitReachedError(maxAccounts);
     }
 
-    const id = randomUUID();
+    const id = deterministicId ?? randomUUID();
     const kiloUserId = serviceAccountUserId(id);
     const email = serviceAccountEmail(id);
 
@@ -272,6 +319,10 @@ export async function updateOrganizationServiceAccount(input: {
   monthlyLimitUsd?: number | null;
 }): Promise<OrganizationServiceAccount> {
   return db.transaction(async tx => {
+    if (!(await lockLiveOrganizationForServiceAccountMutation(tx, input.organizationId))) {
+      throw new ServiceAccountNotFoundError();
+    }
+
     const [existing] = await tx
       .select()
       .from(organization_service_accounts)
@@ -342,6 +393,10 @@ export async function setOrganizationServiceAccountStatus(input: {
   status: OrganizationServiceAccountStatus;
 }): Promise<OrganizationServiceAccount> {
   return db.transaction(async tx => {
+    if (!(await lockLiveOrganizationForServiceAccountMutation(tx, input.organizationId))) {
+      throw new ServiceAccountNotFoundError();
+    }
+
     const [existing] = await tx
       .select()
       .from(organization_service_accounts)
@@ -378,50 +433,19 @@ export async function deleteOrganizationServiceAccount(input: {
   organizationId: string;
   serviceAccountId: string;
 }): Promise<{ kiloUserId: string }> {
-  return db.transaction(async tx => {
-    const [existing] = await tx
-      .select()
-      .from(organization_service_accounts)
-      .where(
-        and(
-          eq(organization_service_accounts.id, input.serviceAccountId),
-          eq(organization_service_accounts.organization_id, input.organizationId),
-          isNull(organization_service_accounts.deleted_at)
-        )
-      )
-      .for('update')
-      .limit(1);
+  const kiloUserId = await withWebAuthorityWriter(async tx => {
+    if (!(await lockLiveOrganizationForServiceAccountMutation(tx, input.organizationId))) {
+      throw new ServiceAccountNotFoundError();
+    }
 
-    if (!existing) throw new ServiceAccountNotFoundError();
+    const [tornDownUserId] = await teardownOrganizationServiceAccounts(tx, input.organizationId, {
+      serviceAccountId: input.serviceAccountId,
+    });
+    if (!tornDownUserId) throw new ServiceAccountNotFoundError();
 
-    const nowIso = new Date().toISOString();
-    await tx
-      .update(organization_service_accounts)
-      .set({ deleted_at: nowIso, status: 'suspended' })
-      .where(eq(organization_service_accounts.id, existing.id));
-
-    await tx
-      .update(kilocode_users)
-      .set({ api_token_pepper: randomBytes(32).toString('hex') })
-      .where(eq(kilocode_users.id, existing.kilo_user_id));
-
-    await tx
-      .update(kilocode_users)
-      .set({
-        blocked_at: nowIso,
-        blocked_reason: SERVICE_ACCOUNT_DELETED_REASON,
-      })
-      .where(and(eq(kilocode_users.id, existing.kilo_user_id), isNull(kilocode_users.blocked_at)));
-
-    await tx
-      .delete(organization_memberships)
-      .where(
-        and(
-          eq(organization_memberships.organization_id, input.organizationId),
-          eq(organization_memberships.kilo_user_id, existing.kilo_user_id)
-        )
-      );
-
-    return { kiloUserId: existing.kilo_user_id };
+    return tornDownUserId;
   });
+  invalidateOpenAiChatGptConnectorCache(kiloUserId);
+
+  return { kiloUserId };
 }

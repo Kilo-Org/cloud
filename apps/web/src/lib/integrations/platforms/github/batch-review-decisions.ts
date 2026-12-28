@@ -4,6 +4,7 @@ import { captureException } from '@sentry/nextjs';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { github_branch_pull_requests } from '@kilocode/db/schema';
 import { fetchBatchedReviewDecisions } from '@/lib/integrations/platforms/github/adapter';
+import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-errors';
 import { isGitHubIpAllowListDenial } from '@/lib/integrations/platforms/github/ip-allow-list';
 import { parseGitHubOwnerRepo } from '@/lib/integrations/platforms/github/repository-coordinates';
 import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrations';
@@ -23,6 +24,12 @@ type ClaimedRow = {
   review_decision_fetching_at: string | null;
 };
 
+/**
+ * Pull requests one batch claims and names in its single GraphQL query. The rows
+ * past it stay pending and unclaimed, so the client's next poll takes them.
+ */
+export const REVIEW_DECISION_BATCH_SIZE = 50;
+
 async function claimPendingReviewRows(owner: TenantOwner): Promise<ClaimedRow[]> {
   const tenantPredicate =
     owner.organizationId !== null
@@ -39,14 +46,24 @@ async function claimPendingReviewRows(owner: TenantOwner): Promise<ClaimedRow[]>
     .update(github_branch_pull_requests)
     .set({ review_decision_fetching_at: sql`now()` })
     .where(
-      and(
-        eq(github_branch_pull_requests.review_decision_pending, true),
-        or(
-          isNull(github_branch_pull_requests.review_decision_fetching_at),
-          sql`${github_branch_pull_requests.review_decision_fetching_at} < now() - interval '2 minutes'`
-        ),
-        tenantPredicate
-      )
+      // The table has no single-column key, so the bounded, row-locking
+      // selection hands over row addresses within this one statement.
+      sql`${github_branch_pull_requests}.ctid = ANY(ARRAY(${db
+        .select({ ctid: sql`${github_branch_pull_requests}.ctid` })
+        .from(github_branch_pull_requests)
+        .where(
+          and(
+            eq(github_branch_pull_requests.review_decision_pending, true),
+            or(
+              isNull(github_branch_pull_requests.review_decision_fetching_at),
+              sql`${github_branch_pull_requests.review_decision_fetching_at} < now() - interval '2 minutes'`
+            ),
+            tenantPredicate
+          )
+        )
+        .orderBy(sql`${github_branch_pull_requests.review_decision_fetching_at} NULLS FIRST`)
+        .limit(REVIEW_DECISION_BATCH_SIZE)
+        .for('update', { skipLocked: true })}))`
     )
     .returning({
       git_url: github_branch_pull_requests.git_url,
@@ -123,8 +140,8 @@ async function flushBatchResults(results: FlushedRow[]): Promise<void> {
             prIdentityPredicate(row.pr_number),
             tenantPredicate,
             // TOCTOU guard: only clear the flag if we still hold the claim.
-            // A concurrent webhook that re-set review_decision_pending=true will
-            // have bumped review_decision_fetching_at via a new claim, so this
+            // A concurrent webhook that re-set review_decision_pending=true
+            // releases the claim (review_decision_fetching_at = null), so this
             // WHERE won't match and the flag stays true for the next batch.
             eq(github_branch_pull_requests.review_decision_fetching_at, row.fetching_at)
           )
@@ -172,8 +189,8 @@ async function abandonClaimedRows(rows: AbandonedRow[]): Promise<void> {
             prIdentityPredicate(row.pr_number),
             tenantPredicate,
             // Same TOCTOU guard as flushBatchResults: a concurrent webhook
-            // that re-flagged the row will have a different fetching_at,
-            // so we leave it pending for the next batch.
+            // that re-flagged the row released this claim, so we leave it
+            // pending for the next batch.
             eq(github_branch_pull_requests.review_decision_fetching_at, row.fetching_at)
           )
         );
@@ -295,7 +312,7 @@ export async function executeBatchReviewDecisionFetch(owner: TenantOwner): Promi
       logExceptInTest(
         JSON.stringify({
           event: 'github.batch_review_decision_denied',
-          reason: 'github_ip_allow_list',
+          reason: GITHUB_IP_ALLOW_LIST_ERROR,
           claimedCount: batchEntries.length,
         })
       );

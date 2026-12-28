@@ -1,26 +1,22 @@
 import 'server-only';
 import { waitUntil } from '@vercel/functions';
 import { and, eq, inArray } from 'drizzle-orm';
-import { decodeJwt } from 'jose';
 import { NextResponse } from 'next/server';
-import {
-  DEFAULT_BENCHMARK_ORG_ID,
-  DEFAULT_BENCHMARK_USER_ID,
-} from '@kilocode/auto-routing-contracts';
 import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
 import {
+  BENCHMARK_BOT,
+  BENCHMARK_BOT_GRANT,
   BOUNCER_WATCH_BOT,
+  BOUNCER_WATCH_BOT_GRANT,
   KILO_API_AUDIENCE,
   KILO_API_BENCHMARK_CATALOG_SCOPE,
   KILO_API_WATCH_CATALOG_SCOPE,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
-  UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
-  UTS_FEED_HTTPS_WORKLOADS,
-  resourceOriginOf,
+  INTERNAL_BOT_ORGANIZATION_ROLES,
+  matchesInternalBotGrant,
 } from '@kilocode/uts-contracts';
-import { createVerifier, MAX_AUTHORIZATION_LENGTH, type Verifier } from '@kilocode/verify';
-import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import { createVerifier, type Verifier } from '@kilocode/verify';
 import {
   activeOrganizationJoinCondition,
   directOrganizationMembershipCondition,
@@ -29,28 +25,23 @@ import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
+import { gatewayUtsDeployment } from '@kilocode/web-shared/lib/ai-gateway/gateway-uts-deployment';
 import { KILO_API_RESOURCE_METADATA_PATH } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
-import { utsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
+import { matchAuthorizationBearer } from './catalog-bearer-attempt';
 
-const BENCHMARK_BOT = {
-  workload: 'auto-routing-benchmark',
-  userId: DEFAULT_BENCHMARK_USER_ID,
-  organizationId: DEFAULT_BENCHMARK_ORG_ID,
-} as const;
 type CatalogRoute = { kind: 'gateway' } | { kind: 'organization'; organizationId: string };
 type Audience = typeof KILO_API_AUDIENCE | typeof KILO_GATEWAY_AUDIENCE;
 const verifiers: Partial<Record<Audience, Verifier<false> | null>> = {};
 
 function buildVerifier(audience: Audience): Verifier<false> | null {
-  const config = utsEnvironmentTransport();
-  if (config.status === 'unconfigured') return null;
-  const { environment, issuer, jwks, revocation, bootstrap, scopeRegistry } = config.transport;
-  const origin = resourceOriginOf(environment, audience);
-  if (!origin || !UTS_FEED_HTTPS_WORKLOADS[environment].includes('ai-gateway')) return null;
+  const deployment = gatewayUtsDeployment(audience);
+  if (deployment === null) return null;
+  const { resource, transport } = deployment;
+  const { environment, issuer, jwks, revocation, bootstrap, scopeRegistry } = transport;
   return createVerifier({
     audience,
     environment,
-    resourceMetadataUrl: `${origin}${KILO_API_RESOURCE_METADATA_PATH}`,
+    resourceMetadataUrl: `${resource}${KILO_API_RESOURCE_METADATA_PATH}`,
     uts: { issuer, jwks, revocation, bootstrap, scopeRegistry },
   });
 }
@@ -58,31 +49,24 @@ function buildVerifier(audience: Audience): Verifier<false> | null {
 // Unverified claims only select this verifier or a terminal refusal, never admit a request.
 // Check each fragment so a merged duplicate Authorization cannot slip into the old path.
 function catalogBotAttempt(authorization: string) {
-  for (const value of authorization.slice(0, MAX_AUTHORIZATION_LENGTH).split(',')) {
-    const token = extractBearerToken(value);
-    if (token === null) continue;
-    try {
-      const { scope, client_id: clientId, req } = decodeJwt(token);
-      if (
-        clientId === BOUNCER_WATCH_BOT.workload ||
-        req === BOUNCER_WATCH_BOT.workload ||
-        scope === KILO_API_WATCH_CATALOG_SCOPE
-      ) {
-        return BOUNCER_WATCH_BOT;
-      }
-      if (
-        clientId === BENCHMARK_BOT.workload ||
-        req === BENCHMARK_BOT.workload ||
-        scope === KILO_API_BENCHMARK_CATALOG_SCOPE ||
-        scope === KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE
-      ) {
-        return BENCHMARK_BOT;
-      }
-    } catch {
-      // Decoding here only identifies a verifier. A valid bearer is still required below.
+  return matchAuthorizationBearer(authorization, ({ scope, client_id: clientId, req }) => {
+    if (
+      clientId === BOUNCER_WATCH_BOT.workload ||
+      req === BOUNCER_WATCH_BOT.workload ||
+      scope === KILO_API_WATCH_CATALOG_SCOPE
+    ) {
+      return BOUNCER_WATCH_BOT;
     }
-  }
-  return null;
+    if (
+      clientId === BENCHMARK_BOT.workload ||
+      req === BENCHMARK_BOT.workload ||
+      scope === KILO_API_BENCHMARK_CATALOG_SCOPE ||
+      scope === KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE
+    ) {
+      return BENCHMARK_BOT;
+    }
+    return null;
+  });
 }
 
 function refuse(status: number, error: string, retryAfter?: string) {
@@ -142,17 +126,7 @@ export async function authorizeBotCatalog(request: Request, route: CatalogRoute)
   }
   if (verified.credential !== 'access_token') return refuse(401, 'invalid_token');
   const claims = verified.claims;
-  if (
-    claims.bot_user !== true ||
-    claims.sub !== bot.userId ||
-    claims.client_id !== bot.workload ||
-    claims.req !== bot.workload ||
-    claims.act !== undefined ||
-    claims.sid !== undefined ||
-    claims.auth_time !== undefined ||
-    claims.amr !== undefined ||
-    claims.exp - claims.iat > UTS_ACCESS_TOKEN_LIFETIME_SECONDS
-  ) {
+  if (!matchesInternalBotGrant(claims, watch ? BOUNCER_WATCH_BOT_GRANT : BENCHMARK_BOT_GRANT)) {
     return refuse(403, 'insufficient_scope');
   }
   try {
@@ -170,7 +144,7 @@ export async function authorizeBotCatalog(request: Request, route: CatalogRoute)
             kiloUserId: bot.userId,
             organizationId: bot.organizationId,
           }),
-          inArray(organization_memberships.role, ['owner', 'member'])
+          inArray(organization_memberships.role, INTERNAL_BOT_ORGANIZATION_ROLES)
         )
       )
       .limit(1);

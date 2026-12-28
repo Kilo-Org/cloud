@@ -25,8 +25,8 @@ export function getByokKeyDefaultRank(providerId: string): number {
 /**
  * Requests use the first key in this order that can serve them. Prioritized keys come in priority
  * order. Each key without a priority, such as one added after the owner reordered or installed by
- * a coding plan, joins after the last key whose default rank is the same or lower, so a new provider
- * key is never ranked below the owner's gateway keys. Without priorities this is the default order.
+ * a coding plan, joins after the last key whose default rank is the same or lower.
+ * This preserves the relative order of explicitly prioritized keys.
  */
 export function sortByokKeysInRouteOrder<T>(
   items: readonly T[],

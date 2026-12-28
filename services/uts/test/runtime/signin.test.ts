@@ -380,7 +380,12 @@ describe('sign-in hand-off', () => {
       expect(html).toContain('Sign in with a passkey');
       expect(html).not.toContain(live.accountId);
 
-      live = { ...session(0), amr: [method], authTime: new Date(cutoff + 1) };
+      // A newer session that proved no authentication still has to sign in.
+      const authTime = new Date(cutoff + 1);
+      live = { ...session(0), amr: [method], authTime, provenAuthTime: null };
+      expect((await handoff(withCookie(url), web)).status).toBe('interaction');
+
+      live = { ...live, provenAuthTime: authTime };
       expect(await handoff(withCookie(url), web)).toMatchObject({
         status: 'approved',
         approval: { accountId: live.accountId, amr: [method] },
@@ -550,6 +555,54 @@ describe('sign-in hand-off', () => {
     live = { ...session(0), authTime: new Date(freshAfterMs + 1) };
     expect(await handoff(withCookie(createUrl), oidcPending(true))).toEqual({ status: 'denied' });
     expect(consented).toEqual([live.sessionId]);
+  });
+
+  it("never lets another account's session answer for the user an id_token_hint names", async () => {
+    const receivedAtMs = Date.now() - 1_000;
+    let live: BrowserSession = { ...session(5), accountId: 'oauth/other-user' };
+    const consented: string[] = [];
+    const consent: ConsentStep = async (_request, _next, signedIn) => {
+      consented.push(signedIn.accountId);
+      return { status: 'denied' };
+    };
+    const handoff = signInHandoff(fakeSignIn({ readSession: async () => live }).deps, consent);
+    const hinted = (promptNone: boolean): PendingAuthorization => ({
+      ...pending(),
+      client: {
+        kind: 'third_party',
+        clientId: 'https://client.example.com/metadata',
+        name: 'Example',
+        redirectKind: 'https',
+      },
+      redirectUri: 'https://client.example.com/callback',
+      oidc: {
+        promptNone,
+        nonce: null,
+        hintedUser: { subject: 'oauth/runtime-user', receivedAtMs },
+      },
+    });
+    const request = () => withCookie(`${authorizeUrl}?scope=openid`);
+
+    expect(await handoff(request(), hinted(true))).toEqual({
+      status: 'refused',
+      error: 'login_required',
+    });
+    const shown = await handoff(request(), hinted(false));
+    if (shown.status !== 'interaction') throw new Error('expected the sign-in page');
+    expect(await shown.response.text()).toContain('Sign in or create an account');
+    // Signing in on that page as yet another account ends the request instead of asking forever.
+    live = { ...live, authTime: new Date(receivedAtMs + 1) };
+    expect(await handoff(request(), hinted(false))).toEqual({
+      status: 'refused',
+      error: 'access_denied',
+    });
+    expect(consented).toEqual([]);
+
+    live = { ...live, accountId: 'oauth/runtime-user' };
+    expect(await handoff(request(), hinted(false))).toEqual({ status: 'denied' });
+    live = { ...live, authTime: new Date(receivedAtMs - 60_000) };
+    expect(await handoff(request(), hinted(true))).toEqual({ status: 'denied' });
+    expect(consented).toEqual(['oauth/runtime-user', 'oauth/runtime-user']);
   });
 
   it('answers 503 with Retry-After when the session read fails and a retry can succeed', async () => {
@@ -2203,7 +2256,19 @@ describe('device verification page', () => {
         expiresAt: now + 60_000,
       },
     ];
-    const store = fakeSignIn({ endSession: async () => entries });
+    const familyEntry = {
+      kind: 'third_party_family' as const,
+      id: crypto.randomUUID(),
+      revokedBefore: null,
+      revokedAt: now,
+      expiresAt: now + 60_000,
+    };
+    const store = fakeSignIn({
+      endSession: async () => ({
+        feedEntries: [...entries, familyEntry],
+        targets: [],
+      }),
+    });
     const { publish, batches } = recordingPublisher();
     const deps = oauthDeps(fakeGrants().access, { signIn: store.deps, publish });
     const response = await handleOAuthRequest(
@@ -2220,11 +2285,11 @@ describe('device verification page', () => {
     expect(store.calls).toEqual([
       { method: 'endSession', input: [config.environment, await sha256(COOKIE)] },
     ]);
-    expect(batches).toEqual([entries]);
+    expect(batches).toEqual([[...entries, familyEntry]]);
   });
 
   it('does not sign out a different issuer session from a stale approval page', async () => {
-    const store = fakeSignIn({ endSession: async () => [] });
+    const store = fakeSignIn({ endSession: async () => ({ feedEntries: [], targets: [] }) });
     const { publish, batches } = recordingPublisher();
     const response = await handleOAuthRequest(
       pageForm(UTS_DEVICE_SIGN_OUT_PATH, await signOutFormOf(COOKIE), {
@@ -2264,7 +2329,7 @@ describe('device verification page', () => {
   });
 
   it('does not clear the cookie when sign-out publication fails, so the user can retry', async () => {
-    const store = fakeSignIn({ endSession: async () => [] });
+    const store = fakeSignIn({ endSession: async () => ({ feedEntries: [], targets: [] }) });
     const { publish } = recordingPublisher('unpublished');
     const response = await handleOAuthRequest(
       pageForm(UTS_DEVICE_SIGN_OUT_PATH, await signOutFormOf(COOKIE), { cookie: COOKIE }),
@@ -2866,11 +2931,10 @@ describe('one-time tickets', () => {
         'invalid_request'
       );
     }
-    // A client the mapping does not list, and a terminal or preview ticket, mint nothing from a
-    // grant: no statement runs.
+    // A client the mapping does not list, and a preview ticket, mint nothing from a grant: no
+    // statement runs.
     const unlisted: Record<string, string>[] = [
       { ...stream, client_id: 'kilo-cli' },
-      { ...stream, resource: 'urn:kilo:service:cloud-agent-terminal', purpose: 'terminal' },
       { ...stream, resource: 'urn:kilo:service:cloud-agent-preview', purpose: 'preview' },
     ];
     for (const fields of unlisted) {
@@ -2884,6 +2948,69 @@ describe('one-time tickets', () => {
       issueForScope: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 500) }),
     });
     expect((await handleTicketIssue(await issueRequest(stream), elapsed.deps)).status).toBe(503);
+  });
+
+  it('mint a terminal ticket for the mobile app under its session write scope and organization', async () => {
+    const orgId = crypto.randomUUID();
+    const store = fakeTickets({
+      issueForScope: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 30_500) }),
+    });
+    const terminal = {
+      client_id: 'kilo-mobile',
+      purpose: 'terminal',
+      resource: 'urn:kilo:service:cloud-agent-terminal',
+      resource_id: 'terminal:session-1:pty_1',
+    };
+    const response = await handleTicketIssue(
+      await issueRequest({ ...terminal, org: orgId }),
+      store.deps
+    );
+    expect(response.status).toBe(200);
+    expect(TicketResponseSchema.parse(await response.json())).toMatchObject({
+      expires_in: 30,
+      purpose: 'terminal',
+      audience: 'cloud-agent-terminal',
+    });
+    expect(store.calls).toHaveLength(1);
+    expect(store.calls[0]).toMatchObject({ method: 'issueForScope' });
+    expect(store.calls[0].input[0]).toMatchObject({
+      audience: 'cloud-agent-terminal',
+      purpose: 'terminal',
+      resource: 'terminal:session-1:pty_1',
+      clientId: 'kilo-mobile',
+      scope: 'kilo-api:cloud-agent.sessions.write',
+      orgId,
+    });
+
+    const personal = fakeTickets({
+      issueForScope: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 60_000) }),
+    });
+    expect((await handleTicketIssue(await issueRequest(terminal), personal.deps)).status).toBe(200);
+    expect(personal.calls[0].input[0]).toMatchObject({ orgId: null });
+
+    // A grant without the session write scope is refused by the statement.
+    const unscoped = fakeTickets({ issueForScope: async () => ({ outcome: 'invalid_target' }) });
+    expect(
+      await errorOf(await handleTicketIssue(await issueRequest(terminal), unscoped.deps))
+    ).toBe('invalid_target');
+
+    // Another client mints no terminal ticket, and a terminal audience opens no stream: no
+    // statement runs.
+    const none = fakeTickets();
+    expect(
+      await errorOf(
+        await handleTicketIssue(
+          await issueRequest({ ...terminal, client_id: 'kilo-cli' }),
+          none.deps
+        )
+      )
+    ).toBe('invalid_target');
+    expect(
+      await errorOf(
+        await handleTicketIssue(await issueRequest({ ...terminal, purpose: 'stream' }), none.deps)
+      )
+    ).toBe('invalid_request');
+    expect(none.calls).toEqual([]);
   });
 
   const redeemedStore = () =>
@@ -3319,7 +3446,9 @@ describe('switch account', () => {
     fields: Record<string, string>,
     options: { cookie?: string; origin?: string } = { cookie: COOKIE }
   ) => {
-    const store = fakeSignIn({ endSession: async () => entries });
+    const store = fakeSignIn({
+      endSession: async () => ({ feedEntries: entries, targets: [] }),
+    });
     const { publish, batches } = recordingPublisher();
     const response = await handleOAuthRequest(
       pageForm(UTS_SWITCH_ACCOUNT_PATH, fields, options),
@@ -3405,7 +3534,7 @@ describe('switch account', () => {
   });
 
   it('keeps the session cookie for retry when its revocation cannot be published', async () => {
-    const store = fakeSignIn({ endSession: async () => [] });
+    const store = fakeSignIn({ endSession: async () => ({ feedEntries: [], targets: [] }) });
     const { publish } = recordingPublisher('unpublished');
     const binding = await approvalSession(COOKIE);
     const response = await handleOAuthRequest(

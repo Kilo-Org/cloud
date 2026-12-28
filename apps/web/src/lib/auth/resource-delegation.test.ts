@@ -10,7 +10,11 @@ import {
 import type * as OrganizationSsoPolicy from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { eq, inArray } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
-import { buildModernKiloTokenPayload } from '@kilocode/worker-utils/kilo-token-policy';
+import {
+  buildModernKiloTokenPayload,
+  verifyKiloTokenForPolicy,
+} from '@kilocode/worker-utils/kilo-token-policy';
+import type * as KiloTokenPolicy from '@kilocode/worker-utils/kilo-token-policy';
 import { NextRequest, NextResponse } from 'next/server';
 import { POST as personalResourcePost } from '@/app/api/auth/resource-token/route';
 import { POST as organizationResourcePost } from '@/app/api/organizations/[id]/user-tokens/route';
@@ -19,6 +23,7 @@ import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
 const mockBearerFamily = jest.fn((_token: string) => 'legacy');
 const mockVerifyUts = jest.fn();
 const mockResolveSsoPolicy = jest.fn();
+const mockNextHeaders = jest.fn<Promise<Headers>, []>();
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => {
   const actual = jest.requireActual(
     '@kilocode/web-shared/lib/organizations/organization-sso-policy'
@@ -38,6 +43,15 @@ jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   NEXTAUTH_URL: 'https://example.test',
 }));
+jest.mock('@kilocode/worker-utils/kilo-token-policy', () => {
+  const actual = jest.requireActual<typeof KiloTokenPolicy>(
+    '@kilocode/worker-utils/kilo-token-policy'
+  );
+  return {
+    ...actual,
+    verifyKiloTokenForPolicy: jest.fn(actual.verifyKiloTokenForPolicy),
+  };
+});
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromSessionForCredentialIssuance: jest.fn(),
   getUserFromAuth: jest.fn(),
@@ -60,6 +74,7 @@ jest.mock('@/lib/auth/kilo-token-signing', () => {
   };
 });
 jest.mock('../../../../../services/ai-attribution/src/util/logger', () => ({ logger: {} }));
+jest.mock('next/headers', () => ({ headers: () => mockNextHeaders() }));
 
 import {
   createControlTokenForRequest,
@@ -204,6 +219,7 @@ test('rejects the retired html-deploy resource on both issuance routes', async (
 beforeEach(() => {
   process.env = { ...originalEnv, NEXTAUTH_SECRET: secret };
   mockBearerFamily.mockReturnValue('legacy');
+  mockNextHeaders.mockResolvedValue(new Headers());
   const actualSsoPolicy = jest.requireActual<typeof OrganizationSsoPolicy>(
     '@kilocode/web-shared/lib/organizations/organization-sso-policy'
   );
@@ -267,17 +283,28 @@ function modernToken(
     purpose?: 'human-api' | 'device-access';
     exchange?: boolean;
     deviceSessionId?: string;
+    audience?: string | string[];
+    deviceAuthRequestCode?: string;
   }
 ) {
   const now = Math.floor(Date.now() / 1000);
+  const extra =
+    options?.deviceSessionId || options?.deviceAuthRequestCode
+      ? {
+          ...(options?.deviceSessionId ? { deviceSessionId: options.deviceSessionId } : {}),
+          ...(options?.deviceAuthRequestCode
+            ? { deviceAuthRequestCode: options.deviceAuthRequestCode }
+            : {}),
+        }
+      : undefined;
   const base = {
     userId: user.id,
     pepper: user.api_token_pepper,
     env: process.env.NODE_ENV,
-    audience: 'kilo-api',
+    audience: options?.audience ?? 'kilo-api',
     issuedAt: now,
     expiresAt: now + 1800,
-    extra: options?.deviceSessionId ? { deviceSessionId: options.deviceSessionId } : undefined,
+    extra,
   };
   const payload =
     options?.purpose === 'device-access'
@@ -390,6 +417,78 @@ describe('resource delegation authority', () => {
     expect(authority).toMatchObject({
       credentialKind: 'human-api',
       runtimeAdmission: { source: 'user', authorizationUserId: current.id },
+    });
+  });
+
+  test('accepts an exchangeable modern human API credential with a singleton audience array and device authorization request code', async () => {
+    const current = await user();
+    const authority = await getResourceDelegationAuthority(current, {
+      headers: bearer(
+        modernToken(current, {
+          audience: ['kilo-api'],
+          deviceAuthRequestCode: 'ABC123',
+        })
+      ),
+    });
+
+    expect(authority).toMatchObject({ credentialKind: 'human-api' });
+  });
+
+  test('rejects an exchangeable modern human API credential carrying a device session', async () => {
+    const current = await user();
+    const claims = jwt.decode(modernToken(current));
+    if (!claims || typeof claims === 'string') throw new Error('Expected JWT claims');
+    const token = jwt.sign(
+      { ...claims, deviceSessionId: '00000000-0000-4000-8000-000000000002' },
+      secret,
+      { algorithm: 'HS256' }
+    );
+
+    await expect(
+      getResourceDelegationAuthority(current, { headers: bearer(token) })
+    ).rejects.toMatchObject({ status: 403, delegationCode: 'FORBIDDEN' });
+  });
+  test('rejects a non-exchangeable modern human API credential with a singleton audience array and device authorization request code', async () => {
+    const current = await user();
+
+    await expect(
+      getResourceDelegationAuthority(current, {
+        headers: bearer(
+          modernToken(current, {
+            exchange: false,
+            audience: ['kilo-api'],
+            deviceAuthRequestCode: 'ABC123',
+          })
+        ),
+      })
+    ).rejects.toMatchObject({
+      status: 403,
+      delegationCode: 'FORBIDDEN',
+      message: 'Delegated credentials cannot mint resource control tokens',
+    });
+  });
+
+  test('rejects an exchangeable modern human API credential carrying a device session with a singleton audience array and device authorization request code', async () => {
+    const current = await user();
+    const claims = jwt.decode(
+      modernToken(current, {
+        audience: ['kilo-api'],
+        deviceAuthRequestCode: 'ABC123',
+      })
+    );
+    if (!claims || typeof claims === 'string') throw new Error('Expected JWT claims');
+    const token = jwt.sign(
+      { ...claims, deviceSessionId: '00000000-0000-4000-8000-000000000002' },
+      secret,
+      { algorithm: 'HS256' }
+    );
+
+    await expect(
+      getResourceDelegationAuthority(current, { headers: bearer(token) })
+    ).rejects.toMatchObject({
+      status: 403,
+      delegationCode: 'FORBIDDEN',
+      message: 'Delegated credentials cannot mint resource control tokens',
     });
   });
 
@@ -560,6 +659,29 @@ describe('resource delegation authority', () => {
     expect(authority.credentialKind).toBe('device-access');
   });
 
+  test('accepts a modern device credential with a singleton audience array', async () => {
+    const current = await user();
+    const [session] = await db
+      .insert(device_sessions)
+      .values({ kilo_user_id: current.id, user_agent: 'singleton-audience-test' })
+      .returning({ id: device_sessions.id });
+
+    const authority = await getResourceDelegationAuthority(current, {
+      headers: bearer(
+        modernToken(current, {
+          purpose: 'device-access',
+          exchange: false,
+          audience: ['kilo-api'],
+          deviceSessionId: session.id,
+        })
+      ),
+    });
+    expect(authority).toMatchObject({
+      credentialKind: 'device-access',
+      deviceSessionId: session.id,
+    });
+  });
+
   test('rejects restricted modern principals rather than projecting away their source claim', async () => {
     const current = await user();
     const claims = jwt.decode(modernToken(current));
@@ -592,6 +714,19 @@ describe('resource delegation authority', () => {
         headers: bearer(modernToken(current, { exchange: false })),
       })
     ).rejects.toMatchObject({ status: 403, delegationCode: 'FORBIDDEN' });
+  });
+
+  test('verifies a non-scoped bearer once during control-token issuance and once for a direct authority lookup', async () => {
+    const current = await user();
+    const token = modernToken(current);
+    jest.mocked(verifyKiloTokenForPolicy).mockClear();
+
+    await createControlTokenForRequest(current, 'cloud-agent-next', { headers: bearer(token) });
+    expect(jest.mocked(verifyKiloTokenForPolicy)).toHaveBeenCalledTimes(1);
+
+    jest.mocked(verifyKiloTokenForPolicy).mockClear();
+    await getResourceDelegationAuthority(current, { headers: bearer(token) });
+    expect(jest.mocked(verifyKiloTokenForPolicy)).toHaveBeenCalledTimes(1);
   });
 
   test('mints a bounded single-audience control token from a verified authority', async () => {
@@ -740,6 +875,44 @@ describe('UTS Cloud Agent control tokens', () => {
     expect(forwarded.token).toBe(token);
     expect(jest.mocked(kiloTokenSigning.generateApiToken)).not.toHaveBeenCalled();
   });
+
+  test.each(['removed', 'deleted'] as const)(
+    'denies an org-scoped UTS bearer when organization state is %s',
+    async state => {
+      const current = await user();
+      const organization = await organizationFor(current.id);
+      await db.insert(organization_memberships).values({
+        organization_id: organization.id,
+        kilo_user_id: current.id,
+        role: 'member',
+      });
+      if (state === 'removed') {
+        await db
+          .delete(organization_memberships)
+          .where(eq(organization_memberships.organization_id, organization.id));
+      } else {
+        await db
+          .update(organizations)
+          .set({ deleted_at: new Date().toISOString() })
+          .where(eq(organizations.id, organization.id));
+      }
+      const callerExp = Math.floor(Date.now() / 1000) + 600;
+      const token = utsBearer({
+        scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+        exp: callerExp,
+        org: organization.id,
+      });
+      mockBearerFamily.mockReturnValue('uts');
+      mockVerifyUts.mockResolvedValue(verifiedCaller(current.id, organization.id, callerExp));
+
+      await expect(
+        createControlTokenForRequest(current, 'cloud-agent-next', {
+          headers: bearer(token),
+          organizationId: organization.id,
+        })
+      ).rejects.toMatchObject({ status: 401, delegationCode: 'UNAUTHORIZED' });
+    }
+  );
 
   test('refuses a signed organization that does not match the target', async () => {
     const current = await user();
@@ -910,7 +1083,50 @@ describe('SSO enforcement per credential family in getResourceDelegationAuthorit
       headers: new Headers(),
       organizationId: child.id.toUpperCase(),
     });
-    expect(jwt.decode(issued.token)).toMatchObject({ organizationId: child.id });
+    expect(jwt.decode(issued.token)).toMatchObject({
+      organizationId: child.id,
+      ssoOrganizationId: workosOrgId,
+      tokenPurpose: 'human-api',
+      credentialExchange: false,
+    });
+
+    // Unbound (personal) control tokens from an SSO UTS browser session also carry verified
+    // WorkOS provenance so downstream org session reads can re-check live policy.
+    jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValueOnce({
+      user: current,
+      authFailedResponse: null,
+      browserSessionFamily: 'uts',
+      browserSessionSsoOrganization: workosOrgId,
+    });
+    const personalIssued = await createControlTokenForRequest(current, 'cloud-agent-next', {
+      headers: new Headers(),
+    });
+    const personalDecoded = jwt.decode(personalIssued.token);
+    expect(personalDecoded).toMatchObject({
+      ssoOrganizationId: workosOrgId,
+      tokenPurpose: 'human-api',
+      credentialExchange: false,
+    });
+    expect(personalDecoded).not.toHaveProperty('organizationId');
+
+    // Non-SSO browser sessions never stamp ssoOrganizationId.
+    jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValueOnce({
+      user: current,
+      authFailedResponse: null,
+      browserSessionFamily: 'uts',
+    });
+    const nonSsoIssued = await createControlTokenForRequest(current, 'cloud-agent-next', {
+      headers: new Headers(),
+    });
+    expect(jwt.decode(nonSsoIssued.token)).not.toHaveProperty('ssoOrganizationId');
+
+    // A minted control token carrying ssoOrganizationId cannot be replayed as a delegation bearer.
+    await expect(
+      createControlTokenForRequest(current, 'cloud-agent-next', {
+        headers: bearer(issued.token),
+        organizationId: child.id,
+      })
+    ).rejects.toMatchObject({ status: 401 });
 
     // UTS browser session carrying WorkOS org admits direct SSO org even without ssoSourceOrganizationId.
     jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValueOnce({
@@ -1046,5 +1262,305 @@ describe('SSO enforcement per credential family in getResourceDelegationAuthorit
         organizationId: organization.id,
       })
     ).rejects.toMatchObject({ status: 503 });
+  });
+
+  test('memoizes SSO policy with resolved request headers when headers are omitted', async () => {
+    const current = await user();
+    const membership = (organizationId: string) =>
+      db.insert(organization_memberships).values({
+        organization_id: organizationId,
+        kilo_user_id: current.id,
+        role: 'member',
+      });
+
+    const modernOrganization = await organizationFor(current.id);
+    await membership(modernOrganization.id);
+    mockNextHeaders.mockResolvedValue(bearer(modernToken(current)));
+    await getResourceDelegationAuthority(current, { organizationId: modernOrganization.id });
+    await getResourceDelegationAuthority(current, { organizationId: modernOrganization.id });
+    expect(mockResolveSsoPolicy).toHaveBeenCalledTimes(1);
+    expect(mockResolveSsoPolicy).toHaveBeenCalledWith(modernOrganization.id);
+
+    const legacyOrganization = await organizationFor(current.id);
+    await membership(legacyOrganization.id);
+    const now = Math.floor(Date.now() / 1000);
+    const legacy = jwt.sign(
+      {
+        version: 3,
+        kiloUserId: current.id,
+        apiTokenPepper: current.api_token_pepper,
+        env: process.env.NODE_ENV,
+        iat: now,
+        exp: now + 157_680_000,
+      },
+      secret,
+      { algorithm: 'HS256' }
+    );
+    mockResolveSsoPolicy.mockClear();
+    mockNextHeaders.mockResolvedValue(bearer(legacy));
+    await getResourceDelegationAuthority(current, { organizationId: legacyOrganization.id });
+    await getResourceDelegationAuthority(current, { organizationId: legacyOrganization.id });
+    expect(mockResolveSsoPolicy).toHaveBeenCalledTimes(1);
+    expect(mockResolveSsoPolicy).toHaveBeenCalledWith(legacyOrganization.id);
+
+    const sessionOrganization = await organizationFor(current.id);
+    await membership(sessionOrganization.id);
+    mockResolveSsoPolicy.mockClear();
+    mockNextHeaders.mockResolvedValue(new Headers());
+    jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValue({
+      user: current,
+      authFailedResponse: null,
+      browserSessionFamily: 'uts',
+    });
+    await getResourceDelegationAuthority(current, { organizationId: sessionOrganization.id });
+    await getResourceDelegationAuthority(current, { organizationId: sessionOrganization.id });
+    expect(mockResolveSsoPolicy).toHaveBeenCalledTimes(1);
+    expect(mockResolveSsoPolicy).toHaveBeenCalledWith(sessionOrganization.id);
+  });
+});
+
+describe('parallel identity reads in getResourceDelegationAuthority', () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  async function waitFor(condition: () => boolean, message: string) {
+    const deadline = Date.now() + 2_000;
+    while (!condition()) {
+      if (Date.now() > deadline) throw new Error(message);
+      await new Promise<void>(resolve => setTimeout(resolve, 5));
+    }
+  }
+
+  test('browser session path runs membership, session, and SSO policy reads concurrently without a user lookup', async () => {
+    const current = await user();
+    const organization = await organizationFor(current.id);
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: current.id,
+      role: 'member',
+    });
+    const actualSsoPolicy = jest.requireActual<typeof OrganizationSsoPolicy>(
+      '@kilocode/web-shared/lib/organizations/organization-sso-policy'
+    );
+    const policy = await actualSsoPolicy.resolveEffectiveOrganizationSsoPolicy(organization.id);
+    const sessionDeferred =
+      deferred<Awaited<ReturnType<typeof getUserFromSessionForCredentialIssuance>>>();
+    const policyDeferred = deferred<typeof policy>();
+    jest
+      .mocked(getUserFromSessionForCredentialIssuance)
+      .mockReturnValueOnce(sessionDeferred.promise);
+    mockResolveSsoPolicy.mockReturnValueOnce(policyDeferred.promise);
+    const userLookup = jest.spyOn(db.query.kilocode_users, 'findFirst');
+
+    const authorityPromise = getResourceDelegationAuthority(current, {
+      headers: new Headers(),
+      organizationId: organization.id,
+    });
+    await waitFor(
+      () =>
+        jest.mocked(getUserFromSessionForCredentialIssuance).mock.calls.length > 0 &&
+        mockResolveSsoPolicy.mock.calls.length > 0,
+      'session and SSO policy reads did not start concurrently'
+    );
+    expect(mockResolveSsoPolicy).toHaveBeenCalledWith(organization.id);
+    expect(userLookup).not.toHaveBeenCalled();
+
+    sessionDeferred.resolve({
+      user: current,
+      authFailedResponse: null,
+      browserSessionFamily: 'uts',
+    });
+    policyDeferred.resolve(policy);
+    await expect(authorityPromise).resolves.toMatchObject({
+      credentialKind: 'human-api',
+      user: { id: current.id },
+    });
+    expect(userLookup).not.toHaveBeenCalled();
+  });
+
+  test('fails closed on non-Bearer Authorization before membership, session, or policy I/O', async () => {
+    const current = await user();
+    const organization = await organizationFor(current.id);
+    jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValue({
+      user: current,
+      authFailedResponse: null,
+    });
+    const userLookup = jest.spyOn(db.query.kilocode_users, 'findFirst');
+
+    await expect(
+      getResourceDelegationAuthority(current, {
+        headers: new Headers({ authorization: 'Basic bad' }),
+        organizationId: organization.id,
+      })
+    ).rejects.toMatchObject({ status: 401, delegationCode: 'UNAUTHORIZED' });
+    expect(userLookup).not.toHaveBeenCalled();
+    expect(getUserFromSessionForCredentialIssuance).not.toHaveBeenCalled();
+    expect(mockResolveSsoPolicy).not.toHaveBeenCalled();
+  });
+
+  test('HS256 bearer path starts user, membership, device-session, and SSO reads concurrently', async () => {
+    const current = await user();
+    const organization = await organizationFor(current.id);
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: current.id,
+      role: 'member',
+    });
+    const [session] = await db
+      .insert(device_sessions)
+      .values({ kilo_user_id: current.id, user_agent: 'parallel-reads-test' })
+      .returning();
+    const actualSsoPolicy = jest.requireActual<typeof OrganizationSsoPolicy>(
+      '@kilocode/web-shared/lib/organizations/organization-sso-policy'
+    );
+    const policy = await actualSsoPolicy.resolveEffectiveOrganizationSsoPolicy(organization.id);
+    const userDeferred = deferred<typeof current>();
+    const deviceDeferred = deferred<typeof session>();
+    const policyDeferred = deferred<typeof policy>();
+    const userLookup = jest
+      .spyOn(db.query.kilocode_users, 'findFirst')
+      .mockImplementationOnce(() => userDeferred.promise as never);
+    const deviceLookup = jest
+      .spyOn(db.query.device_sessions, 'findFirst')
+      .mockImplementationOnce(() => deviceDeferred.promise as never);
+    mockResolveSsoPolicy.mockReturnValueOnce(policyDeferred.promise);
+    const token = modernToken(current, {
+      purpose: 'device-access',
+      exchange: false,
+      deviceSessionId: session.id,
+    });
+
+    const authorityPromise = getResourceDelegationAuthority(current, {
+      headers: bearer(token),
+      organizationId: organization.id,
+    });
+    await waitFor(
+      () =>
+        userLookup.mock.calls.length > 0 &&
+        deviceLookup.mock.calls.length > 0 &&
+        mockResolveSsoPolicy.mock.calls.length > 0,
+      'user, device-session, and SSO policy reads did not start concurrently'
+    );
+    expect(userLookup).toHaveBeenCalledTimes(1);
+    expect(deviceLookup).toHaveBeenCalledTimes(1);
+    expect(mockResolveSsoPolicy).toHaveBeenCalledWith(organization.id);
+
+    userDeferred.resolve(current);
+    deviceDeferred.resolve(session);
+    policyDeferred.resolve(policy);
+    await expect(authorityPromise).resolves.toMatchObject({
+      credentialKind: 'device-access',
+      deviceSessionId: session.id,
+    });
+  });
+
+  test('invalid HS256 claims skip device-session and SSO policy reads', async () => {
+    const current = await user();
+    const organization = await organizationFor(current.id);
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: current.id,
+      role: 'member',
+    });
+    const [session] = await db
+      .insert(device_sessions)
+      .values({ kilo_user_id: current.id, user_agent: 'invalid-claims-test' })
+      .returning();
+    const decoded = jwt.decode(
+      modernToken(current, {
+        purpose: 'device-access',
+        exchange: false,
+        deviceSessionId: session.id,
+      })
+    );
+    if (!decoded || typeof decoded === 'string') throw new Error('Expected JWT claims');
+    const token = jwt.sign({ ...decoded, tokenSource: 'cloud-agent' }, secret, {
+      algorithm: 'HS256',
+    });
+    const deviceLookup = jest.spyOn(db.query.device_sessions, 'findFirst');
+
+    await expect(
+      getResourceDelegationAuthority(current, {
+        headers: bearer(token),
+        organizationId: organization.id,
+      })
+    ).rejects.toMatchObject({ status: 401, delegationCode: 'UNAUTHORIZED' });
+    expect(deviceLookup).not.toHaveBeenCalled();
+    expect(mockResolveSsoPolicy).not.toHaveBeenCalled();
+  });
+
+  test('malformed or wrong-subject HS256 bearers fail before database I/O', async () => {
+    const current = await user();
+    const organization = await organizationFor(current.id);
+    const userLookup = jest.spyOn(db.query.kilocode_users, 'findFirst');
+
+    await expect(
+      getResourceDelegationAuthority(current, {
+        headers: bearer('not-a-jwt'),
+        organizationId: organization.id,
+      })
+    ).rejects.toMatchObject({ status: 401, delegationCode: 'UNAUTHORIZED' });
+
+    const foreign = modernToken({ id: crypto.randomUUID(), api_token_pepper: null });
+    await expect(
+      getResourceDelegationAuthority(current, {
+        headers: bearer(foreign),
+        organizationId: organization.id,
+      })
+    ).rejects.toMatchObject({ status: 401, delegationCode: 'UNAUTHORIZED' });
+    expect(userLookup).not.toHaveBeenCalled();
+    expect(mockResolveSsoPolicy).not.toHaveBeenCalled();
+  });
+
+  test('device-session failure takes precedence over SSO policy failure on the bearer path', async () => {
+    const current = await user();
+    const organization = await organizationFor(current.id, {
+      externalOrgId: `org_workos_${crypto.randomUUID().slice(0, 8)}`,
+    });
+    await requireSsoForOrganization(organization.id);
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: current.id,
+      role: 'member',
+    });
+    const token = modernToken(current, {
+      purpose: 'device-access',
+      exchange: false,
+      deviceSessionId: crypto.randomUUID(),
+    });
+
+    await expect(
+      getResourceDelegationAuthority(current, {
+        headers: bearer(token),
+        organizationId: organization.id,
+      })
+    ).rejects.toMatchObject({ status: 401, delegationCode: 'UNAUTHORIZED' });
+  });
+
+  test('membership failure takes precedence over a browser session outage', async () => {
+    const current = await user();
+    const organization = await organizationFor(current.id);
+    jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValueOnce({
+      user: null,
+      authFailedResponse: NextResponse.json(
+        { success: false as const, error: 'unavailable' },
+        { status: 503 }
+      ),
+      sessionCheckUnavailable: { retryAfterSeconds: 5 },
+    });
+
+    await expect(
+      getResourceDelegationAuthority(current, {
+        headers: new Headers(),
+        organizationId: organization.id,
+      })
+    ).rejects.toMatchObject({ status: 401, delegationCode: 'UNAUTHORIZED' });
   });
 });

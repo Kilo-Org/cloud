@@ -3,6 +3,7 @@ import { eq, inArray } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   organizations,
+  spend_alert_settings,
   user_notification_preferences,
   user_push_tokens,
 } from '@kilocode/db/schema';
@@ -178,6 +179,20 @@ const VALID_RULES = [
   },
 ];
 
+type SignedCredentialScope = {
+  signedOrganizationId?: string;
+  utsSignedOrganizationId?: string;
+  utsPersonalScopeOnly?: true;
+};
+
+async function createScopedCaller(user: User, scope: SignedCredentialScope) {
+  const [{ createCallerFactory }, { rootRouter }] = await Promise.all([
+    import('@kilocode/web-shared/lib/trpc/init'),
+    import('@/routers/root-router'),
+  ]);
+  return createCallerFactory(rootRouter)({ user, ...scope });
+}
+
 describe('spendAlertRouter', () => {
   let owner: User;
   let billingManager: User;
@@ -264,15 +279,59 @@ describe('spendAlertRouter', () => {
     expect(fetched).toMatchObject({ enabled: true, canManage: true, scope: 'organization' });
     expect(fetched.spend).toBeDefined();
 
-    // The caller's own category agrees with the push choice they just saved.
-    const [preference] = await db
+    // Saving a scope's push rules must not create or overwrite the caller's
+    // viewer-global notification preference.
+    const preferences = await db
       .select({ enabled: user_notification_preferences.spend_alerts_enabled })
       .from(user_notification_preferences)
       .where(eq(user_notification_preferences.user_id, billingManager.id));
-    expect(preference?.enabled).toBe(true);
+    expect(preferences).toEqual([]);
   });
 
-  it('does not reverse a viewer’s notification opt-out on an unrelated spend-view save', async () => {
+  it('canonicalizes organization UUID casing into a single spend-alert scope', async () => {
+    const suffix = Date.now();
+    const casingOrganization = await createOrganization(
+      `Spend alert UUID casing ${suffix}`,
+      owner.id
+    );
+    const canonicalId = casingOrganization.id.toLowerCase();
+    await addUserToOrganization(casingOrganization.id, billingManager.id, 'billing_manager');
+    const caller = await createCallerForUser(billingManager.id);
+    try {
+      const uppercaseId = casingOrganization.id.toUpperCase();
+      const mixedCaseId = casingOrganization.id
+        .split('')
+        .map((char, index) => (index % 2 === 0 ? char.toUpperCase() : char.toLowerCase()))
+        .join('');
+
+      await caller.spendAlerts.save({
+        organizationId: uppercaseId,
+        enabled: true,
+        rules: VALID_RULES,
+      });
+      const saved = await caller.spendAlerts.save({
+        organizationId: mixedCaseId,
+        enabled: false,
+        rules: [{ ...VALID_RULES[0], threshold: 500 }, VALID_RULES[1]],
+      });
+      expect(saved.enabled).toBe(false);
+
+      const fetched = await caller.spendAlerts.get({
+        organizationId: casingOrganization.id.toUpperCase(),
+      });
+      expect(fetched).toMatchObject({ enabled: false, canManage: true, scope: 'organization' });
+
+      const rows = await db
+        .select({ scopeKey: spend_alert_settings.scope_key })
+        .from(spend_alert_settings)
+        .where(eq(spend_alert_settings.organization_id, canonicalId));
+      expect(rows).toEqual([{ scopeKey: `org:${canonicalId}` }]);
+    } finally {
+      await db.delete(organizations).where(eq(organizations.id, casingOrganization.id));
+    }
+  });
+
+  it('preserves a viewer’s notification opt-out when saving push rules', async () => {
     const caller = await createCallerForUser(billingManager.id);
     const save = (threshold: number) =>
       caller.spendAlerts.save({
@@ -282,12 +341,11 @@ describe('spendAlertRouter', () => {
       });
 
     await save(250);
-    // The Notifications screen owns the per-viewer category; turning Spend
-    // alerts off there writes the same column the spend view used to re-derive.
+    // The Notifications screen owns the per-viewer category.
     await caller.user.setNotificationPreferences({ spendAlerts: false });
 
-    // An unrelated save (an edited limit, the same channel choices) must leave
-    // the caller's own category where the Notifications screen put it.
+    // A save with push still enabled must leave the caller's own category
+    // where the Notifications screen put it and report effective push off.
     const saved = await save(300);
     expect(saved.pushCategoryEnabled).toBe(false);
 
@@ -504,5 +562,106 @@ describe('spendAlertRouter', () => {
     expect(after.pushChannelBlocked).toBe(false);
 
     await db.delete(user_push_tokens).where(eq(user_push_tokens.user_id, viewer.id));
+  });
+
+  it('rejects organization-bound credentials that omit organizationId before touching the database', async () => {
+    for (const scope of [
+      { signedOrganizationId: organization.id },
+      { utsSignedOrganizationId: organization.id },
+    ]) {
+      const caller = await createScopedCaller(billingManager, scope);
+
+      const getInstrumented = instrumentDb();
+      try {
+        await expect(caller.spendAlerts.get({})).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        expect(getInstrumented.events).toHaveLength(0);
+      } finally {
+        getInstrumented.restore();
+      }
+
+      const saveInstrumented = instrumentDb();
+      try {
+        await expect(
+          caller.spendAlerts.save({ enabled: false, rules: VALID_RULES })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        expect(saveInstrumented.events).toHaveLength(0);
+      } finally {
+        saveInstrumented.restore();
+      }
+    }
+  });
+
+  it('rejects organization-bound credentials targeting another organization before touching the database', async () => {
+    const otherOrganizationId = crypto.randomUUID();
+    for (const scope of [
+      { signedOrganizationId: organization.id },
+      { utsSignedOrganizationId: organization.id },
+    ]) {
+      const caller = await createScopedCaller(billingManager, scope);
+
+      const getInstrumented = instrumentDb();
+      try {
+        await expect(
+          caller.spendAlerts.get({ organizationId: otherOrganizationId })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        expect(getInstrumented.events).toHaveLength(0);
+      } finally {
+        getInstrumented.restore();
+      }
+
+      const saveInstrumented = instrumentDb();
+      try {
+        await expect(
+          caller.spendAlerts.save({
+            organizationId: otherOrganizationId,
+            enabled: true,
+            rules: VALID_RULES,
+          })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        expect(saveInstrumented.events).toHaveLength(0);
+      } finally {
+        saveInstrumented.restore();
+      }
+    }
+  });
+
+  it('allows a matching signed organization scope for authorized billing roles', async () => {
+    for (const scope of [
+      { signedOrganizationId: organization.id },
+      { utsSignedOrganizationId: organization.id },
+    ]) {
+      const caller = await createScopedCaller(billingManager, scope);
+
+      const saved = await caller.spendAlerts.save({
+        organizationId: organization.id.toUpperCase(),
+        enabled: true,
+        rules: VALID_RULES,
+      });
+      expect(saved).toMatchObject({ scope: 'organization', canManage: true });
+
+      const fetched = await caller.spendAlerts.get({
+        organizationId: organization.id.toUpperCase(),
+      });
+      expect(fetched).toMatchObject({ scope: 'organization', canManage: true });
+    }
+  });
+
+  it('lets personal-only credentials use personal scope but rejects organization scope', async () => {
+    const caller = await createScopedCaller(owner, { utsPersonalScopeOnly: true });
+
+    await expect(caller.spendAlerts.get({ organizationId: organization.id })).rejects.toMatchObject(
+      { code: 'FORBIDDEN' }
+    );
+    await expect(
+      caller.spendAlerts.save({
+        organizationId: organization.id,
+        enabled: true,
+        rules: VALID_RULES,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    const saved = await caller.spendAlerts.save({ enabled: true, rules: VALID_RULES });
+    expect(saved).toMatchObject({ scope: 'personal', canManage: true });
+    await expect(caller.spendAlerts.get({})).resolves.toMatchObject({ scope: 'personal' });
   });
 });

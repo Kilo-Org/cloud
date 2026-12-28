@@ -143,6 +143,7 @@ import { applyMetadataChanges } from './ingest/metadata';
 import { commitPersonalSessionErase } from './services/personal-session-tree';
 import { getUserConnectionDO } from './dos/UserConnectionDO';
 import { queryAccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
+import { captureLogs, expectNoLeak } from './test-fixtures/console-capture';
 
 describe('publishCloudAgentSessionStatus', () => {
   const input = {
@@ -596,6 +597,73 @@ describe('worktree deletion RPC diagnostics', () => {
     kiloUserId: 'user-1',
   } as const;
 
+  it('does not report an E-prefixed errno chain as a SQLSTATE', async () => {
+    const cause = Object.assign(new Error('fixture socket message'), { code: 'EPIPE' });
+    const failure = new DrizzleQueryError('select $1 as fixture', ['fixture-param'], cause);
+    const transaction = vi.fn().mockRejectedValueOnce(failure);
+    vi.mocked(getWorkerDb).mockReturnValueOnce({ transaction } as never);
+    const rpc = cloudAgentRpc(
+      { props: { caller: 'cloud-agent-next' } } as ExecutionContext,
+      {
+        HYPERDRIVE: { connectionString: 'postgres://unused' },
+      } as never
+    );
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warnLog = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      await expect(rpc.beginCloudAgentWorktreeDeletion(params)).rejects.toBe(failure);
+      expect(errorLog.mock.calls).toStrictEqual([
+        [
+          {
+            event: 'cloud_agent_worktree_deletion_failed',
+            method: 'beginCloudAgentWorktreeDeletion',
+            worktreeId: params.worktreeId,
+            errorClass: 'DrizzleQueryError',
+            sqlState: null,
+          },
+        ],
+      ]);
+    } finally {
+      errorLog.mockRestore();
+      warnLog.mockRestore();
+    }
+  });
+
+  it('reports a SQLSTATE reached through an originalError wrapper', async () => {
+    const failure = Object.assign(new Error('fixture database message'), {
+      originalError: { code: '57P01' },
+    });
+    const transaction = vi.fn().mockRejectedValueOnce(failure);
+    vi.mocked(getWorkerDb).mockReturnValueOnce({ transaction } as never);
+    const rpc = cloudAgentRpc(
+      { props: { caller: 'cloud-agent-next' } } as ExecutionContext,
+      {
+        HYPERDRIVE: { connectionString: 'postgres://unused' },
+      } as never
+    );
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warnLog = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      await expect(rpc.beginCloudAgentWorktreeDeletion(params)).rejects.toBe(failure);
+      expect(errorLog.mock.calls).toStrictEqual([
+        [
+          {
+            event: 'cloud_agent_worktree_deletion_failed',
+            method: 'beginCloudAgentWorktreeDeletion',
+            worktreeId: params.worktreeId,
+            errorClass: 'Error',
+            sqlState: '57P01',
+          },
+        ],
+      ]);
+    } finally {
+      errorLog.mockRestore();
+      warnLog.mockRestore();
+    }
+  });
+
   it('logs only safe database diagnostics and rethrows the original failure', async () => {
     const cause = Object.assign(new Error('fixture database message'), {
       code: '57P01',
@@ -874,6 +942,7 @@ function makeDbFakes(rows: MappingRow[]) {
     }),
     orderBy: vi.fn(() => select),
     limit: vi.fn(() => select),
+    unionAll: vi.fn(async () => (await selectResult()).map(row => ({ sourcePriority: 1, ...row }))),
     then: vi.fn((resolve: (value: unknown) => unknown) => resolve(selectResult())),
   };
   const db = {
@@ -882,7 +951,9 @@ function makeDbFakes(rows: MappingRow[]) {
   return { db, select, selectResult, whereCondition: () => whereCondition };
 }
 
-function makeRpc(db: ReturnType<typeof makeDbFakes>['db']) {
+function makeRpc(
+  db: ReturnType<typeof makeDbFakes>['db'] | ReturnType<typeof makeWorkspaceDbFakes>['db']
+) {
   vi.mocked(getWorkerDb).mockReturnValue(db as never);
   const ctx = {
     waitUntil: () => undefined,
@@ -2190,6 +2261,9 @@ describe('createSessionForCloudAgent clone path', () => {
       where: vi.fn(() => select),
       orderBy: vi.fn(() => select),
       limit: vi.fn(() => select),
+      unionAll: vi.fn(async () =>
+        (await selectResult()).map(row => ({ sourcePriority: 1, ...row }))
+      ),
       for: vi.fn(async () => (options.retired ? [{ sessionId: destinationSessionId }] : [])),
       then: vi.fn((resolve: (value: unknown) => unknown) =>
         resolve(joined === 'membership' ? [{ id: 'membership' }] : selectResult())
@@ -3559,40 +3633,6 @@ describe('session delete transaction failures', () => {
       new Error(`ledger write failed for ${userId} ${sessionId}`)
     );
 
-  /** Captures every console call so a leak check covers error, log and warn alike. */
-  function captureLogs() {
-    const calls: unknown[][] = [];
-    const capture = (...args: unknown[]) => {
-      calls.push(args);
-    };
-    const error = vi.spyOn(console, 'error').mockImplementation(capture);
-    const log = vi.spyOn(console, 'log').mockImplementation(capture);
-    const warn = vi.spyOn(console, 'warn').mockImplementation(capture);
-    return {
-      error,
-      calls,
-      restore: () => {
-        error.mockRestore();
-        log.mockRestore();
-        warn.mockRestore();
-      },
-    };
-  }
-
-  function expectNoLeak(calls: unknown[][]): void {
-    const logged = calls
-      .flat()
-      .map(value => {
-        if (value instanceof Error) return `${value.name}: ${value.message}\n${value.stack ?? ''}`;
-        if (typeof value === 'string') return value;
-        return JSON.stringify(value);
-      })
-      .join('\n');
-    expect(logged).not.toContain(userId);
-    expect(logged).not.toContain(sessionId);
-    expect(logged).not.toContain('ledger write failed');
-  }
-
   beforeEach(() => {
     hostedRpcMocks.rows.mockReset();
     personalTreeMocks.commit.mockReset();
@@ -3621,7 +3661,7 @@ describe('session delete transaction failures', () => {
           { route: 'rpc_delete_hosted_workspace', reason: 'database_error' },
         ],
       ]);
-      expectNoLeak(logs.calls);
+      expectNoLeak(logs.calls, [userId, sessionId, 'ledger write failed']);
     } finally {
       logs.restore();
     }
@@ -3647,7 +3687,7 @@ describe('session delete transaction failures', () => {
           { route: 'rpc_prepare_managed_personal_delete', reason: 'database_error' },
         ],
       ]);
-      expectNoLeak(logs.calls);
+      expectNoLeak(logs.calls, [userId, sessionId, 'ledger write failed']);
 
       personalTreeMocks.prepare.mockRejectedValueOnce(new Error(WORKSPACE_IDENTITY_CONFLICT));
       await expect(
@@ -3684,7 +3724,7 @@ describe('session delete transaction failures', () => {
           { route: 'rpc_confirm_managed_personal_teardown', reason: 'database_error' },
         ],
       ]);
-      expectNoLeak(logs.calls);
+      expectNoLeak(logs.calls, [userId, sessionId, 'ledger write failed']);
     } finally {
       logs.restore();
     }
@@ -3705,7 +3745,7 @@ describe('session delete transaction failures', () => {
           { route: 'rpc_erase_managed_personal_session', reason: 'database_error' },
         ],
       ]);
-      expectNoLeak(logs.calls);
+      expectNoLeak(logs.calls, [userId, sessionId, 'ledger write failed']);
 
       personalTreeMocks.commit.mockResolvedValueOnce({
         kind: 'deleted',
@@ -3718,7 +3758,7 @@ describe('session delete transaction failures', () => {
         SESSION_DELETE_RETRY
       );
       expect(logs.error).toHaveBeenCalledTimes(2);
-      expectNoLeak(logs.calls);
+      expectNoLeak(logs.calls, [userId, sessionId, 'ledger write failed']);
     } finally {
       logs.restore();
     }
@@ -5487,7 +5527,8 @@ describe('SessionIngestRPC.getSessionMessages (authorized generic history)', () 
       .map(call => call[0])
       .filter((condition): condition is SQL => condition instanceof SQL)
       .map(condition => new PgDialect().sqlToQuery(condition).sql);
-    expect(generated[0]).toContain('jsonb_array_elements');
+    expect(generated[0]).toContain('@>');
+    expect(generated[0]).not.toContain('jsonb_array_elements');
     expect(generated.some(sql => /"organizations"\."deleted_at" is null/i.test(sql))).toBe(true);
   });
 

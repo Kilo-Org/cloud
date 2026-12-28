@@ -1,8 +1,9 @@
 import 'server-only';
 
 import archiver from 'archiver';
-import { Readable } from 'node:stream';
-import { eq, or } from 'drizzle-orm';
+import { Readable, Transform, type TransformCallback } from 'node:stream';
+import { and, eq, gt, gte, lte, or, type SQL } from 'drizzle-orm';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { kilocode_users } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { findUserByEmailCaseInsensitive } from '@/lib/user';
@@ -20,35 +21,23 @@ export function jsonError(message: string, status: number) {
   });
 }
 
-export function tryFormatJson(value: unknown): string {
+export function formatExportPayload(value: unknown): { content: string; isJson: boolean } {
   if (typeof value === 'string') {
     try {
-      return JSON.stringify(JSON.parse(value), null, 2);
+      return { content: JSON.stringify(JSON.parse(value), null, 2), isJson: true };
     } catch {
-      return value;
+      return { content: value, isJson: false };
     }
   }
   if (value !== null && value !== undefined) {
+    const isJson = typeof value === 'object';
     try {
-      return JSON.stringify(value, null, 2);
+      return { content: JSON.stringify(value, null, 2), isJson };
     } catch {
-      return String(value);
+      return { content: String(value), isJson };
     }
   }
-  return '';
-}
-
-export function isJson(value: unknown): boolean {
-  if (typeof value === 'object' && value !== null) return true;
-  if (typeof value === 'string') {
-    try {
-      JSON.parse(value);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-  return false;
+  return { content: '', isJson: false };
 }
 
 export function formatTimestamp(isoString: string): string {
@@ -140,6 +129,37 @@ export type LogExportFilters = {
   modelPrefix: string | null;
   sessionId: string | null;
 };
+
+export type LogExportFilterColumns = {
+  kiloUserId: AnyPgColumn;
+  organizationId: AnyPgColumn;
+  createdAt: AnyPgColumn;
+};
+
+export function buildLogExportFilterConditions(
+  {
+    userId,
+    organizationId,
+    start,
+    end,
+  }: Pick<LogExportFilters, 'userId' | 'organizationId' | 'start' | 'end'>,
+  columns: LogExportFilterColumns
+): SQL[] {
+  const conditions: SQL[] = [];
+  if (userId) {
+    conditions.push(eq(columns.kiloUserId, userId));
+  }
+  if (organizationId) {
+    conditions.push(eq(columns.organizationId, organizationId));
+  }
+  if (start) {
+    conditions.push(gte(columns.createdAt, start.toISOString()));
+  }
+  if (end) {
+    conditions.push(lte(columns.createdAt, end.toISOString()));
+  }
+  return conditions;
+}
 
 export async function parseLogExportFilters(
   searchParams: URLSearchParams
@@ -234,6 +254,19 @@ export function zipDownloadResponse(stream: ReadableStream<Uint8Array>, filename
 
 type ExportRow = { id: bigint | string; created_at: string };
 
+export type LogExportRowKeyColumns = {
+  id: AnyPgColumn;
+  createdAt: AnyPgColumn;
+};
+
+/** Keyset condition for rows after `row` in (created_at, id) order. */
+export function keysetAfterCondition(columns: LogExportRowKeyColumns, row: ExportRow) {
+  return and(
+    gte(columns.createdAt, row.created_at),
+    or(gt(columns.createdAt, row.created_at), gt(columns.id, row.id))
+  );
+}
+
 export type ZipEntryWriter = (content: string, name: string) => void;
 
 function formatIncompleteNotice({
@@ -287,40 +320,72 @@ export function streamBatchedZipExport<Row extends ExportRow>({
   /** How rows are ordered, as in "exported in <order> order". */
   order: string;
   firstBatch?: Row[];
-  fetchBatch: (after: Row | null) => Promise<Row[]>;
+  fetchBatch: (after: Row | null) => PromiseLike<Row[]>;
   /** Number of matching rows after `after`, or 'some' when only their existence is known. */
   remainingRows: (after: Row) => Promise<number | 'some'>;
-  writeRows: (rows: Row[], append: ZipEntryWriter) => Promise<void>;
+  writeRows: (rows: Row[], append: ZipEntryWriter, flush: () => Promise<void>) => Promise<void>;
   writeSummary?: (append: ZipEntryWriter) => void;
 }): ReadableStream<Uint8Array> {
   const timeBudgetMs = (maxDurationSeconds - 60) * 1000;
   const archive = archiver('zip', { zlib: { level: 6 } });
   let appendedEntries = 0;
   let processedEntries = 0;
+  const flushWaiters = new Set<() => void>();
 
+  // Archiver emits 'entry' when an entry is compressed into its output buffer,
+  // even when that buffer has not been consumed yet. Pipe through a Transform
+  // so flush() can wait for downstream backpressure instead of only for
+  // archiver's internal queue.
+  const output = new Transform({
+    transform(chunk: Buffer, _encoding: BufferEncoding, callback: TransformCallback) {
+      callback(null, chunk);
+      // Transform updates its writable queue after invoking callback, so
+      // notify once that bookkeeping has settled.
+      notifyFlushWaiters();
+    },
+  });
+  archive.pipe(output);
+  archive.on('error', error => output.destroy(error));
+  output.on('close', () => {
+    if (!archive.destroyed) archive.destroy();
+  });
+
+  function notifyFlushWaiters() {
+    for (const check of flushWaiters) check();
+  }
+
+  output.on('drain', notifyFlushWaiters);
   archive.on('entry', () => {
     processedEntries += 1;
+    notifyFlushWaiters();
   });
+  archive.on('end', notifyFlushWaiters);
 
   const append: ZipEntryWriter = (content, name) => {
     appendedEntries += 1;
     archive.append(content, { name });
   };
 
+  const isDrained = () =>
+    archive.readableLength === 0 && output.readableLength === 0 && output.writableLength === 0;
+
   const waitForEntries = (target: number) => {
-    if (processedEntries >= target) return Promise.resolve();
-    if (archive.destroyed) {
+    const isReady = () => processedEntries >= target && isDrained();
+    if (isReady()) return Promise.resolve();
+    if (archive.destroyed || output.destroyed) {
       return Promise.reject(new Error('Archive closed before all entries were processed'));
     }
 
     return new Promise<void>((resolve, reject) => {
       const cleanup = () => {
-        archive.off('entry', onEntry);
+        flushWaiters.delete(check);
         archive.off('error', onError);
         archive.off('close', onClose);
+        output.off('error', onError);
+        output.off('close', onClose);
       };
-      const onEntry = () => {
-        if (processedEntries >= target) {
+      const check = () => {
+        if (isReady()) {
           cleanup();
           resolve();
         }
@@ -334,9 +399,11 @@ export function streamBatchedZipExport<Row extends ExportRow>({
         reject(new Error('Archive closed before all entries were processed'));
       };
 
-      archive.on('entry', onEntry);
+      flushWaiters.add(check);
       archive.once('error', onError);
       archive.once('close', onClose);
+      output.once('error', onError);
+      output.once('close', onClose);
     });
   };
 
@@ -344,8 +411,23 @@ export function streamBatchedZipExport<Row extends ExportRow>({
     let exportedRows = 0;
     let rows = firstBatch ?? (await fetchBatch(null));
     while (rows.length > 0) {
-      await writeRows(rows, append);
       const lastRow = rows[rows.length - 1];
+      // Start the next keyset query before loading this batch's payloads and
+      // waiting for archiver backpressure, so DB latency overlaps with R2 reads
+      // and compression. Skip the prefetch once the time budget is gone; the
+      // current batch still finishes before the incomplete-export check below.
+      // Materialize a native promise because a lazy Drizzle query builder
+      // (a thenable) would execute again on every .then()/.catch()/await.
+      const nextRowsPromise =
+        Date.now() - startedAt < timeBudgetMs ? Promise.resolve(fetchBatch(lastRow)) : null;
+      // The prefetch can be abandoned when the budget runs out or writing
+      // fails; observe its rejection so it cannot become an unhandled rejection.
+      // Awaiting the same promise below still propagates fetch errors.
+      nextRowsPromise?.catch(() => {});
+
+      // Pass a flush callback so writers can honor archiver backpressure
+      // mid-batch instead of queueing every entry in the batch at once.
+      await writeRows(rows, append, () => waitForEntries(appendedEntries));
       exportedRows += rows.length;
 
       // Archiver maintains its own input queue, which is not reflected by the
@@ -371,7 +453,7 @@ export function streamBatchedZipExport<Row extends ExportRow>({
         }
         break;
       }
-      rows = await fetchBatch(lastRow);
+      rows = nextRowsPromise ? await nextRowsPromise : [];
     }
 
     writeSummary?.(append);
@@ -388,5 +470,13 @@ export function streamBatchedZipExport<Row extends ExportRow>({
   // Readable.toWeb returns the node-types flavoured ReadableStream, which is
   // structurally identical to the DOM lib ReadableStream accepted by Response
   // but TypeScript treats them as distinct - hence the cast.
-  return Readable.toWeb(archive) as unknown as ReadableStream<Uint8Array>;
+  const stream = Readable.toWeb(output) as unknown as ReadableStream<Uint8Array>;
+  // Once output is flowing and drained, Node delivers later pushed chunks to
+  // this listener directly from push() without calling output.read(). Notify
+  // on a microtask after each delivery so writable bookkeeping has settled and
+  // flush() cannot miss the stream becoming drained.
+  output.on('data', () => {
+    queueMicrotask(notifyFlushWaiters);
+  });
+  return stream;
 }

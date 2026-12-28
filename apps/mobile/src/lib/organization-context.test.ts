@@ -7,6 +7,7 @@ import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { OrganizationProvider, useOrganization } from './organization-context';
+import { PERSONAL_ORGANIZATION_SELECTION_MARKER } from '@/lib/organization-selection-value';
 import { ORGANIZATION_PERSONAL_STORAGE_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 // The recovery toast resolves catalog copy; the suite needs the real i18n
 // singleton so the asserted strings are the English catalog's, not key names.
@@ -210,7 +211,7 @@ describe('OrganizationProvider.setOrganizationId', () => {
     unmount();
   });
 
-  it('clears the persisted org, unregisters tokens, and marks Personal on the way to personal', async () => {
+  it('unregisters tokens and writes the Personal sentinel on the way to personal', async () => {
     const { getCtx, unmount } = await mountProvider();
 
     await act(() => {
@@ -220,11 +221,11 @@ describe('OrganizationProvider.setOrganizationId', () => {
       getCtx().setOrganizationId(null);
     });
 
-    expect(hoisted.deleteAccountMetadata).toHaveBeenCalledWith(ORGANIZATION_STORAGE_KEY);
     expect(hoisted.setAccountMetadata).toHaveBeenCalledWith(
-      ORGANIZATION_PERSONAL_STORAGE_KEY,
-      'personal'
+      ORGANIZATION_STORAGE_KEY,
+      PERSONAL_ORGANIZATION_SELECTION_MARKER
     );
+    expect(hoisted.deleteAccountMetadata).toHaveBeenCalledWith(ORGANIZATION_PERSONAL_STORAGE_KEY);
     expect(hoisted.unregisterActivityTokensAndTombstone).toHaveBeenCalledTimes(2);
     expect(getCtx().organizationId).toBeNull();
 
@@ -246,8 +247,8 @@ describe('OrganizationProvider.setOrganizationId', () => {
 
     expect(getCtx().organizationId).toBeNull();
     expect(hoisted.setAccountMetadata).toHaveBeenCalledWith(
-      ORGANIZATION_PERSONAL_STORAGE_KEY,
-      'personal'
+      ORGANIZATION_STORAGE_KEY,
+      PERSONAL_ORGANIZATION_SELECTION_MARKER
     );
 
     unmount();
@@ -324,10 +325,9 @@ describe('OrganizationProvider lost-membership recovery', () => {
 
     await waitFor(() => getCtx().organizationId === null);
     expect(getCtx().organizationId).toBeNull();
-    expect(hoisted.deleteAccountMetadata).toHaveBeenCalledWith(ORGANIZATION_STORAGE_KEY);
     expect(hoisted.setAccountMetadata).toHaveBeenCalledWith(
-      ORGANIZATION_PERSONAL_STORAGE_KEY,
-      'personal'
+      ORGANIZATION_STORAGE_KEY,
+      PERSONAL_ORGANIZATION_SELECTION_MARKER
     );
     expect(hoisted.toastWarning).toHaveBeenCalledWith(
       'You no longer have access to this organization. Switched to Personal.'

@@ -1,4 +1,5 @@
 import { describe, test, expect, beforeAll, beforeEach, afterAll, afterEach } from '@jest/globals';
+import { setImmediate } from 'node:timers/promises';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { sealedInventoryColumns } from '@/tests/helpers/coding-plan-inventory.helper';
 import { randomBytes } from 'crypto';
@@ -9,14 +10,14 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
   const actual = jest.requireActual<typeof GatewayModelsCache>(
     '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache'
   );
+  const emptyMetadata = {};
+  const emptyModelIds = new Set<string>();
   return {
     ...actual,
     isValidOpenRouterModelId: jest.fn(async () => true),
-    getOpenRouterModelsMetadataFromDatabase: jest.fn(
-      actual.getOpenRouterModelsMetadataFromDatabase
-    ),
-    getVercelModelsMetadataFromDatabase: jest.fn(actual.getVercelModelsMetadataFromDatabase),
-    getVercelLanguageModelIdsFromDatabase: jest.fn(actual.getVercelLanguageModelIdsFromDatabase),
+    getOpenRouterModelsMetadataFromDatabase: jest.fn(async () => emptyMetadata),
+    getVercelModelsMetadataFromDatabase: jest.fn(async () => emptyMetadata),
+    getVercelLanguageModelIdsFromDatabase: jest.fn(async () => emptyModelIds),
   };
 });
 
@@ -41,6 +42,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({
 }));
 
 import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import { BYOK_KEY_TEST_TIMEOUT_MS } from '@/routers/byok-router';
 import type * as ByokDataKeyCache from '@kilocode/web-shared/lib/ai-gateway/byok/data-key-cache';
 import type * as GatewayModelsCache from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import {
@@ -60,6 +62,11 @@ import {
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import {
+  customLlmDefinition,
+  deleteCustomLlmForTest,
+  insertCustomLlmForTest,
+} from '@kilocode/web-shared/tests/helpers/custom-llm.helper';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { MANAGED_KEY_PROVIDER_OCCUPIED_MESSAGE } from '@kilocode/app-shared/byok-errors';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -180,7 +187,7 @@ describe('BYOK Router', () => {
   }
 
   describe('listProviders', () => {
-    test('offers every addable provider and not the deprecated codestral key', async () => {
+    test('offers every addable provider', async () => {
       const caller = await createCallerForUser(ownerUser.id);
 
       const providers = await caller.byok.listProviders({});
@@ -188,7 +195,6 @@ describe('BYOK Router', () => {
 
       expect(ids).toContain('anthropic');
       expect(ids).toContain('openrouter');
-      expect(ids).not.toContain('codestral');
       expect(providers.every(provider => provider.name.length > 0)).toBe(true);
     });
   });
@@ -1794,6 +1800,7 @@ describe('BYOK Router', () => {
                 context_length: 200000,
                 max_completion_tokens: 32000,
                 catalog_model_id: 'z-ai/glm-5.2',
+                pricing: [{ start_context_length: 0, input: 1, output: 2 }],
               },
               {
                 id: 'glm-4.7',
@@ -1858,6 +1865,42 @@ describe('BYOK Router', () => {
       ).rejects.toThrow('Provider openai does not support Kilo catalog model IDs.');
     });
 
+    test('creates a key in catalog mode only for providers with mapped models', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+
+      const zai = await caller.byok.create({
+        provider_id: 'zai-coding',
+        api_key: 'zai-key',
+        serve_catalog_models: true,
+      });
+      expect(zai.serve_catalog_models).toBe(true);
+      await expect(
+        caller.byok.create({
+          provider_id: 'morph-byok',
+          api_key: 'morph-key',
+          serve_catalog_models: true,
+        })
+      ).rejects.toThrow('Provider morph-byok does not support Kilo catalog model IDs.');
+      await expect(caller.byok.list({})).resolves.toEqual([
+        expect.objectContaining({ id: zai.id, serve_catalog_models: true }),
+      ]);
+    });
+
+    test('does not let organization billing managers create a key in catalog mode', async () => {
+      const caller = await createCallerForUser(billingManagerUser.id);
+      const scope = { organizationId: organizationA.id };
+
+      await expect(
+        caller.byok.create({
+          ...scope,
+          provider_id: 'zai-coding',
+          api_key: 'zai-key',
+          serve_catalog_models: true,
+        })
+      ).rejects.toThrow('Only organization owners and admins can change');
+      await expect(caller.byok.list(scope)).resolves.toEqual([]);
+    });
+
     test('lists the catalog ids each provider serves in catalog mode, sorted', async () => {
       const caller = await createCallerForUser(ownerUser.id);
 
@@ -1868,6 +1911,39 @@ describe('BYOK Router', () => {
       expect(result['zai-coding']).toEqual(['GLM-4.7 (z-ai/glm-4.7)', 'GLM-5.2 (z-ai/glm-5.2)']);
       expect(result).not.toHaveProperty('morph-byok');
       expect(result).not.toHaveProperty('kimi-coding');
+
+      const details = await caller.byok.listModelDetails({ catalogMode: true });
+      expect(details['zai-coding']).toEqual([
+        { id: 'z-ai/glm-4.7', name: 'GLM-4.7', costTracking: false, keyTest: 'supported' },
+        { id: 'z-ai/glm-5.2', name: 'GLM-5.2', costTracking: false, keyTest: 'default' },
+      ]);
+    });
+
+    test('tests a key with the upstream model that serves the chosen catalog id', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      const key = await caller.byok.create({
+        provider_id: 'zai-coding',
+        api_key: 'zai-key',
+        serve_catalog_models: true,
+      });
+      const fakeKms = globalThis.fetch;
+      const models: unknown[] = [];
+      const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        if (isFakeByokKmsRequest(input)) return fakeKms(input, init);
+        if (String(input).startsWith('https://')) models.push(JSON.parse(String(init?.body)).model);
+        return new Response('{}', { status: 400 });
+      });
+      try {
+        for (const modelId of ['z-ai/glm-4.7', 'zai-coding/glm-4.7', undefined]) {
+          await caller.byok.testApiKey({ id: key.id, modelId });
+        }
+        await expect(
+          caller.byok.testApiKey({ id: key.id, modelId: 'z-ai/glm-unmapped' })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      } finally {
+        fetchSpy.mockRestore();
+      }
+      expect(models).toEqual(['glm-4.7', 'glm-4.7', 'glm-5.2']);
     });
 
     test('stores catalog mode in the key settings', async () => {
@@ -1965,15 +2041,8 @@ describe('BYOK Router', () => {
       });
 
       afterEach(() => {
-        const actual = jest.requireActual<typeof GatewayModelsCache>(
-          '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache'
-        );
-        jest
-          .mocked(getVercelModelsMetadataFromDatabase)
-          .mockImplementation(actual.getVercelModelsMetadataFromDatabase);
-        jest
-          .mocked(getVercelLanguageModelIdsFromDatabase)
-          .mockImplementation(actual.getVercelLanguageModelIdsFromDatabase);
+        jest.mocked(getVercelModelsMetadataFromDatabase).mockReset().mockResolvedValue({});
+        jest.mocked(getVercelLanguageModelIdsFromDatabase).mockReset().mockResolvedValue(new Set());
       });
 
       async function createCatalogKey(
@@ -2141,6 +2210,55 @@ describe('BYOK Router', () => {
         ).resolves.toEqual({ kind: 'not-catalog-model' });
       });
 
+      test('reveals a private custom LLM only to the organization that may use it', async () => {
+        const modelId = 'acme/preview-private-model';
+        await insertCustomLlmForTest(
+          modelId,
+          customLlmDefinition({ organization_ids: [organizationA.id] })
+        );
+        try {
+          const member = await createCallerForUser(memberUser.id);
+          await expect(
+            member.byok.previewRouting({ organizationId: organizationA.id, modelId })
+          ).resolves.toEqual({ kind: 'custom-llm' });
+
+          const unknown = await member.byok.previewRouting({ modelId: 'acme/no-such-model' });
+          await expect(member.byok.previewRouting({ modelId })).resolves.toEqual(unknown);
+          const outsider = await createCallerForUser(otherOrgOwner.id);
+          await expect(outsider.byok.previewRouting({ modelId })).resolves.toEqual(unknown);
+        } finally {
+          await deleteCustomLlmForTest(modelId);
+        }
+      });
+
+      test('hides a custom LLM only from a caller in a country on its deny list', async () => {
+        const modelId = 'acme/preview-country-model';
+        await insertCustomLlmForTest(
+          modelId,
+          customLlmDefinition({
+            organization_ids: [organizationA.id],
+            country_deny_list: ['CU'],
+          })
+        );
+        try {
+          const previewFrom = async (headers: Record<string, string>, id: string) => {
+            const caller = await createCallerForUser(memberUser.id, { headers });
+            return caller.byok.previewRouting({ organizationId: organizationA.id, modelId: id });
+          };
+          const denied = { 'x-vercel-ip-country': 'CU' };
+          const unknown = await previewFrom(denied, 'acme/no-such-model');
+
+          expect(await previewFrom(denied, modelId)).toEqual(unknown);
+          expect(await previewFrom({ 'x-vercel-ip-country': 'US' }, modelId)).toEqual({
+            kind: 'custom-llm',
+          });
+          // The model lists show it without a known country, so the preview does too.
+          expect(await previewFrom({}, modelId)).toEqual({ kind: 'custom-llm' });
+        } finally {
+          await deleteCustomLlmForTest(modelId);
+        }
+      });
+
       test('previews organization keys for members only', async () => {
         await createCatalogKey(await createCallerForUser(ownerUser.id), organizationA.id);
 
@@ -2176,7 +2294,74 @@ describe('BYOK Router', () => {
   });
 
   describe('gateway keys', () => {
-    function chatCompletionResponse() {
+    type Metadata = Awaited<ReturnType<typeof getOpenRouterModelsMetadataFromDatabase>>;
+    const text = { output_modalities: ['text'] };
+    const endpoint = (provider_name: string, price: string) => ({
+      provider_name,
+      pricing: { prompt: price, completion: price },
+    });
+
+    beforeEach(() => {
+      const openRouterMetadata: Metadata = {
+        'openai/gpt-5.4-nano': {
+          id: 'openai/gpt-5.4-nano',
+          name: 'GPT-5.4 Nano',
+          architecture: text,
+          endpoints: [endpoint('OpenAI', '0.1')],
+        },
+        'z-ai/glm-fixture': {
+          id: 'z-ai/glm-fixture',
+          name: 'GLM Fixture',
+          architecture: text,
+          endpoints: [endpoint('Z.AI', '0.5')],
+        },
+        'minimax/minimax-fixture': {
+          id: 'minimax/minimax-fixture',
+          name: 'MiniMax Fixture',
+          architecture: text,
+          endpoints: [endpoint('Minimax', '0.5')],
+        },
+        'acme/image-fixture': {
+          id: 'acme/image-fixture',
+          name: 'Image Fixture',
+          architecture: { output_modalities: ['image'] },
+          endpoints: [endpoint('Acme', '0.01')],
+        },
+      };
+      const vercelMetadata: Metadata = {
+        'openai/gpt-5.4-nano': {
+          id: 'openai/gpt-5.4-nano',
+          name: 'GPT-5.4 Nano',
+          type: 'language',
+          endpoints: [endpoint('openai', '0.1')],
+        },
+        'zai/glm-fixture': {
+          id: 'zai/glm-fixture',
+          name: 'GLM Fixture',
+          type: 'language',
+          endpoints: [endpoint('zai', '0.5'), endpoint('fireworks', '0.4')],
+        },
+        'minimax/minimax-fixture': {
+          id: 'minimax/minimax-fixture',
+          name: 'MiniMax Fixture',
+          type: 'language',
+          endpoints: [endpoint('minimax', '0.5')],
+        },
+      };
+      jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue(openRouterMetadata);
+      jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValue(vercelMetadata);
+      jest
+        .mocked(getVercelLanguageModelIdsFromDatabase)
+        .mockResolvedValue(new Set(Object.keys(vercelMetadata)));
+    });
+
+    afterEach(() => {
+      jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockReset().mockResolvedValue({});
+      jest.mocked(getVercelModelsMetadataFromDatabase).mockReset().mockResolvedValue({});
+      jest.mocked(getVercelLanguageModelIdsFromDatabase).mockReset().mockResolvedValue(new Set());
+    });
+
+    function chatCompletionResponse(finishReason = 'stop') {
       return new Response(
         JSON.stringify({
           id: 'gen-1',
@@ -2184,7 +2369,11 @@ describe('BYOK Router', () => {
           created: 0,
           model: 'openai/gpt-5.4-nano',
           choices: [
-            { index: 0, message: { role: 'assistant', content: 'hi' }, finish_reason: 'stop' },
+            {
+              index: 0,
+              message: { role: 'assistant', content: 'hi' },
+              finish_reason: finishReason,
+            },
           ],
           usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
         }),
@@ -2300,6 +2489,204 @@ describe('BYOK Router', () => {
       }
     });
 
+    test('tests an unsaved OpenRouter key without storing it', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      const fetchSpy = jest
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async () => chatCompletionResponse());
+
+      try {
+        await expect(
+          caller.byok.testUnsavedApiKey({ provider_id: 'openrouter', api_key: 'unsaved-key' })
+        ).resolves.toMatchObject({ outcome: 'ok', provider: 'openrouter' });
+
+        const upstreamCalls = fetchSpy.mock.calls.filter(([input]) =>
+          String(input).startsWith('https://')
+        );
+        expect(upstreamCalls).toHaveLength(1);
+        expect(new Headers(upstreamCalls[0][1]?.headers).get('authorization')).toBe(
+          'Bearer unsaved-key'
+        );
+      } finally {
+        fetchSpy.mockRestore();
+      }
+      await expect(caller.byok.list({})).resolves.toEqual([]);
+    });
+
+    /** Fails fast when work ignores the request signal instead of waiting for the test timeout. */
+    async function settlesPromptly<T>(promise: Promise<T>): Promise<T> {
+      let settled: { ok: true; value: T } | { ok: false; error: unknown } | undefined;
+      promise.then(
+        value => {
+          settled = { ok: true, value };
+        },
+        error => {
+          settled = { ok: false, error };
+        }
+      );
+      await setImmediate();
+      if (!settled) {
+        throw new Error('the key test did not stop when its request signal aborted');
+      }
+      if (!settled.ok) throw settled.error;
+      return settled.value;
+    }
+
+    /** Runs `test` with every upstream answering `respond`, and returns the upstream requests. */
+    async function upstreamCallsOf(
+      test: () => Promise<unknown>,
+      respond: () => Response = chatCompletionResponse
+    ) {
+      const fakeKms = globalThis.fetch;
+      const fetchSpy = jest
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input, init) =>
+          isFakeByokKmsRequest(input) ? fakeKms(input, init) : respond()
+        );
+      try {
+        await test();
+        return fetchSpy.mock.calls.filter(
+          ([input]) => !isFakeByokKmsRequest(input) && String(input).startsWith('https://')
+        );
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    }
+
+    test('tests an OpenRouter key with the chosen model under its OpenRouter id', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      const key = await caller.byok.create({ provider_id: 'openrouter', api_key: 'or-key' });
+
+      const calls = await upstreamCallsOf(() =>
+        expect(
+          caller.byok.testApiKey({ id: key.id, modelId: 'z-ai/glm-fixture' })
+        ).resolves.toMatchObject({ outcome: 'ok' })
+      );
+
+      expect(calls).toHaveLength(1);
+      expect(JSON.parse(String(calls[0][1]?.body))).toMatchObject({ model: 'z-ai/glm-fixture' });
+    });
+
+    test.each([
+      ['zai', 'z-ai/glm-fixture', 'zai/glm-fixture'],
+      ['zai', undefined, 'zai/glm-fixture'],
+      ['vercel-ai-gateway', 'z-ai/glm-fixture', 'zai/glm-fixture'],
+      ['vercel-ai-gateway', undefined, 'openai/gpt-5.4-nano'],
+    ] as const)(
+      'tests a %s key through Vercel with model %s under its Vercel id',
+      async (provider_id, modelId, vercelModelId) => {
+        const caller = await createCallerForUser(ownerUser.id);
+        const previousReader = globalThis.__kilocodeServerSecretRead;
+        installServerSecretRead(async (name, fallback) =>
+          name === 'AI_GATEWAY_PROVIDER_API_KEY' ? 'platform-key' : fallback
+        );
+        try {
+          const calls = await upstreamCallsOf(
+            () => caller.byok.testUnsavedApiKey({ provider_id, api_key: 'key', modelId }),
+            () => Response.json({ balance: '1', total_used: '0' })
+          );
+          const modelIds = calls.flatMap(
+            ([, init]) => new Headers(init?.headers).get('ai-language-model-id') ?? []
+          );
+          expect(new Set(modelIds)).toEqual(new Set([vercelModelId]));
+        } finally {
+          globalThis.__kilocodeServerSecretRead = previousReader;
+        }
+      }
+    );
+
+    test('tests a direct provider key with the upstream id of the chosen model', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      const calls = await upstreamCallsOf(() =>
+        expect(
+          caller.byok.testUnsavedApiKey({
+            provider_id: 'byteplus-coding',
+            api_key: 'byteplus-key',
+            modelId: 'byteplus-coding/glm-5.2',
+          })
+        ).resolves.toMatchObject({ outcome: 'ok', provider: 'byteplus-coding' })
+      );
+      expect(calls).toHaveLength(1);
+      expect(String(calls[0][0])).toContain('bytepluses.com');
+      expect(JSON.parse(String(calls[0][1]?.body))).toMatchObject({ model: 'glm-5.2' });
+    });
+
+    test.each([
+      ['openrouter', 'acme/unknown'],
+      ['openrouter', 'acme/image-fixture'],
+      ['zai', 'minimax/minimax-fixture'],
+      ['zai', 'zai/glm-fixture'],
+      ['byteplus-coding', 'glm-5.2'],
+      ['byteplus-coding', 'z-ai/glm-fixture'],
+    ] as const)(
+      'rejects a %s key test with %s without calling the provider',
+      async (provider_id, modelId) => {
+        const caller = await createCallerForUser(ownerUser.id);
+        const key = await caller.byok.create({ provider_id, api_key: 'stored-key' });
+        const calls = await upstreamCallsOf(async () => {
+          await expect(caller.byok.testApiKey({ id: key.id, modelId })).rejects.toMatchObject({
+            code: 'BAD_REQUEST',
+            message: expect.stringContaining(`cannot be tested with ${modelId}`),
+          });
+          await expect(
+            caller.byok.testUnsavedApiKey({ provider_id, api_key: 'unsaved-key', modelId })
+          ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+        });
+        expect(calls).toEqual([]);
+      }
+    );
+
+    test('tells apart a provider without models from models that do not load', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      const calls = await upstreamCallsOf(async () => {
+        await expect(
+          caller.byok.testUnsavedApiKey({ provider_id: 'cohere', api_key: 'key' })
+        ).resolves.toMatchObject({
+          outcome: 'failed',
+          detail: 'no model is available to test keys of this provider.',
+        });
+        jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValue({});
+        await expect(
+          caller.byok.testUnsavedApiKey({ provider_id: 'cohere', api_key: 'key' })
+        ).resolves.toMatchObject({
+          outcome: 'failed',
+          detail: 'the models of this provider could not be loaded. Try again later.',
+        });
+      });
+      expect(calls).toEqual([]);
+    });
+
+    test('accepts a key when the model runs out of output tokens', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      await upstreamCallsOf(
+        () =>
+          expect(
+            caller.byok.testUnsavedApiKey({ provider_id: 'openrouter', api_key: 'key' })
+          ).resolves.toMatchObject({ outcome: 'ok' }),
+        () => chatCompletionResponse('length')
+      );
+    });
+
+    test('tests an unsaved organization key only for roles that manage keys', async () => {
+      const caller = await createCallerForUser(memberUser.id);
+      const fetchSpy = jest.spyOn(globalThis, 'fetch');
+
+      try {
+        await expect(
+          caller.byok.testUnsavedApiKey({
+            organizationId: organizationA.id,
+            provider_id: 'openrouter',
+            api_key: 'unsaved-key',
+          })
+        ).rejects.toThrow('You do not have the required organizational role');
+        expect(
+          fetchSpy.mock.calls.filter(([input]) => String(input).includes('openrouter.ai'))
+        ).toEqual([]);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
     test('reports a rejected Vercel AI Gateway key without SDK setup instructions', async () => {
       const caller = await createCallerForUser(ownerUser.id);
       const key = await caller.byok.create({
@@ -2365,6 +2752,460 @@ describe('BYOK Router', () => {
         fetchSpy.mockRestore();
       }
     });
+
+    test('sends a live abort signal to OpenRouter for stored and unsaved key tests', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      const key = await caller.byok.create({
+        provider_id: 'openrouter',
+        api_key: 'stored-openrouter-key',
+      });
+      const origFetch = globalThis.fetch;
+      const signals: Array<AbortSignal | null | undefined> = [];
+      const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        if (isFakeByokKmsRequest(input) || !String(input).startsWith('https://')) {
+          return origFetch(input, init);
+        }
+        signals.push(init?.signal);
+        return chatCompletionResponse();
+      });
+
+      try {
+        await expect(caller.byok.testApiKey({ id: key.id })).resolves.toMatchObject({
+          outcome: 'ok',
+        });
+        await expect(
+          caller.byok.testUnsavedApiKey({ provider_id: 'openrouter', api_key: 'unsaved-key' })
+        ).resolves.toMatchObject({ outcome: 'ok' });
+      } finally {
+        fetchSpy.mockRestore();
+      }
+
+      expect(signals).toHaveLength(2);
+      for (const signal of signals) {
+        expect(signal).toBeInstanceOf(AbortSignal);
+        expect(signal?.aborted).toBe(false);
+      }
+    });
+
+    test('sends a live abort signal to a direct provider key test', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      const calls = await upstreamCallsOf(() =>
+        expect(
+          caller.byok.testUnsavedApiKey({
+            provider_id: 'byteplus-coding',
+            api_key: 'byteplus-key',
+            modelId: 'byteplus-coding/glm-5.2',
+          })
+        ).resolves.toMatchObject({ outcome: 'ok' })
+      );
+
+      expect(calls).toHaveLength(1);
+      const signal = calls[0][1]?.signal;
+      expect(signal).toBeInstanceOf(AbortSignal);
+      expect(signal?.aborted).toBe(false);
+    });
+
+    test('sends a live abort signal to the Vercel AI Gateway credits lookup', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      const key = await caller.byok.create({
+        provider_id: 'vercel-ai-gateway',
+        api_key: 'revoked-vercel-key',
+      });
+      const origFetch = globalThis.fetch;
+      const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) =>
+        isFakeByokKmsRequest(input) || !String(input).startsWith('https://')
+          ? origFetch(input, init)
+          : new Response(
+              JSON.stringify({
+                error: { message: 'Invalid API key', type: 'authentication_error' },
+              }),
+              { status: 401, headers: { 'content-type': 'application/json' } }
+            )
+      );
+
+      try {
+        await expect(caller.byok.testApiKey({ id: key.id })).resolves.toMatchObject({
+          outcome: 'rejected',
+        });
+        const upstreamCalls = fetchSpy.mock.calls.filter(
+          ([input]) => !isFakeByokKmsRequest(input) && String(input).startsWith('https://')
+        );
+        expect(upstreamCalls).toHaveLength(1);
+        const signal = upstreamCalls[0][1]?.signal;
+        expect(signal).toBeInstanceOf(AbortSignal);
+        expect(signal?.aborted).toBe(false);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    test('does not retry a failed key test request', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      const origFetch = globalThis.fetch;
+      let upstreamCalls = 0;
+      const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        if (isFakeByokKmsRequest(input) || !String(input).startsWith('https://')) {
+          return origFetch(input, init);
+        }
+        upstreamCalls++;
+        return new Response(JSON.stringify({ error: { message: 'unavailable' } }), {
+          status: 503,
+          headers: { 'content-type': 'application/json' },
+        });
+      });
+
+      try {
+        await expect(
+          caller.byok.testUnsavedApiKey({ provider_id: 'openrouter', api_key: 'unsaved-key' })
+        ).resolves.toMatchObject({ outcome: 'failed', success: false });
+        expect(upstreamCalls).toBe(1);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    test('fails a key test that stalls until the timeout instead of waiting for the provider', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      const controller = new AbortController();
+      const timeoutSpy = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+      const origFetch = globalThis.fetch;
+      let upstreamSignal: AbortSignal | undefined;
+      const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+        if (isFakeByokKmsRequest(input) || !String(input).startsWith('https://')) {
+          return origFetch(input, init);
+        }
+        const signal = init?.signal;
+        if (!(signal instanceof AbortSignal)) {
+          // Pre-fix requests carry no signal; answer without retrying so the assertion fails fast.
+          return Promise.resolve(
+            new Response(JSON.stringify({ error: { message: 'missing abort signal' } }), {
+              status: 400,
+              headers: { 'content-type': 'application/json' },
+            })
+          );
+        }
+        upstreamSignal = signal;
+        const response = Promise.withResolvers<Response>();
+        signal.addEventListener('abort', () => response.reject(signal.reason), { once: true });
+        controller.abort(
+          Object.assign(new Error('The operation timed out.'), { name: 'TimeoutError' })
+        );
+        return response.promise;
+      });
+
+      try {
+        await expect(
+          caller.byok.testUnsavedApiKey({ provider_id: 'openrouter', api_key: 'slow-key' })
+        ).resolves.toEqual({
+          outcome: 'failed',
+          success: false,
+          detail: 'the provider did not respond in time. Try again.',
+          message: 'API key test failed: the provider did not respond in time. Try again.',
+        });
+        expect(timeoutSpy).toHaveBeenCalledWith(BYOK_KEY_TEST_TIMEOUT_MS);
+        expect(upstreamSignal).toBeInstanceOf(AbortSignal);
+      } finally {
+        fetchSpy.mockRestore();
+        timeoutSpy.mockRestore();
+      }
+    });
+
+    test('propagates a caller abort to the upstream request', async () => {
+      const controller = new AbortController();
+      const caller = await createCallerForUser(ownerUser.id, { signal: controller.signal });
+      const origFetch = globalThis.fetch;
+      let upstreamSignal: AbortSignal | undefined;
+      const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+        if (isFakeByokKmsRequest(input) || !String(input).startsWith('https://')) {
+          return origFetch(input, init);
+        }
+        const signal = init?.signal;
+        if (!(signal instanceof AbortSignal)) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ error: { message: 'missing abort signal' } }), {
+              status: 400,
+              headers: { 'content-type': 'application/json' },
+            })
+          );
+        }
+        upstreamSignal = signal;
+        const response = Promise.withResolvers<Response>();
+        const abort = Object.assign(new Error('Request cancelled by the caller'), {
+          name: 'AbortError',
+        });
+        signal.addEventListener('abort', () => response.reject(abort), { once: true });
+        controller.abort(abort);
+        return response.promise;
+      });
+
+      try {
+        const rejection = await caller.byok
+          .testUnsavedApiKey({ provider_id: 'openrouter', api_key: 'slow-key' })
+          .catch(error => error);
+        expect(rejection).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
+        expect(upstreamSignal).toBeInstanceOf(AbortSignal);
+        expect(upstreamSignal?.aborted).toBe(true);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    test('fails a key test whose model resolution stalls until the timeout', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      const timeoutController = new AbortController();
+      const timeoutSpy = jest
+        .spyOn(AbortSignal, 'timeout')
+        .mockReturnValue(timeoutController.signal);
+      const started = Promise.withResolvers<void>();
+      const models = Promise.withResolvers<Metadata>();
+      jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockImplementation(() => {
+        started.resolve();
+        return models.promise;
+      });
+
+      try {
+        const pending = caller.byok.testUnsavedApiKey({
+          provider_id: 'openrouter',
+          api_key: 'slow-key',
+        });
+        await started.promise;
+        timeoutController.abort(
+          Object.assign(new Error('The operation timed out.'), { name: 'TimeoutError' })
+        );
+
+        await expect(settlesPromptly(pending)).resolves.toEqual({
+          outcome: 'failed',
+          success: false,
+          detail: 'the provider did not respond in time. Try again.',
+          message: 'API key test failed: the provider did not respond in time. Try again.',
+        });
+        expect(timeoutSpy).toHaveBeenCalledWith(BYOK_KEY_TEST_TIMEOUT_MS);
+      } finally {
+        models.reject(new Error('metadata lookup failed'));
+        timeoutSpy.mockRestore();
+      }
+    });
+
+    test('propagates a caller abort during model resolution', async () => {
+      const controller = new AbortController();
+      const caller = await createCallerForUser(ownerUser.id, { signal: controller.signal });
+      const started = Promise.withResolvers<void>();
+      const models = Promise.withResolvers<Metadata>();
+      jest.mocked(getVercelModelsMetadataFromDatabase).mockImplementation(() => {
+        started.resolve();
+        return models.promise;
+      });
+
+      try {
+        const pending = caller.byok
+          .testUnsavedApiKey({ provider_id: 'openrouter', api_key: 'slow-key' })
+          .catch(error => error);
+        await started.promise;
+        const abort = Object.assign(new Error('Request cancelled by the caller'), {
+          name: 'AbortError',
+        });
+        controller.abort(abort);
+
+        await expect(settlesPromptly(pending)).resolves.toMatchObject({
+          code: 'CLIENT_CLOSED_REQUEST',
+        });
+      } finally {
+        models.reject(new Error('metadata lookup failed'));
+      }
+    });
+
+    test('fails a key test whose gateway platform key resolution stalls until the timeout', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      const timeoutController = new AbortController();
+      const timeoutSpy = jest
+        .spyOn(AbortSignal, 'timeout')
+        .mockReturnValue(timeoutController.signal);
+      const started = Promise.withResolvers<void>();
+      const secret = Promise.withResolvers<string>();
+      const name = 'AI_GATEWAY_PROVIDER_API_KEY';
+      const previousReader = globalThis.__kilocodeServerSecretRead;
+      const reference = Object.assign(
+        jest.fn((keyName: string, fallback: string) => {
+          if (keyName !== name) return Promise.resolve(fallback);
+          started.resolve();
+          return secret.promise;
+        }),
+        { fromSts: (keyName: string) => keyName === name }
+      );
+      installServerSecretRead(reference);
+      const origFetch = globalThis.fetch;
+      const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        if (isFakeByokKmsRequest(input) || !String(input).startsWith('https://')) {
+          return origFetch(input, init);
+        }
+        return new Response(JSON.stringify({ error: { message: 'stalled' } }), {
+          status: 400,
+          headers: { 'content-type': 'application/json' },
+        });
+      });
+
+      try {
+        const pending = caller.byok.testUnsavedApiKey({
+          provider_id: 'zai',
+          api_key: 'zai-key',
+          modelId: 'z-ai/glm-fixture',
+        });
+        await started.promise;
+        timeoutController.abort(
+          Object.assign(new Error('The operation timed out.'), { name: 'TimeoutError' })
+        );
+
+        await expect(settlesPromptly(pending)).resolves.toEqual({
+          outcome: 'failed',
+          success: false,
+          detail: 'the provider did not respond in time. Try again.',
+          message: 'API key test failed: the provider did not respond in time. Try again.',
+        });
+        expect(timeoutSpy).toHaveBeenCalledWith(BYOK_KEY_TEST_TIMEOUT_MS);
+      } finally {
+        secret.resolve('platform-key');
+        globalThis.__kilocodeServerSecretRead = previousReader;
+        fetchSpy.mockRestore();
+        timeoutSpy.mockRestore();
+      }
+    });
+
+    test('propagates a caller abort while the gateway platform key resolves', async () => {
+      const controller = new AbortController();
+      const caller = await createCallerForUser(ownerUser.id, { signal: controller.signal });
+      const started = Promise.withResolvers<void>();
+      const secret = Promise.withResolvers<string>();
+      const name = 'AI_GATEWAY_PROVIDER_API_KEY';
+      const previousReader = globalThis.__kilocodeServerSecretRead;
+      const reference = Object.assign(
+        jest.fn((keyName: string, fallback: string) => {
+          if (keyName !== name) return Promise.resolve(fallback);
+          started.resolve();
+          return secret.promise;
+        }),
+        { fromSts: (keyName: string) => keyName === name }
+      );
+      installServerSecretRead(reference);
+      const origFetch = globalThis.fetch;
+      const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        if (isFakeByokKmsRequest(input) || !String(input).startsWith('https://')) {
+          return origFetch(input, init);
+        }
+        return new Response(JSON.stringify({ error: { message: 'aborted' } }), {
+          status: 400,
+          headers: { 'content-type': 'application/json' },
+        });
+      });
+
+      try {
+        const pending = caller.byok
+          .testUnsavedApiKey({
+            provider_id: 'zai',
+            api_key: 'zai-key',
+            modelId: 'z-ai/glm-fixture',
+          })
+          .catch(error => error);
+        await started.promise;
+        const abort = Object.assign(new Error('Request cancelled by the caller'), {
+          name: 'AbortError',
+        });
+        controller.abort(abort);
+
+        await expect(settlesPromptly(pending)).resolves.toMatchObject({
+          code: 'CLIENT_CLOSED_REQUEST',
+        });
+      } finally {
+        secret.resolve('platform-key');
+        globalThis.__kilocodeServerSecretRead = previousReader;
+        fetchSpy.mockRestore();
+      }
+    });
+
+    test('prioritizes a caller abort when model resolution times out as well', async () => {
+      const callerController = new AbortController();
+      const timeoutController = new AbortController();
+      const timeoutSpy = jest
+        .spyOn(AbortSignal, 'timeout')
+        .mockReturnValue(timeoutController.signal);
+      const caller = await createCallerForUser(ownerUser.id, { signal: callerController.signal });
+      const started = Promise.withResolvers<void>();
+      const models = Promise.withResolvers<Metadata>();
+      jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockImplementation(() => {
+        started.resolve();
+        return models.promise;
+      });
+
+      try {
+        const pending = caller.byok
+          .testUnsavedApiKey({ provider_id: 'openrouter', api_key: 'slow-key' })
+          .catch(error => error);
+        await started.promise;
+        callerController.abort(
+          Object.assign(new Error('Request cancelled by the caller'), { name: 'AbortError' })
+        );
+        timeoutController.abort(
+          Object.assign(new Error('The operation timed out.'), { name: 'TimeoutError' })
+        );
+
+        await expect(settlesPromptly(pending)).resolves.toMatchObject({
+          code: 'CLIENT_CLOSED_REQUEST',
+        });
+      } finally {
+        models.reject(new Error('metadata lookup failed'));
+        timeoutSpy.mockRestore();
+      }
+    });
+
+    test('prioritizes a caller abort when the upstream request times out as well', async () => {
+      const callerController = new AbortController();
+      const timeoutController = new AbortController();
+      const timeoutSpy = jest
+        .spyOn(AbortSignal, 'timeout')
+        .mockReturnValue(timeoutController.signal);
+      const caller = await createCallerForUser(ownerUser.id, { signal: callerController.signal });
+      const origFetch = globalThis.fetch;
+      const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+        if (isFakeByokKmsRequest(input) || !String(input).startsWith('https://')) {
+          return origFetch(input, init);
+        }
+        const signal = init?.signal;
+        if (!(signal instanceof AbortSignal)) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ error: { message: 'missing abort signal' } }), {
+              status: 400,
+              headers: { 'content-type': 'application/json' },
+            })
+          );
+        }
+        const response = Promise.withResolvers<Response>();
+        signal.addEventListener('abort', () => response.reject(signal.reason), { once: true });
+        callerController.abort(
+          Object.assign(new Error('Request cancelled by the caller'), { name: 'AbortError' })
+        );
+        timeoutController.abort(
+          Object.assign(new Error('The operation timed out.'), { name: 'TimeoutError' })
+        );
+        if (!signal.aborted) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ error: { message: 'signal did not abort' } }), {
+              status: 400,
+              headers: { 'content-type': 'application/json' },
+            })
+          );
+        }
+        return response.promise;
+      });
+
+      try {
+        const rejection = await caller.byok
+          .testUnsavedApiKey({ provider_id: 'openrouter', api_key: 'slow-key' })
+          .catch(error => error);
+        expect(rejection).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
+      } finally {
+        fetchSpy.mockRestore();
+        timeoutSpy.mockRestore();
+      }
+    });
   });
 
   describe('listSupportedModels', () => {
@@ -2422,6 +3263,18 @@ describe('BYOK Router', () => {
       await db.insert(ai_gateway_metadata_cache).values(rows);
 
       try {
+        const actual = jest.requireActual<typeof GatewayModelsCache>(
+          '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache'
+        );
+        jest
+          .mocked(getOpenRouterModelsMetadataFromDatabase)
+          .mockImplementation(actual.getOpenRouterModelsMetadataFromDatabase);
+        jest
+          .mocked(getVercelModelsMetadataFromDatabase)
+          .mockImplementation(actual.getVercelModelsMetadataFromDatabase);
+        jest
+          .mocked(getVercelLanguageModelIdsFromDatabase)
+          .mockImplementation(actual.getVercelLanguageModelIdsFromDatabase);
         const caller = await createCallerForUser(ownerUser.id);
         const result = await caller.byok.listSupportedModels();
 
@@ -2436,6 +3289,21 @@ describe('BYOK Router', () => {
         expect(result['byteplus-coding']).toContain(
           'Dola-Seed-2.0-Lite (byteplus-coding/dola-seed-2.0-lite)'
         );
+        const details = await caller.byok.listModelDetails({ catalogMode: false });
+        expect(details.anthropic).toEqual([
+          {
+            id: 'anthropic/claude-fixture',
+            name: 'Claude Fixture',
+            costTracking: true,
+            keyTest: 'default',
+          },
+        ]);
+        expect(details['byteplus-coding']).toContainEqual({
+          id: 'byteplus-coding/dola-seed-2.0-lite',
+          name: 'Dola-Seed-2.0-Lite',
+          costTracking: false,
+          keyTest: 'supported',
+        });
       } finally {
         await db.delete(ai_gateway_metadata_cache).where(
           inArray(
@@ -2443,6 +3311,9 @@ describe('BYOK Router', () => {
             rows.map(row => row.url)
           )
         );
+        jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockReset().mockResolvedValue({});
+        jest.mocked(getVercelModelsMetadataFromDatabase).mockReset().mockResolvedValue({});
+        jest.mocked(getVercelLanguageModelIdsFromDatabase).mockReset().mockResolvedValue(new Set());
       }
     });
 
@@ -2507,18 +3378,9 @@ describe('BYOK Router', () => {
       });
 
       afterEach(() => {
-        const actual = jest.requireActual<typeof GatewayModelsCache>(
-          '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache'
-        );
-        jest
-          .mocked(getOpenRouterModelsMetadataFromDatabase)
-          .mockImplementation(actual.getOpenRouterModelsMetadataFromDatabase);
-        jest
-          .mocked(getVercelModelsMetadataFromDatabase)
-          .mockImplementation(actual.getVercelModelsMetadataFromDatabase);
-        jest
-          .mocked(getVercelLanguageModelIdsFromDatabase)
-          .mockImplementation(actual.getVercelLanguageModelIdsFromDatabase);
+        jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockReset().mockResolvedValue({});
+        jest.mocked(getVercelModelsMetadataFromDatabase).mockReset().mockResolvedValue({});
+        jest.mocked(getVercelLanguageModelIdsFromDatabase).mockReset().mockResolvedValue(new Set());
         jest.mocked(getKiloEmbeddingModelCatalogFromDatabase).mockResolvedValue(null);
         jest.mocked(getOpenRouterTranscriptionModels).mockResolvedValue({ data: [] });
       });
@@ -2551,6 +3413,18 @@ describe('BYOK Router', () => {
         expect(result.openai).toContain(embeddingEntry);
         expect(result.openai).not.toContain(systemOneEntry);
         expect(result.openai).not.toContain(transcriptionEntry);
+      });
+
+      test('does not offer them for key tests', async () => {
+        const caller = await createCallerForUser(ownerUser.id);
+        const details = await caller.byok.listModelDetails({ catalogMode: false });
+
+        const testable = [...details.openrouter, ...details['vercel-ai-gateway']].filter(
+          model => model.keyTest
+        );
+        for (const { id } of [systemOne, systemOneOpen, embedding, transcription]) {
+          expect(testable.map(model => model.id)).not.toContain(id);
+        }
       });
 
       test('skips free models and aliases', async () => {
@@ -2593,15 +3467,43 @@ describe('BYOK Router', () => {
     }
   });
 
-  describe('deprecated codestral provider', () => {
-    test('declines to test a legacy codestral key as deprecated', async () => {
+  describe('stored key of a provider that is no longer supported', () => {
+    async function insertRetiredProviderKey() {
+      const [row] = await db
+        .insert(byok_api_keys)
+        .values({
+          kilo_user_id: ownerUser.id,
+          provider_id: 'retired-provider',
+          encrypted_api_key_envelope: testByokEnvelope('stored-secret'),
+          created_by: ownerUser.id,
+        })
+        .returning({ id: byok_api_keys.id });
+      return row;
+    }
+
+    test('lists the key under its raw provider id', async () => {
       const caller = await createCallerForUser(ownerUser.id);
-      const key = await caller.byok.create({ provider_id: 'codestral', api_key: 'stored-secret' });
+      const key = await insertRetiredProviderKey();
+
+      const listed = await caller.byok.list({});
+
+      expect(listed).toEqual([
+        expect.objectContaining({
+          id: key.id,
+          provider_id: 'retired-provider',
+          provider_name: 'retired-provider',
+        }),
+      ]);
+    });
+
+    test('declines to test the key as no longer supported', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      const key = await insertRetiredProviderKey();
 
       await expect(caller.byok.testApiKey({ id: key.id })).resolves.toEqual({
-        outcome: 'deprecated-provider',
+        outcome: 'unsupported-provider',
         success: false,
-        message: 'Codestral is deprecated and its API key can no longer be tested.',
+        message: 'Provider retired-provider is no longer supported.',
       });
     });
   });

@@ -1,13 +1,20 @@
 import 'server-only';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import {
+  BROWSER_SESSION_COALESCABLE_SCOPES,
+  INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
   KILO_WEB_CALLBACK_PATH,
   KILO_WEB_CLIENT_ID,
+  SECRET_CRUD_EXECUTE_WRITE_ACTION,
+  STS_SECRET_CRUD_SCOPE,
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
   UTS_BROWSER_SESSION_IDLE_SECONDS,
   UTS_BROWSER_SESSION_READ_SCOPE,
+  UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS,
   UTS_ENDPOINTS,
+  UTS_KEYS_REVOKE_KID_SCOPE,
+  UTS_RECOVERY_CLEAR_SCOPE,
   UtsAccessTokenClaimsSchema,
   audienceOfScope,
   firstPartyClient,
@@ -37,6 +44,7 @@ import {
   bumpBrowserSessionReadEpoch,
   cookieValues,
   isBrowserSessionBindingCurrent,
+  isLiveRequestSession,
   MAX_RETIRED_HANDLES,
   NEXTAUTH_SESSION_COOKIE,
   utsBrowserSessionEnvironment,
@@ -52,6 +60,7 @@ import {
   type KiloWebOutcome,
 } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
 import { kiloWebSigningKeyProvider } from '@kilocode/web-shared/lib/uts-bff/kilo-web-key';
+import { utsErrorCodeOr } from '@kilocode/web-shared/lib/uts-bff/authority-error';
 import type { SignInRoutingHint } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
 import {
   renderUtsHandoffPage,
@@ -76,8 +85,6 @@ export type { UtsHandoffPageSpec, UtsHtmlPageSpec };
  * carries a `Set-Cookie` value or a handle is never logged; every other member is a code.
  */
 
-/** Long enough for an emailed sign-in code (10 minutes, design 5.3). */
-const TRANSACTION_LIFETIME_SECONDS = 600;
 /** UTS moves the idle clock at most every 5 minutes; the BFF asks at most every 10. */
 const TOUCH_AFTER_SECONDS = 10 * 60;
 /** Design 5.3: a browser session lives 14 days idle. */
@@ -292,34 +299,15 @@ const MAX_SESSION_TOKENS = 256;
 // account/staff credentials and one-time confirmations always mint against UTS.
 // Coalescing covers only an in-flight burst; every sequential call mints live against
 // UTS so prepared authority holds and live org-membership/SSO/role checks always run.
-const COALESCABLE_SESSION_TOKEN_SCOPES: Record<string, true> = {
-  'kilo-chat:chat.use': true,
-  'event-service:events.subscribe': true,
-  'cloud-agent-next:sessions.read': true,
-  'cloud-agent-next:pending-interactions.read': true,
-  'cloud-agent-next:preview-options.read': true,
-  'cloud-agent-next:message-result.read': true,
-  'cloud-agent-next:session-history.hydrate': true,
-  'cloud-agent-next:environment-build.read': true,
-  'session-ingest:sessions.read': true,
-  'session-ingest:instances.read': true,
-  'session-ingest:active-sessions.read': true,
-  'kilo-api:notifications.read': true,
-  'kilo-api:organizations.read': true,
-  'kilo-api:auto-routing.read': true,
-  'kilo-api:indexing.enabled': true,
-  'kilo-api:indexing.manifest': true,
-  'kilo-api:indexing.search': true,
-  'kilo-gateway:inference': true,
-  'ai-attribution:identity.read': true,
-  'git-token-service:bitbucket.repositories.read': true,
-};
-
 function canCoalesceSessionToken(target: AccountTokenTarget): boolean {
   if (
     target.confirmationCode !== undefined ||
+    target.revokeKid !== undefined ||
+    target.recoveryClear !== undefined ||
+    target.secretCrudWrite !== undefined ||
+    target.readProxyMint !== undefined ||
     target.org !== undefined ||
-    !Object.hasOwn(COALESCABLE_SESSION_TOKEN_SCOPES, target.scope)
+    !BROWSER_SESSION_COALESCABLE_SCOPES.has(target.scope)
   )
     return false;
   const entry = utsScopeEntry(target.scope);
@@ -381,7 +369,7 @@ export async function mintFromRequestSession(
   const setup = input.setup === undefined ? existingBrowserSessionSetup() : input.setup;
   if (setup === null) return { kind: 'refused', reason: 'unavailable' };
   const session = input.session;
-  if (session === undefined || session.generation === null || session.reservationLive) {
+  if (!isLiveRequestSession(session)) {
     return { kind: 'invalid_session' };
   }
   if (input.signal?.aborted) {
@@ -402,6 +390,10 @@ export async function mintFromRequestSession(
     target.scope,
     target.org,
     target.cloudSession,
+    target.revokeKid,
+    target.recoveryClear,
+    target.secretCrudWrite,
+    target.readProxyMint,
     target.inheritedMembership,
     input.requireSessionDeadline === true,
     session.generation,
@@ -494,6 +486,53 @@ async function mintSessionToken(
     claims.cloud_session !== input.target.cloudSession
   ) {
     rejectedClaim = 'cloud_session';
+  } else if (
+    (input.target.scope === UTS_KEYS_REVOKE_KID_SCOPE || input.target.revokeKid !== undefined) &&
+    (input.target.revokeKid === undefined ||
+      claims.decision_binding === undefined ||
+      claims.decision_binding.action !== 'revoke_kid' ||
+      claims.decision_binding.kid !== input.target.revokeKid)
+  ) {
+    rejectedClaim = 'decision_binding';
+  } else if (
+    (input.target.scope === UTS_RECOVERY_CLEAR_SCOPE || input.target.recoveryClear !== undefined) &&
+    (input.target.scope !== UTS_RECOVERY_CLEAR_SCOPE ||
+      input.target.recoveryClear === undefined ||
+      claims.decision_binding === undefined ||
+      claims.decision_binding.action !== 'recovery_clear' ||
+      claims.decision_binding.subject !== input.target.recoveryClear.subject ||
+      claims.decision_binding.operation_id !== input.target.recoveryClear.operation_id)
+  ) {
+    rejectedClaim = 'decision_binding';
+  } else if (
+    input.target.secretCrudWrite !== undefined &&
+    input.target.scope !== STS_SECRET_CRUD_SCOPE
+  ) {
+    rejectedClaim = 'decision_binding';
+  } else if (
+    input.target.scope === STS_SECRET_CRUD_SCOPE &&
+    claims.decision_binding !== undefined &&
+    (input.target.secretCrudWrite === undefined ||
+      claims.decision_binding.action !== SECRET_CRUD_EXECUTE_WRITE_ACTION ||
+      claims.decision_binding.request_id !== input.target.secretCrudWrite.request_id ||
+      claims.decision_binding.value_sha256 !== input.target.secretCrudWrite.value_sha256)
+  ) {
+    rejectedClaim = 'decision_binding';
+  } else if (
+    input.target.readProxyMint !== undefined &&
+    input.target.scope !== INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE
+  ) {
+    rejectedClaim = 'decision_binding';
+  } else if (
+    input.target.scope === INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE &&
+    claims.decision_binding !== undefined &&
+    (input.target.readProxyMint === undefined ||
+      claims.decision_binding.action !== 'read_proxy_mint' ||
+      claims.decision_binding.service !== input.target.readProxyMint.service ||
+      claims.decision_binding.ttl_days !== input.target.readProxyMint.ttl_days ||
+      claims.decision_binding.params_hash !== input.target.readProxyMint.params_hash)
+  ) {
+    rejectedClaim = 'decision_binding';
   } else if (claims.sid !== input.webSessionId) rejectedClaim = 'sid';
   else if (claims.sub !== input.userId) rejectedClaim = 'sub';
   else if (claims.act !== undefined) rejectedClaim = 'act';
@@ -541,7 +580,7 @@ export async function startUtsBrowserMethodAdd(input: {
   const setup = input.setup === undefined ? existingBrowserSessionSetup() : input.setup;
   if (setup === null) return { kind: 'unavailable' };
   const session = input.session;
-  if (session === undefined || session.generation === null || session.reservationLive) {
+  if (!isLiveRequestSession(session)) {
     return { kind: 'invalid_session' };
   }
   const started = await setup.client.startMethodAdd(session.handle, {
@@ -782,7 +821,7 @@ function prepareBrowserSignIn(
     state: randomValue(),
     verifier: randomValue(),
     return_to: (returnTo === null ? null : safeReturnPath(returnTo)) ?? '/',
-    exp: Math.floor(startedAt / 1000) + TRANSACTION_LIFETIME_SECONDS,
+    exp: Math.floor(startedAt / 1000) + UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS,
   };
   const codeChallenge = createHash('sha256').update(transaction.verifier).digest('base64url');
   const query = new URLSearchParams({
@@ -822,7 +861,7 @@ function browserSignInRedirect(
       setup,
       transactionCookieName(setup, transaction.state),
       Buffer.from(JSON.stringify(transaction)).toString('base64url'),
-      TRANSACTION_LIFETIME_SECONDS
+      UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS
     ),
   };
 }
@@ -1075,7 +1114,7 @@ export async function completeBrowserSignIn(
     return {
       kind: 'failed',
       reason: 'authorization_refused',
-      code: error !== null && /^[a-z_]{1,64}$/.test(error) ? error : 'unrecognized',
+      code: utsErrorCodeOr(error, 'unrecognized'),
       setCookies: [clearTransaction],
     };
   }

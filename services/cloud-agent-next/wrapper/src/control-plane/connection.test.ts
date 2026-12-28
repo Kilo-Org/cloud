@@ -10,6 +10,8 @@ import {
   RUNTIME_INSTRUCTIONS_VERSION,
   REVIEW_PUBLICATION_HEADER,
   REVIEW_PUBLICATION_VERSION,
+  REVIEW_BASE_BRANCH_HEADER,
+  REVIEW_BASE_BRANCH_VERSION,
   REVIEW_EXPECTED_HEAD_HEADER,
   REVIEW_EXPECTED_HEAD_VERSION,
 } from '../../../src/shared/control-plane-runtime-contract.js';
@@ -300,6 +302,7 @@ it('advertises worktree support without changing the strict legacy hello', () =>
       RUNTIME_INSTRUCTIONS_VERSION
     );
     expect(socket.options?.headers?.[REVIEW_PUBLICATION_HEADER]).toBe(REVIEW_PUBLICATION_VERSION);
+    expect(socket.options?.headers?.[REVIEW_BASE_BRANCH_HEADER]).toBe(REVIEW_BASE_BRANCH_VERSION);
     expect(socket.options?.headers?.[REVIEW_EXPECTED_HEAD_HEADER]).toBe(
       REVIEW_EXPECTED_HEAD_VERSION
     );

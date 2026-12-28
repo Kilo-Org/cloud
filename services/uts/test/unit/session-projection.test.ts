@@ -4,7 +4,6 @@ import { currentHandleSession } from '../../src/bff/session-exchange';
 import {
   type BrowserSessionProjection,
   readWebSessionWithAssertion,
-  webSessionState,
 } from '../../src/bff/session-queries';
 import type { UtsDb } from '../../src/db/client';
 
@@ -56,12 +55,6 @@ describe('browser-session snapshot SQL', () => {
     );
     expect(selectList).not.toContain('*');
     for (const column of UNPROJECTED) expect(statement).not.toContain(column);
-  });
-
-  it('the plain snapshot selects the projected session columns and no others', async () => {
-    const statement = await statementOf(db => webSessionState(db, new Uint8Array(32)));
-    for (const column of PROJECTED) expect(statement).toContain(`"session_row"."${column}"`);
-    for (const column of UNPROJECTED) expect(statement).not.toContain(`"${column}"`);
   });
 });
 

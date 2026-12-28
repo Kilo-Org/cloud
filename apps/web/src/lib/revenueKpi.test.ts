@@ -258,6 +258,28 @@ describe('getRevenueKpiData service fee reporting', () => {
     expect(sqlText).toContain('EXISTS (');
   });
 
+  test('reports multiplier and first top-up categories from the promo catalogue', async () => {
+    const core = await getRevenueKpiData(false, '2025-06-02', '2025-06-03');
+    expect(core.multiplierCategories).toContain('multiplier-promo');
+    expect(core.multiplierCategories).toContain('payment-tripled');
+    expect(core.multiplierCategories).toContain('fibonacci-topup-bonus');
+    expect(core.multiplierCategories).toContain('non-card-payment-promotion');
+    expect(core.multiplierCategories).not.toContain('20-usd-after-first-top-up');
+    expect(core.multiplierCategories).not.toContain('first-topup-bonus');
+    expect(core.firstTopupMultiplierCategories).toEqual([
+      '20-usd-after-first-top-up',
+      'first-topup-bonus',
+    ]);
+
+    const includingFirstTopup = await getRevenueKpiData(true, '2025-06-02', '2025-06-03');
+    expect(includingFirstTopup.multiplierCategories).toContain('20-usd-after-first-top-up');
+    expect(includingFirstTopup.multiplierCategories).toContain('first-topup-bonus');
+    expect(includingFirstTopup.firstTopupMultiplierCategories).toEqual([
+      '20-usd-after-first-top-up',
+      'first-topup-bonus',
+    ]);
+  });
+
   test('returns zero-valued service fee fields for legacy-only ranges', async () => {
     const user = await insertTestUser();
 

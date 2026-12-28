@@ -4,12 +4,29 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import * as z from 'zod';
+import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import { promptText } from '../src/decider-prompt';
 import type { ProbeTranscript } from '../src/datasets/probe-transcripts';
 import { startCaptureContainers } from '../src/probe/capture-containers';
 import { writeProbeCaptureFiles } from '../src/probe/capture-files';
+import {
+  captureEndpointSuffix,
+  captureRequestShape,
+  replaceStrings,
+} from '../src/probe/capture-shape';
 import { probeFamily, type ProbeFamily } from '../src/probe/family';
-import { ProbeTemplatesSchema } from '../src/probe/request';
+import {
+  BenchmarkModelCatalogSchema,
+  catalogModelIsBenchmarkEligible,
+  type CatalogModel,
+} from '../src/platform-models';
+import { readProbeCliVersion } from './probe-cli-version';
+import {
+  PROBE_MODEL_PLACEHOLDER,
+  PROBE_TODAY_PLACEHOLDER,
+  PROBE_TOOLS_PLACEHOLDER,
+  ProbeTemplatesSchema,
+} from '../src/probe/request';
 
 // Regenerates the probe fixtures from the pinned CLI: builds the runner image with that CLI,
 // drives it against scripts/probe-gateway.mjs (which serves the public catalog and needs no
@@ -29,22 +46,16 @@ const CAPTURE_TASK = 'Run one command that prints two lines, then report what it
 const CAPTURE_SYSTEM_PROMPT =
   'You are a precise coding agent with file and terminal tools available. Complete the task exactly as specified.';
 
-const PLACEHOLDER = {
-  model: '{{MODEL_ID}}',
-  today: '{{TODAY}}',
-  effort: '{{EFFORT}}',
-  tools: '{{TOOLS}}',
-} as const;
-
-const EFFORT_ORDER = ['high', 'medium', 'low', 'max', 'xhigh', 'minimal', 'none'] as const;
-
-// Encrypted reasoning lets a later turn carry the model's reasoning; the pinned CLI asks
-// for it on every Responses request (gateway pilot, CLI 7.8.27).
-const RESPONSES_INCLUDE = ['reasoning.encrypted_content'];
+const EFFORT_ORDER = [
+  'high',
+  'medium',
+  'low',
+  ...REASONING_EFFORTS.filter(effort => !['high', 'medium', 'low'].includes(effort)).reverse(),
+] as const;
 
 const ArgsSchema = z.object({
   pool: z.string().min(1),
-  cliVersion: z.string().min(1).default('7.8.27'),
+  cliVersion: z.string().min(1).default(readProbeCliVersion()),
   catalogUrl: z.string().min(1).default('https://app.kilo.ai/api/openrouter/models'),
   image: z.string().min(1).default('probe-capture'),
   out: z.string().min(1).default('src/datasets'),
@@ -53,32 +64,7 @@ const ArgsSchema = z.object({
 
 const PoolEntrySchema = z.object({ model: z.string().min(1), variant: z.string().nullable() });
 
-const CatalogSchema = z.object({
-  // Loose: the CLI validates the whole entry, so the capture serves it back verbatim.
-  data: z.array(
-    z.looseObject({
-      id: z.string().min(1),
-      supported_parameters: z.array(z.string()).optional(),
-      architecture: z.object({ output_modalities: z.array(z.string()).optional() }).optional(),
-      opencode: z
-        .object({
-          prompt: z.string().nullish(),
-          ai_sdk_provider: z.string().nullable().catch(null).optional(),
-          reasoning_options: z.array(z.unknown()).nullable().catch(null).optional(),
-          variants: z
-            .record(
-              z.string(),
-              z.object({ reasoning: z.object({ effort: z.string().optional() }).optional() })
-            )
-            .optional(),
-        })
-        .optional(),
-    })
-  ),
-});
-
-type Catalog = z.infer<typeof CatalogSchema>;
-type CatalogModel = Catalog['data'][number];
+type Catalog = z.infer<typeof BenchmarkModelCatalogSchema>;
 type PoolEntry = z.infer<typeof PoolEntrySchema>;
 
 type Captured = { headers: Record<string, string>; body: Record<string, unknown> };
@@ -118,12 +104,6 @@ type Representative = {
 // The CLI hides a catalog entry unless its `supported_parameters` list includes "tools"
 // (packages/kilo-gateway/src/api/models.ts `supportsTools`) and its output is text, so a
 // representative the CLI would not list cannot produce a request to capture.
-function servedByCli(model: CatalogModel): boolean {
-  const params = model.supported_parameters;
-  const tools = !params || params.length === 0 || params.includes('tools');
-  const image = (model.architecture?.output_modalities ?? []).includes('image');
-  return tools && !image;
-}
 
 type VariantChoice = { variant: string | null; effort: string | null; rank: number };
 
@@ -162,7 +142,7 @@ function representatives(pool: readonly PoolEntry[], catalog: Catalog): FamilySe
   const unsupported: Record<string, string> = {};
   for (const [key, family] of needed) {
     const candidates = catalog.data
-      .filter(model => probeFamily(model).key === key && servedByCli(model))
+      .filter(model => probeFamily(model).key === key && catalogModelIsBenchmarkEligible(model))
       .map(model => ({ model, choice: variantChoice(model), inPool: poolModels.has(model.id) }))
       .toSorted(
         (a, b) =>
@@ -173,7 +153,7 @@ function representatives(pool: readonly PoolEntry[], catalog: Catalog): FamilySe
     const best = candidates[0];
     if (!best) {
       unsupported[key] =
-        `${key}: no catalog member is served by the CLI (every entry omits "tools"), so there is no request to capture.`;
+        `${key}: no catalog member is served by the CLI (no entry supports tools and text output), so there is no request to capture.`;
       continue;
     }
     chosen.set(key, {
@@ -186,7 +166,8 @@ function representatives(pool: readonly PoolEntry[], catalog: Catalog): FamilySe
   return { chosen, unsupported };
 }
 
-function capturedRequest(logFile: string, suffix: string): Captured {
+function capturedRequest(logFile: string, endpoint: ProbeFamily['endpoint']): Captured {
+  const suffix = captureEndpointSuffix(endpoint);
   const lines = readFileSync(logFile, 'utf8')
     .split('\n')
     .filter(line => line.length > 0)
@@ -208,8 +189,8 @@ function capturedRequest(logFile: string, suffix: string): Captured {
 function textOf(content: unknown): string {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
-  return content
-    .map(part =>
+  return (content as unknown[])
+    .map((part: unknown) =>
       typeof part === 'object' && part !== null && 'text' in part && typeof part.text === 'string'
         ? part.text
         : ''
@@ -246,13 +227,13 @@ function anthropicHistory(body: Record<string, unknown>): History {
   const task = stripEnvironmentDetails(
     userBlocks
       .filter(block => block.type === 'text')
-      .map(block => String(block.text ?? ''))
+      .map(block => (typeof block.text === 'string' ? block.text : ''))
       .join('')
   );
   const assistantBlocks = blocksOf(assistant?.content);
   const text = assistantBlocks
     .filter(block => block.type === 'text')
-    .map(block => String(block.text ?? ''))
+    .map(block => (typeof block.text === 'string' ? block.text : ''))
     .join('');
   const call = messages
     .flatMap(message => blocksOf(message.content))
@@ -267,7 +248,7 @@ function anthropicHistory(body: Record<string, unknown>): History {
     typeof result.content === 'string'
       ? result.content
       : blocksOf(result.content)
-          .map(block => String(block.text ?? ''))
+          .map(block => (typeof block.text === 'string' ? block.text : ''))
           .join('');
   return { task, text, command: args.command, description: args.description, output };
 }
@@ -320,29 +301,11 @@ function historyOf(body: Record<string, unknown>): History {
   };
 }
 
-// Only whole-token values are replaced: the model id and the request day anywhere, the
-// effort only inside the reasoning params (the word "high" also occurs in prose).
-function placeholders(
-  value: unknown,
-  replacements: readonly (readonly [string, string])[]
-): unknown {
-  if (typeof value === 'string') {
-    return replacements.reduce((result, [from, to]) => result.replaceAll(from, to), value);
-  }
-  if (Array.isArray(value)) return value.map(entry => placeholders(entry, replacements));
-  if (typeof value === 'object' && value !== null) {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, entry]) => [key, placeholders(entry, replacements)])
-    );
-  }
-  return value;
-}
-
 function main() {
   const { values } = parseArgs({
     options: {
       pool: { type: 'string' },
-      'cli-version': { type: 'string', default: '7.8.27' },
+      'cli-version': { type: 'string' },
       'catalog-url': { type: 'string', default: 'https://app.kilo.ai/api/openrouter/models' },
       image: { type: 'string', default: 'probe-capture' },
       out: { type: 'string', default: 'src/datasets' },
@@ -358,7 +321,8 @@ function main() {
     only: values.only,
   });
   const pool = z.array(PoolEntrySchema).parse(JSON.parse(readFileSync(args.pool, 'utf8')));
-  const catalog = CatalogSchema.parse(JSON.parse(sh('curl', ['-fsSL', args.catalogUrl]).stdout));
+  const catalogJson = sh('curl', ['-fsSL', args.catalogUrl]).stdout;
+  const catalog = BenchmarkModelCatalogSchema.parse(JSON.parse(catalogJson));
   const { chosen, unsupported } = representatives(pool, catalog);
   const catalogById = new Map(catalog.data.map(model => [model.id, model]));
 
@@ -366,8 +330,12 @@ function main() {
   mkdirSync(workDir, { recursive: true });
   // The gateway serves the catalog the CLI would fetch in production.
   const catalogFile = join(workDir, 'catalog.json');
-  writeFileSync(catalogFile, JSON.stringify(catalog));
+  writeFileSync(catalogFile, catalogJson);
   copyFileSync(join(process.cwd(), 'scripts/probe-gateway.mjs'), join(workDir, 'gateway.mjs'));
+  copyFileSync(
+    join(process.cwd(), 'scripts/probe-dynamic-headers.json'),
+    join(workDir, 'probe-dynamic-headers.json')
+  );
   const logFile = join(workDir, 'gateway.jsonl');
   writeFileSync(logFile, '');
 
@@ -433,15 +401,9 @@ function main() {
           allowFailure: true,
         }
       );
-      const suffix =
-        representative.family.endpoint === 'responses'
-          ? '/responses'
-          : representative.family.endpoint === 'anthropic'
-            ? '/messages'
-            : '/chat/completions';
       let captured: Captured;
       try {
-        captured = capturedRequest(logFile, suffix);
+        captured = capturedRequest(logFile, representative.family.endpoint);
       } catch (error) {
         throw new Error(
           `${key}: ${error instanceof Error ? error.message : String(error)}\n${run.stdout}\n${run.stderr}`
@@ -460,105 +422,27 @@ function main() {
       // The CLI's tool set varies with the model (the prompt families carry different tools),
       // so every family keeps the schemas it actually sends.
       const capturedTools = z.array(z.record(z.string(), z.unknown())).parse(captured.body.tools);
+      const shape = captureRequestShape({
+        endpoint: representative.family.endpoint,
+        effort: representative.effort,
+        body: captured.body,
+      });
       // The system prompt is the first chat/Responses item and, on the Messages API, the
       // `system` field instead of a turn.
-      const systemItem =
-        representative.family.endpoint === 'anthropic'
-          ? { role: 'system', content: captured.body.system }
-          : Array.isArray(captured.body.messages)
-            ? (captured.body.messages as Record<string, unknown>[])[0]
-            : (captured.body.input as Record<string, unknown>[])[0];
-      // A reasoning variant reaches a chat body as `reasoning.effort` from the model's
-      // catalog variants; the Responses path of the loopback catalog drops it, so those
-      // families record the shape the pinned CLI sends in production with an effort pair:
-      // `reasoning.effort` plus encrypted reasoning, and the prompt in the developer role.
-      // The gateway pilot's meta/muse-ember requests (CLI 7.8.27) are the reference.
-      const effortShape =
-        representative.family.endpoint === 'responses' && representative.effort !== null
-          ? {
-              params: {
-                reasoning: { effort: PLACEHOLDER.effort },
-                include: RESPONSES_INCLUDE,
-              },
-              systemRole: 'developer' as const,
-            }
-          : null;
-      const capturedReasoning = captured.body.reasoning ?? null;
-      // The loopback catalog does not apply variant options, so a Messages request is recorded
-      // the way the CLI builds it in production: the catalog variant becomes `thinking.type`
-      // and `output_config.effort` (packages/opencode/src/kilocode/provider-options.ts +
-      // @ai-sdk/anthropic 3.0.111). The builder derives the same pair, so it is not a param.
-      const anthropicEffortShape =
-        representative.family.endpoint === 'anthropic'
-          ? representative.effort === null
-            ? null
-            : representative.effort === 'none'
-              ? { thinking: { type: 'disabled' } }
-              : {
-                  thinking: { type: 'adaptive' },
-                  output_config: { effort: representative.effort },
-                }
-          : null;
-      // Messages families carry their variant as the derived `thinking`/`output_config`
-      // shape, so nothing is left in the template's params.
-      const capturedVariantParams =
-        representative.family.endpoint === 'anthropic'
-          ? null
-          : capturedReasoning === null
-            ? null
-            : { reasoning: capturedReasoning };
-      const variantParams = effortShape
-        ? effortShape.params
-        : capturedVariantParams === null
-          ? null
-          : (placeholders(
-              capturedVariantParams,
-              representative.effort === null
-                ? []
-                : [[representative.effort, PLACEHOLDER.effort] as const]
-            ) as Record<string, unknown>);
-      const body: Record<string, unknown> = anthropicEffortShape
-        ? {
-            ...captured.body,
-            thinking: anthropicEffortShape.thinking,
-            ...('output_config' in anthropicEffortShape
-              ? { output_config: anthropicEffortShape.output_config }
-              : {}),
-          }
-        : effortShape
-          ? {
-              ...captured.body,
-              reasoning: { effort: representative.effort },
-              include: RESPONSES_INCLUDE,
-              input: [
-                {
-                  ...(captured.body.input as Record<string, unknown>[])[0],
-                  role: effortShape.systemRole,
-                },
-                ...(captured.body.input as Record<string, unknown>[]).slice(1),
-              ],
-            }
-          : captured.body;
+      const systemItem = shape.systemItem;
+      const { body } = shape;
       const fixed: Record<string, unknown> = {};
-      const variantOwned =
-        representative.family.endpoint === 'anthropic'
-          ? ['thinking', 'output_config']
-          : ['reasoning'];
       for (const [name, value] of Object.entries(body)) {
         if (['model', 'messages', 'input', 'tools', 'description', 'system'].includes(name)) {
           continue;
         }
-        if (variantOwned.includes(name)) continue;
+        if (shape.variantOwned.includes(name)) continue;
         fixed[name] = value;
       }
-      // The variant shape is derived per pair (src/probe/request.ts); the base is what the
-      // CLI sends for a pair without one.
-      if (representative.family.endpoint === 'anthropic') {
-        fixed.thinking = { type: 'disabled' };
-      }
+      Object.assign(fixed, shape.fixedParams);
       const identity = [
-        [representative.model, PLACEHOLDER.model],
-        [today, PLACEHOLDER.today],
+        [representative.model, PROBE_MODEL_PLACEHOLDER],
+        [today, PROBE_TODAY_PLACEHOLDER],
       ] as const;
       const systemPartParams = Array.isArray(systemItem?.content)
         ? Object.fromEntries(
@@ -567,40 +451,16 @@ function main() {
             ).filter(([name]) => name !== 'text' && name !== 'type')
           )
         : {};
-      // The Messages API marks its tool blocks for prompt caching; the probe sends the same
-      // marker so its request stays comparable.
-      const toolBlockParams =
-        representative.family.endpoint === 'anthropic'
-          ? (() => {
-              const blocks = z
-                .array(z.record(z.string(), z.unknown()))
-                .parse(captured.body.messages)
-                .flatMap(message =>
-                  Array.isArray(message.content)
-                    ? (message.content as Record<string, unknown>[])
-                    : []
-                );
-              const block = blocks.find(
-                candidate => candidate.type === 'tool_use' || candidate.type === 'tool_result'
-              );
-              return Object.fromEntries(
-                Object.entries(block ?? {}).filter(
-                  ([name]) =>
-                    !['type', 'id', 'name', 'input', 'tool_use_id', 'content'].includes(name)
-                )
-              );
-            })()
-          : {};
       families[key] = {
         endpoint: representative.family.endpoint,
         tools: capturedTools,
-        systemRole: effortShape?.systemRole ?? systemItem?.role,
-        systemPrompt: placeholders(textOf(systemItem?.content), identity),
+        systemRole: shape.systemRole,
+        systemPrompt: replaceStrings(textOf(systemItem?.content), identity),
         systemParts: Array.isArray(systemItem?.content),
         systemPartParams,
-        toolBlockParams,
+        toolBlockParams: shape.toolBlockParams,
         params: fixed,
-        variantParams,
+        variantParams: shape.variantParams,
         sendsDescription: typeof captured.body.description === 'string',
         headers: captured.headers,
         representative,
@@ -636,17 +496,17 @@ function main() {
         description:
           typeof captured.body.description === 'string' ? captured.body.description : null,
         transcript,
-        body: placeholders(
+        body: replaceStrings(
           {
             ...body,
-            tools: PLACEHOLDER.tools,
-            model: PLACEHOLDER.model,
+            tools: PROBE_TOOLS_PLACEHOLDER,
+            model: PROBE_MODEL_PLACEHOLDER,
           },
           identity
         ),
       };
       console.log(
-        `${key}: ${representative.model}${representative.variant ? ` (${representative.variant})` : ''} -> ${suffix}`
+        `${key}: ${representative.model}${representative.variant ? ` (${representative.variant})` : ''} -> ${shape.suffix}`
       );
     }
   } finally {

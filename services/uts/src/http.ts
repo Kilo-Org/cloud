@@ -1,4 +1,5 @@
 import { serveUtsFavicon } from './favicon';
+import { parseTraceContext, runWithTraceContext } from './trace';
 import { handleDiscordStream } from './tickets/discord-stream';
 import {
   DISCORD_RUN_STREAM_PATHS,
@@ -7,7 +8,11 @@ import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   SESSION_INGEST_RUNTIME_TOKEN_PATH,
   UTS_ACCOUNT_IMPORT_PATH,
+  UTS_AUTHORITY_READINESS_CHECK_PATH,
+  UTS_AUTHORITY_READINESS_HEARTBEAT_PATH,
   UTS_AUTHORIZATION_SERVER_METADATA_PATH,
+  UTS_CHALLENGE_PATH,
+  UTS_CLIENT_ATTESTATION_CHALLENGE_HEADER,
   UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH,
   UTS_BOT_RUNTIME_ISSUE_PATH,
   UTS_BOT_TOKEN_PATH,
@@ -51,6 +56,7 @@ import {
   UTS_DEVICE_DECISION_PATH,
   UTS_INTROSPECT_PATH,
   UTS_PAR_PATH,
+  UTS_REGISTRATION_PATH,
   UTS_REVOKE_PATH,
   UTS_SIGNIN_SCRIPT_PATH,
   UTS_SIGNUP_JA4_PATH,
@@ -58,10 +64,10 @@ import {
   UTS_TOKEN_PATH,
   UTS_USERINFO_PATH,
   resourceOriginOf,
-  signerOfTokenKid,
+  signerOfSignerKid,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
-import { shardAccessTokenKeys } from './signer-keys';
+import { evictOidcKidFromShards, shardAccessTokenKeys } from './signer-keys';
 import {
   UTS_SIGNER_DO_CLASS,
   doRpcAuthParam,
@@ -84,13 +90,12 @@ import {
 import { handleGrantsLiveRequest, identityStoreGrantsLive } from './grants/live';
 import { handleBrowserSessionRequest, isBrowserSessionPath } from './bff/routes';
 import { webClientKeys } from './bff/client-auth';
-import type { WebClientDeps } from './bff/deps';
-import { webSessionAccess } from './bff/store';
+import { type WebClientDeps, createWebClientDeps, sealKeyFromStatus } from './bff/deps';
 import { memoizeOrgsDirectory, memoizeSsoAuthority } from './sso-authority/cache';
-import { type HandleWindows } from './bff/limits';
+import { browserSessionWindows } from './bff/limits';
 import { webClientUnavailable } from './bff/responses';
 import { type AccountDeps, handleAccountRequest, isAccountPath } from './account/routes';
-import { type AccountPorts, identityStoreAccount } from './account/store';
+import { type AccountPorts, accountAccess } from './account/store';
 import { brokerProofFromEnv } from '@kilocode/sts-contracts';
 import { stsOrgsDirectory, stsSsoAuthority } from './sso-authority/sts';
 import { withIdentityStore } from './db/client';
@@ -110,10 +115,11 @@ import {
 } from './oauth/routes';
 import type { RecordMintCompletion } from './oauth/token-endpoint';
 import { handleUserinfo, identityStoreUserinfo } from './oauth/userinfo';
-import { handleBotKeyLookup, handlePatLookup } from './pat/http';
+import { SANDBOX_V1_PAT_TARGET, handleBotKeyLookup, handlePatLookup } from './pat/http';
 import { botKeyLastUsedTouch, patLastUsedTouch } from './pat/last-used';
 import {
   UNSERVED_RETRY_SECONDS,
+  accountPrimaryEmailLookup,
   identityStoreBotKeyLookup,
   identityStorePatLookup,
   lookupBotKeyHash,
@@ -129,10 +135,10 @@ import { GITHUB_SECRET_SCANNING_PATH, handleGithubSecretScanning } from './secre
 import { secretScanningDeps } from './secret-scanning/store';
 import { ssfTransmitters } from './ssf/config';
 import {
-  SSF_CONFIGURATION_PATH,
   SSF_EVENTS_PATH,
+  SSF_RECEIVER_METADATA_PATH,
   handleSsfEvents,
-  ssfConfiguration,
+  ssfReceiverMetadata,
 } from './ssf/receiver';
 import { ssfDeps } from './ssf/store';
 import type { ScopeRegistry } from './scopes/policy';
@@ -149,11 +155,7 @@ import {
 } from './signin/providers/backchannel-logout';
 import { openAiBackchannelLogoutDeps } from './signin/providers/backchannel-logout-store';
 import { mailSettingsFor, readOpenAiBackchannelConfig } from './signin/providers/config';
-import {
-  BULK_HEARTBEAT_PATH,
-  BULK_READINESS_PATH,
-  bulkReadinessDeps,
-} from './subjects/bulk-readiness';
+import { bulkReadinessDeps } from './subjects/bulk-readiness';
 import { accountImportDeps, subjectDeps } from './subjects/deps';
 import { importContinuityFor } from './subjects/import-continuity';
 import { handleInternalRequest, isInternalSubjectPath } from './subjects/routes';
@@ -169,7 +171,7 @@ import { handleRuntimeDelegation } from './exchange/delegation-route';
 import { botRuntimeDelegations, issueBotRuntime } from './exchange/bot-runtime';
 import { handleWorktreeRuntimeGrant } from './exchange/worktree-runtime';
 import { handleWorkspaceSidebarGrant } from './exchange/workspace-sidebar';
-import { temporarilyUnavailable } from './oauth/errors';
+import { RETRY_AFTER_SECONDS, temporarilyUnavailable } from './oauth/errors';
 import type { StsCallerVerifier } from './exchange/endpoint';
 import { newExchangeWindows } from './exchange/limits';
 import { MANAGER_JWKS_PATH } from './manager/config';
@@ -270,10 +272,7 @@ const delegationWindows = {
   revoke: newExchangeWindows(),
   workspace: newExchangeWindows(),
 };
-/** The workflow-grant create route's per-handle call windows, per isolate (src/bff/limits.ts). */
-const workflowWindows: HandleWindows = new Map();
-/** The browser-session API's per-handle call windows, per isolate (src/bff/limits.ts). */
-const browserSessionWindows: HandleWindows = new Map();
+
 const BITBUCKET_REVOKE_PATHS = new Map<string, 'workspace-access-token' | 'code-review'>([
   [UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH, 'workspace-access-token'],
   [UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH, 'code-review'],
@@ -354,8 +353,8 @@ function memoizedAuthorityPorts(
 /**
  * The MCP organization pending-interactions scope gate, shared by the browser-session routes
  * and the OAuth service so `/account/browser-sessions/token` enforces the exact same rollout
- * gate as every other token route: the two MCP scopes stay unserved until STS grants Web both
- * the STS liveness lookup and the forward token and both receivers are deployed.
+ * gate as every other token route: the two MCP scopes stay unserved until the STS policy and
+ * both receivers are deployed and `UTS_MCP_ORG_PENDING_INTERACTIONS_MODE=on` is enabled.
  */
 function gatedScopes(config: UtsConfig, scopes: ScopeRegistry): ScopeRegistry {
   if (config.mcpOrgPendingInteractions === true) return scopes;
@@ -386,24 +385,26 @@ function browserSessionDeps(
     (ports ??= memoizedAuthorityPorts(env, ctx, config, options));
   const lazyPorts: AuthorityPorts = {
     orgs: input => builtPorts().orgs(input),
-    sso: input => builtPorts().sso(input),
+    sso: (input, authorityOptions) => builtPorts().sso(input, authorityOptions),
   };
   const secrets = requestSecrets(env, config, ctx);
-  return {
+  return createWebClientDeps({
+    env,
     config,
-    keys: () => webClientKeys(env),
-    sessions: webSessionAccess(connectionString, ctx, lazyPorts),
+    connectionString,
+    ctx,
+    ports: lazyPorts,
     sign: options?.signer ?? signerAccess(env, config, ctx),
     scopes: gatedScopes(config, options?.scopes ?? utsScopeEntry),
     publish: feedPublisher(env, config, ctx),
     sealKey: async () => {
       const { emailHashKey } = signInConfigFor(env, await secrets(), config);
-      if (emailHashKey.status === 'on') return { status: 'on', key: emailHashKey.hashKey };
-      return emailHashKey.status === 'unavailable' ? { status: 'unavailable' } : undefined;
+      return sealKeyFromStatus(
+        emailHashKey.status,
+        emailHashKey.status === 'on' ? emailHashKey.hashKey : undefined
+      );
     },
-    windows: browserSessionWindows,
-    now: Date.now,
-  };
+  });
 }
 
 /** One lookup answer, or the retryable 503 the unprovisioned PAT store answers. */
@@ -548,15 +549,19 @@ function workflowGrantDeps(
     keys: () => webClientKeys(env),
     grants:
       binding.kind === 'ready' && ports !== null
-        ? workflowGrantAccess(binding.connectionString, ctx, ports)
+        ? workflowGrantAccess(binding.connectionString, ctx, ports, {
+            personalDomainSsoMode: config.personalDomainSsoMode,
+          })
         : null,
     workSources:
       binding.kind === 'ready' && ports !== null
-        ? workSources(binding.connectionString, ctx, ports)
+        ? workSources(binding.connectionString, ctx, ports, {
+            personalDomainSsoMode: config.personalDomainSsoMode,
+          })
         : null,
     scopes: mint.scopes,
     policies: workflowTokenPolicies(env, mint.scopes),
-    windows: workflowWindows,
+    windows: browserSessionWindows,
     now: Date.now,
   };
 }
@@ -577,7 +582,9 @@ function workflowTokenDeps(
     sign: mint.signer ?? signerAccess(env, config, ctx),
     grants:
       binding.kind === 'ready' && ports !== null
-        ? workflowGrantAccess(binding.connectionString, ctx, ports)
+        ? workflowGrantAccess(binding.connectionString, ctx, ports, {
+            personalDomainSsoMode: config.personalDomainSsoMode,
+          })
         : null,
     policies: workflowTokenPolicies(env, mint.scopes),
     nowSeconds: () => Math.floor(Date.now() / 1000),
@@ -588,12 +595,15 @@ function workflowTokenDeps(
 function workflowMigrationGrants(
   env: Env,
   ctx: ExecutionContext,
+  config: UtsConfig,
   mint: MintOptions,
   ports: AuthorityPorts | null
 ): WorkflowGrantServiceDeps['grants'] {
   const binding = identityStoreBinding(env);
   return binding.kind === 'ready' && ports !== null
-    ? workflowGrantAccess(binding.connectionString, ctx, ports)
+    ? workflowGrantAccess(binding.connectionString, ctx, ports, {
+        personalDomainSsoMode: config.personalDomainSsoMode,
+      })
     : null;
 }
 
@@ -608,7 +618,7 @@ function workflowGrantServiceDeps(
     config,
     callers: mint.serviceTokens,
     scopes: mint.scopes,
-    grants: workflowMigrationGrants(env, ctx, mint, ports),
+    grants: workflowMigrationGrants(env, ctx, config, mint, ports),
     policies: workflowTokenPolicies(env, mint.scopes),
   };
 }
@@ -630,18 +640,7 @@ function accountDeps(
   if (binding.kind === 'unprovisioned') return null;
   // A bot-key action is fenced on Web's live organization list and SSO policy, never on a
   // memoized answer or the organization mirror.
-  const ports: AccountPorts = {
-    orgs:
-      mint.orgsDirectory ??
-      stsOrgsDirectory(env.STS, config, ctx, () =>
-        brokerProofFromEnv(env, 'uts', config.environment)
-      ),
-    sso:
-      mint.ssoAuthority ??
-      stsSsoAuthority(env.STS, config, ctx, () =>
-        brokerProofFromEnv(env, 'uts', config.environment)
-      ),
-  };
+  const ports: AccountPorts = liveAuthorityPorts(env, ctx, config, mint);
   const notices: CredentialNotices = async notice => {
     const email = noticeEmailTransport(await mailSettingsFor(env, secrets, config), platformFetch);
     if (email === null) return;
@@ -654,9 +653,9 @@ function accountDeps(
   return {
     config,
     account: work =>
-      withIdentityStore(binding.connectionString, ctx, store =>
-        work(identityStoreAccount(store, ports))
-      ),
+      accountAccess(binding.connectionString, ctx, ports, undefined, {
+        personalDomainSsoMode: config.personalDomainSsoMode,
+      })(work),
     keys: shardAccessTokenKeys(env, config),
     notices,
     publish: feedPublisher(env, config, ctx),
@@ -664,9 +663,6 @@ function accountDeps(
     nowSeconds: () => Math.floor(Date.now() / 1000),
   };
 }
-
-/** Seconds a discovery reader waits before it asks again while the identity store is unbound. */
-const METADATA_UNPROVISIONED_RETRY_SECONDS = 2;
 
 /** RFC 9110 section 9.3.2: a `HEAD` answer is the `GET` answer's status and headers, no body. */
 function answerHead(request: Request, response: Response): Response {
@@ -681,6 +677,8 @@ function isMachinePath(pathname: string): boolean {
     pathname === UTS_TOKEN_PATH ||
     pathname === UTS_REVOKE_PATH ||
     pathname === UTS_INTROSPECT_PATH ||
+    pathname === UTS_REGISTRATION_PATH ||
+    pathname === UTS_CHALLENGE_PATH ||
     pathname === UTS_PAR_PATH ||
     pathname === UTS_USERINFO_PATH ||
     pathname === UTS_DEVICE_AUTHORIZATION_PATH ||
@@ -737,6 +735,7 @@ function oauthCorsPolicy(pathname: string): OAuthCorsPolicy | null {
     case UTS_INTROSPECT_PATH:
     case UTS_PAR_PATH:
     case UTS_DEVICE_AUTHORIZATION_PATH:
+    case UTS_CHALLENGE_PATH:
       return OAUTH_MACHINE_CORS;
     case UTS_USERINFO_PATH:
       return OIDC_USERINFO_CORS;
@@ -761,7 +760,10 @@ function oauthCorsPreflight(policy: OAuthCorsPolicy): Response {
 function withOAuthCorsHeaders(response: Response, policy: OAuthCorsPolicy): Response {
   const headers = new Headers(response.headers);
   headers.set('Access-Control-Allow-Origin', '*');
-  headers.set('Access-Control-Expose-Headers', 'Retry-After, WWW-Authenticate, DPoP-Nonce');
+  headers.set(
+    'Access-Control-Expose-Headers',
+    `Retry-After, WWW-Authenticate, DPoP-Nonce, ${UTS_CLIENT_ATTESTATION_CHALLENGE_HEADER}`
+  );
   if (response.status === 405 && headers.has('Allow')) {
     headers.set('Allow', policy.methods);
   }
@@ -801,7 +803,9 @@ export async function handleRequest(
     }
     return oauthCorsPreflight(cors);
   }
-  const response = await handleMintRequest(request, pathname, config, env, ctx, options);
+  const response = await runWithTraceContext(parseTraceContext(request.headers), () =>
+    handleMintRequest(request, pathname, config, env, ctx, options)
+  );
   return cors === null ? response : withOAuthCorsHeaders(response, cors);
 }
 
@@ -850,11 +854,30 @@ async function handleMintRequest(
             hash,
             store,
             cap,
-            target.audience === 'cloud-agent-next'
+            target.audience === SANDBOX_V1_PAT_TARGET.audience
               ? sandboxPatLookupLimiter
               : gatewayPatLookupLimiter,
             undefined,
-            targetKey
+            targetKey,
+            memoizedAuthorityPorts(env, ctx, config, options).sso,
+            {
+              personalDomainSsoMode: config.personalDomainSsoMode,
+              waitUntil: ctx,
+              primaryEmailLookup:
+                env.IDENTITY_STORE_REPLICA !== undefined
+                  ? accountPrimaryEmailLookup(
+                      env.IDENTITY_STORE_REPLICA.connectionString,
+                      ctx,
+                      'uts_read.accounts'
+                    )
+                  : env.IDENTITY_STORE !== undefined
+                    ? accountPrimaryEmailLookup(
+                        env.IDENTITY_STORE.connectionString,
+                        ctx,
+                        'uts.accounts'
+                      )
+                    : undefined,
+            }
           )
       ),
       touch: patLastUsedTouch(env, ctx),
@@ -944,7 +967,7 @@ async function handleMintRequest(
       );
     }
   }
-  if (pathname === SSF_EVENTS_PATH || pathname === SSF_CONFIGURATION_PATH) {
+  if (pathname === SSF_EVENTS_PATH || pathname === SSF_RECEIVER_METADATA_PATH) {
     // The SSF receiver (src/ssf/) is served only once `SSF_TRANSMITTERS` names a transmitter.
     const transmitters = ssfTransmitters(env.SSF_TRANSMITTERS);
     if (transmitters.length > 0) {
@@ -954,7 +977,7 @@ async function handleMintRequest(
       if (request.method !== 'GET' && request.method !== 'HEAD') {
         return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET, HEAD' });
       }
-      const metadata = ssfConfiguration(config.endpoints.issuer);
+      const metadata = ssfReceiverMetadata(config.endpoints.issuer);
       return answerHead(
         request,
         jsonResponse(metadata, 200, { 'Cache-Control': 'public, max-age=300' })
@@ -963,8 +986,8 @@ async function handleMintRequest(
   }
 
   const secrets = requestSecrets(env, config, ctx);
-  // The MCP organization pending-interactions scopes stay unserved until `services/sts/policy/web.yaml`
-  // grants Web both the STS liveness lookup and the forward token, and both receivers are deployed.
+  // The MCP organization pending-interactions scopes stay unserved until the STS policy and both
+  // receivers are deployed and `UTS_MCP_ORG_PENDING_INTERACTIONS_MODE=on` is enabled.
   // The mobile scope is part of every mobile sign-in grant, so its issuance is unconditional: only
   // the organization-bound grant's liveness route below stays gated.
   const mobileOrgPendingEnabled = config.mobileOrgPendingInteractions === true;
@@ -1092,16 +1115,18 @@ async function handleMintRequest(
     // Without the identity store no flow answers, and RFC 8414 section 3.2 forbids the empty
     // `response_types_supported` the document would otherwise carry.
     if (service.kind !== 'ready') {
-      return answerHead(request, temporarilyUnavailable(METADATA_UNPROVISIONED_RETRY_SECONDS));
+      return answerHead(request, temporarilyUnavailable(RETRY_AFTER_SECONDS));
     }
     const webClientReady = (await service.deps.web.keys()).status === 'ready';
     const secret = await service.deps.secretDeps();
     const device = secret.device.status;
+    const nonceState = service.deps.dpopNonce === undefined ? null : await service.deps.dpopNonce();
     const served = {
       webClientReady,
       deviceServed: device === 'served',
-      // `/par` answers only where pushed requests can be sealed (src/oauth/routes.ts).
-      parServed: secret.signIn.methods.emailHashKey !== undefined,
+      // `/par` stores short opaque pushed requests in the identity store (src/oauth/routes.ts).
+      parServed: true,
+      challengeServed: nonceState?.status === 'on',
     };
     // Without a usable STS bundle the device grant's state is unknown: the answer leaves it out and
     // is not cached, so the next read lists it again once the bundle is back. The OIDC Discovery
@@ -1143,10 +1168,6 @@ async function handleMintRequest(
       if (response !== null) return response;
     }
   }
-  const canary = {
-    environment: config.environment,
-    appUserId: config.accountImportCanaryId ?? null,
-  };
   if (isInternalSubjectPath(pathname)) {
     const importContinuity = importContinuityFor(env, config, secrets);
     const internal = await handleInternalRequest(request, pathname, {
@@ -1161,13 +1182,11 @@ async function handleMintRequest(
           : undefined,
       bulk:
         pathname === UTS_ACCOUNT_IMPORT_PATH ||
-        pathname === BULK_READINESS_PATH ||
-        pathname === BULK_HEARTBEAT_PATH
+        pathname === UTS_AUTHORITY_READINESS_CHECK_PATH ||
+        pathname === UTS_AUTHORITY_READINESS_HEARTBEAT_PATH
           ? bulkReadinessDeps(env, config, ctx, importContinuity, mintOf().ssoAuthority)
           : null,
-      importSsoPolicyEnabled: config.accountImportSsoPolicy === true,
       serviceTokens: mintOf().serviceTokens,
-      canary,
       subjects: subjectDeps(env, ctx, config, mintOf().ssoAuthority),
       importSubjects:
         pathname === UTS_ACCOUNT_IMPORT_PATH
@@ -1181,7 +1200,6 @@ async function handleMintRequest(
     const replica = env.IDENTITY_STORE_REPLICA;
     const accountCheck = await handleAccountCheckRequest(request, pathname, {
       serviceTokens: mintOf().serviceTokens,
-      canary,
       check: replica === undefined ? null : replicaAccountCheck(replica.connectionString, ctx),
       emailExists:
         env.IDENTITY_STORE === undefined
@@ -1295,7 +1313,7 @@ async function handleMintRequest(
     return await handleWorkflowGrantMigrateGitForgeRevokeRequest(request, {
       config,
       callers: mintOf().serviceTokens,
-      grants: workflowMigrationGrants(env, ctx, mintOf(), lightPorts()),
+      grants: workflowMigrationGrants(env, ctx, config, mintOf(), lightPorts()),
       publish: feedPublisher(env, config, ctx),
     });
   }
@@ -1316,7 +1334,9 @@ async function handleMintRequest(
     return await handleWorkSourceDerive(request, {
       config,
       callers: mintOf().serviceTokens,
-      store: workSources(connectionString, ctx, lightPorts()),
+      store: workSources(connectionString, ctx, lightPorts(), {
+        personalDomainSsoMode: config.personalDomainSsoMode,
+      }),
       validateLink: workGrantLinkValidator(env.STS, config, ctx, () =>
         brokerProofFromEnv(env, 'uts', config.environment)
       ),
@@ -1329,7 +1349,7 @@ async function handleMintRequest(
       callers: mintOf().serviceTokens,
       staff: setup.staff,
       removeKid: async kid => {
-        const signer = signerOfTokenKid(kid);
+        const signer = signerOfSignerKid(kid);
         if (signer === null) return { status: 'unknown_kid' };
         // A signer object that never answers must not hold the emergency route open: after
         // 5 seconds the race rejects, `handleRevokeKid` logs it and answers its retryable 503,
@@ -1356,6 +1376,7 @@ async function handleMintRequest(
           clearTimeout(timer);
         }
       },
+      evictOidcKid: kid => evictOidcKidFromShards(env, config, ctx, kid),
       record: (kid, removal, staff) =>
         withIdentityStore(
           setup.operatorConnectionString,
@@ -1407,7 +1428,9 @@ async function handleMintRequest(
     return await handleWorkSourceRevoke(request, {
       config,
       callers: mintOf().serviceTokens,
-      store: workSources(connectionString, ctx, lightPorts()),
+      store: workSources(connectionString, ctx, lightPorts(), {
+        personalDomainSsoMode: config.personalDomainSsoMode,
+      }),
       publish: feedPublisher(env, config, ctx),
       validateWebRevocation: workGrantLinkValidator(env.STS, config, ctx, () =>
         brokerProofFromEnv(env, 'uts', config.environment)

@@ -13,19 +13,33 @@ import {
   organizationAdminMutationProcedure,
   organizationMemberProcedure,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import { listAvailableModelsProcedure } from '@kilocode/web-shared/routers/organizations/organization-available-models-procedure';
+import {
+  listAvailableModelsProcedure,
+  loadAvailableModelsForOrganization,
+} from '@kilocode/web-shared/routers/organizations/organization-available-models-procedure';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
-import type { AuditDataCollectionTag } from '@kilocode/app-shared/organizations';
+import {
+  type AuditDataCollectionTag,
+  minimumBalanceAlertEmailsSchema,
+} from '@kilocode/app-shared/organizations';
 import {
   modelAllowListChanges,
   modelSelectionFromSettings,
 } from '@kilocode/app-shared/organizations/model-access';
-import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
+import {
+  KILO_ORGANIZATION_ID,
+  MODE_SLUG_MAX_LENGTH,
+  MODE_SLUG_PATTERN,
+  resolveOrganizationLocalSessionSyncPolicy,
+} from '@kilocode/app-shared/organizations';
 import { createAllowPredicateFromRestrictions } from '@kilocode/web-shared/lib/model-allow.server';
 import { getAvailableModelsForOrganization } from '@kilocode/web-shared/lib/organizations/organization-models';
-import { readModelAllowList } from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
+import {
+  hasEnforcedModelRestrictions,
+  readModelAllowList,
+} from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
 import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { getEffectiveModelRestrictions } from '@/lib/organizations/model-restrictions';
 import {
@@ -39,8 +53,11 @@ import {
   readModelCatalogForEdit,
 } from '@/lib/organizations/model-allow-list';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import { getModelsByProviderSnapshot } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server';
+import { computeProvidersAndModelsSummary } from '@/lib/organizations/providers-and-models-summary';
 import { normalizeInferenceProviderIds } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import {
   MAX_ORGANIZATION_BROWSER_ALLOWED_ORIGINS,
   OrganizationBrowserAllowedOriginSchema,
@@ -66,9 +83,14 @@ import {
   MAX_ORGANIZATION_AUTO_ROUTES,
   assertOrganizationAutoEligible,
   assertOrganizationAutoWriteEnabled,
+  getOrganizationAutoTargetProviderLookup,
   isOrganizationAutoTargetModel,
+  preloadOrganizationAutoTargetValidationContext,
   validateOrganizationAutoTarget,
+  type OrganizationAutoTargetValidationContext,
 } from '@kilocode/web-shared/lib/organizations/organization-auto-model';
+import { enforceProcedureRateLimit } from '../procedure-rate-limit';
+import { assertBalanceAlertRecipientsAllowed } from './balance-alert-recipients';
 
 /**
  * Allowlist of organization IDs that are allowed to modify experimental settings
@@ -193,10 +215,10 @@ function createDataCollectionMessage(
   if (dataCollection === 'deny') {
     return 'Data collection: denied';
   }
-  return 'Data collection: follow extension setting';
+  return 'Data collection: Kilo default';
 }
 
-/** The stored `allow`/`deny`/unset becomes the audit reader's own tag. */
+/** The stored `allow`/`deny`/unset becomes the audit reader's own tag; `followSetting` is unset. */
 function dataCollectionAuditMode(
   dataCollection: OrganizationSettings['data_collection']
 ): AuditDataCollectionTag {
@@ -218,10 +240,24 @@ function assertOrganizationAutoRouteCount(routes: Record<string, string>): void 
   }
 }
 
+function organizationAutoTargetIds(settings: OrganizationSettings | undefined): string[] {
+  const auto = settings?.org_auto_model;
+  if (!auto) return [];
+  return [...Object.values(auto.routes), auto.fallback_model];
+}
+
+// Preserves the serial loop's first-invalid-target contract: callers unwrap settled results
+// in input order so an earlier validation error or rejection wins over later ones.
+function settledValidation<T>(result: PromiseSettledResult<T>): T {
+  if (result.status === 'rejected') throw result.reason;
+  return result.value;
+}
+
 async function assertActiveOrganizationAutoTargetsAllowed(
   organization: Pick<NonNullable<Awaited<ReturnType<typeof getOrganizationById>>>, 'id' | 'plan'>,
   settings: OrganizationSettings,
-  tx: DrizzleTransaction
+  tx: DrizzleTransaction,
+  context?: OrganizationAutoTargetValidationContext
 ): Promise<void> {
   if (settings.default_model !== ORG_AUTO_MODEL.id || !settings.org_auto_model) {
     return;
@@ -233,24 +269,31 @@ async function assertActiveOrganizationAutoTargetsAllowed(
     plan: organization.plan,
     settings,
   };
-
-  for (const [slug, targetModelId] of Object.entries(settings.org_auto_model.routes)) {
-    const validation = await validateOrganizationAutoTarget(validationOrganization, targetModelId, {
+  const routeEntries = Object.entries(settings.org_auto_model.routes);
+  const validations = await Promise.allSettled([
+    ...routeEntries.map(([, targetModelId]) =>
+      validateOrganizationAutoTarget(validationOrganization, targetModelId, {
+        read: { tx },
+        context,
+      })
+    ),
+    validateOrganizationAutoTarget(validationOrganization, settings.org_auto_model.fallback_model, {
       read: { tx },
-    });
+      context,
+    }),
+  ]);
+
+  routeEntries.forEach(([slug], index) => {
+    const validation = settledValidation(validations[index]);
     if (validation.kind === 'error') {
       throw new TRPCError({
         code: 'BAD_REQUEST',
         message: `Cannot update model policy because active Organization Auto route "${slug}" is invalid: ${validation.message}`,
       });
     }
-  }
+  });
 
-  const fallbackValidation = await validateOrganizationAutoTarget(
-    validationOrganization,
-    settings.org_auto_model.fallback_model,
-    { read: { tx } }
-  );
+  const fallbackValidation = settledValidation(validations[validations.length - 1]);
   if (fallbackValidation.kind === 'error') {
     throw new TRPCError({
       code: 'BAD_REQUEST',
@@ -286,9 +329,22 @@ function missingModelCatalogError() {
   });
 }
 
+type AutoTargetValidationOptions = {
+  context?: OrganizationAutoTargetValidationContext;
+};
+
+type PreloadedAvailableModels = {
+  plan: Organization['plan'];
+  settings: OrganizationSettings;
+  result:
+    | { ok: true; models: Awaited<ReturnType<typeof getAvailableModelsForOrganization>> }
+    | { ok: false };
+};
+
 async function validateOrganizationDefaultModel(
   organization: NonNullable<Awaited<ReturnType<typeof getOrganizationById>>>,
-  defaultModel: string
+  defaultModel: string,
+  validation: AutoTargetValidationOptions = {}
 ): Promise<string> {
   const requestedDefaultModel = defaultModel.trim().toLowerCase();
   const normalizedDefaultModel = normalizeModelId(requestedDefaultModel);
@@ -306,8 +362,12 @@ async function validateOrganizationDefaultModel(
     });
   }
 
+  const providerLookup = validation.context
+    ? getOrganizationAutoTargetProviderLookup(organization.id, validation.context)
+    : undefined;
   const isAllowed = createAllowPredicateFromRestrictions(
-    getEffectiveModelRestrictions(organization)
+    getEffectiveModelRestrictions(organization),
+    providerLookup
   );
   if (!(await isAllowed(requestedDefaultModel))) {
     throw new TRPCError({
@@ -321,7 +381,9 @@ async function validateOrganizationDefaultModel(
 
 async function validateOrganizationDefaultReplacement(
   organization: NonNullable<Awaited<ReturnType<typeof getOrganizationById>>>,
-  replacementModel: string
+  replacementModel: string,
+  validation: AutoTargetValidationOptions = {},
+  preloadedAvailableModels?: PreloadedAvailableModels
 ): Promise<string> {
   const normalizedReplacementModel = normalizeModelId(replacementModel.trim().toLowerCase());
   if (normalizedReplacementModel === ORG_AUTO_MODEL.id) {
@@ -333,16 +395,28 @@ async function validateOrganizationDefaultReplacement(
 
   const validatedReplacementModel = await validateOrganizationDefaultModel(
     organization,
-    replacementModel
+    replacementModel,
+    validation
   );
   let availableModels: Awaited<ReturnType<typeof getAvailableModelsForOrganization>>;
   try {
-    availableModels = await getAvailableModelsForOrganization(
-      organization.id,
-      { type: 'defaultAccess' },
-      'member',
-      { countryCode: null }
-    );
+    const canUsePreloaded =
+      preloadedAvailableModels &&
+      preloadedAvailableModels.plan === organization.plan &&
+      JSON.stringify(preloadedAvailableModels.settings) === JSON.stringify(organization.settings);
+    if (preloadedAvailableModels && canUsePreloaded) {
+      if (!preloadedAvailableModels.result.ok) {
+        throw new Error('Preloaded available models failed');
+      }
+      availableModels = preloadedAvailableModels.result.models;
+    } else {
+      availableModels = await getAvailableModelsForOrganization(
+        organization.id,
+        { type: 'defaultAccess' },
+        'member',
+        { countryCode: null }
+      );
+    }
   } catch {
     throw new TRPCError({
       code: 'BAD_REQUEST',
@@ -371,8 +445,11 @@ const SetOrganizationAutoRouteInputSchema = OrganizationIdInputSchema.extend({
   mode_slug: z
     .string()
     .min(1)
-    .max(50)
-    .regex(/^[a-z0-9-]+$/, 'Mode slug must contain only lowercase letters, numbers, and hyphens'),
+    .max(MODE_SLUG_MAX_LENGTH)
+    .regex(
+      MODE_SLUG_PATTERN,
+      'Mode slug must contain only lowercase letters, numbers, and hyphens'
+    ),
   model_id: z.string().min(1).max(200),
 });
 
@@ -380,8 +457,11 @@ const ClearOrganizationAutoRouteInputSchema = OrganizationIdInputSchema.extend({
   mode_slug: z
     .string()
     .min(1)
-    .max(50)
-    .regex(/^[a-z0-9-]+$/, 'Mode slug must contain only lowercase letters, numbers, and hyphens'),
+    .max(MODE_SLUG_MAX_LENGTH)
+    .regex(
+      MODE_SLUG_PATTERN,
+      'Mode slug must contain only lowercase letters, numbers, and hyphens'
+    ),
 });
 
 const ConfigureOrganizationDefaultBehaviorInputSchema = OrganizationIdInputSchema.extend({
@@ -401,7 +481,7 @@ const UpdateProjectsUIEnabledInputSchema = OrganizationIdInputSchema.extend({
 const UpdateMinimumBalanceAlertInputSchema = OrganizationIdInputSchema.extend({
   enabled: z.boolean(),
   minimum_balance: z.number().positive().optional(),
-  minimum_balance_alert_email: z.array(z.string().email()).optional(),
+  minimum_balance_alert_email: minimumBalanceAlertEmailsSchema.optional(),
 }).refine(
   data => {
     if (data.enabled) {
@@ -488,11 +568,23 @@ const ModelGatewayAvailabilityResponseSchema = z.object({
   gateways: z.array(z.enum(['vercel', 'openrouter', 'direct'])),
 });
 
+const ProvidersAndModelsSummaryResponseSchema = z.object({
+  modelCount: z.number(),
+  providersUnavailable: z.boolean(),
+  providers: z.array(
+    z.object({
+      slug: z.string(),
+      displayName: z.string(),
+      modelCount: z.number(),
+    })
+  ),
+});
+
 function requireAdvancedPolicies(organization: Organization | null) {
   if (!organization || organization.deleted_at) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
   }
-  if (organization.plan !== 'enterprise') {
+  if (!hasEnforcedModelRestrictions(organization)) {
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'Advanced policies are not available for this organization.',
@@ -519,8 +611,38 @@ function createGatewaySettingsDiffMessage(
     : 'Updated advanced policies: no changes';
 }
 
+async function withOrganizationSettingsWrite<T>(
+  organizationId: string,
+  run: (tx: DrizzleTransaction) => Promise<T>
+): Promise<T> {
+  const result = await db.transaction(run);
+  invalidateOrganizationEntitlementCache(organizationId);
+  return result;
+}
+
 export const organizationsSettingsRouter = createTRPCRouter({
   listAvailableModels: listAvailableModelsProcedure,
+
+  getProvidersAndModelsSummary: organizationMemberProcedure
+    .input(OrganizationIdInputSchema)
+    .output(ProvidersAndModelsSummaryResponseSchema)
+    .query(async ({ input, ctx }) => {
+      const [availableModels, snapshot] = await Promise.all([
+        loadAvailableModelsForOrganization({
+          userId: ctx.user.id,
+          organizationId: input.organizationId,
+          audience: 'member',
+          scopeProvidersToMember: true,
+          headersList: ctx.headersList,
+          fromDb: ctx.fromDb,
+        }),
+        getModelsByProviderSnapshot(),
+      ]);
+      return computeProvidersAndModelsSummary({
+        snapshot,
+        availableModels: availableModels.data,
+      });
+    }),
 
   /** The BYOK-only provider rules that apply to the organization, by whether it is a non-trial enterprise. */
   getKiloByokOnlyProviderRules: organizationMemberProcedure
@@ -543,7 +665,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
       }
       const settings = toClientOrganizationSettings(organization.plan, organization.settings);
       return {
-        available: organization.plan === 'enterprise',
+        available: hasEnforcedModelRestrictions(organization),
         disable_openrouter: settings.disable_openrouter ?? false,
         data_region: settings.data_region ?? null,
         disable_new_models: settings.disable_new_models ?? false,
@@ -564,7 +686,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
     .output(SettingsResponseSchema)
     .mutation(async ({ input, ctx }) => {
       const { organizationId, disable_openrouter, data_region } = input;
-      const updatedSettings = await db.transaction(async tx => {
+      const updatedSettings = await withOrganizationSettingsWrite(organizationId, async tx => {
         let previousSettings: OrganizationSettings = {};
         const settings = await mutateOrganizationSettings(
           organizationId,
@@ -618,7 +740,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
     .output(SettingsResponseSchema)
     .mutation(async ({ input, ctx }) => {
       const { organizationId, disable_new_models } = input;
-      const updatedSettings = await db.transaction(async tx => {
+      const updatedSettings = await withOrganizationSettingsWrite(organizationId, async tx => {
         const catalog = await readModelCatalogForEdit(tx);
         await bumpOrganizationGroupPolicyRevision(tx, organizationId, ctx.user.id);
         let previousSettings: OrganizationSettings = {};
@@ -696,21 +818,35 @@ export const organizationsSettingsRouter = createTRPCRouter({
       if (!existingOrg) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
       }
-      if (existingOrg.plan !== 'enterprise') {
+      if (!hasEnforcedModelRestrictions(existingOrg)) {
         throw new TRPCError({
           code: 'FORBIDDEN',
           message: 'Model access configuration is not available for this organization.',
         });
       }
 
+      const hasActiveAutoDefault =
+        existingOrg.settings.default_model === ORG_AUTO_MODEL.id &&
+        !!existingOrg.settings.org_auto_model;
+      const validationContext = await preloadOrganizationAutoTargetValidationContext({
+        organizationId,
+        read: { fromDb: db },
+        targetModelIds: hasActiveAutoDefault
+          ? organizationAutoTargetIds(existingOrg.settings)
+          : existingOrg.settings.default_model
+            ? [existingOrg.settings.default_model]
+            : [],
+        includeAutoTargetLookups: hasActiveAutoDefault,
+      });
+
       let previousSettings: OrganizationSettings | undefined;
-      const updatedSettings = await db.transaction(async tx => {
+      const updatedSettings = await withOrganizationSettingsWrite(organizationId, async tx => {
         const catalog = modelRequest ? await readModelCatalogForEdit(tx) : null;
         await bumpOrganizationGroupPolicyRevision(tx, organizationId, ctx.user.id);
         const settings = await mutateOrganizationSettings(
           organizationId,
           async organization => {
-            if (organization.plan !== 'enterprise') {
+            if (!hasEnforcedModelRestrictions(organization)) {
               throw new TRPCError({
                 code: 'FORBIDDEN',
                 message: 'Model access configuration is not available for this organization.',
@@ -750,13 +886,19 @@ export const organizationsSettingsRouter = createTRPCRouter({
               currentSettings.default_model !== ORG_AUTO_MODEL.id
             ) {
               const isAllowed = createAllowPredicateFromRestrictions(
-                getEffectiveModelRestrictions({ ...organization, settings: settingsUpdate })
+                getEffectiveModelRestrictions({ ...organization, settings: settingsUpdate }),
+                getOrganizationAutoTargetProviderLookup(organization.id, validationContext)
               );
               if (!(await isAllowed(currentSettings.default_model))) {
                 settingsUpdate.default_model = undefined;
               }
             }
-            await assertActiveOrganizationAutoTargetsAllowed(organization, settingsUpdate, tx);
+            await assertActiveOrganizationAutoTargetsAllowed(
+              organization,
+              settingsUpdate,
+              tx,
+              validationContext
+            );
             return settingsUpdate;
           },
           tx
@@ -790,7 +932,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
       if (!existingOrg) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
       }
-      if (existingOrg.plan !== 'enterprise') {
+      if (!hasEnforcedModelRestrictions(existingOrg)) {
         throw new TRPCError({
           code: 'FORBIDDEN',
           message: 'Model access configuration is not available for this organization.',
@@ -803,13 +945,22 @@ export const organizationsSettingsRouter = createTRPCRouter({
         });
       }
 
+      const validationContext = default_model
+        ? await preloadOrganizationAutoTargetValidationContext({
+            organizationId,
+            read: { fromDb: db },
+            targetModelIds: [default_model],
+            includeAutoTargetLookups: false,
+          })
+        : undefined;
+
       let validatedDefaultModel: string | undefined;
       let previousSettings: OrganizationSettings | undefined;
-      const updatedSettings = await db.transaction(async tx => {
+      const updatedSettings = await withOrganizationSettingsWrite(organizationId, async tx => {
         const settings = await mutateOrganizationSettings(
           organizationId,
           async organization => {
-            if (organization.plan !== 'enterprise') {
+            if (!hasEnforcedModelRestrictions(organization)) {
               throw new TRPCError({
                 code: 'FORBIDDEN',
                 message: 'Model access configuration is not available for this organization.',
@@ -824,7 +975,8 @@ export const organizationsSettingsRouter = createTRPCRouter({
             if (default_model) {
               validatedDefaultModel = await validateOrganizationDefaultModel(
                 organization,
-                default_model
+                default_model,
+                { context: validationContext }
               );
             } else {
               validatedDefaultModel = undefined;
@@ -868,16 +1020,22 @@ export const organizationsSettingsRouter = createTRPCRouter({
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
       }
       assertOrganizationAutoEligible(existingOrg);
+      const validationContext = await preloadOrganizationAutoTargetValidationContext({
+        organizationId,
+        read: { fromDb: db },
+        targetModelIds: [model_id],
+      });
 
       let validatedModelId: string | undefined;
       let previousRoute: string | undefined;
-      const updatedSettings = await db.transaction(async tx => {
+      const updatedSettings = await withOrganizationSettingsWrite(organizationId, async tx => {
         const settings = await mutateOrganizationSettings(
           organizationId,
           async organization => {
             assertOrganizationAutoEligible(organization);
             const validation = await validateOrganizationAutoTarget(organization, model_id, {
               read: { tx },
+              context: validationContext,
             });
             if (validation.kind === 'error') {
               throw new TRPCError({ code: 'BAD_REQUEST', message: validation.message });
@@ -944,7 +1102,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
       assertOrganizationAutoEligible(existingOrg);
 
       let removedRoute: string | undefined;
-      const updatedSettings = await db.transaction(async tx => {
+      const updatedSettings = await withOrganizationSettingsWrite(organizationId, async tx => {
         const settings = await mutateOrganizationSettings(
           organizationId,
           organization => {
@@ -1000,9 +1158,54 @@ export const organizationsSettingsRouter = createTRPCRouter({
       }
       assertOrganizationAutoEligible(existingOrg);
 
+      const needsReplacementModels =
+        behavior === 'specific' &&
+        !!specific_model &&
+        existingOrg.settings.default_model === ORG_AUTO_MODEL.id;
+      let validationContext: OrganizationAutoTargetValidationContext | undefined;
+      let preloadedReplacementModels: PreloadedAvailableModels | undefined;
+      if (behavior === 'auto') {
+        validationContext = await preloadOrganizationAutoTargetValidationContext({
+          organizationId,
+          read: { fromDb: db },
+          targetModelIds: [
+            ...organizationAutoTargetIds(existingOrg.settings),
+            ...(fallback_model ? [fallback_model] : []),
+          ],
+        });
+      } else if (behavior === 'specific' && specific_model) {
+        const [context, replacementResult] = await Promise.all([
+          preloadOrganizationAutoTargetValidationContext({
+            organizationId,
+            read: { fromDb: db },
+            targetModelIds: [specific_model],
+            includeAutoTargetLookups: false,
+          }),
+          needsReplacementModels
+            ? getAvailableModelsForOrganization(
+                existingOrg.id,
+                { type: 'defaultAccess' },
+                'member',
+                { countryCode: null }
+              ).then(
+                models => ({ ok: true as const, models }),
+                () => ({ ok: false as const })
+              )
+            : Promise.resolve(undefined),
+        ]);
+        validationContext = context;
+        if (replacementResult) {
+          preloadedReplacementModels = {
+            plan: existingOrg.plan,
+            settings: existingOrg.settings,
+            result: replacementResult,
+          };
+        }
+      }
+
       let previousDefaultModel: string | undefined;
       let didChange = false;
-      const updatedSettings = await db.transaction(async tx => {
+      const updatedSettings = await withOrganizationSettingsWrite(organizationId, async tx => {
         const settings = await mutateOrganizationSettings(
           organizationId,
           async organization => {
@@ -1030,10 +1233,20 @@ export const organizationsSettingsRouter = createTRPCRouter({
                   message: 'Specific model is required.',
                 });
               }
+              const validationOptions = { context: validationContext };
               const modelId =
                 organization.settings.default_model === ORG_AUTO_MODEL.id
-                  ? await validateOrganizationDefaultReplacement(organization, specific_model)
-                  : await validateOrganizationDefaultModel(organization, specific_model);
+                  ? await validateOrganizationDefaultReplacement(
+                      organization,
+                      specific_model,
+                      validationOptions,
+                      preloadedReplacementModels
+                    )
+                  : await validateOrganizationDefaultModel(
+                      organization,
+                      specific_model,
+                      validationOptions
+                    );
               return returnChangedSettings({ ...organization.settings, default_model: modelId });
             }
 
@@ -1042,31 +1255,37 @@ export const organizationsSettingsRouter = createTRPCRouter({
             const isEnablingOrganizationAuto =
               organization.settings.default_model !== ORG_AUTO_MODEL.id;
             const routes = { ...orgAutoModel.routes };
-
+            const routeEntries = isEnablingOrganizationAuto ? Object.entries(routes) : [];
             if (isEnablingOrganizationAuto) {
               assertOrganizationAutoRouteCount(routes);
-              for (const [slug, targetModelId] of Object.entries(routes)) {
-                const routeValidation = await validateOrganizationAutoTarget(
-                  organization,
-                  targetModelId,
-                  { read: { tx } }
-                );
-                if (routeValidation.kind === 'error') {
-                  throw new TRPCError({
-                    code: 'BAD_REQUEST',
-                    message: `Cannot enable Organization Auto because route "${slug}" is invalid: ${routeValidation.message}`,
-                  });
-                }
-                routes[slug] = routeValidation.modelId;
-              }
             }
 
             const requestedFallback = fallback_model ?? orgAutoModel.fallback_model;
-            const validation = await validateOrganizationAutoTarget(
-              organization,
-              requestedFallback,
-              { read: { tx } }
-            );
+            const validations = await Promise.allSettled([
+              ...routeEntries.map(([, targetModelId]) =>
+                validateOrganizationAutoTarget(organization, targetModelId, {
+                  read: { tx },
+                  context: validationContext,
+                })
+              ),
+              validateOrganizationAutoTarget(organization, requestedFallback, {
+                read: { tx },
+                context: validationContext,
+              }),
+            ]);
+
+            routeEntries.forEach(([slug], index) => {
+              const routeValidation = settledValidation(validations[index]);
+              if (routeValidation.kind === 'error') {
+                throw new TRPCError({
+                  code: 'BAD_REQUEST',
+                  message: `Cannot enable Organization Auto because route "${slug}" is invalid: ${routeValidation.message}`,
+                });
+              }
+              routes[slug] = routeValidation.modelId;
+            });
+
+            const validation = settledValidation(validations[validations.length - 1]);
             if (validation.kind === 'error') {
               throw new TRPCError({ code: 'BAD_REQUEST', message: validation.message });
             }
@@ -1110,7 +1329,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
       return { settings: updatedSettings };
     }),
 
-  updateDataCollection: organizationBillingMutationProcedure
+  updateDataCollection: organizationAdminMutationProcedure
     .input(UpdateDataCollectionInputSchema)
     .output(SettingsResponseSchema)
     .mutation(async ({ input, ctx }) => {
@@ -1124,7 +1343,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
         });
       }
 
-      const updatedSettings = await db.transaction(async tx => {
+      const updatedSettings = await withOrganizationSettingsWrite(organizationId, async tx => {
         let previousDataCollection: OrganizationSettings['data_collection'];
         const settings = await mutateOrganizationSettings(
           organizationId,
@@ -1134,7 +1353,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
           },
           tx
         );
-        // An unset value and an explicit null both follow the extension setting.
+        // An unset value and an explicit null both mean the Kilo default.
         if ((dataCollection ?? null) !== previousDataCollection) {
           await createAuditLog({
             action: 'organization.settings.change',
@@ -1158,7 +1377,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
       };
     }),
 
-  updateProjectsUIEnabled: organizationBillingMutationProcedure
+  updateProjectsUIEnabled: organizationAdminMutationProcedure
     .input(UpdateProjectsUIEnabledInputSchema)
     .output(SettingsResponseSchema)
     .mutation(async ({ input, ctx }) => {
@@ -1184,7 +1403,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
         });
       }
 
-      const updatedSettings = await db.transaction(async tx => {
+      const updatedSettings = await withOrganizationSettingsWrite(organizationId, async tx => {
         let previousValue: boolean | undefined;
         const settings = await mutateOrganizationSettings(
           organizationId,
@@ -1231,7 +1450,21 @@ export const organizationsSettingsRouter = createTRPCRouter({
         });
       }
 
-      const updatedSettings = await db.transaction(async tx => {
+      if (enabled && minimum_balance_alert_email) {
+        await enforceProcedureRateLimit({
+          operation: 'organization-balance-alert',
+          subject: organizationId,
+          limit: 20,
+          windowSeconds: 3600,
+        });
+        await assertBalanceAlertRecipientsAllowed(
+          { id: existingOrg.id, parentOrganizationId: existingOrg.parent_organization_id },
+          minimum_balance_alert_email,
+          existingOrg.settings?.minimum_balance_alert_email ?? []
+        );
+      }
+
+      const updatedSettings = await withOrganizationSettingsWrite(organizationId, async tx => {
         let previousSettings: OrganizationSettings = {};
         const settings = await mutateOrganizationSettings(
           organizationId,
@@ -1353,17 +1586,16 @@ export const organizationsSettingsRouter = createTRPCRouter({
       }
 
       const { organizationId, localSessionSync } = input;
-      await db.transaction(async tx => {
+      await withOrganizationSettingsWrite(organizationId, async tx => {
         await mutateOrganizationSettings(
           organizationId,
           async organization => {
             if (organization.deleted_at) {
               throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
             }
-            const current =
-              organization.settings.localSessionSync === undefined
-                ? 'allow'
-                : organization.settings.localSessionSync;
+            const current = resolveOrganizationLocalSessionSyncPolicy(
+              organization.settings.localSessionSync
+            );
             if (current === localSessionSync) {
               return organization.settings;
             }
@@ -1403,7 +1635,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
         browserAllowedOrigins: normalizeBrowserOrigins(browserAllowedOrigins),
       };
 
-      const updatedSettings = await db.transaction(async tx => {
+      const updatedSettings = await withOrganizationSettingsWrite(organizationId, async tx => {
         let previousPolicy = resolveOrganizationBrowserPolicy(existingOrg);
         const settings = await mutateOrganizationSettings(
           organizationId,

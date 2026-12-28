@@ -5,9 +5,14 @@ import { USAGE_INGEST_URL } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import {
   toUsageRecordWireBody,
+  USAGE_INGEST_ENKRYPT_USAGE_PATH,
+  USAGE_INGEST_EXA_USAGE_PATH,
+  USAGE_INGEST_USAGE_PATH,
+  type EnkryptUsageBatchWriteInput,
   type EnkryptUsageWriteInput,
   type ExaUsageRecord,
   type LlmUsageQueueMessage,
+  type UsageIngestPublishPath,
 } from '@kilocode/usage-contracts';
 import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-service-url';
 import { getVercelExecutionRegion } from '@kilocode/worker-utils/vercel-execution-region';
@@ -33,9 +38,8 @@ export const USAGE_ENQUEUE_RETRY_TIMEOUT_MS = 5_000;
  */
 export const USAGE_ENQUEUE_FIRST_ATTEMPT_TIMEOUT_MS = 20_000;
 /**
- * Four full windows plus maximum backoff take under 38.5 s, so a lost first send still gets
- * three full 5 s retries. The budget only shortens or skips an attempt when runtime scheduling
- * delays the loop.
+ * The total budget includes STS reads, backoff and scheduling delays. An attempt
+ * can be shortened or skipped even if its HTTP timeout would fit in isolation.
  */
 export const USAGE_ENQUEUE_RETRY_BUDGET_MS = 40_000;
 const RETRY_BASE_DELAY_MS = 500;
@@ -72,7 +76,10 @@ export const USAGE_ENQUEUE_STS_FIRST_SEND_RESERVE_MS = 1_000;
  * `publisher_not_configured` means nothing was attempted: no publisher URL or secret is set, or
  * its STS destination is invalid. It is an operator error rather than a
  * transport failure.
- *
+ */
+export const PUBLISHER_NOT_CONFIGURED_REASON = 'publisher_not_configured';
+
+/**
  * `not_sent` (production STS only) means STS denied the token or gave none within
  * the first-token window (see `USAGE_ENQUEUE_STS_FIRST_TOKEN_MS`), and no request was launched: the
  * event cannot be queued, so a direct write cannot duplicate it. Once any request was launched, a
@@ -136,7 +143,7 @@ type AttemptDiagnostic = {
   reason: string | null;
   durationMs: number;
   timeoutMs: number;
-  /** Null for single-attempt calls, which have no overall budget. */
+  /** Reported only in retry mode. */
   remainingBudgetMs: number | null;
   startOffsetMs: number;
   priorBackoff: { plannedMs: number; elapsedMs: number } | null;
@@ -220,13 +227,10 @@ export async function enqueueUsage(
   );
 }
 
-const USAGE_INGEST_PATH = '/usage';
-const ENKRYPT_USAGE_INGEST_PATH = '/enkrypt-usage';
-const EXA_USAGE_INGEST_PATH = '/exa-usage';
-type IngestPath =
-  | typeof USAGE_INGEST_PATH
-  | typeof ENKRYPT_USAGE_INGEST_PATH
-  | typeof EXA_USAGE_INGEST_PATH;
+const USAGE_INGEST_PATH = USAGE_INGEST_USAGE_PATH;
+const ENKRYPT_USAGE_INGEST_PATH = USAGE_INGEST_ENKRYPT_USAGE_PATH;
+const EXA_USAGE_INGEST_PATH = USAGE_INGEST_EXA_USAGE_PATH;
+type IngestPath = UsageIngestPublishPath;
 
 /**
  * `USAGE_INGEST_URL` is documented as the Worker's `/usage` endpoint, and each tagged kind's path
@@ -254,6 +258,19 @@ export async function enqueueEnkryptUsage(
     { usageId: usageWrite.id, usage_kind: 'enkrypt_usage' },
     ENKRYPT_USAGE_INGEST_PATH,
     usageWrite,
+    { retryTransientFailures: true }
+  );
+}
+
+/** Publishes a bounded batch of Enkrypt writes in one request to the same ingress path. */
+export async function enqueueEnkryptUsageBatch(
+  usageWrites: EnkryptUsageWriteInput[]
+): Promise<UsageEnqueueOutcome> {
+  const body: EnkryptUsageBatchWriteInput = { records: usageWrites };
+  return publishToUsageIngest(
+    { usageId: usageWrites[0].id, usage_kind: 'enkrypt_usage' },
+    ENKRYPT_USAGE_INGEST_PATH,
+    body,
     { retryTransientFailures: true }
   );
 }
@@ -296,8 +313,7 @@ type UsagePublishTokenReader = typeof usagePublishToken;
 /**
  * Loads the STS token reader, and with it the token client, the Vercel OIDC exchange and the STS
  * contracts, only for an STS publication, within `budgetMs` of the token window: null when it fails
- * or is not loaded in time. No promise outlives the publication; the module itself is cached by the
- * runtime once loaded.
+ * or is not loaded in time. The timeout bounds the wait, not the import itself.
  */
 async function loadUsagePublishToken(budgetMs: number): Promise<UsagePublishTokenReader | null> {
   const loaded = import('@kilocode/web-shared/lib/ai-gateway/usage-publish-token').then(
@@ -343,7 +359,11 @@ async function publisherCredential(path: IngestPath): Promise<PublisherCredentia
 async function publishToUsageIngest(
   identity: PublicationIdentity,
   path: IngestPath,
-  payload: LlmUsageQueueMessage | EnkryptUsageWriteInput | ExaUsageRecord,
+  payload:
+    | LlmUsageQueueMessage
+    | EnkryptUsageWriteInput
+    | EnkryptUsageBatchWriteInput
+    | ExaUsageRecord,
   {
     retryTransientFailures,
     timings,
@@ -355,9 +375,9 @@ async function publishToUsageIngest(
     credential = await publisherCredential(path);
   } catch {
     // No request was launched, so the caller may take its existing local accounting path.
-    return reportUnavailable(identity, 'publisher_not_configured');
+    return reportUnavailable(identity, PUBLISHER_NOT_CONFIGURED_REASON);
   }
-  if (!credential) return reportUnavailable(identity, 'publisher_not_configured');
+  if (!credential) return reportUnavailable(identity, PUBLISHER_NOT_CONFIGURED_REASON);
 
   let body: string;
   try {

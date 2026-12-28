@@ -34,8 +34,12 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import {
+  agent_environment_profiles,
   cli_sessions_v2,
   cloud_agent_worktrees,
+  github_branch_pull_requests,
+  organization_sso_domains,
+  organizations,
   type Organization,
   type User,
 } from '@kilocode/db/schema';
@@ -192,10 +196,114 @@ describe('hosted list and search tenant scope', () => {
     expect(result.cliSessions.map(row => row.session_id).sort()).toEqual(
       [PERSONAL_SESSION, ORG_SESSION].sort()
     );
-    expect(mockCandidates).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ organizationId: undefined })
-    );
+    expect(mockCandidates.mock.calls.map(([, query]) => query.organizationId)).toEqual([
+      null,
+      organization.id,
+    ]);
+  });
+
+  it('leaves out an organization whose SSO policy refuses the credential', async () => {
+    const ssoOrganization = await createTestOrganization('hosted-scope-sso', user.id, 0);
+    await db
+      .update(organizations)
+      .set({ external_org_id: `workos_${crypto.randomUUID()}` })
+      .where(eq(organizations.id, ssoOrganization.id));
+    await db.insert(organization_sso_domains).values({
+      organization_id: ssoOrganization.id,
+      domain: `${crypto.randomUUID()}.hosted-scope.example.com`,
+    });
+    const ssoSession = 'ses_33333333333333333333333333';
+    const ssoRepo = 'https://github.com/o/sso-repo';
+    await db.insert(cli_sessions_v2).values({
+      session_id: ssoSession,
+      kilo_user_id: user.id,
+      organization_id: ssoOrganization.id,
+      title: 'Legacy sso',
+      git_url: ssoRepo,
+      created_on_platform: 'cli',
+    });
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: `worktree_${crypto.randomUUID()}`,
+      kilo_user_id: user.id,
+      organization_id: ssoOrganization.id,
+      git_url: ssoRepo,
+      session_manifest: [
+        {
+          sessionId: 'ses_ffffffffffffffffffffffffff',
+          cloudAgentSessionId: `workspace_${crypto.randomUUID()}`,
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    });
+
+    try {
+      const caller = await createCallerForUser(user.id);
+      const listed = await caller.cliSessionsV2.list({});
+      const searched = await caller.cliSessionsV2.search({ search_string: 'legacy' });
+      const repositories = await caller.cliSessionsV2.recentRepositories({
+        updatedSince: new Date(Date.now() - 86_400_000).toISOString(),
+      });
+
+      expect(listed.cliSessions.map(row => row.session_id).sort()).toEqual([
+        PERSONAL_SESSION,
+        ORG_SESSION,
+      ]);
+      expect(searched.results.map(row => row.session_id)).not.toContain(ssoSession);
+      expect(repositories.repositories.map(row => row.gitUrl)).not.toContain(ssoRepo);
+      expect(mockCandidates.mock.calls.map(([, query]) => query.organizationId)).not.toContain(
+        ssoOrganization.id
+      );
+    } finally {
+      await db
+        .delete(cloud_agent_worktrees)
+        .where(eq(cloud_agent_worktrees.organization_id, ssoOrganization.id));
+      await db
+        .delete(cli_sessions_v2)
+        .where(eq(cli_sessions_v2.organization_id, ssoOrganization.id));
+      await db
+        .delete(organization_sso_domains)
+        .where(eq(organization_sso_domains.organization_id, ssoOrganization.id));
+    }
+  });
+
+  it('stops tenant hosted reads mid-flight when the caller aborts', async () => {
+    const controller = new AbortController();
+    const abort = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+    const selectSpy = jest.spyOn(db, 'select');
+    let selectsAtAbort = 0;
+    mockCandidates.mockImplementationOnce(async () => {
+      selectsAtAbort = selectSpy.mock.calls.length;
+      controller.abort(abort);
+      return { ok: true, candidates: [personalCandidate()] };
+    });
+    try {
+      const caller = await createCallerForUser(user.id, { signal: controller.signal });
+      const rejection = await caller.cliSessionsV2
+        .list({ organizationId: undefined })
+        .catch(error => error);
+      expect(rejection).toMatchObject({ code: 'CLIENT_CLOSED_REQUEST' });
+      expect((rejection as { cause?: unknown }).cause).toBe(abort);
+      expect(mockCandidates).toHaveBeenCalledTimes(1);
+      expect(selectSpy.mock.calls.length).toBe(selectsAtAbort);
+    } finally {
+      selectSpy.mockRestore();
+    }
+  });
+
+  it('refuses unbounded search and filter input', async () => {
+    const caller = await createCallerForUser(user.id);
+    await expect(
+      caller.cliSessionsV2.search({ search_string: 'x'.repeat(257) })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.cliSessionsV2.list({ gitUrl: Array.from({ length: 101 }, () => 'https://a.test/b') })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.cliSessionsV2.search({ search_string: 'x', offset: 1.5 })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(caller.cliSessionsV2.list({ createdOnPlatform: '' })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
   });
 
   it('returns no rows for an empty search needle', async () => {
@@ -206,9 +314,10 @@ describe('hosted list and search tenant scope', () => {
   });
 
   it('prefers the Session Sync title in the detail read', async () => {
+    // The lookup route takes no tenant: it answers from the user's index of every tenant.
     mockLookupSummary.mockImplementation(
-      async (scope: { organizationId: string | null }, identity: { sessionId?: string }) =>
-        identity.sessionId === ORG_SESSION && scope.organizationId === organization.id
+      async (scope: { userId: string }, identity: { sessionId?: string }) =>
+        identity.sessionId === ORG_SESSION && scope.userId === user.id
           ? {
               ok: true,
               value: summary(
@@ -227,6 +336,172 @@ describe('hosted list and search tenant scope', () => {
     await expect(caller.cliSessionsV2.get({ session_id: ORG_SESSION })).resolves.toMatchObject({
       title: 'Session Sync org title',
     });
+  });
+
+  it('serves a hosted session from the runtime-state detail read without a legacy row', async () => {
+    const hostedOnlySession = 'ses_44444444444444444444444444';
+    mockLookupSummary.mockResolvedValue({
+      ok: true,
+      value: summary(
+        hostedOnlySession,
+        'agent_legacy',
+        { type: 'user', id: user.id },
+        'Hosted runtime title'
+      ),
+    });
+    const caller = await createCallerForUser(user.id);
+    await expect(
+      caller.cliSessionsV2.getWithRuntimeState({ session_id: hostedOnlySession })
+    ).resolves.toMatchObject({
+      session_id: hostedOnlySession,
+      title: 'Hosted runtime title',
+      cloud_agent_session_id: 'agent_legacy',
+      runtimeState: null,
+      associatedPr: null,
+    });
+  });
+
+  it('keeps the dual-written profile and verified PR association for a hosted session', async () => {
+    const profileId = crypto.randomUUID();
+    const hostedCloudAgentSessionId = 'agent_hosted_dual';
+    const gitUrl = 'https://github.com/example/dual-hosted';
+    const gitBranch = 'feature/dual-hosted';
+    const prUrl = 'https://github.com/example/dual-hosted/pull/77';
+    await db.insert(agent_environment_profiles).values({
+      id: profileId,
+      name: 'Hosted profile',
+      owned_by_user_id: user.id,
+    });
+    await db
+      .update(cli_sessions_v2)
+      .set({
+        profile_id: profileId,
+        git_url: gitUrl,
+        git_branch: gitBranch,
+        platform: 'github',
+        pr_url: prUrl,
+        pr_number: 77,
+        pr_head_ref: gitBranch,
+        pr_head_sha: 'deadbeefcafe',
+        pr_link_verified_at: '2026-01-01T00:00:00.000Z',
+      })
+      .where(eq(cli_sessions_v2.session_id, PERSONAL_SESSION));
+    await db.insert(github_branch_pull_requests).values({
+      git_url: gitUrl,
+      git_branch: gitBranch,
+      owned_by_user_id: user.id,
+      pr_url: prUrl,
+      pr_number: 77,
+      pr_state: 'open',
+      pr_title: 'Dual-written hosted PR',
+      pr_head_sha: 'deadbeefcafe',
+    });
+    mockLookupSummary.mockResolvedValue({
+      ok: true,
+      value: summary(
+        PERSONAL_SESSION,
+        hostedCloudAgentSessionId,
+        { type: 'user', id: user.id },
+        'Hosted dual title'
+      ),
+    });
+
+    try {
+      const caller = await createCallerForUser(user.id);
+      const result = await caller.cliSessionsV2.getWithRuntimeState({
+        session_id: PERSONAL_SESSION,
+      });
+
+      expect(result).toMatchObject({
+        session_id: PERSONAL_SESSION,
+        title: 'Hosted dual title',
+        cloud_agent_session_id: hostedCloudAgentSessionId,
+        profile_id: profileId,
+        associatedPr: {
+          url: prUrl,
+          number: 77,
+          state: 'open',
+          title: 'Dual-written hosted PR',
+        },
+      });
+    } finally {
+      await db
+        .delete(github_branch_pull_requests)
+        .where(eq(github_branch_pull_requests.git_url, gitUrl));
+      await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, PERSONAL_SESSION));
+      await db
+        .delete(agent_environment_profiles)
+        .where(eq(agent_environment_profiles.id, profileId));
+    }
+  });
+
+  it('hydrates the workspace PR cache for a hosted-only session', async () => {
+    const hostedOnlySession = 'ses_44444444444444444444444444';
+    const workspaceId = 'workspace_hosted_only_pr';
+    const worktreeId = `worktree_${crypto.randomUUID()}`;
+    const gitUrl = 'https://github.com/example/workspace-pr';
+    const gitBranch = 'feature/workspace-pr';
+    const prUrl = 'https://github.com/example/workspace-pr/pull/91';
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: worktreeId,
+      kilo_user_id: user.id,
+      organization_id: null,
+      git_url: gitUrl,
+      git_branch: gitBranch,
+      session_manifest: [
+        {
+          sessionId: hostedOnlySession,
+          cloudAgentSessionId: workspaceId,
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    });
+    await db.insert(github_branch_pull_requests).values({
+      git_url: gitUrl,
+      git_branch: gitBranch,
+      owned_by_user_id: user.id,
+      pr_url: prUrl,
+      pr_number: 91,
+      pr_state: 'open',
+      pr_title: 'Hosted workspace PR',
+      pr_head_sha: 'cafed00d',
+    });
+    mockLookupSummary.mockResolvedValue({
+      ok: true,
+      value: summary(
+        hostedOnlySession,
+        workspaceId,
+        { type: 'user', id: user.id },
+        'Hosted workspace PR title'
+      ),
+    });
+
+    try {
+      const caller = await createCallerForUser(user.id);
+      const result = await caller.cliSessionsV2.getWithRuntimeState({
+        session_id: hostedOnlySession,
+      });
+
+      expect(result).toMatchObject({
+        session_id: hostedOnlySession,
+        title: 'Hosted workspace PR title',
+        cloud_agent_session_id: workspaceId,
+        cloud_agent_worktree_id: worktreeId,
+        associatedPr: {
+          url: prUrl,
+          number: 91,
+          state: 'open',
+          title: 'Hosted workspace PR',
+        },
+      });
+    } finally {
+      await db
+        .delete(github_branch_pull_requests)
+        .where(eq(github_branch_pull_requests.git_url, gitUrl));
+      await db
+        .delete(cloud_agent_worktrees)
+        .where(eq(cloud_agent_worktrees.worktree_id, worktreeId));
+    }
   });
 
   it('pages a merged list across both sources without a legacy row for the hosted chats', async () => {

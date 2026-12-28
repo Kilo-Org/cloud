@@ -3,12 +3,16 @@ import { resourceOriginOf } from '@kilocode/uts-contracts';
 import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import type { UtsConfig } from './env';
+import { currentTraceContext, parseTraceContext, traceHeaders } from './trace';
 
 /**
  * The one UTS→Web call of a route that needs a Web answer: the STS token of the call's scope, the
  * bounded POST to Web's origin, and the response. Every caller turns a failure into its own
  * refusal; only the fixed step and reason reach a log line, never a token or the request.
  */
+
+/** The default HTTP timeout of a `postWeb` call, also the Web leg of an authority call. */
+export const WEB_POST_DEFAULT_TIMEOUT_MS = 8_000;
 
 /** The mint surface of the `STS` binding the Web calls read. */
 type WebMintBinding = { mintTokens(request: MintRequest, proof: string): Promise<MintResult> };
@@ -33,8 +37,10 @@ export type WebPostCall = {
   body: unknown;
   /** Extra request headers; `authorization` and `content-type` are always controlled by `postWeb`. */
   headers?: Record<string, string>;
-  /** Defaults to the authority and sign-in calls' 8 seconds. */
+  /** Defaults to `WEB_POST_DEFAULT_TIMEOUT_MS`. */
   timeoutMs?: number;
+  /** Cancels both the STS token wait and the Web request when aborted. */
+  signal?: AbortSignal;
   /** The per-workload broker caller proof settings the `mintTokens` call carries. */
   brokerProof: WebBrokerProof;
 };
@@ -45,6 +51,7 @@ export async function postWeb(
   context: { waitUntil(promise: Promise<unknown>): void },
   call: WebPostCall
 ): Promise<WebPost> {
+  if (call.signal?.aborted) return { status: 'request_failed', reason: 'timeout' };
   const origin = resourceOriginOf(config.environment, 'kilo-api');
   if (origin === null) return { status: 'unavailable', reason: 'no_origin' };
   if (!call.path.startsWith('/') || call.path.startsWith('//')) {
@@ -60,10 +67,13 @@ export async function postWeb(
     const proof = call.brokerProof;
     read = await readStsToken(binding, { audience: 'web', scope: call.scope }, context, {
       brokerProof: typeof proof === 'function' ? proof() : proof,
+      ...(call.signal === undefined ? {} : { signal: call.signal }),
     });
   } catch {
+    if (call.signal?.aborted) return { status: 'request_failed', reason: 'timeout' };
     return { status: 'token_failed', reason: 'threw' };
   }
+  if (call.signal?.aborted) return { status: 'request_failed', reason: 'timeout' };
   if (read.kind !== 'token') {
     return {
       status: 'token_failed',
@@ -72,6 +82,16 @@ export async function postWeb(
     };
   }
   const headers = new Headers(call.headers);
+  if (headers.has('traceparent') || headers.has('tracestate')) {
+    const explicit = parseTraceContext(headers);
+    headers.delete('traceparent');
+    headers.delete('tracestate');
+    for (const [name, value] of Object.entries(traceHeaders(explicit))) headers.set(name, value);
+  } else {
+    for (const [name, value] of Object.entries(traceHeaders(currentTraceContext()))) {
+      headers.set(name, value);
+    }
+  }
   headers.set('authorization', `Bearer ${read.token}`);
   headers.set('content-type', 'application/json');
   try {
@@ -86,7 +106,8 @@ export async function postWeb(
           headers,
           redirect: 'manual',
         },
-        call.timeoutMs ?? 8_000
+        call.timeoutMs ?? WEB_POST_DEFAULT_TIMEOUT_MS,
+        call.signal
       ),
     };
   } catch (error) {

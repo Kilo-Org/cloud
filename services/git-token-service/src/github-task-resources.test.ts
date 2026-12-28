@@ -326,6 +326,39 @@ describe('trusted GitHub repository authority', () => {
     });
     expect(fetchMock).toHaveBeenCalledTimes(4);
   });
+  it('reuses a cached scoped token that expires just beyond the five-minute safety margin', async () => {
+    const store = new Map<string, string>();
+    const tokenCache = {
+      get: vi.fn(async (key: string, type?: string) => {
+        const raw = store.get(key);
+        if (raw === undefined) return null;
+        return type === 'json' ? JSON.parse(raw) : raw;
+      }),
+      put: vi.fn(async (key: string, value: string) => {
+        store.set(key, value);
+      }),
+    };
+    responses.set('/applications/synthetic-client/token/scoped', {
+      token: 'synthetic-short-lived-scoped-token',
+      expires_at: new Date(Date.now() + 6 * 60 * 1000).toISOString(),
+      installation: { repository_selection: 'selected' },
+    });
+    const cachedEnv = { ...env, TOKEN_CACHE: tokenCache as unknown as KVNamespace };
+    const first = await new GitHubTaskResources('user-token-a', cachedEnv).scopeUserToken({
+      owner: 'acme',
+      repositoryIds: [101],
+    });
+    const second = await new GitHubTaskResources('user-token-a', cachedEnv).scopeUserToken({
+      owner: 'acme',
+      repositoryIds: [101],
+    });
+
+    expect(first).toBe('synthetic-short-lived-scoped-token');
+    expect(second).toBe(first);
+    expect(tokenCache.get).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('skips TOKEN_CACHE write when expires_at is already in the past', async () => {
     const tokenCache = {
       get: vi.fn(async () => null),

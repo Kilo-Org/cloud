@@ -1,8 +1,11 @@
 import {
+  ACCESS_TOKEN_ALGORITHMS,
+  ACCESS_TOKEN_TYPE,
   SECRET_CRUD_PATHS,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_INCLUDE_REJECTED_BY_HEADER,
   ServiceTokenClaimsSchema,
+  TOKEN_CLOCK_SKEW_SECONDS,
   UTS_STAFF_AUTHORIZATION_HEADER,
   secretCrudResultHttpStatus,
   serviceSubject,
@@ -12,6 +15,7 @@ import {
 import { plainRpcResult } from '@kilocode/uts-contracts';
 import { createLocalJWKSet, jwtVerify } from 'jose';
 import type { WaitUntil } from '../broker';
+import { SECRET_CRUD_LEDGER_DEADLINE_MS } from '../constants';
 import { mintDoCapability } from '../dos/capability-auth';
 import {
   bundleObjectName,
@@ -20,12 +24,14 @@ import {
   getSecretCrudStub,
   secretCrudObjectName,
 } from '../dos/stubs';
-import type { Env, StsConfig } from '../env';
+import { managerConfigFor, type CrudManagerPrincipal, type Env, type StsConfig } from '../env';
 import { InfisicalClient } from '../infisical/client';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import type { PolicyIndex } from '../policy/load';
+import { callWithDeadline } from '../rpc';
 import type { TokenJwk } from '../tokens/key-ring';
 import type { BodyReadResult } from '../types';
+import { stsBearerChallenge, stsStepUpChallenge } from '../metadata';
 import { secretCrudAttemptedAction, secretCrudTargetEnvironment, serveSecretCrud } from './serve';
 import { verifyUtsStaffToken } from './staff-token';
 
@@ -38,9 +44,10 @@ import { verifyUtsStaffToken } from './staff-token';
  * Answers are `Cache-Control: no-store`; no secret value is ever logged.
  */
 
-type CrudPrincipal = 'crud' | 'dev-crud';
-
-const crudClients: Record<CrudPrincipal, { identityId: string; client: InfisicalClient } | null> = {
+const crudClients: Record<
+  CrudManagerPrincipal,
+  { identityId: string; client: InfisicalClient } | null
+> = {
   crud: null,
   'dev-crud': null,
 };
@@ -48,9 +55,9 @@ const crudClients: Record<CrudPrincipal, { identityId: string; client: Infisical
 function crudClientFor(
   env: Env,
   config: StsConfig,
-  principal: CrudPrincipal
+  principal: CrudManagerPrincipal
 ): InfisicalClient | null {
-  const manager = principal === 'crud' ? config.crud : config.devCrud;
+  const manager = managerConfigFor(config, principal);
   if (manager === null) return null;
   const cached = crudClients[principal];
   if (cached !== null && cached.identityId === manager.identityId) return cached.client;
@@ -64,9 +71,11 @@ function crudClientFor(
 
 function bearer(request: Request, header: string): string | null {
   const value = request.headers.get(header);
-  if (value === null || !value.startsWith('Bearer ')) return null;
-  const token = value.slice('Bearer '.length).trim();
-  return token.length === 0 ? null : token;
+  if (value === null) return null;
+  // RFC 9110 §11.1: authentication schemes are case-insensitive; RFC 6750 §2.1:
+  // one or more spaces (1*SP) follow the scheme, then a non-empty token with no whitespace.
+  const match = /^Bearer +(\S+)$/i.exec(value.trim());
+  return match === null ? null : match[1];
 }
 
 async function verifyWorkloadToken(
@@ -75,16 +84,20 @@ async function verifyWorkloadToken(
   tokenJwks: readonly TokenJwk[]
 ): Promise<boolean> {
   try {
-    const jwks = createLocalJWKSet({ keys: [...tokenJwks] as never[] });
+    const jwks = createLocalJWKSet({ keys: [...tokenJwks] });
     const { payload } = await jwtVerify(token, jwks, {
       issuer: config.issuer,
       audience: STS_SECRET_CRUD.audience,
-      algorithms: ['EdDSA'],
-      clockTolerance: 60,
+      algorithms: [...ACCESS_TOKEN_ALGORITHMS],
+      clockTolerance: TOKEN_CLOCK_SKEW_SECONDS,
+      typ: ACCESS_TOKEN_TYPE,
     });
     const claims = ServiceTokenClaimsSchema.safeParse(payload);
     return (
       claims.success &&
+      // Bearer-only route: refuse any sender-constrained (`cnf`) token rather than accepting it
+      // without a DPoP proof (RFC 9449 §7.1).
+      claims.data.cnf === undefined &&
       claims.data.scope === STS_SECRET_CRUD.scope &&
       claims.data.sub === serviceSubject('web') &&
       claims.data.env === config.environment
@@ -94,17 +107,24 @@ async function verifyWorkloadToken(
   }
 }
 
-function json(result: SecretCrudResult, statusOverride?: number): Response {
+function json(
+  config: StsConfig,
+  result: SecretCrudResult,
+  options?: { statusOverride?: number; challenge?: string }
+): Response {
+  const status = options?.statusOverride ?? secretCrudResultHttpStatus(result);
   const headers: Record<string, string> = {
     'content-type': 'application/json',
     'cache-control': 'no-store',
   };
+  if (result.status === 'refused' && result.reason === 'step_up_stale') {
+    headers['www-authenticate'] = stsStepUpChallenge(config);
+  } else if (status === 401) {
+    headers['www-authenticate'] = options?.challenge ?? stsBearerChallenge(config);
+  }
   if (result.status === 'unavailable') headers['retry-after'] = String(result.retryAfterSeconds);
   if (result.status === 'not_configured') headers['retry-after'] = '30';
-  return new Response(JSON.stringify(result), {
-    status: statusOverride ?? secretCrudResultHttpStatus(result),
-    headers,
-  });
+  return new Response(JSON.stringify(result), { status, headers });
 }
 
 export function isSecretCrudPath(pathname: string): pathname is SecretCrudPath {
@@ -125,24 +145,30 @@ export async function handleSecretCrudRequest(params: {
   const { request, env, config } = params;
   const pathname = new URL(request.url).pathname as SecretCrudPath;
 
-  // No body buffering and no key-set RPC before this gate and the credential checks below:
-  // an unauthenticated caller costs this route nothing but header reads.
+  // The configuration gate and header parsing reject missing configuration and missing or
+  // malformed Authorization / X-Uts-Staff-Authorization credentials before any body read.
+  // Presenting both headers as non-empty Bearer tokens does load the token key set below,
+  // before verifyWorkloadToken checks the workload credential's signature.
   if (
     config.crud === null ||
     (secretCrudTargetEnvironment(pathname) === 'dev' && config.devCrud === null)
   ) {
-    return json({ status: 'not_configured' });
+    return json(config, { status: 'not_configured' });
   }
 
   const workloadToken = bearer(request, 'authorization');
   const staffToken = bearer(request, UTS_STAFF_AUTHORIZATION_HEADER);
   if (workloadToken === null || staffToken === null) {
-    return json({ status: 'identity_rejected' });
+    return json(config, { status: 'identity_rejected' });
   }
   const tokenJwks = await params.loadTokenJwks();
-  if (tokenJwks === null) return json({ status: 'unavailable', retryAfterSeconds: 30 });
+  if (tokenJwks === null) return json(config, { status: 'unavailable', retryAfterSeconds: 30 });
   if (!(await verifyWorkloadToken(workloadToken, config, tokenJwks))) {
-    return json({ status: 'identity_rejected' });
+    return json(
+      config,
+      { status: 'identity_rejected' },
+      { challenge: stsBearerChallenge(config, 'invalid_token') }
+    );
   }
   // `staff-token.ts` reads the presented scope without its signature only to pick the
   // verifier route; the verifier re-checks it from the signed claims, and the route gate in
@@ -150,39 +176,56 @@ export async function handleSecretCrudRequest(params: {
   const staffResult = await verifyUtsStaffToken(staffToken, env, config, params.waitUntil);
   if (!staffResult.ok) {
     return json(
+      config,
       staffResult.kind === 'unavailable'
         ? { status: 'unavailable', retryAfterSeconds: 30 }
-        : { status: 'identity_rejected' }
+        : { status: 'identity_rejected' },
+      staffResult.kind === 'unavailable'
+        ? undefined
+        : { challenge: stsBearerChallenge(config, 'invalid_token') }
     );
   }
 
   // Both credentials verified above: only now is the body read. An oversized, stalled or
   // unparsable body is an authenticated refusal, audited with the staff subject and path
   // alone — the unparsed body itself never enters the record.
-  const auditInvalidRequest = async () =>
-    await getSecretCrudStub(env, config).recordAudit(
-      {
-        action: 'denied',
-        actorSub: staffResult.staff.sub,
-        outcome: 'denied',
-        attemptedAction: secretCrudAttemptedAction(pathname),
-        targetEnvironment: secretCrudTargetEnvironment(pathname),
-        refusalReason: 'invalid_request',
-      },
-      true,
-      await mintDoCapability(env, 'SecretCrudDO', 'recordAudit', secretCrudObjectName(config))
+  const auditInvalidRequest = async (): Promise<boolean> => {
+    const outcome = await callWithDeadline(
+      async () =>
+        await getSecretCrudStub(env, config).recordAudit(
+          {
+            action: 'denied',
+            actorSub: staffResult.staff.sub,
+            outcome: 'denied',
+            attemptedAction: secretCrudAttemptedAction(pathname),
+            targetEnvironment: secretCrudTargetEnvironment(pathname),
+            refusalReason: 'invalid_request',
+          },
+          true,
+          await mintDoCapability(env, 'SecretCrudDO', 'recordAudit', secretCrudObjectName(config))
+        ),
+      SECRET_CRUD_LEDGER_DEADLINE_MS
     );
+    if (outcome.status !== 'answered') return false;
+    const value = outcome.value;
+    return !(typeof value === 'object' && value !== null && 'reason' in value);
+  };
+  const unavailableAudit = () => json(config, { status: 'unavailable', retryAfterSeconds: 30 });
   const read = await params.readBody();
   if (read.status !== 'ok') {
-    await auditInvalidRequest();
-    return json({ status: 'invalid_request' }, read.status === 'timed_out' ? 408 : 413);
+    if (!(await auditInvalidRequest())) return unavailableAudit();
+    return json(
+      config,
+      { status: 'invalid_request' },
+      { statusOverride: read.status === 'timed_out' ? 408 : 413 }
+    );
   }
   let body: unknown;
   try {
     body = JSON.parse(read.text);
   } catch {
-    await auditInvalidRequest();
-    return json({ status: 'invalid_request' });
+    if (!(await auditInvalidRequest())) return unavailableAudit();
+    return json(config, { status: 'invalid_request' });
   }
 
   const result = await serveSecretCrud(pathname, body, staffResult.staff, {
@@ -233,5 +276,5 @@ export async function handleSecretCrudRequest(params: {
     includeRejectedBy: request.headers.get(STS_SECRET_CRUD_INCLUDE_REJECTED_BY_HEADER) === '1',
     stsEnvironment: config.environment,
   });
-  return json(result);
+  return json(config, result);
 }

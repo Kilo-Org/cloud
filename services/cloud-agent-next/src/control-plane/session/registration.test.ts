@@ -15,7 +15,11 @@ import { buildGitHubReviewBashRules } from '../../shared/github-review-bash-rule
 import { encryptWithPublicKey } from '../../utils/encryption.js';
 import { getSessionWorkspacePath, getWorktreeWorkspacePath } from '../../workspace.js';
 import { parseSessionAttachMcpServers } from '../../mcp-config.js';
-import { buildControlPlaneSessionRegistration } from './registration.js';
+import {
+  buildControlPlaneSessionRegistration,
+  openRegistrationMcpServers,
+} from './registration.js';
+import { cloudAgentEnvelopeKeys, type EnvelopeKeys } from '../../kms-envelope.js';
 import { projectStoredRouteSpec } from '../../shared/runtime-profile.js';
 import { controlPlaneSandboxSelectionSchema } from './sandbox-selection.js';
 
@@ -35,6 +39,10 @@ beforeAll(() => {
   ({ publicKey, privateKey } = generateKeyPair());
   ({ privateKey: wrongPrivateKey } = generateKeyPair());
 });
+
+function legacyKeys(privateKeyPem: string): EnvelopeKeys {
+  return cloudAgentEnvelopeKeys({ AGENT_ENV_VARS_PRIVATE_KEY: privateKeyPem }, 'cloud-agent-env');
+}
 
 const MODERN_KILO_TOKEN = jwt.sign(
   { runtimeAuthorization: { id: '11111111-1111-4111-8111-111111111111' } },
@@ -61,6 +69,27 @@ function metadata(overrides: Record<string, unknown> = {}) {
 }
 
 const selection = { provider: 'cloudflare' as const };
+
+describe('synthetic review checkout', () => {
+  it.each([
+    { type: 'github', repo: 'acme/widgets', upstreamBranch: 'refs/pull/42/head' },
+    {
+      type: 'gitlab',
+      url: 'https://gitlab.com/acme/widgets.git',
+      upstreamBranch: 'refs/merge-requests/7/head',
+    },
+  ])('projects the $type target only as a review base', repository => {
+    const input = metadata({ repository: { ...repository, reviewBaseBranch: 'release/2.x' } });
+    input.identity.createdOnPlatform = 'code-review';
+    const { spec } = buildControlPlaneSessionRegistration(input, selection);
+    expect(spec.branch).toBe(repository.upstreamBranch);
+    expect(spec.reviewBaseBranch).toBe('release/2.x');
+    expect(spec).not.toHaveProperty('baseBranch');
+    expect(
+      controlPlaneRouteSpecSchema.parse({ ...spec, reviewBaseBranch: 'bad:ref' }).reviewBaseBranch
+    ).toBeUndefined();
+  });
+});
 
 describe('trusted runtime origin', () => {
   it.each(['cloud-agent-web', 'cloud-agent', 'code-review', 'agent-manager', undefined])(
@@ -114,6 +143,20 @@ describe('workspace tail snapshot authority', () => {
         directory: registration.spec.directory,
         sourceAllocationId: 'source',
       },
+    };
+    expect(controlPlaneRouteSpecSchema.safeParse(spec).success).toBe(true);
+    expect(controlPlaneRegistrationRouteSpecSchema.safeParse(spec).success).toBe(false);
+    expect(
+      controlPlanePrepareInputSchema.safeParse({ spec, credentials: registration.credentials })
+        .success
+    ).toBe(false);
+  });
+
+  it('rejects caller-supplied canonical wakeup state at both registration boundaries', () => {
+    const registration = buildControlPlaneSessionRegistration(metadata(), selection);
+    const spec = {
+      ...registration.spec,
+      cloudWakeupState: { id: 'wku_1', state: 'pending' },
     };
     expect(controlPlaneRouteSpecSchema.safeParse(spec).success).toBe(true);
     expect(controlPlaneRegistrationRouteSpecSchema.safeParse(spec).success).toBe(false);
@@ -395,7 +438,7 @@ describe('migrated origin permissions', () => {
     }
   );
 
-  it.each(['slack', 'github', 'linear', 'discord', 'security-agent', 'webhook', 'scheduled'])(
+  it.each(['slack', 'github', 'linear', 'discord', 'webhook', 'scheduled'])(
     'preserves non-interactive question denial for %s',
     createdOnPlatform => {
       const input = metadata();
@@ -405,6 +448,34 @@ describe('migrated origin permissions', () => {
       expect(spec.runtimeIsolation).toBe('per-session');
     }
   );
+
+  it('applies the read-only command guard to security-agent sessions', () => {
+    const input = metadata();
+    input.identity.createdOnPlatform = 'security-agent';
+    const { spec } = buildControlPlaneSessionRegistration(input, selection);
+    expect(spec.permission).toMatchObject({
+      question: 'deny',
+      edit: 'deny',
+      webfetch: 'deny',
+      websearch: 'deny',
+      codesearch: 'deny',
+      read: { '*': 'allow', '*.env': 'deny', '*.env.*': 'deny' },
+      bash: { '*': 'deny', ls: 'allow', 'git status': 'allow' },
+    });
+    expect(spec.permission?.bash).toMatchObject({
+      '*': 'deny',
+      ls: 'allow',
+      'git status': 'allow',
+      'rm -rf': 'deny',
+      '*$*': 'deny',
+    });
+    expect(spec.env).toMatchObject({
+      CI: 'true',
+      GIT_TERMINAL_PROMPT: '0',
+      GH_PROMPT_DISABLED: '1',
+    });
+    expect(spec.runtimeIsolation).toBe('per-session');
+  });
 
   it('keeps interactive web permissions unchanged', () => {
     const input = metadata();
@@ -520,13 +591,13 @@ describe('migrated origin permissions', () => {
       true
     );
     // The pull metadata read is one exact command for this session's own pull
-    // request; any added argument takes no decision.
+    // request; mutating flags are explicitly denied and other targets match no rule.
     expect(resolveBashPermission(sessionBash, {}, 'gh api repos/acme/widgets/pulls/42')).toBe(
       'allow'
     );
     expect(
       resolveBashPermission(sessionBash, {}, 'gh api repos/acme/widgets/pulls/42 -sX PATCH')
-    ).toBeUndefined();
+    ).toBe('deny');
     expect(
       resolveBashPermission(sessionBash, {}, 'gh api repos/acme/widgets/pulls/43')
     ).toBeUndefined();
@@ -771,22 +842,23 @@ describe('buildControlPlaneSessionRegistration MCP materialization', () => {
     });
   });
 
-  it('decrypts encrypted header values transiently without persisting them', () => {
+  it('decrypts encrypted header values transiently without persisting them', async () => {
     const envelope = encryptWithPublicKey('secret-header', publicKey);
-    const registration = buildControlPlaneSessionRegistration(
-      metadata({
-        profile: {
-          mcpServers: {
-            github: {
-              type: 'remote',
-              url: 'https://mcp.example.com/github',
-              headers: { Authorization: envelope },
-            },
+    const input = metadata({
+      profile: {
+        mcpServers: {
+          github: {
+            type: 'remote',
+            url: 'https://mcp.example.com/github',
+            headers: { Authorization: envelope },
           },
         },
-      }),
+      },
+    });
+    const registration = buildControlPlaneSessionRegistration(
+      input,
       selection,
-      privateKey
+      await openRegistrationMcpServers(input, legacyKeys(privateKey))
     );
     expect(registration.spec.mcp).toBeUndefined();
     expect(registration.credentials.mcpServers).toEqual({
@@ -819,9 +891,9 @@ describe('buildControlPlaneSessionRegistration MCP materialization', () => {
     ).toThrow(/worker decryption key is unavailable/);
   });
 
-  it('fails closed when an encrypted value cannot be decrypted', () => {
-    expect(() =>
-      buildControlPlaneSessionRegistration(
+  it('fails closed when an encrypted value cannot be decrypted', async () => {
+    await expect(
+      openRegistrationMcpServers(
         metadata({
           profile: {
             mcpServers: {
@@ -833,10 +905,9 @@ describe('buildControlPlaneSessionRegistration MCP materialization', () => {
             },
           },
         }),
-        selection,
-        wrongPrivateKey
+        legacyKeys(wrongPrivateKey)
       )
-    ).toThrow(/contain an invalid encrypted value/);
+    ).rejects.toThrow(/contain an invalid encrypted value/);
   });
 
   it('omits MCP for a read-only Bitbucket code review', () => {

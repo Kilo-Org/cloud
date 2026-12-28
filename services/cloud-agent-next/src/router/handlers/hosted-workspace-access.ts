@@ -11,6 +11,7 @@ import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.j
 import { sessionIngest } from '../../session-ingest-auth.js';
 import type { TRPCContext } from '../../types.js';
 import { canonicalOrganizationId, sameOrganizationId } from '../../shared/organization-id.js';
+import { requireInteractiveSessionSso } from '../../interactive-session-sso.js';
 
 type WorkspaceAccessContext = Pick<
   TRPCContext,
@@ -58,6 +59,9 @@ export async function getAuthorizedHostedWorkspace(
   ) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace access denied' });
   }
+  if (requestedOrganizationId !== null) {
+    await requireInteractiveSessionSso(ctx.env, requestedOrganizationId);
+  }
   const workspace = await getCloudAgentWorkspace(ctx, {
     kiloUserId: ctx.userId,
     workspaceId: input.workspaceId,
@@ -80,6 +84,9 @@ export async function getAuthorizedHostedWorkspace(
     }))
   ) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace access denied' });
+  }
+  if (workspace.organizationId !== null) {
+    await requireInteractiveSessionSso(ctx.env, workspace.organizationId);
   }
   return workspace;
 }

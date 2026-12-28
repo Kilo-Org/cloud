@@ -8,6 +8,7 @@ import {
 import { containerLimitError } from '../../src/container-limit-test-helpers.js';
 import { env, reset, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type * as CloudAgentProfile from '@kilocode/cloud-agent-profile';
 import type {
   EnvironmentReference,
   EnvironmentReferenceRepository,
@@ -18,6 +19,8 @@ import {
   type CoordinatorDeps,
   type RunnerAuth,
 } from '../../src/environment-build/coordinator.js';
+import type * as EnvironmentAccess from '../../src/environment-build/access.js';
+import type * as AwsBuild from '../../src/environment-build/aws-build.js';
 import type { EnvironmentBuild } from '../../src/environment-build/environment-build-do.js';
 import type {
   BuilderAllocation,
@@ -27,7 +30,7 @@ import { parseBuildBillingAdmission, type BuildStore } from '../../src/environme
 import type { NativeBuildScm } from '../../src/environment-build/native-build-scm.js';
 import type { SnapshotCaptureResult } from '../../src/sandbox-control/snapshots.js';
 import { BuilderRetryableError } from '../../src/environment-build/builder-errors.js';
-import { MAX_BUILD_LOG_BYTES } from '../../src/environment-build/policy.js';
+import { MAX_BUILD_LOG_BYTES, PREPARING_TICK_MS } from '../../src/environment-build/policy.js';
 import type { BuildTargetResolution } from '../../src/environment-build/target.js';
 import { networkSecretsSchema, type NetworkSecrets } from '@kilocode/worker-utils/network-secrets';
 import { networkSecretFixture } from '../helpers/network-secrets.js';
@@ -41,6 +44,53 @@ import {
   type FakeCredentialBroker,
 } from './helpers/fake-credentials.js';
 
+const liveAuthority = vi.hoisted(() => ({
+  reference: null as null | (() => unknown),
+  actorAccess: null as null | (() => unknown),
+}));
+const accountAdmission = vi.hoisted(() => ({
+  assert: null as null | (() => Promise<void>),
+  assertCalls: [] as Array<{ subject: unknown; actor: unknown }>,
+  awsActorAccess: null as null | ((owner: unknown, userId: string) => Promise<unknown>),
+}));
+vi.mock('../../src/db/pg.js', () => ({ getPgDb: () => ({}) }));
+vi.mock('../../src/container-account-admission.js', () => ({
+  assertContainerAccountAvailable: async (
+    _env: unknown,
+    input: { subject: unknown; actor: unknown }
+  ) => {
+    accountAdmission.assertCalls.push(input);
+    await accountAdmission.assert?.();
+  },
+}));
+vi.mock('../../src/environment-build/aws-build.js', async importOriginal => {
+  const actual = await importOriginal<typeof AwsBuild>();
+  return {
+    ...actual,
+    createAwsEnvironmentBuildServices: (
+      deps: Parameters<typeof actual.createAwsEnvironmentBuildServices>[0],
+      ctx?: Parameters<typeof actual.createAwsEnvironmentBuildServices>[1]
+    ) => {
+      accountAdmission.awsActorAccess = deps.actorAccess;
+      return actual.createAwsEnvironmentBuildServices(deps, ctx);
+    },
+  };
+});
+vi.mock('../../src/environment-build/access.js', async importOriginal => {
+  const actual = await importOriginal<typeof EnvironmentAccess>();
+  return {
+    ...actual,
+    environmentActorAccess: async () => liveAuthority.actorAccess?.() ?? 'none',
+  };
+});
+vi.mock('@kilocode/cloud-agent-profile', async importOriginal => {
+  const actual = await importOriginal<typeof CloudAgentProfile>();
+  return {
+    ...actual,
+    readEnvironmentReference: async () => liveAuthority.reference?.() ?? null,
+  };
+});
+
 const OWNER = { type: 'organization' as const, id: '22222222-2222-4222-8222-222222222222' };
 const REPOSITORY = { platform: 'github' as const, repoFullName: 'acme/widgets' };
 
@@ -52,7 +102,13 @@ type Harness = {
   /** Each test gets its own coordinator: `reset()` wipes storage under a reused instance. */
   environmentId: string;
   stub: DurableObjectStub<EnvironmentBuild>;
-  environment: { revision: number; deleted: boolean; access: 'manage' | 'read' | 'none' };
+  environment: {
+    revision: number;
+    deleted: boolean;
+    /** An unpublished draft: PostgreSQL has the row, but no reader resolves it. */
+    draft?: boolean;
+    access: 'manage' | 'read' | 'none';
+  };
   /** The repositories of a multi-repository environment; null for a one-repository one. */
   repositories: EnvironmentReferenceRepository[] | null;
   /** The single repository identity of a V1 environment; defaults to the GitHub fixture. */
@@ -70,10 +126,12 @@ type Harness = {
   captures: Array<{ captureId: string }>;
   snapshotsTaken: Map<string, number>;
   stops: BuilderAllocation[];
+  renewals: BuilderAllocation[];
   captureResult: (captureId: string) => SnapshotCaptureResult;
   stopResult: 'terminal' | 'retryable';
   launchError: Error | null;
   accountError?: Error;
+  containerAccountError?: Error;
   target: BuildTargetResolution;
   targetError?: Error;
   /** The image a container would start from now; null when it cannot be read. */
@@ -90,6 +148,9 @@ type Harness = {
   unsupportedReason: string | null;
   /** The repository credential broker the builder DO issues aliases from. */
   broker: FakeCredentialBroker;
+  /** Transient environment reference lookup failures consumed by the next calls. */
+  referenceErrors: Error[];
+  snapshotCleanup?: BuilderProvider['snapshotCleanup'];
 };
 
 /** The profile package's reference, the shape `readEnvironmentReference` returns. */
@@ -126,6 +187,7 @@ async function setup(): Promise<Harness> {
     captures: [],
     snapshotsTaken: new Map(),
     stops: [],
+    renewals: [],
     captureResult: captureId => ({
       status: 'stored',
       snapshotId: `snap-${captureId}`,
@@ -145,6 +207,11 @@ async function setup(): Promise<Harness> {
     logs: [],
     unsupportedReason: null,
     broker: createFakeCredentialBroker(),
+    referenceErrors: [],
+  };
+  accountAdmission.assertCalls.length = 0;
+  accountAdmission.assert = async () => {
+    if (harness.containerAccountError) throw harness.containerAccountError;
   };
   const provider: BuilderProvider = {
     bind: allocation => ({
@@ -169,7 +236,9 @@ async function setup(): Promise<Harness> {
         harness.stops.push(allocation);
         return harness.stopResult;
       },
-      renewLease: async () => undefined,
+      renewLease: async () => {
+        harness.renewals.push(allocation);
+      },
     }),
     billingGeneration: async allocation => {
       try {
@@ -181,6 +250,9 @@ async function setup(): Promise<Harness> {
     },
     runtimeReleaseId: async () => 'release-1',
     snapshotBase: input => resolveBuilderSnapshotBase(input, async () => harness.currentImage),
+    get snapshotCleanup() {
+      return harness.snapshotCleanup;
+    },
   };
   await runInDurableObject(stub, async (instance: EnvironmentBuild, state) => {
     const host = instance as unknown as {
@@ -192,6 +264,8 @@ async function setup(): Promise<Harness> {
     };
     await host.initialized;
     host.env.GIT_TOKEN_SERVICE = harness.broker;
+    liveAuthority.reference = () => (harness.environment.deleted ? null : reference(harness));
+    liveAuthority.actorAccess = () => harness.environment.access;
     const nativeScm = await host.nativeScmFor(environmentId);
     const deps: CoordinatorDeps = {
       networkSecretExcludedUrls: () => [],
@@ -204,7 +278,14 @@ async function setup(): Promise<Harness> {
         harness.alarms.push(at);
       },
       environment: {
-        reference: async () => (harness.environment.deleted ? null : reference(harness)),
+        reference: async () => {
+          const failure = harness.referenceErrors.shift();
+          if (failure) throw failure;
+          return harness.environment.deleted || harness.environment.draft
+            ? null
+            : reference(harness);
+        },
+        exists: async () => !harness.environment.deleted,
         buildInput: async () =>
           harness.environment.deleted
             ? null
@@ -263,13 +344,13 @@ async function setup(): Promise<Harness> {
         decryptSecrets: () => ({ TOKEN: 'secret-value' }),
       }),
       billingInput: ({ sandboxId, buildId }) => ({
-        sandboxId: sandboxId as never,
+        sandboxId: sandboxId,
         subject: { type: 'org', id: OWNER.id },
         actor: { type: 'user', id: 'user-1' },
         sessionId: `environment-build:${buildId}`,
         metadata: { origin: 'environment-build' },
       }),
-      builderSandboxId: 'sbx-' + '0'.repeat(48),
+      builderSandboxId: `sbx-${'0'.repeat(48)}`,
       unsupportedReason: () => harness.unsupportedReason,
       log: (message, fields) => harness.logs.push({ message, fields }),
     };
@@ -455,6 +536,105 @@ describe('network secrets for environment builds', () => {
         (instance as unknown as { store: BuildStore }).store.build(buildId)?.network_secret_grants
     );
     expect(retained).toBeNull();
+  });
+
+  it('denies cached network secrets and stops the build when live authority is revoked', async () => {
+    const fixture = await networkSecretFixture();
+    const h = await setup();
+    h.networkSecrets = networkSecretsSchema.parse(fixture.snapshot);
+    const { buildId, auth } = await readyBuild(h);
+    const input = await h.stub.runnerInput(auth);
+    if ('refused' in input) throw new Error('Builder input refused');
+    const alias = input.env.SERVICE_TOKEN;
+    await runInDurableObject(h.stub, async instance => {
+      const host = instance as unknown as {
+        env: {
+          AGENT_ENV_VARS_PRIVATE_KEY?: string;
+          WORKER_URL?: string;
+          KILOCODE_BACKEND_BASE_URL?: string;
+          KILO_OPENROUTER_BASE?: string;
+          KILO_SESSION_INGEST_URL?: string;
+        };
+      };
+      Object.assign(host.env, {
+        AGENT_ENV_VARS_PRIVATE_KEY: fixture.privateKeyPem,
+        WORKER_URL: 'https://worker.example.com',
+        KILOCODE_BACKEND_BASE_URL: 'https://backend.example.com',
+        KILO_OPENROUTER_BASE: 'https://provider.example.com',
+        KILO_SESSION_INGEST_URL: 'https://ingest.example.com',
+      });
+    });
+    const request = {
+      credential: alias,
+      outboundContainerId: env.SANDBOX_CONTAINERS.idFromName(
+        await builderSandboxId(h.environmentId)
+      ).toString(),
+      url: 'https://api.example.com/',
+      method: 'GET',
+    };
+    expect(await resolveOutboundCredential(env, request)).toMatchObject({
+      type: 'network',
+      key: 'SERVICE_TOKEN',
+      value: fixture.value,
+    });
+    h.environment.access = 'none';
+    expect(await resolveOutboundCredential(env, request)).toBeNull();
+    const stored = await runInDurableObject(h.stub, instance =>
+      (instance as unknown as { store: BuildStore }).store.build(buildId)
+    );
+    expect(stored).toMatchObject({ state: 'stopping', failure_reason: 'actor_unauthorized' });
+  });
+});
+
+describe('environment build account admission in Durable Object hooks', () => {
+  it('refuses a blocked account in build authority without issuing runner input', async () => {
+    const h = await setup();
+    const { buildId, auth } = await readyBuild(h);
+    h.containerAccountError = new ContainerAccountBlockedError();
+
+    await expect(h.stub.runnerInput(auth)).resolves.toEqual({ refused: 'gone' });
+    expect(accountAdmission.assertCalls.length).toBeGreaterThan(0);
+    const stored = await runInDurableObject(h.stub, instance =>
+      (instance as unknown as { store: BuildStore }).store.build(buildId)
+    );
+    expect(stored).toMatchObject({ state: 'stopping', failure_reason: 'account_blocked' });
+  });
+
+  it('does not invoke account admission when the actor has no access', async () => {
+    const h = await setup();
+    const { buildId, auth } = await readyBuild(h);
+    accountAdmission.assertCalls.length = 0;
+    h.environment.access = 'none';
+
+    await expect(h.stub.runnerInput(auth)).resolves.toEqual({ refused: 'gone' });
+    expect(accountAdmission.assertCalls).toHaveLength(0);
+    const stored = await runInDurableObject(h.stub, instance =>
+      (instance as unknown as { store: BuildStore }).store.build(buildId)
+    );
+    expect(stored).toMatchObject({ state: 'stopping', failure_reason: 'actor_unauthorized' });
+  });
+
+  it('enforces account blocks in coordinator and AWS build service actorAccess hooks', async () => {
+    const h = await setup();
+    h.containerAccountError = new ContainerAccountBlockedError();
+
+    await runInDurableObject(h.stub, async instance => {
+      const host = instance as unknown as {
+        initialized: Promise<void>;
+        nativeScmFor(environmentId: string): Promise<NativeBuildScm>;
+        createDeps(sandboxId: string, nativeScm: NativeBuildScm): CoordinatorDeps;
+      };
+      await host.initialized;
+      const nativeScm = await host.nativeScmFor(h.environmentId);
+      const deps = host.createDeps(await builderSandboxId(h.environmentId), nativeScm);
+      expect(accountAdmission.awsActorAccess).not.toBeNull();
+      await expect(accountAdmission.awsActorAccess?.(OWNER, 'user-1')).rejects.toBeInstanceOf(
+        ContainerAccountBlockedError
+      );
+      await expect(deps.environment.actorAccess(OWNER, 'user-1')).rejects.toBeInstanceOf(
+        ContainerAccountBlockedError
+      );
+    });
   });
 });
 
@@ -700,6 +880,36 @@ describe('repository aliases for Cloudflare builders', () => {
       else expect(await resolveOutboundCredential(env, request)).toBeNull();
     }
   );
+
+  async function deniedScmAfter(change: (harness: Harness) => void, reason: string) {
+    const h = await setup();
+    const { buildId, auth } = await readyBuild(h);
+    const alias = await deliveredAlias(h, auth);
+    change(h);
+    expect(await resolveOutboundCredential(env, await aliasRequest(h, alias))).toBeNull();
+    const stored = await runInDurableObject(h.stub, instance =>
+      (instance as unknown as { store: BuildStore }).store.build(buildId)
+    );
+    expect(stored).toMatchObject({ state: 'stopping', failure_reason: reason });
+  }
+
+  it('denies a repository alias and stops the build when actor access is revoked', async () => {
+    await deniedScmAfter(h => {
+      h.environment.access = 'none';
+    }, 'actor_unauthorized');
+  });
+
+  it('denies a repository alias and stops the build when the configuration revision changes', async () => {
+    await deniedScmAfter(h => {
+      h.environment.revision += 1;
+    }, 'configuration_changed');
+  });
+
+  it('denies a repository alias and stops the build when the environment is deleted', async () => {
+    await deniedScmAfter(h => {
+      h.environment.deleted = true;
+    }, 'environment_deleted');
+  });
 });
 
 describe('sandbox v1 build admission', () => {
@@ -788,6 +998,48 @@ describe('sandbox v1 build admission', () => {
     harness.sandboxV1Admission = async () => ({ ok: true });
     await tick(harness);
     expect(harness.launches).toHaveLength(1);
+  });
+
+  it.each([
+    { refusal: { reason: 'byoc_or_paid_compute_required', retryable: false }, skip: 'unsupported' },
+    { refusal: { reason: 'billing_policy_unavailable', retryable: true }, skip: 'unavailable' },
+  ])(
+    'refuses a session-triggered v1 build with no live entitlement: $skip',
+    async ({ refusal, skip }) => {
+      const harness = await setup();
+      harness.sandboxV1Admission = async () => ({ ok: false, ...refusal });
+      await expect(
+        harness.stub.resolveSnapshot({
+          reference: reference(harness),
+          actorUserId: 'user-1',
+          provider: 'cloudflare-containers',
+          admission: 'sandbox_v1',
+        })
+      ).resolves.toMatchObject({ admission: { status: 'skipped', reason: skip } });
+      expect(await status(harness)).toMatchObject({ activeBuild: null, latestBuild: null });
+    }
+  );
+
+  it('rechecks a session-triggered v1 build before launch', async () => {
+    const harness = await setup();
+    await expect(
+      harness.stub.resolveSnapshot({
+        reference: reference(harness),
+        actorUserId: 'user-1',
+        provider: 'cloudflare-containers',
+        admission: 'sandbox_v1',
+      })
+    ).resolves.toMatchObject({ admission: { status: 'admitted' } });
+    harness.sandboxV1Admission = async () => ({
+      ok: false,
+      reason: 'byoc_or_paid_compute_required',
+      retryable: false,
+    });
+    await drive(harness);
+    expect(harness.launches).toHaveLength(0);
+    expect(await status(harness)).toMatchObject({
+      latestBuild: { state: 'failed', failureReason: 'byoc_or_paid_compute_required' },
+    });
   });
 
   it('leaves a legacy build on its existing launch path', async () => {
@@ -1132,6 +1384,44 @@ describe('environment build lifecycle', () => {
     h.gitUnavailable = false;
     await tick(h);
     expect(h.launches).toHaveLength(1);
+  });
+
+  it('paces publishing retries when repository authorization is unavailable', async () => {
+    const h = await setup();
+    const { buildId, auth } = await servedBuild(h);
+    await h.stub.runnerResult(auth, {
+      outcome: 'ready',
+      commit: 'a'.repeat(40),
+      branch: 'main',
+      setupDurationMs: 1,
+    });
+    h.gitUnavailable = true;
+    const before = Date.now();
+    await tick(h);
+    expect((await status(h)).activeBuild?.state).toBe('publishing');
+    const firstAlarm = h.alarms.at(-1);
+    expect(firstAlarm).toBeGreaterThanOrEqual(before + 30_000);
+    expect(firstAlarm).toBeLessThanOrEqual(Date.now() + 30_000);
+    const deadline = Date.now() + 10_000;
+    await runInDurableObject(h.stub, async instance => {
+      (instance as unknown as { store: BuildStore }).store.update(buildId, {
+        deadline_at: deadline,
+      });
+    });
+    await tick(h);
+    expect((await status(h)).activeBuild?.state).toBe('publishing');
+    expect(h.alarms.at(-1)).toBe(deadline);
+    h.gitUnavailable = false;
+    await tick(h);
+    const published = await status(h);
+    expect(published.activeBuild?.state).toBe('stopping');
+    expect(published.published).toMatchObject({ buildId });
+    await drive(h);
+    expect(await status(h)).toMatchObject({
+      activeBuild: null,
+      latestBuild: { buildId, state: 'succeeded' },
+    });
+    expect(h.stops.map(stop => stop.allocationId)).toEqual([auth.allocationId]);
   });
 
   it('returns recent log output when no page cursor is supplied', async () => {
@@ -1512,6 +1802,15 @@ describe('environment build lifecycle', () => {
     });
   });
 
+  it('ignores a deletion notice for a draft that is still stored', async () => {
+    const harness = await setup();
+    harness.environment.draft = true;
+    await harness.stub.environmentDeleted({ environmentId: harness.environmentId });
+
+    harness.environment.draft = false;
+    await expect(manualBuild(harness)).resolves.toMatchObject({ status: 'accepted' });
+  });
+
   it('stops a build when the environment is deleted and refuses new admission', async () => {
     const harness = await setup();
     const { buildId, auth } = await readyBuild(harness);
@@ -1621,6 +1920,125 @@ describe('environment build lifecycle', () => {
     const bytes = logs?.lines.reduce((sum, entry) => sum + entry.text.length, 0) ?? 0;
     expect(bytes).toBeLessThanOrEqual(MAX_BUILD_LOG_BYTES + 100);
   });
+});
+
+describe('running build actor access', () => {
+  const revoke = (harness: Harness, kind: 'revoked' | 'blocked') => {
+    if (kind === 'revoked') harness.environment.access = 'none';
+    else harness.accountError = new ContainerAccountBlockedError();
+  };
+
+  const failureReason = (kind: 'revoked' | 'blocked') =>
+    kind === 'revoked' ? 'actor_unauthorized' : 'account_blocked';
+
+  const expireLeaseRenewal = (harness: Harness) =>
+    runInDurableObject(harness.stub, instance => {
+      (
+        instance as unknown as { coordinator: { lastLeaseRenewalAt: number } }
+      ).coordinator.lastLeaseRenewalAt = 0;
+    });
+
+  it.each(['revoked', 'blocked'] as const)(
+    'stops a %s preparing build before renewing its lease',
+    async kind => {
+      const harness = await setup();
+      const { buildId, auth } = await readyBuild(harness);
+      revoke(harness, kind);
+      await expireLeaseRenewal(harness);
+
+      await tick(harness);
+
+      expect(await status(harness)).toMatchObject({
+        activeBuild: {
+          buildId,
+          state: 'stopping',
+          failureReason: failureReason(kind),
+        },
+      });
+      expect(harness.renewals).toEqual([]);
+      await drive(harness);
+      expect(await status(harness)).toMatchObject({
+        activeBuild: null,
+        latestBuild: {
+          buildId,
+          state: 'failed',
+          failureReason: failureReason(kind),
+        },
+      });
+      expect(harness.stops.map(stop => stop.allocationId)).toEqual([auth.allocationId]);
+    }
+  );
+
+  it.each(['revoked', 'blocked'] as const)(
+    'cancels a %s runner heartbeat without renewing its lease',
+    async kind => {
+      const harness = await setup();
+      const { buildId, auth } = await readyBuild(harness);
+      revoke(harness, kind);
+      await expireLeaseRenewal(harness);
+
+      await expect(harness.stub.runnerEvents(auth, { sequence: 1, logs: ['x'] })).resolves.toEqual({
+        action: 'cancel',
+      });
+
+      expect(harness.renewals).toEqual([]);
+      expect(await status(harness)).toMatchObject({
+        activeBuild: {
+          buildId,
+          state: 'stopping',
+          failureReason: failureReason(kind),
+        },
+      });
+      await drive(harness);
+      expect(await status(harness)).toMatchObject({
+        activeBuild: null,
+        latestBuild: {
+          buildId,
+          state: 'failed',
+          failureReason: failureReason(kind),
+        },
+      });
+    }
+  );
+
+  it.each(['revoked', 'blocked'] as const)(
+    'stops a %s capturing build before renewing or polling capture',
+    async kind => {
+      const harness = await setup();
+      const { buildId, auth } = await servedBuild(harness);
+      await expect(
+        harness.stub.runnerResult(auth, {
+          outcome: 'ready',
+          commit: 'a'.repeat(40),
+          branch: 'main',
+          setupDurationMs: 1,
+        })
+      ).resolves.toBe('ok');
+      expect((await status(harness)).activeBuild?.state).toBe('capturing');
+      revoke(harness, kind);
+
+      await tick(harness);
+
+      expect(harness.renewals).toEqual([]);
+      expect(harness.captures).toEqual([]);
+      expect(await status(harness)).toMatchObject({
+        activeBuild: {
+          buildId,
+          state: 'stopping',
+          failureReason: failureReason(kind),
+        },
+      });
+      await drive(harness);
+      expect(await status(harness)).toMatchObject({
+        activeBuild: null,
+        latestBuild: {
+          buildId,
+          state: 'failed',
+          failureReason: failureReason(kind),
+        },
+      });
+    }
+  );
 });
 
 describe('environment snapshot resolution', () => {
@@ -2002,6 +2420,129 @@ describe('transactional shared builder state', () => {
       ).rejects.toThrow('Synthetic failed transition');
       expect(store.providerState(accepted.buildId)).toEqual({ operation: { phase: 'launching' } });
     });
+  });
+});
+
+describe('environment build alarm fault isolation', () => {
+  /** Insert an older stopping build with no allocation so its due cleanup is independent. */
+  async function seedOrphanCleanup(harness: Harness, activeBuildId: string): Promise<string> {
+    const orphanId = crypto.randomUUID();
+    await runInDurableObject(harness.stub, instance => {
+      const store = (instance as unknown as { store: BuildStore }).store;
+      const active = store.build(activeBuildId);
+      if (active === null) throw new Error('active build not found');
+      store.insertBuild({
+        ...active,
+        id: orphanId,
+        request_id: crypto.randomUUID(),
+        state: 'stopping',
+        outcome: 'canceled',
+        failure_reason: 'canceled',
+        allocation_id: null,
+        created_at: active.created_at - 1,
+        next_cleanup_at: null,
+      });
+    });
+    return orphanId;
+  }
+
+  it('isolates a transient reference failure, runs due cleanups and re-arms the active build', async () => {
+    const harness = await setup();
+    const accepted = await manualBuild(harness);
+    if (accepted.status !== 'accepted') throw new Error('build not accepted');
+    const orphanId = await seedOrphanCleanup(harness, accepted.buildId);
+    harness.referenceErrors.push(new Error('transient environment reference failure'));
+
+    const before = Date.now();
+    await expect(tick(harness)).resolves.toBeUndefined();
+
+    expect(await status(harness)).toMatchObject({
+      activeBuild: { buildId: accepted.buildId, state: 'queued' },
+    });
+    expect(harness.launches).toHaveLength(0);
+    expect(harness.alarms.at(-1)).toBeGreaterThanOrEqual(before + PREPARING_TICK_MS);
+    await runInDurableObject(harness.stub, instance => {
+      expect((instance as unknown as { store: BuildStore }).store.build(orphanId)).toMatchObject({
+        state: 'canceled',
+      });
+    });
+    expect(
+      harness.logs.some(entry => entry.message === 'Environment build alarm step failed; retrying')
+    ).toBe(true);
+
+    await tick(harness);
+    expect(harness.launches).toHaveLength(1);
+    expect((await status(harness)).activeBuild?.state).toBe('preparing');
+  });
+
+  it('isolates a transient storage failure during stopping, bounds the retry and cleans up independently', async () => {
+    const harness = await setup();
+    const { buildId } = await readyBuild(harness);
+    await expect(
+      harness.stub.cancel({ environmentId: harness.environmentId, buildId })
+    ).resolves.toEqual({ status: 'canceling' });
+    harness.stopResult = 'retryable';
+    const orphanId = await seedOrphanCleanup(harness, buildId);
+    await runInDurableObject(harness.stub, instance => {
+      const store = (instance as unknown as { store: BuildStore }).store;
+      const original = store.transition.bind(store);
+      let failed = false;
+      store.transition = (...args) => {
+        if (!failed) {
+          failed = true;
+          throw new Error('transient Durable Object storage failure');
+        }
+        return original(...args);
+      };
+    });
+
+    const before = Date.now();
+    await expect(tick(harness)).resolves.toBeUndefined();
+
+    expect(await status(harness)).toMatchObject({
+      activeBuild: { buildId, state: 'stopping' },
+    });
+    expect(harness.alarms.at(-1)).toBeGreaterThanOrEqual(before + PREPARING_TICK_MS);
+    await runInDurableObject(harness.stub, instance => {
+      expect((instance as unknown as { store: BuildStore }).store.build(orphanId)).toMatchObject({
+        state: 'canceled',
+      });
+    });
+
+    harness.stopResult = 'terminal';
+    await drive(harness);
+    expect(await status(harness)).toMatchObject({
+      activeBuild: null,
+      latestBuild: { buildId, state: 'canceled' },
+    });
+  });
+
+  it('isolates a snapshot cleanup failure and still advances the active build', async () => {
+    const harness = await setup();
+    harness.snapshotCleanup = {
+      manages: () => true,
+      release: async () => 'done',
+    };
+    const accepted = await manualBuild(harness);
+    if (accepted.status !== 'accepted') throw new Error('build not accepted');
+    await runInDurableObject(harness.stub, instance => {
+      const store = (instance as unknown as { store: BuildStore }).store;
+      const original = store.snapshotCleanups.bind(store);
+      let failed = false;
+      store.snapshotCleanups = () => {
+        if (!failed) {
+          failed = true;
+          throw new Error('transient snapshot cleanup storage failure');
+        }
+        return original();
+      };
+    });
+
+    const before = Date.now();
+    await expect(tick(harness)).resolves.toBeUndefined();
+
+    expect(harness.launches).toHaveLength(1);
+    expect(harness.alarms.at(-1)).toBeGreaterThanOrEqual(before + PREPARING_TICK_MS);
   });
 });
 

@@ -19,7 +19,7 @@ function provider(slug: string): OpenRouterProvider {
     name: slug,
     displayName: slug,
     slug,
-    dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+    dataPolicy: { noTraining: true, zdr: true, canPublish: false },
   };
 }
 
@@ -210,7 +210,7 @@ describe('injectVirtualModels', () => {
           openrouter_required: true,
           is_free: true,
           pricing: { prompt: '0', completion: '0' },
-          data_policy: { training: true, retainsPrompts: true },
+          data_policy: { noTraining: false, zdr: false },
         },
       }),
     ]);
@@ -233,6 +233,52 @@ describe('injectVirtualModels', () => {
       VIRTUAL_PROVIDER.slug,
     ]);
     expect(providerModelData[1]?.models.map(model => model.slug)).toEqual([SONNET_LATEST]);
+  });
+
+  test('lists aliases missing from the text catalog under the providers of their target', () => {
+    const jev = 'typesafe/jev-1.16';
+    const jevLatest = '~typesafe/jev-latest';
+    const imageLatest = '~vendor/image-latest';
+    const jevModel = {
+      ...snapshotModel(jev),
+      description: 'Jev description',
+      output_modalities: ['decisions'],
+    };
+    const params = {
+      catalogModels: [catalogModel(SONNET_LATEST, 'Latest')],
+      storedModels: {
+        [jev]: storedModel(jev),
+        [jevLatest]: { ...storedModel(jevLatest, jev), name: 'TypeSafe: Jev Latest' },
+        [imageLatest]: storedModel(imageLatest, 'vendor/image-2'),
+        [SONNET_LATEST]: storedModel(SONNET_LATEST, SONNET),
+      },
+    };
+    const providerModelData = [
+      { provider: provider('typesafe'), models: [jevModel] },
+      { provider: provider('anthropic'), models: [snapshotModel(SONNET)] },
+    ];
+    injectVirtualModels({ ...params, providerModelData, unavailableModelIds: new Set() });
+
+    expect(providerModelData).toHaveLength(2);
+    expect(providerModelData[0]?.models).toEqual([
+      jevModel,
+      {
+        ...jevModel,
+        slug: jevLatest,
+        name: 'TypeSafe: Jev Latest',
+        endpoint: { ...jevModel.endpoint, variant: null },
+      },
+    ]);
+    expect(providerModelData[1]?.models.map(model => model.slug)).toEqual([SONNET, SONNET_LATEST]);
+
+    const unavailable = [{ provider: provider('typesafe'), models: [jevModel] }];
+    injectVirtualModels({
+      ...params,
+      catalogModels: [],
+      providerModelData: unavailable,
+      unavailableModelIds: new Set([jevLatest]),
+    });
+    expect(unavailable[0]?.models).toEqual([jevModel]);
   });
 
   test('only treats `~` ids as aliases of their target', () => {

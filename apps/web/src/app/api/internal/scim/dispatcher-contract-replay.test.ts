@@ -36,9 +36,19 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
 jest.mock('@/lib/workos', () => ({
   getWorkOsClient: jest.fn(async () => ({
     organizations: {
-      getOrganization: jest.fn(async () => {
-        throw Object.assign(new Error('WorkOS organization not found'), { status: 404 });
-      }),
+      getOrganization: jest.fn(async () => ({
+        id: 'org_01M6HCGCHX1X3JZYXAPYG2TKXJ',
+        externalId: null,
+        domains: [
+          {
+            object: 'organization_domain',
+            id: 'org_domain_01M6HCGCK2C1YTV6RBBJE3TPJR',
+            domain: 'integrator-6483000.okta.com',
+            state: 'verified',
+            verificationStrategy: 'dns',
+          },
+        ],
+      })),
     },
   })),
 }));

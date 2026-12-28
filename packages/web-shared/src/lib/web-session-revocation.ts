@@ -1,12 +1,13 @@
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import {
   kilocode_users,
+  passkey_sign_in_tickets,
   web_session_revoked_sessions,
   web_session_signout_attempts,
   type User,
 } from '@kilocode/db/schema';
 import { isSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
-import { and, eq, gt, lt, sql } from 'drizzle-orm';
+import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 import { bumpBrowserSessionReadEpoch } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { hashWebSessionId, revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { reportStepUpFailure } from '@kilocode/web-shared/lib/admin/step-up-observation';
@@ -141,17 +142,93 @@ export async function deleteWebSessionRevocationsForUser(
     .where(eq(web_session_revoked_sessions.kilo_user_id, kiloUserId));
 }
 
+/** Rows one revoked-session delete statement removes at most. */
+export const WEB_SESSION_REVOCATION_CLEANUP_BATCH_SIZE = 1_000;
+/** Delete statements one revoked-session cleanup run issues at most. */
+export const WEB_SESSION_REVOCATION_CLEANUP_MAX_BATCHES = 10;
+
 /**
  * Delete revoked-session rows past their expiry. An expired row no longer
  * refuses anything (legacy resolution only honors unexpired rows), so the
  * cron sweep keeps the table bounded. Resolves the number of rows deleted.
  */
 export async function cleanupExpiredWebSessionRevocations(now: Date = new Date()): Promise<number> {
-  const deleted = await db
-    .delete(web_session_revoked_sessions)
-    .where(lt(web_session_revoked_sessions.expires_at, now.toISOString()))
-    .returning({ session_id_hash: web_session_revoked_sessions.session_id_hash });
-  return deleted.length;
+  const cutoff = now.toISOString();
+  let deleted = 0;
+  for (let batch = 0; batch < WEB_SESSION_REVOCATION_CLEANUP_MAX_BATCHES; batch += 1) {
+    const result = await db.execute(sql`
+      DELETE FROM ${web_session_revoked_sessions}
+      WHERE session_id_hash = ANY (ARRAY(
+        SELECT session_id_hash FROM ${web_session_revoked_sessions}
+        WHERE expires_at < ${cutoff}::timestamptz
+        ORDER BY expires_at ASC
+        LIMIT ${WEB_SESSION_REVOCATION_CLEANUP_BATCH_SIZE}
+        FOR UPDATE SKIP LOCKED
+      ))
+    `);
+    const batchDeleted = result.rowCount ?? 0;
+    deleted += batchDeleted;
+    if (batchDeleted < WEB_SESSION_REVOCATION_CLEANUP_BATCH_SIZE) break;
+  }
+  return deleted;
+}
+
+/**
+ * Sign-out idempotency receipts must outlive UTS's 7-day operation receipt window, so a delayed
+ * retry still finds its receipt; 30 days comfortably covers it while bounding growth.
+ */
+export const WEB_SESSION_SIGNOUT_ATTEMPT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const WEB_SESSION_SIGNOUT_ATTEMPT_BATCH_SIZE = 1_000;
+const WEB_SESSION_SIGNOUT_ATTEMPT_MAX_BATCHES = 10;
+
+export type CleanupWebSessionSignOutAttemptsOptions = {
+  now?: Date;
+  retentionMs?: number;
+  batchSize?: number;
+  maxBatches?: number;
+};
+
+/**
+ * Delete sign-out attempt receipts older than the retention window in bounded
+ * `FOR UPDATE SKIP LOCKED` batches, capped per sweep. Resolves the number of
+ * rows deleted. Stops early when a batch deletes fewer rows than `batchSize`.
+ */
+export async function cleanupExpiredWebSessionSignOutAttempts(
+  options: CleanupWebSessionSignOutAttemptsOptions | Date = {}
+): Promise<number> {
+  const resolved = options instanceof Date ? { now: options } : options;
+  const now = resolved.now ?? new Date();
+  const retentionMs = resolved.retentionMs ?? WEB_SESSION_SIGNOUT_ATTEMPT_RETENTION_MS;
+  const batchSize = resolved.batchSize ?? WEB_SESSION_SIGNOUT_ATTEMPT_BATCH_SIZE;
+  const maxBatches = resolved.maxBatches ?? WEB_SESSION_SIGNOUT_ATTEMPT_MAX_BATCHES;
+  if (!Number.isInteger(batchSize) || batchSize <= 0) {
+    throw new Error(`batchSize must be a positive integer, got ${batchSize}`);
+  }
+  if (!Number.isInteger(maxBatches) || maxBatches <= 0) {
+    throw new Error(`maxBatches must be a positive integer, got ${maxBatches}`);
+  }
+  const cutoff = new Date(now.getTime() - retentionMs).toISOString();
+  let totalDeleted = 0;
+  for (let batch = 0; batch < maxBatches; batch++) {
+    const { rows } = await db.execute<{ attempt_key: string }>(sql`
+      WITH expired AS (
+        SELECT kilo_user_id, attempt_key
+        FROM web_session_signout_attempts
+        WHERE created_at < ${cutoff}
+        ORDER BY created_at ASC
+        LIMIT ${batchSize}
+        FOR UPDATE SKIP LOCKED
+      )
+      DELETE FROM web_session_signout_attempts AS attempts
+      USING expired
+      WHERE attempts.kilo_user_id = expired.kilo_user_id
+        AND attempts.attempt_key = expired.attempt_key
+      RETURNING attempts.attempt_key
+    `);
+    totalDeleted += rows.length;
+    if (rows.length < batchSize) break;
+  }
+  return totalDeleted;
 }
 
 /** The account a revocation signed out, read from the revoking update itself. */
@@ -168,6 +245,11 @@ export type WebSessionRevocationOptions = {
    * new confirmation names a new key and rotates again. Omitted, every call rotates.
    */
   attemptKey?: string;
+  /**
+   * Optional guard executed inside the revocation transaction before any receipt claim or pepper
+   * rotation. Throwing aborts the transaction cleanly.
+   */
+  beforeRevoke?: (tx: DrizzleConnection) => Promise<void>;
 };
 
 /** Rotates the pepper of an existing account; resolves null when no such user exists. */
@@ -232,19 +314,45 @@ async function claimAttemptAndRotateWebSessionPepper(
 }
 
 /**
+ * Retires unconsumed passkey sign-in tickets for `kiloUserId` under the caller's
+ * unit of work, after `kilocode_users` is already locked by the pepper rotation
+ * (matching `consumeSignInTicket` / `resetAccountToMagicLink` lock order:
+ * `kilocode_users` -> `passkey_sign_in_tickets`). Without this, a ticket minted
+ * before sign-out-everywhere could be redeemed afterward under the new pepper.
+ */
+async function deleteUnconsumedPasskeySignInTickets(
+  fromDb: DrizzleConnection,
+  kiloUserId: User['id']
+): Promise<void> {
+  await fromDb
+    .delete(passkey_sign_in_tickets)
+    .where(
+      and(
+        eq(passkey_sign_in_tickets.kilo_user_id, kiloUserId),
+        isNull(passkey_sign_in_tickets.consumed_at)
+      )
+    );
+}
+
+/**
  * Runs the claim (when named), the rotation, and the proof revocation on `fromDb`. Callers pass a
  * transaction so all three commit or roll back together.
  */
 async function revokeWebSessionsOnce(
   fromDb: DrizzleConnection,
   kiloUserId: User['id'],
-  attemptKey: string | undefined
+  attemptKey: string | undefined,
+  beforeRevoke?: (tx: DrizzleConnection) => Promise<void>
 ): Promise<WebSessionRevocation | null> {
+  if (beforeRevoke) {
+    await beforeRevoke(fromDb);
+  }
   const revocation =
     attemptKey === undefined
       ? await rotateWebSessionPepper(fromDb, kiloUserId)
       : await claimAttemptAndRotateWebSessionPepper(fromDb, kiloUserId, attemptKey);
   if (!revocation) return null;
+  await deleteUnconsumedPasskeySignInTickets(fromDb, kiloUserId);
   await revokeStepUpProofs(kiloUserId, 'session_revoked', fromDb);
   return revocation;
 }
@@ -264,15 +372,16 @@ export async function revokeWebSessions(
   options?: WebSessionRevocationOptions
 ): Promise<WebSessionRevocation | null> {
   const attemptKey = options?.attemptKey;
+  const beforeRevoke = options?.beforeRevoke;
   if (fromDb !== db) {
     // A caller's transaction is the unit of work: the receipt claim, the rotation, and the proof
     // revocation commit or roll back together. The transaction owner must call
     // `bumpBrowserSessionReadEpoch()` after its transaction commits.
-    return revokeWebSessionsOnce(fromDb, kiloUserId, attemptKey);
+    return revokeWebSessionsOnce(fromDb, kiloUserId, attemptKey, beforeRevoke);
   }
   if (attemptKey !== undefined || webAccountCopyEnabled()) {
     return withWebAuthorityWriter(async tx => {
-      const rotated = await revokeWebSessionsOnce(tx, kiloUserId, attemptKey);
+      const rotated = await revokeWebSessionsOnce(tx, kiloUserId, attemptKey, beforeRevoke);
       // A hold-enrolled account's authority row belongs to its prepared hold: advancing the
       // version would throw, while the pepper rotation above already ends its web sessions.
       if (rotated && webAuthorityEnabled() && !(await holdsWebAuthority(tx, kiloUserId))) {
@@ -281,7 +390,15 @@ export async function revokeWebSessions(
       return rotated;
     });
   }
-  const revocation = await rotateWebSessionPepper(db, kiloUserId);
+  const revocation = await db.transaction(async tx => {
+    if (beforeRevoke) {
+      await beforeRevoke(tx);
+    }
+    const rotated = await rotateWebSessionPepper(tx, kiloUserId);
+    if (!rotated) return null;
+    await deleteUnconsumedPasskeySignInTickets(tx, kiloUserId);
+    return rotated;
+  });
   if (!revocation) return null;
   bumpBrowserSessionReadEpoch();
   // Every proof is bound to a session that is now invalid. The pepper update is the authoritative

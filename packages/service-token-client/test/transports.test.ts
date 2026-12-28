@@ -1,6 +1,8 @@
+import type * as StsContracts from '@kilocode/sts-contracts';
 import {
   PendingIdentityDenialError,
   StsTransportError,
+  TOKEN_SIGNER_DEADLINE_MS,
   verifyBrokerCallerProof,
   type MintRequest,
   type MintResult,
@@ -9,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MINT_BATCH_WINDOW_MS } from '../src/client';
 import { ServiceTokenError } from '../src/errors';
 import { createHttpServiceTokens, HTTP_ATTEMPT_TIMEOUT_MS } from '../src/http';
+import type * as SharedTokenModule from '../src/vercel/shared-token';
 import {
   brokerProofFromEnv,
   createWorkerServiceTokens,
@@ -23,14 +26,14 @@ const PROOF = {
 const WEB = { audience: 'web', scope: 'web:sts.canary' };
 const INGEST = { audience: 'usage-ingest', scope: 'usage-ingest:sts.canary' };
 
-function issued(request: MintRequest): MintResult {
+function issued(request: MintRequest, token = 'header.payload.signature'): MintResult {
   return {
     status: 'ok',
     tokens: request.tokens.map(({ audience, scope }) => ({
       status: 'issued',
       audience,
       scope,
-      token: 'header.payload.signature',
+      token,
       jti: 'jti-1',
       expiresAt: Math.floor(Date.now() / 1000) + 300,
     })),
@@ -67,6 +70,25 @@ afterEach(() => {
 });
 
 describe('createWorkerServiceTokens', () => {
+  it.each(['EdDSA', 'ML-DSA-87'])('preserves the full %s JWS through mint and cache', async alg => {
+    // The client transports opaque tokens. The receiver must get the exact signed bytes.
+    const algorithm = alg === 'EdDSA' ? 'Ed25519' : alg;
+    const pair = await crypto.subtle.generateKey(algorithm, false, ['sign', 'verify']);
+    if (!('privateKey' in pair)) throw new Error('expected a signing key pair');
+    const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+    const header = encode({ alg, kid: 'test', typ: 'at+jwt' });
+    const payload = encode({ aud: WEB.audience, scope: WEB.scope });
+    const input = Buffer.from(`${header}.${payload}`);
+    const signature = await crypto.subtle.sign(algorithm, pair.privateKey, input);
+    const token = `${header}.${payload}.${Buffer.from(signature).toString('base64url')}`;
+    const tokens = createWorkerServiceTokens(
+      { mintTokens: async request => issued(request, token) },
+      PROOF
+    );
+    expect(await settle(tokens.get(WEB))).toBe(token);
+    expect(await tokens.get(WEB)).toBe(token);
+  });
+
   it('mints through the binding and disposes the RPC result', async () => {
     const dispose = vi.fn();
     const mintTokens = vi.fn(async (request: MintRequest) => ({
@@ -168,9 +190,11 @@ describe('createHttpServiceTokens', () => {
 
   it('reports the already-parsed mint result to the observer, without cloning the response', async () => {
     const onMintResult = vi.fn();
+    let minted: MintResult | undefined;
     const fetchFn = vi.fn(async (_url: string, init?: RequestInit) => {
       const request = JSON.parse(init?.body as string) as MintRequest;
-      const response = Response.json(issued(request), { status: 200 });
+      minted = issued(request);
+      const response = Response.json(minted, { status: 200 });
       // The old counting path cloned the body to count the mint; the observer must not need to.
       Object.defineProperty(response, 'clone', {
         value: () => {
@@ -190,7 +214,7 @@ describe('createHttpServiceTokens', () => {
     expect(onMintResult).toHaveBeenCalledTimes(1);
     expect(onMintResult).toHaveBeenCalledWith({
       request: { tokens: [WEB] },
-      result: issued({ tokens: [WEB] }),
+      result: minted,
       httpStatus: 200,
       issued: true,
     });
@@ -792,5 +816,89 @@ describe('failure codes', () => {
       deniedReason: 'invalid_request',
       code: 'configuration',
     });
+  });
+});
+
+describe('token-signer deadline contract', () => {
+  it('derives HTTP_ATTEMPT_TIMEOUT_MS from DEFAULT_SETTINGS.deadlineMs', async () => {
+    vi.resetModules();
+    vi.doMock('../src/vercel/shared-token', async importOriginal => {
+      const actual = await importOriginal<typeof SharedTokenModule>();
+      return { ...actual, DEFAULT_SETTINGS: { ...actual.DEFAULT_SETTINGS, deadlineMs: 13_000 } };
+    });
+    try {
+      const http = await import('../src/http');
+      expect(http.HTTP_ATTEMPT_TIMEOUT_MS).toBe(13_000 + TOKEN_SIGNER_DEADLINE_MS + 5_000);
+    } finally {
+      vi.doUnmock('../src/vercel/shared-token');
+      vi.resetModules();
+    }
+  });
+
+  it('derives HTTP and Worker timeouts and the mint reserve from TOKEN_SIGNER_DEADLINE_MS', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/sts-contracts', async importOriginal => {
+      const actual = await importOriginal<typeof StsContracts>();
+      return { ...actual, TOKEN_SIGNER_DEADLINE_MS: 7_000 };
+    });
+    try {
+      const http = await import('../src/http');
+      const worker = await import('../src/worker');
+      expect(http.HTTP_ATTEMPT_TIMEOUT_MS).toBe(20_000 + 7_000 + 5_000);
+      expect(worker.WORKER_ATTEMPT_TIMEOUT_MS).toBe(7_000 + 5_000);
+
+      let signal: AbortSignal | undefined;
+      const tokens = http.createHttpServiceTokens({
+        stsUrl: 'https://sts.test',
+        getIdentityToken: () => 'identity-token',
+        fetch: (async (_url, init) => {
+          signal = init?.signal ?? undefined;
+          if (signal === undefined) throw new Error('the request carried no signal');
+          return stalledResponse(signal);
+        }) as typeof fetch,
+      });
+      const reading = tokens.get(WEB).catch((caught: unknown) => caught);
+      await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 1);
+      expect(signal).toBeInstanceOf(AbortSignal);
+      // The request timeout is the 7 s deadline plus 5 s of transit, not a fixed 10 s.
+      await vi.advanceTimersByTimeAsync(11_000);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_001);
+      expect(signal?.aborted).toBe(true);
+      expect(await reading).toBeInstanceOf(ServiceTokenError);
+
+      // The mint reserve is also derived: with a pending identity token the attempt gives up
+      // 7 s before its deadline (24.5 s in), not at the old hardcoded 5 s reserve (26.5 s in).
+      const pendingToken = Promise.withResolvers<string>();
+      const getIdentityToken = vi.fn(() => pendingToken.promise);
+      const fetchFn = vi.fn<typeof fetch>();
+      const identityTokens = http.createHttpServiceTokens({
+        stsUrl: 'https://sts.test',
+        getIdentityToken,
+        fetch: fetchFn,
+      });
+      let identityError: unknown = null;
+      void identityTokens.get(WEB).catch((caught: unknown) => {
+        identityError = caught;
+      });
+      await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 1);
+      expect(getIdentityToken).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(24_498);
+      expect(identityError).toBeNull();
+      await vi.advanceTimersByTimeAsync(2);
+      expect(identityError).toMatchObject({
+        reason: 'unavailable',
+        code: 'timeout',
+        cause: {
+          name: 'StsTransportError',
+          code: 'timeout',
+          message: 'the STS identity token was not ready in time for a mint',
+        },
+      });
+      expect(fetchFn).not.toHaveBeenCalled();
+    } finally {
+      vi.doUnmock('@kilocode/sts-contracts');
+      vi.resetModules();
+    }
   });
 });

@@ -7,6 +7,8 @@ import { useTRPC } from '@/lib/trpc/utils';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Switch } from '@/components/ui/switch';
 import { Skeleton } from '@/components/ui/skeleton';
+import { cn } from '@/lib/utils';
+import { byokCardContentClass, byokCardHeaderClass } from './ByokConnections';
 
 export const KILO_CREDITS_FALLBACK_TITLE = 'Fall back to Kilo credits';
 export const KILO_CREDITS_FALLBACK_READ_ONLY_NOTE =
@@ -22,12 +24,12 @@ const CREDITS_OWNER = { personal: 'your', organization: "the organization's" } a
 export function kiloCreditsFallbackDescription(enabled: boolean, isOrganization: boolean) {
   const scope = isOrganization ? 'organization' : 'personal';
   return enabled
-    ? `Requests that ${UNSERVABLE_REQUESTS[scope]} cannot serve (disconnected, rate limited, out of quota, or failing) continue on Kilo's own providers and are charged to ${CREDITS_OWNER[scope]} Kilo credits.`
-    : `Requests that ${UNSERVABLE_REQUESTS[scope]} cannot serve (disconnected, rate limited, out of quota, or failing) fail with an error instead. ${isOrganization ? "The organization's" : 'Your'} Kilo credits are never used for them.`;
+    ? `Requests that ${UNSERVABLE_REQUESTS[scope]} cannot serve (rate limited, out of quota, or failing) continue on Kilo's own providers and are charged to ${CREDITS_OWNER[scope]} Kilo credits.`
+    : `Requests that ${UNSERVABLE_REQUESTS[scope]} cannot serve (rate limited, out of quota, or failing) fail with an error instead. ${isOrganization ? "The organization's" : 'Your'} Kilo credits are never used for them.`;
 }
 
 export const KILO_CREDITS_FALLBACK_SCOPE_NOTE =
-  'Requests for models with no BYOK route, or whose keys and connections are all turned off, always use Kilo credits. Auto models always fall back to Kilo credits.';
+  'Requests for models with no BYOK route, or whose keys and connections are disconnected or all turned off, always use Kilo credits. Auto models always fall back to Kilo credits.';
 
 export type ByokKiloCreditsFallbackCardViewProps = {
   /** `undefined` while the setting loads. */
@@ -53,7 +55,7 @@ export function ByokKiloCreditsFallbackCardView({
   const descriptionId = useId();
   return (
     <Card>
-      <CardHeader className="grid grid-cols-[1fr_auto] items-center gap-4 pb-4">
+      <CardHeader className={byokCardHeaderClass}>
         <CardTitle id={titleId}>{KILO_CREDITS_FALLBACK_TITLE}</CardTitle>
         {enabled === undefined ? (
           loadFailed ? null : (
@@ -69,7 +71,7 @@ export function ByokKiloCreditsFallbackCardView({
           />
         )}
       </CardHeader>
-      <CardContent className="flex flex-col gap-2" id={descriptionId}>
+      <CardContent className={cn(byokCardContentClass, 'flex flex-col gap-2')} id={descriptionId}>
         {enabled === undefined ? (
           loadFailed ? (
             <p className="type-body text-status-destructive">

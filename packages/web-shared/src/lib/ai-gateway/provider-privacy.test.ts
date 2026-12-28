@@ -1,4 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
+import { ClassifierProviderSchema } from '@kilocode/auto-routing-contracts';
 import {
   composeProviderPreferences,
   getEffectiveProviderPrivacy,
@@ -197,6 +198,43 @@ describe('composeProviderPreferences', () => {
       })
     ).toEqual({ kind: 'eligible', provider: undefined });
   });
+
+  it('emits the organization route slug for canonical matches in request order', () => {
+    const requestProvider: OpenRouterProviderConfig = {
+      only: [' Bedrock ', 'AZURE', 'google-vertex'],
+      sort: 'latency',
+    };
+    expect(
+      composeProviderPreferences({
+        requestProvider,
+        organizationOnly: ['amazon-bedrock', 'openai', 'google-vertex'],
+        effectivePrivacy: getEffectiveProviderPrivacy(requestProvider),
+      })
+    ).toEqual({
+      kind: 'eligible',
+      provider: {
+        only: ['amazon-bedrock', 'google-vertex'],
+        sort: 'latency',
+      },
+    });
+  });
+
+  it('lets canonical ignore win over only while endpoint ignores leave providers eligible', () => {
+    expect(
+      composeProviderPreferences({
+        requestProvider: { only: ['amazon-bedrock'], ignore: [' BEDROCK '] },
+        organizationOnly: ['amazon-bedrock'],
+        effectivePrivacy: {},
+      })
+    ).toEqual({ kind: 'none' });
+    expect(
+      composeProviderPreferences({
+        requestProvider: { only: ['openai'], ignore: ['openai/turbo'] },
+        organizationOnly: ['openai'],
+        effectivePrivacy: {},
+      })
+    ).toEqual({ kind: 'eligible', provider: { only: ['openai'], ignore: ['openai/turbo'] } });
+  });
 });
 
 describe('providerPrivacySchema', () => {
@@ -220,6 +258,15 @@ describe('providerPrivacySchema', () => {
         api_key: 'untrusted-client-key',
       })
     ).toEqual({ data_collection: 'deny', zdr: true });
+  });
+
+  it('shares privacy fields with the strict classifier provider contract', () => {
+    const privacy = { data_collection: 'allow', zdr: false } as const;
+    expect(providerPrivacySchema.parse(privacy)).toEqual(ClassifierProviderSchema.parse(privacy));
+    expect(providerPrivacySchema.parse({ ...privacy, only: ['openai'] })).toEqual(privacy);
+    expect(ClassifierProviderSchema.safeParse({ ...privacy, only: ['openai'] }).success).toBe(
+      false
+    );
   });
 });
 

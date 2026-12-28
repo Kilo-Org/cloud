@@ -80,6 +80,8 @@ const simpleWebAuthn = jest.requireMock('@simplewebauthn/browser') as {
 const mockStartAuthentication = simpleWebAuthn.startAuthentication;
 const mockStartRegistration = simpleWebAuthn.startRegistration;
 const mockFetch = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+let mockPathname = '/admin/users';
+jest.mock('next/navigation', () => ({ usePathname: () => mockPathname }));
 
 type LinkedomModule = {
   parseHTML: (html: string) => { window: Record<string, any>; document: Document };
@@ -199,6 +201,7 @@ beforeEach(() => {
   mockStatus.enrolled = true;
   mockStatus.utsStepUp = null;
   mockFetch.mockReset();
+  mockPathname = '/admin/users';
   (globalThis as { fetch: unknown }).fetch = mockFetch;
 });
 
@@ -505,6 +508,25 @@ describe('StepUpDialog', () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
+  it('redirects session-class step-up on /admin/signing-keys directly to UTS passkey step-up', async () => {
+    const sessionId = '11111111-1111-4111-8111-111111111111';
+    mockStatus.utsStepUp = { issuer: 'https://uts.kiloapps.io', sessionId };
+    mount({ code: 'MFA_REQUIRED', actionClass: 'platform_read' });
+    const assign = jest.fn();
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { pathname: '/admin/signing-keys', search: '', assign },
+    });
+
+    act(() => button('Verify with passkey')?.click());
+    await flush();
+
+    expect(assign).toHaveBeenCalledWith(
+      `https://uts.kiloapps.io/signin/passkey/step-up?return_to=%2Fadmin%2Fsigning-keys&session_id=${sessionId}`
+    );
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
   it('redirects session-class step-up on /admin/secrets with query directly to UTS passkey step-up', async () => {
     const sessionId = '11111111-1111-4111-8111-111111111111';
     mockStatus.utsStepUp = { issuer: 'https://uts.kiloapps.io', sessionId };
@@ -603,6 +625,43 @@ describe('StepUpDialog', () => {
     expect(assign).toHaveBeenCalledWith(
       `https://uts.kiloapps.io/signin/passkey/step-up?return_to=%2Fadmin%2Fusers&session_id=${sessionId}`
     );
+  });
+
+  it('hides the UTS fallback when the route becomes a UTS step-up path without remounting', async () => {
+    const sessionId = '11111111-1111-4111-8111-111111111111';
+    mockStatus.utsStepUp = { issuer: 'https://uts.kiloapps.io', sessionId };
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ challengeId: 'c', options: { challenge: 'c' } }),
+    });
+    const cancelled = new Error('cancelled');
+    cancelled.name = 'NotAllowedError';
+    mockStartAuthentication.mockRejectedValueOnce(cancelled);
+    const requirement = { code: 'MFA_REQUIRED' as const, actionClass: 'platform_read' as const };
+    mount(requirement);
+    const assign = jest.fn();
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { pathname: '/admin/users', search: '', assign },
+    });
+
+    act(() => button('Verify with passkey')?.click());
+    await flush();
+    expect(button('Verify with UTS passkey')).toBeDefined();
+
+    mockPathname = '/admin/secrets';
+    act(() => {
+      mounted!.root.render(
+        createElement(StepUpDialog, {
+          open: true,
+          requirement,
+          onVerified,
+          onCancel,
+        })
+      );
+    });
+
+    expect(button('Verify with UTS passkey')).toBeUndefined();
   });
 
   it('offers the UTS fallback instead of auto-starting enrollment when local step-up returns NOT_ENROLLED on a UTS session', async () => {

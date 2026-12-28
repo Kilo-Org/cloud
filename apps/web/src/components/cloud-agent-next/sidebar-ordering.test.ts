@@ -21,13 +21,7 @@ function row(
     createdAt: AT,
     lastActivityAt: AT,
     sidebarPosition: null,
-    folderId: null,
-    parentWorktreeId: null,
-    prState: null,
-    status: null,
     statusUpdatedAt: null,
-    hasPendingQuestion: false,
-    lastTurnFailed: false,
     destination: { kind: 'ungrouped' },
     ...overrides,
   };
@@ -39,6 +33,21 @@ function group(
   layers: SidebarWorkspaceRow[] = []
 ): SidebarWorkspaceGroup {
   return { root: row(worktreeId, overrides), layers };
+}
+
+function countReads<K extends keyof SidebarWorkspaceRow>(
+  target: SidebarWorkspaceRow,
+  key: K,
+  onRead: () => void
+): void {
+  const value = target[key];
+  Object.defineProperty(target, key, {
+    enumerable: true,
+    get() {
+      onRead();
+      return value;
+    },
+  });
 }
 
 describe('workspace ordering', () => {
@@ -90,6 +99,32 @@ describe('workspace ordering', () => {
     ]);
     expect(sortWorkspaceGroups([group('other'), stacked], 'activity')[0]).toBe(stacked);
   });
+
+  it('parses each activity timestamp once per group row before sorting', () => {
+    let reads = 0;
+    const groups = Array.from({ length: 24 }, (_, index) => {
+      const timestamp = new Date(Date.UTC(2026, 0, 1, index)).toISOString();
+      const root = row(`root-${String(index).padStart(2, '0')}`, { lastActivityAt: timestamp });
+      countReads(root, 'lastActivityAt', () => reads++);
+      const layers = Array.from({ length: 2 }, (_, layerIndex) => {
+        const layer = row(`layer-${index}-${layerIndex}`, {
+          lastActivityAt: new Date(Date.UTC(2026, 1, 1, index, layerIndex)).toISOString(),
+        });
+        countReads(layer, 'lastActivityAt', () => reads++);
+        return layer;
+      });
+      return { root, layers };
+    });
+
+    const sorted = sortWorkspaceGroups(groups, 'activity');
+
+    expect(sorted.map(item => item.root.worktreeId).slice(0, 3)).toEqual([
+      'root-23',
+      'root-22',
+      'root-21',
+    ]);
+    expect(reads).toBe(groups.length * 3);
+  });
 });
 
 describe('smart folder ordering', () => {
@@ -130,6 +165,33 @@ describe('smart folder ordering', () => {
     ]);
   });
 
+  it('reads each new arrival timestamp once before sorting', () => {
+    let reads = 0;
+    const groups = Array.from({ length: 24 }, (_, index) => {
+      const root = row(`root-${String(index).padStart(2, '0')}`, {
+        statusUpdatedAt: new Date(Date.UTC(2026, 0, 1, index)).toISOString(),
+      });
+      countReads(root, 'statusUpdatedAt', () => reads++);
+      const layers = Array.from({ length: 2 }, (_, layerIndex) => {
+        const layer = row(`layer-${index}-${layerIndex}`, {
+          statusUpdatedAt: new Date(Date.UTC(2026, 1, 1, index, layerIndex)).toISOString(),
+        });
+        countReads(layer, 'statusUpdatedAt', () => reads++);
+        return layer;
+      });
+      return { root, layers };
+    });
+
+    const sorted = sortSmartFolderGroups(groups, 'manual', ['absent']);
+
+    expect(sorted.map(item => item.root.worktreeId).slice(0, 3)).toEqual([
+      'root-23',
+      'root-22',
+      'root-21',
+    ]);
+    expect(reads).toBe(groups.length * 3);
+  });
+
   it.each(['created', 'activity'] as const)(
     'keeps %s sorting independent of manual order',
     order => {
@@ -162,10 +224,10 @@ describe('groupWorkspaceGroupsByDestination', () => {
     expect(destinations.unfiled).toEqual([]);
   });
 
-  it('does not recalculate destinations from live status or PR information', () => {
+  it('preserves server-selected destinations without recalculating them', () => {
     const destinations = groupWorkspaceGroupsByDestination([
-      group('ungrouped', { status: 'question', prState: 'open' }),
-      { ...manual, layers: [row('running', { status: 'failed' })] },
+      group('ungrouped'),
+      { ...manual, layers: [row('running')] },
     ]);
     expect(destinations.smart.size).toBe(0);
     expect(destinations.manual.get('manual-folder')?.map(item => item.root.worktreeId)).toEqual([

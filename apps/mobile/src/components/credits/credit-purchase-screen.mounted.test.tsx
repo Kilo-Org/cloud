@@ -59,6 +59,7 @@ const owner = vi.hoisted(() => ({
 const balance = vi.hoisted(() => ({
   balance: 1234,
   state: 'ok' as 'ok' | 'pending' | 'error',
+  fetchCount: 0,
 }));
 const creditBlocks = vi.hoisted(() => ({
   entries: [] as { balance_mUsd: number; expiry_date: string | null }[],
@@ -198,7 +199,10 @@ vi.mock('@/lib/trpc', () => ({
       getContextBalance: {
         queryOptions: () => ({
           queryKey: ['user', 'getContextBalance', {}],
-          queryFn: () => answerRead(balance.state, { balance: balance.balance, isDepleted: false }),
+          queryFn: () => {
+            balance.fetchCount += 1;
+            return answerRead(balance.state, { balance: balance.balance, isDepleted: false });
+          },
         }),
       },
       getCreditBlocks: {
@@ -378,6 +382,7 @@ describe('CreditPurchaseScreen', () => {
     owner.completedPurchaseCount = 0;
     balance.balance = 1234;
     balance.state = 'ok';
+    balance.fetchCount = 0;
     creditBlocks.entries = [];
     creditBlocks.state = 'ok';
     hideBalancePref.hideBalance = false;
@@ -1753,14 +1758,12 @@ describe('CreditPurchaseScreen', () => {
     unmount();
   });
 
-  it('announces a granted purchase with the purchased toast and refreshes the balance', async () => {
+  it('announces a granted purchase without an extra balance fetch, then refreshes once on invalidation', async () => {
     const { renderer, queryClient, unmount } = await renderWithProviders(
       createElement(CreditPurchaseScreen)
     );
-    await waitFor(() => packRows(renderer).length === 4);
-
-    owner.completedPurchaseCount = 1;
-    await act(async () => {
+    await waitFor(() => packRows(renderer).length === 4 && balance.fetchCount === 1);
+    const update = () => {
       renderer.update(
         createElement(
           QueryClientProvider,
@@ -1768,11 +1771,67 @@ describe('CreditPurchaseScreen', () => {
           createElement(CreditPurchaseScreen)
         )
       );
-      await Promise.resolve();
-    });
+    };
 
+    for (let count = 1; count <= 2; count += 1) {
+      owner.completedPurchaseCount = count;
+      balance.balance = 1234 + count;
+      const expectedAmount = `$${(1234 + count).toLocaleString('en-US', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })}`;
+      // eslint-disable-next-line no-await-in-loop -- each purchase completes before the next one starts
+      await act(async () => {
+        update();
+        await new Promise(resolve => {
+          setTimeout(resolve, 0);
+        });
+      });
+      // The completion invalidation is the only post-purchase balance fetch;
+      // the screen effect itself must not issue a duplicate refetch.
+      expect(balance.fetchCount).toBe(count);
+
+      // eslint-disable-next-line no-await-in-loop -- invalidate and wait for each purchase's refresh before the next
+      await act(async () => {
+        await queryClient.invalidateQueries({ queryKey: ['user', 'getContextBalance', {}] });
+      });
+      // eslint-disable-next-line no-await-in-loop -- wait for each purchase's balance refresh before the next
+      await waitFor(
+        () => balance.fetchCount === count + 1 && allText(renderer).includes(expectedAmount)
+      );
+    }
+
+    expect(toastMock.success).toHaveBeenCalledTimes(2);
     expect(toastMock.success).toHaveBeenCalledWith('Credits added to your balance.');
+    expect(allText(renderer)).toContain('$1,236.00');
     expect(packRows(renderer)).toHaveLength(4);
+    unmount();
+  });
+
+  it('retries a failed balance read when the retry target is pressed', async () => {
+    balance.state = 'error';
+    const { renderer, unmount } = await renderWithProviders(createElement(CreditPurchaseScreen));
+    await waitFor(() => allText(renderer).includes('Failed to load balance. Tap to retry.'));
+    expect(balance.fetchCount).toBe(1);
+
+    balance.state = 'ok';
+    balance.balance = 4321;
+    const retry = renderer.root.findAll(
+      node =>
+        String(node.type) === 'Pressable' &&
+        typeof (node.props as { accessibilityLabel?: unknown }).accessibilityLabel === 'string' &&
+        (node.props as { accessibilityLabel: string }).accessibilityLabel.includes(
+          'Failed to load balance'
+        )
+    )[0];
+    if (!retry) {
+      throw new Error('expected the balance retry target');
+    }
+    await act(() => {
+      (retry.props as { onPress: () => void }).onPress();
+    });
+    await waitFor(() => allText(renderer).includes('$4,321.00'));
+    expect(balance.fetchCount).toBe(2);
     unmount();
   });
 

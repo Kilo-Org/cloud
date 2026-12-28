@@ -14,23 +14,16 @@
  * (`unsupported`) from a transient transport failure worth retrying
  * (`transport`).
  */
-import { runListCommand } from './command-result';
+import {
+  parseListCommandPayload,
+  runListCommand,
+  unsupportedCommandErrors,
+} from './command-result';
 import { listDirectoriesV1Schema } from './schemas';
 import type { ListDirectoriesV1 } from './schemas';
 import type { UserWebConnection } from './user-web-connection';
 
 export type { ListDirectoriesV1 } from './schemas';
-
-/**
- * Delivered error strings that mean the CLI cannot serve this command at all.
- * An old CLI rejects the unknown command before parsing the request, and a
- * newer CLI rejects a malformed request body. Both are permanent for this
- * command and must not be retried.
- */
-const UNSUPPORTED_DELIVERED_ERRORS = new Set([
-  'unknown command: list_directories',
-  'invalid list_directories request',
-]);
 
 export type ListDirectoriesResult =
   | { ok: true; path: string; directories: ListDirectoriesV1['directories'] }
@@ -75,13 +68,14 @@ export async function listDirectoriesOnConnection(
         data: { protocolVersion: 1, ...(path ? { path } : {}) },
         expectedConnectionId: connectionId,
       }),
-    unsupportedDeliveredErrors: UNSUPPORTED_DELIVERED_ERRORS,
-    parse: raw => {
-      const parsed = listDirectoriesV1Schema.safeParse(raw);
-      return parsed.success
-        ? { ok: true, value: { path: parsed.data.path, directories: parsed.data.directories } }
-        : { ok: false };
-    },
+    unsupportedDeliveredErrors: unsupportedCommandErrors(
+      'list_directories',
+      'invalid list_directories request'
+    ),
+    parse: parseListCommandPayload(listDirectoriesV1Schema, data => ({
+      path: data.path,
+      directories: data.directories,
+    })),
   });
   if (!outcome.ok) return outcome;
   return { ok: true, ...outcome.value };

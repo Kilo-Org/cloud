@@ -1,10 +1,17 @@
 import { getWorkerDb } from '@kilocode/db/client';
-import { kilocode_users } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
+import { liveDeviceSessionCondition } from '@kilocode/db/device-session-condition';
+import { device_sessions, kilocode_users } from '@kilocode/db/schema';
+import { eq, sql } from 'drizzle-orm';
 import { decodeJwt } from 'jose';
 
+import { isBlockedAccount } from './account-access';
 import { getCachedSecret } from './cached-secret';
-import { findActiveDeviceSession, deviceSessionIdSchema } from './device-session-auth';
+import {
+  DeviceSessionLookupError,
+  findActiveDeviceSession,
+  isActiveDeviceSession,
+  deviceSessionIdSchema,
+} from './device-session-auth';
 import { verifyKiloToken, type KiloTokenPayload } from './kilo-token';
 import {
   isKiloTokenPepperCurrent,
@@ -40,6 +47,16 @@ export type GetActiveDeviceSession = (
   userId: string
 ) => Promise<boolean>;
 
+export type KiloUserAuthWithDeviceSessionResult = KiloUserPepperResult & {
+  deviceSessionActive: boolean;
+};
+
+export type GetUserAuthWithDeviceSession = (
+  connectionString: string,
+  userId: string,
+  deviceSessionId: string
+) => Promise<KiloUserAuthWithDeviceSessionResult | null | undefined>;
+
 type KiloBearerAudienceOptions =
   | {
       audience?: string;
@@ -71,8 +88,62 @@ export async function findKiloUserPepper(
   if (!row) return undefined;
   return {
     pepper: row.api_token_pepper ?? null,
-    blocked: Boolean(row.blocked_at || row.blocked_reason),
+    blocked: isBlockedAccount(row),
   };
+}
+
+/**
+ * The account row and the device session's live state in one query. A failure propagates as the
+ * driver raised it, SQL parameters included: only a caller that reports failures through a
+ * redacting logger may use it. Everyone else uses `findKiloUserPepperWithDeviceSession`.
+ */
+export async function queryKiloUserPepperWithDeviceSession(
+  connectionString: string,
+  userId: string,
+  deviceSessionId: string
+): Promise<KiloUserAuthWithDeviceSessionResult | null | undefined> {
+  const db = getWorkerDb(connectionString, {
+    connectionTimeoutMillis: 2_000,
+    query_timeout: 2_000,
+  });
+  const liveDeviceSession = liveDeviceSessionCondition({ deviceSessionId, userId });
+  const deviceSessionActive = deviceSessionIdSchema.safeParse(deviceSessionId).success
+    ? sql<boolean>`EXISTS (SELECT 1 FROM ${device_sessions} WHERE ${liveDeviceSession})`
+    : sql<boolean>`false`;
+  const rows = await db
+    .select({
+      api_token_pepper: kilocode_users.api_token_pepper,
+      blocked_at: kilocode_users.blocked_at,
+      blocked_reason: kilocode_users.blocked_reason,
+      device_session_active: deviceSessionActive,
+      checked_at: sql`NOW()`,
+    })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, userId))
+    .limit(1);
+  const row = rows[0];
+  if (!row) return undefined;
+  return {
+    pepper: row.api_token_pepper ?? null,
+    blocked: isBlockedAccount(row),
+    deviceSessionActive:
+      typeof row.device_session_active === 'boolean'
+        ? row.device_session_active
+        : await isActiveDeviceSession(db, deviceSessionId, userId),
+  };
+}
+
+/** `queryKiloUserPepperWithDeviceSession` with any failure scrubbed of SQL and parameters. */
+export async function findKiloUserPepperWithDeviceSession(
+  connectionString: string,
+  userId: string,
+  deviceSessionId: string
+): Promise<KiloUserAuthWithDeviceSessionResult | null | undefined> {
+  try {
+    return await queryKiloUserPepperWithDeviceSession(connectionString, userId, deviceSessionId);
+  } catch {
+    throw new DeviceSessionLookupError();
+  }
 }
 
 type KiloBearerVerificationParams = {
@@ -82,6 +153,7 @@ type KiloBearerVerificationParams = {
   connectionString: string;
   getUserPepper?: GetKiloUserPepper;
   getActiveDeviceSession?: GetActiveDeviceSession;
+  getUserAuthWithDeviceSession?: GetUserAuthWithDeviceSession;
   allowBlocked?: boolean;
   onRefusal?: (reason: KiloBearerRefusal) => void;
   /** Runs after token/audience/env/device-claim checks and before any account lookup. */
@@ -143,8 +215,6 @@ async function verifyKiloBearer(
     return null;
   }
 
-  const getUserPepper = params.getUserPepper ?? findKiloUserPepper;
-
   const secret =
     typeof params.nextAuthSecret === 'string'
       ? params.nextAuthSecret
@@ -189,19 +259,41 @@ async function verifyKiloBearer(
     return null;
   }
 
-  // The pepper and device-session reads are independent, so they share one
-  // round-trip window instead of stacking on the caller's budget.
-  const getActiveDeviceSession = params.getActiveDeviceSession ?? findActiveDeviceSession;
-  const [result, deviceSessionActive] = await Promise.all([
-    getUserPepper(params.connectionString, payload.kiloUserId),
-    payload.deviceSessionId === undefined
-      ? true
-      : getActiveDeviceSession(
-          params.connectionString,
-          payload.deviceSessionId,
-          payload.kiloUserId
-        ),
-  ]);
+  const deviceSessionId = payload.deviceSessionId;
+  let result: KiloUserPepperResult | null | undefined;
+  let deviceSessionActive = true;
+  if (deviceSessionId !== undefined && params.getUserAuthWithDeviceSession) {
+    const combined = await params.getUserAuthWithDeviceSession(
+      params.connectionString,
+      payload.kiloUserId,
+      deviceSessionId
+    );
+    result = combined;
+    deviceSessionActive = combined?.deviceSessionActive ?? false;
+  } else if (
+    deviceSessionId !== undefined &&
+    !params.getUserPepper &&
+    !params.getActiveDeviceSession
+  ) {
+    const combined = await findKiloUserPepperWithDeviceSession(
+      params.connectionString,
+      payload.kiloUserId,
+      deviceSessionId
+    );
+    result = combined;
+    deviceSessionActive = combined?.deviceSessionActive ?? false;
+  } else {
+    // The pepper and device-session reads are independent, so they share one
+    // round-trip window instead of stacking on the caller's budget.
+    const getUserPepper = params.getUserPepper ?? findKiloUserPepper;
+    const getActiveDeviceSession = params.getActiveDeviceSession ?? findActiveDeviceSession;
+    [result, deviceSessionActive] = await Promise.all([
+      getUserPepper(params.connectionString, payload.kiloUserId),
+      deviceSessionId === undefined
+        ? true
+        : getActiveDeviceSession(params.connectionString, deviceSessionId, payload.kiloUserId),
+    ]);
+  }
   if (!result) {
     params.onRefusal?.('account_not_found');
     return null;

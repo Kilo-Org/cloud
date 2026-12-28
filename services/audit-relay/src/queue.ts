@@ -1,15 +1,27 @@
 import {
   AUDIT_BATCH_MAX_EVENTS,
+  AUDIT_RELAY_BATCH_EVENTS,
+  AUDIT_RELAY_SIGNAL_EVENTS,
   AuditBatchSchema,
   decodeAuditBatchJson,
+  isAuditDeadLetterQueue,
   type AuditBatch,
 } from '@kilocode/sts-contracts';
 import type { Env } from './env';
 import { sha256Hex as sha256BytesHex } from './relay/infisical-audit';
-import { AckConflictError } from './dos/RegistryDO';
+import { AckConflictError, noteAxiomAckedBatch, type AxiomAckBatchResult } from './dos/RegistryDO';
 import { getStreamDOStub } from './dos/StreamDO';
-import { deadLetterKey, putImmutable, putImmutableExact, readBackExact } from './relay/archive';
-import { AxiomDeliveryError, deliverBatch } from './relay/direct-archive';
+import { UNKNOWN_STREAM_OBJECT } from './dos/stream/dead-letter-backup';
+import { mintDoCapability } from './dos/capability-auth';
+import {
+  deadLetterKey,
+  gzipText,
+  putImmutable,
+  putImmutableExact,
+  readBackExact,
+} from './relay/archive';
+import { canonicalJson } from './relay/canonical';
+import { AxiomDeliveryError, deliverBatchSinks } from './relay/direct-archive';
 import { errorName } from './relay/error-name';
 import {
   isCredentialIssuanceDelivery,
@@ -17,24 +29,23 @@ import {
   streamRefusal,
 } from './relay/stream-producer';
 
-const DLQ_SUFFIX = '-dlq';
 /**
- * Messages one delivery decodes and writes at a time. Each is an independent bounded gzip and R2
- * PUT, so more only spends memory on decompression; the Queue consumer's own concurrency adds the
- * deliveries.
+ * Messages one delivery decodes and writes at a time. Matching the main queues' `max_batch_size`
+ * lets a full primary delivery finish in one processing wave, while dead-letter deliveries
+ * (`max_batch_size: 100`) stay bounded to this many concurrent decompressions.
  */
-const MESSAGE_CONCURRENCY = 8;
+export const MESSAGE_CONCURRENCY = 10;
 /**
  * A dead letter whose direct delivery failed is offered again this often. With the DLQ consumers'
  * `max_retries: 100` that is about 25 hours.
  */
-const DEAD_LETTER_RETRY_SECONDS = 900;
-const FINAL_DLQ_ATTEMPT = 101;
+export const DEAD_LETTER_RETRY_SECONDS = 900;
+export const FINAL_DLQ_ATTEMPT = 101;
 /**
  * A main-queue direct write that fails retries 60 s, 120 s, 240 s, 480 s, then every 15 minutes:
  * with `max_retries: 24` that spans about 5.25 hours before the DLQ takes over.
  */
-const ARCHIVE_RETRY_BASE_SECONDS = 60;
+export const ARCHIVE_RETRY_BASE_SECONDS = 60;
 const ARCHIVE_RETRY_CAP_SECONDS = 900;
 
 export function archiveRetryDelaySeconds(attempts: number): number {
@@ -48,19 +59,22 @@ export function archiveRetryDelaySeconds(attempts: number): number {
  * Handles one delivery. Every valid batch is an independent create-only R2 write keyed by its
  * stream, range and canonical digest; there is no stream object, custody or ordering in this path,
  * so out-of-order, duplicate and DLQ messages settle on their own. At most `MESSAGE_CONCURRENCY`
- * messages are decoded and written at once, and none is retained after its own write.
+ * messages are decoded and written at once, and a batch body is not retained after its own write
+ * unless a final DLQ attempt still needs it for dead-letter preservation.
  */
 export async function handleQueue(batch: MessageBatch<unknown>, env: Env): Promise<void> {
   let next = 0;
   let failure: unknown = null;
+  const pending: (PendingAck | null)[] = batch.messages.map(() => null);
   const workers = Array.from(
     { length: Math.min(MESSAGE_CONCURRENCY, batch.messages.length) },
     async () => {
       while (next < batch.messages.length) {
-        const message = batch.messages[next];
+        const index = next;
         next += 1;
+        const message = batch.messages[index];
         try {
-          await handleMessage(message, batch.queue, env);
+          pending[index] = await handleMessage(message, batch.queue, env);
         } catch (error) {
           failure ??= error;
         }
@@ -68,8 +82,160 @@ export async function handleQueue(batch: MessageBatch<unknown>, env: Env): Promi
     }
   );
   await Promise.all(workers);
+  const settleFailure = await settlePendingAcks(
+    pending.filter((item): item is PendingAck => item !== null),
+    env
+  );
+  failure ??= settleFailure;
   // Explicit acks survive a failed handler; throwing leaves only the unsettled messages to retry.
   if (failure !== null) throw failure;
+}
+
+type BatchIdentity = Pick<AuditBatch, 'stream' | 'fromSeq' | 'toSeq'>;
+
+type PendingAck = {
+  message: Message<unknown>;
+  queue: string;
+  /**
+   * Retained only on a final DLQ attempt, where a conflict may still need dead-letter preservation.
+   */
+  batch: AuditBatch | null;
+  sensitive: boolean;
+  identity: BatchIdentity;
+  archive: 'written' | 'existing';
+  r2Ms: number;
+  axiomMs: number;
+  receipt: { digest: string; key: string; ackedAt: number };
+};
+
+/**
+ * Persists every succeeded message's ack receipt in one RegistryDO RPC, then settles each
+ * message from its own outcome. A whole-RPC failure retries every message's delivery.
+ * Synchronous ack/retry settlements run before any conflict quarantine awaits, and each
+ * quarantine is isolated so one unexpected failure cannot strand the rest of the delivery.
+ * Returns the first unexpected settlement error, if any.
+ */
+async function settlePendingAcks(pending: readonly PendingAck[], env: Env): Promise<unknown> {
+  if (pending.length === 0) return null;
+  let results: AxiomAckBatchResult[];
+  try {
+    results = await noteAxiomAckedBatch(
+      env,
+      pending.map(item => ({ ...item.identity, receipt: item.receipt }))
+    );
+  } catch (error) {
+    const failure = new AxiomDeliveryError('unavailable', `ack note: ${errorName(error)}`);
+    let settleError: unknown = null;
+    for (const item of pending) {
+      try {
+        settleAxiomFailure(item, failure);
+      } catch (caught) {
+        settleError ??= caught;
+      }
+    }
+    return settleError;
+  }
+  let settleError: unknown = null;
+  const conflicts: { item: PendingAck; error: AckConflictError }[] = [];
+  for (let index = 0; index < pending.length; index += 1) {
+    const item = pending[index];
+    if (item === undefined) continue;
+    const result = results[index] ?? { outcome: 'error' as const, error: 'missing outcome' };
+    try {
+      if (result.outcome === 'ok') {
+        console.log(
+          JSON.stringify({
+            event:
+              item.archive === 'written'
+                ? AUDIT_RELAY_BATCH_EVENTS.archived
+                : AUDIT_RELAY_BATCH_EVENTS.duplicate,
+            queue: item.queue,
+            stream: item.identity.stream,
+            fromSeq: item.identity.fromSeq,
+            toSeq: item.identity.toSeq,
+            hotCopy: 'delivered',
+            r2Ms: item.r2Ms,
+            axiomMs: item.axiomMs,
+          })
+        );
+        item.message.ack();
+        continue;
+      }
+      if (result.outcome === 'conflict') {
+        conflicts.push({
+          item,
+          error: new AckConflictError(
+            item.identity.stream,
+            item.identity.fromSeq,
+            item.identity.toSeq
+          ),
+        });
+        continue;
+      }
+      settleAxiomFailure(
+        item,
+        new AxiomDeliveryError(
+          'unavailable',
+          result.outcome === 'overflow' ? 'ack overflow' : `ack note: ${result.error}`
+        )
+      );
+    } catch (error) {
+      settleError ??= error;
+    }
+  }
+  for (const { item, error } of conflicts) {
+    try {
+      await settleAckConflict(item, env, error);
+    } catch (caught) {
+      settleError ??= caught;
+    }
+  }
+  return settleError;
+}
+
+type FailureTarget = Pick<PendingAck, 'message' | 'queue' | 'identity'>;
+
+function settleAxiomFailure(target: FailureTarget, error: AxiomDeliveryError): void {
+  if (isAuditDeadLetterQueue(target.queue) && target.message.attempts >= FINAL_DLQ_ATTEMPT) {
+    // R2 already confirmed retention. Axiom does not justify dropping the archive receipt.
+    console.error(
+      JSON.stringify({
+        event: AUDIT_RELAY_SIGNAL_EVENTS.deadLetterAxiomOwed,
+        queue: target.queue,
+        stream: target.identity.stream,
+        fromSeq: target.identity.fromSeq,
+        toSeq: target.identity.toSeq,
+        error: error.kind,
+      })
+    );
+    target.message.ack();
+    return;
+  }
+  retryDelivery(target.message, target.queue, target.identity, {
+    stage: 'axiom',
+    error: `${error.kind}:${error.detail}`,
+  });
+}
+
+async function settleAckConflict(
+  item: PendingAck,
+  env: Env,
+  error: AckConflictError
+): Promise<void> {
+  const finalDlqAttempt =
+    isAuditDeadLetterQueue(item.queue) && item.message.attempts >= FINAL_DLQ_ATTEMPT;
+  const proven = await quarantine(
+    item.message,
+    item.queue,
+    item.identity,
+    'ack_conflict',
+    env,
+    item.sensitive,
+    { retryOnFailure: !finalDlqAttempt }
+  );
+  if (!proven && finalDlqAttempt && item.batch !== null) {
+    await preserveFinalDeadLetter(item.message, item.queue, item.batch, env, error, 'ack_conflict');
+  }
 }
 
 /**
@@ -107,7 +273,11 @@ function batchPreflight(
   return { ok: true };
 }
 
-async function handleMessage(message: Message<unknown>, queue: string, env: Env): Promise<void> {
+async function handleMessage(
+  message: Message<unknown>,
+  queue: string,
+  env: Env
+): Promise<PendingAck | null> {
   const bytes = toBytes(message.body);
   const decoded = bytes === null ? message.body : await decodeMessage(bytes);
   const preflight =
@@ -122,9 +292,9 @@ async function handleMessage(message: Message<unknown>, queue: string, env: Env)
       null,
       preflight.ok ? 'undecodable' : preflight.reason,
       env,
-      isCredentialIssuanceDelivery(queue, decoded) || isInternalReadProxyDelivery(queue, decoded)
+      isSensitiveDelivery(queue, decoded)
     );
-    return;
+    return null;
   }
   const auditBatch = parsed.data;
 
@@ -136,146 +306,118 @@ async function handleMessage(message: Message<unknown>, queue: string, env: Env)
       auditBatch,
       `refused_${refusal}`,
       env,
-      isCredentialIssuanceDelivery(queue, auditBatch) ||
-        isInternalReadProxyDelivery(queue, auditBatch)
+      isSensitiveDelivery(queue, auditBatch)
     );
-    return;
+    return null;
   }
 
+  const finalDlqAttempt = isAuditDeadLetterQueue(queue) && message.attempts >= FINAL_DLQ_ATTEMPT;
   try {
-    const { archive, r2Ms, axiomMs } = await deliverBatch(env, auditBatch);
-    console.log(
-      JSON.stringify({
-        event: archive === 'written' ? 'audit_relay.batch_archived' : 'audit_relay.batch_duplicate',
-        queue,
+    const { archive, r2Ms, axiomMs, key, digest } = await deliverBatchSinks(env, auditBatch);
+    return {
+      message,
+      queue,
+      batch: finalDlqAttempt ? auditBatch : null,
+      sensitive: isSensitiveDelivery(queue, auditBatch),
+      identity: {
         stream: auditBatch.stream,
         fromSeq: auditBatch.fromSeq,
         toSeq: auditBatch.toSeq,
-        hotCopy: 'delivered',
-        r2Ms,
-        axiomMs,
-      })
-    );
-    message.ack();
+      },
+      archive,
+      r2Ms,
+      axiomMs,
+      receipt: { digest, key, ackedAt: Date.now() },
+    };
   } catch (error) {
-    if (error instanceof AckConflictError || errorName(error) === 'AckConflictError') {
-      // This range was already acked with different content: retrying can never reconcile
-      // the digests, so quarantine the conflicting body and ack it as settled evidence.
-      const finalDlqAttempt = queue.endsWith(DLQ_SUFFIX) && message.attempts >= FINAL_DLQ_ATTEMPT;
-      const proven = await quarantine(message, queue, auditBatch, 'ack_conflict', env, false, {
-        retryOnFailure: !finalDlqAttempt,
-      });
-      if (!proven && finalDlqAttempt) {
-        // The quarantine R2 write failed on the final DLQ attempt: the queue will never
-        // offer this body again, so preserve its exact bytes durably (R2 dead-letter key,
-        // else the StreamDO backup) instead of dropping the conflicting evidence.
-        await preserveFinalDeadLetter(message, queue, auditBatch, env, error);
-      }
-      return;
+    if (error instanceof AxiomDeliveryError) {
+      settleAxiomFailure({ message, queue, identity: auditBatch }, error);
+      return null;
     }
-    if (
-      error instanceof AxiomDeliveryError &&
-      queue.endsWith(DLQ_SUFFIX) &&
-      message.attempts >= FINAL_DLQ_ATTEMPT
-    ) {
-      // R2 already confirmed retention. Axiom does not justify dropping the archive receipt.
-      console.error(
-        JSON.stringify({
-          event: 'audit_relay.dead_letter_axiom_owed',
-          queue,
-          stream: auditBatch.stream,
-          fromSeq: auditBatch.fromSeq,
-          toSeq: auditBatch.toSeq,
-          error: error.kind,
-        })
-      );
-      message.ack();
-      return;
-    }
-    if (
-      !(error instanceof AxiomDeliveryError) &&
-      queue.endsWith(DLQ_SUFFIX) &&
-      message.attempts >= FINAL_DLQ_ATTEMPT
-    ) {
-      // Terminal: the DLQ will never offer this batch again, so preserve the exact bytes
-      // (R2, else durable DO backup) before acking; only an unpreservable batch is logged
-      // as lost. Never a silent drop.
+    if (finalDlqAttempt) {
+      // Terminal: the DLQ will never offer this batch again, so preserve the canonical gzip
+      // bytes (or refusal metadata for sensitive queues) before acking; only an unpreservable
+      // batch is logged as lost. Never a silent drop.
       await preserveFinalDeadLetter(message, queue, auditBatch, env, error);
-      return;
+      return null;
     }
-    const failure =
-      error instanceof AxiomDeliveryError
-        ? { stage: 'axiom' as const, error: `${error.kind}:${error.detail}` }
-        : { stage: 'put' as const, error: errorName(error) };
-    retryDelivery(message, queue, auditBatch, failure);
+    retryDelivery(message, queue, auditBatch, {
+      stage: 'put',
+      error: errorName(error),
+    });
+    return null;
   }
+}
+
+function isSensitiveDelivery(queue: string, batch: unknown): boolean {
+  return isCredentialIssuanceDelivery(queue, batch) || isInternalReadProxyDelivery(queue, batch);
 }
 
 /**
  * Preserves one final-attempt dead letter before acking it: first an exact create-only R2 write
- * under its dead-letter key, and only when R2 does not prove the bytes a durable StreamDO backup
- * admission. Acks only on a proven R2 write or a proven admission; when the backup is full,
- * conflicted or unreachable, acks with a distinct `batch_delivery_lost` log so the loss is
- * never silent (the DLQ will not offer the message again either way).
+ * under its dead-letter key of canonical gzip bytes (or refusal metadata for sensitive queues),
+ * and only when R2 does not prove the bytes a durable StreamDO backup admission. Acks only on a
+ * proven R2 write or a proven admission; when the backup is full, conflicted or unreachable,
+ * acks with a distinct `batch_delivery_lost` log so the loss is never silent (the DLQ will not
+ * offer the message again either way).
  */
 async function preserveFinalDeadLetter(
   message: Message<unknown>,
   queue: string,
   auditBatch: AuditBatch,
   env: Env,
-  error: unknown
+  error: unknown,
+  reason = 'final_dlq_attempt'
 ): Promise<void> {
-  const raw = rawBytes(message.body);
-  const bytes = new Uint8Array(raw.byteLength);
-  bytes.set(raw);
   const key = deadLetterKey(auditBatch.stream, new Date(message.timestamp), message.id);
   let detail = '';
+  let bytes: Uint8Array | null = null;
   try {
-    const stored = await putImmutableExact(
-      env.AUDIT_ARCHIVE,
-      key,
-      bytes,
-      await sha256BytesHex(bytes),
-      'application/octet-stream'
-    );
-    if (stored.kind === 'written' || stored.kind === 'existing') {
-      message.ack();
-      return;
-    }
-    detail =
-      stored.kind === 'conflict' ? `conflict_${stored.detail}` : `${stored.stage}:${stored.error}`;
+    bytes = isSensitiveDelivery(queue, auditBatch)
+      ? new TextEncoder().encode(JSON.stringify({ queue, reason }))
+      : await gzipText(canonicalJson(auditBatch));
   } catch (caught) {
-    detail = errorName(caught);
+    detail = `encode:${errorName(caught)}`;
   }
-  try {
-    const admission = await getStreamDOStub(env, auditBatch.stream).holdDeadLetterBackup({
-      key,
-      owner: auditBatch.stream,
-      enqueuedAt: message.timestamp.getTime(),
-      messageId: message.id,
-      queue,
-      bytes,
-      disposition: {
-        fate: 'waiting',
-        reason: 'final_dlq_attempt',
-        attempts: message.attempts,
-        final: true,
-        stream: auditBatch.stream,
-        fromSeq: auditBatch.fromSeq,
-        toSeq: auditBatch.toSeq,
-      },
-    });
-    if (admission.kind === 'held') {
+  if (bytes !== null) {
+    try {
+      const stored = await putImmutableExact(
+        env.AUDIT_ARCHIVE,
+        key,
+        bytes,
+        await sha256BytesHex(bytes),
+        'application/octet-stream'
+      );
+      if (stored.kind === 'written' || stored.kind === 'existing') {
+        console.error(
+          JSON.stringify({
+            event: AUDIT_RELAY_SIGNAL_EVENTS.deadLetterArchived,
+            queue,
+            stream: auditBatch.stream,
+            fromSeq: auditBatch.fromSeq,
+            toSeq: auditBatch.toSeq,
+          })
+        );
+        message.ack();
+        return;
+      }
+      detail =
+        stored.kind === 'conflict'
+          ? `conflict_${stored.detail}`
+          : `${stored.stage}:${stored.error}`;
+    } catch (caught) {
+      detail = errorName(caught);
+    }
+    const backup = await holdFinalBackup(message, queue, key, bytes, auditBatch, env);
+    if (backup === 'held') {
       message.ack();
       return;
     }
-    detail = `${detail};backup_${admission.kind}`;
-  } catch (caught) {
-    detail = `${detail};backup_${errorName(caught)}`;
+    detail = `${detail};backup_${backup}`;
   }
   console.error(
     JSON.stringify({
-      event: 'audit_relay.batch_delivery_lost',
+      event: AUDIT_RELAY_SIGNAL_EVENTS.batchDeliveryLost,
       queue,
       stream: auditBatch.stream,
       fromSeq: auditBatch.fromSeq,
@@ -289,14 +431,56 @@ async function preserveFinalDeadLetter(
   message.ack();
 }
 
+/**
+ * Asks the owning StreamDO to hold one final-attempt dead letter that R2 did not retain. A body
+ * with no trusted stream (`owner: null`) belongs to the shared unknown-stream object. Returns
+ * `held` only on a proven admission, otherwise a short reason.
+ */
+async function holdFinalBackup(
+  message: Message<unknown>,
+  queue: string,
+  key: string,
+  bytes: Uint8Array,
+  owner: BatchIdentity | null,
+  env: Env
+): Promise<string> {
+  const objectName = owner?.stream ?? UNKNOWN_STREAM_OBJECT;
+  try {
+    const capability = await mintDoCapability(env, 'StreamDO', 'holdDeadLetterBackup', objectName);
+    const admission = await getStreamDOStub(env, objectName).holdDeadLetterBackup(
+      {
+        key,
+        owner: owner?.stream ?? null,
+        enqueuedAt: message.timestamp.getTime(),
+        messageId: message.id,
+        queue,
+        bytes,
+        disposition: {
+          fate: 'waiting',
+          reason: 'final_dlq_attempt',
+          attempts: message.attempts,
+          final: true,
+          stream: owner?.stream ?? null,
+          fromSeq: owner?.fromSeq ?? null,
+          toSeq: owner?.toSeq ?? null,
+        },
+      },
+      capability
+    );
+    return admission.kind;
+  } catch (caught) {
+    return errorName(caught);
+  }
+}
+
 /** Leave sink failures unacknowledged; at the DLQ limit this adds no retention copy. */
 function retryDelivery(
   message: Message<unknown>,
   queue: string,
-  auditBatch: AuditBatch,
+  auditBatch: BatchIdentity,
   failure: { stage: 'put' | 'axiom'; error: string }
 ): void {
-  const delaySeconds = queue.endsWith(DLQ_SUFFIX)
+  const delaySeconds = isAuditDeadLetterQueue(queue)
     ? DEAD_LETTER_RETRY_SECONDS
     : archiveRetryDelaySeconds(message.attempts);
   console.error(
@@ -317,14 +501,15 @@ function retryDelivery(
 
 /**
  * Quarantines one poison body: an undecodable message, or one that does not belong to its queue.
- * Writes create-only under `dead-letter/unknown/`, then acks only when retained. For a refused
+ * Writes create-only under `dead-letter/unknown/`, then acks only when retained; on the final DLQ
+ * attempt an unproven write falls back to a durable backup, or a loss log. For a refused
  * credential issuance delivery, retain refusal metadata rather than unvalidated input bytes.
  * Valid batches with sink failures stay unacked and do not take this path.
  */
 async function quarantine(
   message: Message<unknown>,
   queue: string,
-  auditBatch: AuditBatch | null,
+  auditBatch: BatchIdentity | null,
   reason: string,
   env: Env,
   metadataOnly: boolean,
@@ -374,10 +559,29 @@ async function quarantine(
         error,
       })
     );
-    if (options?.retryOnFailure !== false) {
+    if (options?.retryOnFailure === false) return false;
+    if (!isAuditDeadLetterQueue(queue) || message.attempts < FINAL_DLQ_ATTEMPT) {
       message.retry({ delaySeconds: DEAD_LETTER_RETRY_SECONDS });
+      return false;
     }
-    return false;
+    // Terminal: the DLQ will never offer this body again. It has no trusted stream of its own, so
+    // the unknown-stream object holds the bytes this quarantine already chose for its key.
+    const backup = await holdFinalBackup(message, queue, key, bytes, null, env);
+    if (backup !== 'held') {
+      console.error(
+        JSON.stringify({
+          event: AUDIT_RELAY_SIGNAL_EVENTS.batchDeliveryLost,
+          ...log,
+          toSeq: metadataOnly ? null : (auditBatch?.toSeq ?? null),
+          attempts: message.attempts,
+          key,
+          error,
+          detail: `backup_${backup}`,
+        })
+      );
+    }
+    message.ack();
+    return backup === 'held';
   }
 
   message.ack();

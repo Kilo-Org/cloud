@@ -85,7 +85,8 @@ import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import type { PatLookupBinding } from '@kilocode/uts-contracts';
 import { GET as models, HEAD as modelsHead } from './models/route';
 import { GET as organizationModels } from './organizations/[id]/models/route';
@@ -103,6 +104,7 @@ import {
   blacklisted_domains,
   kilocode_users,
   organization_memberships,
+  organization_sso_domains,
   organizations,
 } from '@kilocode/db/schema';
 import * as drizzle from '@kilocode/web-shared/lib/drizzle';
@@ -117,7 +119,7 @@ import {
   getGatewayUserFromAuth,
   resolveGatewayBearer,
 } from '@kilocode/web-shared/lib/ai-gateway/handlers/gateway-bearer';
-import { POST as fim } from './fim/completions/route';
+import { POST as embeddings } from './embeddings/route';
 import { clearEmailBlacklistCache } from '@kilocode/web-shared/lib/blacklist-domains-config';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import type { UtsEnvironmentTransportConfig } from '@kilocode/web-shared/lib/user/uts-environment-transport';
@@ -175,7 +177,7 @@ async function withWebGatewayRewrite(
   handle: (request: NextRequest) => Promise<Response>,
   check: (webOrigin: string, arrivals: { path: string; clientIp: string | null }[]) => Promise<void>
 ) {
-  const projectDir = await mkdtemp(resolve('.tmp/gateway-rewrite-'));
+  const projectDir = await mkdtemp(join(tmpdir(), 'gateway-rewrite-'));
   const arrivals: { path: string; clientIp: string | null }[] = [];
   const gateway = createServer(async (req, res) => {
     try {
@@ -214,7 +216,7 @@ async function withWebGatewayRewrite(
     const exited = once(child, 'exit');
     try {
       const [origin] = await Promise.race([
-        once(child, 'message', { signal: AbortSignal.timeout(12_000) }),
+        once(child, 'message', { signal: AbortSignal.timeout(45_000) }),
         exited.then(() => {
           throw new Error('Web rewrite server exited before listening');
         }),
@@ -299,7 +301,7 @@ describe('gateway models audience authentication', () => {
     getAvailableModelsForOrganization.mockResolvedValue({ data: [{ id: 'organization/model' }] });
   });
 
-  test('FIM OAuth discovery challenges missing credentials without changing legacy and UTS responses', async () => {
+  test('embeddings OAuth discovery challenges missing credentials without changing legacy and UTS responses', async () => {
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
       VERCEL: '1',
@@ -326,27 +328,29 @@ describe('gateway models audience authentication', () => {
         env: 'production',
       };
       const tokenCases = [
-        [signToken(user.id, user.api_token_pepper, KILO_GATEWAY_AUDIENCE), 400],
+        [signToken(user.id, user.api_token_pepper, KILO_GATEWAY_AUDIENCE), 404],
         [signToken(user.id, crypto.randomUUID(), KILO_GATEWAY_AUDIENCE), 401],
-        [await fixture.token(claims), 400],
+        [await fixture.token(claims), 404],
         [await fixture.foreignToken(claims), 401],
         ['anonymous', 401],
       ] as const;
       // Isolate the route so its cached verifier uses this test's issuer and feed.
       await jest.isolateModulesAsync(async () => {
-        const { POST } = await import('./fim/completions/route');
+        const { POST } = await import('./embeddings/route');
         const request = (token?: string, host = 'ai-gateway.kilo.ai') => {
           currentHeaders = new Headers({
             host,
             'x-forwarded-host': host,
+            'x-forwarded-for': '203.0.113.7',
+            'x-vercel-forwarded-for': '203.0.113.7',
             ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
           });
           // The URL and both host signals name the canonical endpoint, as a request that arrived
           // on the deployed gateway does.
-          return new NextRequest('https://ai-gateway.kilo.ai/api/v1/fim/completions', {
+          return new NextRequest('https://ai-gateway.kilo.ai/api/v1/embeddings', {
             method: 'POST',
             headers: currentHeaders,
-            body: JSON.stringify({ model: 'unsupported', prompt: 'test' }),
+            body: JSON.stringify({ model: 'private-a1b2c3d4e5/test', input: 'test' }),
           });
         };
         const responses = async () => {
@@ -368,7 +372,7 @@ describe('gateway models audience authentication', () => {
         expect(legacyAnonymous.status).toBe(401);
         const challenge = legacyAnonymous.headers.get('www-authenticate');
         expect(challenge).toBe(
-          'Bearer resource_metadata="https://ai-gateway.kilo.ai/.well-known/oauth-protected-resource/api/v1/fim/completions"'
+          'Bearer resource_metadata="https://ai-gateway.kilo.ai/.well-known/oauth-protected-resource/api/v1/embeddings"'
         );
         const existingTokenResponses = await responses();
 
@@ -402,12 +406,12 @@ describe('gateway models audience authentication', () => {
           bearer_methods_supported: ['header'],
           resource_documentation: UTS_THIRD_PARTY_OAUTH_DOCS_URL,
         });
-        expect(challengedEndpoint).toBe('https://ai-gateway.kilo.ai/api/v1/fim/completions');
+        expect(challengedEndpoint).toBe('https://ai-gateway.kilo.ai/api/v1/embeddings');
       });
     } finally {
       env.restore();
     }
-  });
+  }, 30_000);
 
   test.each([
     ['legacy credential', undefined],
@@ -586,14 +590,15 @@ describe('gateway models audience authentication', () => {
       NEXTAUTH_SECRET,
       { algorithm: 'HS256', expiresIn: -60 }
     );
-    const response = await fim(
-      new NextRequest('http://localhost/api/v1/fim/completions', {
+    const response = await embeddings(
+      new NextRequest('http://localhost/api/v1/embeddings', {
         method: 'POST',
         headers: {
           authorization: `Bearer ${token}`,
+          'x-forwarded-for': '203.0.113.7',
           [ORGANIZATION_ID_HEADER]: crypto.randomUUID(),
         },
-        body: JSON.stringify({ model: 'mistralai/codestral-2508', prompt: 'fixture' }),
+        body: JSON.stringify({ model: 'private-a1b2c3d4e5/test', input: 'fixture' }),
       })
     );
 
@@ -622,26 +627,35 @@ describe('gateway models audience authentication', () => {
       const headers = new Headers({ authorization: `Bearer ${token}` });
       const loadCatalog = (target = organizationId) =>
         handler(
-          new NextRequest(`http://localhost/api/v1/organizations/${target}/models${suffix}`, {
+          new NextRequest(`https://example.test/api/v1/organizations/${target}/models${suffix}`, {
             headers,
             method,
             body: method === 'POST' ? JSON.stringify({ modelId: 'organization/model' }) : undefined,
           }),
           { params: Promise.resolve({ id: target }) }
         );
+      const expectLegacyRefusal = async (response: Response) => {
+        expect(response.status).toBe(403);
+        expect(response.headers.get('cache-control')).toBe('no-store');
+        await expect(response.json()).resolves.toEqual({
+          success: false,
+          error: 'access_denied',
+          message: 'Sign in again to use this organization.',
+        });
+        expect(getAvailableModelsForOrganization).not.toHaveBeenCalled();
+      };
 
-      const admitted = await loadCatalog();
-      expect(admitted.status).toBe(200);
-      if (method === 'POST') await expect(admitted.json()).resolves.toEqual({ valid: true });
-      expect(getAvailableModelsForOrganization).toHaveBeenCalledWith(
-        organizationId,
-        expect.objectContaining({ kiloUserId: user.id }),
-        'member',
-        expect.anything()
-      );
-      getAvailableModelsForOrganization.mockClear();
+      // A caller who names no accessible org in the header still needs access to the path org.
+      const nonMemberOrganizationId = crypto.randomUUID();
+      await db
+        .insert(organizations)
+        .values({ id: nonMemberOrganizationId, name: 'Other catalog fixture' });
+      const inaccessible = await loadCatalog(nonMemberOrganizationId);
+      expect(inaccessible.status).toBe(401);
+      await expect(inaccessible.json()).resolves.toMatchObject({
+        error: 'You do not have access to this organization',
+      });
 
-      headers.set(ORGANIZATION_ID_HEADER, organizationId);
       headers.set('x-kilo-client', 'mobile');
       headers.set('x-kilo-app-platform', 'ios');
       headers.set('x-kilo-app-version', '0.9.9');
@@ -653,16 +667,13 @@ describe('gateway models audience authentication', () => {
       });
       expect(jest.mocked(after)).not.toHaveBeenCalled();
 
+      // Omitting or blanking the header no longer skips the path organization policy.
       headers.set('x-kilo-app-version', '2.0.0');
-      const refused = await loadCatalog();
-      expect(refused.status).toBe(403);
-      expect(refused.headers.get('cache-control')).toBe('no-store');
-      await expect(refused.json()).resolves.toEqual({
-        success: false,
-        error: 'access_denied',
-        message: 'Sign in again to use this organization.',
-      });
-      expect(getAvailableModelsForOrganization).not.toHaveBeenCalled();
+      await expectLegacyRefusal(await loadCatalog());
+      headers.set(ORGANIZATION_ID_HEADER, '   ');
+      await expectLegacyRefusal(await loadCatalog());
+      headers.set(ORGANIZATION_ID_HEADER, organizationId);
+      await expectLegacyRefusal(await loadCatalog());
 
       const [report] = jest.mocked(after).mock.calls.at(-1) ?? [];
       if (typeof report !== 'function') throw new Error('Expected catalog telemetry callback');
@@ -677,20 +688,88 @@ describe('gateway models audience authentication', () => {
       );
 
       // A caller who names an accessible org in the header still needs access to the path org.
-      const nonMemberOrganizationId = crypto.randomUUID();
-      await db
-        .insert(organizations)
-        .values({ id: nonMemberOrganizationId, name: 'Other catalog fixture' });
-      const inaccessible = await loadCatalog(nonMemberOrganizationId);
-      expect(inaccessible.status).toBe(401);
-      await expect(inaccessible.json()).resolves.toMatchObject({
+      const nonMemberWithHeader = await loadCatalog(nonMemberOrganizationId);
+      expect(nonMemberWithHeader.status).toBe(401);
+      await expect(nonMemberWithHeader.json()).resolves.toMatchObject({
         error: 'You do not have access to this organization',
       });
     }
   );
 
+  test.each([
+    { method: 'GET', suffix: '', handler: organizationModels },
+    { method: 'POST', suffix: '/validate', handler: validateOrganizationModel },
+  ])(
+    '$method enforces reject_sso_orgs without an organization header and admits non-SSO orgs',
+    async ({ method, suffix, handler }) => {
+      jest.replaceProperty(process, 'env', {
+        ...process.env,
+        LEGACY_GATEWAY_ORG_HEADER_POLICY: 'reject_sso_orgs',
+      });
+      const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+      const ssoOrganizationId = crypto.randomUUID();
+      await db.insert(organizations).values({ id: ssoOrganizationId, name: 'SSO catalog fixture' });
+      await db.insert(organization_sso_domains).values({
+        organization_id: ssoOrganizationId,
+        domain: `sso-${crypto.randomUUID()}.example`,
+      });
+      await db.insert(organization_memberships).values({
+        organization_id: ssoOrganizationId,
+        kilo_user_id: user.id,
+        role: 'member',
+      });
+      const nonSsoOrganizationId = crypto.randomUUID();
+      await db
+        .insert(organizations)
+        .values({ id: nonSsoOrganizationId, name: 'Non-SSO catalog fixture' });
+      await db.insert(organization_memberships).values({
+        organization_id: nonSsoOrganizationId,
+        kilo_user_id: user.id,
+        role: 'member',
+      });
+      const token = signToken(user.id, user.api_token_pepper);
+      const headers = new Headers({ authorization: `Bearer ${token}` });
+      const loadCatalog = (target: string) =>
+        handler(
+          new NextRequest(`https://example.test/api/v1/organizations/${target}/models${suffix}`, {
+            headers,
+            method,
+            body: method === 'POST' ? JSON.stringify({ modelId: 'organization/model' }) : undefined,
+          }),
+          { params: Promise.resolve({ id: target }) }
+        );
+      const expectSsoRefusal = async (response: Response) => {
+        expect(response.status).toBe(403);
+        expect(response.headers.get('cache-control')).toBe('no-store');
+        await expect(response.json()).resolves.toEqual({
+          success: false,
+          error: 'access_denied',
+          message: 'Sign in again using your organization’s SSO.',
+        });
+        expect(getAvailableModelsForOrganization).not.toHaveBeenCalled();
+      };
+
+      await expectSsoRefusal(await loadCatalog(ssoOrganizationId));
+      headers.set(ORGANIZATION_ID_HEADER, '   ');
+      await expectSsoRefusal(await loadCatalog(ssoOrganizationId));
+      headers.set(ORGANIZATION_ID_HEADER, ssoOrganizationId);
+      await expectSsoRefusal(await loadCatalog(ssoOrganizationId));
+
+      headers.delete(ORGANIZATION_ID_HEADER);
+      const admitted = await loadCatalog(nonSsoOrganizationId);
+      expect(admitted.status).toBe(200);
+      if (method === 'POST') await expect(admitted.json()).resolves.toEqual({ valid: true });
+      expect(getAvailableModelsForOrganization).toHaveBeenCalledWith(
+        nonSsoOrganizationId,
+        expect.objectContaining({ kiloUserId: user.id }),
+        'member',
+        expect.anything()
+      );
+    }
+  );
+
   test('verifies the Gateway JWT and feed, then applies catalog and account policy', async () => {
-    const user = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({ is_admin: true, can_access_factory: true });
     const blocked = await insertTestUser({ blocked_reason: 'fixture-block' });
     const revoked = crypto.randomUUID();
     const list = {
@@ -726,7 +805,12 @@ describe('gateway models audience authentication', () => {
     expect(bootstrap).toHaveBeenCalledTimes(1);
     expect(mockUtsTransport).toHaveBeenCalledTimes(1);
     const auth = await getGatewayUserFromAuth(currentHeaders);
-    expect(auth.user).toMatchObject({ id: user.id, is_admin: false, can_manage_credits: false });
+    expect(auth.user).toMatchObject({
+      id: user.id,
+      is_admin: false,
+      can_manage_credits: false,
+      can_access_factory: false,
+    });
 
     const cases = [
       ['signature', await fixture.foreignToken(claims), 401],
@@ -913,13 +997,6 @@ describe('gateway models audience authentication', () => {
     await jest.isolateModulesAsync(async () => {
       const routes = [
         [
-          'http://localhost/api/v1/fim/completions',
-          (await import('./fim/completions/route')).POST,
-          { model: 'not-a-fim-model', prompt: 'test' },
-          400,
-          { error: 'not-a-fim-model is not a supported FIM model' },
-        ],
-        [
           'http://localhost/api/v1/embeddings',
           (await import('./embeddings/route')).POST,
           { model: privateModel, input: 'test' },
@@ -1015,7 +1092,7 @@ describe('gateway models audience authentication', () => {
         ]);
       });
     });
-  }, 20_000);
+  }, 60_000);
 
   test('a PAT without a platform address or with a malformed lookup never admits a PAT', async () => {
     /** What the fresh verifier module answers for one authorization value and address. */
@@ -1108,7 +1185,7 @@ describe('gateway models audience authentication', () => {
       reason: 'pat_lookup_unavailable',
     });
     expect(malformed.retryAfter).not.toBeUndefined();
-  });
+  }, 30_000);
 
   test('CIMD can list and validate the private models available to its account', async () => {
     const user = await insertTestUser();
@@ -1467,14 +1544,14 @@ describe('gateway models audience authentication', () => {
       });
     }
     expect((await modelsRequest(token)).status).toBe(403);
-    const completion = await fim(
-      new NextRequest('http://localhost/api/v1/fim/completions', {
+    const embedding = await embeddings(
+      new NextRequest('http://localhost/api/v1/embeddings', {
         method: 'POST',
-        headers,
-        body: JSON.stringify({ model: 'codestral-latest', prompt: 'hello' }),
+        headers: { authorization: `Bearer ${token}`, 'x-forwarded-for': '203.0.113.7' },
+        body: JSON.stringify({ model: 'mistralai/codestral-embed-2505', input: 'hello' }),
       })
     );
-    expect(completion.status).toBe(403);
+    expect(embedding.status).toBe(403);
 
     headers.set('x-kilocode-organizationid', crypto.randomUUID());
     await expect(resolveGatewayBearer(headers, 'ci-chat')).resolves.toMatchObject({

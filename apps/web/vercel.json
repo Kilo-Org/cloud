@@ -62,6 +62,11 @@
       "path": "/api/cron/cleanup-device-auth",
       "requestMethod": "GET"
     },
+    "cleanup-auth-tokens": {
+      "schedule": "*/15 * * * *",
+      "path": "/api/cron/cleanup-auth-tokens",
+      "requestMethod": "GET"
+    },
     "reconcile-uts-browser-retirement": {
       "schedule": "*/5 * * * *",
       "path": "/api/cron/uts-browser-retirement",
@@ -97,6 +102,21 @@
       "path": "/api/cron/cleanup-admin-action-audit-logs",
       "requestMethod": "GET"
     },
+    "cleanup-user-feedback": {
+      "schedule": "35 3 * * *",
+      "path": "/api/cron/cleanup-user-feedback",
+      "requestMethod": "GET"
+    },
+    "cleanup-cloud-agent-feedback": {
+      "schedule": "40 3 * * *",
+      "path": "/api/cron/cleanup-cloud-agent-feedback",
+      "requestMethod": "GET"
+    },
+    "cleanup-app-reported-messages": {
+      "schedule": "20 4 * * *",
+      "path": "/api/cron/cleanup-app-reported-messages",
+      "requestMethod": "GET"
+    },
     "cleanup-auth-audit-logs": {
       "schedule": "40 3 * * *",
       "path": "/api/cron/cleanup-auth-audit-logs",
@@ -105,6 +125,11 @@
     "cleanup-mcp-connect-events": {
       "schedule": "45 3 * * *",
       "path": "/api/cron/cleanup-mcp-connect-events",
+      "requestMethod": "GET"
+    },
+    "cleanup-bot-requests": {
+      "schedule": "50 3 * * *",
+      "path": "/api/cron/cleanup-bot-requests",
       "requestMethod": "GET"
     },
     "prune-sign-in-contexts": {
@@ -238,7 +263,7 @@
       "requestMethod": "GET"
     },
     "usage-partition-maintenance": {
-      "schedule": "0 0 1 * *",
+      "schedule": "0 3 * * *",
       "path": "/api/cron/usage-partition-maintenance",
       "requestMethod": "GET"
     },
@@ -265,6 +290,11 @@
     "maintenance-notices": {
       "schedule": "*/15 * * * *",
       "path": "/api/cron/maintenance-notices",
+      "requestMethod": "GET"
+    },
+    "microdollar-usage-backfill": {
+      "schedule": "* * * * *",
+      "path": "/api/cron/microdollar-usage-backfill",
       "requestMethod": "GET"
     },
     "usage-hourly-rollup": {
@@ -305,6 +335,11 @@
     "cleanup-github-signing-keys": {
       "schedule": "43 * * * *",
       "path": "/api/cron/cleanup-github-signing-keys",
+      "requestMethod": "GET"
+    },
+    "cleanup-code-indexing-search": {
+      "schedule": "55 3 * * *",
+      "path": "/api/cron/cleanup-code-indexing-search",
       "requestMethod": "GET"
     }
   },

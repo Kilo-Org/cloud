@@ -8,7 +8,11 @@ import {
   createScheduledJobRun,
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
-import { EnkryptFailureCategorySchema, EnkryptSyncCountsSchema } from '@kilocode/db/schema-types';
+import {
+  EnkryptFailureCategorySchema,
+  EnkryptSyncCountsSchema,
+  areEnkryptSyncCountsConsistent,
+} from '@kilocode/db/schema-types';
 import type { EnkryptSyncCounts } from '@kilocode/db/schema-types';
 import * as z from 'zod';
 import { EnkryptSyncError } from '@/lib/model-stats/enkrypt-errors';
@@ -19,13 +23,7 @@ export const maxDuration = 120;
 const SuccessSchema = EnkryptSyncCountsSchema.extend({
   status: z.literal('succeeded'),
   checkedAt: z.string().datetime(),
-}).refine(
-  counts =>
-    counts.matchedCount > 0 &&
-    counts.updatedCount <= counts.matchedCount &&
-    counts.fetchedCount ===
-      counts.rejectedCount + counts.matchedCount + counts.unmatchedCount + counts.ambiguousCount
-);
+}).refine(areEnkryptSyncCountsConsistent);
 const HttpStatusSchema = z.number().int().min(100).max(599);
 
 function countMetadata(counts: EnkryptSyncCounts | undefined) {

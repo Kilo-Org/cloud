@@ -3,6 +3,7 @@
   "entry": [
     "src/app/**/*.{ts,tsx}",
     "src/glanceable-android/register.ts",
+    "src/glanceable-ios/register.ts",
     "src/lib/chat/remote-mcp-pkce.ts"
   ],
   "project": ["src/**/*.{ts,tsx}"],

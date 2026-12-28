@@ -8,16 +8,330 @@
 
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { timingSafeEqual } from 'node:crypto';
+import { chmod, chown, lstat, mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { addAbortSignal, Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
-const PORT = 3000;
+const DEFAULT_PORT = 3000;
+const PORT = parsePort();
 const DEFAULT_TIMEOUT_MS = 180_000;
 const STDOUT_CAP_BYTES = 2 * 1024 * 1024; // 2MB
 const STDERR_CAP_BYTES = 4 * 1024; // 4KB tail
+// The untrusted CLI runs as the image-configured unprivileged user, never as root (PID 1).
+// The Dockerfile defines the uid/gid once and exports them as environment variables; the
+// values are parsed once, removed from process.env, and missing/invalid configuration fails
+// closed instead of falling back to a duplicated literal.
+const { uid: BENCH_UID, gid: BENCH_GID } = parseBenchIdentity();
+
+function parsePort() {
+  const raw = process.env.PORT;
+  delete process.env.PORT;
+  if (raw === undefined || raw === '') return DEFAULT_PORT;
+  if (typeof raw !== 'string' || !/^[1-9][0-9]*$/.test(raw)) {
+    throw new Error('PORT must be an integer between 1 and 65535');
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < 1 || value > 65535) {
+    throw new Error('PORT must be an integer between 1 and 65535');
+  }
+  return value;
+}
+
+function parseBenchIdentity() {
+  const uidRaw = process.env.KILO_BENCHMARK_CHILD_UID;
+  const gidRaw = process.env.KILO_BENCHMARK_CHILD_GID;
+  delete process.env.KILO_BENCHMARK_CHILD_UID;
+  delete process.env.KILO_BENCHMARK_CHILD_GID;
+  const parse = (raw, name) => {
+    if (typeof raw !== 'string' || !/^[1-9][0-9]*$/.test(raw)) {
+      throw new Error(`${name} must be a positive 32-bit integer`);
+    }
+    const value = Number(raw);
+    if (!Number.isSafeInteger(value) || value > 0xffffffff) {
+      throw new Error(`${name} must be a positive 32-bit integer`);
+    }
+    return value;
+  };
+  return {
+    uid: parse(uidRaw, 'KILO_BENCHMARK_CHILD_UID'),
+    gid: parse(gidRaw, 'KILO_BENCHMARK_CHILD_GID'),
+  };
+}
+// Shared writable directories where an untrusted child could leave state between cases.
+const SHARED_TEMP_DIRS = ['/tmp', '/var/tmp', '/dev/shm', '/run/lock', '/dev/mqueue'];
+// The Worker derives this protocol snapshot from @kilocode/auto-routing-contracts and injects
+// it. A missing snapshot is accepted only for rolling container compatibility and falls back
+// to the last canonical values; a malformed injected snapshot fails closed.
+const LEGACY_CASE_HEADERS = {
+  admission: 'x-kilo-benchmark-admission',
+  usageId: 'x-kilo-benchmark-usage-id',
+  modelRequestId: 'x-kilo-benchmark-model-request-id',
+  case: 'x-kilo-benchmark-case',
+  caseResult: 'x-kilo-benchmark-case-result',
+  controlToken: 'x-kilo-benchmark-control-token',
+  deliveryState: 'x-kilo-benchmark-delivery-state',
+  stop: 'x-kilo-benchmark-stop',
+};
+const LEGACY_STOP_REASONS = [
+  'paused',
+  'no_payer',
+  'cancelled',
+  'not_live',
+  'case_limit_exceeded',
+  'infra_unavailable',
+  'server_misconfigured',
+  'model_permanently_failed',
+];
+const LEGACY_RESULT_DELIVERY_RETRY_DELAYS_MS = [
+  1_000, 2_000, 4_000, 8_000, 15_000, 30_000, 45_000, 60_000, 60_000,
+];
+const LEGACY_RESULT_DELIVERY_ATTEMPT_TIMEOUT_MS = 10_000;
+// Transport, credential and identity headers the proxy controls. A protocol role mapped to
+// one of these could collide with the capability or break the hop, so the snapshot is refused.
+const RESERVED_PROTOCOL_HEADERS = new Set([
+  'authorization',
+  'proxy-authorization',
+  'cookie',
+  'x-api-key',
+  'x-internal-api-key',
+  'host',
+  'connection',
+  'keep-alive',
+  'proxy-connection',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+  'content-length',
+  'content-type',
+  'accept',
+  'accept-encoding',
+  'expect',
+  'forwarded',
+]);
+const PROTOCOL_RESULT = parseCaseProtocol();
+const PROTOCOL = PROTOCOL_RESULT.config;
+const PROXY_HEADERS = PROTOCOL?.headers ?? LEGACY_CASE_HEADERS;
+const STOP_REASONS = new Set(PROTOCOL?.stopReasons ?? LEGACY_STOP_REASONS);
+const CASE_CAPABILITY_WINDOW_MS = PROTOCOL_RESULT.invalid ? null : parseCaseCapabilityWindowMs();
+const CONTROL_TOKEN_HEADER = PROXY_HEADERS.controlToken;
+const CONTROL_TOKEN_ENV = 'KILO_BENCHMARK_CONTROL_TOKEN';
+
+function parsePositiveInteger(value) {
+  return Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+function isHeaderName(value) {
+  return typeof value === 'string' && /^[a-z0-9!#$%&'*+.^_`|~-]+$/.test(value);
+}
+
+function isSafeInferencePath(value) {
+  if (typeof value !== 'string' || value.length < 2) return false;
+  if (!value.startsWith('/') || value.startsWith('//') || value.endsWith('/')) return false;
+  if (value.includes('\\') || value.includes('?') || value.includes('#') || value.includes('..')) {
+    return false;
+  }
+  for (const character of value) {
+    const code = character.charCodeAt(0);
+    if (code < 0x20 || code === 0x7f || /\s/.test(character)) return false;
+  }
+  // Refuse percent-encoded dot segments or any spelling URL parsing would rewrite.
+  try {
+    const resolved = new URL(value, 'https://example.test');
+    return resolved.origin === 'https://example.test' && resolved.pathname === value;
+  } catch {
+    return false;
+  }
+}
+
+function parseCaseProtocol() {
+  const raw = process.env.KILO_BENCHMARK_CASE_PROTOCOL;
+  delete process.env.KILO_BENCHMARK_CASE_PROTOCOL;
+  if (raw === undefined) {
+    return {
+      invalid: false,
+      config: {
+        version: 1,
+        caseCapabilityTtlMs: parseLegacyCaseTtlMs() ?? 0,
+        inferencePath: '/case-inference',
+        bodyMaxBytes: 8 * 1024 * 1024,
+        probeBodyMaxBytes: 8 * 1024 * 1024,
+        probeResponseMaxBytes: 8 * 1024 * 1024,
+        resultDelivery: {
+          retryDelaysMs: [...LEGACY_RESULT_DELIVERY_RETRY_DELAYS_MS],
+          attemptTimeoutMs: LEGACY_RESULT_DELIVERY_ATTEMPT_TIMEOUT_MS,
+        },
+        headers: LEGACY_CASE_HEADERS,
+        stopReasons: LEGACY_STOP_REASONS,
+      },
+    };
+  }
+  if (typeof raw !== 'string' || raw.length === 0) return { invalid: true, config: null };
+  let value;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return { invalid: true, config: null };
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return { invalid: true, config: null };
+  }
+  if (value.version !== 1) return { invalid: true, config: null };
+  if (parsePositiveInteger(value.caseCapabilityTtlMs) === null) {
+    return { invalid: true, config: null };
+  }
+  const {
+    caseCapabilityTtlMs,
+    inferencePath,
+    bodyMaxBytes,
+    probeBodyMaxBytes,
+    probeResponseMaxBytes,
+  } = value;
+  if (!isSafeInferencePath(inferencePath)) {
+    return { invalid: true, config: null };
+  }
+  if (
+    parsePositiveInteger(bodyMaxBytes) === null ||
+    parsePositiveInteger(probeBodyMaxBytes) === null ||
+    parsePositiveInteger(probeResponseMaxBytes) === null
+  ) {
+    return { invalid: true, config: null };
+  }
+  const { headers, stopReasons } = value;
+  if (typeof headers !== 'object' || headers === null || Array.isArray(headers)) {
+    return { invalid: true, config: null };
+  }
+  const headerNames = [
+    'admission',
+    'usageId',
+    'modelRequestId',
+    'case',
+    'caseResult',
+    'controlToken',
+    'deliveryState',
+    'stop',
+  ];
+  const normalizedHeaders = {};
+  const seenHeaders = new Set();
+  for (const name of headerNames) {
+    const header = headers[name];
+    if (
+      !isHeaderName(header) ||
+      RESERVED_PROTOCOL_HEADERS.has(header) ||
+      header.startsWith('x-forwarded-') ||
+      seenHeaders.has(header)
+    ) {
+      return { invalid: true, config: null };
+    }
+    seenHeaders.add(header);
+    normalizedHeaders[name] = header;
+  }
+  if (!Array.isArray(stopReasons) || stopReasons.length === 0) {
+    return { invalid: true, config: null };
+  }
+  if (stopReasons.some(reason => typeof reason !== 'string' || reason.length === 0)) {
+    return { invalid: true, config: null };
+  }
+  if (new Set(stopReasons).size !== stopReasons.length) {
+    return { invalid: true, config: null };
+  }
+  let resultDelivery = {
+    retryDelaysMs: [...LEGACY_RESULT_DELIVERY_RETRY_DELAYS_MS],
+    attemptTimeoutMs: LEGACY_RESULT_DELIVERY_ATTEMPT_TIMEOUT_MS,
+  };
+  if (value.resultDelivery !== undefined) {
+    const candidate = value.resultDelivery;
+    if (typeof candidate !== 'object' || candidate === null || Array.isArray(candidate)) {
+      return { invalid: true, config: null };
+    }
+    const { retryDelaysMs, attemptTimeoutMs } = candidate;
+    if (
+      !Array.isArray(retryDelaysMs) ||
+      retryDelaysMs.some(delay => !Number.isSafeInteger(delay) || delay < 0) ||
+      parsePositiveInteger(attemptTimeoutMs) === null
+    ) {
+      return { invalid: true, config: null };
+    }
+    resultDelivery = {
+      retryDelaysMs: [...retryDelaysMs],
+      attemptTimeoutMs,
+    };
+  }
+  return {
+    invalid: false,
+    config: {
+      version: 1,
+      caseCapabilityTtlMs,
+      inferencePath,
+      bodyMaxBytes,
+      probeBodyMaxBytes,
+      probeResponseMaxBytes,
+      resultDelivery,
+      headers: normalizedHeaders,
+      stopReasons: [...stopReasons],
+    },
+  };
+}
+
+function parseLegacyCaseTtlMs() {
+  const raw = process.env.KILO_BENCHMARK_CASE_TTL_MS;
+  if (typeof raw !== 'string' || !/^[1-9][0-9]*$/.test(raw)) return null;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) ? value : null;
+}
+
+function parseCaseCapabilityWindowMs() {
+  if (PROTOCOL === null) return null;
+  return parsePositiveInteger(PROTOCOL.caseCapabilityTtlMs);
+}
+// A per-boot token authenticates the worker's control-plane requests. It is read once and
+// removed from process.env so neither the inherited environment nor a spawned child can
+// observe it; every non-health route fails closed until it matches in constant time.
+const CONTROL_TOKEN = (() => {
+  const value = process.env[CONTROL_TOKEN_ENV];
+  delete process.env[CONTROL_TOKEN_ENV];
+  return typeof value === 'string' && value.length > 0 ? value : null;
+})();
+
+function headerValue(headers, name) {
+  if (!headers) return undefined;
+  if (typeof headers.get === 'function') return headers.get(name);
+  const direct = headers[name];
+  if (direct !== undefined) return direct;
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === name) return headers[key];
+  }
+  return undefined;
+}
+
+function authenticateControlRequest(req) {
+  if (CONTROL_TOKEN === null) return { status: 503, error: 'control plane unconfigured' };
+  const supplied = headerValue(req.headers, CONTROL_TOKEN_HEADER);
+  if (typeof supplied !== 'string') return { status: 401, error: 'unauthorized' };
+  const actual = Buffer.from(supplied);
+  const expected = Buffer.from(CONTROL_TOKEN);
+  if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) {
+    return { status: 401, error: 'unauthorized' };
+  }
+  return null;
+}
+// The child gets a minimal allowlisted environment instead of inheriting PID 1's secrets.
+const CHILD_ENV_ALLOWLIST = [
+  'PATH',
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'TZ',
+  'TERM',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+  'NODE_EXTRA_CA_CERTS',
+  'KILO_DISABLE_AUTOUPDATE',
+  'PWD',
+];
 
 // The only paths the CLI sends for inference, mapped to the worker's case-inference api.
 // The CLI's paths are fixed literals, so the proxy can hold an exact table instead of
@@ -52,54 +366,61 @@ function refusalReason({ hasFragment, method, rawPathname, allowedCatalogQuery }
   return 'route_not_allowed';
 }
 
-// A case capability is valid for 15 minutes from the signed `startedAt`; the worker is the
-// authority, this only keeps a stale local grant from being used at all.
-const CASE_CAPABILITY_WINDOW_MS = 15 * 60_000;
-// The contract constant is `BENCHMARK_MODEL_REQUEST_ID_HEADER` in
-// packages/auto-routing-contracts/src/benchmark-inference.ts. This file is plain JS, so the
-// literal is repeated here with the exact same spelling; the worker rejects anything that
-// is not a UUID.
-const MODEL_REQUEST_ID_HEADER = 'x-kilo-benchmark-model-request-id';
-// The Worker-origin-only stop marker. It is trusted only on a refusal (never on an admitted
-// upstream reply), never taken from provider text, and it is never forwarded to the CLI.
-const CASE_STOP_HEADER = 'x-kilo-benchmark-stop';
+// The Worker-origin-only stop marker is trusted only on a refusal (never on an admitted
+// upstream reply), never taken from provider text, and never forwarded to the CLI.
+const MODEL_REQUEST_ID_HEADER = PROXY_HEADERS.modelRequestId;
+const CASE_STOP_HEADER = PROXY_HEADERS.stop;
+// The case-result capability header carries the claim signed by the Worker; it is sent on the
+// callback, never logged, and verified by the Worker before it reads the callback body.
+const CASE_RESULT_CLAIM_HEADER = PROXY_HEADERS.caseResult;
+const PERMANENT_RESULT_REJECTION_STATUSES = new Set([400, 401, 403, 404, 413]);
 // Distinguishes a synchronous `/run` response whose callback delivery already settled (or
 // has no callback delivery pending) from one answered early while `deliverResult` retries in
 // the background. The worker only arms its prompt idle shutdown on the former.
-const RUN_DELIVERY_STATE_HEADER = 'x-kilo-benchmark-delivery-state';
-const ADMISSION_HEADER = 'x-kilo-benchmark-admission';
-const CASE_STOP_REASONS = new Set([
-  'paused',
-  'no_payer',
-  'cancelled',
-  'not_live',
-  // infra_unavailable: Worker could not verify billing/gateway before any provider call.
-  // model_permanently_failed: the pair is terminally failed. Both are the shared names.
-  'infra_unavailable',
-  'server_misconfigured',
-  'model_permanently_failed',
-]);
+const RUN_DELIVERY_STATE_HEADER = PROXY_HEADERS.deliveryState;
+const ADMISSION_HEADER = PROXY_HEADERS.admission;
 const PROXY_DROPPED_HEADERS = new Set([
+  // Proxy-owned protocol headers, including any contract rename outside the x-kilo- prefix.
+  ...Object.values(PROXY_HEADERS),
   'authorization',
   'x-api-key',
+  'cookie',
+  'proxy-authorization',
+  'forwarded',
+  'x-internal-api-key',
   'host',
   'connection',
-  'content-length',
+  'keep-alive',
+  'proxy-connection',
+  'te',
+  'trailer',
   'transfer-encoding',
+  'upgrade',
+  'content-length',
   'accept-encoding',
   'expect',
-  'x-kilo-benchmark-case',
-  // Set by this proxy only: a CLI value must never choose the billing identity.
-  'x-kilo-benchmark-model-request-id',
-  // Never accepted inbound: a stop is a Worker-origin refusal marker only.
-  'x-kilo-benchmark-stop',
-  'x-kilo-benchmark-admission',
 ]);
-const PROXY_BODY_CAP_BYTES = 8 * 1024 * 1024;
+// Untrusted CLI headers in these families can carry tenant routing, forwarding or internal
+// credentials; no legitimate CLI protocol header uses them.
+const PROXY_DROPPED_HEADER_PREFIXES = ['x-kilocode-', 'x-kilo-', 'x-forwarded-'];
+const PROXY_BODY_CAP_BYTES = PROTOCOL?.bodyMaxBytes ?? 8 * 1024 * 1024;
 const DEBUG_ROUTER_LIST_PATH = '/api/auto-routing/custom-routers';
-// Matches DEFAULT_BENCHMARK_ORG_ID in @kilocode/auto-routing-contracts.
-const DEBUG_BENCHMARK_ORG = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
-const DEBUG_ORG_CATALOG_PATH = `/api/gateway/v1/organizations/${DEBUG_BENCHMARK_ORG}/models`;
+// The Worker injects DEFAULT_BENCHMARK_ORG_ID from @kilocode/auto-routing-contracts. Read it
+// once and remove it from process.env before any CLI child can inherit it; unrelated runs keep
+// starting without it, while split debug requests fail closed.
+function parseDebugBenchmarkOrg() {
+  const raw = process.env.KILO_BENCHMARK_DEFAULT_ORG_ID;
+  delete process.env.KILO_BENCHMARK_DEFAULT_ORG_ID;
+  if (typeof raw !== 'string' || !SAFE_ORGANIZATION_ID.test(raw) || raw === '.' || raw === '..') {
+    return null;
+  }
+  return raw;
+}
+const DEBUG_BENCHMARK_ORG = parseDebugBenchmarkOrg();
+const DEBUG_ORG_CATALOG_PATH =
+  DEBUG_BENCHMARK_ORG === null
+    ? null
+    : `/api/gateway/v1/organizations/${DEBUG_BENCHMARK_ORG}/models`;
 const PROXY_HEADER_NAME = /^[a-z0-9!#$%&'*+.^_`|~-]+$/;
 const PROXY_FORWARDED_RESPONSE_HEADERS = new Set([
   'content-type',
@@ -114,6 +435,8 @@ const PROXY_FORWARDED_RESPONSE_HEADERS = new Set([
 let caseProxy = null; // normalized CaseInferenceProxy
 let proxyPort = null;
 let proxyStart = null;
+// Once post-case cleanup cannot be verified, this container slot must never run another case.
+let slotRetired = null; // null or cleanup failure detail
 
 function sendJson(res, status, body, headers) {
   const payload = JSON.stringify(body);
@@ -136,7 +459,13 @@ function proxyHeaders(req, extra) {
   const headers = {};
   for (const [name, value] of Object.entries(req.headers)) {
     const lowered = name.toLowerCase();
-    if (PROXY_DROPPED_HEADERS.has(lowered) || !PROXY_HEADER_NAME.test(lowered)) continue;
+    if (
+      PROXY_DROPPED_HEADERS.has(lowered) ||
+      PROXY_DROPPED_HEADER_PREFIXES.some(prefix => lowered.startsWith(prefix)) ||
+      !PROXY_HEADER_NAME.test(lowered)
+    ) {
+      continue;
+    }
     if (typeof value !== 'string') continue;
     headers[lowered] = value;
   }
@@ -156,7 +485,7 @@ function forwardResponseHeaders(upstream) {
 }
 
 function proxyTargetPath(requestUrl, api) {
-  return `/case-inference/${api}`;
+  return `${PROTOCOL?.inferencePath ?? '/case-inference'}/${api}`;
 }
 
 function revokeCaseProxy(proxy, reason) {
@@ -173,7 +502,16 @@ function trustedStop(response) {
   const admission = response.headers.get(ADMISSION_HEADER);
   if (admission !== null && admission !== 'refused') return null;
   const reason = response.headers.get(CASE_STOP_HEADER);
-  return CASE_STOP_REASONS.has(reason) ? { reason, status: response.status } : null;
+  return STOP_REASONS.has(reason) ? { reason, status: response.status } : null;
+}
+
+function recordTrustedStop(proxy, response) {
+  const stop = trustedStop(response);
+  if (stop === null) return;
+  proxy.stop = stop;
+  console.warn(
+    JSON.stringify({ event: 'benchmark_case_stopped', reason: stop.reason, url: proxy.url })
+  );
 }
 
 async function proxyRequest(req, res, proxy) {
@@ -227,95 +565,136 @@ async function proxyRequest(req, res, proxy) {
     sendJson(res, 404, { error: 'benchmark proxy route not allowed' });
     return;
   }
+  if (api !== undefined) {
+    // A recognized inference route is only reached after catalog loading has succeeded.
+    // Record it on the trusted case proxy so the worker never classifies a later failure
+    // from untrusted provider text as a catalog load failure.
+    proxy.inferenceAttempted = true;
+  }
   if (api !== undefined && proxy.revoked === true) {
     sendJson(res, 503, { error: 'benchmark case grant revoked' });
     return;
   }
-  const chunks = [];
-  let received = 0;
-  for await (const chunk of req) {
-    received += chunk.length;
-    if (received > PROXY_BODY_CAP_BYTES) {
-      sendJson(res, 413, { error: 'request body too large' });
+  // A downstream disconnect must abort the request body read, the upstream fetch and any
+  // streamed response instead of leaving a proxy coroutine or upstream stream behind.
+  const disconnected = new AbortController();
+  const abort = () => {
+    if (!res.writableFinished) disconnected.abort();
+  };
+  if (res.destroyed || res.closed) disconnected.abort();
+  res.once('close', abort);
+  const signal = disconnected.signal;
+  try {
+    const chunks = [];
+    let received = 0;
+    addAbortSignal(signal, req);
+    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+      received += chunk.length;
+      if (received > PROXY_BODY_CAP_BYTES) {
+        sendJson(res, 413, { error: 'request body too large' });
+        req.resume();
+        return;
+      }
+      chunks.push(chunk);
+    }
+    signal.throwIfAborted();
+    const body = Buffer.concat(chunks);
+    const upstream = api !== undefined ? proxy : proxy.catalog;
+    if (!upstream) {
+      sendJson(res, 503, { error: 'no benchmark upstream for this route' });
       return;
     }
-    chunks.push(chunk);
-  }
-  const body = Buffer.concat(chunks);
-  const upstream = api !== undefined ? proxy : proxy.catalog;
-  if (!upstream) {
-    sendJson(res, 503, { error: 'no benchmark upstream for this route' });
-    return;
-  }
-  const target =
-    api !== undefined
-      ? new URL(proxyTargetPath(requestUrl, api), proxy.url)
-      : new URL(`${rawPathname}${requestUrl.search}`, upstream.url);
-  // One id per outbound model request, minted here and sent once: a CLI-supplied value is
-  // stripped above, and the Worker requires a UUID for its one-time admission. Each route
-  // class sends exactly its own credential: the capability for inference, the organization
-  // bearer only for the organization catalog route, and the gateway bearer for the rest.
-  const extra =
-    api !== undefined
-      ? {
-          authorization: proxy.authorization,
-          [proxy.invocationHeader]: proxy.invocation,
-          [MODEL_REQUEST_ID_HEADER]: crypto.randomUUID(),
-        }
-      : organizationCatalogRead
-        ? { authorization: upstream.organizationAuthorization }
-        : { authorization: upstream.authorization };
-  let response;
-  try {
-    response = await fetch(target, {
-      method: req.method,
-      headers: proxyHeaders(req, extra),
-      body: req.method === 'GET' || req.method === 'HEAD' ? undefined : body,
-      // A redirect could carry the bot credential or the capability to another host.
-      redirect: 'manual',
-    });
-  } catch {
-    if (api !== undefined) revokeCaseProxy(proxy, 'ambiguous_transport');
-    sendJson(res, 502, { error: 'benchmark upstream unreachable' });
-    return;
-  }
-  if ((gatewayCatalogRead || organizationCatalogRead) && !response.ok) {
-    // A failed catalog read is what a setup call reports as an unloadable catalog; keep the
-    // route class and status only, never the request target, headers or body.
-    console.warn(
-      JSON.stringify({
-        event: 'benchmark_case_proxy_catalog_error',
-        route: organizationCatalogRead ? 'organization_catalog' : 'gateway_catalog',
-        status: response.status,
-      })
-    );
-  }
-  res.writeHead(response.status, forwardResponseHeaders(response));
-  // A Worker refusal may carry the trusted stop; an admitted upstream reply never does (and
-  // is exempt even if the header appears), so provider text cannot pause a case.
-  const stop = api !== undefined ? trustedStop(response) : null;
-  if (stop !== null) {
-    proxy.stop = stop;
-    console.warn(
-      JSON.stringify({ event: 'benchmark_case_stopped', reason: stop.reason, url: proxy.url })
-    );
-  }
-  if (response.body === null) {
-    res.end();
-    return;
-  }
-  // Streaming, not buffering: the CLI parses an SSE reply as it arrives. A stream that
-  // breaks after the headers may already be billed, so it revokes the generation too.
-  try {
-    for await (const chunk of response.body) {
-      if (!res.write(chunk)) await new Promise(resolve => res.once('drain', resolve));
+    const target =
+      api !== undefined
+        ? new URL(proxyTargetPath(requestUrl, api), proxy.url)
+        : new URL(`${rawPathname}${requestUrl.search}`, upstream.url);
+    if (api !== undefined && target.origin !== new URL(proxy.url).origin) {
+      // Protocol validation refuses such a path; keep the origin check as a fail-closed
+      // backstop so the capability can never reach another host.
+      revokeCaseProxy(proxy, 'invalid_inference_target');
+      sendJson(res, 503, { error: 'benchmark case grant invalid' });
+      return;
     }
-  } catch {
-    if (api !== undefined) revokeCaseProxy(proxy, 'ambiguous_stream');
+    // One id per outbound model request, minted here and sent once: a CLI-supplied value is
+    // stripped above, and the Worker requires a UUID for its one-time admission. Each route
+    // class sends exactly its own credential: the capability for inference, the organization
+    // bearer only for the organization catalog route, and the gateway bearer for the rest.
+    const extra =
+      api !== undefined
+        ? {
+            authorization: proxy.authorization,
+            [proxy.invocationHeader]: proxy.invocation,
+            [MODEL_REQUEST_ID_HEADER]: crypto.randomUUID(),
+          }
+        : organizationCatalogRead
+          ? { authorization: upstream.organizationAuthorization }
+          : { authorization: upstream.authorization };
+    let response;
+    try {
+      response = await fetch(target, {
+        method: req.method,
+        headers: proxyHeaders(req, extra),
+        body: req.method === 'GET' || req.method === 'HEAD' ? undefined : body,
+        // A redirect could carry the bot credential or the capability to another host.
+        redirect: 'manual',
+        signal,
+      });
+    } catch {
+      if (api !== undefined) revokeCaseProxy(proxy, 'ambiguous_transport');
+      if (signal.aborted || res.headersSent || res.destroyed) res.destroy();
+      else sendJson(res, 502, { error: 'benchmark upstream unreachable' });
+      return;
+    }
+    if (signal.aborted) {
+      // The upstream already answered, so the call may already be billed. Record a trusted
+      // stop, revoke the case for inference, cancel the unused body and destroy the dead
+      // downstream rather than throwing past this cleanup.
+      if (api !== undefined) {
+        recordTrustedStop(proxy, response);
+        revokeCaseProxy(proxy, 'ambiguous_stream');
+      }
+      try {
+        await response.body?.cancel();
+      } catch {
+        // The upstream body may already be closed or errored.
+      }
+      res.destroy();
+      return;
+    }
+    if ((gatewayCatalogRead || organizationCatalogRead) && !response.ok) {
+      // A failed catalog read is what a setup call reports as an unloadable catalog; keep the
+      // route class and status only, never the request target, headers or body.
+      console.warn(
+        JSON.stringify({
+          event: 'benchmark_case_proxy_catalog_error',
+          route: organizationCatalogRead ? 'organization_catalog' : 'gateway_catalog',
+          status: response.status,
+        })
+      );
+    }
+    res.writeHead(response.status, forwardResponseHeaders(response));
+    // A Worker refusal may carry the trusted stop; an admitted upstream reply never does (and
+    // is exempt even if the header appears), so provider text cannot pause a case.
+    if (api !== undefined) recordTrustedStop(proxy, response);
+    if (response.body === null) {
+      res.end();
+      return;
+    }
+    // Streaming, not buffering: the CLI parses an SSE reply as it arrives. A stream that
+    // breaks after the headers may already be billed, so it revokes the generation too.
+    try {
+      await pipeline(Readable.fromWeb(response.body), res, { signal });
+    } catch {
+      if (api !== undefined) revokeCaseProxy(proxy, 'ambiguous_stream');
+      res.destroy();
+      return;
+    }
+  } catch (error) {
+    if (!signal.aborted) throw error;
     res.destroy();
-    return;
+  } finally {
+    res.off('close', abort);
   }
-  res.end();
 }
 
 function proxyOrigin() {
@@ -332,8 +711,9 @@ async function proxyDebugRequest(req, res, debug, runSignal) {
   let token = null;
   if (req.method === 'POST' && INFERENCE_GATEWAY_API.has(pathname)) token = debug.gatewayToken;
   if (req.method === 'GET') {
-    if (pathname === DEBUG_ORG_CATALOG_PATH) token = debug.organizationCatalogToken;
-    else if (CATALOG_READ_PATHS.has(pathname)) token = debug.catalogToken;
+    if (DEBUG_ORG_CATALOG_PATH !== null && pathname === DEBUG_ORG_CATALOG_PATH) {
+      token = debug.organizationCatalogToken;
+    } else if (CATALOG_READ_PATHS.has(pathname)) token = debug.catalogToken;
     else if (routerList) token = debug.apiToken;
   }
   if (token === null || requestTarget.includes('#')) {
@@ -366,7 +746,9 @@ async function proxyDebugRequest(req, res, debug, runSignal) {
     const target = new URL(debug.origin);
     target.pathname = pathname;
     if (queryStart !== -1) target.search = requestTarget.slice(queryStart);
-    if (routerList) target.searchParams.set('organizationId', DEBUG_BENCHMARK_ORG);
+    if (routerList && DEBUG_BENCHMARK_ORG !== null) {
+      target.searchParams.set('organizationId', DEBUG_BENCHMARK_ORG);
+    }
     const response = await fetch(target, {
       method: req.method,
       headers: proxyHeaders(req, { authorization: `Bearer ${token}` }),
@@ -411,7 +793,8 @@ async function startDebugProxy(debug) {
 function proxyGrantExpired(proxy) {
   const invocation = decodeCaseInvocation(proxy.invocation);
   if (invocation === null) return true;
-  return Date.now() > invocation.startedAt + CASE_CAPABILITY_WINDOW_MS;
+  if (CASE_CAPABILITY_WINDOW_MS === null) return true;
+  return Date.now() - invocation.startedAt >= CASE_CAPABILITY_WINDOW_MS;
 }
 
 // Started once per container process, before the first case, and reused by every case.
@@ -471,6 +854,16 @@ function exitWhenIdle() {
   if (stopRequested && activeCliJobs === 0 && activeHttpRequests === 0 && pendingDeliveries === 0) {
     process.exit(0);
   }
+}
+
+// Stop accepting new work and exit once every in-flight response and result delivery has
+// settled. The container runtime starts a fresh instance for the next request, so a
+// retired slot is never reused.
+function beginShutdown() {
+  if (stopRequested) return;
+  stopRequested = true;
+  server.close();
+  exitWhenIdle();
 }
 
 function serializeCli(run) {
@@ -578,24 +971,41 @@ function cancelCase(execution) {
 // case can never swap the capability out from under the running one.
 function runCaseSerialized(params, job, proxy, debug = null) {
   return serializeCli(async () => {
-    if (stopRequested) throw new NotStartedError('container is stopping', 'shutdown');
+    if (stopRequested && slotRetired === null) {
+      throw new NotStartedError('container is stopping', 'shutdown');
+    }
     if (job?.cancelled) throw new NotStartedError('case cancelled', 'cancelled');
-    if (debug !== null) {
-      const listener = await startDebugProxy(debug);
-      try {
-        return await runCase({ ...params, debugProxyOrigin: listener.origin }, job);
-      } finally {
-        await listener.close();
-      }
-    }
-    if (proxy === null) return runCase(params, job);
-    await ensureProxy();
-    caseProxy = proxy;
+    assertSlotUsable();
+    let result;
+    let runError = null;
     try {
-      return await runCase(params, job);
-    } finally {
-      if (caseProxy === proxy) caseProxy = null;
+      if (debug !== null) {
+        const listener = await startDebugProxy(debug);
+        try {
+          result = await runCase({ ...params, debugProxyOrigin: listener.origin }, job);
+        } finally {
+          await listener.close();
+        }
+      } else if (proxy === null) {
+        result = await runCase(params, job);
+      } else {
+        await ensureProxy();
+        caseProxy = proxy;
+        result = await runCase(params, job);
+      }
+    } catch (error) {
+      runError = error;
     }
+    // Drop the inference capability before reaping any surviving child processes.
+    if (caseProxy === proxy) caseProxy = null;
+    try {
+      await resetCaseState();
+    } catch {
+      // resetCaseState already retired the slot and started draining this container. A
+      // cleanup failure must never replace the case result that already completed.
+    }
+    if (runError !== null) throw runError;
+    return result;
   });
 }
 
@@ -616,12 +1026,15 @@ function hasEmittedEvent(stdoutLines) {
   return false;
 }
 
-// Waits between delivery attempts: with a 10-second timeout per attempt, the ten
-// attempts span at most ~5.5 minutes, enough to outlast a few minutes of D1 overload.
-// The worker's CONTAINER_DELIVERY_WINDOW_MS (src/run.ts) waits for the whole schedule.
-const RESULT_DELIVERY_RETRY_DELAYS_MS = [
-  1_000, 2_000, 4_000, 8_000, 15_000, 30_000, 45_000, 60_000, 60_000,
-];
+// Result-delivery timing comes from the injected protocol snapshot; an older v1 snapshot
+// falls back to the legacy values. The worker's BENCHMARK_CONTAINER_DELIVERY_WINDOW_MS
+// derives from the same schedule and waits for it all.
+const RESULT_DELIVERY = PROTOCOL?.resultDelivery ?? {
+  retryDelaysMs: LEGACY_RESULT_DELIVERY_RETRY_DELAYS_MS,
+  attemptTimeoutMs: LEGACY_RESULT_DELIVERY_ATTEMPT_TIMEOUT_MS,
+};
+const RESULT_DELIVERY_RETRY_DELAYS_MS = RESULT_DELIVERY.retryDelaysMs;
+const RESULT_DELIVERY_ATTEMPT_TIMEOUT_MS = RESULT_DELIVERY.attemptTimeoutMs;
 const RESULT_DELIVERY_ATTEMPTS = RESULT_DELIVERY_RETRY_DELAYS_MS.length + 1;
 const RESPONSE_COMPLETION_TIMEOUT_MS = 10_000;
 
@@ -633,6 +1046,13 @@ function logCaseEvent(event, context, details, level = 'log') {
 // attempt fails, `onRetrying` lets the caller answer while later attempts continue.
 async function deliverResult(callback, outcome, context, onRetrying) {
   const body = JSON.stringify({ execution: callback.execution, outcome });
+  const headers = { 'content-type': 'application/json' };
+  if (typeof callback.authorization === 'string' && callback.authorization.length > 0) {
+    headers.authorization = callback.authorization;
+  }
+  if (typeof callback.claim === 'string' && callback.claim.length > 0) {
+    headers[CASE_RESULT_CLAIM_HEADER] = callback.claim;
+  }
   let category = 'http_error';
   for (let attempt = 1; attempt <= RESULT_DELIVERY_ATTEMPTS; attempt++) {
     const details = { attempt, outcome: outcome.kind };
@@ -643,9 +1063,10 @@ async function deliverResult(callback, outcome, context, onRetrying) {
     try {
       const response = await fetch(callback.url, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers,
         body,
-        signal: AbortSignal.timeout(10_000),
+        redirect: 'manual',
+        signal: AbortSignal.timeout(RESULT_DELIVERY_ATTEMPT_TIMEOUT_MS),
       });
       if (response.ok) {
         logCaseEvent('benchmark_container_result_delivered', context, {
@@ -654,11 +1075,14 @@ async function deliverResult(callback, outcome, context, onRetrying) {
         });
         return;
       }
-      if (response.status === 404) {
+      if (
+        PERMANENT_RESULT_REJECTION_STATUSES.has(response.status) ||
+        (response.status >= 300 && response.status < 400)
+      ) {
         logCaseEvent(
           'benchmark_container_result_rejected',
           context,
-          { ...details, category: 'not_found' },
+          { ...details, category: response.status === 404 ? 'not_found' : 'rejected' },
           'warn'
         );
         return;
@@ -779,7 +1203,13 @@ function parseDebugSplit({
   if (typeof organizationCatalogToken !== 'string' || organizationCatalogToken.length === 0) {
     return null;
   }
-  if (gatewayToken.length === 0 || organizationId !== DEBUG_BENCHMARK_ORG) return null;
+  if (
+    gatewayToken.length === 0 ||
+    DEBUG_BENCHMARK_ORG === null ||
+    organizationId !== DEBUG_BENCHMARK_ORG
+  ) {
+    return null;
+  }
   let url;
   try {
     url = new URL(upstream);
@@ -808,15 +1238,22 @@ function executionContext(callback, model, variant) {
 let warmup = null;
 function warmUpOnce() {
   if (!warmup) {
-    const env = { ...process.env, KILO_DISABLE_SESSION_INGEST: '1', NO_COLOR: '1' };
-    delete env.KILO_AUTH_CONTENT;
-    delete env.KILO_API_URL;
-    delete env.KILO_ORG_ID;
-    warmup = serializeCli(() =>
-      withWorkspace(cwd =>
-        runCli({ args: ['db', 'path'], cwd, env, timeoutMs: DEFAULT_TIMEOUT_MS })
-      )
-    ).then(
+    warmup = serializeCli(async () => {
+      assertSlotUsable();
+      try {
+        return await withWorkspace(({ cwd, env: caseEnv }) => {
+          const env = {
+            ...sanitizedChildEnv(),
+            ...caseEnv,
+            KILO_DISABLE_SESSION_INGEST: '1',
+            NO_COLOR: '1',
+          };
+          return runCli({ args: ['db', 'path'], cwd, env, timeoutMs: DEFAULT_TIMEOUT_MS });
+        });
+      } finally {
+        await resetCaseState();
+      }
+    }).then(
       result => {
         if (result.exitCode !== 0) warmup = null;
         return result;
@@ -830,6 +1267,28 @@ function warmUpOnce() {
   return warmup;
 }
 
+function sanitizedChildEnv() {
+  const env = {};
+  for (const key of CHILD_ENV_ALLOWLIST) {
+    const value = process.env[key];
+    if (typeof value === 'string') env[key] = value;
+  }
+  return env;
+}
+
+const activeCaseDirs = new Set();
+
+function caseEnvironment(dirs) {
+  return {
+    HOME: dirs.home,
+    XDG_CONFIG_HOME: dirs.config,
+    XDG_DATA_HOME: dirs.data,
+    XDG_CACHE_HOME: dirs.cache,
+    XDG_STATE_HOME: dirs.state,
+    TMPDIR: dirs.tmp,
+  };
+}
+
 async function withWorkspace(run) {
   let dir;
   try {
@@ -840,10 +1299,229 @@ async function withWorkspace(run) {
       'workspace_error'
     );
   }
+  activeCaseDirs.add(dir);
+  const home = join(dir, 'home');
+  const local = join(home, '.local');
+  const dirs = {
+    home,
+    config: join(home, '.config'),
+    data: join(local, 'share'),
+    cache: join(home, '.cache'),
+    state: join(local, 'state'),
+    tmp: join(home, 'tmp'),
+  };
   try {
-    return await run(dir);
-  } finally {
-    await rm(dir, { recursive: true, force: true }).catch(() => {});
+    for (const path of [
+      dir,
+      home,
+      local,
+      dirs.config,
+      dirs.data,
+      dirs.cache,
+      dirs.state,
+      dirs.tmp,
+    ]) {
+      await mkdir(path, { recursive: true, mode: 0o700 });
+      await chmod(path, 0o700);
+      await chown(path, BENCH_UID, BENCH_GID);
+    }
+  } catch (error) {
+    throw new NotStartedError(
+      error instanceof Error ? error.message : 'case workspace failed',
+      'workspace_error'
+    );
+  }
+  return await run({ cwd: dir, env: caseEnvironment(dirs) });
+}
+
+function isMissingPathError(error) {
+  return error instanceof Error && error.code === 'ENOENT';
+}
+
+function isGoneProcessError(error) {
+  return error instanceof Error && (error.code === 'ESRCH' || error.code === 'ENOENT');
+}
+
+function cleanupFailure(message, error) {
+  const detail = error instanceof Error ? error.message : String(error);
+  const failure = new Error(`${message}: ${detail}`);
+  if (error instanceof Error && typeof error.code === 'string') failure.code = error.code;
+  return failure;
+}
+
+function assertSlotUsable() {
+  if (slotRetired !== null) {
+    throw new NotStartedError(`container slot retired: ${slotRetired}`, 'cleanup_failed');
+  }
+}
+
+async function benchProcessIds() {
+  let entries;
+  try {
+    entries = await readdir('/proc');
+  } catch (error) {
+    throw cleanupFailure('failed to scan /proc', error);
+  }
+  const pids = [];
+  for (const rawEntry of entries) {
+    const entry = typeof rawEntry === 'string' ? rawEntry : rawEntry?.name;
+    if (typeof entry !== 'string' || !/^\d+$/.test(entry)) continue;
+    let status;
+    try {
+      status = await readFile(`/proc/${entry}/status`, 'utf8');
+    } catch (error) {
+      if (isGoneProcessError(error)) continue;
+      throw cleanupFailure(`failed to read /proc/${entry}/status`, error);
+    }
+    const match = /^Uid:\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)/m.exec(status);
+    if (!match) continue;
+    if (!match.slice(1).some(uid => Number(uid) === BENCH_UID)) continue;
+    // A zombie/dead child remains in /proc until reaped but is no longer running.
+    const state = /^State:\s*(\S)/m.exec(status)?.[1]?.toUpperCase();
+    if (state === 'Z' || state === 'X') continue;
+    pids.push(Number(entry));
+  }
+  return pids;
+}
+
+async function killBenchProcesses() {
+  // Stop every surviving child-user process first (including setsid-detached daemons),
+  // then kill them, bounded so an unkillable entry cannot stall the next case.
+  let signalFailure = null;
+  for (let round = 0; round < 5; round += 1) {
+    const pids = await benchProcessIds();
+    if (pids.length === 0) {
+      if (signalFailure !== null) throw signalFailure;
+      return;
+    }
+    for (const pid of pids) {
+      try {
+        process.kill(pid, 'SIGSTOP');
+      } catch (error) {
+        if (!isGoneProcessError(error)) {
+          signalFailure ??= cleanupFailure(`failed to stop process ${pid}`, error);
+        }
+      }
+    }
+    for (const pid of pids) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch (error) {
+        if (!isGoneProcessError(error)) {
+          signalFailure ??= cleanupFailure(`failed to kill process ${pid}`, error);
+        }
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  const remaining = await benchProcessIds();
+  if (remaining.length > 0) {
+    const detail = signalFailure === null ? '' : ` (${signalFailure.message})`;
+    throw new Error(`child processes still alive after cleanup: ${remaining.join(', ')}${detail}`);
+  }
+  if (signalFailure !== null) throw signalFailure;
+}
+
+// Removes bench-owned entries under a shared temp directory without following symlinks or
+// deleting entries owned by any other user. Returns whether anything still remains below it.
+async function purgeSharedDirectory(dir, errors) {
+  let entries;
+  try {
+    entries = await readdir(dir);
+  } catch (error) {
+    if (isMissingPathError(error)) return false;
+    errors.push(cleanupFailure(`failed to scan shared temp directory ${dir}`, error));
+    return true;
+  }
+  let remains = false;
+  for (const rawEntry of entries) {
+    const name = typeof rawEntry === 'string' ? rawEntry : rawEntry?.name;
+    if (typeof name !== 'string' || name.length === 0 || name === '.' || name === '..') continue;
+    const path = join(dir, name);
+    let info;
+    try {
+      info = await lstat(path);
+    } catch (error) {
+      if (isMissingPathError(error)) continue;
+      errors.push(cleanupFailure(`failed to inspect shared temp entry ${path}`, error));
+      remains = true;
+      continue;
+    }
+    const owned = info.uid === BENCH_UID;
+    const isSymlink = typeof info.isSymbolicLink === 'function' && info.isSymbolicLink();
+    const isDirectory =
+      !isSymlink &&
+      (typeof info.isDirectory === 'function' ? info.isDirectory() : info.isDirectory === true);
+    if (isDirectory) {
+      const childRemains = await purgeSharedDirectory(path, errors);
+      if (!owned) {
+        remains = true;
+        continue;
+      }
+      if (childRemains) {
+        remains = true;
+        continue;
+      }
+      try {
+        await rm(path, { recursive: true, force: true });
+      } catch (error) {
+        if (isMissingPathError(error)) continue;
+        errors.push(cleanupFailure(`failed to remove shared temp entry ${path}`, error));
+        remains = true;
+      }
+    } else if (owned) {
+      try {
+        await rm(path, { recursive: true, force: true });
+      } catch (error) {
+        if (isMissingPathError(error)) continue;
+        errors.push(cleanupFailure(`failed to remove shared temp entry ${path}`, error));
+        remains = true;
+      }
+    } else {
+      remains = true;
+    }
+  }
+  return remains;
+}
+
+async function purgeSharedTemp() {
+  const errors = [];
+  for (const dir of SHARED_TEMP_DIRS) {
+    await purgeSharedDirectory(dir, errors);
+  }
+  if (errors.length > 0) {
+    throw new Error(errors.map(error => error.message).join('; '));
+  }
+}
+
+async function resetCaseState() {
+  const errors = [];
+  try {
+    await killBenchProcesses();
+  } catch (error) {
+    errors.push(error);
+  }
+  for (const dir of [...activeCaseDirs]) {
+    try {
+      await rm(dir, { recursive: true, force: true });
+      activeCaseDirs.delete(dir);
+    } catch (error) {
+      if (isMissingPathError(error)) activeCaseDirs.delete(dir);
+      else errors.push(cleanupFailure(`failed to remove case workspace ${dir}`, error));
+    }
+  }
+  try {
+    await purgeSharedTemp();
+  } catch (error) {
+    errors.push(error);
+  }
+  if (errors.length > 0) {
+    const detail = errors
+      .map(error => (error instanceof Error ? error.message : String(error)))
+      .join('; ');
+    slotRetired = detail;
+    beginShutdown();
+    throw new Error(`container cleanup failed: ${detail}`);
   }
 }
 
@@ -876,27 +1554,28 @@ function runCase(
   const args = ['run', '--format', 'json', '--auto', '-m', `kilo/${model}`];
   if (typeof variant === 'string' && variant.length > 0) args.push('--variant', variant);
   const proxyUrl = caseProxy ? proxyOrigin() : debugProxyOrigin;
-  const runEnv = {
-    ...process.env,
-    KILO_AUTH_CONTENT: JSON.stringify({
-      kilo: {
-        type: 'api',
-        key: proxyUrl ? 'benchmark-proxy' : kiloToken,
-        ...(resolvedOrgId ? { organizationId: resolvedOrgId } : {}),
-      },
-    }),
-    KILO_API_URL: proxyUrl ?? kiloApiUrl,
-    // The CLI has independent gateway and decision transports. Keep both on the
-    // run listener; the decision route is deliberately not allowed there.
-    ...(debugProxyOrigin && {
-      KILO_AI_GATEWAY_URL: `${debugProxyOrigin}/api/gateway/v1`,
-      KILO_AUTO_ROUTING_URL: debugProxyOrigin,
-    }),
-    KILO_DISABLE_SESSION_INGEST: '1',
-    ...(resolvedOrgId ? { KILO_ORG_ID: resolvedOrgId } : {}),
-    NO_COLOR: '1',
-  };
-  return withWorkspace(async cwd => {
+  return withWorkspace(({ cwd, env: caseEnv }) => {
+    const runEnv = {
+      ...sanitizedChildEnv(),
+      ...caseEnv,
+      KILO_AUTH_CONTENT: JSON.stringify({
+        kilo: {
+          type: 'api',
+          key: proxyUrl ? 'benchmark-proxy' : kiloToken,
+          ...(resolvedOrgId ? { organizationId: resolvedOrgId } : {}),
+        },
+      }),
+      KILO_API_URL: proxyUrl ?? kiloApiUrl,
+      // The CLI has independent gateway and decision transports. Keep both on the
+      // run listener; the decision route is deliberately not allowed there.
+      ...(debugProxyOrigin && {
+        KILO_AI_GATEWAY_URL: `${debugProxyOrigin}/api/gateway/v1`,
+        KILO_AUTO_ROUTING_URL: debugProxyOrigin,
+      }),
+      KILO_DISABLE_SESSION_INGEST: '1',
+      ...(resolvedOrgId ? { KILO_ORG_ID: resolvedOrgId } : {}),
+      NO_COLOR: '1',
+    };
     const env = isolated ? { ...runEnv, PWD: cwd } : runEnv;
     return runCli({ args, cwd, stdin: prompt, env, timeoutMs, kiloToken, context }, job);
   });
@@ -939,6 +1618,8 @@ async function runCli({ args, cwd, stdin, env, timeoutMs, kiloToken, context }, 
         env,
         stdio: [stdin === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
         detached: true,
+        uid: BENCH_UID,
+        gid: BENCH_GID,
       });
     } catch (error) {
       throw new NotStartedError(
@@ -1062,6 +1743,14 @@ const server = createServer(
       }
     };
     void (async () => {
+      const isHealth = req.method === 'GET' && req.url === '/health';
+      if (!isHealth) {
+        const authFailure = authenticateControlRequest(req);
+        if (authFailure !== null) {
+          sendResponse(authFailure.status, { error: authFailure.error });
+          return;
+        }
+      }
       // Cancellation outlives shutdown: a paused payer must still stop a case that is
       // already running while the container is draining.
       if (req.method === 'POST' && req.url === '/cancel') {
@@ -1107,7 +1796,7 @@ const server = createServer(
         sendResponse(503, { error: 'container is stopping' });
         return;
       }
-      if (req.method === 'GET' && req.url === '/health') {
+      if (isHealth) {
         sendResponse(200, { ok: true });
         return;
       }
@@ -1241,7 +1930,11 @@ const server = createServer(
             );
             // A trusted stop belongs to the result on both the live and callback deliveries.
             stop = proxy?.stop ?? null;
-            const caseResponse = stop === null ? response : { ...response, stop };
+            const caseResponse = {
+              ...response,
+              ...(proxy?.inferenceAttempted === true ? { inferenceAttempted: true } : {}),
+              ...(stop === null ? {} : { stop }),
+            };
             if (response.cancelled) {
               cancelled = true;
               category = 'cancelled';
@@ -1361,8 +2054,5 @@ server.listen(PORT, () => {
 
 // Node is PID 1, so SIGTERM needs an explicit handler.
 process.on('SIGTERM', () => {
-  if (stopRequested) return;
-  stopRequested = true;
-  server.close();
-  exitWhenIdle();
+  beginShutdown();
 });

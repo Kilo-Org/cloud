@@ -1,20 +1,18 @@
 import path from 'node:path';
 import { pathBelowCwd, rootPathPrefix } from '../../../src/shared/environment-workspace.js';
 import type { WorktreeRecovery } from '../../../src/shared/worktree-changes-wire.js';
+import {
+  MAX_RECORDED_SKIPPED_DIFFS,
+  type RestoreDiffs,
+  type RestoreDiffSkip,
+} from '../restore-outcome.js';
 import { rootForPath } from '../restore-roots.js';
-import type { RestoreDiffSkip } from '../restore-session.js';
 import type { restoreWorktreeRecovery } from './worktree-recovery.js';
 import type { RouteRoot } from './workspace-roots.js';
 
-export type RootRecoveryDiffs = {
-  applied: number;
-  skipped: number;
-  total: number;
+export type RootRecoveryDiffs = Omit<RestoreDiffs, 'skippedDiffs'> & {
   skippedDiffs: RestoreDiffSkip[];
 };
-
-/** The report keeps this many skipped files, as the one-root restore does. */
-const MAX_SKIPPED_DIFFS = 100;
 
 /** Independent roots restored in parallel, matching the wrapper's per-root bound. */
 export const ROOT_RECOVERY_CONCURRENCY = 4;
@@ -87,7 +85,7 @@ export async function restoreRootRecoveries(input: {
     skipped: unrouted.length,
     total: unrouted.length,
     skippedDiffs: unrouted
-      .slice(0, MAX_SKIPPED_DIFFS)
+      .slice(0, MAX_RECORDED_SKIPPED_DIFFS)
       .map(file => ({ file: file.path, reason: 'outside_workspace' as const })),
   };
   const tasks = perRoot.flatMap(({ root, recovery }, index) =>
@@ -133,7 +131,7 @@ export async function restoreRootRecoveries(input: {
     totals.total += diffs.total;
     const prefix = rootPathPrefix(input.cwd, root.directory);
     for (const skip of diffs.skippedDiffs) {
-      if (totals.skippedDiffs.length >= MAX_SKIPPED_DIFFS) break;
+      if (totals.skippedDiffs.length >= MAX_RECORDED_SKIPPED_DIFFS) break;
       totals.skippedDiffs.push({
         ...skip,
         file: pathBelowCwd(prefix, skip.file),

@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import { creationInProgress, operationConflict } from '../../session/session-conflict.js';
 import type { WorkerDb } from '@kilocode/db/client';
 import {
   admitOperation,
@@ -14,12 +15,17 @@ import {
 import {
   cloudAgentWorktreeProvider,
   clientKiloSessionIdSchema,
+  cloudAgentSessionIdSchema,
   cloudAgentWorktreeIdSchema,
+  CONTROL_PLANE_SESSION_PREFIX,
   sessionIdSchema as kiloSessionIdSchema,
   WORKSPACE_DELETING,
   WORKSPACE_IDENTITY_CONFLICT,
   WORKSPACE_REQUIRES_ROOT_SESSION,
   WORKSPACE_UNAVAILABLE,
+  WORKTREE_CHAT_CREATION_FAILED_MESSAGE,
+  WORKTREE_CHAT_REGISTRATION_FAILED_MESSAGE,
+  WORKTREE_SOURCE_NOT_ELIGIBLE_MESSAGE,
   type CloudAgentWorktreeId,
 } from '@kilocode/session-ingest-contracts';
 import { normalizeGitUrl, sha256Hex } from '@kilocode/worker-utils';
@@ -33,6 +39,7 @@ import { and, asc, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 
 import { getPgDb } from '../../db/pg.js';
+import { formatDefaultSessionTitle } from '../../shared/default-session-title.js';
 import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.js';
 import { sameHostedGitHubRepositories } from '../../persistence/hosted-github-repositories.js';
 import {
@@ -88,12 +95,10 @@ import {
   sameOrganizationId,
 } from '../../shared/organization-id.js';
 
-const workspaceSessionIdSchema = z.templateLiteral(['workspace_', z.uuid()]);
-
 export const CreateWorktreeChatInput = z
   .object({
     sourceKiloSessionId: kiloSessionIdSchema,
-    sourceCloudAgentSessionId: workspaceSessionIdSchema,
+    sourceCloudAgentSessionId: cloudAgentSessionIdSchema,
     operationKey: z.uuid(),
     /** Client-proposed id, so the client can show the chat before this call returns. */
     kiloSessionId: clientKiloSessionIdSchema.optional(),
@@ -104,7 +109,7 @@ export const CreateWorktreeChatInput = z
 
 export const CreateWorktreeChatOutput = z
   .object({
-    cloudAgentSessionId: workspaceSessionIdSchema,
+    cloudAgentSessionId: cloudAgentSessionIdSchema,
     kiloSessionId: kiloSessionIdSchema,
     worktreeId: cloudAgentWorktreeIdSchema,
     replayed: z.boolean().optional(),
@@ -145,7 +150,7 @@ export const CreateHostedWorkspaceSessionInput = z
 export const CreateHostedWorkspaceSessionOutput = z
   .object({
     workspaceId: cloudAgentWorktreeIdSchema,
-    cloudAgentSessionId: workspaceSessionIdSchema,
+    cloudAgentSessionId: cloudAgentSessionIdSchema,
     kiloSessionId: kiloSessionIdSchema,
     messageId: MessageIdSchema,
     replayed: z.boolean().optional(),
@@ -155,13 +160,13 @@ export const CreateHostedWorkspaceSessionOutput = z
 const ownershipRowSchema = z
   .object({
     kiloSessionId: kiloSessionIdSchema,
-    cloudAgentSessionId: workspaceSessionIdSchema,
+    cloudAgentSessionId: cloudAgentSessionIdSchema,
     userId: z.string().min(1),
     organizationId: z.uuid().nullable(),
     worktreeId: cloudAgentWorktreeIdSchema.nullable(),
     createdOnPlatform: z.string().min(1),
     parentSessionId: z.string().nullable(),
-    cloudAgentSessionScopeId: workspaceSessionIdSchema.nullable(),
+    cloudAgentSessionScopeId: cloudAgentSessionIdSchema.nullable(),
     gitUrl: z.string().nullable(),
     gitBranch: z.string().nullable().optional(),
     profileId: z.uuid().nullable().optional(),
@@ -254,19 +259,11 @@ const WORKTREE_CREATE_LEDGER_LEASE_SECONDS = 120;
 const WORKTREE_DELETING_INGEST_CODE = 'worktree_deleting';
 
 function sourceRejected(): TRPCError {
-  return new TRPCError({ code: 'BAD_REQUEST', message: 'worktree_source_not_eligible' });
-}
-
-function operationConflict(): TRPCError {
-  return new TRPCError({ code: 'CONFLICT', message: 'operation_key_reuse_mismatch' });
-}
-
-function creationInProgress(): TRPCError {
-  return new TRPCError({ code: 'CONFLICT', message: 'creation_in_progress' });
+  return new TRPCError({ code: 'BAD_REQUEST', message: WORKTREE_SOURCE_NOT_ELIGIBLE_MESSAGE });
 }
 
 function creationFailed(): TRPCError {
-  return new TRPCError({ code: 'BAD_REQUEST', message: 'worktree_chat_creation_failed' });
+  return new TRPCError({ code: 'BAD_REQUEST', message: WORKTREE_CHAT_CREATION_FAILED_MESSAGE });
 }
 
 async function findOwnershipRow(
@@ -956,7 +953,7 @@ async function createOwnershipRow(
       organizationId: source.ownership.organizationId ?? undefined,
       createdOnPlatform: source.ownership.createdOnPlatform,
       profileId: source.ownership.profileId ?? undefined,
-      title: options.title ?? `New session - ${new Date().toISOString()}`,
+      title: options.title ?? formatDefaultSessionTitle(),
       gitUrl: source.ownership.gitUrl ?? canonicalRepositoryUrl(source.repository),
       ...(cloneFromKiloSessionId ? { cloneFromKiloSessionId } : {}),
     });
@@ -1292,7 +1289,7 @@ async function registerWorktreeSession(
     );
     throw new TRPCError({
       code: 'INTERNAL_SERVER_ERROR',
-      message: 'worktree_chat_registration_failed',
+      message: WORKTREE_CHAT_REGISTRATION_FAILED_MESSAGE,
     });
   }
 
@@ -1802,7 +1799,8 @@ function isNonRetryableInitialTurnFailure(error: unknown): boolean {
 
 async function discardUnadmittedSibling(
   ctx: TRPCContext,
-  progress: OperationProgress
+  progress: OperationProgress,
+  organizationId: string | undefined
 ): Promise<void> {
   const startedAt = Date.now();
   try {
@@ -1811,6 +1809,7 @@ async function discardUnadmittedSibling(
       workspaceId: progress.worktreeId,
       sessionId: progress.kiloSessionId,
       cloudAgentSessionId: progress.cloudAgentSessionId,
+      ...(organizationId ? { organizationId } : {}),
     });
   } catch (error) {
     // Keep the only remaining root instead of leaving the workspace rootless.
@@ -1893,7 +1892,7 @@ const createWorktreeChatHandler = cloudAgentManagedProcedure
           const hex = await sha256Hex(
             `child-chat:${ctx.userId}:${authority.parentSessionId}:${input.operationKey}`
           );
-          const chatSessionId = `workspace_${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+          const chatSessionId = `${CONTROL_PLANE_SESSION_PREFIX}${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
           const runtimeAuthorization = await getWorkspaceStub(
             ctx.env,
             ctx.userId,
@@ -1996,7 +1995,11 @@ const createHostedWorkspaceSessionHandler = protectedProcedure
         );
       } catch (error) {
         if (isNonRetryableInitialTurnFailure(error)) {
-          await discardUnadmittedSibling(ctx, progress).catch(() => undefined);
+          await discardUnadmittedSibling(
+            ctx,
+            progress,
+            source.ownership.organizationId ?? undefined
+          ).catch(() => undefined);
           await settleOperation(db, {
             rowId,
             status: 'failed',
@@ -2164,7 +2167,11 @@ export async function createWorkspaceCallbackSession(input: {
       );
     } catch (error) {
       if (isNonRetryableInitialTurnFailure(error)) {
-        await discardUnadmittedSibling(ctx, progress).catch(() => undefined);
+        await discardUnadmittedSibling(
+          ctx,
+          progress,
+          source.ownership.organizationId ?? undefined
+        ).catch(() => undefined);
         await settleOperation(db, {
           rowId,
           status: 'failed',

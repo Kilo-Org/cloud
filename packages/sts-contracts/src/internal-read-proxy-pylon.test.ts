@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   InternalReadProxyPylonResultSchema,
+  PylonIssuesGetRequestSchema,
   PylonIssuesMessagesRequestSchema,
   PylonIssuesSearchRequestSchema,
 } from './internal-read-proxy-pylon';
@@ -32,6 +33,10 @@ describe('Pylon request contracts', () => {
       }).success
     ).toBe(true);
     expect(
+      PylonIssuesGetRequestSchema.parse({ issueId: '1E0B3C9A-1111-4222-8333-444455556666' })
+    ).toEqual({ issueId: '1E0B3C9A-1111-4222-8333-444455556666' });
+    expect(PylonIssuesGetRequestSchema.parse({ issueId: '4321' })).toEqual({ issueId: '4321' });
+    expect(
       PylonIssuesMessagesRequestSchema.parse({ issueId: '1E0B3C9A-1111-4222-8333-444455556666' })
     ).toEqual({ issueId: '1E0B3C9A-1111-4222-8333-444455556666', limit: 50 });
     expect(
@@ -60,6 +65,10 @@ describe('Pylon request contracts', () => {
     [PylonIssuesSearchRequestSchema, { startTime: START, endTime: END, limit: 201 }],
     [PylonIssuesSearchRequestSchema, { startTime: START, endTime: END, limit: '10' }],
     [PylonIssuesSearchRequestSchema, { startTime: START, endTime: END, filter: {} }],
+    [PylonIssuesGetRequestSchema, { issueId: '../accounts' }],
+    [PylonIssuesGetRequestSchema, { issueId: '12345678901' }],
+    [PylonIssuesGetRequestSchema, { issueId: '1e0b3c9a-1111-4222-8333-44445555666' }],
+    [PylonIssuesGetRequestSchema, { issueId: '42', extra: true }],
     [PylonIssuesMessagesRequestSchema, { issueId: '../accounts' }],
     [PylonIssuesMessagesRequestSchema, { issueId: '12345678901' }],
     [PylonIssuesMessagesRequestSchema, { issueId: '1e0b3c9a-1111-4222-8333-44445555666' }],
@@ -94,6 +103,21 @@ describe('Pylon request contracts', () => {
         issues: [issue],
       }).success
     ).toBe(true);
+    expect(
+      InternalReadProxyPylonResultSchema.safeParse({
+        status: 'ok',
+        durationMs: 2,
+        issue,
+      }).success
+    ).toBe(true);
+    expect(
+      InternalReadProxyPylonResultSchema.safeParse({
+        status: 'ok',
+        durationMs: 2,
+        issue: { ...issue, requester: { email: 'a@b.co' } },
+      }).success
+    ).toBe(false);
+
     expect(
       InternalReadProxyPylonResultSchema.safeParse({
         status: 'ok',

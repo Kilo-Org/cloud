@@ -2,7 +2,6 @@ import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { createTRPCRouter, baseProcedure } from '@kilocode/web-shared/lib/trpc/init';
 import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
 import { TRPCError } from '@trpc/server';
-import type { DeferredWorkGrantSettlement } from '@/lib/agent-config/db/agent-configs';
 import * as z from 'zod';
 import {
   getGitHubConnectionStatusForOwner,
@@ -14,136 +13,56 @@ import {
   upsertAgentConfigForOwner,
 } from '@/lib/agent-config/db/agent-configs';
 import type { CodeReviewAgentConfig, RepositoryModelOverride } from '@/lib/agent-config/core/types';
-import { agentVariantSchema } from '@/routers/cloud-agent-next-schemas';
-import {
-  StoredCodeReviewSandboxAllocationSchema,
-  ReviewGuidelineSourceRepositoriesSchema,
-} from '@kilocode/db/schema-types';
+import { StoredCodeReviewSandboxAllocationSchema } from '@kilocode/db/schema-types';
 import { fetchGitHubRepositoriesForUser } from '@/lib/cloud-agent/github-integration-helpers';
 import { fetchGitLabRepositoriesForUser } from '@/lib/cloud-agent/gitlab-integration-helpers';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { PLATFORM } from '@/lib/integrations/core/constants';
-import {
-  syncWebhooksForRepositories,
-  type ConfiguredWebhook,
-} from '@/lib/integrations/platforms/gitlab/webhook-sync';
+import { parseGitLabWebhookMetadata } from '@/lib/integrations/platforms/gitlab/webhook-sync';
 import { reconcileStoredGitLabWebhooks } from '@/lib/integrations/platforms/gitlab/reconcile-stored-webhooks';
-import { settleFailedCodeReviewWrite } from '@/lib/code-reviews/settle-failed-selection';
-import {
-  enrollSelectedGitLabProjects,
-  getValidGitLabToken,
-  isGitLabCredentialConnected,
-  repairGitLabForgeGrantEnrollment,
-} from '@/lib/integrations/gitlab-service';
+import { isGitLabCredentialConnected } from '@/lib/integrations/gitlab-service';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import {
-  clearCodeReviewActionRequiredState,
-  getCodeReviewActionRequiredState,
-} from '@/lib/code-reviews/action-required';
 import { setCodeReviewEnabled } from '@/lib/code-reviews/enable-code-review';
 import { reviewWorkGrantConsent } from '@/lib/code-reviews/work-grant-consent';
-import { getReviewMemoryEnabledFromConfig } from '@/lib/code-reviews/review-memory/settings';
 import {
   createManualCodeReviewJob,
   ManualCodeReviewJobInputSchema,
 } from '@/lib/code-reviews/manual-code-review-jobs';
 import {
+  PERSONAL_REVIEW_PLATFORMS,
   applyCodeReviewConfigPatch,
   type CodeReviewFieldMergePatch,
-  type CodeReviewStoredConfig,
 } from '@kilocode/app-shared/code-review';
 import { repositoryModeForPlatform } from '@/lib/code-reviews/core/repository-mode';
 import {
-  excludedBaseBranchesInputSchema,
-  refineExclusionRepositoryIdsForPlatform,
-  repositoryExcludedBaseBranchesFromStored,
-  repositoryExcludedBaseBranchesInputSchema,
-  storedExclusionFieldsForWrite,
-} from '@/lib/code-reviews/core/branch-exclusion-config';
+  settleGitLabReviewConfigWrite,
+  synchronizeGitLabReviewWebhooks,
+} from '@/lib/code-reviews/gitlab-post-write';
+import {
+  requireGitLabRepositorySelection,
+  requireStoredGitLabReviewConfigScope,
+} from '@/lib/code-reviews/gitlab-repository-scope';
+import { storedExclusionFieldsForWrite } from '@/lib/code-reviews/core/branch-exclusion-config';
+import {
+  buildPatchReviewConfigInputSchema,
+  buildSaveReviewConfigInputSchema,
+  MAX_SELECTED_REPOSITORIES,
+} from '@/routers/code-review-input-bounds';
+import {
+  buildDefaultReviewConfig,
+  buildStoredReviewConfigSnapshot,
+  mapStoredReviewConfig,
+} from '@/routers/code-review-config-mapping';
 
-const PlatformSchema = z.enum(['github', 'gitlab']).default('github');
-
-const ManuallyAddedRepositoryInputSchema = z.object({
-  id: z.number(),
-  name: z.string(),
-  full_name: z.string(),
-  private: z.boolean(),
-});
+const PlatformSchema = z.enum(PERSONAL_REVIEW_PLATFORMS).default('github');
 
 // Personal integrations are GitHub/GitLab only, so override repo IDs are numeric.
-const RepositoryModelOverrideInputSchema = z.object({
+const SaveReviewConfigInputSchema = buildSaveReviewConfigInputSchema({
+  platform: PlatformSchema,
+  selectedRepositoryIds: z.array(z.number().int()).max(MAX_SELECTED_REPOSITORIES),
   repositoryId: z.number(),
-  repoFullName: z.string().max(511),
-  // Keep in sync with RepositoryModelOverrideSchema.model_slug (canonical storage),
-  // so an over-long slug is rejected at save time rather than failing the config's
-  // canonical parse on read.
-  modelSlug: z.string().max(512),
-  thinkingEffort: agentVariantSchema.nullable().optional(),
+  sandboxAllocation: StoredCodeReviewSandboxAllocationSchema,
 });
-
-// Bound the overrides array so a caller cannot grow the JSONB config unbounded, and
-// reject duplicate entries for the same repo (by id or full name) — dispatch resolves
-// via first-match, so duplicates would silently pick one. Mirrors the duplicate
-// rejection already applied to Bitbucket selectedRepositoryIds.
-const MAX_REPOSITORY_MODEL_OVERRIDES = 1000;
-
-function rejectDuplicateRepositoryModelOverrides(
-  overrides: Array<{ repositoryId: number | string; repoFullName: string }>,
-  ctx: z.RefinementCtx
-) {
-  const seenIds = new Set<number | string>();
-  const seenNames = new Set<string>();
-  for (const override of overrides) {
-    if (seenIds.has(override.repositoryId) || seenNames.has(override.repoFullName)) {
-      ctx.addIssue({
-        code: 'custom',
-        message: 'Duplicate repository model override for the same repository',
-      });
-      return;
-    }
-    seenIds.add(override.repositoryId);
-    seenNames.add(override.repoFullName);
-  }
-}
-
-const SaveReviewConfigInputSchema = z
-  .object({
-    platform: PlatformSchema,
-    reviewStyle: z.enum(['strict', 'balanced', 'lenient', 'roast']),
-    focusAreas: z.array(z.string()),
-    customInstructions: z.string().optional(),
-    modelSlug: z.string(),
-    thinkingEffort: agentVariantSchema.nullable().optional(),
-    repositorySelectionMode: z.enum(['all', 'selected']).optional(),
-    selectedRepositoryIds: z.array(z.number()).optional(),
-    manuallyAddedRepositories: z.array(ManuallyAddedRepositoryInputSchema).optional(),
-    repositoryModelOverrides: z
-      .array(RepositoryModelOverrideInputSchema)
-      .max(MAX_REPOSITORY_MODEL_OVERRIDES)
-      .superRefine(rejectDuplicateRepositoryModelOverrides)
-      .optional(),
-    excludedBaseBranches: excludedBaseBranchesInputSchema,
-    repositoryExcludedBaseBranches: repositoryExcludedBaseBranchesInputSchema,
-    disableReviewMd: z.boolean().optional(),
-    reviewGuidelineSourceRepositories: ReviewGuidelineSourceRepositoriesSchema.optional(),
-    skipBotPullRequests: z.boolean().optional(),
-    // Default off. Offered only on a platform whose adapter can prove ownership.
-    autoResolveFixedThreads: z.boolean().optional(),
-    gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
-    // Organization-only field. Accepted so a non-null value is refused with an
-    // explicit reason instead of being silently dropped; personal review
-    // settings never store a compute choice.
-    sandboxAllocation: StoredCodeReviewSandboxAllocationSchema.nullable().optional(),
-    // GitLab-specific: auto-configure webhooks
-    autoConfigureWebhooks: z.boolean().optional().default(true),
-  })
-  .superRefine((value, ctx) => {
-    refineExclusionRepositoryIdsForPlatform(
-      value.platform,
-      value.repositoryExcludedBaseBranches,
-      ctx
-    );
-  });
 
 // Field-merge PATCH schema for personal users. Strict subset of
 // SaveReviewConfigInputSchema: every field is optional (omission = preserve
@@ -151,55 +70,13 @@ const SaveReviewConfigInputSchema = z
 // stay on the full save. Reuses the same per-field bounds as
 // SaveReviewConfigInputSchema so a partial update can't smuggle in values
 // that the full save would reject.
-const PatchReviewConfigInputSchema = z
-  .object({
-    platform: PlatformSchema,
-    reviewStyle: z.enum(['strict', 'balanced', 'lenient', 'roast']).optional(),
-    focusAreas: z.array(z.string()).optional(),
-    customInstructions: z.string().optional(),
-    modelSlug: z.string().optional(),
-    thinkingEffort: agentVariantSchema.nullable().optional(),
-    repositorySelectionMode: z.enum(['all', 'selected']).optional(),
-    selectedRepositoryIds: z.array(z.number()).optional(),
-    // Compatibility: selectedRepositoryIds full-array input kept for web save and mobile clients before delta support; remove when web and all shipped mobile clients send deltas.
-    selectedRepositoryDelta: z
-      .object({
-        add: z.array(z.number()).max(500),
-        remove: z.array(z.number()).max(500),
-      })
-      .optional(),
-    manuallyAddedRepositories: z.array(ManuallyAddedRepositoryInputSchema).optional(),
-    repositoryModelOverrides: z
-      .array(RepositoryModelOverrideInputSchema)
-      .max(MAX_REPOSITORY_MODEL_OVERRIDES)
-      .superRefine(rejectDuplicateRepositoryModelOverrides)
-      .optional(),
-    excludedBaseBranches: excludedBaseBranchesInputSchema,
-    repositoryExcludedBaseBranches: repositoryExcludedBaseBranchesInputSchema,
-    disableReviewMd: z.boolean().optional(),
-    reviewGuidelineSourceRepositories: ReviewGuidelineSourceRepositoriesSchema.optional(),
-    // GitHub only: skip automated reviews of bot-authored PRs. Omission preserves
-    // the stored value (field-merge); mobile exposes this toggle.
-    skipBotPullRequests: z.boolean().optional(),
-    // Default off. Omission preserves the stored value (field-merge).
-    autoResolveFixedThreads: z.boolean().optional(),
-    gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
-    // Organization-only field. Accepted so a non-null value is refused with an
-    // explicit reason instead of being silently dropped.
-    sandboxAllocation: StoredCodeReviewSandboxAllocationSchema.nullable().optional(),
-    // GitLab-specific: auto-configure webhooks. Only consulted when
-    // `selectedRepositoryIds` or `selectedRepositoryDelta` is also present in
-    // the patch (we only re-sync webhooks in that case, matching the
-    // full-save gating).
-    autoConfigureWebhooks: z.boolean().optional(),
-  })
-  .superRefine((value, ctx) => {
-    refineExclusionRepositoryIdsForPlatform(
-      value.platform,
-      value.repositoryExcludedBaseBranches,
-      ctx
-    );
-  });
+const PatchReviewConfigInputSchema = buildPatchReviewConfigInputSchema({
+  platform: PlatformSchema,
+  selectedRepositoryIds: z.array(z.number().int()).max(MAX_SELECTED_REPOSITORIES),
+  selectedRepositoryDeltaId: z.number().int(),
+  repositoryId: z.number(),
+  sandboxAllocation: StoredCodeReviewSandboxAllocationSchema,
+});
 
 /**
  * Personal Code Reviewer settings keep the dedicated Kilo review container.
@@ -291,8 +168,6 @@ export const personalReviewAgentRouter = createTRPCRouter({
       // a status-read leak). The secret is now surfaced only via the
       // self-gated `gitlab.regenerateWebhookSecret` mutation (returned
       // once, on demand). See P1-D-32.
-      const metadata = integration.metadata as Record<string, unknown> | null;
-
       return {
         connected: true,
         reconnectRequired: false,
@@ -300,7 +175,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
           accountLogin: integration.platform_account_login,
           repositorySelection: integration.repository_access,
           installedAt: integration.installed_at,
-          instanceUrl: (metadata?.gitlab_instance_url as string) || 'https://gitlab.com',
+          instanceUrl: parseGitLabWebhookMetadata(integration.metadata).instanceUrl,
         },
       };
     }),
@@ -319,86 +194,10 @@ export const personalReviewAgentRouter = createTRPCRouter({
       const owner = { type: 'user' as const, id: ctx.user.id, userId: ctx.user.id };
       const platform = input?.platform ?? 'github';
       const config = await getAgentConfigForOwner(owner, 'code_review', platform);
-      // GitLab code review has no 'all' repository mode: the webhook handler
-      // reviews only selected or manually added projects, so the reported mode
-      // must not promise 'all' for a stored row or for the default config.
-      const isGitLab = platform === PLATFORM.GITLAB;
-
       if (!config) {
-        return {
-          isEnabled: false,
-          reviewStyle: 'balanced' as const,
-          focusAreas: [],
-          customInstructions: null,
-          modelSlug: PRIMARY_DEFAULT_MODEL,
-          thinkingEffort: null satisfies string | null,
-          gateThreshold: 'off' as const,
-          repositorySelectionMode: isGitLab ? ('selected' as const) : ('all' as const),
-          selectedRepositoryIds: [],
-          manuallyAddedRepositories: [],
-          repositoryModelOverrides: [],
-          excludedBaseBranches: [],
-          repositoryExcludedBaseBranches: [],
-          council: null,
-          councilEnabledRepositoryIds: [],
-          disableReviewMd: true,
-          reviewGuidelineSourceRepositories: [],
-          skipBotPullRequests: true,
-          autoResolveFixedThreads: false,
-          reviewMemoryEnabled: false,
-          // Personal settings never carry a compute choice; the key keeps the
-          // query shape equal to the organization query.
-          sandboxAllocation: null,
-          actionRequired: null,
-        };
+        return buildDefaultReviewConfig(platform, 'personal');
       }
-
-      const cfg = config.config as CodeReviewAgentConfig;
-      return {
-        isEnabled: config.is_enabled,
-        reviewStyle: cfg.review_style || 'balanced',
-        focusAreas: cfg.focus_areas || [],
-        customInstructions: cfg.custom_instructions || null,
-        modelSlug: cfg.model_slug || PRIMARY_DEFAULT_MODEL,
-        thinkingEffort: cfg.thinking_effort ?? null,
-        gateThreshold: cfg.gate_threshold ?? 'off',
-        repositorySelectionMode: isGitLab
-          ? ('selected' as const)
-          : cfg.repository_selection_mode || 'all',
-        selectedRepositoryIds: (cfg.selected_repository_ids ?? []).filter(
-          (repositoryId): repositoryId is number => typeof repositoryId === 'number'
-        ),
-        manuallyAddedRepositories: cfg.manually_added_repositories || [],
-        repositoryModelOverrides: (cfg.repository_model_overrides ?? [])
-          .filter(
-            (override): override is typeof override & { repository_id: number } =>
-              typeof override.repository_id === 'number'
-          )
-          .map(override => ({
-            repositoryId: override.repository_id,
-            repoFullName: override.repo_full_name,
-            modelSlug: override.model_slug,
-            thinkingEffort: override.thinking_effort ?? null,
-          })),
-        excludedBaseBranches: cfg.excluded_base_branches ?? [],
-        repositoryExcludedBaseBranches: repositoryExcludedBaseBranchesFromStored(
-          cfg.repository_excluded_base_branches
-        ),
-        disableReviewMd: cfg.disable_review_md ?? true,
-        reviewGuidelineSourceRepositories: cfg.review_guideline_source_repositories ?? [],
-        skipBotPullRequests: cfg.skip_bot_pull_requests ?? true,
-        autoResolveFixedThreads:
-          typeof cfg.auto_resolve_fixed_threads === 'boolean'
-            ? cfg.auto_resolve_fixed_threads
-            : false,
-        // Council is org-only; personal configs never set it, but expose it so the query shape
-        // matches the org query (the form's `configData` is a union of the two).
-        council: cfg.council ?? null,
-        councilEnabledRepositoryIds: cfg.council_enabled_repository_ids ?? [],
-        reviewMemoryEnabled: getReviewMemoryEnabledFromConfig(config.config),
-        sandboxAllocation: null,
-        actionRequired: getCodeReviewActionRequiredState(config),
-      };
+      return mapStoredReviewConfig(platform, 'personal', config);
     }),
 
   saveReviewConfig: personalReviewAgentProcedure
@@ -421,6 +220,14 @@ export const personalReviewAgentRouter = createTRPCRouter({
         const previousRepoIds =
           (previousConfig?.config as CodeReviewAgentConfig | undefined)?.selected_repository_ids ||
           [];
+        const deduplicatedSelectedRepositoryIds = [...new Set(input.selectedRepositoryIds ?? [])];
+
+        if (platform === PLATFORM.GITLAB) {
+          await requireGitLabRepositorySelection(owner, {
+            selectedRepositoryIds: deduplicatedSelectedRepositoryIds,
+            manuallyAddedRepositories: input.manuallyAddedRepositories ?? [],
+          });
+        }
 
         // Per-repository model overrides are independent of the trigger selection —
         // they apply in both 'all' and 'selected' modes. IDs are numeric for personal
@@ -455,7 +262,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
             thinking_effort: input.thinkingEffort ?? null,
             gate_threshold: input.gateThreshold ?? 'off',
             repository_selection_mode: repositorySelectionMode,
-            selected_repository_ids: input.selectedRepositoryIds || [],
+            selected_repository_ids: deduplicatedSelectedRepositoryIds,
             manually_added_repositories: input.manuallyAddedRepositories || [],
             repository_model_overrides: repositoryModelOverrides,
             ...storedExclusionFieldsForWrite(input),
@@ -474,140 +281,30 @@ export const personalReviewAgentRouter = createTRPCRouter({
           createdBy: ctx.user.id,
         });
         if (platform === PLATFORM.GITLAB) {
-          // Run the reviewer work-grant settlement inside enrolment's final fenced
-          // transaction, so the `runtime_state` swap and outbox retirements commit
-          // atomically with the forge binding; publish the retirements only after that
-          // commit. When enrolment never reaches its binding write, settle standalone
-          // instead. Any failure before the atomic commit leaves the previous config,
-          // binding and grants in step: roll this write back under its fence and fail
-          // retryably — a repeat save of a half-settled selection would short-circuit
-          // consent and never recompute it.
-          let settlement: DeferredWorkGrantSettlement = { outcome: 'none', retirements: [] };
-          const settleAndThrow = async (error: unknown): Promise<never> => {
-            await settleFailedCodeReviewWrite({
-              owner,
-              platform,
-              previousConfig: writtenConfigRow?.predecessor ?? previousConfig,
-              writtenConfigRevision: writtenConfigRow?.config_revision,
-              writtenUpdatedAt: writtenConfigRow?.updated_at,
-              inserted: writtenConfigRow?.inserted ?? false,
-            });
-            throw error instanceof TRPCError
-              ? error
-              : new TRPCError({
-                  code: 'INTERNAL_SERVER_ERROR',
-                  message: 'Code review settings could not finish applying. Try saving again.',
-                  cause: error,
-                });
-          };
-          try {
-            await enrollSelectedGitLabProjects(
-              owner,
-              ctx.user.id,
-              async tx => {
-                settlement = await writtenConfigRow.runDeferredSettlement(tx);
-                return settlement.outcome !== 'superseded';
-              },
-              {
-                id: writtenConfigRow.id,
-                configRevision: writtenConfigRow.config_revision,
-                updatedAt: writtenConfigRow.updated_at,
-              }
-            );
-          } catch (error) {
-            await settleAndThrow(error);
-          }
-          if (settlement.outcome === 'none') {
-            try {
-              settlement = await writtenConfigRow.runDeferredSettlement();
-            } catch (error) {
-              await settleAndThrow(error);
-            }
-          }
-          if (settlement.outcome === 'superseded') {
-            throw new TRPCError({
-              code: 'CONFLICT',
-              message: 'Code review settings were changed by a newer save. Reload and try again.',
-            });
-          }
-          await writtenConfigRow.publishStagedRetirements(settlement.retirements);
+          await settleGitLabReviewConfigWrite({
+            owner,
+            userId: ctx.user.id,
+            platform,
+            previousConfig,
+            writtenConfigRow,
+            enroll: true,
+            repairUnchangedEnabledConnection: false,
+            authorizesScope,
+          });
         }
 
-        let webhookSyncResult = null;
-        if (
-          platform === PLATFORM.GITLAB &&
-          authorizesScope &&
-          input.autoConfigureWebhooks !== false &&
-          repositorySelectionMode === 'selected'
-        ) {
-          const integration = await getIntegrationForOwner(owner, PLATFORM.GITLAB);
-          if (integration) {
-            const metadata = integration.metadata as Record<string, unknown> | null;
-            const webhookSecret = metadata?.webhook_secret as string | undefined;
-            const instanceUrl =
-              (metadata?.gitlab_instance_url as string | undefined) || 'https://gitlab.com';
-            const configuredWebhooks =
-              (metadata?.configured_webhooks as Record<string, ConfiguredWebhook>) || {};
-
-            if (webhookSecret) {
-              try {
-                const accessToken = await getValidGitLabToken(integration, {
-                  userId: ctx.user.id,
-                });
-
-                const selectedRepositoryIds = (input.selectedRepositoryIds ?? []).filter(
-                  (repositoryId): repositoryId is number => typeof repositoryId === 'number'
-                );
-                const previousSelectedRepositoryIds = previousRepoIds.filter(
-                  (repositoryId): repositoryId is number => typeof repositoryId === 'number'
-                );
-                const { result, updatedWebhooks } = await syncWebhooksForRepositories(
-                  accessToken,
-                  { secret: webhookSecret, integrationId: integration.id },
-                  selectedRepositoryIds,
-                  previousSelectedRepositoryIds,
-                  configuredWebhooks,
-                  instanceUrl
-                );
-
-                await updateIntegrationMetadataForOwner(
-                  owner,
-                  PLATFORM.GITLAB,
-                  {
-                    configured_webhooks: updatedWebhooks,
-                  },
-                  integration.id
-                );
-                webhookSyncResult = {
-                  created: result.created.length,
-                  updated: result.updated.length,
-                  deleted: result.deleted.length,
-                  errors: result.errors,
-                };
-
-                logExceptInTest('[saveReviewConfig] Webhook sync completed', webhookSyncResult);
-              } catch (webhookError) {
-                // Log but don't fail the config save
-                logExceptInTest('[saveReviewConfig] Webhook sync failed', {
-                  error:
-                    webhookError instanceof Error ? webhookError.message : String(webhookError),
-                });
-                webhookSyncResult = {
-                  created: 0,
-                  updated: 0,
-                  deleted: 0,
-                  errors: [
-                    {
-                      projectId: 0,
-                      error: webhookError instanceof Error ? webhookError.message : 'Unknown error',
-                      operation: 'sync' as const,
-                    },
-                  ],
-                };
-              }
-            }
-          }
-        }
+        const webhookSyncResult = await synchronizeGitLabReviewWebhooks({
+          owner,
+          userId: ctx.user.id,
+          shouldSync:
+            platform === PLATFORM.GITLAB &&
+            authorizesScope &&
+            input.autoConfigureWebhooks !== false &&
+            repositorySelectionMode === 'selected',
+          selectedRepositoryIds: deduplicatedSelectedRepositoryIds,
+          previousRepositoryIds: previousRepoIds,
+          logLabel: 'saveReviewConfig',
+        });
 
         return {
           success: true,
@@ -684,30 +381,13 @@ export const personalReviewAgentRouter = createTRPCRouter({
         }
 
         // Convert the stored snake_case config to a camelCase snapshot for
-        // the merge helper. Mirrors the field mapping used in
-        // `getReviewConfig` so a round-trip PATCH is a no-op on the read
-        // shape.
-        const stored: CodeReviewStoredConfig = {
-          reviewStyle: prevCfg.review_style || 'balanced',
-          focusAreas: prevCfg.focus_areas || [],
-          customInstructions: prevCfg.custom_instructions ?? null,
-          modelSlug: prevCfg.model_slug || PRIMARY_DEFAULT_MODEL,
-          thinkingEffort: prevCfg.thinking_effort ?? null,
-          gateThreshold: prevCfg.gate_threshold ?? 'off',
-          repositorySelectionMode: prevCfg.repository_selection_mode || 'all',
-          selectedRepositoryIds: prevCfg.selected_repository_ids ?? [],
-          repositoryModelOverrides: (prevCfg.repository_model_overrides ?? []).map(o => ({
-            repositoryId: o.repository_id,
-            repoFullName: o.repo_full_name,
-            modelSlug: o.model_slug,
-            thinkingEffort: o.thinking_effort ?? null,
-          })),
-          disableReviewMd: prevCfg.disable_review_md ?? true,
-          reviewGuidelineSourceRepositories: prevCfg.review_guideline_source_repositories ?? [],
-          skipBotPullRequests: prevCfg.skip_bot_pull_requests ?? true,
-          autoResolveFixedThreads: prevCfg.auto_resolve_fixed_threads ?? false,
-          manuallyAddedRepositories: prevCfg.manually_added_repositories || [],
-        };
+        // the merge helper. Kept in lockstep with `getReviewConfig` through
+        // the shared mapping helper.
+        const stored = buildStoredReviewConfigSnapshot({
+          platform,
+          scope: 'personal',
+          cfg: prevCfg,
+        });
 
         // Field-merge: every key absent from `input` is preserved from
         // `stored`. `null` is an explicit "clear" (e.g. customInstructions).
@@ -728,6 +408,19 @@ export const personalReviewAgentRouter = createTRPCRouter({
         // array above; a full-array input flows through the merge helper.
         const effectiveSelectedRepositoryIds: Array<number | string> =
           selectedRepositoryIdsFromDelta ?? merged.selectedRepositoryIds ?? [];
+        const deduplicatedEffectiveSelectedRepositoryIds = [
+          ...new Set(effectiveSelectedRepositoryIds),
+        ];
+        if (
+          (input.selectedRepositoryDelta !== undefined ||
+            input.selectedRepositoryIds !== undefined) &&
+          deduplicatedEffectiveSelectedRepositoryIds.length > MAX_SELECTED_REPOSITORIES
+        ) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: `At most ${MAX_SELECTED_REPOSITORIES} repositories can be selected.`,
+          });
+        }
 
         // Re-apply platform forcing post-merge. GitLab only supports
         // 'selected' repo mode server-side, so an omitted or 'all'
@@ -748,10 +441,18 @@ export const personalReviewAgentRouter = createTRPCRouter({
           thinking_effort: override.thinkingEffort ?? null,
         }));
 
+        const patchesSelection =
+          input.selectedRepositoryIds !== undefined || input.selectedRepositoryDelta !== undefined;
+        if (isGitLab && (patchesSelection || input.manuallyAddedRepositories !== undefined)) {
+          await requireGitLabRepositorySelection(owner, {
+            selectedRepositoryIds: deduplicatedEffectiveSelectedRepositoryIds,
+            manuallyAddedRepositories: merged.manuallyAddedRepositories ?? [],
+          });
+        }
+
         const authorizesScope =
           input.repositorySelectionMode !== undefined ||
-          input.selectedRepositoryIds !== undefined ||
-          input.selectedRepositoryDelta !== undefined ||
+          patchesSelection ||
           input.manuallyAddedRepositories !== undefined;
 
         const writtenConfigRow = await upsertAgentConfigForOwner({
@@ -771,7 +472,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
             thinking_effort: merged.thinkingEffort ?? null,
             gate_threshold: merged.gateThreshold ?? 'off',
             repository_selection_mode: repositorySelectionMode,
-            selected_repository_ids: effectiveSelectedRepositoryIds.filter(
+            selected_repository_ids: deduplicatedEffectiveSelectedRepositoryIds.filter(
               (repositoryId): repositoryId is number => typeof repositoryId === 'number'
             ),
             manually_added_repositories: merged.manuallyAddedRepositories ?? [],
@@ -795,74 +496,19 @@ export const personalReviewAgentRouter = createTRPCRouter({
           createdBy: ctx.user.id,
         });
         if (isGitLab) {
-          // Run the reviewer work-grant settlement inside enrolment's final fenced
-          // transaction, so the `runtime_state` swap and outbox retirements commit
-          // atomically with the forge binding; publish the retirements only after that
-          // commit. When enrolment never runs or never reaches its binding write, settle
-          // standalone instead. Any failure before the atomic commit leaves the previous
-          // config, binding and grants in step: roll this write back under its fence and
-          // fail retryably — a repeat save of a half-settled selection would
-          // short-circuit consent and never recompute it.
-          let settlement: DeferredWorkGrantSettlement = { outcome: 'none', retirements: [] };
-          const settleAndThrow = async (error: unknown): Promise<never> => {
-            await settleFailedCodeReviewWrite({
-              owner,
-              platform,
-              previousConfig: writtenConfigRow?.predecessor ?? previousConfig,
-              writtenConfigRevision: writtenConfigRow?.config_revision,
-              writtenUpdatedAt: writtenConfigRow?.updated_at,
-              inserted: writtenConfigRow?.inserted ?? false,
-            });
-            throw error instanceof TRPCError
-              ? error
-              : new TRPCError({
-                  code: 'INTERNAL_SERVER_ERROR',
-                  message: 'Code review settings could not finish applying. Try saving again.',
-                  cause: error,
-                });
-          };
-          if (
-            input.selectedRepositoryIds !== undefined ||
-            input.selectedRepositoryDelta !== undefined ||
-            input.manuallyAddedRepositories !== undefined
-          ) {
-            try {
-              await enrollSelectedGitLabProjects(
-                owner,
-                ctx.user.id,
-                async tx => {
-                  settlement = await writtenConfigRow.runDeferredSettlement(tx);
-                  return settlement.outcome !== 'superseded';
-                },
-                {
-                  id: writtenConfigRow.id,
-                  configRevision: writtenConfigRow.config_revision,
-                  updatedAt: writtenConfigRow.updated_at,
-                }
-              );
-            } catch (error) {
-              await settleAndThrow(error);
-            }
-          }
-          if (settlement.outcome === 'none') {
-            try {
-              settlement = await writtenConfigRow.runDeferredSettlement();
-            } catch (error) {
-              await settleAndThrow(error);
-            }
-          }
-          if (settlement.outcome === 'superseded') {
-            throw new TRPCError({
-              code: 'CONFLICT',
-              message: 'Code review settings were changed by a newer save. Reload and try again.',
-            });
-          }
-          await writtenConfigRow.publishStagedRetirements(settlement.retirements);
-          if (!authorizesScope && writtenConfigRow.is_enabled) {
-            // The save changed no selection, but an enabled connection whose binding the
-            // cutover left missing still needs one; the repair never fails the save.
-            await repairGitLabForgeGrantEnrollment(owner, ctx.user.id);
-          }
+          await settleGitLabReviewConfigWrite({
+            owner,
+            userId: ctx.user.id,
+            platform,
+            previousConfig,
+            writtenConfigRow,
+            enroll:
+              input.selectedRepositoryIds !== undefined ||
+              input.selectedRepositoryDelta !== undefined ||
+              input.manuallyAddedRepositories !== undefined,
+            repairUnchangedEnabledConnection: true,
+            authorizesScope,
+          });
         }
 
         // GitLab webhook sync runs ONLY when the patch actually carries
@@ -870,81 +516,19 @@ export const personalReviewAgentRouter = createTRPCRouter({
         // doesn't touch selection (e.g. mobile updating `focusAreas`) must
         // not mutate integration metadata. Auto-configure is honored when
         // present, defaulting to true to match the full-save default.
-        let webhookSyncResult = null;
-        if (
-          isGitLab &&
-          (input.selectedRepositoryIds !== undefined ||
-            input.selectedRepositoryDelta !== undefined) &&
-          (input.autoConfigureWebhooks ?? true) &&
-          repositorySelectionMode === 'selected'
-        ) {
-          const integration = await getIntegrationForOwner(owner, PLATFORM.GITLAB);
-          if (integration) {
-            const metadata = integration.metadata as Record<string, unknown> | null;
-            const webhookSecret = metadata?.webhook_secret as string | undefined;
-            const instanceUrl =
-              (metadata?.gitlab_instance_url as string | undefined) || 'https://gitlab.com';
-            const configuredWebhooks =
-              (metadata?.configured_webhooks as Record<string, ConfiguredWebhook>) || {};
-
-            if (webhookSecret) {
-              try {
-                const accessToken = await getValidGitLabToken(integration, {
-                  userId: ctx.user.id,
-                });
-
-                const selectedRepositoryIds = effectiveSelectedRepositoryIds.filter(
-                  (repositoryId): repositoryId is number => typeof repositoryId === 'number'
-                );
-                const previousSelectedRepositoryIds = previousRepoIds.filter(
-                  (repositoryId): repositoryId is number => typeof repositoryId === 'number'
-                );
-                const { result, updatedWebhooks } = await syncWebhooksForRepositories(
-                  accessToken,
-                  { secret: webhookSecret, integrationId: integration.id },
-                  selectedRepositoryIds,
-                  previousSelectedRepositoryIds,
-                  configuredWebhooks,
-                  instanceUrl
-                );
-
-                await updateIntegrationMetadataForOwner(
-                  owner,
-                  PLATFORM.GITLAB,
-                  {
-                    configured_webhooks: updatedWebhooks,
-                  },
-                  integration.id
-                );
-                webhookSyncResult = {
-                  created: result.created.length,
-                  updated: result.updated.length,
-                  deleted: result.deleted.length,
-                  errors: result.errors,
-                };
-
-                logExceptInTest('[patchReviewConfig] Webhook sync completed', webhookSyncResult);
-              } catch (webhookError) {
-                logExceptInTest('[patchReviewConfig] Webhook sync failed', {
-                  error:
-                    webhookError instanceof Error ? webhookError.message : String(webhookError),
-                });
-                webhookSyncResult = {
-                  created: 0,
-                  updated: 0,
-                  deleted: 0,
-                  errors: [
-                    {
-                      projectId: 0,
-                      error: webhookError instanceof Error ? webhookError.message : 'Unknown error',
-                      operation: 'sync' as const,
-                    },
-                  ],
-                };
-              }
-            }
-          }
-        }
+        const webhookSyncResult = await synchronizeGitLabReviewWebhooks({
+          owner,
+          userId: ctx.user.id,
+          shouldSync:
+            isGitLab &&
+            (input.selectedRepositoryIds !== undefined ||
+              input.selectedRepositoryDelta !== undefined) &&
+            (input.autoConfigureWebhooks ?? true) &&
+            repositorySelectionMode === 'selected',
+          selectedRepositoryIds: deduplicatedEffectiveSelectedRepositoryIds,
+          previousRepositoryIds: previousRepoIds,
+          logLabel: 'patchReviewConfig',
+        });
 
         return {
           success: true,
@@ -997,6 +581,8 @@ export const personalReviewAgentRouter = createTRPCRouter({
       return { success: true, webhookSync: null };
     }
 
+    await requireStoredGitLabReviewConfigScope(owner, config.config);
+
     const webhookSync = await reconcileStoredGitLabWebhooks({
       integration,
       userId: ctx.user.id,
@@ -1027,6 +613,13 @@ export const personalReviewAgentRouter = createTRPCRouter({
         const owner = { type: 'user' as const, id: ctx.user.id, userId: ctx.user.id };
         const platform = input.platform ?? 'github';
 
+        if (platform === PLATFORM.GITLAB && input.isEnabled) {
+          const existingConfig = await getAgentConfigForOwner(owner, 'code_review', platform);
+          if (existingConfig) {
+            await requireStoredGitLabReviewConfigScope(owner, existingConfig.config);
+          }
+        }
+
         const toggle = await setCodeReviewEnabled({
           owner,
           platform,
@@ -1037,7 +630,6 @@ export const personalReviewAgentRouter = createTRPCRouter({
             : undefined,
           allowPartialEnable: input.allowPartialEnable === true,
         });
-        await clearCodeReviewActionRequiredState({ owner, platform });
 
         return {
           success: true,

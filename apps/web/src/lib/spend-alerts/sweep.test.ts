@@ -9,6 +9,16 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
 import { describe, expect, it } from '@jest/globals';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
+import { spend_alert_deliveries, spend_alert_rule_state } from '@kilocode/db/schema';
+import * as spendAlertSettings from './settings';
+
+jest.mock('./settings', () => {
+  const actual = jest.requireActual('./settings') as typeof spendAlertSettings;
+  return {
+    ...actual,
+    authorizedBillingContactsForScopes: jest.fn(),
+  };
+});
 import {
   MAX_SCOPE_DECISIONS_PER_RUN,
   SCOPE_BATCH_SIZE,
@@ -567,6 +577,194 @@ describe('runSpendAlertSweep candidate set and batching', () => {
   });
 });
 
+describe('runSpendAlertSweep batched persistence', () => {
+  type SweepDb = Parameters<typeof runSpendAlertSweep>[0];
+
+  function persistenceDatabase(candidateKeys: string[]) {
+    let transactionCalls = 0;
+    const ruleInserts: unknown[][] = [];
+    const deliveryInserts: unknown[][] = [];
+    const database = {
+      execute: async () => ({
+        rows: candidateKeys.map(scope_key => ({ scope_key })),
+      }),
+      select: () => {
+        const chain: Record<string, unknown> = {
+          from: () => chain,
+          innerJoin: () => chain,
+          where: () => chain,
+          union: () => chain,
+          as: () => chain,
+          then: (resolve: (rows: unknown[]) => void) => resolve([]),
+        };
+        return chain;
+      },
+      insert: (table: unknown) => ({
+        values: (values: unknown[]) => {
+          if (table === spend_alert_rule_state) ruleInserts.push(values);
+          if (table === spend_alert_deliveries) deliveryInserts.push(values);
+          return {
+            onConflictDoUpdate: async () => undefined,
+            onConflictDoNothing: () => ({
+              returning: async () => values.map((_, index) => ({ id: `delivery-${index}` })),
+            }),
+          };
+        },
+      }),
+      transaction: async (work: (tx: SweepDb) => Promise<unknown>) => {
+        transactionCalls += 1;
+        return work(database as unknown as SweepDb);
+      },
+    } as unknown as SweepDb;
+    return {
+      database,
+      get transactionCalls() {
+        return transactionCalls;
+      },
+      ruleInserts,
+      deliveryInserts,
+    };
+  }
+
+  function batchStore(snapshots: Record<string, SpendAlertScopeSnapshot>): SpendAlertSweepStore {
+    return {
+      loadScopeSnapshots: async scopeKeys =>
+        new Map(
+          scopeKeys.flatMap(scopeKey => {
+            const value = snapshots[scopeKey];
+            return value ? [[scopeKey, value] as const] : [];
+          })
+        ),
+    };
+  }
+
+  function firingSnapshot(scopeKey: string, ruleId = `${scopeKey}-rule`): SpendAlertScopeSnapshot {
+    return snapshot({
+      scopeKey,
+      rules: [thresholdRule({ ruleId })],
+      windowMicrodollars: { 24: 5_000_000 },
+    });
+  }
+
+  const contacts = spendAlertSettings.authorizedBillingContactsForScopes as jest.MockedFunction<
+    typeof spendAlertSettings.authorizedBillingContactsForScopes
+  >;
+
+  it('resolves recipients once and writes all transitions and deliveries in one transaction', async () => {
+    contacts.mockReset();
+    const scopeKeys = ['user:b', 'org:org-1', 'user:a'];
+    const database = persistenceDatabase(scopeKeys);
+    const store = batchStore({
+      'user:a': firingSnapshot('user:a', 'rule-c'),
+      'org:org-1': firingSnapshot('org:org-1', 'rule-a'),
+      'user:b': firingSnapshot('user:b', 'rule-b'),
+    });
+    contacts.mockResolvedValue(
+      new Map(
+        scopeKeys.map(scopeKey => [
+          scopeKey,
+          { userIds: [`${scopeKey}-user`], emails: [`${scopeKey}@example.com`] },
+        ])
+      )
+    );
+    const result = await runSpendAlertSweep(database.database, { store }, { now: NOW });
+
+    expect(contacts).toHaveBeenCalledTimes(1);
+    expect(contacts.mock.calls[0]?.[1]).toEqual(scopeKeys);
+    expect(database.transactionCalls).toBe(1);
+    expect(database.ruleInserts).toHaveLength(1);
+    expect(database.ruleInserts[0]?.map(row => (row as { rule_id: string }).rule_id)).toEqual([
+      'rule-a',
+      'rule-b',
+      'rule-c',
+    ]);
+    expect(database.deliveryInserts).toHaveLength(1);
+    expect(database.deliveryInserts[0]).toHaveLength(3);
+    expect(result).toEqual({
+      candidateScopes: 3,
+      fired: 3,
+      cleared: 0,
+      deliveriesEnqueued: 3,
+    });
+  });
+
+  it('skips recipient lookups and delivery inserts for a clear-only batch', async () => {
+    contacts.mockReset();
+    const scopeKeys = ['user:a', 'org:org-1'];
+    const database = persistenceDatabase(scopeKeys);
+    const store = batchStore({
+      'user:a': snapshot({
+        scopeKey: 'user:a',
+        rules: [thresholdRule({ ruleId: 'rule-a', firing: true })],
+        windowMicrodollars: { 24: 1 },
+      }),
+      'org:org-1': snapshot({
+        scopeKey: 'org:org-1',
+        rules: [thresholdRule({ ruleId: 'rule-b', firing: true })],
+        windowMicrodollars: { 24: 1 },
+      }),
+    });
+    const result = await runSpendAlertSweep(database.database, { store }, { now: NOW });
+
+    expect(contacts).not.toHaveBeenCalled();
+    expect(database.transactionCalls).toBe(1);
+    expect(database.ruleInserts).toHaveLength(1);
+    expect(database.ruleInserts[0]).toHaveLength(2);
+    expect(database.deliveryInserts).toHaveLength(0);
+    expect(result).toEqual({
+      candidateScopes: 2,
+      fired: 0,
+      cleared: 2,
+      deliveriesEnqueued: 0,
+    });
+  });
+
+  it('persists transitions for an unknown scope key but omits its deliveries', async () => {
+    contacts.mockReset();
+    const unknownKey = 'team:unknown';
+    const database = persistenceDatabase([unknownKey]);
+    const store = batchStore({ [unknownKey]: firingSnapshot(unknownKey, 'rule-unknown') });
+    contacts.mockResolvedValue(new Map([[unknownKey, null]]));
+    const result = await runSpendAlertSweep(database.database, { store }, { now: NOW });
+
+    expect(contacts).toHaveBeenCalledTimes(1);
+    expect(database.transactionCalls).toBe(1);
+    expect(database.ruleInserts).toHaveLength(1);
+    expect(database.ruleInserts[0]).toHaveLength(1);
+    expect(database.deliveryInserts).toHaveLength(0);
+    expect(result).toEqual({
+      candidateScopes: 1,
+      fired: 1,
+      cleared: 0,
+      deliveriesEnqueued: 0,
+    });
+  });
+
+  it('performs no recipient lookups or writes when no scope transitions', async () => {
+    contacts.mockReset();
+    const database = persistenceDatabase(['user:a']);
+    const store = batchStore({
+      'user:a': snapshot({
+        scopeKey: 'user:a',
+        rules: [thresholdRule({ firing: false })],
+        windowMicrodollars: { 24: 1 },
+      }),
+    });
+    const result = await runSpendAlertSweep(database.database, { store }, { now: NOW });
+
+    expect(contacts).not.toHaveBeenCalled();
+    expect(database.transactionCalls).toBe(0);
+    expect(database.ruleInserts).toHaveLength(0);
+    expect(database.deliveryInserts).toHaveLength(0);
+    expect(result).toEqual({
+      candidateScopes: 1,
+      fired: 0,
+      cleared: 0,
+      deliveriesEnqueued: 0,
+    });
+  });
+});
+
 describe('createSpendAlertSweepStore batched reads', () => {
   type StoreDb = Parameters<typeof createSpendAlertSweepStore>[0];
 
@@ -678,6 +876,58 @@ describe('createSpendAlertSweepStore batched reads', () => {
 
     expect(snapshots.size).toBe(0);
     expect(database.statements).toHaveLength(0);
+  });
+
+  it('reads standard and monthly scopes in one aggregate statement', async () => {
+    const database = storeDatabase(
+      [
+        ruleRow('user:standard', { windowHours: 24 }),
+        ruleRow('user:monthly', { windowHours: 720 }),
+        ruleRow('user:anomaly', {
+          ruleId: 'user:anomaly-anomaly',
+          kind: 'anomaly',
+          windowHours: null,
+          thresholdMicrodollars: null,
+          multiplierBasisPoints: 300,
+        }),
+      ],
+      [
+        totalsRow('user:standard', { window_24: 11, window_720: 99 }),
+        totalsRow('user:monthly', { window_720: 88 }),
+        totalsRow('user:anomaly', { current_hour: 5 }),
+      ]
+    );
+    const store = createSpendAlertSweepStore(database.database);
+
+    const snapshots = await store.loadScopeSnapshots(
+      ['user:standard', 'user:monthly', 'user:anomaly'],
+      NOW
+    );
+
+    expect(database.statements).toHaveLength(2);
+    const { sql: text, params } = new PgDialect().sqlToQuery(database.statements[1] as SQL);
+    expect(params).toContainEqual(['standard', 'anomaly']);
+    expect(params).toContainEqual(['monthly']);
+    expect(text).toContain('greatest(lo');
+    expect(snapshots.get('user:standard')?.windowMicrodollars).toEqual({ 24: 11 });
+    expect(snapshots.get('user:monthly')?.windowMicrodollars).toEqual({ 720: 88 });
+    expect(snapshots.get('user:anomaly')?.windowMicrodollars).toEqual({});
+  });
+
+  it('skips the spend transaction when every configured scope is disabled', async () => {
+    const database = storeDatabase(
+      [ruleRow('user:disabled', { enabled: false })],
+      [totalsRow('user:disabled', { current_hour: 9 })]
+    );
+    const store = createSpendAlertSweepStore(database.database);
+
+    const snapshots = await store.loadScopeSnapshots(['user:disabled'], NOW);
+
+    expect(database.statements).toHaveLength(0);
+    expect(snapshots.get('user:disabled')).toMatchObject({
+      enabled: false,
+      currentHourMicrodollars: 0,
+    });
   });
 
   it('does not read at all for a batch whose keys name no scope', async () => {

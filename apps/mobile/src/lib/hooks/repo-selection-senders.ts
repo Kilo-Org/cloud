@@ -81,7 +81,11 @@ export function sameSelection(
   if (a.length !== b.length) {
     return false;
   }
-  return a.every(id => b.includes(id));
+  if (a === b) {
+    return true;
+  }
+  const inB = new Set(b);
+  return a.every(id => inB.has(id));
 }
 
 // Schedules the trailing-edge 500ms send. The delta is computed at fire time
@@ -99,12 +103,14 @@ export function scheduleSend(sender: RepoSelectionSender): void {
       return;
     }
     const pending = sender.pendingSelection;
-    const server = sender.serverSelection ?? [];
     if (pending === null) {
       return;
     }
-    const add = pending.filter(id => !server.includes(id));
-    const remove = server.filter(id => !pending.includes(id));
+    const server = sender.serverSelection ?? [];
+    const serverSet = new Set(server);
+    const pendingSet = new Set(pending);
+    const add = pending.filter(id => !serverSet.has(id));
+    const remove = server.filter(id => !pendingSet.has(id));
     if (add.length === 0 && remove.length === 0) {
       // The intent now equals the server state, so nothing is left to send.
       // Clear it so a later refetch does not mistake it for live user intent.

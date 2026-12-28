@@ -66,6 +66,41 @@ describe('web search tool runtime', () => {
     });
   });
 
+  it('accepts nullable result fields and omits them from the compact output', async () => {
+    const fetchMock = vi.fn<FetchLike>().mockResolvedValue(
+      jsonResponse(200, {
+        results: [
+          {
+            publishedDate: null,
+            text: null,
+            title: null,
+            url: 'https://example.org/nullable',
+          },
+          {
+            publishedDate: '2020-01-01',
+            text: 'ok',
+            title: '',
+            url: 'https://example.org/empty-title',
+          },
+        ],
+      })
+    );
+
+    const result = await executeWebSearchToolCall(webSearchCall('nullable'), {
+      ...context(fetchMock),
+    });
+
+    expect(result).toStrictEqual({
+      ok: true,
+      value: {
+        results: [
+          { url: 'https://example.org/nullable' },
+          { publishedDate: '2020-01-01', text: 'ok', url: 'https://example.org/empty-title' },
+        ],
+      },
+    });
+  });
+
   it('requires a query', async () => {
     const fetchMock = vi.fn<FetchLike>();
     const result = await executeWebSearchToolCall(webSearchCall('  '), {
@@ -150,6 +185,55 @@ describe('web search executor', () => {
     const blocked = await runSearch({ query: 'one too many' });
 
     expect(blocked.ok).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(MAX_SEARCHES_PER_TURN);
+  });
+
+  it('reserves quota before awaiting so concurrent searches cannot exceed the turn cap', async () => {
+    const resolvers: ((response: Response) => void)[] = [];
+    const fetchMock = vi.fn<FetchLike>(
+      () =>
+        // eslint-disable-next-line promise/avoid-new -- the test holds each search response open to exercise concurrent reservation.
+        new Promise<Response>(resolve => {
+          resolvers.push(resolve);
+        })
+    );
+    const runSearch = createWebSearchExecutor(context(fetchMock));
+    const searches = Array.from({ length: MAX_SEARCHES_PER_TURN + 1 }, (_unused, index) =>
+      runSearch({ query: `query ${String(index)}` })
+    );
+
+    // Let the reserved calls reach fetch without settling any response.
+    for (let flush = 0; flush < 5; flush += 1) {
+      // eslint-disable-next-line no-await-in-loop -- flush chained microtasks so every reserved call reaches the network layer.
+      await Promise.resolve();
+    }
+
+    expect(fetchMock).toHaveBeenCalledTimes(MAX_SEARCHES_PER_TURN);
+    expect(resolvers).toHaveLength(MAX_SEARCHES_PER_TURN);
+
+    for (const resolve of resolvers) {
+      resolve(jsonResponse(200, { results: [{ url: 'https://example.org/a' }] }));
+    }
+
+    const settled = await Promise.all(searches);
+
+    expect(settled.filter(result => result.ok)).toHaveLength(MAX_SEARCHES_PER_TURN);
+    expect(settled.at(-1)).toMatchObject({ ok: false });
+  });
+
+  it('does not spend quota on an empty query', async () => {
+    const fetchMock = okFetch();
+    const runSearch = createWebSearchExecutor(context(fetchMock));
+
+    const empty = await runSearch({ query: '   ' });
+    expect(empty).toStrictEqual({ error: 'Search query is required.', ok: false });
+
+    for (let index = 0; index < MAX_SEARCHES_PER_TURN; index += 1) {
+      // eslint-disable-next-line no-await-in-loop -- fill the turn budget sequentially.
+      const allowed = await runSearch({ query: `query ${String(index)}` });
+      expect(allowed.ok).toBe(true);
+    }
+
     expect(fetchMock).toHaveBeenCalledTimes(MAX_SEARCHES_PER_TURN);
   });
 });

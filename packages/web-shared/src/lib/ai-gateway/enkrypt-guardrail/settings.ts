@@ -1,5 +1,6 @@
 import * as z from 'zod';
 import { captureMessage } from '@sentry/nextjs';
+import { isKiloEncryptEnabled } from '@kilocode/app-shared/organizations';
 import {
   ENKRYPT_DETECTOR_IDS,
   EnkryptInputDetectorsSchema,
@@ -72,8 +73,8 @@ function resolveInputGuardrailSettings(
   organizationId: string,
   settings: OrganizationSettings | undefined
 ): { detectors: unknown } | null {
-  if (settings?.kilo_encrypt !== true) return null;
-  const section: unknown = settings.enkrypt?.input_guardrail;
+  if (!isKiloEncryptEnabled(settings)) return null;
+  const section: unknown = settings?.enkrypt?.input_guardrail;
   if (section === undefined) return null;
   const parsed = EnkryptInputGuardrailSettingsSchema.safeParse(section);
   if (!parsed.success) {
@@ -169,10 +170,8 @@ function selectDetectors(
 }
 
 /**
- * Log-only detectors never gate a request, so they are scanned in their own Enkrypt call that the
- * request does not wait for. Enkrypt bills each enabled detector per call, so the extra call only
- * adds the per-call minimums of its detectors. An invalid configuration stays blocking, so it keeps
- * failing closed.
+ * Split detectors into separate passes, each of which may scan many units. Invalid saved
+ * detectors stay in the blocking pass so a configuration error cannot silently disable scanning.
  */
 export function splitEnkryptInputGuardrail(
   config: EnkryptGuardrailConfig

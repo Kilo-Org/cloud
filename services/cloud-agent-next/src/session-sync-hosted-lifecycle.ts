@@ -1,6 +1,7 @@
 import { stsBrokerProof, type StsBrokerEnv } from './secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE } from '@kilocode/sts-contracts';
+import { withTimeoutSignal } from '@kilocode/worker-utils';
 import {
   createSessionSyncInternalClient,
   type SessionSyncInternalClient,
@@ -99,18 +100,40 @@ type LifecycleClientResolution =
   | { kind: 'unconfigured' }
   | { kind: 'failed'; code: string };
 
+type LifecycleBudget = {
+  /** One shared absolute deadline for every sequential STS and Session Sync sub-call. */
+  deadlineAt?: number;
+  /** Caller cancellation, forwarded to STS and every Session Sync request. */
+  signal?: AbortSignal;
+};
+
+const DEFAULT_HOSTED_LEASE_ADVANCE_TIMEOUT_MS = 15_000;
+
+function budgetTimeoutMs(budget: LifecycleBudget | undefined): number | undefined {
+  if (budget?.deadlineAt === undefined) return undefined;
+  return budget.deadlineAt - Date.now();
+}
+
+function signalAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
+}
+
 async function lifecycleClient(
   env: HostedLifecycleEnv,
   operation: LifecycleOperation,
   ctx: SecretsExecutionContext | undefined,
   identity: HostedSessionIdentity,
-  timeoutMs?: number
+  budget?: LifecycleBudget
 ): Promise<LifecycleClientResolution> {
   const binding = env.SESSION_SYNC;
   if (binding === undefined || env.STS === undefined) {
     logFailure(operation, 'binding_missing', identity);
     return { kind: 'unconfigured' };
   }
+  const signal = budget?.signal;
+  if (signalAborted(signal)) return { kind: 'failed', code: 'timeout' };
+  const beforeSts = budgetTimeoutMs(budget);
+  if (beforeSts !== undefined && beforeSts <= 0) return { kind: 'failed', code: 'timeout' };
   const read = await readStsToken(
     env.STS,
     {
@@ -118,12 +141,19 @@ async function lifecycleClient(
       scope: STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE.scope,
     },
     ctx,
-    { brokerProof: stsBrokerProof(env) }
+    {
+      brokerProof: stsBrokerProof(env),
+      ...(signal === undefined ? {} : { signal }),
+    }
   );
   if (read.kind !== 'token') {
+    if (signalAborted(signal)) return { kind: 'failed', code: 'timeout' };
     logFailure(operation, read.reason, identity);
     return { kind: 'failed', code: read.reason };
   }
+  if (signalAborted(signal)) return { kind: 'failed', code: 'timeout' };
+  const timeoutMs = budgetTimeoutMs(budget);
+  if (timeoutMs !== undefined && timeoutMs <= 0) return { kind: 'failed', code: 'timeout' };
   return {
     kind: 'client',
     client: createSessionSyncInternalClient({
@@ -131,6 +161,7 @@ async function lifecycleClient(
       token: read.token,
       fetch: (input, init) => binding.fetch(input, init),
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
+      ...(signal === undefined ? {} : { signal }),
     }),
   };
 }
@@ -203,9 +234,10 @@ type BindingRead =
 async function readHostedBinding(
   env: HostedLifecycleEnv,
   ctx: SecretsExecutionContext | undefined,
-  input: HostedSessionIdentity
+  input: HostedSessionIdentity,
+  budget?: LifecycleBudget
 ): Promise<BindingRead> {
-  const sync = await lifecycleClient(env, 'precreate', ctx, input);
+  const sync = await lifecycleClient(env, 'precreate', ctx, input, budget);
   if (sync.kind !== 'client') {
     return {
       kind: 'unavailable',
@@ -240,6 +272,46 @@ export type LeaseAdvanceOutcome =
   | { ok: true; producerEpoch: number }
   | { ok: false; kind: 'not_hosted' | 'refused' | 'unavailable'; code: string };
 
+const BUDGET_EXPIRED = Symbol('hosted-lifecycle-budget-expired');
+
+/**
+ * Waits for one sub-call unless the shared deadline signal aborts first. The underlying call keeps
+ * the same signal, so a real fetch cancels its request and body read independently.
+ */
+function withinBudget<T>(
+  work: Promise<T>,
+  signal: AbortSignal
+): Promise<T | typeof BUDGET_EXPIRED> {
+  if (signal.aborted) {
+    void work.catch(() => undefined);
+    return Promise.resolve(BUDGET_EXPIRED);
+  }
+  return new Promise<T | typeof BUDGET_EXPIRED>((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      void work.catch(() => undefined);
+      resolve(BUDGET_EXPIRED);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    void work.then(
+      value => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      error => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      }
+    );
+  });
+}
+
 /**
  * Binds the verified `(allocationId, wrapperInstanceId)` incarnation to its committed producer
  * epoch. Only the Sandbox DO, which orders incarnations, calls this. The transition is named by
@@ -258,6 +330,10 @@ export type LeaseAdvanceOutcome =
  * `recoverMissing: false` turns the call into a probe for a row a backfill created: the first
  * committed epoch is 0, and a missing row is reported instead of being created. A refused session
  * uses it so later uploads can bind a confirmed hosted row without re-running the refused precreate.
+ *
+ * `timeoutMs` is a single deadline shared by every sequential STS and Session Sync sub-call;
+ * `signal` cancels the in-flight work and releases its timers. Both are optional for existing
+ * callers.
  */
 export async function advanceHostedLease(
   env: HostedLifecycleEnv,
@@ -268,87 +344,148 @@ export async function advanceHostedLease(
     expectedEpoch: number | null;
     transitionId: string;
     recoverMissing?: boolean;
+    timeoutMs?: number;
+    signal?: AbortSignal;
   }
 ): Promise<LeaseAdvanceOutcome> {
-  const sync = await lifecycleClient(env, 'advance_lease', ctx, input);
-  if (sync.kind !== 'client') {
-    return {
-      ok: false,
-      kind: 'unavailable',
-      code: sync.kind === 'unconfigured' ? 'binding_missing' : sync.code,
-    };
-  }
-  const advance = (expectedEpoch: number) =>
-    sync.client.advanceProducerLease(input.kiloSessionId, {
-      version: 1,
-      principal: hostedPrincipal(input.userId, input.organizationId),
-      expectedEpoch,
-      transitionId: input.transitionId,
-      nextAllocationID: input.allocationID,
-    });
-  let expectedEpoch = input.expectedEpoch;
-  if (expectedEpoch === null) {
-    if (input.recoverMissing === false) {
-      // A refused session only probes for a backfilled row. A present row either accepts this
-      // incarnation's deterministic transition at epoch 0 or reports its committed epoch as a
-      // conflict, so no precreate is needed; a missing row is reported as not hosted.
-      expectedEpoch = 0;
-    } else {
-      const read = await readHostedBinding(env, ctx, input);
-      if (read.kind !== 'bound') return { ok: false, kind: read.kind, code: read.code };
-      expectedEpoch = read.value.session.producerEpoch;
-    }
-  }
-  const first = await advance(expectedEpoch);
-  if (first.ok) return { ok: true, producerEpoch: first.value.producerEpoch };
-  if (first.code === 'session_not_found') {
-    // A refused session probes only: creating the row is what its tenant admission refused.
-    if (input.recoverMissing === false)
-      return { ok: false, kind: 'not_hosted', code: failureCode(first) };
-    // The create-time precreate did not reach Session Sync. Create the identity at epoch 0 and
-    // then commit this incarnation's deterministic transition, so a replay returns epoch 1
-    // instead of advancing a live wrapper a second time.
-    const created = await lifecycleClient(env, 'precreate', ctx, input);
-    if (created.kind !== 'client')
-      return {
-        ok: false,
-        kind: 'unavailable',
-        code: created.kind === 'unconfigured' ? first.code : created.code,
+  const requestedTimeoutMs = input.timeoutMs;
+  const timeoutMs =
+    requestedTimeoutMs === undefined || !Number.isFinite(requestedTimeoutMs)
+      ? DEFAULT_HOSTED_LEASE_ADVANCE_TIMEOUT_MS
+      : Math.max(0, requestedTimeoutMs);
+  const timeoutOutcome = (): LeaseAdvanceOutcome => ({
+    ok: false,
+    kind: 'unavailable',
+    code: 'timeout',
+  });
+  if (timeoutMs <= 0 || input.signal?.aborted === true) return timeoutOutcome();
+
+  return await withTimeoutSignal(
+    timeoutMs,
+    async signal => {
+      const deadlineAt = Date.now() + timeoutMs;
+      const budget: LifecycleBudget = { deadlineAt, signal };
+      const expired = (): boolean => signal.aborted || Date.now() >= deadlineAt;
+      const withBudget = async <T>(work: (currentBudget: LifecycleBudget) => Promise<T>) => {
+        if (expired()) return BUDGET_EXPIRED;
+        return await withinBudget(work(budget), signal);
       };
-    const createdResult = await created.client.precreateHostedSession(input.kiloSessionId, {
-      version: 1,
-      principal: hostedPrincipal(input.userId, input.organizationId),
-      cloudAgentSessionId: input.cloudAgentSessionId,
-    });
-    if (!createdResult.ok) {
-      const code = failureCode(createdResult);
-      if (createdResult.code === HOSTED_STORAGE_LIMIT_CODE)
-        return { ok: false, kind: 'refused', code: HOSTED_STORAGE_LIMIT_CODE };
-      if (NOT_HOSTED_CODES.has(createdResult.code)) return { ok: false, kind: 'not_hosted', code };
-      logFailure('precreate', code, input);
+
+      const sync = await withBudget(currentBudget =>
+        lifecycleClient(env, 'advance_lease', ctx, input, currentBudget)
+      );
+      if (sync === BUDGET_EXPIRED) return timeoutOutcome();
+      if (sync.kind !== 'client') {
+        return {
+          ok: false,
+          kind: 'unavailable',
+          code: sync.kind === 'unconfigured' ? 'binding_missing' : sync.code,
+        };
+      }
+      const advance = async (expectedEpoch: number) => {
+        if (expired()) return BUDGET_EXPIRED;
+        const result = await withinBudget(
+          sync.client.advanceProducerLease(input.kiloSessionId, {
+            version: 1,
+            principal: hostedPrincipal(input.userId, input.organizationId),
+            expectedEpoch,
+            transitionId: input.transitionId,
+            nextAllocationID: input.allocationID,
+          }),
+          signal
+        );
+        if (result === BUDGET_EXPIRED) return BUDGET_EXPIRED;
+        if (expired()) return BUDGET_EXPIRED;
+        return result;
+      };
+
+      let expectedEpoch = input.expectedEpoch;
+      if (expectedEpoch === null) {
+        if (input.recoverMissing === false) {
+          // A refused session only probes for a backfilled row. A present row either accepts this
+          // incarnation's deterministic transition at epoch 0 or reports its committed epoch as a
+          // conflict, so no precreate is needed; a missing row is reported as not hosted.
+          expectedEpoch = 0;
+        } else {
+          const read = await withBudget(currentBudget =>
+            readHostedBinding(env, ctx, input, currentBudget)
+          );
+          if (read === BUDGET_EXPIRED) return timeoutOutcome();
+          if (read.kind !== 'bound') return { ok: false, kind: read.kind, code: read.code };
+          expectedEpoch = read.value.session.producerEpoch;
+        }
+      }
+      const first = await advance(expectedEpoch);
+      if (first === BUDGET_EXPIRED) return timeoutOutcome();
+      if (first.ok) return { ok: true, producerEpoch: first.value.producerEpoch };
+      if (first.code === 'session_not_found') {
+        // A refused session probes only: creating the row is what its tenant admission refused.
+        if (input.recoverMissing === false)
+          return { ok: false, kind: 'not_hosted', code: failureCode(first) };
+        // The create-time precreate did not reach Session Sync. Create the identity at epoch 0 and
+        // then commit this incarnation's deterministic transition, so a replay returns epoch 1
+        // instead of advancing a live wrapper a second time.
+        const created = await withBudget(currentBudget =>
+          lifecycleClient(env, 'precreate', ctx, input, currentBudget)
+        );
+        if (created === BUDGET_EXPIRED) return timeoutOutcome();
+        if (created.kind !== 'client') {
+          return {
+            ok: false,
+            kind: 'unavailable',
+            code: created.kind === 'unconfigured' ? first.code : created.code,
+          };
+        }
+        if (expired()) return timeoutOutcome();
+        const createdResult = await withinBudget(
+          created.client.precreateHostedSession(input.kiloSessionId, {
+            version: 1,
+            principal: hostedPrincipal(input.userId, input.organizationId),
+            cloudAgentSessionId: input.cloudAgentSessionId,
+          }),
+          signal
+        );
+        if (createdResult === BUDGET_EXPIRED) return timeoutOutcome();
+        if (expired()) return timeoutOutcome();
+        if (!createdResult.ok) {
+          const code = failureCode(createdResult);
+          if (createdResult.code === HOSTED_STORAGE_LIMIT_CODE)
+            return { ok: false, kind: 'refused', code: HOSTED_STORAGE_LIMIT_CODE };
+          if (NOT_HOSTED_CODES.has(createdResult.code))
+            return { ok: false, kind: 'not_hosted', code };
+          logFailure('precreate', code, input);
+          return { ok: false, kind: 'unavailable', code };
+        }
+        const recovered = await advance(0);
+        if (recovered === BUDGET_EXPIRED) return timeoutOutcome();
+        if (recovered.ok) return { ok: true, producerEpoch: recovered.value.producerEpoch };
+        const code = failureCode(recovered);
+        logFailure('advance_lease', code, input);
+        return { ok: false, kind: 'unavailable', code };
+      }
+      if (first.code === 'epoch_conflict') {
+        // The persisted epoch is stale. Read the committed one and retry once; a second conflict
+        // is reported rather than retried, so a fencing loop never writes an unbounded number of
+        // calls.
+        const read = await withBudget(currentBudget =>
+          readHostedBinding(env, ctx, input, currentBudget)
+        );
+        if (read === BUDGET_EXPIRED) return timeoutOutcome();
+        if (read.kind !== 'bound') return { ok: false, kind: read.kind, code: read.code };
+        const second = await advance(read.value.session.producerEpoch);
+        if (second === BUDGET_EXPIRED) return timeoutOutcome();
+        if (second.ok) return { ok: true, producerEpoch: second.value.producerEpoch };
+        const code = failureCode(second);
+        logFailure('advance_lease', code, input);
+        return { ok: false, kind: 'unavailable', code };
+      }
+      const code = failureCode(first);
+      if (NOT_HOSTED_CODES.has(first.code)) return { ok: false, kind: 'not_hosted', code };
+      logFailure('advance_lease', code, input);
       return { ok: false, kind: 'unavailable', code };
-    }
-    const recovered = await advance(0);
-    if (recovered.ok) return { ok: true, producerEpoch: recovered.value.producerEpoch };
-    const code = failureCode(recovered);
-    logFailure('advance_lease', code, input);
-    return { ok: false, kind: 'unavailable', code };
-  }
-  if (first.code === 'epoch_conflict') {
-    // The persisted epoch is stale. Read the committed one and retry once; a second conflict is
-    // reported rather than retried, so a fencing loop never writes an unbounded number of calls.
-    const read = await readHostedBinding(env, ctx, input);
-    if (read.kind !== 'bound') return { ok: false, kind: read.kind, code: read.code };
-    const second = await advance(read.value.session.producerEpoch);
-    if (second.ok) return { ok: true, producerEpoch: second.value.producerEpoch };
-    const code = failureCode(second);
-    logFailure('advance_lease', code, input);
-    return { ok: false, kind: 'unavailable', code };
-  }
-  const code = failureCode(first);
-  if (NOT_HOSTED_CODES.has(first.code)) return { ok: false, kind: 'not_hosted', code };
-  logFailure('advance_lease', code, input);
-  return { ok: false, kind: 'unavailable', code };
+    },
+    input.signal
+  );
 }
 
 /**
@@ -374,17 +511,38 @@ export async function updateHostedSessionMetadata(
   ) {
     return true;
   }
-  const sync = await lifecycleClient(env, 'metadata', ctx, input, input.timeoutMs);
-  if (sync.kind !== 'client') return false;
-  const result = await sync.client.updateHostedMetadata(input.kiloSessionId, {
-    version: 1,
-    principal: hostedPrincipal(input.userId, input.organizationId),
-    ...(input.status === undefined ? {} : { status: input.status }),
-    ...(input.activityAt === undefined ? {} : { activityAt: input.activityAt }),
-    ...(input.generatedTitle === undefined ? {} : { generatedTitle: input.generatedTitle }),
+  const update = (client: SessionSyncInternalClient) =>
+    client.updateHostedMetadata(input.kiloSessionId, {
+      version: 1,
+      principal: hostedPrincipal(input.userId, input.organizationId),
+      ...(input.status === undefined ? {} : { status: input.status }),
+      ...(input.activityAt === undefined ? {} : { activityAt: input.activityAt }),
+      ...(input.generatedTitle === undefined ? {} : { generatedTitle: input.generatedTitle }),
+    });
+  const finish = (
+    result: Awaited<ReturnType<SessionSyncInternalClient['updateHostedMetadata']>>
+  ): boolean => {
+    if (result.ok) return true;
+    if (result.code === 'session_not_found' || result.code === 'session_type_conflict') {
+      return false;
+    }
+    logFailure('metadata', failureCode(result), input);
+    return false;
+  };
+  const timeoutMs = input.timeoutMs === undefined ? undefined : Math.max(0, input.timeoutMs);
+  if (timeoutMs === undefined) {
+    const sync = await lifecycleClient(env, 'metadata', ctx, input);
+    if (sync.kind !== 'client') return false;
+    return finish(await update(sync.client));
+  }
+  if (!(timeoutMs > 0)) return false;
+  const deadlineAt = Date.now() + timeoutMs;
+  return await withTimeoutSignal(timeoutMs, async signal => {
+    const budget: LifecycleBudget = { deadlineAt, signal };
+    const sync = await withinBudget(lifecycleClient(env, 'metadata', ctx, input, budget), signal);
+    if (sync === BUDGET_EXPIRED || sync.kind !== 'client') return false;
+    const result = await withinBudget(update(sync.client), signal);
+    if (result === BUDGET_EXPIRED) return false;
+    return finish(result);
   });
-  if (result.ok) return true;
-  if (result.code === 'session_not_found' || result.code === 'session_type_conflict') return false;
-  logFailure('metadata', failureCode(result), input);
-  return false;
 }

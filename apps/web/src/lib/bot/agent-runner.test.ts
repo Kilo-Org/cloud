@@ -7,21 +7,22 @@ import {
 } from '@/lib/cloud-agent-next/cloud-agent-client';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 import { runBotAgent } from './agent-runner';
+import { getBotState } from '@/lib/bot/state';
 import type { SpawnCloudAgentInput as SpawnInput } from './tools/spawn-cloud-agent-session';
 import {
   buildGitLabCloneUrl,
-  getGitLabInstanceUrlForOrganization,
-  getGitLabInstanceUrlForUser,
-  getGitLabTokenForOrganization,
-  getGitLabTokenForUser,
-  validateGitLabRepoAccessForOrganization,
-  validateGitLabRepoAccessForUser,
+  gitLabInstanceUrlFromIntegration,
+  resolveGitLabToken,
+  validateGitLabRepoAccessForIntegration,
 } from '@/lib/cloud-agent/gitlab-integration-helpers';
 import { fetchGitLabProjectAccessLevel } from '@/lib/integrations/platforms/gitlab/adapter';
-import { getAllIntegrationsForOwner } from '@/lib/integrations/db/platform-integrations';
+import {
+  getAllIntegrationsForOwner,
+  getIntegrationForOrganization,
+} from '@/lib/integrations/db/platform-integrations';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
-import { getValidGitLabToken } from '@/lib/integrations/gitlab-service';
+import { getGitLabIntegration, getValidGitLabToken } from '@/lib/integrations/gitlab-service';
 import {
   formatGitHubRepositoriesForPrompt,
   getGitHubRepositoryContext,
@@ -33,9 +34,13 @@ import {
 } from '@/lib/slack-bot/gitlab-repository-context';
 import { recordBotRequestCloudAgentSession } from '@/lib/bot/request-logging';
 import { resolveOrganizationBotModel } from '@/lib/bot/organization-model';
-import { botInferenceAuthorization } from './inference-authorization';
+import {
+  botInferenceAuthorization,
+  BotInferenceReconnectRequired,
+} from './inference-authorization';
 import { isBotUserAccountAvailable } from './platform-helpers';
 import { botCloudAgentToken, BotCloudAgentReconnectRequired } from './cloud-agent-authorization';
+import { LinearBotLinkReconnectRequired } from './linear-link-authorization';
 import { generateCloudAgentWorkflowToken } from '@/lib/auth/kilo-token-signing';
 import { generateApiToken } from '@/lib/auth/kilo-token-signing';
 
@@ -52,12 +57,23 @@ type AgentOptions = {
 const mockAgentOptions = jest.fn<void, [AgentOptions]>();
 const mockGenerate = jest.fn<Promise<{ text: string }>, [{ prompt: string }]>();
 const mockGetConversationContext = jest.fn<Promise<string>, []>();
+const mockGetRequesterInfo = jest.fn<Promise<{ displayName: string; platform: string }>, [unknown]>(
+  async () => ({ displayName: 'Requester', platform: 'github' })
+);
 const mockGetGitHubIntegrationById = jest.fn<Promise<PlatformIntegration | null>, unknown[]>();
 const mockPrepareSession = jest.fn<
   Promise<{ cloudAgentSessionId: string; kiloSessionId: string }>,
   [unknown]
 >();
 const mockInitiateFromPreparedSession = jest.fn<Promise<void>, []>();
+const mockPromptLinkAccount = jest.fn<Promise<void>, [unknown]>(async () => {});
+const mockAssertLinearBotLinkAuthorized = jest.fn<Promise<void>, unknown[]>(async () => undefined);
+const mockUnlinkKiloUser = jest.fn<Promise<void>, unknown[]>(async () => undefined);
+let mockPostsLinkPromptToThread = false;
+
+jest.mock('@/lib/bot-identity', () => ({
+  unlinkKiloUser: (...args: unknown[]) => mockUnlinkKiloUser(...args),
+}));
 
 jest.mock('ai', () => ({
   ToolLoopAgent: jest.fn().mockImplementation((options: AgentOptions) => {
@@ -73,20 +89,42 @@ jest.mock('@ai-sdk/openai-compatible', () => ({
 }));
 jest.mock('./inference-authorization', () => ({
   botInferenceAuthorization: jest.fn(async () => null),
+  BotInferenceReconnectRequired: class BotInferenceReconnectRequired extends Error {
+    constructor() {
+      super('Reconnect your Kilo account for this installation, then mention Kilo again.');
+    }
+  },
 }));
 jest.mock('./platform-helpers', () => ({
   isBotUserAccountAvailable: jest.fn(() => true),
 }));
 jest.mock('./cloud-agent-authorization', () => ({
   botCloudAgentToken: jest.fn(async () => null),
-  BotCloudAgentReconnectRequired: class BotCloudAgentReconnectRequired extends Error {},
+  BotCloudAgentReconnectRequired: class BotCloudAgentReconnectRequired extends Error {
+    constructor() {
+      super('Reconnect your Kilo account for this installation, then mention Kilo again.');
+    }
+  },
+}));
+jest.mock('./linear-link-authorization', () => ({
+  assertLinearBotLinkAuthorized: (...args: unknown[]) => mockAssertLinearBotLinkAuthorized(...args),
+  LinearBotLinkReconnectRequired: class LinearBotLinkReconnectRequired extends Error {
+    linkUnlinked = true;
+    constructor() {
+      super('Reconnect your Kilo account for this Linear workspace, then mention Kilo again.');
+    }
+  },
 }));
 jest.mock('@/lib/bot/state', () => ({ getBotState: jest.fn() }));
 jest.mock('@/lib/bot/platforms', () => ({
   getBotPlatform: async () => ({
     documentationUrl: 'https://kilo.ai/docs',
+    postsLinkPromptToThread: mockPostsLinkPromptToThread,
     getConversationContext: () => mockGetConversationContext(),
-    getRequesterInfo: async () => ({ displayName: 'Requester', platform: 'github' }),
+    getRequesterInfo: (params: unknown) => mockGetRequesterInfo(params),
+    withAuthContext: async ({ fn }: { fn: () => Promise<unknown> }) => await fn(),
+    getIdentity: jest.fn(async () => ({ platform: 'github', teamId: 'team-1', userId: 'u-1' })),
+    promptLinkAccount: (params: unknown) => mockPromptLinkAccount(params),
   }),
 }));
 jest.mock('@/lib/bot/organization-model', () => ({
@@ -95,7 +133,6 @@ jest.mock('@/lib/bot/organization-model', () => ({
   ),
 }));
 jest.mock('@/lib/bot/request-logging', () => ({
-  linkBotRequestToSession: jest.fn(),
   recordBotRequestCloudAgentSession: jest.fn(),
   updateBotRequest: jest.fn(),
 }));
@@ -121,22 +158,21 @@ jest.mock('@/lib/slack-bot/gitlab-repository-context', () => ({
 }));
 jest.mock('@/lib/integrations/db/platform-integrations', () => ({
   getGitHubIntegrationById: (...args: unknown[]) => mockGetGitHubIntegrationById(...args),
+  getIntegrationForOrganization: jest.fn(),
   getAllIntegrationsForOwner: jest.fn(),
 }));
 jest.mock('@/lib/integrations/core/health', () => ({
   isPlatformIntegrationHealthy: jest.fn(),
 }));
 jest.mock('@/lib/integrations/gitlab-service', () => ({
+  getGitLabIntegration: jest.fn(),
   getValidGitLabToken: jest.fn(),
 }));
 jest.mock('@/lib/cloud-agent/gitlab-integration-helpers', () => ({
-  getGitLabTokenForOrganization: jest.fn(),
-  getGitLabTokenForUser: jest.fn(),
-  getGitLabInstanceUrlForOrganization: jest.fn(),
-  getGitLabInstanceUrlForUser: jest.fn(),
+  gitLabInstanceUrlFromIntegration: jest.fn(),
+  resolveGitLabToken: jest.fn(),
   buildGitLabCloneUrl: jest.fn(),
-  validateGitLabRepoAccessForOrganization: jest.fn(),
-  validateGitLabRepoAccessForUser: jest.fn(),
+  validateGitLabRepoAccessForIntegration: jest.fn(),
 }));
 jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
   fetchGitLabProjectAccessLevel: jest.fn(),
@@ -234,6 +270,7 @@ function runParams(platform: 'github' | 'slack' | 'linear' = 'github') {
     platformIntegration: {
       id: 'bot-integration-1',
       platform,
+      ...(platform === 'linear' ? { platform_installation_id: 'linear-workspace-1' } : {}),
       owned_by_organization_id: 'org-1',
       owned_by_user_id: null,
       metadata: null,
@@ -246,6 +283,10 @@ function runParams(platform: 'github' | 'slack' | 'linear' = 'github') {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockAssertLinearBotLinkAuthorized.mockReset();
+  mockAssertLinearBotLinkAuthorized.mockResolvedValue(undefined);
+  mockUnlinkKiloUser.mockClear();
+  jest.mocked(getBotState).mockReturnValue(undefined as never);
   jest.mocked(botCloudAgentToken).mockResolvedValue(null);
   toolInput = { prompt: 'Review PR #42 without changing it', mode: 'ask' };
   mockGenerate.mockImplementation(async () => {
@@ -289,8 +330,7 @@ beforeEach(() => {
     repositories: [{ id: 3, name: 'project', full_name: gitlabProject, private: true }],
     instanceUrl: 'https://gitlab.com',
   });
-  jest.mocked(validateGitLabRepoAccessForOrganization).mockResolvedValue(true);
-  jest.mocked(validateGitLabRepoAccessForUser).mockResolvedValue(true);
+  jest.mocked(validateGitLabRepoAccessForIntegration).mockResolvedValue(true);
   jest.mocked(fetchGitLabProjectAccessLevel).mockResolvedValue(30);
   jest.mocked(getAllIntegrationsForOwner).mockResolvedValue([
     {
@@ -300,12 +340,22 @@ beforeEach(() => {
       metadata: { gitlab_instance_url: 'https://gitlab.com' },
     },
   ]);
+  const gitlabIntegration = {
+    ...runParams().platformIntegration,
+    id: 'gitlab-association-1',
+    platform: PLATFORM.GITLAB,
+    metadata: { gitlab_instance_url: 'https://gitlab.com' },
+  } as PlatformIntegration;
+  jest.mocked(getIntegrationForOrganization).mockResolvedValue(gitlabIntegration);
+  jest.mocked(getGitLabIntegration).mockResolvedValue({
+    ...gitlabIntegration,
+    owned_by_organization_id: null,
+    owned_by_user_id: 'user-1',
+  });
   jest.mocked(isPlatformIntegrationHealthy).mockReturnValue(true);
   jest.mocked(getValidGitLabToken).mockResolvedValue('gitlab-token');
-  jest.mocked(getGitLabTokenForOrganization).mockResolvedValue('gitlab-token');
-  jest.mocked(getGitLabTokenForUser).mockResolvedValue('gitlab-token');
-  jest.mocked(getGitLabInstanceUrlForOrganization).mockResolvedValue('https://gitlab.com');
-  jest.mocked(getGitLabInstanceUrlForUser).mockResolvedValue('https://gitlab.com');
+  jest.mocked(gitLabInstanceUrlFromIntegration).mockReturnValue('https://gitlab.com');
+  jest.mocked(resolveGitLabToken).mockResolvedValue('gitlab-token');
   jest.mocked(buildGitLabCloneUrl).mockReturnValue(`https://gitlab.com/${gitlabProject}.git`);
 });
 
@@ -350,8 +400,8 @@ describe.each(['initial', 'continuation'] as const)('GitHub %s execution', execu
       })
     );
     expect(mockPrepareSession.mock.calls[0]?.[0]).not.toHaveProperty('gitUrl');
-    expect(getGitLabTokenForOrganization).not.toHaveBeenCalled();
-    expect(getGitLabTokenForUser).not.toHaveBeenCalled();
+    expect(getIntegrationForOrganization).not.toHaveBeenCalled();
+    expect(getGitLabIntegration).not.toHaveBeenCalled();
     expect(resolveGitHubRepositoryForOwner).toHaveBeenCalledWith(
       { type: 'org', id: 'org-1' },
       threadRepository,
@@ -389,7 +439,7 @@ describe.each(['initial', 'continuation'] as const)('GitHub %s execution', execu
     expect(mockPrepareSession).toHaveBeenCalledWith(
       expect.objectContaining({ githubRepo: threadRepository, mode: 'ask' })
     );
-    expect(getGitLabTokenForOrganization).not.toHaveBeenCalled();
+    expect(getIntegrationForOrganization).not.toHaveBeenCalled();
     expect(computeCloudAgentNextBalanceCheckEligibility).toHaveBeenCalledWith(
       expect.objectContaining({
         user: { id: 'user-1' },
@@ -429,11 +479,12 @@ describe.each(['initial', 'continuation'] as const)('GitHub %s execution', execu
 
     expect(result.finalText).toContain('Could not resolve the GitHub repository for this thread');
     expect(result.startedCloudAgentSession).toBe(false);
+    expect(mockGetRequesterInfo).not.toHaveBeenCalled();
     expect(mockAgentOptions).not.toHaveBeenCalled();
     expect(mockPrepareSession).not.toHaveBeenCalled();
     expect(getGitHubRepositoryContext).not.toHaveBeenCalled();
     expect(getGitLabRepositoryContext).not.toHaveBeenCalled();
-    expect(getGitLabTokenForOrganization).not.toHaveBeenCalled();
+    expect(getIntegrationForOrganization).not.toHaveBeenCalled();
   });
 
   it.each(['repository', 'connection'])('retains the GitHub %s access check', async denied => {
@@ -450,7 +501,7 @@ describe.each(['initial', 'continuation'] as const)('GitHub %s execution', execu
       denied === 'repository' ? 'not uniquely available' : 'no longer available'
     );
     expect(mockPrepareSession).not.toHaveBeenCalled();
-    expect(getGitLabTokenForOrganization).not.toHaveBeenCalled();
+    expect(getIntegrationForOrganization).not.toHaveBeenCalled();
   });
 });
 
@@ -468,6 +519,125 @@ it('refuses unavailable accounts before repository lookups, token minting, or in
   expect(generateCloudAgentWorkflowToken).not.toHaveBeenCalled();
   expect(getGitLabRepositoryContext).not.toHaveBeenCalled();
   expect(mockGenerate).not.toHaveBeenCalled();
+});
+
+describe('Linear link authorization', () => {
+  it('refuses to mint a legacy inference token when the Linear link is revoked', async () => {
+    mockAssertLinearBotLinkAuthorized.mockImplementationOnce(async () => {
+      throw new LinearBotLinkReconnectRequired();
+    });
+
+    const result = await runBotAgent(runParams('linear'));
+
+    expect(result.startedCloudAgentSession).toBe(false);
+    expect(mockAssertLinearBotLinkAuthorized).toHaveBeenCalledWith(
+      expect.objectContaining({
+        identity: expect.objectContaining({
+          platform: 'linear',
+          teamId: 'linear-workspace-1',
+          userId: 'requester-1',
+        }),
+        kiloUserId: 'user-1',
+        platformIntegration: expect.objectContaining({
+          id: 'bot-integration-1',
+          platform: 'linear',
+        }),
+      })
+    );
+    expect(generateApiToken).not.toHaveBeenCalled();
+    expect(generateCloudAgentWorkflowToken).not.toHaveBeenCalled();
+    expect(mockPromptLinkAccount).toHaveBeenCalled();
+    expect(mockGenerate).not.toHaveBeenCalled();
+  });
+
+  it('refuses to mint a Cloud Agent workflow token when the Linear link stops authorizing', async () => {
+    mockAssertLinearBotLinkAuthorized
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(async () => {
+        throw new LinearBotLinkReconnectRequired();
+      });
+
+    const result = await runBotAgent(runParams('linear'));
+
+    expect(result.startedCloudAgentSession).toBe(false);
+    expect(mockAssertLinearBotLinkAuthorized).toHaveBeenCalledTimes(2);
+    expect(generateCloudAgentWorkflowToken).not.toHaveBeenCalled();
+    expect(createCloudAgentNextClient).not.toHaveBeenCalled();
+    expect(mockPrepareSession).not.toHaveBeenCalled();
+    expect(mockPromptLinkAccount).toHaveBeenCalled();
+  });
+
+  it('does not use the Kilo organization id as the Linear workspace id', async () => {
+    const params = runParams('linear');
+    params.platformIntegration = {
+      ...params.platformIntegration,
+      platform_installation_id: null,
+    } as PlatformIntegration;
+
+    await runBotAgent(params);
+
+    const input = mockAssertLinearBotLinkAuthorized.mock.calls[0]?.[0];
+    expect(input).toMatchObject({ kiloUserId: 'user-1' });
+    expect((input as { identity?: unknown }).identity).toBeUndefined();
+  });
+
+  it('does not derive a Linear identity from a callback synthetic author', async () => {
+    const params: Parameters<typeof runBotAgent>[0] = runParams('linear');
+    delete params.rawMessage;
+    params.message = {
+      ...params.message,
+      author: { ...params.message.author, userId: 'user-1' },
+    } as Message;
+
+    await runBotAgent(params);
+
+    const input = mockAssertLinearBotLinkAuthorized.mock.calls[0]?.[0];
+    expect(input).toMatchObject({ kiloUserId: 'user-1' });
+    expect((input as { identity?: unknown }).identity).toBeUndefined();
+  });
+
+  it('uses the fetched source message identity for a Linear callback', async () => {
+    const params: Parameters<typeof runBotAgent>[0] = runParams('linear');
+    const sourceMessage = params.rawMessage;
+    delete params.rawMessage;
+    params.callbackSourceMessage = sourceMessage;
+    params.message = {
+      ...params.message,
+      author: { ...params.message.author, userId: 'user-1' },
+    } as Message;
+
+    await runBotAgent(params);
+
+    expect(mockAssertLinearBotLinkAuthorized).toHaveBeenCalledWith(
+      expect.objectContaining({
+        identity: expect.objectContaining({
+          platform: 'linear',
+          teamId: 'linear-workspace-1',
+          userId: 'requester-1',
+        }),
+        kiloUserId: 'user-1',
+      })
+    );
+  });
+
+  it('does not unlink a differently owned live Linear mapping on a user mismatch', async () => {
+    const state = { delete: jest.fn() };
+    jest.mocked(getBotState).mockReturnValue(state as never);
+    mockAssertLinearBotLinkAuthorized.mockImplementationOnce(async () => {
+      throw new LinearBotLinkReconnectRequired();
+    });
+
+    const result = await runBotAgent(runParams('linear'));
+
+    expect(result.startedCloudAgentSession).toBe(false);
+    expect(mockAssertLinearBotLinkAuthorized).toHaveBeenCalledWith(
+      expect.objectContaining({ kiloUserId: 'user-1' })
+    );
+    expect(mockUnlinkKiloUser).not.toHaveBeenCalled();
+    expect(generateApiToken).not.toHaveBeenCalled();
+    expect(generateCloudAgentWorkflowToken).not.toHaveBeenCalled();
+    expect(mockGenerate).not.toHaveBeenCalled();
+  });
 });
 
 describe('Cloud Agent launch token', () => {
@@ -508,6 +678,7 @@ describe('Cloud Agent launch token', () => {
     expect(generateCloudAgentWorkflowToken).not.toHaveBeenCalled();
     expect(createCloudAgentNextClient).not.toHaveBeenCalled();
     expect(mockPrepareSession).not.toHaveBeenCalled();
+    expect(mockGetRequesterInfo).not.toHaveBeenCalled();
   });
 });
 
@@ -589,17 +760,22 @@ describe.each(['slack', 'linear'] as const)('%s repository selection', platform 
           })
         );
       } else {
-        expect(validateGitLabRepoAccessForOrganization).toHaveBeenCalledWith(
-          'org-1',
-          'bot-user-1',
+        expect(getIntegrationForOrganization).toHaveBeenCalledTimes(1);
+        expect(getIntegrationForOrganization).toHaveBeenCalledWith('org-1', PLATFORM.GITLAB);
+        expect(validateGitLabRepoAccessForIntegration).toHaveBeenCalledWith(
+          expect.objectContaining({ id: 'gitlab-association-1', platform: PLATFORM.GITLAB }),
+          { userId: 'bot-user-1', organizationId: 'org-1' },
           gitlabProject
+        );
+        expect(resolveGitLabToken).toHaveBeenCalledWith(
+          expect.objectContaining({ id: 'gitlab-association-1', platform: PLATFORM.GITLAB }),
+          { userId: 'bot-user-1', organizationId: 'org-1' }
         );
         expect(fetchGitLabProjectAccessLevel).toHaveBeenCalledWith(
           'gitlab-token',
           gitlabProject,
           'https://gitlab.com'
         );
-        expect(getGitLabTokenForOrganization).toHaveBeenCalledWith('org-1', 'bot-user-1');
         expect(mockPrepareSession).toHaveBeenCalledWith(
           expect.objectContaining({
             gitUrl: `https://gitlab.com/${gitlabProject}.git`,
@@ -611,20 +787,19 @@ describe.each(['slack', 'linear'] as const)('%s repository selection', platform 
     }
   );
 
-  it('rejects inaccessible GitLab projects before looking up a token or preparing a session', async () => {
-    jest.mocked(validateGitLabRepoAccessForOrganization).mockResolvedValue(false);
+  it('rejects inaccessible GitLab projects without preparing a session', async () => {
+    jest.mocked(validateGitLabRepoAccessForIntegration).mockResolvedValue(false);
     toolInput = { ...toolInput, gitlabProject };
 
     const result = await runBotAgent(runParams(platform));
 
     expect(result.startedCloudAgentSession).toBe(false);
     expect(result.finalText).toContain('not available');
-    expect(validateGitLabRepoAccessForOrganization).toHaveBeenCalledWith(
-      'org-1',
-      'bot-user-1',
+    expect(validateGitLabRepoAccessForIntegration).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'gitlab-association-1', platform: PLATFORM.GITLAB }),
+      { userId: 'bot-user-1', organizationId: 'org-1' },
       gitlabProject
     );
-    expect(getGitLabTokenForOrganization).not.toHaveBeenCalled();
     expect(mockPrepareSession).not.toHaveBeenCalled();
     expect(createCloudAgentNextClient).not.toHaveBeenCalled();
   });
@@ -640,5 +815,208 @@ describe('organization model resolution', () => {
     expect(mockPrepareSession).toHaveBeenCalledWith(
       expect.objectContaining({ model: 'org/allowed-model' })
     );
+  });
+});
+
+it('starts inference authorization, model resolution, and system prompt setup concurrently', async () => {
+  let resolveAuthorization!: (value: null) => void;
+  let resolveModel!: (value: string) => void;
+  let resolveConversation!: (value: string) => void;
+  const authorizationPromise = new Promise<null>(resolve => {
+    resolveAuthorization = resolve;
+  });
+  const modelPromise = new Promise<string>(resolve => {
+    resolveModel = resolve;
+  });
+  const conversationPromise = new Promise<string>(resolve => {
+    resolveConversation = resolve;
+  });
+  jest.mocked(botInferenceAuthorization).mockReturnValueOnce(authorizationPromise);
+  jest.mocked(resolveOrganizationBotModel).mockReturnValueOnce(modelPromise);
+  mockGetConversationContext.mockReturnValueOnce(conversationPromise);
+
+  const resultPromise = runBotAgent(runParams());
+  try {
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(botInferenceAuthorization).toHaveBeenCalledTimes(1);
+    expect(resolveOrganizationBotModel).toHaveBeenCalledTimes(1);
+    expect(mockGetConversationContext).toHaveBeenCalledTimes(1);
+    expect(mockGetRequesterInfo).not.toHaveBeenCalled();
+  } finally {
+    resolveAuthorization(null);
+    resolveModel('model-slug');
+    resolveConversation('Conversation');
+    await resultPromise;
+  }
+});
+
+it('does not resolve requester info for a direct reply without spawning a session', async () => {
+  mockGenerate.mockResolvedValueOnce({ text: 'answer' });
+
+  const result = await runBotAgent(runParams());
+
+  expect(result.startedCloudAgentSession).toBe(false);
+  expect(mockGetRequesterInfo).not.toHaveBeenCalled();
+});
+
+it('resolves requester info only when spawning and memoizes it across spawns in one run', async () => {
+  mockGenerate.mockImplementationOnce(async () => {
+    expect(mockGetRequesterInfo).not.toHaveBeenCalled();
+    const spawnTool = agentOptions().tools.spawnCloudAgentSession;
+    const first = await spawnTool.execute(toolInput);
+    await spawnTool.execute(toolInput);
+    return { text: first.response };
+  });
+
+  const result = await runBotAgent(runParams());
+
+  expect(result.startedCloudAgentSession).toBe(true);
+  expect(mockGetRequesterInfo).toHaveBeenCalledTimes(1);
+});
+
+it('does not resolve requester info when the Cloud Agent launch requires reconnect', async () => {
+  jest.mocked(botCloudAgentToken).mockRejectedValueOnce(new BotCloudAgentReconnectRequired());
+
+  const result = await runBotAgent(runParams());
+
+  expect(result.startedCloudAgentSession).toBe(false);
+  expect(mockGetRequesterInfo).not.toHaveBeenCalled();
+});
+
+it('continues spawning when requester info lookup fails', async () => {
+  mockGetRequesterInfo.mockRejectedValueOnce(new Error('requester lookup failed'));
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+  const result = await runBotAgent(runParams());
+
+  expect(result.startedCloudAgentSession).toBe(true);
+  expect(mockPrepareSession).toHaveBeenCalledTimes(1);
+  warn.mockRestore();
+});
+
+describe('reconnect prompt deduplication', () => {
+  afterEach(() => {
+    mockPostsLinkPromptToThread = false;
+    mockPromptLinkAccount.mockClear();
+  });
+
+  it('suppresses duplicate finalText on platforms whose link prompt posts publicly into the thread', async () => {
+    mockPostsLinkPromptToThread = true;
+    jest
+      .mocked(botInferenceAuthorization)
+      .mockRejectedValueOnce(new BotInferenceReconnectRequired());
+
+    const result = await runBotAgent(runParams('github'));
+
+    expect(mockPromptLinkAccount).toHaveBeenCalledTimes(1);
+    expect(result.startedCloudAgentSession).toBe(false);
+    expect(result.replyAlreadyPosted).toBe(true);
+    expect(result.finalText).toBe('');
+  });
+
+  it('keeps fallback finalText when no trigger message is available to post a link prompt', async () => {
+    mockPostsLinkPromptToThread = true;
+    jest
+      .mocked(botInferenceAuthorization)
+      .mockRejectedValueOnce(new BotInferenceReconnectRequired());
+    const { rawMessage: _unused, ...params } = runParams('github');
+
+    const result = await runBotAgent(params);
+
+    expect(mockPromptLinkAccount).not.toHaveBeenCalled();
+    expect(result.replyAlreadyPosted).toBe(false);
+    expect(result.finalText).toBe(
+      'Mention Kilo again to get a link to reconnect your Kilo account.'
+    );
+  });
+
+  it('keeps finalText on Slack where the link prompt is ephemeral', async () => {
+    mockPostsLinkPromptToThread = false;
+    jest
+      .mocked(botInferenceAuthorization)
+      .mockRejectedValueOnce(new BotInferenceReconnectRequired());
+
+    const result = await runBotAgent(runParams('slack'));
+
+    expect(mockPromptLinkAccount).toHaveBeenCalledTimes(1);
+    expect(result.replyAlreadyPosted).toBe(false);
+    expect(result.finalText).toBe(
+      'Reconnect your Kilo account for this installation, then mention Kilo again.'
+    );
+  });
+
+  it('suppresses duplicate finalText when inference reconnect fails mid-run on a public-prompt platform', async () => {
+    mockPostsLinkPromptToThread = true;
+    mockGenerate.mockRejectedValueOnce(new BotInferenceReconnectRequired());
+
+    const result = await runBotAgent(runParams('github'));
+
+    expect(mockPromptLinkAccount).toHaveBeenCalledTimes(1);
+    expect(result.replyAlreadyPosted).toBe(true);
+    expect(result.finalText).toBe('');
+  });
+
+  it('suppresses duplicate finalText when Cloud Agent launch requires reconnect on a public-prompt platform', async () => {
+    mockPostsLinkPromptToThread = true;
+    jest.mocked(botCloudAgentToken).mockRejectedValueOnce(new BotCloudAgentReconnectRequired());
+
+    const result = await runBotAgent(runParams('github'));
+
+    expect(mockPromptLinkAccount).toHaveBeenCalledTimes(1);
+    expect(result.startedCloudAgentSession).toBe(false);
+    expect(result.replyAlreadyPosted).toBe(true);
+    expect(result.finalText).toBe('');
+  });
+
+  it('posts only one link prompt when launch reconnect is followed by mid-run inference reconnect', async () => {
+    mockPostsLinkPromptToThread = true;
+    jest.mocked(botCloudAgentToken).mockRejectedValueOnce(new BotCloudAgentReconnectRequired());
+    mockGenerate.mockImplementationOnce(async () => {
+      const spawnTool = agentOptions().tools.spawnCloudAgentSession;
+      await spawnTool.execute(toolInput);
+      throw new BotInferenceReconnectRequired();
+    });
+
+    const result = await runBotAgent(runParams('github'));
+
+    expect(mockPromptLinkAccount).toHaveBeenCalledTimes(1);
+    expect(result.startedCloudAgentSession).toBe(false);
+    expect(result.replyAlreadyPosted).toBe(true);
+    expect(result.finalText).toBe('');
+  });
+
+  it('posts only one link prompt when parallel spawn tool calls both require reconnect', async () => {
+    mockPostsLinkPromptToThread = true;
+    jest.mocked(botCloudAgentToken).mockRejectedValue(new BotCloudAgentReconnectRequired());
+    mockGenerate.mockImplementationOnce(async () => {
+      const spawnTool = agentOptions().tools.spawnCloudAgentSession;
+      await Promise.all([spawnTool.execute(toolInput), spawnTool.execute(toolInput)]);
+      return { text: 'Please reconnect.' };
+    });
+
+    const result = await runBotAgent(runParams('github'));
+
+    expect(mockPromptLinkAccount).toHaveBeenCalledTimes(1);
+    expect(result.startedCloudAgentSession).toBe(false);
+    expect(result.replyAlreadyPosted).toBe(true);
+    expect(result.finalText).toBe('');
+  });
+
+  it('retries posting the link prompt after a transient failure in the same run', async () => {
+    mockPostsLinkPromptToThread = true;
+    mockPromptLinkAccount.mockRejectedValueOnce(new Error('transient post error'));
+    jest.mocked(botCloudAgentToken).mockRejectedValueOnce(new BotCloudAgentReconnectRequired());
+    mockGenerate.mockImplementationOnce(async () => {
+      const spawnTool = agentOptions().tools.spawnCloudAgentSession;
+      await expect(spawnTool.execute(toolInput)).rejects.toThrow('transient post error');
+      throw new BotInferenceReconnectRequired();
+    });
+
+    const result = await runBotAgent(runParams('github'));
+
+    expect(mockPromptLinkAccount).toHaveBeenCalledTimes(2);
+    expect(result.startedCloudAgentSession).toBe(false);
+    expect(result.replyAlreadyPosted).toBe(true);
+    expect(result.finalText).toBe('');
   });
 });

@@ -222,6 +222,15 @@ describe('GET /cloud-agent-fork/review-md', () => {
     expectNoMutation();
   });
 
+  it('refuses an oversized conversion form without starting anything', async () => {
+    const response = await postRoute(
+      makeRequest({ platform: 'github', repo: `owner/${'x'.repeat(17 * 1024)}` })
+    );
+
+    expect(response.status).toBe(413);
+    expectNoMutation();
+  });
+
   it('redirects organizations to their settings path', async () => {
     const response = await getRoute(
       makeRequest({ method: 'GET', organizationId: ORG_ID, secFetchSite: 'cross-site' })
@@ -557,5 +566,45 @@ describe('POST /cloud-agent-fork/review-md', () => {
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     expectErrorRedirect(response, 'invalid_conversion_request');
     expectNoMutation();
+  });
+
+  it('rejects a nested three-segment repository path for GitHub', async () => {
+    const response = await postRoute(
+      makeRequest({ platform: 'github', repo: 'group/subgroup/repo' })
+    );
+
+    expect(response.status).toBe(303);
+    expectErrorRedirect(response, 'invalid_conversion_request');
+    expectNoMutation();
+  });
+
+  it.each(['owner/..', '../repo', 'group/../repo', 'group/./repo'])(
+    'rejects dot segments in %s',
+    async repo => {
+      for (const platform of ['github', 'gitlab'] as const) {
+        const response = await postRoute(makeRequest({ platform, repo }));
+
+        expect(response.status).toBe(303);
+        expectErrorRedirect(response, 'invalid_conversion_request');
+      }
+      expectNoMutation();
+    }
+  );
+
+  it('accepts a nested three-segment repository path for GitLab', async () => {
+    mockPersonalListGitLabRepositories.mockResolvedValue({
+      ...repositories,
+      repositories: [
+        ...repositories.repositories,
+        { id: 2, name: 'repo', fullName: 'group/subgroup/repo', private: false },
+      ],
+    });
+
+    const response = await postRoute(
+      makeRequest({ platform: 'gitlab', repo: 'group/subgroup/repo' })
+    );
+
+    expect(mockPersonalPrepareSession).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(303);
   });
 });

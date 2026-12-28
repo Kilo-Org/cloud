@@ -2,6 +2,12 @@ import 'server-only';
 import { createHash } from 'node:crypto';
 import { sql, type SQL } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  compactPrObservationsSql,
+  displayablePullRequestCacheRowSql,
+  workspacePullRequestPriorityOrderSql,
+  workspacePullRequestTenantSql,
+} from '@kilocode/db';
 import { cloud_agent_worktrees } from '@kilocode/db/schema';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
 import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
@@ -10,9 +16,26 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { normalizeGitUrl } from '@/lib/integrations/platforms/github/normalize-git-url';
 import { MAX_STACK_ANCESTRY } from '@/components/cloud-agent-next/workspace-stacks';
-import type { SessionSummary } from '@kilocode/worker-utils/session-sync-internal-contract';
-import { isDefaultSessionTitle } from '@kilocode/session-ingest-contracts';
-import { WORKSPACE_STALE_STATUS_MS } from './workspace-activity';
+import {
+  isSessionSyncSessionID,
+  type SessionSummary,
+} from '@kilocode/worker-utils/session-sync-internal-contract';
+import {
+  isDefaultSessionTitle,
+  latestRunFailureKindSchema,
+  latestRunFailureKindSqlCase,
+  type LatestRunFailureKind,
+} from '@kilocode/session-ingest-contracts';
+import {
+  isActiveWorkspaceSessionStatus,
+  isWorkspaceOpenRunStatus,
+  isWorkspaceTimestampFresh,
+  WORKSPACE_ACTIVE_STATUSES,
+  WORKSPACE_ATTENTION_STATUSES,
+  WORKSPACE_OPEN_RUN_STATUSES,
+  workspaceStaleStatusCutoffIso,
+  workspaceStatusInSql,
+} from './workspace-activity';
 import { getHostedSessionSummaries, logHostedSummaryFallback } from './session-sync-summaries';
 import {
   readLatestSessionRuns,
@@ -44,8 +67,22 @@ export const workspaceChatSummarySchema = z.object({
 
 export type WorkspaceChatSummary = z.infer<typeof workspaceChatSummarySchema>;
 
+const workspaceTabChatSchema = workspaceChatSummarySchema.extend({
+  tabClosed: z.boolean(),
+  tabPosition: z.number().nullable(),
+  closedPosition: z.number().nullable(),
+});
+
+export type WorkspaceTabChat = z.infer<typeof workspaceTabChatSchema>;
+
+type WorkspaceChatPage = {
+  chats: WorkspaceTabChat[];
+  nextCursor: { createdAt: string; sessionId: string; tabOrderVersion?: string } | null;
+  includedChat?: WorkspaceTabChat | null;
+};
+
 const activitySchema = workspaceChatSummarySchema.extend({
-  latestRunFailureKind: z.enum(['failed', 'system_interrupted']).nullable(),
+  latestRunFailureKind: latestRunFailureKindSchema.nullable(),
   latestRunTerminalAt: timestamp.nullable(),
 });
 
@@ -93,13 +130,20 @@ const stackDirectoryRowSchema = directoryRowSchema.pick({
 });
 export type WorkspaceStackDirectoryRow = z.infer<typeof stackDirectoryRowSchema>;
 
-function scopedDirectory(scope: WorkspaceReadScope): SQL {
+const scopedDirectoryColumns = sql`worktree_id, kilo_user_id, organization_id, folder_id,
+  parent_worktree_id, base_branch, base_sha, git_url, git_branch, sidebar_position, name,
+  last_activity_at, created_at`;
+
+function scopedDirectory(scope: WorkspaceReadScope, tabState = false): SQL {
   const organizationScope =
     scope.organizationId === null
       ? sql`${cloud_agent_worktrees.organization_id} IS NULL`
       : sql`${cloud_agent_worktrees.organization_id} = ${scope.organizationId}::uuid
           AND ${activeOrganizationAccessSql(cloud_agent_worktrees.organization_id, scope.userId)}`;
-  return sql`SELECT * FROM ${cloud_agent_worktrees}
+  const columns = tabState
+    ? sql`${scopedDirectoryColumns}, closed_session_ids, tab_order`
+    : scopedDirectoryColumns;
+  return sql`SELECT ${columns} FROM ${cloud_agent_worktrees}
     WHERE ${cloud_agent_worktrees.kilo_user_id} = ${scope.userId}
       AND ${organizationScope}
       AND ${cloud_agent_worktrees.deletion_started_at} IS NULL
@@ -109,7 +153,7 @@ function scopedDirectory(scope: WorkspaceReadScope): SQL {
 function directoryCtes(scope: WorkspaceReadScope, worktreeIds?: readonly string[]): SQL {
   if (!worktreeIds)
     return sql`scoped_workspaces AS (${scopedDirectory(scope)}),
-    workspace_directory AS (SELECT * FROM scoped_workspaces)`;
+    workspace_directory AS (SELECT ${scopedDirectoryColumns} FROM scoped_workspaces)`;
   return sql`scoped_workspaces AS MATERIALIZED (${scopedDirectory(scope)}),
     workspace_seeds AS (
       SELECT w.worktree_id, coalesce(w.git_url, visible.git_url) AS git_url
@@ -170,7 +214,7 @@ function directoryCtes(scope: WorkspaceReadScope, worktreeIds?: readonly string[
         AND s.parent_session_id IS NULL AND ${visibleChat}
     ),
     workspace_directory AS (
-      SELECT * FROM scoped_workspaces
+      SELECT ${scopedDirectoryColumns} FROM scoped_workspaces
       WHERE worktree_id IN (SELECT worktree_id FROM workspace_family)
         OR (git_url IS NULL AND (
           git_branch IN (SELECT branch FROM workspace_pr_base_refs)
@@ -236,10 +280,7 @@ const latestRun = sql`SELECT status, failure_code, terminal_at
 
 const activityJson = sql`${chatJson} || jsonb_build_object(
   'gitUrl', s.git_url, 'branch', s.git_branch,
-  'latestRunFailureKind', CASE
-    WHEN run.status = 'failed' THEN 'failed'
-    WHEN run.status = 'interrupted' AND run.failure_code IN ('system_interrupt', 'container_shutdown')
-      THEN 'system_interrupted' ELSE NULL END,
+  'latestRunFailureKind', ${sql.raw(latestRunFailureKindSqlCase('run.status', 'run.failure_code'))},
   'latestRunTerminalAt', run.terminal_at
 )`;
 
@@ -247,13 +288,21 @@ const workspacePrFields = sql`pr_url, pr_number, pr_state, pr_title, pr_head_sha
   pr_last_synced_at, pr_review_decision, review_decision_pending, pr_base_ref,
   stack_number, stack_position, stack_size`;
 
+const workspacePrObservationsFields = sql`${workspacePrFields},
+  ${compactPrObservationsSql()} AS pr_observations`;
+
 function workspacePrQuery(fields: SQL) {
   return sql`SELECT ${fields}
   FROM github_branch_pull_requests
-  WHERE git_url = w.git_url AND git_branch = w.git_branch AND pr_number IS NOT NULL
-    AND ((w.organization_id IS NULL AND owned_by_user_id = w.kilo_user_id)
-      OR owned_by_organization_id = w.organization_id)
-  ORDER BY (pr_state IN ('open', 'draft')) DESC, pr_number DESC LIMIT 1`;
+  WHERE git_url = w.git_url AND git_branch = w.git_branch
+    AND ${displayablePullRequestCacheRowSql()}
+    AND ${workspacePullRequestTenantSql({
+      ownedByOrganizationId: sql`owned_by_organization_id`,
+      ownedByUserId: sql`owned_by_user_id`,
+      organizationId: sql`w.organization_id`,
+      userId: sql`w.kilo_user_id`,
+    })}
+  ORDER BY ${workspacePullRequestPriorityOrderSql()} LIMIT 1`;
 }
 
 export function workspaceDirectoryQuery(
@@ -298,7 +347,9 @@ export function workspaceDirectoryQuery(
       AND parent.deletion_started_at IS NULL AND parent.deletion_completed_at IS NULL
     INNER JOIN LATERAL (
       SELECT ${activityJson} AS activity FROM (
-        SELECT * FROM cli_sessions_v2 s
+        SELECT s.session_id, s.title, s.created_at, s.updated_at, s.last_activity_at,
+          s.cloud_agent_session_id, s.status, s.status_updated_at, s.git_url, s.git_branch
+        FROM cli_sessions_v2 s
         WHERE ${visibleWorkspaceChat}
         ORDER BY ${chatActivityOrder} LIMIT 1
       ) s LEFT JOIN LATERAL (${latestRun}) run ON true
@@ -308,9 +359,10 @@ export function workspaceDirectoryQuery(
       LEFT JOIN LATERAL (${latestRun}) run ON true
       WHERE s.kilo_user_id = w.kilo_user_id AND s.cloud_agent_worktree_id = w.worktree_id
         AND s.organization_id IS NOT DISTINCT FROM w.organization_id
-        AND s.parent_session_id IS NULL AND s.status IN ('question', 'permission', 'busy', 'retry')
-        AND (s.status IN ('question', 'permission')
-          OR coalesce(s.status_updated_at, s.updated_at) > ${new Date(Date.now() - WORKSPACE_STALE_STATUS_MS).toISOString()}::timestamptz)
+        AND s.parent_session_id IS NULL
+          AND s.status IN (${sql.raw(workspaceStatusInSql(WORKSPACE_ACTIVE_STATUSES))})
+        AND (s.status IN (${sql.raw(workspaceStatusInSql(WORKSPACE_ATTENTION_STATUSES))})
+          OR coalesce(s.status_updated_at, s.updated_at) > ${workspaceStaleStatusCutoffIso()}::timestamptz)
     ) active ON true
     LEFT JOIN LATERAL (${workspacePrQuery(workspacePrFields)}) pr ON true
     WHERE ${platformCondition(options.createdOnPlatform)}
@@ -386,8 +438,26 @@ const hydratedRowSchema = z.object({
 
 export type WorkspaceHydratedRow = z.infer<typeof hydratedRowSchema>;
 
-function workspaceSummaryHydrationQuery(scope: WorkspaceReadScope, worktreeIds: string[]) {
-  return sql`WITH scoped_workspaces AS (${scopedDirectory(scope)}),
+// The web and MCP cursor schemas require a 32-hex change token, not a full digest.
+const TAB_REVISION_HEX_LENGTH = 32;
+
+function legacyTabRevision(tabState: 'open' | 'closed'): SQL {
+  const parts =
+    tabState === 'open'
+      ? sql`jsonb_build_array(w.worktree_id, w.closed_session_ids, w.tab_order)`
+      : sql`jsonb_build_array(w.worktree_id, w.closed_session_ids)`;
+  return sql`left(encode(sha384(convert_to(${parts}::text, 'UTF8')), 'hex'), ${TAB_REVISION_HEX_LENGTH})`;
+}
+
+function revision(...parts: unknown[]): string {
+  return createHash('sha384')
+    .update(JSON.stringify(parts))
+    .digest('hex')
+    .slice(0, TAB_REVISION_HEX_LENGTH);
+}
+
+export function workspaceSummaryHydrationQuery(scope: WorkspaceReadScope, worktreeIds: string[]) {
+  return sql`WITH scoped_workspaces AS (${scopedDirectory(scope, true)}),
     workspace_open_runs AS (
       SELECT DISTINCT s.cloud_agent_worktree_id AS worktree_id
       FROM cli_sessions_v2 s INNER JOIN cloud_agent_session_runs open_run
@@ -396,8 +466,8 @@ function workspaceSummaryHydrationQuery(scope: WorkspaceReadScope, worktreeIds: 
         AND ${scope.organizationId === null ? sql`s.organization_id IS NULL` : sql`s.organization_id = ${scope.organizationId}::uuid`}
         AND s.cloud_agent_worktree_id = ANY(${sql.param(worktreeIds)}::text[])
         AND s.parent_session_id IS NULL AND ${visibleChat}
-        AND open_run.status IN ('queued', 'accepted')
-        AND open_run.queued_at > ${new Date(Date.now() - WORKSPACE_STALE_STATUS_MS).toISOString()}::timestamptz
+        AND open_run.status IN (${sql.raw(workspaceStatusInSql(WORKSPACE_OPEN_RUN_STATUSES))})
+        AND open_run.queued_at > ${workspaceStaleStatusCutoffIso()}::timestamptz
         AND NOT EXISTS (
           SELECT 1 FROM cloud_agent_session_runs newer
           WHERE newer.cloud_agent_session_id = open_run.cloud_agent_session_id
@@ -409,12 +479,12 @@ function workspaceSummaryHydrationQuery(scope: WorkspaceReadScope, worktreeIds: 
       latest_open.session_id AS "latestOpenSessionId",
       latest_open.cloud_agent_session_id AS "latestOpenCloudAgentSessionId",
       counts."chatCount", counts."closedChatCount",
-      md5(jsonb_build_array(w.worktree_id, w.closed_session_ids, w.tab_order)::text) AS "chatTabsRevision",
+      ${legacyTabRevision('open')} AS "chatTabsRevision",
       open_runs.worktree_id IS NOT NULL AS "hasOpenRun",
       pr.pr_observations AS observations
     FROM scoped_workspaces w
     LEFT JOIN workspace_open_runs open_runs ON open_runs.worktree_id = w.worktree_id
-    LEFT JOIN LATERAL (${workspacePrQuery(sql`${workspacePrFields}, pr_observations`)}) pr ON true
+    LEFT JOIN LATERAL (${workspacePrQuery(workspacePrObservationsFields)}) pr ON true
     INNER JOIN LATERAL (
       SELECT s.session_id, s.title
       FROM cli_sessions_v2 s
@@ -457,31 +527,42 @@ export async function readLegacyWorkspaceChatPage(
     cursor?: { createdAt: string; sessionId: string; tabOrderVersion?: string };
     tabState?: 'open' | 'closed';
     sessionId?: string;
+    includeSessionId?: string;
   }
-) {
-  const { cursor, tabState } = input;
+): Promise<WorkspaceChatPage> {
+  const { cursor, tabState, includeSessionId } = input;
   const tabPosition = (sessionId: SQL) =>
     tabState === 'closed'
-      ? sql`array_position(w.closed_session_ids, ${sessionId})`
+      ? sql`coalesce(array_position(w.closed_session_ids, ${sessionId}), 0)`
       : tabState === 'open'
         ? sql`coalesce(array_position(w.tab_order, ${sessionId}), 2147483647)`
         : sql`0`;
   const position = tabPosition(sql`s.session_id`);
-  const tabOrderVersion =
-    tabState === 'closed'
-      ? sql`md5(jsonb_build_array(w.worktree_id, w.closed_session_ids)::text)`
-      : tabState === 'open'
-        ? sql`md5(jsonb_build_array(w.worktree_id, w.closed_session_ids, w.tab_order)::text)`
-        : sql`NULL::text`;
-  const { rows } = await db.execute(sql`WITH scoped_workspaces AS (${scopedDirectory(scope)})
-    SELECT ${tabOrderVersion} AS "tabOrderVersion", to_jsonb(page) AS item
+  const tabOrderVersion = tabState ? legacyTabRevision(tabState) : sql`NULL::text`;
+  const includedChat = (sessionId: SQL) =>
+    sql`${chatJson} || jsonb_build_object(
+          'tabClosed', ${chatIsClosed},
+          'tabPosition', array_position(w.tab_order, ${sessionId}),
+          'closedPosition', array_position(w.closed_session_ids, ${sessionId})
+        )`;
+  const includedSelect =
+    includeSessionId === undefined ? sql`NULL::jsonb` : sql`to_jsonb(included.chat)`;
+  const includedJoin =
+    includeSessionId === undefined
+      ? sql``
+      : sql`LEFT JOIN LATERAL (
+          SELECT ${includedChat(sql`s.session_id`)} AS chat
+          FROM cli_sessions_v2 s
+          WHERE ${visibleWorkspaceChat}
+            AND s.session_id = ${includeSessionId}
+          LIMIT 1
+        ) included ON true`;
+  const { rows } = await db.execute(sql`WITH scoped_workspaces AS (${scopedDirectory(scope, true)})
+    SELECT ${tabOrderVersion} AS "tabOrderVersion", to_jsonb(page) AS item,
+      ${includedSelect} AS "includedChat"
     FROM scoped_workspaces w
     LEFT JOIN LATERAL (
-      SELECT ${chatJson} || jsonb_build_object(
-          'tabClosed', ${chatIsClosed},
-          'tabPosition', array_position(w.tab_order, s.session_id),
-          'closedPosition', array_position(w.closed_session_ids, s.session_id)
-        ) AS chat,
+      SELECT ${includedChat(sql`s.session_id`)} AS chat,
         ${position} AS position, s.created_at, s.session_id,
         to_char(s.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorCreatedAt"
       FROM cli_sessions_v2 s
@@ -491,19 +572,17 @@ export async function readLegacyWorkspaceChatPage(
         AND ${cursor ? sql`(${position}, s.created_at, s.session_id) > (${tabPosition(sql`${cursor.sessionId}::text`)}, ${cursor.createdAt}::timestamptz, ${cursor.sessionId})` : sql`true`}
       ORDER BY position, s.created_at, s.session_id LIMIT ${input.limit + 1}
     ) page ON true
+    ${includedJoin}
     WHERE w.worktree_id = ${input.worktreeId}
     ORDER BY page.position, page.created_at, page.session_id`);
   const parsedRows = z
     .array(
       z.object({
         tabOrderVersion: z.string().nullable(),
+        includedChat: workspaceTabChatSchema.nullable(),
         item: z
           .object({
-            chat: workspaceChatSummarySchema.extend({
-              tabClosed: z.boolean(),
-              tabPosition: z.number().nullable(),
-              closedPosition: z.number().nullable(),
-            }),
+            chat: workspaceTabChatSchema,
             cursorCreatedAt: z.iso.datetime(),
           })
           .nullable(),
@@ -511,7 +590,13 @@ export async function readLegacyWorkspaceChatPage(
     )
     .parse(rows);
   const version = parsedRows[0]?.tabOrderVersion;
-  if (tabState && cursor && version && cursor.tabOrderVersion !== version) {
+  if (
+    tabState &&
+    cursor &&
+    cursor.tabOrderVersion !== undefined &&
+    version &&
+    cursor.tabOrderVersion !== version
+  ) {
     console.warn({ event: 'workspace_tab_cursor_conflict', tabState });
     throw new TRPCError({
       code: 'CONFLICT',
@@ -532,6 +617,9 @@ export async function readLegacyWorkspaceChatPage(
             ...(version ? { tabOrderVersion: version } : {}),
           }
         : null,
+    ...(includeSessionId === undefined
+      ? {}
+      : { includedChat: parsedRows[0]?.includedChat ?? null }),
   };
 }
 
@@ -547,7 +635,7 @@ export async function readLegacyWorkspaceChatPage(
 type ManifestChat = WorkspaceChatSummary & {
   createdOnPlatform: string | null;
   rawCreatedAt: string;
-  latestRunFailureKind: 'failed' | 'system_interrupted' | null;
+  latestRunFailureKind: LatestRunFailureKind | null;
   latestRunTerminalAt: string | null;
   hasOpenRun: boolean;
 };
@@ -560,12 +648,27 @@ type ManifestWorkspace = {
   pr: WorkspacePullRequest | null;
 };
 
-function hasRecentOpenRun(run: SessionRunOutcome | undefined): boolean {
+/** Request-scoped reuse of the workspace registry and hydrated manifest workspaces. */
+export type WorkspaceReadContext = {
+  /** Full-scope registry rows; never set from a worktreeIds-filtered read. */
+  registry?: WorkspaceRegistryRow[];
+  manifestWorkspaces: Map<string, ManifestWorkspace>;
+};
+
+export function createWorkspaceReadContext(): WorkspaceReadContext {
+  return { manifestWorkspaces: new Map() };
+}
+
+function compareCodeUnits(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function hasRecentOpenRun(run: SessionRunOutcome | undefined, now = Date.now()): boolean {
   return (
     run !== undefined &&
-    (run.latestRunStatus === 'queued' || run.latestRunStatus === 'accepted') &&
+    isWorkspaceOpenRunStatus(run.latestRunStatus) &&
     run.queuedAt !== null &&
-    Date.parse(run.queuedAt) > Date.now() - WORKSPACE_STALE_STATUS_MS
+    isWorkspaceTimestampFresh(run.queuedAt, now)
   );
 }
 
@@ -618,43 +721,183 @@ function manifestActivityTime(chat: Pick<ManifestChat, 'lastActivityAt' | 'creat
   return new Date(chat.lastActivityAt ?? chat.createdAt).getTime();
 }
 
-const legacyChatRowSchema = workspaceChatSummarySchema.extend({
-  createdOnPlatform: z.string().nullable(),
-});
-type LegacyChatRow = z.infer<typeof legacyChatRowSchema>;
+type LegacyChatRow = WorkspaceChatSummary & { createdOnPlatform: string | null };
 
-/**
- * The live legacy root rows of these workspaces. A workspace created before the manifest
- * migration can still have chats that exist only in `cli_sessions_v2`; one new manifest entry
- * must not hide them, so the manifest-first readers union both sources.
- */
-async function readLegacyWorkspaceChats(
-  scope: WorkspaceReadScope,
-  worktreeIds: readonly string[]
-): Promise<Map<string, LegacyChatRow[]>> {
-  if (worktreeIds.length === 0) return new Map();
-  const { rows } = await db.execute<{ worktreeId: string; chat: unknown }>(sql`
-    SELECT w.worktree_id AS "worktreeId",
-      ${chatJson} || jsonb_build_object('createdOnPlatform', s.created_on_platform) AS chat
-    FROM ${cloud_agent_worktrees} w
-    JOIN cli_sessions_v2 s ON ${visibleWorkspaceChat}
-    WHERE w.kilo_user_id = ${scope.userId}
-      AND ${
-        scope.organizationId === null
-          ? sql`w.organization_id IS NULL`
-          : sql`w.organization_id = ${scope.organizationId}::uuid`
-      }
-      AND w.worktree_id = ANY(${sql.param([...worktreeIds])}::text[])
-    ORDER BY w.worktree_id, ${chatActivityOrder}
-  `);
+type LegacyChatSqlRow = {
+  worktreeId?: string;
+  sessionId: string;
+  title: string | null;
+  createdAt: string | Date;
+  updatedAt: string | Date;
+  lastActivityAt: string | Date | null;
+  cloudAgentSessionId: string | null;
+  sessionStatus: string | null;
+  sessionStatusUpdatedAt: string | Date | null;
+  createdOnPlatform: string | null;
+};
+
+const legacyChatSelectColumns = sql`s.session_id AS "sessionId", s.title,
+  s.created_at AS "createdAt", s.updated_at AS "updatedAt",
+  s.last_activity_at AS "lastActivityAt",
+  s.cloud_agent_session_id AS "cloudAgentSessionId",
+  s.status AS "sessionStatus", s.status_updated_at AS "sessionStatusUpdatedAt",
+  s.created_on_platform AS "createdOnPlatform"`;
+
+/** Pre-manifest legacy rows are bounded so a workspace with a long history cannot fan out. */
+const LEGACY_EXTRA_CHATS_PER_WORKTREE = 1000;
+
+function toIsoString(value: string | Date): string {
+  return new Date(value).toISOString();
+}
+
+function legacyChatRowFromSql(row: LegacyChatSqlRow): LegacyChatRow {
+  return {
+    sessionId: row.sessionId,
+    title: row.title,
+    createdAt: toIsoString(row.createdAt),
+    updatedAt: toIsoString(row.updatedAt),
+    lastActivityAt: row.lastActivityAt === null ? null : toIsoString(row.lastActivityAt),
+    cloudAgentSessionId: row.cloudAgentSessionId,
+    sessionStatus: row.sessionStatus,
+    sessionStatusUpdatedAt:
+      row.sessionStatusUpdatedAt === null ? null : toIsoString(row.sessionStatusUpdatedAt),
+    createdOnPlatform: row.createdOnPlatform,
+  };
+}
+
+function legacyScopeCondition(scope: WorkspaceReadScope): SQL {
+  return scope.organizationId === null
+    ? sql`w.organization_id IS NULL`
+    : sql`w.organization_id = ${scope.organizationId}::uuid`;
+}
+
+function groupLegacyChats(rows: readonly LegacyChatSqlRow[]): Map<string, LegacyChatRow[]> {
   const byWorktree = new Map<string, LegacyChatRow[]>();
   for (const row of rows) {
-    const chat = legacyChatRowSchema.parse(row.chat);
+    if (row.worktreeId === undefined) continue;
     const chats = byWorktree.get(row.worktreeId) ?? [];
-    chats.push(chat);
+    chats.push(legacyChatRowFromSql(row));
     byWorktree.set(row.worktreeId, chats);
   }
   return byWorktree;
+}
+
+/**
+ * The legacy root rows for exact manifest session ids. Session Sync's summary is authoritative,
+ * but an unadopted summary still needs the legacy title, status and platform of these rows.
+ */
+async function readLegacyWorkspaceChatsBySessionIds(
+  scope: WorkspaceReadScope,
+  worktreeIds: readonly string[],
+  sessionIds: readonly string[]
+): Promise<Map<string, LegacyChatRow[]>> {
+  if (worktreeIds.length === 0 || sessionIds.length === 0) return new Map();
+  const { rows } = await db.execute<LegacyChatSqlRow>(sql`
+    SELECT w.worktree_id AS "worktreeId", ${legacyChatSelectColumns}
+    FROM ${cloud_agent_worktrees} w
+    JOIN cli_sessions_v2 s ON ${visibleWorkspaceChat}
+    WHERE w.kilo_user_id = ${scope.userId}
+      AND ${legacyScopeCondition(scope)}
+      AND w.worktree_id = ANY(${sql.param([...worktreeIds])}::text[])
+      AND s.session_id = ANY(${sql.param([...sessionIds])}::text[])
+    ORDER BY w.worktree_id, ${chatActivityOrder}
+  `);
+  return groupLegacyChats(rows);
+}
+
+/**
+ * The live pre-manifest legacy root rows outside each workspace's manifest, bounded per
+ * workspace. A workspace created before the manifest migration can still have chats that exist
+ * only in `cli_sessions_v2`; one new manifest entry must not hide them, so the manifest-first
+ * readers union both sources.
+ */
+async function readLegacyWorkspaceChatsOutsideManifest(
+  scope: WorkspaceReadScope,
+  rows: readonly WorkspaceRegistryRow[]
+): Promise<Map<string, LegacyChatRow[]>> {
+  if (rows.length === 0) return new Map();
+  const worktreeIds = rows.map(row => row.worktreeId);
+  const manifestSessionIds = [
+    ...new Set(rows.flatMap(row => row.manifest.map(entry => entry.sessionId))),
+  ];
+  const { rows: sqlRows } = await db.execute<LegacyChatSqlRow>(sql`
+    WITH ranked AS (
+      SELECT w.worktree_id AS "worktreeId", ${legacyChatSelectColumns},
+        row_number() OVER (
+          PARTITION BY w.worktree_id ORDER BY ${chatActivityOrder}
+        ) AS rn
+      FROM ${cloud_agent_worktrees} w
+      JOIN cli_sessions_v2 s ON ${visibleWorkspaceChat}
+      WHERE w.kilo_user_id = ${scope.userId}
+        AND ${legacyScopeCondition(scope)}
+        AND w.worktree_id = ANY(${sql.param(worktreeIds)}::text[])
+        AND ${
+          manifestSessionIds.length === 0
+            ? sql`true`
+            : sql`NOT (s.session_id = ANY(${sql.param(manifestSessionIds)}::text[]))`
+        }
+    )
+    SELECT * FROM ranked WHERE rn <= ${LEGACY_EXTRA_CHATS_PER_WORKTREE}
+    ORDER BY "worktreeId", rn
+  `);
+  return groupLegacyChats(sqlRows);
+}
+
+/**
+ * The pre-manifest legacy rows that can still fall on one manifest chat page, bounded to the
+ * requested page with the same tab/cursor filter the manifest entries are paged with.
+ */
+async function readLegacyWorkspaceChatsOutsideManifestPage(
+  scope: WorkspaceReadScope,
+  row: WorkspaceRegistryRow,
+  input: {
+    limit: number;
+    cursor?: { createdAt: string; sessionId: string; tabOrderVersion?: string };
+    tabState?: 'open' | 'closed';
+    sessionId?: string;
+  }
+): Promise<LegacyChatRow[]> {
+  const manifestSessionIds = [...new Set(row.manifest.map(entry => entry.sessionId))];
+  const tabPosition = (sessionId: SQL) =>
+    input.tabState === 'closed'
+      ? sql`coalesce(array_position(w.closed_session_ids, ${sessionId}), 0)`
+      : input.tabState === 'open'
+        ? sql`coalesce(array_position(w.tab_order, ${sessionId}), 2147483647)`
+        : sql`0`;
+  const position = tabPosition(sql`s.session_id`);
+  // Chat cursors carry millisecond timestamps (the wire format), so compare and order on the same
+  // precision here. Comparing full-precision timestamps against a truncated cursor would re-match
+  // already-seen rows and consume the LIMIT window.
+  const createdAtMs = sql`date_trunc('milliseconds', s.created_at)`;
+  // PostgreSQL's default collation is not code-unit order, while the JS page comparator is.
+  const sessionIdOrder = sql`s.session_id COLLATE "C"`;
+  const { rows } = await db.execute<LegacyChatSqlRow>(sql`
+    SELECT ${legacyChatSelectColumns}
+    FROM ${cloud_agent_worktrees} w
+    JOIN cli_sessions_v2 s ON ${visibleWorkspaceChat}
+    WHERE w.kilo_user_id = ${scope.userId}
+      AND ${legacyScopeCondition(scope)}
+      AND w.worktree_id = ${row.worktreeId}
+      AND ${
+        manifestSessionIds.length === 0
+          ? sql`true`
+          : sql`NOT (s.session_id = ANY(${sql.param(manifestSessionIds)}::text[]))`
+      }
+      AND ${input.tabState === 'closed' ? chatIsClosed : input.tabState === 'open' ? sql`NOT (${chatIsClosed})` : sql`true`}
+      AND ${input.sessionId ? sql`s.session_id = ${input.sessionId}` : sql`true`}
+      AND ${
+        input.cursor
+          ? sql`(${position}, ${createdAtMs}, ${sessionIdOrder}) > (${tabPosition(sql`${input.cursor.sessionId}::text`)}, date_trunc('milliseconds', ${input.cursor.createdAt}::timestamptz), ${input.cursor.sessionId}::text COLLATE "C")`
+          : sql`true`
+      }
+    ORDER BY ${
+      input.tabState === undefined
+        ? sql`${createdAtMs}, ${sessionIdOrder}`
+        : sql`${position}, ${createdAtMs}, ${sessionIdOrder}`
+    }
+    LIMIT ${input.limit + 1}
+  `);
+  return rows.map(legacyChatRowFromSql);
 }
 
 /** A legacy root row as a chat, used when Session Sync has no summary for it yet. */
@@ -745,6 +988,41 @@ function manifestEntryChat(
   );
 }
 
+function workspaceGitUrlCandidates(gitUrl: string): readonly string[] {
+  const normalized = normalizeGitUrl(gitUrl);
+  const candidates = [gitUrl, normalized];
+  // Cached PR rows written by older normalization may still carry a `.git` suffix.
+  if (!/\.git$/i.test(normalized)) candidates.push(`${normalized}.git`);
+  return candidates;
+}
+
+function workspacePullRequestPairs(rows: readonly WorkspaceRegistryRow[]) {
+  const pairs: { gitUrl: string | null; gitBranch: string | null }[] = [];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (row.gitUrl === null) continue;
+    for (const gitUrl of workspaceGitUrlCandidates(row.gitUrl)) {
+      const key = workspacePullRequestKey(gitUrl, row.gitBranch);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      pairs.push({ gitUrl, gitBranch: row.gitBranch });
+    }
+  }
+  return pairs;
+}
+
+function workspacePullRequestFor(
+  prs: ReadonlyMap<string, WorkspacePullRequest>,
+  row: Pick<WorkspaceRegistryRow, 'gitUrl' | 'gitBranch'>
+): WorkspacePullRequest | null {
+  if (row.gitUrl === null) return null;
+  for (const gitUrl of workspaceGitUrlCandidates(row.gitUrl)) {
+    const pr = prs.get(workspacePullRequestKey(gitUrl, row.gitBranch));
+    if (pr !== undefined) return pr;
+  }
+  return null;
+}
+
 /** One extra chat a pre-manifest legacy row adds beyond the manifest membership. */
 function legacyEntryChat(
   legacy: LegacyChatRow,
@@ -763,35 +1041,29 @@ function legacyEntryChat(
   };
 }
 
-function legacyChatsOutsideManifest(
-  row: WorkspaceRegistryRow,
-  legacyByWorktree: ReadonlyMap<string, LegacyChatRow[]>
-): LegacyChatRow[] {
-  const manifestIds = new Set(row.manifest.map(entry => entry.sessionId));
-  return (legacyByWorktree.get(row.worktreeId) ?? []).filter(
-    chat => !manifestIds.has(chat.sessionId)
-  );
-}
-
 async function loadManifestWorkspaces(
   scope: WorkspaceReadScope,
-  scopeRows: readonly WorkspaceRegistryRow[],
-  rows: readonly WorkspaceRegistryRow[]
+  rows: readonly WorkspaceRegistryRow[],
+  preloadedPrs?: ReadonlyMap<string, WorkspacePullRequest>
 ): Promise<ManifestWorkspace[]> {
-  const legacyByWorktree = await readLegacyWorkspaceChats(
-    scope,
-    rows.map(row => row.worktreeId)
-  );
-  const legacyChatsByRow = new Map(
-    rows.map(row => [row.worktreeId, legacyChatsOutsideManifest(row, legacyByWorktree)] as const)
-  );
+  const worktreeIds = rows.map(row => row.worktreeId);
+  const manifestSessionIds = [
+    ...new Set(rows.flatMap(row => row.manifest.map(entry => entry.sessionId))),
+  ];
+  const [legacyChatsByRow, legacyFallbackByWorktree, prs] = await Promise.all([
+    readLegacyWorkspaceChatsOutsideManifest(scope, rows),
+    readLegacyWorkspaceChatsBySessionIds(scope, worktreeIds, manifestSessionIds),
+    preloadedPrs === undefined
+      ? readWorkspacePullRequests(scopeDb(), scope, workspacePullRequestPairs(rows))
+      : Promise.resolve(preloadedPrs),
+  ]);
   const legacyByIdByRow = new Map(
     rows.map(
       row =>
         [
           row.worktreeId,
           new Map(
-            (legacyByWorktree.get(row.worktreeId) ?? []).map(
+            (legacyFallbackByWorktree.get(row.worktreeId) ?? []).map(
               chat => [chat.sessionId, chat] as const
             )
           ),
@@ -800,28 +1072,23 @@ async function loadManifestWorkspaces(
   );
   const extraLegacy = [...legacyChatsByRow.values()].flat();
   const sessionIds = [
-    ...new Set([
-      ...rows.flatMap(row => row.manifest.map(entry => entry.sessionId)),
-      ...extraLegacy.map(chat => chat.sessionId),
-    ]),
+    ...new Set([...manifestSessionIds, ...extraLegacy.map(chat => chat.sessionId)]),
   ];
-  const read = await getHostedSessionSummaries(scope, sessionIds);
-  if (!read.ok) logHostedSummaryFallback('workspaces', scope);
-  const summaries = new Map(
-    read.ok ? read.value.map(summary => [summary.sessionID, summary] as const) : []
-  );
-  const runs = await readLatestSessionRuns(scopeDb(), [
+  const cloudAgentSessionIds = [
     ...new Set([
       ...rows.flatMap(row => row.manifest.map(entry => entry.cloudAgentSessionId)),
       ...extraLegacy.flatMap(chat =>
         chat.cloudAgentSessionId === null ? [] : [chat.cloudAgentSessionId]
       ),
     ]),
+  ];
+  const [read, runs] = await Promise.all([
+    getHostedSessionSummaries(scope, sessionIds),
+    readLatestSessionRuns(scopeDb(), cloudAgentSessionIds),
   ]);
-  const prs = await readWorkspacePullRequests(
-    scopeDb(),
-    scope,
-    scopeRows.map(row => ({ gitUrl: row.gitUrl, gitBranch: row.gitBranch }))
+  if (!read.ok) logHostedSummaryFallback('workspaces', scope);
+  const summaries = new Map(
+    read.ok ? read.value.map(summary => [summary.sessionID, summary] as const) : []
   );
 
   return rows.map(row => {
@@ -851,13 +1118,74 @@ async function loadManifestWorkspaces(
           right.sessionId.localeCompare(left.sessionId)
       ),
       summariesOk: read.ok,
-      pr: prs.get(workspacePullRequestKey(row.gitUrl, row.gitBranch)) ?? null,
+      pr: workspacePullRequestFor(prs, row),
     };
   });
 }
 
 function scopeDb(): Parameters<typeof readWorkspaceRegistryRows>[0] {
-  return db as unknown as Parameters<typeof readWorkspaceRegistryRows>[0];
+  return db;
+}
+
+export async function readWorkspaceRegistry(
+  scope: WorkspaceReadScope,
+  context: WorkspaceReadContext = createWorkspaceReadContext(),
+  worktreeIds?: readonly string[]
+): Promise<WorkspaceRegistryRow[]> {
+  return resolveRegistry(scope, context, worktreeIds);
+}
+
+export async function readRegistryStackRows(
+  scope: WorkspaceReadScope,
+  rows: readonly WorkspaceRegistryRow[]
+): Promise<WorkspaceStackDirectoryRow[]> {
+  if (rows.length === 0) return [];
+  const prs = await readWorkspacePullRequests(scopeDb(), scope, workspacePullRequestPairs(rows));
+  return rows.map(row => ({
+    worktreeId: row.worktreeId,
+    parentWorktreeId: row.parentWorktreeId,
+    branch: row.gitBranch,
+    baseBranch: row.baseBranch,
+    gitUrl: row.gitUrl,
+    pr: manifestPrOf(workspacePullRequestFor(prs, row)),
+  }));
+}
+
+async function resolveRegistry(
+  scope: WorkspaceReadScope,
+  context: WorkspaceReadContext,
+  worktreeIds?: readonly string[]
+): Promise<WorkspaceRegistryRow[]> {
+  if (worktreeIds !== undefined) {
+    if (worktreeIds.length === 0) return [];
+    if (context.registry !== undefined) {
+      const selected = new Set(worktreeIds);
+      return context.registry.filter(row => selected.has(row.worktreeId));
+    }
+    // A filtered read is not the full scope registry, so it is never stored on the context.
+    return readWorkspaceRegistryRows(scopeDb(), scope, worktreeIds);
+  }
+  if (context.registry !== undefined) return context.registry;
+  const registry = await readWorkspaceRegistryRows(scopeDb(), scope);
+  context.registry = registry;
+  return registry;
+}
+
+async function resolveManifestWorkspaces(
+  scope: WorkspaceReadScope,
+  context: WorkspaceReadContext,
+  rows: readonly WorkspaceRegistryRow[],
+  preloadedPrs?: ReadonlyMap<string, WorkspacePullRequest>
+): Promise<ManifestWorkspace[]> {
+  const missing = rows.filter(row => !context.manifestWorkspaces.has(row.worktreeId));
+  if (missing.length > 0) {
+    const loaded = await loadManifestWorkspaces(scope, missing, preloadedPrs);
+    for (const item of loaded) context.manifestWorkspaces.set(item.row.worktreeId, item);
+  }
+  return rows.flatMap(row => {
+    const item = context.manifestWorkspaces.get(row.worktreeId);
+    return item === undefined ? [] : [item];
+  });
 }
 
 function chatMatchesPlatform(chat: ManifestChat, platforms: readonly string[]): boolean {
@@ -881,18 +1209,14 @@ function filterManifestChats(
   return chats.filter(chat => chatMatchesPlatform(chat, platforms));
 }
 
-function isRecentStatus(chat: ManifestChat, now: number): boolean {
-  if (chat.sessionStatus === 'question' || chat.sessionStatus === 'permission') return true;
-  const observed = new Date(chat.sessionStatusUpdatedAt ?? chat.updatedAt).getTime();
-  return observed > now - WORKSPACE_STALE_STATUS_MS;
-}
-
 function manifestActiveChats(chats: readonly ManifestChat[], now: number): ManifestChat[] {
-  return chats.filter(
-    chat =>
-      chat.sessionStatus !== null &&
-      ['question', 'permission', 'busy', 'retry'].includes(chat.sessionStatus) &&
-      isRecentStatus(chat, now)
+  return chats.filter(chat =>
+    isActiveWorkspaceSessionStatus(
+      chat.sessionStatus,
+      chat.sessionStatusUpdatedAt,
+      chat.updatedAt,
+      now
+    )
   );
 }
 
@@ -995,15 +1319,22 @@ function manifestPrOf(pr: WorkspacePullRequest | null) {
   };
 }
 
-function manifestGitUrlMatches(
-  workspace: ManifestWorkspace,
+function registryGitUrlMatches(
+  row: Pick<WorkspaceRegistryRow, 'gitUrl'>,
   options: WorkspaceDirectoryFilters
 ): boolean {
   if (options.gitUrl === undefined) return true;
   const urls = (Array.isArray(options.gitUrl) ? options.gitUrl : [options.gitUrl]).map(
     normalizeGitUrl
   );
-  return workspace.row.gitUrl !== null && urls.includes(workspace.row.gitUrl);
+  return row.gitUrl !== null && urls.includes(normalizeGitUrl(row.gitUrl));
+}
+
+function manifestGitUrlMatches(
+  workspace: ManifestWorkspace,
+  options: WorkspaceDirectoryFilters
+): boolean {
+  return registryGitUrlMatches(workspace.row, options);
 }
 
 function manifestRegistryFamily(
@@ -1011,6 +1342,13 @@ function manifestRegistryFamily(
   seeds: readonly string[]
 ): Set<string> {
   const byId = new Map(rows.map(row => [row.worktreeId, row]));
+  const children = new Map<string, string[]>();
+  for (const row of rows) {
+    if (row.parentWorktreeId === null) continue;
+    const list = children.get(row.parentWorktreeId) ?? [];
+    list.push(row.worktreeId);
+    children.set(row.parentWorktreeId, list);
+  }
   const family = new Set<string>();
   const pending = seeds.filter(id => byId.has(id));
   while (pending.length > 0) {
@@ -1020,64 +1358,103 @@ function manifestRegistryFamily(
     const row = byId.get(id);
     if (row?.parentWorktreeId) pending.push(row.parentWorktreeId);
   }
-  for (let depth = 0; depth < MAX_STACK_ANCESTRY; depth += 1) {
-    const before = family.size;
-    for (const row of rows) {
-      if (row.parentWorktreeId !== null && family.has(row.parentWorktreeId)) {
-        family.add(row.worktreeId);
+  let frontier = [...family];
+  for (let depth = 0; depth < MAX_STACK_ANCESTRY && frontier.length > 0; depth += 1) {
+    const next: string[] = [];
+    for (const id of frontier) {
+      for (const child of children.get(id) ?? []) {
+        if (family.has(child)) continue;
+        family.add(child);
+        next.push(child);
       }
     }
-    if (family.size === before) break;
+    frontier = next;
   }
   return family;
+}
+
+function manifestStackRepositoryUrls(
+  rows: readonly WorkspaceRegistryRow[],
+  family: ReadonlySet<string>
+): Set<string> {
+  return new Set(
+    rows.flatMap(row =>
+      family.has(row.worktreeId) && row.gitUrl ? [normalizeGitUrl(row.gitUrl)] : []
+    )
+  );
+}
+
+function manifestStackPullRequestRows(
+  rows: readonly WorkspaceRegistryRow[],
+  family: ReadonlySet<string>,
+  repositoryUrls: ReadonlySet<string>
+): WorkspaceRegistryRow[] {
+  return rows.filter(
+    row =>
+      family.has(row.worktreeId) ||
+      (row.gitUrl !== null && repositoryUrls.has(normalizeGitUrl(row.gitUrl)))
+  );
 }
 
 function manifestStackDirectoryRows(
   rows: readonly WorkspaceRegistryRow[],
   family: ReadonlySet<string>,
+  repositoryUrls: ReadonlySet<string>,
   prs: ReadonlyMap<string, WorkspacePullRequest>
 ): WorkspaceRegistryRow[] {
-  const repositoryUrls = new Set(
-    rows.flatMap(row => (family.has(row.worktreeId) && row.gitUrl ? [row.gitUrl] : []))
-  );
-  const baseRefs = new Set(
-    rows.flatMap(row => {
-      if (!family.has(row.worktreeId) || !row.gitUrl) return [];
-      const pr = prs.get(workspacePullRequestKey(row.gitUrl, row.gitBranch));
-      return pr?.prBaseRef ? [`${row.gitUrl}\u0000${pr.prBaseRef}`] : [];
-    })
-  );
+  const familyRows = rows.filter(row => family.has(row.worktreeId));
+  const baseRefs = new Set<string>();
+  const pullRequestBranches = new Set<string>();
+  for (const row of rows) {
+    if (!row.gitUrl || !row.gitBranch) continue;
+    const normalized = normalizeGitUrl(row.gitUrl);
+    if (!repositoryUrls.has(normalized)) continue;
+    const pr = workspacePullRequestFor(prs, row);
+    if (pr === null) continue;
+    // A PR head branch is inferred into the stack even without a durable parent, matching the
+    // legacy directory's `workspace_inferred_branches` so shared `stack_number` layers and
+    // children whose PR base is a workspace branch are not dropped.
+    pullRequestBranches.add(`${normalized}\u0000${row.gitBranch}`);
+    if (pr.prBaseRef) baseRefs.add(`${normalized}\u0000${pr.prBaseRef}`);
+  }
   const familyParents = new Set(
-    rows.flatMap(row =>
-      family.has(row.worktreeId) && row.parentWorktreeId ? [row.parentWorktreeId] : []
-    )
+    familyRows.flatMap(row => (row.parentWorktreeId ? [row.parentWorktreeId] : []))
   );
   return rows.filter(row => {
     if (family.has(row.worktreeId)) return true;
-    if (!row.gitUrl || !repositoryUrls.has(row.gitUrl)) return false;
+    if (!row.gitUrl) return false;
+    const normalized = normalizeGitUrl(row.gitUrl);
+    if (!repositoryUrls.has(normalized)) return false;
     if (row.parentWorktreeId !== null || familyParents.has(row.worktreeId)) return true;
-    return row.gitBranch !== null && baseRefs.has(`${row.gitUrl}\u0000${row.gitBranch}`);
+    if (row.gitBranch === null) return false;
+    const branchKey = `${normalized}\u0000${row.gitBranch}`;
+    return baseRefs.has(branchKey) || pullRequestBranches.has(branchKey);
   });
-}
-
-function revision(...parts: unknown[]): string {
-  return createHash('md5').update(JSON.stringify(parts)).digest('hex');
 }
 
 async function manifestDirectory(
   scope: WorkspaceReadScope,
-  options: WorkspaceDirectoryFilters & { directoryIds?: readonly string[]; search?: string }
+  options: WorkspaceDirectoryFilters & { directoryIds?: readonly string[]; search?: string },
+  context: WorkspaceReadContext,
+  worktreeIds?: readonly string[]
 ): Promise<WorkspaceDirectoryRow[]> {
-  const registry = await readWorkspaceRegistryRows(scopeDb(), scope);
+  const registry = await resolveRegistry(scope, context);
   const selected = options.directoryIds === undefined ? null : new Set(options.directoryIds);
+  const windowed = worktreeIds === undefined ? null : new Set(worktreeIds);
   // A detail read names its workspaces: hydrate only those, not every manifest workspace the
   // account owns. The full registry still decides parent visibility and stack membership.
+  // Repository filtering happens before hydration so non-matching manifest workspaces never
+  // reach Session Sync or the legacy chat fallback.
   const manifestRows = registry.filter(
-    row => row.manifest.length > 0 && (selected === null || selected.has(row.worktreeId))
+    row =>
+      row.manifest.length > 0 &&
+      (selected === null || selected.has(row.worktreeId)) &&
+      (windowed === null || windowed.has(row.worktreeId)) &&
+      registryGitUrlMatches(row, options)
   );
   if (manifestRows.length === 0) return [];
   const visibleWorktreeIds = new Set(registry.map(row => row.worktreeId));
-  const loaded = await loadManifestWorkspaces(scope, registry, manifestRows);
+  const loaded = await resolveManifestWorkspaces(scope, context, manifestRows);
   const needle = options.search ?? '';
   return loaded.flatMap(item => {
     if (!manifestGitUrlMatches(item, options)) return [];
@@ -1089,23 +1466,36 @@ async function manifestDirectory(
 async function manifestStackDirectory(
   scope: WorkspaceReadScope,
   worktreeIds: readonly string[],
-  options: WorkspaceDirectoryFilters
+  options: WorkspaceDirectoryFilters,
+  context: WorkspaceReadContext
 ): Promise<WorkspaceStackDirectoryRow[]> {
-  const registry = await readWorkspaceRegistryRows(scopeDb(), scope);
+  const registry = await resolveRegistry(scope, context);
   const manifestRows = registry.filter(row => row.manifest.length > 0);
   if (manifestRows.length === 0) return [];
-  const loaded = await loadManifestWorkspaces(scope, registry, manifestRows);
-  const prs = new Map(
-    loaded.flatMap(item =>
-      item.pr === null
-        ? []
-        : [[workspacePullRequestKey(item.row.gitUrl, item.row.gitBranch), item.pr] as const]
-    )
-  );
+  // Stack membership is decided from the registry and the repository's pull requests, before any
+  // workspace is hydrated. Only manifest rows that can appear in this stack are hydrated.
   const family = manifestRegistryFamily(registry, worktreeIds);
-  const included = new Set(
-    manifestStackDirectoryRows(registry, family, prs).map(row => row.worktreeId)
+  const repositoryUrls = manifestStackRepositoryUrls(registry, family);
+  const pullRequestRows = manifestStackPullRequestRows(registry, family, repositoryUrls);
+  const prs = await readWorkspacePullRequests(
+    scopeDb(),
+    scope,
+    workspacePullRequestPairs(pullRequestRows)
   );
+  const included = new Set(
+    manifestStackDirectoryRows(registry, family, repositoryUrls, prs).map(row => row.worktreeId)
+  );
+  const urls =
+    options.gitUrl === undefined
+      ? null
+      : (Array.isArray(options.gitUrl) ? options.gitUrl : [options.gitUrl]).map(normalizeGitUrl);
+  const candidates = manifestRows.filter(
+    row =>
+      included.has(row.worktreeId) &&
+      (urls === null || (row.gitUrl !== null && urls.includes(normalizeGitUrl(row.gitUrl))))
+  );
+  if (candidates.length === 0) return [];
+  const loaded = await resolveManifestWorkspaces(scope, context, candidates, prs);
   return loaded.flatMap(item => {
     if (!included.has(item.row.worktreeId)) return [];
     if (!manifestGitUrlMatches(item, options)) return [];
@@ -1126,13 +1516,14 @@ async function manifestStackDirectory(
 
 async function manifestHydration(
   scope: WorkspaceReadScope,
-  worktreeIds: string[]
+  worktreeIds: string[],
+  registry: readonly WorkspaceRegistryRow[],
+  context: WorkspaceReadContext
 ): Promise<WorkspaceHydratedRow[]> {
   if (worktreeIds.length === 0) return [];
-  const registry = await readWorkspaceRegistryRows(scopeDb(), scope, worktreeIds);
   const manifestRows = registry.filter(row => row.manifest.length > 0);
   if (manifestRows.length === 0) return [];
-  const loaded = await loadManifestWorkspaces(scope, registry, manifestRows);
+  const loaded = await resolveManifestWorkspaces(scope, context, manifestRows);
   return loaded.flatMap(item => {
     const { row, chats } = item;
     if (chats.length === 0) return [];
@@ -1160,51 +1551,71 @@ async function manifestHydration(
   });
 }
 
-export async function readWorkspaceDirectory(
-  ...args: Parameters<typeof readLegacyWorkspaceDirectory>
+export async function readManifestWorkspaceDirectory(
+  scope: WorkspaceReadScope,
+  options: WorkspaceDirectoryFilters & { directoryIds?: readonly string[]; search?: string } = {},
+  context: WorkspaceReadContext = createWorkspaceReadContext(),
+  worktreeIds?: readonly string[]
 ): Promise<WorkspaceDirectoryRow[]> {
-  const [scope, options] = args;
-  const registry = await readWorkspaceRegistryRows(scopeDb(), scope);
+  if (worktreeIds !== undefined && worktreeIds.length === 0) return [];
+  return manifestDirectory(scope, options, context, worktreeIds);
+}
+
+export async function readWorkspaceDirectory(
+  scope: WorkspaceReadScope,
+  options: WorkspaceDirectoryFilters & { directoryIds?: readonly string[]; search?: string } = {},
+  context: WorkspaceReadContext = createWorkspaceReadContext()
+): Promise<WorkspaceDirectoryRow[]> {
+  const registry = await resolveRegistry(scope, context);
   const legacyIds = registry.filter(row => row.manifest.length === 0).map(row => row.worktreeId);
-  const legacy =
+  const legacyIdSet = new Set(legacyIds);
+  const legacyRows =
     legacyIds.length === 0
       ? []
       : await readLegacyWorkspaceDirectory(scope, {
-          ...(options ?? {}),
+          ...options,
           directoryIds: legacyIds,
         });
-  const manifest = await manifestDirectory(scope, options ?? {});
+  // The legacy family query can include a manifest workspace linked to a legacy seed; manifest
+  // workspaces are owned by the manifest path and must not leak back through the legacy rows.
+  const legacy = legacyRows.filter(row => legacyIdSet.has(row.worktreeId));
+  const manifest = await manifestDirectory(scope, options, context);
   const byId = new Map(legacy.map(row => [row.worktreeId, row]));
   for (const row of manifest) byId.set(row.worktreeId, row);
   return [...byId.values()].sort((left, right) => left.worktreeId.localeCompare(right.worktreeId));
 }
 
 export async function readWorkspaceStackDirectory(
-  ...args: Parameters<typeof readLegacyWorkspaceStackDirectory>
+  scope: WorkspaceReadScope,
+  worktreeIds: readonly string[],
+  options: WorkspaceDirectoryFilters = {},
+  context: WorkspaceReadContext = createWorkspaceReadContext()
 ): Promise<WorkspaceStackDirectoryRow[]> {
-  const [scope, worktreeIds, options = {}] = args;
   if (worktreeIds.length === 0) return [];
-  const registry = await readWorkspaceRegistryRows(scopeDb(), scope);
+  const registry = await resolveRegistry(scope, context);
   const legacyIds = registry.filter(row => row.manifest.length === 0).map(row => row.worktreeId);
-  const legacy =
+  const legacyIdSet = new Set(legacyIds);
+  const legacyRows =
     legacyIds.length === 0
       ? []
       : await readLegacyWorkspaceStackDirectory(scope, worktreeIds, options);
-  const manifest = await manifestStackDirectory(scope, worktreeIds, options);
+  const legacy = legacyRows.filter(row => legacyIdSet.has(row.worktreeId));
+  const manifest = await manifestStackDirectory(scope, worktreeIds, options, context);
   const byId = new Map(legacy.map(row => [row.worktreeId, row]));
   for (const row of manifest) byId.set(row.worktreeId, row);
   return [...byId.values()].sort((left, right) => left.worktreeId.localeCompare(right.worktreeId));
 }
 
 export async function hydrateWorkspaceSummaries(
-  ...args: Parameters<typeof readLegacyWorkspaceHydration>
+  scope: WorkspaceReadScope,
+  worktreeIds: string[],
+  context: WorkspaceReadContext = createWorkspaceReadContext()
 ): Promise<WorkspaceHydratedRow[]> {
-  const [scope, worktreeIds] = args;
   if (worktreeIds.length === 0) return [];
-  const registry = await readWorkspaceRegistryRows(scopeDb(), scope, worktreeIds);
+  const registry = await resolveRegistry(scope, context, worktreeIds);
   const legacyIds = registry.filter(row => row.manifest.length === 0).map(row => row.worktreeId);
   const legacy = legacyIds.length === 0 ? [] : await readLegacyWorkspaceHydration(scope, legacyIds);
-  const manifest = await manifestHydration(scope, worktreeIds);
+  const manifest = await manifestHydration(scope, worktreeIds, registry, context);
   const byId = new Map(legacy.map(row => [row.worktreeId, row]));
   for (const row of manifest) byId.set(row.worktreeId, row);
   return [...byId.values()];
@@ -1235,40 +1646,30 @@ async function manifestChatPage(
     cursor?: { createdAt: string; sessionId: string; tabOrderVersion?: string };
     tabState?: 'open' | 'closed';
     sessionId?: string;
+    includeSessionId?: string;
   }
-) {
+): Promise<WorkspaceChatPage> {
   const closedSessionIds = row.closedSessionIds;
   const tabOrder = row.tabOrder;
-  // A partially backfilled workspace keeps its pre-manifest chats, which exist only in the legacy
-  // rows, in the same page order as its manifest chats. Membership still comes from the manifest;
-  // the legacy row of a manifest chat only supplies metadata Session Sync has not adopted yet.
-  const legacyByWorktree = await readLegacyWorkspaceChats(scope, [row.worktreeId]);
-  const legacyChats = legacyChatsOutsideManifest(row, legacyByWorktree);
-  const legacyById = new Map(
-    (legacyByWorktree.get(row.worktreeId) ?? []).map(chat => [chat.sessionId, chat] as const)
-  );
-  const manifestIds = new Set(row.manifest.map(entry => entry.sessionId));
-  const entries: {
-    sessionId: string;
-    cloudAgentSessionId: string | null;
-    createdAt: string;
-  }[] = [
-    ...row.manifest,
-    ...legacyChats.map(chat => ({
-      sessionId: chat.sessionId,
-      cloudAgentSessionId: chat.cloudAgentSessionId,
-      createdAt: chat.createdAt,
-    })),
-  ];
+  const closedPositions = new Map<string, number>();
+  for (let index = 0; index < closedSessionIds.length; index += 1) {
+    const sessionId = closedSessionIds[index];
+    if (sessionId !== undefined && !closedPositions.has(sessionId)) {
+      closedPositions.set(sessionId, index);
+    }
+  }
+  const tabPositions = new Map<string, number>();
+  for (let index = 0; index < tabOrder.length; index += 1) {
+    const sessionId = tabOrder[index];
+    if (sessionId !== undefined && !tabPositions.has(sessionId)) {
+      tabPositions.set(sessionId, index);
+    }
+  }
   const positionOf = (sessionId: string): number => {
-    if (input.tabState === 'open') {
-      const index = tabOrder.indexOf(sessionId);
-      return index >= 0 ? index : 2_147_483_647;
-    }
-    if (input.tabState === 'closed') {
-      const index = closedSessionIds.indexOf(sessionId);
-      return index >= 0 ? index : 0;
-    }
+    if (input.tabState === 'open') return tabPositions.get(sessionId) ?? 2_147_483_647;
+    // Missing closed tabs must sort before the first closed tab, matching SQL's 0-based sentinel
+    // that is smaller than Postgres' 1-based array_position values.
+    if (input.tabState === 'closed') return closedPositions.get(sessionId) ?? -1;
     return 0;
   };
   const tabOrderVersion =
@@ -1290,6 +1691,44 @@ async function manifestChatPage(
     });
   }
 
+  // A partially backfilled workspace keeps its pre-manifest chats, which exist only in the legacy
+  // rows, in the same page order as its manifest chats. Membership still comes from the manifest;
+  // the legacy row of a manifest chat only supplies metadata Session Sync has not adopted yet.
+  const legacyExtras = await readLegacyWorkspaceChatsOutsideManifestPage(scope, row, {
+    limit: input.limit,
+    cursor: input.cursor,
+    tabState: input.tabState,
+    sessionId: input.sessionId,
+  });
+
+  type PageEntry = {
+    sessionId: string;
+    cloudAgentSessionId: string | null;
+    createdAt: string;
+    isManifest: boolean;
+    legacy?: LegacyChatRow;
+    position: number;
+    createdMs: number;
+  };
+  const entries: PageEntry[] = [
+    ...row.manifest.map(entry => ({
+      sessionId: entry.sessionId,
+      cloudAgentSessionId: entry.cloudAgentSessionId,
+      createdAt: entry.createdAt,
+      isManifest: true,
+      position: positionOf(entry.sessionId),
+      createdMs: Date.parse(entry.createdAt),
+    })),
+    ...legacyExtras.map(chat => ({
+      sessionId: chat.sessionId,
+      cloudAgentSessionId: chat.cloudAgentSessionId,
+      createdAt: chat.createdAt,
+      isManifest: false,
+      legacy: chat,
+      position: positionOf(chat.sessionId),
+      createdMs: Date.parse(chat.createdAt),
+    })),
+  ];
   const cursorTuple: [number, number, string] | null = input.cursor
     ? [
         positionOf(input.cursor.sessionId),
@@ -1297,75 +1736,95 @@ async function manifestChatPage(
         input.cursor.sessionId,
       ]
     : null;
+  const isAfterCursor = (entry: PageEntry): boolean => {
+    if (cursorTuple === null) return true;
+    if (entry.position !== cursorTuple[0]) return entry.position > cursorTuple[0];
+    if (entry.createdMs !== cursorTuple[1]) return entry.createdMs > cursorTuple[1];
+    return compareCodeUnits(entry.sessionId, cursorTuple[2]) > 0;
+  };
   const filtered = entries
     .filter(entry => {
-      const closed = closedSessionIds.includes(entry.sessionId);
+      const closed = closedPositions.has(entry.sessionId);
       if (input.tabState === 'closed' && !closed) return false;
       if (input.tabState === 'open' && closed) return false;
       if (input.sessionId !== undefined && entry.sessionId !== input.sessionId) return false;
-      if (cursorTuple !== null) {
-        const tuple: [number, number, string] = [
-          positionOf(entry.sessionId),
-          Date.parse(entry.createdAt),
-          entry.sessionId,
-        ];
-        const comparison =
-          tuple[0] !== cursorTuple[0]
-            ? tuple[0] - cursorTuple[0]
-            : tuple[1] !== cursorTuple[1]
-              ? tuple[1] - cursorTuple[1]
-              : tuple[2] < cursorTuple[2]
-                ? -1
-                : tuple[2] > cursorTuple[2]
-                  ? 1
-                  : 0;
-        if (comparison <= 0) return false;
-      }
-      return true;
+      return isAfterCursor(entry);
     })
     .sort(
       (left, right) =>
-        positionOf(left.sessionId) - positionOf(right.sessionId) ||
-        Date.parse(left.createdAt) - Date.parse(right.createdAt) ||
-        left.sessionId.localeCompare(right.sessionId)
+        left.position - right.position ||
+        left.createdMs - right.createdMs ||
+        compareCodeUnits(left.sessionId, right.sessionId)
     );
 
   const hasMore = filtered.length > input.limit;
   const page = hasMore ? filtered.slice(0, input.limit) : filtered;
-
-  const read = await getHostedSessionSummaries(
-    scope,
-    page.map(entry => entry.sessionId)
-  );
+  const pageManifestSessionIds = page.flatMap(entry => (entry.isManifest ? [entry.sessionId] : []));
+  const includedSessionId = input.includeSessionId;
+  const includedManifestEntry =
+    includedSessionId === undefined
+      ? undefined
+      : row.manifest.find(entry => entry.sessionId === includedSessionId);
+  const summarySessionIds = [
+    ...new Set([
+      ...page.map(entry => entry.sessionId),
+      ...(includedSessionId !== undefined && isSessionSyncSessionID(includedSessionId)
+        ? [includedSessionId]
+        : []),
+    ]),
+  ];
+  const legacyManifestSessionIds = [
+    ...new Set([
+      ...pageManifestSessionIds,
+      ...(includedSessionId === undefined ? [] : [includedSessionId]),
+    ]),
+  ];
+  const [read, pageLegacyByWorktree] = await Promise.all([
+    getHostedSessionSummaries(scope, summarySessionIds),
+    readLegacyWorkspaceChatsBySessionIds(scope, [row.worktreeId], legacyManifestSessionIds),
+  ]);
   if (!read.ok) logHostedSummaryFallback('worktree_details', scope);
   const summaries = new Map(read.ok ? read.value.map(summary => [summary.sessionID, summary]) : []);
-  const runs = await readLatestSessionRuns(
-    scopeDb(),
-    page.flatMap(entry => (entry.cloudAgentSessionId === null ? [] : [entry.cloudAgentSessionId]))
+  const legacyById = new Map(
+    (pageLegacyByWorktree.get(row.worktreeId) ?? []).map(chat => [chat.sessionId, chat] as const)
   );
+  const includedLegacy =
+    includedSessionId === undefined || includedManifestEntry !== undefined
+      ? undefined
+      : legacyById.get(includedSessionId);
   const chats = page.flatMap(entry => {
     const summary = summaries.get(entry.sessionId);
-    const run =
-      entry.cloudAgentSessionId === null ? undefined : runs.get(entry.cloudAgentSessionId);
-    if (manifestIds.has(entry.sessionId)) {
-      return [manifestEntryChat(entry, summary, legacyById.get(entry.sessionId), run)];
+    if (entry.isManifest) {
+      return [
+        manifestEntryChat(
+          {
+            sessionId: entry.sessionId,
+            cloudAgentSessionId: entry.cloudAgentSessionId,
+            createdAt: entry.createdAt,
+          },
+          summary,
+          legacyById.get(entry.sessionId),
+          undefined
+        ),
+      ];
     }
-    const legacy = legacyById.get(entry.sessionId);
-    return legacy === undefined ? [] : [legacyEntryChat(legacy, summary, run)];
+    const legacy = entry.legacy;
+    return legacy === undefined ? [] : [legacyEntryChat(legacy, summary, undefined)];
   });
 
+  const wireTabChat = (chat: ManifestChat) => {
+    const tabIndex = tabPositions.get(chat.sessionId);
+    const closedIndex = closedPositions.get(chat.sessionId);
+    return {
+      ...toManifestWireChat(chat),
+      tabClosed: closedIndex !== undefined,
+      tabPosition: tabIndex ?? null,
+      closedPosition: closedIndex ?? null,
+    };
+  };
   const last = page.at(-1);
-  return {
-    chats: chats.map(chat => {
-      const tabIndex = tabOrder.indexOf(chat.sessionId);
-      const closedIndex = closedSessionIds.indexOf(chat.sessionId);
-      return {
-        ...toManifestWireChat(chat),
-        tabClosed: closedIndex >= 0,
-        tabPosition: tabIndex >= 0 ? tabIndex : null,
-        closedPosition: closedIndex >= 0 ? closedIndex : null,
-      };
-    }),
+  const result: WorkspaceChatPage = {
+    chats: chats.map(wireTabChat),
     nextCursor:
       hasMore && last !== undefined
         ? {
@@ -1375,4 +1834,22 @@ async function manifestChatPage(
           }
         : null,
   };
+  if (includedSessionId === undefined) return result;
+  let included: ManifestChat | undefined;
+  if (includedManifestEntry !== undefined) {
+    included = manifestEntryChat(
+      {
+        sessionId: includedManifestEntry.sessionId,
+        cloudAgentSessionId: includedManifestEntry.cloudAgentSessionId,
+        createdAt: includedManifestEntry.createdAt,
+      },
+      summaries.get(includedManifestEntry.sessionId),
+      legacyById.get(includedManifestEntry.sessionId),
+      undefined
+    );
+  } else if (includedLegacy !== undefined) {
+    included = legacyEntryChat(includedLegacy, summaries.get(includedLegacy.sessionId), undefined);
+  }
+  result.includedChat = included === undefined ? null : wireTabChat(included);
+  return result;
 }

@@ -79,8 +79,12 @@ describe('fetchGeneration', () => {
     );
 
     const retryResponse = mockFetchWithBackoff.mock.calls[0]?.[2]?.retryResponse;
-    expect(retryResponse?.(new Response(null, { status: 404 }))).toBe(true);
-    expect(retryResponse?.(new Response(null, { status: 200 }))).toBe(false);
+    for (const status of [404, 408, 429, 500, 502, 503]) {
+      expect(retryResponse?.(new Response(null, { status }))).toBe(true);
+    }
+    for (const status of [200, 400, 401, 403, 405, 422]) {
+      expect(retryResponse?.(new Response(null, { status }))).toBe(false);
+    }
   });
 
   it('encodes the message id in the query string', async () => {

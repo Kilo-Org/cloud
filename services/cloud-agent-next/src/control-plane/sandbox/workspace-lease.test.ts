@@ -5,6 +5,7 @@ import { initialAllocationState, type AllocationState } from './allocation.js';
 import {
   createWorkspaceLeaseState,
   recheckWorkspaceLease,
+  workspaceComputeAdmission,
   workspaceReconnectAdmission,
   workspaceTick,
   type WorkspaceAdmissionResult,
@@ -12,7 +13,11 @@ import {
 import { finishWrapperHello } from './wrapper-frames.js';
 import { applyAllocationEvent } from './allocation-events.js';
 import { armSandboxAlarm } from './sandbox-alarm.js';
-import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
+import {
+  COMPUTE_ADMISSION_TIMEOUT_MS,
+  CONTROL_PLANE_TIMERS,
+} from '../../shared/control-plane-timers.js';
+import type { admitWorkspaceCompute } from '../../v1/admission.js';
 
 const workspaceSpec = vi.hoisted(() => ({ current: null as unknown }));
 
@@ -65,15 +70,16 @@ function facts(overrides: Partial<Facts> = {}): Facts {
 }
 
 describe('workspace lease billing admission', () => {
-  function leaseState() {
-    const entries = new Map<string, unknown>();
+  const ADMISSION_KEY = 'workspace_billing_admission';
+
+  function leaseState(entries = new Map<string, unknown>(), admit = vi.fn()) {
     const kv = {
       get: <T>(key: string) => entries.get(key) as T | undefined,
       put: (key: string, value: unknown) => {
         entries.set(key, value);
       },
     } as unknown as DurableObjectStorage['kv'];
-    return createWorkspaceLeaseState(kv, vi.fn());
+    return createWorkspaceLeaseState(kv, admit);
   }
 
   it('records admission per allocation and requires a new record for a new allocation', () => {
@@ -104,6 +110,169 @@ describe('workspace lease billing admission', () => {
       allocationId: 'alloc-2',
       billingGeneration: 'generation-2',
     });
+  });
+
+  it.each(['charged', 'exempt', 'shadow'] as const)(
+    'accepts a persisted admission with %s policy',
+    policy => {
+      const entries = new Map<string, unknown>([
+        [
+          ADMISSION_KEY,
+          {
+            allocationId: 'alloc-1',
+            admitted: true,
+            policy,
+            billingGeneration: 'generation-1',
+          },
+        ],
+      ]);
+      expect(leaseState(entries).readBillingAdmission('alloc-1')).toEqual({
+        allocationId: 'alloc-1',
+        admitted: true,
+        policy,
+        billingGeneration: 'generation-1',
+      });
+    }
+  );
+
+  it('accepts a persisted admission with the optional policy omitted', () => {
+    const entries = new Map<string, unknown>([
+      [
+        ADMISSION_KEY,
+        { allocationId: 'alloc-1', admitted: true, billingGeneration: 'generation-1' },
+      ],
+    ]);
+    expect(leaseState(entries).readBillingAdmission('alloc-1')).toEqual({
+      allocationId: 'alloc-1',
+      admitted: true,
+      billingGeneration: 'generation-1',
+    });
+  });
+
+  it.each([null, '', 'unknown', 42])(
+    'ignores a persisted admission with malformed policy %j',
+    policy => {
+      const entries = new Map<string, unknown>([
+        [
+          ADMISSION_KEY,
+          {
+            allocationId: 'alloc-1',
+            admitted: true,
+            policy,
+            billingGeneration: 'generation-1',
+          },
+        ],
+      ]);
+      expect(leaseState(entries).readBillingAdmission('alloc-1')).toBeUndefined();
+    }
+  );
+
+  it('ignores a persisted admission with an empty allocationId even when queried with an empty id', () => {
+    const entries = new Map<string, unknown>([
+      [ADMISSION_KEY, { allocationId: '', admitted: true, billingGeneration: 'generation-1' }],
+    ]);
+    const lease = leaseState(entries);
+    expect(lease.readBillingAdmission('')).toBeUndefined();
+    expect(lease.readBillingAdmission('alloc-1')).toBeUndefined();
+  });
+
+  it.each([
+    ['missing', { admitted: true, billingGeneration: 'generation-1' }],
+    ['null', { allocationId: null, admitted: true, billingGeneration: 'generation-1' }],
+    ['non-string', { allocationId: 42, admitted: true, billingGeneration: 'generation-1' }],
+  ])('ignores a persisted admission with a %s allocationId', (_case, record) => {
+    const entries = new Map<string, unknown>([[ADMISSION_KEY, record]]);
+    expect(leaseState(entries).readBillingAdmission('alloc-1')).toBeUndefined();
+  });
+
+  it('ignores a persisted admission with unexpected extra fields', () => {
+    const entries = new Map<string, unknown>([
+      [
+        ADMISSION_KEY,
+        {
+          allocationId: 'alloc-1',
+          admitted: true,
+          policy: 'charged',
+          billingGeneration: 'generation-1',
+          unexpected: 'value',
+        },
+      ],
+    ]);
+    expect(leaseState(entries).readBillingAdmission('alloc-1')).toBeUndefined();
+  });
+
+  it.each([
+    ['admitted false', { allocationId: 'alloc-1', admitted: false, billingGeneration: 'gen-1' }],
+    [
+      'admitted non-boolean',
+      { allocationId: 'alloc-1', admitted: 'true', billingGeneration: 'gen-1' },
+    ],
+    ['admitted missing', { allocationId: 'alloc-1', billingGeneration: 'gen-1' }],
+    ['empty billingGeneration', { allocationId: 'alloc-1', admitted: true, billingGeneration: '' }],
+    ['missing billingGeneration', { allocationId: 'alloc-1', admitted: true }],
+    [
+      'non-string billingGeneration',
+      { allocationId: 'alloc-1', admitted: true, billingGeneration: 1 },
+    ],
+    ['missing allocationId', { admitted: true, billingGeneration: 'gen-1' }],
+  ])('ignores a persisted admission with %s', (_case, record) => {
+    const entries = new Map<string, unknown>([[ADMISSION_KEY, record]]);
+    expect(leaseState(entries).readBillingAdmission('alloc-1')).toBeUndefined();
+  });
+
+  it.each([[null], [undefined], ['record'], [42], [[]]])(
+    'ignores a non-object persisted admission %j',
+    record => {
+      const entries = new Map<string, unknown>([[ADMISSION_KEY, record]]);
+      expect(leaseState(entries).readBillingAdmission('alloc-1')).toBeUndefined();
+    }
+  );
+
+  it('forces fresh compute admission when the persisted record is malformed', async () => {
+    workspaceSpec.current = {
+      contract: 'sandbox_v1',
+      desiredState: 'ready',
+      workspaceId: 'ws-1',
+      spec: {
+        owner: { userId: 'user-1', orgId: null },
+        providerBinding: { kind: 'cloudflare-containers' },
+        allocation: 'cloudflare-containers-standard-3',
+      },
+    };
+    const entries = new Map<string, unknown>([
+      [
+        ADMISSION_KEY,
+        {
+          allocationId: 'alloc-1',
+          admitted: true,
+          policy: 'not-a-policy',
+          billingGeneration: 'generation-1',
+          unexpected: 'value',
+        },
+      ],
+    ]);
+    const admit = vi.fn(async (_input: Parameters<typeof admitWorkspaceCompute>[0]) => ({
+      ok: true as const,
+    }));
+    const lease = leaseState(entries, admit);
+    const getBillingProjection = vi.fn(async () => ({
+      sandboxClassName: 'SandboxContainersStandard3' as const,
+      blocked: false,
+      admittedGeneration: 'generation-1',
+    }));
+    const owners = {
+      lease,
+      allocation: { read: vi.fn(async () => ({ ...connected })) },
+      provider: { adapter: () => ({ getBillingProjection }) },
+    };
+    const platform = { sandboxId: 'sbx-test', env: () => ({}) };
+
+    await expect(
+      workspaceComputeAdmission(platform as never, {} as never, owners as never, 'alloc-1')
+    ).resolves.toEqual({ ok: true });
+    expect(admit).toHaveBeenCalledTimes(1);
+    expect(admit.mock.calls[0]?.[0]).not.toHaveProperty('recordedAdmission');
+    expect(getBillingProjection).not.toHaveBeenCalled();
   });
 });
 
@@ -242,6 +411,7 @@ describe('workspace lease stops', () => {
       initialLease?: { allocationId: string; expiresAt?: number; retryUntil?: number };
       stopInFlight?: boolean;
       ensureLeaseAtLeast?: ReturnType<typeof vi.fn>;
+      getBillingProjection?: ReturnType<typeof vi.fn>;
     } = {}
   ) {
     workspaceSpec.current = {
@@ -296,15 +466,20 @@ describe('workspace lease stops', () => {
     });
     const reschedule = vi.fn(async () => {});
     const enqueue = vi.fn(async (task: () => Promise<unknown> | unknown) => await task());
-    const adapter =
-      options.ensureLeaseAtLeast === undefined
+    const adapter = {
+      ...(options.ensureLeaseAtLeast === undefined
         ? {}
-        : { ensureLeaseAtLeast: options.ensureLeaseAtLeast };
+        : { ensureLeaseAtLeast: options.ensureLeaseAtLeast }),
+      ...(options.getBillingProjection === undefined
+        ? {}
+        : { getBillingProjection: options.getBillingProjection }),
+    };
     const owners = {
       lease,
       stop,
       allocation: { read: vi.fn(async () => options.state ?? disconnected) },
       provider: { adapter: () => adapter, leaseMs: () => 60_000 },
+      processes: { settleProcesses: vi.fn() },
     };
     const platform = {
       sandboxId: 'sbx-test',
@@ -375,6 +550,61 @@ describe('workspace lease stops', () => {
     expect(ensureLeaseAtLeast).not.toHaveBeenCalled();
     expect(h.setLease).not.toHaveBeenCalled();
     expect(h.lease.nextCheckAt()).toBeGreaterThan(Date.now());
+  });
+
+  it('records a retry window without renewing when the admission allocation read stalls', async () => {
+    let resolveAllocation!: (state: AllocationState) => void;
+    const stalled = new Promise<AllocationState>(resolve => {
+      resolveAllocation = resolve;
+    });
+    const ensureLeaseAtLeast = vi.fn(async () => {});
+    const getBillingProjection = vi.fn(async () => ({
+      sandboxClassName: 'SandboxContainersStandard3' as const,
+      blocked: false,
+      admittedGeneration: 'generation-1',
+    }));
+    const h = deniedHarness({
+      state: connected,
+      admission: { ok: true, freshAdmission: { policy: 'charged', admitted: true } },
+      ensureLeaseAtLeast,
+      getBillingProjection,
+    });
+    h.owners.allocation.read.mockImplementationOnce(() => stalled).mockResolvedValue(connected);
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(AT);
+      const check = recheckWorkspaceLease(
+        h.platform as never,
+        {} as never,
+        h.owners as never,
+        connected,
+        true
+      );
+      let settled = false;
+      void check.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        }
+      );
+
+      await vi.advanceTimersByTimeAsync(COMPUTE_ADMISSION_TIMEOUT_MS);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toBe(true);
+      await expect(check).resolves.toBeUndefined();
+      expect(ensureLeaseAtLeast).not.toHaveBeenCalled();
+      expect(h.setLease).not.toHaveBeenCalled();
+      expect(h.lease.read('alloc-1')?.retryUntil).toBe(AT + 20_000);
+      expect(h.lease.readBillingAdmission('alloc-1')).toBeUndefined();
+
+      resolveAllocation(connected);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.lease.readBillingAdmission('alloc-1')).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('records a retry window for a retryable admission failure while disconnected', async () => {
@@ -503,9 +733,15 @@ describe('workspace lease stops', () => {
   describe('finishWrapperHello reconnect admission', () => {
     function reconnectHarness(
       admission: WorkspaceAdmissionResult,
-      options: { deadlineAt?: number } = {}
+      options: { deadlineAt?: number; getBillingProjection?: ReturnType<typeof vi.fn> } = {}
     ) {
-      const h = deniedHarness({ admission, state: disconnected });
+      const h = deniedHarness({
+        admission,
+        state: disconnected,
+        ...(options.getBillingProjection === undefined
+          ? {}
+          : { getBillingProjection: options.getBillingProjection }),
+      });
       const provider = h.owners.provider.adapter();
       const ws = { readyState: WebSocket.OPEN, close: vi.fn(), send: vi.fn() };
       const attachment = {
@@ -635,6 +871,60 @@ describe('workspace lease stops', () => {
       }
     });
 
+    it('does not bind when the admission allocation read stalls past its bound', async () => {
+      let resolveAllocation!: (state: AllocationState) => void;
+      const stalled = new Promise<AllocationState>(resolve => {
+        resolveAllocation = resolve;
+      });
+      const getBillingProjection = vi.fn(async () => ({
+        sandboxClassName: 'SandboxContainersStandard3' as const,
+        blocked: false,
+        admittedGeneration: 'generation-1',
+      }));
+      const t = reconnectHarness(
+        { ok: true, freshAdmission: { policy: 'charged', admitted: true } },
+        { getBillingProjection }
+      );
+      t.owners.allocation.read
+        .mockResolvedValueOnce(disconnected)
+        .mockImplementationOnce(() => stalled);
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(AT);
+        let settled = false;
+        const hello = finishWrapperHello(
+          t.platform as never,
+          {} as never,
+          {} as never,
+          t.owners as never,
+          t.ws as never,
+          t.helloAdmission as never,
+          { kind: 'bind' }
+        ).then(() => {
+          settled = true;
+        });
+
+        await vi.advanceTimersByTimeAsync(COMPUTE_ADMISSION_TIMEOUT_MS);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(settled).toBe(true);
+        await hello;
+        expect(t.ws.close).toHaveBeenCalledWith(
+          1013,
+          'Workspace compute admission is temporarily unavailable'
+        );
+        expect(t.wrapper.bind).not.toHaveBeenCalled();
+        expect(t.h.setLease).not.toHaveBeenCalled();
+        expect(t.owners.lease.readBillingAdmission('alloc-1')).toBeUndefined();
+
+        resolveAllocation(disconnected);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(t.wrapper.bind).not.toHaveBeenCalled();
+        expect(t.owners.lease.readBillingAdmission('alloc-1')).toBeUndefined();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('rejects a hello whose allocation changes during reconnect admission', async () => {
       const t = reconnectHarness({ ok: true });
       t.owners.allocation.read
@@ -741,7 +1031,10 @@ describe('workspace lease stops', () => {
         credentials: { nextRenewalAt: () => null, readyRetryAt: () => null },
         artifacts: { earliestOrphanAt: () => null },
         workspaceScm: { renewalAt: () => null },
-        processes: { nextWorkspaceProcessSignalAt: () => null },
+        processes: {
+          nextWorkspaceProcessSignalAt: () => null,
+          settleProcesses: vi.fn(),
+        },
         routes: { context: () => ({}) },
       };
       const platform = {

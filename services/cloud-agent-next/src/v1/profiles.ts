@@ -1,3 +1,4 @@
+import { PROFILE_NAME_TAKEN_MESSAGE } from '@kilocode/app-shared/agent-profile';
 import { getPgDb } from '../db/pg.js';
 import {
   createProfileWithContent,
@@ -9,11 +10,10 @@ import {
   type ProfileOwner,
 } from '@kilocode/cloud-agent-profile';
 import { environmentActorAccess } from '../environment-build/access.js';
-import { requestContext } from '../request-context.js';
 import type { Env } from '../types.js';
 import type { V1Auth } from './auth.js';
 import {
-  agentPublicKeyForWrite,
+  agentSecretEncryptionForWrite,
   isTrpcNotFound,
   isUuid,
   mapConfigServiceFailure,
@@ -29,7 +29,7 @@ import {
   updateProfileBodySchema,
 } from './config-schemas.js';
 import { conflict, forbidden, invalid, notFound, parseBody, readJsonBody } from './errors.js';
-import { json, requireAuth, type V1Handler } from './http.js';
+import { json, type V1Handler } from './http.js';
 
 /** A profile create may carry up to 50 variables and 20 commands in one transaction. */
 export const PROFILE_BODY_BYTES = 1_024 * 1_024;
@@ -75,6 +75,15 @@ function isNotFound(error: unknown): boolean {
   return isTrpcNotFound(error);
 }
 
+/** The shared profile service reports an owner profile cap refusal as PRECONDITION_FAILED. */
+function isPreconditionFailed(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    error.name === 'TRPCError' &&
+    (error as { code?: unknown }).code === 'PRECONDITION_FAILED'
+  );
+}
+
 /** `getProfile` checks ownership and reports another owner's profile as missing. */
 function mapProfileReadFailure(error: unknown): never {
   if (isTrpcNotFound(error)) throw notFound('No such profile');
@@ -100,16 +109,14 @@ function sqlState(error: unknown): string | null {
 }
 
 export const profileHandlers = {
-  'GET /v1/profiles': async c => {
-    const auth = requireAuth(c);
+  'GET /v1/profiles': async (c, auth) => {
     const items = await listProfiles(getPgDb(c.env), profileOwner(auth)).catch(
       mapConfigServiceFailure
     );
     return json(profileListResponseSchema.parse({ items }));
   },
 
-  'POST /v1/profiles': async c => {
-    const auth = requireAuth(c);
+  'POST /v1/profiles': async (c, auth) => {
     const body = parseBody(
       createProfileBodySchema,
       await readJsonBody(c.req.raw, PROFILE_BODY_BYTES)
@@ -162,25 +169,43 @@ export const profileHandlers = {
           return json(createdBody, 201, { location: `/v1/profiles/${claim.resourceId}` });
         }
       }
-      const publicKey = await agentPublicKeyForWrite(
+      const encryption = await agentSecretEncryptionForWrite(
         c.env,
-        requestContext(c),
         (body.vars ?? []).some(
           variable => variable.isSecret || variable.networkSecret !== undefined
         )
       );
-      const created = await createProfileWithContent(
+      const settled = await createProfileWithContent(
         database,
-        publicKey,
+        encryption,
         owner,
         auth.principal.userId,
         { ...body, id: claim.resourceId }
-      ).catch(error => {
-        if (uniqueViolation(error)) {
-          throw conflict('profile_exists', 'A profile with this name already exists');
+      ).then(
+        created => ({ kind: 'created' as const, created }),
+        async (error: unknown) => {
+          const duplicate = uniqueViolation(error);
+          if (!duplicate && !isPreconditionFailed(error)) mapConfigServiceFailure(error);
+          // The original attempt may have committed the claimed profile after this takeover's
+          // pre-insert check, filling the owner's last profile slot.
+          const exists = await profileExistsForOwner(database, claim.resourceId, owner);
+          if (!exists) {
+            if (duplicate) {
+              throw conflict('profile_exists', PROFILE_NAME_TAKEN_MESSAGE);
+            }
+            mapConfigServiceFailure(error);
+          }
+          return { kind: 'recovered' as const };
         }
-        mapConfigServiceFailure(error);
-      });
+      );
+      if (settled.kind === 'recovered') {
+        const createdBody = { id: claim.resourceId };
+        await claim.complete({ status: 201, body: createdBody, resourceId: claim.resourceId });
+        return json(createdBody, 201, {
+          location: `/v1/profiles/${claim.resourceId}`,
+        });
+      }
+      const created = settled.created;
       await claim.complete({ status: 201, body: created, resourceId: created.id });
       return json(createProfileResponseSchema.parse(created), 201, {
         location: `/v1/profiles/${created.id}`,
@@ -191,8 +216,7 @@ export const profileHandlers = {
     }
   },
 
-  'GET /v1/profiles/:id': async c => {
-    const auth = requireAuth(c);
+  'GET /v1/profiles/:id': async (c, auth) => {
     const id = c.req.param('id') ?? '';
     if (!isUuid(id)) throw notFound('No such profile');
     const owner = profileOwner(auth);
@@ -224,8 +248,7 @@ export const profileHandlers = {
     return json(profileResponseSchema.parse(profile));
   },
 
-  'PATCH /v1/profiles/:id': async c => {
-    const auth = requireAuth(c);
+  'PATCH /v1/profiles/:id': async (c, auth) => {
     const id = c.req.param('id') ?? '';
     const body = parseBody(
       updateProfileBodySchema,
@@ -240,7 +263,7 @@ export const profileHandlers = {
       description: body.description,
     }).catch(error => {
       if (uniqueViolation(error)) {
-        throw conflict('profile_exists', 'A profile with this name already exists');
+        throw conflict('profile_exists', PROFILE_NAME_TAKEN_MESSAGE);
       }
       if (isNotFound(error)) throw notFound('No such profile');
       mapConfigServiceFailure(error);
@@ -248,8 +271,7 @@ export const profileHandlers = {
     return json(successResponseSchema.parse({ success: true }));
   },
 
-  'DELETE /v1/profiles/:id': async c => {
-    const auth = requireAuth(c);
+  'DELETE /v1/profiles/:id': async (c, auth) => {
     const id = c.req.param('id') ?? '';
     const owner = await requireProfileAccess(c.env, auth, id, 'manage');
     await deleteProfile(getPgDb(c.env), id, owner).catch(error => {

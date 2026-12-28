@@ -431,26 +431,33 @@ async function runLocal(parsed: ParsedArgs): Promise<void> {
 
 type DeployedProfileEnv = ReturnType<typeof bootstrapDeployedProfile>;
 
+type HttpProfile = 'local-http' | 'deployed';
+
 /**
- * `E2E_PROFILE=local-http`: the local Worker and its public tunnels, driven with the
- * deployed-style auth composition (a real personal token plus backend stream
- * tickets) and the HTTP-only capability set. There is no Docker fallback, so it
- * dispatches only from `SHARED_SCENARIOS`.
+ * Shared driver for the HTTP-only profiles (`local-http` and `deployed`). Both
+ * use the deployed-style auth composition (a real personal token plus backend
+ * stream tickets) and dispatch only from `SHARED_SCENARIOS`; they differ only
+ * in their scenario-lookup error copy and scenario environment factory.
  */
-async function runLocalHttp(parsed: ParsedArgs): Promise<void> {
+async function runHttpProfile(parsed: ParsedArgs, profile: HttpProfile): Promise<void> {
   const { lifecycle, conversation, verbose, timeoutMs, allocation } = parsed;
   const definition = SHARED_SCENARIOS[lifecycle];
   if (!definition) {
-    console.error(
-      `${lifecycle} is not a shared scenario; the local-http profile supports: ` +
-        Object.keys(SHARED_SCENARIOS).join(', ')
-    );
+    if (profile === 'local-http') {
+      console.error(
+        `${lifecycle} is not a shared scenario; the local-http profile supports: ` +
+          Object.keys(SHARED_SCENARIOS).join(', ')
+      );
+    } else {
+      console.error(`Unknown lifecycle: ${lifecycle}`);
+      printUsage();
+    }
     process.exit(2);
   }
   const api = requireScenarioApi(definition, parsed.api);
   if (parsed.api === 'legacy' && definition.defaultApi !== 'legacy') {
     console.error(
-      'The local-http profile supports the unified API only; rerun without --api=legacy. ' +
+      `The ${profile} profile supports the unified API only; rerun without --api=legacy. ` +
         '(Scenarios that pin the legacy prepare flow select it themselves.)'
     );
     process.exit(2);
@@ -470,21 +477,41 @@ async function runLocalHttp(parsed: ParsedArgs): Promise<void> {
   };
   await config.getBearerToken();
 
+  const shareSurface = {
+    surfaceUrl: config.workerUrl,
+    getBearerToken: config.getBearerToken,
+    internalApiSecret: config.internalApiSecret,
+    ...(allocation === undefined ? {} : { expectedAllocation: allocation }),
+  };
+  const env =
+    profile === 'local-http'
+      ? createLocalHttpScenarioEnvironment({
+          ...shareSurface,
+          credentialContainmentEnabled: credentialContainmentEnabled(
+            loadDevVars(SERVICE_PACKAGE_DIR)
+          ),
+        })
+      : createDeployedScenarioEnvironment(shareSurface);
+
   const result = await runSharedScenario(definition, {
     config,
     conversation,
     api,
-    env: createLocalHttpScenarioEnvironment({
-      surfaceUrl: config.workerUrl,
-      getBearerToken: config.getBearerToken,
-      internalApiSecret: config.internalApiSecret,
-      credentialContainmentEnabled: credentialContainmentEnabled(loadDevVars(SERVICE_PACKAGE_DIR)),
-      ...(allocation === undefined ? {} : { expectedAllocation: allocation }),
-    }),
+    env,
     ...timeoutRequestArgs(definition, timeoutMs),
   });
   printResult(result, { verbose });
   process.exit(exitCodeFor(result));
+}
+
+/**
+ * `E2E_PROFILE=local-http`: the local Worker and its public tunnels, driven with the
+ * deployed-style auth composition (a real personal token plus backend stream
+ * tickets) and the HTTP-only capability set. There is no Docker fallback, so it
+ * dispatches only from `SHARED_SCENARIOS`.
+ */
+async function runLocalHttp(parsed: ParsedArgs): Promise<void> {
+  await runHttpProfile(parsed, 'local-http');
 }
 
 /**
@@ -526,50 +553,7 @@ export function buildDeployedConfig(
  * the live backend. It dispatches only from `SHARED_SCENARIOS`.
  */
 async function runDeployed(parsed: ParsedArgs): Promise<void> {
-  const { lifecycle, conversation, verbose, timeoutMs, allocation } = parsed;
-  const definition = SHARED_SCENARIOS[lifecycle];
-  if (!definition) {
-    console.error(`Unknown lifecycle: ${lifecycle}`);
-    printUsage();
-    process.exit(2);
-  }
-  const api = requireScenarioApi(definition, parsed.api);
-  if (parsed.api === 'legacy' && definition.defaultApi !== 'legacy') {
-    console.error(
-      'The deployed profile supports the unified API only; rerun without --api=legacy. ' +
-        '(Scenarios that pin the legacy prepare flow select it themselves.)'
-    );
-    process.exit(2);
-  }
-  const apiError = explicitAllocationApiError({ allocation, api });
-  if (apiError) {
-    console.error(apiError);
-    process.exit(2);
-  }
-
-  const config = {
-    ...buildDeployedConfig(bootstrapDeployedProfile(), {
-      gitUrl: process.env.E2E_GIT_URL,
-      model: process.env.E2E_MODEL,
-    }),
-    ...(allocation === undefined ? {} : { sandboxAllocation: allocation }),
-  };
-  await config.getBearerToken();
-
-  const result = await runSharedScenario(definition, {
-    config,
-    conversation,
-    api,
-    env: createDeployedScenarioEnvironment({
-      surfaceUrl: config.workerUrl,
-      getBearerToken: config.getBearerToken,
-      internalApiSecret: config.internalApiSecret,
-      ...(allocation === undefined ? {} : { expectedAllocation: allocation }),
-    }),
-    ...timeoutRequestArgs(definition, timeoutMs),
-  });
-  printResult(result, { verbose });
-  process.exit(exitCodeFor(result));
+  await runHttpProfile(parsed, 'deployed');
 }
 
 async function main(): Promise<void> {

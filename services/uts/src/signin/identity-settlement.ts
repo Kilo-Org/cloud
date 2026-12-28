@@ -1,29 +1,31 @@
-import { and, eq, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import {
   accounts,
+  auditEvents,
+  authorityHolds,
   browserSessions,
   emailCodes,
   passkeyCredentials,
+  revocations,
   signInMethods,
   signInPendingSignups,
+  subjectOperations,
 } from '../db/schema';
-import { recordBrowserSignIn } from '../notices/sign-in';
+import { auditInsertRow } from '../audit/write';
+import { browserSignInHistoryCtes, pruneSignIns } from '../notices/sign-in';
 import type { OrgAuthority, SsoAuthority } from '../sso-authority/ports';
-import { proofMatches, ssoAuthorityForDomain } from '../sso-authority/ports';
+import { proofMatches, requiresSsoAuthority, ssoAuthorityForDomain } from '../sso-authority/ports';
 import { mailboxDomain } from '../subjects/credential-authority';
-import {
-  browserSessionAbsoluteInterval,
-  browserSessionIdleInterval,
-  subjectNotRevoked,
-} from '../bff/session-queries';
+import { assertMembershipAuthorityFence } from '../subjects/selected-sso';
+import { replaceIssuerBrowserSession } from '../bff/session-end';
+import { browserSessionAbsoluteInterval, browserSessionIdleInterval } from '../bff/session-queries';
+import type { ReplacedSession } from './session';
 import type { AccountRefusal, SignedIn } from './providers/store';
 import type { AuthMethod, NetworkContext } from './store';
 import { claimAccountDeniedAudit } from './rate-store';
 import { writeSignInAudit, writeSignInNotice } from './store-effects';
-
-const now = sql<string>`now()`;
 
 type Method = typeof signInMethods.$inferInsert;
 type Provider = Method['provider'];
@@ -41,11 +43,16 @@ export type ProviderSessionBinding = {
   sid: string;
 };
 
-type SessionInput = {
+type SessionInput = ReplacedSession & {
   environment: UtsEnvironment;
   network: NetworkContext;
   sessionTokenHash: Uint8Array;
   providerSession?: ProviderSessionBinding;
+  /**
+   * When the user proved who they are, where that was not this sign-in's own request. Without it a
+   * passkey or email method proves it now, and a provider or SSO sign-in proves nothing.
+   */
+  provenAuthTime?: Date;
 };
 type Result = { outcome: 'signed_in'; signedIn: SignedIn } | { outcome: AccountRefusal };
 
@@ -92,7 +99,7 @@ export async function ssoRequiredForDomain(
   sso: SsoAuthority | null,
   email: string | null
 ): Promise<boolean> {
-  return email === null ? false : requiresSso(await liveDomainAuthority(sso, email));
+  return email === null ? false : requiresSsoAuthority(await liveDomainAuthority(sso, email));
 }
 
 async function liveDomainAuthority(sso: SsoAuthority | null, email: string) {
@@ -100,11 +107,6 @@ async function liveDomainAuthority(sso: SsoAuthority | null, email: string) {
   const authority = await ssoAuthorityForDomain(sso, ssoDomain(email));
   if (authority.kind === 'unavailable') throw authorityUnavailable();
   return authority;
-}
-
-function requiresSso(authority: OrgAuthority) {
-  if (authority.kind === 'misconfigured') return true;
-  return authority.kind === 'ok' && authority.enforcement === 'required';
 }
 
 /**
@@ -128,6 +130,31 @@ export type SsoDecision = {
 };
 
 /**
+ * Pure DB-side authority fence derived from a prefetched `SsoDecision`, evaluated inside the
+ * post-lock `openBrowserSession` statement with zero outbound HTTP: refuses retryably if a
+ * prepared hold exists for the subject or if a newer organization authority operation committed
+ * past the prefetched `organizationAuthorityVersion` (e.g. an `optional -> required` SSO flip).
+ */
+export type SignInSsoFence = {
+  orgId?: string;
+  organizationAuthorityVersion?: number;
+};
+
+export function signInSsoFenceOf(sso: SsoDecision): SignInSsoFence {
+  if (
+    !sso.required &&
+    sso.domainAuthority?.kind === 'ok' &&
+    sso.domainAuthority.organizationAuthorityVersion !== undefined
+  ) {
+    return {
+      orgId: sso.domainAuthority.appOrganizationId,
+      organizationAuthorityVersion: sso.domainAuthority.organizationAuthorityVersion,
+    };
+  }
+  return {};
+}
+
+/**
  * The explicit sign-in admission for an imported account, read from Web before the transaction:
  * `member` holds an active membership, `invited` holds a live WorkOS restoration invitation
  * newer than any removal (the session it opens carries `restorationInvite` and no membership),
@@ -135,9 +162,9 @@ export type SsoDecision = {
  * signing in through an identity provider that still accepts them.
  */
 export type MembershipCheck =
-  | { kind: 'member' }
-  | { kind: 'invited' }
-  | { kind: 'denied' }
+  | { kind: 'member'; authorityVersion?: number }
+  | { kind: 'invited'; authorityVersion?: number }
+  | { kind: 'denied'; authorityVersion?: number }
   | { kind: 'unavailable' };
 
 /** The sign-in an SSO gate applies to: the account it would open a session for, however found. */
@@ -153,7 +180,7 @@ export type SignInSubject =
  * transaction: the account and address the organization SSO policy applies to. Null when no
  * account matches, which every caller treats as no policy to apply.
  */
-async function signInAccount(
+export async function signInAccount(
   db: UtsDb,
   subject: SignInSubject
 ): Promise<{ id: string; email: string | null } | null> {
@@ -172,7 +199,7 @@ async function signInAccount(
     case 'email_code':
     case 'email_link': {
       const hash = subject.kind === 'email_code' ? subject.emailHash : subject.linkHash;
-      const [row] = await db
+      const latest = db
         .select({ email: emailCodes.email })
         .from(emailCodes)
         .where(
@@ -185,8 +212,14 @@ async function signInAccount(
           )
         )
         .orderBy(sql`${emailCodes.createdAt} desc`)
-        .limit(1);
-      return row?.email == null ? null : await ofMethod('email', row.email);
+        .limit(1)
+        .as('latest_email_code');
+      const [row] = await db
+        .select({ id: accounts.id, email: accounts.primaryEmail })
+        .from(latest)
+        .innerJoin(m, and(eq(m.provider, 'email'), eq(m.providerSubject, latest.email)))
+        .innerJoin(accounts, eq(accounts.id, m.accountId));
+      return row ?? null;
     }
     case 'passkey': {
       const [row] = await db
@@ -224,7 +257,7 @@ export async function ssoDecisionForAccount(
   return {
     checkedAccountId: account.id,
     checkedDomain: domain,
-    required: requiresSso(domainAuthority),
+    required: requiresSsoAuthority(domainAuthority),
     domainAuthority,
   };
 }
@@ -268,40 +301,54 @@ export async function accountSignInDenied(
   }
 }
 
+export type BrowserSessionOptions = { touchMethodId?: string; ssoFence?: SignInSsoFence };
+
 export async function openBrowserSession(
   tx: UtsDb,
   input: SessionInput,
   accountId: string,
   method: AuthMethod,
-  attributes: Record<string, unknown>
+  attributes: Record<string, unknown>,
+  options: BrowserSessionOptions = {}
 ) {
   const b = browserSessions;
   const { userAgent, clientIp, asn, country, city } = input.network;
   const tokenHash = bytes(input.sessionTokenHash);
-  // Every caller holds `lockAccount`, so this read sees a revocation that committed while the
-  // sign-in waited. Its `revoked_before` is later than this transaction's `now()`, the new
-  // session's `auth_time`, so the session would be born revoked: retry in a fresh transaction.
-  const [unrevoked] = await tx
-    .select({ id: accounts.id })
-    .from(accounts)
-    .where(and(eq(accounts.id, accountId), subjectNotRevoked(tx, accounts.id, now)));
-  if (!unrevoked) throw authorityUnavailable();
   const providerSession = input.providerSession;
-  const { rows } = await tx.execute<{ id: string; auth_time: Date }>(sql`
-    insert into ${b} (${col(b.accountId)}, ${col(b.tokenHash)}, ${col(b.authTime)}, ${col(b.amr)},
-      ${col(b.idleExpiresAt)}, ${col(b.expiresAt)}, ${col(b.userAgent)}, ${col(b.clientIp)},
-      ${col(b.asn)}, ${col(b.country)}, ${col(b.city)}, ${col(b.providerIssuer)},
-      ${col(b.providerClientId)}, ${col(b.providerSid)})
-    values (${accountId}, ${tokenHash}, now(), array[${method}::uts.auth_method],
-      now() + ${browserSessionIdleInterval}, now() + ${browserSessionAbsoluteInterval}, ${userAgent}, ${clientIp}, ${asn}, ${country}, ${city},
-      ${providerSession?.issuer ?? null}, ${providerSession?.clientId ?? null}, ${providerSession?.sid ?? null})
-    returning ${b.id}, ${b.authTime}
-  `);
-  await recordBrowserSignIn(tx, {
-    id: rows[0].id,
+  let provenAuthTime = sql`now()`;
+  if (input.provenAuthTime !== undefined) {
+    provenAuthTime = sql`least(${input.provenAuthTime.toISOString()}::timestamptz, now())`;
+  } else if (method === 'oauth' || method === 'sso') {
+    // The provider can answer from its own old session without asking the user.
+    provenAuthTime = sql`null::timestamptz`;
+  }
+  const auditRow = auditInsertRow(
+    crypto.randomUUID(),
+    {
+      environment: input.environment,
+      type: 'ai.kilo.uts.session.created',
+      classUid: 3002,
+      activityId: 1,
+      outcome: 'success',
+      outcomeDetail: null,
+      accountId,
+      attributes: { method, sessionKind: 'browser', country, asn, ...attributes },
+    },
+    new Date().toISOString()
+  );
+  const touchedMethod =
+    options.touchMethodId === undefined
+      ? sql``
+      : sql`,
+    touched_method AS (
+      update ${signInMethods}
+      set ${col(signInMethods.lastUsedAt)} = now()
+      where ${col(signInMethods.id)} = ${options.touchMethodId}
+        and exists (select 1 from inserted_session)
+      returning 1
+    )`;
+  const history = browserSignInHistoryCtes({
     accountId,
-    tokenHash,
-    deviceKeyHash: null,
     amr: [method],
     userAgent,
     clientIp,
@@ -309,17 +356,66 @@ export async function openBrowserSession(
     country,
     city,
   });
-  await writeSignInAudit(
-    tx,
-    input.environment,
-    'ai.kilo.uts.session.created',
-    3002,
-    1,
-    'success',
-    null,
-    accountId,
-    { method, sessionKind: 'browser', sessionId: rows[0].id, country, asn, ...attributes }
-  );
+  const orgFence =
+    options.ssoFence?.orgId !== undefined &&
+    options.ssoFence.organizationAuthorityVersion !== undefined
+      ? sql`
+        and not exists (
+          select 1 from ${subjectOperations} as so
+          where so.${col(subjectOperations.target)} = ${options.ssoFence.orgId}
+            and so.${col(subjectOperations.sourceVersion)} > ${String(options.ssoFence.organizationAuthorityVersion)}::bigint
+        )`
+      : sql``;
+  // Every caller holds `lockAccount`, so this separate statement takes a fresh READ COMMITTED
+  // snapshot strictly after the lock and sees any revocation, prepared authority hold, or newer
+  // organization authority operation (`optional -> required` SSO flip) that committed while the
+  // sign-in waited — with zero outbound HTTP inside the transaction. If any predicate excludes
+  // the row, every chained CTE writes nothing and the caller retries in a fresh transaction.
+  const { rows } = await tx.execute<{ id: string; auth_time: Date }>(sql`
+    with inserted_session as (
+      insert into ${b} (${col(b.accountId)}, ${col(b.tokenHash)}, ${col(b.authTime)}, ${col(b.amr)},
+        ${col(b.idleExpiresAt)}, ${col(b.expiresAt)}, ${col(b.userAgent)}, ${col(b.clientIp)},
+        ${col(b.asn)}, ${col(b.country)}, ${col(b.city)}, ${col(b.providerIssuer)},
+        ${col(b.providerClientId)}, ${col(b.providerSid)}, ${col(b.provenAuthTime)})
+      select ${accountId}, ${tokenHash}, now(), array[${method}::uts.auth_method],
+        now() + ${browserSessionIdleInterval}, now() + ${browserSessionAbsoluteInterval}, ${userAgent}, ${clientIp}, ${asn}, ${country}, ${city},
+        ${providerSession?.issuer ?? null}, ${providerSession?.clientId ?? null}, ${providerSession?.sid ?? null},
+        ${provenAuthTime}
+      from ${accounts} as a
+      where a.${col(accounts.id)} = ${accountId}
+        and (a.${col(accounts.revokedBefore)} is null or a.${col(accounts.revokedBefore)} < now())
+        and not exists (
+          select 1 from ${revocations} as r
+          where r.${col(revocations.kind)} = 'subject'
+            and r.${col(revocations.subjectId)} = a.${col(accounts.id)}
+            and r.${col(revocations.revokedBefore)} >= now()
+        )
+        and not exists (
+          select 1 from ${authorityHolds} as h
+          where h.${col(authorityHolds.subject)} = a.${col(accounts.id)}
+            and h.${col(authorityHolds.state)} = 'prepared'
+        )${orgFence}
+      returning ${b.id}, ${b.authTime}
+    )${touchedMethod},
+    ${history},
+    inserted_audit AS (
+      INSERT INTO ${auditEvents} (event_id, event_type, account_id, event)
+      SELECT ${auditRow.eventId}, ${auditRow.type}, ${auditRow.accountId},
+        jsonb_set(${auditRow.event}::jsonb, '{data,attributes,sessionId}',
+          to_jsonb(inserted_session.id))
+      FROM inserted_session
+      RETURNING 1
+    )
+    select id, auth_time from inserted_session
+  `);
+  if (rows[0] === undefined) throw authorityUnavailable();
+  await pruneSignIns(tx, accountId);
+  if (input.replacedSessionTokenHash !== undefined) {
+    await replaceIssuerBrowserSession(tx, input.environment, input.replacedSessionTokenHash, {
+      id: rows[0].id,
+      accountId,
+    });
+  }
   return { id: rows[0].id, authTime: new Date(rows[0].auth_time) };
 }
 
@@ -383,39 +479,36 @@ export async function signInWithMethod(
     eq(m.provider, identity.provider),
     eq(m.providerSubject, identity.subject)
   );
-  const [located] = await tx
-    .select({ id: m.id, accountId: m.accountId })
-    .from(m)
-    .where(matchingMethod);
-  if (!located) return { outcome: 'account_missing' };
-  const { accountId } = located;
-  if (expectedAccount !== undefined && accountId !== expectedAccount)
-    return { outcome: 'link_required' };
-  await lockAccount(tx, accountId);
-  // A new session's timestamp cannot make an earlier OAuth recovery proof survive an account reset.
   const recoveryObservedAt = input.recoveryObservedAt;
+  // Locate the method, lock both rows in accounts-then-methods order, and read every field the
+  // settlement needs in one statement. A recovery cutoff is evaluated in the projection so an
+  // earlier OAuth recovery proof surviving an account reset is a link refusal, not a missing
+  // account.
   const [known] = await tx
     .select({
+      id: m.id,
+      accountId: accounts.id,
       status: accounts.status,
       email: accounts.primaryEmail,
       workosConnectionId: m.workosConnectionId,
       verifiedEmail: m.verifiedEmail,
       importedAt: accounts.importedAt,
-    })
-    .from(m)
-    .innerJoin(accounts, eq(accounts.id, m.accountId))
-    .where(
-      and(
-        eq(m.id, located.id),
-        eq(m.accountId, accountId),
-        matchingMethod,
+      recoveryAllowed:
         recoveryObservedAt === undefined
-          ? undefined
-          : or(isNull(accounts.revokedBefore), lt(accounts.revokedBefore, recoveryObservedAt))
-      )
-    );
+          ? sql<boolean>`true`
+          : sql<boolean>`(${accounts.revokedBefore} is null or ${accounts.revokedBefore} < ${recoveryObservedAt}::timestamptz)`,
+      touchLastUsedAt: sql<boolean>`(${m.lastUsedAt} is null or ${m.lastUsedAt} < now() - interval '1 hour')`,
+    })
+    .from(accounts)
+    .innerJoin(m, eq(m.accountId, accounts.id))
+    .where(matchingMethod)
+    .for('no key update');
+  if (!known) return { outcome: 'account_missing' };
+  const { accountId } = known;
+  if (expectedAccount !== undefined && accountId !== expectedAccount)
+    return { outcome: 'link_required' };
   if (
-    !known ||
+    !known.recoveryAllowed ||
     (identity.provider === 'workos' && known.workosConnectionId !== identity.connectionId) ||
     (identity.provider === 'email' && known.verifiedEmail !== identity.subject)
   )
@@ -437,17 +530,19 @@ export async function signInWithMethod(
       return { outcome: 'sso_required' };
     // A WorkOS identity provider keeps accepting a person the organization removed. The live
     // organization list is the authority, read before this transaction: no active membership
-    // means no session, and a list that could not be read is a retry.
+    // means no session, and a list that could not be read is a retry. Fence the prefetched
+    // membership snapshot under the subject lock so a concurrent membership removal or hold
+    // forces a retry instead of opening a session on a stale read.
     if (membership === null || membership.kind === 'unavailable') throw authorityUnavailable();
+    await assertMembershipAuthorityFence(tx, accountId, membership.authorityVersion);
     if (membership.kind === 'denied') {
       await accountSignInDenied(tx, environment, accountId, 'sso_required', attributes);
       return { outcome: 'sso_required' };
     }
   }
-  // The policy decision was read before the lock. The account's mailbox is the gate, so its
-  // current domain proves the decision still applies; a change (or an account the read did not
-  // find) is a retry, never an admission on the stale answer. A WorkOS sign-in checks it too, so a
-  // `required: false` read before a concurrent mailbox move never skips the check below.
+  // The policy decision was read before the lock. Verify the account and domain still match here;
+  // `openBrowserSession` below fences `uts.authority_holds` and any newer organization authority
+  // version (`subject_operations`) purely in SQL on a fresh post-lock snapshot (zero in-tx HTTP).
   if (sso.checkedAccountId !== accountId || ssoDomain(known.email) !== sso.checkedDomain)
     throw authorityUnavailable();
   if (identity.provider === 'workos' && sso.required) {
@@ -468,23 +563,25 @@ export async function signInWithMethod(
     await accountSignInDenied(tx, environment, accountId, 'sso_required', attributes);
     return { outcome: 'sso_required' };
   }
-  await tx
-    .update(m)
-    .set({ lastUsedAt: now })
-    .where(
-      and(
-        eq(m.id, located.id),
-        or(isNull(m.lastUsedAt), lt(m.lastUsedAt, sql`now() - interval '1 hour'`))
-      )
-    );
   const accountCreated = false;
   const methodLinked = false;
-  const session = await openBrowserSession(tx, input, accountId, method, {
-    provider: identity.provider,
-    accountCreated,
-    methodLinked,
-    ...(membership?.kind === 'invited' ? { restorationInvite: true } : {}),
-  });
+  const ssoFence = signInSsoFenceOf(sso);
+  const session = await openBrowserSession(
+    tx,
+    input,
+    accountId,
+    method,
+    {
+      provider: identity.provider,
+      accountCreated,
+      methodLinked,
+      ...(membership?.kind === 'invited' ? { restorationInvite: true } : {}),
+    },
+    {
+      ...(known.touchLastUsedAt ? { touchMethodId: known.id } : {}),
+      ssoFence,
+    }
+  );
 
   return {
     outcome: 'signed_in',

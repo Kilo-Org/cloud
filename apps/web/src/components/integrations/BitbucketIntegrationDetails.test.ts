@@ -11,7 +11,14 @@ import {
   getBitbucketConnectionErrorMessage,
 } from '@/components/integrations/BitbucketIntegrationDetails';
 import { getBitbucketIntegrationControlsDescription } from '@/components/integrations/BitbucketIntegrationControls';
+import {
+  accountQueryRetryDelay,
+  retryTransientAccountQuery,
+} from '@/components/profile/account-query-retry';
 
+const mockGetStatusQueryOptions = jest.fn(
+  (_input: { organizationId: string }, _options?: unknown) => ({})
+);
 const mockUseQuery = jest.fn();
 const mockButtons: Array<{
   children?: React.ReactNode;
@@ -30,7 +37,7 @@ jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     organizations: {
       bitbucket: {
-        getStatus: { queryOptions: () => ({}), queryKey: () => [] },
+        getStatus: { queryOptions: mockGetStatusQueryOptions, queryKey: () => [] },
       },
     },
   }),
@@ -167,11 +174,32 @@ describe('Bitbucket integration UI state', () => {
   describe('status query states', () => {
     beforeEach(() => {
       mockUseQuery.mockReset();
+      mockGetStatusQueryOptions.mockClear();
       mockButtons.length = 0;
     });
 
     const renderDetails = () =>
       renderToStaticMarkup(createElement(BitbucketIntegrationDetails, { organizationId: 'org-1' }));
+
+    it('queries status unbatched with bounded transient retries', () => {
+      mockUseQuery.mockReturnValue({
+        isPending: false,
+        isError: false,
+        data: { integrationId: null, canManage: true },
+        refetch: jest.fn(),
+      });
+
+      renderDetails();
+
+      expect(mockGetStatusQueryOptions).toHaveBeenCalledWith(
+        { organizationId: 'org-1' },
+        {
+          trpc: { context: { skipBatch: true } },
+          retry: retryTransientAccountQuery,
+          retryDelay: accountQueryRetryDelay,
+        }
+      );
+    });
 
     it('renders the loading state while a pending query is not yet fetching', () => {
       mockUseQuery.mockReturnValue({

@@ -1,5 +1,6 @@
 import { AUTO_ROUTERS, type AutoRouter } from '@kilocode/auto-routing-contracts';
 import { createCachedFetch } from '@kilocode/web-shared/lib/cached-fetch';
+import type { SavingsBaselineFailure } from '@/routers/auto-routing-analytics-schemas';
 import {
   getSavingsBaseline,
   SavingsBaselineError,
@@ -10,7 +11,7 @@ import {
  * Why no baseline could be read: `spend` and `coverage` as in `SavingsBaselineError`, and
  * `benchmark` for any other failure, which is the benchmark read.
  */
-export type SavingsBaselineFailure = SavingsBaselineError['code'] | 'benchmark';
+export type { SavingsBaselineFailure };
 
 /** A null router baseline means that router has no baseline, which is not a failure. */
 export type SavingsBaselinesResult =

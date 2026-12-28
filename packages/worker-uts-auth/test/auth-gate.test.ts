@@ -625,6 +625,80 @@ describe('createUtsAuthGate', () => {
     ).toMatchObject({ kind: 'refused', status: 401, reason: 'pat_not_accepted' });
   });
 
+  it('sends a WWW-Authenticate header when a PAT lacks a client address', async () => {
+    const fixture = await createUtsFixture();
+    const token = createPatString();
+    const origin = 'https://cloud-agent.kilosessions.ai';
+    const metadataUrl = `${origin}/.well-known/oauth-protected-resource`;
+    const missingAddresses: Array<string | null | undefined> = [undefined, null, '', '   '];
+
+    for (const configuredOrigin of [origin, null]) {
+      const lookup = vi.fn(async () => ({ status: 'not_found' as const }));
+      const gate = createUtsAuthGate({
+        resourceOriginOf: () => configuredOrigin,
+        routes: { read: { scopes: [READ], tenant: 'personal', allowPat: true } },
+        pat: { lookup },
+        scopeRegistry: fixtureScopeRegistry({
+          [READ]: { allowedClients: [FIXTURE_CLIENT], patEligible: true },
+        }),
+      });
+      const env: UserBearerEnv = { environment: 'development', feed: fixture.feed };
+      const expectedChallenge =
+        configuredOrigin === null
+          ? 'Bearer error="invalid_token"'
+          : `Bearer error="invalid_token", resource_metadata="${metadataUrl}"`;
+
+      for (const clientAddress of missingAddresses) {
+        const result = await gate.decide(
+          { authorization: `Bearer ${token}`, clientAddress },
+          'read',
+          env,
+          () => {}
+        );
+        expect(result).toMatchObject({
+          kind: 'refused',
+          status: 401,
+          code: 'invalid_token',
+          reason: 'pat_client_address_missing',
+        });
+        if (result.kind !== 'refused') throw new Error('expected refusal');
+        expect(result.response.headers.get('www-authenticate')).toBe(expectedChallenge);
+        expect(result.response.headers.get('cache-control')).toBe('no-store');
+        expect(await result.response.json()).toEqual({ error: 'invalid_token' });
+      }
+      expect(lookup).not.toHaveBeenCalled();
+    }
+  });
+
+  it('omits resource_metadata from an insufficient_scope challenge when no origin is configured', async () => {
+    const fixture = await createUtsFixture();
+    const gate = createUtsAuthGate({
+      resourceOriginOf: () => null,
+      routes: { read: { scopes: [READ], tenant: 'personal' } },
+      scopeRegistry: fixtureScopeRegistry({ [READ]: { allowedClients: [FIXTURE_CLIENT] } }),
+    });
+    const env: UserBearerEnv = { environment: 'development', feed: fixture.feed };
+    const token = await fixture.mint({
+      aud: AUDIENCE,
+      scope: READ,
+      sub: 'user-1',
+      client_id: 'kilo-mobile',
+    });
+    const result = await gate.decide({ authorization: `Bearer ${token}` }, 'read', env, () => {});
+    expect(result).toMatchObject({
+      kind: 'refused',
+      status: 403,
+      code: 'insufficient_scope',
+      reason: 'client_not_allowed',
+    });
+    if (result.kind !== 'refused') throw new Error('expected refusal');
+    expect(result.response.headers.get('www-authenticate')).toBe(
+      `Bearer error="insufficient_scope", scope="${READ}"`
+    );
+    expect(result.response.headers.get('cache-control')).toBe('no-store');
+    expect(await result.response.json()).toEqual({ error: 'insufficient_scope', scope: READ });
+  });
+
   it('binds each concurrent PAT lookup to its own request env', async () => {
     const fixtureA = await createUtsFixture();
     const fixtureB = await createUtsFixture();
@@ -839,29 +913,67 @@ describe('createUtsAuthGate', () => {
       resourceOriginOf: () => 'https://cloud-agent.kilosessions.ai',
       routes: { read: { scopes: [READ], tenant: 'personal' } },
       scopeRegistry: fixtureScopeRegistry({
-        [READ]: { allowedClients: [FIXTURE_CLIENT, THIRD_PARTY_CLIENTS] },
+        [READ]: {
+          allowedClients: [FIXTURE_CLIENT, THIRD_PARTY_CLIENTS],
+          thirdPartySafe: true,
+        },
       }),
     });
     const env: UserBearerEnv = { environment: 'development', feed: fixture.feed };
-    const cimdJwt = await fixture.mint({
+    const decideWithClient = async (clientId: string) => {
+      const jwt = await fixture.mint({
+        sub: 'user-1',
+        aud: AUDIENCE,
+        scope: READ,
+        client_id: clientId,
+      });
+      return gate.decide({ authorization: `Bearer ${jwt}` }, 'read', env, () => {});
+    };
+    expect(await decideWithClient('https://partner.example/oauth/client.json')).toMatchObject({
+      kind: 'admitted',
+      credential: 'access_token',
+    });
+    expect(
+      await decideWithClient(
+        'https://uts.kiloapps.io/oauth/dcr/00000000-0000-4000-8000-000000000001'
+      )
+    ).toMatchObject({ kind: 'admitted', credential: 'access_token' });
+    for (const malformed of [
+      'https://partner.example',
+      'https://alice@partner.example/oauth/client.json',
+      'https://partner.example:443/oauth/client.json',
+      'https://partner.example/oauth/client.json?x=1',
+      'https://partner.example/oauth/client.json#frag',
+      'https://PARTNER.example/oauth/client.json',
+    ]) {
+      expect(await decideWithClient(malformed)).toMatchObject({
+        kind: 'refused',
+        status: 403,
+        reason: 'client_not_allowed',
+      });
+    }
+    const unsafeGate = createUtsAuthGate({
+      resourceOriginOf: () => 'https://cloud-agent.kilosessions.ai',
+      routes: { read: { scopes: [READ], tenant: 'personal' } },
+      scopeRegistry: fixtureScopeRegistry({
+        [READ]: { allowedClients: [FIXTURE_CLIENT, THIRD_PARTY_CLIENTS] },
+      }),
+    });
+    const unsafeJwt = await fixture.mint({
       sub: 'user-1',
       aud: AUDIENCE,
       scope: READ,
       client_id: 'https://partner.example/oauth/client.json',
     });
     expect(
-      await gate.decide({ authorization: `Bearer ${cimdJwt}` }, 'read', env, () => {})
-    ).toMatchObject({ kind: 'admitted', credential: 'access_token' });
-
-    const spoofedJwt = await fixture.mint({
-      sub: 'user-1',
-      aud: AUDIENCE,
-      scope: READ,
-      client_id: THIRD_PARTY_CLIENTS,
-    });
-    expect(
-      await gate.decide({ authorization: `Bearer ${spoofedJwt}` }, 'read', env, () => {})
+      await unsafeGate.decide({ authorization: `Bearer ${unsafeJwt}` }, 'read', env, () => {})
     ).toMatchObject({ kind: 'refused', status: 403, reason: 'client_not_allowed' });
+
+    expect(await decideWithClient(THIRD_PARTY_CLIENTS)).toMatchObject({
+      kind: 'refused',
+      status: 403,
+      reason: 'client_not_allowed',
+    });
   });
 
   it('isolates PAT lookup caches across distinct lookup authorities sharing one feed and environment', async () => {

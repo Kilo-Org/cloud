@@ -1,3 +1,5 @@
+import { isVoiceTranscriptWhitespace, voiceTranscriptSeparator } from './voice-input-state';
+
 export type VoiceInputSelection = { start: number; end: number };
 
 type VoiceInputTextInput = {
@@ -57,21 +59,15 @@ export function resolveVoiceTranscriptDelta(baseDraft: string, mergedDraft: stri
     return '';
   }
   const remainder = mergedDraft.slice(baseDraft.length);
-  const lastChar = baseDraft.at(-1);
-  const endsWithWhitespace =
-    lastChar === ' ' || lastChar === '\n' || lastChar === '\t' || lastChar === '\r';
-  if (endsWithWhitespace) {
+  const separator = voiceTranscriptSeparator(baseDraft);
+  if (separator.length === 0) {
     return remainder;
   }
-  return remainder.startsWith(' ') ? remainder.slice(1) : remainder;
+  return remainder.startsWith(separator) ? remainder.slice(separator.length) : remainder;
 }
 
 function clampSelection(value: number, max: number): number {
   return Number.isFinite(value) ? Math.min(Math.max(Math.floor(value), 0), max) : max;
-}
-
-function isWhitespace(char: string | undefined): boolean {
-  return char === ' ' || char === '\n' || char === '\t' || char === '\r';
 }
 
 /** Inputs for `resolveVoiceInsertion`. */
@@ -111,8 +107,8 @@ export function resolveVoiceInsertion({
   const insertEnd = Math.max(start, end);
   const prefix = baseDraft.slice(0, insertStart);
   const suffix = baseDraft.slice(insertEnd);
-  const leading = prefix.length > 0 && !isWhitespace(prefix.at(-1)) ? ' ' : '';
-  const trailing = suffix.length > 0 && !isWhitespace(suffix.at(0)) ? ' ' : '';
+  const leading = prefix.length > 0 && !isVoiceTranscriptWhitespace(prefix.at(-1)) ? ' ' : '';
+  const trailing = suffix.length > 0 && !isVoiceTranscriptWhitespace(suffix.at(0)) ? ' ' : '';
   const separators = leading.length + trailing.length;
   const capacity =
     maxLength === undefined
@@ -142,8 +138,6 @@ export type ApplyVoiceDraftAtSelectionOptions = {
   expectedDraft: string;
   /** Full merged draft the controller produced for this result. */
   mergedDraft: string;
-  /** True while an IME composition is active; inserts are skipped. */
-  isComposing: boolean;
   input: VoiceInputTextInput | null;
   maxLength?: number;
   onChangeText: (draft: string) => void;
@@ -156,10 +150,10 @@ export type ApplyVoiceDraftAtSelectionResult =
 /**
  * Selection-aware dictation path used by the agent composers: interim and
  * final speech splice into the caret captured at session start instead of
- * replacing the whole draft. If an IME composition is active, or the live
- * draft no longer matches the draft this helper last produced (the user
- * edited the speech range), the input is left untouched and `aborted` is
- * returned so the caller can stop recognition and keep the user's text.
+ * replacing the whole draft. If the live draft no longer matches the draft
+ * this helper last produced (the user edited the speech range), the input is
+ * left untouched and `aborted` is returned so the caller can stop recognition
+ * and keep the user's text.
  */
 export function applyVoiceDraftAtSelection({
   baseDraft,
@@ -167,14 +161,10 @@ export function applyVoiceDraftAtSelection({
   currentDraft,
   expectedDraft,
   mergedDraft,
-  isComposing,
   input,
   maxLength,
   onChangeText,
 }: ApplyVoiceDraftAtSelectionOptions): ApplyVoiceDraftAtSelectionResult {
-  if (isComposing) {
-    return { kind: 'aborted' };
-  }
   if (currentDraft !== expectedDraft) {
     return { kind: 'aborted' };
   }

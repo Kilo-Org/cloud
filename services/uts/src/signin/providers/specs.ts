@@ -1,9 +1,17 @@
 import {
+  UTS_ANACONDA_ISSUER,
   UTS_ANTHROPIC_AUTHORIZATION_ENDPOINT,
   UTS_ANTHROPIC_ISSUER,
   UTS_ANTHROPIC_TOKEN_ENDPOINT,
+  UTS_APPLE_ISSUER,
+  UTS_DISCORD_ISSUER,
+  UTS_GITHUB_ISSUER,
+  UTS_GITLAB_ISSUER,
+  UTS_GOOGLE_ISSUER,
+  UTS_LINKEDIN_ISSUER,
   UTS_OPENAI_ISSUER,
   UTS_OPENAI_TOKEN_ENDPOINT,
+  UTS_WORKOS_ISSUER,
   type UtsOAuthProvider,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -68,6 +76,13 @@ export type OidcSpec = {
   emailProof: 'google' | 'email_verified';
   /** Sent on the authorization request and the code exchange (OpenAI's API resource). */
   resource: string | null;
+  /**
+   * How the ID token proves that the user authenticated again for a flow that must
+   * (src/signin/reauthentication.ts). `oidc_auth_time`: the provider honors `prompt=login`, and its
+   * discovery document lists the `auth_time` claim that proves it. `none`: the provider documents
+   * no such proof, so it never satisfies such a flow by itself.
+   */
+  reauthentication: 'oidc_auth_time' | 'none';
 };
 
 export type GitHubSpec = { protocol: 'github'; endpoints: GitHubEndpoints; scope: string };
@@ -79,19 +94,25 @@ export type ProviderSpec = OidcSpec | GitHubSpec | DiscordSpec;
 export type WorkosEndpoints = { authorization: string; token: string };
 
 export const WORKOS_ENDPOINTS: WorkosEndpoints = {
-  authorization: 'https://api.workos.com/sso/authorize',
-  token: 'https://api.workos.com/sso/token',
+  authorization: `${UTS_WORKOS_ISSUER}/sso/authorize`,
+  token: `${UTS_WORKOS_ISSUER}/sso/token`,
 };
 
 const oidc = (
-  spec: Omit<OidcSpec, 'protocol' | 'resource' | 'responseMode'> &
-    Partial<Pick<OidcSpec, 'resource' | 'responseMode'>>
-): OidcSpec => ({ protocol: 'oidc', resource: null, responseMode: 'query', ...spec });
+  spec: Omit<OidcSpec, 'protocol' | 'resource' | 'responseMode' | 'reauthentication'> &
+    Partial<Pick<OidcSpec, 'resource' | 'responseMode' | 'reauthentication'>>
+): OidcSpec => ({
+  protocol: 'oidc',
+  resource: null,
+  responseMode: 'query',
+  reauthentication: 'none',
+  ...spec,
+});
 
 export const PROVIDER_SPECS: Readonly<Record<UtsOAuthProvider, ProviderSpec>> = {
   google: oidc({
     endpoints: {
-      issuers: ['https://accounts.google.com', 'accounts.google.com'],
+      issuers: [UTS_GOOGLE_ISSUER, 'accounts.google.com'],
       authorization: 'https://accounts.google.com/o/oauth2/v2/auth',
       token: 'https://oauth2.googleapis.com/token',
       jwks: 'https://www.googleapis.com/oauth2/v3/certs',
@@ -132,10 +153,11 @@ export const PROVIDER_SPECS: Readonly<Record<UtsOAuthProvider, ProviderSpec>> = 
     idTokenAlgorithms: ['ES256'],
     idTokenNonce: 'required',
     emailProof: 'email_verified',
+    reauthentication: 'oidc_auth_time',
   }),
   anaconda: oidc({
     endpoints: {
-      issuers: ['https://auth.anaconda.com/api/auth'],
+      issuers: [UTS_ANACONDA_ISSUER],
       authorization: 'https://anaconda.com/api/auth/oauth2/authorize',
       token: 'https://anaconda.com/api/auth/oauth2/token',
       jwks: 'https://anaconda.com/api/auth/.well-known/jwks.json',
@@ -146,13 +168,14 @@ export const PROVIDER_SPECS: Readonly<Record<UtsOAuthProvider, ProviderSpec>> = 
     idTokenAlgorithms: ['RS256'],
     idTokenNonce: 'required',
     emailProof: 'email_verified',
+    reauthentication: 'oidc_auth_time',
   }),
   apple: oidc({
     endpoints: {
-      issuers: ['https://appleid.apple.com'],
-      authorization: 'https://appleid.apple.com/auth/authorize',
-      token: 'https://appleid.apple.com/auth/token',
-      jwks: 'https://appleid.apple.com/auth/keys',
+      issuers: [UTS_APPLE_ISSUER],
+      authorization: `${UTS_APPLE_ISSUER}/auth/authorize`,
+      token: `${UTS_APPLE_ISSUER}/auth/token`,
+      jwks: `${UTS_APPLE_ISSUER}/auth/keys`,
     },
     // The ID token carries the address only when `email` is requested, and Apple then requires
     // `form_post`. Apple's discovery document lists no PKCE method.
@@ -167,18 +190,18 @@ export const PROVIDER_SPECS: Readonly<Record<UtsOAuthProvider, ProviderSpec>> = 
   github: {
     protocol: 'github',
     endpoints: {
-      authorization: 'https://github.com/login/oauth/authorize',
-      token: 'https://github.com/login/oauth/access_token',
+      authorization: `${UTS_GITHUB_ISSUER}/authorize`,
+      token: `${UTS_GITHUB_ISSUER}/access_token`,
       api: 'https://api.github.com',
     },
     scope: 'read:user user:email',
   },
   gitlab: oidc({
     endpoints: {
-      issuers: ['https://gitlab.com'],
-      authorization: 'https://gitlab.com/oauth/authorize',
-      token: 'https://gitlab.com/oauth/token',
-      jwks: 'https://gitlab.com/oauth/discovery/keys',
+      issuers: [UTS_GITLAB_ISSUER],
+      authorization: `${UTS_GITLAB_ISSUER}/oauth/authorize`,
+      token: `${UTS_GITLAB_ISSUER}/oauth/token`,
+      jwks: `${UTS_GITLAB_ISSUER}/oauth/discovery/keys`,
     },
     scope: 'openid email',
     pkce: true,
@@ -190,18 +213,18 @@ export const PROVIDER_SPECS: Readonly<Record<UtsOAuthProvider, ProviderSpec>> = 
   discord: {
     protocol: 'discord',
     endpoints: {
-      authorization: 'https://discord.com/oauth2/authorize',
-      token: 'https://discord.com/api/oauth2/token',
-      user: 'https://discord.com/api/users/@me',
+      authorization: `${UTS_DISCORD_ISSUER}/oauth2/authorize`,
+      token: `${UTS_DISCORD_ISSUER}/api/oauth2/token`,
+      user: `${UTS_DISCORD_ISSUER}/api/users/@me`,
     },
     scope: 'identify email',
   },
   linkedin: oidc({
     endpoints: {
-      issuers: ['https://www.linkedin.com/oauth'],
-      authorization: 'https://www.linkedin.com/oauth/v2/authorization',
-      token: 'https://www.linkedin.com/oauth/v2/accessToken',
-      jwks: 'https://www.linkedin.com/oauth/openid/jwks',
+      issuers: [UTS_LINKEDIN_ISSUER],
+      authorization: `${UTS_LINKEDIN_ISSUER}/v2/authorization`,
+      token: `${UTS_LINKEDIN_ISSUER}/v2/accessToken`,
+      jwks: `${UTS_LINKEDIN_ISSUER}/openid/jwks`,
     },
     scope: 'openid profile email',
     // LinkedIn's discovery document lists no PKCE method for web clients.
@@ -213,6 +236,14 @@ export const PROVIDER_SPECS: Readonly<Record<UtsOAuthProvider, ProviderSpec>> = 
     emailProof: 'email_verified',
   }),
 };
+
+/**
+ * Whether the provider can prove a new authentication. GitHub and Discord answer an existing
+ * session silently and have no ID token, so neither can.
+ */
+export function provesReauthentication(spec: ProviderSpec): boolean {
+  return spec.protocol === 'oidc' && spec.reauthentication !== 'none';
+}
 
 /** GitHub and Discord also use PKCE S256 (both document it for the authorization code grant). */
 export function usesPkce(spec: ProviderSpec): boolean {

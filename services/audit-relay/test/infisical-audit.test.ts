@@ -8,6 +8,9 @@ import { getRegistryDOStub, type InfisicalAuditCursor } from '../src/dos/Registr
 import * as archive from '../src/relay/archive';
 import { gzipText, putImmutable } from '../src/relay/archive';
 import {
+  INFISICAL_AUDIT_ATTRIBUTE_FIELDS,
+  INFISICAL_AUDIT_LOG_FIELDS,
+  INFISICAL_AUDIT_MAX_WINDOW_BYTES,
   INFISICAL_AUDIT_TOKEN_SECRET,
   createFetchBudget,
   fetchInfisicalAuditWindow,
@@ -184,7 +187,18 @@ describe('sanitizeInfisicalAuditLog', () => {
       time: '2026-12-08T09:10:00.000Z',
       data: { outcome: 'failure', actor: { kind: 'user', id: 'user-1' } },
     });
-    expect(event.data.attributes.eventType).toBe('login-identity-universal-auth-failed');
+    expect(event.data.attributes).toEqual({
+      eventType: 'login-identity-universal-auth-failed',
+      eventClass: 'authentication',
+      actorType: 'user',
+      orgId: '00000000-0000-4000-8000-000000000001',
+      projectId: 'project-1',
+      projectName: 'Kilo',
+      userAgentType: 'web',
+    });
+    expect(event.data.attributes).not.toHaveProperty('actorId');
+    expect(event.data.attributes).not.toHaveProperty('id');
+    expect(event.data.attributes).not.toHaveProperty('createdAt');
   });
 
   it('fails a required field visibly and omits only the invalid optional field', () => {
@@ -199,6 +213,136 @@ describe('sanitizeInfisicalAuditLog', () => {
     if (!optional.ok) throw new Error('expected the row to survive an invalid optional field');
     expect(optional.log.projectName).toBeNull();
     expect(optional.log.id).toBe(LOG_A);
+  });
+
+  it('does not enumerate unrelated metadata keys during sanitization', () => {
+    const enumerations = { count: 0 };
+    const tracked = (record: Record<string, unknown>) =>
+      new Proxy(record, {
+        ownKeys(target) {
+          enumerations.count += 1;
+          return Reflect.ownKeys(target);
+        },
+      });
+    const sanitized = sanitizeInfisicalAuditLog(
+      rawLog(LOG_A, '2026-12-08T09:10:00.000Z', {
+        event: {
+          type: 'get-secret',
+          class: 'data-access',
+          metadata: tracked({
+            environment: 'prod',
+            secretPath: '/db',
+            secretKey: 'DATABASE_URL',
+            secretVersion: 3,
+            unrelated: 'ignored',
+          }),
+        },
+        actor: {
+          type: 'user',
+          metadata: tracked({ userId: 'user-1', unrelated: 'ignored' }),
+        },
+      })
+    );
+    if (!sanitized.ok) throw new Error('expected a sanitized log');
+    expect(sanitized.log).toMatchObject({
+      environment: 'prod',
+      secretPath: '/db',
+      secretKey: 'DATABASE_URL',
+      secretVersion: 3,
+      actorId: 'user-1',
+    });
+    expect(enumerations.count).toBe(0);
+  });
+
+  it('treats non-object metadata as absent without throwing', () => {
+    for (const metadata of [null, undefined, 'text', 7, ['a'], [1, 2]]) {
+      const sanitized = sanitizeInfisicalAuditLog(
+        rawLog(LOG_A, '2026-12-08T09:10:00.000Z', {
+          event: { type: 'get-secret', class: 'data-access', metadata },
+          actor: { type: 'user', metadata },
+        })
+      );
+      if (!sanitized.ok) throw new Error('expected a sanitized log');
+      expect(sanitized.log).toMatchObject({
+        environment: null,
+        secretPath: null,
+        secretKey: null,
+        secretVersion: null,
+        actorId: null,
+      });
+    }
+  });
+
+  it('keeps sanitization and archive replay on the same field contract', () => {
+    const sanitized = sanitizeInfisicalAuditLog(
+      rawLog(LOG_A, '2026-12-08T09:10:00.000Z', {
+        event: { type: 'x'.repeat(128), class: 'data-access' },
+      })
+    );
+    if (!sanitized.ok) throw new Error('expected a sanitized log');
+    expect(parseInfisicalJsonl(infisicalJsonl([sanitized.log]))).toEqual([sanitized.log]);
+    expect(
+      sanitizeInfisicalAuditLog(
+        rawLog(LOG_A, '2026-12-08T09:10:00.000Z', {
+          event: { type: 'x'.repeat(129), class: 'data-access' },
+        })
+      )
+    ).toEqual({ ok: false, reason: 'required_field' });
+    expect(() =>
+      parseInfisicalJsonl(`${JSON.stringify({ ...sanitized.log, eventType: 'x'.repeat(129) })}\n`)
+    ).toThrow();
+    const unsafeVersion = Number.MAX_SAFE_INTEGER + 1;
+    const versionSanitized = sanitizeInfisicalAuditLog(
+      rawLog(LOG_A, '2026-12-08T09:10:00.000Z', {
+        event: {
+          type: 'get-secret',
+          class: 'data-access',
+          metadata: { secretVersion: unsafeVersion },
+        },
+      })
+    );
+    if (!versionSanitized.ok) throw new Error('expected a sanitized log');
+    expect(versionSanitized.log.secretVersion).toBeNull();
+    expect(() =>
+      parseInfisicalJsonl(`${JSON.stringify({ ...sanitized.log, secretVersion: unsafeVersion })}\n`)
+    ).toThrow();
+    expect(INFISICAL_AUDIT_LOG_FIELDS).toEqual([
+      'id',
+      'createdAt',
+      'eventType',
+      'eventClass',
+      'actorType',
+      'actorId',
+      'orgId',
+      'projectId',
+      'projectName',
+      'userAgentType',
+      'environment',
+      'secretPath',
+      'secretKey',
+      'secretVersion',
+    ]);
+    expect(INFISICAL_AUDIT_ATTRIBUTE_FIELDS).toEqual([
+      'eventType',
+      'eventClass',
+      'actorType',
+      'orgId',
+      'projectId',
+      'projectName',
+      'userAgentType',
+      'environment',
+      'secretPath',
+      'secretKey',
+      'secretVersion',
+    ]);
+    const full = sanitizeInfisicalAuditLog(rawLog(LOG_B, '2026-12-08T09:10:00.000Z'));
+    if (!full.ok) throw new Error('expected a fully populated sanitized log');
+    expect(Object.keys(infisicalAuditEvent(full.log, 'production').data.attributes)).toEqual(
+      INFISICAL_AUDIT_ATTRIBUTE_FIELDS
+    );
+    expect(
+      parseInfisicalJsonl(`${JSON.stringify({ ...sanitized.log, ipAddress: '203.0.113.9' })}\n`)
+    ).toEqual([sanitized.log]);
   });
 
   it('writes one JSONL line per distinct id', () => {
@@ -465,6 +609,75 @@ describe('runInfisicalAuditExport', () => {
     expect(cursor.hourlySliceGaps).toEqual([]);
   });
 
+  it('does not split a range after the cumulative window byte budget is exhausted', async () => {
+    const START = Date.parse('2026-12-08T13:00:00.000Z');
+    const mid = START + 120_000;
+    const control = String.fromCharCode(0);
+    // Max-length fields make each sanitized line large enough to exhaust the window budget
+    // with a few thousand events while staying far below the per-range event cap.
+    const bloated = {
+      projectName: control.repeat(256),
+      event: {
+        type: control.repeat(128),
+        class: 'data-access',
+        metadata: {
+          environment: control.repeat(64),
+          secretPath: control.repeat(512),
+          secretKey: control.repeat(256),
+          secretVersion: 3,
+        },
+      },
+      actor: { type: control.repeat(64), metadata: { userId: 'user-1' } },
+    };
+    const template = sanitizeInfisicalAuditLog(
+      rawLog(LOG_A, new Date(START + 30_000).toISOString(), bloated)
+    );
+    if (!template.ok) throw new Error('expected a sanitized log');
+    const lineBytes = new TextEncoder().encode(JSON.stringify(template.log)).byteLength + 1;
+    const leftCount = Math.floor((INFISICAL_AUDIT_MAX_WINDOW_BYTES - 1) / lineBytes);
+    const fixture = [
+      ...Array.from({ length: leftCount }, (_, index) =>
+        rawLog(
+          `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+          new Date(START + 30_000).toISOString(),
+          bloated
+        )
+      ),
+      rawLog('00000000-0000-4000-8000-00000000ffff', new Date(mid + 60_000).toISOString(), bloated),
+    ];
+    const requests: { start: number; end: number }[] = [];
+    const http = async (input: RequestInfo | URL): Promise<Response> => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const start = Date.parse(url.searchParams.get('startDate') ?? '');
+      const end = Date.parse(url.searchParams.get('endDate') ?? '');
+      const offset = Number(url.searchParams.get('offset') ?? '0');
+      const limit = Number(url.searchParams.get('limit') ?? '1000');
+      requests.push({ start, end });
+      const inRange = fixture.filter(log => {
+        const at = Date.parse(log.createdAt);
+        return at >= start && at < end;
+      });
+      return Response.json({ auditLogs: inRange.slice(offset, offset + limit) });
+    };
+
+    await expect(
+      fetchInfisicalAuditWindow(
+        'https://infisical.test',
+        'token',
+        new Date(START),
+        new Date(START + 240_000),
+        http,
+        createFetchBudget(100)
+      )
+    ).rejects.toMatchObject({ name: 'InfisicalAuditFetchError', stage: 'size' });
+    const rightRangeRequests = requests.filter(request => request.start >= mid);
+    expect(rightRangeRequests).toHaveLength(1);
+    expect(rightRangeRequests[0]).toMatchObject({
+      start: mid,
+      end: START + 240_000,
+    });
+  }, 30_000);
+
   it('resumes a dense hour across runs within each 100-request budget', async () => {
     await resetCursor();
     const DENSE_START = Date.parse('2026-12-09T13:00:00.000Z');
@@ -727,6 +940,60 @@ describe('runInfisicalAuditExport', () => {
     expect(daily.some(key => key.includes('/2026-12-08/manifest-'))).toBe(true);
     expect(daily.some(key => key.includes('/2026-12-08/hour-00-manifest-'))).toBe(true);
   }, 180_000);
+
+  it('assembles canonical JSONL once and accounts for multi-byte UTF-8 bytes without per-log encoders', async () => {
+    const START = Date.parse('2026-12-08T13:10:00.000Z');
+    const raws = [
+      rawLog('cccccccc-cccc-4ccc-8ccc-cccccccccccc', new Date(START + 2000).toISOString(), {
+        projectName: 'caf\u00e9',
+      }),
+      rawLog('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', new Date(START).toISOString(), {
+        projectName: '\u03c0\u20ac',
+      }),
+      rawLog('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', new Date(START + 1000).toISOString(), {
+        projectName: 'wave \u{1f300}',
+      }),
+    ];
+    const body = new TextEncoder().encode(JSON.stringify({ auditLogs: raws }));
+    const http = async (): Promise<Response> =>
+      new Response(body, { headers: { 'content-type': 'application/json' } });
+    const OriginalTextEncoder = TextEncoder;
+    let constructions = 0;
+    class CountingTextEncoder extends OriginalTextEncoder {
+      constructor() {
+        super();
+        constructions += 1;
+      }
+    }
+    const stringify = vi.spyOn(JSON, 'stringify');
+    vi.stubGlobal('TextEncoder', CountingTextEncoder);
+    try {
+      const fetched = await fetchInfisicalAuditWindow(
+        'https://infisical.test',
+        'token',
+        new Date(START),
+        new Date(START + 60_000),
+        http,
+        createFetchBudget(10)
+      );
+      const stringifyCalls = stringify.mock.calls.length;
+      const encoderConstructions = constructions;
+      vi.unstubAllGlobals();
+      stringify.mockRestore();
+      expect(fetched.jsonl).toBe(infisicalJsonl(fetched.logs));
+      expect(fetched.logs.map(log => log.id)).toEqual([
+        'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      ]);
+      expect(fetched.bytes).toBe(new OriginalTextEncoder().encode(fetched.jsonl).byteLength);
+      expect(encoderConstructions).toBe(0);
+      expect(stringifyCalls).toBe(raws.length);
+    } finally {
+      vi.unstubAllGlobals();
+      stringify.mockRestore();
+    }
+  });
 
   it('reads a single short page at the floor in one request and defers on cross-page duplicates', async () => {
     const START = Date.parse('2026-12-08T13:10:00.000Z');
@@ -1547,5 +1814,219 @@ describe('runInfisicalAuditExport', () => {
     expect(cursor.dailyGappedHours).toEqual(['2026-12-08T09:00:00.000Z']);
     expect(cursor.dailyThrough).toBeNull();
     expect(cursor.dailyScannedThrough).toBe('2026-12-09T00:00:00.000Z');
+  });
+
+  it('checkpoints empty hourly and daily windows once without a delivery call', async () => {
+    await resetCursor();
+    const registry = getRegistryDOStub(env);
+    const hour = '2026-12-17T00:00:00.000Z';
+    const cursor = await registry.readInfisicalAuditCursor();
+    cursor.hourlyAnchor = hour;
+    cursor.hourlyProgress = { hourStart: hour, slices: {}, gaps: [] };
+    cursor.dailyAnchor = '2026-12-16T00:00:00.000Z';
+    await registry.writeInfisicalAuditCursor(cursor);
+
+    const checkpoints: string[] = [];
+    const stub = new Proxy(registry, {
+      get(target, key, receiver) {
+        if (key === 'writeInfisicalAuditCursor') {
+          return async (next: InfisicalAuditCursor) => {
+            checkpoints.push(JSON.stringify(next));
+            await target.writeInfisicalAuditCursor(next);
+          };
+        }
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const registryBinding = new Proxy(env.AUDIT_REGISTRY, {
+      get(target, key, receiver) {
+        return key === 'getByName' ? () => stub : Reflect.get(target, key, receiver);
+      },
+    });
+    const mock = sink([]);
+    const result = await runInfisicalAuditExport(
+      { ...testEnv(TOKEN), AUDIT_REGISTRY: registryBinding },
+      new Date('2026-12-17T01:10:00.000Z'),
+      mock.impl
+    );
+    expect(result).toMatchObject({ status: 'ok', hours: 1, days: 1 });
+    expect(mock.requests.filter(url => url.startsWith(AXIOM_URL))).toEqual([]);
+    expect(checkpoints.length).toBeGreaterThan(0);
+    for (let index = 1; index < checkpoints.length; index++) {
+      expect(checkpoints[index]).not.toBe(checkpoints[index - 1]);
+    }
+  });
+});
+
+describe('runInfisicalAuditExport with Workers OIDC', () => {
+  const LOGIN_URL = 'https://infisical.test/api/v1/auth/jwt-auth/login';
+  const IDENTITY_ID = 'e3be17c4-d5fb-41d6-9ebd-21ecbe596513';
+  const NOW = new Date('2026-12-08T10:10:00.000Z');
+
+  function oidcEnv(
+    getToken: () => Promise<string>,
+    identityId: string | undefined,
+    secrets: Record<string, string> = {}
+  ): Env {
+    return {
+      ...testEnv(secrets),
+      INFISICAL_AUDIT_OIDC: { getToken },
+      INFISICAL_AUDIT_IDENTITY_ID: identityId,
+    };
+  }
+
+  /** Answers the JWT Auth login with `login`, audit-log pages from `logs`, and Axiom. */
+  function oidcSink(login: () => Response, logs: unknown[] = []) {
+    const inner = sink(logs);
+    const logins: { body: unknown; redirect: RequestInit['redirect'] }[] = [];
+    const auditAuth = new Set<string>();
+    const impl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url === LOGIN_URL) {
+        expect(init?.method).toBe('POST');
+        logins.push({
+          body: JSON.parse(typeof init?.body === 'string' ? init.body : 'null'),
+          redirect: init?.redirect,
+        });
+        return login();
+      }
+      if (url.startsWith(INFISICAL_URL)) {
+        auditAuth.add(new Headers(init?.headers).get('authorization') ?? '');
+      }
+      return inner.impl(input, init);
+    };
+    return { impl, logins, auditAuth, requests: inner.requests };
+  }
+
+  async function cursorUntouched(): Promise<void> {
+    const cursor = await getRegistryDOStub(env).readInfisicalAuditCursor();
+    expect(cursor.hourlyAnchor).toBeNull();
+    expect(cursor.hourlyThrough).toBeNull();
+    expect(cursor.dailyThrough).toBeNull();
+  }
+
+  it('exchanges the OIDC token once per run and exports every window with the access token', async () => {
+    await resetCursor();
+    const getToken = vi.fn(async () => 'workers-oidc-jwt');
+    const mock = oidcSink(
+      () => Response.json({ accessToken: 'short-lived-access', expiresIn: 3600 }),
+      [rawLog(LOG_A, '2026-12-08T09:10:00.000Z')]
+    );
+
+    const result = await runInfisicalAuditExport(oidcEnv(getToken, IDENTITY_ID), NOW, mock.impl);
+
+    expect(result).toMatchObject({ status: 'ok', hours: 1, days: 2 });
+    expect(getToken).toHaveBeenCalledTimes(1);
+    expect(mock.logins).toEqual([
+      { body: { identityId: IDENTITY_ID, jwt: 'workers-oidc-jwt' }, redirect: 'manual' },
+    ]);
+    // Hourly and daily windows share the one exchanged token.
+    expect(mock.requests.filter(url => url.startsWith(INFISICAL_URL)).length).toBeGreaterThan(1);
+    expect([...mock.auditAuth]).toEqual(['Bearer short-lived-access']);
+  });
+
+  it('fails closed without an identity id, never falling back to the STS token', async () => {
+    for (const identityId of [undefined, '  ']) {
+      await resetCursor();
+      const getToken = vi.fn(async () => 'workers-oidc-jwt');
+      const mock = oidcSink(() =>
+        Response.json({ accessToken: 'short-lived-access', expiresIn: 3600 })
+      );
+      const result = await runInfisicalAuditExport(
+        oidcEnv(getToken, identityId, TOKEN),
+        NOW,
+        mock.impl
+      );
+      expect(result).toEqual({ status: 'failed', detail: 'oidc_identity_missing' });
+      expect(getToken).not.toHaveBeenCalled();
+      expect(mock.requests).toEqual([]);
+      await cursorUntouched();
+    }
+  });
+
+  it('fails closed when identity id is set without the OIDC binding', async () => {
+    await resetCursor();
+    const mock = oidcSink(() =>
+      Response.json({ accessToken: 'short-lived-access', expiresIn: 3600 })
+    );
+    const result = await runInfisicalAuditExport(
+      { ...testEnv(TOKEN), INFISICAL_AUDIT_IDENTITY_ID: IDENTITY_ID },
+      NOW,
+      mock.impl
+    );
+    expect(result).toEqual({ status: 'failed', detail: 'oidc_binding_missing' });
+    expect(mock.requests).toEqual([]);
+    await cursorUntouched();
+  });
+
+  it('fails closed in production without OIDC configuration, never reading a stored token', async () => {
+    await resetCursor();
+    const mock = oidcSink(() =>
+      Response.json({ accessToken: 'short-lived-access', expiresIn: 3600 })
+    );
+    const result = await runInfisicalAuditExport(
+      { ...testEnv(TOKEN), AUDIT_ENVIRONMENT: 'production' },
+      NOW,
+      mock.impl
+    );
+    expect(result).toEqual({ status: 'failed', detail: 'oidc_binding_missing' });
+    expect(mock.requests).toEqual([]);
+    await cursorUntouched();
+  });
+
+  it('fails closed in an unrecognized environment without OIDC configuration', async () => {
+    await resetCursor();
+    const mock = oidcSink(() => Response.json({ accessToken: 'short-lived-access' }));
+    const result = await runInfisicalAuditExport(
+      { ...testEnv(TOKEN), AUDIT_ENVIRONMENT: 'staging' as unknown as Env['AUDIT_ENVIRONMENT'] },
+      NOW,
+      mock.impl
+    );
+    expect(result).toEqual({ status: 'failed', detail: 'oidc_binding_missing' });
+    expect(mock.requests).toEqual([]);
+    await cursorUntouched();
+  });
+
+  it('fails closed when the OIDC token is unavailable', async () => {
+    await resetCursor();
+    const mock = oidcSink(() =>
+      Response.json({ accessToken: 'short-lived-access', expiresIn: 3600 })
+    );
+    const result = await runInfisicalAuditExport(
+      oidcEnv(
+        async () => {
+          throw new Error('binding unavailable');
+        },
+        IDENTITY_ID,
+        TOKEN
+      ),
+      NOW,
+      mock.impl
+    );
+    expect(result).toEqual({ status: 'failed', detail: 'oidc_get_token_failed' });
+    expect(mock.logins).toEqual([]);
+    expect(mock.requests).toEqual([]);
+    await cursorUntouched();
+  });
+
+  it.each([
+    ['oidc_login_http_401', () => new Response('denied', { status: 401 })],
+    ['oidc_login_http_500', () => new Response('down', { status: 500 })],
+    ['oidc_login_invalid_response', () => Response.json({ expiresIn: 3600 })],
+    ['oidc_login_invalid_response', () => Response.json({ accessToken: 'short-lived-access' })],
+    ['oidc_login_invalid_response', () => new Response('not json', { status: 200 })],
+  ])('fails closed with %s when the login is refused or malformed', async (detail, login) => {
+    await resetCursor();
+    const getToken = vi.fn(async () => 'workers-oidc-jwt');
+    const mock = oidcSink(login);
+    const result = await runInfisicalAuditExport(
+      oidcEnv(getToken, IDENTITY_ID, TOKEN),
+      NOW,
+      mock.impl
+    );
+    expect(result).toEqual({ status: 'failed', detail });
+    expect(mock.logins).toHaveLength(1);
+    expect(mock.requests).toEqual([]);
+    await cursorUntouched();
   });
 });

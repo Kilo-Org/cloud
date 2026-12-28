@@ -6,6 +6,7 @@ import { elementScroll, useVirtualizer } from '@tanstack/react-virtual';
 import { getConversationScrollKey } from '@/src/shared/agent-conversation';
 import type {
   ConversationErrorEvent,
+  ConversationItemList,
   GroupedConversationItem,
 } from '@/src/shared/agent-conversation';
 import {
@@ -86,8 +87,8 @@ const readScrollPosition = (element: HTMLElement): ScrollPosition => ({
   scrollTop: element.scrollTop,
 });
 const isScrollable = (element: HTMLElement): boolean => element.scrollHeight > element.clientHeight;
-const getConversationEnds = (items: GroupedConversationItem[]): ConversationEnds | null => {
-  const [first] = items;
+const getConversationEnds = (items: ConversationItemList): ConversationEnds | null => {
+  const first = items.at(0);
   const last = items.at(-1);
 
   return first === undefined || last === undefined
@@ -97,22 +98,26 @@ const getConversationEnds = (items: GroupedConversationItem[]): ConversationEnds
 
 // eslint-disable-next-line typescript-eslint/consistent-type-definitions -- AGENTS.md prefers type
 type ConversationVirtualRowProps = {
+  conversationId?: string | undefined;
   index: number;
   item: GroupedConversationItem;
   measureElement: (element: HTMLElement | null) => void;
   onRetryError?: ((event: ConversationErrorEvent) => void) | undefined;
   start: number;
   streamingMessageId?: string | undefined;
+  streamingThinkingMessageId?: string | undefined;
   tabLabel?: string | undefined;
 };
 
 const ConversationVirtualRowImpl = ({
+  conversationId,
   index,
   item,
   measureElement,
   onRetryError,
   start,
   streamingMessageId,
+  streamingThinkingMessageId,
   tabLabel,
 }: ConversationVirtualRowProps): JSX.Element => (
   <div
@@ -123,9 +128,11 @@ const ConversationVirtualRowImpl = ({
     style={getVirtualRowStyle(start)}
   >
     <AgentConversationItemView
+      conversationId={conversationId}
       item={item}
       onRetryError={onRetryError}
       streamingMessageId={streamingMessageId}
+      streamingThinkingMessageId={streamingThinkingMessageId}
       tabLabel={tabLabel}
     />
   </div>
@@ -134,25 +141,31 @@ const ConversationVirtualRowImpl = ({
 const ConversationVirtualRow = memo(
   ConversationVirtualRowImpl,
   (previous, next) =>
+    previous.conversationId === next.conversationId &&
     previous.index === next.index &&
     previous.start === next.start &&
     previous.measureElement === next.measureElement &&
     previous.onRetryError === next.onRetryError &&
     previous.streamingMessageId === next.streamingMessageId &&
+    previous.streamingThinkingMessageId === next.streamingThinkingMessageId &&
     previous.tabLabel === next.tabLabel &&
     isSameConversationItem(previous.item, next.item)
 );
 export const ConversationList = ({
+  conversationId,
   emptyHint,
   items,
   onRetryError,
   streamingMessageId,
+  streamingThinkingMessageId,
   tabLabels,
 }: {
+  conversationId?: string | undefined;
   emptyHint?: string | undefined;
-  items: GroupedConversationItem[];
+  items: ConversationItemList;
   onRetryError?: ((event: ConversationErrorEvent) => void) | undefined;
   streamingMessageId?: string | undefined;
+  streamingThinkingMessageId?: string | undefined;
   tabLabels?: ReadonlyMap<number, string> | undefined;
 }): JSX.Element => {
   const listRef = useRef<HTMLElement | null>(null);
@@ -233,10 +246,11 @@ export const ConversationList = ({
   /*
    * One write against the live DOM, which already accounts for the list padding
    * the virtualizer knows nothing about. Convergence is measurement-driven, not
-   * frame-budgeted: every row measurement changes `totalSize` and re-runs the
-   * effect below, and `anchorTo: 'end'` holds the end in between. Deliberately
-   * not `scrollToIndex`, whose reconcile loop keeps re-targeting the end for
-   * seconds and drags a reader who scrolls up back down.
+   * frame-budgeted: the virtualizer deliberately omits `anchorTo: 'end'`, and
+   * every row measurement changes `totalSize` and re-runs the effect below,
+   * which re-glues the end to the live DOM. Deliberately not `scrollToIndex`,
+   * whose reconcile loop keeps re-targeting the end for seconds and drags a
+   * reader who scrolls up back down.
    *
    * The same decision runs here, not only in the scroll handler: this pin fires
    * from a layout effect, before the browser can deliver the scroll event for a
@@ -400,7 +414,7 @@ export const ConversationList = ({
         ) : null}
         <div className="relative w-full" style={getListSpacerStyle(totalSize)}>
           {virtualItems.map(virtualItem => {
-            const item = items[virtualItem.index];
+            const item = items.at(virtualItem.index);
 
             if (item === undefined) {
               return null;
@@ -412,6 +426,12 @@ export const ConversationList = ({
               item.event.id === streamingMessageId
                 ? streamingMessageId
                 : undefined;
+            const rowStreamingThinkingMessageId =
+              item.type === 'event' &&
+              item.event.type === 'thinking' &&
+              item.event.id === streamingThinkingMessageId
+                ? streamingThinkingMessageId
+                : undefined;
             const rowRetryError =
               item.type === 'event' && item.event.type === 'error' && item.event.retry !== undefined
                 ? retryErrorHandler
@@ -419,6 +439,7 @@ export const ConversationList = ({
 
             return (
               <ConversationVirtualRow
+                conversationId={conversationId}
                 index={virtualItem.index}
                 item={item}
                 key={getConversationItemKey(item)}
@@ -426,6 +447,7 @@ export const ConversationList = ({
                 onRetryError={rowRetryError}
                 start={virtualItem.start}
                 streamingMessageId={rowStreamingMessageId}
+                streamingThinkingMessageId={rowStreamingThinkingMessageId}
                 tabLabel={getConversationItemTabLabel(item, tabLabels)}
               />
             );

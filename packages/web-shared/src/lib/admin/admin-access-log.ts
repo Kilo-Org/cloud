@@ -4,6 +4,7 @@ import { captureException } from '@sentry/nextjs';
 import { headers } from 'next/headers';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type {
+  AdminAccessSurface,
   AdminStepUpDecision,
   AdminStepUpState,
   PrivilegedActionClass,
@@ -14,7 +15,12 @@ import {
   deriveCredentialKind,
   isBrowserSessionCredential,
 } from '@kilocode/web-shared/lib/admin/privileged-access';
-import { firstForwardedHop } from '@kilocode/web-shared/lib/http/forwarded-hop';
+import {
+  firstForwardedHop,
+  platformForwardedFor,
+} from '@kilocode/web-shared/lib/http/forwarded-hop';
+
+export type { AdminAccessSurface };
 
 /**
  * Per-request, identity-attributed audit telemetry for Kilocode admin access.
@@ -56,8 +62,6 @@ import { firstForwardedHop } from '@kilocode/web-shared/lib/http/forwarded-hop';
  * Security: never include the token itself, the Authorization header, cookies,
  * or any secret in this event.
  */
-
-export type AdminAccessSurface = 'rest' | 'trpc' | 'server-component';
 
 export type AdminAccessTier = 'super_admin' | 'platform_admin';
 
@@ -840,18 +844,12 @@ export function userAgentProductFromHeaders(headersList: Headers): string | null
 }
 
 /**
- * Extract the client IP from request headers.
- *
- * `x-vercel-forwarded-for` is the address the platform observed. On Vercel it is the only source:
- * the client can set `x-forwarded-for`, so an audit row must never record it there.
- * `x-forwarded-for` is the fallback only off the platform (local development). Null when no
+ * Extract the client IP from request headers; see {@link platformForwardedFor}. Null when no
  * trusted header carries a usable hop, so the event records an explicitly unavailable address.
  */
 export function clientIpFromHeaders(
   headersList: Headers,
   runtime: Readonly<Record<string, string | undefined>> = process.env
 ): string | null {
-  const observed = firstForwardedHop(headersList.get('x-vercel-forwarded-for'));
-  if (observed !== null || runtime.VERCEL !== undefined) return observed;
-  return firstForwardedHop(headersList.get('x-forwarded-for'));
+  return firstForwardedHop(platformForwardedFor(headersList, runtime));
 }

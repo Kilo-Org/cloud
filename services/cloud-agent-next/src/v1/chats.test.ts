@@ -8,11 +8,13 @@ import type * as AnswerAdmissionModule from '../session/answer-admission.js';
 import { answerWithAdmission, type AnswerAdmissionOutcome } from '../session/answer-admission.js';
 import type { Env } from '../types.js';
 import type { V1Auth } from './auth.js';
+import type * as CloudAgentProfileModule from '@kilocode/cloud-agent-profile';
 import {
   chatMetadata,
   createChat,
   requireChat,
   chatProfileBundle,
+  resolveChatLayers,
   replyInteraction,
   rejectInteraction,
   type ChatHandle,
@@ -59,6 +61,12 @@ const registerSessionFromMetadata = vi.hoisted(() => vi.fn());
 vi.mock('../sandbox-session/session-stub.js', () => ({
   getSandboxSessionStub: () => ({ registerSessionFromMetadata }),
 }));
+const mergeExplicitProfileConfigurationMock = vi.hoisted(() => vi.fn());
+vi.mock('@kilocode/cloud-agent-profile', async importOriginal => ({
+  ...(await importOriginal<typeof CloudAgentProfileModule>()),
+  mergeExplicitProfileConfiguration: mergeExplicitProfileConfigurationMock,
+}));
+vi.mock('../db/pg.js', () => ({ getPgDb: vi.fn(() => ({})) }));
 vi.mock('../session/queue-message.js', async importOriginal => ({
   ...(await importOriginal<typeof QueueMessageModule>()),
   preflightAndQueuePromptMessage: vi.fn(),
@@ -678,4 +686,40 @@ it('reserves the receipt-derived Factory chat before ownership, and retries the 
   });
   expect(createSessionForCloudAgent).toHaveBeenCalledTimes(2);
   expect(releaseFactoryChat).not.toHaveBeenCalled();
+});
+
+describe('resolveChatLayers KMS-only admission gate', () => {
+  it('rejects a legacy RSA profile envelope when KMS_GCP is bound and accepts it when unbound', async () => {
+    const legacyEnvelope = {
+      encryptedData: 'AAAA',
+      encryptedDEK: 'BBBB',
+      algorithm: 'rsa-aes-256-gcm' as const,
+      version: 1 as const,
+    };
+    mergeExplicitProfileConfigurationMock.mockResolvedValue({
+      resolvedProfileId: 'prof-1',
+      envVars: {},
+      encryptedSecrets: { LEGACY_SECRET: legacyEnvelope },
+      setupCommands: [],
+      mcpServers: [],
+      skills: [],
+      agents: [],
+      kiloCommands: [],
+      instructions: [],
+    });
+    const spec = {
+      environment: null,
+      profileId: 'prof-1',
+    } as unknown as WorkspaceSpecPayload;
+
+    await expect(resolveChatLayers(env, auth, spec)).resolves.toMatchObject({
+      profile: { encryptedSecrets: { LEGACY_SECRET: legacyEnvelope } },
+    });
+
+    const kmsEnv = { KMS_GCP: { fetch: vi.fn() } } as unknown as Env;
+    await expect(resolveChatLayers(kmsEnv, auth, spec)).rejects.toMatchObject({
+      status: 400,
+      code: 'invalid_configuration',
+    });
+  });
 });

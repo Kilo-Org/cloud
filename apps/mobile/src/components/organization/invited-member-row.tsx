@@ -8,23 +8,19 @@ import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
 import { ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { formatDate } from '@/lib/format';
-import { useOrganizationMutations } from '@/lib/hooks/use-organization-mutations';
 import { type InvitedOrgMember } from '@/lib/hooks/use-organization-queries';
 import { useThemedActionSheetOptions } from '@/lib/hooks/use-themed-action-sheet';
 import { cn, parseTimestamp } from '@/lib/utils';
 
-import {
-  emailStatusLabel,
-  invitedMemberActionOptions,
-  useResendInvite,
-} from './invited-member-row-state';
+import { emailStatusLabel, invitedMemberActionOptions } from './invited-member-row-state';
 import { roleLabel } from './member-row';
 
 type InvitedMemberRowProps = {
   invite: InvitedOrgMember;
   /** Caller may revoke or resend: management role, and owner only for an owner invite. */
   canManage: boolean;
-  organizationId: string;
+  onResendInvite: (inviteId: string) => void;
+  onRevokeInvite: (inviteId: string) => void;
 };
 
 function inviteDateLabel(inviteDate: string | null): string | null {
@@ -39,14 +35,13 @@ function inviteDateLabel(inviteDate: string | null): string | null {
 export function InvitedMemberRow({
   invite,
   canManage,
-  organizationId,
+  onResendInvite,
+  onRevokeInvite,
 }: Readonly<InvitedMemberRowProps>) {
   const { t } = useTranslation();
   const { confirm, dialog } = useConfirmDialog();
   const { showActionSheetWithOptions } = useActionSheet();
   const themedSheet = useThemedActionSheetOptions();
-  const mutations = useOrganizationMutations(organizationId);
-  const resendInvite = useResendInvite(organizationId);
   const dateLabel = inviteDateLabel(invite.inviteDate);
   const statusLabel = emailStatusLabel(invite.emailStatus);
 
@@ -56,7 +51,7 @@ export function InvitedMemberRow({
       message: t('organization.members.revokeInvitationMessage', { email: invite.email }),
       confirmLabel: t('organization.members.revokeConfirm'),
       onConfirm: () => {
-        mutations.deleteInvite.mutate({ inviteId: invite.inviteId });
+        onRevokeInvite(invite.inviteId);
       },
     });
   }
@@ -85,7 +80,7 @@ export function InvitedMemberRow({
             void Share.share({ message: invite.inviteUrl });
           }
         } else if (label === resendLabel) {
-          resendInvite.mutate({ inviteId: invite.inviteId });
+          onResendInvite(invite.inviteId);
         } else if (label === revokeLabel) {
           confirmRevoke();
         }

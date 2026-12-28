@@ -1,6 +1,7 @@
 'use client';
 
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
+import dynamic from 'next/dynamic';
 import { useRouter, useSearchParams } from 'next/navigation';
 import AdminPage from '@/app/admin/components/AdminPage';
 import { BreadcrumbItem, BreadcrumbPage } from '@/components/ui/breadcrumb';
@@ -8,13 +9,8 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { MessageBubble as V1MessageBubble } from '@/components/cloud-agent/MessageBubble';
-import { MessageErrorBoundary as V1MessageErrorBoundary } from '@/components/cloud-agent/MessageErrorBoundary';
+import { Skeleton } from '@/components/ui/skeleton';
 import { convertToCloudMessages } from '@/components/cloud-agent-next/legacy-session-types';
-import { CloudReadOnlyThread } from '@/components/cloud-agent-next/assistant-ui/CloudThread';
-import { CloudMessage as V2Message } from '@/components/cloud-agent-next/assistant-ui/CloudMessage';
-import { useCloudMessagePresentation } from '@/components/cloud-agent-next/assistant-ui/cloud-presentation-context';
-import { MessageErrorBoundary as V2MessageErrorBoundary } from '@/components/cloud-agent-next/MessageErrorBoundary';
 import {
   formatSessionCost,
   isRenderableSessionCost,
@@ -39,17 +35,75 @@ import {
   Tag,
   DollarSign,
 } from 'lucide-react';
-import type { CloudMessage, Message } from '@/components/cloud-agent/types';
+import type { CloudMessage } from '@/components/cloud-agent/types';
 import type { StoredMessage } from '@/components/cloud-agent-next/types';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
-import { SessionContainerTelemetryContent } from './SessionContainerTelemetry';
+import type { SessionTraceV1Message } from './SessionTraceV1Messages';
+import {
+  KILO_SESSION_ID_PREFIX,
+  LOWERCASE_UUID_PATTERN,
+  RETIRED_CLOUD_AGENT_SESSION_PREFIXES,
+  WORKSPACE_SESSION_ID_PREFIX,
+} from '@kilocode/session-ingest-contracts';
 
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const SES_PREFIX = 'ses_';
-const CLOUD_AGENT_SESSION_PREFIXES = ['agent_', 'workspace_'] as const;
+const SessionContainerTelemetryContent = dynamic(
+  () =>
+    import('./SessionContainerTelemetry').then(module => module.SessionContainerTelemetryContent),
+  { ssr: false, loading: () => <Skeleton className="h-64 w-full" /> }
+);
+
+function TranscriptLoading() {
+  return (
+    <div className="text-muted-foreground flex items-center gap-2">
+      <Loader2 className="h-4 w-4 animate-spin" />
+      <span>Loading messages...</span>
+    </div>
+  );
+}
+
+const SessionTraceV1Messages = dynamic(
+  () => import('./SessionTraceV1Messages').then(mod => mod.SessionTraceV1Messages),
+  { ssr: false, loading: TranscriptLoading }
+);
+
+const SessionTraceV2Messages = dynamic(
+  () => import('./SessionTraceV2Messages').then(mod => mod.SessionTraceV2Messages),
+  { ssr: false, loading: TranscriptLoading }
+);
+
+const UUID_REGEX = new RegExp(`^${LOWERCASE_UUID_PATTERN}$`, 'i');
+const CLOUD_AGENT_SESSION_PREFIXES = [
+  WORKSPACE_SESSION_ID_PREFIX,
+  ...RETIRED_CLOUD_AGENT_SESSION_PREFIXES,
+] as const;
 
 function isCloudAgentSessionId(value: string): boolean {
   return CLOUD_AGENT_SESSION_PREFIXES.some(prefix => value.startsWith(prefix));
+}
+
+const INVALID_SESSION_ID_MESSAGE =
+  'Invalid session ID. Expected a UUID, a v2 ID (ses_...), or a cloud agent session ID (agent_... or workspace_...)';
+
+type ParsedSessionId =
+  | { kind: 'empty'; value: null }
+  | { kind: 'invalid'; value: string }
+  | { kind: 'cloud-agent'; value: string }
+  | { kind: 'direct'; value: string };
+
+function parseSessionIdParam(value: string | null): ParsedSessionId {
+  if (!value) {
+    return { kind: 'empty', value: null };
+  }
+
+  if (isCloudAgentSessionId(value)) {
+    return { kind: 'cloud-agent', value };
+  }
+
+  if (UUID_REGEX.test(value) || value.startsWith(KILO_SESSION_ID_PREFIX)) {
+    return { kind: 'direct', value };
+  }
+
+  return { kind: 'invalid', value };
 }
 
 function formatModelLabel(providerId: unknown, modelId: unknown): string | null {
@@ -80,31 +134,7 @@ function getV2MessageModelLabel(message: StoredMessage): string | null {
   return formatModelLabel(message.info.providerID, message.info.modelID);
 }
 
-function V2TraceMessage() {
-  const presentation = useCloudMessagePresentation();
-  const message = presentation.sources[0];
-  const model = message?.info.role === 'user' ? getV2MessageModelLabel(message) : null;
-  return (
-    <V2MessageErrorBoundary>
-      <div className="mb-2 space-y-1 last:mb-0">
-        {model && (
-          <div className="text-muted-foreground flex items-center gap-2 px-3 text-xs">
-            <span className="font-medium">Model:</span>
-            <code className="bg-muted rounded px-1 py-0.5 font-mono">{model}</code>
-          </div>
-        )}
-        <V2Message />
-      </div>
-    </V2MessageErrorBoundary>
-  );
-}
-
-function convertToMessage(cloudMessage: CloudMessage): Message & {
-  say?: string;
-  ask?: string;
-  metadata?: Record<string, unknown>;
-  partial?: boolean;
-} {
+function convertToMessage(cloudMessage: CloudMessage): SessionTraceV1Message {
   const content = cloudMessage.text || cloudMessage.content || '';
   const timestamp = new Date(cloudMessage.ts).toISOString();
   const role =
@@ -126,38 +156,40 @@ export function SessionTraceViewer() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const sessionIdFromUrl = searchParams.get('sessionId');
+  const parsedSessionId = useMemo(() => parseSessionIdParam(sessionIdFromUrl), [sessionIdFromUrl]);
+  const searchedSessionId = parsedSessionId.kind === 'direct' ? parsedSessionId.value : null;
+  const pendingAgentId = parsedSessionId.kind === 'cloud-agent' ? parsedSessionId.value : null;
 
-  const [inputValue, setInputValue] = useState('');
-  const [searchedSessionId, setSearchedSessionId] = useState<string | null>(null);
-  const [validationError, setValidationError] = useState<string | null>(null);
-  const [pendingAgentId, setPendingAgentId] = useState<string | null>(null);
-  const [resolvedFromAgent, setResolvedFromAgent] = useState<string | null>(null);
+  const [inputValue, setInputValue] = useState(sessionIdFromUrl ?? '');
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [resolvedFromAgent, setResolvedFromAgent] = useState<{
+    agentId: string;
+    sessionId: string;
+  } | null>(null);
   const permissions = useAdminPermissions();
   const canViewSessions = permissions.canViewSessions;
+
+  const latestRequestedSessionIdRef = useRef<string | null>(sessionIdFromUrl ?? null);
+
+  useEffect(() => {
+    latestRequestedSessionIdRef.current = sessionIdFromUrl ?? null;
+    setInputValue(sessionIdFromUrl ?? '');
+    setSubmitError(null);
+  }, [sessionIdFromUrl]);
 
   const resolveQuery = useAdminResolveCloudAgentSession(pendingAgentId, canViewSessions);
 
   useEffect(() => {
-    if (resolveQuery.data?.session_id && pendingAgentId) {
-      const resolved = resolveQuery.data.session_id;
-      setResolvedFromAgent(pendingAgentId);
-      setPendingAgentId(null);
-      setSearchedSessionId(resolved);
-      router.replace(`/admin/session-traces?sessionId=${resolved}`);
-    }
-  }, [resolveQuery.data, pendingAgentId, router]);
+    const resolved = resolveQuery.data?.session_id;
+    if (!pendingAgentId || !resolved) return;
+    // Ignore in-flight resolutions for a session the user has already searched away from.
+    if (latestRequestedSessionIdRef.current !== pendingAgentId) return;
+    setResolvedFromAgent({ agentId: pendingAgentId, sessionId: resolved });
+    router.replace(`/admin/session-traces?sessionId=${encodeURIComponent(resolved)}`);
+  }, [pendingAgentId, resolveQuery.data?.session_id, router]);
 
-  useEffect(() => {
-    if (!sessionIdFromUrl) return;
-    if (isCloudAgentSessionId(sessionIdFromUrl)) {
-      setInputValue(sessionIdFromUrl);
-      setPendingAgentId(sessionIdFromUrl);
-      setSearchedSessionId(null);
-    } else if (UUID_REGEX.test(sessionIdFromUrl) || sessionIdFromUrl.startsWith(SES_PREFIX)) {
-      setInputValue(sessionIdFromUrl);
-      setSearchedSessionId(sessionIdFromUrl);
-    }
-  }, [sessionIdFromUrl]);
+  const validationError =
+    submitError ?? (parsedSessionId.kind === 'invalid' ? INVALID_SESSION_ID_MESSAGE : null);
 
   const sessionQuery = useAdminSessionTrace(searchedSessionId, canViewSessions);
   const cloudAgentSessionIdentity = sessionQuery.data
@@ -176,29 +208,18 @@ export function SessionTraceViewer() {
   const handleSearch = () => {
     const trimmed = inputValue.trim();
     if (!trimmed) {
-      setValidationError('Please enter a session ID');
+      setSubmitError('Please enter a session ID');
       return;
     }
 
-    const isCloudAgent = isCloudAgentSessionId(trimmed);
-    if (!UUID_REGEX.test(trimmed) && !trimmed.startsWith(SES_PREFIX) && !isCloudAgent) {
-      setValidationError(
-        'Invalid session ID. Expected a UUID, a v2 ID (ses_...), or a cloud agent session ID (agent_... or workspace_...)'
-      );
+    if (parseSessionIdParam(trimmed).kind === 'invalid') {
+      setSubmitError(INVALID_SESSION_ID_MESSAGE);
       return;
     }
 
-    setValidationError(null);
-    setResolvedFromAgent(null);
-
-    if (isCloudAgent) {
-      setPendingAgentId(trimmed);
-      setSearchedSessionId(null);
-    } else {
-      setPendingAgentId(null);
-      setSearchedSessionId(trimmed);
-      router.replace(`/admin/session-traces?sessionId=${trimmed}`);
-    }
+    setSubmitError(null);
+    latestRequestedSessionIdRef.current = trimmed;
+    router.replace(`/admin/session-traces?sessionId=${encodeURIComponent(trimmed)}`);
   };
 
   const downloadJson = (data: unknown, filename: string) => {
@@ -251,8 +272,6 @@ export function SessionTraceViewer() {
     // guaranteed by the session-ingest worker that originally created the data.
     return messagesQuery.data.messages as unknown as StoredMessage[];
   }, [messagesQuery.data]);
-
-  const v2MessageGroups = useMemo(() => v2Messages.map(message => [message]), [v2Messages]);
 
   const messageCount = isV2 ? v2Messages.length : v1Messages.length;
   const incompleteMessageCount =
@@ -353,16 +372,18 @@ export function SessionTraceViewer() {
           </Alert>
         )}
 
-        {resolvedFromAgent && (
-          <Alert>
-            <AlertDescription>
-              Resolved from cloud agent session{' '}
-              <code className="bg-muted rounded px-1 py-0.5 font-mono text-sm">
-                {resolvedFromAgent}
-              </code>
-            </AlertDescription>
-          </Alert>
-        )}
+        {resolvedFromAgent &&
+          parsedSessionId.kind === 'direct' &&
+          resolvedFromAgent.sessionId === parsedSessionId.value && (
+            <Alert>
+              <AlertDescription>
+                Resolved from cloud agent session{' '}
+                <code className="bg-muted rounded px-1 py-0.5 font-mono text-sm">
+                  {resolvedFromAgent.agentId}
+                </code>
+              </AlertDescription>
+            </Alert>
+          )}
 
         {sessionQuery.isError && (
           <Alert variant="destructive">
@@ -533,21 +554,12 @@ export function SessionTraceViewer() {
                   <p className="text-muted-foreground">No messages in this session</p>
                 )
               ) : isV2 ? (
-                <div className="space-y-2">
-                  <CloudReadOnlyThread
-                    messages={v2Messages}
-                    messageGroups={v2MessageGroups}
-                    messageComponent={V2TraceMessage}
-                  />
-                </div>
+                <SessionTraceV2Messages
+                  messages={v2Messages}
+                  getModelLabel={getV2MessageModelLabel}
+                />
               ) : (
-                <div className="space-y-2">
-                  {v1Messages.map((msg, index) => (
-                    <V1MessageErrorBoundary key={`${msg.role}-${msg.timestamp}-${index}`}>
-                      <V1MessageBubble message={msg} isStreaming={false} />
-                    </V1MessageErrorBoundary>
-                  ))}
-                </div>
+                <SessionTraceV1Messages messages={v1Messages} />
               )}
             </CardContent>
           </Card>

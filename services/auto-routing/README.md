@@ -21,6 +21,47 @@ valid entries also reads as unknown. An explicit empty list stays `[]`. Legacy d
 `routing` remain readable, and a malformed record cannot reject the decision around it. Storage
 consumers may apply stricter reporting bounds of their own.
 
+## Classifier policy
+
+Every classifier call goes to System One on Kilo's OpenRouter connection, except for organizations
+with an [inference region](#inference-region), and obeys the policies of the organization the request
+runs in. `/decide`, `/classify` and `/preview` payloads carry these fields:
+
+- `classifierProvider`: the `data_collection` and `zdr` preferences to send. For `/decide` this is the
+  stricter of the request's and the organization's settings; `/preview` has only the organization's.
+- `allowedClassifiers`: the permitted classifier models, each with the concrete model to send, so an
+  alias cannot move to a denied one, and the only providers that may serve it. Absent means
+  unrestricted. It reflects the organization's model and provider lists and group policies, and
+  leaves out free models under `data_collection: deny` or `zdr`. It is empty when
+  `disable_openrouter` or `data_region` is set.
+- `regionalClassifiers`: the region and the permitted classifiers Vercel serves there, with Vercel's
+  model and provider IDs. Set only when there is at least one.
+
+The gateway lists every permitted System One model because only this worker knows which one it is
+configured to use. For custom router requests that reach this worker directly, these fields come from
+the gateway's denied-models endpoint; an unreadable policy permits no classifier. That answer is
+cached for 60 seconds per member and pool, like the model policy it arrives with, so a changed
+setting can take that long to reach this route. Gateway requests evaluate the policy every time.
+
+A classifier that is not permitted never receives the prompt. The decision is recorded as `policy_denied` and continues like a
+failed classification: a cached classification or the conversation's current pick still serves,
+otherwise the usual fallback does. That is intended: organizations that block the classifier give up
+routing by task.
+
+### Inference region
+
+OpenRouter cannot pin a region, so for an organization with a `data_region` the classifier runs only
+on Kilo's Vercel AI Gateway, pinned to that region. Such a prompt never goes to OpenRouter or to an
+unpinned request, on any error or retry.
+
+- **Model:** the configured classifier if Vercel serves it in the region, otherwise the regional
+  classifier an admin sets on the Auto Routing admin page (KV key `regional_classifier_model`). It
+  has no default.
+- **Key:** the STS secret `AI_GATEWAY_PROVIDER_API_KEY`, optional for this worker.
+- **Nothing available:** without a permitted model or the key, the decision is `policy_denied`.
+- **Deploy order:** `allowedClassifiers` stays empty beside `regionalClassifiers`, so an older worker
+  classifies nothing. It answers a draft preview with 400, which the gateway returns as 503.
+
 ## Draft routing preview
 
 `POST /preview` is a private worker route. It evaluates a normalized draft with the selected
@@ -54,9 +95,11 @@ unavailable, and an older worker refuses a request that carries `currentModel`.
 the account and organization routing policy, then admits up to five previews per account per
 minute across profiles and organizations. The quota fails closed if Redis is unavailable.
 Each classifier call is billed to the resolved payer even if the draft is never submitted.
-The classifier uses Kilo's OpenRouter connection. Organization settings that disallow this
-transport return a refusal before the draft reaches the worker.
-The organization data-collection setting is sent to System One for the classifier request.
+Without an inference region, settings that turn OpenRouter off return a refusal before the draft
+reaches the worker.
+The [classifier policy](#classifier-policy) applies. When it blocks the classifier, the worker answers
+403 `classifier_not_allowed` and the gateway a 404 that names the organization's settings, so clients
+can tell it from an outage (503).
 The gateway applies its existing account flood limit and Bouncer admission before dispatch.
 The classifier's usage record carries the durable Bouncer event when spend watch is active.
 
@@ -122,15 +165,16 @@ unavailable.
 
 ## Internal route authentication
 
-`/admin/*`, `POST /decide`, and `POST /preview` are internal routes. They take an STS service
+`/admin/*`, `POST /decide`, `POST /preview`, and `POST /classify` are internal routes. They take an STS service
 token with the `auto-routing` audience in `Authorization: Bearer` (`src/auth.ts`). `/health`
 stays public.
 
 `STS_ENVIRONMENT` (`production` in the production deployment) selects the issuer; unset or
 invalid, an STS token answers 500. `wrangler.jsonc` sets it, so production verifies STS tokens
 only. `GET /.well-known/oauth-protected-resource` serves the RFC 9728 metadata that every STS
-challenge names (if UTS is also configured for the same origin, the document lists both servers and
-both sets of scopes).
+challenge names. From STS alone, `scopes_supported` lists the four `auto-routing:*` scopes below.
+Production also configures UTS on the same origin, so the published document lists both servers and
+eight scopes: the four STS scopes, then the four UTS `custom-router.*` scopes.
 
 Each route takes one scope, and the route also checks the token's workload:
 
@@ -139,8 +183,16 @@ Each route takes one scope, and the route also checks the token's workload:
 | `auto-routing:admin.read` | `GET /admin/classifier-model`, `/admin/routing-mode`, `/admin/classifier-analytics` | `web` |
 | `auto-routing:admin.write` | `PUT /admin/classifier-model`, `/admin/routing-mode` | `web` |
 | `auto-routing:decide` | `POST /decide`, `POST /preview` | `ai-gateway` |
+| `auto-routing:classify` | `POST /classify` | `ai-gateway` (reserved; no gateway caller yet) |
+
+A decide token does not reach `POST /classify`, and a classify token does not reach `/decide` or
+`/preview`. The classify handler stays disabled (`MANUAL_LABELING_ENABLED` in `src/classifier-config.ts`) and
+answers a valid payload with `{"sampled":false,"classification":null}`.
 
 `GOVERNED_ROUTES` in `src/auth.ts` maps each route; a new internal route needs its entry there.
+Every route keeps the legacy `x-internal-api-key` header name only to detect mixed credentials:
+the header with an `Authorization` bearer answers 400 `invalid_request`, and the header alone is
+no credential and answers 401. Its value is never read or compared.
 Every admission writes the `kilo_internal_auth` line with `auth` `sts` and the verified workload
 as `caller`.
 

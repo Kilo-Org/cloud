@@ -466,6 +466,59 @@ it.each(['factory', 'cloud-agent-next'])(
   }
 );
 
+describe('GitHub egress grant of the shipped factory policy', () => {
+  const FACTORY_REST = { audience: 'github-egress-rest', scope: 'github-egress-rest:factory' };
+  const factory: MintCaller = {
+    channel: 'worker-binding',
+    workload: 'factory',
+    identity: 'worker-binding',
+    attestationExp: null,
+    claims: {},
+  };
+
+  it('issues factory its own REST scope in production', async () => {
+    const { requests } = productionSigner();
+    expect(
+      await serveMint(
+        env,
+        { ...config, environment: 'production' },
+        {
+          caller: factory,
+          request: { tokens: [FACTORY_REST] },
+          waitUntil,
+          authority: defaultMintAuthority,
+        }
+      )
+    ).toMatchObject({ status: 'ok', tokens: [{ status: 'issued', ...FACTORY_REST }] });
+    expect(requests).toEqual([
+      expect.objectContaining({ environment: 'production', workload: 'factory' }),
+    ]);
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    ['web', FACTORY_REST, 'scope_not_allowed'],
+    ['git-token-service', FACTORY_REST, 'scope_not_allowed'],
+    ['container-usage-meter', FACTORY_REST, 'audience_not_allowed'],
+    [
+      'factory',
+      { audience: 'github-egress-rest', scope: 'github-egress-rest:web' },
+      'scope_not_allowed',
+    ],
+    [
+      'factory',
+      { audience: 'github-egress-git', scope: 'github-egress-git:web' },
+      'audience_not_allowed',
+    ],
+  ])('refuses %s %o', async (workload, entry, reason) => {
+    expect(await mintAsShipped('production', workload, entry)).toEqual({
+      status: 'ok',
+      tokens: [{ status: 'denied', ...entry, reason }],
+    });
+    expect(await issuedRows()).toEqual([]);
+  });
+});
+
 describe('AI Attribution admin grants of the shipped web policy', () => {
   const ADMIN_GRANTS = [STS_AI_ATTRIBUTION_ADMIN_READ, STS_AI_ATTRIBUTION_ADMIN_WRITE];
   const web: MintCaller = {

@@ -1,4 +1,5 @@
 import { legacyCredentialIssuanceRefusal } from '@/lib/auth/legacy-credential-issuance';
+import { AUTH_REFUSAL_CODES } from '@/lib/auth/refusal-codes';
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
 import {
@@ -48,7 +49,11 @@ import {
   KeyCollisionError,
   type VerifyAdmissionOk,
 } from '@/lib/auth/native-admission';
-import { verifyNativeAdmissionOrRefuse } from '@/lib/auth/native-admission-gate';
+import {
+  nativeAdmissionRefusalResponse,
+  verifyNativeAdmissionOrRefuse,
+} from '@/lib/auth/native-admission-gate';
+import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
 import {
   startNativeTokenTelemetry,
   type NativeTokenTelemetry,
@@ -69,10 +74,11 @@ import { firewallRateLimitRefusal } from '@/lib/auth/firewall-rate-limit';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import {
   createPendingLinkForDifferentOAuth,
-  getPendingLinkMethods,
   resolvePendingLinkForUser,
 } from '@/lib/auth/pending-link';
-import { captureMessage } from '@sentry/nextjs';
+import { captureException, captureMessage } from '@sentry/nextjs';
+import { redactSecretValues } from '@kilocode/web-shared/lib/observability/sentry-secret-patterns';
+import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
 import { scheduleNewSignInCheck } from '@/lib/auth/new-sign-in-check';
 import { nativeSignInDevice } from '@/lib/auth/sign-in-context';
@@ -112,8 +118,13 @@ async function revokeAbandonedSession(sessionId: string | undefined) {
   }
   try {
     await revokeDeviceSession(sessionId, 'sign_in_not_completed');
-  } catch {
+  } catch (error) {
     captureMessage('native_token_session_cleanup_failed');
+    recordCleanupFailure({
+      error,
+      operation: 'native_token_session_cleanup',
+      event: 'native_token_session_cleanup_failed',
+    });
   }
 }
 
@@ -127,10 +138,6 @@ function eligibilityResponse(eligibility: Exclude<DomainSignInEligibility, { ok:
     },
     { status: eligibility.status }
   );
-}
-
-function admissionRequiredResponse() {
-  return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
 }
 
 /**
@@ -153,7 +160,8 @@ async function settlementFailureResponse(
             token: created.secret,
             provider: row.provider,
             email: row.email,
-            methods: await getPendingLinkMethods(row.kilo_user_id, row.provider),
+            // The app uses GitHub to offer browser sign-in. None of these methods imply enrollment.
+            methods: ['apple', 'google', 'passkey', 'email', 'github'],
             emailCode: row.email_code_allowed,
             expiresAt: new Date(row.expires_at).toISOString(),
           },
@@ -365,7 +373,7 @@ async function settleNativeSignIn(params: {
   if (admission.existingKeyUserId && admission.existingKeyUserId !== result.user.id) {
     captureMessage('native_attested_key_ownership_mismatch');
     countAdmissionCondition('native_admission_refused');
-    return { ok: false, response: admissionRequiredResponse() };
+    return { ok: false, response: nativeAdmissionRefusalResponse() };
   }
 
   const rateLimited = await userRateLimitResponse(request, result.user.id);
@@ -373,6 +381,163 @@ async function settleNativeSignIn(params: {
     return { ok: false, response: rateLimited };
   }
   return { ok: true, value: result };
+}
+
+const MAX_SANITIZED_ERROR_MESSAGE_LENGTH = 512;
+const MAX_SANITIZED_ERROR_STACK_LENGTH = 4096;
+const ERROR_CODE_PATTERN = /^[A-Za-z0-9_]{1,64}$/;
+
+function safeErrorProperty(value: unknown, key: string): unknown {
+  if (value === null || (typeof value !== 'object' && typeof value !== 'function')) {
+    return undefined;
+  }
+  try {
+    return (value as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+function sanitizePersistenceErrorMessage(raw: string): string {
+  // Bound the input before running the database diagnostic rewrites.
+  let message = raw.slice(0, MAX_SANITIZED_ERROR_MESSAGE_LENGTH * 4);
+  if (/^Failed query:/i.test(message)) {
+    message = message.replace(/\s+params:[\s\S]*$/i, '');
+  } else {
+    message = message.replace(/\nparams:[\s\S]*$/i, '');
+  }
+  // Postgres unique-violation detail names bound key values, and invalid-input
+  // errors quote the input value that failed the cast.
+  message = message.replace(/\bKey\s*\([^)]*\)\s*=\s*\([^)]*\)/gi, 'Key ([redacted])=([redacted])');
+  message = message.replace(/(:\s*)"[^"]*"/g, '$1"[redacted]"');
+  return redactSecretValues(message, MAX_SANITIZED_ERROR_MESSAGE_LENGTH);
+}
+
+/**
+ * Normalizes any thrown value into a bounded, sanitized Error plus the fields
+ * the structured log record carries. A persistence error can embed bound
+ * query parameters, keys, emails, or credentials in its message, detail, and
+ * stack header, so only sanitized copies may leave this function.
+ */
+function sanitizePersistenceError(error: unknown): {
+  error: Error;
+  errorName: string;
+  errorMessage: string;
+  errorCode?: string;
+} {
+  const chain: unknown[] = [];
+  const seen = new Set<unknown>();
+  let current = error;
+  for (let depth = 0; depth < 5; depth += 1) {
+    if (current === null || current === undefined || seen.has(current)) {
+      break;
+    }
+    seen.add(current);
+    chain.push(current);
+    const cause = safeErrorProperty(current, 'cause');
+    if (cause === undefined || cause === null) {
+      break;
+    }
+    current = cause;
+  }
+  const root = chain.length > 0 ? chain[chain.length - 1] : error;
+
+  const rawMessage =
+    nonEmptyString(safeErrorProperty(root, 'message')) ??
+    (typeof error === 'string' ? nonEmptyString(error) : undefined) ??
+    nonEmptyString(safeErrorProperty(error, 'message')) ??
+    (typeof root === 'string' ? nonEmptyString(root) : undefined) ??
+    'Unknown error';
+  const rawName =
+    nonEmptyString(safeErrorProperty(error, 'name')) ??
+    nonEmptyString(safeErrorProperty(root, 'name')) ??
+    'Error';
+
+  const errorName = redactSecretValues(rawName, 128);
+  const errorMessage = sanitizePersistenceErrorMessage(rawMessage);
+
+  let errorCode: string | undefined;
+  for (let index = chain.length - 1; index >= 0; index -= 1) {
+    const rawCode = safeErrorProperty(chain[index], 'code');
+    const code =
+      typeof rawCode === 'string'
+        ? rawCode
+        : typeof rawCode === 'number'
+          ? String(rawCode)
+          : undefined;
+    if (code !== undefined && ERROR_CODE_PATTERN.test(code)) {
+      errorCode = code;
+      break;
+    }
+  }
+
+  const rawStack =
+    nonEmptyString(safeErrorProperty(error, 'stack')) ??
+    nonEmptyString(safeErrorProperty(root, 'stack'));
+  const sanitized = new Error(errorMessage);
+  sanitized.name = errorName;
+  if (rawStack !== undefined) {
+    const framesAt = rawStack.search(/\n\s*at /);
+    const frames = framesAt === -1 ? '' : rawStack.slice(framesAt);
+    sanitized.stack = redactSecretValues(
+      `${errorName}: ${errorMessage}${frames}`,
+      MAX_SANITIZED_ERROR_STACK_LENGTH
+    );
+  }
+  return {
+    error: sanitized,
+    errorName,
+    errorMessage,
+    ...(errorCode !== undefined ? { errorCode } : {}),
+  };
+}
+
+function recordAttestedKeyPersistenceFailure(params: {
+  error: unknown;
+  platform: string;
+  supportsRefresh: boolean;
+}): void {
+  const details = sanitizePersistenceError(params.error);
+  captureException(details.error, {
+    tags: {
+      operation: 'native_attested_key_persist',
+      platform: params.platform,
+      supportsRefresh: params.supportsRefresh ? 'true' : 'false',
+      ...(details.errorCode !== undefined ? { errorCode: details.errorCode } : {}),
+    },
+  });
+  warnExceptInTest(
+    JSON.stringify({
+      event: 'native_attested_key_persist_failed_after_settlement',
+      platform: params.platform,
+      supportsRefresh: params.supportsRefresh,
+      errorName: details.errorName,
+      errorMessage: details.errorMessage,
+      ...(details.errorCode !== undefined ? { errorCode: details.errorCode } : {}),
+    })
+  );
+}
+
+function recordCleanupFailure(params: { error: unknown; operation: string; event: string }): void {
+  const details = sanitizePersistenceError(params.error);
+  captureException(details.error, {
+    tags: {
+      operation: params.operation,
+      ...(details.errorCode !== undefined ? { errorCode: details.errorCode } : {}),
+    },
+  });
+  warnExceptInTest(
+    JSON.stringify({
+      event: params.event,
+      errorName: details.errorName,
+      errorMessage: details.errorMessage,
+      ...(details.errorCode !== undefined ? { errorCode: details.errorCode } : {}),
+    })
+  );
 }
 
 /**
@@ -407,7 +572,7 @@ async function createNativeSignInSession(params: {
   } catch (error) {
     if (error instanceof KeyCollisionError) {
       reportAttestedKeyCollision();
-      return { ok: false, response: admissionRequiredResponse() };
+      return { ok: false, response: nativeAdmissionRefusalResponse() };
     }
     // The owner went missing/blocked/pepper-rotated mid-sign-in: refuse
     // cleanly instead of falling through to a plainer path that would mint
@@ -416,6 +581,11 @@ async function createNativeSignInSession(params: {
       return { ok: false, response: NextResponse.json({ error: 'BLOCKED' }, { status: 403 }) };
     }
     captureMessage('native_attested_key_persist_failed_after_settlement');
+    recordAttestedKeyPersistenceFailure({
+      error,
+      platform: admission.platform,
+      supportsRefresh: Boolean(supportsRefresh),
+    });
   }
   try {
     if (supportsRefresh) {
@@ -576,6 +746,9 @@ type NativeTokenRequest = z.infer<typeof requestSchema>;
  *   425 { error: 'CODE_IN_PROGRESS' }
  *   429 { error: 'TOO_MANY_ATTEMPTS' }
  *   429 { error: 'RATE_LIMITED' }
+ *   410 { error: 'LEGACY_CREDENTIAL_ISSUANCE_RETIRED' }
+ *   413 { error: 'PAYLOAD_TOO_LARGE' }
+ *   503 { error: 'RATE_LIMIT_UNAVAILABLE' }
  *   503 { error: 'NONCE_STORE_UNAVAILABLE' }
  *   403/503 { error: 'BLOCKED' | 'SSO_ERROR', ssoOrganizationId? }
  *   403 { error: AuthErrorType }
@@ -628,7 +801,7 @@ async function runNativeTokenExchange(
   // work, and is reported.
   if (await isNativeTokenAddressRateLimited(request)) {
     telemetry.addressRateLimited();
-    return NextResponse.json({ error: 'RATE_LIMITED' }, { status: 429 });
+    return NextResponse.json({ error: AUTH_REFUSAL_CODES.rateLimited }, { status: 429 });
   }
 
   // A body that did not parse is a transport error; a body that parsed but did
@@ -657,7 +830,11 @@ async function runNativeTokenExchange(
   // ── Steps 1-2: Admission gate and proof verification ─────────────────────
   // The raw body carries the proof: the passkey variant of the schema does not
   // declare it, yet every request must present one.
-  const admission = await verifyNativeAdmissionOrRefuse(body, { telemetry, recovery: true });
+  const admission = await verifyNativeAdmissionOrRefuse(body, {
+    telemetry,
+    recovery: true,
+    callerAddress: callerAddressFromHeaders(request.headers),
+  });
   if (!admission.ok) {
     return admission.response;
   }
@@ -706,7 +883,7 @@ async function passkeySignIn(
   if (admission.existingKeyUserId && admission.existingKeyUserId !== user.id) {
     captureMessage('native_attested_key_ownership_mismatch');
     countAdmissionCondition('native_admission_refused');
-    return admissionRequiredResponse();
+    return nativeAdmissionRefusalResponse();
   }
 
   if (isBlockedAccount(user)) {
@@ -899,8 +1076,13 @@ async function emailCodeSignIn(
     if (phase === 'release') {
       try {
         await releaseSignInCode(data.email, data.code, data.challengeId);
-      } catch {
+      } catch (error) {
         captureMessage('native_token_reservation_release_failed');
+        recordCleanupFailure({
+          error,
+          operation: 'native_token_reservation_release',
+          event: 'native_token_reservation_release_failed',
+        });
       }
     }
   }

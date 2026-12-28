@@ -121,7 +121,9 @@ export function harness(options: {
   const consumed = new Map<AppRoute, number>();
 
   const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const url = new URL(typeof input === 'string' ? input : input.toString());
+    const url = new URL(
+      typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    );
     const method = init?.method ?? 'GET';
 
     if (url.hostname === 'api.workos.com') {
@@ -135,7 +137,7 @@ export function harness(options: {
       });
     }
 
-    const body = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
+    const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
     const headers = new Headers(init?.headers);
     const redirect = init?.redirect ?? 'follow';
     const call: RecordedCall = {
@@ -348,7 +350,12 @@ export function groupEvent(
 export function userEvent(
   id: string,
   event: string,
-  overrides: { state?: 'active' | 'inactive'; email?: string | null } = {}
+  overrides: {
+    state?: 'active' | 'inactive';
+    email?: string | null;
+    directoryId?: string;
+    userId?: string;
+  } = {}
 ): unknown {
   return {
     id,
@@ -383,11 +390,13 @@ export function membershipEvent(id: string, event: string): unknown {
 function directoryUserPayload(overrides: {
   state?: 'active' | 'inactive';
   email?: string | null;
+  directoryId?: string;
+  userId?: string;
 }): unknown {
   return {
     object: 'directory_user',
-    id: 'dir_usr_01',
-    directory_id: 'directory_01',
+    id: overrides.userId ?? 'dir_usr_01',
+    directory_id: overrides.directoryId ?? 'directory_01',
     organization_id: null,
     raw_attributes: {},
     custom_attributes: {},

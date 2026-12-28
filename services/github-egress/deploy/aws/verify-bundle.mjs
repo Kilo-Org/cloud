@@ -4,10 +4,15 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
+import {
+  GITHUB_EGRESS_DENIED_EVENT,
+  GITHUB_EGRESS_EVENT_PREFIX,
+} from '../../../../packages/github-egress-client/src/events.ts';
+import { STS_ISSUERS } from '../../../../packages/sts-contracts/src/issuers.ts';
 
 const bundlePath =
   process.argv[2] ?? fileURLToPath(new URL('../../dist/server.mjs', import.meta.url));
-const expectedProductionIssuer = 'https://sts.kilo-sts.dev';
+const expectedProductionIssuer = STS_ISSUERS.production;
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -159,12 +164,13 @@ try {
   await stopChildAndDrain();
 
   const events = parseJsonLines(stdoutLines);
-  const started = events.find(event => event.event === 'github_egress_started');
+  const started = events.find(event => event.event === `${GITHUB_EGRESS_EVENT_PREFIX}started`);
   assert.ok(started, 'bundle must log github_egress_started');
   assert.deepEqual(started.environments, ['production']);
 
   const wrongIssuerDenied = events.find(
-    event => event.event === 'github_egress_denied' && event.egress_request_id === wrongIssuerReqId
+    event =>
+      event.event === GITHUB_EGRESS_DENIED_EVENT && event.egress_request_id === wrongIssuerReqId
   );
   assert.equal(
     wrongIssuerDenied?.code,
@@ -174,7 +180,7 @@ try {
 
   const primaryIssuerDenied = events.find(
     event =>
-      event.event === 'github_egress_denied' && event.egress_request_id === primaryIssuerReqId
+      event.event === GITHUB_EGRESS_DENIED_EVENT && event.egress_request_id === primaryIssuerReqId
   );
   assert.equal(
     primaryIssuerDenied?.code,

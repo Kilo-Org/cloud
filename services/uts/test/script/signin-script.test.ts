@@ -1,6 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { setImmediate } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   appsPage,
   confirmAppPage,
@@ -20,7 +21,15 @@ import {
   unavailablePage,
 } from '../../src/signin/pages';
 import { codeEntryPage, linkConfirmPage } from '../../src/signin/email/routes';
+import type * as UtsContracts from '@kilocode/uts-contracts';
+import { TURNSTILE_RESPONSE_FIELD } from '../../src/signin/email/turnstile';
+import { PERSONAL_ORG_VALUE, SERVICE_ACCOUNT_CREATE_VALUE } from '../../src/signin/consent-form';
 import { SIGNIN_SCRIPT_URL, signInScript } from '../../src/signin/script';
+import {
+  USER_CODE_ALPHABET,
+  USER_CODE_GROUP_SIZE,
+  USER_CODE_LENGTH,
+} from '../../src/signin/device/user-code';
 import type { PendingDevice, UserCodeSource } from '../../src/signin/store';
 
 /**
@@ -33,6 +42,7 @@ import type { PendingDevice, UserCodeSource } from '../../src/signin/store';
 
 const RP_ID = 'app.kilo.ai';
 const ISSUER_HOST = 'uts.kiloapps.io';
+const TURNSTILE_FIELD_SELECTOR = `input[name="${TURNSTILE_RESPONSE_FIELD}"]`;
 
 type Listener = (event?: unknown) => Promise<void> | void;
 
@@ -250,8 +260,8 @@ function parse(
           ? element.buttons
           : selector === 'input[name="consent"]'
             ? element.pageElements.filter(item => item.name === 'consent')
-            : selector === 'input[name="cf-turnstile-response"]'
-              ? element.children.filter(item => item.name === 'cf-turnstile-response')
+            : selector === TURNSTILE_FIELD_SELECTOR
+              ? element.children.filter(item => item.name === TURNSTILE_RESPONSE_FIELD)
               : [],
       // The selectors the script asks a form: its buttons, and Turnstile's widget and token field.
       querySelector: selector => {
@@ -263,8 +273,8 @@ function parse(
             ) ?? null
           );
         }
-        if (selector === 'input[name="cf-turnstile-response"]') {
-          return element.children.find(child => child.name === 'cf-turnstile-response') ?? null;
+        if (selector === TURNSTILE_FIELD_SELECTOR) {
+          return element.children.find(child => child.name === TURNSTILE_RESPONSE_FIELD) ?? null;
         }
         if (selector === 'option[data-step-up]') {
           return element.options.find(option => option.attributes.has('data-step-up')) ?? null;
@@ -454,6 +464,7 @@ async function load(response: Response, browser: Browser) {
   const assigned: string[] = [];
   const hashListeners: Listener[] = [];
   const pageshowListeners: Listener[] = [];
+  const windowListeners = new Map<string, Listener[]>();
   const location = {
     hostname: browser.host ?? ISSUER_HOST,
     pathname: browser.pathname ?? '/authorize',
@@ -480,7 +491,8 @@ async function load(response: Response, browser: Browser) {
     },
     addEventListener: (type: string, listener: Listener) => {
       if (type === 'hashchange') hashListeners.push(listener);
-      if (type === 'pageshow') pageshowListeners.push(listener);
+      else if (type === 'pageshow') pageshowListeners.push(listener);
+      else windowListeners.set(type, [...(windowListeners.get(type) ?? []), listener]);
     },
   };
   Object.defineProperty(window, 'sessionStorage', {
@@ -634,10 +646,15 @@ async function load(response: Response, browser: Browser) {
     for (const listener of pageshowListeners) await listener({ persisted });
     await settle();
   };
+  /** A `pointerdown` or `keydown` on the window, as user interaction delivers it. */
+  const fireWindow = async (type: string, event?: unknown) => {
+    for (const listener of windowListeners.get(type) ?? []) await listener(event);
+    await settle();
+  };
   /** What Turnstile's widget does once its check passes: a token field in `id`'s form. */
   const passTurnstile = (id: string, token = 'turnstile-token') => {
     const [field] = parse(
-      `<body><input type="hidden" name="cf-turnstile-response" value="${token}"></body>`,
+      `<body><input type="hidden" name="${TURNSTILE_RESPONSE_FIELD}" value="${token}"></body>`,
       []
     ).elements.filter(item => item.tag === 'input');
     element(id).children.push(field);
@@ -673,6 +690,7 @@ async function load(response: Response, browser: Browser) {
     changeHash,
     submitForm,
     pageShow,
+    fireWindow,
     hiddenInputs: () => appended.filter(item => item.tag === 'input' && !item.removed),
     focused: () => body.dataset.focus ?? null,
     active: () => activeElement,
@@ -998,6 +1016,46 @@ describe('passkey registration on the issuer host', () => {
       '/signin/passkey/verify',
     ]);
     expect(page.requests[1].body).toMatchObject({ ceremony: 'registration', name: sent });
+  });
+
+  it('derives the accepted transports from the shared contract constant', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/uts-contracts', async importOriginal => ({
+      ...(await importOriginal<typeof UtsContracts>()),
+      PASSKEY_TRANSPORTS: ['x-drift-check-transport'] as never,
+    }));
+    try {
+      const script = await import('../../src/signin/script');
+      const response = script.signInScript(
+        new Request(`https://${ISSUER_HOST}${script.SIGNIN_SCRIPT_URL}`)
+      );
+      const text = await response.text();
+      expect(text).toContain(JSON.stringify(['x-drift-check-transport']));
+      expect(text).not.toContain('smart-card');
+    } finally {
+      vi.doUnmock('@kilocode/uts-contracts');
+      vi.resetModules();
+    }
+  });
+
+  it('derives the default passkey name from the shared contract constant', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/uts-contracts', async importOriginal => ({
+      ...(await importOriginal<typeof UtsContracts>()),
+      DEFAULT_PASSKEY_NAME: 'x-drift-check-passkey',
+    }));
+    try {
+      const script = await import('../../src/signin/script');
+      const response = script.signInScript(
+        new Request(`https://${ISSUER_HOST}${script.SIGNIN_SCRIPT_URL}`)
+      );
+      const text = await response.text();
+      expect(text).toContain(JSON.stringify('x-drift-check-passkey'));
+      expect(text).not.toContain("typed === '' ? 'Passkey'");
+    } finally {
+      vi.doUnmock('@kilocode/uts-contracts');
+      vi.resetModules();
+    }
   });
 
   it('refuses with the notice when create() throws SecurityError, and verifies nothing', async () => {
@@ -2269,7 +2327,6 @@ describe('passkey step-up page', () => {
     });
     expect(page.requestHeaders[0]).toEqual({
       'Content-Type': 'application/json',
-      'X-UTS-Step-Up-Context': 'staff',
     });
     expect(page.element('status').textContent).toBe(
       'This account has no passkey. Add a passkey in your Kilo account settings, then try again.'
@@ -2278,14 +2335,15 @@ describe('passkey step-up page', () => {
     expect(page.element('passkey-step-up-failed').hidden).toBe(true);
   });
 
-  it('B3-33: names the staff purpose on both ceremony calls and returns to the admin page', async () => {
+  it('B3-33: names the exact staff purpose on both ceremony calls and returns to the admin page', async () => {
     const sessionId = '5f0a1f5e-6f5e-4f5e-8f5e-000000000001';
     const page = await load(
       passkeyStepUpPage(
-        'https://app.kilo.ai/admin/staff',
+        'https://app.kilo.ai/admin/secrets',
         RP_ID,
         'https://app.kilo.ai/signin',
-        sessionId
+        sessionId,
+        'staff:sts:secret-crud.manage'
       ),
       {
         capabilities: { relatedOrigins: true },
@@ -2310,8 +2368,41 @@ describe('passkey step-up page', () => {
     ]);
     // The purpose rides a header on both calls, so the bodies keep the strict shape.
     expect(page.requestHeaders).toEqual([
-      { 'Content-Type': 'application/json', 'X-UTS-Step-Up-Context': 'staff' },
-      { 'Content-Type': 'application/json', 'X-UTS-Step-Up-Context': 'staff' },
+      {
+        'Content-Type': 'application/json',
+        'X-UTS-Step-Up-Context': 'staff:sts:secret-crud.manage',
+      },
+      {
+        'Content-Type': 'application/json',
+        'X-UTS-Step-Up-Context': 'staff:sts:secret-crud.manage',
+      },
+    ]);
+    expect(page.assigned).toEqual(['https://app.kilo.ai/admin/secrets']);
+  });
+
+  it('B3-33: sends no staff context header for a generic admin step-up page', async () => {
+    const sessionId = '5f0a1f5e-6f5e-4f5e-8f5e-000000000001';
+    const page = await load(
+      passkeyStepUpPage(
+        'https://app.kilo.ai/admin/staff',
+        RP_ID,
+        'https://app.kilo.ai/signin',
+        sessionId
+      ),
+      {
+        capabilities: { relatedOrigins: true },
+        replies: {
+          '/signin/passkey/options': [OPTIONS_REPLY],
+          '/signin/passkey/verify': [
+            { status: 200, data: { outcome: 'step_up_completed', handle_updated: true } },
+          ],
+        },
+      }
+    );
+    await page.click('passkey-step-up-button');
+    expect(page.requestHeaders).toEqual([
+      { 'Content-Type': 'application/json' },
+      { 'Content-Type': 'application/json' },
     ]);
     expect(page.assigned).toEqual(['https://app.kilo.ai/admin/staff']);
   });
@@ -2396,6 +2487,18 @@ describe('email link landing page', () => {
     });
     await page.changeHash(`#t=${TOKEN}`);
     expect(page.forms()).toEqual([]);
+  });
+});
+
+describe('device code format constants', () => {
+  it('serves the user-code format from the canonical constants without duplicating the alphabet', async () => {
+    const source = await signInScript(
+      new Request(`https://${ISSUER_HOST}${SIGNIN_SCRIPT_URL}`)
+    ).text();
+    expect(source).toContain(`const CODE_ALPHABET = ${JSON.stringify(USER_CODE_ALPHABET)};`);
+    expect(source).toContain(`const CODE_LENGTH = ${JSON.stringify(USER_CODE_LENGTH)};`);
+    expect(source).toContain(`const CODE_GROUP_SIZE = ${JSON.stringify(USER_CODE_GROUP_SIZE)};`);
+    expect(source.match(new RegExp(USER_CODE_ALPHABET, 'g'))).toHaveLength(1);
   });
 });
 
@@ -2523,6 +2626,8 @@ describe('device code kept per tab', () => {
       [`?user_code=BCDF-GHJK&flow=${FLOW}`, [`${DEVICE}?flow=${FLOW}`]],
       [`?flow=${FLOW}&flow=${FLOW}`, [DEVICE]],
       ['?flow=0123', [DEVICE]],
+      [`?flow=${FLOW.slice(1)}`, [DEVICE]],
+      [`?flow=${FLOW}f`, [DEVICE]],
       [`?flow=${FLOW.toUpperCase()}`, [DEVICE]],
     ] as const) {
       const tab = new Map<string, string>();
@@ -3019,6 +3124,25 @@ describe('device code boxes', () => {
 });
 
 describe('address form with Turnstile', () => {
+  it('derives the token field name from the shared contract constant', async () => {
+    vi.resetModules();
+    vi.doMock('../../src/signin/email/turnstile', () => ({
+      TURNSTILE_RESPONSE_FIELD: 'x-drift-check-turnstile',
+    }));
+    try {
+      const script = await import('../../src/signin/script');
+      const response = script.signInScript(
+        new Request(`https://${ISSUER_HOST}${script.SIGNIN_SCRIPT_URL}`)
+      );
+      const text = await response.text();
+      expect(text).toContain(JSON.stringify('x-drift-check-turnstile'));
+      expect(text).not.toContain(TURNSTILE_RESPONSE_FIELD);
+    } finally {
+      vi.doUnmock('../../src/signin/email/turnstile');
+      vi.resetModules();
+    }
+  });
+
   const withTurnstile = () =>
     signInPage({
       returnTo: '/signin/done',
@@ -3212,7 +3336,7 @@ describe('address form with Turnstile', () => {
       params[kind]();
       await setImmediate();
       expect(resets).toEqual([]);
-      expect(form.querySelector('input[name="cf-turnstile-response"]')?.value).toBe('');
+      expect(form.querySelector(TURNSTILE_FIELD_SELECTOR)?.value).toBe('');
       // Pressing send again resets the widget once and starts a fresh wait.
       await page.submitForm('email-check-form');
       expect(resets).toEqual(['w1']);
@@ -3254,7 +3378,7 @@ describe('address form with Turnstile', () => {
     params['expired-callback']();
     await setImmediate();
     expect(resets).toEqual(['w1']);
-    expect(form.querySelector('input[name="cf-turnstile-response"]')?.value).toBe('');
+    expect(form.querySelector(TURNSTILE_FIELD_SELECTOR)?.value).toBe('');
     expect(page.intervals()).toBe(1);
     expect(form.buttons.every(button => button.disabled)).toBe(true);
     await page.tick();
@@ -3289,6 +3413,9 @@ describe('address form with Turnstile', () => {
     const form = page.element('email-check-form');
     await page.submitForm('email-check-form');
     params.callback('callback-token');
+    const field = form.querySelector(TURNSTILE_FIELD_SELECTOR);
+    expect(field?.name).toBe(TURNSTILE_RESPONSE_FIELD);
+    expect(field?.value).toBe('callback-token');
     await page.tick();
     expect(form.requestedSubmits).toBe(1);
     expect(page.intervals()).toBe(0);
@@ -3323,7 +3450,7 @@ describe('address form with Turnstile', () => {
     const form = page.element('email-check-form');
     params.callback('stale-token');
     // Turnstile re-rendered/cleared its own hidden field without going through the script.
-    const field = form.querySelector('input[name="cf-turnstile-response"]');
+    const field = form.querySelector(TURNSTILE_FIELD_SELECTOR);
     if (field !== null) field.value = '';
     await page.submitForm('email-check-form');
     expect(form.requestedSubmits).toBe(0);
@@ -3360,7 +3487,7 @@ describe('address form with Turnstile', () => {
     page.passTurnstile('email-check-form', 'stale-token');
     await page.pageShow();
     expect(resets).toEqual(['w1']);
-    expect(form.querySelector('input[name="cf-turnstile-response"]')?.value).toBe('');
+    expect(form.querySelector(TURNSTILE_FIELD_SELECTOR)?.value).toBe('');
     expect(page.intervals()).toBe(0);
     expect(form.buttons.every(button => !button.disabled)).toBe(true);
   });
@@ -3583,37 +3710,161 @@ describe('passkey autofill', () => {
     expect(page.reloads()).toBe(0);
   });
 
-  it('replaces a request older than four minutes while the page is visible, and on focus', async () => {
+  const optionsReplies = (count: number) => ({
+    '/signin/passkey/options': Array.from({ length: count }, () => OPTIONS_REPLY),
+  });
+
+  it('keeps an idle visible tab at the initial challenge with no refresher interval', async () => {
     const page = await load(signIn(), {
       capabilities: { relatedOrigins: true },
       conditional: true,
       get: async options => await pendingUntilAborted(options.signal),
-      replies: { '/signin/passkey/options': [OPTIONS_REPLY, OPTIONS_REPLY, OPTIONS_REPLY] },
+      replies: optionsReplies(10),
     });
     expect(page.gets).toHaveLength(1);
+    expect(page.intervals()).toBe(0);
+    for (let round = 0; round < 10; round += 1) {
+      page.advance(60 * 1000);
+      await page.tick();
+    }
+    expect(page.gets).toHaveLength(1);
+    expect(page.requests.map(request => request.path)).toEqual(['/signin/passkey/options']);
+    expect(page.intervals()).toBe(0);
+  });
+
+  it('refreshes a stale challenge once after interaction, then stops until further interaction', async () => {
+    const page = await load(signIn(), {
+      capabilities: { relatedOrigins: true },
+      conditional: true,
+      get: async options => await pendingUntilAborted(options.signal),
+      replies: optionsReplies(10),
+    });
+    page.advance(4 * 60 * 1000);
+    await page.fireWindow('pointerdown');
+    expect(page.gets).toHaveLength(1);
     expect(page.intervals()).toBe(1);
-    page.advance(3 * 60 * 1000);
-    await page.tick();
-    expect(page.gets).toHaveLength(1);
-    page.advance(61 * 1000);
-    page.hide(true);
-    await page.tick();
-    expect(page.gets).toHaveLength(1);
-    page.hide(false);
     await page.tick();
     expect(page.gets).toHaveLength(2);
     expect(page.gets[0].signal?.aborted).toBe(true);
     expect(page.gets[1].signal?.aborted).toBe(false);
-    page.advance(4 * 60 * 1000);
-    await page.fire('email-address', 'focus');
+    expect(page.intervals()).toBe(0);
+    for (let round = 0; round < 10; round += 1) {
+      page.advance(60 * 1000);
+      await page.tick();
+    }
+    expect(page.gets).toHaveLength(2);
+    // Another interaction arms the check again for the now-stale challenge.
+    await page.fireWindow('keydown');
+    expect(page.intervals()).toBe(1);
+    await page.tick();
     expect(page.gets).toHaveLength(3);
+    expect(page.intervals()).toBe(0);
     expect(page.gets.map(get => get.mediation)).toEqual([
       'conditional',
       'conditional',
       'conditional',
     ]);
-    expect(page.intervals()).toBe(1);
     expect(page.element('status').textContent).toBe('');
+  });
+
+  it('waits while hidden, and forgets an interaction after the five-minute idle window', async () => {
+    const hidden = await load(signIn(), {
+      capabilities: { relatedOrigins: true },
+      conditional: true,
+      get: async options => await pendingUntilAborted(options.signal),
+      replies: optionsReplies(10),
+    });
+    hidden.advance(4 * 60 * 1000);
+    hidden.hide(true);
+    await hidden.fireWindow('keydown');
+    await hidden.tick();
+    expect(hidden.gets).toHaveLength(1);
+    hidden.hide(false);
+    hidden.advance(30 * 1000);
+    await hidden.tick();
+    expect(hidden.gets).toHaveLength(2);
+    expect(hidden.intervals()).toBe(0);
+
+    const abandoned = await load(signIn(), {
+      capabilities: { relatedOrigins: true },
+      conditional: true,
+      get: async options => await pendingUntilAborted(options.signal),
+      replies: optionsReplies(10),
+    });
+    abandoned.advance(4 * 60 * 1000);
+    abandoned.hide(true);
+    await abandoned.fireWindow('pointerdown');
+    expect(abandoned.intervals()).toBe(1);
+    abandoned.advance(5 * 60 * 1000);
+    await abandoned.tick();
+    expect(abandoned.intervals()).toBe(0);
+    abandoned.hide(false);
+    await abandoned.tick();
+    expect(abandoned.gets).toHaveLength(1);
+  });
+
+  it('refreshes immediately on address-field focus or press, but not on other controls', async () => {
+    const page = await load(signIn(), {
+      capabilities: { relatedOrigins: true },
+      conditional: true,
+      get: async options => await pendingUntilAborted(options.signal),
+      replies: optionsReplies(10),
+    });
+    page.advance(4 * 60 * 1000);
+    await page.fireWindow('pointerdown', { target: page.element('passkey-sign-in') });
+    expect(page.gets).toHaveLength(1);
+    expect(page.intervals()).toBe(1);
+    await page.fire('email-address', 'focus');
+    expect(page.gets).toHaveLength(2);
+    expect(page.intervals()).toBe(0);
+    page.advance(4 * 60 * 1000);
+    await page.fire('email-address', 'pointerdown');
+    expect(page.gets).toHaveLength(3);
+    expect(page.intervals()).toBe(0);
+  });
+
+  it('caps autofill refreshes per page load while the passkey tile stays usable', async () => {
+    const page = await load(signIn(), {
+      capabilities: { relatedOrigins: true },
+      conditional: true,
+      get: async options =>
+        options.mediation === 'conditional'
+          ? await pendingUntilAborted(options.signal)
+          : await assertionCredential(),
+      replies: optionsReplies(10),
+    });
+    for (let round = 0; round < 5; round += 1) {
+      page.advance(4 * 60 * 1000);
+      await page.fireWindow('pointerdown');
+      await page.tick();
+    }
+    expect(page.gets).toHaveLength(6);
+    expect(page.intervals()).toBe(0);
+    page.advance(4 * 60 * 1000);
+    await page.fireWindow('pointerdown');
+    await page.tick();
+    await page.fire('email-address', 'focus');
+    await page.tick();
+    expect(page.gets).toHaveLength(6);
+    expect(page.intervals()).toBe(0);
+    await page.click('passkey-sign-in');
+    expect(page.gets).toHaveLength(7);
+    expect(page.gets.at(-1)?.mediation).toBeUndefined();
+    expect(page.assigned).toEqual(['/signin/done']);
+  });
+
+  it('counts bfcache restores toward the refresh cap', async () => {
+    const page = await load(signIn(), {
+      capabilities: { relatedOrigins: true },
+      conditional: true,
+      get: async options => await pendingUntilAborted(options.signal),
+      replies: optionsReplies(10),
+    });
+    for (let round = 0; round < 5; round += 1) await page.pageShow();
+    expect(page.gets).toHaveLength(6);
+    await page.pageShow();
+    expect(page.gets).toHaveLength(6);
+    expect(page.intervals()).toBe(0);
   });
 });
 
@@ -3976,5 +4227,107 @@ describe('provider view switcher', () => {
     expect(page.element('provider-view-main').inert).toBe(false);
     expect(page.element('provider-view-other').inert).toBe(false);
     expect(page.element('other-providers-state').getAttribute('role')).toBeNull();
+  });
+});
+
+describe('busy spinner and status tones', () => {
+  it('clears aria-busy on passkey-step-up terminal no_passkey and sets warning tone', async () => {
+    const page = await load(
+      passkeyStepUpPage(
+        'https://app.kilo.ai/admin/staff',
+        RP_ID,
+        'https://app.kilo.ai/signin',
+        '5f0a1f5e-6f5e-4f5e-8f5e-000000000001'
+      ),
+      {
+        capabilities: { relatedOrigins: true },
+        replies: {
+          '/signin/passkey/options': [{ status: 409, data: { error: 'no_passkey' } }],
+        },
+      }
+    );
+    await page.click('passkey-step-up-button');
+    expect(page.element('passkey-step-up-button').disabled).toBe(true);
+    expect(page.element('passkey-step-up-button').getAttribute('aria-busy')).toBeNull();
+    expect(page.element('status').getAttribute('data-tone')).toBe('warning');
+  });
+
+  it('clears #status without duplicating the error banner on passkey-step-up session_mismatch', async () => {
+    const page = await load(
+      passkeyStepUpPage(
+        'https://app.kilo.ai/admin/staff',
+        RP_ID,
+        'https://app.kilo.ai/signin',
+        '5f0a1f5e-6f5e-4f5e-8f5e-000000000001'
+      ),
+      {
+        capabilities: { relatedOrigins: true },
+        replies: {
+          '/signin/passkey/options': [{ status: 409, data: { error: 'session_mismatch' } }],
+        },
+      }
+    );
+    await page.click('passkey-step-up-button');
+    expect(page.element('passkey-step-up-failed').hidden).toBe(false);
+    expect(page.element('passkey-step-up-button').hidden).toBe(true);
+    expect(page.element('passkey-step-up-button').getAttribute('aria-busy')).toBeNull();
+    expect(page.element('status').textContent).toBe('');
+  });
+
+  it('releases passkey-sign-in aria-busy and restores label on bfcache pageshow', async () => {
+    const page = await load(signIn(), {
+      capabilities: { relatedOrigins: true },
+      get: assertionCredential,
+      replies: {
+        '/signin/passkey/options': [OPTIONS_REPLY],
+        '/signin/passkey/verify': [{ status: 200, data: {} }],
+      },
+    });
+    await page.click('passkey-sign-in');
+    expect(page.element('status').getAttribute('data-tone')).toBe('success');
+    await page.pageShow();
+    expect(page.element('passkey-sign-in').disabled).toBe(false);
+    expect(page.element('passkey-sign-in').getAttribute('aria-busy')).toBeNull();
+  });
+});
+
+describe('consent form sentinel single source of truth', () => {
+  it('derives rendered choices and client script from the shared constants', async () => {
+    expect(PERSONAL_ORG_VALUE).toBe('personal');
+    expect(SERVICE_ACCOUNT_CREATE_VALUE).toBe('__create__');
+    const html = await consentPage({
+      clientName: 'Example App',
+      clientId: 'https://app.example/client',
+      lines: [{ scope: 'profile', text: 'Read your profile' }],
+      orgId: null,
+      picker: {
+        organizations: [
+          {
+            id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+            name: 'Org A',
+            canManageServiceAccounts: true,
+          },
+        ],
+        selected: null,
+        allowPersonal: true,
+      },
+      allowServiceAccount: true,
+      serviceAccountId: SERVICE_ACCOUNT_CREATE_VALUE,
+      redirectUri: 'https://app.example/callback',
+      rpId: RP_ID,
+      sessionId: '11111111-1111-4111-8111-111111111111',
+      state: 'ask',
+    }).text();
+    expect(html).toContain(`<option value="${PERSONAL_ORG_VALUE}"`);
+    expect(html).toContain(`<option value="${SERVICE_ACCOUNT_CREATE_VALUE}" selected>`);
+    const scriptSource = readFileSync(
+      new URL('../../src/signin/script.ts', import.meta.url).pathname,
+      'utf8'
+    );
+    expect(scriptSource).toContain(
+      "import { PERSONAL_ORG_VALUE, SERVICE_ACCOUNT_CREATE_VALUE } from './consent-form';"
+    );
+    expect(scriptSource).not.toContain('__create__');
+    expect(scriptSource).not.toContain("'personal'");
   });
 });

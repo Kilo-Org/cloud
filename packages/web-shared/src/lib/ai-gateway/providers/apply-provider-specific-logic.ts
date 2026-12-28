@@ -22,8 +22,8 @@ import {
   isOpenAiModel,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openai';
 import {
+  compileProviderPreferences,
   isGatewayUserByokProviderId,
-  normalizeInferenceProviderId,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import {
   applyMoonshotModelSettings,
@@ -63,6 +63,7 @@ import {
   scrubOpenCodeSpecificProperties,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
 import { replaceReasoningObjectWithReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
+import { getChatReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/reasoning-effort';
 import { isGeminiModel } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
 import {
   applyGeminiReasoningRequestTransform,
@@ -97,8 +98,8 @@ export function remainingOnlyProviders(
   ignoredProviders: readonly string[]
 ): string[] | null {
   if (!only || only.length === 0) return null;
-  const ignored = new Set(ignoredProviders);
-  return only.filter(provider => !ignored.has(normalizeInferenceProviderId(provider)));
+  const matcher = compileProviderPreferences({ ignore: ignoredProviders });
+  return only.filter(provider => matcher.allows(provider));
 }
 
 export function withIgnoredProviders(
@@ -291,13 +292,12 @@ export async function applyProviderSpecificLogic({
   if (rejection) return rejection;
 
   removeModelsFallback(requestedModel, requestToMutate);
-  // Kilo's paid server features are removed for a free model, and for a user BYOK
-  // key that is not a gateway key. A user gateway key keeps them: the gateway
-  // runs them on that account's key.
+  // Filter client features before custom LLMs apply extra_body. A user's own
+  // gateway key keeps paid features on non-free models because that account pays.
   if (isFree || payer === 'user_byok') {
     removePaidServerFeatures(provider, requestedModel, requestToMutate, userId);
   }
-  applyTrackingIds(requestToMutate, provider, userId, taskId);
+  applyTrackingIds(requestToMutate, provider, userId, sessionId ?? taskId);
 
   sanitizeBinaryToolResults(requestToMutate);
 
@@ -305,6 +305,16 @@ export async function applyProviderSpecificLogic({
     sanitizeJsonRefToolResults(requestToMutate);
     // Gemini rejects tools with "schema specified other fields alongside any_of. When using any_of, it must be the only field set."
     repairGeminiToolSchemas(requestToMutate);
+  }
+
+  // Resolve client aliases once. Provider configuration and its reasoning transform
+  // determine the upstream format, so don't normalize again after they run.
+  if (
+    requestToMutate.kind === 'chat_completions' &&
+    requestToMutate.body.reasoning_effort != null
+  ) {
+    const effort = getChatReasoningEffort(requestToMutate.body);
+    if (effort !== null) requestToMutate.body.reasoning_effort = effort;
   }
 
   const isMuse = isMuseModel(servedModel.toLowerCase());
@@ -419,6 +429,10 @@ export async function applyProviderSpecificLogic({
       payer === 'user_gateway' ? null : userByok,
       payer === 'kilo' ? dataRegion : null
     );
+    const vercelSessionId = requestToMutate.body.providerOptions?.gateway?.sessionId;
+    if (typeof vercelSessionId === 'string' && /^[\x21-\x7e]+$/.test(vercelSessionId)) {
+      extraHeaders['x-session-affinity'] = vercelSessionId;
+    }
   }
 
   await provider.transformRequest({

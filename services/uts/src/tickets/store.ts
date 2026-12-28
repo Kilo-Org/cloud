@@ -1,8 +1,16 @@
 import type { UtsEnvironment, UtsTicketPurpose } from '@kilocode/uts-contracts';
 import { and, eq, sql } from 'drizzle-orm';
 import { byteaParameter } from '../bff/session-queries';
-import { type IdentityStore, type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
-import { accounts, refreshGrants } from '../db/schema';
+import {
+  createIdentityStoreSession,
+  type IdentityStore,
+  identityStoreForSession,
+  type UtsDb,
+  type WaitUntil,
+} from '../db/client';
+import { accounts, deviceSessions, refreshGrants } from '../db/schema';
+import { REFRESH_GRANT_LOCK_TIMEOUT_MS } from '../grants/refresh-queries';
+import { DEFAULT_PERSONAL_DOMAIN_SSO_MODE } from '../grants/personal-domain-sso-mode';
 import {
   noPersonalGrantSso,
   resolvePersonalGrantSso,
@@ -16,6 +24,7 @@ import {
   type AuthorityPorts,
 } from '../sso-authority/ports';
 import { issueGrantTicket, issueScopedGrantTicket } from './issue';
+import { issuableRefreshGrant, scopedTicketTargetAllowed, ticketEligibility } from './predicates';
 import { redeemTicket } from './redeem';
 
 /** One-time tickets and their audit rows are committed in the same transaction. */
@@ -34,7 +43,14 @@ export type IssueTicketInput = {
 
 export type IssueTicketResult =
   | { outcome: 'issued'; expiresAt: Date }
-  | { outcome: 'invalid_grant' | 'invalid_target' | 'dpop_mismatch' | 'dpop_replay' };
+  | {
+      outcome:
+        | 'invalid_grant'
+        | 'invalid_target'
+        | 'dpop_mismatch'
+        | 'dpop_replay'
+        | 'temporarily_unavailable';
+    };
 
 /**
  * A ticket for an audience a ticket scope mapping names (migration `0050_grant_scope_tickets.sql`):
@@ -80,10 +96,13 @@ export function ticketAccess(
   ports: AuthorityPorts,
   mode?: PersonalDomainSsoMode
 ): TicketAccess {
-  return work =>
-    withIdentityStore(connectionString, context, store =>
-      work(identityStoreTickets(store, ports, mode))
+  return work => {
+    const session = createIdentityStoreSession(connectionString, context);
+    const store = identityStoreForSession(session);
+    return session.scope(() =>
+      work(identityStoreTickets(store, ports, mode, () => session.release()))
     );
+  };
 }
 
 /**
@@ -103,10 +122,13 @@ async function presentedGrant(db: UtsDb, input: IssueTicketInput) {
     })
     .from(refreshGrants)
     .innerJoin(accounts, eq(accounts.id, refreshGrants.accountId))
+    .innerJoin(deviceSessions, eq(refreshGrants.deviceSessionId, deviceSessions.id))
     .where(
       and(
         eq(refreshGrants.tokenHash, byteaParameter(input.tokenHash)),
-        eq(refreshGrants.id, input.grantId)
+        eq(refreshGrants.id, input.grantId),
+        eq(refreshGrants.clientId, input.clientId),
+        issuableRefreshGrant
       )
     );
   return row ?? null;
@@ -120,14 +142,20 @@ async function presentedGrant(db: UtsDb, input: IssueTicketInput) {
 export function identityStoreTickets(
   store: IdentityStore,
   ports: AuthorityPorts,
-  mode: PersonalDomainSsoMode = 'observe'
+  mode: PersonalDomainSsoMode = DEFAULT_PERSONAL_DOMAIN_SSO_MODE,
+  release?: () => void
 ): TicketStore {
   async function issueAuthority(input: IssueTicketInput, requestedOrgId: string | null) {
     const presented = await store.drizzle(db => presentedGrant(db, input));
     if (presented === null) return null;
     if (!presented.keyMatches) return { authority: null, personal: noPersonalGrantSso };
+    const authorityOrgId = presented.orgId ?? requestedOrgId;
+    const personalLookup =
+      presented.orgId === null &&
+      (presented.ssoConnectionId !== null || presented.primaryEmail !== null);
+    if (authorityOrgId !== null || personalLookup) release?.();
     const [authority, personal] = await Promise.all([
-      resolveOrgAuthorityOrNull(ports, presented.accountId, presented.orgId ?? requestedOrgId),
+      resolveOrgAuthorityOrNull(ports, presented.accountId, authorityOrgId),
       presented.orgId === null
         ? resolvePersonalGrantSso(ports, presented, mode)
         : noPersonalGrantSso,
@@ -139,27 +167,40 @@ export function identityStoreTickets(
     async issue(input) {
       const prefetched = await issueAuthority(input, null);
       if (prefetched === null) return { outcome: 'invalid_grant' };
-      return store.transaction(tx =>
-        issueGrantTicket(tx, input, prefetched.authority, prefetched.personal)
+      return store.transaction(
+        tx => issueGrantTicket(tx, input, prefetched.authority, prefetched.personal),
+        { lockTimeoutMillis: REFRESH_GRANT_LOCK_TIMEOUT_MS }
       );
     },
     async issueForScope(input) {
+      if (!scopedTicketTargetAllowed(input)) {
+        return { outcome: 'invalid_target' };
+      }
       const prefetched = await issueAuthority(input, input.orgId);
       if (prefetched === null) return { outcome: 'invalid_grant' };
-      return store.transaction(tx =>
-        issueScopedGrantTicket(tx, input, prefetched.authority, prefetched.personal)
+      return store.transaction(
+        tx => issueScopedGrantTicket(tx, input, prefetched.authority, prefetched.personal),
+        { lockTimeoutMillis: REFRESH_GRANT_LOCK_TIMEOUT_MS }
       );
     },
 
     async redeem(environment, ticketHash, audience, purpose, resource) {
       const target = await store.drizzle(db => ticketAuthorityTarget(db, ticketHash));
       if (target === null) return { outcome: 'unknown' };
-      const [authority, sessionSso] = await Promise.all([
-        resolveOrgAuthorityOrNull(ports, target.accountId, target.orgId),
-        target.connection === null
-          ? Promise.resolve(null)
-          : ssoAuthorityForConnection(ports.sso, target.connection),
-      ]);
+      const eligibility = ticketEligibility(target, { audience, purpose, resource });
+      if (eligibility.outcome === 'expired') return { outcome: 'unknown' };
+      const needsAuthority = eligibility.outcome === 'eligible';
+      let authority: Awaited<ReturnType<typeof resolveOrgAuthorityOrNull>> = null;
+      let sessionSso: Awaited<ReturnType<typeof ssoAuthorityForConnection>> | null = null;
+      if (needsAuthority) {
+        if (target.orgId !== null || target.connection !== null) release?.();
+        [authority, sessionSso] = await Promise.all([
+          resolveOrgAuthorityOrNull(ports, target.accountId, target.orgId),
+          target.connection === null
+            ? Promise.resolve(null)
+            : ssoAuthorityForConnection(ports.sso, target.connection),
+        ]);
+      }
       return store.transaction(tx =>
         redeemTicket(
           tx,

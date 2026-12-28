@@ -1,6 +1,7 @@
 import { Fragment, type ReactElement } from 'react';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
+import { CODE_REVIEW_PLATFORM_CAPABILITIES } from '@kilocode/app-shared/code-review';
 
 import { Text } from '@/components/ui/text';
 import { Card } from '@/components/ui/card';
@@ -21,6 +22,7 @@ import {
 } from '@/components/agents/repository-card-actions';
 import { connectCardOffer, PROVIDER_COPY } from '@/components/agents/repository-provider-copy';
 import { useOrgBoundary } from '@/lib/hooks/use-organization-queries';
+import { findRepositoryBySelectionKey, parseRepositorySelectionKey } from '@/lib/repo-key';
 import {
   type NewSessionRepository,
   type RepositoryGroup,
@@ -57,9 +59,10 @@ type NewSessionRepositorySectionProps = {
    */
   isCloneEntry: boolean;
   /**
-   * Whether the repository region's final height is known. The branch row and
-   * the provider cards wait for it; the picker above them is a fixed-height
-   * control and always paints. The form gates the rows below this section on
+   * Whether the repository region's final height is known. The provider cards
+   * wait for it; the picker above them is a fixed-height control and always
+   * paints, and the branch selector mounts in its hidden state so its branch
+   * query starts in parallel. The form gates the rows below this section on
    * the same signal, so the cards and those rows enter in one commit: a card's
    * height depends on the persisted collapse list and on whether a repository
    * is selected, and painting it first would push every row under it down after
@@ -67,6 +70,40 @@ type NewSessionRepositorySectionProps = {
    */
   settled: boolean;
 };
+
+function resolveSelectedRepository({
+  value,
+  repositories,
+  groups,
+  settled,
+  organizationId,
+}: {
+  value: string;
+  repositories: readonly NewSessionRepository[];
+  groups: readonly RepositoryGroup[];
+  settled: boolean;
+  organizationId: string | undefined;
+}): NewSessionRepository | null {
+  const selected = findRepositoryBySelectionKey(repositories, value) ?? null;
+  if (selected !== null || settled) {
+    return selected;
+  }
+  const parsed = parseRepositorySelectionKey(value);
+  if (parsed === null) {
+    return null;
+  }
+  if (
+    CODE_REVIEW_PLATFORM_CAPABILITIES[parsed.platform].scopes === 'org' &&
+    organizationId === undefined
+  ) {
+    return null;
+  }
+  const providerGroup = groups.find(group => group.key === parsed.platform);
+  if (providerGroup?.status !== 'loading') {
+    return null;
+  }
+  return { platform: parsed.platform, fullName: parsed.fullName, isPrivate: false };
+}
 
 /**
  * Provider-aware repository section. One group per provider renders its own
@@ -105,9 +142,13 @@ export function NewSessionRepositorySection({
   // selector queries (and keys) the full repository identity. The prefill seeds
   // the same platform-qualified key, so no bare-fullName fallback is needed —
   // one would bind a same-named row on another provider.
-  const selectedRepository =
-    repositories.find(repository => `${repository.platform}:${repository.fullName}` === value) ??
-    null;
+  const selectedRepository = resolveSelectedRepository({
+    value,
+    repositories,
+    groups,
+    settled,
+    organizationId,
+  });
 
   return (
     <View className="gap-2">
@@ -133,11 +174,12 @@ export function NewSessionRepositorySection({
         disabled={disabled}
       />
 
-      {settled && !isCloneEntry ? (
+      {!isCloneEntry ? (
         <RepositoryBranchSelector
           repository={selectedRepository}
           organizationId={organizationId}
           disabled={disabled}
+          visible={settled}
         />
       ) : null}
 

@@ -28,7 +28,7 @@ const SIDE_PANEL_PROOF_VIEWPORT = { height: 600, width: 400 } as const;
 const SIDE_PANEL_PROOF_DEVICE_SCALE_FACTOR = 2;
 
 /** The signed-out side panel always renders this heading; it is the readiness marker. */
-const SIDE_PANEL_SIGNED_OUT_MARKER = 'Sign in to continue';
+const SIDE_PANEL_SIGNED_OUT_MARKER = 'Sign in to Kilo';
 
 const READY_TIMEOUT_MS = 30_000;
 const SERVICE_WORKER_TIMEOUT_MS = 20_000;

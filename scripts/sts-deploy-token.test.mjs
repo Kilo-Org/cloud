@@ -126,7 +126,16 @@ async function runAgainst(
   const outputPath = path.join(dir, 'output');
   const curlLog = path.join(dir, 'curl.log');
   const bashEnv = fastClock ? path.join(dir, 'fast-clock.sh') : undefined;
-  if (bashEnv) writeFileSync(bashEnv, 'sleep() { SECONDS=$((SECONDS + $1)); }\n');
+  const clock = path.join(dir, 'clock');
+  if (bashEnv) {
+    // Unsetting Bash's special SECONDS makes only simulated sleeps advance the clock.
+    const freeze = fastClock === 'manual' ? 'unset SECONDS; SECONDS=0\n' : '';
+    writeFileSync(clock, '0');
+    writeFileSync(
+      bashEnv,
+      `${freeze}sleep() { SECONDS=$((SECONDS + $1)); echo "$SECONDS" > "$CLOCK_FILE"; }\n`
+    );
+  }
   if (output === 'file') {
     writeFileSync(outputPath, '');
   }
@@ -140,6 +149,7 @@ async function runAgainst(
       ACTIONS_ID_TOKEN_REQUEST_TOKEN: REQUEST_TOKEN,
       ACTIONS_ID_TOKEN_REQUEST_URL: `${url}/oidc?api-version=2.0`,
       BASH_ENV: bashEnv,
+      CLOCK_FILE: clock,
       CLOUDFLARE_API_URL: url,
       CURL_SHIM_FAKE: shim === 'fake' ? '1' : undefined,
       CURL_SHIM_LOG: curlLog,
@@ -159,7 +169,8 @@ async function runAgainst(
           .filter(Boolean)
           .map(call => call.split('\n').filter(Boolean))
       : [];
-    return { ...result, curlArgs, requests, written };
+    const elapsed = bashEnv ? Number(readFileSync(clock, 'utf8')) : undefined;
+    return { ...result, curlArgs, elapsed, requests, written };
   } finally {
     server.close();
     rmSync(dir, { force: true, recursive: true });
@@ -271,6 +282,67 @@ test('mint retries verification without minting another token', async () => {
     result.requests.map(request => request.path),
     ['/oidc', MINT_PATH, VERIFY_PATH, VERIFY_PATH]
   );
+  assertNoLeak(result);
+});
+
+test('verification succeeds after more than 30 seconds without a second mint', async () => {
+  const answers = stsAnswers(MINT_PATH, 200, ISSUED);
+  let polls = 0;
+  answers[VERIFY_PATH] = () =>
+    ++polls <= 31 ? { body: { success: false }, status: 401 } : { body: ACTIVE, status: 200 };
+  const result = await runAgainst(answers, ['mint'], { fastClock: 'manual' });
+  assert.equal(result.code, 0);
+  assert.equal(result.elapsed, 32);
+  assert.equal(result.requests.filter(request => request.path === MINT_PATH).length, 1);
+  assert.equal(result.written, `token_id=${TOKEN_ID}\ntoken=${TOKEN}\n`);
+  assertNoLeak(result);
+});
+
+test('persistent verification 401 stops at the deadline and leaves one ID to revoke', async () => {
+  const answers = stsAnswers(MINT_PATH, 200, ISSUED);
+  answers[VERIFY_PATH] = { body: { message: TOKEN }, status: 401 };
+  const result = await runAgainst(answers, ['mint'], { fastClock: 'manual', shim: 'real' });
+  assert.equal(result.code, 1);
+  assert.equal(result.elapsed, 90);
+  assert.equal(
+    errorLine(result.stdout),
+    `::error::Cloudflare did not verify deploy token ${TOKEN_ID} as active within 90s (last HTTP status: 401)`
+  );
+  const last = result.curlArgs.at(-1);
+  assert.equal(last[last.indexOf('--max-time') + 1], '4');
+  assert.equal(result.written, `token_id=${TOKEN_ID}\n`);
+  assertNoLeak(result);
+
+  // The workflow runs revoke separately, even when mint exits nonzero.
+  const id = result.written.trim().split('=')[1];
+  const revoke = await runAgainst(
+    stsAnswers(REVOKE_PATH, 200, { status: 'revoked', tokenId: id }),
+    ['revoke', id]
+  );
+  assert.equal(revoke.code, 0);
+  assert.deepEqual(
+    [...result.requests, ...revoke.requests]
+      .map(request => request.path)
+      .filter(route => route !== VERIFY_PATH),
+    ['/oidc', MINT_PATH, '/oidc', REVOKE_PATH]
+  );
+  assert.equal(revoke.requests.at(-1).body, JSON.stringify({ tokenId: TOKEN_ID }));
+  assertNoLeak(revoke);
+});
+
+test('verification rejects an active bearer with the wrong ID', async () => {
+  const answers = stsAnswers(MINT_PATH, 200, ISSUED);
+  answers[VERIFY_PATH] = {
+    body: { success: true, result: { id: 'f'.repeat(32), status: 'active' } },
+    status: 200,
+  };
+  const result = await runAgainst(answers, ['mint'], {
+    env: { STS_DEPLOY_TOKEN_TEST_VERIFY_TIMEOUT: '2' },
+    fastClock: 'manual',
+  });
+  assert.equal(result.code, 1);
+  assert.equal(result.elapsed, 2);
+  assert.equal(result.written, `token_id=${TOKEN_ID}\n`);
   assertNoLeak(result);
 });
 

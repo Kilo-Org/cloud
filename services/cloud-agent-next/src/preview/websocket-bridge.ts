@@ -25,8 +25,25 @@ function frameBytes(data: string | ArrayBuffer): number {
   return typeof data === 'string' ? frameEncoder.encode(data).byteLength : data.byteLength;
 }
 
+/** The most one direction may hold while a frame waits for the gate or a Blob conversion. */
+export const RELAY_MAX_QUEUED_BYTES = 16 * 1024 * 1024;
+/** Counted per queued frame, so a flood of empty frames is bounded too. */
+const QUEUED_FRAME_OVERHEAD_BYTES = 256;
+
+function queuedFrameBytes(event: MessageEvent): number {
+  const raw: unknown = event.data;
+  const size =
+    typeof raw === 'string'
+      ? frameEncoder.encode(raw).byteLength
+      : raw instanceof Blob
+        ? raw.size
+        : (raw as ArrayBuffer).byteLength;
+  return size + QUEUED_FRAME_OVERHEAD_BYTES;
+}
+
 type ForwardOptions = {
-  isClosed?: () => boolean;
+  isClosed: () => boolean;
+  onQueueFull: () => void;
   maxFrameBytes?: number;
   onFrameTooLarge?: () => void;
   onIdle?: () => void;
@@ -36,34 +53,44 @@ type ForwardQueue = { pending: () => number };
 
 /**
  * Forwards one direction in arrival order. A binary frame can arrive as a Blob,
- * which converts asynchronously, so each send waits for the one before it.
+ * which converts asynchronously, so each send waits for the one before it. A frame that would
+ * push the waiting ones past `RELAY_MAX_QUEUED_BYTES` ends the relay; a lone frame always passes.
  */
 function forwardMessages(
   from: WebSocket,
   to: WebSocket,
   failureReason: string,
   mayForward: (() => Promise<boolean>) | undefined,
-  options: ForwardOptions = {}
+  options: ForwardOptions
 ): ForwardQueue {
   let previous: Promise<void> = Promise.resolve();
   let pending = 0;
+  let queuedBytes = 0;
   from.addEventListener('message', event => {
+    if (options.isClosed()) return;
+    const bytes = queuedFrameBytes(event);
+    if (pending > 0 && queuedBytes + bytes > RELAY_MAX_QUEUED_BYTES) {
+      options.onQueueFull();
+      return;
+    }
     pending += 1;
+    queuedBytes += bytes;
     previous = previous
       .then(async () => {
-        if (options.isClosed?.() === true) return;
+        if (options.isClosed()) return;
         const payload = await messageData(event);
         if (options.maxFrameBytes !== undefined && frameBytes(payload) > options.maxFrameBytes) {
           options.onFrameTooLarge?.();
           return;
         }
         if (mayForward !== undefined && !(await mayForward())) return;
-        if (options.isClosed?.() === true) return;
+        if (options.isClosed()) return;
         to.send(payload);
       })
       .catch(() => closeQuietly(from, 1011, failureReason))
       .finally(() => {
         pending -= 1;
+        queuedBytes -= bytes;
         if (pending === 0) options.onIdle?.();
       });
   });
@@ -75,7 +102,9 @@ const UPSTREAM_CLOSE_DRAIN_MS = 5_000;
 
 /** Decides whether frames may still cross a relay; a close decision ends both sockets. */
 export type SocketRelayGate = {
-  check(): Promise<{ action: 'allow' } | { action: 'close'; closeCode: number; reason: string }>;
+  check(
+    signal?: AbortSignal
+  ): Promise<{ action: 'allow' } | { action: 'close'; closeCode: number; reason: string }>;
   /** How often the gate also runs while no frame crosses. */
   intervalMs: number;
 };
@@ -106,8 +135,10 @@ export function relaySockets(
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
   let recheckTimer: ReturnType<typeof setInterval> | undefined;
   let upstreamCloseTimer: ReturnType<typeof setTimeout> | undefined;
+  const abort = new AbortController();
   const finish = () => {
     closed = true;
+    abort.abort();
     clearTimeout(expiryTimer);
     clearInterval(recheckTimer);
     clearTimeout(upstreamCloseTimer);
@@ -134,7 +165,7 @@ export function relaySockets(
   if (gate !== undefined) {
     mayForward = async () => {
       if (closed) return false;
-      const result = await gate.check();
+      const result = await gate.check(abort.signal);
       if (closed) return false;
       if (result.action === 'close') {
         closeBoth(result.closeCode, result.reason);
@@ -148,13 +179,15 @@ export function relaySockets(
     }, gate.intervalMs);
   }
   const maxFrameBytes = options.maxFrameBytes;
-  const frameOptions: ForwardOptions =
-    maxFrameBytes === undefined
+  const frameOptions = {
+    onQueueFull: () => closeBoth(1013, 'Connection is too slow'),
+    ...(maxFrameBytes === undefined
       ? {}
       : {
           maxFrameBytes: maxFrameBytes.bytes,
           onFrameTooLarge: () => closeBoth(1009, maxFrameBytes.reason),
-        };
+        }),
+  };
   const upstreamToClient = forwardMessages(
     upstream,
     client,
@@ -285,7 +318,7 @@ export function previewSocketGate(options: PreviewSocketGateOptions): SocketRela
 }
 
 /** The preview's UTS parent-authorization gate. */
-function utsSocketGate({ record, check }: PreviewSocketAuthorization): SocketRelayGate {
+export function utsSocketGate({ record, check }: PreviewSocketAuthorization): SocketRelayGate {
   const state = utsSocketLiveness(record);
   let pending: Promise<UtsSocketRevocationOutcome> | undefined;
   return {
@@ -302,6 +335,176 @@ function utsSocketGate({ record, check }: PreviewSocketAuthorization): SocketRel
       return { action: 'allow' };
     },
   };
+}
+
+export type ResponseBodyGateOptions = {
+  expiresAtMs?: number;
+  gate?: SocketRelayGate;
+};
+
+/**
+ * Wraps an HTTP response body so its credential deadline and gate revoke an
+ * active stream, including while idle. Timers start on the first pull and are
+ * cleared when the body ends, errors, or the reader cancels.
+ */
+export function gateResponseBody(
+  body: ReadableStream<Uint8Array>,
+  options: ResponseBodyGateOptions = {}
+): ReadableStream<Uint8Array> {
+  const { expiresAtMs, gate } = options;
+  const reader = body.getReader();
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let cleaned = false;
+  let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+  let recheckTimer: ReturnType<typeof setInterval> | undefined;
+  let timersStarted = false;
+  let pullPending = false;
+  let upstreamTerminal: { kind: 'closed' } | { kind: 'error'; error: unknown } | undefined;
+
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    clearTimeout(expiryTimer);
+    clearInterval(recheckTimer);
+  };
+  const terminate = (reason: string) => {
+    if (cleaned) return;
+    cleanup();
+    void reader.cancel(reason).catch(() => {});
+    try {
+      controller?.error(new Error(reason));
+    } catch {
+      // The downstream may already be closed.
+    }
+  };
+  const finishUpstream = () => {
+    if (cleaned || upstreamTerminal === undefined) return;
+    cleanup();
+    try {
+      if (upstreamTerminal.kind === 'error') controller?.error(upstreamTerminal.error);
+      else controller?.close();
+    } catch {
+      // The downstream may already be closed.
+    }
+  };
+  const recordUpstreamTerminal = (
+    terminal: { kind: 'closed' } | { kind: 'error'; error: unknown }
+  ) => {
+    if (cleaned || upstreamTerminal !== undefined) return;
+    upstreamTerminal = terminal;
+    if (!pullPending) finishUpstream();
+  };
+  void reader.closed.then(
+    () => recordUpstreamTerminal({ kind: 'closed' }),
+    (error: unknown) => recordUpstreamTerminal({ kind: 'error', error })
+  );
+  const armExpiry = () => {
+    if (cleaned || expiresAtMs === undefined) return;
+    const remaining = expiresAtMs - Date.now();
+    if (remaining <= 0) {
+      terminate('Preview session expired');
+      return;
+    }
+    // A timer longer than 2^31-1 ms fires at once; re-arm past the clamp.
+    expiryTimer = setTimeout(
+      () => {
+        if (cleaned) return;
+        if (Date.now() >= expiresAtMs) terminate('Preview session expired');
+        else armExpiry();
+      },
+      Math.min(MAX_TIMER_MS, remaining)
+    );
+  };
+  const checkGate = async (): Promise<{ ok: true } | { ok: false; reason: string }> => {
+    if (expiresAtMs !== undefined && Date.now() >= expiresAtMs) {
+      return { ok: false, reason: 'Preview session expired' };
+    }
+    if (gate === undefined) return { ok: true };
+    let result: Awaited<ReturnType<SocketRelayGate['check']>>;
+    try {
+      result = await gate.check();
+    } catch {
+      return { ok: false, reason: 'Session check unavailable' };
+    }
+    if (result.action === 'close') return { ok: false, reason: result.reason };
+    if (expiresAtMs !== undefined && Date.now() >= expiresAtMs) {
+      return { ok: false, reason: 'Preview session expired' };
+    }
+    return { ok: true };
+  };
+  const startTimers = () => {
+    if (timersStarted) return;
+    timersStarted = true;
+    armExpiry();
+    if (cleaned) return;
+    if (gate !== undefined) {
+      recheckTimer = setInterval(() => {
+        if (cleaned) return;
+        void checkGate().then(result => {
+          if (!result.ok) terminate(result.reason);
+        });
+      }, gate.intervalMs);
+    }
+  };
+
+  return new ReadableStream<Uint8Array>(
+    {
+      start(streamController) {
+        controller = streamController;
+      },
+      async pull(streamController) {
+        controller = streamController;
+        if (cleaned) return;
+        startTimers();
+        if (cleaned) return;
+        pullPending = true;
+        try {
+          let chunk: ReadableStreamReadResult<Uint8Array>;
+          try {
+            chunk = await reader.read();
+          } catch (error) {
+            if (cleaned) return;
+            cleanup();
+            try {
+              streamController.error(error);
+            } catch {
+              // The downstream may already be closed.
+            }
+            return;
+          }
+          if (cleaned) return;
+          if (chunk.done) {
+            cleanup();
+            try {
+              streamController.close();
+            } catch {
+              // The downstream may already be closed.
+            }
+            return;
+          }
+          const gateResult = await checkGate();
+          if (cleaned) return;
+          if (!gateResult.ok) {
+            terminate(gateResult.reason);
+            return;
+          }
+          if (expiresAtMs !== undefined && Date.now() >= expiresAtMs) {
+            terminate('Preview session expired');
+            return;
+          }
+          streamController.enqueue(chunk.value);
+        } finally {
+          pullPending = false;
+        }
+        finishUpstream();
+      },
+      cancel(reason) {
+        cleanup();
+        return reader.cancel(reason);
+      },
+    },
+    { highWaterMark: 0 }
+  );
 }
 
 /**

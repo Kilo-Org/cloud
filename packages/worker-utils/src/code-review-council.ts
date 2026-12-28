@@ -17,8 +17,13 @@
  */
 
 import * as z from 'zod';
+import { utf8ByteLengthExceeds } from './utf8-bytes';
 import {
+  COUNCIL_MAX_SPECIALISTS,
   COUNCIL_MIN_SPECIALISTS,
+  COUNCIL_VERDICT_BLOCK_END,
+  COUNCIL_VERDICT_BLOCK_START,
+  REVIEW_SUMMARY_MARKER,
   type CouncilSpecialistPreset,
 } from '@kilocode/app-shared/code-review';
 import {
@@ -183,7 +188,7 @@ export const COUNCIL_RESULT_MAX_BYTES = 128 * 1024;
 export const CouncilResultManifestSchema = z.object({
   specialists: z
     .array(CouncilSpecialistResultSchema)
-    .max(8)
+    .max(COUNCIL_MAX_SPECIALISTS)
     .superRefine((specialists, ctx) => {
       const seen = new Set<string>();
       for (const specialist of specialists) {
@@ -210,34 +215,6 @@ export type CouncilManifestCapture =
   | { status: 'captured'; manifest: CouncilResultManifest }
   | { status: 'missing' }
   | { status: 'invalid' };
-
-/**
- * Whether the UTF-8 byte length of `str` exceeds `limit`, computed incrementally with an
- * early exit so we never allocate a full byte array just to measure (important for a
- * Worker handling untrusted model output).
- */
-function utf8ByteLengthExceeds(str: string, limit: number): boolean {
-  let bytes = 0;
-  for (let i = 0; i < str.length; i++) {
-    const code = str.charCodeAt(i);
-    if (code < 0x80) bytes += 1;
-    else if (code < 0x800) bytes += 2;
-    else if (code >= 0xd800 && code <= 0xdbff) {
-      // High surrogate: only a valid pair (followed by a low surrogate) is one 4-byte
-      // code point. An unpaired high surrogate is encoded as the 3-byte replacement
-      // character (U+FFFD) and does NOT consume the next unit — matching TextEncoder.
-      const next = str.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        bytes += 4;
-        i++;
-      } else {
-        bytes += 3;
-      }
-    } else bytes += 3; // BMP char, or an unpaired low surrogate (3-byte replacement char)
-    if (bytes > limit) return true;
-  }
-  return false;
-}
 
 /**
  * Balanced-brace scan from `open`, honoring JSON string literals and escapes, returning
@@ -272,9 +249,65 @@ function scanBalancedJson(text: string, open: number, maxChars: number): string 
 }
 
 /**
- * Extracts the balanced JSON payload of the LAST top-level marker (`<!-- TAG {json} -->`)
- * in free text. "Top-level" = the marker starts its own line (only leading horizontal
- * whitespace before `<!--`).
+ * Ranges of Markdown fenced code blocks (backtick or tilde fences). Markers inside these
+ * ranges are illustrative examples, not top-level council output, and are ignored.
+ */
+function fencedCodeRanges(text: string): Array<{ start: number; end: number }> {
+  const ranges: Array<{ start: number; end: number }> = [];
+  let offset = 0;
+  let open: { char: string; length: number; start: number } | null = null;
+
+  while (offset <= text.length) {
+    const newline = text.indexOf('\n', offset);
+    const lineEnd = newline === -1 ? text.length : newline;
+    const line = text.slice(offset, lineEnd).replace(/\r$/, '');
+
+    if (open === null) {
+      const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (match) {
+        open = { char: match[1][0], length: match[1].length, start: offset };
+      }
+    } else {
+      const match = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (match && match[1][0] === open.char && match[1].length >= open.length) {
+        ranges.push({ start: open.start, end: lineEnd });
+        open = null;
+      }
+    }
+
+    if (newline === -1) break;
+    offset = newline + 1;
+  }
+
+  if (open !== null) ranges.push({ start: open.start, end: text.length });
+  return ranges;
+}
+
+function isInFencedCode(index: number, ranges: readonly { start: number; end: number }[]): boolean {
+  return ranges.some(range => index >= range.start && index < range.end);
+}
+
+/** Constant-time string equality for fixed-shape provenance tokens. */
+function constantTimeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+type CouncilMarkerScan = {
+  tagPresent: boolean;
+  json: string | null;
+  nonce: string | null;
+};
+
+/**
+ * Extracts the balanced JSON body of the single top-level marker
+ * (`<!-- TAG [nonce=<token>] {json} -->`) in free text. "Top-level" = the marker starts its
+ * own line (only leading horizontal whitespace before `<!--`) AND is outside Markdown
+ * fenced code blocks.
  *
  * Robustness properties:
  * - **Embedded-marker safety (structural):** the orchestrator emits the marker on its own
@@ -285,69 +318,86 @@ function scanBalancedJson(text: string, open: number, maxChars: number): string 
  *   `^m`, but those can appear UNESCAPED inside JSON strings, so an `^m` anchor would let
  *   a finding containing `\u2028<!-- tag` masquerade as a top-level marker. We anchor only
  *   to `\n`/`\r` (or start-of-text).
+ * - **Fenced-code safety:** markers inside backtick/tilde fences are ignored, so a quoted
+ *   example cannot contend with the real manifest.
+ * - **Single-marker invariant:** more than one top-level marker outside fences is invalid
+ *   (never last-marker-wins), so a trailing injected marker cannot override the real one.
  * - **Version isolation:** the tag must be followed by horizontal whitespace, so a longer
  *   version like `${tag}0` / `${tag}junk` is NOT matched as `tag`.
  * - **`-->`/`}` tolerance:** the JSON is read by a string-aware brace scan, so those chars
  *   inside a finding's text do not truncate it.
- *
- * Only the LAST such marker is scanned (single pass), and callers validate it
- * authoritatively — a malformed/oversized latest marker stays invalid rather than falling
- * back to an earlier one (fail closed, last-marker-wins). `tagPresent` distinguishes "no
- * marker" (missing) from "marker present but no balanced JSON" (invalid).
  */
-function extractLastMarkerJson(
-  text: string,
-  tag: string
-): { tagPresent: boolean; json: string | null } {
+function extractLastMarkerJson(text: string, tag: string): CouncilMarkerScan {
   const starter = new RegExp(`<!--[ \\t]*${tag}[ \\t]+`, 'g');
-  let searchFrom = -1;
+  const fenced = fencedCodeRanges(text);
+  const markers: Array<{ jsonStart: number }> = [];
+
   for (const match of text.matchAll(starter)) {
     // Top-level = only horizontal whitespace between this `<!--` and a real line break
     // (`\n`/`\r`) or start-of-text. Skip mid-line occurrences (embedded in a finding).
     let p = match.index - 1;
     while (p >= 0 && (text[p] === ' ' || text[p] === '\t')) p--;
     if (p >= 0 && text[p] !== '\n' && text[p] !== '\r') continue;
-    searchFrom = match.index + match[0].length;
+    if (isInFencedCode(match.index, fenced)) continue;
+    markers.push({ jsonStart: match.index + match[0].length });
   }
-  if (searchFrom < 0) return { tagPresent: false, json: null };
 
-  // The JSON object must begin immediately after the tag (the `[ \t]+` above consumed the
-  // separating whitespace). Do NOT scan ahead for a `{` — otherwise a malformed marker
-  // with no payload could swallow unrelated JSON later in the message.
-  if (text[searchFrom] !== '{') return { tagPresent: true, json: null };
-  const json = scanBalancedJson(text, searchFrom, COUNCIL_RESULT_MAX_BYTES);
-  if (json === null) return { tagPresent: true, json: null };
+  if (markers.length === 0) return { tagPresent: false, json: null, nonce: null };
+  // More than one top-level marker is ambiguous/forged: fail closed rather than letting a
+  // later marker override an earlier one.
+  if (markers.length > 1) return { tagPresent: true, json: null, nonce: null };
+
+  const { jsonStart: afterTag } = markers[0];
+  let jsonStart = afterTag;
+  let nonce: string | null = null;
+  const nonceMatch = /^nonce=([A-Za-z0-9_-]+)[ \t]+/.exec(text.slice(afterTag));
+  if (nonceMatch) {
+    nonce = nonceMatch[1];
+    jsonStart = afterTag + nonceMatch[0].length;
+  }
+
+  // The JSON object must begin immediately after the tag/(optional nonce header). Do NOT
+  // scan ahead for a `{` — otherwise a malformed marker with no JSON body could swallow
+  // unrelated JSON later in the message.
+  if (text[jsonStart] !== '{') return { tagPresent: true, json: null, nonce };
+  const json = scanBalancedJson(text, jsonStart, COUNCIL_RESULT_MAX_BYTES);
+  if (json === null) return { tagPresent: true, json: null, nonce };
 
   // Require the marker to be framed: optional horizontal whitespace then its closing
   // `-->` immediately after the balanced object. This confirms the object belongs to this
   // marker rather than being loose JSON that merely follows the tag.
-  let after = searchFrom + json.length;
+  let after = jsonStart + json.length;
   while (text[after] === ' ' || text[after] === '\t') after++;
-  if (text.slice(after, after + 3) !== '-->') return { tagPresent: true, json: null };
+  if (text.slice(after, after + 3) !== '-->') return { tagPresent: true, json: null, nonce };
 
-  return { tagPresent: true, json };
+  return { tagPresent: true, json, nonce };
 }
 
 /**
  * Extracts and validates the combined council manifest from the orchestrator's final
  * message.
  *
- * The LAST top-level marker (see `extractLastMarkerJson`) is authoritative — real models
- * add a trailing sentence after the marker, but a later marker supersedes an earlier one.
- * The JSON is read by a brace-aware scan, so `-->`/`}` inside a finding's text does not
- * truncate it, and marker text quoted inside a finding is excluded structurally (it is not
- * at line start). A malformed or oversized latest marker stays `invalid` (fail closed) —
- * it never falls back to an earlier result. Schema is strict only where it must be
- * (each specialist's `vote`).
+ * The single top-level marker outside fenced code blocks is authoritative. More than one
+ * top-level marker, a malformed/oversized marker, or (when `expectedNonce` is supplied) a
+ * missing/mismatched run-scoped `nonce=<token>` header all stay `invalid` (fail closed).
  */
 export function parseCouncilResultManifest(
-  text: string | null | undefined
+  text: string | null | undefined,
+  options?: { expectedNonce?: string | null }
 ): CouncilManifestCapture {
   if (!text) return { status: 'missing' };
 
-  const { tagPresent, json } = extractLastMarkerJson(text, COUNCIL_RESULT_MARKER_TAG);
+  const { tagPresent, json, nonce } = extractLastMarkerJson(text, COUNCIL_RESULT_MARKER_TAG);
   if (!tagPresent) return { status: 'missing' };
   if (json === null) return { status: 'invalid' };
+
+  const expectedNonce = options?.expectedNonce;
+  if (expectedNonce) {
+    if (nonce === null || !constantTimeEqual(nonce, expectedNonce)) {
+      return { status: 'invalid' };
+    }
+  }
+
   if (utf8ByteLengthExceeds(json, COUNCIL_RESULT_MAX_BYTES)) return { status: 'invalid' };
 
   try {
@@ -499,6 +549,30 @@ export function enabledSpecialists(council: CodeReviewCouncilConfig): CouncilSpe
 }
 
 /**
+ * Resolves a council specialist's effective model and thinking effort against the review's
+ * base selection. This is the single source of truth for runtime sub-agent building, persisted
+ * council results, and forwarded ReviewAgents.
+ *
+ * A specialist with its own model runs on that model and only its own thinking effort (never
+ * inheriting the base effort, since variants are model-specific). A specialist without its own
+ * model inherits both the base model and the base thinking effort unless it overrides the effort.
+ */
+export function resolveCouncilSpecialistSelection(params: {
+  specialist: CouncilSpecialist;
+  baseModel: string;
+  baseThinkingEffort: string | null | undefined;
+}): { model: string; thinkingEffort: string | null } {
+  const { specialist, baseModel, baseThinkingEffort } = params;
+  const ownModel = specialist.model_slug?.trim();
+  const usesBaseModel = !ownModel;
+  return {
+    model: ownModel || baseModel,
+    thinkingEffort:
+      specialist.thinking_effort ?? (usesBaseModel ? (baseThinkingEffort ?? null) : null),
+  };
+}
+
+/**
  * Whether there is a runnable council definition: enabled, with at least
  * `COUNCIL_MIN_SPECIALISTS` enabled specialists. A council below the minimum must not
  * render or execute as a council (it falls back to a standard review). This only guards
@@ -527,12 +601,7 @@ export function formatAggregationStrategy(strategy: string | null | undefined): 
 // PR summary Council Review section (code-owned, injected into the review comment)
 // ============================================================================
 
-/** Delimiters for the code-owned Council Review section injected into the PR summary comment. */
-export const COUNCIL_VERDICT_BLOCK_START = '<!-- kilo-council-verdict:start -->';
-export const COUNCIL_VERDICT_BLOCK_END = '<!-- kilo-council-verdict:end -->';
-
-/** Leading marker every Kilo review summary comment carries; the section is inserted after it. */
-const KILO_REVIEW_COMMENT_MARKER = '<!-- kilo-review -->';
+export { COUNCIL_VERDICT_BLOCK_START, COUNCIL_VERDICT_BLOCK_END };
 
 /** One-line explanation of what each governance mode does, shown as an info line in the section. */
 const GOVERNANCE_EXPLANATIONS: Record<CouncilAggregationStrategy, string> = {
@@ -656,7 +725,7 @@ export function upsertCouncilVerdictInBody(body: string, section: string): strin
     // Start marker without a matching end (corrupted) — fall through and insert fresh.
   }
 
-  const markerIdx = body.indexOf(KILO_REVIEW_COMMENT_MARKER);
+  const markerIdx = body.indexOf(REVIEW_SUMMARY_MARKER);
   if (markerIdx !== -1) {
     const lineEnd = body.indexOf('\n', markerIdx);
     const insertAt = lineEnd === -1 ? body.length : lineEnd;
@@ -676,6 +745,7 @@ export function upsertCouncilVerdictInBody(body: string, section: string): strin
 // locally. `presetToSpecialist` stays because it returns the db-persisted
 // specialist shape.
 export {
+  COUNCIL_MAX_SPECIALISTS,
   COUNCIL_MIN_SPECIALISTS,
   COUNCIL_SPECIALIST_PRESETS,
   type CouncilSpecialistPreset,

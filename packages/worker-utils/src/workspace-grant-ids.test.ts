@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import { UTS_RUNTIME_DELEGATION_ACTOR } from '@kilocode/sts-contracts/service-names';
 import { describe, expect, it } from 'vitest';
 import { WorkspaceParentBindingSchema } from './workspace-sidebar-grant';
-import { WorktreeGrantBindingSchema } from './worktree-runtime-grant';
+import {
+  WORKTREE_GRANT_ACTOR,
+  WorktreeGrantBindingSchema,
+  WorktreeGrantRequestSchema,
+} from './worktree-runtime-grant';
 
 const owner = 'user-1';
 
@@ -38,6 +43,20 @@ function sidebarParent(overrides: Record<string, unknown> = {}) {
 // The stored JSONB binding and a token's `sid` compare as text, while the `uuid` column matches
 // either case: an uppercase id would find the row its revoke then misses.
 describe('workspace grant ids', () => {
+  it('shares the canonical runtime delegation actor for worktree grant requests', () => {
+    expect(WORKTREE_GRANT_ACTOR).toBe(UTS_RUNTIME_DELEGATION_ACTOR);
+    expect(WORKTREE_GRANT_ACTOR).toBe('cloud-agent-next');
+    const request = {
+      action: 'renew',
+      binding: worktreeBinding(),
+      audience: WORKTREE_GRANT_ACTOR,
+    };
+    expect(WorktreeGrantRequestSchema.safeParse(request).success).toBe(true);
+    expect(
+      WorktreeGrantRequestSchema.safeParse({ ...request, audience: 'cloud-agent-next-drifted' })
+        .success
+    ).toBe(false);
+  });
   it('accept lowercase ids only in a worktree grant binding', () => {
     expect(WorktreeGrantBindingSchema.safeParse(worktreeBinding()).success).toBe(true);
     const upper = randomUUID().toUpperCase();

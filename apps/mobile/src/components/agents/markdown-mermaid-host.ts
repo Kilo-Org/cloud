@@ -1,5 +1,6 @@
 export const MERMAID_VERSION = '11.12.0';
 export const SCRIPT_FILE_NAME = `mermaid-${MERMAID_VERSION}.js`;
+export const PAGE_FILE_NAME = `diagram-${MERMAID_VERSION}.html`;
 
 /**
  * The static page every diagram loads. It renders nothing until the app

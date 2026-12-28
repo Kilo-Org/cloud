@@ -1,3 +1,4 @@
+import { memo, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 
@@ -36,7 +37,7 @@ type MarkdownCodeFenceProps = {
  * Android does not fold it into the message group's name ahead of the role;
  * an unnamed fence keeps a bare chip rather than an empty focus stop.
  */
-export function MarkdownCodeFence({
+export const MarkdownCodeFence = memo(function MarkdownCodeFence({
   code,
   language,
   palette,
@@ -44,7 +45,13 @@ export function MarkdownCodeFence({
   onCopyCode,
 }: Readonly<MarkdownCodeFenceProps>) {
   const { t } = useTranslation();
-  const copy = onCopyCode ?? ((source: string) => void performCopy(source));
+  const copy = useMemo(
+    () => onCopyCode ?? ((source: string) => void performCopy(source)),
+    [onCopyCode]
+  );
+  const handleCopy = useCallback(() => {
+    copy(code);
+  }, [copy, code]);
   return (
     <View
       className="my-1 overflow-hidden rounded-lg px-3 pb-3"
@@ -70,9 +77,7 @@ export function MarkdownCodeFence({
           hitSlop={SECTION_ACTION_HIT_SLOP}
           accessibilityRole="button"
           accessibilityLabel={t('common.copy')}
-          onPress={() => {
-            copy(code);
-          }}
+          onPress={handleCopy}
         >
           <Clipboard size={14} color={palette.mutedTextColor} />
         </Pressable>
@@ -86,4 +91,4 @@ export function MarkdownCodeFence({
       />
     </View>
   );
-}
+});

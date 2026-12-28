@@ -8,7 +8,7 @@ const provider = {
   slug: 'openai',
   name: 'OpenAI',
   displayName: 'OpenAI',
-  dataPolicy: { training: false, retainsPrompts: true, canPublish: false },
+  dataPolicy: { noTraining: true, zdr: false, canPublish: false },
 };
 const model: OpenRouterModel = {
   slug: id,
@@ -25,7 +25,7 @@ const model: OpenRouterModel = {
     variant: 'standard',
     is_free: false,
     pricing: { prompt: '1', completion: '2' },
-    data_policy: { retainsPrompts: false, safetyRetention: false },
+    data_policy: { zdr: true, safetyRetention: false },
   },
 };
 const models = {
@@ -53,31 +53,31 @@ function retention(routes: ZdrRoutes | null, inventory: GatewayModelMap = models
 test('uses every route of the provider, not just the ZDR card or another provider', () => {
   const routes = inventory(standard, fast);
   expect(retention(routes)).toEqual({
-    retainsPrompts: false,
+    zdr: true,
     safetyRetention: true,
   });
   const strict = inventory(standard, { ...fast, safety_retention: false });
-  expect(retention(strict)).toEqual({ retainsPrompts: false });
+  expect(retention(strict)).toEqual({ zdr: true });
 });
 
 test('one non-ZDR tag prevents a guarantee even if another variant covers the same tag', () => {
   const routes = inventory(standard, { ...fast, model_id: `${id}:free` });
-  expect(retention(routes)).toEqual({ retainsPrompts: true });
+  expect(retention(routes)).toEqual({ zdr: false });
 });
 
 test('falls back to the provider when the inventory or tag information is unavailable', () => {
   const routes = inventory(standard, fast);
-  expect(retention(null)).toEqual({ retainsPrompts: true });
-  expect(retention(routes, {})).toEqual({ retainsPrompts: true });
+  expect(retention(null)).toEqual({ zdr: false });
+  expect(retention(routes, {})).toEqual({ zdr: false });
   expect(retention(routes, { [id]: { id, name: 'Astra', endpoints: [standard, {}] } })).toEqual({
-    retainsPrompts: true,
+    zdr: false,
   });
 });
 
 test('skips a malformed entry without granting its route ZDR or losing valid routes', () => {
   const routes = inventory(standard, { model_id: id, tag: 'openai/fast' });
   expect(routes.get(id)?.get('openai')).toBe('zdr');
-  expect(retention(routes)).toEqual({ retainsPrompts: true });
+  expect(retention(routes)).toEqual({ zdr: false });
 });
 
 test('normalizes casing and whitespace while preserving the full route tier', () => {
@@ -87,7 +87,7 @@ test('normalizes casing and whitespace while preserving the full route tier', ()
   );
   const endpoints = [{ tag: 'OpenAI' }, { tag: 'OPENAI/fast ' }];
   expect(retention(routes, { [id]: { id, name: 'Astra', endpoints } })).toEqual({
-    retainsPrompts: false,
+    zdr: true,
     safetyRetention: true,
   });
 });

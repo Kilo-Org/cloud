@@ -430,6 +430,36 @@ describe('handleCliV2Sessions', () => {
     expect(maxInFlight).toBe(3);
   });
 
+  it('batches pre-delete writes and existence checks across a leaf batch', async () => {
+    const user = await insertTestUser();
+    const sessionIds = [newSessionId('b0'), newSessionId('b1'), newSessionId('b2')];
+    for (const [index, sessionId] of sessionIds.entries()) {
+      await insertSession(
+        user.id,
+        sessionId,
+        undefined,
+        `00000000-0000-4000-8000-00000000002${index + 1}`
+      );
+    }
+    mockIngestDelete(user.id);
+    const transactionSpy = jest.spyOn(db, 'transaction');
+    const selectSpy = jest.spyOn(db, 'select');
+
+    const outcome = await handleCliV2Sessions({
+      request: { user_id: user.id } as UserDeletionRequest,
+      step: runningStep(),
+      context: handlerContext(),
+    });
+
+    expect(outcome).toEqual({
+      kind: 'succeeded',
+      progress: { ...SYNC_ERASURE_PROGRESS, processed_count: 3 },
+    });
+    expect(transactionSpy).toHaveBeenCalledTimes(1);
+    // Two leaf loads (each builds a child subquery), one grouped existence check, and two final checks.
+    expect(selectSpy).toHaveBeenCalledTimes(7);
+  });
+
   it('nulls public_id before the ingest DELETE is sent', async () => {
     const user = await insertTestUser();
     const sessionId = newSessionId('pub');

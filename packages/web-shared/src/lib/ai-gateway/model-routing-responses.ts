@@ -4,6 +4,7 @@ import type { ManagedGatewayId } from '@kilocode/web-shared/lib/ai-gateway/provi
 import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
 import { ORGANIZATION_DATA_REGION_NAMES } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import { filterAllowedInferenceProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import {
   KILO_AUTO_BALANCED_MODEL,
   KILO_AUTO_FREE_MODEL,
@@ -16,6 +17,10 @@ import {
   type CustomRouterErrorCode,
 } from '@kilocode/auto-routing-contracts';
 import type { AutoDecisionRejection } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-decision';
+import {
+  NO_ELIGIBLE_PROVIDER_CAN_SERVE_SELECTED_MODEL_MESSAGE,
+  REQUESTED_MODEL_NOT_ALLOWED_FOR_TEAM_MESSAGE,
+} from '@kilocode/app-shared/code-review';
 
 export function dataCollectionRequiredResponse() {
   const error =
@@ -48,14 +53,7 @@ export function allowedInferenceProviders(
   inferenceProviders: readonly string[],
   ...providerConfigs: ReadonlyArray<OpenRouterProviderConfig | undefined>
 ): string[] {
-  return inferenceProviders.filter(inferenceProvider =>
-    providerConfigs.every(
-      provider =>
-        !provider ||
-        ((!provider.only || provider.only.includes(inferenceProvider)) &&
-          (!provider.ignore || !provider.ignore.includes(inferenceProvider)))
-    )
-  );
+  return filterAllowedInferenceProviders(inferenceProviders, ...providerConfigs);
 }
 
 // Policy refusals never answer 401 or 403: Kilo clients read those statuses as a rejected Kilo
@@ -64,8 +62,8 @@ export function allowedInferenceProviders(
 export function inferenceProvidersNotAllowedResponse(inferenceProviders: readonly string[]) {
   const error =
     inferenceProviders.length > 0
-      ? `No eligible provider can serve the selected model. Please enable provider: ${inferenceProviders.join(', ')}`
-      : 'No eligible provider can serve the selected model.';
+      ? `${NO_ELIGIBLE_PROVIDER_CAN_SERVE_SELECTED_MODEL_MESSAGE} Select another model, update your provider routing settings, or ask an organization admin to enable provider: ${inferenceProviders.join(', ')}.`
+      : `${NO_ELIGIBLE_PROVIDER_CAN_SERVE_SELECTED_MODEL_MESSAGE} Select another model or update your provider routing settings.`;
   return NextResponse.json(
     {
       error: error,
@@ -127,7 +125,22 @@ export function modelNotAllowedResponse() {
     {
       error: 'Model not allowed for your team.',
       error_type: ProxyErrorType.model_not_allowed,
-      message: 'The requested model is not allowed for your team.',
+      message: REQUESTED_MODEL_NOT_ALLOWED_FOR_TEAM_MESSAGE,
+    },
+    { status: 404 }
+  );
+}
+
+/** `region` is the organization's inference region, which can also be why nothing classifies. */
+export function classifierNotAllowedResponse(region: OrganizationDataRegion | null) {
+  const error = region
+    ? `No Auto classifier is available in your organization's inference region (${ORGANIZATION_DATA_REGION_NAMES[region]}) under its current settings, so routing cannot be previewed.`
+    : "Your organization's model, provider or data collection settings do not allow the Auto classifier, so routing cannot be previewed.";
+  return NextResponse.json(
+    {
+      error,
+      error_type: ProxyErrorType.model_not_allowed,
+      message: `${error} Auto requests still work and use a fallback model. An organization admin can review these settings on the Providers & Models page.`,
     },
     { status: 404 }
   );

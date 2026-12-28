@@ -18,6 +18,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Copy, Check, KeyRound, Plus, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
+import { STEP_UP_REQUIRED_ERROR } from '@/lib/admin/admin-error-codes';
 import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
 import {
@@ -157,7 +158,7 @@ export default function AdminReadProxyPage() {
   };
 
   const handleMutationError = (err: { message: string }) => {
-    if (err.message === 'uts_step_up_required') {
+    if (err.message === STEP_UP_REQUIRED_ERROR) {
       setMutationStepUpRequired(true);
       toast.error(
         'Fresh passkey verification required (within 10 minutes). Click Verify with passkey to continue.'
@@ -204,7 +205,7 @@ export default function AdminReadProxyPage() {
       toast.success('Read proxy token minted. Copy it now — it will not be shown again.');
     },
     onError: err => {
-      if (err.message === 'uts_step_up_required') {
+      if (err.message === STEP_UP_REQUIRED_ERROR) {
         setMintOpen(false);
       }
       handleMutationError(err);
@@ -257,7 +258,7 @@ export default function AdminReadProxyPage() {
   }
 
   const isStepUpError =
-    error?.message === 'uts_step_up_required' || mutationStepUpRequired || reauthRequired;
+    error?.message === STEP_UP_REQUIRED_ERROR || mutationStepUpRequired || reauthRequired;
   const nowMs = Date.now();
   const allTokens = isSuccess ? (data?.tokens ?? []) : [];
   const activeTokens = allTokens.filter(

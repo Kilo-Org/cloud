@@ -1,4 +1,5 @@
 import { legacyCredentialIssuanceRefusal } from '@/lib/auth/legacy-credential-issuance';
+import { AUTH_REFUSAL_CODES } from '@/lib/auth/refusal-codes';
 import { NextResponse } from 'next/server';
 import { captureMessage } from '@sentry/nextjs';
 import {
@@ -15,7 +16,11 @@ import {
   reportAttestedKeyCollision,
   KeyCollisionError,
 } from '@/lib/auth/native-admission';
-import { verifyNativeAdmissionOrRefuse } from '@/lib/auth/native-admission-gate';
+import {
+  nativeAdmissionRefusalResponse,
+  verifyNativeAdmissionOrRefuse,
+} from '@/lib/auth/native-admission-gate';
+import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
 import {
   checkNativeTokenUserRateLimit,
   isNativeTokenAddressRateLimited,
@@ -92,7 +97,7 @@ async function exchangeForDeviceSession(
   // count this rule at this point. Only a rule that answered `allowed`
   // proceeds: a rule that is not configured refuses here.
   if (await isNativeTokenAddressRateLimited(request)) {
-    return NextResponse.json({ error: 'RATE_LIMITED' }, { status: 429 });
+    return NextResponse.json({ error: AUTH_REFUSAL_CODES.rateLimited }, { status: 429 });
   }
 
   let exchangeBody: unknown;
@@ -102,7 +107,9 @@ async function exchangeForDeviceSession(
     if (!(error instanceof BoundedJsonTooLargeError)) throw error;
     return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
   }
-  const admission = await verifyNativeAdmissionOrRefuse(exchangeBody);
+  const admission = await verifyNativeAdmissionOrRefuse(exchangeBody, {
+    callerAddress: callerAddressFromHeaders(request.headers),
+  });
   if (!admission.ok) return admission.response;
   const { verification } = admission;
 
@@ -110,15 +117,24 @@ async function exchangeForDeviceSession(
     ? await getUserFromBearerForCredentialExchange(request.headers, { legacy: 'five-year-api' })
     : await getSessionAuth(request);
 
+  if (auth.user) {
+    attempt.userId = auth.user.id;
+    attempt.email = auth.user.google_user_email;
+  } else if (auth.refusedAccount) {
+    attempt.userId = auth.refusedAccount.id;
+    attempt.email = auth.refusedAccount.email;
+  }
+
   if (auth.authFailedResponse) {
+    if (auth.refusalReason) {
+      attempt.failureReason = auth.refusalReason;
+    }
     return auth.authFailedResponse;
   }
 
   if (!auth.user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
-  attempt.userId = auth.user.id;
-  attempt.email = auth.user.google_user_email;
 
   // An exchange mints the same credentials as a native sign-in, so it re-runs
   // the sign-in gates the token route applies: the resolved account's domain
@@ -152,7 +168,7 @@ async function exchangeForDeviceSession(
   if (verification.existingKeyUserId && verification.existingKeyUserId !== auth.user.id) {
     captureMessage('native_attested_key_ownership_mismatch');
     countAdmissionCondition('native_admission_refused');
-    return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
+    return nativeAdmissionRefusalResponse();
   }
 
   // Android verification and the non-production sentinel carry no key id, so
@@ -175,7 +191,7 @@ async function exchangeForDeviceSession(
     } catch (error) {
       if (error instanceof KeyCollisionError) {
         reportAttestedKeyCollision();
-        return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
+        return nativeAdmissionRefusalResponse();
       }
       if (error instanceof DeviceSessionOwnerUnavailableError) {
         return NextResponse.json({ error: 'BLOCKED' }, { status: 403 });
@@ -216,6 +232,8 @@ async function getSessionAuth(request: Request) {
     return {
       user: null,
       authFailedResponse: NextResponse.json({ error: 'Invalid origin' }, { status: 403 }),
+      refusedAccount: undefined,
+      refusalReason: undefined,
     };
   }
 

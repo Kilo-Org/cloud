@@ -2,11 +2,16 @@
 // Compute the content-addressed key for a CI check cache entry.
 //
 // Usage:
-//   node scripts/ci/check-cache-key.mjs --kind <test|typecheck|lint> \
+//   node scripts/ci/check-cache-key.mjs --kind <test|typecheck|lint|build> \
 //     --target <workspace-or-group> --os <os> --arch <arch> \
 //     [--shard <shard>] [--dirs <json-array>]
+//   node scripts/ci/check-cache-key.mjs --batch-workspaces --kind <kind> \
+//     --os <os> --arch <arch> [--workspaces <json-array>] [--shard <shard>]
 //
-// Prints `key=<cache-key>` and `cacheable=true|false` to stdout. The key hashes
+// Prints `key=<cache-key>` and `cacheable=true|false` to stdout. In
+// `--batch-workspaces` mode it prints one JSON array of `{target, key, cacheable}`
+// entries, one per workspace (all workspaces when `--workspaces` is omitted), so
+// a per-workspace pass cache computes every key in one process. The key hashes
 // the check kind, target, shard, runner OS and architecture, the root inputs
 // every check reads, and `git rev-parse HEAD:<dir>` for the target workspace's
 // transitive dependency closure (including cross-workspace relative references
@@ -15,30 +20,33 @@
 // check without a cache entry.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 
 import {
+  PACKAGE_TYPECHECK_GROUPS,
   lintGroupForWorkspace,
   packageTypecheckGroups,
   relativeReferences,
+  workspaceDirs,
 } from '../affected-workspaces.mjs';
 
 const SCHEMA = 'ci-check-cache-v1';
 const KEY_PREFIX = 'ci-check-v1';
 
-export const ROOT_FILES = [
+// Root inputs every check kind reads: dependency resolution, Node, and the key
+// computation itself. A change here can move any check kind's result.
+const SHARED_ROOT_FILES = [
   '.nvmrc',
+  '.npmrc',
+  '.pnpmfile.cjs',
+  '.pnpmfile.mjs',
   'pnpm-lock.yaml',
   'package.json',
   'pnpm-workspace.yaml',
   'patches',
   'tsconfig.json',
   'tsconfig.base.json',
-  '.oxlintrc.json',
-  'oxlint-plugin-drizzle.js',
-  'tools/oxlint',
-  'apps/mobile/.oxlintrc.json',
   '.github/actions/trpc-declarations',
   '.github/actions/harness-sdk-build',
   '.github/actions/ttsc-plugin-cache',
@@ -46,12 +54,31 @@ export const ROOT_FILES = [
   'scripts/harness-sdk-build-key.mjs',
   'scripts/trpc-declaration-key.mjs',
   'scripts/ttsc-plugin-key.mjs',
-  'scripts/typecheck-all.sh',
-  'scripts/lint-all.sh',
   'scripts/affected-workspaces.mjs',
   'scripts/ci/check-cache-key.mjs',
+  // The workflow defines every check's cache wiring and job inputs, so a
+  // workflow edit must invalidate every check kind, not only lint.
   '.github/workflows/ci.yml',
 ];
+
+// Lint reads the oxlint config, its plugins, and the lint script; none of
+// those can change a type program, a test result, or a build artifact.
+const LINT_ROOT_FILES = [
+  '.oxlintrc.json',
+  'oxlint-plugin-drizzle.js',
+  'tools/oxlint',
+  'apps/mobile/.oxlintrc.json',
+  'scripts/lint-all.sh',
+];
+
+// Typecheck reads the orchestration script on top of the shared inputs.
+const TYPECHECK_ROOT_FILES = ['scripts/typecheck-all.sh'];
+
+export const ROOT_FILES_BY_KIND = {
+  test: SHARED_ROOT_FILES,
+  typecheck: [...SHARED_ROOT_FILES, ...TYPECHECK_ROOT_FILES],
+  lint: [...SHARED_ROOT_FILES, ...LINT_ROOT_FILES],
+};
 
 const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs', '.json', '.jsonc'];
 
@@ -66,13 +93,18 @@ function parseArgs(argv) {
   const args = {};
   for (let index = 0; index < argv.length; index++) {
     const flag = argv[index];
+    if (flag === '--batch-workspaces') {
+      args.batchWorkspaces = true;
+      continue;
+    }
     if (
       flag !== '--kind' &&
       flag !== '--target' &&
       flag !== '--os' &&
       flag !== '--arch' &&
       flag !== '--shard' &&
-      flag !== '--dirs'
+      flag !== '--dirs' &&
+      flag !== '--workspaces'
     ) {
       throw new Error(`unknown argument: ${flag}`);
     }
@@ -80,87 +112,34 @@ function parseArgs(argv) {
     if (value === undefined) throw new Error(`missing value for ${flag}`);
     args[flag.slice(2)] = value;
   }
-  for (const required of ['kind', 'target', 'os', 'arch']) {
-    if (!args[required]) throw new Error(`missing --${required}`);
+  const required = ['kind', 'os', 'arch'];
+  if (!args.batchWorkspaces) required.unshift('target');
+  for (const name of required) {
+    if (!args[name]) throw new Error(`missing --${name}`);
   }
-  if (!['test', 'typecheck', 'lint'].includes(args.kind)) {
+  if (!['test', 'typecheck', 'lint', 'build'].includes(args.kind)) {
     throw new Error(`unsupported kind: ${args.kind}`);
   }
-  if (args.dirs !== undefined) {
-    const parsed = JSON.parse(args.dirs);
+  for (const field of ['dirs', 'workspaces']) {
+    if (args[field] === undefined) continue;
+    const parsed = JSON.parse(args[field]);
     if (!Array.isArray(parsed) || parsed.some(entry => typeof entry !== 'string')) {
-      throw new Error('--dirs must be a JSON array of strings');
+      throw new Error(`--${field} must be a JSON array of strings`);
     }
-    args.dirs = parsed;
+    args[field] = parsed;
   }
   return args;
 }
 
-function parseWorkspacePatterns(text) {
-  const patterns = [];
-  let inPackages = false;
-  for (const line of text.split(/\r?\n/)) {
-    if (/^packages:\s*(?:#.*)?$/.test(line)) {
-      inPackages = true;
-      continue;
-    }
-    if (!inPackages) continue;
-    if (/^\s*#/.test(line)) continue;
-    if (/^\S/.test(line)) break;
-    const item = line.match(/^\s*-\s*['"]?([^'"\s#]+)['"]?\s*(?:#.*)?$/);
-    if (item) patterns.push(item[1]);
-  }
-  return patterns;
-}
-
-function expandWorkspacePattern(root, pattern) {
-  if (pattern.startsWith('!')) return [];
-  const segments = pattern.replace(/^\.\//, '').split('/').filter(Boolean);
-  let current = [''];
-  for (const segment of segments) {
-    const next = [];
-    if (!segment.includes('*')) {
-      for (const base of current) next.push(base ? `${base}/${segment}` : segment);
-    } else {
-      const escaped = segment
-        .split('*')
-        .map(part => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&'))
-        .join('.*');
-      const matcher = new RegExp(`^${escaped}$`);
-      for (const base of current) {
-        let entries;
-        try {
-          entries = readdirSync(join(root, base), { withFileTypes: true });
-        } catch (error) {
-          if (error?.code === 'ENOENT') continue;
-          throw error;
-        }
-        for (const entry of entries) {
-          if (!entry.isDirectory() || entry.name === 'node_modules' || entry.name.startsWith('.'))
-            continue;
-          if (matcher.test(entry.name)) next.push(base ? `${base}/${entry.name}` : entry.name);
-        }
-      }
-    }
-    current = next;
-  }
-  return current.filter(relative => existsSync(join(root, relative, 'package.json')));
-}
-
 function loadWorkspaces(root) {
-  let yaml;
   let snapshot;
   try {
-    yaml = readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8');
     snapshot = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
   } catch {
     return null;
   }
   if (!snapshot || typeof snapshot !== 'object') return null;
-  const dirs = new Set();
-  for (const pattern of parseWorkspacePatterns(yaml)) {
-    for (const dir of expandWorkspacePattern(root, pattern)) dirs.add(dir);
-  }
+  const dirs = new Set(workspaceDirs(root));
   if (dirs.size === 0) return null;
 
   const byDir = new Map();
@@ -226,10 +205,14 @@ function groupTarget(kind, target, workspaces) {
 
   if (kind === 'typecheck') {
     if (target === 'web') {
-      const roots = dirsWhere(info => ['web', '@kilocode/storybook'].includes(info.name));
+      const roots = dirsWhere(info => info.name === 'web');
       return roots.length > 0 ? { roots, extras: ['dev'] } : null;
     }
-    if (target === 'packages-1' || target === 'packages-2') {
+    if (target === 'storybook') {
+      const roots = dirsWhere(info => info.name === '@kilocode/storybook');
+      return roots.length > 0 ? { roots, extras: [] } : null;
+    }
+    if (PACKAGE_TYPECHECK_GROUPS.includes(target)) {
       const groups = packageTypecheckGroups(
         workspaces.allDirs.map(dir => workspaces.byDir.get(dir).name)
       );
@@ -245,11 +228,11 @@ function groupTarget(kind, target, workspaces) {
     }
   }
   if (kind === 'lint') {
-    if (target === 'web') {
+    if (target === 'web-1' || target === 'web-2') {
       const roots = dirsWhere(info => info.dir === 'apps/web');
       return roots.length > 0 ? { roots, extras: [] } : null;
     }
-    if (target === 'packages' || target === 'services') {
+    if (target === 'packages' || target === 'services-1' || target === 'services-2') {
       const roots = dirsWhere(
         info =>
           lintGroupForWorkspace(info.dir) === target &&
@@ -319,6 +302,175 @@ function resolveRootRead(root, target) {
     if (existsSync(join(root, candidate))) resolved.push(candidate);
   }
   return resolved;
+}
+
+function stripYamlInlineComment(value) {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+    } else if (ch === '"' && !inSingle && value[i - 1] !== '\\') {
+      inDouble = !inDouble;
+    } else if (ch === '#' && !inSingle && !inDouble && (i === 0 || /\s/.test(value[i - 1]))) {
+      return value.slice(0, i).trim();
+    }
+  }
+  return value.trim();
+}
+
+function unquoteConfigValue(raw) {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('"') || trimmed.startsWith("'")) {
+    const quote = trimmed[0];
+    if (trimmed.length < 2 || !trimmed.endsWith(quote)) {
+      return null;
+    }
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+function resolveConfiguredPnpmfilePath(raw) {
+  const unquoted = unquoteConfigValue(raw);
+  if (unquoted === null) return { ok: false, path: null };
+  const value = unquoted.trim();
+  if (value === '') return { ok: false, path: null };
+  if (
+    value.includes('${') ||
+    value.startsWith('~') ||
+    value.startsWith('/') ||
+    value.startsWith('\\') ||
+    /^[A-Za-z]:/.test(value)
+  ) {
+    return { ok: false, path: null };
+  }
+  const normalized = posix.normalize(value.replace(/\\/g, '/')).replace(/\/+$/, '');
+  if (
+    !normalized ||
+    normalized === '.' ||
+    normalized === '..' ||
+    normalized.startsWith('../') ||
+    normalized === 'node_modules' ||
+    normalized.startsWith('node_modules/')
+  ) {
+    return { ok: false, path: null };
+  }
+  return { ok: true, path: normalized };
+}
+
+/**
+ * Parse `.npmrc` and `pnpm-workspace.yaml` for configured `pnpmfile` / `global-pnpmfile` paths.
+ * Repo-relative paths are returned to be hashed with the root inputs; any external, env-expanded,
+ * empty, tagged, or unparseable pnpmfile configuration fails closed (`cacheable: false`) so CI
+ * never serves a stale cache entry.
+ */
+export function configuredPnpmfilePaths(cwd) {
+  const found = new Set();
+
+  const npmrcPath = join(cwd, '.npmrc');
+  if (existsSync(npmrcPath)) {
+    let text;
+    try {
+      text = readFileSync(npmrcPath, 'utf8');
+    } catch {
+      return { cacheable: false, paths: [] };
+    }
+    for (const rawLine of text.split(/\r?\n/)) {
+      const trimmed = rawLine.trim();
+      if (trimmed === '' || trimmed.startsWith('#') || trimmed.startsWith(';')) continue;
+      if (!/^["']?(?:pnpmfile|global-pnpmfile)["']?(?:\s*=|\s*$)/.test(trimmed)) continue;
+      const match = /^(?:pnpmfile|global-pnpmfile)\s*=\s*(.*)$/.exec(trimmed);
+      if (!match) return { cacheable: false, paths: [] };
+      const rawValue = match[1].trim();
+      const value =
+        rawValue.startsWith('"') || rawValue.startsWith("'")
+          ? rawValue
+          : rawValue.replace(/\s+[#;].*$/, '').trim();
+      const resolved = resolveConfiguredPnpmfilePath(value);
+      if (!resolved.ok || !resolved.path) return { cacheable: false, paths: [] };
+      found.add(resolved.path);
+    }
+  }
+
+  const workspacePath = join(cwd, 'pnpm-workspace.yaml');
+  if (existsSync(workspacePath)) {
+    let text;
+    try {
+      text = readFileSync(workspacePath, 'utf8');
+    } catch {
+      return { cacheable: false, paths: [] };
+    }
+    const pnpmfileKeyRe =
+      /^(?:"(pnpmfile|globalPnpmfile|global-pnpmfile)"|'(pnpmfile|globalPnpmfile|global-pnpmfile)'|(pnpmfile|globalPnpmfile|global-pnpmfile))\s*:\s*(.*)$/;
+    const anyPnpmfileMentionRe = /\b(?:pnpmfile|globalPnpmfile|global-pnpmfile)\b/;
+    const lines = text.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (/^\s*(?:#.*)?$/.test(line)) continue;
+      const match = pnpmfileKeyRe.exec(line);
+      if (!match) {
+        const codePart = stripYamlInlineComment(line);
+        if (anyPnpmfileMentionRe.test(codePart)) {
+          return { cacheable: false, paths: [] };
+        }
+        continue;
+      }
+      const rest = stripYamlInlineComment(match[4]);
+      if (rest === '[]' || rest === 'null' || rest === '~') {
+        return { cacheable: false, paths: [] };
+      }
+      if (rest.startsWith('[')) {
+        if (!rest.endsWith(']')) return { cacheable: false, paths: [] };
+        const inner = rest.slice(1, -1).trim();
+        if (inner === '') return { cacheable: false, paths: [] };
+        for (const item of inner.split(',')) {
+          const trimmedItem = item.trim();
+          if (trimmedItem === '' || /^[|>{&*[!]/.test(trimmedItem)) {
+            return { cacheable: false, paths: [] };
+          }
+          const resolved = resolveConfiguredPnpmfilePath(trimmedItem);
+          if (!resolved.ok || !resolved.path) return { cacheable: false, paths: [] };
+          found.add(resolved.path);
+        }
+        continue;
+      }
+      if (rest !== '') {
+        if (/^[|>{&*!]/.test(rest)) return { cacheable: false, paths: [] };
+        const resolved = resolveConfiguredPnpmfilePath(rest);
+        if (!resolved.ok || !resolved.path) return { cacheable: false, paths: [] };
+        found.add(resolved.path);
+        continue;
+      }
+      let blockCount = 0;
+      while (i + 1 < lines.length) {
+        const next = lines[i + 1];
+        if (/^\s*(?:#.*)?$/.test(next)) {
+          i += 1;
+          continue;
+        }
+        const itemMatch = /^\s*-\s+(.*)$/.exec(next);
+        if (itemMatch) {
+          i += 1;
+          const itemValue = stripYamlInlineComment(itemMatch[1]);
+          if (itemValue === '' || /^[|>{&*[!]/.test(itemValue)) {
+            return { cacheable: false, paths: [] };
+          }
+          const resolved = resolveConfiguredPnpmfilePath(itemValue);
+          if (!resolved.ok || !resolved.path) return { cacheable: false, paths: [] };
+          found.add(resolved.path);
+          blockCount += 1;
+          continue;
+        }
+        if (!/^\s/.test(next)) break;
+        return { cacheable: false, paths: [] };
+      }
+      if (blockCount === 0) return { cacheable: false, paths: [] };
+    }
+  }
+
+  return { cacheable: true, paths: [...found].sort() };
 }
 
 function repoWranglerConfigs(cwd) {
@@ -396,7 +548,7 @@ export function computeCheckCacheKey({
     const resolved = resolveTarget(kind, target, workspaces, dirs);
     if (!resolved) return uncacheable;
     // Repository-wide policy suites inspect arbitrary repo files via join(repoRoot, ...)
-    // beyond ROOT_FILES and relative imports; fail closed regardless of whether target
+    // beyond ROOT_FILES_BY_KIND and relative imports; fail closed regardless of whether target
     // was passed by package name or workspace directory.
     if (
       kind === 'test' &&
@@ -462,12 +614,28 @@ export function computeCheckCacheKey({
       }
     }
 
+    const configuredPnpmfiles = configuredPnpmfilePaths(cwd);
+    if (!configuredPnpmfiles.cacheable) return uncacheable;
+
     const rootEntries = [];
     const paths = new Set();
-    for (const path of ROOT_FILES) {
+    const rootFiles = [
+      ...new Set([
+        ...(ROOT_FILES_BY_KIND[kind] ?? SHARED_ROOT_FILES),
+        ...configuredPnpmfiles.paths,
+      ]),
+    ];
+    for (const path of rootFiles) {
       if (existsSync(join(cwd, path))) {
         rootEntries.push([path, 'present']);
         paths.add(path);
+        if (
+          path === '.pnpmfile.cjs' ||
+          path === '.pnpmfile.mjs' ||
+          configuredPnpmfiles.paths.includes(path)
+        ) {
+          rootReadTargets.add(path);
+        }
       } else {
         rootEntries.push([path, 'absent']);
       }
@@ -531,6 +699,12 @@ export function computeCheckCacheKey({
     }
     workspacePaths.sort();
     for (const dir of workspacePaths) paths.add(dir);
+    // build-ai-gateway copies these web app env files into the gateway before building.
+    if (kind === 'build' && resolved.roots.includes('apps/ai-gateway')) {
+      for (const path of ['apps/web/.env', 'apps/web/.env.test']) {
+        if (existsSync(join(cwd, path))) readPaths.add(path);
+      }
+    }
     if (kind === 'test' && (target === 'cloudflare-sts' || target === 'cloudflare-uts')) {
       for (const configPath of repoWranglerConfigs(cwd)) readPaths.add(configPath);
     }
@@ -570,12 +744,48 @@ export function computeCheckCacheKey({
   }
 }
 
+export function computeCheckCacheKeys({
+  kind,
+  targets,
+  os,
+  arch,
+  shard = '',
+  cwd = process.cwd(),
+}) {
+  let list = targets;
+  if (!list) {
+    const workspaces = loadWorkspaces(cwd);
+    list = workspaces ? workspaces.allDirs : [];
+  }
+  return list.map(target => {
+    const result = computeCheckCacheKey({ kind, target, os, arch, shard, cwd });
+    return { target, key: result.key, cacheable: result.cacheable };
+  });
+}
+
 function main() {
+  const argv = process.argv.slice(2);
+  const batchRequested = argv.includes('--batch-workspaces');
   let result = { cacheable: false, key: '' };
   try {
-    const args = parseArgs(process.argv.slice(2));
+    const args = parseArgs(argv);
+    if (args.batchWorkspaces) {
+      const entries = computeCheckCacheKeys({
+        kind: args.kind,
+        targets: args.workspaces,
+        os: args.os,
+        arch: args.arch,
+        shard: args.shard ?? '',
+      });
+      process.stdout.write(`${JSON.stringify(entries)}\n`);
+      return;
+    }
     result = computeCheckCacheKey(args);
   } catch {
+    if (batchRequested) {
+      process.stdout.write('[]\n');
+      return;
+    }
     result = { cacheable: false, key: '' };
   }
   process.stdout.write(`key=${result.key}\ncacheable=${result.cacheable}\n`);

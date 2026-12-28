@@ -5,6 +5,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import { z } from 'zod';
+import { CLOUD_AGENT_CONNECTION_ID } from '@kilocode/app-shared/cloud-agent';
 import {
   AlertTriangle,
   Bot,
@@ -35,6 +36,8 @@ const activeSessionsListInput = (organizationId: string | null) => ({
 });
 
 const HISTORY_PAGE_LIMIT = 30;
+const HISTORY_STALE_TIME_MS = 60_000;
+const HISTORY_MAX_PAGES = 5;
 const SEARCH_LIMIT = 50;
 const MIN_SEARCH_LENGTH = 2;
 const ACTIVE_POLL_CONNECTED_MS = 30_000;
@@ -127,6 +130,9 @@ export const activeSessionsRefetchInterval = ({
   error: unknown;
 }): number | false => {
   if (!isActive || isTerminalAuthError(error)) {
+    return false;
+  }
+  if (connected && (error === null || error === undefined)) {
     return false;
   }
   return connected ? ACTIVE_POLL_CONNECTED_MS : ACTIVE_POLL_DISCONNECTED_MS;
@@ -260,7 +266,7 @@ export function mapActiveSessionRow(params: {
   return {
     gitBranch: params.gitBranch ?? null,
     id: params.id,
-    isCloudAgent: params.connectionId === 'cloud-agent',
+    isCloudAgent: params.connectionId === CLOUD_AGENT_CONNECTION_ID,
     repository: params.gitUrl ?? null,
     status: params.status,
     title: params.title ?? null,
@@ -373,12 +379,36 @@ const ActiveSessionsSection = ({
     if (!isActive) {
       return;
     }
-    setConnected(userWebConnection.isConnected());
+    const initiallyConnected = userWebConnection.isConnected();
+    setConnected(initiallyConnected);
+    let previousConnected = initiallyConnected;
+    let droppedAfterConnected = false;
     const unsubscribe = userWebConnection.onConnectionChange((connectedStatus: boolean) => {
       setConnected(connectedStatus);
+      if (!connectedStatus) {
+        if (previousConnected) {
+          droppedAfterConnected = true;
+        }
+      } else if (droppedAfterConnected) {
+        droppedAfterConnected = false;
+        const queryKey = activeSessionsQueryKey({ organizationId, token });
+        const queryState = queryClient.getQueryState(queryKey);
+        if (
+          !isTerminalAuthError(queryState?.error) &&
+          !pendingTrailingRef.current &&
+          coalesceTimerRef.current === null
+        ) {
+          if (queryState?.fetchStatus === 'fetching') {
+            pendingTrailingRef.current = true;
+          } else {
+            void queryClient.invalidateQueries({ exact: true, queryKey });
+          }
+        }
+      }
+      previousConnected = connectedStatus;
     });
     return unsubscribe;
-  }, [isActive, userWebConnection]);
+  }, [isActive, organizationId, queryClient, token, userWebConnection]);
 
   // Show the pill only after the connection stays down past the grace period.
   useEffect(() => {
@@ -701,8 +731,10 @@ const HistorySessionsSection = ({
     isRefetching: isHistoryRefetching,
   } = useInfiniteQuery({
     enabled: isActive && !isSearching,
-    getNextPageParam: lastPage => lastPage.nextCursor ?? undefined,
+    getNextPageParam: (lastPage, allPages) =>
+      allPages.length >= HISTORY_MAX_PAGES ? undefined : (lastPage.nextCursor ?? undefined),
     initialPageParam: undefined as string | undefined,
+    maxPages: HISTORY_MAX_PAGES,
     queryFn: ({ pageParam }: { pageParam: string | undefined }) =>
       trpcClient.cliSessionsV2.list.query({
         includeChildren: false,
@@ -712,6 +744,7 @@ const HistorySessionsSection = ({
         ...(pageParam === undefined ? {} : { cursor: pageParam }),
       }),
     queryKey: sessionHistoryQueryKey({ organizationId, token }),
+    staleTime: HISTORY_STALE_TIME_MS,
   });
 
   const allHistoryRows: HistorySessionRow[] = useMemo(

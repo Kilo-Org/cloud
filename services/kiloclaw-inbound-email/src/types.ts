@@ -19,5 +19,4 @@ export type AppEnv = Env &
     // binding's RPC shape: the bundle reader and the token minter of the same entrypoint.
     STS?: StsBinding;
     WORKER_ENV?: string;
-    KILOCLAW_PLATFORM_AUTH?: string;
   };

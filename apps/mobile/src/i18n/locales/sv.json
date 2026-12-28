@@ -211,7 +211,8 @@
         "links": "Länkar",
         "images": "Bilder"
       }
-    }
+    },
+    "deleteTitle": "Ta bort {{label}}?"
   },
   "language": {
     "restarting": "Startar om för att byta språk",
@@ -241,10 +242,6 @@
     "codeArrivalHint": "Om adressen uppfyller kraven kommer koden inom en minut.",
     "verifyCode": "Verifiera kod",
     "resendCode": "Skicka koden igen",
-    "termsPrefix": "Genom att fortsätta godkänner du våra ",
-    "termsInSentence": "Användarvillkor",
-    "termsConnector": " och ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Fler inloggningsalternativ",
     "passkeyCancelled": "Inloggning med passnyckel avbröts. Försök igen.",
     "passkeyNotFound": "Ingen passnyckel är sparad för den här enheten. Logga in med Apple, Google eller din e-post i stället.",
@@ -257,7 +254,8 @@
     "codeSent": "Kod skickad",
     "pleaseEnterEmail": "Ange din e-postadress.",
     "signInCodeField": "Inloggningskod",
-    "or": "eller"
+    "or": "eller",
+    "termsLeadIn": "Genom att fortsätta godkänner du:"
   },
   "pendingLink": {
     "description": "Det finns redan ett konto som använder {{email}}. Logga in med någon av dess metoder för att lägga till {{provider}}.",
@@ -265,14 +263,7 @@
     "continueInBrowser": "Fortsätt i webbläsaren",
     "startAgain": "Börja om",
     "expired": "Den här begäran om att lägga till {{provider}} har upphört att gälla.",
-    "noMethods": "Det här kontot har ingen annan inloggningsmetod, så {{provider}} kan inte läggas till.",
-    "linked": "{{provider}} har lagts till i ditt konto.",
-    "failedExpired": "{{provider}} lades inte till eftersom begäran hade upphört att gälla.",
-    "failedWrongAccount": "{{provider}} lades inte till eftersom du loggade in på ett annat konto.",
-    "failedAccountAlreadyLinked": "{{provider}} lades inte till eftersom det redan är kopplat till ett annat konto.",
-    "failedProviderAlreadyLinked": "{{provider}} lades inte till eftersom ditt konto redan har en annan {{provider}}-inloggning.",
-    "failedLinking": "{{provider}} kunde inte läggas till i ditt konto.",
-    "notAdded": "Du är inloggad. {{provider}} lades inte till i ditt konto."
+    "noMethods": "Det här kontot har ingen annan inloggningsmetod, så {{provider}} kan inte läggas till."
   },
   "profile": {
     "creditHistorySubtitle": "Köp, kvitton och kreditaktivitet",
@@ -423,7 +414,6 @@
       "testIncomplete": "Leverantören avslutade testet innan det var klart. Försök igen.",
       "testUnsupportedProvider": "Den här leverantören stöds inte längre. Ta bort nyckeln.",
       "testUnreadableKey": "Den lagrade nyckeln kunde inte läsas. Försök igen senare.",
-      "testDeprecatedProvider": "Den här leverantören är föråldrad, så dess nyckel kan inte testas.",
       "keyManagedByCodingPlan": "En kodningsplan hanterar den här leverantörens nyckel, och nyckeln är skrivskyddad. Avbryt kodningsplanen för att lägga till en egen nyckel.",
       "providerUnavailable": "Den här leverantören är ännu inte tillgänglig, så du kan inte lägga till någon nyckel för den.",
       "testFailed": "Nyckeltestet misslyckades. Försök igen.",
@@ -440,7 +430,6 @@
       "privateKeyBlockRequired": "Klistra in hela nyckelblocket, från BEGIN-raden till END-raden.",
       "privateKeyEncrypted": "Det här nyckelblocket är skyddat med en lösenfras. Klistra in en nyckel för tjänstkonto som inte har någon lösenfras.",
       "names": {
-        "codestral": "Endast äldre Codestral",
         "openai": "OpenAI-API",
         "openaiChatgpt": "OpenAI (Logga in med ChatGPT)",
         "xiaomi": "Xiaomi (betala per användning)",
@@ -452,7 +441,17 @@
       "mappingGatewayModel": "Gatewaymodellens slug",
       "mappingCustomModel": "Distributionsnamn",
       "addMapping": "Lägg till mappning",
-      "removeMapping": "Ta bort mappning {{number}}"
+      "removeMapping": "Ta bort mappning {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Fall tillbaka till Kilo-krediter",
+        "descriptionEnabled": "Förfrågningar som organisationens BYOK-nycklar, medlemmarnas ChatGPT-anslutningar eller Claude-länk inte kan hantera (hastighetsbegränsade, slut på kvot eller felar) fortsätter på Kilos egna leverantörer och debiteras organisationens Kilo-krediter.",
+        "descriptionDisabled": "Förfrågningar som organisationens BYOK-nycklar, medlemmarnas ChatGPT-anslutningar eller Claude-länk inte kan hantera (hastighetsbegränsade, slut på kvot eller felar) misslyckas med ett fel i stället. Organisationens Kilo-krediter används aldrig för dem.",
+        "scopeNote": "Förfrågningar för modeller utan BYOK-väg, eller vars nycklar och anslutningar är frånkopplade eller alla avstängda, använder alltid Kilo-krediter. Automodeller faller alltid tillbaka till Kilo-krediter.",
+        "readOnly": "Endast organisationsägare och administratörer kan ändra den här inställningen.",
+        "loadFailed": "Den här inställningen kunde inte läsas in.",
+        "personalDescriptionEnabled": "Begäranden som dina BYOK-nycklar, ChatGPT-anslutningen eller Claude-länken inte kan hantera (som har nått en hastighetsgräns, saknar kvot eller misslyckas) fortsätter via Kilos egna leverantörer och debiteras mot dina Kilo-krediter.",
+        "personalDescriptionDisabled": "Begäranden som dina BYOK-nycklar, ChatGPT-anslutningen eller Claude-länken inte kan hantera (som har nått en hastighetsgräns, saknar kvot eller misslyckas) misslyckas i stället med ett fel. Dina Kilo-krediter används aldrig för dem."
+      }
     },
     "dataExport": {
       "title": "Dina data",
@@ -555,6 +554,10 @@
       "chat": "chatt",
       "notifications": "aviseringar",
       "integrations": "integrationer"
+    },
+    "personalAccessTokens": {
+      "title": "Personliga åtkomsttoken",
+      "rowSubtitle": "Öppnar sidan för personliga åtkomsttoken på kilo.ai"
     }
   },
   "preferences": {
@@ -1225,6 +1228,7 @@
       "replied": "Svar skickat",
       "empty": "Skriv ett svar och skicka det sedan.",
       "failed": "Kunde inte svara. Tryck igen för att försöka igen.",
+      "locked": "Öppna Kilo för att låsa upp och svara.",
       "unavailable": "Denna begäran väntar inte längre."
     }
   },
@@ -2373,9 +2377,6 @@
       "saveAsProfile": "Spara som profil",
       "saveProfileDescription": "Spara de aktuella miljövariablerna och inställningskommandona som en återanvändbar profil.",
       "profileSaved": "Profilen \"{{name}}\" har sparats",
-      "organizationProfiles": "Organisationsprofiler",
-      "personalProfiles": "Personliga profiler",
-      "yourProfiles": "Dina profiler",
       "nameTooLong": "Profilnamnet är för långt",
       "descriptionTooLong": "Beskrivningen är för lång",
       "secretsEncrypted": "Hemligheter krypteras innan lagring.",
@@ -3036,7 +3037,12 @@
       "discardReviewTitle": "Vill du förkasta granskningen?",
       "discardReviewMessage": "Dina kommentarer går förlorade.",
       "readOnlyReason": "Den här sessionen har ingen Cloud Agent, så granskningskommentarer är avstängda.",
-      "noAgentModelReason": "Den här sessionen har ingen agent och modell som kan ta emot en granskning."
+      "noAgentModelReason": "Den här sessionen har ingen agent och modell som kan ta emot en granskning.",
+      "commentVerifying": "Kontrollerar den här kommentaren mot den senaste diffen…",
+      "commentUnapplied": "Den här kommentaren matchar inte längre den senaste diffen. Ta bort den eller uppdatera den innan du skickar.",
+      "commentUnverified": "Det gick inte att kontrollera den här kommentaren mot den senaste diffen.",
+      "commentsNotApplied": "Ta bort eller uppdatera kommentarer som inte längre matchar den senaste diffen innan du skickar.",
+      "commentsUnverified": "Det gick inte att kontrollera alla kommentarer mot den senaste diffen. Försök igen innan du skickar."
     },
     "autoApprove": {
       "title": "Automatiskt godkännande",
@@ -3082,6 +3088,9 @@
       "condensedLabel": "{{itemCount}} poster; {{last}}",
       "condensedLabel_one": "{{itemCount}} post; {{last}}",
       "condensedLabel_other": "{{itemCount}} poster; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Resultatet avkortades."
     }
   },
   "bootstrap": {
@@ -3297,7 +3306,8 @@
     "couldNotConnectToPlay": "Det gick inte att ansluta till Google Play. Kontrollera din anslutning och försök igen.",
     "productsUnavailablePlay": "Google Play-produkter är inte tillgängliga",
     "purchaseDifferentAccountPlay": "Detta Google Play-köp är inte kopplat till ditt Kilo-konto. Logga in på Google-kontot som användes för köpet och försök igen.",
-    "purchaseMissingPurchaseToken": "Google Play-köpet innehöll ingen köptoken."
+    "purchaseMissingPurchaseToken": "Google Play-köpet innehöll ingen köptoken.",
+    "shareReferral": "Dela värvning"
   },
   "consent": {
     "kilo": "Kilo",
@@ -3530,7 +3540,7 @@
         "dataCollection": {
           "allowed": "Tillåten",
           "denied": "Nekad",
-          "followSetting": "Följer tilläggets inställning"
+          "followSetting": "Kilos standard"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -3740,7 +3750,8 @@
       "ownerAuthority": "Endast en organisationsägare kan hantera ägare.",
       "ownRoleChange": "Du kan inte ändra din egen roll.",
       "inviteExpired": "Den här inbjudan har gått ut.",
-      "inviteAccepted": "Den här inbjudan har redan accepterats."
+      "inviteAccepted": "Den här inbjudan har redan accepterats.",
+      "childTeamsSummary": "Barnteam: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Organisationsinställningar på webben",
@@ -3855,6 +3866,14 @@
       "processingBlocked": "Bearbetningen blockerad",
       "processingNeedsReview": "Bearbetningen kräver granskning",
       "retryHint": "Försöker läsa in Kilo Pass-status igen."
+    },
+    "memberChildOrgs": {
+      "description": "Tilldela den här överordnade medlemmen till barnteam.",
+      "emptyDescription": "Den här organisationen har inga barnteam än.",
+      "emptyTitle": "Inga barnteam",
+      "permissionDenied": "Endast en ägare, administratör eller faktureringsansvarig i en organisation kan hantera barnteam.",
+      "roleInChildTeam": "{{role}} i barnteam",
+      "title": "Barnteam"
     }
   },
   "authErrors": {
@@ -4963,7 +4982,74 @@
     "historyPartialNotice": "Användning före {{date}} är inte tillgänglig ännu, så de här summorna kan vara ofullständiga.",
     "historyNotBuiltNotice": "Användningshistoriken är inte tillgänglig ännu.",
     "viewDetails": "Visa användningsdetaljer",
-    "orgSelfEntryTitle": "Din användning"
+    "orgSelfEntryTitle": "Din användning",
+    "viewPicker": "Användningsvy",
+    "compute": {
+      "title": "Beräkningskostnader",
+      "groupPicker": "Gruppera beräkningskostnader",
+      "byDay": "Per dag",
+      "bySession": "Per session",
+      "payerPersonal": "Personligt konto",
+      "payerNotice": "Betald av: {{payer}}. Modellkostnader visas separat. Datum anges i UTC.",
+      "emptyTitle": "Inga beräkningskostnader under perioden.",
+      "truncated": "Det finns fler kostnader. Välj ett kortare datumintervall för att visa dem.",
+      "sharedSession": "Delad eller ej tilldelad beräkning",
+      "unassignedMember": "Ej tilldelad",
+      "page": "Sida {{page}} · Upp till 100 rader",
+      "previous": "Föregående",
+      "next": "Nästa",
+      "selectOneOrg": "Välj en organisation för att granska dess beräkningskostnader."
+    },
+    "filters": {
+      "title": "Filtrera användning",
+      "open": "Lägg till filter",
+      "dimensionPicker": "Filterdimension",
+      "directionPicker": "Filterriktning",
+      "exclude": "Uteslut",
+      "searchPlaceholder": "Sök värden",
+      "emptyTitle": "Inga matchande värden",
+      "emptyDescription": "Prova en annan sökning eller dimension.",
+      "activeFilters": "Aktiva filter",
+      "removeFilter": "Ta bort filter {{filter}}",
+      "chipInclude": "Inkludera {{dimension}}: {{value}}",
+      "chipExclude": "Uteslut {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Funktion"
+      }
+    },
+    "breakdown": {
+      "title": "Detaljerad uppdelning",
+      "entrySubtitle": "Sorterbar användningstabell med CSV-export",
+      "groupBy": "Gruppera efter",
+      "groupByNone": "Ingen gruppering",
+      "tableTitle": "Användningsrader",
+      "exportSuccess": "CSV exporterad",
+      "exportFailed": "Kunde inte exportera CSV. Försök igen.",
+      "exportUnavailable": "Delning är inte tillgänglig på den här enheten.",
+      "exportA11y": "Exportera användningstabellen som CSV",
+      "sortBy": "Sortera efter {{column}}",
+      "sortAscending": "Sortera efter {{column}}, stigande",
+      "sortDescending": "Sortera efter {{column}}, fallande",
+      "columnDate": "Datum",
+      "columnHour": "Timme",
+      "columnWeek": "Vecka",
+      "columnMonth": "Månad",
+      "csvCost": "Kostnad (USD)",
+      "rowSummary": "{{requests}} begäranden · {{tokens}}",
+      "emptyTitle": "Ingen användningsdata"
+    },
+    "scope": {
+      "title": "Omfång",
+      "allUsage": "All användning",
+      "myUsage": "Min användning",
+      "allOrganizations": "Alla organisationer",
+      "myUsageNotice": "Du visar min användning i {{organization}}.",
+      "thisOrganization": "den här organisationen",
+      "viewOrgWide": "Visa användning för hela organisationen"
+    },
+    "topProjects": "Mest använda projekt",
+    "topUsers": "Mest använda användare",
+    "unattributed": "Ej attribuerad"
   },
   "integrations": {
     "title": "Integrationer",
@@ -5001,7 +5087,9 @@
       "largeSandbox": "Stor sandlåda",
       "earlierActivity": "Tidigare aktivitet",
       "now": "nu",
-      "loadFailed": "Compute-avgifterna kunde inte läsas in."
+      "loadFailed": "Compute-avgifterna kunde inte läsas in.",
+      "noCharge": "Ingen kostnad",
+      "additionalUncharged": "Ytterligare Compute kördes utan kostnad."
     },
     "preview": {
       "title": "Öppna förhandsvisning",
@@ -5182,7 +5270,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Företagsfunktion",
-    "enterpriseOnly": "Leverantörer och modeller är tillgängliga på Enterprise-planen.",
     "readOnly": "Endast organisationsägare och administratörer kan ändra dessa inställningar.",
     "loadError": "Leverantörer och modeller kunde inte läsas in",
     "tabModels": "Modeller",
@@ -5216,7 +5303,15 @@
       "eu": "Europeiska unionen",
       "au": "Australien",
       "jp": "Japan"
-    }
+    },
+    "autoRouting": "Autorouting",
+    "autoRoutingDescription": "Välj hur Kilo väljer modeller för Efficient och Frontier och hantera anpassade routrar för den här organisationen.",
+    "autoRoutingReadOnly": "Endast organisationsägare, administratörer och faktureringsansvariga kan ändra inställningarna för autorouting. Du kan visa dem här.",
+    "autoRoutingModeTitle": "Plattformens routningsläge",
+    "autoRoutingModeDescription": "Välj Bästa noggrannhet per dollar, Bästa noggrannhet eller Billigast, eller ärv varje medlems läge.",
+    "customRoutersTitle": "Anpassade routrar",
+    "customRoutersDescription": "Dirigera begäranden över en pool med modeller som du väljer, med status för poster och benchmark-framsteg.",
+    "openAutoRouting": "Öppna Autorouting"
   },
   "settingsSearch": {
     "placeholder": "Sök inställningar",
@@ -5231,5 +5326,397 @@
       "notifications": "aviseringar|notiser|pushnotiser",
       "privacy": "analys|statistik|spårning"
     }
+  },
+  "codingPlans": {
+    "title": "Kodningsplaner",
+    "profileSubtitle": "Visa dina abonnemang på kodningsplaner",
+    "intro": "Leverantörsplaner som betalas med Kilo Credits.",
+    "emptyTitle": "Inga kodningsplaner",
+    "emptyDescription": "Kodningsplaner som du prenumererar på visas här.",
+    "sectionLive": "Aktiva planer",
+    "sectionEnded": "Avslutade planer",
+    "statusCanceled": "Avbruten",
+    "priceMonthly": "{{amount}} per månad",
+    "priceForDays": "{{amount}} var {{days}} dagar",
+    "billingDateEndedAt": "Avslutades den",
+    "billingDateGraceExpires": "Graceperioden går ut",
+    "billingDateAccessEnds": "Åtkomsten upphör",
+    "billingDateRenewsAt": "Förnyas den",
+    "attentionPastDue": "Betalningen måste regleras före {{date}}.",
+    "attentionPendingCancellation": "Åtkomsten är aktiv till och med {{date}}.",
+    "staleRefresh": "Det gick inte att uppdatera dina kodningsplaner."
+  },
+  "ssh": {
+    "title": "SSH",
+    "subtitle": "Anslut till dina egna servrar.",
+    "storage": {
+      "lockedTitle": "Lås upp för att använda SSH",
+      "lockedMessage": "Lås upp din enhet och försök igen.",
+      "unavailableTitle": "Lagring otillgänglig",
+      "unavailableMessage": "Appens lokala lagring kunde inte öppnas. Starta om Kilo och försök igen."
+    },
+    "field": {
+      "value": "{{label}}: {{value}}"
+    },
+    "hosts": {
+      "menuTitle": "SSH-alternativ",
+      "emptyTitle": "Inga värdar än",
+      "emptyDescription": "Sparade värdar öppnar en terminal på din server.",
+      "addHost": "Lägg till värd",
+      "importConfig": "Importera från SSH-konfiguration",
+      "rowActions": "{{label}}, {{target}}. Öppnar en terminal; håll intryckt för att redigera och ta bort.",
+      "viaJump": "via {{label}}",
+      "deleteMessage": "Dess inställning och portvidarebefordringar tas bort med den. Detta kan inte ångras.",
+      "deleteFailed": "Värden kunde inte tas bort."
+    },
+    "editor": {
+      "newTitle": "Ny värd",
+      "editTitle": "Redigera värd",
+      "label": "Etikett",
+      "labelPlaceholder": "Hemmaserver",
+      "hostname": "Värdnamn",
+      "hostnamePlaceholder": "server.example.com",
+      "port": "Port",
+      "username": "Användarnamn",
+      "password": "Lösenord",
+      "key": "SSH-nyckel",
+      "interactive": "Interaktiv",
+      "passwordPlaceholder": "Anges vid anslutning, om det inte sparats",
+      "savePassword": "Spara lösenord",
+      "savePasswordHint": "Sparas i det krypterade lagringsutrymmet på den här enheten.",
+      "chooseKey": "Välj en nyckel",
+      "privateKey": "Privat nyckel",
+      "noKeys": "Inga nycklar än",
+      "jumpHost": "Hoppvärd",
+      "directConnection": "Direkt anslutning",
+      "tmuxAttach": "Koppla till tmux",
+      "tmuxSession": "Namn på tmux-session",
+      "saved": "Värden har sparats.",
+      "saveFailed": "Värden kunde inte sparas.",
+      "fieldRequired": "Det här fältet är obligatoriskt"
+    },
+    "errors": {
+      "outputLimit": "Kommandot genererade mer utdata än appen kan hantera. Omdirigera utdata till en fil eller begränsa kommandot",
+      "bindTaken": "Den adressen vidarebefordras redan av en annan vidarebefordran på den här värden.",
+      "invalidPort": "Använd en port från 1 till 65535",
+      "invalidCharacters": "Det här fältet innehåller tecken som inte kan användas.",
+      "jumpCycle": "Den värden hoppar redan via den här."
+    },
+    "import": {
+      "title": "Importera SSH-konfiguration",
+      "description": "Klistra in din SSH-konfiguration eller välj filen.",
+      "sourceLabel": "SSH-konfiguration",
+      "chooseFile": "Välj fil",
+      "preview": "Förhandsgranska",
+      "apply": "Importera värdar",
+      "imported": "Värdarna har importerats.",
+      "importFailed": "Inget importerades.",
+      "nothingDescription": "Den här konfigurationen beskriver ingen värd som appen kan importera.",
+      "notImported": "Ej importerad",
+      "needsKey": "Behöver nyckel",
+      "warnNeedsKey": "Dess nyckelfil kan inte importeras. Välj en nyckel i redigeraren.",
+      "warnJumpMissing": "{{target}} finns inte med i importen, så den här värden ansluter direkt.",
+      "warnJumpMultiHop": "Endast den första hoppvärden importeras.",
+      "warnJumpCycle": "{{target}} hoppar tillbaka via den här värden, så dess hopp togs bort.",
+      "warnForward": "En forward-rad i den här värden kunde inte läsas.",
+      "skippedNoUsername": "{{alias}} saknar en User-rad.",
+      "skippedInvalidPort": "{{alias}} har en port som inte är ett tal från 1 till 65535.",
+      "unreadableFile": "Filen kunde inte läsas."
+    },
+    "knownHosts": {
+      "title": "Kända värdar",
+      "emptyTitle": "Inga betrodda värdar än",
+      "emptyDescription": "En värdnyckel betros första gången du ansluter till den.",
+      "deleteTitle": "Glöm {{pattern}}?",
+      "deleteMessage": "Nästa anslutning ber dig betro dess nyckel igen.",
+      "deleteFailed": "Värdnyckeln kunde inte tas bort.",
+      "deleteLabel": "Glöm {{pattern}}",
+      "firstTrustedOn": "Betrodd sedan {{date}}"
+    },
+    "session": {
+      "keyPrompt": "Lås upp för att använda din SSH-nyckel",
+      "connectingStage": "Ansluter till {{target}}…",
+      "reconnectingStage": "Återansluter till {{target}}, försök {{attempt}}…",
+      "reconnectingTitle": "Återansluter, försök {{attempt}}",
+      "retryNow": "Försök igen nu",
+      "backToHosts": "Tillbaka till värdar",
+      "closedTitle": "Sessionen avslutades",
+      "closedDescription": "Det här skalet är inte längre öppet. Starta ett nytt från värdlistan.",
+      "disconnect": "Koppla från",
+      "switcherTitle": "Sessioner",
+      "switchTo": "{{label}}, {{state}}",
+      "paste": "Klistra in",
+      "hideKeyboard": "Dölj tangentbordet",
+      "pasteTitle": "Klistra in flera rader?",
+      "pasteMultiLine": "Den här texten sträcker sig över flera rader och skickas som ett kommando.",
+      "hostKeyTitle": "Okänd värdnyckel",
+      "hostKeyBody": "Första anslutningen till {{pattern}}. Jämför det här fingeravtrycket med det som din server rapporterar innan du betror det.",
+      "hostKeyChangedTitle": "Värdnyckeln har ändrats",
+      "hostKeyChangedBody": "{{pattern}} erbjöd en annan {{algorithm}}-nyckel än den här enheten betror. Servern kan ha byggts om, eller så kan något avlyssna anslutningen.",
+      "hostKeyTrusted": "Betrodd",
+      "hostKeyOffered": "Erbjuds nu",
+      "openKnownHosts": "Öppna kända värdar",
+      "passwordBody": "{{label}} har inget sparat lösenord för den här värden.",
+      "passphraseTitle": "Nyckelns lösenfras",
+      "passphrase": "Lösenfras",
+      "passphraseBody": "Lås upp {{label}} med dess lösenfras.",
+      "unlock": "Lås upp",
+      "promptsSubmit": "Skicka",
+      "promptLabel": "Svar {{index}}",
+      "promptTitle": "Logga in på servern",
+      "state": {
+        "connecting": "Ansluter",
+        "hostKey": "Kontrollerar värdnyckel",
+        "reconnecting": "Återansluter",
+        "prompt": "Väntar på ditt svar"
+      },
+      "reason": {
+        "network": "Servern kunde inte nås.",
+        "timeout": "Servern svarade inte i tid.",
+        "channelClosed": "Servern stängde sessionen.",
+        "disconnected": "Anslutningen bröts.",
+        "authFailed": "Servern avvisade inloggningen.",
+        "authCancelled": "Inloggningen avbröts.",
+        "hostKeyRejected": "Värdnyckeln betroddes inte.",
+        "unsupportedAlgorithm": "Servern och den här enheten har ingen algoritm som båda stöder.",
+        "keyParse": "Den privata nyckeln kunde inte läsas.",
+        "wrongPassphrase": "Lösenfrasen öppnade inte nyckeln.",
+        "protocol": "Anslutningen misslyckades innan skalet öppnades.",
+        "keyGeneration": "Nyckeln kunde inte genereras.",
+        "notFound": "Servern har ingenting på den sökvägen.",
+        "cancelled": "Sessionen avbröts.",
+        "forwarding": "En portvidarebefordran misslyckades, så sessionen stängdes.",
+        "localIo": "Den här enheten kunde inte läsa eller skriva anslutningen.",
+        "keyMissing": "Nyckeln som den här värden använder finns inte längre sparad.",
+        "hostMissing": "Den här värden har tagits bort.",
+        "unavailable": "Den här versionen av appen har inget SSH-stöd.",
+        "closed": "Skalet avslutades."
+      },
+      "trustOnce": "Betro en gång",
+      "trustAndSave": "Betro och spara",
+      "menuTitle": "Sessionsåtgärder",
+      "notifyWhenIdle": "Meddela när utdata stannar",
+      "notifyWhenIdleHint": "Skickar en avisering när kommandot är klart medan appen är i bakgrunden.",
+      "commandFinished": "Kommandot är klart"
+    },
+    "keys": {
+      "generate": "Skapa ny nyckel",
+      "name": "Nyckelnamn",
+      "import": "Importera nyckel",
+      "generateTitle": "Skapa en nyckel",
+      "generateDescription": "Nyckeln skapas på den här enheten och lämnar den aldrig. Lägg till den offentliga nyckeln i serverns auktoriserade nycklar.",
+      "importTitle": "Importera en nyckel",
+      "importDescription": "Klistra in en privat OpenSSH- eller PEM-nyckel, eller välj filen.",
+      "fingerprint": "Fingeravtryck",
+      "publicKey": "Offentlig nyckel",
+      "share": "Dela nyckel",
+      "copied": "Den offentliga nyckeln har kopierats.",
+      "unreadable": "Nyckeln kunde inte läsas.",
+      "unsupported": "Den här nyckelns algoritm stöds inte.",
+      "createdTitle": "Nyckel skapad",
+      "createdDescription": "Lägg till den här offentliga nyckeln i serverns authorized_keys och anslut sedan med den här nyckeln.",
+      "copyPublicKey": "Kopiera nyckel"
+    },
+    "backup": {
+      "exportTitle": "Exportera krypterad säkerhetskopia",
+      "importTitle": "Importera krypterad säkerhetskopia",
+      "exportDescription": "Allt nedan krypteras med din lösenfras. Förvara den separat; den kan inte återställas.",
+      "importDescription": "Öppna en Kilo SSH-säkerhetskopia för att granska innehållet innan du importerar.",
+      "noFile": "Ingen säkerhetskopieringsfil vald",
+      "confirmPassphrase": "Bekräfta lösenfras",
+      "strengthShort": "Använd minst 8 tecken",
+      "strengthGood": "Bra längd · 12 eller fler tecken är säkrare",
+      "strengthLong": "Lång lösenfras · förvara den på en säker plats",
+      "mismatch": "Lösenfraserna matchar inte.",
+      "share": "Kryptera och dela",
+      "unlock": "Lås upp säkerhetskopia",
+      "apply": "Importera säkerhetskopia",
+      "mergeStrategy": "Hoppa över dubbletter",
+      "mergeDescription": "Behåll värdar med samma etikett, värdnamn, port och användare, nycklar med samma fingeravtryck och kända värdar med samma mönster och nyckelalgoritm. Matchande kommandon och vidarebefordringskopplingar behålls också.",
+      "conflicts": "Behålls på den här enheten",
+      "outcomeTitle": "Importresultat",
+      "toSkip": "Att hoppa över",
+      "counts": {
+        "hosts": "SSH-värdar",
+        "keys": "Privata nycklar",
+        "snippets": "Kommandon"
+      },
+      "wrongPassphrase": "Den lösenfrasen låste inte upp säkerhetskopian. Försök igen.",
+      "invalidExport": "Den här filen är inte en Kilo SSH-säkerhetskopia. Välj en annan fil.",
+      "fileError": "Säkerhetskopieringsfilen kunde inte läsas.",
+      "storageError": "Säkerhetskopian kunde inte sparas. Inget importerades.",
+      "unavailable": "Den krypterade säkerhetskopieringen misslyckades. Försök igen.",
+      "empty": "Inget att säkerhetskopiera",
+      "previewTitle": "Säkerhetskopians innehåll",
+      "imported": "SSH-säkerhetskopian har importerats.",
+      "nothingNew": "Allt i den här säkerhetskopian finns redan på den här enheten."
+    },
+    "keyBar": {
+      "title": "Nyckelrad",
+      "subtitle": "Dra en nyckel för att flytta den, eller stäng av den för att dölja den.",
+      "editHint": "Håll inne för att välja och ordna om nycklar",
+      "restoreDefault": "Återställ standard",
+      "moveUp": "Flytta {{label}} uppåt",
+      "moveDown": "Flytta {{label}} nedåt",
+      "show": "Visa {{label}}",
+      "keepOne": "Minst en nyckel stannar i raden.",
+      "loadFailed": "Nyckelraden kunde inte läsas in."
+    },
+    "sandbox": {
+      "title": "Terminal",
+      "subtitle": "Molnsandlåda",
+      "connectingTitle": "Öppnar en terminal",
+      "connectingMessage": "Ansluter till sandlådans shell.",
+      "reconnectingMessage": "Terminalanslutningen bröts. Sandlådan fortsätter att köra.",
+      "stoppedTitle": "Sandlådan är stoppad",
+      "stoppedMessage": "Skicka ett meddelande i sessionen för att väcka den och försök sedan igen.",
+      "exitedMessage": "Shellen avslutades. En ny terminal startar en ny shell.",
+      "newTerminal": "Ny terminal",
+      "disconnectedTitle": "Terminalen kopplades från",
+      "disconnectedMessage": "Sessionen stängde terminalen. Öppna den igen från sessionen.",
+      "unavailableTitle": "Terminal otillgänglig",
+      "unavailableMessage": "Sandlådan kunde inte öppna en terminal. Försök igen från sessionen.",
+      "forbiddenMessage": "Den här sessionen tillåter inte en interaktiv terminal.",
+      "notFoundMessage": "Den här sessionen har ingen sandlåda som det här kontot kan öppna."
+    },
+    "sandboxes": {
+      "title": "Kilo-sandlådor",
+      "unnamed": "Namnlös sandlåda",
+      "open": "{{title}}, öppnar en terminal i dess sandlåda"
+    },
+    "snippets": {
+      "title": "Kommandon",
+      "subtitle": "Kommandon ett tryck bort i en terminal.",
+      "manage": "Hantera kommandon",
+      "emptyTitle": "Inga kommandon än",
+      "emptyDescription": "Spara ett kommando en gång och skicka det sedan från vilken terminal som helst.",
+      "add": "Lägg till kommando",
+      "newTitle": "Nytt kommando",
+      "edit": "Redigera kommando",
+      "name": "Kommandonamn",
+      "namePlaceholder": "Driftsätt webbappen",
+      "command": "Shellkommando",
+      "commandPlaceholder": "t.ex. docker compose up -d",
+      "host": "Tillgängligt på",
+      "everyHost": "Alla värdar",
+      "appendNewline": "Kör det direkt",
+      "appendNewlineHint": "Skickar en radbrytning efter kommandot, så att det körs i stället för att bli stående vid prompten.",
+      "send": "{{label}}, skickar det här kommandot",
+      "rowActions": "{{label}}, redigera kommandot",
+      "moveUp": "Flytta upp",
+      "moveDown": "Flytta ned",
+      "deleteMessage": "Det sparade kommandot tas bort från alla terminaler som erbjöd det."
+    },
+    "files": {
+      "title": "Fjärrfiler",
+      "openAction": "Bläddra bland filer",
+      "openFolder": "Öppna mapp",
+      "kindFolder": "Mapp",
+      "openFolderHint": "Öppnar den här mappen.",
+      "openFileHint": "Öppnar en förhandsgranskning eller dess åtgärder.",
+      "currentFolder": "{{name}}, aktuell mapp",
+      "goUp": "Upp en mapp",
+      "emptyTitle": "Den här mappen är tom",
+      "emptyDescription": "Uppladdade filer hamnar här.",
+      "errorTitle": "Den här mappen kunde inte läsas in",
+      "waitingTitle": "Ansluter för filer",
+      "waitingDescription": "Filerna öppnas så snart sessionen ansluter.",
+      "newFolder": "Ny mapp",
+      "upload": "Ladda upp",
+      "fromFiles": "Välj filer",
+      "fromPhotos": "Välj foton",
+      "invalidFileName": "Ogiltigt filnamn.",
+      "pickFailed": "Väljaren kunde inte öppnas.",
+      "share": "Dela fil",
+      "shareFailed": "Filen kunde inte delas.",
+      "preview": "Förhandsgranska fil",
+      "previewLoading": "Läser in förhandsgranskning…",
+      "renameTitle": "Byt namn på {{name}}",
+      "renameFailed": "Det gick inte att byta namn på posten.",
+      "create": "Skapa",
+      "newNameLabel": "Nytt namn",
+      "nameHasSlash": "Ett namn får inte innehålla ett snedstreck.",
+      "createFolderFailed": "Mappen kunde inte skapas.",
+      "deleteTitle": "Ta bort {{name}}?",
+      "deleteFolderMessage": "Mappen och allt i den tas bort från servern.",
+      "deleteFileMessage": "Filen tas bort från servern.",
+      "deleteFailed": "Posten kunde inte tas bort.",
+      "transfers": {
+        "title": "Överföringar",
+        "clear": "Rensa slutförda",
+        "cancel": "Avbryt {{name}}",
+        "retry": "Försök igen med {{name}}",
+        "share": "Dela {{name}}",
+        "done": "Sparad ({{size}})",
+        "active": "{{percent}}% · {{transferred}} av {{total}}",
+        "activeUnknown": "{{size}} överfört"
+      },
+      "errors": {
+        "network": "Anslutningen till servern bröts.",
+        "permission": "Servern tillät inte detta.",
+        "notFound": "Den filen finns inte längre på servern.",
+        "local": "Filen kunde inte läsas eller skrivas på den här enheten.",
+        "cancelled": "Överföringen avbröts.",
+        "other": "Överföringen stoppades innan den slutfördes."
+      }
+    },
+    "forwards": {
+      "title": "Portvidarebefordran",
+      "add": "Lägg till vidarebefordran",
+      "addTitle": "Ny vidarebefordran",
+      "editTitle": "Redigera vidarebefordran",
+      "editAction": "{{name}}, redigera vidarebefordran",
+      "direction": "Riktning",
+      "local": "Lokal vidarebefordran",
+      "remote": "Fjärr vidarebefordran",
+      "localHint": "Lyssnar på den här enheten och når serverns nätverk.",
+      "remoteHint": "Lyssnar på servern och levererar till den här enheten.",
+      "localLine": "Lokal",
+      "remoteLine": "Fjärr",
+      "bindHost": "Lyssningsadress",
+      "bindPort": "Lyssningsport",
+      "destinationHost": "Destinationsvärd",
+      "destinationPort": "Destinationsport",
+      "labelPlaceholder": "Webbapp",
+      "autoStart": "Starta när sessionen ansluter",
+      "autoStartShort": "Autostart",
+      "hostRequired": "Ange en adress.",
+      "deleteTitle": "Ta bort {{name}}?",
+      "deleteMessage": "Vidarebefordran tas bort från den här värden.",
+      "emptyTitle": "Inga vidarebefordringar än",
+      "emptyDescription": "En vidarebefordran når en port på servern från den här enheten.",
+      "saveHostFirst": "Spara värden för att lägga till vidarebefordringar.",
+      "loadFailed": "Vidarebefordringarna kunde inte läsas in.",
+      "listening": "Lyssnar på port {{port}}",
+      "startAction": "Starta {{name}}",
+      "stopAction": "Stoppa {{name}}",
+      "stopped": "Körs inte",
+      "openHint": "Öppnar den här vidarebefordran i webbläsaren.",
+      "manage": "Hantera vidarebefordringar",
+      "errors": {
+        "portUnavailable": "Servern tillät inte den porten.",
+        "other": "Vidarebefordran stoppades."
+      }
+    },
+    "notification": {
+      "body": "Öppna sessioner: {{sessions}}",
+      "disconnectAll": "Koppla från alla",
+      "sessions": "SSH-sessioner"
+    }
+  },
+  "support": {
+    "title": "Support",
+    "helpDescription": "Behöver du hjälp, har du en funktionsförfrågan eller vill du prata? Mejla oss så återkommer vi till dig.",
+    "email": "Mejla support",
+    "emailAddress": "Kontakta oss på {{email}}",
+    "installTitle": "Installera Kilo",
+    "desktop": "Ladda ner Kilo Desktop",
+    "desktopSubtitle": "Gratis att ladda ner för macOS, Windows och Linux.",
+    "vscode": "VS Code-tillägg",
+    "vscodeSubtitle": "Installera Kilo Code-tillägget från marknadsplatsen.",
+    "jetbrains": "JetBrains IDE:er",
+    "jetbrainsSubtitle": "Installera Kilo Code-plugin för JetBrains IDE:er.",
+    "cliSubtitle": "Installera Kilo CLI.",
+    "allOptions": "Visa alla installationsalternativ"
   }
 }

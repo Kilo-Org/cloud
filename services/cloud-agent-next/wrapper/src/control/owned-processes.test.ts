@@ -684,6 +684,107 @@ describe('owned process scope stop', () => {
   );
 });
 
+describe('owned process scope ungated spawn environment', () => {
+  const collect = async (
+    child: ReturnType<ReturnType<typeof createOwnedProcessScope>['spawn']>
+  ) => {
+    let stdout = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', chunk => {
+      stdout += chunk;
+    });
+    await new Promise<void>((resolve, reject) => {
+      child.once('close', () => resolve());
+      child.once('error', reject);
+    });
+    return stdout;
+  };
+
+  it('merges postGateEnv over explicit env without leaking parent env', async () => {
+    const saved = process.env.KILO_TEST_PARENT_ONLY;
+    process.env.KILO_TEST_PARENT_ONLY = 'parent';
+    const scope = createOwnedProcessScope(undefined, { createGroup: () => undefined });
+    try {
+      const child = scope.spawn(
+        'sh',
+        [
+          '-c',
+          'printf "%s|%s|%s|%s" "${KILO_TEST_EXPLICIT-unset}" "${KILO_TEST_COLLIDING-unset}" "${KILO_TEST_POST-unset}" "${KILO_TEST_PARENT_ONLY-unset}"',
+        ],
+        {
+          env: {
+            PATH: process.env.PATH ?? '/usr/bin:/bin',
+            KILO_TEST_EXPLICIT: 'explicit',
+            KILO_TEST_COLLIDING: 'from-options',
+          },
+          postGateEnv: {
+            KILO_TEST_COLLIDING: 'from-post',
+            KILO_TEST_POST: 'post',
+          },
+        }
+      );
+      expect(await collect(child)).toBe('explicit|from-post|post|unset');
+    } finally {
+      scope.releaseAbandoned();
+      if (saved === undefined) delete process.env.KILO_TEST_PARENT_ONLY;
+      else process.env.KILO_TEST_PARENT_ONLY = saved;
+    }
+  });
+
+  it('merges postGateEnv over inherited process env when env is omitted', async () => {
+    const savedKeep = process.env.KILO_TEST_PARENT_KEEP;
+    const savedColliding = process.env.KILO_TEST_PARENT_COLLIDING;
+    process.env.KILO_TEST_PARENT_KEEP = 'parent';
+    process.env.KILO_TEST_PARENT_COLLIDING = 'parent-value';
+    const scope = createOwnedProcessScope(undefined, { createGroup: () => undefined });
+    try {
+      const child = scope.spawn(
+        'sh',
+        [
+          '-c',
+          'printf "%s|%s|%s" "${KILO_TEST_PARENT_KEEP-unset}" "${KILO_TEST_PARENT_COLLIDING-unset}" "${KILO_TEST_POST-unset}"',
+        ],
+        {
+          postGateEnv: {
+            KILO_TEST_PARENT_COLLIDING: 'from-post',
+            KILO_TEST_POST: 'post',
+          },
+        }
+      );
+      expect(await collect(child)).toBe('parent|from-post|post');
+    } finally {
+      scope.releaseAbandoned();
+      if (savedKeep === undefined) delete process.env.KILO_TEST_PARENT_KEEP;
+      else process.env.KILO_TEST_PARENT_KEEP = savedKeep;
+      if (savedColliding === undefined) delete process.env.KILO_TEST_PARENT_COLLIDING;
+      else process.env.KILO_TEST_PARENT_COLLIDING = savedColliding;
+    }
+  });
+
+  it('keeps explicit and inherited env unchanged when postGateEnv is omitted', async () => {
+    const saved = process.env.KILO_TEST_PARENT_KEEP;
+    process.env.KILO_TEST_PARENT_KEEP = 'parent';
+    const scope = createOwnedProcessScope(undefined, { createGroup: () => undefined });
+    try {
+      const explicit = scope.spawn('sh', ['-c', 'printf "%s" "${KILO_TEST_EXPLICIT-unset}"'], {
+        env: { PATH: process.env.PATH ?? '/usr/bin:/bin', KILO_TEST_EXPLICIT: 'explicit' },
+      });
+      expect(await collect(explicit)).toBe('explicit');
+
+      const inherited = scope.spawn(
+        'sh',
+        ['-c', 'printf "%s" "${KILO_TEST_PARENT_KEEP-unset}"'],
+        {}
+      );
+      expect(await collect(inherited)).toBe('parent');
+    } finally {
+      scope.releaseAbandoned();
+      if (saved === undefined) delete process.env.KILO_TEST_PARENT_KEEP;
+      else process.env.KILO_TEST_PARENT_KEEP = saved;
+    }
+  });
+});
+
 describe('setup descendants', () => {
   const proc = (pid: number, parent: number, state = 'S') => ({
     pid,

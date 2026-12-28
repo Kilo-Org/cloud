@@ -1,7 +1,8 @@
 import * as z from 'zod';
 import { clientKiloSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import { cloudSessionMetadataSchema } from '@kilocode/cloud-agent-sdk/schemas';
-import type { LocalSession } from './local-session';
+import { localSessionSyncSchema, type LocalSession } from './local-session';
+import { localSessionRequestSchema } from './local-session-request';
 
 /**
  * Local sessions are kept per tab in `sessionStorage`, so a reload during a
@@ -16,10 +17,7 @@ const storedLocalSessionSchema = z.object({
   operationKey: z.uuid(),
   organizationId: z.string().nullable(),
   worktreeId: z.string().nullable(),
-  // The server validates the request itself when it is sent again.
-  request: z.looseObject({
-    kind: z.enum(['worktree-chat', 'new-session', 'new-organization-session']),
-  }),
+  request: localSessionRequestSchema,
   repository: z.string(),
   branch: z.string().nullable(),
   composer: z
@@ -34,16 +32,19 @@ const storedLocalSessionSchema = z.object({
     .object({ id: z.string(), prompt: z.string(), attachmentNames: z.array(z.string()) })
     .nullable(),
   createdAt: z.string(),
-  sync: z.looseObject({ state: z.enum(['syncing', 'synced', 'failed']) }),
+  sync: localSessionSyncSchema,
 });
 
 export function readStoredLocalSessions(key: string): LocalSession[] {
   try {
-    const parsed = z
-      .array(storedLocalSessionSchema)
-      .safeParse(JSON.parse(window.sessionStorage.getItem(key) ?? '[]'));
-    // The stored shape is this module's own output; the schema guards a stale version.
-    return parsed.success ? (parsed.data as LocalSession[]) : [];
+    const parsed: unknown = JSON.parse(window.sessionStorage.getItem(key) ?? '[]');
+    if (!Array.isArray(parsed)) return [];
+    const sessions: LocalSession[] = [];
+    for (const entry of parsed) {
+      const session = storedLocalSessionSchema.safeParse(entry);
+      if (session.success) sessions.push(session.data);
+    }
+    return sessions;
   } catch {
     return [];
   }

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, test } from '@jest/globals';
 import { TRPCError } from '@trpc/server';
 import { NextRequest } from 'next/server';
 import { captureException } from '@sentry/nextjs';
-import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { getDoltHubOAuthUrl } from '@/lib/integrations/dolthub-service';
@@ -39,9 +39,8 @@ const mockedGetDoltHubOAuthUrl = jest.mocked(getDoltHubOAuthUrl);
 const mockedCaptureException = jest.mocked(captureException);
 
 const USER_ID = 'e0c2bd2a-4d1e-4c33-9a2f-6f0f2f3a5b11';
-const ORGANIZATION_ID = 'org-fixture-for-connect-route-test';
+const ORGANIZATION_ID = 'de96a4cb-f8ee-4597-9b27-c8acdf818b14';
 const AUTHORIZE_URL = 'https://www.dolthub.com/oauth/authorize?client_id=client';
-
 function connectRequest(query = ''): NextRequest {
   return new NextRequest(`http://localhost:3000/api/integrations/dolthub/connect${query}`);
 }
@@ -64,7 +63,7 @@ describe('DoltHub OAuth connect route owner authorization', () => {
     mockedGetDoltHubOAuthUrl.mockReturnValue(AUTHORIZE_URL);
   });
 
-  test('an organization connect checks the billing role that governs integrations', async () => {
+  test('an organization connect checks the management role that governs integrations', async () => {
     const response = await handlePlatformOAuthConnect(
       connectRequest(`?organizationId=${ORGANIZATION_ID}`),
       'dolthub'
@@ -73,7 +72,7 @@ describe('DoltHub OAuth connect route owner authorization', () => {
     expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
       expect.objectContaining({ id: USER_ID }),
       ORGANIZATION_ID,
-      ORGANIZATION_BILLING_ROLES
+      ORGANIZATION_MANAGE_ROLES
     );
     expect(response.headers.get('location')).toContain(AUTHORIZE_URL);
   });
@@ -112,7 +111,7 @@ describe('DoltHub OAuth connect route owner authorization', () => {
     expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
       expect.objectContaining({ id: USER_ID }),
       ORGANIZATION_ID.toUpperCase(),
-      ORGANIZATION_BILLING_ROLES
+      ORGANIZATION_MANAGE_ROLES
     );
     expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
       expect.objectContaining({ browserSso: {} }),

@@ -1,7 +1,10 @@
 import 'server-only';
 import { TRPCError } from '@trpc/server';
 import type { ServiceTokenRequest } from '@kilocode/service-token-client';
-import { SECURITY_SERVICE_NOT_CONFIGURED_MESSAGE } from '@kilocode/app-shared/security-agent';
+import {
+  SECURITY_SERVICE_NOT_CONFIGURED_MESSAGE,
+  SECURITY_SERVICE_UNAVAILABLE_MESSAGE,
+} from '@kilocode/app-shared/security-agent';
 import {
   SECURITY_AUTO_ANALYSIS_WORKER_URL,
   SECURITY_SYNC_WORKER_URL,
@@ -70,9 +73,10 @@ export const SECURITY_AUTO_ANALYSIS_WORKER_SENDER = {
 /**
  * Stable marker for a Worker this process provably never reached. Mobile maps
  * the exact string onto catalog copy (`securityAgent.mutations.serviceUnavailable`),
- * so it must stay a constant rather than a template.
+ * so it must stay a constant rather than a template. Re-exported so existing
+ * imports keep resolving.
  */
-export const SECURITY_SERVICE_UNAVAILABLE_MESSAGE = 'Security service is unavailable';
+export { SECURITY_SERVICE_UNAVAILABLE_MESSAGE };
 
 /**
  * Node/undici codes raised while establishing a connection. Each one means no
@@ -153,6 +157,94 @@ export function isDefinitiveSecurityWorkerRejection(params: {
   if (error !== params.disabledRoutingError) return false;
   if (params.requireSuccessFalse === true && success !== false) return false;
   return true;
+}
+
+/**
+ * Posts a JSON command to one of a security Worker's routes: applies the
+ * single not-configured URL guard (a stable `PRECONDITION_FAILED` the mobile
+ * mutation classifier maps by exact sentence) and delegates to the bounded
+ * `postSecurityWorkerJson`.
+ */
+export async function postSecurityWorkerRoute(params: {
+  worker: SecurityWorkerSender & { url: string };
+  /** The Worker route path, beginning with `/`. */
+  path: string;
+  service: SecurityWorkerService;
+  /** The route's STS scope; read only under `sts`. */
+  scope: ServiceTokenRequest;
+  body: Record<string, unknown>;
+}): Promise<{ response: Response; body: unknown }> {
+  if (!params.worker.url) {
+    throw new TRPCError({
+      code: 'PRECONDITION_FAILED',
+      message: SECURITY_SERVICE_NOT_CONFIGURED_MESSAGE,
+    });
+  }
+  return postSecurityWorkerJson({
+    url: `${params.worker.url}${params.path}`,
+    service: params.service,
+    worker: params.worker,
+    scope: params.scope,
+    body: params.body,
+  });
+}
+
+function rejectionNotes(body: unknown): string | null {
+  if (body === null || typeof body !== 'object' || !('error' in body)) return null;
+  const raw = body.error;
+  return typeof raw === 'string' ? raw.slice(0, 200) : null;
+}
+
+/**
+ * Shapes a non-OK Worker response into the caller's stable `TRPCError`:
+ * definitive rejections are `PRECONDITION_FAILED` (a 401/403 optionally maps
+ * to the not-configured sentence, and optionally logs the status with a capped
+ * body note), ambiguous transport is `BAD_GATEWAY`. Classification uses
+ * `isDefinitiveSecurityWorkerRejection`; the exact client-facing sentences are
+ * supplied by each route so they stay unchanged.
+ */
+export function securityWorkerRejectionError(params: {
+  route: string;
+  status: number;
+  body: unknown;
+  service: SecurityWorkerService;
+  /** The route's known pre-enqueue disabled-routing error body, if it has one. */
+  disabledRoutingError?: string;
+  /** Require `success === false` beside the disabled-routing error. */
+  requireSuccessFalse?: boolean;
+  /** The stable sentence for a definitive rejection other than 401/403. */
+  rejectionMessage: string;
+  /** The exact retryable sentence for an ambiguous rejection. */
+  ambiguousMessage: string;
+  /** Map 401/403 definitive rejections onto the not-configured sentence. */
+  mapAuthRejectionToNotConfigured?: boolean;
+  /** Log definitive rejections with the route, status, and capped body note. */
+  logRejection?: boolean;
+}): TRPCError {
+  const definitive = isDefinitiveSecurityWorkerRejection({
+    status: params.status,
+    body: params.body,
+    disabledRoutingError: params.disabledRoutingError,
+    requireSuccessFalse: params.requireSuccessFalse,
+  });
+  if (!definitive) {
+    return new TRPCError({ code: 'BAD_GATEWAY', message: params.ambiguousMessage });
+  }
+  if (params.logRejection === true) {
+    const notes = rejectionNotes(params.body);
+    console.error(`Security ${params.service} Worker rejected the request`, {
+      route: params.route,
+      status: params.status,
+      ...(notes !== null ? { notes } : {}),
+    });
+  }
+  const authRejection =
+    params.mapAuthRejectionToNotConfigured === true &&
+    (params.status === 401 || params.status === 403);
+  return new TRPCError({
+    code: 'PRECONDITION_FAILED',
+    message: authRejection ? SECURITY_SERVICE_NOT_CONFIGURED_MESSAGE : params.rejectionMessage,
+  });
 }
 
 /**

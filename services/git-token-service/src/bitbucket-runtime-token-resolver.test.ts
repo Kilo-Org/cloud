@@ -19,6 +19,7 @@ const repositoryUuid = '123e4567-e89b-12d3-a456-426614174032';
 const authorization: BitbucketWorkspaceAccessTokenAuthorization = {
   status: 'available',
   token: 'ATCT-runtime-token',
+  userId: 'member-1',
   organizationId,
   integrationId: '123e4567-e89b-12d3-a456-426614174033',
   credentialId: '123e4567-e89b-12d3-a456-426614174034',

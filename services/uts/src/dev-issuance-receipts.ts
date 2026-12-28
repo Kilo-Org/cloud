@@ -1,3 +1,9 @@
+import {
+  CredentialIssuanceRetrySchema,
+  utsCredentialIssuanceReceipt,
+  utsCredentialIssuanceReceiptSchema,
+  type UtsCredentialIssuanceLabels,
+} from '@kilocode/sts-contracts';
 import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
@@ -8,7 +14,7 @@ import { identityStoreBinding } from './grants/binding';
 import type { RecordMintCompletion } from './oauth/token-endpoint';
 import { developmentScopes } from './scopes/development-fixtures';
 
-export const DEV_ISSUANCE_OUTBOX_PATH = '/__dev/credential-issuance';
+export { DEV_ISSUANCE_OUTBOX_PATH } from './dev-issuance-path';
 
 export type IssuanceFixtureEnv = {
   CREDENTIAL_ISSUANCE_RECEIPTS?: string;
@@ -16,37 +22,11 @@ export type IssuanceFixtureEnv = {
   CF_VERSION_METADATA?: WorkerVersionMetadata;
 };
 
-const CodeRetrySchema = z.enum(['initial', 'code_retry']);
-const AuditAttemptSchema = z.object({ id: z.uuid(), retry: CodeRetrySchema });
-const AttributesSchema = z.strictObject({
-  producer: z.literal('uts'),
-  route: z.enum(['oauth_token', 'device_token']),
-  version: z.uuid(),
-  family: z.literal('uts'),
-  flow: z.enum(['authorization_code', 'refresh_token', 'device_code']),
-  retry: CodeRetrySchema.optional(),
-});
-const ReceiptSchema = z.strictObject({
-  specversion: z.literal('1.0'),
-  id: z.uuid(),
-  source: z.literal('kilo:credential-issuance:development'),
-  type: z.literal('ai.kilo.user_credential.issued'),
-  time: z.iso.datetime(),
-  datacontenttype: z.literal('application/json'),
-  data: z.strictObject({
-    classUid: z.literal(6003),
-    activityId: z.union([z.literal(1), z.literal(3)]),
-    outcome: z.literal('success'),
-    actor: z.strictObject({ kind: z.literal('system'), id: z.literal('uts') }),
-    attributes: z.discriminatedUnion('kind', [
-      AttributesSchema.extend({
-        kind: z.literal('access'),
-        change: z.enum(['created', 'validity_extended']),
-        scope: z.string().refine(scope => developmentScopes(scope) !== null),
-      }),
-      AttributesSchema.extend({ kind: z.literal('refresh'), change: z.literal('created') }),
-    ]),
-  }),
+const AuditAttemptSchema = z.object({ id: z.uuid(), retry: CredentialIssuanceRetrySchema });
+const isKnownFixtureScope = (scope: string) => developmentScopes(scope) !== null;
+const ReceiptSchema = utsCredentialIssuanceReceiptSchema({
+  isKnownScope: isKnownFixtureScope,
+  environment: 'development',
 });
 
 type Receipt = z.infer<typeof ReceiptSchema>;
@@ -206,21 +186,15 @@ export function issuanceFixtureOutbox(env: IssuanceFixtureEnv) {
 }
 
 function event(time: string, attributes: ReceiptAttributes): Receipt {
-  return {
-    specversion: '1.0',
-    id: crypto.randomUUID(),
-    source: 'kilo:credential-issuance:development',
-    type: 'ai.kilo.user_credential.issued',
-    time,
-    datacontenttype: 'application/json',
-    data: {
-      classUid: 6003,
-      activityId: attributes.change === 'created' ? 1 : 3,
-      outcome: 'success',
-      actor: { kind: 'system', id: 'uts' },
-      attributes,
-    },
-  };
+  return ReceiptSchema.parse(
+    utsCredentialIssuanceReceipt({
+      environment: 'development',
+      labels: attributes,
+      time,
+      id: crypto.randomUUID(),
+      isKnownScope: isKnownFixtureScope,
+    })
+  );
 }
 
 export function recordFixtureMint(
@@ -239,7 +213,7 @@ export function recordFixtureMint(
         ? { epoch: (preparationEpoch ??= crypto.randomUUID()), sequence: ++preparationSequence }
         : undefined;
     let code: z.infer<typeof CodeObservationSchema> | undefined;
-    let retry: z.infer<typeof CodeRetrySchema> | undefined;
+    let retry: z.infer<typeof CredentialIssuanceRetrySchema> | undefined;
     if (flow === 'authorization_code') {
       const binding = identityStoreBinding(env);
       if (binding.kind !== 'ready') throw new Error('missing fixture identity store');
@@ -278,7 +252,7 @@ export function recordFixtureMint(
     }
     const events: Receipt[] = [];
     if (observation.status === 'prepared') {
-      const attributes: z.infer<typeof AttributesSchema> = {
+      const attributes: Omit<UtsCredentialIssuanceLabels, 'kind' | 'change' | 'scope'> = {
         producer: 'uts',
         route: flow === 'device_code' ? 'device_token' : 'oauth_token',
         version: z.uuid().parse(env.CF_VERSION_METADATA?.id),

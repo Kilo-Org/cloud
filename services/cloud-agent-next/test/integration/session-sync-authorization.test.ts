@@ -23,12 +23,27 @@ type ManifestWorkspace = {
   manifest: { sessionId: string; cloudAgentSessionId: string }[];
 };
 
+type OwnerRow = {
+  userId: string;
+  organizationId?: string | null;
+  parentSessionId?: string | null;
+  cloudAgentSessionId?: string | null;
+  cloudAgentSessionScopeId?: string | null;
+};
+
+type LineageReply = {
+  parentID?: string | null;
+  registered?: boolean;
+  owned?: boolean;
+};
+
 /**
- * Answers the workspace-manifest read, the caller-first owner lookup and the owned-root lookup by
- * the shape of the statement, so adding a read never shifts another answer.
+ * Answers the workspace-manifest read, the caller-first owner lookup, the recursive lineage check
+ * and the owned-root lookup by the shape of the statement.
  */
 function postgres(input: {
-  owner?: string;
+  owner?: string | OwnerRow;
+  lineage?: LineageReply;
   roots?: [string, string][];
   workspace?: ManifestWorkspace;
 }) {
@@ -43,7 +58,33 @@ function postgres(input: {
             : [],
         };
       }
-      if (/order by/i.test(sql)) return { rows: input.owner ? [[input.owner]] : [] };
+      if (/order by/i.test(sql)) {
+        if (!input.owner) return { rows: [] };
+        const owner = typeof input.owner === 'string' ? { userId: input.owner } : input.owner;
+        return {
+          rows: [
+            [
+              owner.userId,
+              owner.organizationId ?? null,
+              owner.parentSessionId ?? null,
+              owner.cloudAgentSessionId ?? null,
+              owner.cloudAgentSessionScopeId ?? null,
+            ],
+          ],
+        };
+      }
+      if (sql.includes('WITH RECURSIVE')) {
+        const lineage = input.lineage;
+        return {
+          rows: [
+            [
+              lineage?.parentID ?? null,
+              lineage?.registered ?? lineage !== undefined,
+              lineage?.owned ?? false,
+            ],
+          ],
+        };
+      }
       return { rows: input.roots ?? [] };
     })
   );
@@ -343,8 +384,30 @@ describe('Session Sync descendant authorization', () => {
   const memberRoot = 'ses_syntheticmember';
   const memberCloudSessionId = `workspace_${crypto.randomUUID()}`;
 
+  type DescendantState = 'owned' | 'settled' | 'missing';
+
+  /** Answers each root separately, including the settle wait budget when one is requested. */
+  async function spyDescendantStatesFor(
+    f: Awaited<ReturnType<typeof fixture>>,
+    stateFor: (root: string, settleMs: number) => DescendantState
+  ) {
+    const calls: [string, string][] = [];
+    const settleBudgets: number[] = [];
+    await runInDurableObject(f.stub, instance => {
+      vi.spyOn(Object.getPrototypeOf(instance), 'getSessionSyncDescendantState').mockImplementation(
+        async (root: unknown, child: unknown, settleMs: unknown = 0) => {
+          calls.push([String(root), String(child)]);
+          const budget = Number(settleMs);
+          settleBudgets.push(budget);
+          return stateFor(String(root), budget);
+        }
+      );
+    });
+    return { calls, settleBudgets };
+  }
+
   async function spyDescendant(f: Awaited<ReturnType<typeof fixture>>, owned: boolean) {
-    return spyDescendantFor(f, () => owned);
+    return (await spyDescendantStatesFor(f, () => (owned ? 'owned' : 'missing'))).calls;
   }
 
   /** Answers each root separately, so a test can prove the credential checks more than one root. */
@@ -352,23 +415,13 @@ describe('Session Sync descendant authorization', () => {
     f: Awaited<ReturnType<typeof fixture>>,
     ownedFor: (root: string) => boolean
   ) {
-    const calls: [string, string][] = [];
-    await runInDurableObject(f.stub, instance => {
-      vi.spyOn(Object.getPrototypeOf(instance), 'hasSessionSyncDescendant').mockImplementation(
-        async (root: unknown, child: unknown) => {
-          calls.push([String(root), String(child)]);
-          return ownedFor(String(root));
-        }
-      );
-    });
-    return calls;
+    return (await spyDescendantStatesFor(f, root => (ownedFor(root) ? 'owned' : 'missing'))).calls;
   }
 
   it('keeps the handle root when the scope view is empty', async () => {
     const f = await fixture({
       scopeId: 'synthetic-scope',
       expectedOrganizationId: null,
-      memberRootKiloSessionIds: [],
       memberRoots: [],
     });
     expect(
@@ -380,7 +433,6 @@ describe('Session Sync descendant authorization', () => {
     const f = await fixture({
       scopeId: 'synthetic-scope',
       expectedOrganizationId: null,
-      memberRootKiloSessionIds: [memberRoot],
       memberRoots: [{ kiloSessionId: memberRoot, cloudAgentSessionId: memberCloudSessionId }],
     });
     const statement = postgres({});
@@ -413,7 +465,6 @@ describe('Session Sync descendant authorization', () => {
     const f = await fixture({
       scopeId: 'synthetic-scope',
       expectedOrganizationId: null,
-      memberRootKiloSessionIds: [memberRoot],
       memberRoots: [{ kiloSessionId: memberRoot, cloudAgentSessionId: memberCloudSessionId }],
     });
     postgres({});
@@ -440,7 +491,14 @@ describe('Session Sync descendant authorization', () => {
     const f = await fixture();
     // The lookup orders the caller's row first, so the database returns it before the foreign row.
     const statements = postgres({
-      owner: f.userId,
+      owner: {
+        userId: f.userId,
+        organizationId: null,
+        parentSessionId: f.kiloSessionId,
+        cloudAgentSessionId: null,
+        cloudAgentSessionScopeId: f.sessionId,
+      },
+      lineage: { parentID: f.kiloSessionId, registered: true, owned: true },
       roots: [[memberCloudSessionId, f.kiloSessionId]],
     });
     const calls = await spyDescendant(f, true);
@@ -451,7 +509,99 @@ describe('Session Sync descendant authorization', () => {
     expect(statementMatching(statements, /order by/i).sql).toMatch(
       /order by .*"kilo_user_id" = \$2.* desc/i
     );
-    expect(calls).toEqual([[f.kiloSessionId, childId]]);
+    // The stored cli_sessions_v2 row is authoritative, so SQLite lineage is never consulted.
+    expect(calls).toEqual([]);
+  });
+
+  it('authorizes an existing cli_sessions_v2 descendant from recursive Postgres lineage', async () => {
+    const f = await fixture();
+    const statements = postgres({
+      owner: {
+        userId: f.userId,
+        organizationId: null,
+        parentSessionId: f.kiloSessionId,
+        cloudAgentSessionId: null,
+        cloudAgentSessionScopeId: f.sessionId,
+      },
+      lineage: { parentID: f.kiloSessionId, registered: true, owned: true },
+    });
+    const calls = await spyDescendant(f, true);
+    expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toEqual({
+      userID: f.userId,
+      expiresAt: expect.any(Number),
+    });
+    expect(statements.some(statement => statement.sql.includes('WITH RECURSIVE'))).toBe(true);
+    expect(calls).toEqual([]);
+  });
+
+  it('resolves a missing authorized member root pair before verifying its registered child', async () => {
+    const f = await fixture({
+      scopeId: 'synthetic-scope',
+      expectedOrganizationId: null,
+      memberRoots: [
+        { kiloSessionId: memberRoot, cloudAgentSessionId: `${memberCloudSessionId}_stale` },
+      ],
+    });
+    const statements = postgres({
+      owner: {
+        userId: f.userId,
+        organizationId: null,
+        parentSessionId: memberRoot,
+        cloudAgentSessionId: null,
+        cloudAgentSessionScopeId: memberCloudSessionId,
+      },
+      lineage: { parentID: memberRoot, registered: true, owned: true },
+      roots: [[memberCloudSessionId, memberRoot]],
+    });
+    const calls = await spyDescendant(f, true);
+    expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toEqual({
+      userID: f.userId,
+      expiresAt: expect.any(Number),
+    });
+    const recursive = statements.find(statement => statement.sql.includes('WITH RECURSIVE'));
+    expect(recursive?.params).toContain(memberRoot);
+    expect(calls).toEqual([]);
+  });
+
+  const rejectedOwnerOverrides: [string, Partial<OwnerRow>][] = [
+    ['another organization', { organizationId: 'synthetic-foreign-org' }],
+    ['a root or CLI session with no parent', { parentSessionId: null }],
+    ['a Cloud Agent root session', { cloudAgentSessionId: 'workspace_root_child' }],
+    ['a scope outside the authorized roots', { cloudAgentSessionScopeId: 'workspace_other_scope' }],
+  ];
+  it.each(rejectedOwnerOverrides)('rejects a stored row owned by %s', async (_label, overrides) => {
+    const f = await fixture();
+    postgres({
+      owner: {
+        userId: f.userId,
+        organizationId: null,
+        parentSessionId: f.kiloSessionId,
+        cloudAgentSessionId: null,
+        cloudAgentSessionScopeId: f.sessionId,
+        ...overrides,
+      },
+      lineage: { parentID: f.kiloSessionId, registered: true, owned: true },
+    });
+    const calls = await spyDescendant(f, true);
+    expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toBeNull();
+    expect(calls).toEqual([]);
+  });
+
+  it('rejects an existing cli_sessions_v2 descendant whose Postgres lineage is not owned', async () => {
+    const f = await fixture();
+    postgres({
+      owner: {
+        userId: f.userId,
+        organizationId: null,
+        parentSessionId: f.kiloSessionId,
+        cloudAgentSessionId: null,
+        cloudAgentSessionScopeId: f.sessionId,
+      },
+      lineage: { parentID: 'ses_other_root', registered: true, owned: false },
+    });
+    const calls = await spyDescendant(f, true);
+    expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toBeNull();
+    expect(calls).toEqual([]);
   });
 
   it('keeps a caller workspace that holds the uploaded session', async () => {
@@ -478,7 +628,6 @@ describe('Session Sync descendant authorization', () => {
     const f = await fixture({
       scopeId: 'synthetic-scope',
       expectedOrganizationId: null,
-      memberRootKiloSessionIds: [memberRoot],
       memberRoots: [{ kiloSessionId: memberRoot, cloudAgentSessionId: memberCloudSessionId }],
     });
     // The runtime id in a manifest entry is client-supplied when its chat is created, so another
@@ -534,7 +683,7 @@ describe('Session Sync descendant authorization', () => {
     const f = await fixture();
     postgres({});
     await runInDurableObject(f.stub, instance => {
-      vi.spyOn(Object.getPrototypeOf(instance), 'hasSessionSyncDescendant').mockRejectedValue(
+      vi.spyOn(Object.getPrototypeOf(instance), 'getSessionSyncDescendantState').mockRejectedValue(
         new Error('synthetic lineage fault')
       );
     });
@@ -554,10 +703,10 @@ describe('Session Sync descendant authorization', () => {
     postgres({ roots: [[memberCloudSessionId, f.kiloSessionId]] });
     let checks = 0;
     await runInDurableObject(f.stub, instance => {
-      vi.spyOn(Object.getPrototypeOf(instance), 'hasSessionSyncDescendant').mockImplementation(
+      vi.spyOn(Object.getPrototypeOf(instance), 'getSessionSyncDescendantState').mockImplementation(
         async () => {
           checks += 1;
-          if (checks === 1) return false;
+          if (checks === 1) return 'missing';
           throw new Error('synthetic lineage fault');
         }
       );
@@ -593,6 +742,88 @@ describe('Session Sync descendant authorization', () => {
         step: 'ownership_unproven',
       },
     ]);
+  });
+
+  it('denies a settled chain outside the root without retrying or waiting', async () => {
+    const f = await fixture();
+    postgres({});
+    const { calls, settleBudgets } = await spyDescendantStatesFor(f, () => 'settled');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toBeNull();
+    // A settled chain can never gain this root: skip the settle wait and the retryable answer.
+    expect(calls).toEqual([[f.kiloSessionId, childId]]);
+    expect(settleBudgets).toEqual([0]);
+    expect(warnings(warn)).toEqual([]);
+  });
+
+  it('denies when the handle lineage settles outside the root during the settle wait', async () => {
+    const f = await fixture();
+    postgres({});
+    const { calls, settleBudgets } = await spyDescendantStatesFor(f, (_root, settleMs) =>
+      settleMs > 0 ? 'settled' : 'missing'
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toBeNull();
+    expect(calls).toEqual([
+      [f.kiloSessionId, childId],
+      [f.kiloSessionId, childId],
+    ]);
+    expect(settleBudgets[0]).toBe(0);
+    expect(settleBudgets[1]).toBeGreaterThan(0);
+    expect(warnings(warn)).toEqual([]);
+  });
+
+  it('skips the handle settle wait when another root is still missing', async () => {
+    const f = await fixture({
+      scopeId: 'synthetic-scope',
+      expectedOrganizationId: null,
+      memberRoots: [{ kiloSessionId: memberRoot, cloudAgentSessionId: memberCloudSessionId }],
+    });
+    postgres({});
+    const { calls, settleBudgets } = await spyDescendantStatesFor(f, root =>
+      root === f.kiloSessionId ? 'settled' : 'missing'
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toEqual({
+      retryable: 'ownership_unproven',
+    });
+    expect(calls).toEqual([
+      [f.kiloSessionId, childId],
+      [memberRoot, childId],
+    ]);
+    expect(settleBudgets).toEqual([0, 0]);
+    expect(warnings(warn)).toContainEqual({
+      event: 'session_sync_upload_authorization_failed',
+      step: 'ownership_unproven',
+    });
+  });
+
+  it('waits on the handle root when it is missing and another root has settled', async () => {
+    const f = await fixture({
+      scopeId: 'synthetic-scope',
+      expectedOrganizationId: null,
+      memberRoots: [{ kiloSessionId: memberRoot, cloudAgentSessionId: memberCloudSessionId }],
+    });
+    postgres({});
+    const { calls, settleBudgets } = await spyDescendantStatesFor(f, root =>
+      root === f.kiloSessionId ? 'missing' : 'settled'
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toEqual({
+      retryable: 'ownership_unproven',
+    });
+    expect(calls).toEqual([
+      [f.kiloSessionId, childId],
+      [memberRoot, childId],
+      [f.kiloSessionId, childId],
+    ]);
+    expect(settleBudgets[0]).toBe(0);
+    expect(settleBudgets[1]).toBe(0);
+    expect(settleBudgets[2]).toBeGreaterThan(0);
+    expect(warnings(warn)).toContainEqual({
+      event: 'session_sync_upload_authorization_failed',
+      step: 'ownership_unproven',
+    });
   });
 });
 
@@ -711,18 +942,77 @@ describe('Session Sync bulk descendant authorization', () => {
     });
   });
 
-  it('rejects a stored chain that ends outside the root without waiting', async () => {
+  it('authorizes a parentless stored row once a live creation fills its parent', async () => {
     const f = await registeredFixture();
     postgres({});
     const child = nativeId();
-    const stranger = nativeId();
-    await publish(f.stub, stranger, undefined);
-    await publish(f.stub, child, stranger);
-    const startedAt = Date.now();
+    await publish(f.stub, child, undefined, 'session.updated');
+    await runInDurableObject(f.stub, instance => {
+      let resolveWaiter!: () => void;
+      const waiterRegistered = new Promise<void>(resolve => {
+        resolveWaiter = resolve;
+      });
+      (
+        instance as unknown as {
+          lineageWaiterRegistered?: Promise<void>;
+        }
+      ).lineageWaiterRegistered = waiterRegistered;
+      const proto = Object.getPrototypeOf(instance) as {
+        waitForLineageRow: (
+          this: unknown,
+          kiloSessionId: string,
+          deadline: number
+        ) => { promise: Promise<void>; cancel: () => void } | null;
+      };
+      const original = proto.waitForLineageRow;
+      vi.spyOn(proto, 'waitForLineageRow').mockImplementation(function (
+        this: unknown,
+        kiloSessionId,
+        deadline
+      ) {
+        const waiter = original.call(this, kiloSessionId, deadline);
+        if (kiloSessionId === child && waiter !== null) resolveWaiter();
+        return waiter;
+      });
+    });
+    const pending = f.service.authorizeUpload({ handle: f.handle, sessionID: child });
+    await runInDurableObject(f.stub, instance => {
+      const target = instance as unknown as {
+        lineageWaiterRegistered?: Promise<void>;
+      };
+      return target.lineageWaiterRegistered;
+    });
+    await publish(f.stub, child, f.kiloSessionId, 'session.created');
+    expect(await pending).toEqual({ userID: f.userId, expiresAt: expect.any(Number) });
+  });
+
+  it('keeps a parentless stored row retryable instead of denying it', async () => {
+    const f = await registeredFixture();
+    postgres({});
+    const child = nativeId();
+    await publish(f.stub, child, undefined, 'session.updated');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: child })).toEqual({
       retryable: 'ownership_unproven',
     });
-    // A complete chain that ends at another session is settled: it can never prove this root.
+    expect(warnings(warn)).toContainEqual({
+      event: 'session_sync_upload_authorization_failed',
+      step: 'ownership_unproven',
+    });
+  });
+
+  it('denies a stored lineage cycle without waiting or retrying', async () => {
+    const f = await registeredFixture();
+    postgres({});
+    const child = nativeId();
+    const sibling = nativeId();
+    await publish(f.stub, child, sibling);
+    await publish(f.stub, sibling, child);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const startedAt = Date.now();
+    expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: child })).toBeNull();
+    // A stored cycle is immutable: it can never prove this root.
     expect(Date.now() - startedAt).toBeLessThan(800);
+    expect(warnings(warn)).toEqual([]);
   });
 });

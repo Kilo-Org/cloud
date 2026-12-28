@@ -124,7 +124,10 @@ function fixture(respond?: (path: string) => Promise<Response> | undefined) {
       });
     const overridden = await respond?.(path);
     if (overridden) return overridden;
-    return Response.json({ commandID: body.commandID ?? 'known', status: 'queued' });
+    return Response.json({
+      commandID: body.commandID ?? path.slice(path.lastIndexOf('/') + 1),
+      status: 'queued',
+    });
   });
   const client = new NativeSyncClient({
     baseUrl: 'https://sync.test',
@@ -467,15 +470,150 @@ test('a late status poll answer does not regress a frame-reported expiry', async
   const socket = connectedSocket();
   socket.frame('hello', hello());
   await flush();
+  const status = connection.getCommandStatus('cmd_expired');
+  await flush();
   socket.frame('command_status', { commandID: 'cmd_expired', status: 'expired' });
   await flush();
   expect(state?.commands['cmd_expired']).toBe('expired');
-  const status = connection.getCommandStatus('cmd_expired');
-  await flush();
   answer(Response.json({ commandID: 'cmd_expired', status: 'queued' }));
   await expect(status).resolves.toBe('expired');
   expect(state?.commands['cmd_expired']).toBe('expired');
   connection.close();
+});
+
+test('ignores the status of commands this client never issued', async () => {
+  const { client } = fixture();
+  let state: NativeSessionState | undefined;
+  const connection = client.connectSession('ses_a', value => {
+    state = value;
+  });
+  await flush();
+  const socket = connectedSocket();
+  socket.frame('hello', hello());
+  await flush();
+  for (let index = 0; index < 50; index += 1)
+    socket.frame('command_status', { commandID: `cmd_foreign_${index}`, status: 'delivered' });
+  await flush();
+  expect(state?.commands).toEqual({});
+  connection.close();
+});
+
+test('evicts only settled commands once too many were issued', async () => {
+  const { client } = fixture();
+  let state: NativeSessionState | undefined;
+  const connection = client.connectSession('ses_a', value => {
+    state = value;
+  });
+  await flush();
+  const socket = connectedSocket();
+  socket.frame('hello', hello());
+  await flush();
+  const issued: string[] = [];
+  const issue = async (count: number) => {
+    for (let index = 0; index < count; index += 1)
+      issued.push(await connection.sendMessage('go', { queueIfOffline: true }));
+  };
+  await issue(258);
+  // Every command is still in flight, so none leaves, even past the limit.
+  expect(Object.keys(state?.commands ?? {})).toEqual(issued);
+
+  const settled = issued.slice(1, 5);
+  for (const commandID of settled)
+    socket.frame('command_status', { commandID, status: 'delivered' });
+  await flush();
+  await issue(1);
+  // 259 are tracked: the three oldest settled ones leave, and the unsettled first one stays.
+  expect(Object.keys(state?.commands ?? {})).toEqual([issued[0], ...issued.slice(4)]);
+  connection.close();
+});
+
+test('rejects an acknowledgement that names another command', async () => {
+  const { client } = fixture(path =>
+    path.endsWith('/commands')
+      ? Promise.resolve(Response.json({ commandID: 'cmd_other', status: 'queued' }))
+      : undefined
+  );
+  let state: NativeSessionState | undefined;
+  const connection = client.connectSession('ses_a', value => {
+    state = value;
+  });
+  await flush();
+  await expect(connection.sendMessage('go', { queueIfOffline: true })).rejects.toMatchObject({
+    code: 'invalid_command_ack',
+  });
+  expect(state?.commands).toEqual({});
+  connection.close();
+});
+
+test('bounds the published live events by retained bytes', async () => {
+  const { client } = fixture();
+  let state: NativeSessionState | undefined;
+  const connection = client.connectSession('ses_a', value => {
+    state = value;
+  });
+  await flush();
+  const socket = connectedSocket();
+  socket.frame('hello', hello(), 1);
+  await flush();
+  // Each frame is a little over 400,000 UTF-16 bytes, so ten fit in the 4 MiB budget.
+  for (let seq = 2; seq < 32; seq += 1) {
+    socket.frame('session.status', { padding: 'x'.repeat(200_000) }, seq, 'events');
+    await flush();
+  }
+  expect(state?.events.map(event => event.seq)).toEqual(
+    Array.from({ length: 10 }, (_, index) => index + 22)
+  );
+  connection.close();
+});
+
+test('evicts oldest events when retained live frames exceed the ring byte budget', async () => {
+  const { client } = fixture();
+  let state: NativeSessionState | undefined;
+  const connection = client.connectSession('ses_a', value => {
+    state = value;
+  });
+  await flush();
+  const socket = connectedSocket();
+  socket.frame('hello', hello(), 1);
+  await flush();
+  // Each frame is ~400 KiB UTF-16 (< 512 KiB per-frame cap), so 12 frames (~4.8 MiB) exceed the 4 MiB ring cap.
+  const payload = 'x'.repeat(200 * 1024);
+  for (let seq = 2; seq <= 13; seq += 1) {
+    socket.frame('session.status', { padding: payload }, seq, 'events');
+    await flush();
+  }
+  const retained = state?.events.map(event => event.seq) ?? [];
+  expect(retained.length).toBeGreaterThan(0);
+  expect(retained.length).toBeLessThan(12);
+  expect(retained[retained.length - 1]).toBe(13);
+  expect(retained[0]).toBeGreaterThan(2);
+  connection.close();
+});
+
+test('cancels a JSON response that exceeds the size limit', async () => {
+  let pulls = 0;
+  const cancel = jest.fn();
+  const { client } = fixture(path =>
+    path === '/v1/sessions'
+      ? Promise.resolve(
+          new Response(
+            new ReadableStream<Uint8Array>(
+              {
+                pull(controller) {
+                  pulls += 1;
+                  controller.enqueue(new Uint8Array(4 * 1024 * 1024));
+                },
+                cancel,
+              },
+              { highWaterMark: 0 }
+            )
+          )
+        )
+      : undefined
+  );
+  await expect(client.listSessions()).rejects.toMatchObject({ code: 'response_too_large' });
+  expect(pulls).toBe(5);
+  expect(cancel).toHaveBeenCalledTimes(1);
 });
 
 test('approvals and abort carry the current incarnation/run and liveOnly', async () => {
@@ -1493,6 +1631,232 @@ test('a missing session stays retryable past the snapshot failure limit', async 
   connection.close();
 });
 
+test('repeated missing-session snapshots stop after their budget and refresh retries', async () => {
+  const random = jest.spyOn(Math, 'random').mockReturnValue(0);
+  snapshot.mockRejectedValue(new NativeSyncError('session_not_found', 404));
+  const { client } = fixture();
+  let state: NativeSessionState | undefined;
+  const connection = client.connectSession('ses_a', value => {
+    state = value;
+  });
+  try {
+    await flush();
+    for (let index = 0; index < 6; index++) {
+      connectedSocket(index).frame('hello', hello());
+      await flush();
+      expect(FakeSocket.sockets).toHaveLength(index + 1);
+      if (index < 5) {
+        expect(state?.snapshotFailure).toBeUndefined();
+        await jest.advanceTimersByTimeAsync(2001);
+        await flush();
+      }
+    }
+    expect(FakeSocket.sockets).toHaveLength(6);
+    expect(snapshot).toHaveBeenCalledTimes(6);
+    expect(state?.connection).toBe('disconnected');
+    expect(state?.snapshotFailure?.error).toContain('Native session is unavailable');
+    expect(state?.error).toContain('Native session is unavailable');
+    await jest.advanceTimersByTimeAsync(120_000);
+    await flush();
+    expect(FakeSocket.sockets).toHaveLength(6);
+    expect(snapshot).toHaveBeenCalledTimes(6);
+    connection.refresh();
+    await flush();
+    connectedSocket(6).frame('hello', hello());
+    await flush();
+    expect(FakeSocket.sockets).toHaveLength(7);
+    expect(snapshot).toHaveBeenCalledTimes(7);
+    expect(state?.snapshotFailure).toBeUndefined();
+    snapshot.mockResolvedValue({
+      position: 0,
+      revision: 1,
+      session: sessionMetadata,
+      entities: [],
+      messages: [],
+    });
+    await jest.advanceTimersByTimeAsync(2001);
+    await flush();
+    connectedSocket(7).frame('hello', hello());
+    await flush();
+    expect(FakeSocket.sockets).toHaveLength(8);
+    expect(snapshot).toHaveBeenCalledTimes(8);
+    expect(state?.connection).toBe('connected');
+    expect(state?.snapshotFailure).toBeUndefined();
+    expect(state?.error).toBeUndefined();
+  } finally {
+    random.mockRestore();
+    connection.close();
+  }
+});
+
+test('a successful authoritative snapshot resets the missing-session budget', async () => {
+  const random = jest.spyOn(Math, 'random').mockReturnValue(0);
+  snapshot.mockRejectedValue(new NativeSyncError('session_not_found', 404));
+  const { client } = fixture();
+  let state: NativeSessionState | undefined;
+  const connection = client.connectSession('ses_a', value => {
+    state = value;
+  });
+  try {
+    await flush();
+    for (let index = 0; index < 5; index++) {
+      connectedSocket(index).frame('hello', hello());
+      await flush();
+      expect(state?.snapshotFailure).toBeUndefined();
+      await jest.advanceTimersByTimeAsync(2001);
+      await flush();
+    }
+    expect(FakeSocket.sockets).toHaveLength(6);
+    snapshot.mockResolvedValue({
+      position: 0,
+      revision: 1,
+      session: sessionMetadata,
+      entities: [],
+      messages: [],
+    });
+    connectedSocket(5).frame('hello', hello());
+    await flush();
+    expect(state?.connection).toBe('connected');
+    expect(snapshot).toHaveBeenCalledTimes(6);
+    snapshot.mockRejectedValue(new NativeSyncError('session_not_found', 404));
+    // One more failure would exhaust the budget that was spent before the successful read.
+    connectedSocket(5).frame('reset_required', { seq: 10 }, 10);
+    await flush();
+    expect(state?.snapshotFailure).toBeUndefined();
+    for (let index = 1; index < 6; index++) {
+      await jest.advanceTimersByTimeAsync(2001);
+      await flush();
+      connectedSocket(5 + index).frame('hello', hello(), 10 + index);
+      await flush();
+      connectedSocket(5 + index).frame('reset_required', { seq: 11 + index }, 11 + index);
+      await flush();
+      if (index < 5) expect(state?.snapshotFailure).toBeUndefined();
+    }
+    expect(FakeSocket.sockets).toHaveLength(11);
+    expect(snapshot).toHaveBeenCalledTimes(12);
+    expect(state?.connection).toBe('disconnected');
+    expect(state?.snapshotFailure?.error).toContain('Native session is unavailable');
+    await jest.advanceTimersByTimeAsync(120_000);
+    await flush();
+    expect(FakeSocket.sockets).toHaveLength(11);
+    expect(snapshot).toHaveBeenCalledTimes(12);
+  } finally {
+    random.mockRestore();
+    connection.close();
+  }
+});
+
+test('an unrelated 404 does not consume the missing-session budget', async () => {
+  const random = jest.spyOn(Math, 'random').mockReturnValue(0);
+  snapshot.mockRejectedValue(new NativeSyncError('not_found', 404));
+  const { client } = fixture();
+  let state: NativeSessionState | undefined;
+  const connection = client.connectSession('ses_a', value => {
+    state = value;
+  });
+  try {
+    await flush();
+    for (let index = 0; index < 6; index++) {
+      connectedSocket(index).frame('hello', hello());
+      await flush();
+      expect(state?.snapshotFailure).toBeUndefined();
+      await jest.advanceTimersByTimeAsync(2001);
+      await flush();
+    }
+    expect(FakeSocket.sockets).toHaveLength(7);
+    expect(snapshot).toHaveBeenCalledTimes(6);
+    expect(state?.snapshotFailure).toBeUndefined();
+  } finally {
+    random.mockRestore();
+    connection.close();
+  }
+});
+
+test('a stale missing-session read does not consume the budget', async () => {
+  const random = jest.spyOn(Math, 'random').mockReturnValue(0);
+  let rejectStale: (error: unknown) => void = () => {};
+  snapshot.mockReturnValueOnce(
+    new Promise<NativeSnapshot>((_, reject) => {
+      rejectStale = reject;
+    })
+  );
+  snapshot.mockRejectedValue(new NativeSyncError('session_not_found', 404));
+  const { client } = fixture();
+  let state: NativeSessionState | undefined;
+  const connection = client.connectSession('ses_a', value => {
+    state = value;
+  });
+  try {
+    await flush();
+    const socket = connectedSocket();
+    socket.frame('hello', hello());
+    await flush();
+    socket.close();
+    await flush();
+    rejectStale(new NativeSyncError('session_not_found', 404));
+    await flush();
+    await jest.advanceTimersByTimeAsync(2001);
+    await flush();
+    expect(FakeSocket.sockets).toHaveLength(2);
+    for (let index = 1; index <= 5; index++) {
+      connectedSocket(index).frame('hello', hello());
+      await flush();
+      expect(state?.snapshotFailure).toBeUndefined();
+      if (index < 5) {
+        await jest.advanceTimersByTimeAsync(2001);
+        await flush();
+      }
+    }
+    expect(FakeSocket.sockets).toHaveLength(6);
+    expect(state?.snapshotFailure).toBeUndefined();
+    await jest.advanceTimersByTimeAsync(2001);
+    await flush();
+    expect(FakeSocket.sockets).toHaveLength(7);
+    expect(state?.snapshotFailure).toBeUndefined();
+    expect(snapshot).toHaveBeenCalledTimes(6);
+  } finally {
+    random.mockRestore();
+    connection.close();
+  }
+});
+
+test('missing-session recovery reads consume the budget and retire the socket', async () => {
+  snapshot.mockResolvedValueOnce(incomplete(5));
+  snapshot.mockRejectedValue(new NativeSyncError('session_not_found', 404));
+  const { client } = fixture();
+  let state: NativeSessionState | undefined;
+  const connection = client.connectSession('ses_a', value => {
+    state = value;
+  });
+  await flush();
+  const socket = connectedSocket();
+  socket.frame('hello', hello(), 3);
+  await flush();
+  await jest.advanceTimersByTimeAsync(4000);
+  await flush();
+  expect(state?.error).toContain('recovery is incomplete');
+  expect(state?.snapshotFailure).toBeUndefined();
+  expect(FakeSocket.sockets).toHaveLength(1);
+  expect(snapshot).toHaveBeenCalledTimes(5);
+  socket.frame('session.execution.succeeded', { syncPosition: 6, data: { data: {} } }, 4, 'events');
+  await flush();
+  await jest.advanceTimersByTimeAsync(250);
+  await flush();
+  expect(state?.snapshotFailure).toBeUndefined();
+  expect(snapshot).toHaveBeenCalledTimes(6);
+  await jest.advanceTimersByTimeAsync(500);
+  await flush();
+  expect(FakeSocket.sockets).toHaveLength(1);
+  expect(snapshot).toHaveBeenCalledTimes(7);
+  expect(state?.connection).toBe('disconnected');
+  expect(state?.snapshotFailure?.error).toContain('Native session is unavailable');
+  await jest.advanceTimersByTimeAsync(60_000);
+  await flush();
+  expect(FakeSocket.sockets).toHaveLength(1);
+  expect(snapshot).toHaveBeenCalledTimes(7);
+  connection.close();
+});
+
 test('exhausted recovery reads count one failed cycle each', async () => {
   snapshot
     .mockResolvedValueOnce(incomplete(5))
@@ -1586,6 +1950,109 @@ test('frames queued behind a closing socket cannot renew or resubscribe it', asy
   connection.close();
 });
 
+function missingSessionTicketFixture(failingTickets: number) {
+  const calls: string[] = [];
+  let tickets = 0;
+  const fetcher = jest.fn(async (input: string | URL | Request) => {
+    const path = new URL(String(input)).pathname;
+    calls.push(path);
+    if (path.endsWith('/exchange'))
+      return Response.json({
+        token: 'grant',
+        expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      });
+    if (path.endsWith('ticket')) {
+      tickets++;
+      if (tickets <= failingTickets)
+        return Response.json({ error: { code: 'session_not_found' } }, { status: 404 });
+      return Response.json({
+        ticket: 'private-ticket',
+        expiresAt: new Date(Date.now() + 90_000).toISOString(),
+      });
+    }
+    return Response.json({ status: 'queued' });
+  });
+  const client = new NativeSyncClient({
+    baseUrl: 'https://sync.test',
+    getCredential: async () => 'kilo-credential',
+    fetch: fetcher,
+    WebSocket: FakeSocket,
+  });
+  return { client, attempts: () => calls.filter(path => path.endsWith('live-ticket')).length };
+}
+
+test('repeated missing-session ticket mints stop after their budget', async () => {
+  const random = jest.spyOn(Math, 'random').mockReturnValue(0);
+  const { client, attempts } = missingSessionTicketFixture(Number.POSITIVE_INFINITY);
+  let state: NativeSessionState | undefined;
+  const connection = client.connectSession('ses_a', value => {
+    state = value;
+  });
+  try {
+    await flush();
+    expect(attempts()).toBe(1);
+    const steps = [1000, 2000, 4000, 8000, 16_000];
+    for (const [index, step] of steps.entries()) {
+      await jest.advanceTimersByTimeAsync(step);
+      await flush();
+      expect(attempts()).toBe(index + 2);
+    }
+    expect(attempts()).toBe(6);
+    expect(FakeSocket.sockets).toHaveLength(0);
+    expect(state?.connection).toBe('disconnected');
+    expect(state?.snapshotFailure?.error).toContain('Native session is unavailable');
+    await jest.advanceTimersByTimeAsync(60_000);
+    await flush();
+    expect(attempts()).toBe(6);
+  } finally {
+    random.mockRestore();
+    connection.close();
+  }
+});
+
+test('missing-session ticket mints keep their budget across a successful mint and hello', async () => {
+  const random = jest.spyOn(Math, 'random').mockReturnValue(0);
+  snapshot.mockRejectedValue(new NativeSyncError('session_not_found', 404));
+  const { client, attempts } = missingSessionTicketFixture(2);
+  let state: NativeSessionState | undefined;
+  const connection = client.connectSession('ses_a', value => {
+    state = value;
+  });
+  try {
+    await flush();
+    expect(attempts()).toBe(1);
+    await jest.advanceTimersByTimeAsync(1000);
+    await flush();
+    expect(attempts()).toBe(2);
+    await jest.advanceTimersByTimeAsync(2000);
+    await flush();
+    expect(attempts()).toBe(3);
+    expect(FakeSocket.sockets).toHaveLength(1);
+    for (let index = 0; index < 4; index++) {
+      connectedSocket(index).frame('hello', hello());
+      await flush();
+      expect(FakeSocket.sockets).toHaveLength(index + 1);
+      if (index < 3) {
+        expect(state?.snapshotFailure).toBeUndefined();
+        await jest.advanceTimersByTimeAsync(2001);
+        await flush();
+      }
+    }
+    expect(FakeSocket.sockets).toHaveLength(4);
+    expect(snapshot).toHaveBeenCalledTimes(4);
+    expect(attempts()).toBe(6);
+    expect(state?.connection).toBe('disconnected');
+    expect(state?.snapshotFailure?.error).toContain('Native session is unavailable');
+    await jest.advanceTimersByTimeAsync(60_000);
+    await flush();
+    expect(FakeSocket.sockets).toHaveLength(4);
+    expect(snapshot).toHaveBeenCalledTimes(4);
+  } finally {
+    random.mockRestore();
+    connection.close();
+  }
+});
+
 function flakyTicketFixture(failingTickets: number) {
   const calls: { path: string }[] = [];
   let tickets = 0;
@@ -1663,6 +2130,31 @@ test('hello resets the connect backoff', async () => {
     await flush();
     expect(attempts()).toBe(4);
     expect(FakeSocket.sockets).toHaveLength(2);
+  } finally {
+    random.mockRestore();
+    connection.close();
+  }
+});
+
+test('hello reconnectAfterMs clamps to the shared reconnect bounds', async () => {
+  const random = jest.spyOn(Math, 'random').mockReturnValue(0);
+  const { client, calls } = fixture();
+  const connection = client.connectSession('ses_a', () => {});
+  const attempts = () => calls.filter(call => call.path.endsWith('live-ticket')).length;
+  try {
+    await flush();
+    expect(attempts()).toBe(1);
+    const socket = connectedSocket();
+    socket.frame('hello', { ...hello(), reconnectAfterMs: 10_000_000 }, 1);
+    await flush();
+    socket.close();
+    await flush();
+    await jest.advanceTimersByTimeAsync(59_999);
+    await flush();
+    expect(attempts()).toBe(1);
+    await jest.advanceTimersByTimeAsync(1);
+    await flush();
+    expect(attempts()).toBe(2);
   } finally {
     random.mockRestore();
     connection.close();
@@ -4252,4 +4744,43 @@ test('clearing or closing a session drops its cached message projections', async
     clearNativeConversationProjectionCache();
     connection.close();
   }
+});
+
+test('listSessions exchanges an organization grant when organizationID is provided', async () => {
+  const exchanges: Array<unknown> = [];
+  const authHeaders: Array<string | null> = [];
+  const fetcher = jest.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.pathname === '/v1/auth/exchange') {
+      const parsed = JSON.parse(String(init?.body ?? '{}')) as { organizationID?: string };
+      exchanges.push(parsed);
+      const token = parsed.organizationID ? `grant:${parsed.organizationID}` : 'grant:personal';
+      return Response.json({
+        token,
+        expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      });
+    }
+    if (url.pathname === '/v1/sessions') {
+      authHeaders.push(new Headers(init?.headers).get('authorization'));
+      return Response.json({ items: [], cursor: null });
+    }
+    return new Response(null, { status: 404 });
+  });
+  const client = new NativeSyncClient({
+    baseUrl: 'https://sync.test',
+    getCredential: async () => 'kilo-credential',
+    fetch: fetcher,
+    WebSocket: FakeSocket,
+  });
+
+  await client.listSessions(undefined, 'org-123');
+  await client.listSessions('cur_1', null);
+  await client.listSessions();
+
+  expect(exchanges).toEqual([{ version: 1, organizationID: 'org-123' }, { version: 1 }]);
+  expect(authHeaders).toEqual([
+    'Bearer grant:org-123',
+    'Bearer grant:personal',
+    'Bearer grant:personal',
+  ]);
 });

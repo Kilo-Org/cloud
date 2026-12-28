@@ -1,4 +1,8 @@
-import { stsFeedAuthFromEnv, type UtsFeedBinding } from '@kilocode/worker-uts-auth';
+import {
+  LATENCY_INGEST_SERVICE_NAME,
+  stsFeedAuthFromEnv,
+  type UtsFeedBinding,
+} from '@kilocode/worker-uts-auth';
 import { handleLatencyIngest } from './ingest.js';
 import { readLatencyIngestSecret, type LatencyIngestSecretsEnv } from './secrets.js';
 
@@ -14,7 +18,7 @@ export default {
     if (request.method === 'GET' && url.pathname === '/health') {
       return Response.json({
         status: 'ok',
-        service: 'latency-ingest',
+        service: LATENCY_INGEST_SERVICE_NAME,
         timestamp: new Date().toISOString(),
       });
     }
@@ -25,14 +29,8 @@ export default {
       log: line => console.log(JSON.stringify(line)),
       environment: env.WORKER_ENV,
       feed: env.UTS_FEED,
-      feedAuth: stsFeedAuthFromEnv(env, env.WORKER_ENV, 'latency-ingest'),
-      readNextAuthSecret: async () => {
-        try {
-          return await readLatencyIngestSecret(env, 'NEXTAUTH_SECRET', ctx);
-        } catch {
-          return undefined;
-        }
-      },
+      feedAuth: stsFeedAuthFromEnv(env, env.WORKER_ENV, LATENCY_INGEST_SERVICE_NAME),
+      readNextAuthSecret: () => readLatencyIngestSecret(env, 'NEXTAUTH_SECRET', ctx),
       waitUntil: promise => ctx.waitUntil(promise),
     });
   },

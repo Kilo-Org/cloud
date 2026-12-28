@@ -129,6 +129,16 @@ const upstreamBody = {
 };
 
 describe('rewriteModelResponse_GenerateContent JSON', () => {
+  test('reports the public model version for a routed request', async () => {
+    const result = await rewrite(jsonResponse(upstreamBody), {
+      usageContext: { ...freeUsageContext, requested_model: '~google/gemini-latest' },
+    });
+
+    const json = await result.json();
+    expect(json.modelVersion).toBe('google/gemini-4-argon');
+    expect(json).not.toHaveProperty('model');
+  });
+
   test('rewrites ids, model and cost and keeps everything else', async () => {
     const upstreamIds: string[] = [];
     const capture = {
@@ -272,6 +282,21 @@ describe('rewriteModelResponse_GenerateContent stream', () => {
     expect(streamObserver.onError).not.toHaveBeenCalled();
     expect(streamObserver.onReadError).not.toHaveBeenCalled();
     expect(streamObserver.onCancel).not.toHaveBeenCalled();
+  });
+
+  test('normalizes routed versions per event and only replaces present fields', async () => {
+    const requested = '~google/gemini-latest';
+    const events = [{ modelVersion: 'gemini-4-argon' }, { modelVersion: '' }, { candidates: [] }];
+    const result = await rewrite(
+      sseResponse(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('')),
+      { usageContext: { ...freeUsageContext, requested_model: requested } }
+    );
+
+    expect(dataObjects(await readOutputStream(result))).toEqual([
+      { modelVersion: 'google/gemini-4-argon' },
+      { modelVersion: requested },
+      { candidates: [] },
+    ]);
   });
 
   test('forwards keep-alive comments', async () => {

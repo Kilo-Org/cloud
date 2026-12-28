@@ -91,6 +91,33 @@ vars:
     );
   });
 
+  it.each(['canonical key', 'target alias'])(
+    'blocks a credential used as a %s without repeating it',
+    position => {
+      const credential = `AK${'IA'}${'ABCD2345'.repeat(2)}`;
+      const isKey = position === 'canonical key';
+      const dir = writeFiles({
+        'env.yaml': `
+targets:
+  vercel:app:
+    kind: vercel
+    projectName: kilocode-app
+    projectId: prj_123
+vars:
+  ${isKey ? credential : 'HARMLESS'}:
+    description: An ordinary description.
+    production: value
+    targets:
+      - target: vercel:app
+        as: ${isKey ? 'HARMLESS' : credential}
+`,
+      });
+      const violations = runSecretGuard(loadManifest(path.join(dir, 'env.yaml')));
+      expect(new Set(violations.map(v => v.kind))).toEqual(new Set(['secret_value_pattern']));
+      expect(JSON.stringify(violations)).not.toContain(credential);
+    }
+  );
+
   it('blocks hard-secret suffixes even with NEXT_PUBLIC_ prefix and requires allowPublicName on ambiguous suffixes', () => {
     const dir = writeFiles({
       'env.yaml': `
@@ -137,6 +164,34 @@ vars:
       'UNANNOTATED_API_KEY:ambiguous_secret_key_name',
     ]);
   });
+
+  it.each([
+    ['arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012', true],
+    ['arn:aws:kms:us-invalid-1:123456789012:key/12345678-1234-1234-1234-123456789012', false],
+    ['opaque-signing-material', false],
+  ])(
+    'allows the annotated proxy signing variable only for a us-east-1 KMS key ARN (%s)',
+    (value, allowed) => {
+      const dir = writeFiles({
+        'env.yaml': `
+targets:
+  github-env:proxy:
+    kind: github-env
+    repository: Example/repo
+    environment: proxy
+vars:
+  PROXY_SIGNING_KEY:
+    description: BYOC proxy release signing key ARN.
+    allowPublicName: AWS KMS key ARN, not signing material.
+    production: ${value}
+    targets: [github-env:proxy]
+`,
+      });
+
+      const violations = runSecretGuard(loadManifest(path.join(dir, 'env.yaml')));
+      expect(violations.map(v => v.kind)).toEqual(allowed ? [] : ['forbidden_secret_key_name']);
+    }
+  );
 
   it('enforces caller visibility ceiling so a public repo cannot relax to private in its manifest', () => {
     const privateDir = writeFiles({

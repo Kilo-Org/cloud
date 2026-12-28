@@ -8,71 +8,20 @@
  * session still owes its model.
  */
 import { z } from 'zod';
+import {
+  approvalNeedSchema,
+  downloadHoldReportSchema,
+  downloadHoldTabSchema,
+} from './browser-download-hold';
 import type { DownloadHold, DownloadHoldReport } from './browser-download-hold';
 
 /** Where the record lives, under one key, so a reader sees one whole value. The prefix selects `storage.session`. */
 export const DOWNLOAD_HOLD_STATE_KEY = 'session:kiloDownloadHoldState' as const;
 
-const stepSchema = z.object({
-  argumentHash: z.string(),
-  // The origin the gate bound this step's approval under, when it classified a sensitive element: a file approval
-  // Issued after a worker restart binds it, so the retry matches the binding the gate recomputes.
-  boundOrigin: z.string().optional(),
-  description: z.string(),
-  element: z.string().optional(),
-  noun: z.string(),
-  origin: z.string(),
-  session: z.string(),
-  tabId: z.number(),
-  toolName: z.string(),
-});
-
-const targetSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('exact'), url: z.string() }),
-  z.object({ kind: z.literal('scheme'), name: z.string().optional(), scheme: z.string() }),
-  z.object({ kind: z.literal('url'), page: z.string().optional(), url: z.string() }),
-]);
-
-const needSchema = z.discriminatedUnion('kind', [
-  z.object({
-    expiresAt: z.number(),
-    kind: z.literal('armed'),
-    session: z.string(),
-    step: stepSchema.optional(),
-    tabId: z.number(),
-    target: targetSchema,
-  }),
-  z.object({
-    filename: z.string(),
-    itemId: z.number(),
-    kind: z.literal('spent'),
-    session: z.string(),
-    step: stepSchema.optional(),
-    tabId: z.number(),
-    target: targetSchema,
-  }),
-]);
-
-const reportSchema = z.object({
-  filename: z.string(),
-  kept: z.boolean(),
-  since: z.number(),
-  step: stepSchema.optional(),
-  tabId: z.number(),
-  url: z.string().optional(),
-});
-
-const tabSchema = z.object({
-  page: z.string(),
-  session: z.string(),
-  step: stepSchema.optional(),
-  tabId: z.number(),
-});
-
 const sessionStateSchema = z.object({
-  need: needSchema.optional(),
-  owed: z.array(reportSchema),
-  tabs: z.array(tabSchema),
+  need: approvalNeedSchema.optional(),
+  owed: z.array(downloadHoldReportSchema),
+  tabs: z.array(downloadHoldTabSchema),
 });
 
 const stateSchema = z.record(z.string(), sessionStateSchema);
@@ -163,22 +112,26 @@ export const restoreSessions = ({
 
 /**
  * One session's reports as the model reads them: the mirror's owed reports first, then the ones the live hold
- * drained, deduplicated by `(filename, tabId)` keeping the first occurrence — the same download is queued by
- * whichever side saw it, and a session that reads its reports needs it once, so owed entries take precedence over
- * matching live entries.
+ * drained, deduplicated by `(filename, tabId)` — the same download is queued by whichever side saw it, and a session
+ * that reads its reports needs it once. The first occurrence stands unless a later one says the file may be saved:
+ * a stopped file's report must never hide one that escaped.
  */
 export const mergeReports = (
   live: readonly DownloadHoldReport[],
   owed: HoldState[string]['owed']
 ): HoldState[string]['owed'] => {
-  const seen = [...owed, ...live];
+  const merged = new Map<string, HoldState[string]['owed'][number]>();
 
-  return seen.filter(
-    (report, index) =>
-      seen.findIndex(
-        candidate => candidate.filename === report.filename && candidate.tabId === report.tabId
-      ) === index
-  );
+  for (const report of [...owed, ...live]) {
+    const key = JSON.stringify([report.filename, report.tabId]);
+    const first = merged.get(key);
+
+    if (first === undefined || (report.kept && !first.kept)) {
+      merged.set(key, report);
+    }
+  }
+
+  return [...merged.values()];
 };
 
 /** The `storage.session` slice the record needs: the same area the tab leases live in. */
@@ -202,6 +155,17 @@ export const readState = async (api: SessionStorageApi | undefined): Promise<Hol
   }
 };
 
+/** The record without its approvals: a restarted worker still guards every tab and owes every report, and arms nothing. */
+const withoutNeeds = (state: HoldState): HoldState =>
+  Object.fromEntries(
+    Object.entries(state).map(([session, { owed, tabs }]) => [session, { owed, tabs }])
+  );
+
+/**
+ * Writes the whole record. A write that fails leaves the previous record, which may still arm an approval this
+ * worker has spent, so the last attempt drops the approvals. It keeps the tabs: a restarted worker that knew none
+ * would let every download of the agent through.
+ */
 export const writeState = async (
   api: SessionStorageApi | undefined,
   state: HoldState
@@ -210,9 +174,14 @@ export const writeState = async (
     return;
   }
 
-  try {
-    await api.setItem(DOWNLOAD_HOLD_STATE_KEY, state);
-  } catch {
-    // A write that fails leaves the previous record: a decision then owns fewer tabs, never more.
+  for (const record of [state, state, withoutNeeds(state)]) {
+    try {
+      // eslint-disable-next-line no-await-in-loop -- each attempt runs only after the previous one failed
+      await api.setItem(DOWNLOAD_HOLD_STATE_KEY, record);
+
+      return;
+    } catch {
+      // The next attempt writes again, and the last one writes a smaller record.
+    }
   }
 };

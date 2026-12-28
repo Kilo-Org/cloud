@@ -1,8 +1,10 @@
+/* eslint-disable max-lines -- the partial native mocks and hover-all harness share one module-mock boundary */
 import { createElement, type ReactNode } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { type Mock, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import type * as SessionAttentionModule from '@/lib/session-attention';
 
 import { SessionPreviewOverlay } from './session-preview-overlay';
 import {
@@ -28,9 +30,20 @@ type LiveRowState = {
     | {
         status: string | null;
         status_updated_at: string | null;
+        last_activity_at?: string | null;
+        updated_at?: string | null;
         total_cost_microdollars: number | null;
+        latest_run_status?: string | null;
+        latest_run_terminal_at?: string | null;
       }
     | undefined;
+};
+
+type CapturedQueryOptions = {
+  queryKey: readonly string[];
+  enabled?: boolean;
+  refetchInterval?: number | false | ((query: { state: { data: unknown } }) => number | false);
+  refetchIntervalInBackground?: boolean;
 };
 
 /** Controllable query results plus the spy the native rename prompt uses. */
@@ -38,6 +51,8 @@ const holder = vi.hoisted(
   (): {
     transcript: TranscriptState;
     row: LiveRowState;
+    transcriptOptions: CapturedQueryOptions | undefined;
+    rowOptions: CapturedQueryOptions | undefined;
     platformOS: 'ios' | 'android';
     prompt: ReturnType<typeof vi.fn>;
     announceForA11y: ReturnType<typeof vi.fn>;
@@ -48,6 +63,9 @@ const holder = vi.hoisted(
      * which is exactly what hid the portal-timing bug.
      */
     focusMoveHadNode: boolean[];
+    /** Opt-in hold for the exit animation callback, to test presses mid-close. */
+    deferCloseAnimation: boolean;
+    pendingAnimationCallbacks: (() => void)[];
   } => {
     const focusMoveHadNode: boolean[] = [];
     return {
@@ -59,10 +77,14 @@ const holder = vi.hoisted(
         refetch: vi.fn<() => void>(),
       },
       row: { data: undefined },
+      transcriptOptions: undefined,
+      rowOptions: undefined,
       platformOS: 'ios',
       prompt: vi.fn(),
       announceForA11y: vi.fn(),
       focusMoveHadNode,
+      deferCloseAnimation: false,
+      pendingAnimationCallbacks: [],
       requestA11yFocus: vi.fn((ref: { current: unknown } | undefined): boolean => {
         const hadNode = ref?.current != null;
         focusMoveHadNode.push(hadNode);
@@ -79,8 +101,14 @@ export const previewState = holder;
 // The panel/overlay reads two queries; the key set by the tRPC mock below is
 // what tells them apart, so one controllable hook state serves both.
 vi.mock('@tanstack/react-query', () => ({
-  useQuery: (options: { queryKey: readonly string[] }) =>
-    options.queryKey[0] === 'session-row' ? holder.row : holder.transcript,
+  useQuery: (options: CapturedQueryOptions) => {
+    if (options.queryKey[0] === 'session-row') {
+      holder.rowOptions = options;
+      return holder.row;
+    }
+    holder.transcriptOptions = options;
+    return holder.transcript;
+  },
 }));
 
 vi.mock('@/lib/trpc', () => ({
@@ -133,6 +161,12 @@ vi.mock('react-native-reanimated', () => ({
   useSharedValue: (initial: number) => ({ value: initial }),
   useAnimatedStyle: (style: () => Record<string, unknown>) => style(),
   withTiming: (to: number, _config?: unknown, callback?: (finished: boolean) => void) => {
+    if (holder.deferCloseAnimation && to === 0 && callback) {
+      holder.pendingAnimationCallbacks.push(() => {
+        callback(true);
+      });
+      return to;
+    }
     callback?.(true);
     return to;
   },
@@ -277,17 +311,21 @@ const attentionPhaseHolder = vi.hoisted(
 );
 export const attentionPhase = attentionPhaseHolder;
 
-// The fake's rule lives in its own module so it cannot drift into a second
-// hand-written copy. A `vi.mock` factory is hoisted above this file's imports,
-// so the module is imported inside the factory: this is the test-boundary case
-// where a static import cannot work, because the factory runs before it.
+// The real ack store's hydration read runs against the in-memory KV double, so
+// importing the real visibility rule never loads the native SQLCipher chain.
+vi.mock('@/lib/persist/encrypted-kv', async () => {
+  const { sessionAttentionKvFake } = await import('@/test/session-attention-fake');
+  return sessionAttentionKvFake;
+});
+
+// Use the shipped needs-input visibility rule and only override the store's
+// phase hooks the case controls. A `vi.mock` factory is hoisted above this
+// file's imports, so the modules are imported inside the factory.
 vi.mock('@/lib/session-attention', async () => {
-  const fake = await import('@/test/session-attention-fake');
+  const actual = await vi.importActual<typeof SessionAttentionModule>('@/lib/session-attention');
   return {
+    ...actual,
     isAttentionAcked: () => attentionPhase.acked,
-    needsInputVisibility: fake.fakeNeedsInputVisibility,
-    sessionNeedsInput: fake.fakeSessionNeedsInput,
-    shouldShowNeedsInput: fake.fakeShouldShowNeedsInput,
     useSessionAttentionHydration: () => attentionPhase.current,
     useSessionAttentionRevision: () => 0,
   };
@@ -299,8 +337,7 @@ export const BASE_TARGET: SessionPreviewTarget = {
   title: 'Fix login',
   initialRenameValue: 'Fix login',
   live: false,
-  statusKind: 'running',
-  needsInput: false,
+  status: 'running',
   totalCostMicrodollars: null,
 };
 
@@ -352,11 +389,24 @@ export function resetPreviewHolder(): void {
   holder.transcript.error = null;
   holder.transcript.refetch.mockClear();
   holder.row.data = undefined;
+  holder.transcriptOptions = undefined;
+  holder.rowOptions = undefined;
   holder.platformOS = 'ios';
   holder.prompt.mockClear();
   holder.announceForA11y.mockClear();
   holder.requestA11yFocus.mockClear();
   holder.focusMoveHadNode.length = 0;
+  holder.deferCloseAnimation = false;
+  holder.pendingAnimationCallbacks.length = 0;
+}
+
+/** Evaluate the live row's refetch interval against the current controllable row. */
+export function liveRowRefetchInterval(): number | false | undefined {
+  const interval = holder.rowOptions?.refetchInterval;
+  if (typeof interval === 'function') {
+    return interval({ state: { data: holder.row.data } });
+  }
+  return interval;
 }
 
 export function resetPreviewStore(): void {

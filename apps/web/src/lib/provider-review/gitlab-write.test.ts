@@ -83,6 +83,9 @@ const integrationRow = {
   id: 'intg_1',
   platform: 'gitlab',
   integration_status: 'active',
+  suspended_at: null,
+  auth_invalid_at: null,
+  github_disconnected_at: null,
   owned_by_user_id: 'user_1',
   owned_by_organization_id: null,
   metadata: { gitlab_instance_url: INSTANCE_URL },
@@ -328,6 +331,29 @@ describe('submitReview', () => {
     );
   });
 
+  it('approves only the head read before the review was written', async () => {
+    await submitReview({ ...TARGET, event: 'approve' });
+
+    expect(JSON.parse(String(lastRequest().init.body))).toEqual({ sha: 'sha-head' });
+  });
+
+  it('refuses a review of a head the reviewer did not see before any write', async () => {
+    const error = await captureRejection(
+      submitReview({
+        ...TARGET,
+        event: 'approve',
+        body: 'LGTM',
+        expectedHeadSha: 'sha-reviewed',
+        comments: [{ path: 'a.ts', side: 'RIGHT', line: 3, body: 'inline' }],
+      })
+    );
+
+    expect(error.kind).toBe('stale_head');
+    expect(error.message).toBe(GITLAB_STALE_HEAD_REASON);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mockCreateMRNote).not.toHaveBeenCalled();
+  });
+
   it('approve without a body posts no note', async () => {
     await submitReview({ ...TARGET, event: 'approve' });
 
@@ -484,7 +510,7 @@ describe('submitReview with an inline comment batch', () => {
     expect(mockCreateMRNote).not.toHaveBeenCalled();
   });
 
-  it('a rejection on the first item, with nothing committed, keeps the deterministic bad_request', async () => {
+  it('a rejection with nothing committed keeps the deterministic bad_request', async () => {
     fetchMock.mockImplementation(async (url: string | URL) => {
       const path = new URL(String(url)).pathname;
       if (path.endsWith('/discussions')) {
@@ -507,12 +533,152 @@ describe('submitReview with an inline comment batch', () => {
 
     expect(error.kind).toBe('bad_request');
     expect(error.retryable).toBe(false);
-    // The batch stops at the refused item: the second discussion never posts.
     expect(
-      fetchMock.mock.calls.filter(entry =>
-        new URL(String(entry[0])).pathname.endsWith('/discussions')
-      )
-    ).toHaveLength(1);
+      fetchMock.mock.calls.some(entry => new URL(String(entry[0])).pathname.endsWith('/approve'))
+    ).toBe(false);
+  });
+
+  it('submits inline discussions with bounded concurrency', async () => {
+    let inFlight = 0;
+    let peakInFlight = 0;
+    let posted = 0;
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const path = new URL(String(url)).pathname;
+      if (path.endsWith('/discussions')) {
+        posted += 1;
+        inFlight += 1;
+        peakInFlight = Math.max(peakInFlight, inFlight);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        inFlight -= 1;
+        return jsonResponse({ id: `disc-${posted}` });
+      }
+      return jsonResponse({ state: 'opened' });
+    });
+
+    const result = await submitReview({
+      ...TARGET,
+      event: 'comment',
+      comments: Array.from({ length: 6 }, (_, index) => ({
+        path: 'a.ts',
+        side: 'RIGHT' as const,
+        line: index + 1,
+        body: `inline ${index}`,
+      })),
+    });
+
+    expect(result).toEqual({ done: true, replayed: false });
+    expect(posted).toBe(6);
+    expect(peakInFlight).toBeGreaterThan(1);
+    expect(peakInFlight).toBeLessThanOrEqual(4);
+  });
+
+  it('reports a retryable partial apply when an in-flight discussion commits after a sibling fails', async () => {
+    const postedBodies: string[] = [];
+    fetchMock.mockImplementation(async (url: string | URL, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      if (path.endsWith('/discussions')) {
+        const body = JSON.parse(String(init?.body)).body as string;
+        postedBodies.push(body);
+        if (body === 'fails') {
+          return jsonResponse({ message: '400 line is not in diff' }, 400);
+        }
+        await new Promise(resolve => setTimeout(resolve, 10));
+        return jsonResponse({ id: 'disc-committed' });
+      }
+      return jsonResponse({ state: 'opened' });
+    });
+
+    const error = await captureRejection(
+      submitReview({
+        ...TARGET,
+        event: 'approve',
+        body: 'LGTM',
+        comments: [
+          { path: 'a.ts', side: 'RIGHT', line: 999_999, body: 'fails' },
+          { path: 'b.ts', side: 'RIGHT', line: 4, body: 'succeeds in flight' },
+        ],
+      })
+    );
+
+    expect(postedBodies).toHaveLength(2);
+    expect(error.kind).toBe('retryable');
+    expect(error.retryable).toBe(true);
+    expect(error.message).toContain('applied part of this review');
+    expect(
+      fetchMock.mock.calls.some(entry => new URL(String(entry[0])).pathname.endsWith('/approve'))
+    ).toBe(false);
+  });
+
+  it('prefers an ambiguous failure over a deterministic sibling refusal', async () => {
+    let discussions = 0;
+    fetchMock.mockImplementation(async (url: string | URL, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      if (path.endsWith('/discussions')) {
+        discussions += 1;
+        const body = JSON.parse(String(init?.body)).body as string;
+        if (body === 'refused') {
+          return jsonResponse({ message: '400 line is not in diff' }, 400);
+        }
+        await new Promise(resolve => setTimeout(resolve, 10));
+        return jsonResponse({ message: '503 unavailable' }, 503);
+      }
+      return jsonResponse({ state: 'opened' });
+    });
+
+    const error = await captureRejection(
+      submitReview({
+        ...TARGET,
+        event: 'approve',
+        body: 'LGTM',
+        comments: [
+          { path: 'a.ts', side: 'RIGHT', line: 999_999, body: 'refused' },
+          { path: 'b.ts', side: 'RIGHT', line: 4, body: 'ambiguous' },
+        ],
+      })
+    );
+
+    expect(discussions).toBe(2);
+    expect(error.kind).toBe('retryable');
+    expect(error.retryable).toBe(true);
+    expect(
+      fetchMock.mock.calls.some(entry => new URL(String(entry[0])).pathname.endsWith('/approve'))
+    ).toBe(false);
+    expect(mockCreateMRNote).not.toHaveBeenCalled();
+  });
+
+  it('stops dispatching queued inline discussions after a failure', async () => {
+    let posted = 0;
+    fetchMock.mockImplementation(async (url: string | URL, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      if (path.endsWith('/discussions')) {
+        posted += 1;
+        const body = JSON.parse(String(init?.body)).body as string;
+        if (body === 'fails') {
+          return jsonResponse({ message: '400 line is not in diff' }, 400);
+        }
+        await new Promise(resolve => setTimeout(resolve, 10));
+        return jsonResponse({ id: `disc-${posted}` });
+      }
+      return jsonResponse({ state: 'opened' });
+    });
+
+    await captureRejection(
+      submitReview({
+        ...TARGET,
+        event: 'comment',
+        comments: [
+          { path: 'a.ts', side: 'RIGHT', line: 1, body: 'fails' },
+          ...Array.from({ length: 9 }, (_, index) => ({
+            path: 'a.ts',
+            side: 'RIGHT' as const,
+            line: index + 2,
+            body: `queued ${index}`,
+          })),
+        ],
+      })
+    );
+
+    expect(posted).toBeLessThan(10);
   });
 
   it('an approval rejection after the whole batch committed is a partial apply too', async () => {

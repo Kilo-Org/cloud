@@ -24,6 +24,7 @@ import {
 import { createUtsUserGate } from '@kilocode/worker-uts-auth';
 import {
   authMiddleware,
+  badgeRoutes,
   checkWidgetGrantRevocations,
   createAuthMiddleware,
   notificationsUserGate,
@@ -85,13 +86,22 @@ const userRow = vi.hoisted(() => ({
 
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: vi.fn(() => ({
-    select: () => ({
+    select: (fields: Record<string, unknown> = {}) => ({
       from: () => ({
         where: () => ({
           limit: async () => {
             dbState.lookupCount++;
             if (dbState.fails) throw new Error('connection refused');
-            return [{ api_token_pepper: userRow.pepper, blocked_reason: userRow.blockedReason }];
+            return [
+              {
+                api_token_pepper: userRow.pepper,
+                blocked_at: null,
+                blocked_reason: userRow.blockedReason,
+                ...('device_session_active' in fields
+                  ? { device_session_active: true, checked_at: new Date() }
+                  : {}),
+              },
+            ];
           },
         }),
       }),
@@ -309,6 +319,23 @@ describe('authMiddleware', () => {
     dbState.fails = true;
     const { response } = await request(await signToken({ audience: NOTIFICATIONS_AUDIENCE }));
     expect(response.status).toBe(401);
+  });
+});
+
+it('derives every badge route from one canonical definition', () => {
+  expect(badgeRoutes).toEqual({
+    badgesRead: {
+      methods: ['GET', 'HEAD'],
+      path: '/v1/badges',
+      guard: 'badges',
+      uts: { scope: 'notifications:badges.read', requiresSession: true, org: 'forbidden' },
+    },
+    badgesWrite: {
+      methods: ['POST'],
+      path: '/v1/badges/mark-read',
+      guard: 'badges_mark_read',
+      uts: { scope: 'notifications:badges.write', requiresSession: true, org: 'forbidden' },
+    },
   });
 });
 

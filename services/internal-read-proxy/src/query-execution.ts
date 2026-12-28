@@ -1,10 +1,16 @@
 import {
+  INTERNAL_READ_PROXY_QUERY_AUDIT_SHARD_COUNT,
+  type INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX,
+  internalReadProxyAuditSource,
   OCSF_API_ACTIVITY,
   OCSF_CLASS,
   type AuditEvent,
+  type InternalReadProxyAuditEventType,
   type InternalReadProxyKnownService,
+  type InternalReadProxyQueryAuditShard,
 } from '@kilocode/sts-contracts';
 import type { ProxyConfig } from './env';
+import { LEASE_HARD_DEADLINE_MARGIN_MS } from './token-ledger';
 import {
   encodeRouteOutput,
   type RouteConnectionRefusal,
@@ -36,19 +42,20 @@ function serviceResponse(output: RouteExecutionOutput): Response {
   });
 }
 
-export function queryAuditShard(tokenId: string): 0 | 1 | 2 | 3 {
+export function queryAuditShard(tokenId: string): InternalReadProxyQueryAuditShard {
   let acc = 0;
   for (let i = 0; i < tokenId.length; i += 1) acc = (acc * 31 + tokenId.charCodeAt(i)) & 0xff;
-  return (acc & 3) as 0 | 1 | 2 | 3;
+  return (acc % INTERNAL_READ_PROXY_QUERY_AUDIT_SHARD_COUNT) as InternalReadProxyQueryAuditShard;
 }
+
+type QueryAuditEventType = Extract<
+  InternalReadProxyAuditEventType,
+  `${typeof INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX}query.${string}`
+>;
 
 export function buildQueryAuditEvent(
   config: ProxyConfig,
-  type:
-    | 'ai.kilo.internal_read_proxy.query.admitted'
-    | 'ai.kilo.internal_read_proxy.query.executed'
-    | 'ai.kilo.internal_read_proxy.query.denied'
-    | 'ai.kilo.internal_read_proxy.query.failed',
+  type: QueryAuditEventType,
   outcome: 'success' | 'failure' | 'denied',
   actor: AuditEvent['data']['actor'],
   attributes: AuditEvent['data']['attributes']
@@ -56,7 +63,7 @@ export function buildQueryAuditEvent(
   return {
     specversion: '1.0',
     id: crypto.randomUUID(),
-    source: `kilo:internal-read-proxy:${config.environment}`,
+    source: internalReadProxyAuditSource(config.environment),
     type,
     time: new Date().toISOString(),
     datacontenttype: 'application/json',
@@ -86,13 +93,15 @@ type RunAdmittedQueryInput = {
   releaseLease: (
     outcomeEvent: AuditEvent | null
   ) => Promise<{ outcomeRecorded: boolean; live?: boolean }>;
+  /** Re-checks the caller's authority once a successful result is ready to disclose. */
+  reverifyAuthority?: () => Promise<{ ok: true } | { ok: false; refuse: () => Promise<Response> }>;
 };
 
 async function execute(
   executor: RouteExecutor,
   expiresAtMs: number
 ): Promise<RouteExecutionOutput> {
-  const hardDeadlineMs = expiresAtMs - 2_000;
+  const hardDeadlineMs = expiresAtMs - LEASE_HARD_DEADLINE_MARGIN_MS;
   if (hardDeadlineMs - Date.now() <= 1_000) {
     return encodeRouteOutput({ status: 'timeout' });
   }
@@ -171,7 +180,7 @@ export async function runAdmittedQuery(input: RunAdmittedQueryInput): Promise<Re
 
     // The executor keeps only the encoded body and small audit/HTTP fields.
     const output = await execute(dispatch.executor, lease.expiresAtMs);
-    const { auditOk, deliver } = await auditAndRelease(
+    const completion = auditAndRelease(
       buildQueryAuditEvent(
         config,
         output.status === 'ok'
@@ -193,11 +202,19 @@ export async function runAdmittedQuery(input: RunAdmittedQueryInput): Promise<Re
         }
       )
     );
+    const [{ auditOk, deliver }, authority] = await Promise.all([
+      completion,
+      output.status === 'ok' && input.reverifyAuthority !== undefined
+        ? input.reverifyAuthority()
+        : undefined,
+    ]);
     // A token revoked (or generation-fenced) while the query ran loses its output even
     // though the outcome audit is durable.
     if (auditOk && output.status === 'ok' && !deliver) {
       return jsonResponse({ status: 'unauthorized' }, 401);
     }
+    // Access withdrawn while the query ran (or no longer provable) withholds the output too.
+    if (auditOk && authority?.ok === false) return await authority.refuse();
     return auditOk
       ? serviceResponse(output)
       : jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);

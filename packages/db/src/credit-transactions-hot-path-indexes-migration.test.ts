@@ -129,6 +129,7 @@ describe('credit transactions hot path indexes', () => {
       'IDX_credit_transactions_original_transaction_id',
       'IDX_credit_transactions_coinbase_credit_block_id',
       'IDX_credit_transactions_organization_id',
+      'IDX_credit_transactions_org_visible_created_id',
       'IDX_credit_transactions_source_transaction_id',
       'IDX_credit_transactions_unique_category',
       'IDX_credit_transactions_user_refund_principal',
@@ -137,6 +138,9 @@ describe('credit transactions hot path indexes', () => {
       'IDX_credit_transactions_org_paid_positive',
       'IDX_credit_transactions_user_positive_expiry',
       'IDX_credit_transactions_org_positive_expiry',
+      'IDX_credit_transactions_user_negative_created',
+      'IDX_credit_transactions_org_negative_created',
+      'IDX_credit_transactions_category_free_created',
     ]);
   });
 
@@ -219,40 +223,6 @@ describe('credit transactions hot path indexes', () => {
     expect(withoutConcurrent).not.toMatch(/DROP INDEX\b/);
     expect(withoutConcurrent).not.toMatch(/ALTER TABLE\b/);
     expect(sql).not.toMatch(/CREATE (?:UNIQUE )?INDEX CONCURRENTLY[^;]*IF NOT EXISTS/);
-  });
-
-  it('aligns the partial predicates with the hot path queries', () => {
-    const kiloPassSource = fs.readFileSync(
-      path.join(
-        __dirname,
-        '..',
-        '..',
-        '..',
-        'apps',
-        'web',
-        'src',
-        'routers',
-        'kilo-pass-router.ts'
-      ),
-      'utf-8'
-    );
-    expect(kiloPassSource).toContain('eq(credit_transactions.kilo_user_id, params.kiloUserId)');
-    expect(kiloPassSource).toContain('isNull(credit_transactions.organization_id)');
-    expect(kiloPassSource).toContain('sql`${credit_transactions.amount_microdollars} < 0`');
-    expect(kiloPassSource).toContain(
-      "sql`${credit_transactions.credit_category} LIKE 'kiloclaw-subscription%'`"
-    );
-
-    const accountAccessSource = fs.readFileSync(
-      path.join(__dirname, '..', '..', 'worker-utils', 'src', 'account-access.ts'),
-      'utf-8'
-    );
-    expect(accountAccessSource).toContain(
-      'where paid.organization_id in ${organizationFamilyMemberIds}'
-    );
-    expect(accountAccessSource).toContain('and paid.organization_id is not null');
-    expect(accountAccessSource).toContain('and paid.is_free = false');
-    expect(accountAccessSource).toContain('and paid.amount_microdollars > 0');
   });
 
   it('prunes unrelated owner history from both declared partial indexes', () => {

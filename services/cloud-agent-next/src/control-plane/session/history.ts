@@ -1,10 +1,14 @@
-import { and, desc, eq, gte, inArray, lt, or, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
-import { sessionIdSchema } from '@kilocode/session-ingest-contracts';
+import {
+  MESSAGE_ITEM_ID_RANGE,
+  sessionIdSchema,
+  toolDisplayModeSchema,
+} from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 import type { SessionMetadata } from '../../persistence/session-metadata.js';
-import { isKilocodeRow, type SessionEventQueries } from './event-queries.js';
+import type { SessionEventQueries } from './event-queries.js';
 import { events } from './sqlite-schema.js';
 import {
   projectToolPartForDisplay,
@@ -12,12 +16,14 @@ import {
   type ToolDisplayMode,
 } from '../../shared/tool-display-projection.js';
 import {
+  assertValidMessagePayloads,
   readConversationSource,
   readKilo2MessagesPage,
   type Kilo2MessagesPage,
 } from './conversation-history.js';
 import type { PreparationAttempt } from '../../shared/protocol.js';
 import type { QueuedMessageSnapshot } from '../../websocket/stream.js';
+import { storedMessageInfoSchema, storedPartSchema } from './stored-event-payload.js';
 
 export const MAX_SESSION_PAGE_BYTES = 4 * 1024 * 1024;
 /**
@@ -35,15 +41,6 @@ const OUTPUT_PREVIEW_MAX_BYTES = TOOL_OUTPUT_PREVIEW_BYTES * 6 + 2;
 const encoder = new TextEncoder();
 const sqliteDialect = new SQLiteSyncDialect();
 const nativeInfoSchema = z.object({ id: z.string().min(1).max(256) }).passthrough();
-const messageInfoSchema = nativeInfoSchema.extend({
-  sessionID: z.string(),
-  role: z.enum(['user', 'assistant']),
-});
-const partSchema = nativeInfoSchema.extend({
-  messageID: z.string(),
-  sessionID: z.string(),
-  type: z.string(),
-});
 
 export const sessionHistoryPageInputSchema = z
   .object({
@@ -52,7 +49,7 @@ export const sessionHistoryPageInputSchema = z
     kiloSessionId: sessionIdSchema.optional(),
     expectedRootKiloSessionId: sessionIdSchema.optional(),
     /** `preview` bounds completed tool bodies; the tool-detail read returns them whole. */
-    toolDisplay: z.enum(['full', 'preview']).default('full'),
+    toolDisplay: toolDisplayModeSchema.default('full'),
   })
   .strict();
 
@@ -87,6 +84,56 @@ export function decodeSessionHistoryCursor(cursor: string): HistoryCursor {
   } catch {
     throw new Error('Invalid session history cursor');
   }
+}
+type CursorOwner = Pick<HistoryCursor, 'sessionId' | 'rootKiloSessionId' | 'kiloSessionId'>;
+
+export const resolveHistoryCursor = (cursor: string | undefined, owner: CursorOwner) => {
+  if (cursor === undefined) return undefined;
+  const decoded = decodeSessionHistoryCursor(cursor);
+  if (
+    decoded.sessionId !== owner.sessionId ||
+    decoded.rootKiloSessionId !== owner.rootKiloSessionId ||
+    decoded.kiloSessionId !== owner.kiloSessionId
+  )
+    throw new Error('Session history cursor belongs to another session');
+  return decoded;
+};
+type CursorRow = { id: number; createdAt: number; messageId: string };
+export const createHistoryCursor = (owner: CursorOwner, row: CursorRow): HistoryCursor => ({
+  version: 1,
+  ...owner,
+  createdAt: row.createdAt,
+  messageId: row.messageId,
+  rowId: row.id,
+});
+export function sessionPageBudget(input: {
+  toolDisplay?: ToolDisplayMode;
+  reservedBytes?: number;
+  limit?: number;
+}) {
+  const preview = input.toolDisplay === 'preview';
+  return {
+    preview,
+    pageLimit: MAX_SESSION_PAGE_BYTES - (input.reservedBytes ?? 0),
+    softBudget: preview ? MAX_SESSION_PREVIEW_PAGE_BYTES : MAX_SESSION_PAGE_BYTES,
+    limit: input.limit ?? 50,
+    size: (value: unknown) => encoder.encode(JSON.stringify(value)).byteLength,
+  };
+}
+
+export type TurnBoundary = { messageCount: number; cursor: HistoryCursor; omittedCount: number };
+
+export function finalizeHistoryPage<
+  T extends { messages: unknown[]; nextCursor: string | null; omittedItemCount: number },
+>(page: T, more: boolean, consumed: HistoryCursor | undefined, boundary?: TurnBoundary): T {
+  if (more && boundary) {
+    page.messages.length = boundary.messageCount;
+    page.omittedItemCount = boundary.omittedCount;
+    consumed = boundary.cursor;
+  }
+  if (more && consumed) page.nextCursor = encodeCursor(consumed);
+  page.messages.reverse();
+  return page;
 }
 
 function parseItem<T>(raw: string | null | undefined, schema: z.ZodType<T>): T | undefined {
@@ -123,7 +170,10 @@ type V1SessionMessagesPage = {
   kind: 'success';
   source: { version: 'v1' };
   info: z.infer<typeof nativeInfoSchema>;
-  messages: Array<{ info: z.infer<typeof messageInfoSchema>; parts: z.infer<typeof partSchema>[] }>;
+  messages: Array<{
+    info: z.infer<typeof storedMessageInfoSchema>;
+    parts: z.infer<typeof storedPartSchema>[];
+  }>;
   nextCursor: string | null;
   omittedItemCount: number;
   updateCursor: number;
@@ -157,15 +207,9 @@ export function readSessionMessagesPage(input: {
   const source = readConversationSource(input);
   if (source) return readKilo2MessagesPage(input, source);
   const { db, storage, sessionId, rootKiloSessionId, kiloSessionId } = input;
-  const cursor = input.cursor === undefined ? undefined : decodeSessionHistoryCursor(input.cursor);
-  if (
-    cursor !== undefined &&
-    (cursor.sessionId !== sessionId ||
-      cursor.rootKiloSessionId !== rootKiloSessionId ||
-      cursor.kiloSessionId !== kiloSessionId)
-  ) {
-    throw new Error('Session history cursor belongs to another session');
-  }
+  const ownership = { sessionId, rootKiloSessionId, kiloSessionId };
+  const cursor = resolveHistoryCursor(input.cursor, ownership);
+  assertValidMessagePayloads(storage, sessionId);
   const page: V1SessionMessagesPage = {
     kind: 'success',
     source: { version: 'v1' },
@@ -179,10 +223,7 @@ export function readSessionMessagesPage(input: {
     updateCursor: input.queries.getUpdateCursor(),
     totalCostMicrodollars: input.queries.getTotalCostMicrodollars(sessionId, kiloSessionId),
   };
-  const size = (value: unknown) => encoder.encode(JSON.stringify(value)).byteLength;
-  const preview = input.toolDisplay === 'preview';
-  const pageLimit = MAX_SESSION_PAGE_BYTES - (input.reservedBytes ?? 0);
-  const softBudget = preview ? MAX_SESSION_PREVIEW_PAGE_BYTES : MAX_SESSION_PAGE_BYTES;
+  const { preview, pageLimit, softBudget, limit, size } = sessionPageBudget(input);
   const envelopeBytes = () =>
     size({
       ...page,
@@ -268,21 +309,14 @@ export function readSessionMessagesPage(input: {
     removedParts.set(removal.messageId, parts);
   }
   const beforeTuple = (tuple: { createdAt: number; messageId: string; rowId: number }) =>
-    or(
-      lt(createdAt, tuple.createdAt),
-      and(eq(createdAt, tuple.createdAt), lt(messageId, tuple.messageId)),
-      and(
-        eq(createdAt, tuple.createdAt),
-        eq(messageId, tuple.messageId),
-        lt(events.id, tuple.rowId)
-      )
-    );
+    sql`(${createdAt}, ${messageId}, ${events.id}) < (${tuple.createdAt}, ${tuple.messageId}, ${tuple.rowId})`;
   const candidateWhere = and(
     eq(events.session_id, sessionId),
-    isKilocodeRow,
-    gte(events.entity_id, 'message/'),
-    lt(events.entity_id, 'message0'),
-    eq(sql<string>`json_extract(${events.payload}, '$.event')`, 'message.updated'),
+    sql`${events.stream_event_type} = 'kilocode'`,
+    sql`${events.entity_id} >= ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.start}'`)}`,
+    sql`${events.entity_id} < ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.end}'`)}`,
+    sql`json_valid(${events.payload})`,
+    sql`json_extract(${events.payload}, '$.event') = 'message.updated'`,
     eq(sql<string>`json_extract(${events.payload}, '$.properties.info.sessionID')`, kiloSessionId)
   );
   const candidateQuery = (
@@ -308,7 +342,6 @@ export function readSessionMessagesPage(input: {
     return removedAt !== undefined && removedAt > candidate.mutationCursor;
   };
   const initialBefore = cursor === undefined ? undefined : beforeTuple(cursor);
-  const limit = input.limit ?? 50;
   let candidates: Candidate[] = [];
   if (removedMessages.size === 0) {
     candidates = candidateQuery(initialBefore, limit + 1);
@@ -332,9 +365,7 @@ export function readSessionMessagesPage(input: {
     }
   }
   let consumed: HistoryCursor | undefined;
-  let turnBoundary:
-    | { messageCount: number; cursor: HistoryCursor; omittedItemCount: number }
-    | undefined;
+  let turnBoundary: TurnBoundary | undefined;
   let hasMore = candidates.length > limit;
   const infoPayloads = new Map<number, string | null>();
   const partPayloads = new Map<number, { value: string | null; revision: number | null }>();
@@ -609,15 +640,7 @@ export function readSessionMessagesPage(input: {
     for (let recordIndex = 0; recordIndex < records.length; recordIndex++) {
       const record = records[recordIndex];
       const { candidate, parts, partCount, messageBytes } = record;
-      const key: HistoryCursor = {
-        version: 1,
-        sessionId,
-        rootKiloSessionId,
-        kiloSessionId,
-        createdAt: candidate.createdAt,
-        messageId: candidate.messageId,
-        rowId: candidate.id,
-      };
+      const key = createHistoryCursor(ownership, candidate);
       if (page.messages.length > 0 && bytes + messageBytes + 1 > softBudget) {
         hasMore = true;
         stopped = true;
@@ -631,7 +654,7 @@ export function readSessionMessagesPage(input: {
       if (!infoPayloads.has(candidate.id)) prefetchInfoPayloads(recordIndex);
       const infoValue = infoPayloads.get(candidate.id);
       infoPayloads.delete(candidate.id);
-      const info = parseItem(infoValue, messageInfoSchema);
+      const info = parseItem(infoValue, storedMessageInfoSchema);
       if (
         info === undefined ||
         info.sessionID !== kiloSessionId ||
@@ -659,7 +682,7 @@ export function readSessionMessagesPage(input: {
         const value = partPayloads.get(row.id);
         partPayloads.delete(row.id);
         readParts += 1;
-        const stored = parseItem(value?.value, partSchema);
+        const stored = parseItem(value?.value, storedPartSchema);
         if (
           stored === undefined ||
           stored.messageID !== info.id ||
@@ -687,19 +710,12 @@ export function readSessionMessagesPage(input: {
         turnBoundary = {
           messageCount: page.messages.length,
           cursor: key,
-          omittedItemCount: page.omittedItemCount,
+          omittedCount: page.omittedItemCount,
         };
       }
     }
   }
-  if (hasMore && turnBoundary) {
-    page.messages.length = turnBoundary.messageCount;
-    consumed = turnBoundary.cursor;
-    page.omittedItemCount = turnBoundary.omittedItemCount;
-  }
-  if (hasMore && consumed !== undefined) page.nextCursor = encodeCursor(consumed);
-  page.messages.reverse();
-  return page;
+  return finalizeHistoryPage(page, hasMore, consumed, turnBoundary);
 }
 
 /** Stored part size in the JSON-text representation written to the response. */

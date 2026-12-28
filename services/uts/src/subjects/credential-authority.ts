@@ -1,13 +1,19 @@
 import { createHash } from 'node:crypto';
 import { and, eq, exists, isNotNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { advisoryLockSql } from '../db/advisory-locks';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import { accounts, passkeyCredentials, pendingMailboxMoves, signInMethods } from '../db/schema';
 import type { FeedMode } from '../grants/end';
 import type { OrgAuthority, SsoAuthority } from '../sso-authority/ports';
-import { ssoAuthorityForConnection, ssoAuthorityForDomain } from '../sso-authority/ports';
+import {
+  requiresSsoAuthority,
+  ssoAuthorityForConnection,
+  ssoAuthorityForDomain,
+} from '../sso-authority/ports';
 import { lockSsoDomain } from './authority-locks';
 import { rejectAuthorityEffect } from './held-effects';
+import { SUBJECT_REVOCATION_RETENTION_MINUTES } from './revocation-cutoff';
 import { blockInFeed, revokeEverything } from './revoke-store';
 
 export const mailboxDomain = (email: string) => email.slice(email.indexOf('@') + 1);
@@ -34,6 +40,39 @@ export type WorkosAnswer =
   | { kind: 'retry' };
 
 export type UnmirroredWorkos = ReadonlyMap<string, WorkosAnswer>;
+
+/**
+ * The account's primary email and the WorkOS connections its methods name, read in one
+ * pre-transaction LEFT JOIN statement. A missing account is `{ email: null, connections: [] }`,
+ * and an account without WorkOS connections keeps its email with an empty connection list.
+ */
+export async function accountEmailAndUnmirroredWorkosOf(
+  db: UtsDb,
+  subject: string
+): Promise<{ email: string | null; connections: string[] }> {
+  const rows = await db
+    .select({
+      email: accounts.primaryEmail,
+      connectionId: signInMethods.workosConnectionId,
+    })
+    .from(accounts)
+    .leftJoin(
+      signInMethods,
+      and(
+        eq(signInMethods.accountId, accounts.id),
+        eq(signInMethods.provider, 'workos'),
+        isNotNull(signInMethods.workosConnectionId)
+      )
+    )
+    .where(eq(accounts.id, subject));
+  if (rows.length === 0) return { email: null, connections: [] };
+  return {
+    email: rows[0]?.email ?? null,
+    connections: [
+      ...new Set(rows.flatMap(row => (row.connectionId === null ? [] : [row.connectionId]))),
+    ],
+  };
+}
 
 /**
  * The WorkOS connections the account's methods name, read before any transaction. UTS holds no
@@ -97,14 +136,18 @@ export function passkeyRef(id: Buffer) {
 }
 
 export function importBytes(value: string) {
-  // The contract checks the alphabet. A one-character final group is not valid base64url.
+  // The contract checks the alphabet. A one-character final group is not valid base64url, and
+  // Buffer.from ignores non-zero trailing pad bits and non-alphabet bytes, so re-encoding is the
+  // canonicality check that keeps distinct accepted strings from decoding to the same bytes.
   if (value.length % 4 === 1) rejectAuthorityEffect('22023');
-  return Buffer.from(value, 'base64url');
+  const bytes = Buffer.from(value, 'base64url');
+  if (bytes.toString('base64url') !== value) rejectAuthorityEffect('22023');
+  return bytes;
 }
 
 export function lockMailboxes(tx: UtsDb, ...addresses: (string | undefined)[]) {
   return tx.execute(sql`
-    SELECT pg_advisory_xact_lock(hashtextextended('uts.primary_email:' || address, 0))
+    SELECT ${advisoryLockSql('primaryEmail', sql`address`, 'exclusive')}
     FROM (SELECT DISTINCT address FROM unnest(${sql.param(addresses.filter(address => address !== undefined))}::text[]) AS item(address)) AS ordered
     ORDER BY address
   `);
@@ -113,6 +156,57 @@ export function lockMailboxes(tx: UtsDb, ...addresses: (string | undefined)[]) {
 export async function lockCredentialMailbox(tx: UtsDb, email: string) {
   await lockSsoDomain(tx, mailboxDomain(email), 'shared');
   await lockMailboxes(tx, email);
+}
+
+/**
+ * Locks the SSO domains in sorted unique order, then the mailboxes, for the requested address
+ * and the account's current primary email, and returns the locked account snapshot. A mailbox
+ * that moved between the pre-lock read and the locks retries.
+ */
+export async function lockSubjectMailbox(tx: UtsDb, subject: string, email: string) {
+  const [seen] = await tx
+    .select({ email: accounts.primaryEmail })
+    .from(accounts)
+    .where(eq(accounts.id, subject));
+  const addresses = seen === undefined ? [email] : [email, seen.email];
+  for (const domain of [...new Set(addresses.map(mailboxDomain))].sort())
+    await lockSsoDomain(tx, domain, 'shared');
+  await lockMailboxes(tx, ...addresses);
+  const [account] = await tx
+    .select({
+      primaryEmail: accounts.primaryEmail,
+      importVersion: accounts.credentialImportVersion,
+      importedAt: accounts.importedAt,
+      recovery: accounts.credentialRecoveryRequired,
+    })
+    .from(accounts)
+    .where(eq(accounts.id, subject))
+    .for('update');
+  // The mailbox locks cover the address read before them; a mailbox that moved since retries.
+  if (account?.primaryEmail !== seen?.email) rejectAuthorityEffect('40001');
+  return account;
+}
+
+/** Whether an address is subject to a pending mailbox move by `subject` or for `email`. */
+export function pendingMailboxMovePredicate(subject: string, email: string) {
+  const p = pendingMailboxMoves;
+  return sql`${p.subject} = ${subject} OR ${p.primaryEmail} = ${email}`;
+}
+
+/** Whether an account other than `excludeSubject` holds `email` as its primary address. */
+export function mailboxHolderPredicate(email: string, excludeSubject?: string) {
+  const a = accounts;
+  return excludeSubject === undefined
+    ? sql`${a.primaryEmail} = ${email}`
+    : sql`${a.primaryEmail} = ${email} AND ${a.id} <> ${excludeSubject}`;
+}
+
+/** Whether an account other than `excludeSubject` has an `email` sign-in method for `email`. */
+export function mailboxEmailMethodPredicate(email: string, excludeSubject?: string) {
+  const m = signInMethods;
+  return excludeSubject === undefined
+    ? sql`${m.provider} = 'email' AND ${m.providerSubject} = ${email}`
+    : sql`${m.provider} = 'email' AND ${m.providerSubject} = ${email} AND ${m.accountId} <> ${excludeSubject}`;
 }
 
 const MailboxConflictsRow = z.object({
@@ -136,19 +230,19 @@ export async function mailboxConflicts(tx: UtsDb, subject: string, email: string
     SELECT
       EXISTS (
         SELECT 1 FROM ${p}
-        WHERE (subject = ${subject} OR primary_email = ${email}) AND subject <> ${subject}
+        WHERE (${pendingMailboxMovePredicate(subject, email)}) AND ${p.subject} <> ${subject}
       ) AS "otherPending",
       EXISTS (
         SELECT 1 FROM ${p}
-        WHERE subject = ${subject} OR primary_email = ${email}
+        WHERE ${pendingMailboxMovePredicate(subject, email)}
       ) AS "anyPending",
       EXISTS (
         SELECT 1 FROM ${accounts}
-        WHERE primary_email = ${email} AND id <> ${subject}
+        WHERE ${mailboxHolderPredicate(email, subject)}
       ) AS holder,
       EXISTS (
         SELECT 1 FROM ${m}
-        WHERE provider = 'email' AND provider_subject = ${email} AND account_id <> ${subject}
+        WHERE ${mailboxEmailMethodPredicate(email, subject)}
       ) AS "otherMethod"
   `);
   return MailboxConflictsRow.parse(row);
@@ -168,6 +262,25 @@ export type RequiredSso =
 export type SsoRequirement = Exclude<RequiredSso, { kind: 'unavailable' }>;
 
 /**
+ * Whether a WorkOS connection proves SSO strength for `address`: the live answer is usable, the
+ * mailbox domain is non-empty and verified by the connection, and under a required policy the
+ * connection's organization is the one requiring SSO.
+ */
+export function workosConnectionQualifies(
+  authority: WorkosAnswer | undefined,
+  address: string,
+  required: SsoRequirement
+): boolean {
+  if (authority?.kind !== 'ok') return false;
+  const domain = mailboxDomain(address);
+  return (
+    domain !== '' &&
+    authority.verifiedDomains.has(domain) &&
+    (required.kind !== 'required' || authority.appOrganizationId === required.orgId)
+  );
+}
+
+/**
  * The organization whose policy requires SSO for `email`'s domain, asked live before a
  * transaction. A failed read is `unavailable`: a caller refuses and retries rather than deciding
  * that a stricter policy does not apply. A required policy whose authority is misconfigured stays
@@ -180,10 +293,9 @@ export async function requiredSsoOrganization(
   if (sso === null) return { kind: 'unavailable' };
   const authority = await ssoAuthorityForDomain(sso, mailboxDomain(email));
   if (authority.kind === 'unavailable') return { kind: 'unavailable' };
+  if (!requiresSsoAuthority(authority)) return { kind: 'not_required' };
   if (authority.kind === 'misconfigured')
     return { kind: 'required', orgId: null, workosOrganizationId: null };
-  if (authority.kind !== 'ok' || authority.enforcement !== 'required')
-    return { kind: 'not_required' };
   return {
     kind: 'required',
     orgId: authority.appOrganizationId,
@@ -240,15 +352,9 @@ export async function remainingMethods(
   let sawRetry = false;
   for (const candidate of workos) {
     if (candidate.connectionId === null) continue;
-    const domain = mailboxDomain(candidate.verifiedEmail ?? email);
     const authority = unmirrored.get(candidate.connectionId);
     if (authority === undefined || authority.kind === 'retry') sawRetry = true;
-    else if (
-      authority.kind === 'ok' &&
-      domain !== '' &&
-      authority.verifiedDomains.has(domain) &&
-      (required.kind !== 'required' || authority.appOrganizationId === required.orgId)
-    )
+    else if (workosConnectionQualifies(authority, candidate.verifiedEmail ?? email, required))
       sso = true;
   }
   if (sso) return { ...found, ssoRequired, sso: true, usable: true };
@@ -272,7 +378,7 @@ export async function containCredentialRecovery(
     tx,
     subject,
     reason,
-    70,
+    SUBJECT_REVOCATION_RETENTION_MINUTES,
     { environment, auditPats: true, consumeEmailCodes: false },
     feedMode
   );
@@ -285,5 +391,5 @@ export async function containCredentialRecovery(
       updatedAt: sql`now()`,
     })
     .where(eq(accounts.id, subject));
-  await blockInFeed(tx, subject, 70);
+  await blockInFeed(tx, subject, SUBJECT_REVOCATION_RETENTION_MINUTES);
 }

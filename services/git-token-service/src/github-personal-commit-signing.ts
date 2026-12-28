@@ -1,6 +1,6 @@
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
-import { organization_memberships } from '@kilocode/db/schema';
-import { and, eq, inArray } from 'drizzle-orm';
+import { organization_memberships, organizations } from '@kilocode/db/schema';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { resolveGitHubPersonalCommitSigningAllowlist } from '@kilocode/worker-utils/personal-commit-signing';
 
 /** The Worker values the personal commit-signing rollout allowlist reads. */
@@ -23,6 +23,25 @@ function logAllowlistUnavailable(reason: 'database_not_configured' | 'membership
       reason,
     })
   );
+}
+
+export function buildPersonalCommitSigningMembershipQuery(
+  db: Pick<WorkerDb, 'select'>,
+  kiloUserId: string,
+  organizationIds: readonly string[]
+) {
+  return db
+    .select({ id: organization_memberships.id })
+    .from(organization_memberships)
+    .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
+    .where(
+      and(
+        eq(organization_memberships.kilo_user_id, kiloUserId),
+        inArray(organization_memberships.organization_id, [...organizationIds]),
+        isNull(organizations.deleted_at)
+      )
+    )
+    .limit(1);
 }
 
 /**
@@ -59,16 +78,11 @@ export async function isPersonalCommitSigningEnabledForUser(
   }
 
   try {
-    const [membership] = await database
-      .select({ id: organization_memberships.id })
-      .from(organization_memberships)
-      .where(
-        and(
-          eq(organization_memberships.kilo_user_id, kiloUserId),
-          inArray(organization_memberships.organization_id, [...allowlist.organizationIds])
-        )
-      )
-      .limit(1);
+    const [membership] = await buildPersonalCommitSigningMembershipQuery(
+      database,
+      kiloUserId,
+      allowlist.organizationIds
+    );
     return membership !== undefined;
   } catch {
     logAllowlistUnavailable('membership_lookup_failed');

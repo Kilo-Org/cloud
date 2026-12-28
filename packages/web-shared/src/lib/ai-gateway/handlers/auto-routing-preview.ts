@@ -1,14 +1,17 @@
+import { KILO_AUTO_MODEL_NAMESPACE_PREFIX } from '@kilocode/app-shared/organizations/model-access';
 import {
   isOrganizationBot,
-  organizationBotUsageUserId,
+  resolveGatewayPrincipalUserId as resolveGatewayPrincipal,
 } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
 import {
-  AutoRouterSchema,
+  AutoRoutingPreviewPublicRequestSchema,
   AutoRoutingPreviewRequestSchema,
-  BenchmarkPairSchema,
+  CLASSIFIER_NOT_ALLOWED_ERROR,
   estimateRoutingTokens,
+  type AutoRoutingPreviewPublicRequest,
+  type AutoRoutingPreviewPublicResponse,
   type BenchmarkPair,
   isVirtualAutoModelId,
   normalizeClassifierInput,
@@ -17,8 +20,11 @@ import { OPENROUTER_SYSTEM_ONE_URL } from '@kilocode/auto-routing-contracts/clas
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { fetchAutoRoutingPreview } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-decision';
+import { classifierNotAllowedResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
 import { getPreviewCandidateComparisons } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-preview-comparisons';
+import { evaluateClassifiers } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-classifier-policy';
 import {
+  autoRoutingPolicyForCaller,
   candidateModelIdsFromTable,
   deniedAutoRoutingModelIdsForMember,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
@@ -44,17 +50,12 @@ import {
   rawClientIp,
 } from '@kilocode/web-shared/lib/bouncer/inference';
 import { signedInBouncerRequest } from '@kilocode/web-shared/lib/bouncer/request';
-import { usageEventWireBody } from '@kilocode/web-shared/lib/bouncer/client';
+import { primeBouncerDecide, usageEventWireBody } from '@kilocode/web-shared/lib/bouncer/client';
 import { FEATURE_HEADER, validateFeatureHeader } from '@kilocode/web-shared/lib/feature-detection';
 
 const PREVIEW_BODY_BYTES = 64 * 1024;
 const PREVIEW_LIMIT = 5;
 const MINUTE_MS = 60_000;
-const PreviewInputSchema = z.strictObject({
-  prompt: z.string().trim().min(1).max(8_000),
-  profile: AutoRouterSchema,
-  currentModel: BenchmarkPairSchema.strict().optional(),
-});
 const CounterResultSchema = z.tuple([z.number().int().positive(), z.literal(1)]);
 
 function previewError(status: number, code: string, headers?: HeadersInit) {
@@ -65,13 +66,15 @@ function previewError(status: number, code: string, headers?: HeadersInit) {
 
 async function readPreviewInput(
   request: Request
-): Promise<z.infer<typeof PreviewInputSchema> | NextResponse> {
+): Promise<AutoRoutingPreviewPublicRequest | NextResponse> {
   if (!request.body) return previewError(400, 'invalid_preview');
   const read = await readBoundedStream(request.body, PREVIEW_BODY_BYTES);
   if (!read.ok) return previewError(413, 'preview_too_large');
 
   try {
-    const parsed = PreviewInputSchema.safeParse(JSON.parse(new TextDecoder().decode(read.bytes)));
+    const parsed = AutoRoutingPreviewPublicRequestSchema.safeParse(
+      JSON.parse(new TextDecoder().decode(read.bytes))
+    );
     return parsed.success ? parsed.data : previewError(400, 'invalid_preview');
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error;
@@ -195,7 +198,10 @@ async function resolvePreviewCurrentModel(
     return model ? { model, variant: currentModel.variant } : null;
   } catch (error) {
     console.warn('Auto routing preview current model unavailable', {
-      reason: error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'lookup_failed',
+      reason:
+        (error instanceof DOMException || error instanceof Error) && error.name === 'TimeoutError'
+          ? 'timeout'
+          : 'lookup_failed',
     });
     return null;
   }
@@ -207,6 +213,7 @@ export async function prepareAutoRoutingPreview(request: Request) {
     return { kind: 'error', response: previewError(401, 'unauthorized') } as const;
   }
   try {
+    primeBouncerDecide();
     const gatewayBearer = await resolveGatewayBearer(request.headers);
     const ipAddress = rawClientIp(request);
     const floodRejection = await gatewayAccountRateLimitRejection(
@@ -230,10 +237,9 @@ export async function prepareAutoRoutingPreview(request: Request) {
     const parsed = await readPreviewInput(request);
     if (parsed instanceof NextResponse) return { kind: 'error', response: parsed } as const;
     const { profile, prompt, currentModel } = parsed;
-    const { user, organizationId } = caller;
-    const organizationBot = isOrganizationBot(caller.botId);
-    const principalKiloUserId =
-      organizationBot && organizationId ? organizationBotUsageUserId(organizationId) : user.id;
+    const { user, organizationId, botId } = caller;
+    const organizationBot = isOrganizationBot(botId);
+    const principalKiloUserId = resolveGatewayPrincipal({ userId: user.id, organizationId, botId });
     const limited = await takePreviewQuota(principalKiloUserId);
     if (limited) return { kind: 'error', response: limited } as const;
     const account = await getBalanceAndOrgSettings(
@@ -248,12 +254,13 @@ export async function prepareAutoRoutingPreview(request: Request) {
       plan: account.plan,
       settings: account.settings,
     });
-    // The classifier itself uses Kilo's OpenRouter credential, regardless of the candidate.
+    // The classifier uses Kilo's OpenRouter credential, regardless of the candidate, except in an
+    // inference region, where the worker decides whether it can classify.
     const classifierRefusal = gatewaySettingsRejection(gatewaySettings, {
       provider: { type: 'openrouter', apiUrl: OPENROUTER_SYSTEM_ONE_URL },
       userByok: null,
     });
-    if (classifierRefusal) {
+    if (classifierRefusal && !gatewaySettings.dataRegion) {
       classifierRefusal.headers.set('cache-control', 'no-store');
       return { kind: 'error', response: classifierRefusal } as const;
     }
@@ -269,20 +276,10 @@ export async function prepareAutoRoutingPreview(request: Request) {
       response.headers.set('cache-control', 'no-store');
       return { kind: 'error', response } as const;
     }
-    const policy = previewPolicy(principalKiloUserId, organizationId, organizationBot);
-    const { deniedModels } = policy;
-    const table = await getCachedRoutingTable(profile);
-    if (organizationId && !table) {
-      return { kind: 'error', response: previewError(503, 'preview_unavailable') } as const;
-    }
-    const [tableDenied, configuredUnavailable, current] = await Promise.all([
-      deniedModels(candidateModelIdsFromTable(table)),
-      getConfiguredUnavailableModelIdSet(),
-      resolvePreviewCurrentModel(currentModel, policy),
-    ]);
-    const deniedModelIds = new Set([...tableDenied, ...configuredUnavailable]);
-
-    const body = { model: `kilo-auto/${profile}`, messages: [{ role: 'user', content: prompt }] };
+    const body = {
+      model: `${KILO_AUTO_MODEL_NAMESPACE_PREFIX}${profile}`,
+      messages: [{ role: 'user', content: prompt }],
+    };
     const input = normalizeClassifierInput('chat_completions', body);
     if (!input) return { kind: 'error', response: previewError(400, 'invalid_preview') } as const;
     const promptTokensEstimate = estimateRoutingTokens(body);
@@ -295,10 +292,46 @@ export async function prepareAutoRoutingPreview(request: Request) {
       organizationId,
       feature,
     });
-    const verdict = await bouncer.decide({
-      tier: bouncerDecideTier(organizationId, account.plan, account.balance),
-      payer: account.payer,
-    });
+    const verdict = bouncer
+      .decide({
+        tier: bouncerDecideTier(organizationId, account.plan, account.balance),
+        payer: account.payer,
+      })
+      .then(
+        value => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error })
+      );
+    const policy = previewPolicy(principalKiloUserId, organizationId, organizationBot);
+    const { deniedModels } = policy;
+    const table = await getCachedRoutingTable(profile);
+    if (organizationId && !table) {
+      return { kind: 'error', response: previewError(503, 'preview_unavailable') } as const;
+    }
+    const dataCollection = account.settings?.data_collection;
+    const classifierProvider = dataCollection ? { data_collection: dataCollection } : undefined;
+    const [tableDenied, configuredUnavailable, current, classifiers] = await Promise.all([
+      deniedModels(candidateModelIdsFromTable(table)),
+      getConfiguredUnavailableModelIdSet(),
+      resolvePreviewCurrentModel(currentModel, policy),
+      autoRoutingPolicyForCaller({
+        userId: principalKiloUserId,
+        organizationId: organizationId ?? null,
+        organizationBot,
+        apiKind: 'chat_completions',
+        modelIds: [],
+      }).then(callerPolicy =>
+        evaluateClassifiers({
+          policy: callerPolicy,
+          privacy: classifierProvider,
+          ...gatewaySettings,
+        })
+      ),
+    ]);
+    const deniedModelIds = new Set([...tableDenied, ...configuredUnavailable]);
+
+    const settledVerdict = await verdict;
+    if (!settledVerdict.ok) throw settledVerdict.error;
+    const appliedVerdict = settledVerdict.value;
     const usage = await bouncer.usage(
       {
         occurredAt: new Date(),
@@ -309,7 +342,7 @@ export async function prepareAutoRoutingPreview(request: Request) {
       },
       account.payer
     );
-    const bouncerRefusal = bouncer.apply(verdict, usage);
+    const bouncerRefusal = bouncer.apply(appliedVerdict, usage);
     if (bouncerRefusal) {
       bouncerRefusal.headers.set('cache-control', 'no-store');
       return { kind: 'error', response: bouncerRefusal } as const;
@@ -333,13 +366,14 @@ export async function prepareAutoRoutingPreview(request: Request) {
             })
           )
         : undefined;
-    const dataCollection = account.settings?.data_collection;
     const result = await fetchAutoRoutingPreview({
       input,
       router: profile,
       userId: principalKiloUserId,
       organizationId: organizationId ?? null,
-      ...(dataCollection && { classifierProvider: { data_collection: dataCollection } }),
+      ...(classifierProvider && { classifierProvider }),
+      ...(classifiers.allowed && { allowedClassifiers: classifiers.allowed }),
+      ...(classifiers.regional && { regionalClassifiers: classifiers.regional }),
       ...(bouncerSpendWatch && { bouncerSpendWatch }),
       ...(deniedModelIds.size && { routingPolicy: { deniedModelIds: [...deniedModelIds] } }),
       ...(promptTokensEstimate > 0 && { constraints: { promptTokensEstimate } }),
@@ -347,6 +381,14 @@ export async function prepareAutoRoutingPreview(request: Request) {
     });
     if (!result)
       return { kind: 'error', response: previewError(503, 'preview_unavailable') } as const;
+    if (result === CLASSIFIER_NOT_ALLOWED_ERROR) {
+      if (!classifiers.conclusive) {
+        return { kind: 'error', response: previewError(503, 'preview_unavailable') } as const;
+      }
+      const response = classifierNotAllowedResponse(gatewaySettings.dataRegion);
+      response.headers.set('cache-control', 'no-store');
+      return { kind: 'error', response } as const;
+    }
 
     const {
       model,
@@ -358,15 +400,16 @@ export async function prepareAutoRoutingPreview(request: Request) {
     } = result;
     const allowedModel = model && !(await deniedModels([model])).has(model) ? model : null;
     const predictedModel = allowedModel ? { model: allowedModel, variant: predictedVariant } : null;
+    const preview: Omit<AutoRoutingPreviewPublicResponse, 'comparisons'> = {
+      model: allowedModel,
+      predictedVariant: predictedModel?.variant ?? null,
+      taskType,
+      subtaskType,
+      classifierAttributes,
+    };
     return {
       kind: 'ok',
-      preview: {
-        model: allowedModel,
-        predictedVariant: predictedModel?.variant ?? null,
-        taskType,
-        subtaskType,
-        classifierAttributes,
-      },
+      preview,
       comparisons: await getPreviewCandidateComparisons({
         comparisonContext: comparisonContext ?? null,
         predictedModel,
@@ -386,8 +429,9 @@ export async function prepareAutoRoutingPreview(request: Request) {
 export async function handleAutoRoutingPreview(request: Request): Promise<Response> {
   const result = await prepareAutoRoutingPreview(request);
   if (result.kind === 'error') return result.response;
-  return NextResponse.json(
-    { ...result.preview, comparisons: result.comparisons },
-    { headers: { 'cache-control': 'no-store' } }
-  );
+  const body: AutoRoutingPreviewPublicResponse = {
+    ...result.preview,
+    comparisons: result.comparisons,
+  };
+  return NextResponse.json(body, { headers: { 'cache-control': 'no-store' } });
 }

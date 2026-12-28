@@ -1,4 +1,5 @@
 import { getOutputHeaders } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
+import { isJsonResponseBody } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/provider-id';
 import {
   ChatGptSharingLimitCodeSchema,
@@ -55,7 +56,7 @@ export async function rewriteModelResponse_Responses(
     if (code.success) onUpstreamErrorCode?.(code.data);
   }
 
-  if (headers.get('content-type')?.includes('application/json')) {
+  if (isJsonResponseBody(headers.get('content-type'), usageContext.isStreaming)) {
     return rewriteJsonResponse<
       OpenAI.Responses.Response & ResponseMetadata & { usage?: OpenRouterUsage | null }
     >({
@@ -86,8 +87,8 @@ export async function rewriteModelResponse_Responses(
     headers,
     kind: 'responses',
     acceptsDone: true,
-    onEvent({ data, event }, { send, captureGenerationId }) {
-      const json = JSON.parse(data) as ResponsesApiEvent;
+    onEvent({ event }, { send, captureGenerationId }, parsed) {
+      const json = parsed as ResponsesApiEvent;
       // The rewrite stops at the first terminal event, which can precede response.failed.
       if (json.type === 'error') {
         if (json.error != null || json.code != null || json.message != null) {

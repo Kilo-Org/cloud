@@ -1,4 +1,15 @@
-import { Ed25519PublicJwkSchema, JWKS_PATH } from '@kilocode/sts-contracts';
+import {
+  Ed25519PublicJwkSchema,
+  JWKS_PATH,
+  MlDsa87PublicJwkSchema,
+  parseIncompleteSignersHeader,
+  signerOfTokenKid,
+  UTS_FEED_KID_PREFIX,
+  UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
+  UTS_JWKS_OLDEST_AGE_HEADER,
+  UTS_JWKS_OLDEST_READ_AT_HEADER,
+  UTS_TOKEN_KID_PREFIX,
+} from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import {
   WaiterGate,
@@ -12,6 +23,22 @@ import {
   type Liveness,
 } from './flight';
 import { withTimeoutSignal } from './timeout';
+import {
+  KeySetAgesSchema,
+  type JwksSource,
+  type KeySetAges,
+} from '@kilocode/sts-contracts/service-names';
+
+export { KeySetAgesSchema, type JwksSource, type KeySetAges };
+
+export {
+  UTS_FEED_KID_PREFIX,
+  UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
+  UTS_JWKS_OLDEST_AGE_HEADER,
+  UTS_JWKS_OLDEST_READ_AT_HEADER,
+  UTS_SIGNER_COUNT,
+  UTS_TOKEN_KID_PREFIX,
+} from '@kilocode/sts-contracts';
 
 /**
  * A key set lives 5 minutes (design 7): the UTS key set's `max-age=300`. STS answers its key set
@@ -51,18 +78,24 @@ export const JWKS_MAX_RETRY_MS = 60_000;
  */
 export const JWKS_JITTER = 0.2;
 /** The UTS response header with the age of the set's oldest keys; `Age` carries the newest. */
-export const KEY_SET_OLDEST_AGE_HEADER = 'kilo-key-set-oldest-age';
+export const KEY_SET_OLDEST_AGE_HEADER = UTS_JWKS_OLDEST_AGE_HEADER.toLowerCase() as Lowercase<
+  typeof UTS_JWKS_OLDEST_AGE_HEADER
+>;
 /**
  * The UTS response header with when the set's oldest keys were read, in epoch seconds. Absolute,
  * so HTTP cache residence cannot make the oldest keys younger; optional while older feed
  * responses without it are still in flight.
  */
-export const KEY_SET_OLDEST_READ_AT_HEADER = 'kilo-key-set-oldest-read-at';
+export const KEY_SET_OLDEST_READ_AT_HEADER =
+  UTS_JWKS_OLDEST_READ_AT_HEADER.toLowerCase() as Lowercase<typeof UTS_JWKS_OLDEST_READ_AT_HEADER>;
 /**
  * The UTS response header naming the signers whose keys the set does not carry from its read,
  * comma separated. A `kid` of one is unavailable (503), never unknown (401).
  */
-export const KEY_SET_INCOMPLETE_SIGNERS_HEADER = 'kilo-key-set-incomplete-signers';
+export const KEY_SET_INCOMPLETE_SIGNERS_HEADER =
+  UTS_JWKS_INCOMPLETE_SIGNERS_HEADER.toLowerCase() as Lowercase<
+    typeof UTS_JWKS_INCOMPLETE_SIGNERS_HEADER
+  >;
 
 /**
  * An HTTP key-set body past this many decoded bytes is refused before JSON parsing, and a key
@@ -71,73 +104,11 @@ export const KEY_SET_INCOMPLETE_SIGNERS_HEADER = 'kilo-key-set-incomplete-signer
 export const JWKS_MAX_BODY_BYTES = 1024 * 1024;
 export const JWKS_MAX_KEYS = 1024;
 
-/** The `kid` prefix of every UTS token-signing key. UTS must publish its token keys under it; a
- * UTS token under any other `kid` is refused before any key-set fetch.
- */
-export const UTS_TOKEN_KID_PREFIX = 'uts-token-';
-/**
- * The `kid` prefix of every revocation-feed key in the UTS key set. UTS must publish its feed keys
- * under it. A key under this prefix never verifies a token, from any issuer, and the feed accepts
- * a head signed only under it.
- */
-export const UTS_FEED_KID_PREFIX = 'uts-feed-';
-
-/** Design 5.7: UTS signs tokens in 16 signer objects, each with its own keys. */
-const UTS_SIGNER_COUNT = 16;
-
-/**
- * The signer a token `kid` names (`uts-token-<signer, two digits>-<thumbprint>`), or null when the
- * value is not a UTS token `kid`. Only the index is read, so a verifier names an incomplete
- * signer without importing the contract package.
- */
-function signerOfTokenKid(kid: string): number | null {
-  const match = /^uts-token-(\d{2})-[A-Za-z0-9_-]{43}$/.exec(kid);
-  if (match === null) return null;
-  const signer = Number(match[1]);
-  return signer < UTS_SIGNER_COUNT ? signer : null;
-}
-
-/**
- * The ages of a UTS key set when the feed Worker answered, in whole seconds (design 5.7, Q55):
- * `newest` since its newest signer keys were read (the `Age` header), `oldest` since its oldest
- * ones were (`Kilo-Key-Set-Oldest-Age`), `0 <= newest <= oldest`.
- */
-export type KeySetAges = { newest: number; oldest: number };
-
-const KeySetAgesSchema = z
-  .object({ newest: z.int().min(0), oldest: z.int().min(0) })
-  .refine(ages => ages.oldest >= ages.newest);
-
 /** `value` as valid key-set ages, or null. */
 export function parseKeySetAges(value: unknown): KeySetAges | null {
   const parsed = KeySetAgesSchema.safeParse(value);
   return parsed.success ? parsed.data : null;
 }
-
-/**
- * Fetches an issuer's key set: the parsed JSON body and the response's ages in whole seconds,
- * null when absent: `age` (the `Age` header) and `oldestAge` (`Kilo-Key-Set-Oldest-Age`). Any
- * rejection is a fetch failure. The cache validates all three, so a source never needs to. A UTS
- * set needs both ages, `age <= oldestAge`; an STS set counts a missing `age` as 0 (STS sends
- * none, but a proxy may add one) and ignores `oldestAge`. Invalid ages are a failed refresh.
- */
-export type JwksSource = (signal: AbortSignal) => Promise<{
-  body: unknown;
-  age: number | null;
-  oldestAge: number | null;
-  /**
-   * When the set's oldest keys were read, in epoch seconds (`Kilo-Key-Set-Oldest-Read-At`).
-   * Absent or null from a source that cannot name it; the 24-hour limit then counts from
-   * `oldestAge` alone.
-   */
-  oldestReadAtSeconds?: number | null;
-  /**
-   * The signers whose keys this set carries no fresh answer for, from the UTS response header.
-   * Absent or null from a source that cannot name them. A `kid` of one is unavailable, not
-   * unknown.
-   */
-  incompleteSigners?: readonly number[] | null;
-}>;
 
 /**
  * The subset of `fetch` a key-set source uses; a Worker service binding's `fetch` fits it. It must
@@ -290,7 +261,13 @@ async function readBoundedJwksJson(response: Response): Promise<unknown> {
     bytes.set(slab.bytes.subarray(0, slab.used), offset);
     offset += slab.used;
   }
-  return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes);
+  } catch {
+    throw new KeySetMalformedError('key set body is not valid UTF-8');
+  }
+  return JSON.parse(text) as unknown;
 }
 
 /** An HTTP delta-seconds header (RFC 9111): null when absent; any other form fails the fetch. */
@@ -305,15 +282,13 @@ function headerSeconds(headers: Headers, name: string): number | null {
 
 /** The signer indices a UTS response header names: sorted, unique, null when absent. */
 function headerSigners(headers: Headers): number[] | null {
-  const value = headers.get(KEY_SET_INCOMPLETE_SIGNERS_HEADER);
-  if (value === null) return null;
-  const parts = value.split(',').map(part => part.trim());
-  if (parts.some(part => !/^[0-9]{1,2}$/.test(part) || Number(part) >= UTS_SIGNER_COUNT)) {
+  try {
+    return parseIncompleteSignersHeader(headers);
+  } catch {
     throw new KeySetMalformedError(
       `key set answered a malformed ${KEY_SET_INCOMPLETE_SIGNERS_HEADER} header`
     );
   }
-  return [...new Set(parts.map(Number))].sort((a, b) => a - b);
 }
 
 const JwksDocumentSchema = z.object({ keys: z.array(z.unknown()) });
@@ -321,38 +296,48 @@ const JwksDocumentSchema = z.object({ keys: z.array(z.unknown()) });
 /** Whose key set: STS publishes token keys only; UTS publishes token keys and feed keys. */
 export type KeySetKind = 'sts' | 'uts';
 
-/** A key this isolate already imported, with the JWK `x` it was imported from. */
-export type ImportedKey = { x: string; key: CryptoKey };
+/** Exact public material (`x` for OKP, `pub` for AKP) is required for reuse even when a kid is unchanged. */
+export type ImportedKey = { material: string; key: CryptoKey };
 
 /**
  * The keys of a held set, one entry per `<namespace>:<kid>`: a refresh of the same key under the
- * same `x` reuses its `CryptoKey` instead of importing it again.
+ * same public material reuses its `CryptoKey` instead of importing it again.
  */
 export type KeyReuse = ReadonlyMap<string, ImportedKey>;
 
 /** The keys of one key-set body, by `kid`. */
 export type ImportedKeys = {
   tokenKeys: ReadonlyMap<string, CryptoKey>;
+  /** Published keys this runtime cannot import are unavailable, not unknown. */
+  unsupportedKids: ReadonlySet<string>;
   /** UTS revocation-feed keys; always empty for STS. */
   feedKeys: ReadonlyMap<string, CryptoKey>;
-  /** The same keys with their source `x`, which a later refresh can reuse. */
+  /** The same keys with their source material, which a later refresh can reuse. */
   reuse: KeyReuse;
 };
+
+const VerificationKeySchema = z.discriminatedUnion('kty', [
+  Ed25519PublicJwkSchema,
+  MlDsa87PublicJwkSchema.loose().extend({
+    use: z.literal('sig').optional(),
+    priv: z.never().optional(),
+  }),
+]);
 
 /** The two `kid` namespaces of a key set: their keys never stand in for one another. */
 const TOKEN_NAMESPACE = 'token';
 const FEED_NAMESPACE = 'feed';
 
 /**
- * The Ed25519 keys of a key-set body, split by `kid` prefix: a `UTS_FEED_KID_PREFIX` key is a feed
+ * The verification keys of a key-set body, split by `kid` prefix: a `UTS_FEED_KID_PREFIX` key is a feed
  * key in a UTS set and skipped in an STS set; a UTS token key must carry `UTS_TOKEN_KID_PREFIX`.
  * Entries of another type and UTS entries under neither prefix are skipped; a duplicate `kid`
  * refuses the set.
  *
  * `reuse` holds the keys of the set this fetch replaces, keyed as `ImportedKeys.reuse` is: a key
- * whose `(namespace, kid, x)` matches verbatim keeps its `CryptoKey`, so a refresh that changes a
+ * whose `(namespace, kid, public material)` matches verbatim keeps its `CryptoKey`, so a refresh that changes a
  * few keys imports only those. Every entry is validated and classified before any import, and the
- * new maps are installed only once every import succeeded.
+ * new maps are installed only once every supported key was imported.
  */
 export async function importKeySet(
   body: unknown,
@@ -363,12 +348,12 @@ export async function importKeySet(
   if (document.keys.length > JWKS_MAX_KEYS) {
     throw new Error(`key set lists ${document.keys.length} keys, over the ${JWKS_MAX_KEYS} bound`);
   }
-  const classified: { namespace: string; kid: string; x: string }[] = [];
+  const classified: { namespace: string; jwk: z.infer<typeof VerificationKeySchema> }[] = [];
   const seen = new Set<string>();
   for (const entry of document.keys) {
-    const parsed = Ed25519PublicJwkSchema.safeParse(entry);
+    const parsed = VerificationKeySchema.safeParse(entry);
     if (!parsed.success) continue;
-    const { kid, x } = parsed.data;
+    const { kid } = parsed.data;
     if (seen.has(kid)) throw new Error(`key set lists kid ${kid} twice`);
     seen.add(kid);
     const isFeedKey = kid.startsWith(UTS_FEED_KID_PREFIX);
@@ -380,30 +365,45 @@ export async function importKeySet(
         ? TOKEN_NAMESPACE
         : null;
     if (namespace === null) continue;
-    classified.push({ namespace, kid, x });
+    classified.push({ namespace, jwk: parsed.data });
   }
+  const unsupportedKids = new Set<string>();
   const imported = await Promise.all(
-    classified.map(async ({ namespace, kid, x }) => {
+    classified.map(async ({ namespace, jwk }) => {
+      const { kid } = jwk;
+      const material = jwk.kty === 'OKP' ? jwk.x : jwk.pub;
       const held = reuse?.get(`${namespace}:${kid}`);
-      const key =
-        held !== undefined && held.x === x
-          ? held.key
-          : await crypto.subtle.importKey(
-              'jwk',
-              { kty: 'OKP', crv: 'Ed25519', x },
-              { name: 'Ed25519' },
-              false,
-              ['verify']
-            );
-      return { namespace, kid, x, key };
+      if (held?.material === material) return { namespace, kid, material, key: held.key };
+      const publicKey =
+        jwk.kty === 'OKP'
+          ? { kty: jwk.kty, crv: jwk.crv, x: jwk.x }
+          : { kty: jwk.kty, alg: jwk.alg, pub: jwk.pub };
+      const algorithm = jwk.kty === 'OKP' ? jwk.crv : jwk.alg;
+      try {
+        const key = await crypto.subtle.importKey('jwk', publicKey, algorithm, false, ['verify']);
+        return { namespace, kid, material, key };
+      } catch (error) {
+        // Older runtimes must still verify EdDSA during a mixed-key rollout.
+        if (
+          jwk.kty === 'AKP' &&
+          error instanceof DOMException &&
+          error.name === 'NotSupportedError'
+        ) {
+          unsupportedKids.add(kid);
+          return null;
+        }
+        throw error;
+      }
     })
   );
   const tokenKeys = new Map<string, CryptoKey>();
   const feedKeys = new Map<string, CryptoKey>();
   const keys = new Map<string, ImportedKey>();
-  for (const { namespace, kid, x, key } of imported) {
+  for (const entry of imported) {
+    if (entry === null) continue;
+    const { namespace, kid, material, key } = entry;
     (namespace === FEED_NAMESPACE ? feedKeys : tokenKeys).set(kid, key);
-    keys.set(`${namespace}:${kid}`, { x, key });
+    keys.set(`${namespace}:${kid}`, { material, key });
   }
   // A UTS set with no token key or no feed key is a degraded answer: taking it would overwrite a
   // working cached set with one that verifies no token or no feed head, so the fetch fails and the
@@ -411,7 +411,10 @@ export async function importKeySet(
   if (kind === 'uts' && (tokenKeys.size === 0 || feedKeys.size === 0)) {
     throw new Error('UTS key set is incomplete');
   }
-  return { tokenKeys, feedKeys, reuse: keys };
+  if (kind === 'sts' && tokenKeys.size === 0 && unsupportedKids.size > 0) {
+    throw new Error('STS key set has no supported token key');
+  }
+  return { tokenKeys, feedKeys, unsupportedKids, reuse: keys };
 }
 
 export type KeyLookup =
@@ -754,6 +757,7 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
       // of starting a second fetch or answering before it lands.
       if (now >= set.refreshAt && attempt === null && !waiting) attempt = start(scope, now);
       if (held !== undefined) return held;
+      if (kid !== null && set.unsupportedKids.has(kid)) return unavailable(now);
 
       // Unknown kid on a fresh set: one refresh, at most once per interval. The key is absent
       // (401) only after a successful key-set read since the unknown kid; a failed refresh

@@ -1,4 +1,12 @@
 import { z } from 'zod';
+import type {
+  HostedGitHubRepositoryIdentity,
+  HostedGitHubRepositoryScope,
+  ListHostedWorkspaceGitHubRepositoriesParams,
+  ListHostedWorkspaceGitHubRepositoriesResult,
+  ResolveHostedWorkspaceGitHubRepositoriesParams,
+  ResolveHostedWorkspaceGitHubRepositoriesResult,
+} from '@kilocode/worker-utils/github-authorization';
 import { GitHubTokenGenerationError, type GitHubTokenService } from './github-token-service.js';
 import type { GitHubEgressRoutes } from './github-egress.js';
 import type {
@@ -15,7 +23,7 @@ const fullNameSchema = z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{
 const repositoryIdSchema = z.int().positive();
 const pageSchema = z.int().min(1).max(MAX_PAGE);
 const additionalIdsSchema = z.array(repositoryIdSchema).max(5);
-const scopeSchema = z.object({
+const scopeSchema: z.ZodType<HostedGitHubRepositoryScope> = z.object({
   userId: z.string().min(1),
   organizationId: z.uuid(),
   integrationId: z.uuid(),
@@ -34,27 +42,14 @@ const inventorySchema = z.object({
 });
 
 type Repository = z.infer<typeof repositorySchema>;
-type Scope = z.infer<typeof scopeSchema>;
-type RepositoryIdentity = { id: number; fullName: string };
-type Failure = {
-  success: false;
-  reason: 'access_denied' | 'repository_unavailable' | 'temporarily_unavailable';
-};
+type Failure = Extract<ListHostedWorkspaceGitHubRepositoriesResult, { success: false }>;
 
-export type ListHostedWorkspaceGitHubRepositoriesParams = Scope & { page: number };
-export type ResolveHostedWorkspaceGitHubRepositoriesParams = Scope & {
-  additionalRepositoryIds: number[];
-};
-export type ListHostedWorkspaceGitHubRepositoriesResult =
-  | {
-      success: true;
-      repositories: (RepositoryIdentity & { private: boolean })[];
-      nextPage?: number;
-    }
-  | Failure;
-export type ResolveHostedWorkspaceGitHubRepositoriesResult =
-  | { success: true; primary: RepositoryIdentity; additional: RepositoryIdentity[] }
-  | Failure;
+export type {
+  ListHostedWorkspaceGitHubRepositoriesParams,
+  ListHostedWorkspaceGitHubRepositoriesResult,
+  ResolveHostedWorkspaceGitHubRepositoriesParams,
+  ResolveHostedWorkspaceGitHubRepositoriesResult,
+} from '@kilocode/worker-utils/github-authorization';
 
 function unavailable(reason: Failure['reason']): Failure {
   return { success: false, reason };
@@ -70,7 +65,7 @@ function isEligible(repository: Repository, installation: HostedWorkspaceInstall
   );
 }
 
-function identity(repository: Repository): RepositoryIdentity {
+function identity(repository: Repository): HostedGitHubRepositoryIdentity {
   return { id: repository.id, fullName: repository.full_name };
 }
 
@@ -97,19 +92,35 @@ export class HostedWorkspaceGitHubRepositories {
     if (!page.success) return unavailable('repository_unavailable');
 
     return this.withInstallation(scope.data, async installation => {
-      const token = await this.tokens.getToken(
-        installation.installationId,
-        installation.githubAppType,
-        AbortSignal.timeout(HOSTED_GITHUB_REQUEST_TIMEOUT_MS)
-      );
-      const { repositories, hasNextPage } = await this.readPage(
-        token,
-        page.data,
-        installation.installationId
-      );
-      const primary =
-        findPrimary(repositories, scope.data.primaryRepo) ??
-        (await this.readPrimary(installation, scope.data.primaryRepo));
+      const pagePromise = (async () => {
+        const token = await this.tokens.getToken(
+          installation.installationId,
+          installation.githubAppType,
+          AbortSignal.timeout(HOSTED_GITHUB_REQUEST_TIMEOUT_MS)
+        );
+        return this.readPage(token, page.data, installation.installationId);
+      })();
+      let primary: Repository | undefined;
+      let repositories: Repository[];
+      let hasNextPage: boolean;
+      if (page.data === 1) {
+        const result = await pagePromise;
+        repositories = result.repositories;
+        hasNextPage = result.hasNextPage;
+        primary =
+          findPrimary(repositories, scope.data.primaryRepo) ??
+          (await this.readPrimary(installation, scope.data.primaryRepo));
+      } else {
+        const primaryPromise = this.readPrimary(installation, scope.data.primaryRepo);
+        // The page alone may prove the primary or decide the failure. Keep the
+        // speculative read from surfacing as unhandled when it is not awaited.
+        void primaryPromise.catch(() => undefined);
+        const pageResult = await pagePromise;
+        repositories = pageResult.repositories;
+        hasNextPage = pageResult.hasNextPage;
+        primary = findPrimary(repositories, scope.data.primaryRepo);
+        if (!primary) primary = await primaryPromise;
+      }
       if (!primary || !isEligible(primary, installation))
         return unavailable('repository_unavailable');
       if (hasNextPage && page.data === MAX_PAGE) return unavailable('temporarily_unavailable');
@@ -140,7 +151,28 @@ export class HostedWorkspaceGitHubRepositories {
     }
 
     return this.withInstallation(scope.data, async installation => {
-      const primary = await this.readPrimary(installation, scope.data.primaryRepo);
+      const primaryPromise = this.readPrimary(installation, scope.data.primaryRepo);
+      if (ids.data.length === 0) {
+        const primary = await primaryPromise;
+        if (!primary || !isEligible(primary, installation)) {
+          return unavailable('repository_unavailable');
+        }
+        return { success: true, primary: identity(primary), additional: [] };
+      }
+
+      const additionalPromise = (async () => {
+        const token = await this.tokens.getFreshTokenForRepositorySelection(
+          installation.installationId,
+          installation.githubAppType,
+          { repositoryIds: ids.data },
+          AbortSignal.timeout(HOSTED_GITHUB_REQUEST_TIMEOUT_MS)
+        );
+        return this.readPage(token, 1, installation.installationId);
+      })();
+      // The primary result can decide the response on its own; do not wait for
+      // the speculative additional lookup or let its rejection go unhandled.
+      void additionalPromise.catch(() => undefined);
+      const primary = await primaryPromise;
       if (!primary || !isEligible(primary, installation)) {
         return unavailable('repository_unavailable');
       }
@@ -150,22 +182,11 @@ export class HostedWorkspaceGitHubRepositories {
         return {
           success: true,
           primary: identity(primary),
-          additional: ids.data.length === 0 ? [] : [identity(primary)],
+          additional: [identity(primary)],
         };
       }
-
-      const token = await this.tokens.getFreshTokenForRepositorySelection(
-        installation.installationId,
-        installation.githubAppType,
-        { repositoryIds: otherIds },
-        AbortSignal.timeout(HOSTED_GITHUB_REQUEST_TIMEOUT_MS)
-      );
-      const { repositories, hasNextPage } = await this.readPage(
-        token,
-        1,
-        installation.installationId
-      );
-      const additional: RepositoryIdentity[] = [];
+      const { repositories, hasNextPage } = await additionalPromise;
+      const additional: HostedGitHubRepositoryIdentity[] = [];
       for (const id of ids.data) {
         const repo =
           id === primary.id ? primary : repositories.find(repository => repository.id === id);
@@ -186,7 +207,7 @@ export class HostedWorkspaceGitHubRepositories {
   }
 
   private async withInstallation<T>(
-    scope: Scope,
+    scope: HostedGitHubRepositoryScope,
     action: (installation: HostedWorkspaceInstallation) => Promise<T | Failure>
   ): Promise<T | Failure> {
     try {

@@ -1,5 +1,9 @@
-import { and, eq, ne, or, sql } from 'drizzle-orm';
-import { writeAuditEvent } from '../audit/write';
+import {
+  UTS_AUTHORITY_KIND_EMAIL,
+  UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED,
+} from '@kilocode/uts-contracts';
+import { and, eq, ne, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { writeAuditEvent, writeAuditEvents } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import {
   accounts,
@@ -15,17 +19,19 @@ import {
   signInMethods,
   subjectOperations,
   subjectTombstones,
+  thirdPartyConsents,
   thirdPartyGrantFamilies,
   unconfirmedMailboxReceipts,
   workflowGrants,
 } from '../db/schema';
-import { type FeedMode, endGrant } from '../grants/end';
+import { type FeedMode, revokeFirstPartyGrants, revokeThirdPartyFamilies } from '../grants/end';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { grantFeedExpiry, type FeedEntry } from '../revocation/entries';
 import { lockSsoDomain, lockSubject } from './authority-locks';
 import {
   containCredentialRecovery,
   lockMailboxes,
+  mailboxConflicts,
   mailboxDomain,
   remainingMethods,
   type SsoRequirement,
@@ -38,17 +44,23 @@ import {
   restoreHeldAccount,
   settleAuthorityEffect,
 } from './held-effects';
-import { recordOperation, repeatedOperation } from './operation-receipts';
+import { emailAmr, hasEmailAmr } from './email-amr';
+import { recordOperation, repeatedOperation, replayFeedEntries } from './operation-receipts';
 import {
   consumeSignInEmailCodesForAddresses,
+  emailProvenPass,
+  endRuntimeLeases,
+  flagBotKeys,
+  revokeCiTrustPolicies,
   revokeEmailCredentials,
   revokePats,
+  revokeThirdPartyConsents,
 } from './revoke-store';
 import type { EmailSyncInput, SyncRow } from './store';
 
 const operation = 'email_sync';
 const emailTaken = { outcome: 'retry_later', error: 'email_taken' } as const;
-const recoveryError = 'credential_recovery_required';
+const recoveryError = UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED;
 const a = accounts;
 const m = signInMethods;
 const p = pendingMailboxMoves;
@@ -56,85 +68,119 @@ const t = subjectTombstones;
 const ops = subjectOperations;
 const receipts = unconfirmedMailboxReceipts;
 const now = sql`now()`;
-const emailAmr = sql`ARRAY['email_link', 'email_code']::uts.auth_method[]`;
 const revoked = { status: sql`'revoked'`, revokedAt: now, revokeReason: sql`'scim_mailbox_move'` };
 
 type Settled = Exclude<SyncRow, { outcome: 'retry_later' }>;
 
-async function revokeMailboxAccess(
+export async function revokeMailboxAccess(
   tx: UtsDb,
   subject: string,
   environment: string,
   feedMode: FeedMode,
-  includeServerMigrated = false
+  workosOrganizationId: string | null = null,
+  includesNonSso = false
 ) {
+  const ssoAmr = sql`ARRAY['sso']::uts.auth_method[]`;
+  // Only an SSO proof of the requiring WorkOS organization survives: a foreign employer's SSO
+  // session is not this domain's SSO. With no requiring organization known (a misconfigured
+  // required policy) no proof can match, so every session ends.
+  const notRequiredSso = (amr: SQLWrapper, ssoOrganizationId: SQLWrapper): SQL =>
+    or(
+      sql`not (${amr} @> ${ssoAmr})`,
+      workosOrganizationId === null
+        ? sql`true`
+        : sql`${ssoOrganizationId} IS DISTINCT FROM ${workosOrganizationId}`
+    ) as SQL;
+  const match = (amr: SQLWrapper, ssoOrganizationId: SQLWrapper): SQL => {
+    const email = sql`${amr} && ${emailAmr}`;
+    return includesNonSso ? (or(email, notRequiredSso(amr, ssoOrganizationId)) as SQL) : email;
+  };
+
+  // Non-feed writes run before the first uts.revocations write so the feed-metadata row lock is
+  // held across fewer statements.
+  const { rows: deviceCodeRows } = await tx.execute<{ email_match: boolean }>(sql`
+    WITH matched AS (
+      SELECT code.id, (code.amr && ${emailAmr}) AS email_match
+      FROM ${deviceCodes} AS code
+      WHERE code.account_id = ${subject}
+        AND code.status = 'approved'
+        AND (${match(sql.raw('code.amr'), sql.raw('code.selected_sso_organization'))})
+      FOR UPDATE
+    )
+    UPDATE ${deviceCodes} AS code
+    SET status = 'denied', denied_at = now(), approved_at = NULL, gate_pass_id = NULL,
+        auth_time = NULL, amr = NULL, selected_sso_connection = NULL,
+        selected_sso_organization = NULL, selected_sso_activation = NULL
+    FROM matched
+    WHERE code.id = matched.id
+    RETURNING matched.email_match
+  `);
+  const { rows: authorizationCodeRows } = await tx.execute<{ email_match: boolean }>(sql`
+    DELETE FROM ${authorizationCodes} AS code
+    WHERE code.account_id = ${subject}
+      AND code.status = 'issued'
+      AND (${match(sql.raw('code.amr'), sql.raw('code.selected_sso_organization'))})
+    RETURNING (code.amr && ${emailAmr}) AS email_match
+  `);
+  // Lock runtime lease rows before the first revocation write: a concurrent lease revocation
+  // locks its lease row and then writes its `runtime_lease` feed entry, so acquiring the
+  // feed-metadata lock first would invert the lock order. Defer that feed entry to the insert
+  // before the sandbox update below.
+  const runtimeLeaseIds: string[] = [];
+  const endedRuntimeLeases = await endRuntimeLeases(tx, subject, runtimeLeaseIds);
   const b = browserSessions;
   const browser = await tx
     .update(b)
     .set(revoked)
-    .where(and(eq(b.accountId, subject), eq(b.status, 'active'), sql`${b.amr} && ${emailAmr}`));
+    .where(and(eq(b.accountId, subject), eq(b.status, 'active'), match(b.amr, b.ssoOrganizationId)))
+    .returning({ email: sql<boolean>`${b.amr} && ${emailAmr}` });
+
   const g = refreshGrants;
+  const grantMatches = and(
+    eq(g.accountId, subject),
+    sql`EXISTS (
+      SELECT 1 FROM ${deviceSessions} AS session
+      WHERE session.id = ${g.deviceSessionId}
+        AND (${match(sql.raw('session.amr'), sql.raw('session.sso_organization_id'))})
+    )`
+  ) as SQL;
+  const grants = await revokeFirstPartyGrants(tx, grantMatches, 'scim_mailbox_move', feedMode);
+  const rootGrants = grants.filter(grant => grant.root);
+
   const d = deviceSessions;
-  const grants = await tx
-    .select({ id: g.id })
-    .from(g)
-    .innerJoin(d, eq(d.id, g.deviceSessionId))
-    .where(and(eq(g.accountId, subject), eq(g.status, 'active'), sql`${d.amr} && ${emailAmr}`))
-    .orderBy(sql`${g.parentGrantId} NULLS FIRST`, g.id);
-  let endedEmailDeviceGrants = 0;
-  for (const { id } of grants)
-    if ((await endGrant(tx, 'first_party', id, 'scim_mailbox_move', feedMode)) !== null)
-      endedEmailDeviceGrants++;
   await tx
     .update(d)
     .set(revoked)
-    .where(and(eq(d.accountId, subject), eq(d.status, 'active'), sql`${d.amr} && ${emailAmr}`));
-  const f = thirdPartyGrantFamilies;
-  const families = await tx
-    .select({ id: f.id })
-    .from(f)
-    .where(and(eq(f.accountId, subject), eq(f.status, 'active'), sql`${f.amr} && ${emailAmr}`));
-  let endedEmailThirdPartyFamilies = 0;
-  for (const { id } of families)
-    if ((await endGrant(tx, 'third_party', id, 'scim_mailbox_move', feedMode)) !== null)
-      endedEmailThirdPartyFamilies++;
-  const dc = deviceCodes;
-  const codes = await tx
-    .update(dc)
-    .set({
-      status: 'denied',
-      deniedAt: now,
-      approvedAt: null,
-      gatePassId: null,
-      authTime: null,
-      amr: null,
-      selectedSsoConnection: null,
-      selectedSsoOrganization: null,
-      selectedSsoActivation: null,
-    })
     .where(
-      and(eq(dc.accountId, subject), eq(dc.status, 'approved'), sql`${dc.amr} && ${emailAmr}`)
+      and(eq(d.accountId, subject), eq(d.status, 'active'), match(d.amr, d.ssoOrganizationId))
     );
-  const ac = authorizationCodes;
-  const auth = await tx
-    .delete(ac)
-    .where(and(eq(ac.accountId, subject), eq(ac.status, 'issued'), sql`${ac.amr} && ${emailAmr}`));
-  return {
-    endedEmailSessions: browser.rowCount,
-    endedEmailDeviceGrants,
-    endedEmailThirdPartyFamilies,
-    deniedEmailDeviceCodes: codes.rowCount,
-    removedEmailAuthorizationCodes: auth.rowCount,
-    ...(await revokeDerivedEmailAccess(tx, subject, environment, includeServerMigrated)),
-  };
-}
 
-async function revokeDerivedEmailAccess(
-  tx: UtsDb,
-  subject: string,
-  environment: string,
-  includeServerMigrated = false
-) {
+  const f = thirdPartyGrantFamilies;
+  // Families tied to an active email-proven consent are revoked by revokeEmailCredentials below
+  // with the default credential feed mode, as before the union sweep; keep them out of the
+  // non-SSO branch so the count and feed publication stay unchanged.
+  const familyMatch = includesNonSso
+    ? or(
+        sql`${f.amr} && ${emailAmr}`,
+        and(
+          notRequiredSso(f.amr, f.ssoOrganizationId),
+          sql`NOT EXISTS (
+            SELECT 1 FROM ${thirdPartyConsents} AS consent
+            WHERE consent.id = ${f.consentId}
+              AND consent.account_id = ${subject}
+              AND consent.status = 'active'
+              AND (${emailProvenPass(sql.raw('consent.gate_pass_id'))})
+          )`
+        )
+      )
+    : sql`${f.amr} && ${emailAmr}`;
+  const families = await revokeThirdPartyFamilies(
+    tx,
+    and(eq(f.accountId, subject), familyMatch) as SQL,
+    'scim_mailbox_move',
+    feedMode
+  );
+
   const credentials = await revokeEmailCredentials(tx, subject, environment);
   // Browser-created workflow grants have no durable session binding. End all of them, but
   // keep server-migrated grants, which never derive from a mailbox session — except on a move
@@ -146,172 +192,92 @@ async function revokeDerivedEmailAccess(
       and(
         eq(workflowGrants.accountId, subject),
         eq(workflowGrants.status, 'active'),
-        includeServerMigrated ? undefined : eq(workflowGrants.serverMigration, false)
+        includesNonSso ? undefined : eq(workflowGrants.serverMigration, false)
       )
     )
     .returning({ id: workflowGrants.id });
-  if (workflows.length !== 0)
+  if (workflows.length !== 0) {
     await tx.execute(sql`
       INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
       SELECT 'workflow_grant', id, ${grantFeedExpiry}
       FROM unnest(${sql.param(workflows.map(row => row.id))}::text[]) AS ids(id)
       ON CONFLICT (kind, subject_id) DO NOTHING
     `);
-  for (const { id } of workflows) {
-    await writeAuditEvent(tx, {
-      environment,
-      accountId: subject,
-      type: 'ai.kilo.uts.workflow_grant.revoked',
-      classUid: 3002,
-      activityId: 2,
-      outcome: 'success',
-      actor: { kind: 'system', id: 'uts' },
-      attributes: { grantId: id, reason: 'scim_mailbox_move' },
-    });
+    await writeAuditEvents(
+      tx,
+      workflows.map(({ id }) => ({
+        environment,
+        accountId: subject,
+        type: 'ai.kilo.uts.workflow_grant.revoked',
+        classUid: 3002,
+        activityId: 2,
+        outcome: 'success',
+        actor: { kind: 'system' as const, id: 'uts' },
+        attributes: { grantId: id, reason: 'scim_mailbox_move' },
+      }))
+    );
   }
-  // A sandbox grant has no session binding either: end every active one, as a revocation does.
+  const revokedNonSsoPats = includesNonSso
+    ? await revokePats(tx, subject, 'scim_mailbox_move', environment)
+    : 0;
+  // Pre-SSO non-email credentials and consents would otherwise survive the move into an
+  // SSO-required domain, so sweep everything revokeEmailCredentials' proof filter skipped,
+  // except consents approved through the requiring organization's SSO session.
+  const flaggedNonSsoBotKeys = includesNonSso
+    ? await flagBotKeys(tx, subject, environment, 'scim_mailbox_move')
+    : 0;
+  const revokedNonSsoCiTrustPolicies = includesNonSso
+    ? await revokeCiTrustPolicies(tx, subject)
+    : 0;
+  const revokedNonSsoConsents = includesNonSso
+    ? await revokeThirdPartyConsents(tx, subject, undefined, feedMode, workosOrganizationId)
+    : 0;
+  if (runtimeLeaseIds.length !== 0) {
+    await tx.execute(sql`
+      INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
+      SELECT 'runtime_lease'::uts.revocation_kind, id, ${grantFeedExpiry}
+      FROM unnest(${sql.param(runtimeLeaseIds)}::text[]) AS ids(id)
+      ON CONFLICT (kind, subject_id) DO NOTHING
+    `);
+  }
+  // The sandbox trigger writes a revocation row, taking the feed-metadata lock. Keep it after the
+  // browser-session rows and every other revocation write so the lock cannot invert with a
+  // concurrent sign-out that holds a row and waits on the same feed lock.
   const sandboxes = await tx
     .update(sandboxGrants)
     .set({ status: 'ended', endedAt: now })
     .where(and(eq(sandboxGrants.accountId, subject), eq(sandboxGrants.status, 'active')));
+
+  const endedEmailDeviceGrants = rootGrants.filter(grant => hasEmailAmr(grant.sessionAmr)).length;
+  const endedEmailThirdPartyFamilies = families.filter(row => hasEmailAmr(row.amr)).length;
+  const deniedEmailDeviceCodes = deviceCodeRows.filter(row => row.email_match).length;
+  const removedEmailAuthorizationCodes = authorizationCodeRows.filter(
+    row => row.email_match
+  ).length;
   return {
+    endedEmailSessions: browser.filter(row => row.email).length,
+    endedEmailDeviceGrants,
+    endedEmailThirdPartyFamilies,
+    deniedEmailDeviceCodes,
+    removedEmailAuthorizationCodes,
     ...credentials,
     endedWorkflowGrants: workflows.length,
     endedSandboxGrants: sandboxes.rowCount ?? 0,
-  };
-}
-
-async function revokeNonSsoMailboxAccess(
-  tx: UtsDb,
-  subject: string,
-  environment: string,
-  feedMode: FeedMode,
-  workosOrganizationId: string | null
-) {
-  const ssoAmr = sql`ARRAY['sso']::uts.auth_method[]`;
-  // Only an SSO proof of the requiring WorkOS organization survives: a foreign employer's SSO
-  // session is not this domain's SSO. With no requiring organization known (a misconfigured
-  // required policy) no proof can match, so every session ends.
-  const notRequiredSso = (
-    amr:
-      | typeof browserSessions.amr
-      | typeof deviceSessions.amr
-      | typeof thirdPartyGrantFamilies.amr,
-    ssoOrganizationId:
-      | typeof browserSessions.ssoOrganizationId
-      | typeof deviceSessions.ssoOrganizationId
-      | typeof thirdPartyGrantFamilies.ssoOrganizationId
-  ) =>
-    or(
-      sql`not (${amr} @> ${ssoAmr})`,
-      workosOrganizationId === null
-        ? sql`true`
-        : sql`${ssoOrganizationId} IS DISTINCT FROM ${workosOrganizationId}`
-    );
-  const b = browserSessions;
-  const sessions = await tx
-    .update(b)
-    .set(revoked)
-    .where(
-      and(
-        eq(b.accountId, subject),
-        eq(b.status, 'active'),
-        notRequiredSso(b.amr, b.ssoOrganizationId)
-      )
-    );
-  const g = refreshGrants;
-  const d = deviceSessions;
-  const grants = await tx
-    .select({ id: g.id })
-    .from(g)
-    .innerJoin(d, eq(d.id, g.deviceSessionId))
-    .where(
-      and(
-        eq(g.accountId, subject),
-        eq(g.status, 'active'),
-        notRequiredSso(d.amr, d.ssoOrganizationId)
-      )
-    )
-    .orderBy(sql`${g.parentGrantId} NULLS FIRST`, g.id);
-  let endedGrants = 0;
-  for (const { id } of grants)
-    if ((await endGrant(tx, 'first_party', id, 'scim_mailbox_move', feedMode)) !== null)
-      endedGrants++;
-  await tx
-    .update(d)
-    .set(revoked)
-    .where(
-      and(
-        eq(d.accountId, subject),
-        eq(d.status, 'active'),
-        notRequiredSso(d.amr, d.ssoOrganizationId)
-      )
-    );
-  const f = thirdPartyGrantFamilies;
-  const families = await tx
-    .select({ id: f.id })
-    .from(f)
-    .where(
-      and(
-        eq(f.accountId, subject),
-        eq(f.status, 'active'),
-        notRequiredSso(f.amr, f.ssoOrganizationId)
-      )
-    );
-  let endedFamilies = 0;
-  for (const { id } of families)
-    if ((await endGrant(tx, 'third_party', id, 'scim_mailbox_move', feedMode)) !== null)
-      endedFamilies++;
-  // Pending non-SSO authorization and device codes carry no requiring-org proof either: the
-  // email-amr sweep above only reaches codes the old mailbox itself proved.
-  const dc = deviceCodes;
-  const codes = await tx
-    .update(dc)
-    .set({
-      status: 'denied',
-      deniedAt: now,
-      approvedAt: null,
-      gatePassId: null,
-      authTime: null,
-      amr: null,
-      selectedSsoConnection: null,
-      selectedSsoOrganization: null,
-      selectedSsoActivation: null,
-    })
-    .where(
-      and(
-        eq(dc.accountId, subject),
-        eq(dc.status, 'approved'),
-        or(
-          sql`not (${dc.amr} @> ${ssoAmr})`,
-          workosOrganizationId === null
-            ? sql`true`
-            : sql`${dc.selectedSsoOrganization} IS DISTINCT FROM ${workosOrganizationId}`
-        )
-      )
-    );
-  const ac = authorizationCodes;
-  const auth = await tx
-    .delete(ac)
-    .where(
-      and(
-        eq(ac.accountId, subject),
-        eq(ac.status, 'issued'),
-        or(
-          sql`not (${ac.amr} @> ${ssoAmr})`,
-          workosOrganizationId === null
-            ? sql`true`
-            : sql`${ac.selectedSsoOrganization} IS DISTINCT FROM ${workosOrganizationId}`
-        )
-      )
-    );
-  return {
-    endedNonSsoSessions: sessions.rowCount ?? 0,
-    endedNonSsoGrants: endedGrants,
-    endedNonSsoFamilies: endedFamilies,
-    deniedNonSsoDeviceCodes: codes.rowCount ?? 0,
-    removedNonSsoAuthorizationCodes: auth.rowCount ?? 0,
-    revokedNonSsoPats: await revokePats(tx, subject, 'scim_mailbox_move', environment),
+    endedRuntimeLeases,
+    ...(includesNonSso
+      ? {
+          endedNonSsoSessions: browser.filter(row => !row.email).length,
+          endedNonSsoGrants: rootGrants.filter(grant => !hasEmailAmr(grant.sessionAmr)).length,
+          endedNonSsoFamilies: families.filter(row => !hasEmailAmr(row.amr)).length,
+          deniedNonSsoDeviceCodes: deviceCodeRows.filter(row => !row.email_match).length,
+          removedNonSsoAuthorizationCodes: authorizationCodeRows.filter(row => !row.email_match)
+            .length,
+          revokedNonSsoPats,
+          flaggedNonSsoBotKeys,
+          revokedNonSsoCiTrustPolicies,
+          revokedNonSsoConsents,
+        }
+      : {}),
   };
 }
 
@@ -342,6 +308,7 @@ async function settleEmailRemoval(
   feedMode: FeedMode
 ) {
   const { subject, primaryEmail } = input;
+  const scimMove = input.actor === 'system:scim-mailbox-move';
   const recoveryRequired = !(
     await remainingMethods(tx, subject, primaryEmail, required, unmirrored)
   ).usable;
@@ -354,23 +321,9 @@ async function settleEmailRemoval(
       subject,
       input.environment,
       feedMode,
-      required.kind === 'required'
+      scimMove ? null : required.kind === 'required' ? required.workosOrganizationId : null,
+      scimMove ? true : required.kind === 'required'
     );
-    if (required.kind === 'required') {
-      // The mailbox moved into an SSO-required domain: pre-existing non-SSO sessions,
-      // grants and PATs do not carry over, even where a WorkOS method keeps the account
-      // usable. Only sessions that proved the requiring organization's SSO stay.
-      counts = {
-        ...counts,
-        ...(await revokeNonSsoMailboxAccess(
-          tx,
-          subject,
-          input.environment,
-          feedMode,
-          required.workosOrganizationId
-        )),
-      };
-    }
   }
   const feedEntries = await feedEntriesOfTransaction(tx);
   await auditEmail(
@@ -415,7 +368,6 @@ export async function syncPrimaryEmail(
 ): Promise<SyncRow> {
   const { subject, primaryEmail: email, actor, sourceVersion: version, workload } = request;
   const operationId = request.operationId.toLowerCase();
-  const input = { ...request, operationId };
   const unconfirmed = request.move === 'unconfirmed';
   // Web sync never rewrites a UTS-native account's mailbox, confirmed or unconfirmed.
   if (workload === 'web' && subject.startsWith('uts_')) rejectAuthorityEffect('22023');
@@ -430,6 +382,7 @@ export async function syncPrimaryEmail(
   };
   await lockSubject(tx, subject);
   const digest = authorityEffectDigest('email', body);
+  const input = { ...request, operationId, digest };
   if (unconfirmed) {
     const [receipt] = await tx
       .select({
@@ -442,13 +395,11 @@ export async function syncPrimaryEmail(
       .where(eq(receipts.operationId, operationId));
     if (receipt) {
       if (receipt.subject !== subject || !receipt.exact) rejectAuthorityEffect('22023');
-      let entries = (await repeatedOperation(tx, operationId, operation, subject, version)) ?? [];
-      if (entries.some(entry => entry.kind === 'blocked_account')) {
-        const [current] = await tx.select({ status: a.status }).from(a).where(eq(a.id, subject));
-        if (current?.status === 'active') {
-          entries = entries.filter(entry => entry.kind !== 'blocked_account');
-        }
-      }
+      const entries = await replayFeedEntries(
+        tx,
+        subject,
+        (await repeatedOperation(tx, operationId, operation, subject, version)) ?? []
+      );
       switch (receipt.outcome) {
         case 'applied':
         case 'already_applied':
@@ -465,11 +416,16 @@ export async function syncPrimaryEmail(
     operationId,
     subject,
     workload,
-    kind: 'email',
+    kind: UTS_AUTHORITY_KIND_EMAIL,
     body,
   });
   if (effect.kind === 'replay')
-    return settledMailbox(effect.outcome, effect.feedEntries, unconfirmed, effect.mailboxAction);
+    return settledMailbox(
+      effect.outcome,
+      await replayFeedEntries(tx, subject, effect.feedEntries),
+      unconfirmed,
+      effect.mailboxAction
+    );
   const repeated = await repeatedOperation(tx, operationId, operation, subject, version);
   if (repeated !== null && unconfirmed) rejectAuthorityEffect('22023');
   let result: Settled;
@@ -478,16 +434,9 @@ export async function syncPrimaryEmail(
       .select({ recovery: ops.credentialRecoveryRequired })
       .from(ops)
       .where(eq(ops.operationId, operationId));
-    let feedEntries = repeated;
-    if (repeated.some(entry => entry.kind === 'blocked_account')) {
-      const [current] = await tx.select({ status: a.status }).from(a).where(eq(a.id, subject));
-      if (current?.status === 'active') {
-        feedEntries = repeated.filter(entry => entry.kind !== 'blocked_account');
-      }
-    }
     result = settledMailbox(
       receipt.recovery ? 'refused' : 'already_applied',
-      feedEntries,
+      await replayFeedEntries(tx, subject, repeated),
       false,
       null
     );
@@ -512,7 +461,7 @@ export async function syncPrimaryEmail(
         await settleAuthorityEffect(tx, {
           subject,
           operationId,
-          effectKind: 'email',
+          effectKind: UTS_AUTHORITY_KIND_EMAIL,
           hold: effect,
           result: { outcome: applied.outcome, feedEntries: [] },
         });
@@ -524,7 +473,7 @@ export async function syncPrimaryEmail(
     await settleAuthorityEffect(tx, {
       subject,
       operationId,
-      effectKind: 'email',
+      effectKind: UTS_AUTHORITY_KIND_EMAIL,
       hold: effect,
       result,
     });
@@ -533,7 +482,7 @@ export async function syncPrimaryEmail(
 
 async function syncMailboxRows(
   tx: UtsDb,
-  input: EmailSyncInput,
+  input: EmailSyncInput & { digest: ReturnType<typeof authorityEffectDigest> },
   unconfirmed: boolean,
   required: SsoRequirement,
   unmirrored: UnmirroredWorkos,
@@ -578,15 +527,8 @@ async function syncMailboxRows(
   const changed =
     account !== undefined && account.email !== email && BigInt(account.version) <= before;
   if (changed || unconfirmed) {
-    const [held] = await tx
-      .select({ subject: a.id })
-      .from(a)
-      .where(and(eq(a.primaryEmail, email), ne(a.id, subject)));
-    const [method] = await tx
-      .select({ subject: m.accountId })
-      .from(m)
-      .where(and(eq(m.provider, 'email'), eq(m.providerSubject, email), ne(m.accountId, subject)));
-    if (held || method) return emailTaken;
+    const conflicts = await mailboxConflicts(tx, subject, email);
+    if (conflicts.holder || conflicts.otherMethod) return emailTaken;
   }
   let feedEntries: FeedEntry[] = [];
   let settled = false;
@@ -606,17 +548,23 @@ async function syncMailboxRows(
       sourceVersion: version,
     });
   } else if (changed) {
-    // Consume the old address's pending sign-in codes/links before releasing it, on every
-    // settlement path (including recovery, which otherwise skips code consumption): a code
-    // minted for the old address must not redeem into whoever holds it next.
-    await consumeSignInEmailCodesForAddresses(tx, [account.email]);
+    // Consume pending sign-in codes/links for both the old address (before releasing it, on every
+    // settlement path) and the destination address: a code minted for either must not redeem
+    // across the move.
+    await consumeSignInEmailCodesForAddresses(tx, [account.email, email]);
     await tx
       .update(a)
       .set({ primaryEmail: email, emailVersion: versionString, updatedAt: now })
       .where(target);
     const removed = await tx
       .delete(m)
-      .where(and(eq(m.accountId, subject), eq(m.provider, 'email'), ne(m.providerSubject, email)));
+      .where(
+        and(
+          eq(m.accountId, subject),
+          eq(m.provider, 'email'),
+          unconfirmed ? undefined : ne(m.providerSubject, email)
+        )
+      );
     await auditEmail(tx, input, 'primary_email.synced', {
       requestedBy: actor,
       sourceVersion: version,
@@ -625,7 +573,11 @@ async function syncMailboxRows(
     // A move into an SSO-required domain settles even when no email method row was deleted
     // (a Google/passkey/WorkOS-only account): its non-SSO access still must not carry over,
     // and the remaining-methods quarantine check still must run.
-    if (removed.rowCount !== 0 || required.kind === 'required') {
+    if (
+      removed.rowCount !== 0 ||
+      required.kind === 'required' ||
+      actor === 'system:scim-mailbox-move'
+    ) {
       const settlement = await settleEmailRemoval(tx, input, required, unmirrored, feedMode);
       settled = true;
       feedEntries = settlement.feedEntries;
@@ -636,20 +588,29 @@ async function syncMailboxRows(
   }
   let mailboxAction: 'assisted_recovery' | 'confirm_with_existing_method' | null = null;
   if (unconfirmed) {
+    if (!changed && !deleted) await consumeSignInEmailCodesForAddresses(tx, [email]);
     if (account) {
-      const removed = await tx
-        .delete(m)
-        .where(
-          and(eq(m.accountId, subject), eq(m.provider, 'email'), eq(m.providerSubject, email))
-        );
+      const removed = changed
+        ? 0
+        : (
+            await tx
+              .delete(m)
+              .where(
+                and(eq(m.accountId, subject), eq(m.provider, 'email'), eq(m.providerSubject, email))
+              )
+          ).rowCount;
       if (outcome !== 'refused' && !settled) {
         // If neither an old nor destination email method was removed, still verify a usable
-        // method. A required-domain move settles here too when the changed branch did not.
+        // method. A required-domain move settles here too when the changed branch did not,
+        // and a directory move always sweeps its prior access even when the address already
+        // matches the account.
+        const scimMove = actor === 'system:scim-mailbox-move';
         const unusable =
-          removed.rowCount === 0 &&
+          removed === 0 &&
           required.kind !== 'required' &&
+          !scimMove &&
           !(await remainingMethods(tx, subject, email, required, unmirrored)).usable;
-        if (unusable || removed.rowCount !== 0 || required.kind === 'required') {
+        if (unusable || removed !== 0 || required.kind === 'required' || scimMove) {
           const settlement = await settleEmailRemoval(tx, input, required, unmirrored, feedMode);
           feedEntries = settlement.feedEntries;
           if (settlement.recoveryRequired) outcome = 'refused';
@@ -694,19 +655,11 @@ async function syncMailboxRows(
 
 async function recordMailboxReceipt(
   tx: UtsDb,
-  input: EmailSyncInput,
+  input: EmailSyncInput & { digest: ReturnType<typeof authorityEffectDigest> },
   outcome: Settled['outcome'],
   action: string | null
 ) {
-  const { subject, primaryEmail, actor, operationId, sourceVersion } = input;
-  const digest = authorityEffectDigest('email', {
-    operation_id: operationId,
-    subject,
-    primary_email: primaryEmail,
-    actor,
-    source_version: sourceVersion,
-    move: { kind: 'unconfirmed' },
-  });
+  const { subject, operationId, digest } = input;
   await tx.execute(sql`
     INSERT INTO ${receipts} (operation_id, subject, effect_digest, outcome, mailbox_action, expires_at)
     SELECT ${operationId}::uuid, ${subject}::text, ${digest}, ${outcome}::text, ${action}::text, ${ops.expiresAt}

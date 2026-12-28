@@ -22,8 +22,13 @@ import {
 import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import { PROVIDER_DESCRIPTORS } from './shared/sandbox-provider.js';
 import { getDefaultSandboxDestination, isOrgInList } from './sandbox-id.js';
-import { containersBillingIdentity } from './container-usage-context.js';
+import {
+  CODE_REVIEW_CONTAINERS_BILLING_SERVICE,
+  containersBillingIdentity,
+} from './container-usage-context.js';
 import type { Env } from './types.js';
+
+export { CODE_REVIEW_CONTAINERS_BILLING_SERVICE };
 
 export { isSandboxAllocationAvailable } from '@kilocode/worker-utils/sandbox-allocation';
 
@@ -44,8 +49,6 @@ function eligibilityOwnerFor(
   if (capability !== 'review') return owner;
   return owner.orgId === undefined ? {} : { orgId: owner.orgId };
 }
-
-export type SessionRepositoryType = 'github' | 'gitlab' | 'bitbucket' | 'git';
 
 export const RETIRED_SANDBOX_ALLOCATION_MESSAGE =
   'This sandbox allocation has been retired. Choose one of the available allocations.';
@@ -76,10 +79,6 @@ export type SandboxAllocationCapability = 'review' | 'remediation';
 
 export const KILO_HOSTED_REVIEW_ALLOCATION_MESSAGE =
   'Kilo-hosted container sizes are not available for code reviews. Choose Kilo default or a BYOC allocation.';
-
-/** The dedicated review container service whose policy decides its Kilo compute charge. */
-export const CODE_REVIEW_CONTAINERS_BILLING_SERVICE =
-  'cloud-agent-next-sandbox-containers-code-review';
 
 /** Uncharged default runs do not grant access to selectable sizes or the managed API. */
 export function billingAllowsManagedSelection(admission: BillingPolicyAdmission): boolean {
@@ -135,7 +134,6 @@ export async function getSandboxSelectionCapabilities(
   env: Env,
   owner: SelectionOwner,
   options?: {
-    repositoryType?: SessionRepositoryType;
     capability?: SandboxAllocationCapability;
     /** The invocation's context, for a secret read's bundle revalidation. */
     ctx?: SecretsExecutionContext;
@@ -351,7 +349,6 @@ export async function assertSandboxAllocationAvailable(
   env: Env,
   owner: SelectionOwner,
   allocation: SandboxAllocation,
-  repositoryType?: SessionRepositoryType,
   capability?: SandboxAllocationCapability,
   ctx?: SecretsExecutionContext
 ): Promise<void> {
@@ -361,7 +358,6 @@ export async function assertSandboxAllocationAvailable(
     throw new TRPCError({ code: 'BAD_REQUEST', message: RETIRED_SANDBOX_ALLOCATION_MESSAGE });
   }
   const capabilities = await getSandboxSelectionCapabilities(env, owner, {
-    ...(repositoryType ? { repositoryType } : {}),
     ...(capability ? { capability } : {}),
     ...(ctx === undefined ? {} : { ctx }),
   });
@@ -381,7 +377,6 @@ export async function assertSandboxAllocationAvailable(
     code: 'BAD_REQUEST',
     message:
       option?.unavailableReason ??
-      option?.repositoryUnavailableReason ??
       sandboxAllocationUnavailableReason(env, owner, effectiveAllocation, capability) ??
       'Sandbox allocation is unavailable',
   });

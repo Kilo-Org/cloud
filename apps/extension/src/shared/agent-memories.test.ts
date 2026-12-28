@@ -1,10 +1,17 @@
-import { describe, expect, it } from 'vitest';
+/* eslint-disable max-lines, vitest/max-expects -- page title and search contract coverage share the memory fixtures, and the token cache test asserts cache hits and invalidations in sequence. */
+import { describe, expect, it, vi } from 'vitest';
 import {
   MEMORY_INDEX_ENTRY_COUNT,
   MEMORY_SEARCH_RESULT_COUNT,
+  MEMORY_SEARCH_TOKENS_CACHE_MAX_SIZE,
+  MEMORY_SEARCH_TOKENS_CACHE_TTL_MS,
+  MAX_MEMORY_PAGE_TITLE_LENGTH,
   MAX_MEMORY_TEXT_LENGTH,
   buildPendingMemoryDraft,
+  extractMemorySearchTokens,
   formatAgentMemoryIndex,
+  invalidateMemorySearchTokenCache,
+  sanitizeMemoryPageTitle,
   searchAgentMemories,
   toAgentMemorySnippet,
 } from './agent-memories';
@@ -99,6 +106,67 @@ describe('pending memory draft builder', () => {
       text: 'short',
     });
   });
+
+  it('sanitizes and bounds untrusted page titles', () => {
+    const rawTitle = `  Evil\u202E\u0007\nTitle  ${'z'.repeat(300)}  `;
+    const draft = buildPendingMemoryDraft({
+      now: 10,
+      pageTitle: rawTitle,
+      pageUrl: 'https://example.com',
+      selectionText: 'selection',
+    });
+
+    expect(draft?.pageTitle).toBe(sanitizeMemoryPageTitle(rawTitle));
+    expect(draft?.pageTitle).toHaveLength(MAX_MEMORY_PAGE_TITLE_LENGTH);
+    expect(draft?.pageTitle).not.toMatch(/[\p{Cc}\p{Cf}]/u);
+    expect(draft?.pageTitle.startsWith('Evil Title z')).toBe(true);
+  });
+
+  it('strips URL details when an untitled tab falls back to its URL as the title', () => {
+    const draft = buildPendingMemoryDraft({
+      now: 11,
+      pageTitle: 'https://example.com/article?token=secret#section',
+      pageUrl: 'https://example.com/article?token=secret#section',
+      selectionText: 'selection',
+    });
+
+    expect(draft?.pageTitle).toBe('https://example.com/article');
+    expect(draft?.pageUrl).toBe('https://example.com/article');
+  });
+});
+
+describe('memory page title sanitization', () => {
+  it('strips control and invisible format characters and collapses whitespace', () => {
+    expect(sanitizeMemoryPageTitle('\u0000  Hello\u200B\u202E\n\tWorld  ')).toBe('Hello World');
+  });
+
+  it('caps length and is idempotent', () => {
+    const capped = sanitizeMemoryPageTitle(`  ${'a'.repeat(250)}  `);
+    expect(capped).toBe('a'.repeat(MAX_MEMORY_PAGE_TITLE_LENGTH));
+    expect(sanitizeMemoryPageTitle(capped)).toBe(capped);
+
+    const trailingSpaceAtCap = sanitizeMemoryPageTitle(`${'a'.repeat(199)} b`);
+    expect(trailingSpaceAtCap).toHaveLength(199);
+    expect(sanitizeMemoryPageTitle(trailingSpaceAtCap)).toBe(trailingSpaceAtCap);
+  });
+
+  it('keeps ordinary punctuation and markup characters intact', () => {
+    expect(sanitizeMemoryPageTitle('  AT&T <Title> &amp; "quoted"  ')).toBe(
+      'AT&T <Title> &amp; "quoted"'
+    );
+  });
+
+  it('strips URL query, hash, and credential details from URL-valued titles', () => {
+    expect(sanitizeMemoryPageTitle('https://example.com/path?token=secret#fragment')).toBe(
+      'https://example.com/path'
+    );
+    expect(sanitizeMemoryPageTitle('https://user:pass@example.com/?token=secret#fragment')).toBe(
+      'https://example.com/'
+    );
+    expect(sanitizeMemoryPageTitle('file:///tmp/report.html?token=secret#fragment')).toBe(
+      'file:///tmp/report.html'
+    );
+  });
 });
 
 describe('agent memory search', () => {
@@ -150,6 +218,101 @@ describe('agent memory search', () => {
   it('returns no matches for empty or whitespace queries (no tokens)', () => {
     expect(searchAgentMemories(memories, '')).toStrictEqual([]);
     expect(searchAgentMemories(memories, '   ')).toStrictEqual([]);
+  });
+
+  it('does not index untrusted pageTitle tokens for search', () => {
+    const stuffed = memory({
+      id: 'stuffed',
+      pageTitle: 'poisonkeyword hidden instruction',
+      pageUrl: 'https://example.com/path',
+      text: 'ordinary body text',
+    });
+
+    expect(searchAgentMemories([stuffed], 'poisonkeyword')).toStrictEqual([]);
+  });
+
+  it('caches search tokens per memory revision until invalidation or TTL expiry', () => {
+    invalidateMemorySearchTokenCache();
+    const toLowerCase = vi.spyOn(String.prototype, 'toLowerCase');
+    const now = vi.spyOn(Date, 'now');
+    try {
+      now.mockReturnValue(1_000_000);
+      const entry = memory({ id: 'cache-revision', pageUrl: '', text: 'Alpha Beta' });
+
+      expect(extractMemorySearchTokens(entry)).toStrictEqual(['alpha', 'beta']);
+      extractMemorySearchTokens(entry);
+      // eslint-disable-next-line vitest/prefer-called-once -- One tokenization for two calls proves the cache hit.
+      expect(toLowerCase).toHaveBeenCalledTimes(1);
+
+      const textVariant = { ...entry, text: 'Alpha Gamma' };
+      extractMemorySearchTokens(textVariant);
+      expect(toLowerCase).toHaveBeenCalledTimes(2);
+      extractMemorySearchTokens(textVariant);
+      // eslint-disable-next-line vitest/prefer-called-times -- Revision change re-tokenizes once, then hits again.
+      expect(toLowerCase).toHaveBeenCalledTimes(2);
+
+      const noteVariant = { ...textVariant, note: 'Adds note' };
+      extractMemorySearchTokens(noteVariant);
+      expect(toLowerCase).toHaveBeenCalledTimes(3);
+
+      const urlVariant = { ...noteVariant, pageUrl: 'https://example.com' };
+      extractMemorySearchTokens(urlVariant);
+      expect(toLowerCase).toHaveBeenCalledTimes(4);
+
+      extractMemorySearchTokens({ ...urlVariant, createdAt: entry.createdAt + 1 });
+      expect(toLowerCase).toHaveBeenCalledTimes(5);
+
+      // Re-cache the exact original revision so invalidation, not a revision mismatch, causes the miss below.
+      extractMemorySearchTokens(entry);
+      expect(toLowerCase).toHaveBeenCalledTimes(6);
+      extractMemorySearchTokens(entry);
+      // eslint-disable-next-line vitest/prefer-called-times -- Exact original revision is cached before invalidation.
+      expect(toLowerCase).toHaveBeenCalledTimes(6);
+
+      invalidateMemorySearchTokenCache(entry.id);
+      extractMemorySearchTokens(entry);
+      expect(toLowerCase).toHaveBeenCalledTimes(7);
+
+      now.mockReturnValue(1_000_000 + MEMORY_SEARCH_TOKENS_CACHE_TTL_MS + 1);
+      extractMemorySearchTokens(entry);
+      expect(toLowerCase).toHaveBeenCalledTimes(8);
+    } finally {
+      toLowerCase.mockRestore();
+      now.mockRestore();
+      invalidateMemorySearchTokenCache();
+    }
+  });
+
+  it('evicts the least recently used search token entry at the size cap', () => {
+    invalidateMemorySearchTokenCache();
+    const toLowerCase = vi.spyOn(String.prototype, 'toLowerCase');
+    try {
+      const entries = Array.from(
+        { length: MEMORY_SEARCH_TOKENS_CACHE_MAX_SIZE + 1 },
+        (_unused, index) => memory({ id: `lru-${index}`, text: `token ${index}` })
+      );
+      for (const entry of entries.slice(0, MEMORY_SEARCH_TOKENS_CACHE_MAX_SIZE)) {
+        extractMemorySearchTokens(entry);
+      }
+      expect(toLowerCase).toHaveBeenCalledTimes(MEMORY_SEARCH_TOKENS_CACHE_MAX_SIZE);
+
+      // Touch the oldest entry so a recency-aware cache refreshes it to the most recent position.
+      extractMemorySearchTokens(entries[0]!);
+      expect(toLowerCase).toHaveBeenCalledTimes(MEMORY_SEARCH_TOKENS_CACHE_MAX_SIZE);
+
+      // Inserting past the cap evicts the oldest untouched entry (index 1), not the touched one.
+      extractMemorySearchTokens(entries[MEMORY_SEARCH_TOKENS_CACHE_MAX_SIZE]!);
+      expect(toLowerCase).toHaveBeenCalledTimes(MEMORY_SEARCH_TOKENS_CACHE_MAX_SIZE + 1);
+
+      extractMemorySearchTokens(entries[0]!);
+      expect(toLowerCase).toHaveBeenCalledTimes(MEMORY_SEARCH_TOKENS_CACHE_MAX_SIZE + 1);
+
+      extractMemorySearchTokens(entries[1]!);
+      expect(toLowerCase).toHaveBeenCalledTimes(MEMORY_SEARCH_TOKENS_CACHE_MAX_SIZE + 2);
+    } finally {
+      toLowerCase.mockRestore();
+      invalidateMemorySearchTokenCache();
+    }
   });
 
   it('matches tokens case-insensitively and by shared prefix', () => {

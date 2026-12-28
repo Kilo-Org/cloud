@@ -199,6 +199,8 @@ const active = {
   issues: 0,
   failFirstIssue: false,
   revokes: 0,
+  revokeDelegationIds: [] as string[],
+  acceptAnyRevokeDelegation: false,
   revokeStatus: 204,
 };
 const streamReference = '53814ec0-4315-4b05-ad4c-0478f0b2c422';
@@ -252,6 +254,8 @@ function resetRuntime() {
   active.issues = 0;
   active.failFirstIssue = false;
   active.revokes = 0;
+  active.revokeDelegationIds = [];
+  active.acceptAnyRevokeDelegation = false;
   active.revokeStatus = 204;
   const runtime = createBotSessionRuntime(doCtx, env, sessionId);
   session.reserve.mockImplementation((reservation, token: string) =>
@@ -325,7 +329,10 @@ beforeAll(() => {
     if (url.pathname === '/internal/delegations/revoke') {
       expect(init.method).toBe('POST');
       expect(authorization).toBe('Bearer fixture-uts:delegation-renew');
-      expect(body).toEqual({ delegation_id: delegationId });
+      active.revokeDelegationIds.push(String((body as { delegation_id?: unknown }).delegation_id));
+      if (!active.acceptAnyRevokeDelegation) {
+        expect(body).toEqual({ delegation_id: delegationId });
+      }
       active.revokes++;
       return new Response(null, { status: active.revokeStatus });
     }
@@ -670,6 +677,8 @@ describe('bot session runtime cache', () => {
     active.issues = 0;
     active.failFirstIssue = false;
     active.revokes = 0;
+    active.revokeDelegationIds = [];
+    active.acceptAnyRevokeDelegation = false;
     active.revokeStatus = 204;
     runtimeIssueStarted = undefined;
     runtimeIssueGate = undefined;
@@ -950,4 +959,33 @@ describe('bot session runtime cache', () => {
     await expect(mismatched.runtime.reservation()).resolves.toBeNull();
     await expect(mismatched.runtime.read()).resolves.toBeNull();
   });
+
+  it.each([
+    ['malformed', { malformed: true }, false],
+    [
+      'mismatched',
+      { ...botReservation(Math.floor(Date.now() / 1000)), sessionId: otherSessionId },
+      true,
+    ],
+  ])(
+    'stops a runtime with a %s stored reservation using the authoritative session',
+    async (_, stored, acceptAnyRevokeDelegation) => {
+      const now = Math.floor(Date.now() / 1000);
+      const { runtime, data } = createCacheRuntime();
+      active.acceptAnyRevokeDelegation = acceptAnyRevokeDelegation;
+      data.set('bot_runtime_reservation', stored);
+      data.set('bot_runtime_lease', botLease(now));
+      const cancelLocalWork = vi.fn(async () => true);
+
+      await expect(runtime.stop(cancelLocalWork)).resolves.toBe('confirmed');
+      expect(cancelLocalWork).toHaveBeenCalledWith(false);
+      expect(active.revokes).toBe(1);
+      expect(active.revokeDelegationIds).toEqual([delegationId]);
+      expect(data.has('bot_runtime_lease')).toBe(false);
+      expect(data.get('bot_runtime_stop')).toBe('revoked');
+      await expect(runtime.isStopped()).resolves.toBe(true);
+      await expect(runtime.hasReservation()).resolves.toBe(true);
+      await expect(runtime.read()).resolves.toBeNull();
+    }
+  );
 });

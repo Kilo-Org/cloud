@@ -256,8 +256,8 @@ export function parseGitHubCapabilityRequest(
   if (url.protocol !== 'https:') return { failure: 'invalid_upstream_url' };
   if (url.username || url.password || url.hash) return { failure: 'invalid_upstream_url' };
   if (url.port !== '') return { failure: 'upstream_host_not_allowed' };
-  const path = decodePathnameIteratively(url.pathname);
-  if (path === null || path.includes('\\') || /(?:^|\/)\.{1,2}(?:\/|$)/.test(path)) {
+  const path = normalizeSafePathname(url.pathname);
+  if (path === null) {
     return { failure: 'invalid_upstream_url' };
   }
   return {
@@ -279,11 +279,14 @@ export function validateLegacyGitHubRequest(
     repo: string;
     permissionScope?: 'repository';
     source?: 'user' | 'installation';
+    repositoryId?: number;
   }
 ): GitHubCapabilityUpstream {
   const parsed = parseGitHubCapabilityRequest(requestMethod, requestUrl);
   if (parsed.failure) return { failure: parsed.failure };
-  const { url, method, path, encodedPath } = parsed.request;
+  const { url, method } = parsed.request;
+  let { path, encodedPath } = parsed.request;
+  let repositoryId: number | undefined;
 
   if (url.hostname === 'api.github.com') {
     if (path === '/user') {
@@ -298,11 +301,35 @@ export function validateLegacyGitHubRequest(
         ? { failure: null, credential: 'pinned', isGraphql: true, requiresScopedExchange: true }
         : { failure: 'invalid_upstream_request' };
     }
+    const numeric = /^\/repositories\/([^/]*)(\/.*)?$/.exec(path);
+    if (numeric) {
+      // `/repositories/<id>` is the session repository only when `<id>` is its numeric
+      // GitHub ID; redemption verifies the returned repositoryId against GitHub.
+      const [, rawId, rest = ''] = numeric;
+      const id = /^[1-9][0-9]*$/.test(rawId) ? Number(rawId) : NaN;
+      const encodedPrefix = `/repositories/${rawId}`;
+      if (
+        !Number.isSafeInteger(id) ||
+        (encodedPath !== encodedPrefix && !encodedPath.startsWith(`${encodedPrefix}/`)) ||
+        (repository.repositoryId !== undefined && id !== repository.repositoryId)
+      ) {
+        return { failure: 'repository_mismatch' };
+      }
+      const canonical = repositoryApiPath(repository);
+      path = `${canonical}${rest}`;
+      encodedPath = `${canonical}${encodedPath.slice(encodedPrefix.length)}`;
+      repositoryId = id;
+    }
     if (!isRepositoryApiPath(path, repository)) return { failure: 'repository_mismatch' };
-    return isAllowedRepositoryApiRead(method, path, repository) ||
-      isAllowedRepositoryApiWrite(method, path, encodedPath, repository)
+    if (
+      !isAllowedRepositoryApiRead(method, path, repository) &&
+      !isAllowedRepositoryApiWrite(method, path, encodedPath, repository)
+    ) {
+      return { failure: 'invalid_upstream_request' };
+    }
+    return repositoryId === undefined
       ? { failure: null, credential: 'pinned' }
-      : { failure: 'invalid_upstream_request' };
+      : { failure: null, credential: 'pinned', repositoryId };
   }
   if (url.hostname === 'uploads.github.com') {
     if (path === GITHUB_USER_ATTACHMENT_PATH) {
@@ -349,6 +376,43 @@ export function validateLegacyGitHubRequest(
   return { failure: 'upstream_host_not_allowed' };
 }
 
+export function validateReadOnlyGitHubRequest(
+  requestMethod: string,
+  requestUrl: string,
+  repository: { owner: string; repo: string }
+): RedeemGitHubSessionCapabilityFailureReason | null {
+  const parsed = parseGitHubCapabilityRequest(requestMethod, requestUrl);
+  if (parsed.failure) return parsed.failure;
+  const { url } = parsed.request;
+  if (url.hostname !== 'github.com') return 'upstream_host_not_allowed';
+  const [, owner, repo, ...suffix] = url.pathname.split('/');
+  if (
+    owner?.toLowerCase() !== repository.owner ||
+    repo?.toLowerCase() !== `${repository.repo}.git`
+  ) {
+    return 'repository_mismatch';
+  }
+  const operation = suffix.join('/');
+  if (
+    (requestMethod === 'GET' &&
+      operation === 'info/refs' &&
+      url.search === '?service=git-upload-pack') ||
+    (requestMethod === 'POST' && operation === 'git-upload-pack' && !url.href.includes('?'))
+  ) {
+    return null;
+  }
+  return 'invalid_upstream_request';
+}
+
+/**
+ * Iteratively percent-decodes a URL pathname, returning the fully decoded value
+ * only if decoding stabilizes within four passes.
+ *
+ * Callers rely on this bound to fail closed against nested percent-encoded
+ * traversal: malformed escapes or input that has not stabilized after four
+ * decode passes return `null` and must be treated as an invalid upstream
+ * URL/path.
+ */
 export function decodePathnameIteratively(pathname: string): string | null {
   let decoded = pathname;
   for (let depth = 0; depth < 4; depth++) {
@@ -362,4 +426,11 @@ export function decodePathnameIteratively(pathname: string): string | null {
     decoded = next;
   }
   return null;
+}
+
+export function normalizeSafePathname(pathname: string): string | null {
+  const decoded = decodePathnameIteratively(pathname);
+  return decoded === null || decoded.includes('\\') || /(?:^|\/)\.{1,2}(?:\/|$)/.test(decoded)
+    ? null
+    : decoded;
 }

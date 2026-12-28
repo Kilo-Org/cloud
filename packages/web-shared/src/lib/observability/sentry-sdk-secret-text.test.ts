@@ -55,6 +55,12 @@ const FAKE_VALUES = [
   FAKE_KEY_BODY,
   FAKE_DEVICE_CODE,
 ];
+const CAPABILITY_CALLBACK_PATHS = [
+  `/users/accept-invite/${FAKE_INVITE_TOKEN}`,
+  `/s/${FAKE_SHARE_TOKEN}`,
+  `/share/${FAKE_SHARE_TOKEN}`,
+  `/api/device-auth/codes/${FAKE_DEVICE_CODE}`,
+];
 // Each credential header and cookie name seen in past events, with a fake value.
 const CREDENTIAL_HEADER_NAMES = [
   'Authorization',
@@ -275,6 +281,33 @@ describe('initServerSentry keeps credentials out of the request and the trace', 
     expect(serialized).not.toContain(FAKE_INVITE_TOKEN);
     expect(serialized).not.toContain(FAKE_SHARE_TOKEN);
   });
+
+  test.each(CAPABILITY_CALLBACK_PATHS)(
+    'drops callbackPath carrying capability path %s in the sent envelope',
+    async capabilityPath => {
+      for (const [index, value] of [
+        capabilityPath,
+        encodeURIComponent(capabilityPath),
+        encodeURIComponent(encodeURIComponent(capabilityPath)),
+      ].entries()) {
+        sentEnvelopes.length = 0;
+        const query = new URLSearchParams({ callbackPath: value, plan: 'pro' }).toString();
+        withIsolationScope(scope => {
+          scope.setContext('nextjs', {
+            request_path: `/users/sign_in?${query}`,
+          });
+          // A distinct message keeps Sentry's dedupe from dropping the next
+          // identical exception after the first encoded form.
+          captureException(new Error(`sign-in failed ${index}`));
+        });
+
+        const [event] = await sentEvents();
+
+        expect(event?.contexts?.nextjs?.request_path).toBe('/users/sign_in?plan=pro');
+        expect(JSON.stringify(sentEnvelopes)).not.toContain(encodeURIComponent(capabilityPath));
+      }
+    }
+  );
 
   test('builds no transaction when an incoming trace header asks for sampling', async () => {
     withIsolationScope(() => {

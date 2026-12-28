@@ -4,6 +4,13 @@ import {
   EnkryptGuardrailReportSchema,
   EnkryptOutputGuardrailReportSchema,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
+import {
+  ByokUnservableReasonSchema,
+  RouteFailoverAttemptSchema as CanonicalRouteFailoverAttemptSchema,
+  RoutingDecisionByokCandidateSchema,
+  RoutingDecisionResultSchema,
+  RoutingDecisionStepSchema,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/routing-decision-schemas';
 
 /**
  * Reads AI provider metadata objects (see `KiloRoutingDecisionRecordSchema`) for display. Older
@@ -27,73 +34,264 @@ function lenientArray<T extends z.ZodType>(item: T) {
 
 const optionalString = z.string().optional().catch(undefined);
 const optionalBoolean = z.boolean().optional().catch(undefined);
-const optionalNumber = z.number().optional().catch(undefined);
-const optionalStrings = z.array(z.string()).optional().catch(undefined);
 
-const KiloCreditsFallbackReasonSchema = z.object({
-  route: z.string(),
-  reason: z.string(),
-  provider_id: optionalString,
-});
+type UnionKeys<T> = T extends unknown ? keyof T : never;
+type UnionValue<T, K extends PropertyKey> = T extends unknown
+  ? K extends keyof T
+    ? T[K]
+    : never
+  : never;
+type DisplayValue<T> = T extends string
+  ? string
+  : T extends number
+    ? number
+    : T extends boolean
+      ? boolean
+      : T extends readonly (infer Item)[]
+        ? [Item] extends [object]
+          ? Lenient<Item>[]
+          : DisplayValue<Item>[]
+        : T extends object
+          ? Lenient<T>
+          : T;
+type Simplify<T> = { [K in keyof T]: T[K] };
+type Lenient<T, Loose extends PropertyKey = never> = Simplify<
+  {
+    [K in keyof T as K extends Loose ? never : K]: DisplayValue<T[K]>;
+  } & {
+    [K in keyof T as K extends Loose ? K : never]?: DisplayValue<T[K]>;
+  } & {
+    [K in Exclude<UnionKeys<T>, keyof T>]?: DisplayValue<UnionValue<T, K>> | undefined;
+  }
+>;
 
-export type RequestLogKiloCreditsFallbackReason = z.infer<typeof KiloCreditsFallbackReasonSchema>;
+type ZodDef = {
+  type: string;
+  shape?: Record<string, z.ZodType>;
+  options?: readonly z.ZodType[];
+  innerType?: z.ZodType;
+  element?: z.ZodType;
+  values?: readonly unknown[];
+};
 
-const RoutingStepSchema = z.object({
-  step: z.string(),
-  outcome: optionalString,
-  reason: optionalString,
-  provider_id: optionalString,
-  route: optionalString,
-  visibility: optionalString,
-  catalog_model_id: z.string().nullable().optional().catch(undefined),
-  excluded_provider_ids: optionalStrings,
-  supported_api_kinds: optionalStrings,
-  gateway: optionalString,
-  bounded_spending: optionalBoolean,
-  kilo_ignored_providers: optionalStrings,
-  partner_inference_provider: optionalString,
-  /** The BYOK routes that could not serve the request, on a `kilo-credits-fallback` step. */
-  reasons: lenientArray(KiloCreditsFallbackReasonSchema).optional(),
-});
+function defOf(schema: z.ZodType): ZodDef {
+  return (schema as unknown as { def: ZodDef }).def;
+}
 
+function unwrap(schema: z.ZodType): { inner: z.ZodType; nullable: boolean; optional: boolean } {
+  let current = schema;
+  let nullable = false;
+  let optional = false;
+  for (;;) {
+    const def = defOf(current);
+    if ((def.type !== 'optional' && def.type !== 'nullable') || !def.innerType) break;
+    if (def.type === 'nullable') nullable = true;
+    if (def.type === 'optional') optional = true;
+    current = def.innerType;
+  }
+  return { inner: current, nullable, optional };
+}
+
+/** Every strict-object variant of a schema; unions include discriminated unions and `.or()` chains. */
+function objectShapes(schema: z.ZodType): Record<string, z.ZodType>[] | null {
+  const def = defOf(schema);
+  if (def.type === 'object') return def.shape ? [def.shape] : null;
+  if (def.type !== 'union') return null;
+  const shapes: Record<string, z.ZodType>[] = [];
+  for (const option of def.options ?? []) {
+    const nested = objectShapes(option);
+    if (!nested) return null;
+    shapes.push(...nested);
+  }
+  return shapes;
+}
+
+type ScalarKind = 'string' | 'number' | 'boolean' | 'unknown';
+const SCALAR_KINDS: Record<string, ScalarKind> = {
+  string: 'string',
+  enum: 'string',
+  template_literal: 'string',
+  number: 'number',
+  int: 'number',
+  boolean: 'boolean',
+};
+
+function scalarKind(schema: z.ZodType): ScalarKind {
+  const def = defOf(schema);
+  if (def.type === 'literal') {
+    const value = def.values?.[0];
+    return typeof value === 'string'
+      ? 'string'
+      : typeof value === 'number'
+        ? 'number'
+        : typeof value === 'boolean'
+          ? 'boolean'
+          : 'unknown';
+  }
+  if (def.type === 'union') {
+    const kinds = new Set((def.options ?? []).map(option => scalarKind(unwrap(option).inner)));
+    if (kinds.size !== 1) return 'unknown';
+    for (const kind of kinds) return kind;
+    return 'unknown';
+  }
+  return SCALAR_KINDS[def.type] ?? 'unknown';
+}
+
+function scalarSchema(kind: Exclude<ScalarKind, 'unknown'>): z.ZodType {
+  switch (kind) {
+    case 'string':
+      return z.string();
+    case 'number':
+      return z.number();
+    case 'boolean':
+      return z.boolean();
+  }
+}
+
+type ClassifiedSchema =
+  | { kind: 'object'; shapes: Record<string, z.ZodType>[] }
+  | { kind: 'array'; elements: z.ZodType[] }
+  | { kind: 'scalar'; scalar: Exclude<ScalarKind, 'unknown'> };
+
+function classifySchemas(schemas: readonly z.ZodType[]): ClassifiedSchema {
+  let result: ClassifiedSchema | null = null;
+  for (const schema of schemas) {
+    const { inner } = unwrap(schema);
+    const def = defOf(inner);
+    const shapes = objectShapes(inner);
+    let current: ClassifiedSchema;
+    if (shapes) {
+      current = { kind: 'object', shapes };
+    } else if (def.type === 'array' && def.element) {
+      current = { kind: 'array', elements: [def.element] };
+    } else {
+      const scalar = scalarKind(inner);
+      if (scalar === 'unknown') {
+        throw new Error(`Unsupported routing-decision field schema type: ${def.type}`);
+      }
+      current = { kind: 'scalar', scalar };
+    }
+    if (!result) {
+      result = current;
+    } else if (result.kind !== current.kind) {
+      throw new Error(
+        `Incompatible routing-decision field schema kinds: ${result.kind} and ${current.kind}`
+      );
+    } else if (result.kind === 'object' && current.kind === 'object') {
+      result.shapes.push(...current.shapes);
+    } else if (result.kind === 'array' && current.kind === 'array') {
+      result.elements.push(...current.elements);
+    } else if (result.kind === 'scalar' && current.kind === 'scalar') {
+      if (result.scalar !== current.scalar) {
+        throw new Error(
+          `Incompatible routing-decision field scalar kinds: ${result.scalar} and ${current.scalar}`
+        );
+      }
+    }
+  }
+  if (!result) throw new Error('Expected at least one routing-decision field schema');
+  return result;
+}
+
+function deriveField(fields: readonly z.ZodType[], required: boolean): z.ZodType {
+  const nullable = fields.some(field => unwrap(field).nullable);
+  const classified = classifySchemas(fields);
+  if (classified.kind === 'object') {
+    const base: z.ZodType = deriveObjectSchemaFromShapes(classified.shapes);
+    const withNull = nullable ? base.nullable() : base;
+    return required ? withNull : withNull.optional().catch(undefined);
+  }
+  if (classified.kind === 'array') {
+    const element = classifySchemas(classified.elements);
+    if (element.kind === 'object') {
+      const base: z.ZodType = lenientArray(deriveObjectSchemaFromShapes(element.shapes));
+      const withNull = nullable ? base.nullable() : base;
+      return required ? withNull : withNull.optional();
+    }
+    if (element.kind === 'scalar') {
+      const base: z.ZodType = z.array(scalarSchema(element.scalar));
+      const withNull = nullable ? base.nullable() : base;
+      return required ? withNull.catch([]) : withNull.optional().catch(undefined);
+    }
+    throw new Error('Nested routing-decision array fields are not supported');
+  }
+  const base = scalarSchema(classified.scalar);
+  const withNull: z.ZodType = nullable ? base.nullable() : base;
+  return required ? withNull : withNull.optional().catch(undefined);
+}
+
+function deriveObjectSchemaFromShapes(
+  shapes: readonly Record<string, z.ZodType>[],
+  looseKeys: readonly PropertyKey[] = []
+): z.ZodType {
+  const [first, ...rest] = shapes;
+  if (!first) throw new Error('Expected a routing-decision schema made of object variants');
+  const required = new Set(
+    Object.entries(first)
+      .filter(([, field]) => !unwrap(field).optional)
+      .map(([key]) => key)
+  );
+  for (const shape of rest) {
+    for (const key of [...required]) {
+      const field = shape[key];
+      if (!field || unwrap(field).optional) required.delete(key);
+    }
+  }
+  const loose = new Set<PropertyKey>(looseKeys);
+  const sources = new Map<string, z.ZodType[]>();
+  for (const shape of shapes) {
+    for (const [key, field] of Object.entries(shape)) {
+      const list = sources.get(key);
+      if (list) list.push(field);
+      else sources.set(key, [field]);
+    }
+  }
+  const fields: Record<string, z.ZodType> = {};
+  for (const [key, fieldSources] of sources) {
+    fields[key] = deriveField(fieldSources, required.has(key) && !loose.has(key));
+  }
+  return z.object(fields);
+}
+
+/**
+ * Derives a display schema from a canonical routing-decision schema, keeping every declared key but
+ * reading older records leniently: values that are missing or unreadable become undefined (or null
+ * for nullable fields), and only fields required in every variant stay required unless loosened.
+ */
+function deriveObjectSchema<S extends z.ZodType, Loose extends PropertyKey = never>(
+  canonical: S,
+  looseKeys: readonly Loose[] = []
+): z.ZodType<Lenient<z.infer<S>, Loose>> {
+  const shapes = objectShapes(canonical);
+  if (!shapes?.length)
+    throw new Error('Expected a routing-decision schema made of object variants');
+  return deriveObjectSchemaFromShapes(shapes, looseKeys) as unknown as z.ZodType<
+    Lenient<z.infer<S>, Loose>
+  >;
+}
+
+const RoutingStepSchema = deriveObjectSchema(RoutingDecisionStepSchema);
 export type RequestLogRoutingStep = z.infer<typeof RoutingStepSchema>;
 
-const ByokCandidateSchema = z.object({
-  route: z.string(),
-  provider_id: z.string(),
-  priority: z.number().nullable().optional().catch(undefined),
-  default_rank: optionalNumber,
-  route_order: optionalNumber,
-  outcome: z.string(),
-  reason: optionalString,
-});
-
+const ByokCandidateSchema = deriveObjectSchema(RoutingDecisionByokCandidateSchema, [
+  'priority',
+  'default_rank',
+  'route_order',
+] as const);
 export type RequestLogByokCandidate = z.infer<typeof ByokCandidateSchema>;
 
-const RoutingResultSchema = z.object({
-  kind: z.string(),
-  route: z.string().nullable().optional().catch(undefined),
-  provider_type: optionalString,
-  byok_provider_ids: optionalStrings,
-  payer: z.string().nullable().optional().catch(undefined),
-  is_free: optionalBoolean,
-});
-
+const RoutingResultSchema = deriveObjectSchema(RoutingDecisionResultSchema);
 export type RequestLogRoutingResult = z.infer<typeof RoutingResultSchema>;
 
-const RouteFailoverAttemptSchema = z.object({
-  provider_type: optionalString,
-  byok_provider_ids: z.array(z.string()).catch([]),
-  status: optionalNumber,
-  error_code: optionalString,
-  duration_ms: optionalNumber,
-  outcome: z.string(),
-  stop_reason: optionalString,
-  /** The attempt ran on Kilo's route, paid with Kilo credits, after every BYOK attempt failed. */
-  kilo_credits_fallback: optionalBoolean,
-});
-
+const RouteFailoverAttemptSchema = deriveObjectSchema(CanonicalRouteFailoverAttemptSchema, [
+  'provider_type',
+  'status',
+  'duration_ms',
+] as const);
 export type RequestLogRouteFailoverAttempt = z.infer<typeof RouteFailoverAttemptSchema>;
+
+const KiloCreditsFallbackReasonSchema = deriveObjectSchema(ByokUnservableReasonSchema);
+export type RequestLogKiloCreditsFallbackReason = z.infer<typeof KiloCreditsFallbackReasonSchema>;
 
 const AiProviderMetadataRecordSchema = z.object({
   requested_model: z.string().nullable().catch(null),

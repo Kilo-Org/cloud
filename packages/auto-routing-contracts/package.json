@@ -15,11 +15,13 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@kilocode/app-shared": "workspace:*",
     "zod": "catalog:"
   },
   "devDependencies": {
     "@types/node": "catalog:",
     "@typescript/native-preview": "catalog:",
+    "@useblacksmith/vitest": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:vitest5"
   }

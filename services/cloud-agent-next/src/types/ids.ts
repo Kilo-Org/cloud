@@ -6,6 +6,7 @@
  */
 
 import { ulid } from 'ulid';
+import * as sessionIngest from '@kilocode/session-ingest-contracts';
 
 /**
  * Unique identifier for an execution request.
@@ -23,7 +24,7 @@ export type ExecutionId = `exc_${string}`;
 export type EventSourceId = ExecutionId;
 
 /** Cloud session identity. */
-export type SessionId = `workspace_${string}`;
+export type SessionId = `${typeof sessionIngest.CONTROL_PLANE_SESSION_PREFIX}${string}`;
 
 /** Unique identifier for an execution lease */
 export type LeaseId = `lease_${string}`;
@@ -44,7 +45,7 @@ export const createLeaseId = (): LeaseId => `lease_${crypto.randomUUID()}`;
 export const isExecutionId = (s: string): s is ExecutionId => s.startsWith('exc_');
 
 /** Check whether an ID uses the cloud session namespace. */
-export const isSessionId = (s: string): s is SessionId => s.startsWith('workspace_');
+export const isSessionId = (s: string): s is SessionId => sessionIngest.isControlPlaneSessionId(s);
 
 /** Check if a string is a valid LeaseId */
 export const isLeaseId = (s: string): s is LeaseId => s.startsWith('lease_');

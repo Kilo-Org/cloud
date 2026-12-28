@@ -3,7 +3,11 @@
   "name": "user-data-export-test",
   "main": "src/index.ts",
   "compatibility_date": "2026-06-10",
-  "compatibility_flags": ["nodejs_compat", "service_binding_extra_handlers"],
+  "compatibility_flags": [
+    "nodejs_compat",
+    "service_binding_extra_handlers",
+    "webcrypto_modern_algorithms",
+  ],
   "vars": {
     "STS_BROKER_CALLER_HMAC_KEY": "synthetic-user-data-export-test-broker-key",
     "R2_ACCOUNT_ID": "test-account",
@@ -12,7 +16,10 @@
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://worker.local",
   },
-  "r2_buckets": [{ "binding": "EXPORT_BUCKET", "bucket_name": "user-data-export-test" }],
+  "r2_buckets": [
+    { "binding": "EXPORT_BUCKET", "bucket_name": "user-data-export-test" },
+    { "binding": "API_REQUEST_LOG_BUCKET", "bucket_name": "ai-gateway-api-request-log-test" },
+  ],
   "queues": {
     "producers": [{ "binding": "EXPORT_QUEUE", "queue": "user-data-export-test" }],
     "consumers": [

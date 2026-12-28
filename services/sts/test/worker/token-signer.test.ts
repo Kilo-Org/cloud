@@ -1,6 +1,6 @@
 import { SELF, createExecutionContext, runInDurableObject } from 'cloudflare:test';
 import {
-  Ed25519PublicJwkSchema,
+  MlDsa87PublicJwkSchema,
   JWKS_PATH,
   ServiceTokenClaimsSchema,
   type MintRequest,
@@ -13,8 +13,8 @@ import { RELAY_RETRY_MS, TOKEN_AUDIT_RETENTION_MS } from '../../src/constants';
 import { getTokenSignerStub } from '../../src/dos/stubs';
 import { TokenSignerDO, type TokenSignRequest } from '../../src/dos/TokenSignerDO';
 import { handleRequest } from '../../src/http';
-import type { PolicyIndex } from '../../src/policy/load';
-import type { Policy } from '../../src/policy/schema';
+import { serveMint } from '../../src/tokens/mint';
+import { loadPolicyDocuments } from '../../src/policy/load';
 import type { KeyRing } from '../../src/tokens/key-ring';
 import { stubOfflineNetwork } from './manager';
 import { resetTokenSignerObject } from './reset';
@@ -29,28 +29,22 @@ beforeEach(async () => {
   await resetTokenSignerObject(signer());
   const probeAudiences = Array.from({ length: 8 }, (_, index) => `aud-${index + 1}`);
   const probeScopes = probeAudiences.map(aud => `${aud}:read`);
-  TokenSignerDO.scopeRegistryOverride = Object.fromEntries(
+  const scopeRegistry = Object.fromEntries(
     probeAudiences.map(aud => [aud, { scopes: [`${aud}:read`] }])
   );
-  const probePolicy: Policy = {
-    workload: 'probe',
-    environments: ['development', 'production'],
-    identity: { kind: 'worker-binding' },
-    secrets: [],
-    audiences: probeAudiences,
-    scopes: probeScopes,
-    localOnlySecrets: [],
-    sharedFolder: undefined,
-    dynamic: [],
-    environmentGrants: {},
-  };
-  const overrideIndex: PolicyIndex = {
-    get: (_env: string, workload: string) => (workload === 'probe' ? probePolicy : null),
-    forIdentity: () => [],
-    snapshot: () => [],
-    all: () => [probePolicy],
-  } as unknown as PolicyIndex;
-  TokenSignerDO.policyIndexOverride = overrideIndex;
+  TokenSignerDO.scopeRegistryOverride = scopeRegistry;
+  TokenSignerDO.policyIndexOverride = loadPolicyDocuments(
+    {
+      'probe.yaml': {
+        workload: 'probe',
+        environments: ['development', 'production'],
+        identity: { kind: 'worker-binding' },
+        secrets: [],
+        scopes: probeScopes,
+      },
+    },
+    { scopeRegistry }
+  );
   TokenSignerDO.maxUnrelayedRows = 250_000;
 });
 
@@ -67,10 +61,13 @@ function entries(count: number): MintRequest['tokens'] {
   }));
 }
 
-function signRequest(overrides: Partial<TokenSignRequest> = {}): TokenSignRequest {
+type PolicyTokenSignRequest = Extract<TokenSignRequest, { policyIdentityDigest: string }>;
+
+function signRequest(overrides: Partial<PolicyTokenSignRequest> = {}): PolicyTokenSignRequest {
   return {
     environment: config.environment,
     workload: 'probe',
+    policyIdentityDigest: workerBindingDigest,
     identity: 'worker-binding',
     attestationExp: null,
     request: { tokens: entries(1) },
@@ -107,13 +104,13 @@ describe('token signer', () => {
     for (const [index, issued] of result.tokens.entries()) {
       expect(issued).toMatchObject({ status: 'issued', audience: `aud-${index + 1}` });
       const header = decodeProtectedHeader(issued.token);
-      expect(header).toMatchObject({ alg: 'EdDSA', typ: 'at+jwt' });
+      expect(header).toMatchObject({ alg: 'ML-DSA-87', typ: 'at+jwt' });
       kids.add(String(header.kid));
       const { payload } = await jwtVerify(issued.token, jwks, {
         issuer: config.issuer,
         audience: `aud-${index + 1}`,
         typ: 'at+jwt',
-        algorithms: ['EdDSA'],
+        algorithms: ['ML-DSA-87', 'EdDSA'],
       });
       const claims = ServiceTokenClaimsSchema.parse(payload);
       expect(claims).toMatchObject({
@@ -216,12 +213,21 @@ describe('token signer', () => {
     });
   });
 
-  it('accepts omitted and matching policy identity digests but refuses a mismatch', async () => {
+  it('requires a matching policy identity digest and refuses omitted or mismatched digests', async () => {
+    const withoutDigest = {
+      environment: config.environment,
+      workload: 'probe',
+      identity: 'worker-binding',
+      attestationExp: null,
+      request: { tokens: entries(1) },
+    };
+    expect(await signer().mint(withoutDigest as unknown as TokenSignRequest)).toEqual({
+      status: 'unavailable',
+    });
     expect(await signer().mint(signRequest({ policyIdentityDigest: 'A'.repeat(43) }))).toEqual({
       status: 'unavailable',
     });
     expect(await auditEvents()).toEqual([]);
-    expect(await signer().mint(signRequest())).toMatchObject({ status: 'signed' });
     expect(
       await signer().mint(signRequest({ policyIdentityDigest: workerBindingDigest }))
     ).toMatchObject({ status: 'signed' });
@@ -281,7 +287,9 @@ describe('token signer', () => {
       return { jwks, loaded, minted };
     });
     expect(after.jwks.keys.map(key => key.kid)).toEqual([currentKid, retiredKid]);
-    expect(after.loaded?.map(key => [key.kid, key.pkcs8 === null])).toEqual([
+    expect(
+      after.loaded?.map(key => [key.kid, 'alg' in key ? key.priv === null : key.pkcs8 === null])
+    ).toEqual([
       [currentKid, false],
       [retiredKid, true],
     ]);
@@ -455,6 +463,58 @@ describe('token signer', () => {
     const capped = await signer().mint(signRequest());
     expect(capped).toEqual({ status: 'unavailable' });
   });
+
+  it('keeps the 60 s relay retry backoff when mints are refused at the ceiling', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    TokenSignerDO.maxUnrelayedRows = 1;
+    expect((await signer().mint(signRequest())).status).toBe('signed');
+    const backoffAlarm = await runInDurableObject(signer(), async (instance, state) => {
+      const relaySpy = vi
+        .spyOn(AuditLog.prototype, 'relay')
+        .mockRejectedValueOnce(new Error('queue down'));
+      const pending: Promise<unknown>[] = [];
+      const origWaitUntil = state.waitUntil.bind(state);
+      const waitUntilSpy = vi.spyOn(state, 'waitUntil').mockImplementation(promise => {
+        pending.push(promise);
+        origWaitUntil(promise);
+      });
+      try {
+        await instance.alarm();
+        const alarm = await state.storage.getAlarm();
+        expect(alarm).not.toBeNull();
+        expect(alarm! - Date.now()).toBeGreaterThanOrEqual(50_000);
+
+        expect(await instance.mint(signRequest())).toEqual({ status: 'unavailable' });
+        expect(pending.length).toBeGreaterThan(0);
+        await Promise.all(pending);
+        expect(await state.storage.getAlarm()).toBe(alarm);
+        return alarm!;
+      } finally {
+        relaySpy.mockRestore();
+        waitUntilSpy.mockRestore();
+      }
+    });
+    // Backoff must also survive a DO restart (eviction/deploy) before another ceiling refusal.
+    await runInDurableObject(signer(), (_instance, state) => state.abort('test restart')).catch(
+      () => undefined
+    );
+    await runInDurableObject(signer(), async (instance, state) => {
+      const pending: Promise<unknown>[] = [];
+      const origWaitUntil = state.waitUntil.bind(state);
+      const waitUntilSpy = vi.spyOn(state, 'waitUntil').mockImplementation(promise => {
+        pending.push(promise);
+        origWaitUntil(promise);
+      });
+      try {
+        expect(await instance.mint(signRequest())).toEqual({ status: 'unavailable' });
+        expect(pending.length).toBeGreaterThan(0);
+        await Promise.all(pending);
+        expect(await state.storage.getAlarm()).toBe(backoffAlarm);
+      } finally {
+        waitUntilSpy.mockRestore();
+      }
+    });
+  });
 });
 
 describe('service-token key set route', () => {
@@ -467,8 +527,8 @@ describe('service-token key set route', () => {
     const body = await response.json<{ keys: Array<Record<string, unknown>> }>();
     expect(body.keys.length).toBeGreaterThan(0);
     for (const key of body.keys) {
-      expect(Ed25519PublicJwkSchema.parse(key)).toMatchObject({ alg: 'EdDSA', use: 'sig' });
-      expect(Object.keys(key).sort()).toEqual(['alg', 'crv', 'kid', 'kty', 'use', 'x']);
+      expect(MlDsa87PublicJwkSchema.parse(key)).toMatchObject({ alg: 'ML-DSA-87', use: 'sig' });
+      expect(Object.keys(key).sort()).toEqual(['alg', 'kid', 'kty', 'pub', 'use']);
     }
   });
 
@@ -494,5 +554,35 @@ describe('service-token key set route', () => {
     await resetTokenSignerObject(signer());
     const [{ kid: fresh }] = (await signer().getJwks()).keys;
     expect(await fetchKids('B'.repeat(43))).toContain(fresh);
+  });
+
+  it('mints cnf.jkt sender-constrained STS service tokens through serveMint when dpopJkt is supplied', async () => {
+    const jkt = 'A'.repeat(43);
+    const authority = {
+      policies: TokenSignerDO.policyIndexOverride!,
+      scopes: TokenSignerDO.scopeRegistryOverride!,
+    };
+    const result = await serveMint(env, config, {
+      caller: {
+        channel: 'worker-binding',
+        workload: 'probe',
+        identity: 'worker-binding',
+        attestationExp: null,
+        claims: {},
+      },
+      request: { tokens: entries(1), dpopJkt: jkt },
+      waitUntil: () => {},
+      authority,
+    });
+    expect(result.status).toBe('ok');
+    if (result.status !== 'ok') return;
+    const first = result.tokens[0];
+    expect(first.status).toBe('issued');
+    if (first.status !== 'issued') return;
+    const [, payloadB64] = first.token.split('.');
+    const payload = JSON.parse(atob(payloadB64.replace(/-/g, '+').replace(/_/g, '/'))) as {
+      cnf?: { jkt?: string };
+    };
+    expect(payload.cnf).toEqual({ jkt });
   });
 });

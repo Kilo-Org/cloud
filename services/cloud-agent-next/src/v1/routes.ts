@@ -1,4 +1,9 @@
 import { createMessageId } from '../session/message-id.js';
+import {
+  SANDBOX_IDLE_TIMEOUT_DEFAULT_SECONDS,
+  SANDBOX_IDLE_TIMEOUT_MAX_SECONDS,
+  SANDBOX_IDLE_TIMEOUT_MIN_SECONDS,
+} from '../shared/sandbox-idle-timeout.js';
 import type { Hono } from 'hono';
 import { isUnconfirmedMessageSend } from '@kilocode/app-shared/cloud-agent-error';
 import { TRPCError } from '@trpc/server';
@@ -7,7 +12,7 @@ import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
 import { getPgDb } from '../db/pg.js';
 import { deleteSandboxV1Chat } from '../router/handlers/hosted-workspace-mutations.js';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
-import { diagnosticCause, logControlDiagnostic } from '../sandbox-control/diagnostics.js';
+import { logControlDiagnostic, sanitizeDiagnosticToken } from '../sandbox-control/diagnostics.js';
 import type { HonoContext } from '../hono-context.js';
 import type { Env } from '../types.js';
 import { requestContext } from '../request-context.js';
@@ -15,7 +20,7 @@ import { authenticateV1, type V1Auth } from './auth.js';
 import { assertFactoryRepository, assertFactoryRequestLive } from './factory-workflow.js';
 import { answerFactoryInteraction, sendFactoryMessage, stopFactoryChat } from './factory-chat.js';
 import { readChangeFile, readChangesCapture } from './changes.js';
-import type { V1Size } from './admission.js';
+import { sizesForProvider } from '../sandbox-v1-catalog.js';
 import {
   assertBillableBalance,
   assertSandboxV1Enabled,
@@ -23,7 +28,7 @@ import {
   assertWorkspaceInputOwnership,
   entitledProviders,
   loadWorkspaceForOwner,
-  PROVIDER_SIZES,
+  resolvePlacement,
   sandboxV1Enabled,
   uncachedRead,
 } from './admission.js';
@@ -38,6 +43,7 @@ import {
 import {
   V1Failure,
   conflict,
+  forbidden,
   invalid,
   notFound,
   parseBody,
@@ -59,9 +65,12 @@ import {
   fileReadQuerySchema,
   interactionsResponse,
   meSchema,
+  rejectInteractionResponseSchema,
+  replyInteractionResponseSchema,
   optionsSchema,
   sandboxListQuerySchema,
   sandboxListResponseSchema,
+  sandboxPreflightSchema,
   workspaceChatListResponseSchema,
   patchSandboxSchema,
   previewSchema,
@@ -82,6 +91,7 @@ import {
   publicSandboxId,
   requireRunning,
   requireSandbox,
+  type SandboxHandle,
   sandboxInfo,
   startSandbox,
   stopSandbox,
@@ -101,13 +111,18 @@ import {
 import type { V1RouteId } from './scopes.js';
 import { V1_ENTITLEMENT_EXEMPT_ROUTES, V1_ROUTES } from './scopes.js';
 import { v1OpenApiJson } from './openapi.js';
-import { json, rememberAuth, requireAuth, type V1Handler } from './http.js';
+import { json, type V1Handler } from './http.js';
 import { chatFeedHandlers } from './chat-feed-routes.js';
 import { terminalHandlers } from './terminals.js';
 import { controlError, requireReady } from './sandbox-ready.js';
 import { environmentHandlers } from './environments.js';
 import { environmentBuildHandlers } from './environment-builds.js';
 import { profileHandlers } from './profiles.js';
+import { ISOLATED_REPOSITORY_MODEL } from '../kilo/isolated-repository-gateway.js';
+import {
+  assertIsolatedRepositoryControls,
+  isolatedRepositoryRequest,
+} from './isolated-repository.js';
 
 const SANDBOX_BODY_BYTES = 64 * 1024;
 const EXEC_BODY_BYTES = 128 * 1024;
@@ -145,6 +160,18 @@ function mutationKey(request: Request, auth: V1Auth): string | null {
   return key;
 }
 
+function assertWorkspaceModel(handle: SandboxHandle | undefined, model: string): void {
+  if (
+    handle?.runtime?.workspace?.spec.repositoryPolicy === 'isolated-read-only' &&
+    model !== ISOLATED_REPOSITORY_MODEL
+  ) {
+    throw invalid(
+      'unsupported_model',
+      `Isolated repository sandboxes require ${ISOLATED_REPOSITORY_MODEL}`
+    );
+  }
+}
+
 async function validateFactoryEmptyBody(request: Request): Promise<void> {
   const body = await readJsonBody(request, SANDBOX_BODY_BYTES);
   if (body !== undefined) parseBody(rejectInteractionSchema, body);
@@ -154,25 +181,26 @@ function factoryOperationId(hash: string): string {
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-8${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
 }
 
+function openApiDocument(): Response {
+  return new Response(v1OpenApiJson(), {
+    status: 200,
+    headers: {
+      'content-type': 'application/json',
+      'cache-control': 'public, max-age=300',
+    },
+  });
+}
+
 /** Registers every `/v1` route. The route table and the scope map are the same list. */
 export function registerV1Routes(app: Hono<HonoContext>): void {
-  const handlers: Readonly<Record<V1RouteId, V1Handler>> = {
+  const handlers: Readonly<Record<Exclude<V1RouteId, 'GET /v1/openapi.json'>, V1Handler>> = {
     ...chatFeedHandlers,
     ...terminalHandlers,
     ...environmentHandlers,
     ...environmentBuildHandlers,
     ...profileHandlers,
-    'GET /v1/openapi.json': async () =>
-      new Response(v1OpenApiJson(), {
-        status: 200,
-        headers: {
-          'content-type': 'application/json',
-          'cache-control': 'public, max-age=300',
-        },
-      }),
 
-    'GET /v1/me': async c => {
-      const auth = requireAuth(c);
+    'GET /v1/me': async (c, auth) => {
       return json(
         meSchema.parse({
           userId: auth.principal.userId,
@@ -183,29 +211,60 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       );
     },
 
-    'GET /v1/sandboxes/options': async c => {
-      const auth = requireAuth(c);
+    'GET /v1/sandboxes/options': async (c, auth) => {
       const providers = await entitledProviders(c.env, auth.principal);
       return json(
         optionsSchema.parse({
           providers: providers.map(provider => ({
             provider: provider.provider,
             persistence: provider.persistence,
-            sizes: Object.keys(PROVIDER_SIZES[provider.provider]) as V1Size[],
+            sizes: sizesForProvider(provider.provider),
           })),
           defaultProvider: providers[0]?.provider ?? null,
-          idleTimeoutSeconds: { min: 60, max: 1800, default: 600 },
+          idleTimeoutSeconds: {
+            min: SANDBOX_IDLE_TIMEOUT_MIN_SECONDS,
+            max: SANDBOX_IDLE_TIMEOUT_MAX_SECONDS,
+            default: SANDBOX_IDLE_TIMEOUT_DEFAULT_SECONDS,
+          },
         })
       );
     },
 
-    'POST /v1/sandboxes': async c => {
-      const auth = requireAuth(c);
+    'POST /v1/sandboxes/preflight': async (c, auth) => {
       const body = parseBody(
         createSandboxSchema,
         await readJsonBody(c.req.raw, SANDBOX_BODY_BYTES)
       );
       if (auth.factory) assertFactoryRepository(auth.factory, body);
+      const target = isolatedRepositoryRequest(body, auth.principal.orgId);
+      await assertIsolatedRepositoryControls(c.env, { ...target, userId: auth.principal.userId });
+      await resolvePlacement(c.env, auth.principal, {
+        provider: 'kilo-managed',
+        ...(body.size === undefined ? {} : { size: body.size }),
+      });
+      return json(
+        sandboxPreflightSchema.parse({
+          ...target,
+          provider: 'kilo-managed',
+          repositoryPolicy: 'isolated-read-only',
+          model: ISOLATED_REPOSITORY_MODEL,
+        })
+      );
+    },
+
+    'POST /v1/sandboxes': async (c, auth) => {
+      const body = parseBody(
+        createSandboxSchema,
+        await readJsonBody(c.req.raw, SANDBOX_BODY_BYTES)
+      );
+      if (auth.factory) assertFactoryRepository(auth.factory, body);
+      const repositoryAuthority =
+        body.repositoryPolicy === undefined
+          ? undefined
+          : await assertIsolatedRepositoryControls(c.env, {
+              ...isolatedRepositoryRequest(body, auth.principal.orgId),
+              userId: auth.principal.userId,
+            });
       await assertWorkspaceInputOwnership(c.env, auth.principal, body);
       const repositories = body.repositories ?? [];
       if (body.environmentId === undefined && repositories.length > 1) {
@@ -249,6 +308,9 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       if (claim !== null && claim.kind === 'replay') return replayResponse(claim);
       try {
         const info = await createSandbox(c.env, auth, {
+          ...(repositoryAuthority === undefined
+            ? {}
+            : { repositoryPolicy: body.repositoryPolicy, repositoryAuthority }),
           ...(body.provider === undefined ? {} : { provider: body.provider }),
           ...(body.size === undefined ? {} : { size: body.size }),
           sandboxId: claim?.resourceId,
@@ -271,23 +333,20 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       }
     },
 
-    'GET /v1/sandboxes': async c => {
-      const auth = requireAuth(c);
+    'GET /v1/sandboxes': async (c, auth) => {
       const query = parseQuery(sandboxListQuerySchema, new URL(c.req.url));
       const page = await listSandboxes(c.env, auth, { ...query, limit: query.limit ?? 25 });
       return json(sandboxListResponseSchema.parse(page));
     },
 
-    'GET /v1/sandboxes/:id': async c => {
+    'GET /v1/sandboxes/:id': async (c, auth) => {
       const id = c.req.param('id') ?? '';
-      const auth = requireAuth(c);
       const handle = await requireSandbox(c.env, auth, id);
       return json(sandboxInfo(handle.row, handle.runtime));
     },
 
-    'PATCH /v1/sandboxes/:id': async c => {
+    'PATCH /v1/sandboxes/:id': async (c, auth) => {
       const id = c.req.param('id') ?? '';
-      const auth = requireAuth(c);
       const body = parseBody(patchSandboxSchema, await readJsonBody(c.req.raw, SANDBOX_BODY_BYTES));
       if (body.egressMode !== undefined || body.egressAllowlist !== undefined) {
         logControlDiagnostic(
@@ -302,9 +361,8 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       return json(await patchSandbox(c.env, auth, handle, body.label));
     },
 
-    'DELETE /v1/sandboxes/:id': async c => {
+    'DELETE /v1/sandboxes/:id': async (c, auth) => {
       const id = c.req.param('id') ?? '';
-      const auth = requireAuth(c);
       const handle = await requireSandbox(c.env, auth, id, 'cleanup');
       const key = auth.factory ? mutationKey(c.req.raw, auth) : null;
       if (auth.factory) {
@@ -326,9 +384,8 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       );
     },
 
-    'POST /v1/sandboxes/:id/start': async c => {
+    'POST /v1/sandboxes/:id/start': async (c, auth) => {
       const id = c.req.param('id') ?? '';
-      const auth = requireAuth(c);
       const handle = await requireSandbox(c.env, auth, id);
       const result = await startSandbox(c.env, auth, handle);
       return accepted(
@@ -342,26 +399,39 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       );
     },
 
-    'POST /v1/sandboxes/:id/stop': async c => {
+    'POST /v1/sandboxes/:id/stop': async (c, auth) => {
       const id = c.req.param('id') ?? '';
-      const auth = requireAuth(c);
       const handle = await requireSandbox(c.env, auth, id, 'cleanup');
-      if (auth.credential === 'workflow') {
+      if (handle.summaryUnavailable) {
+        throw unavailable(
+          'sandbox_summary_unavailable',
+          'The sandbox state is unavailable; retry the stop'
+        );
+      }
+      const isolated = handle.runtime?.workspace?.spec.repositoryPolicy === 'isolated-read-only';
+      if (auth.credential === 'workflow' || isolated) {
         const key = mutationKey(c.req.raw, auth);
+        if (!key)
+          throw invalid(
+            'idempotency_key_required',
+            'An Idempotency-Key is required to stop an isolated repository allocation'
+          );
         await validateFactoryEmptyBody(c.req.raw);
         await assertFactoryRequestLive(auth);
         const keyHash = await requestHash([
-          auth.factory.grantId,
+          auth.factory?.grantId ?? auth.principal.userId,
           handle.row.worktreeId,
           'stop',
           key,
         ]);
         const operationId = factoryOperationId(keyHash);
-        const result = await handle.control
-          .stopFactoryWorkspace({ grantId: auth.factory.grantId, keyHash })
-          .catch(() => {
-            throw unavailable('stop_unconfirmed', 'Retry the sandbox stop with the same key', 1);
-          });
+        const result = await (
+          auth.factory
+            ? handle.control.stopFactoryWorkspace({ grantId: auth.factory.grantId, keyHash })
+            : handle.control.stopIsolatedRepositoryWorkspace(keyHash)
+        ).catch(() => {
+          throw unavailable('stop_unconfirmed', 'Retry the sandbox stop with the same key', 1);
+        });
         if (result === 'not_owned') throw notFound('No such sandbox');
         if (result === 'confirmed') return json({ operationId, status: 'stopped' });
         return accepted(
@@ -380,9 +450,8 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       );
     },
 
-    'GET /v1/sandboxes/:id/changes': async c => {
+    'GET /v1/sandboxes/:id/changes': async (c, auth) => {
       const id = c.req.param('id') ?? '';
-      const auth = requireAuth(c);
       const handle = await requireSandbox(c.env, auth, id);
       const workspace = handle.runtime?.workspace ?? null;
       await assertWorkspaceEntitled(c.env, auth.principal, workspace);
@@ -393,9 +462,8 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       );
     },
 
-    'GET /v1/sandboxes/:id/changes/file': async c => {
+    'GET /v1/sandboxes/:id/changes/file': async (c, auth) => {
       const id = c.req.param('id') ?? '';
-      const auth = requireAuth(c);
       const url = new URL(c.req.url);
       const query = parseQuery(changesFileQuerySchema, url);
       const handle = await requireSandbox(c.env, auth, id);
@@ -407,13 +475,13 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
         handle.control,
         handle.row.worktreeId,
         workspace,
-        query
+        query,
+        c.req.header('if-none-match')
       );
     },
 
-    'GET /v1/sandboxes/:id/audit': async c => {
+    'GET /v1/sandboxes/:id/audit': async (c, auth) => {
       const id = c.req.param('id') ?? '';
-      const auth = requireAuth(c);
       const url = new URL(c.req.url);
       parseQuery(auditQuerySchema, url);
       await requireSandbox(c.env, auth, id);
@@ -422,17 +490,21 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       return json({ items: [], nextCursor: null });
     },
 
-    'POST /v1/sandboxes/:id/previews': async c => {
+    'POST /v1/sandboxes/:id/previews': async (c, auth) => {
       const id = c.req.param('id') ?? '';
-      const auth = requireAuth(c);
       const body = parseBody(previewSchema, await readJsonBody(c.req.raw, SANDBOX_BODY_BYTES));
       const handle = await requireSandbox(c.env, auth, id);
+      if (handle.runtime?.workspace?.spec.repositoryPolicy === 'isolated-read-only') {
+        throw forbidden(
+          'preview_not_supported',
+          'Isolated repository sandboxes do not support previews'
+        );
+      }
       return json(await createPreview(c.env, auth, handle, body), 201);
     },
 
-    'POST /v1/sandboxes/:id/processes': async c => {
+    'POST /v1/sandboxes/:id/processes': async (c, auth) => {
       const id = c.req.param('id') ?? '';
-      const auth = requireAuth(c);
       const body = parseBody(processCreateSchema, await readJsonBody(c.req.raw, EXEC_BODY_BYTES));
       const handle = await requireSandbox(c.env, auth, id);
       const key = readIdempotencyKey(c.req.raw);
@@ -473,19 +545,17 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       }
     },
 
-    'GET /v1/sandboxes/:id/processes': async c => {
+    'GET /v1/sandboxes/:id/processes': async (c, auth) => {
       const id = c.req.param('id') ?? '';
-      const auth = requireAuth(c);
       const handle = await requireSandbox(c.env, auth, id);
       await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
       const processes = await handle.control.getWorkspaceProcesses();
       return json({ items: processes.map(processInfo) });
     },
 
-    'GET /v1/sandboxes/:id/processes/:pid': async c => {
+    'GET /v1/sandboxes/:id/processes/:pid': async (c, auth) => {
       const id = c.req.param('id') ?? '';
       const pid = c.req.param('pid') ?? '';
-      const auth = requireAuth(c);
       const handle = await requireSandbox(c.env, auth, id);
       await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
       const process = await handle.control.getWorkspaceProcess(pid);
@@ -493,10 +563,9 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       return json(processInfo(process));
     },
 
-    'GET /v1/sandboxes/:id/processes/:pid/output': async c => {
+    'GET /v1/sandboxes/:id/processes/:pid/output': async (c, auth) => {
       const id = c.req.param('id') ?? '';
       const pid = c.req.param('pid') ?? '';
-      const auth = requireAuth(c);
       const { from } = parseQuery(processOutputQuerySchema, new URL(c.req.url));
       const handle = await requireSandbox(c.env, auth, id);
       await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
@@ -508,10 +577,9 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       return json({ chunks: output.chunks.map(chunk => ({ ...chunk, encoding: 'base64' })) });
     },
 
-    'POST /v1/sandboxes/:id/processes/:pid/signal': async c => {
+    'POST /v1/sandboxes/:id/processes/:pid/signal': async (c, auth) => {
       const id = c.req.param('id') ?? '';
       const pid = c.req.param('pid') ?? '';
-      const auth = requireAuth(c);
       const body = parseBody(signalSchema, await readJsonBody(c.req.raw, SANDBOX_BODY_BYTES));
       const handle = await requireSandbox(c.env, auth, id);
       await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
@@ -529,9 +597,8 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       throw controlError(result.error);
     },
 
-    'POST /v1/sandboxes/:id/exec': async c => {
+    'POST /v1/sandboxes/:id/exec': async (c, auth) => {
       const id = c.req.param('id') ?? '';
-      const auth = requireAuth(c);
       const body = parseBody(execSchema, await readJsonBody(c.req.raw, EXEC_BODY_BYTES));
       const stream = (c.req.header('accept') ?? '').includes('application/x-ndjson');
       const handle = await requireSandbox(c.env, auth, id);
@@ -551,6 +618,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       if (claim?.kind === 'replay') {
         if (!stream) return replayResponse(claim);
         if (claim.resourceId === null) throw notFound('No such process');
+        await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
         return streamExec(handle.control, auth, claim.resourceId, {
           'idempotent-replayed': 'true',
         });
@@ -610,9 +678,8 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       }
     },
 
-    'GET /v1/sandboxes/:id/files': async c => {
+    'GET /v1/sandboxes/:id/files': async (c, auth) => {
       const id = c.req.param('id') ?? '';
-      const auth = requireAuth(c);
       const query = parseQuery(fileReadQuerySchema, new URL(c.req.url));
       const handle = await requireSandbox(c.env, auth, id);
       await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
@@ -629,9 +696,8 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       });
     },
 
-    'PUT /v1/sandboxes/:id/files': async c => {
+    'PUT /v1/sandboxes/:id/files': async (c, auth) => {
       const id = c.req.param('id') ?? '';
-      const auth = requireAuth(c);
       const query = parseQuery(fileQuerySchema, new URL(c.req.url));
       const handle = await requireSandbox(c.env, auth, id);
       const ready = await requireReady(c.env, auth, handle, c.req.raw);
@@ -658,9 +724,8 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       return json({ path: query.path, bytes: written.value.size });
     },
 
-    'DELETE /v1/sandboxes/:id/files': async c => {
+    'DELETE /v1/sandboxes/:id/files': async (c, auth) => {
       const id = c.req.param('id') ?? '';
-      const auth = requireAuth(c);
       const query = parseQuery(fileReadQuerySchema, new URL(c.req.url));
       const handle = await requireSandbox(c.env, auth, id);
       const ready = await requireReady(c.env, auth, handle, c.req.raw);
@@ -669,9 +734,8 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       return new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } });
     },
 
-    'GET /v1/sandboxes/:id/files/list': async c => {
+    'GET /v1/sandboxes/:id/files/list': async (c, auth) => {
       const id = c.req.param('id') ?? '';
-      const auth = requireAuth(c);
       const query = parseQuery(fileListQuerySchema, new URL(c.req.url));
       const handle = await requireSandbox(c.env, auth, id);
       await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
@@ -685,12 +749,12 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       return json(result.value);
     },
 
-    'POST /v1/sandboxes/:id/chats': async c => {
+    'POST /v1/sandboxes/:id/chats': async (c, auth) => {
       const id = c.req.param('id') ?? '';
-      const auth = requireAuth(c);
       const body = parseBody(createChatSchema, await readJsonBody(c.req.raw, SANDBOX_BODY_BYTES));
       if (body.model === undefined) throw invalid('model_required', 'A model is required');
       const handle = await requireSandbox(c.env, auth, id);
+      assertWorkspaceModel(handle, body.model);
       const key = mutationKey(c.req.raw, auth);
       const claim =
         key === null
@@ -712,6 +776,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       try {
         await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
         await assertBillableBalance(c.env, auth.token, auth.principal.orgId);
+        await assertFactoryRequestLive(auth);
         const created = await createChat(
           c.env,
           auth,
@@ -737,33 +802,29 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       }
     },
 
-    'GET /v1/sandboxes/:id/chats': async c => {
+    'GET /v1/sandboxes/:id/chats': async (c, auth) => {
       const id = c.req.param('id') ?? '';
-      const auth = requireAuth(c);
       const handle = await requireSandbox(c.env, auth, id);
       const rows = await listChatsForWorktree(c.env, auth, handle.row.worktreeId);
       return json(workspaceChatListResponseSchema.parse({ items: rows }));
     },
 
-    'GET /v1/chats': async c => {
-      const auth = requireAuth(c);
+    'GET /v1/chats': async (c, auth) => {
       const query = parseQuery(chatListQuerySchema, new URL(c.req.url));
       const items = await listChats(c.env, auth, query.limit ?? 25);
       return json({ items });
     },
 
-    'GET /v1/chats/:id': async c => {
+    'GET /v1/chats/:id': async (c, auth) => {
       const id = c.req.param('id') ?? '';
-      const auth = requireAuth(c);
       const chat = await requireChat(c.env, auth, id);
       const view = await getChat(chat);
       await assertFactoryRequestLive(auth);
       return json(view);
     },
 
-    'DELETE /v1/chats/:id': async c => {
+    'DELETE /v1/chats/:id': async (c, auth) => {
       const id = c.req.param('id') ?? '';
-      const auth = requireAuth(c);
       const key = readIdempotencyKey(c.req.raw);
       const claim =
         key === null
@@ -809,13 +870,13 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       }
     },
 
-    'POST /v1/chats/:id/messages': async c => {
+    'POST /v1/chats/:id/messages': async (c, auth) => {
       const id = c.req.param('id') ?? '';
-      const auth = requireAuth(c);
       const body = parseBody(sendMessageSchema, await readJsonBody(c.req.raw, SANDBOX_BODY_BYTES));
       if (body.model === undefined) throw invalid('model_required', 'A model is required');
       const chat = await requireChat(c.env, auth, id);
       if (auth.credential === 'workflow') {
+        assertWorkspaceModel(chat.factorySandbox, body.model);
         return sendFactoryMessage(
           c.env,
           auth,
@@ -829,6 +890,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
         );
       }
       const row = await requireSandbox(c.env, auth, chat.worktreeId);
+      assertWorkspaceModel(row, body.model);
       const key = readIdempotencyKey(c.req.raw);
       const claim =
         key === null
@@ -881,10 +943,9 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       }
     },
 
-    'GET /v1/chats/:id/turns/:messageId': async c => {
+    'GET /v1/chats/:id/turns/:messageId': async (c, auth) => {
       const id = c.req.param('id') ?? '';
       const messageId = c.req.param('messageId') ?? '';
-      const auth = requireAuth(c);
       const chat = await requireChat(c.env, auth, id);
       const turn = await getTurn(chat, messageId);
       if (turn === null) throw notFound('No such turn');
@@ -892,19 +953,17 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       return json(turn);
     },
 
-    'GET /v1/chats/:id/interactions': async c => {
+    'GET /v1/chats/:id/interactions': async (c, auth) => {
       const id = c.req.param('id') ?? '';
-      const auth = requireAuth(c);
       const chat = await requireChat(c.env, auth, id);
       const items = await getInteractions(chat, auth.factory?.grantId);
       await assertFactoryRequestLive(auth);
       return json(interactionsResponse.parse({ items }));
     },
 
-    'POST /v1/chats/:id/interactions/:iid/reply': async c => {
+    'POST /v1/chats/:id/interactions/:iid/reply': async (c, auth) => {
       const id = c.req.param('id') ?? '';
       const iid = c.req.param('iid') ?? '';
-      const auth = requireAuth(c);
       const body = parseBody(
         replyInteractionSchema,
         await readJsonBody(c.req.raw, SANDBOX_BODY_BYTES)
@@ -928,13 +987,12 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       // No balance check: a live answer queues nothing, and the shared answer admission checks
       // the balance before a reply that continues a settled turn.
       await replyInteraction(c.env, auth, chat, iid, body.answers, requestContext(c));
-      return json({ replied: true });
+      return json(replyInteractionResponseSchema.parse({ replied: true }));
     },
 
-    'POST /v1/chats/:id/interactions/:iid/reject': async c => {
+    'POST /v1/chats/:id/interactions/:iid/reject': async (c, auth) => {
       const id = c.req.param('id') ?? '';
       const iid = c.req.param('iid') ?? '';
-      const auth = requireAuth(c);
       parseBody(rejectInteractionSchema, await readJsonBody(c.req.raw, SANDBOX_BODY_BYTES));
       const chat = await requireChat(c.env, auth, id);
       if (auth.credential === 'workflow') {
@@ -944,19 +1002,17 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
         });
       }
       await rejectInteraction(c.env, auth, chat, iid, requestContext(c));
-      return json({ rejected: true });
+      return json(rejectInteractionResponseSchema.parse({ rejected: true }));
     },
 
-    'POST /v1/chats/:id/interrupt': async c => {
+    'POST /v1/chats/:id/interrupt': async (c, auth) => {
       const id = c.req.param('id') ?? '';
-      const auth = requireAuth(c);
       const chat = await requireChat(c.env, auth, id);
       return json(await interruptChat(chat));
     },
 
-    'POST /v1/chats/:id/stop': async c => {
+    'POST /v1/chats/:id/stop': async (c, auth) => {
       const id = c.req.param('id') ?? '';
-      const auth = requireAuth(c);
       const chat = await requireChat(c.env, auth, id);
       if (auth.credential === 'workflow') {
         const key = mutationKey(c.req.raw, auth);
@@ -969,18 +1025,16 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
   };
 
   for (const route of V1_ROUTES) {
-    const handler = handlers[route.id];
     const method = route.method.toLowerCase() as 'get' | 'post' | 'put' | 'patch' | 'delete';
     app[method](route.path, async c => {
       try {
-        if (route.id !== 'GET /v1/openapi.json') {
-          const auth = await authenticateV1(c.env, c.req.raw, route.id, requestContext(c));
-          rememberAuth(c.req.raw, auth);
-          if (auth !== null && !V1_ENTITLEMENT_EXEMPT_ROUTES.has(route.id)) {
-            assertSandboxV1Enabled(c.env, auth.principal);
-          }
+        if (route.id === 'GET /v1/openapi.json') return openApiDocument();
+        const auth = await authenticateV1(c.env, c.req.raw, route.id, requestContext(c));
+        if (auth === null) throw new V1Failure(401, 'unauthorized', 'Authentication is required');
+        if (!V1_ENTITLEMENT_EXEMPT_ROUTES.has(route.id)) {
+          assertSandboxV1Enabled(c.env, auth.principal);
         }
-        return await handler(c);
+        return await handlers[route.id](c, auth);
       } catch (error) {
         return handleFailure(route.id, error);
       }
@@ -1011,7 +1065,7 @@ function handleFailure(routeId: V1RouteId, error: unknown): Response {
   logControlDiagnostic(
     'cloud_agent_sandbox_v1_failure',
     {
-      route: diagnosticCause(routeId),
+      route: sanitizeDiagnosticToken(routeId),
       reason: failure.code,
       status: failure.status,
       ...(error instanceof TRPCError ? { trpcCode: error.code } : {}),

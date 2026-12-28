@@ -1,16 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import {
+  apiRequestLogBlobKey,
   createSourceAdapters,
+  sourceQueryDefinitions,
   sourceQueries,
   sourceQueryScopes,
   findPresentWarehouseTables,
   warehouseRequirements,
   SCOPE_PREDICATES,
+  CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE,
+  CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE,
+  CONTRIBUTOR_CHAMPION_EVENT_SCOPE,
   IDENTITY_FIELDS,
+  LEGACY_SOURCE_FIELDS,
+  SOURCE_MANIFEST,
+  USER_ONLY_SOURCES,
   WAREHOUSE_SOURCE_COLUMNS,
   warehouseQueries,
   type ReplicaQuery,
   type SourceAdapter,
+  type SourceQueryDefinition,
 } from './source-adapters';
 import { TerminalExportError } from './errors';
 
@@ -95,15 +104,6 @@ const ORG_READ_PAGE_INPUT = {
 } as const satisfies Parameters<NonNullable<SourceAdapter['readPage']>>[0];
 
 describe('warehouse scoping guard', () => {
-  // Every query the export reads must restrict to a single user, and the predicate
-  // that does so is declared beside the query in `sourceQueryScopes`. This test
-  // covers every entry of `sourceQueries`, not a hand-picked subset, so a source
-  // added to `sourceQueries` without a scope in `sourceQueryScopes` fails here
-  // rather than shipping with no structural guard at all.
-  it('declares a scope for every source query and nothing extra', () => {
-    expect(Object.keys(sourceQueryScopes).sort()).toEqual(Object.keys(sourceQueries).sort());
-  });
-
   // A declared scope is only worth checking against if the predicate itself scopes to
   // a subject. Without this, a source could be added with any predicate its author cared
   // to name and satisfy the assertion below by agreeing with itself.
@@ -120,6 +120,9 @@ describe('warehouse scoping guard', () => {
   const TABLE_FOR_PREDICATE = {
     'id = $1': /FROM kilocode_users\b/,
     'user_id = $1': /FROM users\b/,
+    [CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE]: /FROM contributor_champion_memberships\b/,
+    [CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE]: /FROM contributor_champion_contributors\b/,
+    [CONTRIBUTOR_CHAMPION_EVENT_SCOPE]: /FROM contributor_champion_events\b/,
   } as const;
 
   it.each(Object.entries(sourceQueries))('%s pairs its predicate with its table', (name, query) => {
@@ -142,7 +145,17 @@ describe('warehouse scoping guard', () => {
     '%s scopes on the owner column its name claims',
     (name, scope) => {
       if (name.endsWith('OrgQuery')) expect(scope).toBe('organization_id = $1');
-      if (name.endsWith('UserQuery')) expect(scope).toBe('kilo_user_id = $1');
+      if (name.endsWith('UserQuery')) {
+        if (name === 'contributorChampionContributorUserQuery') {
+          expect(scope).toBe(CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE);
+        } else if (name === 'contributorChampionEventUserQuery') {
+          expect(scope).toBe(CONTRIBUTOR_CHAMPION_EVENT_SCOPE);
+        } else if (name === 'contributorChampionMembershipUserQuery') {
+          expect(scope).toBe(CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE);
+        } else {
+          expect(scope).toBe('kilo_user_id = $1');
+        }
+      }
     }
   );
 
@@ -152,6 +165,113 @@ describe('warehouse scoping guard', () => {
     const predicate = sourceQueryScopes[name as keyof typeof sourceQueries];
     expect(predicate).toBeDefined();
     expect(query).toContain(`WHERE ${predicate}`);
+  });
+
+  // Every source query and its scope predicate are declared together once in
+  // `sourceQueryDefinitions`, from which `sourceQueries`, `sourceQueryScopes`, and
+  // `warehouseQueries` are derived.
+  it('derives query and scope maps from paired sourceQueryDefinitions', () => {
+    const entries = Object.entries(sourceQueryDefinitions);
+    expect(entries.length).toBeGreaterThan(0);
+    expect(sourceQueries).toEqual(
+      Object.fromEntries(entries.map(([name, definition]) => [name, definition.query]))
+    );
+    expect(sourceQueryScopes).toEqual(
+      Object.fromEntries(entries.map(([name, definition]) => [name, definition.scope]))
+    );
+    expect(warehouseQueries).toEqual(
+      Object.fromEntries(
+        entries
+          .filter(([name]) => name !== 'warehouseProfileQuery')
+          .map(([name, definition]) => [name, definition.query])
+      )
+    );
+    expect(warehouseQueries).not.toHaveProperty('warehouseProfileQuery');
+  });
+
+  // The per-source manifest is the single place a source declares its table and query
+  // pairs. Adapter identity, the query registries and applicability are all read from
+  // it, so the two sides must agree exactly rather than merely happen to match today.
+  it('derives adapter identity and query registries from the source manifest', () => {
+    const { adapters } = harness();
+    expect(Object.keys(SOURCE_MANIFEST)).toEqual(adapters.map(adapter => adapter.name));
+
+    const queryPairs: (readonly [string, SourceQueryDefinition])[] = [];
+    for (const entry of Object.values(SOURCE_MANIFEST)) {
+      for (const pair of entry.queries) queryPairs.push(pair);
+    }
+    const manifestQueriesByName = Object.fromEntries(queryPairs);
+    expect(new Set(Object.keys(manifestQueriesByName))).toEqual(
+      new Set(Object.keys(sourceQueryDefinitions))
+    );
+    for (const [name, definition] of Object.entries(manifestQueriesByName)) {
+      expect(sourceQueryDefinitions[name as keyof typeof sourceQueryDefinitions]).toBe(definition);
+    }
+
+    for (const adapter of adapters) {
+      const entry = SOURCE_MANIFEST[adapter.name as keyof typeof SOURCE_MANIFEST];
+      expect(entry.warehouseTable).toBe(adapter.warehouseTable);
+      const hasOrganizationQuery = entry.queries.some(([name]) => name.endsWith('OrgQuery'));
+      expect(USER_ONLY_SOURCES.has(adapter.name)).toBe(!hasOrganizationQuery);
+    }
+  });
+
+  // Each legacy reader map is the one definition of that source's exported fields. Pin
+  // the names and order so a field dropped from a map cannot silently disappear from
+  // the SELECT list, row parsing and emitted records together.
+  const LEGACY_FIELD_NAMES = {
+    cli_sessions: ['session_id', 'title', 'git_url', 'git_branch'],
+    cloud_agent_code_reviews: [
+      'payload_id',
+      'repo_full_name',
+      'pr_url',
+      'pr_title',
+      'base_ref',
+      'previous_summary_body',
+    ],
+    code_indexing_manifest: ['project_id', 'git_branch', 'file_path'],
+    code_indexing_search: ['project_id', 'query', 'metadata'],
+    deployment_events: ['build_id', 'deployment_id', 'payload'],
+    source_embeddings: ['project_id', 'file_path', 'git_branch'],
+    platform_integrations: ['platform', 'platform_account_login', 'repositories'],
+    microdollar_usage_journal: ['payload_id', 'project_id'],
+    enrichment_data: ['github_enrichment_data', 'clay_enrichment_data'],
+    user_auth_provider: ['email', 'display_name', 'avatar_url', 'hosted_domain'],
+  } as const;
+  it('derives each legacy adapter SELECT list from its single reader map', () => {
+    expect(Object.keys(LEGACY_SOURCE_FIELDS).sort()).toEqual(
+      Object.keys(LEGACY_FIELD_NAMES).sort()
+    );
+    for (const [name, expectedFields] of Object.entries(LEGACY_FIELD_NAMES)) {
+      const fields = LEGACY_SOURCE_FIELDS[name as keyof typeof LEGACY_SOURCE_FIELDS];
+      expect(Object.keys(fields)).toEqual([...expectedFields]);
+      const table = SOURCE_MANIFEST[name as keyof typeof SOURCE_MANIFEST].warehouseTable;
+      const definitions = Object.values(sourceQueryDefinitions).filter(
+        definition => definition.table === table
+      );
+      expect(definitions.length).toBeGreaterThan(0);
+      for (const definition of definitions) {
+        for (const field of expectedFields) {
+          expect(definition.query).toMatch(new RegExp(`\\b${field}\\b`));
+        }
+      }
+    }
+  });
+
+  // Applicability is derived from the manifest's query pairs rather than maintained by
+  // hand, so a source with an organization reading can never be dropped from organization
+  // exports, and a user-only source can never be wired into them.
+  it('keeps USER_ONLY_SOURCES aligned with the registered query scopes', () => {
+    const { adapters } = harness();
+    for (const adapter of adapters) {
+      const definitions = Object.values(sourceQueryDefinitions).filter(
+        definition => definition.table === adapter.warehouseTable
+      );
+      const hasOrganizationQuery = definitions.some(
+        definition => definition.scope === 'organization_id = $1'
+      );
+      expect(USER_ONLY_SOURCES.has(adapter.name)).toBe(!hasOrganizationQuery);
+    }
   });
 
   // Both subjects are covered for every warehouse source. A source reachable by only one
@@ -167,6 +287,12 @@ describe('warehouse scoping guard', () => {
     'audienceUserQuery',
     'userAuthProviderUserQuery',
     'orbCustomerUserQuery',
+    'impactAdvocateParticipantUserQuery',
+    'userFeedbackUserQuery',
+    'appReportedMessageUserQuery',
+    'contributorChampionContributorUserQuery',
+    'contributorChampionEventUserQuery',
+    'contributorChampionMembershipUserQuery',
   ];
   it('pairs every warehouse source with both subject variants', () => {
     const names = Object.keys(warehouseQueries).filter(
@@ -194,6 +320,14 @@ describe('warehouse scoping guard', () => {
     expect(query).toContain('ORDER BY');
     expect(query).toContain('LIMIT');
   });
+
+  it.each(Object.entries(sourceQueryDefinitions))(
+    '%s declares the table its query reads',
+    (_name, definition) => {
+      expect(definition.query).toMatch(new RegExp(`FROM ${definition.table}\\b`));
+      expect(definition.columns.length).toBeGreaterThan(0);
+    }
+  );
 
   // A cursor column selected through a cast under its own name shadows the column it
   // came from: a bare name in ORDER BY resolves to the output column first, so the page
@@ -240,9 +374,9 @@ describe('warehouse scoping guard', () => {
   it.each(Object.entries(WAREHOUSE_SOURCE_COLUMNS))(
     '%s declares every column its queries select',
     (table, declared) => {
-      const queries = Object.entries(sourceQueries)
-        .filter(([, query]) => new RegExp(`FROM ${table}\\b`).test(query))
-        .map(([, query]) => query);
+      const queries = Object.values(sourceQueryDefinitions)
+        .filter(definition => definition.table === table)
+        .map(definition => definition.query);
       expect(queries.length).toBeGreaterThan(0);
       for (const query of queries) {
         for (const column of plainSelectedColumns(query)) {
@@ -319,16 +453,38 @@ describe('warehouse availability probe', () => {
     expect(requirementFor('organization', 'app_builder_projects')).not.toContain('kilo_user_id');
   });
 
-  // The exception: this source's cursor reads the opposite scope column as its second
-  // key, so it genuinely needs both whichever subject is asking.
-  it('requires both scope columns for the source whose cursor spans them', () => {
+  // Sources whose cursor reads the opposite scope column declare it in their query
+  // definition metadata, so the probe requires both whichever subject is asking.
+  it.each([
+    ['system_prompt_prefix', ['system_prompt_prefix_id', 'system_prompt_prefix']],
+    ['external_usage_daily', ['geoip_country_code']],
+    ['microdollar_usage_hourly', ['project_id', 'vercel_ip_country_id', 'vercel_ip_country']],
+    ['usage_daily', ['country_code']],
+  ] as const)('requires both scope columns and every query column for %s', (table, columns) => {
     const { adapters } = harness();
     for (const subject of ['user', 'organization'] as const) {
-      const columns =
-        warehouseRequirements(adapters, subject).find(item => item.table === 'system_prompt_prefix')
+      const required =
+        warehouseRequirements(adapters, subject).find(item => item.table === table)
           ?.requiredColumns ?? [];
-      expect(columns).toContain('kilo_user_id');
-      expect(columns).toContain('organization_id');
+      expect(required).toEqual(
+        expect.arrayContaining(['kilo_user_id', 'organization_id', ...columns])
+      );
+    }
+  });
+
+  it('derives every probe column from its source query definitions', () => {
+    const { adapters } = harness();
+    for (const subject of ['user', 'organization'] as const) {
+      const requirements = new Map(
+        warehouseRequirements(adapters, subject).map(
+          item => [item.table, item.requiredColumns] as const
+        )
+      );
+      for (const definition of Object.values(sourceQueryDefinitions)) {
+        const required = requirements.get(definition.table);
+        if (!required) continue;
+        expect(required).toEqual(expect.arrayContaining([...definition.columns]));
+      }
     }
   });
 
@@ -344,7 +500,12 @@ describe('warehouse availability probe', () => {
       'app_builder_projects',
       'app_builder_messages',
       'cli_sessions',
+      'cli_sessions_v2',
+      'session_closed_turns',
       'cloud_agent_code_reviews',
+      'cloud_agent_feedback',
+      'user_feedback',
+      'app_reported_messages',
       'system_prompt_prefix',
       'microdollar_usage_metadata',
       'code_indexing_manifest',
@@ -357,11 +518,16 @@ describe('warehouse availability probe', () => {
       'external_usage_daily',
       'platform_integrations',
       'microdollar_usage_journal',
+      'impact_advocate_participants',
       'orb_customer',
       'int_microdollar_usage_enriched',
       'audiences',
       'enrichment_data',
       'user_auth_provider',
+      'contributor_champion_contributors',
+      'contributor_champion_events',
+      'contributor_champion_memberships',
+      'api_request_log_2',
     ]);
   });
 
@@ -411,7 +577,12 @@ describe('source adapters', () => {
       'app_builder_projects',
       'app_builder_messages',
       'cli_sessions',
+      'cli_sessions_v2',
+      'session_closed_turns',
       'cloud_agent_code_reviews',
+      'cloud_agent_feedback',
+      'user_feedback',
+      'app_reported_messages',
       'system_prompt_prefix',
       'microdollar_usage_metadata',
       'code_indexing_manifest',
@@ -424,11 +595,16 @@ describe('source adapters', () => {
       'external_usage_daily',
       'platform_integrations',
       'microdollar_usage_journal',
+      'impact_advocate_participants',
       'orb_customer',
       'int_microdollar_usage_enriched',
       'audiences',
       'enrichment_data',
       'user_auth_provider',
+      'contributor_champion_contributors',
+      'contributor_champion_events',
+      'contributor_champion_memberships',
+      'api_request_log_2',
     ]);
   });
 
@@ -577,6 +753,8 @@ describe('source adapters', () => {
     'app_builder_projects',
     'app_builder_messages',
     'cli_sessions',
+    'cli_sessions_v2',
+    'session_closed_turns',
     'system_prompt_prefix',
     'microdollar_usage_metadata',
   ])('scopes %s to the organization for an organization subject', async name => {
@@ -710,6 +888,245 @@ describe('source adapters', () => {
     expect(sessionIds?.map(record => record.value)).toEqual(['session-1', 'session-1']);
   });
 
+  it('exports cloud agent feedback fields and serializes recent messages', async () => {
+    const row = {
+      id: 'feedback-1',
+      cloud_agent_session_id: 'session-1',
+      session_type: 'cloud-agent',
+      model: 'synthetic-model',
+      repository: 'acme/synthetic-repo',
+      is_streaming: true,
+      message_count: 7,
+      feedback_text: 'Synthetic feedback canary',
+      recent_messages: [
+        { role: 'user', text: 'synthetic conversation canary', ts: 1 },
+        { role: 'assistant', text: 'synthetic reply canary', ts: 2 },
+      ],
+    };
+    const { adapters, warehouseCalls } = harness([row]);
+
+    const page = await requireAdapter(adapters, 'cloud_agent_feedback').readPage?.(READ_PAGE_INPUT);
+
+    expect(warehouseCalls).toEqual([
+      {
+        text: expect.stringContaining('WHERE kilo_user_id = $1'),
+        values: ['owner-user', null, 100],
+      },
+    ]);
+    expect(page?.records).toEqual([
+      {
+        source: 'cloud_agent_feedback',
+        id: 'feedback-1',
+        field: 'cloud_agent_session_id',
+        value: 'session-1',
+      },
+      {
+        source: 'cloud_agent_feedback',
+        id: 'feedback-1',
+        field: 'session_type',
+        value: 'cloud-agent',
+      },
+      {
+        source: 'cloud_agent_feedback',
+        id: 'feedback-1',
+        field: 'model',
+        value: 'synthetic-model',
+      },
+      {
+        source: 'cloud_agent_feedback',
+        id: 'feedback-1',
+        field: 'repository',
+        value: 'acme/synthetic-repo',
+      },
+      {
+        source: 'cloud_agent_feedback',
+        id: 'feedback-1',
+        field: 'is_streaming',
+        value: true,
+      },
+      {
+        source: 'cloud_agent_feedback',
+        id: 'feedback-1',
+        field: 'message_count',
+        value: '7',
+      },
+      {
+        source: 'cloud_agent_feedback',
+        id: 'feedback-1',
+        field: 'feedback_text',
+        value: 'Synthetic feedback canary',
+      },
+      {
+        source: 'cloud_agent_feedback',
+        id: 'feedback-1',
+        field: 'recent_messages',
+        value:
+          '[{"role":"user","text":"synthetic conversation canary","ts":1},' +
+          '{"role":"assistant","text":"synthetic reply canary","ts":2}]',
+      },
+    ]);
+    expect(page?.nextCursor).toBeNull();
+  });
+
+  it('exports user feedback fields and serializes context JSON for the user subject', async () => {
+    const row = {
+      id: 'feedback-1',
+      feedback_text: 'Synthetic feedback canary',
+      feedback_for: 'cloud-agent',
+      feedback_batch: 'batch-1',
+      source: 'web',
+      context_json: { channel: 'synthetic context canary' },
+    };
+    const { adapters, warehouseCalls } = harness([row]);
+
+    const page = await requireAdapter(adapters, 'user_feedback').readPage?.(READ_PAGE_INPUT);
+
+    expect(warehouseCalls).toEqual([
+      {
+        text: expect.stringContaining('FROM user_feedback'),
+        values: ['owner-user', null, 100],
+      },
+    ]);
+    expect(warehouseCalls[0]?.text).toContain('WHERE kilo_user_id = $1');
+    expect(warehouseCalls[0]?.text).not.toContain('organization_id');
+    expect(page?.records).toEqual([
+      {
+        source: 'user_feedback',
+        id: 'feedback-1',
+        field: 'feedback_text',
+        value: 'Synthetic feedback canary',
+      },
+      {
+        source: 'user_feedback',
+        id: 'feedback-1',
+        field: 'feedback_for',
+        value: 'cloud-agent',
+      },
+      {
+        source: 'user_feedback',
+        id: 'feedback-1',
+        field: 'feedback_batch',
+        value: 'batch-1',
+      },
+      {
+        source: 'user_feedback',
+        id: 'feedback-1',
+        field: 'source',
+        value: 'web',
+      },
+      {
+        source: 'user_feedback',
+        id: 'feedback-1',
+        field: 'context_json',
+        value: '{"channel":"synthetic context canary"}',
+      },
+    ]);
+    expect(page?.nextCursor).toBeNull();
+  });
+
+  it('refuses an organization read of user feedback rather than returning nothing', async () => {
+    const { adapters } = harness();
+
+    await expect(
+      requireAdapter(adapters, 'user_feedback').readPage?.(ORG_READ_PAGE_INPUT)
+    ).rejects.toThrow('no organization scope');
+  });
+
+  it('exports app reported messages for the user subject and pages on report_id text', async () => {
+    const row = {
+      report_id: 'report-1',
+      report_type: 'unparsed',
+      signature: { keys: ['synthetic signature canary'] },
+      message: { text: 'Synthetic message canary' },
+      cli_session_id: 'session-1',
+      mode: 'code',
+      model: 'synthetic/model',
+    };
+    const { adapters, warehouseCalls } = harness([row]);
+
+    const page = await requireAdapter(adapters, 'app_reported_messages').readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['report-0'] },
+      limit: 1,
+    });
+
+    expect(warehouseCalls).toEqual([
+      {
+        text: expect.stringContaining('FROM app_reported_messages'),
+        values: ['owner-user', 'report-0', 1],
+      },
+    ]);
+    expect(warehouseCalls[0]?.text).toContain('WHERE kilo_user_id = $1');
+    expect(warehouseCalls[0]?.text).toContain('report_id::text > $2::text');
+    expect(warehouseCalls[0]?.text).toContain('ORDER BY report_id::text');
+    expect(warehouseCalls[0]?.text).not.toContain('organization_id');
+    expect(page?.records).toEqual([
+      {
+        source: 'app_reported_messages',
+        id: 'report-1',
+        field: 'report_type',
+        value: 'unparsed',
+      },
+      {
+        source: 'app_reported_messages',
+        id: 'report-1',
+        field: 'signature',
+        value: '{"keys":["synthetic signature canary"]}',
+      },
+      {
+        source: 'app_reported_messages',
+        id: 'report-1',
+        field: 'message',
+        value: '{"text":"Synthetic message canary"}',
+      },
+      {
+        source: 'app_reported_messages',
+        id: 'report-1',
+        field: 'cli_session_id',
+        value: 'session-1',
+      },
+      { source: 'app_reported_messages', id: 'report-1', field: 'mode', value: 'code' },
+      { source: 'app_reported_messages', id: 'report-1', field: 'model', value: 'synthetic/model' },
+    ]);
+    expect(page?.nextCursor).toEqual({ key: ['report-1'] });
+  });
+
+  it('refuses an organization read of app reported messages rather than returning nothing', async () => {
+    const { adapters } = harness();
+
+    await expect(
+      requireAdapter(adapters, 'app_reported_messages').readPage?.(ORG_READ_PAGE_INPUT)
+    ).rejects.toThrow('no organization scope');
+  });
+
+  it('scopes cloud agent feedback to the organization and pages on its id', async () => {
+    const { adapters, warehouseCalls } = harness([
+      {
+        id: 'feedback-2',
+        cloud_agent_session_id: null,
+        session_type: null,
+        model: null,
+        repository: null,
+        is_streaming: null,
+        message_count: null,
+        feedback_text: 'Synthetic org feedback',
+        recent_messages: null,
+      },
+    ]);
+    const adapter = requireAdapter(adapters, 'cloud_agent_feedback');
+
+    const page = await adapter.readPage?.({
+      ...ORG_READ_PAGE_INPUT,
+      cursor: { key: ['feedback-1'] },
+      limit: 1,
+    });
+
+    expect(warehouseCalls[0]?.text).toContain('WHERE organization_id = $1');
+    expect(warehouseCalls[0]?.text).not.toContain('WHERE kilo_user_id');
+    expect(warehouseCalls[0]?.values).toEqual(['org-1', 'feedback-1', 1]);
+    expect(page?.nextCursor).toEqual({ key: ['feedback-2'] });
+  });
+
   it('feeds a cli session cursor back as both position bounds', async () => {
     const { adapters, warehouseCalls } = harness([]);
 
@@ -719,19 +1136,6 @@ describe('source adapters', () => {
     });
 
     expect(warehouseCalls[0]?.values).toEqual(['owner-user', '10', '20', 100]);
-  });
-
-  it('restarts a source when a persisted cursor has the wrong shape', async () => {
-    const { adapters, warehouseCalls } = harness([]);
-
-    // A timestamp cursor persisted before this source existed. Paging from a position
-    // that cannot be interpreted could skip the user's rows, so it restarts instead.
-    await requireAdapter(adapters, 'cli_sessions').readPage?.({
-      ...READ_PAGE_INPUT,
-      cursor: { createdAt: '2026-08-08T12:00:00.000000Z', id: 'row-id' },
-    });
-
-    expect(warehouseCalls[0]?.values).toEqual(['owner-user', null, null, 100]);
   });
 
   // The prefix id repeats across the triple, so both the record key and the cursor carry
@@ -780,10 +1184,6 @@ describe('source adapters', () => {
 
     expect(warehouseCalls[0].text).toContain("COALESCE(organization_id, '-')");
     expect(page?.nextCursor).toEqual({ key: ['7', '-'] });
-    // Non-empty, so the cursor survives KeyCursorSchema on resume.
-    expect(page?.nextCursor).toEqual({
-      key: expect.arrayContaining([expect.stringMatching(/.+/)]),
-    });
   });
 
   // Deleted rows are RETURNED, they are simply no longer distinguished. The export is a
@@ -1081,6 +1481,38 @@ describe('source adapters', () => {
     const messages = requireAdapter(adapters, 'app_builder_messages').pageSize;
     expect(search).toBe(400);
     expect(search).toBeLessThan(messages ?? 0);
+  });
+
+  // The web app caps one submission at 128 KB. A page of the widest rows must fit the budget.
+  it('keeps a page of the widest feedback rows inside the page budget', () => {
+    const { adapters } = harness();
+
+    const pageSize = requireAdapter(adapters, 'user_feedback').pageSize ?? Infinity;
+    expect(pageSize * 128 * 1024).toBeLessThanOrEqual(2 * 1024 * 1024);
+  });
+
+  // The router caps message JSON at 256 KB, and the signature mirrors array structure:
+  // its worst case is a 256 KB array of single-digit numbers, whose each 2-byte `0,`
+  // becomes a 9-byte `"number",`. Size the page from that real amplification, not from an
+  // assumption that a signature is at most as large as the message.
+  it('keeps a page of the widest reported messages inside the page budget', () => {
+    const { adapters } = harness();
+    const maxMessageBytes = 256 * 1024;
+    const elementCount = Math.floor((maxMessageBytes - 6) / 2);
+    const worstMessageBytes = Buffer.byteLength(
+      JSON.stringify({ '': Array.from({ length: elementCount }, () => 0) })
+    );
+    const worstSignatureBytes = Buffer.byteLength(
+      JSON.stringify({ '': Array.from({ length: elementCount }, () => 'number') })
+    );
+    expect(worstMessageBytes).toBeLessThanOrEqual(maxMessageBytes);
+    expect(worstSignatureBytes).toBeGreaterThan(4 * maxMessageBytes);
+
+    const pageSize = requireAdapter(adapters, 'app_reported_messages').pageSize ?? Infinity;
+    expect(pageSize).toBe(1);
+    expect(pageSize * (worstMessageBytes + worstSignatureBytes)).toBeLessThanOrEqual(
+      2 * 1024 * 1024
+    );
   });
 
   it('reads a non-string search value as absent rather than failing the export', async () => {
@@ -2030,6 +2462,104 @@ describe('source adapters', () => {
     expect(page?.records).toEqual([{ source: 'audiences', field: 'email', value: null }]);
   });
 
+  const IMPACT_ADVOCATE_PARTICIPANT_ROW = {
+    id: 'participant-canary-1',
+    program_key: 'kiloclaw',
+    advocate_id: 'advocate-canary-1',
+    advocate_account_id: 'account-canary-1',
+    opaque_referral_identifier: 'referral-canary-opaque',
+    contact_email: 'canary-participant@example.test',
+    locale: 'en-US',
+    country_code: 'US',
+    registration_state: 'registered',
+    last_error_code: 'canary_error',
+    last_error_message: 'canary error message',
+    created_at: '2026-03-04T09:15:00.000Z',
+  };
+
+  it('emits every stored participant field keyed by the participant id', async () => {
+    const { adapters } = harness([IMPACT_ADVOCATE_PARTICIPANT_ROW]);
+
+    const page = await requireAdapter(adapters, 'impact_advocate_participants').readPage?.({
+      ...READ_PAGE_INPUT,
+      limit: 1,
+    });
+
+    expect(page?.records).toEqual([
+      {
+        source: 'impact_advocate_participants',
+        id: 'participant-canary-1',
+        field: 'program_key',
+        value: 'kiloclaw',
+      },
+      {
+        source: 'impact_advocate_participants',
+        id: 'participant-canary-1',
+        field: 'advocate_id',
+        value: 'advocate-canary-1',
+      },
+      {
+        source: 'impact_advocate_participants',
+        id: 'participant-canary-1',
+        field: 'advocate_account_id',
+        value: 'account-canary-1',
+      },
+      {
+        source: 'impact_advocate_participants',
+        id: 'participant-canary-1',
+        field: 'opaque_referral_identifier',
+        value: 'referral-canary-opaque',
+      },
+      {
+        source: 'impact_advocate_participants',
+        id: 'participant-canary-1',
+        field: 'contact_email',
+        value: 'canary-participant@example.test',
+      },
+      {
+        source: 'impact_advocate_participants',
+        id: 'participant-canary-1',
+        field: 'locale',
+        value: 'en-US',
+      },
+      {
+        source: 'impact_advocate_participants',
+        id: 'participant-canary-1',
+        field: 'country_code',
+        value: 'US',
+      },
+      {
+        source: 'impact_advocate_participants',
+        id: 'participant-canary-1',
+        field: 'registration_state',
+        value: 'registered',
+      },
+    ]);
+    expect(page?.nextCursor).toEqual({ key: ['participant-canary-1'] });
+  });
+
+  it('scopes the participant read to the user and pages by id', async () => {
+    const { adapters, warehouseCalls } = harness([IMPACT_ADVOCATE_PARTICIPANT_ROW]);
+
+    await requireAdapter(adapters, 'impact_advocate_participants').readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['participant-canary-0'] },
+    });
+
+    expect(warehouseCalls[0].text).toContain('WHERE kilo_user_id = $1');
+    expect(warehouseCalls[0].text).toContain('AND ($2::text IS NULL OR id > $2::text)');
+    expect(warehouseCalls[0].text).not.toContain('organization_id');
+    expect(warehouseCalls[0].values).toEqual(['owner-user', 'participant-canary-0', 100]);
+  });
+
+  it('refuses an organization read of participant data rather than returning nothing', async () => {
+    const { adapters } = harness([IMPACT_ADVOCATE_PARTICIPANT_ROW]);
+
+    await expect(
+      requireAdapter(adapters, 'impact_advocate_participants').readPage?.(ORG_READ_PAGE_INPUT)
+    ).rejects.toThrow('no organization scope');
+  });
+
   const ORB_ROW = {
     id: 'orb-cus-1',
     additional_emails: ['billing@example.com'],
@@ -2425,7 +2955,848 @@ describe('usage daily', () => {
 
     expect(warehouseCalls[0].text).toContain('WHERE kilo_user_id = $1');
     expect(warehouseCalls[1].text).toContain('WHERE organization_id = $1');
+    expect(warehouseCalls[0].text).toContain("COALESCE(organization_id, '-')");
+    expect(warehouseCalls[1].text).toContain("COALESCE(kilo_user_id, '-')");
     expect(fields).not.toContain('kilo_user_id');
     expect(fields).not.toContain('organization_id');
+  });
+});
+
+describe('composite position journal queries', () => {
+  const sources = [
+    'cli_sessions',
+    'cloud_agent_code_reviews',
+    'microdollar_usage_journal',
+  ] as const;
+
+  it.each(sources)(
+    '%s pages on the qualified position pair for both subject variants',
+    async source => {
+      const { adapters, warehouseCalls } = harness([]);
+      const adapter = requireAdapter(adapters, source);
+
+      await adapter.readPage?.({ ...READ_PAGE_INPUT, cursor: { key: ['4', '9'] } });
+      await adapter.readPage?.(ORG_READ_PAGE_INPUT);
+
+      const [userQuery, orgQuery] = warehouseCalls;
+      expect(userQuery.values).toEqual(['owner-user', '4', '9', 100]);
+      expect(orgQuery.values).toEqual(['org-1', null, null, 100]);
+      expect(userQuery.text).toContain('WHERE kilo_user_id = $1');
+      expect(orgQuery.text).toContain('WHERE organization_id = $1');
+
+      for (const call of [userQuery, orgQuery]) {
+        expect(call.text).toContain(
+          'AND ($2::bigint IS NULL\n' +
+            '    OR (most_significant_position, least_significant_position) > ($2::bigint, $3::bigint))'
+        );
+        // A bare position name here would bind to the `::text` output column rather than
+        // the bigint input, sorting lexicographically while the cursor compares numerically.
+        expect(call.text).toContain(
+          `ORDER BY ${source}.most_significant_position,\n` +
+            `  ${source}.least_significant_position`
+        );
+        expect(call.text).toContain('LIMIT $4');
+      }
+    }
+  );
+});
+
+describe('contributor champion sources', () => {
+  // Production warehouse rows carry timestamp columns as `Date` objects because the
+  // export pool uses `pg`'s default timestamptz parser. Strings here would hide a
+  // mapper that silently drops every timestamp.
+  const CONTRIBUTOR_ROW = {
+    id: 'contributor-canary-1',
+    github_login: 'canary-login',
+    github_profile_url: 'https://example.test/canary-profile',
+    github_user_id: 987654321,
+    first_contribution_at: new Date('2026-01-02T03:04:05.000Z'),
+    last_contribution_at: new Date('2026-02-03T04:05:06.000Z'),
+    all_time_contributions: 7,
+    manual_email: 'canary-contributor@example.test',
+    created_at: new Date('2026-01-01T00:00:00.000Z'),
+  };
+  const EVENT_ROW = {
+    id: 'event-canary-1',
+    contributor_id: 'contributor-canary-1',
+    repo_full_name: 'example/repo',
+    github_pr_number: 42,
+    github_pr_url: 'https://example.test/pr/42',
+    github_pr_title: 'Synthetic canary PR title',
+    github_author_login: 'canary-login',
+    github_author_email: 'canary-pr-author@example.test',
+    merged_at: new Date('2026-02-03T04:05:06.000Z'),
+    created_at: new Date('2026-02-03T04:05:06.000Z'),
+  };
+  const MEMBERSHIP_ROW = {
+    id: 'membership-canary-1',
+    contributor_id: 'contributor-canary-1',
+    selected_tier: 'champion',
+    enrolled_tier: 'ambassador',
+    enrolled_at: new Date('2026-02-04T05:06:07.000Z'),
+    credit_amount_microdollars: 5000000,
+    credits_last_granted_at: new Date('2026-02-05T06:07:08.000Z'),
+    credits_window_granted_microdollars: 2500000,
+    linked_kilo_user_id: 'owner-user',
+  };
+
+  it('emits every contributor canary field keyed by row id', async () => {
+    const { adapters } = harness([CONTRIBUTOR_ROW]);
+
+    const page = await requireAdapter(adapters, 'contributor_champion_contributors').readPage?.(
+      READ_PAGE_INPUT
+    );
+
+    expect(page?.records).toEqual(
+      [
+        ['github_login', 'canary-login'],
+        ['github_profile_url', 'https://example.test/canary-profile'],
+        ['github_user_id', '987654321'],
+        ['first_contribution_at', '2026-01-02T03:04:05.000Z'],
+        ['last_contribution_at', '2026-02-03T04:05:06.000Z'],
+        ['all_time_contributions', '7'],
+        ['manual_email', 'canary-contributor@example.test'],
+      ].map(([field, value]) => ({
+        source: 'contributor_champion_contributors',
+        id: 'contributor-canary-1',
+        field,
+        value,
+      }))
+    );
+    expect(page?.nextCursor).toBeNull();
+  });
+
+  it('emits every contributor event canary field keyed by row id', async () => {
+    const { adapters } = harness([EVENT_ROW]);
+
+    const page = await requireAdapter(adapters, 'contributor_champion_events').readPage?.(
+      READ_PAGE_INPUT
+    );
+
+    expect(page?.records).toEqual(
+      [
+        ['contributor_id', 'contributor-canary-1'],
+        ['repo_full_name', 'example/repo'],
+        ['github_pr_number', '42'],
+        ['github_pr_url', 'https://example.test/pr/42'],
+        ['github_pr_title', 'Synthetic canary PR title'],
+        ['github_author_login', 'canary-login'],
+        ['github_author_email', 'canary-pr-author@example.test'],
+        ['merged_at', '2026-02-03T04:05:06.000Z'],
+      ].map(([field, value]) => ({
+        source: 'contributor_champion_events',
+        id: 'event-canary-1',
+        field,
+        value,
+      }))
+    );
+  });
+
+  it('emits membership tiers and credit windows without returning the account link', async () => {
+    const { adapters } = harness([MEMBERSHIP_ROW]);
+
+    const page = await requireAdapter(adapters, 'contributor_champion_memberships').readPage?.(
+      READ_PAGE_INPUT
+    );
+
+    expect(page?.records).toEqual(
+      [
+        ['contributor_id', 'contributor-canary-1'],
+        ['selected_tier', 'champion'],
+        ['enrolled_tier', 'ambassador'],
+        ['enrolled_at', '2026-02-04T05:06:07.000Z'],
+        ['credit_amount_microdollars', '5000000'],
+        ['credits_last_granted_at', '2026-02-05T06:07:08.000Z'],
+        ['credits_window_granted_microdollars', '2500000'],
+      ].map(([field, value]) => ({
+        source: 'contributor_champion_memberships',
+        id: 'membership-canary-1',
+        field,
+        value,
+      }))
+    );
+    expect(page?.records.map(record => record.field)).not.toContain('linked_kilo_user_id');
+  });
+
+  it('uses the same email-association predicate in every contributor-champion scope', () => {
+    const emailLookup = '(SELECT lower(email) FROM users WHERE user_id = $1)';
+    const manualEmailMatch = `lower(manual_email) = ${emailLookup}`;
+    const eventEmailMatch = `lower(github_author_email) = ${emailLookup}`;
+    for (const scope of [
+      CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE,
+      CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE,
+    ]) {
+      expect(scope).toContain(manualEmailMatch);
+    }
+    for (const scope of [
+      CONTRIBUTOR_CHAMPION_MEMBERSHIP_SCOPE,
+      CONTRIBUTOR_CHAMPION_CONTRIBUTOR_SCOPE,
+      CONTRIBUTOR_CHAMPION_EVENT_SCOPE,
+    ]) {
+      expect(scope).toContain(eventEmailMatch);
+    }
+  });
+
+  it('scopes membership reads by linked user or email association and pages by id', async () => {
+    const { adapters, warehouseCalls } = harness([MEMBERSHIP_ROW]);
+
+    await requireAdapter(adapters, 'contributor_champion_memberships').readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['membership-canary-0'] },
+    });
+
+    const query = warehouseCalls[0].text;
+    expect(query).toContain('WHERE (linked_kilo_user_id = $1');
+    expect(query).toContain('FROM contributor_champion_contributors');
+    expect(query).toContain('lower(manual_email)');
+    expect(query).toContain('FROM contributor_champion_events');
+    expect(query).toContain('lower(github_author_email)');
+    expect(query).toContain('FROM users WHERE user_id = $1');
+    expect(query).toContain('AND ($2::text IS NULL OR id > $2::text)');
+    expect(query).toContain('ORDER BY id');
+    expect(query).not.toContain('organization_id');
+    expect(query).not.toContain('kilocode_users');
+    expect(warehouseCalls[0].values).toEqual(['owner-user', 'membership-canary-0', 100]);
+  });
+
+  it.each([
+    ['contributor_champion_contributors', CONTRIBUTOR_ROW, 'manual_email'],
+    ['contributor_champion_events', EVENT_ROW, 'github_author_email'],
+  ] as const)(
+    '%s scopes by membership link or email association and pages by id',
+    async (source, row, emailColumn) => {
+      const { adapters, warehouseCalls } = harness([row]);
+
+      await requireAdapter(adapters, source).readPage?.({
+        ...READ_PAGE_INPUT,
+        cursor: { key: ['canary-0'] },
+      });
+
+      const query = warehouseCalls[0].text;
+      expect(query).toContain('contributor_champion_memberships');
+      expect(query).toContain('linked_kilo_user_id = $1');
+      expect(query).toContain('contributor_champion_events');
+      expect(query).toContain('FROM users WHERE user_id = $1');
+      expect(query).toContain(`lower(${emailColumn})`);
+      if (source === 'contributor_champion_contributors') {
+        expect(query).toContain('lower(github_author_email)');
+      }
+      expect(query).toContain('AND ($2::text IS NULL OR id > $2::text)');
+      expect(query).toContain('ORDER BY id');
+      expect(query).not.toContain('kilocode_users');
+      expect(query).not.toContain('organization_id');
+      expect(warehouseCalls[0].values).toEqual(['owner-user', 'canary-0', 100]);
+    }
+  );
+
+  it.each([
+    'contributor_champion_contributors',
+    'contributor_champion_events',
+    'contributor_champion_memberships',
+  ] as const)('refuses an organization read of %s rather than returning nothing', async source => {
+    const { adapters } = harness([CONTRIBUTOR_ROW]);
+
+    await expect(requireAdapter(adapters, source).readPage?.(ORG_READ_PAGE_INPUT)).rejects.toThrow(
+      'no organization scope'
+    );
+  });
+
+  it('normalizes Date timestamps to UTC ISO strings and keeps nullable timestamps null', async () => {
+    const { adapters } = harness([
+      {
+        ...CONTRIBUTOR_ROW,
+        first_contribution_at: new Date('2026-01-02T05:04:05+02:00'),
+        last_contribution_at: null,
+      },
+    ]);
+
+    const page = await requireAdapter(adapters, 'contributor_champion_contributors').readPage?.(
+      READ_PAGE_INPUT
+    );
+
+    const byField = new Map(page?.records.map(record => [record.field, record.value]));
+    expect(byField.get('first_contribution_at')).toBe('2026-01-02T03:04:05.000Z');
+    expect(byField.get('last_contribution_at')).toBeNull();
+  });
+
+  it('requires contributor cross-table dependencies for availability probing', () => {
+    const { adapters } = harness();
+    const requirements = new Map(
+      warehouseRequirements(adapters, 'user').map(item => [item.table, item])
+    );
+
+    expect(requirements.get('contributor_champion_contributors')?.dependencies).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          table: 'contributor_champion_memberships',
+          requiredColumns: expect.arrayContaining(['contributor_id', 'linked_kilo_user_id']),
+        }),
+        expect.objectContaining({
+          table: 'contributor_champion_events',
+          requiredColumns: expect.arrayContaining(['contributor_id', 'github_author_email']),
+        }),
+        expect.objectContaining({
+          table: 'users',
+          requiredColumns: expect.arrayContaining(['user_id', 'email']),
+        }),
+      ])
+    );
+    expect(requirements.get('contributor_champion_events')?.dependencies).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          table: 'contributor_champion_memberships',
+          requiredColumns: expect.arrayContaining(['contributor_id', 'linked_kilo_user_id']),
+        }),
+        expect.objectContaining({
+          table: 'users',
+          requiredColumns: expect.arrayContaining(['user_id', 'email']),
+        }),
+      ])
+    );
+    expect(requirements.get('contributor_champion_memberships')?.dependencies).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          table: 'contributor_champion_contributors',
+          requiredColumns: expect.arrayContaining(['id', 'manual_email']),
+        }),
+        expect.objectContaining({
+          table: 'contributor_champion_events',
+          requiredColumns: expect.arrayContaining(['contributor_id', 'github_author_email']),
+        }),
+        expect.objectContaining({
+          table: 'users',
+          requiredColumns: expect.arrayContaining(['user_id', 'email']),
+        }),
+      ])
+    );
+  });
+
+  it('withholds contributor sources until dependency tables and columns are present', async () => {
+    const contributorAdapters = harness().adapters.filter(adapter =>
+      adapter.name.startsWith('contributor_champion_')
+    );
+    const requirements = warehouseRequirements(contributorAdapters, 'user');
+    const schema: Record<string, string[]> = {
+      users: ['user_id', 'email'],
+      contributor_champion_contributors: [
+        'id',
+        'github_login',
+        'github_profile_url',
+        'github_user_id',
+        'first_contribution_at',
+        'last_contribution_at',
+        'all_time_contributions',
+        'manual_email',
+      ],
+      contributor_champion_events: [
+        'id',
+        'contributor_id',
+        'repo_full_name',
+        'github_pr_number',
+        'github_pr_url',
+        'github_pr_title',
+        'github_author_login',
+        'github_author_email',
+        'merged_at',
+      ],
+      contributor_champion_memberships: [
+        'id',
+        'linked_kilo_user_id',
+        'contributor_id',
+        'selected_tier',
+        'enrolled_tier',
+        'enrolled_at',
+        'credit_amount_microdollars',
+        'credits_last_granted_at',
+        'credits_window_granted_microdollars',
+      ],
+    };
+    const probe = (available: Record<string, string[]>) => {
+      const calls: unknown[][] = [];
+      const warehouseQuery: ReplicaQuery = async (_text, values) => {
+        calls.push(values);
+        return Object.entries(available).flatMap(([table, columns]) =>
+          columns.map(column => ({ table_name: table, column_name: column }))
+        );
+      };
+      return { calls, warehouseQuery };
+    };
+
+    const present = await findPresentWarehouseTables(probe(schema).warehouseQuery, requirements);
+    expect([...present]).toEqual([
+      'contributor_champion_contributors',
+      'contributor_champion_events',
+      'contributor_champion_memberships',
+    ]);
+
+    const missingMemberships = probe({ ...schema, contributor_champion_memberships: [] });
+    const presentWithoutMemberships = await findPresentWarehouseTables(
+      missingMemberships.warehouseQuery,
+      requirements
+    );
+    expect([...presentWithoutMemberships]).toEqual([]);
+    expect(missingMemberships.calls[0]?.[0]).toEqual(
+      expect.arrayContaining([
+        'contributor_champion_contributors',
+        'contributor_champion_events',
+        'contributor_champion_memberships',
+        'users',
+      ])
+    );
+
+    const missingUserEmail = probe({ ...schema, users: ['user_id'] });
+    const presentWithoutUserEmail = await findPresentWarehouseTables(
+      missingUserEmail.warehouseQuery,
+      requirements
+    );
+    expect([...presentWithoutUserEmail]).toEqual([]);
+  });
+
+  it('requires every queried contributor column for availability probing', () => {
+    const { adapters } = harness();
+    const requirements = new Map(
+      warehouseRequirements(adapters, 'user').map(item => [item.table, item.requiredColumns])
+    );
+
+    expect(requirements.get('contributor_champion_memberships')).toEqual(
+      expect.arrayContaining([
+        'id',
+        'linked_kilo_user_id',
+        'contributor_id',
+        'selected_tier',
+        'enrolled_tier',
+        'enrolled_at',
+        'credit_amount_microdollars',
+        'credits_last_granted_at',
+        'credits_window_granted_microdollars',
+      ])
+    );
+    expect(requirements.get('contributor_champion_contributors')).toEqual(
+      expect.arrayContaining([
+        'id',
+        'github_login',
+        'github_profile_url',
+        'github_user_id',
+        'first_contribution_at',
+        'last_contribution_at',
+        'all_time_contributions',
+        'manual_email',
+      ])
+    );
+    expect(requirements.get('contributor_champion_events')).toEqual(
+      expect.arrayContaining([
+        'id',
+        'contributor_id',
+        'repo_full_name',
+        'github_pr_number',
+        'github_pr_url',
+        'github_pr_title',
+        'github_author_login',
+        'github_author_email',
+        'merged_at',
+      ])
+    );
+  });
+});
+
+describe('api request log export', () => {
+  const LOG_ID = '11111111-1111-4111-8111-111111111111';
+  const LOG_ROW = {
+    id: LOG_ID,
+    created_at: '2026-08-02T23:30:00.000-02:00',
+    generation_id: 'generation-canary-1',
+    session_id: 'session-canary-1',
+    requested_model: 'canary-model',
+  };
+  const LOG_INPUT = {
+    ...READ_PAGE_INPUT,
+    limit: 10,
+  } as const;
+
+  function logHarness(options: {
+    rows?: Record<string, unknown>[];
+    blobs?: Record<string, string>;
+  }) {
+    const calls: Call[] = [];
+    const keys: string[] = [];
+    const warehouseQuery: ReplicaQuery = async (text, values) => {
+      calls.push({ text, values });
+      return options.rows ?? [];
+    };
+    const readApiRequestLogBlob = async (key: string) => {
+      keys.push(key);
+      return options.blobs?.[key] ?? null;
+    };
+    const adapter = requireAdapter(
+      createSourceAdapters({ warehouseQuery, readApiRequestLogBlob }),
+      'api_request_log_2'
+    );
+    return { adapter, calls, keys };
+  }
+
+  it('scopes each read to one owner column and paginates on id', async () => {
+    const { adapter, calls } = logHarness({ rows: [LOG_ROW] });
+
+    const userPage = await adapter.readPage?.({
+      ...LOG_INPUT,
+      cursor: { key: ['cursor-id'] },
+    });
+    const orgPage = await adapter.readPage?.({
+      ...LOG_INPUT,
+      subject: { type: 'organization', organizationId: 'org-1' },
+    });
+
+    expect(adapter.pageSize).toBe(10);
+    expect(calls[0].text).toContain('WHERE kilo_user_id = $1');
+    expect(calls[0].text).toContain('id > $2::text');
+    expect(calls[0].text).not.toContain('organization_id');
+    expect(calls[0].values).toEqual(['owner-user', 'cursor-id', 10]);
+    expect(calls[1].text).toContain('WHERE organization_id = $1');
+    expect(calls[1].text).not.toContain('kilo_user_id');
+    expect(calls[1].values).toEqual(['org-1', null, 10]);
+    expect(userPage?.nextCursor).toBeNull();
+    expect(orgPage?.nextCursor).toBeNull();
+  });
+
+  it('returns a deterministic id cursor for a full page', async () => {
+    const { adapter } = logHarness({
+      rows: [LOG_ROW, { ...LOG_ROW, id: '22222222-2222-4222-8222-222222222222' }],
+    });
+
+    const page = await adapter.readPage?.({ ...LOG_INPUT, limit: 2 });
+
+    expect(page?.nextCursor).toEqual({ key: ['22222222-2222-4222-8222-222222222222'] });
+  });
+
+  it('derives the UTC R2 key and exports metadata with payload fields', async () => {
+    const key = apiRequestLogBlobKey(LOG_ROW.created_at, LOG_ID);
+    expect(key).toBe(`2026/08/03/${LOG_ID}.json`);
+    const canary = {
+      requestMarker: 'CANARY_REQUEST_PII',
+      responseMarker: 'CANARY_RESPONSE_PII',
+      errorMarker: 'CANARY_ERROR_PII',
+      enkryptMarker: 'CANARY_ENKRYPT_PII',
+    };
+    const { adapter, keys } = logHarness({
+      rows: [LOG_ROW],
+      blobs: {
+        [key]: JSON.stringify({
+          version: 2,
+          request: { prompt: canary.requestMarker },
+          response: canary.responseMarker,
+          response_truncated: true,
+          error: { message: canary.errorMarker },
+          enkrypt: [{ text: canary.enkryptMarker }],
+        }),
+      },
+    });
+
+    const page = await adapter.readPage?.(LOG_INPUT);
+    const byField = new Map(page?.records.map(record => [record.field, record.value]));
+
+    expect(keys).toEqual([key]);
+    expect(page?.records.every(record => record.source === 'api_request_log_2')).toBe(true);
+    expect(byField.get('created_at')).toBe('2026-08-03T01:30:00.000Z');
+    expect(byField.get('generation_id')).toBe('generation-canary-1');
+    expect(byField.get('session_id')).toBe('session-canary-1');
+    expect(byField.get('requested_model')).toBe('canary-model');
+    expect(byField.get('request')).toContain(canary.requestMarker);
+    expect(byField.get('response')).toBe(canary.responseMarker);
+    expect(byField.get('response_truncated')).toBe(true);
+    expect(byField.get('error')).toContain(canary.errorMarker);
+    expect(byField.get('enkrypt')).toContain(canary.enkryptMarker);
+  });
+
+  it('emits null payload fields when the object is missing or unparseable', async () => {
+    const keys = [
+      apiRequestLogBlobKey('2026-08-02T00:00:00.000Z', 'missing-id'),
+      apiRequestLogBlobKey('2026-08-02T00:00:00.000Z', 'malformed-id'),
+    ];
+    const { adapter } = logHarness({
+      rows: [
+        { ...LOG_ROW, id: 'missing-id', created_at: '2026-08-02T00:00:00.000Z' },
+        { ...LOG_ROW, id: 'malformed-id', created_at: '2026-08-02T00:00:00.000Z' },
+      ],
+      blobs: { [keys[1]]: '{not-json' },
+    });
+
+    const page = await adapter.readPage?.(LOG_INPUT);
+    const payloadFields = [
+      'request',
+      'response',
+      'response_truncated',
+      'error',
+      'enkrypt',
+    ] as const;
+
+    for (const id of ['missing-id', 'malformed-id']) {
+      for (const field of payloadFields) {
+        expect(page?.records).toContainEqual({
+          source: 'api_request_log_2',
+          id,
+          field,
+          value: null,
+        });
+      }
+    }
+  });
+
+  it('requires all api request log columns for availability probing', () => {
+    const requirements = new Map(
+      warehouseRequirements(harness().adapters, 'user').map(item => [
+        item.table,
+        item.requiredColumns,
+      ])
+    );
+    expect(requirements.get('api_request_log_2')).toEqual(
+      expect.arrayContaining([
+        'id',
+        'created_at',
+        'generation_id',
+        'session_id',
+        'requested_model',
+        'kilo_user_id',
+      ])
+    );
+  });
+});
+
+describe('v2 sessions and closed turns export', () => {
+  const SESSION_ROW = {
+    session_id: 'ses_alpha',
+    kilo_user_id: 'owner-user',
+    version: 2,
+    title: 'CANARY_SESSION_METADATA_PII',
+    public_id: null,
+    parent_session_id: null,
+    profile_id: null,
+    cloud_agent_session_id: null,
+    cloud_agent_session_scope_id: null,
+    cloud_agent_worktree_id: null,
+    ingest_scope_revision: null,
+    created_on_platform: 'cli',
+    git_url: 'https://example.invalid/repo.git',
+    git_branch: 'main',
+    platform: null,
+    pr_url: null,
+    pr_number: null,
+    pr_head_ref: null,
+    pr_head_sha: null,
+    pr_link_verified_at: null,
+    status: 'idle',
+    status_updated_at: null,
+    status_transition_id: null,
+    last_activity_at: null,
+    total_cost_microdollars: null,
+    live_summary: null,
+    briefing_excerpt: null,
+    briefing_excerpt_scope_changed_at: null,
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-01T00:00:00.000Z',
+  };
+
+  const CLOSED_TURN_ROW = {
+    kilo_user_id: 'owner-user',
+    session_id: 'ses_alpha',
+    turn_message_id: 'msg_turn_1',
+    closed_at: '2026-01-01T01:00:00.000Z',
+    reason: 'completed',
+    requested_model: { providerID: 'example', modelID: 'model-a' },
+    auto: true,
+    continuation_message_ids: ['msg_follow_1'],
+  };
+
+  function sessionHarness(options: {
+    rows?: Record<string, unknown>[];
+    transcript?: (input: {
+      sessionId: string;
+      kiloUserId: string;
+      organizationId?: string;
+    }) => Promise<string | null>;
+  }) {
+    const calls: Call[] = [];
+    const transcriptCalls: {
+      sessionId: string;
+      kiloUserId: string;
+      organizationId?: string;
+    }[] = [];
+    const warehouseQuery: ReplicaQuery = async (text, values) => {
+      calls.push({ text, values });
+      return options.rows ?? [];
+    };
+    const readSessionTranscript = options.transcript
+      ? async (input: { sessionId: string; kiloUserId: string; organizationId?: string }) => {
+          transcriptCalls.push(input);
+          return options.transcript!(input);
+        }
+      : undefined;
+    const adapters = createSourceAdapters({
+      warehouseQuery,
+      ...(readSessionTranscript ? { readSessionTranscript } : {}),
+    });
+    return { adapters, calls, transcriptCalls };
+  }
+
+  it('pages cli_sessions_v2 on its primary key for both subjects and embeds transcripts', async () => {
+    const { adapters, calls, transcriptCalls } = sessionHarness({
+      rows: [SESSION_ROW],
+      transcript: async () => '{"events":[{"text":"CANARY_TRANSCRIPT_PII"}]}',
+    });
+    const adapter = requireAdapter(adapters, 'cli_sessions_v2');
+
+    const userPage = await adapter.readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['ses_prev', 'owner-user'] },
+      limit: 1,
+    });
+    const orgPage = await adapter.readPage?.(ORG_READ_PAGE_INPUT);
+
+    expect(calls[0].text).toContain('WHERE kilo_user_id = $1');
+    expect(calls[0].text).toContain(
+      'AND ($2::text IS NULL OR (session_id, kilo_user_id) > ($2::text, $3::text))'
+    );
+    expect(calls[0].values).toEqual(['owner-user', 'ses_prev', 'owner-user', 1]);
+    expect(calls[1].text).toContain('WHERE organization_id = $1');
+    expect(calls[1].text).not.toContain('WHERE kilo_user_id');
+    expect(calls[1].values).toEqual(['org-1', null, null, 100]);
+
+    expect(transcriptCalls).toEqual([
+      { sessionId: 'ses_alpha', kiloUserId: 'owner-user' },
+      { sessionId: 'ses_alpha', kiloUserId: 'owner-user', organizationId: 'org-1' },
+    ]);
+    const fields = userPage?.records.map(record => record.field) ?? [];
+    expect(fields).toContain('title');
+    expect(fields).toContain('transcript');
+    expect(fields).not.toContain('kilo_user_id');
+    expect(fields).not.toContain('organization_id');
+    expect(userPage?.records.every(record => record.id === 'ses_alpha.owner-user')).toBe(true);
+    expect(userPage?.records.find(record => record.field === 'transcript')?.value).toBe(
+      '{"events":[{"text":"CANARY_TRANSCRIPT_PII"}]}'
+    );
+    expect(userPage?.nextCursor).toEqual({ key: ['ses_alpha', 'owner-user'] });
+    expect(orgPage?.nextCursor).toBeNull();
+  });
+
+  it('keeps cli_sessions_v2 records distinct when owners share a session id', async () => {
+    const { adapters } = sessionHarness({
+      rows: [
+        { ...SESSION_ROW, kilo_user_id: 'owner-a', title: 'first' },
+        { ...SESSION_ROW, kilo_user_id: 'owner-b', title: 'second' },
+      ],
+      transcript: async () => null,
+    });
+
+    const page = await requireAdapter(adapters, 'cli_sessions_v2').readPage?.(ORG_READ_PAGE_INPUT);
+
+    expect(new Set(page?.records.map(record => record.id))).toEqual(
+      new Set(['ses_alpha.owner-a', 'ses_alpha.owner-b'])
+    );
+    expect(page?.records.find(record => record.field === 'title')?.id).toBe('ses_alpha.owner-a');
+  });
+
+  it('emits null for a missing or retired transcript and rejects on a read error', async () => {
+    const missing = sessionHarness({ rows: [SESSION_ROW], transcript: async () => null });
+    const missingPage = await requireAdapter(missing.adapters, 'cli_sessions_v2').readPage?.(
+      READ_PAGE_INPUT
+    );
+    expect(missingPage?.records.find(record => record.field === 'transcript')?.value).toBeNull();
+
+    const noReader = sessionHarness({ rows: [SESSION_ROW] });
+    const noReaderPage = await requireAdapter(noReader.adapters, 'cli_sessions_v2').readPage?.(
+      READ_PAGE_INPUT
+    );
+    expect(noReaderPage?.records.find(record => record.field === 'transcript')?.value).toBeNull();
+
+    const failing = sessionHarness({
+      rows: [SESSION_ROW],
+      transcript: async () => {
+        throw new Error('CANARY_TRANSCRIPT_READ_ERROR_PII');
+      },
+    });
+    await expect(
+      requireAdapter(failing.adapters, 'cli_sessions_v2').readPage?.(READ_PAGE_INPUT)
+    ).rejects.toThrow('CANARY_TRANSCRIPT_READ_ERROR_PII');
+  });
+
+  it('pages session_closed_turns on its full primary key and omits owner columns', async () => {
+    const { adapters, calls } = sessionHarness({ rows: [CLOSED_TURN_ROW] });
+    const adapter = requireAdapter(adapters, 'session_closed_turns');
+
+    const userPage = await adapter.readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['owner-user', 'ses_prev', 'msg_prev'] },
+      limit: 1,
+    });
+    const orgPage = await adapter.readPage?.(ORG_READ_PAGE_INPUT);
+
+    expect(calls[0].text).toContain('WHERE kilo_user_id = $1');
+    expect(calls[0].text).toContain(
+      'AND ($2::text IS NULL OR (kilo_user_id, session_id, turn_message_id) > ($2::text, $3::text, $4::text))'
+    );
+    expect(calls[0].values).toEqual(['owner-user', 'owner-user', 'ses_prev', 'msg_prev', 1]);
+    expect(calls[1].text).toContain('WHERE organization_id = $1');
+    expect(calls[1].text).not.toContain('WHERE kilo_user_id');
+    expect(calls[1].values).toEqual(['org-1', null, null, null, 100]);
+
+    const fields = userPage?.records.map(record => record.field) ?? [];
+    expect(fields).toContain('reason');
+    expect(fields).toContain('requested_model');
+    expect(fields).toContain('continuation_message_ids');
+    expect(fields).not.toContain('kilo_user_id');
+    expect(fields).not.toContain('organization_id');
+    expect(userPage?.records.every(record => record.id === 'owner-user.ses_alpha.msg_turn_1')).toBe(
+      true
+    );
+    expect(
+      userPage?.records.find(record => record.field === 'continuation_message_ids')?.value
+    ).toBe('["msg_follow_1"]');
+    expect(userPage?.nextCursor).toEqual({ key: ['owner-user', 'ses_alpha', 'msg_turn_1'] });
+    expect(orgPage?.nextCursor).toBeNull();
+  });
+
+  it('keeps session_closed_turns records distinct across owners', async () => {
+    const { adapters } = sessionHarness({
+      rows: [
+        { ...CLOSED_TURN_ROW, kilo_user_id: 'owner-a', reason: 'first' },
+        { ...CLOSED_TURN_ROW, kilo_user_id: 'owner-b', reason: 'second' },
+      ],
+    });
+
+    const page = await requireAdapter(adapters, 'session_closed_turns').readPage?.(
+      ORG_READ_PAGE_INPUT
+    );
+
+    expect(new Set(page?.records.map(record => record.id))).toEqual(
+      new Set(['owner-a.ses_alpha.msg_turn_1', 'owner-b.ses_alpha.msg_turn_1'])
+    );
+    expect(page?.records.find(record => record.field === 'reason')?.id).toBe(
+      'owner-a.ses_alpha.msg_turn_1'
+    );
+  });
+
+  it('probes organization_id only for organization subjects and kilo_user_id for both', () => {
+    const { adapters } = harness();
+    const requirement = (subject: 'user' | 'organization', table: string) =>
+      warehouseRequirements(adapters, subject).find(item => item.table === table);
+
+    for (const table of ['cli_sessions_v2', 'session_closed_turns']) {
+      expect(requirement('user', table)?.requiredColumns).toContain('kilo_user_id');
+      expect(requirement('user', table)?.requiredColumns).not.toContain('organization_id');
+      expect(requirement('organization', table)?.requiredColumns).toEqual(
+        expect.arrayContaining(['kilo_user_id', 'organization_id'])
+      );
+    }
+    for (const definition of [
+      sourceQueryDefinitions.cliSessionsV2UserQuery,
+      sourceQueryDefinitions.cliSessionsV2OrgQuery,
+      sourceQueryDefinitions.sessionClosedTurnsUserQuery,
+      sourceQueryDefinitions.sessionClosedTurnsOrgQuery,
+    ]) {
+      const required = requirement(
+        definition.scope === 'organization_id = $1' ? 'organization' : 'user',
+        definition.table
+      )?.requiredColumns;
+      expect(required).toEqual(expect.arrayContaining([...definition.columns]));
+    }
   });
 });

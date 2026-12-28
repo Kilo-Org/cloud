@@ -23,7 +23,7 @@ jest.mock('@kilocode/service-token-client/vercel', () => ({
   vercelIdentity: jest.fn(() => mockIdentity),
 }));
 
-const mockTokenGet = jest.fn<Promise<string>, [unknown, unknown]>();
+const mockTokenGet = jest.fn<Promise<string>, [unknown, unknown, { signal?: AbortSignal }?]>();
 const mockCreateHttpServiceTokens = jest.fn((_options: { stsUrl: string }) => ({
   get: mockTokenGet,
 }));
@@ -166,6 +166,46 @@ describe('o11y alerting sender resolution', () => {
 });
 
 describe('o11y alerting client, request failures', () => {
+  test('a caller deadline during token acquisition is not an STS credential failure', async () => {
+    const { client, ServiceTokenError } = await loadClient({});
+    const controller = new AbortController();
+    mockTokenGet.mockImplementationOnce(async () => {
+      controller.abort();
+      throw new ServiceTokenError(
+        { reason: 'unavailable', retryAfterSeconds: 1 },
+        STS_O11Y_ALERTING_READ
+      );
+    });
+    await expect(
+      client.fetchO11yJson({
+        ...REQUESTS.GET,
+        schema: OkSchema,
+        signal: controller.signal,
+        errorMessage: 'Failed',
+        parseErrorMessage: 'Invalid',
+      })
+    ).rejects.toMatchObject({ status: 504, message: 'o11y alerting deadline exceeded' });
+    expect(consoleError).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  test('bounds both the credential wait and the data read with the caller deadline', async () => {
+    mockTokenGet.mockResolvedValue(TOKEN);
+    const { client } = await loadClient({});
+    const signal = AbortSignal.timeout(3_000);
+    await client.fetchO11yJson({
+      ...REQUESTS.GET,
+      schema: OkSchema,
+      signal,
+      errorMessage: 'Failed',
+      parseErrorMessage: 'Invalid',
+    });
+    expect(mockTokenGet).toHaveBeenCalledWith(STS_O11Y_ALERTING_READ, expect.anything(), {
+      signal,
+    });
+    expect(mockFetch.mock.calls[0]?.[1]?.signal).toBe(signal);
+  });
+
   test('returns a fixed transport error while retaining the upstream HTTP status when received', async () => {
     mockTokenGet.mockResolvedValue(TOKEN);
     const { client } = await loadClient({});

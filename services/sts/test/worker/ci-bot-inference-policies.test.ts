@@ -28,6 +28,8 @@ type Case = {
   secrets?: readonly string[];
   /** A `github-app-token` grant this policy adds beside the bot mint. */
   dynamic?: Record<string, unknown>[];
+  /** Production branches that must be protected in GitHub. */
+  requireRefProtected?: true;
 };
 
 const BENCH_INGEST_SECRETS = ['KILO_BENCH_CF_ACCESS_CLIENT_SECRET'];
@@ -40,6 +42,7 @@ const CASES: Case[] = [
     environment: 'review-bot',
     workflow: 'kilo-review.yml',
     events: ['workflow_dispatch'],
+    requireRefProtected: true,
   },
   {
     workload: 'ci-kilocode-publish-version',
@@ -49,6 +52,7 @@ const CASES: Case[] = [
     workflow: 'publish.yml',
     events: ['workflow_dispatch'],
     legacySubject: true,
+    requireRefProtected: true,
   },
   {
     workload: 'ci-kilo-bench-eval',
@@ -58,6 +62,7 @@ const CASES: Case[] = [
     workflow: 'eval.yml',
     events: ['workflow_dispatch'],
     secrets: BENCH_INGEST_SECRETS,
+    requireRefProtected: true,
   },
   {
     workload: 'ci-kilo-bench-deepswe',
@@ -67,6 +72,7 @@ const CASES: Case[] = [
     workflow: 'deepswe.yml',
     events: ['workflow_dispatch'],
     secrets: BENCH_INGEST_SECRETS,
+    requireRefProtected: true,
   },
   {
     workload: 'ci-kilo-bench-frontier',
@@ -76,6 +82,7 @@ const CASES: Case[] = [
     workflow: 'frontier-bench.yml',
     events: ['workflow_dispatch'],
     secrets: BENCH_INGEST_SECRETS,
+    requireRefProtected: true,
   },
   {
     workload: 'ci-kilo-bench-smoke',
@@ -84,6 +91,7 @@ const CASES: Case[] = [
     environment: 'bench',
     workflow: 'smoke-test.yml',
     events: ['workflow_dispatch'],
+    requireRefProtected: true,
     // The release tag and asset download live in Kilo-Org/kilocode.
     dynamic: [
       {
@@ -103,6 +111,7 @@ const CASES: Case[] = [
     environment: 'Production',
     workflow: 'weekly-digest.yml',
     events: ['schedule', 'workflow_dispatch'],
+    requireRefProtected: true,
     // Reads the digest's pull requests, pushes its changelog branch and opens its pull request.
     dynamic: [
       {
@@ -121,6 +130,16 @@ const CASES: Case[] = [
     environment: 'Production',
     workflow: 'kilo-review.yml',
     events: ['workflow_dispatch'],
+    requireRefProtected: true,
+  },
+  {
+    workload: 'ci-bouncer-review',
+    repository: 'Kilo-Org/bouncer',
+    repositoryId: '1395255492',
+    environment: 'bouncer-review',
+    workflow: 'deploy.yml',
+    events: ['schedule'],
+    requireRefProtected: true,
   },
 ];
 
@@ -146,6 +165,7 @@ function claims(c: Case, event = c.events[0] ?? ''): Record<string, string> {
     job_workflow_ref: ref,
     workflow_ref: ref,
     run_id: '4242',
+    ref_protected: 'true',
   };
 }
 
@@ -201,6 +221,7 @@ describe.each(CASES)('$workload', c => {
       events: c.events,
       directWorkflow: true,
     });
+    expect(identity.requireRefProtected).toBe(c.requireRefProtected);
     expect(identity.legacySubject).toBe(c.legacySubject === true ? true : undefined);
     expect(identity.jobWorkflowEvents).toBeUndefined();
     expect(identity.repoContextRef).toBeUndefined();
@@ -240,6 +261,11 @@ describe.each(CASES)('$workload', c => {
     }
   });
 
+  it('refuses a fork running the same workflow', async () => {
+    const fork = { ...c, repository: 'fork/repo', repositoryId: '1' };
+    expect(await verify(production, claims(fork))).toMatchObject({ status: 'denied' });
+  });
+
   it('refuses another ref and an unlisted event', async () => {
     for (const ref of ['refs/heads/v2', 'refs/heads/feature', 'refs/tags/v1.0.0']) {
       expect(
@@ -252,14 +278,25 @@ describe.each(CASES)('$workload', c => {
         ref
       ).toMatchObject({ status: 'denied' });
     }
-    const events = ['push', 'schedule', 'workflow_dispatch', 'workflow_run'].filter(
-      event => !c.events.includes(event)
-    );
-    for (const event of events) {
+    const events = ['pull_request', 'push', 'schedule', 'workflow_dispatch', 'workflow_run'];
+    const deniedEvents = events.filter(event => !c.events.includes(event));
+    for (const event of deniedEvents) {
       expect(await verify(production, claims(c, event)), event).toMatchObject({
         status: 'denied',
         reason: 'identity_rejected',
         subject: { actor: c.workload, claims: { event_name: event } },
+      });
+    }
+  });
+
+  it.skipIf(c.requireRefProtected !== true)('refuses an unprotected ref', async () => {
+    const base = claims(c);
+    const unprotected = { ...base };
+    delete unprotected.ref_protected;
+    for (const body of [unprotected, { ...base, ref_protected: 'false' }]) {
+      expect(await verify(production, body)).toMatchObject({
+        status: 'denied',
+        reason: 'identity_rejected',
       });
     }
   });
@@ -314,10 +351,12 @@ describe('handbook Wauzers owner sync', () => {
     environment: 'Production',
     workflow: 'sync-wauzers-owners.yml',
     events: ['push', 'workflow_dispatch'],
+    requireRefProtected: true,
   };
 
   it('can fetch only the webhook from its production bundle', () => {
-    const { policy } = policyOf(c);
+    const { policy, identity } = policyOf(c);
+    expect(identity.requireRefProtected).toBe(true);
     expect(policy).toMatchObject({
       environments: ['production'],
       secrets: ['KILO_DBT_WEBHOOK_URL'],
@@ -337,6 +376,18 @@ describe('handbook Wauzers owner sync', () => {
       status: 'verified',
       workload: c.workload,
     });
+  });
+
+  it('refuses an unprotected ref', async () => {
+    const base = claims(c);
+    const unprotected = { ...base };
+    delete unprotected.ref_protected;
+    for (const body of [unprotected, { ...base, ref_protected: 'false' }]) {
+      expect(await verify(production, body)).toMatchObject({
+        status: 'denied',
+        reason: 'identity_rejected',
+      });
+    }
   });
 
   const rejectedClaims: Record<string, string>[] = [

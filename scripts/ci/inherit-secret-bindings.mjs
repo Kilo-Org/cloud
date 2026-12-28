@@ -35,9 +35,11 @@ const ACCOUNT_ID = /^[0-9a-f]{32}$/u;
 const WORKER_NAME = /^[a-z0-9][a-z0-9_-]{0,62}$/u;
 const TIMEOUT_MS = 30_000;
 const SECRETS_STORE = 'secrets_store_secret';
+const PIPELINES = 'pipelines';
 // The most versions one list page may hold, so the newest-first check sees as many as it can.
 const PER_PAGE = 100;
-const FIELDS = ['store_id', 'secret_name'];
+const SECRETS_STORE_FIELDS = ['store_id', 'secret_name'];
+const PIPELINES_FIELDS = ['pipeline'];
 const WORD = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/u;
 const VERSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 
@@ -82,25 +84,37 @@ export function deployTarget(file, config, environment) {
   if (block.secrets_store_secrets !== undefined && !Array.isArray(block.secrets_store_secrets)) {
     throw new Error(`${file}: secrets_store_secrets is not a list`);
   }
-  const bindings = arrayAt(block.secrets_store_secrets).map((entry, index) => {
+  if (block.pipelines !== undefined && !Array.isArray(block.pipelines)) {
+    throw new Error(`${file}: pipelines is not a list`);
+  }
+  const secretBindings = arrayAt(block.secrets_store_secrets).map((entry, index) => {
     const { binding, secret_name: secretName, store_id: storeId } = objectAt(entry);
     if ([binding, secretName, storeId].some(field => typeof field !== 'string' || field === '')) {
       throw new Error(
         `${file}: secrets_store_secrets[${String(index)}] needs binding, store_id and secret_name`
       );
     }
-    return { name: binding, secret_name: secretName, store_id: storeId };
+    return { name: binding, type: SECRETS_STORE, secret_name: secretName, store_id: storeId };
   });
+  const pipelineBindings = arrayAt(block.pipelines).map((entry, index) => {
+    const { binding, stream, pipeline } = objectAt(entry);
+    const targetStream = stream ?? pipeline;
+    if ([binding, targetStream].some(field => typeof field !== 'string' || field === '')) {
+      throw new Error(`${file}: pipelines[${String(index)}] needs binding and stream`);
+    }
+    return { name: binding, type: PIPELINES, pipeline: targetStream };
+  });
+  const bindings = [...secretBindings, ...pipelineBindings];
   if (new Set(bindings.map(binding => binding.name)).size !== bindings.length) {
-    throw new Error(`${file}: secrets_store_secrets: a binding name repeats`);
+    throw new Error(`${file}: inherited bindings: a binding name repeats`);
   }
   return { accountId, block, bindings, worker };
 }
 
 /**
- * The config with the block's `secrets_store_secrets` replaced by inherited bindings. Refuses a
- * config that already has `unsafe` anywhere: none does today, and merging into one could change
- * a binding this check never looked at.
+ * The config with the block's `secrets_store_secrets` and `pipelines` replaced by inherited
+ * bindings. Refuses a config that already has `unsafe` anywhere: none does today, and merging
+ * into one could change a binding this check never looked at.
  */
 export function inheritedConfig(file, config, block, bindings) {
   const blocks = [config, ...Object.values(objectAt(config.env))];
@@ -108,6 +122,7 @@ export function inheritedConfig(file, config, block, bindings) {
     throw new Error(`${file}: has an unsafe block; refusing to merge inherited bindings into it`);
   }
   delete block.secrets_store_secrets;
+  delete block.pipelines;
   block.unsafe = { bindings: bindings.map(binding => ({ name: binding.name, type: 'inherit' })) };
   return config;
 }
@@ -163,15 +178,17 @@ function latestVersion(path, result) {
 /** One line per committed binding that the version's bindings do not carry unchanged. */
 export function differences(file, expected, bindings) {
   return expected.flatMap(entry => {
+    const expectedType = entry.type ?? SECRETS_STORE;
+    const fields = expectedType === PIPELINES ? PIPELINES_FIELDS : SECRETS_STORE_FIELDS;
     const found = bindings.find(binding => objectAt(binding).name === entry.name);
     if (found === undefined)
       return [`${entry.name}: missing there; inheriting it fails with 10057`];
-    if (found.type !== SECRETS_STORE) {
-      return [`${entry.name}: is a ${word(found.type)} binding there, not ${SECRETS_STORE}`];
+    if (found.type !== expectedType) {
+      return [`${entry.name}: is a ${word(found.type)} binding there, not ${expectedType}`];
     }
-    return FIELDS.filter(field => found[field] !== entry[field]).map(
-      field => `${entry.name}: ${field} differs from ${file}`
-    );
+    return fields
+      .filter(field => found[field] !== entry[field])
+      .map(field => `${entry.name}: ${field} differs from ${file}`);
   });
 }
 
@@ -205,7 +222,7 @@ async function main(args, env) {
   }
   const target = deployTarget(file, config, environment);
   if (target.bindings.length === 0) {
-    process.stdout.write(`${file}: no Secrets Store bindings for ${environment}; unchanged\n`);
+    process.stdout.write(`${file}: no inherited bindings for ${environment}; unchanged\n`);
     return;
   }
   if (!env.CLOUDFLARE_API_TOKEN) throw new Error('CLOUDFLARE_API_TOKEN is not set');
@@ -213,7 +230,7 @@ async function main(args, env) {
   const problems = differences(file, target.bindings, latest.bindings);
   if (problems.length > 0) {
     throw new Error(
-      `${file}: the Secrets Store bindings differ from ${latest.where}; deploy this change with a token that may write the Secrets Store:\n${problems.join('\n')}`
+      `${file}: the inherited bindings differ from ${latest.where}; deploy this change with a token that may write those bindings:\n${problems.join('\n')}`
     );
   }
   writeFileSync(

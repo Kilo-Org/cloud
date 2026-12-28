@@ -1,5 +1,5 @@
 import { cloud_agent_sandbox_allocation_settings } from '@kilocode/db/schema';
-import { and, eq, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import { and, count, eq, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import type { ProfileDatabase, ProfileOwner, RepositoryPlatform } from './types';
 
 export type SandboxAllocationSettingRow = {
@@ -36,6 +36,42 @@ export async function selectAllocationSettings(
     })
     .from(t)
     .where(ownerCondition(owner));
+}
+
+export async function selectRepoAllocation(
+  db: ProfileDatabase,
+  owner: ProfileOwner,
+  repositoryFullName: string,
+  repositoryPlatform: RepositoryPlatform
+): Promise<SandboxAllocationSettingRow | undefined> {
+  const [row] = await db
+    .select({
+      id: t.id,
+      repositoryFullName: t.repository_full_name,
+      repositoryPlatform: t.repository_platform,
+      allocation: t.allocation,
+    })
+    .from(t)
+    .where(
+      and(
+        ownerCondition(owner),
+        eq(t.repository_full_name, repositoryFullName),
+        eq(t.repository_platform, repositoryPlatform)
+      )
+    )
+    .limit(1);
+  return row;
+}
+
+export async function countRepoAllocations(
+  db: ProfileDatabase,
+  owner: ProfileOwner
+): Promise<number> {
+  const [row] = await db
+    .select({ n: count() })
+    .from(t)
+    .where(and(ownerCondition(owner), isNotNull(t.repository_full_name)));
+  return Number(row.n);
 }
 
 /**

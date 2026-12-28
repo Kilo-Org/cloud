@@ -229,6 +229,7 @@ export type DiagnosticOperation =
   | 'authorizeLive'
   | 'relayWatch'
   | 'presenceConnect'
+  | 'presenceCommand'
   | 'relayConnect'
   | 'syncInitialize'
   | 'relayInitialize'

@@ -1,12 +1,13 @@
 import {
+  parseSandboxSessionKey,
   RuntimeHandleBindingSchema,
   RuntimeHandleClaimsSchema,
   UTS_RUNTIME_HANDLE_AUDIENCE,
+  UTS_SANDBOX_GRANT_MAX_TTL_SECONDS,
   type RuntimeHandleBinding,
 } from '@kilocode/uts-contracts';
 import { and, eq, gt, sql } from 'drizzle-orm';
 import { writeSessionAudit } from '../bff/session-audit';
-import { subjectNotRevoked } from '../bff/session-queries';
 import type { UtsDb } from '../db/client';
 import { accounts, runtimeHandles, sandboxGrants } from '../db/schema';
 import {
@@ -14,19 +15,21 @@ import {
   type AuthorityPorts,
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
+import { subjectRevocationFenceSql } from '../subjects/predicates';
 import {
   assertAuthorityFence,
-  authorityAnswerFenced,
+  authorityAnswerVersion,
   authorityForBoundRow,
+  authorityVersionFenceSql,
   orgAuthorityIsMember,
   selectedOrgSsoRequirement,
 } from '../subjects/selected-sso';
 
 /** The account and its revocation cut-off still admit the handle's grant. */
-function liveSubject(db: UtsDb) {
+function liveSubject() {
   return and(
     eq(accounts.status, 'active'),
-    subjectNotRevoked(db, accounts.id, sandboxGrants.createdAt)
+    subjectRevocationFenceSql(accounts.id, sandboxGrants.createdAt, accounts.revokedBefore)
   );
 }
 
@@ -47,13 +50,11 @@ export async function issueRuntimeHandle(
   binding: RuntimeHandleBinding,
   authority: OrgAuthorityAnswer | null
 ) {
-  if (
-    !binding.sandboxSessionKey ||
-    binding.sandboxSessionKey.replace(/:(0|[1-9][0-9]*)$/, '') !== binding.sessionId
-  )
-    return null;
+  if (!binding.sandboxSessionKey) return null;
+  const sandboxSession = parseSandboxSessionKey(binding.sandboxSessionKey);
+  if (sandboxSession === null || sandboxSession.sessionId !== binding.sessionId) return null;
 
-  const deadline = sql`least(to_timestamp(${binding.exp}::double precision), date_trunc('second', ${sandboxGrants.expiresAt}), to_timestamp(${binding.iat}::double precision) + interval '24 hours')`;
+  const deadline = sql`least(to_timestamp(${binding.exp}::double precision), date_trunc('second', ${sandboxGrants.expiresAt}), to_timestamp(${binding.iat}::double precision) + make_interval(secs => ${UTS_SANDBOX_GRANT_MAX_TTL_SECONDS}::integer))`;
   const [grant] = await tx
     .select({
       id: sandboxGrants.id,
@@ -76,16 +77,23 @@ export async function issueRuntimeHandle(
     .for('update');
   if (!grant || grant.status !== 'active' || !grant.validTime) return null;
 
+  // Personal grants carry no organization authority, so the fence still takes the subject's
+  // shared advisory lock and probes prepared holds without applying organization policy. An
+  // organization-bound grant requires an answer; a missing or stale one refuses retryably here,
+  // before any mutable liveness state is read.
+  const boundAuthority = grant.orgId === null ? null : authorityForBoundRow(grant.orgId, authority);
+  await assertAuthorityFence(tx, grant.accountId, boundAuthority);
+  // Account liveness and revocations are mutable. Read them in a fresh READ COMMITTED snapshot
+  // strictly after the fence succeeds and while holding the shared subject advisory lock, so a
+  // concurrent hold or revocation cannot commit behind a stale observation.
   const [live] = await tx
     .select({ id: accounts.id })
     .from(sandboxGrants)
     .innerJoin(accounts, eq(accounts.id, sandboxGrants.accountId))
-    .where(and(eq(sandboxGrants.id, grant.id), liveSubject(tx)));
+    .where(and(eq(sandboxGrants.id, grant.id), liveSubject()));
   if (!live) return null;
-  authorityForBoundRow(grant.orgId, authority);
-  if (grant.orgId !== null) await assertAuthorityFence(tx, grant.accountId, authority);
-  if (!orgAuthorityIsMember(authority)) return null;
-  if (selectedOrgSsoRequirement(authority) === 'required') return null;
+  if (!orgAuthorityIsMember(boundAuthority)) return null;
+  if (selectedOrgSsoRequirement(boundAuthority) === 'required') return null;
 
   const json = sql`${JSON.stringify(binding)}::jsonb`;
   const newExpiry = sql`least(${runtimeHandles.expiresAt}, ${grant.expiry}::timestamptz)`;
@@ -152,7 +160,7 @@ export async function verifyRuntimeHandle(
     gt(runtimeHandles.expiresAt, sql`statement_timestamp()`),
     gt(sandboxGrants.expiresAt, sql`statement_timestamp()`),
     eq(sandboxGrants.status, 'active'),
-    liveSubject(db)
+    liveSubject()
   );
   const [row] = await db
     .select({ binding: runtimeHandles.binding, accountId: accounts.id, orgId: sandboxGrants.orgId })
@@ -168,15 +176,20 @@ export async function verifyRuntimeHandle(
   if (expiryOnly) return claims(row.binding, row.accountId, row.orgId);
   if (row.orgId === null) return claims(row.binding, row.accountId, row.orgId);
   const authority = await resolveOrgAuthorityOrNull(ports, row.accountId, row.orgId);
+  const requirement = selectedOrgSsoRequirement(authority);
+  if (requirement === 'not_member' || requirement === 'required') return null;
+  if (!orgAuthorityIsMember(authority)) return null;
+  // Read-only handle verification: a fenced (stale) answer verifies nothing. The liveness
+  // recheck and the version fence share one Postgres round trip after the Web answer.
   const [live] = await db
-    .select({ binding: runtimeHandles.binding })
+    .select({
+      binding: runtimeHandles.binding,
+      fenced: authorityVersionFenceSql(row.accountId, authorityAnswerVersion(authority)),
+    })
     .from(runtimeHandles)
     .innerJoin(sandboxGrants, eq(sandboxGrants.id, runtimeHandles.sandboxGrantId))
     .innerJoin(accounts, eq(accounts.id, sandboxGrants.accountId))
     .where(and(eq(runtimeHandles.credentialHash, hash), livePredicates));
-  if (live === undefined) return null;
-  // Read-only handle verification: a fenced (stale) answer verifies nothing.
-  if (await authorityAnswerFenced(db, row.accountId, authority)) return null;
-  if (selectedOrgSsoRequirement(authority) === 'required') return null;
-  return orgAuthorityIsMember(authority) ? claims(live.binding, row.accountId, row.orgId) : null;
+  if (live === undefined || live.fenced === true) return null;
+  return claims(live.binding, row.accountId, row.orgId);
 }

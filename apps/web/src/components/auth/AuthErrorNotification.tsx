@@ -1,11 +1,18 @@
 'use client';
 
 import React, { useState } from 'react';
+import type { AuthErrorType } from '@kilocode/app-shared/auth';
 import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 import { BlockedNotification } from '@/components/auth/BlockedNotification';
 import { INLINE_LINK_TOUCH_TARGET } from '@/components/auth/touch-targets';
+import {
+  SHARED_AUTH_ERRORS,
+  STANDARD_OAUTH_ERRORS,
+  type AuthErrorBody,
+} from '@/components/auth/auth-error-classification';
 import { getProviderById } from '@/lib/auth/provider-metadata';
 import { parseSignupStepUpMethodsParam } from '@/lib/auth/redirect-urls';
+import { MAGIC_LINK_EMAIL_ERRORS, type MagicLinkEmailError } from '@/lib/schemas/email';
 import {
   SIGN_IN_METHOD_BROWSER_SESSION_REQUIRED_ERROR,
   SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES,
@@ -15,7 +22,6 @@ import {
   SIGN_IN_METHOD_CODE_SEND_FAILED_ERROR,
   SIGN_IN_METHOD_COPY_PENDING_ERROR,
   SIGN_IN_METHOD_REAUTH_REQUIRED_ERROR,
-  SIGN_IN_METHOD_SSO_REQUIRED_ERROR,
 } from '@/lib/auth/sign-in-method-change-codes';
 
 type ErrorCopyContext = { shell: boolean; stepUpMethods: string | undefined };
@@ -45,11 +51,23 @@ function signInMethodChangeCopy(code: string, title: string): ErrorCopy {
 
 const INVALID_EMAIL_TITLE = 'Invalid Email';
 
-const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
-  'DIFFERENT-OAUTH': {
-    title: 'Error',
-    body: 'An account already exists with this email, and it already has this type of sign-in method linked. Sign in with the original account for that method.',
+export const MAGIC_LINK_EMAIL_ERROR_COPY: Readonly<Record<MagicLinkEmailError, ErrorCopy>> = {
+  [MAGIC_LINK_EMAIL_ERRORS.INVALID_FORMAT]: {
+    title: INVALID_EMAIL_TITLE,
+    body: 'Please enter a valid email address.',
   },
+  [MAGIC_LINK_EMAIL_ERRORS.LOWERCASE]: {
+    title: INVALID_EMAIL_TITLE,
+    body: 'Email address must be lowercase for new account signup.',
+  },
+  [MAGIC_LINK_EMAIL_ERRORS.NO_PLUS]: {
+    title: INVALID_EMAIL_TITLE,
+    body: 'Email address cannot contain a + character for new account signup.',
+  },
+};
+
+const EXTRA_ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
+  ...MAGIC_LINK_EMAIL_ERROR_COPY,
   DISCOVERY_RATE_LIMITED: {
     title: 'Too Many Attempts',
     body: 'Too many sign-in attempts. Please try again later.',
@@ -66,18 +84,6 @@ const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
     title: 'Magic Link Not Sent',
     body: 'We could not send your magic link. Please try again.',
   },
-  'ACCOUNT-ALREADY-LINKED': {
-    title: 'Account Already Linked',
-    body: 'This account is already linked to another user. Please use a different account or contact support if you believe this is an error.',
-  },
-  'PROVIDER-ALREADY-LINKED': {
-    title: 'Provider Already Linked',
-    body: 'You already have this type of account linked. Please unlink the existing account first.',
-  },
-  'LINKING-FAILED': {
-    title: 'Account Linking Failed',
-    body: 'Account linking failed. Please try again or contact support if the problem persists.',
-  },
   [SIGN_IN_METHOD_BROWSER_SESSION_REQUIRED_ERROR]: signInMethodChangeCopy(
     SIGN_IN_METHOD_BROWSER_SESSION_REQUIRED_ERROR,
     'Sign In from a Browser'
@@ -85,10 +91,6 @@ const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
   [SIGN_IN_METHOD_REAUTH_REQUIRED_ERROR]: signInMethodChangeCopy(
     SIGN_IN_METHOD_REAUTH_REQUIRED_ERROR,
     'Sign In Again'
-  ),
-  [SIGN_IN_METHOD_SSO_REQUIRED_ERROR]: signInMethodChangeCopy(
-    SIGN_IN_METHOD_SSO_REQUIRED_ERROR,
-    'Single Sign-on Required'
   ),
   [SIGN_IN_METHOD_CODE_INVALID_ERROR]: signInMethodChangeCopy(
     SIGN_IN_METHOD_CODE_INVALID_ERROR,
@@ -110,65 +112,60 @@ const ERROR_COPY: Readonly<Record<string, ErrorCopy>> = {
     SIGN_IN_METHOD_COPY_PENDING_ERROR,
     'Sign-in Methods Not Saved Yet'
   ),
-  'SIGNUP-RATE-LIMITED': {
-    title: 'Signup Blocked',
-    body: context => (
-      <>
-        Automated account creation was detected and blocked. If this was a mistake, please{' '}
-        {contactSupport(context)} and we&apos;ll get you sorted out.
-      </>
-    ),
-  },
-  'SIGNUP-STEP-UP': {
-    title: 'Finish Creating Your Account',
-    body: ({ stepUpMethods }) => {
-      const methodNames = parseSignupStepUpMethodsParam(stepUpMethods).map(
-        method => getProviderById(method).name
-      );
-      return methodNames.length > 0
-        ? `To create your account, continue with ${new Intl.ListFormat('en', { type: 'disjunction' }).format(methodNames)}.`
-        : 'To create your account, continue with a different sign-in method.';
-    },
-  },
-  'SIGNUP-UNAVAILABLE': {
-    title: 'Signup Temporarily Unavailable',
-    body: "We couldn't complete your signup right now. Please try again in a few moments.",
-  },
-  'EMAIL-ALREADY-USED': {
-    title: 'Account Already Exists',
-    body: context => (
-      <>
-        An account already exists for this email address. Try signing in with the original login
-        method, or {contactSupport(context)} if you need help accessing it.
-      </>
-    ),
-  },
-  'EMAIL-REQUIRED': {
-    title: 'Email Address Required',
-    body: 'This sign-in method did not share an email address, so it cannot identify an account. Add an email address to the provider, or use a different sign-in method.',
-  },
-  'EMAIL-SIGNUP-DISABLED': {
-    title: 'Email Sign-up Is Paused',
-    body: "New accounts can't be created with email right now. Please choose one of the other sign-in options. Already have an account? You can still sign in with email.",
-  },
-  'EMAIL-INVALID-FORMAT': {
-    title: INVALID_EMAIL_TITLE,
-    body: 'Please enter a valid email address.',
-  },
-  'EMAIL-MUST-BE-LOWERCASE': {
-    title: INVALID_EMAIL_TITLE,
-    body: 'Email address must be lowercase for new account signup.',
-  },
-  'EMAIL-CANNOT-CONTAIN-PLUS': {
-    title: INVALID_EMAIL_TITLE,
-    body: 'Email address cannot contain a + character for new account signup.',
-  },
 };
 
 const FALLBACK_COPY: ErrorCopy = {
   title: 'Error',
   body: 'Oops! Something went wrong trying to log in.',
 };
+
+function renderSharedAuthErrorBody(
+  body: AuthErrorBody,
+  context: ErrorCopyContext
+): React.ReactNode {
+  switch (body.kind) {
+    case 'text':
+      return body.text;
+    case 'with-support-link':
+      return (
+        <>
+          {body.before}
+          {contactSupport(context)}
+          {body.after}
+        </>
+      );
+    case 'signup-step-up': {
+      const methodNames = parseSignupStepUpMethodsParam(context.stepUpMethods).map(
+        method => getProviderById(method).name
+      );
+      return methodNames.length > 0
+        ? `To create your account, continue with ${new Intl.ListFormat('en', { type: 'disjunction' }).format(methodNames)}.`
+        : 'To create your account, continue with a different sign-in method.';
+    }
+    case 'admission-required':
+      return context.shell ? body.shellText : body.webText;
+    case 'sign-in-method-change':
+      return SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES[body.code];
+  }
+}
+
+function authErrorCopy(error: string): ErrorCopy {
+  const shared = Object.hasOwn(SHARED_AUTH_ERRORS, error)
+    ? SHARED_AUTH_ERRORS[error as Exclude<AuthErrorType, 'BLOCKED'>]
+    : Object.hasOwn(STANDARD_OAUTH_ERRORS, error)
+      ? STANDARD_OAUTH_ERRORS[error]
+      : undefined;
+  if (shared) {
+    return {
+      title: shared.title,
+      body: context => renderSharedAuthErrorBody(shared.body, context),
+    };
+  }
+  if (Object.hasOwn(EXTRA_ERROR_COPY, error)) {
+    return EXTRA_ERROR_COPY[error] ?? FALLBACK_COPY;
+  }
+  return FALLBACK_COPY;
+}
 
 export function AuthErrorNotification({
   error,
@@ -187,7 +184,7 @@ export function AuthErrorNotification({
   if (error === 'BLOCKED') return <BlockedNotification shell={shell} />;
   if (dismissed) return null;
 
-  const copy = Object.hasOwn(ERROR_COPY, error) ? ERROR_COPY[error] : FALLBACK_COPY;
+  const copy = authErrorCopy(error);
   const body = typeof copy.body === 'function' ? copy.body({ shell, stepUpMethods }) : copy.body;
 
   return (

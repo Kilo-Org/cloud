@@ -1,15 +1,18 @@
 /* eslint-disable max-lines -- One page-side probe answers every Firefox gate read; splitting its branches would split the serialized function. */
 /**
- * The page side of the agent gate's probes on a browser without a debugger
- * protocol (Firefox), run by `scripting.executeScript` in the content-script
- * world: page script cannot shadow the DOM it reads (Firefox Xray vision), and
- * Firefox's `runtime.getFrameId` maps a frame element or a parent window to
- * the frame id the injection results carry, which is what ties an `<iframe>`
- * to the origin of the document inside it.
+ * Shared page-side source for the agent gate's probes: `browser-agent-probes.ts`
+ * embeds `runIsolatedAgentProbe.toString()` into debugger-backed probe
+ * expressions evaluated in an isolated world, and the Firefox scripting
+ * backend also injects it via `scripting.executeScript` for isolated probes and
+ * its sensitive guard helper. In the content-script world, page script cannot
+ * shadow the DOM it reads (Firefox Xray vision), and Firefox's
+ * `runtime.getFrameId` maps a frame element or a parent window to the frame id
+ * the injection results carry, which is what ties an `<iframe>` to the origin
+ * of the document inside it.
  *
  * The function is serialized on its own, so it reads nothing from module
- * scope; its sensitive-field rules are the ones the debugger probes in
- * `browser-agent-probes.ts` carry as page source. It answers JSON text.
+ * scope; its sensitive-field rules match the page source the debugger probes in
+ * `browser-agent-probes.ts` carry. It answers JSON text.
  */
 /** One element's viewport box, the shape the screenshot mask reads. */
 interface ProbeBox {
@@ -41,10 +44,71 @@ export const runIsolatedAgentProbe = (
   // `tagName` is upper case only for HTML documents; an XHTML page reports `iframe`, so names come from the namespace.
   const htmlNameOf = (element: Element): string =>
     element.namespaceURI === 'http://www.w3.org/1999/xhtml' ? element.localName : '';
-  // Firefox gives content scripts `openOrClosedShadowRoot`, so a closed root is read like an open one, as the debugger's pierced DOM is.
-  const shadowRootOf = (element: Element): ShadowRoot | null =>
-    (element as Element & { readonly openOrClosedShadowRoot?: ShadowRoot | null })
-      .openOrClosedShadowRoot ?? element.shadowRoot;
+  // Firefox gives content scripts `openOrClosedShadowRoot` and Chrome gives `chrome.dom.openOrClosedShadowRoot`, so a closed root is read like an open one, as the debugger's pierced DOM is.
+  // A failed read means the world lacks closed-root access, so the walk treats unreadable custom elements as possibly closed.
+  let closedRootReadFailed = false;
+  const openOrClosedShadowRootOf = (element: Element): ShadowRoot | null => {
+    try {
+      return (
+        (element as Element & { readonly openOrClosedShadowRoot?: ShadowRoot | null })
+          .openOrClosedShadowRoot ?? null
+      );
+    } catch {
+      // A world without closed-root access falls back to the open root below.
+      closedRootReadFailed = true;
+      return null;
+    }
+  };
+  const shadowRootOf = (element: Element): ShadowRoot | null => {
+    const openOrClosed = openOrClosedShadowRootOf(element);
+
+    if (openOrClosed !== null) {
+      return openOrClosed;
+    }
+
+    const chromeDom = (
+      globalThis as typeof globalThis & {
+        chrome?: { dom?: { openOrClosedShadowRoot?: (node: Node) => ShadowRoot | null } };
+      }
+    ).chrome?.dom;
+
+    // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates the injected browser API at the world boundary
+    if (typeof chromeDom?.openOrClosedShadowRoot === 'function') {
+      try {
+        const root = chromeDom.openOrClosedShadowRoot(element);
+
+        if (root !== undefined && root !== null) {
+          return root;
+        }
+      } catch {
+        // A world without closed-root access falls back to the open root below.
+        closedRootReadFailed = true;
+      }
+    }
+
+    return element.shadowRoot;
+  };
+  const closedRootsReadable = (): boolean => {
+    if (closedRootReadFailed) {
+      return false;
+    }
+
+    const root = document.documentElement;
+
+    if (root !== null && 'openOrClosedShadowRoot' in root) {
+      openOrClosedShadowRootOf(root);
+      return !closedRootReadFailed;
+    }
+
+    const chromeDom = (
+      globalThis as typeof globalThis & {
+        chrome?: { dom?: { openOrClosedShadowRoot?: (node: Node) => ShadowRoot | null } };
+      }
+    ).chrome?.dom;
+
+    // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates the injected browser API at the world boundary
+    return typeof chromeDom?.openOrClosedShadowRoot === 'function';
+  };
   // The serialized probe receives the page window as `window`, not as `globalThis`.
   const computedStyleOf = (element: Element): CSSStyleDeclaration =>
     // oxlint-disable-next-line unicorn/prefer-global-this -- `window` is the page window passed into the probe
@@ -100,16 +164,35 @@ export const runIsolatedAgentProbe = (
       return 'one-time-code';
     }
 
+    // A password shown as text keeps the token its manager fills it by.
+    if (tokens.includes('current-password') || tokens.includes('new-password')) {
+      return 'password';
+    }
+
     if (tokens.some(token => token.startsWith('cc-'))) {
       return 'payment';
     }
 
     const name = (element.getAttribute('name') ?? '').toLowerCase();
 
-    return /(?:^|[-_])(?:cc|card)(?:[-_]|$)/u.test(name) || name === 'cardnumber'
-      ? 'payment'
+    if (/(?:^|[-_])(?:cc|card)(?:[-_]|$)/u.test(name) || name === 'cardnumber') {
+      return 'payment';
+    }
+
+    // Mirrors `classifyFormField` in `browser-agent-checks.ts`: only a field a person types text into, so a `show-password` checkbox or button stays an ordinary control.
+    const textEntry =
+      htmlNameOf(element) === 'textarea' ||
+      (htmlNameOf(element) === 'input' &&
+        ['', 'email', 'number', 'search', 'tel', 'text', 'url'].includes(type));
+    const id = (element.getAttribute('id') ?? '').toLowerCase();
+
+    return textEntry &&
+      [name, id].some(value => /passw(?:or)?d|passphrase|(?:^|[-_.])pwd(?:[-_.]|$)/u.test(value))
+      ? 'password'
       : null;
   };
+  const isSensitiveField = (element: Element): boolean =>
+    ['input', 'select', 'textarea'].includes(htmlNameOf(element)) && kindOf(element) !== null;
   const classify = (element: Element) => {
     const control = retarget(element) ?? element;
     const fields: { kind: string }[] = [];
@@ -123,21 +206,28 @@ export const runIsolatedAgentProbe = (
       }
     }
 
-    const form = control.closest('form');
+    const name = htmlNameOf(control);
     const role = control.getAttribute('role') ?? '';
     const type = (control.getAttribute('type') ?? '').toLowerCase();
-    const isSubmit =
-      htmlNameOf(control) === 'button' ||
-      (htmlNameOf(control) === 'input' && (type === 'submit' || type === 'image')) ||
-      (role === 'button' && form !== null);
-    const paymentFormSubmit =
-      isSubmit &&
+    const isFormAssociatedSubmit =
+      name === 'button' || (name === 'input' && (type === 'submit' || type === 'image'));
+    const isFormAssociated = ['button', 'input', 'select', 'textarea'].includes(name);
+    // HTML Living Standard form-owner rules: form-associated controls resolve their owner through `.form`, including `form="<id>"` links and re-association away from an ancestor form.
+    const form = isFormAssociated
+      ? // eslint-disable-next-line typescript/no-unsafe-type-assertion -- these HTML elements are form-associated and expose `.form`
+        (control as HTMLButtonElement | HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)
+          .form
+      : control.closest('form');
+    const isSubmit = isFormAssociatedSubmit || (role === 'button' && form !== null);
+    const inPaymentForm =
       form !== null &&
-      [...form.querySelectorAll('input, select, textarea')].some(
-        input => kindOf(input) === 'payment'
+      [...form.elements].some(
+        input =>
+          ['input', 'select', 'textarea'].includes(htmlNameOf(input)) && kindOf(input) === 'payment'
       );
+    const paymentFormSubmit = isSubmit && inPaymentForm;
 
-    return { fields, paymentFormSubmit };
+    return { fields, inPaymentForm, paymentFormSubmit };
   };
   const boxFromRect = (rect: DOMRect): ProbeBox => ({
     height: rect.height,
@@ -374,7 +464,9 @@ export const runIsolatedAgentProbe = (
       frameIdOf(element)
     );
 
-    return JSON.stringify({ origin: location.origin, owners, parentFrameId, url: location.href });
+    // `location.origin` names the URL's origin even in a sandboxed document, whose own origin is opaque (`null`).
+    // oxlint-disable-next-line unicorn/prefer-global-this -- `window` is the page window passed into the probe
+    return JSON.stringify({ origin: window.origin, owners, parentFrameId, url: location.href });
   }
 
   if (kind === 'target') {
@@ -395,50 +487,526 @@ export const runIsolatedAgentProbe = (
   }
 
   if (kind === 'focused') {
+    const shadowHostableNames = new Set([
+      'article',
+      'aside',
+      'blockquote',
+      'body',
+      'div',
+      'footer',
+      'h1',
+      'h2',
+      'h3',
+      'h4',
+      'h5',
+      'h6',
+      'header',
+      'main',
+      'nav',
+      'p',
+      'section',
+      'span',
+    ]);
     let current: Document = document;
     let element: Element | null = current.activeElement;
+
+    const isUnreadableShadowHost = (el: Element, tagName: string): boolean => {
+      if (closedRootsReadable()) {
+        return false;
+      }
+
+      if (tagName.includes('-')) {
+        return true;
+      }
+
+      const editable =
+        (el instanceof HTMLElement && el.isContentEditable) ||
+        ['', 'true', 'plaintext-only'].includes(el.getAttribute('contenteditable') ?? '');
+
+      return shadowHostableNames.has(tagName) && !editable && !el.hasAttribute('tabindex');
+    };
 
     while (element !== null) {
       const name = htmlNameOf(element);
 
-      if (name !== 'iframe' && name !== 'frame') {
-        return JSON.stringify({ probe: classify(element) });
+      if (name === 'iframe' || name === 'frame') {
+        let inner: Document | null = null;
+
+        try {
+          // eslint-disable-next-line typescript/no-unsafe-type-assertion -- only iframe/frame elements reach this branch
+          inner = (element as HTMLIFrameElement).contentDocument;
+        } catch {
+          inner = null;
+        }
+
+        if (inner === null) {
+          return JSON.stringify({ frameId: frameIdOf(element) });
+        }
+
+        current = inner;
+        element = current.activeElement;
+      } else {
+        const shadow = shadowRootOf(element);
+        const shadowInner = shadow === null ? null : shadow.activeElement;
+
+        if (shadowInner !== null && shadowInner !== element) {
+          element = shadowInner;
+        } else if (shadow === null && isUnreadableShadowHost(element, name)) {
+          return JSON.stringify({});
+        } else {
+          return JSON.stringify({ probe: classify(element) });
+        }
       }
-
-      let inner: Document | null = null;
-
-      try {
-        // eslint-disable-next-line typescript/no-unsafe-type-assertion -- only iframe/frame elements reach this branch
-        inner = (element as HTMLIFrameElement).contentDocument;
-      } catch {
-        inner = null;
-      }
-
-      if (inner === null) {
-        return JSON.stringify({ frameId: frameIdOf(element) });
-      }
-
-      current = inner;
-      element = current.activeElement;
     }
 
     return JSON.stringify({});
   }
 
-  if (kind === 'values') {
-    const values: string[] = [];
-    const inputs = [...document.querySelectorAll('input, textarea, select')];
+  if (kind === 'hidden-text') {
+    // Mirrors `hiddenTextProbeExpression` in `browser-agent-probes.ts`: only the printed names the snapshot is about to show are checked, and a node walk past the cap fails closed by hiding every candidate neither seen visible nor hidden.
+    let candidates: string[] = [];
 
-    for (const input of inputs) {
-      if (kindOf(input) !== null) {
-        // eslint-disable-next-line typescript/no-unsafe-type-assertion -- input, textarea and select all carry value
-        const value = String((input as HTMLInputElement).value);
+    try {
+      const parsed: unknown = JSON.parse(selector);
 
-        if (value !== '') {
-          values.push(value);
+      if (Array.isArray(parsed)) {
+        // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates probe candidates parsed from JSON
+        candidates = parsed.filter((value): value is string => typeof value === 'string');
+        // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates probe candidates parsed from JSON
+      } else if (typeof parsed === 'string' && parsed !== '') {
+        candidates = [parsed];
+      }
+    } catch {
+      candidates = selector === '' ? [] : [selector];
+    }
+
+    const candidateSet = new Set(candidates);
+    const MAX_TEXT_NODES = 5000;
+    const HIDDEN: string[] = [];
+    const seen = new Set<string>();
+    const WHITESPACE = /\s/u;
+    const boundedCollapse = (value: string, maxLength: number): string | null => {
+      let out = '';
+      let pendingSpace = false;
+
+      for (let index = 0; index < value.length; index += 1) {
+        const character = value.charAt(index);
+
+        if (WHITESPACE.test(character)) {
+          if (out !== '') {
+            pendingSpace = true;
+          }
+        } else {
+          if (pendingSpace) {
+            if (out.length >= maxLength) {
+              return null;
+            }
+
+            out += ' ';
+            pendingSpace = false;
+          }
+
+          if (out.length >= maxLength) {
+            return null;
+          }
+
+          out += character;
+        }
+      }
+
+      return out;
+    };
+    const closedSlots = new Map<ShadowRoot, Map<Node, Element>>();
+    // `assignedSlot` names no slot inside a closed shadow root; the host's root still says which nodes each one shows.
+    const closedSlotOf = (node: Node): Element | null => {
+      const host = node.parentElement;
+      const shadow = host === null ? null : shadowRootOf(host);
+
+      if (shadow === null) {
+        return null;
+      }
+
+      let assigned = closedSlots.get(shadow);
+
+      if (assigned === undefined) {
+        assigned = new Map<Node, Element>();
+        closedSlots.set(shadow, assigned);
+
+        for (const slot of shadow.querySelectorAll('slot')) {
+          for (const shown of slot.assignedNodes()) {
+            assigned.set(shown, slot);
+          }
+        }
+      }
+
+      return assigned.get(node) ?? null;
+    };
+    // The element a node renders in: its slot, its parent, or the host of the shadow root it sits at the top of.
+    const renderedParentOf = (node: Node): Element | null => {
+      const slot =
+        (node as Node & { readonly assignedSlot?: Element | null }).assignedSlot ??
+        closedSlotOf(node);
+      const parent = node.parentNode as (ParentNode & { readonly host?: Element }) | null;
+
+      return slot ?? node.parentElement ?? parent?.host ?? null;
+    };
+    const styles = new Map<Element, CSSStyleDeclaration>();
+    const styleOf = (element: Element): CSSStyleDeclaration => {
+      let style = styles.get(element);
+
+      if (style === undefined) {
+        style = computedStyleOf(element);
+        styles.set(element, style);
+      }
+
+      return style;
+    };
+    const backgrounds = new Map<Element, string | null>();
+    const isTransparent = (background: string): boolean =>
+      background === '' ||
+      background === 'transparent' ||
+      background === 'rgba(0, 0, 0, 0)' ||
+      /rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*0\s*\)/u.test(background);
+    const backgroundOf = (element: Element): string | null => {
+      const chain: Element[] = [];
+      let node: Element | null = element;
+      let resolved: string | null = null;
+
+      while (node !== null) {
+        if (backgrounds.has(node)) {
+          resolved = backgrounds.get(node) ?? null;
+          break;
+        }
+
+        chain.push(node);
+
+        const background = styleOf(node).backgroundColor;
+
+        if (!isTransparent(background)) {
+          resolved = background;
+          break;
+        }
+
+        node = renderedParentOf(node);
+      }
+
+      for (const ancestor of chain) {
+        backgrounds.set(ancestor, resolved);
+      }
+
+      return resolved;
+    };
+    const colorEqualsBackground = (element: Element): boolean => {
+      const background = backgroundOf(element);
+
+      return background !== null && styleOf(element).color === background;
+    };
+    const ariaHidden = new Map<Element, boolean>();
+    const isAriaHidden = (element: Element): boolean => {
+      const chain: Element[] = [];
+      let node: Element | null = element;
+      let hidden = false;
+
+      while (node !== null) {
+        const cached = ariaHidden.get(node);
+
+        if (cached !== undefined) {
+          hidden = cached;
+          break;
+        }
+
+        chain.push(node);
+
+        if (node.getAttribute('aria-hidden') === 'true') {
+          hidden = true;
+          break;
+        }
+
+        node = renderedParentOf(node);
+      }
+
+      for (const ancestor of chain) {
+        ariaHidden.set(ancestor, hidden);
+      }
+
+      return hidden;
+    };
+    const opacityHidden = new Map<Element, boolean>();
+    const isOpacityHidden = (element: Element): boolean => {
+      const chain: Element[] = [];
+      let node: Element | null = element;
+      let hidden = false;
+
+      while (node !== null) {
+        const cached = opacityHidden.get(node);
+
+        if (cached !== undefined) {
+          hidden = cached;
+          break;
+        }
+
+        chain.push(node);
+
+        if (styleOf(node).opacity === '0') {
+          hidden = true;
+          break;
+        }
+
+        node = renderedParentOf(node);
+      }
+
+      for (const ancestor of chain) {
+        opacityHidden.set(ancestor, hidden);
+      }
+
+      return hidden;
+    };
+    let viewport: {
+      readonly scrollHeight: number;
+      readonly scrollWidth: number;
+      readonly scrollX: number;
+      readonly scrollY: number;
+    } | null = null;
+    const viewportOf = () => {
+      if (viewport !== null) {
+        return viewport;
+      }
+
+      const doc: HTMLElement | null = document.documentElement;
+
+      viewport = {
+        scrollHeight: Math.max(doc === null ? 0 : doc.scrollHeight, window.innerHeight || 0),
+        scrollWidth: Math.max(doc === null ? 0 : doc.scrollWidth, window.innerWidth || 0),
+        scrollX: window.scrollX || 0,
+        scrollY: window.scrollY || 0,
+      };
+
+      return viewport;
+    };
+    const boxHidden = (element: Element): boolean => {
+      const rects = element.getClientRects();
+
+      if (rects.length === 0) {
+        return true;
+      }
+
+      // DOMRectList is array-like without Symbol.iterator, so index access is required.
+      // eslint-disable-next-line eslint/prefer-destructuring
+      const rect = rects[0];
+
+      if (rect === undefined || rect.width === 0 || rect.height === 0) {
+        return true;
+      }
+
+      const bounds = viewportOf();
+      const left = rect.left + bounds.scrollX;
+      const top = rect.top + bounds.scrollY;
+
+      if (left + rect.width < 0 || top + rect.height < 0) {
+        return true;
+      }
+
+      return left > bounds.scrollWidth || top > bounds.scrollHeight;
+    };
+    const verdicts = new Map<Element, boolean>();
+    const isHiddenElement = (element: Element): boolean => {
+      let verdict = verdicts.get(element);
+
+      if (verdict === undefined) {
+        const style = styleOf(element);
+
+        verdict =
+          isAriaHidden(element) ||
+          isOpacityHidden(element) ||
+          style.display === 'none' ||
+          style.visibility === 'hidden' ||
+          boxHidden(element) ||
+          colorEqualsBackground(element);
+        verdicts.set(element, verdict);
+      }
+
+      return verdict;
+    };
+    const isHiddenRoot = (element: Element): boolean => {
+      if (isAriaHidden(element) || isOpacityHidden(element)) {
+        return true;
+      }
+
+      return styleOf(element).display === 'none' || boxHidden(element);
+    };
+    const root: Element | null = document.body ?? document.documentElement;
+
+    if (root === null || candidateSet.size === 0) {
+      return JSON.stringify({ hidden: [] });
+    }
+
+    let candidateCount = 0;
+    let minCandidateLength = Infinity;
+    let maxCandidateLength = 0;
+    const normalizedCandidates = new Set<string>();
+
+    for (const candidate of candidateSet) {
+      if (candidate !== '') {
+        candidateCount += 1;
+
+        if (candidate.length < minCandidateLength) {
+          minCandidateLength = candidate.length;
+        }
+
+        if (candidate.length > maxCandidateLength) {
+          maxCandidateLength = candidate.length;
+        }
+
+        if (candidate === candidate.trim() && !/[^\S ]| {2}/u.test(candidate)) {
+          normalizedCandidates.add(candidate);
         }
       }
     }
+
+    if (candidateCount === 0) {
+      return JSON.stringify({ hidden: [] });
+    }
+
+    const rootHidden = isHiddenRoot(root);
+    const nonRendered = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD']);
+    const visible = new Set<string>();
+    const hiddenLabels = new Set<string>();
+    const roots: Node[] = [root];
+    // An attribute names an element without painting text, so only the element's own visibility decides it, never its colour.
+    const visitElement = (element: Element): void => {
+      const shadow = shadowRootOf(element);
+
+      if (shadow !== null) {
+        roots.push(shadow);
+      }
+
+      for (const attribute of ['aria-label', 'alt', 'title', 'placeholder']) {
+        const raw = element.getAttribute(attribute);
+        const text =
+          raw === null || raw.length < minCandidateLength
+            ? null
+            : boundedCollapse(raw, maxCandidateLength);
+
+        if (text !== null && candidateSet.has(text)) {
+          const hidden =
+            rootHidden || isHiddenRoot(element) || styleOf(element).visibility === 'hidden';
+
+          (hidden ? hiddenLabels : visible).add(text);
+        }
+      }
+    };
+    const filter = {
+      acceptNode: (node: Node): number => {
+        if (node.nodeType !== 1) {
+          return 1;
+        }
+
+        if (nonRendered.has(String(node.nodeName).toUpperCase())) {
+          return 2;
+        }
+
+        // eslint-disable-next-line typescript/no-unsafe-type-assertion -- nodeType 1 is an Element
+        visitElement(node as Element);
+
+        return 3;
+      },
+    };
+    const NO_WHITESPACE = /\S/u;
+    let scannedTextNodes = 0;
+    let truncated = false;
+    const recordCandidate = (text: string, parent: Element | null): void => {
+      if (rootHidden || (parent !== null && isHiddenElement(parent))) {
+        if (!seen.has(text)) {
+          seen.add(text);
+          HIDDEN.push(text);
+        }
+      } else if (!visible.has(text)) {
+        visible.add(text);
+      }
+    };
+    const visitTextNode = (raw: string, parent: Element | null): boolean => {
+      if (raw.length < minCandidateLength || !NO_WHITESPACE.test(raw)) {
+        return false;
+      }
+
+      if (scannedTextNodes >= MAX_TEXT_NODES) {
+        truncated = true;
+        return true;
+      }
+
+      scannedTextNodes += 1;
+
+      const text =
+        raw.length <= maxCandidateLength && normalizedCandidates.has(raw)
+          ? raw
+          : boundedCollapse(raw, maxCandidateLength);
+
+      if (text !== null && text.length >= minCandidateLength && candidateSet.has(text)) {
+        recordCandidate(text, parent);
+      }
+
+      return seen.size >= candidateCount;
+    };
+
+    let done = false;
+
+    visitElement(root);
+
+    // The walk appends each shadow root it meets, so a component's content is read after the document that hosts it.
+    for (const walkRoot of roots) {
+      const walker = document.createTreeWalker(walkRoot, 5, filter);
+      let node: Node | null = done ? null : walker.nextNode();
+
+      while (node !== null && !done) {
+        const raw: string | null = node.nodeType === 3 ? (node.textContent ?? '') : null;
+
+        done = raw !== null && visitTextNode(raw, renderedParentOf(node));
+        node = done ? null : walker.nextNode();
+      }
+    }
+
+    // A label a visible element shares stays: the page shows that control to the human as well.
+    for (const label of hiddenLabels) {
+      if (!visible.has(label) && !seen.has(label)) {
+        seen.add(label);
+        HIDDEN.push(label);
+      }
+    }
+
+    if (truncated) {
+      for (const candidate of candidateSet) {
+        if (candidate !== '' && !seen.has(candidate) && !visible.has(candidate)) {
+          seen.add(candidate);
+          HIDDEN.push(candidate);
+        }
+      }
+    }
+
+    return JSON.stringify({ hidden: HIDDEN });
+  }
+
+  if (kind === 'values') {
+    const values: string[] = [];
+    const scan = (root: Document | ShadowRoot): void => {
+      for (const element of root.querySelectorAll('*')) {
+        if (isSensitiveField(element)) {
+          // eslint-disable-next-line typescript/no-unsafe-type-assertion -- input, textarea and select all carry value
+          const value = String((element as HTMLInputElement).value);
+
+          if (value !== '') {
+            values.push(value);
+          }
+        }
+
+        const shadow = shadowRootOf(element);
+
+        if (shadow !== null) {
+          scan(shadow);
+        }
+      }
+    };
+
+    scan(document);
 
     return JSON.stringify({ values });
   }
@@ -456,21 +1024,41 @@ export const runIsolatedAgentProbe = (
   if (kind === 'field-boxes') {
     // eslint-disable-next-line id-length -- a frame box carries x/y, like the CDP box model it comes from
     const boxes: { height: number; width: number; x: number; y: number }[] = [];
-    const inputs = [...document.querySelectorAll('input')];
+    const scan = (root: Document | ShadowRoot): void => {
+      for (const element of root.querySelectorAll('*')) {
+        if (isSensitiveField(element)) {
+          const rect = element.getBoundingClientRect();
 
-    for (const input of inputs) {
-      if (kindOf(input) !== null) {
-        const rect = input.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) {
+            // eslint-disable-next-line id-length -- a frame box carries x/y, like the CDP box model it comes from
+            boxes.push({ height: rect.height, width: rect.width, x: rect.left, y: rect.top });
+          }
+        }
 
-        if (rect.width > 0 && rect.height > 0) {
-          // eslint-disable-next-line id-length -- a frame box carries x/y, like the CDP box model it comes from
-          boxes.push({ height: rect.height, width: rect.width, x: rect.left, y: rect.top });
+        const shadow = shadowRootOf(element);
+
+        if (shadow !== null) {
+          scan(shadow);
+        } else if (htmlNameOf(element).includes('-') && !closedRootsReadable()) {
+          // A custom element may hold a closed root this world cannot open, so its whole box is masked.
+          const rect = element.getBoundingClientRect();
+
+          if (rect.width > 0 && rect.height > 0) {
+            // eslint-disable-next-line id-length -- a frame box carries x/y, like the CDP box model it comes from
+            boxes.push({ height: rect.height, width: rect.width, x: rect.left, y: rect.top });
+          }
         }
       }
-    }
+    };
 
-    // oxlint-disable-next-line unicorn/prefer-global-this -- the debugger probe expression runs with the page's `window`.
-    return JSON.stringify({ boxes, scrollX: window.scrollX || 0, scrollY: window.scrollY || 0 });
+    scan(document);
+
+    return JSON.stringify({
+      boxes,
+      scrollX: window.scrollX || 0,
+      scrollY: window.scrollY || 0,
+      viewport: { height: window.innerHeight, width: window.innerWidth },
+    });
   }
 
   if (kind === 'presence') {
@@ -483,11 +1071,13 @@ export const runIsolatedAgentProbe = (
       }
 
       for (const element of root.querySelectorAll('*')) {
-        if (element.shadowRoot !== null) {
-          if (scan(element.shadowRoot)) {
+        const shadow = shadowRootOf(element);
+
+        if (shadow !== null) {
+          if (scan(shadow)) {
             return true;
           }
-        } else if (element.tagName.includes('-')) {
+        } else if (htmlNameOf(element).includes('-') && !closedRootsReadable()) {
           closed = true;
         }
       }
@@ -500,7 +1090,6 @@ export const runIsolatedAgentProbe = (
   }
 
   if (kind === 'boxes') {
-    const readsClosedRoots = 'openOrClosedShadowRoot' in document.documentElement;
     const fields: ProbeBox[] = [];
     const owners: {
       readonly box: ProbeBox;
@@ -510,7 +1099,7 @@ export const runIsolatedAgentProbe = (
     }[] = [];
     const scan = (root: Document | ShadowRoot): void => {
       for (const element of root.querySelectorAll('*')) {
-        if (htmlNameOf(element) === 'input' && kindOf(element) !== null) {
+        if (isSensitiveField(element)) {
           fields.push(boxOf(element));
         }
 
@@ -529,7 +1118,7 @@ export const runIsolatedAgentProbe = (
 
         if (shadow !== null) {
           scan(shadow);
-        } else if (!readsClosedRoots && element.tagName.includes('-')) {
+        } else if (htmlNameOf(element).includes('-') && !closedRootsReadable()) {
           // A custom element may hold a closed root this world cannot open, so its whole box is masked.
           fields.push(boxOf(element));
         }
@@ -541,6 +1130,7 @@ export const runIsolatedAgentProbe = (
     return JSON.stringify({
       fields: fields.filter(box => box.width > 0 && box.height > 0),
       owners,
+      viewport: { height: window.innerHeight, width: window.innerWidth },
     });
   }
 

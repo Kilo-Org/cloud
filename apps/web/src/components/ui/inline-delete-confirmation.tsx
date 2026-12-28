@@ -90,6 +90,7 @@ export function InlineDeleteConfirmation({
     <Button
       variant="destructive"
       size="sm"
+      aria-label={buttonText}
       onClick={() => setShowConfirm(true)}
       disabled={isLoading || disabled}
       className={`h-8 w-8 p-0 ${className}`}

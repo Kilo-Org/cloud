@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { toast } from 'sonner';
@@ -14,28 +14,45 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import { formatZodError } from '@/lib/zod/format-zod-error';
 
+type RoutingDraft = {
+  optOutModelsValue: string;
+  noteValue: string;
+};
+
 export function RoutingContent() {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
 
   const { data, isLoading } = useQuery(trpc.admin.gatewayConfig.get.queryOptions());
 
-  const [optOutModelsValue, setOptOutModelsValue] = useState('');
-  const [noteValue, setNoteValue] = useState('');
-  const [hasChanges, setHasChanges] = useState(false);
+  const [draft, setDraft] = useState<RoutingDraft | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (data) {
-      setOptOutModelsValue(data.vercel_routing_opt_out_models.join('\n'));
-      setNoteValue(data.note ?? '');
-      setHasChanges(false);
-    }
-  }, [data]);
+  const savedOptOutModelsValue = data?.vercel_routing_opt_out_models.join('\n') ?? '';
+  const savedNoteValue = data?.note ?? '';
+  const optOutModelsValue = draft?.optOutModelsValue ?? savedOptOutModelsValue;
+  const noteValue = draft?.noteValue ?? savedNoteValue;
+  const hasChanges = optOutModelsValue !== savedOptOutModelsValue || noteValue !== savedNoteValue;
+
+  function updateDraft(patch: Partial<RoutingDraft>) {
+    setDraft(current => {
+      const next = {
+        optOutModelsValue: current?.optOutModelsValue ?? savedOptOutModelsValue,
+        noteValue: current?.noteValue ?? savedNoteValue,
+        ...patch,
+      };
+      return next.optOutModelsValue === savedOptOutModelsValue && next.noteValue === savedNoteValue
+        ? null
+        : next;
+    });
+  }
 
   const mutation = useMutation(
     trpc.admin.gatewayConfig.set.mutationOptions({
-      onSuccess: () => {
+      onSuccess: savedConfig => {
+        queryClient.setQueryData(trpc.admin.gatewayConfig.get.queryKey(), savedConfig);
+        setDraft(null);
+        setValidationError(null);
         void queryClient.invalidateQueries({
           queryKey: trpc.admin.gatewayConfig.get.queryKey(),
         });
@@ -101,9 +118,8 @@ export function RoutingContent() {
               placeholder={'moonshotai/kimi-k3\nprovider/another-model'}
               value={optOutModelsValue}
               onChange={e => {
-                setOptOutModelsValue(e.target.value);
+                updateDraft({ optOutModelsValue: e.target.value });
                 setValidationError(null);
-                setHasChanges(true);
               }}
               rows={6}
               className="font-mono text-sm"
@@ -131,8 +147,7 @@ export function RoutingContent() {
               maxLength={NOTE_MAX_LENGTH}
               value={noteValue}
               onChange={e => {
-                setNoteValue(e.target.value);
-                setHasChanges(true);
+                updateDraft({ noteValue: e.target.value });
               }}
               className="min-h-20"
             />

@@ -1,11 +1,12 @@
 import * as Haptics from 'expo-haptics';
 import { notificationHaptic } from '@/lib/haptics';
-import { type Href } from 'expo-router';
+import { AGENTS_SESSIONS_HREF } from '@/lib/agents-sessions-route';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, ScrollView, View } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 
+import { AgentSessionNavGuardProvider } from '@/components/agents/agent-session-nav-guard-context';
 import { SectionHeader } from '@/components/ui/section-header';
 import { QueryError } from '@/components/query-error';
 import { RenameModal } from '@/components/rename-modal';
@@ -26,8 +27,6 @@ import { useDetailScreenBottomPadding } from '@/lib/screen-insets';
 import { TODO_TITLE_MAX_LENGTH } from '@/lib/todos/todo-model';
 import { selectTodoItemQueryErrorView } from '@/lib/todos/todo-query-error';
 import { type TodoItemDetail } from '@/lib/todos/todo-types';
-
-const LISTS_HREF = '/(app)/(tabs)/(2_agents)' as Href;
 
 /** One done circle, and it means task completion only. */
 function TodoCompletionCircle({ todo }: Readonly<{ todo: TodoItemDetail }>) {
@@ -99,7 +98,7 @@ function TodoDetailBody({ todo }: Readonly<{ todo: TodoItemDetail }>) {
         eyebrow={listLabel}
         titleNumberOfLines={2}
         reserveTitleSpace
-        backFallback={LISTS_HREF}
+        backFallback={AGENTS_SESSIONS_HREF}
         onTitlePress={() => {
           setRenaming(true);
         }}
@@ -162,7 +161,11 @@ export function TodoDetailScreen({ itemId }: Readonly<{ itemId: string }>) {
   const errorView = selectTodoItemQueryErrorView(query.error);
 
   if (todo) {
-    return <TodoDetailBody key={todo.id} todo={todo} />;
+    return (
+      <AgentSessionNavGuardProvider>
+        <TodoDetailBody key={todo.id} todo={todo} />
+      </AgentSessionNavGuardProvider>
+    );
   }
 
   // A live read keeps the loaded header's geometry: the only line it cannot
@@ -172,29 +175,31 @@ export function TodoDetailScreen({ itemId }: Readonly<{ itemId: string }>) {
   // the plain header — the title and the back control on its first line.
   const eyebrow: HeaderEyebrow = query.isError ? { kind: 'none' } : { kind: 'loading' };
   return (
-    <View className="flex-1 bg-background">
-      <ScreenHeader
-        title={t('todos.segment.todos')}
-        titleNumberOfLines={2}
-        reserveTitleSpace
-        {...eyebrowHeaderProps(eyebrow)}
-        backFallback={LISTS_HREF}
-      />
-      {query.isError ? (
-        // The state is the whole body under the header, so it centres in it
-        // rather than pinning to its top (the placement rule: centre owns the
-        // surface, top only sits under intro text or controls).
-        <QueryError
-          variant={errorView.variant}
-          onRetry={errorView.showRetry ? () => void query.refetch() : undefined}
-          isRetrying={query.isFetching}
+    <AgentSessionNavGuardProvider>
+      <View className="flex-1 bg-background">
+        <ScreenHeader
+          title={t('todos.segment.todos')}
+          titleNumberOfLines={2}
+          reserveTitleSpace
+          {...eyebrowHeaderProps(eyebrow)}
+          backFallback={AGENTS_SESSIONS_HREF}
         />
-      ) : (
-        <View className="gap-3 px-4 pt-4">
-          <Skeleton className="h-7 w-3/4 rounded" />
-          <Skeleton className="h-4 w-1/2 rounded" />
-        </View>
-      )}
-    </View>
+        {query.isError ? (
+          // The state is the whole body under the header, so it centres in it
+          // rather than pinning to its top (the placement rule: centre owns the
+          // surface, top only sits under intro text or controls).
+          <QueryError
+            variant={errorView.variant}
+            onRetry={errorView.showRetry ? () => void query.refetch() : undefined}
+            isRetrying={query.isFetching}
+          />
+        ) : (
+          <View className="gap-3 px-4 pt-4">
+            <Skeleton className="h-7 w-3/4 rounded" />
+            <Skeleton className="h-4 w-1/2 rounded" />
+          </View>
+        )}
+      </View>
+    </AgentSessionNavGuardProvider>
   );
 }

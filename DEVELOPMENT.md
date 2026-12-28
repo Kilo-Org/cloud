@@ -157,60 +157,9 @@ own: add it to the target environment's `secrets:` in `services/sts/policy/<work
 it in the workload's runtime (for Web, `apps/web/src/runtime-secrets.ts` installs the list
 in `apps/web/src/production-secret-names.ts`), and use
 an STS-backed read path. A credential that has not been migrated
-stays where its reader reads it; non-secret configuration may still be set on the Vercel project.
+stays where its reader reads it; non-secret environment variables belong in `config/env/` (`vercel.yaml`, `workers.yaml`, `github.yaml`, `eas.yaml`, `local.yaml`, reconciled by `.github/workflows/reconcile-env-vars.yml` via `@kilocode/env-config`), not set ad hoc on the Vercel project.
 Never commit a secret value to a dotenv file. See
 [`services/sts/README.md`](services/sts/README.md) for the folder and grant rules.
-
-#### c. Wire the internal Factory PoC
-
-Use the dedicated Neon and Private Blob stores in `kilocode-app` Production only.
-Leave `FACTORY_ENABLED` unset until provisioning is complete. Do not connect the
-Neon integration to the app or change `POSTGRES_URL`.
-
-1. In the dedicated Neon project, create a database named `factory` and a login
-   role `factory_app` with no owner or administrative role membership. Keep the
-   direct owner connection for this database in Infisical. Supply it to the
-   operator shell as `FACTORY_MIGRATION_DATABASE_URL` and run:
-
-   ```bash
-   pnpm --filter web factory:migrate --apply
-   ```
-
-2. As the Factory database owner, give the app role only the runtime grants:
-
-   ```sql
-   REVOKE CONNECT ON DATABASE factory FROM PUBLIC;
-   REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-   GRANT CONNECT ON DATABASE factory TO factory_app;
-   GRANT USAGE ON SCHEMA factory TO factory_app;
-   GRANT SELECT ON factory.access_grants TO factory_app;
-   GRANT INSERT ON factory.journal TO factory_app;
-   GRANT SELECT, INSERT ON factory.attempt_instructions TO factory_app;
-   GRANT SELECT, INSERT, DELETE ON factory.instruction_versions TO factory_app;
-   GRANT UPDATE (state) ON factory.instruction_versions TO factory_app;
-   ```
-
-   Put the pooled TLS connection for `factory_app` in Infisical Cloud EU, project
-   `kilo`, production `/workloads/web`, as `FACTORY_DATABASE_URL`. The production
-   Web STS policy must include the name. Never deploy the owner URL.
-3. In the private store's **Projects** tab, connect it to `kilocode-app` for
-   **Production only**. Use the `FACTORY_BLOB` prefix and leave the static
-   read-write token unchecked. Confirm `FACTORY_BLOB_STORE_ID` is set for
-   Production. Do not provide a static token or put either store in previews,
-   Development, or the AI gateway.
-4. In the operator shell with the Factory owner credential, use the exact Kilo
-   account IDs. The grant command checks both accounts through the existing
-   script database configuration (`POSTGRES_SCRIPT_URL`); it does not write there.
-
-   ```bash
-   pnpm --filter web script:run factory access grant '<user-id>' '<operator-id>'
-   pnpm --filter web script:run factory access revoke '<user-id>' '<operator-id>'
-   ```
-
-5. Set `FACTORY_ENABLED=true` in `kilocode-app` Production and redeploy. Verify
-   an enrolled account can open `/factory` and an unenrolled account cannot.
-   Unset the switch and redeploy to turn off new Factory browser access. This
-   slice does not start any dispatch or create any instruction content in the UI.
 
 ### 4. Prepare the database
 
@@ -276,6 +225,7 @@ keys or legacy bearer credentials. Their synthetic secret values and the file-ba
 local workload identities stay in the worktree's private `.wrangler/dev-auth`
 directory. Do not copy values from a hosted secret store into this directory.
 
+
 For an isolated identity smoke test, bring up the local stack with offset zero
 and Event Service selected, and migrate the application database. Seed the same
 synthetic account that the identity stack provisioned:
@@ -304,13 +254,12 @@ the flag lets a non-development process present the loopback workload identity i
 Point `NEXT_PUBLIC_SENTRY_DSN` at a local envelope sink to read the envelopes that
 `beforeSend` keeps; a dropped event sends none.
 
-1. Start the local stack with the UTS browser sign-in selected on the development
-   server. The development server otherwise signs in through the retired NextAuth
-   path, which does not create the interactive UTS session. The UTS browser cookies
-   belong to `localhost` and work on every `localhost` port later:
+1. Start the local stack (UTS browser sign-in is always enabled on the local
+   development server). The UTS browser cookies belong to `localhost` and work on
+   every `localhost` port later:
 
    ```bash
-   printf 'UTS_BROWSER_SESSIONS=on\nEMAIL_SIGNUPS_ENABLED=true\n' >> apps/web/.env.development.local
+   printf 'EMAIL_SIGNUPS_ENABLED=true\n' >> apps/web/.env.development.local
    pnpm dev:start
    ```
 
@@ -383,7 +332,6 @@ Point `NEXT_PUBLIC_SENTRY_DSN` at a local envelope sink to read the envelopes th
    KILO_PORT_OFFSET=auto pnpm dev:start local-auth postgres redis redis-http
    cd apps/web
    env STS_URL=http://localhost:8825 \
-     UTS_BROWSER_SESSIONS=on \
      STS_LOCAL_IDENTITY_ENABLED=true \
      STS_LOCAL_IDENTITY_FILE=../../.wrangler/dev-auth/web.identity \
      STS_LOCAL_WORKLOAD=web \
@@ -482,7 +430,6 @@ pnpm --filter web exec env NODE_ENV=test jest --runInBand \
   ../../packages/web-shared/src/lib/creditAdjustments.test.ts \
   ../../packages/web-shared/src/lib/organizations/organization-usage.test.ts \
   src/tests/profile-balance.test.ts \
-  src/lib/recomputeNextCreditExpiration.test.ts \
   src/routers/organizations/organization-router.test.ts
 ```
 
@@ -741,7 +688,9 @@ The application consists of the Next.js app plus several Cloudflare Worker servi
 
 ### AI / model inference
 
-AI inference works locally without any extra services. The Next.js app includes an OpenRouter proxy route (`/api/openrouter/[...path]`) that calls real AI providers using API keys from `.env.local`. There are no mocks or local stubs — all inference hits real APIs (OpenRouter, OpenAI, Anthropic, Mistral, etc.).
+AI inference is served by the separate AI gateway app (`apps/ai-gateway`) under `/api/v1`. It listens on port 3010 plus the port offset, and every `pnpm dev:start` starts it. The web app has no gateway route of its own; it rewrites legacy paths such as `/api/openrouter/*` and `/api/gateway/*` to the gateway. `apps/web/ai-gateway-rewrites.mjs` owns the list, and `AI_GATEWAY_URL` overrides the target origin.
+
+Real-model inference still needs the relevant provider API key in `.env.local`. To use the local fake LLM instead, start it with `pnpm dev:start fake-llm`. The local environment sync derives `FAKE_LLM_URL` from the `fake-llm` service port (8811 plus the port offset) and writes it to `apps/web/.env.development.local`, which the gateway reads, so starting the service is sufficient. To override that URL, export `FAKE_LLM_URL` in the shell; exported variables take precedence over `.env.local` and the generated `.env.development.local`. The fake applies in development only, and routes the `kilo/fake-deterministic` chat model plus the `fake-transcribe` and `fake-transcribe-broken` transcription models.
 
 ### Sign in with ChatGPT usage limits
 
@@ -849,7 +798,7 @@ If `CF_AE_TOKEN` is missing, Grafana will still boot — only dashboard queries 
 
 ### What works without running any workers
 
-The core Next.js app handles profiles, organizations, usage tracking, billing, and the OpenRouter inference proxy without any workers. Features that require a specific worker (e.g., Cloud Agent sessions, code reviews) will fail gracefully or show connection errors if that worker isn't running.
+The web app handles profiles, organizations, usage tracking, and billing without any workers, and the AI gateway app (`apps/ai-gateway`) handles inference. Features that require a specific worker (e.g., Cloud Agent sessions, code reviews) will fail gracefully or show connection errors if that worker isn't running.
 
 ### Multi-worktree support
 

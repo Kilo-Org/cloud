@@ -1,8 +1,7 @@
 import { describe, expect, it } from '@jest/globals';
+import { CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
 import {
-  getLastUsedModelStorageKey,
   getLastUsedRepoStorageKey,
-  getLastUsedVariantsStorageKey,
   getPreferredInitialModel,
   getPreferredInitialRepo,
   getPreferredInitialVariant,
@@ -58,24 +57,6 @@ describe('getPreferredInitialModel', () => {
   });
 });
 
-describe('getLastUsedModelStorageKey', () => {
-  it('uses separate keys for personal and organization contexts', () => {
-    expect(getLastUsedModelStorageKey()).toBe('cloud-agent:last-used-model:personal');
-    expect(getLastUsedModelStorageKey('org_123')).toBe(
-      'cloud-agent:last-used-model:organization:org_123'
-    );
-  });
-});
-
-describe('getLastUsedVariantsStorageKey', () => {
-  it('uses separate keys for personal and organization contexts', () => {
-    expect(getLastUsedVariantsStorageKey()).toBe('cloud-agent:last-used-variants:personal');
-    expect(getLastUsedVariantsStorageKey('org_123')).toBe(
-      'cloud-agent:last-used-variants:organization:org_123'
-    );
-  });
-});
-
 describe('repository preference', () => {
   it('uses separate keys for personal and organization contexts', () => {
     expect(getLastUsedRepoStorageKey()).toBe('cloud-agent:last-used-repo:personal');
@@ -96,6 +77,15 @@ describe('repository preference', () => {
       fullName: 'acme/widgets',
       platform: 'bitbucket',
     });
+  });
+
+  it('accepts every shared code review platform', () => {
+    for (const platform of CODE_REVIEW_PLATFORMS) {
+      expect(parseLastUsedRepo(JSON.stringify({ fullName: 'kilo/cloud', platform }))).toEqual({
+        fullName: 'kilo/cloud',
+        platform,
+      });
+    }
   });
 
   it('ignores malformed stored data', () => {
@@ -122,9 +112,7 @@ describe('repository preference', () => {
         availableRepos: [githubRepo, gitlabRepo],
         recentRepos: [githubRepo],
         lastUsedRepo: { fullName: 'kilo/cloud', platform: 'gitlab' },
-        isLoadingGitHubRepos: false,
-        isLoadingGitLabRepos: false,
-        isLoadingBitbucketRepos: false,
+        isLoadingByPlatform: { github: false, gitlab: false, bitbucket: false },
       })
     ).toEqual(gitlabRepo);
   });
@@ -141,9 +129,7 @@ describe('repository preference', () => {
         availableRepos: [recentRepo],
         recentRepos: [recentRepo],
         lastUsedRepo: { fullName: 'acme/widgets', platform: 'bitbucket' },
-        isLoadingGitHubRepos: false,
-        isLoadingGitLabRepos: false,
-        isLoadingBitbucketRepos: true,
+        isLoadingByPlatform: { github: false, gitlab: false, bitbucket: true },
       })
     ).toBeUndefined();
   });
@@ -161,9 +147,7 @@ describe('repository preference', () => {
         availableRepos: [recentRepo],
         recentRepos: [recentRepo],
         lastUsedRepo,
-        isLoadingGitHubRepos: false,
-        isLoadingGitLabRepos: true,
-        isLoadingBitbucketRepos: false,
+        isLoadingByPlatform: { github: false, gitlab: true, bitbucket: false },
       })
     ).toBeUndefined();
 
@@ -172,9 +156,7 @@ describe('repository preference', () => {
         availableRepos: [recentRepo],
         recentRepos: [recentRepo],
         lastUsedRepo,
-        isLoadingGitHubRepos: false,
-        isLoadingGitLabRepos: false,
-        isLoadingBitbucketRepos: false,
+        isLoadingByPlatform: { github: false, gitlab: false, bitbucket: false },
       })
     ).toEqual(recentRepo);
   });
@@ -191,9 +173,7 @@ describe('repository preference', () => {
         availableRepos: [recentRepo],
         recentRepos: [recentRepo],
         lastUsedRepo: null,
-        isLoadingGitHubRepos: false,
-        isLoadingGitLabRepos: false,
-        isLoadingBitbucketRepos: true,
+        isLoadingByPlatform: { github: false, gitlab: false, bitbucket: true },
       })
     ).toBeUndefined();
   });

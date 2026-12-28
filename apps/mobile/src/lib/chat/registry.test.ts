@@ -1,5 +1,6 @@
 /* eslint-disable max-lines -- the registry suite pins one question at a time, the moves onto another model or tool set, and the MCP discovery around an open on one fake SDK harness. */
 import { type ModelEvent, type ModelUsage, type PartDraft, type Turn } from '@kilocode/harness-sdk';
+import type * as HarnessCore from '@kilocode/harness-sdk/core';
 import { Cause, Effect, Layer, Queue, Stream } from 'effect';
 import { type StoredChatBackend } from './backend-store';
 import { backendTargetId, CREDITS_FAILURE_KEY } from './backend-target';
@@ -40,6 +41,8 @@ let clonedWith:
 let clonesMade = 0;
 /** The effort the store says a session was opened with. */
 let storedEffort: string | null = null;
+/** The model the store says a session was opened with, defaulting to the Kilo one. */
+let storedModel: string | null = null;
 /**
  * What the store says a session was opened with, so a chat already on the names
  * can be told from one that has to move. Null is a session nothing wrote.
@@ -62,6 +65,10 @@ let failCloneFor: string | undefined = undefined;
 let failCloneOnce: string | undefined = undefined;
 /** A session whose history read fails, so the half-open path can be exercised. */
 let failHistoryFor: string | undefined = undefined;
+/** A session whose nth history read fails, telling a post-move read from the move's own. */
+let failHistoryRead: { readonly id: string; readonly read: number } | undefined = undefined;
+/** How many times each session's history was read, counted for `failHistoryRead`. */
+const historyReads = new Map<string, number>();
 /**
  * A session whose scope refuses to close, the way a database that is full or
  * already shut does: the store writes the conversation as the scope closes, and
@@ -233,11 +240,14 @@ const handleFor = (id: string) => {
         })
       );
     },
-    history: Effect.suspend(() =>
-      failHistoryFor === id
-        ? Effect.fail(new Error('history unreadable'))
-        : Effect.succeed(storedHistory ?? [TURN])
-    ),
+    history: Effect.suspend(() => {
+      const read = (historyReads.get(id) ?? 0) + 1;
+      historyReads.set(id, read);
+      if (failHistoryFor === id || (failHistoryRead?.id === id && failHistoryRead.read === read)) {
+        return Effect.fail(new Error('history unreadable'));
+      }
+      return Effect.succeed(storedHistory ?? [TURN]);
+    }),
     usage: Effect.sync(() => totals.get(id)),
     usageByModel: Effect.sync(() => {
       const routed = routedTotals.get(id);
@@ -261,7 +271,10 @@ const openInScope = (id: string) =>
     })
   );
 
-vi.mock('@kilocode/harness-sdk', () => {
+vi.mock('@kilocode/harness-sdk', async () => {
+  const { addUsage, isZeroUsage, parseUsage, subtractUsage } = await vi.importActual<
+    typeof HarnessCore
+  >('@kilocode/harness-sdk/core');
   /** The name a session was stored with that the registry no longer holds. */
   class FakeToolMissingError extends Error {
     constructor() {
@@ -270,6 +283,11 @@ vi.mock('@kilocode/harness-sdk', () => {
     }
   }
   return {
+    addUsage,
+    isZeroUsage,
+    parseUsage,
+    subtractUsage,
+    EFFORTS: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const,
     ToolMissingError: FakeToolMissingError,
     // Failure copy is read from the error itself before any model error cause.
     ModelError: modelError.ModelError,
@@ -486,6 +504,13 @@ vi.mock('@/lib/persist/encrypted-kv', () => {
       storedQuestions.delete(`${scope}:${key}`);
       return true;
     },
+    listEntries: async (scope: string) => {
+      await Promise.resolve();
+      const prefix = `${scope}:`;
+      return [...storedQuestions.keys()]
+        .filter(full => full.startsWith(prefix))
+        .map(full => ({ k: full.slice(prefix.length), updatedAt: 0 }));
+    },
   };
 });
 /**
@@ -540,7 +565,7 @@ vi.mock('./store', () => ({
       throw new Error('session cleanup failed after move');
     }
   },
-  modelOfSession: () => 'kilo/one',
+  modelOfSession: () => storedModel ?? 'kilo/one',
   effortOfSession: () => storedEffort,
   moveChat: (_database: unknown, move: { readonly from: string; readonly to: string }) => {
     recorded.set(move.to, recorded.get(move.from));
@@ -598,7 +623,7 @@ const {
   stopChat,
 } = await import('./registry');
 const { chatFlagValueOf } = await import('./chat-flag');
-const { change, snapshotOf } = await import('./state');
+const { change, snapshotOf, watchChats } = await import('./state');
 const { chatPlaceOf } = await import('./scope');
 const { askedIn, firstQuestionIn, forgetAsked, keptIn } = await import('./pending');
 
@@ -665,6 +690,8 @@ beforeEach(async () => {
   missingCloneFor = undefined;
   failCloneOnce = undefined;
   failHistoryFor = undefined;
+  failHistoryRead = undefined;
+  historyReads.clear();
   refuseCloseFor = undefined;
   failCloneFor = undefined;
   failForgetFor = undefined;
@@ -679,6 +706,7 @@ beforeEach(async () => {
   clonesMade = 0;
   releasedRounds.owners.length = 0;
   storedEffort = null;
+  storedModel = null;
   openedWith = undefined;
   storedTools = null;
   recorded.clear();
@@ -1005,6 +1033,82 @@ describe('the Kilo MCP tools a chat is opened with', () => {
     await releaseChat('stale');
   });
 
+  it('settles a moved reopen as failed and releases the moved session when its history cannot be read', async () => {
+    mcp.tools.push(discovered);
+    missingToolsFor = 'stale';
+    storedChat('stale', place);
+    /* The move reads the copy's history to install it; the reopen's own read
+       of the moved session is the one that fails. */
+    failHistoryRead = { id: 's2', read: 2 };
+    released.length = 0;
+
+    await enterChat(place, 'stale');
+    await settled();
+
+    /* The read failure is not shown as an empty transcript: the chat settles
+       idle with the reason and a safe key, so reopening can retry. */
+    const moved = snapshotOf('stale');
+    expect(moved.sessionId).toBe('s2');
+    expect(moved.status).toBe('idle');
+    expect(moved.failed).toBe('history unreadable');
+    expect(moved.failureKey).toBe('common.somethingWentWrong');
+
+    /* The moved session is not left live or unreleased, while the moved row
+       and the pointer from the id it left remain so the chat can be retried. */
+    expect(released).toContain('s2');
+    expect(scopes.of('stale')).toBeNull();
+    expect(scopes.of('s2')).toBe(place.chatScope);
+
+    failHistoryRead = undefined;
+    await enterChat(place, 'stale');
+    await settled();
+
+    expect(snapshotOf('stale')).toMatchObject({
+      sessionId: 's2',
+      status: 'idle',
+      failed: null,
+      turns: [TURN],
+    });
+    await releaseChat('stale');
+  });
+
+  it('keeps the history read failure when the moved session refuses to close', async () => {
+    mcp.tools.push(discovered);
+    missingToolsFor = 'stale';
+    storedChat('stale', place);
+    failHistoryRead = { id: 's2', read: 2 };
+    refuseCloseFor = 's2';
+    released.length = 0;
+
+    await enterChat(place, 'stale');
+    await settled();
+
+    /* A refused cleanup close must not replace the history failure the reopen
+       is reporting: the chat settles idle with the read failure so retrying
+       works once the session can be released. */
+    const moved = snapshotOf('stale');
+    expect(moved.sessionId).toBe('s2');
+    expect(moved.status).toBe('idle');
+    expect(moved.failed).toBe('history unreadable');
+    expect(moved.failureKey).toBe('common.somethingWentWrong');
+    expect(released).toContain('s2');
+    expect(scopes.of('stale')).toBeNull();
+    expect(scopes.of('s2')).toBe(place.chatScope);
+
+    refuseCloseFor = undefined;
+    failHistoryRead = undefined;
+    await enterChat(place, 'stale');
+    await settled();
+
+    expect(snapshotOf('stale')).toMatchObject({
+      sessionId: 's2',
+      status: 'idle',
+      failed: null,
+      turns: [TURN],
+    });
+    await releaseChat('stale');
+  });
+
   it('moves onto another model on the names it holds when the stored ones no longer resolve', async () => {
     mcp.tools.push(discovered);
     await releaseChat(opened);
@@ -1061,6 +1165,45 @@ describe('the Kilo MCP tools a chat is opened with', () => {
 
     expect(clonedWith).toBeUndefined();
     expect(snapshotOf(opened).sessionId).toBe('s1');
+  });
+
+  it('opens a stored chat on its local history while discovery is pending, then adopts discovered tools', async () => {
+    await releaseChat(opened);
+    storedChat('stored', place);
+    storedTools = [...BASE, ...SETTINGS];
+    mcp.tools.push(discovered);
+    const discovery = Promise.withResolvers<undefined>();
+    mcp.ensure.mockImplementationOnce(async () => {
+      await discovery.promise;
+      return { status: 'ready' as const, tools: mcp.tools };
+    });
+
+    const entering = enterChat(place, 'stored');
+    try {
+      await settled();
+      expect(snapshotOf('stored')).toMatchObject({
+        status: 'idle',
+        turns: [TURN],
+        failed: null,
+      });
+      expect(continued).toContain('stored');
+    } finally {
+      discovery.resolve(undefined);
+      await entering;
+    }
+    await settled();
+
+    expect(mcp.ensure).toHaveBeenCalledWith(place, 'automatic');
+    await say(
+      'stored',
+      { text: 'after discovery', images: [] },
+      { model: 'kilo/one', effort: null }
+    );
+    await settled();
+
+    expect(clonedWith).toEqual({ tools: [...BASE, ...SETTINGS, 'mcp_kilo_read-file'] });
+    expect(asked.at(-1)?.sessionId).toBe(snapshotOf('stored').sessionId);
+    await releaseChat('stored');
   });
 });
 
@@ -2332,6 +2475,35 @@ describe('a question a later send took the slot from', () => {
 });
 
 describe('a chat that moved', () => {
+  it('clears a pending composer selection when the chat moves onto another session', async () => {
+    change(opened, { selection: { model: 'kilo/stale', effort: 'high', variant: 'high' } });
+
+    await say(opened, { text: 'second', images: [] }, { model: 'kilo/two', effort: 'low' });
+    await settled();
+
+    const moved = snapshotOf(opened);
+    expect(moved.sessionId).toBe('s2');
+    expect(moved.selection).toBeNull();
+    expect(moved).toMatchObject({ model: 'kilo/two', effort: 'low' });
+    finish?.();
+    await settled();
+  });
+
+  it('keeps a pending composer selection when the move fails', async () => {
+    change(opened, { selection: { model: 'kilo/stale', effort: 'high', variant: 'high' } });
+    failCloneFor = 's1';
+
+    await say(opened, { text: 'second', images: [] }, { model: 'kilo/two', effort: 'low' });
+    await settled();
+
+    expect(snapshotOf(opened).sessionId).toBe('s1');
+    expect(snapshotOf(opened).selection).toEqual({
+      model: 'kilo/stale',
+      effort: 'high',
+      variant: 'high',
+    });
+  });
+
   it('leaves the chat it moved off pointing at the one it became', async () => {
     await say(opened, { text: 'first', images: [] }, { model: 'kilo/one', effort: null });
     await settled();
@@ -2401,6 +2573,68 @@ describe('a chat that moved', () => {
 
     expect(snapshotOf('s2').status).toBe('opening');
     expect(snapshotOf(opened).sessionId).toBe(opened);
+  });
+
+  it('stops the chat it became when the id it moved off is stopped', async () => {
+    storedHistory = [];
+    await say(opened, { text: 'first', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+    await say(opened, { text: 'second', images: [] }, { model: 'kilo/two', effort: null });
+    await settled();
+
+    finish?.();
+    await settled();
+
+    expect(snapshotOf(opened).sessionId).toBe('s2');
+    expect(snapshotOf('s2').status).toBe('working');
+
+    emitEvent?.({ kind: 'delta', text: ' more' });
+    await settled();
+
+    /* A Stop pressed while the screen still holds the id the chat moved off
+       resolves to the live session: the answer is interrupted there, and the
+       partial answer is kept under the id that carried on. */
+    await stopChat(opened);
+    await settled();
+
+    expect(snapshotOf('s2').status).toBe('idle');
+    expect(snapshotOf('s2').answering).toEqual([]);
+    expect(snapshotOf('s2').askedAnswer).toBe('ok more');
+    const persisted = await askedIn('s2');
+    expect(persisted?.answer).toBe('ok more');
+  });
+});
+
+describe('the chat list', () => {
+  it('tells the list when an idle chat moves onto another session', async () => {
+    storedTools = [...BASE, ...SETTINGS];
+    const listWatcher = vi.fn<() => void>();
+    const stop = watchChats(listWatcher);
+    try {
+      await setChatFlag({ sessionId: opened, place, flag: 'webSearch', next: false });
+      await settled();
+
+      expect(snapshotOf(opened).sessionId).toBe('s2');
+      expect(listWatcher).toHaveBeenCalled();
+    } finally {
+      stop();
+    }
+  });
+
+  it('tells the list when a first send fails before it starts working', async () => {
+    const listWatcher = vi.fn<() => void>();
+    const stop = watchChats(listWatcher);
+    failCloneFor = opened;
+    try {
+      await say(opened, { text: 'first', images: [] }, { model: 'kilo/two', effort: null });
+      await settled();
+
+      expect(snapshotOf(opened)).toMatchObject({ status: 'idle', turns: [] });
+      expect(await firstQuestionIn(opened)).toBe('first');
+      expect(listWatcher).toHaveBeenCalled();
+    } finally {
+      stop();
+    }
   });
 });
 
@@ -2533,6 +2767,46 @@ describe('opening a chat where it was recorded', () => {
     expect(continued).toContain(opened);
     expect(snapshotOf(opened)).toMatchObject({ status: 'idle', turns: [TURN], failureKey: null });
   });
+
+  it.each(['deleted', 'edited', 'missing model', 'invalid local'] as const)(
+    'opens a stored chat whose target is %s without failing discovery',
+    async mutation => {
+      const backend: StoredChatBackend = {
+        id: 'gone-server',
+        revision: 1,
+        name: 'Gone',
+        baseUrl: 'https://example.test/v1',
+        apiKind: 'chat_completions',
+        apiKey: '',
+        headers: {},
+        models: [{ id: 'model', name: 'Model', tools: true, images: false, reasoning: false }],
+        allowLocalHttp: false,
+      };
+      backendState.profiles = [backend];
+      storedModel = backendTargetId(backend, 'model');
+      if (mutation === 'deleted') {
+        backendState.profiles = [];
+      } else if (mutation === 'edited') {
+        backendState.profiles = [{ ...backend, revision: 2 }];
+      } else if (mutation === 'missing model') {
+        backendState.profiles = [{ ...backend, models: [] }];
+      } else {
+        storedModel = 'local:gguf:';
+      }
+      storedChat('gone', place);
+
+      await enterChat(place, 'gone');
+      await settled();
+
+      expect(snapshotOf('gone')).toMatchObject({
+        status: 'idle',
+        turns: [TURN],
+        failed: null,
+      });
+      expect(released).not.toContain('gone');
+      await releaseChat('gone');
+    }
+  );
 
   it('finishes a close before reopening the chat from its own place', async () => {
     /* The chat this run starts has no scope of its own to close, so it is let
@@ -2689,6 +2963,115 @@ describe('opening a chat where it was recorded', () => {
       status: 'idle',
       turns: [],
       failureKey: 'queryError.notFoundDescription',
+    });
+  });
+});
+
+describe('chat ownership for flag changes', () => {
+  const foreignPlaces = [
+    ['another account', otherAccount],
+    ['another organization', otherOrganization],
+  ] as const;
+
+  it.each(foreignPlaces)(
+    'does not persist or move a stored chat when set from %s',
+    async (_name, foreign) => {
+      await releaseChat(opened);
+      storedTools = [...BASE, ...SETTINGS];
+      storedHistory = [TURN];
+
+      await setChatFlag({ sessionId: opened, place: foreign, flag: 'webSearch', next: false });
+      await settled();
+
+      expect(clonesMade).toBe(0);
+      expect(snapshotOf(opened)).toMatchObject({ sessionId: opened, turns: [] });
+      expect(storedQuestions.get(`${choiceWrites.scope}:${opened}`)).toBeUndefined();
+      expect(storedQuestions.get(`${choiceWrites.scope}:s2`)).toBeUndefined();
+      expect(mcp.enabled.has(opened)).toBe(false);
+
+      await say(opened, { text: 'follow-up', images: [] }, { model: 'kilo/one', effort: null });
+      await settled();
+      expect(asked).toEqual([]);
+    }
+  );
+
+  it.each(foreignPlaces)(
+    'does not change or move a live chat when set from %s',
+    async (_name, foreign) => {
+      const before = snapshotOf(opened);
+
+      await setChatFlag({ sessionId: opened, place: foreign, flag: 'webSearch', next: false });
+      await settled();
+
+      expect(clonesMade).toBe(0);
+      expect(snapshotOf(opened)).toMatchObject({
+        sessionId: opened,
+        webSearch: before.webSearch,
+      });
+      expect(storedQuestions.get(`${choiceWrites.scope}:${opened}`)).toBeUndefined();
+      expect(storedQuestions.get(`${choiceWrites.scope}:s2`)).toBeUndefined();
+    }
+  );
+
+  it.each(foreignPlaces)('does not apply a stored flag retry from %s', async (_name, foreign) => {
+    await releaseChat(opened);
+    storedTools = [];
+    change(opened, { kiloTools: { kind: 'saved', choice: false, application: 'behind' } });
+
+    await retryChatFlag({ sessionId: opened, place: foreign, flag: 'kiloTools' });
+    await settled();
+
+    expect(clonesMade).toBe(0);
+    expect(snapshotOf(opened).kiloTools).toEqual({
+      kind: 'saved',
+      choice: false,
+      application: 'behind',
+    });
+    expect(mcp.enabled.has(opened)).toBe(false);
+  });
+
+  it.each(foreignPlaces)('does not apply a live flag retry from %s', async (_name, foreign) => {
+    change(opened, { kiloTools: { kind: 'saved', choice: false, application: 'behind' } });
+    storedTools = [...BASE, ...SETTINGS];
+    mcp.ensure.mockClear();
+
+    await retryChatFlag({ sessionId: opened, place: foreign, flag: 'kiloTools' });
+    await settled();
+
+    expect(mcp.ensure).not.toHaveBeenCalled();
+    expect(clonesMade).toBe(0);
+    expect(snapshotOf(opened).kiloTools).toEqual({
+      kind: 'saved',
+      choice: false,
+      application: 'behind',
+    });
+  });
+
+  it('does not move a stored chat whose place was lost while the choice was saving', async () => {
+    await releaseChat(opened);
+    storedTools = [...BASE, ...SETTINGS];
+    storedHistory = [TURN];
+
+    const gate = Promise.withResolvers<undefined>();
+    choiceWrites.gate = gate.promise;
+    const saving = setChatFlag({
+      sessionId: opened,
+      place,
+      flag: 'webSearch',
+      next: false,
+    });
+    await settled();
+    scopes.forget(opened);
+    gate.resolve(undefined);
+    await saving;
+    await settled();
+
+    expect(clonesMade).toBe(0);
+    expect(storedQuestions.get(`${choiceWrites.scope}:${opened}`)).toBe('off');
+    expect(snapshotOf(opened).webSearch).toEqual({
+      kind: 'saved',
+      choice: false,
+      application: 'behind',
     });
   });
 });
@@ -3154,6 +3537,26 @@ describe('the effort a chat asks with', () => {
     await enterChat(place, 'stored');
 
     expect(snapshotOf('stored')).toMatchObject({ status: 'idle', effort: 'medium' });
+    await releaseChat('stored');
+  });
+
+  it('keeps a pending composer selection picked while a stored chat opens', async () => {
+    await releaseChat(opened);
+    storedChat('stored', place);
+    const gate = Promise.withResolvers<undefined>();
+    questionRead.gate = gate.promise;
+    const entering = enterChat(place, 'stored');
+    await settled();
+    expect(questionRead.started).toBe(true);
+    const selection = { model: 'kilo/picked', effort: 'high' as const, variant: 'deep' };
+    change('stored', { selection });
+
+    gate.resolve(undefined);
+    await entering;
+    await settled();
+    questionRead.gate = undefined;
+
+    expect(snapshotOf('stored').selection).toEqual(selection);
     await releaseChat('stored');
   });
 
@@ -3809,18 +4212,72 @@ describe('remote servers after a restart', () => {
     await fresh.releaseChat(started);
   });
 
-  it('discovers the remote servers before a stored chat continues on their names', async () => {
+  it('discovers the remote servers after a stored chat opens on the names it holds now', async () => {
     const fresh = await import('./registry');
+    const freshState = await import('./state');
     remote.offered.push(ALPHA);
     continuesWith = ['mcp_alpha_read'];
     storedChat('s9', place);
 
     await fresh.enterChat(place, 's9');
+    await settled();
 
     expect(remote.ensure).toHaveBeenCalledWith(place);
-    // The stored names resolved, so the chat continued rather than being moved.
-    expect(clonedWith).toBeUndefined();
+    // Discovery did not run first, so the stored names did not resolve yet and
+    // the chat opened immediately on the names the registry held locally.
+    expect(clonedWith).toEqual({ tools: [...BASE, ...SETTINGS] });
+    expect(freshState.snapshotOf('s9')).toMatchObject({ status: 'idle', turns: [TURN] });
+
+    await fresh.say(
+      's9',
+      { text: 'after discovery', images: [] },
+      { model: 'kilo/one', effort: null }
+    );
+    await settled();
+
+    // Once discovery settled, the next question moved the chat onto the
+    // discovered remote tool rather than keeping the local names.
+    expect(clonedWith).toEqual({ tools: [...BASE, ...SETTINGS, 'mcp_alpha_read'] });
+    expect(asked.at(-1)?.sessionId).toBe(freshState.snapshotOf('s9').sessionId);
     await fresh.releaseChat('s9');
+  });
+
+  it('discovers remote tools for a text-only chat so a later model switch offers them', async () => {
+    const fresh = await import('./registry');
+    const freshState = await import('./state');
+    const backend: StoredChatBackend = {
+      id: 'text-only',
+      revision: 1,
+      name: 'Text only',
+      baseUrl: 'https://example.test/v1',
+      apiKind: 'chat_completions',
+      apiKey: '',
+      headers: {},
+      models: [{ id: 'plain', name: 'Plain', tools: false, images: false, reasoning: false }],
+      allowLocalHttp: false,
+    };
+    backendState.profiles = [backend];
+    storedModel = backendTargetId(backend, 'plain');
+    storedChat('plain', place);
+    remote.offered.push(ALPHA);
+
+    await fresh.enterChat(place, 'plain');
+    await settled();
+
+    expect(remote.ensure).toHaveBeenCalledWith(place);
+    await fresh.say(
+      'plain',
+      { text: 'use tools', images: [] },
+      { model: 'kilo/one', effort: null }
+    );
+    await settled();
+
+    expect(clonedWith).toEqual({
+      model: 'kilo/one',
+      tools: [...BASE, ...SETTINGS, 'mcp_alpha_read'],
+    });
+    expect(asked.at(-1)?.sessionId).toBe(freshState.snapshotOf('plain').sessionId);
+    await fresh.releaseChat('plain');
   });
 });
 

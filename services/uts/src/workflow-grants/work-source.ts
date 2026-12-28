@@ -1,10 +1,11 @@
 import {
+  GITHUB_USER_TOKEN_SCOPE,
   KILO_WEB_CLIENT_ID,
-  SecurityPrincipalRequestSchema,
   type TokenExchangeResponse,
   type UtsEnvironment,
   UTS_ACCESS_TOKEN_TYPE_URN,
   UTS_EXCHANGE_POLICY,
+  UTS_GIT_FORGE_WORKLOAD,
   UTS_WORK_GRANT_REVOKE_SCOPE,
   UTS_WORK_GRANT_DERIVE_SCOPE,
   UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
@@ -13,6 +14,7 @@ import {
   UtsInstallationTargetSchema,
   UtsReviewInstallationTargetSchema,
   UtsSecurityConfigTargetSchema,
+  BotRuntimePurposeSchema,
   WorkGrantDeriveSchema,
   WorkGrantLinkSchema,
   WorkflowGrantResponseSchema,
@@ -30,7 +32,13 @@ import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
 import { callerFailure, type ServiceTokenVerifier } from '../subjects/service-tokens';
 import type { SignerAccess } from '../token/mint';
-import type { WorkSources } from './work-source-store';
+import type {
+  SecurityPrincipalResolver,
+  WorkGrantLinkValidator,
+  WorkSources,
+} from './work-source-store';
+
+export type { SecurityPrincipalResolver, WorkGrantLinkValidator };
 
 const actorRules = Object.entries(UTS_EXCHANGE_POLICY);
 
@@ -54,7 +62,7 @@ export function workSourceEnrollment(input: {
     (purpose === 'code-review' && UtsReviewInstallationTargetSchema.safeParse(target).success);
   if (!root && (purpose === 'security-auto-analysis' || purpose === 'code-review')) return null;
   if (
-    (purpose === 'slack-bot' || purpose === 'github-bot' || purpose === 'discord-bot') &&
+    BotRuntimePurposeSchema.safeParse(purpose).success &&
     !UtsInstallationTargetSchema.safeParse(target).success
   ) {
     return null;
@@ -88,19 +96,11 @@ export function workSourceEnrollment(input: {
   return null;
 }
 
-export type SecurityPrincipalResolver = (
-  input: z.infer<typeof SecurityPrincipalRequestSchema>
-) => Promise<{ status: 'resolved'; subject: string } | { status: 'not_found' | 'unavailable' }>;
-
 export type WorkGrantService = {
   store: WorkSources;
   resolvePrincipal: SecurityPrincipalResolver;
   validateLink: WorkGrantLinkValidator;
 };
-
-export type WorkGrantLinkValidator = (
-  input: z.infer<typeof WorkGrantLinkSchema>
-) => Promise<'valid' | 'not_found' | 'unavailable'>;
 
 const MAX_WORK_GRANT_BODY_BYTES = 4096;
 
@@ -212,38 +212,14 @@ export async function exchangeWorkSource(input: {
   const invalid = () => oauthError('invalid_grant', 400, 'the work source is invalid or revoked');
   const lookup = { environment: config.environment, actor, rule, grantId, target };
   try {
-    let linkValidated = false;
-    let stored = await service.store.exchange({ ...lookup, resolvedSubject: null, linkValidated });
-    if (stored.outcome === 'validate_link') {
-      const link = WorkGrantLinkSchema.safeParse({
-        grant_id: stored.parent_grant_id,
-        root: stored.root,
-        org: stored.org_id,
-        target,
-        scope: rule.targetScope,
-      });
-      if (!link.success) return invalid();
-      const validation = await service.validateLink(link.data);
-      if (validation === 'unavailable') return temporarilyUnavailable();
-      if (validation !== 'valid') return invalid();
-      linkValidated = true;
-      stored = await service.store.exchange({ ...lookup, resolvedSubject: null, linkValidated });
-    }
-    if (stored.outcome === 'resolve_principal') {
-      const request = SecurityPrincipalRequestSchema.parse({
-        org: stored.org_id,
-        target: target.split(':', 2).join(':'),
-        grant_id: grantId,
-      });
-      const resolved = await service.resolvePrincipal(request);
-      if (resolved.status === 'unavailable') return temporarilyUnavailable();
-      if (resolved.status !== 'resolved') return invalid();
-      stored = await service.store.exchange({
-        ...lookup,
-        resolvedSubject: resolved.subject,
-        linkValidated,
-      });
-    }
+    const stored = await service.store.exchange({
+      ...lookup,
+      resolvedSubject: null,
+      linkValidated: false,
+      validateLink: service.validateLink,
+      resolvePrincipal: service.resolvePrincipal,
+    });
+    if (stored.outcome === 'unavailable') return temporarilyUnavailable();
     if (stored.outcome !== 'issued') return invalid();
     const lifetime = Math.min(input.maximumLifetime, UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS);
     const scope = rule.targetScope;
@@ -294,7 +270,7 @@ export type WebWorkGrantRevokeValidator = (
  */
 function forgeRetirementScope(target: string): string | null {
   if (UtsGitHubForgeRetirementTargetSchema.safeParse(target).success) {
-    return 'git-token-service:github-user-authorizations.read';
+    return GITHUB_USER_TOKEN_SCOPE;
   }
   return null;
 }
@@ -335,7 +311,10 @@ export async function handleWorkSourceRevoke(
   const { grant_id, target } = body;
   try {
     const forgeScope = forgeRetirementScope(target);
-    if (forgeScope !== null && (caller.workload !== 'web' || !deps.revokeGitForgeGrant)) {
+    if (
+      forgeScope !== null &&
+      (caller.workload !== UTS_GIT_FORGE_WORKLOAD || !deps.revokeGitForgeGrant)
+    ) {
       return jsonResponse({ error: 'not_found' }, 404);
     }
     const grantId = grant_id.toLowerCase();

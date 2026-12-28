@@ -5,14 +5,13 @@ import type { ProfileFailure } from './profile-failure';
 import {
   COPIED_CASE_RESULT_COLUMNS,
   PROFILE_ATTEMPT_SKIP_REASONS,
-  caseResultSignature,
   classifyProfileAttempt,
-  profileAdmissionResetStatement,
+  profileAdmissionResetBatchStatement,
   settleProfileRunAttempts,
-  splitFreshValidCases,
   type CaseResultRow,
   type ProfileAttemptClassificationInput,
 } from './profile-failure-history';
+import { BENCHMARK_PROFILE_FAILURE_REASON_MAX_LENGTH } from '@kilocode/auto-routing-contracts';
 import { caseResults, profileAttemptHistory } from './db-schema';
 import {
   getCaseResults,
@@ -20,7 +19,11 @@ import {
   markProfilesReadyForRun,
   reuseDeciderCaseResults,
 } from './db';
-import { PROFILE_FAILURE_BUDGET } from './profile-failure';
+import {
+  GATEWAY_MISCONFIGURED_FAILURE_CLASS,
+  PROFILE_FAILURE_BUDGET,
+  parseProfileState,
+} from './profile-failure';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 
 const HOUR = 3600_000;
@@ -95,6 +98,7 @@ function row(overrides: Partial<CaseResultRow> = {}): CaseResultRow {
     rep: 0,
     timed_out: 0,
     prompt_revision: 2,
+    copied_from_prior: null,
     ...overrides,
   };
 }
@@ -174,45 +178,14 @@ describe('profile attempt classification', () => {
 });
 
 describe('stored measurement signatures', () => {
-  it('covers every copied case_results column', () => {
+  it('covers every copied case_results column and excludes the provenance marker', () => {
     const identity = new Set(['run_id', 'model', 'variant', 'case_id', 'rep']);
     const columns = Object.keys(getTableColumns(caseResults))
-      .filter(column => !identity.has(column))
+      .filter(column => !identity.has(column) && column !== 'copied_from_prior')
       .sort();
     expect(columns).toEqual([...COPIED_CASE_RESULT_COLUMNS].sort());
-  });
-
-  it('treats a valid score of zero as a real measurement, not an error', () => {
-    const { freshValid, copiedValid } = splitFreshValidCases([row({ score: 0 })], new Set());
-    expect({ freshValid, copiedValid }).toEqual({ freshValid: 1, copiedValid: 0 });
-  });
-
-  it('never counts errored, timed-out or unclean-exit rows', () => {
-    const rows = [
-      row({ case_id: 'e', error: 'boom' }),
-      row({ case_id: 't', timed_out: 1 }),
-      row({ case_id: 'x', exit_code: 1 }),
-    ];
-    expect(splitFreshValidCases(rows, new Set())).toEqual({ freshValid: 0, copiedValid: 0 });
-  });
-
-  it('recognises an exact copy as copied', () => {
-    const original = row({ run_id: 'prior' });
-    const copy = row({ run_id: 'current' });
-    expect(caseResultSignature(copy)).toBe(caseResultSignature(original));
-    expect(splitFreshValidCases([copy], new Set([caseResultSignature(original)]))).toEqual({
-      freshValid: 0,
-      copiedValid: 1,
-    });
-  });
-
-  it('treats a re-measured row with a different latency as fresh', () => {
-    const original = row({ run_id: 'prior', latency_ms: 10 });
-    const fresh = row({ run_id: 'current', latency_ms: 11 });
-    expect(splitFreshValidCases([fresh], new Set([caseResultSignature(original)]))).toEqual({
-      freshValid: 1,
-      copiedValid: 0,
-    });
+    expect(Object.keys(getTableColumns(caseResults))).toContain('copied_from_prior');
+    expect(COPIED_CASE_RESULT_COLUMNS).not.toContain('copied_from_prior');
   });
 });
 
@@ -228,14 +201,21 @@ describe('profile failure history (production migrations and real SQLite)', () =
 
   afterEach(() => sqlite.close());
 
-  function insertRun(runId: string, startedAt: string, status = 'running', router = 'efficient') {
+  function insertRun(
+    runId: string,
+    startedAt: string,
+    status = 'running',
+    router = 'efficient',
+    engine = ENGINE,
+    kind = 'decider'
+  ) {
     sqlite
       .prepare(
         `INSERT INTO benchmark_runs (id, router, kind, purpose, status, started_at,
           min_accuracy, switch_cost_factor, max_concurrency, repetitions, engine_identity)
-         VALUES (?, ?, 'decider', 'platform', ?, ?, 0.7, 3, 0, ?, ?)`
+         VALUES (?, ?, ?, 'platform', ?, ?, 0.7, 3, 0, ?, ?)`
       )
-      .run(runId, router, status, startedAt, 1, ENGINE);
+      .run(runId, router, kind, status, startedAt, 1, engine);
   }
 
   function claimProfile(
@@ -281,8 +261,8 @@ describe('profile failure history (production migrations and real SQLite)', () =
           cost_usd, input_tokens, cached_input_tokens, output_tokens, reasoning_tokens, error,
           fallback_reason, route_hit, retried, exit_code, output_prefix, event_count,
           last_event_types, tool_calls, tool_names, step_count, final_finish_reason, rep,
-          timed_out, prompt_revision)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          timed_out, prompt_revision, copied_from_prior)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         result.run_id,
@@ -311,7 +291,8 @@ describe('profile failure history (production migrations and real SQLite)', () =
         result.final_finish_reason,
         result.rep,
         result.timed_out,
-        result.prompt_revision
+        result.prompt_revision,
+        result.copied_from_prior
       );
   }
 
@@ -531,6 +512,114 @@ describe('profile failure history (production migrations and real SQLite)', () =
     expect(stored().failure_attempts).toBe(1);
   });
 
+  it('preserves counters and history for a zero-progress Gateway configuration stop', async () => {
+    await settleFailure(1);
+    const before = stored();
+    insertRun('gateway-stop', iso(T0 + 2 * HOUR));
+    claimProfile('gateway-stop');
+    const longReason =
+      'Gateway misconfigured: ' + 'x'.repeat(BENCHMARK_PROFILE_FAILURE_REASON_MAX_LENGTH + 10);
+    const settled = await settleProfileRunAttempts(db, {
+      runId: 'gateway-stop',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      nowIso: iso(T0 + 2 * HOUR),
+      rows: [],
+      attempts: [
+        {
+          entry: { model: MODEL, variant: null },
+          failure: { failureClass: 'unknown', reason: longReason },
+          gatewayMisconfigured: true,
+        },
+      ],
+    });
+    expect(settled[0]).toMatchObject({
+      outcome: 'skip',
+      reason: GATEWAY_MISCONFIGURED_FAILURE_CLASS,
+    });
+    expect(attemptCount()).toBe(1);
+    const after = stored();
+    expect(after).toMatchObject({
+      status: 'failed',
+      failure_class: GATEWAY_MISCONFIGURED_FAILURE_CLASS,
+      failure_attempts: before.failure_attempts,
+      model_failure_attempts: before.model_failure_attempts,
+      first_failed_at: before.first_failed_at,
+      retry_after: iso(T0 + 3 * HOUR),
+    });
+    expect(after.failure_reason).toBe(
+      longReason.slice(0, BENCHMARK_PROFILE_FAILURE_REASON_MAX_LENGTH)
+    );
+    const times = sqlite
+      .prepare('SELECT updated_at, completed_at FROM benchmark_profiles WHERE model = ?')
+      .get(MODEL) as { updated_at: string; completed_at: string };
+    expect(times).toEqual({ updated_at: iso(T0 + 2 * HOUR), completed_at: iso(T0 + 2 * HOUR) });
+    const state = parseProfileState({
+      status: 'failed',
+      run_id: null,
+      failure_reason: after.failure_reason,
+      failure_class: after.failure_class,
+      failure_attempts: after.failure_attempts,
+      model_failure_attempts: after.model_failure_attempts,
+      first_failed_at: after.first_failed_at,
+      retry_after: after.retry_after,
+      completed_at: iso(T0 + 2 * HOUR),
+      updated_at: iso(T0 + 2 * HOUR),
+    });
+    expect(state).toMatchObject({
+      kind: 'retryable_failure',
+      failure: { failureClass: 'unknown', attempts: before.failure_attempts },
+    });
+  });
+
+  it('resets history and records progress for a Gateway stop with fresh progress', async () => {
+    await settleFailure(1);
+    insertRun('gateway-progress', iso(T0 + 2 * HOUR));
+    claimProfile('gateway-progress');
+    const progressRow = row({ run_id: 'gateway-progress', score: 0 });
+    insertResult('gateway-progress', { score: 0 });
+    const longReason =
+      'Gateway misconfigured: ' + 'y'.repeat(BENCHMARK_PROFILE_FAILURE_REASON_MAX_LENGTH + 10);
+    const settled = await settleProfileRunAttempts(db, {
+      runId: 'gateway-progress',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      nowIso: iso(T0 + 2 * HOUR),
+      rows: [progressRow],
+      attempts: [
+        {
+          entry: { model: MODEL, variant: null },
+          failure: { failureClass: 'unknown', reason: longReason },
+          gatewayMisconfigured: true,
+        },
+      ],
+    });
+    expect(settled[0]).toMatchObject({ outcome: 'progress', freshValid: 1 });
+    expect(attemptCount()).toBe(2);
+    expect(
+      sqlite
+        .prepare(
+          `SELECT outcome FROM profile_attempt_history
+           WHERE run_id = 'gateway-progress' AND model = ? AND variant = ''`
+        )
+        .get(MODEL)
+    ).toEqual({ outcome: 'progress' });
+    const after = stored();
+    expect(after).toMatchObject({
+      status: 'failed',
+      failure_class: GATEWAY_MISCONFIGURED_FAILURE_CLASS,
+      failure_attempts: 0,
+      model_failure_attempts: 0,
+      first_failed_at: iso(T0 + 2 * HOUR),
+      retry_after: iso(T0 + 3 * HOUR),
+    });
+    expect(after.failure_reason).toBe(
+      longReason.slice(0, BENCHMARK_PROFILE_FAILURE_REASON_MAX_LENGTH)
+    );
+  });
+
   it('never counts a payer failure as an attempt or a model failure', async () => {
     await settleFailure(1);
     insertRun('payer', iso(T0 + 2 * HOUR));
@@ -673,6 +762,19 @@ describe('profile failure history (production migrations and real SQLite)', () =
     await settleFailure(3);
     expect(stored().failure_attempts).toBe(3);
 
+    await db.batch([
+      profileAdmissionResetBatchStatement(db, {
+        router: 'efficient',
+        engineIdentity: ENGINE,
+        repetitions: 1,
+        mode: 'readmit',
+        selectionJson: JSON.stringify([
+          { model: MODEL, variant: '', available: true, repairRunId: null },
+        ]),
+        admittedAt: iso(T0 + 4 * HOUR),
+        batchId: 'readmit-1',
+      }),
+    ]);
     sqlite
       .prepare(
         `UPDATE benchmark_profiles SET status = 'pending', run_id = NULL, failure_class = NULL,
@@ -681,17 +783,6 @@ describe('profile failure history (production migrations and real SQLite)', () =
          WHERE model = ?`
       )
       .run(iso(T0 + 4 * HOUR), iso(T0 + 4 * HOUR), MODEL);
-    await db.batch([
-      profileAdmissionResetStatement(db, {
-        router: 'efficient',
-        model: MODEL,
-        variant: '',
-        engineIdentity: ENGINE,
-        repetitions: 1,
-        admittedAt: iso(T0 + 4 * HOUR),
-        requestId: 'readmit-1',
-      }),
-    ]);
 
     const settled = await settleFailure(5, { at: T0 + 5 * HOUR });
     expect(settled[0]).toMatchObject({ outcome: 'failed', permanent: false });
@@ -913,6 +1004,74 @@ describe('profile failure history (production migrations and real SQLite)', () =
     expect(settled[0]).toMatchObject({ outcome: 'progress', freshValid: 3, copiedValid: 0 });
   });
 
+  it('derives copied slots in memory from marked rows without another history read', async () => {
+    insertRun('source', iso(T0), 'completed');
+    insertResult('source', { latency_ms: 7 });
+    insertRun('copy', iso(T0 + HOUR));
+    await reuseDeciderCaseResults(db, {
+      runId: 'copy',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      entries: [{ model: MODEL, variant: null }],
+      minimumRevisions: {},
+    });
+
+    const probe = captureStatements();
+    db = probe.db;
+    const snapshot = await getCaseResultsWithCopiedSlots(db, {
+      runId: 'copy',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+    });
+    expect(snapshot.rows[0]?.copied_from_prior).toBe(1);
+    const before = probe.statements.length;
+    const settled = await settleProfileRunAttempts(db, {
+      runId: 'copy',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      nowIso: iso(T0 + HOUR),
+      rows: snapshot.rows,
+      attempts: [{ entry: { model: MODEL, variant: null }, failure: null }],
+    });
+    expect(probe.statements.slice(before).filter(sql => sql.includes('case_results'))).toHaveLength(
+      0
+    );
+    expect(settled[0]).toMatchObject({
+      outcome: 'skip',
+      reason: 'copied_only',
+      freshValid: 0,
+      copiedValid: 1,
+    });
+  });
+
+  it('trusts a fresh marker even when the measurement matches a prior run', async () => {
+    insertRun('prior', iso(T0), 'completed');
+    insertResult('prior', { latency_ms: 7 });
+    insertRun('current', iso(T0 + HOUR));
+    claimProfile('current');
+    // Same measurement content as the prior run, but explicitly freshly measured.
+    insertResult('current', { latency_ms: 7, copied_from_prior: 0 });
+
+    const probe = captureStatements();
+    db = probe.db;
+    const before = probe.statements.length;
+    const settled = await settleProfileRunAttempts(db, {
+      runId: 'current',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      nowIso: iso(T0 + HOUR),
+      rows: [row({ run_id: 'current', latency_ms: 7, copied_from_prior: 0 })],
+      attempts: [{ entry: { model: MODEL, variant: null }, failure: null }],
+    });
+    expect(probe.statements.slice(before).filter(sql => sql.includes('case_results'))).toHaveLength(
+      0
+    );
+    expect(settled[0]).toMatchObject({ outcome: 'progress', freshValid: 1, copiedValid: 0 });
+  });
+
   it('reads no history at all when no attempt produced a valid row', async () => {
     insertRun('prior', iso(T0), 'completed');
     insertResult('prior', { latency_ms: 7 });
@@ -989,5 +1148,123 @@ describe('profile failure history (production migrations and real SQLite)', () =
       attempts: [{ entry: { model: 'vendor/c', variant: null }, failure: null }],
     });
     expect(tie[0]).toMatchObject({ outcome: 'progress', freshValid: 1, copiedValid: 0 });
+  });
+
+  it('copies only from settled decider runs of the same engine identity', async () => {
+    // Matching results in runs of another engine identity, classifier runs, cancelled
+    // runs, or still-running decider runs are not copy sources.
+    insertRun('prior-other-engine', iso(T0 + 1), 'completed', 'efficient', 'other-engine');
+    insertResult('prior-other-engine', { latency_ms: 7 });
+    insertRun('prior-classifier', iso(T0 + 2), 'completed', 'efficient', ENGINE, 'classifier');
+    insertResult('prior-classifier', { latency_ms: 7 });
+    insertRun('prior-cancelled', iso(T0 + 3), 'cancelled');
+    insertResult('prior-cancelled', { latency_ms: 7 });
+    insertRun('prior-running', iso(T0 + 4), 'running');
+    insertResult('prior-running', { latency_ms: 7 });
+
+    insertRun('current-excluded', iso(T0 + HOUR));
+    claimProfile('current-excluded');
+    insertResult('current-excluded', { latency_ms: 7 });
+
+    const excluded = await settleProfileRunAttempts(db, {
+      runId: 'current-excluded',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      nowIso: iso(T0 + HOUR),
+      rows: [row({ run_id: 'current-excluded', latency_ms: 7 })],
+      attempts: [{ entry: { model: MODEL, variant: null }, failure: null }],
+    });
+    expect(excluded[0]).toMatchObject({ outcome: 'progress', freshValid: 1, copiedValid: 0 });
+
+    // A matching result in a settled decider run of the same engine is copied.
+    const positiveModel = 'vendor/positive';
+    insertRun('prior-failed', iso(T0 + HOUR + 1), 'failed');
+    insertResult('prior-failed', { latency_ms: 7 }, { model: positiveModel });
+    insertRun('current-included', iso(T0 + 2 * HOUR));
+    claimProfile('current-included', { model: positiveModel });
+    insertResult('current-included', { latency_ms: 7 }, { model: positiveModel });
+
+    const included = await settleProfileRunAttempts(db, {
+      runId: 'current-included',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      nowIso: iso(T0 + 2 * HOUR),
+      rows: [row({ run_id: 'current-included', model: positiveModel, latency_ms: 7 })],
+      attempts: [{ entry: { model: positiveModel, variant: null }, failure: null }],
+    });
+    expect(included[0]).toMatchObject({ outcome: 'skip', reason: 'copied_only' });
+  });
+
+  it('breaks attempted_at ties between streak attempts and markers by run_id', async () => {
+    const insertAttempt = sqlite.prepare(
+      `INSERT INTO profile_attempt_history (router, model, variant, engine_identity, run_id,
+        repetitions, outcome, failure_class, failure_reason, attempted_at)
+       VALUES ('efficient', ?, '', ?, ?, 1, ?, ?, ?, ?)`
+    );
+    const pairs = [
+      ['vendor/before-marker', 'run-a'],
+      ['vendor/after-marker', 'run-c'],
+    ] as const;
+    for (const [model, failedRunId] of pairs) {
+      insertAttempt.run(model, ENGINE, 'run-b', 'progress', null, null, iso(T0));
+      insertAttempt.run(
+        model,
+        ENGINE,
+        failedRunId,
+        'failed',
+        'provider_unavailable',
+        'down',
+        iso(T0)
+      );
+    }
+
+    await settleFailure(1, { at: T0 + HOUR, model: 'vendor/before-marker' });
+    await settleFailure(2, { at: T0 + HOUR, model: 'vendor/after-marker' });
+
+    expect(stored('vendor/before-marker').failure_attempts).toBe(1);
+    expect(stored('vendor/after-marker').failure_attempts).toBe(2);
+  });
+
+  it('serves failure streaks and permanent-unavailable lookups from covering indexes', async () => {
+    const plan = (sqlText: string) =>
+      (sqlite.prepare(`EXPLAIN QUERY PLAN ${sqlText}`).all() as { detail: string }[])
+        .map(row => row.detail)
+        .join('\n');
+
+    const probe = captureStatements();
+    db = probe.db;
+    await settleFailure(1);
+
+    const updateSql = probe.statements.find(
+      sql => /update\s+"?benchmark_profiles"?/i.test(sql) && sql.includes('profile_attempt_history')
+    );
+    expect(updateSql).toBeDefined();
+    const updatePlan = plan(updateSql!);
+    expect(updatePlan).toContain(
+      'SEARCH attempt USING COVERING INDEX IX_profile_attempt_history_pair_outcome_time'
+    );
+    expect(updatePlan).toMatch(
+      /\(router=\? AND model=\? AND variant=\? AND engine_identity=\? AND outcome=\? AND \(attempted_at,run_id\)>\(\?,\?\)\)/
+    );
+    expect(
+      updatePlan.match(
+        /SEARCH marker USING COVERING INDEX IX_profile_attempt_history_pair_outcome_time/g
+      )?.length
+    ).toBeGreaterThanOrEqual(4);
+    expect(updatePlan).not.toContain('TEMP B-TREE');
+    expect(updatePlan).not.toMatch(/\bSCAN (?:attempt|marker|profile_attempt_history)\b/);
+    expect((updateSql!.match(/\?/g) ?? []).length).toBeLessThan(100);
+
+    const unavailableSql = probe.statements.find(
+      sql => /^\s*select\b/i.test(sql) && sql.includes('benchmark_profiles')
+    );
+    expect(unavailableSql).toBeDefined();
+    const unavailablePlan = plan(unavailableSql!);
+    expect(unavailablePlan).toContain(
+      'SEARCH benchmark_profiles USING COVERING INDEX IX_benchmark_profiles_unavailable_run (run_id=?)'
+    );
+    expect(unavailablePlan).not.toMatch(/\bSCAN benchmark_profiles\b/);
   });
 });

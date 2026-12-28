@@ -5,9 +5,20 @@ import type { User } from '@kilocode/db/schema';
 import { device_refresh_tokens, device_sessions, kilocode_users } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
-import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  resolveEffectiveOrganizationSsoPolicy,
+  type SsoDomainAuthority,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
+import {
+  ssoAuthorityForUser,
+  ssoClaimsJoinCondition,
+  ssoClaimsLateral,
+  userEmailDomain,
+} from '@kilocode/web-shared/lib/uts-bff/user-sso-authority';
+import { liveDeviceSessionCondition } from '@kilocode/db/device-session-condition';
 import { and, eq, gt, isNull } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import { TRPCError } from '@trpc/server';
@@ -43,60 +54,106 @@ function unauthorized(): never {
   });
 }
 
+type WidgetPrincipalRow = Pick<
+  User,
+  'id' | 'blocked_at' | 'blocked_reason' | 'api_token_pepper' | 'google_user_email'
+> & {
+  ssoAuthority: SsoDomainAuthority | undefined;
+};
+
+async function loadWidgetPrincipal(
+  claims: Pick<WidgetClaims, 'widgetUserId' | 'deviceSessionId'>
+): Promise<WidgetPrincipalRow | undefined> {
+  // A user, live device session, and unconsumed refresh token are all required;
+  // inner joins collapse the three reads into one round trip and yield no row
+  // when any link is missing, revoked, consumed, or expired. The domain SSO
+  // claims share that round trip; when SQL cannot prove the JS-normalized
+  // domain authority, sign-in eligibility resolves it live.
+  const ssoClaims = ssoClaimsLateral(db);
+  const [row] = await db
+    .select({
+      id: kilocode_users.id,
+      blocked_at: kilocode_users.blocked_at,
+      blocked_reason: kilocode_users.blocked_reason,
+      api_token_pepper: kilocode_users.api_token_pepper,
+      google_user_email: kilocode_users.google_user_email,
+      ssoClaims: ssoClaims.claims,
+      ssoDomain: userEmailDomain,
+    })
+    .from(kilocode_users)
+    .innerJoin(
+      device_sessions,
+      liveDeviceSessionCondition({
+        deviceSessionId: claims.deviceSessionId,
+        userId: claims.widgetUserId,
+      })
+    )
+    .innerJoin(
+      device_refresh_tokens,
+      and(
+        eq(device_refresh_tokens.device_session_id, device_sessions.id),
+        isNull(device_refresh_tokens.consumed_at),
+        gt(device_refresh_tokens.expires_at, new Date().toISOString())
+      )
+    )
+    .leftJoinLateral(ssoClaims, ssoClaimsJoinCondition)
+    .where(eq(kilocode_users.id, claims.widgetUserId))
+    .limit(1);
+  if (row === undefined) return undefined;
+  const principal = {
+    id: row.id,
+    blocked_at: row.blocked_at,
+    blocked_reason: row.blocked_reason,
+    api_token_pepper: row.api_token_pepper,
+    google_user_email: row.google_user_email,
+  };
+  return {
+    ...principal,
+    ssoAuthority: ssoAuthorityForUser(principal, row.ssoClaims, row.ssoDomain),
+  };
+}
+
+function assertActivePrincipal(
+  principal: WidgetPrincipalRow | undefined,
+  claims: Pick<WidgetClaims, 'apiTokenPepper'>
+): asserts principal is WidgetPrincipalRow {
+  if (
+    !principal ||
+    isBlockedAccount(principal) ||
+    principal.api_token_pepper !== claims.apiTokenPepper
+  ) {
+    unauthorized();
+  }
+}
+
 async function assertCurrentPrincipal(
   claims: Pick<
     WidgetClaims,
     'widgetUserId' | 'apiTokenPepper' | 'deviceSessionId' | 'organizationId'
   >
 ): Promise<void> {
-  const user = await db.query.kilocode_users.findFirst({
-    where: eq(kilocode_users.id, claims.widgetUserId),
-  });
-  if (
-    !user ||
-    user.blocked_at ||
-    user.blocked_reason ||
-    user.api_token_pepper !== claims.apiTokenPepper
-  ) {
-    unauthorized();
+  const [principal, organization] = await Promise.all([
+    loadWidgetPrincipal(claims),
+    claims.organizationId === null
+      ? null
+      : Promise.all([
+          loadEffectiveMembershipRows(claims.widgetUserId, claims.organizationId),
+          resolveEffectiveOrganizationSsoPolicy(claims.organizationId),
+        ]),
+  ]);
+  assertActivePrincipal(principal, claims);
+  if (organization !== null) {
+    const [memberships, policy] = organization;
+    if (memberships.length === 0 || policy.status !== 'not_required') unauthorized();
   }
-  const session = await db.query.device_sessions.findFirst({
-    where: and(
-      eq(device_sessions.id, claims.deviceSessionId),
-      eq(device_sessions.kilo_user_id, user.id),
-      isNull(device_sessions.revoked_at)
-    ),
+  // Legacy credentials carry no SSO provenance, even for an organization.
+  const eligibility = await checkDomainSignInEligibility(principal.google_user_email, {
+    knownExistingUser: { google_user_email: principal.google_user_email },
+    ...(principal.ssoAuthority !== undefined
+      ? { preloadedSsoAuthority: principal.ssoAuthority }
+      : {}),
   });
-  if (!session) unauthorized();
-  // Sessions have no expires_at. Their live, unconsumed refresh credential
-  // defines the device-auth lifetime; widgets never consume or rotate it.
-  const refresh = await db.query.device_refresh_tokens.findFirst({
-    where: and(
-      eq(device_refresh_tokens.device_session_id, session.id),
-      isNull(device_refresh_tokens.consumed_at),
-      gt(device_refresh_tokens.expires_at, new Date().toISOString())
-    ),
-  });
-  if (!refresh) unauthorized();
-  if (claims.organizationId !== null) {
-    // The same effective-membership rule the minting context and UTS use: a role inherited from
-    // a live parent organization reads here exactly as it read when the credential was minted.
-    const memberships = await loadEffectiveMembershipRows(user.id, claims.organizationId);
-    if (memberships.length === 0) unauthorized();
-    // Widget receipt answers to the live organization SSO policy, not only
-    // the SSO method the credential was minted under.
-    const policy = await resolveEffectiveOrganizationSsoPolicy(claims.organizationId);
-    if (policy.status !== 'not_required') unauthorized();
-  } else {
-    // A personal legacy credential carries no SSO provenance, so it answers
-    // to the account domain's live sign-in eligibility exactly as a device
-    // session renewal does: a domain that became SSO-required (or blocked)
-    // after minting refuses it.
-    const eligibility = await checkDomainSignInEligibility(user.google_user_email, {
-      knownExistingUser: { google_user_email: user.google_user_email },
-    });
-    if (!eligibility.ok) unauthorized();
-  }
+  if (!eligibility.ok) unauthorized();
 }
 
 export async function issueHomeWidgetCredential(

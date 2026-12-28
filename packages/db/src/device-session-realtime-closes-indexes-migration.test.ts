@@ -10,6 +10,13 @@ import { PgDialect, getTableConfig, type PgTable } from 'drizzle-orm/pg-core';
 import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
 import * as fs from 'fs';
 import * as path from 'path';
+import {
+  DEVICE_SESSION_REALTIME_CLOSE_RECEIVERS,
+  claimDueDeviceSessionRealtimeCloses,
+  purgeTerminalDeviceSessionRealtimeCloses,
+  reclaimStaleDeviceSessionRealtimeCloses,
+} from './device-session-realtime-outbox';
+import type { LedgerDatabase } from './operation-ledger';
 import * as schema from './schema';
 
 const MIGRATION_TAG = '0486_device_session_realtime_closes_partial_indexes';
@@ -41,10 +48,6 @@ function indexDefinitions(table: PgTable) {
 
 function readMigrationSql(): string {
   return fs.readFileSync(path.join(__dirname, 'migrations', MIGRATION_FILE), 'utf-8');
-}
-
-function readOutboxSource(): string {
-  return fs.readFileSync(path.join(__dirname, 'device-session-realtime-outbox.ts'), 'utf-8');
 }
 
 describe('device_session_realtime_closes partial indexes', () => {
@@ -92,21 +95,38 @@ describe('device_session_realtime_closes partial indexes', () => {
     });
   });
 
-  it('keeps the existing indexes and check constraints unchanged', () => {
+  it('derives the receiver check constraint from the shared receiver tuple', () => {
+    expect(schema.DEVICE_SESSION_REALTIME_CLOSE_RECEIVERS).toBe(
+      DEVICE_SESSION_REALTIME_CLOSE_RECEIVERS
+    );
+    const check = getTableConfig(schema.device_session_realtime_closes).checks.find(
+      candidate => candidate.name === 'device_session_realtime_closes_receiver_check'
+    );
+    expect(check).toBeDefined();
+    if (!check) throw new Error('missing receiver check constraint');
+    const query = new PgDialect().sqlToQuery(check.value);
+    expect(query.sql).toBe(
+      `"device_session_realtime_closes"."receiver" IN ('session-ingest', 'event-service')`
+    );
+    expect(query.params).toEqual([]);
+  });
+
+  it('keeps the status and check constraints unchanged', () => {
     const indexes = indexDefinitions(schema.device_session_realtime_closes);
-    expect(indexes.get('UQ_device_session_realtime_closes_active_close')).toEqual({
+    expect(indexes.get('UQ_device_session_realtime_closes_pending_close')).toEqual({
       columns: [
         'receiver',
         'kilo_user_id',
         `coalesce("device_session_realtime_closes"."device_session_id", '00000000-0000-0000-0000-000000000000'::uuid)`,
       ],
       unique: true,
-      concurrently: undefined,
+      concurrently: true,
       where: {
-        sql: `"device_session_realtime_closes"."status" IN ('pending', 'sending')`,
+        sql: `"device_session_realtime_closes"."status" = 'pending'`,
         params: [],
       },
     });
+    expect(indexes.get('UQ_device_session_realtime_closes_active_close')).toBeUndefined();
     expect(indexes.get('IDX_device_session_realtime_closes_status_next_attempt_at')).toEqual({
       columns: ['status', 'next_attempt_at'],
       unique: false,
@@ -225,26 +245,103 @@ describe('device_session_realtime_closes partial indexes', () => {
     expect(sql).not.toMatch(/CREATE (?:UNIQUE )?INDEX(?! CONCURRENTLY)/);
   });
 
-  it('matches the index keys and predicates to the outbox query predicates', () => {
-    const outbox = readOutboxSource();
-    expect(outbox).toContain(
-      `WHERE \${device_session_realtime_closes.status} = 'pending'
-        AND coalesce(\${device_session_realtime_closes.next_attempt_at}, '-infinity'::timestamptz) <= now()
-      ORDER BY \${device_session_realtime_closes.created_at} ASC, \${device_session_realtime_closes.id} ASC`
+  it('matches the index keys and predicates to the outbox query predicates', async () => {
+    const dialect = new PgDialect();
+    const normalize = (sql: string) => sql.replace(/\s+/g, ' ').trim().toLowerCase();
+
+    function createFakeDatabase() {
+      const whereClauses: { operation: 'update' | 'delete'; where: SQL }[] = [];
+      let returningCalls = 0;
+      const makeChain = (operation: 'update' | 'delete') => {
+        let where: SQL | undefined;
+        const finalize = () => {
+          if (!where) throw new Error('missing where clause');
+          whereClauses.push({ operation, where });
+        };
+        const chain = {
+          set() {
+            return chain;
+          },
+          where(condition: SQL) {
+            where = condition;
+            return chain;
+          },
+          returning() {
+            returningCalls++;
+            finalize();
+            return Promise.resolve([]);
+          },
+          then<TResult1 = { rowCount: number | null }, TResult2 = never>(
+            onfulfilled?:
+              | ((value: { rowCount: number | null }) => TResult1 | PromiseLike<TResult1>)
+              | null,
+            onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
+          ) {
+            finalize();
+            return Promise.resolve({ rowCount: 0 }).then(onfulfilled, onrejected);
+          },
+        };
+        return chain;
+      };
+      const db = {
+        update: () => makeChain('update'),
+        delete: () => makeChain('delete'),
+      };
+      return {
+        db: db as unknown as LedgerDatabase,
+        whereClauses,
+        get returningCalls() {
+          return returningCalls;
+        },
+      };
+    }
+
+    const claimFake = createFakeDatabase();
+    await claimDueDeviceSessionRealtimeCloses(claimFake.db, 10);
+    expect(claimFake.whereClauses).toHaveLength(1);
+    const claimSql = normalize(dialect.sqlToQuery(claimFake.whereClauses[0]!.where).sql);
+    expect(claimSql).toContain(`"device_session_realtime_closes"."status" = 'pending'`);
+    expect(claimSql).toContain(
+      `coalesce("device_session_realtime_closes"."next_attempt_at", '-infinity'::timestamptz) <= now()`
     );
-    expect(outbox).toContain(`eq(device_session_realtime_closes.status, 'sending')`);
-    expect(outbox).toContain(
-      'sql`${device_session_realtime_closes.claimed_at} <= ${staleBefore}::timestamptz`'
+    expect(claimSql).toContain(
+      `order by "device_session_realtime_closes"."created_at" asc, "device_session_realtime_closes"."id" asc`
     );
-    expect(outbox).toContain(
-      `WHERE \${device_session_realtime_closes.status} = 'delivered'
-          AND \${device_session_realtime_closes.delivered_at} < now() - make_interval(days => \${DEVICE_SESSION_REALTIME_CLOSE_DELIVERED_RETENTION_DAYS})
-        ORDER BY \${device_session_realtime_closes.delivered_at} ASC`
+
+    const reclaimFake = createFakeDatabase();
+    await reclaimStaleDeviceSessionRealtimeCloses(reclaimFake.db);
+    expect(reclaimFake.whereClauses.map(call => call.operation)).toEqual(['update', 'delete']);
+    const reclaimUpdateSql = normalize(dialect.sqlToQuery(reclaimFake.whereClauses[0]!.where).sql);
+    expect(reclaimUpdateSql).toContain(`"device_session_realtime_closes"."status" = 'sending'`);
+    expect(reclaimUpdateSql).toContain(
+      `"device_session_realtime_closes"."claimed_at" <= now() - ($1 * interval '1 millisecond')`
     );
-    expect(outbox).toContain(
-      `WHERE \${device_session_realtime_closes.status} = 'failed'
-          AND \${device_session_realtime_closes.created_at} < now() - make_interval(days => \${DEVICE_SESSION_REALTIME_CLOSE_FAILED_RETENTION_DAYS})
-        ORDER BY \${device_session_realtime_closes.created_at} ASC`
+    expect(reclaimUpdateSql).toContain(
+      `order by "device_session_realtime_closes"."created_at" desc, "device_session_realtime_closes"."id" desc`
+    );
+    const reclaimDeleteSql = normalize(dialect.sqlToQuery(reclaimFake.whereClauses[1]!.where).sql);
+    expect(reclaimDeleteSql).toContain(
+      `"device_session_realtime_closes"."claimed_at" <= now() - ($1 * interval '1 millisecond')`
+    );
+
+    const purgeFake = createFakeDatabase();
+    const returningBeforePurge = purgeFake.returningCalls;
+    await purgeTerminalDeviceSessionRealtimeCloses(purgeFake.db, 100);
+    expect(purgeFake.returningCalls).toBe(returningBeforePurge);
+    expect(purgeFake.whereClauses.map(call => call.operation)).toEqual(['delete', 'delete']);
+    const failedPurgeSql = normalize(dialect.sqlToQuery(purgeFake.whereClauses[0]!.where).sql);
+    expect(failedPurgeSql).toContain(`"device_session_realtime_closes"."status" = 'failed'`);
+    expect(failedPurgeSql).toContain(
+      `"device_session_realtime_closes"."created_at" < now() - make_interval(days => $`
+    );
+    expect(failedPurgeSql).toContain(`order by "device_session_realtime_closes"."created_at" asc`);
+    const deliveredPurgeSql = normalize(dialect.sqlToQuery(purgeFake.whereClauses[1]!.where).sql);
+    expect(deliveredPurgeSql).toContain(`"device_session_realtime_closes"."status" = 'delivered'`);
+    expect(deliveredPurgeSql).toContain(
+      `"device_session_realtime_closes"."delivered_at" < now() - make_interval(days => $`
+    );
+    expect(deliveredPurgeSql).toContain(
+      `order by "device_session_realtime_closes"."delivered_at" asc`
     );
   });
 });
@@ -282,6 +379,82 @@ function lookupIndexDefinitions(table: PgTable) {
     })
   );
 }
+
+const PENDING_CLOSE_MIGRATION_TAG = '0550_device_session_realtime_closes_pending_unique_index';
+const PENDING_CLOSE_MIGRATION_FILE = `${PENDING_CLOSE_MIGRATION_TAG}.sql`;
+const PENDING_CLOSE_INDEX = 'UQ_device_session_realtime_closes_pending_close';
+const ACTIVE_CLOSE_INDEX = 'UQ_device_session_realtime_closes_active_close';
+
+describe('device_session_realtime_closes pending close unique index', () => {
+  it('creates the pending close index concurrently before dropping the active close index', () => {
+    const sql = fs.readFileSync(
+      path.join(__dirname, 'migrations', PENDING_CLOSE_MIGRATION_FILE),
+      'utf-8'
+    );
+    const tokens = sql.split('--> statement-breakpoint').map(token => token.trim());
+    expect(tokens).toEqual([
+      'COMMIT;',
+      'SET statement_timeout = 0;',
+      'SET lock_timeout = 0;',
+      `DROP INDEX CONCURRENTLY IF EXISTS "${PENDING_CLOSE_INDEX}";`,
+      `CREATE UNIQUE INDEX CONCURRENTLY "${PENDING_CLOSE_INDEX}" ON "device_session_realtime_closes" USING btree ("receiver","kilo_user_id",coalesce("device_session_id", '00000000-0000-0000-0000-000000000000'::uuid)) WHERE "device_session_realtime_closes"."status" = 'pending';`,
+      `DROP INDEX CONCURRENTLY IF EXISTS "${ACTIVE_CLOSE_INDEX}";`,
+      'RESET lock_timeout;',
+      'RESET statement_timeout;',
+      'BEGIN;',
+    ]);
+
+    const withoutConcurrent = sql
+      .replace(/DROP INDEX CONCURRENTLY IF EXISTS "[^"]+"/g, '')
+      .replace(/CREATE (?:UNIQUE )?INDEX CONCURRENTLY/g, '');
+    expect(withoutConcurrent).not.toMatch(/CREATE (?:UNIQUE )?INDEX\b/);
+    expect(withoutConcurrent).not.toMatch(/DROP INDEX\b/);
+    expect(withoutConcurrent).not.toMatch(/ALTER TABLE\b/);
+    expect(sql).not.toMatch(/IF NOT EXISTS/);
+  });
+
+  it('links the pending close snapshot to the previous migration', () => {
+    const migrationsDir = path.join(__dirname, 'migrations');
+    const journal = JSON.parse(
+      fs.readFileSync(path.join(migrationsDir, 'meta', '_journal.json'), 'utf-8')
+    ) as { entries: { idx: number; when: number; tag: string }[] };
+    const entry = journal.entries.find(candidate => candidate.tag === PENDING_CLOSE_MIGRATION_TAG);
+    expect(entry).toBeDefined();
+    if (!entry) throw new Error('missing journal entry');
+    const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
+    if (!previous) throw new Error('missing previous journal entry');
+    expect(entry.when).toBeGreaterThan(previous.when);
+
+    const previousSnapshot = JSON.parse(
+      fs.readFileSync(
+        path.join(
+          migrationsDir,
+          'meta',
+          `${previous.idx.toString().padStart(4, '0')}_snapshot.json`
+        ),
+        'utf-8'
+      )
+    ) as { id: string };
+    const currentSnapshot = JSON.parse(
+      fs.readFileSync(
+        path.join(migrationsDir, 'meta', `${entry.idx.toString().padStart(4, '0')}_snapshot.json`),
+        'utf-8'
+      )
+    ) as {
+      prevId: string;
+      tables: Record<string, { indexes: Record<string, unknown> }>;
+    };
+    expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+    const indexes = currentSnapshot.tables['public.device_session_realtime_closes']?.indexes ?? {};
+    expect(indexes[PENDING_CLOSE_INDEX]).toMatchObject({
+      name: PENDING_CLOSE_INDEX,
+      isUnique: true,
+      concurrently: true,
+      where: `"device_session_realtime_closes"."status" = 'pending'`,
+    });
+    expect(indexes[ACTIVE_CLOSE_INDEX]).toBeUndefined();
+  });
+});
 
 describe('device_session_realtime_closes lookup indexes', () => {
   it('declares concurrent user erasure and latest-status indexes in the schema', () => {

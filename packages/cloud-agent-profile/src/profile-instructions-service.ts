@@ -1,14 +1,13 @@
 import type { WorkerDb } from '@kilocode/db';
 import {
   agent_environment_profile_instructions,
-  agent_environment_profiles,
   type AgentEnvironmentProfileInstruction,
 } from '@kilocode/db/schema';
 import { and, eq, count, asc } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
-import type { ProfileOwner, ProfileInstructionResponse } from './types';
-import { verifyProfileOwnership } from './profile-utils';
+import type { ProfileOwner, ProfileInstructionMetadata, ProfileInstructionResponse } from './types';
+import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
 import {
   MAX_IMPORT_INSTRUCTIONS,
   instructionImportSchema,
@@ -43,6 +42,22 @@ function toResponse(row: AgentEnvironmentProfileInstruction): ProfileInstruction
   };
 }
 
+function toMetadataResponse(row: {
+  id: string;
+  name: string;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}): ProfileInstructionMetadata {
+  return {
+    id: row.id,
+    name: row.name,
+    enabled: row.enabled,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
 async function assertInstructionLimit(
   tx: InstructionWriteTransaction,
   profileId: string
@@ -72,6 +87,28 @@ export async function listInstructionsForProfile(
 }
 
 /**
+ * Instruction rows for list surfaces: project only the metadata the list
+ * renders and never select the markdown `content` column.
+ */
+export async function listInstructionMetadataForProfile(
+  db: WorkerDb,
+  profileId: string
+): Promise<ProfileInstructionMetadata[]> {
+  const rows = await db
+    .select({
+      id: agent_environment_profile_instructions.id,
+      name: agent_environment_profile_instructions.name,
+      enabled: agent_environment_profile_instructions.enabled,
+      createdAt: agent_environment_profile_instructions.created_at,
+      updatedAt: agent_environment_profile_instructions.updated_at,
+    })
+    .from(agent_environment_profile_instructions)
+    .where(eq(agent_environment_profile_instructions.profile_id, profileId))
+    .orderBy(asc(agent_environment_profile_instructions.name));
+  return rows.map(toMetadataResponse);
+}
+
+/**
  * A profile's instruction files for a caller who holds the profile, ownership
  * checked. The profile editor's Instructions screen renders these and nothing
  * else the profile carries.
@@ -85,6 +122,46 @@ export async function getProfileInstructions(
   return listInstructionsForProfile(db, profileId);
 }
 
+/**
+ * A profile's instruction metadata for a caller who holds the profile,
+ * ownership checked. List screens render rows from this projection.
+ */
+export async function getProfileInstructionMetadata(
+  db: WorkerDb,
+  profileId: string,
+  owner: ProfileOwner
+): Promise<ProfileInstructionMetadata[]> {
+  await verifyProfileOwnership(db, profileId, owner);
+  return listInstructionMetadataForProfile(db, profileId);
+}
+
+/**
+ * A single instruction with its full content for a caller who holds the
+ * profile. Used when opening one instruction for editing or read-only view.
+ */
+export async function getProfileInstruction(
+  db: WorkerDb,
+  profileId: string,
+  instructionId: string,
+  owner: ProfileOwner
+): Promise<ProfileInstructionResponse> {
+  await verifyProfileOwnership(db, profileId, owner);
+  const [row] = await db
+    .select()
+    .from(agent_environment_profile_instructions)
+    .where(
+      and(
+        eq(agent_environment_profile_instructions.id, instructionId),
+        eq(agent_environment_profile_instructions.profile_id, profileId)
+      )
+    )
+    .limit(1);
+  if (!row) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Instruction not found' });
+  }
+  return toResponse(row);
+}
+
 export async function createInstruction(
   db: WorkerDb,
   profileId: string,
@@ -92,17 +169,12 @@ export async function createInstruction(
   owner: ProfileOwner
 ): Promise<{ id: string }> {
   const parsed = instructionCreateInputSchema.parse(input);
-  await verifyProfileOwnership(db, profileId, owner);
 
   return await db.transaction(async tx => {
-    // Lock the owning profile row so the cap count and the insert are one
-    // serialized unit. Without the lock two concurrent creates each observe
-    // headroom and both insert, exceeding the per-profile cap.
-    await tx
-      .select({ id: agent_environment_profiles.id })
-      .from(agent_environment_profiles)
-      .where(eq(agent_environment_profiles.id, profileId))
-      .for('update');
+    // Lock the owning profile row so ownership, the cap count and the insert
+    // are one serialized unit. Without the lock two concurrent creates each
+    // observe headroom and both insert, exceeding the per-profile cap.
+    await lockProfileOwnership(tx, profileId, owner);
 
     await assertInstructionLimit(tx, profileId);
 

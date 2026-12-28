@@ -2,11 +2,7 @@ import { afterEach, beforeEach, expect, it, jest } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
 import { inArray, sql } from 'drizzle-orm';
 import { AuthorityHoldPrepareSchema } from '@kilocode/uts-contracts';
-import {
-  uts_web_authority_intents,
-  uts_web_authority_sender_fences,
-  uts_web_authority_versions,
-} from '@kilocode/db/schema';
+import { uts_web_authority_intents, uts_web_authority_versions } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
@@ -43,7 +39,6 @@ afterEach(async () => {
   jest.restoreAllMocks();
   restore('UTS_BROWSER_SESSIONS', browserSessions);
   restore('UTS_WEB_AUTHORITY_HOLD', hold);
-  await db.execute(sql`DELETE FROM ${uts_web_authority_sender_fences}`);
   const ids = subjects.splice(0);
   if (ids.length === 0) return;
   await db.delete(uts_web_authority_intents).where(inArray(uts_web_authority_intents.subject, ids));

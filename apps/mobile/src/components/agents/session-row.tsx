@@ -1,11 +1,12 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect } from 'react';
-import { type AccessibilityActionEvent, Pressable, View } from 'react-native';
+import { useEffect, useRef } from 'react';
+import { type AccessibilityActionEvent, Pressable, View, type ViewInstance } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
 import { glanceableStatusKind } from '@kilocode/app-shared/glanceable-agents-snapshot';
 
 import { SessionRow } from '@/components/ui/session-row';
+import { requestA11yFocus } from '@/lib/a11y/announce';
 import { prefetchSessionTranscript } from '@/lib/agent-session-cache';
 import { type AgentSessionSortBy, getAgentSessionTimestamp } from '@/lib/agent-session-sort';
 import { useRelativeTimeNow } from '@/lib/hooks/use-now-ticker';
@@ -18,7 +19,7 @@ import {
   useSessionAttentionRevision,
 } from '@/lib/session-attention';
 import { sessionBranchLabel } from '@/lib/session-branch-label';
-import { resolveSessionPrTapTarget } from '@/lib/session-pr-navigation';
+import { openSessionPr } from '@/lib/session-pr-navigation';
 import { namedSessionTitle, useUserSessionTitlesRevision } from './session-detail-rename-state';
 import {
   composeStoredSessionSpokenMeta,
@@ -41,23 +42,6 @@ import { formatSpokenCost, sessionRowAccessibilityLabel } from './session-row-ac
  * draws its own edge. Content flags (`live`, `needsInput`, `subtitle`, `meta`,
  * `metaWhileLive`) are passed identically in both. */
 export type RowVariant = 'list' | 'card';
-
-/**
- * Opens a session's associated PR through the provider-aware route.
- * The native router and browser imports are lazy: they cannot load under the
- * mounted row tests' node environment, and only the long-press entry reaches
- * them.
- */
-async function openSessionPr(url: string | null | undefined, label: string): Promise<void> {
-  const target = resolveSessionPrTapTarget({ url });
-  if (target.kind === 'in-app') {
-    const { router } = await import('expo-router');
-    router.push(target.href);
-    return;
-  }
-  const { openExternalUrl } = await import('@/lib/external-link');
-  await openExternalUrl(target.url, { label });
-}
 
 type StoredSessionRowProps = {
   session: {
@@ -135,6 +119,7 @@ export function StoredSessionRow({
   const colors = useThemeColors();
   const { t } = useTranslation();
   const queryClient = useQueryClient();
+  const rowRef = useRef<ViewInstance>(null);
   // The row's time label is derived from the clock this row reads, not from a
   // `Date.now()` hidden behind the render: React Compiler memoizes the label
   // against its traced inputs, so a mounted row kept the instant it first
@@ -196,11 +181,12 @@ export function StoredSessionRow({
       initialRenameValue: renameInitialValue,
       onOpen: onPress,
       live,
-      statusKind,
-      needsInput,
       status: session.status,
       statusUpdatedAt: session.status_updated_at,
       totalCostMicrodollars: session.total_cost_microdollars,
+      restoreFocus: () => {
+        requestA11yFocus(rowRef);
+      },
       onCopySessionId: () => {
         // Load the clipboard/action module at press time: the mounted row test
         // runs in a node environment that cannot load `expo-clipboard`.
@@ -297,6 +283,7 @@ export function StoredSessionRow({
 
   return (
     <Pressable
+      ref={rowRef}
       onPress={onPress}
       onPressIn={handlePressIn}
       onLongPress={canManage ? handleLongPress : undefined}

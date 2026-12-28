@@ -446,6 +446,58 @@ describe('buildDirectProvider reasoning effort map', () => {
     }
   );
 
+  it.each([
+    [ReasoningDetailsTransform.ReasoningContent, 'medium'],
+    [ReasoningDetailsTransform.Reasoning, 'medium'],
+    [ReasoningDetailsTransform.MistralThinking, 'high'],
+    [ReasoningDetailsTransform.GeminiThought, 'medium'],
+  ] as const)(
+    'lets %s choose the effort after mapping and extra_body',
+    async (transform, expected) => {
+      const request: GatewayRequest = {
+        kind: 'chat_completions',
+        body: { model: 'public-model', messages: [], reasoning: { effort: 'xhigh' } },
+      };
+
+      await transformRequest(request, {
+        reasoning_effort_map,
+        reasoning_details_transform: transform,
+        extra_body: { reasoning_effort: 'medium' },
+      });
+
+      if (transform === ReasoningDetailsTransform.GeminiThought) {
+        expect(request.body).toHaveProperty('google.thinking_config.thinking_level', expected);
+      } else {
+        expect(request.body.reasoning_effort).toBe(expected);
+      }
+    }
+  );
+
+  it('forwards explicit extra_body fields as written on passthrough routes', async () => {
+    const request: GatewayRequest = {
+      kind: 'chat_completions',
+      body: { model: 'public-model', messages: [] },
+    };
+
+    const extra_body = { reasoning: { effort: 'low', exclude: true }, reasoning_effort: 'high' };
+    await transformRequest(request, { extra_body });
+
+    expect(request.body.reasoning).toEqual({ effort: 'low', exclude: true });
+    expect(request.body.reasoning_effort).toBe('high');
+  });
+
+  it('does not copy a flat passthrough setting into the client reasoning object', async () => {
+    const request: GatewayRequest = {
+      kind: 'chat_completions',
+      body: { model: 'public-model', messages: [], reasoning: { effort: 'low', exclude: true } },
+    };
+
+    await transformRequest(request, { extra_body: { reasoning_effort: 'high' } });
+
+    expect(request.body.reasoning).toEqual({ effort: 'low', exclude: true });
+    expect(request.body.reasoning_effort).toBe('high');
+  });
+
   it('lets extra_body override the mapped effort', async () => {
     const request: GatewayRequest = {
       kind: 'chat_completions',

@@ -1,10 +1,11 @@
 import { runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import { RELAY_INTERVAL_MS, RELAY_MAX_BACKOFF_MS } from '../../src/audit/relay-schedule';
+import { STALE_ALARM_GRACE_MS } from '../../src/dos/alarm';
 import { getAuditRelayStub } from '../../src/dos/stubs';
 import type { UtsAuditRelayDO } from '../../src/dos/UtsAuditRelayDO';
 import type { Env } from '../../src/env';
-import { startRelays } from '../../src/scheduled';
+import { AUDIT_RELAY_START_DEADLINE_MS, startRelays } from '../../src/scheduled';
 import { config, env } from './test-env';
 
 describe('the cron starting the relays', () => {
@@ -44,16 +45,70 @@ describe('the cron starting the relays', () => {
       UTS_AUDIT_RELAY_DO: { getByName } as unknown as Env['UTS_AUDIT_RELAY_DO'],
     };
     try {
+      vi.useFakeTimers({ now: Date.now() });
       await startRelays(target, config);
     } finally {
+      vi.useRealTimers();
       errors.mockRestore();
     }
     expect(getByName).toHaveBeenCalledTimes(8);
     expect(getByName).toHaveBeenLastCalledWith('development:audit-relay:7', {
       locationHint: 'weur',
+      retry: { timeoutMs: AUDIT_RELAY_START_DEADLINE_MS },
     });
     expect(failed).toHaveBeenCalledTimes(1);
     expect(armed).toHaveBeenCalledTimes(7);
+  });
+
+  it('logs a stalled shard as TimeoutError at the deadline without starving healthy shards', async () => {
+    const NOW = Date.now();
+    vi.useFakeTimers({ now: NOW });
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const entered = Promise.withResolvers<void>();
+    const stalled = vi.fn(async () => {
+      entered.resolve();
+      return await new Promise<never>(() => undefined);
+    });
+    const armed = vi.fn(async () => true);
+    const options: Array<DurableObjectNamespaceGetDurableObjectOptions | undefined> = [];
+    const getByName = vi.fn(
+      (name: string, getOptions?: DurableObjectNamespaceGetDurableObjectOptions) => {
+        options.push(getOptions);
+        return { ensureStarted: name === 'development:audit-relay:5' ? stalled : armed };
+      }
+    );
+    const target = {
+      ...env,
+      UTS_AUDIT_RELAY_DO: { getByName } as unknown as Env['UTS_AUDIT_RELAY_DO'],
+    };
+    try {
+      let settled = false;
+      const pending = startRelays(target, config).then(() => {
+        settled = true;
+      });
+      await entered.promise;
+      await vi.advanceTimersByTimeAsync(AUDIT_RELAY_START_DEADLINE_MS - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await pending;
+      expect(armed).toHaveBeenCalledTimes(7);
+      expect(options).toEqual(
+        Array.from({ length: 8 }, () => ({
+          locationHint: 'weur',
+          retry: { timeoutMs: AUDIT_RELAY_START_DEADLINE_MS },
+        }))
+      );
+      const notStarted = errors.mock.calls
+        .map(([line]) => String(line))
+        .filter(line => line.startsWith('{"event":"uts.audit_relay.not_started"'))
+        .map(line => JSON.parse(line));
+      expect(notStarted).toEqual([
+        { event: 'uts.audit_relay.not_started', shard: 5, error: 'TimeoutError' },
+      ]);
+    } finally {
+      errors.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it('logs nothing when every relay object starts', async () => {
@@ -202,5 +257,32 @@ describe('audit relay objects', () => {
     } finally {
       errors.mockRestore();
     }
+  });
+
+  it('overwrites a stale past alarm on ensureStarted while keeping a recently due alarm', async () => {
+    const shardStub = () => getAuditRelayStub(env, config, 4);
+    await runInDurableObject(shardStub(), (_instance, state) => state.abort('test restart')).catch(
+      () => undefined
+    );
+    await runInDurableObject(shardStub(), async (instance, state) => {
+      await state.storage.deleteAlarm();
+      const recentPast = Date.now() - 1_000;
+      const getAlarmSpy = vi.spyOn(state.storage, 'getAlarm').mockResolvedValueOnce(recentPast);
+      const setAlarmSpy = vi.spyOn(state.storage, 'setAlarm').mockResolvedValue(undefined);
+      try {
+        expect(await instance.ensureStarted()).toBe(true);
+        expect(setAlarmSpy).not.toHaveBeenCalled();
+
+        const stalePast = Date.now() - STALE_ALARM_GRACE_MS - 1_000;
+        getAlarmSpy.mockResolvedValueOnce(stalePast);
+        const before = Date.now();
+        expect(await instance.ensureStarted()).toBe(true);
+        expect(setAlarmSpy).toHaveBeenCalledTimes(1);
+        expect(Number(setAlarmSpy.mock.calls[0]?.[0])).toBeGreaterThanOrEqual(before);
+      } finally {
+        getAlarmSpy.mockRestore();
+        setAlarmSpy.mockRestore();
+      }
+    });
   });
 });

@@ -1,8 +1,9 @@
 import { formatError, ttlCached } from '@kilocode/worker-utils';
 import {
+  CLASSIFIER_MODEL_CONFIG_KEY,
   CLASSIFIER_WINNER_KV_KEY,
   ClassifierWinnerSchema,
-  RoutingTableSchema,
+  ConsumerRoutingTableSchema,
   type ClassifierWinner,
   type RoutingTable,
 } from '@kilocode/auto-routing-contracts';
@@ -11,7 +12,8 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { kvReadThrough } from './kv-read-through';
 import { fetchClassifierWinnerFromOrigin, type BenchmarkEnv } from './benchmark-origin';
 
-export const CLASSIFIER_MODEL_CONFIG_KEY = 'classifier_model';
+export { CLASSIFIER_MODEL_CONFIG_KEY };
+export const REGIONAL_CLASSIFIER_MODEL_CONFIG_KEY = 'regional_classifier_model';
 export const DECISION_LOG_SAMPLE_RATE_CONFIG_KEY = 'decision_log_sample_rate';
 export const MANUAL_SAMPLE_RATE_CONFIG_KEY = 'manual_sample_rate';
 export const SHADOW_ROUTING_TABLE_CONFIG_KEY = 'shadow_routing_table_v1';
@@ -68,13 +70,14 @@ type ClassifierModelLoad = { env: ClassifierConfigEnv; ctx?: SecretsExecutionCon
 const classifierModelCache = ttlCached(
   CONFIG_CACHE_TTL_MS,
   async ({ env, ctx }: ClassifierModelLoad) => {
-    const [configuredModel, winner] = await Promise.all([
+    const [configuredModel, winnerResult] = await Promise.all([
       env.AUTO_ROUTING_CONFIG.get(CLASSIFIER_MODEL_CONFIG_KEY),
       kvReadThrough<ClassifierWinner>({
         kv: env.AUTO_ROUTING_CONFIG,
         key: CLASSIFIER_WINNER_KV_KEY,
         ttlSeconds: 3600,
         fetchOrigin: () => fetchClassifierWinnerFromOrigin(env, ctx),
+        waitUntil: ctx ? promise => ctx.waitUntil(promise) : undefined,
         parse: parseClassifierWinner,
       }).catch((error: unknown) => {
         // A benchmark-origin failure must not reject the whole load: that would
@@ -90,13 +93,19 @@ const classifierModelCache = ttlCached(
       }),
     ]);
     const override = configuredModel?.trim() || null;
-    const benchmarkWinner = winner?.model ?? null;
+    const benchmarkWinner = winnerResult?.value.model ?? null;
     return {
       model: override ?? benchmarkWinner ?? DEFAULT_CLASSIFIER_MODEL,
       override,
       benchmarkWinner,
     } satisfies ClassifierModelInfo;
   }
+);
+
+const regionalClassifierModelCache = ttlCached(
+  CONFIG_CACHE_TTL_MS,
+  async (env: Pick<Env, 'AUTO_ROUTING_CONFIG'>) =>
+    (await env.AUTO_ROUTING_CONFIG.get(REGIONAL_CLASSIFIER_MODEL_CONFIG_KEY))?.trim() || null
 );
 
 const decisionLogSampleRateCache = ttlCached(
@@ -132,9 +141,16 @@ const shadowRoutingTableCache = ttlCached(
     const raw = await env.AUTO_ROUTING_CONFIG.get(SHADOW_ROUTING_TABLE_CONFIG_KEY);
     if (raw === null) return null;
     try {
-      const parsed = RoutingTableSchema.safeParse(JSON.parse(raw));
+      const parsed = ConsumerRoutingTableSchema.safeParse(JSON.parse(raw));
       return parsed.success ? parsed.data : null;
-    } catch {
+    } catch (error) {
+      console.warn(
+        JSON.stringify({
+          event: 'auto_routing_config_read_failed',
+          key: SHADOW_ROUTING_TABLE_CONFIG_KEY,
+          ...formatError(error),
+        })
+      );
       return null;
     }
   }
@@ -143,11 +159,12 @@ const shadowRoutingTableCache = ttlCached(
 export function getShadowRoutingTable(
   env: Pick<Env, 'AUTO_ROUTING_CONFIG'>
 ): Promise<RoutingTable | null> {
-  return shadowRoutingTableCache.get(env).catch(() => null);
+  return shadowRoutingTableCache.get(env).catch(failClosed(SHADOW_ROUTING_TABLE_CONFIG_KEY, null));
 }
 
 export function clearClassifierConfigCache(): void {
   classifierModelCache.clear();
+  regionalClassifierModelCache.clear();
   decisionLogSampleRateCache.clear();
   manualSampleRateCache.clear();
   shadowRoutingTableCache.clear();
@@ -188,6 +205,28 @@ export async function getClassifierModel(
   ctx?: SecretsExecutionContext
 ): Promise<string> {
   return (await getClassifierModelInfo(env, ctx)).model;
+}
+
+/**
+ * The classifier for organizations whose inference region does not serve the configured one, or
+ * null while none is set.
+ */
+export function getRegionalClassifierModel(
+  env: Pick<Env, 'AUTO_ROUTING_CONFIG'>
+): Promise<string | null> {
+  return regionalClassifierModelCache
+    .get(env)
+    .catch(failClosed(REGIONAL_CLASSIFIER_MODEL_CONFIG_KEY, null));
+}
+
+export async function setRegionalClassifierModel(
+  env: Pick<Env, 'AUTO_ROUTING_CONFIG'>,
+  model: string | null
+): Promise<void> {
+  await (model === null
+    ? env.AUTO_ROUTING_CONFIG.delete(REGIONAL_CLASSIFIER_MODEL_CONFIG_KEY)
+    : env.AUTO_ROUTING_CONFIG.put(REGIONAL_CLASSIFIER_MODEL_CONFIG_KEY, model));
+  regionalClassifierModelCache.clear();
 }
 
 export function getDecisionLogSampleRate(env: ClassifierConfigEnv): Promise<number> {

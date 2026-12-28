@@ -1,5 +1,11 @@
 import 'server-only';
 import { getVercelOidcToken } from '@vercel/oidc';
+import { vercelExchange } from '@kilocode/service-token-client/vercel';
+import {
+  GCP_CLOUD_PLATFORM_SCOPE,
+  GCP_TOKEN_EXPIRY_MARGIN_MS,
+  gcpBearerTokenSchema,
+} from '@kilocode/encryption';
 import { OAuth2Client, type gaxios } from 'google-auth-library';
 import { z } from 'zod';
 
@@ -24,18 +30,11 @@ const WIF_PROVIDER_RESOURCE =
 /** The https form of the provider resource name, used as the Vercel token audience. */
 export const GCP_VERCEL_WIF_AUDIENCE = `https:${WIF_PROVIDER_RESOURCE}`;
 
-/** Vercel's custom-audience exchange, the endpoint `getVercelOidcToken({ audience })` calls. */
-const VERCEL_OIDC_EXCHANGE_URL = 'https://oidc.vercel.com/~token';
 const STS_TOKEN_URL = 'https://sts.googleapis.com/v1/token';
 const IAM_CREDENTIALS_URL = 'https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts';
-/** The federated token itself needs this scope to impersonate a service account. */
-const CLOUD_PLATFORM_SCOPE = 'https://www.googleapis.com/auth/cloud-platform';
 
 /** Abort budget for the Vercel exchange and both Google exchanges. */
 const GOOGLE_FETCH_TIMEOUT_MS = 10_000;
-
-/** Refresh a cached access token this long before its real expiry. */
-const TOKEN_EXPIRY_MARGIN_MS = 5 * 60 * 1000;
 
 export type VercelWifAuthStage = 'oidc' | 'sts' | 'impersonation';
 
@@ -69,19 +68,10 @@ export type VercelWifAuthOptions = z.infer<typeof optionsSchema>;
 
 export type VercelWifAccessToken = { accessToken: string; expiresAt: number };
 
-const subjectTokenResponseSchema = z.object({ token: z.string().min(1) });
-
-/**
- * A token that is safe to place in an HTTP `Authorization` header: printable
- * ASCII, so no whitespace, CR, LF, NUL, or other control character can reach
- * `Headers.set`. Google access tokens (`ya29...`) match this charset.
- */
-const bearerTokenSchema = z.string().regex(/^[\x21-\x7e]+$/);
-
-const stsResponseSchema = z.object({ access_token: bearerTokenSchema });
+const stsResponseSchema = z.object({ access_token: gcpBearerTokenSchema });
 
 const impersonationResponseSchema = z.object({
-  accessToken: bearerTokenSchema,
+  accessToken: gcpBearerTokenSchema,
   expireTime: z.iso.datetime({ offset: true }),
 });
 
@@ -123,29 +113,22 @@ async function withDeadline<T>(pending: Promise<T>, timeoutMs: number): Promise<
 }
 
 /**
- * Exchange the function's own Vercel OIDC token for the provider audience. The
- * request mirrors the repository's Vercel exchange transport: the base token
- * travels in the body, so a redirect is never followed and the fetch aborts at
- * the HTTP boundary.
+ * Exchange the function's own Vercel OIDC token for the provider audience via
+ * the canonical Vercel custom-audience exchange transport.
  */
 async function requestSubjectToken(): Promise<string> {
   const baseToken = z
     .string()
     .min(1)
     .parse(await getVercelOidcToken());
-  const response = await fetch(VERCEL_OIDC_EXCHANGE_URL, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', accept: 'application/json' },
-    body: JSON.stringify({ token: baseToken, aud: GCP_VERCEL_WIF_AUDIENCE }),
-    redirect: 'manual',
-    signal: AbortSignal.timeout(GOOGLE_FETCH_TIMEOUT_MS),
-  });
-  if (!response.ok) throw new VercelWifAuthError('oidc', response.status);
-  try {
-    return subjectTokenResponseSchema.parse(await response.json()).token;
-  } catch {
-    throw new VercelWifAuthError('oidc');
-  }
+  const attempt = await vercelExchange(fetch)(
+    baseToken,
+    GCP_VERCEL_WIF_AUDIENCE,
+    AbortSignal.timeout(GOOGLE_FETCH_TIMEOUT_MS)
+  );
+  if (attempt.kind === 'token') return attempt.token;
+  if (attempt.kind === 'rate_limited') throw new VercelWifAuthError('oidc', 429);
+  throw new VercelWifAuthError('oidc', attempt.status);
 }
 
 async function getSubjectToken(): Promise<string> {
@@ -166,7 +149,7 @@ async function exchangeForFederatedToken(subjectToken: string): Promise<string> 
       body: new URLSearchParams({
         grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
         audience: WIF_PROVIDER_RESOURCE,
-        scope: CLOUD_PLATFORM_SCOPE,
+        scope: GCP_CLOUD_PLATFORM_SCOPE,
         requested_token_type: 'urn:ietf:params:oauth:token-type:access_token',
         subject_token: subjectToken,
         subject_token_type: 'urn:ietf:params:oauth:token-type:jwt',
@@ -237,7 +220,7 @@ export async function mintVercelWifAccessToken(
   const key = cacheKey(valid);
 
   const cached = accessTokenCache.get(key);
-  if (cached && cached.expiresAt - TOKEN_EXPIRY_MARGIN_MS > Date.now()) return cached;
+  if (cached && cached.expiresAt - GCP_TOKEN_EXPIRY_MARGIN_MS > Date.now()) return cached;
 
   const inflight = inflightExchanges.get(key);
   if (inflight) return inflight;

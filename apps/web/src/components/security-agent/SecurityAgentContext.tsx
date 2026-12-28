@@ -2,12 +2,14 @@
 
 import { createContext, use, useCallback, useEffect, useMemo, useReducer, useRef } from 'react';
 import { useTRPC } from '@/lib/trpc/utils';
+import { getQueryErrorCode } from '@/lib/trpc/query-error';
 import {
   useQuery,
   useMutation,
   useQueries,
   useQueryClient,
   type QueryClient,
+  type QueryKey,
 } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import type { SecurityFinding } from '@kilocode/db/schema';
@@ -16,6 +18,7 @@ import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/or
 import type { SecurityRemediationAdmissionRejectionReason } from '@kilocode/worker-utils/security-remediation-policy';
 import {
   getSecurityCommandFailureMessage,
+  SECURITY_COMMAND_STATUS_BATCH_LIMIT,
   type SecurityCommandType,
 } from '@kilocode/app-shared/security-agent';
 import type { SecurityAgentUiInteraction } from '@/lib/security-agent/core/schemas';
@@ -23,7 +26,17 @@ import type { DependabotAlertsAvailability } from '@/lib/security-agent/core/typ
 import { isGitHubIntegrationError } from '@/lib/security-agent/core/error-display';
 import type { DismissReason } from './DismissFindingDialog';
 import { getRemediationUnavailableCopy } from './remediation-unavailable-copy';
-import type { SlaConfig } from './security-config-types';
+import {
+  buildSecurityConfigSaveMutationInput,
+  normalizeSecurityConfigData,
+  SECURITY_CONFIG_DEFAULTS,
+  type AnalysisMode,
+  type AutoAnalysisMinSeverity,
+  type AutoDismissConfidenceThreshold,
+  type AutoRemediationMinSeverity,
+  type NotificationMinSeverity,
+  type SecurityConfigSavePayload,
+} from './security-config-types';
 import {
   getSecurityAgentCommandFailureTitle,
   getSecurityAgentDismissalTerminalTitle,
@@ -38,6 +51,23 @@ import {
   type SecurityAgentInvalidationScope,
 } from './security-agent-command-invalidation';
 import { shouldRetrySecurityAgentQuery } from './security-agent-query-error';
+import {
+  stabilizeSecurityAgentActiveCommandState,
+  type StabilizedSecurityAgentActiveCommandState,
+} from './security-agent-active-command-state';
+import {
+  getSecurityAgentBasePath,
+  selectSecurityAgentSetupState,
+  type SecurityAgentSetupState,
+  type SecurityAgentSetupStateInput,
+} from './security-agent-setup-state';
+
+export {
+  getSecurityAgentBasePath,
+  selectSecurityAgentSetupState,
+  type SecurityAgentSetupState,
+  type SecurityAgentSetupStateInput,
+};
 
 type SecurityAgentContextValue = {
   organizationId: string | undefined;
@@ -72,23 +102,23 @@ type SecurityAgentContextValue = {
         modelSlug?: string;
         triageModelSlug?: string;
         analysisModelSlug?: string;
-        analysisMode: 'auto' | 'shallow' | 'deep';
+        analysisMode: AnalysisMode;
         autoDismissEnabled: boolean;
-        autoDismissConfidenceThreshold: 'high' | 'medium' | 'low';
+        autoDismissConfidenceThreshold: AutoDismissConfidenceThreshold;
         autoAnalysisEnabled: boolean;
-        autoAnalysisMinSeverity: 'critical' | 'high' | 'medium' | 'all';
+        autoAnalysisMinSeverity: AutoAnalysisMinSeverity;
         autoAnalysisIncludeExisting: boolean;
         autoRemediationEnabled: boolean;
-        autoRemediationMinSeverity: 'critical' | 'high' | 'medium' | 'all';
+        autoRemediationMinSeverity: AutoRemediationMinSeverity;
         autoRemediationIncludeExisting: boolean;
         autoRemediationRequireApproval: boolean;
         autoRemediationEnabledAt: string | null;
         remediationModelSlug?: string;
         slaNotificationsEnabled: boolean;
-        slaNotificationMinSeverity: 'critical' | 'high' | 'medium' | 'low';
+        slaNotificationMinSeverity: NotificationMinSeverity;
         slaNotificationWarningDays: number;
         newFindingNotificationsEnabled: boolean;
-        newFindingNotificationMinSeverity: 'critical' | 'high' | 'medium' | 'low';
+        newFindingNotificationMinSeverity: NotificationMinSeverity;
       }
     | undefined;
   refetchConfig: () => Promise<unknown>;
@@ -119,30 +149,7 @@ type SecurityAgentContextValue = {
     onSuccess?: () => void
   ) => void;
   handleSaveConfig: (
-    config: SlaConfig & {
-      slaEnabled: boolean;
-      repositorySelectionMode: 'all' | 'selected';
-      selectedRepositoryIds: number[];
-      triageModelSlug: string;
-      analysisModelSlug: string;
-      modelSlug?: string;
-      analysisMode: 'auto' | 'shallow' | 'deep';
-      autoDismissEnabled: boolean;
-      autoDismissConfidenceThreshold: 'high' | 'medium' | 'low';
-      autoAnalysisEnabled: boolean;
-      autoAnalysisMinSeverity: 'critical' | 'high' | 'medium' | 'all';
-      autoAnalysisIncludeExisting: boolean;
-      autoRemediationEnabled: boolean;
-      autoRemediationMinSeverity: 'critical' | 'high' | 'medium' | 'all';
-      autoRemediationIncludeExisting: boolean;
-      autoRemediationRequireApproval: boolean;
-      remediationModelSlug: string;
-      slaNotificationsEnabled: boolean;
-      slaNotificationMinSeverity: 'critical' | 'high' | 'medium' | 'low';
-      slaNotificationWarningDays: number;
-      newFindingNotificationsEnabled: boolean;
-      newFindingNotificationMinSeverity: 'critical' | 'high' | 'medium' | 'low';
-    },
+    config: SecurityConfigSavePayload,
     options?: { onSuccess?: () => void; onError?: () => void }
   ) => void;
   handleToggleEnabled: (
@@ -175,9 +182,6 @@ type SecurityAgentContextValue = {
 
   // GitHub error
   gitHubError: string | null;
-
-  // Orphaned repos
-  orphanedRepositories: Array<{ repoFullName: string; findingCount: number }>;
 };
 
 const SecurityAgentContext = createContext<SecurityAgentContextValue | null>(null);
@@ -197,12 +201,29 @@ export function useSecurityAgent() {
   return ctx;
 }
 
-function getOptionalStringField(source: unknown, key: string): string | undefined {
-  if (typeof source !== 'object' || source === null) {
-    return undefined;
-  }
-  const value = Reflect.get(source, key);
-  return typeof value === 'string' ? value : undefined;
+export function useSecurityAgentSetupState(): SecurityAgentSetupState {
+  const {
+    isOrg,
+    organizationId,
+    hasIntegration,
+    isLoadingPermission,
+    isLoadingConfig,
+    permissionError,
+    configError,
+    isEnabled,
+    hasConfig,
+  } = useSecurityAgent();
+  return selectSecurityAgentSetupState({
+    isOrg,
+    organizationId,
+    hasIntegration,
+    isLoadingPermission,
+    isLoadingConfig,
+    permissionError,
+    configError,
+    isEnabled,
+    hasConfig,
+  });
 }
 
 /**
@@ -213,10 +234,7 @@ export function refetchConfigOnConflictError(
   error: unknown,
   refetchConfig: () => Promise<unknown>
 ): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const data = (error as { data?: unknown }).data;
-  if (!data || typeof data !== 'object') return false;
-  if ((data as { code?: unknown }).code !== 'CONFLICT') return false;
+  if (getQueryErrorCode(error) !== 'CONFLICT') return false;
   void refetchConfig();
   return true;
 }
@@ -224,7 +242,6 @@ export function refetchConfigOnConflictError(
 const COMMAND_POLL_INTERVAL_MS = 3000;
 const EMPTY_REPOSITORIES: SecurityAgentContextValue['allRepositories'] = [];
 const EMPTY_REPOSITORY_IDS: number[] = [];
-const EMPTY_ORPHANED_REPOSITORIES: SecurityAgentContextValue['orphanedRepositories'] = [];
 
 export type SecurityAgentCommand = {
   id: string;
@@ -237,6 +254,55 @@ export type SecurityAgentCommand = {
 
 export function isActiveSecurityAgentCommand(command: SecurityAgentCommand): boolean {
   return command.status === 'accepted' || command.status === 'running';
+}
+
+function areSecurityAgentCommandsEqual(
+  left: readonly SecurityAgentCommand[],
+  right: readonly SecurityAgentCommand[]
+): boolean {
+  if (left.length !== right.length) return false;
+  return left.every((command, index) => {
+    const other = right[index];
+    return (
+      command.id === other.id &&
+      command.commandType === other.commandType &&
+      command.findingId === other.findingId &&
+      command.status === other.status &&
+      command.resultCode === other.resultCode &&
+      command.lastErrorRedacted === other.lastErrorRedacted
+    );
+  });
+}
+
+export function getSecurityAgentCommandStatusBatches(commandIds: Iterable<string>): string[][] {
+  const sortedIds = [...new Set(commandIds)].sort();
+  const batches: string[][] = [];
+  for (let index = 0; index < sortedIds.length; index += SECURITY_COMMAND_STATUS_BATCH_LIMIT) {
+    batches.push(sortedIds.slice(index, index + SECURITY_COMMAND_STATUS_BATCH_LIMIT));
+  }
+  return batches;
+}
+
+export function shouldPollSecurityAgentCommandStatuses(
+  commands: readonly SecurityAgentCommand[] | undefined
+): boolean {
+  return commands?.some(isActiveSecurityAgentCommand) ?? false;
+}
+
+type SecurityAgentCommandQuery = {
+  state: { data?: readonly SecurityAgentCommand[] };
+};
+
+const getActiveCommandsRefetchInterval = (query: SecurityAgentCommandQuery) =>
+  query.state.data && query.state.data.length > 0 ? COMMAND_POLL_INTERVAL_MS : false;
+
+const getCommandStatusRefetchInterval = (query: SecurityAgentCommandQuery) =>
+  shouldPollSecurityAgentCommandStatuses(query.state.data) ? COMMAND_POLL_INTERVAL_MS : false;
+
+function combineSecurityAgentPolledCommands(
+  results: readonly { data?: SecurityAgentCommand[] }[]
+): SecurityAgentCommand[] {
+  return results.flatMap(result => result.data ?? []);
 }
 
 export function mergeSecurityAgentActiveCommands(
@@ -335,11 +401,13 @@ function securityAgentProviderReducer(
 ): SecurityAgentProviderState {
   switch (action.type) {
     case 'track-command':
+      if (state.trackedCommandIds.has(action.commandId)) return state;
       return {
         ...state,
         trackedCommandIds: new Set(state.trackedCommandIds).add(action.commandId),
       };
     case 'add-optimistic-analysis':
+      if (state.optimisticStartingAnalysisIds.has(action.findingId)) return state;
       return {
         ...state,
         optimisticStartingAnalysisIds: new Set(state.optimisticStartingAnalysisIds).add(
@@ -347,11 +415,13 @@ function securityAgentProviderReducer(
         ),
       };
     case 'remove-optimistic-analysis': {
+      if (!state.optimisticStartingAnalysisIds.has(action.findingId)) return state;
       const optimisticStartingAnalysisIds = new Set(state.optimisticStartingAnalysisIds);
       optimisticStartingAnalysisIds.delete(action.findingId);
       return { ...state, optimisticStartingAnalysisIds };
     }
     case 'add-optimistic-remediation':
+      if (state.optimisticStartingRemediationIds.has(action.findingId)) return state;
       return {
         ...state,
         optimisticStartingRemediationIds: new Set(state.optimisticStartingRemediationIds).add(
@@ -359,11 +429,13 @@ function securityAgentProviderReducer(
         ),
       };
     case 'remove-optimistic-remediation': {
+      if (!state.optimisticStartingRemediationIds.has(action.findingId)) return state;
       const optimisticStartingRemediationIds = new Set(state.optimisticStartingRemediationIds);
       optimisticStartingRemediationIds.delete(action.findingId);
       return { ...state, optimisticStartingRemediationIds };
     }
     case 'add-cancelling-remediation':
+      if (state.optimisticCancellingRemediationAttemptIds.has(action.attemptId)) return state;
       return {
         ...state,
         optimisticCancellingRemediationAttemptIds: new Set(
@@ -371,6 +443,7 @@ function securityAgentProviderReducer(
         ).add(action.attemptId),
       };
     case 'remove-cancelling-remediation': {
+      if (!state.optimisticCancellingRemediationAttemptIds.has(action.attemptId)) return state;
       const optimisticCancellingRemediationAttemptIds = new Set(
         state.optimisticCancellingRemediationAttemptIds
       );
@@ -378,17 +451,47 @@ function securityAgentProviderReducer(
       return { ...state, optimisticCancellingRemediationAttemptIds };
     }
     case 'settle-commands': {
-      const optimisticStartingAnalysisIds = new Set(state.optimisticStartingAnalysisIds);
-      const optimisticStartingRemediationIds = new Set(state.optimisticStartingRemediationIds);
-      const trackedCommandIds = new Set(state.trackedCommandIds);
-      const processedTerminalCommandIds = new Set(state.processedTerminalCommandIds);
+      let optimisticStartingAnalysisIds = state.optimisticStartingAnalysisIds;
+      let optimisticStartingRemediationIds = state.optimisticStartingRemediationIds;
+      let trackedCommandIds = state.trackedCommandIds;
+      let processedTerminalCommandIds = state.processedTerminalCommandIds;
       for (const command of action.commands) {
         if (command.findingId) {
-          optimisticStartingAnalysisIds.delete(command.findingId);
-          optimisticStartingRemediationIds.delete(command.findingId);
+          if (optimisticStartingAnalysisIds.has(command.findingId)) {
+            if (optimisticStartingAnalysisIds === state.optimisticStartingAnalysisIds) {
+              optimisticStartingAnalysisIds = new Set(optimisticStartingAnalysisIds);
+            }
+            optimisticStartingAnalysisIds.delete(command.findingId);
+          }
+          if (optimisticStartingRemediationIds.has(command.findingId)) {
+            if (optimisticStartingRemediationIds === state.optimisticStartingRemediationIds) {
+              optimisticStartingRemediationIds = new Set(optimisticStartingRemediationIds);
+            }
+            optimisticStartingRemediationIds.delete(command.findingId);
+          }
         }
-        trackedCommandIds.delete(command.id);
-        processedTerminalCommandIds.add(command.id);
+        if (trackedCommandIds.has(command.id)) {
+          if (trackedCommandIds === state.trackedCommandIds) {
+            trackedCommandIds = new Set(trackedCommandIds);
+          }
+          trackedCommandIds.delete(command.id);
+        }
+        if (!processedTerminalCommandIds.has(command.id)) {
+          if (processedTerminalCommandIds === state.processedTerminalCommandIds) {
+            processedTerminalCommandIds = new Set(processedTerminalCommandIds);
+          }
+          processedTerminalCommandIds.add(command.id);
+        }
+      }
+      const gitHubError = action.gitHubError ?? state.gitHubError;
+      if (
+        optimisticStartingAnalysisIds === state.optimisticStartingAnalysisIds &&
+        optimisticStartingRemediationIds === state.optimisticStartingRemediationIds &&
+        trackedCommandIds === state.trackedCommandIds &&
+        processedTerminalCommandIds === state.processedTerminalCommandIds &&
+        gitHubError === state.gitHubError
+      ) {
+        return state;
       }
       return {
         optimisticStartingAnalysisIds,
@@ -396,7 +499,7 @@ function securityAgentProviderReducer(
         optimisticCancellingRemediationAttemptIds: state.optimisticCancellingRemediationAttemptIds,
         trackedCommandIds,
         processedTerminalCommandIds,
-        gitHubError: action.gitHubError ?? state.gitHubError,
+        gitHubError,
       };
     }
     case 'prune-processed-commands': {
@@ -410,6 +513,7 @@ function securityAgentProviderReducer(
         : { ...state, processedTerminalCommandIds };
     }
     case 'set-github-error':
+      if (state.gitHubError === action.error) return state;
       return { ...state, gitHubError: action.error };
   }
 }
@@ -437,6 +541,62 @@ type SecurityAgentProviderProps = {
 };
 
 type SecurityAgentTrpcUtils = ReturnType<typeof useTRPC>;
+type SecurityAgentOrgNamespace = SecurityAgentTrpcUtils['organizations']['securityAgent'];
+type SecurityAgentPersonalNamespace = SecurityAgentTrpcUtils['securityAgent'];
+
+type SecurityAgentMutationProcedureName =
+  | 'triggerSync'
+  | 'dismissFinding'
+  | 'saveConfig'
+  | 'setEnabled'
+  | 'startAnalysis'
+  | 'startRemediation'
+  | 'retryRemediation'
+  | 'cancelRemediation'
+  | 'deleteFindingsByRepository';
+
+type SecurityAgentMutationOptions<TName extends SecurityAgentMutationProcedureName> = NonNullable<
+  Parameters<SecurityAgentTrpcUtils['securityAgent'][TName]['mutationOptions']>[0]
+>;
+
+type SecurityAgentQueryProcedureName = keyof SecurityAgentOrgNamespace &
+  keyof SecurityAgentPersonalNamespace;
+
+const SECURITY_AGENT_SCOPE_PROCEDURES = [
+  { scope: 'findings', procedure: 'listFindings' },
+  { scope: 'findingDetails', procedure: 'getFinding' },
+  { scope: 'analysis', procedure: 'getAnalysis' },
+  { scope: 'stats', procedure: 'getStats' },
+  { scope: 'dashboardStats', procedure: 'getDashboardStats' },
+  { scope: 'lastSyncTime', procedure: 'getLastSyncTime' },
+  { scope: 'repositories', procedure: 'getRepositories' },
+  { scope: 'orphanedRepositories', procedure: 'getOrphanedRepositories' },
+  { scope: 'autoDismissEligible', procedure: 'getAutoDismissEligible' },
+  { scope: 'permissionStatus', procedure: 'getPermissionStatus' },
+  { scope: 'config', procedure: 'getConfig' },
+] as const satisfies ReadonlyArray<{
+  scope: SecurityAgentInvalidationScope;
+  procedure: SecurityAgentQueryProcedureName;
+}>;
+
+type SecurityAgentQueryKeyProcedure = {
+  queryKey: (input: { organizationId: string }) => QueryKey;
+};
+
+type SecurityAgentPersonalQueryKeyProcedure = {
+  queryKey: () => QueryKey;
+};
+
+function getSecurityAgentScopeQueryKey(
+  namespace: SecurityAgentOrgNamespace | SecurityAgentPersonalNamespace,
+  procedure: SecurityAgentQueryProcedureName,
+  ownerInput: { organizationId: string } | undefined
+): QueryKey {
+  const queryProcedure = namespace[procedure];
+  return ownerInput !== undefined
+    ? (queryProcedure as unknown as SecurityAgentQueryKeyProcedure).queryKey(ownerInput)
+    : (queryProcedure as unknown as SecurityAgentPersonalQueryKeyProcedure).queryKey();
+}
 
 function invalidateSecurityAgentQueryScopesForOwner(
   input: {
@@ -450,151 +610,16 @@ function invalidateSecurityAgentQueryScopesForOwner(
   const { isOrg, organizationId, queryClient, trpc } = input;
   const scopeSet = new Set(scopes);
   const invalidations: Promise<unknown>[] = [];
+  const ownerInput = isOrg && organizationId ? { organizationId } : undefined;
+  const namespace =
+    ownerInput !== undefined ? trpc.organizations.securityAgent : trpc.securityAgent;
 
-  if (isOrg && organizationId) {
-    const ownerInput = { organizationId };
-    if (scopeSet.has('findings')) {
-      invalidations.push(
-        queryClient.invalidateQueries({
-          queryKey: trpc.organizations.securityAgent.listFindings.queryKey(ownerInput),
-        })
-      );
-    }
-    if (scopeSet.has('findingDetails')) {
-      invalidations.push(
-        queryClient.invalidateQueries({
-          queryKey: trpc.organizations.securityAgent.getFinding.queryKey(ownerInput),
-        })
-      );
-    }
-    if (scopeSet.has('analysis')) {
-      invalidations.push(
-        queryClient.invalidateQueries({
-          queryKey: trpc.organizations.securityAgent.getAnalysis.queryKey(ownerInput),
-        })
-      );
-    }
-    if (scopeSet.has('stats')) {
-      invalidations.push(
-        queryClient.invalidateQueries({
-          queryKey: trpc.organizations.securityAgent.getStats.queryKey(ownerInput),
-        })
-      );
-    }
-    if (scopeSet.has('dashboardStats')) {
-      invalidations.push(
-        queryClient.invalidateQueries({
-          queryKey: trpc.organizations.securityAgent.getDashboardStats.queryKey(ownerInput),
-        })
-      );
-    }
-    if (scopeSet.has('lastSyncTime')) {
-      invalidations.push(
-        queryClient.invalidateQueries({
-          queryKey: trpc.organizations.securityAgent.getLastSyncTime.queryKey(ownerInput),
-        })
-      );
-    }
-    if (scopeSet.has('repositories')) {
-      invalidations.push(
-        queryClient.invalidateQueries({
-          queryKey: trpc.organizations.securityAgent.getRepositories.queryKey(ownerInput),
-        })
-      );
-    }
-    if (scopeSet.has('orphanedRepositories')) {
-      invalidations.push(
-        queryClient.invalidateQueries({
-          queryKey: trpc.organizations.securityAgent.getOrphanedRepositories.queryKey(ownerInput),
-        })
-      );
-    }
-    if (scopeSet.has('autoDismissEligible')) {
-      invalidations.push(
-        queryClient.invalidateQueries({
-          queryKey: trpc.organizations.securityAgent.getAutoDismissEligible.queryKey(ownerInput),
-        })
-      );
-    }
-    if (scopeSet.has('permissionStatus')) {
-      invalidations.push(
-        queryClient.invalidateQueries({
-          queryKey: trpc.organizations.securityAgent.getPermissionStatus.queryKey(ownerInput),
-        })
-      );
-    }
-    if (scopeSet.has('config')) {
-      invalidations.push(
-        queryClient.invalidateQueries({
-          queryKey: trpc.organizations.securityAgent.getConfig.queryKey(ownerInput),
-        })
-      );
-    }
-    void Promise.all(invalidations);
-    return;
-  }
-
-  if (scopeSet.has('findings')) {
-    invalidations.push(
-      queryClient.invalidateQueries({ queryKey: trpc.securityAgent.listFindings.queryKey() })
-    );
-  }
-  if (scopeSet.has('findingDetails')) {
-    invalidations.push(
-      queryClient.invalidateQueries({ queryKey: trpc.securityAgent.getFinding.queryKey() })
-    );
-  }
-  if (scopeSet.has('analysis')) {
-    invalidations.push(
-      queryClient.invalidateQueries({ queryKey: trpc.securityAgent.getAnalysis.queryKey() })
-    );
-  }
-  if (scopeSet.has('stats')) {
-    invalidations.push(
-      queryClient.invalidateQueries({ queryKey: trpc.securityAgent.getStats.queryKey() })
-    );
-  }
-  if (scopeSet.has('dashboardStats')) {
+  for (const { scope, procedure } of SECURITY_AGENT_SCOPE_PROCEDURES) {
+    if (!scopeSet.has(scope)) continue;
     invalidations.push(
       queryClient.invalidateQueries({
-        queryKey: trpc.securityAgent.getDashboardStats.queryKey(),
+        queryKey: getSecurityAgentScopeQueryKey(namespace, procedure, ownerInput),
       })
-    );
-  }
-  if (scopeSet.has('lastSyncTime')) {
-    invalidations.push(
-      queryClient.invalidateQueries({ queryKey: trpc.securityAgent.getLastSyncTime.queryKey() })
-    );
-  }
-  if (scopeSet.has('repositories')) {
-    invalidations.push(
-      queryClient.invalidateQueries({ queryKey: trpc.securityAgent.getRepositories.queryKey() })
-    );
-  }
-  if (scopeSet.has('orphanedRepositories')) {
-    invalidations.push(
-      queryClient.invalidateQueries({
-        queryKey: trpc.securityAgent.getOrphanedRepositories.queryKey(),
-      })
-    );
-  }
-  if (scopeSet.has('autoDismissEligible')) {
-    invalidations.push(
-      queryClient.invalidateQueries({
-        queryKey: trpc.securityAgent.getAutoDismissEligible.queryKey(),
-      })
-    );
-  }
-  if (scopeSet.has('permissionStatus')) {
-    invalidations.push(
-      queryClient.invalidateQueries({
-        queryKey: trpc.securityAgent.getPermissionStatus.queryKey(),
-      })
-    );
-  }
-  if (scopeSet.has('config')) {
-    invalidations.push(
-      queryClient.invalidateQueries({ queryKey: trpc.securityAgent.getConfig.queryKey() })
     );
   }
   void Promise.all(invalidations);
@@ -704,25 +729,27 @@ function useSecurityAgentProviderValue(
       : trpc.securityAgent.getRepositories.queryOptions()
   );
 
-  // Orphaned repositories query
-  const { data: orphanedReposData } = useQuery(
-    isOrg
-      ? trpc.organizations.securityAgent.getOrphanedRepositories.queryOptions({ organizationId })
-      : trpc.securityAgent.getOrphanedRepositories.queryOptions()
-  );
-
   const { data: activeCommandsData } = useQuery({
     ...(isOrg
       ? trpc.organizations.securityAgent.listActiveCommands.queryOptions({ organizationId })
       : trpc.securityAgent.listActiveCommands.queryOptions()),
-    refetchInterval: query =>
-      query.state.data && query.state.data.length > 0 ? COMMAND_POLL_INTERVAL_MS : false,
+    refetchInterval: getActiveCommandsRefetchInterval,
   });
 
+  const commandIdsToPollRef = useRef<Set<string> | null>(null);
   const commandIdsToPoll = useMemo(() => {
-    const commandIds = new Set(providerState.trackedCommandIds);
-    for (const command of activeCommandsData ?? []) commandIds.add(command.id);
-    return commandIds;
+    const next = new Set(providerState.trackedCommandIds);
+    for (const command of activeCommandsData ?? []) next.add(command.id);
+    const previous = commandIdsToPollRef.current;
+    if (
+      previous &&
+      previous.size === next.size &&
+      [...next].every(commandId => previous.has(commandId))
+    ) {
+      return previous;
+    }
+    commandIdsToPollRef.current = next;
+    return next;
   }, [activeCommandsData, providerState.trackedCommandIds]);
 
   useEffect(() => {
@@ -738,34 +765,58 @@ function useSecurityAgentProviderValue(
     }
   }, [commandIdsToPoll, providerState.processedTerminalCommandIds]);
 
-  const commandStatusQueries = useQueries({
-    queries: [...commandIdsToPoll].map(commandId => ({
-      ...(isOrg
-        ? trpc.organizations.securityAgent.getCommandStatus.queryOptions({
-            organizationId,
-            commandId,
-          })
-        : trpc.securityAgent.getCommandStatus.queryOptions({ commandId })),
-      refetchInterval: (query: { state: { data?: SecurityAgentCommand } }) =>
-        query.state.data?.status === 'accepted' || query.state.data?.status === 'running'
-          ? COMMAND_POLL_INTERVAL_MS
-          : false,
-    })),
-  });
-  const activeCommands = useMemo(
+  const commandStatusQueryOptions = useMemo(
     () =>
-      mergeSecurityAgentActiveCommands(
-        activeCommandsData ?? [],
-        commandStatusQueries.map(query => query.data)
-      ),
-    [activeCommandsData, commandStatusQueries]
+      getSecurityAgentCommandStatusBatches(commandIdsToPoll).map(commandIds => ({
+        ...(isOrg
+          ? trpc.organizations.securityAgent.getCommandStatuses.queryOptions({
+              organizationId,
+              commandIds,
+            })
+          : trpc.securityAgent.getCommandStatuses.queryOptions({ commandIds })),
+        refetchInterval: getCommandStatusRefetchInterval,
+      })),
+    [commandIdsToPoll, isOrg, organizationId, trpc]
   );
+  const polledCommands = useQueries({
+    queries: commandStatusQueryOptions,
+    combine: combineSecurityAgentPolledCommands,
+  });
+  const activeCommandsRef = useRef<SecurityAgentCommand[] | null>(null);
+  const activeCommands = useMemo(() => {
+    const next = mergeSecurityAgentActiveCommands(activeCommandsData ?? [], polledCommands);
+    const previous = activeCommandsRef.current;
+    if (previous && areSecurityAgentCommandsEqual(previous, next)) {
+      return previous;
+    }
+    activeCommandsRef.current = next;
+    return next;
+  }, [activeCommandsData, polledCommands]);
+  const activeCommandState = useMemo(
+    () =>
+      getSecurityAgentActiveCommandState(
+        activeCommands,
+        providerState.optimisticStartingAnalysisIds
+      ),
+    [activeCommands, providerState.optimisticStartingAnalysisIds]
+  );
+  const stabilizedActiveCommandStateRef = useRef<StabilizedSecurityAgentActiveCommandState | null>(
+    null
+  );
+  const stableActiveCommandState = useMemo(() => {
+    const entry = stabilizeSecurityAgentActiveCommandState(
+      activeCommandState,
+      stabilizedActiveCommandStateRef.current
+    );
+    stabilizedActiveCommandStateRef.current = entry;
+    return entry.state;
+  }, [activeCommandState]);
   const { hasActiveSyncCommand, hasActiveDismissCommand, startingAnalysisIds } =
-    getSecurityAgentActiveCommandState(activeCommands, providerState.optimisticStartingAnalysisIds);
+    stableActiveCommandState;
 
   useEffect(() => {
     const unprocessedTerminalCommands = getUnprocessedTerminalSecurityAgentCommands(
-      commandStatusQueries.map(query => query.data),
+      polledCommands,
       providerState.processedTerminalCommandIds
     );
     if (unprocessedTerminalCommands.length === 0) return;
@@ -802,7 +853,7 @@ function useSecurityAgentProviderValue(
       gitHubError: terminalGitHubError,
     });
   }, [
-    commandStatusQueries,
+    polledCommands,
     providerState.processedTerminalCommandIds,
     isOrg,
     organizationId,
@@ -810,216 +861,241 @@ function useSecurityAgentProviderValue(
     trpc,
   ]);
 
+  // ---- Shared mutation callbacks ----
+  const triggerSyncMutationCallbacks = {
+    onSuccess: data => {
+      dispatchProviderState({ type: 'set-github-error', error: null });
+      if ('replayed' in data) {
+        toast.info(securityCommandReplayedCopy.sync.title, {
+          description: securityCommandReplayedCopy.sync.description,
+        });
+      } else {
+        toast.success(securityAgentCommandAdmissionCopy.sync.successTitle);
+      }
+      trackCommand(data.commandId);
+    },
+    onError: error => {
+      const message = error instanceof Error ? error.message : String(error);
+      const inProgress = securityCommandInProgressCopy('sync');
+      if (inProgress && isSecurityCommandInProgressError(error)) {
+        toast.info(inProgress.title, { description: inProgress.description });
+        return;
+      }
+      if (isGitHubIntegrationError(error)) {
+        dispatchProviderState({ type: 'set-github-error', error: message });
+        toast.error('GitHub integration error', {
+          description: 'GitHub App may have been uninstalled. Check integrations, then retry.',
+        });
+      } else {
+        toast.error(securityAgentCommandAdmissionCopy.sync.failureTitle, {
+          description: message,
+        });
+      }
+    },
+  } satisfies Pick<SecurityAgentMutationOptions<'triggerSync'>, 'onSuccess' | 'onError'>;
+
+  const dismissFindingMutationCallbacks = {
+    onSuccess: data => {
+      if ('replayed' in data) {
+        toast.info(securityCommandReplayedCopy.dismiss_finding.title, {
+          description: securityCommandReplayedCopy.dismiss_finding.description,
+        });
+      } else {
+        toast.success(securityAgentCommandAdmissionCopy.dismiss_finding.successTitle);
+      }
+      trackCommand(data.commandId);
+    },
+    onError: error => {
+      const inProgress = securityCommandInProgressCopy('dismiss_finding');
+      if (inProgress && isSecurityCommandInProgressError(error)) {
+        toast.info(inProgress.title, { description: inProgress.description });
+        return;
+      }
+      toast.error('Failed to dismiss finding', { description: error.message });
+    },
+  } satisfies Pick<SecurityAgentMutationOptions<'dismissFinding'>, 'onSuccess' | 'onError'>;
+
+  const saveConfigMutationCallbacks = {
+    onSuccess: async data => {
+      toast.success('Configuration saved');
+      if (data.existingRemediationCommandId) {
+        trackCommand(data.existingRemediationCommandId);
+      }
+      await refetchConfig();
+      invalidateSecurityAgentQueryScopes([
+        'config',
+        'findings',
+        'analysis',
+        'stats',
+        'dashboardStats',
+      ]);
+    },
+    onError: error => {
+      toast.error('Failed to save configuration', { description: error.message });
+      refetchConfigOnConflictError(error, refetchConfig);
+    },
+  } satisfies Pick<SecurityAgentMutationOptions<'saveConfig'>, 'onSuccess' | 'onError'>;
+
+  const setEnabledMutationCallbacks = {
+    onSuccess: async data => {
+      if ('initialSyncAdmissionFailed' in data && data.initialSyncAdmissionFailed) {
+        toast.warning(securityAgentCommandAdmissionCopy.enable_initial_sync.successTitle, {
+          description: securityAgentCommandAdmissionCopy.enable_initial_sync.failureDescription,
+        });
+      } else if ('initialSync' in data && data.initialSync) {
+        toast.success(securityAgentCommandAdmissionCopy.enable_initial_sync.successTitle, {
+          description: securityAgentCommandAdmissionCopy.enable_initial_sync.successDescription,
+        });
+        trackCommand(data.initialSync.commandId);
+      } else {
+        toast.success('Security Agent setting updated');
+      }
+      await refetchConfig();
+      invalidateSecurityAgentQueryScopes(['config', 'repositories', 'permissionStatus']);
+    },
+    onError: error => {
+      toast.error('Failed to toggle Security Agent', { description: error.message });
+    },
+    onSettled: () => {
+      toggleEnabledInFlightRef.current = false;
+    },
+  } satisfies Pick<
+    SecurityAgentMutationOptions<'setEnabled'>,
+    'onSuccess' | 'onError' | 'onSettled'
+  >;
+
+  const startAnalysisMutationCallbacks = {
+    onSuccess: async (data, variables) => {
+      dispatchProviderState({ type: 'set-github-error', error: null });
+      toast.success(
+        variables.restartActive
+          ? 'Analysis restart queued'
+          : securityAgentCommandAdmissionCopy.start_analysis.successTitle
+      );
+      trackCommand(data.commandId);
+    },
+    onError: (error, variables) => {
+      const message = error instanceof Error ? error.message : String(error);
+      const isRestart = variables.restartActive === true;
+      const failureTitle = isRestart
+        ? 'Failed to restart analysis'
+        : securityAgentCommandAdmissionCopy.start_analysis.failureTitle;
+      if (isGitHubIntegrationError(error)) {
+        dispatchProviderState({ type: 'set-github-error', error: message });
+        toast.error(isRestart ? failureTitle : 'GitHub integration error', {
+          description: 'GitHub App may have been uninstalled. Check integrations, then retry.',
+        });
+      } else {
+        toast.error(failureTitle, {
+          description: message,
+          duration: 8000,
+        });
+      }
+      invalidateSecurityAgentQueryScopes(
+        getSecurityAgentInvalidationScopesForCommand('start_analysis')
+      );
+      dispatchProviderState({
+        type: 'remove-optimistic-analysis',
+        findingId: variables.findingId,
+      });
+    },
+  } satisfies Pick<SecurityAgentMutationOptions<'startAnalysis'>, 'onSuccess' | 'onError'>;
+
+  const startRemediationMutationCallbacks = {
+    onSuccess: (data, variables) => {
+      settleRemediationAdmission(data, variables.findingId, {
+        queued: 'Remediation queued',
+        unavailable: 'Remediation unavailable',
+      });
+    },
+    onError: (error, variables) => {
+      settleRemediationError(error, variables.findingId, 'Failed to queue remediation');
+    },
+  } satisfies Pick<SecurityAgentMutationOptions<'startRemediation'>, 'onSuccess' | 'onError'>;
+
+  const retryRemediationMutationCallbacks = {
+    onSuccess: (data, variables) => {
+      settleRemediationAdmission(data, variables.findingId, {
+        queued: 'Remediation retry queued',
+        unavailable: 'Remediation retry unavailable',
+      });
+    },
+    onError: (error, variables) => {
+      settleRemediationError(error, variables.findingId, 'Failed to retry remediation');
+    },
+  } satisfies Pick<SecurityAgentMutationOptions<'retryRemediation'>, 'onSuccess' | 'onError'>;
+
+  const cancelRemediationMutationCallbacks = {
+    onSuccess: async (_data, variables) => {
+      toast.success('Remediation cancellation requested');
+      dispatchProviderState({
+        type: 'remove-cancelling-remediation',
+        attemptId: variables.attemptId,
+      });
+      invalidateRemediationQueries();
+    },
+    onError: (error, variables) => {
+      toast.error('Failed to cancel remediation', { description: error.message, duration: 8000 });
+      dispatchProviderState({
+        type: 'remove-cancelling-remediation',
+        attemptId: variables.attemptId,
+      });
+    },
+  } satisfies Pick<SecurityAgentMutationOptions<'cancelRemediation'>, 'onSuccess' | 'onError'>;
+
+  const deleteFindingsMutationCallbacks = {
+    onSuccess: data => {
+      toast.success('Findings deleted', {
+        description: `${data.deletedCount} findings were permanently deleted`,
+      });
+      invalidateSecurityAgentQueryScopes(deletedSecurityAgentFindingsScopes);
+    },
+    onError: error => {
+      toast.error('Failed to delete findings', { description: error.message });
+    },
+  } satisfies Pick<
+    SecurityAgentMutationOptions<'deleteFindingsByRepository'>,
+    'onSuccess' | 'onError'
+  >;
+
   // ---- Mutations (org) ----
   const { mutate: orgTrackUiInteractionMutate } = useMutation(
     trpc.organizations.securityAgent.trackUiInteraction.mutationOptions()
   );
   const { mutate: orgSyncMutate, isPending: isOrgSyncPending } = useMutation(
-    trpc.organizations.securityAgent.triggerSync.mutationOptions({
-      onSuccess: data => {
-        dispatchProviderState({ type: 'set-github-error', error: null });
-        if ('replayed' in data) {
-          toast.info(securityCommandReplayedCopy.sync.title, {
-            description: securityCommandReplayedCopy.sync.description,
-          });
-        } else {
-          toast.success(securityAgentCommandAdmissionCopy.sync.successTitle);
-        }
-        trackCommand(data.commandId);
-      },
-      onError: error => {
-        const message = error instanceof Error ? error.message : String(error);
-        const inProgress = securityCommandInProgressCopy('sync');
-        if (inProgress && isSecurityCommandInProgressError(error)) {
-          toast.info(inProgress.title, { description: inProgress.description });
-          return;
-        }
-        if (isGitHubIntegrationError(error)) {
-          dispatchProviderState({ type: 'set-github-error', error: message });
-          toast.error('GitHub integration error', {
-            description: 'GitHub App may have been uninstalled. Check integrations, then retry.',
-          });
-        } else {
-          toast.error(securityAgentCommandAdmissionCopy.sync.failureTitle, {
-            description: message,
-          });
-        }
-      },
-    })
+    trpc.organizations.securityAgent.triggerSync.mutationOptions(triggerSyncMutationCallbacks)
   );
-
   const { mutate: orgDismissMutate, isPending: isOrgDismissPending } = useMutation(
-    trpc.organizations.securityAgent.dismissFinding.mutationOptions({
-      onSuccess: data => {
-        if ('replayed' in data) {
-          toast.info(securityCommandReplayedCopy.dismiss_finding.title, {
-            description: securityCommandReplayedCopy.dismiss_finding.description,
-          });
-        } else {
-          toast.success(securityAgentCommandAdmissionCopy.dismiss_finding.successTitle);
-        }
-        trackCommand(data.commandId);
-      },
-      onError: error => {
-        const inProgress = securityCommandInProgressCopy('dismiss_finding');
-        if (inProgress && isSecurityCommandInProgressError(error)) {
-          toast.info(inProgress.title, { description: inProgress.description });
-          return;
-        }
-        toast.error('Failed to dismiss finding', { description: error.message });
-      },
-    })
+    trpc.organizations.securityAgent.dismissFinding.mutationOptions(dismissFindingMutationCallbacks)
   );
-
   const { mutate: orgSaveConfigMutate, isPending: isOrgSaveConfigPending } = useMutation(
-    trpc.organizations.securityAgent.saveConfig.mutationOptions({
-      onSuccess: async data => {
-        toast.success('Configuration saved');
-        if (data.existingRemediationCommandId) {
-          trackCommand(data.existingRemediationCommandId);
-        }
-        await refetchConfig();
-        invalidateSecurityAgentQueryScopes([
-          'config',
-          'findings',
-          'analysis',
-          'stats',
-          'dashboardStats',
-        ]);
-      },
-      onError: error => {
-        toast.error('Failed to save configuration', { description: error.message });
-        refetchConfigOnConflictError(error, refetchConfig);
-      },
-    })
+    trpc.organizations.securityAgent.saveConfig.mutationOptions(saveConfigMutationCallbacks)
   );
-
   const { mutate: orgSetEnabledMutate, isPending: isOrgSetEnabledPending } = useMutation(
-    trpc.organizations.securityAgent.setEnabled.mutationOptions({
-      onSuccess: async data => {
-        if ('initialSyncAdmissionFailed' in data && data.initialSyncAdmissionFailed) {
-          toast.warning(securityAgentCommandAdmissionCopy.enable_initial_sync.successTitle, {
-            description: securityAgentCommandAdmissionCopy.enable_initial_sync.failureDescription,
-          });
-        } else if ('initialSync' in data && data.initialSync) {
-          toast.success(securityAgentCommandAdmissionCopy.enable_initial_sync.successTitle, {
-            description: securityAgentCommandAdmissionCopy.enable_initial_sync.successDescription,
-          });
-          trackCommand(data.initialSync.commandId);
-        } else {
-          toast.success('Security Agent setting updated');
-        }
-        await refetchConfig();
-        invalidateSecurityAgentQueryScopes(['config', 'repositories', 'permissionStatus']);
-      },
-      onError: error => {
-        toast.error('Failed to toggle Security Agent', { description: error.message });
-      },
-      onSettled: () => {
-        toggleEnabledInFlightRef.current = false;
-      },
-    })
+    trpc.organizations.securityAgent.setEnabled.mutationOptions(setEnabledMutationCallbacks)
   );
-
   const { mutate: orgStartAnalysisMutate } = useMutation(
-    trpc.organizations.securityAgent.startAnalysis.mutationOptions({
-      onSuccess: async (data, variables) => {
-        dispatchProviderState({ type: 'set-github-error', error: null });
-        toast.success(
-          variables.restartActive
-            ? 'Analysis restart queued'
-            : securityAgentCommandAdmissionCopy.start_analysis.successTitle
-        );
-        trackCommand(data.commandId);
-      },
-      onError: (error, variables) => {
-        const message = error instanceof Error ? error.message : String(error);
-        const isRestart = variables.restartActive === true;
-        const failureTitle = isRestart
-          ? 'Failed to restart analysis'
-          : securityAgentCommandAdmissionCopy.start_analysis.failureTitle;
-        if (isGitHubIntegrationError(error)) {
-          dispatchProviderState({ type: 'set-github-error', error: message });
-          toast.error(isRestart ? failureTitle : 'GitHub integration error', {
-            description: 'GitHub App may have been uninstalled. Check integrations, then retry.',
-          });
-        } else {
-          toast.error(failureTitle, {
-            description: message,
-            duration: 8000,
-          });
-        }
-        invalidateSecurityAgentQueryScopes(
-          getSecurityAgentInvalidationScopesForCommand('start_analysis')
-        );
-        dispatchProviderState({
-          type: 'remove-optimistic-analysis',
-          findingId: variables.findingId,
-        });
-      },
-    })
+    trpc.organizations.securityAgent.startAnalysis.mutationOptions(startAnalysisMutationCallbacks)
   );
-
   const { mutate: orgStartRemediationMutate } = useMutation(
-    trpc.organizations.securityAgent.startRemediation.mutationOptions({
-      onSuccess: (data, variables) => {
-        settleRemediationAdmission(data, variables.findingId, {
-          queued: 'Remediation queued',
-          unavailable: 'Remediation unavailable',
-        });
-      },
-      onError: (error, variables) => {
-        settleRemediationError(error, variables.findingId, 'Failed to queue remediation');
-      },
-    })
+    trpc.organizations.securityAgent.startRemediation.mutationOptions(
+      startRemediationMutationCallbacks
+    )
   );
-
   const { mutate: orgRetryRemediationMutate } = useMutation(
-    trpc.organizations.securityAgent.retryRemediation.mutationOptions({
-      onSuccess: (data, variables) => {
-        settleRemediationAdmission(data, variables.findingId, {
-          queued: 'Remediation retry queued',
-          unavailable: 'Remediation retry unavailable',
-        });
-      },
-      onError: (error, variables) => {
-        settleRemediationError(error, variables.findingId, 'Failed to retry remediation');
-      },
-    })
+    trpc.organizations.securityAgent.retryRemediation.mutationOptions(
+      retryRemediationMutationCallbacks
+    )
   );
-
   const { mutate: orgCancelRemediationMutate } = useMutation(
-    trpc.organizations.securityAgent.cancelRemediation.mutationOptions({
-      onSuccess: async (_data, variables) => {
-        toast.success('Remediation cancellation requested');
-        dispatchProviderState({
-          type: 'remove-cancelling-remediation',
-          attemptId: variables.attemptId,
-        });
-        invalidateRemediationQueries();
-      },
-      onError: (error, variables) => {
-        toast.error('Failed to cancel remediation', { description: error.message, duration: 8000 });
-        dispatchProviderState({
-          type: 'remove-cancelling-remediation',
-          attemptId: variables.attemptId,
-        });
-      },
-    })
+    trpc.organizations.securityAgent.cancelRemediation.mutationOptions(
+      cancelRemediationMutationCallbacks
+    )
   );
-
   const { mutate: orgDeleteFindingsMutate, isPending: isOrgDeleteFindingsPending } = useMutation(
-    trpc.organizations.securityAgent.deleteFindingsByRepository.mutationOptions({
-      onSuccess: data => {
-        toast.success('Findings deleted', {
-          description: `${data.deletedCount} findings were permanently deleted`,
-        });
-        invalidateSecurityAgentQueryScopes(deletedSecurityAgentFindingsScopes);
-      },
-      onError: error => {
-        toast.error('Failed to delete findings', { description: error.message });
-      },
-    })
+    trpc.organizations.securityAgent.deleteFindingsByRepository.mutationOptions(
+      deleteFindingsMutationCallbacks
+    )
   );
 
   // ---- Mutations (personal) ----
@@ -1027,212 +1103,32 @@ function useSecurityAgentProviderValue(
     trpc.securityAgent.trackUiInteraction.mutationOptions()
   );
   const { mutate: personalSyncMutate, isPending: isPersonalSyncPending } = useMutation(
-    trpc.securityAgent.triggerSync.mutationOptions({
-      onSuccess: data => {
-        dispatchProviderState({ type: 'set-github-error', error: null });
-        if ('replayed' in data) {
-          toast.info(securityCommandReplayedCopy.sync.title, {
-            description: securityCommandReplayedCopy.sync.description,
-          });
-        } else {
-          toast.success(securityAgentCommandAdmissionCopy.sync.successTitle);
-        }
-        trackCommand(data.commandId);
-      },
-      onError: error => {
-        const message = error instanceof Error ? error.message : String(error);
-        const inProgress = securityCommandInProgressCopy('sync');
-        if (inProgress && isSecurityCommandInProgressError(error)) {
-          toast.info(inProgress.title, { description: inProgress.description });
-          return;
-        }
-        if (isGitHubIntegrationError(error)) {
-          dispatchProviderState({ type: 'set-github-error', error: message });
-          toast.error('GitHub integration error', {
-            description: 'GitHub App may have been uninstalled. Check integrations, then retry.',
-          });
-        } else {
-          toast.error(securityAgentCommandAdmissionCopy.sync.failureTitle, {
-            description: message,
-          });
-        }
-      },
-    })
+    trpc.securityAgent.triggerSync.mutationOptions(triggerSyncMutationCallbacks)
   );
-
   const { mutate: personalDismissMutate, isPending: isPersonalDismissPending } = useMutation(
-    trpc.securityAgent.dismissFinding.mutationOptions({
-      onSuccess: data => {
-        if ('replayed' in data) {
-          toast.info(securityCommandReplayedCopy.dismiss_finding.title, {
-            description: securityCommandReplayedCopy.dismiss_finding.description,
-          });
-        } else {
-          toast.success(securityAgentCommandAdmissionCopy.dismiss_finding.successTitle);
-        }
-        trackCommand(data.commandId);
-      },
-      onError: error => {
-        const inProgress = securityCommandInProgressCopy('dismiss_finding');
-        if (inProgress && isSecurityCommandInProgressError(error)) {
-          toast.info(inProgress.title, { description: inProgress.description });
-          return;
-        }
-        toast.error('Failed to dismiss finding', { description: error.message });
-      },
-    })
+    trpc.securityAgent.dismissFinding.mutationOptions(dismissFindingMutationCallbacks)
   );
-
   const { mutate: personalSaveConfigMutate, isPending: isPersonalSaveConfigPending } = useMutation(
-    trpc.securityAgent.saveConfig.mutationOptions({
-      onSuccess: async data => {
-        toast.success('Configuration saved');
-        if (data.existingRemediationCommandId) {
-          trackCommand(data.existingRemediationCommandId);
-        }
-        await refetchConfig();
-        invalidateSecurityAgentQueryScopes([
-          'config',
-          'findings',
-          'analysis',
-          'stats',
-          'dashboardStats',
-        ]);
-      },
-      onError: error => {
-        toast.error('Failed to save configuration', { description: error.message });
-        refetchConfigOnConflictError(error, refetchConfig);
-      },
-    })
+    trpc.securityAgent.saveConfig.mutationOptions(saveConfigMutationCallbacks)
   );
-
   const { mutate: personalSetEnabledMutate, isPending: isPersonalSetEnabledPending } = useMutation(
-    trpc.securityAgent.setEnabled.mutationOptions({
-      onSuccess: async data => {
-        if ('initialSyncAdmissionFailed' in data && data.initialSyncAdmissionFailed) {
-          toast.warning(securityAgentCommandAdmissionCopy.enable_initial_sync.successTitle, {
-            description: securityAgentCommandAdmissionCopy.enable_initial_sync.failureDescription,
-          });
-        } else if ('initialSync' in data && data.initialSync) {
-          toast.success(securityAgentCommandAdmissionCopy.enable_initial_sync.successTitle, {
-            description: securityAgentCommandAdmissionCopy.enable_initial_sync.successDescription,
-          });
-          trackCommand(data.initialSync.commandId);
-        } else {
-          toast.success('Security Agent setting updated');
-        }
-        await refetchConfig();
-        invalidateSecurityAgentQueryScopes(['config', 'repositories', 'permissionStatus']);
-      },
-      onError: error => {
-        toast.error('Failed to toggle Security Agent', { description: error.message });
-      },
-      onSettled: () => {
-        toggleEnabledInFlightRef.current = false;
-      },
-    })
+    trpc.securityAgent.setEnabled.mutationOptions(setEnabledMutationCallbacks)
   );
-
   const { mutate: personalStartAnalysisMutate } = useMutation(
-    trpc.securityAgent.startAnalysis.mutationOptions({
-      onSuccess: async (data, variables) => {
-        dispatchProviderState({ type: 'set-github-error', error: null });
-        toast.success(
-          variables.restartActive
-            ? 'Analysis restart queued'
-            : securityAgentCommandAdmissionCopy.start_analysis.successTitle
-        );
-        trackCommand(data.commandId);
-      },
-      onError: (error, variables) => {
-        const message = error instanceof Error ? error.message : String(error);
-        const isRestart = variables.restartActive === true;
-        const failureTitle = isRestart
-          ? 'Failed to restart analysis'
-          : securityAgentCommandAdmissionCopy.start_analysis.failureTitle;
-        if (isGitHubIntegrationError(error)) {
-          dispatchProviderState({ type: 'set-github-error', error: message });
-          toast.error(isRestart ? failureTitle : 'GitHub integration error', {
-            description: 'GitHub App may have been uninstalled. Check integrations, then retry.',
-          });
-        } else {
-          toast.error(failureTitle, {
-            description: message,
-            duration: 8000,
-          });
-        }
-        invalidateSecurityAgentQueryScopes(
-          getSecurityAgentInvalidationScopesForCommand('start_analysis')
-        );
-        dispatchProviderState({
-          type: 'remove-optimistic-analysis',
-          findingId: variables.findingId,
-        });
-      },
-    })
+    trpc.securityAgent.startAnalysis.mutationOptions(startAnalysisMutationCallbacks)
   );
-
   const { mutate: personalStartRemediationMutate } = useMutation(
-    trpc.securityAgent.startRemediation.mutationOptions({
-      onSuccess: (data, variables) => {
-        settleRemediationAdmission(data, variables.findingId, {
-          queued: 'Remediation queued',
-          unavailable: 'Remediation unavailable',
-        });
-      },
-      onError: (error, variables) => {
-        settleRemediationError(error, variables.findingId, 'Failed to queue remediation');
-      },
-    })
+    trpc.securityAgent.startRemediation.mutationOptions(startRemediationMutationCallbacks)
   );
-
   const { mutate: personalRetryRemediationMutate } = useMutation(
-    trpc.securityAgent.retryRemediation.mutationOptions({
-      onSuccess: (data, variables) => {
-        settleRemediationAdmission(data, variables.findingId, {
-          queued: 'Remediation retry queued',
-          unavailable: 'Remediation retry unavailable',
-        });
-      },
-      onError: (error, variables) => {
-        settleRemediationError(error, variables.findingId, 'Failed to retry remediation');
-      },
-    })
+    trpc.securityAgent.retryRemediation.mutationOptions(retryRemediationMutationCallbacks)
   );
-
   const { mutate: personalCancelRemediationMutate } = useMutation(
-    trpc.securityAgent.cancelRemediation.mutationOptions({
-      onSuccess: async (_data, variables) => {
-        toast.success('Remediation cancellation requested');
-        dispatchProviderState({
-          type: 'remove-cancelling-remediation',
-          attemptId: variables.attemptId,
-        });
-        invalidateRemediationQueries();
-      },
-      onError: (error, variables) => {
-        toast.error('Failed to cancel remediation', { description: error.message, duration: 8000 });
-        dispatchProviderState({
-          type: 'remove-cancelling-remediation',
-          attemptId: variables.attemptId,
-        });
-      },
-    })
+    trpc.securityAgent.cancelRemediation.mutationOptions(cancelRemediationMutationCallbacks)
   );
-
   const { mutate: personalDeleteFindingsMutate, isPending: isPersonalDeleteFindingsPending } =
     useMutation(
-      trpc.securityAgent.deleteFindingsByRepository.mutationOptions({
-        onSuccess: data => {
-          toast.success('Findings deleted', {
-            description: `${data.deletedCount} findings were permanently deleted`,
-          });
-          invalidateSecurityAgentQueryScopes(deletedSecurityAgentFindingsScopes);
-        },
-        onError: error => {
-          toast.error('Failed to delete findings', { description: error.message });
-        },
-      })
+      trpc.securityAgent.deleteFindingsByRepository.mutationOptions(deleteFindingsMutationCallbacks)
     );
 
   // ---- Handlers ----
@@ -1264,105 +1160,22 @@ function useSecurityAgentProviderValue(
     [isOrg, organizationId, orgDismissMutate, personalDismissMutate, trackCommand]
   );
 
+  const configRevision = configData?.configRevision ?? null;
+
   const handleSaveConfig = useCallback(
     (
-      config: SlaConfig & {
-        slaEnabled: boolean;
-        repositorySelectionMode: 'all' | 'selected';
-        selectedRepositoryIds: number[];
-        triageModelSlug: string;
-        analysisModelSlug: string;
-        modelSlug?: string;
-        analysisMode: 'auto' | 'shallow' | 'deep';
-        autoDismissEnabled: boolean;
-        autoDismissConfidenceThreshold: 'high' | 'medium' | 'low';
-        autoAnalysisEnabled: boolean;
-        autoAnalysisMinSeverity: 'critical' | 'high' | 'medium' | 'all';
-        autoAnalysisIncludeExisting: boolean;
-        autoRemediationEnabled: boolean;
-        autoRemediationMinSeverity: 'critical' | 'high' | 'medium' | 'all';
-        autoRemediationIncludeExisting: boolean;
-        autoRemediationRequireApproval: boolean;
-        remediationModelSlug: string;
-        slaNotificationsEnabled: boolean;
-        slaNotificationMinSeverity: 'critical' | 'high' | 'medium' | 'low';
-        slaNotificationWarningDays: number;
-        newFindingNotificationsEnabled: boolean;
-        newFindingNotificationMinSeverity: 'critical' | 'high' | 'medium' | 'low';
-      },
+      config: SecurityConfigSavePayload,
       options?: { onSuccess?: () => void; onError?: () => void }
     ) => {
-      const modelConfigPayload = {
-        triageModelSlug: config.triageModelSlug,
-        analysisModelSlug: config.analysisModelSlug,
-        remediationModelSlug: config.remediationModelSlug,
-        modelSlug: config.modelSlug,
-      };
+      const payload = buildSecurityConfigSaveMutationInput(config, configRevision);
 
       if (isOrg && organizationId) {
-        orgSaveConfigMutate(
-          {
-            organizationId,
-            expectedRevision: configData?.configRevision ?? null,
-            slaCriticalDays: config.critical,
-            slaHighDays: config.high,
-            slaMediumDays: config.medium,
-            slaLowDays: config.low,
-            slaEnabled: config.slaEnabled,
-            repositorySelectionMode: config.repositorySelectionMode,
-            selectedRepositoryIds: config.selectedRepositoryIds,
-            analysisMode: config.analysisMode,
-            autoDismissEnabled: config.autoDismissEnabled,
-            autoDismissConfidenceThreshold: config.autoDismissConfidenceThreshold,
-            autoAnalysisEnabled: config.autoAnalysisEnabled,
-            autoAnalysisMinSeverity: config.autoAnalysisMinSeverity,
-            autoAnalysisIncludeExisting: config.autoAnalysisIncludeExisting,
-            autoRemediationEnabled: config.autoRemediationEnabled,
-            autoRemediationMinSeverity: config.autoRemediationMinSeverity,
-            autoRemediationIncludeExisting: config.autoRemediationIncludeExisting,
-            autoRemediationRequireApproval: config.autoRemediationRequireApproval,
-            slaNotificationsEnabled: config.slaNotificationsEnabled,
-            slaNotificationMinSeverity: config.slaNotificationMinSeverity,
-            slaNotificationWarningDays: config.slaNotificationWarningDays,
-            newFindingNotificationsEnabled: config.newFindingNotificationsEnabled,
-            newFindingNotificationMinSeverity: config.newFindingNotificationMinSeverity,
-            ...modelConfigPayload,
-          },
-          options
-        );
+        orgSaveConfigMutate({ organizationId, ...payload }, options);
       } else {
-        personalSaveConfigMutate(
-          {
-            expectedRevision: configData?.configRevision ?? null,
-            slaCriticalDays: config.critical,
-            slaHighDays: config.high,
-            slaMediumDays: config.medium,
-            slaLowDays: config.low,
-            slaEnabled: config.slaEnabled,
-            repositorySelectionMode: config.repositorySelectionMode,
-            selectedRepositoryIds: config.selectedRepositoryIds,
-            analysisMode: config.analysisMode,
-            autoDismissEnabled: config.autoDismissEnabled,
-            autoDismissConfidenceThreshold: config.autoDismissConfidenceThreshold,
-            autoAnalysisEnabled: config.autoAnalysisEnabled,
-            autoAnalysisMinSeverity: config.autoAnalysisMinSeverity,
-            autoAnalysisIncludeExisting: config.autoAnalysisIncludeExisting,
-            autoRemediationEnabled: config.autoRemediationEnabled,
-            autoRemediationMinSeverity: config.autoRemediationMinSeverity,
-            autoRemediationIncludeExisting: config.autoRemediationIncludeExisting,
-            autoRemediationRequireApproval: config.autoRemediationRequireApproval,
-            slaNotificationsEnabled: config.slaNotificationsEnabled,
-            slaNotificationMinSeverity: config.slaNotificationMinSeverity,
-            slaNotificationWarningDays: config.slaNotificationWarningDays,
-            newFindingNotificationsEnabled: config.newFindingNotificationsEnabled,
-            newFindingNotificationMinSeverity: config.newFindingNotificationMinSeverity,
-            ...modelConfigPayload,
-          },
-          options
-        );
+        personalSaveConfigMutate(payload, options);
       }
     },
-    [isOrg, organizationId, orgSaveConfigMutate, personalSaveConfigMutate, configData]
+    [isOrg, organizationId, orgSaveConfigMutate, personalSaveConfigMutate, configRevision]
   );
 
   const handleToggleEnabled = useCallback(
@@ -1469,6 +1282,17 @@ function useSecurityAgentProviderValue(
     [isOrg, organizationId, orgDeleteFindingsMutate, personalDeleteFindingsMutate]
   );
 
+  const trackUiInteraction = useCallback(
+    (interaction: SecurityAgentUiInteraction) => {
+      if (isOrg && organizationId) {
+        orgTrackUiInteractionMutate({ organizationId, interaction });
+      } else {
+        personalTrackUiInteractionMutate({ interaction });
+      }
+    },
+    [isOrg, organizationId, orgTrackUiInteractionMutate, personalTrackUiInteractionMutate]
+  );
+
   const permissionError = permissionData ? null : rawPermissionError;
   const configError = configData ? null : rawConfigError;
   const hasIntegration = permissionData?.hasIntegration ?? false;
@@ -1478,8 +1302,18 @@ function useSecurityAgentProviderValue(
   const isEnabled = configData ? configData.isEnabled : undefined;
   const hasConfig = configData?.hasConfig ?? false;
   const allRepositories = reposData ?? EMPTY_REPOSITORIES;
-  const repositorySelectionMode = configData?.repositorySelectionMode ?? 'selected';
-  const selectedRepositoryIds = configData?.selectedRepositoryIds ?? EMPTY_REPOSITORY_IDS;
+  const normalizedConfigData = useMemo<SecurityAgentContextValue['configData']>(() => {
+    const normalized = normalizeSecurityConfigData(configData);
+    if (!normalized) return undefined;
+    return {
+      ...normalized,
+      autoRemediationEnabledAt: configData?.autoRemediationEnabledAt ?? null,
+    };
+  }, [configData]);
+  const repositorySelectionMode =
+    normalizedConfigData?.repositorySelectionMode ??
+    SECURITY_CONFIG_DEFAULTS.repositorySelectionMode;
+  const selectedRepositoryIds = normalizedConfigData?.selectedRepositoryIds ?? EMPTY_REPOSITORY_IDS;
 
   const filteredRepositories = useMemo(
     () =>
@@ -1489,9 +1323,12 @@ function useSecurityAgentProviderValue(
     [repositorySelectionMode, allRepositories, selectedRepositoryIds]
   );
 
-  const triageModelSlug = getOptionalStringField(configData, 'triageModelSlug');
-  const analysisModelSlug = getOptionalStringField(configData, 'analysisModelSlug');
-  const remediationModelSlug = getOptionalStringField(configData, 'remediationModelSlug');
+  const isSyncing = hasActiveSyncCommand || (isOrg ? isOrgSyncPending : isPersonalSyncPending);
+  const isDismissing =
+    hasActiveDismissCommand || (isOrg ? isOrgDismissPending : isPersonalDismissPending);
+  const isSavingConfig = isOrg ? isOrgSaveConfigPending : isPersonalSaveConfigPending;
+  const isTogglingEnabled = isOrg ? isOrgSetEnabledPending : isPersonalSetEnabledPending;
+  const isDeletingFindings = isOrg ? isOrgDeleteFindingsPending : isPersonalDeleteFindingsPending;
 
   const value = useMemo<SecurityAgentContextValue>(
     () => ({
@@ -1511,38 +1348,11 @@ function useSecurityAgentProviderValue(
       reauthorizeUrl,
       isEnabled,
       hasConfig,
-      configData: configData
-        ? {
-            ...configData,
-            slaEnabled: configData.slaEnabled ?? true,
-            repositorySelectionMode: configData.repositorySelectionMode ?? 'selected',
-            selectedRepositoryIds: configData.selectedRepositoryIds ?? [],
-            triageModelSlug,
-            analysisModelSlug,
-            analysisMode: configData.analysisMode ?? 'auto',
-            autoDismissEnabled: configData.autoDismissEnabled ?? false,
-            autoDismissConfidenceThreshold: configData.autoDismissConfidenceThreshold ?? 'high',
-            autoAnalysisEnabled: configData.autoAnalysisEnabled ?? false,
-            autoAnalysisMinSeverity: configData.autoAnalysisMinSeverity ?? 'high',
-            autoAnalysisIncludeExisting: configData.autoAnalysisIncludeExisting ?? false,
-            autoRemediationEnabled: configData.autoRemediationEnabled ?? false,
-            autoRemediationMinSeverity: configData.autoRemediationMinSeverity ?? 'high',
-            autoRemediationIncludeExisting: configData.autoRemediationIncludeExisting ?? false,
-            autoRemediationRequireApproval: configData.autoRemediationRequireApproval ?? true,
-            autoRemediationEnabledAt: configData.autoRemediationEnabledAt ?? null,
-            remediationModelSlug,
-          }
-        : undefined,
+      configData: normalizedConfigData,
       refetchConfig,
       allRepositories,
       filteredRepositories,
-      trackUiInteraction: interaction => {
-        if (isOrg && organizationId) {
-          orgTrackUiInteractionMutate({ organizationId, interaction });
-        } else {
-          personalTrackUiInteractionMutate({ interaction });
-        }
-      },
+      trackUiInteraction,
       handleSync,
       handleDismiss,
       handleSaveConfig,
@@ -1552,17 +1362,15 @@ function useSecurityAgentProviderValue(
       handleRetryRemediation,
       handleCancelRemediation,
       handleDeleteFindings,
-      isSyncing: hasActiveSyncCommand || (isOrg ? isOrgSyncPending : isPersonalSyncPending),
-      isDismissing:
-        hasActiveDismissCommand || (isOrg ? isOrgDismissPending : isPersonalDismissPending),
-      isSavingConfig: isOrg ? isOrgSaveConfigPending : isPersonalSaveConfigPending,
-      isTogglingEnabled: isOrg ? isOrgSetEnabledPending : isPersonalSetEnabledPending,
-      isDeletingFindings: isOrg ? isOrgDeleteFindingsPending : isPersonalDeleteFindingsPending,
+      isSyncing,
+      isDismissing,
+      isSavingConfig,
+      isTogglingEnabled,
+      isDeletingFindings,
       startingAnalysisIds,
       startingRemediationIds: providerState.optimisticStartingRemediationIds,
       cancellingRemediationAttemptIds: providerState.optimisticCancellingRemediationAttemptIds,
       gitHubError: providerState.gitHubError,
-      orphanedRepositories: orphanedReposData ?? EMPTY_ORPHANED_REPOSITORIES,
     }),
     [
       organizationId,
@@ -1581,12 +1389,11 @@ function useSecurityAgentProviderValue(
       reauthorizeUrl,
       isEnabled,
       hasConfig,
-      configData,
+      normalizedConfigData,
       refetchConfig,
       allRepositories,
       filteredRepositories,
-      orgTrackUiInteractionMutate,
-      personalTrackUiInteractionMutate,
+      trackUiInteraction,
       handleSync,
       handleDismiss,
       handleSaveConfig,
@@ -1596,26 +1403,15 @@ function useSecurityAgentProviderValue(
       handleRetryRemediation,
       handleCancelRemediation,
       handleDeleteFindings,
-      isOrgSyncPending,
-      isPersonalSyncPending,
-      hasActiveSyncCommand,
-      hasActiveDismissCommand,
-      isOrgDismissPending,
-      isPersonalDismissPending,
-      isOrgSaveConfigPending,
-      isPersonalSaveConfigPending,
-      isOrgSetEnabledPending,
-      isPersonalSetEnabledPending,
-      isOrgDeleteFindingsPending,
-      isPersonalDeleteFindingsPending,
+      isSyncing,
+      isDismissing,
+      isSavingConfig,
+      isTogglingEnabled,
+      isDeletingFindings,
       startingAnalysisIds,
       providerState.optimisticStartingRemediationIds,
       providerState.optimisticCancellingRemediationAttemptIds,
       providerState.gitHubError,
-      orphanedReposData,
-      triageModelSlug,
-      analysisModelSlug,
-      remediationModelSlug,
     ]
   );
 

@@ -351,6 +351,25 @@ describe('session-list status outbox', () => {
     ]);
   });
 
+  it('treats reordered liveSummary fields as unchanged', async () => {
+    const { outbox, publish } = fixture();
+    outbox.record(identity, 'busy', 1000, {
+      transcript: { liveSummary: editing('index.ts'), totalCostMicrodollars: 0 },
+    });
+    await outbox.repair(1000);
+    const reordered: SessionLiveSummary = {
+      failure: null,
+      changes: null,
+      plan: null,
+      step: { target: 'index.ts', verb: 'editing' },
+    };
+    outbox.record(identity, 'busy', 1000 + LIST_STATUS_SUMMARY_REFRESH_MS, {
+      transcript: { liveSummary: reordered, totalCostMicrodollars: 0 },
+    });
+    await outbox.repair(1000 + LIST_STATUS_SUMMARY_REFRESH_MS);
+    expect(publish).toHaveBeenCalledTimes(1);
+  });
+
   it('retains failures for alarm retry after eviction without retrying early', async () => {
     const { outbox, storage, publish } = fixture();
     publish.mockRejectedValueOnce(new Error('unavailable'));

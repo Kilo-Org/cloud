@@ -1,6 +1,7 @@
 /* eslint-disable max-classes-per-file, max-lines */
 import { describe, expect, it, vi } from 'vitest';
 import type { RemoteMcpServer } from '../../src/shared/remote-mcp';
+import { MAX_CACHED_TOOLS_PER_SERVER } from '../../src/shared/remote-mcp-storage';
 import {
   assertAllowedRemoteMcpRequestUrl,
   isNonPublicHostname,
@@ -19,10 +20,13 @@ const mocks = vi.hoisted(() => {
   const finishAuth = vi.fn<(code: string) => Promise<void>>();
   // Captures args passed to new StreamableHTTPClientTransport(url, opts)
   const transportCalls: { opts: TransportOpts; url: URL }[] = [];
-  const launchWebAuthFlow = vi.fn<() => Promise<string | undefined>>(() =>
+  const launchWebAuthFlow = vi.fn<
+    (details: { interactive: boolean; url: string }) => Promise<string | undefined>
+  >(({ url }) => {
+    const state = new URL(url).searchParams.get('state');
     // eslint-disable-next-line promise/prefer-await-to-then
-    Promise.resolve('https://abc.chromiumapp.org/remote-mcp?code=x')
-  );
+    return Promise.resolve(`https://abc.chromiumapp.org/remote-mcp?code=x&state=${state ?? ''}`);
+  });
 
   return { close, connect, finishAuth, launchWebAuthFlow, listTools, transportCalls };
 });
@@ -267,6 +271,26 @@ describe('remote MCP server connection', () => {
     expect(new Date(result.lastConnectedAt!).getTime()).toBeGreaterThanOrEqual(before);
   });
 
+  it('reads no more than the per-server cap from one oversized tools page', async () => {
+    const tools: unknown[] = Array.from(
+      { length: MAX_CACHED_TOOLS_PER_SERVER + 1 },
+      (_unused, index) => ({ inputSchema: { type: 'object' }, name: `tool-${String(index)}` })
+    );
+    Object.defineProperty(tools, MAX_CACHED_TOOLS_PER_SERVER, {
+      get: () => {
+        throw new Error('A tool past the cap was read.');
+      },
+    });
+    mocks.connect.mockResolvedValueOnce();
+    mocks.listTools.mockResolvedValueOnce({ tools });
+    mocks.close.mockResolvedValueOnce();
+
+    const result = await connectRemoteMcpServer({ fetch: noopFetch, server: baseServer() });
+
+    expect(result.status).toBe('connected');
+    expect(result.cachedTools).toHaveLength(MAX_CACHED_TOOLS_PER_SERVER);
+  });
+
   it('truncates oversized cached tool descriptions on connect', async () => {
     mocks.connect.mockResolvedValueOnce();
     mocks.listTools.mockResolvedValueOnce({
@@ -353,6 +377,18 @@ describe('remote MCP server connection', () => {
     expect(result.lastError).toContain('Network failure');
   });
 
+  it('returns unavailable instead of rejecting when server.url is malformed', async () => {
+    mocks.close.mockResolvedValueOnce();
+
+    const result = await connectRemoteMcpServer({
+      fetch: noopFetch,
+      server: baseServer({ url: 'not-a-valid-url' }),
+    });
+
+    expect(result.status).toBe('unavailable');
+    expect(result.cachedTools).toHaveLength(0);
+  });
+
   it('closes the client in finally block even on error', async () => {
     mocks.close.mockClear();
     mocks.connect.mockRejectedValueOnce(new Error('boom'));
@@ -362,6 +398,28 @@ describe('remote MCP server connection', () => {
 
     // eslint-disable-next-line vitest/prefer-called-once
     expect(mocks.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves the connected outcome when closing the client rejects', async () => {
+    mocks.connect.mockResolvedValueOnce();
+    mocks.listTools.mockResolvedValueOnce({ tools: [] });
+    mocks.close.mockRejectedValueOnce(new Error('close failed'));
+
+    const result = await connectRemoteMcpServer({ fetch: noopFetch, server: baseServer() });
+
+    expect(result.status).toBe('connected');
+  });
+
+  it('preserves the unavailable outcome when closing the client throws synchronously', async () => {
+    mocks.connect.mockRejectedValueOnce(new Error('boom'));
+    mocks.close.mockImplementationOnce(() => {
+      throw new Error('close failed');
+    });
+
+    const result = await connectRemoteMcpServer({ fetch: noopFetch, server: baseServer() });
+
+    expect(result.status).toBe('unavailable');
+    expect(result.lastError).toContain('boom');
   });
 
   it('passes an abort signal to connect', async () => {
@@ -476,6 +534,69 @@ describe('remote MCP server connection', () => {
     expect(mocks.finishAuth).toHaveBeenCalledWith('x');
     expect(mocks.connect).toHaveBeenCalledTimes(2);
     expect(result.status).toBe('connected');
+  });
+
+  it('completes interactive OAuth and retries when tools/list throws UnauthorizedError', async () => {
+    const { UnauthorizedError } = await import('@modelcontextprotocol/sdk/client/auth.js');
+    const oauthServer = baseServer({ auth: { type: 'oauth' } });
+    const storageArea = {
+      getItem: () => ({ servers: [oauthServer] }),
+      setItem: () => {},
+    };
+
+    mocks.connect.mockClear();
+    mocks.finishAuth.mockClear();
+    mocks.listTools.mockClear();
+    mocks.close.mockClear();
+    // Unauthenticated initialize succeeds; tools/list triggers OAuth redirect and throws.
+    mocks.connect.mockResolvedValueOnce();
+    mocks.listTools.mockImplementationOnce(async () => {
+      await lastTransportCall().opts.authProvider?.redirectToAuthorization(
+        new URL('https://auth.example.com/authorize')
+      );
+      throw new UnauthorizedError('tools/list requires auth');
+    });
+    mocks.finishAuth.mockResolvedValueOnce();
+    mocks.close.mockResolvedValueOnce();
+    mocks.connect.mockResolvedValueOnce();
+    mocks.listTools.mockResolvedValueOnce({
+      tools: [{ description: 'Echo input', inputSchema: { type: 'object' }, name: 'echo' }],
+    });
+    mocks.close.mockResolvedValueOnce();
+
+    const result = await connectRemoteMcpServer({
+      fetch: noopFetch,
+      server: oauthServer,
+      storageArea,
+    });
+
+    expect(mocks.finishAuth).toHaveBeenCalledWith('x');
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+    expect(mocks.listTools).toHaveBeenCalledTimes(2);
+    expect(mocks.close).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject({
+      cachedTools: [{ description: 'Echo input', inputSchema: { type: 'object' }, name: 'echo' }],
+      status: 'connected',
+    });
+  });
+
+  it('maps tools/list UnauthorizedError to needs_auth when no code is captured', async () => {
+    const { UnauthorizedError } = await import('@modelcontextprotocol/sdk/client/auth.js');
+    const oauthServer = baseServer({ auth: { type: 'oauth' } });
+    mocks.finishAuth.mockClear();
+    mocks.connect.mockResolvedValueOnce();
+    mocks.listTools.mockRejectedValueOnce(new UnauthorizedError('tools/list needs auth'));
+    mocks.close.mockResolvedValueOnce();
+
+    const result = await connectRemoteMcpServer({
+      fetch: noopFetch,
+      server: oauthServer,
+      storageArea: { getItem: () => ({ servers: [oauthServer] }), setItem: () => {} },
+    });
+
+    expect(mocks.finishAuth).not.toHaveBeenCalled();
+    expect(result.status).toBe('needs_auth');
+    expect(result.lastError).toBe('Sign-in did not complete. Start it again with Connect.');
   });
 
   it('maps UnauthorizedError to needs_auth when no code is captured', async () => {
@@ -823,7 +944,15 @@ describe('remote MCP server connection', () => {
     endpoint(ipv6('100', '', '1')),
     endpoint(ipv6('2001', '', '1')),
     endpoint(ipv6('2001', '2', '', '1')),
+    endpoint(ipv6('2001', '10', '', '1')),
+    endpoint(ipv6('2001', '20', '', '1')),
+    endpoint(ipv6('2001', '100', '', '1')),
     endpoint(ipv6('2001', 'db8', '', '1')),
+    endpoint(ipv6('3fff', '', '1')),
+    endpoint(ipv6('4000', '', '1')),
+    endpoint(dotted(192, 31, 196, 1)),
+    endpoint(dotted(192, 52, 193, 1)),
+    endpoint(dotted(192, 175, 48, 1)),
     endpoint(PRIVATE_V4),
     endpoint(METADATA_V4),
     endpoint(LOOPBACK_HOST),
@@ -862,10 +991,20 @@ describe('remote MCP server connection', () => {
       ipv6('100', '', '1'),
       ipv6('2001', '', '1'),
       ipv6('2001', '2', '', '1'),
+      ipv6('2001', '10', '', '1'),
+      ipv6('2001', '20', '', '1'),
+      ipv6('2001', '100', '', '1'),
       ipv6('2001', 'db8', '', '1'),
+      ipv6('3fff', '', '1'),
+      ipv6('4000', '', '1'),
+      dotted(192, 31, 196, 1),
+      dotted(192, 52, 193, 1),
+      dotted(192, 175, 48, 1),
       ipv6('fc00', '', '1'),
       ipv6('fe80', '', '1'),
       ipv6('ff02', '', '1'),
+      `${ipv6('2606', '4700', '4700', '1111', '0', '0', '0', '0')}::`,
+      ipv6('2606', '4700', '4700', '', '1000.0.1.1'),
       LOCAL_SUFFIX_HOST,
       RESERVED_TLD_HOST,
       `${LOOPBACK_HOST}.`,
@@ -879,6 +1018,7 @@ describe('remote MCP server connection', () => {
     expect(isNonPublicHostname(`mcp.${HOME_ARPA_HOST}.example.com`)).toBe(false);
     expect(isNonPublicHostname(PUBLIC_V4)).toBe(false);
     expect(isNonPublicHostname(PUBLIC_V6)).toBe(false);
+    expect(isNonPublicHostname(ipv6('2606', '4700', '4700', '', PUBLIC_V4))).toBe(false);
   });
 
   it('says the sign-in did not complete when the browser flow is closed', async () => {

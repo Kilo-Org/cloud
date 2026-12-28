@@ -12,10 +12,9 @@ import {
   isImportArchiveWithinLimit,
   MAX_IMPORT_ZIP_BYTES,
   type ImportCategory,
-  type ImportPreview,
 } from '@kilocode/cloud-agent-profile/import';
 import { useProfileMutations } from '@/hooks/useCloudAgentProfiles';
-import { createSelectionGuard, decodeArchiveLocally, encodeArchiveBody } from './config-import';
+import { createSelectionGuard, decodedBase64ByteLength, encodeArchiveFile } from './config-import';
 import {
   countSelected,
   getChangedIds,
@@ -69,7 +68,6 @@ export function ImportConfigTab({ profileId, organizationId, readOnly = false }:
 
   const [fileName, setFileName] = useState<string | null>(null);
   const [archiveBody, setArchiveBody] = useState<string | null>(null);
-  const [localPreview, setLocalPreview] = useState<ImportPreview | null>(null);
   const [preview, setPreview] = useState<ServerPreview | null>(null);
   const [selection, setSelection] = useState<ImportSelectionState>(NO_SELECTION);
   const [status, setStatus] = useState<Status>('idle');
@@ -93,7 +91,6 @@ export function ImportConfigTab({ profileId, organizationId, readOnly = false }:
     selectionRef.current.invalidate();
     setFileName(null);
     setArchiveBody(null);
-    setLocalPreview(null);
     setPreview(null);
     setSelection(NO_SELECTION);
     setStatus('idle');
@@ -122,7 +119,6 @@ export function ImportConfigTab({ profileId, organizationId, readOnly = false }:
     setStatus('reading');
     setFileName(file.name);
     setArchiveBody(null);
-    setLocalPreview(null);
     setPreview(null);
 
     let archive: Uint8Array;
@@ -143,8 +139,24 @@ export function ImportConfigTab({ profileId, organizationId, readOnly = false }:
       return;
     }
 
-    const body = encodeArchiveBody(archive);
-    setLocalPreview(decodeArchiveLocally(archive));
+    let body: string;
+    try {
+      body = await encodeArchiveFile(archive);
+    } catch {
+      if (selectionRef.current.isCurrent(token)) {
+        toast.error('Failed to read the archive');
+        setStatus('idle');
+      }
+      return;
+    }
+    if (!selectionRef.current.isCurrent(token)) return;
+
+    if (!isImportArchiveWithinLimit({ byteLength: decodedBase64ByteLength(body) })) {
+      toast.error(`Archive exceeds ${MAX_IMPORT_ZIP_BYTES} bytes`);
+      setStatus('idle');
+      return;
+    }
+
     setArchiveBody(body);
     setStatus('previewing');
 
@@ -203,7 +215,7 @@ export function ImportConfigTab({ profileId, organizationId, readOnly = false }:
   const dragHasFile = (event: DragEvent<HTMLDivElement>) =>
     Array.from(event.dataTransfer?.items ?? []).some(item => item.kind === 'file');
 
-  const issues = preview?.issues ?? localPreview?.issues ?? [];
+  const issues = preview?.issues ?? [];
 
   return (
     <div
@@ -293,11 +305,9 @@ export function ImportConfigTab({ profileId, organizationId, readOnly = false }:
         </div>
       )}
 
-      {localPreview && !preview && status === 'previewing' && (
+      {!preview && status === 'previewing' && (
         <p className="text-muted-foreground text-xs">
-          Decoded {localPreview.config.agents.length} agents, {localPreview.config.commands.length}{' '}
-          commands, {localPreview.config.skills.length} skills,{' '}
-          {localPreview.config.instructions.length} instructions. Comparing with the profile…
+          Reading the archive and comparing it with the profile…
         </p>
       )}
 
@@ -325,9 +335,7 @@ export function ImportConfigTab({ profileId, organizationId, readOnly = false }:
             )
           ) : (
             <p className="text-muted-foreground rounded-lg border p-3 text-sm">
-              {localPreview && IMPORT_CATEGORIES.every(c => localPreview.config[c].length === 0)
-                ? 'This archive has no agents, slash commands, skills, or instructions to import.'
-                : 'Nothing to import. This profile already matches the archive.'}
+              Nothing to import. This archive has nothing new or changed for this profile.
             </p>
           )}
         </div>
@@ -335,7 +343,7 @@ export function ImportConfigTab({ profileId, organizationId, readOnly = false }:
 
       {issues.length > 0 && (
         <ImportIssues
-          key={preview ? 'server' : 'local'}
+          key="server"
           issues={issues}
           defaultOpen={preview !== null && !hasImportableItems}
         />

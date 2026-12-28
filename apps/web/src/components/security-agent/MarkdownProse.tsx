@@ -2,13 +2,16 @@
 
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import type { ReactNode } from 'react';
+import { memo, type ReactNode } from 'react';
+import { toSafeHttpUrl } from '@/lib/safe-http-url';
 import { cn } from '@/lib/utils';
 
 function LinkRenderer({ href, children }: { href?: string; children?: ReactNode }) {
+  const safeHref = href ? toSafeHttpUrl(href) : undefined;
+  if (!safeHref) return <>{children}</>;
   return (
     <a
-      href={href}
+      href={safeHref}
       target="_blank"
       rel="noopener noreferrer"
       className="focus-visible:ring-ring rounded-sm text-blue-400 underline decoration-blue-400/40 underline-offset-4 hover:text-blue-300 focus-visible:ring-2 focus-visible:outline-none"
@@ -18,9 +21,32 @@ function LinkRenderer({ href, children }: { href?: string; children?: ReactNode 
   );
 }
 
-const components = { a: LinkRenderer };
+function ImageRenderer({ alt }: { alt?: string }) {
+  return <>{alt || 'Image'}</>;
+}
 
-export function MarkdownProse({ markdown, className }: { markdown: string; className?: string }) {
+const remarkPlugins = [remarkGfm];
+const components = { a: LinkRenderer, img: ImageRenderer };
+
+const MarkdownContent = memo(function MarkdownContent({ markdown }: { markdown: string }) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={remarkPlugins}
+      components={components}
+      urlTransform={toSafeHttpUrl}
+    >
+      {markdown}
+    </ReactMarkdown>
+  );
+});
+
+export const MarkdownProse = memo(function MarkdownProse({
+  markdown,
+  className,
+}: {
+  markdown: string;
+  className?: string;
+}) {
   return (
     <div
       className={cn(
@@ -28,9 +54,7 @@ export function MarkdownProse({ markdown, className }: { markdown: string; class
         className
       )}
     >
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
-        {markdown}
-      </ReactMarkdown>
+      <MarkdownContent markdown={markdown} />
     </div>
   );
-}
+});

@@ -37,6 +37,7 @@ describe('GET /admin/api/revenue/daily-stats', () => {
     ['year zero', 'startDate=0000-01-01&endDate=0000-01-01'],
     ['a malformed date', 'startDate=2026/02/01&endDate=2026-03-01'],
     ['a reversed range', 'startDate=2026-03-02&endDate=2026-03-01'],
+    ['a range over 366 days', 'startDate=2025-01-01&endDate=2026-01-02'],
   ])('rejects %s without querying the database', async (_label, query) => {
     const executeSpy = jest.spyOn(readDb, 'execute');
 
@@ -44,6 +45,12 @@ describe('GET /admin/api/revenue/daily-stats', () => {
 
     expect(response.status).toBe(400);
     expect(executeSpy).not.toHaveBeenCalled();
+  });
+
+  it('admits a full leap year', async () => {
+    const response = await GET(request('startDate=2024-01-01&endDate=2024-12-31'));
+
+    expect(response.status).toBe(200);
   });
 
   it('serves repeated identical requests from the bounded cache', async () => {

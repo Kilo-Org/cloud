@@ -19,6 +19,7 @@ import {
   parseWorkspaceSessionCallbackTarget,
   WORKSPACE_SESSION_CALLBACK_PREFIX,
 } from '@kilocode/worker-utils/cloud-agent-authority';
+import { SECURITY_AGENT_PLATFORM } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { SIDEBAR_PARENT_ADMISSION_HEADER } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import type * as z from 'zod';
 import { logger, withLogTags } from '../../logger.js';
@@ -27,6 +28,7 @@ import { getWorkspaceStub } from '../../control-plane/workspace/workspace-stub.j
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
 import { sameOrganizationId } from '../../shared/organization-id.js';
+import { matchesProviderReviewRef } from '../../shared/git-branch.js';
 import type { TRPCContext } from '../../types.js';
 import type { SessionMetadata } from '../../persistence/session-metadata.js';
 
@@ -47,8 +49,10 @@ import type { SessionCreateRequest } from '../../session/session-requests.js';
 import { preflightSessionCreation } from './session-creation-preflight.js';
 import { authorizeBotSession, botGrantDenied } from '../../bot-work-grant.js';
 import { authorizeBotExecution } from './session-execution.js';
+import { WEBHOOK_WORKLOAD } from '../../internal-service-auth.js';
 import {
   CODE_REVIEW_PLATFORM,
+  CODE_REVIEW_WORKLOAD,
   isTrustedCodeReviewAllocationOrigin,
 } from '../../session-identity.js';
 
@@ -221,6 +225,15 @@ export function prepareInputToSessionCreateRequest(input: PrepareInput): Session
     }
   }
 
+  if (
+    input.createdOnPlatform === CODE_REVIEW_PLATFORM &&
+    input.reviewBaseBranch &&
+    (repository.type === 'github' || repository.type === 'gitlab') &&
+    matchesProviderReviewRef(repository.type, repository.branch ?? '')
+  ) {
+    repository.reviewBaseBranch = input.reviewBaseBranch;
+  }
+
   repository = {
     ...repository,
     ...(input.baseBranch === undefined ? {} : { baseBranch: input.baseBranch }),
@@ -308,6 +321,28 @@ export function prepareInputToSessionCreateRequest(input: PrepareInput): Session
   };
 }
 
+/** Origins that select a specialized sandbox or billing, and the one Worker that owns each. */
+const SERVICE_OWNED_ORIGINS: ReadonlyMap<string, string> = new Map([
+  [CODE_REVIEW_PLATFORM, CODE_REVIEW_WORKLOAD],
+  [SECURITY_AGENT_PLATFORM, 'security-auto-analysis'],
+  ['security-remediation', 'security-auto-analysis'],
+  ['webhook', WEBHOOK_WORKLOAD],
+  ['scheduled', WEBHOOK_WORKLOAD],
+]);
+
+/**
+ * The origin becomes the session's billing origin and selects its defaults, so a verified service
+ * may claim only an origin it owns. Web owns every other origin, such as `cloud-agent-web` and the
+ * chat platforms. A bot grant carries its own checked platform. The shared internal key and the
+ * local `dev-stack` token name no single service, so they keep every origin.
+ */
+function mayClaimOrigin(ctx: TRPCContext, origin: string | undefined): boolean {
+  const workload = ctx.internalServiceWorkload;
+  if (origin === undefined || ctx.botWorkGrant !== undefined) return true;
+  if (workload === undefined || workload === 'dev-stack') return true;
+  return (SERVICE_OWNED_ORIGINS.get(origin) ?? 'web') === workload;
+}
+
 export function createSessionPrepareHandlers(): SessionPrepareHandlers {
   return {
     prepareSession: prepareSessionHandler,
@@ -370,6 +405,9 @@ const prepareSessionHandler = internalApiProtectedProcedure
           sidebarAdmission.length > 8192)
       ) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace authority denied' });
+      }
+      if (!mayClaimOrigin(ctx, input.createdOnPlatform)) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Session origin denied' });
       }
       const callbackTarget = await validateCallbackTarget(ctx, input.callbackTarget);
       const request = prepareInputToSessionCreateRequest({
@@ -446,6 +484,9 @@ const prepareSessionHandler = internalApiProtectedProcedure
         cloudAgentAuthority: ctx.cloudAgentAuthority,
         utsPrepareBearer,
         botWorkGrant: ctx.botWorkGrant,
+        hostedTenant: ctx.hostedTenant,
+        legacyTokenOrganizationId: ctx.legacyTokenOrganizationId,
+        utsSessionReaderOrganizationId: ctx.utsSessionReaderOrganizationId,
         ...(ctx.internalServiceWorkload === undefined
           ? {}
           : { internalServiceWorkload: ctx.internalServiceWorkload }),
@@ -521,13 +562,12 @@ const updateSessionHandler = internalApiProtectedProcedure
       });
       logger.info('Updating session');
 
-      const expectedOrganizationId = expectedSessionOrganizationId(ctx);
-      if (ctx.botWorkGrant === undefined && expectedOrganizationId !== undefined) {
+      if (ctx.botWorkGrant === undefined) {
         await requireCurrentSessionAccess({
           env: ctx.env,
           kiloUserId: ctx.userId,
           cloudAgentSessionId: input.cloudAgentSessionId,
-          expectedOrganizationId,
+          expectedOrganizationId: expectedSessionOrganizationId(ctx),
         });
       }
       await authorizeBotExecution(ctx, input.cloudAgentSessionId, 'continue', undefined, true);

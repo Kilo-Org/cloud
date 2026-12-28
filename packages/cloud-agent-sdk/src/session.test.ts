@@ -5,7 +5,7 @@
  * we wire the same components directly — mirroring session.ts's event routing logic.
  */
 import { createTestSession, deferred, kiloId, stubTextPart, stubUserMessage } from './test-helpers';
-import { createCloudAgentSession, REMOTE_SESSION_EXIT_NOT_SUPPORTED } from './session';
+import { createCloudAgentSession } from './session';
 import type { RemoteModelState } from './remote-model-catalog';
 import type { KiloSessionId, SessionSnapshotPageOutcome } from './types';
 import { createMemoryStorage } from './storage/memory';
@@ -1057,7 +1057,9 @@ describe('remote session create and retry commands', () => {
       await Promise.resolve();
       await Promise.resolve();
 
-      await expect(session.exitRemoteSession()).rejects.toThrow(REMOTE_SESSION_EXIT_NOT_SUPPORTED);
+      await expect(session.exitRemoteSession()).rejects.toMatchObject({
+        message: 'Remote session exit is not supported for the current session',
+      });
       session.destroy();
     }
   );

@@ -1,6 +1,11 @@
-import path from 'node:path';
-
-import { BITBUCKET_REVIEW_TARGET_ENV } from '../../../src/shared/bitbucket-review-target.js';
+import {
+  BITBUCKET_REVIEW_TARGET_ENV,
+  BITBUCKET_TOKEN_ENV,
+  KILO_BITBUCKET_REPOSITORY_SLUG_ENV,
+  KILO_BITBUCKET_REPOSITORY_UUID_ENV,
+  KILO_BITBUCKET_WORKSPACE_SLUG_ENV,
+  KILO_BITBUCKET_WORKSPACE_UUID_ENV,
+} from '../../../src/shared/bitbucket-review-target.js';
 import {
   CONTROL_PLANE_SANDBOX_PERMISSION,
   NATIVE_WAKEUP_DENIALS,
@@ -25,14 +30,17 @@ import {
 import {
   CLOUD_WEB_SEARCH_DISABLED_ENV,
   CLOUD_WEB_SEARCH_PROVIDER_ENV,
-  RESERVED_ENV_VARS,
-  RESERVED_ENV_VAR_PREFIXES,
   buildSystemGitConfigEnv,
+  isReservedProfileEnvVar,
   isStrippedGitConfigEnvVar,
+  isStrippedInheritedEnvVar,
+  isStrippedRepositorySelectionGitEnvVar,
   type GitSigningEnvironment,
 } from '../../../src/shared/runtime-environment.js';
 import { kiloServerEnvForOrigin } from '../../../src/shared/kilo-server-env.js';
 import { type WrapperKiloClient } from '../kilo-api.js';
+import { fixedHomeEnvironment } from '../control-plane/workspace-home.js';
+import { isCredentialFreeProxy } from '../control-plane/proxy-url.js';
 
 export type WorktreeKiloAuth = NonNullable<SessionAttachPayload['kilo']>;
 type RuntimeIsolation = 'directory-shared' | 'per-session';
@@ -55,11 +63,12 @@ export type WorktreeKiloRuntime = {
   readonly signal: AbortSignal;
 };
 const MAX_KILO_CONFIG_BYTES = 96 * 1024;
+const PROXY_ENV_NAME = /^(?:https?|all)_proxy$/i;
 const BITBUCKET_METADATA_ENV_VARS = new Set([
-  'KILO_BITBUCKET_WORKSPACE_SLUG',
-  'KILO_BITBUCKET_REPOSITORY_SLUG',
-  'KILO_BITBUCKET_WORKSPACE_UUID',
-  'KILO_BITBUCKET_REPOSITORY_UUID',
+  KILO_BITBUCKET_WORKSPACE_SLUG_ENV,
+  KILO_BITBUCKET_REPOSITORY_SLUG_ENV,
+  KILO_BITBUCKET_WORKSPACE_UUID_ENV,
+  KILO_BITBUCKET_REPOSITORY_UUID_ENV,
   BITBUCKET_REVIEW_TARGET_ENV,
 ]);
 export const INHERITED_GIT_CREDENTIALS = new Set([
@@ -67,7 +76,7 @@ export const INHERITED_GIT_CREDENTIALS = new Set([
   'GITHUB_TOKEN',
   'GITLAB_TOKEN',
   'GITLAB_OAUTH_TOKEN',
-  'BITBUCKET_TOKEN',
+  BITBUCKET_TOKEN_ENV,
   'BITBUCKET_APP_PASSWORD',
 ]);
 
@@ -121,28 +130,25 @@ export function buildWorktreeKiloEnvironment(
   }
 ): Record<string, string> {
   const env: Record<string, string> = {};
-  // The platform sets the control-runtime and session-identity names, and
-  // supplies its own HOME and XDG paths below.
-  const reserved = new Set<string>(RESERVED_ENV_VARS);
-  const isRuntimeOwned = (name: string): boolean =>
-    reserved.has(name) || RESERVED_ENV_VAR_PREFIXES.some(prefix => name.startsWith(prefix));
 
   for (const [name, value] of Object.entries(inherited)) {
     if (
       value !== undefined &&
-      !isRuntimeOwned(name) &&
+      !isStrippedInheritedEnvVar(name) &&
       !INHERITED_GIT_CREDENTIALS.has(name) &&
-      !isStrippedGitConfigEnvVar(name)
+      !isStrippedGitConfigEnvVar(name) &&
+      !isStrippedRepositorySelectionGitEnvVar(name) &&
+      // The agent can read this environment, so a proxy credential stays in the wrapper.
+      (!PROXY_ENV_NAME.test(name) || isCredentialFreeProxy(value))
     ) {
       env[name] = value;
     }
   }
   for (const [name, value] of Object.entries(environment)) {
-    const runtimeOwned =
-      reserved.has(name) || RESERVED_ENV_VAR_PREFIXES.some(prefix => name.startsWith(prefix));
     if (
-      (!runtimeOwned || BITBUCKET_METADATA_ENV_VARS.has(name)) &&
-      !isStrippedGitConfigEnvVar(name)
+      (!isReservedProfileEnvVar(name) || BITBUCKET_METADATA_ENV_VARS.has(name)) &&
+      !isStrippedGitConfigEnvVar(name) &&
+      !isStrippedRepositorySelectionGitEnvVar(name)
     ) {
       env[name] = value;
     }
@@ -201,14 +207,7 @@ export function buildWorktreeKiloEnvironment(
 
   return {
     ...env,
-    PWD: directory,
-    HOME: home,
-    XDG_DATA_HOME: path.join(home, '.local', 'share'),
-    XDG_CONFIG_HOME: path.join(home, '.config'),
-    XDG_CACHE_HOME: path.join(home, '.cache'),
-    XDG_STATE_HOME: path.join(home, '.local', 'state'),
-    XDG_RUNTIME_DIR: path.join(home, '.run'),
-    KILO_PLATFORM: 'cloud-agent',
+    ...fixedHomeEnvironment(directory, home),
     ...(runtimeConfig?.webSearchDisabled ? { [CLOUD_WEB_SEARCH_DISABLED_ENV]: '1' } : {}),
     ...(runtimeConfig?.webSearchProvider
       ? { [CLOUD_WEB_SEARCH_PROVIDER_ENV]: runtimeConfig.webSearchProvider }

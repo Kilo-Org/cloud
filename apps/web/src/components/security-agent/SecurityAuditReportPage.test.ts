@@ -1,4 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
+import { SecurityAuditLogAction } from '@kilocode/db/schema-types';
 import { TRPCClientError } from '@trpc/client';
 import type {
   SecurityAgentAuditReport,
@@ -7,19 +8,21 @@ import type {
 } from '@/lib/security-agent/db/security-audit-report';
 import {
   auditReportControlsReducer,
+  buildAuditReportQueryInput,
   buildAuditReportSearchParams,
   createAuditReportControlsState,
   filterSecurityAgentAuditReport,
   formatAuditEventTime,
-  formatDateTime24Hour,
   getAuditEventDetails,
   getDefaultAuditReportDateRange,
   getAuditReportRepositoryHref,
   getAuditReportRepositoryOptions,
+  getStaleRepositoryCleanupDecision,
   hasSecurityAgentAuditReportOwnerContext,
   isAuditReportPermissionError,
   normalizeAuditReportRepositoryFilter,
   parseAuditReportFilters,
+  shouldRefetchAuditReportOnSubmit,
   shouldRetryAuditReportQuery,
 } from './SecurityAuditReportPage';
 
@@ -84,6 +87,8 @@ function report(findings: SecurityFindingAuditSection[]): SecurityAgentAuditRepo
     reliableCoverageStart: '2026-06-12T00:00:00.000Z',
     evidenceBasis: 'recorded_by_kilo',
     hasLegacySupplementalActivity: true,
+    totalFindingCount: findings.length,
+    availableRepositories: [],
     summary: {
       findingCount: findings.length,
       activityCount: findings.reduce((count, item) => count + item.events.length, 0),
@@ -104,7 +109,16 @@ describe('audit report date range', () => {
 });
 
 describe('audit report permission errors', () => {
-  function clientError(code: 'UNAUTHORIZED' | 'FORBIDDEN' | 'INTERNAL_SERVER_ERROR') {
+  function clientError(
+    code:
+      | 'UNAUTHORIZED'
+      | 'FORBIDDEN'
+      | 'NOT_FOUND'
+      | 'BAD_REQUEST'
+      | 'METHOD_NOT_SUPPORTED'
+      | 'PAYLOAD_TOO_LARGE'
+      | 'INTERNAL_SERVER_ERROR'
+  ) {
     return TRPCClientError.from({
       error: {
         code: -32000,
@@ -125,11 +139,25 @@ describe('audit report permission errors', () => {
     expect(isAuditReportPermissionError(null)).toBe(false);
   });
 
+  it('classifies serialized shape.data permission codes', () => {
+    const shaped = Object.assign(new TRPCClientError('Forbidden'), {
+      shape: { data: { code: 'FORBIDDEN' } },
+    });
+    expect(isAuditReportPermissionError(shaped)).toBe(true);
+  });
+
   it('never retries permission errors while retaining retries for transient failures', () => {
     expect(shouldRetryAuditReportQuery(0, clientError('UNAUTHORIZED'))).toBe(false);
     expect(shouldRetryAuditReportQuery(0, clientError('FORBIDDEN'))).toBe(false);
     expect(shouldRetryAuditReportQuery(0, clientError('INTERNAL_SERVER_ERROR'))).toBe(true);
     expect(shouldRetryAuditReportQuery(3, clientError('INTERNAL_SERVER_ERROR'))).toBe(false);
+  });
+
+  it('never retries canonical non-retryable tRPC error codes', () => {
+    expect(shouldRetryAuditReportQuery(0, clientError('NOT_FOUND'))).toBe(false);
+    expect(shouldRetryAuditReportQuery(0, clientError('BAD_REQUEST'))).toBe(false);
+    expect(shouldRetryAuditReportQuery(0, clientError('METHOD_NOT_SUPPORTED'))).toBe(false);
+    expect(shouldRetryAuditReportQuery(0, clientError('PAYLOAD_TOO_LARGE'))).toBe(false);
   });
 });
 
@@ -196,6 +224,34 @@ describe('audit report control state', () => {
       from: new Date(2026, 4, 1),
       to: new Date(2026, 4, 31),
     });
+  });
+
+  it('clears a stale submitted repository filter without discarding other draft filters', () => {
+    const state = createAuditReportControlsState({
+      initialRange: { startDate: '2026-03-19', endDate: '2026-06-16' },
+      initialFilters: { severity: 'high', state: 'open', repository: 'legacy/renamed' },
+    });
+    const withDraftChanges = auditReportControlsReducer(
+      { ...state, draftFilters: { severity: 'low', state: 'fixed', repository: 'legacy/renamed' } },
+      { type: 'clear-stale-repository', repository: 'legacy/renamed' }
+    );
+
+    expect(withDraftChanges.submittedFilters).toEqual({
+      severity: 'high',
+      state: 'open',
+      repository: null,
+    });
+    expect(withDraftChanges.draftFilters).toEqual({
+      severity: 'low',
+      state: 'fixed',
+      repository: null,
+    });
+
+    const unrelatedRepository = auditReportControlsReducer(
+      { ...state, submittedFilters: { severity: 'high', state: 'open', repository: 'kilo/web' } },
+      { type: 'clear-stale-repository', repository: 'legacy/renamed' }
+    );
+    expect(unrelatedRepository.submittedFilters.repository).toBe('kilo/web');
   });
 
   it('synchronizes submitted controls when browser navigation changes the URL', () => {
@@ -434,15 +490,42 @@ describe('audit report filters', () => {
       validFilters
     );
   });
+
+  it('clears stale submitted repositories without rewriting a URL that already navigated away', () => {
+    expect(
+      getStaleRepositoryCleanupDecision({
+        staleRepository: 'legacy/renamed',
+        submittedRepository: 'legacy/renamed',
+        urlRepository: 'legacy/renamed',
+      })
+    ).toEqual({ clearSubmitted: true, rewriteUrl: true });
+    expect(
+      getStaleRepositoryCleanupDecision({
+        staleRepository: 'legacy/renamed',
+        submittedRepository: 'legacy/renamed',
+        urlRepository: 'kilo/web',
+      })
+    ).toEqual({ clearSubmitted: true, rewriteUrl: false });
+    expect(
+      getStaleRepositoryCleanupDecision({
+        staleRepository: 'legacy/renamed',
+        submittedRepository: 'kilo/web',
+        urlRepository: 'legacy/renamed',
+      })
+    ).toEqual({ clearSubmitted: false, rewriteUrl: false });
+    expect(
+      getStaleRepositoryCleanupDecision({
+        staleRepository: null,
+        submittedRepository: null,
+        urlRepository: null,
+      })
+    ).toEqual({ clearSubmitted: false, rewriteUrl: false });
+  });
 });
 
 describe('audit report event presentation', () => {
   it('formats event time as 24-hour UTC', () => {
     expect(formatAuditEventTime('2026-06-15T16:04:00.000Z')).toBe('16:04 UTC');
-  });
-
-  it('formats SLA deadlines as 24-hour UTC without AM or PM', () => {
-    expect(formatDateTime24Hour('2026-03-19T16:04:00.000Z')).toBe('Mar 19, 2026, 16:04 UTC');
   });
 
   it('describes not-used dismissals without claiming the dependency is absent', () => {
@@ -457,6 +540,21 @@ describe('audit report event presentation', () => {
     expect(details).toEqual([
       { label: 'State', value: 'Dismissed', previousValue: 'Open' },
       { label: 'Reason', value: 'Vulnerable code is not used' },
+    ]);
+  });
+
+  it('labels fix-started dismissals', () => {
+    const details = getAuditEventDetails(
+      event({
+        action: 'security.finding.dismissed' as SecurityAgentAuditReportEvent['action'],
+        beforeState: { status: 'open' },
+        afterState: { status: 'ignored', reason_code: 'fix_started' },
+      })
+    );
+
+    expect(details).toEqual([
+      { label: 'State', value: 'Dismissed', previousValue: 'Open' },
+      { label: 'Reason', value: 'Fix started' },
     ]);
   });
 
@@ -538,5 +636,75 @@ describe('audit report event presentation', () => {
       { label: 'Review state', value: 'Ready for review' },
       { label: 'Validation checks', value: '1' },
     ]);
+  });
+
+  it('renders the withdrawn reason label on security.finding.status_change events', () => {
+    const details = getAuditEventDetails(
+      event({
+        action: SecurityAuditLogAction.FindingStatusChange,
+        beforeState: { status: 'open' },
+        afterState: { status: 'ignored', reason_code: 'withdrawn' },
+      })
+    );
+
+    expect(details).toEqual([
+      { label: 'State', value: 'Dismissed', previousValue: 'Open' },
+      { label: 'Reason', value: 'Advisory withdrawn on GitHub' },
+    ]);
+  });
+});
+
+describe('audit report server query input and refetch gating', () => {
+  const range = { startDate: '2026-06-01', endDate: '2026-06-15' };
+
+  it('passes only active filters in the getAuditReport query input', () => {
+    expect(
+      buildAuditReportQueryInput(range, {
+        severity: 'high',
+        state: 'ignored',
+        repository: 'kilo/web',
+      })
+    ).toEqual({
+      startDate: '2026-06-01',
+      endDate: '2026-06-15',
+      severity: 'high',
+      state: 'ignored',
+      repoFullName: 'kilo/web',
+    });
+    expect(
+      buildAuditReportQueryInput(range, { severity: 'all', state: 'all', repository: null })
+    ).toEqual({
+      startDate: '2026-06-01',
+      endDate: '2026-06-15',
+    });
+  });
+
+  it('refetches on submit only when both the date range and filters are unchanged', () => {
+    const filters = { severity: 'high', state: 'ignored', repository: 'kilo/web' } as const;
+
+    expect(
+      shouldRefetchAuditReportOnSubmit({
+        previousRange: range,
+        nextRange: range,
+        previousFilters: filters,
+        nextFilters: { ...filters },
+      })
+    ).toBe(true);
+    expect(
+      shouldRefetchAuditReportOnSubmit({
+        previousRange: range,
+        nextRange: range,
+        previousFilters: filters,
+        nextFilters: { ...filters, severity: 'low' },
+      })
+    ).toBe(false);
+    expect(
+      shouldRefetchAuditReportOnSubmit({
+        previousRange: range,
+        nextRange: { startDate: '2026-06-02', endDate: '2026-06-15' },
+        previousFilters: filters,
+        nextFilters: filters,
+      })
+    ).toBe(false);
   });
 });

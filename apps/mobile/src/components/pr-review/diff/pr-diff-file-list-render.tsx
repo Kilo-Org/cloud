@@ -3,6 +3,7 @@
 // max-lines limit. Receives the full set of state needed to switch on item
 // kind and dispatch to the right row component.
 
+import { type ReviewSide } from '@kilocode/app-shared/pr-review';
 import { useCallback, useEffect, useRef } from 'react';
 
 import { DiffLine } from '@/components/pr-review/diff/diff-line';
@@ -22,7 +23,8 @@ import {
 import { collapseOnMarkViewed } from '@/lib/pr-review/diff/collapse-on-mark-viewed';
 import { type ExpandSeparatorItem, type ListItem } from '@/lib/pr-review/diff/pr-diff-list-items';
 import { type ParsedHunk } from '@/lib/pr-review/diff/parse-patch';
-import { sideForDiffLineType } from '@/lib/pr-review/diff-selection';
+import { type SelectionState, sideForDiffLineType } from '@/lib/pr-review/diff-selection';
+import { type ViewedFilesRef } from '@/lib/pr-review/viewed-files';
 
 /**
  * A PR review list renders viewed toggles, expand separators, pagination rows,
@@ -32,9 +34,10 @@ import { sideForDiffLineType } from '@/lib/pr-review/diff-selection';
 type UseDiffRenderItemArgs =
   | {
       source: 'pr';
+      /** Scope for each row's own viewed-files subscription. */
       viewed: {
-        isViewed: (path: string) => boolean;
-        toggle: (path: string) => Promise<void>;
+        ref: ViewedFilesRef;
+        headSha: string;
       };
       /** Retries the failed next page (pagination row). */
       onRetryPage: () => void;
@@ -46,27 +49,17 @@ type UseDiffRenderItemArgs =
        *  the diff-selection reducer. S7a wires this from `PrDiffFileList`. */
       onLineTap: (args: LineTapArgs) => void;
       /** `null` when no selection; otherwise the current selection range. */
-      selection: SelectionView;
+      selection: SelectionState | null;
     }
   | {
       source: 'session';
       setExpanded: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
     };
 
-/** Lightweight view of the current selection — what the rows need to
- *  decide whether to paint the focus ring. The full `DiffSelection`
- *  (incl. `selectedText`) is in the bridge, not here. */
-type SelectionView = {
-  filePath: string;
-  side: 'LEFT' | 'RIGHT';
-  startLine: number;
-  line: number;
-} | null;
-
 export type LineTapArgs = {
   filePath: string;
   hunkKey: string;
-  side: 'LEFT' | 'RIGHT';
+  side: ReviewSide;
   line: number;
   text: string;
   /** The full hunk — the reducer needs the line-number → text map. */
@@ -118,7 +111,8 @@ function DiffLineRow({
 export function useDiffRenderItem(args: UseDiffRenderItemArgs) {
   const { setExpanded } = args;
   const review = args.source === 'pr' ? args : null;
-  const viewed = review?.viewed;
+  const viewedRef = review?.viewed.ref;
+  const viewedHeadSha = review?.viewed.headSha;
   const onRetryPage = review?.onRetryPage;
   const onFetchAll = review?.onFetchAll;
   const handleLoadContext = review?.handleLoadContext;
@@ -190,17 +184,17 @@ export function useDiffRenderItem(args: UseDiffRenderItemArgs) {
   );
 
   const viewedToggleFor = useCallback(
-    (path: string, isViewed: boolean | null): FileViewedToggle =>
-      viewed && isViewed !== null
+    (path: string): FileViewedToggle =>
+      viewedRef !== undefined && viewedHeadSha !== undefined
         ? {
-            viewed: isViewed,
-            handleToggle: () => {
-              void viewed.toggle(path);
-              setExpanded(prev => collapseOnMarkViewed(prev, path, isViewed));
+            ref: viewedRef,
+            headSha: viewedHeadSha,
+            onToggleViewed: currentlyViewed => {
+              setExpanded(prev => collapseOnMarkViewed(prev, path, currentlyViewed));
             },
           }
         : null,
-    [viewed, setExpanded]
+    [viewedRef, viewedHeadSha, setExpanded]
   );
 
   return useCallback(
@@ -215,7 +209,7 @@ export function useDiffRenderItem(args: UseDiffRenderItemArgs) {
               file={item.file}
               expanded={item.expanded}
               hasDiff={item.hasDiff}
-              viewedToggle={viewedToggleFor(item.file.path, item.viewed)}
+              viewedToggle={viewedToggleFor(item.file.path)}
               onToggleExpand={() => {
                 setExpanded(prev => ({ ...prev, [item.file.path]: !prev[item.file.path] }));
               }}
@@ -226,7 +220,7 @@ export function useDiffRenderItem(args: UseDiffRenderItemArgs) {
           return (
             <PatchMissingRow
               file={item.file}
-              viewedToggle={viewedToggleFor(item.file.path, item.viewed)}
+              viewedToggle={viewedToggleFor(item.file.path)}
               githubUrl={item.githubUrl}
             />
           );
@@ -257,7 +251,7 @@ export function useDiffRenderItem(args: UseDiffRenderItemArgs) {
               }
               isSelected={
                 selection !== null &&
-                selection.filePath === item.filePath &&
+                selection.path === item.filePath &&
                 selection.side === side &&
                 lineNumber !== undefined &&
                 lineNumber >= selection.startLine &&

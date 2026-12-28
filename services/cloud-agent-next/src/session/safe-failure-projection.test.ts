@@ -886,7 +886,7 @@ describe('projectSafeSdkAssistantError', () => {
       'ContentFilterError',
       {},
       {
-        name: 'UnknownError',
+        name: 'ContentFilterError',
         data: { message: 'The model provider blocked the response under its content policy' },
       },
     ],

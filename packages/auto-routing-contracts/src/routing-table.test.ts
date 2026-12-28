@@ -1,14 +1,24 @@
+import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
+  ConsumerCustomRoutingTableSchema,
+  ConsumerEffortByComplexitySchema,
+  ConsumerRoutingTableSchema,
   CustomRoutingTableSchema,
   EfficientModelPoolSchema,
   MAX_POOL_ENTRIES,
+  BenchmarkPairSchema,
+  PoolEntrySchema,
   benchmarkPairKey,
   rankCandidates,
   RankedCandidateSchema,
   RoutingTableSchema,
   wilsonLowerBound,
 } from './routing-table';
+import { BenchmarkRoutingTableResponseSchema, CustomRoutingTableResponseSchema } from './benchmark';
 
 const candidate = (model: string, accuracy: number, avgCostUsd: number) => ({
   model,
@@ -207,6 +217,58 @@ describe('rankCandidates', () => {
     expect(order(ranked)).toEqual(['priced', 'unpriced']);
     expect(ranked[0].estimatedRequestCostUsd).toBeCloseTo(0.11);
     expect(ranked[1].estimatedRequestCostUsd).toBe(0.5);
+  });
+
+  it('retains the published estimate for unpriced candidates when requestTokens is null or omitted', () => {
+    const candidates = [
+      { ...rankInput('unpriced', 1, 0, 500), estimatedRequestCostUsd: 0.5 },
+      rankInput('paid', 1, 0.01, 500),
+    ];
+    for (const options of [undefined, { requestTokens: null }, { profile: null }]) {
+      const ranked = rankCandidates(candidates, 0.9, options);
+      expect(order(ranked)).toEqual(['paid', 'unpriced']);
+      expect(ranked[1].estimatedRequestCostUsd).toBe(0.5);
+    }
+    const withProfile = rankCandidates(candidates, 0.9, {
+      profile: { uncachedInputTokens: 100, cachedInputTokens: 0 },
+    });
+    expect(withProfile[1].estimatedRequestCostUsd).toBe(0.5);
+  });
+
+  it('ranks unpriced candidates identically for requestTokens and a cold profile', () => {
+    const candidates = [
+      { ...rankInput('unpriced', 1, 0.001), estimatedRequestCostUsd: 0.5 },
+      {
+        ...rankInput('priced', 1, 0.01),
+        pricing: {
+          promptUsdPerToken: 0.001,
+          completionUsdPerToken: 0.003,
+          cacheReadUsdPerToken: 0.1,
+        },
+      },
+    ];
+    for (const requestTokens of [0, 100]) {
+      const byTokens = rankCandidates(candidates, 0.9, { requestTokens });
+      const byProfile = rankCandidates(candidates, 0.9, {
+        profile: { uncachedInputTokens: requestTokens, cachedInputTokens: 0 },
+      });
+      expect(order(byTokens)).toEqual(order(byProfile));
+      expect(byTokens.map(c => c.estimatedRequestCostUsd)).toEqual(
+        byProfile.map(c => c.estimatedRequestCostUsd)
+      );
+    }
+  });
+
+  it('keeps a published $0 unpriced estimate free without requestTokens', () => {
+    const ranked = rankCandidates(
+      [
+        rankInput('paid', 1, 0.0001, 500),
+        { ...rankInput('unpriced-free', 0.99, 0.5, 20_000), estimatedRequestCostUsd: 0 },
+      ],
+      0.95
+    );
+    expect(order(ranked)).toEqual(['unpriced-free', 'paid']);
+    expect(ranked[0].estimatedRequestCostUsd).toBe(0);
   });
 
   it('keeps a $0 candidate free at an actual request size', () => {
@@ -537,6 +599,111 @@ describe('CustomRoutingTableSchema', () => {
   });
 });
 
+describe('consumer routing table replay under taxonomy skew', () => {
+  const recognizedModel = candidate('recognized/model', 0.9, 0.01);
+  const headFixture = {
+    version: 'head-fixture',
+    generatedAt: new Date(0).toISOString(),
+    minAccuracy: 0.7,
+    switchCostFactor: 3,
+    bestAccuracySwitchThreshold: 0.05,
+    source: 'benchmark' as const,
+    routes: {
+      'implementation/code_generation': [recognizedModel],
+    },
+    effortByComplexity: {
+      'implementation/code_generation': {
+        'recognized/model': { low: null, high: 'high' },
+      },
+    },
+  };
+  const skewedFixture = {
+    ...headFixture,
+    version: 'skewed-fixture',
+    routes: {
+      ...headFixture.routes,
+      'implementation/code_generation': [recognizedModel, candidate('second/model', 0.8, 0.02)],
+      'retired_taxonomy/removed_route': [candidate('retired/model', 0.95, 0.001)],
+      'added_taxonomy/new_route': [candidate('added/model', 0.95, 0.001)],
+    },
+    effortByComplexity: {
+      ...headFixture.effortByComplexity,
+      'implementation/code_generation': {
+        'recognized/model': { low: null, high: 'high', extreme: 'max' },
+      },
+      'retired_taxonomy/removed_route': { 'retired/model': { high: 'high' } },
+    },
+  };
+
+  it('replays HEAD-published fixtures through N-1 strict readers and strict publishers', () => {
+    // N-1 readers and publishers use the closed schema; HEAD must still emit that shape.
+    expect(RoutingTableSchema.parse(headFixture)).toEqual(headFixture);
+    expect(CustomRoutingTableSchema.parse(headFixture)).toEqual(headFixture);
+    expect(
+      BenchmarkRoutingTableResponseSchema.parse({ table: headFixture, publishedAt: null })
+    ).toMatchObject({ table: headFixture });
+    expect(CustomRoutingTableResponseSchema.parse({ table: headFixture })).toMatchObject({
+      table: headFixture,
+    });
+  });
+
+  it('replays skewed fixtures through HEAD readers, dropping unknown keys', () => {
+    const parsed = ConsumerRoutingTableSchema.parse(skewedFixture);
+    expect(parsed.version).toBe('skewed-fixture');
+    expect(Object.keys(parsed.routes)).toEqual(['implementation/code_generation']);
+    expect(parsed.routes['implementation/code_generation']).toHaveLength(2);
+    expect(parsed.effortByComplexity).toEqual({
+      'implementation/code_generation': {
+        'recognized/model': { low: null, high: 'high' },
+      },
+    });
+    expect(ConsumerCustomRoutingTableSchema.parse(skewedFixture)).toEqual(parsed);
+    expect(
+      BenchmarkRoutingTableResponseSchema.parse({ table: skewedFixture, publishedAt: null })
+    ).toMatchObject({ table: parsed });
+    expect(CustomRoutingTableResponseSchema.parse({ table: skewedFixture })).toMatchObject({
+      table: parsed,
+    });
+  });
+
+  it('drops unknown effort buckets while validating recognized ones', () => {
+    expect(
+      ConsumerEffortByComplexitySchema.parse({
+        'implementation/code_generation': {
+          m: { low: null, high: 'high', impossible: 'high' },
+        },
+        unknown: { m: { high: 'high' } },
+      })
+    ).toEqual({ 'implementation/code_generation': { m: { low: null, high: 'high' } } });
+    expect(
+      ConsumerEffortByComplexitySchema.safeParse({
+        'implementation/code_generation': { m: { high: '' } },
+      }).success
+    ).toBe(false);
+  });
+
+  it('keeps strict publisher rejection and validates recognized consumer entries', () => {
+    expect(RoutingTableSchema.safeParse(skewedFixture).success).toBe(false);
+    expect(CustomRoutingTableSchema.safeParse(skewedFixture).success).toBe(false);
+    expect(
+      ConsumerRoutingTableSchema.safeParse({
+        ...skewedFixture,
+        routes: { ...skewedFixture.routes, 'implementation/code_generation': [] },
+      }).success
+    ).toBe(false);
+    expect(
+      ConsumerRoutingTableSchema.safeParse({
+        ...skewedFixture,
+        routes: {
+          'implementation/code_generation': [
+            { ...recognizedModel, variant: 'xhigh', reasoningEffort: 'high' },
+          ],
+        },
+      }).success
+    ).toBe(false);
+  });
+});
+
 describe('EfficientModelPoolSchema', () => {
   it('rejects duplicate models', () => {
     const result = EfficientModelPoolSchema.safeParse([{ model: 'a/b' }, { model: 'a/b' }]);
@@ -584,6 +751,54 @@ describe('EfficientModelPoolSchema', () => {
   });
 });
 
+describe('virtual auto-model rejection', () => {
+  const virtualModelIds = [
+    'kilo-auto/efficient',
+    'kilo-auto/custom/foo',
+    'kilo-auto/',
+    'KILO-AUTO/frontier',
+    '  kilo-auto/efficient  ',
+  ];
+
+  it.each(virtualModelIds)('rejects %j in PoolEntrySchema on the model field', model => {
+    const result = PoolEntrySchema.safeParse({ model });
+
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(
+        result.error.issues.some(
+          issue =>
+            issue.path.join('.') === 'model' &&
+            issue.message === 'Pool entry must name a concrete model'
+        )
+      ).toBe(true);
+    }
+  });
+
+  it.each(virtualModelIds)(
+    'keeps %j parseable in BenchmarkPairSchema for stored snapshots and previews',
+    model => {
+      const result = BenchmarkPairSchema.safeParse({ model, variant: null });
+
+      expect(result.success).toBe(true);
+      if (result.success) expect(result.data.model).toBe(model.trim());
+    }
+  );
+
+  it.each(virtualModelIds)('rejects %j in EfficientModelPoolSchema', model => {
+    expect(EfficientModelPoolSchema.safeParse([{ model }]).success).toBe(false);
+  });
+
+  it.each(['provider/model', '  provider/model  ', 'kilo-auto-other/model'])(
+    'accepts concrete model %j',
+    model => {
+      expect(PoolEntrySchema.safeParse({ model }).success).toBe(true);
+      expect(BenchmarkPairSchema.safeParse({ model, variant: 'max' }).success).toBe(true);
+      expect(EfficientModelPoolSchema.safeParse([{ model }]).success).toBe(true);
+    }
+  );
+});
+
 describe('benchmarkPairKey', () => {
   it('distinguishes xhigh, max, and null variants of one model', () => {
     const model = 'provider/model';
@@ -594,4 +809,47 @@ describe('benchmarkPairKey', () => {
     ];
     expect(new Set(keys).size).toBe(3);
   });
+});
+
+describe('routing-table downstream compiler compatibility', () => {
+  it('typechecks cleanly under strict downstream compiler flags', () => {
+    const packageRoot = fileURLToPath(new URL('..', import.meta.url));
+    const filePath = fileURLToPath(new URL('./routing-table.ts', import.meta.url));
+    const tsgoBin = path.resolve(
+      path.dirname(
+        createRequire(import.meta.url).resolve('@typescript/native-preview/package.json')
+      ),
+      'bin/tsgo'
+    );
+    const result = spawnSync(
+      tsgoBin,
+      [
+        '--ignoreConfig',
+        '--noEmit',
+        '--strict',
+        '--skipLibCheck',
+        '--isolatedModules',
+        '--noImplicitReturns',
+        '--noFallthroughCasesInSwitch',
+        '--noUncheckedIndexedAccess',
+        '--noPropertyAccessFromIndexSignature',
+        '--module',
+        'ESNext',
+        '--moduleResolution',
+        'bundler',
+        '--target',
+        'es2022',
+        '--lib',
+        'esnext,webworker',
+        '--types',
+        'node',
+        filePath,
+      ],
+      { cwd: packageRoot, encoding: 'utf8' }
+    );
+    expect({
+      status: result.status,
+      output: `${result.stdout}${result.stderr}`.trim(),
+    }).toEqual({ status: 0, output: '' });
+  }, 15_000);
 });

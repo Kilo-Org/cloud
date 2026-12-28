@@ -4,7 +4,7 @@
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "main": "src/index.ts",
   "compatibility_date": "2026-04-25",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
   // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
   // (services/sts/test/repo/worker-configs.ts).
   "observability": {
@@ -25,6 +25,15 @@
       "pattern": "events.kiloapps.io",
       "zone_name": "kiloapps.io",
       "custom_domain": true,
+    },
+  ],
+
+  // Tickets one account may mint per minute, far above any client's reconnect rate.
+  "ratelimits": [
+    {
+      "name": "TICKET_MINT_RATE_LIMITER",
+      "namespace_id": "1040",
+      "simple": { "limit": 120, "period": 60 },
     },
   ],
 

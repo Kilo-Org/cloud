@@ -3,15 +3,18 @@ import {
   agentBoardSchema,
   backgroundActivityInventorySchema,
 } from '@kilocode/session-ingest-contracts';
+import { classifyDurableObjectFailure, redactErrorForLog } from '@kilocode/worker-utils';
 import type {
   ControlPlaneControlResult,
   ControlPlaneNativeOperation,
 } from '../shared/control-plane-protocol.js';
 import type {} from '../control-plane/session/session-do.js';
 import type { Env } from '../types.js';
+import { logger } from '../logger.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import {
   projectPublicStructuredPaths,
+  PUBLIC_STRUCTURED_PATH_KEYS,
   publicCloudAgentDirectory,
 } from './public-sdk-projection.js';
 
@@ -30,7 +33,7 @@ const MAX_NATIVE_STATUSES = 1_000;
  * Keys that name a private workspace location. They are dropped rather than
  * rewritten: no public response should point at a sandbox path it cannot use.
  */
-const PRIVATE_PATH_KEYS = new Set(['path', 'cwd', 'root', 'directory', 'worktree']);
+const PRIVATE_PATH_KEYS = PUBLIC_STRUCTURED_PATH_KEYS;
 
 const todoSchema = z
   .object({
@@ -107,7 +110,7 @@ function withoutPrivatePaths(value: unknown): unknown {
 }
 
 function bounded(publicValue: unknown): NativeReadOutcome {
-  const encodedBody = textEncoder.encode(JSON.stringify(publicValue)) as Uint8Array<ArrayBuffer>;
+  const encodedBody = textEncoder.encode(JSON.stringify(publicValue));
   if (encodedBody.byteLength > MAX_PUBLIC_NATIVE_JSON_BYTES) return { kind: 'too_large' };
   return { kind: 'ok', body: publicValue, encodedBody };
 }
@@ -220,6 +223,19 @@ export function defaultNativeLiveReader(deps: DefaultNativeLiveReaderDeps): Nati
     getSandboxSessionStub(deps.env, deps.userId, deps.cloudAgentSessionId).kiloRequest(operation);
 }
 
+export const NATIVE_LIVE_READ_FAILED_LOG_TAG = 'native_live_read_failed';
+
+function reportNativeLiveReadFailure(operation: ControlPlaneNativeOperation, error: unknown): void {
+  logger
+    .withFields({
+      logTag: NATIVE_LIVE_READ_FAILED_LOG_TAG,
+      operation: operation.name,
+      reason: classifyDurableObjectFailure(error) ?? 'unexpected',
+      ...redactErrorForLog(error),
+    })
+    .warn('Native live read RPC failed');
+}
+
 /**
  * Reads one allowlisted native operation. A stopped session returns `not_ready`
  * without waking or billing compute; the Session DO and Sandbox DO fence the
@@ -238,7 +254,8 @@ export async function readNativeLiveOperation(
   let result: ControlPlaneControlResult;
   try {
     result = await read(params.operation);
-  } catch {
+  } catch (error) {
+    reportNativeLiveReadFailure(params.operation, error);
     return {
       kind: 'failed',
       code: 'KILO_LIVE_RUNTIME_UNAVAILABLE',

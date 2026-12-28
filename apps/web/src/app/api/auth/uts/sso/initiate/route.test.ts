@@ -25,6 +25,9 @@ jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => {
   );
   return { ...actual, stsServiceTokenWithin: jest.fn() };
 });
+jest.mock('@/lib/auth/firewall-rate-limit', () => ({
+  checkFirewallRateLimit: jest.fn(async () => 'allowed'),
+}));
 
 import { NextRequest } from 'next/server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
@@ -40,6 +43,7 @@ import {
   type BrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import type * as AuthorityModule from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { checkFirewallRateLimit } from '@/lib/auth/firewall-rate-limit';
 import { GET } from './route';
 
 const state = jest.mocked(getBrowserSessionStateWithAuthority);
@@ -67,22 +71,18 @@ const ENDED = {
 } as BrowserAuthority;
 
 const prior = {
-  UTS_BROWSER_SESSIONS: process.env.UTS_BROWSER_SESSIONS,
   VERCEL: process.env.VERCEL,
   VERCEL_ENV: process.env.VERCEL_ENV,
   VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
 };
 
 beforeAll(() => {
-  process.env.UTS_BROWSER_SESSIONS = 'on';
   process.env.VERCEL_ENV = 'development';
   delete process.env.VERCEL;
   delete process.env.VERCEL_TARGET_ENV;
 });
 
 afterAll(() => {
-  if (prior.UTS_BROWSER_SESSIONS === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-  else process.env.UTS_BROWSER_SESSIONS = prior.UTS_BROWSER_SESSIONS;
   if (prior.VERCEL === '1') process.env.VERCEL = '1';
   else delete process.env.VERCEL;
   if (prior.VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
@@ -108,6 +108,8 @@ beforeEach(() => {
   recover.mockResolvedValue(undefined);
   store.mockReset();
   store.mockResolvedValue(true);
+  jest.mocked(checkFirewallRateLimit).mockReset();
+  jest.mocked(checkFirewallRateLimit).mockResolvedValue('allowed');
 });
 
 function initiate(
@@ -411,14 +413,26 @@ describe('a signed-out browser', () => {
   });
 
   test('sends a deployment without UTS browser sign-in to the Enterprise SSO page', async () => {
-    delete process.env.UTS_BROWSER_SESSIONS;
+    const saved = {
+      vercel: process.env.VERCEL,
+      environment: process.env.VERCEL_ENV,
+      target: process.env.VERCEL_TARGET_ENV,
+    };
+    process.env.VERCEL = '1';
+    process.env.VERCEL_ENV = 'preview';
+    process.env.VERCEL_TARGET_ENV = 'preview';
     try {
       const response = await GET(initiate());
       expect(response.status).toBe(303);
       expect(response.headers.get('location')).toBe(`${APP_URL}/users/sign_in?sso=true`);
       expect(response.headers.getSetCookie()).toEqual([]);
     } finally {
-      process.env.UTS_BROWSER_SESSIONS = 'on';
+      if (saved.vercel === undefined) delete process.env.VERCEL;
+      else process.env.VERCEL = saved.vercel;
+      if (saved.environment === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = saved.environment;
+      if (saved.target === undefined) delete process.env.VERCEL_TARGET_ENV;
+      else process.env.VERCEL_TARGET_ENV = saved.target;
     }
   });
 });
@@ -561,5 +575,33 @@ describe('signup JA4 forwarding on /api/auth/uts/sso/initiate', () => {
     expect(new URL(failedOpen.headers.get('location') ?? '').origin).toBe(ISSUER);
     expect(failedOpen.headers.getSetCookie().length).toBeGreaterThan(0);
     expect(calls).toHaveLength(2);
+  });
+
+  test('returns 429 before DB insert when uts-browser-start is limited, and fails open on unavailable', async () => {
+    authorityRead.mockResolvedValueOnce({ kind: 'unbound' });
+    jest.mocked(checkFirewallRateLimit).mockResolvedValueOnce('limited');
+    const limitedUnbound = await GET(initiate(undefined));
+    expect(limitedUnbound.status).toBe(429);
+    expect(binding).not.toHaveBeenCalled();
+
+    authorityRead.mockResolvedValueOnce({ kind: 'initial', authority: AUTHORITY });
+    jest.mocked(checkFirewallRateLimit).mockResolvedValueOnce('limited');
+    const limitedBound = await GET(initiate(undefined));
+    expect(limitedBound.status).toBe(429);
+    expect(store).not.toHaveBeenCalled();
+
+    authorityRead.mockResolvedValueOnce({ kind: 'unbound' });
+    jest.mocked(checkFirewallRateLimit).mockResolvedValueOnce('unavailable');
+    const failedOpen = await GET(initiate(undefined));
+    expect(failedOpen.status).toBe(303);
+    expect(binding).toHaveBeenCalledTimes(1);
+  });
+
+  test('returns 429 when storeBrowserContinuation rejects at the uts_start live cap', async () => {
+    authorityRead.mockResolvedValueOnce({ kind: 'initial', authority: AUTHORITY });
+    store.mockResolvedValueOnce(false);
+    const response = await GET(initiate(undefined));
+    expect(response.status).toBe(429);
+    expect(store).toHaveBeenCalledTimes(1);
   });
 });

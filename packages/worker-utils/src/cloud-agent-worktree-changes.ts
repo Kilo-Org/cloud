@@ -1,14 +1,44 @@
 import { z } from 'zod';
+import {
+  MAX_WORKTREE_CHANGES_BYTES,
+  MAX_WORKTREE_CHANGES_FILES,
+  MAX_WORKTREE_CONTENT_BYTES,
+  MAX_WORKTREE_CONTENT_LINES,
+  MAX_WORKTREE_FILE_BYTES,
+  MAX_WORKTREE_PATCH_LINES,
+  MAX_WORKTREE_SNAPSHOT_BYTES,
+  WORKTREE_CHANGES_SCHEMA_VERSION,
+  WORKTREE_FILE_SCHEMA_VERSION,
+  jsonUtf8ByteLength,
+  utf8ByteLength,
+  type worktreeChangesBaseRefFallbackSchema,
+  worktreeChangesBaseRefSchema,
+  worktreeChangesCapturedAtSchema,
+  worktreeChangesComparisonSchema,
+  worktreeChangesPathSchema,
+  worktreeChangesRevisionSchema,
+  worktreeChangesScopeSchema,
+} from '@kilocode/app-shared/cloud-agent';
 
-export const WORKTREE_CHANGES_SCHEMA_VERSION = 2;
-export const MAX_WORKTREE_CHANGES_FILES = 1_000;
-export const MAX_WORKTREE_CHANGES_BYTES = 256 * 1024;
-export const WORKTREE_FILE_SCHEMA_VERSION = 1;
-export const MAX_WORKTREE_FILE_BYTES = 512 * 1024;
-export const MAX_WORKTREE_SNAPSHOT_BYTES = 10 * 1024 * 1024;
-export const MAX_WORKTREE_PATCH_LINES = 10_000;
-export const MAX_WORKTREE_CONTENT_BYTES = 100 * 1024;
-export const MAX_WORKTREE_CONTENT_LINES = 10_000;
+export {
+  MAX_WORKTREE_CHANGES_BYTES,
+  MAX_WORKTREE_CHANGES_FILES,
+  MAX_WORKTREE_CONTENT_BYTES,
+  MAX_WORKTREE_CONTENT_LINES,
+  MAX_WORKTREE_FILE_BYTES,
+  MAX_WORKTREE_PATCH_LINES,
+  MAX_WORKTREE_SNAPSHOT_BYTES,
+  WORKTREE_CHANGES_SCHEMA_VERSION,
+  WORKTREE_FILE_SCHEMA_VERSION,
+  jsonStringUtf8ByteLength,
+  jsonUtf8ByteLength,
+  utf8ByteLength,
+  worktreeChangesBaseRefFallbackSchema,
+  worktreeChangesCapturedAtSchema,
+  worktreeChangesComparisonSchema,
+  worktreeChangesRevisionSchema,
+  worktreeChangesScopeSchema,
+} from '@kilocode/app-shared/cloud-agent';
 
 function hasAtMostLines(text: string, limit: number): boolean {
   let lines = text.length > 0 && !text.endsWith('\n') ? 1 : 0;
@@ -19,42 +49,12 @@ function hasAtMostLines(text: string, limit: number): boolean {
   return lines <= limit;
 }
 
-export const worktreeChangesRevisionSchema = z
-  .number()
-  .int()
-  .positive()
-  .max(Number.MAX_SAFE_INTEGER);
-export const worktreeChangesCapturedAtSchema = z.string().datetime({ offset: true });
-const commitSchema = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
-const baseRefSchema = z
-  .string()
-  .min(1)
-  .max(1024)
-  .refine(ref => !ref.startsWith('-') && !ref.includes('\0'), 'Invalid comparison ref');
-export const worktreeChangesBaseRefFallbackSchema = z
-  .object({
-    requested: baseRefSchema,
-    used: baseRefSchema,
-  })
-  .strict();
-
-export const worktreeChangesComparisonSchema = z
-  .object({
-    baseRef: baseRefSchema,
-    mergeBase: commitSchema,
-    head: commitSchema,
-    baseRefFallback: worktreeChangesBaseRefFallbackSchema.optional(),
-  })
-  .strict();
-
 export const worktreeChangesRemoteDivergenceSchema = z
   .object({
     ahead: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
     behind: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   })
   .strict();
-
-export const worktreeChangesScopeSchema = z.enum(['uncommitted', 'against-base-branch']);
 
 export function worktreeFileIdentity(file: {
   path: string;
@@ -65,16 +65,7 @@ export function worktreeFileIdentity(file: {
 
 export const worktreeChangesFileSchema = z
   .object({
-    path: z
-      .string()
-      .min(1)
-      .max(4096)
-      .refine(
-        path =>
-          !path.includes('\0') &&
-          path.split('/').every(part => part !== '' && part !== '.' && part !== '..'),
-        'Expected a repository-relative path'
-      ),
+    path: worktreeChangesPathSchema,
     status: z.enum(['added', 'modified', 'deleted']),
     scope: worktreeChangesScopeSchema.optional(),
     additions: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
@@ -88,7 +79,7 @@ export const worktreeChangesFileSchema = z
 export const worktreeChangesCaptureRequestSchema = z
   .object({
     revision: worktreeChangesRevisionSchema,
-    baseRef: baseRefSchema.optional(),
+    baseRef: worktreeChangesBaseRefSchema.optional(),
   })
   .strict();
 
@@ -100,18 +91,18 @@ const captureFields = {
   truncated: z.boolean(),
 };
 
-export const worktreeChangesCaptureSchema = z
+const worktreeChangesCaptureBaseSchema = z
   .object(captureFields)
   .strict()
   .refine(
     capture => new Set(capture.files.map(worktreeFileIdentity)).size === capture.files.length,
     'Worktree summary identities must be unique'
-  )
-  .refine(
-    capture =>
-      new TextEncoder().encode(JSON.stringify(capture)).byteLength <= MAX_WORKTREE_CHANGES_BYTES,
-    'Worktree summary exceeds the size limit'
   );
+
+export const worktreeChangesCaptureSchema = worktreeChangesCaptureBaseSchema.refine(
+  capture => jsonUtf8ByteLength(capture) <= MAX_WORKTREE_CHANGES_BYTES,
+  'Worktree summary exceeds the size limit'
+);
 
 const savedWorktreeChangesFileSchema = worktreeChangesFileSchema
   .extend({ revision: worktreeChangesRevisionSchema })
@@ -125,8 +116,7 @@ const legacyWorktreeChangesSnapshotSchema = z
   })
   .strict()
   .refine(
-    snapshot =>
-      new TextEncoder().encode(JSON.stringify(snapshot)).byteLength <= MAX_WORKTREE_CHANGES_BYTES,
+    snapshot => jsonUtf8ByteLength(snapshot) <= MAX_WORKTREE_CHANGES_BYTES,
     'Saved worktree summary exceeds the size limit'
   );
 
@@ -191,8 +181,6 @@ const savedWorktreeChangesSnapshotSchema = z
 
 export type WorktreeChangesSnapshot = z.infer<typeof savedWorktreeChangesSnapshotSchema>;
 
-const worktreeTextEncoder = new TextEncoder();
-
 export function finalizeWorktreeChangesSnapshot(
   candidate: unknown
 ): WorktreeChangesSnapshot | null {
@@ -205,7 +193,7 @@ export function finalizeWorktreeChangesSnapshot(
     files: files.slice(0, length),
     truncated,
   });
-  const sizeOf = (value: unknown) => worktreeTextEncoder.encode(JSON.stringify(value)).byteLength;
+  const sizeOf = (value: unknown) => jsonUtf8ByteLength(value);
 
   const complete = asSnapshot(files.length, parsed.data.truncated);
   if (sizeOf(complete) <= MAX_WORKTREE_CHANGES_BYTES) return complete;
@@ -243,14 +231,19 @@ export function finalizeWorktreeChangesSnapshot(
 }
 
 export const worktreeChangesSnapshotSchema = z.unknown().transform((value, context) => {
-  const legacy = legacyWorktreeChangesSnapshotSchema.safeParse(value);
-  const candidate = legacy.success
-    ? {
-        ...legacy.data,
-        schemaVersion: WORKTREE_CHANGES_SCHEMA_VERSION,
-        files: legacy.data.files.map(file => ({ ...file, revision: legacy.data.revision })),
-      }
-    : value;
+  const legacyCandidate =
+    typeof value === 'object' &&
+    value !== null &&
+    (value as { schemaVersion?: unknown }).schemaVersion === 1;
+  const legacy = legacyCandidate ? legacyWorktreeChangesSnapshotSchema.safeParse(value) : null;
+  const candidate =
+    legacy?.success === true
+      ? {
+          ...legacy.data,
+          schemaVersion: WORKTREE_CHANGES_SCHEMA_VERSION,
+          files: legacy.data.files.map(file => ({ ...file, revision: legacy.data.revision })),
+        }
+      : value;
   const finalized = finalizeWorktreeChangesSnapshot(candidate);
   if (finalized !== null) return finalized;
   context.addIssue({ code: 'custom', message: 'Invalid saved worktree summary' });
@@ -282,7 +275,7 @@ export const worktreeFileOmissionReasonSchema = z.enum([
   'capture_failed',
 ]);
 
-export const worktreeFileRecordSchema = z
+const worktreeFileRecordBaseSchema = z
   .object({
     schemaVersion: z.literal(WORKTREE_FILE_SCHEMA_VERSION),
     revision: worktreeChangesRevisionSchema,
@@ -311,7 +304,7 @@ export const worktreeFileRecordSchema = z
           text: z
             .string()
             .refine(
-              text => new TextEncoder().encode(text).byteLength < MAX_WORKTREE_CONTENT_BYTES,
+              text => utf8ByteLength(text) < MAX_WORKTREE_CONTENT_BYTES,
               'Worktree content exceeds the size limit'
             )
             .refine(
@@ -325,13 +318,14 @@ export const worktreeFileRecordSchema = z
         .strict(),
     ]),
   })
-  .strict()
-  .refine(
-    file => new TextEncoder().encode(JSON.stringify(file)).byteLength <= MAX_WORKTREE_FILE_BYTES,
-    'Worktree file record exceeds the size limit'
-  );
+  .strict();
 
-export const worktreeRecoverySchema = z
+export const worktreeFileRecordSchema = worktreeFileRecordBaseSchema.refine(
+  file => jsonUtf8ByteLength(file) <= MAX_WORKTREE_FILE_BYTES,
+  'Worktree file record exceeds the size limit'
+);
+
+const worktreeRecoveryBaseSchema = z
   .object({
     files: z
       .array(
@@ -349,20 +343,48 @@ export const worktreeRecoverySchema = z
   .refine(
     value => new Set(value.files.map(file => file.path)).size === value.files.length,
     'Recovery paths must be unique'
-  )
-  .refine(
-    value =>
-      new TextEncoder().encode(JSON.stringify(value)).byteLength <= MAX_WORKTREE_CHANGES_BYTES,
-    'Worktree recovery exceeds the size limit'
   );
+
+export const worktreeRecoverySchema = worktreeRecoveryBaseSchema.refine(
+  value => jsonUtf8ByteLength(value) <= MAX_WORKTREE_CHANGES_BYTES,
+  'Worktree recovery exceeds the size limit'
+);
 
 export type WorktreeRecovery = z.infer<typeof worktreeRecoverySchema>;
 
+export function worktreeSnapshotCaptureByteLength(capture: {
+  summary: unknown;
+  files: readonly unknown[];
+  recovery?: unknown;
+}): number | null {
+  const summaryBytes = jsonUtf8ByteLength(capture.summary);
+  if (summaryBytes > MAX_WORKTREE_CHANGES_BYTES) return null;
+  let filesBytes = 0;
+  for (const file of capture.files) {
+    const fileBytes = jsonUtf8ByteLength(file);
+    if (fileBytes > MAX_WORKTREE_FILE_BYTES) return null;
+    filesBytes += fileBytes;
+  }
+  let recoveryBytes = 0;
+  if (capture.recovery !== undefined) {
+    recoveryBytes = jsonUtf8ByteLength(capture.recovery);
+    if (recoveryBytes > MAX_WORKTREE_CHANGES_BYTES) return null;
+  }
+  const separatorBytes = capture.files.length > 0 ? capture.files.length - 1 : 0;
+  const snapshotBytes =
+    23 +
+    summaryBytes +
+    filesBytes +
+    separatorBytes +
+    (capture.recovery !== undefined ? 12 + recoveryBytes : 0);
+  return snapshotBytes <= MAX_WORKTREE_SNAPSHOT_BYTES ? snapshotBytes : null;
+}
+
 export const worktreeSnapshotCaptureSchema = z
   .object({
-    summary: worktreeChangesCaptureSchema,
-    files: z.array(worktreeFileRecordSchema).max(MAX_WORKTREE_CHANGES_FILES),
-    recovery: worktreeRecoverySchema.optional(),
+    summary: worktreeChangesCaptureBaseSchema,
+    files: z.array(worktreeFileRecordBaseSchema).max(MAX_WORKTREE_CHANGES_FILES),
+    recovery: worktreeRecoveryBaseSchema.optional(),
   })
   .strict()
   .refine(({ summary, files }) => {
@@ -382,8 +404,7 @@ export const worktreeSnapshotCaptureSchema = z
     });
   }, 'Worktree file records do not match the summary')
   .refine(
-    capture =>
-      new TextEncoder().encode(JSON.stringify(capture)).byteLength <= MAX_WORKTREE_SNAPSHOT_BYTES,
+    capture => worktreeSnapshotCaptureByteLength(capture) !== null,
     'Worktree snapshot exceeds the size limit'
   );
 

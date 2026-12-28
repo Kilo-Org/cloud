@@ -17,31 +17,31 @@ import {
   STS_USER_DATA_EXPORT_DOWNLOAD,
 } from '@kilocode/sts-contracts';
 import {
-  USER_DATA_EXPORT_ASSERTION_TTL_SECONDS,
   USER_DATA_EXPORT_AUDIENCE,
+  withinExportAssertionBounds,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
   EXPORT_DISPATCH_TARGET_HEADER,
   verifyExportDispatchTarget,
 } from '@kilocode/worker-utils/export-dispatch-target';
-import { logExportEvent, safeError } from './observability';
+import { logExportEvent, safeError } from './logging';
 import { readOptionalUserDataExportSecret, readUserDataExportSecret } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   RESOURCE_METADATA_PATH,
   stsFeedAuthFromEnv,
+  USER_DATA_EXPORT_ARCHIVE_CONTENT_DISPOSITION,
   type UserBearerEnv,
   type UtsUserGate,
 } from '@kilocode/worker-uts-auth';
 import {
+  USER_DATA_EXPORT_UTS_ROUTES,
   userDataExportGate,
   userDataExportUtsRouteName,
-  withinExportAssertionBounds,
   type UserDataExportUtsRouteName,
 } from './uts-route';
 
 const DOWNLOAD_EXPIRES_SECONDS = 300;
-const DOWNLOAD_CONTENT_DISPOSITION = 'attachment; filename="kilo-data-export.jsonl.gz"';
 const MAX_INTERNAL_REQUEST_BYTES = 16_384;
 
 /**
@@ -108,6 +108,33 @@ function userBearerEnv(env: ExportEnv): UserBearerEnv {
   };
 }
 
+/**
+ * The RFC 9110 challenge for a user-proof refusal, with a `no-store` cache policy. A missing
+ * credential gets a bare `Bearer` challenge (RFC 6750 §3.1); a rejected one names
+ * `invalid_token`. The metadata URL is advertised only while the deployment serves it.
+ */
+async function userProofUnauthorizedResponse(
+  env: ExportEnv,
+  invalidToken: boolean
+): Promise<Response> {
+  const params = invalidToken ? ['error="invalid_token"'] : [];
+  const metadata = userDataExportGate.metadata(userBearerEnv(env));
+  if (metadata.status === 200) {
+    const { resource } = (await metadata.json()) as { resource: string };
+    params.push(`resource_metadata="${resource}${RESOURCE_METADATA_PATH}"`);
+  }
+  return Response.json(
+    { error: 'Unauthorized' },
+    {
+      status: 401,
+      headers: {
+        'cache-control': 'no-store',
+        'www-authenticate': params.length === 0 ? 'Bearer' : `Bearer ${params.join(', ')}`,
+      },
+    }
+  );
+}
+
 /** The legacy assertion's user, held to its 5-minute bound; null when it does not verify. */
 async function legacyUserId(token: string, nextAuthSecret: string): Promise<string | null> {
   const verified = await verifyKiloToken(token, nextAuthSecret, {
@@ -122,8 +149,7 @@ async function legacyUserId(token: string, nextAuthSecret: string): Promise<stri
   if (
     payload.iat === undefined ||
     payload.exp === undefined ||
-    payload.iat > now + 30 ||
-    payload.exp - payload.iat > USER_DATA_EXPORT_ASSERTION_TTL_SECONDS
+    !withinExportAssertionBounds({ iat: payload.iat, exp: payload.exp }, now)
   ) {
     return null;
   }
@@ -210,10 +236,23 @@ async function admitDispatchTarget(
   return matched ? 'match' : 'mismatch';
 }
 
+class RequestBodyTooLargeError extends Error {
+  constructor() {
+    super('Request body is too large');
+    this.name = 'RequestBodyTooLargeError';
+  }
+}
+
+class InvalidJsonBodyError extends Error {
+  constructor() {
+    super('Invalid JSON request body');
+    this.name = 'InvalidJsonBodyError';
+  }
+}
+
 async function readJson(request: Request): Promise<unknown> {
   const length = request.headers.get('content-length');
-  if (length && Number(length) > MAX_INTERNAL_REQUEST_BYTES)
-    throw new Error('Request body is too large');
+  if (length && Number(length) > MAX_INTERNAL_REQUEST_BYTES) throw new RequestBodyTooLargeError();
   if (!request.body) return null;
   const bodyStream = request.body as ReadableStream<Uint8Array>;
   const reader = bodyStream.getReader();
@@ -225,7 +264,7 @@ async function readJson(request: Request): Promise<unknown> {
     size += result.value.byteLength;
     if (size > MAX_INTERNAL_REQUEST_BYTES) {
       await reader.cancel('Request body is too large');
-      throw new Error('Request body is too large');
+      throw new RequestBodyTooLargeError();
     }
     chunks.push(result.value);
   }
@@ -235,7 +274,11 @@ async function readJson(request: Request): Promise<unknown> {
     body.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return JSON.parse(new TextDecoder().decode(body)) as unknown;
+  try {
+    return JSON.parse(new TextDecoder().decode(body)) as unknown;
+  } catch {
+    throw new InvalidJsonBodyError();
+  }
 }
 
 export default {
@@ -281,11 +324,14 @@ export default {
       else void log;
       return authentication.status === 'refused'
         ? authentication.response
-        : Response.json({ error: 'Unauthorized' }, { status: 401 });
+        : await userProofUnauthorizedResponse(
+            env,
+            extractBearerToken(request.headers.get('authorization')) !== null
+          );
     }
     const kiloUserId = authentication.userId;
     try {
-      if (request.method === 'POST' && url.pathname === '/internal/exports/dispatch') {
+      if (request.method === 'POST' && url.pathname === USER_DATA_EXPORT_UTS_ROUTES.dispatch.path) {
         const parsed = AdmitExportSchema.safeParse(await readJson(request));
         if (!parsed.success) {
           logExportEvent('warn', 'export_http_invalid_request', {
@@ -311,7 +357,7 @@ export default {
                 { error: 'Authentication unavailable' },
                 { status: 503, headers: { 'Retry-After': '30' } }
               )
-            : Response.json({ error: 'Unauthorized' }, { status: 401 });
+            : await userProofUnauthorizedResponse(env, true);
         }
         const { createStateDb } = await import('./databases');
         const state = createStateDb(env.PRIMARY_STATE_DB);
@@ -346,7 +392,7 @@ export default {
         });
         return Response.json({ accepted: true }, { status: 202 });
       }
-      if (request.method === 'POST' && url.pathname === '/internal/exports/download') {
+      if (request.method === 'POST' && url.pathname === USER_DATA_EXPORT_UTS_ROUTES.download.path) {
         const parsed = DownloadRequestSchema.safeParse(await readJson(request));
         if (!parsed.success) {
           logExportEvent('warn', 'export_http_invalid_request', {
@@ -356,10 +402,22 @@ export default {
           return Response.json({ error: 'Invalid download request' }, { status: 400 });
         }
         const { createStateDb } = await import('./databases');
-        const object = await createStateDb(env.PRIMARY_STATE_DB).readyObject(
-          parsed.data.exportId,
-          kiloUserId
-        );
+        let object;
+        try {
+          object = await createStateDb(env.PRIMARY_STATE_DB).readyObject(
+            parsed.data.exportId,
+            kiloUserId
+          );
+        } catch (error) {
+          logExportEvent('error', 'export_download_state_unavailable', {
+            exportId: parsed.data.exportId,
+            ...safeError(error),
+          });
+          return Response.json(
+            { error: 'Export unavailable' },
+            { status: 503, headers: { 'Retry-After': '30' } }
+          );
+        }
         if (!object) {
           logExportEvent('warn', 'export_download_not_found', { exportId: parsed.data.exportId });
           return Response.json({ error: 'Export not found' }, { status: 404 });
@@ -402,7 +460,7 @@ export default {
           object.r2_object_key,
           expiration.expiresIn,
           {
-            responseContentDisposition: DOWNLOAD_CONTENT_DISPOSITION,
+            responseContentDisposition: USER_DATA_EXPORT_ARCHIVE_CONTENT_DISPOSITION,
             signingTime: expiration.signedAt,
           }
         );
@@ -422,7 +480,13 @@ export default {
         path: url.pathname,
         ...safeError(error),
       });
-      return Response.json({ error: 'Invalid request' }, { status: 400 });
+      if (error instanceof RequestBodyTooLargeError) {
+        return Response.json({ error: 'Request body is too large' }, { status: 413 });
+      }
+      if (error instanceof InvalidJsonBodyError) {
+        return Response.json({ error: 'Invalid request' }, { status: 400 });
+      }
+      return Response.json({ error: 'Internal server error' }, { status: 500 });
     }
   },
   async queue(batch: MessageBatch<unknown>, env: ExportEnv): Promise<void> {

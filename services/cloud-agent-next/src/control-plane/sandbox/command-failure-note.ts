@@ -160,10 +160,12 @@ export async function consumeCommandFailureNote(
   await storage.delete(key);
 }
 
+/** Synchronous view of DO storage used inside a route-deletion transaction. */
+export type SyncNoteStorage = {
+  delete(key: string): boolean;
+};
+
 /** Drops the session's note, whatever its attempt: the route is gone. */
-export async function forgetCommandFailureNote(
-  storage: NoteStorage,
-  sessionId: string
-): Promise<void> {
-  await storage.delete(noteKey(sessionId));
+export function forgetCommandFailureNoteSync(storage: SyncNoteStorage, sessionId: string): void {
+  storage.delete(noteKey(sessionId));
 }

@@ -21,7 +21,8 @@ export function isWebSocketUpgrade(request: Request): boolean {
  * The fields stay bounded: the destination host and method, the final status,
  * the elapsed time and the layer that produced the line. The path and query
  * can hold a join token or an application user id, and a header or body can
- * hold a credential, so none of them is read.
+ * hold a credential, so none of them is read. A workload can also place a
+ * control-plane credential or a network-secret alias in the hostname.
  */
 export function logContainerEgressWebSocketAttempt(input: {
   request: Request;
@@ -30,12 +31,13 @@ export function logContainerEgressWebSocketAttempt(input: {
   threw: boolean;
 }): void {
   try {
+    const { hostname } = new URL(input.request.url);
     logger
       .withFields({
         logTag: CONTAINER_EGRESS_WEBSOCKET_ATTEMPT_LOG_TAG,
         // Presence of this line is the proof that the handler ran at all.
         containersOutboundRan: true,
-        host: new URL(input.request.url).hostname,
+        host: /kcp\d+\./.test(hostname) ? '[redacted]' : hostname,
         method: input.request.method,
         status: input.status,
         durationMs: input.durationMs,

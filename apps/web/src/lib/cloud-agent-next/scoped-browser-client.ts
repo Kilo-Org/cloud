@@ -34,6 +34,59 @@ export type ScopedCloudAgentClient = {
   mutation(path: string, input: unknown): Promise<unknown>;
 };
 
+type SsoAuthority = Awaited<ReturnType<typeof lookupRequiredSso>>;
+type DelegationAuthority = Awaited<ReturnType<typeof getResourceDelegationAuthority>>;
+
+// A request's Headers instance is its identity: entries never cross request boundaries and are
+// collected with the request. Batched reads share one in-flight/resolved answer per scope.
+const ssoAuthoritiesByRequest = new WeakMap<Headers, Map<string, Promise<SsoAuthority>>>();
+const delegationAuthoritiesByRequest = new WeakMap<
+  Headers,
+  Map<string, Promise<DelegationAuthority>>
+>();
+
+function sharedLookupRequiredSso(org: string, headers: Headers): Promise<SsoAuthority> {
+  const key = org.toLowerCase();
+  let entries = ssoAuthoritiesByRequest.get(headers);
+  if (!entries) {
+    entries = new Map();
+    ssoAuthoritiesByRequest.set(headers, entries);
+  }
+  const requestEntries = entries;
+  let shared = requestEntries.get(key);
+  if (!shared) {
+    shared = lookupRequiredSso(org, headers).catch(error => {
+      requestEntries.delete(key);
+      throw error;
+    });
+    requestEntries.set(key, shared);
+  }
+  return shared;
+}
+
+function sharedGetResourceDelegationAuthority(
+  user: ScopedBrowserContext['user'],
+  headers: Headers,
+  org: string
+): Promise<DelegationAuthority> {
+  const key = `${user.id}\n${org.toLowerCase()}`;
+  let entries = delegationAuthoritiesByRequest.get(headers);
+  if (!entries) {
+    entries = new Map();
+    delegationAuthoritiesByRequest.set(headers, entries);
+  }
+  const requestEntries = entries;
+  let shared = requestEntries.get(key);
+  if (!shared) {
+    shared = getResourceDelegationAuthority(user, { headers, organizationId: org }).catch(error => {
+      requestEntries.delete(key);
+      throw error;
+    });
+    requestEntries.set(key, shared);
+  }
+  return shared;
+}
+
 /**
  * Mint one `kilo-web` browser-session grant for `target` and return a tRPC client bound to the
  * Cloud Agent Next origin. The caller never sends a legacy bearer: a request that carries an
@@ -74,14 +127,14 @@ export async function createScopedCloudAgentClient(
     // reads: both must hold before the mint, and neither depends on the other's answer.
     const [sso] = await Promise.all([
       untilAborted(
-        lookupRequiredSso(org).catch(() => {
+        sharedLookupRequiredSso(org, headersList).catch(() => {
           throw unavailable();
         }),
         signal,
         unavailable
       ),
       untilAborted(
-        getResourceDelegationAuthority(ctx.user, { headers: headersList, organizationId: org }),
+        sharedGetResourceDelegationAuthority(ctx.user, headersList, org),
         signal,
         unavailable
       ),

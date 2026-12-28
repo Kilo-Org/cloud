@@ -1,3 +1,10 @@
+import {
+  SESSION_SYNC_ID_MAX_CHARS,
+  SESSION_TITLE_MAX_CHARS,
+  sessionSyncTenantSchema,
+  sessionSyncUserIDSchema,
+  type SessionSyncTenant,
+} from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 
 /**
@@ -19,8 +26,8 @@ export const SESSION_SYNC_SUMMARY_IDS_MAX = 200;
 export const SESSION_SYNC_LIST_DEFAULT_LIMIT = 50;
 export const SESSION_SYNC_LIST_MAX_LIMIT = 200;
 
-const idSchema = z.string().min(1).max(256);
-const sessionIdSchema = z.string().min(3).max(256).startsWith('ses');
+const idSchema = sessionSyncUserIDSchema;
+const sessionIdSchema = z.string().min(3).max(SESSION_SYNC_ID_MAX_CHARS).startsWith('ses');
 /** Whether a value can name a stored Session Sync session; an id outside this space has none. */
 export function isSessionSyncSessionID(value: string): boolean {
   return sessionIdSchema.safeParse(value).success;
@@ -31,11 +38,7 @@ const statusValueSchema = z
   .max(64)
   .regex(/^[a-z][a-z0-9_-]*$/);
 
-export const sessionSyncTenantSchema = z.discriminatedUnion('type', [
-  z.strictObject({ type: z.literal('user'), id: idSchema }),
-  z.strictObject({ type: z.literal('organization'), id: z.uuid() }),
-]);
-export type SessionSyncTenant = z.infer<typeof sessionSyncTenantSchema>;
+export { sessionSyncTenantSchema, type SessionSyncTenant };
 
 export const sessionSyncPrincipalSchema = z
   .strictObject({ userID: idSchema, tenant: sessionSyncTenantSchema })
@@ -68,7 +71,7 @@ export const hostedPrecreateRequestSchema = z.strictObject({
   allocationID: idSchema.optional(),
   cloudAgentSessionId: idSchema.optional(),
   createdOnPlatform: z.string().min(1).max(64).optional(),
-  title: z.string().max(1024).optional(),
+  title: z.string().max(SESSION_TITLE_MAX_CHARS).optional(),
   /** A hosted session never uses the local idle policy. */
   retentionPolicy: z.literal('hosted_explicit').optional(),
   /**
@@ -96,12 +99,12 @@ export const hostedMetadataRequestSchema = z
     version: z.literal(1),
     principal: sessionSyncPrincipalSchema,
     /** A user rename; `null` or `''` clears it and the CLI title applies again. */
-    title: z.string().max(1024).nullable().optional(),
+    title: z.string().max(SESSION_TITLE_MAX_CHARS).nullable().optional(),
     /**
      * A generated title applied atomically only when the session has no real effective title yet
      * (missing, blank, or creation placeholder). Never overwrites a user rename or real title.
      */
-    generatedTitle: z.string().min(1).max(1024).optional(),
+    generatedTitle: z.string().min(1).max(SESSION_TITLE_MAX_CHARS).optional(),
     /** Hosted execution status; `null` clears it. */
     status: statusValueSchema.nullable().optional(),
     /** Marks activity at this instant; the object coalesces the summary write. */
@@ -122,7 +125,7 @@ export const hostedDeleteCleanupSchema = z.discriminatedUnion('mode', [
   z.strictObject({ mode: z.literal('live') }),
   z.strictObject({
     mode: z.literal('authorized_journal'),
-    cloudAgentSessionId: z.string().min(1).max(256),
+    cloudAgentSessionId: z.string().min(1).max(SESSION_SYNC_ID_MAX_CHARS),
   }),
 ]);
 export type HostedDeleteCleanup = z.infer<typeof hostedDeleteCleanupSchema>;
@@ -203,7 +206,7 @@ export const sessionListRequestSchema = z.strictObject({
   /** Rows with activity at or after this instant; an active/recent filter. */
   activeOrRecentSince: z.number().int().nonnegative().optional(),
   /** Case-insensitive substring of the effective title. */
-  search: z.string().min(1).max(256).optional(),
+  search: z.string().min(1).max(SESSION_SYNC_ID_MAX_CHARS).optional(),
   createdOnPlatform: z.string().min(1).max(64).optional(),
   cloudAgentOnly: z.boolean().optional(),
   cursor: z.string().min(1).max(4096).optional(),

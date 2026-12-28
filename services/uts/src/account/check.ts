@@ -13,6 +13,7 @@ import {
 import { z } from 'zod';
 import { IdentityStoreError, type WaitUntil, withIdentityStore } from '../db/client';
 import { readBoundedJson } from '../request-body';
+import { RETRY_AFTER_SECONDS } from '../oauth/errors';
 import { jsonResponse } from '../responses';
 import {
   NO_VERIFIER_RETRY_SECONDS,
@@ -20,22 +21,25 @@ import {
   refuseServiceWorkload,
   type ServiceTokenVerifier,
 } from '../subjects/service-tokens';
-import {
-  type AccountCanary,
-  accountCanaryAdmits,
-  accountCanaryRefused,
-  logAccountCanaryRefused,
-} from './canary';
 
 /** An account check names one subject or one email: no caller needs more. */
 const MAX_BODY_BYTES = 4 * 1024;
 
 /**
- * `POST /internal/accounts/check`, scope `uts:accounts.read`: whether UTS holds an account with
- * exactly the given id. The read runs on the read replica (login `uts_reader`, the
- * `uts_read.accounts` view) as one primary-key probe, so it sees only what the replica has
- * applied. The answer is one boolean and never echoes the id; nothing caches it. While the
- * replica is unbound or cannot answer, the route fails closed (503/500) instead of answering
+ * The three internal account check routes, scope `uts:accounts.read`, all `POST`:
+ *
+ * - `/internal/accounts/check` with `AccountCheckRequestSchema` (`app_user_id`): whether UTS holds
+ *   an account with exactly the given id. Reads the read replica (login `uts_reader`, the
+ *   `uts_read.accounts` view) as one primary-key probe, so it sees only what the replica has
+ *   applied.
+ * - `/internal/accounts/email-exists` with `AccountEmailExistsRequestSchema` (`email`): whether the
+ *   primary store holds an active or blocked account with that email.
+ * - `/internal/accounts/email-reserved` with `AccountEmailReservedRequestSchema` (`app_user_id`,
+ *   `email`): whether the primary store has a pending mailbox move reserving that subject or
+ *   primary email.
+ *
+ * Each answer is one boolean and never echoes the input; nothing caches it. While the needed
+ * store is unbound or cannot answer, each route fails closed (503/500) instead of answering
  * `exists: false`.
  */
 
@@ -47,9 +51,6 @@ const ExistsRowSchema = z.object({ exists: z.boolean() });
 /** One primary-key probe of the reader view; the id is a bound parameter, never interpolated. */
 const ACCOUNT_EXISTS_STATEMENT =
   'SELECT EXISTS (SELECT 1 FROM uts_read.accounts AS account WHERE account.id = $1) AS exists';
-
-/** Seconds a caller waits after a retryable replica failure. */
-const RETRY_AFTER_SECONDS = 2;
 
 /** Each call opens one replica connection for its statement and closes it in the background. */
 export function replicaAccountCheck(
@@ -100,8 +101,6 @@ export function primaryMailboxReservationCheck(
 
 export type AccountCheckDeps = {
   serviceTokens: ServiceTokenVerifier;
-  /** The production canary: whether the one configured app user id is the only one admitted. */
-  canary: AccountCanary;
   /** Null until the environment binds the read-replica config. */
   check: AccountCheckRead | null;
   emailExists?: AccountCheckRead;
@@ -123,7 +122,7 @@ export function isAccountCheckPath(pathname: string): boolean {
   );
 }
 
-/** Answers `POST /internal/accounts/check`, or null when `pathname` is another route. */
+/** Answers one of the three internal account check routes, or null for another route. */
 export async function handleAccountCheckRequest(
   request: Request,
   pathname: string,
@@ -166,10 +165,6 @@ export async function handleAccountCheckRequest(
     const parsed = AccountCheckRequestSchema.safeParse(body);
     if (!parsed.success) return jsonResponse({ error: 'invalid_request' }, 400);
     key = parsed.data.app_user_id;
-    if (!accountCanaryAdmits(deps.canary, key)) {
-      logAccountCanaryRefused(UTS_ACCOUNT_CHECK_SCOPE);
-      return accountCanaryRefused();
-    }
   }
   return answerLookup(() => read(key));
 }

@@ -1,4 +1,4 @@
-import { createElement, type ReactNode } from 'react';
+import { createElement, Fragment, type ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -38,9 +38,7 @@ const h = vi.hoisted(() => ({
     refetch: vi.fn(),
   },
   profileList: {
-    orgProfiles: [] as TestProfile[],
-    personalProfiles: [] as TestProfile[],
-    effectiveDefaultId: null as string | null,
+    profiles: [] as TestProfile[],
     isLoading: false,
     isError: false,
     error: undefined,
@@ -53,13 +51,31 @@ const permissionState = vi.hoisted(() => ({
   permission: 'allowed' as 'resolving' | 'allowed' | 'read-only',
 }));
 
+vi.mock('@shopify/flash-list', () => ({
+  FlashList: (props: {
+    data?: unknown[];
+    keyExtractor?: (item: unknown, index: number) => string;
+    renderItem?: (info: { item: unknown; index: number }) => ReactNode;
+  }) =>
+    createElement(
+      'FlashList',
+      { ...props, ref: undefined },
+      (props.data ?? []).map((item, index) =>
+        createElement(
+          Fragment,
+          { key: props.keyExtractor?.(item, index) ?? index },
+          props.renderItem?.({ item, index }) ?? null
+        )
+      )
+    ),
+}));
 vi.mock('@/lib/hooks/use-repo-bindings', () => ({
   useRepoBindings: () => h.bindingsQuery,
   useRepoBindingMutations: () => h.mutations,
   useRepoOptions: () => h.repoOptions,
 }));
 vi.mock('@/lib/hooks/use-agent-profiles', () => ({
-  useAgentProfileList: () => h.profileList,
+  useAgentProfileMetadataList: () => h.profileList,
 }));
 vi.mock('@/lib/hooks/use-can-manage-profiles', () => ({
   useOrganizationProfilePermission: () => permissionState.permission,
@@ -143,9 +159,7 @@ describe('RepoBindingsScreen add form', () => {
       isRefetching: false,
     });
     Object.assign(h.profileList, {
-      orgProfiles: [],
-      personalProfiles: [PROFILE],
-      effectiveDefaultId: null,
+      profiles: [PROFILE],
       isLoading: false,
       isError: false,
       isRefetching: false,
@@ -198,7 +212,7 @@ describe('RepoBindingsScreen add form', () => {
     // Reserved height with nothing to say yet: the hint cannot push Add down.
     expect(hintCopies(renderer.root)).toBe(1);
 
-    Object.assign(h.profileList, { personalProfiles: [] });
+    Object.assign(h.profileList, { profiles: [] });
     act(() => {
       rerenderScreen(renderer, queryClient);
     });

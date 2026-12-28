@@ -2,7 +2,16 @@ import { hkdfSync } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import jwt from 'jsonwebtoken';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import type * as CounterRedisModule from '@/tests/helpers/counter-redis.helper';
+import { counterRedis } from '@/tests/helpers/counter-redis.helper';
 import { POST } from './route';
+
+jest.mock('@kilocode/web-shared/lib/redis', () => ({
+  getRedisClient: () =>
+    jest
+      .requireActual<typeof CounterRedisModule>('@/tests/helpers/counter-redis.helper')
+      .counterRedis.getClient(),
+}));
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   NEXTAUTH_URL: 'http://localhost:3000',
@@ -33,6 +42,7 @@ function verifySiteverifyCalls() {
 }
 
 beforeEach(() => {
+  counterRedis.reset();
   global.fetch = jest
     .fn()
     .mockImplementation(async () => Response.json({ success: true, hostname: 'localhost' }));
@@ -51,6 +61,13 @@ afterEach(() => {
 });
 
 describe('POST /api/auth/verify-turnstile request body', () => {
+  it('rejects oversized JSON without asking Siteverify', async () => {
+    const response = await POST(createRequest(' '.repeat(8 * 1024) + '{"token":"fixture"}'));
+
+    expect(response.status).toBe(413);
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
   it('returns 400 for malformed JSON body', async () => {
     const response = await POST(createRequest('not-json{'));
 
@@ -123,6 +140,31 @@ describe('POST /api/auth/verify-turnstile provider verification', () => {
     } finally {
       timeout.mockRestore();
     }
+  });
+});
+
+describe('POST /api/auth/verify-turnstile rate limit', () => {
+  const verifyFrom = (address: string) =>
+    POST(createRequest(JSON.stringify({ token: 'turnstile-token' }), address));
+
+  it('stops asking Siteverify once one address spends its budget', async () => {
+    for (let attempt = 0; attempt < 60; attempt++) {
+      expect((await verifyFrom('1.2.3.4')).status).toBe(200);
+    }
+
+    const limited = await verifyFrom('1.2.3.4');
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get('Retry-After')).toBe('60');
+    expect(global.fetch).toHaveBeenCalledTimes(60);
+
+    expect((await verifyFrom('5.6.7.8')).status).toBe(200);
+  });
+
+  it('refuses with a retryable 503 when the limiter cannot answer', async () => {
+    counterRedis.takeDown();
+
+    expect((await verifyFrom('1.2.3.4')).status).toBe(503);
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 });
 

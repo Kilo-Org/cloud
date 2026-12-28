@@ -1,11 +1,7 @@
 import 'server-only';
 
 import { TRPCError } from '@trpc/server';
-import {
-  SESSION_INGEST_RENAME_NOTIFY_SCOPE,
-  SESSION_INGEST_DELETE_SCOPE,
-  resourceOriginOf,
-} from '@kilocode/uts-contracts';
+import * as UtsContracts from '@kilocode/uts-contracts';
 import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
@@ -20,10 +16,10 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 
 const OPERATIONS = {
-  read: { scope: 'session-ingest:sessions.read' },
-  share: { scope: 'session-ingest:sessions.share' },
-  delete: { scope: SESSION_INGEST_DELETE_SCOPE },
-  renameNotify: { scope: SESSION_INGEST_RENAME_NOTIFY_SCOPE },
+  read: { scope: UtsContracts.SESSION_INGEST_SESSIONS_READ_SCOPE },
+  share: { scope: UtsContracts.SESSION_INGEST_SESSIONS_SHARE_SCOPE },
+  delete: { scope: UtsContracts.SESSION_INGEST_DELETE_SCOPE },
+  renameNotify: { scope: UtsContracts.SESSION_INGEST_RENAME_NOTIFY_SCOPE },
 } as const;
 
 type Operation = keyof typeof OPERATIONS;
@@ -105,6 +101,22 @@ function refusedCredential(operation: Operation): TRPCError {
   });
 }
 
+/**
+ * Select the credential a Session Ingest request should present for `operation`.
+ *
+ * When `organizationId` is non-null or `ctx.interactiveUtsBrowser` is not `true`, this
+ * returns the raw `ctx.user.id` string without minting a token. Otherwise the
+ * authenticated-browser path requires both `ctx.webSessionId` and `ctx.utsBrowserSession`;
+ * if either is missing it throws the stale-session error. That path reads
+ * `existingBrowserSessionSetup()`, requires `SESSION_INGEST_WORKER_URL` to match the
+ * configured environment origin for `SESSION_INGEST_AUDIENCE`, and mints a bearer scoped to
+ * the operation's target scope via `mintFromRequestSession`.
+ *
+ * Returns `{ token }` for a minted bearer. A `mintFromRequestSession` result of
+ * `invalid_session` throws the stale-session error, `retryable` throws the retryable
+ * unavailable error (preserving any `Retry-After`), `refused` throws forbidden for
+ * `denied` and a non-retryable failure error otherwise, and `issued` returns its token.
+ */
 export async function sessionIngestUserCredential(
   ctx: Pick<TRPCContext, 'user' | 'interactiveUtsBrowser' | 'webSessionId' | 'utsBrowserSession'>,
   organizationId: string | null,
@@ -127,7 +139,10 @@ export async function sessionIngestUserCredential(
   if (setup === null) {
     throw failedCredential(operation, 'configuration', 'browser_sessions_off');
   }
-  if (SESSION_INGEST_WORKER_URL !== resourceOriginOf(setup.environment, SESSION_INGEST_AUDIENCE)) {
+  if (
+    SESSION_INGEST_WORKER_URL !==
+    UtsContracts.resourceOriginOf(setup.environment, SESSION_INGEST_AUDIENCE)
+  ) {
     throw failedCredential(operation, 'configuration', 'worker_url_mismatch');
   }
 

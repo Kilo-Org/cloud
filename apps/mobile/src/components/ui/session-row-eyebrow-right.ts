@@ -21,6 +21,8 @@
  * opts into `metaWhileLive`. Keeping the rule here makes it testable
  * without a render tree.
  */
+import { selectSessionRowStatusKind } from '@/lib/session-row-status';
+
 export type SessionRowEyebrowRight =
   | { kind: 'needs-input'; showPlatformIcon: boolean }
   | { kind: 'scheduled'; showPlatformIcon: boolean }
@@ -52,21 +54,26 @@ export function selectSessionRowEyebrowRight(inputs: {
     hasPlatformIcon = false,
   } = inputs;
 
-  if (needsInput) {
+  const status = selectSessionRowStatusKind({
+    needsInput,
+    statusKind: scheduled ? 'scheduled' : null,
+    live,
+  });
+  if (status === 'needsInput') {
     // Attention treatment keeps priority; icon is always suppressed.
     return { kind: 'needs-input', showPlatformIcon: false };
   }
-  if (scheduled) {
+  if (status === 'scheduled') {
     // The Clock glyph and the SCHEDULED label own the cluster; meta text and
     // the platform glyph are suppressed, exactly as on needs-input.
     return { kind: 'scheduled', showPlatformIcon: false };
   }
-  if (live && hasMeta && metaWhileLive) {
+  if (status === 'live' && hasMeta && metaWhileLive) {
     // The status glyph draws here; a platform glyph beside it would read as
     // a stray second mark in the cluster.
     return { kind: 'live-and-meta', showPlatformIcon: false };
   }
-  if (live) {
+  if (status === 'live') {
     return { kind: 'live', showPlatformIcon: false };
   }
   if (hasMeta) {

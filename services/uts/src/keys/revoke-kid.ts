@@ -3,7 +3,8 @@ import {
   RevokeKidRequestSchema,
   UTS_KEYS_REVOKE_KID_SCOPE,
   UTS_STAFF_AUTHORIZATION_HEADER,
-  signerOfTokenKid,
+  signerOfOidcKid,
+  signerOfSignerKid,
 } from '@kilocode/uts-contracts';
 import type { RemoveKidResult } from '../dos/UtsSignerDO';
 import { staffFailure, type StaffCheck } from '../operator/staff';
@@ -15,7 +16,8 @@ import { callerFailure, type ServiceTokenVerifier } from '../subjects/service-to
 import type { KidRemoval } from './lifecycle';
 
 /**
- * `POST /internal/keys/revoke-kid` (design 5.7): the emergency removal of one token signing key.
+ * `POST /internal/keys/revoke-kid` (design 5.7): the emergency removal of one signing key of a
+ * signer object: a token key (`uts-token-`) or an `ES384` OIDC key (`uts-oidc-`).
  *
  * Two credentials are required, so neither side alone can remove a production key:
  * - an STS service token for `uts:keys.revoke-kid` from the `web` workload, which proves the admin
@@ -23,6 +25,15 @@ import type { KidRemoval } from './lifecycle';
  * - the approving operator's own UTS access token for the same scope, minted from their live
  *   browser session after a passkey step-up, which proves a named staff account approved. The
  *   route checks the account against the staff list and re-reads the session's passkey freshness.
+ *
+ * The staff token must carry a signed `decision_binding` for the exact removal (`revoke_kid`
+ * and its target kid). Any missing binding, other action, or other kid refuses 403 before any
+ * write.
+ *
+ * An OIDC key also leaves every key-set shard's held keys, since relying parties read the key set
+ * and never the feed: a shard would otherwise publish it for up to 24 hours of a signer failure.
+ * That runs last, so a hung shard never delays the audit row or the feed entry, and a shard that
+ * did not confirm answers 503.
  *
  * The signer object removes the key at once (so nothing signs under it again); the identity store
  * then records the feed entry and the audit row that names the operator, in one transaction, and
@@ -38,14 +49,14 @@ export type RevokeKidDeps = {
   staff: (authorization: string | null) => Promise<StaffCheck>;
   /** The signer object's `removeKid`; a deploy error or an unknown `kid` answers without a write. */
   removeKid: (kid: string) => Promise<RemoveKidResult>;
-  /** The revocation row and its audit row, one transaction; null while the store is unbound. */
-  record:
-    | ((
-        kid: string,
-        removal: KidRemoval,
-        staff: { accountId: string; sessionId: string }
-      ) => Promise<FeedEntry[]>)
-    | null;
+  /** Drops a removed OIDC key from every key-set shard; throws unless all confirm. */
+  evictOidcKid: (kid: string) => Promise<void>;
+  /** The revocation row and its audit row, one transaction. */
+  record: (
+    kid: string,
+    removal: KidRemoval,
+    staff: { accountId: string; sessionId: string }
+  ) => Promise<FeedEntry[]>;
   publish: FeedPublish;
 };
 
@@ -74,8 +85,19 @@ export async function handleRevokeKid(request: Request, deps: RevokeKidDeps): Pr
   const body = RevokeKidRequestSchema.safeParse(raw);
   if (!body.success) return jsonResponse({ error: 'invalid_request' }, 400);
   const { kid } = body.data;
-  const signer = signerOfTokenKid(kid);
+  const signer = signerOfSignerKid(kid);
   if (signer === null) return jsonResponse({ error: 'invalid_request' }, 400);
+  // Require a staff token bound to this exact kid; refuse missing or mismatched bindings before any write.
+  const binding = staff.decisionBinding;
+  if (binding === undefined || binding.action !== 'revoke_kid' || binding.kid !== kid) {
+    logFailure('uts.keys.revoke_kid.decision_binding_mismatch', {
+      kid,
+      signer,
+      staffSessionId: staff.sessionId,
+      missing: binding === undefined,
+    });
+    return jsonResponse({ error: 'decision_binding_mismatch' }, 403);
+  }
 
   let removed: RemoveKidResult;
   try {
@@ -95,11 +117,16 @@ export async function handleRevokeKid(request: Request, deps: RevokeKidDeps): Pr
   if (removed.status === 'unknown_kid') {
     return jsonResponse({ error: 'unknown_kid' }, 404);
   }
-  if (deps.record === null) {
-    logFailure('uts.keys.revoke_kid.store_unavailable', { kid, signer });
-    return retryLater(5);
-  }
-
+  const evictOidcIfNeeded = async (): Promise<boolean> => {
+    if (signerOfOidcKid(kid) === null) return true;
+    try {
+      await deps.evictOidcKid(kid);
+      return true;
+    } catch (error) {
+      logFailure('uts.keys.revoke_kid.evict_failed', { kid, signer, error: String(error) });
+      return false;
+    }
+  };
   let entries: FeedEntry[];
   try {
     entries = await deps.record(kid, removed.removal, {
@@ -107,17 +134,22 @@ export async function handleRevokeKid(request: Request, deps: RevokeKidDeps): Pr
       sessionId: staff.sessionId,
     });
   } catch (error) {
-    // No row committed. The removal stands, and a retry answers the same one.
+    // No row committed. The removal stands, and a retry answers the same one. Still evict an OIDC
+    // key from key-set shards so relying-party JWKS recall does not depend on store availability.
     logFailure('uts.keys.revoke_kid.record_failed', { kid, signer, error: String(error) });
+    await evictOidcIfNeeded();
     return retryLater(5);
   }
   const published = await deps.publish(entries);
+  // Also after a failed publish: relying parties never read the feed.
+  const evicted = await evictOidcIfNeeded();
   if (published !== 'published') {
     // The row is durable and each feed object's backfill adds it within its next runs, but the
     // caller asked for a revocation now: answer a retry rather than success.
     logFailure('uts.keys.revoke_kid.unpublished', { kid, signer, outcome: published });
     return retryLater(5);
   }
+  if (!evicted) return retryLater(5);
   console.log(
     JSON.stringify({
       event: 'uts.keys.revoke_kid',

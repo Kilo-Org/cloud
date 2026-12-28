@@ -12,6 +12,8 @@ export type ProfileOverviewErrorView = {
    * led here is stale. The list is refreshed so the dead row leaves it.
    */
   staleRow: boolean;
+  /** The shared read-error title key, or null to use the variant's own copy. */
+  titleKey: 'profiles.loadFailed' | null;
   /** Replaces the variant's own description, or null. */
   descriptionKey: 'organization.boundary.accessDeniedDescription' | null;
 };
@@ -32,10 +34,9 @@ export function selectProfileOverviewErrorView(
 ): ProfileOverviewErrorView {
   const read = selectProfileReadErrorView({ error, connectivity });
   return {
-    // Only the fields the Overview renders: the load-failure title is decided
-    // by the screen itself, so the selector's `titleKey` is not carried here.
     variant: read.variant,
     showRetry: read.showRetry,
+    titleKey: read.titleKey,
     descriptionKey: read.descriptionKey,
     staleRow: isTrpcClientError(error) && readTrpcErrorField(error, 'code') === 'NOT_FOUND',
   };

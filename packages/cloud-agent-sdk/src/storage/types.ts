@@ -6,7 +6,9 @@ import type { MessageInfo, ReadonlyPart } from '../types';
  * One instance per session — no sessionId params needed.
  */
 type SessionStorage = {
-  // Messages (sorted by ID — IDs are time-sortable ascending)
+  // Messages (kept in lexicographic ID order for incremental storage; this is
+  // not transcript or guaranteed time order — `orderMessageIds` derives
+  // transcript order from message timestamps)
   upsertMessage(info: MessageInfo): void;
   getMessageIds(): string[];
   getMessageInfo(messageId: string): MessageInfo | undefined;
@@ -70,15 +72,4 @@ type SessionStorage = {
 /** Channel of a granular storage subscription. */
 type SessionSubscriptionKey = 'messageIds' | `message:${string}` | `parts:${string}`;
 
-/**
- * Storage mutation — the output of the reducer.
- * Applied to storage to update state.
- */
-type StorageMutation =
-  | { type: 'upsert_message'; info: MessageInfo }
-  | { type: 'upsert_part'; messageId: string; part: Part; eventTime?: number | undefined }
-  | { type: 'apply_delta'; messageId: string; partId: string; field: string; delta: string }
-  | { type: 'delete_part'; messageId: string; partId: string }
-  | { type: 'delete_message'; messageId: string };
-
-export type { SessionStorage, SessionSubscriptionKey, StorageMutation };
+export type { SessionStorage, SessionSubscriptionKey };

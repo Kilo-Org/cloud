@@ -1,9 +1,11 @@
 'use client';
 
-import { useCallback, useEffect, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'next/navigation';
+import { KILO_AUTO_MODEL_TIERS } from '@kilocode/app-shared/organizations/model-access';
 import {
+  AUTO_ROUTER_MODEL_IDS,
   CLASSIFIER_SUBTASK_TYPES,
   CLASSIFIER_TASK_TYPES,
   ClassifierSubtaskTypeSchema,
@@ -34,9 +36,8 @@ import {
   REQUEST_LOGS_LIMIT,
   REQUEST_LOGS_MODEL_PREFIX_MAX_LENGTH,
   REQUEST_LOGS_PROJECT_ID_MAX_LENGTH,
-  REQUEST_LOGS_START_TIME_MAX_AGE_DAYS,
   RequestLogAutoModelSchema,
-  isRequestLogStartTimeInBounds,
+  getRequestLogStartTimeError,
   type RequestLogAutoModel,
 } from '@/lib/request-logs/filters';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -74,8 +75,14 @@ function columnsFor(scope: RequestLogsScope) {
 const FILTER_DEBOUNCE_MS = 300;
 
 const AUTO_MODEL_OPTIONS = [
-  { value: 'kilo-auto/efficient', label: 'Auto Efficient' },
-  { value: 'kilo-auto/frontier', label: 'Auto Frontier' },
+  {
+    value: AUTO_ROUTER_MODEL_IDS.efficient,
+    label: KILO_AUTO_MODEL_TIERS.efficient.name,
+  },
+  {
+    value: AUTO_ROUTER_MODEL_IDS.frontier,
+    label: KILO_AUTO_MODEL_TIERS.frontier.name,
+  },
 ] as const satisfies readonly { value: RequestLogAutoModel; label: string }[];
 
 function taxonomyOption<T extends string>(value: T) {
@@ -204,31 +211,69 @@ function ModelPrefixFilter({
   );
 }
 
+function ProjectIdFilter({
+  projectId,
+  draft,
+  onDraftChange,
+  onCommit,
+}: {
+  projectId: string;
+  draft: string;
+  onDraftChange: (value: string) => void;
+  onCommit: (value: string) => void;
+}) {
+  const [value, setValue] = useState(draft);
+  const debouncedValue = useDebouncedValue(value, FILTER_DEBOUNCE_MS);
+
+  useEffect(() => {
+    if (debouncedValue !== projectId) onCommit(debouncedValue);
+  }, [debouncedValue, projectId, onCommit]);
+
+  return (
+    <div className="flex flex-col gap-1.5">
+      <Label htmlFor="request-logs-project">Project ID</Label>
+      <Input
+        id="request-logs-project"
+        value={value}
+        maxLength={REQUEST_LOGS_PROJECT_ID_MAX_LENGTH}
+        autoComplete="off"
+        spellCheck={false}
+        className="w-56 font-mono text-xs"
+        onInput={event => {
+          const nextValue = event.currentTarget.value;
+          setValue(nextValue);
+          onDraftChange(nextValue);
+        }}
+      />
+    </div>
+  );
+}
+
 function RequestsTab({
   scope,
   filters,
   projectId,
+  projectDraft,
+  onProjectIdDraftChange,
   onProjectIdChange,
   onFiltersChange,
 }: {
   scope: RequestLogsScope;
   filters: RequestFilters;
   projectId: string;
+  projectDraft: string;
+  onProjectIdDraftChange: (value: string) => void;
   onProjectIdChange: (value: string) => void;
   onFiltersChange: (update: FilterParamUpdate) => void;
 }) {
   const trpc = useTRPC();
-  const [selectedRow, setSelectedRow] = useState<RequestLogRow | null>(null);
+  const [selectedRowId, setSelectedRowId] = useState<string | null>(null);
   const [mountedAt] = useState(() => Date.now());
-  const debouncedProjectId = useDebouncedValue(projectId, FILTER_DEBOUNCE_MS);
-  const startTimeError =
-    filters.startTime && !isRequestLogStartTimeInBounds(Date.parse(filters.startTime), mountedAt)
-      ? `Choose a start time within the past ${REQUEST_LOGS_START_TIME_MAX_AGE_DAYS} days.`
-      : null;
+  const startTimeError = getRequestLogStartTimeError(filters.startTime, mountedAt);
   const listFilters = {
     startTime: filters.startTime ?? undefined,
     modelPrefix: filters.modelPrefix || undefined,
-    projectId: debouncedProjectId || undefined,
+    projectId: projectId || undefined,
     autoModel: filters.autoModel ?? undefined,
     taskType: filters.taskType ?? undefined,
     subtask: filters.subtask ?? undefined,
@@ -249,10 +294,14 @@ function RequestsTab({
   const logsQuery = scope.kind === 'organization' ? organizationLogsQuery : personalLogsQuery;
   const columns = columnsFor(scope);
   const rows = logsQuery.data ?? [];
+  const selectedRow = rows.find(row => row.id === selectedRowId) ?? null;
+  useEffect(() => {
+    if (selectedRowId !== null && selectedRow === null) setSelectedRowId(null);
+  }, [selectedRowId, selectedRow]);
   const isFiltered = Boolean(
     (scope.kind === 'organization' && filters.userId) ||
     filters.modelPrefix ||
-    debouncedProjectId ||
+    projectId ||
     filters.autoModel ||
     filters.taskType ||
     filters.subtask
@@ -282,18 +331,13 @@ function RequestsTab({
             />
           )}
           <ModelPrefixFilter modelPrefix={filters.modelPrefix} onChange={onModelPrefixChange} />
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="request-logs-project">Project ID</Label>
-            <Input
-              id="request-logs-project"
-              value={projectId}
-              maxLength={REQUEST_LOGS_PROJECT_ID_MAX_LENGTH}
-              autoComplete="off"
-              spellCheck={false}
-              className="w-56 font-mono text-xs"
-              onInput={event => onProjectIdChange(event.currentTarget.value)}
-            />
-          </div>
+          <ProjectIdFilter
+            key={scope.kind === 'organization' ? scope.organizationId : 'personal'}
+            projectId={projectId}
+            draft={projectDraft}
+            onDraftChange={onProjectIdDraftChange}
+            onCommit={onProjectIdChange}
+          />
           <OptionFilter
             id="request-logs-auto"
             label="Auto model"
@@ -390,8 +434,8 @@ function RequestsTab({
                     key={row.id}
                     row={row}
                     showUser={scope.kind === 'organization'}
-                    selected={selectedRow?.id === row.id}
-                    onSelect={setSelectedRow}
+                    selected={selectedRowId === row.id}
+                    onSelect={row => setSelectedRowId(row.id)}
                   />
                 ))
               )}
@@ -404,7 +448,7 @@ function RequestsTab({
         organizationId={scope.kind === 'organization' ? scope.organizationId : null}
         row={selectedRow}
         onOpenChange={open => {
-          if (!open) setSelectedRow(null);
+          if (!open) setSelectedRowId(null);
         }}
       />
     </div>
@@ -416,7 +460,18 @@ export function RequestLogsPage({ scope }: { scope: RequestLogsScope }) {
   const scopeKey = scope.kind === 'organization' ? scope.organizationId : 'personal';
   // Project IDs can contain private repository names. Keep them out of page URLs and analytics.
   const [projectFilter, setProjectFilter] = useState({ scopeKey, value: '' });
+  const projectDraftRef = useRef({ scopeKey, value: '' });
   const projectId = projectFilter.scopeKey === scopeKey ? projectFilter.value : '';
+  const projectDraft =
+    projectDraftRef.current.scopeKey === scopeKey ? projectDraftRef.current.value : '';
+  useEffect(() => {
+    if (projectDraftRef.current.scopeKey !== scopeKey) {
+      projectDraftRef.current = { scopeKey, value: '' };
+    }
+    setProjectFilter(current =>
+      current.scopeKey === scopeKey ? current : { scopeKey, value: '' }
+    );
+  }, [scopeKey]);
   const enkryptEnabled = scope.kind === 'organization' && scope.enkryptEnabled;
   const tabParam = searchParams.get('tab');
   const activeTab = tabParam === 'enkrypt' && enkryptEnabled ? 'enkrypt' : 'requests';
@@ -445,6 +500,10 @@ export function RequestLogsPage({ scope }: { scope: RequestLogsScope }) {
       scope={scope}
       filters={filters}
       projectId={projectId}
+      projectDraft={projectDraft}
+      onProjectIdDraftChange={value => {
+        projectDraftRef.current = { scopeKey, value };
+      }}
       onProjectIdChange={value => setProjectFilter({ scopeKey, value })}
       onFiltersChange={replaceParams}
     />

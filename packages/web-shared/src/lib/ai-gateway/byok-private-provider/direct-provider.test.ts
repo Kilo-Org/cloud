@@ -404,6 +404,17 @@ describe('createByokPrivateProviderDirectProvider', () => {
     }
   );
 
+  it('merges extra_body as written before the selected reasoning transform runs', async () => {
+    const privateProvider = definition({ extra_body: { reasoning_effort: 'none' } });
+    const request = chatRequest();
+    Object.assign(request.body, { reasoning: { effort: 'high', exclude: true } });
+
+    const { body } = await transform(privateProvider, request);
+
+    expect(body.reasoning_effort).toBe('none');
+    expect(body.reasoning).toEqual({ effort: 'high', exclude: true });
+  });
+
   it('maps the effort mistral-thinking defaults to through the reasoning effort map', async () => {
     const privateProvider = mistralDefinition({
       reasoning_effort_map: { high: 'medium' },
@@ -475,7 +486,10 @@ describe('createByokPrivateProviderDirectProvider', () => {
         apiKey: 'vertex-access-token',
         apiKeyHeader: null,
       });
-      expect(getGoogleServiceAccountAccessToken).toHaveBeenCalledWith(SERVICE_ACCOUNT);
+      expect(getGoogleServiceAccountAccessToken).toHaveBeenCalledWith({
+        client_email: SERVICE_ACCOUNT.client_email,
+        private_key: SERVICE_ACCOUNT.private_key,
+      });
     });
 
     it('refuses AWS access keys for a connection that is not Amazon Bedrock', async () => {
@@ -837,7 +851,7 @@ describe('createByokPrivateProviderDirectProvider', () => {
     });
   });
 
-  it('offers reasoning options for reasoning models, falling back to the upstream id', async () => {
+  it('offers no reasoning options for a reasoning model that declares none', async () => {
     const base = definition();
     const model = await modelOf(
       definition({
@@ -845,10 +859,10 @@ describe('createByokPrivateProviderDirectProvider', () => {
       })
     );
 
-    expect(model.reasoning_options?.length).toBeGreaterThan(0);
+    expect(model.reasoning_options).toBeUndefined();
   });
 
-  it("uses a model's declared reasoning options instead of the guess", async () => {
+  it("offers a model's declared reasoning options", async () => {
     const base = definition();
     const reasoning_options = [
       { type: 'effort' as const, values: ['low' as const, 'high' as const] },

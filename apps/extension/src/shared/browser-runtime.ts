@@ -6,11 +6,13 @@ import {
   canStartDownload,
   createStepTokenStore,
   DOWNLOAD_PERMISSION_MISSING_ERROR,
+  DOWNLOAD_PERMISSION_REQUIRED_ERROR,
   DOWNLOAD_BLOCKED_BY_BROWSER_ERROR,
   DOWNLOAD_STEP_TAB_GONE_ERROR,
-  downloadStoppedWithoutPermissionError,
+  downloadsStoppedWithoutPermissionError,
   downloadTierOf,
   hashBrowserToolArguments,
+  hashStepTokenArguments,
   isOriginGranted,
   NEEDS_PERMISSION_ERROR,
   ORIGIN_CHANGED_ERROR,
@@ -30,7 +32,7 @@ import type {
 } from './browser-agent-checks';
 import { postAgentNavigate, preflightAgentCall, takeStartedDownloads } from './browser-agent-gate';
 import type { BrowserSensitiveStep } from './browser-agent-gate';
-import { ATTRIBUTION_WAIT_MS, targetOf } from './browser-download-hold';
+import { ATTRIBUTION_WAIT_MS, DOWNLOAD_PATH_SEPARATOR, targetOf } from './browser-download-hold';
 import type {
   DownloadHold,
   DownloadHoldNavigation,
@@ -40,19 +42,24 @@ import type {
   DownloadTarget,
 } from './browser-download-hold';
 import {
+  dispositionOf,
   DOWNLOAD_FAIL_REASON,
   DOWNLOAD_RESPONSE_PATTERNS,
   downloadResponseName,
   downloadResponsePause,
-  INTERCEPT_POLL_MS,
-  interceptWait,
+  INTERCEPT_IDLE_DISARM_MS,
   isDownloadResponse,
+  needsBodySniff,
 } from './browser-download-intercept';
+import { isDownloadBody } from './browser-download-body-sniff';
+import type { DownloadResponsePause } from './browser-download-intercept';
+import { INTERCEPT_POLL_MS, interceptWait } from './browser-download-intercept-wait';
+import type { InterceptWaitReading, InterceptWaitState } from './browser-download-intercept-wait';
 import type {
-  DownloadResponsePause,
-  InterceptWaitReading,
-  InterceptWaitState,
-} from './browser-download-intercept';
+  InterceptedStop,
+  PersistedResponseInterceptState,
+  ResponseInterceptPersistence,
+} from './browser-download-intercept-state';
 import {
   createAgentFrameReader,
   enableAgentFrameAutoAttach,
@@ -81,7 +88,7 @@ import {
   watchForDialog,
   withModalState,
 } from './browser-tool-dialog';
-import { runKiloBrowserTool } from './browser-tool-dispatch';
+import { runKiloBrowserTool, toUpstreamToolName } from './browser-tool-dispatch';
 import type { BrowserToolDispatchOptions } from './browser-tool-dispatch';
 import { createBrowserToolSession } from './browser-tool-session';
 import type {
@@ -90,6 +97,7 @@ import type {
   BrowserToolSession,
   BrowserToolTabsApi,
 } from './browser-tool-session';
+import { AGENT_TAB_WAIT_MS } from './browser-tab-leases';
 import type { TabLeaseRegistry, TabSessionOwner } from './browser-tab-leases';
 import { getInspectableTab, isInspectablePageUrl } from './tab-debugger';
 import type {
@@ -168,6 +176,7 @@ export type BrowserToolRunOutcome =
 export interface BrowserEvalRunInput {
   readonly caller: BrowserCaller;
   readonly code: string;
+  readonly expectedOrigin: string;
   readonly tabId: number;
   readonly timeoutMs?: number;
 }
@@ -234,6 +243,8 @@ export interface BrowserRuntimeDeps {
    */
   readonly downloadHold?: DownloadHold | undefined;
   readonly leases: TabLeaseRegistry;
+  /** Keeps armed interceptors and delayed stops across service-worker restarts. */
+  readonly responseInterceptPersistence?: ResponseInterceptPersistence | undefined;
   /** The clock sensitive step tokens expire against; defaults to `Date.now`. */
   readonly now?: (() => number) | undefined;
   readonly scriptingApi: BrowserScriptingApi | undefined;
@@ -272,6 +283,10 @@ export interface BrowserRuntime {
   readonly closeSession: (input: BrowserSessionRef) => Promise<void>;
   /** Records a tab the browser opened from one of a session's tabs, so the session may use it. */
   readonly noteTabCreated: (tabId: number, openerTabId: number | undefined) => Promise<void>;
+  /** Revokes the session's access to tabs whose group was dissolved. */
+  readonly noteTabGroupRemoved: (groupId: number) => Promise<void>;
+  /** Revokes the session's access to a tab that left its group for another id (`-1` when ungrouped). */
+  readonly noteTabGroupUpdated: (tabId: number, groupId: number) => Promise<void>;
   /** Drops the caller's ref registries for good; the tab sessions and leases stay alive for others. */
   readonly disposeCaller: (caller: BrowserCaller) => number;
   /** Tab closed or left the extension's reach: drop the session, its lease and its override. */
@@ -306,6 +321,8 @@ export interface BrowserRuntime {
   readonly runTool: (input: BrowserToolRunInput) => Promise<BrowserToolRunOutcome>;
   /** Moves the active tab (or the named one) into the session's group (`/browser share`). */
   readonly shareActiveTab: (input: BrowserShareTabInput) => Promise<BrowserShareTabResult>;
+  /** Releases every armed response interceptor before the worker goes idle or unloads. */
+  readonly suspend: () => Promise<void>;
 }
 
 /** How long a session waits for a tab it opened to commit, and how often it re-reads the tab while it waits. */
@@ -345,6 +362,13 @@ const NAVIGATE_DOWNLOAD_POLLS = 15;
 const CLOSED_SESSION_LIMIT = 64;
 
 /**
+ * How many idle session handles the runtime keeps incarnation ids for: enough that a handle
+ * reused right after closing still starts from a fresh id, and bounded so a long-lived
+ * browser does not retain every handle it has seen.
+ */
+const SESSION_INCARNATION_LIMIT = 64;
+
+/**
  * How long a refused `browser_tabs new` step remembers the tab it opened, and
  * how many such tabs are remembered at once: the approved repeat redeems its
  * token promptly, and an expired entry is memory.
@@ -363,8 +387,9 @@ const DOWNLOAD_SETTLE_POLLS = 20;
 /**
  * How long an act call looks for the download its own command started. The
  * browser creates the item a moment after the command returns, so a guard that
- * only listened would leave a file nobody was told about. The call pays this
- * only when it saw nothing, and it stops at the first item it finds.
+ * only listened would leave a file nobody was told about. A call pays the full
+ * bounded poll window only when it saw a sign of a download; a call that saw no
+ * sign spends one search, and observation stops at the first item it finds.
  */
 const DOWNLOAD_OBSERVE_POLL_MS = 10;
 const DOWNLOAD_OBSERVE_POLLS = 10;
@@ -393,6 +418,14 @@ const DOWNLOAD_ANNOUNCE_POLLS = 120;
  * one read: this covers both, and stays far inside Chrome's 15 s hold release.
  */
 const DOWNLOAD_HOLD_SETTLE_MS = 2000;
+
+/**
+ * How long an act call waits for the renderer to finish handling its gesture
+ * before a guard reads what it started. A click's navigation and attachment
+ * response are created asynchronously in the page, so the network events that
+ * name the download can land after the input command itself has answered.
+ */
+const ACTION_RENDERER_SETTLE_MS = 250;
 
 /**
  * One download this call stopped: its file is gone, still being written, or
@@ -487,8 +520,7 @@ const keptDownloadText = async (
         created = true;
         // An item the browser is still writing carries its target directory as the filename, not a file name: keep
         // Polling until the browser names the file it wrote, so the model is told a name it can look for.
-        const written = item.filename?.endsWith('/') === true ? undefined : item.filename;
-        const name = written?.split('/').findLast(Boolean);
+        const name = item.filename?.split(DOWNLOAD_PATH_SEPARATOR).at(-1);
 
         if (name !== undefined && name !== '') {
           return `${name}: The file was downloaded; the page did not change.`;
@@ -702,7 +734,7 @@ const finishDownload = async (api: BrowserDownloadsApi, id: number): Promise<voi
 /** The name of the file a download wrote, for a refusal that has to name it. */
 const fileNameOf = (item: BrowserDownloadItem): string => {
   const name =
-    item.filename?.split('/').pop() ??
+    item.filename?.split(DOWNLOAD_PATH_SEPARATOR).pop() ??
     item.finalUrl?.split('/').pop() ??
     item.url?.split('/').pop();
 
@@ -711,8 +743,9 @@ const fileNameOf = (item: BrowserDownloadItem): string => {
 
 /**
  * The item's terminal state: `complete` or `interrupted`, or the item as the
- * browser still reports it when the bounded wait runs out. A missing item is
- * gone from the history, which means no file survived.
+ * browser still reports it when the bounded wait runs out. A missing item may
+ * mean no item was reported or no usable search; `finishDownload` still asks
+ * the browser to remove any file by id.
  */
 const settledDownload = async (
   api: BrowserDownloadsApi,
@@ -822,8 +855,13 @@ const downloadStepText = (toolName: string, args: Record<string, unknown>) => {
 /**
  * What the tab shows about the download a call's own command started: the
  * browser announces a download (`Browser.downloadWillBegin`) and records the
- * navigation that produced it. A call that started no navigation cannot have
- * started one of these, so it never waits for a file.
+ * navigation that produced it. A call that started no navigation can still
+ * produce a download. With a witness, settling pays the bounded start grace
+ * (`DOWNLOAD_START_GRACE_MS`) until a sign appears. Once an announced download
+ * or attachment response is seen, it waits up to `DOWNLOAD_ANNOUNCE_GRACE_MS`
+ * for the browser to name the item; an otherwise unanswered document navigation
+ * holds the call open until it is answered or the bounded poll budget
+ * (`DOWNLOAD_ANNOUNCE_POLLS` × `DOWNLOAD_ANNOUNCE_POLL_MS`) runs out.
  */
 interface DownloadWitness {
   /** The downloads the tab announced since the last read, drained so each is claimed exactly once. */
@@ -940,14 +978,54 @@ interface InterceptSettlement {
   readonly stopped: readonly { readonly filename: string; readonly url: string }[];
 }
 
-/** One armed response interceptor: the only answer a paused response gets, and the way out at call end. */
+/** How many answered request ids the tab's interceptor remembers before forgetting the oldest. */
+const INTERCEPT_ANSWERED_LIMIT = 1024;
+/** How long a response that names no media type may take to hand over its body before it is stopped unread. */
+const INTERCEPT_BODY_SNIFF_MS = 1000;
+const pausedBodySchema = z.object({
+  base64Encoded: z.boolean().default(false),
+  body: z.string().default(''),
+});
+/** How many delayed stops one session's interceptor queues before dropping the oldest. */
+const LATE_INTERCEPTED_LIMIT = 64;
+
+/**
+ * One tab's response interceptor. It lives across calls while the tab has no optional `downloads` permission: the
+ * response that would become a file can arrive long after the call that started it answered, and an interceptor that
+ * disarmed with the call would continue that response and let the file land. Every pause it answers is failed for a
+ * download and continued for every other Document, and it is disarmed explicitly when the agent's interception ends.
+ */
 interface ResponseInterceptor {
+  /**
+   * Arms (or re-arms after a debugger re-attach) Fetch interception. `active` opens this call's stopped-response
+   * ledger; a restore or dormant wake leaves pauses for the late queue instead.
+   */
+  readonly arm: (
+    ownerSession: string | undefined,
+    active: boolean,
+    ownerIncarnation: number
+  ) => Promise<boolean>;
+  /** Stops watching, awaits answers already in flight, and sends Fetch.disable only while the tab is still attached. */
+  readonly disarm: () => Promise<void>;
+  /** Detaches the active call's stopped-response ledger if the call throws before its settle. */
+  readonly endCall: () => void;
+  /** Whether this interceptor was last armed for `session`. */
+  readonly ownedBy: (session: string) => boolean;
+  /** The session this interceptor was last armed for, if any. */
+  readonly ownerSession: () => string | undefined;
+  /** The session incarnation this interceptor was last armed for, so a deferred disarm cannot release a later one. */
+  readonly armIncarnation: () => number;
   /**
    * The settle's own wait: `settle` owns which pauses it has answered, and the caller only says what the tab started.
    */
   readonly settle: (
     reading: () => Omit<InterceptWaitReading, 'answeredIds'>
   ) => Promise<InterceptSettlement>;
+}
+
+/** Holds the interceptor a running call armed, so its finally block can end that call's ledger. */
+interface ActiveResponseInterceptor {
+  current: ResponseInterceptor | undefined;
 }
 
 /**
@@ -962,32 +1040,105 @@ interface ResponseInterceptor {
  *
  * A pause nobody answers holds the page forever, so every paused response is
  * answered: `failRequest` for a download, `continueResponse` for everything
- * else. `undefined` when the tab cannot intercept, so the caller reports the
- * announcement honestly instead of pretending a guard exists.
- *
- * The pause outlives the tool by the call's own settle. A link click's attachment
- * response arrives just after the click returns (measured 9 ms on real Chrome),
- * so a guard that released its pause with the call would continue the response
- * nobody had answered and the file would land unguarded. The settle therefore
- * keeps the pause armed while a Document the call started still owes a pause,
- * and releases as soon as every one of them is answered — a plain click starts
- * no Document and pays one poll.
+ * else. A download paused while no intercept call is active is reported to its
+ * live agent session through `onLateStopped`, so the next call names the file
+ * before the model acts again.
  */
-const armResponseInterceptor = async (
-  session: BrowserToolSession
-): Promise<ResponseInterceptor | undefined> => {
-  if (session.backend !== 'debugger') {
-    return undefined;
-  }
+const createTabResponseInterceptor = (
+  session: BrowserToolSession,
+  onLateStopped: (ownerSession: string | undefined, stop: InterceptedStop) => void,
+  onActivity: () => void
+): ResponseInterceptor => {
+  let ownerSession: string | undefined = undefined;
+  let ownedArmIncarnation = 0;
+  let activeStopped: InterceptedStop[] | undefined = undefined;
+  /** How often this interceptor was armed: request ids from before the last arm mean nothing after it. */
+  let arms = 0;
+  let disarmed = false;
+  let disarmPromise: Promise<void> | undefined = undefined;
+  const disarmSignal = Promise.withResolvers<void>();
+  /** The bounded ledger of answered pause ids; both Fetch and Network ids are recorded so Documents match. */
+  const answeredIds = new Set<string>();
+  /**
+   * Fetch request ids already answered, kept apart from the Network-id matching set: a redirect reuses one
+   * `networkId` across pauses with distinct `requestId`s, so deduplicating on `networkId` would hang the redirect.
+   */
+  const answeredPauseIds = new Set<string>();
+  /** Request ids whose answer is still being sent, so a repeated pause is answered once. */
+  const inFlightIds = new Set<string>();
+  /** Every answer promise currently in flight, awaited before Fetch.disable is sent. */
+  const inFlightAnswers = new Set<Promise<void>>();
+  const rememberIn = (ids: Set<string>, values: readonly string[]): void => {
+    for (const id of values) {
+      ids.delete(id);
+      ids.add(id);
+    }
 
-  const stopped: { readonly filename: string; readonly url: string }[] = [];
-  /** The answer sent per request, so a response paused twice is answered once. */
-  const answers = new Map<string, Promise<void>>();
+    while (ids.size > INTERCEPT_ANSWERED_LIMIT) {
+      const oldest = ids.values().next().value;
+
+      if (oldest === undefined) {
+        break;
+      }
+
+      ids.delete(oldest);
+    }
+  };
+  const pauseIds = (pause: DownloadResponsePause): readonly string[] =>
+    pause.networkId === undefined ? [pause.requestId] : [pause.requestId, pause.networkId];
+
+  /**
+   * Whether the body of a response that names no media type would be saved. A body the browser cannot hand over in
+   * time stays unproven, so it is stopped like a file: a page that streams without naming its type is the rare case.
+   */
+  const bodyIsDownload = async (pause: DownloadResponsePause): Promise<boolean> => {
+    const late = Promise.withResolvers<undefined>();
+    const timer = setTimeout(late.resolve, INTERCEPT_BODY_SNIFF_MS);
+
+    try {
+      const answered = await Promise.race([
+        session.send('Fetch.getResponseBody', { requestId: pause.requestId }),
+        late.promise,
+      ]);
+
+      if (answered === undefined) {
+        return true;
+      }
+
+      const { base64Encoded, body } = pausedBodySchema.parse(answered);
+
+      return isDownloadBody(body, base64Encoded);
+    } catch {
+      return true;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
   const answer = async (pause: DownloadResponsePause): Promise<void> => {
-    const failed = isDownloadResponse(pause);
+    const sniffed = needsBodySniff(pause);
+    // The call this pause belongs to: reading the body can outlast it, and the next call has a ledger of its own.
+    const armedAs = arms;
+    const ledger = activeStopped;
+    const owner = ownerSession;
+    // A redirect's headers describe the hop, not the followed response: only a terminal response can be a file.
+    const failed = sniffed
+      ? await bodyIsDownload(pause)
+      : pause.redirect !== true && isDownloadResponse(pause);
+
+    // The settle reads this set to know a Document was decided, so a sniffed one joins only once it is.
+    if (sniffed && armedAs === arms) {
+      rememberIn(answeredIds, pauseIds(pause));
+    }
 
     if (failed) {
-      stopped.push({ filename: downloadResponseName(pause), url: pause.url });
+      const stop = { filename: downloadResponseName(pause), url: pause.url };
+
+      if (ledger === undefined || ledger !== activeStopped) {
+        onLateStopped(owner, stop);
+      } else {
+        ledger.push(stop);
+      }
     }
 
     try {
@@ -999,63 +1150,159 @@ const armResponseInterceptor = async (
       // The response is already gone — its tab closed, its load cancelled — so there is nothing left to answer.
     }
   };
+
+  const trackAnswer = async (pause: DownloadResponsePause): Promise<void> => {
+    const pending = Promise.withResolvers<void>();
+
+    inFlightAnswers.add(pending.promise);
+
+    try {
+      await answer(pause);
+    } finally {
+      inFlightIds.delete(pause.requestId);
+      inFlightAnswers.delete(pending.promise);
+      pending.resolve();
+    }
+  };
+
   const stopWatching = session.watchFetchPauses(params => {
     const pause = downloadResponsePause(params);
 
-    if (pause === undefined || answers.has(pause.requestId)) {
+    if (pause === undefined) {
       return;
     }
 
-    const sent = answer(pause);
+    if (answeredPauseIds.has(pause.requestId) || inFlightIds.has(pause.requestId)) {
+      return;
+    }
 
-    answers.set(pause.requestId, sent);
+    onActivity();
+    inFlightIds.add(pause.requestId);
+    rememberIn(answeredPauseIds, [pause.requestId]);
+    // A redirect reuses its network id for the followed request: only a terminal answer settles the Document.
+    const terminal = pause.redirect !== true;
+
+    if (!needsBodySniff(pause)) {
+      rememberIn(answeredIds, terminal ? pauseIds(pause) : [pause.requestId]);
+    }
+
+    void trackAnswer(pause);
   });
 
-  try {
-    await session.send('Fetch.enable', { patterns: [...DOWNLOAD_RESPONSE_PATTERNS] });
-  } catch {
-    // A target that refuses the pause has no interceptor: the caller reports what the tab announces instead.
-    stopWatching();
+  const answerPending = async (): Promise<void> => {
+    while (inFlightAnswers.size > 0) {
+      // Every pause already seen is answered before the protocol domain is released, so none is left hanging.
+      // eslint-disable-next-line no-await-in-loop -- a pause that arrived while the previous answer was sent joins this round
+      await Promise.all(inFlightAnswers);
+    }
+  };
 
-    return undefined;
-  }
+  const disarm = (): Promise<void> => {
+    if (disarmPromise !== undefined) {
+      return disarmPromise;
+    }
+
+    disarmed = true;
+    disarmSignal.resolve();
+
+    disarmPromise = (async () => {
+      try {
+        await answerPending();
+
+        // A detached debugger has no Fetch domain left to disable; sending would attach the tab again behind the panel.
+        if (session.isAttached()) {
+          try {
+            await session.send('Fetch.disable');
+          } catch {
+            // A target that is gone has nothing left to release.
+          }
+        }
+
+        // The watcher stayed active through Fetch.disable so a pause delivered in that window is still answered.
+        await answerPending();
+      } finally {
+        stopWatching();
+      }
+    })();
+
+    return disarmPromise;
+  };
 
   return {
+    arm: async (owner, active, incarnation) => {
+      if (disarmed) {
+        return false;
+      }
+
+      arms += 1;
+      ownerSession = owner;
+      ownedArmIncarnation = incarnation;
+      activeStopped = active ? [] : undefined;
+      // Chromium's Fetch request ids restart after a debugger detach and re-attach: a re-armed interceptor must not
+      // Mistake a reused id for a pause it already answered and leave the response unanswered.
+      answeredPauseIds.clear();
+      answeredIds.clear();
+
+      try {
+        await session.send('Fetch.enable', { patterns: [...DOWNLOAD_RESPONSE_PATTERNS] });
+      } catch {
+        await disarm();
+        return false;
+      }
+
+      if (disarmed) {
+        // A disarm that landed while Fetch.enable was in flight must release the domain it just enabled:
+        // Otherwise Fetch pauses every Document with no watcher left to answer it.
+        await disarm();
+        return false;
+      }
+
+      return true;
+    },
+    armIncarnation: () => ownedArmIncarnation,
+    disarm,
+    endCall: () => {
+      const stopped = activeStopped;
+      activeStopped = undefined;
+
+      if (stopped !== undefined) {
+        // A call that threw before its settle still stopped these files: queue them for the session's next call.
+        for (const stop of stopped) {
+          onLateStopped(ownerSession, stop);
+        }
+      }
+    },
+    ownedBy: sessionHandle => ownerSession === sessionHandle,
+    ownerSession: () => ownerSession,
     settle: async readingSupplier => {
-      // The pause stays armed while this call's own Documents still owe one: the response that becomes a file is
-      // Delivered after the tool answered, and releasing here would continue it unread. The map above is the ledger of
-      // What has been answered, so the state reads it rather than a count that another poll could move underneath.
+      activeStopped ??= [];
+      const stopped = activeStopped;
       let state: InterceptWaitState = { kind: 'entered', since: Date.now() };
 
       for (;;) {
-        // eslint-disable-next-line no-await-in-loop -- one bounded poll, then the state decides again
-        const reading = readingSupplier();
-
-        const { state: nextState, step } = interceptWait(state, {
-          ...reading,
-          answeredIds: new Set(answers.keys()),
-        });
-
-        if (step === 'release') {
+        if (disarmed) {
           break;
         }
 
-        state = nextState;
+        // eslint-disable-next-line no-await-in-loop -- one bounded poll, then the state decides again
+        const reading = readingSupplier();
+        const next = interceptWait(state, { ...reading, answeredIds });
+
+        if (next.step === 'keep_armed') {
+          break;
+        }
+
+        ({ state } = next);
 
         // eslint-disable-next-line no-await-in-loop -- one bounded poll for the pause this call is owed
-        await after(INTERCEPT_POLL_MS);
+        await Promise.race([after(INTERCEPT_POLL_MS), disarmSignal.promise]);
       }
 
-      // From here nothing new is paused; every answer already sent is awaited before the pause is released.
-      stopWatching();
-      await Promise.all(answers.values());
-
-      try {
-        await session.send('Fetch.disable');
-      } catch {
-        // A target that is gone has nothing left to release.
+      if (activeStopped === stopped) {
+        activeStopped = undefined;
       }
 
+      // The tab's interceptor stays armed after the call; only an explicit disarm releases the Fetch domain.
       return { stopped: [...stopped] };
     },
   };
@@ -1249,10 +1496,12 @@ const observeDownloads = async ({
 };
 
 /** Whether a response was served as an attachment: the one answer that becomes a download instead of a page. */
-const isAttachment = (request: { readonly responseHeaders?: Record<string, string> }): boolean =>
+export const isAttachment = (request: {
+  readonly responseHeaders?: Record<string, string>;
+}): boolean =>
   Object.entries(request.responseHeaders ?? {}).some(
     ([name, value]) =>
-      name.toLowerCase() === 'content-disposition' && value.toLowerCase().includes('attachment')
+      name.toLowerCase() === 'content-disposition' && dispositionOf(value) === 'attachment'
   );
 
 /**
@@ -1656,6 +1905,37 @@ const after = (milliseconds: number): Promise<void> => {
   return promise;
 };
 
+/**
+ * Yields one renderer task after an act command, so a navigation or request the
+ * gesture started is recorded before a guard settles on what the call saw. Boxed
+ * by {@link ACTION_RENDERER_SETTLE_MS} so a dialog or a busy page cannot hold the
+ * call open; a page that navigated away needs no extra wait.
+ */
+const settleActionEffects = async (session: BrowserToolSession): Promise<void> => {
+  if (session.backend !== 'debugger' || session.pendingDialog() !== undefined) {
+    return;
+  }
+
+  const { promise: deadline, resolve } = Promise.withResolvers<void>();
+  const timer = setTimeout(resolve, ACTION_RENDERER_SETTLE_MS);
+
+  try {
+    await Promise.race([
+      session.send('Runtime.evaluate', {
+        awaitPromise: true,
+        expression:
+          'new Promise(resolve => { const channel = new MessageChannel(); channel.port1.onmessage = () => resolve(0); channel.port2.postMessage(0); })',
+        returnByValue: true,
+      }),
+      deadline,
+    ]);
+  } catch {
+    // A page that navigated or closed while the gesture ran has no task left to wait for.
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
 const disposeBrowserToolSession = async (
   sessions: Map<number, BrowserToolSession>,
   tabId: number
@@ -1673,6 +1953,153 @@ const disposeBrowserToolSession = async (
 };
 
 /**
+ * Tracks in-flight session calls so closing a session aborts each one, while a stale duplicate unregister from an
+ * earlier call cannot drop a newer call's registration.
+ */
+export const createSessionAbortRegistry = () => {
+  const abortsBySession = new Map<string, Set<() => void>>();
+
+  return {
+    abortAll: (session: string) => {
+      const aborts = abortsBySession.get(session);
+
+      if (aborts === undefined) {
+        return;
+      }
+
+      for (const abort of aborts) {
+        abort();
+      }
+    },
+    has: (session: string): boolean => (abortsBySession.get(session)?.size ?? 0) > 0,
+    register: (session: string, abort: () => void) => {
+      const aborts = abortsBySession.get(session) ?? new Set<() => void>();
+
+      aborts.add(abort);
+      abortsBySession.set(session, aborts);
+
+      let unregistered = false;
+
+      return () => {
+        if (unregistered) {
+          return;
+        }
+
+        unregistered = true;
+        aborts.delete(abort);
+
+        if (aborts.size === 0 && abortsBySession.get(session) === aborts) {
+          abortsBySession.delete(session);
+        }
+      };
+    },
+  };
+};
+
+/**
+ * Tracks session tabs whose interceptor was released in this worker. A hydration still restoring the record, or a
+ * call that started before the change, must not arm a new one until the session has the tab again.
+ */
+export const createReleasedInterceptorTabs = (
+  isTabAllowed: (session: string, tabId: number) => boolean
+) => {
+  const released = new Map<string, Set<number>>();
+
+  return {
+    /** Drops the session's entries when it closes or its caller is disposed. */
+    forgetSession: (session: string): void => {
+      released.delete(session);
+    },
+    /** Drops the tab from every session when the tab is disposed. */
+    forgetTab: (tabId: number): void => {
+      for (const [session, tabs] of released) {
+        if (tabs.delete(tabId) && tabs.size === 0) {
+          released.delete(session);
+        }
+      }
+    },
+    isReleased: (session: string | undefined, tabId: number): boolean => {
+      if (session === undefined) {
+        return false;
+      }
+
+      const tabs = released.get(session);
+
+      if (tabs?.has(tabId) !== true) {
+        return false;
+      }
+
+      if (isTabAllowed(session, tabId)) {
+        tabs.delete(tabId);
+
+        if (tabs.size === 0) {
+          released.delete(session);
+        }
+
+        return false;
+      }
+
+      return true;
+    },
+    release: (session: string, tabId: number): void => {
+      const tabs = released.get(session) ?? new Set<number>();
+
+      tabs.add(tabId);
+      released.set(session, tabs);
+    },
+  };
+};
+
+/**
+ * Tracks each session handle's current incarnation, rotated when the handle closes or a caller is disposed,
+ * so a deferred sweep releases only guards armed for the incarnation it observed. Idle handles are forgotten
+ * beyond `limit`: a fresh handle starts at 0, leaving 0 to the record restored from a previous worker.
+ */
+export const createSessionIncarnationRegistry = (
+  canForget: (session: string) => boolean,
+  limit = SESSION_INCARNATION_LIMIT
+) => {
+  let nextIncarnation = 0;
+  const incarnations = new Map<string, number>();
+
+  /** Forgets the oldest handles that have nothing left to distinguish, until `limit` entries remain. */
+  const prune = (): void => {
+    if (incarnations.size <= limit) {
+      return;
+    }
+
+    for (const session of incarnations.keys()) {
+      if (incarnations.size <= limit) {
+        break;
+      }
+
+      if (canForget(session)) {
+        incarnations.delete(session);
+      }
+    }
+  };
+
+  return {
+    /** The handle's current incarnation; 0 until a close or dispose ends its first one. */
+    current: (session: string): number => incarnations.get(session) ?? 0,
+    /** Whether the handle has begun a later incarnation. */
+    has: (session: string): boolean => incarnations.has(session),
+    prune,
+    /** Starts a new incarnation for the handle and returns the one that ended. */
+    rotate: (session: string): number => {
+      const ended = incarnations.get(session) ?? 0;
+
+      nextIncarnation += 1;
+      incarnations.delete(session);
+      incarnations.set(session, nextIncarnation);
+      prune();
+
+      return ended;
+    },
+  };
+};
+
+/**
  * The background's one browser runtime. Every caller — a side-panel
  * conversation, a workflow run, or a CLI agent — reaches a tab through here:
  * the lease decides who may use the tab, the serial chain keeps one call in
@@ -1685,6 +2112,7 @@ export const createBrowserRuntime = ({
   downloadsApi,
   leases,
   now,
+  responseInterceptPersistence,
   scriptingApi,
   stepTokens,
   tabGroups,
@@ -1707,13 +2135,331 @@ export const createBrowserRuntime = ({
       },
     });
   const sessions = new Map<number, BrowserToolSession>();
+  /** Each tab's persistent response interceptor while the optional `downloads` permission is not granted. */
+  const tabInterceptors = new Map<number, ResponseInterceptor>();
+  /**
+   * Tabs whose interceptor was disarmed before the worker went idle, with the session each still belongs to. The
+   * record keeps them so the next call, or a woken worker, arms the watcher again before the session continues.
+   */
+  const dormantInterceptors = new Map<
+    number,
+    { readonly ownerSession: string | undefined; readonly incarnation: number }
+  >();
+  /** Per-tab serialization of interceptor arm/disarm transitions, so Fetch.disable cannot overtake Fetch.enable. */
+  const tabInterceptorTransitions = new Map<number, Promise<void>>();
+  /**
+   * Downloads the still-armed response interceptor failed while no intercept call was active, queued per live agent
+   * session for its next call to report. Never queued for a closed session.
+   */
+  const lateInterceptedDownloads = new Map<string, InterceptedStop[]>();
+  /** Whether the persisted interceptor record has been read and its tabs restored. */
+  let interceptStateHydrated = false;
+  /** Whether hydration failed, so no partial snapshot may replace the record the next worker restores. */
+  let interceptHydrationFailed = false;
+  /** Tabs explicitly disarmed before the record was read, so a late restore cannot arm them again. */
+  const disarmedTabsBeforeHydration = new Set<number>();
+  const interceptHydration = Promise.withResolvers<void>();
+  /**
+   * At most one whole-record write is in flight; changes that arrive while it or hydration is pending coalesce into
+   * the next snapshot, so a woken worker's later state is the last one stored.
+   */
+  let interceptWriteDirty = false;
+  let interceptWriteActive = false;
+  let interceptWriteTail: Promise<void> = Promise.resolve();
+  const releasedInterceptorTabs = createReleasedInterceptorTabs((session, tabId) =>
+    groups.isTabAllowed(session, tabId)
+  );
   // Tabs this runtime opened for an agent session. They start blank, and a blank url is unreadable without the
   // `tabs` permission, so the inspectability precheck cannot judge them; the debugger attach does.
   const sessionOwnedTabs = new Set<number>();
+  /** The opened tabs whose session is still being worked out. Disposing the tab drops its entry, so nothing is set up for it later. */
+  const openingTabs = new Set<{ readonly tabId: number }>();
+  /** Sessions opened in this worker. Any other one comes from storage, and its tabs are proven only once {@link restoreSessions} checked them. */
+  const sessionsOpenedHere = new Set<string>();
+  let storedTabsChecked = false;
+  // Tabs whose flattened frame auto-attach is on, so out-of-process iframes are reachable for scoping.
+  const autoAttachedTabs = new Set<number>();
+  /** A tab's commit progress: `status`/`pendingUrl` say whether a navigation is still in flight. */
+  interface TabProgress {
+    readonly pendingUrl?: string;
+    readonly status?: string;
+    readonly url?: string;
+  }
+  type TabUpdateListener = (tabId: number, changeInfo: TabProgress, tab?: TabProgress) => void;
+  /** Session handles that ended: no call can report for one again, so a lingering guard must not open a record for it. */
+  const closedSessions = new Set<string>();
+  /**
+   * Each live agent tab's persistent `Browser.downloadWillBegin` watch, so an announcement that lands after a call
+   * settled still reaches the hold. Stopped when the tab or its session ends.
+   */
+  const tabDownloadWatches = new Map<
+    number,
+    { readonly session: string; readonly stop: () => void }
+  >();
+  /** The latest download-capable step each tab ran, inherited by tabs it opens. */
+  const tabDownloadSteps = new Map<number, DownloadStep>();
+  /**
+   * The hold registration of each live agent tab: its session, its last known page, the step that ran there, and
+   * the generation that lets a late lookup enrich only the registration it read for. Disposal, a session close, or
+   * a new call's registration retires it.
+   */
+  let nextTabDownloadRegistration = 0;
+  const tabDownloadRegistrations = new Map<
+    number,
+    {
+      readonly generation: number;
+      readonly page: string;
+      readonly session: string;
+      readonly step: DownloadStep | undefined;
+    }
+  >();
+  /** Tears down each tab's page enrichment listener; kept apart so every teardown forgets it too. */
+  const tabDownloadPageStops = new Map<number, () => void>();
+
+  const stopDownloadPageWatch = (tabId: number): void => {
+    tabDownloadPageStops.get(tabId)?.();
+    tabDownloadPageStops.delete(tabId);
+  };
+
+  const forgetDownloadTab = (tabId: number): void => {
+    stopDownloadPageWatch(tabId);
+    tabDownloadRegistrations.delete(tabId);
+  };
+
+  const forgetSessionDownloadTabs = (session: string): void => {
+    for (const [tabId, registration] of tabDownloadRegistrations) {
+      if (registration.session === session) {
+        forgetDownloadTab(tabId);
+      }
+    }
+  };
+
+  /**
+   * Follows one tab's page until its registration or the tab ends, re-reading on `tabs.onUpdated` so a popup created
+   * blank is enriched when its document commits instead of staying empty or `about:blank`. `undefined` and
+   * `about:blank` are never final pages: a tab Chrome created for a navigation reports those until it commits.
+   */
+  const watchDownloadTabPage = (session: string, tabId: number, generation: number): void => {
+    stopDownloadPageWatch(tabId);
+
+    let stopped = false;
+    // Every lookup and update takes a sequence: only the latest one may write the page, so an older lookup that
+    // Resolves after a newer URL was applied cannot restore the stale page.
+    let latestSequence = 0;
+    const apply = (url: string | undefined, sequence: number): void => {
+      if (
+        stopped ||
+        sequence !== latestSequence ||
+        url === undefined ||
+        url === '' ||
+        url === 'about:blank'
+      ) {
+        return;
+      }
+
+      const current = tabDownloadRegistrations.get(tabId);
+
+      if (
+        current === undefined ||
+        current.generation !== generation ||
+        current.session !== session ||
+        current.page === url ||
+        closedSessions.has(session) ||
+        downloadHold === undefined
+      ) {
+        return;
+      }
+
+      tabDownloadRegistrations.set(tabId, { ...current, page: url });
+      downloadHold.tab({ page: url, session, step: current.step, tabId });
+    };
+    const read = (): void => {
+      if (stopped) {
+        return;
+      }
+
+      try {
+        const info = tabsApi.get?.(tabId);
+
+        if (info === undefined) {
+          return;
+        }
+
+        const sequence = ++latestSequence;
+
+        if ('then' in info) {
+          void (async (): Promise<void> => {
+            try {
+              const tab = await info;
+
+              apply(tab?.url, sequence);
+            } catch {
+              // The page url is an enrichment; the tab stays registered without it.
+            }
+          })();
+        } else {
+          apply(info.url, sequence);
+        }
+      } catch {
+        // The page url is an enrichment; the tab stays registered without it.
+      }
+    };
+    const updated = tabsApi.onUpdated;
+    const listener: TabUpdateListener = (changedTabId, changeInfo, tab) => {
+      if (stopped || changedTabId !== tabId) {
+        return;
+      }
+
+      const url = [changeInfo.url, tab?.url].find(
+        candidate => candidate !== undefined && candidate !== '' && candidate !== 'about:blank'
+      );
+
+      if (url !== undefined) {
+        apply(url, ++latestSequence);
+        return;
+      }
+
+      if (changeInfo.status === 'complete' || changeInfo.url !== undefined) {
+        read();
+      }
+    };
+
+    updated?.addListener(listener);
+    tabDownloadPageStops.set(tabId, () => {
+      stopped = true;
+      updated?.removeListener(listener);
+    });
+    read();
+  };
+
+  /**
+   * Writes one tab's hold registration and starts its page follow-up. A fresh generation retires any older page read
+   * for the tab; the caller has already decided the tab is live and its session is not closed.
+   */
+  const setDownloadTab = (input: {
+    readonly page: string;
+    readonly session: string;
+    readonly step: DownloadStep | undefined;
+    readonly tabId: number;
+  }): void => {
+    const { page, session, step, tabId } = input;
+
+    if (downloadHold === undefined || closedSessions.has(session)) {
+      return;
+    }
+
+    const generation = ++nextTabDownloadRegistration;
+    const registeredPage = page === 'about:blank' ? '' : page;
+
+    stopDownloadPageWatch(tabId);
+    tabDownloadRegistrations.set(tabId, { generation, page: registeredPage, session, step });
+    downloadHold.tab({ page: registeredPage, session, step, tabId });
+    watchDownloadTabPage(session, tabId, generation);
+  };
+
+  /** Announcement objects already forwarded to the hold, so a start-of-call drain never announces one twice. */
+  const forwardedAnnouncements = new WeakSet<BrowserToolDownload>();
   // One tail promise per tab: calls run in the order they were admitted.
   const chains = new Map<number, Promise<void>>();
   // The abort hook of the call currently running in the tab, keyed by tab.
   const inFlight = new Map<number, () => void>();
+  // The hook that owns each active call's tab and the session it belongs to, so closing a session keeps its tab's
+  // Interceptor until that call ends.
+  const activeCallSessions = new Map<
+    number,
+    { readonly hook: () => void; readonly session: string | undefined }
+  >();
+  // In-flight agent calls by session, aborted when the session closes so none dispatches a tool or keeps guarding after.
+  const {
+    abortAll: abortSessionCalls,
+    has: hasActiveSessionCall,
+    register: registerSessionCallAbort,
+  } = createSessionAbortRegistry();
+  // Agent calls waiting on or running in one session's tab, keyed by session and tab, cancelled when that tab leaves.
+  const tabCallAborts = new Map<string, Set<() => void>>();
+  const tabCallKey = (session: string, tabId: number): string => JSON.stringify([session, tabId]);
+  const registerTabCallAbort = (
+    session: string,
+    tabId: number,
+    abort: () => void
+  ): (() => void) => {
+    const key = tabCallKey(session, tabId);
+    const aborts = tabCallAborts.get(key) ?? new Set<() => void>();
+
+    aborts.add(abort);
+    tabCallAborts.set(key, aborts);
+
+    let unregistered = false;
+
+    return () => {
+      if (unregistered) {
+        return;
+      }
+
+      unregistered = true;
+      aborts.delete(abort);
+
+      if (aborts.size === 0 && tabCallAborts.get(key) === aborts) {
+        tabCallAborts.delete(key);
+      }
+    };
+  };
+  const abortTabCalls = (session: string, tabId: number): void => {
+    const aborts = tabCallAborts.get(tabCallKey(session, tabId));
+
+    if (aborts === undefined) {
+      return;
+    }
+
+    for (const abort of aborts) {
+      abort();
+    }
+  };
+  /** Cleanups still running for a session handle: its close, its caller disposals, and its interceptor sweeps. */
+  const activeSessionCleanups = new Map<string, number>();
+  const beginSessionCleanup = (session: string): void => {
+    activeSessionCleanups.set(session, (activeSessionCleanups.get(session) ?? 0) + 1);
+  };
+  const endSessionCleanup = (session: string): void => {
+    const remaining = (activeSessionCleanups.get(session) ?? 1) - 1;
+
+    if (remaining <= 0) {
+      activeSessionCleanups.delete(session);
+    } else {
+      activeSessionCleanups.set(session, remaining);
+    }
+  };
+  const sessionOwnsGuard = (session: string): boolean => {
+    for (const interceptor of tabInterceptors.values()) {
+      if (interceptor.ownerSession() === session) {
+        return true;
+      }
+    }
+
+    for (const dormant of dormantInterceptors.values()) {
+      if (dormant.ownerSession === session) {
+        return true;
+      }
+    }
+
+    return false;
+  };
+  /**
+   * Monotonic ids separating each session handle's incarnations, so a deferred sweep releases only guards armed for
+   * the incarnation it observed. Ids start at 1, leaving 0 to the record restored from a previous worker.
+   */
+  const {
+    current: sessionIncarnation,
+    has: sessionHasIncarnation,
+    prune: pruneSessionIncarnations,
+    rotate: rotateSessionIncarnation,
+  } = createSessionIncarnationRegistry(
+    session =>
+      interceptStateHydrated &&
+      !hasActiveSessionCall(session) &&
+      !sessionOwnsGuard(session) &&
+      (activeSessionCleanups.get(session) ?? 0) === 0
+  );
   // The linger a finished call left armed on a tab: the next download-capable call on that tab ends it before it
   // Can act on what that call starts. A read leaves it on duty, and the records below survive it either way.
   const lingers = new Map<number, () => void>();
@@ -1731,8 +2477,6 @@ export const createBrowserRuntime = ({
    * once, by the next call of its own session.
    */
   const unguardedDownloads = new Map<string, DownloadReport[]>();
-  /** Session handles that ended: no call can report for one again, so a lingering guard must not open a record for it. */
-  const closedSessions = new Set<string>();
   /** Names one guard attempt; a record is counted by the attempt that opened it and by no other. */
   let attempts = 0;
   /**
@@ -1741,6 +2485,95 @@ export const createBrowserRuntime = ({
    * Guarded as usual — so the need is bound to the first item the browser creates for that tab and url.
    */
   const approvedNeeds = new Map<string, StepTokenNeed & { itemId: number | undefined }>();
+
+  /** Adds a delayed stop to one session's bounded queue, deduplicating the same file and url. */
+  const queueLateStop = (session: string, stop: InterceptedStop): boolean => {
+    const existing = lateInterceptedDownloads.get(session) ?? [];
+
+    if (existing.some(entry => entry.filename === stop.filename && entry.url === stop.url)) {
+      return false;
+    }
+
+    const next = [...existing, stop];
+
+    while (next.length > LATE_INTERCEPTED_LIMIT) {
+      next.shift();
+    }
+
+    lateInterceptedDownloads.set(session, next);
+
+    return true;
+  };
+
+  /** The whole record a woken worker restores: live and dormant tabs, plus every delayed stop still owed. */
+  const snapshotInterceptState = (): PersistedResponseInterceptState => {
+    const armed = new Map<number, string | undefined>();
+
+    for (const [tabId, interceptor] of tabInterceptors) {
+      armed.set(tabId, interceptor.ownerSession());
+    }
+
+    for (const [tabId, dormant] of dormantInterceptors) {
+      if (!armed.has(tabId)) {
+        armed.set(tabId, dormant.ownerSession);
+      }
+    }
+
+    const late: Record<string, InterceptedStop[]> = {};
+
+    for (const [session, stops] of lateInterceptedDownloads) {
+      late[session] = stops.map(stop => ({ filename: stop.filename, url: stop.url }));
+    }
+
+    return {
+      armed: [...armed].map(([tabId, ownerSession]) =>
+        ownerSession === undefined ? { tabId } : { ownerSession, tabId }
+      ),
+      late,
+    };
+  };
+
+  /** Queues one whole-record write after hydration, so a write never replaces a record this worker has not read. */
+  const persistInterceptState = (): void => {
+    if (responseInterceptPersistence === undefined || interceptHydrationFailed) {
+      return;
+    }
+
+    interceptWriteDirty = true;
+
+    if (interceptWriteActive) {
+      return;
+    }
+
+    interceptWriteActive = true;
+    const tail = Promise.withResolvers<void>();
+
+    interceptWriteTail = tail.promise;
+    void (async (): Promise<void> => {
+      try {
+        await interceptHydration.promise;
+
+        while (interceptWriteDirty) {
+          interceptWriteDirty = false;
+
+          if (interceptHydrationFailed) {
+            break;
+          }
+
+          try {
+            // eslint-disable-next-line no-await-in-loop -- each retry saves the latest snapshot after the last settled
+            await responseInterceptPersistence.write(snapshotInterceptState());
+          } catch {
+            // A write that fails leaves the previous record: a later change retries the whole record.
+          }
+        }
+      } finally {
+        interceptWriteDirty = false;
+        interceptWriteActive = false;
+        tail.resolve();
+      }
+    })();
+  };
 
   /** Whether this item is the one file the session's approval bought; the first item for its tab and url is it. */
   const approvedItem = (
@@ -1817,7 +2650,7 @@ export const createBrowserRuntime = ({
     [binding.session, binding.toolName, binding.argumentHash, String(binding.tabId)].join('|');
 
   /** Remembers the tab a refused `browser_tabs new` step opened, for the one repeat its token buys. */
-  const rememberStepTab = (step: DownloadStep, openedTabId: number): void => {
+  const rememberStepTab = (step: DownloadStep): void => {
     if (step.toolName !== 'browser_tabs') {
       return;
     }
@@ -1830,7 +2663,8 @@ export const createBrowserRuntime = ({
       }
     }
 
-    stepTabs.set(stepTabKey(step), { since: at, tabId: openedTabId });
+    // The step's own tab is the one it opened, and the token issued for this step binds the same id.
+    stepTabs.set(stepTabKey(step), { since: at, tabId: step.tabId });
 
     // Bounded: only a token that is about to be redeemed can still read one, and an expired entry is memory.
     while (stepTabs.size > STEP_TAB_LIMIT) {
@@ -2001,9 +2835,17 @@ export const createBrowserRuntime = ({
     return token;
   };
 
-  /** A session that ends owes no approval, and its stopped files stay unreported: there is no model left to tell. */
-  const closeSessionRecords = (session: string): void => {
+  /** Drops everything a session's downloads left behind: its records, its steps and its approvals. */
+  const clearSessionRecords = (session: string): void => {
+    // The session's released tabs go with its records so a long-lived worker does not retain them.
+    releasedInterceptorTabs.forgetSession(session);
+    tokens.clearSession(session);
     downloadRecords.delete(session);
+
+    if (lateInterceptedDownloads.delete(session)) {
+      persistInterceptState();
+    }
+
     unguardedDownloads.delete(session);
     approvedNeeds.delete(session);
     lastApprovedAt.delete(session);
@@ -2021,8 +2863,13 @@ export const createBrowserRuntime = ({
         approvedStepBindings.delete(key);
       }
     }
+  };
 
+  /** A session that ends owes no approval, and its stopped files stay unreported: there is no model left to tell. */
+  const closeSessionRecords = (session: string): void => {
+    clearSessionRecords(session);
     closedSessions.add(session);
+    abortSessionCalls(session);
 
     // Bounded: an old handle that is reused is reopened explicitly, and only the live ones can hold a record.
     while (closedSessions.size > CLOSED_SESSION_LIMIT) {
@@ -2036,9 +2883,33 @@ export const createBrowserRuntime = ({
     }
   };
 
-  /** Ends a session's downloads with it: a closed session owes no approval and has no model to report to. */
-  const closeDownloads = (session: string): void => {
-    closeSessionRecords(session);
+  /**
+   * Ends a session's downloads with it. A closed handle marks the session closed; disposing a caller while its
+   * Session stays live aborts its in-flight calls without closing the handle.
+   */
+  const closeDownloads = (session: string, markClosed: boolean): void => {
+    if (markClosed) {
+      closeSessionRecords(session);
+    } else {
+      clearSessionRecords(session);
+      abortSessionCalls(session);
+    }
+
+    for (const [tabId, watch] of tabDownloadWatches) {
+      if (watch.session === session) {
+        watch.stop();
+        tabDownloadWatches.delete(tabId);
+      }
+    }
+
+    for (const [tabId, step] of tabDownloadSteps) {
+      if (step.session === session) {
+        tabDownloadSteps.delete(tabId);
+      }
+    }
+
+    forgetSessionDownloadTabs(session);
+
     // The hold's approval dies with the session, and its reports have nobody to read them.
     downloadHold?.closeSession(session);
   };
@@ -2660,7 +3531,677 @@ export const createBrowserRuntime = ({
     return created;
   };
 
+  /** Forwards one announcement to the hold at most once, whoever saw it first. */
+  const announceToHold = (download: BrowserToolDownload, tabId: number): void => {
+    if (downloadHold === undefined || forwardedAnnouncements.has(download)) {
+      return;
+    }
+
+    forwardedAnnouncements.add(download);
+    downloadHold.announce({ ...download, tabId });
+  };
+
+  /** Keeps one live agent tab's announcement watch attached across calls, until the tab or its session ends. */
+  const ensureTabDownloadWatch = (session: string, tabId: number): void => {
+    if (
+      downloadHold === undefined ||
+      downloadsApi?.() === undefined ||
+      closedSessions.has(session) ||
+      tabDownloadRegistrations.get(tabId)?.session !== session
+    ) {
+      return;
+    }
+
+    const existing = tabDownloadWatches.get(tabId);
+
+    if (existing !== undefined) {
+      if (existing.session === session) {
+        return;
+      }
+
+      existing.stop();
+      tabDownloadWatches.delete(tabId);
+    }
+
+    const tabSession = sessionFor(tabId);
+    const stop = tabSession.watchDownloads(download => {
+      if (
+        closedSessions.has(session) ||
+        downloadsApi?.() === undefined ||
+        tabDownloadRegistrations.get(tabId)?.session !== session
+      ) {
+        return;
+      }
+
+      announceToHold(download, tabId);
+    });
+
+    tabDownloadWatches.set(tabId, { session, stop });
+    // Chrome only raises `debugger.onEvent` for an attached tab: attach so an announcement can actually reach the hold.
+    void (async (): Promise<void> => {
+      try {
+        await tabSession.attach();
+      } catch {
+        const current = tabDownloadWatches.get(tabId);
+
+        if (current?.stop === stop) {
+          current.stop();
+          tabDownloadWatches.delete(tabId);
+        }
+
+        return;
+      }
+
+      const current = tabDownloadWatches.get(tabId);
+      const stillLive =
+        current?.stop === stop &&
+        !closedSessions.has(session) &&
+        tabDownloadRegistrations.get(tabId)?.session === session;
+
+      if (stillLive) {
+        return;
+      }
+
+      if (current?.stop === stop) {
+        current.stop();
+        tabDownloadWatches.delete(tabId);
+      } else if (current !== undefined) {
+        // A newer watch on the tab owns the shared attachment; leave it alone.
+        return;
+      }
+
+      // The watch ended while the attach was in flight: release the attachment unless another call still owns it.
+      if (
+        sessions.get(tabId) === tabSession &&
+        !activeCallSessions.has(tabId) &&
+        !inFlight.has(tabId)
+      ) {
+        await tabSession.releaseAttachment();
+      }
+    })();
+  };
+
+  /**
+   * Registers a tab a session's page opened, inheriting the opener's step rebound to the new tab. Both the session's
+   * `tabs.onCreated` listener and the active call's listener may report the same tab; a repeat for the same session
+   * keeps the existing page and generation so a pending page lookup still lands, and only fills in a missing step.
+   */
+  const registerOpenedDownloadTab = (input: {
+    readonly fallbackStep?: DownloadStep | undefined;
+    readonly openerTabId: number | undefined;
+    readonly session: string;
+    readonly tabId: number;
+  }): void => {
+    const { fallbackStep, openerTabId, session, tabId } = input;
+
+    if (downloadHold === undefined || closedSessions.has(session)) {
+      return;
+    }
+
+    sessionOwnedTabs.add(tabId);
+    const inherited = openerTabId === undefined ? undefined : tabDownloadSteps.get(openerTabId);
+    let base: DownloadStep | undefined = undefined;
+
+    if (inherited?.session === session) {
+      base = inherited;
+    } else if (fallbackStep?.session === session) {
+      base = fallbackStep;
+    }
+
+    // A `browser_tabs new` step's tab is the one it opened, so an inherited copy keeps that id: its approved repeat
+    // Remembers the opener and redeems the token against the same tab. Other steps move to the tab they now run on.
+    const step =
+      base === undefined
+        ? undefined
+        : { ...base, tabId: base.toolName === 'browser_tabs' ? base.tabId : tabId };
+
+    if (step === undefined) {
+      tabDownloadSteps.delete(tabId);
+    } else {
+      tabDownloadSteps.set(tabId, step);
+    }
+
+    const existing = tabDownloadRegistrations.get(tabId);
+
+    if (existing !== undefined && existing.session === session) {
+      if (existing.step === undefined && step !== undefined) {
+        tabDownloadRegistrations.set(tabId, { ...existing, step });
+        downloadHold.tab({ page: existing.page, session, step, tabId });
+      }
+
+      ensureTabDownloadWatch(session, tabId);
+      return;
+    }
+
+    setDownloadTab({ page: '', session, step, tabId });
+    ensureTabDownloadWatch(session, tabId);
+  };
+
+  /** Queues a download the persistent interceptor failed between calls, only for a session still live. */
+  const noteLateIntercepted = (ownerSession: string | undefined, stop: InterceptedStop): void => {
+    if (ownerSession === undefined || closedSessions.has(ownerSession)) {
+      return;
+    }
+
+    if (queueLateStop(ownerSession, stop)) {
+      persistInterceptState();
+    }
+  };
+
+  /** Runs one tab's interceptor transition after every earlier one has settled. */
+  const serializeTabInterceptor = <Result>(
+    tabId: number,
+    task: () => Promise<Result>
+  ): Promise<Result> => {
+    const previous = tabInterceptorTransitions.get(tabId) ?? Promise.resolve();
+    const result = (async (): Promise<Result> => {
+      await previous;
+
+      return task();
+    })();
+    const tail = Promise.withResolvers<void>();
+
+    tabInterceptorTransitions.set(tabId, tail.promise);
+    void (async (): Promise<void> => {
+      try {
+        await result;
+      } catch {
+        // The caller settles its own failure; later transitions on the tab still run.
+      } finally {
+        tail.resolve();
+
+        if (tabInterceptorTransitions.get(tabId) === tail.promise) {
+          tabInterceptorTransitions.delete(tabId);
+        }
+      }
+    })();
+
+    return result;
+  };
+
+  let interceptIdleTimer: ReturnType<typeof setTimeout> | undefined = undefined;
+  const clearInterceptIdleTimer = (): void => {
+    if (interceptIdleTimer !== undefined) {
+      clearTimeout(interceptIdleTimer);
+      interceptIdleTimer = undefined;
+    }
+  };
+
+  /**
+   * Explicitly ends a tab's response interception and drops its watcher from the map. `dormant` keeps the tab's
+   * wanted interception in the persisted record for the next call or woken worker to arm again. `upTo` only
+   * releases a guard owned by `session` in an incarnation up to the one it observed, never a later one.
+   */
+  const disarmTabInterceptor = (
+    tabId: number,
+    dormant = false,
+    upTo?: { readonly session: string; readonly incarnation: number }
+  ): Promise<void> => {
+    if (!dormant && !interceptStateHydrated) {
+      disarmedTabsBeforeHydration.add(tabId);
+    }
+
+    return serializeTabInterceptor(tabId, async () => {
+      const interceptor = tabInterceptors.get(tabId);
+
+      if (upTo !== undefined) {
+        const dormantMatch = interceptor === undefined ? dormantInterceptors.get(tabId) : undefined;
+        const incarnation =
+          interceptor === undefined ? dormantMatch?.incarnation : interceptor.armIncarnation();
+        const owner =
+          interceptor === undefined ? dormantMatch?.ownerSession : interceptor.ownerSession();
+
+        if (owner !== upTo.session || incarnation === undefined || incarnation > upTo.incarnation) {
+          return;
+        }
+      }
+
+      let changed = false;
+
+      if (dormant) {
+        if (interceptor !== undefined) {
+          dormantInterceptors.set(tabId, {
+            incarnation: interceptor.armIncarnation(),
+            ownerSession: interceptor.ownerSession(),
+          });
+          changed = true;
+        }
+      } else if (dormantInterceptors.delete(tabId)) {
+        changed = true;
+      }
+
+      if (interceptor === undefined) {
+        if (changed) {
+          persistInterceptState();
+        }
+
+        return;
+      }
+
+      tabInterceptors.delete(tabId);
+      persistInterceptState();
+      await interceptor.disarm();
+
+      if (tabInterceptors.size === 0) {
+        clearInterceptIdleTimer();
+      }
+    });
+  };
+
+  /** Releases every armed response interceptor, for an extension-wide permission grant or the worker going idle. */
+  const disarmAllTabInterceptors = async (dormant = false): Promise<void> => {
+    const tabs = new Set(tabInterceptors.keys());
+
+    if (!dormant) {
+      for (const tabId of dormantInterceptors.keys()) {
+        tabs.add(tabId);
+      }
+    }
+
+    await Promise.all([...tabs].map(tabId => disarmTabInterceptor(tabId, dormant)));
+  };
+
+  /** Arms again after an idle disarm before a call runs, so a delayed response is still guarded. */
+  const scheduleInterceptIdleDisarm = (): void => {
+    clearInterceptIdleTimer();
+
+    if (tabInterceptors.size === 0) {
+      return;
+    }
+
+    interceptIdleTimer = setTimeout(() => {
+      interceptIdleTimer = undefined;
+
+      if (tabInterceptors.size === 0) {
+        return;
+      }
+
+      if (inFlight.size > 0 || tabInterceptorTransitions.size > 0) {
+        scheduleInterceptIdleDisarm();
+        return;
+      }
+
+      // Move the tabs to dormant instead of forgetting them: Chrome is about to stop an idle worker, and the next
+      // Woken worker or call arms the watcher again without leaving Fetch armed while nobody can answer it.
+      void disarmAllTabInterceptors(true);
+    }, INTERCEPT_IDLE_DISARM_MS);
+
+    interceptIdleTimer.unref?.();
+  };
+
+  const touchInterceptorActivity = (): void => {
+    if (tabInterceptors.size > 0) {
+      scheduleInterceptIdleDisarm();
+    }
+  };
+
+  /** Arms (or re-asserts after a debugger re-attach) the tab's response interceptor for one intercept call. */
+  const armTabInterceptor = (
+    tabId: number,
+    ownerSession: string | undefined,
+    {
+      active = true,
+      incarnation: ownerIncarnation,
+    }: { readonly active?: boolean; readonly incarnation: number }
+  ): Promise<ResponseInterceptor | undefined> =>
+    serializeTabInterceptor(tabId, async () => {
+      const ownerEnded = (): boolean =>
+        ownerSession !== undefined &&
+        (closedSessions.has(ownerSession) ||
+          sessionIncarnation(ownerSession) !== ownerIncarnation ||
+          releasedInterceptorTabs.isReleased(ownerSession, tabId));
+
+      // A session that ended or lost the tab while this call was queued must not arm a watcher.
+      if (ownerEnded()) {
+        return;
+      }
+
+      const tabSession = sessionFor(tabId);
+
+      if (tabSession.backend !== 'debugger') {
+        return;
+      }
+
+      let interceptor = tabInterceptors.get(tabId);
+
+      if (interceptor === undefined) {
+        interceptor = createTabResponseInterceptor(
+          tabSession,
+          noteLateIntercepted,
+          touchInterceptorActivity
+        );
+        tabInterceptors.set(tabId, interceptor);
+      }
+
+      dormantInterceptors.delete(tabId);
+
+      const armed = await interceptor.arm(ownerSession, active, ownerIncarnation);
+
+      if (!armed) {
+        if (tabInterceptors.get(tabId) === interceptor) {
+          tabInterceptors.delete(tabId);
+        }
+
+        persistInterceptState();
+        return;
+      }
+
+      if (ownerEnded()) {
+        // The session ended or lost the tab while Fetch.enable was in flight: release the domain that was just armed.
+        if (tabInterceptors.get(tabId) === interceptor) {
+          tabInterceptors.delete(tabId);
+        }
+
+        persistInterceptState();
+        await interceptor.disarm();
+        return;
+      }
+
+      persistInterceptState();
+      scheduleInterceptIdleDisarm();
+      return interceptor;
+    });
+
+  /** Releases a stale debugger left by a stopped worker when this tab's interceptor is not restored. */
+  const releaseStaleResponseInterceptor = async (tabId: number): Promise<void> => {
+    const attached = sessions.get(tabId);
+
+    if (attached?.isAttached() === true) {
+      try {
+        await attached.send('Fetch.disable');
+      } catch {
+        // A target that is gone has nothing left to release.
+      }
+
+      return;
+    }
+
+    if (debuggerApi === undefined) {
+      return;
+    }
+
+    try {
+      await debuggerApi.detach({ tabId });
+    } catch {
+      // Nothing of this extension was attached to the tab: there is nothing to release.
+    }
+  };
+
+  /** Restores queued delayed stops for sessions that are still live. */
+  const queuePersistedLateStops = (late: PersistedResponseInterceptState['late']): void => {
+    for (const [session, stops] of Object.entries(late)) {
+      if (!closedSessions.has(session)) {
+        for (const stop of stops) {
+          queueLateStop(session, stop);
+        }
+      }
+    }
+  };
+
+  /** Whether a persisted tab id still names a tab the browser has. */
+  const persistedTabExists = async (tabId: number): Promise<boolean> => {
+    const get = tabsApi.get?.bind(tabsApi);
+
+    if (get === undefined) {
+      return true;
+    }
+
+    try {
+      return (await get(tabId)) !== undefined;
+    } catch {
+      return false;
+    }
+  };
+
+  /** Re-arms one persisted tab unless its owner or permission ended, or its tab is gone. */
+  const restorePersistedInterceptor = async (
+    armed: PersistedResponseInterceptState['armed'][number],
+    permissionGranted: boolean
+  ): Promise<void> => {
+    const { ownerSession, tabId } = armed;
+    const ownerEnded = (): boolean =>
+      ownerSession !== undefined &&
+      (closedSessions.has(ownerSession) ||
+        sessionHasIncarnation(ownerSession) ||
+        releasedInterceptorTabs.isReleased(ownerSession, tabId));
+
+    if (tabInterceptors.has(tabId)) {
+      return;
+    }
+
+    const explicitlyDisarmed = disarmedTabsBeforeHydration.has(tabId);
+
+    if (ownerEnded() || permissionGranted || explicitlyDisarmed || debuggerApi === undefined) {
+      await releaseStaleResponseInterceptor(tabId);
+      return;
+    }
+
+    const tabExists = await persistedTabExists(tabId);
+
+    // The session may have ended or the tab been disarmed while the tab read was pending: release the stale debugger
+    // Instead of leaving it attached with no watcher.
+    if (ownerEnded() || disarmedTabsBeforeHydration.has(tabId)) {
+      await releaseStaleResponseInterceptor(tabId);
+      return;
+    }
+
+    if (!tabExists) {
+      return;
+    }
+
+    // The record predates this worker: incarnation 0 is the base every close or dispose sweep reaches.
+    const restored = await armTabInterceptor(tabId, ownerSession, {
+      active: false,
+      incarnation: 0,
+    });
+
+    if (restored === undefined && (ownerEnded() || disarmedTabsBeforeHydration.has(tabId))) {
+      await releaseStaleResponseInterceptor(tabId);
+    }
+  };
+
+  /**
+   * Restores the record a stopped worker left: queued late stops and the tabs whose watcher must answer Document
+   * pauses. Called once when the runtime is built, before a tool call reads the late queue.
+   */
+  const hydrateResponseInterceptState = async (): Promise<void> => {
+    let hydrated = false;
+
+    try {
+      const stored =
+        responseInterceptPersistence === undefined
+          ? undefined
+          : await responseInterceptPersistence.read();
+
+      if (stored !== undefined) {
+        queuePersistedLateStops(stored.late);
+
+        const permissionGranted = downloadsApi?.() !== undefined;
+
+        for (const armed of stored.armed) {
+          // eslint-disable-next-line no-await-in-loop -- restore tabs one at a time so transitions stay ordered
+          await restorePersistedInterceptor(armed, permissionGranted);
+        }
+      }
+
+      hydrated = true;
+    } catch {
+      // A failed read or restore keeps the stored record untouched: a partial snapshot must not replace it.
+      interceptHydrationFailed = true;
+    } finally {
+      interceptStateHydrated = true;
+      disarmedTabsBeforeHydration.clear();
+      interceptHydration.resolve();
+
+      if (hydrated) {
+        persistInterceptState();
+      }
+
+      pruneSessionIncarnations();
+    }
+  };
+
+  /**
+   * Explicitly ends every response interceptor owned by or grouped under one session. With `upToIncarnation`, only
+   * guards owned by the session in an incarnation up to that one are released: a deferred close cannot reach an
+   * interceptor a later call armed for the same reopened handle.
+   */
+  const disarmSessionInterceptors = async (
+    session: string,
+    upToIncarnation?: number
+  ): Promise<void> => {
+    beginSessionCleanup(session);
+
+    try {
+      await interceptHydration.promise;
+
+      const tabs = new Set<number>();
+      const candidates = new Set<number>([
+        ...tabInterceptors.keys(),
+        ...dormantInterceptors.keys(),
+      ]);
+
+      for (const tabId of candidates) {
+        const interceptor = tabInterceptors.get(tabId);
+        const dormant = interceptor === undefined ? dormantInterceptors.get(tabId) : undefined;
+        const owner =
+          interceptor === undefined ? dormant?.ownerSession : interceptor.ownerSession();
+        const incarnation =
+          interceptor === undefined ? dormant?.incarnation : interceptor.armIncarnation();
+
+        const owned = owner === session;
+
+        if (upToIncarnation === undefined) {
+          if (owned || groups.sessionForTab(tabId) === session) {
+            tabs.add(tabId);
+          }
+        } else if (owned && incarnation !== undefined && incarnation <= upToIncarnation) {
+          tabs.add(tabId);
+        }
+      }
+
+      const disarmable = [...tabs].filter(tabId => !activeCallSessions.has(tabId));
+
+      await Promise.all(
+        disarmable.map(tabId =>
+          disarmTabInterceptor(
+            tabId,
+            false,
+            upToIncarnation === undefined ? undefined : { incarnation: upToIncarnation, session }
+          )
+        )
+      );
+    } finally {
+      endSessionCleanup(session);
+      pruneSessionIncarnations();
+    }
+  };
+
+  void hydrateResponseInterceptState();
+
+  /**
+   * Revokes one live agent session's access to one tab: aborts its in-flight call there, releases its lease,
+   * drops its agent-only download and approval state, and detaches the debugger when no other caller needs it.
+   */
+  const revokeAgentTab = async (sessionHandle: string, tabId: number): Promise<void> => {
+    // A hydration still restoring the record, or a call that started before this change, must not arm a watcher.
+    releasedInterceptorTabs.release(sessionHandle, tabId);
+    abortTabCalls(sessionHandle, tabId);
+
+    const active = activeCallSessions.get(tabId);
+
+    if (active?.session === sessionHandle) {
+      active.hook();
+    }
+
+    leases.releaseSessionTab(sessionHandle, tabId);
+
+    const watch = tabDownloadWatches.get(tabId);
+
+    if (watch?.session === sessionHandle) {
+      watch.stop();
+      tabDownloadWatches.delete(tabId);
+    }
+
+    const registration = tabDownloadRegistrations.get(tabId);
+
+    if (registration?.session === sessionHandle) {
+      endLinger(tabId);
+      forgetDownloadTab(tabId);
+      downloadHold?.tab({ detach: tabId });
+    }
+
+    const openWatch = openWatches.get(tabId);
+
+    if (openWatch?.session === sessionHandle) {
+      openWatches.delete(tabId);
+      endLinger(tabId);
+    }
+
+    const step = tabDownloadSteps.get(tabId);
+
+    if (step?.session === sessionHandle) {
+      tabDownloadSteps.delete(tabId);
+    }
+
+    for (const [key, entry] of stepTabs) {
+      if (key.startsWith(`${sessionHandle}|`) && entry.tabId === tabId) {
+        stepTabs.delete(key);
+      }
+    }
+
+    for (const [key, entry] of approvedStepBindings) {
+      if (key.startsWith(`${sessionHandle}|`) && entry.binding.tabId === tabId) {
+        approvedStepBindings.delete(key);
+      }
+    }
+
+    if (approvedNeeds.get(sessionHandle)?.tabId === tabId) {
+      approvedNeeds.delete(sessionHandle);
+      lastApprovedAt.delete(sessionHandle);
+    }
+
+    const interceptorOwner =
+      tabInterceptors.get(tabId)?.ownerSession() ?? dormantInterceptors.get(tabId)?.ownerSession;
+
+    if (interceptorOwner === sessionHandle) {
+      await disarmTabInterceptor(tabId);
+    }
+
+    sessionOwnedTabs.delete(tabId);
+
+    const remainingHolder = leases.holder(tabId);
+    const remainingActive = activeCallSessions.get(tabId);
+    const heldByOther =
+      remainingHolder !== undefined &&
+      !(
+        remainingHolder.caller.kind === 'agent' &&
+        remainingHolder.caller.sessionHandle === sessionHandle
+      );
+    const activeByOther =
+      remainingActive !== undefined && remainingActive.session !== sessionHandle;
+
+    if (!heldByOther && !activeByOther) {
+      autoAttachedTabs.delete(tabId);
+      await disposeBrowserToolSession(sessions, tabId);
+    }
+  };
+
   const disposeTab = async (tabId: number): Promise<void> => {
+    if (!interceptStateHydrated) {
+      disarmedTabsBeforeHydration.add(tabId);
+    }
+    for (const opening of openingTabs) {
+      if (opening.tabId === tabId) {
+        openingTabs.delete(opening);
+      }
+    }
+    // Invalidates a pending page lookup before the first await, so it cannot restore a disposed tab in the hold.
+    forgetDownloadTab(tabId);
+    releasedInterceptorTabs.forgetTab(tabId);
+    tabDownloadWatches.get(tabId)?.stop();
+    tabDownloadWatches.delete(tabId);
+    tabDownloadSteps.delete(tabId);
     chains.delete(tabId);
     // A step that opened this tab can never be repeated on it: forgetting the entry keeps a stale approval from
     // Resolving to a dead tab id.
@@ -2676,8 +4217,11 @@ export const createBrowserRuntime = ({
       }
     }
     inFlight.delete(tabId);
+    activeCallSessions.delete(tabId);
     // A closed tab has no next call, so its linger is over and nothing will report what it left: both go with it.
     takeOverDownloads(tabId);
+    // A tab being disposed releases any response interception still armed on it before its debugger detaches.
+    await disarmTabInterceptor(tabId);
     // A tab the browser closed cannot start a download, and its announcements belong to no page any more.
     downloadHold?.tab({ detach: tabId });
     autoAttachedTabs.delete(tabId);
@@ -2711,14 +4255,6 @@ export const createBrowserRuntime = ({
       resolve();
     }
   };
-
-  /** A tab's commit progress: `status`/`pendingUrl` say whether a navigation is still in flight. */
-  interface TabProgress {
-    readonly pendingUrl?: string;
-    readonly status?: string;
-    readonly url?: string;
-  }
-  type TabUpdateListener = (tabId: number, changeInfo: TabProgress, tab?: TabProgress) => void;
 
   /** One tab's commit state; undefined when the tab is gone. */
   const tabProgressOf = async (tabId: number): Promise<TabProgress | undefined> => {
@@ -2893,9 +4429,10 @@ export const createBrowserRuntime = ({
   };
 
   /**
-   * The guard one guarded call runs: the download stream, read at call time so
-   * a grant or revoke is seen. `undefined` when the optional permission is
-   * missing — the caller then refuses the call rather than run it unguarded.
+   * The guard one guarded call runs: always returns a `DownloadGuard` for the
+   * supplied API and does not read the optional permission itself. The caller
+   * chooses the download tier and only arms the guard when the permission and
+   * a guard tab are present.
    */
   const armGuard = (
     api: BrowserDownloadsApi,
@@ -2914,12 +4451,23 @@ export const createBrowserRuntime = ({
       ledger,
       linger: {
         armed: ({ end, since }) => {
+          const session = attribution.step?.session ?? '';
+
+          // A call whose session lost the tab must not arm a guard after the change.
+          if (
+            session !== '' &&
+            (closedSessions.has(session) || !groups.isTabAllowed(session, attribution.tab.tabId))
+          ) {
+            end();
+            return;
+          }
+
           // One linger per tab: the previous one was ended when this call began. The watch is what a later call of
           // This same session searches with, so a file that lands after the window is still stopped and reported.
           lingers.set(attribution.tab.tabId, end);
           openWatches.set(attribution.tab.tabId, {
             attempt,
-            session: attribution.step?.session ?? '',
+            session,
             since,
             step: attribution.step,
             tabId: attribution.tab.tabId,
@@ -2939,9 +4487,6 @@ export const createBrowserRuntime = ({
     return pageOf(tab?.url) === pageOf(destination);
   };
 
-  // Tabs whose flattened frame auto-attach is on, so out-of-process iframes are reachable for scoping.
-  const autoAttachedTabs = new Set<number>();
-
   const ensureFrameAutoAttach = async (
     session: BrowserToolSession,
     tabId: number
@@ -2950,18 +4495,39 @@ export const createBrowserRuntime = ({
       return;
     }
 
-    await enableAgentFrameAutoAttach(session);
-    autoAttachedTabs.add(tabId);
+    const tabSession = sessions.get(tabId);
+
+    const enabled = await enableAgentFrameAutoAttach(session);
+
+    // The tab session may have been disposed while auto-attach was in flight: do not leave a stale entry behind.
+    // A refused attempt is made again by the next call.
+    if (enabled && tabSession !== undefined && sessions.get(tabId) === tabSession) {
+      autoAttachedTabs.add(tabId);
+    }
   };
 
   const withheldOriginsFor = async (
     readFrames: () => Promise<AgentFrameInventory>,
-    authorized: readonly BrowserGrant[]
-  ): Promise<readonly string[]> => {
-    const { frames } = await readFrames();
+    authorized: readonly BrowserGrant[],
+    fallbackReadFrames?: () => Promise<AgentFrameInventory>
+  ): Promise<readonly string[] | undefined> => {
     const readable = authorized.filter(grant => grant.class === 'read').map(grant => grant.origin);
+    const fresh = await readFrames();
 
-    return withheldFramesOf(frames, readable).map(frame => frame.origin);
+    if (fresh.complete) {
+      return withheldFramesOf(fresh.frames, readable).map(frame => frame.origin);
+    }
+
+    // A failed read cannot prove there are no withheld frames: keep the call's earlier complete inventory when it has one.
+    if (fallbackReadFrames !== undefined) {
+      const fallback = await fallbackReadFrames();
+
+      if (fallback.complete) {
+        return withheldFramesOf(fallback.frames, readable).map(frame => frame.origin);
+      }
+    }
+
+    return undefined;
   };
 
   /**
@@ -3048,8 +4614,7 @@ export const createBrowserRuntime = ({
       readonly scope?: 'exact' | 'page';
       /** The file was announced where nothing could hold it: the text names the permission that would. */
       readonly unguarded?: boolean;
-    },
-    runTabId: number
+    }
   ): BrowserToolRunOutcome => {
     const { step } = file;
     const { keptFiles, origin } = context;
@@ -3089,7 +4654,7 @@ export const createBrowserRuntime = ({
     // The tab this step opened, for the one repeat its token buys: sending `browser_tabs new` again would open
     // A second tab and download the file twice instead of receiving the one the human approved.
     if (step !== undefined) {
-      rememberStepTab(step, runTabId);
+      rememberStepTab(step);
     }
 
     return needsPermissionOutcome([{ class: 'sensitive', origin, reason }], {
@@ -3102,7 +4667,12 @@ export const createBrowserRuntime = ({
       keptFiles,
       ...(step === undefined
         ? {}
-        : { step: { argumentsHash: step.argumentHash, tool: step.toolName } }),
+        : {
+            step: {
+              argumentsHash: step.wireArgumentHash ?? step.argumentHash,
+              tool: step.toolName,
+            },
+          }),
       ...(stepToken === undefined ? {} : { stepToken }),
     });
   };
@@ -3124,15 +4694,17 @@ export const createBrowserRuntime = ({
     const step = started?.step;
 
     // A `browser_tabs new` step opened its tab before the file landed: the approved repeat navigates that tab.
-    if (step !== undefined && started !== undefined) {
-      rememberStepTab(step, started.tabId);
+    if (step !== undefined) {
+      rememberStepTab(step);
     }
 
     const origin = step?.origin ?? '';
     // The repeat keeps the one file this report is about: the tab the download belongs to and the url it was named
     // By. Without it the repeat would run with no guard and every file it starts would be kept and never reported.
     const need: StepTokenNeed | undefined =
-      started?.url === undefined ? undefined : needOfUrl(started.tabId, started.url, 'page');
+      started?.url === undefined
+        ? undefined
+        : needOfUrl(started.tabId, started.url, files.length === 1 ? 'page' : 'exact');
     const stepToken =
       step === undefined
         ? undefined
@@ -3156,22 +4728,50 @@ export const createBrowserRuntime = ({
         // The carrying call did not start the file: the CLI has to bind the token to the step that did.
         ...(step === undefined
           ? {}
-          : { step: { argumentsHash: step.argumentHash, tool: step.toolName } }),
+          : {
+              step: {
+                argumentsHash: step.wireArgumentHash ?? step.argumentHash,
+                tool: step.toolName,
+              },
+            }),
         ...(stepToken === undefined ? {} : { stepToken }),
       }
     );
   };
 
-  const claimTab = async ({ caller, from, tabId }: BrowserTabClaimInput): Promise<boolean> => {
-    // The handover runs before the acquire, in one message.
-    // An agent's tab is never freed for someone else without a confirmation.
-    if (from?.kind === 'panel') {
-      leases.release(tabId, from);
+  /**
+   * The refusal for downloads a still-armed response interceptor failed between calls. No step token is offered:
+   * without the optional permission the file cannot be approved, so the text asks for the grant instead.
+   */
+  const lateInterceptedRefusal = (session: string): BrowserToolRunOutcome | undefined => {
+    const files = lateInterceptedDownloads.get(session);
+
+    if (files === undefined || files.length === 0) {
+      return undefined;
     }
 
-    const lease = await leases.acquire(tabId, caller);
+    lateInterceptedDownloads.delete(session);
+    persistInterceptState();
 
-    return lease.kind === 'granted';
+    const origins = [
+      ...new Set(
+        files.map(file => toBrowserOrigin(file.url) ?? '').filter(origin => origin !== '')
+      ),
+    ];
+    const items: readonly BrowserPermissionItem[] =
+      origins.length === 0
+        ? [{ class: 'sensitive', origin: '', reason: SENSITIVE_REASON.download }]
+        : origins.map(origin => ({
+            class: 'sensitive',
+            origin,
+            reason: SENSITIVE_REASON.download,
+          }));
+
+    return needsPermissionOutcome(items, {
+      afterAction: true,
+      error: downloadsStoppedWithoutPermissionError(files.map(file => file.filename)),
+      keptFiles: [],
+    });
   };
 
   const liveSessionOwner = (tabId: number): TabSessionOwner | undefined => {
@@ -3190,6 +4790,38 @@ export const createBrowserRuntime = ({
     return { sessionHandle, ...(title === undefined || title === '' ? {} : { title }) };
   };
 
+  const claimTab = async ({ caller, from, tabId }: BrowserTabClaimInput): Promise<boolean> => {
+    // A restarted worker learns which tabs belong to a session from the stored groups.
+    await restoreSessions();
+
+    if (from?.kind !== 'panel') {
+      const lease = await leases.acquire(tabId, caller, {
+        currentOwner: () => liveSessionOwner(tabId),
+      });
+
+      return lease.kind === 'granted';
+    }
+
+    // An agent's tab is never freed for someone else without a confirmation: a panel that hands one over holds it
+    // Already, which is what its own confirmed take-over left behind.
+    if (liveSessionOwner(tabId) !== undefined) {
+      const held = await leases.acquire(tabId, from, {
+        currentOwner: () => liveSessionOwner(tabId),
+        signal: AbortSignal.timeout(AGENT_TAB_WAIT_MS),
+      });
+
+      if (held.kind !== 'granted') {
+        return false;
+      }
+    }
+
+    // The handover runs before the acquire, in one message.
+    leases.release(tabId, from);
+    const lease = await leases.acquire(tabId, caller);
+
+    return lease.kind === 'granted';
+  };
+
   const runTool = async ({
     agent,
     arguments: toolArguments,
@@ -3200,8 +4832,62 @@ export const createBrowserRuntime = ({
     tabId,
     takeOver,
     title,
-    toolName,
+    toolName: requestedToolName,
   }: BrowserToolRunInput): Promise<BrowserToolRunOutcome> => {
+    // The dispatch accepts the panel's `kilo_` spelling too. Every check below reads one name, so an alias cannot
+    // Skip the gate or a download guard; only the texts a caller reads keep the name it used.
+    const toolName = toUpstreamToolName(requestedToolName);
+    const callerSession = caller.kind === 'agent' ? caller.sessionHandle : undefined;
+    // The incarnation this call observes: its arms and deferred cleanup belong to it alone, across a close or reopen.
+    const callerIncarnation = callerSession === undefined ? 0 : sessionIncarnation(callerSession);
+    // The closure of this call's session is latched when its abort fires, so eviction from the bounded closed set
+    // Or a reopened handle cannot make a closed call look live again. A session already closed before this call began
+    // Is latched from the start.
+    let sessionClosedLatched = callerSession !== undefined && closedSessions.has(callerSession);
+    const { promise: takenAway, resolve: markTaken } = Promise.withResolvers<void>();
+    let taken = false;
+    const callerHook = (): void => {
+      taken = true;
+      markTaken();
+    };
+    const accessRevokedTabs = new Set<number>();
+    const accessAbort = new AbortController();
+    const sessionClosed = (): boolean => sessionClosedLatched;
+    const closedOutcome = (): BrowserToolRunOutcome => ({
+      kind: 'result',
+      result: { error: TAB_TAKEN_ERROR, ok: false },
+    });
+    const outsideGroupOutcome = (): BrowserToolRunOutcome => ({
+      kind: 'result',
+      result: { error: AGENT_TAB_OUTSIDE_GROUP_ERROR, ok: false },
+    });
+    // Closing the session aborts this call just like a panel taking its tab. Registered before any await so a close
+    // During hydration, preflight or the tab probe still stops this call even if the handle later reopens.
+    const unregisterSessionAbort =
+      callerSession === undefined
+        ? undefined
+        : registerSessionCallAbort(callerSession, () => {
+            sessionClosedLatched = true;
+            callerHook();
+          });
+    const unregisterTabCallAbort =
+      callerSession === undefined
+        ? undefined
+        : registerTabCallAbort(callerSession, tabId, () => {
+            accessRevokedTabs.add(tabId);
+            accessAbort.abort();
+          });
+    const accessAllowed = (targetTabId: number): boolean =>
+      caller.kind !== 'agent' ||
+      (!accessRevokedTabs.has(targetTabId) &&
+        groups.isTabAllowed(caller.sessionHandle, targetTabId));
+    const finishEarly = (outcome: BrowserToolRunOutcome): BrowserToolRunOutcome => {
+      unregisterSessionAbort?.();
+      unregisterTabCallAbort?.();
+
+      return outcome;
+    };
+
     // A safe-mode caller has only the read-only tools, so its modal state says the dialog is the user's to answer.
     const dialogReading = (
       dialog: BrowserToolDialog,
@@ -3210,63 +4896,179 @@ export const createBrowserRuntime = ({
       answerable: safeMode !== true,
       messageReadable: dialogMessageReadable(dialog, context),
     });
-    // An agent reaches only its own session's tabs; the group is the boundary (D9).
-    // A session with nothing shared yet is refused too: no group means no reach.
-    if (caller.kind === 'agent' && !groups.isTabAllowed(caller.sessionHandle, tabId)) {
-      return { kind: 'result', result: { error: AGENT_TAB_OUTSIDE_GROUP_ERROR, ok: false } };
+
+    try {
+      if (responseInterceptPersistence !== undefined) {
+        await interceptHydration.promise;
+      }
+
+      // A restarted worker learns which tabs belong to a session from the stored groups: without them a panel or
+      // Workflow call would take an agent's tab without asking. An agent call's bridge already restored them.
+      if (caller.kind !== 'agent') {
+        await restoreSessions();
+      }
+
+      if (sessionClosed()) {
+        return finishEarly(closedOutcome());
+      }
+
+      // An agent reaches only its own session's tabs; the group is the boundary (D9).
+      // A session with nothing shared yet is refused too: no group means no reach.
+      if (!accessAllowed(tabId)) {
+        return finishEarly(outsideGroupOutcome());
+      }
+
+      // A tool the platform cannot express is answered before any lease, grant or permission: nothing could run it.
+      const unavailable = sessionFor(tabId).getToolUnavailableError(requestedToolName);
+
+      if (unavailable !== undefined) {
+        return finishEarly({ kind: 'unsupported', result: { error: unavailable, ok: false } });
+      }
+
+      // Without the permission and without a debugger nothing can stop a file this call starts, so it does not run.
+      if (
+        caller.kind === 'agent' &&
+        debuggerApi === undefined &&
+        downloadsApi?.() === undefined &&
+        canStartDownload(toolName, parseToolArguments(toolArguments))
+      ) {
+        return finishEarly({
+          kind: 'result',
+          result: { error: DOWNLOAD_PERMISSION_REQUIRED_ERROR, ok: false },
+        });
+      }
+
+      const lease = await leases.acquire(tabId, caller, {
+        currentOwner: () => liveSessionOwner(tabId),
+        ...(takeOver === undefined ? {} : { takeOver }),
+        ...(title === undefined ? {} : { title }),
+        signal: accessAbort.signal,
+      });
+
+      if (sessionClosed()) {
+        return finishEarly(closedOutcome());
+      }
+
+      if (!accessAllowed(tabId)) {
+        if (lease.kind === 'granted') {
+          leases.release(tabId, caller);
+        }
+
+        return finishEarly(outsideGroupOutcome());
+      }
+
+      if (lease.kind === 'needs_take_over') {
+        return finishEarly({ kind: 'needs_take_over', owner: lease.owner });
+      }
+
+      if (lease.kind === 'busy') {
+        return finishEarly({ kind: 'result', result: { error: TAB_BUSY_ERROR, ok: false } });
+      }
+
+      if (lease.kind === 'taken') {
+        return finishEarly({ kind: 'result', result: { error: TAB_TAKEN_ERROR, ok: false } });
+      }
+
+      // Only a confirmed take-over ends the agent's in-flight call; a holder re-entering its own lease ends nothing.
+      if (lease.takeover !== undefined) {
+        inFlight.get(tabId)?.();
+      }
+    } catch (error) {
+      unregisterSessionAbort?.();
+      unregisterTabCallAbort?.();
+
+      throw error;
     }
 
-    // A tool the platform cannot express is answered before any lease, grant or permission: nothing could run it.
-    const unavailable = sessionFor(tabId).getToolUnavailableError(toolName);
+    // A call still queued behind another one has no hook a take-over could fire, so the lease itself says whether an
+    // Agent's tab went to someone else while the call waited.
+    const lostTab = (): boolean => {
+      if (taken || sessionClosed()) {
+        return true;
+      }
 
-    if (unavailable !== undefined) {
-      return { kind: 'unsupported', result: { error: unavailable, ok: false } };
-    }
+      if (caller.kind !== 'agent') {
+        return false;
+      }
 
-    const lease = await leases.acquire(tabId, caller, {
-      owner: liveSessionOwner(tabId),
-      ...(takeOver === undefined ? {} : { takeOver }),
-      ...(title === undefined ? {} : { title }),
-    });
+      const holder = leases.holder(tabId)?.key;
 
-    if (lease.kind === 'needs_take_over') {
-      return { kind: 'needs_take_over', owner: lease.owner };
-    }
+      // A panel that took the tab can have released it again, which leaves no holder: this call's lease is gone either
+      // Way. A tab that left the session's group has no holder too, and the caller answers for that itself.
+      return holder === undefined ? accessAllowed(tabId) : holder !== browserCallerKey(caller);
+    };
 
-    if (lease.kind === 'busy') {
-      return { kind: 'result', result: { error: TAB_BUSY_ERROR, ok: false } };
-    }
+    return runExclusive<BrowserToolRunOutcome>(tabId, async () => {
+      if (lostTab()) {
+        return finishEarly(closedOutcome());
+      }
 
-    if (lease.kind === 'taken') {
-      return { kind: 'result', result: { error: TAB_TAKEN_ERROR, ok: false } };
-    }
+      if (!accessAllowed(tabId)) {
+        leases.release(tabId, caller);
+        return finishEarly(outsideGroupOutcome());
+      }
 
-    // Only a confirmed take-over ends the agent's in-flight call; a holder re-entering its own lease ends nothing.
-    if (lease.takeover !== undefined) {
-      inFlight.get(tabId)?.();
-    }
+      // A non-agent caller owns the tab now, and an agent call with the optional permission runs under an item guard:
+      // Either way a leftover response interceptor must not keep failing that caller's own approved downloads.
+      // Serialized with any in-flight agent call that may still be arming the interceptor for this tab.
+      if (caller.kind !== 'agent') {
+        await disarmTabInterceptor(tabId);
+      } else if (downloadsApi?.() !== undefined) {
+        // The optional permission is extension-wide: release stale interceptors on every tab, not only this one.
+        await disarmAllTabInterceptors();
+      }
 
-    return runExclusive(tabId, async () => {
+      if (lostTab()) {
+        return finishEarly(closedOutcome());
+      }
+
+      if (!accessAllowed(tabId)) {
+        leases.release(tabId, caller);
+        return finishEarly(outsideGroupOutcome());
+      }
+
       // A download an earlier call left for this session — stopped, kept, or only announced — has no result of its
       // Own to be reported on: this call reports it before it runs, whatever tool it is, and its token binds the step
       // That started the file. The search here stops a file whose own guard never saw it, so nothing lands silently.
       // A panel call has no session to report to, so it never consumes a model's report.
       if (caller.kind === 'agent') {
+        const interceptedOwed = lateInterceptedRefusal(caller.sessionHandle);
+
+        if (interceptedOwed !== undefined) {
+          return finishEarly(interceptedOwed);
+        }
+
         const owed = lateDownloadRefusal(await collectDownloadReports(caller.sessionHandle));
 
+        if (lostTab()) {
+          return finishEarly(closedOutcome());
+        }
+
+        if (!accessAllowed(tabId)) {
+          leases.release(tabId, caller);
+          return finishEarly(outsideGroupOutcome());
+        }
+
         if (owed !== undefined) {
-          return owed;
+          return finishEarly(owed);
         }
       }
 
       const unreachable = await reachable(tabId);
 
-      if (unreachable !== undefined) {
-        return { kind: 'result', result: unreachable };
+      if (lostTab()) {
+        return finishEarly(closedOutcome());
       }
 
-      const { promise: takenAway, resolve: markTaken } = Promise.withResolvers<void>();
-      let taken = false;
+      if (unreachable !== undefined) {
+        return finishEarly({ kind: 'result', result: unreachable });
+      }
+
+      if (!accessAllowed(tabId)) {
+        leases.release(tabId, caller);
+        return finishEarly(outsideGroupOutcome());
+      }
+
       // The tab this call ends up driving: the caller's, or the one its step opened. Read by the cleanup below.
       let drivenTabId = tabId;
       // The in-flight hook and the exclusive-chain gate this call installed on the driven tab, so the cleanup can
@@ -3293,12 +5095,8 @@ export const createBrowserRuntime = ({
       let settleState: DownloadSettle | null = null;
       const drivenChain = Promise.withResolvers<void>();
 
-      const callerHook = (): void => {
-        taken = true;
-        markTaken();
-      };
-
       inFlight.set(tabId, callerHook);
+      activeCallSessions.set(tabId, { hook: callerHook, session: callerSession });
 
       // A taken call stops issuing commands instead of interleaving them with the panel's.
       // The guard is read before every command this call sends.
@@ -3307,8 +5105,13 @@ export const createBrowserRuntime = ({
       });
       const session = tabSession;
 
-      // One frame read per call: the grant check, the tool (a screenshot masks from the same tree) and the withheld report share it.
+      // The grant check and the tool's own frame reads share one inventory; screenshots mask and the withheld report reads fresh trees.
       const readFrames = createAgentFrameReader(session);
+
+      /** The tab interceptor this call armed, so an exception before its settle still drops this call's ledger. */
+      const activeResponseInterceptor: ActiveResponseInterceptor = {
+        current: undefined,
+      };
 
       try {
         const agentContext = caller.kind === 'agent' ? (agent ?? { authorized: [] }) : undefined;
@@ -3317,7 +5120,11 @@ export const createBrowserRuntime = ({
         const dialogRefusal = (dialog: BrowserToolDialog): BrowserToolRunOutcome => ({
           kind: 'result',
           result: {
-            error: dialogRefusalText(dialog, toolName, dialogReading(dialog, agentContext)),
+            error: dialogRefusalText(
+              dialog,
+              requestedToolName,
+              dialogReading(dialog, agentContext)
+            ),
             ok: false,
           },
         });
@@ -3333,8 +5140,11 @@ export const createBrowserRuntime = ({
         // Navigate on the tab it opened), and the token must still bind the call the model has to repeat.
         const stepArgumentsRecord =
           stepInput === undefined ? argsRecord : parseToolArguments(stepInput.arguments);
-        const stepToolName = stepInput?.toolName ?? toolName;
-        const stepHash = hashBrowserToolArguments(stepArgumentsRecord);
+        const stepToolName =
+          stepInput === undefined ? toolName : toUpstreamToolName(stepInput.toolName);
+        const stepHash = hashStepTokenArguments(stepArgumentsRecord);
+        // The wire correlation hash stays CLI-compatible; tokens bind the SHA-256 digest above.
+        const wireStepHash = hashBrowserToolArguments(stepArgumentsRecord);
         const issueSensitiveToken = (
           sensitive: BrowserSensitiveStep,
           /** The tab the step ran on: a `browser_tabs new` step runs on the tab it opened. */
@@ -3386,7 +5196,12 @@ export const createBrowserRuntime = ({
               error: DOWNLOAD_BLOCKED_BY_BROWSER_ERROR,
               ...(step === undefined
                 ? {}
-                : { step: { argumentsHash: step.argumentHash, tool: step.toolName } }),
+                : {
+                    step: {
+                      argumentsHash: step.wireArgumentHash ?? step.argumentHash,
+                      tool: step.toolName,
+                    },
+                  }),
               stepToken: token,
             }
           );
@@ -3401,7 +5216,7 @@ export const createBrowserRuntime = ({
             // A download has: the hold claims it, and reports a file none of them claimed as possibly saved.
             // Without the permission the hold's event does not exist, so nothing would ever claim it.
             for (const download of stale) {
-              downloadHold.announce({ ...download, tabId });
+              announceToHold(download, tabId);
             }
           } else if (downloadsApi?.() === undefined) {
             // Nothing can hold the item and no permission could cancel it, so this announcement is the last thing
@@ -3419,6 +5234,14 @@ export const createBrowserRuntime = ({
           }
         }
 
+        if (taken) {
+          return closedOutcome();
+        }
+
+        if (!accessAllowed(tabId)) {
+          return outsideGroupOutcome();
+        }
+
         const preflight =
           agentContext === undefined
             ? undefined
@@ -3428,8 +5251,11 @@ export const createBrowserRuntime = ({
                 consumeStepToken: (token, binding) => tokens.take(token, [binding]),
                 // The page cannot report its frames while a dialog blocks it, so the answer is judged against the frame that opened the dialog: its handler resumes there.
                 ...(openDialog === undefined
-                  ? {}
-                  : { readFrames: () => dialogFrameInventory(tabId, openDialog) }),
+                  ? { readFrames }
+                  : {
+                      readActionFrames: () => dialogFrameInventory(tabId, openDialog),
+                      readFrames: () => dialogFrameInventory(tabId, openDialog),
+                    }),
                 readWebMcpTools: session.discoverWebMcpTools,
                 session,
                 sessionHandle: sessionKey,
@@ -3437,6 +5263,15 @@ export const createBrowserRuntime = ({
                 tabId,
                 toolName,
               });
+
+        if (taken) {
+          return closedOutcome();
+        }
+
+        if (!accessAllowed(tabId)) {
+          return outsideGroupOutcome();
+        }
+
         const openedDuringPreflight = session.pendingDialog();
 
         // A dialog that opened while the preflight read the page blocked those reads.
@@ -3461,7 +5296,7 @@ export const createBrowserRuntime = ({
 
           return needsPermissionOutcome(preflight.failure.items, {
             // This call is the step: the same shape everywhere, so the CLI has one rule.
-            step: { argumentsHash: stepHash, tool: stepToolName },
+            step: { argumentsHash: wireStepHash, tool: stepToolName },
             ...(preflight.sensitive === undefined
               ? {}
               : { stepToken: issueSensitiveToken(preflight.sensitive) }),
@@ -3490,10 +5325,14 @@ export const createBrowserRuntime = ({
           };
         }
 
-        // The liveness read above awaited: a take-over of the caller tab in that window must not spend a token on a
-        // Call that is already over.
+        // The liveness read above awaited: a take-over or group change of the caller tab in that window must not
+        // Spend a token on a call that is already over.
         if (taken) {
           return { kind: 'result', result: { error: TAB_TAKEN_ERROR, ok: false } };
+        }
+
+        if (!accessAllowed(tabId)) {
+          return outsideGroupOutcome();
         }
 
         const presentedTokens = agentContext?.sensitive ?? [];
@@ -3703,12 +5542,26 @@ export const createBrowserRuntime = ({
         // The fresh tab is this call's from the moment it exists: its lease is taken now, so no later step waits on
         // A lock for a tab nobody else has seen. A lease that is not granted releases the tab instead of leaving it.
         if (openedForStep !== undefined) {
-          const openedLease = await leases.acquire(openedForStep.tabId, caller);
+          const openedLease = await leases.acquire(openedForStep.tabId, caller, {
+            signal: accessAbort.signal,
+          });
 
           if (openedLease.kind !== 'granted') {
             await closeOpenedTab(openedForStep.tabId);
 
-            return { kind: 'result', result: { error: TAB_BUSY_ERROR, ok: false } };
+            if (taken || sessionClosed()) {
+              return closedOutcome();
+            }
+
+            return accessAllowed(openedForStep.tabId)
+              ? { kind: 'result', result: { error: TAB_BUSY_ERROR, ok: false } }
+              : outsideGroupOutcome();
+          }
+
+          if (!accessAllowed(openedForStep.tabId)) {
+            leases.release(openedForStep.tabId, caller);
+            await closeOpenedTab(openedForStep.tabId);
+            return outsideGroupOutcome();
           }
         }
 
@@ -3728,16 +5581,28 @@ export const createBrowserRuntime = ({
         // Driven tab's hook is installed only once this call really owns it (below).
         if (runTabId !== tabId) {
           inFlight.delete(tabId);
+
+          if (activeCallSessions.get(tabId)?.hook === callerHook) {
+            activeCallSessions.delete(tabId);
+          }
         }
 
         // A reused step tab may be held by a panel: refuse rather than wait, so the call cannot park for half a
         // Minute with the caller's hook gone. A fresh tab was leased the moment it existed, so this waits on nobody.
         if (runTabId !== tabId && openedForStep === undefined && !heldBefore) {
-          const drivenLease = await leases.acquire(runTabId, caller);
+          const drivenLease = await leases.acquire(runTabId, caller, {
+            signal: accessAbort.signal,
+          });
 
           if (drivenLease.kind !== 'granted') {
+            if (taken || sessionClosed()) {
+              return closedOutcome();
+            }
+
             // An agent never takes a tab over, so a panel's hold is a refusal here, not a prompt.
-            return { kind: 'result', result: { error: TAB_BUSY_ERROR, ok: false } };
+            return accessAllowed(runTabId)
+              ? { kind: 'result', result: { error: TAB_BUSY_ERROR, ok: false } }
+              : outsideGroupOutcome();
           }
         }
 
@@ -3755,6 +5620,18 @@ export const createBrowserRuntime = ({
           return { kind: 'result', result: { error: TAB_TAKEN_ERROR, ok: false } };
         }
 
+        if (!accessAllowed(runTabId)) {
+          if (runTabId !== tabId && !heldBefore) {
+            leases.release(runTabId, caller);
+          }
+
+          if (openedForStep !== undefined) {
+            await closeOpenedTab(openedForStep.tabId);
+          }
+
+          return outsideGroupOutcome();
+        }
+
         // The call drives runTabId and now owns it: a take-over of that tab ends this call, and no other call can
         // Fire the hook before this point.
         drivenTabId = runTabId;
@@ -3766,6 +5643,7 @@ export const createBrowserRuntime = ({
           };
 
           inFlight.set(runTabId, hook);
+          activeCallSessions.set(runTabId, { hook, session: callerSession });
           drivenHook = hook;
         }
 
@@ -3788,7 +5666,7 @@ export const createBrowserRuntime = ({
                 cancelled: () => taken,
               });
         const runIsTranslation = reusedTab !== undefined || openedForStep !== undefined;
-        const runToolName = runIsTranslation ? 'browser_navigate' : toolName;
+        const runToolName = runIsTranslation ? 'browser_navigate' : requestedToolName;
         const runArguments = runIsTranslation ? { url: stepUrl ?? '' } : toolArguments;
         /**
          * The origin this call's navigation was approved for, or `undefined` when the call sent none: a
@@ -3842,13 +5720,21 @@ export const createBrowserRuntime = ({
 
           for (const download of takeStartedDownloads(runSession)) {
             if (downloadHold !== undefined && downloadsPermission !== undefined) {
-              downloadHold.announce({ ...download, tabId: runTabId });
+              announceToHold(download, runTabId);
             } else if (downloadsPermission === undefined) {
               noteUnguardedDownload(sessionKey, { ...download, tabId: runTabId });
             }
           }
 
           await ensureFrameAutoAttach(runSession, runTabId);
+
+          if (taken) {
+            if (openedForStep !== undefined) {
+              await closeOpenedTab(openedForStep.tabId);
+            }
+
+            return closedOutcome();
+          }
         }
 
         // Read the optional permission at call time: it can be granted or revoked while this worker lives.
@@ -3858,11 +5744,19 @@ export const createBrowserRuntime = ({
         const holdTab = holdGuards ? await guardTabOf(tabsApi, runTabId) : undefined;
         const holdPage = holdTab?.url;
 
+        if (taken) {
+          if (openedForStep !== undefined) {
+            await closeOpenedTab(openedForStep.tabId);
+          }
+
+          return closedOutcome();
+        }
+
         // The tabs this call owns: its own plus any it opens (`browser_tabs new`, a link with a target).
         // The session's other tabs belong to the user or to another call, so a download there is not this call's.
         const callTabs = new Set<number>([runTabId]);
         const noteOwnedTab = (openedTabId: number, openerTabId: number | undefined): void => {
-          if (openerTabId === runTabId) {
+          if (openerTabId !== undefined && callTabs.has(openerTabId)) {
             callTabs.add(openedTabId);
           }
         };
@@ -3870,19 +5764,23 @@ export const createBrowserRuntime = ({
           readonly id?: number;
           readonly openerTabId?: number;
         }): void => {
-          if (opened.id !== undefined) {
-            noteOwnedTab(opened.id, opened.openerTabId);
+          if (opened.id === undefined || opened.openerTabId === undefined) {
+            return;
+          }
 
-            if (downloadHold !== undefined && holdGuards && sessionKey !== '') {
-              // A tab this call opened is this call's: a download it starts is announced on this tab,
-              // And the hold has to know the tab to attribute it.
-              downloadHold.tab({
-                page: '',
-                session: sessionKey,
-                step: downloadStep,
-                tabId: opened.id,
-              });
-            }
+          const owned = callTabs.has(opened.openerTabId);
+
+          noteOwnedTab(opened.id, opened.openerTabId);
+
+          if (owned && downloadHold !== undefined && holdGuards && sessionKey !== '') {
+            // A tab this call opened is this call's: a download it starts is announced on this tab,
+            // And the hold has to know the tab to attribute it.
+            registerOpenedDownloadTab({
+              fallbackStep: downloadStep,
+              openerTabId: opened.openerTabId,
+              session: sessionKey,
+              tabId: opened.id,
+            });
           }
         };
 
@@ -3897,6 +5795,18 @@ export const createBrowserRuntime = ({
         const requestsBefore = new Set(
           runSession.networkRequests().map(request => request.requestId)
         );
+        // Whether this call received a response served as an attachment: a download is on its way even before
+        // The browser announces the item, and the navigation may already have completed or aborted as one.
+        // Only a Document response becomes a download: Chrome ignores Content-Disposition on fetch/XHR/subresources.
+        const hasAttachmentResponse = (): boolean =>
+          runSession
+            .networkRequests()
+            .some(
+              request =>
+                !requestsBefore.has(request.requestId) &&
+                request.resourceType === 'Document' &&
+                isAttachment(request)
+            );
         // The step this call is: what a download it starts is reported against, and what the token then binds.
         // The moment the guard is armed, which its settle window is measured from and a navigate expectation covers.
         const guardArmedAt = Date.now();
@@ -3918,6 +5828,7 @@ export const createBrowserRuntime = ({
                 // The tab the step runs on, which for `browser_tabs new` is the tab it opened: the repeat lands there.
                 tabId: runTabId,
                 toolName: stepToolName,
+                wireArgumentHash: wireStepHash,
               }
             : undefined;
         /** The navigation this call sent, when it sent one: its expectation is re-dated at the settle's entry. */
@@ -3926,7 +5837,8 @@ export const createBrowserRuntime = ({
         if (downloadHold !== undefined && downloadStep !== undefined) {
           // The tab's page and step go with the call, before the tool runs: a download it starts is
           // Attributed to this tab by its announcement, and the refusal names the step the model repeats.
-          downloadHold.tab({
+          tabDownloadSteps.set(runTabId, downloadStep);
+          setDownloadTab({
             page: holdPage ?? '',
             session: sessionKey,
             step: downloadStep,
@@ -3985,12 +5897,7 @@ export const createBrowserRuntime = ({
                   tab: guardTab,
                   tabIds: guardTabIds,
                   witness: {
-                    attachmentResponse: () =>
-                      runSession
-                        .networkRequests()
-                        .some(
-                          request => !requestsBefore.has(request.requestId) && isAttachment(request)
-                        ),
+                    attachmentResponse: hasAttachmentResponse,
                     pendingNavigation: () =>
                       runSession
                         .networkRequests()
@@ -4016,16 +5923,45 @@ export const createBrowserRuntime = ({
               );
 
         // Without an item guard nothing can hold or cancel a download: the pause on the tab's own session fails
-        // The response that would become a file, and every other response is continued untouched. Decided here,
-        // After the permission was read for the item guard, so a revoke mid-call falls back to the pause.
-        // The Documents the tab already had are not this call's, so the settle reads only what it starts.
+        // The response that would become a file, and every other response is continued untouched. The download
+        // Tier is chosen once from the permission read at call start, so a revoke mid-call does not fall back to
+        // Response interception. The Documents the tab already had are not this call's, so the settle reads only
+        // What it starts.
         const interceptBefore = new Set(
           interceptGuards ? runSession.networkRequests().map(request => request.requestId) : []
         );
+        if (
+          agentContext !== undefined &&
+          downloadsPermission === undefined &&
+          dormantInterceptors.has(runTabId)
+        ) {
+          const dormantOwner = dormantInterceptors.get(runTabId)?.ownerSession;
+
+          if (dormantOwner === undefined || dormantOwner === sessionKey) {
+            // An idle disarm left the tab guarded but unarmed: wake it before this call touches the page.
+            await armTabInterceptor(runTabId, dormantOwner ?? sessionKey, {
+              active: false,
+              incarnation: callerIncarnation,
+            });
+          }
+        }
+
+        if (agentContext === undefined) {
+          // A non-agent caller owns the tab's downloads now: release a stale interceptor before its call runs.
+          await disarmTabInterceptor(runTabId);
+        } else if (downloadsPermission !== undefined) {
+          // The permission can be granted between calls, and it is extension-wide: release every stale interceptor.
+          await disarmAllTabInterceptors();
+        }
+
         const responseInterceptor =
           interceptGuards && downloadGuard === undefined
-            ? await armResponseInterceptor(runSession)
+            ? await armTabInterceptor(runTabId, sessionKey, {
+                incarnation: callerIncarnation,
+              })
             : undefined;
+
+        activeResponseInterceptor.current = responseInterceptor;
 
         // A download no network response carries — a `blob:`, a `data:`, an `<a download>` — is announced and
         // Saved before anything can stop it. Without the optional permission no item can be held or cancelled, so
@@ -4041,6 +5977,18 @@ export const createBrowserRuntime = ({
         // Announcement on this call's tab. It is what makes a signed call wait for its item instead of answering,
         // And what attributes a `no-referrer` item: the hold's own map is filled by the start-of-call drain, which
         // Is empty for the call that actually starts the file, so the announcement has to reach it as it arrives.
+        if (
+          !taken &&
+          !sessionClosed() &&
+          agentContext !== undefined &&
+          downloadHold !== undefined &&
+          downloadsApi?.() !== undefined
+        ) {
+          // Keep a persistent watch for delayed announcements even after the call settles: the sign watch below
+          // Only lives for this call and its settle, and a file can be announced after both have ended.
+          ensureTabDownloadWatch(sessionKey, runTabId);
+        }
+
         const stopSignWatch =
           holdGuards && agentContext !== undefined
             ? runSession.watchDownloads(download => {
@@ -4051,19 +5999,19 @@ export const createBrowserRuntime = ({
                     'the downloaded file',
                   url: download.url,
                 };
-                downloadHold?.announce({ ...download, tabId: runTabId });
+                announceToHold(download, runTabId);
               })
             : undefined;
 
-        if (downloadGuard !== undefined) {
-          // The guard reports the tabs this call opened, so its listener lives exactly as long as the guard does.
+        if (downloadGuard !== undefined || holdGuards) {
+          // The guard and the hold report the tabs this call opened, so the listener lives exactly as long as either.
           tabsApi.onCreated?.addListener(noteBrowserOpenedTab);
+        }
 
+        if (downloadGuard !== undefined && !downloadApproved) {
           // Denying is what cancels a download before it exists: an approved call must not do that, or its own file
           // Would never start. Its guard cancels the other files through chrome.downloads instead.
-          if (!downloadApproved) {
-            await setDownloadBehavior(runSession, 'deny');
-          }
+          await setDownloadBehavior(runSession, 'deny');
         }
 
         const callStartedAt = Date.now();
@@ -4104,12 +6052,14 @@ export const createBrowserRuntime = ({
           }
 
           // A call with no sign of a download answers after the short grace; one that saw its tab announce a file
-          // (or a load the browser answered as one) waits the bounded item wait for the hold's decision.
+          // (or a load the browser answered as one) waits the bounded item wait for the hold's decision. An approved
+          // Call always waits its full settle bound for the one file the approval bought: the browser creates the
+          // Item after the command returns, so a short start grace would report a delayed file as blocked.
           return (
             (await downloadHold?.settle(settleSession, {
-              graceMs: DOWNLOAD_START_GRACE_MS,
+              graceMs: downloadApproved ? DOWNLOAD_HOLD_SETTLE_MS : DOWNLOAD_START_GRACE_MS,
               sign: (): DownloadSign => {
-                if (signedDownload() !== null || navigatedToFile) {
+                if (signedDownload() !== null || navigatedToFile || hasAttachmentResponse()) {
                   return 'download';
                 }
 
@@ -4131,11 +6081,51 @@ export const createBrowserRuntime = ({
         const dialogWatch = watchForDialog(runSession.watchDialogs);
 
         try {
+          if (taken) {
+            if (openedForStep !== undefined) {
+              await closeOpenedTab(openedForStep.tabId);
+            }
+
+            return closedOutcome();
+          }
+
+          if (!accessAllowed(runTabId)) {
+            if (openedForStep !== undefined) {
+              await closeOpenedTab(openedForStep.tabId);
+            }
+
+            leases.release(runTabId, caller);
+            return outsideGroupOutcome();
+          }
+
           dispatched = true;
 
           const call = runKiloBrowserTool({
             arguments: runArguments,
             options: {
+              ...(gateApproval !== undefined &&
+              (gateApproval.reason === SENSITIVE_REASON.fileUpload ||
+                gateApproval.reason === SENSITIVE_REASON.download)
+                ? { allowLocalFilePaths: true }
+                : {}),
+              ...(agentContext !== undefined &&
+              preflight !== undefined &&
+              preflight.ok &&
+              preflight.class === 'act'
+                ? {
+                    agentInteractGuard: {
+                      ...(gateApproval === undefined
+                        ? {}
+                        : { approvedSensitive: gateApproval.element ?? true }),
+                      ...(preflight.mainFrameId === undefined
+                        ? {}
+                        : { mainFrameId: preflight.mainFrameId }),
+                      ...(preflight.verifiedTargets === undefined
+                        ? {}
+                        : { verifiedTargets: preflight.verifiedTargets }),
+                    },
+                  }
+                : {}),
               tabId: runTabId,
               tabsApi,
               ...(agentContext === undefined
@@ -4195,6 +6185,13 @@ export const createBrowserRuntime = ({
             result.error.includes('ERR_ABORTED');
         } finally {
           // Every exit — a result, a take-over, a throw — disarms the guard, so no listener or interception outlives the call.
+          // The renderer finishes the gesture before any guard reads it: a link click creates its navigation after the
+          // Input command answered, and a loaded machine can deliver that request past the guard's start grace.
+          // A dialog answer resumes the page in its own handler and needs no extra evaluate that could re-enter it.
+          if (!taken && downloadTier !== 'none' && toolName !== 'browser_handle_dialog') {
+            await settleActionEffects(runSession);
+          }
+
           if (guardDownloads && !downloadApproved) {
             await setDownloadBehavior(runSession, 'default');
           }
@@ -4202,23 +6199,29 @@ export const createBrowserRuntime = ({
           if (downloadGuard !== undefined) {
             // A download the guard saw: the browser named it before the guard stopped and deleted its file.
             settlement = await downloadGuard.settle();
+          }
+
+          if (downloadGuard !== undefined || holdGuards) {
             tabsApi.onCreated?.removeListener?.(noteBrowserOpenedTab);
           }
 
           if (responseInterceptor !== undefined) {
-            // Every pause this call armed is answered and the interception is released before the call answers. The
-            // Pause outlives the tool while a Document this call started still owes one: a click's attachment
-            // Response arrives just after the click returned, and releasing here would continue it unread.
-            intercepted = await responseInterceptor.settle(() => ({
-              // The pause's own ledger is the interceptor's: the caller supplies only what the tab started.
-              documents: runSession
-                .networkRequests()
-                .filter(
-                  request =>
-                    !interceptBefore.has(request.requestId) && request.resourceType === 'Document'
-                ),
-              now: Date.now(),
-            }));
+            // This call's own waits end here, but the tab's interception stays armed: a delayed response or deferred
+            // Navigation still owes a pause after the tool answered, and only an explicit disarm releases Fetch.
+            try {
+              intercepted = await responseInterceptor.settle(() => ({
+                // The pause's own ledger is the interceptor's: the caller supplies only what the tab started.
+                documents: runSession
+                  .networkRequests()
+                  .filter(
+                    request =>
+                      !interceptBefore.has(request.requestId) && request.resourceType === 'Document'
+                  ),
+                now: Date.now(),
+              }));
+            } finally {
+              responseInterceptor.endCall();
+            }
           }
 
           // The announcement for a file no response could stop is read before the watch goes: a blob that lands
@@ -4288,8 +6291,6 @@ export const createBrowserRuntime = ({
           // The pause failed the response before any byte was written, so no file exists under these names. Without
           // The optional permission no approval could be redeemed for a guard that does not exist, so the text asks
           // For the grant instead of offering a token nobody could spend.
-          const [firstFile] = intercepted.stopped;
-
           return needsPermissionOutcome(
             [
               {
@@ -4300,8 +6301,8 @@ export const createBrowserRuntime = ({
             ],
             {
               afterAction: true,
-              error: downloadStoppedWithoutPermissionError(
-                firstFile?.filename ?? 'the downloaded file'
+              error: downloadsStoppedWithoutPermissionError(
+                intercepted.stopped.map(file => file.filename)
               ),
               keptFiles: [],
             }
@@ -4318,15 +6319,11 @@ export const createBrowserRuntime = ({
           const [firstUnguarded] = unguarded;
 
           if (firstUnguarded !== undefined) {
-            return downloadRefusal(
-              firstUnguarded,
-              {
-                keptFiles: unguarded.map(file => file.filename),
-                origin: preflight?.ok ? preflight.origin : '',
-                unguarded: true,
-              },
-              runTabId
-            );
+            return downloadRefusal(firstUnguarded, {
+              keptFiles: unguarded.map(file => file.filename),
+              origin: preflight?.ok ? preflight.origin : '',
+              unguarded: true,
+            });
           }
         }
 
@@ -4367,7 +6364,8 @@ export const createBrowserRuntime = ({
             }
 
             return browserBlockedRefusal({
-              need: { kind: 'page', tabId: approvedNeed.tabId, url: approvedNeed.url },
+              // The re-issued approval buys what the first one did: one named file stays that one file.
+              need: approvedNeed,
               origin: preflight?.ok ? preflight.origin : '',
               step: downloadStep,
               tokenTabId: runTabId,
@@ -4390,8 +6388,7 @@ export const createBrowserRuntime = ({
               {
                 keptFiles: [],
                 origin: preflight?.ok ? preflight.origin : '',
-              },
-              runTabId
+              }
             );
           }
 
@@ -4405,16 +6402,12 @@ export const createBrowserRuntime = ({
             const own = ownDownloadOf(ownLate, stepDocuments);
 
             if (own !== undefined) {
-              return downloadRefusal(
-                own.file,
-                {
-                  ...(ownLate.length === 1 ? {} : { alsoStopped: otherFilesOf(ownLate, own.file) }),
-                  keptFiles,
-                  origin: preflight?.ok ? preflight.origin : '',
-                  scope: own.scope,
-                },
-                runTabId
-              );
+              return downloadRefusal(own.file, {
+                ...(ownLate.length === 1 ? {} : { alsoStopped: otherFilesOf(ownLate, own.file) }),
+                keptFiles,
+                origin: preflight?.ok ? preflight.origin : '',
+                scope: own.scope,
+              });
             }
           }
         } else if (agentContext !== undefined && stoppedFiles + settlement.kept.length === 0) {
@@ -4457,7 +6450,7 @@ export const createBrowserRuntime = ({
           // A second tab and download the file twice instead of receiving the one the human approved. The step ran
           // On the tab it opened, whether the transport opened it or this runtime did.
           if (downloadStep !== undefined) {
-            rememberStepTab(downloadStep, runTabId);
+            rememberStepTab(downloadStep);
           }
 
           // The click already ran and the download was cancelled. `afterAction` tells the CLI not to replay it.
@@ -4475,7 +6468,7 @@ export const createBrowserRuntime = ({
               ? {}
               : {
                   step: {
-                    argumentsHash: downloadStep.argumentHash,
+                    argumentsHash: downloadStep.wireArgumentHash ?? downloadStep.argumentHash,
                     tool: downloadStep.toolName,
                   },
                 }),
@@ -4490,7 +6483,7 @@ export const createBrowserRuntime = ({
         if (dialogAfterCall !== undefined) {
           const modalState = modalStateText(
             dialogAfterCall,
-            toolName,
+            requestedToolName,
             dialogReading(dialogAfterCall, agentContext)
           );
 
@@ -4525,8 +6518,8 @@ export const createBrowserRuntime = ({
               ],
               {
                 afterAction: true,
-                error: downloadStoppedWithoutPermissionError(
-                  intercepted.stopped[0]?.filename ?? 'the downloaded file'
+                error: downloadsStoppedWithoutPermissionError(
+                  intercepted.stopped.map(file => file.filename)
                 ),
                 keptFiles: [],
               }
@@ -4561,16 +6554,20 @@ export const createBrowserRuntime = ({
 
           // The navigation ran on a tab this call opened, so the agent's withheld frames are read from it: a plain
           // Return here would tell the model nothing about the frames it could not read.
-          return agentContext === undefined
-            ? { kind: 'result', result: { ok: true, value: opened } }
-            : {
-                kind: 'result',
-                result: { ok: true, value: opened },
-                withheldFrames: await withheldOriginsFor(
-                  createAgentFrameReader(runSession),
-                  agentContext.authorized
-                ),
-              };
+          if (agentContext === undefined) {
+            return { kind: 'result', result: { ok: true, value: opened } };
+          }
+
+          const openedWithheld = await withheldOriginsFor(
+            createAgentFrameReader(runSession),
+            agentContext.authorized
+          );
+
+          return {
+            kind: 'result',
+            result: { ok: true, value: opened },
+            ...(openedWithheld === undefined ? {} : { withheldFrames: openedWithheld }),
+          };
         }
 
         // An approved navigate to an attachment keeps its file and still answers `ERR_ABORTED`: that is a success with no page change, not a failure.
@@ -4659,19 +6656,35 @@ export const createBrowserRuntime = ({
           return { kind: 'result', result: finalResult };
         }
 
-        // A read never navigates, so its tree is the one the preflight saw; an act or navigate call may have replaced it, and a stale list would under-report.
-        const withheldReader =
-          preflight?.class === 'read' ? readFrames : createAgentFrameReader(runSession);
+        // A download stopped while this read ran has no other result to ride on: this call reports it now.
+        const lateIntercepted = lateInterceptedRefusal(sessionKey);
+
+        if (lateIntercepted !== undefined) {
+          return lateIntercepted;
+        }
+
+        // Frames can attach or navigate while any tool runs, so the withheld report reads the tree fresh after the call.
+        // A failed fresh read falls back to the call's preflight inventory when the call drove the same tab.
+        const withheldReader = createAgentFrameReader(runSession);
+        const withheldFrames = await withheldOriginsFor(
+          withheldReader,
+          agentContext.authorized,
+          runTabId === tabId ? readFrames : undefined
+        );
 
         return {
           kind: 'result',
           result: finalResult,
-          withheldFrames: await withheldOriginsFor(withheldReader, agentContext.authorized),
+          ...(withheldFrames === undefined ? {} : { withheldFrames }),
         };
       } catch (error) {
         // A throw before the tool ran leaves the tab this call opened unused: close it rather than orphan it.
         if (!dispatched && stepOpenedTab !== null) {
           await closeOpenedTab(stepOpenedTab);
+        }
+
+        if (taken) {
+          return closedOutcome();
         }
 
         // A dialog that opened while the call's checks read the page stopped those reads.
@@ -4684,7 +6697,7 @@ export const createBrowserRuntime = ({
             result: {
               error: dialogRefusalText(
                 blocking,
-                toolName,
+                requestedToolName,
                 dialogReading(
                   blocking,
                   caller.kind === 'agent' ? (agent ?? { authorized: [] }) : undefined
@@ -4697,14 +6710,29 @@ export const createBrowserRuntime = ({
 
         throw error;
       } finally {
+        activeResponseInterceptor.current?.endCall();
         // Only this call's own hook goes on the caller tab too: a concurrent call that replaced it must keep its own.
         if (inFlight.get(tabId) === callerHook) {
           inFlight.delete(tabId);
         }
 
+        if (activeCallSessions.get(tabId)?.hook === callerHook) {
+          activeCallSessions.delete(tabId);
+        }
+
         // Only this call's own hook goes: another holder's hook on the driven tab is not this call's to remove.
         if (drivenHook !== null && inFlight.get(drivenTabId) === drivenHook) {
           inFlight.delete(drivenTabId);
+        }
+
+        if (drivenHook !== null && activeCallSessions.get(drivenTabId)?.hook === drivenHook) {
+          activeCallSessions.delete(drivenTabId);
+        }
+
+        // A close that found this call active kept its interceptor armed until the call settled; release only guards
+        // Of this call's incarnation, never one a later call armed for a reopened handle.
+        if (callerSession !== undefined && sessionClosed()) {
+          await disarmSessionInterceptors(callerSession, callerIncarnation);
         }
 
         // The guard has settled by now (its own finally ran first), so the next call on the driven tab may start.
@@ -4714,22 +6742,64 @@ export const createBrowserRuntime = ({
           leases.release(drivenTabId, caller);
         }
       }
+    }).finally(() => {
+      unregisterSessionAbort?.();
+      unregisterTabCallAbort?.();
+
+      if (callerSession !== undefined) {
+        pruneSessionIncarnations();
+      }
     });
   };
 
   const evalInTab = async ({
     caller,
     code,
+    expectedOrigin,
     tabId,
     timeoutMs,
   }: BrowserEvalRunInput): Promise<EvalTabResult> => {
-    const lease = await leases.acquire(tabId, caller);
+    const normalizedExpectedOrigin = toBrowserOrigin(expectedOrigin);
+
+    if (normalizedExpectedOrigin === undefined) {
+      return { error: `Invalid expected origin for tab evaluation: ${expectedOrigin}.`, ok: false };
+    }
+
+    if (responseInterceptPersistence !== undefined) {
+      await interceptHydration.promise;
+    }
+
+    if (caller.kind !== 'agent') {
+      await restoreSessions();
+    }
+
+    const lease = await leases.acquire(tabId, caller, {
+      currentOwner: () => liveSessionOwner(tabId),
+    });
 
     if (lease.kind !== 'granted') {
       return { error: TAB_BUSY_ERROR, ok: false };
     }
 
     return runExclusive(tabId, async () => {
+      const tab = await tabProgressOf(tabId);
+      const tabOrigin = toBrowserOrigin(tab?.url);
+
+      if (tabOrigin === undefined || tabOrigin !== normalizedExpectedOrigin) {
+        return {
+          error: `Origin mismatch: expected ${normalizedExpectedOrigin}, got ${tabOrigin ?? 'unknown'}.`,
+          ok: false,
+        };
+      }
+
+      if (caller.kind !== 'agent') {
+        // Workflow page code owns the tab's downloads now: a leftover intercept would keep failing its responses.
+        await disarmTabInterceptor(tabId);
+      } else if (downloadsApi?.() !== undefined) {
+        // Permitted agent calls own downloads extension-wide: no tab may keep a stale response interceptor armed.
+        await disarmAllTabInterceptors();
+      }
+
       // Workflow page code can start a download too, so it owns the tab's downloads from here. The records stay:
       // Only the session that owns them may report one, and this call is not that session.
       takeOverDownloads(tabId);
@@ -4740,7 +6810,7 @@ export const createBrowserRuntime = ({
         return unreachable;
       }
 
-      return sessionFor(tabId).evaluateInTab(code, timeoutMs);
+      return sessionFor(tabId).evaluateInTab(code, timeoutMs, normalizedExpectedOrigin);
     });
   };
 
@@ -4752,34 +6822,114 @@ export const createBrowserRuntime = ({
     }
 
     if (caller.kind === 'agent') {
-      // The session is over: its downloads are settled with no report, because there is no model left to tell,
-      // And a later session must never be asked to redeem a token bound to this one.
-      closeDownloads(caller.sessionHandle);
+      beginSessionCleanup(caller.sessionHandle);
 
-      for (const [tabId, watch] of openWatches) {
-        if (watch.session === caller.sessionHandle) {
-          openWatches.delete(tabId);
+      try {
+        // This caller's guards end with it; a later call on the live handle starts a new incarnation whose guards this
+        // Sweep cannot reach.
+        const endedIncarnation = rotateSessionIncarnation(caller.sessionHandle);
+        // The caller is disposed: its downloads are settled with no report, because there is no model left to tell,
+        // And a later session must never be asked to redeem a token bound to this one. The session handle stays live.
+        closeDownloads(caller.sessionHandle, false);
+
+        for (const [tabId, watch] of openWatches) {
+          if (watch.session === caller.sessionHandle) {
+            openWatches.delete(tabId);
+          }
         }
+
+        // Its response interception ends with the caller: stop watching and release the Fetch domain on its tabs.
+        void disarmSessionInterceptors(caller.sessionHandle, endedIncarnation);
+      } finally {
+        endSessionCleanup(caller.sessionHandle);
+        pruneSessionIncarnations();
       }
     }
 
     return leases.releaseCaller(caller);
   };
 
-  const noteTabCreated = async (tabId: number, openerTabId: number | undefined): Promise<void> => {
-    if (openerTabId === undefined) {
-      return;
+  const noteTabGroupUpdated = async (tabId: number, groupId: number): Promise<void> => {
+    const revoked = new Set(
+      groups
+        .listSessions()
+        .filter(
+          session =>
+            session.groupId !== undefined &&
+            session.groupId !== groupId &&
+            session.tabs.includes(tabId)
+        )
+        .map(session => session.sessionHandle)
+    );
+
+    groups.noteTabGroupUpdated(tabId, groupId);
+
+    await Promise.all([...revoked].map(session => revokeAgentTab(session, tabId)));
+  };
+
+  const noteTabGroupRemoved = async (groupId: number): Promise<void> => {
+    const revoked = new Set<{ readonly session: string; readonly tabId: number }>();
+
+    for (const session of groups.listSessions()) {
+      if (session.groupId === groupId) {
+        for (const tabId of session.tabs) {
+          revoked.add({ session: session.sessionHandle, tabId });
+        }
+      }
     }
 
-    const openerSession = groups.sessionForTab(openerTabId);
+    groups.noteTabGroupRemoved(groupId);
 
-    if (openerSession === undefined) {
-      return;
-    }
+    await Promise.all([...revoked].map(({ session, tabId }) => revokeAgentTab(session, tabId)));
+  };
 
+  /** Puts the download guards on a tab a session's page opened, without an await: its first document can already be a file. */
+  const guardOpenedTab = ({
+    openerTabId,
+    session,
+    tabId,
+  }: {
+    readonly openerTabId: number;
+    readonly session: string;
+    readonly tabId: number;
+  }): void => {
     // The tab joins this session, and a tab the session opens may start blank: the attach judges it, not the precheck.
     sessionOwnedTabs.add(tabId);
 
+    // The tab can start a download as soon as it exists, and the hold must know it first.
+    if (downloadHold !== undefined && !closedSessions.has(session)) {
+      registerOpenedDownloadTab({ openerTabId, session, tabId });
+    }
+
+    // Without the hold the opener's response interceptor is the guard, so the popup gets its own interceptor.
+    const incarnation = sessionIncarnation(session);
+    /** An idle disarm only parks the opener's guard, and a woken worker knows it once the record is read. */
+    const openerGuarded = (): boolean =>
+      tabInterceptors.get(openerTabId)?.ownedBy(session) === true ||
+      dormantInterceptors.get(openerTabId)?.ownerSession === session;
+
+    if (openerGuarded()) {
+      void armTabInterceptor(tabId, session, { active: false, incarnation });
+    } else if (
+      responseInterceptPersistence !== undefined &&
+      !interceptStateHydrated &&
+      downloadsApi?.() === undefined
+    ) {
+      // The record may still name the opener, so the popup is guarded until it says otherwise.
+      void armTabInterceptor(tabId, session, { active: false, incarnation });
+      void (async () => {
+        await interceptHydration.promise;
+
+        // A record that could not be read says nothing about the opener: the guard stays.
+        if (!interceptHydrationFailed && !openerGuarded()) {
+          await disarmTabInterceptor(tabId, false, { incarnation, session });
+        }
+      })();
+    }
+  };
+
+  /** Adds a tab that a session's tab opened to the session's group. */
+  const joinOpenerGroup = async (tabId: number, openerSession: string): Promise<void> => {
     const groupId = groups
       .listSessions()
       .find(session => session.sessionHandle === openerSession)?.groupId;
@@ -4795,6 +6945,54 @@ export const createBrowserRuntime = ({
     for (const ownedTab of owned) {
       // eslint-disable-next-line no-await-in-loop -- grouping one tab per call, order matters for the first group
       await groups.shareActiveTab({ sessionHandle: openerSession, tabId: ownedTab });
+    }
+  };
+
+  const noteTabCreated = async (tabId: number, openerTabId: number | undefined): Promise<void> => {
+    if (openerTabId === undefined) {
+      return;
+    }
+
+    const opening = { tabId };
+    const closed = (): boolean => !openingTabs.has(opening);
+
+    openingTabs.add(opening);
+
+    try {
+      // A session already in memory is read without an await: its popup must be guarded before anything else runs.
+      if (groups.sessionForTab(openerTabId) === undefined) {
+        // Only the stored groups say whether this is a session's popup or the user's own: the browser names an opener
+        // For a link the user opens too. A guard set before the answer would attach the debugger to the user's tab and
+        // Stop its downloads. That one read is all the guard waits for; the check of every stored tab comes after it.
+        await groups.restore();
+      }
+
+      const openerSession = groups.sessionForTab(openerTabId);
+
+      if (openerSession === undefined || closed()) {
+        return;
+      }
+
+      guardOpenedTab({ openerTabId, session: openerSession, tabId });
+
+      // The controller reads the stored groups on its own, so a session in memory can still name tabs that are gone.
+      if (!storedTabsChecked && !sessionsOpenedHere.has(openerSession)) {
+        await restoreSessions();
+
+        if (closed()) {
+          return;
+        }
+
+        // The opener closed or left its group while no worker ran, so its popup is not the session's either.
+        if (groups.sessionForTab(openerTabId) !== openerSession) {
+          await revokeAgentTab(openerSession, tabId);
+          return;
+        }
+      }
+
+      await joinOpenerGroup(tabId, openerSession);
+    } finally {
+      openingTabs.delete(opening);
     }
   };
 
@@ -4830,6 +7028,20 @@ export const createBrowserRuntime = ({
 
     sessionOwnedTabs.add(created.id);
 
+    if (downloadHold !== undefined) {
+      // Register before the next await: the tab exists now, and a download it starts must not look foreign.
+      setDownloadTab({
+        page: created.url ?? '',
+        session: sessionHandle,
+        step: undefined,
+        tabId: created.id,
+      });
+
+      if (downloadsApi?.() !== undefined) {
+        ensureTabDownloadWatch(sessionHandle, created.id);
+      }
+    }
+
     // Sharing the tab is what titles and colours the group; the tab is not activated by it.
     const shared = await groups.shareActiveTab({ sessionHandle, tabId: created.id });
 
@@ -4851,21 +7063,6 @@ export const createBrowserRuntime = ({
     return tab === undefined ? undefined : { title: tab.title ?? '', url: tab.url ?? '' };
   };
 
-  /** False when the tab is known to exist, or when this browser cannot say. */
-  const tabGone = async (tabId: number): Promise<boolean> => {
-    const get = tabsApi.get?.bind(tabsApi);
-
-    if (get === undefined) {
-      return false;
-    }
-
-    try {
-      return (await get(tabId)) === undefined;
-    } catch {
-      return true;
-    }
-  };
-
   let restoring: Promise<void> | undefined = undefined;
 
   /**
@@ -4883,14 +7080,45 @@ export const createBrowserRuntime = ({
         }
 
         const stored = new Set(groups.listSessions().flatMap(session => session.tabs));
+        const get = tabsApi.get?.bind(tabsApi);
+
+        if (get === undefined) {
+          storedTabsChecked = true;
+          return;
+        }
 
         await Promise.all(
           [...stored].map(async tabId => {
-            if (await tabGone(tabId)) {
+            const tab = await Promise.resolve()
+              .then(() => get(tabId))
+              .catch(() => null);
+
+            if (tab === null) {
               await disposeTab(tabId);
+              return;
+            }
+
+            const observedGroupId = tab.groupId;
+
+            if (observedGroupId === undefined) {
+              return;
+            }
+
+            const leftGroup = groups
+              .listSessions()
+              .some(
+                session =>
+                  session.groupId !== undefined &&
+                  session.groupId !== observedGroupId &&
+                  session.tabs.includes(tabId)
+              );
+
+            if (leftGroup) {
+              await noteTabGroupUpdated(tabId, observedGroupId);
             }
           })
         );
+        storedTabsChecked = true;
       } catch (error) {
         console.warn('Failed to restore browser agent sessions:', error);
       }
@@ -4903,18 +7131,36 @@ export const createBrowserRuntime = ({
     adoptEnded: input => groups.adoptEnded(input),
     claimTab,
     closeSession: async input => {
-      // A closed session owes no approval: whatever it left stopped is settled here, not handed to the next one.
-      closeDownloads(input.sessionHandle);
-      await groups.closeSession(input);
+      sessionsOpenedHere.delete(input.sessionHandle);
+      beginSessionCleanup(input.sessionHandle);
+
+      try {
+        // Every guard of the closing incarnation ends with this close; a later reopen starts from a new id.
+        const closingIncarnation = rotateSessionIncarnation(input.sessionHandle);
+        // A closed session owes no approval: whatever it left stopped is settled here, not handed to the next one.
+        closeDownloads(input.sessionHandle, true);
+
+        // The session's response interception ends with it: release the Fetch domain on every tab it held. A final
+        // Sweep after the group closes catches an interceptor an in-flight call tried to arm in between.
+        await disarmSessionInterceptors(input.sessionHandle, closingIncarnation);
+        await groups.closeSession(input);
+        await disarmSessionInterceptors(input.sessionHandle, closingIncarnation);
+      } finally {
+        endSessionCleanup(input.sessionHandle);
+        pruneSessionIncarnations();
+      }
     },
     disposeCaller,
     disposeTab,
     evalInTab,
     listSessions: () => groups.listSessions(),
     noteTabCreated,
+    noteTabGroupRemoved,
+    noteTabGroupUpdated,
     openSession: input => {
       // A handle that opens again is live again: a record may be opened for it, and a stop is reportable once more.
       closedSessions.delete(input.sessionHandle);
+      sessionsOpenedHere.add(input.sessionHandle);
 
       return groups.openSession(input);
     },
@@ -4927,6 +7173,20 @@ export const createBrowserRuntime = ({
     restoreSessions,
     runTool,
     shareActiveTab: input => groups.shareActiveTab(input),
+    suspend: async () => {
+      clearInterceptIdleTimer();
+
+      if (responseInterceptPersistence !== undefined) {
+        await interceptHydration.promise;
+      }
+
+      // Keep the tabs wanted for the next worker, but release Fetch before this one stops answering pauses.
+      await disarmAllTabInterceptors(true);
+
+      if (responseInterceptPersistence !== undefined) {
+        await interceptWriteTail;
+      }
+    },
     tabInfo,
   };
 };

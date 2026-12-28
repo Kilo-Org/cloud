@@ -15,8 +15,6 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   COMMANDS,
-  SUPPORTED_SERVICES,
-  TOKEN_PATTERN,
   formatCsv,
   formatTable,
   main,
@@ -31,28 +29,6 @@ import {
 } from './kilo-read.mjs';
 
 const tokenFor = (service, fill = 'A') => `kilo_irp_${service}_${fill.repeat(43)}`;
-
-test('CLI service names and token pattern mirror the STS contracts', () => {
-  const contract = readFileSync(
-    new URL('../packages/sts-contracts/src/internal-read-proxy.ts', import.meta.url),
-    'utf8'
-  );
-  const knownServices = /INTERNAL_READ_PROXY_KNOWN_SERVICES = \[([^\]]+)\]/.exec(contract)?.[1];
-  assert.ok(knownServices);
-  const services = [...knownServices.matchAll(/'([^']+)'/g)].map(([, service]) => service);
-  assert.deepEqual(SUPPORTED_SERVICES, services);
-
-  const pattern = /INTERNAL_READ_PROXY_TOKEN_PATTERN = new RegExp\(\s*`([^`]+)`/.exec(
-    contract
-  )?.[1];
-  assert.ok(pattern);
-  assert.equal(
-    TOKEN_PATTERN.source,
-    new RegExp(
-      pattern.replace("${INTERNAL_READ_PROXY_KNOWN_SERVICES.join('|')}", services.join('|'))
-    ).source
-  );
-});
 
 test('parseCliArgs parses sql, params, formats, and limits', () => {
   const parsed = parseCliArgs([

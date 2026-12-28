@@ -1,4 +1,15 @@
 import { describe, expect, it } from 'vitest';
+import {
+  classifyEnvironmentBuildAction,
+  classifyEnvironmentBuildFailure,
+  classifyEnvironmentBuildStage,
+  ENVIRONMENT_BUILD_FAILURE_CODES,
+  ENVIRONMENT_BUILD_PUBLIC_STATES,
+  ENVIRONMENT_BUILD_STAGE_CODES,
+  type EnvironmentBuildFailureCode,
+  type EnvironmentBuildStageCode,
+  isEnvironmentBuildActive,
+} from '@kilocode/cloud-agent-sdk/environment-build-status';
 import { type TFunction } from 'i18next';
 
 import {
@@ -13,6 +24,18 @@ import {
 
 /** The catalog itself is covered by the i18n check; these tests read the key. */
 const t = ((key: string) => key) as TFunction;
+
+const published = {
+  buildId: '33333333-3333-4333-8333-333333333333',
+  revision: 1,
+  sourceCommit: null,
+  sourceBranch: null,
+  capturedAt: 1,
+  size: null,
+  setupDurationMs: 1,
+  stale: null,
+  expiresAt: 2,
+};
 
 function build(overrides: Partial<EnvironmentBuildSummaryRow> = {}): EnvironmentBuildSummaryRow {
   return {
@@ -52,112 +75,112 @@ function status(overrides: Partial<EnvironmentBuildStatusRow> = {}): Environment
 
 describe('isBuildActive', () => {
   it('treats every non-terminal state as running', () => {
+    for (const state of ENVIRONMENT_BUILD_PUBLIC_STATES) {
+      expect(isBuildActive(build({ state }))).toBe(isEnvironmentBuildActive(state));
+    }
     expect(isBuildActive(build({ state: 'queued' }))).toBe(true);
     expect(isBuildActive(build({ state: 'stopping' }))).toBe(true);
     expect(isBuildActive(build({ state: 'succeeded' }))).toBe(false);
     expect(isBuildActive(build({ state: 'failed' }))).toBe(false);
+    expect(isBuildActive(build({ state: 'canceled' }))).toBe(false);
+    expect(isBuildActive(build({ state: 'obsolete' }))).toBe(false);
     expect(isBuildActive(null)).toBe(false);
     expect(isBuildActive(undefined)).toBe(false);
   });
 });
 
 describe('buildStageLabel', () => {
-  it('names the preparing step the build is on', () => {
-    expect(buildStageLabel(build({ state: 'queued' }), t)).toBe('common.queued');
-    expect(buildStageLabel(build({ step: 'clone' }), t)).toBe('agentChat.environment.buildCloning');
-    expect(buildStageLabel(build({ step: 'setup' }), t)).toBe('agentChat.environment.buildSetup');
-    expect(buildStageLabel(build({ step: 'cleanup' }), t)).toBe(
-      'agentChat.environment.buildCleanup'
-    );
-    expect(buildStageLabel(build(), t)).toBe('agentChat.environment.buildPreparing');
-  });
-
-  it('names capture, publish and each way a build stops', () => {
-    expect(buildStageLabel(build({ state: 'capturing' }), t)).toBe(
-      'agentChat.environment.buildCapturing'
-    );
-    expect(buildStageLabel(build({ state: 'publishing' }), t)).toBe(
-      'agentChat.environment.buildPublishing'
-    );
-    expect(buildStageLabel(build({ state: 'stopping', outcome: 'succeeded' }), t)).toBe(
-      'agentChat.environment.buildFinishing'
-    );
-    expect(buildStageLabel(build({ state: 'stopping', outcome: 'canceled' }), t)).toBe(
-      'common.cancelled'
-    );
-    expect(buildStageLabel(build({ state: 'stopping', cleanup: 'failing' }), t)).toBe(
-      'agentChat.environment.buildStoppingRetrying'
-    );
-    expect(buildStageLabel(build({ state: 'stopping' }), t)).toBe(
-      'agentChat.environment.buildStopping'
-    );
-  });
-
-  it('names each terminal state', () => {
-    expect(buildStageLabel(build({ state: 'succeeded' }), t)).toBe(
-      'agentChat.environment.buildSucceeded'
-    );
-    expect(buildStageLabel(build({ state: 'failed' }), t)).toBe('common.failed');
-    expect(buildStageLabel(build({ state: 'canceled' }), t)).toBe('common.cancelled');
-    expect(buildStageLabel(build({ state: 'obsolete' }), t)).toBe(
-      'agentChat.environment.buildSuperseded'
-    );
+  it('maps every canonical stage code to localized copy', () => {
+    const cases: Record<
+      EnvironmentBuildStageCode,
+      { build: Partial<EnvironmentBuildSummaryRow>; key: string }
+    > = {
+      queued: { build: { state: 'queued' }, key: 'common.queued' },
+      preparing_clone: { build: { step: 'clone' }, key: 'agentChat.environment.buildCloning' },
+      preparing_setup: { build: { step: 'setup' }, key: 'agentChat.environment.buildSetup' },
+      preparing_cleanup: { build: { step: 'cleanup' }, key: 'agentChat.environment.buildCleanup' },
+      preparing_other: { build: { step: 'archive' }, key: 'agentChat.environment.buildPreparing' },
+      capturing: { build: { state: 'capturing' }, key: 'agentChat.environment.buildCapturing' },
+      publishing: { build: { state: 'publishing' }, key: 'agentChat.environment.buildPublishing' },
+      stopping_succeeded: {
+        build: { state: 'stopping', outcome: 'succeeded' },
+        key: 'agentChat.environment.buildFinishing',
+      },
+      stopping_canceled: {
+        build: { state: 'stopping', outcome: 'canceled' },
+        key: 'common.cancelled',
+      },
+      stopping_cleanup_failing: {
+        build: { state: 'stopping', cleanup: 'failing' },
+        key: 'agentChat.environment.buildStoppingRetrying',
+      },
+      stopping: { build: { state: 'stopping' }, key: 'agentChat.environment.buildStopping' },
+      succeeded: { build: { state: 'succeeded' }, key: 'agentChat.environment.buildSucceeded' },
+      failed: { build: { state: 'failed' }, key: 'common.failed' },
+      canceled: { build: { state: 'canceled' }, key: 'common.cancelled' },
+      obsolete: { build: { state: 'obsolete' }, key: 'agentChat.environment.buildSuperseded' },
+    };
+    expect(Object.keys(cases).sort()).toEqual([...ENVIRONMENT_BUILD_STAGE_CODES].sort());
+    for (const code of ENVIRONMENT_BUILD_STAGE_CODES) {
+      const row = build(cases[code].build);
+      expect(classifyEnvironmentBuildStage(row)).toBe(code);
+      expect(buildStageLabel(row, t)).toBe(cases[code].key);
+    }
   });
 });
 
 describe('buildFailureText', () => {
-  it('reads a known reason in the app language', () => {
-    expect(buildFailureText('clone_failed', t)).toBe('agentChat.environment.failureClone');
-    expect(buildFailureText('setup_timeout', t)).toBe('agentChat.environment.failureTimeout');
-    expect(buildFailureText('repository_unauthorized', t)).toBe(
-      'agentChat.environment.failureUnauthorized'
-    );
-  });
-
-  it('keeps reasons that only sound alike apart', () => {
-    // Each of these pairs shares a cause only in its first word; the web gives
-    // each its own sentence, and the wrong one sends the reader to fix the wrong
-    // thing (billing capacity as missing credits, a lost actor as a lost
-    // repository authorization).
-    expect(buildFailureText('capture_uncertain', t)).toBe(
-      'agentChat.environment.failureCaptureUncertain'
-    );
-    expect(buildFailureText('builder_start_failed', t)).toBe(
-      'agentChat.environment.failureBuilderStart'
-    );
-    expect(buildFailureText('actor_unauthorized', t)).toBe(
-      'agentChat.environment.failureActorUnauthorized'
-    );
-    expect(buildFailureText('billing_unavailable', t)).toBe(
-      'agentChat.environment.failureBillingUnavailable'
-    );
-    expect(buildFailureText('billing_blocked', t)).toBe('agentChat.environment.failureBilling');
-  });
-
-  it('gives every runtime reason one sentence and an unknown one the generic failure', () => {
-    expect(buildFailureText('runtime_cli_probe_failed', t)).toBe(
-      'agentChat.environment.failureRuntime'
-    );
-    expect(buildFailureText('a_reason_from_a_newer_worker', t)).toBe(
-      'agentChat.environment.failureGeneric'
-    );
+  it('maps every canonical failure code to localized copy', () => {
+    const keys: Record<EnvironmentBuildFailureCode, string> = {
+      clone_failed: 'agentChat.environment.failureClone',
+      setup_failed: 'agentChat.environment.failureSetup',
+      setup_timeout: 'agentChat.environment.failureTimeout',
+      cleanup_failed: 'agentChat.environment.failureCleanup',
+      capture_failed: 'agentChat.environment.failureCapture',
+      capture_uncertain: 'agentChat.environment.failureCaptureUncertain',
+      deadline: 'agentChat.environment.failureDeadline',
+      builder_lost: 'agentChat.environment.failureBuilderLost',
+      builder_start_failed: 'agentChat.environment.failureBuilderStart',
+      input_unavailable: 'agentChat.environment.failureGeneric',
+      repository_unauthorized: 'agentChat.environment.failureUnauthorized',
+      actor_unauthorized: 'agentChat.environment.failureActorUnauthorized',
+      account_blocked: 'agentChat.environment.failureGeneric',
+      billing_blocked: 'agentChat.environment.failureBilling',
+      billing_unavailable: 'agentChat.environment.failureBillingUnavailable',
+      container_limit_reached: 'agentChat.preparation.errorContainerLimitReached',
+      configuration_changed: 'agentChat.environment.failureConfiguration',
+      runtime_changed: 'agentChat.environment.failureRuntime',
+      snapshots_disabled: 'agentChat.environment.buildsUnavailable',
+      environment_deleted: 'agentChat.environment.failureGeneric',
+      canceled: 'common.cancelled',
+      not_found: 'agentChat.environment.failureGeneric',
+      unsupported_provider: 'agentChat.environment.buildsUnavailable',
+      unsupported: 'agentChat.environment.buildsUnavailable',
+      sandbox_v1_not_enabled: 'agentChat.environment.buildsUnavailable',
+      byoc_not_enrolled: 'agentChat.environment.buildsUnavailable',
+      byoc_or_paid_compute_required: 'agentChat.environment.buildsUnavailable',
+      provider_retired: 'agentChat.environment.buildsUnavailable',
+      organization_access_revoked: 'agentChat.environment.failureActorUnauthorized',
+      network_secrets_require_cloudflare: 'agentChat.environment.failureGeneric',
+      network_secret_configuration_invalid: 'agentChat.environment.failureGeneric',
+      runtime: 'agentChat.environment.failureRuntime',
+      unknown: 'agentChat.environment.failureGeneric',
+    };
+    const otherReasons: Partial<Record<EnvironmentBuildFailureCode, string>> = {
+      runtime: 'runtime_base_incompatible',
+      unknown: 'a_reason_from_a_newer_worker',
+    };
+    expect(Object.keys(keys).sort()).toEqual([...ENVIRONMENT_BUILD_FAILURE_CODES].sort());
+    for (const code of ENVIRONMENT_BUILD_FAILURE_CODES) {
+      const reason = otherReasons[code] ?? code;
+      expect(classifyEnvironmentBuildFailure(reason)).toBe(code);
+      expect(buildFailureText(reason, t)).toBe(keys[code]);
+    }
     expect(buildFailureText(null, t)).toBeNull();
   });
 });
 
 describe('buildSummaryLabel', () => {
-  const published = {
-    buildId: '33333333-3333-4333-8333-333333333333',
-    revision: 1,
-    sourceCommit: null,
-    sourceBranch: null,
-    capturedAt: 1,
-    size: null,
-    setupDurationMs: 1,
-    stale: null,
-    expiresAt: 2,
-  };
-
   it('waits, then reads an unsupported provider before any build', () => {
     expect(buildSummaryLabel(undefined, t)).toBe('common.loading');
     expect(buildSummaryLabel(status({ supported: false }), t)).toBe(
@@ -203,55 +226,57 @@ describe('buildSummaryLabel', () => {
 });
 
 describe('environmentBuildAction', () => {
-  it('offers no control to a reader who cannot manage the environment', () => {
-    expect(environmentBuildAction(status(), { canManage: false }, t)).toEqual({
-      kind: 'none',
-      message: 'agentChat.environment.onlyManagersCanBuild',
-    });
-  });
-
-  it('refuses a provider that cannot build and a build that is still stopping', () => {
-    expect(environmentBuildAction(status({ supported: false }), { canManage: true }, t)).toEqual({
-      kind: 'none',
-      message: 'agentChat.environment.buildsUnavailable',
-    });
-    expect(
-      environmentBuildAction(
-        status({ activeBuild: build({ state: 'stopping' }) }),
-        { canManage: true },
-        t
-      )
-    ).toEqual({ kind: 'none', message: 'agentChat.environment.waitForBuilder' });
-  });
-
-  it('cancels a running build, refreshes a published one and builds the first', () => {
+  it('presents every canonical action through the shared descriptor', () => {
     const active = build({ state: 'capturing' });
-    expect(environmentBuildAction(status({ activeBuild: active }), { canManage: true }, t)).toEqual(
-      { kind: 'cancel', buildId: active.buildId }
-    );
-    expect(
-      environmentBuildAction(
-        status({
-          published: {
-            buildId: '33333333-3333-4333-8333-333333333333',
-            revision: 1,
-            sourceCommit: null,
-            sourceBranch: null,
-            capturedAt: 1,
-            size: null,
-            setupDurationMs: 1,
-            stale: null,
-            expiresAt: 2,
-          },
-        }),
-        { canManage: true },
-        t
-      )
-    ).toEqual({ kind: 'refresh' });
-    expect(environmentBuildAction(status(), { canManage: true }, t)).toEqual({ kind: 'build' });
-    expect(environmentBuildAction(undefined, { canManage: true }, t)).toEqual({
-      kind: 'none',
-      message: 'common.loading',
-    });
+    const cases = [
+      {
+        status: status(),
+        options: { canManage: false },
+        expected: { kind: 'not_manager' as const },
+        action: { kind: 'none', message: 'agentChat.environment.onlyManagersCanBuild' },
+      },
+      {
+        status: undefined,
+        options: { canManage: true },
+        expected: { kind: 'loading' as const },
+        action: { kind: 'none', message: 'common.loading' },
+      },
+      {
+        status: status({ supported: false, unsupportedReason: 'provider' }),
+        options: { canManage: true },
+        expected: { kind: 'unsupported' as const, unsupportedReason: 'provider' },
+        action: { kind: 'none', message: 'agentChat.environment.buildsUnavailable' },
+      },
+      {
+        status: status({ activeBuild: build({ state: 'stopping' }) }),
+        options: { canManage: true },
+        expected: { kind: 'stopping' as const },
+        action: { kind: 'none', message: 'agentChat.environment.waitForBuilder' },
+      },
+      {
+        status: status({ activeBuild: active }),
+        options: { canManage: true },
+        expected: { kind: 'cancel' as const, buildId: active.buildId },
+        action: { kind: 'cancel', buildId: active.buildId },
+      },
+      {
+        status: status(),
+        options: { canManage: true },
+        expected: { kind: 'build' as const },
+        action: { kind: 'build' },
+      },
+      {
+        status: status({ published }),
+        options: { canManage: true },
+        expected: { kind: 'refresh' as const },
+        action: { kind: 'refresh' },
+      },
+    ];
+    for (const testCase of cases) {
+      expect(classifyEnvironmentBuildAction(testCase.status, testCase.options)).toEqual(
+        testCase.expected
+      );
+      expect(environmentBuildAction(testCase.status, testCase.options, t)).toEqual(testCase.action);
+    }
   });
 });

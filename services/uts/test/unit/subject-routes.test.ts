@@ -1,10 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import {
   AuthorityHoldCancelAnswerSchema,
+  KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_MOBILE_CLIENT_ID,
   SubjectOperationAnswerSchema,
   UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_ACCOUNT_IMPORT_PATH,
+  UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE,
+  UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH,
+  UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH,
   UTS_SUBJECT_OPERATIONS,
   UTS_UNCONFIRMED_MAILBOX_PATH,
 } from '@kilocode/uts-contracts';
@@ -58,6 +64,7 @@ type Stub = {
   credentialReset?: SyncRow | Error;
   workosRelink?: SyncRow;
   membershipRemoval?: SyncRow | Error;
+  import?: Error;
   mirror?: { outcome: 'imported'; feedEntries: FeedEntry[] };
 };
 
@@ -73,12 +80,19 @@ function deps(stub: Stub = {}): InternalDeps & {
   const resets: CredentialResetInput[] = [];
   const relinks: WorkosRelinkInput[] = [];
   const memberships: MembershipRemovalInput[] = [];
+  const applyOperation = async () => {
+    if (stub.operation instanceof Error) throw stub.operation;
+    return stub.operation ?? { outcome: 'applied', feedEntries: [entry] };
+  };
   const store: SubjectStore = {
-    async applyOperation() {
-      if (stub.operation instanceof Error) throw stub.operation;
-      return stub.operation ?? { outcome: 'applied', feedEntries: [entry] };
+    applyOperation,
+    async applyOperations(inputs) {
+      const rows: OperationRow[] = [];
+      for (const _input of inputs) rows.push(await applyOperation());
+      return rows;
     },
     async importAccount() {
+      if (stub.import instanceof Error) throw stub.import;
       return { outcome: 'imported' };
     },
     async reconcileWebAccount() {
@@ -131,7 +145,6 @@ function deps(stub: Stub = {}): InternalDeps & {
   return {
     bulkRequested: false,
     serviceTokens: tokens,
-    canary: { environment: 'development', appUserId: null },
     subjects,
     importSubjects: subjects,
     published,
@@ -374,7 +387,6 @@ describe('admission', () => {
     const answer = await call(post('/internal/subjects/revoke', operationBody(), REVOKE), {
       serviceTokens: tokens,
       bulkRequested: false,
-      canary: { environment: 'development', appUserId: null },
       subjects: null,
     });
     expect(answer).toMatchObject({ status: 503, retryAfter: '60' });
@@ -746,123 +758,57 @@ describe('import and authority sync', () => {
       ).status
     ).toBe(400);
 
-    // Production admits only the one configured app user id, after the body checks and before any
-    // store work; an absent id fails closed.
-    const canaryId = 'oauth/google:canary';
-    const canaryDeps: InternalDeps = {
-      ...deps(),
-      canary: { environment: 'production', appUserId: canaryId },
-    };
-    const importer = canaryDeps.importSubjects;
-    if (!importer) throw new Error('Canary import fixture missing');
-    const unopened: InternalDeps = {
-      ...canaryDeps,
-      importSubjects: {
-        ...importer,
-        subjects: () => {
-          throw new Error('the store must not open for a refused import');
-        },
-      },
-    };
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    try {
-      const outsider = await call(
-        post(
-          '/internal/accounts/import',
-          { ...importBody, app_user_id: 'oauth/google:other' },
-          'web uts:accounts.import'
-        ),
-        unopened
-      );
-      expect(outsider).toEqual({
-        status: 403,
-        retryAfter: null,
-        body: { error: 'account_not_allowed' },
-      });
-      expect(JSON.stringify(outsider.body)).not.toContain('oauth/google');
-      expect(warn.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
-        { event: 'uts.account_canary.refused', scope: 'uts:accounts.import' },
-      ]);
-      expect(warn.mock.calls.map(([line]) => String(line)).join('\n')).not.toContain(
-        'oauth/google'
-      );
+    const baseDeps = deps();
+    expect(
+      (
+        await call(
+          post(
+            '/internal/accounts/import',
+            { ...importBody, app_user_id: `uts_${'e'.repeat(26)}` },
+            'web uts:accounts.import'
+          ),
+          baseDeps
+        )
+      ).status
+    ).toBe(400);
 
-      expect(
-        (
-          await call(
-            post(
-              '/internal/accounts/import',
-              { ...importBody, app_user_id: `uts_${'e'.repeat(26)}` },
-              'web uts:accounts.import'
+    const receivedInputs: Array<{ enforceSsoPolicy?: boolean }> = [];
+    const trackingImporter = baseDeps.importSubjects;
+    if (!trackingImporter) throw new Error('importSubjects missing');
+    expect(
+      await call(post('/internal/accounts/import', importBody, 'web uts:accounts.import'), {
+        ...baseDeps,
+        importSubjects: {
+          ...trackingImporter,
+          subjects: work =>
+            trackingImporter.subjects(inner =>
+              work({
+                ...inner,
+                importAccount: async input => {
+                  receivedInputs.push({ enforceSsoPolicy: input.enforceSsoPolicy });
+                  return inner.importAccount(input);
+                },
+              })
             ),
-            unopened
-          )
-        ).status
-      ).toBe(400);
+        },
+      })
+    ).toMatchObject({ status: 200, body: { outcome: 'imported' } });
+    expect(receivedInputs).toEqual([{ enforceSsoPolicy: true }]);
 
-      expect(
-        (
-          await call(post('/internal/accounts/import', importBody, 'web uts:accounts.import'), {
-            ...unopened,
-            canary: { environment: 'production', appUserId: null },
-          })
-        ).status
-      ).toBe(403);
-
-      expect(
-        await call(
-          post(
-            '/internal/accounts/import',
-            { ...importBody, app_user_id: canaryId },
-            'web uts:accounts.import'
-          ),
-          canaryDeps
-        )
-      ).toMatchObject({ status: 200, body: { outcome: 'imported' } });
-
-      const bulkDeps: InternalDeps = {
-        ...unopened,
-        bulkRequested: true,
-        canary: { environment: 'production', appUserId: null },
-      };
-      expect(
-        await call(
-          post('/internal/accounts/import', importBody, 'web uts:accounts.import'),
-          bulkDeps
-        )
-      ).toEqual({
-        status: 503,
-        retryAfter: '60',
-        body: { error: 'bulk_import_not_ready' },
-      });
-      expect(
-        await call(
-          post(
-            '/internal/accounts/import',
-            { ...importBody, app_user_id: canaryId },
-            'web uts:accounts.import'
-          ),
-          { ...canaryDeps, bulkRequested: true }
-        )
-      ).toMatchObject({ status: 200, body: { outcome: 'imported' } });
-      expect(
-        await call(post('/internal/accounts/import', importBody, 'web uts:accounts.read'), bulkDeps)
-      ).toMatchObject({ status: 403 });
-
-      // Outside production the import admits any account id, as before.
-      expect(
-        await call(
-          post(
-            '/internal/accounts/import',
-            { ...importBody, app_user_id: 'oauth/google:other' },
-            'web uts:accounts.import'
-          ),
-          { ...canaryDeps, canary: { environment: 'development', appUserId: null } }
-        )
-      ).toMatchObject({ status: 200, body: { outcome: 'imported' } });
-    } finally {
-      warn.mockRestore();
-    }
+    const bulkDeps: InternalDeps = {
+      ...baseDeps,
+      bulkRequested: true,
+    };
+    expect(
+      await call(post('/internal/accounts/import', importBody, 'web uts:accounts.import'), bulkDeps)
+    ).toEqual({
+      status: 503,
+      retryAfter: '60',
+      body: { error: 'bulk_import_not_ready' },
+    });
+    expect(
+      await call(post('/internal/accounts/import', importBody, 'web uts:accounts.read'), bulkDeps)
+    ).toMatchObject({ status: 403 });
 
     const sync = 'web uts:authority.sync';
     const common = { operation_id: randomUUID(), actor: 'system:scim', source_version: 4 };
@@ -880,6 +826,64 @@ describe('import and authority sync', () => {
       retryAfter: '30',
       body: { outcome: 'retry_later', error: 'email_taken', operation_id: common.operation_id },
     });
+  });
+
+  it('refuses a concurrent passkey conflict and fails closed on other unique violations', async () => {
+    const importBody = {
+      app_user_id: 'oauth/google:1',
+      primary_email: 'user@example.com',
+      status: 'active',
+      verified_identities: [],
+      sso_authority: null,
+      passkeys: [],
+      source_version: 0,
+    };
+    const bearer = 'web uts:accounts.import';
+    const uniqueViolation = (table: string, constraint: string) =>
+      new IdentityStoreError('permanent', {
+        sqlState: '23505',
+        table,
+        constraint,
+        systemCode: undefined,
+      });
+
+    expect(
+      await call(
+        post(UTS_ACCOUNT_IMPORT_PATH, importBody, bearer),
+        deps({
+          import: uniqueViolation('passkey_credentials', 'passkey_credentials_credential_id_key'),
+        })
+      )
+    ).toEqual({
+      status: 409,
+      retryAfter: null,
+      body: { outcome: 'refused', error: 'passkey_taken' },
+    });
+
+    expect(
+      await call(
+        post(UTS_ACCOUNT_IMPORT_PATH, importBody, bearer),
+        deps({
+          import: uniqueViolation('sign_in_methods', 'sign_in_methods_provider_subject_key'),
+        })
+      )
+    ).toEqual({
+      status: 409,
+      retryAfter: null,
+      body: { outcome: 'refused', error: 'identity_taken' },
+    });
+
+    for (const [table, constraint] of [
+      ['accounts', 'passkey_credentials_credential_id_key'],
+      ['passkey_credentials', 'passkey_credentials_gate_pass_key'],
+    ] as const) {
+      await expect(
+        call(
+          post(UTS_ACCOUNT_IMPORT_PATH, importBody, bearer),
+          deps({ import: uniqueViolation(table, constraint) })
+        )
+      ).rejects.toBeInstanceOf(IdentityStoreError);
+    }
   });
 });
 
@@ -901,6 +905,120 @@ it('requires the unconfirmed mailbox discriminator only on the protected route',
   expect((await call(post(UTS_UNCONFIRMED_MAILBOX_PATH, unconfirmed, token), deps())).status).toBe(
     409
   );
+});
+
+describe('selected organization current-grant routes', () => {
+  const GRANT_ID = '00000000-0000-4000-8000-000000000001';
+  const ORG_ID = '00000000-0000-4000-8000-000000000002';
+  const bearer = `web ${UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE}`;
+  const mcpBody = {
+    subject: 'user-1',
+    grantId: GRANT_ID,
+    organizationId: ORG_ID,
+    clientId: 'https://client.example.com/oauth/client.json',
+    scope: KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  };
+  const mobileBody = {
+    subject: 'user-1',
+    grantId: GRANT_ID,
+    organizationId: ORG_ID,
+    clientId: KILO_MOBILE_CLIENT_ID,
+    scope: KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  };
+
+  it.each([
+    ['selected_org_mcp_current', UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH, mcpBody],
+    ['selected_org_mobile_current', UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH, mobileBody],
+  ] as const)(
+    'logs structured failure attribution for %s without leaking request or error details',
+    async (route, path, body) => {
+      const error = new IdentityStoreError('permanent', {
+        sqlState: '23505',
+        constraint: 'grant_pkey',
+        table: 'org_pending_interactions_grants',
+        systemCode: 'SYS_SECRET_42',
+      });
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        const routeDeps: InternalDeps =
+          route === 'selected_org_mcp_current'
+            ? {
+                ...deps(),
+                selectedOrganizationMcpCurrent: async () => {
+                  throw error;
+                },
+              }
+            : {
+                ...deps(),
+                selectedOrganizationMobileCurrent: async () => {
+                  throw error;
+                },
+              };
+        const answer = await call(post(path, body, bearer), routeDeps);
+        expect(answer).toEqual({
+          status: 503,
+          retryAfter: '60',
+          body: { error: 'temporarily_unavailable' },
+        });
+        const logs = errorSpy.mock.calls.map(([line]) => String(line));
+        expect(logs).toHaveLength(1);
+        expect(JSON.parse(logs[0]!)).toEqual({
+          event: 'uts.internal.selected_org_current_failed',
+          route,
+          error: 'IdentityStoreError',
+          failure: 'permanent',
+          sqlState: '23505',
+          constraint: 'grant_pkey',
+          table: 'org_pending_interactions_grants',
+          systemCode: 'SYS_SECRET_42',
+        });
+        expect(logs[0]).not.toContain('user-1');
+        expect(logs[0]).not.toContain(GRANT_ID);
+        expect(logs[0]).not.toContain(ORG_ID);
+      } finally {
+        errorSpy.mockRestore();
+      }
+    }
+  );
+
+  it('logs only the error kind for a generic Error and keeps the successful response', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const failing = await call(
+        post(UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH, mcpBody, bearer),
+        {
+          ...deps(),
+          selectedOrganizationMcpCurrent: async () => {
+            throw new Error('sensitive raw detail');
+          },
+        }
+      );
+      expect(failing.status).toBe(503);
+      expect(errorSpy.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
+        {
+          event: 'uts.internal.selected_org_current_failed',
+          route: 'selected_org_mcp_current',
+          error: 'Error',
+        },
+      ]);
+      expect(String(errorSpy.mock.calls[0]?.[0])).not.toContain('sensitive raw detail');
+
+      const response = await handleInternalRequest(
+        post(UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH, mobileBody, bearer),
+        UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH,
+        {
+          ...deps(),
+          selectedOrganizationMobileCurrent: async () => ({ current: true }),
+        }
+      );
+      expect(response?.status).toBe(200);
+      expect(response?.headers.get('Cache-Control')).toBe('no-store');
+      expect(await response?.json()).toEqual({ current: true });
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
 });
 
 it('only enables mirror writes for a scoped Web caller and acknowledges the exact version', async () => {

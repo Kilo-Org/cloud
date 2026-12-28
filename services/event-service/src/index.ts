@@ -1,47 +1,76 @@
 import {
   closeDeviceSessionsBatch,
-  deviceCloseBatchBody,
+  DEVICE_CLOSE_PATH,
+  deviceCloseEventServiceBody,
 } from '@kilocode/worker-utils/device-session-close';
 import { STS_EVENT_SERVICE_DEVICE_SESSIONS_CLOSE } from '@kilocode/sts-contracts';
 import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-service-receiver';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { Hono } from 'hono';
-import { z } from 'zod';
-import { findActiveDeviceSession } from '@kilocode/worker-utils/device-session-auth';
 import { cors } from 'hono/cors';
 import { useWorkersLogger } from 'workers-tagged-logger';
-import type { MiddlewareHandler } from 'hono';
 import type { ConnectTicketResponse } from '@kilocode/event-service';
 import { SecretUnavailableError, type SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   connectTicketQuerySchema,
   RequestDeadlineError,
+  WEBSOCKET_PROTOCOL,
   withDeadline,
 } from '@kilocode/event-service';
 import {
+  classifyDurableObjectFailure,
   extractBearerToken,
   isDurableObjectRetryDeadline,
   isTransientDurableObjectFailure,
 } from '@kilocode/worker-utils';
 import {
+  AccountLookupTimeoutError,
   authenticateBearer,
   DeviceSessionCheckError,
   type BearerAuthEnv,
   type BearerAuthStage,
   eventServiceUserGate,
 } from './auth';
-import { TICKET_MINT_BUDGET_MS } from './ticket-mint-budget';
+import { resolveTicketMintBudgetMs } from './ticket-mint-budget';
+import {
+  logSecretUnavailable,
+  readEventServiceSecret,
+  secretRefusal,
+  secretsSourceLabel,
+} from './secrets';
+import {
+  connectionTicketShardName,
+  parseConnectionTicket,
+  pickConnectionTicketShard,
+  signConnectionTicketV2,
+  verifyConnectionTicket,
+} from './ticket-mac';
 import { configureDevLogging, logger, withLogTags } from './util/logger';
-import { type TicketMintRequest } from './do/connection-ticket-do';
+import {
+  type ConnectionTicketConsumeResponse,
+  type ConnectionTicketDO,
+  type TicketMintRequest,
+} from './do/connection-ticket-do';
+import {
+  checkUtsSessionRevocation,
+  eventServiceFeedEnv,
+  setUtsSocketHeaders,
+  type UtsSession,
+} from './uts-session';
 
 export { UserSessionDO } from './do/user-session-do';
 export { ConnectionTicketDO } from './do/connection-ticket-do';
 
-type Bindings = Env & { STS_ISSUER?: string } & Pick<BearerAuthEnv, 'UTS_FEED'>;
+type Bindings = Env & { STS_ISSUER?: string; TICKET_MINT_BUDGET_MS?: string } & Pick<
+    BearerAuthEnv,
+    'UTS_FEED'
+  >;
 
 const app = new Hono<{ Bindings: Bindings }>();
-const ACCEPTED_WEBSOCKET_PROTOCOL = 'kilo.events.v1';
 const CONNECTION_TICKET_TTL_MS = 30_000;
+const UNAVAILABLE_RETRY_AFTER_SECONDS = '5';
+// The period of TICKET_MINT_RATE_LIMITER.
+const RATE_LIMITED_RETRY_AFTER_SECONDS = '60';
 
 /**
  * Hono's `executionCtx` getter throws outside a request context, which is how unit tests call the
@@ -59,6 +88,19 @@ function requestContext(c: {
 }
 
 type TicketMintStage = BearerAuthStage | 'do_mint';
+type DurableObjectFailureReason =
+  | 'deadline_exceeded'
+  | 'do_overloaded'
+  | 'do_internal_error'
+  | 'do_connection_lost'
+  | 'do_reset'
+  | 'do_retryable';
+type TicketMintReason =
+  | DurableObjectFailureReason
+  | 'device_session_check_failed'
+  | 'auth_unavailable'
+  | 'account_query_timeout'
+  | 'account_connect_timeout';
 type TicketMintFailure =
   | 'device_session_check_failed'
   | 'auth_failed'
@@ -70,8 +112,33 @@ type TicketMintFailure =
 type TicketMintResult =
   | { outcome: 'ok'; ticket: string; userId: string }
   | { outcome: 'unauthorized' }
+  | { outcome: 'rate_limited' }
   | { outcome: 'refused'; response: Response; stage: TicketMintStage }
-  | { outcome: TicketMintFailure; stage: TicketMintStage };
+  | { outcome: TicketMintFailure; stage: TicketMintStage; reason?: TicketMintReason };
+
+/** A fixed label for a transient DO failure, never the raw platform text. */
+function durableObjectFailureReason(error: unknown): DurableObjectFailureReason {
+  if (isDurableObjectRetryDeadline(error)) return 'deadline_exceeded';
+  switch (classifyDurableObjectFailure(error)) {
+    case 'deadline_exceeded':
+      return 'deadline_exceeded';
+    case 'internal_error':
+      return 'do_internal_error';
+    case 'overloaded':
+    case 'overloaded_queued_requests':
+    case 'overloaded_queued_bytes':
+    case 'overloaded_queue_timeout':
+    case 'overloaded_object_rate':
+    case 'overloaded_account_rate':
+      return 'do_overloaded';
+    case 'connection_lost':
+      return 'do_connection_lost';
+    case 'reset':
+      return 'do_reset';
+    default:
+      return 'do_retryable';
+  }
+}
 
 /**
  * One allow-listed line per request, emitted with `console.log` rather than
@@ -87,6 +154,7 @@ type RequestDurationLine = {
   outcome: TicketMintResult['outcome'];
   stage?: TicketMintStage;
   budget?: 'event_service_ticket_mint';
+  reason?: TicketMintReason;
 };
 
 function logRequestDuration(line: RequestDurationLine): void {
@@ -135,7 +203,7 @@ app.use(
 );
 
 // ── Structured logging context ──────────────────────────────────────────
-app.use('*', useWorkersLogger('event-service') as unknown as MiddlewareHandler);
+app.use('*', useWorkersLogger('event-service'));
 // Enable debug logs for the request only in local dev (WORKER_ENV === 'development').
 app.use('*', async (c, next) => {
   configureDevLogging(c.env);
@@ -154,21 +222,14 @@ const deviceSessionCloseReceiver = createInternalServiceReceiver({
   resourcePath: '/internal',
   routes: [deviceSessionCloseRoute],
 });
-const deviceSessionCloseSchema = z.union([
-  deviceCloseBatchBody,
-  z.object({
-    userId: z.string().min(1),
-    deviceSessionId: z.uuid().optional(),
-    userIds: z.never().optional(),
-  }),
-]);
+const deviceSessionCloseSchema = deviceCloseEventServiceBody;
 
 app.get(
   deviceSessionCloseReceiver.metadataPath,
   c => deviceSessionCloseReceiver.stsProtectedResourceMetadata(c.env) ?? c.notFound()
 );
 
-app.post('/internal/device-session/revoke', async c => {
+app.post(DEVICE_CLOSE_PATH, async c => {
   const ctx = requestContext(c);
   const refusal = await deviceSessionCloseReceiver.admitSts(
     c.req.raw,
@@ -207,7 +268,9 @@ app.post('/internal/device-session/revoke', async c => {
         errorClass: error instanceof Error ? error.name : typeof error,
       })
     );
-    return c.json({ error: 'Service temporarily unavailable' }, 503);
+    return c.json({ error: 'Service temporarily unavailable' }, 503, {
+      'retry-after': UNAVAILABLE_RETRY_AFTER_SECONDS,
+    });
   }
   return c.body(null, 204);
 });
@@ -216,67 +279,159 @@ app.get('/health', c => c.json({ ok: true }));
 
 // RFC 9728 metadata that every UTS 401 challenge names; 404 while the verifier is unconfigured.
 app.get('/.well-known/oauth-protected-resource', c =>
-  eventServiceUserGate.metadata({ environment: c.env.WORKER_ENV, feed: c.env.UTS_FEED })
+  eventServiceUserGate.metadata(eventServiceFeedEnv(c.env))
 );
 
 function acceptsWebSocketProtocol(header: string | undefined): boolean {
   if (!header) return false;
   for (const raw of header.split(',')) {
-    if (raw.trim() === ACCEPTED_WEBSOCKET_PROTOCOL) return true;
+    if (raw.trim() === WEBSOCKET_PROTOCOL) return true;
   }
   return false;
 }
 
 /**
- * A ticket is `<object id>.<secret>`. The object id comes from `newUniqueId()`:
- * the first use of an `idFromName()` id waits on a worldwide check that no
- * other colo created the same name, and every ticket is a first use. That
- * extra hop is where production mints missed the 8s budget.
+ * A ticket is `<signed shard object id and expiry>.<secret>`, where the signed
+ * prefix is HMAC-SHA256 tagged with `NEXTAUTH_SECRET` and binds the ticket
+ * secret (v2). Mints target one of 16 warm named shard objects
+ * (`ticket-shard-0..15`) picked per ticket, so no mint pays for a cold object
+ * allocation, and a forged secret fails the MAC at the edge without touching a
+ * Durable Object. `verifyConnectionTicket` still accepts v1 prefixes and
+ * `ConnectionTicketDO` still redeems pre-cutover single-ticket objects, so
+ * in-flight tickets drain without a gap.
  *
  * The mint hop is reported in three parts: a minted ticket, a rejection by the
- * object (a defect or a refusal — retrying answers the same), and a transient
- * platform failure (overload, isolate reset, dropped connection) that the
+ * object (a defect or a refusal — retrying answers the same, so the route
+ * answers 500), and a transient platform failure (overload, isolate reset,
+ * dropped connection) that the route answers as a retryable 503 and the
  * client's reconnect-and-retry clears.
  */
 type ConnectionTicketMint =
   | { kind: 'minted'; ticket: string }
   | { kind: 'rejected' }
-  | { kind: 'unavailable' };
+  | { kind: 'unavailable'; reason: DurableObjectFailureReason };
 
 async function mintConnectionTicket(
   env: Env,
   userId: string,
-  deviceSessionId?: string
+  deviceSessionId: string | undefined,
+  utsSession: UtsSession | undefined,
+  ctx?: SecretsExecutionContext,
+  signal?: AbortSignal
 ): Promise<ConnectionTicketMint> {
-  const id = env.CONNECTION_TICKET_DO.newUniqueId();
+  // Read the signer on every request before allocating an object: a transient STS outage must
+  // answer a retryable 503 and never instantiate a Durable Object.
+  let signingSecret: string;
+  try {
+    signingSecret = await readEventServiceSecret(env, 'NEXTAUTH_SECRET', ctx);
+  } catch (error) {
+    logSecretUnavailable({
+      route: 'connect_ticket',
+      secret: 'NEXTAUTH_SECRET',
+      source: secretsSourceLabel(env),
+      reason: secretRefusal(env, 'NEXTAUTH_SECRET', error),
+    });
+    throw error;
+  }
+  if (signingSecret === '') {
+    logSecretUnavailable({
+      route: 'connect_ticket',
+      secret: 'NEXTAUTH_SECRET',
+      source: secretsSourceLabel(env),
+      reason: 'empty',
+    });
+    return { kind: 'rejected' };
+  }
+  // The deadline can expire while the signer read waits on a recovering STS; the route has
+  // already answered 503 then, so allocating a ticket object now would mint a ticket nobody
+  // receives. `signal.reason` is the deadline error `withDeadline` aborted with.
+  if (signal?.aborted) throw signal.reason;
+  const mintedAt = Date.now();
   const body = {
     userId,
     ...(deviceSessionId ? { deviceSessionId } : {}),
     secret: crypto.randomUUID(),
-    expiresAt: Date.now() + CONNECTION_TICKET_TTL_MS,
+    expiresAt: Math.min(
+      mintedAt + CONNECTION_TICKET_TTL_MS,
+      utsSession !== undefined ? utsSession.expiresAt * 1000 : Infinity
+    ),
+    mintedAt,
+    ...(utsSession !== undefined ? { utsSession } : {}),
   } satisfies TicketMintRequest;
   try {
-    await env.CONNECTION_TICKET_DO.get(id).mint(body);
-    return { kind: 'minted', ticket: `${id.toString()}.${body.secret}` };
+    const shard = pickConnectionTicketShard();
+    const id = env.CONNECTION_TICKET_DO.idFromName(connectionTicketShardName(shard));
+    const [, prefix] = await Promise.all([
+      env.CONNECTION_TICKET_DO.get(id).mint(body, { sharded: true }),
+      signConnectionTicketV2(signingSecret, id.toString(), body.expiresAt, body.secret),
+    ]);
+    return { kind: 'minted', ticket: `${prefix}.${body.secret}` };
   } catch (error) {
     if (isTransientDurableObjectFailure(error) || isDurableObjectRetryDeadline(error)) {
-      return { kind: 'unavailable' };
+      return { kind: 'unavailable', reason: durableObjectFailureReason(error) };
     }
     return { kind: 'rejected' };
   }
 }
 
+type ConnectionTicketConsume =
+  | ({ kind: 'ok' } & ConnectionTicketConsumeResponse & { mintedAt: number })
+  | { kind: 'invalid' }
+  | { kind: 'secret_unavailable' }
+  | { kind: 'unavailable'; reason: DurableObjectFailureReason };
+
 async function consumeConnectionTicket(
   env: Env,
-  ticket: string
-): Promise<{ userId: string; deviceSessionId?: string } | null> {
-  const [objectId, secret, ...rest] = ticket.split('.');
-  if (!objectId || !secret || rest.length > 0) return null;
+  ticket: string,
+  ctx?: SecretsExecutionContext
+): Promise<ConnectionTicketConsume> {
+  const parsed = parseConnectionTicket(ticket);
+  if (!parsed || parsed.expiresAt <= Date.now()) return { kind: 'invalid' };
+  let signingSecret: string;
   try {
-    const stub = env.CONNECTION_TICKET_DO.get(env.CONNECTION_TICKET_DO.idFromString(objectId));
-    return (await stub.consume(secret)) ?? null;
+    signingSecret = await readEventServiceSecret(env, 'NEXTAUTH_SECRET', ctx);
+  } catch (error) {
+    logSecretUnavailable({
+      route: 'connect',
+      secret: 'NEXTAUTH_SECRET',
+      source: secretsSourceLabel(env),
+      reason: secretRefusal(env, 'NEXTAUTH_SECRET', error),
+    });
+    if (error instanceof SecretUnavailableError && error.reason === 'unavailable') {
+      return { kind: 'secret_unavailable' };
+    }
+    throw error;
+  }
+  if (signingSecret === '') {
+    logSecretUnavailable({
+      route: 'connect',
+      secret: 'NEXTAUTH_SECRET',
+      source: secretsSourceLabel(env),
+      reason: 'empty',
+    });
+    throw new Error('NEXTAUTH_SECRET is not configured');
+  }
+  if (!(await verifyConnectionTicket(signingSecret, parsed))) return { kind: 'invalid' };
+  const { objectId, secret } = parsed;
+  let stub: DurableObjectStub<ConnectionTicketDO>;
+  try {
+    stub = env.CONNECTION_TICKET_DO.get(env.CONNECTION_TICKET_DO.idFromString(objectId));
   } catch {
-    return null;
+    return { kind: 'invalid' };
+  }
+  try {
+    const consumed = await stub.consume(secret);
+    if (!consumed) return { kind: 'invalid' };
+    return {
+      kind: 'ok',
+      ...consumed,
+      mintedAt: consumed.mintedAt ?? parsed.expiresAt - CONNECTION_TICKET_TTL_MS,
+    };
+  } catch (error) {
+    if (isTransientDurableObjectFailure(error) || isDurableObjectRetryDeadline(error)) {
+      return { kind: 'unavailable', reason: durableObjectFailureReason(error) };
+    }
+    throw error;
   }
 }
 
@@ -285,9 +440,11 @@ async function consumeConnectionTicket(
  * (the legacy JWT and pepper read, or the UTS verification with its key-set and
  * revocation-feed reads and then the account lookup) and the mint share the
  * same budget, so a stalled hop in any of them resolves the route with
- * `timeout` with the stage still in flight. Authentication exceptions and
- * rejected mints remain 500; transient DO failures remain 503. A refused
- * UTS bearer answers the gate's own response without changing its headers.
+ * `timeout` with the stage still in flight. Deadline expiry, transient DO
+ * failures, device-session check failures, and unavailable auth secrets
+ * (`SecretUnavailableError` with reason `unavailable`) return retryable 503
+ * responses; other authentication exceptions and rejected mints remain 500. A
+ * refused UTS bearer answers the gate's own response without changing its headers.
  */
 async function authenticateAndMintTicket(
   env: Bindings,
@@ -296,48 +453,79 @@ async function authenticateAndMintTicket(
 ): Promise<TicketMintResult> {
   const progress: { stage: TicketMintStage } = { stage: 'bearer_gate' };
   try {
-    return await withDeadline(TICKET_MINT_BUDGET_MS, async () => {
-      const auth = await authenticateBearer(token, env, {
-        ...(ctx !== undefined && { ctx }),
-        onStage(stage) {
-          progress.stage = stage;
-        },
-      });
-      if (auth.outcome === 'refused') {
+    return await withDeadline(
+      resolveTicketMintBudgetMs(env.TICKET_MINT_BUDGET_MS),
+      async signal => {
+        const auth = await authenticateBearer(token, env, {
+          ...(ctx !== undefined && { ctx }),
+          onStage(stage) {
+            progress.stage = stage;
+          },
+        });
+        if (auth.outcome === 'refused') {
+          return {
+            outcome: 'refused',
+            response: auth.response,
+            stage: progress.stage,
+          } satisfies TicketMintResult;
+        }
+        if (auth.outcome === 'unauthorized') {
+          return { outcome: 'unauthorized' } satisfies TicketMintResult;
+        }
+        if (auth.utsSession !== undefined && auth.utsSession.expiresAt * 1000 <= Date.now()) {
+          return { outcome: 'unauthorized' } satisfies TicketMintResult;
+        }
+        // Authentication can finish after the deadline settled the route as a timeout (a late
+        // secret recovery still lands in the client cache); never start a mint nobody receives.
+        if (signal.aborted) throw signal.reason;
+
+        progress.stage = 'do_mint';
+        const quota = await env.TICKET_MINT_RATE_LIMITER.limit({ key: auth.userId });
+        if (!quota.success) return { outcome: 'rate_limited' } satisfies TicketMintResult;
+        const minted = await mintConnectionTicket(
+          env,
+          auth.userId,
+          auth.deviceSessionId,
+          auth.utsSession,
+          ctx,
+          signal
+        );
+        if (minted.kind === 'unavailable') {
+          return {
+            outcome: 'mint_unavailable',
+            stage: progress.stage,
+            reason: minted.reason,
+          } satisfies TicketMintResult;
+        }
+        if (minted.kind === 'rejected') {
+          return { outcome: 'mint_rejected', stage: progress.stage } satisfies TicketMintResult;
+        }
+
         return {
-          outcome: 'refused',
-          response: auth.response,
-          stage: progress.stage,
+          outcome: 'ok',
+          ticket: minted.ticket,
+          userId: auth.userId,
         } satisfies TicketMintResult;
       }
-      if (auth.outcome === 'unauthorized') {
-        return { outcome: 'unauthorized' } satisfies TicketMintResult;
-      }
-
-      progress.stage = 'do_mint';
-      const minted = await mintConnectionTicket(env, auth.userId, auth.deviceSessionId);
-      if (minted.kind === 'unavailable') {
-        return { outcome: 'mint_unavailable', stage: progress.stage } satisfies TicketMintResult;
-      }
-      if (minted.kind === 'rejected') {
-        return { outcome: 'mint_rejected', stage: progress.stage } satisfies TicketMintResult;
-      }
-
-      return {
-        outcome: 'ok',
-        ticket: minted.ticket,
-        userId: auth.userId,
-      } satisfies TicketMintResult;
-    });
+    );
   } catch (err) {
     if (err instanceof RequestDeadlineError) {
-      return { outcome: 'timeout', stage: progress.stage };
+      return { outcome: 'timeout', stage: progress.stage, reason: 'deadline_exceeded' };
     }
     const stage = progress.stage;
-    if (err instanceof DeviceSessionCheckError)
-      return { outcome: 'device_session_check_failed', stage };
-    if (err instanceof SecretUnavailableError && err.reason === 'unavailable')
-      return { outcome: 'auth_unavailable', stage };
+    if (err instanceof DeviceSessionCheckError) {
+      return {
+        outcome: 'device_session_check_failed',
+        stage,
+        reason: 'device_session_check_failed',
+      };
+    }
+    if (err instanceof AccountLookupTimeoutError) {
+      return { outcome: 'auth_unavailable', stage, reason: err.reason };
+    }
+    if (err instanceof SecretUnavailableError && err.reason === 'unavailable') {
+      return { outcome: 'auth_unavailable', stage, reason: 'auth_unavailable' };
+    }
     return { outcome: stage === 'do_mint' ? 'mint_rejected' : 'auth_failed', stage };
   }
 }
@@ -347,69 +535,89 @@ app.post('/connect-ticket', async c => {
   const token = extractBearerToken(c.req.header('authorization'));
   const result = await authenticateAndMintTicket(c.env, token, requestContext(c));
 
-  if (result.outcome === 'refused') {
-    logger.debug('connect-ticket: bearer refused');
-    logRequestDuration({
-      route: '/connect-ticket',
-      method: c.req.method,
-      status: result.response.status,
-      durationMs: Date.now() - startedAt,
-      outcome: result.outcome,
-      stage: result.stage,
-    });
-    return result.response;
-  }
+  let response: Response;
+  let status: number;
+  let stage: TicketMintStage | undefined;
+  let budget: RequestDurationLine['budget'];
+  let reason: TicketMintReason | undefined;
 
-  if (result.outcome === 'unauthorized') {
-    logger.debug('connect-ticket: unauthorized');
-    logRequestDuration({
-      route: '/connect-ticket',
-      method: c.req.method,
-      status: 401,
-      durationMs: Date.now() - startedAt,
-      outcome: result.outcome,
-    });
-    return c.json({ error: 'Unauthorized' }, 401);
+  switch (result.outcome) {
+    case 'refused':
+      logger.debug('connect-ticket: bearer refused');
+      response = result.response;
+      status = result.response.status;
+      stage = result.stage;
+      break;
+    case 'unauthorized':
+      logger.debug('connect-ticket: unauthorized');
+      status = 401;
+      response = c.json({ error: 'Unauthorized' }, 401);
+      break;
+    case 'rate_limited':
+      status = 429;
+      response = c.json({ error: 'Too many connection tickets' }, 429, {
+        'retry-after': RATE_LIMITED_RETRY_AFTER_SECONDS,
+        'cache-control': 'no-store',
+      });
+      break;
+    case 'ok':
+      logger.setTags({ userId: result.userId });
+      logger.debug('connect-ticket: minted');
+      status = 200;
+      response = c.json({ ticket: result.ticket } satisfies ConnectTicketResponse);
+      break;
+    default: {
+      // A deadline expiry means a hop never answered, a transient platform
+      // failure means the platform dropped it, a device-session check can fail
+      // transiently, and an unavailable auth secret means the verifier could
+      // not read its credentials: the mint is unknown or a dependency is
+      // temporarily unavailable, not a defect here, so all answer the retryable
+      // 503 status with Retry-After and the client's reconnect-and-retry path
+      // owns them. The remaining failures stay 500: rejected mints and
+      // unclassified authentication exceptions (e.g. a legacy auth lookup
+      // error, an empty signing secret, or a permanently unavailable secret)
+      // are not retryable dependency outages.
+      switch (result.outcome) {
+        case 'timeout':
+          reason = result.reason ?? 'deadline_exceeded';
+          budget = 'event_service_ticket_mint';
+          break;
+        case 'mint_unavailable':
+          reason = result.reason ?? 'do_retryable';
+          break;
+        case 'device_session_check_failed':
+          reason = result.reason ?? 'device_session_check_failed';
+          break;
+        case 'auth_unavailable':
+          reason = result.reason ?? 'auth_unavailable';
+          break;
+        default:
+          break;
+      }
+      const retryable = reason !== undefined;
+      status = retryable ? 503 : 500;
+      stage = result.stage;
+      response = retryable
+        ? c.json({ error: 'Ticket mint failed' }, 503, {
+            'retry-after': UNAVAILABLE_RETRY_AFTER_SECONDS,
+            'cache-control': 'no-store',
+          })
+        : c.json({ error: 'Ticket mint failed' }, 500);
+    }
   }
-
-  if (result.outcome !== 'ok') {
-    // A deadline expiry means a hop never answered, and a transient platform
-    // failure means the platform dropped it: the mint is unknown, not broken
-    // here, so both answer the retryable status and the client's
-    // reconnect-and-retry path owns it. A rejected mint stays 500 — the
-    // Durable Object did answer, and it answered with an error.
-    const status =
-      result.outcome === 'timeout' ||
-      result.outcome === 'mint_unavailable' ||
-      result.outcome === 'device_session_check_failed' ||
-      result.outcome === 'auth_unavailable'
-        ? 503
-        : 500;
-    logRequestDuration({
-      route: '/connect-ticket',
-      method: c.req.method,
-      status,
-      durationMs: Date.now() - startedAt,
-      outcome: result.outcome,
-      stage: result.stage,
-      ...(result.outcome === 'timeout' && { budget: 'event_service_ticket_mint' }),
-    });
-    return c.json({ error: 'Ticket mint failed' }, status);
-  }
-
-  logger.setTags({ userId: result.userId });
-  logger.debug('connect-ticket: minted');
 
   logRequestDuration({
     route: '/connect-ticket',
     method: c.req.method,
-    status: 200,
+    status,
     durationMs: Date.now() - startedAt,
     outcome: result.outcome,
+    ...(stage !== undefined && { stage }),
+    ...(budget !== undefined && { budget }),
+    ...(reason !== undefined && { reason }),
   });
 
-  const response = { ticket: result.ticket } satisfies ConnectTicketResponse;
-  return c.json(response);
+  return response;
 });
 
 app.get('/connect', async c => {
@@ -424,38 +632,48 @@ app.get('/connect', async c => {
     return c.json({ error: 'Unauthorized' }, 401);
   }
 
-  const consumed = await consumeConnectionTicket(c.env, query.data.ticket);
-  if (!consumed) {
+  const consumed = await consumeConnectionTicket(c.env, query.data.ticket, requestContext(c));
+  if (consumed.kind === 'secret_unavailable') {
+    return c.json({ error: 'Service temporarily unavailable' }, 503, {
+      'retry-after': UNAVAILABLE_RETRY_AFTER_SECONDS,
+    });
+  }
+  if (consumed.kind === 'unavailable') {
+    console.error(
+      JSON.stringify({
+        event: 'ticket_do_unavailable',
+        receiver: 'event-service',
+        stage: 'ticket_consume',
+        reason: consumed.reason,
+      })
+    );
+    return c.json({ error: 'Service temporarily unavailable' }, 503, {
+      'retry-after': UNAVAILABLE_RETRY_AFTER_SECONDS,
+    });
+  }
+  if (consumed.kind === 'invalid') {
     logger.debug('connect: ticket consume failed');
     return c.json({ error: 'Unauthorized' }, 401);
   }
-  const { userId, deviceSessionId } = consumed;
-  if (deviceSessionId) {
-    let active: boolean;
-    try {
-      active = await findActiveDeviceSession(
-        c.env.HYPERDRIVE.connectionString,
-        deviceSessionId,
-        userId
-      );
-    } catch {
-      console.error(
-        JSON.stringify({
-          event: 'device_session_check_failed',
-          receiver: 'event-service',
-          stage: 'ticket_redeem',
-        })
-      );
-      return c.json({ error: 'Service temporarily unavailable' }, 503);
+  const { userId, deviceSessionId, mintedAt, utsSession } = consumed;
+  if (utsSession !== undefined) {
+    if (utsSession.sub !== userId || utsSession.expiresAt * 1000 <= Date.now()) {
+      logger.debug('connect: UTS session metadata rejected');
+      return c.json({ error: 'Unauthorized' }, 401);
     }
-    if (!active) {
-      console.warn(
-        JSON.stringify({
-          event: 'device_session_revoked',
-          receiver: 'event-service',
-          stage: 'ticket_redeem',
-        })
-      );
+    const ctx = requestContext(c);
+    // Fast edge deny from the feed copy already held in this isolate: a revoked session
+    // returns 401 without an RPC or a UserSessionDO wake. A cold or stale copy answers
+    // unavailable and falls through; UserSessionDO.fetch owns the authoritative forced
+    // refresh before accepting the socket and fails closed on revoked or unavailable.
+    const revocation = await checkUtsSessionRevocation(
+      c.env,
+      utsSession,
+      promise => ctx?.waitUntil(promise),
+      'held-only'
+    );
+    if (revocation === 'revoked') {
+      logger.debug('connect: UTS session revoked');
       return c.json({ error: 'Unauthorized' }, 401);
     }
   }
@@ -468,12 +686,15 @@ app.get('/connect', async c => {
 
   const upstreamUrl = new URL(c.req.raw.url);
   upstreamUrl.searchParams.delete('deviceSessionId');
+  upstreamUrl.searchParams.delete('mintedAt');
   if (deviceSessionId) {
     upstreamUrl.searchParams.set('deviceSessionId', deviceSessionId);
   }
+  upstreamUrl.searchParams.set('mintedAt', String(mintedAt));
   const upstreamHeaders = new Headers(c.req.raw.headers);
+  setUtsSocketHeaders(upstreamHeaders, utsSession);
   if (shouldEchoProtocol) {
-    upstreamHeaders.set('Sec-WebSocket-Protocol', ACCEPTED_WEBSOCKET_PROTOCOL);
+    upstreamHeaders.set('Sec-WebSocket-Protocol', WEBSOCKET_PROTOCOL);
   } else {
     upstreamHeaders.delete('Sec-WebSocket-Protocol');
   }
@@ -494,14 +715,16 @@ app.get('/connect', async c => {
           errorClass: error instanceof Error ? error.name : typeof error,
         })
       );
-      return c.json({ error: 'Service temporarily unavailable' }, 503);
+      return c.json({ error: 'Service temporarily unavailable' }, 503, {
+        'retry-after': UNAVAILABLE_RETRY_AFTER_SECONDS,
+      });
     }
     throw error;
   }
 
   const responseHeaders = new Headers(response.headers);
-  if (shouldEchoProtocol) {
-    responseHeaders.set('Sec-WebSocket-Protocol', ACCEPTED_WEBSOCKET_PROTOCOL);
+  if (shouldEchoProtocol && response.status === 101) {
+    responseHeaders.set('Sec-WebSocket-Protocol', WEBSOCKET_PROTOCOL);
   }
   return new Response(response.body, {
     status: response.status,
@@ -514,7 +737,9 @@ app.get('/connect', async c => {
 app.onError((err, c) => {
   logUnhandledRequestFailure(err, { method: c.req.method, routePath: c.req.routePath });
   if (isTransientDurableObjectFailure(err) || isDurableObjectRetryDeadline(err)) {
-    return c.json({ error: 'Service temporarily unavailable' }, 503);
+    return c.json({ error: 'Service temporarily unavailable' }, 503, {
+      'retry-after': UNAVAILABLE_RETRY_AFTER_SECONDS,
+    });
   }
   return c.json({ error: 'Internal server error' }, 500);
 });

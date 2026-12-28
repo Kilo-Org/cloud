@@ -4,9 +4,9 @@ import {
   type LatestAliasTarget,
   type LatestAliasTargetsConfig,
 } from '@kilocode/db/schema-types';
-import { eq } from 'drizzle-orm';
 import { createCachedFetch } from '@kilocode/web-shared/lib/cached-fetch';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { selectGatewayConfigRow } from '@kilocode/web-shared/lib/ai-gateway/select-gateway-config-row';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import type { MetadataDb } from '@kilocode/web-shared/lib/ai-gateway/metadata-cache';
 import {
@@ -19,6 +19,7 @@ import {
  * every launch provider serves it and a gradual BYOK rollout has reached more users.
  */
 export const LATEST_ALIAS_TARGET_MIN_AGE_MS = 24 * 60 * 60 * 1000;
+const UNCONFIRMED_SWITCH_GRACE_MS = 24 * 60 * 60 * 1000;
 
 export type LatestAliasTargets = ReadonlyMap<string, LatestAliasTarget>;
 
@@ -30,13 +31,9 @@ export type LatestAliasTargets = ReadonlyMap<string, LatestAliasTarget>;
 export async function readLatestAliasTargets(
   fromDb: Pick<MetadataDb, 'select'> = readDb
 ): Promise<LatestAliasTargets> {
-  const [row] = await fromDb
-    .select({ config: ai_gateway_config.latest_alias_targets })
-    .from(ai_gateway_config)
-    .where(eq(ai_gateway_config.id, 1))
-    .limit(1);
-  if (!row?.config) return new Map();
-  const { aliases } = LatestAliasTargetsConfigSchema.parse(row.config);
+  const config = await selectGatewayConfigRow(fromDb, ai_gateway_config.latest_alias_targets);
+  if (!config) return new Map();
+  const { aliases } = LatestAliasTargetsConfigSchema.parse(config);
   return new Map(aliases.map(entry => [entry.alias, entry]));
 }
 
@@ -66,8 +63,8 @@ export function applyLatestAliasTargets(
 /**
  * Only listed targets can be current or pending. A new alias or one whose target disappeared
  * takes its live target immediately. Otherwise wait until the replacement is 24 hours old,
- * counting from first sighting if its creation time is unknown. A missing alias alone must
- * not reset that delay.
+ * counting from first sighting if its creation time is unknown. If the alias has no usable
+ * live target a day after eligibility, forget the switch but keep the last stable target.
  */
 export function updateLatestAliasTargets(params: {
   previous: LatestAliasTargets;
@@ -92,11 +89,12 @@ export function updateLatestAliasTargets(params: {
     const stored = previous.get(alias);
     if (!liveTarget || !isListed(liveTarget)) {
       if (!stored || !isListed(stored.target)) continue;
-      entries.push(
-        stored.pending && !isListed(stored.pending.target)
-          ? { alias, target: stored.target }
-          : stored
-      );
+      const { pending } = stored;
+      const discardPending =
+        pending &&
+        (!isListed(pending.target) ||
+          nowMs - Date.parse(pending.effective_at) >= UNCONFIRMED_SWITCH_GRACE_MS);
+      entries.push(discardPending ? { alias, target: stored.target } : stored);
       continue;
     }
     if (!stored || stored.target === liveTarget || !isListed(stored.target)) {

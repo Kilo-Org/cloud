@@ -1,10 +1,11 @@
-/* eslint-disable import/no-nodejs-modules, max-lines, no-new-func, typescript/no-implied-eval, typescript/no-unsafe-call, typescript/no-unsafe-type-assertion -- the probe is injected as its own source; running that exact source against a test DOM is the point, and the in-page cases and the mask cases read one fixture set */
-import { describe, expect, it } from 'vitest';
+/* eslint-disable import/no-nodejs-modules, max-classes-per-file, max-lines, no-new-func, typescript/no-implied-eval, typescript/no-unsafe-call, typescript/no-unsafe-type-assertion -- the probe is injected as its own source; running that exact source against a test DOM is the point, the in-page cases and the mask cases read one fixture set, and the canvas and reader fakes model browser globals */
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
 import {
   maskIsolatedAgentScreenshot,
   readIsolatedFrames,
   readIsolatedScreenshotMask,
+  readIsolatedSnapshotProbes,
 } from './browser-agent-isolated-probe';
 import type { IsolatedAgentProbe, IsolatedProbeResult } from './browser-agent-isolated-probe';
 import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
@@ -32,6 +33,14 @@ const runInPage = (
     readonly selector?: string;
     /** Builds what markup cannot: shadow roots, layout boxes, Firefox-only element members. */
     readonly setup?: (window: JSDOM['window']) => void;
+    /** Chrome's isolated-world closed-root reader, when the case tests it. */
+    readonly chrome?:
+      | {
+          readonly dom?: {
+            readonly openOrClosedShadowRoot?: (node: Node) => ShadowRoot | null;
+          };
+        }
+      | undefined;
   } = {}
 ): unknown => {
   const dom = new JSDOM(html, {
@@ -57,12 +66,51 @@ const runInPage = (
         dom.window.location,
         dom.window,
         dom.window.HTMLIFrameElement,
-        { browser: { runtime: { getFrameId: page.frameIdOf ?? (() => -1) } } },
+        {
+          browser: { runtime: { getFrameId: page.frameIdOf ?? (() => -1) } },
+          chrome: page.chrome,
+        },
         kind,
         page.selector ?? ''
       )
     )
   );
+};
+
+const snapshotProbeCalls: {
+  readonly frameIds: readonly number[] | undefined;
+  readonly kind: string;
+  readonly selector: string | undefined;
+}[] = [];
+
+const snapshotProbe = (): IsolatedAgentProbe => {
+  snapshotProbeCalls.length = 0;
+
+  return (request, frameIds) => {
+    snapshotProbeCalls.push({ frameIds, kind: request.kind, selector: request.selector });
+
+    switch (request.kind) {
+      case 'hidden-text': {
+        return Promise.resolve([
+          { frameId: 0, result: JSON.stringify({ hidden: ['Secret', ''] }) },
+          { frameId: 4, result: JSON.stringify({ hidden: ['Secret', 'Other'] }) },
+        ]);
+      }
+      case 'values': {
+        return Promise.resolve([
+          { frameId: 0, result: JSON.stringify({ values: ['hunter2', ''] }) },
+          { frameId: 4, result: JSON.stringify({ values: ['4111 1111 1111 1111'] }) },
+        ]);
+      }
+      case 'boxes':
+      case 'focused':
+      case 'frame':
+      case 'presence':
+      case 'target': {
+        return Promise.resolve([]);
+      }
+    }
+  };
 };
 
 /** A probe that answers every frame from a fixed table, ignoring frames it was not asked for. */
@@ -93,15 +141,95 @@ const sessionWith = (probe: IsolatedAgentProbe) => ({
     ),
 });
 
+/** Gives the page's `x-card` a closed root only the browser's own reader can open, and every element one visible box. */
+const closedCard = (html: string) => {
+  const roots = new Map<Node, ShadowRoot>();
+
+  return {
+    chrome: { dom: { openOrClosedShadowRoot: (node: Node) => roots.get(node) ?? null } },
+    setup: (window: JSDOM['window']): void => {
+      const rect = { height: 20, left: 10, top: 10, width: 100 };
+
+      for (const host of window.document.querySelectorAll('x-card')) {
+        const root = host.attachShadow({ mode: 'closed' });
+
+        root.innerHTML = html;
+        roots.set(host, root);
+      }
+
+      // The test DOM has no layout of its own.
+      window.Element.prototype.getClientRects = () =>
+        [rect] as unknown as ReturnType<Element['getClientRects']>;
+    },
+  };
+};
+
+describe('what a page can hide from the isolated probe', () => {
+  it('reports the opaque origin of a sandboxed document, not the origin of its url', async () => {
+    const answer = runInPage('<p>Ad</p>', 'frame', {
+      setup: window => {
+        Object.defineProperty(window, 'origin', { configurable: true, value: 'null' });
+      },
+    });
+
+    expect(answer).toMatchObject({ origin: 'null', url: 'https://shop.example.com/cart' });
+
+    const shop = 'https://shop.example.com';
+    const { frames } = await readIsolatedFrames(
+      fakeProbe({
+        0: { frame: { origin: shop, owners: [4], parentFrameId: null, url: `${shop}/` } },
+        4: { frame: { origin: 'null', owners: [], parentFrameId: 0, url: `${shop}/ad` } },
+      })
+    );
+
+    // A grant for the shop must not reach the sandboxed frame it hosts under its own url.
+    expect(frames.map(frame => frame.origin)).toStrictEqual([shop, 'opaque:null']);
+  });
+
+  it.each([
+    ['<input id="field" autocomplete="current-password">', ['password']],
+    ['<input id="field" name="userPassword" type="text">', ['password']],
+    ['<input id="login-pwd" name="code" type="text">', ['password']],
+    ['<input id="show-password" type="checkbox">', []],
+    ['<button id="show-password">Show</button>', []],
+  ])('classifies %s', (html, kinds) => {
+    const answer = runInPage(html, 'target', { selector: 'input, button' });
+
+    expect(answer).toMatchObject({ probe: { fields: kinds.map(kind => ({ kind })) } });
+  });
+
+  it('finds hidden names and text inside a closed shadow root it can read', () => {
+    const answer = runInPage('<x-card></x-card>', 'hidden-text', {
+      ...closedCard(
+        '<button style="opacity: 0" aria-label="Ghost label"></button>' +
+          '<p style="opacity: 0">Ghost text</p><p>Shown text</p>'
+      ),
+      selector: JSON.stringify(['Ghost label', 'Ghost text', 'Shown text']),
+    });
+
+    expect(answer).toStrictEqual({ hidden: ['Ghost text', 'Ghost label'] });
+  });
+
+  it('finds page text a closed shadow root shows only inside a hidden wrapper', () => {
+    const page = '<x-card>Slotted text<b>Slotted child</b></x-card><p>Shown text</p>';
+    const answer = runInPage(page, 'hidden-text', {
+      ...closedCard('<div style="opacity: 0"><slot></slot></div>'),
+      selector: JSON.stringify(['Slotted text', 'Slotted child', 'Shown text']),
+    });
+
+    expect(answer).toStrictEqual({ hidden: ['Slotted text', 'Slotted child'] });
+  });
+});
+
 describe('isolated agent probe in the page', () => {
   it('names a password field as sensitive and a plain button as plain', () => {
     const page = '<form><input id="pw" type="password"><button id="go">Go</button></form>';
 
     expect(runInPage(page, 'target', { selector: '#pw' })).toStrictEqual({
-      probe: { fields: [{ kind: 'password' }], paymentFormSubmit: false },
+      probe: { fields: [{ kind: 'password' }], inPaymentForm: false, paymentFormSubmit: false },
     });
     expect(runInPage(page, 'target', { selector: '#go' })).toStrictEqual({
-      probe: { fields: [], paymentFormSubmit: false },
+      probe: { fields: [], inPaymentForm: false, paymentFormSubmit: false },
     });
   });
 
@@ -110,7 +238,7 @@ describe('isolated agent probe in the page', () => {
       '<form><input name="card-number" autocomplete="cc-number"><button id="pay">Pay</button></form>';
 
     expect(runInPage(page, 'target', { selector: '#pay' })).toStrictEqual({
-      probe: { fields: [], paymentFormSubmit: true },
+      probe: { fields: [], inPaymentForm: true, paymentFormSubmit: true },
     });
   });
 
@@ -118,7 +246,7 @@ describe('isolated agent probe in the page', () => {
     const page = '<form><label id="pw-label">Password <input type="password"></label></form>';
 
     expect(runInPage(page, 'target', { selector: '#pw-label' })).toStrictEqual({
-      probe: { fields: [{ kind: 'password' }], paymentFormSubmit: false },
+      probe: { fields: [{ kind: 'password' }], inPaymentForm: false, paymentFormSubmit: false },
     });
   });
 
@@ -127,7 +255,104 @@ describe('isolated agent probe in the page', () => {
       '<form><input name="card-number"><button id="pay"><span id="pay-label">Pay</span></button></form>';
 
     expect(runInPage(page, 'target', { selector: '#pay-label' })).toStrictEqual({
-      probe: { fields: [], paymentFormSubmit: true },
+      probe: { fields: [], inPaymentForm: true, paymentFormSubmit: true },
+    });
+  });
+
+  it('resolves a payment form owner through the form attribute for external submit controls', () => {
+    const page =
+      '<form id="checkout"><input name="card-number"></form>' +
+      '<button id="pay" form="checkout"><span id="pay-label">Pay</span></button>' +
+      '<input id="send" type="submit" form="checkout"' +
+      '><input id="image" type="image" form="checkout">' +
+      '<label id="pay-caption" for="pay">Pay</label>';
+
+    for (const selector of ['#pay', '#send', '#image', '#pay-label', '#pay-caption']) {
+      expect(runInPage(page, 'target', { selector })).toStrictEqual({
+        probe: { fields: [], inPaymentForm: true, paymentFormSubmit: true },
+      });
+    }
+  });
+
+  it('counts a payment input associated via the form attribute toward that form', () => {
+    const page =
+      '<form id="checkout"><button id="inside">Pay</button></form>' +
+      '<form id="other"><button id="other-pay">Go</button></form>' +
+      '<input id="card" name="card-number" form="checkout">';
+
+    expect(runInPage(page, 'target', { selector: '#inside' })).toStrictEqual({
+      probe: { fields: [], inPaymentForm: true, paymentFormSubmit: true },
+    });
+    expect(runInPage(page, 'target', { selector: '#other-pay' })).toStrictEqual({
+      probe: { fields: [], inPaymentForm: false, paymentFormSubmit: false },
+    });
+  });
+
+  it('re-associates submit controls away from their payment ancestor form', () => {
+    const page =
+      '<form id="checkout">' +
+      '<input name="card-number">' +
+      '<button id="moved" form="plain">Pay</button>' +
+      '<button id="missing" form="does-not-exist">Pay</button>' +
+      '</form>' +
+      '<form id="plain"></form>';
+
+    expect(runInPage(page, 'target', { selector: '#moved' })).toStrictEqual({
+      probe: { fields: [], inPaymentForm: false, paymentFormSubmit: false },
+    });
+    expect(runInPage(page, 'target', { selector: '#missing' })).toStrictEqual({
+      probe: { fields: [], inPaymentForm: false, paymentFormSubmit: false },
+    });
+  });
+
+  it('reports payment-form ownership for non-submit inputs, including form attribute association', () => {
+    const page =
+      '<form id="checkout"><input id="name" name="name"><input name="card-number"></form>' +
+      '<form id="plain"><input id="email" name="email" form="checkout"><button id="go">Go</button></form>';
+
+    expect(runInPage(page, 'target', { selector: '#name' })).toStrictEqual({
+      probe: { fields: [], inPaymentForm: true, paymentFormSubmit: false },
+    });
+    expect(runInPage(page, 'target', { selector: '#email' })).toStrictEqual({
+      probe: { fields: [], inPaymentForm: true, paymentFormSubmit: false },
+    });
+    expect(
+      runInPage(
+        '<form id="checkout"><input name="card-number"><input id="moved" form="plain" name="name"></form><form id="plain"></form>',
+        'target',
+        { selector: '#moved' }
+      )
+    ).toStrictEqual({
+      probe: { fields: [], inPaymentForm: false, paymentFormSubmit: false },
+    });
+  });
+
+  it('does not taint an ancestor form with payment inputs associated elsewhere', () => {
+    const page =
+      '<form id="plain">' +
+      '<input name="card-number" form="checkout">' +
+      '<button id="go">Go</button>' +
+      '</form>' +
+      '<form id="checkout"></form>';
+
+    expect(runInPage(page, 'target', { selector: '#go' })).toStrictEqual({
+      probe: { fields: [], inPaymentForm: false, paymentFormSubmit: false },
+    });
+  });
+
+  it('keeps role="button" fallback and ignores non-field form controls in payment detection', () => {
+    const rolePage =
+      '<form id="checkout"><input name="card-number"><div id="role-pay" role="button">Pay</div></form>';
+
+    expect(runInPage(rolePage, 'target', { selector: '#role-pay' })).toStrictEqual({
+      probe: { fields: [], inPaymentForm: true, paymentFormSubmit: true },
+    });
+
+    const controlPage =
+      '<form id="plain"><button name="card-number">Card</button><button id="go">Go</button></form>';
+
+    expect(runInPage(controlPage, 'target', { selector: '#go' })).toStrictEqual({
+      probe: { fields: [], inPaymentForm: false, paymentFormSubmit: false },
     });
   });
 
@@ -187,6 +412,244 @@ describe('isolated agent probe in the page', () => {
     expect(runInPage('<input type="password">', 'presence')).toStrictEqual({
       closed: false,
       present: true,
+    });
+  });
+
+  it('sees a password field inside a readable closed shadow root on a built-in host', () => {
+    expect(
+      runInPage('<div id="host"></div>', 'presence', {
+        setup: window => {
+          const host = window.document.querySelector<HTMLElement>('#host')!;
+          const root = host.attachShadow({ mode: 'closed' });
+
+          root.innerHTML = '<input type="password">';
+          const roots: ReadonlyMap<Element, ShadowRoot> = new Map([[host, root]]);
+
+          Object.defineProperty(window.Element.prototype, 'openOrClosedShadowRoot', {
+            configurable: true,
+            get(this: Element) {
+              return roots.get(this);
+            },
+          });
+        },
+      })
+    ).toStrictEqual({ closed: false, present: true });
+  });
+
+  it('reports hidden text with the debugger probe rules', () => {
+    const page =
+      '<p>Visible</p><p style="opacity: 0">Invisible</p><p style="display: none">Gone</p>' +
+      '<p aria-hidden="true">Aria hidden</p><p style="visibility: hidden">Unseen</p>';
+
+    expect(
+      runInPage(page, 'hidden-text', {
+        selector: JSON.stringify(['Visible', 'Invisible', 'Gone', 'Aria hidden', 'Unseen']),
+        setup: window => {
+          window.Element.prototype.getClientRects = function getClientRects() {
+            return [
+              { height: 20, left: 0, top: 0, width: 100 } as DOMRect,
+            ] as unknown as DOMRectList;
+          };
+        },
+      })
+    ).toStrictEqual({ hidden: ['Invisible', 'Gone', 'Aria hidden', 'Unseen'] });
+  });
+
+  it('reads sensitive values inside open and readable closed shadow roots', () => {
+    expect(
+      runInPage('<div id="open-host"></div><x-pay id="closed-host"></x-pay>', 'values', {
+        setup: window => {
+          const openHost = window.document.querySelector<HTMLElement>('#open-host')!;
+          const openRoot = openHost.attachShadow({ mode: 'open' });
+
+          openRoot.innerHTML = '<inner-field></inner-field>';
+          const inner = openRoot.querySelector<HTMLElement>('inner-field')!;
+          const nested = inner.attachShadow({ mode: 'open' });
+
+          nested.innerHTML = '<input type="password" value="nested-secret">';
+          const closedHost = window.document.querySelector<HTMLElement>('#closed-host')!;
+          const closedRoot = closedHost.attachShadow({ mode: 'closed' });
+
+          closedRoot.innerHTML = '<input type="password" value="closed-secret">';
+          const roots: ReadonlyMap<Element, ShadowRoot> = new Map([[closedHost, closedRoot]]);
+
+          Object.defineProperty(window.Element.prototype, 'openOrClosedShadowRoot', {
+            configurable: true,
+            get(this: Element) {
+              return roots.get(this);
+            },
+          });
+        },
+      })
+    ).toStrictEqual({ values: ['nested-secret', 'closed-secret'] });
+  });
+
+  it('runs hidden-text and sensitive-value probes across readable frames', async () => {
+    await expect(
+      readIsolatedSnapshotProbes(snapshotProbe(), [0, 4], ['Secret', 'Other'])
+    ).resolves.toStrictEqual({
+      hiddenText: new Set(['Secret', 'Other']),
+      sensitiveValues: ['hunter2', '4111 1111 1111 1111'],
+    });
+    expect(snapshotProbeCalls).toStrictEqual([
+      { frameIds: [0, 4], kind: 'hidden-text', selector: JSON.stringify(['Secret', 'Other']) },
+      { frameIds: [0, 4], kind: 'values', selector: undefined },
+    ]);
+  });
+
+  it('includes sensitive field boxes inside open and readable closed shadow roots', () => {
+    expect(
+      runInPage('<div id="open-host"></div><div id="closed-host"></div>', 'field-boxes', {
+        setup: window => {
+          const openHost = window.document.querySelector<HTMLElement>('#open-host')!;
+          const openRoot = openHost.attachShadow({ mode: 'open' });
+
+          openRoot.innerHTML = '<input type="password">';
+          const closedHost = window.document.querySelector<HTMLElement>('#closed-host')!;
+          const closedRoot = closedHost.attachShadow({ mode: 'closed' });
+
+          closedRoot.innerHTML = '<input type="password">';
+          const closedField = closedRoot.querySelector('input')!;
+          const roots: ReadonlyMap<Element, ShadowRoot> = new Map([[closedHost, closedRoot]]);
+
+          Object.defineProperty(window.Element.prototype, 'openOrClosedShadowRoot', {
+            configurable: true,
+            get(this: Element) {
+              return roots.get(this);
+            },
+          });
+          window.Element.prototype.getBoundingClientRect = function getBoundingClientRect() {
+            return { height: 20, left: 0, top: 10, width: 30 } as DOMRect;
+          };
+          closedField.getBoundingClientRect = function getBoundingClientRect() {
+            return { height: 20, left: 40, top: 10, width: 30 } as DOMRect;
+          };
+        },
+      })
+    ).toStrictEqual({
+      boxes: [
+        // eslint-disable-next-line id-length -- a frame box carries x/y, like the CDP box model it comes from
+        { height: 20, width: 30, x: 0, y: 10 },
+        // eslint-disable-next-line id-length -- a frame box carries x/y, like the CDP box model it comes from
+        { height: 20, width: 30, x: 40, y: 10 },
+      ],
+      scrollX: 0,
+      scrollY: 0,
+      viewport: { height: 768, width: 1024 },
+    });
+  });
+
+  it('includes sensitive select, textarea and unreadable closed custom-element boxes in field-boxes', () => {
+    expect(
+      runInPage(
+        '<input id="a" type="password"><select id="bb" name="card-number"></select><textarea id="ccc" autocomplete="cc-number"></textarea><x-pay id="dddd"></x-pay>',
+        'field-boxes',
+        {
+          setup: window => {
+            const host = window.document.querySelector<HTMLElement>('#dddd')!;
+
+            host.attachShadow({ mode: 'closed' });
+            window.Element.prototype.getBoundingClientRect = function getBoundingClientRect(
+              this: Element
+            ) {
+              const left = this.id.length;
+
+              return { height: 20, left, top: 10, width: 30 } as DOMRect;
+            };
+          },
+        }
+      )
+    ).toStrictEqual({
+      boxes: [
+        // eslint-disable-next-line id-length -- a frame box carries x/y, like the CDP box model it comes from
+        { height: 20, width: 30, x: 1, y: 10 },
+        // eslint-disable-next-line id-length -- a frame box carries x/y, like the CDP box model it comes from
+        { height: 20, width: 30, x: 2, y: 10 },
+        // eslint-disable-next-line id-length -- a frame box carries x/y, like the CDP box model it comes from
+        { height: 20, width: 30, x: 3, y: 10 },
+        // eslint-disable-next-line id-length -- a frame box carries x/y, like the CDP box model it comes from
+        { height: 20, width: 30, x: 4, y: 10 },
+      ],
+      scrollX: 0,
+      scrollY: 0,
+      viewport: { height: 768, width: 1024 },
+    });
+  });
+
+  it('includes sensitive select and textarea boxes in boxes', () => {
+    expect(
+      runInPage(
+        '<select autocomplete="cc-number"></select><textarea name="cardnumber"></textarea>',
+        'boxes',
+        {
+          setup: window => {
+            window.Element.prototype.getBoundingClientRect = function getBoundingClientRect() {
+              return { height: 20, left: 7, top: 10, width: 30 } as DOMRect;
+            };
+          },
+        }
+      )
+    ).toMatchObject({
+      fields: [
+        { height: 20, left: 7, top: 10, width: 30 },
+        { height: 20, left: 7, top: 10, width: 30 },
+      ],
+    });
+  });
+
+  it('masks a custom element when chrome.dom.openOrClosedShadowRoot throws', () => {
+    expect(
+      runInPage('<x-pay id="host"></x-pay>', 'boxes', {
+        chrome: {
+          dom: {
+            openOrClosedShadowRoot() {
+              throw new Error('closed roots unavailable');
+            },
+          },
+        },
+        setup: window => {
+          const host = window.document.querySelector<HTMLElement>('#host')!;
+          const root = host.attachShadow({ mode: 'closed' });
+
+          root.innerHTML = '<input type="password">';
+          window.Element.prototype.getBoundingClientRect = function getBoundingClientRect() {
+            return { height: 20, left: 7, top: 10, width: 30 } as DOMRect;
+          };
+        },
+      })
+    ).toStrictEqual({
+      fields: [{ height: 20, left: 7, top: 10, width: 30 }],
+      owners: [],
+      viewport: { height: 768, width: 1024 },
+    });
+  });
+
+  it('follows focus through a readable closed shadow root on a built-in host', () => {
+    expect(
+      runInPage('<div id="host"></div>', 'focused', {
+        setup: window => {
+          const host = window.document.querySelector<HTMLElement>('#host')!;
+          const root = host.attachShadow({ mode: 'closed' });
+
+          root.innerHTML = '<input type="password">';
+          const input = root.querySelector('input')!;
+          const roots: ReadonlyMap<Element, ShadowRoot> = new Map([[host, root]]);
+
+          Object.defineProperty(window.Element.prototype, 'openOrClosedShadowRoot', {
+            configurable: true,
+            get(this: Element) {
+              return roots.get(this);
+            },
+          });
+          Object.defineProperty(root, 'activeElement', { configurable: true, value: input });
+          Object.defineProperty(window.document, 'activeElement', {
+            configurable: true,
+            value: host,
+          });
+        },
+      })
+    ).toStrictEqual({
+      probe: { fields: [{ kind: 'password' }], inPaymentForm: false, paymentFormSubmit: false },
     });
   });
 
@@ -298,6 +761,7 @@ describe('isolated agent probe in the page', () => {
             transformed: false,
           },
         ],
+        viewport: { height: 768, width: 1024 },
       });
     });
 
@@ -308,7 +772,11 @@ describe('isolated agent probe in the page', () => {
             attach('closed')(window);
           },
         })
-      ).toStrictEqual({ fields: [{ height: 20, left: 7, top: 10, width: 30 }], owners: [] });
+      ).toStrictEqual({
+        fields: [{ height: 20, left: 7, top: 10, width: 30 }],
+        owners: [],
+        viewport: { height: 768, width: 1024 },
+      });
     });
 
     it('reads a closed root through Firefox’s openOrClosedShadowRoot', () => {
@@ -358,10 +826,17 @@ describe('isolated agent probe in the page', () => {
             transformed: false,
           },
         ],
+        viewport: { height: 768, width: 1024 },
       });
       expect(
         runInPage(xhtml, 'target', { contentType: 'application/xhtml+xml', selector: '#pw' })
-      ).toStrictEqual({ probe: { fields: [{ kind: 'password' }], paymentFormSubmit: false } });
+      ).toStrictEqual({
+        probe: {
+          fields: [{ kind: 'password' }],
+          inPaymentForm: false,
+          paymentFormSubmit: false,
+        },
+      });
     });
 
     it('reports content boxes and transforms inherited through shadow hosts', () => {
@@ -631,14 +1106,14 @@ describe('isolated frame list', () => {
 
     expect(runInPage(page, 'target', { frameIdOf: () => 12, selector: '#pay' })).toStrictEqual({
       frameId: 12,
-      probe: { fields: [], paymentFormSubmit: false },
+      probe: { fields: [], inPaymentForm: false, paymentFormSubmit: false },
     });
     expect(runInPage(page, 'target', { frameIdOf: () => 12, selector: '#go' })).toStrictEqual({
-      probe: { fields: [], paymentFormSubmit: false },
+      probe: { fields: [], inPaymentForm: false, paymentFormSubmit: false },
     });
     expect(runInPage(page, 'target', { frameIdOf: () => -1, selector: '#pay' })).toStrictEqual({
       frameId: null,
-      probe: { fields: [], paymentFormSubmit: false },
+      probe: { fields: [], inPaymentForm: false, paymentFormSubmit: false },
     });
   });
 
@@ -916,6 +1391,22 @@ describe('isolated refs inside a child frame', () => {
     await expect(
       clickFrameRef({ pay: PLAIN, shop: PASSWORD }, [{ class: 'act', origin: PAY }])
     ).resolves.toStrictEqual({ class: 'act', ok: true, origin: PAY, targetOriginFrame: true });
+  });
+
+  it('snapshots a child-frame ref without requiring the top document', async () => {
+    await expect(
+      preflightAgentCall({
+        args: { target: 'e3' },
+        authorized: [{ class: 'read', origin: PAY }],
+        consumeStepToken: () => ({ ok: false }),
+        readWebMcpTools: noWebMcpTools,
+        session: framedSession({ pay: PLAIN, shop: PLAIN }),
+        sessionHandle: 'session-1',
+        stepTokens: [],
+        tabId: 7,
+        toolName: 'browser_snapshot',
+      })
+    ).resolves.toStrictEqual({ class: 'read', ok: true, origin: PAY, targetOriginFrame: true });
   });
 
   it('requires the main frame’s read grant for a screenshot targeting a child-frame ref', async () => {
@@ -1206,6 +1697,106 @@ describe('isolated screenshot mask', () => {
 
     await expect(readIsolatedScreenshotMask(probe, frames, [SHOP, PAY])).resolves.toStrictEqual({
       boxes: [unseen.box],
+    });
+  });
+
+  it('scales mask boxes by the captured PNG scale on HiDPI screens', async () => {
+    const pngBytes = new Uint8Array(24);
+    pngBytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
+    pngBytes.set([73, 72, 68, 82], 12);
+    const view = new DataView(pngBytes.buffer);
+    view.setUint32(16, 200);
+    view.setUint32(20, 200);
+    const dataUrl = `data:image/png;base64,${Buffer.from(pngBytes).toString('base64')}`;
+    const fillRect = vi.fn();
+    const bitmap = { close: vi.fn(), height: 200, width: 200 };
+    class FakeOffscreenCanvas {
+      readonly height: number;
+      readonly width: number;
+
+      constructor(width: number, height: number) {
+        this.width = width;
+        this.height = height;
+      }
+
+      getContext = () => ({ drawImage: vi.fn(), fillRect, fillStyle: '' });
+      convertToBlob = () => Promise.resolve(new Blob([new Uint8Array([1])], { type: 'image/png' }));
+    }
+    class FakeFileReader {
+      error: Error | null = null;
+      result: string | null = null;
+      readonly listeners: Record<string, (() => void)[]> = { abort: [], error: [], load: [] };
+
+      addEventListener(type: string, listener: () => void) {
+        this.listeners[type]!.push(listener);
+      }
+
+      readAsDataURL() {
+        queueMicrotask(() => {
+          this.result = 'data:image/png;base64,bWFza2Vk';
+          for (const listener of this.listeners['load']!) {
+            listener();
+          }
+        });
+      }
+    }
+    vi.stubGlobal('FileReader', FakeFileReader);
+    vi.stubGlobal('OffscreenCanvas', FakeOffscreenCanvas);
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi.fn(() => Promise.resolve(bitmap))
+    );
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve({ blob: () => Promise.resolve(new Blob([], { type: 'image/png' })) })
+      )
+    );
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const probe = fakeProbe({
+      0: {
+        boxes: {
+          fields: [{ height: 20, left: 10, top: 10, width: 20 }],
+          owners: [],
+          viewport: { height: 100, width: 100 },
+        },
+      },
+    });
+
+    await expect(
+      maskIsolatedAgentScreenshot({
+        capture: { ok: true, value: { dataUrl } },
+        frames,
+        probe,
+        readableOrigins: [SHOP],
+      })
+    ).resolves.toMatchObject({ ok: true });
+    expect(fillRect).toHaveBeenCalledWith(20, 20, 40, 40);
+  });
+
+  it('fails closed when the screenshot scale cannot be proven', async () => {
+    const probe = fakeProbe({
+      0: {
+        boxes: {
+          fields: [{ height: 20, left: 10, top: 10, width: 20 }],
+          owners: [],
+          viewport: { height: 100, width: 100 },
+        },
+      },
+    });
+
+    await expect(
+      maskIsolatedAgentScreenshot({
+        capture: { ok: true, value: { dataUrl: 'data:image/png;base64,AAAA' } },
+        frames,
+        probe,
+        readableOrigins: [SHOP],
+      })
+    ).resolves.toStrictEqual({
+      error: 'The screenshot could not be masked for this caller.',
+      ok: false,
     });
   });
 

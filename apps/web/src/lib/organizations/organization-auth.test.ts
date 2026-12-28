@@ -24,6 +24,15 @@ import {
   withAdminStepUpEnabled,
   withEnforcedAdminNetwork,
 } from '@/tests/helpers/admin-network.helper';
+import { signTestApiToken } from '@kilocode/web-shared/tests/helpers/api-token.helper';
+import jwt from 'jsonwebtoken';
+import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
+import {
+  issueRuntimeProxyAttestation,
+  RUNTIME_PROXY_ATTESTATION_HEADER,
+} from '@kilocode/worker-utils/runtime-proxy-attestation';
+import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 
 // The REST staff admission reads the request headers for the network check.
 // The global `jest` (not the `@jest/globals` binding) lets SWC hoist this mock
@@ -81,6 +90,71 @@ function utsInteractiveAuth(
       amr,
       ...(ssoOrganizationId === undefined ? {} : { ssoOrganizationId }),
     },
+  });
+}
+
+type AuthSuccess = Extract<GetAuthResponse, { authFailedResponse: null }>;
+
+/** A non-browser bearer credential as getUserFromAuth reports it. */
+function bearerAuth(
+  user: User,
+  fields: {
+    credential?: AuthSuccess['credential'];
+    signedOrganizationId?: string;
+    tokenSource?: string;
+    botId?: string;
+    internalApiUse?: boolean;
+    cloudAgentAuthority?: AuthSuccess['cloudAgentAuthority'];
+    cloudAgentRuntimeProxied?: boolean;
+    userBearerFamily?: 'uts';
+  } = {}
+): typeof getUserFromAuth {
+  return async () => ({
+    user,
+    authFailedResponse: null,
+    ...fields,
+  });
+}
+
+/** A browser-session sign-in with optional SSO provenance, as getUserFromAuth reports it. */
+function browserSessionAuth(
+  user: User,
+  fields: {
+    credential?: 'session' | 'uts_session';
+    browserSessionFamily?: 'uts';
+    ssoSourceOrganizationId?: string;
+    browserSessionSsoOrganization?: string;
+  } = {}
+): typeof getUserFromAuth {
+  return async () => ({
+    user,
+    authFailedResponse: null,
+    credential: fields.credential ?? 'session',
+    ...(fields.browserSessionFamily === undefined
+      ? {}
+      : { browserSessionFamily: fields.browserSessionFamily }),
+    ...(fields.ssoSourceOrganizationId === undefined
+      ? {}
+      : { ssoSourceOrganizationId: fields.ssoSourceOrganizationId }),
+    ...(fields.browserSessionSsoOrganization === undefined
+      ? {}
+      : { browserSessionSsoOrganization: fields.browserSessionSsoOrganization }),
+  });
+}
+
+async function addTestMember(organizationId: string, userId: string) {
+  await db.insert(organization_memberships).values({
+    organization_id: organizationId,
+    kilo_user_id: userId,
+    role: 'member',
+    invited_by: 'test-admin',
+  });
+}
+
+async function requireOrganizationSso(organizationId: string, domain: string) {
+  await db.insert(organization_sso_domains).values({
+    organization_id: organizationId,
+    domain,
   });
 }
 
@@ -440,9 +514,12 @@ describe('getAuthorizedOrgContext', () => {
         role: 'member',
         invited_by: 'test-admin',
       });
+      // A non-interactive credential keeps this test focused on membership reporting
+      // rather than the interactive SSO gate.
       const mockGetUserFromAuth: typeof getUserFromAuth = async () => ({
         user: regularUser,
         authFailedResponse: null,
+        credential: 'service_assertion',
       });
       const membershipSso = async () => {
         const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
@@ -638,6 +715,579 @@ describe('getAuthorizedOrgContext', () => {
 
       expect(result.success).toBe(true);
       if (result.success) expect(result.data.user.role).toBe('member');
+    });
+
+    test('refuses non-SSO browser sessions on an SSO-required organization', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      await addTestMember(testOrganizationId, user.id);
+      await requireOrganizationSso(testOrganizationId, 'browser-sso-rest.example.test');
+
+      for (const getUserFromAuthOverride of [
+        browserSessionAuth(user),
+        browserSessionAuth(user, { credential: 'uts_session', browserSessionFamily: 'uts' }),
+      ]) {
+        const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+          getUserFromAuthOverride,
+        });
+
+        expect(result.success).toBe(false);
+        if (!result.success) {
+          expect(result.nextResponse.status).toBe(403);
+          expect(result.nextResponse.headers.get('cache-control')).toBe('no-store');
+          expect(result.browserSessionSsoRequired).toBe(true);
+          await expect(result.nextResponse.json()).resolves.toEqual({ error: 'sso_required' });
+        }
+      }
+    });
+
+    test('refuses browser sessions whose SSO provenance belongs to another organization', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      await addTestMember(testOrganizationId, user.id);
+      await requireOrganizationSso(testOrganizationId, 'browser-sso-foreign.example.test');
+      await db
+        .update(organizations)
+        .set({ external_org_id: 'org_browser_target' })
+        .where(eq(organizations.id, testOrganizationId));
+
+      for (const getUserFromAuthOverride of [
+        browserSessionAuth(user, { ssoSourceOrganizationId: crypto.randomUUID() }),
+        browserSessionAuth(user, {
+          credential: 'uts_session',
+          browserSessionFamily: 'uts',
+          browserSessionSsoOrganization: 'org_browser_other',
+        }),
+      ]) {
+        const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+          getUserFromAuthOverride,
+        });
+
+        expect(result.success).toBe(false);
+        if (!result.success) {
+          expect(result.nextResponse.status).toBe(403);
+          expect(result.browserSessionSsoRequired).toBe(true);
+          await expect(result.nextResponse.json()).resolves.toEqual({ error: 'sso_required' });
+        }
+      }
+    });
+
+    test('admits browser sessions whose SSO provenance matches the organization', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      await addTestMember(testOrganizationId, user.id);
+      await requireOrganizationSso(testOrganizationId, 'browser-sso-match.example.test');
+      await db
+        .update(organizations)
+        .set({ external_org_id: 'org_browser_direct' })
+        .where(eq(organizations.id, testOrganizationId));
+
+      for (const getUserFromAuthOverride of [
+        browserSessionAuth(user, { ssoSourceOrganizationId: testOrganizationId }),
+        browserSessionAuth(user, {
+          credential: 'uts_session',
+          browserSessionFamily: 'uts',
+          browserSessionSsoOrganization: 'org_browser_direct',
+        }),
+      ]) {
+        const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+          getUserFromAuthOverride,
+        });
+
+        expect(result.success).toBe(true);
+        if (result.success) expect(result.data.user.role).toBe('member');
+      }
+    });
+
+    test('admits browser sessions whose SSO provenance matches a direct parent policy', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      const [parent] = await db
+        .insert(organizations)
+        .values({
+          name: 'Parent SSO Organization',
+          auto_top_up_enabled: true,
+          external_org_id: 'org_browser_parent',
+        })
+        .returning();
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: parent.id })
+        .where(eq(organizations.id, testOrganizationId));
+      await requireOrganizationSso(parent.id, 'browser-sso-parent.example.test');
+      await addTestMember(testOrganizationId, user.id);
+
+      for (const getUserFromAuthOverride of [
+        browserSessionAuth(user, { ssoSourceOrganizationId: parent.id }),
+        browserSessionAuth(user, {
+          credential: 'uts_session',
+          browserSessionFamily: 'uts',
+          browserSessionSsoOrganization: 'org_browser_parent',
+        }),
+      ]) {
+        const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+          getUserFromAuthOverride,
+        });
+
+        expect(result.success).toBe(true);
+        if (result.success) expect(result.data.user.role).toBe('member');
+      }
+    });
+
+    test('admits a matching browser session when the path organization id is uppercase', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      await addTestMember(testOrganizationId, user.id);
+      await requireOrganizationSso(testOrganizationId, 'browser-sso-case.example.test');
+
+      const result = await getAuthorizedOrgContext(testOrganizationId.toUpperCase(), undefined, {
+        getUserFromAuthOverride: browserSessionAuth(user, {
+          ssoSourceOrganizationId: testOrganizationId,
+        }),
+      });
+
+      expect(result.success).toBe(true);
+      if (result.success) expect(result.data.organization.id).toBe(testOrganizationId);
+    });
+
+    test('admits browser sessions to an organization without an SSO policy', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      await addTestMember(testOrganizationId, user.id);
+
+      for (const getUserFromAuthOverride of [
+        browserSessionAuth(user),
+        browserSessionAuth(user, {
+          credential: 'uts_session',
+          browserSessionFamily: 'uts',
+          browserSessionSsoOrganization: 'org_unused',
+        }),
+      ]) {
+        const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+          getUserFromAuthOverride,
+        });
+
+        expect(result.success).toBe(true);
+        if (result.success) expect(result.data.user.role).toBe('member');
+      }
+    });
+
+    test('fails closed for browser sessions when the organization SSO policy is misconfigured', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      const [parent] = await db
+        .insert(organizations)
+        .values({ name: 'Misconfigured SSO Parent', auto_top_up_enabled: true })
+        .returning();
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: parent.id })
+        .where(eq(organizations.id, testOrganizationId));
+      await requireOrganizationSso(testOrganizationId, 'browser-sso-misconfigured.example.test');
+      await addTestMember(testOrganizationId, user.id);
+
+      const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: browserSessionAuth(user),
+      });
+
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.nextResponse.status).toBe(403);
+        expect(result.nextResponse.headers.get('cache-control')).toBe('no-store');
+        expect(result.browserSessionSsoRequired).toBe(true);
+        await expect(result.nextResponse.json()).resolves.toEqual({ error: 'sso_required' });
+      }
+    });
+
+    test('keeps a browser SSO policy read failure retryable', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      await addTestMember(testOrganizationId, user.id);
+      await requireOrganizationSso(testOrganizationId, 'browser-sso-unavailable.example.test');
+
+      const originalSelect = db.select.bind(db);
+      const selectSpy = jest.spyOn(db, 'select').mockImplementation((...args) => {
+        const builder = originalSelect(...args);
+        return new Proxy(builder, {
+          get(target, property, receiver) {
+            if (property === 'from') {
+              return (table: Parameters<typeof target.from>[0]) => {
+                const fromBuilder = target.from(table);
+                return new Proxy(fromBuilder, {
+                  get(fromTarget, fromProperty, fromReceiver) {
+                    if (fromProperty === 'leftJoin') {
+                      return () => {
+                        throw new Error('sso policy lookup failed');
+                      };
+                    }
+                    const value = Reflect.get(fromTarget, fromProperty, fromReceiver);
+                    return typeof value === 'function' ? value.bind(fromTarget) : value;
+                  },
+                });
+              };
+            }
+            const value = Reflect.get(target, property, receiver);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+      });
+
+      try {
+        const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+          getUserFromAuthOverride: browserSessionAuth(user),
+        });
+
+        expect(result.success).toBe(false);
+        if (!result.success) {
+          expect(result.nextResponse.status).toBe(503);
+          expect(result.nextResponse.headers.get('cache-control')).toBe('no-store');
+          expect(result.nextResponse.headers.get('retry-after')).toBe('5');
+          await expect(result.nextResponse.json()).resolves.toEqual({
+            error: 'sso_policy_unavailable',
+          });
+        }
+      } finally {
+        selectSpy.mockRestore();
+      }
+    });
+
+    test('keeps grant-based admission for exempt non-browser bearer credentials', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      await addTestMember(testOrganizationId, user.id);
+      await requireOrganizationSso(testOrganizationId, 'browser-sso-bearers.example.test');
+      await db
+        .update(organizations)
+        .set({ external_org_id: 'org_browser_bearers' })
+        .where(eq(organizations.id, testOrganizationId));
+
+      const exemptAuths: (typeof getUserFromAuth)[] = [
+        bearerAuth(user, { credential: 'service_assertion' }),
+        bearerAuth(user, {
+          credential: 'delegated_workload',
+          cloudAgentAuthority: { ownerId: user.id } as AuthSuccess['cloudAgentAuthority'],
+        }),
+        bearerAuth(user, { credential: 'human_bearer', internalApiUse: true }),
+        bearerAuth(user, { credential: 'human_bearer', botId: 'bot-123' }),
+        bearerAuth({ ...user, is_bot: true }, { credential: 'human_bearer' }),
+        bearerAuth(user, { credential: 'delegated_workload', userBearerFamily: 'uts' }),
+        bearerAuth(user, { credential: 'human_bearer', cloudAgentRuntimeProxied: true }),
+        bearerAuth(user, {
+          credential: 'service_assertion',
+          userBearerFamily: 'uts',
+          signedOrganizationId: testOrganizationId,
+        }),
+      ];
+
+      for (const getUserFromAuthOverride of exemptAuths) {
+        const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+          getUserFromAuthOverride,
+        });
+
+        expect(result.success).toBe(true);
+        if (result.success) expect(result.data.user.role).toBe('member');
+      }
+    });
+
+    test('refuses legacy human bearer credentials on an SSO-required organization', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      await addTestMember(testOrganizationId, user.id);
+      await requireOrganizationSso(testOrganizationId, 'legacy-sso-direct.example.test');
+      await db
+        .update(organizations)
+        .set({ external_org_id: 'org_legacy_direct' })
+        .where(eq(organizations.id, testOrganizationId));
+
+      const refusedAuths: (typeof getUserFromAuth)[] = [
+        bearerAuth(user, { credential: 'human_bearer' }),
+        bearerAuth(user, { credential: 'human_bearer', signedOrganizationId: testOrganizationId }),
+        bearerAuth(user, { credential: 'delegated_workload' }),
+        bearerAuth(user, { credential: 'delegated_workload', tokenSource: 'kilo-chat' }),
+        bearerAuth(user, { credential: 'human_bearer', cloudAgentRuntimeProxied: false }),
+      ];
+
+      for (const getUserFromAuthOverride of refusedAuths) {
+        const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+          getUserFromAuthOverride,
+        });
+
+        expect(result.success).toBe(false);
+        if (!result.success) {
+          expect(result.nextResponse.status).toBe(403);
+          expect(result.nextResponse.headers.get('cache-control')).toBe('no-store');
+          expect(result.browserSessionSsoRequired).toBeUndefined();
+          await expect(result.nextResponse.json()).resolves.toEqual({ error: 'sso_required' });
+        }
+      }
+    });
+
+    test('admits a verified runtime-proxied Cloud Agent credential on an SSO-required organization', async () => {
+      const user = await insertTestUser({ is_admin: false, api_token_pepper: crypto.randomUUID() });
+      await addTestMember(testOrganizationId, user.id);
+      await requireOrganizationSso(testOrganizationId, 'runtime-sso-signed.example.test');
+      await db
+        .update(organizations)
+        .set({ external_org_id: 'org_runtime_signed' })
+        .where(eq(organizations.id, testOrganizationId));
+
+      const secret = getEnvVariable('NEXTAUTH_SECRET');
+      const authorizationId = '00000000-0000-4000-8000-000000000001';
+      const resourceId = 'workspace_fixture';
+      const token = jwt.sign(
+        {
+          env: process.env.NODE_ENV,
+          version: KILO_TOKEN_VERSION,
+          kiloUserId: user.id,
+          apiTokenPepper: user.api_token_pepper,
+          aud: KILO_API_AUDIENCE,
+          runtimeAuthorization: {
+            id: authorizationId,
+            resourceKind: 'cloud-agent-next',
+            resourceId,
+          },
+        },
+        secret,
+        { algorithm: 'HS256', expiresIn: 3600 }
+      );
+
+      const missingAttestation = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        requestHeaders: new Headers({ authorization: `Bearer ${token}` }),
+      });
+      expect(missingAttestation.success).toBe(false);
+      if (!missingAttestation.success) {
+        expect(missingAttestation.nextResponse.status).toBe(401);
+      }
+
+      const attestation = await issueRuntimeProxyAttestation({
+        secret,
+        audience: 'kilo-api',
+        userId: user.id,
+        authorizationId,
+        resourceId,
+        bearer: token,
+      });
+      const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        requestHeaders: new Headers({
+          authorization: `Bearer ${token}`,
+          [RUNTIME_PROXY_ATTESTATION_HEADER]: attestation,
+        }),
+      });
+
+      expect(result.success).toBe(true);
+      if (result.success) expect(result.data.user.role).toBe('member');
+    });
+
+    test('refuses real signed legacy bearer tokens through getUserFromAuth on an SSO-required organization', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      await addTestMember(testOrganizationId, user.id);
+      await requireOrganizationSso(testOrganizationId, 'legacy-sso-signed.example.test');
+      await db
+        .update(organizations)
+        .set({ external_org_id: 'org_legacy_signed' })
+        .where(eq(organizations.id, testOrganizationId));
+
+      const tokens = [
+        signTestApiToken(user, undefined, { expiresIn: 3600 }),
+        signTestApiToken(user, { tokenSource: 'kilo-chat' }, { expiresIn: 3600 }),
+        signTestApiToken(user, { organizationId: testOrganizationId }, { expiresIn: 3600 }),
+      ];
+
+      for (const token of tokens) {
+        const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+          requestHeaders: new Headers({ Authorization: `Bearer ${token}` }),
+        });
+
+        expect(result.success).toBe(false);
+        if (!result.success) {
+          expect(result.nextResponse.status).toBe(403);
+          expect(result.nextResponse.headers.get('cache-control')).toBe('no-store');
+          expect(result.browserSessionSsoRequired).toBeUndefined();
+          await expect(result.nextResponse.json()).resolves.toEqual({ error: 'sso_required' });
+        }
+      }
+    });
+
+    test('refuses legacy human bearer credentials on an inherited parent SSO-required organization', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      const [parent] = await db
+        .insert(organizations)
+        .values({
+          name: 'Legacy Parent SSO Organization',
+          auto_top_up_enabled: true,
+          external_org_id: 'org_legacy_parent',
+        })
+        .returning();
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: parent.id })
+        .where(eq(organizations.id, testOrganizationId));
+      await requireOrganizationSso(parent.id, 'legacy-sso-parent.example.test');
+      await addTestMember(testOrganizationId, user.id);
+
+      const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: bearerAuth(user, { credential: 'human_bearer' }),
+      });
+
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.nextResponse.status).toBe(403);
+        expect(result.browserSessionSsoRequired).toBeUndefined();
+        await expect(result.nextResponse.json()).resolves.toEqual({ error: 'sso_required' });
+      }
+    });
+
+    test('refuses legacy human bearer credentials when the organization SSO policy is misconfigured', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      const [parent] = await db
+        .insert(organizations)
+        .values({ name: 'Legacy Misconfigured SSO Parent', auto_top_up_enabled: true })
+        .returning();
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: parent.id })
+        .where(eq(organizations.id, testOrganizationId));
+      await requireOrganizationSso(testOrganizationId, 'legacy-sso-misconfigured.example.test');
+      await addTestMember(testOrganizationId, user.id);
+
+      const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: bearerAuth(user, { credential: 'human_bearer' }),
+      });
+
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.nextResponse.status).toBe(403);
+        expect(result.nextResponse.headers.get('cache-control')).toBe('no-store');
+        expect(result.browserSessionSsoRequired).toBeUndefined();
+        await expect(result.nextResponse.json()).resolves.toEqual({ error: 'sso_required' });
+      }
+    });
+
+    test('keeps a legacy bearer SSO policy read failure retryable', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      await addTestMember(testOrganizationId, user.id);
+      await requireOrganizationSso(testOrganizationId, 'legacy-sso-unavailable.example.test');
+
+      const originalSelect = db.select.bind(db);
+      const selectSpy = jest.spyOn(db, 'select').mockImplementation((...args) => {
+        const builder = originalSelect(...args);
+        return new Proxy(builder, {
+          get(target, property, receiver) {
+            if (property === 'from') {
+              return (table: Parameters<typeof target.from>[0]) => {
+                const fromBuilder = target.from(table);
+                return new Proxy(fromBuilder, {
+                  get(fromTarget, fromProperty, fromReceiver) {
+                    if (fromProperty === 'leftJoin') {
+                      return () => {
+                        throw new Error('sso policy lookup failed');
+                      };
+                    }
+                    const value = Reflect.get(fromTarget, fromProperty, fromReceiver);
+                    return typeof value === 'function' ? value.bind(fromTarget) : value;
+                  },
+                });
+              };
+            }
+            const value = Reflect.get(target, property, receiver);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+      });
+
+      try {
+        const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+          getUserFromAuthOverride: bearerAuth(user, { credential: 'human_bearer' }),
+        });
+
+        expect(result.success).toBe(false);
+        if (!result.success) {
+          expect(result.nextResponse.status).toBe(503);
+          expect(result.nextResponse.headers.get('cache-control')).toBe('no-store');
+          expect(result.nextResponse.headers.get('retry-after')).toBe('5');
+          expect(result.browserSessionSsoRequired).toBeUndefined();
+          await expect(result.nextResponse.json()).resolves.toEqual({
+            error: 'sso_policy_unavailable',
+          });
+        }
+      } finally {
+        selectSpy.mockRestore();
+      }
+    });
+
+    test('admits legacy human bearer credentials to an organization without an SSO policy', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      await addTestMember(testOrganizationId, user.id);
+
+      const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: bearerAuth(user, { credential: 'human_bearer' }),
+      });
+
+      expect(result.success).toBe(true);
+      if (result.success) expect(result.data.user.role).toBe('member');
+    });
+
+    test('refuses a non-member with 404 before any browser SSO policy check', async () => {
+      const outsider = await insertTestUser({ is_admin: false });
+      await requireOrganizationSso(testOrganizationId, 'browser-sso-nonmember.example.test');
+
+      const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: browserSessionAuth(outsider),
+      });
+
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.nextResponse.status).toBe(404);
+        expect(result.browserSessionSsoRequired).toBeUndefined();
+        await expect(result.nextResponse.json()).resolves.toEqual({
+          error: 'Organization not found',
+        });
+      }
+    });
+
+    test('keeps a non-member 404 when the concurrent browser SSO policy read fails', async () => {
+      const outsider = await insertTestUser({ is_admin: false });
+      await requireOrganizationSso(
+        testOrganizationId,
+        'browser-sso-nonmember-failure.example.test'
+      );
+
+      let policyReadFailed = false;
+      const originalSelect = db.select.bind(db);
+      const selectSpy = jest.spyOn(db, 'select').mockImplementation((...args) => {
+        const builder = originalSelect(...args);
+        return new Proxy(builder, {
+          get(target, property, receiver) {
+            if (property === 'from') {
+              return (table: Parameters<typeof target.from>[0]) => {
+                const fromBuilder = target.from(table);
+                return new Proxy(fromBuilder, {
+                  get(fromTarget, fromProperty, fromReceiver) {
+                    if (fromProperty === 'leftJoin') {
+                      return () => {
+                        policyReadFailed = true;
+                        throw new Error('sso policy lookup failed');
+                      };
+                    }
+                    const value = Reflect.get(fromTarget, fromProperty, fromReceiver);
+                    return typeof value === 'function' ? value.bind(fromTarget) : value;
+                  },
+                });
+              };
+            }
+            const value = Reflect.get(target, property, receiver);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+      });
+
+      try {
+        const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+          getUserFromAuthOverride: browserSessionAuth(outsider),
+        });
+
+        expect(policyReadFailed).toBe(true);
+        expect(result.success).toBe(false);
+        if (!result.success) {
+          expect(result.nextResponse.status).toBe(404);
+          expect(result.browserSessionSsoRequired).toBeUndefined();
+          await expect(result.nextResponse.json()).resolves.toEqual({
+            error: 'Organization not found',
+          });
+        }
+      } finally {
+        selectSpy.mockRestore();
+      }
     });
 
     test('should deny non-admin users with wrong role when roles are specified', async () => {
@@ -861,6 +1511,33 @@ describe('getAuthorizedOrgContext', () => {
       expect(result.data.user).toEqual({ ...admin, role: 'member' });
       expect(result.data.access).toMatchObject({ kind: 'support', actionClass: 'support_read' });
       expect(result.data.organization.id).toBe(testOrganizationId);
+    }
+  });
+
+  test('when on, a non-member platform admin support grant is not blocked by customer SSO', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    await requireOrganizationSso(testOrganizationId, 'browser-sso-support.example.test');
+    const now = new Date();
+    await db.insert(support_access_grants).values({
+      actor_kilo_user_id: admin.id,
+      organization_id: testOrganizationId,
+      action_class: 'support_read',
+      status: 'active',
+      reason: 'investigating a customer report',
+      requested_duration_seconds: 1800,
+      issued_at: now.toISOString(),
+      expires_at: new Date(now.getTime() + 30 * 60 * 1000).toISOString(),
+    });
+
+    const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+      getUserFromAuthOverride: sessionAuth(admin),
+      supportKey: '/api/organizations/[id]/defaults',
+      requestMethod: 'GET',
+    });
+
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.access).toMatchObject({ kind: 'support', actionClass: 'support_read' });
     }
   });
 

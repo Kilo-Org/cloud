@@ -1,4 +1,11 @@
-import { UTS_PASSKEY_STEP_UP_PATH, resourceOriginOf } from '@kilocode/uts-contracts';
+import {
+  DEFAULT_ADMIN_RETURN_PATH,
+  PRODUCTION_SECRETS_REAUTH_PATH,
+  UTS_PASSKEY_STEP_UP_PATH,
+  markReauthRequired,
+  resourceOriginOf,
+  safeAdminReturnPath,
+} from '@kilocode/uts-contracts';
 import { classifyFailure } from '../oauth/errors';
 import type { SignInDeps } from './deps';
 import { rateLimitedPage } from './flows';
@@ -6,12 +13,10 @@ import { requestSession } from './handoff';
 import { anonymousWriteRetryAfter } from './limits';
 import { requestNetwork } from './network';
 import {
-  PRODUCTION_SECRETS_REAUTH_PATH,
-  escapeHtml,
-  page,
-  passkeyStepUpPage,
-  unavailablePage,
-} from './pages';
+  STAFF_STEP_UP_PURPOSE_METADATA,
+  staffStepUpPurposeForAdminPath,
+} from './passkey/step-up-purpose';
+import { escapeHtml, page, passkeyStepUpPage, unavailablePage } from './pages';
 import type { BrowserSession } from './store';
 
 /**
@@ -21,11 +26,6 @@ import type { BrowserSession } from './store';
  * writes the proof into the session's handle columns (src/signin/passkey/store.ts), which
  * is exactly what the mint reads; nothing on this page is trusted except the session cookie.
  */
-
-/** The admin page an operator returns to when `return_to` is absent or invalid. */
-const DEFAULT_RETURN_PATH = '/admin';
-const MAX_RETURN_LENGTH = 2048;
-const REAUTH_AWARE_ADMIN_PATHS = new Set(['/admin/secrets', '/admin/read-proxy']);
 
 /**
  * The absolute Web admin URL this page returns to. `candidate` may be a relative `/admin`
@@ -38,25 +38,9 @@ export function stepUpReturnUrl(
   candidate: string | null
 ): string {
   const origin = resourceOriginOf(environment, 'kilo-api');
-  const fallback = origin === null ? DEFAULT_RETURN_PATH : `${origin}${DEFAULT_RETURN_PATH}`;
-  if (origin === null || candidate === null || candidate === '') return fallback;
-  if (candidate.length > MAX_RETURN_LENGTH || candidate.includes('\\') || candidate.includes('@')) {
-    return fallback;
-  }
-  const absolute = candidate.startsWith('http://') || candidate.startsWith('https://');
-  if (!absolute && (!candidate.startsWith('/') || candidate.includes('//'))) return fallback;
-  let url: URL;
-  try {
-    url = new URL(candidate, `${origin}/`);
-  } catch {
-    return fallback;
-  }
-  if (url.origin !== origin || url.username !== '' || url.password !== '') return fallback;
-  if (url.pathname.includes('//')) return fallback;
-  if (url.pathname !== DEFAULT_RETURN_PATH && !url.pathname.startsWith(`${DEFAULT_RETURN_PATH}/`)) {
-    return fallback;
-  }
-  return `${origin}${url.pathname}${url.search}${url.hash}`;
+  if (origin === null) return DEFAULT_ADMIN_RETURN_PATH;
+  const path = safeAdminReturnPath(candidate, origin);
+  return `${origin}${path ?? DEFAULT_ADMIN_RETURN_PATH}`;
 }
 
 /**
@@ -65,10 +49,8 @@ export function stepUpReturnUrl(
  * flow, which mints a fresh handle, never a UTS-only sign-in.
  */
 function recoveryHref(webOrigin: string, destination: URL): string {
-  if (REAUTH_AWARE_ADMIN_PATHS.has(destination.pathname)) {
-    const url = new URL(destination);
-    url.searchParams.set('reauth_required', '1');
-    return url.toString();
+  if (staffStepUpPurposeForAdminPath(destination.pathname) !== null) {
+    return markReauthRequired(new URL(destination)).toString();
   }
   return `${webOrigin}${PRODUCTION_SECRETS_REAUTH_PATH}`;
 }
@@ -77,12 +59,11 @@ function recoveryPage(webOrigin: string, destination: URL): Response {
   const { pathname, search } = destination;
   const callbackPath = `${pathname}${search}`;
   const signInHref = `${webOrigin}/users/sign_in?callbackPath=${encodeURIComponent(callbackPath)}`;
+  const stepUpPurpose = staffStepUpPurposeForAdminPath(pathname);
   const pageLabel =
-    pathname === '/admin/read-proxy'
-      ? 'admin read-proxy'
-      : pathname === '/admin/secrets'
-        ? 'admin secrets'
-        : 'admin re-authentication';
+    stepUpPurpose === null
+      ? 'admin re-authentication'
+      : STAFF_STEP_UP_PURPOSE_METADATA[stepUpPurpose].pageLabel;
   return page(
     'Verify your identity',
     'message',
@@ -147,6 +128,7 @@ export async function handlePasskeyStepUpPage(
     returnTo,
     deps.config.relyingParty.rpId,
     recoveryHref(webOrigin, destination),
-    session.sessionId
+    session.sessionId,
+    staffStepUpPurposeForAdminPath(destination.pathname)
   );
 }

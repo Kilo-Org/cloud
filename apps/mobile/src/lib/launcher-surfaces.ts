@@ -19,7 +19,7 @@ import { parseTimestamp } from '@kilocode/app-shared/utils';
 export const LAUNCHER_SESSION_URL_PREFIX = 'kiloapp:///cloud/sessions';
 
 /** Resolves to `/(app)/agent-chat/new`, the route the New agent FAB pushes. */
-export const LAUNCHER_NEW_AGENT_URL = 'kiloapp:///cloud/sessions/new';
+export const LAUNCHER_NEW_AGENT_URL = `${LAUNCHER_SESSION_URL_PREFIX}/new`;
 
 /**
  * Deep link for one session, resolving to `/(app)/agent-chat/<id>`.

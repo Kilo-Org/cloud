@@ -1,6 +1,6 @@
 import { sql, type SQL } from 'drizzle-orm';
 
-import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
+import type { DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import type { UsageCoverage } from '@/lib/usage-analytics/coverage';
 import {
   loadDailyDays,
@@ -15,7 +15,8 @@ const HOUR_MS = 60 * 60 * 1000;
 export type ProfileUsageScope =
   | { kind: 'personal' }
   | { kind: 'all' }
-  | { kind: 'organization'; organizationId: string };
+  | { kind: 'organization'; organizationId: string }
+  | { kind: 'personal_and_organizations'; organizationIds: readonly string[] };
 
 /**
  * Optional breakdowns within each day. `requested` falls back to the served model. Organization
@@ -75,7 +76,7 @@ function rollupWindow(since: string | null, coverage: UsageCoverage | null): Hou
  * Run it in one snapshot, so the days it reads from `usage_daily` agree with the rows.
  */
 export async function readProfileUsage(
-  tx: DrizzleDatabase,
+  tx: DrizzleConnection,
   {
     userId,
     scope,
@@ -101,6 +102,19 @@ export async function readProfileUsage(
   if (scope.kind === 'organization') {
     conditions.push(
       sql`u.organization_numeric_id = (SELECT organization_numeric_id FROM organizations WHERE id = ${scope.organizationId}::uuid)`
+    );
+  }
+  if (scope.kind === 'personal_and_organizations') {
+    const organizationIds = [
+      ...new Set(scope.organizationIds.map(organizationId => organizationId.toLowerCase())),
+    ];
+    conditions.push(
+      organizationIds.length === 0
+        ? sql`u.organization_numeric_id IS NULL`
+        : sql`(u.organization_numeric_id IS NULL OR u.organization_numeric_id IN (
+            SELECT organization_numeric_id FROM organizations
+            WHERE id = ANY(${sql.param(organizationIds)}::uuid[])
+          ))`
     );
   }
   const { from } = usageSourceSql({ rollup: segments, live: null }, () => conditions);

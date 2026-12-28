@@ -1,5 +1,6 @@
 'use client';
 
+import { getCloudAgentBuiltinAgent } from '@kilocode/cloud-agent-profile';
 import {
   ModeCombobox,
   NEXT_MODE_OPTIONS,
@@ -15,7 +16,7 @@ export function CloudAgentModeCombobox({
   const { data: agents, isLoading: isLoadingSettings, isError } = useBuiltinAgentSettings();
   const options = NEXT_MODE_OPTIONS.filter(
     mode =>
-      mode.value === 'code' ||
+      getCloudAgentBuiltinAgent(mode.value)?.canDisable === false ||
       mode.value === props.value ||
       (agents !== undefined && agents[mode.value]?.disable !== true)
   );

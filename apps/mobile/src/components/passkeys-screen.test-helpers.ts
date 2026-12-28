@@ -93,9 +93,10 @@ const windowSize = vi.hoisted(() => ({ width: 411, height: 914 }));
 const toastSuccess = vi.hoisted(() => vi.fn());
 const toastError = vi.hoisted(() => vi.fn());
 const confirmSpy = vi.hoisted(() => vi.fn());
+const announceForAccessibility = vi.hoisted(() => vi.fn());
 // `vi.hoisted` results cannot be exported at their declaration (vitest hoists
 // them above the export), so they are exported after the declaration instead.
-export { browser, confirmSpy, list, store, toastError, toastSuccess };
+export { announceForAccessibility, browser, confirmSpy, list, store, toastError, toastSuccess };
 
 /**
  * The confirmation the stubbed `useConfirmDialog` captured; mirrors the
@@ -155,6 +156,7 @@ vi.mock('@/lib/auth/auth-browser', () => ({
 }));
 vi.mock('sonner-native', () => ({ toast: { success: toastSuccess, error: toastError } }));
 vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility },
   I18nManager: { isRTL: false },
   Modal: 'Modal',
   Platform: { OS: 'ios' },

@@ -30,6 +30,15 @@ describe('getDirectByokModelChatApis', () => {
   });
 });
 
+test.each([
+  ['chutes-byok', 'chutes-byok/amazon-fmr/ergo-tee'],
+  ['ollama-cloud', 'ollama-cloud/muse-spark-open'],
+])('%s lists %s for Chat Completions, the only API it serves', (providerId, modelId) => {
+  const provider = directByokProviderList.find(({ id }) => id === providerId);
+  expect(provider?.supportedChatApis).toEqual(['chat_completions']);
+  expect(provider?.getAiSdkProvider?.(modelId)).toEqual({ aiSdkProvider: undefined });
+});
+
 describe('per-model chat APIs and upstream ids', () => {
   const model = { id: 'public-id', name: 'Model', context_length: 1, max_completion_tokens: 1 };
   const perModelProvider = {

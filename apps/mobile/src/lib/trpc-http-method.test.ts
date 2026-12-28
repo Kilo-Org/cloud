@@ -39,6 +39,7 @@ vi.mock('expo-secure-store', () => ({
 vi.mock('@/lib/storage-keys', () => ({
   ACTIVE_USER_ID_KEY: 'active-user-id',
   AUTH_TOKEN_KEY: 'auth-token',
+  LIVE_ACTIVITY_KEY: 'live-activity-enabled',
   ORGANIZATION_STORAGE_KEY: 'organization',
   TOKEN_EXPIRES_AT_KEY: 'token-expires-at',
 }));

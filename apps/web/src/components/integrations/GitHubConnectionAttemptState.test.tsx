@@ -1,5 +1,8 @@
+import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { GitHubConnectionAttemptState } from './GitHubConnectionAttemptState';
+
+Object.assign(globalThis, { React });
 
 const baseProps = {
   isLoading: false,

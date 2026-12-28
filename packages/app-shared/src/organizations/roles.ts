@@ -1,9 +1,38 @@
 // Canonical organization role values. The web validator's OrganizationRoleSchema
 // (packages/web-shared/src/lib/organizations/organization-types.ts, a
-// z.enum(ORGANIZATION_ROLES)) and packages/db's OrganizationRole type must stay in
-// sync with this list.
+// z.enum(ORGANIZATION_ROLES)), @kilocode/db/schema-types, and
+// @kilocode/uts-contracts derive from or re-export this list and type directly.
 export const ORGANIZATION_ROLES = ['owner', 'admin', 'member', 'billing_manager'] as const;
 export type OrganizationRole = (typeof ORGANIZATION_ROLES)[number];
+
+/**
+ * Organization roles whose members may access organization code/session
+ * surfaces such as Discord sessions, bot grants, factory workflows, work-grant
+ * automation, and webhook triggers. Billing managers are excluded: the role
+ * carries no code access.
+ */
+export const ORGANIZATION_SESSION_ACCESS_ROLES = [
+  'owner',
+  'admin',
+  'member',
+] as const satisfies readonly OrganizationRole[];
+
+/**
+ * Organization roles permitted to act in an AI attribution organization. Narrower
+ * than {@link ORGANIZATION_SESSION_ACCESS_ROLES}: non-member staff roles such as
+ * `admin` and `billing_manager` never stand in for the attribution Worker's own check.
+ */
+export const ATTRIBUTION_ORGANIZATION_ROLES = [
+  'owner',
+  'member',
+] as const satisfies readonly OrganizationRole[];
+export type AttributionOrganizationRole = (typeof ATTRIBUTION_ORGANIZATION_ROLES)[number];
+
+export function isAttributionOrganizationRole(
+  role: OrganizationRole | undefined
+): role is AttributionOrganizationRole {
+  return ATTRIBUTION_ORGANIZATION_ROLES.some(allowed => allowed === role);
+}
 
 /** Rank of each role in the precedence below; a canonical role with no rank fails typecheck. */
 const ORGANIZATION_ROLE_RANK = {
@@ -90,16 +119,71 @@ export function canManageOrganizationOwners(role: OrganizationRole | undefined):
  * `isMoneyRole` (lib/hooks/use-organization-queries.ts) — both had the
  * identical `role === 'owner' || role === 'billing_manager'` check; `admin`
  * was added because admins hold the same authority as owners.
+ *
+ * Kilo staff (`options.isKiloAdmin`) override the role check, matching the
+ * staff-console override convention of {@link invitableOrganizationRoles} and
+ * {@link assignableOrganizationRoles}. Only pass `isKiloAdmin` for UI that the
+ * backing server procedures also admit for staff; gates on billing-role-only
+ * queries must call this with the role alone.
  */
-export function canManageOrganizationBilling(role: OrganizationRole | undefined): boolean {
+export function canManageOrganizationBilling(
+  role: OrganizationRole | undefined,
+  options: { isKiloAdmin?: boolean } = {}
+): boolean {
+  if (options.isKiloAdmin) {
+    return true;
+  }
   return ORGANIZATION_BILLING_ROLES.some(allowed => allowed === role);
 }
 
-// No shared role-label map: web's getRoleLabel (organization-shared-utils.tsx)
-// has no billing_manager case (falls through its switch default to 'Member'),
-// while mobile's ROLE_LABEL (member-row.tsx) renders 'Billing manager' for
-// that role, and web's other role-label maps (InviteMemberDialog.tsx,
-// MemberRoleDropdown.tsx) render 'Billing Manager' (capital M). Three
-// different renderings for the same role — not shareable. owner/member
-// labels agree ('Owner'/'Member' everywhere) but a partial Record<OrganizationRole, string>
-// isn't a meaningful export, so nothing is shared here.
+const ORGANIZATION_ROLES_EXCLUDING_OWNER: readonly OrganizationRole[] = ORGANIZATION_ROLES.filter(
+  role => role !== 'owner'
+);
+
+/**
+ * Roles the caller may offer when inviting a member. Owners (and Kilo staff,
+ * through the staff-console override) may invite any role; admins may invite
+ * every role except owner; billing managers may invite only plain members;
+ * members and unknown callers receive no options.
+ */
+export function invitableOrganizationRoles(
+  role: OrganizationRole | undefined,
+  options: { isKiloAdmin?: boolean } = {}
+): OrganizationRole[] {
+  if (options.isKiloAdmin || canManageOrganizationOwners(role)) {
+    return [...ORGANIZATION_ROLES];
+  }
+  if (canManageOrganization(role)) {
+    return [...ORGANIZATION_ROLES_EXCLUDING_OWNER];
+  }
+  if (canManageOrganizationBilling(role)) {
+    return ['member'];
+  }
+  return [];
+}
+
+/**
+ * Roles the caller may assign when changing an existing member's role. Owners
+ * (and Kilo staff, through the staff-console override) may assign any role;
+ * admins may assign every role except owner; nobody else may change roles.
+ */
+export function assignableOrganizationRoles(
+  role: OrganizationRole | undefined,
+  options: { isKiloAdmin?: boolean } = {}
+): OrganizationRole[] {
+  if (options.isKiloAdmin || canManageOrganizationOwners(role)) {
+    return [...ORGANIZATION_ROLES];
+  }
+  if (canManageOrganization(role)) {
+    return [...ORGANIZATION_ROLES_EXCLUDING_OWNER];
+  }
+  return [];
+}
+
+/** Canonical web display labels for every organization role. */
+export const ORGANIZATION_ROLE_LABELS = {
+  owner: 'Owner',
+  admin: 'Admin',
+  member: 'Member',
+  billing_manager: 'Billing Manager',
+} as const satisfies Record<OrganizationRole, string>;

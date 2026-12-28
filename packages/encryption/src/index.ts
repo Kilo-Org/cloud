@@ -30,6 +30,7 @@ export {
   parseKeyedEnvelope,
   encryptKeyedEnvelope,
   decryptKeyedEnvelope,
+  hasKeyedEnvelopePrivateKey,
 } from './keyed-envelope';
 
 export type {
@@ -40,6 +41,8 @@ export type {
 } from './keyed-envelope';
 
 export {
+  KILO_KMS_KEY_RING,
+  KILO_KMS_KEY_NAMES,
   GCP_KMS_ENVELOPE_SCHEME,
   GCP_KMS_ENVELOPE_VERSION,
   GCP_KMS_IV_BYTES,
@@ -52,22 +55,51 @@ export {
   isGcpKmsEnvelope,
   classifyEnvelope,
   decryptDualEnvelope,
+  createEncryptedEnvelopeSchema,
+  encryptedEnvelopeSchema,
+  anyEncryptedEnvelopeSchema,
+  aadBoundGcpKmsEnvelopeSchema,
+  aadBoundEnvelopeSchema,
+  bindEnvelopeAad,
+  buildAgentEnvVarAad,
+  buildAgentNetworkSecretAad,
+  buildAgentProfileVarAad,
+  buildAgentProfileNetworkSecretAad,
+  buildAgentProfileMcpSecretAad,
+  buildAwsEc2PutSecretAad,
 } from './gcp-kms';
 
 export type {
+  KiloKmsKeyName,
+  AnyEncryptedEnvelope,
+  EncryptedEnvelopeSchemaOptions,
+  AadBoundGcpKmsEnvelope,
+  AadBoundEnvelope,
+  AgentProfileMcpSection,
+  AgentEnvironmentAadOwner,
   GcpKmsEnvelope,
   GcpKmsEncrypter,
+  PreparedGcpKmsSeal,
   GcpKmsDecrypter,
   GcpKmsCommonOptions,
+  GcpKmsAuthOptions,
+  GcpKmsTokenSourceAuth,
+  GcpKmsFederatedAuth,
+  GcpFederatedBinding,
   GcpKmsDecrypterOptions,
   GcpKmsDekCacheOptions,
+  GcpKmsDekCache,
   EnvelopeClassification,
   DualEnvelopeDecryptOptions,
 } from './gcp-kms';
 
+export { KMS_CALL_CONCURRENCY, mapWithKmsConcurrency } from './kms-concurrency';
+
 export {
   GCP_CLOUD_PLATFORM_SCOPE,
-  createServiceAccountJwtTokenSource,
+  GCP_TOKEN_EXPIRY_MARGIN_MS,
+  GCP_BEARER_TOKEN_PATTERN,
+  gcpBearerTokenSchema,
   createVercelWifAccessTokenSource,
 } from './gcp-kms-auth';
 
@@ -75,7 +107,6 @@ export type {
   GcpAccessToken,
   GcpAccessTokenSource,
   GcpFetch,
-  ServiceAccountJwtTokenSourceOptions,
   VercelWifTokenMinter,
   VercelWifAccessTokenSourceOptions,
 } from './gcp-kms-auth';
@@ -90,18 +121,30 @@ export {
   GcpKmsTransientError,
 } from './gcp-kms-errors';
 
-export type { GcpKmsErrorKind } from './gcp-kms-errors';
+export type { GcpKmsErrorKind, GcpKmsIntegrityReason } from './gcp-kms-errors';
+
+export {
+  GITHUB_USER_TOKEN_ENVELOPE_SCHEME,
+  buildGitHubUserTokenAad,
+} from './github-user-token-envelope';
+
+export type { GitHubUserTokenKind, GitHubUserTokenAppType } from './github-user-token-envelope';
 
 export {
   SshSigningError,
   parseOpenSshEd25519PrivateKey,
   parseOpenSshEd25519PublicKey,
+  parseOpenSshP384PublicKey,
   sshEd25519PublicKeyFromSpkiDer,
+  sshP384PublicKeyFromSpkiDer,
+  p384SshSignatureFromDer,
   generateOpenSshEd25519KeyPair,
   validateGitCommitForSigning,
   buildGitCommitSshSigPreimage,
   verifyGitCommitSshSigRawSignature,
+  verifyGitCommitSshSig,
   signGitCommitSshSigWithRawSigner,
+  signGitCommitSshSigWithP384Key,
   signGitCommitSshSig,
 } from './ssh-signing';
 

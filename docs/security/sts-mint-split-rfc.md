@@ -108,7 +108,7 @@ transient state, which makes a drain-and-cutover safe:
 
 | Object | State | Bound |
 |---|---|---|
-| `DeployTokenDO` | one row per mint in flight, its audit rows and stream | 600 s Cloudflare token TTL; the object's 30 s budget and alarm close a stopped creation as `unknown` |
+| `DeployTokenDO` | one row per mint in flight, its audit rows and stream | up to 3600 s (1 h) Cloudflare token TTL; the object's 30 s budget and alarm close a stopped creation as `unknown` |
 | `GithubAppTokenDO` | the hour's mint rows, the cached installation token and its stream | GitHub installation token lifetime is 1 h |
 | `DbMigrationLeaseDO` | lease rows, revocation retries and the stream | lease TTL is clamped to 1800 s; the sweeper alarm handles revocations |
 

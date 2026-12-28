@@ -7,14 +7,15 @@ option. `createAppAuth` takes an Octokit request function instead, so wrap the c
 below).
 
 The web app, git-token-service, cloud-agent-next, Cloudflare Security Sync and Security Auto
-Analysis use it for an organization with the GitHub egress admin setting enabled or listed in the
-deprecated `GITHUB_EGRESS_ORG_IDS` fallback; every other caller stays on the direct path.
+Analysis use it for an organization with the GitHub egress admin setting enabled; every other
+caller stays on the direct path.
 
 ## Worker helper
 
 The web app builds the client from its STS token source. A Worker uses the helper instead, which
-reads the `GITHUB_EGRESS_ORIGIN` var, mints over the `STS` service binding and shares one
-service-token client per binding:
+reads the `GITHUB_EGRESS_ORIGIN` var and shares one service-token client per binding. Callers pass
+`brokerProof` (a `BrokerProofOptions` value or getter) to mint over the `STS` service binding, or
+the mutually exclusive `serviceTokens` option (for example, a fake in tests):
 
 ```ts
 import { createWorkerGitHubEgressFetch } from '@kilocode/github-egress-client/worker';
@@ -23,7 +24,7 @@ const githubFetch = createWorkerGitHubEgressFetch(
   env,
   'cloudflare-security-sync',
   organizationId,
-  { ctx }
+  { brokerProof, ctx }
 );
 ```
 

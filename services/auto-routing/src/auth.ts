@@ -1,7 +1,18 @@
 import {
+  AUTO_ROUTING_ADMIN_CLASSIFIER_ANALYTICS_PATH,
+  AUTO_ROUTING_ADMIN_CLASSIFIER_MODEL_PATH,
+  AUTO_ROUTING_ADMIN_ROUTING_MODE_PATH,
+  AUTO_ROUTING_CLASSIFY_PATH,
+  AUTO_ROUTING_DECIDE_PATH,
+  AUTO_ROUTING_PREVIEW_PATH,
+  AUTO_ROUTING_PRODUCTION_ORIGIN,
+} from '@kilocode/auto-routing-contracts';
+import {
   STS_AUTO_ROUTING_ADMIN_READ,
   STS_AUTO_ROUTING_ADMIN_WRITE,
+  STS_AUTO_ROUTING_CLASSIFY,
   STS_AUTO_ROUTING_DECIDE,
+  STS_SCOPE_WORKLOADS,
 } from '@kilocode/sts-contracts';
 import {
   createInternalServiceReceiver,
@@ -18,13 +29,13 @@ import { requestContext } from './secrets';
  * public: `/health` liveness, the RFC 9728 metadata, the custom-router decide routes and the 404.
  */
 
-/** The STS audience of this Worker; all three auto-routing scopes belong to it. */
+/** The STS audience of this Worker; all four auto-routing scopes belong to it. */
 export const AUTO_ROUTING_STS_AUDIENCE = STS_AUTO_ROUTING_DECIDE.audience;
 
 /** The counter's receiver label (`INTERNAL_CALLERS`). */
 const RECEIVER = 'auto-routing';
 
-export type RouteFamily = 'adminRead' | 'adminWrite' | 'decide';
+export type RouteFamily = 'adminRead' | 'adminWrite' | 'decide' | 'classify';
 
 /**
  * One route family's STS contract: its one scope and the STS workloads that may call it. STS
@@ -35,11 +46,25 @@ export type RouteContract = { scope: string; workloads: readonly string[] };
 
 export const ROUTE_CONTRACTS: Readonly<Record<RouteFamily, RouteContract>> = {
   /** The web admin pages and the web routing-mode API read the classifier and routing settings. */
-  adminRead: { scope: STS_AUTO_ROUTING_ADMIN_READ.scope, workloads: ['web'] },
+  adminRead: {
+    scope: STS_AUTO_ROUTING_ADMIN_READ.scope,
+    workloads: STS_SCOPE_WORKLOADS[STS_AUTO_ROUTING_ADMIN_READ.scope],
+  },
   /** The same web routes change them. */
-  adminWrite: { scope: STS_AUTO_ROUTING_ADMIN_WRITE.scope, workloads: ['web'] },
+  adminWrite: {
+    scope: STS_AUTO_ROUTING_ADMIN_WRITE.scope,
+    workloads: STS_SCOPE_WORKLOADS[STS_AUTO_ROUTING_ADMIN_WRITE.scope],
+  },
   /** The AI gateway's LLM proxy asks for a routing decision. */
-  decide: { scope: STS_AUTO_ROUTING_DECIDE.scope, workloads: ['ai-gateway'] },
+  decide: {
+    scope: STS_AUTO_ROUTING_DECIDE.scope,
+    workloads: STS_SCOPE_WORKLOADS[STS_AUTO_ROUTING_DECIDE.scope],
+  },
+  /** The AI gateway asks for a manual request classification; a decide token does not reach it. */
+  classify: {
+    scope: STS_AUTO_ROUTING_CLASSIFY.scope,
+    workloads: STS_SCOPE_WORKLOADS[STS_AUTO_ROUTING_CLASSIFY.scope],
+  },
 };
 
 /**
@@ -50,19 +75,30 @@ const RECEIVER_ROUTES = {
   adminRead: { ...ROUTE_CONTRACTS.adminRead, label: 'admin', legacyHeader: 'x-internal-api-key' },
   adminWrite: { ...ROUTE_CONTRACTS.adminWrite, label: 'admin', legacyHeader: 'x-internal-api-key' },
   decide: { ...ROUTE_CONTRACTS.decide, label: 'decide', legacyHeader: 'x-internal-api-key' },
+  classify: { ...ROUTE_CONTRACTS.classify, label: 'classify', legacyHeader: 'x-internal-api-key' },
 } as const satisfies Record<RouteFamily, InternalRouteContract>;
 
 /** Every route this guard governs, method and path exactly as `src/index.ts` registers them. */
-export const GOVERNED_ROUTES: readonly { method: string; path: string; family: RouteFamily }[] = [
-  { method: 'GET', path: '/admin/classifier-model', family: 'adminRead' },
-  { method: 'PUT', path: '/admin/classifier-model', family: 'adminWrite' },
-  { method: 'GET', path: '/admin/routing-mode', family: 'adminRead' },
-  { method: 'PUT', path: '/admin/routing-mode', family: 'adminWrite' },
-  { method: 'GET', path: '/admin/classifier-analytics', family: 'adminRead' },
-  { method: 'POST', path: '/decide', family: 'decide' },
-  { method: 'POST', path: '/preview', family: 'decide' },
-  { method: 'POST', path: '/classify', family: 'decide' },
-];
+export const GOVERNED_ROUTES = [
+  { method: 'GET', path: AUTO_ROUTING_ADMIN_CLASSIFIER_MODEL_PATH, family: 'adminRead' },
+  { method: 'PUT', path: AUTO_ROUTING_ADMIN_CLASSIFIER_MODEL_PATH, family: 'adminWrite' },
+  { method: 'GET', path: AUTO_ROUTING_ADMIN_ROUTING_MODE_PATH, family: 'adminRead' },
+  { method: 'PUT', path: AUTO_ROUTING_ADMIN_ROUTING_MODE_PATH, family: 'adminWrite' },
+  { method: 'GET', path: AUTO_ROUTING_ADMIN_CLASSIFIER_ANALYTICS_PATH, family: 'adminRead' },
+  { method: 'POST', path: AUTO_ROUTING_DECIDE_PATH, family: 'decide' },
+  { method: 'POST', path: AUTO_ROUTING_PREVIEW_PATH, family: 'decide' },
+  { method: 'POST', path: AUTO_ROUTING_CLASSIFY_PATH, family: 'classify' },
+] as const satisfies readonly { method: string; path: string; family: RouteFamily }[];
+
+/** Stable `METHOD /path` key for each governed route, used to key handlers exhaustively. */
+export type GovernedRouteKey = (typeof GOVERNED_ROUTES)[number] extends infer Route
+  ? Route extends {
+      readonly method: infer Method extends string;
+      readonly path: infer Path extends string;
+    }
+    ? `${Method} ${Path}`
+    : never
+  : never;
 
 /** The family of a request, or null; HEAD reaches the GET handler. */
 export function routeFamily(method: string, path: string): RouteFamily | null {
@@ -81,7 +117,7 @@ function createReceiver() {
     receiver: RECEIVER,
     audience: AUTO_ROUTING_STS_AUDIENCE,
     routes: Object.values(RECEIVER_ROUTES),
-    resourceOrigins: { production: 'https://auto-routing.kiloapps.io' },
+    resourceOrigins: { production: AUTO_ROUTING_PRODUCTION_ORIGIN },
     localOrigin: 'http://localhost:8810',
   });
 }

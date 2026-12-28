@@ -1,23 +1,40 @@
+import { ENVIRONMENT_LIMITS } from '@kilocode/cloud-agent-profile';
 import { z } from 'zod';
+import {
+  SANDBOX_IDLE_TIMEOUT_MAX_SECONDS,
+  SANDBOX_IDLE_TIMEOUT_MIN_SECONDS,
+} from '../shared/sandbox-idle-timeout.js';
 import {
   MAX_WORKTREE_CHANGES_FILES,
   worktreeChangesFileSchema,
   worktreeChangesRevisionSchema,
   worktreeChangesScopeSchema,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
-import { SANDBOX_V1_SCOPES } from '@kilocode/uts-contracts';
+import { SANDBOX_V1_SCOPE_VALUES } from '@kilocode/uts-contracts';
 import {
+  CloudAgentMessageResultStatusSchema,
+  MAX_GIT_BRANCH_LENGTH,
+} from '@kilocode/session-ingest-contracts';
+import {
+  controlPlaneAnswersSchema,
   SANDBOX_COMMAND_LIMITS,
   SANDBOX_FILE_MODE_MAX,
   sandboxCommandFields,
 } from '../shared/control-plane-protocol.js';
 import { sandboxTerminalSizeSchema } from '../shared/sandbox-terminal-protocol.js';
+import { isolatedRepositoryPolicy } from '../shared/isolated-repository.js';
+import { ISOLATED_REPOSITORY_MODEL } from '../kilo/isolated-repository-gateway.js';
+import {
+  PUBLIC_SANDBOX_PROVIDERS,
+  SANDBOX_SIZES,
+  STORED_SANDBOX_PROVIDERS,
+} from '../sandbox-v1-catalog.js';
 
 /** The clean public vocabulary of the `/v1` API. No internal provider or harness names leak. */
-export const sandboxProviderSchema = z.enum(['aws-ec2', 'kilo-managed']);
+export const sandboxProviderSchema = z.enum(PUBLIC_SANDBOX_PROVIDERS);
 /** A sandbox read can still report a workspace placed on the retired Vercel compute. */
-const storedSandboxProviderSchema = z.enum(['aws-ec2', 'vercel', 'kilo-managed']);
-export const sandboxSizeSchema = z.enum(['small', 'medium', 'large']);
+const storedSandboxProviderSchema = z.enum(STORED_SANDBOX_PROVIDERS);
+export const sandboxSizeSchema = z.enum(SANDBOX_SIZES);
 export const sandboxStatusSchema = z.enum([
   'starting',
   'running',
@@ -44,7 +61,7 @@ export const repositorySchema = z
         value => value.split('/').every(segment => segment !== '.' && segment !== '..'),
         'repository path segments must not be . or ..'
       ),
-    branch: z.string().min(1).max(256).optional(),
+    branch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
   })
   .describe('One repository to clone into the workspace');
 
@@ -52,18 +69,31 @@ export const createSandboxSchema = z
   .strictObject({
     provider: sandboxProviderSchema.optional(),
     size: sandboxSizeSchema.optional(),
+    repositoryPolicy: isolatedRepositoryPolicy.optional(),
     /**
      * Without an environment: the one repository the sandbox clones. With an
      * environment: branch overrides for repositories the environment already
      * contains; a named repository the environment lacks is refused.
      */
-    repositories: z.array(repositorySchema).max(100).optional(),
+    repositories: z.array(repositorySchema).max(ENVIRONMENT_LIMITS.MAX_REPOSITORIES).optional(),
     environmentId: z.uuid().optional(),
     profileId: z.uuid().optional(),
-    idleTimeoutSeconds: z.int().min(60).max(1800).optional(),
+    idleTimeoutSeconds: z
+      .int()
+      .min(SANDBOX_IDLE_TIMEOUT_MIN_SECONDS)
+      .max(SANDBOX_IDLE_TIMEOUT_MAX_SECONDS)
+      .optional(),
     label: z.string().min(1).max(200).optional(),
   })
   .describe('Create a blank, repository-, environment- or profile-backed sandbox');
+
+export const sandboxPreflightSchema = z.strictObject({
+  repositoryPolicy: isolatedRepositoryPolicy,
+  provider: z.literal('kilo-managed'),
+  organizationId: z.string(),
+  repository: z.string(),
+  model: z.literal(ISOLATED_REPOSITORY_MODEL),
+});
 
 export const patchSandboxSchema = z
   .strictObject({
@@ -239,10 +269,7 @@ export const sendMessageSchema = userTurnSchema.describe('Queue one user turn on
 
 export const replyInteractionSchema = z
   .strictObject({
-    answers: z
-      .array(z.array(z.string().max(10_000)))
-      .min(1)
-      .max(50),
+    answers: controlPlaneAnswersSchema.min(1),
   })
   .describe('Answer one pending question');
 
@@ -285,6 +312,7 @@ export const sandboxInfoSchema = z
     size: sandboxSizeSchema.nullable(),
     persistence: z.enum(['durable', 'ephemeral']).nullable(),
     workspaceMode: z.enum(['blank', 'repository', 'environment']).nullable(),
+    repositoryPolicy: isolatedRepositoryPolicy.optional(),
     repositories: z.array(
       z.strictObject({ platform: z.string(), fullName: z.string(), branch: z.string().nullable() })
     ),
@@ -353,10 +381,39 @@ export const createChatResponseSchema = z.strictObject({
   initialTurn: z.strictObject({ messageId: z.string().nullable() }),
 });
 
+/** The response of queueing one user turn on an existing chat. */
+export const sendMessageResponseSchema = z.strictObject({
+  messageId: z.string().nullable(),
+  delivery: z.string(),
+});
+
+/** A Factory question that was accepted for settlement; the runtime confirms it later. */
+export const factoryQuestionAcceptedSchema = z.strictObject({
+  interactionId: z.string(),
+  status: z.literal('accepted'),
+});
+
+const factoryQuestionSettledSchema = z.strictObject({
+  interactionId: z.string(),
+  status: z.literal('settled'),
+});
+
+/** The response of replying to a pending interaction, including a settled Factory question. */
+export const replyInteractionResponseSchema = z.union([
+  z.strictObject({ replied: z.literal(true) }),
+  factoryQuestionSettledSchema.extend({ replied: z.literal(true) }),
+]);
+
+/** The response of rejecting a pending interaction, including a settled Factory question. */
+export const rejectInteractionResponseSchema = z.union([
+  z.strictObject({ rejected: z.literal(true) }),
+  factoryQuestionSettledSchema.extend({ rejected: z.literal(true) }),
+]);
+
 export const turnSchema = z
   .strictObject({
     messageId: z.string().min(1),
-    status: z.enum(['queued', 'running', 'completed', 'failed', 'interrupted']),
+    status: CloudAgentMessageResultStatusSchema,
     createdAt: z.int(),
     terminalAt: z.int().nullable(),
     failure: z.strictObject({ stage: z.string(), code: z.string() }).nullable(),
@@ -395,7 +452,7 @@ export const meSchema = z
   .strictObject({
     userId: z.string(),
     organizationId: z.string().nullable(),
-    scope: z.enum([SANDBOX_V1_SCOPES.read, SANDBOX_V1_SCOPES.use, SANDBOX_V1_SCOPES.config]),
+    scope: z.enum(SANDBOX_V1_SCOPE_VALUES),
     sandboxApiEnabled: z.boolean(),
   })
   .describe('The authenticated caller');
@@ -417,3 +474,7 @@ export const optionsSchema = z
 export type SandboxInfo = z.infer<typeof sandboxInfoSchema>;
 export type ProcessInfo = z.infer<typeof processInfoSchema>;
 export type ChatInfo = z.infer<typeof chatInfoSchema>;
+export type SendMessageResponse = z.infer<typeof sendMessageResponseSchema>;
+export type FactoryQuestionAccepted = z.infer<typeof factoryQuestionAcceptedSchema>;
+export type ReplyInteractionResponse = z.infer<typeof replyInteractionResponseSchema>;
+export type RejectInteractionResponse = z.infer<typeof rejectInteractionResponseSchema>;

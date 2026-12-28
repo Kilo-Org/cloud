@@ -21,9 +21,10 @@
 // rejected by the producer before they reach the reducer — a single
 // tap can never carry both sides.
 
+import { type ReviewSide } from '@kilocode/app-shared/pr-review';
 import { type DiffLineType } from '@/lib/pr-review/diff/parse-patch';
 
-export type SelectionSide = 'LEFT' | 'RIGHT';
+export type SelectionSide = ReviewSide;
 
 export type SelectionTap = {
   path: string;
@@ -78,17 +79,6 @@ export function selectLine(
     line: endLine,
     selectedText: lines.join('\n'),
   };
-}
-
-export function clearSelection(): null {
-  return null;
-}
-
-export function isLineInSelection(state: SelectionState | null, tap: { line: number }): boolean {
-  if (!state) {
-    return false;
-  }
-  return tap.line >= state.startLine && tap.line <= state.line;
 }
 
 /**

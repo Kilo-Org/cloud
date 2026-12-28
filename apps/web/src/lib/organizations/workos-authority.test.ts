@@ -1,7 +1,13 @@
 import { OrganizationDomainState, type WorkOS } from '@workos-inc/node';
 import { beforeEach, describe, expect, test } from '@jest/globals';
+import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { getWorkOsClient } from '@/lib/workos';
-import { lookupLiveSso, lookupSso, lookupWorkosConnection } from './workos-authority';
+import {
+  lookupLiveSso,
+  lookupRequiredSso,
+  lookupSso,
+  lookupWorkosConnection,
+} from './workos-authority';
 
 jest.mock('@/lib/workos', () => ({ getWorkOsClient: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
@@ -135,6 +141,43 @@ describe('lookupLiveSso', () => {
         verifiedDomains: ['acme.com'],
       },
     });
+  });
+});
+
+describe('lookupRequiredSso', () => {
+  test('shares one effective policy read per request and canonical organization', async () => {
+    jest.mocked(resolveEffectiveOrganizationSsoPolicy).mockResolvedValue({
+      status: 'required',
+      sourceOrganizationId: 'app-org',
+    } as never);
+    providerPages([{ id: 'conn_a', state: 'active', organizationId: 'org_workos' }]);
+    const headers = new Headers();
+
+    await expect(lookupRequiredSso('APP-ORG', headers)).resolves.toEqual({
+      id: 'org_workos',
+      connectionIds: ['conn_a'],
+      verifiedDomains: ['acme.com'],
+    });
+    await expect(lookupRequiredSso('app-org', headers)).resolves.toEqual({
+      id: 'org_workos',
+      connectionIds: ['conn_a'],
+      verifiedDomains: ['acme.com'],
+    });
+    expect(resolveEffectiveOrganizationSsoPolicy).toHaveBeenCalledTimes(1);
+    expect(resolveEffectiveOrganizationSsoPolicy).toHaveBeenCalledWith('app-org');
+  });
+
+  test('does not cache a failed effective policy read for the request', async () => {
+    jest
+      .mocked(resolveEffectiveOrganizationSsoPolicy)
+      .mockRejectedValueOnce(new Error('policy unavailable'))
+      .mockResolvedValue({ status: 'not_required' } as never);
+    providerPages([{ id: 'conn_a', state: 'active', organizationId: 'org_workos' }]);
+    const headers = new Headers();
+
+    await expect(lookupRequiredSso('app-org', headers)).rejects.toThrow('policy unavailable');
+    await expect(lookupRequiredSso('app-org', headers)).resolves.toBeNull();
+    expect(resolveEffectiveOrganizationSsoPolicy).toHaveBeenCalledTimes(2);
   });
 });
 

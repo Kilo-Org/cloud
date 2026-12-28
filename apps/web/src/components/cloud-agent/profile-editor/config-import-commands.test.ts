@@ -1,4 +1,9 @@
 import { describe, it, expect } from '@jest/globals';
+import {
+  EXCLUDED_ARCHIVE_DIRECTORIES,
+  EXCLUDED_ARCHIVE_METADATA_PATTERNS,
+  EXCLUDED_ARCHIVE_ROOT_FILES,
+} from '@kilocode/cloud-agent-profile/import';
 import { detectConfigImportOs, getConfigImportCommands } from './config-import-commands';
 
 describe('detectConfigImportOs', () => {
@@ -28,11 +33,24 @@ describe('getConfigImportCommands', () => {
     );
   });
 
+  it('excludes shared archive directories, metadata, and root files from Unix zip commands', () => {
+    expect(EXCLUDED_ARCHIVE_DIRECTORIES).toEqual(['node_modules', '.git', '__MACOSX']);
+    expect(EXCLUDED_ARCHIVE_METADATA_PATTERNS).toContain('._*');
+    expect(EXCLUDED_ARCHIVE_ROOT_FILES).toContain('tui.json');
+    const [global] = getConfigImportCommands('linux');
+
+    expect(global.command).toContain(
+      "-x 'node_modules/*' '*/node_modules/*' '.git/*' '*/.git/*' '__MACOSX/*' '*/__MACOSX/*' '.DS_Store' '*/.DS_Store' '._*' '*/._*' 'Thumbs.db' '*/Thumbs.db' 'desktop.ini' '*/desktop.ini' 'package.json' 'package-lock.json' 'pnpm-lock.yaml' 'yarn.lock' 'bun.lock' 'bun.lockb' 'tui.json' 'tui.jsonc' '.argus-kilo-integration.lock' '.bash-permission-migrated'"
+    );
+  });
+
   it('uses tar.exe with root-anchored exclusions on Windows', () => {
     const [global] = getConfigImportCommands('windows');
 
     expect(global.command).toContain('tar.exe -a -cf "$HOME\\kilo-config.zip"');
-    expect(global.command).toContain("--exclude '^package.json'");
+    expect(global.command).toContain(
+      "--exclude 'node_modules' --exclude '.git' --exclude '__MACOSX' --exclude '.DS_Store' --exclude '._*' --exclude 'Thumbs.db' --exclude 'desktop.ini' --exclude '^package.json' --exclude '^package-lock.json' --exclude '^pnpm-lock.yaml' --exclude '^yarn.lock' --exclude '^bun.lock' --exclude '^bun.lockb' --exclude '^tui.json' --exclude '^tui.jsonc' --exclude '^.argus-kilo-integration.lock' --exclude '^.bash-permission-migrated'"
+    );
     expect(global.command).toContain('-C "$HOME\\.config\\kilo" .');
   });
 });

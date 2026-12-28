@@ -8,7 +8,7 @@
   "name": "secrets-broker-e2e-sts",
   "main": "sts.ts",
   "compatibility_date": "2026-06-10",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
   "observability": { "traces": { "enabled": false } },
   "rules": [
     {

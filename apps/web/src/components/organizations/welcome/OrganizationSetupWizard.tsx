@@ -50,6 +50,7 @@ import {
   getPreviousOnboardingScreen,
   type OrganizationOnboardingScreen,
 } from './organization-setup-path';
+import { createChecklistRefetchCoalescer } from './checklist-refetch-coalescer';
 
 const GitHubIntegrationDetails = dynamic(
   () =>
@@ -180,10 +181,19 @@ export function OrganizationSetupWizard({ organizationId }: OrganizationSetupWiz
   useEffect(() => {
     checklistRefetchRef.current = checklistQuery.refetch;
   });
+  const [checklistRefetchCoalescer] = useState(() =>
+    createChecklistRefetchCoalescer({
+      refetch: options => checklistRefetchRef.current(options),
+    })
+  );
+  useEffect(() => {
+    checklistRefetchCoalescer.reset();
+    return () => checklistRefetchCoalescer.reset();
+  }, [checklistRefetchCoalescer, organizationId]);
   useEffect(() => {
     const refetchOnReturn = () => {
       if (document.visibilityState === 'visible') {
-        void checklistRefetchRef.current();
+        void checklistRefetchCoalescer.refetch();
       }
     };
     window.addEventListener('focus', refetchOnReturn);
@@ -192,7 +202,7 @@ export function OrganizationSetupWizard({ organizationId }: OrganizationSetupWiz
       window.removeEventListener('focus', refetchOnReturn);
       document.removeEventListener('visibilitychange', refetchOnReturn);
     };
-  }, []);
+  }, [checklistRefetchCoalescer]);
 
   useEffect(() => {
     if (!requestedScreen) return;
@@ -223,7 +233,7 @@ export function OrganizationSetupWizard({ organizationId }: OrganizationSetupWiz
     handledReturnRef.current = returnKey;
 
     const handleReturn = async () => {
-      const result = await checklistQuery.refetch();
+      const result = await checklistRefetchCoalescer.refetch();
       const cleanScreen = 'source-control';
       const completed = result.data?.steps.find(step => step.key === cleanScreen)?.done ?? false;
 
@@ -245,7 +255,7 @@ export function OrganizationSetupWizard({ organizationId }: OrganizationSetupWiz
     };
 
     void handleReturn();
-  }, [checklistQuery, organizationId, router, searchParams]);
+  }, [checklistRefetchCoalescer, organizationId, router, searchParams]);
 
   const navigate = (screen: OrganizationOnboardingScreen) => {
     setStatusMessage('');

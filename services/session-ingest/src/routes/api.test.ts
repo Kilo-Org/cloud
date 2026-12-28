@@ -1,6 +1,7 @@
 import {
   cli_session_retirements,
   cloud_agent_worktrees,
+  kilocode_users,
   shared_cloud_agent_sessions,
 } from '@kilocode/db/schema';
 import { createHash } from 'node:crypto';
@@ -109,7 +110,7 @@ type TestBindings = {
   };
   CONNECTION_TICKET_DO: {
     get: ReturnType<typeof vi.fn>;
-    newUniqueId: ReturnType<typeof vi.fn>;
+    idFromName: ReturnType<typeof vi.fn>;
   };
   DIRECT_INGEST_MAX_BYTES: string;
   STS: ReturnType<typeof testSts>;
@@ -134,10 +135,13 @@ function makeTestEnv(overrides: Partial<TestBindings> = {}): TestBindings {
     },
     CONNECTION_TICKET_DO: {
       get: vi.fn(),
-      newUniqueId: vi.fn(),
+      idFromName: vi.fn(),
     },
     DIRECT_INGEST_MAX_BYTES: '4194304',
-    STS: testSts({ SESSION_SHARE_JWT_SECRET: 'session-share-secret-for-tests-32-bytes' }),
+    STS: testSts({
+      SESSION_SHARE_JWT_SECRET: 'session-share-secret-for-tests-32-bytes',
+      NEXTAUTH_SECRET: 'next-auth-secret-for-tests-32-bytes',
+    }),
     SESSION_SHARE_TOKEN_MIN_IAT: '0',
     ...overrides,
   };
@@ -148,6 +152,22 @@ function makeApiApp(options?: {
   internalAssertion?: boolean;
   userBearer?: 'uts';
   deviceSessionId?: string;
+  runtimeSession?: { rootSessionId: string; organizationId: string | null };
+  legacyOrganizationId?: string;
+  legacyInteractive?: boolean;
+  legacySsoOrganizationId?: string;
+  utsSession?: { sid: string; issuedAt: number; expiresAt: number; kid?: string };
+  ticketSession?: {
+    sub: string;
+    sid: string;
+    issuedAt: number;
+    expiresAt: number;
+    confirmedAt: number;
+    kid?: string;
+  };
+  grantSsoAuthenticated?: boolean;
+  grantSsoOrganizationId?: string;
+  utsUploadOrganizationId?: string | null;
   reportUnhandledFailures?: boolean;
 }) {
   const app = new Hono<{
@@ -158,6 +178,22 @@ function makeApiApp(options?: {
       internalAssertion?: boolean;
       userBearer?: 'uts';
       device_session_id?: string;
+      runtimeSession?: { rootSessionId: string; organizationId: string | null };
+      legacyOrganizationId?: string;
+      legacyInteractive?: boolean;
+      legacySsoOrganizationId?: string;
+      utsSession?: { sid: string; issuedAt: number; expiresAt: number; kid?: string };
+      ticketSession?: {
+        sub: string;
+        sid: string;
+        issuedAt: number;
+        expiresAt: number;
+        confirmedAt: number;
+        kid?: string;
+      };
+      grantSsoAuthenticated?: boolean;
+      grantSsoOrganizationId?: string;
+      utsUploadOrganizationId?: string | null;
     };
   }>();
   app.use('*', async (c, next) => {
@@ -166,6 +202,27 @@ function makeApiApp(options?: {
     c.set('deletionAudience', options?.deletionAudience === true);
     if (options?.userBearer) c.set('userBearer', options.userBearer);
     if (options?.internalAssertion === true) c.set('internalAssertion', true);
+    if (options?.runtimeSession) c.set('runtimeSession', options.runtimeSession);
+    if (options?.legacyOrganizationId !== undefined) {
+      c.set('legacyOrganizationId', options.legacyOrganizationId);
+    }
+    if (options?.legacyInteractive !== undefined) {
+      c.set('legacyInteractive', options.legacyInteractive);
+    }
+    if (options?.legacySsoOrganizationId !== undefined) {
+      c.set('legacySsoOrganizationId', options.legacySsoOrganizationId);
+    }
+    if (options?.utsSession !== undefined) c.set('utsSession', options.utsSession);
+    if (options?.ticketSession !== undefined) c.set('ticketSession', options.ticketSession);
+    if (options?.grantSsoAuthenticated !== undefined) {
+      c.set('grantSsoAuthenticated', options.grantSsoAuthenticated);
+    }
+    if (options?.grantSsoOrganizationId !== undefined) {
+      c.set('grantSsoOrganizationId', options.grantSsoOrganizationId);
+    }
+    if (options?.utsUploadOrganizationId !== undefined) {
+      c.set('utsUploadOrganizationId', options.utsUploadOrganizationId);
+    }
     await next();
   });
   app.route('/', api);
@@ -349,6 +406,20 @@ function makeDbFakes() {
     where: vi.fn((_condition: unknown) => select),
     orderBy: vi.fn(() => select),
     limit: vi.fn(() => select),
+    unionAll: vi.fn(async () => {
+      const manifestRows = await selectResult();
+      const legacyRows = await selectResult();
+      return [
+        ...manifestRows.map(row => ({
+          sourcePriority: 0,
+          ...(row as Record<string, unknown>),
+        })),
+        ...legacyRows.map(row => ({
+          sourcePriority: 1,
+          ...(row as Record<string, unknown>),
+        })),
+      ];
+    }),
     for: vi.fn(() => select),
     then: vi.fn((resolve: (v: unknown) => unknown) =>
       resolve(selectedTable === cli_session_retirements ? retirementResult() : selectResult())
@@ -469,6 +540,45 @@ describe('api routes', () => {
     expect(fns.update).not.toHaveBeenCalled();
   });
 
+  it('POST /workspaces/notify matches the bound organization id case-insensitively', async () => {
+    const organizationId = '550e8400-e29b-41d4-a716-446655440000';
+    const response = await makeApiApp({ legacyOrganizationId: organizationId }).fetch(
+      new Request('http://local/workspaces/notify', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          organizationId: organizationId.toUpperCase(),
+          worktreeIds: [],
+        }),
+      }),
+      makeTestEnv()
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ delivered: 0 });
+    expect(getWorkerDb).not.toHaveBeenCalled();
+  });
+
+  it('POST /workspaces/notify forwards the organization scope to the live fanout', async () => {
+    const organizationId = '00000000-0000-4000-8000-000000000001';
+    const worktreeIds = ['worktree_11111111-1111-4111-8111-111111111111'];
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.selectResult.mockResolvedValueOnce([{ worktreeId: worktreeIds[0] }]);
+    const notifyWorkspaceUpdates = vi.fn(async () => ({ delivered: 1 }));
+    vi.mocked(getUserConnectionDO).mockReturnValue({ notifyWorkspaceUpdates } as never);
+    const response = await makeApiApp().fetch(
+      new Request('http://local/workspaces/notify', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ organizationId, worktreeIds }),
+      }),
+      makeTestEnv()
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ delivered: 1 });
+    expect(notifyWorkspaceUpdates.mock.calls).toEqual([[worktreeIds, organizationId]]);
+  });
+
   it('POST /workspaces/notify rejects the entire batch before notifying when one ID is inaccessible', async () => {
     const worktreeIds = [
       'worktree_11111111-1111-4111-8111-111111111111',
@@ -540,6 +650,7 @@ describe('api routes', () => {
 
     const sessionCache = {
       getAccess: vi.fn(async () => null),
+      getInvalidationEpoch: vi.fn(async () => 0),
       putValidated: vi.fn(async () => undefined),
       remove: vi.fn(async () => undefined),
     };
@@ -621,6 +732,56 @@ describe('api routes', () => {
     expect(notifyUserSessionEvent).not.toHaveBeenCalled();
   });
 
+  it('POST /session enforces the parent retirement fence on child creation', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const parentSessionId = 'ses_11111111111111111111111111';
+    const childSessionId = 'ses_22222222222222222222222222';
+    // First lookup checks the child ID (not retired); second checks the parent ID (retired).
+    fns.retirementResult
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ sessionId: parentSessionId }]);
+    const probe = vi.fn(async () => false);
+    vi.mocked(getSessionIngestDO).mockReturnValue({ isDeleted: probe } as never);
+
+    const app = makeApiApp({ userBearer: 'uts' });
+    const res = await app.fetch(
+      new Request('http://local/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: childSessionId, parentSessionId }),
+      }),
+      makeTestEnv()
+    );
+
+    expect(res.status).toBe(409);
+    await expect(res.json()).resolves.toEqual({ success: false, error: 'session_retired' });
+    expect(fns.retirementResult).toHaveBeenCalledTimes(2);
+    expect(fns.insert).not.toHaveBeenCalled();
+    expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+  });
+
+  it('POST /session rejects oversized JSON bodies with 413 before opening a database handle', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+
+    const res = await makeApiApp().fetch(
+      new Request('http://local/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          sessionId: 'ses_12345678901234567890123456',
+          padding: 'x'.repeat(3000),
+        }),
+      }),
+      makeTestEnv()
+    );
+
+    expect(res.status).toBe(413);
+    expect(fns.transaction).not.toHaveBeenCalled();
+    expect(fns.insert).not.toHaveBeenCalled();
+  });
+
   it('POST /session emits created only for newly inserted rows', async () => {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
@@ -643,6 +804,7 @@ describe('api routes', () => {
 
     const sessionCache = {
       getAccess: vi.fn(async () => null),
+      getInvalidationEpoch: vi.fn(async () => 0),
       putValidated: vi.fn(async () => undefined),
       remove: vi.fn(async () => undefined),
     };
@@ -680,6 +842,7 @@ describe('api routes', () => {
 
     const sessionCache = {
       getAccess: vi.fn(async () => null),
+      getInvalidationEpoch: vi.fn(async () => 0),
       putValidated: vi.fn(async () => undefined),
       remove: vi.fn(async () => undefined),
     };
@@ -727,7 +890,10 @@ describe('api routes', () => {
       isDeleted: tombstone,
       isRetired: tombstone,
     } as never);
-    const sessionCache = { putValidated: vi.fn(async () => undefined) };
+    const sessionCache = {
+      getInvalidationEpoch: vi.fn(async () => 0),
+      putValidated: vi.fn(async () => undefined),
+    };
     vi.mocked(getSessionAccessCacheDO).mockReturnValue(sessionCache as never);
 
     const res = await makeApiApp().fetch(
@@ -774,6 +940,48 @@ describe('api routes', () => {
     expect(notifyUserSessionEvent).not.toHaveBeenCalled();
   });
 
+  it('POST /session overlaps preflight tombstone probe with user admission query', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
+    fns.insert.mockImplementation(() => {
+      throw new Error('inserting a tombstoned ID must not be attempted');
+    });
+    const probeStarted = Promise.withResolvers<void>();
+    const firstProbe = Promise.withResolvers<boolean>();
+    const isDeleted = vi.fn(() => {
+      probeStarted.resolve();
+      return firstProbe.promise;
+    });
+    vi.mocked(getSessionIngestDO).mockReturnValue({ isDeleted } as never);
+
+    const pending = makeApiApp().fetch(
+      new Request('http://local/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: 'ses_12345678901234567890123456' }),
+      }),
+      makeTestEnv()
+    );
+    try {
+      await probeStarted.promise;
+      // The admission query runs while the first tombstone probe is still pending.
+      await vi.waitFor(() => {
+        expect(fns.selectTables).toContain(kilocode_users);
+      });
+      expect(fns.insert).not.toHaveBeenCalled();
+    } finally {
+      firstProbe.resolve(true);
+    }
+
+    const res = await pending;
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ success: false, error: 'session_deleted' });
+    expect(isDeleted).toHaveBeenCalledTimes(1);
+    expect(fns.insert).not.toHaveBeenCalled();
+    expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])(
     'POST /session keeps a new row after an inconclusive preflight: %s',
     async inconclusive => {
@@ -799,6 +1007,7 @@ describe('api routes', () => {
       if (inconclusive) isDeleted.mockRejectedValueOnce(new Error('transient DO outage'));
       vi.mocked(getSessionIngestDO).mockReturnValue({ isDeleted, isRetired: isDeleted } as never);
       vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+        getInvalidationEpoch: vi.fn(async () => 0),
         putValidated: vi.fn(async () => undefined),
       } as never);
 
@@ -844,6 +1053,7 @@ describe('api routes', () => {
     ]);
     vi.mocked(getSessionIngestDO).mockReturnValue({ isDeleted: vi.fn(async () => false) } as never);
     vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getInvalidationEpoch: vi.fn(async () => 0),
       putValidated: vi.fn(async () => undefined),
     } as never);
 
@@ -919,6 +1129,80 @@ describe('api routes', () => {
     expect(notifyUserSessionEvent).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [
+      'timeout',
+      () => new DOMException('Durable Object call deadline exceeded', 'TimeoutError'),
+      'timeout',
+    ],
+    [
+      'transient reset',
+      () => new Error("The Durable Object's code has been updated"),
+      'transient_failure',
+    ],
+  ] as const)(
+    'POST /session returns a retryable 503 when the final tombstone probe fails with %s',
+    async (_name, makeError, outcome) => {
+      const { db, fns } = makeDbFakes();
+      vi.mocked(getWorkerDb).mockReturnValue(db);
+      fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
+      fns.insertResult.mockResolvedValueOnce([
+        {
+          session_id: 'ses_12345678901234567890123456',
+          created_at: '2026-01-01T00:00:00.000Z',
+          updated_at: '2026-01-01T00:00:00.000Z',
+          title: null,
+          created_on_platform: null,
+          organization_id: null,
+          git_url: null,
+          git_branch: null,
+          parent_session_id: null,
+          status: null,
+          status_updated_at: null,
+        },
+      ]);
+      const tombstone = vi
+        .fn<() => Promise<boolean>>(async () => {
+          throw makeError();
+        })
+        .mockResolvedValueOnce(false);
+      vi.mocked(getSessionIngestDO).mockReturnValue({
+        isDeleted: tombstone,
+        isRetired: tombstone,
+      } as never);
+      const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+      try {
+        const res = await makeApiApp().fetch(
+          new Request('http://local/session', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sessionId: 'ses_12345678901234567890123456' }),
+          }),
+          makeTestEnv()
+        );
+        expect(res.status).toBe(503);
+        expect(res.headers.get('retry-after')).toBe('5');
+        expect(await res.json()).toEqual({
+          success: false,
+          error: 'Service temporarily unavailable',
+        });
+        expect(consoleWarn).toHaveBeenCalledWith({
+          event: 'session_create_tombstone_probe_unavailable',
+          outcome,
+        });
+        const logged = JSON.stringify(consoleWarn.mock.calls);
+        expect(logged).not.toContain('usr_test');
+        expect(logged).not.toContain('ses_12345678901234567890123456');
+      } finally {
+        consoleWarn.mockRestore();
+      }
+
+      expect(fns.delete).not.toHaveBeenCalled();
+      expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+    }
+  );
+
   it('POST /session caches a newly created personal session', async () => {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
@@ -940,6 +1224,7 @@ describe('api routes', () => {
     ]);
 
     const sessionCache = {
+      getInvalidationEpoch: vi.fn(async () => 0),
       putValidated: vi.fn(async () => undefined),
     };
     vi.mocked(getSessionAccessCacheDO).mockReturnValue(
@@ -958,17 +1243,121 @@ describe('api routes', () => {
 
     expect(res.status).toBe(200);
     expect(fns.insert).toHaveBeenCalled();
-    expect(sessionCache.putValidated).toHaveBeenCalledWith({
-      sessionId: 'ses_12345678901234567890123456',
-      organizationId: null,
-      cloudAgentSessionScopeId: null,
-    });
+    expect(sessionCache.putValidated).toHaveBeenCalledWith(
+      {
+        sessionId: 'ses_12345678901234567890123456',
+        organizationId: null,
+        cloudAgentSessionScopeId: null,
+      },
+      0
+    );
 
     const json = await res.json();
     expect(json).toEqual({
       id: 'ses_12345678901234567890123456',
       ingestPath: '/api/session/ses_12345678901234567890123456/ingest',
     });
+  });
+
+  it('POST /session caches an organization-bound legacy session under its organization', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
+    fns.insertResult.mockResolvedValueOnce([
+      {
+        session_id: sessionId,
+        created_at: '2026-01-01T00:00:00.000Z',
+        updated_at: '2026-01-01T00:00:00.000Z',
+        title: null,
+        created_on_platform: null,
+        organization_id: organizationId,
+        git_url: null,
+        git_branch: null,
+        parent_session_id: null,
+        status: null,
+        status_updated_at: null,
+      },
+    ]);
+    const sessionCache = {
+      getInvalidationEpoch: vi.fn(async () => 0),
+      putValidated: vi.fn(async () => undefined),
+    };
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue(
+      sessionCache as unknown as ReturnType<typeof getSessionAccessCacheDO>
+    );
+
+    const res = await makeApiApp({ legacyOrganizationId: organizationId }).fetch(
+      new Request('http://local/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId }),
+      }),
+      makeTestEnv()
+    );
+
+    expect(res.status).toBe(200);
+    expect(sessionCache.putValidated).toHaveBeenCalledWith(
+      { sessionId, organizationId, cloudAgentSessionScopeId: null },
+      0
+    );
+  });
+
+  it('POST /session returns 200 without awaiting putValidated and registers it with executionCtx.waitUntil', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
+    fns.insertResult.mockResolvedValueOnce([
+      {
+        session_id: 'ses_12345678901234567890123456',
+        created_at: '2026-01-01T00:00:00.000Z',
+        updated_at: '2026-01-01T00:00:00.000Z',
+        title: null,
+        created_on_platform: null,
+        organization_id: null,
+        git_url: null,
+        git_branch: null,
+        parent_session_id: null,
+        status: null,
+        status_updated_at: null,
+      },
+    ]);
+    const putDeferred = Promise.withResolvers<void>();
+    const putValidated = vi.fn(() => putDeferred.promise);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getInvalidationEpoch: vi.fn(async () => 0),
+      putValidated,
+    } as never);
+    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
+
+    const res = await makeApiApp().fetch(
+      new Request('http://local/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: 'ses_12345678901234567890123456' }),
+      }),
+      makeTestEnv(),
+      { waitUntil } as unknown as ExecutionContext
+    );
+
+    expect(res.status).toBe(200);
+    expect(putValidated).toHaveBeenCalledTimes(1);
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    const warmed = waitUntil.mock.calls[0]?.[0];
+    if (!(warmed instanceof Promise)) {
+      throw new Error('Expected waitUntil to receive the cache warm promise');
+    }
+    let settled = false;
+    void warmed.then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    putDeferred.resolve();
+    await warmed;
+    expect(settled).toBe(true);
   });
 
   it('POST /session succeeds when cache warming is unavailable during rollout', async () => {
@@ -993,7 +1382,10 @@ describe('api routes', () => {
     const putValidated = vi.fn(async () => {
       throw new Error('The RPC receiver does not implement "putValidated".');
     });
-    vi.mocked(getSessionAccessCacheDO).mockReturnValue({ putValidated } as never);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getInvalidationEpoch: vi.fn(async () => 0),
+      putValidated,
+    } as never);
     const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
@@ -1012,10 +1404,373 @@ describe('api routes', () => {
     consoleError.mockRestore();
   });
 
+  it('POST /session fences org-scoped cache warm-up with pre-create invalidation epoch and skips on epoch read failure', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const created = {
+      session_id: sessionId,
+      created_at: '2026-01-01T00:00:00.000Z',
+      updated_at: '2026-01-01T00:00:00.000Z',
+      title: null,
+      created_on_platform: null,
+      organization_id: organizationId,
+      git_url: null,
+      git_branch: null,
+      parent_session_id: null,
+      status: null,
+      status_updated_at: null,
+    };
+
+    const runCreate = async (cacheStub: {
+      getInvalidationEpoch: () => Promise<number>;
+      putValidated: ReturnType<typeof vi.fn>;
+    }) => {
+      const { db, fns } = makeDbFakes();
+      vi.mocked(getWorkerDb).mockReturnValue(db);
+      fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
+      fns.insertResult.mockResolvedValueOnce([created]);
+      fns.executeResult.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({
+        rows: [
+          {
+            revision: 'rev-1',
+            organizationId,
+            cloudAgentSessionId: null,
+            cloudAgentSessionScopeId: null,
+            cloudAgentWorktreeId: null,
+            authorized: true,
+          },
+        ],
+      });
+      vi.mocked(getSessionAccessCacheDO).mockReturnValue(cacheStub as never);
+      const pending: Promise<unknown>[] = [];
+      const res = await makeApiApp({
+        runtimeSession: { rootSessionId: sessionId, organizationId },
+      }).fetch(
+        new Request('http://local/session', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ sessionId }),
+        }),
+        makeTestEnv(),
+        { waitUntil: (promise: Promise<unknown>) => pending.push(promise) } as never
+      );
+      await Promise.all(pending);
+      return { res, transactionOrder: fns.transaction.mock.invocationCallOrder[0] };
+    };
+
+    // Revocation between create and warm-up bumps epoch so stale warm-up is rejected.
+    let liveEpoch = 4;
+    const stored = new Map<string, unknown>();
+    const getInvalidationEpoch = vi.fn(async () => liveEpoch);
+    const putValidated = vi.fn(async (entry: { sessionId: string }, expectedEpoch?: number) => {
+      if (expectedEpoch !== undefined && expectedEpoch !== liveEpoch) return;
+      stored.set(entry.sessionId, entry);
+    });
+    const first = await runCreate({
+      getInvalidationEpoch: async () => {
+        const epoch = await getInvalidationEpoch();
+        liveEpoch += 1;
+        return epoch;
+      },
+      putValidated,
+    });
+    expect(first.res.status).toBe(200);
+    expect(getInvalidationEpoch.mock.invocationCallOrder[0]).toBeLessThan(first.transactionOrder);
+    expect(putValidated).toHaveBeenCalledWith(
+      { sessionId, organizationId, cloudAgentSessionScopeId: null },
+      4
+    );
+    expect(stored.has(sessionId)).toBe(false);
+
+    // If reading the epoch fails, org-scoped warm-up is skipped completely.
+    const skippedPut = vi.fn(async () => undefined);
+    const second = await runCreate({
+      getInvalidationEpoch: async () => {
+        throw new Error('cache DO unavailable');
+      },
+      putValidated: skippedPut,
+    });
+    expect(second.res.status).toBe(200);
+    expect(skippedPut).not.toHaveBeenCalled();
+  });
+
+  it('POST /session completes the invalidation epoch read before the transaction starts', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
+    fns.insertResult.mockResolvedValueOnce([
+      {
+        session_id: sessionId,
+        created_at: '2026-01-01T00:00:00.000Z',
+        updated_at: '2026-01-01T00:00:00.000Z',
+        title: null,
+        created_on_platform: null,
+        organization_id: null,
+        git_url: null,
+        git_branch: null,
+        parent_session_id: null,
+        status: null,
+        status_updated_at: null,
+      },
+    ]);
+    const epochDeferred = Promise.withResolvers<number>();
+    const epochStarted = Promise.withResolvers<void>();
+    const getInvalidationEpoch = vi.fn(() => {
+      epochStarted.resolve();
+      return epochDeferred.promise;
+    });
+    const putValidated = vi.fn(async () => undefined);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getInvalidationEpoch,
+      putValidated,
+    } as never);
+
+    const pending: Promise<unknown>[] = [];
+    const resPromise = makeApiApp().fetch(
+      new Request('http://local/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId }),
+      }),
+      makeTestEnv(),
+      { waitUntil: (promise: Promise<unknown>) => pending.push(promise) } as never
+    );
+    await epochStarted.promise;
+    await Promise.resolve();
+
+    // The transaction must not begin until the epoch snapshot has completed.
+    expect(fns.transaction).not.toHaveBeenCalled();
+    expect(fns.insert).not.toHaveBeenCalled();
+
+    epochDeferred.resolve(7);
+    const res = await resPromise;
+    expect(res.status).toBe(200);
+    expect(getInvalidationEpoch).toHaveBeenCalledTimes(1);
+    expect(getInvalidationEpoch.mock.invocationCallOrder[0]).toBeLessThan(
+      fns.transaction.mock.invocationCallOrder[0]
+    );
+    expect(fns.insert).toHaveBeenCalledTimes(1);
+
+    await Promise.all(pending);
+    expect(putValidated).toHaveBeenCalledWith(
+      { sessionId, organizationId: null, cloudAgentSessionScopeId: null },
+      7
+    );
+  });
+
+  it('POST /session bounds the invalidation epoch read by its deadline and skips cache warm', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const sessionId = 'ses_12345678901234567890123456';
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
+    fns.insertResult.mockResolvedValueOnce([
+      {
+        session_id: sessionId,
+        created_at: '2026-01-01T00:00:00.000Z',
+        updated_at: '2026-01-01T00:00:00.000Z',
+        title: null,
+        created_on_platform: null,
+        organization_id: null,
+        git_url: null,
+        git_branch: null,
+        parent_session_id: null,
+        status: null,
+        status_updated_at: null,
+      },
+    ]);
+    const epochStarted = Promise.withResolvers<void>();
+    const getInvalidationEpoch = vi.fn(() => {
+      epochStarted.resolve();
+      return new Promise<number>(() => undefined);
+    });
+    const putValidated = vi.fn(async () => undefined);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getInvalidationEpoch,
+      putValidated,
+    } as never);
+
+    const pending: Promise<unknown>[] = [];
+    const resPromise = makeApiApp().fetch(
+      new Request('http://local/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId }),
+      }),
+      makeTestEnv(),
+      { waitUntil: (promise: Promise<unknown>) => pending.push(promise) } as never
+    );
+    await epochStarted.promise;
+    await Promise.resolve();
+    expect(fns.transaction).not.toHaveBeenCalled();
+    const cacheCall = vi.mocked(getSessionAccessCacheDO).mock.calls[0];
+    const retry = cacheCall?.[2]?.retry;
+    if (retry === undefined || !('timeoutMs' in retry)) {
+      throw new Error('Expected a deadline-bounded retry window');
+    }
+    expect(retry.timeoutMs).toBeGreaterThan(0);
+    expect(retry.timeoutMs).toBeLessThanOrEqual(2_000);
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    const res = await resPromise;
+    expect(res.status).toBe(200);
+    expect(fns.insert).toHaveBeenCalledTimes(1);
+    expect(putValidated).not.toHaveBeenCalled();
+    await Promise.all(pending);
+    expect(putValidated).not.toHaveBeenCalled();
+  });
+
+  it('POST /session starts the preflight tombstone probe before the transaction and overlaps setup', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
+    fns.insertResult.mockResolvedValueOnce([
+      {
+        session_id: sessionId,
+        created_at: '2026-01-01T00:00:00.000Z',
+        updated_at: '2026-01-01T00:00:00.000Z',
+        title: null,
+        created_on_platform: null,
+        organization_id: null,
+        git_url: null,
+        git_branch: null,
+        parent_session_id: null,
+        status: null,
+        status_updated_at: null,
+      },
+    ]);
+    const preflightProbe = Promise.withResolvers<boolean>();
+    const probeStarted = Promise.withResolvers<void>();
+    const epochDeferred = Promise.withResolvers<number>();
+    const epochStarted = Promise.withResolvers<void>();
+    const isDeleted = vi
+      .fn<() => Promise<boolean>>()
+      .mockImplementationOnce(() => {
+        probeStarted.resolve();
+        return preflightProbe.promise;
+      })
+      .mockResolvedValueOnce(false);
+    vi.mocked(getSessionIngestDO).mockReturnValue({ isDeleted } as never);
+    const getInvalidationEpoch = vi.fn(() => {
+      epochStarted.resolve();
+      return epochDeferred.promise;
+    });
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getInvalidationEpoch,
+      putValidated: vi.fn(async () => undefined),
+    } as never);
+
+    const resPromise = makeApiApp().fetch(
+      new Request('http://local/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId }),
+      }),
+      makeTestEnv()
+    );
+    await Promise.all([probeStarted.promise, epochStarted.promise]);
+
+    // The preflight probe overlaps both the epoch read and the transaction wait.
+    expect(isDeleted).toHaveBeenCalledTimes(1);
+    expect(fns.transaction).not.toHaveBeenCalled();
+    expect(fns.selectTables).not.toContain(kilocode_users);
+
+    epochDeferred.resolve(5);
+    await vi.waitFor(() => {
+      expect(fns.selectTables).toContain(kilocode_users);
+    });
+    expect(isDeleted.mock.invocationCallOrder[0]).toBeLessThan(
+      getInvalidationEpoch.mock.invocationCallOrder[0]
+    );
+    expect(getInvalidationEpoch.mock.invocationCallOrder[0]).toBeLessThan(
+      fns.transaction.mock.invocationCallOrder[0]
+    );
+    expect(fns.insert).not.toHaveBeenCalled();
+
+    preflightProbe.resolve(false);
+    const res = await resPromise;
+    expect(res.status).toBe(200);
+    expect(isDeleted).toHaveBeenCalledTimes(2);
+  });
+
+  it('POST /session fences personal cache warm-up against a remove() between create and waitUntil warm-up', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
+    fns.insertResult.mockResolvedValueOnce([
+      {
+        session_id: sessionId,
+        created_at: '2026-01-01T00:00:00.000Z',
+        updated_at: '2026-01-01T00:00:00.000Z',
+        title: null,
+        created_on_platform: null,
+        organization_id: null,
+        git_url: null,
+        git_branch: null,
+        parent_session_id: null,
+        status: null,
+        status_updated_at: null,
+      },
+    ]);
+
+    let liveEpoch = 2;
+    const stored = new Map<string, unknown>();
+    const warmGate = Promise.withResolvers<void>();
+    const getInvalidationEpoch = vi.fn(async () => liveEpoch);
+    const remove = vi.fn(async (id: string) => {
+      liveEpoch += 1;
+      stored.delete(id);
+    });
+    const putValidated = vi.fn(async (entry: { sessionId: string }, expectedEpoch?: number) => {
+      await warmGate.promise;
+      if (expectedEpoch !== undefined && expectedEpoch !== liveEpoch) return;
+      stored.set(entry.sessionId, entry);
+    });
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getInvalidationEpoch,
+      putValidated,
+      remove,
+    } as never);
+
+    const pending: Promise<unknown>[] = [];
+    const res = await makeApiApp().fetch(
+      new Request('http://local/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId }),
+      }),
+      makeTestEnv(),
+      { waitUntil: (promise: Promise<unknown>) => pending.push(promise) } as never
+    );
+
+    expect(res.status).toBe(200);
+    expect(getInvalidationEpoch.mock.invocationCallOrder[0]).toBeLessThan(
+      fns.transaction.mock.invocationCallOrder[0]
+    );
+    // Simulate a delete/remove invalidating the session before the waitUntil warm-up lands.
+    await remove(sessionId);
+    warmGate.resolve();
+    await Promise.all(pending);
+
+    expect(putValidated).toHaveBeenCalledWith(
+      { sessionId, organizationId: null, cloudAgentSessionScopeId: null },
+      2
+    );
+    expect(stored.has(sessionId)).toBe(false);
+  });
+
   it('POST /session returns 403 and does not insert when blocked_reason is set', async () => {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
     fns.selectResult.mockResolvedValueOnce([{ blocked_reason: 'tos' }]);
+    const putValidated = vi.fn(async () => undefined);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getInvalidationEpoch: vi.fn(async () => 0),
+      putValidated,
+    } as never);
 
     const res = await makeApiApp().fetch(
       new Request('http://local/session', {
@@ -1029,7 +1784,7 @@ describe('api routes', () => {
     expect(res.status).toBe(403);
     expect(fns.insert).not.toHaveBeenCalled();
     expect(notifyUserSessionEvent).not.toHaveBeenCalled();
-    expect(getSessionAccessCacheDO).not.toHaveBeenCalled();
+    expect(putValidated).not.toHaveBeenCalled();
   });
 
   it('POST /session returns 403 and does not insert when the block timestamp is set', async () => {
@@ -1057,6 +1812,11 @@ describe('api routes', () => {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
     fns.selectResult.mockResolvedValueOnce([]);
+    const putValidated = vi.fn(async () => undefined);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getInvalidationEpoch: vi.fn(async () => 0),
+      putValidated,
+    } as never);
 
     const res = await makeApiApp().fetch(
       new Request('http://local/session', {
@@ -1070,7 +1830,7 @@ describe('api routes', () => {
     expect(res.status).toBe(403);
     expect(fns.insert).not.toHaveBeenCalled();
     expect(notifyUserSessionEvent).not.toHaveBeenCalled();
-    expect(getSessionAccessCacheDO).not.toHaveBeenCalled();
+    expect(putValidated).not.toHaveBeenCalled();
   });
 
   it('POST /session/:sessionId/ingest streams to R2 after access is resolved', async () => {
@@ -1091,10 +1851,14 @@ describe('api routes', () => {
     );
 
     expect(res.status).toBe(200);
-    expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(env, {
-      kiloUserId: 'usr_test',
-      kiloSessionId: 'ses_12345678901234567890123456',
-    });
+    expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(
+      env,
+      {
+        kiloUserId: 'usr_test',
+        kiloSessionId: 'ses_12345678901234567890123456',
+      },
+      undefined
+    );
     expect(env.SESSION_INGEST_R2.put).toHaveBeenCalledTimes(1);
     expect(env.INGEST_QUEUE.send).toHaveBeenCalledTimes(1);
 
@@ -1106,6 +1870,31 @@ describe('api routes', () => {
     });
     expect(queueMsg['r2Key']).toMatch(/^ingest\/usr_test\/ses_12345678901234567890123456\//);
     expect(typeof queueMsg['ingestedAt']).toBe('number');
+  });
+
+  it('POST /session/:sessionId/ingest preserves a personal UTS upload tenant sentinel', async () => {
+    const { db } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const env = makeTestEnv();
+    const res = await makeApiApp({ userBearer: 'uts', utsUploadOrganizationId: null }).fetch(
+      new Request('http://local/session/ses_12345678901234567890123456/ingest', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ data: [] }),
+      }),
+      env
+    );
+
+    expect(res.status).toBe(200);
+    expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(
+      env,
+      {
+        kiloUserId: 'usr_test',
+        kiloSessionId: 'ses_12345678901234567890123456',
+        expectedOrganizationId: null,
+      },
+      undefined
+    );
   });
 
   it('labels an ingest access lookup failure and keeps the 500 response', async () => {
@@ -2230,6 +3019,37 @@ describe('api routes', () => {
       warn.mockRestore();
     });
 
+    it('returns a retryable 503 when direct staging fails with a transient R2 error', async () => {
+      const { app } = prepareIngestRoute();
+      const env = makeTestEnv({ DIRECT_INGEST_MAX_BYTES: 'invalid' });
+      env.SESSION_INGEST_R2.put.mockRejectedValueOnce(
+        new Error('put: We encountered an internal error. Please try again. (10001)')
+      );
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      try {
+        const response = await app.fetch(ingestRequest('{}'), env);
+
+        expect(response.status).toBe(503);
+        expect(response.headers.get('retry-after')).toBe('5');
+        expect(await response.json()).toEqual({
+          success: false,
+          error: 'Service temporarily unavailable',
+        });
+        expect(warn).toHaveBeenCalledWith({
+          event: 'direct_ingest_unavailable',
+          stage: 'staging_upload',
+          outcome: 'transient_failure',
+        });
+        const logged = JSON.stringify(warn.mock.calls);
+        expect(logged).not.toContain('usr_test');
+        expect(logged).not.toContain('ses_12345678901234567890123456');
+        expect(logged).not.toContain('We encountered an internal error');
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
     it('returns 413 when actual bytes exceed the declaration', async () => {
       const { app, ingest } = prepareIngestRoute();
       const env = makeTestEnv();
@@ -2635,6 +3455,33 @@ describe('api routes', () => {
     expect(getSessionIngestDO).not.toHaveBeenCalled();
   });
 
+  it('GET /session/:sessionId/diff returns 404 when the stored diff is missing', async () => {
+    const ingestStub = {
+      readSessionDiff: vi.fn(async () => ({ kind: 'missing' as const })),
+    };
+    vi.mocked(getSessionIngestDO).mockReturnValue(
+      ingestStub as unknown as ReturnType<typeof getSessionIngestDO>
+    );
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const res = await makeApiApp().fetch(
+        new Request('http://local/session/ses_12345678901234567890123456/diff', { method: 'GET' }),
+        makeTestEnv()
+      );
+
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ success: false, error: 'session_diff_missing' });
+      expect(log).toHaveBeenCalledWith({
+        event: 'session_diff_read',
+        sessionId: 'ses_12345678901234567890123456',
+        outcome: 'missing',
+        fileCount: 0,
+      });
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('GET /session/:sessionId/export passes an upToMessageId cut to the DO export', async () => {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
@@ -2642,7 +3489,6 @@ describe('api routes', () => {
 
     const payload = JSON.stringify({ info: {}, messages: [], sessionDiff: [] });
     const ingestStub = {
-      hasMessageItem: vi.fn(async () => true),
       getAllStream: vi.fn(async () => new Response(payload).body!),
     };
     vi.mocked(getSessionIngestDO).mockReturnValue(
@@ -2660,7 +3506,6 @@ describe('api routes', () => {
 
     expect(res.status).toBe(200);
     expect(await res.text()).toBe(payload);
-    expect(ingestStub.hasMessageItem).toHaveBeenCalledWith('msg_02');
     expect(ingestStub.getAllStream).toHaveBeenCalledWith('msg_02');
   });
 
@@ -2670,8 +3515,7 @@ describe('api routes', () => {
     fns.selectResult.mockResolvedValueOnce([{ session_id: 'ses_12345678901234567890123456' }]);
 
     const ingestStub = {
-      hasMessageItem: vi.fn(async () => false),
-      getAllStream: vi.fn(),
+      getAllStream: vi.fn(async () => null),
     };
     vi.mocked(getSessionIngestDO).mockReturnValue(
       ingestStub as unknown as ReturnType<typeof getSessionIngestDO>
@@ -2688,7 +3532,7 @@ describe('api routes', () => {
 
     expect(res.status).toBe(404);
     expect(await res.json()).toEqual({ success: false, error: 'clone_cut_not_found' });
-    expect(ingestStub.getAllStream).not.toHaveBeenCalled();
+    expect(ingestStub.getAllStream).toHaveBeenCalledWith('msg_99');
   });
 
   it('GET /session/:sessionId/export returns 400 for an invalid upToMessageId', async () => {
@@ -3301,6 +4145,81 @@ describe('api routes', () => {
     const logged = JSON.stringify(log.mock.calls);
     expect(logged).not.toContain('do-not-log-model-value');
     expect(logged).not.toContain('do-not-log-part-text');
+    log.mockRestore();
+  });
+
+  it('serves a page whose assistant errors are ContentFilterError or a name this contract does not list', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.selectResult.mockResolvedValue([{ session_id: 'ses_12345678901234567890123456' }]);
+
+    const assistantMessage = (id: string, error: unknown) => ({
+      info: {
+        id,
+        sessionID: 'ses_12345678901234567890123456',
+        role: 'assistant',
+        time: { created: 1761000000100, completed: 1761000000200 },
+        parentID: 'msg_user_01',
+        modelID: 'claude',
+        providerID: 'anthropic',
+        mode: 'code',
+        agent: 'build',
+        path: { cwd: '/', root: '/' },
+        cost: 0,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        error,
+      },
+      parts: [],
+    });
+    const readKiloSdkMessages = vi.fn(async () => ({
+      messages: [
+        assistantMessage('msg_asst_01', {
+          name: 'ContentFilterError',
+          data: { message: 'blocked by policy' },
+        }),
+        assistantMessage('msg_asst_02', {
+          name: 'FutureQuotaError',
+          data: { message: 'quota hit' },
+        }),
+      ],
+      nextCursor: null,
+      omittedItemCount: 0,
+    }));
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.mocked(getSessionIngestDO).mockReturnValue({ readKiloSdkMessages } as never);
+
+    const res = await makeApiApp().fetch(
+      new Request('http://local/session/ses_12345678901234567890123456/messages?limit=50', {
+        method: 'GET',
+      }),
+      makeTestEnv()
+    );
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body).toMatchObject({
+      success: true,
+      history: {
+        messages: [
+          {
+            info: {
+              error: { name: 'ContentFilterError', data: { message: 'blocked by policy' } },
+            },
+          },
+          {
+            info: {
+              error: {
+                name: 'UnknownError',
+                data: { message: 'quota hit', originalName: 'FutureQuotaError' },
+              },
+            },
+          },
+        ],
+      },
+    });
+    expect(readKiloSdkMessages).toHaveBeenCalledTimes(1);
+    expect(log).not.toHaveBeenCalledWith(expect.objectContaining({ outcome: 'invalid_data' }));
+    expect(JSON.stringify(log.mock.calls)).not.toContain('invalid_data');
     log.mockRestore();
   });
 
@@ -4624,6 +5543,10 @@ describe('api routes', () => {
     >();
     const sessionCache = {
       getAccess: vi.fn(async (id: string) => cachedSessions.get(id) ?? null),
+      getAccessWithEpoch: vi.fn(async (id: string) => ({
+        access: cachedSessions.get(id) ?? null,
+        epoch: 0,
+      })),
       putValidated: vi.fn(
         async (entry: {
           sessionId: string;
@@ -5911,6 +6834,59 @@ describe('api routes', () => {
     expect(fns.selectFor).toHaveBeenCalledWith('update');
   });
 
+  it('POST /session/:sessionId/unshare re-checks live organization membership inside the transaction', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const ingestStub = shareIngestStub();
+    vi.mocked(getSessionIngestDO).mockReturnValue(
+      ingestStub as unknown as ReturnType<typeof getSessionIngestDO>
+    );
+    // Stale/cached admission passed resolveAccessibleKiloSession, but live membership is gone.
+    vi.mocked(resolveAccessibleKiloSession).mockResolvedValueOnce({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId,
+      cloudAgentSessionScopeId: null,
+    });
+    fns.selectResult
+      .mockResolvedValueOnce([{ publicId: 'org-generation', organizationId }])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ directRole: null, inheritedRole: null }]);
+
+    const denied = await makeApiApp().fetch(
+      new Request('http://local/session/ses_12345678901234567890123456/unshare', {
+        method: 'POST',
+      }),
+      makeTestEnv()
+    );
+
+    expect(denied.status).toBe(404);
+    expect(fns.update).not.toHaveBeenCalled();
+    expect(ingestStub.deleteShareInfo).not.toHaveBeenCalled();
+
+    // With active organization membership, unshare mutates both tables and clears the snapshot.
+    vi.mocked(resolveAccessibleKiloSession).mockResolvedValueOnce({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId,
+      cloudAgentSessionScopeId: null,
+    });
+    fns.selectResult
+      .mockResolvedValueOnce([{ publicId: 'org-generation', organizationId }])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ directRole: 'member', inheritedRole: null }]);
+
+    const allowed = await makeApiApp().fetch(
+      new Request('http://local/session/ses_12345678901234567890123456/unshare', {
+        method: 'POST',
+      }),
+      makeTestEnv()
+    );
+
+    expect(allowed.status).toBe(200);
+    expect(fns.updateSet).toHaveBeenCalled();
+    expect(ingestStub.deleteShareInfo).toHaveBeenCalledWith('org-generation');
+  });
+
   it('keeps the committed unshare success and warns without identifiers when snapshot cleanup fails', async () => {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
@@ -6033,6 +7009,42 @@ describe('api routes', () => {
     await expect(outcome).resolves.toBe(controller.signal.reason);
   });
 
+  it('GET /sessions/active?sessionId targets one session through getActiveSession', async () => {
+    const session = {
+      id: 'ses_12345678901234567890123456',
+      status: 'active',
+      title: 'My Session',
+      connectionId: 'conn-1',
+    };
+    const connectionStub = {
+      getActiveSessions: vi.fn(async () => [session]),
+      getActiveSession: vi.fn(async (sessionId: string) =>
+        sessionId === session.id ? session : null
+      ),
+    };
+    vi.mocked(getUserConnectionDO).mockReturnValue(
+      connectionStub as unknown as ReturnType<typeof getUserConnectionDO>
+    );
+
+    const app = makeApiApp();
+    const res = await app.fetch(
+      new Request(`http://local/sessions/active?sessionId=${session.id}`, { method: 'GET' }),
+      { HYPERDRIVE: { connectionString: 'postgres://test' } }
+    );
+
+    expect(res.status).toBe(200);
+    expect(connectionStub.getActiveSession).toHaveBeenCalledWith(session.id);
+    expect(connectionStub.getActiveSessions).not.toHaveBeenCalled();
+    expect(await res.json()).toEqual({ sessions: [session] });
+
+    const missing = await app.fetch(
+      new Request('http://local/sessions/active?sessionId=ses_missing', { method: 'GET' }),
+      { HYPERDRIVE: { connectionString: 'postgres://test' } }
+    );
+    expect(missing.status).toBe(200);
+    expect(await missing.json()).toEqual({ sessions: [] });
+  });
+
   it('GET /sessions/active returns sessions from UserConnectionDO', async () => {
     const connectionStub = {
       getActiveSessions: vi.fn(async () => [
@@ -6048,8 +7060,6 @@ describe('api routes', () => {
       connectionStub as unknown as ReturnType<typeof getUserConnectionDO>
     );
 
-    // The title-overlay query is best-effort: a DB hit with no matching rows
-    // keeps the heartbeat titles intact, which is what this test asserts.
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
 
@@ -6060,15 +7070,10 @@ describe('api routes', () => {
 
     expect(res.status).toBe(200);
     expect(getUserConnectionDO).toHaveBeenCalledWith(expect.anything(), { kiloUserId: 'usr_test' });
-    expect(fns.select).toHaveBeenCalledTimes(1);
-    expect(fns.selectWhere).toHaveBeenCalledTimes(1);
-    const predicate = fns.selectWhere.mock.calls[0]?.[0];
-    expect(predicate).toBeInstanceOf(SQL);
-    const dialect = new PgDialect();
-    const rendered = dialect.sqlToQuery(predicate as SQL);
-    expect(rendered.sql).toContain('"cli_sessions_v2"."kilo_user_id" = $1');
-    expect(rendered.sql).toContain('"cli_sessions_v2"."session_id" in ($2)');
-    expect(rendered.params).toEqual(['usr_test', 'ses_12345678901234567890123456']);
+    // Title precedence lives in web's enrichment merge; this route returns
+    // the DO payload as-is and must not query Postgres.
+    expect(getWorkerDb).not.toHaveBeenCalled();
+    expect(fns.select).not.toHaveBeenCalled();
     expect(await res.json()).toEqual({
       sessions: [
         {
@@ -6089,8 +7094,6 @@ describe('api routes', () => {
       connectionStub as unknown as ReturnType<typeof getUserConnectionDO>
     );
 
-    // No active sessions means the overlay query must not run at all
-    // (saves a DB round-trip and avoids unnecessary noise).
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
 
@@ -6102,211 +7105,6 @@ describe('api routes', () => {
     expect(res.status).toBe(200);
     expect(fns.select).not.toHaveBeenCalled();
     expect(await res.json()).toEqual({ sessions: [] });
-  });
-
-  describe('GET /sessions/active title overlay', () => {
-    const baseHeartbeat = (id: string, title: string) => ({
-      id,
-      status: 'active',
-      title,
-      connectionId: `conn-${id}`,
-    });
-
-    function setupOverlayTest(overlayRows: Array<{ session_id: string; title: unknown }>) {
-      const connectionStub = {
-        getActiveSessions: vi.fn(async () => [
-          baseHeartbeat('ses_aaaaaaaaaaaaaaaaaaaaaaaaaa', 'Heartbeat A'),
-          baseHeartbeat('ses_bbbbbbbbbbbbbbbbbbbbbbbbbb', 'Heartbeat B'),
-        ]),
-      };
-      vi.mocked(getUserConnectionDO).mockReturnValue(
-        connectionStub as unknown as ReturnType<typeof getUserConnectionDO>
-      );
-      const { db, fns } = makeDbFakes();
-      vi.mocked(getWorkerDb).mockReturnValue(db);
-      fns.selectResult.mockResolvedValueOnce(overlayRows as never);
-      return { app: makeApiApp(), fns };
-    }
-
-    it('overlays a meaningful DB title onto the heartbeat session', async () => {
-      const { app, fns } = setupOverlayTest([
-        { session_id: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa', title: 'Renamed Title' },
-      ]);
-
-      const res = await app.fetch(
-        new Request('http://local/sessions/active', { method: 'GET' }),
-        makeTestEnv()
-      );
-
-      expect(res.status).toBe(200);
-      const body = (await res.json()) as { sessions: Array<{ id: string; title: string }> };
-      expect(body.sessions).toEqual([
-        {
-          id: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
-          status: 'active',
-          title: 'Renamed Title',
-          connectionId: 'conn-ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
-        },
-        {
-          id: 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb',
-          status: 'active',
-          title: 'Heartbeat B',
-          connectionId: 'conn-ses_bbbbbbbbbbbbbbbbbbbbbbbbbb',
-        },
-      ]);
-      // Overlay query was scoped to the authenticated user.
-      const predicate = fns.selectWhere.mock.calls[0]?.[0] as SQL;
-      const rendered = new PgDialect().sqlToQuery(predicate);
-      expect(rendered.sql).toContain('"cli_sessions_v2"."kilo_user_id" = $1');
-      expect(rendered.params).toContain('usr_test');
-      expect(rendered.params).toEqual(
-        expect.arrayContaining(['ses_aaaaaaaaaaaaaaaaaaaaaaaaaa', 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb'])
-      );
-    });
-
-    it('keeps the heartbeat title when no matching DB row exists', async () => {
-      const { app } = setupOverlayTest([]);
-
-      const res = await app.fetch(
-        new Request('http://local/sessions/active', { method: 'GET' }),
-        makeTestEnv()
-      );
-
-      expect(res.status).toBe(200);
-      const body = (await res.json()) as { sessions: Array<{ id: string; title: string }> };
-      expect(body.sessions.map(s => s.title)).toEqual(['Heartbeat A', 'Heartbeat B']);
-    });
-
-    it('keeps the heartbeat title when the DB title is null', async () => {
-      const { app } = setupOverlayTest([
-        { session_id: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa', title: null },
-      ]);
-
-      const res = await app.fetch(
-        new Request('http://local/sessions/active', { method: 'GET' }),
-        makeTestEnv()
-      );
-
-      expect(res.status).toBe(200);
-      const body = (await res.json()) as { sessions: Array<{ id: string; title: string }> };
-      expect(body.sessions.map(s => s.title)).toEqual(['Heartbeat A', 'Heartbeat B']);
-    });
-
-    it('keeps the heartbeat title when the DB title is an empty string', async () => {
-      const { app } = setupOverlayTest([
-        { session_id: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa', title: '' },
-      ]);
-
-      const res = await app.fetch(
-        new Request('http://local/sessions/active', { method: 'GET' }),
-        makeTestEnv()
-      );
-
-      expect(res.status).toBe(200);
-      const body = (await res.json()) as { sessions: Array<{ id: string; title: string }> };
-      expect(body.sessions.map(s => s.title)).toEqual(['Heartbeat A', 'Heartbeat B']);
-    });
-
-    it('keeps the heartbeat title when the DB title is whitespace-only', async () => {
-      const { app } = setupOverlayTest([
-        { session_id: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa', title: '   ' },
-      ]);
-
-      const res = await app.fetch(
-        new Request('http://local/sessions/active', { method: 'GET' }),
-        makeTestEnv()
-      );
-
-      expect(res.status).toBe(200);
-      const body = (await res.json()) as { sessions: Array<{ id: string; title: string }> };
-      expect(body.sessions.map(s => s.title)).toEqual(['Heartbeat A', 'Heartbeat B']);
-    });
-
-    it('returns 200 with heartbeat titles when the overlay query throws', async () => {
-      const connectionStub = {
-        getActiveSessions: vi.fn(async () => [
-          baseHeartbeat('ses_aaaaaaaaaaaaaaaaaaaaaaaaaa', 'Heartbeat A'),
-        ]),
-      };
-      vi.mocked(getUserConnectionDO).mockReturnValue(
-        connectionStub as unknown as ReturnType<typeof getUserConnectionDO>
-      );
-      const { db, fns } = makeDbFakes();
-      vi.mocked(getWorkerDb).mockReturnValue(db);
-      fns.selectResult.mockRejectedValueOnce(new Error('db down'));
-      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-
-      const app = makeApiApp();
-      const res = await app.fetch(
-        new Request('http://local/sessions/active', { method: 'GET' }),
-        makeTestEnv()
-      );
-
-      expect(res.status).toBe(200);
-      const body = (await res.json()) as { sessions: Array<{ id: string; title: string }> };
-      expect(body.sessions).toEqual([
-        {
-          id: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
-          status: 'active',
-          title: 'Heartbeat A',
-          connectionId: 'conn-ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
-        },
-      ]);
-      expect(warn).toHaveBeenCalledWith(
-        'Failed to overlay active-session titles from Postgres (non-fatal)',
-        expect.objectContaining({ kiloUserId: 'usr_test', error: 'db down' })
-      );
-      warn.mockRestore();
-    });
-
-    it('falls back to heartbeat titles when the overlay query outlives its budget', async () => {
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
-      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-      try {
-        const connectionStub = {
-          getActiveSessions: vi.fn(async () => [
-            baseHeartbeat('ses_aaaaaaaaaaaaaaaaaaaaaaaaaa', 'Heartbeat A'),
-          ]),
-        };
-        vi.mocked(getUserConnectionDO).mockReturnValue(
-          connectionStub as unknown as ReturnType<typeof getUserConnectionDO>
-        );
-        const { db, fns } = makeDbFakes();
-        vi.mocked(getWorkerDb).mockReturnValue(db);
-        // A Postgres hop that never answers. The overlay is an embellishment on
-        // an answer that is already complete, so the route must return the
-        // heartbeat titles instead of holding the caller open until its own
-        // budget expires — which is what made this route a client timeout.
-        const overlayStarted = Promise.withResolvers<void>();
-        fns.selectResult.mockImplementationOnce(() => {
-          overlayStarted.resolve();
-          return new Promise<unknown[]>(() => {});
-        });
-
-        const app = makeApiApp();
-        const pending = app.fetch(
-          new Request('http://local/sessions/active', { method: 'GET' }),
-          makeTestEnv()
-        );
-        // The overlay budget is armed before the stalled query starts, so its
-        // deferred is the signal that the budget timer exists. Run past it only
-        // then.
-        await awaitStartedOrEarlyResponse(overlayStarted.promise, pending, 'title overlay query');
-        await vi.advanceTimersByTimeAsync(5_000);
-        const res = await pending;
-
-        expect(res.status).toBe(200);
-        const body = (await res.json()) as { sessions: Array<{ id: string; title: string }> };
-        expect(body.sessions.map(s => s.title)).toEqual(['Heartbeat A']);
-        expect(warn).toHaveBeenCalledWith(
-          'Failed to overlay active-session titles from Postgres (non-fatal)',
-          expect.objectContaining({ error: expect.stringContaining('exceeded its') })
-        );
-      } finally {
-        warn.mockRestore();
-        vi.useRealTimers();
-      }
-    });
   });
 
   it('GET /user/cli returns 426 without Upgrade header', async () => {
@@ -6385,6 +7183,73 @@ describe('api routes', () => {
     });
   });
 
+  it('GET /user/web forwards UTS grant SSO proof from consumed ticket state only', async () => {
+    const stubFetch = vi.fn(async (_req: Request) => new Response(null, { status: 101 }));
+    vi.mocked(getUserConnectionDO).mockReturnValue({ fetch: stubFetch } as unknown as ReturnType<
+      typeof getUserConnectionDO
+    >);
+    const now = Math.floor(Date.now() / 1000);
+    const app = makeApiApp({
+      ticketSession: {
+        sub: 'usr_test',
+        sid: '00000000-0000-4000-8000-000000000001',
+        issuedAt: now - 1,
+        expiresAt: now + 60,
+        confirmedAt: Date.now(),
+      },
+      grantSsoAuthenticated: true,
+      grantSsoOrganizationId: 'org_workos_match',
+    });
+    await app.fetch(
+      new Request(
+        'http://local/user/web?connectionId=viewer-1&sessionSsoAuthenticated=false&sessionSsoOrganizationId=client-value',
+        { headers: { Upgrade: 'websocket' } }
+      ),
+      makeTestEnv()
+    );
+    const forwardedUrl = new URL(stubFetch.mock.calls[0][0].url);
+    expect(forwardedUrl.searchParams.get('sessionSsoAuthenticated')).toBe('true');
+    expect(forwardedUrl.searchParams.get('sessionSsoOrganizationId')).toBe('org_workos_match');
+  });
+
+  it('POST /user/web-ticket stores UTS grant SSO proof only when authenticated', async () => {
+    const mint = vi.fn<
+      (ticket: TicketMintRequest, correlation: TicketMintCorrelation) => Promise<void>
+    >(async () => undefined);
+    const env = makeTestEnv();
+    env.CONNECTION_TICKET_DO.idFromName.mockReturnValue({ toString: () => 'c'.repeat(64) });
+    env.CONNECTION_TICKET_DO.get.mockReturnValue({ mint });
+    const now = Math.floor(Date.now() / 1000);
+    const utsSession = {
+      sid: '00000000-0000-4000-8000-000000000001',
+      issuedAt: now - 1,
+      expiresAt: now + 60,
+    };
+
+    await makeApiApp({
+      utsSession,
+      grantSsoAuthenticated: true,
+      grantSsoOrganizationId: 'org_workos_match',
+    }).fetch(new Request('http://local/user/web-ticket', { method: 'POST' }), env);
+    expect(mint).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        session: { sub: 'usr_test', ...utsSession },
+        grantSsoAuthenticated: true,
+        grantSsoOrganizationId: 'org_workos_match',
+      }),
+      expect.anything()
+    );
+
+    await makeApiApp({
+      utsSession,
+      grantSsoAuthenticated: false,
+      grantSsoOrganizationId: 'org_workos_match',
+    }).fetch(new Request('http://local/user/web-ticket', { method: 'POST' }), env);
+    const secondTicket = mint.mock.calls[1][0] as unknown as Record<string, unknown>;
+    expect(secondTicket).not.toHaveProperty('grantSsoAuthenticated');
+    expect(secondTicket).not.toHaveProperty('grantSsoOrganizationId');
+  });
+
   it.each([
     ['cli', undefined],
     ['web', undefined],
@@ -6417,7 +7282,7 @@ describe('api routes', () => {
     const ticketStub = { mint };
     const env = makeTestEnv();
     const objectId = 'a'.repeat(64);
-    env.CONNECTION_TICKET_DO.newUniqueId.mockReturnValue({ toString: () => objectId });
+    env.CONNECTION_TICKET_DO.idFromName.mockReturnValue({ toString: () => objectId });
     env.CONNECTION_TICKET_DO.get.mockReturnValue(ticketStub);
 
     const now = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
@@ -6432,7 +7297,9 @@ describe('api routes', () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as { ticket: string; expiresAt: number };
     expect(body).toEqual({
-      ticket: expect.stringMatching(new RegExp(`^${objectId}\\.[0-9a-f-]{36}$`)),
+      ticket: expect.stringMatching(
+        new RegExp(`^${objectId}_[0-9a-f]+_[0-9a-f]{64}\\.[0-9a-f-]{36}$`)
+      ),
       expiresAt: 1_700_000_060,
     });
     expect(Number.isInteger(body.expiresAt)).toBe(true);
@@ -6447,6 +7314,24 @@ describe('api routes', () => {
     );
   });
 
+  it.each(['/user/web-ticket', '/user/web-subscription-ticket'])(
+    'POST %s answers retryable without allocating when the secret is unavailable',
+    async route => {
+      const env = makeTestEnv({
+        STS: { getBundle: async () => ({ status: 'denied', reason: 'identity_rejected' }) },
+      });
+      const res = await makeApiApp().fetch(
+        new Request(`http://local${route}`, { method: 'POST' }),
+        env
+      );
+
+      expect(res.status).toBe(503);
+      expect(await res.json()).toEqual({ success: false, error: 'ticket_mint_unavailable' });
+      expect(env.CONNECTION_TICKET_DO.idFromName).not.toHaveBeenCalled();
+      expect(env.CONNECTION_TICKET_DO.get).not.toHaveBeenCalled();
+    }
+  );
+
   it('POST /user/web-ticket attempts an unmarked mint once and stays retryable', async () => {
     const reset = Object.assign(new Error('Durable Object reset because its code was updated.'), {
       retryable: true,
@@ -6455,7 +7340,7 @@ describe('api routes', () => {
       .fn<(ticket: TicketMintRequest, correlation: TicketMintCorrelation) => Promise<void>>()
       .mockRejectedValue(reset);
     const env = makeTestEnv();
-    env.CONNECTION_TICKET_DO.newUniqueId.mockReturnValue({ toString: () => 'b'.repeat(64) });
+    env.CONNECTION_TICKET_DO.idFromName.mockReturnValue({ toString: () => 'b'.repeat(64) });
     env.CONNECTION_TICKET_DO.get.mockReturnValue({ mint });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
@@ -6467,7 +7352,7 @@ describe('api routes', () => {
       expect(res.status).toBe(503);
       expect(await res.json()).toEqual({ success: false, error: 'ticket_mint_unavailable' });
       expect(mint).toHaveBeenCalledTimes(1);
-      expect(env.CONNECTION_TICKET_DO.newUniqueId).toHaveBeenCalledTimes(1);
+      expect(env.CONNECTION_TICKET_DO.idFromName).toHaveBeenCalledTimes(1);
       expect(mint.mock.calls[0]?.[1]).toEqual({ mintId: expect.any(String), attempt: 1 });
       expect(warn).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -6485,13 +7370,15 @@ describe('api routes', () => {
     'POST %s answers retryable after one slow mint settles inside the budget',
     async route => {
       const reset = Object.assign(new Error('test reset'), { retryable: true });
+      const started = Promise.withResolvers<void>();
       const mint = vi
         .fn<(ticket: TicketMintRequest, correlation: TicketMintCorrelation) => Promise<void>>()
-        .mockImplementation(
-          () => new Promise((_, reject) => setTimeout(() => reject(reset), 2_500))
-        );
+        .mockImplementation(() => {
+          started.resolve();
+          return new Promise((_, reject) => setTimeout(() => reject(reset), 2_500));
+        });
       const env = makeTestEnv();
-      env.CONNECTION_TICKET_DO.newUniqueId.mockReturnValue({ toString: () => 'a'.repeat(64) });
+      env.CONNECTION_TICKET_DO.idFromName.mockReturnValue({ toString: () => 'a'.repeat(64) });
       env.CONNECTION_TICKET_DO.get.mockReturnValue({ mint });
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       vi.useFakeTimers();
@@ -6501,6 +7388,7 @@ describe('api routes', () => {
           new Request(`http://local${route}`, { method: 'POST' }),
           env
         );
+        await started.promise;
         await vi.advanceTimersByTimeAsync(2_500);
 
         const res = await pending;
@@ -6527,11 +7415,15 @@ describe('api routes', () => {
   it.each(['/user/web-ticket', '/user/web-subscription-ticket'])(
     'POST %s logs one slow successful mint',
     async route => {
+      const started = Promise.withResolvers<void>();
       const mint = vi
         .fn<(ticket: TicketMintRequest, correlation: TicketMintCorrelation) => Promise<void>>()
-        .mockImplementation(() => new Promise<void>(resolve => setTimeout(resolve, 2_500)));
+        .mockImplementation(() => {
+          started.resolve();
+          return new Promise<void>(resolve => setTimeout(resolve, 2_500));
+        });
       const env = makeTestEnv();
-      env.CONNECTION_TICKET_DO.newUniqueId.mockReturnValue({ toString: () => 'd'.repeat(64) });
+      env.CONNECTION_TICKET_DO.idFromName.mockReturnValue({ toString: () => 'd'.repeat(64) });
       env.CONNECTION_TICKET_DO.get.mockReturnValue({ mint });
       const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
       vi.useFakeTimers();
@@ -6541,6 +7433,7 @@ describe('api routes', () => {
           new Request(`http://local${route}`, { method: 'POST' }),
           env
         );
+        await started.promise;
         await vi.advanceTimersByTimeAsync(2_500);
 
         const res = await pending;
@@ -6563,15 +7456,22 @@ describe('api routes', () => {
   it.each(['transient_failure', 'timeout'] as const)(
     'POST /user/web-ticket identifies %s while keeping the answer retryable',
     async outcome => {
+      const started = Promise.withResolvers<void>();
       const mint =
         vi.fn<(ticket: TicketMintRequest, correlation: TicketMintCorrelation) => Promise<void>>();
       if (outcome === 'timeout') {
-        mint.mockImplementation(() => new Promise<never>(() => {}));
+        mint.mockImplementation(() => {
+          started.resolve();
+          return new Promise<never>(() => {});
+        });
       } else {
-        mint.mockRejectedValue(new Error('Durable Object is overloaded. Too much data queued.'));
+        mint.mockImplementation(() => {
+          started.resolve();
+          return Promise.reject(new Error('Durable Object is overloaded. Too much data queued.'));
+        });
       }
       const env = makeTestEnv();
-      env.CONNECTION_TICKET_DO.newUniqueId.mockReturnValue({ toString: () => 'c'.repeat(64) });
+      env.CONNECTION_TICKET_DO.idFromName.mockReturnValue({ toString: () => 'c'.repeat(64) });
       env.CONNECTION_TICKET_DO.get.mockReturnValue({ mint });
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       vi.useFakeTimers();
@@ -6581,7 +7481,8 @@ describe('api routes', () => {
           new Request('http://local/user/web-ticket', { method: 'POST' }),
           env
         );
-        await vi.advanceTimersByTimeAsync(3_000);
+        await started.promise;
+        if (outcome === 'timeout') await vi.advanceTimersByTimeAsync(3_000);
         const res = await pending;
         expect(res.status).toBe(503);
         expect(await res.json()).toEqual({ success: false, error: 'ticket_mint_unavailable' });
@@ -6728,7 +7629,8 @@ describe('api routes', () => {
       // Authorization is resolved for exactly the primary tenant (personal), not the cache.
       expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({ expectedOrganizationId: null })
+        expect.objectContaining({ expectedOrganizationId: null }),
+        undefined
       );
       expect(notifyPersonalSessionRenamed).not.toHaveBeenCalled();
     });
@@ -6787,7 +7689,8 @@ describe('api routes', () => {
       expect(response.status).toBe(200);
       expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({ expectedOrganizationId: 'org_current' })
+        expect.objectContaining({ expectedOrganizationId: 'org_current' }),
+        undefined
       );
       expect(notifyOrganizationSessionRenamed).toHaveBeenCalledWith(
         'usr_test',
@@ -6881,7 +7784,8 @@ describe('api routes', () => {
       expect(notifyPersonalSessionRenamed).toHaveBeenCalledWith('usr_test', sessionId, 'From Web');
       expect(resolveAccessibleKiloSession).toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({ kiloUserId: 'usr_test', kiloSessionId: sessionId })
+        expect.objectContaining({ kiloUserId: 'usr_test', kiloSessionId: sessionId }),
+        undefined
       );
     });
 
@@ -7384,6 +8288,35 @@ describe('api routes', () => {
       );
       expect(res.status).toBe(404);
       expect(fns.update).not.toHaveBeenCalled();
+    });
+
+    it('enforces active organization access on legacy title reads and writes', async () => {
+      const { db, fns } = makeDbFakes();
+      vi.mocked(getWorkerDb).mockReturnValue(db);
+      fns.selectResult.mockResolvedValueOnce([fullRow({ title: 'Previous Rename' })]);
+      fns.updateResult.mockResolvedValueOnce([fullRow({ title: 'Legacy Rename' })]);
+
+      const app = makeApiApp();
+      const res = await app.fetch(
+        new Request(`http://local/session/${sessionId}/title`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ title: 'Legacy Rename', generated: false }),
+        }),
+        makeTestEnv()
+      );
+
+      expect(res.status).toBe(200);
+      for (const condition of [
+        fns.selectWhere.mock.calls[0]?.[0],
+        fns.updateWhere.mock.calls[0]?.[0],
+      ]) {
+        expect(condition).toBeInstanceOf(SQL);
+        const compiled = new PgDialect().sqlToQuery(condition as SQL);
+        expect(compiled.sql).toContain('organization_memberships');
+        expect(compiled.sql).toContain('"organizations"');
+        expect(compiled.sql).toMatch(/"organization_id"\s+is\s+null/i);
+      }
     });
   });
 });

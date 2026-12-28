@@ -9,6 +9,7 @@ import type {
   EnkryptGuardrailReport,
   EnkryptOutputGuardrailReport,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
+import { invalidateAiProviderMetadataBucketCache } from '@kilocode/web-shared/lib/r2/ai-provider-metadata-bucket';
 import { createAiProviderMetadataCapture } from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
 import {
   installServerSecretRead,
@@ -78,7 +79,9 @@ beforeEach(() => {
     R2_AI_PROVIDER_METADATA_BUCKET_NAME: 'test-provider-metadata',
     R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID: 'test-metadata-access-key',
     R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY: 'test-metadata-secret-key',
+    DEBUG_AI_PROVIDER_METADATA_ARCHIVE: 'true',
   });
+  invalidateAiProviderMetadataBucketCache();
   mockedAfter.mockReset();
   jest.spyOn(console, 'debug').mockImplementation(() => {});
   jest.mocked(errorExceptInTest).mockClear();
@@ -86,7 +89,10 @@ beforeEach(() => {
   jest.spyOn(fakeR2, 'send');
 });
 
-afterEach(() => jest.restoreAllMocks());
+afterEach(() => {
+  invalidateAiProviderMetadataBucketCache();
+  jest.restoreAllMocks();
+});
 
 test.each([
   'R2_ACCOUNT_ID',
@@ -183,24 +189,30 @@ test('uploads a route-only decision after the response, keyed by the usage id', 
   });
 });
 
-test('signs each upload with the key pair read for it, so a rotated pair takes effect', async () => {
+test('signs each upload with the cached key pair and picks up a rotation after invalidation', async () => {
   let accessKeyId = 'first-sts-key-id';
-  const read: ServerSecretRead = async name =>
-    name === 'R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID' ? accessKeyId : 'sts-secret';
+  const many = jest.fn(async () => [accessKeyId, 'sts-secret']);
+  const read: ServerSecretRead = async () => 'sts-secret';
   read.fromSts = () => true;
+  read.many = many;
   installServerSecretRead(read);
   try {
     createAiProviderMetadataCapture(USAGE_ID, null)?.captureRoutingDecision(decision);
     await runScheduledUpload(0);
+    createAiProviderMetadataCapture(`${USAGE_ID}-cached`, null)?.captureRoutingDecision(decision);
+    await runScheduledUpload(1);
+    expect(many).toHaveBeenCalledTimes(1);
     expect(fakeR2.credentials).toEqual({
       accessKeyId: 'first-sts-key-id',
       secretAccessKey: 'sts-secret',
     });
 
-    // One capture schedules one archive, so the rotation is observed on a second capture.
+    // One capture schedules one archive, so the rotation is observed on a later capture.
     accessKeyId = 'rotated-sts-key-id';
+    invalidateAiProviderMetadataBucketCache();
     createAiProviderMetadataCapture(`${USAGE_ID}-rotated`, null)?.captureRoutingDecision(decision);
-    await runScheduledUpload(1);
+    await runScheduledUpload(2);
+    expect(many).toHaveBeenCalledTimes(2);
     expect(fakeR2.credentials).toEqual({
       accessKeyId: 'rotated-sts-key-id',
       secretAccessKey: 'sts-secret',
@@ -667,6 +679,68 @@ test('includes safe S3 diagnostics without logging the raw service error', async
   );
   expect(JSON.stringify(jest.mocked(errorExceptInTest).mock.calls)).not.toMatch(
     /sensitive upstream|private metadata|test-metadata-secret-key|test-metadata-access-key/
+  );
+});
+
+test('includes sanitized non-S3 error code and status without logging URLs, payloads, headers, or credentials', async () => {
+  const failure = Object.assign(
+    new Error(
+      'sensitive https://account.r2.cloudflarestorage.com/bucket/key?X-Amz-Signature=secret-signature'
+    ),
+    {
+      code: 'ECONNRESET',
+      statusCode: 503,
+      request: {
+        headers: { authorization: 'Bearer secret-header' },
+        body: 'secret-payload',
+      },
+    }
+  );
+  jest.spyOn(fakeR2, 'send').mockRejectedValue(failure);
+  const capture = createAiProviderMetadataCapture(USAGE_ID, null);
+  capture?.captureRoutingDecision(decision);
+  capture?.captureVercelMetadata({ provider_metadata: { private: 'private metadata' } });
+
+  await expect(runScheduledUpload()).resolves.toBeUndefined();
+
+  expect(errorExceptInTest).toHaveBeenCalledWith(
+    '[kilo-routing-decision] failed to archive metadata',
+    {
+      usageId: USAGE_ID,
+      bucket: 'test-provider-metadata',
+      stage: 'upload',
+      errorType: 'Error',
+      errorCode: 'ECONNRESET',
+      httpStatusCode: 503,
+    }
+  );
+  expect(JSON.stringify(jest.mocked(errorExceptInTest).mock.calls)).not.toMatch(
+    /sensitive|secret|https|X-Amz|Bearer|private metadata|test-metadata/
+  );
+});
+
+test('drops a URL-shaped error code from archive failure diagnostics', async () => {
+  jest.spyOn(fakeR2, 'send').mockRejectedValue(
+    Object.assign(new Error('R2 unavailable'), {
+      code: 'https://account.r2.cloudflarestorage.com/signed?X-Amz-Signature=secret-signature',
+    })
+  );
+  const capture = createAiProviderMetadataCapture(USAGE_ID, null);
+  capture?.captureRoutingDecision(decision);
+
+  await expect(runScheduledUpload()).resolves.toBeUndefined();
+
+  expect(errorExceptInTest).toHaveBeenCalledWith(
+    '[kilo-routing-decision] failed to archive metadata',
+    {
+      usageId: USAGE_ID,
+      bucket: 'test-provider-metadata',
+      stage: 'upload',
+      errorType: 'Error',
+    }
+  );
+  expect(JSON.stringify(jest.mocked(errorExceptInTest).mock.calls)).not.toMatch(
+    /https|X-Amz|secret-signature/
   );
 });
 

@@ -76,11 +76,29 @@ function removeRow(versions: StorageVersions, key: string): void {
   removeRowFromIndexes(versions, key, row);
 }
 
+function releaseMessageVersionIfUnreferenced(versions: StorageVersions, messageKey: string): void {
+  const rowKeys = versions.rowsByMessageKey.get(messageKey);
+  if (rowKeys && rowKeys.size > 0) return;
+  versions.messages.delete(messageKey);
+}
+
 export function setRowVersion(versions: StorageVersions, key: string, row: RowVersion): void {
   const previous = versions.rows.get(key);
   if (previous) removeRowFromIndexes(versions, key, previous);
   versions.rows.set(key, row);
   addRowToIndexes(versions, key, row);
+
+  versions.removals.delete(key);
+  if (row.removed) {
+    versions.removals.set(key, row);
+    if (versions.removals.size > MAX_REMOVAL_VERSIONS) evictOldestRemoval(versions);
+  }
+
+  const messageKey = messageVersionKey(row.sessionId, row.messageId);
+  const latest = versions.messages.get(messageKey);
+  if (!latest || latest.sourceId !== row.version.sourceId || latest.cursor < row.version.cursor) {
+    versions.messages.set(messageKey, row.version);
+  }
 }
 
 function forgetMessageVersions(sessionStorage: SessionStorage, messageId: string): void {
@@ -90,13 +108,14 @@ function forgetMessageVersions(sessionStorage: SessionStorage, messageId: string
   if (!sessionIds) return;
   for (const sessionId of [...sessionIds]) {
     const messageKey = messageVersionKey(sessionId, messageId);
-    versions.messages.delete(messageKey);
     const rowKeys = versions.rowsByMessageKey.get(messageKey);
-    if (!rowKeys) continue;
-    for (const key of [...rowKeys]) {
-      const row = versions.rows.get(key);
-      if (row && !row.removed) removeRow(versions, key);
+    if (rowKeys) {
+      for (const key of [...rowKeys]) {
+        const row = versions.rows.get(key);
+        if (row && !row.removed) removeRow(versions, key);
+      }
     }
+    releaseMessageVersionIfUnreferenced(versions, messageKey);
   }
 }
 
@@ -121,7 +140,7 @@ function forgetPartVersion(
       !sessionStorage.getMessageInfo(messageId) &&
       !sessionStorage.getPartIds(messageId).some(id => id !== partId)
     ) {
-      versions.messages.delete(messageKey);
+      releaseMessageVersionIfUnreferenced(versions, messageKey);
     }
   }
 }
@@ -139,10 +158,7 @@ export function evictOldestRemoval(versions: StorageVersions): void {
   versions.removals.delete(oldKey);
   removeRow(versions, oldKey);
   const oldMessageKey = messageVersionKey(oldRow.sessionId, oldRow.messageId);
-  const remaining = versions.rowsByMessageKey.get(oldMessageKey);
-  if (!remaining || remaining.size === 0) {
-    versions.messages.delete(oldMessageKey);
-  }
+  releaseMessageVersionIfUnreferenced(versions, oldMessageKey);
   let sourceFloors = versions.removalFloors.get(oldRow.sessionId);
   if (!sourceFloors) {
     sourceFloors = new Map();

@@ -3,11 +3,14 @@
 import React, { useEffect, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
-import { UTS_PASSKEY_STEP_UP_PATH } from '@kilocode/uts-contracts';
+import {
+  DEFAULT_ADMIN_RETURN_PATH,
+  UTS_PASSKEY_STEP_UP_PATH,
+  safeAdminReturnPath,
+} from '@kilocode/uts-contracts';
 import { useTRPC } from '@/lib/trpc/utils';
 import { Button } from '@/components/ui/button';
 import { StepUpSignInAgainButton, resolveStepUpCallbackPath } from './StepUpSignInAgainButton';
-import { safeAdminReturnPath } from './admin-return-path';
 
 /** The Web session id the issuer page and its verification are bound to (a UUID). */
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -21,7 +24,9 @@ export function buildUtsPasskeyStepUpUrl(
   returnPath: string,
   sessionId?: string
 ): string {
-  const query = new URLSearchParams({ return_to: safeAdminReturnPath(returnPath) ?? '/admin' });
+  const query = new URLSearchParams({
+    return_to: safeAdminReturnPath(returnPath) ?? DEFAULT_ADMIN_RETURN_PATH,
+  });
   if (sessionId !== undefined && SESSION_ID.test(sessionId)) {
     query.set('session_id', sessionId);
   }

@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
+import { getQueryErrorCode } from '@/lib/trpc/query-error';
 import {
   cliConnectionDataSchema,
   heartbeatDataSchema,
@@ -231,11 +232,13 @@ type ActiveSessionsQueryData = {
 export function useActiveSessions({
   organizationId,
   tenant,
+  userId,
   scoped,
   paused,
 }: {
   organizationId?: string;
   tenant?: string | null;
+  userId?: string;
   scoped: boolean;
   paused: boolean;
 }): {
@@ -248,8 +251,8 @@ export function useActiveSessions({
   const queryClient = useQueryClient();
   const sharedConnection = useUserWebConnection();
   const queryOptions = useMemo(
-    () => activeSessionsListOptions(trpc, { organizationId, tenant }),
-    [organizationId, tenant, trpc]
+    () => activeSessionsListOptions(trpc, { organizationId, tenant, userId }),
+    [organizationId, tenant, trpc, userId]
   );
   const suspended = paused || queryOptions.queryFn === skipToken;
   // The roster reads a tenant-keyed cache entry; a push must invalidate that
@@ -259,13 +262,13 @@ export function useActiveSessions({
     ...queryOptions,
     enabled: !suspended,
     retry: scoped
-      ? (count, error) => count < 2 && error.data?.code === 'SERVICE_UNAVAILABLE'
+      ? (count, error) => count < 2 && getQueryErrorCode(error) === 'SERVICE_UNAVAILABLE'
       : undefined,
     // The UTS-scoped roster keeps the base poll: a tenant CLI claim or release
     // reaches Postgres without a signal on the user socket.
     refetchInterval: scoped
       ? query =>
-          query.state.error && query.state.error.data?.code !== 'SERVICE_UNAVAILABLE'
+          query.state.error && getQueryErrorCode(query.state.error) !== 'SERVICE_UNAVAILABLE'
             ? false
             : 10_000
       : undefined,
@@ -273,7 +276,7 @@ export function useActiveSessions({
   });
   const rosterError =
     scoped && !suspended && error
-      ? error.data?.code === 'SERVICE_UNAVAILABLE'
+      ? getQueryErrorCode(error) === 'SERVICE_UNAVAILABLE'
         ? 'retryable'
         : 'refused'
       : undefined;
@@ -419,7 +422,7 @@ export function useActiveSessions({
       unsubscribe();
       offConnection();
     };
-  }, [organizationId, queryClient, scoped, sharedConnection, suspended, tenant]);
+  }, [organizationId, queryClient, scoped, sharedConnection, suspended, tenant, userId]);
 
   return {
     activeSessions,

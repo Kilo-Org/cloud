@@ -1,4 +1,5 @@
 import type { NextRequest } from 'next/server';
+import { captureException } from '@sentry/nextjs';
 import { UTS_SIGNIN_MODE_PARAM, UTS_SIGNIN_MODE_SIGNUP } from '@kilocode/uts-contracts';
 import {
   browserProblemResponse,
@@ -18,6 +19,7 @@ import { getBrowserSessionStateWithAuthority } from '@kilocode/web-shared/lib/us
 import {
   hasNextAuthSessionCookie,
   hasUtsBrowserCookie,
+  isSecureBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
   isSameOriginNavigation,
@@ -26,9 +28,11 @@ import {
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
 import { utsStartHref } from '@/lib/auth/uts-start-path';
 import {
+  browserReservation,
   browserReservationIsLive,
   createBrowserBindingWithContinuation,
   isBrowserStartRecovery,
+  pendingBrowserEnd,
   readBrowserAuthority,
   recoverBrowserAuthority,
   staleBrowserAuthorityCookies,
@@ -37,8 +41,40 @@ import {
   type BrowserAuthorityRead,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { registerSignupJa4 } from '@kilocode/web-shared/lib/uts-bff/signup-ja4';
+import { isUtsBrowserStartRateLimited } from '@/lib/auth/uts-browser-start-rate-limit';
+import { getPostgresErrorCode } from '@/lib/db-errors';
 
 const START_PATH = '/api/auth/uts/start';
+const FINISH_SIGN_OUT_PATH = '/users/finish-sign-out';
+const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+
+type StartOperation =
+  | 'read_authority'
+  | 'start_sign_in'
+  | 'rate_limit'
+  | 'recover_authority'
+  | 'create_binding'
+  | 'store_continuation';
+
+function sanitizedErrorName(error: unknown): string {
+  if (!(error instanceof Error)) return 'NonError';
+  return ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
+}
+
+/** One structured line per unexpected start exception: bounded operation and error metadata only. */
+function reportStartError(operation: StartOperation, error: unknown): void {
+  const errorCode = getPostgresErrorCode(error);
+  console.error(
+    JSON.stringify({
+      event: 'uts.start.error',
+      route: START_PATH,
+      operation,
+      errorName: sanitizedErrorName(error),
+      ...(errorCode === null ? {} : { errorCode }),
+    })
+  );
+  captureException(error, { tags: { route: START_PATH, operation } });
+}
 
 /** The one value of a query parameter; absent and repeated are both null. */
 function single(params: URLSearchParams, name: string): string | null {
@@ -172,7 +208,7 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
   const hint = requestedHint(params) ?? undefined;
   const mode =
     single(params, UTS_SIGNIN_MODE_PARAM) === UTS_SIGNIN_MODE_SIGNUP ? 'signup' : undefined;
-  const secure = setup.appOrigin.startsWith('https://');
+  const secure = isSecureBrowserAuthority(setup);
   const cookieHeader = request.headers.get('cookie');
   // An ordinary start must not replace a live session, and must not mint a transaction when
   // liveness cannot be checked. The full server auth decides, so a NextAuth, Web-pepper or UTS
@@ -240,6 +276,7 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
   }
   let expiryCookies: readonly string[] = [];
   let started: { location: string; setCookie: string } | undefined;
+  let operation: StartOperation = 'read_authority';
   try {
     const selected = authorityRead ?? (await readBrowserAuthority(cookieHeader, secure));
     if (selected.kind === 'unavailable' && selected.competing) {
@@ -305,6 +342,28 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
     ) {
       return continuePage(setup, params);
     }
+    // A browser that still owes a sign-out cannot sign in: its callback refuses to claim over the
+    // pending end on every attempt. Wherever `/api/auth/uts/end` accepts this browser, it first
+    // finishes that sign-out from its own page; no transaction starts and nothing is stored. A
+    // recoverable browser's plain end is taken over by the recovery below instead. Without its
+    // credential only production's by-subject end of a rotated end_all needs no handle; such a
+    // browser goes there while that end is still in flight too, since its start below would
+    // ignore the live reservation and mint a transaction its callback can never claim.
+    const pendingEnd = authority === undefined ? null : pendingBrowserEnd(authority);
+    const reservation = authority === undefined ? undefined : browserReservation(authority);
+    if (
+      (pendingEnd !== null &&
+        (selected.kind === 'current' ||
+          (pendingEnd === 'end_all' && selected.kind === 'recoverable'))) ||
+      (selected.kind === 'missing_credential' &&
+        setup.environment === 'production' &&
+        reservation?.kind === 'end_all' &&
+        reservation.phase === 'retire')
+    ) {
+      const returnTo = safeReturnPath(single(params, 'callbackPath') ?? '');
+      const query = returnTo === null ? '' : `?${new URLSearchParams({ callbackPath: returnTo })}`;
+      return succeed(`${setup.appOrigin}${FINISH_SIGN_OUT_PATH}${query}`, expiryCookies);
+    }
     if (
       freshBinding ||
       (authority !== undefined &&
@@ -312,6 +371,7 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
           ? isAppOriginSubmission(setup, request)
           : missingCredential || endedSession || !browserReservationIsLive(authority)))
     ) {
+      operation = 'start_sign_in';
       const returnTo = params.getAll('callbackPath');
       const pending =
         reauth.length === 0
@@ -333,8 +393,27 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
           appOrigin: setup.appOrigin,
         });
       }
+      const rateLimitedResponse = () =>
+        browserProblemResponse({
+          status: 429,
+          setCookies: expiryCookies,
+          title: 'Too many sign-in attempts',
+          message: 'Too many sign-in attempts. Wait a moment and try again.',
+          tone: 'warning',
+          primaryAction: tryAgainAction,
+          ...(isPost
+            ? { formActionOrigins: [setup.appOrigin], referrerPolicy: 'same-origin' as const }
+            : {}),
+          secondaryAction: { label: 'Return to Kilo', href: '/' },
+          appOrigin: setup.appOrigin,
+        });
+      operation = 'rate_limit';
+      if (await isUtsBrowserStartRateLimited(request)) {
+        return rateLimitedResponse();
+      }
       const state = pending.state;
       if (recover) {
+        operation = 'recover_authority';
         const recovered = await recoverBrowserAuthority(selected, cookieHeader, secure, state);
         if (recovered === undefined) {
           return browserProblemResponse({
@@ -352,12 +431,14 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
         }
         expiryCookies = recovered.setCookies;
       } else if (freshBinding) {
+        operation = 'create_binding';
         const created = await createBrowserBindingWithContinuation(secure, state, 600);
         expiryCookies = [...expiryCookies, created.cookie];
       } else {
+        operation = 'store_continuation';
         // Entered only on the established-authority condition above, so the row is present.
         if (authority === undefined) throw new Error('Browser authority is unavailable');
-        await storeBrowserContinuation(
+        const stored = await storeBrowserContinuation(
           state,
           authority,
           {
@@ -366,11 +447,14 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
           },
           600
         );
+        if (stored === false) {
+          return rateLimitedResponse();
+        }
       }
       started = pending;
     }
-  } catch {
-    // A callback must not exchange a code without a saved original generation.
+  } catch (error) {
+    reportStartError(operation, error);
   }
   if (started === undefined) {
     return browserProblemResponse({

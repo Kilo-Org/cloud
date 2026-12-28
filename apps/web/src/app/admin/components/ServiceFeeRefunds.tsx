@@ -5,6 +5,8 @@ import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 
+import { SERVICE_FEE_ROLLBACK_MAX_BATCH_SIZE } from '@kilocode/web-shared/lib/service-fees/constants';
+import { formatCents } from '@/lib/utils';
 import { useTRPC } from '@/lib/trpc/utils';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -33,7 +35,6 @@ import {
 } from '@/components/ui/table';
 
 const DEFAULT_BATCH_SIZE = 25;
-const MAX_BATCH_SIZE = 50;
 const PREVIEW_ROWS = 50;
 
 const badgeClass = {
@@ -54,13 +55,6 @@ const rowStatus: Record<string, { label: string; tone: keyof typeof badgeClass }
   failed: { label: 'Failed', tone: 'red' },
   error: { label: 'Error', tone: 'red' },
 };
-
-function formatMinor(minor: number, currency = 'usd'): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: currency.toUpperCase(),
-  }).format(minor / 100);
-}
 
 function StatusBadge({ status }: { status: string }) {
   const meta = rowStatus[status] ?? { label: status, tone: 'zinc' as const };
@@ -116,7 +110,9 @@ export function ServiceFeeRefunds() {
     ? Number.parseInt(batchSizeInput.trim(), 10)
     : Number.NaN;
   const validBatchSize =
-    Number.isInteger(batchSize) && batchSize >= 1 && batchSize <= MAX_BATCH_SIZE;
+    Number.isInteger(batchSize) &&
+    batchSize >= 1 &&
+    batchSize <= SERVICE_FEE_ROLLBACK_MAX_BATCH_SIZE;
 
   const overview = useQuery(trpc.admin.serviceFeeRollback.overview.queryOptions());
   const invalidateOverview = () =>
@@ -201,11 +197,11 @@ export function ServiceFeeRefunds() {
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
             <SummaryStat
               label="Remaining"
-              value={`${data.remaining.count} · ${formatMinor(data.remaining.amountMinor)}`}
+              value={`${data.remaining.count} · ${formatCents(data.remaining.amountMinor)}`}
             />
             <SummaryStat
               label="Refunded"
-              value={`${refundedTotal?.count ?? 0} · ${formatMinor(refundedTotal?.amountMinor ?? 0)}`}
+              value={`${refundedTotal?.count ?? 0} · ${formatCents(refundedTotal?.amountMinor ?? 0)}`}
             />
             <SummaryStat
               label="Skipped"
@@ -228,12 +224,14 @@ export function ServiceFeeRefunds() {
 
           <div className="flex flex-wrap items-end gap-3">
             <div className="space-y-1">
-              <Label htmlFor="batch-size">Batch size (max {MAX_BATCH_SIZE})</Label>
+              <Label htmlFor="batch-size">
+                Batch size (max {SERVICE_FEE_ROLLBACK_MAX_BATCH_SIZE})
+              </Label>
               <Input
                 id="batch-size"
                 type="number"
                 min={1}
-                max={MAX_BATCH_SIZE}
+                max={SERVICE_FEE_ROLLBACK_MAX_BATCH_SIZE}
                 className="h-9 w-28"
                 step={1}
                 inputMode="numeric"
@@ -244,7 +242,7 @@ export function ServiceFeeRefunds() {
               />
               {!validBatchSize && (
                 <p className="text-destructive text-xs">
-                  Enter a whole number from 1 to {MAX_BATCH_SIZE}.
+                  Enter a whole number from 1 to {SERVICE_FEE_ROLLBACK_MAX_BATCH_SIZE}.
                 </p>
               )}
             </div>
@@ -283,7 +281,7 @@ export function ServiceFeeRefunds() {
                 flow: row.flow,
                 organizationId: row.organizationId,
                 kiloUserId: row.kiloUserId,
-                amount: row.amountMinor > 0 ? formatMinor(row.amountMinor, row.currency) : '—',
+                amount: row.amountMinor > 0 ? formatCents(row.amountMinor, row.currency) : '—',
                 refundId: row.stripeRefundId,
                 reason: row.reason,
               }))}
@@ -349,7 +347,7 @@ export function ServiceFeeRefunds() {
                 organizationId: claim.organizationId,
                 kiloUserId: claim.kiloUserId,
                 amount:
-                  claim.amountMinor > 0 ? formatMinor(claim.amountMinor, claim.currency) : '—',
+                  claim.amountMinor > 0 ? formatCents(claim.amountMinor, claim.currency) : '—',
                 refundId: claim.stripeRefundId,
                 reason: claim.awaitingWebhook ? 'Awaiting charge.refunded webhook' : claim.reason,
               }))}
@@ -393,7 +391,7 @@ export function ServiceFeeRefunds() {
                         {row.stripeInvoiceId ?? row.stripePaymentIntentId ?? '—'}
                       </TableCell>
                       <TableCell className="text-right font-mono text-xs">
-                        {formatMinor(row.chargedFeeMinor, row.currency)}
+                        {formatCents(row.chargedFeeMinor, row.currency)}
                       </TableCell>
                     </TableRow>
                   ))}
@@ -445,7 +443,7 @@ export function ServiceFeeRefunds() {
                         {row.stripeChargeId ?? row.stripePaymentIntentId ?? '—'}
                       </TableCell>
                       <TableCell className="text-right font-mono text-xs">
-                        {formatMinor(row.refundableFeeMinor, row.currency)}
+                        {formatCents(row.refundableFeeMinor, row.currency)}
                       </TableCell>
                     </TableRow>
                   ))}
@@ -462,7 +460,7 @@ export function ServiceFeeRefunds() {
             <AlertDialogTitle>Refund service fees</AlertDialogTitle>
             <AlertDialogDescription>
               Refund the service fee on the next {nextBatch.length}{' '}
-              {nextBatch.length === 1 ? 'charge' : 'charges'}, about {formatMinor(nextBatchMinor)}.
+              {nextBatch.length === 1 ? 'charge' : 'charges'}, about {formatCents(nextBatchMinor)}.
               Refunds are sent to customers&apos; payment methods and can&apos;t be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>

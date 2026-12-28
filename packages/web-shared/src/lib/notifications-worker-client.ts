@@ -3,6 +3,8 @@ import 'server-only';
 import { captureException } from '@sentry/nextjs';
 import {
   internalDispatchResponseSchema,
+  NOTIFICATIONS_DISPATCH_PATH,
+  NOTIFICATIONS_GLANCEABLE_REFRESH_PATH,
   type GlanceableScopeRefreshRequest,
   type InternalDispatchAccountSecurityRequest,
   type InternalDispatchAgentBriefingRequest,
@@ -50,7 +52,7 @@ type InternalWorkerEndpointSpec = {
 };
 
 const DISPATCH_ENDPOINT: InternalWorkerEndpointSpec = {
-  path: '/internal/v1/dispatch',
+  path: NOTIFICATIONS_DISPATCH_PATH,
   skipSubject: 'push dispatch',
   failureLabel: 'Notifications worker dispatch failed',
   tag: 'dispatch',
@@ -64,7 +66,7 @@ const DISPATCH_ENDPOINT: InternalWorkerEndpointSpec = {
 // shorter bound keeps a hung worker from holding the caller's token-mutation
 // queue.
 const GLANCEABLE_REFRESH_ENDPOINT: InternalWorkerEndpointSpec = {
-  path: '/internal/v1/glanceable-refresh',
+  path: NOTIFICATIONS_GLANCEABLE_REFRESH_PATH,
   skipSubject: 'glanceable refresh',
   failureLabel: 'Notifications worker glanceable refresh failed',
   tag: 'glanceable-refresh',

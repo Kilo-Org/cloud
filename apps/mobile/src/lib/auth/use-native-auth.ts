@@ -14,6 +14,7 @@ import {
   signupStepUpMessage,
 } from '@/lib/auth/auth-error-messages';
 import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
+import { type PendingLinkFailure } from '@/lib/auth/pending-link';
 import {
   authenticateWithPasskey,
   classifyPasskeyError,
@@ -64,8 +65,6 @@ export type EmailCodeRefusal = {
 export type EmailCodeVerifyResult = { ok: true } | EmailCodeRefusal;
 
 type EmailErrorKey = 'login.pleaseEnterEmail' | AuthErrorMessageKey;
-
-type PendingLinkFailure = { message: string; retryable: boolean };
 
 export type NativeAuthResult = {
   busy: BusyAction;
@@ -404,6 +403,21 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
           return {
             ok: false,
             message: i18n.t('authErrors.emailCodesStopped'),
+            recovery: 'options',
+            deadEnd: true,
+          };
+        }
+        if (
+          error instanceof MobileUtsError &&
+          (error.code === 'email_unverified' || error.code === 'method_in_use')
+        ) {
+          // The code step already consumed the OTP, so another code cannot clear this refusal:
+          // the account's existing sign-in method, under the methods control, is the way on.
+          // `authErrors.differentOauth` names that control; keep `authErrors.emailUnverified`
+          // for the OAuth sign-in path where email sign-in is still the next step.
+          return {
+            ok: false,
+            message: i18n.t('authErrors.differentOauth'),
             recovery: 'options',
             deadEnd: true,
           };

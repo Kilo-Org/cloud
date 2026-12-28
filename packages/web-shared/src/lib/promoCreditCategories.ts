@@ -105,6 +105,15 @@ export const referralRedeemingBonus = {
   is_idempotent: true,
 };
 
+export const inAppSurveyCreditPromo = {
+  credit_category: 'in-app-5usd',
+  is_idempotent: true,
+  customer_requirement: has_used1usd_andHoldOrPayment,
+  amount_usd: 5,
+  description:
+    'In-app promotional credit for users who have used $1 and have a hold or payment method',
+} as const satisfies NonSelfServicePromoCreditCategoryConfig;
+
 const nonSelfServicePromos: readonly NonSelfServicePromoCreditCategoryConfig[] = [
   // Kilo Pass issuance bonuses and promos.
   // These are not user self-service codes; they are created by backend flows.
@@ -201,6 +210,7 @@ const nonSelfServicePromos: readonly NonSelfServicePromoCreditCategoryConfig[] =
     is_idempotent: false,
     amount_usd: 30,
     description: 'Automatically tripled payment as part of Vibe Coding Thursday 26 June',
+    revenue_kpi_multiplier_group: 'core',
   },
   {
     credit_category: 'payment-tripled-starting-2025-07-05',
@@ -208,14 +218,7 @@ const nonSelfServicePromos: readonly NonSelfServicePromoCreditCategoryConfig[] =
     amount_usd: 30,
     description: 'Tripled payment as part of an anti-Cursor promo',
   },
-  {
-    credit_category: 'in-app-5usd',
-    is_idempotent: true,
-    customer_requirement: has_used1usd_andHoldOrPayment,
-    amount_usd: 5,
-    description:
-      'In-app promotional credit for users who have used $1 and have a hold or payment method',
-  },
+  inAppSurveyCreditPromo,
   {
     credit_category: 'github-superstars-100-usd',
     is_idempotent: true,
@@ -253,6 +256,7 @@ const nonSelfServicePromos: readonly NonSelfServicePromoCreditCategoryConfig[] =
     description: 'Bonus for users who top up for the first time',
     expiry_hours: PROMO_CREDIT_EXPIRY_HRS,
     is_idempotent: true,
+    revenue_kpi_multiplier_group: 'first-topup',
   },
   {
     //NOTE: the intent is to never grant both bonus-multiplier-top-up and 20-usd-after-first-top-up based off one payment.
@@ -266,6 +270,7 @@ const nonSelfServicePromos: readonly NonSelfServicePromoCreditCategoryConfig[] =
     description: 'Fibonacci bonus for topup - Vibe Thursday 2025-07-22',
     expiry_hours: 30 * 24,
     is_idempotent: false,
+    revenue_kpi_multiplier_group: 'core',
   },
   {
     credit_category: 'first-topup-bonus',
@@ -273,12 +278,14 @@ const nonSelfServicePromos: readonly NonSelfServicePromoCreditCategoryConfig[] =
     amount_usd: FIRST_TOPUP_BONUS_AMOUNT,
     expiry_hours: PROMO_CREDIT_EXPIRY_HRS,
     is_idempotent: true,
+    revenue_kpi_multiplier_group: 'first-topup',
   },
   {
     credit_category: 'non-card-payment-promotion',
     description: 'Bonus for using a non-card payment method',
     expiry_hours: 30 * 24,
     is_idempotent: false,
+    revenue_kpi_multiplier_group: 'core',
   },
   referralRedeemingBonus,
   referralReferringBonus,
@@ -807,6 +814,66 @@ export async function getPromoCreditCategories(): Promise<readonly PromoCreditCa
     ...(await getSelfServicePromos()).entries,
     ...nonSelfServicePromos,
   ];
+}
+
+function isRevenueKpiMultiplierCategory(
+  category: PromoCreditCategoryConfig,
+  includeFirstTopupCategories: boolean
+): boolean {
+  return (
+    category.revenue_kpi_multiplier_group === 'core' ||
+    (includeFirstTopupCategories && category.revenue_kpi_multiplier_group === 'first-topup') ||
+    category.customer_requirement === has_Payment
+  );
+}
+
+function selectRevenueKpiMultiplierCategories(
+  categories: readonly PromoCreditCategoryConfig[],
+  includeFirstTopupCategories: boolean
+): string[] {
+  return categories
+    .filter(category => isRevenueKpiMultiplierCategory(category, includeFirstTopupCategories))
+    .map(category => category.credit_category);
+}
+
+function selectFirstTopupMultiplierCategories(
+  categories: readonly PromoCreditCategoryConfig[]
+): string[] {
+  return categories
+    .filter(category => category.revenue_kpi_multiplier_group === 'first-topup')
+    .map(category => category.credit_category);
+}
+
+export type RevenueKpiMultiplierCategoryLists = {
+  multiplierCategories: string[];
+  firstTopupMultiplierCategories: string[];
+};
+
+export async function getRevenueKpiMultiplierCategories(
+  includeFirstTopupCategories: boolean
+): Promise<string[]> {
+  return selectRevenueKpiMultiplierCategories(
+    await getPromoCreditCategories(),
+    includeFirstTopupCategories
+  );
+}
+
+export async function getFirstTopupMultiplierCategories(): Promise<string[]> {
+  return selectFirstTopupMultiplierCategories(await getPromoCreditCategories());
+}
+
+/** Derive both revenue KPI multiplier category lists from one catalogue snapshot. */
+export async function getRevenueKpiMultiplierCategoryLists(
+  includeFirstTopupCategories: boolean
+): Promise<RevenueKpiMultiplierCategoryLists> {
+  const categories = await getPromoCreditCategories();
+  return {
+    multiplierCategories: selectRevenueKpiMultiplierCategories(
+      categories,
+      includeFirstTopupCategories
+    ),
+    firstTopupMultiplierCategories: selectFirstTopupMultiplierCategories(categories),
+  };
 }
 
 const staticPromoCategoriesByKey = new Map<string, PromoCreditCategoryConfig>(

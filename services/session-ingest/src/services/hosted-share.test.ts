@@ -4,9 +4,12 @@ import {
   SESSION_TRANSCRIPT_CLAIMS_HEADER,
   type SessionTranscriptClaims,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
+import { decodeJwt } from 'jose';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { testSts } from '../sts-test-fixture';
 import {
+  MAX_TRANSCRIPT_SUBREQUESTS,
+  MAX_TRANSCRIPT_TOTAL_BYTES,
   readHostedShareTranscript,
   readHostedSessionRevision,
   type HostedShareEnv,
@@ -286,6 +289,224 @@ describe('hosted share transcript', () => {
     ).resolves.toEqual({ kind: 'unavailable', reason: 'read_failed' });
   });
 
+  it('fails closed when paginated entity responses exceed the aggregate byte cap', async () => {
+    const chunkText = 'x'.repeat(Math.floor(MAX_TRANSCRIPT_TOTAL_BYTES / 2) + 512 * 1024);
+    const fetchedCursors: Array<string | null> = [];
+    const binding = {
+      fetch: async (input: RequestInfo | URL) => {
+        const url = new URL(String(input instanceof Request ? input.url : input));
+        if (url.pathname === `/v1/sessions/${SESSION_ID}`) {
+          return Response.json(state(6, 2));
+        }
+        if (url.pathname === `/v1/sessions/${SESSION_ID}/entities`) {
+          const cursor = url.searchParams.get('cursor');
+          fetchedCursors.push(cursor);
+          if (cursor === null) {
+            return Response.json({
+              ...page(
+                [
+                  sessionEntity,
+                  entity('message', 'msg_p1', 4, {
+                    seq: 0,
+                    message: { id: 'msg_p1', type: 'user', time: { created: 10 }, text: chunkText },
+                  }),
+                ],
+                6,
+                2
+              ),
+              next: 'page-2',
+            });
+          }
+          return Response.json(
+            page(
+              [
+                entity('message', 'msg_p2', 4, {
+                  seq: 1,
+                  message: { id: 'msg_p2', type: 'user', time: { created: 11 }, text: chunkText },
+                }),
+              ],
+              6,
+              2
+            )
+          );
+        }
+        return Response.json(
+          { error: { code: 'not_found', message: 'not found' } },
+          { status: 404 }
+        );
+      },
+    } as unknown as Fetcher;
+
+    await expect(
+      readHostedShareTranscript(envWith(binding), {
+        ...identity,
+        ...publication,
+        includeNewMessages: true,
+        syncRevision: null,
+      })
+    ).resolves.toEqual({ kind: 'unavailable', reason: 'read_failed' });
+    expect(fetchedCursors).toEqual([null, 'page-2']);
+  });
+
+  it('fails closed when multiple attachments exceed the aggregate byte cap', async () => {
+    const halfPlus = Math.floor(MAX_TRANSCRIPT_TOTAL_BYTES / 2) + 1024;
+    const hashA = 'a'.repeat(64);
+    const hashB = 'b'.repeat(64);
+    const bytesA = new Uint8Array(halfPlus);
+    const bytesB = new Uint8Array(halfPlus);
+    const fileMessage = entity('message', 'msg_files', 4, {
+      seq: 1,
+      message: {
+        id: 'msg_files',
+        type: 'user',
+        time: { created: 11 },
+        files: [
+          { mime: 'image/png', uri: `media:${hashA}`, source: { type: 'inline' } },
+          { mime: 'image/png', uri: `media:${hashB}`, source: { type: 'inline' } },
+        ],
+      },
+    });
+    const assetA = entity('asset', 'asset-a', 4, {
+      entity: { kind: 'message', id: 'msg_files' },
+      pointer: '/message/files/0',
+      reference: `media:${hashA}`,
+      mime: 'image/png',
+      blob: { hash: hashA, bytes: bytesA.byteLength },
+    });
+    const assetB = entity('asset', 'asset-b', 4, {
+      entity: { kind: 'message', id: 'msg_files' },
+      pointer: '/message/files/1',
+      reference: `media:${hashB}`,
+      mime: 'image/png',
+      blob: { hash: hashB, bytes: bytesB.byteLength },
+    });
+    const { binding } = sessionSyncBinding({
+      withLateBatch: false,
+      extraEntities: [fileMessage, assetA, assetB],
+      blobs: {
+        [`/v1/sessions/${SESSION_ID}/blobs/${hashA}`]: bytesA,
+        [`/v1/sessions/${SESSION_ID}/blobs/${hashB}`]: bytesB,
+      },
+    });
+
+    await expect(
+      readHostedShareTranscript(envWith(binding), {
+        ...identity,
+        ...publication,
+        includeNewMessages: false,
+        syncRevision: 4,
+      })
+    ).resolves.toEqual({ kind: 'unavailable', reason: 'read_failed' });
+  });
+
+  it('fails closed when entity pagination exceeds the subrequest cap', async () => {
+    let requests = 0;
+    const binding = {
+      fetch: async (input: RequestInfo | URL) => {
+        requests += 1;
+        const url = new URL(String(input instanceof Request ? input.url : input));
+        if (url.pathname === `/v1/sessions/${SESSION_ID}`) {
+          return Response.json(state(6, 2));
+        }
+        if (url.pathname === `/v1/sessions/${SESSION_ID}/entities`) {
+          return Response.json({
+            ...page(
+              requests === 2
+                ? [sessionEntity]
+                : [
+                    entity('message', `msg_page_${requests}`, 4, {
+                      seq: requests,
+                      message: {
+                        id: `msg_page_${requests}`,
+                        type: 'user',
+                        time: { created: requests },
+                        text: 'ok',
+                      },
+                    }),
+                  ],
+              6,
+              2
+            ),
+            next: `cursor-${requests}`,
+          });
+        }
+        return Response.json(
+          { error: { code: 'not_found', message: 'not found' } },
+          { status: 404 }
+        );
+      },
+    } as unknown as Fetcher;
+
+    await expect(
+      readHostedShareTranscript(envWith(binding), {
+        ...identity,
+        ...publication,
+        includeNewMessages: true,
+        syncRevision: null,
+      })
+    ).resolves.toEqual({ kind: 'unavailable', reason: 'read_failed' });
+    expect(requests).toBe(MAX_TRANSCRIPT_SUBREQUESTS);
+  });
+
+  it('bounds peak aggregate buffering across concurrent JSON entity blob reads', async () => {
+    const chunkBytes = 256 * 1024;
+    const chunksPerBlob = 12; // 3 MiB per blob, 4 concurrent blobs = 12 MiB > 8 MiB total cap.
+    const hashes = ['1', '2', '3', '4'].map(char => char.repeat(64));
+    const blobEntities = hashes.map((hash, index) => ({
+      kind: 'message',
+      id: `msg_blob_${index}`,
+      revision: 4,
+      blob: { hash, bytes: chunkBytes * chunksPerBlob },
+    }));
+    const chunk = new Uint8Array(chunkBytes).fill(0x78); // 'x'
+    let totalPulledBytes = 0;
+    const binding = {
+      fetch: async (input: RequestInfo | URL) => {
+        const url = new URL(String(input instanceof Request ? input.url : input));
+        if (url.pathname === `/v1/sessions/${SESSION_ID}`) {
+          return Response.json(state(6, 2));
+        }
+        if (url.pathname === `/v1/sessions/${SESSION_ID}/entities`) {
+          return Response.json(page([sessionEntity, ...blobEntities], 6, 2));
+        }
+        if (url.pathname.startsWith(`/v1/sessions/${SESSION_ID}/blobs/`)) {
+          let emitted = 0;
+          const stream = new ReadableStream<Uint8Array>(
+            {
+              pull(controller) {
+                if (emitted >= chunksPerBlob) {
+                  controller.close();
+                  return;
+                }
+                emitted += 1;
+                totalPulledBytes += chunk.byteLength;
+                controller.enqueue(chunk);
+              },
+            },
+            { highWaterMark: 0 }
+          );
+          return new Response(stream);
+        }
+        return Response.json(
+          { error: { code: 'not_found', message: 'not found' } },
+          { status: 404 }
+        );
+      },
+    } as unknown as Fetcher;
+
+    await expect(
+      readHostedShareTranscript(envWith(binding), {
+        ...identity,
+        ...publication,
+        includeNewMessages: true,
+        syncRevision: null,
+      })
+    ).resolves.toEqual({ kind: 'unavailable', reason: 'read_failed' });
+    // Cumulative chunks pulled across all 4 concurrent readers stay bounded near the aggregate cap
+    // (at most the cap plus one already-pulled chunk per concurrent reader, never 4x the cap).
+    expect(totalPulledBytes).toBeLessThanOrEqual(MAX_TRANSCRIPT_TOTAL_BYTES + chunkBytes * 4);
+  });
+
   it('cancels a public read when the viewer disconnects before it starts', async () => {
     const { binding, paths } = sessionSyncBinding({ withLateBatch: true });
     const controller = new AbortController();
@@ -468,6 +689,161 @@ describe('hosted share production transcript credentials', () => {
     await expect(readHostedSessionRevision(envWith(binding), identity)).resolves.toBe(6);
     expect(headers[0]?.authorization).toMatch(/^SessionTranscript /);
     expect(headers[0]?.[SESSION_TRANSCRIPT_CLAIMS_HEADER]).toBeUndefined();
+  });
+
+  it.each([
+    [undefined, 'production'],
+    ['staging', 'production'],
+    ['development', 'development'],
+  ] as const)(
+    'normalizes WORKER_ENV %s to the legacy credential env %s',
+    async (workerEnv, expected) => {
+      const { binding, headers } = sessionSyncBinding({ withLateBatch: false });
+      const env: HostedShareEnv = {
+        ...envWith(binding),
+        ...(workerEnv === undefined ? {} : { WORKER_ENV: workerEnv }),
+      };
+
+      await expect(readHostedSessionRevision(env, identity)).resolves.toBe(6);
+      const authorization = headers[0]?.authorization ?? '';
+      expect(authorization).toMatch(/^SessionTranscript /);
+      expect(decodeJwt(authorization.split(' ')[1] ?? '').env).toBe(expected);
+    }
+  );
+});
+
+describe('hosted share workspace path redaction', () => {
+  it.each([
+    [
+      'worktree',
+      '/workspace/33c8c114-791f-463c-9f7f-fe74b284cfcf/oauth-google-1234/worktrees/worktree_420ae020-e3c4-4e67-878b-66672c3d997e',
+    ],
+    [
+      'code-review session',
+      '/workspace/33c8c114-791f-463c-9f7f-fe74b284cfcf/bot-code-review-33c8c114-791f-463c-9f7f-fe74b284cfcf/sessions/agent_420ae020-e3c4-4e67-878b-66672c3d997e',
+    ],
+    [
+      'personal session',
+      '/workspace/oauth-google-1234/sessions/workspace_420ae020-e3c4-4e67-878b-66672c3d997e',
+    ],
+  ])(
+    'redacts private %s workspace directory from hosted share assistant and user-only transcripts',
+    async (_kind, privateDir) => {
+      const sessionWithPrivateDir = entity('session', SESSION_ID, 1, {
+        id: SESSION_ID,
+        origin: { directory: privateDir },
+        title: 'Hosted chat',
+        time: { created: 1, updated: 2 },
+      });
+      const userMsg = entity('message', 'msg_user', 2, {
+        seq: 0,
+        message: {
+          id: 'msg_user',
+          type: 'user',
+          time: { created: 10 },
+          text: `Inspect ${privateDir}/src/index.ts`,
+        },
+      });
+      const userPart = entity('message-part', 'msg_user/0', 2, {
+        messageID: 'msg_user',
+        ordinal: 0,
+        position: 1,
+        part: { type: 'text', text: `Inspect ${privateDir}/src/index.ts` },
+      });
+      const assistantMsg = entity('message', 'msg_asst', 3, {
+        seq: 1,
+        message: {
+          id: 'msg_asst',
+          type: 'assistant',
+          time: { created: 20 },
+          content: [{ type: 'text', text: `Edited ${privateDir}/src/index.ts` }],
+        },
+      });
+
+      const { binding } = sessionSyncBinding({
+        withLateBatch: false,
+        session: sessionWithPrivateDir,
+        extraEntities: [userMsg, userPart, assistantMsg],
+      });
+
+      const result = await readHostedShareTranscript(envWith(binding), {
+        ...identity,
+        includeNewMessages: true,
+        syncRevision: null,
+        title: 'Hosted chat',
+        createdAt: CREATED_AT,
+        sharedAtMs: SHARED_AT,
+      });
+
+      expect(result.kind).toBe('snapshot');
+      if (result.kind !== 'snapshot') return;
+      expect(result.body).not.toContain(privateDir);
+      expect(result.body).not.toContain('33c8c114-791f-463c-9f7f-fe74b284cfcf');
+      expect(result.body).not.toContain('oauth-google-1234');
+      expect(result.body).not.toContain('bot-code-review-');
+      expect(result.body).not.toContain('worktrees/worktree_');
+      expect(result.body).toContain('/cloud-agent/workspace/src/index.ts');
+
+      const parsed = JSON.parse(result.body) as {
+        messages: Array<{ info: { role: string; path?: { cwd: string; root: string } } }>;
+      };
+      const assistant = parsed.messages.find(message => message.info.role === 'assistant');
+      expect(assistant?.info.path).toEqual({
+        cwd: '/cloud-agent/workspace',
+        root: '/cloud-agent/workspace',
+      });
+    }
+  );
+
+  it('redacts private workspace directory even when a hosted share has only user messages', async () => {
+    const privateDir =
+      '/workspace/33c8c114-791f-463c-9f7f-fe74b284cfcf/bot-code-review-33c8c114-791f-463c-9f7f-fe74b284cfcf/sessions/agent_420ae020-e3c4-4e67-878b-66672c3d997e';
+    const sessionWithPrivateDir = entity('session', SESSION_ID, 1, {
+      id: SESSION_ID,
+      origin: { directory: privateDir },
+      title: 'User only',
+      time: { created: 1, updated: 2 },
+    });
+    const userMsg = entity('message', 'msg_user_only', 2, {
+      seq: 0,
+      message: {
+        id: 'msg_user_only',
+        type: 'user',
+        time: { created: 10 },
+        text: `Check ${privateDir}/README.md`,
+      },
+    });
+    const userPart = entity('message-part', 'msg_user_only/0', 2, {
+      messageID: 'msg_user_only',
+      ordinal: 0,
+      position: 1,
+      part: { type: 'text', text: `Check ${privateDir}/README.md` },
+    });
+
+    const binding = {
+      fetch: async (input: RequestInfo | URL) => {
+        const url = new URL(String(input instanceof Request ? input.url : input));
+        if (url.pathname.endsWith('/entities')) {
+          return Response.json(page([sessionWithPrivateDir, userMsg, userPart], 2, 1));
+        }
+        return Response.json(state(2, 1));
+      },
+    } as unknown as Fetcher;
+
+    const result = await readHostedShareTranscript(envWith(binding), {
+      ...identity,
+      includeNewMessages: true,
+      syncRevision: null,
+      title: 'User only',
+      createdAt: CREATED_AT,
+      sharedAtMs: SHARED_AT,
+    });
+
+    expect(result.kind).toBe('snapshot');
+    if (result.kind !== 'snapshot') return;
+    expect(result.body).not.toContain(privateDir);
+    expect(result.body).not.toContain('33c8c114-791f-463c-9f7f-fe74b284cfcf');
+    expect(result.body).toContain('/cloud-agent/workspace/README.md');
   });
 });
 

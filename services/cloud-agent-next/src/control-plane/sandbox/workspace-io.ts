@@ -1,4 +1,7 @@
-import { diagnosticCause, logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
+import {
+  logControlDiagnostic,
+  sanitizeDiagnosticToken,
+} from '../../sandbox-control/diagnostics.js';
 import {
   CONTROL_PLANE_REQUEST_TIMEOUT_MS,
   type ControlPlaneControlResult,
@@ -218,8 +221,8 @@ export class WorkspaceIo {
           'workspace_activity_touch_failed',
           {
             sandboxId: this.platform.sandboxId,
-            errorName: error instanceof Error ? diagnosticCause(error.name) : 'unknown',
-            cause: error instanceof Error ? diagnosticCause(error.message) : 'unknown',
+            errorName: error instanceof Error ? sanitizeDiagnosticToken(error.name) : 'unknown',
+            cause: error instanceof Error ? sanitizeDiagnosticToken(error.message) : 'unknown',
           },
           'warn'
         );

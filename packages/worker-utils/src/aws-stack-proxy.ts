@@ -1,13 +1,40 @@
 import { z } from 'zod';
-import { awsEc2InstanceIdSchema } from './aws-ec2';
+import { cloudAgentSandboxIdSchema } from '@kilocode/session-ingest-contracts';
+import { awsRegionSchema } from './aws-byoc';
+import {
+  awsStackProxyInstallationIdSchema,
+  awsStackProxyVersionSchema,
+} from './aws-stack-proxy-env';
+import { awsEc2AccountIdSchema, awsEc2InstanceIdSchema } from './aws-ec2';
 import { egressDomainSchema } from './egress-allowlist';
 import { EgressAuditRequestSchema } from './egress-audit';
 import {
   awsNetworkSecretRefSchema,
   NETWORK_SECRET_LIMITS,
+  networkSecretKeyNameSchema,
   networkSecretStoredPolicySchema,
 } from './network-secrets';
 import { MAX_GITHUB_LEGACY_GRAPHQL_BYTES, STANDARD_SCM_HOSTS } from './scm-capability-contract';
+import { isNetworkSecretAlias } from './network-secret-substitution';
+import {
+  AWS_STACK_PROXY_VM_ADDRESS,
+  AWS_STACK_PROXY_VM_PORT,
+} from './aws-stack-proxy-constants.mjs';
+
+export { AWS_STACK_PROXY_VM_ADDRESS, AWS_STACK_PROXY_VM_PORT };
+
+export {
+  AWS_STACK_PROXY_ENV_HEADER_PREFIX,
+  awsStackProxyEnvFilePathSchema,
+  awsStackProxyEnvKeySchemas,
+  awsStackProxyEnvV1Schema,
+  awsStackProxyEnvV2Schema,
+  awsStackProxyEnvVersions,
+  awsStackProxyInstallationIdSchema,
+  awsStackProxyVersionSchema,
+  type AwsStackProxyEnvKey,
+  type AwsStackProxyEnvVersion,
+} from './aws-stack-proxy-env';
 
 /**
  * Link between the per-stack egress proxy and the Worker. The proxy opens one WebSocket, proves its
@@ -58,7 +85,6 @@ export const awsStackProxyEgressDiagnosticsSchema = z
   })
   .strict();
 export type AwsStackProxyEgressDiagnostics = z.infer<typeof awsStackProxyEgressDiagnosticsSchema>;
-export const awsStackProxyVersionSchema = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
 /** The proxy sends a heartbeat at this interval; each reply renews the grants. */
 export const AWS_STACK_PROXY_HEARTBEAT_MS = 10_000;
 /** A proxy without a renewal for this long drops every grant, so a lost link fails closed. */
@@ -66,19 +92,18 @@ export const AWS_STACK_PROXY_FRESHNESS_MS = 30_000;
 /** One sandbox subnet holds at most this many instances. */
 export const AWS_STACK_PROXY_MAX_GRANTS = 256;
 export const AWS_STACK_PROXY_NONCE_HEADER = 'x-kilo-proxy-nonce';
-/** Sandbox VMs reach the proxy's plain HTTP endpoints (`/ca.pem`, `/launch`, `/stopped`, `/git-sign`) on this port. */
-export const AWS_STACK_PROXY_VM_PORT = 3129;
-/**
- * The stack proxy's fixed sandbox-facing address. CloudFormation sets `KILO_PROXY_ADDRESS` to it
- * and DHCP points sandbox DNS at it, so a sandbox can name the signature endpoint.
- */
-export const AWS_STACK_PROXY_VM_ADDRESS = '10.84.0.10';
 /** Where a sandbox posts personal commit-signing bytes through its stack proxy. */
 export function awsStackProxyGitSignUrl(): string {
   return `http://${AWS_STACK_PROXY_VM_ADDRESS}:${AWS_STACK_PROXY_VM_PORT}/git-sign`;
 }
 /** Request headers that can carry a managed SCM credential alias. Only these go to the Worker. */
 export const AWS_STACK_PROXY_SCM_CREDENTIAL_HEADERS = ['authorization', 'private-token'] as const;
+/** Request headers that can override an SCM request's HTTP method. Forward decisions clear them. */
+export const AWS_STACK_PROXY_SCM_METHOD_OVERRIDE_HEADERS = [
+  'x-http-method-override',
+  'x-http-method',
+  'x-method-override',
+] as const;
 /**
  * The largest GitHub GraphQL body the link carries with an SCM decision. The token service's
  * `kgh2` policy inspects that body, so the cap matches the one the managed forwarding path uses.
@@ -100,14 +125,28 @@ export function awsStackProxySupportsGitSigning(protocolVersion: number): boolea
   return protocolVersion >= AWS_STACK_PROXY_GIT_SIGN_MIN_PROTOCOL_VERSION;
 }
 
-export const awsStackProxyInstallationIdSchema = z.uuid();
+/** The one AWS stack identity contract shared by the proxy route, its DO, and its clients. */
+export const awsStackProxyStackSchema = z
+  .object({ region: awsRegionSchema, accountId: awsEc2AccountIdSchema })
+  .strict();
+export type AwsStackProxyStack = z.infer<typeof awsStackProxyStackSchema>;
+
+/** The release-health route's wire payload, derived from the canonical stack identity. */
+export const awsStackProxyReleaseHealthRequestSchema = z.object({
+  installation: awsStackProxyInstallationIdSchema,
+  account: awsStackProxyStackSchema.shape.accountId,
+  region: awsStackProxyStackSchema.shape.region,
+});
+export type AwsStackProxyReleaseHealthRequest = z.infer<
+  typeof awsStackProxyReleaseHealthRequestSchema
+>;
 
 /** The template gives the proxy instance role this name, so its STS identity is predictable. */
 export function awsStackProxyRoleName(installationId: string): string {
   return `kilo-proxy-${awsStackProxyInstallationIdSchema.parse(installationId)}`;
 }
 
-const sandboxIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,256}$/);
+const sandboxIdSchema = cloudAgentSandboxIdSchema;
 const freshForMsSchema = z.number().int().positive().max(AWS_STACK_PROXY_FRESHNESS_MS);
 const requestIdSchema = z.uuid();
 const headerValueSchema = z
@@ -115,11 +154,7 @@ const headerValueSchema = z
   .max(16_384)
   .refine(value => !/[\r\n\0]/.test(value));
 const headerNameSchema = z.string().regex(/^[a-z0-9-]{1,64}$/);
-const secretKeySchema = z
-  .string()
-  .min(1)
-  .max(128)
-  .regex(/^[A-Za-z_][A-Za-z0-9_]*$/);
+const secretKeySchema = networkSecretKeyNameSchema;
 
 /** One sandbox instance's egress authority, selected by its primary private IPv4 address. */
 export const awsStackProxyGrantSchema = z
@@ -329,7 +364,7 @@ export const awsStackProxyMessageSchema = z.discriminatedUnion('type', [
       id: requestIdSchema,
       sandboxId: sandboxIdSchema,
       allocationId: z.uuid(),
-      credential: z.string().regex(/^kcp\d+\.[A-Za-z0-9_-]{1,256}\.secret\.[0-9a-f]{64}$/),
+      credential: z.string().refine(isNetworkSecretAlias),
       method: z.string().regex(/^[A-Z]{1,16}$/),
       url: z.url({ protocol: /^https$/ }).max(8192),
     })

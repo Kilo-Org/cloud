@@ -1,23 +1,26 @@
 import {
   INTERNAL_READ_PROXY_AXIOM_ALLOWED_DATASETS,
   INTERNAL_READ_PROXY_AXIOM_MAX_COLUMNS,
+  INTERNAL_READ_PROXY_AXIOM_MAX_SPAN_MS,
   INTERNAL_READ_PROXY_MAX_RESULT_ROWS,
+  INTERNAL_READ_PROXY_REDACTION_PLACEHOLDERS,
   INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS,
   InternalReadProxyAxiomAplRequestSchema,
 } from '@kilocode/sts-contracts';
 import { withTimeoutSignal } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { encodeRouteOutput, type ProxyRouteDefinition, type RouteExecutionOutput } from '../routes';
+import { isSensitiveOutputColumn } from '../sensitive-aliases';
 import { sha256Hex } from '../token-ledger';
 import {
   UPSTREAM_UNAVAILABLE,
-  assignRedactedProperty,
-  isSensitiveFieldKey,
+  createMemoizedRedactor,
   mapUpstreamStatus,
   readBoundedResponse,
   readRequiredProxySecret,
   redactLiteralPreview,
   redactSensitive,
+  redactSensitiveDeep,
 } from '../upstream';
 import { guardApl } from './apl-guard';
 
@@ -25,38 +28,6 @@ const AXIOM_QUERY_URL = 'https://us-east-1.aws.edge.axiom.co/v1/query/_apl?forma
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_FUTURE_MS = 5 * 60 * 1000;
 const decoder = new TextDecoder();
-const REDACT_MEMO_MAX_ENTRIES = 2048;
-const REDACT_MEMO_MAX_CHARS = 256;
-const MAX_REDACT_DEPTH = 32;
-
-function redactSensitiveMemoized(text: string, memo: Map<string, string>): string {
-  if (text.length > REDACT_MEMO_MAX_CHARS) return redactSensitive(text);
-  const hit = memo.get(text);
-  if (hit !== undefined) return hit;
-  const redacted = redactSensitive(text);
-  if (memo.size < REDACT_MEMO_MAX_ENTRIES) memo.set(text, redacted);
-  return redacted;
-}
-
-function redactCellDeep(value: unknown, memo: Map<string, string>, depth = 0): unknown {
-  if (typeof value === 'string') return redactSensitiveMemoized(value, memo);
-  if (value === null || typeof value !== 'object') return value;
-  if (depth >= MAX_REDACT_DEPTH) return '[truncated]';
-  if (Array.isArray(value)) return value.map(item => redactCellDeep(item, memo, depth + 1));
-  const out: Record<string, unknown> = {};
-  const nextSuffix = new Map<string, number>();
-  for (const [key, item] of Object.entries(value)) {
-    assignRedactedProperty(
-      out,
-      redactSensitiveMemoized(key, memo),
-      isSensitiveFieldKey(key) && item !== null && item !== undefined
-        ? '[secret]'
-        : redactCellDeep(item, memo, depth + 1),
-      nextSuffix
-    );
-  }
-  return out;
-}
 
 const PreparedRequestSchema = InternalReadProxyAxiomAplRequestSchema.transform((body, ctx) => {
   const maxRows = body.maxRows ?? INTERNAL_READ_PROXY_MAX_RESULT_ROWS;
@@ -239,16 +210,18 @@ async function executeAxiomAplWithSignal(
   }
   const rowCount = Math.min(sourceRowCount, maxRows);
   const rows: unknown[][] = [];
-  const redactMemo = new Map<string, string>();
-  // The token's allowlisted dataset scope is the primary boundary; redaction is defense in depth.
+  const redact = createMemoizedRedactor(redactSensitive);
+  // The service-level dataset allowlist, guarded APL parser, and response-provenance checks are the boundary; redaction is defense in depth.
   if (sourceColumns != null) {
-    const sensitiveCols = fields.map(field => isSensitiveFieldKey(field.name));
+    const sensitiveCols = fields.map(field =>
+      isSensitiveOutputColumn(field.name, query.sensitiveNames)
+    );
     for (let i = 0; i < rowCount; i++) {
       rows.push(
         sourceColumns.map((column, columnIndex) =>
           sensitiveCols[columnIndex] === true && column[i] !== null && column[i] !== undefined
-            ? '[secret]'
-            : redactCellDeep(column[i], redactMemo)
+            ? INTERNAL_READ_PROXY_REDACTION_PLACEHOLDERS.secret
+            : redactSensitiveDeep(column[i], 0, redact)
         )
       );
     }
@@ -257,8 +230,8 @@ async function executeAxiomAplWithSignal(
     {
       status: 'ok',
       columns: fields.map(({ name, type }) => ({
-        name: redactSensitiveMemoized(name, redactMemo),
-        type: redactSensitiveMemoized(type, redactMemo),
+        name: redact(name),
+        type: redact(type),
       })),
       rows,
       rowCount,
@@ -274,11 +247,41 @@ async function executeAxiomAplWithSignal(
     : result;
 }
 
+/**
+ * Returns the refusal message that already exists for this body — the schema's window message,
+ * the guard's own message, or the future-endTime fence — instead of the generic route text.
+ * Message-only: `parse` stays the sole accept/refuse decision, and no request text is echoed.
+ */
+function describeInvalidAxiomBody(value: unknown): string | undefined {
+  const base = InternalReadProxyAxiomAplRequestSchema.safeParse(value);
+  if (!base.success) {
+    if (typeof value === 'object' && value !== null) {
+      const { startTime, endTime } = value as { startTime?: unknown; endTime?: unknown };
+      if (typeof startTime === 'string' && typeof endTime === 'string') {
+        const spanMs = Date.parse(endTime) - Date.parse(startTime);
+        if (spanMs > INTERNAL_READ_PROXY_AXIOM_MAX_SPAN_MS || spanMs <= 0) {
+          return base.error.issues.find(issue => issue.path[0] === 'endTime')?.message;
+        }
+      }
+    }
+    return undefined;
+  }
+  const query = guardApl(base.data.apl, base.data.maxRows ?? INTERNAL_READ_PROXY_MAX_RESULT_ROWS);
+  if (query.status !== 'ok') {
+    return query.status === 'invalid_request' ? query.message : undefined;
+  }
+  if (Date.parse(base.data.endTime) > Date.now() + MAX_FUTURE_MS) {
+    return 'Axiom endTime cannot be over 5 minutes ahead';
+  }
+  return undefined;
+}
+
 export const axiomAplRoute: ProxyRouteDefinition<'axiom', PreparedRequest> = {
   service: 'axiom',
   operation: 'apl',
   bodySchema: PreparedRequestSchema,
   invalidBodyMessage: 'invalid or unsupported Axiom APL query body or time range (maximum 7 days)',
+  describeInvalidBody: describeInvalidAxiomBody,
   async buildAuditMetadata({ apl, startTime, endTime, query }) {
     const timeRange = `${startTime}..${endTime} `;
     return {

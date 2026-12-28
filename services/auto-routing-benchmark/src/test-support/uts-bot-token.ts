@@ -1,10 +1,8 @@
 import {
-  DEFAULT_BENCHMARK_ORG_ID,
-  DEFAULT_BENCHMARK_USER_ID,
-} from '@kilocode/auto-routing-contracts';
-import {
-  UTS_BOT_TOKEN_MINT_SCOPE,
+  BENCHMARK_BOT,
+  UTS_BOT_TOKEN_MINT,
   UTS_BOT_TOKEN_PATH,
+  UTS_ENDPOINTS,
   type BotTokenRequest,
 } from '@kilocode/uts-contracts';
 import { vi, type Mock } from 'vitest';
@@ -13,7 +11,7 @@ import { stsBinding } from './sts-bundle';
 export type UtsMintFetch = Mock<typeof fetch>;
 
 /** The development issuer `utsIssuerForDestination` resolves for a loopback CLI URL. */
-export const UTS_TEST_ISSUER = 'http://localhost:8800';
+export const UTS_TEST_ISSUER = UTS_ENDPOINTS.development.issuer;
 export const UTS_TEST_MINT_URL = `${UTS_TEST_ISSUER}${UTS_BOT_TOKEN_PATH}`;
 
 /** Reads the JSON string body of a fetch call; every fixture passes one. */
@@ -24,18 +22,15 @@ function requestBody(init: RequestInit | undefined): string {
 }
 
 /** The one STS request a benchmark mint makes before it calls UTS. */
-export const UTS_MINT_STS_REQUEST = {
-  audience: 'uts',
-  scope: UTS_BOT_TOKEN_MINT_SCOPE,
-} as const;
+export const UTS_MINT_STS_REQUEST = UTS_BOT_TOKEN_MINT;
 
 /** The JWT claims every benchmark bot token carries. */
 const BENCHMARK_BOT_CLAIMS = {
   iss: UTS_TEST_ISSUER,
-  sub: DEFAULT_BENCHMARK_USER_ID,
-  org: DEFAULT_BENCHMARK_ORG_ID,
-  client_id: 'auto-routing-benchmark',
-  req: 'auto-routing-benchmark',
+  sub: BENCHMARK_BOT.userId,
+  org: BENCHMARK_BOT.organizationId,
+  client_id: BENCHMARK_BOT.workload,
+  req: BENCHMARK_BOT.workload,
   bot_user: true,
 } as const;
 
@@ -48,8 +43,18 @@ export function utsBotTokenAnswer(
   scope: string,
   claims: Record<string, unknown> = {}
 ) {
+  const now = Math.floor(Date.now() / 1000);
   const payload = Buffer.from(
-    JSON.stringify({ ...BENCHMARK_BOT_CLAIMS, aud: audience, scope, ...claims })
+    JSON.stringify({
+      ...BENCHMARK_BOT_CLAIMS,
+      jti: '00000000-0000-4000-8000-000000000001',
+      env: 'development',
+      aud: audience,
+      scope,
+      iat: now,
+      exp: now + BENCHMARK_BOT.maxLifetimeSeconds,
+      ...claims,
+    })
   ).toString('base64url');
   return {
     access_token: `fixture.${payload}.fixture`,
@@ -71,21 +76,33 @@ export function utsBotToken(audience: string, scope: string): string {
  */
 export function mintingStsBinding(
   secrets: Record<string, string | undefined>,
-  workload = 'auto-routing-benchmark'
+  workload = BENCHMARK_BOT.workload
 ) {
   const binding = stsBinding(secrets, workload);
   return {
     ...binding,
-    mintTokens: vi.fn(async (request: { tokens: Array<{ audience: string; scope: string }> }) => ({
-      status: 'ok' as const,
-      tokens: request.tokens.map(token => ({
-        ...token,
-        status: 'issued' as const,
-        jti: 'fixture',
-        token: 'uts-sts-fixture',
-        expiresAt: Math.floor(Date.now() / 1000) + 300,
-      })),
-    })),
+    mintTokens: vi.fn(async (request: { tokens: Array<{ audience: string; scope: string }> }) => {
+      for (const token of request.tokens) {
+        if (
+          token.audience !== UTS_MINT_STS_REQUEST.audience ||
+          token.scope !== UTS_MINT_STS_REQUEST.scope
+        ) {
+          throw new Error(
+            `unexpected service token mint: audience=${token.audience} scope=${token.scope}`
+          );
+        }
+      }
+      return {
+        status: 'ok' as const,
+        tokens: request.tokens.map(token => ({
+          ...token,
+          status: 'issued' as const,
+          jti: 'fixture',
+          token: 'uts-sts-fixture',
+          expiresAt: Math.floor(Date.now() / 1000) + 300,
+        })),
+      };
+    }),
   };
 }
 
@@ -94,13 +111,17 @@ export function mintingStsBinding(
  * audience and scope it names. Every other request goes to `handle`, which must answer it.
  */
 export function stubUtsBotTokenFetch(
-  handle?: (url: URL, init: RequestInit) => Response | undefined
+  handle?: (url: URL, init: RequestInit) => Response | undefined,
+  answerMint: (
+    audience: string,
+    scope: string
+  ) => ReturnType<typeof utsBotTokenAnswer> = utsBotTokenAnswer
 ): UtsMintFetch {
   const mintFetch = vi.fn<typeof fetch>(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.href === UTS_TEST_MINT_URL) {
       const body = JSON.parse(requestBody(init)) as BotTokenRequest;
-      return Response.json(utsBotTokenAnswer(body.audience, body.scope));
+      return Response.json(answerMint(body.audience, body.scope));
     }
     const answer = handle?.(url, init ?? {});
     if (answer) return answer;

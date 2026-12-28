@@ -34,17 +34,21 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
-import { UserDeletionStepKey } from '@kilocode/db/schema-types';
+import { UserDeletionRequestStatus } from '@kilocode/db/schema-types';
 import { USER_DELETION_ID_ONLY_CATALOG_VERSION } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import {
   deletionAttentionHint,
   deletionManualSearchHref,
 } from '@/lib/user/deletion-queue/deletion-hints';
 import {
+  isAttentionTaskStatus,
+  isSuccessfulTaskStatus,
+} from '@/lib/user/deletion-queue/deletion-types';
+import {
+  buildDeletionProgressGroups,
   deletionNotifyChannel,
   deletionNotifyStepSkipped,
   deletionPreflightProgress,
-  type DeletionNotifyChannel,
   deletionStepDescription,
   deletionStepLabel,
   deletionStepProgressLabel,
@@ -160,12 +164,13 @@ export function DeletionQueueDetailContent({
           >
             <RefreshCw className={detailQuery.isFetching ? 'animate-spin' : undefined} /> Refresh
           </Button>
-          {request.status === 'pending' ? (
+          {request.status === UserDeletionRequestStatus.Pending ? (
             <Button variant="destructive" size="sm" onClick={() => setAction({ kind: 'cancel' })}>
               Cancel request
             </Button>
           ) : null}
-          {request.status === 'pending' && request.preflightAttentionCode ? (
+          {request.status === UserDeletionRequestStatus.Pending &&
+          request.preflightAttentionCode ? (
             <Button variant="secondary" size="sm" onClick={() => setAction({ kind: 'preflight' })}>
               Retry preflight
             </Button>
@@ -252,8 +257,7 @@ export function DeletionQueueDetailContent({
             <TableBody>
               {detail.tasks.map(task => {
                 const skipped = deletionNotifyStepSkipped(task.stepKey, notifyChannel);
-                const stuck =
-                  task.status === 'needs_attention' || task.status === 'manual_action_required';
+                const stuck = isAttentionTaskStatus(task.status);
                 const hint = stuck ? deletionAttentionHint(task.lastErrorCode) : null;
                 const search = stuck
                   ? deletionManualSearchHref({
@@ -417,9 +421,7 @@ function CompactDeletionDetail({
     tasks: detail.tasks,
   });
   const ticket = request.pylonTicket ? `#${request.pylonTicket.replace(/^#/, '')}` : null;
-  const stuckTask = detail.tasks.find(
-    task => task.status === 'needs_attention' || task.status === 'manual_action_required'
-  );
+  const stuckTask = detail.tasks.find(task => isAttentionTaskStatus(task.status));
   const attention =
     request.preflightAttentionCode || stuckTask
       ? deletionAttentionHint(request.preflightAttentionCode ?? stuckTask?.lastErrorCode)
@@ -512,40 +514,27 @@ function CompactDeletionDetail({
               kind={preflightKind}
             />
           </ProgressGroup>
-          {PROGRESS_GROUPS.map((group, groupIndex) => {
-            if (
-              group.stepKeys.every(stepKey => deletionNotifyStepSkipped(stepKey, notifyChannel))
-            ) {
-              return null;
-            }
-            const tasks = group.stepKeys.flatMap(stepKey => {
-              const task = detail.tasks.find(item => item.stepKey === stepKey);
-              return task ? [task] : [];
-            });
-            if (tasks.length === 0) return null;
-            const unlocked =
-              preflightKind === 'finished' &&
-              isProgressGroupUnlocked(detail.tasks, groupIndex, notifyChannel);
-            return (
-              <ProgressGroup key={group.label} label={group.label} hint={group.hint} showThen>
-                <div
-                  className={
-                    group.stepKeys.length > 1
-                      ? 'grid grid-cols-1 gap-2 sm:grid-cols-2'
-                      : 'flex flex-col gap-2'
-                  }
-                >
-                  {tasks.map(task => (
-                    <CatalogProgressTile
-                      key={task.stepKey}
-                      task={task}
-                      current={unlocked && isOpenTask(task.status)}
-                    />
-                  ))}
-                </div>
-              </ProgressGroup>
-            );
-          })}
+          {buildDeletionProgressGroups(detail.tasks, notifyChannel).map(group => (
+            <ProgressGroup key={group.phase} label={group.label} hint={group.hint} showThen>
+              <div
+                className={
+                  group.tasks.length > 1
+                    ? 'grid grid-cols-1 gap-2 sm:grid-cols-2'
+                    : 'flex flex-col gap-2'
+                }
+              >
+                {group.tasks.map(task => (
+                  <CatalogProgressTile
+                    key={task.stepKey}
+                    task={task}
+                    current={
+                      preflightKind === 'finished' && task.unlocked && isOpenTask(task.status)
+                    }
+                  />
+                ))}
+              </div>
+            </ProgressGroup>
+          ))}
         </div>
 
         <Tabs defaultValue="activity">
@@ -593,7 +582,7 @@ function CompactDeletionDetail({
       </div>
 
       <div className="border-border flex shrink-0 items-center justify-between gap-2 border-t pt-3">
-        {request.status === 'pending' ? (
+        {request.status === UserDeletionRequestStatus.Pending ? (
           <Button variant="ghost" size="sm" onClick={() => onAction({ kind: 'cancel' })}>
             Cancel request
           </Button>
@@ -619,73 +608,16 @@ function CompactDeletionDetail({
   );
 }
 
-const PROGRESS_GROUPS = [
-  {
-    label: 'Cleanup',
-    hint: 'Can run together',
-    stepKeys: [
-      UserDeletionStepKey.KiloclawDestroy,
-      UserDeletionStepKey.Customerio,
-      UserDeletionStepKey.CliV1Blobs,
-      UserDeletionStepKey.CliV2Sessions,
-      UserDeletionStepKey.UsagePromptPrefixes,
-      UserDeletionStepKey.Posthog,
-      UserDeletionStepKey.Substack,
-      UserDeletionStepKey.Iterable,
-    ],
-  },
-  {
-    label: 'Cloud user',
-    hint: 'After cleanup finishes',
-    stepKeys: [UserDeletionStepKey.Anonymize],
-  },
-  {
-    label: 'Pylon reply',
-    hint: 'Customer notification for this ticket. No completion email.',
-    stepKeys: [UserDeletionStepKey.PylonReply],
-  },
-  {
-    label: 'Pylon finalize',
-    hint: 'After the reply is posted',
-    stepKeys: [UserDeletionStepKey.PylonFinalize],
-  },
-  {
-    label: 'Completion email',
-    hint: 'Direct email because there is no Pylon ticket.',
-    stepKeys: [UserDeletionStepKey.CompletionEmail],
-  },
-  {
-    label: 'Pylon delete',
-    hint: 'After customer notification',
-    stepKeys: [UserDeletionStepKey.PylonContact],
-  },
-] as const;
-
 function isFinishedTask(status: string): boolean {
-  return status === 'succeeded' || status === 'not_applicable' || status === 'manually_verified';
+  return isSuccessfulTaskStatus(status);
 }
 
 function isStuckTask(status: string): boolean {
-  return status === 'needs_attention' || status === 'manual_action_required';
+  return isAttentionTaskStatus(status);
 }
 
 function isOpenTask(status: string): boolean {
   return !isFinishedTask(status) && !isStuckTask(status);
-}
-
-function isProgressGroupUnlocked(
-  tasks: Task[],
-  groupIndex: number,
-  notifyChannel: DeletionNotifyChannel
-): boolean {
-  return PROGRESS_GROUPS.slice(0, groupIndex).every(group =>
-    group.stepKeys.every(stepKey => {
-      const task = tasks.find(item => item.stepKey === stepKey);
-      return (
-        !task || isFinishedTask(task.status) || deletionNotifyStepSkipped(stepKey, notifyChannel)
-      );
-    })
-  );
 }
 
 function ProgressGroup({

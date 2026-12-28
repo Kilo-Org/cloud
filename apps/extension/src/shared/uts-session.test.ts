@@ -12,6 +12,7 @@ import {
 } from './uts-session';
 import type { UtsSessionStatus } from './uts-session';
 import { generateDeviceKey } from './uts-auth-wire';
+import { sessionChanges, utsSessionStore } from './uts-session-store';
 import type { readSession, writeSession } from './uts-session-store';
 import { UTS_TARGETS } from './uts-target';
 import { EXTENSION_UTS_SCOPE_LIST } from './uts-scopes';
@@ -46,13 +47,14 @@ function accessToken(
   tokenScope: string = scope
 ): string {
   const now = Math.floor(Date.now() / 1000);
+  const tokenIssuer = environment === 'production' ? production.issuer : issuer;
   const claims = {
     aud: tokenScope.slice(0, tokenScope.indexOf(':')),
     client_id: 'kilo-extension',
     env: environment,
     exp: now + 600,
     iat: now,
-    iss: issuer,
+    iss: tokenIssuer,
     jti: crypto.randomUUID(),
     scope: tokenScope,
     sid,
@@ -110,6 +112,49 @@ function tokenResponse(
   });
 }
 
+function dpopTokenResponse(grantId: string): Response {
+  const issued = UTS_CHECK_IN_SCOPES.map(tokenScope => ({
+    access_token: accessToken('development', grantId, tokenScope),
+    audience: tokenScope.slice(0, tokenScope.indexOf(':')),
+    expires_in: 600,
+    scope: tokenScope,
+    token_type: 'DPoP' as const,
+  }));
+  const [first] = issued;
+  if (first === undefined) {
+    throw new Error('the extension requests at least one scope');
+  }
+  return Response.json({
+    access_token: first.access_token,
+    expires_in: 600,
+    issued_tokens: issued,
+    refresh_token: canonical,
+    refresh_token_expires_in: 3600,
+    scope: first.scope,
+    token_type: 'DPoP',
+  });
+}
+
+function dpopFetcher(requests: Request[], grantId: string): typeof fetch {
+  return (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    requests.push(request);
+    switch (new URL(request.url).pathname) {
+      case '/token': {
+        return Promise.resolve(dpopTokenResponse(grantId));
+      }
+      case '/api/profile': {
+        return Promise.resolve(
+          Response.json({ user: { email: 'synthetic@example.test', id: subject } })
+        );
+      }
+      default: {
+        return Promise.reject(new Error('Unexpected request'));
+      }
+    }
+  };
+}
+
 function installNetwork(revokeStatus = 200) {
   const arrived = Promise.withResolvers<void>();
   const response = Promise.withResolvers<Response>();
@@ -151,6 +196,33 @@ function refreshFetcher(urls: string[], grantId: string): typeof fetch {
       Response.json({ user: { email: 'synthetic@example.test', id: subject } })
     );
   };
+}
+
+const dpopProfileClaimsSchema = z.object({
+  ath: z.string(),
+  htm: z.string(),
+  htu: z.string(),
+});
+
+async function expectDpopProfileRequest(requests: Request[]): Promise<void> {
+  const profile = requests.find(request => new URL(request.url).pathname === '/api/profile');
+  if (profile === undefined) {
+    throw new Error('expected a profile request');
+  }
+  const authorization = profile.headers.get('Authorization') ?? '';
+  expect(authorization.startsWith('DPoP ')).toBe(true);
+  const token = authorization.slice('DPoP '.length);
+  const proof = profile.headers.get('DPoP') ?? '';
+  const [, encodedClaims = ''] = proof.split('.');
+  const claims = dpopProfileClaimsSchema.parse(
+    JSON.parse(Buffer.from(encodedClaims, 'base64url').toString('utf8'))
+  );
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
+  expect(claims).toStrictEqual({
+    ath: encodeBase64Url(new Uint8Array(digest)),
+    htm: 'GET',
+    htu: `${dev.apiBaseUrl}/api/profile`,
+  });
 }
 
 function expectSignedIn(status: UtsSessionStatus, email: string): void {
@@ -339,7 +411,11 @@ function installLockQueue(): void {
   vi.stubGlobal('navigator', { locks: { request } });
 }
 
-function scopedTokenFetcher(requests: string[][], grantId: string): typeof fetch {
+function scopedTokenFetcher(
+  requests: string[][],
+  grantId: string,
+  environment = 'development'
+): typeof fetch {
   return async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
     switch (new URL(request.url).pathname) {
@@ -348,7 +424,7 @@ function scopedTokenFetcher(requests: string[][], grantId: string): typeof fetch
         const scopes = (body.get('scope') ?? '').split(' ').filter(Boolean);
         requests.push(scopes);
         const issued = scopes.map(tokenScope => ({
-          access_token: accessToken('development', grantId, tokenScope),
+          access_token: accessToken(environment, grantId, tokenScope),
           audience: tokenScope.slice(0, tokenScope.indexOf(':')),
           expires_in: 600,
           scope: tokenScope,
@@ -484,6 +560,28 @@ describe('extension account session commitment', () => {
     );
     expect(store.readSession.mock.calls).toStrictEqual([['development'], ['development']]);
     expect(urls).toStrictEqual([`${dev.issuer}/token`, `${dev.resource}/api/profile`]);
+  });
+
+  it('sends a DPoP proof with the ath claim on profile reads for DPoP tokens', async context => {
+    setup(context);
+    const grantId = crypto.randomUUID();
+    const requests: Request[] = [];
+    vi.stubGlobal('fetch', dpopFetcher(requests, grantId));
+    expectSignedIn(
+      await signInUts(dev, identity, new AbortController().signal),
+      'synthetic@example.test'
+    );
+    await expectDpopProfileRequest(requests);
+    expect(requests.map(request => new URL(request.url).pathname)).toContain('/api/profile');
+
+    const secondRequests: Request[] = [];
+    vi.stubGlobal('fetch', dpopFetcher(secondRequests, grantId));
+    expectSignedIn(
+      await checkUtsSession(dev, new AbortController().signal),
+      'synthetic@example.test'
+    );
+    await expectDpopProfileRequest(secondRequests);
+    expect(secondRequests.map(request => new URL(request.url).pathname)).toContain('/api/profile');
   });
 
   it('serves the profile read the sign-in minted', async context => {
@@ -871,7 +969,8 @@ describe('batched access token supply', () => {
     await arrived.promise;
     const second = utsAccessToken(dev, writeScope, { account, signal });
     await vi.waitFor(() => {
-      expect(store.readSession).toHaveBeenCalledTimes(2);
+      // eslint-disable-next-line vitest/prefer-called-times -- Single-call queue read reads clearer as once.
+      expect(store.readSession).toHaveBeenCalledOnce();
     });
     await new Promise<void>(resolve => {
       setTimeout(resolve, 0);
@@ -901,7 +1000,11 @@ describe('batched access token supply', () => {
 
     expect(tokens).toHaveLength(EXTENSION_UTS_SCOPE_LIST.length);
     expect(EXTENSION_UTS_SCOPE_LIST.length).toBeGreaterThan(8);
-    expect(requests.map(scopes => scopes.length)).toStrictEqual([8, 1]);
+    expect(requests.map(scopes => scopes.length)).toStrictEqual(
+      Array.from({ length: Math.ceil(EXTENSION_UTS_SCOPE_LIST.length / 8) }, (_unused, index) =>
+        Math.min(8, EXTENSION_UTS_SCOPE_LIST.length - index * 8)
+      )
+    );
     expect(requests.flat().toSorted()).toStrictEqual([...EXTENSION_UTS_SCOPE_LIST].toSorted());
   });
 
@@ -1156,6 +1259,159 @@ describe('batched access token supply', () => {
     }
     pending.resolve(scopedTokenResponse([pendingScope], grantId));
     await expect(uncached).resolves.toStrictEqual(expect.any(String));
+  });
+
+  it('serves a live cached token without reading the store or acquiring the session lock', async context => {
+    setup(context);
+    const grantId = '00000000-0000-4000-8000-000000000001';
+    await installActiveGrant(grantId);
+    const urls: string[] = [];
+    vi.stubGlobal('fetch', refreshFetcher(urls, grantId));
+    expectSignedIn(
+      await checkUtsSession(dev, new AbortController().signal),
+      'synthetic@example.test'
+    );
+    store.readSession.mockClear();
+    installLockQueue();
+    const requestSpy = vi.spyOn(navigator.locks, 'request');
+    context.onTestFinished(() => {
+      requestSpy.mockRestore();
+    });
+
+    const token = await utsAccessToken(dev, scope, {
+      account: { grantId, subject },
+      signal: new AbortController().signal,
+    });
+
+    expect(token).toStrictEqual(expect.any(String));
+    expect(store.readSession).not.toHaveBeenCalled();
+    expect(requestSpy).not.toHaveBeenCalled();
+  });
+
+  it('mints an uncached scope from the verified session cache and reads the store only at commit', async context => {
+    setup(context);
+    installLockQueue();
+    const grantId = '00000000-0000-4000-8000-000000000002';
+    await installActiveGrant(grantId);
+    const urls: string[] = [];
+    vi.stubGlobal('fetch', refreshFetcher(urls, grantId));
+    expectSignedIn(
+      await checkUtsSession(dev, new AbortController().signal),
+      'synthetic@example.test'
+    );
+    store.readSession.mockClear();
+    const requests: string[][] = [];
+    const uncachedScope = 'kilo-api:cloud-agent.sessions.write';
+    vi.stubGlobal('fetch', scopedTokenFetcher(requests, grantId));
+
+    const token = await utsAccessToken(dev, uncachedScope, {
+      account: { grantId, subject },
+      signal: new AbortController().signal,
+    });
+
+    expect(token).toStrictEqual(expect.any(String));
+    expect(requests).toStrictEqual([[uncachedScope]]);
+    expect(store.readSession.mock.calls).toStrictEqual([['development']]);
+  });
+
+  it('clears cached tokens and the verified session on a cross-document session change', async context => {
+    setup(context);
+    installLockQueue();
+    const grantId = '00000000-0000-4000-8000-000000000003';
+    await installActiveGrant(grantId);
+    const urls: string[] = [];
+    vi.stubGlobal('fetch', refreshFetcher(urls, grantId));
+    expectSignedIn(
+      await checkUtsSession(dev, new AbortController().signal),
+      'synthetic@example.test'
+    );
+    store.readSession.mockClear();
+    const delivered = Promise.withResolvers<void>();
+    sessionChanges(dev.environment).addEventListener(
+      'message',
+      () => {
+        delivered.resolve();
+      },
+      {
+        once: true,
+      }
+    );
+    const otherDocument = new BroadcastChannel(utsSessionStore(dev.environment));
+    context.onTestFinished(() => {
+      otherDocument.close();
+    });
+    // eslint-disable-next-line unicorn/require-post-message-target-origin -- a BroadcastChannel has no target origin.
+    otherDocument.postMessage('changed');
+    await delivered.promise;
+    const requests: string[][] = [];
+    vi.stubGlobal('fetch', scopedTokenFetcher(requests, grantId));
+
+    const token = await utsAccessToken(dev, scope, {
+      account: { grantId, subject },
+      signal: new AbortController().signal,
+    });
+
+    expect(token).toStrictEqual(expect.any(String));
+    expect(requests).toStrictEqual([[scope]]);
+    expect(store.readSession).toHaveBeenCalledWith('development');
+  });
+
+  it('re-reads the stored session once the verified cache TTL expires', async context => {
+    setup(context);
+    installLockQueue();
+    const grantId = '00000000-0000-4000-8000-000000000004';
+    await installActiveGrant(grantId);
+    const urls: string[] = [];
+    vi.stubGlobal('fetch', refreshFetcher(urls, grantId));
+    expectSignedIn(
+      await checkUtsSession(dev, new AbortController().signal),
+      'synthetic@example.test'
+    );
+    store.readSession.mockClear();
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 30_000);
+    context.onTestFinished(() => {
+      nowSpy.mockRestore();
+    });
+
+    const token = await utsAccessToken(dev, scope, {
+      account: { grantId, subject },
+      signal: new AbortController().signal,
+    });
+
+    expect(token).toStrictEqual(expect.any(String));
+    expect(store.readSession.mock.calls).toStrictEqual([['development']]);
+  });
+
+  it('drops the verified session cache when a suspended document becomes visible again', async context => {
+    setup(context);
+    installLockQueue();
+    const visibility = new EventTarget();
+    vi.stubGlobal('document', visibility);
+    const grantId = '00000000-0000-4000-8000-000000000005';
+    sessions.set('production', {
+      account: { grantId, subject },
+      keys: await generateDeviceKey(),
+      kind: 'active',
+      refreshToken: canonical,
+    });
+    const requests: string[][] = [];
+    vi.stubGlobal('fetch', scopedTokenFetcher(requests, grantId, 'production'));
+    expectSignedIn(
+      await checkUtsSession(production, new AbortController().signal),
+      'synthetic@example.test'
+    );
+    store.readSession.mockClear();
+    sessions.delete('production');
+    visibility.dispatchEvent(new Event('visibilitychange'));
+    vi.stubGlobal('fetch', () => Promise.reject(new Error('unexpected network')));
+
+    await expect(
+      utsAccessToken(production, scope, {
+        account: { grantId, subject },
+        signal: new AbortController().signal,
+      })
+    ).rejects.toMatchObject({ reason: 'expired' });
+    expect(store.readSession.mock.calls).toStrictEqual([['production']]);
   });
 
   it('rejects an in-flight mint when another document removes the stored grant', async context => {
@@ -1561,6 +1817,36 @@ describe('session operation lock scope', () => {
     reads[1]?.resolve(void 0);
     await expect(token).rejects.toMatchObject({ reason: 'expired' });
     await expect(check).resolves.toStrictEqual({ kind: 'signedOut' });
+  });
+
+  it('sends one revocation when two sign-outs race for the same session', async context => {
+    setup(context);
+    installLockQueue();
+    const grantId = crypto.randomUUID();
+    await installActiveGrant(grantId);
+    const revokeStarted = Promise.withResolvers<void>();
+    const revokeResponse = Promise.withResolvers<Response>();
+    const revocations: string[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      if (new URL(request.url).pathname !== '/revoke') {
+        throw new Error('Unexpected request');
+      }
+      revocations.push(String(new URLSearchParams(await request.text()).get('token')));
+      revokeStarted.resolve();
+      return revokeResponse.promise;
+    });
+
+    const first = signOutUts(dev, grantId);
+    await revokeStarted.promise;
+    const second = signOutUts(dev, grantId);
+    await flushLocks();
+    expect(revocations).toStrictEqual([canonical]);
+    revokeResponse.resolve(new Response(null, { status: 200 }));
+    await expect(first).resolves.toStrictEqual({ kind: 'signedOut' });
+    await expect(second).resolves.toStrictEqual({ kind: 'signedOut' });
+    expect(revocations).toStrictEqual([canonical]);
+    expect(sessions.has('development')).toBe(false);
   });
 
   it('keeps an exclusive session transition waiting for active shared readers', async context => {

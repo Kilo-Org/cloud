@@ -571,4 +571,67 @@ describe('verifyAppleJwtWithJwks', () => {
     ).resolves.toMatchObject({ sub: 'user-2' });
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
+
+  it('rejects an oversized chunked JWKS response without Content-Length and cancels the stream', async () => {
+    const { verifyAppleJwtWithJwks, AppleJwtClientError } = await loadFreshModule();
+    let cancelled = false;
+    let pulled = 0;
+    const oversizedStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1;
+        controller.enqueue(new Uint8Array(16 * 1024).fill(0x20));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    jest.spyOn(global, 'fetch').mockResolvedValueOnce(
+      new Response(oversizedStream, {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', Date: new Date(Date.now()).toUTCString() },
+      })
+    );
+
+    const error = await verifyAppleJwtWithJwks(
+      signToken('oversized-key'),
+      'com.kilocode.kiloapp'
+    ).catch((reason: unknown) => reason);
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(AppleJwtClientError);
+    expect(error).toHaveProperty('message', 'Malformed Apple JWKS response: response too large');
+    expect(cancelled).toBe(true);
+    expect(pulled).toBeLessThanOrEqual(6);
+  });
+
+  it('rejects a JWKS response whose declared Content-Length exceeds the cap', async () => {
+    const { verifyAppleJwtWithJwks } = await loadFreshModule();
+    jest.spyOn(global, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ keys: [jwkForKey('known-key')] }), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': String(128 * 1024),
+          Date: new Date(Date.now()).toUTCString(),
+        },
+      })
+    );
+
+    await expect(
+      verifyAppleJwtWithJwks(signToken('known-key'), 'com.kilocode.kiloapp')
+    ).rejects.toThrow('Malformed Apple JWKS response: response too large');
+  });
+
+  it('rejects a JWKS response with more than the maximum allowed key entries', async () => {
+    const { verifyAppleJwtWithJwks } = await loadFreshModule();
+    const tooManyKeys = Array.from({ length: 65 }, (_, index) => ({
+      kty: 'EC',
+      kid: `extra-${index}`,
+    }));
+    jest.spyOn(global, 'fetch').mockResolvedValueOnce(rawJwksResponse({ keys: tooManyKeys }));
+
+    await expect(
+      verifyAppleJwtWithJwks(signToken('extra-0'), 'com.kilocode.kiloapp')
+    ).rejects.toThrow('Malformed Apple JWKS response: too many keys');
+  });
 });

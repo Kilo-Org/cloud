@@ -9,6 +9,7 @@ import {
   STS_CANARY_VERIFY_CALLS_MAX,
   STS_CANARY_VERIFY_PATH,
   STS_CANARY_RUN_HEADER,
+  STS_CANARY_WEB_PATH,
   StsCanaryReportSchema,
   StsCanaryRunIdSchema,
   USAGE_INGEST_CANARY_TOKEN,
@@ -33,6 +34,7 @@ import {
   type ScheduledJobMetadata,
 } from '@kilocode/worker-utils/scheduled-job-observability';
 import { logSafely } from './diagnostics';
+import { CANONICAL_WEB_ORIGINS, pinnedOrigin } from './pinned-destination';
 import {
   RESOURCE_METADATA_PATH,
   USAGE_INGEST_RESOURCE_ORIGINS,
@@ -73,53 +75,22 @@ export const WEB_CALL_TIMEOUT_MS =
   3_000;
 
 /**
- * The Web app's canary origin per deployed environment, exactly as `wrangler.jsonc` declares it.
- * The canary presents its own STS bearer, so the destination is pinned before the token is minted.
- */
-const CANONICAL_WEB_ORIGINS: Readonly<Record<string, string>> = {
-  production: 'https://app.kilo.ai',
-};
-
-/** The Web app's canary route, the one `WEB_STS_CANARY_URL` names in each environment. */
-const WEB_CANARY_PATH = '/api/internal/sts-canary';
-
-const LOOPBACK_WEB_HOSTS: Readonly<Record<string, true>> = {
-  localhost: true,
-  '127.0.0.1': true,
-  '[::1]': true,
-};
-
-/**
- * `WEB_STS_CANARY_URL` when it is exactly the Web canary route of this environment, or an explicit
+ * `WEB_STS_CANARY_URL` when it is exactly the Web canary route of this environment
+ * (`STS_CANARY_WEB_PATH` in `@kilocode/sts-contracts`), or an explicit
  * loopback route for local development; null for any other destination. The environment is the one
- * `stsVerifyConfig` accepts, so a mismatched URL mints nothing.
+ * `stsVerifyConfig` accepts, so a mismatched URL mints nothing. The canary presents its own STS
+ * bearer, so the destination is pinned before the token is minted.
  */
 function pinnedWebCanaryUrl(env: StsCanaryEnv): string | null {
-  const configured = env.WEB_STS_CANARY_URL;
-  if (configured === undefined) return null;
-  let url: URL;
-  try {
-    url = new URL(configured);
-  } catch {
-    return null;
-  }
-  if (
-    url.pathname !== WEB_CANARY_PATH ||
-    url.search !== '' ||
-    url.hash !== '' ||
-    url.username !== '' ||
-    url.password !== ''
-  ) {
-    return null;
-  }
   const environment = stsVerifyConfig(env)?.environment;
   const canonical = environment === undefined ? undefined : CANONICAL_WEB_ORIGINS[environment];
-  const loopback =
-    env.STS_ENVIRONMENT !== 'production' &&
-    url.protocol === 'http:' &&
-    url.port !== '' &&
-    Object.hasOwn(LOOPBACK_WEB_HOSTS, url.hostname);
-  return url.origin === canonical || loopback ? `${url.origin}${WEB_CANARY_PATH}` : null;
+  const origin = pinnedOrigin(
+    env.WEB_STS_CANARY_URL,
+    STS_CANARY_WEB_PATH,
+    canonical,
+    env.STS_ENVIRONMENT
+  );
+  return origin === null ? null : `${origin}${STS_CANARY_WEB_PATH}`;
 }
 
 /**

@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
 import { inArray } from 'drizzle-orm';
-import { uts_account_import_outbox, uts_web_authority_outbox } from '@kilocode/db/schema';
+import {
+  uts_account_import_outbox,
+  uts_web_authority_intents,
+  uts_web_authority_outbox,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { keyUtsImportSubjects } from '@kilocode/web-shared/lib/uts-bff/account-import-key';
 import { insertTestUser as seedUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -25,6 +29,7 @@ afterEach(async () => {
   const ids = fixtureIds.splice(0);
   if (ids.length === 0) return;
   await db.delete(uts_account_import_outbox).where(inArray(uts_account_import_outbox.user_id, ids));
+  await db.delete(uts_web_authority_intents).where(inArray(uts_web_authority_intents.subject, ids));
   await db.delete(uts_web_authority_outbox).where(inArray(uts_web_authority_outbox.subject, ids));
 });
 
@@ -37,6 +42,23 @@ async function insertDeadAuthorityEvent(userId: string) {
     kind: 'credential-removal',
     body: {},
     dead_reason: 'credential_recovery_required',
+  });
+}
+
+async function insertAuthorityIntent(
+  userId: string,
+  phase: 'reserved' | 'prepared' | 'committed',
+  recoveryRequired: boolean
+) {
+  await db.insert(uts_web_authority_intents).values({
+    subject: userId,
+    intent_id: randomUUID(),
+    phase,
+    request: {},
+    batch_digest: 'recovery-state-fixture-digest',
+    lease_id: randomUUID(),
+    due_at: new Date().toISOString(),
+    recovery_required: recoveryRequired,
   });
 }
 
@@ -64,6 +86,27 @@ describe('utsRecoveryState', () => {
 
     expect(await utsRecoveryState(user.id)).toBe('import_refused');
   });
+
+  it('reports a committed recovery_required hold intent as quarantined', async () => {
+    const user = await insertTestUser();
+    await insertAuthorityIntent(user.id, 'committed', true);
+
+    expect(await utsRecoveryState(user.id)).toBe('quarantined');
+  });
+
+  it.each([
+    ['reserved', true],
+    ['prepared', true],
+    ['committed', false],
+  ] as const)(
+    'does not report a %s intent with recovery_required %s as quarantined',
+    async (phase, recoveryRequired) => {
+      const user = await insertTestUser();
+      await insertAuthorityIntent(user.id, phase, recoveryRequired);
+
+      expect(await utsRecoveryState(user.id)).toBe('none');
+    }
+  );
 
   it('reports quarantined when both the dead event and the refused import exist', async () => {
     const user = await insertTestUser();

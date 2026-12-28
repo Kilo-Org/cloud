@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from '@jest/globals';
-import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { NextRequest } from 'next/server';
 import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
@@ -67,6 +67,25 @@ describe('GET /api/integrations/linear/connect', () => {
     });
   });
 
+  test.each([
+    '..',
+    '//evil.example',
+    '../..//evil.example',
+    'de96a4cb-f8ee-4597-9b27-c8acdf818b14/../../evil',
+  ])('GET rejects malformed organization ID %s before authentication', async organizationId => {
+    const response = await callLinearConnect(
+      makeRequest(
+        `/api/integrations/linear/connect?organizationId=${encodeURIComponent(organizationId)}`
+      )
+    );
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'Invalid organization ID' });
+    expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+    expect(ensureMemberOrganizationAccess).not.toHaveBeenCalled();
+  });
+
   test('redirects unauthenticated users to sign in with the connect URL as the callback', async () => {
     mockedGetUserFromAuth.mockResolvedValue({
       user: null,
@@ -74,7 +93,9 @@ describe('GET /api/integrations/linear/connect', () => {
     } as never);
 
     const response = await callLinearConnect(
-      makeRequest('/api/integrations/linear/connect?organizationId=org-linear-123')
+      makeRequest(
+        '/api/integrations/linear/connect?organizationId=de96a4cb-f8ee-4597-9b27-c8acdf818b14'
+      )
     );
 
     const location = response.headers.get('location');
@@ -82,7 +103,7 @@ describe('GET /api/integrations/linear/connect', () => {
     const url = new URL(location ?? '');
     expect(url.pathname).toBe('/users/sign_in');
     expect(url.searchParams.get('callbackPath')).toBe(
-      '/api/integrations/linear/connect?organizationId=org-linear-123'
+      '/api/integrations/linear/connect?organizationId=de96a4cb-f8ee-4597-9b27-c8acdf818b14'
     );
     expect(mockedGetLinearOAuthUrl).not.toHaveBeenCalled();
   });
@@ -102,21 +123,25 @@ describe('GET /api/integrations/linear/connect', () => {
     );
   });
 
-  test('authorizes org-scoped installs for owners and billing managers with an active subscription', async () => {
+  test('authorizes org-scoped installs for owners and admins with an active subscription', async () => {
     await callLinearConnect(
-      makeRequest('/api/integrations/linear/connect?organizationId=org-linear-123')
+      makeRequest(
+        '/api/integrations/linear/connect?organizationId=de96a4cb-f8ee-4597-9b27-c8acdf818b14'
+      )
     );
 
     expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
       expect.objectContaining({ id: USER_ID }),
-      'org-linear-123',
-      ORGANIZATION_BILLING_ROLES
+      'de96a4cb-f8ee-4597-9b27-c8acdf818b14',
+      ORGANIZATION_MANAGE_ROLES
     );
-    expect(mockedRequireActiveSubscriptionOrTrial).toHaveBeenCalledWith('org-linear-123');
+    expect(mockedRequireActiveSubscriptionOrTrial).toHaveBeenCalledWith(
+      'de96a4cb-f8ee-4597-9b27-c8acdf818b14'
+    );
     const state = mockedGetLinearOAuthUrl.mock.calls[0]?.[0];
     expect(await verifyOAuthState(state ?? null)).toEqual(
       expect.objectContaining({
-        owner: 'org_org-linear-123',
+        owner: 'org_de96a4cb-f8ee-4597-9b27-c8acdf818b14',
         userId: USER_ID,
       })
     );
@@ -126,14 +151,16 @@ describe('GET /api/integrations/linear/connect', () => {
     mockedEnsureMemberOrganizationAccess.mockRejectedValue(new Error('unauthorized'));
 
     const response = await callLinearConnect(
-      makeRequest('/api/integrations/linear/connect?organizationId=org-linear-123')
+      makeRequest(
+        '/api/integrations/linear/connect?organizationId=de96a4cb-f8ee-4597-9b27-c8acdf818b14'
+      )
     );
 
     const location = response.headers.get('location');
     expect(location).toBeTruthy();
     const url = new URL(location ?? '');
     expect(`${url.pathname}${url.search}`).toBe(
-      '/organizations/org-linear-123/integrations/linear?error=oauth_init_failed'
+      '/organizations/de96a4cb-f8ee-4597-9b27-c8acdf818b14/integrations/linear?error=oauth_init_failed'
     );
     expect(mockedRequireActiveSubscriptionOrTrial).not.toHaveBeenCalled();
     expect(mockedGetLinearOAuthUrl).not.toHaveBeenCalled();
@@ -145,23 +172,25 @@ describe('GET /api/integrations/linear/connect', () => {
     );
 
     const response = await callLinearConnect(
-      makeRequest('/api/integrations/linear/connect?organizationId=ORG-LINEAR-123')
+      makeRequest(
+        '/api/integrations/linear/connect?organizationId=DE96A4CB-F8EE-4597-9B27-C8ACDF818B14'
+      )
     );
 
     const location = response.headers.get('location');
     expect(location).toBeTruthy();
     const url = new URL(location ?? '');
     expect(`${url.pathname}${url.search}`).toBe(
-      '/organizations/ORG-LINEAR-123/integrations/linear?error=sso_required'
+      '/organizations/DE96A4CB-F8EE-4597-9B27-C8ACDF818B14/integrations/linear?error=sso_required'
     );
     expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
       expect.objectContaining({ id: USER_ID }),
-      'ORG-LINEAR-123',
-      ORGANIZATION_BILLING_ROLES
+      'DE96A4CB-F8EE-4597-9B27-C8ACDF818B14',
+      ORGANIZATION_MANAGE_ROLES
     );
     expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
       expect.objectContaining({ browserSso: {} }),
-      'org-linear-123'
+      'de96a4cb-f8ee-4597-9b27-c8acdf818b14'
     );
     expect(mockedEnsureMemberOrganizationAccess.mock.invocationCallOrder[0]!).toBeLessThan(
       mockAssertOrganizationSso.mock.invocationCallOrder[0]!
@@ -180,14 +209,16 @@ describe('GET /api/integrations/linear/connect', () => {
     );
 
     const response = await callLinearConnect(
-      makeRequest('/api/integrations/linear/connect?organizationId=org-linear-123')
+      makeRequest(
+        '/api/integrations/linear/connect?organizationId=de96a4cb-f8ee-4597-9b27-c8acdf818b14'
+      )
     );
 
     const location = response.headers.get('location');
     expect(location).toBeTruthy();
     const url = new URL(location ?? '');
     expect(`${url.pathname}${url.search}`).toBe(
-      '/organizations/org-linear-123/integrations/linear?error=oauth_init_failed'
+      '/organizations/de96a4cb-f8ee-4597-9b27-c8acdf818b14/integrations/linear?error=oauth_init_failed'
     );
     expect(mockedRequireActiveSubscriptionOrTrial).not.toHaveBeenCalled();
     expect(mockedGetLinearOAuthUrl).not.toHaveBeenCalled();
@@ -204,14 +235,16 @@ describe('GET /api/integrations/linear/connect', () => {
     mockedRequireActiveSubscriptionOrTrial.mockRejectedValue(new Error('inactive subscription'));
 
     const response = await callLinearConnect(
-      makeRequest('/api/integrations/linear/connect?organizationId=org-linear-123')
+      makeRequest(
+        '/api/integrations/linear/connect?organizationId=de96a4cb-f8ee-4597-9b27-c8acdf818b14'
+      )
     );
 
     const location = response.headers.get('location');
     expect(location).toBeTruthy();
     const url = new URL(location ?? '');
     expect(`${url.pathname}${url.search}`).toBe(
-      '/organizations/org-linear-123/integrations/linear?error=oauth_init_failed'
+      '/organizations/de96a4cb-f8ee-4597-9b27-c8acdf818b14/integrations/linear?error=oauth_init_failed'
     );
     expect(mockedGetLinearOAuthUrl).not.toHaveBeenCalled();
   });
@@ -222,14 +255,16 @@ describe('GET /api/integrations/linear/connect', () => {
     );
 
     const response = await callLinearConnect(
-      makeRequest('/api/integrations/linear/connect?organizationId=org-linear-123')
+      makeRequest(
+        '/api/integrations/linear/connect?organizationId=de96a4cb-f8ee-4597-9b27-c8acdf818b14'
+      )
     );
 
     const location = response.headers.get('location');
     expect(location).toBeTruthy();
     const url = new URL(location ?? '');
     expect(`${url.pathname}${url.search}`).toBe(
-      '/organizations/org-linear-123/integrations/linear?error=oauth_init_failed'
+      '/organizations/de96a4cb-f8ee-4597-9b27-c8acdf818b14/integrations/linear?error=oauth_init_failed'
     );
     expect(mockAssertOrganizationSso).toHaveBeenCalled();
     expect(mockedGetLinearOAuthUrl).not.toHaveBeenCalled();
@@ -259,7 +294,9 @@ describe('GET /api/integrations/linear/connect', () => {
     } as never);
 
     const response = await callLinearConnect(
-      makeRequest('/api/integrations/linear/connect?organizationId=org-linear-123')
+      makeRequest(
+        '/api/integrations/linear/connect?organizationId=de96a4cb-f8ee-4597-9b27-c8acdf818b14'
+      )
     );
 
     expect(response.status).toBe(403);

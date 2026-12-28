@@ -217,6 +217,36 @@ describe('kilo API client', () => {
     );
   });
 
+  it('drops malformed retires_on without dropping the model', () => {
+    const options = parseKiloGatewayModelsResponse({
+      data: [
+        { id: 'valid-retire', name: 'Valid Retire', retires_on: '2026-07-01' },
+        { id: 'null-retire', name: 'Null Retire', retires_on: null },
+        { id: 'number-retire', name: 'Number Retire', retires_on: 42 },
+      ],
+    });
+
+    expect(options.map(({ id, name }) => ({ id, name }))).toStrictEqual([
+      { id: 'null-retire', name: 'Null Retire' },
+      { id: 'number-retire', name: 'Number Retire' },
+      { id: 'valid-retire', name: 'Valid Retire (retires Jul 1)' },
+    ]);
+  });
+
+  it('drops malformed opencode.variants instead of dropping the model', () => {
+    const options = parseKiloGatewayModelsResponse({
+      data: [
+        { id: 'null-variants', name: 'Null Variants', opencode: { variants: null } },
+        { id: 'bad-variants', name: 'Bad Variants', opencode: { variants: 'nope' } },
+      ],
+    });
+
+    expect(options).toStrictEqual([
+      { id: 'bad-variants', isPreferred: false, name: 'Bad Variants', variants: [] },
+      { id: 'null-variants', isPreferred: false, name: 'Null Variants', variants: [] },
+    ]);
+  });
+
   it('parses context_length into contextLength', () => {
     const options = parseKiloGatewayModelsResponse({
       data: [{ context_length: 200_000, id: 'a/b', name: 'A: B', opencode: { variants: {} } }],

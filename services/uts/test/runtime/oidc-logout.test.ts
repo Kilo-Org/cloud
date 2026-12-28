@@ -1,17 +1,19 @@
 import { Buffer } from 'node:buffer';
 import {
+  KILO_CLI_CLIENT_ID,
+  KILO_MOBILE_CLIENT_ID,
+  KILO_MOBILE_REDIRECT_URI,
+  KILO_WEB_CLIENT_ID,
   OIDC_BACKCHANNEL_LOGOUT_EVENT,
   UTS_END_SESSION_PATH,
+  feedKid,
+  firstPartyClient,
   tokenKid,
 } from '@kilocode/uts-contracts';
 import { createLocalJWKSet, decodeJwt, decodeProtectedHeader, jwtVerify } from 'jose';
 import { describe, expect, it } from 'vitest';
 import { getSignerStub } from '../../src/dos/stubs';
-import {
-  type BackchannelFetcher,
-  backchannelLogoutUriProblem,
-  deliverBackchannelLogout,
-} from '../../src/oauth/backchannel-logout';
+import { resolveClientRedirect } from '../../src/oauth/clients';
 import { handleOAuthRequest, type OAuthDeps } from '../../src/oauth/routes';
 import type { PublishOutcome } from '../../src/revocation/publish';
 import type { ThirdPartyClients } from '../../src/third-party/clients';
@@ -27,9 +29,9 @@ import { claims, fixtureRpcAuth, keySet } from './support';
 import { config, env } from './test-env';
 
 /**
- * OIDC RP-Initiated Logout 1.0 (`/logout`) and Back-Channel Logout 1.0 (the Logout Token and its
- * delivery) against the real signer objects and key-set shards of the test pool, with recording
- * stores in place of the identity store.
+ * OIDC RP-Initiated Logout 1.0 (`/logout`) and Logout Token signing against the real signer
+ * objects and key-set shards of the test pool, with recording stores in place of the identity
+ * store.
  */
 
 const ISSUER = config.endpoints.issuer;
@@ -64,25 +66,41 @@ const cimdClients: ThirdPartyClients = async clientId => ({
   },
 });
 
+/** The same client, whose document also names `postLogoutRedirectUris`. */
+const clientsWithPostLogout =
+  (postLogoutRedirectUris: string[]): ThirdPartyClients =>
+  async (clientId, address) => {
+    const resolved = await cimdClients(clientId, address);
+    return resolved.kind === 'client'
+      ? { kind: 'client', client: { ...resolved.client, postLogoutRedirectUris } }
+      : resolved;
+  };
+
 /** An ID Token UTS signed for `CLIENT_ID`, as `/token` returns it. */
-async function idToken(): Promise<string> {
+async function idToken(options?: { alg: 'ES384' }): Promise<string> {
   const iat = Math.floor(Date.now() / 1000);
-  const signed = await idTokenSignerAccess(env, config)(crypto.randomUUID(), {
-    iss: ISSUER,
-    sub: ACCOUNT,
-    aud: CLIENT_ID,
-    iat,
-    exp: iat + 300,
-    auth_time: iat - 60,
-    amr: ['mfa', 'pop', 'user'],
-    at_hash: 'A'.repeat(43),
-  });
+  const signed = await idTokenSignerAccess(env, config)(
+    crypto.randomUUID(),
+    {
+      iss: ISSUER,
+      sub: ACCOUNT,
+      aud: CLIENT_ID,
+      iat,
+      exp: iat + 300,
+      auth_time: iat - 60,
+      amr: ['mfa', 'pop', 'user'],
+      at_hash: 'A'.repeat(options === undefined ? 43 : 32),
+    },
+    options
+  );
   if (signed.status !== 'signed') throw new Error(`signing failed: ${signed.status}`);
   return signed.token;
 }
 
 function logoutDeps(options: { outcome?: PublishOutcome; clients?: ThirdPartyClients } = {}) {
-  const store = fakeSignIn({ endSession: async () => entries });
+  const store = fakeSignIn({
+    endSession: async () => ({ feedEntries: entries, targets: [] }),
+  });
   const publisher = recordingPublisher(options.outcome);
   const deps = oauthDeps(fakeGrants().access, {
     signIn: store.deps,
@@ -178,6 +196,171 @@ describe('OIDC RP-Initiated Logout: /logout', () => {
       expect(response.headers.get('Set-Cookie')).toBeNull();
     }
     expect(calls).toEqual([]);
+  });
+
+  it('returns only to post_logout_redirect_uris when the document names them', async () => {
+    const signedOut = 'https://client.example.com/signed-out';
+    const { deps } = logoutDeps({ clients: clientsWithPostLogout([signedOut]) });
+    const confirm = await call(
+      browserGet({ client_id: CLIENT_ID, post_logout_redirect_uri: signedOut, state: 's' }),
+      deps
+    );
+    expect(confirm.status).toBe(200);
+    const fields = hiddenFields(await confirm.text());
+    const done = await call(pageForm(UTS_END_SESSION_PATH, fields, { cookie: COOKIE }), deps);
+    expect(done.status).toBe(303);
+    expect(done.headers.get('Location')).toBe(`${signedOut}?state=s`);
+
+    // `REDIRECT` is one of the document's `redirect_uris`, which no longer count; an empty list
+    // registers no return at all.
+    for (const registered of [[signedOut], []]) {
+      const refused = await call(
+        browserGet({ client_id: CLIENT_ID, post_logout_redirect_uri: REDIRECT }),
+        logoutDeps({ clients: clientsWithPostLogout(registered) }).deps
+      );
+      expect(refused.status).toBe(400);
+      expect(refused.headers.get('Location')).toBeNull();
+    }
+    // Without the member the redirect URIs count, as the first test of this suite shows, and a
+    // post-logout URI that no list names stays refused.
+    const absent = await call(
+      browserGet({ client_id: CLIENT_ID, post_logout_redirect_uri: signedOut }),
+      logoutDeps().deps
+    );
+    expect(absent.status).toBe(400);
+
+    // Explicit `post_logout_redirect_uris` require an exact match, including loopback port.
+    const loopbackRegistered = 'http://127.0.0.1:3000/signed-out';
+    const loopbackDeps = logoutDeps({ clients: clientsWithPostLogout([loopbackRegistered]) }).deps;
+    expect(
+      (
+        await call(
+          browserGet({ client_id: CLIENT_ID, post_logout_redirect_uri: loopbackRegistered }),
+          loopbackDeps
+        )
+      ).status
+    ).toBe(200);
+    const wrongPort = await call(
+      browserGet({
+        client_id: CLIENT_ID,
+        post_logout_redirect_uri: 'http://127.0.0.1:4000/signed-out',
+      }),
+      loopbackDeps
+    );
+    expect(wrongPort.status).toBe(400);
+    expect(wrongPort.headers.get('Location')).toBeNull();
+  });
+
+  it('dispatches redirect validation by client kind in the shared validator', async () => {
+    const web = firstPartyClient(KILO_WEB_CLIENT_ID);
+    if (web?.kind !== 'confidential_web') throw new Error('kilo-web is confidential');
+    const [webRedirect] = web.redirectUris[config.environment];
+    const resolve = (clientId: string, redirectUri: string, endSession = true) =>
+      resolveClientRedirect({
+        clientId,
+        redirectParam: { status: 'present', value: redirectUri },
+        config,
+        clients: cimdClients,
+        address: null,
+        endSession,
+      });
+
+    // Confidential web: exact per-environment registered URIs only.
+    expect(await resolve(KILO_WEB_CLIENT_ID, webRedirect)).toMatchObject({
+      status: 'resolved',
+      redirectUri: webRedirect,
+      client: { kind: 'confidential_web', preregistered: false },
+    });
+    expect(await resolve(KILO_WEB_CLIENT_ID, EVIL)).toEqual({ status: 'unregistered' });
+
+    // First-party native: its redirect rule is enforced.
+    expect(await resolve(KILO_CLI_CLIENT_ID, 'http://127.0.0.1:54321/callback')).toMatchObject({
+      status: 'resolved',
+      client: { kind: 'first_party', preregistered: false },
+    });
+    expect(await resolve(KILO_CLI_CLIENT_ID, EVIL)).toEqual({ status: 'unregistered' });
+
+    // Discovered third-party (CIMD): registered redirect_uris are enforced, including at logout.
+    expect(await resolve(CLIENT_ID, REDIRECT)).toMatchObject({
+      status: 'resolved',
+      redirectUri: REDIRECT,
+      client: { kind: 'third_party', preregistered: false },
+    });
+    expect(await resolve(CLIENT_ID, EVIL)).toEqual({ status: 'unregistered' });
+    expect(await resolve(CLIENT_ID, EVIL, false)).toEqual({ status: 'unregistered' });
+
+    // Explicit post_logout_redirect_uris require an exact match, including the loopback port.
+    const signedOut = 'http://127.0.0.1:3000/signed-out';
+    const exactLogout = await resolveClientRedirect({
+      clientId: CLIENT_ID,
+      redirectParam: { status: 'present', value: 'http://127.0.0.1:4000/signed-out' },
+      config,
+      clients: clientsWithPostLogout([signedOut]),
+      address: null,
+      endSession: true,
+    });
+    expect(exactLogout).toEqual({ status: 'unregistered' });
+  });
+
+  it('validates first-party and confidential-web returns through the shared client-kind path', async () => {
+    const { deps } = logoutDeps();
+    const web = firstPartyClient(KILO_WEB_CLIENT_ID);
+    if (web?.kind !== 'confidential_web') throw new Error('kilo-web is confidential');
+    const [webRedirect] = web.redirectUris[config.environment];
+    const cases = [
+      { clientId: KILO_CLI_CLIENT_ID, registered: 'http://127.0.0.1:54321/callback' },
+      { clientId: KILO_MOBILE_CLIENT_ID, registered: KILO_MOBILE_REDIRECT_URI },
+      { clientId: KILO_WEB_CLIENT_ID, registered: webRedirect },
+    ];
+    for (const { clientId, registered } of cases) {
+      const accepted = await call(
+        browserGet({ client_id: clientId, post_logout_redirect_uri: registered, state: 's' }, null),
+        deps
+      );
+      expect(accepted.status, clientId).toBe(303);
+      expect(accepted.headers.get('Location')).toBe(`${registered}?state=s`);
+      for (const refusedUri of [EVIL, `${registered}/more`]) {
+        const refused = await call(
+          browserGet({ client_id: clientId, post_logout_redirect_uri: refusedUri }, null),
+          deps
+        );
+        expect(refused.status, `${clientId} ${refusedUri}`).toBe(400);
+        expect(refused.headers.get('Location')).toBeNull();
+      }
+    }
+  });
+
+  it('takes an ES384 id_token_hint, and refuses one whose alg, signature or key class is wrong', async () => {
+    const hint = await idToken({ alg: 'ES384' });
+    const { kid } = decodeProtectedHeader(hint);
+    expect(kid).toMatch(/^uts-oidc-/);
+    const { deps } = logoutDeps();
+    const genuine = await call(
+      browserGet({ id_token_hint: hint, post_logout_redirect_uri: REDIRECT }),
+      deps
+    );
+    expect(genuine.status).toBe(200);
+    expect(hiddenFields(await genuine.text())).toMatchObject({ client_id: CLIENT_ID });
+
+    const [, payload, signature] = hint.split('.');
+    const header = (value: Record<string, unknown>) =>
+      Buffer.from(JSON.stringify(value)).toString('base64url');
+    const forged = Buffer.from(
+      JSON.stringify({ ...decodeJwt(hint), aud: 'https://other.example/client.json' })
+    ).toString('base64url');
+    for (const value of [
+      [hint.split('.')[0], forged, signature].join('.'),
+      [header({ alg: 'ML-DSA-87', typ: 'JWT', kid }), payload, signature].join('.'),
+      [
+        header({ alg: 'ES384', typ: 'JWT', kid: feedKid(0, 'F'.repeat(43)) }),
+        payload,
+        signature,
+      ].join('.'),
+    ]) {
+      const refused = await call(browserGet({ id_token_hint: value }), deps);
+      expect(refused.status).toBe(400);
+      expect(await refused.text()).toContain('id_token_hint is not an ID Token from Kilo.');
+    }
   });
 
   it('refuses an id_token_hint UTS did not sign as an ID Token', async () => {
@@ -359,7 +542,6 @@ describe('OIDC RP-Initiated Logout: /logout', () => {
 describe('OIDC Back-Channel Logout', () => {
   const nowSeconds = () => Math.floor(Date.now() / 1000);
   const input = {
-    uri: 'https://client.example.com/backchannel',
     clientId: CLIENT_ID,
     subject: ACCOUNT,
     sid: FAMILY,
@@ -386,36 +568,18 @@ describe('OIDC Back-Channel Logout', () => {
     expect(logoutTokenClaims(config, { ...input, sid: '' }, iat)).toBeNull();
   });
 
-  it('signs a logout+jwt and POSTs it as a form to the back-channel URI', async () => {
-    const posts: { url: string; init: RequestInit }[] = [];
-    const fetcher: BackchannelFetcher = async (url, init) => {
-      posts.push({ url, init });
-      return new Response(null, { status: 200 });
-    };
-    const outcome = await deliverBackchannelLogout(input, {
-      config,
-      sign: logoutTokenSignerAccess(env, config),
-      fetcher,
-      nowSeconds: nowSeconds(),
-    });
-    expect(outcome).toEqual({ status: 'delivered' });
-    expect(posts).toHaveLength(1);
-    const [post] = posts;
-    expect(post?.url).toBe(input.uri);
-    expect(post?.init).toMatchObject({
-      method: 'POST',
-      redirect: 'manual',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    });
-    const body = new URLSearchParams(typeof post?.init.body === 'string' ? post.init.body : '');
-    expect([...body.keys()]).toEqual(['logout_token']);
-    const token = body.get('logout_token') ?? '';
-    expect(decodeProtectedHeader(token)).toMatchObject({ alg: 'EdDSA', typ: 'logout+jwt' });
+  it('signs a logout+jwt with the Logout Token claims', async () => {
+    const logout = logoutTokenClaims(config, input, nowSeconds());
+    if (logout === null) throw new Error('no logout claims');
+    const signed = await logoutTokenSignerAccess(env, config)(logout);
+    if (signed.status !== 'signed') throw new Error(`signing failed: ${signed.status}`);
+    const token = signed.token;
+    expect(decodeProtectedHeader(token)).toMatchObject({ alg: 'ML-DSA-87', typ: 'logout+jwt' });
     const { payload } = await jwtVerify(token, createLocalJWKSet(await keySet()), {
       issuer: ISSUER,
       audience: CLIENT_ID,
       typ: 'logout+jwt',
-      algorithms: ['EdDSA'],
+      algorithms: ['ML-DSA-87', 'EdDSA'],
     });
     expect(payload).toMatchObject({
       sub: ACCOUNT,
@@ -423,83 +587,6 @@ describe('OIDC Back-Channel Logout', () => {
       events: { [OIDC_BACKCHANNEL_LOGOUT_EVENT]: {} },
     });
     expect(payload).not.toHaveProperty('nonce');
-  });
-
-  it('refuses a back-channel URI UTS must not call, before signing or fetching', async () => {
-    for (const uri of [
-      'http://client.example.com/backchannel',
-      'https://127.0.0.1/backchannel',
-      'https://[::1]/backchannel',
-      'https://localhost/backchannel',
-      'https://intranet/backchannel',
-      'https://service.internal/backchannel',
-      'https://uts.kiloapps.io/backchannel',
-      'https://client.example.com:8443/backchannel',
-      'https://userinfo@client.example.com/backchannel',
-      'https://client.example.com/backchannel#fragment',
-      'https://CLIENT.example.com/backchannel',
-      `https://client.example.com/${'a'.repeat(2048)}`,
-      'not a url',
-    ]) {
-      expect(backchannelLogoutUriProblem(uri), uri).not.toBeNull();
-      expect(
-        await deliverBackchannelLogout(
-          { ...input, uri },
-          {
-            config,
-            sign: async () => {
-              throw new Error('unexpected sign');
-            },
-            fetcher: async () => {
-              throw new Error('unexpected fetch');
-            },
-            nowSeconds: nowSeconds(),
-          }
-        ),
-        uri
-      ).toMatchObject({ status: 'refused' });
-    }
-    expect(backchannelLogoutUriProblem('https://client.example.com/backchannel?tenant=1')).toBe(
-      null
-    );
-  });
-
-  it('reports a relying party that refuses, redirects, fails or does not answer', async () => {
-    const deliver = (fetcher: BackchannelFetcher) =>
-      deliverBackchannelLogout(input, {
-        config,
-        sign: logoutTokenSignerAccess(env, config),
-        fetcher,
-        nowSeconds: nowSeconds(),
-      });
-    const answering =
-      (status: number): BackchannelFetcher =>
-      async () =>
-        new Response(null, { status });
-    expect(await deliver(answering(204))).toEqual({ status: 'delivered' });
-    expect(await deliver(answering(400))).toEqual({ status: 'refused', reason: 'status 400' });
-    expect(await deliver(answering(302))).toEqual({ status: 'refused', reason: 'status 302' });
-    expect(await deliver(answering(503))).toEqual({ status: 'unavailable', reason: 'status 503' });
-    expect(await deliver(answering(429))).toEqual({ status: 'unavailable', reason: 'status 429' });
-    expect(
-      await deliver(async () => {
-        throw new TypeError('network down');
-      })
-    ).toEqual({ status: 'unavailable', reason: 'fetch failed or timed out' });
-  });
-
-  it('answers a signer that rejects as unavailable, without fetching', async () => {
-    const outcome = await deliverBackchannelLogout(input, {
-      config,
-      sign: async () => {
-        throw new Error('signer object reset');
-      },
-      fetcher: async () => {
-        throw new Error('unexpected fetch');
-      },
-      nowSeconds: nowSeconds(),
-    });
-    expect(outcome).toEqual({ status: 'unavailable', reason: 'signer unavailable' });
   });
 
   it('keeps Logout Token signing disjoint from access tokens and ID tokens', async () => {

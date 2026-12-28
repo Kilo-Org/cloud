@@ -27,26 +27,41 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
-import { SignJWT, calculateJwkThumbprint, decodeJwt, exportJWK, generateKeyPair } from 'jose';
+import {
+  DeviceAuthorizationResponseSchema,
+  EVENT_SERVICE_SUBSCRIBE_SCOPE,
+  KILO_CLI_CLIENT_ID,
+  KILO_MOBILE_CLIENT_ID,
+  KILO_MOBILE_REDIRECT_URI,
+  KILO_NATIVE_LOOPBACK_CALLBACK_PATH,
+  OAuthErrorSchema,
+  SESSION_SYNC_GRANTS_EXCHANGE_SCOPE,
+  TokenResponseSchema,
+  UTS_ENDPOINTS,
+} from '@kilocode/uts-contracts';
+import { decodeJwt } from 'jose';
 import pg from 'pg';
 import { type Page, chromium } from 'playwright';
 import { z } from 'zod';
+import { DEV_TICKET_REDEEM_PATH } from '../src/dev-paths';
 import { isLoopbackHost } from './connection';
+import { dpopKey } from './dpop';
+import { localDatabaseUrl } from './e2e-store';
 
 const base = new URL(z.url().parse(process.env.UTS_E2E_BASE_URL));
-const adminUrl = z.url().parse(process.env.UTS_E2E_ADMIN_URL);
-if (!isLoopbackHost(new URL(adminUrl)) || !isLoopbackHost(base)) {
+const adminUrl = localDatabaseUrl('UTS_E2E_ADMIN_URL').toString();
+if (!isLoopbackHost(base)) {
   throw new Error('the end-to-end run uses a local Worker and database only');
 }
 const chromiumPath = process.env.UTS_E2E_CHROMIUM;
 
 const issuer = UTS_ENDPOINTS.development.issuer;
 const ACCOUNT = `e2e:passkey-${randomUUID()}`;
-const MOBILE_REDIRECT = 'com.kilocode.kiloapp:/oauth/callback';
-const CLI_REDIRECT = 'http://127.0.0.1:4100/callback';
+const MOBILE_REDIRECT = KILO_MOBILE_REDIRECT_URI;
+const CLI_HOST = '127.0.0.1';
+const CLI_REDIRECT = `http://${CLI_HOST}:4100${KILO_NATIVE_LOOPBACK_CALLBACK_PATH}`;
 /** Scopes the registry gives both the CLI and the mobile app. */
-const SCOPES = 'session-sync:grants.exchange event-service:events.subscribe';
+const SCOPES = `${SESSION_SYNC_GRANTS_EXCHANGE_SCOPE} ${EVENT_SERVICE_SUBSCRIBE_SCOPE}`;
 const DAY_SECONDS = 86_400;
 
 /** Every credential value the run handles; none may appear in an audit row. */
@@ -120,41 +135,6 @@ function scaledLayout(page: Page, size: number) {
       };
     })()`)
     .then(result => ScaledLayoutSchema.parse(result));
-}
-
-const TokenSchema = z.looseObject({
-  access_token: z.string(),
-  issued_tokens: z.array(
-    z.object({ access_token: z.string(), audience: z.string(), scope: z.string() })
-  ),
-  refresh_token: z.string().optional(),
-  refresh_token_expires_in: z.number().optional(),
-});
-const ErrorSchema = z.looseObject({ error: z.string() });
-const DeviceAuthorizationSchema = z.object({
-  device_code: z.string(),
-  user_code: z.string(),
-  verification_uri: z.string(),
-  verification_uri_complete: z.string(),
-  expires_in: z.number(),
-  interval: z.number(),
-});
-
-async function dpop() {
-  const { publicKey, privateKey } = await generateKeyPair('ES256', { extractable: true });
-  const jwk = await exportJWK(publicKey);
-  return {
-    jkt: await calculateJwkThumbprint(jwk, 'sha256'),
-    proof: (path: string) =>
-      new SignJWT({
-        jti: randomUUID(),
-        htm: 'POST',
-        htu: `${issuer}${path}`,
-        iat: Math.floor(Date.now() / 1000),
-      })
-        .setProtectedHeader({ alg: 'ES256', typ: 'dpop+jwt', jwk })
-        .sign(privateKey),
-  };
 }
 
 async function post(path: string, fields: Record<string, string>, proof?: string) {
@@ -286,13 +266,13 @@ async function main() {
 
   // 2. Sign in with the passkey on the mobile app's authorization request (no session).
   await context.clearCookies();
-  const mobile = await dpop();
+  const mobile = await dpopKey({ issuer, alg: 'ES256' });
   const verifier = randomBytes(32).toString('base64url');
   const mobileRedirect = await codeFrom(
     page,
     authorizeUrl({
       response_type: 'code',
-      client_id: 'kilo-mobile',
+      client_id: KILO_MOBILE_CLIENT_ID,
       redirect_uri: MOBILE_REDIRECT,
       code_challenge: sha256(verifier).toString('base64url'),
       code_challenge_method: 'S256',
@@ -326,14 +306,14 @@ async function main() {
       grant_type: 'authorization_code',
       code,
       redirect_uri: MOBILE_REDIRECT,
-      client_id: 'kilo-mobile',
+      client_id: KILO_MOBILE_CLIENT_ID,
       code_verifier: verifier,
       device_label: 'E2E phone',
       device_platform: 'ios',
     },
     await mobile.proof('/token')
   );
-  const mobileTokens = TokenSchema.parse(exchanged.body);
+  const mobileTokens = TokenResponseSchema.parse(exchanged.body);
   const mobileGrant = z.string().parse(mobileTokens.refresh_token);
   secrets.push(mobileGrant, ...mobileTokens.issued_tokens.map(item => item.access_token));
   const claims = decodeJwt(mobileTokens.access_token);
@@ -363,12 +343,12 @@ async function main() {
     {
       grant_type: 'refresh_token',
       refresh_token: mobileGrant,
-      client_id: 'kilo-mobile',
-      scope: 'event-service:events.subscribe',
+      client_id: KILO_MOBILE_CLIENT_ID,
+      scope: EVENT_SERVICE_SUBSCRIBE_SCOPE,
     },
     await mobile.proof('/token')
   );
-  const refreshedTokens = TokenSchema.parse(refreshed.body);
+  const refreshedTokens = TokenResponseSchema.parse(refreshed.body);
   secrets.push(...refreshedTokens.issued_tokens.map(item => item.access_token));
   log('2 native refresh (DPoP)', {
     status: refreshed.status,
@@ -378,15 +358,15 @@ async function main() {
 
   // 3. The CLI's loopback request, like the mobile client's, shows the confirm page on the
   // session however recent the sign-in is (RFC 8252 section 8.6), and completes on Continue.
-  const cli = await dpop();
+  const cli = await dpopKey({ issuer, alg: 'ES256' });
   const cliVerifier = randomBytes(32).toString('base64url');
   const cliUrl = authorizeUrl({
     response_type: 'code',
-    client_id: 'kilo-cli',
+    client_id: KILO_CLI_CLIENT_ID,
     redirect_uri: CLI_REDIRECT,
     code_challenge: sha256(cliVerifier).toString('base64url'),
     code_challenge_method: 'S256',
-    scope: 'event-service:events.subscribe',
+    scope: EVENT_SERVICE_SUBSCRIBE_SCOPE,
     state: 'cli-e2e',
     dpop_jkt: cli.jkt,
   });
@@ -425,7 +405,7 @@ async function main() {
   const stale = await context.request.get(
     authorizeUrl({
       response_type: 'code',
-      client_id: 'kilo-mobile',
+      client_id: KILO_MOBILE_CLIENT_ID,
       redirect_uri: MOBILE_REDIRECT,
       code_challenge: sha256(verifier).toString('base64url'),
       code_challenge_method: 'S256',
@@ -445,11 +425,11 @@ async function main() {
   // 4. Device grant: the CLI asks, polls, the user approves on the device page.
   const authorize = async () => {
     const started = await post('/device_authorization', {
-      client_id: 'kilo-cli',
-      scope: 'event-service:events.subscribe',
+      client_id: KILO_CLI_CLIENT_ID,
+      scope: EVENT_SERVICE_SUBSCRIBE_SCOPE,
     });
     check(started.status === 200, 'device authorization');
-    const parsed = DeviceAuthorizationSchema.parse(started.body);
+    const parsed = DeviceAuthorizationResponseSchema.parse(started.body);
     secrets.push(parsed.device_code, parsed.user_code);
     return parsed;
   };
@@ -599,7 +579,7 @@ async function main() {
   await cdp.send('Network.disable');
   log('4 deferred script entry', deferred);
 
-  const device = await dpop();
+  const device = await dpopKey({ issuer, alg: 'ES256' });
   const authorization = await authorize();
   log('4 device authorization', {
     userCodeShape: authorization.user_code.replace(/[A-Z]/g, 'X'),
@@ -613,7 +593,7 @@ async function main() {
       {
         grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
         device_code: authorization.device_code,
-        client_id: 'kilo-cli',
+        client_id: KILO_CLI_CLIENT_ID,
         device_label: 'E2E headless',
         device_platform: 'linux',
       },
@@ -622,11 +602,11 @@ async function main() {
   const pending = await poll();
   const tooSoon = await poll();
   log('4 polls before approval', {
-    first: ErrorSchema.parse(pending.body).error,
-    immediate: ErrorSchema.parse(tooSoon.body).error,
+    first: OAuthErrorSchema.parse(pending.body).error,
+    immediate: OAuthErrorSchema.parse(tooSoon.body).error,
   });
-  check(ErrorSchema.parse(pending.body).error === 'authorization_pending', 'pending');
-  check(ErrorSchema.parse(tooSoon.body).error === 'slow_down', 'slow_down');
+  check(OAuthErrorSchema.parse(pending.body).error === 'authorization_pending', 'pending');
+  check(OAuthErrorSchema.parse(tooSoon.body).error === 'slow_down', 'slow_down');
 
   // A link of the query form issued before the fragment form, with a wrong code, only fills the
   // page: nothing is looked up or counted, and the code leaves the URL at once (303 to
@@ -712,7 +692,7 @@ async function main() {
 
   await sleep(10_500);
   const deviceTokensResponse = await poll();
-  const deviceTokens = TokenSchema.parse(deviceTokensResponse.body);
+  const deviceTokens = TokenResponseSchema.parse(deviceTokensResponse.body);
   secrets.push(z.string().parse(deviceTokens.refresh_token), deviceTokens.access_token);
   const deviceClaims = decodeJwt(deviceTokens.access_token);
   check(deviceTokensResponse.status === 200, 'device token');
@@ -723,15 +703,15 @@ async function main() {
     jti: deviceClaims.jti,
   });
   const retried = await poll();
-  const retriedTokens = TokenSchema.parse(retried.body);
+  const retriedTokens = TokenResponseSchema.parse(retried.body);
   secrets.push(z.string().parse(retriedTokens.refresh_token), retriedTokens.access_token);
-  const thief = await dpop();
+  const thief = await dpopKey({ issuer, alg: 'ES256' });
   const stolen = await post(
     '/token',
     {
       grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
       device_code: authorization.device_code,
-      client_id: 'kilo-cli',
+      client_id: KILO_CLI_CLIENT_ID,
     },
     await thief.proof('/token')
   );
@@ -742,7 +722,7 @@ async function main() {
   check(retried.status === 200 && stolen.status === 400, 'retry with the key, refusal without it');
   log('4 device code used again', {
     sameKeyRetry: retried.status,
-    otherKey: { status: stolen.status, error: ErrorSchema.parse(stolen.body).error },
+    otherKey: { status: stolen.status, error: OAuthErrorSchema.parse(stolen.body).error },
     grantAfterOtherKey: deviceGrant.rows[0]?.status,
   });
 
@@ -750,7 +730,7 @@ async function main() {
   const issued = await post(
     '/tickets',
     {
-      client_id: 'kilo-mobile',
+      client_id: KILO_MOBILE_CLIENT_ID,
       refresh_token: mobileGrant,
       purpose: 'stream',
       resource: 'urn:kilo:service:event-service',
@@ -763,7 +743,7 @@ async function main() {
   // The development redeemer `uts-ticket-test` may redeem for its listed audiences only, and only
   // the purpose and resource the ticket was minted for.
   const redeem = async (audience: string, resource = 'session-e2e') => {
-    const response = await fetch(new URL('/__dev/tickets/redeem', base), {
+    const response = await fetch(new URL(DEV_TICKET_REDEEM_PATH, base), {
       method: 'POST',
       body: JSON.stringify({ ticket: ticket.ticket, audience, purpose: 'stream', resource }),
       headers: { 'Content-Type': 'application/json' },

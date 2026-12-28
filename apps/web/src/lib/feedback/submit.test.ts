@@ -1,4 +1,12 @@
-import { submitUserFeedback } from './submit';
+import {
+  FeedbackTooLargeError,
+  MAX_FEEDBACK_BYTES,
+  MAX_FEEDBACK_CONTEXT_BYTES,
+  MAX_FEEDBACK_LABEL_LENGTH,
+  MAX_FEEDBACK_TEXT_LENGTH,
+  submitUserFeedback,
+} from './submit';
+import { FeedbackRateLimitError } from './rate-limit';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 const mockTasks: Promise<unknown>[] = [];
@@ -10,11 +18,12 @@ jest.mock('@vercel/functions', () => ({
 }));
 
 const mockValues = jest.fn();
+let mockRecentRows: Array<{ created_at: string }> = [];
 const mockTransaction = {
   execute: jest.fn(),
   select: jest.fn(() => ({
     from: () => ({
-      where: () => ({ orderBy: () => ({ limit: async () => [] }) }),
+      where: () => ({ orderBy: () => ({ limit: async () => mockRecentRows }) }),
     }),
   })),
   insert: jest.fn(() => ({ values: mockValues })),
@@ -27,10 +36,29 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   },
 }));
 
+describe('feedback size limit', () => {
+  beforeEach(() => {
+    mockValues.mockClear();
+  });
+
+  it.each([
+    ['text', { feedbackText: 'x'.repeat(MAX_FEEDBACK_BYTES) }],
+    ['multibyte text', { feedbackText: 'é'.repeat(MAX_FEEDBACK_BYTES / 2) }],
+    ['context', { contextJson: { log: 'x'.repeat(MAX_FEEDBACK_BYTES) } }],
+    ['source', { source: 'x'.repeat(MAX_FEEDBACK_BYTES) }],
+  ])('refuses oversized %s before storing it', async (_field, input) => {
+    await expect(submitUserFeedback({ userId: 'user-1', ...input })).rejects.toBeInstanceOf(
+      FeedbackTooLargeError
+    );
+    expect(mockValues).not.toHaveBeenCalled();
+  });
+});
+
 describe('feedback Slack notification', () => {
   let fetchMock: jest.SpiedFunction<typeof fetch>;
 
   beforeEach(() => {
+    mockRecentRows = [];
     jest.replaceProperty(process, 'env', {
       ...process.env,
       SLACK_USER_FEEDBACK_WEBHOOK_URL: 'https://hooks.slack.invalid/feedback',
@@ -102,6 +130,18 @@ describe('feedback Slack notification', () => {
     );
   });
 
+  it.each([
+    { feedbackText: 'x'.repeat(MAX_FEEDBACK_TEXT_LENGTH + 1) },
+    { feedbackBatch: 'x'.repeat(MAX_FEEDBACK_LABEL_LENGTH + 1) },
+    { contextJson: { log: 'é'.repeat(MAX_FEEDBACK_CONTEXT_BYTES / 2) } },
+  ])('stores and posts nothing for an oversized submission', async oversized => {
+    await expect(
+      submitUserFeedback({ userId: 'oauth/feedback-user', ...oversized })
+    ).rejects.toMatchObject({ code: 'PAYLOAD_TOO_LARGE' });
+    expect(mockValues).not.toHaveBeenCalled();
+    expect(mockTasks).toHaveLength(0);
+  });
+
   it('keeps defaults and an empty-feedback placeholder', async () => {
     await submitUserFeedback({ userId: 'oauth/feedback-user' });
 
@@ -147,4 +187,44 @@ describe('feedback Slack notification', () => {
       globalThis.__kilocodeServerSecretRead = originalReader;
     }
   });
+
+  it('takes the advisory lock before reading and rejects submissions inside the window', async () => {
+    const now = Date.parse('2026-02-01T12:00:30.000Z');
+    jest.spyOn(Date, 'now').mockReturnValue(now);
+    mockRecentRows = [{ created_at: '2026-02-01 12:00:00.000+00' }];
+
+    const error = await submitUserFeedback({ userId: 'oauth/feedback-user' }).then(
+      () => null,
+      (reason: unknown) => reason
+    );
+
+    expect(error).toBeInstanceOf(FeedbackRateLimitError);
+    expect((error as FeedbackRateLimitError).retryAfterMs).toBe(30_000);
+    expect(mockTransaction.execute.mock.invocationCallOrder[0]).toBeLessThan(
+      mockTransaction.select.mock.invocationCallOrder[0]
+    );
+    expect(mockValues).not.toHaveBeenCalled();
+  });
+
+  it('allows submissions when the most recent timestamp lacks an offset', async () => {
+    const now = Date.parse('2026-02-01T12:00:30.000Z');
+    jest.spyOn(Date, 'now').mockReturnValue(now);
+    mockRecentRows = [{ created_at: formatLocalTimestampWithoutOffset(now - 30_000) }];
+
+    await expect(submitUserFeedback({ userId: 'oauth/feedback-user' })).resolves.toEqual({
+      id: 'feedback-id',
+    });
+    await Promise.all(mockTasks);
+    expect(mockValues).toHaveBeenCalledTimes(1);
+  });
 });
+
+function formatLocalTimestampWithoutOffset(ms: number): string {
+  const date = new Date(ms);
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return (
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
+    `T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}` +
+    `.${String(date.getMilliseconds()).padStart(3, '0')}`
+  );
+}

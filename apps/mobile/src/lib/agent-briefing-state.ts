@@ -1,4 +1,10 @@
-import { type BriefingReport, isBriefingVisible } from '@kilocode/app-shared/agent-briefing';
+import {
+  BRIEFING_MAX_DURATION_SECONDS,
+  type BriefingReport,
+  isBriefingVisible,
+} from '@kilocode/app-shared/agent-briefing';
+import { ORGANIZATION_SESSION_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
+import { parseTimestamp } from '@kilocode/app-shared/utils';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
 import { parseLocalizedNumber } from '@/lib/format';
@@ -13,7 +19,9 @@ type BriefingMembership = Pick<
 export function readableBriefingOrganizationIds(
   memberships: readonly BriefingMembership[]
 ): string[] {
-  return memberships.filter(org => org.role !== 'billing_manager').map(org => org.organizationId);
+  return memberships
+    .filter(org => ORGANIZATION_SESSION_ACCESS_ROLES.some(role => role === org.role))
+    .map(org => org.organizationId);
 }
 
 export function canReadBriefingContext(
@@ -33,9 +41,30 @@ export function visibleHomeBriefing(
     report =>
       report.context.organizationId === organizationId &&
       isBriefingVisible(report, now) &&
-      Date.parse(report.morningEndAt) > now &&
+      parseTimestamp(report.morningEndAt).getTime() > now &&
       !dismissedReportIds.includes(report.id)
   );
+}
+
+const BRIEFING_POLL_INTERVAL_MS = 30_000;
+
+/**
+ * How often to poll the current briefing: only while its screen is focused and
+ * a report's summary is still being generated. Terminal summaries, an empty
+ * list, and data the cache does not hold yet all stop the poll.
+ */
+export function currentBriefingRefetchInterval(
+  reports: readonly Pick<BriefingReport, 'summary'>[] | undefined,
+  routeFocused: boolean
+): number | false {
+  if (!routeFocused || !reports || reports.length === 0) {
+    return false;
+  }
+  return reports.some(
+    report => report.summary.status === 'pending' || report.summary.status === 'running'
+  )
+    ? BRIEFING_POLL_INTERVAL_MS
+    : false;
 }
 
 /**
@@ -245,10 +274,15 @@ export function selectBriefingSettingsPhase(input: {
   return briefingReadPhase({ ...input, hasData: input.hasPreferences });
 }
 
-/** `agentBriefing.safeguardInput`: whole seconds, 1 to 600, and a positive safe-integer spend. */
-const MAX_BRIEFING_DURATION_SECONDS = 600;
-
 type BriefingSafeguards = { maxDurationSeconds: number; maxSpendMicrodollars: number };
+
+/** Whether two safeguard limits carry the same numeric values. */
+export function safeguardsEqual(a: BriefingSafeguards, b: BriefingSafeguards): boolean {
+  return (
+    a.maxDurationSeconds === b.maxDurationSeconds &&
+    a.maxSpendMicrodollars === b.maxSpendMicrodollars
+  );
+}
 
 /** The safeguard field a refusal names, in the order the card lists them. */
 export type BriefingSafeguardField = 'duration' | 'spend';
@@ -258,10 +292,10 @@ export type BriefingSafeguardInput =
   | { readonly kind: 'valid'; readonly limits: BriefingSafeguards }
   | { readonly kind: 'invalid'; readonly fields: readonly BriefingSafeguardField[] };
 
-/** Whole seconds from 1 to 600, or null when the minutes fall outside the server range. */
+/** Whole seconds from 1 through the shared ceiling, or null when the minutes fall outside it. */
 export function briefingDurationSeconds(minutes: number): number | null {
   const seconds = Math.round(minutes * 60);
-  return Number.isFinite(minutes) && seconds >= 1 && seconds <= MAX_BRIEFING_DURATION_SECONDS
+  return Number.isFinite(minutes) && seconds >= 1 && seconds <= BRIEFING_MAX_DURATION_SECONDS
     ? seconds
     : null;
 }

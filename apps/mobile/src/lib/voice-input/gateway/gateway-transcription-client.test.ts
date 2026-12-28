@@ -1,4 +1,5 @@
 /* eslint-disable require-await, @typescript-eslint/require-await -- the fake upload resolves immediately, so the mock implementations settle without await */
+import { FEATURE_HEADER } from '@kilocode/app-shared/platforms';
 import {
   classifyTranscriptionFailure,
   transcribeRecording,
@@ -92,7 +93,7 @@ describe('transcribeRecording', () => {
     expect(options.parameters.model).toBe('whisper-large-v3');
     expect(options.headers).toEqual({
       Authorization: 'Bearer token-1',
-      'X-KILOCODE-FEATURE': 'mobile-voice-input',
+      [FEATURE_HEADER]: 'mobile-voice-input',
       'X-KiloCode-OrganizationId': 'org-1',
     });
   });
@@ -102,7 +103,7 @@ describe('transcribeRecording', () => {
 
     expect(lastTaskCall().options.headers).toEqual({
       Authorization: 'Bearer token-1',
-      'X-KILOCODE-FEATURE': 'mobile-voice-input',
+      [FEATURE_HEADER]: 'mobile-voice-input',
     });
   });
 

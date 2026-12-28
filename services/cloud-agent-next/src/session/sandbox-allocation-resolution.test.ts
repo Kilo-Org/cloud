@@ -70,7 +70,6 @@ const v2 = {
 function resolve(
   args: {
     env?: Env;
-    repositoryType?: 'github' | 'gitlab' | 'bitbucket' | 'git';
     capability?: 'review' | 'remediation';
     environmentAllocation?: string;
     ctx?: { waitUntil(promise: Promise<unknown>): void };
@@ -81,7 +80,6 @@ function resolve(
     db,
     env: args.env ?? env,
     owner,
-    repositoryType: args.repositoryType ?? 'git',
     ...(args.capability ? { capability: args.capability } : {}),
     ...(args.environmentAllocation ? { environmentAllocation: args.environmentAllocation } : {}),
     ...(args.ctx ? { ctx: args.ctx } : {}),
@@ -284,12 +282,12 @@ describe('resolveSavedSandboxAllocation', () => {
     expect(getBillingPolicy).not.toHaveBeenCalled();
   });
 
-  it('reads only the context setting for a Bitbucket repository', async () => {
+  it('reads only the context setting when no repository override applies', async () => {
     getSandboxAllocationCandidatesMock.mockResolvedValue({
       contextAllocation: 'cloudflare-single',
     });
 
-    await expect(resolve({ repositoryType: 'bitbucket' })).resolves.toBeUndefined();
+    await expect(resolve()).resolves.toBeUndefined();
     expect(getSandboxAllocationCandidatesMock).toHaveBeenCalledWith(
       db,
       { type: 'organization', id: 'org-id' },
@@ -508,7 +506,6 @@ describe('withTrustedCodeReviewAllocationFallback', () => {
   const reviewArgs = {
     env,
     userId: owner.userId,
-    repositoryType: 'github' as const,
     billingOrigin: 'code-review',
     internalServiceWorkload: CODE_REVIEW_WORKLOAD,
   };

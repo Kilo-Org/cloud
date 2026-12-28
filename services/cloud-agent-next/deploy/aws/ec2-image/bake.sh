@@ -21,11 +21,12 @@
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
+. "$here/image-tags.env"
 layer=${1:?layer}
 source_ami=${2:?source AMI}
 : "${KILO_BAKE_SUBNET_ID:?}"
 : "${KILO_BAKE_SECURITY_GROUP_ID:?Set KILO_BAKE_SECURITY_GROUP_ID to a security group with no inbound rules}"
-if [ "$layer" = release ]; then
+if [ "$layer" = "$KILO_IMAGE_TAG_LAYER_RELEASE" ]; then
 	: "${KILO_BAKE_INSTANCE_PROFILE:?Set KILO_BAKE_INSTANCE_PROFILE to an instance profile that can read the release bundle}"
 fi
 region=${AWS_REGION:?}
@@ -59,14 +60,14 @@ esac
 	printf '#!/bin/sh\nset -eu\nexec >/dev/console 2>&1\n'
 	printf 'trap '\''echo KILO-BAKE-FAILED'\'' EXIT\n'
 	case "$layer" in
-	base)
+	"$KILO_IMAGE_TAG_LAYER_BASE")
 		sha=$(shasum -a 256 "$here/toolset.sh" | cut -d' ' -f1)
 		# Keep the toolset cleanup trap inside the subshell.
 		printf '(\n'
 		sed '1d' "$here/toolset.sh"
 		printf ')\n'
 		;;
-	release)
+	"$KILO_IMAGE_TAG_LAYER_RELEASE")
 		bundle=${3:?bundle}
 		: "${KILO_BAKE_BUCKET:?}"
 		sha=$(shasum -a 256 "$bundle" | cut -d' ' -f1)
@@ -81,14 +82,29 @@ esac
 		printf 'session=$(printf '\''%%s'\'' "$creds" | jq -r .Token)\n'
 		printf 'curl -fsS --max-time 600 --aws-sigv4 "aws:amz:%s:s3" --user "$access:$secret" -H "x-amz-security-token: $session" -o "$bundle" '\''https://%s.s3.%s.amazonaws.com/%s'\''\n' "$region" "$KILO_BAKE_BUCKET" "$region" "$key"
 		printf 'echo '\''%s  '\''"$bundle" | sha256sum -c -\n' "$sha"
-		printf 'unpack=$(mktemp -d)\ntar -xzf "$bundle" -C "$unpack" ./install\n'
+		printf 'unpack=$(mktemp -d)\ntar -xzf "$bundle" -C "$unpack" ./install ./systemd-units.manifest\n'
 		printf 'sh "$unpack/install" "$bundle"\n'
 		printf 'node --check /opt/kilo/proxy/stack-proxy.mjs\n'
 		printf 'node --check /opt/kilo/proxy/proxy-claim.mjs\n'
 		printf 'node --check /opt/kilo/proxy/proxy-updater.mjs\n'
 		printf 'node -e '\''import("/opt/kilo/aws/launch-document.mjs").then(m => { if (typeof m.startLaunchFromProxy !== "function") process.exit(1) })'\''\n'
-		printf 'systemctl is-enabled kilo-role.service kilo-proxy.service kilo-proxy-dns.service kilo-proxy-resolver.service kilo-proxy-claim.service kilo-proxy-signal.service kilo-proxy-reclaim.timer kilo-proxy-updater.timer kilo-sandbox.service\n'
+		printf 'enabled_units=""\n'
+		printf 'while read -r unit mode; do\n'
+		printf '  case "$unit" in\n'
+		printf '    "" | "#"*) continue ;;\n'
+		printf '    *) ;;\n'
+		printf '  esac\n'
+		printf '  case "$mode" in\n'
+		printf '    enable) enabled_units="$enabled_units $unit" ;;\n'
+		printf '    install-only) ;;\n'
+		printf '    *) echo "Invalid systemd unit mode for $unit: $mode" >&2; exit 1 ;;\n'
+		printf '  esac\n'
+		printf '  test -f "/etc/systemd/system/$unit"\n'
+		printf 'done < "$unpack/systemd-units.manifest"\n'
+		printf 'test -n "$enabled_units"\n'
+		printf 'for unit in $enabled_units; do systemctl is-enabled "$unit"; done\n'
 		printf 'test -f /etc/sysctl.d/90-kilo-proxy.conf\n'
+		printf "grep -qxF 'net.ipv4.ip_unprivileged_port_start = 1024' /etc/sysctl.d/90-kilo-proxy.conf\n"
 		printf 'test -f /etc/cloud/cloud-init.disabled\n'
 		printf 'test ! -e /etc/netplan/50-cloud-init.yaml\n'
 		printf 'test -f /etc/netplan/90-kilo.yaml\n'
@@ -145,8 +161,8 @@ if grep -Eq 'X-Amz-(Signature|Credential)=|AWSAccessKeyId=' "$work/user-data"; t
 	exit 1
 fi
 
-tag='Key=kilo:purpose,Value=image-bake'
-run="Key=kilo:bake-run,Value=$run_tag"
+tag="Key=$KILO_IMAGE_TAG_PURPOSE,Value=$KILO_IMAGE_TAG_PURPOSE_VALUE"
+run="Key=$KILO_IMAGE_TAG_BAKE_RUN,Value=$run_tag"
 set -- --image-id "$source_ami" --instance-type m7i.large \
 	--client-token "kilo-bake-$run_tag-$layer" \
 	--network-interfaces "DeviceIndex=0,SubnetId=$KILO_BAKE_SUBNET_ID,Groups=$KILO_BAKE_SECURITY_GROUP_ID,AssociatePublicIpAddress=true" \
@@ -156,7 +172,7 @@ set -- --image-id "$source_ami" --instance-type m7i.large \
 	--tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=kilo-image-bake-$layer},{$tag},{$run}]" \
 	"ResourceType=volume,Tags=[{$tag},{$run}]" \
 	--query 'Instances[0].InstanceId'
-if [ "$layer" = release ]; then
+if [ "$layer" = "$KILO_IMAGE_TAG_LAYER_RELEASE" ]; then
 	set -- "$@" --iam-instance-profile "Name=$KILO_BAKE_INSTANCE_PROFILE"
 fi
 builder=$(aws ec2 run-instances "$@")
@@ -212,15 +228,15 @@ while :; do
 	sleep 15
 done
 
-image_tags="{Key=kilo:image-layer,Value=$layer},{$tag}"
+image_tags="{Key=$KILO_IMAGE_TAG_LAYER,Value=$layer},{$tag}"
 case "$layer" in
-base) image_tags="$image_tags,{Key=kilo:toolset-sha256,Value=$sha}" ;;
-release) image_tags="$image_tags,{$run},{Key=kilo:bundle-sha256,Value=$sha}" ;;
+"$KILO_IMAGE_TAG_LAYER_BASE") image_tags="$image_tags,{Key=$KILO_IMAGE_TAG_TOOLSET_SHA256,Value=$sha}" ;;
+"$KILO_IMAGE_TAG_LAYER_RELEASE") image_tags="$image_tags,{$run},{Key=$KILO_IMAGE_TAG_BUNDLE_SHA256,Value=$sha}" ;;
 esac
 image=$(aws ec2 create-image --instance-id "$builder" \
 	--name "kilo-sandbox-$layer-$(date -u +%Y%m%dT%H%M%SZ)" \
 	--tag-specifications "ResourceType=image,Tags=[$image_tags]" \
-	"ResourceType=snapshot,Tags=[{Key=kilo:image-layer,Value=$layer},{$tag}]" \
+	"ResourceType=snapshot,Tags=[{Key=$KILO_IMAGE_TAG_LAYER,Value=$layer},{$tag}]" \
 	--query ImageId)
 # The first snapshot of a new volume can outlast the 10-minute `aws ec2 wait image-available`.
 failures=0

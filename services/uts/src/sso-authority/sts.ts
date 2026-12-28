@@ -1,7 +1,10 @@
 import {
+  SsoDomainSchema,
   UTS_AUTHORITY_VERSION_HEADER,
+  UTS_IDEMPOTENCY_KEY_HEADER,
   UTS_SERVICE_ACCOUNTS_HEADER,
   UTS_ORG_SERVICE_ACCOUNT_CREATE_PATH,
+  UtsIdempotencyKeySchema,
   UTS_ORGS_LIST_PATH,
   UTS_ORGS_LIST_SCOPE,
   UtsOrgServiceAccountCreateResponseSchema,
@@ -10,9 +13,11 @@ import {
   UTS_PENDING_WORKOS_INVITE_HEADER,
   UTS_SIGNIN_ADMISSION_EXPLICIT,
   UTS_SIGNIN_ADMISSION_HEADER,
+  UTS_SSO_DOMAINS_PATH,
   UTS_SSO_RESOLVE_PATH,
   UTS_SSO_RESOLVE_SCOPE,
   UtsOrgsListResponseSchema,
+  UtsSsoDomainsResponseSchema,
   UtsSsoResolveResponseSchema,
   signInAdmissionOf,
 } from '@kilocode/uts-contracts';
@@ -62,6 +67,16 @@ function logAuthorityFailed(
   );
 }
 
+/** Default cap for the small authority bodies (resolve and service-account creation). */
+const DEFAULT_AUTHORITY_RESPONSE_MAX_BYTES = 256 * 1024;
+
+/**
+ * The organizations list response can exceed 256 KiB. Web caps it at 500 organizations and 500
+ * service-account rows total across all organizations, so 16 MiB is far above any answer the
+ * production endpoint can produce while still bounding what a faulty answer may buffer.
+ */
+export const ORGS_LIST_RESPONSE_MAX_BYTES = 16 * 1024 * 1024;
+
 /**
  * One live Web call for an authority answer: the STS token of the scope, the bounded POST to the
  * route's origin, and the schema-validated body. `null` means the call failed; the caller treats
@@ -71,15 +86,26 @@ async function readWebAnswer(
   binding: Env['STS'],
   config: UtsConfig,
   context: WaitUntil,
-  call: { scope: string; path: string; body: unknown; headers?: Record<string, string> },
+  call: {
+    scope: string;
+    path: string;
+    body: unknown;
+    headers?: Record<string, string>;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+  },
   event: 'uts.sso_authority.failed' | 'uts.orgs_directory.failed',
-  brokerProof: WebBrokerProof
+  brokerProof: WebBrokerProof,
+  maxBytes: number = DEFAULT_AUTHORITY_RESPONSE_MAX_BYTES
 ): Promise<{ body: unknown; headers: Headers } | null> {
   const startedAt = Date.now();
   const elapsed = () => Date.now() - startedAt;
+  const failed = (failure: Parameters<typeof logAuthorityFailed>[1]) => {
+    if (call.signal?.aborted !== true) logAuthorityFailed(event, failure);
+  };
   const posted = await postWeb(binding, config, context, { ...call, brokerProof });
   if (posted.status === 'unavailable') {
-    logAuthorityFailed(event, {
+    failed({
       stage: 'unavailable',
       reason: posted.reason,
       elapsedMs: elapsed(),
@@ -87,7 +113,7 @@ async function readWebAnswer(
     return null;
   }
   if (posted.status === 'token_failed') {
-    logAuthorityFailed(event, {
+    failed({
       stage: 'token',
       reason: posted.reason,
       elapsedMs: elapsed(),
@@ -97,7 +123,7 @@ async function readWebAnswer(
     return null;
   }
   if (posted.status === 'request_failed') {
-    logAuthorityFailed(event, {
+    failed({
       stage: 'request',
       reason: 'failed',
       elapsedMs: elapsed(),
@@ -108,7 +134,7 @@ async function readWebAnswer(
   const response = posted.response;
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined);
-    logAuthorityFailed(event, {
+    failed({
       stage: 'http',
       reason: 'not_ok',
       status: response.status,
@@ -118,13 +144,18 @@ async function readWebAnswer(
   }
   let body: unknown;
   try {
-    // A faulty Web answer must never buffer unbounded in the mint isolate: cap the body well
-    // above any authority answer (an orgs list included) and treat overflow as invalid.
-    const text = await readBoundedText(response.body, 256 * 1024);
+    // A faulty Web answer must never buffer unbounded in the mint isolate: cap the body at the
+    // caller's bound and treat overflow as invalid.
+    const text = await readBoundedText(response.body, maxBytes, call.signal);
     if (text === null) throw new Error('authority response too large');
     body = JSON.parse(text) as unknown;
   } catch {
-    logAuthorityFailed(event, {
+    // The signal may abort after `postWeb` resolves with headers but before the bounded read
+    // acquires a reader, or the body may fail mid-read; cancel whatever remains so the
+    // timeout wrapper's timer and listeners are released. A body that is already locked
+    // rejects `cancel()` harmlessly.
+    await response.body?.cancel().catch(() => undefined);
+    failed({
       stage: 'response',
       reason: 'invalid',
       elapsedMs: elapsed(),
@@ -140,13 +171,114 @@ async function readWebAnswer(
  * under the `web:uts-sso.resolve` STS scope. A failure answers `retry`, so every caller refuses
  * rather than failing open.
  */
+/** Freshness window for the per-isolate SSO domain membership set. */
+export const SSO_DOMAIN_SET_FRESH_MS = 60_000;
+/** Stale-while-revalidate window so a brief Web outage does not 503 non-SSO personal users. */
+export const SSO_DOMAIN_SET_STALE_MS = 5 * 60_000;
+/** Minimum interval between background stale-window refresh attempts in one isolate. */
+export const SSO_DOMAIN_SET_REFRESH_BACKOFF_MS = 10_000;
+/** Response byte cap sized for `UTS_SSO_MAX_CACHED_DOMAINS` (10,000 × 253-char domains + JSON). */
+const SSO_DOMAIN_SET_RESPONSE_MAX_BYTES = 3 * 1024 * 1024;
+
+type DomainSetCacheEntry = {
+  domains: ReadonlySet<string>;
+  fetchedAt: number;
+};
+
+let domainSetCache: DomainSetCacheEntry | null = null;
+let lastDomainSetRefreshAttemptAt = 0;
+
+/** Resets the per-isolate SSO domain-set cache (used by unit tests). */
+export function resetSsoDomainSetCache(): void {
+  domainSetCache = null;
+  lastDomainSetRefreshAttemptAt = 0;
+}
+
+/**
+ * Fetches the SSO domain set from Web and updates the plain-data isolate cache. Never stores a
+ * request-owned Promise in module scope: in Cloudflare Workers a cancelled request's Promise can
+ * remain unsettled forever and would hang later requests in the isolate.
+ */
+async function fetchSsoDomainSet(
+  binding: Env['STS'],
+  config: UtsConfig,
+  context: WaitUntil,
+  brokerProof: WebBrokerProof,
+  options?: { signal?: AbortSignal; timeoutMs?: number }
+): Promise<ReadonlySet<string> | null> {
+  const startedAt = Date.now();
+  const answer = await readWebAnswer(
+    binding,
+    config,
+    context,
+    {
+      scope: UTS_SSO_RESOLVE_SCOPE,
+      path: UTS_SSO_DOMAINS_PATH,
+      body: {},
+      ...(options?.signal === undefined ? {} : { signal: options.signal }),
+      ...(options?.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+    },
+    'uts.sso_authority.failed',
+    brokerProof,
+    SSO_DOMAIN_SET_RESPONSE_MAX_BYTES
+  );
+  const parsed = UtsSsoDomainsResponseSchema.safeParse(answer?.body);
+  if (!parsed.success) return null;
+  const domains = new Set(parsed.data.domains.map(d => d.toLowerCase()));
+  if (domainSetCache === null || startedAt >= domainSetCache.fetchedAt) {
+    domainSetCache = { domains, fetchedAt: startedAt };
+  }
+  return domains;
+}
+
+async function lookupCachedSsoDomainSet(
+  binding: Env['STS'],
+  config: UtsConfig,
+  context: WaitUntil,
+  brokerProof: WebBrokerProof,
+  options?: { signal?: AbortSignal; timeoutMs?: number }
+): Promise<ReadonlySet<string> | null> {
+  const now = Date.now();
+  if (domainSetCache !== null) {
+    const age = now - domainSetCache.fetchedAt;
+    if (age < SSO_DOMAIN_SET_FRESH_MS) return domainSetCache.domains;
+    if (age < SSO_DOMAIN_SET_STALE_MS) {
+      if (now - lastDomainSetRefreshAttemptAt >= SSO_DOMAIN_SET_REFRESH_BACKOFF_MS) {
+        lastDomainSetRefreshAttemptAt = now;
+        context.waitUntil(
+          fetchSsoDomainSet(binding, config, context, brokerProof).catch(() => null)
+        );
+      }
+      return domainSetCache.domains;
+    }
+  }
+  return fetchSsoDomainSet(binding, config, context, brokerProof, options);
+}
+
 export function stsSsoAuthority(
   binding: Env['STS'],
   config: UtsConfig,
   context: WaitUntil,
   brokerProof: WebBrokerProof
 ): SsoAuthority {
-  return async input => {
+  return async (input, options) => {
+    if (options?.signal?.aborted === true) return { outcome: 'retry' };
+    if (input.kind === 'domain' && options?.allowCachedDomainMiss === true) {
+      const normalized = SsoDomainSchema.safeParse(input.domain.toLowerCase());
+      if (normalized.success) {
+        const domainSet = await lookupCachedSsoDomainSet(
+          binding,
+          config,
+          context,
+          brokerProof,
+          options
+        );
+        if (options.signal?.aborted) return { outcome: 'retry' };
+        if (domainSet !== null && !domainSet.has(normalized.data)) {
+          return { outcome: 'not_found' };
+        }
+      }
+    }
     const answer = await readWebAnswer(
       binding,
       config,
@@ -156,12 +288,19 @@ export function stsSsoAuthority(
         path: UTS_SSO_RESOLVE_PATH,
         body: input,
         headers: { [UTS_AUTHORITY_VERSION_HEADER]: '1' },
+        ...(options?.signal === undefined ? {} : { signal: options.signal }),
+        ...(options?.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
       },
       'uts.sso_authority.failed',
       brokerProof
     );
     const parsed = UtsSsoResolveResponseSchema.safeParse(answer?.body);
     if (!parsed.success) return { outcome: 'retry' };
+    // The version header asks Web for `organization_authority_version`, and the post-lock
+    // authority fence compares it. An ok answer without one cannot be fenced, so it is no answer.
+    if (parsed.data.outcome === 'ok' && parsed.data.organization_authority_version === undefined) {
+      return { outcome: 'retry' };
+    }
     if (parsed.data.outcome === 'misconfigured')
       console.warn(
         JSON.stringify({ event: 'uts.sso_authority.misconfigured', reason: parsed.data.reason })
@@ -196,10 +335,17 @@ export function stsOrgsDirectory(
         },
       },
       'uts.orgs_directory.failed',
-      brokerProof
+      brokerProof,
+      ORGS_LIST_RESPONSE_MAX_BYTES
     );
     const parsed = UtsOrgsListResponseSchema.safeParse(answer?.body);
-    return parsed.success ? parsed.data : { outcome: 'retry' };
+    if (!parsed.success) return { outcome: 'retry' };
+    // The version header asks Web for `authority_version`, and every fence downstream compares it.
+    // A membership answer without one cannot be fenced against a newer change, so it is no answer.
+    if (parsed.data.outcome === 'ok' && parsed.data.authority_version === undefined) {
+      return { outcome: 'retry' };
+    }
+    return parsed.data;
   };
 }
 
@@ -214,6 +360,10 @@ export function stsServiceAccountCreator(
   brokerProof: WebBrokerProof
 ): ServiceAccountCreator {
   return async input => {
+    const { idempotencyKey, ...body } = input;
+    if (!UtsIdempotencyKeySchema.safeParse(idempotencyKey).success) {
+      return { outcome: 'retry' };
+    }
     const answer = await readWebAnswer(
       binding,
       config,
@@ -221,7 +371,8 @@ export function stsServiceAccountCreator(
       {
         scope: UTS_ORGS_LIST_SCOPE,
         path: UTS_ORG_SERVICE_ACCOUNT_CREATE_PATH,
-        body: input,
+        body,
+        headers: { [UTS_IDEMPOTENCY_KEY_HEADER]: idempotencyKey },
       },
       'uts.orgs_directory.failed',
       brokerProof
@@ -257,19 +408,30 @@ export function stsSignInOrgAdmission(
         path: UTS_ORGS_LIST_PATH,
         body: input,
         headers: {
+          [UTS_AUTHORITY_VERSION_HEADER]: '1',
           [UTS_ORGS_PURPOSE_HEADER]: UTS_ORGS_PURPOSE_SIGNIN,
           [UTS_SIGNIN_ADMISSION_HEADER]: UTS_SIGNIN_ADMISSION_EXPLICIT,
         },
       },
       'uts.orgs_directory.failed',
-      brokerProof
+      brokerProof,
+      ORGS_LIST_RESPONSE_MAX_BYTES
     );
     const parsed = UtsOrgsListResponseSchema.safeParse(answer?.body);
-    if (!parsed.success) return 'unavailable';
-    return signInAdmissionOf(
+    if (!parsed.success) return { kind: 'unavailable' };
+    // The version header asks Web for `authority_version`, and the membership authority fence
+    // compares it. An ok answer without one cannot be fenced, so it is no admission.
+    if (parsed.data.outcome === 'ok' && parsed.data.authority_version === undefined) {
+      return { kind: 'unavailable' };
+    }
+    const kind = signInAdmissionOf(
       parsed.data,
       input.appOrganizationId,
       answer?.headers.get(UTS_PENDING_WORKOS_INVITE_HEADER) === '1'
     );
+    if (kind === 'unavailable') return { kind: 'unavailable' };
+    const authorityVersion =
+      parsed.data.outcome === 'ok' ? parsed.data.authority_version : undefined;
+    return authorityVersion === undefined ? { kind } : { kind, authorityVersion };
   };
 }

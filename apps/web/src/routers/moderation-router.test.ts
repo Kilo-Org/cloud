@@ -9,12 +9,71 @@ import {
   user_moderation_mutes,
   user_terms_acceptances,
 } from '@kilocode/db/schema';
-import { CURRENT_UGC_TERMS_VERSION } from '@kilocode/app-shared/moderation';
+import {
+  CURRENT_UGC_TERMS_VERSION,
+  MODERATION_APPEAL_STATUS,
+  MODERATION_APPEAL_STATUSES,
+  MODERATION_CONTENT_TARGET_KINDS,
+  MODERATION_REASON,
+  MODERATION_REASONS,
+  MODERATION_SURFACE,
+  MODERATION_SURFACES,
+  MODERATION_TARGET_KIND,
+  MODERATION_TARGET_KINDS,
+  MODERATION_TRIAGE_STATUS,
+  MODERATION_TRIAGE_STATUSES,
+  UGC_AGE_POSTURE,
+} from '@kilocode/app-shared/moderation';
 import { createCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type { User } from '@kilocode/db/schema';
 
 let user: User;
+
+describe('moderation shared contract', () => {
+  it('keeps the canonical moderation wire values stable', () => {
+    expect(UGC_AGE_POSTURE).toBe('13_plus');
+    expect(MODERATION_TRIAGE_STATUS).toEqual({
+      received: 'received',
+      open: 'open',
+      actioned: 'actioned',
+      rejected: 'rejected',
+    });
+    expect(MODERATION_TRIAGE_STATUSES).toEqual(['received', 'open', 'actioned', 'rejected']);
+    expect(MODERATION_APPEAL_STATUS).toEqual({
+      none: 'none',
+      submitted: 'submitted',
+      accepted: 'accepted',
+      rejected: 'rejected',
+    });
+    expect(MODERATION_APPEAL_STATUSES).toEqual(['none', 'submitted', 'accepted', 'rejected']);
+    expect(MODERATION_SURFACE).toEqual({
+      ai_output: 'ai_output',
+      pr_discussion_content: 'pr_discussion_content',
+      pr_discussion_user: 'pr_discussion_user',
+    });
+    expect(MODERATION_SURFACES).toEqual([
+      'ai_output',
+      'pr_discussion_content',
+      'pr_discussion_user',
+    ]);
+    expect(MODERATION_TARGET_KIND).toEqual({
+      message: 'message',
+      comment: 'comment',
+      user: 'user',
+    });
+    expect(MODERATION_TARGET_KINDS).toEqual(['message', 'comment', 'user']);
+    expect(MODERATION_CONTENT_TARGET_KINDS).toEqual(['message', 'comment']);
+    expect(MODERATION_REASON).toEqual({
+      harmful: 'harmful',
+      illegal: 'illegal',
+      harassment: 'harassment',
+      spam: 'spam',
+      other: 'other',
+    });
+    expect(MODERATION_REASONS).toEqual(['harmful', 'illegal', 'harassment', 'spam', 'other']);
+  });
+});
 
 describe('moderation-router', () => {
   beforeAll(async () => {
@@ -85,6 +144,20 @@ describe('moderation-router', () => {
       .from(content_moderation_reports)
       .where(eq(content_moderation_reports.target_id, '12345'));
     expect(rows).toHaveLength(2);
+  });
+
+  it('rejects a reportContent target kind reserved for reportUser', async () => {
+    const caller = await createCallerForUser(user.id);
+
+    await expect(
+      caller.moderation.reportContent({
+        surface: 'ai_output',
+        targetKind: MODERATION_TARGET_KIND.user as never,
+        targetId: 'user-1',
+        reason: MODERATION_REASON.other,
+        context: { platform: 'mobile' },
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 
   it('rejects a report whose context carries a body key', async () => {
@@ -251,7 +324,7 @@ describe('moderation-router', () => {
     const caller = await createCallerForUser(user.id);
 
     await expect(
-      caller.moderation.acceptTerms({ version: 'stale-version', agePosture: '13_plus' })
+      caller.moderation.acceptTerms({ version: 'stale-version', agePosture: UGC_AGE_POSTURE })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 
@@ -268,7 +341,7 @@ describe('moderation-router', () => {
 
     await caller.moderation.acceptTerms({
       version: CURRENT_UGC_TERMS_VERSION,
-      agePosture: '13_plus',
+      agePosture: UGC_AGE_POSTURE,
     });
 
     const after = await caller.moderation.getTermsStatus();
@@ -276,7 +349,7 @@ describe('moderation-router', () => {
       currentVersion: CURRENT_UGC_TERMS_VERSION,
       acceptedVersion: CURRENT_UGC_TERMS_VERSION,
       accepted: true,
-      agePosture: '13_plus',
+      agePosture: UGC_AGE_POSTURE,
     });
   });
 
@@ -290,7 +363,14 @@ describe('moderation-router', () => {
       context: { platform: 'mobile' },
     });
 
-    // A still-`received` report cannot be appealed.
+    // A still-`received` or `open` report cannot be appealed.
+    await expect(caller.moderation.appealReport({ receiptId })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    await db
+      .update(content_moderation_reports)
+      .set({ triage_status: 'open' })
+      .where(eq(content_moderation_reports.receipt_id, receiptId));
     await expect(caller.moderation.appealReport({ receiptId })).rejects.toMatchObject({
       code: 'BAD_REQUEST',
     });
@@ -302,6 +382,11 @@ describe('moderation-router', () => {
 
     const result = await caller.moderation.appealReport({ receiptId });
     expect(result).toEqual({ appealStatus: 'submitted' });
+
+    // A report that already has an appeal cannot be appealed again.
+    await expect(caller.moderation.appealReport({ receiptId })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
 
     const receipt = await caller.moderation.getReportReceipt({ receiptId });
     expect(receipt).toEqual({

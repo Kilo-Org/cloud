@@ -175,6 +175,38 @@ test('a run that throws discards the uploads the session never took', async () =
   expect(mockDiscardUploadedAttachmentsFn).toHaveBeenCalledWith('user_1', uploadedAttachments);
 });
 
+test('a run that throws never repeats the raw error in the thread, the request row or the log', async () => {
+  const consoleError = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  mockGetBotPlatform.mockReturnValue(createBotPlatform());
+  mockRunBotAgentFn.mockRejectedValue(
+    new Error('Failed query: select * from users where email = $1 params: secret@example.com')
+  );
+
+  try {
+    await processLinkedMessage({ thread, message, platformIntegration: integration, user });
+
+    expect(thread.post).toHaveBeenCalledWith(expect.stringContaining('bot-request-1'));
+    const visible = JSON.stringify([
+      jest.mocked(thread.post).mock.calls,
+      mockUpdateBotRequestFn.mock.calls,
+      consoleError.mock.calls,
+    ]);
+    expect(visible).not.toContain('Failed query');
+    expect(visible).not.toContain('secret@example.com');
+  } finally {
+    consoleError.mockRestore();
+  }
+});
+
+test('a run refused for missing credits names that cause', async () => {
+  mockGetBotPlatform.mockReturnValue(createBotPlatform());
+  mockRunBotAgentFn.mockRejectedValue(Object.assign(new Error('raw'), { statusCode: 402 }));
+
+  await processLinkedMessage({ thread, message, platformIntegration: integration, user });
+
+  expect(thread.post).toHaveBeenCalledWith(expect.stringContaining('insufficient credits'));
+});
+
 const messageWithAttachment = {
   ...message,
   attachments: [{ type: 'file', name: 'notes.md', mimeType: 'text/plain' }],
@@ -221,4 +253,35 @@ test('a failing platform attachment fetcher still forwards the message files', a
   expect(mockRunBotAgentFn).toHaveBeenCalledWith(
     expect.objectContaining({ attachments: uploadedAttachments.attachments })
   );
+});
+
+test('skips posting a duplicate thread reply when replyAlreadyPosted is true and still discards uploads', async () => {
+  mockGetBotPlatform.mockReturnValue(createBotPlatform());
+  mockExtractAndUploadAttachmentsFn.mockResolvedValue(uploadedAttachments);
+  mockRunBotAgentFn.mockResolvedValue({
+    finalText: '',
+    replyAlreadyPosted: true,
+    startedCloudAgentSession: false,
+    collectedSteps: [],
+    responseTimeMs: 8,
+  });
+
+  await processLinkedMessage({ thread, message, platformIntegration: integration, user });
+
+  expect(thread.post).not.toHaveBeenCalled();
+  expect(mockDiscardUploadedAttachmentsFn).toHaveBeenCalledWith('user_1', uploadedAttachments);
+});
+
+test('still attempts thread.post when the model returns empty finalText without replyAlreadyPosted', async () => {
+  mockGetBotPlatform.mockReturnValue(createBotPlatform());
+  mockRunBotAgentFn.mockResolvedValue({
+    finalText: '',
+    startedCloudAgentSession: false,
+    collectedSteps: [],
+    responseTimeMs: 8,
+  });
+
+  await processLinkedMessage({ thread, message, platformIntegration: integration, user });
+
+  expect(thread.post).toHaveBeenCalledWith({ markdown: '' });
 });

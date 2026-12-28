@@ -1,23 +1,31 @@
 import {
-  AuditEventSchema,
   INTERNAL_READ_PROXY_PATHS,
   InternalReadProxyAxiomAplResultSchema,
   InternalReadProxyManageResultSchema,
   UTS_STAFF_AUTHORIZATION_HEADER,
   isInternalReadProxyAuditEvent,
-  type AuditEvent,
 } from '@kilocode/sts-contracts';
-import {
-  createExecutionContext,
-  env,
-  runInDurableObject,
-  waitOnExecutionContext,
-} from 'cloudflare:test';
+import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
-import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
+import { readConfig, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
 import { sha256Hex } from '../../src/token-ledger';
-import { fakeAuthDeps } from './fake-auth';
+import type * as UpstreamModule from '../../src/upstream';
+import { queryAuditEvents } from './audit-events';
+import { fakeAuthDeps, withMintBinding } from './fake-auth';
+
+const redactSensitiveSpy = vi.hoisted(() => vi.fn<(text: string) => void>());
+
+vi.mock('../../src/upstream', async () => {
+  const actual = await vi.importActual<typeof UpstreamModule>('../../src/upstream');
+  return {
+    ...actual,
+    redactSensitive(text: string) {
+      redactSensitiveSpy(text);
+      return actual.redactSensitive(text);
+    },
+  };
+});
 
 const APL_PATH = INTERNAL_READ_PROXY_PATHS.axiomApl;
 const TEST_TOKEN = ['xaat', '-fixture'].join('');
@@ -69,7 +77,7 @@ async function postApl(body: unknown, fetchImpl: typeof fetch, hasSecret = true)
     }),
     testEnv,
     ctx,
-    { authDeps: () => authDeps }
+    { authDeps: () => withMintBinding(authDeps, { service: 'axiom' }) }
   );
   const minted = InternalReadProxyManageResultSchema.parse(await mintResponse.json());
   if (minted.status !== 'minted') throw new Error(`expected minted, got ${minted.status}`);
@@ -96,32 +104,111 @@ async function postApl(body: unknown, fetchImpl: typeof fetch, hasSecret = true)
   };
 }
 
-async function auditEvents(tokenId: string): Promise<AuditEvent[]> {
-  const config = readConfig(env);
-  const events: AuditEvent[] = [];
-  // Admitted events commit in the ledger outbox; executed/failed events stay in the audit shards.
-  const sources = [
-    tokenLedgerStub(env, config, 'axiom'),
-    ...([0, 1, 2, 3] as const).map(shard => auditShardStub(env, config, shard)),
-  ];
-  for (const source of sources) {
-    const rows = await runInDurableObject(source, (_instance, state) =>
-      state.storage.sql
-        .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
-        .toArray()
-    );
-    for (const row of rows) {
-      const event = AuditEventSchema.parse(JSON.parse(row.event));
-      if (event.data.attributes.tokenId === tokenId && event.type.includes('.query.')) {
-        events.push(event);
-      }
-    }
-  }
-  events.sort((a, b) => a.time.localeCompare(b.time));
-  return events;
-}
-
 describe('Axiom APL query route', () => {
+  it('memoizes repeated long strings within a request with identical redaction', async () => {
+    redactSensitiveSpy.mockClear();
+    const longMessage = `contact user@example.com with token ${TEST_TOKEN} ${'payload '.repeat(40)}`;
+    const expected = `contact [email] with token [secret] ${'payload '.repeat(40)}`;
+    expect(longMessage.length).toBeGreaterThan(256);
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        datasetNames: ['vercel'],
+        status: { isPartial: false },
+        tables: [
+          {
+            sources: [{ name: 'vercel' }],
+            fields: [{ name: 'message', type: 'string' }],
+            columns: [Array.from({ length: 5 }, () => longMessage)],
+          },
+        ],
+      })
+    );
+    const { status, result } = await postApl(BODY, fetchImpl);
+    expect(status).toBe(200);
+    expect(result).toMatchObject({
+      status: 'ok',
+      rows: Array.from({ length: 5 }, () => [expected]),
+    });
+    expect(redactSensitiveSpy.mock.calls.filter(([text]) => text === longMessage)).toHaveLength(1);
+  });
+
+  it('bounds the request memo by entry count without dropping redaction', async () => {
+    redactSensitiveSpy.mockClear();
+    const overflow = 'overflow value';
+    const fields = ['a', 'b', 'c'].map(name => ({ name, type: 'string' }));
+    const columns = [0, 1, 2].map(columnIndex =>
+      Array.from({ length: 1000 }, (_, rowIndex) => {
+        const index = rowIndex * 3 + columnIndex;
+        return index < 2048 ? `unique-${index}` : overflow;
+      })
+    );
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        datasetNames: ['vercel'],
+        status: { isPartial: false },
+        tables: [{ sources: [{ name: 'vercel' }], fields, columns }],
+      })
+    );
+    const { status, result } = await postApl(BODY, fetchImpl);
+    expect(status).toBe(200);
+    expect(result).toMatchObject({ status: 'ok', rowCount: 1000 });
+    expect(redactSensitiveSpy.mock.calls.filter(([text]) => text === overflow)).toHaveLength(952);
+  });
+
+  it('bounds the request memo by total cached characters', async () => {
+    redactSensitiveSpy.mockClear();
+    const values = Array.from(
+      { length: 290 },
+      (_, index) => `unique-${index}-${'x'.repeat(1_200)}`
+    );
+    const first = values[0]!;
+    const last = values.at(-1)!;
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        datasetNames: ['vercel'],
+        status: { isPartial: false },
+        tables: [
+          {
+            sources: [{ name: 'vercel' }],
+            fields: [{ name: 'message', type: 'string' }],
+            columns: [[...values, first, last]],
+          },
+        ],
+      })
+    );
+    const { status, result } = await postApl(BODY, fetchImpl);
+    expect(status).toBe(200);
+    expect(result).toMatchObject({ status: 'ok', rowCount: 292 });
+    expect(redactSensitiveSpy.mock.calls.filter(([text]) => text === first)).toHaveLength(1);
+    expect(redactSensitiveSpy.mock.calls.filter(([text]) => text === last)).toHaveLength(2);
+  });
+
+  it('redacts oversized single strings accurately without caching them', async () => {
+    redactSensitiveSpy.mockClear();
+    const oversized = `contact user@example.com ${'x'.repeat(600_000)}`;
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        datasetNames: ['vercel'],
+        status: { isPartial: false },
+        tables: [
+          {
+            sources: [{ name: 'vercel' }],
+            fields: [{ name: 'message', type: 'string' }],
+            columns: [[oversized, oversized]],
+          },
+        ],
+      })
+    );
+    const { status, result } = await postApl(BODY, fetchImpl);
+    expect(status).toBe(200);
+    expect(result.status).toBe('ok');
+    if (result.status !== 'ok') return;
+    expect(result.rows).toHaveLength(2);
+    expect(result.rows[0]?.[0]).toBe(`contact [email] ${'x'.repeat(600_000)}`);
+    expect(result.rows[1]?.[0]).toBe(result.rows[0]?.[0]);
+    expect(redactSensitiveSpy.mock.calls.filter(([text]) => text === oversized)).toHaveLength(2);
+  });
+
   it('redacts top-level sensitive columns including numeric cells while preserving counts', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async () =>
       Response.json({
@@ -147,6 +234,101 @@ describe('Axiom APL query route', () => {
       status: 'ok',
       rows: [['[secret]', '[secret]', 42, 'hello']],
     });
+  });
+
+  it.each([
+    ['project c = password', 'c', true],
+    ["extend c = tostring(['request.headers.authorization'])", 'c', true],
+    ['project-rename c = session_id', 'c', true],
+    ['extend b = password | project c = strcat(b, message)', 'c', true],
+    ['summarize c = max(password) by id', 'c', true],
+    ['summarize count() by c = session_id', 'c', true],
+    ["union (['kilo-audit'] | project c = password)", 'c', true],
+    ['parse password with * "=" c', 'c', true],
+    ["extend ['x.y'] = password | summarize max(['x.y'])", 'max_x.y', true],
+    ['extend a.b = password | project z = a.b', 'z', true],
+    ["extend a.b = password | project z = ['a']['b']", 'z', true],
+    ['extend a.b = password | project a', 'a', true],
+    ['extend b = password | summarize max(b) | project c = max_b', 'c', true],
+    ['extend b = password | summarize make_set(b)', 'make_set_b', true],
+    ['extend b = password | summarize make_list(b) | project c = list_b[0]', 'c', true],
+    ["extend ['x.y'] = password | summarize max(['x.y']) | project c = ['max_x.y']", 'c', true],
+    ['serialize c = password | project c', 'c', true],
+    ['extend b = password | extend p = pack_all() | project c = p', 'c', true],
+    ["extend b = password | project c = ['\\u0062']", 'c', true],
+    ["extend ['\\u0061'] = message | project c = id", 'c', false],
+    ["project ['a\\.b'], c = id", 'c', false],
+    ['extend b = password | summarize dcount(b) | project c = dcount_b', 'c', false],
+    ['extend b = password | project c = blob, b', 'c', false],
+    ['extend c = message | where password == "x"', 'c', false],
+    ['summarize c = dcount(session_id)', 'c', false],
+    ['summarize c = sum(toint(inputTokens))', 'c', false],
+    ['summarize arg_max(_time, id), count() by message', 'message', false],
+  ])('judges the output of %s by the column it derives from', async (stages, name, redacted) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        datasetNames: ['vercel'],
+        status: { isPartial: false },
+        tables: [
+          {
+            sources: [{ name: 'vercel' }],
+            fields: [{ name, type: 'string' }],
+            columns: [['opaque']],
+          },
+        ],
+      })
+    );
+    const { result } = await postApl({ ...BODY, apl: `['vercel'] | ${stages}` }, fetchImpl);
+    expect(result).toMatchObject({ status: 'ok', rows: [[redacted ? '[secret]' : 'opaque']] });
+  });
+
+  it.each([
+    'project tolower(password) | where isnotempty(Column1)',
+    'project tolower(password) | project-rename c = Column1',
+    'summarize count() by tolower(password)',
+    'summarize arg_max(_time, session_id) by id',
+    'extend b = password | project strcat(b, message)',
+    'serialize tolower(password)',
+    "extend ['\\u0061'] = password",
+    "extend ['\\x61'] = password",
+    "extend ['\\141'] = password",
+    "extend ['a\\nb'] = password",
+    "extend ['a\\.b'] = password",
+    "extend [@'a''b'] = password",
+    "project-rename x['\\u0061'] = password",
+    "parse password with * '=' ['\\u0061']",
+    "extend b = password | project ['\\u0062']",
+    "extend b = password | summarize max(['\\u0062'])",
+  ])('refuses %s, whose sensitive output has no explicit alias', async stages => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const { status, result } = await postApl({ ...BODY, apl: `['vercel'] | ${stages}` }, fetchImpl);
+    expect(status).toBe(400);
+    expect(result).toEqual({
+      status: 'invalid_request',
+      message: 'APL must give every expression over a sensitive field an explicit alias',
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['kilo', 'irp', 'x'].join('_'),
+    ['kilo', 'pat', 'x'].join('_'),
+    ['kilo', 'bot', 'x'].join('_'),
+    ['xaat', 'fixture'].join('-'),
+    ['xapt', 'fixture'].join('-'),
+    ['sntrys', 'fixture'].join('_'),
+    ['sntryu', 'fixture'].join('_'),
+    ['phx', 'fixture'].join('_'),
+    ['postgres:', '//example.test'].join(''),
+  ])('rejects credential prefix %s before dispatching upstream', async prefix => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const { status, result } = await postApl(
+      { ...BODY, apl: `['vercel'] | where message == '${prefix}'` },
+      fetchImpl
+    );
+    expect(status).toBe(400);
+    expect(result).toMatchObject({ status: 'invalid_request' });
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it('rejects crafted unterminated block comments without rescanning', async () => {
@@ -234,7 +416,7 @@ describe('Axiom APL query route', () => {
     expect(rawBody).not.toContain('audit comment body');
     expect(rawBody).toContain('externaldata | union * // text');
 
-    const events = await auditEvents(tokenId);
+    const events = await queryAuditEvents(env, readConfig(env), 'axiom', tokenId);
     expect(events.map(event => event.type)).toEqual([
       'ai.kilo.internal_read_proxy.query.admitted',
       'ai.kilo.internal_read_proxy.query.executed',
@@ -324,6 +506,24 @@ describe('Axiom APL query route', () => {
   );
 
   it.each([
+    "['vercel'] | extend parts = split(message, ',') | mv-expand parts to typeof(string) | summarize count() by parts",
+    "['vercel'] | mv-expand message",
+    "['vercel'] | union (['cloudflare-logpush'] | mv-expand Logs) | count",
+  ])('allows mv-expand of one plain column (case %#)', async apl => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        datasetNames: ['vercel'],
+        status: { rowsMatched: 1, isPartial: false, isEstimate: false },
+        tables: [{ fields: [{ name: 'count_', type: 'integer' }], columns: [[1]] }],
+      })
+    );
+    const { status, result } = await postApl({ ...BODY, apl }, fetchImpl);
+    expect(status).toBe(200);
+    expect(result).toMatchObject({ status: 'ok', rows: [[1]] });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
     "['vercel'] | join (externaldata(id:string)[]) on id",
     "['supabase-production'] | count",
     "['supabase-identity-store'] | count",
@@ -339,7 +539,17 @@ describe('Axiom APL query route', () => {
     "['vercel'] | count; ['supabase-production'] | count",
     `['vercel'] | count // ${TEST_TOKEN}`,
     "['vercel'] | make-series count() on _time step 1h",
-    "['vercel'] | mv-expand message",
+    "['vercel'] | mv-expand",
+    "['vercel'] | mv-expand (['supabase-production'])",
+    "['vercel'] | mv-expand ['supabase-production']",
+    "['vercel'] | mv-expand 'message'",
+    "['vercel'] | mv-expand message, id",
+    "['vercel'] | mv-expand x = split(message, ',')",
+    "['vercel'] | mv-expand split(message, ',')",
+    "['vercel'] | mv-expand message to typeof(dynamic)",
+    "['vercel'] | mv-expand message to typeof(string) limit 10",
+    "['vercel'] | mv-expand message in (['supabase-production'])",
+    "['vercel'] | extend value = mv-expand",
     "['vercel'] | extend value = toscalar(1)",
     "['vercel'] | extend value = abs(1-foo-toscalar(2))",
     "['vercel'] | extend value = abs(1-foo-make-series(2))",
@@ -683,5 +893,63 @@ describe('Axiom APL query route', () => {
       expect(status).toBe(503);
       expect(result).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
     }
+  });
+
+  it('names the dataset refusal and lists the allowed datasets', async () => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const { status, result } = await postApl(
+      { ...BODY, apl: "['not-a-real-dataset'] | take 1" },
+      fetchImpl
+    );
+    expect(status).toBe(400);
+    if (result.status !== 'invalid_request') throw new Error('expected invalid_request');
+    expect(result.message).toContain('dataset not allowed');
+    expect(result.message).toContain('vercel');
+    expect(result.message).toContain('kilo-audit');
+    expect(result.message).not.toContain('not-a-real-dataset');
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('returns the guard operator message for a refused operator', async () => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const { status, result } = await postApl(
+      { ...BODY, apl: "['vercel'] | make-series count() on _time step 1h" },
+      fetchImpl
+    );
+    expect(status).toBe(400);
+    if (result.status !== 'invalid_request') throw new Error('expected invalid_request');
+    expect(result.message).toBe('APL contains an unsupported operator');
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('returns the schema window message for a bad time range', async () => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    for (const range of [
+      { startTime: '2025-01-01T00:00:00.000Z', endTime: '2025-01-09T00:00:00.001Z' },
+      { startTime: '2025-01-02T00:00:00.000Z', endTime: '2025-01-01T00:00:00.000Z' },
+    ]) {
+      const { status, result } = await postApl({ ...BODY, ...range }, fetchImpl);
+      expect(status).toBe(400);
+      if (result.status !== 'invalid_request') throw new Error('expected invalid_request');
+      expect(result.message).toBe('endTime must be after startTime by at most 7 days');
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('never echoes a query literal in the refusal message', async () => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const literal = 'someone-private@example.com';
+    for (const apl of [
+      `['${literal}'] | take 1`,
+      `['vercel'] | where message == '${literal}' | make-series count() on _time step 1h`,
+      `['vercel'] | where message == '${literal}' and (`,
+    ]) {
+      const { status, result } = await postApl({ ...BODY, apl }, fetchImpl);
+      expect(status).toBe(400);
+      if (result.status !== 'invalid_request') throw new Error('expected invalid_request');
+      expect(result.message).not.toContain(literal);
+      expect(result.message).not.toContain('someone-private');
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 });

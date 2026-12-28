@@ -25,6 +25,7 @@ type Expected = {
   events: string[];
   jobWorkflowEvents?: Record<string, string[]>;
   directWorkflow?: true;
+  uts?: true;
   dynamic?: Record<string, unknown>[];
   secrets: string[];
 };
@@ -129,6 +130,7 @@ const EXPECTED: Expected[] = [
     ref: V2,
     workflows: ['kilo-v2.yml'],
     events: ['push'],
+    directWorkflow: true,
     secrets: [],
     dynamic: [
       {
@@ -195,6 +197,7 @@ const EXPECTED: Expected[] = [
     workflows: ['v2-port-tracker.yml'],
     events: ['push', 'workflow_dispatch'],
     directWorkflow: true,
+    uts: true,
     secrets: [],
   },
   {
@@ -204,6 +207,7 @@ const EXPECTED: Expected[] = [
     workflows: ['publish.yml'],
     events: ['workflow_dispatch'],
     directWorkflow: true,
+    uts: true,
     secrets: [],
   },
 ];
@@ -225,6 +229,7 @@ function claims(
     environment,
     ref,
     event_name: event,
+    ref_protected: 'true',
     job_workflow_ref: pinned(file, ref),
     workflow_ref: pinned(file, ref),
     run_id: '4242',
@@ -232,7 +237,7 @@ function claims(
 }
 
 async function fixture(environment: 'production' | 'development'): Promise<{
-  verify: (claims: Record<string, string>) => Promise<VerifyOutcome>;
+  verify: (claims: Parameters<typeof signToken>[1]) => Promise<VerifyOutcome>;
 }> {
   const github: TestProvider = await createProvider(GITHUB_ISSUER, STS_ISSUER);
   const verifier = new IdentityVerifier({
@@ -275,8 +280,8 @@ describe('shipped Kilo-Org/kilocode policies', () => {
         workload: expected.workload,
         environments: ['production'],
         secrets: expected.secrets,
-        audiences: expected.directWorkflow ? ['uts'] : [],
-        scopes: expected.directWorkflow ? ['uts:bot-token.mint'] : [],
+        audiences: expected.uts ? ['uts'] : [],
+        scopes: expected.uts ? ['uts:bot-token.mint'] : [],
         identity: {
           kind: 'github-oidc',
           repository: 'Kilo-Org/kilocode',
@@ -301,8 +306,25 @@ describe('shipped Kilo-Org/kilocode policies', () => {
               ])
             )
       );
+      expect(policy.identity.requireRefProtected, expected.workload).toBe(true);
+      expect(policy.identity.directWorkflow, expected.workload).toBe(expected.directWorkflow);
       expect(policyIndex.get('development', expected.workload)).toBeNull();
       expect(bundleFolder(policy)).toEqual({ root: '/ci', path: `/ci/${expected.workload}` });
+    }
+  });
+
+  it.each(cases)('requires a protected ref for %s on %s', async (workload, file, event, policy) => {
+    const { verify } = await fixture('production');
+    const valid = claims(policy.environment, file, event, policy.ref);
+    expect(await verify(valid)).toMatchObject({ status: 'verified', workload });
+    for (const refProtected of ['false', 'TRUE', true, undefined] as const) {
+      const { ref_protected: _refProtected, ...rest } = valid;
+      const body = refProtected === undefined ? rest : { ...rest, ref_protected: refProtected };
+      expect(await verify(body), String(refProtected)).toMatchObject({
+        status: 'denied',
+        reason: 'identity_rejected',
+        subject: { actor: workload },
+      });
     }
   });
 
@@ -483,6 +505,7 @@ describe('shipped Kilo-Org/kilocode policies', () => {
       repository_id: '1033243276',
       repository_owner_id: OWNER_ID,
       ref: MAIN,
+      ref_protected: 'true',
       workflow_ref: workflow,
       event_name: 'workflow_dispatch',
       run_id: '4242',
@@ -861,6 +884,47 @@ secrets: [APP_SECRET]
         const outcome = await verify({ ...withoutEnvironment, sub });
         expect(outcome, sub).toMatchObject({ status: 'denied', reason: 'identity_rejected' });
         expect(outcome).not.toMatchObject({ workload: 'ci-kilocode-app-key-v2' });
+      }
+    });
+
+    it('refuses a caller workflow that differs from the job workflow ref', async () => {
+      const { verify } = await fixture('production');
+      for (const workflowRef of [
+        pinned('other.yml', V2),
+        pinned('kilo-v2.yml', MAIN),
+        pinned('kilo-v2.yml', 'refs/heads/v2x'),
+      ]) {
+        expect(await verify({ ...v2Claims, workflow_ref: workflowRef }), workflowRef).toMatchObject(
+          {
+            status: 'denied',
+            reason: 'identity_rejected',
+          }
+        );
+      }
+      const { workflow_ref: _workflowRef, ...withoutWorkflowRef } = v2Claims;
+      expect(await verify(withoutWorkflowRef)).toMatchObject({
+        status: 'denied',
+        reason: 'identity_rejected',
+      });
+    });
+
+    it('accepts a direct token omitting job_workflow_ref only when workflow_ref is kilo-v2.yml at v2', async () => {
+      const { verify } = await fixture('production');
+      const { job_workflow_ref: _jobWorkflowRef, ...direct } = v2Claims;
+      expect(await verify(direct)).toMatchObject({
+        status: 'verified',
+        workload: 'ci-kilocode-app-key-v2',
+        run: { jobWorkflowRef: JOB },
+      });
+      for (const workflowRef of [
+        pinned('other.yml', V2),
+        pinned('kilo-v2.yml', MAIN),
+        pinned('kilo-v2.yml', 'refs/heads/v2/extra'),
+      ]) {
+        expect(await verify({ ...direct, workflow_ref: workflowRef }), workflowRef).toMatchObject({
+          status: 'denied',
+          reason: 'identity_rejected',
+        });
       }
     });
   });

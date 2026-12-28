@@ -46,7 +46,10 @@ export async function handleTranscriptionModelsRequest(
     }
     const cacheScope: CatalogCacheScope =
       auth?.user || hasNonAnonymousAuthorization(request.headers) ? 'perCaller' : 'shared';
-    return catalogJsonResponse(request, data, { cacheScope });
+    return catalogJsonResponse(request, data, {
+      cacheScope,
+      cacheRoute: 'transcription-models',
+    });
   } catch (error) {
     captureException(error, {
       tags: { endpoint: 'gateway/transcription-models' },

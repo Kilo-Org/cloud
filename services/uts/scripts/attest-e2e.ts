@@ -34,23 +34,23 @@
  * logs under a new temporary directory, prints a PASS or FAIL line per check, and stops its Workers
  * when it ends, also on SIGINT (exit 130) or SIGTERM (exit 143).
  */
-import { type ChildProcess, spawn } from 'node:child_process';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { createWriteStream, mkdirSync, mkdtempSync } from 'node:fs';
+import type { ChildProcess } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdirSync, mkdtempSync } from 'node:fs';
 import { type IncomingMessage, type Server, createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import {
-  SignJWT,
-  calculateJwkThumbprint,
-  exportJWK,
-  exportPKCS8,
-  generateKeyPair,
-  jwtVerify,
-} from 'jose';
+  DEV_ACCOUNT_ID,
+  KILO_MOBILE_CLIENT_ID,
+  KILO_MOBILE_REDIRECT_URI,
+  NOTIFICATIONS_BADGES_READ_SCOPE,
+  UTS_ENDPOINTS,
+} from '@kilocode/uts-contracts';
+import { exportPKCS8, generateKeyPair, jwtVerify } from 'jose';
+import { type DpopKey, dpopKey } from './dpop';
 import type pg from 'pg';
 import { z } from 'zod';
 import {
@@ -63,7 +63,14 @@ import {
   standInAppAttestCa,
   standInAppAttestDevice,
 } from './attest-standins';
-import { openE2eStore } from './e2e-store';
+import { type E2eHyperdriveUrls, e2eHyperdriveEnv, openE2eStore } from './e2e-store';
+import {
+  type SpawnGuard,
+  createSpawnGuard,
+  startWorker,
+  stopWorker,
+  waitForHttp as waitForHttpPoll,
+} from './e2e-worker';
 
 const PORT = z.coerce
   .number()
@@ -74,9 +81,9 @@ const MINT = `http://127.0.0.1:${PORT}`;
 const REFUSING = `http://127.0.0.1:${PORT + 2}`;
 const GOOGLE = `http://127.0.0.1:${PORT + 4}`;
 const { issuer } = UTS_ENDPOINTS.development;
-const ACCOUNT = 'dev:uts-local';
-const REDIRECT = 'com.kilocode.kiloapp:/oauth/callback';
-const SCOPE = 'notifications:badges.read';
+const ACCOUNT = DEV_ACCOUNT_ID;
+const REDIRECT = KILO_MOBILE_REDIRECT_URI;
+const SCOPE = NOTIFICATIONS_BADGES_READ_SCOPE;
 const TEAM_ID = 'ABCDE12345';
 const BUNDLE_ID = 'com.example.kilo';
 const APP_ID = `${TEAM_ID}.${BUNDLE_ID}`;
@@ -105,7 +112,7 @@ function log(step: string, detail: unknown): void {
   console.log(`${step.padEnd(52)} ${typeof detail === 'string' ? detail : JSON.stringify(detail)}`);
 }
 
-type Worker = { label: string; child: ChildProcess; lines: string[] };
+type Worker = { label: string; child: ChildProcess; lines: string[]; guard: SpawnGuard };
 const workers: Worker[] = [];
 let google: Server | undefined;
 let admin: pg.Client | undefined;
@@ -115,15 +122,16 @@ function startMint(
   label: string,
   port: number,
   vars: Record<string, string>,
-  urls: { app: string; pat: string; reader: string }
+  urls: E2eHyperdriveUrls
 ): Worker {
   if (cleaning !== undefined) throw new Error('the run is stopping');
   const lines: string[] = [];
-  const file = createWriteStream(join(LOGS, `${label}.log`), { flags: 'a' });
   const varArgs = Object.entries(vars).flatMap(([name, value]) => ['--var', `${name}:${value}`]);
-  const child = spawn(
-    './node_modules/.bin/wrangler',
-    [
+  const guard = createSpawnGuard();
+  const child = startWorker({
+    label,
+    cwd: UTS_DIR,
+    args: [
       'dev',
       '-c',
       'wrangler.dev.jsonc',
@@ -135,63 +143,24 @@ function startMint(
       join(WORK, `${label}-state`),
       ...varArgs,
     ],
-    {
-      cwd: UTS_DIR,
-      detached: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: {
-        ...process.env,
-        WRANGLER_REGISTRY_PATH: join(WORK, 'registry'),
-        XDG_CONFIG_HOME: join(WORK, 'xdg'),
-        WRANGLER_SEND_METRICS: 'false',
-        CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: urls.app,
-        CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: urls.pat,
-        CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA: urls.reader,
-      },
-    }
-  );
-  const collect = (chunk: Buffer) => {
-    lines.push(chunk.toString());
-    file.write(chunk);
-  };
-  child.stdout?.on('data', collect);
-  child.stderr?.on('data', collect);
-  child.once('exit', () => file.end());
-  const worker = { label, child, lines };
+    env: e2eHyperdriveEnv(urls),
+    workDir: WORK,
+    logFile: join(LOGS, `${label}.log`),
+    lines,
+    guard,
+  });
+  child.once('exit', () => guard.fail(new Error(`${label} exited`)));
+  const worker = { label, child, lines, guard };
   workers.push(worker);
   return worker;
 }
 
 async function waitForHttp(url: string, worker: Worker): Promise<void> {
-  for (let attempt = 0; attempt < 90; attempt += 1) {
-    if (worker.child.exitCode !== null) throw new Error(`${worker.label} exited`);
-    const answered = await fetch(url).then(
-      () => true,
-      () => false
-    );
-    if (answered) return;
-    await sleep(1000);
-  }
-  throw new Error(`${worker.label} did not answer at ${url}`);
+  await waitForHttpPoll(url, `${worker.label} did not answer at ${url}`, worker.guard);
 }
 
 async function stop(worker: Worker): Promise<void> {
-  const { child } = worker;
-  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
-  const exited = new Promise<void>(done => child.once('exit', () => done()));
-  try {
-    process.kill(-child.pid, 'SIGTERM');
-  } catch {
-    // The Worker exited between the check and the signal.
-  }
-  await Promise.race([exited, sleep(5000)]);
-  if (child.exitCode === null && child.signalCode === null) {
-    try {
-      process.kill(-child.pid, 'SIGKILL');
-    } catch {
-      // The Worker exited between the check and the signal.
-    }
-  }
+  await stopWorker(worker.child, 5000);
 }
 
 function cleanup(): Promise<void> {
@@ -280,26 +249,6 @@ function startGoogle(publicKey: CryptoKey, clientEmail: string) {
   return { verdicts, decodes };
 }
 
-/** A device's DPoP key: its RFC 7638 thumbprint and fresh proofs for the token endpoint. */
-type DpopKey = { jkt: string; proof: () => Promise<string> };
-
-async function dpopKey(): Promise<DpopKey> {
-  const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
-  const jwk = await exportJWK(publicKey);
-  return {
-    jkt: await calculateJwkThumbprint(jwk, 'sha256'),
-    proof: () =>
-      new SignJWT({
-        jti: randomUUID(),
-        htm: 'POST',
-        htu: `${issuer}/token`,
-        iat: Math.floor(Date.now() / 1000),
-      })
-        .setProtectedHeader({ alg: 'EdDSA', typ: 'dpop+jwt', jwk })
-        .sign(privateKey),
-  };
-}
-
 type Authorization = {
   code: string;
   verifier: string;
@@ -307,12 +256,12 @@ type Authorization = {
 };
 
 async function authorize(base: string): Promise<Authorization | { status: number; error: string }> {
-  const key = await dpopKey();
+  const key = await dpopKey({ issuer });
   const verifier = randomBytes(32).toString('base64url');
   const url = new URL('/authorize', base);
   for (const [name, value] of Object.entries({
     response_type: 'code',
-    client_id: 'kilo-mobile',
+    client_id: KILO_MOBILE_CLIENT_ID,
     redirect_uri: REDIRECT,
     code_challenge: createHash('sha256').update(verifier).digest('base64url'),
     code_challenge_method: 'S256',
@@ -359,7 +308,7 @@ async function exchange(
       grant_type: 'authorization_code',
       code: authorization.code,
       redirect_uri: REDIRECT,
-      client_id: 'kilo-mobile',
+      client_id: KILO_MOBILE_CLIENT_ID,
       code_verifier: authorization.verifier,
       device_platform: 'e2e',
       ...attestation,

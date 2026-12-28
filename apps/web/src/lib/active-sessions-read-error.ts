@@ -1,5 +1,9 @@
 import { TRPCError } from '@trpc/server';
 import type { ServiceFetchTimeoutError } from '@/lib/bounded-service-fetch';
+import {
+  isRetryableSummaryFailure,
+  type HostedSummaryFailureReason,
+} from '@/lib/cloud-agent/session-sync-summaries';
 
 export type ActiveSessionsReadFailure =
   | { reason: 'read_deadline'; stage: ServiceFetchTimeoutError['stage']; upstreamStatus?: number }
@@ -33,24 +37,7 @@ export class ActiveSessionsReadError extends TRPCError {
   }
 }
 
-export type HostedCandidatesFailureReason =
-  | 'unconfigured'
-  | 'sender_refused'
-  | 'credential_unavailable'
-  | 'transport_error'
-  | 'invalid_response'
-  | 'http_error'
-  | 'rejected'
-  | 'timeout'
-  | 'summaries_unavailable';
-
-const RETRYABLE_HOSTED_CANDIDATES_REASONS: Partial<Record<HostedCandidatesFailureReason, true>> = {
-  credential_unavailable: true,
-  transport_error: true,
-  http_error: true,
-  timeout: true,
-  summaries_unavailable: true,
-};
+export type HostedCandidatesFailureReason = HostedSummaryFailureReason | 'summaries_unavailable';
 
 /** A hosted summary read that did not answer. The reason is a fixed code, never an error text. */
 export class HostedCandidatesReadError extends Error {
@@ -64,8 +51,8 @@ export class HostedCandidatesReadError extends Error {
 
   /** Transient dependency/upstream failures that a snapshot caller can retry on the next tick. */
   get retryable(): boolean {
-    if (this.reason === 'http_error') return this.status === null || this.status >= 500;
-    return RETRYABLE_HOSTED_CANDIDATES_REASONS[this.reason] === true;
+    if (this.reason === 'summaries_unavailable') return true;
+    return isRetryableSummaryFailure({ reason: this.reason, status: this.status });
   }
 }
 

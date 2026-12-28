@@ -4,6 +4,7 @@ import {
   SignerKeysReadSchema,
   UTS_SIGNER_COUNT,
   UtsJwksSchema,
+  withRpcResult,
   type SignerKeysAnswer,
   type SignerKeysBinding,
   type SignerKeysRead,
@@ -14,9 +15,11 @@ import type { RevocationFeedSource } from '@kilocode/verify';
 import { calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import {
   feedRpcIdentity,
+  keySetRpcIdentity,
   managerAuthRpcIdentity,
   signerRpcIdentity,
   UTS_FEED_DO_CLASS,
+  UTS_KEY_SET_DO_CLASS,
   UTS_MANAGER_AUTH_DO_CLASS,
   UTS_SIGNER_DO_CLASS,
 } from '../../src/dos/rpc-auth';
@@ -29,7 +32,7 @@ import { config, env } from './test-env';
 export const DO_RPC_FIXTURE_KEY = 'do-rpc-hmac-primary-fixture-key-0001';
 
 export function fixtureRpcAuth(
-  kind: 'signer' | 'feed' | 'manager',
+  kind: 'signer' | 'feed' | 'keyset' | 'manager',
   method: string,
   index = 0
 ): string {
@@ -38,11 +41,14 @@ export function fixtureRpcAuth(
       ? [UTS_SIGNER_DO_CLASS, signerRpcIdentity(config, index)]
       : kind === 'feed'
         ? [UTS_FEED_DO_CLASS, feedRpcIdentity(config, index)]
-        : [UTS_MANAGER_AUTH_DO_CLASS, managerAuthRpcIdentity(config)];
+        : kind === 'keyset'
+          ? [UTS_KEY_SET_DO_CLASS, keySetRpcIdentity(config, index)]
+          : [UTS_MANAGER_AUTH_DO_CLASS, managerAuthRpcIdentity(config)];
   const bucket = Math.floor(Date.now() / 30_000);
-  return createHmac('sha256', DO_RPC_FIXTURE_KEY)
-    .update(`v1\n${className}\n${method}\n${object}\n${bucket}`)
+  const tag = createHmac('sha384', DO_RPC_FIXTURE_KEY)
+    .update(`v2\n${className}\n${method}\n${object}\n${bucket}`)
     .digest('base64url');
+  return `v2.${tag}`;
 }
 
 /**
@@ -63,10 +69,15 @@ export async function utsFeed() {
         if (!feed.reachable) throw new Error('feed unreachable');
         const list = serializeList(feed.entries);
         lists.set(list.hash, new Uint8Array(new TextEncoder().encode(list.text)));
-        return await signFeedHead(privateKey, kid, {
-          iat: Math.floor(Date.now() / 1000),
-          list_hash: list.hash,
-        });
+        return await signFeedHead(
+          privateKey,
+          kid,
+          {
+            iat: Math.floor(Date.now() / 1000),
+            list_hash: list.hash,
+          },
+          'EdDSA'
+        );
       },
       async list(hash) {
         const bytes = lists.get(hash);
@@ -138,15 +149,9 @@ export async function resetKeySetShards(): Promise<void> {
 /** One `signerKeys()` call through `binding`, validated and then disposed as the feed Worker does. */
 export async function readSignerKeys(
   binding: SignerKeysBinding = env.FEED_MINT,
-  request: SignerKeysRequest = { feeds: true }
+  request: SignerKeysRequest = { feeds: true, oidcAlgs: true }
 ): Promise<SignerKeysRead> {
-  const result = await binding.signerKeys(request);
-  const read = SignerKeysReadSchema.parse(result);
-  if (typeof result === 'object' && result !== null && Symbol.dispose in result) {
-    const dispose = result[Symbol.dispose];
-    if (typeof dispose === 'function') dispose.call(result);
-  }
-  return read;
+  return withRpcResult(await binding.signerKeys(request), raw => SignerKeysReadSchema.parse(raw));
 }
 
 /** The answer the feed caller gets; any refusal fails the test. */

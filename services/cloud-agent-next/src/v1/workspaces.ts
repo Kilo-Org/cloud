@@ -1,5 +1,5 @@
 import { TRPCError } from '@trpc/server';
-import { isTransientDurableObjectFailure } from '@kilocode/worker-utils';
+import { isTransientDurableObjectFailure, readBoundedBody } from '@kilocode/worker-utils';
 import { and, desc, eq, isNull, lt, or, sql } from 'drizzle-orm';
 import { cloud_agent_worktrees, cli_sessions_v2 } from '@kilocode/db/schema';
 import { hashToSandboxId } from '../sandbox-id.js';
@@ -11,12 +11,18 @@ import { mergeExplicitProfileConfiguration } from '@kilocode/cloud-agent-profile
 import { parseGitLabCloneUrl } from '@kilocode/worker-utils/gitlab-url';
 import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
 import {
-  cloudAgentWorktreeIdSchema,
+  cloudAgentWorktreeIdSchema as WorktreeIdSchema,
   cloudAgentWorktreeLocationSchema,
+  CONTROL_PLANE_SESSION_PREFIX as SESSION_PREFIX,
+  MAX_GIT_BRANCH_LENGTH,
+  WORKTREE_ID_PREFIX as WT,
   workspaceAnchorSessionId,
 } from '@kilocode/session-ingest-contracts';
 import {
   hasWorkspaceLayers,
+  workspaceEnvironmentId,
+  workspaceIdleTimeoutMs,
+  type IsolatedRepositoryAuthority,
   type WorkspaceSpecPayload,
 } from '../control-plane/sandbox/workspace-spec.js';
 import type {
@@ -29,6 +35,11 @@ import { SandboxProviderBindingSchema } from '../sandbox-provider-binding.js';
 import type { Env } from '../types.js';
 import { assertFactorySandbox } from './factory-workflow.js';
 import type { V1Auth } from './auth.js';
+import {
+  publicProviderForWorktreeProvider,
+  sizeOf,
+  worktreeProviderOf,
+} from '../sandbox-v1-catalog.js';
 import type { V1Provider, V1Size, V1WorkspaceRow } from './admission.js';
 import {
   assertWorkspaceEntitled,
@@ -38,7 +49,6 @@ import {
   uncachedRead,
   sandboxOwnerScope,
   resolvePlacement as resolveV1Placement,
-  sizeOf,
 } from './admission.js';
 import type {
   SandboxGitCredential,
@@ -54,10 +64,9 @@ import {
   samePinnedEnvironment,
 } from './sandbox-layers.js';
 import { V1Failure, conflict, forbidden, invalid, notFound, unavailable } from './errors.js';
-import { readCloudAgentNextSecret } from '../secrets.js';
 import { sessionIngest } from '../session-ingest-auth.js';
 import { ScmCapabilityIssueError } from '../scm-broker/failure.js';
-import { mergeEnvVarsWithSecrets, type EncryptedSecrets } from '../utils/encryption.js';
+import { cloudAgentEnvelopeKeys, openStoredSecrets } from '../kms-envelope.js';
 import {
   FINAL_SANDBOX_ERROR_CODES,
   SANDBOX_ERROR_CODES,
@@ -74,15 +83,12 @@ const CREATE_TIMEOUT_MS = 25_000;
 
 /** The public id of a sandbox is its worktree UUID; the prefixes stay internal. */
 export function publicSandboxId(worktreeId: string): string {
-  return worktreeId.startsWith('worktree_') ? worktreeId.slice('worktree_'.length) : worktreeId;
+  return worktreeId.startsWith(WT) ? worktreeId.slice(WT.length) : worktreeId;
 }
 
 function worktreeIdOf(id: string): string | null {
-  if (id.startsWith('worktree_')) {
-    return cloudAgentWorktreeIdSchema.safeParse(id).success ? id : null;
-  }
-  const prefixed = `worktree_${id.replace(/^sbx_/, '')}`;
-  return cloudAgentWorktreeIdSchema.safeParse(prefixed).success ? prefixed : null;
+  const candidate = id.startsWith(WT) ? id : `${WT}${id.replace(/^sbx_/, '')}`;
+  return WorktreeIdSchema.safeParse(candidate).success ? candidate : null;
 }
 
 export function sandboxIdForWorktree(worktreeId: string) {
@@ -100,19 +106,26 @@ function publicTimestamp(value: string | null): string | null {
 
 /** Projects the persisted specification and passive runtime status. */
 export function sandboxInfo(row: V1WorkspaceRow, runtime: V1WorkspaceSummary | null): SandboxInfo {
-  const spec = runtime?.workspace?.spec;
-  const idleTimeoutMs = spec?.idleTimeoutMs ?? null;
+  const workspace = runtime?.workspace ?? null;
+  const spec = workspace?.spec;
+  const idleTimeoutMs = workspaceIdleTimeoutMs(workspace);
   const deletionState = deletionStateOf(row);
   return {
     id: publicSandboxId(row.worktreeId),
     status: deletionState === 'deleted' ? 'deleted' : statusFromRuntime(runtime),
     provider: spec?.provider ?? null,
     size: sizeOf(spec?.allocation ?? null),
-    persistence: spec === undefined ? null : spec.provider === 'vercel' ? 'ephemeral' : 'durable',
+    persistence:
+      spec === undefined
+        ? null
+        : spec.provider === 'vercel' || spec.repositoryPolicy === 'isolated-read-only'
+          ? 'ephemeral'
+          : 'durable',
     workspaceMode: spec?.mode ?? null,
+    ...(spec?.repositoryPolicy === undefined ? {} : { repositoryPolicy: spec.repositoryPolicy }),
     repositories: repositoriesFromRuntime(runtime, row.gitUrl),
     label: spec?.label ?? null,
-    environmentId: spec?.environmentId ?? null,
+    environmentId: workspaceEnvironmentId(spec),
     profileId: spec?.profileId ?? null,
     idleTimeoutSeconds: idleTimeoutMs === null ? null : idleTimeoutMs / 1000,
     createdAt: publicTimestamp(row.createdAt),
@@ -207,9 +220,12 @@ export async function requireSandbox(
 export async function refreshSandbox(
   env: Env,
   auth: Pick<V1Auth, 'principal' | 'factory'>,
-  handle: SandboxHandle
+  handle: SandboxHandle,
+  signal?: AbortSignal
 ): Promise<SandboxHandle> {
+  signal?.throwIfAborted();
   const deletion = await loadWorkspaceDeletionForOwner(env, auth.principal, handle.row.worktreeId);
+  signal?.throwIfAborted();
   if (deletion === null || deletion.deletionCompletedAt !== null) {
     throw notFound('No such sandbox');
   }
@@ -218,6 +234,7 @@ export async function refreshSandbox(
     throw new V1Failure(409, 'workspace_deleting', 'The sandbox is being deleted');
   }
   const summary = await readSummary(handle.control, handle.row);
+  signal?.throwIfAborted();
   if (auth.factory) {
     if (summary.unavailable) {
       throw unavailable('workspace_unavailable', 'The workspace is unavailable', 2);
@@ -351,8 +368,9 @@ function preparePlanFor(input: {
   worktreeId: string;
   layers: SandboxLayers;
   specRevision: number;
+  repositoryPolicy?: WorkspaceSpecPayload['repositoryPolicy'];
 }): { spec: SandboxPrepareSpec; credentials: SandboxPrepareCredentials } {
-  const sessionId = `workspace_${input.worktreeId.slice('worktree_'.length)}` as const;
+  const sessionId = `${SESSION_PREFIX}${input.worktreeId.slice(WT.length)}` as const;
   const layers = input.layers;
   const [launch] = layers.repositories;
   const spec: SandboxPrepareSpec = {
@@ -368,7 +386,13 @@ function preparePlanFor(input: {
       : { environmentSetupCommandCount: layers.environmentSetupCommandCount }),
     ...(layers.roots === null ? {} : { roots: layers.roots }),
     ...(layers.git !== null && launch !== undefined
-      ? { git: layers.git, branch: launch.branch }
+      ? {
+          git:
+            input.repositoryPolicy === 'isolated-read-only'
+              ? { ...layers.git, url: `https://github.com/${launch.fullName}.git` }
+              : layers.git,
+          branch: launch.branch,
+        }
       : {}),
     ...(layers.env === undefined || Object.keys(layers.env).length === 0
       ? {}
@@ -407,7 +431,7 @@ function assertLayersMatchAdopted(spec: WorkspaceSpecPayload, layers: SandboxLay
   const matches =
     spec.mode === layers.mode &&
     spec.directory === layers.directory &&
-    spec.environmentId === (layers.environment?.environmentId ?? null) &&
+    workspaceEnvironmentId(spec) === (layers.environment?.environmentId ?? null) &&
     spec.profileId === layers.profileId &&
     spec.environmentSetupCommandCount === layers.environmentSetupCommandCount &&
     JSON.stringify(spec.environment) === JSON.stringify(layers.environment) &&
@@ -428,6 +452,7 @@ function assertLayersMatchAdopted(spec: WorkspaceSpecPayload, layers: SandboxLay
 export function workspaceSpecFor(input: {
   owner: { userId: string; orgId: string | null };
   factoryGrantId?: string;
+  repositoryAuthority?: IsolatedRepositoryAuthority;
   layers: SandboxLayers;
   label: string | null;
   idleTimeoutSeconds: number | undefined;
@@ -453,9 +478,17 @@ export function workspaceSpecFor(input: {
           }),
     },
     repositories: layers.repositories,
+    ...(input.repositoryAuthority === undefined
+      ? {}
+      : {
+          repositoryPolicy: 'isolated-read-only' as const,
+          repositoryAuthority: input.repositoryAuthority,
+        }),
     environment: layers.environment,
     environmentSetupCommandCount: layers.environmentSetupCommandCount,
-    environmentId: layers.environment?.environmentId ?? null,
+    // The pinned environment reference is canonical; the legacy mirrored
+    // environmentId field is kept in the schema only to read older rows.
+    environmentId: null,
     profileId: layers.profileId,
     label: input.label,
     idleTimeoutMs: input.idleTimeoutSeconds === undefined ? null : input.idleTimeoutSeconds * 1000,
@@ -464,6 +497,8 @@ export function workspaceSpecFor(input: {
 
 export type CreateSandboxInput = {
   sandboxId?: string;
+  repositoryPolicy?: WorkspaceSpecPayload['repositoryPolicy'];
+  repositoryAuthority?: IsolatedRepositoryAuthority;
   repositories?: Array<{
     platform: 'github' | 'gitlab' | 'bitbucket';
     fullName: string;
@@ -483,9 +518,15 @@ export async function createSandbox(
   auth: V1Auth,
   input: CreateSandboxInput
 ): Promise<SandboxInfo> {
-  const worktreeId = cloudAgentWorktreeIdSchema.parse(
-    `worktree_${input.sandboxId ?? crypto.randomUUID()}`
-  );
+  if ((input.repositoryPolicy === undefined) !== (input.repositoryAuthority === undefined)) {
+    throw unavailable(
+      'repository_policy_unavailable',
+      'The repository controls could not be established',
+      2
+    );
+  }
+  const isolated = input.repositoryPolicy === 'isolated-read-only';
+  const worktreeId = WorktreeIdSchema.parse(`${WT}${input.sandboxId ?? crypto.randomUUID()}`);
   const sandboxId = await sandboxIdForWorktree(worktreeId);
   const owner = auth.principal;
   const control = getV1WorkspaceControl(env, sandboxId);
@@ -506,6 +547,7 @@ export async function createSandbox(
       throw forbidden('workspace_not_programmable', 'The workspace identity does not match');
     }
     if (adopted.desiredState === 'deleted') throw notFound('No such sandbox');
+    assertRepositoryPolicyMatch(adopted.spec, input);
     await assertWorkspaceEntitled(env, owner, adopted);
   }
 
@@ -517,11 +559,15 @@ export async function createSandbox(
   const registeredProvider = adopted === null && location.success ? location.data.provider : null;
   if (registeredProvider === 'vercel') throw retiredWorkspace();
   const pinnedProvider =
-    registeredProvider === 'aws'
-      ? 'aws-ec2'
-      : registeredProvider === 'cloudflare-containers'
-        ? 'kilo-managed'
-        : undefined;
+    registeredProvider === null ? undefined : publicProviderForWorktreeProvider(registeredProvider);
+  if (
+    (auth.factory || isolated) &&
+    (input.provider === 'aws-ec2' ||
+      pinnedProvider === 'aws-ec2' ||
+      adopted?.spec.provider === 'aws-ec2')
+  ) {
+    throw forbidden('compute_not_entitled', 'This sandbox requires kilo-managed compute');
+  }
 
   let layers: SandboxLayers | null = null;
   let revision: number;
@@ -531,10 +577,14 @@ export async function createSandbox(
     spec = adopted.spec;
   } else {
     layers = await withTimeout(
-      resolveSandboxLayers(sandboxLayerDeps(env, auth), {
+      resolveSandboxLayers(sandboxLayerDeps(env, auth, input.repositoryAuthority), {
         worktreeId,
         ...(pinnedProvider === undefined ? {} : { requiredProvider: pinnedProvider }),
-        ...(input.provider === undefined ? {} : { provider: input.provider }),
+        ...(auth.factory || isolated
+          ? { provider: 'kilo-managed' }
+          : input.provider === undefined
+            ? {}
+            : { provider: input.provider }),
         ...(input.size === undefined ? {} : { size: input.size }),
         ...(input.environmentId === undefined ? {} : { environmentId: input.environmentId }),
         ...(input.profileId === undefined ? {} : { profileId: input.profileId }),
@@ -560,6 +610,7 @@ export async function createSandbox(
     spec = workspaceSpecFor({
       owner,
       factoryGrantId: auth.factory?.grantId,
+      repositoryAuthority: input.repositoryAuthority,
       layers,
       label: input.label ?? null,
       idleTimeoutSeconds: input.idleTimeoutSeconds,
@@ -574,6 +625,7 @@ export async function createSandbox(
     );
     revision = result.specRevision;
     spec = result.spec;
+    assertRepositoryPolicyMatch(spec, input);
   }
 
   if (auth.factory) assertFactorySandbox(auth.factory, spec);
@@ -596,15 +648,16 @@ export async function createSandbox(
 
   if (!alreadyPreparing) {
     if (layers === null) {
+      const adoptedEnvironmentId = workspaceEnvironmentId(spec);
       layers = await withTimeout(
-        resolveSandboxLayers(sandboxLayerDeps(env, auth), {
+        resolveSandboxLayers(sandboxLayerDeps(env, auth, spec.repositoryAuthority), {
           worktreeId,
           placement: {
             provider: adoptedProvider(spec),
             allocation: sandboxAllocationSchema.parse(spec.allocation),
             binding: SandboxProviderBindingSchema.parse(spec.providerBinding),
           },
-          ...(spec.environmentId === null ? {} : { environmentId: spec.environmentId }),
+          ...(adoptedEnvironmentId === null ? {} : { environmentId: adoptedEnvironmentId }),
           ...(spec.profileId === null ? {} : { profileId: spec.profileId }),
           repositories: spec.repositories.map(repository => ({
             platform: adoptedRepositoryPlatform(spec, repository, prior?.gitUrl ?? null),
@@ -619,6 +672,7 @@ export async function createSandbox(
       worktreeId,
       layers,
       specRevision: revision,
+      repositoryPolicy: spec.repositoryPolicy,
     });
     const result = await withTimeout(control.prepareV1WorkspaceSandbox(prepared));
     if (result.error !== undefined) throw startFailure(result.error);
@@ -629,6 +683,24 @@ export async function createSandbox(
   const runtime = await withTimeout(control.getV1WorkspaceSummary());
   if (runtime.workspace?.lastError === 'quota_exceeded') throw quotaExceeded();
   return sandboxInfo(row, runtime);
+}
+
+function assertRepositoryPolicyMatch(spec: WorkspaceSpecPayload, input: CreateSandboxInput): void {
+  const requested = input.repositories?.[0];
+  const adopted = spec.repositories[0];
+  if (
+    spec.repositoryPolicy !== input.repositoryPolicy ||
+    spec.repositoryAuthority?.integrationId !== input.repositoryAuthority?.integrationId ||
+    spec.repositoryAuthority?.repositoryId !== input.repositoryAuthority?.repositoryId ||
+    (spec.repositoryPolicy !== undefined &&
+      (adopted?.fullName.toLowerCase() !== requested?.fullName.toLowerCase() ||
+        (requested?.branch !== undefined && adopted?.branch !== requested.branch)))
+  ) {
+    throw conflict(
+      'workspace_conflict',
+      'The workspace already has a different repository policy or authority'
+    );
+  }
 }
 
 /**
@@ -664,22 +736,30 @@ function adoptedRepositoryPlatform(
  * The Worker side of one layer resolution: the caller's own environment, a Git
  * token and default branch per repository, and the Worker's secret decryption.
  */
-function sandboxLayerDeps(env: Env, auth: V1Auth): SandboxLayerDeps {
+function sandboxLayerDeps(
+  env: Env,
+  auth: V1Auth,
+  authority?: IsolatedRepositoryAuthority
+): SandboxLayerDeps {
   return {
     principal: auth.principal,
     loadEnvironment: environmentId =>
       loadSandboxEnvironment(env, getPgDb(env), environmentOwner(auth.principal), environmentId),
     resolvePlacement: input => resolveV1Placement(env, auth.principal, input),
     mergeProfile: args => mergeExplicitProfileConfiguration(getPgDb(env), args),
-    resolveGitCredential: repository => gitCredential(env, auth, repository),
+    resolveGitCredential: repository => {
+      if (authority !== undefined)
+        throw invalid(
+          'invalid_repository_policy',
+          'Isolated repository authorization requires an explicit branch'
+        );
+      return gitCredential(env, auth, repository);
+    },
+    ...(authority === undefined ? {} : { repositoryAlreadyAuthorized: true }),
     resolveDefaultBranch: (repository, credential) =>
       repositoryDefaultBranch(repository, credential),
-    decryptSecrets: async encrypted =>
-      mergeEnvVarsWithSecrets(
-        {},
-        encrypted as EncryptedSecrets,
-        await readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY').catch(() => undefined)
-      ),
+    decryptSecrets: encrypted =>
+      openStoredSecrets(encrypted, cloudAgentEnvelopeKeys(env, 'cloud-agent-env')),
   };
 }
 
@@ -755,6 +835,7 @@ async function repositoryDefaultBranch(
     );
   }
   if (!response.ok) {
+    void response.body?.cancel().catch(() => undefined);
     if (response.status >= 500 || response.status === 429) {
       throw unavailable(
         'repository_default_branch_unavailable',
@@ -767,9 +848,25 @@ async function repositoryDefaultBranch(
       'The repository default branch is unavailable'
     );
   }
-  const body = (await response.json().catch(() => null)) as { default_branch?: unknown } | null;
+  let body: { default_branch?: unknown } | null = null;
+  if (response.body !== null) {
+    const read = await readBoundedBody(response.body, 256 * 1024, {
+      deadlineMs: DEFAULT_BRANCH_TIMEOUT_MS,
+    });
+    if (read.ok) {
+      try {
+        body = JSON.parse(
+          new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(read.bytes)
+        ) as {
+          default_branch?: unknown;
+        } | null;
+      } catch {
+        body = null;
+      }
+    }
+  }
   const branch = body?.default_branch;
-  if (typeof branch !== 'string' || branch.length === 0 || branch.length > 256) {
+  if (typeof branch !== 'string' || branch.length === 0 || branch.length > MAX_GIT_BRANCH_LENGTH) {
     throw unavailable(
       'repository_default_branch_unavailable',
       'The repository default branch is unavailable',
@@ -800,7 +897,7 @@ async function managedGitHubCredential(
     accessPurpose: 'workflow' as const,
     allowUserAuthorization: false,
   };
-  const rpcAuth = await gitTokenRpcAuth(env, 'cloud-agent');
+  const rpcAuth = await gitTokenRpcAuth(env, 'getCloudAgentAuthForRepo');
   const result = await (rpcAuth === undefined
     ? env.GIT_TOKEN_SERVICE.getCloudAgentAuthForRepo(params)
     : env.GIT_TOKEN_SERVICE.getCloudAgentAuthForRepo(params, rpcAuth));
@@ -837,7 +934,7 @@ export async function gitCredential(
       repositoryUrl: cloneUrl,
       ...(auth.principal.orgId === null ? {} : { orgId: auth.principal.orgId }),
     };
-    const rpcAuth = await gitTokenRpcAuth(env, 'cloud-agent');
+    const rpcAuth = await gitTokenRpcAuth(env, 'getGitLabToken');
     const token = await (rpcAuth === undefined
       ? env.GIT_TOKEN_SERVICE.getGitLabToken(gitLabParams)
       : env.GIT_TOKEN_SERVICE.getGitLabToken(gitLabParams, rpcAuth));
@@ -869,7 +966,7 @@ export async function gitCredential(
 }
 
 export function internalWorktreeProvider(provider: V1Provider): 'aws' | 'cloudflare-containers' {
-  return provider === 'aws-ec2' ? 'aws' : 'cloudflare-containers';
+  return worktreeProviderOf(provider);
 }
 
 /** The provider of an adopted workspace. A workspace on retired Vercel compute starts nothing. */
@@ -914,7 +1011,7 @@ export async function listSandboxes(
   options: { limit: number; cursor?: string }
 ): Promise<SandboxPage> {
   const db = getPgDb(env);
-  const cursorWorktreeId = options.cursor === undefined ? undefined : `worktree_${options.cursor}`;
+  const cursorWorktreeId = options.cursor === undefined ? undefined : `${WT}${options.cursor}`;
   const owner = sandboxOwnerScope(auth.principal);
   const [cursor] =
     cursorWorktreeId === undefined
@@ -1053,7 +1150,8 @@ async function rebuiltWake(
   workspace: NonNullable<SandboxHandle['runtime']>['workspace'],
   pinnedSpec: WorkspaceSpecPayload
 ): Promise<Awaited<ReturnType<SandboxHandle['control']['wakeWorkspaceSandbox']>>> {
-  const worktreeId = cloudAgentWorktreeIdSchema.parse(handle.row.worktreeId);
+  const worktreeId = WorktreeIdSchema.parse(handle.row.worktreeId);
+  const environmentId = workspaceEnvironmentId(pinnedSpec);
   const layers = await withTimeout(
     resolveSandboxLayers(sandboxLayerDeps(env, auth), {
       worktreeId,
@@ -1062,7 +1160,7 @@ async function rebuiltWake(
         allocation: sandboxAllocationSchema.parse(pinnedSpec.allocation),
         binding: SandboxProviderBindingSchema.parse(pinnedSpec.providerBinding),
       },
-      ...(pinnedSpec.environmentId == null ? {} : { environmentId: pinnedSpec.environmentId }),
+      ...(environmentId === null ? {} : { environmentId }),
       ...(pinnedSpec.profileId == null ? {} : { profileId: pinnedSpec.profileId }),
       repositories: pinnedSpec.repositories.map(repository => ({
         platform: adoptedRepositoryPlatform(pinnedSpec, repository, handle.row.gitUrl),
@@ -1082,11 +1180,13 @@ async function rebuiltWake(
 
 function startFailure(error: ControlPlaneRequestError): V1Failure {
   const status =
-    error.code === 'quota_exceeded' || error.code === 'compute_not_entitled'
-      ? 403
-      : error.code === 'compute_admission_unavailable'
-        ? 503
-        : 409;
+    error.code === 'insufficient_credits'
+      ? 402
+      : error.code === 'quota_exceeded' || error.code === 'compute_not_entitled'
+        ? 403
+        : error.code === 'compute_admission_unavailable'
+          ? 503
+          : 409;
   return new V1Failure(status, error.code, error.message, {
     retryable: error.retryable,
     ...(status === 503 ? { retryAfterSeconds: 2 } : {}),
@@ -1141,7 +1241,7 @@ export async function deleteSandbox(env: Env, auth: V1Auth, handle: SandboxHandl
   try {
     await deleteWorktreeResources(
       {
-        worktreeId: cloudAgentWorktreeIdSchema.parse(handle.row.worktreeId),
+        worktreeId: WorktreeIdSchema.parse(handle.row.worktreeId),
         ...(auth.principal.orgId === null ? {} : { kilocodeOrganizationId: auth.principal.orgId }),
       },
       {

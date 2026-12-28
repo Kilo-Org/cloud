@@ -71,7 +71,7 @@ describe('Kilo token signer boundary', () => {
       "const required = require('../../../../apps/web/src/lib/user');",
       "import '@/lib/auth/kilo-token-signing';",
       'import {',
-      '  generateOrganizationApiToken,',
+      '  generateInternalServiceToken,',
       "} from '@/lib/auth/kilo-token-signing';",
       "import { validateAuthorizationHeader } from '@kilocode/web-shared/lib/tokens';",
       "import jwt from 'jsonwebtoken';",

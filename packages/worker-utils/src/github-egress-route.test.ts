@@ -92,40 +92,6 @@ function installationDb(
 }
 
 describe('resolveGitHubEgressRouteForOrganization', () => {
-  it('uses the shared route when the legacy allowlist contains the organization without reading the database', async () => {
-    const db = organizationDb(
-      () => {
-        throw new Error('the database must not be read');
-      },
-      {
-        onSelect: () => {
-          throw new Error('the database must not be read');
-        },
-      }
-    );
-    await expect(
-      resolveGitHubEgressRouteForOrganization({
-        organizationId: ENROLLED_ORGANIZATION,
-        legacyOrganizationIds: ` ${OTHER_ORGANIZATION},${ENROLLED_ORGANIZATION}, `,
-        db,
-      })
-    ).resolves.toBe('shared');
-    await expect(
-      resolveGitHubEgressRouteForOrganization({
-        organizationId: ENROLLED_ORGANIZATION,
-        legacyOrganizationIds: ` ${ENROLLED_ORGANIZATION.toUpperCase()} `,
-        db,
-      })
-    ).resolves.toBe('shared');
-    await expect(
-      resolveGitHubEgressRouteForOrganization({
-        organizationId: ENROLLED_ORGANIZATION,
-        legacyOrganizationIds: '*,',
-        db: organizationDb(() => [{ enabled: false }]),
-      })
-    ).resolves.toBe('direct');
-  });
-
   it('uses the shared route only when the organization admin setting is true', async () => {
     await expect(
       resolveGitHubEgressRouteForOrganization({
@@ -364,49 +330,6 @@ describe('resolveGitHubEgressInstallationRoute', () => {
     expect(selects).toBe(2);
 
     await expect(resolver.forInstallation({ installationId: '1', db })).resolves.toBe('shared');
-    expect(selects).toBe(3);
-  });
-
-  it('honors the legacy allowlist and keys the cache by the allowlist', async () => {
-    let selects = 0;
-    const db = installationDb(
-      () => [
-        { organizationId: ENROLLED_ORGANIZATION, enabled: false },
-        { organizationId: OTHER_ORGANIZATION, enabled: false },
-      ],
-      {
-        onSelect: () => {
-          selects += 1;
-        },
-      }
-    );
-    const resolver = createGitHubEgressRouteResolver();
-
-    await expect(
-      resolver.forInstallationResolution({
-        installationId: '1',
-        legacyOrganizationIds: ` ${OTHER_ORGANIZATION} `,
-        db,
-      })
-    ).resolves.toEqual({ route: 'shared', organizationId: OTHER_ORGANIZATION });
-    await expect(
-      resolver.forInstallationResolution({
-        installationId: '1',
-        legacyOrganizationIds: ` ${OTHER_ORGANIZATION.toUpperCase()} `,
-        db,
-      })
-    ).resolves.toEqual({ route: 'shared', organizationId: OTHER_ORGANIZATION });
-    await expect(
-      resolver.forInstallationResolution({
-        installationId: '1',
-        legacyOrganizationIds: ` ${ENROLLED_ORGANIZATION} `,
-        db,
-      })
-    ).resolves.toEqual({ route: 'shared', organizationId: ENROLLED_ORGANIZATION });
-    await expect(resolver.forInstallationResolution({ installationId: '1', db })).resolves.toEqual({
-      route: 'direct',
-      organizationId: null,
-    });
     expect(selects).toBe(3);
   });
 

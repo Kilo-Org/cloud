@@ -7,13 +7,9 @@
  * confirm page (src/signin/handoff.ts), so a request it starts is never approved without the user.
  */
 
-/** `<reverse domain>:/<path>`, such as `com.example.app:/oauth/callback`. */
-const PRIVATE_USE_REDIRECT = /^([a-z][a-z0-9]*(\.[a-z][a-z0-9]*)+):\/[a-z0-9/_-]+$/;
+import { isPrivateUseRedirectUri } from '@kilocode/uts-contracts';
 
-/** True when `uri` is a private-use-scheme redirect URI as RFC 8252 section 7.1 describes it. */
-export function isPrivateUseRedirectUri(uri: string): boolean {
-  return PRIVATE_USE_REDIRECT.test(uri) && !uri.includes('//');
-}
+export { isPrivateUseRedirectUri };
 
 /**
  * True when `redirectUri` is exactly the registered private-use redirect. The comparison is

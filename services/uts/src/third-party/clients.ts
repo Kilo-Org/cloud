@@ -1,4 +1,7 @@
-import { isPreregisteredThirdPartyClientId } from '@kilocode/uts-contracts';
+import {
+  isDynamicThirdPartyClientId,
+  isPreregisteredThirdPartyClientId,
+} from '@kilocode/uts-contracts';
 import { classifyFailure } from '../oauth/errors';
 import { thirdPartyClientReference } from '../oauth/refusals';
 import type { FeedPublish } from '../revocation/publish';
@@ -7,9 +10,10 @@ import {
   type MetadataFetchOutcome,
   type MetadataFetcher,
   CLIENT_ID_MISMATCH_REASON,
+  PUBLIC_CLIENT_REFUSAL_DESCRIPTIONS,
+  THIRD_PARTY_CLIENT_ID_MAX_LENGTH,
   clientIdUrlProblem,
   fetchClientMetadata,
-  THIRD_PARTY_CLIENT_ID_MAX_LENGTH,
 } from './metadata';
 import type { CachedClient, ThirdPartyAccess, ThirdPartyClientRecord } from './store';
 
@@ -48,35 +52,6 @@ export type ThirdPartyClients = (
   address: string | null
 ) => Promise<ClientResolution>;
 
-const PUBLIC_CLIENT_REFUSAL_DESCRIPTIONS = new Map<string, string>([
-  ['client id too long', `client_id URL exceeds ${THIRD_PARTY_CLIENT_ID_MAX_LENGTH} characters`],
-  ['client id not a URL', 'client_id must be a valid HTTPS URL'],
-  ['client id not HTTPS', 'client_id must use the https scheme'],
-  ['client id not in canonical form', 'client_id URL must be in canonical form'],
-  ['client id carries credentials', 'client_id URL must not include user info'],
-  ['client id names a port', 'client_id URL must not specify a port'],
-  ['client id has a query or fragment', 'client_id URL must not include a query or fragment'],
-  ['client id has no path', 'client_id URL must include a non-root path'],
-  ['client id names an IP address', 'client_id host must be a domain name, not an IP address'],
-  [
-    'client id does not name a domain',
-    'client_id host must be a public domain name with at least two labels',
-  ],
-  ['client id names a private host', 'client_id host must be publicly reachable'],
-  ['client id names a Kilo host', 'client_id host must not use a Kilo domain'],
-  ['redirected', 'client_id metadata document redirected; redirects are not followed'],
-  ['not JSON', 'client_id metadata document must have an application/json Content-Type'],
-  ['body too large', 'client_id metadata document exceeds 8 KiB'],
-  ['body is not UTF-8', 'client_id metadata document must be valid UTF-8'],
-  ['body is not JSON', 'client_id metadata document is not valid JSON'],
-  ['document does not validate', 'client_id metadata document failed schema validation'],
-  [
-    CLIENT_ID_MISMATCH_REASON,
-    'client_id metadata document client_id does not match the document URL',
-  ],
-  ['unexpected 304', 'client_id metadata document returned 304 without a cached copy'],
-]);
-
 const REFUSED_CLIENT_HTTP_STATUS = /^status ([124]\d\d)$/;
 
 /**
@@ -98,6 +73,7 @@ export function publicClientRefusalDescription(reason: string): string {
  * `'unknown client'` for non-URL client IDs (such as typos of first-party IDs).
  */
 export function publicUnknownClientDescription(clientId: string): string {
+  if (isDynamicThirdPartyClientId(clientId)) return 'unknown client';
   if (!clientId.includes('://') && clientId.length <= THIRD_PARTY_CLIENT_ID_MAX_LENGTH)
     return 'unknown client';
   const problem = clientIdUrlProblem(clientId);
@@ -125,6 +101,8 @@ export type ThirdPartyClientsDeps = {
   budget: ClientMetadataFetchBudget;
   /** Writes the feed entries of the families a client id mismatch revoked. */
   publish: FeedPublish;
+  /** Ends any held request identity-store connection before external HTTP or feed publishing. */
+  releaseStore?: () => void;
 };
 
 function remember(
@@ -197,7 +175,15 @@ async function refresh(
   // The version the fetch started from: the save replaces only that row, so an answer that
   // commits after another fetch's newer document never overwrites it.
   const expectedFetchedAt = cached?.status === 'active' ? cached.fetchedAt : null;
-  const fetched: MetadataFetchOutcome = await fetchClientMetadata(clientId, etag, deps.fetcher);
+  // The fetch leaves the Worker for the client's host: end any held identity-store connection
+  // before the external request instead of pinning a pooled socket across it.
+  deps.releaseStore?.();
+  const fetched: MetadataFetchOutcome = await fetchClientMetadata(
+    clientId,
+    etag,
+    deps.fetcher,
+    cached?.status === 'active' ? cached.cacheSeconds : null
+  );
   switch (fetched.kind) {
     case 'not_modified': {
       if (cached?.status !== 'active') {
@@ -209,7 +195,7 @@ async function refresh(
         );
       }
       const extended = await deps.store(store =>
-        store.extendClient(clientId, fetched.cacheSeconds, cached.etag)
+        store.extendClient(clientId, fetched.cacheSeconds, cached.etag, fetched.omitEtag)
       );
       deps.failures.delete(clientId);
       // The row the conditional extension read is authoritative: a client blocked or a document
@@ -246,6 +232,7 @@ async function refresh(
         console.warn(
           JSON.stringify({ event: 'uts.client_metadata.mismatch_revoked', entries: entries.length })
         );
+        deps.releaseStore?.();
         await deps.publish(entries);
       }
       return remember(
@@ -268,13 +255,19 @@ async function refresh(
 export function thirdPartyClients(deps: ThirdPartyClientsDeps): ThirdPartyClients {
   return async (clientId, address) => {
     const preregistered = isPreregisteredThirdPartyClientId(clientId);
-    if (!preregistered) {
+    const dynamic = isDynamicThirdPartyClientId(clientId);
+    if (!preregistered && !dynamic) {
       const problem = clientIdUrlProblem(clientId);
       if (problem !== null) return { kind: 'refused', reason: `client id ${problem}` };
     }
     try {
       const cached = await deps.store(store => store.readClient(clientId));
       if (cached?.status === 'blocked') return served(cached);
+      if (dynamic) {
+        return cached !== null
+          ? served(cached)
+          : { kind: 'refused', reason: 'registration unavailable' };
+      }
       if (cached?.fresh) return served(cached);
       if (preregistered) return { kind: 'refused', reason: 'registration unavailable' };
       const failed = deps.failures.get(clientId);

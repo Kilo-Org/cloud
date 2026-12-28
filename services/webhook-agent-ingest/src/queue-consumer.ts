@@ -2,11 +2,10 @@ import type { WebhookDeliveryMessage } from './util/queue';
 import type { TriggerConfig, TriggerDO } from './dos/TriggerDO';
 import { renderPromptTemplate } from './util/prompt-template';
 import { readTriggerConfig } from './util/trigger-config';
+import { getTriggerDOStubForTrigger } from './util/trigger-do';
 import { logger } from './util/logger';
-import {
-  CreatorExecutionAuthorizationError,
-  getTokenMintingService,
-} from './services/token-minting-service.js';
+import { CreatorExecutionAuthorizationError } from './services/token-minting-service.js';
+import { getOrMintToken } from './services/token-cache';
 import { classifyInitiateResponse, InitiateSuccessBodyReadError } from './initiate-response';
 import { findActiveSandboxIdForInstance, getWorkerDb } from './db/queries';
 import { getKiloChat } from './kilo-chat-binding';
@@ -20,7 +19,11 @@ import {
   GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS,
   GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE,
 } from '@kilocode/worker-utils/github-authorization';
-import { CALLBACK_CAPABILITY_HEADER, issueCallbackCapability } from './util/callback-capability';
+import {
+  CALLBACK_CAPABILITY_EXPIRY_HEADER,
+  CALLBACK_CAPABILITY_HEADER,
+  issueCallbackCapability,
+} from './util/callback-capability';
 import {
   isSelectableSandboxAllocation,
   normalizeSandboxAllocation,
@@ -44,6 +47,7 @@ import {
   CloudAgentCredentialUnavailableError,
   cloudAgentServiceBearer,
 } from './cloud-agent-service-token';
+import { isActiveWebhookProcessStatus } from '@kilocode/worker-utils/webhook-trigger-target';
 
 /** The queue invocation's keep-alive: a token renewal runs under it. */
 type WaitUntilContext = { waitUntil(promise: Promise<unknown>): void };
@@ -68,15 +72,7 @@ function prepareRetryDelayFrom(headers: Headers): number | undefined {
   return Math.min(PREPARE_RETRY_AFTER_MAX_SECONDS, Math.max(1, seconds));
 }
 
-// Token cache TTL: 30 minutes. Token validity is 1 hour, so 30 min gives safety margin.
-const TOKEN_CACHE_TTL_SECONDS = 30 * 60;
-
 const MAX_RETRY_ATTEMPTS = 3;
-
-function tokenCacheKey(triggerConfig: TriggerConfig): string {
-  const principal = triggerConfig.userId ?? triggerConfig.orgId;
-  return `webhook-token:modern:${principal}`;
-}
 
 const PrepareSessionResponseSchema = z.object({
   result: z.object({
@@ -131,54 +127,6 @@ async function failUnclaimed(
     },
     dispatch
   );
-}
-
-async function getOrMintToken(
-  env: Env,
-  triggerConfig: TriggerConfig
-): Promise<{ token: string; cached: boolean }> {
-  if (triggerConfig.executionUserId != null) {
-    const result = await getTokenMintingService(env).mintToken({
-      userId: triggerConfig.userId,
-      orgId: triggerConfig.orgId,
-      executionUserId: triggerConfig.executionUserId,
-      triggerId: triggerConfig.triggerId,
-    });
-    return { token: result.token, cached: false };
-  }
-  const cacheKey = tokenCacheKey(triggerConfig);
-
-  const cachedToken = await env.WEBHOOK_TOKEN_CACHE.get(cacheKey);
-  if (cachedToken) {
-    logger.debug('Token cache hit', { triggerId: triggerConfig.triggerId });
-    return { token: cachedToken, cached: true };
-  }
-
-  logger.debug('Token cache miss, minting new token', { triggerId: triggerConfig.triggerId });
-
-  const tokenMintingService = getTokenMintingService(env);
-  const result = await tokenMintingService.mintToken({
-    userId: triggerConfig.userId,
-    orgId: triggerConfig.orgId,
-    triggerId: triggerConfig.triggerId,
-  });
-
-  logger.debug('Token minted via Hyperdrive', {
-    triggerId: triggerConfig.triggerId,
-    userId: result.userId,
-    isBot: result.isBot,
-  });
-
-  await env.WEBHOOK_TOKEN_CACHE.put(cacheKey, result.token, {
-    expirationTtl: TOKEN_CACHE_TTL_SECONDS,
-  });
-
-  logger.debug('Token cached', {
-    triggerId: triggerConfig.triggerId,
-    ttl: TOKEN_CACHE_TTL_SECONDS,
-  });
-
-  return { token: result.token, cached: false };
 }
 
 /**
@@ -372,9 +320,7 @@ async function processWebhookMessage(
   });
 
   try {
-    const doKey = `${webhook.namespace}/${webhook.triggerId}`;
-    const doId = env.TRIGGER_DO.idFromName(doKey);
-    const stub = env.TRIGGER_DO.get(doId);
+    const stub = getTriggerDOStubForTrigger(env, webhook.namespace, webhook.triggerId);
 
     const [request, triggerConfig] = await Promise.all([
       stub.getRequest(webhook.requestId),
@@ -417,7 +363,7 @@ async function processWebhookMessage(
     if (triggerConfig.targetType === 'cloud_agent_chat') {
       isExistingChatDelivery = true;
       awaitingClaim = false;
-      if (request.processStatus === 'captured' || request.processStatus === 'inprogress') {
+      if (isActiveWebhookProcessStatus(request.processStatus)) {
         await deliverExistingChatMessage(env, stub, request, triggerConfig);
       }
       message.ack();
@@ -491,7 +437,7 @@ async function processWebhookMessage(
         headers: {
           ...(callbackToken === null ? {} : { 'X-Callback-Token': callbackToken }),
           [CALLBACK_CAPABILITY_HEADER]: callbackCapability.value,
-          'x-webhook-callback-capability-expires-at': String(callbackCapability.expiresAt),
+          [CALLBACK_CAPABILITY_EXPIRY_HEADER]: String(callbackCapability.expiresAt),
           'x-webhook-namespace': webhook.namespace,
           'x-webhook-trigger-id': webhook.triggerId,
           'x-webhook-request-id': webhook.requestId,
@@ -759,6 +705,9 @@ async function processWebhookMessage(
 
       case 'retry':
         canRetryInitiate = true;
+        if (initiateAction.retryAfterSeconds !== undefined) {
+          prepareRetryDelaySeconds = initiateAction.retryAfterSeconds;
+        }
         throw new Error(initiateAction.errorMessage);
 
       case 'throw':
@@ -812,9 +761,7 @@ async function processWebhookMessage(
     // Close an abandoned delivery without changing a claimed request that has already settled.
     let needsRedelivery = !requestRead;
     try {
-      const doKey = `${webhook.namespace}/${webhook.triggerId}`;
-      const doId = env.TRIGGER_DO.idFromName(doKey);
-      const stub = env.TRIGGER_DO.get(doId);
+      const stub = getTriggerDOStubForTrigger(env, webhook.namespace, webhook.triggerId);
 
       if (awaitingClaim) {
         // This delivery's claim did not confirm: fail the request only if it is still captured or

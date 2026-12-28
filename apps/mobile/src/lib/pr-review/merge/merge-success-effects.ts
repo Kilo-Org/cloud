@@ -1,4 +1,4 @@
-import { type ProviderPrTriple } from '@/lib/pr-review/provider-pr-ref';
+import { type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
 
 import { setMergePartialSuccess } from './merge-result-banner-store';
 import { gateMergeResult, type MergePullRequestResult } from './merge-result-gate';
@@ -20,7 +20,7 @@ type MergeSuccessEffects = {
  */
 export function applyMergeSuccessEffects(
   result: MergePullRequestResult,
-  ref: ProviderPrTriple
+  ref: ProviderPrRef
 ): MergeSuccessEffects {
   const gate = gateMergeResult(result);
   if (gate.kind === 'incomplete') {

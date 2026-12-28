@@ -1,5 +1,6 @@
 import type { AuditEvent } from '@kilocode/sts-contracts';
 import { z } from 'zod';
+import { readBoundedResponse } from './bounded-response';
 import { errorName } from './error-name';
 import { timedFetch } from './timed-fetch';
 
@@ -38,35 +39,12 @@ const AxiomReceiptSchema = z.object({
 
 /** Reads a response body up to `limit` bytes; null once it is larger or could not be read. */
 async function readBoundedText(response: Response, limit: number): Promise<string | null> {
-  const declared = response.headers.get('content-length');
-  if (declared !== null && Number(declared) > limit) {
-    await response.body?.cancel().catch(() => undefined);
+  const result = await readBoundedResponse(response, limit);
+  if (!result.ok) {
+    if (result.reason === 'failed') throw result.error;
     return null;
   }
-  if (response.body === null) return '';
-  const stream: ReadableStream<unknown> = response.body;
-  const reader = stream.getReader();
-  const decoder = new TextDecoder();
-  let text = '';
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) return text + decoder.decode();
-      if (!(value instanceof Uint8Array)) {
-        await reader.cancel();
-        return null;
-      }
-      total += value.byteLength;
-      if (total > limit) {
-        await reader.cancel();
-        return null;
-      }
-      text += decoder.decode(value, { stream: true });
-    }
-  } finally {
-    reader.releaseLock();
-  }
+  return new TextDecoder().decode(result.bytes);
 }
 
 /**

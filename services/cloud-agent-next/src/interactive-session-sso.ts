@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { getWorkerDb } from '@kilocode/db/client';
+import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { TRPCError } from '@trpc/server';
 import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import type { Env } from './types.js';
@@ -21,6 +21,36 @@ export type InteractiveSessionSso = {
    */
   admittedOrganizationId?: string;
 };
+
+export function interactiveOrganizationSsoProof(source: {
+  amr?: readonly string[];
+  org?: string;
+  sso_org?: string;
+  tokenOrganizationId?: string;
+  ssoOrganizationId?: string;
+}) {
+  const tokenOrganizationId = source.tokenOrganizationId ?? source.org;
+  const ssoOrganizationId = source.ssoOrganizationId ?? source.sso_org;
+  return {
+    amr: source.amr,
+    ...(tokenOrganizationId !== undefined && { tokenOrganizationId }),
+    ...(ssoOrganizationId !== undefined && { ssoOrganizationId }),
+  };
+}
+
+export function interactiveOrganizationSsoDb(connectionString: string) {
+  return getWorkerDb(connectionString, { statement_timeout: 2_000 });
+}
+
+type InteractiveSsoPolicyDb = Pick<WorkerDb, 'select'>;
+
+function interactiveSsoPolicyDb(
+  source: Pick<Env, 'HYPERDRIVE'> | InteractiveSsoPolicyDb
+): InteractiveSsoPolicyDb {
+  return 'HYPERDRIVE' in source
+    ? interactiveOrganizationSsoDb(source.HYPERDRIVE.connectionString)
+    : source;
+}
 
 type InteractiveSsoRequestState = {
   sso: InteractiveSessionSso;
@@ -62,7 +92,7 @@ export function withInteractiveSessionSso<T>(
  * failed policy read is a retryable refusal, never open.
  */
 export async function requireInteractiveSessionSso(
-  env: Pick<Env, 'HYPERDRIVE'>,
+  source: Pick<Env, 'HYPERDRIVE'> | InteractiveSsoPolicyDb,
   organizationId: string | null | undefined
 ): Promise<void> {
   const state = interactiveSso.getStore();
@@ -84,19 +114,10 @@ export async function requireInteractiveSessionSso(
   const check = (async () => {
     let admitted: boolean;
     try {
-      admitted = await admitsInteractiveOrganizationCredential(
-        getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 }),
-        {
-          organizationId,
-          amr: sso.amr,
-          ...(sso.tokenOrganizationId !== undefined && {
-            tokenOrganizationId: sso.tokenOrganizationId,
-          }),
-          ...(sso.ssoOrganizationId !== undefined && {
-            ssoOrganizationId: sso.ssoOrganizationId,
-          }),
-        }
-      );
+      admitted = await admitsInteractiveOrganizationCredential(interactiveSsoPolicyDb(source), {
+        organizationId,
+        ...interactiveOrganizationSsoProof(sso),
+      });
     } catch (error) {
       throw new TRPCError({
         code: 'SERVICE_UNAVAILABLE',
@@ -120,4 +141,46 @@ export async function requireInteractiveSessionSso(
       state.inFlightChecks.delete(canonicalOrganizationId);
     }
   }
+}
+
+/**
+ * Keeps the items whose organization the request's interactive credential may act for. An item
+ * with no organization is personal and stays; an organization whose live policy refuses the
+ * credential is omitted; an unavailable policy read still refuses the whole request.
+ */
+export async function filterInteractiveSessionSso<T>(
+  source: Pick<Env, 'HYPERDRIVE'> | InteractiveSsoPolicyDb,
+  items: T[],
+  organizationIdOf: (item: T) => string | null | undefined
+): Promise<T[]> {
+  if (interactiveSso.getStore() === undefined || items.length === 0) return items;
+  const canonicalOrganizationIds = items.map(item => {
+    const organizationId = organizationIdOf(item);
+    return organizationId === null || organizationId === undefined
+      ? null
+      : organizationId.toLowerCase();
+  });
+  const organizationIds = [
+    ...new Set(canonicalOrganizationIds.filter((id): id is string => id !== null)),
+  ];
+  if (organizationIds.length === 0) return items;
+
+  const refused = new Set<string>();
+  const results = await Promise.allSettled(
+    organizationIds.map(organizationId => requireInteractiveSessionSso(source, organizationId))
+  );
+  for (const [index, result] of results.entries()) {
+    if (result.status === 'fulfilled') continue;
+    if (result.reason instanceof TRPCError && result.reason.code === 'FORBIDDEN') {
+      const organizationId = organizationIds[index];
+      if (organizationId !== undefined) refused.add(organizationId);
+      continue;
+    }
+    throw result.reason;
+  }
+  if (refused.size === 0) return items;
+  return items.filter((_, index) => {
+    const organizationId = canonicalOrganizationIds[index];
+    return organizationId === null || organizationId === undefined || !refused.has(organizationId);
+  });
 }

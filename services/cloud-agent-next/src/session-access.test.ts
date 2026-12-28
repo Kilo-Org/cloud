@@ -34,8 +34,12 @@ vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
   admitsInteractiveOrganizationCredential: admitsOrganizationCredentialMock,
 }));
 
-const { projectSessionAccessHttpError, requireCurrentSessionAccess, resolveCurrentSessionsAccess } =
-  await import('./session-access.js');
+const {
+  projectSessionAccessHttpError,
+  requireCurrentSessionAccess,
+  resolveCurrentSessionsAccess,
+  withValidatedSessionAccessCache,
+} = await import('./session-access.js');
 const { withInteractiveSessionSso } = await import('./interactive-session-sso.js');
 
 function createEnv(): Pick<Env, 'HYPERDRIVE'> {
@@ -157,6 +161,85 @@ describe('requireCurrentSessionAccess', () => {
       })
     ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
   });
+
+  it('reuses request-scoped validated access for the matching session without querying', async () => {
+    const cached = {
+      kiloUserId: 'usr_owner',
+      cloudAgentSessionId: 'agent_owned',
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: 'org_current',
+    };
+
+    await expect(
+      withValidatedSessionAccessCache([cached], () =>
+        requireCurrentSessionAccess({
+          env: createEnv(),
+          kiloUserId: 'usr_owner',
+          cloudAgentSessionId: 'agent_owned',
+          expectedOrganizationId: 'ORG_CURRENT',
+          expectedKiloSessionId: 'ses_12345678901234567890123456',
+        })
+      )
+    ).resolves.toEqual({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: 'org_current',
+    });
+    expect(queryAccessibleCloudAgentSessionMock).not.toHaveBeenCalled();
+  });
+
+  it('does not bypass expected organization or owner binding with cached access', async () => {
+    const cached = {
+      kiloUserId: 'usr_owner',
+      cloudAgentSessionId: 'agent_owned',
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: 'org_current',
+    };
+    queryAccessibleCloudAgentSessionMock.mockResolvedValue(null);
+
+    await expect(
+      withValidatedSessionAccessCache([cached], () =>
+        requireCurrentSessionAccess({
+          env: createEnv(),
+          kiloUserId: 'usr_owner',
+          cloudAgentSessionId: 'agent_owned',
+          expectedOrganizationId: 'org_other',
+        })
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      withValidatedSessionAccessCache([cached], () =>
+        requireCurrentSessionAccess({
+          env: createEnv(),
+          kiloUserId: 'usr_other',
+          cloudAgentSessionId: 'agent_owned',
+        })
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(queryAccessibleCloudAgentSessionMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not retain cached access after the request scope completes', async () => {
+    const cached = {
+      kiloUserId: 'usr_owner',
+      cloudAgentSessionId: 'agent_owned',
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: 'org_current',
+    };
+    queryAccessibleCloudAgentSessionMock.mockResolvedValue({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: 'org_current',
+    });
+
+    await withValidatedSessionAccessCache([cached], () => Promise.resolve());
+    await expect(
+      requireCurrentSessionAccess({
+        env: createEnv(),
+        kiloUserId: 'usr_owner',
+        cloudAgentSessionId: 'agent_owned',
+      })
+    ).resolves.toMatchObject({ organizationId: 'org_current' });
+    expect(queryAccessibleCloudAgentSessionMock).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('requireCurrentSessionAccess organization SSO', () => {
@@ -244,6 +327,27 @@ describe('requireCurrentSessionAccess organization SSO', () => {
     await expect(
       withInteractiveSessionSso({ amr: ['sso'] }, () => requireCurrentSessionAccess(request))
     ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+  });
+
+  it('gates request-scoped cached access with interactive SSO too', async () => {
+    admitsOrganizationCredentialMock.mockResolvedValue(false);
+
+    await expect(
+      withInteractiveSessionSso({ amr: ['oauth'] }, () =>
+        withValidatedSessionAccessCache(
+          [
+            {
+              kiloUserId: 'usr_owner',
+              cloudAgentSessionId: 'agent_owned',
+              kiloSessionId: 'ses_12345678901234567890123456',
+              organizationId: 'organization_current',
+            },
+          ],
+          () => requireCurrentSessionAccess(request)
+        )
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(queryAccessibleCloudAgentSessionMock).not.toHaveBeenCalled();
   });
 
   it('gates the already-validated access path too', async () => {

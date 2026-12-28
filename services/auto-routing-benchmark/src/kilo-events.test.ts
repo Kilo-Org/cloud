@@ -2,20 +2,20 @@ import { describe, expect, it } from 'vitest';
 import { parseKiloRunEvents } from './kilo-events';
 
 describe('parseKiloRunEvents', () => {
-  it('sums each token category across both step-finish spellings without overlapping categories', () => {
+  it('sums token categories across step-finish spellings with cached reads inside input', () => {
     const result = parseKiloRunEvents([
       JSON.stringify({
         type: 'step_finish',
-        part: { tokens: { input: 10, cache: { read: 30 }, output: 4, reasoning: 8 } },
+        part: { tokens: { input: 10, cache: { read: 30, write: 20 }, output: 4, reasoning: 8 } },
       }),
       JSON.stringify({
         type: 'step-finish',
-        part: { tokens: { input: 5, cache: { read: 0 }, output: 2 } },
+        part: { tokens: { input: 5, cache: { read: 0, write: 0 }, output: 2 } },
       }),
       JSON.stringify({ type: 'text', part: { tokens: { input: 999 } } }),
     ]);
     expect(result).toMatchObject({
-      inputTokens: 15,
+      inputTokens: 65,
       cachedInputTokens: 30,
       outputTokens: 6,
       reasoningTokens: 8,
@@ -33,7 +33,14 @@ describe('parseKiloRunEvents', () => {
       parseKiloRunEvents([
         JSON.stringify({
           type: 'step_finish',
-          part: { tokens: { input: 0, cache: { read: '4' }, output: -1, reasoning: 0.5 } },
+          part: {
+            tokens: {
+              input: 0,
+              cache: { read: '4', write: Number.MAX_SAFE_INTEGER + 2 },
+              output: -1,
+              reasoning: 0.5,
+            },
+          },
         }),
       ])
     ).toMatchObject({
@@ -42,6 +49,58 @@ describe('parseKiloRunEvents', () => {
       outputTokens: null,
       reasoningTokens: null,
     });
+    expect(
+      parseKiloRunEvents([
+        JSON.stringify({
+          type: 'step_finish',
+          part: { tokens: { cache: { read: 1.5, write: -2 } } },
+        }),
+      ])
+    ).toMatchObject({
+      inputTokens: null,
+      cachedInputTokens: null,
+    });
+  });
+
+  it('taints cumulative input to null when one step total overflows while keeping its cached read', () => {
+    const step = (tokens: Record<string, unknown>) =>
+      JSON.stringify({ type: 'step_finish', part: { tokens } });
+    expect(
+      parseKiloRunEvents([
+        step({ input: Number.MAX_SAFE_INTEGER, cache: { read: 20 } }),
+        step({ input: 10, cache: { read: 0 }, output: 4 }),
+      ])
+    ).toMatchObject({ inputTokens: null, cachedInputTokens: 20, outputTokens: 4 });
+  });
+
+  it('returns null for a cumulative token total beyond the safe-integer range', () => {
+    const step = (tokens: Record<string, unknown>) =>
+      JSON.stringify({ type: 'step_finish', part: { tokens } });
+    // 2^52 is a safe integer whose sum with itself is 2^53, just past MAX_SAFE_INTEGER.
+    const large = 4_503_599_627_370_496;
+    expect(
+      parseKiloRunEvents([
+        step({ input: large, output: large, reasoning: large }),
+        step({ input: large, output: large, reasoning: large }),
+      ])
+    ).toMatchObject({
+      inputTokens: null,
+      outputTokens: null,
+      reasoningTokens: null,
+    });
+    expect(
+      parseKiloRunEvents([step({ cache: { read: large } }), step({ cache: { read: large } })])
+    ).toMatchObject({
+      inputTokens: null,
+      cachedInputTokens: null,
+    });
+    expect(
+      parseKiloRunEvents([
+        step({ input: Number.MAX_SAFE_INTEGER }),
+        step({ input: 1 }),
+        step({ input: 4 }),
+      ])
+    ).toMatchObject({ inputTokens: null });
   });
 
   it('assembles completed text parts and sums step-finish costs (part.* shape)', () => {
@@ -140,5 +199,29 @@ describe('parseKiloRunEvents', () => {
 
     expect(result.text).toBe("Next I'll run the tests.");
     expect(result.tools).toEqual({ calls: 0, names: [], steps: 1, finalFinishReason: 'stop' });
+  });
+
+  it('extracts throttle and ordered model-lookup diagnostics without retaining payloads', () => {
+    const result = parseKiloRunEvents([
+      JSON.stringify({ type: 'error', error: { data: { statusCode: 429 } } }),
+      JSON.stringify({
+        type: 'error',
+        error: {
+          _tag: 'ProviderModelNotFoundError',
+          data: { providerID: 'kilo', modelID: 'other/model' },
+        },
+      }),
+      JSON.stringify({
+        type: 'error',
+        error: {
+          name: 'ProviderModelNotFoundError',
+          providerID: 'kilo',
+          modelID: 'candidate/model',
+        },
+      }),
+    ]);
+
+    expect(result.hasThrottleError).toBe(true);
+    expect(result.notFoundModels).toEqual(['kilo/other/model', 'kilo/candidate/model']);
   });
 });

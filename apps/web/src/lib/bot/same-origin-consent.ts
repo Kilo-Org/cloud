@@ -1,22 +1,5 @@
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-
-function addressedOrigin(request: Request): string | null {
-  const host = request.headers.get('x-forwarded-host') ?? request.headers.get('host');
-  if (!host) {
-    return new URL(APP_URL).origin;
-  }
-  try {
-    const proto =
-      request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim() ||
-      new URL(request.url).protocol.replace(/:$/, '');
-    if (proto !== 'http' && proto !== 'https') {
-      return null;
-    }
-    return new URL(`${proto}://${host}`).origin;
-  } catch {
-    return null;
-  }
-}
+import { addressedOrigin } from '@/lib/auth/same-origin';
 
 /**
  * Require a same-origin POST from a bot consent page.
@@ -40,7 +23,7 @@ export function isSameOriginBotConsentPost(request: Request): boolean {
 
   const origin = request.headers.get('origin');
   if (origin && origin !== 'null') {
-    const expected = addressedOrigin(request);
+    const expected = addressedOrigin(request, new URL(APP_URL).origin);
     if (!expected) return false;
     try {
       return new URL(origin).origin === expected;

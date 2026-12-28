@@ -73,13 +73,13 @@ describe('native on-device model client', () => {
       'modelChat.localModels.reasons.appleIntelligenceDisabled',
     ],
     [
-      'downloadable',
-      { ...AVAILABLE, status: 'downloadable' },
+      'downloadable even with a stray reason',
+      { ...AVAILABLE, status: 'downloadable', reason: 'battery_quota_exceeded' },
       'modelChat.localModels.reasons.downloadable',
     ],
     [
-      'downloading',
-      { ...AVAILABLE, status: 'downloading' },
+      'downloading even with a stray reason',
+      { ...AVAILABLE, status: 'downloading', reason: 'battery_quota_exceeded' },
       'modelChat.localModels.reasons.downloading',
     ],
   ] as const)('fails explicitly when the model is %s at send time', async (_label, answer, key) => {

@@ -2,9 +2,9 @@ import { createHmac, timingSafeEqual } from 'crypto';
 import { NextResponse, type NextRequest } from 'next/server';
 import { TRPCError } from '@trpc/server';
 import { eq } from 'drizzle-orm';
-import { z } from 'zod';
 
 import { kilocode_users } from '@kilocode/db/schema';
+import { glanceableScopeSchema } from '@kilocode/notifications/schemas';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { isAnswerBudgetError } from '@kilocode/web-shared/lib/observability/answer-budget-error';
@@ -22,12 +22,7 @@ import {
 
 const SECRET_COMPARE_HMAC_KEY = Buffer.from('glanceable-agents-snapshot-secret-compare');
 
-const BodySchema = z
-  .object({
-    userId: z.string().min(1),
-    organizationId: z.string().min(1).nullable(),
-  })
-  .strict();
+const BodySchema = glanceableScopeSchema.strict();
 
 function secretMatches(provided: string | null, expected: string): boolean {
   if (!provided) return false;
@@ -90,12 +85,7 @@ const RETRYABLE_REASONS: ReadonlySet<SnapshotOutcome['reason']> = new Set([
 
 function logOutcome(outcome: SnapshotOutcome): void {
   const line = JSON.stringify({ event: 'glanceable_agents_snapshot_outcome', ...outcome });
-  if (
-    outcome.status >= 500 &&
-    !RETRYABLE_REASONS.has(outcome.reason) &&
-    !('classification' in outcome && outcome.classification === 'account_blocked')
-  )
-    console.error(line);
+  if (outcome.status >= 500 && !RETRYABLE_REASONS.has(outcome.reason)) console.error(line);
   else if (outcome.status >= 400) console.warn(line);
   else console.info(line);
 }
@@ -195,8 +185,10 @@ export async function POST(req: NextRequest) {
       ) {
         const blockStatus = await readSnapshotAccountBlockStatus(userId);
         if (blockStatus === 'blocked') {
-          logOutcome({ ...failure, classification: 'account_blocked', status: 500 });
-          return new Response(null, { status: 500 });
+          // The worker reads a 403 without a credential challenge as a terminal
+          // lost scope and ends its session cards instead of retrying the read.
+          logOutcome({ ...failure, classification: 'account_blocked', status: 403 });
+          return new Response(null, { status: 403 });
         }
         if (blockStatus === 'account_block_lookup_failed') {
           logOutcome({ ...failure, failureCode: blockStatus, status: 500 });

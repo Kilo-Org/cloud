@@ -40,6 +40,9 @@ async function consumeLanguageReturnTarget(): Promise<void> {
 
 export async function readLanguageReturnTarget(): Promise<LanguageReturnTarget | null> {
   const raw = await SecureStore.getItemAsync(LANGUAGE_RETURN_TARGET_KEY);
+  if (raw === null) {
+    return null;
+  }
   await consumeLanguageReturnTarget();
   return isLanguageReturnTarget(raw) ? raw : null;
 }

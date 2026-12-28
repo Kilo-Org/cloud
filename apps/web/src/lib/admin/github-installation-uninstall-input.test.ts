@@ -1,3 +1,4 @@
+import { GITHUB_APP_TYPES } from '@/lib/integrations/platforms/github/github-app-type';
 import { GitHubInstallationUninstallInputSchema } from './github-installation-uninstall-input';
 
 const input = {
@@ -22,6 +23,21 @@ describe('GitHubInstallationUninstallInputSchema', () => {
         owner: { type: 'organization', id: '12345678-1234-4234-9234-123456789abd' },
       })
     );
+  });
+
+  test('accepts every canonical GitHub App type', () => {
+    expect(GITHUB_APP_TYPES).toEqual(['standard', 'lite']);
+    for (const appType of GITHUB_APP_TYPES) {
+      expect(GitHubInstallationUninstallInputSchema.parse({ ...input, appType }).appType).toBe(
+        appType
+      );
+    }
+  });
+
+  test('rejects unknown GitHub App types', () => {
+    expect(
+      GitHubInstallationUninstallInputSchema.safeParse({ ...input, appType: 'enterprise' }).success
+    ).toBe(false);
   });
 
   test.each([

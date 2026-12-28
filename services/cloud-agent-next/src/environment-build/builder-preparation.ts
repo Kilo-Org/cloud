@@ -2,6 +2,7 @@ import type {
   EnvironmentBuildInput,
   EnvironmentBuildGit,
 } from '../shared/environment-build-protocol.js';
+import { GcpKmsTransientError } from '@kilocode/encryption';
 import { ScmCapabilityIssueError } from '../scm-broker/failure.js';
 import { AwsScmContainmentError } from '../scm-broker/aws-policy.js';
 import { EnvironmentMemberCredentialError } from '../sandbox-control/session-credential-members.js';
@@ -11,6 +12,10 @@ import {
   BuilderStateInvalidError,
   BuilderTargetMismatchError,
 } from './builder-errors.js';
+import {
+  isManagedRepositoryProvider,
+  type ManagedRepositoryProvider,
+} from '../shared/sandbox-provider.js';
 import { buildInputMembers, environmentBuildRunnerInput } from './build-input.js';
 import { buildNetworkSecretEnvironment } from './network-secrets.js';
 import { parseBuildInput, type BuildRow } from './store.js';
@@ -45,7 +50,7 @@ type PreparationDeps = {
   decryptSecrets(
     encrypted: Record<string, unknown>
   ): Promise<Record<string, string>> | Record<string, string>;
-  scm: Partial<Record<'aws-ec2' | 'cloudflare-containers', BuildScmServices>>;
+  scm: Partial<Record<ManagedRepositoryProvider, BuildScmServices>>;
 };
 
 const UNSERVABLE_GITLAB = {
@@ -87,7 +92,7 @@ export function createBuilderPreparation(deps: PreparationDeps): BuilderPreparat
   /** A build without a target ran before targets were pinned, on Cloudflare. */
   function scmOf(build: BuildRow): BuildScmServices | undefined {
     const provider = parseBuildInput(build).target?.provider ?? 'cloudflare-containers';
-    return provider === 'vercel' ? undefined : deps.scm[provider];
+    return isManagedRepositoryProvider(provider) ? deps.scm[provider] : undefined;
   }
 
   return {
@@ -109,7 +114,9 @@ export function createBuilderPreparation(deps: PreparationDeps): BuilderPreparat
                 JSON.parse(build.encrypted_secrets) as Record<string, unknown>
               );
         networkEnv = buildNetworkSecretEnvironment(build);
-      } catch {
+      } catch (error) {
+        // A transient Cloud KMS failure can succeed later within the deadline; anything else is final.
+        if (error instanceof GcpKmsTransientError) return { refused: 'unavailable' };
         return { refused: 'input_unavailable', detail: 'secrets could not be decrypted' };
       }
       const scm = scmOf(build);

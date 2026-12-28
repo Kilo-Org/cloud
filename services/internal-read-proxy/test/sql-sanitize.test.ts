@@ -1,3 +1,4 @@
+import { INTERNAL_READ_PROXY_TOKEN_PREFIX } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { normalizeSingleStatementSql, redactSqlPreview } from '../src/db/sql-sanitize';
 
@@ -36,6 +37,11 @@ describe('sql-sanitize catalog backing-function denylist', () => {
       'SELECT * FROM pg_stats',
       'SELECT * FROM pg_indexes',
       "SELECT ts_rewrite('a'::tsquery, 'SELECT ''a''::tsquery, ''b''::tsquery')",
+      "SELECT * FROM crosstab('SELECT 1, 2, 3') AS t(a int, b int)",
+      "SELECT * FROM extensions.crosstab2('SELECT 1, 2, 3')",
+      "SELECT * FROM \"crosstab\"('SELECT 1', 'SELECT 2') AS t(a int)",
+      "SELECT * FROM connectby('t', 'id', 'parent', '1', 0) AS t(id text, parent text, level int)",
+      "SELECT * FROM xpath_table('id', 'doc', 't', '/a', 'true') AS t(id int, a text)",
     ]) {
       expect(normalizeSingleStatementSql(sql).ok, sql).toBe(false);
     }
@@ -139,9 +145,7 @@ describe('sql-sanitize catalog backing-function denylist', () => {
 
   it('makes audit previews shape-only: identifiers and literals never survive', () => {
     expect(
-      redactSqlPreview(
-        'SELECT kilo_pat_secret_col, "weird name" FROM users WHERE email = $1 AND id = 42'
-      )
+      redactSqlPreview('SELECT secret_col, "weird name" FROM users WHERE email = $1 AND id = 42')
     ).toBe('SELECT ?, ? FROM ? WHERE ? = $1 AND ? = ?');
     const longPreview = redactSqlPreview(
       `SELECT ${'some_column, '.repeat(200)}x FROM secret_table_name WHERE note = 'hidden'`
@@ -157,6 +161,32 @@ describe('sql-sanitize catalog backing-function denylist', () => {
     const preview = redactSqlPreview(nested.repeat(4));
     expect(preview).toContain('[tables:');
     expect(preview).not.toContain('t_last');
+  });
+
+  it('rejects every canonical credential prefix and suppresses its preview', () => {
+    for (const prefix of [
+      ['kilo', 'irp', 'x'].join('_'),
+      ['kilo', 'pat', 'x'].join('_'),
+      ['kilo', 'bot', 'x'].join('_'),
+      ['xaat', 'fixture'].join('-'),
+      ['xapt', 'fixture'].join('-'),
+      ['sntrys', 'fixture'].join('_'),
+      ['sntryu', 'fixture'].join('_'),
+      ['phx', 'fixture'].join('_'),
+      ['postgres:', '//example.test'].join(''),
+      ['postgresql:', '//example.test'].join(''),
+    ]) {
+      const sql = `SELECT 'prefix=${prefix}' FROM items`;
+      expect(normalizeSingleStatementSql(sql).ok, prefix).toBe(false);
+      expect(redactSqlPreview(sql), prefix).toBe('[redacted credential in sql]');
+      expect(normalizeSingleStatementSql(sql.toUpperCase()).ok, prefix).toBe(false);
+    }
+  });
+
+  it('redacts tokens built from the shared read-proxy token prefix', () => {
+    const sql = `SELECT '${INTERNAL_READ_PROXY_TOKEN_PREFIX}db_abc123'`;
+    expect(normalizeSingleStatementSql(sql).ok).toBe(false);
+    expect(redactSqlPreview(sql)).toBe('[redacted credential in sql]');
   });
 
   it('rejects vertical-tab escape continuation smuggling, block comments in continuations, and pgsodium', () => {

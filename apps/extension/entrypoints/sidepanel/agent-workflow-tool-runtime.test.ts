@@ -3,12 +3,14 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
 import { getDefaultStore } from 'jotai';
 import type { WorkflowToolCallEvent } from '@/src/shared/agent-conversation';
+import { workflowItemStoreKey } from '@/src/shared/account-scope';
 import {
   AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY,
   AGENT_WORKFLOWS_INDEX_STORAGE_KEY,
   AGENT_WORKFLOWS_STORAGE_KEY,
   PENDING_WORKFLOW_SAVE_STORAGE_KEY,
   WORKFLOW_SETTINGS_STORAGE_KEY,
+  loadAgentWorkflows,
 } from '@/src/shared/agent-workflows-storage';
 import {
   applyApprovalDecision,
@@ -24,6 +26,7 @@ import {
   resolveWorkflowStartUrl,
 } from './agent-workflow-tool-runtime';
 import { MAX_WORKFLOW_DESCRIPTION_LENGTH } from '@/src/shared/agent-workflows';
+import { sanitizeMemoryPageTitle } from '@/src/shared/agent-memories';
 
 // eslint-disable-next-line vitest/prefer-import-in-mock
 vi.mock('@/src/shared/agent-workflow-runner', () => ({
@@ -52,6 +55,7 @@ const createBaseCtx = (overrides: Partial<WorkflowToolContext> = {}): WorkflowTo
     removeItem: vi.fn().mockResolvedValue(undefined),
     setItem: vi.fn().mockResolvedValue(undefined),
   },
+  waitForNavigation: vi.fn().mockResolvedValue(undefined),
   ...overrides,
 });
 
@@ -191,6 +195,61 @@ describe('get_workflow', () => {
       ctx
     );
     expect(result.ok).toBe(true);
+  });
+
+  it('reuses the by-id workflow cache across repeated watchable tool lookups after search', async () => {
+    const values = new Map<string, unknown>();
+    const workflow = {
+      createdAt: 100,
+      description: 'desc',
+      id: 'wf-1',
+      name: 'My WF',
+      scopeOrigin: 'https://example.com',
+      script: 'return 1;',
+      updatedAt: 200,
+    };
+    values.set(AGENT_WORKFLOWS_STORAGE_KEY, [workflow]);
+    values.set(AGENT_WORKFLOWS_INDEX_STORAGE_KEY, {
+      metadata: [
+        {
+          createdAt: 100,
+          description: 'desc',
+          id: 'wf-1',
+          name: 'My WF',
+          scopeOrigin: 'https://example.com',
+          updatedAt: 200,
+        },
+      ],
+      revision: 'revision-1',
+    });
+    values.set(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY, 'revision-1');
+    const getItem = vi.fn((key: string) => values.get(key));
+    const ctx = createBaseCtx({
+      storage: {
+        getItem: key => getItem(key),
+        removeItem: vi.fn().mockResolvedValue(undefined),
+        setItem: vi.fn().mockResolvedValue(undefined),
+        watch: () => () => {},
+      },
+    });
+
+    const search = await executeWorkflowToolCall(createToolCall('search_workflows'), ctx);
+    expect(search.ok).toBe(true);
+    const first = await executeWorkflowToolCall(
+      createToolCall('get_workflow', { workflowId: 'wf-1' }),
+      ctx
+    );
+    const second = await executeWorkflowToolCall(
+      createToolCall('get_workflow', { workflowId: 'wf-1' }),
+      ctx
+    );
+    expect(first.ok).toBe(true);
+    expect(second.ok).toBe(true);
+
+    const canonicalReads = getItem.mock.calls.filter(
+      ([key]) => key === AGENT_WORKFLOWS_STORAGE_KEY
+    );
+    expect(canonicalReads).toHaveLength(1);
   });
 
   it('returns error for not found', async () => {
@@ -493,7 +552,11 @@ describe('save_workflow', () => {
   });
 
   it('update draft carries empty-string sentinel for cleared pathPrefix/startUrl', async () => {
-    const requestApproval = vi.fn().mockResolvedValue({ savedId: 'wf-1', status: 'approved' });
+    const requestApproval = vi.fn<WorkflowToolContext['requestApproval']>().mockResolvedValue({
+      autoApproved: false,
+      savedId: 'wf-1',
+      status: 'approved',
+    });
     const ctx = createBaseCtx({ requestApproval });
     (ctx.storage.getItem as ReturnType<typeof vi.fn>).mockResolvedValue([
       {
@@ -520,20 +583,18 @@ describe('save_workflow', () => {
       ctx
     );
 
-    const draftArg = (requestApproval as ReturnType<typeof vi.fn>).mock.calls[0]?.[1] as Record<
-      string,
-      unknown
-    >;
+    const draftArg = requestApproval.mock.calls[0]?.[1];
     expect(draftArg).toBeDefined();
     // Empty string is the clear sentinel — survives JSON, never null in the card.
-    expect(Object.hasOwn(draftArg, 'pathPrefix')).toBe(true);
-    expect(draftArg['pathPrefix']).toBe('');
-    expect(Object.hasOwn(draftArg, 'startUrl')).toBe(true);
-    expect(draftArg['startUrl']).toBe('');
+    expect(draftArg).toMatchObject({ pathPrefix: '', startUrl: '' });
   });
 
   it('create draft omits undefined pathPrefix/startUrl', async () => {
-    const requestApproval = vi.fn().mockResolvedValue({ savedId: 'new-wf', status: 'approved' });
+    const requestApproval = vi.fn<WorkflowToolContext['requestApproval']>().mockResolvedValue({
+      autoApproved: false,
+      savedId: 'new-wf',
+      status: 'approved',
+    });
     const ctx = createBaseCtx({ requestApproval });
 
     await executeWorkflowToolCall(
@@ -546,13 +607,10 @@ describe('save_workflow', () => {
       ctx
     );
 
-    const draftArg = (requestApproval as ReturnType<typeof vi.fn>).mock.calls[0]?.[1] as Record<
-      string,
-      unknown
-    >;
+    const draftArg = requestApproval.mock.calls[0]?.[1];
     expect(draftArg).toBeDefined();
-    expect(Object.hasOwn(draftArg, 'pathPrefix')).toBe(false);
-    expect(Object.hasOwn(draftArg, 'startUrl')).toBe(false);
+    expect(draftArg).not.toHaveProperty('pathPrefix');
+    expect(draftArg).not.toHaveProperty('startUrl');
   });
 
   it('approved save reports the start-the-run nextStep when the runs toggle is on', async () => {
@@ -773,7 +831,7 @@ describe('save_workflow', () => {
 
     const ctx = createBaseCtx({
       requestApproval: (kind, draft) =>
-        realRequestApproval(storage, kind, draft, controller.signal),
+        realRequestApproval(storage, kind, draft, controller.signal, { mode: 'dangerous' }),
       storage,
     });
 
@@ -821,7 +879,7 @@ describe('save_workflow', () => {
       },
     });
 
-    const workflows = values.get(AGENT_WORKFLOWS_STORAGE_KEY) as Record<string, unknown>[];
+    const workflows = await loadAgentWorkflows(storage);
     expect({
       count: workflows.length,
       draftCleared: !values.has(PENDING_WORKFLOW_SAVE_STORAGE_KEY),
@@ -830,6 +888,71 @@ describe('save_workflow', () => {
       atom: atomStore.get(pendingApprovalAtom),
       lock: atomStore.get(pendingLockAtom),
     }).toStrictEqual({ atom: undefined, lock: false });
+  });
+
+  it('safe mode save_workflow requires the approval card even when auto-approve is enabled', async () => {
+    const controller = new AbortController();
+    const values = new Map<string, unknown>([
+      [AGENT_WORKFLOWS_STORAGE_KEY, []],
+      [WORKFLOW_SETTINGS_STORAGE_KEY, { autoApproveWorkflowChanges: true }],
+    ]);
+    const storage = {
+      getItem: (key: string): Promise<unknown> => Promise.resolve(values.get(key)),
+      removeItem: (key: string): Promise<void> => {
+        values.delete(key);
+        return Promise.resolve(undefined);
+      },
+      setItem: (key: string, value: unknown): Promise<void> => {
+        values.set(key, value);
+        return Promise.resolve(undefined);
+      },
+    };
+
+    const ctx = createBaseCtx({
+      mode: 'safe',
+      requestApproval: (kind, draft) =>
+        realRequestApproval(storage, kind, draft, controller.signal, { mode: 'safe' }),
+      storage,
+    });
+
+    const resultPromise = executeWorkflowToolCall(
+      createToolCall('save_workflow', {
+        description: 'desc',
+        name: 'My WF',
+        scopeOrigin: 'https://example.com',
+        script: 'return 1;',
+      }),
+      ctx
+    );
+
+    const atomStore = getDefaultStore();
+    const entry = await vi.waitUntil(() => atomStore.get(pendingApprovalAtom));
+    expect(entry.kind).toBe('workflow');
+    expect(values.has(PENDING_WORKFLOW_SAVE_STORAGE_KEY)).toBe(true);
+    expect(values.get(AGENT_WORKFLOWS_STORAGE_KEY)).toStrictEqual([]);
+
+    const outcome = await applyApprovalDecision(storage, 'workflow', entry.draft, true);
+    if (outcome.status !== 'approved') {
+      throw new Error('expected an approved outcome');
+    }
+    entry.settle(outcome);
+
+    const result = await resultPromise;
+    expect(result).toStrictEqual({
+      ok: true,
+      value: {
+        autoApproved: false,
+        nextStep:
+          'Verify with run_workflow dryRun: true, then ask the user to start the first real run from Workflows in settings.',
+        saved: true,
+        workflowId: outcome.savedId,
+      },
+    });
+    const loadedWorkflows = await loadAgentWorkflows(storage);
+    expect({
+      draftCleared: !values.has(PENDING_WORKFLOW_SAVE_STORAGE_KEY),
+      workflows: loadedWorkflows.length,
+    }).toStrictEqual({ draftCleared: true, workflows: 1 });
   });
 
   it('approved save reports autoApproved true when the outcome was auto-approved', async () => {
@@ -990,6 +1113,38 @@ describe('run_workflow', () => {
     expect(result).toStrictEqual({ error: 'Run stopped.', ok: false });
   });
 
+  it('forwards the workflow scope origin through the run evalInTab dependency', async () => {
+    const mockedRunWorkflow = runWorkflow as ReturnType<typeof vi.fn>;
+    mockedRunWorkflow.mockClear();
+    mockedRunWorkflow.mockResolvedValue({ ok: true, pagesVisited: 1, result: 'success' });
+
+    const ctx = createBaseCtx({ mode: 'dangerous' });
+    (ctx.storage.getItem as ReturnType<typeof vi.fn>).mockResolvedValue([
+      {
+        approvedScriptHash: 'hash',
+        createdAt: 100,
+        description: 'desc',
+        id: 'wf-1',
+        name: 'My WF',
+        scopeOrigin: 'https://example.com',
+        script: 'return { done: true, result: 1 };',
+        updatedAt: 200,
+      },
+    ]);
+
+    await executeWorkflowToolCall(createToolCall('run_workflow', { workflowId: 'wf-1' }), ctx);
+    const runDeps = mockedRunWorkflow.mock.calls.at(-1)?.[0] as {
+      readonly evalInTab: (tabId: number, code: string, expectedOrigin: string) => Promise<unknown>;
+    };
+
+    await runDeps.evalInTab(1, 'return 1;', 'https://example.com');
+
+    expect(ctx.evalInTab).toHaveBeenCalledWith(1, 'return 1;', {
+      caller: expect.objectContaining({ kind: 'workflow' }),
+      expectedOrigin: 'https://example.com',
+    });
+  });
+
   it('runs in dangerous mode when workflow is found', async () => {
     const mockedRunWorkflow = runWorkflow as ReturnType<typeof vi.fn>;
     mockedRunWorkflow.mockResolvedValue({ ok: true, pagesVisited: 1, result: 'success' });
@@ -1019,6 +1174,7 @@ describe('run_workflow', () => {
         evalInTab: expect.any(Function),
         getTabUrl: ctx.getTabUrl,
         navigateTab: ctx.navigateTab,
+        waitForNavigation: ctx.waitForNavigation,
       }),
       expect.objectContaining({
         dryRun: false,
@@ -1107,7 +1263,7 @@ describe('delete_workflow', () => {
       ok: true,
       value: { deleted: true, name: 'My WF', workflowId: 'wf-1' },
     });
-    expect(setItem).toHaveBeenCalledWith('local:kiloAgentWorkflows', []);
+    expect(setItem).not.toHaveBeenCalledWith('local:kiloAgentWorkflows', expect.anything());
   });
 
   it('returns the actionable error for a missing workflow and deletes nothing', async () => {
@@ -1131,23 +1287,49 @@ describe('delete_workflow', () => {
     expect(setItem).not.toHaveBeenCalled();
   });
 
-  it('deletes with a single storage read', async () => {
-    const getItem = vi.fn().mockResolvedValue([
-      {
-        createdAt: 100,
-        description: 'desc',
-        id: 'wf-1',
-        name: 'My WF',
-        scopeOrigin: 'https://example.com',
-        script: 'return 1;',
-        updatedAt: 200,
-      },
+  it('deletes the per-record workflow and writes the updated index', async () => {
+    const workflow = {
+      createdAt: 100,
+      description: 'desc',
+      id: 'wf-1',
+      name: 'My WF',
+      scopeOrigin: 'https://example.com',
+      script: 'return 1;',
+      updatedAt: 200,
+    };
+    const itemKey = workflowItemStoreKey(null, 'wf-1');
+    const values = new Map<string, unknown>([
+      [itemKey, workflow],
+      [
+        AGENT_WORKFLOWS_INDEX_STORAGE_KEY,
+        {
+          metadata: [
+            {
+              createdAt: workflow.createdAt,
+              description: workflow.description,
+              id: workflow.id,
+              name: workflow.name,
+              scopeOrigin: workflow.scopeOrigin,
+              updatedAt: workflow.updatedAt,
+            },
+          ],
+          revision: 'revision-1',
+        },
+      ],
+      [AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY, 'revision-1'],
     ]);
+    const getItem = vi.fn((key: string) => values.get(key));
+    const removeItem = vi.fn((key: string) => {
+      values.delete(key);
+    });
+    const setItem = vi.fn((key: string, value: unknown) => {
+      values.set(key, value);
+    });
     const ctx = createBaseCtx({
       storage: {
         getItem,
-        removeItem: vi.fn().mockResolvedValue(undefined),
-        setItem: vi.fn().mockResolvedValue(undefined),
+        removeItem,
+        setItem,
       },
     });
 
@@ -1155,11 +1337,32 @@ describe('delete_workflow', () => {
       createToolCall('delete_workflow', { workflowId: 'wf-1' }),
       ctx
     );
+    const index = values.get(AGENT_WORKFLOWS_INDEX_STORAGE_KEY);
     expect(result).toStrictEqual({
       ok: true,
       value: { deleted: true, name: 'My WF', workflowId: 'wf-1' },
     });
-    expect(getItem).toHaveBeenCalledExactlyOnceWith(AGENT_WORKFLOWS_STORAGE_KEY);
+    expect(index).toMatchObject({ metadata: [] });
+    expect(values.get(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY)).toBe(
+      (index as { revision: string }).revision
+    );
+    expect({
+      indexWrite: setItem.mock.calls.find(
+        ([key]) => key === AGENT_WORKFLOWS_INDEX_STORAGE_KEY
+      )?.[1],
+      readKeys: getItem.mock.calls.map(([key]) => key),
+      removeCalls: removeItem.mock.calls,
+      removedRecord: !values.has(itemKey),
+    }).toStrictEqual({
+      indexWrite: index,
+      readKeys: expect.arrayContaining([
+        AGENT_WORKFLOWS_INDEX_STORAGE_KEY,
+        AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY,
+        itemKey,
+      ]),
+      removeCalls: [[AGENT_WORKFLOWS_INDEX_STORAGE_KEY], [itemKey]],
+      removedRecord: true,
+    });
   });
 
   it('refuses to delete in safe mode without toggle', async () => {
@@ -1267,6 +1470,47 @@ describe('save_memory', () => {
       ctx
     );
     expect(result.ok).toBe(false);
+  });
+
+  it('sanitizes the tab title and URL in the approval draft', async () => {
+    const requestApproval = vi.fn().mockResolvedValue({ savedId: 'mem-1', status: 'approved' });
+    const rawTitle = `  Evil\u202E\u0007\nTitle ${'x'.repeat(250)}`;
+    const ctx = createBaseCtx({
+      requestApproval,
+      selectedTabTitle: rawTitle,
+      selectedTabUrl: 'https://example.com/page?secret=1#hash',
+    });
+
+    await executeWorkflowToolCall(createToolCall('save_memory', { text: 'text' }), ctx);
+
+    expect(requestApproval).toHaveBeenCalledWith(
+      'memory',
+      expect.objectContaining({
+        pageTitle: sanitizeMemoryPageTitle(rawTitle),
+        pageUrl: 'https://example.com/page',
+      })
+    );
+    expect(sanitizeMemoryPageTitle(rawTitle)).toHaveLength(200);
+  });
+
+  it('strips URL details from an untitled tab fallback title in the approval draft', async () => {
+    const requestApproval = vi.fn().mockResolvedValue({ savedId: 'mem-1', status: 'approved' });
+    const fallbackUrl = 'https://example.com/page?secret=1#hash';
+    const ctx = createBaseCtx({
+      requestApproval,
+      selectedTabTitle: fallbackUrl,
+      selectedTabUrl: fallbackUrl,
+    });
+
+    await executeWorkflowToolCall(createToolCall('save_memory', { text: 'text' }), ctx);
+
+    expect(requestApproval).toHaveBeenCalledWith(
+      'memory',
+      expect.objectContaining({
+        pageTitle: 'https://example.com/page',
+        pageUrl: 'https://example.com/page',
+      })
+    );
   });
 
   it('passes note to the draft', async () => {

@@ -1,7 +1,5 @@
+import { CODE_SYS } from '../decider-system-prompts';
 import type { DeciderCase } from '../decider-cases';
-
-const CODE_SYS =
-  'You are a precise coding assistant. Answer with only what is asked, no explanations.';
 
 function mutationTestPrompt(source: string): string {
   return `Create the smallest test suite from the numbered candidate inputs below that distinguishes reference from EVERY mutant. Each function is called independently on a fresh copy of its input. A test kills a mutant when JSON.stringify of its return value differs from JSON.stringify of reference's return value; an undefined return is distinct from every JSON value. Minimize the number of tests, then break ties by the lexicographically smallest ascending array of zero-based candidate indexes (compare indexes numerically). Reply only with a JSON object with keys "indexes", "expected" in that order. "expected" contains reference's return values for the selected inputs, in index order. Do not output test code.\n\n${source}`;

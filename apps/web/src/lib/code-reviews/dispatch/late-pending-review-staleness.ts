@@ -19,6 +19,7 @@
  * cancellation.
  */
 
+import { CODE_REVIEW_CANCELLATION_MESSAGES } from '@kilocode/app-shared/code-review';
 import type { CloudAgentCodeReview, PlatformIntegration } from '@kilocode/db/schema';
 import { captureException } from '@sentry/nextjs';
 import { fetchPullRequestByNumber } from '@/lib/integrations/platforms/github/adapter';
@@ -49,9 +50,9 @@ type StaleHeadReason = Extract<LateReviewHeadStatus, { status: 'stale' }>['reaso
 type PullRequestLifecycle = 'open' | 'merged' | 'closed' | 'inconclusive';
 
 const STALE_LATE_REVIEW_MESSAGES: Record<StaleHeadReason, string> = {
-  'head-moved': 'Superseded by new push',
-  merged: 'Pull request was merged',
-  'pull-request-closed': 'Pull request was closed',
+  'head-moved': CODE_REVIEW_CANCELLATION_MESSAGES.supersededByNewPush,
+  merged: CODE_REVIEW_CANCELLATION_MESSAGES.pullRequestMerged,
+  'pull-request-closed': CODE_REVIEW_CANCELLATION_MESSAGES.pullRequestClosed,
 };
 
 /**
@@ -142,6 +143,8 @@ async function readGitHubHeadStatus(
     repo: repoName,
     number: review.pr_number,
     appType: (integration.github_app_type ?? 'standard') as GitHubAppType,
+    expectedIntegrationId: integration.id,
+    purpose: integration.github_connection_role === 'agent_only' ? 'code_review' : 'workflow',
     // A hung read must not stall the owner's batch; a timeout answers unknown.
     signal: AbortSignal.timeout(10_000),
   });

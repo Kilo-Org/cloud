@@ -150,8 +150,8 @@ function toRawModel(entry: JsonObject, internalId: string): RawModel {
       ['output_token_limit'],
     ]),
     input_modalities: imageInputStated(entry) === true ? ['text', 'image'] : ['text'],
-    // As for OpenAI-compatible direct BYOK providers: `/models` rarely says, and the flag only
-    // offers reasoning efforts that the model's family supports.
+    // As for OpenAI-compatible direct BYOK providers: `/models` rarely says, and the flag alone
+    // offers no reasoning efforts.
     flags: reasoningStated(entry) === false ? [] : ['reasoning'],
   };
 }

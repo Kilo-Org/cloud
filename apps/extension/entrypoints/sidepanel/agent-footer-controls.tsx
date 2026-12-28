@@ -5,6 +5,7 @@ import { getFooterControlDisplay } from '@/src/shared/agent-chat-placeholder';
 import type { SignedInAccount } from '@/src/shared/account-credential';
 import { thinkingEffortLabel } from '@/src/shared/kilo-api-client';
 import type { KiloGatewayModelOption } from '@/src/shared/kilo-api-client';
+import type { AgentMode } from '@/src/shared/agent-conversation';
 import type { InspectableTab } from '@/src/shared/tab-debugger';
 import { ModelPicker } from './model-picker';
 import { dismissLayer, useDismissOnOutsideClick, useEscapeKey } from './use-dismiss';
@@ -13,8 +14,6 @@ const modeOptions = [
   { label: 'Safe', value: 'safe' },
   { label: 'Dangerous', value: 'dangerous' },
 ] as const;
-
-type AgentMode = 'dangerous' | 'safe';
 
 const ModeIcon = ({
   className,

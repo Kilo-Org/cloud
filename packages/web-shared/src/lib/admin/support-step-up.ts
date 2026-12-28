@@ -12,12 +12,16 @@ import {
   isOperationStepUpClass,
   stepUpPolicyFor,
 } from '@kilocode/web-shared/lib/admin/step-up-policy';
-import type {
-  SupportActionClass,
-  SupportStepUpCredential,
-  SupportStepUpPort,
-  SupportSurface,
+import {
+  supportApprovalTargetId,
+  supportEmergencyIssueTargetId,
+  type SupportActionClass,
+  type SupportStepUpCredential,
+  type SupportStepUpPort,
+  type SupportSurface,
 } from '@kilocode/web-shared/lib/admin/support-access';
+
+export { supportApprovalTargetId, supportEmergencyIssueTargetId };
 
 function refuse(actionClass: SupportActionClass): never {
   const policy = stepUpPolicyFor(actionClass);
@@ -31,29 +35,6 @@ function refuse(actionClass: SupportActionClass): never {
       maxAgeSeconds: Math.round(policy.maxAgeMs / 1000),
     }),
   });
-}
-
-/**
- * The target id an approval proof names: the organization, the grant it approves, and the
- * window it issues.
- */
-export function supportApprovalTargetId(
-  organizationId: string,
-  approval: { grantId: string; durationSeconds: number }
-): string {
-  return `${organizationId}/grant/${approval.grantId}/${approval.durationSeconds}s`;
-}
-
-/**
- * The target id an emergency-issue proof names: the organization and the exact
- * effective window it issues. The privileged inventory derives this same id
- * from the request input, so middleware-bound and resolver-bound proofs agree.
- */
-export function supportEmergencyIssueTargetId(
-  organizationId: string,
-  durationSeconds: number
-): string {
-  return `${organizationId}/duration/${durationSeconds}s`;
 }
 
 /**
@@ -94,7 +75,7 @@ export const supportStepUpPort: SupportStepUpPort = {
         id:
           params.approval !== undefined
             ? supportApprovalTargetId(params.organizationId, params.approval)
-            : params.durationSeconds !== undefined
+            : params.action === 'support_emergency_issue'
               ? supportEmergencyIssueTargetId(params.organizationId, params.durationSeconds)
               : params.organizationId,
       },

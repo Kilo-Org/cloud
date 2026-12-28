@@ -7,6 +7,10 @@ import { KILO_TOKEN_VERSION, KILOCLAW_AUTH_COOKIE } from '../config';
 import { KILOCLAW_AUDIENCE } from '@kilocode/worker-utils';
 import { findActiveDeviceSession } from '@kilocode/worker-utils/device-session-auth';
 import type * as DeviceSessionAuth from '@kilocode/worker-utils/device-session-auth';
+import {
+  USER_AUTH_OBSERVATION_EVENT,
+  resetUserAuthObservation,
+} from '@kilocode/worker-utils/user-auth-observation';
 import { findPepperByUserId, getWorkerDb } from '../db';
 
 let downstreamExecutions = 0;
@@ -54,6 +58,7 @@ function createTestApp() {
   // Internal API route
   app.use('/internal/*', internalApiMiddleware);
   app.get('/internal/status', c => {
+    downstreamExecutions += 1;
     return c.json({ ok: true });
   });
 
@@ -453,58 +458,27 @@ describe('internalApiMiddleware', () => {
     app = createTestApp();
   });
 
-  it('rejects when no INTERNAL_API_SECRET configured', async () => {
+  it('rejects unmapped routes without credentials', async () => {
     const res = await app.request('/internal/status', {}, {
       WORKER_ENV: 'development',
-    } as never);
-    expect(res.status).toBe(500);
-  });
-
-  it('rejects when no api key header provided', async () => {
-    const res = await app.request('/internal/status', {}, {
-      WORKER_ENV: 'development',
-      INTERNAL_API_SECRET: 'secret-123',
     } as never);
     expect(res.status).toBe(401);
   });
 
-  it('rejects wrong api key', async () => {
-    const res = await app.request(
-      '/internal/status',
-      { headers: { 'x-internal-api-key': 'wrong-key' } },
-      {
-        WORKER_ENV: 'development',
-        INTERNAL_API_SECRET: 'claw-secret',
-      } as never
-    );
-    expect(res.status).toBe(401);
-  });
-
-  it('allows correct api key in development', async () => {
+  it.each([
+    {},
+    { WORKER_ENV: 'development' },
+    { WORKER_ENV: 'staging' },
+    { WORKER_ENV: 'production' },
+  ])('refuses x-internal-api-key on unmapped routes in every environment (%o)', async workerEnv => {
     const res = await app.request(
       '/internal/status',
       { headers: { 'x-internal-api-key': 'claw-secret' } },
-      {
-        WORKER_ENV: 'development',
-        INTERNAL_API_SECRET: 'claw-secret',
-      } as never
+      { ...workerEnv, INTERNAL_API_SECRET: 'claw-secret' } as never
     );
-    expect(res.status).toBe(200);
-    const body = await jsonBody(res);
-    expect(body.ok).toBe(true);
+    expect(res.status).toBe(401);
+    expect(downstreamExecutions).toBe(0);
   });
-
-  it.each([{}, { WORKER_ENV: 'staging' }])(
-    'refuses the correct api key unless WORKER_ENV is development (%o)',
-    async workerEnv => {
-      const res = await app.request(
-        '/internal/status',
-        { headers: { 'x-internal-api-key': 'claw-secret' } },
-        { ...workerEnv, INTERNAL_API_SECRET: 'claw-secret' } as never
-      );
-      expect(res.status).toBe(401);
-    }
-  );
 });
 
 describe('authMiddleware device context', () => {
@@ -592,5 +566,70 @@ describe('authMiddleware device context', () => {
     expect(response.status).toBe(401);
     expect(findActiveDeviceSession).not.toHaveBeenCalled();
     expect(downstreamExecutions).toBe(0);
+  });
+
+  it('observes verified legacy user bearers and emits nothing for invalid bearers', async () => {
+    const app = createTestApp();
+    resetUserAuthObservation();
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const observed = () =>
+      info.mock.calls
+        .map(call => {
+          if (typeof call[0] !== 'string') return null;
+          try {
+            return JSON.parse(call[0]) as Record<string, unknown>;
+          } catch {
+            return null;
+          }
+        })
+        .filter(line => line?.event === USER_AUTH_OBSERVATION_EVENT);
+    try {
+      const invalid = await signToken(
+        {
+          kiloUserId: 'user_123',
+          apiTokenPepper: pepperFor('user_123'),
+          version: KILO_TOKEN_VERSION,
+        },
+        'wrong-secret'
+      );
+      expect(
+        (
+          await app.request(
+            '/protected/whoami',
+            { headers: { Authorization: `Bearer ${invalid}` } },
+            ENV_WITH_HYPERDRIVE
+          )
+        ).status
+      ).toBe(401);
+      expect(observed()).toEqual([]);
+
+      const valid = await signToken({
+        kiloUserId: 'user_123',
+        apiTokenPepper: pepperFor('user_123'),
+        version: KILO_TOKEN_VERSION,
+      });
+      expect(
+        (
+          await app.request(
+            '/protected/whoami',
+            { headers: { Authorization: `Bearer ${valid}` } },
+            ENV_WITH_HYPERDRIVE
+          )
+        ).status
+      ).toBe(200);
+      expect(observed()).toEqual([
+        expect.objectContaining({
+          event: USER_AUTH_OBSERVATION_EVENT,
+          v: 1,
+          receiver: 'kiloclaw',
+          route: 'user',
+          kind: 'legacy',
+          count: 1,
+        }),
+      ]);
+    } finally {
+      info.mockRestore();
+      resetUserAuthObservation();
+    }
   });
 });

@@ -44,8 +44,13 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { EMBEDDING_DIMENSIONS, EMBEDDING_METRIC, EMBEDDING_MODEL } from '../src/embedding.ts';
-import type { Catalog, CatalogRow } from '../src/types.ts';
+import {
+  EMBEDDING_DIMENSIONS,
+  EMBEDDING_METRIC,
+  EMBEDDING_MODEL,
+  parseCatalogRow,
+} from '../src/embedding.ts';
+import type { Catalog } from '../../../packages/uts-contracts/src/mcp-catalog.ts';
 
 /** Cloudflare REST API root. */
 const API_ROOT = 'https://api.cloudflare.com/client/v4';
@@ -175,13 +180,16 @@ async function cfRequest(
         ...init?.headers,
       },
     });
-    let body: CfEnvelope = {};
+    let parsed: unknown;
+    let parseFailed = false;
     try {
-      body = (await response.json()) as CfEnvelope;
+      parsed = await response.json();
     } catch {
-      // A non-JSON body is reported through the status check below.
+      parseFailed = true;
     }
-    if (!response.ok || body.success === false) {
+    const isObject = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed);
+    const body: CfEnvelope = isObject ? (parsed as CfEnvelope) : {};
+    if (!response.ok || (isObject && body.success === false)) {
       const apiError = new CfApiError(
         `Cloudflare API ${init?.method ?? 'GET'} ${path} failed (HTTP ${response.status}): ${errorDetail(body) || 'no error detail'}`,
         response.status
@@ -200,6 +208,13 @@ async function cfRequest(
         throw apiError;
       }
     } else {
+      if (!isObject) {
+        const reason = parseFailed ? 'body is not valid JSON' : 'body is not a JSON object';
+        throw new CfApiError(
+          `Cloudflare API ${init?.method ?? 'GET'} ${path} returned an invalid response (HTTP ${response.status}): ${reason}`,
+          response.status
+        );
+      }
       return body.result;
     }
   }
@@ -395,23 +410,6 @@ function envFromProcess(): EmbedEnv {
   };
 }
 
-function isCatalogRow(value: unknown): value is CatalogRow {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  const row = value as Record<string, unknown>;
-  return (
-    typeof row['path'] === 'string' &&
-    // Closed set: mutations index alongside queries, anything else is drift.
-    (row['kind'] === 'query' || row['kind'] === 'mutation') &&
-    typeof row['summary'] === 'string' &&
-    typeof row['searchBlob'] === 'string' &&
-    Array.isArray(row['tags']) &&
-    row['tags'].every(tag => typeof tag === 'string') &&
-    typeof row['inputSchema'] === 'object' &&
-    row['inputSchema'] !== null &&
-    !Array.isArray(row['inputSchema'])
-  );
-}
-
 /** Validate the committed artifact before it reaches Vectorize; fail loudly on drift. */
 export function parseCatalog(value: unknown): Catalog {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -419,10 +417,11 @@ export function parseCatalog(value: unknown): Catalog {
   }
   const catalog: Catalog = {};
   for (const [key, row] of Object.entries(value as Record<string, unknown>)) {
-    if (!isCatalogRow(row) || row.path !== key) {
+    const parsed = parseCatalogRow(row);
+    if (parsed === null || parsed.path !== key) {
       throw new Error(`catalog.json entry "${key}" is not a valid catalog row.`);
     }
-    catalog[key] = row;
+    catalog[key] = parsed;
   }
   return catalog;
 }

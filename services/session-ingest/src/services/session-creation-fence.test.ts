@@ -4,7 +4,7 @@ const getWorkerDb = vi.hoisted(() => vi.fn());
 
 vi.mock('@kilocode/db/client', () => ({ getWorkerDb }));
 
-const { readCommittedSessionRetirement, sendWithSessionRetirementFence } =
+const { isSessionRetired, readCommittedSessionRetirement, sendWithSessionRetirementFence } =
   await import('./session-creation-fence');
 
 const env = { HYPERDRIVE: { connectionString: 'postgres://test' } } as never;
@@ -184,6 +184,20 @@ describe('readCommittedSessionRetirement', () => {
     expect(serialized).not.toContain('params');
     expect(serialized).not.toContain(user);
     expect(serialized).not.toContain(session);
+  });
+});
+
+describe('isSessionRetired', () => {
+  it('reads on the supplied handle without opening a new connection', async () => {
+    getWorkerDb.mockReset();
+    const tx = readChain(async () => [{ sessionId: session }]);
+
+    await expect(isSessionRetired(tx as never, user, session)).resolves.toBe(true);
+    await expect(isSessionRetired(readChain(async () => []) as never, user, session)).resolves.toBe(
+      false
+    );
+
+    expect(getWorkerDb).not.toHaveBeenCalled();
   });
 });
 

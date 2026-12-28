@@ -3,6 +3,9 @@ const mockGetValidGitLabToken = jest.fn();
 const mockIsGitLabCredentialConnected = jest.fn();
 
 jest.mock('@/lib/integrations/platforms/gitlab/webhook-sync', () => ({
+  ...jest.requireActual<Record<string, unknown>>(
+    '@/lib/integrations/platforms/gitlab/webhook-sync'
+  ),
   syncWebhooksForRepositories: (...args: unknown[]) => mockSyncWebhooksForRepositories(...args),
 }));
 
@@ -577,6 +580,7 @@ describe('P1-D-32 GitLab webhook secret (rotation + status)', () => {
 
       expect(result.webhookSecret).toMatch(/^[0-9a-f]{64}$/);
       expect(result.webhookSync.errors).toHaveLength(1);
+      expect(result.webhookSync.errors[0]?.operation).toBe('sync');
       // Sync is never reached when the token lookup fails.
       expect(mockSyncWebhooksForRepositories).not.toHaveBeenCalled();
       // Secret still persisted for recovery.

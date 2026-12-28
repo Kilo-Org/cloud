@@ -1,10 +1,11 @@
 import { useNavigation, useRouter } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 
 import {
   isOrganizationScopeStale,
   staleOrganizationScopeExit,
 } from '@/components/organization/organization-scope-model';
+import { useOpenedUnderOrganizationId } from '@/lib/hooks/use-opened-under-organization-id';
 import { useRouteFocused } from '@/lib/navigation/route-focus';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import { useOrganization } from '@/lib/organization-context';
@@ -39,14 +40,7 @@ export function useLeaveStaleOrganizationScope({
   const { replace: pushPastStale } = useStackSafeReplace();
   const routeFocused = useRouteFocused();
   const { organizationId, isLoaded } = useOrganization();
-  // The account this screen was opened under. Resolved once, so the switch that
-  // makes it stale is the one that happened after it appeared.
-  const [openedUnder, setOpenedUnder] = useState<string | null | undefined>(undefined);
-  useEffect(() => {
-    if (openedUnder === undefined && isLoaded) {
-      setOpenedUnder(organizationId);
-    }
-  }, [isLoaded, openedUnder, organizationId]);
+  const openedUnder = useOpenedUnderOrganizationId();
   const stale = isOrganizationScopeStale({
     isLoaded,
     activeOrganizationId: organizationId,

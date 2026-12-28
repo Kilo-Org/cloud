@@ -257,12 +257,130 @@ console.log(JSON.stringify({ ...disabled, enabledLoadsSdk: sdkModules().length >
   );
 
   it('hard-bounds a transport flush that never settles', async () => {
-    const { reporter } = await memoryReporter(() => new Promise<boolean>(() => undefined));
+    const { reporter, logs } = await memoryReporter(() => new Promise<boolean>(() => undefined));
     reporter.capture(new Error('Wrapper crash'), { operation: 'startup', exitCode: 1 });
     const started = Date.now();
     await reporter.flush();
     expect(Date.now() - started).toBeGreaterThanOrEqual(WRAPPER_SENTRY_FLUSH_TIMEOUT_MS - 20);
     expect(Date.now() - started).toBeLessThan(WRAPPER_SENTRY_FLUSH_TIMEOUT_MS + 1_000);
+    expect(logs).toContain('wrapper Sentry failure stage=flush reason=timeout');
+  });
+
+  it('attributes initialization, transport, capture, and flush failures to safe diagnostics', async () => {
+    const initLogs: string[] = [];
+    const initEnv: { CLOUD_AGENT_SENTRY_DSN?: string; CLOUD_AGENT_SENTRY_ENVIRONMENT?: string } = {
+      CLOUD_AGENT_SENTRY_ENVIRONMENT: 'test',
+    };
+    Object.defineProperty(initEnv, 'CLOUD_AGENT_SENTRY_DSN', {
+      enumerable: true,
+      get: () => {
+        throw new Error('private-dsn-message');
+      },
+    });
+    const initFailure = await createWrapperSentryReporter({
+      env: initEnv,
+      log: message => initLogs.push(message),
+    });
+    expect(initFailure.capture(new Error('Crash'), { operation: 'startup' })).toBeUndefined();
+    await initFailure.flush();
+    expect(initLogs).toEqual(['wrapper Sentry failure stage=init']);
+
+    const transportInitLogs: string[] = [];
+    const transportInitFailure = await createWrapperSentryReporter({
+      env: { CLOUD_AGENT_SENTRY_DSN: 'https://public@example.test/42' },
+      log: message => transportInitLogs.push(message),
+      transport: () => {
+        throw new Error('private-transport-init-message');
+      },
+    });
+    expect(
+      transportInitFailure.capture(new Error('Crash'), { operation: 'startup' })
+    ).toBeUndefined();
+    await transportInitFailure.flush();
+    expect(transportInitLogs).toEqual(['wrapper Sentry failure stage=transport reason=init']);
+
+    const missingTransportLogs: string[] = [];
+    const missingTransport = await createWrapperSentryReporter({
+      env: { CLOUD_AGENT_SENTRY_DSN: 'https://public@example.test/42' },
+      log: message => missingTransportLogs.push(message),
+      transport: (() => undefined) as never,
+    });
+    expect(missingTransport.capture(new Error('Crash'), { operation: 'startup' })).toBeUndefined();
+    await missingTransport.flush();
+    expect(missingTransportLogs).toEqual(['wrapper Sentry failure stage=transport reason=missing']);
+
+    const transportSendLogs: string[] = [];
+    const transportSendFailure = await createWrapperSentryReporter({
+      env: { CLOUD_AGENT_SENTRY_DSN: 'https://public@example.test/42' },
+      log: message => transportSendLogs.push(message),
+      transport: () => ({
+        send: async () => {
+          throw new Error('private-transport-send-message');
+        },
+        flush: async () => true,
+      }),
+    });
+    transportSendFailure.capture(new Error('Crash'), { operation: 'startup' });
+    await transportSendFailure.flush();
+    expect(transportSendLogs).toContain('wrapper Sentry failure stage=transport reason=send');
+
+    const captureLogs: string[] = [];
+    const captureFailure = await createWrapperSentryReporter({
+      env: { CLOUD_AGENT_SENTRY_DSN: 'https://public@example.test/42' },
+      log: message => captureLogs.push(message),
+      transport: () => ({ send: async () => ({ statusCode: 200 }), flush: async () => true }),
+    });
+    const context = { operation: 'startup' } as Parameters<typeof captureFailure.capture>[1];
+    Object.defineProperty(context, 'allocationId', {
+      enumerable: true,
+      get: () => {
+        throw new Error('private-context-message');
+      },
+    });
+    expect(captureFailure.capture(new Error('Crash'), context)).toBeUndefined();
+    await captureFailure.flush();
+    expect(captureLogs).toEqual(['wrapper Sentry failure stage=capture']);
+
+    const rejected = await memoryReporter(async () => {
+      throw new Error('private-flush-rejected-message');
+    });
+    rejected.reporter.capture(new Error('Crash'), { operation: 'startup' });
+    await rejected.reporter.flush();
+    expect(rejected.logs).toContain('wrapper Sentry failure stage=flush reason=rejected');
+
+    const unsuccessful = await memoryReporter(async () => false);
+    unsuccessful.reporter.capture(new Error('Crash'), { operation: 'startup' });
+    await unsuccessful.reporter.flush();
+    expect(unsuccessful.logs).toContain('wrapper Sentry failure stage=flush reason=unsuccessful');
+
+    const allLogs = [
+      ...initLogs,
+      ...transportInitLogs,
+      ...missingTransportLogs,
+      ...transportSendLogs,
+      ...captureLogs,
+      ...rejected.logs,
+      ...unsuccessful.logs,
+    ].join('\n');
+    expect(allLogs).not.toContain('private-');
+    expect(allLogs).not.toContain('https://');
+  });
+
+  it('never lets diagnostic logging failures escape', async () => {
+    const reporter = await createWrapperSentryReporter({
+      env: { CLOUD_AGENT_SENTRY_DSN: 'https://public@example.test/42' },
+      log: () => {
+        throw new Error('Logging failed');
+      },
+      transport: () => ({
+        send: async () => {
+          throw new Error('Transport failed');
+        },
+        flush: async () => false,
+      }),
+    });
+    expect(() => reporter.capture(new Error('Crash'), { operation: 'startup' })).not.toThrow();
+    expect(await reporter.flush()).toBeUndefined();
   });
 
   it('swallows initialization, transport, and logging failures', async () => {

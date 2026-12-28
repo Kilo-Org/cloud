@@ -1,3 +1,4 @@
+import { isKiloEncryptEnabled } from '@kilocode/app-shared/organizations';
 import type {
   OrganizationGuardrailConfig,
   OrganizationGuardrailEnforcement,
@@ -11,7 +12,6 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/settings';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, asc, eq } from 'drizzle-orm';
-import { isKiloEncryptEnabled } from '../kilo-encrypt';
 import {
   mcpIdentityKey,
   normalizePackageIdentifier,
@@ -53,6 +53,14 @@ export type OrganizationGuardrailsPolicy = {
 
 type GuardrailSettingsOrganization = Pick<Organization, 'id' | 'settings'>;
 
+/** The organization's MCP enforcement, gated on AI Guardrails (`kilo_encrypt`). */
+export function resolveMcpEnforcement(
+  settings: GuardrailSettingsOrganization['settings']
+): OrganizationGuardrailEnforcement {
+  if (!isKiloEncryptEnabled(settings)) return 'off';
+  return settings.guardrails?.mcp?.enforcement ?? 'off';
+}
+
 /**
  * What the organization's clients must apply. Organizations Kilo admins have not granted AI
  * Guardrails (`kilo_encrypt`) get everything off, whatever their saved settings say, so clients
@@ -80,7 +88,7 @@ export function resolveGuardrailsSettings(organization: GuardrailSettingsOrganiz
       scanToolResults: inputGuardrail !== null,
     },
     outputScan: { enabled: false, buffersResponses: false },
-    mcpEnforcement: guardrailsSettings?.mcp?.enforcement ?? 'off',
+    mcpEnforcement: resolveMcpEnforcement(organization.settings),
     skill: {
       enabled: guardrailsSettings?.skill?.enabled ?? false,
       scanBeforeUse: guardrailsSettings?.skill?.scan_before_use ?? true,
@@ -100,7 +108,7 @@ export function normalizeGuardrailConfig(
     return {
       ...config,
       version_spec_invalid: isValidVersionSpec(config.version_spec) ? undefined : true,
-      min_version: config.min_version ?? minimumVersionForSpec(config.version_spec),
+      min_version: minimumVersionForSpec(config.version_spec) ?? config.min_version ?? null,
     };
   }
   const legacy = classifyLegacyMinVersion(config.min_version);
@@ -172,24 +180,28 @@ export async function getOrganizationGuardrailsPolicy(
 ): Promise<OrganizationGuardrailsPolicy> {
   const { mcpEnforcement, inputScan, outputScan, skill } = resolveGuardrailsSettings(organization);
   const inputGroupId = enkryptInputGuardrailGroupId(organization.settings);
-  const appliesToMember =
-    !inputScan.enabled ||
-    inputGroupId === null ||
-    (await isInGroup(organization.id, inputGroupId, kiloUserId));
+  const appliesToMemberPromise =
+    !inputScan.enabled || inputGroupId === null
+      ? Promise.resolve(true)
+      : isInGroup(organization.id, inputGroupId, kiloUserId);
+  const allowedServersPromise =
+    mcpEnforcement === 'off' ? Promise.resolve([]) : listAllowedMcpServers(organization.id);
+  const [appliesToMember, allowedServers] = await Promise.all([
+    appliesToMemberPromise,
+    allowedServersPromise,
+  ]);
   return {
     inputScan: appliesToMember ? inputScan : { enabled: false, scanToolResults: false },
     outputScan,
     skill,
     mcp: {
       enforcement: mcpEnforcement,
-      allowedServers: mcpEnforcement === 'off' ? [] : await listAllowedMcpServers(organization.id),
+      allowedServers,
     },
   };
 }
 
-export type McpConnectTargetInput =
-  | { kind: 'remote'; url: string }
-  | { kind: 'package'; ecosystem: 'npm' | 'pypi'; identifier: string };
+export type McpConnectTargetInput = McpTarget;
 
 export type NormalizedMcpConnectTarget = {
   target: McpTarget;
@@ -246,6 +258,10 @@ export type McpConnectVerdict =
  * records the decision without asking the client to enforce it. The verdict
  * carries the range so the instruction is self-contained; a client that ignores
  * it must apply the range from the organization guardrails endpoint.
+ *
+ * A remote server stored without a query admits every query on that URL. Entries
+ * saved before the query became part of the identity all have that form. An entry
+ * stored with a query admits only that query.
  */
 export function evaluateMcpConnect(params: {
   allowedServers: readonly Pick<AllowedMcpServer, 'identityKey' | 'config'>[];
@@ -255,7 +271,10 @@ export function evaluateMcpConnect(params: {
 }): McpConnectVerdict {
   const { target } = params;
   if (!target) return { decision: 'denied', reason: 'unsupported_target' };
-  const server = params.allowedServers.find(entry => entry.identityKey === target.identityKey);
+  const [urlWithoutQuery] = target.identityKey.split('?');
+  const server =
+    params.allowedServers.find(entry => entry.identityKey === target.identityKey) ??
+    params.allowedServers.find(entry => entry.identityKey === urlWithoutQuery);
   if (!server) return { decision: 'denied', reason: 'not_allowed' };
   const config = normalizeGuardrailConfig(server.config);
   if (config.kind !== 'package') {

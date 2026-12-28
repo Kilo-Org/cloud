@@ -30,7 +30,10 @@ describe('isRetryableGitLabRepositoriesFailure', () => {
     ['a GitLab 4xx', { kind: 'gitlab_status', gitlabStatus: 403 }],
     ['a reconnect refusal', { kind: 'credential_broker', brokerStatus: 'reconnect_required' }],
     ['an invalid listing', { kind: 'other', errorName: 'Error', reason: 'invalid_response' }],
-    ['a permanent instance-URL error', { kind: 'other', errorName: 'GitLabInstanceUrlError' }],
+    [
+      'a permanent instance-URL error',
+      { kind: 'other', errorName: 'GitLabInstanceUrlError', reason: 'invalid_instance_url' },
+    ],
     ['an unclassified failure', { kind: 'other', errorName: 'Error' }],
   ] satisfies Array<[string, GitLabRepositoriesFailure]>)(
     '%s is not retryable',

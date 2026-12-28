@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, test } from 'node:test';
 import {
@@ -30,10 +40,12 @@ const ENGINE = 'efficient:v1:6649fed2';
  * migration, so it is excluded: the operation must work on today's database, and every
  * fixture here proves it does.
  */
+let liveMigrations;
 function liveMigrationNames() {
-  return readdirSync(migrations)
+  liveMigrations ??= readdirSync(migrations)
     .filter(name => name.endsWith('.sql') && name < '0038')
     .sort();
+  return liveMigrations;
 }
 
 function migrate(sqlite) {
@@ -42,12 +54,30 @@ function migrate(sqlite) {
   }
 }
 
-function fixture() {
-  const directory = mkdtempSync(join(tmpdir(), 'legacy-cancel-'));
-  const path = join(directory, 'benchmark.sqlite');
+// Every fixture used to replay all live migrations (~350ms each, 51 fixtures). Build the
+// finished schema once and copy it per test instead of spending ~18s of CPU replaying it.
+let migratedTemplate;
+function migratedDatabase() {
+  if (migratedTemplate !== undefined) return migratedTemplate;
+  const directory = mkdtempSync(join(tmpdir(), 'legacy-cancel-template-'));
+  const path = join(directory, 'template.sqlite');
   const sqlite = new DatabaseSync(path);
   sqlite.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000');
   migrate(sqlite);
+  sqlite.close();
+  process.once('exit', () => rmSync(directory, { recursive: true, force: true }));
+  migratedTemplate = path;
+  return path;
+}
+
+migratedDatabase();
+
+function fixture() {
+  const directory = mkdtempSync(join(tmpdir(), 'legacy-cancel-'));
+  const path = join(directory, 'benchmark.sqlite');
+  copyFileSync(migratedTemplate, path);
+  const sqlite = new DatabaseSync(path);
+  sqlite.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000');
   return {
     directory,
     path,
@@ -891,6 +921,46 @@ describe('legacy-cancel', { concurrency: 8 }, () => {
       sqlite.close();
     } finally {
       rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test('apply without --baseline-out writes a fresh owner-only file in a private directory', async () => {
+    const f = fixture();
+    const written = [];
+    try {
+      seed(f.sqlite);
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const result = await run(f.path, ['--apply', ...BASE_ARGS]);
+        assert.equal(result.code, EXIT.ok);
+        written.push(result.last('baseline_written').path);
+      }
+      assert.notEqual(written[0], written[1]);
+      for (const path of written) {
+        assert.equal(statSync(path).mode & 0o777, 0o600);
+        assert.equal(statSync(dirname(path)).mode & 0o777, 0o700);
+      }
+    } finally {
+      for (const path of written) rmSync(dirname(path), { recursive: true, force: true });
+      f.close();
+    }
+  });
+
+  test('apply never writes its baseline through a symlink', async () => {
+    const f = fixture();
+    try {
+      seed(f.sqlite);
+      const target = join(f.directory, 'victim');
+      const link = join(f.directory, 'baseline.json');
+      writeFileSync(target, 'untouched');
+      symlinkSync(target, link);
+      const outcome = await run(f.path, ['--apply', ...BASE_ARGS, '--baseline-out', link]).then(
+        result => result.code,
+        () => 'threw'
+      );
+      assert.notEqual(outcome, EXIT.ok);
+      assert.equal(readFileSync(target, 'utf8'), 'untouched');
+    } finally {
+      f.close();
     }
   });
 

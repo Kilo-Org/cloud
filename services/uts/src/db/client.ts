@@ -151,8 +151,9 @@ export const TRANSACTION_LOCK_TIMEOUT = '1s';
 
 // Put the bounds in the same round trip as BEGIN, so even an interrupted caller leaves a
 // bounded transaction. Hyperdrive holds this backend until COMMIT/ROLLBACK.
+const DEFAULT_STATEMENT_TIMEOUT = '5s';
 const BEGIN_BOUNDED = `BEGIN;
-  SET LOCAL statement_timeout = '5s';
+  SET LOCAL statement_timeout = '${DEFAULT_STATEMENT_TIMEOUT}';
   SET LOCAL lock_timeout = '${TRANSACTION_LOCK_TIMEOUT}';
   SET LOCAL idle_in_transaction_session_timeout = '10s';
   SET LOCAL transaction_timeout = '10s'`;
@@ -160,10 +161,32 @@ const BEGIN_BOUNDED = `BEGIN;
 export type IdentityStoreTransactionOptions = {
   isolationLevel?: 'read committed' | 'repeatable read' | 'serializable';
   accessMode?: 'read only' | 'read write';
+  /** Positive integer milliseconds for `SET LOCAL statement_timeout`, batched into `BEGIN`. */
+  statementTimeoutMillis?: number;
+  /** Positive integer milliseconds for `SET LOCAL lock_timeout`, batched into `BEGIN`. */
+  lockTimeoutMillis?: number;
 };
 
+const MAX_TIMEOUT_MILLIS = 2_147_483_647;
+
+function validateTimeoutMillis(name: string, value: number | undefined): void {
+  if (
+    value !== undefined &&
+    (!Number.isInteger(value) || value <= 0 || value > MAX_TIMEOUT_MILLIS)
+  ) {
+    throw new RangeError(
+      `${name} must be a positive integer no greater than ${MAX_TIMEOUT_MILLIS}`
+    );
+  }
+}
+
 function beginBounded(options: IdentityStoreTransactionOptions): string {
-  if (options.isolationLevel === undefined && options.accessMode === undefined) {
+  if (
+    options.isolationLevel === undefined &&
+    options.accessMode === undefined &&
+    options.statementTimeoutMillis === undefined &&
+    options.lockTimeoutMillis === undefined
+  ) {
     return BEGIN_BOUNDED;
   }
   const isolation =
@@ -173,9 +196,21 @@ function beginBounded(options: IdentityStoreTransactionOptions): string {
         ? 'SERIALIZABLE'
         : 'READ COMMITTED';
   const access = options.accessMode === 'read only' ? 'READ ONLY' : 'READ WRITE';
-  return `BEGIN TRANSACTION ISOLATION LEVEL ${isolation} ${access};
-  SET LOCAL statement_timeout = '5s';
-  SET LOCAL lock_timeout = '${TRANSACTION_LOCK_TIMEOUT}';
+  const begin =
+    options.isolationLevel === undefined && options.accessMode === undefined
+      ? 'BEGIN'
+      : `BEGIN TRANSACTION ISOLATION LEVEL ${isolation} ${access}`;
+  const statementTimeout =
+    options.statementTimeoutMillis === undefined
+      ? DEFAULT_STATEMENT_TIMEOUT
+      : `${options.statementTimeoutMillis}ms`;
+  const lockTimeout =
+    options.lockTimeoutMillis === undefined
+      ? TRANSACTION_LOCK_TIMEOUT
+      : `${options.lockTimeoutMillis}ms`;
+  return `${begin};
+  SET LOCAL statement_timeout = '${statementTimeout}';
+  SET LOCAL lock_timeout = '${lockTimeout}';
   SET LOCAL idle_in_transaction_session_timeout = '10s';
   SET LOCAL transaction_timeout = '10s'`;
 }
@@ -216,6 +251,8 @@ export class IdentityStore {
     work: (tx: UtsDb) => PromiseLike<Result>,
     options: IdentityStoreTransactionOptions = {}
   ): Promise<Result> {
+    validateTimeoutMillis('statementTimeoutMillis', options.statementTimeoutMillis);
+    validateTimeoutMillis('lockTimeoutMillis', options.lockTimeoutMillis);
     this.#assertAvailable();
     if (this.#activeQueries > 0) {
       throw new Error('Await outstanding identity-store queries before starting a transaction');
@@ -290,7 +327,7 @@ export class IdentityStore {
 export type WaitUntil = { waitUntil(promise: Promise<unknown>): void };
 
 /** How long a connect may take: `pg`'s own timeout cannot end a hung Workers socket. */
-const CONNECT_DEADLINE_MS = 5000;
+export const CONNECT_DEADLINE_MS = 5000;
 /**
  * How long one request's whole operation may run before its client is ended and the caller
  * gets a retryable refusal: an established socket that never answers is bounded here, not
@@ -298,6 +335,11 @@ const CONNECT_DEADLINE_MS = 5000;
  * never retries the work: a commit that raced the deadline stays uncertain, as before.
  */
 export const OPERATION_DEADLINE_MS = 15_000;
+/**
+ * A connection shared by more than one store phase can run two bounded transactions (or a
+ * transaction and a read) under one deadline, so it needs room for the combined work.
+ */
+export const SHARED_OPERATION_DEADLINE_MS = 30_000;
 
 function deadlineError(): IdentityStoreError {
   return new IdentityStoreError('retryable', {
@@ -388,9 +430,17 @@ export async function withIdentityStore<Result>(
   }
 }
 
+/** Per-call connect and operation deadline overrides for one identity-store operation. */
+export type IdentityStoreAccessOptions = {
+  connectionTimeoutMillis?: number;
+  connectDeadlineMillis?: number;
+  operationDeadlineMillis?: number;
+};
+
 /** Runs `work` with an identity-store connection: standalone, or a session's held one. */
 export type IdentityStoreRun = <Result>(
-  work: (store: IdentityStore) => Promise<Result>
+  work: (store: IdentityStore) => Promise<Result>,
+  options?: IdentityStoreAccessOptions
 ) => Promise<Result>;
 
 /** A request's identity-store reuse scope: sequential operations share one pg.Client inside it. */
@@ -411,6 +461,35 @@ export type IdentityStoreSession = {
   release(): void;
 };
 
+const sessionReleases = new WeakMap<IdentityStore, () => void>();
+
+/**
+ * The `IdentityStore` façade for a session: each operation runs through `session.access`, and the
+ * session's `release` is registered so a store handler holding the façade can end the held
+ * connection before outbound HTTP calls.
+ */
+export function identityStoreForSession(session: IdentityStoreSession): IdentityStore {
+  const store = {
+    drizzle: <Result>(work: (db: UtsDb) => PromiseLike<Result>) =>
+      session.access(inner => inner.drizzle(work)),
+    transaction: <Result>(
+      work: (tx: UtsDb) => PromiseLike<Result>,
+      options?: IdentityStoreTransactionOptions
+    ) => session.access(inner => inner.transaction(work, options)),
+    rows: <Row extends z.ZodType>(statement: Statement, row: Row) =>
+      session.access(inner => inner.rows(statement, row)),
+    maybeOne: <Row extends z.ZodType>(statement: Statement, row: Row) =>
+      session.access(inner => inner.maybeOne(statement, row)),
+  } as unknown as IdentityStore;
+  sessionReleases.set(store, () => session.release());
+  return store;
+}
+
+/** Ends the session-held connection behind a store façade, when the store has one. */
+export function releaseIdentityStore(store: IdentityStore): void {
+  sessionReleases.get(store)?.();
+}
+
 /**
  * A request-scoped identity-store session. Inside a `scope`, sequential operations reuse one
  * lazily-opened pg.Client; outside a scope (and for overlapping concurrent calls on a busy
@@ -428,11 +507,6 @@ export function createIdentityStoreSession(
     operationDeadlineMillis?: number;
   } = {}
 ): IdentityStoreSession {
-  const {
-    connectDeadlineMillis = CONNECT_DEADLINE_MS,
-    operationDeadlineMillis = OPERATION_DEADLINE_MS,
-    ...clientOptions
-  } = options;
   let held: { client: pg.Client; store: IdentityStore } | null = null;
   let activeScopes = 0;
   let trackedWork = 0;
@@ -453,23 +527,30 @@ export function createIdentityStoreSession(
   const reuseActive = (): boolean => activeScopes > 0 || trackedWork > 0;
 
   const access: IdentityStoreRun = async <Result>(
-    work: (store: IdentityStore) => Promise<Result>
+    work: (store: IdentityStore) => Promise<Result>,
+    accessOptions?: IdentityStoreAccessOptions
   ): Promise<Result> => {
+    const mergedOptions = accessOptions === undefined ? options : { ...options, ...accessOptions };
     if (!reuseActive() || busy > 0) {
-      return await withIdentityStore(connectionString, context, work, options);
+      return await withIdentityStore(connectionString, context, work, mergedOptions);
     }
+    const {
+      connectDeadlineMillis: callConnectDeadline = CONNECT_DEADLINE_MS,
+      operationDeadlineMillis: callOperationDeadline = OPERATION_DEADLINE_MS,
+      ...callClientOptions
+    } = mergedOptions;
     busy++;
     try {
       if (held === null) {
         const client = await connectClient(
           connectionString,
           context,
-          clientOptions,
-          connectDeadlineMillis
+          callClientOptions,
+          callConnectDeadline
         );
         held = { client, store: new IdentityStore(client) };
       }
-      return await runOperation(held.store, work, operationDeadlineMillis);
+      return await runOperation(held.store, work, callOperationDeadline);
     } catch (error) {
       // A thrown statement, timeout or connection failure may leave the socket unusable.
       endHeld();

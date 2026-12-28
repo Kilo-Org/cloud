@@ -16,12 +16,7 @@ import {
 } from '@/lib/auth/passkey';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { authenticationResponseSchema } from '@/lib/auth/passkey-response';
-import {
-  auditAuthRoute,
-  authAuditRequestFromHeaders,
-  type AuthAuditAttempt,
-  type AuthAuditRequest,
-} from '@/lib/auth/auth-audit';
+import { auditAuthRoute, authAuditRequestFromHeaders, type AuthAuditAttempt } from '@/lib/auth/auth-audit';
 import {
   consumeBrowserContinuation,
   hasBrowserBinding,
@@ -50,11 +45,8 @@ const OPTIONS_RATE_LIMIT_ID = 'passkey-authentication-options';
 const VERIFY_RATE_LIMIT_ID = 'passkey-authentication-verify';
 
 /**
- * The unmarked request uses the native one-time ticket flow. With `UTS_BROWSER_SESSIONS` on,
- * browser passkeys can only confirm an existing UTS session; new browser sign-ins start at UTS.
- * With it off, a browser an earlier UTS sign-in bound keeps today's answers: a signed-out (ended)
- * binding reauthenticates with its passkey into a NextAuth session, and an unconfirmed request on
- * a never-used (initial) binding keeps the native ticket.
+ * Browsers can only confirm a current UTS session. Native clients still mint a
+ * one-time ticket for passkey management without a browser session.
  *
  * Error contract: 400 invalid request, 401 `{ error }` with a stable
  * `PasskeyVerificationError` code on refusal, 429 when the client exceeds the
@@ -75,10 +67,6 @@ const requestSchema = z.discriminatedUnion('action', [
   }),
 ]);
 
-/**
- * Switch on: `confirm` checks the current UTS session; `refuse` is a marked browser that did not
- * ask. Switch off: `reauth` is a marked browser that asked, `ticket` one that did not.
- */
 type WebPasskeyRequest = {
   cookieHeader: string | null;
   mode: 'confirm' | 'refuse';
@@ -87,25 +75,29 @@ type WebPasskeyRequest = {
 export async function POST(request: NextRequest) {
   const route = '/api/auth/passkey/authenticate';
   const cookieHeader = request.headers.get('cookie');
-  const marked = hasBrowserBinding(cookieHeader) || hasScopedBrowserAuthority(cookieHeader);
+  const marked =
+    request.headers.has('origin') ||
+    request.headers.has('sec-fetch-site') ||
+    request.headers.has(PASSKEY_WEB_SIGN_IN_HEADER) ||
+    hasBrowserBinding(cookieHeader) ||
+    hasScopedBrowserAuthority(cookieHeader);
   const confirm = request.headers.get(PASSKEY_WEB_SIGN_IN_HEADER) === '1';
   const web: WebPasskeyRequest | null =
-    confirm || marked ? { cookieHeader, mode: confirm ? 'confirm' : 'refuse' } : null;
+    marked ? { cookieHeader, mode: confirm ? 'confirm' : 'refuse' } : null;
   const attempt: AuthAuditAttempt = {
     action: 'auth.sign_in',
     method: 'passkey',
     skipSuccessRow: true,
   };
   const audit = web ? { route, ip: null } : authAuditRequestFromHeaders(request.headers, route);
-  return auditAuthRoute(audit, attempt, () => authenticate(request, attempt, web, audit));
+  return auditAuthRoute(audit, attempt, () => authenticate(request, attempt, web));
 }
 
 async function scopedPasskeyRequest(
   request: NextRequest,
   { cookieHeader, mode }: WebPasskeyRequest,
-  body: z.infer<typeof requestSchema>,
-  _audit: AuthAuditRequest
-): Promise<Response | null> {
+  body: z.infer<typeof requestSchema>
+): Promise<Response> {
   const bff = await import('@kilocode/web-shared/lib/uts-bff/browser-session');
   const refuse = (error: PasskeyBrowserSessionError, retryAfterSeconds?: number | null) =>
     bff.browserSessionResponse({
@@ -213,8 +205,7 @@ async function scopedPasskeyRequest(
 async function authenticate(
   request: NextRequest,
   attempt: AuthAuditAttempt,
-  web: WebPasskeyRequest | null,
-  audit: AuthAuditRequest
+  web: WebPasskeyRequest | null
 ): Promise<Response> {
   let body: unknown;
   try {
@@ -239,10 +230,7 @@ async function authenticate(
       const refusal = firewallRateLimitRefusal(limit);
       if (refusal) return refusal;
 
-      if (web !== null) {
-        const scoped = await scopedPasskeyRequest(request, web, parsed.data, audit);
-        if (scoped !== null) return scoped;
-      }
+      if (web !== null) return await scopedPasskeyRequest(request, web, parsed.data);
       const { challengeId, options } = await createAuthenticationOptions();
       return NextResponse.json({ challengeId, options });
     }
@@ -254,10 +242,7 @@ async function authenticate(
     });
     const refusal = firewallRateLimitRefusal(limit);
     if (refusal) return refusal;
-    if (web !== null) {
-      const scoped = await scopedPasskeyRequest(request, web, parsed.data, audit);
-      if (scoped !== null) return scoped;
-    }
+    if (web !== null) return await scopedPasskeyRequest(request, web, parsed.data);
     if (parsed.data.action === 'continue') {
       return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 403 });
     }
@@ -266,8 +251,7 @@ async function authenticate(
     const onOwner = (kiloUserId: string) => {
       attempt.userId = kiloUserId;
     };
-    const { ticket } = await verifyAuthentication(challengeId, response, onOwner);
-    return NextResponse.json({ ticket });
+    return NextResponse.json(await verifyAuthentication(challengeId, response, onOwner));
   } catch (error) {
     if (error instanceof PasskeyVerificationError) {
       // A refusal stored under the credential's owner hashes the owner's

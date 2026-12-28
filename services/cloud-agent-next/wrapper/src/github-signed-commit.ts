@@ -1,7 +1,12 @@
 import fs from 'node:fs/promises';
 import { z } from 'zod';
 import { FULL_COMMIT_HASH, immutableGit } from './commit-objects.js';
+import {
+  hardenedWorkloadGitOptions,
+  type WorkloadIdentity,
+} from './control-plane/workload-identity.js';
 import { gitCredentialRecordPath } from './control/git-credentials.js';
+import { MAX_SIGNED_COMMIT_GRAPHQL_BYTES } from './github-signed-commit-limits.js';
 import { git, type ExecResult, type GitOptions } from './utils.js';
 
 /**
@@ -33,7 +38,7 @@ const GITHUB_NETWORK_TIMEOUT_MS = 60_000;
 export const MAX_SIGNED_COMMIT_FILES = 1_000;
 export const MAX_SIGNED_COMMIT_FILE_BYTES = 4 * 1024 * 1024;
 export const MAX_SIGNED_COMMIT_TOTAL_BYTES = 4 * 1024 * 1024;
-export const MAX_SIGNED_COMMIT_GRAPHQL_BYTES = 6 * 1024 * 1024;
+export { MAX_SIGNED_COMMIT_GRAPHQL_BYTES };
 const MAX_SIGNED_COMMIT_MESSAGE_BYTES = 64 * 1024;
 const MAX_DIFF_BYTES = 8 * 1024 * 1024;
 const MAX_ERROR_DETAIL_CHARS = 300;
@@ -69,8 +74,10 @@ export type GitHubSignedCommitOptions = {
   /** The resolved clone URL of the repository to publish to. Defaults to the configured origin remote. */
   remoteUrl?: string;
   branch: string;
-  trackingUpstream: boolean;
+  /** The validated upstream remote-tracking ref, e.g. `origin/feature`; undefined means none. */
+  upstream: string | undefined;
   env?: NodeJS.ProcessEnv;
+  workload?: WorkloadIdentity;
   signal?: AbortSignal;
   log: (message: string) => void;
   fetchImpl?: typeof fetch;
@@ -265,6 +272,56 @@ async function resolveToken(
 
 type ApiResult = { status: number; body: unknown } | { error: string; unknown: boolean };
 
+/** 4xx is a definitive client rejection; 2xx and 5xx leave the remote outcome uncertain. */
+function isUncertainStatus(status: number): boolean {
+  return status < 400 || status >= 500;
+}
+
+function isSuccessStatus(status: number): boolean {
+  return status >= 200 && status < 300;
+}
+
+function abortError(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason;
+  if (reason instanceof Error) return reason;
+  return new Error(typeof reason === 'string' && reason !== '' ? reason : 'request aborted');
+}
+
+/**
+ * Reads a response body without losing stream, timeout, or caller-abort errors.
+ * Cancelling the reader releases a stalled body as soon as either signal fires,
+ * and the abort listener is always detached before returning.
+ */
+async function readResponseText(response: Response, signal: AbortSignal): Promise<string> {
+  if (signal.aborted) throw abortError(signal);
+  if (response.body === null) return '';
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const cancel = (reason: unknown): Promise<void> => reader.cancel(reason).catch(() => {});
+  const onAbort = (): void => {
+    void cancel(signal.reason);
+  };
+  signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    let text = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (signal.aborted) throw abortError(signal);
+      if (done) break;
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+    if (signal.aborted) throw abortError(signal);
+    return text;
+  } catch (error) {
+    void cancel(error);
+    throw error;
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+    reader.releaseLock();
+  }
+}
+
 async function requestGitHub(input: {
   path: string;
   token: string;
@@ -293,13 +350,32 @@ async function requestGitHub(input: {
       body: JSON.stringify(input.body),
       signal,
     });
-    let body: unknown;
+    let text: string;
     try {
-      body = await response.json();
-    } catch {
-      body = undefined;
+      text = await readResponseText(response, signal);
+    } catch (error) {
+      // A received 4xx status is a definitive rejection even when its body cannot be read.
+      if (!isUncertainStatus(response.status)) return { status: response.status, body: undefined };
+      throw error;
     }
-    return { status: response.status, body };
+    if (text.trim() === '') {
+      if (isSuccessStatus(response.status))
+        return {
+          error: `GitHub API returned an empty response (HTTP ${response.status})`,
+          unknown: true,
+        };
+      return { status: response.status, body: undefined };
+    }
+    try {
+      return { status: response.status, body: JSON.parse(text) as unknown };
+    } catch {
+      if (isSuccessStatus(response.status))
+        return {
+          error: `GitHub API returned an invalid JSON response (HTTP ${response.status})`,
+          unknown: true,
+        };
+      return { status: response.status, body: undefined };
+    }
   } catch (error) {
     if (input.signal?.aborted === true) return { error: 'cancelled', unknown: true };
     if (controller.signal.aborted) return { error: 'GitHub API request timed out', unknown: true };
@@ -647,12 +723,22 @@ function mutationError(
 export async function publishSignedCommit(
   options: GitHubSignedCommitOptions
 ): Promise<GitHubSignedCommitOutcome> {
-  const { workspacePath, branch, trackingUpstream, env, signal, log } = options;
+  const { workspacePath, branch, upstream, env, signal, log } = options;
+  const {
+    workload,
+    configArgs: gitConfigArgs,
+    spawn: workloadSpawn,
+    env: hardenedEnv,
+  } = hardenedWorkloadGitOptions(env, options.workload);
+  const trackingUpstream = upstream !== undefined;
   const fetchImpl = options.fetchImpl ?? fetch;
   const run = (args: string[], timeoutMs: number): Promise<ExecResult> =>
     git(args, {
       cwd: workspacePath,
-      ...(env === undefined ? {} : { env, inheritEnv: false }),
+      configArgs: gitConfigArgs,
+      ...(workloadSpawn === undefined ? {} : { spawn: workloadSpawn }),
+      env: hardenedEnv,
+      inheritEnv: false,
       timeoutMs,
       signal,
     });
@@ -660,7 +746,12 @@ export async function publishSignedCommit(
     args: string[],
     extra: Pick<GitOptions, 'maxOutputBytes' | 'stdin'> = {}
   ): Promise<ExecResult> =>
-    immutableGit(workspacePath, args, { timeoutMs: GITHUB_LOCAL_TIMEOUT_MS, signal, ...extra });
+    immutableGit(workspacePath, args, {
+      timeoutMs: GITHUB_LOCAL_TIMEOUT_MS,
+      signal,
+      ...(workload === undefined ? {} : { workload }),
+      ...extra,
+    });
   const localOid = async (ref: string): Promise<string | undefined> => {
     const result = await local(['rev-parse', '--verify', ref]);
     const value = result.exitCode === 0 ? result.stdout.trim() : '';
@@ -684,14 +775,8 @@ export async function publishSignedCommit(
     if (repository === null || repository.owner.toLowerCase() !== 'kilo-org')
       return { kind: 'not_required' };
     kiloOrg = true;
-    if (trackingUpstream) {
-      const upstream = await run(
-        ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'],
-        GITHUB_LOCAL_TIMEOUT_MS
-      );
-      if (upstream.exitCode !== 0 || !upstream.stdout.trim().startsWith('origin/'))
-        return unavailable('the branch tracks a remote other than origin');
-    }
+    if (upstream !== undefined && !upstream.startsWith('origin/'))
+      return unavailable('the branch tracks a remote other than origin');
     const token = await resolveToken(repository, env);
     if (token === undefined)
       return unavailable('no GitHub credential is available for the repository');
@@ -856,7 +941,9 @@ export async function publishSignedCommit(
           return unavailable(
             'the local history is not on the remote, so the branch cannot be created through the API'
           );
-        return failed(`GitHub could not create the branch: ${detail || `HTTP ${created.status}`}`);
+        return failed(`GitHub could not create the branch: ${detail || `HTTP ${created.status}`}`, {
+          unknown: isUncertainStatus(created.status),
+        });
       }
     }
 
@@ -870,12 +957,26 @@ export async function publishSignedCommit(
     if ('error' in mutation) return failed(mutation.error, { unknown: mutation.unknown });
     const parsed = CommitMutationSchema.safeParse(mutation.body);
     if (!parsed.success)
-      return failed(`GitHub API returned an unexpected response (HTTP ${mutation.status})`);
+      return failed(`GitHub API returned an unexpected response (HTTP ${mutation.status})`, {
+        unknown: isUncertainStatus(mutation.status),
+      });
     const failure = mutationError(parsed.data, mutation.status);
     const oid = parsed.data.data?.createCommitOnBranch?.commit.oid;
-    if (mutation.status < 200 || mutation.status >= 300 || oid === undefined)
+    if (mutation.status < 200 || mutation.status >= 300) {
+      const uncertain = isUncertainStatus(mutation.status);
+      return failed(failure.reason, {
+        unknown: uncertain,
+        remoteBranchChanged: !uncertain && failure.stale,
+      });
+    }
+    if ((parsed.data.errors ?? []).length > 0)
       return failed(failure.reason, { remoteBranchChanged: failure.stale });
-    if (!FULL_COMMIT_HASH.test(oid)) return failed('GitHub returned an invalid commit object');
+    if (oid === undefined)
+      return failed(`GitHub API returned an unexpected response (HTTP ${mutation.status})`, {
+        unknown: true,
+      });
+    if (!FULL_COMMIT_HASH.test(oid))
+      return failed('GitHub returned an invalid commit object', { unknown: true });
 
     log(`auto-commit: GitHub created signed commit ${oid}`);
     const localSync = await syncLocal({

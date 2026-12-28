@@ -1,4 +1,6 @@
 import { Hono } from 'hono';
+import { trpcServer } from '@hono/trpc-server';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import type * as KiloTokenAuthModule from '@kilocode/worker-utils/kilo-token-auth';
@@ -11,6 +13,9 @@ import type * as ValidateKiloTokenModule from '../validate-kilo-token.js';
 import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
 import type { HonoContext } from '../hono-context.js';
 import type { Env } from '../types.js';
+import { router } from '../router/auth.js';
+import { getSandboxSelectionOptions } from '../router/handlers/sandbox-selection.js';
+import { createTrpcContext } from '../trpc-context.js';
 
 vi.mock('../validate-kilo-token.js', async () => {
   const actual = await vi.importActual<typeof ValidateKiloTokenModule>('../validate-kilo-token.js');
@@ -56,6 +61,12 @@ vi.mock('../logger.js', () => {
   };
 });
 
+const { membership, offers } = vi.hoisted(() => ({ membership: vi.fn(), offers: vi.fn() }));
+vi.mock('../db/pg.js', () => ({ getPgDb: () => ({}) }));
+vi.mock('../router/handlers/organization-membership.js', () => ({
+  assertOrganizationMembership: membership,
+}));
+vi.mock('../sandbox-selection.js', () => ({ getSandboxSelectionCapabilities: offers }));
 const { authMiddleware, sessionReaderResourceMetadata } = await import('./auth.js');
 const { validateKiloToken } = await import('../validate-kilo-token.js');
 
@@ -136,6 +147,94 @@ describe('UTS allocation-offers admission', () => {
     expect(secret.get).not.toHaveBeenCalled();
     expect(validateKiloToken).not.toHaveBeenCalled();
     expect(findKiloUserPepper).toHaveBeenCalledWith('postgres://fixture', claims.sub);
+  });
+
+  describe('forwarded mobile offers over HTTP', () => {
+    const read = KILO_API_UTS_SCOPES.cloudAgentSessionsRead;
+    const write = KILO_API_UTS_SCOPES.codeReviewsWrite;
+    const input = { kilocodeOrganizationId: organizationId, capability: 'review' };
+    const data = { enabled: true, options: [] };
+
+    async function query(
+      scope: string | null,
+      target: object,
+      org: string | null = organizationId
+    ) {
+      const server = new Hono<HonoContext>();
+      server.use('/trpc/*', authMiddleware);
+      server.use(
+        '/trpc/*',
+        trpcServer({
+          router: router({ getSandboxSelectionOptions }),
+          endpoint: '/trpc',
+          createContext: createTrpcContext,
+        })
+      );
+      const url = new URL('https://worker.test/trpc/getSandboxSelectionOptions');
+      url.searchParams.set('input', JSON.stringify(target));
+      const headers = new Headers();
+      if (scope !== null) {
+        const bearer = await mint({
+          aud: 'kilo-api',
+          client_id: 'kilo-mobile',
+          scope,
+          org: org ?? undefined,
+        });
+        headers.set('authorization', `Bearer ${bearer}`);
+      }
+      return server.request(
+        url,
+        { headers },
+        {
+          ENVIRONMENT: 'development',
+          HYPERDRIVE: { connectionString: 'postgres://fixture' },
+          UTS_FEED: (await fixture).feed,
+        }
+      );
+    }
+
+    it('rechecks live SSO before admitting a mobile organization grant', async () => {
+      admitsInteractiveOrganizationCredential.mockResolvedValueOnce(false);
+      expect((await query(read, input)).status).toBe(403);
+      expect(membership).not.toHaveBeenCalled();
+      expect(offers).not.toHaveBeenCalled();
+    });
+
+    it.each([read, write])('returns live review offers under %s', async scope => {
+      offers.mockResolvedValueOnce(data);
+      const response = await query(scope, input);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ result: { data } });
+      expect(membership).toHaveBeenCalledWith(expect.anything(), claims.sub, organizationId);
+      expect(offers).toHaveBeenCalledWith(
+        expect.anything(),
+        { userId: claims.sub, orgId: organizationId },
+        expect.objectContaining({ capability: 'review' })
+      );
+      expect(validateKiloToken).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['anonymous', null, input, organizationId, 401],
+      ['wrong scope', KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, input, organizationId, 403],
+      ['personal grant', read, input, null, 403],
+      ['missing tenant', read, {}, organizationId, 403],
+      ['foreign tenant', read, input, '22222222-2222-4222-8222-222222222222', 403],
+      [
+        'general settings with review grant',
+        write,
+        { kilocodeOrganizationId: organizationId, repositoryType: 'github' },
+        organizationId,
+        403,
+      ],
+    ] as const)(
+      'refuses %s before looking up offers',
+      async (_label, scope, target, org, status) => {
+        expect((await query(scope, target, org)).status).toBe(status);
+        expect(membership).not.toHaveBeenCalled();
+        expect(offers).not.toHaveBeenCalled();
+      }
+    );
   });
 
   it('accepts an organization message-result grant only on its own exact GET', async () => {

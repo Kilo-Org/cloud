@@ -33,7 +33,6 @@ function scopeView(roots: ScopeGrantView['memberRoots']): ScopeGrantView {
   return {
     scopeId: 'scope_1',
     expectedOrganizationId: null,
-    memberRootKiloSessionIds: roots.map(root => root.kiloSessionId),
     memberRoots: roots,
   };
 }

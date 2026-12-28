@@ -10,7 +10,7 @@ identity:
   kind: gcp-oidc
   serviceAccountEmail: kwf-scanner@kilocode.iam.gserviceaccount.com
   subject: '106644449633204944029'
-secrets: [KWF_ORCAROUTER_API_KEY, KWF_SLACK_ALERT_WEBHOOK_URL]
+secrets: [KWF_ORCAROUTER_API_KEY, KWF_SLACK_ALERT_WEBHOOK_URL, KWF_SLACK_FEED_WEBHOOK_URL]
 scopes:
   - uts:bot-token.mint
   - internal-read-proxy:axiom.read
@@ -19,6 +19,7 @@ scopes:
   - internal-read-proxy:sentry.read
   - internal-read-proxy:posthog.read
   - internal-read-proxy:pylon.read
+  - internal-read-proxy:perf-profile.read
 
 # Three disjoint single-repo entries so STS mechanically requires `repositories` in every request
 # and never mints a multi-repo token.

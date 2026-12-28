@@ -1,3 +1,5 @@
+import type { CodeReviewPlatform } from '@kilocode/app-shared/code-review';
+
 /**
  * Git URL Utilities
  *
@@ -26,7 +28,7 @@
 export function extractRepoFromGitUrl(gitUrl: string | null | undefined): string | undefined {
   if (!gitUrl) return undefined;
 
-  const sshMatch = gitUrl.match(/^git@[^:]+:(.+?)(?:\.git)?$/);
+  const sshMatch = gitUrl.match(/^git@[^:]+:(.+?)(?:\.git)?$/i);
   if (sshMatch) {
     return sshMatch[1];
   }
@@ -37,8 +39,8 @@ export function extractRepoFromGitUrl(gitUrl: string | null | undefined): string
     if (pathParts.length >= 2) {
       // For clone URLs (ending in .git), use the full path (supports nested GitLab groups)
       const fullPath = pathParts.join('/');
-      if (fullPath.endsWith('.git')) {
-        return fullPath.replace(/\.git$/, '');
+      if (/\.git$/i.test(fullPath)) {
+        return fullPath.replace(/\.git$/i, '');
       }
       // GitLab uses /-/ to separate the project path from resource paths
       // (e.g. gitlab.com/group/subgroup/project/-/merge_requests/1)
@@ -46,7 +48,8 @@ export function extractRepoFromGitUrl(gitUrl: string | null | undefined): string
       if (dashIdx >= 2) {
         return pathParts.slice(0, dashIdx).join('/');
       }
-      if (url.hostname === 'gitlab.com') {
+      const hostname = url.hostname.toLowerCase();
+      if (hostname === 'gitlab.com') {
         return fullPath;
       }
       return `${pathParts[0]}/${pathParts[1]}`;
@@ -58,19 +61,19 @@ export function extractRepoFromGitUrl(gitUrl: string | null | undefined): string
   return undefined;
 }
 
-export type GitPlatform = 'github' | 'gitlab' | 'bitbucket';
+export type GitPlatform = CodeReviewPlatform;
 
 export function buildRepoBrowseUrl(gitUrl: string | null | undefined): string | undefined {
   if (!gitUrl) return undefined;
 
-  const sshMatch = gitUrl.match(/^git@([^:]+):(.+?)(?:\.git)?$/);
+  const sshMatch = gitUrl.match(/^git@([^:]+):(.+?)(?:\.git)?$/i);
   if (sshMatch) {
-    return `https://${sshMatch[1]}/${sshMatch[2]}`;
+    return `https://${sshMatch[1].toLowerCase()}/${sshMatch[2]}`;
   }
 
   try {
     const url = new URL(gitUrl);
-    const pathname = url.pathname.replace(/\.git$/, '');
+    const pathname = url.pathname.replace(/\.git$/i, '');
     // For non-browseable protocols (e.g. ssh://git@github.com/owner/repo.git),
     // url.origin is null — force https:// so the result is a clickable URL.
     const origin =
@@ -86,19 +89,21 @@ export function buildRepoBrowseUrl(gitUrl: string | null | undefined): string | 
 export function detectGitPlatform(gitUrl: string | null | undefined): GitPlatform | undefined {
   if (!gitUrl) return undefined;
 
-  let hostname: string | undefined;
+  let rawHostname: string;
 
   // SSH format: git@host:...
   const sshMatch = gitUrl.match(/^git@([^:]+):/);
   if (sshMatch) {
-    hostname = sshMatch[1];
+    rawHostname = sshMatch[1];
   } else {
     try {
-      hostname = new URL(gitUrl).hostname;
+      rawHostname = new URL(gitUrl).hostname;
     } catch {
       return undefined;
     }
   }
+
+  const hostname = rawHostname.toLowerCase();
 
   if (hostname === 'github.com') return 'github';
   if (hostname === 'gitlab.com') return 'gitlab';

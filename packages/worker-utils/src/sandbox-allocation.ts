@@ -1,22 +1,9 @@
 import { z } from 'zod';
+import { sandboxAllocationSchema, type SandboxAllocation } from '@kilocode/app-shared/cloud-agent';
 import { AWS_EC2_INSTANCE_TYPES, type AwsEc2InstanceType } from './aws-ec2';
 import type { SandboxProviderId } from './sandbox-provider-capabilities';
 
-export const sandboxAllocationSchema = z.enum([
-  'isolated-standard',
-  'cloudflare-single',
-  'cloudflare-shared',
-  'cloudflare-containers-standard-3',
-  'cloudflare-containers-standard-4',
-  'vercel-small',
-  'vercel-large',
-  'aws-ec2-4g',
-  'aws-ec2-8g',
-  'aws-ec2-8g-4vcpu',
-  'aws-ec2-16g',
-]);
-
-export type SandboxAllocation = z.infer<typeof sandboxAllocationSchema>;
+export { sandboxAllocationSchema, type SandboxAllocation };
 
 /**
  * Cloudflare instance types offered for DO-managed containers. The allocation
@@ -45,6 +32,14 @@ export const SELECTABLE_SANDBOX_ALLOCATIONS = [
 
 /** Allocation auto-routed containers sessions run when the owner picks nothing. */
 export const CLOUDFLARE_CONTAINERS_DEFAULT_ALLOCATION = 'cloudflare-containers-standard-3' as const;
+
+/**
+ * Allocation provisioned for environment setup sessions. Build pricing and
+ * session provisioning both read this key so the quoted setup size cannot
+ * drift from the provisioned one.
+ */
+export const CLOUDFLARE_CONTAINERS_SETUP_ALLOCATION =
+  'cloudflare-containers-standard-4' as const satisfies SandboxAllocation;
 
 /**
  * Native containers size for new sessions that would have used Cloudflare

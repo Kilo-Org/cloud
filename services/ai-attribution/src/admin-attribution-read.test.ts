@@ -21,11 +21,21 @@ jest.mock('./dos/AttributionTracker.do', () => {
   };
 });
 
+import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import {
+  serviceClaims,
+  signToken,
+  testSigner,
+  type TestSigner,
+} from '@kilocode/sts-contracts/testing';
 import type { HonoContext } from './ai-attribution.worker';
 import { AttributionTrackerDO } from './dos/AttributionTracker.do';
 import type { AttributionsMetadataSelect } from './db/sqlite-schema';
+import { ADMIN_READ_ROUTE, AI_ATTRIBUTION_STS_AUDIENCE } from './util/admin-credential';
 
-const ADMIN_SECRET = 'test-admin-secret';
+const ISSUER = STS_ISSUERS.production;
+const JWKS_URL = `${ISSUER}/.well-known/jwks.json`;
+const ORIGIN = 'https://ai-attribution.kiloapps.io';
 const TARGET = { organization_id: 'org-1', project_id: 'project-1', file_path: 'src/index.ts' };
 
 type QueryResults = unknown[];
@@ -34,8 +44,11 @@ function scriptedQueryChain(results: QueryResults[]) {
   const chain = {
     from: () => chain,
     innerJoin: () => chain,
+    leftJoin: () => chain,
     where: () => chain,
+    groupBy: () => chain,
     orderBy: () => chain,
+    limit: () => chain,
     all: () => results.shift() ?? [],
   };
   return { select: () => chain };
@@ -66,8 +79,9 @@ function metadata(branch: string, id: number): AttributionsMetadataSelect {
 
 const env = () =>
   ({
-    ENVIRONMENT: 'development',
-    ADMIN_SECRET: { get: async () => ADMIN_SECRET },
+    ENVIRONMENT: 'production',
+    STS_ENVIRONMENT: 'production',
+    STS_RESOURCE_ORIGIN: ORIGIN,
   }) as unknown as HonoContext['Bindings'];
 
 describe('AttributionTrackerDO reads', () => {
@@ -105,8 +119,23 @@ describe('AttributionTrackerDO reads', () => {
 
   it('counts any stored branch string as data', () => {
     const rows = [metadata('constructor', 1), metadata('__proto__', 2), metadata('main', 3)];
-    const lineRows = [{ line_hash: 'constructor', line_number: 1 }];
-    const tracker = trackerWith([rows, lineRows, [], [], [], [], []]);
+    const groupRows = [
+      { status: 'accepted', branch: 'constructor', count: 1 },
+      { status: 'accepted', branch: '__proto__', count: 1 },
+      { status: 'accepted', branch: 'main', count: 1 },
+    ];
+    const addedLines = [
+      { id: 1, attributions_metadata_id: 1, line_number: 1, line_hash: 'constructor' },
+    ];
+    const tracker = trackerWith([
+      groupRows,
+      groupRows,
+      [{ count: 1 }],
+      [{ count: 0 }],
+      rows,
+      addedLines,
+      [],
+    ]);
 
     const { summary } = tracker.getDebugData(TARGET);
 
@@ -125,13 +154,42 @@ describe('AttributionTrackerDO reads', () => {
 });
 
 describe('admin attribution routes', () => {
+  let signer: TestSigner;
+
+  beforeAll(async () => {
+    signer = await testSigner();
+  });
+
   const request = async (path: string) => {
     const { default: app } = await import('./ai-attribution.worker');
-    return app.request(path, { headers: { 'X-Admin-Secret': ADMIN_SECRET } }, env());
+    const bearer = await signToken(
+      signer,
+      serviceClaims({
+        issuer: ISSUER,
+        workload: 'web',
+        audience: AI_ATTRIBUTION_STS_AUDIENCE,
+        scope: ADMIN_READ_ROUTE.scope,
+      })
+    );
+    const ctx = {
+      waitUntil() {},
+      passThroughOnException() {},
+      props: {},
+    };
+    return app.request(path, { headers: { authorization: `Bearer ${bearer}` } }, env(), ctx);
   };
 
   beforeEach(() => {
     mockTracker = undefined;
+    jest.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url === JWKS_URL) return Response.json(signer.jwks);
+      return new Response(null, { status: 404 });
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
   it('serves stored hash strings as they are stored', async () => {
@@ -157,7 +215,8 @@ describe('admin attribution routes', () => {
 
   it('serves branch counts as numbers for any stored branch string', async () => {
     const rows = [metadata('constructor', 1), metadata('constructor', 2)];
-    mockTracker = trackerWith([rows, [], [], [], []]);
+    const groupRows = [{ status: 'accepted', branch: 'constructor', count: 2 }];
+    mockTracker = trackerWith([groupRows, groupRows, [{ count: 0 }], [{ count: 0 }], rows, [], []]);
 
     const response = await request(
       '/admin/debug-data?organization_id=org-1&project_id=project-1&file_path=src%2Findex.ts'

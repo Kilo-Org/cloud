@@ -156,20 +156,24 @@ way, including Apple from connected accounts.
    email addresses beyond what existing sign-in code already records.
 3. Unknown input at a pending-link boundary MUST be validated before use.
 
-### ChatGPT identities after account deletion
+### ChatGPT identities after unlinking or account deletion
 
-To combat account pooling, deleting a blocked account must not free its
-ChatGPT identity for use on another Kilo account.
+To combat account pooling, a ChatGPT identity that was linked to one Kilo
+account must not move to another.
 
-1. If an account was already blocked when deletion disabled access, its
-   linked ChatGPT identity MUST remain unavailable for signup or linking
-   until an administrator releases the reservation. Changing the identity's
-   email MUST NOT bypass the reservation.
-2. The block applied by deletion itself MUST NOT prevent future reuse of
-   a ChatGPT identity. Explicit unlinking does not reserve the identity.
-3. A refusal due to this reservation MUST log the operation and an opaque
+1. When a ChatGPT identity leaves an account by unlinking, an enterprise SSO
+   settlement, or a sign-in reset, the same account MUST be able to link it
+   again, and signup or linking on any other account MUST be refused.
+2. When an account is deleted, every ChatGPT identity it has or had MUST be
+   refused for signup and linking on every account. The reservation MUST NOT
+   keep a reference to the deleted account.
+3. A reservation MUST hold until an administrator releases it. Changing the
+   identity's email MUST NOT bypass it.
+4. The web app MUST warn about this before a ChatGPT account is linked or
+   unlinked. User-facing copy MUST NOT show a reservation ID.
+5. A refusal due to this reservation MUST log the operation and an opaque
    reservation ID, without the provider subject, email, or identity hash.
-4. Administrators MUST be able to look up that ID and release that specific
+6. Administrators MUST be able to look up that ID and release that specific
    reservation after verification. Releases MUST be audited. A previous ID
    MUST NOT release a subsequent reservation for the same identity.
 
@@ -209,3 +213,8 @@ None.
 ### 2026-12-18 -- Account pooling prevention
 
 - Added enforcement logging and administrator lookup and release of reservations.
+
+### 2026-12-28 -- ChatGPT identities stay with one account
+
+- Unlinking and every account deletion now reserve the ChatGPT identity, not
+  only deletion of a blocked account.

@@ -6,6 +6,8 @@ import { sentryRootSpan } from '@kilocode/web-shared/lib/getRootSpan';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { OPENROUTER_BYOK_COST_MULTIPLIER } from '@kilocode/web-shared/lib/ai-gateway/processUsage.constants';
+import { isErrorFinishReason } from '@kilocode/web-shared/lib/ai-gateway/finishReason';
+import { isUpstreamAccountError } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-codes';
 import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import type {
   JustTheCostsUsageStats,
@@ -15,6 +17,31 @@ import type {
   VercelProviderAttempt,
   VercelProviderMetaData,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
+
+export const MAX_RESPONSE_CONTENT_CHARS = 64 * 1024;
+
+/**
+ * The most of one upstream answer the gateway holds in memory at once: a whole non-streamed body,
+ * or one SSE event. It is far above any real completion or embeddings batch and only stops a
+ * broken or hostile upstream from exhausting the function; it is not a logging limit.
+ */
+export const MAX_BUFFERED_UPSTREAM_BYTES = 128 * 1024 * 1024;
+
+export class UpstreamResponseTooLargeError extends Error {
+  constructor() {
+    super(`The upstream sent more than ${MAX_BUFFERED_UPSTREAM_BYTES} bytes at once`);
+    this.name = 'UpstreamResponseTooLargeError';
+  }
+}
+
+/** Limit only the diagnostic text sample. Keep parsing subsequent events for usage. */
+export function appendResponseContent(current: string, addition: string): string {
+  if (addition === '' || current.length >= MAX_RESPONSE_CONTENT_CHARS) return current;
+  const remaining = MAX_RESPONSE_CONTENT_CHARS - current.length;
+  if (addition.length <= remaining) return current + addition;
+  // A substring can keep the entire original delta alive in V8. Copy the prefix.
+  return current + Buffer.from(addition.slice(0, remaining), 'utf16le').toString('utf16le');
+}
 
 export const vercelProviderMetadataSchema = z.looseObject({
   gateway: z
@@ -264,7 +291,7 @@ export function computeOpenRouterCostFields(
 
 function parseUsd(value: string | undefined): number {
   const usd = parseFloat(value ?? '0');
-  return isNaN(usd) ? 0 : usd;
+  return Number.isFinite(usd) && usd > 0 ? usd : 0;
 }
 
 /**
@@ -357,12 +384,8 @@ function findVercelServingProviderAttempt(
 }
 
 /**
- * Extracts whether the Vercel AI Gateway served the request with BYOK credentials.
- *
- * The gateway reports per-attempt `credentialType` ("byok" | "system") in
- * `provider_metadata.gateway.routing.modelAttempts[].providerAttempts[]`. We look
- * at the successful provider attempt within the successful model attempt. Returns
- * `null` when credentialType is absent or no successful attempt is found.
+ * Read Vercel's credential type, not the key owner. At both model and provider level,
+ * use the last attempt if none succeeded. An unknown credential type yields null.
  */
 export function extractVercelIsByok(
   vercelGateway: NonNullable<VercelProviderMetaData['gateway']> | undefined | null
@@ -450,7 +473,7 @@ export function usageContextReportFields(usageContext: MicrodollarUsageContext):
  * Identifies why usage could not be read without the error message, which for
  * `JSON.parse` quotes the upstream body.
  */
-function describeUsageReadError(error: unknown) {
+export function describeUsageReadError(error: unknown) {
   if (error instanceof z.ZodError) {
     return {
       errorName: 'ZodError',
@@ -469,30 +492,18 @@ function describeUsageReadError(error: unknown) {
   return { errorName: hasName ? error.name : typeof error };
 }
 
-const ACCOUNT_ERROR_CODES = new Set<unknown>([401, 402, 403, '401', '402', '403']);
-const ACCOUNT_ERROR_TYPES = new Set<unknown>([
-  'authentication_error',
-  'permission_error',
-  'billing_error',
-  'invalid_api_key',
-  'insufficient_quota',
-  'billing_hard_limit_reached',
-]);
-
-function isAccountError(error: UpstreamStreamError): boolean {
-  return (
-    ACCOUNT_ERROR_CODES.has(error.code) ||
-    ACCOUNT_ERROR_TYPES.has(error.code) ||
-    ACCOUNT_ERROR_TYPES.has(error.type) ||
-    ACCOUNT_ERROR_TYPES.has(error.error_type) ||
-    ACCOUNT_ERROR_TYPES.has(error.metadata?.error_type)
-  );
+/** An upstream error identifier that is short and token-shaped, so it is safe to log. */
+function errorToken(value: unknown): string | number | undefined {
+  if (typeof value === 'number') return value;
+  return typeof value === 'string' && /^[\w.:-]{1,64}$/.test(value) ? value : undefined;
 }
 
 /**
- * Reports an error event received inside an upstream SSE stream. Transient
- * upstream failures (timeouts, overloads, dropped streams) are only logged, since
- * they are frequent and not actionable. Authentication, permission, and billing
+ * Reports an error event received inside an upstream SSE stream, named by its code
+ * or type only: the upstream's message can quote prompt content or a credential.
+ *
+ * Transient upstream failures (timeouts, overloads, dropped streams) are only logged,
+ * since they are frequent and not actionable. Authentication, permission, and billing
  * failures on Kilo-owned credentials, including organization custom LLM keys,
  * are sent to Sentry, since Kilo's provider keys or upstream account need
  * attention. On user credentials (BYOK keys, ChatGPT subscriptions) they are
@@ -507,21 +518,52 @@ export function reportUpstreamStreamError(params: {
   sentryExtra: Record<string, unknown>;
 }) {
   const { label, source, error, usesUserCredentials, logContext, sentryExtra } = params;
-  const message = `${label}: ${error.message ?? 'unknown'}`;
-  if (!usesUserCredentials && isAccountError(error)) {
+  const code = errorToken(error.code);
+  const errorType =
+    errorToken(error.error_type) ??
+    errorToken(error.metadata?.error_type) ??
+    errorToken(error.type);
+  const message = `${label}: ${code ?? errorType ?? 'unknown'}`;
+  if (!usesUserCredentials && isUpstreamAccountError(error)) {
     captureException(new Error(message), { tags: { source }, extra: sentryExtra });
     return;
   }
   console.warn(message, {
     source,
-    code: error.code,
-    error_type: error.error_type ?? error.metadata?.error_type ?? error.type,
+    code,
+    error_type: errorType,
     uses_user_credentials: usesUserCredentials,
     ...logContext,
   });
 }
 
 export type ResponseTiming = Pick<NotYetCostedUsageStats, 'latency' | 'generation_time'>;
+
+const JSON_CONTENT_TYPE = /^application\/(?:[\w.-]+\+)?json\s*(?:;|$)/i;
+const EVENT_STREAM_CONTENT_TYPE = /^text\/event-stream\s*(?:;|$)/i;
+
+export function isJsonContentType(contentType: string | null | undefined): boolean {
+  return contentType != null && JSON_CONTENT_TYPE.test(contentType);
+}
+
+export function isEventStreamContentType(contentType: string | null | undefined): boolean {
+  return contentType != null && EVENT_STREAM_CONTENT_TYPE.test(contentType);
+}
+
+/**
+ * Whether a chat completions response body is a non-streamed JSON document rather than an
+ * SSE stream. Shared by the usage tap selection and the response rewriter so both take the
+ * same branch for `application/*+json`, mixed-case media types, and responses whose content
+ * type is missing or reports only the requested streaming mode.
+ */
+export function isJsonResponseBody(
+  contentType: string | null | undefined,
+  isStreaming: boolean | undefined
+): boolean {
+  if (isJsonContentType(contentType)) return true;
+  if (isEventStreamContentType(contentType)) return false;
+  return isStreaming !== true;
+}
 
 export async function parseUsageWithRecovery(
   response: Response,
@@ -558,9 +600,7 @@ export async function parseUsageWithRecovery(
       finish_reason: null,
       latency: null,
       generation_time: null,
-      streamed: contentType?.includes('application/json')
-        ? false
-        : contentType?.includes('text/event-stream') || context.isStreaming,
+      streamed: !isJsonResponseBody(contentType, context.isStreaming),
       cancelled: null,
       status_code: response.status,
       cost_mUsd: 0,
@@ -583,7 +623,7 @@ export async function parseUsageWithRecovery(
  *   total response time.
  * Both are null when `firstAt` was never observed.
  */
-function responseTiming(
+export function responseTiming(
   firstAt: number | null,
   finalAt: number | null,
   requestStartedAt: number | undefined
@@ -600,7 +640,7 @@ function responseTiming(
 
 const isWhitespace = (text: string) => text.trim() === '';
 
-function reportTimeToFirstToken(
+export function reportTimeToFirstToken(
   attribute: string,
   requestStartedAt: number | undefined,
   firstTokenAt: number
@@ -640,8 +680,10 @@ export async function drainSseStream(
   let finalEventAt: number | null = null;
   let malformedEventCount = 0;
   let firstMalformedEventError: unknown;
+  let bytesSinceEvent = 0;
   const sseStreamParser = createParser({
     onEvent(event) {
+      bytesSinceEvent = 0;
       const now = performance.now();
       finalEventAt = now;
       let generatedOutput = false;
@@ -672,6 +714,8 @@ export async function drainSseStream(
         reachedEof = true;
         break;
       }
+      bytesSinceEvent += value.byteLength;
+      if (bytesSinceEvent > MAX_BUFFERED_UPSTREAM_BYTES) throw new UpstreamResponseTooLargeError();
       sseStreamParser.feed(decoder.decode(value, { stream: true }));
     }
   } catch (error) {
@@ -709,6 +753,94 @@ export async function drainSseStream(
   };
 }
 
+/** Mutable parser state read once the stream has been drained. */
+export type SseUsageStreamState = {
+  messageId: string | null;
+  model: string | null;
+  responseContent: string;
+  reportedError: boolean;
+  inference_provider: string | null;
+  finish_reason: unknown;
+  hasUsage: boolean;
+};
+
+const SSE_USAGE_STREAM_APIS = {
+  generate_content: 'Generate Content',
+  messages: 'Messages',
+  responses: 'Responses',
+} as const;
+
+export type SseUsageStreamApi = keyof typeof SSE_USAGE_STREAM_APIS;
+
+export function createSseUsageStreamState(statusCode: number): SseUsageStreamState {
+  return {
+    messageId: null,
+    model: null,
+    responseContent: '',
+    reportedError: statusCode >= 400,
+    inference_provider: null,
+    finish_reason: null,
+    hasUsage: false,
+  };
+}
+
+/** Ends the request span, drains the stream, warns on missing usage, and returns core props. */
+export async function processSseUsageStream(
+  api: SseUsageStreamApi,
+  stream: ReadableStream<Uint8Array>,
+  onEvent: (event: EventSourceMessage) => boolean,
+  openrouterRequestSpan: Span | undefined,
+  context: {
+    kiloUserId: string;
+    provider: ProviderType;
+    statusCode: number;
+    requestStartedAt: number | undefined;
+  },
+  state: SseUsageStreamState
+): Promise<NotYetCostedUsageStats> {
+  const { kiloUserId, provider, statusCode, requestStartedAt } = context;
+  openrouterRequestSpan?.end();
+  const streamProcessingSpan = startInactiveSpan({
+    name: `${api.replace('_', '-')}-stream-processing`,
+    op: 'performance',
+  });
+  const { wasAborted, malformedEventCount, timing } = await drainSseStream(
+    stream,
+    onEvent,
+    streamProcessingSpan,
+    requestStartedAt,
+    `${api}.time_to_first_token_ms`,
+    () => ({ kiloUserId, provider, messageId: state.messageId, model: state.model })
+  );
+
+  if (!state.reportedError && !state.hasUsage) {
+    captureMessage(`SUSPICIOUS: No usage in ${SSE_USAGE_STREAM_APIS[api]} API stream`, {
+      level: 'warning',
+      tags: { source: `${api}_usage_processing` },
+      extra: { kiloUserId, provider, messageId: state.messageId, model: state.model },
+    });
+  }
+
+  return {
+    messageId: state.messageId,
+    hasError:
+      state.reportedError ||
+      wasAborted ||
+      malformedEventCount > 0 ||
+      isErrorFinishReason(state.finish_reason),
+    model: state.model,
+    responseContent: state.responseContent,
+    inference_provider: state.inference_provider,
+    finish_reason: state.finish_reason,
+    latency: timing.latency,
+    generation_time: timing.generation_time,
+    streamed: true,
+    cancelled: null,
+    wasAborted,
+    status_code: statusCode,
+  } satisfies NotYetCostedUsageStats;
+}
+
 /** The parsed JSON of a response body, or why the body is not JSON. */
 export type ParsedJson = { value: unknown } | { error: unknown };
 
@@ -725,21 +857,32 @@ export type ReadResponseBody = { text: string; json: ParsedJson };
 
 /**
  * Reads a non-streamed response body as text, timing its non-whitespace chunks.
- * Rejects with the body's own error when the read fails.
+ * Rejects with the body's own error when the read fails, and with
+ * `UpstreamResponseTooLargeError` for a body too large to hold.
  */
 export async function readResponseText(
   stream: ReadableStream<Uint8Array>,
-  requestStartedAt: number | undefined
+  requestStartedAt: number | undefined,
+  onChunk?: (chunk: Uint8Array, totalBytes: number) => void
 ): Promise<{ text: string; timing: ResponseTiming }> {
   let firstChunkAt: number | null = null;
   let finalChunkAt: number | null = null;
   const reader = stream.getReader();
   const decoder = new TextDecoder();
   let text = '';
+  let totalBytes = 0;
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > MAX_BUFFERED_UPSTREAM_BYTES) {
+        const error = new UpstreamResponseTooLargeError();
+        // A tee's cancellation waits for its sibling; do not wait for it.
+        void reader.cancel(error).catch(() => undefined);
+        throw error;
+      }
+      onChunk?.(value, totalBytes);
       const chunk = decoder.decode(value, { stream: true });
       if (!isWhitespace(chunk)) {
         finalChunkAt = performance.now();

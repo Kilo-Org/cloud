@@ -1,6 +1,12 @@
+import {
+  FEED_HEAD_TYPE as CanonicalFeedHeadType,
+  FEED_INLINE_LIST_MAX_BYTES as CanonicalFeedInlineListMaxBytes,
+  FEED_SHARD_COUNT as CanonicalFeedShardCount,
+} from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   FEED_FETCH_TIMEOUT_MS,
+  FEED_HEAD_TYPE,
   FEED_MAX_HEAD_AGE_MS,
   FEED_MAX_FETCHED_HEAD_AGE_MS,
   FEED_MAX_FUTURE_MS,
@@ -10,11 +16,17 @@ import {
   FEED_SHARD_COUNT,
   FEED_WAIT_AFTER_MS,
   createVerifier,
+  orgMembershipRevocationKey,
   type VerifyResult,
 } from '../src/index';
 import { MAX_WAITERS_PER_DEPENDENCY, newCallScope } from '../src/flight';
 import { importKeySet } from '../src/jwks';
-import { createRevocationFeed, FeedHeadPayloadSchema } from '../src/revocation';
+import {
+  FEED_INLINE_LIST_MAX_BYTES,
+  createRevocationFeed,
+  FeedHeadPayloadSchema,
+  RevocationListWireSchema,
+} from '../src/revocation';
 import {
   SCOPE,
   UTS_FEED_KID,
@@ -55,6 +67,17 @@ function advance(ms: number): void {
   vi.setSystemTime(Date.now() + ms);
 }
 
+/**
+ * Waits for the feed's async work without touching the fake Date clock: `vi.waitFor` advances
+ * fake timers by its poll interval, which would blur the exact head-age boundary under test.
+ */
+async function waitForFeedCalls(expected: number): Promise<void> {
+  for (let attempt = 0; attempt < 1_000 && h.feed.calls < expected; attempt += 1) {
+    await new Promise(resolve => setTimeout(resolve, 1));
+  }
+  expect(h.feed.calls).toBe(expected);
+}
+
 /** A UTS access token living `lifetimeSeconds`, issued now. */
 async function verify(lifetimeSeconds = 600): Promise<VerifyResult> {
   const token = await sign(h.uts, utsClaims({ exp: nowSeconds() + lifetimeSeconds }));
@@ -79,6 +102,7 @@ describe('request-driven revalidation', () => {
       2,
       false,
     ],
+    ['a request with a head at 30 s old waits for the refresh', FEED_WAIT_AFTER_MS, 2, true],
     ['a request with a head over 30 s old waits for the refresh', FEED_WAIT_AFTER_MS + 1, 2, true],
   ])('%s', async (_name, after, fetches, waits) => {
     expect(await verify()).toMatchObject({ ok: true });
@@ -92,7 +116,7 @@ describe('request-driven revalidation', () => {
       return result;
     });
     if (waits) {
-      await vi.waitFor(() => expect(h.feed.calls).toBe(fetches));
+      await waitForFeedCalls(fetches);
       expect(settled).toBe(false);
       held.release();
       expect(await pending).toMatchObject({ ok: true });
@@ -1212,6 +1236,33 @@ describe('bounded feed waiters', () => {
   });
 });
 
+describe('canonical revocation feed wire constants', () => {
+  it('reuses the sts-contracts feed constants by identity', () => {
+    expect(FEED_HEAD_TYPE).toBe(CanonicalFeedHeadType);
+    expect(FEED_SHARD_COUNT).toBe(CanonicalFeedShardCount);
+    expect(FEED_INLINE_LIST_MAX_BYTES).toBe(CanonicalFeedInlineListMaxBytes);
+  });
+
+  it('reads canonical shapes loosely while keeping every canonical constraint', () => {
+    const hash = 'A'.repeat(43);
+    expect(FeedHeadPayloadSchema.safeParse({ iat: 1, list_hash: hash, future: true }).success).toBe(
+      true
+    );
+    expect(FeedHeadPayloadSchema.safeParse({ iat: 1, list_hash: 'A'.repeat(42) }).success).toBe(
+      false
+    );
+    const list = {
+      revoked_before: { 'user-a': 1_800_000_000 },
+      revoked_sids: ['grant-1'],
+      revoked_kids: [],
+      revoked_pat_ids: [],
+      blocked_accounts: [],
+    };
+    expect(RevocationListWireSchema.safeParse({ ...list, future: true }).success).toBe(true);
+    expect(RevocationListWireSchema.safeParse({ ...list, revoked_sids: [''] }).success).toBe(false);
+  });
+});
+
 describe('a cancelled request', () => {
   it('cannot make the feed refetch sooner than its retry wait', async () => {
     await verify();
@@ -1230,5 +1281,167 @@ describe('a cancelled request', () => {
     expect(results.every(result => result.ok)).toBe(true);
     // At most one fetch per retry wait: the cold fetch plus one per started 5 s.
     expect(h.feed.calls - 1).toBeLessThanOrEqual(Math.ceil(windowMs / FEED_RETRY_MS));
+  });
+});
+
+describe('organization membership revocation cutoff', () => {
+  it('revokes org-scoped tokens carrying a live personal sid without revoking personal or other-org tokens', async () => {
+    const orgO = '11111111-1111-4111-8111-11111111111a';
+    const orgP = '22222222-2222-4222-8222-222222222222';
+    const personalSid = '33333333-3333-4333-8333-333333333333';
+    const issuedAt = nowSeconds();
+
+    const orgOToken = await sign(
+      h.uts,
+      utsClaims({ sub: 'user-1', org: orgO, sid: personalSid, iat: issuedAt })
+    );
+    const orgPToken = await sign(
+      h.uts,
+      utsClaims({ sub: 'user-1', org: orgP, sid: personalSid, iat: issuedAt })
+    );
+    const personalToken = await sign(
+      h.uts,
+      utsClaims({ sub: 'user-1', sid: personalSid, iat: issuedAt })
+    );
+    const otherUserOrgOToken = await sign(
+      h.uts,
+      utsClaims({
+        sub: 'user-2',
+        org: orgO,
+        sid: '44444444-4444-4444-8444-444444444444',
+        iat: issuedAt,
+      })
+    );
+
+    // Populate the positive verification cache before membership removal.
+    expect(
+      await h.verifier.verify(bearer(orgOToken), { issuer: 'uts', scope: SCOPE, org: orgO }, h.ctx)
+    ).toMatchObject({ ok: true });
+
+    // Membership removal writes a `(user-1, orgO)` cutoff without revoking `personalSid`.
+    const cutoff = issuedAt;
+    const orgOKey = await orgMembershipRevocationKey('user-1', orgO.toUpperCase());
+    h.feed.list = {
+      ...emptyList(),
+      revokedBefore: new Map([[orgOKey, cutoff]]),
+    };
+    advance(FEED_WAIT_AFTER_MS + 1);
+
+    // Previously cached org-O token is evicted and refused.
+    expect(
+      await h.verifier.verify(bearer(orgOToken), { issuer: 'uts', scope: SCOPE, org: orgO }, h.ctx)
+    ).toMatchObject({ ok: false, status: 401, reason: 'revoked_subject' });
+
+    // Personal token, other-org token, and another user's org-O token remain valid.
+    expect(
+      await h.verifier.verify(bearer(personalToken), { issuer: 'uts', scope: SCOPE }, h.ctx)
+    ).toMatchObject({ ok: true });
+    expect(
+      await h.verifier.verify(bearer(orgPToken), { issuer: 'uts', scope: SCOPE, org: orgP }, h.ctx)
+    ).toMatchObject({ ok: true });
+    expect(
+      await h.verifier.verify(
+        bearer(otherUserOrgOToken),
+        { issuer: 'uts', scope: SCOPE, org: orgO },
+        h.ctx
+      )
+    ).toMatchObject({ ok: true });
+
+    // Re-added user minting a fresh org-O token strictly after the cutoff succeeds immediately.
+    const readdedOrgOToken = await sign(
+      h.uts,
+      utsClaims({
+        sub: 'user-1',
+        org: orgO,
+        sid: personalSid,
+        iat: cutoff + 1,
+        exp: cutoff + 601,
+      })
+    );
+    expect(
+      await h.verifier.verify(
+        bearer(readdedOrgOToken),
+        { issuer: 'uts', scope: SCOPE, org: orgO },
+        h.ctx
+      )
+    ).toMatchObject({ ok: true });
+  });
+
+  it('bounds long subject keys within 255 characters and still enforces org cutoff', async () => {
+    const orgO = '11111111-1111-4111-8111-111111111111';
+    const longSubject = `user-${'a'.repeat(240)}`;
+    const key = await orgMembershipRevocationKey(longSubject, orgO);
+    expect(key.length).toBeLessThanOrEqual(255);
+
+    const token = await sign(h.uts, utsClaims({ sub: longSubject, org: orgO }));
+    h.feed.list = {
+      ...emptyList(),
+      revokedBefore: new Map([[key, nowSeconds()]]),
+    };
+    expect(
+      await h.verifier.verify(bearer(token), { issuer: 'uts', scope: SCOPE, org: orgO }, h.ctx)
+    ).toMatchObject({ ok: false, status: 401, reason: 'revoked_subject' });
+  });
+
+  it('enforces org membership cutoffs in checkUtsTokenRecord and checkBrowserSession', async () => {
+    const orgO = '11111111-1111-4111-8111-111111111111';
+    const orgP = '22222222-2222-4222-8222-222222222222';
+    const sid = '33333333-3333-4333-8333-333333333333';
+    const issuedAt = nowSeconds() - 10;
+    const cutoff = issuedAt;
+    const orgOKey = await orgMembershipRevocationKey('user-1', orgO);
+    h.feed.list = {
+      ...emptyList(),
+      revokedBefore: new Map([[orgOKey, cutoff]]),
+    };
+
+    const tokenRecord = { sub: 'user-1', sid, issuedAt, kid: h.uts.kid };
+    const sessionRecord = { sub: 'user-1', sid, issuedAt };
+
+    // Records scoped to the removed org are rejected with revoked_session.
+    expect(await h.verifier.checkUtsTokenRecord({ ...tokenRecord, org: orgO }, h.ctx)).toEqual({
+      ok: false,
+      status: 401,
+      reason: 'revoked_session',
+    });
+    expect(await h.verifier.checkBrowserSession({ ...sessionRecord, org: orgO }, h.ctx)).toEqual({
+      ok: false,
+      status: 401,
+      reason: 'revoked_session',
+    });
+
+    // Personal records, other-org records, and records issued after the cutoff stay live.
+    expect(await h.verifier.checkUtsTokenRecord(tokenRecord, h.ctx)).toEqual({ ok: true });
+    expect(await h.verifier.checkUtsTokenRecord({ ...tokenRecord, org: orgP }, h.ctx)).toEqual({
+      ok: true,
+    });
+    expect(
+      await h.verifier.checkUtsTokenRecord(
+        { ...tokenRecord, org: orgO, issuedAt: cutoff + 1 },
+        h.ctx
+      )
+    ).toEqual({ ok: true });
+    expect(await h.verifier.checkBrowserSession(sessionRecord, h.ctx)).toEqual({ ok: true });
+    expect(await h.verifier.checkBrowserSession({ ...sessionRecord, org: orgP }, h.ctx)).toEqual({
+      ok: true,
+    });
+    expect(
+      await h.verifier.checkBrowserSession(
+        { ...sessionRecord, org: orgO, issuedAt: cutoff + 1 },
+        h.ctx
+      )
+    ).toEqual({ ok: true });
+
+    // Empty org string is refused fail-closed as malformed record.
+    expect(await h.verifier.checkUtsTokenRecord({ ...tokenRecord, org: '' }, h.ctx)).toEqual({
+      ok: false,
+      status: 401,
+      reason: 'invalid_record',
+    });
+    expect(await h.verifier.checkBrowserSession({ ...sessionRecord, org: '' }, h.ctx)).toEqual({
+      ok: false,
+      status: 401,
+      reason: 'invalid_session_record',
+    });
   });
 });

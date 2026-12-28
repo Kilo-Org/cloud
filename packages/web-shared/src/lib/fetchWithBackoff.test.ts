@@ -64,6 +64,7 @@ it('uses the supplied transport instead of the global fetch', async () => {
     fetchWithBackoff('https://provider.example.test', undefined, {
       fetch: transport,
       maxDelayMs: 0,
+      requestErrorMessage: 'Provider request failed',
     })
   ).resolves.toHaveProperty('status', 200);
   expect(directFetch).not.toHaveBeenCalled();

@@ -2,7 +2,10 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 import { DataRateLimit } from './data-rate-limit';
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
 
 it('charges before the first request and buys exactly ten credits', async () => {
   vi.spyOn(Date, 'now').mockReturnValue(120_000);
@@ -81,4 +84,129 @@ it('never shares prepaid credits between users of one organization session', asy
   const session = new DataRateLimit();
   expect((await session.admit({ limit }, 'allowed')).ok).toBe(true);
   expect((await session.admit({ limit }, 'denied')).ok).toBe(false);
+});
+
+it('keeps a repurchase after a boundary retry within the original admission deadline', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(59_500);
+  const { promise: first, resolve: resolveFirst } = Promise.withResolvers<{ success: boolean }>();
+  let calls = 0;
+  const limit = vi.fn<RateLimit['limit']>(() => {
+    calls++;
+    return calls === 1 ? first : new Promise<never>(() => {});
+  });
+  const session = new DataRateLimit(1_000);
+  let result: Awaited<ReturnType<DataRateLimit['admit']>> | undefined;
+  const admission = session.admit({ limit }, 'user').then(value => {
+    result = value;
+  });
+  expect(limit).toHaveBeenCalledTimes(1);
+  vi.setSystemTime(60_499);
+  resolveFirst({ success: true });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(limit).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1);
+  await admission;
+  expect(result).toMatchObject({ ok: false, error: { code: 'service_overloaded' } });
+});
+
+it('fails closed after one bounded timeout and recovers immediately for subsequent requests', async () => {
+  const hung = vi.fn<RateLimit['limit']>(() => new Promise<never>(() => {}));
+  const session = new DataRateLimit(20);
+  expect(await session.admit({ limit: hung }, 'user')).toMatchObject({
+    ok: false,
+    error: { code: 'service_overloaded', details: { retryAt: expect.any(Number) } },
+  });
+  expect(hung).toHaveBeenCalledTimes(1);
+  const healthy = vi.fn<RateLimit['limit']>(async () => ({ success: true }));
+  expect((await session.admit({ limit: healthy }, 'user')).ok).toBe(true);
+  expect(healthy).toHaveBeenCalledTimes(1);
+}, 500);
+
+it('coalesces concurrent same-user purchases behind one bounded timeout', async () => {
+  const hung = vi.fn<RateLimit['limit']>(() => new Promise<never>(() => {}));
+  const session = new DataRateLimit(20);
+  const results = await Promise.all(
+    Array.from({ length: 8 }, () => session.admit({ limit: hung }, 'same'))
+  );
+  expect(hung).toHaveBeenCalledTimes(1);
+  expect(results.every(result => !result.ok && result.error.code === 'service_overloaded')).toBe(
+    true
+  );
+}, 500);
+
+it('does not block another user with prepaid credits behind a hung purchase', async () => {
+  const funded = vi.fn<RateLimit['limit']>(async () => ({ success: true }));
+  const session = new DataRateLimit(20);
+  expect((await session.admit({ limit: funded }, 'funded')).ok).toBe(true);
+  const hang = vi.fn<RateLimit['limit']>(({ key }) =>
+    key === 'hung' ? new Promise<never>(() => {}) : Promise.resolve({ success: true })
+  );
+  let hungSettled = false;
+  const hung = session.admit({ limit: hang }, 'hung');
+  void hung.then(
+    () => {
+      hungSettled = true;
+    },
+    () => {
+      hungSettled = true;
+    }
+  );
+  expect((await session.admit({ limit: hang }, 'funded')).ok).toBe(true);
+  expect(hungSettled).toBe(false);
+  expect(hang).toHaveBeenCalledTimes(1);
+  expect(await hung).toMatchObject({ ok: false, error: { code: 'service_overloaded' } });
+}, 500);
+
+it('does not grant credits when a timed-out limiter resolves later', async () => {
+  const { promise: late, resolve } = Promise.withResolvers<{ success: boolean }>();
+  const session = new DataRateLimit(20);
+  expect(await session.admit({ limit: () => late }, 'user')).toMatchObject({
+    ok: false,
+    error: { code: 'service_overloaded' },
+  });
+  resolve({ success: true });
+  await Promise.resolve();
+  await Promise.resolve();
+  const denied = vi.fn<RateLimit['limit']>(async () => ({ success: false }));
+  expect(await session.admit({ limit: denied }, 'user')).toMatchObject({
+    ok: false,
+    error: { code: 'rate_limited' },
+  });
+  expect(denied).toHaveBeenCalledTimes(1);
+}, 500);
+
+it('suppresses a late limiter rejection after a timeout', async () => {
+  const { promise: late, reject } = Promise.withResolvers<{ success: boolean }>();
+  const session = new DataRateLimit(20);
+  expect(await session.admit({ limit: () => late }, 'user')).toMatchObject({
+    ok: false,
+    error: { code: 'service_overloaded' },
+  });
+  reject(new Error('late limiter failure'));
+  await Promise.resolve();
+  await Promise.resolve();
+  const healthy = vi.fn<RateLimit['limit']>(async () => ({ success: true }));
+  expect((await session.admit({ limit: healthy }, 'user')).ok).toBe(true);
+  expect(healthy).toHaveBeenCalledTimes(1);
+}, 500);
+
+it('fails closed when the limiter rejects or throws synchronously', async () => {
+  for (const limiter of [
+    { limit: async () => Promise.reject(new Error('provider down')) },
+    {
+      limit: () => {
+        throw new Error('provider down');
+      },
+    },
+  ]) {
+    const session = new DataRateLimit(20);
+    expect(await session.admit(limiter as RateLimit, 'user')).toMatchObject({
+      ok: false,
+      error: { code: 'service_overloaded' },
+    });
+    const healthy = vi.fn<RateLimit['limit']>(async () => ({ success: true }));
+    expect((await session.admit({ limit: healthy }, 'user')).ok).toBe(true);
+    expect(healthy).toHaveBeenCalledTimes(1);
+  }
 });

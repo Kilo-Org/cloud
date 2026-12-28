@@ -1,6 +1,9 @@
 import type { GitHubTaskDecision, GitHubTaskGrant } from '@kilocode/worker-utils/github-task-grant';
 import type { GetCloudAgentAuthForRepoSuccess } from './index.js';
-import type { GitHubTokenService } from './github-token-service.js';
+import {
+  narrowSessionRepositoryPermissions,
+  type GitHubTokenService,
+} from './github-token-service.js';
 import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
 import { GitHubTaskResources } from './github-task-resources.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -9,8 +12,13 @@ type ResourceEnv = ConstructorParameters<typeof GitHubTaskResources>[1];
 
 export async function authorizeGitHubTaskCredential(
   env: ResourceEnv,
-  tokens: Pick<GitHubTokenService, 'getToken' | 'getTokenForRepositoryIds'>,
-  auth: GetCloudAgentAuthForRepoSuccess,
+  tokens: Pick<
+    GitHubTokenService,
+    'getToken' | 'getRepositoryOnlyTokenForRepositoryIds' | 'resolveSessionRepositoryPermissions'
+  >,
+  auth: GetCloudAgentAuthForRepoSuccess & {
+    installationPermissions?: Record<string, unknown> | null;
+  },
   grant: GitHubTaskGrant,
   decision: Extract<GitHubTaskDecision, { allowed: true }>,
   requestUrl: string,
@@ -18,18 +26,21 @@ export async function authorizeGitHubTaskCredential(
   /** The egress `fetch` for an installation credential; user credentials stay direct. */
   githubFetch: GitHubEgressFetch | null = null
 ): Promise<string | null> {
-  const ownerRead =
+  // GitHubTaskResources.verify skips owner-read and the granted repository itself, so only an
+  // additional same-owner repository needs an installation-wide token.
+  const needsInstallationToken =
+    auth.source === 'installation' &&
     decision.operation === 'read' &&
     decision.checks.some(
       check =>
-        check.kind === 'owner-read' ||
-        (check.kind === 'repository-read' && check.owner === grant.repository.owner)
+        check.kind === 'repository-read' &&
+        check.owner === grant.repository.owner &&
+        check.name !== grant.repository.name
     );
   // Only trusted lookups may use an installation-wide token. The guest never receives it.
-  const lookupToken =
-    auth.source === 'installation' && ownerRead
-      ? await tokens.getToken(auth.installationId, auth.appType)
-      : auth.githubToken;
+  const lookupToken = needsInstallationToken
+    ? await tokens.getToken(auth.installationId, auth.appType)
+    : auth.githubToken;
   const resources = new GitHubTaskResources(lookupToken, env, ctx, githubFetch);
   const scope = await resources.verify(grant, decision.checks);
   if (
@@ -41,7 +52,22 @@ export async function authorizeGitHubTaskCredential(
   ) {
     return null;
   }
-  if (auth.source === 'user') return resources.scopeUserToken(scope);
+  const rawPermissions = auth.installationPermissions ?? null;
+  if (auth.source === 'user') {
+    const permissions =
+      narrowSessionRepositoryPermissions(rawPermissions) ??
+      (await tokens.resolveSessionRepositoryPermissions(
+        auth.installationId,
+        auth.appType,
+        rawPermissions
+      ));
+    return resources.scopeUserToken({ ...scope, permissions });
+  }
   if (scope.repositoryIds.length === 1) return auth.githubToken;
-  return tokens.getTokenForRepositoryIds(auth.installationId, scope.repositoryIds, auth.appType);
+  return tokens.getRepositoryOnlyTokenForRepositoryIds(
+    auth.installationId,
+    scope.repositoryIds,
+    auth.appType,
+    rawPermissions
+  );
 }

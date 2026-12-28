@@ -1,11 +1,12 @@
 import { Buffer } from 'node:buffer';
 import { secretReference } from '@kilocode/verify';
 import type pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
 import { createSecret, secretHash } from '../../src/pat/format';
 import {
   type Leak,
+  type LeakOutcome,
   identityStoreLeakRevocation,
   revokeLeak,
 } from '../../src/secret-scanning/store';
@@ -241,6 +242,84 @@ describe('the secret scanning revocation', () => {
     expect(statusById.get(goodBeforeId)).toBe('revoked');
     expect(statusById.get(refusedId)).toBe('active');
     expect(statusById.get(goodAfterId)).toBe('revoked');
+  });
+
+  it('revokes a mixed multi-leak batch with duplicates in input order', async () => {
+    const patSecret = createSecret('pat');
+    const patId = await insertPat(patSecret);
+    const botSecret = createSecret('bot_key');
+    const botId = await insertBotKey(botSecret);
+    const patLeak = await leakOf('pat', patSecret);
+    const botLeak = await leakOf('bot_key', botSecret);
+
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    let outcomes: LeakOutcome[] = [];
+    let errorCalls: Parameters<typeof console.error>[] = [];
+    try {
+      outcomes = await identityStoreLeakRevocation(
+        db.url('uts_app_a'),
+        { waitUntil: () => undefined },
+        'development'
+      )([patLeak, botLeak, patLeak, await leakOf('pat', createSecret('pat'))]);
+      errorCalls = [...error.mock.calls];
+    } finally {
+      error.mockRestore();
+    }
+    expect(
+      errorCalls.map(call => JSON.parse(String(call[0])) as { event: string })
+    ).not.toContainEqual(expect.objectContaining({ event: 'uts.secret_scanning.chunk_failed' }));
+
+    expect(outcomes.map(outcome => outcome.status)).toEqual([
+      'revoked',
+      'revoked',
+      'already_revoked',
+      'not_found',
+    ]);
+    expect(outcomes[0]?.feedEntries).toEqual([
+      expect.objectContaining({ kind: 'pat', id: patId, revokedBefore: null }),
+    ]);
+    expect(outcomes[1]?.feedEntries).toEqual([
+      expect.objectContaining({ kind: 'bot_key', id: botId, revokedBefore: null }),
+    ]);
+    expect(outcomes[2]).toEqual({
+      status: 'already_revoked',
+      feedEntries: outcomes[0]?.feedEntries,
+      noticeId: null,
+    });
+    expect(outcomes[2]?.noticeId).toBeNull();
+    expect(await auditEvents('ai.kilo.uts.pat.revoked', 'patId', patId)).toHaveLength(1);
+    expect(await auditEvents('ai.kilo.uts.bot_key.revoked', 'botKeyId', botId)).toHaveLength(1);
+    expect(await leakNotices('patId', patId)).toHaveLength(1);
+    expect(await leakNotices('botKeyId', botId)).toHaveLength(1);
+  });
+
+  it('revokes a single-leak batch without falling back to per-leak savepoints', async () => {
+    const secret = createSecret('pat');
+    const patId = await insertPat(secret);
+    const leak = await leakOf('pat', secret);
+
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    let outcomes: LeakOutcome[] = [];
+    let errorCalls: Parameters<typeof console.error>[] = [];
+    try {
+      outcomes = await identityStoreLeakRevocation(
+        db.url('uts_app_a'),
+        { waitUntil: () => undefined },
+        'development'
+      )([leak]);
+      errorCalls = [...error.mock.calls];
+    } finally {
+      error.mockRestore();
+    }
+    expect(outcomes).toEqual([
+      {
+        status: 'revoked',
+        feedEntries: [expect.objectContaining({ kind: 'pat', id: patId, revokedBefore: null })],
+        noticeId: expect.any(String),
+      },
+    ]);
+    expect(errorCalls).toEqual([]);
+    expect(await leakNotices('patId', patId)).toHaveLength(1);
   });
 
   it('finds nothing for a valid-format credential that was never stored', async () => {

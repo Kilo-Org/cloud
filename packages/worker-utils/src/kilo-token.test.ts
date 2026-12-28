@@ -88,6 +88,64 @@ describe('signKiloToken', () => {
     ).rejects.toThrow();
   });
 
+  it('refuses relay grant SSO sibling claims through the shared signer', async () => {
+    await expect(
+      signKiloToken({
+        userId: 'user-123',
+        pepper: 'pepper-123',
+        secret: SECRET,
+        expiresInSeconds: 60,
+        extra: { relayGrantSsoAuthenticated: true } as unknown as SignKiloTokenExtra,
+      })
+    ).rejects.toThrow();
+    await expect(
+      signKiloToken({
+        userId: 'user-123',
+        pepper: 'pepper-123',
+        secret: SECRET,
+        expiresInSeconds: 60,
+        extra: { relayGrantSsoOrganizationId: 'org_workos_match' } as unknown as SignKiloTokenExtra,
+      })
+    ).rejects.toThrow();
+  });
+
+  it('round-trips relay grant SSO sibling claims outside the strict relay claim', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const token = await sign({
+      version: KILO_TOKEN_VERSION,
+      kiloUserId: 'user-123',
+      relayGrant: {
+        sid: '00000000-0000-4000-8000-000000000001',
+        issuedAt: now - 1,
+        expiresAt: now + 60,
+      },
+      relayGrantSsoAuthenticated: true,
+      relayGrantSsoOrganizationId: 'org_workos_match',
+    });
+    const payload = await verifyKiloToken(token, SECRET);
+    expect(payload).toMatchObject({
+      relayGrant: {
+        sid: '00000000-0000-4000-8000-000000000001',
+        issuedAt: now - 1,
+        expiresAt: now + 60,
+      },
+      relayGrantSsoAuthenticated: true,
+      relayGrantSsoOrganizationId: 'org_workos_match',
+    });
+  });
+
+  it('refuses an ssoOrganizationId claim through the shared signer', async () => {
+    await expect(
+      signKiloToken({
+        userId: 'user-123',
+        pepper: 'pepper-123',
+        secret: SECRET,
+        expiresInSeconds: 60,
+        extra: { ssoOrganizationId: 'org_workos_123' } as unknown as SignKiloTokenExtra,
+      })
+    ).rejects.toThrow();
+  });
+
   it('returns an ISO expiresAt derived from expiresInSeconds', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-03-10T12:00:00.000Z'));

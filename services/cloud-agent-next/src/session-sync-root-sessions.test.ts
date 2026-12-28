@@ -23,6 +23,10 @@ vi.mock('./db/pg.js', () => ({
           if (condition !== undefined) pgConditions.joins.push(condition);
           return chain;
         },
+        innerJoin: (_table: unknown, condition: unknown) => {
+          pgConditions.joins.push(condition);
+          return chain;
+        },
         where: (condition?: unknown) => {
           pgConditions.values.push(condition);
           return chain;
@@ -190,6 +194,46 @@ describe('listHostedRootSessions discovery', () => {
     expect(logged).not.toContain(organizationId);
   });
 
+  it('stops at the row cap when every tenant fits on one page', async () => {
+    const organizationIds = Array.from({ length: 30 }, () => crypto.randomUUID());
+    pgResults.rows = [organizationIds.map(id => ({ id })), [], []];
+    summaries.value = Array.from({ length: 200 }, (_, index) => ({
+      ...summary(),
+      sessionID: `ses_${String(index).padStart(26, '0')}`,
+    }));
+
+    await listHostedRootSessions(env, undefined, { userId: USER_ID, organizationId: undefined });
+
+    expect(summaries.requests).toHaveLength(10);
+  });
+
+  it('asks the workspace registry only for the listed sessions', async () => {
+    pgResults.rows = [
+      [
+        {
+          cloudAgentSessionId: CLOUD_ID,
+          worktreeId: 'worktree_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          gitUrl: 'https://github.com/o/r',
+          gitBranch: 'main',
+        },
+      ],
+      [],
+    ];
+
+    const page = await listHostedRootSessions(env, undefined, {
+      userId: USER_ID,
+      organizationId: null,
+    });
+
+    expect(page?.items[0]).toMatchObject({
+      workspaceId: 'worktree_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      gitBranch: 'main',
+    });
+    const [placementJoin] = pgConditions.joins;
+    if (!(placementJoin instanceof SQL)) throw new Error('Expected a manifest join');
+    expect(new PgDialect().sqlToQuery(placementJoin).params).toEqual([CLOUD_ID]);
+  });
+
   it('drops an unsafe repository URL and an invalid branch from the retired row', async () => {
     pgResults.rows = [
       [],
@@ -312,8 +356,8 @@ describe('listHostedRootSessions discovery', () => {
     summaries.value = [];
     const attached = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';
     const standalone = 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb';
+    // No summary is listed, so only the legacy roots are read.
     pgResults.rows = [
-      [],
       [
         {
           sessionId: attached,

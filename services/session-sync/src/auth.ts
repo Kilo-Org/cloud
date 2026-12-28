@@ -1,8 +1,13 @@
-import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
-import { device_sessions, kilocode_users } from '@kilocode/db/schema';
+import type { WorkerDb } from '@kilocode/db/client';
+import { device_sessions, kilocode_users, organizations } from '@kilocode/db/schema';
+import {
+  DEFAULT_ORGANIZATION_LOCAL_SESSION_SYNC_POLICY,
+  isOrganizationLocalSessionSyncPolicy,
+  ORGANIZATION_LOCAL_SESSION_SYNC_POLICIES,
+} from '@kilocode/db/schema-types';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { developmentScopeEntry } from '@kilocode/uts-contracts';
-import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
+import { developmentScopeEntry, SESSION_SYNC_GRANTS_EXCHANGE_SCOPE } from '@kilocode/uts-contracts';
+import { isBlockedAccount } from '@kilocode/worker-utils/account-access';
 import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import {
@@ -16,13 +21,19 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
-  isKiloCredentialExchangeEligible,
+  classifyKiloDelegationCredential,
   verifyKiloTokenForPolicy,
+  type KiloDelegationCredentialFailureReason,
 } from '@kilocode/worker-utils/kilo-token-policy';
 import { organizationAccessQuery } from '@kilocode/worker-utils/organization-membership';
-import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
+import {
+  admitsInteractiveOrganizationCredentialFromRow,
+  organizationSsoDomainsSql,
+} from '@kilocode/worker-utils/organization-sso';
+import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import { isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
 import { and, eq, exists, isNull, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { decodeJwt, jwtVerify, SignJWT } from 'jose';
 import { z } from 'zod';
 import {
@@ -51,7 +62,11 @@ import {
   localSessionSyncPolicyQuery,
   readLocalSessionSyncPolicy,
 } from './local-session-sync-policy';
+import { getSessionSyncDb } from './postgres';
+import { readRequestBytes, type RequestBodyFailure } from './request-body';
 import type { UtsTicketRedeemerBinding } from '@kilocode/worker-uts-auth/ticket';
+import { RETRY_AFTER } from './http-error';
+import grantContract from './session-grant-contract.json';
 
 export type { Principal };
 
@@ -73,6 +88,20 @@ export type AuthEnv = CloudAgentUploadEnv &
     STS_RESOURCE_ORIGIN?: string;
   };
 
+const GRANT_VERSION = grantContract.version;
+const GRANT_ALGORITHM = grantContract.algorithm;
+const GRANT_TYPE = grantContract.type;
+const GRANT_ISSUER = grantContract.issuer;
+const GRANT_AUDIENCE = grantContract.audience;
+// Bounds how long a revoked or blocked account keeps sync access, and how often clients exchange.
+const GRANT_TTL_SECONDS = grantContract.ttlSeconds;
+const GRANT_REQUIRED_CLAIMS = grantContract.requiredClaims;
+const MIN_GRANT_SECRET_BYTES = 32;
+const MAX_EXCHANGE_BODY_BYTES = 1024;
+const MAX_EXCHANGE_ORIGIN_PROOF_LENGTH = 128;
+/** Only issue-time checks tolerate skew; expiration remains a hard deadline. */
+export const AUTH_CLOCK_SKEW_SECONDS = grantContract.clockSkewSeconds;
+
 /**
  * The UTS contract of `POST /v1/auth/exchange`: a session-bound user token for this one scope. The
  * body's `organizationID` selects the route. Without one the grant is personal and the token must
@@ -80,11 +109,18 @@ export type AuthEnv = CloudAgentUploadEnv &
  * (design 5.8, Q17), and the membership check still runs as for a legacy credential.
  */
 const userGateConfig: UtsUserGateConfig<SessionSyncUserRoute> = {
-  audience: 'session-sync',
+  audience: SESSION_SYNC_GRANTS_EXCHANGE_SCOPE.slice(
+    0,
+    SESSION_SYNC_GRANTS_EXCHANGE_SCOPE.indexOf(':')
+  ),
   routes: {
-    exchange: { scope: 'session-sync:grants.exchange', requiresSession: true, org: 'forbidden' },
+    exchange: {
+      scope: SESSION_SYNC_GRANTS_EXCHANGE_SCOPE,
+      requiresSession: true,
+      org: 'forbidden',
+    },
     organizationExchange: {
-      scope: 'session-sync:grants.exchange',
+      scope: SESSION_SYNC_GRANTS_EXCHANGE_SCOPE,
       requiresSession: true,
       org: 'required',
     },
@@ -97,57 +133,14 @@ const developmentUserGate = createUtsUserGate({
 });
 export type SessionSyncUserRoute = 'exchange' | 'organizationExchange';
 
-const GRANT_ISSUER = 'session-sync';
-const GRANT_AUDIENCE = 'session-sync';
-// Bounds how long a revoked or blocked account keeps sync access, and how often clients exchange.
-const GRANT_TTL_SECONDS = 300;
-const MIN_GRANT_SECRET_BYTES = 32;
-const MAX_EXCHANGE_BODY_BYTES = 1024;
-const MAX_EXCHANGE_ORIGIN_PROOF_LENGTH = 128;
-/** Only issue-time checks tolerate skew; expiration remains a hard deadline. */
-export const AUTH_CLOCK_SKEW_SECONDS = 5;
-
-// A device-bound legacy credential carries the one-hour access lifetime, the
-// 30-day long-term lifetime, or the five-year lifetime minted before the 30-day
-// cap; all require a live device session.
-const LEGACY_DEVICE_LIFETIMES_SECONDS: readonly number[] = [
-  60 * 60,
-  30 * 24 * 60 * 60,
-  157_680_000,
-];
-
-const LEGACY_CLAIMS: Record<string, true> = {
-  version: true,
-  kiloUserId: true,
-  apiTokenPepper: true,
-  env: true,
-  iat: true,
-  exp: true,
-  deviceAuthRequestCode: true,
-  deviceSessionId: true,
-};
-
-const MODERN_CLAIMS: Record<string, true> = {
-  version: true,
-  kiloUserId: true,
-  apiTokenPepper: true,
-  env: true,
-  aud: true,
-  iat: true,
-  exp: true,
-  tokenPurpose: true,
-  credentialExchange: true,
-  deviceSessionId: true,
-};
-
 const numericDate = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
-const grantLocalSessionSync = z.enum(['allow', 'deny', 'unavailable']);
+const grantLocalSessionSync = z.enum([...ORGANIZATION_LOCAL_SESSION_SYNC_POLICIES, 'unavailable']);
 export type GrantLocalSessionSync = z.infer<typeof grantLocalSessionSync>;
 
 // The principal is validated separately so grants and exchange share one schema.
 const grantClaims = z
   .strictObject({
-    version: z.literal(1),
+    version: z.literal(GRANT_VERSION),
     iss: z.literal(GRANT_ISSUER),
     aud: z.literal(GRANT_AUDIENCE),
     sub: z.string(),
@@ -220,7 +213,7 @@ function unsupportedCredential(message: string): Response {
 }
 
 function normalizeLocalSessionSyncPolicy(policy: unknown): GrantLocalSessionSync {
-  return policy === 'allow' || policy === 'deny' ? policy : 'unavailable';
+  return isOrganizationLocalSessionSyncPolicy(policy) ? policy : 'unavailable';
 }
 
 function localWritePolicyDecision(policy: unknown): Response | undefined {
@@ -237,7 +230,7 @@ function localWritePolicyDecision(policy: unknown): Response | undefined {
     'organization_session_sync_policy_unavailable',
     'The organization session sync policy is temporarily unavailable'
   );
-  response.headers.set('Retry-After', '3');
+  response.headers.set('Retry-After', RETRY_AFTER.service_overloaded);
   return response;
 }
 
@@ -277,15 +270,20 @@ async function missingCredential(
   return response;
 }
 
+function exchangeBodyFailure(reason: RequestBodyFailure): Response {
+  if (reason === 'missing') return failure(400, 'invalid_request', 'A JSON body is required');
+  if (reason === 'too_large')
+    return failure(413, 'payload_too_large', 'The request body is too large');
+  if (reason === 'timeout') return failure(408, 'request_timeout', 'The request body timed out');
+  if (reason === 'aborted') return failure(400, 'invalid_request', 'The request body was aborted');
+  return failure(400, 'invalid_request', 'The request body could not be read');
+}
+
 async function readExchangeBody(request: Request): Promise<ExchangeBody | Response> {
+  const read = await readRequestBytes(request, MAX_EXCHANGE_BODY_BYTES);
+  if (!read.ok) return exchangeBodyFailure(read.reason);
   let text: string;
   try {
-    if (!request.body) return failure(400, 'invalid_request', 'A JSON body is required');
-    const read = await readBoundedStream(
-      request.body as ReadableStream<Uint8Array>,
-      MAX_EXCHANGE_BODY_BYTES
-    );
-    if (!read.ok) return failure(413, 'payload_too_large', 'The request body is too large');
     text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(read.bytes);
   } catch {
     return failure(400, 'invalid_request', 'The request body could not be read');
@@ -299,6 +297,22 @@ async function readExchangeBody(request: Request): Promise<ExchangeBody | Respon
   const parsed = exchangeRequestSchema.safeParse(json);
   if (!parsed.success) return failure(400, 'invalid_request', 'The request body is invalid');
   return parsed.data;
+}
+
+function credentialFailure(reason: KiloDelegationCredentialFailureReason): Response {
+  if (reason === 'unverified' || reason === 'expired' || reason === 'missing_device_session') {
+    return invalidCredential();
+  }
+  if (reason === 'missing_pepper') {
+    return unsupportedCredential('Service credentials cannot obtain sync grants');
+  }
+  if (reason === 'unsupported_purpose') {
+    return unsupportedCredential('Delegated credentials cannot obtain sync grants');
+  }
+  if (reason === 'unsupported_legacy') {
+    return unsupportedCredential('Unsupported legacy credential context');
+  }
+  return unsupportedCredential('Restricted credentials cannot obtain sync grants');
 }
 
 /**
@@ -316,49 +330,24 @@ async function verifyCredential(
     mode: 'allow-legacy',
   }).catch(() => undefined);
   if (!auth) return invalidCredential();
-  const { claims, claimNames } = auth;
+  const { claims } = auth;
   if (claims.env !== environment) return invalidCredential();
-  if (claims.apiTokenPepper === undefined) {
-    return unsupportedCredential('Service credentials cannot obtain sync grants');
-  }
-
-  if (claims.tokenPurpose !== undefined) {
-    if (claims.tokenPurpose !== 'human-api' && claims.tokenPurpose !== 'device-access') {
-      return unsupportedCredential('Delegated credentials cannot obtain sync grants');
-    }
-    const soleApiAudience =
-      typeof claims.aud === 'string'
-        ? claims.aud === KILO_API_AUDIENCE
-        : claims.aud?.length === 1 && claims.aud[0] === KILO_API_AUDIENCE;
-    if (!soleApiAudience || !claimNames.every(name => MODERN_CLAIMS[name] === true)) {
-      return unsupportedCredential('Restricted credentials cannot obtain sync grants');
-    }
-    if (claims.tokenPurpose === 'device-access' && claims.deviceSessionId === undefined) {
-      return invalidCredential();
-    }
-  } else {
-    if (!claimNames.every(name => LEGACY_CLAIMS[name] === true)) {
-      return unsupportedCredential('Unsupported legacy credential context');
-    }
-    const eligible =
-      claims.deviceSessionId === undefined
-        ? isKiloCredentialExchangeEligible(auth, { legacy: 'five-year-api' })
-        : LEGACY_DEVICE_LIFETIMES_SECONDS.includes(claims.exp - claims.iat);
-    if (!eligible) return unsupportedCredential('Unsupported legacy credential context');
-  }
-
+  const classification = classifyKiloDelegationCredential(auth);
+  if (!classification.eligible) return credentialFailure(classification.reason);
   return {
     kind: 'legacy',
     userID: auth.userId,
-    pepper: claims.apiTokenPepper,
+    pepper: claims.apiTokenPepper ?? null,
     expiresAt: claims.exp,
-    deviceSessionID: claims.deviceSessionId,
+    deviceSessionID: classification.deviceSessionId,
   };
 }
 
 type AccountCheckResult =
   | { denied: Response }
   | { denied?: undefined; localSessionSync?: GrantLocalSessionSync };
+
+const parentOrganizations = alias(organizations, 'worker_sso_policy_parent_organizations');
 
 async function checkAccount(
   db: WorkerDb,
@@ -372,6 +361,9 @@ async function checkAccount(
       ? undefined
       : z.uuid().safeParse(credential.deviceSessionID);
   const readPolicy = readLocalSyncPolicy && organizationID !== undefined;
+  // Organization ids may arrive in either UUID case; the join and policy lookup are canonical.
+  const ssoOrganizationID =
+    credential.kind === 'uts' && credential.interactive ? organizationID?.toLowerCase() : undefined;
   const [user] = await db
     .select({
       pepper: kilocode_users.api_token_pepper,
@@ -405,14 +397,40 @@ async function checkAccount(
           string | null
         >`(${localSessionSyncPolicyQuery(db, organizationID)})`,
       }),
+      ...(ssoOrganizationID !== undefined && {
+        ssoOrganization: {
+          id: organizations.id,
+          deletedAt: organizations.deleted_at,
+          domains: organizationSsoDomainsSql(organizations.id),
+          parentOrganizationId: organizations.parent_organization_id,
+          parentId: parentOrganizations.id,
+          parentDeletedAt: parentOrganizations.deleted_at,
+          parentDomains: organizationSsoDomainsSql(parentOrganizations.id),
+          parentParentOrganizationId: parentOrganizations.parent_organization_id,
+          workosOrganizationId: organizations.external_org_id,
+          parentWorkosOrganizationId: parentOrganizations.external_org_id,
+        },
+      }),
     })
     .from(kilocode_users)
+    .leftJoin(
+      organizations,
+      ssoOrganizationID === undefined
+        ? sql<boolean>`false`
+        : eq(organizations.id, ssoOrganizationID)
+    )
+    .leftJoin(
+      parentOrganizations,
+      ssoOrganizationID === undefined
+        ? sql<boolean>`false`
+        : eq(organizations.parent_organization_id, parentOrganizations.id)
+    )
     .where(eq(kilocode_users.id, credential.userID))
     .limit(1);
   if (!user || (credential.kind === 'legacy' && user.pepper !== credential.pepper)) {
     return { denied: invalidCredential() };
   }
-  if (user.blockedReason !== null || user.blockedAt !== null) {
+  if (isBlockedAccount(user)) {
     if (denial !== undefined) denial.code = 'account_blocked';
     return { denied: failure(403, 'account_blocked', 'The account is blocked') };
   }
@@ -433,23 +451,39 @@ async function checkAccount(
 
   // An interactive user token acting for an organization answers to that organization's live SSO
   // policy. A workload or delegated token keeps its grant-based admission.
-  if (
-    credential.kind === 'uts' &&
-    organizationID !== undefined &&
-    credential.interactive &&
-    !(await admitsInteractiveOrganizationCredential(db, {
-      organizationId: organizationID,
-      amr: credential.amr,
-      ...(credential.tokenOrganizationId !== undefined && {
-        tokenOrganizationId: credential.tokenOrganizationId,
-      }),
-      ...(credential.ssoOrganizationId !== undefined && {
-        ssoOrganizationId: credential.ssoOrganizationId,
-      }),
-    }))
-  ) {
-    if (denial !== undefined) denial.code = 'sso_required';
-    return { denied: failure(403, 'sso_required', 'Single sign-on is required') };
+  const ssoOrganization = user.ssoOrganization;
+  if (ssoOrganizationID !== undefined && credential.kind === 'uts') {
+    // An unmatched left join can surface as a missing join or all-null columns; either way the
+    // organization row was not loaded and the policy refuses the credential.
+    const admitted =
+      ssoOrganization != null &&
+      ssoOrganization.id != null &&
+      (await admitsInteractiveOrganizationCredentialFromRow(db, {
+        organizationId: ssoOrganizationID,
+        organization: {
+          id: ssoOrganization.id,
+          deletedAt: ssoOrganization.deletedAt ?? null,
+          domains: ssoOrganization.domains ?? [],
+          parentOrganizationId: ssoOrganization.parentOrganizationId ?? null,
+          parentId: ssoOrganization.parentId ?? null,
+          parentDeletedAt: ssoOrganization.parentDeletedAt ?? null,
+          parentDomains: ssoOrganization.parentDomains ?? [],
+          parentParentOrganizationId: ssoOrganization.parentParentOrganizationId ?? null,
+          workosOrganizationId: ssoOrganization.workosOrganizationId ?? null,
+          parentWorkosOrganizationId: ssoOrganization.parentWorkosOrganizationId ?? null,
+        },
+        amr: credential.amr,
+        ...(credential.tokenOrganizationId !== undefined && {
+          tokenOrganizationId: credential.tokenOrganizationId,
+        }),
+        ...(credential.ssoOrganizationId !== undefined && {
+          ssoOrganizationId: credential.ssoOrganizationId,
+        }),
+      }));
+    if (!admitted) {
+      if (denial !== undefined) denial.code = 'sso_required';
+      return { denied: failure(403, 'sso_required', 'Single sign-on is required') };
+    }
   }
   return readPolicy
     ? { localSessionSync: normalizeLocalSessionSyncPolicy(user.localSessionSyncPolicy) }
@@ -474,7 +508,7 @@ export async function authorizeUtsAccount(
   const organizationID = principal.tenant.type === 'organization' ? principal.tenant.id : undefined;
   try {
     const account = await checkAccount(
-      getWorkerDb(env.HYPERDRIVE.connectionString),
+      getSessionSyncDb(env.HYPERDRIVE.connectionString),
       { kind: 'uts', userID: principal.userID, ...identity },
       organizationID,
       undefined,
@@ -545,7 +579,7 @@ export async function exchange(
  * sandboxes reach this Worker through a service binding without `CF-Connecting-IP`, carrying a
  * per-sandbox origin proof instead; each gets its own bucket while every bucket stays bounded.
  */
-function exchangeRateLimitKey(request: Request): string {
+export function exchangeRateLimitKey(request: Request): string {
   const clientIP = request.headers.get('CF-Connecting-IP');
   if (clientIP) return clientIP;
   const originProof = request.headers.get(RUNTIME_PROXY_ORIGIN_HEADER);
@@ -661,7 +695,7 @@ async function exchangeRequest(
 
     const account = await timed(request, 'sqlMs', () =>
       checkAccount(
-        getWorkerDb(env.HYPERDRIVE.connectionString),
+        getSessionSyncDb(env.HYPERDRIVE.connectionString),
         credential,
         body.organizationID,
         denial,
@@ -682,14 +716,14 @@ async function exchangeRequest(
     );
     const exp = Math.min(now + GRANT_TTL_SECONDS, credential.expiresAt);
     const grant = await new SignJWT({
-      version: 1,
+      version: GRANT_VERSION,
       tenant: issued.data.tenant,
       env: environment,
       ...(account.localSessionSync !== undefined && {
         localSessionSync: account.localSessionSync,
       }),
     })
-      .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
+      .setProtectedHeader({ alg: GRANT_ALGORITHM, typ: GRANT_TYPE })
       .setIssuer(GRANT_ISSUER)
       .setAudience(GRANT_AUDIENCE)
       .setSubject(issued.data.userID)
@@ -697,6 +731,7 @@ async function exchangeRequest(
       .setExpirationTime(exp)
       .sign(new TextEncoder().encode(grantSecret));
 
+    observeUserAuth('session-sync', 'grants.exchange', credential.kind);
     return jsonResponse(
       {
         version: 1,
@@ -728,10 +763,10 @@ export async function verifyGrant(
   let payload: unknown;
   try {
     ({ payload } = await jwtVerify(token, key, {
-      algorithms: ['HS256'],
+      algorithms: [GRANT_ALGORITHM],
       issuer: GRANT_ISSUER,
       audience: GRANT_AUDIENCE,
-      requiredClaims: ['sub', 'iat', 'exp'],
+      requiredClaims: GRANT_REQUIRED_CLAIMS,
     }));
   } catch {
     return undefined;
@@ -826,6 +861,7 @@ export async function verifyUtsCredential(
       localWrite
     );
     if (denied) return denied;
+    observeUserAuth('session-sync', 'sessions.authorize', 'uts');
     return { principal: principal.data, expiresAt: decision.claims.exp };
   } catch (error) {
     return unavailable('authorize', error);
@@ -857,7 +893,11 @@ async function verifySyncToken(
     return credential;
   // Grants minted before this rollout omit the claim and expire within five minutes.
   if (credential.localSessionSync !== 'unavailable') {
-    return localWritePolicyDecision(credential.localSessionSync ?? 'allow') ?? credential;
+    return (
+      localWritePolicyDecision(
+        credential.localSessionSync ?? DEFAULT_ORGANIZATION_LOCAL_SESSION_SYNC_POLICY
+      ) ?? credential
+    );
   }
   // A 503 tells the client to retry the write rather than re-exchange the grant; re-check live so
   // repairing a bad policy recovers on the next retry instead of failing for up to five minutes.

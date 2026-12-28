@@ -1,8 +1,13 @@
 import type { ReactNode } from 'react';
+import { KILO_PASS_TIER_CONFIG } from '@kilocode/app-shared/commerce';
 import { AvailableProductCard } from '@/components/subscriptions/AvailableProductCard';
 import { KiloPassIcon } from '@/components/icons/KiloPassIcon';
 import { SubscriptionCard } from '@/components/subscriptions/SubscriptionCard';
 import { Button } from '@/components/ui/button';
+
+const MIN_KILO_PASS_MONTHLY_PRICE_USD = Math.min(
+  ...Object.values(KILO_PASS_TIER_CONFIG).map(config => config.monthlyPriceUsd)
+);
 
 export type OrgKiloPassCardAgreement = {
   status: string;
@@ -63,7 +68,7 @@ export function OrgKiloPassSubscriptionCard({
       title="Kilo Pass for Organizations add-on"
       price={{
         qualifier: 'From',
-        amount: '$19',
+        amount: `$${MIN_KILO_PASS_MONTHLY_PRICE_USD}`,
         cadenceLabel: 'per paid seat/month, billed with seats',
       }}
       status={seatPurchase === undefined ? undefined : 'Available'}

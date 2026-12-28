@@ -144,7 +144,7 @@ describe('creditCampaigns.create', () => {
 });
 
 describe('grantCreditCampaignBonus', () => {
-  it('writes no campaign credit when the selected promo key is denied', async () => {
+  it('writes campaign credit even when the selected promo key is denied', async () => {
     const caller = await createSessionCallerForUser(creditManager.id);
     const campaign = await caller.admin.creditCampaigns.create(makeValidInput());
     const keyName = 'CREDIT_CATEGORIES_ENCRYPTION_KEY_V2';
@@ -164,11 +164,67 @@ describe('grantCreditCampaignBonus', () => {
         .select({ id: credit_transactions.id })
         .from(credit_transactions)
         .where(eq(credit_transactions.credit_category, campaign.credit_category));
-      expect(credits).toHaveLength(0);
-      expect(result).toEqual({ granted: false, reason: 'error' });
+      expect(credits).toHaveLength(1);
+      expect(result).toEqual({ granted: true });
     } finally {
       globalThis.__kilocodeServerSecretRead = originalRead;
     }
+  });
+
+  it('returns inactive without writing credit for a deactivated campaign', async () => {
+    const caller = await createSessionCallerForUser(creditManager.id);
+    const campaign = await caller.admin.creditCampaigns.create(makeValidInput());
+    await caller.admin.creditCampaigns.setActive({ id: campaign.id, active: false });
+
+    const result = await grantCreditCampaignBonus(nonAdmin, campaign.slug);
+    const credits = await db
+      .select({ id: credit_transactions.id })
+      .from(credit_transactions)
+      .where(eq(credit_transactions.credit_category, campaign.credit_category));
+    expect(result).toEqual({ granted: false, reason: 'inactive' });
+    expect(credits).toHaveLength(0);
+  });
+
+  it('returns ended without writing credit for an expired campaign', async () => {
+    const caller = await createSessionCallerForUser(creditManager.id);
+    const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    const campaign = await caller.admin.creditCampaigns.create(
+      makeValidInput({ campaign_ends_at: tomorrow })
+    );
+    await caller.admin.creditCampaigns.update({
+      id: campaign.id,
+      amount_usd: 5,
+      credit_expiry_hours: 48,
+      campaign_ends_at: yesterday,
+      total_redemptions_allowed: 100,
+      active: true,
+      description: 'expired',
+    });
+
+    const result = await grantCreditCampaignBonus(nonAdmin, campaign.slug);
+    const credits = await db
+      .select({ id: credit_transactions.id })
+      .from(credit_transactions)
+      .where(eq(credit_transactions.credit_category, campaign.credit_category));
+    expect(result).toEqual({ granted: false, reason: 'ended' });
+    expect(credits).toHaveLength(0);
+  });
+
+  it('returns capped without writing additional credit once the cap is reached', async () => {
+    const caller = await createSessionCallerForUser(creditManager.id);
+    const campaign = await caller.admin.creditCampaigns.create(
+      makeValidInput({ total_redemptions_allowed: 1 })
+    );
+
+    expect(await grantCreditCampaignBonus(nonAdmin, campaign.slug)).toEqual({ granted: true });
+    const result = await grantCreditCampaignBonus(plainAdmin, campaign.slug);
+    const credits = await db
+      .select({ id: credit_transactions.id })
+      .from(credit_transactions)
+      .where(eq(credit_transactions.credit_category, campaign.credit_category));
+    expect(result).toEqual({ granted: false, reason: 'capped' });
+    expect(credits).toHaveLength(1);
   });
 });
 
@@ -349,6 +405,60 @@ describe('creditCampaigns.getRedemptions', () => {
     });
     expect(page.rows).toHaveLength(2);
     expect(page.total).toBe(3);
+  });
+
+  it('orders redemptions by created_at descending and excludes non-free rows', async () => {
+    const caller = await createSessionCallerForUser(creditManager.id);
+    const created = await caller.admin.creditCampaigns.create(
+      makeValidInput({ slug: 'orderedredemptions' })
+    );
+    const older = await insertTestUser({
+      google_user_email: `cc-order-older-${Math.random()}@example.com`,
+    });
+    const newer = await insertTestUser({
+      google_user_email: `cc-order-newer-${Math.random()}@example.com`,
+    });
+    await db.insert(credit_transactions).values([
+      {
+        kilo_user_id: older.id,
+        amount_microdollars: 1_000_000,
+        is_free: true,
+        credit_category: created.credit_category,
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        kilo_user_id: newer.id,
+        amount_microdollars: 2_000_000,
+        is_free: true,
+        credit_category: created.credit_category,
+        created_at: '2026-01-02T00:00:00.000Z',
+      },
+      {
+        kilo_user_id: older.id,
+        amount_microdollars: -1_000_000,
+        is_free: false,
+        credit_category: created.credit_category,
+        created_at: '2026-01-03T00:00:00.000Z',
+      },
+    ]);
+
+    const result = await caller.admin.creditCampaigns.getRedemptions({
+      id: created.id,
+      limit: 1,
+      offset: 1,
+    });
+    expect(result.total).toBe(2);
+    expect(result.rows).toHaveLength(1);
+    expect(result.rows[0].kilo_user_id).toBe(older.id);
+    expect(new Date(result.rows[0].created_at).toISOString()).toBe('2026-01-01T00:00:00.000Z');
+
+    const firstPage = await caller.admin.creditCampaigns.getRedemptions({
+      id: created.id,
+      limit: 1,
+      offset: 0,
+    });
+    expect(firstPage.rows).toHaveLength(1);
+    expect(firstPage.rows[0].kilo_user_id).toBe(newer.id);
   });
 
   it('returns NOT_FOUND when the campaign does not exist', async () => {

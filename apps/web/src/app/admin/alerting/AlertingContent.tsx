@@ -15,7 +15,12 @@ import { AddModelDialog } from '@/app/admin/alerting/AddModelDialog';
 import { AlertingTable } from '@/app/admin/alerting/AlertingTable';
 import { useAlertingModelDrafts } from '@/app/admin/alerting/use-alerting-model-drafts';
 import { useBaselineState } from '@/app/admin/alerting/use-baseline-state';
+import type { AlertingBaseline } from '@/app/admin/alerting/types';
 import { useAddModelSearch } from '@/app/admin/alerting/use-add-model-search';
+import {
+  AlertingMinRequestsPerWindowSchema,
+  AlertingSloSchema,
+} from '@kilocode/app-shared/observability';
 import {
   DEFAULT_ERROR_RATE_PERCENT,
   DEFAULT_MIN_REQUESTS,
@@ -36,7 +41,7 @@ export function AlertingContent() {
   const { drafts, updateDraft, addDraft, removeDraft } = useAlertingModelDrafts({
     configs: configsData?.configs,
   });
-  const { baselineByModel, baselineStatus, setLoading, setBaseline, setError } = useBaselineState();
+  const { baselines, setLoading, setBaseline, setError } = useBaselineState<AlertingBaseline>();
   const {
     models: addSearchResults,
     isLoading: addSearchLoading,
@@ -60,16 +65,15 @@ export function AlertingContent() {
 
         const errorRatePercent = Number(draft.errorRatePercent);
         const minRequests = Number(draft.minRequestsPerWindow);
+        const errorRateSlo = toErrorRateSlo(errorRatePercent);
 
-        if (Number.isNaN(errorRatePercent) || errorRatePercent <= 0 || errorRatePercent >= 100) {
+        if (!AlertingSloSchema.safeParse(errorRateSlo).success) {
           throw new Error(`Invalid error rate for ${modelId}`);
         }
 
-        if (!Number.isInteger(minRequests) || minRequests <= 0) {
+        if (!AlertingMinRequestsPerWindowSchema.safeParse(minRequests).success) {
           throw new Error(`Invalid min requests for ${modelId}`);
         }
-
-        const errorRateSlo = toErrorRateSlo(errorRatePercent);
 
         await updateConfig.mutateAsync({
           model: modelId,
@@ -100,7 +104,8 @@ export function AlertingContent() {
   };
 
   const applySuggestedDefaults = async (modelId: string) => {
-    const baseline = baselineByModel[modelId] ?? (await loadBaseline(modelId));
+    const entry = baselines[modelId];
+    const baseline = entry?.status === 'ready' ? entry.baseline : await loadBaseline(modelId);
     if (!baseline) {
       toast.error('Baseline not available for suggestions');
       return;
@@ -195,6 +200,7 @@ export function AlertingContent() {
           <Search className="text-muted-foreground absolute top-2.5 left-2 h-4 w-4" />
           <Input
             placeholder="Search by name or OpenRouter ID..."
+            aria-label="Search models"
             value={searchTerm}
             onChange={e => handleSearchChange(e.target.value)}
             className="pl-8"
@@ -218,8 +224,7 @@ export function AlertingContent() {
         <AlertingTable
           configs={filteredConfigs}
           drafts={drafts}
-          baselineByModel={baselineByModel}
-          baselineStatus={baselineStatus}
+          baselines={baselines}
           savingAll={savingAll}
           deletingModelId={deletingModelId}
           onToggleEnabled={(modelId, enabled) => updateDraft(modelId, { enabled })}

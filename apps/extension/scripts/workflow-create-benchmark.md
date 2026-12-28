@@ -1,9 +1,11 @@
 # Workflow-create benchmark driver
 
 This driver measures how fast and how correctly the extension creates a
-workflow for a pinned scenario in safe mode. It runs N identical attempts
-with `kilo-auto/efficient` on the production gateway, records redacted
-per-attempt JSON plus a batch summary, and exits 0/1/2.
+workflow for a pinned scenario. Workflow scenarios run in danger mode so the
+seeded auto-approve settings save without an approval card; task scenarios use
+their pinned mode. It runs N identical attempts with `kilo-auto/efficient` on
+the production gateway, records redacted per-attempt JSON plus a batch summary,
+and exits 0/1/2.
 
 The purpose is to pick optimization levers from measured evidence, not from
 intuition. Every metric, definition, and scenario pin is fixed; see the A/B

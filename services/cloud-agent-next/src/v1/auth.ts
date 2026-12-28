@@ -16,6 +16,7 @@ import {
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { STS_UTS_PAT_LOOKUP } from '@kilocode/sts-contracts';
+import { readBoundedStream, withTimeoutSignal } from '@kilocode/worker-utils';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { getWorkerDb } from '@kilocode/db/client';
 import { readOrganizationCredentialAccess } from '@kilocode/worker-utils/organization-sso';
@@ -25,10 +26,20 @@ import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { stsBrokerProof, readCloudAgentNextSecret } from '../secrets.js';
-import { diagnosticCause, logControlDiagnostic } from '../sandbox-control/diagnostics.js';
+import {
+  logControlDiagnostic,
+  sanitizeDiagnosticToken,
+  type ControlDiagnosticFields,
+} from '../sandbox-control/diagnostics.js';
 import type { Env } from '../types.js';
 import { cloudAgentFeedEnv } from '../uts/feed-auth.js';
-import { V1Failure, authenticationUnavailable, forbidden, unauthorized } from './errors.js';
+import {
+  V1Failure,
+  authenticationUnavailable,
+  forbidden,
+  unauthorized,
+  type V1ErrorOptions,
+} from './errors.js';
 import { verifyFactoryGrant, type FactoryGrant } from './factory-workflow.js';
 import {
   FACTORY_WORKFLOW_ROUTES,
@@ -53,7 +64,7 @@ export type V1Auth = {
    * Re-proves the credential against the live revocation state; used by long-lived streams.
    * Throws a 503 `V1Failure` when the check cannot run, distinct from a revoked credential.
    */
-  revalidate: () => Promise<boolean>;
+  revalidate: (signal?: AbortSignal) => Promise<boolean>;
 } & (
   | { credential: 'access_token' | 'pat'; previewCredential: PreviewCredential; factory?: never }
   | {
@@ -67,6 +78,8 @@ const AUDIENCE = 'cloud-agent-next';
 /** Short bounded cache so repeated revalidation does not query Postgres on every check. */
 export const ACCOUNT_REVALIDATION_CACHE_TTL_MS = 2_000;
 export const ACCOUNT_REVALIDATION_CACHE_MAX_ENTRIES = 256;
+export const ORG_REVALIDATION_CACHE_TTL_MS = 2_000;
+export const ORG_REVALIDATION_CACHE_MAX_ENTRIES = 256;
 
 type GateEnv = UserBearerEnv & {
   workerEnv: Env;
@@ -162,45 +175,207 @@ async function authorizeOrganization(
   }
 }
 
+type PatLookupFailureReason =
+  | 'environment_invalid'
+  | 'sts_token_unavailable'
+  | 'http_rate_limited'
+  | 'http_error'
+  | 'body_cancel_failed'
+  | 'response_body_missing'
+  | 'response_body_too_large'
+  | 'response_body_invalid_utf8'
+  | 'invalid_json'
+  | 'invalid_response_schema'
+  | 'timeout'
+  | 'aborted'
+  | 'transport_error';
+
+function logPatLookupFailure(
+  reason: PatLookupFailureReason,
+  fields: ControlDiagnosticFields = {}
+): void {
+  logControlDiagnostic('cloud_agent_sandbox_v1_pat_lookup_failed', { reason, ...fields }, 'warn');
+}
+
+function diagnosticErrorName(error: unknown): string {
+  if (!(error instanceof Error)) return 'unknown';
+  return error.name === '' ? 'unknown' : sanitizeDiagnosticToken(error.name);
+}
+
+function errorNamed(error: unknown, name: string): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'name' in error &&
+    (error as { name?: unknown }).name === name
+  );
+}
+
+function abortReason(signal: AbortSignal): 'timeout' | 'aborted' {
+  return errorNamed(signal.reason, 'TimeoutError') ? 'timeout' : 'aborted';
+}
+
+async function cancelLookupResponseBody(response: Response): Promise<void> {
+  const body = response.body;
+  if (body === null || response.bodyUsed || body.locked) return;
+  try {
+    await body.cancel();
+  } catch (error) {
+    logPatLookupFailure('body_cancel_failed', {
+      httpStatus: response.status,
+      errorName: diagnosticErrorName(error),
+    });
+  }
+}
+
 async function lookupPatAtUts(
   gateEnv: GateEnv,
   hash: string,
   signal: AbortSignal
 ): Promise<unknown> {
   const environment = utsEnvironment(gateEnv.workerEnv);
-  if (environment === null) return { status: 'unavailable', retryAfterSeconds: 2 };
-  const caller = await readStsToken(gateEnv.workerEnv.STS, STS_UTS_PAT_LOOKUP, gateEnv.ctx, {
-    brokerProof: stsBrokerProof(gateEnv.workerEnv),
-  });
-  if (caller.kind !== 'token') return { status: 'unavailable', retryAfterSeconds: 2 };
+  if (environment === null) {
+    logPatLookupFailure('environment_invalid');
+    return { status: 'unavailable', retryAfterSeconds: 2 };
+  }
   const issuer = UTS_ENDPOINTS[environment].issuer;
-  const timeout = AbortSignal.timeout(4_500);
-  const combined =
-    typeof AbortSignal.any === 'function' ? AbortSignal.any([signal, timeout]) : timeout;
+  const lookupState: { aborted: boolean; abortReason: unknown } = {
+    aborted: false,
+    abortReason: undefined,
+  };
   try {
-    const response = await fetch(`${issuer}${UTS_PAT_LOOKUP_PATH}`, {
-      method: 'POST',
-      redirect: 'manual',
-      signal: combined,
-      headers: {
-        authorization: `Bearer ${caller.token}`,
-        'content-type': 'application/json',
-        accept: 'application/json',
+    return await withTimeoutSignal(
+      4_500,
+      async combined => {
+        if (combined.aborted) {
+          const reason = abortReason(combined);
+          logPatLookupFailure(reason, {
+            errorName: diagnosticErrorName(combined.reason),
+            aborted: true,
+          });
+          return { status: 'unavailable', retryAfterSeconds: 2 };
+        }
+        const caller = await readStsToken(gateEnv.workerEnv.STS, STS_UTS_PAT_LOOKUP, gateEnv.ctx, {
+          brokerProof: stsBrokerProof(gateEnv.workerEnv),
+          signal: combined,
+        });
+        if (combined.aborted) {
+          logPatLookupFailure(abortReason(combined), {
+            errorName: diagnosticErrorName(combined.reason),
+            aborted: true,
+          });
+          return { status: 'unavailable', retryAfterSeconds: 2 };
+        }
+        if (caller.kind !== 'token') {
+          logPatLookupFailure('sts_token_unavailable', {
+            stsReason: caller.reason,
+            deniedReason:
+              caller.deniedReason === undefined
+                ? undefined
+                : sanitizeDiagnosticToken(caller.deniedReason),
+            errorName:
+              caller.errorName === undefined
+                ? undefined
+                : sanitizeDiagnosticToken(caller.errorName),
+            retryAfterSeconds: caller.retryAfterSeconds,
+            aborted: false,
+          });
+          return { status: 'unavailable', retryAfterSeconds: 2 };
+        }
+        const response = await fetch(`${issuer}${UTS_PAT_LOOKUP_PATH}`, {
+          method: 'POST',
+          redirect: 'manual',
+          signal: combined,
+          headers: {
+            authorization: `Bearer ${caller.token}`,
+            'content-type': 'application/json',
+            accept: 'application/json',
+          },
+          body: JSON.stringify({ hash }),
+        });
+        const retry = Number(response.headers.get('retry-after') ?? '2');
+        if (response.status === 429) {
+          const retryAfterSeconds = Number.isFinite(retry) ? retry : 2;
+          logPatLookupFailure('http_rate_limited', { httpStatus: 429, retryAfterSeconds });
+          await cancelLookupResponseBody(response);
+          return { status: 'rate_limited', retryAfterSeconds };
+        }
+        if (response.status !== 200) {
+          logPatLookupFailure('http_error', { httpStatus: response.status });
+          await cancelLookupResponseBody(response);
+          return { status: 'unavailable', retryAfterSeconds: 2 };
+        }
+        let body: unknown;
+        let bodyFailure: PatLookupFailureReason | undefined;
+        try {
+          if (response.body === null) {
+            bodyFailure = 'response_body_missing';
+            throw new SyntaxError('Response body is missing');
+          }
+          const read = await readBoundedStream(response.body, 64 * 1024);
+          if (!read.ok) {
+            bodyFailure = 'response_body_too_large';
+            throw new SyntaxError('Response body is too large');
+          }
+          let text: string;
+          try {
+            text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(read.bytes);
+          } catch {
+            bodyFailure = 'response_body_invalid_utf8';
+            throw new SyntaxError('Response body is not valid UTF-8');
+          }
+          body = JSON.parse(text);
+        } catch (error) {
+          if (combined.aborted) {
+            lookupState.aborted = true;
+            lookupState.abortReason = combined.reason;
+            throw error;
+          }
+          if (errorNamed(error, 'AbortError') || errorNamed(error, 'TimeoutError')) {
+            throw error;
+          }
+          const reason =
+            bodyFailure ?? (errorNamed(error, 'SyntaxError') ? 'invalid_json' : 'transport_error');
+          logPatLookupFailure(reason, {
+            httpStatus: response.status,
+            errorName: diagnosticErrorName(error),
+            aborted: false,
+          });
+          return { status: 'unavailable', retryAfterSeconds: 2 };
+        } finally {
+          await cancelLookupResponseBody(response);
+        }
+        const parsed = UtsPatLookupResultSchema.safeParse(body);
+        if (!parsed.success) {
+          logPatLookupFailure('invalid_response_schema', {
+            httpStatus: response.status,
+            issueCount: parsed.error.issues.length,
+          });
+          return { status: 'unavailable', retryAfterSeconds: 2 };
+        }
+        return parsed.data;
       },
-      body: JSON.stringify({ hash }),
-    });
-    const retry = Number(response.headers.get('retry-after') ?? '2');
-    if (response.status === 429) {
-      await response.body?.cancel().catch(() => undefined);
-      return { status: 'rate_limited', retryAfterSeconds: Number.isFinite(retry) ? retry : 2 };
+      signal
+    );
+  } catch (error) {
+    const reason: unknown = lookupState.abortReason;
+    if (
+      lookupState.aborted ||
+      errorNamed(error, 'TimeoutError') ||
+      errorNamed(error, 'AbortError') ||
+      signal.aborted
+    ) {
+      const timedOut = errorNamed(reason, 'TimeoutError') || errorNamed(error, 'TimeoutError');
+      logPatLookupFailure(timedOut ? 'timeout' : 'aborted', {
+        errorName: diagnosticErrorName(error),
+        aborted: true,
+      });
+    } else {
+      logPatLookupFailure('transport_error', {
+        errorName: diagnosticErrorName(error),
+        aborted: false,
+      });
     }
-    if (response.status !== 200) {
-      await response.body?.cancel().catch(() => undefined);
-      return { status: 'unavailable', retryAfterSeconds: 2 };
-    }
-    const parsed = UtsPatLookupResultSchema.safeParse(await response.json());
-    return parsed.success ? parsed.data : { status: 'unavailable', retryAfterSeconds: 2 };
-  } catch {
     return { status: 'unavailable', retryAfterSeconds: 2 };
   }
 }
@@ -241,6 +416,11 @@ function v1FailureFromRefusal(
   decision: Extract<UtsAuthDecision, { kind: 'refused' }>
 ): V1Failure {
   logRefusal(routeId, decision.reason);
+  const wwwAuthenticate = decision.response.headers.get('www-authenticate');
+  const refusalOptions = (options: V1ErrorOptions = {}): V1ErrorOptions => ({
+    ...options,
+    ...(wwwAuthenticate === null ? {} : { wwwAuthenticate }),
+  });
   if (decision.status === 400 && decision.code === 'invalid_organization') {
     return new V1Failure(400, 'invalid_organization', 'The organization id is not canonical');
   }
@@ -266,29 +446,64 @@ function v1FailureFromRefusal(
   }
   if (decision.status === 403) {
     if (decision.code === 'org_mismatch') {
-      return forbidden('org_mismatch', 'The token is bound to another organization');
+      return new V1Failure(
+        403,
+        'org_mismatch',
+        'The token is bound to another organization',
+        refusalOptions()
+      );
     }
     if (decision.code === 'sso_required') {
-      return forbidden('sso_required', 'The organization requires interactive SSO');
+      return new V1Failure(
+        403,
+        'sso_required',
+        'The organization requires interactive SSO',
+        refusalOptions()
+      );
     }
     if (decision.code === 'organization_not_admitted') {
-      return forbidden('organization_not_admitted', 'The token cannot act for this organization');
+      return new V1Failure(
+        403,
+        'organization_not_admitted',
+        'The token cannot act for this organization',
+        refusalOptions()
+      );
     }
-    return forbidden('insufficient_scope', 'The credential does not permit this route');
+    return new V1Failure(
+      403,
+      'insufficient_scope',
+      'The credential does not permit this route',
+      refusalOptions()
+    );
   }
   if (decision.reason === 'bot_key_not_supported') {
-    return unauthorized('Organization bot keys are not accepted by the sandbox API');
+    return new V1Failure(
+      401,
+      'unauthorized',
+      'Organization bot keys are not accepted by the sandbox API',
+      refusalOptions()
+    );
   }
   if (decision.reason === 'legacy_token_refused') {
-    return unauthorized('Only UTS access tokens and personal access tokens are accepted');
+    return new V1Failure(
+      401,
+      'unauthorized',
+      'Only UTS access tokens and personal access tokens are accepted',
+      refusalOptions()
+    );
   }
   if (decision.reason === 'pat_client_address_missing') {
-    return unauthorized('The request has no client address');
+    return new V1Failure(
+      401,
+      'unauthorized',
+      'The request has no client address',
+      refusalOptions()
+    );
   }
   if (decision.reason === 'malformed_authorization') {
-    return unauthorized('The credential is malformed');
+    return new V1Failure(401, 'unauthorized', 'The credential is malformed', refusalOptions());
   }
-  return unauthorized('Invalid or expired token');
+  return new V1Failure(401, 'unauthorized', 'Invalid or expired token', refusalOptions());
 }
 
 async function workerTokenFor(
@@ -343,6 +558,136 @@ async function revalidateOrg(
   return decision === 'admitted';
 }
 
+export const REVALIDATION_INFLIGHT_TTL_MS = 20_000;
+const REVALIDATION_INFLIGHT_MAX_ENTRIES = 512;
+const REVALIDATION_INFLIGHT_SWEEP_INTERVAL_MS = 1_000;
+const REVALIDATION_LOOKUP_MAX_KEYS = 256;
+
+type ContextInflightEntry<T> = {
+  key: string;
+  promise: Promise<T>;
+  createdAt: number;
+};
+
+/**
+ * Coalesces in-flight lookups within one request execution context, since Cloudflare
+ * Workers reject awaiting another request's I/O promise. Requests without a context
+ * do not coalesce rather than risk sharing across execution contexts.
+ *
+ * The entry map is bounded and swept by age because workerd can cancel a request and
+ * drop its promise continuation, skipping the cleanup in `finally`. Context identity is
+ * held in a WeakMap so abandoned contexts are not retained.
+ */
+class ContextInflightLookups<T> {
+  private readonly contextIds = new WeakMap<object, number>();
+  private nextContextId = 1;
+  private readonly entries = new Map<string, ContextInflightEntry<T>>();
+  private nextSweepAt = 0;
+
+  get(ctx: object | undefined, key: string): Promise<T> | undefined {
+    if (ctx === undefined) return undefined;
+    const now = Date.now();
+    this.sweep(now);
+    const entryKey = this.entryKey(ctx, key);
+    const entry = this.entries.get(entryKey);
+    if (entry === undefined) return undefined;
+    if (now - entry.createdAt >= REVALIDATION_INFLIGHT_TTL_MS) {
+      this.entries.delete(entryKey);
+      return undefined;
+    }
+    return entry.promise;
+  }
+
+  set(ctx: object | undefined, key: string, promise: Promise<T>): void {
+    if (ctx === undefined) return;
+    const now = Date.now();
+    this.sweep(now);
+    const entryKey = this.entryKey(ctx, key);
+    if (!this.entries.has(entryKey)) {
+      while (this.entries.size >= REVALIDATION_INFLIGHT_MAX_ENTRIES) {
+        const oldest = this.entries.keys().next().value;
+        if (oldest === undefined) break;
+        this.entries.delete(oldest);
+      }
+    }
+    this.entries.set(entryKey, { key, promise, createdAt: now });
+    promise
+      .finally(() => {
+        if (this.entries.get(entryKey)?.promise !== promise) return;
+        this.entries.delete(entryKey);
+      })
+      .catch(() => {});
+  }
+
+  deleteEverywhere(key: string): void {
+    for (const [entryKey, entry] of this.entries) {
+      if (entry.key === key) this.entries.delete(entryKey);
+    }
+  }
+
+  clear(): void {
+    this.entries.clear();
+  }
+
+  private entryKey(ctx: object, key: string): string {
+    let contextId = this.contextIds.get(ctx);
+    if (contextId === undefined) {
+      contextId = this.nextContextId;
+      this.nextContextId += 1;
+      this.contextIds.set(ctx, contextId);
+    }
+    return `${contextId}\0${key}`;
+  }
+
+  private sweep(now: number): void {
+    if (now < this.nextSweepAt) return;
+    this.nextSweepAt = now + REVALIDATION_INFLIGHT_SWEEP_INTERVAL_MS;
+    for (const [entryKey, entry] of this.entries) {
+      if (now - entry.createdAt >= REVALIDATION_INFLIGHT_TTL_MS) this.entries.delete(entryKey);
+    }
+  }
+}
+
+type LookupGeneration = { epoch: number; generation: number };
+
+/**
+ * Per-key lookup generations so a slower, older lookup cannot overwrite a newer cached
+ * decision or repopulate a cache that was invalidated while it was in flight. The map is
+ * bounded; overflowing it resets the map and advances the epoch to invalidate every token.
+ */
+class KeyedLookupGenerations {
+  private readonly generations = new Map<string, number>();
+  private nextGeneration = 0;
+  private epoch = 0;
+
+  begin(key: string): LookupGeneration {
+    return this.record(key);
+  }
+
+  invalidate(key: string): void {
+    this.record(key);
+  }
+
+  clear(): void {
+    this.epoch += 1;
+    this.generations.clear();
+  }
+
+  isCurrent(key: string, token: LookupGeneration): boolean {
+    return token.epoch === this.epoch && this.generations.get(key) === token.generation;
+  }
+
+  private record(key: string): LookupGeneration {
+    if (!this.generations.has(key) && this.generations.size >= REVALIDATION_LOOKUP_MAX_KEYS) {
+      this.epoch += 1;
+      this.generations.clear();
+    }
+    this.nextGeneration += 1;
+    this.generations.set(key, this.nextGeneration);
+    return { epoch: this.epoch, generation: this.nextGeneration };
+  }
+}
+
 type AccountRevalidation = 'ok' | 'blocked' | 'missing';
 
 type CachedAccountRevalidation = {
@@ -351,11 +696,13 @@ type CachedAccountRevalidation = {
 };
 
 const accountRevalidationCache = new Map<string, CachedAccountRevalidation>();
-const accountRevalidationInflight = new Map<string, Promise<AccountRevalidation>>();
+const accountRevalidationInflight = new ContextInflightLookups<AccountRevalidation>();
+const accountRevalidationGenerations = new KeyedLookupGenerations();
 
 export function clearAccountRevalidationCache(): void {
   accountRevalidationCache.clear();
   accountRevalidationInflight.clear();
+  accountRevalidationGenerations.clear();
 }
 
 function accountRevalidationKey(env: Env, userId: string): string {
@@ -388,12 +735,17 @@ function writeCachedAccountRevalidation(key: string, result: AccountRevalidation
   });
 }
 
-async function revalidateAccount(env: Env, userId: string): Promise<AccountRevalidation> {
+async function revalidateAccount(
+  env: Env,
+  userId: string,
+  ctx?: HonoExecutionContext
+): Promise<AccountRevalidation> {
   const key = accountRevalidationKey(env, userId);
   const cached = readCachedAccountRevalidation(key);
   if (cached !== undefined) return cached;
-  const inflight = accountRevalidationInflight.get(key);
+  const inflight = accountRevalidationInflight.get(ctx, key);
   if (inflight !== undefined) return inflight;
+  const generation = accountRevalidationGenerations.begin(key);
   const lookup = (async (): Promise<AccountRevalidation> => {
     let account: Awaited<ReturnType<typeof findKiloUserPepper>>;
     try {
@@ -403,24 +755,22 @@ async function revalidateAccount(env: Env, userId: string): Promise<AccountReval
     }
     const result: AccountRevalidation =
       !account || account.pepper === null ? 'missing' : account.blocked ? 'blocked' : 'ok';
-    writeCachedAccountRevalidation(key, result);
+    if (accountRevalidationGenerations.isCurrent(key, generation)) {
+      writeCachedAccountRevalidation(key, result);
+    }
     return result;
   })();
-  accountRevalidationInflight.set(key, lookup);
-  lookup
-    .finally(() => {
-      if (accountRevalidationInflight.get(key) === lookup) accountRevalidationInflight.delete(key);
-    })
-    .catch(() => {});
+  accountRevalidationInflight.set(ctx, key, lookup);
   return lookup;
 }
 
 async function accountAllowsRevalidation(
   env: Env,
   userId: string,
-  routeId: V1RouteId
+  routeId: V1RouteId,
+  ctx?: HonoExecutionContext
 ): Promise<boolean> {
-  const account = await revalidateAccount(env, userId);
+  const account = await revalidateAccount(env, userId, ctx);
   return account === 'ok' || (account === 'blocked' && V1_ENTITLEMENT_EXEMPT_ROUTES.has(routeId));
 }
 
@@ -494,7 +844,7 @@ export async function authenticateV1(
           return false;
         }
         if (!(await revalidateOrg(gateEnv, userId, orgId, patProof))) return false;
-        return accountAllowsRevalidation(env, userId, routeId);
+        return accountAllowsRevalidation(env, userId, routeId, ctx);
       },
     };
   }
@@ -547,7 +897,7 @@ export async function authenticateV1(
           binding.workspaceId === factory.workspaceId &&
           binding.workflowId === factory.workflowId &&
           Math.floor(Date.now() / 1000) < claims.exp &&
-          (await accountAllowsRevalidation(env, userId, routeId))
+          (await accountAllowsRevalidation(env, userId, routeId, ctx))
         );
       }
       if (
@@ -560,17 +910,13 @@ export async function authenticateV1(
       ) {
         return false;
       }
-      return accountAllowsRevalidation(env, userId, routeId);
+      return accountAllowsRevalidation(env, userId, routeId, ctx);
     },
   };
   if (factory !== undefined) {
     logControlDiagnostic('cloud_agent_sandbox_v1_workflow_admitted', {
-      route: diagnosticCause(routeId),
+      route: sanitizeDiagnosticToken(routeId),
       actor: 'factory',
-      userId,
-      orgId,
-      grantId: sid,
-      activationVersion: factory.activationVersion,
     });
     return {
       ...common,
@@ -595,12 +941,92 @@ export async function authenticateV1(
   };
 }
 
+type CachedOrgRevalidation = { expiresAt: number };
+
+const orgRevalidationCache = new Map<string, CachedOrgRevalidation>();
+const orgRevalidationInflight = new ContextInflightLookups<UtsAuthOrgDecision>();
+const orgRevalidationGenerations = new KeyedLookupGenerations();
+
+export function clearOrgRevalidationCache(): void {
+  orgRevalidationGenerations.clear();
+  orgRevalidationCache.clear();
+  orgRevalidationInflight.clear();
+}
+
+function orgRevalidationKey(
+  gateEnv: GateEnv,
+  userId: string,
+  orgId: string,
+  proof: UtsAuthOrgProof
+): string {
+  return JSON.stringify([gateEnv.workerEnv.HYPERDRIVE.connectionString, userId, orgId, proof]);
+}
+
+function readCachedOrgRevalidation(key: string, expiresAtMs: number): boolean {
+  const entry = orgRevalidationCache.get(key);
+  if (entry === undefined) return false;
+  const now = Date.now();
+  if (entry.expiresAt <= now || expiresAtMs <= now) {
+    orgRevalidationCache.delete(key);
+    return false;
+  }
+  orgRevalidationCache.delete(key);
+  orgRevalidationCache.set(key, entry);
+  return true;
+}
+
+function writeCachedOrgRevalidation(key: string, expiresAtMs: number | undefined): void {
+  const now = Date.now();
+  const expiresAt = Math.min(now + ORG_REVALIDATION_CACHE_TTL_MS, expiresAtMs ?? Infinity);
+  orgRevalidationCache.delete(key);
+  if (expiresAt <= now) return;
+  while (orgRevalidationCache.size >= ORG_REVALIDATION_CACHE_MAX_ENTRIES) {
+    const oldest = orgRevalidationCache.keys().next().value;
+    if (oldest === undefined) break;
+    orgRevalidationCache.delete(oldest);
+  }
+  orgRevalidationCache.set(key, { expiresAt });
+}
+
+async function authorizePreviewOrganization(
+  gateEnv: GateEnv,
+  input: { userId: string; orgId: string; proof: UtsAuthOrgProof },
+  options: { fresh: boolean; expiresAtMs: number | undefined }
+): Promise<UtsAuthOrgDecision> {
+  const key = orgRevalidationKey(gateEnv, input.userId, input.orgId, input.proof);
+  if (!options.fresh) {
+    if (readCachedOrgRevalidation(key, options.expiresAtMs ?? Infinity)) return 'admitted';
+    const inflight = orgRevalidationInflight.get(gateEnv.ctx, key);
+    if (inflight !== undefined) return inflight;
+  }
+  const generation = orgRevalidationGenerations.begin(key);
+  const lookup = (async (): Promise<UtsAuthOrgDecision> => {
+    const decision = await authorizeOrganization(gateEnv, input);
+    if (decision !== 'admitted') {
+      orgRevalidationCache.delete(key);
+      // Any denial invalidates older in-flight lookups for this key across contexts so they
+      // cannot repopulate admission after the denial.
+      orgRevalidationGenerations.invalidate(key);
+      orgRevalidationInflight.deleteEverywhere(key);
+      return decision;
+    }
+    if (orgRevalidationGenerations.isCurrent(key, generation)) {
+      writeCachedOrgRevalidation(key, options.expiresAtMs);
+    }
+    return decision;
+  })();
+  if (options.fresh) return lookup;
+  orgRevalidationInflight.set(gateEnv.ctx, key, lookup);
+  return lookup;
+}
+
 /** Recheck the verified credential that issued a single-use preview ticket. */
 export async function revalidatePreviewCredential(
   env: Env,
   principal: V1Principal,
   credential: V1Auth['previewCredential'],
-  ctx?: HonoExecutionContext
+  ctx?: HonoExecutionContext,
+  options?: { fresh?: boolean }
 ): Promise<boolean> {
   if (
     credential.kind === 'workflow' ||
@@ -612,6 +1038,7 @@ export async function revalidatePreviewCredential(
   if (env.UTS_FEED === undefined) {
     throw authenticationUnavailable();
   }
+  const fresh = options?.fresh !== false;
   const gateEnv = gateEnvOf(env, ctx);
   const waitUntil = waitFor(ctx);
   const checked =
@@ -620,19 +1047,19 @@ export async function revalidatePreviewCredential(
           { sub: principal.userId, patId: credential.patId },
           gateEnv,
           waitUntil,
-          'refresh'
+          fresh ? 'refresh' : undefined
         )
       : await v1AuthGate.checkTokenRecord(
           { sub: principal.userId, ...credential },
           gateEnv,
           waitUntil,
-          'refresh'
+          fresh ? 'refresh' : undefined
         );
   if (!checked.ok && checked.status === 503) {
     throw authenticationUnavailable();
   }
   if (!checked.ok) return false;
-  const account = await revalidateAccount(env, principal.userId);
+  const account = await revalidateAccount(env, principal.userId, ctx);
   if (account === 'missing') return false;
   if (account === 'blocked') {
     throw forbidden('account_blocked', 'The account cannot use sandbox compute');
@@ -651,11 +1078,15 @@ export async function revalidatePreviewCredential(
             tokenOrganizationId: credential.org ?? null,
             ssoOrganizationId: credential.sso_org ?? null,
           };
-    const orgDecision = await authorizeOrganization(gateEnv, {
-      userId: principal.userId,
-      orgId: principal.orgId,
-      proof,
-    });
+    const orgDecision = await authorizePreviewOrganization(
+      gateEnv,
+      {
+        userId: principal.userId,
+        orgId: principal.orgId,
+        proof,
+      },
+      { fresh, expiresAtMs: credential.exp * 1000 }
+    );
     if (orgDecision === 'unavailable') {
       throw new V1Failure(
         503,

@@ -210,7 +210,8 @@
         "links": "链接",
         "images": "图片"
       }
-    }
+    },
+    "deleteTitle": "删除 {{label}}？"
   },
   "language": {
     "restarting": "正在重启以应用语言设置",
@@ -240,10 +241,6 @@
     "codeArrivalHint": "如果此邮箱地址符合条件，你将在一分钟内收到验证码。",
     "verifyCode": "验证",
     "resendCode": "重新发送验证码",
-    "termsPrefix": "继续即表示你同意我们的",
-    "termsInSentence": "服务条款",
-    "termsConnector": "和",
-    "termsSuffix": "。",
     "moreSignInOptions": "更多登录方式",
     "passkeyCancelled": "通行密钥登录已取消。请重试。",
     "passkeyNotFound": "此设备未保存通行密钥。请改用 Apple、Google 或电子邮件登录。",
@@ -256,7 +253,8 @@
     "codeSent": "验证码已发送",
     "signInCodeField": "登录验证码",
     "pleaseEnterEmail": "请输入邮箱地址。",
-    "or": "或"
+    "or": "或",
+    "termsLeadIn": "继续即表示你同意："
   },
   "pendingLink": {
     "description": "已有账户在使用 {{email}}。请使用该账户的任一登录方式登录，以添加 {{provider}}。",
@@ -264,14 +262,7 @@
     "continueInBrowser": "在浏览器中继续",
     "startAgain": "重新开始",
     "expired": "添加 {{provider}} 的请求已过期。",
-    "noMethods": "此账户没有其他登录方式，因此无法添加 {{provider}}。",
-    "linked": "{{provider}} 已添加到你的账户。",
-    "failedExpired": "请求已过期，未能添加 {{provider}}。",
-    "failedWrongAccount": "你登录了其他账户，未能添加 {{provider}}。",
-    "failedAccountAlreadyLinked": "{{provider}} 已关联到其他账户，未能添加。",
-    "failedProviderAlreadyLinked": "你的账户已有另一个 {{provider}} 登录方式，未能添加 {{provider}}。",
-    "failedLinking": "无法将 {{provider}} 添加到你的账户。",
-    "notAdded": "你已登录，但未能将 {{provider}} 添加到你的账户。"
+    "noMethods": "此账户没有其他登录方式，因此无法添加 {{provider}}。"
   },
   "profile": {
     "creditHistorySubtitle": "购买、收据和积分动态",
@@ -422,7 +413,6 @@
       "testIncomplete": "提供商在测试完成前结束了测试。请重试。",
       "testUnsupportedProvider": "此提供商已不再受支持。请移除该密钥。",
       "testUnreadableKey": "无法读取已存储的密钥。请稍后重试。",
-      "testDeprecatedProvider": "此提供商已弃用，因此其密钥无法测试。",
       "keyManagedByCodingPlan": "编程套餐管理着此提供商的密钥，该密钥为只读。要添加你自己的密钥，请先取消编程套餐。",
       "providerUnavailable": "此提供商尚未开放，因此无法为其添加密钥。",
       "testFailed": "密钥测试失败。请重试。",
@@ -439,7 +429,6 @@
       "privateKeyBlockRequired": "请粘贴完整密钥块，从 BEGIN 行到 END 行。",
       "privateKeyEncrypted": "此密钥块受口令保护。请粘贴不含口令的服务账号密钥。",
       "names": {
-        "codestral": "旧版仅 Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI（使用 ChatGPT 登录）",
         "xiaomi": "Xiaomi（按量付费）",
@@ -451,7 +440,17 @@
       "mappingGatewayModel": "网关模型 slug",
       "mappingCustomModel": "部署名称",
       "addMapping": "添加映射",
-      "removeMapping": "移除映射 {{number}}"
+      "removeMapping": "移除映射 {{number}}",
+      "kiloCreditsFallback": {
+        "title": "回退到 Kilo 额度",
+        "descriptionEnabled": "组织 BYOK 密钥、成员的 ChatGPT 连接或 Claude 关联无法服务的请求（受到速率限制、配额用尽或失败）将继续由 Kilo 自有提供商处理，并从组织的 Kilo 额度中扣费。",
+        "descriptionDisabled": "组织 BYOK 密钥、成员的 ChatGPT 连接或 Claude 关联无法服务的请求（受到速率限制、配额用尽或失败）将改为返回错误。此类请求绝不会使用组织的 Kilo 额度。",
+        "scopeNote": "对于没有 BYOK 路由的模型，或其密钥与连接已断开或全部关闭的模型，请求始终使用 Kilo 额度。自动模型始终回退到 Kilo 额度。",
+        "readOnly": "只有组织所有者和管理员可以更改此设置。",
+        "loadFailed": "无法加载此设置。",
+        "personalDescriptionEnabled": "你的 BYOK 密钥、ChatGPT 连接或 Claude 关联无法处理的请求（受到速率限制、配额用尽或发生故障）将继续由 Kilo 自有提供商处理，并从你的 Kilo 额度中扣费。",
+        "personalDescriptionDisabled": "你的 BYOK 密钥、ChatGPT 连接或 Claude 关联无法处理的请求（受到速率限制、配额用尽或发生故障）则会报错失败。这些请求绝不会使用你的 Kilo 额度。"
+      }
     },
     "dataExport": {
       "title": "你的数据",
@@ -554,6 +553,10 @@
       "chat": "聊天",
       "notifications": "通知",
       "integrations": "集成"
+    },
+    "personalAccessTokens": {
+      "title": "个人访问令牌",
+      "rowSubtitle": "打开 kilo.ai 上的个人访问令牌页面"
     }
   },
   "preferences": {
@@ -661,6 +664,7 @@
       "replied": "回复已发送",
       "empty": "请先填写回答，再发送。",
       "failed": "无法回答。再次点按即可重试。",
+      "locked": "打开 Kilo 解锁并回答。",
       "unavailable": "该请求已不再等待。"
     }
   },
@@ -1789,9 +1793,6 @@
       "saveAsProfile": "另存为配置文件",
       "saveProfileDescription": "将当前环境变量和设置命令保存为可重复使用的配置文件。",
       "profileSaved": "配置文件“{{name}}”已保存",
-      "organizationProfiles": "组织配置文件",
-      "personalProfiles": "个人配置文件",
-      "yourProfiles": "你的配置文件",
       "nameTooLong": "配置文件名称太长",
       "descriptionTooLong": "描述太长",
       "secretsEncrypted": "秘密在存储之前被加密。",
@@ -2442,7 +2443,12 @@
       "discardReviewTitle": "放弃此审查？",
       "discardReviewMessage": "你的评论将会丢失。",
       "readOnlyReason": "此会话没有 Cloud Agent，因此审查评论已关闭。",
-      "noAgentModelReason": "此会话没有可接收审查的 agent 和模型。"
+      "noAgentModelReason": "此会话没有可接收审查的 agent 和模型。",
+      "commentVerifying": "正在对照最新差异检查此评论…",
+      "commentUnapplied": "此评论不再与最新差异匹配。发送前请将其移除或更新。",
+      "commentUnverified": "无法对照最新差异检查此评论。",
+      "commentsNotApplied": "发送前，请移除或更新不再与最新差异匹配的评论。",
+      "commentsUnverified": "无法对照最新差异检查所有评论。发送前请重试。"
     },
     "autoApprove": {
       "title": "自动批准",
@@ -2487,6 +2493,9 @@
       "sheetTitle": "工具调用",
       "condensedLabel": "{{itemCount}} 项; {{last}}",
       "condensedLabel_other": "{{itemCount}} 项; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "结果已截断。"
     }
   },
   "bootstrap": {
@@ -2700,7 +2709,8 @@
     "couldNotConnectToPlay": "无法连接到 Google Play。请检查你的连接，然后重试。",
     "productsUnavailablePlay": "Google Play 产品不可用",
     "purchaseDifferentAccountPlay": "此 Google Play 购买项目未关联到你的 Kilo 账户。请使用购买时所用的 Google 账户登录，然后重试。",
-    "purchaseMissingPurchaseToken": "Google Play 购买未包含购买令牌。"
+    "purchaseMissingPurchaseToken": "Google Play 购买未包含购买令牌。",
+    "shareReferral": "分享推荐"
   },
   "consent": {
     "kilo": "Kilo",
@@ -3459,7 +3469,7 @@
         "dataCollection": {
           "allowed": "允许",
           "denied": "拒绝",
-          "followSetting": "跟随扩展设置"
+          "followSetting": "Kilo 默认"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -3681,7 +3691,8 @@
       "ownerAuthority": "只有组织所有者才能管理所有者。",
       "ownRoleChange": "您无法更改自己的角色。",
       "inviteExpired": "该邀请已过期。",
-      "inviteAccepted": "该邀请已被接受。"
+      "inviteAccepted": "该邀请已被接受。",
+      "childTeamsSummary": "子团队：{{teams}}"
     },
     "settingsOnWeb": {
       "title": "网页版组织设置",
@@ -3783,6 +3794,14 @@
       "processingNeedsReview": "处理情况需要审核",
       "retryHint": "重新加载 Kilo Pass 状态。",
       "paidSeat_one": "{{displayCount}} 个已付费席位"
+    },
+    "memberChildOrgs": {
+      "description": "将此父级成员分配到子团队。",
+      "emptyDescription": "此组织尚无子团队。",
+      "emptyTitle": "暂无子团队",
+      "permissionDenied": "只有组织所有者、管理员或账单管理员才能管理子团队。",
+      "roleInChildTeam": "子团队中的{{role}}",
+      "title": "子团队"
     }
   },
   "feedback": {
@@ -4875,7 +4894,74 @@
     "historyPartialNotice": "{{date}}之前的用量暂不可用，因此这些合计可能不完整。",
     "historyNotBuiltNotice": "用量历史暂不可用。",
     "viewDetails": "查看用量详情",
-    "orgSelfEntryTitle": "你的用量"
+    "orgSelfEntryTitle": "你的用量",
+    "viewPicker": "用量视图",
+    "compute": {
+      "title": "计算费用",
+      "groupPicker": "计算费用分组",
+      "byDay": "按天",
+      "bySession": "按会话",
+      "payerPersonal": "个人账户",
+      "payerNotice": "付款方：{{payer}}。模型费用单独列出。日期使用 UTC。",
+      "emptyTitle": "此期间无计算费用。",
+      "truncated": "还有更多费用。请选择较短的时间范围以查看。",
+      "sharedSession": "共享或未分配的计算",
+      "unassignedMember": "未分配",
+      "page": "第 {{page}} 页 · 最多 100 行",
+      "previous": "上一页",
+      "next": "下一页",
+      "selectOneOrg": "选择一个组织以查看其计算费用。"
+    },
+    "filters": {
+      "title": "筛选用量",
+      "open": "添加筛选",
+      "dimensionPicker": "筛选维度",
+      "directionPicker": "筛选方向",
+      "exclude": "排除",
+      "searchPlaceholder": "搜索值",
+      "emptyTitle": "无匹配值",
+      "emptyDescription": "请尝试其他搜索或维度。",
+      "activeFilters": "已启用的筛选",
+      "removeFilter": "移除筛选 {{filter}}",
+      "chipInclude": "包含 {{dimension}}：{{value}}",
+      "chipExclude": "排除 {{dimension}}：{{value}}",
+      "dimensions": {
+        "feature": "功能"
+      }
+    },
+    "breakdown": {
+      "title": "详细明细",
+      "entrySubtitle": "可排序的用量表，支持导出 CSV",
+      "groupBy": "分组依据",
+      "groupByNone": "不分组",
+      "tableTitle": "用量行",
+      "exportSuccess": "CSV 已导出",
+      "exportFailed": "无法导出 CSV。请重试。",
+      "exportUnavailable": "此设备不支持共享。",
+      "exportA11y": "将用量表导出为 CSV",
+      "sortBy": "按{{column}}排序",
+      "sortAscending": "按{{column}}升序排序",
+      "sortDescending": "按{{column}}降序排序",
+      "columnDate": "日期",
+      "columnHour": "小时",
+      "columnWeek": "周",
+      "columnMonth": "月",
+      "csvCost": "费用（USD）",
+      "rowSummary": "{{requests}} 次请求 · {{tokens}}",
+      "emptyTitle": "无用量数据"
+    },
+    "scope": {
+      "title": "范围",
+      "allUsage": "全部用量",
+      "myUsage": "我的用量",
+      "allOrganizations": "所有组织",
+      "myUsageNotice": "你正在查看 {{organization}} 中的“我的用量”。",
+      "thisOrganization": "此组织",
+      "viewOrgWide": "查看整个组织的用量"
+    },
+    "topProjects": "常用项目",
+    "topUsers": "常用用户",
+    "unattributed": "未归属"
   },
   "integrations": {
     "title": "集成",
@@ -4913,7 +4999,9 @@
       "largeSandbox": "大型沙盒",
       "earlierActivity": "更早的活动",
       "now": "现在",
-      "loadFailed": "无法加载计算资源费用。"
+      "loadFailed": "无法加载计算资源费用。",
+      "noCharge": "不收费",
+      "additionalUncharged": "额外计算资源不收费。"
     },
     "preview": {
       "title": "打开预览",
@@ -5094,7 +5182,6 @@
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "企业版功能",
-    "enterpriseOnly": "提供商和模型仅在企业版套餐中可用。",
     "readOnly": "只有组织所有者和管理员可以更改这些设置。",
     "loadError": "提供商和模型加载失败",
     "tabModels": "模型",
@@ -5128,7 +5215,15 @@
       "eu": "欧盟",
       "au": "澳大利亚",
       "jp": "日本"
-    }
+    },
+    "autoRouting": "自动路由",
+    "autoRoutingDescription": "选择 Kilo 如何为高效和前沿模式选择模型，并管理此组织的自定义路由器。",
+    "autoRoutingReadOnly": "只有组织所有者、管理员和账单管理员可以更改自动路由设置。你可以在此查看。",
+    "autoRoutingModeTitle": "平台路由模式",
+    "autoRoutingModeDescription": "选择每美元最佳准确度、最佳准确度或最便宜，或继承每个成员的模式。",
+    "customRoutersTitle": "自定义路由器",
+    "customRoutersDescription": "在你选择的模型池中路由请求，并显示条目状态和基准测试进度。",
+    "openAutoRouting": "打开自动路由"
   },
   "settingsSearch": {
     "placeholder": "搜索偏好设置",
@@ -5143,5 +5238,397 @@
       "notifications": "提醒|推送|通知",
       "privacy": "数据分析|跟踪|隐私"
     }
+  },
+  "codingPlans": {
+    "title": "编程计划",
+    "profileSubtitle": "查看你的编程计划订阅",
+    "intro": "使用 Kilo Credits 支付的服务商计划。",
+    "emptyTitle": "没有编程计划",
+    "emptyDescription": "你订阅的编程计划将显示在这里。",
+    "sectionLive": "生效中的计划",
+    "sectionEnded": "已结束的计划",
+    "statusCanceled": "已取消",
+    "priceMonthly": "每月 {{amount}}",
+    "priceForDays": "每 {{days}} 天 {{amount}}",
+    "billingDateEndedAt": "结束于",
+    "billingDateGraceExpires": "宽限期结束",
+    "billingDateAccessEnds": "访问结束",
+    "billingDateRenewsAt": "续订于",
+    "attentionPastDue": "需在 {{date}} 前恢复付款。",
+    "attentionPendingCancellation": "访问权限持续有效至 {{date}}。",
+    "staleRefresh": "无法刷新你的编程计划。"
+  },
+  "ssh": {
+    "title": "SSH",
+    "subtitle": "连接到自己的服务器。",
+    "storage": {
+      "lockedTitle": "解锁后使用 SSH",
+      "lockedMessage": "解锁设备后重试。",
+      "unavailableTitle": "存储不可用",
+      "unavailableMessage": "无法打开应用的本机存储。请重启 Kilo 后重试。"
+    },
+    "field": {
+      "value": "{{label}}：{{value}}"
+    },
+    "hosts": {
+      "menuTitle": "SSH 选项",
+      "emptyTitle": "还没有主机",
+      "emptyDescription": "已保存的主机会在你的服务器上打开终端。",
+      "addHost": "添加主机",
+      "importConfig": "从 SSH 配置导入",
+      "rowActions": "{{label}}，{{target}}。打开终端；长按可编辑或删除。",
+      "viaJump": "经由 {{label}}",
+      "deleteMessage": "它的设置和端口转发也会一并移除。此操作无法撤销。",
+      "deleteFailed": "无法删除该主机。"
+    },
+    "editor": {
+      "newTitle": "新建主机",
+      "editTitle": "编辑主机",
+      "label": "标签",
+      "labelPlaceholder": "家庭服务器",
+      "hostname": "主机名",
+      "hostnamePlaceholder": "server.example.com",
+      "port": "端口",
+      "username": "用户名",
+      "password": "密码",
+      "key": "SSH 密钥",
+      "interactive": "交互",
+      "passwordPlaceholder": "连接时输入，除非已保存",
+      "savePassword": "保存密码",
+      "savePasswordHint": "保存在本机的加密存储中。",
+      "chooseKey": "选择密钥",
+      "privateKey": "私钥",
+      "noKeys": "还没有密钥",
+      "jumpHost": "跳板主机",
+      "directConnection": "直接连接",
+      "tmuxAttach": "附加 tmux",
+      "tmuxSession": "tmux 会话名",
+      "saved": "主机已保存。",
+      "saveFailed": "无法保存该主机。",
+      "fieldRequired": "此字段为必填项"
+    },
+    "errors": {
+      "outputLimit": "命令输出超出了应用的内存限制。请将输出重定向到文件，或缩小命令的输出范围",
+      "bindTaken": "该地址已经被此主机上的另一个转发占用。",
+      "invalidPort": "请使用 1 到 65535 之间的端口",
+      "invalidCharacters": "此字段包含无法使用的字符。",
+      "jumpCycle": "该主机已经通过此主机跳转。"
+    },
+    "import": {
+      "title": "导入 SSH 配置",
+      "description": "粘贴 SSH 配置，或选择文件。",
+      "sourceLabel": "SSH 配置",
+      "chooseFile": "选择文件",
+      "preview": "预览",
+      "apply": "导入主机",
+      "imported": "主机已导入。",
+      "importFailed": "未导入任何内容。",
+      "nothingDescription": "此配置中没有本应用可导入的主机。",
+      "notImported": "未导入",
+      "needsKey": "需要密钥",
+      "warnNeedsKey": "它的密钥文件无法导入。请在编辑器中选一个密钥。",
+      "warnJumpMissing": "{{target}} 不在本次导入中，因此该主机将直接连接。",
+      "warnJumpMultiHop": "仅导入第一个跳板主机。",
+      "warnJumpCycle": "{{target}} 会经由本主机跳回，因此已移除其跳转。",
+      "warnForward": "该主机中的一条转发配置行无法读取。",
+      "skippedNoUsername": "{{alias}} 没有 User 行。",
+      "skippedInvalidPort": "{{alias}} 的端口不是 1 到 65535 之间的数字。",
+      "unreadableFile": "无法读取该文件。"
+    },
+    "knownHosts": {
+      "title": "已知主机",
+      "emptyTitle": "还没有受信任的主机",
+      "emptyDescription": "首次连接到某台主机时，其主机密钥即被信任。",
+      "deleteTitle": "忘记 {{pattern}}？",
+      "deleteMessage": "下次连接时会再次要求你信任它的密钥。",
+      "deleteFailed": "无法移除该主机密钥。",
+      "deleteLabel": "忘记 {{pattern}}",
+      "firstTrustedOn": "自 {{date}} 起信任"
+    },
+    "session": {
+      "keyPrompt": "解锁以使用你的 SSH 密钥",
+      "connectingStage": "正在连接到 {{target}}…",
+      "reconnectingStage": "正在重新连接到 {{target}}，第 {{attempt}} 次尝试…",
+      "reconnectingTitle": "正在重新连接，第 {{attempt}} 次尝试",
+      "retryNow": "立即重试",
+      "backToHosts": "返回主机",
+      "closedTitle": "会话已结束",
+      "closedDescription": "此终端已不再打开。请从主机列表启动一个新的。",
+      "disconnect": "断开连接",
+      "switcherTitle": "会话",
+      "switchTo": "{{label}}，{{state}}",
+      "paste": "粘贴",
+      "hideKeyboard": "隐藏键盘",
+      "pasteTitle": "粘贴多行？",
+      "pasteMultiLine": "这段文本包含多行，将作为一条命令发送。",
+      "hostKeyTitle": "未知的主机密钥",
+      "hostKeyBody": "首次连接到 {{pattern}}。信任之前，请将此指纹与服务器报告的指纹进行比对。",
+      "hostKeyChangedTitle": "主机密钥已更改",
+      "hostKeyChangedBody": "{{pattern}} 提供的 {{algorithm}} 密钥与本设备信任的不同。服务器可能已被重建，或连接正被他人拦截。",
+      "hostKeyTrusted": "已信任",
+      "hostKeyOffered": "当前提供",
+      "openKnownHosts": "打开已知主机",
+      "passwordBody": "{{label}} 没有为此主机保存密码。",
+      "passphraseTitle": "密钥口令",
+      "passphrase": "口令",
+      "passphraseBody": "用其口令解锁 {{label}}。",
+      "unlock": "解锁",
+      "promptsSubmit": "提交",
+      "promptLabel": "回答 {{index}}",
+      "promptTitle": "登录到服务器",
+      "state": {
+        "connecting": "正在连接",
+        "hostKey": "正在检查主机密钥",
+        "reconnecting": "正在重新连接",
+        "prompt": "等待你的回答"
+      },
+      "reason": {
+        "network": "无法连接到服务器。",
+        "timeout": "服务器未及时响应。",
+        "channelClosed": "服务器关闭了会话。",
+        "disconnected": "连接已断开。",
+        "authFailed": "服务器拒绝了登录。",
+        "authCancelled": "登录已取消。",
+        "hostKeyRejected": "主机密钥未受信任。",
+        "unsupportedAlgorithm": "服务器与本设备没有共同支持的算法。",
+        "keyParse": "无法读取该私钥。",
+        "wrongPassphrase": "该口令无法解锁此密钥。",
+        "protocol": "终端打开前连接就失败了。",
+        "keyGeneration": "无法生成密钥。",
+        "notFound": "该路径在服务器上不存在。",
+        "cancelled": "会话已取消。",
+        "forwarding": "端口转发失败，会话已关闭。",
+        "localIo": "此设备无法读取或写入连接。",
+        "keyMissing": "此主机使用的密钥已不再保存。",
+        "hostMissing": "此主机已被删除。",
+        "unavailable": "此版本的应用不支持 SSH。",
+        "closed": "终端已退出。"
+      },
+      "trustOnce": "仅信任一次",
+      "trustAndSave": "信任并保存",
+      "menuTitle": "会话操作",
+      "notifyWhenIdle": "输出停止时通知",
+      "notifyWhenIdleHint": "当应用在后台时，命令完成后发送通知。",
+      "commandFinished": "命令已完成"
+    },
+    "keys": {
+      "generate": "生成新密钥",
+      "name": "密钥名称",
+      "import": "导入密钥",
+      "generateTitle": "生成密钥",
+      "generateDescription": "密钥在此设备上生成，绝不会离开此设备。将公钥添加到服务器的授权密钥中。",
+      "importTitle": "导入密钥",
+      "importDescription": "粘贴 OpenSSH 或 PEM 私钥，或选择其文件。",
+      "fingerprint": "指纹",
+      "publicKey": "公钥",
+      "share": "分享密钥",
+      "copied": "已复制公钥。",
+      "unreadable": "无法读取该密钥。",
+      "unsupported": "不支持此密钥的算法。",
+      "createdTitle": "密钥已创建",
+      "createdDescription": "将此公钥添加到服务器的 authorized_keys，然后使用此密钥连接。",
+      "copyPublicKey": "复制公钥"
+    },
+    "backup": {
+      "exportTitle": "导出加密备份",
+      "importTitle": "导入加密备份",
+      "exportDescription": "以下所有内容都会用你的口令加密。请单独保管口令，丢失后无法找回。",
+      "importDescription": "打开 Kilo SSH 备份，在导入前查看其内容。",
+      "noFile": "未选择备份文件",
+      "confirmPassphrase": "确认口令",
+      "strengthShort": "请使用至少 8 个字符。",
+      "strengthGood": "长度良好 · 12 个或更多字符更安全",
+      "strengthLong": "口令较长 · 请妥善保管",
+      "mismatch": "两次输入的口令不一致。",
+      "share": "加密并分享",
+      "unlock": "解锁备份",
+      "apply": "导入备份",
+      "mergeStrategy": "跳过重复项",
+      "mergeDescription": "按相同的标签、主机名、端口和用户保留主机，按相同的指纹保留密钥，按相同的模式和密钥算法保留已知主机。匹配的片段和转发绑定也会保留。",
+      "conflicts": "保留在此设备上",
+      "outcomeTitle": "导入结果",
+      "toSkip": "将跳过",
+      "counts": {
+        "hosts": "SSH 主机",
+        "keys": "私钥",
+        "snippets": "命令片段"
+      },
+      "wrongPassphrase": "该口令未能解锁备份。请重试。",
+      "invalidExport": "此文件不是 Kilo SSH 备份。请选择其他文件。",
+      "fileError": "无法读取备份文件。",
+      "storageError": "无法保存备份。未导入任何内容。",
+      "unavailable": "加密备份操作失败。请重试。",
+      "empty": "没有可备份的内容",
+      "previewTitle": "备份内容",
+      "imported": "已导入 SSH 备份。",
+      "nothingNew": "此备份中的所有内容都已在此设备上。"
+    },
+    "keyBar": {
+      "title": "密钥栏",
+      "subtitle": "拖动密钥即可移动，或将其关闭以隐藏。",
+      "editHint": "长按以选择并重新排序密钥",
+      "restoreDefault": "恢复默认",
+      "moveUp": "向上移动 {{label}}",
+      "moveDown": "向下移动 {{label}}",
+      "show": "显示 {{label}}",
+      "keepOne": "栏上至少保留一个密钥。",
+      "loadFailed": "无法加载密钥栏。"
+    },
+    "sandbox": {
+      "title": "终端",
+      "subtitle": "云端沙盒",
+      "connectingTitle": "正在打开终端",
+      "connectingMessage": "正在连接到沙盒的 shell。",
+      "reconnectingMessage": "终端连接已断开。沙盒仍在运行。",
+      "stoppedTitle": "沙盒已停止",
+      "stoppedMessage": "在会话中发送消息将其唤醒，然后重试。",
+      "exitedMessage": "Shell 已结束。新终端会启动一个全新的 Shell。",
+      "newTerminal": "新建终端",
+      "disconnectedTitle": "终端已断开连接",
+      "disconnectedMessage": "会话关闭了终端。请从会话中重新打开。",
+      "unavailableTitle": "终端不可用",
+      "unavailableMessage": "沙盒无法打开终端。请从会话中重试。",
+      "forbiddenMessage": "此会话不允许交互式终端。",
+      "notFoundMessage": "此会话没有此账号可以打开的沙盒。"
+    },
+    "sandboxes": {
+      "title": "Kilo 沙盒",
+      "unnamed": "未命名沙盒",
+      "open": "{{title}}，在其沙盒中打开终端"
+    },
+    "snippets": {
+      "title": "片段",
+      "subtitle": "在终端中轻点一下即可使用命令。",
+      "manage": "管理片段",
+      "emptyTitle": "还没有片段",
+      "emptyDescription": "保存一次命令，即可从任何终端发送。",
+      "add": "添加片段",
+      "newTitle": "新建片段",
+      "edit": "编辑片段",
+      "name": "片段名称",
+      "namePlaceholder": "部署 Web 应用",
+      "command": "Shell 命令",
+      "commandPlaceholder": "例如 docker compose up -d",
+      "host": "适用于",
+      "everyHost": "所有主机",
+      "appendNewline": "立即运行",
+      "appendNewlineHint": "在命令后发送换行符，使其直接运行，而不是停留在提示符处。",
+      "send": "{{label}}，发送此片段",
+      "rowActions": "{{label}}，编辑片段",
+      "moveUp": "上移",
+      "moveDown": "下移",
+      "deleteMessage": "已保存的命令会从所有提供它的终端中移除。"
+    },
+    "files": {
+      "title": "远程文件",
+      "openAction": "浏览文件",
+      "openFolder": "打开文件夹",
+      "kindFolder": "文件夹",
+      "openFolderHint": "打开此文件夹。",
+      "openFileHint": "打开预览或其操作。",
+      "currentFolder": "{{name}}，当前文件夹",
+      "goUp": "上一级文件夹",
+      "emptyTitle": "此文件夹为空",
+      "emptyDescription": "上传的文件会出现在这里。",
+      "errorTitle": "此文件夹未能加载",
+      "waitingTitle": "正在连接以获取文件",
+      "waitingDescription": "会话连接后文件即会打开。",
+      "newFolder": "新建文件夹",
+      "upload": "上传",
+      "fromFiles": "选择文件",
+      "fromPhotos": "选择照片",
+      "invalidFileName": "文件名无效。",
+      "pickFailed": "无法打开选择器。",
+      "share": "分享文件",
+      "shareFailed": "无法分享该文件。",
+      "preview": "预览文件",
+      "previewLoading": "正在加载预览…",
+      "renameTitle": "重命名 {{name}}",
+      "renameFailed": "无法重命名该条目。",
+      "create": "创建",
+      "newNameLabel": "新名称",
+      "nameHasSlash": "名称不能包含斜杠。",
+      "createFolderFailed": "无法创建该文件夹。",
+      "deleteTitle": "删除 {{name}}？",
+      "deleteFolderMessage": "文件夹及其中的所有内容将从服务器上移除。",
+      "deleteFileMessage": "该文件将从服务器上移除。",
+      "deleteFailed": "无法删除该条目。",
+      "transfers": {
+        "title": "传输",
+        "clear": "清除已完成",
+        "cancel": "取消 {{name}}",
+        "retry": "重试 {{name}}",
+        "share": "分享 {{name}}",
+        "done": "已保存 ({{size}})",
+        "active": "{{percent}}% · {{transferred}}/{{total}}",
+        "activeUnknown": "已传输 {{size}}"
+      },
+      "errors": {
+        "network": "与服务器的连接已断开。",
+        "permission": "服务器不允许此操作。",
+        "notFound": "该文件已不在服务器上。",
+        "local": "无法在此设备上读写该文件。",
+        "cancelled": "传输已取消。",
+        "other": "传输在完成前停止了。"
+      }
+    },
+    "forwards": {
+      "title": "端口转发",
+      "add": "添加转发",
+      "addTitle": "新建转发",
+      "editTitle": "编辑转发",
+      "editAction": "{{name}}，编辑转发",
+      "direction": "方向",
+      "local": "本地转发",
+      "remote": "远程转发",
+      "localHint": "在此设备上监听，并访问服务器的网络。",
+      "remoteHint": "在服务器上监听，并传送到此设备。",
+      "localLine": "本地",
+      "remoteLine": "远程",
+      "bindHost": "监听地址",
+      "bindPort": "监听端口",
+      "destinationHost": "目标主机",
+      "destinationPort": "目标端口",
+      "labelPlaceholder": "Web 应用",
+      "autoStart": "会话连接时启动",
+      "autoStartShort": "自动启动",
+      "hostRequired": "请输入地址。",
+      "deleteTitle": "移除 {{name}}？",
+      "deleteMessage": "该转发将从此主机移除。",
+      "emptyTitle": "还没有转发",
+      "emptyDescription": "转发可从此设备访问服务器上的端口。",
+      "saveHostFirst": "请先保存主机以添加转发。",
+      "loadFailed": "无法加载转发。",
+      "listening": "正在监听端口 {{port}}",
+      "startAction": "启动 {{name}}",
+      "stopAction": "停止 {{name}}",
+      "stopped": "未运行",
+      "openHint": "在浏览器中打开此转发。",
+      "manage": "管理转发",
+      "errors": {
+        "portUnavailable": "服务器不允许该端口。",
+        "other": "转发已停止。"
+      }
+    },
+    "notification": {
+      "body": "打开的会话：{{sessions}}",
+      "disconnectAll": "全部断开",
+      "sessions": "SSH 会话"
+    }
+  },
+  "support": {
+    "title": "支持",
+    "helpDescription": "需要帮助、有功能需求，或想聊聊？请给我们发邮件，我们会尽快回复。",
+    "email": "邮件支持",
+    "emailAddress": "请通过 {{email}} 联系我们",
+    "installTitle": "安装 Kilo",
+    "desktop": "下载 Kilo Desktop",
+    "desktopSubtitle": "可免费下载，支持 macOS、Windows 和 Linux。",
+    "vscode": "VS Code 扩展",
+    "vscodeSubtitle": "从市场安装 Kilo Code 扩展。",
+    "jetbrains": "JetBrains IDE",
+    "jetbrainsSubtitle": "为 JetBrains IDE 安装 Kilo Code 插件。",
+    "cliSubtitle": "安装 Kilo CLI。",
+    "allOptions": "查看所有安装选项"
   }
 }

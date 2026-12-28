@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { generateKeyPairSync, sign as nodeSign } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import {
   buildGitCommitSshSigPreimage,
   encryptKeyedEnvelope,
@@ -12,8 +13,12 @@ import {
 } from '@kilocode/encryption';
 import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import { testSts } from './sts-test-fixture';
+import { fakeKmsBinding, forbiddenSts, tamperKmsEnvelope } from './kms-test-fixture';
 import { createKmsCommitSigner } from './github-commit-signing-kms.js';
-import type { GitHubUserAuthorizationDependencies } from './github-user-authorization-service.js';
+import {
+  createGitHubRepoPushPermissionCache,
+  type GitHubUserAuthorizationDependencies,
+} from './github-user-authorization-service.js';
 
 const database = vi.hoisted(() => ({
   row: undefined as Record<string, unknown> | undefined,
@@ -37,8 +42,8 @@ const TABLE_NAME = Symbol.for('drizzle:Name');
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: () => ({
     select: () => ({
-      from: (table: { [tableName: symbol]: unknown }) => ({
-        where: (condition?: unknown) => {
+      from: (table: { [tableName: symbol]: unknown }) => {
+        const where = (condition?: unknown) => {
           if (table[TABLE_NAME] === 'kilocode_users' && condition !== undefined) {
             database.accountConditions.push(condition);
           }
@@ -62,8 +67,12 @@ vi.mock('@kilocode/db/client', () => ({
               return database.row ? [database.row] : [];
             },
           };
-        },
-      }),
+        };
+        return {
+          where,
+          innerJoin: () => ({ where }),
+        };
+      },
     }),
     update: () => ({
       set: (values: Record<string, unknown>) => {
@@ -181,11 +190,10 @@ function createService(
       USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY: Buffer.from(activePublicKey).toString('base64'),
       GITHUB_APP_CLIENT_ID: 'client',
       GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS: KILO_USER_ID,
+      USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: activePrivateKey,
+      STS: testSts({}),
+      ...values,
       ...envOverrides,
-      STS: testSts({
-        USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: activePrivateKey,
-        ...values,
-      }),
     } as never,
     {} as ExecutionContext,
     dependencies
@@ -263,6 +271,33 @@ describe('GitHubUserAuthorizationService.signCommitForUser', () => {
     verifySignature(result.signature, commit);
   });
 
+  it('logs a denial warning without the account identifier', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const result = await createService(
+      {},
+      {
+        GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS: 'another-user',
+      }
+    ).signCommitForUser({
+      kiloUserId: KILO_USER_ID,
+      githubUserId: GITHUB_USER_ID,
+      authorizationId: AUTHORIZATION_ID,
+      connectionGeneration: CONNECTION_GENERATION,
+      signingKeyVersion: SIGNING_KEY_VERSION,
+      commitBytes: makeCommit(),
+    });
+    expect(result).toEqual({ ok: false, reason: 'feature_disabled' });
+    const denialWarnings = warn.mock.calls
+      .map(([message]) => String(message))
+      .filter(message => message.includes('github_user_commit_sign_denied'));
+    expect(denialWarnings).toHaveLength(1);
+    expect(JSON.parse(denialWarnings[0])).toEqual({
+      logTag: 'github_user_commit_sign_denied',
+      reason: 'feature_disabled',
+    });
+    expect(denialWarnings[0]).not.toContain(KILO_USER_ID);
+  });
+
   it('refuses to sign for a suspended account', async () => {
     database.accountBlocked = true;
     const result = await createService().signCommitForUser({
@@ -278,6 +313,36 @@ describe('GitHubUserAuthorizationService.signCommitForUser', () => {
     expect(names).toContain('blocked_at');
     expect(names).toContain('blocked_reason');
   });
+
+  it.each([
+    ['revoked', { revoked_at: new Date().toISOString() }],
+    [
+      'an expired provided token',
+      {
+        credential_source: 'provided_token',
+        access_token_expires_at: new Date(Date.now() - 1_000).toISOString(),
+      },
+    ],
+  ])(
+    'invalidates a cached repository probe when the row is already %s',
+    async (_label, overrides) => {
+      const repoPushPermissionCache = createGitHubRepoPushPermissionCache();
+      repoPushPermissionCache.set('probe', AUTHORIZATION_ID);
+      database.row = makeRow(overrides);
+
+      const result = await createService({}, {}, { repoPushPermissionCache }).signCommitForUser({
+        kiloUserId: KILO_USER_ID,
+        githubUserId: GITHUB_USER_ID,
+        authorizationId: AUTHORIZATION_ID,
+        connectionGeneration: CONNECTION_GENERATION,
+        signingKeyVersion: SIGNING_KEY_VERSION,
+        commitBytes: makeCommit(),
+      });
+
+      expect(result).toEqual({ ok: false, reason: 'not_connected' });
+      expect(repoPushPermissionCache.get('probe')).toBe(false);
+    }
+  );
 
   it('refuses a delisted user even with a matching stored key and tuple', async () => {
     const result = await createService(
@@ -488,6 +553,51 @@ describe('GitHubUserAuthorizationService.signCommitForUser', () => {
       commitBytes: makeCommit(),
     });
     expect(result.ok).toBe(true);
+  });
+
+  it('denies signing with a legacy RSA envelope when Cloud KMS is bound', async () => {
+    const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
+
+    const result = await createService({}, { KMS_GCP: kms.binding, STS: sts }).signCommitForUser({
+      kiloUserId: KILO_USER_ID,
+      githubUserId: GITHUB_USER_ID,
+      authorizationId: AUTHORIZATION_ID,
+      connectionGeneration: CONNECTION_GENERATION,
+      signingKeyVersion: SIGNING_KEY_VERSION,
+      commitBytes: makeCommit(),
+    });
+
+    expect(result).toEqual({ ok: false, reason: 'key_unavailable' });
+    expect(reads).toEqual([]);
+    expect(kms.calls).toEqual([]);
+  });
+
+  it.each([
+    ['a healthy Cloud KMS', null, false, true],
+    ['a Cloud KMS outage', 503, false, 'signing_unavailable'],
+    ['a refused Cloud KMS identity', 403, false, 'signing_unavailable'],
+    ['a tampered KMS envelope', null, true, 'key_unavailable'],
+  ])('signs with a KMS-sealed signing key under %s', async (_case, failure, tamper, expected) => {
+    const kms = fakeKmsBinding();
+    const sealed = await kms.seal(signingKey.privateKeyPem, signingKeyAad());
+    database.row = makeRow({ signing_key_encrypted: tamper ? tamperKmsEnvelope(sealed) : sealed });
+    if (failure !== null) kms.failWith(failure);
+
+    const result = await createService({}, { KMS_GCP: kms.binding }).signCommitForUser({
+      kiloUserId: KILO_USER_ID,
+      githubUserId: GITHUB_USER_ID,
+      authorizationId: AUTHORIZATION_ID,
+      connectionGeneration: CONNECTION_GENERATION,
+      signingKeyVersion: SIGNING_KEY_VERSION,
+      commitBytes: makeCommit(),
+    });
+
+    expect(result).toEqual(
+      expected === true
+        ? { ok: true, signature: expect.any(String) }
+        : { ok: false, reason: expected }
+    );
   });
 
   it.each([
@@ -776,6 +886,8 @@ describe('terminal revocation', () => {
       signing_public_key: 'ssh-ed25519 AAAA',
     });
     const updates: Array<Record<string, unknown>> = [];
+    const grantUpdates: Array<Record<string, unknown>> = [];
+    const grantUpdateConditions: unknown[] = [];
     const inserts: Array<Record<string, unknown>> = [];
     const tx = {
       select: () => ({
@@ -785,16 +897,26 @@ describe('terminal revocation', () => {
           }),
         }),
       }),
-      update: () => ({
-        set: (values: Record<string, unknown>) => {
-          updates.push(values);
-          return {
-            where: () => ({
-              returning: async () => [{ id: AUTHORIZATION_ID }],
-            }),
-          };
-        },
-      }),
+      update: (table?: unknown) => {
+        const isGrantTable =
+          table !== undefined &&
+          typeof table === 'object' &&
+          (table as Record<symbol, unknown>)[TABLE_NAME] === 'user_github_forge_grants';
+        return {
+          set: (values: Record<string, unknown>) => {
+            if (isGrantTable) grantUpdates.push(values);
+            else updates.push(values);
+            return {
+              where: (condition?: unknown) => {
+                if (isGrantTable) grantUpdateConditions.push(condition);
+                return {
+                  returning: async () => [{ id: AUTHORIZATION_ID }],
+                };
+              },
+            };
+          },
+        };
+      },
       insert: () => ({
         values: (values: Record<string, unknown>) => {
           inserts.push(values);
@@ -815,6 +937,13 @@ describe('terminal revocation', () => {
       row,
       'github_token_rejected'
     );
+    expect(updates).toHaveLength(1);
+    expect(grantUpdates).toEqual([{ next_retire_attempt_at: expect.anything() }]);
+    expect(grantUpdateConditions).toHaveLength(1);
+    const grantCondition = new PgDialect().sqlToQuery(grantUpdateConditions[0] as never);
+    expect(grantCondition.sql).toContain(
+      `"user_github_forge_grants"."next_retire_attempt_at" = 'infinity'::timestamptz`
+    );
     expect(updates.at(-1)).toMatchObject({
       revoked_at: expect.any(String),
       revocation_reason: 'github_token_rejected',
@@ -833,7 +962,7 @@ describe('GitHubUserAuthorizationService.selectUserAuthorization', () => {
   beforeEach(() => {
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => Response.json({ permissions: { push: true } }))
+      vi.fn(async () => Response.json({ full_name: 'acme/repo', permissions: { push: true } }))
     );
   });
 

@@ -74,14 +74,14 @@ describe('getChatApiSearch', () => {
     expect(getChatApiSearch(generateContent('m'), '')).toBe('');
   });
 
-  test('leaves the query of other requests alone', () => {
-    const request: GatewayRequest = {
-      kind: 'chat_completions',
-      body: { model: 'm', stream: true, messages: [] },
-    };
-    expect(getChatApiSearch(request, '?alt=json&x=1')).toBe('?alt=json&x=1');
-    expect(getChatApiSearch(request, '')).toBe('');
-  });
+  test.each(['chat_completions', 'responses', 'messages'] as const)(
+    'strips the client query on %s',
+    kind => {
+      const request = { kind, body: { model: 'm', stream: true } } as GatewayRequest;
+      expect(getChatApiSearch(request, '?alt=json&x=1&api-key=secret')).toBe('');
+      expect(getChatApiSearch(request, '')).toBe('');
+    }
+  );
 });
 
 describe('getChatApiBody', () => {

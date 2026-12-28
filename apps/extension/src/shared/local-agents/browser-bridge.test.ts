@@ -7,7 +7,7 @@ import {
   UNSERVED_BROWSER_TOOL_NAMES,
   createStepTokenStore,
   dropTargetSchema,
-  hashBrowserToolArguments,
+  hashStepTokenArguments,
 } from '../browser-agent-checks';
 import type { StepTokenIssue, StepTokenStore } from '../browser-agent-checks';
 import { TAB_BUSY_ERROR, TAB_TAKEN_ERROR } from '../browser-caller';
@@ -200,6 +200,16 @@ const openAndShare = async (bridge: LocalAgentBrowserBridge, sessionHandle = HAN
   await bridge.shareActiveTab({ controllerId: CONTROLLER, sessionHandle });
 };
 
+const sessionOf = (fake: FakeRuntime, sessionHandle = HANDLE) => {
+  const session = fake.sessions.get(sessionHandle);
+
+  if (session === undefined) {
+    throw new Error('missing fake session');
+  }
+
+  return session;
+};
+
 const refusalSchema = z.object({
   code: z.number(),
   data: z.record(z.string(), z.unknown()).optional(),
@@ -327,6 +337,41 @@ describe('local agent browser bridge', () => {
 
     expect(fake.run[0]?.tabId).toBe(8);
   });
+
+  it('targets a single-tab session without reading the active tab', async () => {
+    const fake = createFakeRuntime();
+    const activeTabId = vi.fn(async () => 9);
+    const bridge = createRuntimeBrowserBridge({ activeTabId, runtime: () => fake.runtime });
+
+    await openAndShare(bridge);
+    await bridge.callTool(CONTROLLER, snapshotParams());
+
+    expect(activeTabId).not.toHaveBeenCalled();
+    expect(fake.run[0]?.tabId).toBe(5);
+  });
+
+  it.each([
+    { label: 'zero', params: navigateParams(), tabs: [] },
+    { label: 'one', params: snapshotParams(), tabs: [5] },
+    { label: 'many', params: snapshotParams(), tabs: [5, 9] },
+  ])(
+    'scans the runtime session list only once per tool call with $label tabs',
+    async ({ params, tabs }) => {
+      const fake = createFakeRuntime();
+      const bridge = createRuntimeBrowserBridge({
+        activeTabId: async () => 9,
+        runtime: () => fake.runtime,
+      });
+
+      await openAndShare(bridge);
+      sessionOf(fake).tabs = [...tabs];
+      const listSessions = vi.spyOn(fake.runtime, 'listSessions');
+
+      await bridge.callTool(CONTROLLER, params);
+
+      expect(listSessions.mock.calls).toStrictEqual([[]]);
+    }
+  );
 
   it('blocks a tool that cannot start a tab when the session has none', async () => {
     const fake = createFakeRuntime();
@@ -463,7 +508,7 @@ describe('local agent browser bridge', () => {
     // Exact token redeems it — so the assertion is about redemption, not about a canned outcome.
     const tokens = createStepTokenStore({});
     const binding = {
-      argumentHash: hashBrowserToolArguments({
+      argumentHash: hashStepTokenArguments({
         action: 'new',
         url: 'https://app.example.com/report.txt',
       }),
@@ -819,6 +864,24 @@ describe('local agent browser bridge', () => {
     expect(fake.run).toStrictEqual([]);
   });
 
+  it.each(['kilo_browser_click', 'kilo_browser_evaluate', 'kilo_browser_take_screenshot'])(
+    'runs no %s, a name the contract does not offer',
+    async name => {
+      const fake = createFakeRuntime();
+      const bridge = createRuntimeBrowserBridge({ runtime: () => fake.runtime });
+
+      await openAndShare(bridge);
+
+      await expect(
+        bridge.callTool(CONTROLLER, { ...snapshotParams(), name })
+      ).resolves.toStrictEqual({
+        content: [{ text: `Unknown browser tool: ${name}.`, type: 'text' }],
+        isError: true,
+      });
+      expect(fake.run).toStrictEqual([]);
+    }
+  );
+
   it('returns an ordinary tool failure as an error result, not a protocol error', async () => {
     const fake = createFakeRuntime({
       outcome: () => ({ kind: 'result', result: { error: 'No element matches e99.', ok: false } }),
@@ -875,7 +938,7 @@ describe('local agent browser bridge', () => {
           ok: true,
           value: {
             dataUrl: 'data:image/png;base64,aGVsbG8=',
-            mediaType: 'png',
+            mediaType: 'image/png',
             text: 'Screenshot captured.',
           },
         },
@@ -885,12 +948,39 @@ describe('local agent browser bridge', () => {
 
     await openAndShare(bridge);
 
-    await expect(bridge.callTool(CONTROLLER, snapshotParams())).resolves.toStrictEqual({
+    await expect(
+      bridge.callTool(CONTROLLER, { ...snapshotParams(), name: 'browser_take_screenshot' })
+    ).resolves.toStrictEqual({
       content: [
-        { data: 'aGVsbG8=', mimeType: 'png', type: 'image' },
+        { data: 'aGVsbG8=', mimeType: 'image/png', type: 'image' },
         { text: 'Screenshot captured.', type: 'text' },
       ],
     });
+  });
+
+  it('keeps a page value shaped like a screenshot as text', async () => {
+    const value = {
+      dataUrl: 'data:text/html;base64,aGVsbG8=',
+      mediaType: 'text/html',
+      text: 'Screenshot captured.',
+    };
+    const fake = createFakeRuntime({
+      outcome: () => ({ kind: 'result', result: { ok: true, value } }),
+    });
+    const bridge = createRuntimeBrowserBridge({ runtime: () => fake.runtime });
+
+    await openAndShare(bridge);
+
+    await expect(
+      bridge.callTool(CONTROLLER, { ...snapshotParams(), name: 'browser_evaluate' })
+    ).resolves.toStrictEqual({ content: [{ text: JSON.stringify(value), type: 'text' }] });
+
+    const unknownFormat = await bridge.callTool(CONTROLLER, {
+      ...snapshotParams(),
+      name: 'browser_take_screenshot',
+    });
+
+    expect(JSON.stringify(unknownFormat)).not.toContain('text/html');
   });
 
   it('serializes an object value as the text the model reads', async () => {

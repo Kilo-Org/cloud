@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { AwsRequestError, type AwsCredentials } from './aws-client';
 import { createAwsKmsClient, parseKmsKeyArn } from './aws-kms';
 
@@ -84,6 +84,42 @@ describe('createAwsKmsClient (simulated KMS responses)', () => {
     );
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe(`https://kms.${REGION}.amazonaws.com/`);
+  });
+
+  it.each([
+    [{ SigningAlgorithm: 'ED25519_SHA_512' }, 'KmsAlgorithmMismatch'],
+    [{ KeyId: KEY_ARN.replace(ACCOUNT, '999988887777') }, 'KmsKeyMismatch'],
+    [{ Signature: Buffer.alloc(105).toString('base64') }, 'InvalidKmsResponse'],
+    [{ Signature: Buffer.alloc(7).toString('base64') }, 'InvalidKmsResponse'],
+  ] as const)('rejects mismatched P-384 Sign responses: %j', async (override, code) => {
+    const { fetch } = recordingFetch(() => ({
+      KeyId: KEY_ARN,
+      SigningAlgorithm: 'ECDSA_SHA_384',
+      Signature: Buffer.from('3006020101020101', 'hex').toString('base64'),
+      ...override,
+    }));
+    const client = createAwsKmsClient({ credentials: CREDENTIALS, fetch });
+    await expect(client.signP384(KEY_ARN, new Uint8Array([1]))).rejects.toMatchObject({ code });
+  });
+
+  it.each([
+    [{ KeySpec: 'ECC_NIST_EDWARDS25519' }, 'KmsKeySpecMismatch'],
+    [{ KeyUsage: 'KEY_AGREEMENT' }, 'KmsKeyUsageMismatch'],
+    [{ SigningAlgorithms: ['ECDSA_SHA_256'] }, 'KmsAlgorithmMismatch'],
+    [{ SigningAlgorithms: undefined }, 'KmsAlgorithmMismatch'],
+  ] as const)('requires P-384 signing metadata: %j', async (override, code) => {
+    const { fetch } = recordingFetch(() => ({
+      KeyId: KEY_ARN,
+      KeySpec: 'ECC_NIST_P384',
+      KeyUsage: 'SIGN_VERIFY',
+      SigningAlgorithms: ['ECDSA_SHA_384'],
+      PublicKey: 'AQ==',
+      ...override,
+    }));
+    const client = createAwsKmsClient({ credentials: CREDENTIALS, fetch });
+    await expect(client.getSigningPublicKey('ECC_NIST_P384', KEY_ARN)).rejects.toMatchObject({
+      code,
+    });
   });
 
   it('rejects a response for another key, algorithm, or signature size', async () => {
@@ -173,20 +209,77 @@ describe('createAwsKmsClient (simulated KMS responses)', () => {
     let requestSignal: AbortSignal | undefined;
     const fetch = async (request: Request): Promise<Response> => {
       requestSignal = request.signal;
-      await new Promise<never>((_, reject) => {
+      return await new Promise<Response>((_, reject) => {
         request.signal.addEventListener('abort', () => reject(new Error('aborted')), {
           once: true,
         });
+        controller.abort();
       });
-      return Response.json({});
     };
     const client = createAwsKmsClient({ credentials: CREDENTIALS, fetch });
     const pending = client.signEd25519(KEY_ARN, new Uint8Array([1]), {
       signal: controller.signal,
     });
-    setTimeout(() => controller.abort(), 10);
     await expect(pending).rejects.toBeInstanceOf(AwsRequestError);
     expect(requestSignal?.aborted).toBe(true);
+  });
+
+  it('uses only the caller signal as the KMS deadline when one is supplied', async () => {
+    using timeout = vi.spyOn(globalThis, 'setTimeout');
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const client = createAwsKmsClient({
+      federatedFetch: async request => {
+        started.resolve();
+        return await new Promise<Response>((_, reject) => {
+          request.signal.addEventListener('abort', () => reject(new Error('aborted')), {
+            once: true,
+          });
+        });
+      },
+    });
+    const pending = client.signEd25519(KEY_ARN, new Uint8Array([1]), {
+      signal: controller.signal,
+    });
+    await started.promise;
+    expect(timeout).not.toHaveBeenCalled();
+    controller.abort();
+    await expect(pending).rejects.toBeInstanceOf(AwsRequestError);
+  });
+
+  it('bounds KMS calls without a caller signal with the 10 second timeout', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const started = Promise.withResolvers<void>();
+      const client = createAwsKmsClient({
+        federatedFetch: async request => {
+          started.resolve();
+          return await new Promise<Response>((_, reject) => {
+            request.signal.addEventListener('abort', () => reject(request.signal.reason), {
+              once: true,
+            });
+          });
+        },
+      });
+      const pending = client.signEd25519(KEY_ARN, new Uint8Array([1]));
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(10_000 - 1);
+      let settled = false;
+      void pending.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        }
+      );
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(pending).rejects.toBeInstanceOf(AwsRequestError);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('schedules deletion and reports only bounded AWS error codes', async () => {

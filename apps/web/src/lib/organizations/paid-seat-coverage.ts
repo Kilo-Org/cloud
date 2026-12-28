@@ -1,7 +1,12 @@
 import 'server-only';
+import pLimit from 'p-limit';
 import type Stripe from 'stripe';
 import { and, desc, eq, inArray, lte, ne, sql } from 'drizzle-orm';
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import {
+  db,
+  type DrizzleConnection,
+  type DrizzleTransaction,
+} from '@kilocode/web-shared/lib/drizzle';
 import {
   organization_paid_seat_coverage,
   organization_seats_purchases,
@@ -25,6 +30,9 @@ import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 const LOCK_SCOPE = 'organization_paid_seat_coverage';
 const PAGE_SIZE = 100;
+const STRIPE_READ_CONCURRENCY = 5;
+
+type StripeReadLimiter = ReturnType<typeof pLimit>;
 
 export const PAID_SEAT_COVERAGE_FAILURE_EVENT = 'paid_seat_coverage.reconciliation_failure';
 
@@ -67,9 +75,10 @@ function stripeReferenceId(
 }
 
 /**
- * All projection writers take the subscription lock before the invoice lock and
- * fetch authoritative Stripe state while holding them, so concurrent handlers
- * and the backfill cannot interleave their read and write.
+ * Projection writes take the subscription lock before the invoice lock inside a
+ * short SQL-only transaction. External Stripe reads happen before those locks
+ * are acquired, so concurrent handlers and the backfill cannot interleave a
+ * read and write while holding database connections during network I/O.
  */
 async function lockSubscription(
   tx: DrizzleTransaction,
@@ -86,58 +95,80 @@ async function lockInvoice(tx: DrizzleTransaction, invoiceStripeId: string): Pro
   );
 }
 
-async function listAllInvoiceLines(
-  stripe: Stripe,
-  invoice: Stripe.Invoice
-): Promise<Stripe.InvoiceLineItem[]> {
-  const lines = [...(invoice.lines?.data ?? [])];
-  let hasMore = invoice.lines?.has_more ?? invoice.lines == null;
-  let startingAfter = lines.at(-1)?.id;
+async function collectStripePages<T extends { id: string }>(input: {
+  initial?: { items: T[]; hasMore: boolean };
+  filter?: (item: T) => boolean;
+  fetchPage: (startingAfter: string | undefined) => Promise<Stripe.ApiList<T>>;
+  missingCursorError: () => string;
+}): Promise<T[]> {
+  const items = input.initial ? [...input.initial.items] : [];
+  const hasMore = input.initial?.hasMore ?? true;
+  let startingAfter = input.initial?.items.at(-1)?.id;
   while (hasMore) {
-    if (!invoice.id) throw new Error('Cannot page invoice lines without an invoice id');
-    const page = await stripe.invoices.listLineItems(invoice.id, {
-      limit: PAGE_SIZE,
-      ...(startingAfter ? { starting_after: startingAfter } : {}),
-    });
-    lines.push(...page.data);
-    hasMore = page.has_more;
-    if (!hasMore) break;
+    const page = await input.fetchPage(startingAfter);
+    const filter = input.filter;
+    items.push(...(filter ? page.data.filter(item => filter(item)) : page.data));
+    if (!page.has_more) break;
     const cursor = page.data.at(-1)?.id;
-    if (!cursor) throw new Error(`Invoice line page for invoice ${invoice.id} has no cursor`);
+    if (!cursor) throw new Error(input.missingCursorError());
     startingAfter = cursor;
   }
-  return lines;
+  return items;
+}
+
+async function listAllInvoiceLines(
+  stripe: Stripe,
+  invoice: Stripe.Invoice,
+  limit: StripeReadLimiter
+): Promise<Stripe.InvoiceLineItem[]> {
+  return collectStripePages({
+    initial: {
+      items: [...(invoice.lines?.data ?? [])],
+      hasMore: invoice.lines?.has_more ?? invoice.lines == null,
+    },
+    fetchPage: async startingAfter => {
+      const invoiceId = invoice.id;
+      if (!invoiceId) throw new Error('Cannot page invoice lines without an invoice id');
+      return limit(() =>
+        stripe.invoices.listLineItems(invoiceId, {
+          limit: PAGE_SIZE,
+          ...(startingAfter ? { starting_after: startingAfter } : {}),
+        })
+      );
+    },
+    missingCursorError: () => `Invoice line page for invoice ${invoice.id} has no cursor`,
+  });
 }
 
 async function listAllInvoicePayments(
   stripe: Stripe,
-  invoice: Stripe.Invoice
+  invoice: Stripe.Invoice,
+  limit: StripeReadLimiter
 ): Promise<Stripe.InvoicePayment[]> {
   if (invoice.payments && invoice.payments.has_more === false) {
     return invoice.payments.data.filter(payment => payment.status === 'paid');
   }
   if (!invoice.id) throw new Error('Cannot list invoice payments without an invoice id');
-  const payments: Stripe.InvoicePayment[] = [];
-  let startingAfter: string | undefined;
-  for (;;) {
-    const page = await stripe.invoicePayments.list({
-      invoice: invoice.id,
-      status: 'paid',
-      limit: PAGE_SIZE,
-      ...(startingAfter ? { starting_after: startingAfter } : {}),
-    });
-    payments.push(...page.data.filter(payment => payment.status === 'paid'));
-    if (!page.has_more) break;
-    const cursor = page.data.at(-1)?.id;
-    if (!cursor) throw new Error(`Invoice payment page for invoice ${invoice.id} has no cursor`);
-    startingAfter = cursor;
-  }
-  return payments;
+  const invoiceId = invoice.id;
+  return collectStripePages({
+    filter: payment => payment.status === 'paid',
+    fetchPage: startingAfter =>
+      limit(() =>
+        stripe.invoicePayments.list({
+          invoice: invoiceId,
+          status: 'paid',
+          limit: PAGE_SIZE,
+          ...(startingAfter ? { starting_after: startingAfter } : {}),
+        })
+      ),
+    missingCursorError: () => `Invoice payment page for invoice ${invoiceId} has no cursor`,
+  });
 }
 
 async function resolveSettledInvoicePayments(
   stripe: Stripe,
-  invoice: Stripe.Invoice
+  invoice: Stripe.Invoice,
+  limit: StripeReadLimiter
 ): Promise<{ chargeIds: string[]; complete: boolean }> {
   const amountPaid = Number.isFinite(invoice.amount_paid) ? invoice.amount_paid : 0;
   if (invoice.status !== 'paid' || amountPaid <= 0) {
@@ -145,8 +176,28 @@ async function resolveSettledInvoicePayments(
   }
   if (!invoice.id) return { chargeIds: [], complete: false };
 
-  const payments = await listAllInvoicePayments(stripe, invoice);
+  const payments = await listAllInvoicePayments(stripe, invoice, limit);
   if (payments.length === 0) return { chargeIds: [], complete: false };
+
+  const paymentIntentIds = new Set<string>();
+  for (const payment of payments) {
+    const details = payment.payment;
+    if (
+      details?.type === 'payment_intent' &&
+      typeof details.payment_intent === 'string' &&
+      details.payment_intent
+    ) {
+      paymentIntentIds.add(details.payment_intent);
+    }
+  }
+  const paymentIntents = new Map(
+    await Promise.all(
+      [...paymentIntentIds].map(async paymentIntentId => {
+        const intent = await limit(() => stripe.paymentIntents.retrieve(paymentIntentId));
+        return [paymentIntentId, intent] as const;
+      })
+    )
+  );
 
   const chargeIds = new Set<string>();
   let complete = true;
@@ -170,8 +221,8 @@ async function resolveSettledInvoicePayments(
           complete = false;
           continue;
         }
-        const intent = await stripe.paymentIntents.retrieve(paymentIntentRef);
-        latestCharge = intent.latest_charge;
+        const intent = paymentIntents.get(paymentIntentRef);
+        latestCharge = intent?.latest_charge;
       } else if (paymentIntentRef && typeof paymentIntentRef === 'object') {
         latestCharge = (paymentIntentRef as Stripe.PaymentIntent).latest_charge;
       } else {
@@ -190,73 +241,76 @@ async function resolveSettledInvoicePayments(
   return { chargeIds: [...chargeIds], complete };
 }
 
-async function listAllRefunds(stripe: Stripe, chargeId: string): Promise<Stripe.Refund[]> {
-  const refunds: Stripe.Refund[] = [];
-  let startingAfter: string | undefined;
-  for (;;) {
-    const page = await stripe.refunds.list({
-      charge: chargeId,
-      limit: PAGE_SIZE,
-      ...(startingAfter ? { starting_after: startingAfter } : {}),
-    });
-    refunds.push(...page.data);
-    if (!page.has_more) break;
-    const cursor = page.data.at(-1)?.id;
-    if (!cursor) throw new Error(`Refund page for charge ${chargeId} has no cursor`);
-    startingAfter = cursor;
-  }
-  return refunds;
+async function listAllRefunds(
+  stripe: Stripe,
+  chargeId: string,
+  limit: StripeReadLimiter
+): Promise<Stripe.Refund[]> {
+  return collectStripePages({
+    fetchPage: startingAfter =>
+      limit(() =>
+        stripe.refunds.list({
+          charge: chargeId,
+          limit: PAGE_SIZE,
+          ...(startingAfter ? { starting_after: startingAfter } : {}),
+        })
+      ),
+    missingCursorError: () => `Refund page for charge ${chargeId} has no cursor`,
+  });
 }
 
-async function listAllDisputes(stripe: Stripe, chargeId: string): Promise<Stripe.Dispute[]> {
-  const disputes: Stripe.Dispute[] = [];
-  let startingAfter: string | undefined;
-  for (;;) {
-    const page = await stripe.disputes.list({
-      charge: chargeId,
-      limit: PAGE_SIZE,
-      ...(startingAfter ? { starting_after: startingAfter } : {}),
-    });
-    disputes.push(...page.data);
-    if (!page.has_more) break;
-    const cursor = page.data.at(-1)?.id;
-    if (!cursor) throw new Error(`Dispute page for charge ${chargeId} has no cursor`);
-    startingAfter = cursor;
-  }
-  return disputes;
+async function listAllDisputes(
+  stripe: Stripe,
+  chargeId: string,
+  limit: StripeReadLimiter
+): Promise<Stripe.Dispute[]> {
+  return collectStripePages({
+    fetchPage: startingAfter =>
+      limit(() =>
+        stripe.disputes.list({
+          charge: chargeId,
+          limit: PAGE_SIZE,
+          ...(startingAfter ? { starting_after: startingAfter } : {}),
+        })
+      ),
+    missingCursorError: () => `Dispute page for charge ${chargeId} has no cursor`,
+  });
 }
 
 async function listAllCreditNotes(
   stripe: Stripe,
-  invoiceId: string
+  invoiceId: string,
+  limit: StripeReadLimiter
 ): Promise<PaidSeatCoverageCreditNote[]> {
-  const creditNotes: PaidSeatCoverageCreditNote[] = [];
-  let startingAfter: string | undefined;
-  for (;;) {
-    const page = await stripe.creditNotes.list({
-      invoice: invoiceId,
-      limit: PAGE_SIZE,
-      ...(startingAfter ? { starting_after: startingAfter } : {}),
-    });
-    for (const creditNote of page.data) {
-      const lines = [...(creditNote.lines?.data ?? [])];
-      let hasMore = creditNote.lines?.has_more ?? creditNote.lines == null;
-      let lineCursor = lines.at(-1)?.id;
-      while (hasMore) {
-        const linePage = await stripe.creditNotes.listLineItems(creditNote.id, {
+  const rawCreditNotes = await collectStripePages({
+    fetchPage: startingAfter =>
+      limit(() =>
+        stripe.creditNotes.list({
+          invoice: invoiceId,
           limit: PAGE_SIZE,
-          ...(lineCursor ? { starting_after: lineCursor } : {}),
-        });
-        lines.push(...linePage.data);
-        hasMore = linePage.has_more;
-        if (!hasMore) break;
-        const nextCursor = linePage.data.at(-1)?.id;
-        if (!nextCursor) {
-          throw new Error(`Credit note ${creditNote.id} line page has no cursor`);
-        }
-        lineCursor = nextCursor;
-      }
-      creditNotes.push({
+          ...(startingAfter ? { starting_after: startingAfter } : {}),
+        })
+      ),
+    missingCursorError: () => `Credit note page for invoice ${invoiceId} has no cursor`,
+  });
+
+  return Promise.all(
+    rawCreditNotes.map(async creditNote => {
+      const lines = await collectStripePages({
+        initial: {
+          items: [...(creditNote.lines?.data ?? [])],
+          hasMore: creditNote.lines?.has_more ?? creditNote.lines == null,
+        },
+        fetchPage: startingAfter =>
+          limit(() =>
+            stripe.creditNotes.listLineItems(creditNote.id, {
+              limit: PAGE_SIZE,
+              ...(startingAfter ? { starting_after: startingAfter } : {}),
+            })
+          ),
+        missingCursorError: () => `Credit note ${creditNote.id} line page has no cursor`,
+      });
+      return {
         id: creditNote.id,
         status: creditNote.status,
         amount: creditNote.amount,
@@ -265,21 +319,16 @@ async function listAllCreditNotes(
         post_payment_amount: creditNote.post_payment_amount,
         refunds: creditNote.refunds,
         lines,
-      });
-    }
-    if (!page.has_more) break;
-    const cursor = page.data.at(-1)?.id;
-    if (!cursor) throw new Error(`Credit note page for invoice ${invoiceId} has no cursor`);
-    startingAfter = cursor;
-  }
-  return creditNotes;
+      };
+    })
+  );
 }
 
 async function getLatestSeatPurchase(
-  tx: DrizzleTransaction,
+  connection: DrizzleConnection,
   organizationId: string
 ): Promise<{ subscriptionStripeId: string; status: string } | null> {
-  const [row] = await tx
+  const [row] = await connection
     .select({
       subscriptionStripeId: organization_seats_purchases.subscription_stripe_id,
       status: organization_seats_purchases.subscription_status,
@@ -295,23 +344,38 @@ async function findCurrentPaidSeatInvoices(params: {
   stripe: Stripe;
   subscriptionStripeId: string;
   nowSeconds: number;
-}): Promise<Array<{ invoiceId: string }>> {
-  const candidates: Array<{ invoiceId: string }> = [];
+}): Promise<
+  Array<{ invoiceId: string; invoice: Stripe.Invoice; invoiceLines: Stripe.InvoiceLineItem[] }>
+> {
+  const limit = pLimit(STRIPE_READ_CONCURRENCY);
+  const candidates: Array<{
+    invoiceId: string;
+    invoice: Stripe.Invoice;
+    invoiceLines: Stripe.InvoiceLineItem[];
+  }> = [];
   let startingAfter: string | undefined;
   for (;;) {
-    const page = await params.stripe.invoices.list({
-      subscription: params.subscriptionStripeId,
-      status: 'paid',
-      limit: PAGE_SIZE,
-      ...(startingAfter ? { starting_after: startingAfter } : {}),
-    });
-    for (const invoice of page.data) {
-      if (!invoice.id) continue;
-      const lines = await listAllInvoiceLines(params.stripe, invoice);
-      const period = getSeatServicePeriodSeconds(lines);
-      if (period && period.start <= params.nowSeconds && params.nowSeconds < period.end) {
-        candidates.push({ invoiceId: invoice.id });
-      }
+    const page = await limit(() =>
+      params.stripe.invoices.list({
+        subscription: params.subscriptionStripeId,
+        status: 'paid',
+        limit: PAGE_SIZE,
+        ...(startingAfter ? { starting_after: startingAfter } : {}),
+      })
+    );
+    const pageCandidates = await Promise.all(
+      page.data.map(async invoice => {
+        if (!invoice.id) return null;
+        const invoiceLines = await listAllInvoiceLines(params.stripe, invoice, limit);
+        const period = getSeatServicePeriodSeconds(invoiceLines);
+        if (period && period.start <= params.nowSeconds && params.nowSeconds < period.end) {
+          return { invoiceId: invoice.id, invoice, invoiceLines };
+        }
+        return null;
+      })
+    );
+    for (const candidate of pageCandidates) {
+      if (candidate) candidates.push(candidate);
     }
     if (!page.has_more) break;
     const cursor = page.data.at(-1)?.id;
@@ -407,63 +471,88 @@ async function persistEvaluationLocked(
   return row;
 }
 
-async function reconcileInvoiceLocked(
-  tx: DrizzleTransaction,
+async function fetchInvoiceCoverageEvaluation(
   stripe: Stripe,
   params: {
     invoiceId: string;
     expectedSubscriptionId: string;
-    eventVersion: number | null;
-    now: Date;
+    invoice?: Stripe.Invoice;
+    subscription?: Stripe.Subscription;
+    invoiceLines?: Stripe.InvoiceLineItem[];
   }
-): Promise<OrganizationPaidSeatCoverage | null> {
-  const invoice = await stripe.invoices.retrieve(params.invoiceId);
+): Promise<PaidSeatCoverageEvaluation | null> {
+  const limit = pLimit(STRIPE_READ_CONCURRENCY);
+  const [invoice, subscription] = await Promise.all([
+    params.invoice
+      ? Promise.resolve(params.invoice)
+      : limit(() => stripe.invoices.retrieve(params.invoiceId)),
+    params.subscription
+      ? Promise.resolve(params.subscription)
+      : limit(() => stripe.subscriptions.retrieve(params.expectedSubscriptionId)),
+  ]);
   const subscriptionStripeId = getInvoiceSubscriptionId(invoice);
   if (!subscriptionStripeId || subscriptionStripeId !== params.expectedSubscriptionId) {
     return null;
   }
-
-  const subscription = await stripe.subscriptions.retrieve(subscriptionStripeId);
   if (!getSeatSubscriptionOrganizationId(subscription)) {
     return null;
   }
 
-  const invoiceLines = await listAllInvoiceLines(stripe, invoice);
   const shouldResolvePaymentEvidence =
     invoice.status === 'paid' &&
     (invoice.amount_paid ?? 0) > 0 &&
     subscription.status === 'active' &&
     subscription.ended_at == null;
 
+  let invoiceLines: Stripe.InvoiceLineItem[];
   let refunds: Stripe.Refund[] = [];
   let disputes: Stripe.Dispute[] = [];
   let creditNotes: PaidSeatCoverageCreditNote[] = [];
   const chargeRefunds: PaidSeatCoverageChargeRefundEvidence[] = [];
   let paymentEvidenceComplete = true;
   if (shouldResolvePaymentEvidence) {
-    const settled = await resolveSettledInvoicePayments(stripe, invoice);
+    const [resolvedInvoiceLines, settled, resolvedCreditNotes] = await Promise.all([
+      params.invoiceLines
+        ? Promise.resolve(params.invoiceLines)
+        : listAllInvoiceLines(stripe, invoice, limit),
+      resolveSettledInvoicePayments(stripe, invoice, limit),
+      listAllCreditNotes(stripe, invoice.id, limit),
+    ]);
+    invoiceLines = resolvedInvoiceLines;
     paymentEvidenceComplete = settled.complete;
+    creditNotes = resolvedCreditNotes;
     const hasServiceFeeLine = invoiceLines.some(isServiceFeeInvoiceLine);
-    for (const chargeId of settled.chargeIds) {
-      const refundsForCharge = await listAllRefunds(stripe, chargeId);
-      refunds = refunds.concat(refundsForCharge);
-      if (hasServiceFeeLine && refundsForCharge.length > 0) {
-        const charge = await stripe.charges.retrieve(chargeId);
-        chargeRefunds.push({
-          charge: {
-            id: charge.id,
-            amount: charge.amount,
-            amount_refunded: charge.amount_refunded,
-          },
-          refunds: refundsForCharge,
-        });
-      }
-      disputes = disputes.concat(await listAllDisputes(stripe, chargeId));
+    const chargeResults = await Promise.all(
+      settled.chargeIds.map(async chargeId => {
+        const [refundsForCharge, disputesForCharge] = await Promise.all([
+          listAllRefunds(stripe, chargeId, limit),
+          listAllDisputes(stripe, chargeId, limit),
+        ]);
+        let chargeRefund: PaidSeatCoverageChargeRefundEvidence | null = null;
+        if (hasServiceFeeLine && refundsForCharge.length > 0) {
+          const charge = await limit(() => stripe.charges.retrieve(chargeId));
+          chargeRefund = {
+            charge: {
+              id: charge.id,
+              amount: charge.amount,
+              amount_refunded: charge.amount_refunded,
+            },
+            refunds: refundsForCharge,
+          };
+        }
+        return { refundsForCharge, disputesForCharge, chargeRefund };
+      })
+    );
+    for (const result of chargeResults) {
+      refunds = refunds.concat(result.refundsForCharge);
+      disputes = disputes.concat(result.disputesForCharge);
+      if (result.chargeRefund) chargeRefunds.push(result.chargeRefund);
     }
-    creditNotes = await listAllCreditNotes(stripe, invoice.id);
+  } else {
+    invoiceLines = params.invoiceLines ?? (await listAllInvoiceLines(stripe, invoice, limit));
   }
 
-  const evaluation = evaluatePaidSeatCoverage({
+  return evaluatePaidSeatCoverage({
     invoice,
     invoiceLines,
     subscription,
@@ -473,11 +562,16 @@ async function reconcileInvoiceLocked(
     paymentEvidenceComplete,
     chargeRefunds,
   });
-  if (!evaluation) return null;
+}
 
-  return persistEvaluationLocked(tx, evaluation, {
-    eventVersion: params.eventVersion,
-    now: params.now,
+async function persistEvaluation(
+  evaluation: PaidSeatCoverageEvaluation,
+  options: { eventVersion: number | null; now: Date }
+): Promise<OrganizationPaidSeatCoverage | null> {
+  return db.transaction(async tx => {
+    await lockSubscription(tx, evaluation.subscriptionStripeId);
+    await lockInvoice(tx, evaluation.invoiceStripeId);
+    return persistEvaluationLocked(tx, evaluation, options);
   });
 }
 
@@ -502,6 +596,22 @@ async function revokeCoverageRowsForSubscription(
     );
 }
 
+async function revokeSubscriptionCoverage(
+  subscriptionStripeId: string,
+  subscriptionStatus: string,
+  eventVersion: number
+): Promise<void> {
+  await db.transaction(async tx => {
+    await lockSubscription(tx, subscriptionStripeId);
+    await revokeCoverageRowsForSubscription(
+      tx,
+      subscriptionStripeId,
+      subscriptionStatus,
+      eventVersion
+    );
+  });
+}
+
 export async function syncPaidSeatCoverageForInvoice(params: {
   invoiceId: string;
   subscriptionStripeId?: string | null;
@@ -512,21 +622,22 @@ export async function syncPaidSeatCoverageForInvoice(params: {
   try {
     const stripe = params.stripe ?? (await getStripeClient());
     const now = params.now ?? new Date();
-    return await db.transaction(async tx => {
-      let subscriptionStripeId = params.subscriptionStripeId ?? null;
-      if (!subscriptionStripeId) {
-        const invoice = await stripe.invoices.retrieve(params.invoiceId);
-        subscriptionStripeId = getInvoiceSubscriptionId(invoice);
-        if (!subscriptionStripeId) return null;
-      }
-      await lockSubscription(tx, subscriptionStripeId);
-      await lockInvoice(tx, params.invoiceId);
-      return reconcileInvoiceLocked(tx, stripe, {
-        invoiceId: params.invoiceId,
-        expectedSubscriptionId: subscriptionStripeId,
-        eventVersion: params.eventVersion,
-        now,
-      });
+    let subscriptionStripeId = params.subscriptionStripeId ?? null;
+    let prefetchedInvoice: Stripe.Invoice | undefined;
+    if (!subscriptionStripeId) {
+      prefetchedInvoice = await stripe.invoices.retrieve(params.invoiceId);
+      subscriptionStripeId = getInvoiceSubscriptionId(prefetchedInvoice);
+      if (!subscriptionStripeId) return null;
+    }
+    const evaluation = await fetchInvoiceCoverageEvaluation(stripe, {
+      invoiceId: params.invoiceId,
+      expectedSubscriptionId: subscriptionStripeId,
+      invoice: prefetchedInvoice,
+    });
+    if (!evaluation) return null;
+    return await persistEvaluation(evaluation, {
+      eventVersion: params.eventVersion,
+      now,
     });
   } catch (error) {
     logPaidSeatCoverageFailure({
@@ -547,40 +658,30 @@ export async function syncPaidSeatCoverageForSubscription(params: {
   try {
     const stripe = params.stripe ?? (await getStripeClient());
     const now = params.now ?? new Date();
-    return await db.transaction(async tx => {
-      await lockSubscription(tx, params.subscriptionStripeId);
-      const subscription = await stripe.subscriptions.retrieve(params.subscriptionStripeId);
-      if (!getSeatSubscriptionOrganizationId(subscription)) return null;
+    const subscription = await stripe.subscriptions.retrieve(params.subscriptionStripeId);
+    if (!getSeatSubscriptionOrganizationId(subscription)) return null;
 
-      const eventVersion = params.eventVersion ?? Math.floor(now.getTime() / 1000);
-      if (subscription.status !== 'active' || subscription.ended_at != null) {
-        await revokeCoverageRowsForSubscription(
-          tx,
-          subscription.id,
-          subscription.status,
-          eventVersion
-        );
-        return null;
-      }
+    const eventVersion = params.eventVersion ?? Math.floor(now.getTime() / 1000);
+    if (subscription.status !== 'active' || subscription.ended_at != null) {
+      await revokeSubscriptionCoverage(subscription.id, subscription.status, eventVersion);
+      return null;
+    }
 
-      const latestInvoiceId = stripeReferenceId(subscription.latest_invoice);
-      if (!latestInvoiceId) {
-        await revokeCoverageRowsForSubscription(
-          tx,
-          subscription.id,
-          subscription.status,
-          eventVersion
-        );
-        return null;
-      }
+    const latestInvoiceId = stripeReferenceId(subscription.latest_invoice);
+    if (!latestInvoiceId) {
+      await revokeSubscriptionCoverage(subscription.id, subscription.status, eventVersion);
+      return null;
+    }
 
-      await lockInvoice(tx, latestInvoiceId);
-      return reconcileInvoiceLocked(tx, stripe, {
-        invoiceId: latestInvoiceId,
-        expectedSubscriptionId: subscription.id,
-        eventVersion: params.eventVersion,
-        now,
-      });
+    const evaluation = await fetchInvoiceCoverageEvaluation(stripe, {
+      invoiceId: latestInvoiceId,
+      expectedSubscriptionId: subscription.id,
+      subscription,
+    });
+    if (!evaluation) return null;
+    return await persistEvaluation(evaluation, {
+      eventVersion: params.eventVersion,
+      now,
     });
   } catch (error) {
     logPaidSeatCoverageFailure({
@@ -621,6 +722,31 @@ function isStaleBackfillCoverageRow(
   return false;
 }
 
+type LatestSeatPurchaseSnapshot = { subscriptionStripeId: string; status: string };
+
+function seatPurchaseSnapshotKey(purchase: LatestSeatPurchaseSnapshot | null): string {
+  return purchase ? JSON.stringify([purchase.subscriptionStripeId, purchase.status]) : '';
+}
+
+function coverageRowSnapshotKey(row: OrganizationPaidSeatCoverage): string {
+  return JSON.stringify([
+    row.id,
+    row.subscription_stripe_id,
+    row.invoice_stripe_id,
+    row.period_start,
+    row.period_end,
+    row.paid_seat_quantity,
+    row.net_paid_amount_cents,
+    row.subscription_status,
+    row.status,
+    row.stripe_event_version,
+  ]);
+}
+
+function coverageRowsSnapshotKey(rows: readonly OrganizationPaidSeatCoverage[]): string {
+  return rows.map(coverageRowSnapshotKey).sort().join('\n');
+}
+
 const MAX_BACKFILL_LOCK_ATTEMPTS = 5;
 
 export async function reconcilePaidSeatCoverageForBackfill(params: {
@@ -634,71 +760,105 @@ export async function reconcilePaidSeatCoverageForBackfill(params: {
 }> {
   try {
     const nowMs = params.now.getTime();
+    const nowSeconds = Math.floor(nowMs / 1000);
     for (let attempt = 0; attempt < MAX_BACKFILL_LOCK_ATTEMPTS; attempt++) {
-      const outcome = await db.transaction(async tx => {
-        const initialPurchase = await getLatestSeatPurchase(tx, params.organizationId);
-        const coverageSubscriptions = await tx
-          .selectDistinct({
-            subscriptionStripeId: organization_paid_seat_coverage.subscription_stripe_id,
-          })
+      // Snapshot the database state before any Stripe reads. The final write
+      // transaction verifies these snapshots under the subscription locks so a
+      // concurrent renewal or subscription change forces a retry instead of
+      // being overwritten or pruned from a stale view.
+      const [snapshotPurchase, snapshotRows] = await Promise.all([
+        getLatestSeatPurchase(db, params.organizationId),
+        db
+          .select()
           .from(organization_paid_seat_coverage)
-          .where(eq(organization_paid_seat_coverage.organization_id, params.organizationId));
-        const lockedSubscriptionIds = new Set<string>(
-          coverageSubscriptions.map(row => row.subscriptionStripeId)
-        );
-        if (initialPurchase) lockedSubscriptionIds.add(initialPurchase.subscriptionStripeId);
-        for (const subscriptionStripeId of [...lockedSubscriptionIds].sort()) {
+          .where(eq(organization_paid_seat_coverage.organization_id, params.organizationId)),
+      ]);
+      const purchaseSnapshotKey = seatPurchaseSnapshotKey(snapshotPurchase);
+      const rowsSnapshotKey = coverageRowsSnapshotKey(snapshotRows);
+
+      const activeSubscriptionId =
+        snapshotPurchase?.status === 'active' ? snapshotPurchase.subscriptionStripeId : null;
+      let effectiveActiveSubscriptionId: string | null = null;
+      const evaluations: PaidSeatCoverageEvaluation[] = [];
+      if (activeSubscriptionId) {
+        const subscription = await params.stripe.subscriptions.retrieve(activeSubscriptionId);
+        if (
+          getSeatSubscriptionOrganizationId(subscription) === params.organizationId &&
+          subscription.status === 'active' &&
+          subscription.ended_at == null
+        ) {
+          effectiveActiveSubscriptionId = activeSubscriptionId;
+          const candidates = await findCurrentPaidSeatInvoices({
+            stripe: params.stripe,
+            subscriptionStripeId: activeSubscriptionId,
+            nowSeconds,
+          });
+          for (const candidate of candidates) {
+            const evaluation = await fetchInvoiceCoverageEvaluation(params.stripe, {
+              invoiceId: candidate.invoiceId,
+              expectedSubscriptionId: activeSubscriptionId,
+              invoice: candidate.invoice,
+              subscription,
+              invoiceLines: candidate.invoiceLines,
+            });
+            if (evaluation) evaluations.push(evaluation);
+          }
+        }
+      }
+
+      const subscriptionIdSet = new Set<string>();
+      for (const row of snapshotRows) subscriptionIdSet.add(row.subscription_stripe_id);
+      if (snapshotPurchase) subscriptionIdSet.add(snapshotPurchase.subscriptionStripeId);
+      for (const evaluation of evaluations) {
+        subscriptionIdSet.add(evaluation.subscriptionStripeId);
+      }
+      const lockedSubscriptionIds = [...subscriptionIdSet].sort();
+      const lockedInvoiceIds = [
+        ...new Set(evaluations.map(evaluation => evaluation.invoiceStripeId)),
+      ].sort();
+
+      const outcome = await db.transaction(async tx => {
+        for (const subscriptionStripeId of lockedSubscriptionIds) {
           await lockSubscription(tx, subscriptionStripeId);
         }
 
         const latestPurchase = await getLatestSeatPurchase(tx, params.organizationId);
-        const activeSubscriptionId =
-          latestPurchase?.status === 'active' ? latestPurchase.subscriptionStripeId : null;
-        if (activeSubscriptionId && !lockedSubscriptionIds.has(activeSubscriptionId)) {
-          // A newer active subscription appeared before the sorted locks were
-          // taken. Retry in a new transaction so its lock is acquired in order.
+        if (seatPurchaseSnapshotKey(latestPurchase) !== purchaseSnapshotKey) {
           return { locked: false as const };
+        }
+
+        const currentRows = await tx
+          .select()
+          .from(organization_paid_seat_coverage)
+          .where(eq(organization_paid_seat_coverage.organization_id, params.organizationId))
+          .for('update');
+        if (coverageRowsSnapshotKey(currentRows) !== rowsSnapshotKey) {
+          return { locked: false as const };
+        }
+
+        for (const invoiceStripeId of lockedInvoiceIds) {
+          await lockInvoice(tx, invoiceStripeId);
         }
 
         let currentInvoiceId: string | null = null;
         let row: OrganizationPaidSeatCoverage | null = null;
-        let effectiveActiveSubscriptionId: string | null = null;
-        if (activeSubscriptionId) {
-          const subscription = await params.stripe.subscriptions.retrieve(activeSubscriptionId);
-          if (
-            getSeatSubscriptionOrganizationId(subscription) === params.organizationId &&
-            subscription.status === 'active' &&
-            subscription.ended_at == null
-          ) {
-            effectiveActiveSubscriptionId = activeSubscriptionId;
-            const candidates = await findCurrentPaidSeatInvoices({
-              stripe: params.stripe,
-              subscriptionStripeId: activeSubscriptionId,
-              nowSeconds: Math.floor(params.now.getTime() / 1000),
-            });
-            let bestPeriodEndMs = Number.NEGATIVE_INFINITY;
-            for (const candidate of candidates) {
-              await lockInvoice(tx, candidate.invoiceId);
-              const reconciled = await reconcileInvoiceLocked(tx, params.stripe, {
-                invoiceId: candidate.invoiceId,
-                expectedSubscriptionId: activeSubscriptionId,
-                eventVersion: null,
-                now: params.now,
-              });
-              if (reconciled?.status === 'active') {
-                const periodEndMs = Date.parse(reconciled.period_end);
-                if (!row || periodEndMs > bestPeriodEndMs) {
-                  currentInvoiceId = candidate.invoiceId;
-                  row = reconciled;
-                  bestPeriodEndMs = periodEndMs;
-                }
-              }
+        let bestPeriodEndMs = Number.NEGATIVE_INFINITY;
+        for (const evaluation of evaluations) {
+          const reconciled = await persistEvaluationLocked(tx, evaluation, {
+            eventVersion: null,
+            now: params.now,
+          });
+          if (reconciled?.status === 'active') {
+            const periodEndMs = Date.parse(reconciled.period_end);
+            if (!row || periodEndMs > bestPeriodEndMs) {
+              currentInvoiceId = evaluation.invoiceStripeId;
+              row = reconciled;
+              bestPeriodEndMs = periodEndMs;
             }
           }
         }
 
-        const lockedIds = [...lockedSubscriptionIds];
-        if (lockedIds.length === 0) {
+        if (lockedSubscriptionIds.length === 0) {
           return {
             locked: true as const,
             result: { currentInvoiceId, row, removedRows: 0 },
@@ -711,7 +871,7 @@ export async function reconcilePaidSeatCoverageForBackfill(params: {
           .where(
             and(
               eq(organization_paid_seat_coverage.organization_id, params.organizationId),
-              inArray(organization_paid_seat_coverage.subscription_stripe_id, lockedIds)
+              inArray(organization_paid_seat_coverage.subscription_stripe_id, lockedSubscriptionIds)
             )
           )
           .for('update');
@@ -802,6 +962,7 @@ export async function handlePaidSeatCoverageDisputeEvent(params: {
   charge: Pick<Stripe.Charge, 'id' | 'customer' | 'payment_intent'> | null;
   eventCreated: number;
   stripe?: Stripe;
+  invoice?: Stripe.Invoice | null;
 }): Promise<void> {
   const { charge } = params;
   if (!charge) return;
@@ -809,7 +970,8 @@ export async function handlePaidSeatCoverageDisputeEvent(params: {
   let invoice: Stripe.Invoice | null;
   try {
     stripe = params.stripe ?? (await getStripeClient());
-    invoice = await getStripeChargeInvoice(stripe, charge);
+    invoice =
+      params.invoice !== undefined ? params.invoice : await getStripeChargeInvoice(stripe, charge);
   } catch (error) {
     logPaidSeatCoverageFailure({ operation: 'dispute', objectId: charge.id, error });
     throw error;

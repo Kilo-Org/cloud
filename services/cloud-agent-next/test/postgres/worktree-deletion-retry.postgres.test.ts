@@ -1,5 +1,10 @@
 import { createDrizzleClient } from '@kilocode/db/client';
-import { cli_sessions_v2, cloud_agent_worktrees, kilocode_users } from '@kilocode/db/schema';
+import {
+  cli_sessions_v2,
+  cloud_agent_worktrees,
+  kilocode_users,
+  organizations,
+} from '@kilocode/db/schema';
 import type {
   CloudAgentWorktreeDeletionState,
   CloudAgentWorktreeLocation,
@@ -44,7 +49,12 @@ type Fixture = {
 
 async function insertDeletion(
   startedAgoMs: number,
-  options: { completed?: boolean; contentCommitted?: boolean } = {}
+  options: {
+    completed?: boolean;
+    contentCommitted?: boolean;
+    organizationId?: string;
+    unlocated?: boolean;
+  } = {}
 ): Promise<Fixture> {
   const worktreeId = `worktree_${crypto.randomUUID()}`;
   const kiloSessionId = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
@@ -55,7 +65,7 @@ async function insertDeletion(
       version: 1,
       sessions: [{ sessionId: kiloSessionId, cloudAgentSessionId }],
     },
-    runtimeLocations: [location],
+    runtimeLocations: options.unlocated ? [] : [location],
   };
   opened.push(worktreeId);
   if (!options.contentCommitted && !options.completed) {
@@ -80,7 +90,10 @@ async function insertDeletion(
           kilo_user_id: ownerId,
           deletion_started_at: new Date(Date.now() - startedAgoMs).toISOString(),
           deletion_manifest: journal.manifest,
-          runtime_locations: [location],
+          runtime_locations: journal.runtimeLocations,
+          ...(options.organizationId === undefined
+            ? {}
+            : { organization_id: options.organizationId }),
         }
   );
   return { worktreeId, kiloSessionId, cloudAgentSessionId, journal };
@@ -163,7 +176,7 @@ function fakeIngest(seeded: readonly Fixture[] = []) {
 function envWith(
   ingest: IngestFakes,
   cleanup: ReturnType<typeof vi.fn>,
-  options: { failSessionFor?: string } = {}
+  options: { failSessionFor?: string; locatedBySession?: boolean } = {}
 ): Env {
   return {
     SESSION_INGEST: {
@@ -180,7 +193,7 @@ function envWith(
           if (options.failSessionFor && name.includes(options.failSessionFor)) {
             throw new Error('Worktree identity conflict');
           }
-          return { location: null, children: [] };
+          return { location: options.locatedBySession ? location : null, children: [] };
         },
         finishWorktreeDeletion: async () => undefined,
       }),
@@ -262,6 +275,48 @@ it('retries a runtime the provider did not confirm and completes on the next swe
       worktreeId: fixture.worktreeId,
       kiloUserId: ownerId,
     });
+  } finally {
+    await removeFixtures([fixture]);
+  }
+});
+
+it('finishes an organization deletion after its owner lost the membership', async () => {
+  const organizationId = crypto.randomUUID();
+  await client.db
+    .insert(organizations)
+    .values({ id: organizationId, name: 'Deletion retry fixture' });
+  const fixture = await insertDeletion(10 * 60_000, { contentCommitted: true, organizationId });
+  try {
+    const ingest = fakeIngest([fixture]);
+    const cleanup = vi.fn(async (input: { sessionIds: string[] }) => ({
+      deleted: true as const,
+      sessionIds: input.sessionIds,
+    }));
+
+    await resumePendingWorktreeDeletions(envWith(ingest, cleanup));
+
+    expect(cleanup).toHaveBeenCalledOnce();
+    expect(ingest.complete).toHaveBeenCalledOnce();
+  } finally {
+    await removeFixtures([fixture]);
+    await client.db.delete(organizations).where(eq(organizations.id, organizationId));
+  }
+});
+
+it('resolves a runtime location the first attempt could not record', async () => {
+  const fixture = await insertDeletion(10 * 60_000, { contentCommitted: true, unlocated: true });
+  try {
+    const ingest = fakeIngest([fixture]);
+    const cleanup = vi.fn(async (input: { sessionIds: string[] }) => ({
+      deleted: true as const,
+      sessionIds: input.sessionIds,
+    }));
+
+    await resumePendingWorktreeDeletions(envWith(ingest, cleanup, { locatedBySession: true }));
+
+    expect(cleanup).toHaveBeenCalledOnce();
+    expect(cleanup.mock.calls[0]?.[0]).toMatchObject({ location });
+    expect(ingest.complete).toHaveBeenCalledOnce();
   } finally {
     await removeFixtures([fixture]);
   }

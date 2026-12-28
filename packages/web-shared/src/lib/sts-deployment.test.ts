@@ -1,5 +1,7 @@
 import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
+  isConfirmedVercelProduction,
+  isConfirmedVercelProductionSts,
   isLocalStsIssuer,
   isLoopbackStsUrl,
   matchesUtsEnvironment,
@@ -11,6 +13,41 @@ const PRODUCTION = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' }
 const STAGING = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' } as const;
 const LOCAL = {} as const;
 const FOREIGN_ISSUER = 'https://sts.example.test';
+
+describe('isConfirmedVercelProduction', () => {
+  it.each([
+    ['both production labels', PRODUCTION, true],
+    ['production environment without target', { VERCEL_ENV: 'production' }, false],
+    ['production target without environment', { VERCEL_TARGET_ENV: 'production' }, false],
+    [
+      'production environment with another target',
+      { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'staging' },
+      false,
+    ],
+    [
+      'preview environment with production target',
+      { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'production' },
+      false,
+    ],
+    ['staging labels', STAGING, false],
+    ['empty runtime', LOCAL, false],
+  ])('%s', (_label, runtime, expected) => {
+    expect(isConfirmedVercelProduction(runtime)).toBe(expected);
+    expect(isConfirmedVercelProductionSts(runtime)).toBe(expected);
+  });
+
+  it('reads process.env by default and honors both labels', () => {
+    const original = process.env;
+    try {
+      process.env = { ...original, VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' };
+      expect(isConfirmedVercelProduction()).toBe(true);
+      process.env = { ...original, VERCEL_ENV: 'production' };
+      expect(isConfirmedVercelProduction()).toBe(false);
+    } finally {
+      process.env = original;
+    }
+  });
+});
 
 describe('stsEnvironmentOfRuntime', () => {
   it.each([
@@ -60,7 +97,15 @@ describe('local issuer helpers', () => {
     expect(isLocalStsIssuer(LOCAL_STS_ISSUER)).toBe(true);
     expect(isLocalStsIssuer('http://localhost:9999')).toBe(false);
     expect(isLoopbackStsUrl('http://localhost:8825')).toBe(true);
+    expect(isLoopbackStsUrl('http://[::1]:8825')).toBe(true);
+    expect(isLoopbackStsUrl('http://127.0.0.1:80')).toBe(true);
+    expect(isLoopbackStsUrl('http://[::1]:80')).toBe(true);
+    expect(isLoopbackStsUrl('http://user@127.0.0.1:8825')).toBe(false);
+    expect(isLoopbackStsUrl('http:\\\\127.0.0.1:8825')).toBe(false);
+    expect(isLoopbackStsUrl('http:/\\127.0.0.1:8825')).toBe(false);
+    expect(isLoopbackStsUrl('HTTP://127.0.0.1:8825')).toBe(false);
     expect(isLoopbackStsUrl('https://localhost:8825')).toBe(false);
+    expect(isLoopbackStsUrl('http://receiver.example.test:8825')).toBe(false);
   });
 });
 

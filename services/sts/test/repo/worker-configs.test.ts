@@ -13,6 +13,7 @@ import {
   CLASSIFIED_KEYS,
   LOGPUSH_EXCEPTIONS,
   type WorkerConfig,
+  auditRelayOidcProblems,
   deployConfigEntries,
   deployedWorkerConfigPaths,
   internalWorkerProblems,
@@ -153,6 +154,10 @@ describe('repository Worker configs', () => {
     expect(stsVarProblems(repoConfigs())).toEqual([]);
   });
 
+  it('keeps the audit relay OIDC audience in sync with its Infisical runtime vars', () => {
+    expect(auditRelayOidcProblems(repoConfigs())).toEqual([]);
+  });
+
   it('routes production STS GitHub App calls through the GitHub relay and keeps local direct', () => {
     const sts = repoConfigs().find(candidate => candidate.path === 'services/sts/wrangler.jsonc');
     expect(sts?.config.vars?.GITHUB_APP_RELAY_URL).toBe(
@@ -207,6 +212,7 @@ describe('repository Worker configs', () => {
       'services/sts/wrangler.jsonc',
       'services/session-sync/wrangler.jsonc',
       'services/o11y/wrangler.jsonc',
+      'services/cloud-agent-next/wrangler.jsonc',
     ];
     for (const path of paths) {
       const { config } = readWorkerConfig(repoRoot, path);
@@ -258,20 +264,21 @@ describe('logpush rule', () => {
     ]);
   });
 
-  it('waives only the top level of the exact Pages path', () => {
+  it('waives only the top level of the exact excepted path', () => {
     const off = (path: string) =>
       logpushProblems(parseWorkerConfig(path, { name: 'probe', env: { qa: {} } }));
-    expect(off('services/pages/wrangler.jsonc')).toEqual([
-      'services/pages/wrangler.jsonc env.qa logpush: missing, must be true',
+    expect(off('services/uts/wrangler.jsonc')).toEqual([
+      'services/uts/wrangler.jsonc env.qa logpush: missing, must be true',
     ]);
     for (const path of [
+      'services/pages/wrangler.jsonc',
+      'services/pages-prod/wrangler.jsonc',
       'services/pages-output/wrangler.jsonc',
-      'services/pages-dev/wrangler.jsonc',
-      'services/pages/nested/wrangler.jsonc',
-      'services/other/pages/wrangler.jsonc',
-      'services/Pages/wrangler.jsonc',
-      './services/pages/wrangler.jsonc',
-      'pages/wrangler.jsonc',
+      'services/uts/nested/wrangler.jsonc',
+      'services/other/uts/wrangler.jsonc',
+      'services/Uts/wrangler.jsonc',
+      './services/uts/wrangler.jsonc',
+      'uts/wrangler.jsonc',
     ]) {
       expect(off(path), path).toEqual([
         `${path} top level logpush: missing, must be true`,
@@ -326,6 +333,13 @@ describe("Wrangler's config schema", () => {
     ],
     'secrets_store_secrets[]': keysOf(environment('secrets_store_secrets', 'items')),
     'hyperdrive[]': keysOf(environment('hyperdrive', 'items')),
+    'federated_credentials[]': [
+      'AwsFederatedCredential',
+      'GcpFederatedCredential',
+      'AnthropicFederatedCredential',
+      'OpenAiFederatedCredential',
+    ].flatMap(name => keysOf(definition(name))),
+    'oidc_tokens[]': keysOf(environment('oidc_tokens', 'items')),
   };
 
   it('has no key the check leaves unclassified, at any level the check models', () => {
@@ -367,6 +381,62 @@ describe('reading a Worker config', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+describe('federated credential and OIDC token bindings', () => {
+  const identity = {
+    federated_credentials: [
+      {
+        binding: 'KMS',
+        provider: 'aws',
+        role_arn: 'arn:aws:iam::000000000000:role/signer',
+        region: 'eu-central-1',
+      },
+    ],
+    oidc_tokens: [{ binding: 'OIDC', audience: 'https://example.test' }],
+  };
+  const problems = (where: string) => [
+    `${where}: federated credential KMS binds a Worker identity outside the top level of a deployed wrangler.jsonc`,
+    `${where}: OIDC token OIDC binds a Worker identity outside the top level of a deployed wrangler.jsonc`,
+  ];
+
+  it("fails the parse on a field from another provider's credential", () => {
+    expect(() =>
+      consumer({
+        federated_credentials: [
+          {
+            binding: 'KMS',
+            provider: 'aws',
+            region: 'eu-central-1',
+            service_account: 'signer@example.iam.gserviceaccount.com',
+          },
+        ],
+      })
+    ).toThrow(/Unrecognized key: "service_account"/);
+  });
+
+  it('allows them on the top level of a deployed config', () => {
+    expect(problemsOf(consumer(identity))).toEqual([]);
+  });
+
+  it('refuses them in previews', () => {
+    expect(problemsOf(consumer({ previews: identity }))).toEqual(
+      problems(`${PATH} (top level) previews`)
+    );
+  });
+
+  it('refuses them in a named environment', () => {
+    expect(problemsOf(consumer({ env: { local: identity } }))).toEqual(
+      problems(`${PATH} (env.local)`)
+    );
+  });
+
+  it.each(['services/consumer/wrangler.dev.jsonc', 'services/consumer/wrangler.test.jsonc'])(
+    'refuses them in %s',
+    path => {
+      expect(problemsOf(consumer(identity, path))).toEqual(problems(`${path} (top level)`));
+    }
+  );
 });
 
 describe('Worker-to-Worker caller props', () => {
@@ -1233,6 +1303,91 @@ describe('worker config rules', () => {
       env: { local: { services: [stsBinding('sts-local')] } },
     });
     expect(problemsOf(withoutCrons)).toEqual([]);
+  });
+});
+
+describe('audit relay OIDC audience', () => {
+  const PATH = 'services/audit-relay/wrangler.jsonc';
+  const URL = 'https://eu.infisical.example';
+  const IDENTITY = '00000000-0000-4000-8000-000000000001';
+  const AUDIENCE = `${URL}/identities/${IDENTITY}`;
+  const vars = {
+    INFISICAL_AUDIT_URL: URL,
+    INFISICAL_AUDIT_IDENTITY_ID: IDENTITY,
+  };
+  const oidc = (audience = AUDIENCE) => [{ binding: 'INFISICAL_AUDIT_OIDC', audience }];
+  const relay = (extra: Record<string, unknown> = {}) =>
+    parseWorkerConfig(PATH, { name: 'audit-relay', vars, oidc_tokens: oidc(), ...extra });
+
+  it('accepts a matching audience and strips trailing slashes from the base URL', () => {
+    expect(auditRelayOidcProblems([relay()])).toEqual([]);
+    expect(
+      auditRelayOidcProblems([relay({ vars: { ...vars, INFISICAL_AUDIT_URL: `${URL}///` } })])
+    ).toEqual([]);
+  });
+
+  it('rejects a stale identity ID or base URL in the OIDC audience', () => {
+    expect(
+      auditRelayOidcProblems([
+        relay({
+          oidc_tokens: oidc(`${URL}/identities/00000000-0000-4000-8000-000000000002`),
+        }),
+      ])
+    ).toEqual([
+      `${PATH} (top level): INFISICAL_AUDIT_OIDC audience is ${URL}/identities/00000000-0000-4000-8000-000000000002, expected ${AUDIENCE}`,
+    ]);
+    expect(
+      auditRelayOidcProblems([
+        relay({ oidc_tokens: oidc(`https://old.infisical.example/identities/${IDENTITY}`) }),
+      ])
+    ).toEqual([
+      `${PATH} (top level): INFISICAL_AUDIT_OIDC audience is https://old.infisical.example/identities/${IDENTITY}, expected ${AUDIENCE}`,
+    ]);
+  });
+
+  it('requires exactly one INFISICAL_AUDIT_OIDC binding', () => {
+    expect(auditRelayOidcProblems([relay({ oidc_tokens: [] })])).toEqual([
+      `${PATH} (top level): expected exactly one oidc_tokens entry with binding INFISICAL_AUDIT_OIDC, found 0`,
+    ]);
+    expect(
+      auditRelayOidcProblems([
+        relay({
+          oidc_tokens: [...oidc(), { binding: 'INFISICAL_AUDIT_OIDC', audience: AUDIENCE }],
+        }),
+      ])
+    ).toEqual([
+      `${PATH} (top level): expected exactly one oidc_tokens entry with binding INFISICAL_AUDIT_OIDC, found 2`,
+    ]);
+  });
+
+  it('rejects missing, non-string or blank runtime vars', () => {
+    expect(auditRelayOidcProblems([relay({ vars: {} })])).toEqual([
+      `${PATH} (top level): INFISICAL_AUDIT_URL must be a non-empty string`,
+      `${PATH} (top level): INFISICAL_AUDIT_IDENTITY_ID must be a non-empty string`,
+    ]);
+    expect(
+      auditRelayOidcProblems([
+        relay({ vars: { INFISICAL_AUDIT_URL: '   ', INFISICAL_AUDIT_IDENTITY_ID: 42 } }),
+      ])
+    ).toEqual([
+      `${PATH} (top level): INFISICAL_AUDIT_URL must be a non-empty string`,
+      `${PATH} (top level): INFISICAL_AUDIT_IDENTITY_ID must be a non-empty string`,
+    ]);
+  });
+
+  it('checks only the top-level production block', () => {
+    expect(
+      auditRelayOidcProblems([
+        relay({
+          env: {
+            local: {
+              name: 'audit-relay-local',
+              vars: { INFISICAL_AUDIT_URL: 'https://old.infisical.example' },
+            },
+          },
+        }),
+      ])
+    ).toEqual([]);
   });
 });
 

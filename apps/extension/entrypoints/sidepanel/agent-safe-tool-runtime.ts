@@ -1,7 +1,11 @@
 import { storage } from '#imports';
 import type { AgentConversationEvent, SafeToolName } from '@/src/shared/agent-conversation';
-import { searchAgentMemories, toAgentMemorySnippet } from '@/src/shared/agent-memories';
-import { loadAgentMemories } from '@/src/shared/agent-memories-storage';
+import {
+  sanitizeMemoryPageTitle,
+  searchAgentMemories,
+  toAgentMemorySnippet,
+} from '@/src/shared/agent-memories';
+import { loadAgentMemories, loadAgentMemoryById } from '@/src/shared/agent-memories-storage';
 import type { EvalTabResult } from '@/src/shared/tab-debugger';
 
 type SafeToolCall = Extract<AgentConversationEvent, { readonly name: SafeToolName }>;
@@ -25,7 +29,7 @@ export const executeSafeToolCall = async (toolCall: SafeToolCall): Promise<EvalT
       createdAt: memory.createdAt,
       id: memory.id,
       ...(memory.note === undefined ? {} : { note: memory.note }),
-      pageTitle: memory.pageTitle,
+      pageTitle: sanitizeMemoryPageTitle(memory.pageTitle),
       pageUrl: memory.pageUrl,
       snippet: toAgentMemorySnippet(memory),
       ...(memory.truncated === undefined ? {} : { truncated: memory.truncated }),
@@ -43,12 +47,17 @@ export const executeSafeToolCall = async (toolCall: SafeToolCall): Promise<EvalT
       return { error: 'Memory id is required.', ok: false };
     }
 
-    const memories = await loadAgentMemories(storage);
-    const memory = memories.find(entry => entry.id === memoryId);
+    const memory = await loadAgentMemoryById(storage, memoryId);
 
     return memory === undefined
       ? { error: 'Memory not found.', ok: false }
-      : { ok: true, value: memory };
+      : {
+          ok: true,
+          value: {
+            ...memory,
+            pageTitle: sanitizeMemoryPageTitle(memory.pageTitle),
+          },
+        };
   }
 
   // Every `SafeToolName` has a handler above; a name added without one lands here instead of reporting a false success.

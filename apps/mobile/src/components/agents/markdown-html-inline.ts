@@ -2,6 +2,7 @@ import { characterEntities } from 'character-entities';
 
 import { type HtmlElement, type HtmlNode, type MaskRange } from './markdown-html-scan';
 import { toScriptText } from './markdown-html-script';
+import { classifyMarkdownImageUri } from './markdown-image-src';
 
 /** The source a conversion reads: the markdown value and its code ranges. */
 export type ConvertContext = { value: string; masks: readonly MaskRange[] };
@@ -322,7 +323,7 @@ function elementPiece(
   }
   if (element.name === 'img') {
     const src = element.attributes.get('src') ?? '';
-    const destination = src.startsWith('https://') ? linkDestination(src) : null;
+    const destination = classifyMarkdownImageUri(src) === 'https' ? linkDestination(src) : null;
     const title = linkTitle(element.attributes.get('title'));
     if (destination === null || title === null) {
       return null;

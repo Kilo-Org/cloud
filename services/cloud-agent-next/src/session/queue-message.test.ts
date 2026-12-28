@@ -44,6 +44,7 @@ import {
   type QueueMessageInput,
 } from './queue-message.js';
 import { preflightExistingPromptModel, preflightSessionRuntime } from './model-preflight.js';
+import { RETRYABLE_RESULT_CODES } from '../shared/retryable-result-codes.js';
 
 const metadata = {
   metadataSchemaVersion: 2,
@@ -461,6 +462,97 @@ describe('throwAdmissionError', () => {
       message: 'transient',
       cause: { error: 'SANDBOX_CONNECT_FAILED', retryable: true },
     });
+  });
+
+  it.each(RETRYABLE_RESULT_CODES.map(code => [code] as const))(
+    'maps canonical retryable code %s to a retryable SERVICE_UNAVAILABLE',
+    code => {
+      expect(capture({ success: false, code, error: 'transient' })).toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'transient',
+        cause: { error: code, retryable: true },
+      });
+    }
+  );
+
+  it.each([
+    'SANDBOX_CONNECT_FAILED',
+    'WORKSPACE_SETUP_FAILED',
+    'KILO_SERVER_FAILED',
+    'WRAPPER_START_FAILED',
+    'WRAPPER_FINALIZING',
+  ] as const)('maps canonical literal retryable code %s to SERVICE_UNAVAILABLE', code => {
+    expect(capture({ success: false, code, error: 'transient' })).toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'transient',
+      cause: { error: code, retryable: true },
+    });
+  });
+});
+
+describe('required runtime authorization without a caller credential', () => {
+  function envWithAuthState(state: unknown) {
+    const stub = {
+      getRuntimeAuthorizationStatus: vi.fn().mockResolvedValue(state),
+      send: makeSend({ type: 'ok' }),
+    };
+    return { env: makeEnv(stub) as Env, stub };
+  }
+
+  it('admits an active delegation without renewing workspace authority', async () => {
+    const { env, stub } = envWithAuthState({
+      state: 'active',
+      workspaceSessionId: 'workspace_parent',
+    });
+    await expect(
+      preflightAndQueuePromptMessage(
+        promptInput,
+        { env, userId: 'user_abc', requireRuntimeAuthorization: true },
+        'workspace_session_callback'
+      )
+    ).resolves.toMatchObject({ delivery: 'queued' });
+    expect(stub.getRuntimeAuthorizationStatus).toHaveBeenCalledOnce();
+    expect(stub.send).toHaveBeenCalledOnce();
+  });
+
+  it('admits a legacy credential-compatibility authorization', async () => {
+    const { env, stub } = envWithAuthState({ state: 'legacy' });
+    await expect(
+      preflightAndQueuePromptMessage(
+        promptInput,
+        { env, userId: 'user_abc', requireRuntimeAuthorization: true },
+        'workspace_session_callback'
+      )
+    ).resolves.toMatchObject({ delivery: 'queued' });
+    expect(stub.send).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a revoked runtime authorization before queueing', async () => {
+    const { env, stub } = envWithAuthState({ state: 'revoked' });
+    await expect(
+      preflightAndQueuePromptMessage(
+        promptInput,
+        { env, userId: 'user_abc', requireRuntimeAuthorization: true },
+        'workspace_session_callback'
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Runtime authorization denied' });
+    expect(stub.send).not.toHaveBeenCalled();
+  });
+
+  it('rejects an expired runtime authorization before queueing', async () => {
+    const { env, stub } = envWithAuthState({
+      state: 'expired',
+      id: 'authorization-1',
+      workspaceSessionId: 'workspace_parent',
+    });
+    await expect(
+      preflightAndQueuePromptMessage(
+        promptInput,
+        { env, userId: 'user_abc', requireRuntimeAuthorization: true },
+        'workspace_session_callback'
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Runtime authorization expired' });
+    expect(stub.send).not.toHaveBeenCalled();
   });
 });
 

@@ -22,17 +22,17 @@ describe('exchange limits', () => {
     expect(exchangeRetryAfter(windows, 'subject', 'kilo-mcp', start)).toBeNull();
   });
 
-  it('keeps at most 10,000 windows a limit without evicting a live window', () => {
+  it('keeps at most 10,000 windows a limit and admits a new key by evicting the oldest unspent', () => {
     const windows = newExchangeWindows();
     for (let index = 0; index < 10_000; index += 1) {
       expect(exchangeRetryAfter(windows, 'subject', `sid-${index}`, 0)).toBeNull();
     }
-    // A new key waits instead of resetting a live victim's count.
-    expect(exchangeRetryAfter(windows, 'subject', 'sid-churn', 0)).toBe(60);
+    // A new key is admitted instead of waiting on the full map, evicting the oldest unspent window.
+    expect(exchangeRetryAfter(windows, 'subject', 'sid-churn', 0)).toBeNull();
     expect(windows.subject.size).toBe(10_000);
-    expect(windows.subject.has('sid-0')).toBe(true);
-    expect(windows.subject.has('sid-churn')).toBe(false);
-    // Once the live windows expire, the new key is admitted and the expired ones are pruned.
+    expect(windows.subject.has('sid-0')).toBe(false);
+    expect(windows.subject.has('sid-churn')).toBe(true);
+    // The new key's window rolls over a minute after it opened.
     expect(exchangeRetryAfter(windows, 'subject', 'sid-churn', 60_000)).toBeNull();
     expect(windows.subject.has('sid-0')).toBe(false);
   });

@@ -2,20 +2,41 @@ import 'server-only';
 
 import { createHash, randomBytes } from 'node:crypto';
 import { NextResponse } from 'next/server';
-import { and, eq, isNull, lt, ne, sql, type SQL } from 'drizzle-orm';
+import { and, eq, isNull, ne, sql, type SQL } from 'drizzle-orm';
+import {
+  PASSKEY_MANAGEMENT_ERROR_CODES,
+  type PasskeyManagementOperation,
+} from '@kilocode/app-shared/auth';
 import {
   device_sessions,
   kilocode_users,
   passkey_management_authorizations,
   type User,
 } from '@kilocode/db/schema';
+import { liveDeviceSessionCondition } from '@kilocode/db/device-session-condition';
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
-import { liveDeviceSessionCondition } from '@kilocode/db/device-session-condition';
+import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
+import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 
-/** The one passkey-management action a grant authorizes. */
-export type PasskeyManagementOperation = 'enroll' | 'rename' | 'remove';
+export type { PasskeyManagementOperation };
+
+export async function resolvePasskeyManagementSsoAuthority(email: string) {
+  const domain = getLowerDomainFromEmail(email);
+  return domain ? resolveSsoAuthorityForDomain(domain) : ({ status: 'not_required' } as const);
+}
+
+export async function resolveRequiredPasskeyManagementSsoOrganization(
+  email: string,
+  expectedOrganizationId: string | null | undefined
+) {
+  if (!expectedOrganizationId) return null;
+  const source = await resolvePasskeyManagementSsoAuthority(email);
+  return source.status === 'required' && source.sourceOrganizationId === expectedOrganizationId
+    ? source.sourceOrganizationId
+    : null;
+}
 
 /**
  * A management grant is redeemed within minutes of the primary proof that
@@ -458,6 +479,9 @@ export type PasskeyManagementSsoApprovalRequest = {
   webSessionPepper: string | null;
   /** The stored phase, so a page reports an approval that actually happened. */
   state: 'pending' | 'approved' | 'issued';
+  /** The owning account's current email and pepper, joined in the same read. */
+  ownerEmail: string;
+  ownerWebSessionPepper: string | null;
 };
 
 /**
@@ -465,7 +489,8 @@ export type PasskeyManagementSsoApprovalRequest = {
  * public, so this returns what the approval surface needs to name the account
  * and the operation, and nothing that could authorize a change on its own. The
  * stored phase is included so a page can report an approval that happened
- * instead of trusting a query flag.
+ * instead of trusting a query flag. The owning account row is joined so a
+ * missing owner yields no request and never needs a second query.
  */
 export async function readPasskeyManagementSsoRequestForApproval(
   requestId: string
@@ -477,8 +502,14 @@ export async function readPasskeyManagementSsoRequestForApproval(
       ssoOrganizationId: passkey_management_authorizations.sso_organization_id,
       webSessionPepper: passkey_management_authorizations.web_session_pepper,
       state: passkey_management_authorizations.state,
+      ownerEmail: kilocode_users.google_user_email,
+      ownerWebSessionPepper: kilocode_users.web_session_pepper,
     })
     .from(passkey_management_authorizations)
+    .innerJoin(
+      kilocode_users,
+      eq(kilocode_users.id, passkey_management_authorizations.kilo_user_id)
+    )
     .where(
       and(
         eq(passkey_management_authorizations.id, requestId),
@@ -550,7 +581,7 @@ export async function admitPasskeyManagementCaller(
     return {
       ok: false,
       response: NextResponse.json(
-        { error: 'PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED' },
+        { error: PASSKEY_MANAGEMENT_ERROR_CODES.deviceUnsupported },
         { status: 403 }
       ),
     };
@@ -648,13 +679,30 @@ export async function consumePasskeyManagementAuthorization(
   return consumed.length > 0;
 }
 
+/** Rows one expired grant delete statement removes at most. */
+export const PASSKEY_MANAGEMENT_AUTHORIZATION_CLEANUP_BATCH_SIZE = 1_000;
+/** Delete statements one expired-grant cleanup run issues at most. */
+export const PASSKEY_MANAGEMENT_AUTHORIZATION_CLEANUP_MAX_BATCHES = 10;
+
 /** Grants that can no longer authorize anything, for the passkey cron. */
 export async function deleteExpiredPasskeyManagementAuthorizations(
   cutoff: string
 ): Promise<number> {
-  const deleted = await db
-    .delete(passkey_management_authorizations)
-    .where(lt(passkey_management_authorizations.expires_at, cutoff))
-    .returning({ id: passkey_management_authorizations.id });
-  return deleted.length;
+  let deleted = 0;
+  for (let batch = 0; batch < PASSKEY_MANAGEMENT_AUTHORIZATION_CLEANUP_MAX_BATCHES; batch += 1) {
+    const result = await db.execute(sql`
+      DELETE FROM ${passkey_management_authorizations}
+      WHERE id = ANY (ARRAY(
+        SELECT id FROM ${passkey_management_authorizations}
+        WHERE expires_at < ${cutoff}::timestamptz
+        ORDER BY expires_at ASC
+        LIMIT ${PASSKEY_MANAGEMENT_AUTHORIZATION_CLEANUP_BATCH_SIZE}
+        FOR UPDATE SKIP LOCKED
+      ))
+    `);
+    const batchDeleted = result.rowCount ?? 0;
+    deleted += batchDeleted;
+    if (batchDeleted < PASSKEY_MANAGEMENT_AUTHORIZATION_CLEANUP_BATCH_SIZE) break;
+  }
+  return deleted;
 }

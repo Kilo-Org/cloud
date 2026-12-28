@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, test } from '@jest/globals';
-import type { ErrorEvent, EventHint } from '@sentry/nextjs';
+import type { Breadcrumb, ErrorEvent, EventHint, NodeOptions } from '@sentry/nextjs';
 import { captureMessage, init } from '@sentry/nextjs';
 import { initServerSentry } from '@kilocode/web-shared/lib/observability/sentry-server';
 import { ANSWER_BUDGET_ERROR_NAME } from '@kilocode/web-shared/lib/observability/answer-budget-error';
@@ -22,18 +22,53 @@ jest.mock('@sentry/nextjs', () => ({
 const FAKE_JWT = 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJmYWtlIn0.ZmFrZS1zaWduYXR1cmU';
 
 type BeforeSend = (event: ErrorEvent, hint: EventHint) => ErrorEvent | null;
+type BeforeBreadcrumb = (breadcrumb: Breadcrumb) => Breadcrumb | null;
+type ServerOptions = {
+  beforeSend?: BeforeSend;
+  beforeBreadcrumb?: BeforeBreadcrumb;
+  tracesSampleRate: number;
+  tracesSampler: (context: { name: string }) => number | undefined;
+  ignoreSpans: RegExp[];
+  debug: boolean;
+  normalizeDepth: number;
+  attachStacktrace: boolean;
+  dataCollection?: NodeOptions['dataCollection'];
+};
 
 let beforeSend: BeforeSend;
+let serverOptions: ServerOptions;
 
 beforeAll(() => {
   initServerSentry();
-  const options = jest.mocked(init).mock.calls[0]?.[0] as {
-    beforeSend?: BeforeSend;
-  };
+  const options = jest.mocked(init).mock.calls[0]?.[0] as Partial<ServerOptions>;
   if (!options.beforeSend) {
     throw new Error('initServerSentry did not register beforeSend');
   }
   beforeSend = options.beforeSend;
+  serverOptions = options as ServerOptions;
+});
+
+describe('server Sentry base policy', () => {
+  test('disables tracing and shares the data-collection and breadcrumb policy', () => {
+    expect(serverOptions.tracesSampleRate).toBe(0);
+    expect(serverOptions.tracesSampler({ name: 'GET /api/models' })).toBe(0);
+    expect(serverOptions.ignoreSpans.some(pattern => pattern.test('GET /api/models'))).toBe(true);
+    expect(serverOptions.debug).toBe(false);
+    expect(serverOptions.normalizeDepth).toBe(5);
+    expect(serverOptions.attachStacktrace).toBe(false);
+    expect(serverOptions.dataCollection?.userInfo).toBe(false);
+    expect(serverOptions.dataCollection?.cookies).toBe(false);
+    expect(serverOptions.beforeBreadcrumb?.({ category: 'console', message: 'x' })).toBeNull();
+    expect(
+      serverOptions.beforeBreadcrumb?.({
+        category: 'fetch',
+        data: { url: '/api/models', authorization: 'fake' },
+      })
+    ).toEqual({
+      category: 'fetch',
+      data: { url: '/api/models', authorization: '[Filtered]' },
+    });
+  });
 });
 
 function errorEvent(event: Omit<ErrorEvent, 'type'>): ErrorEvent {

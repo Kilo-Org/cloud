@@ -5,6 +5,7 @@ import {
   BITBUCKET_CODE_REVIEW_SCOPES,
   SANDBOX_V1_SCOPES,
   UTS_FACTORY_WORKFLOW_MANAGE_SCOPE,
+  UTS_FACTORY_WORKFLOW_INACTIVE_HEADER,
   UTS_FACTORY_WORKFLOW_RECOVER_PATH,
   UTS_FACTORY_WORKFLOW_REVOKE_PATH,
   UTS_FACTORY_WORKFLOW_VERIFY_PATH,
@@ -15,6 +16,9 @@ import {
   UTS_ENDPOINTS,
   UTS_EXCHANGE_LIMITS,
   UTS_GIT_FORGE_GRANT_SCOPES,
+  GITHUB_USER_TOKEN_SCOPE,
+  GITLAB_CREDENTIALS_READ_SCOPE,
+  BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
   UTS_SANDBOX_WORKLOAD,
   UTS_WORKFLOW_GRANTS_PATH,
   UTS_WORKFLOW_GRANT_MAX_SCOPES,
@@ -456,9 +460,11 @@ describe('POST /account/workflow-grants', () => {
     );
     const shared = { config: factoryConfig, policies: factoryPolicies, grants: store.access };
     const body = { grant_id: grantId, scope: SANDBOX_V1_SCOPES.use };
-    const token = await stsToken('factory', UTS_WORKFLOW_TOKEN_MINT_SCOPE);
-    const exchange = (fields: typeof body) =>
-      handleWorkflowTokenRequest(mintRequest(fields, token), tokenDeps(shared));
+    const exchange = async (fields: typeof body) =>
+      handleWorkflowTokenRequest(
+        mintRequest(fields, await stsToken('factory', UTS_WORKFLOW_TOKEN_MINT_SCOPE)),
+        tokenDeps(shared)
+      );
     expect((await exchange(body)).status).toBe(403);
 
     const response = await call(
@@ -609,6 +615,42 @@ describe('POST /account/workflow-grants', () => {
       grantDeps()
     );
     expect(unasserted.status).toBe(401);
+  });
+
+  it('refuses non-canonical git-forge consent scope sets without writing a grant', async () => {
+    const store = recordingGrants();
+    const deps = grantDeps({ grants: store.access, policies: gitForgePolicies });
+    const invalidFields: Record<string, string | string[]>[] = [
+      { scope: [GITHUB_USER_TOKEN_SCOPE, GITLAB_CREDENTIALS_READ_SCOPE] },
+      { scope: BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE },
+      {
+        org: ORG,
+        scope: [
+          BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
+          ...Object.values(BITBUCKET_CODE_REVIEW_SCOPES),
+        ],
+      },
+    ];
+    for (const fields of invalidFields) {
+      const response = await call({ purpose: 'git-forge', ...fields }, deps);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: 'invalid_scope' });
+    }
+    expect(store.creates).toHaveLength(0);
+  });
+
+  it.each<Record<string, string | string[]>>([
+    { purpose: 'git-forge', scope: GITHUB_USER_TOKEN_SCOPE },
+    { purpose: 'git-forge', scope: GITLAB_CREDENTIALS_READ_SCOPE },
+    { purpose: 'git-forge', scope: GITLAB_CREDENTIALS_READ_SCOPE, org: ORG },
+    { purpose: 'git-forge', scope: BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE, org: ORG },
+    { purpose: 'git-forge', scope: Object.values(BITBUCKET_CODE_REVIEW_SCOPES), org: ORG },
+  ])('creates a canonical git-forge grant for $scope', async fields => {
+    const store = recordingGrants();
+    const deps = grantDeps({ grants: store.access, policies: gitForgePolicies });
+    const response = await call(fields, deps);
+    expect(response.status).toBe(200);
+    expect(store.creates).toHaveLength(1);
   });
 
   it('answers the statement refusals', async () => {
@@ -1006,7 +1048,7 @@ describe('POST /internal/workflow-tokens', () => {
       const store = recordingGrants(undefined, async () => ({
         outcome: 'issued',
         tokenId: crypto.randomUUID(),
-        subjectId: 'consenting-manager',
+        subjectId: `bot-code-review-${ORG}`,
         orgId: ORG,
         purpose: 'git-forge',
         grantId: GRANT,
@@ -1195,6 +1237,19 @@ describe('POST /internal/workflow-grants/migrate-git-forge', () => {
     }
   });
 
+  it('canonicalizes an uppercase organization UUID before passing it to the store', async () => {
+    const store = recordingGrants();
+    const response = await handleWorkflowGrantMigrateGitForgeRequest(
+      migrationRequest(
+        migrated(['git-token-service:gitlab.credentials.read'], ORG.toUpperCase()),
+        await productionMigrationToken()
+      ),
+      migrationDeps({ grants: store.access })
+    );
+    expect(response.status).toBe(201);
+    expect(store.migrations[0]?.org).toBe(ORG);
+  });
+
   it('refuses a scope set that names no single forge connection', async () => {
     const cases: [string[], string | undefined][] = [
       [
@@ -1309,6 +1364,30 @@ describe('POST /internal/workflow-grants/migrate-git-forge/revoke', () => {
       },
     ]);
     expect(publish).toHaveBeenCalledWith([revocation]);
+  });
+
+  it('canonicalizes uppercase grant and organization UUIDs for revocation', async () => {
+    const store = recordingGrants();
+    const grantResponse = await call(
+      revokeDeps({ grants: store.access }),
+      await productionMigrationToken(),
+      { grant_id: GRANT.toUpperCase(), user_id: 'app-user-42' }
+    );
+    expect(grantResponse.status).toBe(200);
+    expect(store.migratedRevocations[0]).toMatchObject({ grantId: GRANT });
+
+    const derivedResponse = await call(
+      revokeDeps({ grants: store.access }),
+      await productionMigrationToken(),
+      {
+        idempotency_key: 'backfill:connection-1',
+        user_id: 'app-user-42',
+        scopes: ['git-token-service:gitlab.credentials.read'],
+        org: ORG.toUpperCase(),
+      }
+    );
+    expect(derivedResponse.status).toBe(200);
+    expect(store.migratedRevocations[1]).toMatchObject({ org: ORG });
   });
 
   it('derives the grant id from the connection fields the backfill re-presents', async () => {
@@ -1546,6 +1625,111 @@ describe('POST the Bitbucket workspace grant revocation', () => {
   });
 });
 
+describe.each([
+  {
+    name: 'workspace-access-token',
+    path: UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH,
+    kind: 'workspace-access-token' as const,
+  },
+  {
+    name: 'code-review',
+    path: UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH,
+    kind: 'code-review' as const,
+  },
+])('Bitbucket $name grant revocation bearer challenges', ({ path, kind }) => {
+  const body = { grant_id: GRANT, org: ORG };
+  type RevokeDeps = Pick<WorkflowTokenDeps, 'config' | 'callers' | 'grants'> & {
+    publish: FeedPublish;
+  };
+
+  function revokeDeps(overrides: Partial<RevokeDeps> = {}): RevokeDeps {
+    return {
+      ...tokenDeps(),
+      grants: (async work =>
+        work({
+          create: async () => {
+            throw new Error('unexpected consent');
+          },
+          migrateGitForgeGrant: async () => {
+            throw new Error('unexpected migration');
+          },
+          mint: async () => {
+            throw new Error('unexpected mint');
+          },
+          revokeMigratedGitForgeGrant: async () => {
+            throw new Error('unexpected migration revocation');
+          },
+          revokeBitbucketCodeReview: async () => [],
+          revokeBitbucketWorkspaceAccessToken: async () => [],
+          verifyFactory: async () => null,
+          recoverFactory: async () => null,
+          revokeFactory: async () => null,
+        })) satisfies WorkflowGrantAccess,
+      publish: async () => 'published',
+      ...overrides,
+    };
+  }
+
+  function call(deps: RevokeDeps, authorization?: string): Promise<Response> {
+    return handleBitbucketGrantRevoke(
+      new Request(`${config.endpoints.issuer}${path}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authorization === undefined ? {} : { Authorization: authorization }),
+        },
+        body: JSON.stringify(body),
+      }),
+      deps,
+      kind
+    );
+  }
+
+  it('challenges missing and invalid bearer credentials with RFC 9110 and RFC 6750 headers', async () => {
+    const deps = revokeDeps();
+    const missing = await call(deps);
+    expect(missing.status).toBe(401);
+    expect(await missing.json()).toEqual({ error: 'invalid_token' });
+    expect(missing.headers.get('WWW-Authenticate')).toBe('Bearer realm="uts"');
+
+    const invalid = await call(deps, 'Bearer not-a-jwt');
+    expect(invalid.status).toBe(401);
+    expect(await invalid.json()).toEqual({ error: 'invalid_token' });
+    expect(invalid.headers.get('WWW-Authenticate')).toBe(
+      'Bearer realm="uts", error="invalid_token"'
+    );
+  });
+
+  it('challenges a token without the mint scope and a disallowed workload', async () => {
+    const deps = revokeDeps();
+    const wrongScope = await call(deps, `Bearer ${await stsToken(WORKLOAD, 'other:scope')}`);
+    expect(wrongScope.status).toBe(403);
+    expect(await wrongScope.json()).toEqual({ error: 'insufficient_scope' });
+    expect(wrongScope.headers.get('WWW-Authenticate')).toBe(
+      `Bearer error="insufficient_scope", scope="${UTS_WORKFLOW_TOKEN_MINT_SCOPE}"`
+    );
+
+    const wrongWorkload = await call(deps, `Bearer ${await stsToken('security-auto-analysis')}`);
+    expect(wrongWorkload.status).toBe(403);
+    expect(await wrongWorkload.json()).toEqual({ error: 'insufficient_scope' });
+    expect(wrongWorkload.headers.get('WWW-Authenticate')).toBe(
+      'Bearer realm="uts", error="insufficient_scope"'
+    );
+  });
+
+  it('reports a verifier outage with its Retry-After', async () => {
+    const response = await call(
+      revokeDeps({
+        callers: async () => ({ status: 'unavailable', retryAfterSeconds: 7 }),
+      }),
+      `Bearer ${await stsToken(WORKLOAD)}`
+    );
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
+    expect(response.headers.get('Retry-After')).toBe('7');
+  });
+});
+
 describe('POST /internal/workflow-grants/verify-factory', () => {
   const body = { grant_id: GRANT, user_id: 'app-user-42', org: ORG };
   async function call(
@@ -1709,9 +1893,14 @@ describe('Factory consent management', () => {
 
   it('recovers only the grant reference, with canonical identity, and does not mint', async () => {
     const { store, call } = setup();
-    expect((await call('recover', { deps: { policies: { status: 'off' } } })).status).toBe(404);
+    const disabled = await call('recover', { deps: { policies: { status: 'off' } } });
+    expect(disabled.status).toBe(404);
+    expect(disabled.headers.has(UTS_FACTORY_WORKFLOW_INACTIVE_HEADER)).toBe(false);
     expect(store.recoverFactory).not.toHaveBeenCalled();
-    expect((await call('recover')).status).toBe(404);
+    const inactive = await call('recover');
+    expect(inactive.status).toBe(404);
+    expect(inactive.headers.get(UTS_FACTORY_WORKFLOW_INACTIVE_HEADER)).toBe('true');
+    expect(await inactive.json()).toEqual({ error: 'not_found' });
     store.recoverFactory.mockResolvedValue(GRANT);
     const response = await call('recover', { body: { ...body, org: ORG.toUpperCase() } });
     expect(response.status).toBe(200);

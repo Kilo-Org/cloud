@@ -1,12 +1,11 @@
 import {
   type GgufDownloadProblem,
   type GgufInspect,
-  type GgufInspection,
   type GgufModelRecord,
   type GgufStorage,
-  type Settled,
+  settled,
 } from './gguf-records';
-import { type GgufTransfer, moveIntoPlace, PASSES, readVerified } from './gguf-transfers';
+import { type GgufTransfer, moveIntoPlace, PASSES, verifyChecksums } from './gguf-transfers';
 
 /**
  * Every failure a check can report, derived from the download's own problems so
@@ -23,20 +22,20 @@ export type GgufVerification =
   | { readonly ok: false; readonly problem: GgufVerificationProblem };
 
 /**
- * Reads the finished files, moves them to their model names, and describes the
- * model they are. One refused read is no verdict on the bytes - a load refused
- * while the device is short of memory says nothing about the file, and hashing a
- * file again costs far less than downloading it again - so the read runs once
- * more. A checksum mismatch is the verdict itself and is never read again, and a
- * model whose projector does not read images is not the model the catalog
+ * Verifies the finished files' checksums once, reads them for the model they
+ * describe, moves them to their model names, and reports the model. A load the
+ * device refused is no verdict on the bytes - it may be short of memory - so
+ * only the load runs once more, without hashing the already verified files
+ * again. A checksum mismatch is the verdict itself and is never read again, and
+ * a model whose projector does not read images is not the model the catalog
  * promised: that verdict cannot change between reads, so it ends the check.
  * The move that follows has three outcomes: a file in place ends the check with
  * the model's record, a move the device refused is `writeFailed`, and a file
  * that is neither partial nor in place is `invalidFile`.
  *
- * A read refused on the last pass ends the check with the refusal it was: a hash
- * the device would not compute is `unreadable`, which says nothing about the
- * bytes, and a load it refused is `invalidFile`.
+ * A hash the device would not compute after its retry is `unreadable`, which
+ * says nothing about the bytes, and a load it refused on the last pass is
+ * `invalidFile`.
  */
 export async function verifyModel(
   storage: GgufStorage,
@@ -54,18 +53,18 @@ export async function verifyModel(
   if (model === undefined) {
     return { ok: false, problem: 'invalidFile' };
   }
-  /** The last pass's answer, which decides what the final refusal reports. */
-  let last: Settled<GgufInspection> | 'unreadable' = { ok: false };
+  const checksum = await verifyChecksums(storage, transfers);
+  if (checksum !== 'verified') {
+    return { ok: false, problem: checksum };
+  }
+  const modelPath = storage.path(model.part);
+  const projectorPath = projector === undefined ? undefined : storage.path(projector.part);
   for (let pass = 0; pass < PASSES; pass += 1) {
-    // eslint-disable-next-line no-await-in-loop -- one file at a time bounds memory and CPU
-    const read = await readVerified(storage, inspect, transfers);
-    if (read === 'checksum') {
-      return { ok: false, problem: 'checksum' };
-    }
-    last = read;
-    if (read !== 'unreadable' && read.ok) {
-      // A projector that reads no images cannot change between passes, so it ends
-      // verification here instead of hashing and loading the model again.
+    // eslint-disable-next-line no-await-in-loop -- one load at a time bounds memory and CPU
+    const read = await settled(inspect(modelPath, projectorPath));
+    if (read.ok) {
+      // A projector that reads no images cannot change between reads, so it ends
+      // verification here instead of loading the model again.
       if (projector !== undefined && !read.value.vision) {
         return { ok: false, problem: 'invalidFile' };
       }
@@ -91,7 +90,5 @@ export async function verifyModel(
       };
     }
   }
-  return last === 'unreadable'
-    ? { ok: false, problem: 'unreadable' }
-    : { ok: false, problem: 'invalidFile' };
+  return { ok: false, problem: 'invalidFile' };
 }

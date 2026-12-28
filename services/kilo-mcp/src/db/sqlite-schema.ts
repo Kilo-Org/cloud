@@ -1,58 +1,18 @@
-import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
 /**
  * DO SQLite schema for the KiloMcpOAuthStore Durable Object (s6, migration tag
  * v1). The library (`@cloudflare/workers-oauth-provider`) owns clients, codes,
- * refresh tokens, and revoked jtis in OAUTH_KV. Local state bridges consent,
- * records issued refresh-token hashes for the strict reuse policy, and holds
- * the admin authenticators and the OTP-gated protected requests (o2).
+ * refresh tokens, and revoked jtis in OAUTH_KV. Local state records issued
+ * refresh-token hashes for the strict reuse policy, and holds the admin
+ * authenticators and the OTP-gated protected requests (o2).
  *
  * All timestamps are ISO-8601 strings (UTC) so they compare correctly with
  * `>` / `<` in SQLite and clone cleanly over DO RPC.
  */
 
-/**
- * Short-lived pending-authorization rows, kept for expiry housekeeping. The
- * legacy consent flow that created them is refused with 404, so no handler
- * reads or writes them; the alarm still drains expired rows.
- */
-export const oauthPendingAuthorizations = sqliteTable(
-  'oauth_pending_authorizations',
-  {
-    /** Internal random id (never the device-auth code, which stays queryable). */
-    id: text('id').primaryKey(),
-    /** JSON of the library AuthRequest (parsed authorize request). */
-    auth_request: text('auth_request').notNull(),
-    /** The apps/web device-auth pairing code (`code` from POST /api/device-auth/codes). */
-    device_auth_code: text('device_auth_code').notNull(),
-    user_code: text('user_code'),
-    status: text('status', {
-      enum: ['pending', 'approved', 'denied', 'expired', 'completed'],
-    }).notNull(),
-    /** Set once the Kilo pairing is recorded (first-writer-wins); the library identity. */
-    kilo_user_id: text('kilo_user_id'),
-    /** Null for personal (org-less) identities; chosen at /authorize/org. */
-    organization_id: text('organization_id'),
-    /** Kilo API token from the approved pairing (s6); never logged. */
-    kilo_token: text('kilo_token'),
-    /**
-     * The unpredictable token GET /authorize set as the flow cookie in the
-     * browser that started this authorization; /authorize/status and
-     * /authorize/org refuse a request whose cookie does not match. Empty on
-     * rows created before the column existed (they live at most
-     * PENDING_TTL_SECONDS) and checked closed: an empty token matches nothing.
-     */
-    flow_token: text('flow_token').notNull().default(''),
-    created_at: text('created_at').notNull(),
-    expires_at: text('expires_at').notNull(),
-  },
-  table => [
-    uniqueIndex('uq_oauth_pending_authorizations_device_auth_code').on(table.device_auth_code),
-    // Housekeeping reads expired rows by `expires_at`; the index lets each
-    // batch stop after its own rows instead of scanning the table.
-    index('idx_oauth_pending_authorizations_expires_at').on(table.expires_at),
-  ]
-);
+export const REFRESH_TOKEN_ROLES = ['current', 'previous', 'superseded'] as const;
+export type RefreshTokenRole = (typeof REFRESH_TOKEN_ROLES)[number];
 
 /** Issued hashes authenticate replays; public token parts alone never do. */
 export const oauthRefreshTokenHistory = sqliteTable(
@@ -61,11 +21,19 @@ export const oauthRefreshTokenHistory = sqliteTable(
     token_hash: text('token_hash').primaryKey(),
     user_id: text('user_id').notNull(),
     grant_id: text('grant_id').notNull(),
-    /** The token the provider currently accepts. */
+    /** Legacy redundant flag, dual-written with `role` for compatibility. */
     current: integer('current', { mode: 'boolean' }).notNull(),
-    /** The single token the provider also still accepts after a rotation. */
+    /** Legacy redundant flag, dual-written with `role` for compatibility. */
     previous: integer('previous', { mode: 'boolean' }).notNull().default(false),
     expires_at: text('expires_at').notNull(),
+    /** Canonical role; null only on pre-migration or in-flight legacy rows. */
+    role: text('role', { enum: REFRESH_TOKEN_ROLES }),
+    /**
+     * Rows written before client tokens were wrapped (or by an older writer
+     * during rollout) keep their hash until expiry so a raw token remains
+     * identifiable even after the newer rows are pruned.
+     */
+    legacy: integer('legacy', { mode: 'boolean' }).notNull().default(true),
   },
   table => [
     index('idx_oauth_refresh_token_grant').on(table.user_id, table.grant_id),

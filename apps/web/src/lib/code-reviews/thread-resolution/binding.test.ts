@@ -64,6 +64,8 @@ function integration(overrides: Partial<PlatformIntegration> = {}): PlatformInte
     platform: 'github',
     integration_status: 'active',
     auth_invalid_at: null,
+    suspended_at: null,
+    github_disconnected_at: null,
     platform_installation_id: 'inst-1',
     github_app_type: 'standard',
     ...overrides,
@@ -295,6 +297,48 @@ describe('buildThreadResolutionBinding', () => {
     expect(mockLog).toHaveBeenCalledWith(
       'code_review_thread_resolution_binding_skipped',
       expect.objectContaining({ reason: 'integration_inactive' })
+    );
+  });
+
+  it.each([
+    ['suspended', { suspended_at: '2026-01-01T00:00:00Z' }],
+    ['disconnected', { github_disconnected_at: '2026-01-01T00:00:00Z' }],
+  ])('skips a %s integration before any provider call', async (_label, fields) => {
+    await expect(
+      buildThreadResolutionBinding(input({ integration: integration(fields) }))
+    ).resolves.toBeNull();
+    expect(mockReadGitHubState).not.toHaveBeenCalled();
+    expect(mockLog).toHaveBeenCalledWith(
+      'code_review_thread_resolution_binding_skipped',
+      expect.objectContaining({ reason: 'integration_inactive' })
+    );
+  });
+
+  it('binds an agent_only integration to the code_review purpose with its repository id', async () => {
+    await buildThreadResolutionBinding(
+      input({ integration: integration({ github_connection_role: 'agent_only' }) })
+    );
+
+    expect(mockReadGitHubState).toHaveBeenCalledWith(
+      expect.objectContaining({
+        integrationId: integration().id,
+        purpose: 'code_review',
+        repositoryId: 123,
+      })
+    );
+  });
+
+  it('binds a workflow integration to the workflow purpose', async () => {
+    await buildThreadResolutionBinding(
+      input({ integration: integration({ github_connection_role: 'workflow' }) })
+    );
+
+    expect(mockReadGitHubState).toHaveBeenCalledWith(
+      expect.objectContaining({
+        integrationId: integration().id,
+        purpose: 'workflow',
+        repositoryId: 123,
+      })
     );
   });
 

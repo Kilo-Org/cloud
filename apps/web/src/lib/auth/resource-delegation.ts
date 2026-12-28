@@ -12,10 +12,7 @@ import { TRPCError } from '@trpc/server';
 import { headers as nextHeaders } from 'next/headers';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
-import {
-  resolveEffectiveOrganizationSsoPolicy,
-  type EffectiveOrganizationSsoPolicy,
-} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import type { EffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   admitsSsoPolicy,
   browserSsoProof,
@@ -26,6 +23,7 @@ import {
   KILO_API_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
+  AI_ATTRIBUTION_AUDIENCE,
   BFF_ATTRIBUTION_RESOURCE_SCOPES,
   BFF_ORG_RESOURCE_SCOPES,
   BFF_PERSONAL_RESOURCE_SCOPES,
@@ -36,32 +34,29 @@ import {
 } from '@kilocode/uts-contracts';
 import { existingBrowserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
+  browserSessionReadEpoch,
+  isLiveRequestSession,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import {
   buildModernKiloTokenPayload,
-  isKiloCredentialExchangeEligible,
+  classifyKiloDelegationCredential,
+  isVerifiedKiloBearerContext,
   verifyKiloTokenForPolicy,
+  type KiloDelegationCredentialFailureReason,
   type ModernKiloTokenClaims,
-  type VerifiedKiloAuthContext,
+  type VerifiedKiloBearerContext,
 } from '@kilocode/worker-utils/kilo-token-policy';
+import { ssoOrganizationIdSchema } from '@kilocode/worker-utils/kilo-token';
 import type { RuntimeAdmission } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
-import { TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
+import { resolveRequestSsoPolicy } from '@/lib/organizations/request-sso-policy';
 
 const ONE_HOUR_SECONDS = 60 * 60;
-/**
- * Lifetimes a device-bound credential may carry: the one-hour access lifetime,
- * the 30-day long-term lifetime, and the five-year lifetime minted before the
- * 30-day cap. All require an active session.
- */
-const LEGACY_DEVICE_SESSION_LIFETIMES_SECONDS: readonly number[] = [
-  ONE_HOUR_SECONDS,
-  TOKEN_EXPIRY.thirtyDays,
-  157_680_000,
-];
-
 export type OrgResourceScope =
   | (typeof BFF_ORG_RESOURCE_SCOPES)[number]
   | (typeof BFF_ATTRIBUTION_RESOURCE_SCOPES)[number];
@@ -73,7 +68,7 @@ export function orgResourceScopes(
   environment: UtsEnvironment | null = existingBrowserSessionSetup()?.environment ?? null
 ): readonly OrgResourceScope[] {
   const attribution = bffAttributionResourceScopes(
-    environment !== null && resourceOriginOf(environment, 'ai-attribution') !== null
+    environment !== null && resourceOriginOf(environment, AI_ATTRIBUTION_AUDIENCE) !== null
   );
   return attribution.length === 0
     ? BFF_ORG_RESOURCE_SCOPES
@@ -104,6 +99,8 @@ export type ResourceDelegationAuthority = {
   credentialKind: CredentialKind;
   expiresAt?: number;
   organizationId?: string;
+  /** Verified WorkOS organization attested by a live UTS browser session. */
+  ssoOrganizationId?: string;
   audience?: string | string[];
   tokenSource?: string;
   deviceSessionId?: string;
@@ -140,19 +137,21 @@ export type CreateControlTokenOptions = {
     botId?: string;
     createdOnPlatform?: string;
   };
+  /** A credential context already verified for this request; unbranded values are ignored. */
+  verifiedBearer?: VerifiedKiloBearerContext;
 };
 
 function tokenFromHeaders(requestHeaders: Headers): string | null {
   return extractBearerToken(requestHeaders.get('authorization'));
 }
 
-type VerifiedBearer = Extract<VerifiedKiloAuthContext, { type: 'bearer' }>;
+type VerifiedContext = VerifiedKiloBearerContext;
 
 /**
  * Verifies a bearer under the one claim policy the delegation entry points accept. Callers own the
  * failure policy: some return false, some throw unauthorized(), some rethrow.
  */
-async function verifyApiBearer(bearer: string): Promise<VerifiedBearer> {
+async function verifyApiBearer(bearer: string): Promise<VerifiedContext> {
   return await verifyKiloTokenForPolicy(bearer, await readNextAuthSecret(), {
     audience: KILO_API_AUDIENCE,
     mode: 'allow-legacy',
@@ -164,7 +163,7 @@ async function verifyApiBearer(bearer: string): Promise<VerifiedBearer> {
  * because one caller compares the id it was given with the pepper of the freshly loaded user row.
  */
 function bearerBoundToUser(
-  verified: VerifiedBearer,
+  verified: VerifiedContext,
   userId: string,
   apiTokenPepper: string | null
 ): boolean {
@@ -205,18 +204,14 @@ async function signModernPayload(payload: ModernKiloTokenClaims): Promise<string
   });
 }
 
-function hasUnsafeLegacyClaims(claimNames: readonly string[]): boolean {
-  const allowed = new Set([
-    'version',
-    'kiloUserId',
-    'apiTokenPepper',
-    'env',
-    'iat',
-    'exp',
-    'deviceAuthRequestCode',
-    'deviceSessionId',
-  ]);
-  return claimNames.some(name => !allowed.has(name));
+function rejectDelegationCredential(reason: KiloDelegationCredentialFailureReason): never {
+  if (reason === 'unsupported_purpose' || reason === 'not_exchangeable') {
+    forbidden('Delegated credentials cannot mint resource control tokens');
+  }
+  if (reason === 'unsupported_legacy') {
+    forbidden('Unsupported legacy credential context');
+  }
+  unauthorized();
 }
 
 async function currentUser(expectedUser: User): Promise<User> {
@@ -256,10 +251,11 @@ async function assertCurrentOrganizationMembership(
 }
 
 async function resolveOrganizationSsoPolicyOrUnavailable(
-  organizationId: string
+  organizationId: string,
+  headers?: Headers
 ): Promise<EffectiveOrganizationSsoPolicy> {
   try {
-    return await resolveEffectiveOrganizationSsoPolicy(organizationId.toLowerCase());
+    return await resolveRequestSsoPolicy(organizationId.toLowerCase(), headers);
   } catch {
     throw new TypedResourceDelegationError(
       503,
@@ -269,28 +265,12 @@ async function resolveOrganizationSsoPolicyOrUnavailable(
   }
 }
 
-async function assertNonSsoOrganization(organizationId?: string): Promise<void> {
+async function assertNonSsoOrganization(organizationId?: string, headers?: Headers): Promise<void> {
   if (!organizationId) return;
-  const policy = await resolveOrganizationSsoPolicyOrUnavailable(organizationId);
+  const policy = await resolveOrganizationSsoPolicyOrUnavailable(organizationId, headers);
   if (policy.status !== 'not_required') {
     forbidden('This organization requires SSO sign-in');
   }
-}
-
-function hasRestrictedPrincipalClaims(claimNames: readonly string[]): boolean {
-  const allowed = new Set([
-    'version',
-    'kiloUserId',
-    'apiTokenPepper',
-    'env',
-    'aud',
-    'iat',
-    'exp',
-    'tokenPurpose',
-    'credentialExchange',
-    'deviceSessionId',
-  ]);
-  return claimNames.some(name => !allowed.has(name));
 }
 
 export async function getResourceDelegationAuthority(
@@ -298,16 +278,41 @@ export async function getResourceDelegationAuthority(
   options?: { headers?: Headers; organizationId?: string }
 ): Promise<ResourceDelegationAuthority> {
   const requestHeaders = options?.headers ?? (await nextHeaders());
+  return await resolveResourceDelegationAuthority(expectedUser, requestHeaders, options);
+}
+
+async function resolveResourceDelegationAuthority(
+  expectedUser: User,
+  requestHeaders: Headers,
+  options: { organizationId?: string } | undefined,
+  preverified?: {
+    verifiedBearer?: VerifiedContext;
+  }
+): Promise<ResourceDelegationAuthority> {
   const bearer = tokenFromHeaders(requestHeaders);
   const authorizationPresent = requestHeaders.has('authorization');
-  const user = await currentUser(expectedUser);
-  await assertCurrentOrganizationMembership(user.id, options?.organizationId);
+  const preverifiedContext = preverified?.verifiedBearer;
+  const trustedContext =
+    preverifiedContext !== undefined && isVerifiedKiloBearerContext(preverifiedContext)
+      ? preverifiedContext
+      : undefined;
 
   if (!bearer) {
     if (authorizationPresent) {
       unauthorized();
     }
-    const session = await getUserFromSessionForCredentialIssuance({ requestHeaders });
+    const policyPromise =
+      options?.organizationId !== undefined
+        ? resolveOrganizationSsoPolicyOrUnavailable(options.organizationId, requestHeaders)
+        : Promise.resolve<EffectiveOrganizationSsoPolicy | null>(null);
+    const [membershipResult, sessionResult, policyResult] = await Promise.allSettled([
+      assertCurrentOrganizationMembership(expectedUser.id, options?.organizationId),
+      getUserFromSessionForCredentialIssuance({ requestHeaders }),
+      policyPromise,
+    ]);
+    if (membershipResult.status === 'rejected') throw membershipResult.reason;
+    if (sessionResult.status === 'rejected') throw sessionResult.reason;
+    const session = sessionResult.value;
     if (session.sessionCheckUnavailable) {
       throw new TypedResourceDelegationError(
         503,
@@ -315,19 +320,25 @@ export async function getResourceDelegationAuthority(
         'Browser session could not be verified'
       );
     }
-    if (!session.user || session.user.id !== expectedUser.id) {
+    if (!session.user || session.user.id !== expectedUser.id || isBlockedAccount(session.user)) {
       unauthorized();
     }
+    const user = session.user;
+    // Only a live UTS browser session carries verified WorkOS organization provenance:
+    // legacy NextAuth cookies hold only the Kilo UUID, which survives an IdP replacement.
+    const parsedBrowserSsoOrg =
+      session.browserSessionFamily === 'uts'
+        ? ssoOrganizationIdSchema.safeParse(session.browserSessionSsoOrganization)
+        : undefined;
+    const browserSessionSsoOrganization = parsedBrowserSsoOrg?.success
+      ? parsedBrowserSsoOrg.data
+      : undefined;
     if (options?.organizationId !== undefined) {
-      const policy = await resolveOrganizationSsoPolicyOrUnavailable(options.organizationId);
-      // Require live WorkOS organization provenance from a UTS browser session for
-      // SSO-required organizations (matching `/api/organizations/[id]/user-tokens`
-      // and `scoped-browser-client.ts`): legacy NextAuth cookies carry only the
-      // Kilo UUID, which survives an IdP replacement.
+      if (policyResult.status === 'rejected') throw policyResult.reason;
+      const policy = policyResult.value as EffectiveOrganizationSsoPolicy;
       const browserSso =
-        session.browserSessionFamily === 'uts' &&
-        session.browserSessionSsoOrganization !== undefined
-          ? { workosOrganizationId: session.browserSessionSsoOrganization }
+        browserSessionSsoOrganization !== undefined
+          ? { workosOrganizationId: browserSessionSsoOrganization }
           : {};
       if (!admitsSsoPolicy(policy, browserSsoProof(browserSso))) {
         forbidden('This organization requires SSO sign-in');
@@ -336,70 +347,80 @@ export async function getResourceDelegationAuthority(
     return {
       user,
       credentialKind: 'human-api',
+      ...(browserSessionSsoOrganization !== undefined && {
+        ssoOrganizationId: browserSessionSsoOrganization,
+      }),
       runtimeAdmission: userAdmission(user),
     };
   }
 
-  let verified: VerifiedBearer;
-  try {
-    verified = await verifyApiBearer(bearer);
-  } catch {
-    unauthorized();
+  let verified: VerifiedContext;
+  if (trustedContext) {
+    verified = trustedContext;
+  } else {
+    try {
+      verified = await verifyApiBearer(bearer);
+    } catch {
+      unauthorized();
+    }
   }
+  if (verified.userId !== expectedUser.id) unauthorized();
   const claims = verified.claims;
+
+  let staticFailure: TypedResourceDelegationError | undefined;
+  let deviceSessionIdToCheck: string | undefined;
+  let requireSsoPolicy = true;
+  let credentialKind: CredentialKind = 'human-api';
+  try {
+    const classification = classifyKiloDelegationCredential(verified);
+    if (!classification.eligible) {
+      rejectDelegationCredential(classification.reason);
+    }
+    credentialKind = classification.credentialKind;
+    deviceSessionIdToCheck = classification.deviceSessionId;
+  } catch (error) {
+    if (!(error instanceof TypedResourceDelegationError)) throw error;
+    staticFailure = error;
+    deviceSessionIdToCheck = undefined;
+    requireSsoPolicy = false;
+  }
+
+  const [userResult, membershipResult, deviceSessionResult, ssoResult] = await Promise.allSettled([
+    currentUser(expectedUser),
+    assertCurrentOrganizationMembership(expectedUser.id, options?.organizationId),
+    deviceSessionIdToCheck
+      ? assertActiveDeviceSession(deviceSessionIdToCheck, expectedUser.id)
+      : Promise.resolve(),
+    requireSsoPolicy
+      ? assertNonSsoOrganization(options?.organizationId, requestHeaders)
+      : Promise.resolve(),
+  ]);
+  if (userResult.status === 'rejected') throw userResult.reason;
+  if (membershipResult.status === 'rejected') throw membershipResult.reason;
+  const user = userResult.value;
   if (!bearerBoundToUser(verified, expectedUser.id, user.api_token_pepper)) {
     unauthorized();
   }
+  if (staticFailure) throw staticFailure;
+  if (deviceSessionResult.status === 'rejected') throw deviceSessionResult.reason;
+  if (ssoResult.status === 'rejected') throw ssoResult.reason;
 
   if (claims.tokenPurpose !== undefined) {
-    if (claims.tokenPurpose !== 'human-api' && claims.tokenPurpose !== 'device-access') {
-      forbidden('Delegated credentials cannot mint resource control tokens');
-    }
-    if (claims.aud !== KILO_API_AUDIENCE || hasRestrictedPrincipalClaims(verified.claimNames)) {
-      unauthorized();
-    }
-    if (claims.tokenPurpose === 'device-access') {
-      if (!claims.deviceSessionId) unauthorized();
-      await assertActiveDeviceSession(claims.deviceSessionId, user.id);
-    }
-    if (
-      claims.tokenPurpose === 'human-api' &&
-      !isKiloCredentialExchangeEligible(verified, { legacy: 'deny' })
-    ) {
-      forbidden('Delegated credentials cannot mint resource control tokens');
-    }
-    // Web-minted HS256 bearers carry no verified SSO provenance, so they never
-    // admit an organization whose live policy requires SSO (or is misconfigured).
-    await assertNonSsoOrganization(options?.organizationId);
     return {
       user,
-      credentialKind: claims.tokenPurpose,
+      credentialKind,
       expiresAt: claims.exp,
       organizationId: claims.organizationId,
-      audience: claims.aud,
+      audience: KILO_API_AUDIENCE,
       tokenSource: claims.tokenSource,
       deviceSessionId: claims.deviceSessionId,
       runtimeAdmission: userAdmission(user),
     };
   }
-
-  if (hasUnsafeLegacyClaims(verified.claimNames)) {
-    forbidden('Unsupported legacy credential context');
-  }
-  const isLegacyDevice = claims.deviceSessionId !== undefined;
-  if (isLegacyDevice) {
-    if (!LEGACY_DEVICE_SESSION_LIFETIMES_SECONDS.includes(claims.exp - claims.iat)) {
-      forbidden('Unsupported legacy credential context');
-    }
-    await assertActiveDeviceSession(claims.deviceSessionId, user.id);
-  } else if (!isKiloCredentialExchangeEligible(verified, { legacy: 'five-year-api' })) {
-    forbidden('Unsupported legacy credential context');
-  }
   // Legacy HS256 bearers carry no verified SSO provenance.
-  await assertNonSsoOrganization(options?.organizationId);
   return {
     user,
-    credentialKind: isLegacyDevice ? 'device-access' : 'human-api',
+    credentialKind,
     expiresAt: claims.exp,
     deviceSessionId: claims.deviceSessionId,
     runtimeAdmission: userAdmission(user),
@@ -428,6 +449,9 @@ async function createModernControlToken(
     credentialExchange: false,
     extra: {
       organizationId: (options?.organizationId ?? authority.organizationId)?.toLowerCase(),
+      ...(authority.ssoOrganizationId !== undefined && {
+        ssoOrganizationId: authority.ssoOrganizationId,
+      }),
       tokenSource: options?.tokenSource ?? authority.tokenSource,
       deviceSessionId: authority.deviceSessionId,
       botId: options?.extra?.botId,
@@ -444,12 +468,75 @@ async function createModernControlToken(
   };
 }
 
+const VERIFIED_BROWSER_READ_TOKEN_SECONDS = 60;
+
+export type VerifiedBrowserReadContext = Pick<
+  TRPCContext,
+  | 'user'
+  | 'headersList'
+  | 'credential'
+  | 'scopedUtsBrowserSession'
+  | 'utsBrowserSession'
+  | 'utsBrowserSessionReadEpoch'
+  | 'webSessionId'
+  | 'cloudAgentAuthority'
+>;
+
+/**
+ * A 60-second personal control token minted from the scoped UTS browser session this request's
+ * tRPC context already verified (authority row, pepper binding, primary user row), so a hot
+ * personal read skips a second issuer read. Returns null for any other request; the caller then
+ * takes the fresh path. Server-only: callers use it for read-only Worker calls and never return it.
+ *
+ * Accepted revocation window: only the three personal reads (`getWorktreeChanges`,
+ * `getBackgroundActivity`, `getAgentBoard`) use this token, and only for a scoped UTS session.
+ * The authority row, pepper binding and primary user and block state are checked on every
+ * request, and a same-isolate invalidation advances `browserSessionReadEpoch()`. An issuer-side
+ * end or hold made from another isolate follows the `BROWSER_SESSION_READ_REUSE_MS` (30 s) /
+ * `BROWSER_SESSION_READ_STALE_MAX_AGE_MS` (60 s) window every other context-authenticated tRPC
+ * read already has, within the 60 s revocation target. Mutations, organization routes, REST mint
+ * routes and unscoped callers keep `freshIssuerRead: true`.
+ */
+export async function createVerifiedBrowserReadControlToken(
+  ctx: VerifiedBrowserReadContext
+): Promise<string | null> {
+  const { headersList, utsBrowserSession: session } = ctx;
+  if (
+    !headersList ||
+    headersList.has('authorization') ||
+    ctx.credential !== 'uts_session' ||
+    ctx.scopedUtsBrowserSession !== true ||
+    !isLiveRequestSession(session) ||
+    ctx.utsBrowserSessionReadEpoch !== browserSessionReadEpoch() ||
+    !ctx.webSessionId ||
+    ctx.cloudAgentAuthority !== undefined ||
+    isBlockedAccount(ctx.user)
+  ) {
+    return null;
+  }
+  const parsedSessionSsoOrg =
+    session.sso !== null ? ssoOrganizationIdSchema.safeParse(session.sso.organization) : undefined;
+  const ssoOrganizationId = parsedSessionSsoOrg?.success ? parsedSessionSsoOrg.data : undefined;
+  const { token } = await createModernControlToken(
+    {
+      user: ctx.user,
+      credentialKind: 'human-api',
+      expiresAt: session.expiresAt,
+      ...(ssoOrganizationId !== undefined && { ssoOrganizationId }),
+      runtimeAdmission: userAdmission(ctx.user),
+    },
+    { expiresIn: VERIFIED_BROWSER_READ_TOKEN_SECONDS, tokenSource: 'cloud-agent' }
+  );
+  return token;
+}
+
 /** The claim this forwarding reads before it verifies: the one Cloud Agent scope it expects. It
  * selects the verification's expectation; a forged value fails that verification. */
 const utsControlClaimsSchema = z.object({
   scope: z.enum([
     KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
     KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+    KILO_API_UTS_SCOPES.cloudAgentOrgSessionHistoryHydrate,
   ]),
 });
 
@@ -511,28 +598,32 @@ async function forwardUtsControlToken(
     forbidden('Cloud Agent authority cannot broaden its resource or organization');
   }
   if (targetOrganizationId !== undefined) {
-    if (tokenOrganizationId === undefined) {
-      // The extension and mobile hold personal grants. A server-named organization (a session row)
-      // is reachable only through a current membership, never a client header.
-      await assertCurrentOrganizationMembership(user.id, targetOrganizationId);
-    }
-    if (
+    const policyApplies =
       tokenOrganizationId === undefined ||
-      (verified.caller.actor === null && isInteractiveUserUtsGrant(verified.claims))
+      (verified.caller.actor === null && isInteractiveUserUtsGrant(verified.claims));
+    // The extension and mobile hold personal grants. A server-named organization (a session row)
+    // is reachable only through a current membership, never a client header.
+    const [membershipResult, policyResult] = await Promise.allSettled([
+      assertCurrentOrganizationMembership(user.id, targetOrganizationId),
+      policyApplies
+        ? resolveOrganizationSsoPolicyOrUnavailable(targetOrganizationId)
+        : Promise.resolve<EffectiveOrganizationSsoPolicy | null>(null),
+    ]);
+    if (membershipResult.status === 'rejected') throw membershipResult.reason;
+    if (policyResult.status === 'rejected') throw policyResult.reason;
+    const policy = policyResult.value;
+    if (
+      policy !== null &&
+      !admitsSsoPolicy(
+        policy,
+        interactiveSsoProof({
+          amr: verified.claims.amr,
+          tokenOrganizationId,
+          workosOrganizationId: verified.claims.sso_org,
+        })
+      )
     ) {
-      const policy = await resolveOrganizationSsoPolicyOrUnavailable(targetOrganizationId);
-      if (
-        !admitsSsoPolicy(
-          policy,
-          interactiveSsoProof({
-            amr: verified.claims.amr,
-            tokenOrganizationId,
-            workosOrganizationId: verified.claims.sso_org,
-          })
-        )
-      ) {
-        forbidden('This organization requires SSO sign-in');
-      }
+      forbidden('This organization requires SSO sign-in');
     }
   }
   return {
@@ -550,17 +641,28 @@ export async function createControlTokenForRequest(
 ): Promise<{ token: string; expiresAt: string; user: User; tokenSource?: string }> {
   const requestHeaders = options?.headers ?? (await nextHeaders());
   const bearer = tokenFromHeaders(requestHeaders);
+  const optionContext = options?.verifiedBearer;
+  const suppliedVerifiedContext =
+    optionContext !== undefined && isVerifiedKiloBearerContext(optionContext)
+      ? optionContext
+      : undefined;
+  let verifiedForAuthority: VerifiedContext | undefined;
   if (bearer) {
     // A UTS caller never reaches the legacy verifier and never mints a legacy API token.
     if (kiloApiBearerFamily(bearer) === 'uts') {
       return await forwardUtsControlToken(user, bearer, options);
     }
-    let verified: VerifiedBearer;
-    try {
-      verified = await verifyApiBearer(bearer);
-    } catch {
-      unauthorized();
+    let verified: VerifiedContext;
+    if (suppliedVerifiedContext) {
+      verified = suppliedVerifiedContext;
+    } else {
+      try {
+        verified = await verifyApiBearer(bearer);
+      } catch {
+        unauthorized();
+      }
     }
+    verifiedForAuthority = verified;
     const scope = verified.claims.cloudAgentAuthority;
     if (scope !== undefined) {
       if (
@@ -571,11 +673,16 @@ export async function createControlTokenForRequest(
         forbidden('Cloud Agent authority cannot broaden its resource or organization');
       }
 
-      const current = await currentUser(user);
+      const [currentResult, membershipResult] = await Promise.allSettled([
+        currentUser(user),
+        assertCurrentOrganizationMembership(user.id, scope.organizationId ?? undefined),
+      ]);
+      if (currentResult.status === 'rejected') throw currentResult.reason;
+      const current = currentResult.value;
       if (!bearerBoundToUser(verified, current.id, current.api_token_pepper)) {
         unauthorized();
       }
-      await assertCurrentOrganizationMembership(current.id, scope.organizationId ?? undefined);
+      if (membershipResult.status === 'rejected') throw membershipResult.reason;
       const now = Math.floor(Date.now() / 1000);
       if (verified.claims.exp <= now || scope.expiresAt <= now) {
         unauthorized('Cloud Agent authority has expired');
@@ -601,10 +708,12 @@ export async function createControlTokenForRequest(
       };
     }
   }
-  const authority = await getResourceDelegationAuthority(user, {
-    headers: requestHeaders,
-    organizationId: options?.organizationId,
-  });
+  const authority = await resolveResourceDelegationAuthority(
+    user,
+    requestHeaders,
+    { organizationId: options?.organizationId },
+    { verifiedBearer: verifiedForAuthority }
+  );
   if (authority.organizationId) {
     forbidden('Organization-scoped credentials cannot mint resource control tokens');
   }

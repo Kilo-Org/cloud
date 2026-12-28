@@ -7,15 +7,19 @@
  * from here for its own use.
  */
 
-import { isReservedAgentSlug } from '@kilocode/app-shared/agent-profile';
+import {
+  BUILTIN_AGENT_MODES,
+  dedupeCustomModeOptions as dedupeCustomModeOptionsShared,
+  ensureSelectedCustomModeOption,
+  isBuiltinAgentMode,
+  isProfileAgentVisibleInPicker,
+  normalizeLegacyAgentMode,
+  resolvePinnedAgentModel as resolvePinnedAgentModelShared,
+} from '@kilocode/app-shared/agent-profile';
 
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 
-/**
- * The built-in agent mode slugs, in picker order. The type, the membership
- * test and the picker rows all derive from this list.
- */
-export const BUILTIN_AGENT_MODES = ['code', 'plan', 'debug', 'orchestrator', 'ask'] as const;
+export { BUILTIN_AGENT_MODES, isBuiltinAgentMode };
 
 export type BuiltinAgentMode = (typeof BUILTIN_AGENT_MODES)[number];
 
@@ -65,13 +69,6 @@ type RuntimeAgent = {
   variant?: string;
 };
 
-const BUILTIN_MODE_SET: ReadonlySet<string> = new Set(BUILTIN_AGENT_MODES);
-
-/** True when `value` is one of the built-in slugs. */
-export function isBuiltinAgentMode(value: AgentMode): value is BuiltinAgentMode {
-  return BUILTIN_MODE_SET.has(value);
-}
-
 /**
  * Normalize a raw mode slug to a valid `AgentMode`.
  *
@@ -80,16 +77,7 @@ export function isBuiltinAgentMode(value: AgentMode): value is BuiltinAgentMode 
  * undefined, or an empty string becomes `code`.
  */
 export function normalizeAgentMode(mode: string | null | undefined): AgentMode {
-  if (mode === 'build') {
-    return 'code';
-  }
-  if (mode === 'architect') {
-    return 'plan';
-  }
-  if (!mode) {
-    return 'code';
-  }
-  return mode;
+  return normalizeLegacyAgentMode(mode) || 'code';
 }
 
 /**
@@ -99,13 +87,7 @@ export function normalizeAgentMode(mode: string | null | undefined): AgentMode {
  * Matches web's `NewSessionPanel` filter.
  */
 export function visibleProfileAgents(agents: ProfileAgent[]): ProfileAgent[] {
-  return agents.filter(
-    a =>
-      !a.config.disable &&
-      !a.config.hidden &&
-      a.config.mode !== 'subagent' &&
-      !isReservedAgentSlug(a.slug)
-  );
+  return agents.filter(agent => isProfileAgentVisibleInPicker(agent));
 }
 
 /** Map profile agents to picker options. */
@@ -131,9 +113,12 @@ export function customModeOptionsFromRuntimeAgents(
   }));
 }
 
-/** Drop custom options whose value collides with a built-in slug. */
+/**
+ * Drop custom options whose value collides with a built-in slug, has an empty
+ * slug, or repeats an earlier value.
+ */
 export function dedupeCustomModeOptions(custom: ModeOption[]): ModeOption[] {
-  return custom.filter(o => !isBuiltinAgentMode(o.value));
+  return dedupeCustomModeOptionsShared(custom);
 }
 
 /**
@@ -148,19 +133,11 @@ export function ensureSelectedCustomOption(
   custom: ModeOption[],
   selected: AgentMode
 ): ModeOption[] {
-  if (isBuiltinAgentMode(selected) || custom.some(o => o.value === selected)) {
-    return custom;
-  }
-  return [...custom, { value: selected, label: '', description: '' }];
-}
-
-/** Trim a possibly-null model/variant to `undefined` when empty. */
-function trimToUndefined(value: string | null | undefined): string | undefined {
-  const trimmed = value?.trim();
-  if (!trimmed) {
-    return undefined;
-  }
-  return trimmed;
+  return ensureSelectedCustomModeOption(custom, selected, value => ({
+    value: value as AgentMode,
+    label: '',
+    description: '',
+  }));
 }
 
 /**
@@ -173,20 +150,7 @@ export function resolvePinnedAgentModel(input: {
   profileAgents?: ProfileAgent[];
   runtimeAgents?: RuntimeAgent[];
 }) {
-  const profileAgent = input.profileAgents?.find(a => a.slug === input.slug);
-  const runtimeAgent = input.runtimeAgents?.find(a => a.slug === input.slug);
-
-  const rawModel = profileAgent ? profileAgent.config.model : runtimeAgent?.model;
-  const model = trimToUndefined(rawModel);
-  const rawVariant = profileAgent ? profileAgent.config.variant : runtimeAgent?.variant;
-  const variant = model ? trimToUndefined(rawVariant) : undefined;
-  const agentName = profileAgent?.name ?? runtimeAgent?.name;
-
-  return {
-    ...(model ? { model } : {}),
-    ...(variant ? { variant } : {}),
-    ...(agentName ? { agentName } : {}),
-  };
+  return resolvePinnedAgentModelShared(input);
 }
 
 /** The session kinds whose role view is resolved here. */

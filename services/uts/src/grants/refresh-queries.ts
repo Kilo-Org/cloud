@@ -1,17 +1,20 @@
 import {
+  UTS_ACCOUNT_AUDIENCE,
   UTS_MAX_TOKENS_PER_CALL,
   type UtsOrgRole,
+  grantCoversScope,
   isOidcScope,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { and, eq, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { Buffer } from 'node:buffer';
-import { TRANSACTION_LOCK_TIMEOUT, type UtsDb } from '../db/client';
+import type { UtsDb } from '../db/client';
 import {
   accounts,
   deviceSessions,
   dpopProofs,
+  pushedAuthorizationRequests,
   refreshGrants as refreshGrantsTable,
   thirdPartyClients,
   thirdPartyConsents,
@@ -20,25 +23,20 @@ import {
   thirdPartyRotatedTokens,
 } from '../db/schema';
 import type { JtiUse } from '../bff/client-auth';
-import type { DpopProof } from '../oauth/dpop';
+import { DPOP_REPLAY_LIFETIME_SECONDS, type DpopProof } from '../oauth/dpop';
 import { roleAllowsScope } from '../scopes/policy';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import { preparedHoldAccountMaskSql, refreshGrantLivenessSql } from '../subjects/predicates';
 import {
-  assertAuthorityVersionFence,
+  authorityAnswerVersion,
+  authorityVersionFenceSql,
   orgAuthorityIsMember,
   orgAuthorityRole,
+  orgAuthorityUnavailable,
 } from '../subjects/selected-sso';
 import { allowsRefreshGrant } from '../third-party/store';
 
-/**
- * Design 5.3 first-party refresh lifetimes by client class: the idle window a renewal slides
- * by, and the absolute cap issuance stamps. The `refresh_grants_lifetime` check repeats these
- * pairs as an independent storage boundary; changing a pair here must move that check too.
- */
-export const FIRST_PARTY_REFRESH_LIFETIMES = {
-  desktop: { idleDays: 30, absoluteDays: 180 },
-  mobile: { idleDays: 60, absoluteDays: 365 },
-} as const;
+export { FIRST_PARTY_REFRESH_LIFETIMES } from './refresh-lifetimes';
 
 /**
  * How long a first-party refresh or introspection waits for another transaction's row lock on
@@ -46,9 +44,6 @@ export const FIRST_PARTY_REFRESH_LIFETIMES = {
  * commit, short enough that a stalled transaction still fails closed with a retryable `55P03`.
  */
 export const REFRESH_GRANT_LOCK_TIMEOUT_MS = 500;
-
-const BOUNDED_GRANT_LOCK = sql.raw(`SET LOCAL lock_timeout = '${REFRESH_GRANT_LOCK_TIMEOUT_MS}ms'`);
-const RESTORE_TRANSACTION_LOCK = sql.raw(`SET LOCAL lock_timeout = '${TRANSACTION_LOCK_TIMEOUT}'`);
 
 const refreshGrants = alias(refreshGrantsTable, 'grant_row');
 const thirdPartyGrantFamilies = alias(thirdPartyGrantFamiliesTable, 'family');
@@ -66,16 +61,16 @@ export async function grantAuthority(
   accountId: string,
   authority: OrgAuthorityAnswer | null
 ) {
-  // Version fence: a subject operation newer than the prefetched answer refuses retryable.
-  await assertAuthorityVersionFence(
-    tx,
-    accountId,
-    authority === null || authority.kind === 'unavailable' ? undefined : authority.authorityVersion
-  );
+  // Version fence: a subject operation newer than the prefetched answer refuses retryable. The
+  // correlated EXISTS rides the account read, so both run in one round trip.
   const [account] = await tx
-    .select({ status: accounts.status })
+    .select({
+      status: accounts.status,
+      fenced: authorityVersionFenceSql(accountId, authorityAnswerVersion(authority)),
+    })
     .from(accounts)
     .where(eq(accounts.id, accountId));
+  if (account?.fenced === true) orgAuthorityUnavailable();
   return {
     active: account?.status === 'active' && orgAuthorityIsMember(authority),
     role: orgAuthorityRole(authority),
@@ -87,10 +82,27 @@ export type ScopedRefresh = {
   resources: readonly string[] | null;
 };
 
+/** Why a token scope selection was refused with `invalid_scope`. */
+export type InvalidScopeReason =
+  | 'scope_empty'
+  | 'scope_limit_exceeded'
+  | 'scope_duplicate'
+  | 'scope_not_granted'
+  | 'scope_role_denied';
+
+/** Every internal reason a first-party refresh can refuse with `invalid_scope`. */
+export type RefreshInvalidScopeReason =
+  | InvalidScopeReason
+  | 'silent_org_grant_missing_prereq'
+  | 'silent_org_scope_required'
+  | 'silent_org_scope_not_allowed'
+  | 'silent_org_scope_not_granted';
+
 export function selectTokenScopes(
   allowed: string[],
   { scopes, resources }: ScopedRefresh,
-  role?: UtsOrgRole | null
+  role?: UtsOrgRole | null,
+  onInvalidScope?: (reason: InvalidScopeReason) => void
 ):
   | { outcome: 'ok'; scopes: string[]; audiences: string[] }
   | { outcome: 'invalid_scope' | 'invalid_target' } {
@@ -103,28 +115,38 @@ export function selectTokenScopes(
           )
       : [...scopes];
   const audiences = chosen.map(scope => scope.slice(0, scope.indexOf(':')));
-  // An OIDC scope names the issuer's own identity claims, never an RFC 8707 resource: it rides
-  // beside the resources the other scopes name.
-  const targeted = chosen
-    .filter(scope => !isOidcScope(scope))
-    .map(scope => scope.slice(0, scope.indexOf(':')));
-  if (
-    resources !== null &&
-    (targeted.some(audience => !resources.includes(audience)) ||
-      resources.some(resource => !targeted.includes(resource)))
-  )
-    return { outcome: 'invalid_target' };
-  if (
-    chosen.length === 0 ||
-    chosen.length > UTS_MAX_TOKENS_PER_CALL ||
-    new Set(chosen).size !== chosen.length
-  ) {
-    return { outcome: 'invalid_scope' };
+  // An OIDC scope rides beside the resources the other scopes name, and satisfies the issuer's
+  // own `uts` audience when that resource is named.
+  const targeted = new Set(
+    chosen.filter(scope => !isOidcScope(scope)).map(scope => scope.slice(0, scope.indexOf(':')))
+  );
+  if (resources !== null && chosen.some(isOidcScope) && resources.includes(UTS_ACCOUNT_AUDIENCE)) {
+    targeted.add(UTS_ACCOUNT_AUDIENCE);
   }
   if (
-    chosen.some(scope => !allowed.includes(scope)) ||
-    (role !== undefined && !roleAllowsScopes(chosen, role))
-  ) {
+    resources !== null &&
+    (resources.some(resource => !targeted.has(resource)) ||
+      [...targeted].some(audience => !resources.includes(audience)))
+  )
+    return { outcome: 'invalid_target' };
+  if (chosen.length === 0) {
+    onInvalidScope?.('scope_empty');
+    return { outcome: 'invalid_scope' };
+  }
+  if (chosen.length > UTS_MAX_TOKENS_PER_CALL) {
+    onInvalidScope?.('scope_limit_exceeded');
+    return { outcome: 'invalid_scope' };
+  }
+  if (new Set(chosen).size !== chosen.length) {
+    onInvalidScope?.('scope_duplicate');
+    return { outcome: 'invalid_scope' };
+  }
+  if (chosen.some(scope => !grantCoversScope(allowed, scope))) {
+    onInvalidScope?.('scope_not_granted');
+    return { outcome: 'invalid_scope' };
+  }
+  if (role !== undefined && !roleAllowsScopes(chosen, role)) {
+    onInvalidScope?.('scope_role_denied');
     return { outcome: 'invalid_scope' };
   }
   return { outcome: 'ok', scopes: chosen, audiences };
@@ -137,40 +159,127 @@ export function roleAllowsScopes(scopes: readonly string[], role: UtsOrgRole | n
   });
 }
 
-export async function consumeProof(tx: UtsDb, { jkt, jti, iat }: DpopProof): Promise<boolean> {
+/**
+ * The replay-ledger expiry for a proof issued at `iat`, always extending past one clock-skew
+ * window.
+ */
+export function dpopReplayExpirySql(iat: number): SQL {
+  const lifetime = sql.raw(`interval '${DPOP_REPLAY_LIFETIME_SECONDS} seconds'`);
+  return sql`greatest(to_timestamp(${iat}) + ${lifetime}, now() + ${lifetime})`;
+}
+
+function dpopProofBytes(jkt: Uint8Array): Buffer {
+  return Buffer.from(jkt.buffer, jkt.byteOffset, jkt.byteLength);
+}
+
+/**
+ * A guarded `uts.dpop_proofs` insert for CTE replay checks: `where` gates the insert on the
+ * statement's liveness CTE and a conflict consumes nothing.
+ */
+export function insertDpopProofSql(
+  jkt: Uint8Array,
+  jti: string,
+  expiresAt: SQL | string,
+  where?: SQL
+): SQL {
+  const expiry = typeof expiresAt === 'string' ? sql`${expiresAt}::timestamptz` : expiresAt;
+  return sql`insert into ${dpopProofs} (jkt, jti, expires_at)
+    select
+      ${dpopProofBytes(jkt)}::bytea,
+      ${jti}::text,
+      ${expiry}
+    ${where === undefined ? sql`` : sql`where ${where}`}
+    on conflict (jkt, jti) do nothing
+    returning jti`;
+}
+
+async function consumeDpopProofRow(
+  tx: UtsDb,
+  values: { jkt: Uint8Array; jti: string; expiresAt: SQL | string }
+): Promise<boolean> {
   const rows = await tx
     .insert(dpopProofs)
     .values({
-      jkt: Buffer.from(jkt.buffer, jkt.byteOffset, jkt.byteLength),
-      jti,
-      expiresAt: sql`greatest(
-        to_timestamp(${iat}) + interval '121 seconds',
-        now() + interval '121 seconds'
-      )`,
+      jkt: dpopProofBytes(values.jkt),
+      jti: values.jti,
+      expiresAt: values.expiresAt,
     })
     .onConflictDoNothing({ target: [dpopProofs.jkt, dpopProofs.jti] })
     .returning({ jti: dpopProofs.jti });
   return rows.length !== 0;
 }
 
+export async function consumeProof(tx: UtsDb, { jkt, jti, iat }: DpopProof): Promise<boolean> {
+  return consumeDpopProofRow(tx, { jkt, jti, expiresAt: dpopReplayExpirySql(iat) });
+}
+
 /** Records `use` in the single-use ledger; false when its `jti` was recorded under `jkt` before. */
 export async function consumeJtiUse(tx: UtsDb, { jkt, jti, expiresAt }: JtiUse): Promise<boolean> {
+  return consumeDpopProofRow(tx, { jkt, jti, expiresAt: expiresAt.toISOString() });
+}
+
+export type StorePushedRequestInput = {
+  requestHash: Uint8Array;
+  clientId: string;
+  params: string;
+  expiresAt: Date;
+  /** Optional RFC 9449 §10.1 DPoP proof `jti` consumed atomically with the pushed row. */
+  dpopProof?: JtiUse;
+};
+
+export type StorePushedRequestResult = 'stored' | 'dpop_replayed' | 'collision';
+
+export async function insertPushedAuthorizationRequest(
+  tx: UtsDb,
+  input: StorePushedRequestInput
+): Promise<StorePushedRequestResult> {
+  if (input.dpopProof !== undefined && !(await consumeJtiUse(tx, input.dpopProof))) {
+    return 'dpop_replayed';
+  }
+  const hash = Buffer.from(
+    input.requestHash.buffer,
+    input.requestHash.byteOffset,
+    input.requestHash.byteLength
+  );
+  // Explicit column list so PostgreSQL checks only the least-privilege column-level INSERT grant
+  // (`request_hash, client_id, params, expires_at`), leaving `created_at` and `consumed_at` to defaults.
+  const { rows } = await tx.execute<{ client_id: string }>(sql`
+    INSERT INTO ${pushedAuthorizationRequests} (request_hash, client_id, params, expires_at)
+    VALUES (${hash}, ${input.clientId}, ${input.params}, ${input.expiresAt.toISOString()})
+    ON CONFLICT (request_hash) DO NOTHING
+    RETURNING client_id
+  `);
+  return rows.length !== 0 ? 'stored' : 'collision';
+}
+
+export async function consumePushedAuthorizationRequest(
+  tx: UtsDb,
+  input: { requestHash: Uint8Array; clientId: string }
+): Promise<string | null> {
+  const hash = Buffer.from(
+    input.requestHash.buffer,
+    input.requestHash.byteOffset,
+    input.requestHash.byteLength
+  );
   const rows = await tx
-    .insert(dpopProofs)
-    .values({
-      jkt: Buffer.from(jkt.buffer, jkt.byteOffset, jkt.byteLength),
-      jti,
-      expiresAt: expiresAt.toISOString(),
-    })
-    .onConflictDoNothing({ target: [dpopProofs.jkt, dpopProofs.jti] })
-    .returning({ jti: dpopProofs.jti });
-  return rows.length !== 0;
+    .update(pushedAuthorizationRequests)
+    .set({ consumedAt: sql`now()` })
+    .where(
+      and(
+        eq(pushedAuthorizationRequests.requestHash, hash),
+        eq(pushedAuthorizationRequests.clientId, input.clientId),
+        sql`${pushedAuthorizationRequests.consumedAt} IS NULL`,
+        sql`${pushedAuthorizationRequests.expiresAt} > now()`
+      )
+    )
+    .returning({ params: pushedAuthorizationRequests.params });
+  return rows[0]?.params ?? null;
 }
 
 export async function readFirstPartyRefresh(
   tx: UtsDb,
   tokenHash: Uint8Array,
-  lock: false | 'update' | 'bounded_update' | 'bounded_share' = false,
+  lock: false | 'share' | 'update' = false,
   match?: { clientId: string; jkt: Uint8Array }
 ) {
   const query = tx
@@ -201,12 +310,12 @@ export async function readFirstPartyRefresh(
        * nothing about the account, so a read can compare it with `accountActive` and `accountHeld`
        * from the same snapshot instead of treating a prepared hold's masked account as ended.
        */
-      grantLive: sql<boolean>`(${and(
-        eq(refreshGrants.status, 'active'),
-        eq(deviceSessions.status, 'active'),
-        gt(refreshGrants.expiresAt, sql`now()`),
-        gt(refreshGrants.idleExpiresAt, sql`now()`)
-      )})`,
+      grantLive: sql<boolean>`(${refreshGrantLivenessSql({
+        status: refreshGrants.status,
+        deviceStatus: deviceSessions.status,
+        expiresAt: refreshGrants.expiresAt,
+        idleExpiresAt: refreshGrants.idleExpiresAt,
+      })})`,
       accountActive: sql<boolean>`${accounts.status} = 'active'`,
       /**
        * A prepared hold that began on an active account masks it as blocked while the removal is
@@ -214,13 +323,9 @@ export async function readFirstPartyRefresh(
        * retryable 503 instead of the terminal refusal that would make a client delete its
        * credentials. A hold that began blocked stays terminal.
        */
-      accountHeld: sql<boolean>`(${accounts.status} = 'blocked' AND EXISTS (
-        SELECT 1 FROM uts.authority_holds AS h
-        WHERE h.subject = ${accounts.id}
-          AND h.state = 'prepared'
-          AND h.saved_status = 'active'
-      ))`,
+      accountHeld: preparedHoldAccountMaskSql(accounts.status, accounts.id),
       due: sql<boolean>`${refreshGrants.lastUsedAt} < now() - interval '1 hour'`,
+      at: sql<string>`now()::text`,
     })
     .from(refreshGrants)
     .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))
@@ -234,20 +339,13 @@ export async function readFirstPartyRefresh(
             sql`${refreshGrants.dpopJkt} = ${match.jkt}`
           )
     );
-  if (lock === 'bounded_update' || lock === 'bounded_share') {
-    // The bounded wait preserves the revocation-safety invariant: a concurrent refresh or
-    // revocation commits in milliseconds, and the waiting read then reads the committed row under
-    // READ COMMITTED (a revoked grant answers `invalid_grant`), never minting after revocation. A
-    // transaction stalled past the bound aborts with `55P03`, which answers a retryable 503.
-    await tx.execute(BOUNDED_GRANT_LOCK);
-    const [row] = await (lock === 'bounded_share'
-      ? query.for('share', { of: refreshGrants })
-      : query.for('no key update', { of: refreshGrants }));
-    // Restore the transaction's own lock timeout (`BEGIN_BOUNDED`) for later statements.
-    await tx.execute(RESTORE_TRANSACTION_LOCK);
+  if (lock === false) {
+    const [row] = await query;
     return row;
   }
-  const [row] = await (lock === false ? query : query.for('no key update', { of: refreshGrants }));
+  const [row] = await query.for(lock === 'share' ? 'share' : 'no key update', {
+    of: refreshGrants,
+  });
   return row;
 }
 
@@ -292,6 +390,16 @@ export async function readThirdPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lo
       AND ${accounts.status} = 'active'
       AND ${thirdPartyClients.status} = 'active'
       AND ${allowsRefreshGrant})`,
+      /** Family auth time in the millisecond precision the approving browser session compares. */
+      authTimeMillis: sql<string>`date_trunc('milliseconds', ${thirdPartyGrantFamilies.authTime})::text`,
+      /** The activation marker the consent pinned; the MCP pending-interactions refresh compares it. */
+      consentActivation: thirdPartyConsents.selectedSsoActivation,
+      /** Whether the joined consent still names this family's account, client, organization and scopes. */
+      consentMatchesFamily: sql<boolean>`(${thirdPartyConsents.status} = 'active'
+      AND ${thirdPartyConsents.accountId} = ${thirdPartyGrantFamilies.accountId}
+      AND ${thirdPartyConsents.clientId} = ${thirdPartyGrantFamilies.clientId}
+      AND ${thirdPartyConsents.orgId} IS NOT DISTINCT FROM ${thirdPartyGrantFamilies.orgId}
+      AND ${thirdPartyConsents.scopes} = ${thirdPartyGrantFamilies.scopes})`,
     })
     .from(thirdPartyRefreshTokens)
     .innerJoin(
